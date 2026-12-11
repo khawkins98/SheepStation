@@ -73,6 +73,7 @@
 #include "rpc_server.h"
 #include "console_frame.h"
 #include "vm_sleep.h"
+#include "guest_settings_bridge.h"
 #endif
 #include "drop_uri.h"
 #include "sdl3_managed_controls.h"
@@ -652,6 +653,7 @@ static bool native_sdl3_chrome_enabled()
 }
 
 static std::atomic<bool> s_resolution_locked{false};
+static std::atomic<bool> s_sdl3_window_focused{false};
 static std::mutex s_chrome_json_mutex;
 static std::string s_latest_chrome_json;
 static std::atomic<uint32_t> resize_pending_wh(0);	// (w<<16)|h; 0 = nothing pending
@@ -672,6 +674,7 @@ static void suppress_programmatic_resize_echoes(uint64_t duration_ns = 750ULL * 
 static void sdl3_chrome_set_resolution_locked(bool locked)
 {
 	s_resolution_locked.store(locked, std::memory_order_relaxed);
+	ns_guest_settings_set_live_flag(NS_GS_FLAG_RESOLUTION_LOCKED, locked ? 1 : 0);
 	if (locked)
 		resize_pending_wh.store(0, std::memory_order_relaxed);
 }
@@ -3072,6 +3075,9 @@ void driver_base::grab_mouse(void)
 	if (!mouse_grabbed) {
 		mouse_grabbed = true;
 		s_sdl3_mouse_grabbed.store(true, std::memory_order_release);
+#ifdef SHEEPSHAVER
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_MOUSE_GRABBED, 1);
+#endif
 		seed_edge_release_from_host_pointer(VIDEO_MODE_X, VIDEO_MODE_Y);
 		reset_motion_accumulators();	// no phantom jump from a stale fraction
 		if (motion_trace_on) fprintf(stderr, "[MOTION] grab ON\n");
@@ -3089,6 +3095,9 @@ void driver_base::ungrab_mouse(void)
 	if (mouse_grabbed) {
 		mouse_grabbed = false;
 		s_sdl3_mouse_grabbed.store(false, std::memory_order_release);
+#ifdef SHEEPSHAVER
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_MOUSE_GRABBED, 0);
+#endif
 		reset_motion_accumulators();
 		if (motion_trace_on) fprintf(stderr, "[MOTION] grab OFF\n");
 		update_mouse_grab();
@@ -3266,6 +3275,11 @@ bool SDLVideoIsMouseGrabbed(void)
 	return s_sdl3_mouse_grabbed.load(std::memory_order_acquire);
 }
 
+bool SDLVideoIsWindowFocused(void)
+{
+	return s_sdl3_window_focused.load(std::memory_order_acquire);
+}
+
 void SDLVideoConvertHostPointToGuest(int *x, int *y)
 {
 	if (!x || !y)
@@ -3424,6 +3438,9 @@ bool SDLVideoSetFullscreen(int want)
 			if (native_sdl3_chrome_enabled())
 				ns_macosx_chrome_set_fullscreen(enter);
 #endif
+#ifdef SHEEPSHAVER
+			ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, enter ? 1 : 0);
+#endif
 			if (!enter && s_pre_fs_w > 0 && s_pre_fs_h > 0) {
 				set_window_content_size_on_main(sdl_window, s_pre_fs_w, s_pre_fs_h);
 				SDL_SyncWindow(sdl_window);
@@ -3447,6 +3464,7 @@ bool SDLVideoSyncChrome(const char *json)
 	bool locked = false;
 	if (ns_parse_chrome_resolution_locked(payload.c_str(), &locked)) {
 		s_resolution_locked.store(locked, std::memory_order_relaxed);
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_RESOLUTION_LOCKED, locked ? 1 : 0);
 		if (locked)
 			resize_pending_wh.store(0, std::memory_order_relaxed);
 	}
@@ -3465,6 +3483,25 @@ bool SDLVideoSyncChrome(const char *json)
 	}
 #endif
 	return true;
+}
+
+bool SDLVideoYieldActivationToPid(int32_t target_pid)
+{
+	if (target_pid <= 0)
+		return false;
+	bool ok = false;
+	if (!run_sdl_main_sync([target_pid, &ok]() {
+		apply_mouse_grab_on_main_thread(false, "guest-settings-handoff");
+#ifdef SDL_PLATFORM_MACOS
+		ok = ns_macosx_yield_activation_to_pid(target_pid);
+#else
+		(void)target_pid;
+		ok = true;
+#endif
+	})) {
+		return false;
+	}
+	return ok;
 }
 
 bool SDLVideoRaiseWindow(const char *activation_token)
@@ -3487,6 +3524,8 @@ bool SDLVideoRaiseWindow(const char *activation_token)
 #ifdef SDL_PLATFORM_MACOS
 		ns_macosx_raise_window(sdl_window);
 #endif
+		if ((SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0)
+			s_sdl3_window_focused.store(true, std::memory_order_release);
 		ok = true;
 	})) {
 		return false;
@@ -4336,6 +4375,9 @@ static void do_toggle_fullscreen(void)
 #endif
 		}
 		SDL_SyncWindow(sdl_window);
+#ifdef SHEEPSHAVER
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, enter_fullscreen ? 1 : 0);
+#endif
 	});
 
 	// switch modes
@@ -5254,19 +5296,23 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 			break;
 
 		case SDL_EVENT_WINDOW_FOCUS_GAINED:
+			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window)) {
+				s_sdl3_window_focused.store(true, std::memory_order_release);
 #ifdef SHEEPSHAVER
-			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window))
 				ns_rpc_emit_focus_changed(true);
 #endif
+			}
 			break;
 
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
+			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window)) {
+				s_sdl3_window_focused.store(false, std::memory_order_release);
 #ifdef SHEEPSHAVER
-			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window))
 				ns_rpc_emit_focus_changed(false);
 			s_sleep_swallow_scancode.store(0, std::memory_order_release);
 			s_sleep_swallow_mouse_button.store(0, std::memory_order_release);
 #endif
+			}
 			suppress_capture_click_release.store(false, std::memory_order_release);
 			suppress_hotkey_f5_release.store(false, std::memory_order_release);
 			// A button-up delivered to another window never reaches us, and a
@@ -5928,8 +5974,17 @@ static void handle_events(void)
 			}
 			
 			case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+				suppress_programmatic_resize_echoes();
+#ifdef SHEEPSHAVER
+				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 1);
+#endif
+				break;
+
 			case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
 				suppress_programmatic_resize_echoes();
+#ifdef SHEEPSHAVER
+				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 0);
+#endif
 				break;
 
 			case SDL_EVENT_WINDOW_EXPOSED:

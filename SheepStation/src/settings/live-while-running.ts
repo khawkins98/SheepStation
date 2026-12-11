@@ -4,11 +4,11 @@
  * Derived from what the shipped hardware editors (`hardware-pages.ts` / `sections.ts`) actually
  * accept or lock while running:
  *   - `general`: Name and Notes are SheepStation metadata and apply live.
- *   - `work-disk`, `optical`, `display`: allow live media or refresh-rate actions while
- *     stopping/locking other edits.
+ *   - `memory`, `work-disk`, `optical`, `display`, `network`: allow live media, refresh-rate,
+ *     next-start RAM staging, or PDF printer preview/converter actions while locking other edits.
  *   - `debug`: sets environment variables read at the next start (`next-start`).
- *   - `memory`, `compatibility`, `pram`, `system-disk`, `shared-folder`, `storage`, `input`,
- *     `sound`, `network`, `advanced`: require the Mac to shut down first (`needs-shutdown`).
+ *   - `compatibility`, `pram`, `system-disk`, `shared-folder`, `storage`, `input`,
+ *     `sound`, `advanced`: require the Mac to shut down first (`needs-shutdown`).
  */
 export type SectionKey =
   | "general" | "storage" | "display" | "input" | "sound" | "network" | "advanced" | "debug"
@@ -25,7 +25,8 @@ export type RunningAvailability = "live" | "partly-live" | "next-start" | "needs
 const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
   // Name and Notes are SheepStation metadata and apply immediately.
   general: "live",
-  memory: "needs-shutdown",
+  // Mac Memory stages for next start; Virtual Memory requires shutdown.
+  memory: "partly-live",
   compatibility: "needs-shutdown",
   pram: "needs-shutdown",
   "system-disk": "needs-shutdown",
@@ -37,7 +38,8 @@ const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
   display: "partly-live",
   input: "needs-shutdown",
   sound: "needs-shutdown",
-  network: "needs-shutdown",
+  // Open in Preview and host PDF converter install/remove apply live.
+  network: "partly-live",
   advanced: "needs-shutdown",
   // Environment variables read at the next start: editable now, effective later.
   debug: "next-start",

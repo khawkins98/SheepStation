@@ -200,6 +200,11 @@ enum {
   RPC_METHOD_EXTFS_SAVE_TRACE = 59, // (string arm:<nonce>:<leaf>|status:<nonce>|stop:<nonce>) -> JSON + ACK
   RPC_METHOD_SET_VM_SLEEP     = 60, // (int32 sleeping, string reason) -> JSON {"ok":bool,"sleeping":bool}
   RPC_METHOD_GET_VM_SLEEP     = 61, // () -> JSON {"sleeping":bool}
+  // Issue #35: packed non-sensitive guest status snapshot (zero host paths),
+  // cooperative macOS activation handoff, and VM display name sync.
+  RPC_METHOD_SYNC_GUEST_STATUS = 62, // (int32 word0_flags, int32 word1_details, int32 word2_extra) -> ACK
+  RPC_METHOD_YIELD_ACTIVATION  = 63, // (int32 target_pid) -> ACK
+  RPC_METHOD_SYNC_GUEST_NAME   = 64, // (string vm_name_utf8) -> ACK
 };
 
 // C2.0: server-side connection for receiving launcher commands

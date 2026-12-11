@@ -553,6 +553,7 @@ directly.
 | **Guest System Report** | Read-only diagnostic tool that writes `SheepStation System Report.txt` (`SimpleText`) on your Desktop after confirmation, recording Mac OS version, machine type, Virtual Memory/RAM, display mode, Open Transport IP/DNS, mounted volumes, and time zone GMT offset/DST. | Unchecked (`run`) |
 | **System Preset** | Reversibly disables unused Mac OS 9 services for a single-user Mac (Multiple Users, USB Printer Sharing, and unused iTunes portable device drivers), previewing every file before moving active items to `(Disabled)` folders and recording moved items in `System Folder:Preferences:SheepStation Preset Snapshot`. Credited to Mac OS 9 Lives contributors DieHard and macTron. | Unchecked (`interactive`) |
 | **Get Classic Software** | Copies selected classic apps, add-ons, and native Mac OS 9 Appearance Manager themes (`System Folder:Appearance:Theme Files:`) to Mac OS 9. For a 1-click flow without swapping discs, choose **Devices → Optical Drive → Software Library…** in SheepStation: the host downloads and prepares your selections and inserts a single self-contained Classic Software disc containing both this app and the payload (works with SheepSSL off). Advanced users can also stage/prepare on the host (`sheep classic-software stage` / `prepare`) or open a payload folder via **Choose Folder**. | Unchecked (`interactive`) |
+| **SheepStation Settings** | Native 3-tab Mac OS 9 control-panel application (**General**, **Hardware**, **Sharing & Network**) with live **Mac Name** editing, live host-parity toggles (host audio mute, display resolution lock, PDF Printer **Open in Preview**), a 4-step Platinum **Mac Memory** slider (`64 / 128 / 256 / 512 MB`, staged for next restart), live integration status (works with Networking Off, VDE, or Internet NAT), and deep-links to the matching **Mac Settings** section on your Mac. Includes a reversible **Install on Mac…** option that copies the self-contained application into `Control Panels` or `Apple Menu Items` so it keeps working after Guest Tools is ejected. | Unchecked (`interactive`) |
 
 ### Guest Tools updates
 
@@ -590,6 +591,10 @@ then click **Eject Disc** in SheepStation. Each component is individually revers
 - **System Preset:** open **System Preset** and click **Restore Snapshot** to move every recorded
   item still in `(Disabled)` back to its active folder (then restart Mac OS 9), or re-enable any
   item individually in **Apple menu → Control Panels → Extensions Manager**.
+- **SheepStation Settings:** if you installed a copy on your startup disk, click **Remove Install…**
+  from the Guest Tools copy or drag `SheepStation Settings` out of `System Folder:Control Panels`
+  (or `System Folder:Apple Menu Items`) into the Trash. No extensions, INITs, or preferences files
+  are installed.
 
 ## Performance
 

@@ -26,6 +26,8 @@ void ns_rpc_emit_focus_changed(bool focused);
 void ns_rpc_emit_menu_action(const char *action);
 bool ns_rpc_emit_guest_menu_action(const char *action);
 void ns_rpc_emit_sleep_state(bool sleeping);
+bool ns_rpc_has_event_subscriber(void);
+bool ns_rpc_emit_guest_settings_action(const char *kind, const char *target, int value_tristate, const char *value_str);
 
 int ns_runtime_optical_insert(const char *path, char *status, size_t status_size);
 int ns_runtime_optical_eject(char *status, size_t status_size);

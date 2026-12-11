@@ -28,10 +28,14 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         <textarea class="input" id="setting-description" rows="4">${escapeHtml(vm.description || "")}</textarea></div>
       ${renderMachineTypeControl(vm, running, context.machineType)}
       <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World PowerPC · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;
-    case "memory": return `${shutdown}
+    case "memory": return `${running
+      ? (vm.machine_target === "newworld"
+        ? '<p class="configuration-lock-note">Mac Memory changes take effect on next restart. Shut down this Mac to change Virtual Memory.</p>'
+        : '<p class="configuration-lock-note">Mac Memory changes take effect on next restart.</p>')
+      : ""}
       <p>Memory is reserved for this Mac when it starts.</p>
       <div class="form-group"><label for="setting-ram">Mac Memory</label>
-        <select class="input" id="setting-ram" ${vm.machine_target === "newworld" ? 'aria-describedby="ram-help"' : ""} ${locked}>
+        <select class="input" id="setting-ram" ${vm.machine_target === "newworld" ? 'aria-describedby="ram-help"' : ""}>
           ${renderRamOptions(vm)}
         </select>
         ${renderRamHelp(vm)}

@@ -873,7 +873,9 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
         });
         const lockedPart = runningInstall.match(/<fieldset[^>]*disabled[^>]*>([\s\S]*?)<\/fieldset>/)?.[1] ?? "";
         expect(lockedPart).toContain('id="setting-printer"');
+        expect(lockedPart).not.toContain('id="setting-printer_open_preview"');
         expect(lockedPart).not.toContain('id="btn-install-pdf-converter"');
+        expect(runningInstall).toContain('id="setting-printer_open_preview"');
         expect(runningInstall).toContain('id="btn-install-pdf-converter"');
       });
     });
