@@ -13,6 +13,9 @@
 #    each under ENABLE_SHEEPSSL so default builds compile none of them, and
 #    that the bridge calls the unit-tested request, Host, ClientHello-scope and
 #    receive-buffer decisions rather than copies of them.
+# 4. Builds sheepssl_html_test.cpp (the #47 HTML simplifier, not yet wired)
+#    against fixtures/html/ and requires PASS, then against copies of
+#    sheepssl_html.cpp with one defect each, and requires every one to FAIL.
 # No TLS library, network or assets are needed.
 set -eu
 export LC_ALL=C # slirp sources hold Latin-1 bytes
@@ -145,6 +148,147 @@ css-request-strip-any-path|sheepssl_css.cpp|s/if (path.size() < 4 || path.compar
 css-request-query-counted|sheepssl_css.cpp|s/std::string path = lower_c(target.substr(0, target.find_first_of("?#")));/std::string path = lower_c(target);/
 css-request-strip-none|sheepssl_css.cpp|s/            stripped = true;/            stripped = true; out += l;/
 EOF
+
+# HTML simplifier (#47 slice 2). Its own test binary and mutant list: the test
+# object and the CSS/policy objects it links (for css_escape_body) are built
+# once; each mutant recompiles only sheepssl_html.cpp.
+FIX=$HERE/fixtures/html
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_test.o" "$HERE/sheepssl_html_test.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_css.o" "$HERE/sheepssl_css.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/html_policy.o" "$HERE/sheepssl_policy.cpp"
+build_html() { # sheepssl_html.cpp out
+    "$CXX" $FLAGS -I"$HERE" -o "$2" "$1" "$WORK/html_test.o" "$WORK/html_css.o" "$WORK/html_policy.o"
+}
+build_html "$HERE/sheepssl_html.cpp" "$WORK/h"
+"$WORK/h" "$FIX"
+
+while IFS='|' read -r name expr; do
+    [ -n "$name" ] || continue
+    m="$WORK/$name"
+    mkdir -p "$m"
+    cp "$HERE/sheepssl_html.cpp" "$m/"
+    sed -i.orig "$expr" "$m/sheepssl_html.cpp"
+    if cmp -s "$m/sheepssl_html.cpp" "$m/sheepssl_html.cpp.orig"; then
+        echo "MUTANT $name: sed did not change sheepssl_html.cpp (stale mutation)" >&2
+        fails=$((fails + 1))
+        continue
+    fi
+    if ! build_html "$m/sheepssl_html.cpp" "$m/h" 2>"$m/build.err"; then
+        echo "MUTANT $name: does not compile (invalid control)" >&2
+        fails=$((fails + 1))
+    elif "$m/h" "$FIX" >"$m/out" 2>&1; then
+        echo "MUTANT $name: SURVIVED (test passed against a broken sheepssl_html.cpp)" >&2
+        fails=$((fails + 1))
+    else
+        echo "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out") check(s) failed)"
+        killed=$((killed + 1))
+    fi
+done <<'EOF'
+html-script-kept|s/if (name == "script") { ++st_.scripts; content_model(name, false); return; }/if (name == "script") { emit_tag(name, t); content_model(name, true); return; }/
+html-script-escape-ignored|s/if (s_.compare(p, 4, "<!--") == 0) { st = ESC_DASH_DASH; p += 4; continue; }//
+html-script-double-escape-ignored|s/st = DBL; p += 7;/st = ESC; p += 7;/
+html-end-tag-any-suffix|s/return is_ws(c) || c == '\/' || c == '>';/return is_ws(c) || c != 0;/
+html-template-kept|s/if (name == "template") { ++st_.scripts; nest(template_); return; }/if (name == "template") { ++st_.scripts; return; }/
+html-noscript-as-rawtext|s/if (name == "noscript") { ++noscript_; return; }/if (name == "noscript") { ++noscript_; i_ = rawtext_end(i_, "noscript"); return; }/
+html-preload-kept|s/kDropLinkRel\[\] = {"preload", /kDropLinkRel[] = {"x-preload", /
+html-rel-substring|s/is_ws(static_cast<unsigned char>(rel\[p + 1 + len\])))/true)/
+html-csp-kept|s/if (he == "content-security-policy" || he == "content-security-policy-report-only") return;/if (false) return;/
+html-refresh-dropped|s/if (he == "content-security-policy" ||/if (he == "refresh" || he == "content-security-policy" ||/
+html-on-handlers-kept|s/if (n.size() > 2 \&\& n\[0\] == 'o' \&\& n\[1\] == 'n') return true;//
+html-integrity-kept|s/kDropAttrs\[\] = {"integrity", /kDropAttrs[] = {"x-integrity", /
+html-attr-name-unchecked|s/return in_list(n, kDropAttrs) || !name_ok(n);/return in_list(n, kDropAttrs);/
+html-custom-element-kept|s/if (!name_ok(name) || name.find('-') != std::string::npos) {/if (!name_ok(name)) {/
+html-section-kept|s/"article", "section",/"article", "x-section",/
+html-summary-not-bold|s/emit_tag("div", t); raw("<b>"); }/emit_tag("div", t); }/
+html-mark-kept|s/emit_tag("b", t); }/emit_tag("mark", t); }/
+html-time-kept|s/kInlineToSpan\[\] = {"time", /kInlineToSpan[] = {"x-time", /
+html-picture-type-ignored|s/type != "image\/gif") continue;/type != "image\/gif") {}/
+html-picture-untyped-any|s/} else if (r < 2) {/} else if (r < 0) {/
+html-source-outside-picture|s/if (name == "source") { if (picture_) sources_.push_back(t); return; }/if (name == "source") { sources_.push_back(t); return; }/
+html-srcset-width-cap-ignored|s/if (w <= max_width \&\& (!fit || w > fw)) fit = \&c;/if (!fit || w > fw) fit = \&c;/
+html-srcset-widest-fallback|s/if (!small || w < sw) small = \&c;/if (!small || w > sw) small = \&c;/
+html-srcset-unknown-equals-classic|s/if (r > best_rank) best_rank = r;/if (r > 0 \&\& best_rank == 0) best_rank = r;/
+html-src-not-1x|s/if (!w \&\& !one) set = tsrc + " 1x, " + set;/if (!w \&\& !one \&\& tsrc.empty()) set = tsrc + " 1x, " + set;/
+html-lazy-src-ignored|s/if (ls.empty() || ls.compare(0, 5, "data:") == 0) {/if (ls.empty()) {/
+html-data-url-usable|s/if (u.empty() || u.compare(0, 5, "data:") == 0) return 0;/if (u.empty()) return 0;/
+html-svg-image-kept|s/kModern\[\] = {"webp", "avif", "svg", /kModern[] = {"webp", "avif", "x-svg", /
+html-svg-renderer-path-kept|s/if (path.find("\/svg\/") != std::string::npos) return 0;//
+html-alt-text-dropped|s/put_chars(alt, 0, alt.size(), TEXT_ESC);/(void)alt;/
+html-svg-title-ignored|s/svg_collect_ = true;/svg_collect_ = false;/
+html-svg-breakout-ignored|s/if (integration_ == 0 \&\& (in_list(name, kBreakout) ||/if (false \&\& (in_list(name, kBreakout) ||/
+html-svg-self-closing-ignored|s/t.self_closing = true;/t.self_closing = false;/
+html-media-not-linked|s/if (media_src_.empty()) return;/return;/
+html-media-last-source|s/if (name == "source" \&\& media_src_.empty()) media_src_/if (name == "source") media_src_/
+html-media-fallback-kept|s/ || media_ > 0; }/; }/
+html-latin1-wrong-name|s/out_ += kLatin1Names\[cp - 0xA0\];/out_ += kLatin1Names[0];/
+html-latin-ext-a-unknown|s/if (cp >= 0x0100 \&\& cp <= 0x017F \&\& kLatinExtA/if (cp == 0x0100 \&\& kLatinExtA/
+html-soft-hyphen-kept|s/if (cp == 0xAD) return; \/\/ soft hyphen: invisible//
+html-smart-quote-unmapped|s/case 0x02BC: return "'";/case 0x02BC: return nullptr;/
+html-unknown-not-collapsed|s/if (!unknown_run_) out_ += "\[?\]";/out_ += "[?]";/
+html-zero-width-splits-run|s/++st_.ascii_fallbacks;/++st_.ascii_fallbacks; unknown_run_ = false;/
+html-cp1252-c1-table-ignored|s/cp = c >= 0xA0 ? c : kCp1252\[c - 0x80\];/cp = c;/
+html-numeric-c1-not-cp1252|s/if (v >= 0x80 \&\& v <= 0x9F) v = kCp1252\[v - 0x80\];//
+html-named-refs-ignored|s/if (name == r.name) {/if (false) {/
+html-apos-kept|s/if (r.cp == 0x27) raw("\&#39;");/if (r.cp == 0x27) raw("\&apos;");/
+html-bare-amp-kept|s/^                out_ += "\&amp;";$/                out_ += '\&';/
+html-attr-quote-unescaped|s/if (ctx == ATTR \&\& c == '"') out_ += "\&quot;";/if (false) out_ += "\&quot;";/
+html-attr-nul-dropped|s/if (ctx == ATTR \&\& !unknown_run_) out_ += "\[?\]";//
+html-lone-lt-raw|s/raw("\&lt;");/raw("<");/
+html-duplicate-attr-kept|s/\&\& !t.find(a.name.c_str())) t.attrs.push_back(a);/) t.attrs.push_back(a);/
+html-comment-kept|s/if (!dropping() \&\& s_.compare(i_, end - i_, kMarker) == 0) raw(kMarker);/if (!dropping()) raw(s_.substr(i_, end - i_));/
+html-doctype-kept|s/if (!dropping()) raw(kDoctype);/if (!dropping()) raw(std::string(kDoctype, 15) + ">");/
+html-meta-charset-kept|s/if (t.find("charset") || he == "content-type") { raw(kMetaCharset); return; }/if (false) { raw(kMetaCharset); return; }/
+html-content-type-wrong|s/out_content_type = "text\/html; charset=iso-8859-1";/out_content_type = "text\/html";/
+html-style-not-escaped|s/if (css_escape_body(u8, "text\/css; charset=utf-8", esc, cst, why)) raw(esc);/if (css_escape_body(u8, "text\/css; charset=utf-8", esc, cst, why) \&\& false) raw(esc);/
+html-rcdata-not-escaped|s/if (keep) put_chars(s_, i_, e, TEXT_ESC);/if (keep) put_chars(s_, i_, e, TEXT);/
+html-rawtext-left-open|s/if (keep \&\& e == n_) raw("<\/" + name + ">");//
+html-banner-option-ignored|s/return opts_.banner \&\& !banner_done_ \&\& !frameset_;/return !banner_done_ \&\& !frameset_;/
+html-banner-link-always|s/if (!opts_.original_url.empty()) {/if (true) {/
+html-banner-not-after-body|s/if (name == "body" \&\& banner_wanted()) {/if (false) {/
+html-banner-in-frameset|s/if (name == "frameset") frameset_ = true;//
+html-input-cap-ignored|s/if (body.size() > kHtmlBodyMax) { why = "too-large"; return false; }//
+html-output-cap-ignored|s/out_.size() > kHtmlOutMax/out_.size() > 100 * kHtmlOutMax/g
+html-nesting-uncapped|s/if (++depth > kHtmlNestMax) {/if (++depth > 100000) {/
+html-unknown-label-as-utf8|s/^    return HtmlCharset::unsupported;$/    return HtmlCharset::utf8;/
+html-utf16-bom-accepted|s/"\\xFE\\xFF") == 0 ||/"\\xFE\\xFF") == 9 ||/; s/"\\xFF\\xFE") == 0) {/"\\xFF\\xFE") == 9) {/
+html-bom-ignored|s/{ bom = true; return HtmlCharset::utf8; }/{ bom = true; }/
+html-label-ignored|s/if (!trim(charset_label).empty()) {/if (false) {/
+html-meta-prescan-ignored|s/const std::string meta = lower_ascii(prescan_charset(body));/const std::string meta = lower_ascii(prescan_charset(body).substr(0, 0));/
+html-sniff-always-utf8|s/return valid_utf8(body) ? HtmlCharset::utf8 : HtmlCharset::windows1252;/return valid_utf8(body) ? HtmlCharset::utf8 : HtmlCharset::utf8;/
+html-attr-cap-ignored|s/if (t.attrs.size() < kHtmlAttrMax \&\& !t.find(a.name.c_str()))/if (!t.find(a.name.c_str()))/
+html-iframe-content-kept|s/} else if (name == "iframe" || name == "noembed" || name == "noframes") {/} else if (name == "x-iframe") {/
+html-noscript-iframe-kept|s/if (name == "iframe" \&\& noscript_ > 0) { content_model(name, false); return; }//
+html-integration-no-content-model|s/if (html_ns \&\& name != "svg" \&\& name != "math") content_model(name, false);/if (html_ns \&\& name != "svg" \&\& name != "math") {}/
+html-picture-not-ended-by-tag|s/if (picture_ \&\& name != "source" \&\& name != "img") { picture_ = false; sources_.clear(); }//
+html-picture-not-ended-by-img|s/^        picture_ = false; \/\/ one <img> per <picture>.*$//
+html-rule-refs-not-decoded|s/if (c > 0 \&\& c < 0x80) {/if (false \&\& c > 0) {/
+html-out-cap-checked-late|s/if (out_.size() > kHtmlOutMax) { cap_check(); return; } \/\/ per byte: bounded growth//
+html-raw-crosses-cap|s/if (out_.size() + m.size() > kHtmlOutMax) {/if (out_.size() > 100 * kHtmlOutMax + m.size()) {/
+html-rule-ref-search-unbounded|s/j < v.size() \&\& j <= k + kRefMax; ++j/j < v.size() \&\& kRefMax > 0; ++j/
+html-rule-ref-digits-lax|s/^                            else c = -1;$/                            else c = c + 0;/
+html-noscript-not-reset-at-body|s/if (name == "body") noscript_ = 0;//
+EOF
+
+# No mutable static state in the simplifier (#60 review): the bridge will call
+# it from one thread per connection, so every static must be const data. Three
+# patterns: a static that is not const; a static const pointer that is itself
+# mutable (`static const char *p`); and a namespace-scope (column 0) variable
+# definition that is not const/constexpr. A source-text check, so it covers
+# the layout this file uses, not every C++ spelling.
+mutable_state=$(
+    {
+        grep -nE '\bstatic\b' "$HERE/sheepssl_html.cpp" | grep -vE '\bstatic const(expr)?\b'
+        grep -nE '\bstatic const[^=;(]*\*[[:space:]]*[A-Za-z_]' "$HERE/sheepssl_html.cpp" |
+            grep -vE '\*[[:space:]]*const\b'
+        grep -nE '^[A-Za-z_][A-Za-z_0-9:<>, ]*[[:space:]][*&]?[A-Za-z_][A-Za-z_0-9]*[[:space:]]*(=|;|\[)' \
+            "$HERE/sheepssl_html.cpp" | grep -vE '^[0-9]+:(const|constexpr|struct|class|enum|namespace|using|typedef|return)\b'
+    } || true
+)
+if [ -n "$mutable_state" ]; then
+    echo "$mutable_state" >&2
+    echo "WIRING: sheepssl_html.cpp holds mutable static or global state (shared between connection threads)" >&2
+    fails=$((fails + 1))
+fi
 
 # Wiring of the slirp hooks (source contract).
 need() { # file pattern what
