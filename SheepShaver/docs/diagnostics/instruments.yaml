@@ -12936,6 +12936,20 @@ records:
     added: "2026-11-14"
     superseded_by: null
     receipt: "jit-test/run-flush-gap.py"
+  - name: "NS_TEST_JIT_GUEST_CODEGEN"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    purpose: "Number of output words (1..65536) for the guest-generated-code fixture under NS_TEST_HEX/NS_TEST_JIT=1, single mode only: maps test RAM at guest 0, compiles a far survivor block, rewrites it with no invalidation, runs the NS_TEST_HEX program through powerpc_cpu::execute() with the AArch64 JIT active (so guest icbi/isync reach the JIT through the interpreter bridge), re-runs the survivor after clearing the decode cache, reports whether the generated buffers at +0x300000/+0x302000 are native JIT blocks, refuses a nonzero RAMBase, and prints native-block, compile, forced/total flush counters, the phase ledger's invalidation work when NS_JIT_PHASE_LEDGER is set, and the output array. The runner judges the values."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-GUEST-CODEGEN-SELFTEST]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "Asset-free native opcode harness; production dispatcher, compiler, interpreter bridge, execute_icbi/isync coalescing, range invalidation, content reuse and capacity flushes."
+    blind_to: "XLATE (arming it here fail-stops: no page table), translated IR=1 code, host FlushCodeCache, real guest JITs, threads, speed, guest boot."
+    issue: null
+    added: "2026-12-11"
+    superseded_by: null
+    receipt: "jit-test/run-jit-guest-codegen.py"
   - name: "NS_TEST_JIT_INSTALLER_PSN_FIX"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Literal 1 runs the [#3245](https://github.com/khawkins98/NewSheep/issues/3245) installer PSN-publish fixture under NS_TEST_HEX/NS_TEST_JIT (installer-psn-fix-fixture.inc): real compiler, real compile hook and generated code over Apple's 17 pinned words plus the loop tail before them in private RAM. Cases: procNotFound timeout, active time 0, the noErr control, both loop-tail entries (pinning the block lengths the reach argument rests on) and a block at anchor+0x0c compiled before the hook. With NS_NW_INSTALLER_PSN_FIX on every exit publishes the launched PSN; with =0 only the control does. The switch is the process's own value, so a runner runs it once per state."
