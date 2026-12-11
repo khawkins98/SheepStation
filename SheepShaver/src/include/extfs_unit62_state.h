@@ -162,12 +162,14 @@ static inline bool ns_unit62_verdict_leaves_extfs_unbacked(NsUnit62Verdict v)
 	       v == NS_UNIT62_REFUSE_UTABLE;
 }
 
-/* Default-off single-owner experiment. Identity WAIT is distinct from OFF: the
+/* Single-owner experiment. Identity WAIT is distinct from OFF: the
 	* caller must not publish Unix or select the old high-slot route while OS identity
-	* is unresolved. No member below claims that a trap or queue publication succeeded. */
+	* is unresolved. No member below claims that a trap or queue publication succeeded.
+	* FALLBACK (#38) is an in-scope request refused BEFORE any guest mutation; the
+	* status accessor reports it as OFF so every caller takes the classic path. */
 enum NsSharedOwnerPhase {
 	NS_SHARED_OWNER_OFF, NS_SHARED_OWNER_WAIT, NS_SHARED_OWNER_INSTALLING,
-	NS_SHARED_OWNER_VERIFIED, NS_SHARED_OWNER_FAILED
+	NS_SHARED_OWNER_VERIFIED, NS_SHARED_OWNER_FAILED, NS_SHARED_OWNER_FALLBACK
 };
 
 static inline NsSharedOwnerPhase ns_shared_owner_scope(bool gate, bool newworld,
@@ -179,10 +181,21 @@ static inline NsSharedOwnerPhase ns_shared_owner_scope(bool gate, bool newworld,
 	return sysv == 0x0922 ? NS_SHARED_OWNER_VERIFIED : NS_SHARED_OWNER_OFF;
 }
 
+/* `refnum` (#38) is the driver refnum the owner was installed and opened at. It is
+	* chosen by the free-unit picker and is never -63: unit 62 is left to whatever the
+	* guest put there (on app Macs, Apple's .AppleCD), to the #1650 empty-backend
+	* .Disk and to New Classic's boot .Disk. 0 means "no owner recorded". */
 struct NsSharedOwnerRecord {
 	NsSharedOwnerPhase phase;
 	uint32_t generation, handle, dce, stub;
+	int16_t refnum;
 };
+
+/* A usable owner refnum: a real unit (refnum <= -1) other than unit 62 (-63). */
+static inline bool ns_shared_owner_refnum_ok(int16_t refnum)
+{
+	return refnum < 0 && refnum != -63;
+}
 
 static inline bool ns_shared_owner_matches(const NsSharedOwnerRecord &r,
 	uint32_t generation, uint32_t handle, uint32_t dce, uint32_t stub,
@@ -190,7 +203,8 @@ static inline bool ns_shared_owner_matches(const NsSharedOwnerRecord &r,
 {
 	return r.phase == NS_SHARED_OWNER_VERIFIED && r.generation == generation &&
 		r.handle != 0 && r.dce != 0 && r.stub != 0 && r.handle == handle &&
-		r.dce == dce && r.stub == stub && refnum == -63 && opened;
+		r.dce == dce && r.stub == stub && ns_shared_owner_refnum_ok(r.refnum) &&
+		refnum == r.refnum && opened;
 }
 
 /* Device Manager DCE: capabilities occupy the high byte; dOpened/dRAMBased
@@ -203,11 +217,15 @@ static inline bool ns_shared_owner_dce_flags(uint16_t flags, uint16_t installed_
   (flags & 0x0020) != 0 && (flags & 0x0040) == 0;
 }
 
+/* `expected_refnum` is the unit the owner installed at; Open must resolve '.Disk' to
+	* exactly that refnum (the Device Manager resolves by name across the unit table). */
 static inline bool ns_shared_owner_open_admit(bool same_generation, int16_t trap_error,
-	int16_t io_error, int16_t opened_refnum, bool opened, bool identity, bool backends)
+	int16_t io_error, int16_t opened_refnum, int16_t expected_refnum, bool opened,
+	bool identity, bool backends)
 {
 	return same_generation && trap_error == 0 && io_error == 0 &&
-		opened_refnum == -63 && opened && identity && backends;
+		ns_shared_owner_refnum_ok(expected_refnum) && opened_refnum == expected_refnum &&
+		opened && identity && backends;
 }
 
 static inline bool ns_shared_owner_begin(NsSharedOwnerRecord &r, uint32_t generation)
@@ -225,7 +243,8 @@ static inline bool ns_shared_owner_finish(NsSharedOwnerRecord &r, uint32_t gener
 }
 
 /* Match a mounted volume by its actual drive as well as driver. Unix and Work
-	* deliberately share -63 in the experiment; queue order must not select a sibling. */
+	* deliberately share the owner's refnum in the experiment; queue order must not
+	* select a sibling. */
 static inline bool ns_shared_volume_matches(int16_t drive, int16_t refnum,
 	uint16_t signature, uint16_t fsid, int16_t expected_drive,
 	int16_t expected_refnum, bool unix_volume, uint16_t extfs_fsid)

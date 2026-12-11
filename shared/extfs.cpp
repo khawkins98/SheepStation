@@ -1096,7 +1096,17 @@ bool InstallExtFS(void)
 	// Add drive to drive queue
 	drive_number = FindFreeDriveNumber(1);
 	D(bug(" adding drive %d\n", drive_number));
-	r.d[0] = (drive_number << 16) | (DiskRefNum & 0xffff);
+	// #38: the drive-queue label.  Historically always DiskRefNum (-63), whatever owns
+	// unit 62.  ExtFSUnixDriveRefNum() returns -63 everywhere except a VERIFIED
+	// NS_EXTFS_SINGLE_DISK_OWNER .Disk, whose actual (free, never-62) unit it names, so
+	// the label and a real driver agree.  OldWorld, New Classic and the classic NewWorld
+	// path are unchanged.
+	// (Assigned, not initialised: the fsdat_error gotos above may not cross an initialiser.)
+	int16 unix_refnum;
+	unix_refnum = ExtFSUnixDriveRefNum();
+	if (unix_refnum != DiskRefNum)
+		fprintf(stderr, "[EXTFS] Unix drive-queue label refnum=%d (single-owner unit)\n", (int)unix_refnum);
+	r.d[0] = (drive_number << 16) | (unix_refnum & 0xffff);
 	r.a[0] = fs_data + fsDrvStatus + dsQLink;
 	Execute68kTrap(0xa04e, &r);	// AddDrive()
 

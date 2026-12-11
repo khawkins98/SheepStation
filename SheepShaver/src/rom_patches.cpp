@@ -41,6 +41,7 @@
 #include "sony.h"
 
 #include "disk.h"
+#include "extfs.h"	// #38: ExtFSUnixDriveRefNum() is defined here
 #include "cdrom.h"
 #include "audio.h"
 #include "audio_defs.h"
@@ -6265,6 +6266,9 @@ void InstallDrivers(void)
 // ns_extfs_disk_unit62_tick() (NS_EXTFS_DISK_UNIT62), which restores upstream's "-63 always has
 // a live .Disk" invariant only for an EMPTY backend.  This picker serves the supplementary
 // volume path, whose driver DOES own drives, and the two are mutually exclusive by admission.
+// #38: the NS_EXTFS_SINGLE_DISK_OWNER owner also takes its unit from here (never 62), and
+// ExtFS then labels Unix with that unit (ExtFSUnixDriveRefNum()), so the label and a real
+// driver agree without touching unit 62, which on app Macs holds Apple's .AppleCD.
 //
 // Returns 0 (never a guessed refnum) when the unit table cannot be read or has no free
 // slot, so the caller aborts rather than installing over something live.
@@ -6305,7 +6309,7 @@ static int16 ns_disk_classic_pick_refnum(void)
 // The mechanics are unchanged; the caller owns the choice of unit and its justification.
 static uint32 g_shared_owner_generation = 1;
 static uint16 g_shared_owner_sysv = 0;
-static NsSharedOwnerRecord g_shared_owner = { NS_SHARED_OWNER_WAIT, 1, 0, 0, 0 };
+static NsSharedOwnerRecord g_shared_owner = { NS_SHARED_OWNER_WAIT, 1, 0, 0, 0, 0 };
 // -1 = unread for current boot generation; 0 = disabled; 1 = enabled (latched
 // once guest sysv is known so idle-tick callers avoid per-tick getenv/prefs).
 static int g_shared_owner_requested = -1;
@@ -6342,12 +6346,19 @@ static bool ns_shared_owner_ram(uint32 addr, uint32 bytes)
 		(uint64)addr + bytes <= (uint64)RAMBase + RAMSize;
 }
 
-static bool ns_shared_owner_slot(uint32 *handle, uint32 *dce)
+// Read the unit-table slot for `refnum`, the unit the owner was (or will be) installed
+// at.  #38: this used to be hard-wired to unit 62; the owner now sits at a free unit
+// chosen by ns_disk_classic_pick_refnum(), so every check names the recorded unit.
+// Refuses (false) for unit 62 itself as well as for unreadable spans, so no owner
+// check can be satisfied by whatever driver the guest keeps at -63.
+static bool ns_shared_owner_slot(int16 refnum, uint32 *handle, uint32 *dce)
 {
+	if (!ns_shared_owner_refnum_ok(refnum)) return false;
+	const uint32 unit = (uint32)(uint16)~refnum;
 	const uint32 table = ReadMacInt32(0x11c);
 	const uint32 count = ReadMacInt16(0x1d2);
-	if (count <= 62 || count > 512 || !ns_shared_owner_ram(table, count * 4)) return false;
-	*handle = ReadMacInt32(table + 62 * 4);
+	if (unit >= count || count > 512 || !ns_shared_owner_ram(table, count * 4)) return false;
+	*handle = ReadMacInt32(table + unit * 4);
 	*dce = 0;
 	if (*handle == 0) return true;
 	if (!ns_shared_owner_ram(*handle, 4)) return false;
@@ -6360,14 +6371,28 @@ int ns_shared_disk_owner_status(uint16 sysv)
 	g_shared_owner_sysv = sysv;
 	const NsSharedOwnerPhase scope = ns_shared_owner_scope(ns_shared_disk_owner_requested(),
 		true, true, true, true, true, sysv);
+	// #38: say once per generation when an explicit opt-in lands outside the supported
+	// scope.  That case was already the classic path (OFF); this only names it.
+	static uint32 scope_noted_generation = 0;
+	if (scope == NS_SHARED_OWNER_OFF && sysv != 0 &&
+	    scope_noted_generation != g_shared_owner_generation) {
+		scope_noted_generation = g_shared_owner_generation;
+		const char *gate = getenv("NS_EXTFS_SINGLE_DISK_OWNER");
+		if (gate && strcmp(gate, "1") == 0)
+			fprintf(stderr, "[EXTFS-SINGLE-OWNER] FALLBACK classic reason=unsupported-scope "
+			        "sysv=0x%04x generation=%u\n", (unsigned)sysv, (unsigned)g_shared_owner_generation);
+	}
 	if (scope != NS_SHARED_OWNER_VERIFIED) return scope;
+	// #38: a request refused before any guest mutation runs the classic path for the
+	// rest of this generation, so every caller is told OFF.
+	if (g_shared_owner.phase == NS_SHARED_OWNER_FALLBACK) return NS_SHARED_OWNER_OFF;
 	if (g_shared_owner.phase == NS_SHARED_OWNER_VERIFIED) {
 		uint32 handle = 0, dce = 0;
-		const bool readable = ns_shared_owner_slot(&handle, &dce);
+		const bool readable = ns_shared_owner_slot(g_shared_owner.refnum, &handle, &dce);
 		const uint32 stub = readable && dce ? ReadMacInt32(dce + dCtlDriver) : 0;
 		if (!readable || !dce ||
 		    !ns_shared_owner_dce_flags(ReadMacInt16(dce + dCtlFlags), DiskDriverFlags) ||
-		    (int16)ReadMacInt16(dce + dCtlRefNum) != DiskRefNum ||
+		    (int16)ReadMacInt16(dce + dCtlRefNum) != g_shared_owner.refnum ||
 		    !ns_shared_owner_matches(g_shared_owner, g_shared_owner_generation,
 			handle, dce, stub, DiskDrvrRefNum, DiskDriverIsOpen())) {
 			g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
@@ -6375,6 +6400,68 @@ int ns_shared_disk_owner_status(uint16 sysv)
 		}
 	}
 	return g_shared_owner.phase;
+}
+
+// #38: the refnum ExtFS stamps on the Unix drive-queue element (shared/extfs.cpp,
+// AddDrive).  Only a VERIFIED single owner (re-checked here, at the moment of
+// labelling) moves the label to the owner's actual unit, so Unix's label names a
+// live .Disk that ExtFS's drive coexists with.  Every other case, including OldWorld,
+// New Classic, single-owner OFF/FALLBACK/FAILED, keeps the historical DiskRefNum
+// (-63).  What this does NOT establish: that the owner .Disk answers Unix-drive
+// requests usefully (it answers nsDrvErr for drives it does not hold, disk.cpp
+// get_drive_info), or anything about a -63 label on the classic path, which still
+// names whatever sits at unit 62 (on app Macs, .AppleCD).
+int16 ExtFSUnixDriveRefNum(void)
+{
+	if (ns_shared_disk_owner_status(g_shared_owner_sysv) == NS_SHARED_OWNER_VERIFIED &&
+	    ns_shared_owner_refnum_ok(g_shared_owner.refnum))
+		return g_shared_owner.refnum;
+	return (int16)DiskRefNum;
+}
+
+static int16 ns_disk_classic_pick_refnum(void);
+
+// #38: everything the single owner must know BEFORE it touches the guest.  Reads the
+// unit table and host backend state only; issues no trap.  Returns the free unit's
+// refnum, or 0 with *reason set, in which case the caller falls back to the classic
+// path (nothing has been mutated, so the classic path sees exactly the state it would
+// have seen with single-owner off).  The checked installer repeats the slot and
+// freshness checks itself; this does not replace them.
+static int16 ns_shared_owner_preflight(const char **reason)
+{
+	const uint32 table = ReadMacInt32(0x11c);
+	const uint32 count = ReadMacInt16(0x1d2);
+	if (count == 0 || count > 512 || !ns_shared_owner_ram(table, count * 4)) {
+		*reason = "unit-table-unreadable";
+		return 0;
+	}
+	const int16 refnum = ns_disk_classic_pick_refnum();	// never unit 62
+	uint32 handle = 0, dce = 0;
+	if (refnum == 0) {
+		*reason = "no-free-unit";
+		return 0;
+	}
+	if (!ns_shared_owner_slot(refnum, &handle, &dce) || handle != 0) {
+		*reason = "picked-unit-not-free";
+		return 0;
+	}
+	if (!DiskBackendsAwaitFreshRegistration()) {
+		*reason = "backends-not-fresh";
+		return 0;
+	}
+	return refnum;
+}
+
+// Record a pre-mutation refusal.  Only an INSTALLING record of the current generation
+// moves; a reset in between leaves the new generation's record alone.
+static void ns_shared_owner_fall_back(uint32 generation, const char *reason)
+{
+	if (g_shared_owner.generation != generation ||
+	    g_shared_owner.phase != NS_SHARED_OWNER_INSTALLING) return;
+	g_shared_owner.phase = NS_SHARED_OWNER_FALLBACK;
+	fprintf(stderr, "[EXTFS-SINGLE-OWNER] FALLBACK classic reason=%s generation=%u "
+	        "(refused before any guest mutation; Unix and Work take the classic path)\n",
+	        reason, (unsigned)generation);
 }
 
 static uint32 ns_disk_classic_install_at(int16 refnum, bool checked = false);
@@ -6392,7 +6479,7 @@ static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 {
 	const uint32 generation = g_shared_owner_generation;
 	uint32 initial_handle = 0, initial_dce = 0;
-	if (checked && (!ns_shared_owner_slot(&initial_handle, &initial_dce) ||
+	if (checked && (!ns_shared_owner_slot(refnum, &initial_handle, &initial_dce) ||
 	    initial_handle != 0 || !DiskBackendsAwaitFreshRegistration())) return 0;
 	M68kRegisters r;
 	if (checked) memset(&r, 0, sizeof(r));
@@ -6446,7 +6533,7 @@ static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 
 	// Allocation traps may re-enter the guest; the originally free slot can change.
 	if (checked && (generation != g_shared_owner_generation ||
-	    !ns_shared_owner_slot(&initial_handle, &initial_dce) || initial_handle != 0)) return 0;
+	    !ns_shared_owner_slot(refnum, &initial_handle, &initial_dce) || initial_handle != 0)) return 0;
 
 	// 2. Install the driver at the claimed refnum via the real ROM trap (smoke-proven safe
 	//    at this phase - the #42 hang is in the OTHER drivers, not .Disk alone).
@@ -6457,7 +6544,7 @@ static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 
 	// 3. Point the unit-table DCE at the stub + flags (mirrors InstallDrivers()' .Disk path).
 	uint32 checked_handle = 0, checked_dce = 0;
-	if (checked && (!ns_shared_owner_slot(&checked_handle, &checked_dce) || checked_handle == 0)) return 0;
+	if (checked && (!ns_shared_owner_slot(refnum, &checked_handle, &checked_dce) || checked_handle == 0)) return 0;
 	const uint32 unit_handle = ReadMacInt32(ReadMacInt32(0x11c) + (~DiskDrvrRefNum & 0xffff) * 4);
 	if (unit_handle == 0) {
 		// NOTHING IS HALF-INSTALLED HERE. The cell we just read IS the unit table slot
@@ -6476,15 +6563,25 @@ static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 	r.a[0] = unit_handle;
 	Execute68kTrap(0xa029, &r);		// HLock()
 	// Fail closed on HLock/Open/post-install anomalies without calling
-	// _DrvrRemove or mutating UTableBase[62]: if a trap reset the guest or
-	// another owner took unit 62, mutating the slot would corrupt guest RAM or
-	// tear down a stranger's driver. Returning 0 latches NS_SHARED_OWNER_FAILED
-	// in the caller, withholding ExtFS publication for this generation while
-	// any unopened DCE stays inert (same rationale as the refnum mismatch below).
+	// _DrvrRemove or mutating the owner's unit-table slot: if a trap reset the
+	// guest or another owner took that unit, mutating the slot would corrupt guest
+	// RAM or tear down a stranger's driver. Returning 0 latches
+	// NS_SHARED_OWNER_FAILED in the caller: no retry and no second driver at another
+	// slot this generation, Work is not served by this owner, runtime volume
+	// requests are refused, and Unix is NEVER labelled with this unit (the label
+	// only moves for a VERIFIED owner, ExtFSUnixDriveRefNum()).
+	// #38 CHANGE, deliberate: Unix is no longer withheld after such a failure.  It
+	// is published on the classic path with the classic -63 label.  The old
+	// withholding existed because the owner sat AT unit 62, so ExtFS's -63 label
+	// would have routed to this half-checked DCE.  The owner now sits at a unit the
+	// picker chose (never 62), so -63 cannot reach it; what -63 names is exactly
+	// what it names with single-owner off (empty, .AppleCD, or a #1650 .Disk).
+	// That classic-path state is NOT established safe by this; it is the shipped
+	// default's state, accepted there after a classic install failure too.
 	if (checked && (generation != g_shared_owner_generation ||
-	    (int16)r.d[0] != noErr || !ns_shared_owner_slot(&initial_handle, &initial_dce) ||
+	    (int16)r.d[0] != noErr || !ns_shared_owner_slot(refnum, &initial_handle, &initial_dce) ||
 	    initial_handle != checked_handle || initial_dce != checked_dce ||
-	    (int16)ReadMacInt16(initial_dce + dCtlRefNum) != DiskRefNum ||
+	    (int16)ReadMacInt16(initial_dce + dCtlRefNum) != refnum ||
 	    (int16)ReadMacInt16(0x220) != noErr)) return 0;
 	uint32 dce = checked ? initial_dce : ReadMacInt32(r.a[0]);
 	WriteMacInt32(dce + dCtlDriver, disk_stub);
@@ -6511,17 +6608,18 @@ static uint32 ns_disk_classic_install_at(int16 refnum, bool checked)
 	if (checked) {
 		uint32 handle = 0, current_dce = 0;
 		const bool same_generation = generation == g_shared_owner_generation;
-		const bool identity = same_generation && ns_shared_owner_slot(&handle, &current_dce) &&
+		const bool identity = same_generation && ns_shared_owner_slot(refnum, &handle, &current_dce) &&
 			handle == checked_handle && current_dce == checked_dce &&
 			ns_shared_owner_dce_flags(ReadMacInt16(current_dce + dCtlFlags), DiskDriverFlags) &&
-			(int16)ReadMacInt16(current_dce + dCtlRefNum) == DiskRefNum &&
+			(int16)ReadMacInt16(current_dce + dCtlRefNum) == refnum &&
 			ReadMacInt32(current_dce + dCtlDriver) == disk_stub;
 		if (!ns_shared_owner_open_admit(same_generation, (int16)r.d[0], io_result,
-		    opened_refnum, DiskDriverIsOpen(), identity,
-		    same_generation && DiskRegisteredVolumesMatchRefNum(DiskRefNum))) return 0;
+		    opened_refnum, refnum, DiskDriverIsOpen(), identity,
+		    same_generation && DiskRegisteredVolumesMatchRefNum(refnum))) return 0;
 		g_shared_owner.handle = handle;
 		g_shared_owner.dce = current_dce;
 		g_shared_owner.stub = disk_stub;
+		g_shared_owner.refnum = refnum;
 	}
 	fprintf(stderr, "[DISK-CLASSIC] post-Open d0=%08x ioResult=%d ioRefNum=%d DrvQ[0x308]=%08x [0x30a]=%08x BootDrive[0x210]=%04x\n",
 	        (unsigned)r.d[0], (int)io_result, (int)opened_refnum,
@@ -6866,7 +6964,9 @@ static time_t g_disk_classic_nw_ready_at = 0;
 void ns_disk_classic_nw_install_tick(void)
 {
 	const int owner_status = ns_shared_disk_owner_status(g_shared_owner_sysv);
-	const bool shared_owner = owner_status != NS_SHARED_OWNER_OFF;
+	// Not const: a pre-mutation refusal below (#38 FALLBACK) switches this call to
+	// the classic path.
+	bool shared_owner = owner_status != NS_SHARED_OWNER_OFF;
 	if (shared_owner && (g_shared_owner_sysv == 0 || owner_status == NS_SHARED_OWNER_INSTALLING ||
 		owner_status == NS_SHARED_OWNER_FAILED)) return;
 
@@ -7004,7 +7104,11 @@ void ns_disk_classic_nw_install_tick(void)
 			// detach clears the path and window-open marks released handles.
 			if (DiskDriverIsOpen() || retained.installed || retained.drive != 0 ||
 			    retained.host_window || (read_only && !retained.read_only)) {
-				if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
+				// #38: host-state refusal before any guest trap.  Work stays
+				// uninstalled exactly as on the classic path (this guard is
+				// shared by both); only Unix publication follows the classic
+				// path instead of being withheld.
+				if (shared_owner) ns_shared_owner_fall_back(owner_generation, "retained-volume-registered");
 				fprintf(stderr, "[DISK-CLASSIC] install ABORTED - retained startup "
 				        "volume is registered, held for host writes, or has incompatible protection\n");
 				return;
@@ -7013,19 +7117,38 @@ void ns_disk_classic_nw_install_tick(void)
 			        "guest driver will register it anew\n", image,
 			        retained.read_only ? "read-only" : "read-write");
 		} else if (!DiskAttachHostVolume(image, read_only)) {
-			if (shared_owner) g_shared_owner.phase = NS_SHARED_OWNER_FAILED;
+			// #38: the host open failed; nothing was attached and no guest trap ran.
+			if (shared_owner) ns_shared_owner_fall_back(owner_generation, "attach-failed");
 			fprintf(stderr, "[DISK-CLASSIC] install ABORTED - no volume attached\n");
 			return;
 		}
 	}
 
-	const uint32 stub = shared_owner ? ns_disk_classic_install_at((int16)DiskRefNum, true)
+	// #38: the owner takes a FREE unit (never 62), chosen before any guest trap.  On
+	// app Macs Apple's .AppleCD holds unit 62, which made the old fixed-62 owner refuse
+	// and withhold Unix.  If no usable unit exists, fall back to the classic path in
+	// this same call: InstallDiskClassicNW() then runs the same picker and reports its
+	// own outcome, and ExtFS publishes Unix with the classic label.
+	int16 owner_refnum = 0;
+	if (shared_owner) {
+		const char *reason = "unknown";
+		owner_refnum = ns_shared_owner_preflight(&reason);
+		if (owner_refnum == 0) {
+			ns_shared_owner_fall_back(owner_generation, reason);
+			shared_owner = false;
+		} else {
+			fprintf(stderr, "[EXTFS-SINGLE-OWNER] owner unit chosen refnum=%d unit=%u generation=%u\n",
+			        (int)owner_refnum, (unsigned)(uint16)~owner_refnum, (unsigned)owner_generation);
+		}
+	}
+	const uint32 stub = shared_owner ? ns_disk_classic_install_at(owner_refnum, true)
                                   : InstallDiskClassicNW();
 	if (shared_owner) {
 		if (owner_generation != g_shared_owner_generation) return;
 		if (!ns_shared_owner_finish(g_shared_owner, owner_generation, stub != 0)) return;
-		fprintf(stderr, "[EXTFS-SINGLE-OWNER] %s generation=%u handle=%08x dce=%08x stub=%08x\n",
+		fprintf(stderr, "[EXTFS-SINGLE-OWNER] %s generation=%u refnum=%d handle=%08x dce=%08x stub=%08x\n",
 			stub ? "VERIFIED" : "FAILED", (unsigned)g_shared_owner_generation,
+			(int)(stub ? g_shared_owner.refnum : owner_refnum),
 			(unsigned)g_shared_owner.handle, (unsigned)g_shared_owner.dce, (unsigned)g_shared_owner.stub);
 	}
 
@@ -7536,7 +7659,7 @@ void ns_extfs_disk_unit62_reset(void)
 	g_shared_owner_sysv = 0;
 	if (ns_shared_disk_owner_requested())
 		fprintf(stderr, "[EXTFS-SINGLE-OWNER] RESET generation=%u\n", (unsigned)g_shared_owner_generation);
-	g_shared_owner = { NS_SHARED_OWNER_WAIT, g_shared_owner_generation, 0, 0, 0 };
+	g_shared_owner = { NS_SHARED_OWNER_WAIT, g_shared_owner_generation, 0, 0, 0, 0 };
 
 	g_extfs_unit62_state = EXTFS_UNIT62_ST_UNREAD;
 	g_extfs_unit62_mounted_at = 0;
@@ -7551,7 +7674,17 @@ void ns_extfs_disk_unit62_reset(void)
 
 void ns_extfs_disk_unit62_tick(bool extfs_mounted)
 {
-	if (ns_shared_disk_owner_status(g_shared_owner_sysv) != NS_SHARED_OWNER_OFF) {
+	const int owner_status = ns_shared_disk_owner_status(g_shared_owner_sysv);
+	// #38: a FAILED owner now lets Unix publish on the classic path with the -63 label,
+	// so it needs the same #2298 [$0] hand-back the classic path gets when unit 62 is
+	// empty (Shut Down's .EDisk walk otherwise faults through [$0]).  It therefore runs
+	// the legacy DECISION below, but never the legacy install or probes: the failed
+	// owner's DCE may still be open on the backend.  By admission order that decision
+	// cannot reach INSTALL anyway (single-owner scope requires the classic path armed,
+	// which refuses first); the explicit check below keeps that true if the order moves.
+	// FALLBACK reports OFF and takes the ordinary legacy path.
+	const bool owner_failed = owner_status == NS_SHARED_OWNER_FAILED;
+	if (owner_status != NS_SHARED_OWNER_OFF && !owner_failed) {
 		// One owner already serves the backend; the legacy empty-backend installer
 		// must never install or probe while Unix is still withheld.
 		static uint32 probed_generation = 0;
@@ -7638,7 +7771,10 @@ void ns_extfs_disk_unit62_tick(bool extfs_mounted)
 		        ns_unit62_verdict_name(v), (unsigned)utable, (unsigned)in.unit_count,
 		        (unsigned)in.unit62_handle, (int)in.extfs_dqe_found, (int)extfs_drive,
 		        (int)in.disk_driver_open, in.disk_volume_count, (int)in.classic_path_armed);
-		if (v == NS_UNIT62_INSTALL) {
+		if (v == NS_UNIT62_INSTALL && owner_failed) {
+			fprintf(stderr, "[EXTFS-UNIT62] INSTALL withheld: the single owner failed this "
+			        "generation and may still hold the .Disk backend (#38)\n");
+		} else if (v == NS_UNIT62_INSTALL) {
 			DiskCallCensusArm(extfs_drive);
 			DiskDumpVolumeQueues("unit62-pre-install");
 			const uint32 stub = ns_disk_classic_install_at((int16)DiskRefNum);
@@ -7658,9 +7794,9 @@ void ns_extfs_disk_unit62_tick(bool extfs_mounted)
 		}
 	}
 
-	if (probe >= 1)
+	if (probe >= 1 && !owner_failed)
 		ns_disk_classic_extfs_probe(gate ? "unit62-fix-on" : "unit62-fix-off");
-	if (probe >= 2)
+	if (probe >= 2 && !owner_failed)
 		ns_extfs_unit62_put_away();
 	fflush(stderr);
 }
