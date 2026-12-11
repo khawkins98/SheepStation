@@ -264,6 +264,7 @@ import {
   withoutGuestVmPair,
 } from "./settings/guest-vm-choice.ts";
 import {
+  formatSnapshotActionError,
   renderSnapshotsSection,
   runningSnapshotActions,
   snapshotDisplayTitle,
@@ -5987,7 +5988,8 @@ async function handleAction(e: Event) {
         showToast("Snapshot saved.", "success", 4000);
       } catch (err) {
         console.error("Failed to save snapshot:", err);
-        showToast(`Couldn't save snapshot: ${err}`, "error", 6000);
+        await bringLibraryWindowToFront().catch(() => {});
+        showToast(formatSnapshotActionError("save", err), "error", 6000);
       } finally {
         snapshotBusyByVm.delete(id);
         render();
@@ -6009,7 +6011,8 @@ async function handleAction(e: Event) {
         showToast("Mac suspended to disk.", "success", 4000);
       } catch (err) {
         console.error("Failed to suspend Mac:", err);
-        showToast(`Couldn't suspend this Mac: ${err}`, "error", 6000);
+        await bringLibraryWindowToFront().catch(() => {});
+        showToast(formatSnapshotActionError("suspend", err), "error", 6000);
       } finally {
         snapshotBusyByVm.delete(id);
         render();
@@ -6037,7 +6040,7 @@ async function handleAction(e: Event) {
         showToast("Mac restored from snapshot.", "success", 4000);
       } catch (err) {
         console.error("Failed to restore snapshot:", err);
-        showToast(`Couldn't restore this Mac from snapshot: ${err}`, "error", 6000);
+        showToast(formatSnapshotActionError("restore", err), "error", 6000);
       } finally {
         snapshotBusyByVm.delete(id);
         render();

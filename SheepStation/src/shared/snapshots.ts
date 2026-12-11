@@ -124,6 +124,105 @@ export function snapshotEmptyMessage(isRunning: boolean): string {
     : "No snapshots yet. Start this Mac to save a snapshot or suspend it to disk.";
 }
 
+export type SnapshotActionKind = "save" | "suspend" | "restore";
+
+const SNAPSHOT_ACTION_LEAD: Record<SnapshotActionKind, string> = {
+  save: "Couldn't save snapshot",
+  suspend: "Couldn't suspend this Mac",
+  restore: "Couldn't restore this Mac from snapshot",
+};
+
+const REDUNDANT_SNAPSHOT_ERROR_PREFIXES = [
+  /^couldn't save snapshot:\s*/i,
+  /^couldn't suspend this mac:\s*/i,
+  /^couldn't restore this mac from snapshot:\s*/i,
+  /^could not save snapshot:\s*/i,
+  /^could not suspend this mac:\s*/i,
+  /^could not restore this mac from snapshot:\s*/i,
+  /^error:\s*/i,
+  /^snapshot (?:save|suspend|restore) (?:failed|refused):\s*/i,
+  /^snapshot (?:failed|refused):\s*/i,
+  /^refused:\s*/i,
+];
+
+function extractRawSnapshotError(rawError: unknown): string {
+  if (rawError instanceof Error) {
+    return rawError.message.trim();
+  }
+  if (typeof rawError === "string") {
+    return rawError.trim();
+  }
+  if (
+    typeof rawError === "object"
+    && rawError !== null
+    && "message" in rawError
+    && typeof (rawError as { message: unknown }).message === "string"
+  ) {
+    return (rawError as { message: string }).message.trim();
+  }
+  if (rawError === null || rawError === undefined) {
+    return "";
+  }
+  return String(rawError).trim();
+}
+
+function stripRedundantSnapshotErrorPrefixes(message: string): string {
+  let cleaned = message.trim();
+  let changed = true;
+  while (changed && cleaned.length > 0) {
+    changed = false;
+    for (const prefix of REDUNDANT_SNAPSHOT_ERROR_PREFIXES) {
+      const next = cleaned.replace(prefix, "").trim();
+      if (next !== cleaned) {
+        cleaned = next;
+        changed = true;
+      }
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Formats snapshot save, suspend, and restore failures into plain-language,
+ * actionable user messages using Mac vocabulary.
+ */
+export function formatSnapshotActionError(
+  action: SnapshotActionKind,
+  rawError: unknown,
+): string {
+  const lead = SNAPSHOT_ACTION_LEAD[action];
+  const raw = extractRawSnapshotError(rawError);
+
+  if ((action === "save" || action === "suspend") && /extfs has open host file handles/i.test(raw)) {
+    return `${lead}: close any open files in the Shared Folder inside Mac OS and try again.`;
+  }
+
+  if (/in-flight dma/i.test(raw)) {
+    return `${lead}: Mac OS is busy with disk or network activity right now. Wait a moment and try again.`;
+  }
+
+  if (action === "restore" && /sha256 mismatch|modified disk refused|size mismatch/i.test(raw)) {
+    return `${lead}: a disk image changed since this snapshot was saved, so SheepStation refused to restore it.`;
+  }
+
+  if ((action === "save" || action === "suspend") && /not running|not connected/i.test(raw)) {
+    return `${lead}: this Mac isn't running. Start this Mac first and try again.`;
+  }
+
+  const cleaned = stripRedundantSnapshotErrorPrefixes(raw)
+    // Normalize any unsanitized backend wording to Mac vocabulary.
+    .replace(/\bvirtual machines\b/gi, "Macs")
+    .replace(/\bvirtual machine\b/gi, "Mac")
+    .replace(/\b[V]Ms\b/g, "Macs")
+    .replace(/\b[V]M\b/g, "Mac");
+
+  if (!cleaned || /^snapshot (?:save|suspend|restore) (?:failed|refused)\.?$/i.test(cleaned)) {
+    return `${lead}.`;
+  }
+
+  return `${lead}: ${cleaned}`;
+}
+
 export function renderSnapshotsSection(options: {
   macId: string;
   isRunning: boolean;
