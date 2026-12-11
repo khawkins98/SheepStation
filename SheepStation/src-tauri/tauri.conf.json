@@ -13,8 +13,8 @@
     "windows": [
       {
         "title": "SheepStation",
-        "width": 560,
-        "height": 440,
+        "width": 1000,
+        "height": 720,
         "resizable": true,
         "minWidth": 520,
         "minHeight": 320

@@ -1883,6 +1883,15 @@ static void ati_fit_window_to_staging_on_main(void *)
 	const SDL_WindowFlags wf = SDL_GetWindowFlags(sdl_window);
 	if (wf & (SDL_WINDOW_HIDDEN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))
 		return;
+#ifdef SHEEPSHAVER
+	/* The managed SDL3 Console is this visible window, not a hidden one. When the user picked a
+	 * size from "Choose another size", the guest mode fits inside the window they already have
+	 * (the documented manual-pick contract); only nearest-fit and guest-initiated changes may
+	 * resize it. Bound: managed Console only, and only for that manual ticket, so standalone
+	 * window following is unchanged. */
+	if (native_sdl3_chrome_enabled() && VideoDisplayResizeKeepsHostWindow())
+		return;
+#endif
 	const float m = get_mag_rate();
 	const int wanted_w=(int)(m*w), wanted_h=(int)(m*h);
 	int current_w=0,current_h=0;
@@ -3540,7 +3549,13 @@ bool SDLVideoRaiseWindow(const char *activation_token)
 		const bool wayland = sdl_video_driver_is_wayland();
 		if (wayland && !token.empty())
 			setenv("XDG_ACTIVATION_TOKEN", token.c_str(), 1);
+		// The app's "Show Emulator Window" un-hides through this raise path rather than the
+		// visibility RPC, so report the same transition here; a raise of an already-visible
+		// window stays silent.
+		const bool was_hidden = (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_HIDDEN) != 0;
 		show_and_raise_window_on_main(sdl_window);
+		if (was_hidden)
+			fprintf(stderr, "[VIDEO] native fallback window shown\n");
 		if (wayland && !token.empty())
 			unsetenv("XDG_ACTIVATION_TOKEN");
 #ifdef SDL_PLATFORM_MACOS
@@ -7339,6 +7354,28 @@ static void ns_display_bridge_tick(void)
  * plumbing must follow its mode changes just as physical scanout hardware
  * would.  The path is reachable only under the default-off ATI aperture gate.
  */
+/* Serve a pending Console frame request from the retained ATI staging surface. The tick keeps
+ * the last good staging frame when a PixMap read is transient or torn; without this, such a
+ * bail-out also dropped the requested frame, and while the guest was busy (a held drag measured
+ * 3 s+, golden console stage) every capture returned "still initializing". Called only with no
+ * video lock held. Bound: used only for the two transient read exits (metadata read failed, or the
+ * PixMap changed mid-read); an unsupported format or a PixMap outside the ATI aperture still
+ * yields no frame, so a real scanout failure stays visible to capture clients. */
+static void ati_sample_retained_console_frame()
+{
+	if (!s_ati_native_scanout_active ||
+	    !s_console_frame_requested.load(std::memory_order_relaxed))
+		return;
+	SDL_LockMutex(sdl_update_video_mutex);
+	if (!SDL_MUSTLOCK(drv->s))
+		sample_console_frame_locked();
+	else if (SDL_LockSurface(drv->s)) {
+		sample_console_frame_locked();
+		SDL_UnlockSurface(drv->s);
+	}
+	SDL_UnlockMutex(sdl_update_video_mutex);
+}
+
 static bool ns_ati_native_scanout_tick(void)
 {
 	if (!MachineAtiAperturesEnabled() || !drv || !drv->s || !the_buffer_copy)
@@ -7365,7 +7402,7 @@ static bool ns_ati_native_scanout_tick(void)
 
     NsAtiPixmapMetadata metadata;
     if (!ns_ati_read_pixmap_metadata(&metadata))
-        return s_ati_native_scanout_active;
+        { ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
     const uint32 pm = metadata.pm;
     const uint8 *ph = metadata.header;
     const uint32 base = ns_ati_metadata_u32(ph);
@@ -7404,7 +7441,7 @@ static bool ns_ati_native_scanout_tick(void)
 	const bool has_live_indexed_clut = is_indexed8 &&
 	    ns_ati_read_live_clut(pm, indexed_clut, &indexed_clut_seed);
     if (!ns_ati_pixmap_metadata_unchanged(metadata))
-        return s_ati_native_scanout_active;
+        { ati_sample_retained_console_frame(); return s_ati_native_scanout_active; }
 	(void)has_live_indexed_clut;
 	(void)indexed_clut_seed;
 	/* These are the formats measured at the mechanism site. Bail loudly on
@@ -7530,17 +7567,7 @@ static bool ns_ati_native_scanout_tick(void)
 	}
 	if (unchanged) {
 		// A newly opened Console must be able to pull a static desktop.
-		if (s_ati_native_scanout_active &&
-		    s_console_frame_requested.load(std::memory_order_relaxed)) {
-			SDL_LockMutex(sdl_update_video_mutex);
-			if (!SDL_MUSTLOCK(drv->s))
-				sample_console_frame_locked();
-			else if (SDL_LockSurface(drv->s)) {
-				sample_console_frame_locked();
-				SDL_UnlockSurface(drv->s);
-			}
-			SDL_UnlockMutex(sdl_update_video_mutex);
-		}
+		ati_sample_retained_console_frame();
 		return true;
 	}
 

@@ -28,6 +28,8 @@ from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
 from sse2e import (fast_path, guest_software_update, install_ownership, install_patch_receipt, install_stall,
                    jit_native_map, native_nvram, newworld, session, shutdown_wait, uidump)
 from sse2e import modal_alert as uidump_modal_alert
+from sse2e.console_frame import RpcConsole
+from sse2e.session import powerdown_ack_count, reset_ack_count
 from sse2e.vnc import Vnc
 
 import run_newworld
@@ -3592,7 +3594,7 @@ def observe_one_start_copy(vnc: Vnc, ui: Path, proc: subprocess.Popen[str],
 
     # A fresh snapshot after a three-second pointer settle prevents a stale item
     # reference from turning the one permitted action into an unbounded click.
-    vnc._client.mouseMove(515, 384)
+    raw_pointer(vnc, 515, 384)
     time.sleep(3.0)
     prepress = uidump.snapshot(ui, timeout=SNAPSHOT_TIMEOUT)
     (artifacts / "installer-start-prepress-ui.json").write_text(
@@ -4021,7 +4023,7 @@ def authenticate_stopped_shutdown(proc: subprocess.Popen[str], boot_log: Path,
     if exit_code != 0:
         raise JourneyError(f"{label} process exited {exit_code} at stopped-disk inspection")
     text = boot_log.read_text(errors="replace")
-    if "[CUDA] authentic guest POWERDOWN acknowledged" not in text:
+    if powerdown_ack_count(text) < 1:
         raise JourneyError(f"{label} lacks authentic POWERDOWN acknowledgement")
     # NS_TERM_DUMP gates this sentinel; normal packaged POWERDOWN does not emit it.
     # Keep it mandatory for dump-armed/direct boots, but use the guest Cuda receipt
@@ -4201,6 +4203,44 @@ def vnc_port(log: Path) -> int:
     raise JourneyError("slot prefs did not publish a VNC port")
 
 
+def unique_rpc_socket(text: str, what: str) -> Path:
+    """The one C2.0 RPC endpoint this exact run's log announced (#29); see
+    `run_siliconsheep_install.packaged_rpc_socket`. A missing or repeated announcement is UNMEASURED."""
+    path = installer.packaged_rpc_socket(text)
+    if path is None:
+        raise JourneyUnmeasured(f"{what} log has no unique RPC listener")
+    return path
+
+
+def open_guest_console(endpoint: int | Path) -> Vnc | RpcConsole:
+    """A VNC client for a direct slot boot, or an RPC/SHM console for a packaged launch (#29).
+
+    The packaged launch names this process as the engine's console owner
+    (`--console-owner-pid`), which is what lets these RPCs through; `RpcConsole` exposes the
+    same click/capture/key calls as `Vnc`, so the install flow is unchanged.
+    """
+    if isinstance(endpoint, Path):
+        return installer.packaged_console(endpoint)
+    return Vnc(port=endpoint)
+
+
+def raw_pointer(console: Vnc | RpcConsole, x: int, y: int) -> None:
+    """Move the pointer to guest coordinates without canvas scaling, on either console."""
+    if isinstance(console, RpcConsole):
+        console._rpc.input_pointer(x, y)
+    else:
+        console._client.mouseMove(x, y)
+
+
+def raw_press(console: Vnc | RpcConsole) -> None:
+    """Press and release the primary button where the pointer is, on either console."""
+    if isinstance(console, RpcConsole):
+        console._rpc.input_button(0, 1)
+        console._rpc.input_button(0, 0)
+    else:
+        console._client.mousePress(1)
+
+
 # The direct slot-boot shutdown bound before #2502; it stays the base of the progress wait.
 SLOT_SHUTDOWN_BASE_S = 120.0
 
@@ -4217,8 +4257,13 @@ class StopTimeout(JourneyError):
 def wait_for_installer_endpoint(
     boot_log: Path, proc: subprocess.Popen[str], guest: GuestRelease, *,
     boot_log_pin: InstallerBootLogPin | None = None, installer_pid=None,
-) -> tuple[int, float]:
-    """Wait for the installer and confirm which endpoint belongs to its launch."""
+    rpc_console: bool = False,
+) -> tuple[int | Path, float]:
+    """Wait for the installer and confirm which endpoint belongs to its launch.
+
+    Returns the VNC port for a direct slot boot, or the RPC socket for a packaged launch
+    (`rpc_console`, #29), whose SDL3 Console opens no VNC listener.
+    """
 
     marker = f"[SYSV] osVersion=0x{guest.sysv}"
     options = {"read_log": boot_log_pin.read_text} if boot_log_pin else {}
@@ -4236,6 +4281,16 @@ def wait_for_installer_endpoint(
             boot_log, marker, SYSV_WAIT_TIMEOUT, proc, **options)
         if sysv is None:
             raise JourneyError(f"native installer did not reach {guest.name}")
+        if rpc_console:
+            socket_path = unique_rpc_socket(text, "native installer")
+            # Same refusal as the VNC arm: a changed listener or a lost log means the console
+            # would not belong to this launch.
+            if boot_log_pin is not None and unique_rpc_socket(
+                    boot_log_pin.read_text(), "installer ATA access-ring") != socket_path:
+                raise JourneyUnmeasured("installer ATA access-ring RPC listener changed")
+            if installer_pid is not None:
+                installer_pid()
+            return socket_path, sysv
         port = pinned_listener(text) if boot_log_pin else vnc_port(boot_log)
         ready = run_newworld.wait_for_socket(port, 20.0)
         # Refuse a changed listener or a lost log before opening a guest input channel.
@@ -4316,9 +4371,9 @@ def classify_host_power_sequence(text: str) -> dict[str, object]:
     kind = _HOST_POWER_REQUEST.match(lines[start]).group(1)
     tail = lines[start:]
 
-    def first(marker: str) -> int | None:
+    def first(*markers: str) -> int | None:
         for offset, line in enumerate(tail):
-            if line.startswith(marker):
+            if line.startswith(markers):
                 return start + offset + 1
         return None
 
@@ -4329,9 +4384,9 @@ def classify_host_power_sequence(text: str) -> dict[str, object]:
         "actionReady": first("[BOOT] action control ready"),
         "confirmSent": first("[BOOT] confirming stable Shut Down"),
         "dialogCleared": first("[BOOT] dialog cleared"),
-        "acknowledged": first("[CUDA] authentic guest POWERDOWN acknowledged"
-                              if kind == "shutdown" else
-                              "[CUDA] authentic guest RESET acknowledged"),
+        "acknowledged": first(*(session.POWERDOWN_ACK_MARKERS
+                                if kind == "shutdown" else
+                                session.RESET_ACK_MARKERS)),
     }
     # #2502: the emulator's own receipts for this request (request + heartbeat lines). A
     # missing receipt is UNPRINTED (older binary, NS_JIT_NO_HEARTBEAT, interpreter), not
@@ -4481,7 +4536,7 @@ def stop_installer_after_copy(
                 "supervisorExitCode": proc.poll(),
                 "hostSigsegv": None if shutdown_log is None else "SIGSEGV\n" in shutdown_log,
                 "authenticPowerdown": (None if shutdown_log is None else
-                                      "[CUDA] authentic guest POWERDOWN acknowledged" in shutdown_log),
+                                      powerdown_ack_count(shutdown_log) > 0),
                 "dumpDone": (None if shutdown_log is None else
                              "[DUMP-DONE] atexit dumps complete" in shutdown_log),
                 "error": str(shutdown_error) if shutdown_error is not None else None,
@@ -5144,6 +5199,9 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
     if packaged:
         adapter = owned or installer.siliconsheep.PackagedAcceptance(
             args.package_binary, work / "VMs", emulator=args.emulator)
+        # #29: this process drives the packaged guest over RPC/SHM, so it must be the engine's
+        # console owner. The app checks that this PID is its parent.
+        adapter.console_owner_pid = os.getpid()
         library = adapter.library
         if args.existing_vm_id is not None:
             vm_id = args.existing_vm_id
@@ -5263,9 +5321,10 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
     # #3245 review: this launch is THE installer boot (the only one that runs Mac OS Install);
     # the guest release is the runner's own argument, not a guess from a file name.
     INSTALLER_PATCH_CONTEXT = {"guestRelease": args.guest_release, "packaged": packaged}
-    port, sysv = wait_for_installer_endpoint(
-        boot_log, proc, guest, boot_log_pin=boot_log_pin, installer_pid=installer_pid)
-    vnc = Vnc(port=port)
+    endpoint, sysv = wait_for_installer_endpoint(
+        boot_log, proc, guest, boot_log_pin=boot_log_pin, installer_pid=installer_pid,
+        rpc_console=packaged)
+    vnc = open_guest_console(endpoint)
     try:
         if installer_pid is not None:
             installer_pid()
@@ -6953,7 +7012,7 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
             for x, y in waypoints:
                 vnc.pointer_move(x, y)
                 time.sleep(0.2)
-            vnc._client.mousePress(1)
+            raw_press(vnc)
 
             # Waiting for the confirmation is a CONVERGENCE, not one sleep and one look. The old
             # code slept 2.0s, took a single snapshot, and failed the run outright -- and it failed
@@ -6988,7 +7047,7 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
                     elif now - drive_setup_front_since >= 5.0:
                         vnc.pointer_move(initialize_x, initialize_y)
                         time.sleep(0.2)
-                        vnc._client.mousePress(1)
+                        raw_press(vnc)
                         drive_setup_front_since = None
                 else:
                     drive_setup_front_since = None
@@ -7214,12 +7273,17 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
             raise JourneyError("packaged target reached Finder but installed role was not committed")
         assert_iso_free_atapi(target_text, "packaged target validation", require_summary=False)
     target_pid = owned_pid(target_proc, target_log)
-    target_port = vnc_port(target_log)
-    if not run_newworld.wait_for_socket(target_port, 20.0):
-        raise JourneyError("installed target did not expose its VNC endpoint")
+    if packaged:
+        # #29: the packaged target's SDL3 Console has no VNC listener; drive it over RPC/SHM.
+        target_endpoint: int | Path = unique_rpc_socket(
+            target_log.read_text(errors="replace"), "installed target")
+    else:
+        target_endpoint = vnc_port(target_log)
+        if not run_newworld.wait_for_socket(target_endpoint, 20.0):
+            raise JourneyError("installed target did not expose its VNC endpoint")
     if target_pid is not None:
         target_pid()
-    target_vnc = Vnc(port=target_port)
+    target_vnc = open_guest_console(target_endpoint)
     try:
         if target_pid is not None:
             target_pid()
@@ -7274,9 +7338,9 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
         lifecycle.observe("post-restart-target", "software-update-schedule-off")
         first_target_final = target_log.read_text(errors="replace")
         restart_final = relaunched_log.read_text(errors="replace")
-        if first_target_final.count("[CUDA] authentic guest RESET acknowledged") < 1:
+        if reset_ack_count(first_target_final) < 1:
             raise JourneyError("target boot lacks authentic RESET acknowledgement")
-        if restart_final.count("[CUDA] authentic guest POWERDOWN acknowledged") < 1:
+        if powerdown_ack_count(restart_final) < 1:
             raise JourneyError("post-Restart target lacks authentic POWERDOWN acknowledgement")
         for label, final_text in (("target", first_target_final), ("restart", restart_final)):
             assert_iso_free_atapi(final_text, f"{label} target", require_summary=True)
@@ -7307,7 +7371,7 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
         stop_packaged_boundary(vm_home, mutated_proc, mutated_log, artifacts, "mutated-target",
                                owned_pid=owned_pid(mutated_proc, mutated_log))
         mutated_final = mutated_log.read_text(errors="replace")
-        if "[CUDA] authentic guest POWERDOWN acknowledged" not in mutated_final:
+        if powerdown_ack_count(mutated_final) < 1:
             raise JourneyError("mutated state B boot lacks authentic POWERDOWN acknowledgement")
         assert_iso_free_atapi(mutated_final, "mutated state B boot", require_summary=True)
 
@@ -7338,7 +7402,7 @@ def _main(raw_argv: list[str], parser: argparse.ArgumentParser,
                                "restored-target",
                                owned_pid=owned_pid(restored_proc, restored_log))
         restored_final = restored_log.read_text(errors="replace")
-        if "[CUDA] authentic guest POWERDOWN acknowledged" not in restored_final:
+        if powerdown_ack_count(restored_final) < 1:
             raise JourneyError("restored state A boot lacks authentic POWERDOWN acknowledgement")
         assert_iso_free_atapi(restored_final, "restored state A boot", require_summary=True)
         stopped_proc, stopped_log = restored_proc, restored_log

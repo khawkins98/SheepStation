@@ -430,6 +430,61 @@ fn build_newworld_preflight_command(
     Ok(command)
 }
 
+/// The process the engine authorises for console input and frame RPCs (`NS_CONSOLE_OWNER_PID`,
+/// checked by `rpc_server.cpp` against the Unix-socket peer). Normally this app. A `ui-test`
+/// acceptance `launch --console-owner-pid` hands it to the harness that spawned the acceptance
+/// process (#29), so the golden install stage can drive the guest over RPC input and SHM frames
+/// now that the SDL3 Console opens no VNC listener.
+/// Bound: compiled only with `ui-test`, settable once, and only to this process's own parent
+/// (see `acceptance_console_owner`), so shipping builds always name this app. It does not widen
+/// the engine's same-UID check, and it does not authorise any process other than that parent.
+#[cfg(feature = "ui-test")]
+static CONSOLE_OWNER_OVERRIDE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+fn console_owner_pid() -> u32 {
+    #[cfg(feature = "ui-test")]
+    if let Some(pid) = CONSOLE_OWNER_OVERRIDE.get() {
+        return *pid;
+    }
+    std::process::id()
+}
+
+/// Parses `--console-owner-pid PID` for acceptance `launch`. Refused outside `ui-test` builds and
+/// for any PID other than this process's parent (the harness that spawned it).
+fn acceptance_console_owner(args: &[String]) -> Result<Option<u32>, String> {
+    let Some(text) = args
+        .windows(2)
+        .find(|pair| pair[0] == "--console-owner-pid")
+        .map(|pair| pair[1].clone())
+    else {
+        if args.iter().any(|arg| arg == "--console-owner-pid") {
+            return Err("--console-owner-pid requires a PID".to_string());
+        }
+        return Ok(None);
+    };
+    let pid: u32 = text
+        .parse()
+        .map_err(|_| format!("--console-owner-pid: not a PID: {text}"))?;
+    check_console_owner_pid(pid, std::os::unix::process::parent_id())?;
+    #[cfg(feature = "ui-test")]
+    {
+        Ok(Some(pid))
+    }
+    #[cfg(not(feature = "ui-test"))]
+    {
+        Err("--console-owner-pid is available only in ui-test builds".to_string())
+    }
+}
+
+fn check_console_owner_pid(pid: u32, parent: u32) -> Result<(), String> {
+    if pid == 0 || pid != parent {
+        return Err(format!(
+            "--console-owner-pid {pid} must be the acceptance process's parent ({parent})"
+        ));
+    }
+    Ok(())
+}
+
 fn apply_console_transport_to_sheep_command(
     command: &mut Command,
     transport: vm::ConsoleTransport,
@@ -441,7 +496,7 @@ fn apply_console_transport_to_sheep_command(
                 .arg("--setenv")
                 .arg("NS_CONSOLE_MANAGED=1")
                 .arg("--setenv")
-                .arg(format!("NS_CONSOLE_OWNER_PID={}", std::process::id()))
+                .arg(format!("NS_CONSOLE_OWNER_PID={}", console_owner_pid()))
                 .arg("--setenv")
                 .arg("NS_SDL_HIDE_WINDOW=0");
             if !window_title.is_empty() {
@@ -649,6 +704,29 @@ fn build_native_newworld_command_with_transport(
 }
 
 const SINGLE_DISK_OWNER_ENV: &str = "NS_EXTFS_SINGLE_DISK_OWNER";
+/// Whether the app opts eligible Macs into the single-owner Shared Folder driver by default.
+/// Off since rc.1 testing (#29 golden): on an installed 9.2.2 Mac with its CD drive attached,
+/// Apple's `.AppleCD` driver already occupies unit 62, the single-owner install refuses and the
+/// Unix volume never mounts, while the classic free-slot path works. An explicit or inherited
+/// `NS_EXTFS_SINGLE_DISK_OWNER=1` still opts in. Re-enable only once single-owner copes with an
+/// occupied unit 62 (tracked separately).
+const SINGLE_DISK_OWNER_APP_DEFAULT: bool = false;
+
+// Test-only: lets the eligibility tests keep exercising the (currently disabled) default opt-in
+// rules on their own thread. Shipping builds read SINGLE_DISK_OWNER_APP_DEFAULT directly.
+#[cfg(test)]
+thread_local! {
+    static SINGLE_DISK_OWNER_DEFAULT_OVERRIDE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn single_disk_owner_app_default() -> bool {
+    #[cfg(test)]
+    if let Some(value) = SINGLE_DISK_OWNER_DEFAULT_OVERRIDE.with(|cell| cell.get()) {
+        return value;
+    }
+    SINGLE_DISK_OWNER_APP_DEFAULT
+}
 
 /// Derive only the installed native boot's Shared Folder policy. Preflight and
 /// installer commands keep their original inputs; engine admission still checks
@@ -722,6 +800,7 @@ fn installed_shared_folder_boot_env(
         && connected
         && classic_armed
         && unit62_enabled
+        && single_disk_owner_app_default()
     {
         vars.insert(SINGLE_DISK_OWNER_ENV.into(), "1".into());
     }
@@ -8044,7 +8123,8 @@ fn acceptance_emit(payload: serde_json::Value) {
 
 /// Explicit non-GUI surface for #475's packaged lifecycle gate. It calls the same production
 /// create/launch/restart/mark-installed functions as Tauri commands, but keeps all VM state under
-/// a caller-supplied isolated library. Guest interaction remains VNC + authentic ADB.
+/// a caller-supplied isolated library. Guest interaction is authentic ADB, driven over RPC input
+/// and SHM frames when a ui-test `launch` names the harness as console owner (#29).
 fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
     let command = args.first().ok_or(
         "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
@@ -8421,6 +8501,13 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
         "launch" => {
             let id = acceptance_arg(args, "--id")?;
             let env_vars = acceptance_env(args)?;
+            // #29: optional, ui-test only; see CONSOLE_OWNER_OVERRIDE.
+            if let Some(_pid) = acceptance_console_owner(args)? {
+                #[cfg(feature = "ui-test")]
+                CONSOLE_OWNER_OVERRIDE
+                    .set(_pid)
+                    .map_err(|_| "console owner already set".to_string())?;
+            }
             let inspector = Arc::new(Mutex::new(HashMap::new()));
             let mut running = HashMap::new();
             let next_run_id = Arc::new(AtomicU64::new(1));
@@ -11914,6 +12001,21 @@ sys.exit(cli.main(sys.argv[1:]))
         profile_from_json(fields)
     }
 
+    /// Turns the app's single-owner default on for this test thread, so the eligibility rules
+    /// stay covered while the shipped default is off (#29 golden).
+    struct OwnerDefaultOn;
+    impl OwnerDefaultOn {
+        fn new() -> Self {
+            super::SINGLE_DISK_OWNER_DEFAULT_OVERRIDE.with(|cell| cell.set(Some(true)));
+            Self
+        }
+    }
+    impl Drop for OwnerDefaultOn {
+        fn drop(&mut self) {
+            super::SINGLE_DISK_OWNER_DEFAULT_OVERRIDE.with(|cell| cell.set(None));
+        }
+    }
+
     fn shared_owner_app_env(rom: &super::vm::MediaRom) -> HashMap<String, String> {
         let mut vars = super::media_rom_env(rom).unwrap();
         vars.insert("NS_M18_DISK_CLASSIC".into(), "1".into());
@@ -11965,7 +12067,30 @@ sys.exit(cli.main(sys.argv[1:]))
     }
 
     #[test]
+    fn single_owner_default_is_off_but_explicit_optin_is_honoured() {
+        // #29 golden: on an installed 9.2.2 Mac with its CD drive attached, `.AppleCD` holds
+        // unit 62 and the single-owner install refuses, so the app must not opt in by default.
+        assert!(!super::SINGLE_DISK_OWNER_APP_DEFAULT);
+        let rom = rom_receipt_fixture().selection;
+        let profile = shared_owner_app_profile(serde_json::json!({}));
+        let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
+        let vars = shared_owner_app_env(&rom);
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            shared_owner_app_values(&shared_owner_app_command(&profile, &pf, Some(&rom), &vars, &HashMap::new())),
+            none
+        );
+        let mut explicit = vars.clone();
+        explicit.insert(super::SINGLE_DISK_OWNER_ENV.into(), "1".into());
+        assert_eq!(
+            shared_owner_app_values(&shared_owner_app_command(&profile, &pf, Some(&rom), &explicit, &HashMap::new())),
+            ["1"]
+        );
+    }
+
+    #[test]
     fn shared_owner_app_connected_empty_and_startup_work_emit_one_wrapper_optin() {
+        let _default_on = OwnerDefaultOn::new();
         let rom = rom_receipt_fixture().selection;
         let inherited = HashMap::new();
         for work in [false, true] {
@@ -12026,6 +12151,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_disconnect_and_reconnect_use_current_enforced_prefs() {
+        let _default_on = OwnerDefaultOn::new();
         let profile = shared_owner_app_profile(serde_json::json!({}));
         let rom = rom_receipt_fixture().selection;
         let vars = shared_owner_app_env(&rom);
@@ -12051,6 +12177,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_explicit_then_parent_then_default_precedence_preserves_optouts() {
+        let _default_on = OwnerDefaultOn::new();
         let profile = shared_owner_app_profile(serde_json::json!({}));
         let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
         let rom = rom_receipt_fixture().selection;
@@ -12140,6 +12267,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_does_not_generate_optin_outside_the_exact_installed_contract() {
+        let _default_on = OwnerDefaultOn::new();
         let rom = rom_receipt_fixture().selection;
         let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
         let vars = shared_owner_app_env(&rom);
@@ -12210,6 +12338,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_historical_missing_target_keeps_the_qualified_922_contract() {
+        let _default_on = OwnerDefaultOn::new();
         let rom = rom_receipt_fixture().selection;
         let vars = shared_owner_app_env(&rom);
         let connected = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
@@ -12280,6 +12409,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_conflicting_rom_inputs_cannot_generate_an_optin() {
+        let _default_on = OwnerDefaultOn::new();
         let profile = shared_owner_app_profile(serde_json::json!({}));
         let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
         let rom = rom_receipt_fixture().selection;
@@ -12320,6 +12450,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_does_not_change_preflight_installer_legacy_or_newclassic_builders() {
+        let _default_on = OwnerDefaultOn::new();
         let dir = Path::new("/tmp/test.sheepvm");
         let vars = shared_owner_app_env(&rom_receipt_fixture().selection);
         let commands = [
@@ -15734,6 +15865,41 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn console_owner_pid_must_be_the_parent_process() {
+        assert!(check_console_owner_pid(4242, 4242).is_ok());
+        assert!(check_console_owner_pid(4241, 4242).is_err());
+        assert!(check_console_owner_pid(0, 0).is_err());
+    }
+
+    #[test]
+    fn acceptance_console_owner_is_optional_and_validated() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(acceptance_console_owner(&args(&["--id", "x"])).unwrap(), None);
+        assert!(acceptance_console_owner(&args(&["--id", "x", "--console-owner-pid"])).is_err());
+        assert!(acceptance_console_owner(&args(&["--console-owner-pid", "abc"])).is_err());
+        // Any PID other than this test process's parent is refused in every build.
+        let not_parent = (std::os::unix::process::parent_id() + 1).to_string();
+        assert!(acceptance_console_owner(&args(&["--console-owner-pid", &not_parent])).is_err());
+    }
+
+    #[test]
+    fn acceptance_console_owner_parent_is_accepted_only_in_ui_test_builds() {
+        let parent = std::os::unix::process::parent_id().to_string();
+        let args = vec!["--console-owner-pid".to_string(), parent.clone()];
+        let result = acceptance_console_owner(&args);
+        #[cfg(feature = "ui-test")]
+        assert_eq!(result.unwrap(), Some(parent.parse::<u32>().unwrap()));
+        #[cfg(not(feature = "ui-test"))]
+        assert!(result.unwrap_err().contains("only in ui-test builds"));
+    }
+
+    #[test]
+    fn console_owner_defaults_to_this_app() {
+        // The override is never set in unit tests, so the engine is told to trust this process.
+        assert_eq!(console_owner_pid(), std::process::id());
+    }
+
     use super::*;
 
     #[test]

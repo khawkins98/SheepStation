@@ -137,6 +137,23 @@ int main() {
  assert(control.planned(browse.sequence,proposal,NS_RESIZE_READY));
  auto chosen=control.request(2,browse.sequence,832,624,5140);
  assert(chosen.phase==NS_RESIZE_QUEUED && chosen.mode==23 && chosen.target_bits==32);
+ // #29 golden: a manual pick fits the guest inside the current window, so the host window must
+ // not follow the new mode while that transaction (or its async redraw) is in flight.
+ assert(chosen.manual_choice && control.keeps_host_window(5141));
+ assert(control.begin(chosen.sequence,5150));
+ control.begun(5151); control.step(NS_RESIZE_DEFERRED,5160);
+ assert(control.keeps_host_window(5161));
+ control.step(NS_RESIZE_COMPLETING,5170); control.finish(0,5180);
+ assert(control.snapshot().phase==NS_RESIZE_COMPLETE);
+ assert(control.keeps_host_window(5180+1000000));     // late redraw inside the 2 s grace
+ assert(!control.keeps_host_window(5180+3000000));    // a later guest-initiated change is free
+ // Nearest-fit ("Change Resolution", no explicit size) still lets the window follow.
+ auto nearest=control.request(1,0,1024,768,6000000);
+ proposal=nearest; proposal.current_mode=6; proposal.current_depth=130;
+ proposal.mode=0x19; proposal.depth=130; proposal.target_width=1024; proposal.target_height=768;
+ assert(control.planned(nearest.sequence,proposal,NS_RESIZE_READY));
+ auto fit=control.request(2,nearest.sequence,0,0,6000010);
+ assert(fit.phase==NS_RESIZE_QUEUED && !fit.manual_choice && !control.keeps_host_window(6000011));
  NSNativeDisplayMode v[] = {
   {6,640,480,60u<<16,0x6465636c,150,7,130,2560,32,16,3,8,0,0,480,640,0,0},
   {0x10,800,600,60u<<16,0x6465636c,182,1,130,3328,32,16,3,8,0,0,600,800,0,0},

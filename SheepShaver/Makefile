@@ -350,7 +350,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_chrp_transition_custody test_chrp_transition_preexec test_ss_slot_retain \
 	    test_qemu_postret_wiring test_vm_caller_continuation test_vm_execution_map \
 	    test_vm_execution_map_sheep_wiring test_ui_auth test_selection_auth test_bridge_operands test_checkload_emulop_guard test_mem_scan_safe test_process_census \
-	    test_hle_guest_span test_clip_font_map test_clip_import_queue test_product_hle_buffers test_extfs_metadata_apfs test_extfs_save_trace test_extfs_probe_closes test_disk_probe_forks test_extfs_delete_open test_shared_disk_owner test_native_pointer_trace test_sdl3_audio_guest_blocks test_shutdown_dialog_ready test_quiet_shutdown test_power_request_retry \
+	    test_hle_guest_span test_clip_font_map test_clip_import_queue test_product_hle_buffers test_extfs_metadata_apfs test_extfs_save_trace test_extfs_probe_closes test_disk_probe_forks test_extfs_delete_open test_extfs_pb_safety test_shared_disk_owner test_native_pointer_trace test_sdl3_audio_guest_blocks test_shutdown_dialog_ready test_quiet_shutdown test_power_request_retry \
 	    test_fmc_lanes_core test_saverec_return \
 	    test_sigsegv_fault_path test_cpu_fault_null_snapshot \
 	    test_ramtop_band_guard \
@@ -686,6 +686,18 @@ test-jit-invalidation-profile:
 	trap 'rm -f "$$profile_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -I src/include -o "$$profile_test" \
 		src/jit_invalidation_profile_test.cpp && "$$profile_test"
+
+# InterruptFlags RMW helpers (src/Unix/interrupt_flag_atomics.h): threads own
+# disjoint bits and or/and them; a lost or revived bit is a lost interrupt.
+# Built -O2 with the helpers forced out of line so each RMW stays a real call.
+# A separate prerequisite line keeps the long test-jit list untouched.
+.PHONY: test-interrupt-flag-atomics
+test-jit: test-interrupt-flag-atomics
+test-interrupt-flag-atomics:
+	@ifa_test="$$(mktemp -t ss-interrupt-flag-atomics.XXXXXX)"; \
+	trap 'rm -f "$$ifa_test"' EXIT; \
+	c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I src -o "$$ifa_test" \
+		src/interrupt_flag_atomics_test.cpp && "$$ifa_test"
 
 test-phase-ledger-state:
 	@phase_test="$$(mktemp -t ss-phase-ledger-state.XXXXXX)"; \

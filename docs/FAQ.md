@@ -270,7 +270,9 @@ whole disk.
 Access is live, so use a dedicated folder: changes and deletions on the Mac immediately affect the
 files on your computer, and symlinks inside it may lead elsewhere. Change or disconnect it only
 while the Mac is shut down. Ordinary data files work; don't rely on Classic resource forks or
-Finder metadata surviving.
+Finder metadata surviving. Mac OS 9 cannot describe a file larger than about 2 GiB, so such a file shows
+as locked and just under 2 GiB long, and the Mac can read only that first part of it and cannot
+change it.
 
 ### How do I safely back up or restore a NewWorld Mac?
 

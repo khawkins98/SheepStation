@@ -697,9 +697,11 @@ class SourceContractTest(unittest.TestCase):
         # spot values an independent reader can check against extfs_defs.h
         self.assertEqual(derived['kFSMGetVolInfo'], (64, 122))
         self.assertEqual(derived['kFSMGetCatInfo'], (108, 108))
-        self.assertEqual(derived['kFSMGetFileInfo'], (80, 108))
+        # HFileParam ends at ioFlMdDat (80); 80..107 are CInfoPBRec-only.
+        self.assertEqual(derived['kFSMGetFileInfo'], (80, 80))
         self.assertEqual(derived['kFSMClose'], (26, 26))
-        self.assertEqual(derived['kFSMGetVol'], (0, 0))
+        # Non-HFS PBGetVol reads ioNamePtr and writes ioVRefNum of its IOParam.
+        self.assertEqual(derived['kFSMGetVol'], (24, 24))
 
     def test_unix_finfo_uses_typed_scalars(self):
         unix_extfs = strip_comments((SHARED / 'Unix' / 'extfs_unix.cpp').read_text(encoding='latin-1'))

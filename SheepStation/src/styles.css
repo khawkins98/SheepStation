@@ -700,7 +700,7 @@ body {
 .faq-panel__body ul { margin: 0 0 var(--ss-space-sm); padding-left: 20px; }
 .faq-panel__body li { margin-bottom: 4px; }
 
-/* Unified Software Library modal (sized to breathe cleanly inside the 560x440 Library window) */
+/* Unified Software Library modal (width capped at 720px and to the Library window) */
 .catalog-panel {
   width: min(720px, calc(100vw - 20px));
   max-height: min(calc(100vh - 20px), 720px);

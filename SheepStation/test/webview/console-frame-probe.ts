@@ -157,7 +157,7 @@ export function rgbaRegionRms(left: ArrayLike<number>, right: ArrayLike<number>)
  * that grid; otherwise returns full intrinsic resolution or a `cropBox` in 640x480
  * guest coordinates.
  */
-export async function captureSdl3FramePixels(
+async function captureSdl3FramePixelsOnce(
   vmId: string,
   options: {
     targetWidth?: number;
@@ -253,4 +253,25 @@ export async function captureSdl3FramePixels(
     }
     return result;
   });
+}
+
+/**
+ * Captures the live SDL3 Console frame, retrying while the engine reports the SHM frame as
+ * still being published ("display frame is still initializing"). That is a normal transient
+ * while the guest redraws (for example mid-drag); the app itself retries only once after 50 ms.
+ * Bound: only that message is retried, for at most 2 s; every other error fails immediately.
+ */
+export async function captureSdl3FramePixels(
+  vmId: string,
+  options: Parameters<typeof captureSdl3FramePixelsOnce>[1] = {},
+): Promise<GuestFramePixelSample> {
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    try {
+      return await captureSdl3FramePixelsOnce(vmId, options);
+    } catch (error) {
+      if (!String(error).includes("still initializing") || Date.now() >= deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 }
