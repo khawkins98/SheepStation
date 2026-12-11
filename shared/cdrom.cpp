@@ -1301,3 +1301,25 @@ void CDROMInterrupt(void)
 	
 	mount_mountable_volumes();
 }
+
+int CDROMVolumeCount(void)
+{
+	return (int)drives.size();
+}
+
+bool CDROMVolumePathAt(int index, char *path_out, size_t cap, bool *mounted_out)
+{
+	if (index < 0 || (size_t)index >= drives.size())
+		return false;
+	const cdrom_drive_info &info = drives[(size_t)index];
+	if (mounted_out)
+		*mounted_out = (info.fh != NULL && !info.mount_non_hfs ? SysIsDiskInserted(info.fh) : info.fh != NULL);
+	if (path_out && cap > 0) {
+		const char *p = info.fh ? SysGetFilePath(info.fh) : NULL;
+		if (p)
+			snprintf(path_out, cap, "%s", p);
+		else
+			path_out[0] = '\0';
+	}
+	return true;
+}

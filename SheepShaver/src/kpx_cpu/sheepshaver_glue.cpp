@@ -47,6 +47,8 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "macos_util.h"
 #include "machine_profile.h"
 #include "vm_sleep.h"
+#include "cpu_mmu_snapshot.h"
+#include "vm_snapshot_runtime.h"
 #include "ns_sysinfo_prefix.h"
 #include "newworld_ram_capacity.h"
 #include "pseudo_kernel.h"   /* #2847 PK-0 */
@@ -91,6 +93,11 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "nvram_native_wire.h"
 #include "trampoline_ofci_shim.h"	// NS_M18 S2b T2: guest-callable r5 OF-CI marshalling shim
 #include "openfirmware_ci.h"	// NS_M18 S2b T4: OF-CI callback + Core99 DT context
+
+extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms);
+static constexpr uint16 M68K_GUEST_HIBERNATE_OPCODE = 0xfe7fu;
+static constexpr uint32 NS_GUEST_HIBERNATE_MAGIC = 0x4e534842u;    /* 'NSHB' */
+static constexpr uint32 NS_GUEST_HIBERNATE_REPLY_OK = 0x4e534f4bu; /* 'NSOK' */
 #include "ofci_claim_epoch_observer.h"
 #include "nk_integrity_observer.h"
 #include "nk_window_guard.h"          // #1882: NS_M18_NK_WINDOW_GUARD planning/classification
@@ -148,6 +155,9 @@ static void ns_pcdiag_fault_prepare(uint32 sp);
 #include <thread>    /* #2975 NS_TEST_HOST_QUIT_DEPTH fixture's requester thread */
 #include <utility>
 #include <sys/mman.h>
+#if !defined(_WIN32)
+#include <sys/shm.h>
+#endif
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -3115,6 +3125,23 @@ int sheepshaver_cpu::try_fline_emulop_bridge()
 		}
 	}
 
+	if (opc == M68K_GUEST_HIBERNATE_OPCODE &&
+	    gpr(8) == NS_GUEST_HIBERNATE_MAGIC &&
+	    MachineProfileIsNewWorld()) {
+		const uint32 op = gpr(9);
+		if (op == 0u) {
+			gpr(8) = NS_GUEST_HIBERNATE_REPLY_OK;
+		} else if (op == 1u) {
+			ns_rpc_schedule_guest_hibernate(150u);
+			fprintf(stderr, "[HIBERNATE] guest-request accepted (deferred_ms=150)\n");
+			fflush(stderr);
+			gpr(8) = NS_GUEST_HIBERNATE_REPLY_OK;
+		} else {
+			gpr(8) = 0u;
+		}
+		return 1;
+	}
+
 	if (opc < M68K_EMUL_BREAK || opc >= (uint16)(M68K_EMUL_BREAK + OP_MAX))
 		return 0;                              // genuine F-line (e.g. FPU) -> run the builder
 	const uint32 emul_op = opc - M68K_EMUL_BREAK;
@@ -4787,6 +4814,9 @@ static bool ns_m18_hwinfo_publish(const char *why, uint32 sdr1)
  * consumer can safely use the live producer record.
  * [POKE-LEDGER: DIAGNOSTIC coherence bridge; all copied bits are guest-produced.]
  */
+static uint16 g_ns_ipl_mirror_last_live = 0;
+static uint16 g_ns_ipl_mirror_last_forge = 0;
+
 static void ns_m18_hnfo_pending_mirror(uint32 sdr1)
 {
 	static const bool s_enabled = MachineEnvFlag("NS_M18_HNFO_PENDING_MIRROR");
@@ -5459,7 +5489,6 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		if (s_ipl_mirror) {
 			const uint32 live_edp  = ns_nk_live_kdp_base(sdr1_reg()) + 0x1000;
 			const uint32 forge_edp = (uint32)KernelDataAddr + 0x1000;
-			static uint16 s_last_live = 0, s_last_forge = 0;
 			static int s_n = 0;
 			const uint16 l = (uint16)ReadMacInt16(live_edp  + 0x70);
 			const uint16 f = (uint16)ReadMacInt16(forge_edp + 0x70);
@@ -5469,30 +5498,30 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 			/* #1620 T4: count this visit and which copy (if any) it takes, split by redirect
 			 * phase, with a self-copy flag. No-op unless NS_M18_EDP_REDIRECT is armed. */
 			const int ipl_site =
-				(l != s_last_live && l != f) ? NS_EDP_IPL_MIRROR_DEC_LIVE_TO_FORGE :
-				(f != s_last_forge && f != l) ? NS_EDP_IPL_MIRROR_DEC_FORGE_TO_LIVE : -1;
+				(l != g_ns_ipl_mirror_last_live && l != f) ? NS_EDP_IPL_MIRROR_DEC_LIVE_TO_FORGE :
+				(f != g_ns_ipl_mirror_last_forge && f != l) ? NS_EDP_IPL_MIRROR_DEC_FORGE_TO_LIVE : -1;
 			ns_edp_redirect_note_ipl_mirror(0, ipl_site, live_edp + 0x70, forge_edp + 0x70);
 			/* WP3 stage 1 tests only these two writes. Keep the comparison and
 			 * direction above and the actual-read history below, even when skipped.
 			 * RFI still transports NK posts. This does not establish redundancy
 			 * beyond the measured arm, and any observed difference falsifies removal. */
 			if (!ns_wp3_no_dec_ipl_copy()) {
-				if (l != s_last_live && l != f) {              /* the NK posted */
+				if (l != g_ns_ipl_mirror_last_live && l != f) {              /* the NK posted */
 					WriteMacInt16(forge_edp + 0x70, l);
 					if (s_n++ < 8)
 						fprintf(stderr, "[IPL-MIRROR] NK post %04x: live(%08x) -> forge(%08x) "
 						        "(the emulator can now SEE the level)\n", l, live_edp + 0x70, forge_edp + 0x70);
-					s_last_forge = l;
-				} else if (f != s_last_forge && f != l) {      /* the 68k side retired it */
+					g_ns_ipl_mirror_last_forge = l;
+				} else if (f != g_ns_ipl_mirror_last_forge && f != l) {      /* the 68k side retired it */
 					WriteMacInt16(live_edp + 0x70, f);
 					if (s_n++ < 8)
 						fprintf(stderr, "[IPL-MIRROR] 68k retire %04x: forge(%08x) -> live(%08x) "
 						        "(OP_IRQ cleared the post)\n", f, forge_edp + 0x70, live_edp + 0x70);
-					s_last_live = f;
+					g_ns_ipl_mirror_last_live = f;
 				}
 			}
-			s_last_live = (uint16)ReadMacInt16(live_edp  + 0x70);
-			s_last_forge = (uint16)ReadMacInt16(forge_edp + 0x70);
+			g_ns_ipl_mirror_last_live = (uint16)ReadMacInt16(live_edp  + 0x70);
+			g_ns_ipl_mirror_last_forge = (uint16)ReadMacInt16(forge_edp + 0x70);
 		}
 		/* #314: bridge only the guest-produced Hnfo runtime pending pair for the
 		 * exact secondary-handler A/B.  Independent of the IPL cell bridge above. */
@@ -21983,6 +22012,62 @@ void init_emul_ppc(void)
 
 	// Initialize main CPU emulator
 	ns_cpu_create_and_install();
+	if (ss_snapshot_is_restoring()) {
+		/* Cold-Init Skip for VM snapshot restore: perform ONLY host-side
+		 * backing reservations and host exception/supervisor table setup.
+		 * Never write guest RAM/lowmem/KDP/ECB/IRP/trampoline/OF-CI/XLM or
+		 * cold CPU registers; canonical state is restored in emul_ppc(). */
+		if (MachineProfileIsNewWorld()) {
+			const uint32 kdp = KernelDataAddr;
+			const uint32 sub_kdp_size = 0x8000;
+			const uint32 shmem_base = kdp & ~0x3FFF;
+			const uint32 sub_kdp_base = shmem_base - sub_kdp_size;
+			static NewWorldPersistentMapping restore_sub_kdp = {};
+			ensure_newworld_mapping(&restore_sub_kdp, sub_kdp_base, sub_kdp_size, "sub-KDP");
+
+			const uint32 htab_size = 0x10000;
+			const uint32 htab_base = kdp + 0x2000;
+			static NewWorldPersistentMapping restore_htab = {};
+			ensure_newworld_mapping(&restore_htab, htab_base, htab_size, "HTAB");
+
+			const uint32 page_count = RAMSize / 4096;
+			const uint32 pgdesc_size = (page_count * 4 + 0xFFF) & ~0xFFF;
+			const uint32 kmem_base = (sub_kdp_base - pgdesc_size) & ~0xFFFF;
+			static NewWorldPersistentMapping restore_pgdesc = {};
+			ensure_newworld_mapping(&restore_pgdesc, kmem_base, sub_kdp_base - kmem_base, "page-descriptor");
+			extern uint32 g_ss_restore_kmem_base;
+			extern uint32 g_ss_restore_shmem_base;
+			extern uint32 g_ss_restore_htab_base;
+			g_ss_restore_kmem_base = kmem_base;
+			g_ss_restore_shmem_base = shmem_base;
+			g_ss_restore_htab_base = htab_base;
+
+			if (MachineFrontierGate("NS_NW_SC_SURFACE"))
+				g_exc_entry_table.syscall_entry = NW_SYSCALL_ENTRY_DEFAULT;
+			if (exc_dec_published_enabled())
+				g_exc_entry_table.interrupt_entry = NW_INTERRUPT_PUBLISHED_DEFAULT;
+			exc_entry_table_apply_env_override();
+			if (MachineFrontierGate("NS_NW_FE1F_SURFACE"))
+				g_exc_entry_table.program_entry = NW_PROGRAM_ENTRY_DEFAULT;
+			if (NkSupervisorEnabled()) {
+				g_exc_entry_table.interrupt_entry = 0;
+				g_exc_entry_table.external_entry  = 0;
+				g_exc_entry_table.syscall_entry   = 0;
+				g_exc_entry_table.program_entry   = 0;
+				const bool dec_deliver = !MachineEnvFlag("NS_M18_DEC_DELIVER_OFF");
+				VirtClockSuppressHostDEC(!dec_deliver);
+				EventSchedulerYield(true);
+			}
+		}
+#if ENABLE_MON
+		mon_add_command("regs", dump_registers, "regs                     Dump PowerPC registers\n");
+		mon_add_command("log", dump_log, "log                      Dump PowerPC emulation log\n");
+#endif
+#if EMUL_TIME_STATS
+		emul_start_time = clock();
+#endif
+		return;
+	}
 	ppc_cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)ROMBase + 0x30d000));
 	ppc_cpu->set_register(powerpc_registers::GPR(4), any_register(KernelDataAddr + 0x1000));
 	// NS_NW_TRAMPOLINE (New World parcels probe, default off): the parcels nanokernel expects the
@@ -23542,29 +23627,36 @@ void emul_ppc(uint32 entry)
 #if 0
 	ppc_cpu->start_log();
 #endif
-	/* NS_M18 S2b T3: when the CHRP launch seam is armed (the T1 loader placed the
-	 * real MacOS.elf under the gate), enter at the Trampoline ELF entry (0x20f078)
-	 * instead of the forge's NanoKernelEntry. Default-OFF: not armed, byte-identical. */
-	if (g_s2b_launch_armed) {
-		fprintf(stderr, "[S2B-LAUNCH] entering Trampoline at 0x%08x (forge entry 0x%08x bypassed)\n",
-		        g_s2b_launch_entry, entry);
-		entry = g_s2b_launch_entry;
-	}
-	/* #2847 PK-0: newclassic never enters the NanoKernel (ROMBase+0x310000).
-	 * The host has already built the kernel pages (InitAll); here it places the
-	 * emulator image in the arena and enters it the way InitEmulator's rfi does,
-	 * at LA_EmulatorCode+EmulatorEntryOffset with r3=EDP and r4=DispatchTable. */
-	if (MachineProfileIsNewClassic()) {
-		const uint32 pk_entry = PkPrepareArena();
-		if (pk_entry == 0) {
-			fprintf(stderr, "[PK] FATAL: arena preparation failed; not entering guest\n");
+	if (ss_snapshot_is_restoring()) {
+		uint32_t restored_entry = entry;
+		if (!ss_snapshot_complete_restore_on_cpu_thread(&restored_entry))
 			return;
+		entry = restored_entry;
+	} else {
+		/* NS_M18 S2b T3: when the CHRP launch seam is armed (the T1 loader placed the
+		 * real MacOS.elf under the gate), enter at the Trampoline ELF entry (0x20f078)
+		 * instead of the forge's NanoKernelEntry. Default-OFF: not armed, byte-identical. */
+		if (g_s2b_launch_armed) {
+			fprintf(stderr, "[S2B-LAUNCH] entering Trampoline at 0x%08x (forge entry 0x%08x bypassed)\n",
+			        g_s2b_launch_entry, entry);
+			entry = g_s2b_launch_entry;
 		}
-		uint32 pk_gpr[32];
-		PkColdEntryGprs(pk_gpr);
-		for (int i = 0; i < 32; i++)
-			ppc_cpu->gpr(i) = pk_gpr[i];
-		entry = pk_entry;
+		/* #2847 PK-0: newclassic never enters the NanoKernel (ROMBase+0x310000).
+		 * The host has already built the kernel pages (InitAll); here it places the
+		 * emulator image in the arena and enters it the way InitEmulator's rfi does,
+		 * at LA_EmulatorCode+EmulatorEntryOffset with r3=EDP and r4=DispatchTable. */
+		if (MachineProfileIsNewClassic()) {
+			const uint32 pk_entry = PkPrepareArena();
+			if (pk_entry == 0) {
+				fprintf(stderr, "[PK] FATAL: arena preparation failed; not entering guest\n");
+				return;
+			}
+			uint32 pk_gpr[32];
+			PkColdEntryGprs(pk_gpr);
+			for (int i = 0; i < 32; i++)
+				ppc_cpu->gpr(i) = pk_gpr[i];
+			entry = pk_entry;
+		}
 	}
 	// start emulation loop and enable code translation or caching
 	ppc_cpu->execute(entry);
@@ -24364,4 +24456,583 @@ uint32 call_macos7(uint32 tvect, uint32 arg1, uint32 arg2, uint32 arg3, uint32 a
 	NS_ASSERT_CPU_THREAD();   /* #2985 residue (3): debug builds only */
 	const uint32 args[] = { arg1, arg2, arg3, arg4, arg5, arg6, arg7 };
 	return ppc_cpu->execute_macos_code(tvect, sizeof(args)/sizeof(args[0]), args);
+}
+
+/* ==========================================================================
+ *  Whole-machine VM snapshot capture/restore glue (CPU, exc_core, MMU, vm_shadow)
+ * ========================================================================== */
+
+static void ss_capture_exc_into(SsExcCoreSnapshot *out)
+{
+	out->entry_interrupt = g_exc_entry_table.interrupt_entry;
+	out->entry_syscall = g_exc_entry_table.syscall_entry;
+	out->entry_program = g_exc_entry_table.program_entry;
+	out->entry_external = g_exc_entry_table.external_entry;
+	out->entry_data_storage = g_exc_entry_table.data_storage_entry;
+	out->entry_instruction_storage = g_exc_entry_table.instruction_storage_entry;
+	out->entry_vector_unavailable = g_exc_entry_table.vector_unavailable_entry;
+	out->riser_stub_base = g_exc_riser_window.stub_base;
+	out->riser_stub_end = g_exc_riser_window.stub_end;
+	out->riser_reload_start = g_exc_riser_window.reload_start;
+	out->riser_reload_end = g_exc_riser_window.reload_end;
+	out->riser_armed = g_exc_riser_window.armed ? 1u : 0u;
+	out->deferred_ee_edge = g_exc_deferred_ee_edge ? 1u : 0u;
+	if (VirtClockReady(&g_virt_clock)) {
+		out->dec_pending = VirtClockDECPending(&g_virt_clock) ? 1u : 0u;
+		out->dec_armed = (uint8_t)(__atomic_load_n(&g_virt_clock.dec_arm_word,
+		                                           __ATOMIC_ACQUIRE) & 1u);
+	} else {
+		out->dec_pending = 0u;
+		out->dec_armed = 0u;
+	}
+	out->ext_pending = SheepExcExtPending() ? 1u : 0u;
+	out->host_irq_pending = SheepExcHostIrqPending() ? 1u : 0u;
+	out->interrupt_flags = __atomic_load_n(&InterruptFlags, __ATOMIC_ACQUIRE);
+	out->nw_kdp = g_nw_kdp;
+	out->nw_live_irp = g_nw_live_irp;
+}
+
+static void ss_restore_exc_from(const SsExcCoreSnapshot *in)
+{
+	g_exc_entry_table.interrupt_entry = in->entry_interrupt;
+	g_exc_entry_table.syscall_entry = in->entry_syscall;
+	g_exc_entry_table.program_entry = in->entry_program;
+	g_exc_entry_table.external_entry = in->entry_external;
+	g_exc_entry_table.data_storage_entry = in->entry_data_storage;
+	g_exc_entry_table.instruction_storage_entry = in->entry_instruction_storage;
+	g_exc_entry_table.vector_unavailable_entry = in->entry_vector_unavailable;
+	g_exc_riser_window.stub_base = in->riser_stub_base;
+	g_exc_riser_window.stub_end = in->riser_stub_end;
+	g_exc_riser_window.reload_start = in->riser_reload_start;
+	g_exc_riser_window.reload_end = in->riser_reload_end;
+	g_exc_riser_window.armed = in->riser_armed ? 1u : 0u;
+	g_exc_deferred_ee_edge = in->deferred_ee_edge ? 1u : 0u;
+	SheepExcExtSetPending(in->ext_pending ? 1 : 0);
+	exc_host_irq_input.deassert();
+	if (in->host_irq_pending)
+		(void)exc_host_irq_input.assert_edge();
+	__atomic_store_n(&InterruptFlags, in->interrupt_flags, __ATOMIC_RELEASE);
+	g_nw_kdp = in->nw_kdp;
+	g_nw_live_irp = in->nw_live_irp;
+}
+
+extern "C" int ss_ppc_cpu_execute_depth(void)
+{
+	NsCpuRef cpu;
+	return cpu ? cpu->current_execute_depth() : 0;
+}
+
+extern "C" void ss_ppc_cpu_set_preexec_resave(bool active)
+{
+	powerpc_cpu::ss_snapshot_set_preexec_resave(active);
+}
+
+extern "C" uint32_t ss_ppc_cpu_current_pc(void)
+{
+	NsCpuRef cpu;
+	return cpu ? cpu->get_register(powerpc_registers::PC).i : 0u;
+}
+
+extern "C" bool ss_ppc_cpu_capture_struct(SsPpcCpuSnapshot *out)
+{
+	NsCpuRef cpu;
+	if (!cpu || !out)
+		return false;
+	/* Refuse capture inside an active HLE handler scope or nested execute(). */
+	if (ns_xlate_hle_scope != 0u)
+		return false;
+	if (!cpu->ss_snapshot_capture_cpu(out))
+		return false;
+
+	if (VirtClockReady(&g_virt_clock)) {
+		const uint64_t tb = VirtClockTB(&g_virt_clock);
+		out->tbl = (uint32_t)(tb & 0xffffffffu);
+		out->tbu = (uint32_t)(tb >> 32);
+		out->dec = VirtClockReadDEC(&g_virt_clock);
+	}
+	ss_capture_exc_into(&out->exc);
+
+	/* When vm_sleep_set(true) kicked SPCFLAG_CPU_TRIGGER_INTERRUPT solely to
+	 * park at check_spcflags() with no actual pending async interrupt or
+	 * deferred edge, strip that synthetic wake bit so restore begins cleanly. */
+	const bool any_async_pending =
+		out->exc.dec_pending != 0u ||
+		out->exc.ext_pending != 0u ||
+		out->exc.host_irq_pending != 0u ||
+		out->exc.deferred_ee_edge != 0u ||
+		out->exc.wp3_exact_msr_poll_pending != 0u ||
+		out->exc.interrupt_flags != 0u;
+	if (!any_async_pending && out->spcflags == SS_PPC_SPCFLAGS_TRIGGER_INTERRUPT)
+		out->spcflags = 0u;
+
+	return ss_snapshot_cpu_validate(out);
+}
+
+extern "C" bool ss_ppc_cpu_restore_struct(const SsPpcCpuSnapshot *in)
+{
+	NsCpuRef cpu;
+	if (!cpu || !in || !ss_snapshot_cpu_validate(in))
+		return false;
+	if (!cpu->ss_snapshot_restore_cpu(in))
+		return false;
+
+	if (VirtClockReady(&g_virt_clock)) {
+		VirtClockWriteTBU(&g_virt_clock, in->tbu);
+		VirtClockWriteTBL(&g_virt_clock, in->tbl);
+		/* Reset prior-write counter so restoring a negative DEC value never
+		 * fires a synthetic 0->1 write_edge; then restore exact arm/pending. */
+		g_virt_clock.mtspr_dec_writes = 0;
+		VirtClockWriteDEC(&g_virt_clock, in->dec);
+		if (!in->exc.dec_armed) {
+			const uint64_t arm = __atomic_load_n(&g_virt_clock.dec_arm_word,
+			                                     __ATOMIC_ACQUIRE);
+			__atomic_store_n(&g_virt_clock.dec_arm_word, arm & ~UINT64_C(1),
+			                 __ATOMIC_RELEASE);
+		}
+		if (in->exc.dec_pending)
+			__atomic_store_n(&g_virt_clock.dec_pending, 1u, __ATOMIC_RELEASE);
+		else
+			VirtClockClearDECPending(&g_virt_clock);
+	}
+	ss_restore_exc_from(&in->exc);
+
+	if (ns_xlate_armed)
+		ns_xlate_flush("snapshot-restore");
+	return true;
+}
+
+extern "C" bool ss_ppc_cpu_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	SsPpcCpuSnapshot snap;
+	if (!ss_ppc_cpu_capture_struct(&snap))
+		return false;
+	return ss_snapshot_cpu_encode(&snap, buf, cap, out_len);
+}
+
+extern "C" bool ss_ppc_cpu_load(const uint8_t *buf, size_t len)
+{
+	SsPpcCpuSnapshot snap;
+	if (!ss_snapshot_cpu_decode(buf, len, &snap))
+		return false;
+	return ss_ppc_cpu_restore_struct(&snap);
+}
+
+extern "C" bool ss_exc_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	SsExcCoreSnapshot snap;
+	memset(&snap, 0, sizeof(snap));
+	ss_capture_exc_into(&snap);
+	return ss_snapshot_exc_encode(&snap, buf, cap, out_len);
+}
+
+extern "C" bool ss_exc_load(const uint8_t *buf, size_t len)
+{
+	SsExcCoreSnapshot snap;
+	if (!ss_snapshot_exc_decode(buf, len, &snap))
+		return false;
+	ss_restore_exc_from(&snap);
+	if (VirtClockReady(&g_virt_clock)) {
+		if (!snap.dec_armed) {
+			const uint64_t arm = __atomic_load_n(&g_virt_clock.dec_arm_word,
+			                                     __ATOMIC_ACQUIRE);
+			__atomic_store_n(&g_virt_clock.dec_arm_word, arm & ~UINT64_C(1),
+			                 __ATOMIC_RELEASE);
+		}
+		if (snap.dec_pending)
+			__atomic_store_n(&g_virt_clock.dec_pending, 1u, __ATOMIC_RELEASE);
+		else
+			VirtClockClearDECPending(&g_virt_clock);
+	}
+	return true;
+}
+
+extern "C" bool ss_mmu_capture_struct(SsMmuSnapshot *out)
+{
+	if (!out)
+		return false;
+	paged_mmu_live_t *m = pml_live();
+	if (!m || !ss_snapshot_pml_capture(m, out))
+		return false;
+	out->paged_mmu_active = g_paged_mmu_active ? 1u : 0u;
+	out->xlate_requested = ns_xlate_requested ? 1u : 0u;
+	out->xlate_armed = ns_xlate_armed ? 1u : 0u;
+	return ss_snapshot_mmu_validate(out);
+}
+
+extern "C" bool ss_mmu_restore_struct(const SsMmuSnapshot *in)
+{
+	if (!in || !ss_snapshot_mmu_validate(in))
+		return false;
+	paged_mmu_live_t *m = pml_live();
+	if (!m || !ss_snapshot_pml_restore(m, in))
+		return false;
+	g_paged_mmu_active = (in->paged_mmu_active != 0u);
+	if (in->xlate_armed != 0u && ns_xlate_requested != 0) {
+		if (ns_nk_usable_top == 0u && MachineProfileIsNewWorld()) {
+			const bool nk_mem_carve = MachineFrontierGate("NS_M18_NK_MEM_CARVE");
+			const NewWorldMemoryBounds memory_bounds =
+			    NewWorldMemoryBoundsFor(RAMBase, RAMSize, nk_mem_carve);
+			ns_nk_usable_top = (uint32)RAMBase + memory_bounds.usable_size;
+		}
+		NsCpuRef cpu;
+		const uint32_t arm_msr = cpu ? cpu->test_msr() : 0u;
+		const uint32_t arm_pc = cpu ? (uint32_t)cpu->get_register(powerpc_registers::PC).i : 0u;
+		if (!ns_xlate_try_arm(arm_msr, arm_pc, "snapshot-restore"))
+			return false;
+	} else if (in->xlate_armed == 0u) {
+		__atomic_store_n(&ns_xlate_armed, 0u, __ATOMIC_RELEASE);
+	}
+	/* Flush all cached TLB/JIT-TLB/PA-index entries so post-restore accesses
+	 * cold-rebuild directly from the restored HTAB/BAT/SR/MSR state. */
+	if (ns_xlate_armed)
+		ns_xlate_flush("snapshot-restore");
+	{
+		NsCpuRef cpu;
+		if (cpu)
+			cpu->invalidate_cache();
+	}
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	ppc_jit_aarch64_flush();
+#endif
+	return true;
+}
+
+extern "C" bool ss_mmu_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	SsMmuSnapshot snap;
+	if (!ss_mmu_capture_struct(&snap))
+		return false;
+	return ss_snapshot_mmu_encode(&snap, buf, cap, out_len);
+}
+
+extern "C" bool ss_mmu_load(const uint8_t *buf, size_t len)
+{
+	SsMmuSnapshot snap;
+	if (!ss_snapshot_mmu_decode(buf, len, &snap))
+		return false;
+	return ss_mmu_restore_struct(&snap);
+}
+
+extern "C" bool ss_vm_shadow_capture_struct(SsVmShadowSnapshot *out)
+{
+	if (!out)
+		return false;
+	memset(out, 0, sizeof(*out));
+	out->active_flag = ns_m18_vm_shadow_active_flag ? 1u : 0u;
+	out->publication_generation = ns_m18_vm_shadow_publication_generation;
+	out->ea = ns_m18_vm_shadow_geometry.ea;
+	out->pa = ns_m18_vm_shadow_geometry.pa;
+	out->size = ns_m18_vm_shadow_geometry.size;
+	out->union_end = ns_m18_vm_shadow_geometry.union_end;
+	out->mode = ns_m18_vm_shadow_geometry.mode;
+	out->reserved = ns_m18_vm_shadow_geometry.reserved;
+	return ss_snapshot_vm_shadow_validate(out);
+}
+
+extern "C" bool ss_vm_shadow_restore_struct(const SsVmShadowSnapshot *in)
+{
+	if (!in || !ss_snapshot_vm_shadow_validate(in))
+		return false;
+	/* Never restore a raw host pointer: tail_host_base always resets to 0. */
+	NsVmShadowActiveGeometry g = {};
+	g.ea = in->ea;
+	g.pa = in->pa;
+	g.size = in->size;
+	g.union_end = in->union_end;
+	g.mode = in->mode;
+	g.reserved = in->reserved;
+	g.tail_host_base = 0u;
+	ns_m18_vm_shadow_geometry = g;
+	ns_m18_vm_shadow_publication_generation = in->publication_generation;
+	ns_m18_vm_shadow_active_flag = in->active_flag ? 1u : 0u;
+	ns_m18_vm_shadow_jit_flush_pending = 0u;
+	return true;
+}
+
+extern "C" bool ss_vm_shadow_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	SsVmShadowSnapshot snap;
+	if (!ss_vm_shadow_capture_struct(&snap))
+		return false;
+	return ss_snapshot_vm_shadow_encode(&snap, buf, cap, out_len);
+}
+
+extern "C" bool ss_vm_shadow_load(const uint8_t *buf, size_t len)
+{
+	SsVmShadowSnapshot snap;
+	if (!ss_snapshot_vm_shadow_decode(buf, len, &snap))
+		return false;
+	return ss_vm_shadow_restore_struct(&snap);
+}
+
+uint32 g_ss_restore_kmem_base = 0;
+uint32 g_ss_restore_shmem_base = 0;
+uint32 g_ss_restore_htab_base = 0;
+
+static uint32_t ss_kernel_area_align(void)
+{
+#ifdef SHMLBA
+	return (uint32_t)SHMLBA;
+#else
+	return (uint32_t)getpagesize();
+#endif
+}
+
+static void ss_snapshot_forge_kernel_geometry(uint32_t *kd_base_out, uint32_t *kd_size_out,
+                                              uint32_t *sub_kdp_base_out, uint32_t *sub_kdp_size_out)
+{
+	const uint32_t kd_align = ss_kernel_area_align();
+	const uint32_t kd_base = (uint32_t)(KERNEL_DATA_BASE & ~(uintptr)(kd_align - 1u));
+	const uint32_t kd_size = ((uint32_t)KERNEL_AREA_SIZE + kd_align - 1u) & ~(kd_align - 1u);
+	uint32_t sub_kdp_base = 0u;
+	uint32_t sub_kdp_size = 0u;
+	if (MachineProfileIsNewWorld()) {
+		sub_kdp_base = ((uint32_t)KernelDataAddr & ~0x3FFFu) - 0x8000u;
+		sub_kdp_size = 0x8000u;
+	}
+	if (kd_base_out) *kd_base_out = kd_base;
+	if (kd_size_out) *kd_size_out = kd_size;
+	if (sub_kdp_base_out) *sub_kdp_base_out = sub_kdp_base;
+	if (sub_kdp_size_out) *sub_kdp_size_out = sub_kdp_size;
+}
+
+extern "C" bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t *out_len)
+{
+	// Version 2 layout:
+	//   52-byte header (13 * u32):
+	//     version(2), flags, nw_live_kdp, nk_ext_vector_live, kdp_inforec_live_kdp,
+	//     irp_redirect_live_irp, edp_redirect_live_edp, processor_info_addr,
+	//     ipl_mirror_packed ((last_live << 16) | last_forge),
+	//     kd_base, kd_size, sub_kdp_base, sub_kdp_size
+	//   followed by:
+	//     kd_size bytes from Mac2HostAddr(kd_base) (Forge KDP/EDP shmem segment)
+	//     sub_kdp_size bytes from Mac2HostAddr(sub_kdp_base) (NewWorld sub-KDP pool/Hnfo)
+	static const size_t kHdrBytes = 52u;
+	uint32_t kd_base = 0u, kd_size = 0u, sub_kdp_base = 0u, sub_kdp_size = 0u;
+	ss_snapshot_forge_kernel_geometry(&kd_base, &kd_size, &sub_kdp_base, &sub_kdp_size);
+	const size_t total_bytes = kHdrBytes + (size_t)kd_size + (size_t)sub_kdp_size;
+	if (out_len)
+		*out_len = total_bytes;
+	if (!buf)
+		return true;
+	if (cap < total_bytes)
+		return false;
+
+	uint32 flags = 0u;
+	if (ns_coherent_vmon_active) flags |= (1u << 0);
+	if (g_nw_ecb_republish_done) flags |= (1u << 1);
+	if (g_nw_hwinfo_publish_done) flags |= (1u << 2);
+	if (g_nw_dtbase_done) flags |= (1u << 3);
+	if (g_nw_uit_done) flags |= (1u << 4);
+	if (g_nw_native_driver_bridge_published) flags |= (1u << 5);
+	if (g_ns_lowmem_alias_done) flags |= (1u << 6);
+	if (g_ns_irp_alias_done) flags |= (1u << 7);
+	if (g_ns_legacy_inforecord_not_applicable) flags |= (1u << 8);
+	if (g_ns_processor_info_not_applicable) flags |= (1u << 9);
+	if (g_ns_lowmem_zero_latched) flags |= (1u << 10);
+#if defined(__APPLE__)
+	if (ns_m18_legacy_inforecord_aliased) flags |= (1u << 11);
+#endif
+	if (g_ns_processor_info_published) flags |= (1u << 12);
+#if defined(__APPLE__)
+	if (ns_m18_sysinfo_published) flags |= (1u << 13);
+#endif
+	if (g_ns_context_alias_topup_done) flags |= (1u << 14);
+	if (g_ns_forge_topup_done) flags |= (1u << 15);
+	{
+		const uint32 vm_coord_enc =
+		    (g_ns_vm_page_coord_state == 0) ? 1u :
+		    ((g_ns_vm_page_coord_state == 1) ? 2u : 0u);
+		flags |= (vm_coord_enc << 16);
+	}
+
+	const uint32_t ipl_mirror_packed =
+	    (((uint32_t)g_ns_ipl_mirror_last_live) << 16) |
+	    (uint32_t)g_ns_ipl_mirror_last_forge;
+
+	size_t pos = 0;
+	ss_snap_put_u32(buf, &pos, 2u);
+	ss_snap_put_u32(buf, &pos, flags);
+	ss_snap_put_u32(buf, &pos, g_nw_live_kdp);
+	ss_snap_put_u32(buf, &pos, g_nk_ext_vector_live);
+	ss_snap_put_u32(buf, &pos, ns_kdp_inforec_alias_live_kdp);
+	ss_snap_put_u32(buf, &pos, ns_irp_redirect_live_irp);
+	ss_snap_put_u32(buf, &pos, ns_edp_redirect_live_edp);
+	ss_snap_put_u32(buf, &pos, g_ns_trampoline_processor_info);
+	ss_snap_put_u32(buf, &pos, ipl_mirror_packed);
+	ss_snap_put_u32(buf, &pos, kd_base);
+	ss_snap_put_u32(buf, &pos, kd_size);
+	ss_snap_put_u32(buf, &pos, sub_kdp_base);
+	ss_snap_put_u32(buf, &pos, sub_kdp_size);
+	if (kd_size > 0u) {
+		memcpy(buf + pos, Mac2HostAddr(kd_base), kd_size);
+		pos += kd_size;
+	}
+	if (sub_kdp_size > 0u) {
+		memcpy(buf + pos, Mac2HostAddr(sub_kdp_base), sub_kdp_size);
+		pos += sub_kdp_size;
+	}
+	return pos == total_bytes;
+}
+
+extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val);
+
+extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
+{
+	static const size_t kHdrBytes = 52u;
+	if (!buf || len < kHdrBytes)
+		return false;
+	size_t pos = 0;
+	uint32 ver = 0, flags = 0, live_kdp = 0, ext_vec = 0;
+	uint32 kdp_inforec_kdp = 0, irp_live = 0, edp_live = 0, proc_info = 0;
+	uint32 ipl_mirror_packed = 0, kd_base = 0, kd_size = 0, sub_kdp_base = 0, sub_kdp_size = 0;
+	if (!ss_snap_get_u32(buf, len, &pos, &ver) || ver != 2u ||
+	    !ss_snap_get_u32(buf, len, &pos, &flags) ||
+	    !ss_snap_get_u32(buf, len, &pos, &live_kdp) ||
+	    !ss_snap_get_u32(buf, len, &pos, &ext_vec) ||
+	    !ss_snap_get_u32(buf, len, &pos, &kdp_inforec_kdp) ||
+	    !ss_snap_get_u32(buf, len, &pos, &irp_live) ||
+	    !ss_snap_get_u32(buf, len, &pos, &edp_live) ||
+	    !ss_snap_get_u32(buf, len, &pos, &proc_info) ||
+	    !ss_snap_get_u32(buf, len, &pos, &ipl_mirror_packed) ||
+	    !ss_snap_get_u32(buf, len, &pos, &kd_base) ||
+	    !ss_snap_get_u32(buf, len, &pos, &kd_size) ||
+	    !ss_snap_get_u32(buf, len, &pos, &sub_kdp_base) ||
+	    !ss_snap_get_u32(buf, len, &pos, &sub_kdp_size)) {
+		return false;
+	}
+
+	uint32_t expected_kd_base = 0u, expected_kd_size = 0u;
+	uint32_t expected_sub_kdp_base = 0u, expected_sub_kdp_size = 0u;
+	ss_snapshot_forge_kernel_geometry(&expected_kd_base, &expected_kd_size,
+	                                  &expected_sub_kdp_base, &expected_sub_kdp_size);
+	if (kd_base != expected_kd_base || kd_size != expected_kd_size ||
+	    sub_kdp_base != expected_sub_kdp_base || sub_kdp_size != expected_sub_kdp_size ||
+	    len != kHdrBytes + (size_t)kd_size + (size_t)sub_kdp_size) {
+		return false;
+	}
+
+	g_nw_live_kdp = live_kdp;
+	g_nk_ext_vector_live = ext_vec;
+	ns_coherent_vmon_active = (flags & (1u << 0)) != 0;
+	g_nw_ecb_republish_done = (flags & (1u << 1)) != 0;
+	g_nw_hwinfo_publish_done = (flags & (1u << 2)) != 0;
+	g_nw_dtbase_done = (flags & (1u << 3)) != 0;
+	g_nw_uit_done = (flags & (1u << 4)) != 0;
+	g_nw_native_driver_bridge_published = (flags & (1u << 5)) != 0;
+	g_ns_lowmem_alias_done = (flags & (1u << 6)) != 0;
+	g_ns_irp_alias_done = (flags & (1u << 7)) != 0;
+	g_ns_legacy_inforecord_not_applicable = (flags & (1u << 8)) != 0;
+	g_ns_processor_info_not_applicable = (flags & (1u << 9)) != 0;
+	g_ns_lowmem_zero_latched = (flags & (1u << 10)) != 0;
+#if defined(__APPLE__)
+	ns_m18_legacy_inforecord_aliased = (flags & (1u << 11)) != 0;
+#endif
+	g_ns_processor_info_published = (flags & (1u << 12)) != 0;
+#if defined(__APPLE__)
+	ns_m18_sysinfo_published = (flags & (1u << 13)) != 0;
+#endif
+	g_ns_context_alias_topup_done = (flags & (1u << 14)) != 0;
+	g_ns_forge_topup_done = (flags & (1u << 15)) != 0;
+	{
+		const uint32 vm_coord_enc = (flags >> 16) & 3u;
+		g_ns_vm_page_coord_state =
+		    (vm_coord_enc == 1u) ? 0 : ((vm_coord_enc == 2u) ? 1 : -1);
+	}
+	g_ns_trampoline_processor_info = proc_info;
+	g_ns_ipl_mirror_last_live = (uint16)((ipl_mirror_packed >> 16) & 0xffffu);
+	g_ns_ipl_mirror_last_forge = (uint16)(ipl_mirror_packed & 0xffffu);
+
+	const uint8_t *kd_bytes = buf + pos;
+	pos += kd_size;
+	const uint8_t *sub_kdp_bytes = buf + pos;
+	pos += sub_kdp_size;
+
+	NsCpuRef cpu;
+	if (MachineProfileIsNewWorld() && cpu) {
+		// 1. Re-notify non-identity DBAT host VM aliases (DBAT0L..DBAT3U -> SPR 536..543;
+		//    send lower before upper per pair so s_bat[batl] is ready when upper fires)
+		for (int p = 0; p < 4; ++p) {
+			ns_m18_bat_arena_notify_bat(537u + (uint32)(2 * p), cpu->bat_reg(8 + 2 * p + 1));
+			ns_m18_bat_arena_notify_bat(536u + (uint32)(2 * p), cpu->bat_reg(8 + 2 * p));
+		}
+
+		// 2. Propagate restore-phase kernel regions (sub-KDP, HTAB, pgdesc) into NATMEM_EMU
+		//    BEFORE copying restored sub-KDP bytes so both NATMEM and NATMEM_EMU see them.
+		if (ns_m18_natmem_emu_base) {
+			if (g_ss_restore_kmem_base && g_ss_restore_shmem_base > g_ss_restore_kmem_base)
+				ns_m18_natmem_emu_topup(g_ss_restore_kmem_base, g_ss_restore_shmem_base);
+			if (g_ss_restore_htab_base)
+				ns_m18_natmem_emu_topup(g_ss_restore_htab_base, g_ss_restore_htab_base + 0x10000u);
+		}
+
+		// 3. Restore Forge kernel_area (KERNEL_DATA_BASE shmem, aliased across NATMEM,
+		//    KERNEL_DATA2_BASE, and NATMEM_EMU) and sub_kdp BEFORE re-arming IRP/EDP aliases.
+		if (kd_size > 0u)
+			memcpy(Mac2HostAddr(kd_base), kd_bytes, kd_size);
+		if (sub_kdp_size > 0u)
+			memcpy(Mac2HostAddr(sub_kdp_base), sub_kdp_bytes, sub_kdp_size);
+
+		// 4. Re-establish DTBASE-APERTURE (0x64000000 <- 0x01000000 in NATMEM & NATMEM_EMU)
+		if (MachineFrontierGate("NS_M18_DTBASE_PROPAGATE")) {
+			const uint32 tree_logical = 0x01000000u;
+			const uint32 dtb_phys = 0x64000000u;
+			const uint32 dtb_size = MachineEnvFlag("NS_M18_DT_MIRROR_FULL") ? 0x00080000u : 0x00040000u;
+#if defined(__APPLE__)
+			mach_vm_address_t src = (mach_vm_address_t)(uintptr_t)Mac2HostAddr(tree_logical);
+			{
+				mach_vm_address_t dst = (mach_vm_address_t)(uintptr_t)Mac2HostAddr(dtb_phys);
+				vm_prot_t cur = 0, mx = 0;
+				(void)mach_vm_remap(mach_task_self(), &dst, dtb_size, 0,
+				                    VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+				                    src, FALSE, &cur, &mx, VM_INHERIT_NONE);
+			}
+			if (ns_m18_natmem_emu_base) {
+				mach_vm_address_t dst = (mach_vm_address_t)(ns_m18_natmem_emu_base + dtb_phys);
+				vm_prot_t cur = 0, mx = 0;
+				(void)mach_vm_remap(mach_task_self(), &dst, dtb_size, 0,
+				                    VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
+				                    src, FALSE, &cur, &mx, VM_INHERIT_NONE);
+			}
+#endif
+		}
+
+		// 5. Re-arm lowmem alias, IRP redirect/alias, KDP InfoRecord alias, and EDP one-page redirect
+		if ((flags & (1u << 6)) != 0) {
+			g_ns_lowmem_alias_done = false;
+			ns_m18_lowmem_alias(true);
+		}
+		if (((flags & (1u << 7)) != 0 || irp_live != 0) && ns_m18_irp_alias_enabled()) {
+			g_ns_irp_alias_done = false;
+			ns_irp_redirect_live_irp = 0;
+			ns_irp_redirect_note_reset();
+			if (ReadMacInt32(0x68ffefd0u) == 0u) {
+				WriteMacInt32(0x68ffefd0u, NS_IRP_REDIRECT_FORGE_BASE + 0xf00u);
+			}
+			ns_m18_irp_alias(cpu->sdr1_reg());
+		}
+		ns_kdp_inforec_alias_live_kdp = kdp_inforec_kdp;
+		if (edp_live != 0) {
+			if (ns_wp3_edp_one_page())
+				ns_edp_redirect_arm_stage6();
+			uint8 *live_host = (uint8 *)(VMBaseDiff + (uintptr)edp_live);
+			uint8 *forge_host = Mac2HostAddr(0x68fff000u);
+			uint8 *forge_emu_host = ns_m18_natmem_emu_base
+			    ? (uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + 0x68fff000u)
+			    : NULL;
+			ns_edp_redirect_restore_active(edp_live, (uint64_t)VMBaseDiff, live_host, forge_host,
+			                               forge_emu_host, ns_m18_vm_shadow_active_flag != 0);
+		}
+
+		ns_xlate_edp_route_changed();
+		if (ns_xlate_armed)
+			ns_xlate_flush("snapshot-restore");
+		cpu->invalidate_cache();
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		ppc_jit_aarch64_flush();
+#endif
+	} else if (kd_size > 0u) {
+		memcpy(Mac2HostAddr(kd_base), kd_bytes, kd_size);
+	}
+	return true;
 }

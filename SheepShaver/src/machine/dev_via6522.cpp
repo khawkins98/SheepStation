@@ -30,6 +30,7 @@
  */
 
 #include "dev_via6522.h"
+#include "device_state_codec.h"
 #include "dev_cuda.h"
 #include "dev_pmu.h"
 #include "event_sched.h"
@@ -717,4 +718,156 @@ void VIAWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 	// W2-3: writes mutate IFR/IER (W1C, timer loads, IER enables, Cuda seam)
 	// — recompute the summary output after every access.
 	via_update_irq(v);
+}
+
+static const uint32_t kViaStateTag = 0x31414956u; /* "VIA1" */
+static const uint16_t kViaStateVersion = 1u;
+
+bool VIA6522::SaveState(DeviceStateWriter &w) const
+{
+	const uint64_t cur_ticks = this->now_ticks ? this->now_ticks(this->clock_opaque) : 0;
+	const uint64_t t1_elapsed = (this->t1_state != VIA_TIMER_IDLE) ? (cur_ticks - this->t1_load_time) : 0;
+	const uint64_t t2_elapsed = (this->t2_state != VIA_TIMER_IDLE) ? (cur_ticks - this->t2_load_time) : 0;
+	const uint64_t t1_rem_ticks = (this->t1_state == VIA_TIMER_RUNNING && t1_elapsed <= (uint64_t)this->t1_count)
+	    ? ((uint64_t)this->t1_count + 1ull - t1_elapsed) : 0ull;
+	const uint64_t t2_rem_ticks = (this->t2_state == VIA_TIMER_RUNNING && t2_elapsed <= (uint64_t)this->t2_count)
+	    ? ((uint64_t)this->t2_count + 1ull - t2_elapsed) : 0ull;
+	const uint64_t t1_rem_ns = (this->t1_state == VIA_TIMER_RUNNING) ? via_ticks_to_ns(t1_rem_ticks) : 0ull;
+	const uint64_t t2_rem_ns = (this->t2_state == VIA_TIMER_RUNNING) ? via_ticks_to_ns(t2_rem_ticks) : 0ull;
+
+	if (!w.BeginBlock(kViaStateTag, kViaStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteU8(this->ora) ||
+	    !w.WriteU8(this->orb) ||
+	    !w.WriteU8(this->ddra) ||
+	    !w.WriteU8(this->ddrb) ||
+	    !w.WriteU8(this->acr) ||
+	    !w.WriteU8(this->pcr) ||
+	    !w.WriteU8(this->sr) ||
+	    !w.WriteU8(this->ier) ||
+	    !w.WriteU8(this->ifr_latched) ||
+	    !w.WriteU8(this->t1l_l) ||
+	    !w.WriteU8(this->t1l_h) ||
+	    !w.WriteU8(this->t2l_l) ||
+	    !w.WriteU16(this->t1_count) ||
+	    !w.WriteU16(this->t2_count) ||
+	    !w.WriteU8(this->t1_state) ||
+	    !w.WriteU8(this->t2_state) ||
+	    !w.WriteU32(this->t1_gen) ||
+	    !w.WriteU32(this->t2_gen) ||
+	    !w.WriteU64(t1_elapsed) ||
+	    !w.WriteU64(t2_elapsed) ||
+	    !w.WriteU64(t1_rem_ns) ||
+	    !w.WriteU64(t2_rem_ns) ||
+	    !w.WriteU8(this->irq_out) ||
+	    !w.WriteU64(this->cuda_touches) ||
+	    !w.WriteBool(this->cuda_warned) ||
+	    !w.WriteBytes(this->orb_wtrace, sizeof(this->orb_wtrace)) ||
+	    !w.WriteU32(this->orb_wtrace_n) ||
+	    !w.WriteU64(this->orb_write_count) ||
+	    !w.WriteU64(this->irq_raises) ||
+	    !w.WriteU64(this->irq_lowers))
+		return false;
+	for (int i = 0; i < 16; ++i) {
+		if (!w.WriteU64(this->reg_reads[i]))
+			return false;
+	}
+	return w.EndBlock();
+}
+
+bool VIA6522::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kViaStateTag, kViaStateVersion, &sub))
+		return false;
+
+	VIA6522 tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	uint64_t t1_elapsed = 0, t2_elapsed = 0;
+	uint64_t t1_rem_ns = 0, t2_rem_ns = 0;
+
+	if (!sub.ReadU32(&tmp.base) ||
+	    !sub.ReadU8(&tmp.ora) ||
+	    !sub.ReadU8(&tmp.orb) ||
+	    !sub.ReadU8(&tmp.ddra) ||
+	    !sub.ReadU8(&tmp.ddrb) ||
+	    !sub.ReadU8(&tmp.acr) ||
+	    !sub.ReadU8(&tmp.pcr) ||
+	    !sub.ReadU8(&tmp.sr) ||
+	    !sub.ReadU8(&tmp.ier) ||
+	    !sub.ReadU8(&tmp.ifr_latched) ||
+	    !sub.ReadU8(&tmp.t1l_l) ||
+	    !sub.ReadU8(&tmp.t1l_h) ||
+	    !sub.ReadU8(&tmp.t2l_l) ||
+	    !sub.ReadU16(&tmp.t1_count) ||
+	    !sub.ReadU16(&tmp.t2_count) ||
+	    !sub.ReadU8(&tmp.t1_state) ||
+	    !sub.ReadU8(&tmp.t2_state) ||
+	    !sub.ReadU32(&tmp.t1_gen) ||
+	    !sub.ReadU32(&tmp.t2_gen) ||
+	    !sub.ReadU64(&t1_elapsed) ||
+	    !sub.ReadU64(&t2_elapsed) ||
+	    !sub.ReadU64(&t1_rem_ns) ||
+	    !sub.ReadU64(&t2_rem_ns) ||
+	    !sub.ReadU8(&tmp.irq_out) ||
+	    !sub.ReadU64(&tmp.cuda_touches) ||
+	    !sub.ReadBool(&tmp.cuda_warned) ||
+	    !sub.ReadBytes(tmp.orb_wtrace, sizeof(tmp.orb_wtrace)) ||
+	    !sub.ReadU32(&tmp.orb_wtrace_n) ||
+	    !sub.ReadU64(&tmp.orb_write_count) ||
+	    !sub.ReadU64(&tmp.irq_raises) ||
+	    !sub.ReadU64(&tmp.irq_lowers))
+		return false;
+	for (int i = 0; i < 16; ++i) {
+		if (!sub.ReadU64(&tmp.reg_reads[i]))
+			return false;
+	}
+	if (!sub.ExpectEOF())
+		return false;
+
+	if (tmp.t1_state > VIA_TIMER_FIRED || tmp.t2_state > VIA_TIMER_FIRED ||
+	    tmp.irq_out > 1u || tmp.orb_wtrace_n > sizeof(tmp.orb_wtrace))
+		return false;
+
+	/* Preserve wired host callbacks, clock source, scheduler, and sub-devices. */
+	tmp.now_ticks = this->now_ticks;
+	tmp.clock_opaque = this->clock_opaque;
+	tmp.sched = this->sched;
+	tmp.locked_call = this->locked_call;
+	tmp.cuda = this->cuda;
+	tmp.pmu = this->pmu;
+	tmp.irq_fn = this->irq_fn;
+	tmp.irq_opaque = this->irq_opaque;
+	tmp.cuda_warn_what = NULL;
+	tmp.sr_order_enabled = this->sr_order_enabled;
+
+	const uint64_t fresh_ticks = tmp.now_ticks ? tmp.now_ticks(tmp.clock_opaque) : 0;
+	tmp.t1_load_time = (tmp.t1_state != VIA_TIMER_IDLE) ? (fresh_ticks - t1_elapsed) : 0;
+	tmp.t2_load_time = (tmp.t2_state != VIA_TIMER_IDLE) ? (fresh_ticks - t2_elapsed) : 0;
+
+	*this = tmp;
+
+	/* Single timer ownership: re-arm any RUNNING timer freshly on the bound scheduler. */
+	if (this->sched && this->locked_call) {
+		if (this->t1_state == VIA_TIMER_RUNNING) {
+			VIA6522 *vv = this;
+			const uint32_t gen = this->t1_gen;
+			auto fire = [vv, gen]() {
+				VIATimerEvent ev = { vv, true, gen };
+				vv->locked_call(vv->base, via_expiry_locked, &ev);
+			};
+			this->sched->schedule_in(t1_rem_ns, fire);
+		}
+		if (this->t2_state == VIA_TIMER_RUNNING) {
+			VIA6522 *vv = this;
+			const uint32_t gen = this->t2_gen;
+			auto fire = [vv, gen]() {
+				VIATimerEvent ev = { vv, false, gen };
+				vv->locked_call(vv->base, via_expiry_locked, &ev);
+			};
+			this->sched->schedule_in(t2_rem_ns, fire);
+		}
+	}
+	return true;
 }

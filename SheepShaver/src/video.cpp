@@ -36,6 +36,7 @@
 #include "user_strings.h"
 #include "version.h"
 #include "thunks.h"
+#include "device_state_codec.h"
 #include "video_ndrv_abi.h"
 #include "native_display_modes.h"
 #include "display_resize_control.h"
@@ -4142,4 +4143,81 @@ int16 VideoDoDriverIO(uint32 spaceID, uint32 commandID, uint32 commandContents, 
 	return commandKind == kImmediateIOCommandKind
 	    ? err
 	    : IOCommandIsComplete(commandID, err);
+}
+
+bool VideoSaveNdrvSnapshotState(uint8 *buf, size_t cap, size_t *out_len)
+{
+	DeviceStateWriter w;
+	if (!w.WriteU32(1u) ||
+	    !w.WriteU32(iocic_tvect) ||
+	    !w.WriteU32(vslnewis_tvect) ||
+	    !w.WriteU32(vsldisposeis_tvect) ||
+	    !w.WriteU32(vsldois_tvect) ||
+	    !w.WriteU32(nqdmisc_tvect) ||
+	    !w.WriteU32(video_import_table) ||
+	    !w.WriteBool(video_private_native) ||
+	    !w.WriteBool(video_closure_live) ||
+	    !w.WriteU32(video_stats_service) ||
+	    !w.WriteU32(video_stats_enabled) ||
+	    !w.WriteU32(video_stats_installed) ||
+	    !w.WriteU32(video_stats_source_enabled) ||
+	    !w.WriteU32(video_stats_isr_code) ||
+	    !w.WriteU32(video_stats_isr_toc) ||
+	    !w.WriteU32(video_stats_secondary_code) ||
+	    !w.WriteU32(video_stats_secondary_toc) ||
+	    !w.WriteU32(video_stats_ist_set)) {
+		return false;
+	}
+	const std::vector<uint8_t> &bytes = w.Data();
+	if (bytes.size() > cap)
+		return false;
+	if (!bytes.empty() && buf)
+		memcpy(buf, bytes.data(), bytes.size());
+	if (out_len)
+		*out_len = bytes.size();
+	return true;
+}
+
+bool VideoLoadNdrvSnapshotState(const uint8 *buf, size_t len)
+{
+	if (!buf && len > 0)
+		return false;
+	DeviceStateReader r(buf, len);
+	uint32 ver = 0;
+	uint32 tv[6] = {};
+	bool priv_nat = false, closure = false;
+	uint32 st[9] = {};
+	if (!r.ReadU32(&ver) || ver != 1u)
+		return false;
+	for (size_t i = 0; i < 6u; ++i) {
+		if (!r.ReadU32(&tv[i]))
+			return false;
+	}
+	if (!r.ReadBool(&priv_nat) || !r.ReadBool(&closure))
+		return false;
+	for (size_t i = 0; i < 9u; ++i) {
+		if (!r.ReadU32(&st[i]))
+			return false;
+	}
+	if (!r.ExpectEOF())
+		return false;
+
+	iocic_tvect = tv[0];
+	vslnewis_tvect = tv[1];
+	vsldisposeis_tvect = tv[2];
+	vsldois_tvect = tv[3];
+	nqdmisc_tvect = tv[4];
+	video_import_table = tv[5];
+	video_private_native = priv_nat;
+	video_closure_live = closure;
+	video_stats_service = st[0];
+	video_stats_enabled = st[1];
+	video_stats_installed = st[2];
+	video_stats_source_enabled = st[3];
+	video_stats_isr_code = st[4];
+	video_stats_isr_toc = st[5];
+	video_stats_secondary_code = st[6];
+	video_stats_secondary_toc = st[7];
+	video_stats_ist_set = st[8];
+	return true;
 }

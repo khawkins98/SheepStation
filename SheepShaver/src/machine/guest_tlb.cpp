@@ -1105,3 +1105,23 @@ extern "C" unsigned guest_tlb_pa_index_take_aliases(guest_tlb_pa_index_t *idx, u
 		guest_tlb_note_fetch_change();
 	return n;
 }
+
+extern "C" bool ss_snapshot_guest_tlb_has_deferred_state(const guest_tlb_t *tlb)
+{
+	/* Every PTE R/C mutation in fill_data(), fill_fetch(), and
+	 * guest_tlb_flat_page_resolve_and_dirty() is committed synchronously to
+	 * guest RAM via cas() before installing or returning a frame.  The TLB
+	 * therefore holds zero dirty or deferred bits and is a pure cold-rebuildable
+	 * cache over the guest's HTAB/BAT/SR state. */
+	(void)tlb;
+	return false;
+}
+
+extern "C" void ss_snapshot_guest_tlb_post_restore_flush(guest_tlb_t *tlb,
+                                                         guest_tlb_pa_index_t *pa_index)
+{
+	if (tlb)
+		guest_tlb_flush_all(tlb);
+	if (pa_index)
+		guest_tlb_pa_index_init(pa_index);
+}

@@ -4,6 +4,7 @@
  */
 
 #include "dev_scc8530.h"
+#include "device_state_codec.h"
 #include <string.h>
 
 void SCCReset(SCC8530 *s, uint32_t base)
@@ -145,4 +146,77 @@ bool SCCReadIsIdle(void *opaque, uint32_t addr, uint64_t value)
 	uint32_t off = addr - s->base;
 	// Idle = a control-port read that reported "no Rx character" (RR0 bit0 == 0).
 	return (off & 4) == 0 && (value & 0x01) == 0;
+}
+
+static const uint32_t kSccStateTag = 0x30434353u; /* "SCC0" */
+static const uint16_t kSccStateVersion = 1u;
+
+bool SCC8530::SaveState(DeviceStateWriter &w) const
+{
+	if (!w.BeginBlock(kSccStateTag, kSccStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteBytes(this->wr, sizeof(this->wr)) ||
+	    !w.WriteBytes(this->reg_ptr, sizeof(this->reg_ptr)) ||
+	    !w.WriteBytes(this->rx_queue, sizeof(this->rx_queue)) ||
+	    !w.WriteBytes(this->rx_head, sizeof(this->rx_head)) ||
+	    !w.WriteBytes(this->rx_count, sizeof(this->rx_count)) ||
+	    !w.WriteU8(this->wr9_shared) ||
+	    !w.WriteBytes(this->irq_cond, sizeof(this->irq_cond)) ||
+	    !w.WriteU64(this->wr_writes) ||
+	    !w.WriteU64(this->tx_bytes) ||
+	    !w.WriteU64(this->rr0_polls) ||
+	    !w.WriteU64(this->rx_injected) ||
+	    !w.WriteU64(this->rx_consumed) ||
+	    !w.WriteU64(this->rx_dropped) ||
+	    !w.WriteU64(this->irq_raises[0]) ||
+	    !w.WriteU64(this->irq_raises[1]) ||
+	    !w.WriteU64(this->irq_lowers[0]) ||
+	    !w.WriteU64(this->irq_lowers[1]))
+		return false;
+	return w.EndBlock();
+}
+
+bool SCC8530::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kSccStateTag, kSccStateVersion, &sub))
+		return false;
+
+	SCC8530 tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	if (!sub.ReadU32(&tmp.base) ||
+	    !sub.ReadBytes(tmp.wr, sizeof(tmp.wr)) ||
+	    !sub.ReadBytes(tmp.reg_ptr, sizeof(tmp.reg_ptr)) ||
+	    !sub.ReadBytes(tmp.rx_queue, sizeof(tmp.rx_queue)) ||
+	    !sub.ReadBytes(tmp.rx_head, sizeof(tmp.rx_head)) ||
+	    !sub.ReadBytes(tmp.rx_count, sizeof(tmp.rx_count)) ||
+	    !sub.ReadU8(&tmp.wr9_shared) ||
+	    !sub.ReadBytes(tmp.irq_cond, sizeof(tmp.irq_cond)) ||
+	    !sub.ReadU64(&tmp.wr_writes) ||
+	    !sub.ReadU64(&tmp.tx_bytes) ||
+	    !sub.ReadU64(&tmp.rr0_polls) ||
+	    !sub.ReadU64(&tmp.rx_injected) ||
+	    !sub.ReadU64(&tmp.rx_consumed) ||
+	    !sub.ReadU64(&tmp.rx_dropped) ||
+	    !sub.ReadU64(&tmp.irq_raises[0]) ||
+	    !sub.ReadU64(&tmp.irq_raises[1]) ||
+	    !sub.ReadU64(&tmp.irq_lowers[0]) ||
+	    !sub.ReadU64(&tmp.irq_lowers[1]) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	for (int ch = 0; ch < 2; ++ch) {
+		if (tmp.reg_ptr[ch] >= 16u ||
+		    tmp.rx_head[ch] >= SCC_RX_QUEUE_MAX ||
+		    tmp.rx_count[ch] > SCC_RX_QUEUE_MAX ||
+		    tmp.irq_cond[ch] > 1u)
+			return false;
+	}
+
+	/* Preserve wired host callbacks across restore. */
+	tmp.irq_fn = this->irq_fn;
+	tmp.irq_opaque = this->irq_opaque;
+	*this = tmp;
+	return true;
 }

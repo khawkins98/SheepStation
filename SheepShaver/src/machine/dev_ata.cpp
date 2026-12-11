@@ -13,6 +13,7 @@
  */
 
 #include "dev_ata.h"
+#include "device_state_codec.h"
 #include "ns_2043_pio_observer.h"
 
 #include <stdio.h>    // snprintf — formatters only (safe threads, never bus paths)
@@ -2917,6 +2918,16 @@ void AtaBackendCloseFile(AtaBackend *b)
 	b->opaque = NULL;
 }
 
+bool AtaBackendFlushFile(const AtaBackend *b)
+{
+	if (!b || !b->opaque || b->read_sector != file_read_sector)
+		return true;
+	const AtaFileBackend *f = (const AtaFileBackend *)b->opaque;
+	if (f->read_only || f->fd < 0)
+		return true;
+	return fsync(f->fd) == 0;
+}
+
 bool AtaBackendCaptureProfile(const AtaBackend *b, AtaBackendProfileSnapshot *out)
 {
 	if (!out) return false;
@@ -2936,5 +2947,461 @@ bool AtaBackendCaptureProfile(const AtaBackend *b, AtaBackendProfileSnapshot *ou
 	out->write_ns = f->write_ns;
 	out->sequential_reads = f->sequential_reads;
 	out->sequential_writes = f->sequential_writes;
+	return true;
+}
+
+bool AtaHasInFlightDMA(const AtaDevice *d)
+{
+	if (!d)
+		return false;
+	return d->dma_active != 0 ||
+	       AtaAtapiDmaActive(d) != 0 ||
+	       (d->atapi_present != 0 && AtapiHasInFlightDMA(&d->atapi));
+}
+
+static const uint32_t kAtaStateTag = 0x30415441u; /* "ATA0" */
+static const uint16_t kAtaStateVersion = 1u;
+
+bool AtaDevice::SaveState(DeviceStateWriter &w) const
+{
+	if (this->data_len > ATA_SECTOR_SIZE || this->data_idx > this->data_len)
+		return false;
+
+	if (!w.BeginBlock(kAtaStateTag, kAtaStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteU8(this->slave_present) ||
+	    !w.WriteU8(this->atapi_present) ||
+	    !w.WriteU8(this->atapi_device) ||
+	    !w.WriteU8(this->features) ||
+	    !w.WriteU8(this->error) ||
+	    !w.WriteU8(this->seccount) ||
+	    !w.WriteU8(this->lba_low) ||
+	    !w.WriteU8(this->lba_mid) ||
+	    !w.WriteU8(this->lba_high) ||
+	    !w.WriteU8(this->device) ||
+	    !w.WriteU8(this->status) ||
+	    !w.WriteU8(this->devctrl) ||
+	    !w.WriteU32(this->data_idx) ||
+	    !w.WriteU32(this->data_len) ||
+	    !w.WriteBytes(this->buf, this->data_len) ||
+	    !w.WriteU8(this->cur_cmd) ||
+	    !w.WriteU8(this->is_write_xfer) ||
+	    !w.WriteU8(this->atapi_packet_phase) ||
+	    !w.WriteU8(this->atapi_probe_step) ||
+	    !w.WriteBytes(this->atapi_cdb, sizeof(this->atapi_cdb)) ||
+	    !w.WriteU64(this->cur_lba) ||
+	    !w.WriteU32(this->sectors_left) ||
+	    !w.WriteU8(this->active_heads) ||
+	    !w.WriteU8(this->active_sectors_per_track) ||
+	    !w.WriteU8(this->warned) ||
+	    !w.WriteU8(this->irq_pending) ||
+	    !w.WriteU8(this->irq_asserted) ||
+	    !w.WriteU8(this->transfer_mode) ||
+	    !w.WriteU8(this->write_cache_enabled) ||
+	    !w.WriteU8(this->read_lookahead_enabled) ||
+	    !w.WriteU32(this->timing_config) ||
+	    !w.WriteU8(this->atapi_media_irq_deferred) ||
+	    !w.WriteU8(this->slave_removable) ||
+	    !w.WriteU8(this->slave_media_present) ||
+	    !w.WriteU8(this->slave_media_changed) ||
+	    !w.WriteU8(this->slave_media_status_enabled) ||
+	    !w.WriteU8(this->slave_media_locked) ||
+	    !w.WriteU8(this->absent_slave_features) ||
+	    !w.WriteU8(this->absent_slave_seccount) ||
+	    !w.WriteU8(this->absent_slave_lba_low) ||
+	    !w.WriteU8(this->absent_slave_lba_mid) ||
+	    !w.WriteU8(this->absent_slave_lba_high) ||
+	    !w.WriteU64(this->srst_io_mark) ||
+	    !w.WriteU8(this->irq_owner) ||
+	    !w.WriteU8(this->irq_owner_dev) ||
+	    !w.WriteU8(this->irq_iack_known) ||
+	    !w.WriteU8(this->last_cmd) ||
+	    !w.WriteU64(this->irq_iacks_at_raise) ||
+	    !w.WriteU8(this->per_device_irq) ||
+	    !w.WriteU8(this->dev_irq_pending[0]) ||
+	    !w.WriteU8(this->dev_irq_pending[1]) ||
+	    !w.WriteU8(this->media_irq_pending) ||
+	    !w.WriteU8(this->power_cmds) ||
+	    !w.WriteU8(this->pm_state[0]) ||
+	    !w.WriteU8(this->pm_state[1]) ||
+	    !w.WriteU8(this->atapi_dma) ||
+	    !w.WriteU8(this->atapi_pkt_dma) ||
+	    !w.WriteU8(this->disk_dma) ||
+	    !w.WriteU8(this->disk_mwdma_selected[0]) ||
+	    !w.WriteU8(this->disk_mwdma_selected[1]) ||
+	    !w.WriteU8(this->dma_active) ||
+	    !w.WriteU8(this->dma_dev) ||
+	    !w.WriteU64(this->dma_start_lba) ||
+	    !w.WriteU32(this->dma_total_bytes) ||
+	    !w.WriteU32(this->dma_offset) ||
+	    !w.WriteU64(this->reads) ||
+	    !w.WriteU64(this->writes) ||
+	    !w.WriteU64(this->identify_cmds) ||
+	    !w.WriteU64(this->init_params_cmds) ||
+	    !w.WriteU64(this->read_cmds) ||
+	    !w.WriteU64(this->write_cmds) ||
+	    !w.WriteU64(this->bad_cmds) ||
+	    !w.WriteU64(this->aborts) ||
+	    !w.WriteU64(this->sectors_read) ||
+	    !w.WriteU64(this->sectors_written) ||
+	    !w.WriteU64(this->backend_errors) ||
+	    !w.WriteU64(this->command_seq) ||
+	    !w.WriteU64(this->first_identify_seq) ||
+	    !w.WriteU64(this->first_init_params_seq) ||
+	    !w.WriteU64(this->first_read_seq) ||
+	    !w.WriteU64(this->slave_selects) ||
+	    !w.WriteU64(this->slave_commands) ||
+	    !w.WriteU64(this->irq_raises) ||
+	    !w.WriteU64(this->irq_lowers) ||
+	    !w.WriteU64(this->set_features_cmds) ||
+	    !w.WriteU64(this->set_features_ok) ||
+	    !w.WriteU64(this->identify_packet_cmds) ||
+	    !w.WriteU64(this->packet_cmds) ||
+	    !w.WriteU64(this->timing_reads) ||
+	    !w.WriteU64(this->timing_writes) ||
+	    !w.WriteU64(this->present_slave_commands) ||
+	    !w.WriteU64(this->present_slave_identify_cmds) ||
+	    !w.WriteU64(this->present_slave_init_params_cmds) ||
+	    !w.WriteU64(this->present_slave_read_cmds) ||
+	    !w.WriteU64(this->present_slave_write_cmds) ||
+	    !w.WriteU64(this->present_slave_sectors_read) ||
+	    !w.WriteU64(this->present_slave_sectors_written) ||
+	    !w.WriteU64(this->removable_status_cmds) ||
+	    !w.WriteU64(this->removable_eject_cmds) ||
+	    !w.WriteU64(this->removable_eject_ok) ||
+	    !w.WriteU64(this->removable_lock_cmds) ||
+	    !w.WriteU64(this->removable_unlock_cmds) ||
+	    !w.WriteU64(this->irq_reselect_raises) ||
+	    !w.WriteU64(this->irq_deselect_parks) ||
+	    !w.WriteU64(this->pm_cmds) ||
+	    !w.WriteU64(this->pm_wakes) ||
+	    !w.WriteU64(this->pm_sleep_aborts) ||
+	    !w.WriteU64(this->pm_device_resets) ||
+	    !w.WriteU64(this->pkt_xfer_mode_ok) ||
+	    !w.WriteU64(this->atapi_dma_not_ready) ||
+	    !w.WriteU64(this->batch_read_syscalls) ||
+	    !w.WriteU64(this->batch_write_syscalls) ||
+	    !w.WriteU64(this->read_dma_cmds) ||
+	    !w.WriteU64(this->write_dma_cmds) ||
+	    !w.WriteU64(this->dma_sectors_read) ||
+	    !w.WriteU64(this->dma_sectors_written) ||
+	    !w.WriteU64(this->disk_dma_not_ready) ||
+	    !w.WriteU64(this->disk_dma_aborts))
+		return false;
+
+	if (!this->atapi.SaveState(w))
+		return false;
+
+	return w.EndBlock();
+}
+
+bool AtaDevice::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kAtaStateTag, kAtaStateVersion, &sub))
+		return false;
+
+	uint32_t base_v = 0, data_idx_v = 0, data_len_v = 0, sectors_left_v = 0;
+	uint32_t timing_config_v = 0, dma_total_bytes_v = 0, dma_offset_v = 0;
+	uint8_t slave_present_v = 0, atapi_present_v = 0, atapi_device_v = 0;
+	uint8_t features_v = 0, error_v = 0, seccount_v = 0;
+	uint8_t lba_low_v = 0, lba_mid_v = 0, lba_high_v = 0;
+	uint8_t device_v = 0, status_v = 0, devctrl_v = 0;
+	uint8_t buf_v[ATA_SECTOR_SIZE];
+	memset(buf_v, 0, sizeof(buf_v));
+	uint8_t cur_cmd_v = 0, is_write_xfer_v = 0, atapi_packet_phase_v = 0;
+	uint8_t atapi_probe_step_v = 0, atapi_cdb_v[12];
+	uint64_t cur_lba_v = 0;
+	uint8_t active_heads_v = 0, active_spt_v = 0, warned_v = 0;
+	uint8_t irq_pending_v = 0, irq_asserted_v = 0;
+	uint8_t transfer_mode_v = 0, write_cache_v = 0, read_lookahead_v = 0;
+	uint8_t atapi_media_irq_deferred_v = 0;
+	uint8_t slave_rem_v = 0, slave_mp_v = 0, slave_mc_v = 0, slave_ms_v = 0, slave_ml_v = 0;
+	uint8_t abs_feat_v = 0, abs_sc_v = 0, abs_ll_v = 0, abs_lm_v = 0, abs_lh_v = 0;
+	uint64_t srst_io_mark_v = 0, irq_iacks_at_raise_v = 0, dma_start_lba_v = 0;
+	uint8_t irq_owner_v = 0, irq_owner_dev_v = 0, irq_iack_known_v = 0, last_cmd_v = 0;
+	uint8_t per_device_irq_v = 0, dev_irq_pending_v[2] = {0, 0}, media_irq_pending_v = 0;
+	uint8_t power_cmds_v = 0, pm_state_v[2] = {0, 0};
+	uint8_t atapi_dma_v = 0, atapi_pkt_dma_v = 0;
+	uint8_t disk_dma_v = 0, disk_mwdma_v[2] = {0, 0}, dma_active_v = 0, dma_dev_v = 0;
+
+	uint64_t c_reads = 0, c_writes = 0, c_ident = 0, c_initp = 0, c_rcmds = 0, c_wcmds = 0;
+	uint64_t c_bad = 0, c_aborts = 0, c_sread = 0, c_swrite = 0, c_berr = 0;
+	uint64_t c_cseq = 0, c_fident = 0, c_finitp = 0, c_fread = 0;
+	uint64_t c_ssel = 0, c_scmd = 0, c_irq_r = 0, c_irq_l = 0;
+	uint64_t c_sf = 0, c_sf_ok = 0, c_idpkt = 0, c_pkt = 0, c_trd = 0, c_twr = 0;
+	uint64_t c_ps_cmd = 0, c_ps_id = 0, c_ps_ip = 0, c_ps_rc = 0, c_ps_wc = 0;
+	uint64_t c_ps_sr = 0, c_ps_sw = 0;
+	uint64_t c_rem_st = 0, c_rem_ej = 0, c_rem_ej_ok = 0, c_rem_lk = 0, c_rem_ul = 0;
+	uint64_t c_irq_resel = 0, c_irq_desel = 0;
+	uint64_t c_pm_cmd = 0, c_pm_wake = 0, c_pm_sab = 0, c_pm_dr = 0, c_pkt_xm = 0;
+	uint64_t c_atapi_dnr = 0, c_brs = 0, c_bws = 0;
+	uint64_t c_rdma = 0, c_wdma = 0, c_dsr = 0, c_dsw = 0, c_ddnr = 0, c_dab = 0;
+
+	if (!sub.ReadU32(&base_v) ||
+	    !sub.ReadU8(&slave_present_v) ||
+	    !sub.ReadU8(&atapi_present_v) ||
+	    !sub.ReadU8(&atapi_device_v) ||
+	    !sub.ReadU8(&features_v) ||
+	    !sub.ReadU8(&error_v) ||
+	    !sub.ReadU8(&seccount_v) ||
+	    !sub.ReadU8(&lba_low_v) ||
+	    !sub.ReadU8(&lba_mid_v) ||
+	    !sub.ReadU8(&lba_high_v) ||
+	    !sub.ReadU8(&device_v) ||
+	    !sub.ReadU8(&status_v) ||
+	    !sub.ReadU8(&devctrl_v) ||
+	    !sub.ReadU32(&data_idx_v) ||
+	    !sub.ReadU32(&data_len_v))
+		return false;
+
+	if (data_len_v > ATA_SECTOR_SIZE || data_idx_v > data_len_v)
+		return false;
+	if (data_len_v > 0 && !sub.ReadBytes(buf_v, data_len_v))
+		return false;
+
+	if (!sub.ReadU8(&cur_cmd_v) ||
+	    !sub.ReadU8(&is_write_xfer_v) ||
+	    !sub.ReadU8(&atapi_packet_phase_v) ||
+	    !sub.ReadU8(&atapi_probe_step_v) ||
+	    !sub.ReadBytes(atapi_cdb_v, sizeof(atapi_cdb_v)) ||
+	    !sub.ReadU64(&cur_lba_v) ||
+	    !sub.ReadU32(&sectors_left_v) ||
+	    !sub.ReadU8(&active_heads_v) ||
+	    !sub.ReadU8(&active_spt_v) ||
+	    !sub.ReadU8(&warned_v) ||
+	    !sub.ReadU8(&irq_pending_v) ||
+	    !sub.ReadU8(&irq_asserted_v) ||
+	    !sub.ReadU8(&transfer_mode_v) ||
+	    !sub.ReadU8(&write_cache_v) ||
+	    !sub.ReadU8(&read_lookahead_v) ||
+	    !sub.ReadU32(&timing_config_v) ||
+	    !sub.ReadU8(&atapi_media_irq_deferred_v) ||
+	    !sub.ReadU8(&slave_rem_v) ||
+	    !sub.ReadU8(&slave_mp_v) ||
+	    !sub.ReadU8(&slave_mc_v) ||
+	    !sub.ReadU8(&slave_ms_v) ||
+	    !sub.ReadU8(&slave_ml_v) ||
+	    !sub.ReadU8(&abs_feat_v) ||
+	    !sub.ReadU8(&abs_sc_v) ||
+	    !sub.ReadU8(&abs_ll_v) ||
+	    !sub.ReadU8(&abs_lm_v) ||
+	    !sub.ReadU8(&abs_lh_v) ||
+	    !sub.ReadU64(&srst_io_mark_v) ||
+	    !sub.ReadU8(&irq_owner_v) ||
+	    !sub.ReadU8(&irq_owner_dev_v) ||
+	    !sub.ReadU8(&irq_iack_known_v) ||
+	    !sub.ReadU8(&last_cmd_v) ||
+	    !sub.ReadU64(&irq_iacks_at_raise_v) ||
+	    !sub.ReadU8(&per_device_irq_v) ||
+	    !sub.ReadU8(&dev_irq_pending_v[0]) ||
+	    !sub.ReadU8(&dev_irq_pending_v[1]) ||
+	    !sub.ReadU8(&media_irq_pending_v) ||
+	    !sub.ReadU8(&power_cmds_v) ||
+	    !sub.ReadU8(&pm_state_v[0]) ||
+	    !sub.ReadU8(&pm_state_v[1]) ||
+	    !sub.ReadU8(&atapi_dma_v) ||
+	    !sub.ReadU8(&atapi_pkt_dma_v) ||
+	    !sub.ReadU8(&disk_dma_v) ||
+	    !sub.ReadU8(&disk_mwdma_v[0]) ||
+	    !sub.ReadU8(&disk_mwdma_v[1]) ||
+	    !sub.ReadU8(&dma_active_v) ||
+	    !sub.ReadU8(&dma_dev_v) ||
+	    !sub.ReadU64(&dma_start_lba_v) ||
+	    !sub.ReadU32(&dma_total_bytes_v) ||
+	    !sub.ReadU32(&dma_offset_v) ||
+	    !sub.ReadU64(&c_reads) ||
+	    !sub.ReadU64(&c_writes) ||
+	    !sub.ReadU64(&c_ident) ||
+	    !sub.ReadU64(&c_initp) ||
+	    !sub.ReadU64(&c_rcmds) ||
+	    !sub.ReadU64(&c_wcmds) ||
+	    !sub.ReadU64(&c_bad) ||
+	    !sub.ReadU64(&c_aborts) ||
+	    !sub.ReadU64(&c_sread) ||
+	    !sub.ReadU64(&c_swrite) ||
+	    !sub.ReadU64(&c_berr) ||
+	    !sub.ReadU64(&c_cseq) ||
+	    !sub.ReadU64(&c_fident) ||
+	    !sub.ReadU64(&c_finitp) ||
+	    !sub.ReadU64(&c_fread) ||
+	    !sub.ReadU64(&c_ssel) ||
+	    !sub.ReadU64(&c_scmd) ||
+	    !sub.ReadU64(&c_irq_r) ||
+	    !sub.ReadU64(&c_irq_l) ||
+	    !sub.ReadU64(&c_sf) ||
+	    !sub.ReadU64(&c_sf_ok) ||
+	    !sub.ReadU64(&c_idpkt) ||
+	    !sub.ReadU64(&c_pkt) ||
+	    !sub.ReadU64(&c_trd) ||
+	    !sub.ReadU64(&c_twr) ||
+	    !sub.ReadU64(&c_ps_cmd) ||
+	    !sub.ReadU64(&c_ps_id) ||
+	    !sub.ReadU64(&c_ps_ip) ||
+	    !sub.ReadU64(&c_ps_rc) ||
+	    !sub.ReadU64(&c_ps_wc) ||
+	    !sub.ReadU64(&c_ps_sr) ||
+	    !sub.ReadU64(&c_ps_sw) ||
+	    !sub.ReadU64(&c_rem_st) ||
+	    !sub.ReadU64(&c_rem_ej) ||
+	    !sub.ReadU64(&c_rem_ej_ok) ||
+	    !sub.ReadU64(&c_rem_lk) ||
+	    !sub.ReadU64(&c_rem_ul) ||
+	    !sub.ReadU64(&c_irq_resel) ||
+	    !sub.ReadU64(&c_irq_desel) ||
+	    !sub.ReadU64(&c_pm_cmd) ||
+	    !sub.ReadU64(&c_pm_wake) ||
+	    !sub.ReadU64(&c_pm_sab) ||
+	    !sub.ReadU64(&c_pm_dr) ||
+	    !sub.ReadU64(&c_pkt_xm) ||
+	    !sub.ReadU64(&c_atapi_dnr) ||
+	    !sub.ReadU64(&c_brs) ||
+	    !sub.ReadU64(&c_bws) ||
+	    !sub.ReadU64(&c_rdma) ||
+	    !sub.ReadU64(&c_wdma) ||
+	    !sub.ReadU64(&c_dsr) ||
+	    !sub.ReadU64(&c_dsw) ||
+	    !sub.ReadU64(&c_ddnr) ||
+	    !sub.ReadU64(&c_dab))
+		return false;
+
+	if (pm_state_v[0] > ATA_PM_SLEEP || pm_state_v[1] > ATA_PM_SLEEP ||
+	    dma_active_v > 2u || dma_dev_v > 1u || dma_offset_v > dma_total_bytes_v)
+		return false;
+
+	/* Validate and load nested embedded ATAPI before committing ATA scalars. */
+	if (!this->atapi.LoadState(sub) || !sub.ExpectEOF())
+		return false;
+
+	/* Commit restored guest state; preserve host backends, IRQ, dma_kick, dma_stage_buf. */
+	this->base = base_v;
+	this->slave_present = slave_present_v;
+	this->atapi_present = atapi_present_v;
+	this->atapi_device = atapi_device_v;
+	this->features = features_v;
+	this->error = error_v;
+	this->seccount = seccount_v;
+	this->lba_low = lba_low_v;
+	this->lba_mid = lba_mid_v;
+	this->lba_high = lba_high_v;
+	this->device = device_v;
+	this->status = status_v;
+	this->devctrl = devctrl_v;
+	memcpy(this->buf, buf_v, sizeof(this->buf));
+	this->data_idx = data_idx_v;
+	this->data_len = data_len_v;
+	this->cur_cmd = cur_cmd_v;
+	this->is_write_xfer = is_write_xfer_v;
+	this->atapi_packet_phase = atapi_packet_phase_v;
+	this->atapi_probe_step = atapi_probe_step_v;
+	memcpy(this->atapi_cdb, atapi_cdb_v, sizeof(this->atapi_cdb));
+	this->cur_lba = cur_lba_v;
+	this->sectors_left = sectors_left_v;
+	this->active_heads = active_heads_v;
+	this->active_sectors_per_track = active_spt_v;
+	this->warned = warned_v;
+	this->warn_what = NULL;
+	this->irq_pending = irq_pending_v;
+	this->irq_asserted = irq_asserted_v;
+	this->transfer_mode = transfer_mode_v;
+	this->write_cache_enabled = write_cache_v;
+	this->read_lookahead_enabled = read_lookahead_v;
+	this->timing_config = timing_config_v;
+	this->atapi_media_irq_deferred = atapi_media_irq_deferred_v;
+	this->slave_removable = slave_rem_v;
+	this->slave_media_present = slave_mp_v;
+	this->slave_media_changed = slave_mc_v;
+	this->slave_media_status_enabled = slave_ms_v;
+	this->slave_media_locked = slave_ml_v;
+	this->absent_slave_features = abs_feat_v;
+	this->absent_slave_seccount = abs_sc_v;
+	this->absent_slave_lba_low = abs_ll_v;
+	this->absent_slave_lba_mid = abs_lm_v;
+	this->absent_slave_lba_high = abs_lh_v;
+	this->srst_io_mark = srst_io_mark_v;
+	this->irq_owner = irq_owner_v;
+	this->irq_owner_dev = irq_owner_dev_v;
+	this->irq_iack_known = irq_iack_known_v;
+	this->last_cmd = last_cmd_v;
+	this->irq_iacks_at_raise = irq_iacks_at_raise_v;
+	this->per_device_irq = per_device_irq_v;
+	this->dev_irq_pending[0] = dev_irq_pending_v[0];
+	this->dev_irq_pending[1] = dev_irq_pending_v[1];
+	this->media_irq_pending = media_irq_pending_v;
+	this->power_cmds = power_cmds_v;
+	this->pm_state[0] = pm_state_v[0];
+	this->pm_state[1] = pm_state_v[1];
+	this->atapi_dma = atapi_dma_v;
+	this->atapi_pkt_dma = atapi_pkt_dma_v;
+	this->disk_dma = disk_dma_v;
+	this->disk_mwdma_selected[0] = disk_mwdma_v[0];
+	this->disk_mwdma_selected[1] = disk_mwdma_v[1];
+	this->dma_active = dma_active_v;
+	this->dma_dev = dma_dev_v;
+	this->dma_start_lba = dma_start_lba_v;
+	this->dma_total_bytes = dma_total_bytes_v;
+	this->dma_offset = dma_offset_v;
+
+	/* Clear ephemeral host-file-backend batch cursor on restore. */
+	this->batch_start_lba = 0;
+	this->batch_count = 0;
+	this->batch_sector_idx = 0;
+	this->batch_is_write = 0;
+	this->batch_dev = 0;
+
+	this->reads = c_reads;
+	this->writes = c_writes;
+	this->identify_cmds = c_ident;
+	this->init_params_cmds = c_initp;
+	this->read_cmds = c_rcmds;
+	this->write_cmds = c_wcmds;
+	this->bad_cmds = c_bad;
+	this->aborts = c_aborts;
+	this->sectors_read = c_sread;
+	this->sectors_written = c_swrite;
+	this->backend_errors = c_berr;
+	this->command_seq = c_cseq;
+	this->first_identify_seq = c_fident;
+	this->first_init_params_seq = c_finitp;
+	this->first_read_seq = c_fread;
+	this->slave_selects = c_ssel;
+	this->slave_commands = c_scmd;
+	this->irq_raises = c_irq_r;
+	this->irq_lowers = c_irq_l;
+	this->set_features_cmds = c_sf;
+	this->set_features_ok = c_sf_ok;
+	this->identify_packet_cmds = c_idpkt;
+	this->packet_cmds = c_pkt;
+	this->timing_reads = c_trd;
+	this->timing_writes = c_twr;
+	this->present_slave_commands = c_ps_cmd;
+	this->present_slave_identify_cmds = c_ps_id;
+	this->present_slave_init_params_cmds = c_ps_ip;
+	this->present_slave_read_cmds = c_ps_rc;
+	this->present_slave_write_cmds = c_ps_wc;
+	this->present_slave_sectors_read = c_ps_sr;
+	this->present_slave_sectors_written = c_ps_sw;
+	this->removable_status_cmds = c_rem_st;
+	this->removable_eject_cmds = c_rem_ej;
+	this->removable_eject_ok = c_rem_ej_ok;
+	this->removable_lock_cmds = c_rem_lk;
+	this->removable_unlock_cmds = c_rem_ul;
+	this->irq_reselect_raises = c_irq_resel;
+	this->irq_deselect_parks = c_irq_desel;
+	this->pm_cmds = c_pm_cmd;
+	this->pm_wakes = c_pm_wake;
+	this->pm_sleep_aborts = c_pm_sab;
+	this->pm_device_resets = c_pm_dr;
+	this->pkt_xfer_mode_ok = c_pkt_xm;
+	this->atapi_dma_not_ready = c_atapi_dnr;
+	this->batch_read_syscalls = c_brs;
+	this->batch_write_syscalls = c_bws;
+	this->read_dma_cmds = c_rdma;
+	this->write_dma_cmds = c_wdma;
+	this->dma_sectors_read = c_dsr;
+	this->dma_sectors_written = c_dsw;
+	this->disk_dma_not_ready = c_ddnr;
+	this->disk_dma_aborts = c_dab;
 	return true;
 }

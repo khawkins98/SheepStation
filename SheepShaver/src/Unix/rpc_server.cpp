@@ -88,6 +88,15 @@ static uint64_t ns_rpc_event_seq = 0;
 // Set only on the poll thread during rpc_dispatch() on a Control peer.
 static NsRpcPeer *ns_rpc_dispatch_peer = nullptr;
 
+static std::atomic<uint64_t> ns_rpc_hibernate_due_ms{0};
+
+static uint64_t ns_rpc_monotonic_ms(void)
+{
+	const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+	return now == 0u ? 1u : now;
+}
+
 static void ns_rpc_wake_poll_locked(void)
 {
 	if (ns_rpc_wake_write_fd < 0)
@@ -805,6 +814,48 @@ static int ns_rpc_handle_yield_activation(rpc_connection_t *conn) {
 	(void)target_pid;
 #endif
 	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_save_snapshot(rpc_connection_t *conn) {
+	char *output_dir = nullptr;
+	int32_t clock_policy_mode = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &output_dir,
+	                        RPC_TYPE_INT32, &clock_policy_mode,
+	                        RPC_TYPE_INVALID) < 0) {
+		free(output_dir);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	char reply[4096];
+	reply[0] = '\0';
+	if (!output_dir || !output_dir[0]) {
+		snprintf(reply, sizeof(reply),
+		         "{\"ok\":false,\"error\":\"output_dir must be non-empty\"}");
+	} else if ((clock_policy_mode & ~3) != 0) {
+		snprintf(reply, sizeof(reply),
+		         "{\"ok\":false,\"error\":\"invalid clock_policy_mode (expected bit0=resync_rtc, bit1=keep_quiesced)\"}");
+	} else {
+		(void)ss_vm_snapshot_save(output_dir, (int)clock_policy_mode,
+		                          reply, sizeof(reply));
+		if (!reply[0]) {
+			snprintf(reply, sizeof(reply),
+			         "{\"ok\":false,\"error\":\"snapshot save failed\"}");
+		}
+	}
+	free(output_dir);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_snapshot_status(rpc_connection_t *conn) {
+	rpc_method_get_args(conn, RPC_TYPE_INVALID);
+	bool restoring = false;
+	bool restore_completed = false;
+	ss_vm_snapshot_restore_status(&restoring, &restore_completed);
+	char reply[96];
+	snprintf(reply, sizeof(reply),
+	         "{\"restoring\":%s,\"restore_completed\":%s}",
+	         restoring ? "true" : "false",
+	         restore_completed ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
 }
 
 static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
@@ -1839,6 +1890,38 @@ bool ns_rpc_emit_guest_settings_action(const char *kind,
 	});
 }
 
+static bool ns_rpc_emit_hibernate_requested(void) {
+	uint64_t emitted_seq = 0;
+	const bool queued = ns_rpc_enqueue_event([&emitted_seq](uint64_t seq) {
+		emitted_seq = seq;
+		return "{\"event\":\"hibernate_requested\",\"seq\":" + std::to_string(seq) + "}";
+	});
+	if (queued) {
+		fprintf(stderr, "[HIBERNATE] emitted hibernate_requested seq=%llu\n",
+		        (unsigned long long)emitted_seq);
+	} else {
+		fprintf(stderr, "[HIBERNATE] hibernate_requested dropped (no event subscriber)\n");
+	}
+	fflush(stderr);
+	return queued;
+}
+
+extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms) {
+	if (!ns_rpc_running.load(std::memory_order_acquire))
+		return;
+	const uint64_t now_ms = ns_rpc_monotonic_ms();
+	uint64_t due_ms = now_ms + (uint64_t)delay_ms;
+	if (due_ms == 0u)
+		due_ms = 1u;
+	uint64_t expected = 0u;
+	if (!ns_rpc_hibernate_due_ms.compare_exchange_strong(
+			expected, due_ms, std::memory_order_acq_rel)) {
+		return;
+	}
+	std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
+	ns_rpc_wake_poll_locked();
+}
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -1893,6 +1976,8 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
 	{ RPC_METHOD_SET_VM_SLEEP,   ns_rpc_handle_set_vm_sleep },
 	{ RPC_METHOD_GET_VM_SLEEP,   ns_rpc_handle_get_vm_sleep },
+	{ RPC_METHOD_SAVE_SNAPSHOT,  ns_rpc_handle_save_snapshot },
+	{ RPC_METHOD_GET_SNAPSHOT_STATUS, ns_rpc_handle_get_snapshot_status },
 	{ RPC_METHOD_SUBSCRIBE_EVENTS, ns_rpc_handle_subscribe_events },
 	{ RPC_METHOD_SYNC_GUEST_STATUS, ns_rpc_handle_sync_guest_status },
 	{ RPC_METHOD_YIELD_ACTIVATION, ns_rpc_handle_yield_activation },
@@ -1961,6 +2046,11 @@ static void *ns_rpc_poll_main(void *) {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 		expire_console_frame_channel();
 #endif
+		const uint64_t hib_due = ns_rpc_hibernate_due_ms.load(std::memory_order_acquire);
+		if (hib_due != 0u && ns_rpc_monotonic_ms() >= hib_due) {
+			if (ns_rpc_hibernate_due_ms.exchange(0u, std::memory_order_acq_rel) != 0u)
+				(void)ns_rpc_emit_hibernate_requested();
+		}
 		ns_rpc_flush_queued_events(peers);
 		if (ns_rpc_stop_requested.load(std::memory_order_acquire))
 			break;
@@ -1997,6 +2087,15 @@ static void *ns_rpc_poll_main(void *) {
 		if (ns_console_peer.load(std::memory_order_relaxed) >= 0)
 			timeout_ms = 100;
 #endif
+		const uint64_t hib_due_wait = ns_rpc_hibernate_due_ms.load(std::memory_order_acquire);
+		if (hib_due_wait != 0u) {
+			const uint64_t now_ms = ns_rpc_monotonic_ms();
+			const int rem_ms = (now_ms >= hib_due_wait)
+				? 0
+				: (int)std::min<uint64_t>(hib_due_wait - now_ms, 1000u);
+			if (timeout_ms < 0 || rem_ms < timeout_ms)
+				timeout_ms = rem_ms;
+		}
 		const int ready = poll(pfds.data(), (nfds_t)pfds.size(), timeout_ms);
 		if (ready < 0) {
 			if (errno == EINTR)
@@ -2133,6 +2232,7 @@ void ns_rpc_init_server(void) {
 		ns_rpc_wake_write_fd = ns_rpc_wake_pipe[1];
 	}
 	ns_rpc_subscriber_count.store(0, std::memory_order_release);
+	ns_rpc_hibernate_due_ms.store(0u, std::memory_order_release);
 	ns_rpc_stop_requested.store(false, std::memory_order_release);
 	ns_rpc_running.store(true, std::memory_order_release);
 	if (pthread_create(&ns_rpc_poll_thread, nullptr, ns_rpc_poll_main, nullptr) != 0) {
@@ -2169,6 +2269,7 @@ void ns_rpc_exit_server(void) {
 	ns_ui_snapshot_set_wake_hook(nullptr);
 	if (!ns_rpc_server)
 		return;
+	ns_rpc_hibernate_due_ms.store(0u, std::memory_order_release);
 	ns_rpc_stop_requested.store(true, std::memory_order_release);
 	{
 		std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);

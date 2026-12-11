@@ -11,7 +11,7 @@
  */
 import { escapeHtml } from "./escape.ts";
 
-export type ConsoleCloseDecision = "keep-running" | "restart" | "shutdown" | "force-stop" | "cancel";
+export type ConsoleCloseDecision = "keep-running" | "suspend" | "restart" | "shutdown" | "force-stop" | "cancel";
 export type ConsolePowerDecision = "sleep" | "wake" | "restart" | "shutdown" | "force-stop" | "cancel";
 
 /**
@@ -38,6 +38,9 @@ export function renderConsoleCloseDecision(
           <div class="console-close-panel__choices">
             <button class="console-close-choice console-close-choice--primary" data-close-decision="keep-running">
               <strong>Close Window &amp; Keep Running</strong><span>Close only this display. In Mac List, select this Mac and choose Open Mac to return.</span>
+            </button>
+            <button class="console-close-choice" data-close-decision="suspend">
+              <strong>Suspend &amp; Close</strong><span>Save this Mac's memory and disk state to a snapshot, then stop cleanly.</span>
             </button>
             ${includeRestart ? `<button class="console-close-choice" data-close-decision="restart">
               <strong>Restart &amp; Keep Open</strong><span>Ask Mac OS to close its files and restart in place.</span>

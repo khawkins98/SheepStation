@@ -1,7 +1,10 @@
 #ifndef NS_NVRAM_NATIVE_WIRE_H
 #define NS_NVRAM_NATIVE_WIRE_H
 #include "trampoline_ofci_shim.h"
+#include <cstddef>
+#include <cstdint>
 #include <signal.h>
+#include <vector>
 namespace ns_nvram {
 // One opt-in owns the complete experiment. No Store is opened by option parsing.
 bool native_wire_parse(int &argc, char **argv);
@@ -11,6 +14,8 @@ of_ci_context *native_wire_create(bool exact_v0228, const TrampOfciFlatRam &);
 bool native_wire_bind(of_ci_context *);
 bool native_wire_failed();
 bool native_wire_context_active();
+bool native_wire_save_banks(std::vector<uint8_t> *out);
+bool native_wire_restore_active_bank(const uint8_t *banks, size_t banks_len);
 // Same-PID Restart reset (#3360): CPU unwound/stopped, before device rebind.
 // Drains and unbinds BankCheckpoint while it is still last on MMIOBus, tears
 // down the per-generation OF context/bridge, and reopens DurableFlash to

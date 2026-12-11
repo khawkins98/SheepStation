@@ -321,9 +321,10 @@ void ns_edp_redirect_arm_value(const char *v)
 	atexit(report_atexit);
 }
 
-void ns_edp_redirect_activate(uint32_t live_edp, uint64_t vm_base_diff, uint8_t *live_host,
-                              uint8_t *forge_host, uint8_t *forge_emu_host,
-                              unsigned shadow_active)
+static void activate_edp_redirect_common(uint32_t live_edp, uint64_t vm_base_diff,
+                                         uint8_t *live_host, uint8_t *forge_host,
+                                         uint8_t *forge_emu_host, unsigned shadow_active,
+                                         bool seed_words)
 {
 	if (!ns_edp_redirect_armed || ns_edp_redirect_live_edp != 0 || live_edp == 0) return;
 	if (!live_host || !forge_host) {
@@ -342,10 +343,12 @@ void ns_edp_redirect_activate(uint32_t live_edp, uint64_t vm_base_diff, uint8_t 
 	s_act->live_host = live_host;
 	s_act->forge_host = forge_host;
 	s_act->forge_emu_host = forge_emu_host;
-	ns_edp_redirect_seed_words(live_host, forge_host, &s_act->seed, kMaxConflictRecord,
-	                           s_act->conflict_off, s_act->conflict_live,
-	                           s_act->conflict_forge, s_act->seeded_off, s_act->seeded_val,
-	                           kMaxSeededRecord, ns_edp_stage6_armed);
+	if (seed_words) {
+		ns_edp_redirect_seed_words(live_host, forge_host, &s_act->seed, kMaxConflictRecord,
+		                           s_act->conflict_off, s_act->conflict_live,
+		                           s_act->conflict_forge, s_act->seeded_off, s_act->seeded_val,
+		                           kMaxSeededRecord, ns_edp_stage6_armed);
+	}
 	memcpy(s_act->forge_at_activation, forge_host, NS_EDP_REDIRECT_PAGE);
 	if (forge_emu_host)
 		memcpy(s_act->forge_emu_at_activation, forge_emu_host, NS_EDP_REDIRECT_PAGE);
@@ -355,6 +358,8 @@ void ns_edp_redirect_activate(uint32_t live_edp, uint64_t vm_base_diff, uint8_t 
 		vm_base_diff + (uint64_t)live_edp - (uint64_t)NS_EDP_REDIRECT_FORGE_EDP;
 	ns_edp_redirect_live_edp = live_edp;
 	s_act->active = 1;
+	if (!seed_words)
+		return;
 	const NsEdpSeedResult &r = s_act->seed;
 	if (ns_edp_stage6_armed)
 		fprintf(stderr, "[WP3-EDP] ACTIVE live=%08x forge_owned_changes=%u\n",
@@ -377,6 +382,22 @@ void ns_edp_redirect_activate(uint32_t live_edp, uint64_t vm_base_diff, uint8_t 
 		fprintf(stderr, "[EDP-REDIRECT] CONFLICT +%03x live=%08x forge=%08x (kept live)\n",
 		        s_act->conflict_off[i], s_act->conflict_live[i], s_act->conflict_forge[i]);
 	fflush(stderr);
+}
+
+void ns_edp_redirect_activate(uint32_t live_edp, uint64_t vm_base_diff, uint8_t *live_host,
+                              uint8_t *forge_host, uint8_t *forge_emu_host,
+                              unsigned shadow_active)
+{
+	activate_edp_redirect_common(live_edp, vm_base_diff, live_host, forge_host,
+	                             forge_emu_host, shadow_active, true);
+}
+
+void ns_edp_redirect_restore_active(uint32_t live_edp, uint64_t vm_base_diff, uint8_t *live_host,
+                                    uint8_t *forge_host, uint8_t *forge_emu_host,
+                                    unsigned shadow_active)
+{
+	activate_edp_redirect_common(live_edp, vm_base_diff, live_host, forge_host,
+	                             forge_emu_host, shadow_active, false);
 }
 
 void ns_edp_redirect_note_ipl_mirror(unsigned poll, int site, uint32_t live_cell,

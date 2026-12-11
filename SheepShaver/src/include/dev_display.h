@@ -49,6 +49,9 @@ enum {
 
 typedef void (*NSDisplayIRQOutputFn)(void *opaque, bool asserted);
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct NSDisplayDevice {
 	uint32_t base;
 	uint32_t control;
@@ -67,6 +70,9 @@ struct NSDisplayDevice {
 	uint64_t vbl_latches;
 	uint64_t irq_assertions;
 	uint64_t irq_deassertions;
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 /* First construction clears the complete object and installs no callback. */

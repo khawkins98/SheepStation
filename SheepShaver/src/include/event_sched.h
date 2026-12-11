@@ -103,6 +103,18 @@ public:
 	void cancel_event(uint32_t event_id);
 	void cancel_all_events();
 
+	// Snapshot/restore support: clear all queued timers and reset event_id
+	// allocation before devices re-arm their own timers from restored state.
+	// Preserves wired host dependencies (clock_fn, notify hook, time_scale).
+	void ResetAndClearAll();
+
+	// Read-only inspection helpers for snapshot capture and tests.
+	size_t PendingCount() const;
+	bool GetTimerDeadline(uint32_t event_id, uint64_t *out_deadline_ns,
+	                      uint64_t *out_period_ns = nullptr) const;
+	uint64_t CurrentTimeNS() const;
+	uint32_t TimeScale() const;
+
 	// Fire all due timers; return HOST ns until the next pending deadline (0 if
 	// none pending or while yielded). Timer deadlines remain in the injected
 	// guest-ns domain. Safe to call schedule_*/cancel_* from inside a callback.

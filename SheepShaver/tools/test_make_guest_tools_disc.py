@@ -216,7 +216,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 6)
+        self.assertEqual(MANIFEST["disc_version"], 7)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -588,7 +588,8 @@ class Build(unittest.TestCase):
         art_dir = self.tmp / "launchers"
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(MANIFEST)):
-            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary())
+            ftype = b"INIT" if artifact_id == "hibernate-extension" else b"APPL"
+            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary(ftype=ftype))
         out = self.tmp / "gt-all.img"
         gt.main(["--out", str(out), "--ca", str(ca), "--artifact-dir", str(art_dir)])
         files = self._files(out.read_bytes())
@@ -603,7 +604,8 @@ class Build(unittest.TestCase):
         art_dir = self.tmp / "launchers"
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(MANIFEST)):
-            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary())
+            ftype = b"INIT" if artifact_id == "hibernate-extension" else b"APPL"
+            (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary(ftype=ftype))
         bundle = self.tmp / "bundle"
         with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", art_dir):
             gt.main(["--release-bundle", "--bundle-dir", str(bundle)])
@@ -614,11 +616,13 @@ class Build(unittest.TestCase):
                 "desktop-setup",
                 "get-classic-software",
                 "guest-system-report",
+                "hibernate-extension",
                 "install-certificate",
                 "network-check",
                 "open-start-page",
                 "set-time-zone",
                 "setup-guest-tools",
+                "setup-hibernate",
                 "setup-printer",
                 "shared-folder-helper",
                 "sheepstation-settings",
@@ -630,6 +634,7 @@ class Build(unittest.TestCase):
             "classic-web-starter": 2,
             "set-time-zone": 1,
             "sheepstation-printer": 1,
+            "hibernate": 1,
             "network-check": 1,
             "shared-folder-helper": 1,
             "desktop-setup": 1,
@@ -672,6 +677,11 @@ class Build(unittest.TestCase):
         self.assertIn(b"*ColorDevice: True", files[("SheepStation Printer", "SheepStation PDF")])
         self.assertIn(("SheepStation Printer", "Read Me"), files)
         self.assertNotIn(b"\n", files[("SheepStation Printer", "Read Me")])
+        self.assertIn(b"ITEM|28|1|interactive|hibernate|", files[("Guest Tools Index",)])
+        self.assertIn(("Hibernate", "Setup Hibernate"), files)
+        self.assertIn(("Hibernate", "SheepStation Hibernate"), files)
+        self.assertIn(("Hibernate", "Read Me"), files)
+        self.assertNotIn(b"\n", files[("Hibernate", "Read Me")])
         self.assertIn(b"ITEM|30|1|interactive|network-check|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|40|1|run|shared-folder-helper|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|45|0|interactive|desktop-setup|", files[("Guest Tools Index",)])

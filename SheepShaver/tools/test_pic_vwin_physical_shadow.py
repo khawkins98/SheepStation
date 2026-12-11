@@ -65,6 +65,7 @@ static bool gmac_on = false;
 static bool laptop_on = false;
 static bool MachineIsLaptop() { return laptop_on; }
 static std::atomic<uint32_t> nw_pic_vwin_epoch{0};
+static std::atomic<bool> nw_pic_vwin_seed_baseline{false};
 static bool pic_trace_on() { return false; }
 static uint32_t ns_device_access_guest_pc(const char **k) { if (k) *k = "none"; return 0; }
 static void ns_pic_eoigate_trace(const char *, uint32_t) {}

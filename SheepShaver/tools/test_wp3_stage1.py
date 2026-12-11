@@ -62,6 +62,7 @@ using uint32 = uint32_t;
 using uint16 = uint16_t;
 static uint32 KernelDataAddr = 0x680fe000;
 static uint16 live_value, forge_value;
+static uint16 g_ns_ipl_mirror_last_live = 0, g_ns_ipl_mirror_last_forge = 0;
 static unsigned reads, writes;
 static int last_site = -2;
 static bool bad_address;

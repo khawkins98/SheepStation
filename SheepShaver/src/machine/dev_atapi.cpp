@@ -8,6 +8,7 @@
  */
 
 #include "dev_atapi.h"
+#include "device_state_codec.h"
 
 #include <stdio.h>    // snprintf — formatters + #2524 receipt (write(2), see below)
 #include <stdarg.h>   // #2524 receipt formatter
@@ -1317,6 +1318,16 @@ void AtapiBackendCloseFile(AtapiBackend *b)
 	b->opaque = NULL;
 }
 
+bool AtapiBackendFlushFile(const AtapiBackend *b)
+{
+	if (!b || !b->opaque || b->read_block != file_read_block)
+		return true;
+	const AtapiFileBackend *f = (const AtapiFileBackend *)b->opaque;
+	if (!f->writable || f->fd < 0)
+		return true;
+	return fsync(f->fd) == 0;
+}
+
 bool AtapiBackendCaptureProfile(const AtapiBackend *b, AtapiBackendProfileSnapshot *out)
 {
 	if (!out) return false;
@@ -1329,5 +1340,262 @@ bool AtapiBackendCaptureProfile(const AtapiBackend *b, AtapiBackendProfileSnapsh
 	out->read_bytes = f->read_calls * f->block_size;
 	out->read_ns = f->read_ns;
 	out->sequential_reads = f->sequential_reads;
+	return true;
+}
+
+bool AtapiHasInFlightDMA(const AtapiDevice *d)
+{
+	if (!d)
+		return false;
+	return d->dma_mode != 0 &&
+	       (d->xfer_active != 0 || d->data_out_active != 0 ||
+	        d->bytes_remaining != 0 || d->data_idx < d->data_len);
+}
+
+static const uint32_t kAtapiStateTag = 0x49505441u; /* "ATPI" */
+static const uint16_t kAtapiStateVersion = 1u;
+
+bool AtapiDevice::SaveState(DeviceStateWriter &w) const
+{
+	if (this->data_len > ATAPI_MAX_DRQ_BLOCK || this->data_idx > this->data_len ||
+	    this->cdb_idx > ATAPI_CDB_LEN)
+		return false;
+
+	if (!w.BeginBlock(kAtapiStateTag, kAtapiStateVersion))
+		return false;
+	if (!w.WriteU32(this->base) ||
+	    !w.WriteU8(this->present) ||
+	    !w.WriteU8(this->error) ||
+	    !w.WriteU8(this->features) ||
+	    !w.WriteU8(this->intr_reason) ||
+	    !w.WriteU16(this->byte_count_limit) ||
+	    !w.WriteU8(this->device) ||
+	    !w.WriteU8(this->status) ||
+	    !w.WriteU8(this->devctrl) ||
+	    !w.WriteBytes(this->cdb, sizeof(this->cdb)) ||
+	    !w.WriteU32(this->cdb_idx) ||
+	    !w.WriteU8(this->awaiting_cdb) ||
+	    !w.WriteU32(this->data_idx) ||
+	    !w.WriteU32(this->data_len) ||
+	    !w.WriteBytes(this->buf, this->data_len) ||
+	    !w.WriteU32(this->bytes_remaining) ||
+	    !w.WriteU8(this->xfer_active) ||
+	    !w.WriteU8(this->sense_key) ||
+	    !w.WriteU8(this->sense_asc) ||
+	    !w.WriteU8(this->sense_ascq) ||
+	    !w.WriteU8(this->unit_attention) ||
+	    !w.WriteU8(this->prevent_removal) ||
+	    !w.WriteU64(this->media_generation) ||
+	    !w.WriteU64(this->guest_ejects) ||
+	    !w.WriteU64(this->cur_lba) ||
+	    !w.WriteU32(this->blocks_left) ||
+	    !w.WriteU8(this->irq_pending) ||
+	    !w.WriteU8(this->irq_asserted) ||
+	    !w.WriteU16(this->host_byte_count_limit) ||
+	    !w.WriteU8(this->peripheral_type) ||
+	    !w.WriteU32(this->logical_block_size) ||
+	    !w.WriteU8(this->data_out_active) ||
+	    !w.WriteU8(this->dma_capable) ||
+	    !w.WriteU8(this->dma_mode) ||
+	    !w.WriteU8(this->mwdma_selected) ||
+	    !w.WriteU8(this->warned) ||
+	    !w.WriteU8(this->last_bad_opcode) ||
+	    !w.WriteU8(this->last_start_stop_control) ||
+	    !w.WriteU64(this->reads) ||
+	    !w.WriteU64(this->writes) ||
+	    !w.WriteU64(this->packet_cmds) ||
+	    !w.WriteU64(this->identify_cmds) ||
+	    !w.WriteU64(this->bad_cdbs) ||
+	    !w.WriteU64(this->backend_errors) ||
+	    !w.WriteU64(this->test_unit_ready_cmds) ||
+	    !w.WriteU64(this->inquiry_cmds) ||
+	    !w.WriteU64(this->read_capacity_cmds) ||
+	    !w.WriteU64(this->read10_cmds) ||
+	    !w.WriteU64(this->read12_cmds) ||
+	    !w.WriteU64(this->request_sense_cmds) ||
+	    !w.WriteU64(this->mode_sense_cmds) ||
+	    !w.WriteU64(this->start_stop_cmds) ||
+	    !w.WriteU64(this->prevent_allow_cmds) ||
+	    !w.WriteU64(this->read_toc_cmds) ||
+	    !w.WriteU64(this->blocks_read) ||
+	    !w.WriteU64(this->irq_raises) ||
+	    !w.WriteU64(this->irq_lowers) ||
+	    !w.WriteU64(this->blocks_written) ||
+	    !w.WriteU64(this->write10_cmds) ||
+	    !w.WriteU64(this->nonbenign_checks) ||
+	    !w.WriteU64(this->dma_cmds) ||
+	    !w.WriteU64(this->dma_bytes))
+		return false;
+	return w.EndBlock();
+}
+
+bool AtapiDevice::LoadState(DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kAtapiStateTag, kAtapiStateVersion, &sub))
+		return false;
+
+	uint32_t base_v = 0, cdb_idx_v = 0, data_idx_v = 0, data_len_v = 0;
+	uint32_t bytes_remaining_v = 0, blocks_left_v = 0, logical_block_size_v = 0;
+	uint16_t byte_count_limit_v = 0, host_byte_count_limit_v = 0;
+	uint8_t present_v = 0, error_v = 0, features_v = 0, intr_reason_v = 0;
+	uint8_t device_v = 0, status_v = 0, devctrl_v = 0, awaiting_cdb_v = 0;
+	uint8_t cdb_v[ATAPI_CDB_LEN];
+	uint8_t xfer_active_v = 0, sense_key_v = 0, sense_asc_v = 0, sense_ascq_v = 0;
+	uint8_t unit_attention_v = 0, prevent_removal_v = 0;
+	uint8_t irq_pending_v = 0, irq_asserted_v = 0;
+	uint8_t peripheral_type_v = 0, data_out_active_v = 0;
+	uint8_t dma_capable_v = 0, dma_mode_v = 0, mwdma_selected_v = 0;
+	uint8_t warned_v = 0, last_bad_opcode_v = 0, last_start_stop_control_v = 0;
+	uint64_t media_generation_v = 0, guest_ejects_v = 0, cur_lba_v = 0;
+	uint64_t reads_v = 0, writes_v = 0, packet_cmds_v = 0, identify_cmds_v = 0;
+	uint64_t bad_cdbs_v = 0, backend_errors_v = 0;
+	uint64_t tur_v = 0, inq_v = 0, rcap_v = 0, r10_v = 0, r12_v = 0;
+	uint64_t rsense_v = 0, msense_v = 0, ssu_v = 0, prev_v = 0, rtoc_v = 0;
+	uint64_t blocks_read_v = 0, irq_raises_v = 0, irq_lowers_v = 0;
+	uint64_t blocks_written_v = 0, write10_cmds_v = 0, nonbenign_checks_v = 0;
+	uint64_t dma_cmds_v = 0, dma_bytes_v = 0;
+
+	if (!sub.ReadU32(&base_v) ||
+	    !sub.ReadU8(&present_v) ||
+	    !sub.ReadU8(&error_v) ||
+	    !sub.ReadU8(&features_v) ||
+	    !sub.ReadU8(&intr_reason_v) ||
+	    !sub.ReadU16(&byte_count_limit_v) ||
+	    !sub.ReadU8(&device_v) ||
+	    !sub.ReadU8(&status_v) ||
+	    !sub.ReadU8(&devctrl_v) ||
+	    !sub.ReadBytes(cdb_v, sizeof(cdb_v)) ||
+	    !sub.ReadU32(&cdb_idx_v) ||
+	    !sub.ReadU8(&awaiting_cdb_v) ||
+	    !sub.ReadU32(&data_idx_v) ||
+	    !sub.ReadU32(&data_len_v))
+		return false;
+
+	if (cdb_idx_v > ATAPI_CDB_LEN ||
+	    data_len_v > ATAPI_MAX_DRQ_BLOCK ||
+	    data_idx_v > data_len_v)
+		return false;
+
+	std::vector<uint8_t> fifo_buf(data_len_v);
+	if (data_len_v > 0 && !sub.ReadBytes(&fifo_buf[0], data_len_v))
+		return false;
+
+	if (!sub.ReadU32(&bytes_remaining_v) ||
+	    !sub.ReadU8(&xfer_active_v) ||
+	    !sub.ReadU8(&sense_key_v) ||
+	    !sub.ReadU8(&sense_asc_v) ||
+	    !sub.ReadU8(&sense_ascq_v) ||
+	    !sub.ReadU8(&unit_attention_v) ||
+	    !sub.ReadU8(&prevent_removal_v) ||
+	    !sub.ReadU64(&media_generation_v) ||
+	    !sub.ReadU64(&guest_ejects_v) ||
+	    !sub.ReadU64(&cur_lba_v) ||
+	    !sub.ReadU32(&blocks_left_v) ||
+	    !sub.ReadU8(&irq_pending_v) ||
+	    !sub.ReadU8(&irq_asserted_v) ||
+	    !sub.ReadU16(&host_byte_count_limit_v) ||
+	    !sub.ReadU8(&peripheral_type_v) ||
+	    !sub.ReadU32(&logical_block_size_v) ||
+	    !sub.ReadU8(&data_out_active_v) ||
+	    !sub.ReadU8(&dma_capable_v) ||
+	    !sub.ReadU8(&dma_mode_v) ||
+	    !sub.ReadU8(&mwdma_selected_v) ||
+	    !sub.ReadU8(&warned_v) ||
+	    !sub.ReadU8(&last_bad_opcode_v) ||
+	    !sub.ReadU8(&last_start_stop_control_v) ||
+	    !sub.ReadU64(&reads_v) ||
+	    !sub.ReadU64(&writes_v) ||
+	    !sub.ReadU64(&packet_cmds_v) ||
+	    !sub.ReadU64(&identify_cmds_v) ||
+	    !sub.ReadU64(&bad_cdbs_v) ||
+	    !sub.ReadU64(&backend_errors_v) ||
+	    !sub.ReadU64(&tur_v) ||
+	    !sub.ReadU64(&inq_v) ||
+	    !sub.ReadU64(&rcap_v) ||
+	    !sub.ReadU64(&r10_v) ||
+	    !sub.ReadU64(&r12_v) ||
+	    !sub.ReadU64(&rsense_v) ||
+	    !sub.ReadU64(&msense_v) ||
+	    !sub.ReadU64(&ssu_v) ||
+	    !sub.ReadU64(&prev_v) ||
+	    !sub.ReadU64(&rtoc_v) ||
+	    !sub.ReadU64(&blocks_read_v) ||
+	    !sub.ReadU64(&irq_raises_v) ||
+	    !sub.ReadU64(&irq_lowers_v) ||
+	    !sub.ReadU64(&blocks_written_v) ||
+	    !sub.ReadU64(&write10_cmds_v) ||
+	    !sub.ReadU64(&nonbenign_checks_v) ||
+	    !sub.ReadU64(&dma_cmds_v) ||
+	    !sub.ReadU64(&dma_bytes_v) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	/* Commit restored guest state; preserve host backend and IRQ bindings. */
+	this->base = base_v;
+	this->present = present_v;
+	this->error = error_v;
+	this->features = features_v;
+	this->intr_reason = intr_reason_v;
+	this->byte_count_limit = byte_count_limit_v;
+	this->device = device_v;
+	this->status = status_v;
+	this->devctrl = devctrl_v;
+	memcpy(this->cdb, cdb_v, sizeof(this->cdb));
+	this->cdb_idx = cdb_idx_v;
+	this->awaiting_cdb = awaiting_cdb_v;
+	memset(this->buf, 0, sizeof(this->buf));
+	if (data_len_v > 0)
+		memcpy(this->buf, &fifo_buf[0], data_len_v);
+	this->data_idx = data_idx_v;
+	this->data_len = data_len_v;
+	this->bytes_remaining = bytes_remaining_v;
+	this->xfer_active = xfer_active_v;
+	this->sense_key = sense_key_v;
+	this->sense_asc = sense_asc_v;
+	this->sense_ascq = sense_ascq_v;
+	this->unit_attention = unit_attention_v;
+	this->prevent_removal = prevent_removal_v;
+	this->media_generation = media_generation_v;
+	this->guest_ejects = guest_ejects_v;
+	this->cur_lba = cur_lba_v;
+	this->blocks_left = blocks_left_v;
+	this->irq_pending = irq_pending_v;
+	this->irq_asserted = irq_asserted_v;
+	this->host_byte_count_limit = host_byte_count_limit_v;
+	this->peripheral_type = peripheral_type_v;
+	this->logical_block_size = logical_block_size_v;
+	this->data_out_active = data_out_active_v;
+	this->dma_capable = dma_capable_v;
+	this->dma_mode = dma_mode_v;
+	this->mwdma_selected = mwdma_selected_v;
+	this->warned = warned_v;
+	this->warn_what = NULL;
+	this->last_bad_opcode = last_bad_opcode_v;
+	this->last_start_stop_control = last_start_stop_control_v;
+	this->reads = reads_v;
+	this->writes = writes_v;
+	this->packet_cmds = packet_cmds_v;
+	this->identify_cmds = identify_cmds_v;
+	this->bad_cdbs = bad_cdbs_v;
+	this->backend_errors = backend_errors_v;
+	this->test_unit_ready_cmds = tur_v;
+	this->inquiry_cmds = inq_v;
+	this->read_capacity_cmds = rcap_v;
+	this->read10_cmds = r10_v;
+	this->read12_cmds = r12_v;
+	this->request_sense_cmds = rsense_v;
+	this->mode_sense_cmds = msense_v;
+	this->start_stop_cmds = ssu_v;
+	this->prevent_allow_cmds = prev_v;
+	this->read_toc_cmds = rtoc_v;
+	this->blocks_read = blocks_read_v;
+	this->irq_raises = irq_raises_v;
+	this->irq_lowers = irq_lowers_v;
+	this->blocks_written = blocks_written_v;
+	this->write10_cmds = write10_cmds_v;
+	this->nonbenign_checks = nonbenign_checks_v;
+	this->dma_cmds = dma_cmds_v;
+	this->dma_bytes = dma_bytes_v;
 	return true;
 }

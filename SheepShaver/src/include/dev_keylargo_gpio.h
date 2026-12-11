@@ -32,6 +32,9 @@
 #define KEYLARGO_GPIO_IN_DATA    0x02u
 #define KEYLARGO_GPIO_OUT_ENABLE 0x04u
 
+class DeviceStateWriter;
+class DeviceStateReader;
+
 struct KeyLargoGPIO {
 	uint32_t base;
 	uint8_t  levels[8];
@@ -39,6 +42,9 @@ struct KeyLargoGPIO {
 	bool     extint1_asserted;
 	void   (*irq_fn)(void *opaque, bool asserted);
 	void    *irq_opaque;
+
+	bool SaveState(DeviceStateWriter &w) const;
+	bool LoadState(DeviceStateReader &r);
 };
 
 extern void KeyLargoGPIOReset(KeyLargoGPIO *g, uint32_t base);
