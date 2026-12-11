@@ -67,6 +67,7 @@ describe("sdl3 console helpers", () => {
     expect(nativeChrome).toContain('actionId:@"mac.suspend"');
     expect(mainTs).toMatch(/case "mac\.savesnapshot":[\s\S]*?triggerVmAction\("save-snapshot", vmId\);/);
     expect(mainTs).toMatch(/case "mac\.suspend":[\s\S]*?triggerVmAction\("suspend-to-disk", vmId\);/);
+    expect(mainTs).toMatch(/case "hibernate_requested":[\s\S]*?triggerVmAction\("suspend-to-disk", id\);/);
   });
 
   it("classifies disk images and Mac OS archives as stageable, regular files as volume copies", () => {

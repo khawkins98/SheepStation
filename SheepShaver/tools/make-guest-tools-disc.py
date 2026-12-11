@@ -108,6 +108,8 @@ ARTIFACT_FILENAMES = {
     "open-start-page": "OpenStartPage.bin",
     "setup-printer": "SetupPrinter.bin",
     "sheepstation-settings": "SheepStationSettings.bin",
+    "setup-hibernate": "SetupHibernate.bin",
+    "hibernate-extension": "HibernateExtension.bin",
 }
 
 

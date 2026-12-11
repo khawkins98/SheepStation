@@ -63,3 +63,8 @@ target_link_libraries(SetupPrinter ObjectSupportLib)
 add_guest_tool(SheepStationSettings
     sheepstation_settings.c
     sheepstation_settings.r)
+
+add_guest_tool(SetupHibernate
+    setup_hibernate.c
+    setup_hibernate.r)
+target_link_libraries(SetupHibernate InterfaceLib)

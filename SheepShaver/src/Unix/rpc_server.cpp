@@ -88,6 +88,15 @@ static uint64_t ns_rpc_event_seq = 0;
 // Set only on the poll thread during rpc_dispatch() on a Control peer.
 static NsRpcPeer *ns_rpc_dispatch_peer = nullptr;
 
+static std::atomic<uint64_t> ns_rpc_hibernate_due_ms{0};
+
+static uint64_t ns_rpc_monotonic_ms(void)
+{
+	const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+	return now == 0u ? 1u : now;
+}
+
 static void ns_rpc_wake_poll_locked(void)
 {
 	if (ns_rpc_wake_write_fd < 0)
@@ -1881,6 +1890,38 @@ bool ns_rpc_emit_guest_settings_action(const char *kind,
 	});
 }
 
+static bool ns_rpc_emit_hibernate_requested(void) {
+	uint64_t emitted_seq = 0;
+	const bool queued = ns_rpc_enqueue_event([&emitted_seq](uint64_t seq) {
+		emitted_seq = seq;
+		return "{\"event\":\"hibernate_requested\",\"seq\":" + std::to_string(seq) + "}";
+	});
+	if (queued) {
+		fprintf(stderr, "[HIBERNATE] emitted hibernate_requested seq=%llu\n",
+		        (unsigned long long)emitted_seq);
+	} else {
+		fprintf(stderr, "[HIBERNATE] hibernate_requested dropped (no event subscriber)\n");
+	}
+	fflush(stderr);
+	return queued;
+}
+
+extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms) {
+	if (!ns_rpc_running.load(std::memory_order_acquire))
+		return;
+	const uint64_t now_ms = ns_rpc_monotonic_ms();
+	uint64_t due_ms = now_ms + (uint64_t)delay_ms;
+	if (due_ms == 0u)
+		due_ms = 1u;
+	uint64_t expected = 0u;
+	if (!ns_rpc_hibernate_due_ms.compare_exchange_strong(
+			expected, due_ms, std::memory_order_acq_rel)) {
+		return;
+	}
+	std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);
+	ns_rpc_wake_poll_locked();
+}
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -2005,6 +2046,11 @@ static void *ns_rpc_poll_main(void *) {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 		expire_console_frame_channel();
 #endif
+		const uint64_t hib_due = ns_rpc_hibernate_due_ms.load(std::memory_order_acquire);
+		if (hib_due != 0u && ns_rpc_monotonic_ms() >= hib_due) {
+			if (ns_rpc_hibernate_due_ms.exchange(0u, std::memory_order_acq_rel) != 0u)
+				(void)ns_rpc_emit_hibernate_requested();
+		}
 		ns_rpc_flush_queued_events(peers);
 		if (ns_rpc_stop_requested.load(std::memory_order_acquire))
 			break;
@@ -2041,6 +2087,15 @@ static void *ns_rpc_poll_main(void *) {
 		if (ns_console_peer.load(std::memory_order_relaxed) >= 0)
 			timeout_ms = 100;
 #endif
+		const uint64_t hib_due_wait = ns_rpc_hibernate_due_ms.load(std::memory_order_acquire);
+		if (hib_due_wait != 0u) {
+			const uint64_t now_ms = ns_rpc_monotonic_ms();
+			const int rem_ms = (now_ms >= hib_due_wait)
+				? 0
+				: (int)std::min<uint64_t>(hib_due_wait - now_ms, 1000u);
+			if (timeout_ms < 0 || rem_ms < timeout_ms)
+				timeout_ms = rem_ms;
+		}
 		const int ready = poll(pfds.data(), (nfds_t)pfds.size(), timeout_ms);
 		if (ready < 0) {
 			if (errno == EINTR)
@@ -2177,6 +2232,7 @@ void ns_rpc_init_server(void) {
 		ns_rpc_wake_write_fd = ns_rpc_wake_pipe[1];
 	}
 	ns_rpc_subscriber_count.store(0, std::memory_order_release);
+	ns_rpc_hibernate_due_ms.store(0u, std::memory_order_release);
 	ns_rpc_stop_requested.store(false, std::memory_order_release);
 	ns_rpc_running.store(true, std::memory_order_release);
 	if (pthread_create(&ns_rpc_poll_thread, nullptr, ns_rpc_poll_main, nullptr) != 0) {
@@ -2213,6 +2269,7 @@ void ns_rpc_exit_server(void) {
 	ns_ui_snapshot_set_wake_hook(nullptr);
 	if (!ns_rpc_server)
 		return;
+	ns_rpc_hibernate_due_ms.store(0u, std::memory_order_release);
 	ns_rpc_stop_requested.store(true, std::memory_order_release);
 	{
 		std::lock_guard<std::mutex> lock(ns_rpc_event_mutex);

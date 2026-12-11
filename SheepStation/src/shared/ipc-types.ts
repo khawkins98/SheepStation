@@ -159,7 +159,8 @@ export type Sdl3ConsoleEvent =
   | { event: "files_dropped"; seq: number; paths: string[] }
   | { event: "focus_changed"; seq: number; focused: boolean }
   | { event: "menu_action"; seq: number; action: string }
-  | { event: "guest_settings_action"; seq: number; kind: string; target: string; value?: boolean };
+  | { event: "guest_settings_action"; seq: number; kind: string; target: string; value?: boolean }
+  | { event: "hibernate_requested"; seq: number };
 
 export interface Sdl3ConsoleEventEnvelope {
   id: string;

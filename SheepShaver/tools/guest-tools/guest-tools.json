@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 6,
+  "disc_version": 7,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -168,6 +168,39 @@
         {
           "name": "Read Me",
           "source": "sheepstation-printer/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "hibernate",
+      "name": "Finder Hibernate Menu",
+      "version": 1,
+      "description": "Adds Hibernate to Finder's Special menu to suspend Mac OS 9 to disk.",
+      "folder": "Hibernate",
+      "wizard_order": 28,
+      "wizard_default": true,
+      "wizard_entry": "Setup Hibernate",
+      "wizard_mode": "interactive",
+      "instructions": "Open the Hibernate folder and double-click \"Setup Hibernate\" to install \"SheepStation Hibernate\" into System Folder:Extensions, then restart.",
+      "files": [
+        {
+          "name": "Setup Hibernate",
+          "artifact": "setup-hibernate",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "SheepStation Hibernate",
+          "artifact": "hibernate-extension",
+          "type": "INIT",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "hibernate/read-me.txt",
           "line_endings": "cr",
           "type": "TEXT",
           "creator": "ttxt"

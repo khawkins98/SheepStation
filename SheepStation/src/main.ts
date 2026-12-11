@@ -3582,6 +3582,13 @@ async function handleSdl3CloseRequested(vmId: string): Promise<void> {
       await requestGuestRestart(vm.id);
       return;
     }
+    if (decision === "suspend") {
+      await captureSdl3WindowFrame(vm.id);
+      if (!snapshotBusyByVm.has(vm.id)) {
+        triggerVmAction("suspend-to-disk", vm.id);
+      }
+      return;
+    }
     await captureSdl3WindowFrame(vm.id);
     if (decision === "keep-running") {
       await invoke("hide_vm_window", { id: vm.id }).catch(() => {});
@@ -4033,6 +4040,11 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
       break;
     case "guest_settings_action":
       await handleGuestSettingsAction(id, event);
+      break;
+    case "hibernate_requested":
+      if (!snapshotBusyByVm.has(id)) {
+        triggerVmAction("suspend-to-disk", id);
+      }
       break;
   }
 }

@@ -29,6 +29,14 @@ void ns_rpc_emit_sleep_state(bool sleeping);
 bool ns_rpc_has_event_subscriber(void);
 bool ns_rpc_emit_guest_settings_action(const char *kind, const char *target, int value_tristate, const char *value_str);
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms);
+#ifdef __cplusplus
+}
+#endif
+
 int ns_runtime_optical_insert(const char *path, char *status, size_t status_size);
 int ns_runtime_optical_eject(char *status, size_t status_size);
 

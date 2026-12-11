@@ -93,6 +93,11 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "nvram_native_wire.h"
 #include "trampoline_ofci_shim.h"	// NS_M18 S2b T2: guest-callable r5 OF-CI marshalling shim
 #include "openfirmware_ci.h"	// NS_M18 S2b T4: OF-CI callback + Core99 DT context
+
+extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms);
+static constexpr uint16 M68K_GUEST_HIBERNATE_OPCODE = 0xfe7fu;
+static constexpr uint32 NS_GUEST_HIBERNATE_MAGIC = 0x4e534842u;    /* 'NSHB' */
+static constexpr uint32 NS_GUEST_HIBERNATE_REPLY_OK = 0x4e534f4bu; /* 'NSOK' */
 #include "ofci_claim_epoch_observer.h"
 #include "nk_integrity_observer.h"
 #include "nk_window_guard.h"          // #1882: NS_M18_NK_WINDOW_GUARD planning/classification
@@ -3115,6 +3120,23 @@ int sheepshaver_cpu::try_fline_emulop_bridge()
 			execute_native_op(ReadMacInt16(fault_pc + 2));
 			return 1;
 		}
+	}
+
+	if (opc == M68K_GUEST_HIBERNATE_OPCODE &&
+	    gpr(8) == NS_GUEST_HIBERNATE_MAGIC &&
+	    MachineProfileIsNewWorld()) {
+		const uint32 op = gpr(9);
+		if (op == 0u) {
+			gpr(8) = NS_GUEST_HIBERNATE_REPLY_OK;
+		} else if (op == 1u) {
+			ns_rpc_schedule_guest_hibernate(150u);
+			fprintf(stderr, "[HIBERNATE] guest-request accepted (deferred_ms=150)\n");
+			fflush(stderr);
+			gpr(8) = NS_GUEST_HIBERNATE_REPLY_OK;
+		} else {
+			gpr(8) = 0u;
+		}
+		return 1;
 	}
 
 	if (opc < M68K_EMUL_BREAK || opc >= (uint16)(M68K_EMUL_BREAK + OP_MAX))
