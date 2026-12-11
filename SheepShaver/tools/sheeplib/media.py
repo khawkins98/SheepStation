@@ -370,8 +370,8 @@ def generated_driver_state(source: str | os.PathLike[str]) -> str:
     """Classify the ATA driver as ``current``, ``stale`` or ``unmanaged``. Read-only.
 
     ``stale`` means exactly what ``refresh-driver --if-needed`` would rewrite: a known
-    historical NewSheep clean-room payload (#58: such a disk attaches as an exchange disk
-    but the guest never mounts it). ``unmanaged`` covers proprietary, locally modified,
+    historical NewSheep clean-room payload (#58 measured one such disk: it attached as an
+    exchange disk and the guest never mounted it). ``unmanaged`` covers proprietary, locally modified,
     unknown-identity and missing drivers; those are not ours to judge, so callers must
     treat them exactly as they did before this check existed.
     """

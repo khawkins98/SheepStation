@@ -1426,7 +1426,8 @@ def optical_startup_bootpath(prof, args, info: media_mod.MediaInfo,
     return f"/pci/mac-io/ata-3/atapi-disk@0:{info.partition_index}"
 
 
-def system_path(value: str | None, *, import_source: bool = False) -> tuple[Path, media_mod.MediaInfo] | None:
+def system_path(value: str | None, *, import_source: bool = False,
+                check_driver: bool = True) -> tuple[Path, media_mod.MediaInfo] | None:
     """Prove ATA geometry; only preflight's import source may be host read-only.
 
     Import never attaches this file. Boot and ordinary diagnostics keep the
@@ -1456,7 +1457,27 @@ def system_path(value: str | None, *, import_source: bool = False) -> tuple[Path
             "Apple_Driver_ATA partition")
     if import_source and info.partition_locked is not False:
         raise ValueError(f"import source must have an unlocked ATA/APM system partition: {path}")
+    # #58 follow-through (maintainer decision): a system disk with the same known-stale
+    # generated driver is refused too. Booting such a system disk is UNMEASURED; the refusal
+    # rests on the exchange-disk failure in #58, so the message says exactly that. An import
+    # source is refused as well, because the app's import copies it byte-for-byte and the
+    # copy would then be refused at launch. Legacy combined app VMs are unaffected in
+    # practice: SheepStation's launch-time migration refreshes them before any preflight.
+    # `check_driver=False` is for New Classic (it serves the disk through the .Disk HLE seam
+    # and never loads the on-disk ATA driver) and for build_boot_command, whose callers have
+    # already validated; it must not become a general opt-out.
+    if check_driver:
+        refuse_stale_generated_driver("import-source" if import_source else "system", path)
     return path, info
+
+
+def profile_loads_disk_ata_driver(prof) -> bool:
+    """Whether the guest loads the system disk's own Apple_Driver_ATA under `prof`.
+
+    New Classic profiles (NS_II_BOOT_DISK_HLE=1) attach the disk through the boot-time
+    .Disk HLE seam instead, so a stale generated driver there is not evidence of anything.
+    """
+    return prof.env_map.get("NS_II_BOOT_DISK_HLE") != "1"
 
 
 def exchange_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
@@ -1477,34 +1498,97 @@ def exchange_path(value: str | None) -> tuple[Path, media_mod.MediaInfo] | None:
     if not info.exchange_ready or info.partition_locked is not False:
         raise ValueError(
             f"exchange disk must be a writable ATA/APM HFS volume: {info.path}")
-    # #58: a known pre-#526 generated driver passes every check above, the guest boots,
-    # and the exchange volume silently never mounts. Refuse it with the copy-only recovery
-    # instead of refreshing here: this tool holds no ownership lock on exchange disks, so an
-    # in-place rewrite could replace an image another guest has open, and SheepStation's own
-    # launch-time migration deliberately never touches native-separate (exchange) media.
-    # Only the exact `refresh-driver --if-needed` "changed" set is refused; unmanaged and
-    # unknown-identity drivers keep attaching as before.
+    # #58: a known pre-#526 generated driver passed every check above; the guest booted and
+    # the exchange volume silently never mounted.
+    refuse_stale_generated_driver("exchange", path)
+    return path, info
+
+
+class StaleDriverRefusal(ValueError):
+    """A launch disk carries a known-stale SheepStation-generated ATA driver (#58).
+
+    A ValueError so every existing "unusable launch storage" path still refuses with
+    exit 2; the subclass lets those paths add the machine-readable marker line.
+    """
+
+    def __init__(self, role: str, path: Path):
+        self.role = role
+        self.path = path
+        super().__init__(stale_driver_message(role, path))
+
+    def marker(self) -> str:
+        return stale_driver_marker(self.role, self.path)
+
+
+# Stable stderr tag for programmatic callers (the SheepStation app). Callers match this
+# prefix and parse the JSON, never the prose above it, which is free to change.
+STALE_DRIVER_MARKER = "sheep-refusal: "
+
+
+def stale_driver_marker(role: str, path: Path) -> str:
+    return STALE_DRIVER_MARKER + json.dumps(
+        {"code": "stale-ata-driver", "role": role, "path": str(path),
+         "recovery": stale_driver_recovery_command(path)}, sort_keys=True)
+
+
+def refuse_stale_generated_driver(role: str, path: Path) -> None:
+    """Refuse `path` when `refresh-driver --if-needed` would change its driver. Read-only.
+
+    Never refreshes here: this tool holds no ownership lock on launch disks, so an in-place
+    rewrite could replace an image another guest has open, and SheepStation's launch-time
+    migration deliberately leaves native-separate media alone. Only that exact "changed"
+    set is refused; unmanaged and unknown-identity drivers keep attaching as before.
+    """
     try:
         driver_state = media_mod.generated_driver_state(path)
     except media_mod.MediaError as exc:
-        raise ValueError(f"cannot check the exchange disk's ATA driver: {exc}") from exc
+        raise ValueError(f"cannot check the {_ROLE_NOUN[role]}'s ATA driver: {exc}") from exc
     if driver_state == "stale":
-        raise ValueError(stale_driver_message("exchange disk", path))
-    return path, info
+        raise StaleDriverRefusal(role, path)
+
+
+_ROLE_NOUN = {"exchange": "exchange disk", "system": "system disk",
+              "import-source": "import source"}
+
+
+def _sheep_invocation() -> str:
+    # The resolved path of this script, not a bare `sheep`: from a checkout or the app
+    # bundle `sheep` is rarely on PATH, so a bare name would not be copy-pasteable.
+    return shlex.quote(str(Path(__file__).resolve()))
 
 
 def stale_driver_recovery_command(path: Path) -> str:
     """The exact copy-only recovery for a stale generated driver (never rewrites `path`)."""
     output = path.with_name(f"{path.stem}-refreshed{path.suffix or '.dsk'}")
-    return (f"sheep media refresh-driver {shlex.quote(str(path))} "
+    return (f"{_sheep_invocation()} media refresh-driver {shlex.quote(str(path))} "
             f"-o {shlex.quote(str(output))}")
 
 
 def stale_driver_message(role: str, path: Path) -> str:
-    return (f"{role} carries a stale SheepStation-generated ATA driver, so the guest would "
-            f"boot but never mount it: {path}\n"
-            f"  refresh a copy (the original is left untouched), then pass the copy instead:\n"
+    # Claims stay within what #58 measured: one exchange disk with this driver attached,
+    # the guest booted, and the volume never mounted. Other roles are UNMEASURED.
+    if role == "exchange":
+        why = "an exchange disk with this driver did not mount in the guest (#58)"
+        then = "then pass the copy as --exchange"
+    elif role == "system":
+        why = ("booting a system disk with it is untested; the same driver kept an "
+               "exchange disk from mounting (#58)")
+        then = ("then boot the copy with --system and keep using it instead of the "
+                "original (the copy keeps every file; later guest changes land only in it)")
+    else:
+        why = ("an imported copy would carry it and be refused at launch; the same driver "
+               "kept an exchange disk from mounting (#58)")
+        then = "then import the copy"
+    return (f"{_ROLE_NOUN[role]} carries a stale SheepStation-generated ATA driver: {path}\n"
+            f"  {why}.\n"
+            f"  Refresh a copy (the original is left untouched), {then}:\n"
             f"    {stale_driver_recovery_command(path)}")
+
+
+def report_storage_refusal(exc: ValueError) -> None:
+    print(f"sheep: unusable launch storage: {exc}", file=sys.stderr)
+    if isinstance(exc, StaleDriverRefusal):
+        print(exc.marker(), file=sys.stderr)
 
 
 def inspect_bootable_media(path: str) -> media_mod.MediaInfo:
@@ -1653,12 +1737,13 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             # Retain system topology/profile checks without certifying a writable
             # backend for the original. This selector exists only on preflight.
             args.system = import_source
-        system_info = system_path(getattr(args, "system", None), import_source=bool(import_source))
+        system_info = system_path(getattr(args, "system", None), import_source=bool(import_source),
+                                  check_driver=profile_loads_disk_ata_driver(prof))
         system = system_info[0] if system_info else None
         exchange_info = exchange_path(getattr(args, "exchange", None))
         exchange = exchange_info[0] if exchange_info else None
     except ValueError as exc:
-        print(f"sheep: unusable launch storage: {exc}", file=sys.stderr)
+        report_storage_refusal(exc)
         return 2
     if target and system:
         print("sheep: --target and --system are mutually exclusive", file=sys.stderr)
@@ -1795,12 +1880,12 @@ def cmd_boot(args: argparse.Namespace) -> int:
     try:
         optical = optical_path(optical_value)
         target = target_path(args.target)
-        system_info = system_path(system_value)
+        system_info = system_path(system_value, check_driver=profile_loads_disk_ata_driver(prof))
         system = system_info[0] if system_info else None
         exchange_info = exchange_path(exchange_value)
         exchange = exchange_info[0] if exchange_info else None
     except ValueError as exc:
-        print(f"sheep: unusable launch storage: {exc}", file=sys.stderr)
+        report_storage_refusal(exc)
         return 2
     if target and media_path and target == Path(media_path).expanduser().resolve():
         print("sheep: --target must differ from --media", file=sys.stderr)
@@ -1908,7 +1993,7 @@ def build_boot_command(prof, pf, args) -> tuple[list[str], dict[str, str], str |
     # was then never cleaned up.
     media_path = getattr(args, "media", None)
     optical = optical_path(getattr(args, "optical", None))
-    system_info = system_path(getattr(args, "system", None))
+    system_info = system_path(getattr(args, "system", None), check_driver=False)
     system = system_info[0] if system_info else None
     caller_supplied_ata = any(
         tok.startswith("NS_M18_ATA_IMAGE=") for tok in (args.env or [])) or bool(system)
@@ -2415,8 +2500,11 @@ def _print_media(info: media_mod.MediaInfo, driver_state: str | None = None) -> 
 
 _DRIVER_STATE_TEXT = {
     "current": "current SheepStation-generated driver",
-    "stale": "STALE SheepStation-generated driver -- guests will not mount this disk",
-    "unmanaged": "not SheepStation-generated (left as is)",
+    "stale": ("STALE SheepStation-generated driver -- refused by --exchange and --system "
+              "(#58: an exchange disk with it did not mount)"),
+    # Also covers a NewSheep-provenance driver whose identity is not in the known set:
+    # "not SheepStation-generated" would be false for those.
+    "unmanaged": "not a known SheepStation-generated driver (left as is)",
 }
 
 
@@ -2425,8 +2513,8 @@ def media_driver_state(info: media_mod.MediaInfo) -> str | None:
 
     #58: `inspect` used to say only "ATA driver yes", so a disk that `--exchange` attached
     but the guest never mounted looked healthy. Media without Apple_Driver_ATA has nothing
-    to classify, and an unreadable driver layout is reported as unmanaged rather than
-    failing an otherwise successful inspection.
+    to classify. Unknown driver layouts are already DriverNotManaged ("unmanaged"); the
+    MediaError fallback only covers the file vanishing or changing between the two reads.
     """
     if not info.has_ata_driver:
         return None
@@ -2898,7 +2986,9 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--target", metavar="DISK",
                    help="attach a writable, sector-aligned ATA device-1 image for an installer")
     b.add_argument("--system", metavar="DISK",
-                   help="boot a writable, sector-aligned persistent ATA device-0 system disk")
+                   help="boot a writable, sector-aligned persistent ATA device-0 system disk; "
+                        "a stale generated ATA driver is refused with its refresh-driver "
+                        "recovery command")
     b.add_argument("--exchange", metavar="DISK",
                    help="attach a formatted writable ATA/APM HFS exchange disk as device 1; "
                         "requires --system and excludes --optical; a stale generated ATA "
