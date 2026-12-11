@@ -1171,9 +1171,13 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		return fail("ss_vm_shadow_save failed");
 	vmsh_raw.resize(vmsh_len);
 
-	uint8_t glue_ap_raw[64];
 	size_t glue_ap_len = 0;
-	if (!ss_snapshot_glue_apertures_save(glue_ap_raw, sizeof(glue_ap_raw), &glue_ap_len))
+	if (!ss_snapshot_glue_apertures_save(nullptr, 0, &glue_ap_len) || glue_ap_len == 0)
+		return fail("ss_snapshot_glue_apertures_save size query failed");
+	std::vector<uint8_t> glue_ap_raw(glue_ap_len);
+	size_t glue_ap_written = 0;
+	if (!ss_snapshot_glue_apertures_save(glue_ap_raw.data(), glue_ap_raw.size(), &glue_ap_written) ||
+	    glue_ap_written != glue_ap_len)
 		return fail("ss_snapshot_glue_apertures_save failed");
 
 	ByteWriter mmu_bw;
@@ -1181,8 +1185,8 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	mmu_bw.WriteBytes(mmu_raw.data(), mmu_raw.size());
 	mmu_bw.WriteU32LE((uint32_t)vmsh_raw.size());
 	mmu_bw.WriteBytes(vmsh_raw.data(), vmsh_raw.size());
-	mmu_bw.WriteU32LE((uint32_t)glue_ap_len);
-	mmu_bw.WriteBytes(glue_ap_raw, glue_ap_len);
+	mmu_bw.WriteU32LE((uint32_t)glue_ap_written);
+	mmu_bw.WriteBytes(glue_ap_raw.data(), glue_ap_written);
 	std::vector<uint8_t> mmu_payload = mmu_bw.TakeBytes();
 
 	// 4. Capture PseudoKernel state (variable size: query length first)

@@ -155,6 +155,9 @@ static void ns_pcdiag_fault_prepare(uint32 sp);
 #include <thread>    /* #2975 NS_TEST_HOST_QUIT_DEPTH fixture's requester thread */
 #include <utility>
 #include <sys/mman.h>
+#if !defined(_WIN32)
+#include <sys/shm.h>
+#endif
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -4811,6 +4814,9 @@ static bool ns_m18_hwinfo_publish(const char *why, uint32 sdr1)
  * consumer can safely use the live producer record.
  * [POKE-LEDGER: DIAGNOSTIC coherence bridge; all copied bits are guest-produced.]
  */
+static uint16 g_ns_ipl_mirror_last_live = 0;
+static uint16 g_ns_ipl_mirror_last_forge = 0;
+
 static void ns_m18_hnfo_pending_mirror(uint32 sdr1)
 {
 	static const bool s_enabled = MachineEnvFlag("NS_M18_HNFO_PENDING_MIRROR");
@@ -5483,7 +5489,6 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		if (s_ipl_mirror) {
 			const uint32 live_edp  = ns_nk_live_kdp_base(sdr1_reg()) + 0x1000;
 			const uint32 forge_edp = (uint32)KernelDataAddr + 0x1000;
-			static uint16 s_last_live = 0, s_last_forge = 0;
 			static int s_n = 0;
 			const uint16 l = (uint16)ReadMacInt16(live_edp  + 0x70);
 			const uint16 f = (uint16)ReadMacInt16(forge_edp + 0x70);
@@ -5493,30 +5498,30 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 			/* #1620 T4: count this visit and which copy (if any) it takes, split by redirect
 			 * phase, with a self-copy flag. No-op unless NS_M18_EDP_REDIRECT is armed. */
 			const int ipl_site =
-				(l != s_last_live && l != f) ? NS_EDP_IPL_MIRROR_DEC_LIVE_TO_FORGE :
-				(f != s_last_forge && f != l) ? NS_EDP_IPL_MIRROR_DEC_FORGE_TO_LIVE : -1;
+				(l != g_ns_ipl_mirror_last_live && l != f) ? NS_EDP_IPL_MIRROR_DEC_LIVE_TO_FORGE :
+				(f != g_ns_ipl_mirror_last_forge && f != l) ? NS_EDP_IPL_MIRROR_DEC_FORGE_TO_LIVE : -1;
 			ns_edp_redirect_note_ipl_mirror(0, ipl_site, live_edp + 0x70, forge_edp + 0x70);
 			/* WP3 stage 1 tests only these two writes. Keep the comparison and
 			 * direction above and the actual-read history below, even when skipped.
 			 * RFI still transports NK posts. This does not establish redundancy
 			 * beyond the measured arm, and any observed difference falsifies removal. */
 			if (!ns_wp3_no_dec_ipl_copy()) {
-				if (l != s_last_live && l != f) {              /* the NK posted */
+				if (l != g_ns_ipl_mirror_last_live && l != f) {              /* the NK posted */
 					WriteMacInt16(forge_edp + 0x70, l);
 					if (s_n++ < 8)
 						fprintf(stderr, "[IPL-MIRROR] NK post %04x: live(%08x) -> forge(%08x) "
 						        "(the emulator can now SEE the level)\n", l, live_edp + 0x70, forge_edp + 0x70);
-					s_last_forge = l;
-				} else if (f != s_last_forge && f != l) {      /* the 68k side retired it */
+					g_ns_ipl_mirror_last_forge = l;
+				} else if (f != g_ns_ipl_mirror_last_forge && f != l) {      /* the 68k side retired it */
 					WriteMacInt16(live_edp + 0x70, f);
 					if (s_n++ < 8)
 						fprintf(stderr, "[IPL-MIRROR] 68k retire %04x: forge(%08x) -> live(%08x) "
 						        "(OP_IRQ cleared the post)\n", f, forge_edp + 0x70, live_edp + 0x70);
-					s_last_live = f;
+					g_ns_ipl_mirror_last_live = f;
 				}
 			}
-			s_last_live = (uint16)ReadMacInt16(live_edp  + 0x70);
-			s_last_forge = (uint16)ReadMacInt16(forge_edp + 0x70);
+			g_ns_ipl_mirror_last_live = (uint16)ReadMacInt16(live_edp  + 0x70);
+			g_ns_ipl_mirror_last_forge = (uint16)ReadMacInt16(forge_edp + 0x70);
 		}
 		/* #314: bridge only the guest-produced Hnfo runtime pending pair for the
 		 * exact secondary-handler A/B.  Independent of the IPL cell bridge above. */
@@ -24764,21 +24769,53 @@ uint32 g_ss_restore_kmem_base = 0;
 uint32 g_ss_restore_shmem_base = 0;
 uint32 g_ss_restore_htab_base = 0;
 
+static uint32_t ss_kernel_area_align(void)
+{
+#ifdef SHMLBA
+	return (uint32_t)SHMLBA;
+#else
+	return (uint32_t)getpagesize();
+#endif
+}
+
+static void ss_snapshot_forge_kernel_geometry(uint32_t *kd_base_out, uint32_t *kd_size_out,
+                                              uint32_t *sub_kdp_base_out, uint32_t *sub_kdp_size_out)
+{
+	const uint32_t kd_align = ss_kernel_area_align();
+	const uint32_t kd_base = (uint32_t)(KERNEL_DATA_BASE & ~(uintptr)(kd_align - 1u));
+	const uint32_t kd_size = ((uint32_t)KERNEL_AREA_SIZE + kd_align - 1u) & ~(kd_align - 1u);
+	uint32_t sub_kdp_base = 0u;
+	uint32_t sub_kdp_size = 0u;
+	if (MachineProfileIsNewWorld()) {
+		sub_kdp_base = ((uint32_t)KernelDataAddr & ~0x3FFFu) - 0x8000u;
+		sub_kdp_size = 0x8000u;
+	}
+	if (kd_base_out) *kd_base_out = kd_base;
+	if (kd_size_out) *kd_size_out = kd_size;
+	if (sub_kdp_base_out) *sub_kdp_base_out = sub_kdp_base;
+	if (sub_kdp_size_out) *sub_kdp_size_out = sub_kdp_size;
+}
+
 extern "C" bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t *out_len)
 {
-	// Version 1 layout:
-	//   u32 version(1)
-	//   u32 flags (bits for per-boot latches & coherent state)
-	//   u32 nw_live_kdp
-	//   u32 nk_ext_vector_live
-	//   u32 kdp_inforec_live_kdp
-	//   u32 irp_redirect_live_irp
-	//   u32 edp_redirect_live_edp
-	//   u32 processor_info_addr
-	static const size_t kBytes = 32u;
+	// Version 2 layout:
+	//   52-byte header (13 * u32):
+	//     version(2), flags, nw_live_kdp, nk_ext_vector_live, kdp_inforec_live_kdp,
+	//     irp_redirect_live_irp, edp_redirect_live_edp, processor_info_addr,
+	//     ipl_mirror_packed ((last_live << 16) | last_forge),
+	//     kd_base, kd_size, sub_kdp_base, sub_kdp_size
+	//   followed by:
+	//     kd_size bytes from Mac2HostAddr(kd_base) (Forge KDP/EDP shmem segment)
+	//     sub_kdp_size bytes from Mac2HostAddr(sub_kdp_base) (NewWorld sub-KDP pool/Hnfo)
+	static const size_t kHdrBytes = 52u;
+	uint32_t kd_base = 0u, kd_size = 0u, sub_kdp_base = 0u, sub_kdp_size = 0u;
+	ss_snapshot_forge_kernel_geometry(&kd_base, &kd_size, &sub_kdp_base, &sub_kdp_size);
+	const size_t total_bytes = kHdrBytes + (size_t)kd_size + (size_t)sub_kdp_size;
 	if (out_len)
-		*out_len = kBytes;
-	if (!buf || cap < kBytes)
+		*out_len = total_bytes;
+	if (!buf)
+		return true;
+	if (cap < total_bytes)
 		return false;
 
 	uint32 flags = 0u;
@@ -24796,9 +24833,21 @@ extern "C" bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t
 	if (ns_m18_legacy_inforecord_aliased) flags |= (1u << 11);
 	if (g_ns_processor_info_published) flags |= (1u << 12);
 	if (ns_m18_sysinfo_published) flags |= (1u << 13);
+	if (g_ns_context_alias_topup_done) flags |= (1u << 14);
+	if (g_ns_forge_topup_done) flags |= (1u << 15);
+	{
+		const uint32 vm_coord_enc =
+		    (g_ns_vm_page_coord_state == 0) ? 1u :
+		    ((g_ns_vm_page_coord_state == 1) ? 2u : 0u);
+		flags |= (vm_coord_enc << 16);
+	}
+
+	const uint32_t ipl_mirror_packed =
+	    (((uint32_t)g_ns_ipl_mirror_last_live) << 16) |
+	    (uint32_t)g_ns_ipl_mirror_last_forge;
 
 	size_t pos = 0;
-	ss_snap_put_u32(buf, &pos, 1u);
+	ss_snap_put_u32(buf, &pos, 2u);
 	ss_snap_put_u32(buf, &pos, flags);
 	ss_snap_put_u32(buf, &pos, g_nw_live_kdp);
 	ss_snap_put_u32(buf, &pos, g_nk_ext_vector_live);
@@ -24806,26 +24855,56 @@ extern "C" bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t
 	ss_snap_put_u32(buf, &pos, ns_irp_redirect_live_irp);
 	ss_snap_put_u32(buf, &pos, ns_edp_redirect_live_edp);
 	ss_snap_put_u32(buf, &pos, g_ns_trampoline_processor_info);
-	return pos == kBytes;
+	ss_snap_put_u32(buf, &pos, ipl_mirror_packed);
+	ss_snap_put_u32(buf, &pos, kd_base);
+	ss_snap_put_u32(buf, &pos, kd_size);
+	ss_snap_put_u32(buf, &pos, sub_kdp_base);
+	ss_snap_put_u32(buf, &pos, sub_kdp_size);
+	if (kd_size > 0u) {
+		memcpy(buf + pos, Mac2HostAddr(kd_base), kd_size);
+		pos += kd_size;
+	}
+	if (sub_kdp_size > 0u) {
+		memcpy(buf + pos, Mac2HostAddr(sub_kdp_base), sub_kdp_size);
+		pos += sub_kdp_size;
+	}
+	return pos == total_bytes;
 }
 
 extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val);
 
 extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 {
-	if (!buf || len != 32u)
+	static const size_t kHdrBytes = 52u;
+	if (!buf || len < kHdrBytes)
 		return false;
 	size_t pos = 0;
 	uint32 ver = 0, flags = 0, live_kdp = 0, ext_vec = 0;
 	uint32 kdp_inforec_kdp = 0, irp_live = 0, edp_live = 0, proc_info = 0;
-	if (!ss_snap_get_u32(buf, len, &pos, &ver) || ver != 1u ||
+	uint32 ipl_mirror_packed = 0, kd_base = 0, kd_size = 0, sub_kdp_base = 0, sub_kdp_size = 0;
+	if (!ss_snap_get_u32(buf, len, &pos, &ver) || ver != 2u ||
 	    !ss_snap_get_u32(buf, len, &pos, &flags) ||
 	    !ss_snap_get_u32(buf, len, &pos, &live_kdp) ||
 	    !ss_snap_get_u32(buf, len, &pos, &ext_vec) ||
 	    !ss_snap_get_u32(buf, len, &pos, &kdp_inforec_kdp) ||
 	    !ss_snap_get_u32(buf, len, &pos, &irp_live) ||
 	    !ss_snap_get_u32(buf, len, &pos, &edp_live) ||
-	    !ss_snap_get_u32(buf, len, &pos, &proc_info)) {
+	    !ss_snap_get_u32(buf, len, &pos, &proc_info) ||
+	    !ss_snap_get_u32(buf, len, &pos, &ipl_mirror_packed) ||
+	    !ss_snap_get_u32(buf, len, &pos, &kd_base) ||
+	    !ss_snap_get_u32(buf, len, &pos, &kd_size) ||
+	    !ss_snap_get_u32(buf, len, &pos, &sub_kdp_base) ||
+	    !ss_snap_get_u32(buf, len, &pos, &sub_kdp_size)) {
+		return false;
+	}
+
+	uint32_t expected_kd_base = 0u, expected_kd_size = 0u;
+	uint32_t expected_sub_kdp_base = 0u, expected_sub_kdp_size = 0u;
+	ss_snapshot_forge_kernel_geometry(&expected_kd_base, &expected_kd_size,
+	                                  &expected_sub_kdp_base, &expected_sub_kdp_size);
+	if (kd_base != expected_kd_base || kd_size != expected_kd_size ||
+	    sub_kdp_base != expected_sub_kdp_base || sub_kdp_size != expected_sub_kdp_size ||
+	    len != kHdrBytes + (size_t)kd_size + (size_t)sub_kdp_size) {
 		return false;
 	}
 
@@ -24845,7 +24924,21 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 	ns_m18_legacy_inforecord_aliased = (flags & (1u << 11)) != 0;
 	g_ns_processor_info_published = (flags & (1u << 12)) != 0;
 	ns_m18_sysinfo_published = (flags & (1u << 13)) != 0;
+	g_ns_context_alias_topup_done = (flags & (1u << 14)) != 0;
+	g_ns_forge_topup_done = (flags & (1u << 15)) != 0;
+	{
+		const uint32 vm_coord_enc = (flags >> 16) & 3u;
+		g_ns_vm_page_coord_state =
+		    (vm_coord_enc == 1u) ? 0 : ((vm_coord_enc == 2u) ? 1 : -1);
+	}
 	g_ns_trampoline_processor_info = proc_info;
+	g_ns_ipl_mirror_last_live = (uint16)((ipl_mirror_packed >> 16) & 0xffffu);
+	g_ns_ipl_mirror_last_forge = (uint16)(ipl_mirror_packed & 0xffffu);
+
+	const uint8_t *kd_bytes = buf + pos;
+	pos += kd_size;
+	const uint8_t *sub_kdp_bytes = buf + pos;
+	pos += sub_kdp_size;
 
 	NsCpuRef cpu;
 	if (MachineProfileIsNewWorld() && cpu) {
@@ -24857,6 +24950,7 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 		}
 
 		// 2. Propagate restore-phase kernel regions (sub-KDP, HTAB, pgdesc) into NATMEM_EMU
+		//    BEFORE copying restored sub-KDP bytes so both NATMEM and NATMEM_EMU see them.
 		if (ns_m18_natmem_emu_base) {
 			if (g_ss_restore_kmem_base && g_ss_restore_shmem_base > g_ss_restore_kmem_base)
 				ns_m18_natmem_emu_topup(g_ss_restore_kmem_base, g_ss_restore_shmem_base);
@@ -24864,7 +24958,14 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 				ns_m18_natmem_emu_topup(g_ss_restore_htab_base, g_ss_restore_htab_base + 0x10000u);
 		}
 
-		// 3. Re-establish DTBASE-APERTURE (0x64000000 <- 0x01000000 in NATMEM & NATMEM_EMU)
+		// 3. Restore Forge kernel_area (KERNEL_DATA_BASE shmem, aliased across NATMEM,
+		//    KERNEL_DATA2_BASE, and NATMEM_EMU) and sub_kdp BEFORE re-arming IRP/EDP aliases.
+		if (kd_size > 0u)
+			memcpy(Mac2HostAddr(kd_base), kd_bytes, kd_size);
+		if (sub_kdp_size > 0u)
+			memcpy(Mac2HostAddr(sub_kdp_base), sub_kdp_bytes, sub_kdp_size);
+
+		// 4. Re-establish DTBASE-APERTURE (0x64000000 <- 0x01000000 in NATMEM & NATMEM_EMU)
 		if (MachineFrontierGate("NS_M18_DTBASE_PROPAGATE")) {
 			const uint32 tree_logical = 0x01000000u;
 			const uint32 dtb_phys = 0x64000000u;
@@ -24888,7 +24989,7 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 #endif
 		}
 
-		// 4. Re-arm lowmem alias, IRP redirect/alias, KDP InfoRecord alias, and EDP one-page redirect
+		// 5. Re-arm lowmem alias, IRP redirect/alias, KDP InfoRecord alias, and EDP one-page redirect
 		if ((flags & (1u << 6)) != 0) {
 			g_ns_lowmem_alias_done = false;
 			ns_m18_lowmem_alias(true);
@@ -24922,6 +25023,8 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 		ppc_jit_aarch64_flush();
 #endif
+	} else if (kd_size > 0u) {
+		memcpy(Mac2HostAddr(kd_base), kd_bytes, kd_size);
 	}
 	return true;
 }
