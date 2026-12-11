@@ -927,12 +927,19 @@ describe("SheepStation packaged WebView", () => {
     expect(createdPrefs).toContain("screen win/800/600\n");
     expect(createdPrefs).toContain("dynamic_resize true\n");
     expect(createdPrefs).toContain("video_mode_list full\n");
+  });
 
+  // A separate test from the wizard one above: library-manifest.test.ts executes that test's
+  // manifest assertions synchronously, so UI steps cannot follow them in the same body.
+  (phase === "create" ? it : it.skip)("pins the golden Mac to Desktop through Mac Settings", async () => {
     // Golden pins Desktop through Mac Settings. Since #37 a new Mac is Automatic, which is a
     // PowerBook on a battery-powered host, and the PowerBook's Control Strip briefly takes the
     // front while the shared-folder stage selects Finder Special -> Restart, which that stage's
     // foreground check refuses. Pinning keeps golden on one machine on every host; it does NOT
     // cover the laptop default, which needs its own golden variant (tracked separately).
+    const library = path.resolve(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!);
+    const manifest = readManifest(library);
+    expect(manifest).toHaveLength(1);
     expect(manifest[0].machine_type).toBe("auto");
     const createdId = manifest[0].id as string;
     await freshClick(`button[data-action="settings"][data-id="${createdId}"]`, { what: "Library Mac Settings button" });
