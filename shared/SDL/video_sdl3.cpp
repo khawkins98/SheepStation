@@ -5657,16 +5657,21 @@ static void deliver_mouse_wheel(bool down)
 enum { NS_WHEEL_MAX_STEPS_PER_EVENT = 8 };
 static int ns_wheel_accumulate_steps(double &accum, float delta)
 {
+	// A NaN or infinite delta would poison the accumulator for the rest of the
+	// session (every later sum stays non-finite), so it is ignored.
+	if (!std::isfinite(delta))
+		return 0;
 	if ((accum > 0 && delta < 0) || (accum < 0 && delta > 0))
 		accum = 0;
 	accum += delta;
+	// Saturate before the int conversion: converting a double outside int's
+	// range is undefined behaviour, and SDL does not bound event.wheel.y. A
+	// capped event drops its excess, remainder included.
+	if (accum >= NS_WHEEL_MAX_STEPS_PER_EVENT) { accum = 0; return NS_WHEEL_MAX_STEPS_PER_EVENT; }
+	if (accum <= -NS_WHEEL_MAX_STEPS_PER_EVENT) { accum = 0; return -NS_WHEEL_MAX_STEPS_PER_EVENT; }
 	const double eps = 1e-3;
-	int steps = (int)(accum + (accum > 0 ? eps : -eps));
+	const int steps = (int)(accum + (accum > 0 ? eps : -eps));
 	accum -= steps;
-	if (steps > NS_WHEEL_MAX_STEPS_PER_EVENT)
-		steps = NS_WHEEL_MAX_STEPS_PER_EVENT;
-	else if (steps < -NS_WHEEL_MAX_STEPS_PER_EVENT)
-		steps = -NS_WHEEL_MAX_STEPS_PER_EVENT;
 	return steps;
 }
 static double ns_wheel_accum_y = 0;

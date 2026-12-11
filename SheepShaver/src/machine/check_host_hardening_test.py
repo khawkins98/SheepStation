@@ -7,8 +7,9 @@ show each assertion can fail. No emulator, guest, SDL window or ROM runs.
 
 What each case pins:
 - wheel: SDL3 fractional wheel deltas accumulate into whole guest steps
-  (20 x 0.1 -> 2 steps), reverse direction drops the leftover, and one event
-  is capped at NS_WHEEL_MAX_STEPS_PER_EVENT; the wheel event uses the helper.
+  (20 x 0.1 -> 2 steps), reverse direction drops the leftover, one event
+  is capped at NS_WHEEL_MAX_STEPS_PER_EVENT (saturating before the int
+  conversion), NaN/inf deltas are ignored; the wheel event uses the helper.
   Credit carbjo, PocketShaver 761d66fcb1.
 - sdl init: init_sdl() detects failure under both SDL3 (bool) and SDL2 (int)
   return conventions; `== -1` is gone. Credit asvitkine 052ed9c02f.
@@ -84,7 +85,7 @@ class HostHardeningTest(unittest.TestCase):
         case = case[:case.index('break;')]
         self.assertIn('ns_wheel_accumulate_steps(ns_wheel_accum_y, event.wheel.y)', case)
         self.assertEqual(src.count('deliver_mouse_wheel(event.wheel.y < 0)'), 0, 'one step per event')
-        prefix = '#include <cassert>\n#include <cstdio>\n'
+        prefix = '#include <cassert>\n#include <cmath>\n#include <cstdio>\n#include <limits>\n'
         main = r'''
 static int feed(double &a, float d, int n){int t=0;for(int i=0;i<n;i++)t+=ns_wheel_accumulate_steps(a,d);return t;}
 int main(){
@@ -96,13 +97,19 @@ int main(){
  a=0;assert(ns_wheel_accumulate_steps(a,100.0f)==NS_WHEEL_MAX_STEPS_PER_EVENT); // capped
  assert(ns_wheel_accumulate_steps(a,0.0f)==0);        // excess is dropped, not queued
  a=0;assert(ns_wheel_accumulate_steps(a,-100.0f)==-NS_WHEEL_MAX_STEPS_PER_EVENT);
- puts("wheel: fractional deltas accumulate, reverse resets, burst capped");
+ a=0;assert(ns_wheel_accumulate_steps(a,3.0e38f)==NS_WHEEL_MAX_STEPS_PER_EVENT); // beyond int range
+ assert(ns_wheel_accumulate_steps(a,-3.0e38f)==-NS_WHEEL_MAX_STEPS_PER_EVENT);
+ a=0;assert(ns_wheel_accumulate_steps(a,std::numeric_limits<float>::quiet_NaN())==0);
+ assert(ns_wheel_accumulate_steps(a,std::numeric_limits<float>::infinity())==0);
+ assert(std::isfinite(a)&&feed(a,0.5f,2)==1);         // still scrolls after a bad delta
+ puts("wheel: fractional deltas accumulate, reverse resets, burst capped, bad deltas ignored");
 }
 '''
         self.check('wheel', prefix, code, main, {
             'no accumulation (old one-step-per-event)': code.replace('accum += delta;', 'accum = delta > 0 ? 1 : -1;'),
             'reversal keeps leftover': code.replace('\t\taccum = 0;\n', '\t\t;\n', 1),
-            'no cap': code.replace('steps = NS_WHEEL_MAX_STEPS_PER_EVENT;', ';'),
+            'no cap': code.replace('{ accum = 0; return NS_WHEEL_MAX_STEPS_PER_EVENT; }', ';'),
+            'non-finite delta accepted': code.replace('if (!std::isfinite(delta))\n\t\treturn 0;', ''),
             'no epsilon': code.replace('const double eps = 1e-3;', 'const double eps = 0;'),
         })
 
