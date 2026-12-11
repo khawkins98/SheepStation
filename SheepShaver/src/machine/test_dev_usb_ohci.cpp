@@ -628,6 +628,105 @@ static void test_mouse_remote_wakeup(void)
 	CHECK(!UsbOhciHidMouseWakeup(&u));
 }
 
+static unsigned g_wake_count = 0;
+static void test_wake(void *) { g_wake_count++; }
+
+static void test_quiet_predicate_wake_and_hcca_coherence(void)
+{
+	UsbOhci u;
+	UsbHidMouse m;
+	UsbMassStorage s;
+	UsbMassStorageBackend sb = {};
+	g_now_ns = 0;
+	g_wake_count = 0;
+	memset(g_dma, 0, sizeof g_dma);
+	UsbOhciReset(&u, BASE, test_now_ns, NULL);
+	UsbOhciBindMemory(&u, test_memory, NULL);
+	UsbOhciBindWakeOutput(&u, test_wake, NULL);
+	UsbOhciBindHidMouse(&u, &m, 0);
+	UsbMassStorageReset(&s, &sb);
+	UsbOhciBindMassStorage(&u, &s, 1);
+
+	/* Booted Mac OS 9.2.2 steady state: OPERATIONAL with PLE/CLE/BLE all enabled,
+	 * HcInterruptEnable = MIE|WDH|RHSC (SF bit 2 MASKED OFF!). */
+	wr(&u, OHCI_HCCA, g_dma_base);
+	wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL | 0x3Cu);
+	CHECK(g_wake_count == 1); /* RESET -> OPERATIONAL wakes */
+	wr(&u, OHCI_INTENABLE, OHCI_INT_MIE | OHCI_INT_WDH | OHCI_INT_RHSC);
+	CHECK(g_wake_count == 1); /* SF not set -> no wake */
+	CHECK(UsbOhciIsQuiet(&u));
+
+	/* Setting SF in HcInterruptEnable exits quiet and fires wake hook immediately. */
+	wr(&u, OHCI_INTENABLE, OHCI_INT_SF);
+	CHECK(g_wake_count == 2);
+	CHECK(!UsbOhciIsQuiet(&u));
+	wr(&u, OHCI_INTDISABLE, OHCI_INT_SF);
+	CHECK(UsbOhciIsQuiet(&u));
+
+	/* CLF / BLF doorbells exit quiet and fire wake hook immediately. */
+	wr(&u, OHCI_CMDSTATUS, OHCI_CMDSTATUS_CLF);
+	CHECK(g_wake_count == 3);
+	CHECK(!UsbOhciIsQuiet(&u));
+	u.cmdstatus &= ~OHCI_CMDSTATUS_CLF;
+	CHECK(UsbOhciIsQuiet(&u));
+
+	wr(&u, OHCI_CMDSTATUS, OHCI_CMDSTATUS_BLF);
+	CHECK(g_wake_count == 4);
+	CHECK(!UsbOhciIsQuiet(&u));
+	u.cmdstatus &= ~OHCI_CMDSTATUS_BLF;
+	CHECK(UsbOhciIsQuiet(&u));
+
+	/* Port reset (PRS) exits quiet and fires wake hook immediately. */
+	UsbOhciSetPortConnected(&u, 0, true, false);
+	CHECK(g_wake_count == 5);
+	wr(&u, OHCI_RHPORTSTATUS1, OHCI_PORT_PRS);
+	CHECK(g_wake_count == 6);
+	CHECK(!UsbOhciIsQuiet(&u));
+	for (unsigned i = 0; i < 10; i++) UsbOhciFrameTick(&u);
+	CHECK(UsbOhciIsQuiet(&u));
+
+	/* Pending done_head prevents quiet entry. */
+	u.done_head = TD0;
+	CHECK(!UsbOhciIsQuiet(&u));
+	u.done_head = 0;
+	CHECK(UsbOhciIsQuiet(&u));
+
+	/* Pending HID mouse motion or button transition prevents quiet entry. */
+	usb_hid_mouse_motion(&m, 5, 0);
+	CHECK(!UsbOhciIsQuiet(&u));
+	usb_hid_mouse_replace_motion(&m, 0, 0);
+	CHECK(UsbOhciIsQuiet(&u));
+	usb_hid_mouse_buttons(&m, 1);
+	CHECK(!UsbOhciIsQuiet(&u));
+	uint8_t rep[4];
+	CHECK(usb_hid_mouse_report(&m, rep, sizeof rep) > 0);
+	CHECK(UsbOhciIsQuiet(&u));
+
+	/* Active MSD transfer phase prevents quiet entry. */
+	s.phase = 1;
+	CHECK(!UsbOhciIsQuiet(&u));
+	s.phase = 0;
+	CHECK(UsbOhciIsQuiet(&u));
+
+	/* HccaFrameNumber coherence during quiet batching: clock advances 16 ms without
+	 * a FrameTick, and reading HcFmNumber or HcFmRemaining syncs HCCA+0x80 first. */
+	g_now_ns = 100ull * 1000000ull;
+	UsbOhciFrameTick(&u);
+	CHECK(g_dma[0x80] == 100 && g_dma[0x81] == 0);
+	g_now_ns = 116ull * 1000000ull; /* 16 ms batched jump, no FrameTick yet */
+	CHECK(rd(&u, OHCI_FMNUMBER) == 116);
+	CHECK(g_dma[0x80] == 116 && g_dma[0x81] == 0);
+	g_now_ns = 132ull * 1000000ull + 250000ull;
+	(void)rd(&u, OHCI_FMREMAINING);
+	CHECK(g_dma[0x80] == 132 && g_dma[0x81] == 0);
+
+	/* Wake hook survives HCR reset. */
+	const unsigned before_hcr = g_wake_count;
+	wr(&u, OHCI_CMDSTATUS, OHCI_CMDSTATUS_HCR);
+	CHECK(g_wake_count > before_hcr);
+	CHECK(u.wake_fn == test_wake);
+}
+
 int main(void)
 {
 	test_mouse_remote_wakeup();
@@ -855,6 +954,7 @@ int main(void)
 	test_hid_report_dma_transaction();
 	test_transfer_engine();
 	test_mass_storage_bulk_adapter();
+	test_quiet_predicate_wake_and_hcca_coherence();
 
 	printf("test_dev_usb_ohci: %d checks passed\n", n_pass);
 	return 0;

@@ -23,6 +23,7 @@ uint32_t EventScheduler::schedule_next_pass(EventFn) { return 0; }
 uint32_t EventScheduler::schedule_repeating(uint64_t, EventFn) { return 0; }
 uint32_t EventScheduler::schedule_repeating(uint64_t, uint64_t, EventFn) { return 0; }
 void EventScheduler::cancel_all_events() {}
+bool EventScheduler::reschedule_event(uint32_t, uint64_t, uint64_t) { return false; }
 uint64_t EventScheduler::run_due_events(bool *) { return 0; }
 
 static uint64_t now_ns(void *) { return 1000; }

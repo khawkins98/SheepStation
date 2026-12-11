@@ -3242,6 +3242,20 @@ static inline uint64_t gclk_checkpoint(uint64_t wall)
  * -- so idle notes drain and other threads see progress even if the tick thread that raises
  * checkpoints is starved.  Any other thread (pump, tick, Mach exception, timer): the
  * published value only. */
+static bool g_gclk_idle_relax = false;
+static pthread_mutex_t gclk_hb_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gclk_hb_cv = PTHREAD_COND_INITIALIZER;
+static std::atomic<bool> gclk_hb_parked{false};
+static std::atomic<bool> gclk_hb_quit{false};
+
+static void gclk_hb_request_stop(void)
+{
+	pthread_mutex_lock(&gclk_hb_mtx);
+	gclk_hb_quit.store(true, std::memory_order_release);
+	pthread_cond_broadcast(&gclk_hb_cv);
+	pthread_mutex_unlock(&gclk_hb_mtx);
+}
+
 static uint64_t gclk_now_ns(void)
 {
 	if (gclk_on_owner()) {
@@ -3252,6 +3266,8 @@ static uint64_t gclk_now_ns(void)
 		}
 		return GuestClockReadOwnerAt(&g_gclk, wall, gclk_units());
 	}
+	if (g_gclk_idle_relax && g_gclk.mode == GUEST_CLOCK_MODE_CLAMP)
+		return GuestClockReadPublishedAt(&g_gclk, gclk_wall_ns());
 	return GuestClockReadPublished(&g_gclk);
 }
 
@@ -3265,6 +3281,29 @@ extern "C" void ns_guest_clock_cpu_checkpoint(void)
 	if (!ns_guest_clock_armed() || !gclk_on_owner())
 		return;
 	gclk_checkpoint(gclk_wall_ns());
+}
+
+extern "C" void ns_guest_clock_idle_begin(uint64_t max_sleep_ns)
+{
+	if (!ns_guest_clock_armed() || !g_gclk_idle_relax ||
+	    g_gclk.mode != GUEST_CLOCK_MODE_CLAMP || !gclk_on_owner())
+		return;
+	GuestClockIdleBegin(&g_gclk, gclk_wall_ns(), max_sleep_ns);
+}
+
+extern "C" void ns_guest_clock_idle_end(void)
+{
+	if (!ns_guest_clock_armed() || !g_gclk_idle_relax ||
+	    g_gclk.mode != GUEST_CLOCK_MODE_CLAMP || !gclk_on_owner())
+		return;
+	GuestClockIdleEnd(&g_gclk, gclk_wall_ns());
+	/* Dekker seq_cst with gclk_heartbeat_main's gclk_hb_parked store: only acquire
+	 * the mutex when the heartbeat thread actually parked during this nap. */
+	if (gclk_hb_parked.load(std::memory_order_seq_cst)) {
+		pthread_mutex_lock(&gclk_hb_mtx);
+		pthread_cond_signal(&gclk_hb_cv);
+		pthread_mutex_unlock(&gclk_hb_mtx);
+	}
 }
 
 static std::atomic<bool> g_battery_idle_throttle{false};
@@ -3453,6 +3492,7 @@ static void vm_sleep_abort_for_shutdown(void)
 	pthread_cond_broadcast(&vm_sleep_cv);
 	pthread_cond_broadcast(&vm_sleep_state_cv);
 	pthread_mutex_unlock(&vm_sleep_mtx);
+	gclk_hb_request_stop();
 }
 
 static void vm_sleep_wait_if_active_ms(uint32_t ms)
@@ -3484,25 +3524,61 @@ static const NsVmSleepOps k_vm_sleep_ops = {
 	vm_sleep_wait_if_active_ms,
 };
 
-/* mode=clamp freeze detector: stamps the host clock every ~0.5 ms (guest_clock.h, THE RULE).
- * USER_INTERACTIVE on macOS so the scheduler does not deschedule it ALONE (which would read as
- * a freeze; the owner bounds that by its own gap, see WHAT mode=clamp DOES NOT ESTABLISH).  Cost:
- * ~2 kHz wakeups of a nanosleep loop, only under mode=clamp.  Runs until process exit. */
+/* mode=clamp freeze detector: stamps the host clock every ~0.5 ms while the CPU is
+ * executing (guest_clock.h, THE RULE). USER_INTERACTIVE on macOS so the scheduler does not
+ * deschedule it ALONE. When NS_GCLK_IDLE_RELAX=1 (default; tracker #36, census #394), the
+ * heartbeat parks on gclk_hb_cv while the CPU thread is napping in pownap_wait/idle_wait
+ * and wakes immediately on nap exit, eliminating ~2 kHz idle wakeups while preserving full
+ * 500 us freeze detection during active execution and boot calibration. */
 static void *gclk_heartbeat_main(void *)
 {
 #if defined(__APPLE__)
 	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
 	const struct timespec ts = { 0, (long)g_gclk.clamp_hb_period_ns };
+	uint64_t active_beats = 0;
 	for (;;) {
+		if (gclk_hb_quit.load(std::memory_order_acquire))
+			break;
 		if (ns_vm_sleep_is_active()) {
 			ns_vm_sleep_wait_if_active_ms(200u);
 			continue;
 		}
+		if (g_gclk_idle_relax && GuestClockIsIdle(&g_gclk)) {
+			pthread_mutex_lock(&gclk_hb_mtx);
+			gclk_hb_parked.store(true, std::memory_order_seq_cst);
+			bool parked_once = false;
+			while (GuestClockIsIdle(&g_gclk) &&
+			       !gclk_hb_quit.load(std::memory_order_acquire) &&
+			       !ns_vm_sleep_is_active()) {
+				if (!parked_once) {
+					g_gclk.idle_relax_parks.fetch_add(1, std::memory_order_relaxed);
+					parked_once = true;
+				}
+				pthread_cond_wait(&gclk_hb_cv, &gclk_hb_mtx);
+			}
+			gclk_hb_parked.store(false, std::memory_order_relaxed);
+			pthread_mutex_unlock(&gclk_hb_mtx);
+			active_beats = 0;
+			if (gclk_hb_quit.load(std::memory_order_acquire))
+				break;
+			continue;
+		}
 		nanosleep(&ts, NULL);
+		if (gclk_hb_quit.load(std::memory_order_acquire))
+			break;
 		if (ns_vm_sleep_is_active())
 			continue;
+		if (g_gclk_idle_relax && GuestClockIsIdle(&g_gclk))
+			continue;
 		GuestClockHeartbeat(&g_gclk, gclk_wall_ns());
+		/* While CPU is active under NS_GCLK_IDLE_RELAX=1, tick_sleep_paced_until
+		 * may still be sleeping out its 16.625 ms idle tick. Driving the ~1 kHz
+		 * checkpoint request on every 2nd active heartbeat (starting on beat 0)
+		 * keeps published_ns advancing for EventScheduler/OHCI/Cuda/DEC timers
+		 * immediately on early nap exit with zero extra host wakeups. */
+		if (g_gclk_idle_relax && (active_beats++ & 1ull) == 0)
+			ns_request_cpu_clock_checkpoint();
 	}
 	return NULL;
 }
@@ -3558,7 +3634,8 @@ static void gclk_report(const char *when)
 		        "guest_per_wall=%.5f clipped_us=%.0f clips=%llu frozen_us=%.0f frozen_events=%llu "
 		        "busy_gaps=%llu busy_ckpt=%llu busy_us=%.0f "
 		        "busy_hist=<2ms:%llu,<5ms:%llu,<20ms:%llu,<100ms:%llu,>=100ms:%llu "
-		        "max_gap_us=%.0f observations=%llu hb_beats=%llu hb_max_gap_us=%.0f when=%s\n",
+		        "max_gap_us=%.0f observations=%llu hb_beats=%llu hb_max_gap_us=%.0f "
+		        "idle_relax=%d idle_relax_entries=%llu idle_relax_parks=%llu when=%s\n",
 		        r.max_step_ms * 1e3, guest_us, wall_us,
 		        wall_us > 0.0 ? guest_us / wall_us : 0.0, r.clipped_s * 1e6,
 		        (unsigned long long)r.clamp_clips, r.frozen_ms * 1e3,
@@ -3568,7 +3645,9 @@ static void gclk_report(const char *when)
 		        (unsigned long long)r.busy_hist[2], (unsigned long long)r.busy_hist[3],
 		        (unsigned long long)r.busy_hist[4], r.clamp_max_gap_ms * 1e3,
 		        (unsigned long long)r.clamp_observations, (unsigned long long)r.hb_beats,
-		        r.hb_max_gap_ms * 1e3, when);
+		        r.hb_max_gap_ms * 1e3, g_gclk_idle_relax ? 1 : 0,
+		        (unsigned long long)r.idle_relax_entries,
+		        (unsigned long long)r.idle_relax_parks, when);
 	}
 	if (g_gclk_counting) {
 		/* #1981 round 2 receipt, printed whenever the lanes count (mode=work, or mode=cpu with
@@ -3610,6 +3689,7 @@ static void gclk_report(const char *when)
 
 static void gclk_report_atexit(void)
 {
+	gclk_hb_request_stop();
 	gclk_report("exit");
 	if (g_gclk_calib) {
 		fflush(g_gclk_calib);
@@ -3703,6 +3783,26 @@ static bool ns_guest_clock_init_from_env(void)
 #if defined(__APPLE__) && defined(__MACH__)
 		g_gclk_owner_port = pthread_mach_thread_np(self);
 #endif
+		/* NS_GCLK_IDLE_RELAX (default ON; tracker #36, census #394): relax clamp heartbeat,
+		 * tick_sleep_paced_until, and pownap_wait while the CPU is napping. 0/off/false/no
+		 * restores the continuous 500 us heartbeat + 1 ms nap/tick slices. */
+		const char *relax_env = getenv("NS_GCLK_IDLE_RELAX");
+		const bool relax_off = relax_env && (!strcmp(relax_env, "0") ||
+		    !strcasecmp(relax_env, "off") || !strcasecmp(relax_env, "false") ||
+		    !strcasecmp(relax_env, "no"));
+		if (relax_env && *relax_env && !relax_off && strcmp(relax_env, "1") != 0 &&
+		    strcasecmp(relax_env, "on") != 0 && strcasecmp(relax_env, "true") != 0 &&
+		    strcasecmp(relax_env, "yes") != 0) {
+			fprintf(stderr, "[GCLK] FATAL NS_GCLK_IDLE_RELAX=%s is not recognised "
+			        "(want 1/on/true/yes or 0/off/false/no) -- refusing to guess\n",
+			        relax_env);
+			fflush(stderr);
+			exit(2);
+		}
+		g_gclk_idle_relax = !relax_off;
+		*ns_guest_clock_idle_relax_word() = g_gclk_idle_relax ? 1 : 0;
+		gclk_hb_quit.store(false, std::memory_order_relaxed);
+		gclk_hb_parked.store(false, std::memory_order_relaxed);
 		/* Same origin as mode=cpu (host uptime at arming).  The CPU reading is unused. */
 		GuestClockInit(&g_gclk, GetTicks_usec() * 1000ull, gclk_wall_ns(), 0, 0, 0);
 		GuestClockConfigureClamp(&g_gclk, step_ns, 0, 0);
@@ -3722,7 +3822,7 @@ static bool ns_guest_clock_init_from_env(void)
 		TimerConfigurePacedClock(gclk_timer_now_ns);
 		atexit(gclk_report_atexit);
 		fprintf(stderr, "[GCLK] ARMED mode=clamp max_step_us=%llu (%s) hb_period_us=%llu "
-		        "hb_threshold_us=%llu source=%s.  Guest time = wall, except that WHOLE-PROCESS frozen time "
+		        "hb_threshold_us=%llu idle_relax=%d (%s) source=%s.  Guest time = wall, except that WHOLE-PROCESS frozen time "
 		        "(heartbeat thread overslept > threshold) inside one gap between CPU-thread clock "
 		        "observations contributes at most max_step (#1938 design (A), revised); busy or "
 		        "blocked CPU-thread gaps are credited in full; nothing discarded is repaid.  "
@@ -3733,6 +3833,8 @@ static bool ns_guest_clock_init_from_env(void)
 		        step_set ? "NS_GUEST_CLOCK_MAX_STEP_US" : "default",
 		        (unsigned long long)(g_gclk.clamp_hb_period_ns / 1000ull),
 		        (unsigned long long)(g_gclk.clamp_hb_threshold_ns / 1000ull),
+		        g_gclk_idle_relax ? 1 : 0,
+		        (relax_env && *relax_env) ? "NS_GCLK_IDLE_RELAX" : "default",
 		        mode_explicit ? "NS_GUEST_CLOCK" : "default; NS_GUEST_CLOCK=host opts out",
 		        ns_virt_tick_armed() ? "  NS_VIRT_TICK=icount is also armed: it owns 60 Hz tick "
 		                               "delivery; this clock paces tick_func's other duties." : "");
@@ -6370,6 +6472,13 @@ static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 	return true;
 }
 
+static bool usb_quiet_is_captured(void *)
+{
+	return usb_host_mouse_route.relative;
+}
+
+static bool usb_ohci_quiet_on = false;
+
 static void usb_host_mouse_locked(void *opaque)
 {
 	UsbHostMouseCall *c = (UsbHostMouseCall *)opaque;
@@ -6387,6 +6496,7 @@ static void usb_host_mouse_locked(void *opaque)
 		r->absolute_valid = false;
 		r->guest_valid = false;
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+		newworld_machine.WakeUSBFrameTimerLocked();
 		return;
 	}
 	if (c->op == USB_HOST_BUTTON) {
@@ -6401,6 +6511,7 @@ static void usb_host_mouse_locked(void *opaque)
 		/* Only a new device input may request USB resume. Replayed held states
 		 * must not wake an idle guest; permission and HCFS live in the device. */
 		if (r->buttons != before_buttons) UsbOhciHidMouseWakeup(&usb_ohci);
+		newworld_machine.WakeUSBFrameTimerLocked();
 		r->button_events++;
 		if (c->trace) {
 			// Copy only state the normal button path already refreshed, under its
@@ -6441,6 +6552,7 @@ static void usb_host_mouse_locked(void *opaque)
 		if (target_changed) {
 			r->guest_valid = false;
 			if (was_valid) UsbOhciHidMouseWakeup(&usb_ohci);
+			newworld_machine.WakeUSBFrameTimerLocked();
 		}
 		if (usb_host_mouse_refresh_absolute(r)) {
 			r->motion_events++;
@@ -6455,6 +6567,7 @@ static void usb_host_mouse_locked(void *opaque)
 		const int dy = c->y - prior_y;
 		if (dx || dy) {
 			usb_hid_mouse_motion(&usb_hid_mouse, dx, dy);
+			newworld_machine.WakeUSBFrameTimerLocked();
 			r->motion_events++;
 		}
 		return;
@@ -6482,6 +6595,7 @@ static void usb_host_mouse_locked(void *opaque)
 	if (dx || dy) {
 		UsbOhciHidMouseWakeup(&usb_ohci);
 		usb_hid_mouse_motion(&usb_hid_mouse, dx, dy);
+		newworld_machine.WakeUSBFrameTimerLocked();
 		r->motion_events++;
 	}
 }
@@ -6809,7 +6923,8 @@ static void ns_usb_ohci_report(void)
 	        "hcca-frame={writes=%llu failures=%llu} "
 	        "schedule={eds=%llu tds=%llu naks=%llu stalls=%llu "
 	        "done-wb=%llu deferred=%llu dma-failures=%llu "
-	        "malformed=%llu}\n",
+	        "malformed=%llu} quiet={on=%d entries=%llu quiet-ticks=%llu "
+	        "active-ticks=%llu wakes=%llu hid-retired=%d}\n",
 	        (unsigned long long)usb_ohci.reads, (unsigned long long)usb_ohci.writes,
 	        usb_ohci.resets, (unsigned long long)usb_ohci.doorbells,
 	        (unsigned long long)usb_ohci.port_resets,
@@ -6824,7 +6939,13 @@ static void ns_usb_ohci_report(void)
 	        (unsigned long long)usb_ohci.done_writebacks,
 	        (unsigned long long)usb_ohci.done_write_deferrals,
 	        (unsigned long long)usb_ohci.dma_failures,
-	        (unsigned long long)usb_ohci.malformed_lists);
+	        (unsigned long long)usb_ohci.malformed_lists,
+	        usb_ohci_quiet_on ? 1 : 0,
+	        (unsigned long long)newworld_machine.usb_quiet_entries(),
+	        (unsigned long long)newworld_machine.usb_quiet_ticks(),
+	        (unsigned long long)newworld_machine.usb_active_ticks(),
+	        (unsigned long long)usb_ohci.quiet_wake_events,
+	        newworld_machine.usb_hid_timer_retired() ? 1 : 0);
 	if (usb_hid_mouse_on)
 		fprintf(stderr, "[USB-HID] address=%u configured=%u protocol=%s "
 		        "reports=%llu units={in=%llu out=%llu superseded=%llu} clamped=%llu "
@@ -16473,15 +16594,16 @@ static void ati_vblank_locked(void *opaque)
  * real host input arrives; an explicit mousebus=usb never falls back at all and
  * never said why. One-shot notice covering both shapes; makes no transport
  * decision of its own. Tagged [WARN] so SiliconSheep surfaces it. */
-static void usb_hid_claim_watchdog_locked(void)
+static void usb_hid_claim_watchdog_locked(uint32_t elapsed_ms)
 {
 	if (usb_hid_claim_warned || !usb_hid_mouse_on)
 		return;
-	/* Driven from the 1 kHz frame so it still runs under shape (a), which never
-	 * reaches the hotplug tick's attach path. Round 2 lands ~20 s after attach on
-	 * a healthy volume; wait well past that so a slow-but-working enumeration is
-	 * never mislabelled. */
-	if (++usb_hid_claim_frames < 60000)
+	/* Driven from the OHCI frame timer (1 ms active, 10/16 ms quiet) so it still
+	 * runs under shape (a), which never reaches the hotplug tick's attach path.
+	 * Round 2 lands ~20 s after attach on a healthy volume; wait well past that
+	 * so a slow-but-working enumeration is never mislabelled. */
+	usb_hid_claim_frames += elapsed_ms ? elapsed_ms : 1u;
+	if (usb_hid_claim_frames < 60000)
 		return;
 	usb_hid_claim_warned = true;
 	if (usb_hid_mouse.configured)
@@ -16505,7 +16627,8 @@ static void usb_hid_claim_watchdog_locked(void)
 
 static void usb_frame_prepare(void *opaque)
 {
-	usb_hid_claim_watchdog_locked();	/* #574 one-shot notice */
+	const uint32_t elapsed_ms = newworld_machine.usb_frame_elapsed_ms();
+	usb_hid_claim_watchdog_locked(elapsed_ms);	/* #574 one-shot notice */
 	/* Absolute input is closed-loop. Queue at most one correction for each new
 	 * guest cursor observation, emit one authentic HID report, then retire any
 	 * clamped tail and wait for RawMouse to show what Mac OS actually did. */
@@ -16527,14 +16650,14 @@ static void usb_frame_prepare(void *opaque)
 	 * cursor. The ADB route does not have this problem because its publisher
 	 * hangs off the ~91Hz Talk poll, which runs whether or not the host moves.
 	 *
-	 * Sampled at ~100Hz rather than the full 1kHz frame rate: this is a guest
-	 * memory read serving a host-side UI decision, the consumer only needs to
-	 * stay inside a 500ms staleness window, and matching ADB's order of
-	 * magnitude keeps the two transports' behaviour comparable. */
+	 * Sampled at ~100Hz in both 1 kHz active mode and 10 ms captured quiet mode
+	 * (accumulating elapsed_ms rather than raw callback count) so the consumer
+	 * always stays well inside its 500ms staleness window. */
 	if (usb_host_mouse_route.relative) {
-		static uint32_t cursor_sample_tick = 0;
-		if (++cursor_sample_tick >= 10) {
-			cursor_sample_tick = 0;
+		static uint32_t cursor_sample_ms = 0;
+		cursor_sample_ms += elapsed_ms;
+		if (cursor_sample_ms >= 10) {
+			cursor_sample_ms = 0;
 			const uint32_t raw_mouse = ns_m18_bootstate_read32(0x082cu);
 			if (raw_mouse != 0xffffffffu)
 				ADBObserveGuestCursor((int)(int16_t)(raw_mouse & 0xffffu),
@@ -20693,6 +20816,27 @@ int main(int argc, char **argv)
 			usb.mass_storage_attach_ticks = 10;
 			usb.now_ns = vclk_guest_now_ns;
 			usb.memory = usb_ohci_memory;
+			/* NS_USB_OHCI_QUIET (default ON; tracker #36, census #394; inspired by
+			 * Ptolemy dadanobel/ptolemy pt_ohci_quiet, GPL-2.0, reimplemented to spec).
+			 * 0/off/false/no restores continuous 1 kHz OHCI frame ticks and 10 Hz hotplug. */
+			const char *ohci_quiet_env = getenv("NS_USB_OHCI_QUIET");
+			const bool ohci_quiet_off = ohci_quiet_env && (!strcmp(ohci_quiet_env, "0") ||
+			    !strcasecmp(ohci_quiet_env, "off") || !strcasecmp(ohci_quiet_env, "false") ||
+			    !strcasecmp(ohci_quiet_env, "no"));
+			if (ohci_quiet_env && *ohci_quiet_env && !ohci_quiet_off &&
+			    strcmp(ohci_quiet_env, "1") != 0 && strcasecmp(ohci_quiet_env, "on") != 0 &&
+			    strcasecmp(ohci_quiet_env, "true") != 0 && strcasecmp(ohci_quiet_env, "yes") != 0) {
+				fprintf(stderr, "[USB] FATAL NS_USB_OHCI_QUIET=%s is not recognised "
+				        "(want 1/on/true/yes or 0/off/false/no) -- refusing to guess\n",
+				        ohci_quiet_env);
+				fflush(stderr);
+				exit(2);
+			}
+			const bool usb_quiet_det_inert = ns_virt_tick_armed() || ns_virt_events_armed() ||
+			    ns_virt_tb_parse_mode(getenv("NS_VIRT_TB")) == NS_VIRT_TICK_ARMED;
+			usb_ohci_quiet_on = usb_on && !ohci_quiet_off && !usb_quiet_det_inert;
+			usb.quiet_enabled = usb_ohci_quiet_on;
+			usb.quiet_captured = usb_quiet_is_captured;
 			if (!newworld_machine.ConfigureUSB(usb)) {
 				fprintf(stderr, "[MMIO] FATAL: NewWorld USB configured more than once\n");
 				QuitEmulator();
@@ -21012,7 +21156,11 @@ int main(int argc, char **argv)
 			        usb_hid_attach_ticks / 10.0);
 		}
 		if (usb_on) {
-			fprintf(stderr, "[USB] OHCI 1kHz frame source armed\n");
+			const bool det_inert = ns_virt_tick_armed() || ns_virt_events_armed() ||
+			    ns_virt_tb_parse_mode(getenv("NS_VIRT_TB")) == NS_VIRT_TICK_ARMED;
+			fprintf(stderr, "[USB] OHCI 1kHz frame source armed (quiet-batching=%s [NS_USB_OHCI_QUIET])\n",
+			        usb_ohci_quiet_on ? "on: 10ms captured / 16ms uncaptured"
+			                          : (det_inert ? "inert: determinism armed" : "off: fixed 1kHz"));
 		}
 		NewWorldProducerConfig producers = {};
 		producers.scheduler = g_event_sched;
@@ -23631,15 +23779,19 @@ static inline uint64 tick_clock_us(bool paced)
  * interpolation cap is the backstop; [GCLK] max_checkpoint_gap_ms and gap_hist measure it). */
 static void tick_sleep_paced_until(uint64 target_us)
 {
+	const bool clamp_relax = g_gclk_idle_relax && g_gclk.mode == GUEST_CLOCK_MODE_CLAMP;
 	for (;;) {
 		if (ns_vm_sleep_is_active() || tick_thread_cancel)
 			return;
-		ns_request_cpu_clock_checkpoint();
+		const bool cpu_idle = clamp_relax && GuestClockIsIdle(&g_gclk);
+		if (!cpu_idle)
+			ns_request_cpu_clock_checkpoint();
 		const uint64 now = tick_clock_us(true);
 		if (now >= target_us || tick_thread_cancel || ns_vm_sleep_is_active())
 			return;
 		const uint64 d = target_us - now;
-		Delay_usec(d < 1000 ? d : 1000);
+		const uint64 cap = cpu_idle ? 16625ull : 1000ull;
+		Delay_usec(d < cap ? d : cap);
 	}
 }
 

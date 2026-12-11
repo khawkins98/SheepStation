@@ -9,6 +9,12 @@ static const uint32_t kSccCore99Base = 0xF3012000u;
 static const uint32_t kViaCore99Base = 0xF3016000u;
 static const uint32_t kMacioCore99Base = 0xF3000000u;
 static const uint32_t kMacioCore99Span = 0x00080000u;
+static const uint64_t kUsbActiveFrameNs = 1000000ull;        /* 1 ms (1 kHz) */
+static const uint64_t kUsbQuietCapturedNs = 10000000ull;     /* 10 ms (~100 Hz) */
+static const uint64_t kUsbQuietUncapturedNs = 16000000ull;   /* 16 ms (~62.5 Hz) */
+/* Hold 1 kHz cadence briefly after any activity so mouse drags, double-clicks,
+ * closed-loop absolute convergence, and enumeration bursts stay at full rate. */
+static const uint32_t kUsbQuietHoldFrames = 20u;
 
 NewWorldMachine::NewWorldMachine()
 {
@@ -59,6 +65,12 @@ NewWorldMachine::NewWorldMachine()
 	display_vbl_timer_ = 0;
 	usb_hid_timer_ = 0;
 	usb_frame_timer_ = 0;
+	usb_frame_period_ns_ = kUsbActiveFrameNs;
+	usb_quiet_hold_frames_ = kUsbQuietHoldFrames;
+	usb_quiet_entries_ = 0;
+	usb_quiet_ticks_ = 0;
+	usb_active_ticks_ = 0;
+	usb_hid_timer_retired_ = false;
 	core_mmio_registration_attempted_ = false;
 	storage_mmio_registration_attempted_ = false;
 	memset(&storage_config_, 0, sizeof(storage_config_));
@@ -145,9 +157,19 @@ void NewWorldMachine::USBHotplugProducerLocked(void *opaque)
 {
 	ProducerCallbackContext *context =
 		static_cast<ProducerCallbackContext *>(opaque);
-	if (context->machine->producer_generation_.load(std::memory_order_acquire) ==
+	NewWorldMachine *machine = context->machine;
+	if (machine->producer_generation_.load(std::memory_order_acquire) !=
 	    context->generation)
-		context->machine->USBHotplugTick();
+		return;
+	machine->USBHotplugTick();
+	if (machine->usb_config_.quiet_enabled &&
+	    machine->AllConfiguredUSBPortsAttached() &&
+	    machine->usb_hid_timer_ != 0 &&
+	    machine->producer_config_.scheduler != NULL) {
+		machine->producer_config_.scheduler->cancel_event(machine->usb_hid_timer_);
+		machine->usb_hid_timer_ = 0;
+		machine->usb_hid_timer_retired_ = true;
+	}
 }
 
 void NewWorldMachine::USBFrameProducerLocked(void *opaque)
@@ -159,11 +181,22 @@ void NewWorldMachine::USBFrameProducerLocked(void *opaque)
 	    context->generation)
 		return;
 	const NewWorldProducerConfig &config = machine->producer_config_;
+	const uint64_t tds_before = machine->usb_ohci_.tds_completed;
+	const uint64_t wb_before = machine->usb_ohci_.done_writebacks;
 	if (config.before_usb_frame)
 		config.before_usb_frame(config.before_usb_frame_opaque);
 	const bool report_sent = machine->USBFrameTick();
 	if (config.after_usb_frame)
 		config.after_usb_frame(config.after_usb_frame_opaque, report_sent);
+	const bool activity = report_sent ||
+	    machine->usb_ohci_.tds_completed != tds_before ||
+	    machine->usb_ohci_.done_writebacks != wb_before;
+	machine->UpdateUSBFrameCadenceLocked(activity);
+}
+
+void NewWorldMachine::USBWakeOutputLocked(void *opaque)
+{
+	static_cast<NewWorldMachine *>(opaque)->WakeUSBFrameTimerLocked();
 }
 
 void NewWorldMachine::USBProducerBarrierLocked(void *) {}
@@ -211,7 +244,10 @@ bool NewWorldMachine::StartProducers()
 			}, true);
 	}
 	if (usb_config_.enabled) {
-		const uint64_t cadence = 1000000ull;
+		usb_frame_period_ns_ = kUsbActiveFrameNs;
+		usb_quiet_hold_frames_ = kUsbQuietHoldFrames;
+		usb_hid_timer_retired_ = false;
+		const uint64_t cadence = kUsbActiveFrameNs;
 		usb_frame_timer_ = scheduler->schedule_at(
 			now + cadence, cadence, [this, generation]() {
 				ProducerCallbackContext context = { this, generation };
@@ -360,6 +396,8 @@ void NewWorldMachine::ResetUSBState(bool trace_unavailable)
 	UsbOhciSetProducerTrace(&usb_ohci_, usb_config_.producer_trace_enabled);
 	UsbOhciBindMemory(&usb_ohci_, usb_config_.memory,
 	                  usb_config_.memory_opaque);
+	if (usb_config_.quiet_enabled)
+		UsbOhciBindWakeOutput(&usb_ohci_, USBWakeOutputLocked, this);
 	if (usb_config_.hid_mouse_enabled) {
 		UsbOhciBindHidMouse(&usb_ohci_, &usb_hid_mouse_, 0);
 		usb_hid_mouse_.pointer_trace = usb_config_.pointer_trace;
@@ -448,6 +486,64 @@ bool NewWorldMachine::USBFrameTick()
 	const uint64_t reports_before = usb_hid_mouse_.reports_sent;
 	UsbOhciFrameTick(&usb_ohci_);
 	return usb_hid_mouse_.reports_sent != reports_before;
+}
+
+bool NewWorldMachine::AllConfiguredUSBPortsAttached() const
+{
+	const bool hid_done = !usb_config_.hid_mouse_enabled || usb_hid_mouse_connected_;
+	const bool msd_done = !usb_config_.mass_storage_enabled ||
+	                      !usb_mass_storage_backend_open_ ||
+	                      usb_mass_storage_connected_;
+	return hid_done && msd_done;
+}
+
+void NewWorldMachine::WakeUSBFrameTimerLocked()
+{
+	if (!usb_configured_ || !usb_config_.enabled || !usb_config_.quiet_enabled)
+		return;
+	usb_quiet_hold_frames_ = kUsbQuietHoldFrames;
+	if (!producers_running_ || usb_frame_timer_ == 0 ||
+	    producer_config_.scheduler == NULL || producer_config_.now_ns == NULL)
+		return;
+	if (usb_frame_period_ns_ != kUsbActiveFrameNs) {
+		usb_frame_period_ns_ = kUsbActiveFrameNs;
+		usb_ohci_.quiet_wake_events++;
+		const uint64_t now = producer_config_.now_ns(producer_config_.clock_opaque);
+		producer_config_.scheduler->reschedule_event(
+			usb_frame_timer_, now, kUsbActiveFrameNs);
+	}
+}
+
+void NewWorldMachine::UpdateUSBFrameCadenceLocked(bool activity)
+{
+	if (!usb_configured_ || !usb_config_.enabled || !usb_config_.quiet_enabled ||
+	    !producers_running_ || usb_frame_timer_ == 0 ||
+	    producer_config_.scheduler == NULL || producer_config_.now_ns == NULL)
+		return;
+	const bool quiet_now = !activity && UsbOhciIsQuiet(&usb_ohci_);
+	if (!quiet_now) {
+		usb_quiet_hold_frames_ = kUsbQuietHoldFrames;
+	} else if (usb_quiet_hold_frames_ > 0) {
+		--usb_quiet_hold_frames_;
+	}
+	uint64_t desired = kUsbActiveFrameNs;
+	if (quiet_now && usb_quiet_hold_frames_ == 0) {
+		const bool captured = usb_config_.quiet_captured != NULL &&
+		                      usb_config_.quiet_captured(usb_config_.quiet_captured_opaque);
+		desired = captured ? kUsbQuietCapturedNs : kUsbQuietUncapturedNs;
+	}
+	if (desired > kUsbActiveFrameNs)
+		usb_quiet_ticks_++;
+	else
+		usb_active_ticks_++;
+	if (desired != usb_frame_period_ns_) {
+		if (desired > kUsbActiveFrameNs && usb_frame_period_ns_ == kUsbActiveFrameNs)
+			usb_quiet_entries_++;
+		usb_frame_period_ns_ = desired;
+		const uint64_t now = producer_config_.now_ns(producer_config_.clock_opaque);
+		producer_config_.scheduler->reschedule_event(
+			usb_frame_timer_, now + desired, desired);
+	}
 }
 
 bool NewWorldMachine::RegisterCoreMMIO(const NewWorldCoreMMIOConfig &config)

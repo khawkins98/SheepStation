@@ -512,6 +512,12 @@ static void ohci_latch_rhsc(UsbOhci *u)
 	ohci_update_irq(u);
 }
 
+static void ohci_signal_wake(UsbOhci *u)
+{
+	if (u->wake_fn)
+		u->wake_fn(u->wake_opaque);
+}
+
 bool UsbOhciHidMouseWakeup(UsbOhci *u)
 {
 	const UsbHidMouse *m = (const UsbHidMouse *)u->hid_mouse;
@@ -549,6 +555,8 @@ bool UsbOhciHidMouseWakeup(UsbOhci *u)
 	if (interrupt) u->remote_wakeups++;
 	u->intstatus |= interrupt;
 	ohci_update_irq(u);
+	if (interrupt != 0)
+		ohci_signal_wake(u);
 	return interrupt != 0;
 }
 
@@ -559,10 +567,56 @@ static void ohci_write_hcca_frame(UsbOhci *u)
 	const uint16_t frame = (uint16_t)UsbOhciFrameNumber(u);
 	uint8_t le[2] = { (uint8_t)frame, (uint8_t)(frame >> 8) };
 	if (u->memory(u->memory_opaque, u->hcca + 0x80u,
-	              le, sizeof le, 1) == 0)
+	              le, sizeof le, 1) == 0) {
 		u->hcca_frame_writes++;
-	else
+		u->hcca_frame_synced = true;
+		u->hcca_frame_last = frame;
+	} else {
 		u->hcca_frame_failures++;
+	}
+}
+
+void UsbOhciSyncHccaFrame(UsbOhci *u)
+{
+	if ((u->control & OHCI_HCFS_MASK) != OHCI_HCFS_OPERATIONAL ||
+	    u->hcca == 0 || u->memory == NULL)
+		return;
+	const uint16_t frame = (uint16_t)UsbOhciFrameNumber(u);
+	if (!u->hcca_frame_synced || u->hcca_frame_last != frame)
+		ohci_write_hcca_frame(u);
+}
+
+/* Ptolemy (dadanobel/ptolemy, pt_ohci_quiet / dadanobel, GPL-2.0, reimplemented to spec)
+ * and tracker #36 census #394: on booted Mac OS 9.2.2, HcControl keeps PLE/CLE/BLE all
+ * enabled while HcInterruptEnable masks OHCI_INT_SF off after enumeration. When SF is
+ * masked, async lists/resets/done queue are idle, and no bound HID/MSD device has queued
+ * host events, batching periodic polls to 10/16 ms avoids 1 kHz idle host wakeups. */
+bool UsbOhciIsQuiet(const UsbOhci *u)
+{
+	const uint32_t hcfs = u->control & OHCI_HCFS_MASK;
+	if (hcfs == OHCI_HCFS_RESUME)
+		return false;
+	if ((u->intenable & OHCI_INT_SF) != 0)
+		return false;
+	if ((u->cmdstatus & (OHCI_CMDSTATUS_CLF | OHCI_CMDSTATUS_BLF)) != 0)
+		return false;
+	if (u->ctrl_current_ed != 0 || u->bulk_current_ed != 0 || u->control_active != 0)
+		return false;
+	if (u->done_head != 0 || u->done_interrupt_delay != 7)
+		return false;
+	for (unsigned port = 0; port < USB_OHCI_NDP; port++) {
+		if (u->port_reset_frames[port] != 0)
+			return false;
+	}
+	if (u->hid_mouse != NULL &&
+	    usb_hid_mouse_has_pending((const UsbHidMouse *)u->hid_mouse))
+		return false;
+	if (u->mass_storage != NULL) {
+		const UsbMassStorage *s = (const UsbMassStorage *)u->mass_storage;
+		if (s->phase != 0 || s->cbw_pos != 0 || s->csw_pos != 0)
+			return false;
+	}
+	return true;
 }
 
 static void ohci_advance_port_resets(UsbOhci *u)
@@ -675,6 +729,12 @@ void UsbOhciBindIRQOutput(UsbOhci *u, UsbOhciIRQFn fn, void *opaque)
 	ohci_update_irq(u);
 }
 
+void UsbOhciBindWakeOutput(UsbOhci *u, UsbOhciWakeFn fn, void *opaque)
+{
+	u->wake_fn = fn;
+	u->wake_opaque = opaque;
+}
+
 void UsbOhciSetProducerTrace(UsbOhci *u, bool enabled)
 {
 	u->producer_trace_enabled = enabled;
@@ -736,6 +796,7 @@ void UsbOhciSetPortConnected(UsbOhci *u, unsigned port,
 	if (was_connected != connected) {
 		*p |= OHCI_PORT_CSC;
 		ohci_latch_rhsc(u);
+		ohci_signal_wake(u);
 	}
 }
 
@@ -793,8 +854,14 @@ uint64_t UsbOhciRead(void *opaque, uint32_t addr, unsigned size)
 		v = u->done_head;
 		break;
 	case OHCI_FMINTERVAL:      v = u->fminterval; break;
-	case OHCI_FMREMAINING:     v = ohci_fm_remaining(u); break;
-	case OHCI_FMNUMBER:        v = UsbOhciFrameNumber(u); break;
+	case OHCI_FMREMAINING:
+		UsbOhciSyncHccaFrame(u);
+		v = ohci_fm_remaining(u);
+		break;
+	case OHCI_FMNUMBER:
+		UsbOhciSyncHccaFrame(u);
+		v = UsbOhciFrameNumber(u);
+		break;
 	case OHCI_PERIODICSTART:   v = u->periodicstart; break;
 	case OHCI_LSTHRESHOLD:     v = u->lsthreshold; break;
 	case OHCI_RHDESCRIPTORA:   v = OHCI_RHDESCA_VALUE; break;
@@ -841,13 +908,18 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 	}
 
 	switch (off) {
-	case OHCI_CONTROL:
-		if ((v & OHCI_HCFS_MASK) == OHCI_HCFS_SUSPEND &&
-		    (u->control & OHCI_HCFS_MASK) != OHCI_HCFS_SUSPEND)
+	case OHCI_CONTROL: {
+		const uint32_t old_hcfs = u->control & OHCI_HCFS_MASK;
+		const uint32_t new_hcfs = v & OHCI_HCFS_MASK;
+		if (new_hcfs == OHCI_HCFS_SUSPEND && old_hcfs != OHCI_HCFS_SUSPEND)
 			u->suspend_started_ns = u->now_ns ? u->now_ns(u->clock_opaque) : 0;
 		u->control = v;
-		u->last_hcfs = v & OHCI_HCFS_MASK;
+		u->last_hcfs = new_hcfs;
+		if (new_hcfs != old_hcfs &&
+		    (new_hcfs == OHCI_HCFS_OPERATIONAL || new_hcfs == OHCI_HCFS_RESUME))
+			ohci_signal_wake(u);
 		break;
+	}
 
 	case OHCI_CMDSTATUS: {
 		if (v & OHCI_CMDSTATUS_HCR) {
@@ -859,6 +931,7 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			const uint32_t rs = u->resets;
 			const uint64_t db = u->doorbells;
 			const uint64_t wakes = u->remote_wakeups;
+			const uint64_t quiet_wakes = u->quiet_wake_events;
 			const uint64_t prs = u->port_resets, pes = u->port_enables;
 			uint64_t reg_reads[64];
 			uint32_t trace_off[64], trace_value[64];
@@ -872,6 +945,8 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 				if (u->portstatus[i] & OHCI_PORT_LSDA) low_speed |= 1u << i;
 			UsbOhciIRQFn irq_fn = u->irq_fn;
 			void *irq_opaque = u->irq_opaque;
+			UsbOhciWakeFn wake_fn = u->wake_fn;
+			void *wake_opaque = u->wake_opaque;
 			UsbOhciMemoryFn memory = u->memory;
 			void *memory_opaque = u->memory_opaque;
 			void *hid_mouse = u->hid_mouse;
@@ -889,6 +964,7 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			UsbOhciReset(u, base, clk, clk_op);
 			u->reads = rd; u->writes = wr; u->doorbells = db;
 			u->remote_wakeups = wakes;
+			u->quiet_wake_events = quiet_wakes;
 			u->resets = rs + 1;
 			u->port_resets = prs; u->port_enables = pes;
 			memcpy(u->reg_reads, reg_reads, sizeof(reg_reads));
@@ -896,6 +972,7 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			memcpy(u->write_trace_value, trace_value, sizeof(trace_value));
 			u->write_trace_count = trace_count;
 			u->irq_fn = irq_fn; u->irq_opaque = irq_opaque;
+			u->wake_fn = wake_fn; u->wake_opaque = wake_opaque;
 			u->memory = memory; u->memory_opaque = memory_opaque;
 			u->hid_mouse = hid_mouse; u->hid_mouse_port = hid_mouse_port;
 			u->mass_storage = mass_storage;
@@ -906,6 +983,7 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			for (unsigned i = 0; i < USB_OHCI_NDP; i++)
 				if (connected & (1u << i))
 					UsbOhciSetPortConnected(u, i, true, (low_speed & (1u << i)) != 0);
+			ohci_signal_wake(u);
 			break;
 		}
 		/* CLF/BLF are doorbells: "I put work on the control/bulk list." On an empty
@@ -998,6 +1076,8 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 		/* HcCommandStatus command bits are write-to-set: a zero in this write
 		 * cannot clear an earlier CLF/BLF request (OHCI 1.0a 7.1.3). */
 		u->cmdstatus = new_status;
+		if (v & (OHCI_CMDSTATUS_CLF | OHCI_CMDSTATUS_BLF))
+			ohci_signal_wake(u);
 		break;
 	}
 
@@ -1008,13 +1088,18 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 	case OHCI_INTENABLE:
 		u->intenable |= v;                     /* write-1-to-set, including MIE */
 		ohci_update_irq(u);
+		if (v & OHCI_INT_SF)
+			ohci_signal_wake(u);
 		break;
 	case OHCI_INTDISABLE:
 		u->intenable &= ~v;                    /* write-1-to-clear */
 		ohci_update_irq(u);
 		break;
 
-	case OHCI_HCCA:             u->hcca = v & ~0xFFu; break;
+	case OHCI_HCCA:
+		u->hcca = v & ~0xFFu;
+		u->hcca_frame_synced = false;
+		break;
 	case OHCI_CTRLHEADED:       u->ctrl_head_ed = v; break;
 	case OHCI_CTRLCURRENTED:
 		/* The HCD may initialize CurrentED only while control-list processing is
@@ -1088,6 +1173,7 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 					*p = (*p | OHCI_PORT_PRS) & ~OHCI_PORT_PES;
 					u->port_reset_frames[port] = OHCI_PORT_RESET_FRAMES;
 					u->port_resets++;
+					ohci_signal_wake(u);
 				}
 			}
 			if (v & OHCI_PORT_PPS)  *p |= OHCI_PORT_PPS;   /* SetPortPower */

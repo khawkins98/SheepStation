@@ -2798,12 +2798,17 @@ static void ns_idle_time_service(uint32 caller_a5)
 		else if (!no_events)  idlestat_evtpending++;
 	}
 	if (pref_on && no_events) {
+		const bool clamp_relax = ns_guest_clock_armed() && ns_guest_clock_idle_relax_armed();
 		if (!idlestat_on) {
+			if (clamp_relax) ns_guest_clock_idle_begin(10000000ull);
 			idle_wait();
+			if (clamp_relax) ns_guest_clock_idle_end();
 			return;
 		}
 		const uint64_t t0 = idlestat_clock_ns(CLOCK_MONOTONIC);
+		if (clamp_relax) ns_guest_clock_idle_begin(10000000ull);
 		idle_wait();
+		if (clamp_relax) ns_guest_clock_idle_end();
 		const uint64_t t1 = idlestat_clock_ns(CLOCK_MONOTONIC);
 		const uint64_t dt = t1 - t0;
 		idlestat_slept++;

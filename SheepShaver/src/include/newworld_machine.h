@@ -82,6 +82,13 @@ struct NewWorldUSBConfig {
 	void *clock_opaque;
 	UsbOhciMemoryFn memory;
 	void *memory_opaque;
+	/* NS_USB_OHCI_QUIET (tracker #36, census #394; inspired by Ptolemy
+	 * dadanobel/ptolemy pt_ohci_quiet, GPL-2.0, reimplemented to spec):
+	 * batch idle 1 kHz OHCI ticks to 10 ms (captured) / 16 ms (uncaptured)
+	 * and retire the 10 Hz hotplug poll once all configured ports attach. */
+	bool quiet_enabled;
+	bool (*quiet_captured)(void *opaque);
+	void *quiet_captured_opaque;
 };
 
 struct NewWorldUSBMMIOConfig {
@@ -243,6 +250,18 @@ public:
 	 * HID report was consumed so closed-loop input can retire its old target. */
 	bool USBHotplugTick();
 	bool USBFrameTick();
+	/* Called under the OHCI region lock on host mouse motion/button/mode or
+	 * OHCI MMIO activity: exits quiet batching immediately and kicks the pump. */
+	void WakeUSBFrameTimerLocked();
+	uint64_t usb_frame_period_ns() const { return usb_frame_period_ns_; }
+	uint32_t usb_frame_elapsed_ms() const {
+		return usb_frame_period_ns_ >= 1000000ull
+		     ? (uint32_t)(usb_frame_period_ns_ / 1000000ull) : 1u;
+	}
+	uint64_t usb_quiet_entries() const { return usb_quiet_entries_; }
+	uint64_t usb_quiet_ticks() const { return usb_quiet_ticks_; }
+	uint64_t usb_active_ticks() const { return usb_active_ticks_; }
+	bool usb_hid_timer_retired() const { return usb_hid_timer_retired_; }
 	bool ConfigureDisplay(const NewWorldDisplayConfig &config);
 	void ResetDisplay();
 	void BindDisplayIRQ(NSDisplayIRQOutputFn fn, void *opaque);
@@ -322,9 +341,12 @@ private:
 	static void DisplayQuiesceLocked(void *opaque);
 	static void USBHotplugProducerLocked(void *opaque);
 	static void USBFrameProducerLocked(void *opaque);
+	static void USBWakeOutputLocked(void *opaque);
 	static void USBProducerBarrierLocked(void *opaque);
 	static void USBPointerResetLocked(void *opaque);
 	void ResetUSBState(bool trace_unavailable = false);
+	bool AllConfiguredUSBPortsAttached() const;
+	void UpdateUSBFrameCadenceLocked(bool activity);
 
 	SCC8530 scc_;
 	VIA6522 via_;
@@ -374,6 +396,12 @@ private:
 	uint32_t display_vbl_timer_;
 	uint32_t usb_hid_timer_;
 	uint32_t usb_frame_timer_;
+	uint64_t usb_frame_period_ns_;
+	uint32_t usb_quiet_hold_frames_;
+	uint64_t usb_quiet_entries_;
+	uint64_t usb_quiet_ticks_;
+	uint64_t usb_active_ticks_;
+	bool usb_hid_timer_retired_;
 	bool core_mmio_registration_attempted_;
 	bool storage_mmio_registration_attempted_;
 	NewWorldStorageConfig storage_config_;
