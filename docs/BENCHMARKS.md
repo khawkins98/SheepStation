@@ -787,6 +787,42 @@ Photoshop (`934187b2bd2b`), and iTunes MP3/WAV (`d8d3cbd0...` / `0fca44df...`):
 | **MacBench 5.0 (`800×600×32`, quiet AC pair)** | `hits_arena=6.04M` (`miss_not_ram -99.6%`), `miss_code 156K → 0`, code cache `141.1 → 136.0 MB` (`-3.6%`), `1,362` self-loop blocks | Processor `8,089 → 9,294` (**`+14.9%`**), Disk `21,234 → 22,797` (**`+7.4%`**), Graphics `23,935 → 24,479` (`+2.3%`) |
 | **Speedometer 4.02 (`640×480×32`)** | Code cache `126.9 → 123.0 MB` (`-3.1%`), `KWhetstones +20.6%`, `Dhrystones +23.2%` | Color 16-bit `165.9 → 185.2` (**`+11.7%`**), 8-bit `80.1 → 88.8` (**`+10.8%`**), FPU `340.2 → 363.5` (**`+6.9%`**), CPU `169.6 → 174.3` (`+2.8%`) |
 
+### Ptolemy 1.0 beta 6 on the Same Mac OS 9.2.2 Disk (2026-12-10/11)
+
+[Ptolemy](https://github.com/dadanobel/ptolemy) is a third-party PowerPC Mac emulator for Apple
+silicon (GPL-2.0-or-later). Its CPU core, Epicycle, translates PowerPC to ARM64 and runs the result
+inside a Hypervisor.framework vCPU ([evaluation history](planning/EPICYCLE-DECISION.md)).
+Beta 6 (`v1.0-beta6`, release `Ptolemy-1.0b6.zip`) added native Mac OS 9.2.2. All runs were on the
+same Apple M5 under the host boot lock (`ns_flock.py --mode exclusive`), each from a fresh APFS clone of
+the clean-installed 2 GiB disk used above, with the ClassicBench disc
+(`classic-bench-cd.cdr`) attached.
+
+| Arm | Engine and configuration |
+|---|---|
+| SheepStation | `07c6343a` (`main` before PR #36), `newworld-native-product-v0228`, 256 MiB, G4, 640×480×32, VNC |
+| Ptolemy | 1.0b6 release `ptolemy-engine`, launched with the arguments Ptolemy.app uses for Mac OS 9 (`openbios-ppc-v5`, `--cpu 7455`, `--radeon-fast`, Radeon 9000 `--radeon-id 4966`, `--vram-mb 64`, GMAC + user NAT, `PT_DISPLAY_NDRV=classic`) except the display mode, pinned to `PT_EDID_MODE=640x480` to match the suite (the app uses `screen/1.5`, full screen); **512 MiB** (its minimum), booting `hd:6` directly; the disk was not modified and Ptolemy Tools Classic was not installed |
+
+| Measurement | SheepStation | Ptolemy 1.0b6 | Ratio |
+|---|---:|---:|---:|
+| Cold boot to Finder desktop (launch → menu bar + Trash, the suite's `desktop_s`) | **13.1 / 13.3 / 14.2 s** (3 runs, interleaved with Ptolemy); 13.9–14.2 s on `0a5ac363` | 28.3, 26.8, 27.8, 28.5, 27.5, 27.5, 26.0 s (mean **27.5 s**, 7 runs) | **~2.0×** |
+| Cold boot to desktop with Control Strip drawn (launch → menu bar + Trash + Control Strip, same detectors) | **15.2 / 15.2 / 16.3 s** (3 runs, interleaved with Ptolemy) | 31.0, 29.5, 30.5, 31.5, 30.0, 29.8, 28.5 s (mean **30.1 s**, 7 runs) | **~1.9×** |
+| Host CPU to that desktop | **10.0–11.4 s** | 21.6–25.9 s | **~2.2×** |
+| CINEBENCH 2003, Rendering (1 CPU) | **315.5 CB-CPU** on `0a5ac363` (table above); 270.5 on `07c6343a` | **242 CB-CPU** (1 run, driven by hand in Ptolemy's window; host load 4–6) | **1.30×** (1.12× vs. `07c6343a`) |
+
+- **Boot milestone.** Ptolemy is timed from 0.25 s engine screenshots; SheepStation from VNC polling.
+  Both use the `is_menubar_candidate` / `is_trash_drawn` / `is_control_strip_drawn` detectors of the
+  suite above. Three further Ptolemy boots ran while other sessions loaded the host (34.8 s, and two of about 53 s at load average above 100) and are excluded.
+- **QEMU at the same milestones.** 30.8 s (Finder desktop) and 33.8 s (Control Strip), from the cold-startup table above: Ptolemy boots Mac OS 9 about 10% faster than QEMU.
+- **Where Ptolemy's boot time goes.** Its `PT_STATS` show Mac OS 9's NanoKernel `sc` (250k–654k per
+  10 s) and `mtmsr`/`mtsr` (582k in the first 10 s) leaving the vCPU for its host interpreter, and up
+  to 4.5 s per 10 s in that interpreter. This looks like untuned Mac OS 9 trap handling rather than a limit
+  of the hypervisor design; we did not measure that.
+- **CINEBENCH.** Ptolemy's `--input-script` pointer path did not reach Mac OS 9 reliably, so the
+  render was run by hand. It is one sample with other sessions active (load average 4–6) and may read
+  a few percent low.
+- **Not compared.** Ptolemy's Mac OS 9 hardware 3D (Radeon 9000 RAVE/OpenGL, Voodoo 5 Glide) goes
+  beyond SheepStation's experimental Rage 128 Pro 3D; no 3D benchmark was run.
+
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 
 For period context against the fastest real Mac OS 9-bootable PowerPC hardware: the fastest stock
