@@ -13480,3 +13480,17 @@ records:
     added: "2026-12-10"
     superseded_by: null
     receipt: "jit-test/run-indirect-lookup.py; [JIT-ILOOKUP-RAM] arena_cross= hits_arena="
+  - name: "NS_TEST_JIT_CODEGEN_ONLY"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_run_one_vector"
+    purpose: "Offline NS_TEST_JIT=1 harness mode for the FEX InstCountCI-style golden codegen regression gate (#36 Wave 2 GO #5, tools/check_jit_codegen.py). Literal 1 compiles each vector at test_addr and skips execution; literal xlate temporarily sets ns_xlate_armed=1 during compile so XLATE memory codegen (hoisted MSR/TLB, lmw/stmw, lvx/stvx) is dumped via NS_JIT_DUMP_ARM64 without faulting on unmapped guest pages. Harness-only; zero production effect."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "NS_TEST_JIT_CODEGEN:"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "NS_TEST_HEX / NS_TEST_HEX_FILE with NS_TEST_JIT=1 only"
+    blind_to: "Runtime execution equivalence (covered by make test-jit)"
+    issue: "#36"
+    added: "2026-12-11"
+    superseded_by: null
+    receipt: "make -C SheepShaver test-jit-codegen; NS_TEST_JIT_CODEGEN: compiled ... complete=1"

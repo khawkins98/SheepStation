@@ -21271,6 +21271,25 @@ have_ram:
 					if (!s_in_batch) ppc_jit_aarch64_exit();
 					goto regdump;
 				}
+				/* Wave 2 GO #5 (inspired by FEX-Emu InstCountCI / Sonicadvance1 and
+				 * contributors, MIT): compile-only codegen gate harness mode so
+				 * tools/check_jit_codegen.py can inspect both flat (=1) and XLATE
+				 * (=xlate) emitted ARM64 blocks via NS_JIT_DUMP_ARM64 without executing
+				 * unmapped guest pages or looping. Harness-only; zero production effect. */
+				const char *codegen_only = getenv("NS_TEST_JIT_CODEGEN_ONLY");
+				if (codegen_only && *codegen_only && strcmp(codegen_only, "0") != 0) {
+					const bool want_xlate = (strcmp(codegen_only, "xlate") == 0);
+					const uint32_t saved_xlate = ns_xlate_armed;
+					if (want_xlate)
+						ns_xlate_armed = 1;
+					ppc_jit_block cblk = {};
+					const bool ok = ppc_jit_aarch64_compile(test_addr, test_ram, test_ram_size, &cblk);
+					ns_xlate_armed = saved_xlate;
+					fprintf(stderr, "NS_TEST_JIT_CODEGEN: compiled %d PPC insns -> %zu bytes native (complete=%d xlate=%d ok=%d)\n",
+					        cblk.n_insns, cblk.code_size, cblk.complete ? 1 : 0, want_xlate ? 1 : 0, ok ? 1 : 0);
+					if (!s_in_batch) ppc_jit_aarch64_exit();
+					goto regdump;
+				}
 				ppc_jit_block jblk;
 				if (ppc_jit_aarch64_compile(test_addr, test_ram, test_ram_size, &jblk)) {
 					fprintf(stderr, "NS_TEST_JIT: compiled %d PPC insns -> %zu bytes native (complete=%d)\n",

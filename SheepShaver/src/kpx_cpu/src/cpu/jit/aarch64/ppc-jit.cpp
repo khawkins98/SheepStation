@@ -31181,6 +31181,7 @@ bool ppc_jit_aarch64_compile_body(
 	/* If the block didn't explicitly emit a control-flow exit, add a fallback
 	 * epilogue.  Track that fact directly because entry/observer side exits also
 	 * contain RET instructions that are unrelated to the block body's ending. */
+	uint32_t *hot_end_ptr = jit_code_ptr;
 	if (n_compiled > 0 && jit_code_ptr > code_start) {
 		if (!emitted_exit) {
 			/* Ran off the end without a terminator: emit an epilogue resuming at
@@ -31198,6 +31199,7 @@ bool ppc_jit_aarch64_compile_body(
 			if (!(reached_insn_limit && jit_complete_split_blocks_enabled()))
 				complete = false;
 		}
+		hot_end_ptr = jit_code_ptr;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		emit_xl_cold_tails();
 #endif
@@ -31259,8 +31261,11 @@ bool ppc_jit_aarch64_compile_body(
 			if (dump_pcs[i] == pc) {
 				const uint32_t *w = (const uint32_t *)out->code;
 				int nw = (int)(out->code_size / 4);
-				fprintf(stderr, "[JIT-DUMP-ARM64] ppc=%08x..%08x code=%p bytes=%zu insns=%d (LE words):\n",
-				        pc, cur_pc, out->code, (size_t)out->code_size, n_compiled);
+				int hot_nw = (hot_end_ptr >= code_start && hot_end_ptr <= jit_code_ptr)
+				             ? (int)(hot_end_ptr - code_start) : nw;
+				int cold_nw = nw - hot_nw;
+				fprintf(stderr, "[JIT-DUMP-ARM64] ppc=%08x..%08x code=%p bytes=%zu insns=%d hot=%d cold=%d (LE words):\n",
+				        pc, cur_pc, out->code, (size_t)out->code_size, n_compiled, hot_nw, cold_nw);
 				for (int k = 0; k < nw; k++) {
 					if ((k & 7) == 0) fprintf(stderr, "  +%04x:", k * 4);
 					fprintf(stderr, " %08x", w[k]);
