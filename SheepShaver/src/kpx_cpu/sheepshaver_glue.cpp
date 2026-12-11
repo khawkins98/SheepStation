@@ -13027,7 +13027,10 @@ extern "C" int ppc_jit_aarch64_sfx_capsule_get_json(char *buf, int bufsz)
 // #2985: any thread, including during teardown; NsCpuRef makes a late request a no-op.
 extern "C" void ns_request_cpu_exec_return(void)
 {
-	ns_vm_sleep_abort_for_shutdown();
+	// Wake a parked CPU so it observes SPCFLAG_CPU_TERMINAL_UNWIND without
+	// latching vm_sleep_abort: same-PID guest Restart shares this unwind path,
+	// while true host/guest shutdown callers invoke vm_sleep_abort_for_shutdown().
+	ns_vm_sleep_request_wake("exec-return");
 	NsCpuRef cpu;
 	if (cpu)
 		cpu->request_exec_return();

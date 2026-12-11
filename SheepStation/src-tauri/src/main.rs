@@ -1057,6 +1057,8 @@ pub struct VmInspectorState {
     /// launcher's last reason and bound. Kept here, not on the RunningVm, because the Library and
     /// Console learn of the stop only after the reap has removed that entry. Reset at launch.
     pub admission_timeout: Option<LaunchQueueState>,
+    #[serde(skip)]
+    pub snapshot_restore_refusal: Option<String>,
 }
 
 #[derive(Clone)]
@@ -5878,6 +5880,7 @@ fn spawn_vm(
     if let Ok(mut states) = inspector.lock() {
         let state = states.entry(id.to_string()).or_default();
         state.admission_timeout = None;
+        state.snapshot_restore_refusal = None;
         state.vde_launch = Some(vde_setup::LaunchReport::new(initial_run_id));
     }
     if let Some(app) = &app {
@@ -5972,6 +5975,11 @@ fn spawn_vm(
                                 let os_name = format!("Mac OS {}", ver);
                                 record_background_manifest_result(&vm_id, "record OS version", vm::update_os_version(&vm_id, &os_name), &inspector, log_file.as_mut());
                             }
+                        }
+                    }
+                    if let Some(reason) = parse_snapshot_restore_refusal(&line) {
+                        if let Ok(mut states) = inspector.lock() {
+                            states.entry(vm_id.clone()).or_default().snapshot_restore_refusal = Some(reason);
                         }
                     }
                     if line.starts_with(NATIVE_NVRAM_ENGINE_REFUSED) {
@@ -9335,6 +9343,17 @@ fn sanitize_snapshot_error(err: String) -> String {
     err.replace("VM ", "Mac ").replace(" VM", " Mac")
 }
 
+fn parse_snapshot_restore_refusal(line: &str) -> Option<String> {
+    const PREFIX: &str = "[SNAPSHOT-RESTORE] status=refused reason=";
+    let idx = line.find(PREFIX)?;
+    let reason = line[idx + PREFIX.len()..].trim();
+    if reason.is_empty() {
+        None
+    } else {
+        Some(reason.to_string())
+    }
+}
+
 fn save_vm_snapshot_impl_with_flags(
     id: &str,
     name: Option<String>,
@@ -9410,7 +9429,7 @@ fn suspend_vm_to_disk(
     // Keep the guest CPU parked after saving so Mac OS cannot mutate active disks before termination.
     let summary = save_vm_snapshot_impl_with_flags(
         &id,
-        Some("Suspended".to_string()),
+        Some(snapshots::SUSPENDED_SNAPSHOT_NAME.to_string()),
         Some(false),
         true,
         &state,
@@ -9448,6 +9467,8 @@ fn suspend_vm_to_disk(
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+    snapshots::prune_other_suspended_snapshots(&root, Some(&summary.id));
     Ok(summary)
 }
 
@@ -9478,7 +9499,8 @@ fn restore_vm_snapshot(
     let mac_dir = vm::vm_dir_for(&id);
     let root = snapshots::snapshots_root(&mac_dir);
     let bundle_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
-    let _manifest = snapshots::load_manifest(&bundle_dir)?;
+    let summary = snapshots::load_snapshot_summary(&root, &snapshot_id)?;
+    let is_suspended = snapshots::is_suspended_snapshot(&summary);
     let restore_env =
         build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override.as_deref())?;
 
@@ -9560,11 +9582,13 @@ fn restore_vm_snapshot(
     if has_swap_guard {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
+            let mut exited_during_startup = false;
             let (outcome, reaped_threads) = {
                 let mut running = state.running.lock().map_err(|e| e.to_string())?;
                 let (_, mut threads) =
                     refresh_running_vms_collecting(&mut running, &state.inspector);
                 let mut step_outcome: Option<Result<(), String>> = if !running.contains_key(&id) {
+                    exited_during_startup = true;
                     Some(Err("Snapshot restore failed during Mac startup".to_string()))
                 } else if ensure_rpc(&mut running, &id).is_ok() {
                     let status_res = running
@@ -9617,11 +9641,29 @@ fn restore_vm_snapshot(
                 (step_outcome, threads)
             };
             join_reaped_threads(reaped_threads);
+            if exited_during_startup {
+                if let Some(reason) = state
+                    .inspector
+                    .lock()
+                    .ok()
+                    .and_then(|states| states.get(&id).and_then(|s| s.snapshot_restore_refusal.clone()))
+                {
+                    return Err(sanitize_snapshot_error(format!(
+                        "Snapshot restore refused: {reason}"
+                    )));
+                }
+            }
             if let Some(res) = outcome {
+                if res.is_ok() && is_suspended {
+                    snapshots::prune_other_suspended_snapshots(&root, None);
+                }
                 return res;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+    if is_suspended {
+        snapshots::prune_other_suspended_snapshots(&root, None);
     }
     Ok(())
 }
@@ -16764,5 +16806,29 @@ mod tests {
             assert!(rv.rpc.is_some());
             let _ = rv.child.wait();
         });
+    }
+
+    #[test]
+    fn parse_snapshot_restore_refusal_extracts_reason_only_for_refused_lines() {
+        assert_eq!(
+            parse_snapshot_restore_refusal(
+                "[SNAPSHOT-RESTORE] status=refused reason=disk 'ata0' sha256 mismatch (modified disk refused): snapshot=aa runtime=bb"
+            ),
+            Some("disk 'ata0' sha256 mismatch (modified disk refused): snapshot=aa runtime=bb".to_string())
+        );
+        assert_eq!(
+            parse_snapshot_restore_refusal(
+                "2026-12-11T12:00:00Z [SNAPSHOT-RESTORE] status=refused reason=RAM size mismatch   "
+            ),
+            Some("RAM size mismatch".to_string())
+        );
+        assert_eq!(
+            parse_snapshot_restore_refusal("[SNAPSHOT-RESTORE] status=refused reason=   "),
+            None
+        );
+        assert_eq!(
+            parse_snapshot_restore_refusal("[SNAPSHOT-RESTORE] status=ok path=/tmp/bundle ms=758"),
+            None
+        );
     }
 }

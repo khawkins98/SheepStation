@@ -98,19 +98,69 @@ void TestSha256AndCrc32()
 	// Official FIPS 180-4 SHA-256 vectors.
 	CHECK(Sha256Hex("", 0) ==
 	      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+	CHECK(Sha256Hex(nullptr, 0) ==
+	      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 	CHECK(Sha256Hex("abc", 3) ==
 	      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 
-	// Multi-chunk streaming across 64-byte block boundaries.
+	// Multi-chunk streaming across 64-byte block boundaries (448-bit NIST vector).
 	const std::string msg =
 		"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-	Sha256 h;
-	for (size_t i = 0; i < msg.size(); i += 7) {
-		const size_t n = (i + 7 <= msg.size()) ? 7 : (msg.size() - i);
-		h.Update(msg.data() + i, n);
+	{
+		Sha256 h;
+		h.Update(nullptr, 0);
+		for (size_t i = 0; i < msg.size(); i += 7) {
+			const size_t n = (i + 7 <= msg.size()) ? 7 : (msg.size() - i);
+			h.Update(msg.data() + i, n);
+			h.Update("", 0);
+		}
+		CHECK(h.FinalHex() ==
+		      "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
 	}
-	CHECK(h.FinalHex() ==
-	      "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+
+	// 896-bit NIST vector with odd-boundary chunking (1, 3, 5, 17, 63, 64...).
+	const std::string msg896 =
+		"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmno"
+		"ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
+	CHECK(Sha256Hex(msg896.data(), msg896.size()) ==
+	      "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1");
+	{
+		Sha256 h;
+		static const size_t kSteps[] = {1u, 3u, 5u, 17u, 63u, 64u, 7u, 13u};
+		size_t pos = 0;
+		size_t step_idx = 0;
+		while (pos < msg896.size()) {
+			const size_t step = kSteps[step_idx % (sizeof(kSteps) / sizeof(kSteps[0]))];
+			const size_t n = (pos + step <= msg896.size()) ? step : (msg896.size() - pos);
+			h.Update(msg896.data() + pos, n);
+			pos += n;
+			++step_idx;
+		}
+		CHECK(h.FinalHex() ==
+		      "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1");
+		h.Reset();
+		h.Update("abc", 3u);
+		CHECK(h.FinalHex() ==
+		      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+	}
+
+	// Multi-MiB Sha256File (> 4 MiB I/O chunk size) must match Sha256Hex.
+	{
+		TempDirGuard tmp;
+		const std::string big_path = tmp.path + "/multi-mib.bin";
+		const size_t big_size = 5u * 1024u * 1024u + 12345u;
+		std::vector<uint8_t> big_buf(big_size);
+		for (size_t i = 0; i < big_size; ++i)
+			big_buf[i] = static_cast<uint8_t>((i * 137u + (i >> 9) + 19u) & 0xffu);
+		WriteBytesFile(big_path, big_buf);
+
+		const std::string expected_hex = Sha256Hex(big_buf.data(), big_buf.size());
+		std::string file_hex, err;
+		uint64_t file_size = 0;
+		CHECK(Sha256File(big_path, &file_hex, &file_size, &err));
+		CHECK(file_size == big_size);
+		CHECK(file_hex == expected_hex);
+	}
 
 	// IEEE 802.3 CRC-32 standard check value.
 	CHECK(Crc32("123456789", 9) == 0xcbf43926u);
@@ -334,12 +384,28 @@ void TestBundleCompatAndRefusals()
 
 	CHECK(VmSnapshotVerifyCompat(loaded, rt, &err));
 
-	// 1) Build ID mismatch refused.
+	// 1) Cross-build compat: different build_id passes by default when
+	//    format_version + hardware/ROM/disk state match, fails when exact
+	//    build_id matching is requested, and empty/wrong format_version fail closed.
 	{
-		RuntimeCompatExpectation bad = rt;
-		bad.build_id = "git-different";
-		CHECK(!VmSnapshotVerifyCompat(loaded, bad, &err));
+		RuntimeCompatExpectation cross = rt;
+		cross.build_id = "git-different";
+		CHECK(VmSnapshotVerifyCompat(loaded, cross, &err));
+
+		RuntimeCompatExpectation strict = cross;
+		strict.require_exact_build_id = true;
+		CHECK(!VmSnapshotVerifyCompat(loaded, strict, &err));
 		CHECK(err.find("build_id") != std::string::npos);
+
+		SnapshotManifest empty_bid = loaded;
+		empty_bid.build_id.clear();
+		CHECK(!VmSnapshotVerifyCompat(empty_bid, rt, &err));
+		CHECK(err.find("build_id") != std::string::npos);
+
+		SnapshotManifest bad_fmt = loaded;
+		bad_fmt.format_version = kFormatVersion + 1u;
+		CHECK(!VmSnapshotVerifyCompat(bad_fmt, rt, &err));
+		CHECK(err.find("format_version") != std::string::npos);
 	}
 	// 2) ROM digest mismatch refused.
 	{
@@ -652,14 +718,131 @@ void TestBundledDiskClonesAndCompat()
 	CHECK(::stat(bundled_ata.c_str(), &st_bundled) == 0);
 	CHECK((st_bundled.st_mode & 0222) == 0);
 
-	// Tampering with bundled disks/ata0.img must be refused by VmSnapshotVerifyBundleIntegrity.
+	// Tampering with ram.bin, state.bin, or manifest.json must STILL be caught
+	// even when verify_bundled_disks=false.
+	FlipSingleByteInFile(bundle_dir + "/ram.bin", 64u);
+	CHECK(!VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err, false));
+	CHECK(err.find("ram.bin") != std::string::npos);
+	FlipSingleByteInFile(bundle_dir + "/ram.bin", 64u);
+
+	FlipSingleByteInFile(bundle_dir + "/state.bin", 30u);
+	CHECK(!VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err, false));
+	FlipSingleByteInFile(bundle_dir + "/state.bin", 30u);
+
+	{
+		const std::string manifest_path = bundle_dir + "/manifest.json";
+		int mfd = ::open(manifest_path.c_str(), O_RDONLY);
+		CHECK(mfd >= 0);
+		struct stat mst = {};
+		CHECK(::fstat(mfd, &mst) == 0 && mst.st_size > 0);
+		std::vector<uint8_t> orig_manifest(static_cast<size_t>(mst.st_size));
+		CHECK(::read(mfd, orig_manifest.data(), orig_manifest.size()) == mst.st_size);
+		::close(mfd);
+
+		std::string tampered(reinterpret_cast<const char *>(orig_manifest.data()), orig_manifest.size());
+		const size_t pos = tampered.find(written.profile);
+		CHECK(pos != std::string::npos);
+		tampered[pos] = (tampered[pos] == 'n') ? 'x' : 'n';
+		WriteBytesFile(manifest_path, std::vector<uint8_t>(tampered.begin(), tampered.end()));
+		CHECK(!VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err, false));
+		CHECK(err.find("snapshot_digest") != std::string::npos);
+
+		WriteBytesFile(manifest_path, orig_manifest);
+	}
+
+	// Tampering with bundled disks/ata0.img: skipped when verify_bundled_disks=false,
+	// refused when verify_bundled_disks=true (the default).
 	CHECK(::chmod(bundled_ata.c_str(), 0644) == 0);
 	FlipSingleByteInFile(bundled_ata, 16u);
+	CHECK(VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err, false));
 	CHECK(!VmSnapshotVerifyBundleIntegrity(bundle_dir, nullptr, nullptr, &err));
 	CHECK(err.find("sha256 mismatch") != std::string::npos);
 
 	++g_passed;
 	std::printf("  PASS test_bundled_disk_clones_and_compat\n");
+}
+
+void TestParallelMultiDiskCompat()
+{
+	using namespace vm_snapshot;
+	TempDirGuard tmp;
+
+	struct DiskSpec {
+		const char *role;
+		const char *filename;
+		bool read_only;
+		size_t size;
+		uint8_t fill;
+	};
+	static const DiskSpec kSpecs[5] = {
+		{"ata0", "ata0.dsk", false, 64u * 1024u, 0x11u},
+		{"ata1", "ata1.dsk", false, 48u * 1024u, 0x22u},
+		{"atapi0", "cd0.iso", true, 32u * 1024u, 0x33u},
+		{"usb_msd0", "usb0.dsk", false, 40u * 1024u, 0x44u},
+		{"hle_disk_0", "hle0.dsk", true, 24u * 1024u, 0x55u},
+	};
+
+	std::vector<std::string> host_paths;
+	for (size_t i = 0; i < 5u; ++i) {
+		const std::string p = tmp.path + "/" + kSpecs[i].filename;
+		std::vector<uint8_t> bytes(kSpecs[i].size, kSpecs[i].fill);
+		bytes[1024u + i * 17u] ^= 0xaau;
+		WriteBytesFile(p, bytes);
+		host_paths.push_back(p);
+	}
+
+	std::vector<uint8_t> ram, emu, nvram, vram;
+	BundleWriteInput in = MakeSampleBundleInput(host_paths[0], std::string(64u, '0'), 0,
+	                                            ram, emu, nvram, vram);
+	in.manifest_template.disks.clear();
+	for (size_t i = 0; i < 5u; ++i) {
+		DiskCloneSpec spec;
+		spec.role = kSpecs[i].role;
+		spec.src_host_path = host_paths[i];
+		spec.read_only = kSpecs[i].read_only;
+		spec.mounted = true;
+		if (!kSpecs[i].read_only)
+			spec.bundle_rel_path = std::string("disks/") + kSpecs[i].role + ".img";
+		in.disk_clones.push_back(spec);
+	}
+
+	const std::string bundle_dir = tmp.path + "/multi-disk-snap";
+	SnapshotManifest written;
+	std::string err;
+	CHECK(VmSnapshotWriteBundle(bundle_dir, in, &written, &err));
+	CHECK(written.disks.size() == 5u);
+
+	SnapshotManifest verified;
+	CHECK(VmSnapshotVerifyBundleIntegrity(bundle_dir, &verified, nullptr, &err));
+	CHECK(verified.snapshot_digest == written.snapshot_digest);
+
+	RuntimeCompatExpectation rt;
+	rt.build_id = written.build_id;
+	rt.profile = written.profile;
+	rt.rom_digest_sha256 = written.rom_digest_sha256;
+	rt.rom_version = written.rom_version;
+	rt.machine_form_factor = written.machine_form_factor;
+	rt.ram_size_bytes = written.ram_size_bytes;
+	rt.host_page_size = written.ram_page_size;
+	for (size_t i = 0; i < 5u; ++i) {
+		DiskDescriptor dd;
+		dd.role = kSpecs[i].role;
+		dd.path = host_paths[i];
+		dd.read_only = kSpecs[i].read_only;
+		dd.mounted = true;
+		// Leave dd.sha256 empty to exercise parallel Sha256File in VmSnapshotVerifyCompat.
+		rt.disks.push_back(dd);
+	}
+	CHECK(VmSnapshotVerifyCompat(written, rt, &err));
+
+	// Tamper 1 byte in disk 3 (usb_msd0) -> parallel compat check must refuse!
+	FlipSingleByteInFile(host_paths[3], 12345u);
+	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
+	CHECK(err.find("usb_msd0") != std::string::npos);
+	CHECK(err.find("sha256 mismatch") != std::string::npos);
+
+	++g_passed;
+	std::printf("  PASS test_parallel_multi_disk_compat\n");
 }
 
 static void TestRedTeamCompatAndFilenameRefusals()
@@ -756,6 +939,7 @@ int main()
 	TestAtomicPublishAndCleanup();
 	TestCloneDiskOrCopy();
 	TestBundledDiskClonesAndCompat();
+	TestParallelMultiDiskCompat();
 	TestRedTeamCompatAndFilenameRefusals();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;

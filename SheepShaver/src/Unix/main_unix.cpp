@@ -3507,6 +3507,18 @@ static void vm_sleep_abort_for_shutdown(void)
 	gclk_hb_request_stop();
 }
 
+static void vm_sleep_reset_for_restart(void)
+{
+	pthread_mutex_lock(&vm_sleep_mtx);
+	if (!g_ns_term_draining) {
+		vm_sleep_abort = false;
+		ns_vm_sleep_requested_word().store(0, std::memory_order_release);
+		ns_vm_sleep_active_word().store(0, std::memory_order_release);
+		vm_sleep_resync_time_20c.store(false, std::memory_order_release);
+	}
+	pthread_mutex_unlock(&vm_sleep_mtx);
+}
+
 static void vm_sleep_wait_if_active_ms(uint32_t ms)
 {
 	if (!ns_vm_sleep_is_active())
@@ -17210,6 +17222,7 @@ static bool ns_newworld_reset_machine()
 	 * bit can survive with no generation-2 0->1 producer edge to re-arm the
 	 * host interrupt latch. */
 	__atomic_store_n(&InterruptFlags, 0u, __ATOMIC_RELEASE);
+	vm_sleep_reset_for_restart();
 #if defined(__APPLE__) && defined(__MACH__) && defined(__aarch64__)
 	if (!ns_s1_reset_boot()) {
 		fprintf(stderr, "[RESTART] FATAL: could not restore the firmware memory view\n");

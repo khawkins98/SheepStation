@@ -1344,6 +1344,44 @@ static const TlvSection *RequireSection(const std::vector<TlvSection> &sections,
 	return nullptr;
 }
 
+static bool CheckSectionSchemaVersions(const std::vector<TlvSection> &sections,
+                                       std::string *err)
+{
+	static const SectionId kRequiredSections[] = {
+		SectionId::kCpuPpc,
+		SectionId::kMmuState,
+		SectionId::kNkPk,
+		SectionId::kClocks,
+		SectionId::kDevices,
+		SectionId::kHleDrivers,
+		SectionId::kStorageMeta,
+	};
+	for (SectionId id : kRequiredSections) {
+		const TlvSection *sec = RequireSection(sections, id, err);
+		if (!sec)
+			return false;
+		if (sec->schema_version != 1u) {
+			if (err) {
+				*err = std::string("unsupported TLV section schema_version for ") +
+				       SectionIdName(sec->id) + ": got " +
+				       std::to_string(sec->schema_version) + ", expected 1";
+			}
+			return false;
+		}
+	}
+	if (const TlvSection *nvram_sec = FindSection(sections, SectionId::kNativeNvram)) {
+		if (nvram_sec->schema_version != 1u) {
+			if (err) {
+				*err = std::string("unsupported TLV section schema_version for ") +
+				       SectionIdName(nvram_sec->id) + ": got " +
+				       std::to_string(nvram_sec->schema_version) + ", expected 1";
+			}
+			return false;
+		}
+	}
+	return true;
+}
+
 static std::atomic<bool> g_was_restore_launch{false};
 static std::atomic<bool> g_restore_completed{false};
 
@@ -1443,8 +1481,15 @@ extern "C" bool ss_snapshot_prepare_restore_early(void)
 	}
 
 	std::string err;
+	// Pass verify_bundled_disks=false: the restored emulator never opens
+	// bundle/disks/*.img; ss_snapshot_verify_runtime_compat() unconditionally
+	// verifies full SHA-256 + size of every attached runtime disk against
+	// manifest.disks[i].sha256 (which is itself bound by snapshot_digest), so
+	// skipping the unused template copy cuts restore I/O in half without
+	// weakening tamper detection.
 	if (!VmSnapshotVerifyBundleIntegrity(g_cfg.restore_dir, &g_restore.manifest,
-	                                     &g_restore.sections, &err)) {
+	                                     &g_restore.sections, &err,
+	                                     /*verify_bundled_disks=*/false)) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=%s\n", err.c_str());
 		fflush(stderr);
 		return false;
@@ -1584,6 +1629,7 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 
 	RuntimeCompatExpectation expected;
 	expected.build_id = DefaultBuildId();
+	expected.require_exact_build_id = false;
 	expected.profile = MachineProfileName(CurrentMachineProfile());
 	expected.rom_digest_sha256 = !g_raw_rom_sha256.empty()
 	    ? g_raw_rom_sha256
@@ -1610,6 +1656,18 @@ extern "C" bool ss_snapshot_verify_runtime_compat(void)
 
 	std::string err;
 	if (!VmSnapshotVerifyCompat(g_restore.manifest, expected, &err)) {
+		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=%s\n", err.c_str());
+		fflush(stderr);
+		return false;
+	}
+	if (g_restore.manifest.build_id != expected.build_id) {
+		fprintf(stderr,
+		        "[SNAPSHOT-RESTORE] cross_build=1 saved_build_id=%s runtime_build_id=%s\n",
+		        g_restore.manifest.build_id.c_str(),
+		        expected.build_id.c_str());
+		fflush(stderr);
+	}
+	if (!CheckSectionSchemaVersions(g_restore.sections, &err)) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=%s\n", err.c_str());
 		fflush(stderr);
 		return false;
