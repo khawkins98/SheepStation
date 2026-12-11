@@ -22,6 +22,7 @@ mod ram_policy;
 mod boot_admission;
 mod shutdown_watch;
 mod newclassic_snapshot;
+mod snapshots;
 mod software_update;
 mod bug_report;
 mod guest_tools;
@@ -9264,8 +9265,284 @@ fn restore_vm_backup(
     vm::restore_disk_backup(&id, &backup_id)
 }
 
+fn emit_vm_snapshots_changed(app: &tauri::AppHandle, id: &str) {
+    let payload = serde_json::json!({ "id": id });
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("vm-snapshots-changed", payload);
+    } else {
+        let _ = app.emit("vm-snapshots-changed", payload);
+    }
+}
+
+fn build_restore_snapshot_env(
+    bundle_dir: &Path,
+    resync_rtc: Option<bool>,
+    mac_override: Option<&str>,
+) -> Result<HashMap<String, String>, String> {
+    let mut env = HashMap::new();
+    env.insert(
+        "NS_RESTORE_SNAPSHOT".to_string(),
+        bundle_dir.to_string_lossy().to_string(),
+    );
+    env.insert("NS_SNAPSHOT_RAM_MMAP".to_string(), "1".to_string());
+    if resync_rtc == Some(true) {
+        env.insert("NS_RESTORE_RTC_RESYNC".to_string(), "1".to_string());
+    }
+    if let Some(mac) = snapshots::normalize_mac_override(mac_override)? {
+        env.insert("NS_RESTORE_MAC".to_string(), mac);
+    }
+    Ok(env)
+}
+
+fn save_vm_snapshot_impl(
+    id: &str,
+    name: Option<String>,
+    resync_rtc: Option<bool>,
+    state: &AppState,
+    app: &tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    let _profile = vm::get_profile(id)?;
+    let mac_dir = vm::vm_dir_for(id);
+    let root = snapshots::snapshots_root(&mac_dir);
+    std::fs::create_dir_all(&root)
+        .map_err(|e| format!("Could not create snapshots folder: {}", e))?;
+
+    let trimmed_name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let snapshot_id = snapshots::allocate_snapshot_id(&root, trimmed_name.as_deref())?;
+    let output_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
+    let output_dir_str = output_dir.to_string_lossy().to_string();
+    let clock_policy_mode = if resync_rtc.unwrap_or(false) { 1 } else { 0 };
+
+    let reply = match with_borrowed_rpc(state, id, |client| {
+        client.save_snapshot(&output_dir_str, clock_policy_mode)
+    })? {
+        Some(reply) => reply,
+        None => return Err("That Mac is not running".to_string()),
+    };
+
+    if let Some(ref label) = trimmed_name {
+        snapshots::set_snapshot_label(&root, &snapshot_id, label)?;
+    }
+
+    let summary = match snapshots::load_snapshot_summary(&root, &snapshot_id) {
+        Ok(summary) => summary,
+        Err(_) => {
+            // If the engine published to reply.path explicitly, try loading its manifest directly.
+            let reply_path = Path::new(&reply.path);
+            let manifest = snapshots::load_manifest(reply_path)?;
+            snapshots::summary_from_manifest(&snapshot_id, reply_path, &manifest, trimmed_name)
+        }
+    };
+    emit_vm_snapshots_changed(app, id);
+    Ok(summary)
+}
+
+#[tauri::command]
+fn save_vm_snapshot(
+    id: String,
+    name: Option<String>,
+    resync_rtc: Option<bool>,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    save_vm_snapshot_impl(&id, name, resync_rtc, &state, &app)
+}
+
+#[tauri::command]
+fn suspend_vm_to_disk(
+    id: String,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    let summary = save_vm_snapshot_impl(&id, Some("Suspended".to_string()), Some(false), &state, &app)?;
+    // Stop the running emulator only after the snapshot is atomically published on disk.
+    // Terminate immediately (SIGTERM via wrapper) rather than requesting a guest Shut Down
+    // so Mac OS does not continue mutating the active disk after the snapshot point.
+    if let Err(stop_err) = force_stop_vm_for_state(&id, &state) {
+        let still_running = state
+            .running
+            .lock()
+            .map(|r| r.contains_key(&id))
+            .unwrap_or(false);
+        if still_running {
+            return Err(format!(
+                "Snapshot '{}' was saved, but stopping this Mac failed: {}",
+                summary.id, stop_err
+            ));
+        }
+    }
+    Ok(summary)
+}
+
+#[tauri::command]
+fn list_vm_snapshots(id: String) -> Result<Vec<snapshots::SnapshotSummary>, String> {
+    let _profile = vm::get_profile(&id)?;
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+    snapshots::list_snapshots(&root)
+}
+
+#[tauri::command]
+fn restore_vm_snapshot(
+    id: String,
+    snapshot_id: String,
+    resync_rtc: Option<bool>,
+    mac_override: Option<String>,
+    clone_disks: Option<bool>,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
+        return Err(rejection);
+    }
+
+    let profile = vm::get_profile(&id)?;
+    let mac_dir = vm::vm_dir_for(&id);
+    let root = snapshots::snapshots_root(&mac_dir);
+    let bundle_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
+    let _manifest = snapshots::load_manifest(&bundle_dir)?;
+    let restore_env =
+        build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override.as_deref())?;
+
+    // Clone writable snapshot disk images via CoW into independent active disk files before
+    // launch so the golden snapshot bundle is never mutated or shared between sessions.
+    let swap_guard = if clone_disks.unwrap_or(true) {
+        let overlays_dir = snapshots::restore_overlays_dir(&mac_dir);
+        let instance_id = snapshots::allocate_instance_id();
+        let overlays =
+            snapshots::prepare_restore_disk_overlays(&bundle_dir, &overlays_dir, &instance_id)?;
+        if overlays.is_empty() {
+            None
+        } else {
+            let primary_disk = profile
+                .system_disk
+                .as_deref()
+                .or_else(|| profile.disk_paths.first().map(String::as_str));
+            let secondary_disk = profile
+                .exchange_disk
+                .as_deref()
+                .or_else(|| profile.disk_paths.get(1).map(String::as_str));
+            Some(snapshots::RestoredDiskSwapGuard::apply(
+                &mac_dir,
+                overlays_dir,
+                &instance_id,
+                overlays,
+                primary_disk,
+                secondary_disk,
+            )?)
+        }
+    } else {
+        None
+    };
+
+    if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
+        vm::retry_native_target_boot(&id)?;
+    }
+
+    let rv = match spawn_vm(
+        &id,
+        Some(restore_env),
+        &state.inspector,
+        &running,
+        Some(app),
+        &state.next_run_id,
+    ) {
+        Ok(rv) => rv,
+        Err(detail) => {
+            drop(swap_guard);
+            return Err(detail);
+        }
+    };
+
+    if let Some(guard) = swap_guard {
+        guard.commit();
+    }
+    if rv.console_transport == vm::ConsoleTransport::Sdl3 {
+        if let Ok(mut focused) = state.last_focused_sdl3_vm_id.lock() {
+            *focused = Some(id.clone());
+        }
+    }
+    running.insert(id, rv);
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_vm_snapshot(
+    id: String,
+    snapshot_id: String,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _profile = vm::get_profile(&id)?;
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+    snapshots::delete_snapshot(&root, &snapshot_id)?;
+    emit_vm_snapshots_changed(&app, &id);
+    Ok(())
+}
+
 #[cfg(test)]
 mod main_tests {
+
+    #[test]
+    fn restore_snapshot_env_passes_newworld_validation_and_forwarding() {
+        let bundle = std::path::Path::new("/tmp/Test Mac.sheepvm/snapshots/snap-1");
+        let env = super::build_restore_snapshot_env(
+            bundle,
+            Some(true),
+            Some("52:54:00:AB:CD:EF"),
+        )
+        .unwrap();
+        assert_eq!(
+            env.get("NS_RESTORE_SNAPSHOT").map(String::as_str),
+            Some("/tmp/Test Mac.sheepvm/snapshots/snap-1")
+        );
+        assert_eq!(env.get("NS_SNAPSHOT_RAM_MMAP").map(String::as_str), Some("1"));
+        assert_eq!(env.get("NS_RESTORE_RTC_RESYNC").map(String::as_str), Some("1"));
+        assert_eq!(
+            env.get("NS_RESTORE_MAC").map(String::as_str),
+            Some("52:54:00:ab:cd:ef")
+        );
+        super::validate_newworld_env_vars(Some(&env)).unwrap();
+
+        let cmd = super::build_native_newworld_command(
+            "boot",
+            "/usr/local/bin/sheep",
+            "/usr/local/bin/SheepShaver",
+            None,
+            None,
+            Some("/tmp/Test Mac.sheepvm/system.dsk"),
+            None,
+            Some(std::path::Path::new("/tmp/Test Mac.sheepvm")),
+            Some(&env),
+        )
+        .unwrap();
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for expected in [
+            "NS_RESTORE_SNAPSHOT=/tmp/Test Mac.sheepvm/snapshots/snap-1",
+            "NS_SNAPSHOT_RAM_MMAP=1",
+            "NS_RESTORE_RTC_RESYNC=1",
+            "NS_RESTORE_MAC=52:54:00:ab:cd:ef",
+        ] {
+            assert!(
+                args.windows(2).any(|w| w[0] == "--setenv" && w[1] == expected),
+                "missing --setenv {expected} in {args:?}"
+            );
+        }
+
+        let minimal = super::build_restore_snapshot_env(bundle, Some(false), None).unwrap();
+        assert!(!minimal.contains_key("NS_RESTORE_RTC_RESYNC"));
+        assert!(!minimal.contains_key("NS_RESTORE_MAC"));
+        assert_eq!(
+            minimal.get("NS_SNAPSHOT_RAM_MMAP").map(String::as_str),
+            Some("1")
+        );
+    }
 
     #[test]
     fn library_command_handoff_survives_cold_window_startup() {
@@ -15350,6 +15627,11 @@ macro_rules! silicon_sheep_invoke_handler {
             set_vm_sleep,
             get_vm_sleep,
             get_sleeping_vms,
+            save_vm_snapshot,
+            suspend_vm_to_disk,
+            list_vm_snapshots,
+            restore_vm_snapshot,
+            delete_vm_snapshot,
             get_vm_window_frame,
             set_vm_window_frame,
             set_vm_fullscreen,

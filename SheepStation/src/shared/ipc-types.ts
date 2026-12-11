@@ -310,3 +310,20 @@ export interface MachineTypeStatus {
   runningAs?: "laptop" | "desktop" | null;
   hostHasInternalBattery: boolean;
 }
+
+export interface SnapshotSummary {
+  id: string;
+  name?: string | null;
+  path: string;
+  snapshotUuid: string;
+  snapshotDigest: string;
+  createdUnixMs: number;
+  ramSizeBytes: number;
+  romVersion: string;
+  profile: string;
+  machineFormFactor: string;
+  clockPolicyMode: string;
+  macAddress: string;
+  diskCount: number;
+  writableDiskCount: number;
+}

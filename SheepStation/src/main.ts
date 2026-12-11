@@ -263,6 +263,11 @@ import {
   resolveGuestVmChange,
   withoutGuestVmPair,
 } from "./settings/guest-vm-choice.ts";
+import {
+  renderSnapshotsSection,
+  runningSnapshotActions,
+  snapshotDisplayTitle,
+} from "./shared/snapshots.ts";
 import type {
   BackupPlan,
   DiskBackup,
@@ -274,6 +279,7 @@ import type {
   RomInfo,
   ClassicSoftwareEntry,
   Sdl3ConsoleEventEnvelope,
+  SnapshotSummary,
   SystemDiskPreformatCheck,
   TargetSupport,
   VmProfile,
@@ -319,6 +325,10 @@ let vms: VmProfile[] = [];
 let selectedVmId: string | null = null;
 let runningVmIds: Set<string> = new Set();
 const sleepingVmIds: Set<string> = new Set();
+const snapshotsByVm = new Map<string, SnapshotSummary[]>();
+const snapshotsLoadedForVm = new Set<string>();
+const snapshotBusyByVm = new Map<string, string>();
+const snapshotResyncRtcByVm = new Map<string, boolean>();
 const sdl3HostAudioQuietByVm = new Map<string, boolean>();
 const sdl3FullscreenByVm = new Map<string, boolean>();
 const sdl3ResolutionLocked = new Set<string>();
@@ -2729,16 +2739,50 @@ function renderLibrary(): string {
     </div>`;
 }
 
+async function refreshSnapshotsForVm(macId: string, shouldRender = true): Promise<void> {
+  try {
+    const list = await invoke<SnapshotSummary[]>("list_vm_snapshots", { id: macId });
+    const prev = snapshotsByVm.get(macId);
+    const wasLoaded = snapshotsLoadedForVm.has(macId);
+    snapshotsByVm.set(macId, list);
+    snapshotsLoadedForVm.add(macId);
+    if (
+      shouldRender &&
+      currentView === "library" &&
+      selectedVmId === macId &&
+      (!wasLoaded || JSON.stringify(prev) !== JSON.stringify(list))
+    ) {
+      render();
+    }
+  } catch {
+    snapshotsLoadedForVm.add(macId);
+  }
+}
+
 function renderDetailPane(): string {
   const vm = vms.find((candidate) => candidate.id === selectedVmId);
   if (!vm) return `<div class="detail-header"><div class="detail-header__actions"><button class="btn btn-secondary" disabled>Mac Settings…</button><button class="btn btn-primary" disabled>Start Up</button></div></div>`;
   const id = escapeAttr(vm.id);
   const running = runningVmIds.has(vm.id);
+  if (!snapshotsLoadedForVm.has(vm.id)) {
+    void refreshSnapshotsForVm(vm.id);
+  }
+  const snapshotBusyLabel = snapshotBusyByVm.get(vm.id) ?? null;
+  const snapshotBusy = Boolean(snapshotBusyLabel);
+  const snapshotsHtml = renderSnapshotsSection({
+    macId: vm.id,
+    isRunning: running,
+    isBusy: snapshotBusy,
+    busyLabel: snapshotBusyLabel,
+    snapshots: snapshotsByVm.get(vm.id) ?? [],
+    resyncRtc: snapshotResyncRtcByVm.get(vm.id) ?? false,
+    loaded: snapshotsLoadedForVm.has(vm.id),
+  });
   if (!running) {
     return `<div class="detail-header"><div class="detail-header__actions">
       <button class="btn btn-secondary detail-header__configure" data-action="settings" data-id="${id}">Mac Settings…</button>
       <button class="btn btn-primary" data-action="launch" data-id="${id}"${blockedWhenNoEngine()}>Start Up</button>
-    </div></div>`;
+    </div></div>${snapshotsHtml}`;
   }
   const frontApp = formatFrontAppDisplay(consoleFrontAppByVm.get(vm.id));
   const quiet = sdl3HostAudioQuietByVm.get(vm.id) ?? false;
@@ -2752,6 +2796,9 @@ function renderDetailPane(): string {
   const vdeNotice = vdeLaunchNoticeFor(vm.id).visible;
   const queue = launchQueueByVm.get(vm.id);
   const queueView = queue?.waiting ? transportStatusView("connecting", queue) : null;
+  const snapshotButtons = runningSnapshotActions(snapshotBusy)
+    .map((item) => `<button class="btn btn-secondary" data-action="${item.action}" data-id="${id}" title="${escapeAttr(item.title)}"${item.disabled ? " disabled" : ""}>${escapeHtml(item.label)}</button>`)
+    .join("");
   return `
     <div class="detail-header"><div class="detail-header__actions">
       <button class="btn btn-secondary detail-header__configure" data-action="settings" data-id="${id}">Mac Settings…</button>
@@ -2776,6 +2823,7 @@ function renderDetailPane(): string {
       </div>` : ""}
       ${renderConsoleDeviceStatuses(vm, true)}
       <div class="sdl3-running-panel__controls">
+        ${snapshotButtons}
         <button class="btn btn-secondary" data-action="toggle-sdl3-resolution-lock" data-id="${id}" aria-pressed="${resLocked ? "true" : "false"}">${resLocked ? "Unlock Resolution" : "Lock Resolution"}</button>
         <button class="btn btn-secondary" data-action="toggle-sdl3-fullscreen" data-id="${id}">${fullscreen ? "Exit Full Screen" : "Full Screen"}</button>
         <button class="btn btn-secondary" data-action="toggle-sdl3-audio" data-id="${id}">${quiet ? "Unmute Sound" : "Mute Sound"}</button>
@@ -2789,7 +2837,8 @@ function renderDetailPane(): string {
         <button class="btn btn-secondary" data-action="capture-sdl3-screenshot" data-id="${id}">Screenshot</button>
         <button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Insert Folder…</button>
       </div>
-    </section>`;
+    </section>
+    ${snapshotsHtml}`;
 }
 
 /**
@@ -4461,6 +4510,15 @@ function bindEvents() {
     },
   );
 
+  document.querySelectorAll<HTMLInputElement>("[data-snapshot-resync-rtc]").forEach((input) => {
+    input.addEventListener("change", () => {
+      const macId = input.dataset.snapshotResyncRtc;
+      if (macId) {
+        snapshotResyncRtcByVm.set(macId, input.checked);
+      }
+    });
+  });
+
   document.querySelectorAll<HTMLElement>("[id^='debug-']").forEach((el) => {
     el.addEventListener("change", () => captureDebugEnvVars());
   });
@@ -5015,6 +5073,7 @@ async function handleAction(e: Event) {
         captureDebugEnvVars();
         selectedVmId = id;
         await loadVmPrefs(id);
+        void refreshSnapshotsForVm(id);
         if (runningVmIds.has(id)) {
           void refreshWritableVolumes(id);
         }
@@ -5891,6 +5950,106 @@ async function handleAction(e: Event) {
     case "wake": {
       if (!id) break;
       await setMacSleep(id, action === "sleep");
+      break;
+    }
+
+    case "save-snapshot": {
+      if (!id || snapshotBusyByVm.has(id)) break;
+      snapshotBusyByVm.set(id, "Saving snapshot…");
+      render();
+      try {
+        await invoke<SnapshotSummary>("save_vm_snapshot", {
+          id,
+          name: null,
+          resyncRtc: false,
+        });
+        await refreshSnapshotsForVm(id, false);
+        showToast("Snapshot saved.", "success", 4000);
+      } catch (err) {
+        console.error("Failed to save snapshot:", err);
+        showToast(`Couldn't save snapshot: ${err}`, "error", 6000);
+      } finally {
+        snapshotBusyByVm.delete(id);
+        render();
+      }
+      break;
+    }
+
+    case "suspend-to-disk": {
+      if (!id || snapshotBusyByVm.has(id)) break;
+      snapshotBusyByVm.set(id, "Suspending Mac to disk…");
+      render();
+      try {
+        await invoke<SnapshotSummary>("suspend_vm_to_disk", { id });
+        sleepingVmIds.delete(id);
+        await refreshSnapshotsForVm(id, false);
+        runningVmIds = await checkRunning();
+        showToast("Mac suspended to disk.", "success", 4000);
+      } catch (err) {
+        console.error("Failed to suspend Mac:", err);
+        showToast(`Couldn't suspend this Mac: ${err}`, "error", 6000);
+      } finally {
+        snapshotBusyByVm.delete(id);
+        render();
+      }
+      break;
+    }
+
+    case "restore-snapshot": {
+      const snapshotId = target.dataset.snapshotId;
+      if (!id || !snapshotId || snapshotBusyByVm.has(id)) break;
+      const resyncRtc = snapshotResyncRtcByVm.get(id) ?? false;
+      snapshotBusyByVm.set(id, "Restoring Mac from snapshot…");
+      render();
+      try {
+        await invoke("restore_vm_snapshot", {
+          id,
+          snapshotId,
+          resyncRtc,
+          macOverride: null,
+          cloneDisks: true,
+        });
+        runningVmIds.add(id);
+        vmLaunchTimestamps.set(id, Date.now());
+        showToast("Mac restored from snapshot.", "success", 4000);
+      } catch (err) {
+        console.error("Failed to restore snapshot:", err);
+        showToast(`Couldn't restore this Mac from snapshot: ${err}`, "error", 6000);
+      } finally {
+        snapshotBusyByVm.delete(id);
+        render();
+      }
+      break;
+    }
+
+    case "delete-snapshot": {
+      const snapshotId = target.dataset.snapshotId;
+      if (!id || !snapshotId || snapshotBusyByVm.has(id)) break;
+      const targetSnapshot = (snapshotsByVm.get(id) ?? []).find((s) => s.id === snapshotId);
+      const label = targetSnapshot ? snapshotDisplayTitle(targetSnapshot) : snapshotId;
+      const confirmed = await askConfirm({
+        id: "delete-snapshot-confirm",
+        title: "Delete Snapshot?",
+        confirmLabel: "Delete Snapshot",
+        destructive: true,
+        opener: target,
+        busy: () => storageBusy,
+        body: `<p>Delete snapshot <strong>${escapeHtml(label)}</strong>? This removes its saved memory and disk state permanently and cannot be undone.</p>`,
+      });
+      if (!confirmed) break;
+      snapshotBusyByVm.set(id, "Deleting snapshot…");
+      render();
+      try {
+        await invoke("delete_vm_snapshot", { id, snapshotId });
+        await refreshSnapshotsForVm(id, false);
+        showToast("Snapshot deleted.", "info", 3500);
+      } catch (err) {
+        console.error("Failed to delete snapshot:", err);
+        showToast(`Couldn't delete snapshot: ${err}`, "error", 6000);
+      } finally {
+        snapshotBusyByVm.delete(id);
+        render();
+      }
       break;
     }
 
@@ -8524,6 +8683,12 @@ async function init() {
       sleepingVmIds.delete(targetId);
     }
     if (currentView === "library") render();
+  });
+
+  listen<{ id?: string }>("vm-snapshots-changed", (event) => {
+    const targetId = event.payload?.id;
+    if (!targetId) return;
+    void refreshSnapshotsForVm(targetId);
   });
 
   listen<{ id?: string }>("sdl3-window-frame-changed", (event) => {
