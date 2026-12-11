@@ -362,6 +362,8 @@ struct ResetSaveTrace {{
     }}
 }};
 static ResetSaveTrace save_trace;
+static unsigned reset_open_handles_calls = 0;
+static void ss_extfs_reset_open_handles(void) {{ ++reset_open_handles_calls; }}
 
 {extfs_fn}
 
@@ -485,6 +487,7 @@ int main() {{
     trace_enabled = true;
     ExtFSResetForRestart();
     assert(trace_stop_calls == 1); // enabled reset stops exactly once with "restart"
+    assert(reset_open_handles_calls == 3);
     assert(fs_data == 0u && drive_number == 0 && next_cnid == fsUsrCNID);
     assert(first_fs_item == root_parent && root_parent->next == root);
     assert(last_fs_item == root && root->next == nullptr);

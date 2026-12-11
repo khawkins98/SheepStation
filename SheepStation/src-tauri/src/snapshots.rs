@@ -811,7 +811,9 @@ pub struct RestoredDiskSwapGuard {
     overlays_dir: PathBuf,
     swapped: Vec<(PathBuf, Option<PathBuf>)>,
     unswapped_overlays: Vec<PathBuf>,
+    nvram_dir: Option<PathBuf>,
     nvram_backup_dir: Option<PathBuf>,
+    nvram_initial_names: std::collections::HashSet<std::ffi::OsString>,
     nvram_backups: Vec<(PathBuf, PathBuf)>,
     committed: bool,
 }
@@ -831,7 +833,9 @@ impl RestoredDiskSwapGuard {
             overlays_dir,
             swapped: Vec::new(),
             unswapped_overlays: Vec::new(),
+            nvram_dir: None,
             nvram_backup_dir: None,
+            nvram_initial_names: std::collections::HashSet::new(),
             nvram_backups: Vec::new(),
             committed: false,
         };
@@ -847,6 +851,7 @@ impl RestoredDiskSwapGuard {
                         nvram_dir.display()
                     ));
                 }
+                guard.nvram_dir = Some(nvram_dir.clone());
                 let nvram_bak_dir = guard
                     .overlays_dir
                     .join(format!("{}-nvram-rollback", instance_id));
@@ -907,7 +912,8 @@ impl RestoredDiskSwapGuard {
                         ));
                     }
                     if emeta.is_file() {
-                        let bak = nvram_bak_dir.join(entry.file_name());
+                        let fname = entry.file_name();
+                        let bak = nvram_bak_dir.join(&fname);
                         if let Err(e) = copy_file_exclusive(&orig, &bak) {
                             for (_, overlay_path) in overlays {
                                 guard.unswapped_overlays.push(overlay_path);
@@ -918,6 +924,8 @@ impl RestoredDiskSwapGuard {
                                 e
                             ));
                         }
+                        let _ = fs::set_permissions(&bak, emeta.permissions());
+                        guard.nvram_initial_names.insert(fname);
                         guard.nvram_backups.push((orig, bak));
                     }
                 }
@@ -1037,6 +1045,20 @@ impl Drop for RestoredDiskSwapGuard {
         }
         for (orig, bak) in self.nvram_backups.drain(..) {
             let _ = fs::rename(bak, orig);
+        }
+        if let Some(ref nv_dir) = self.nvram_dir {
+            if let Ok(entries) = fs::read_dir(nv_dir) {
+                for entry in entries.flatten() {
+                    if !self.nvram_initial_names.contains(&entry.file_name()) {
+                        let p = entry.path();
+                        if let Ok(m) = fs::symlink_metadata(&p) {
+                            if !m.file_type().is_symlink() && m.is_file() {
+                                let _ = fs::remove_file(p);
+                            }
+                        }
+                    }
+                }
+            }
         }
         if let Some(dir) = self.nvram_backup_dir.take() {
             let _ = fs::remove_dir_all(dir);
@@ -1354,11 +1376,18 @@ mod tests {
         let overlay = overlays_dir.join("inst-1-hd0.img");
         fs::write(&overlay, b"restored-from-snap").unwrap();
 
-        // Dropping without commit must restore pre-restore disk and nvram-state byte-for-byte.
+        // Dropping without commit must restore pre-restore disk and nvram-state byte-for-byte,
+        // preserving file modes and cleaning up newly created .pending-* / previous.v1 files.
         let nvram_dir = mac_dir.join("nvram-state");
         fs::create_dir_all(&nvram_dir).unwrap();
         let nvram_state = nvram_dir.join("state.v1");
         fs::write(&nvram_state, b"live-nvram-before-restore").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&nvram_state, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let stray_pending = nvram_dir.join(".pending-999-1");
         {
             let _guard = RestoredDiskSwapGuard::apply(
                 mac_dir,
@@ -1373,9 +1402,16 @@ mod tests {
             .unwrap();
             assert_eq!(fs::read(&active).unwrap(), b"restored-from-snap");
             fs::write(&nvram_state, b"mutated-nvram-during-failed-restore").unwrap();
+            fs::write(&stray_pending, b"orphaned-pending-txn").unwrap();
         }
         assert_eq!(fs::read(&active).unwrap(), b"live-before-restore");
         assert_eq!(fs::read(&nvram_state).unwrap(), b"live-nvram-before-restore");
+        assert!(!stray_pending.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::symlink_metadata(&nvram_state).unwrap().permissions().mode() & 0o777, 0o600);
+        }
 
         // NewWorld Work Disk (`hle_disk_0`) resolves to writable_volumes without colliding with ata0 (`system.dsk`).
         fs::create_dir_all(&overlays_dir).unwrap();

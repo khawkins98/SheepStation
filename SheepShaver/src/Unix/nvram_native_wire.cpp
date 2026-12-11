@@ -197,7 +197,12 @@ bool native_wire_save_banks(std::vector<uint8_t> *out) try {
     return true;
 } catch(...) {return refuse("native wire save exception");}
 bool native_wire_restore_active_bank(const uint8_t *banks, size_t banks_len) try {
-    if(!enabled) return true;
+    if(!enabled) {
+        if(banks && banks_len > 0) {
+            return refuse("snapshot carries Core99 native NVRAM banks while native NVRAM wire is disabled");
+        }
+        return true;
+    }
     if(bad || tramp_ofci_legacy_nvram_failed()) {
         return refuse("snapshot restore on failed native wire");
     }

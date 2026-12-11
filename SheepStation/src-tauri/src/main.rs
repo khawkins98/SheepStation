@@ -9558,7 +9558,7 @@ fn restore_vm_snapshot(
     drop(running);
 
     if has_swap_guard {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             let (outcome, reaped_threads) = {
                 let mut running = state.running.lock().map_err(|e| e.to_string())?;
