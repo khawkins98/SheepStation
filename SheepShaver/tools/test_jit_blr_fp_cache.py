@@ -58,9 +58,9 @@ NO_RETURN = "never returns"
 
 # Each reason is the audited fact that makes the site safe.
 EXEMPT = {
-    "emit_xlate_overlay:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
-    "emit_xl_miss_call:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
-    "emit_string_x:ns_xlate_jit_miss_stub": "stub saves and restores q0-q31",
+    "emit_xlate_overlay:ns_xlate_jit_miss_stub": "2-tier stub: Tier-1 -mgeneral-regs-only leaf touches zero FP/SIMD (objdump-verified); Tier-2 saves/restores q0-q31",
+    "emit_xl_miss_call:ns_xlate_jit_miss_stub": "2-tier stub: Tier-1 -mgeneral-regs-only leaf touches zero FP/SIMD (objdump-verified); Tier-2 saves/restores q0-q31",
+    "emit_string_x:ns_xlate_jit_miss_stub": "2-tier stub: Tier-1 -mgeneral-regs-only leaf touches zero FP/SIMD (objdump-verified); Tier-2 saves/restores q0-q31",
     "emit_ea_wrap_cold_call:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
     "emit_xl_cold_tails:ns_ea_wrap_stub": "stub saves and restores x0-x29, x30, NZCV, FPSR/FPCR and q0-q31",
     "emit_xlate_overlay:ns_xlate_jit_unflushed_stop": NO_RETURN,
@@ -85,6 +85,7 @@ EXEMPT = {
     "emit_fptb_native_note:ns_fptb_jit_tramp": "trampoline saves and restores q0-q31",
     "emit_scalar_fp_call_slow:ns_jit_fp_slow_tramp": "trampoline saves and restores q8-q31 and fpsr",
     "emit_vfp_explog:ns_jit_vfp_explog_tramp": "trampoline saves and restores q8-q31, nzcv, and fpsr",
+    "emit_vfp_nj1_cold_tail:ns_jit_vfp_spec_deopt_pc": "terminal pre-body cold exit: emit_inline_interp_call and bare epilogue follow immediately",
     "emit_inline_interp_call:ppc_jit_interp_one": "terminal: the bare epilogue follows the call",
     "emit_indirect_observe:ns_jit_indirect_observe": "block exit after the flush; epilogue flushes nothing dirty",
     "emit_gap_target_observe:ns_jit_gap_target_observe_native": "block exit after the flush; epilogue flushes nothing dirty",

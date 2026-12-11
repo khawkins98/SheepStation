@@ -931,7 +931,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 			ns_xlate_jit_test_data = xlfh_fx_data;
 			ns_xlate_armed = 1;
 			s_xl_fast_hit = 1;
-			memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+			memset(&ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+			ns_xlate_jit_tlb_clear_meta();
 			/* 4a: dirty r24/r27/r29/r3/r4 in SA -> chain -> SB straddling lwz r6,0(r24) -> slow exit */
 			const uint32_t SA = AB + 0x00063000u, SB = AB + 0x00064000u;
 			ppc_jit_aarch64_flush();
@@ -981,7 +982,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				host_of[XP2 + 0x002] = 0xba; host_of[XP2 + 0x003] = 0xbe;
 				memset(host_of + XP2 + 4, 0, 4);
 				s_xlfh_fx_page[0] = XP; s_xlfh_fx_frame[0] = host_of + XP2;
-				memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+				memset(&ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+				ns_xlate_jit_tlb_clear_meta();
 				put(SL, 0x80c40000u);      /* lwz r6, 0(r4) -- single 1-load arena block */
 				put(SL + 4, branch(SL + 4, SS));
 				put(SS, 0x90c40004u);      /* stw r6, 4(r4) -- single 1-store arena block */
@@ -1028,8 +1030,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				/* 4d: emit_emulop_fline_bridge handled arm chaining directly to SL after C call
 				 * poisons W12/X13/X14 must reload all 3 before cbz_loc (kills pin_drop_emulop_xl_reload). */
 				if (ok) {
-					static ns_xlate_jit_tlb_entry s_dummy_xl_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
-					memset(s_dummy_xl_tlb, 0, sizeof s_dummy_xl_tlb);
+					static ns_xlate_jit_tlb_tables_t s_dummy_xl_tlb;
+					memset(&s_dummy_xl_tlb, 0, sizeof s_dummy_xl_tlb);
 					const int old_eb_state = s_emulop_bridge_state;
 					const uint32_t old_raise = s_emulop_raise_pc;
 					const uint32_t old_ltop = s_emulop_loop_top_pc;
@@ -1041,8 +1043,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 					s_emulop_raise_pc = SE;
 					s_emulop_loop_top_pc = SL;
 					s_emulop_fline_test_fn = []() -> int {
-						const void *d0 = &s_dummy_xl_tlb[0][0];
-						const void *d1 = &s_dummy_xl_tlb[1][0];
+						const void *d0 = &s_dummy_xl_tlb.ld[0];
+						const void *d1 = &s_dummy_xl_tlb.st[0];
 						__asm__ volatile(
 							"mov w12, #-2\n"
 							"mov x13, %0\n"
@@ -1076,7 +1078,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 				}
 				s_xlfh_fx_frame[0] = host_of + XP;
 			}
-			memset(ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+			memset(&ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+			ns_xlate_jit_tlb_clear_meta();
 			ns_m18_natmem_emu_base = old_emu_t4;
 			ns_xlate_jit_test_data = old_td;
 			s_xlfh_fx_msr = old_fx_msr;

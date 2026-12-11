@@ -173,7 +173,8 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 		ns_s1_jit_mode = old_s1_mode;
 		s_shadow_jit_probe = old_sjp;
 		ns_m18_shadow_jit_probe_ea = old_sjp_ea;
-		memset(ns_xlate_jit_tlb, 0, sizeof(ns_xlate_jit_tlb));
+		memset(&ns_xlate_jit_tlb, 0, sizeof(ns_xlate_jit_tlb));
+		ns_xlate_jit_tlb_clear_meta();
 		s_ea_wrap_fx.mode = 0;
 		s_ea_wrap_fx.msr_ptr = nullptr;
 	};
@@ -195,7 +196,8 @@ bool ppc_jit_aarch64_test_ea_wrap(uint8_t *ram, size_t size, powerpc_registers *
 	};
 
 	auto clear_tlb = [&]() {
-		memset(ns_xlate_jit_tlb, 0, sizeof(ns_xlate_jit_tlb));
+		memset(&ns_xlate_jit_tlb, 0, sizeof(ns_xlate_jit_tlb));
+		ns_xlate_jit_tlb_clear_meta();
 	};
 	auto seed_backing = [&](bool clear_stores) {
 		memset(frame_poison, 0xdd, 4096);

@@ -87,6 +87,7 @@ def native_form(name):
     return (
         name in (
             "fmr", "fabs", "fneg", "fnabs", "fsel-c0",
+            "mffs", "mtfsb0", "mtfsb1", "mtfsf", "mtfsfi",
             "frsp", "fctiw", "fctiwz", "fcmpu", "fcmpo",
             "fadd", "fadds", "fsub", "fsubs", "fmul", "fmuls", "fdiv", "fdivs",
             "fmadd", "fmadds", "fmsub", "fmsubs", "fnmadd", "fnmadds", "fnmsub", "fnmsubs",

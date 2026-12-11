@@ -23988,6 +23988,16 @@ static_assert(offsetof(powerpc_registers, vscr) == 1304,
               "vscr offset changed - update PPCR_VSCR in ppc-jit.cpp");
 static_assert(sizeof(powerpc_vscr) == 4,
               "powerpc_vscr layout changed - update PPCR_VSCR accesses in ppc-jit.cpp");
+/* #36 GO #3: Host RAS software ring offsets in RSTATE (zero SP drift). */
+static_assert(offsetof(powerpc_registers, ras_top) == 1308,
+              "ras_top offset changed - update PPC_JIT_PPCR_RAS_TOP in ppc-jit.h");
+static_assert(offsetof(powerpc_registers, ras_ring) == 1312,
+              "ras_ring offset changed - update PPC_JIT_PPCR_RAS_RING in ppc-jit.h");
+static_assert(sizeof(powerpc_registers::jit_ras_entry) == 32 &&
+              offsetof(powerpc_registers::jit_ras_entry, guest_ret_pc) == 0 &&
+              offsetof(powerpc_registers::jit_ras_entry, host_x30) == 8 &&
+              offsetof(powerpc_registers::jit_ras_entry, xl_epoch_mode) == 16,
+              "jit_ras_entry layout changed - update emit_host_ras_* in ppc-jit.cpp");
 
 #include <time.h>
 #include <unistd.h>
@@ -33395,6 +33405,8 @@ void powerpc_cpu::init_registers()
 	regs().msr = 0xf072;	// Cold value: byte-identical to old mfmsr hardcode (0xf072).
 	regs().dsisr = 0;
 	regs().dar = 0;
+	regs().ras_top = 0;
+	memset(regs().ras_ring, 0, sizeof(regs().ras_ring));
 	// HID0 reset 0: the value every read returned before HID0 was stored (#2927), so a read
 	// before the guest's first write is unchanged. Not a claim about Apple firmware's hand-off.
 	regs().hid0 = 0;

@@ -127,21 +127,44 @@ void guest_xlate_flush_segment(uint32_t sr_idx);
  * and only entries matching the old or new valid BATU EA range. */
 void guest_xlate_flush_bat(bool is_dbat, uint32_t old_batu, uint32_t new_batu);
 
-/* B-prime (#2847 E1) legacy-JIT lane: a direct-mapped mirror of granted data translations,
- * [0] = loads, [1] = stores, indexed by EA bits 12..21.  tag = EA page | PR<<1 | valid;
- * base = host address of the frame minus the EA, so generated code forms [base + EA].
- * Filled only by ns_xlate_jit_miss after guest_xlate_data answered OK; cleared on every
- * flush, tlbia and tlbie.  Layout is read by generated code: do not reorder. */
-#define NS_XLATE_JIT_TLB_ENTRIES 1024u
+/* B-prime (#2847 E1) legacy-JIT lane + #36 Item 10.2b (asymmetric 2048/512 mirror,
+ * informed by Item 10.2 4096/4096 retrospective and Dolphin/Ptolemy software-TLB idioms):
+ * direct-mapped mirror of granted data translations split into 2048 load entries (32 KiB,
+ * 8 MiB span, EA bits 12..22) and 512 store entries (8 KiB, 2 MiB span, EA bits 12..20),
+ * 40 KiB total (-88 KiB L1D pressure vs 4096/4096).  Contiguous in one 4 KiB-aligned struct
+ * so generated code hoists ld via ADRP X13 and derives st via ADD X14, X13, #0x8000 (also
+ * 4 KiB-aligned for standalone ADRP).  tag = EA page | PR<<1 | valid; base = host address
+ * of the frame minus EA, so generated code forms [base + EA].  Filled only by
+ * ns_xlate_jit_leaf_fill / ns_xlate_jit_miss after translation OK; cleared on every flush,
+ * mtsr, bat, tlbia and tlbie.  Layout is read by generated code: do not reorder. */
+#define NS_XLATE_JIT_TLB_LD_ENTRIES 2048u
+#define NS_XLATE_JIT_TLB_ST_ENTRIES 512u
+#define NS_XLATE_JIT_TLB_LD_WORDS   (NS_XLATE_JIT_TLB_LD_ENTRIES / 64u)
+#define NS_XLATE_JIT_TLB_ST_WORDS   (NS_XLATE_JIT_TLB_ST_ENTRIES / 64u)
 typedef struct ns_xlate_jit_tlb_entry {
 	uint32_t tag;
 	uint32_t ftag;   /* WP6 fast-hit tag, see ns_xlate_jit_ftag (was padding before #3174 WP6) */
 	uint64_t base;
 } ns_xlate_jit_tlb_entry_t;
-extern ns_xlate_jit_tlb_entry_t ns_xlate_jit_tlb[2][NS_XLATE_JIT_TLB_ENTRIES];
+typedef struct ns_xlate_jit_tlb_tables {
+	ns_xlate_jit_tlb_entry_t ld[NS_XLATE_JIT_TLB_LD_ENTRIES];
+	ns_xlate_jit_tlb_entry_t st[NS_XLATE_JIT_TLB_ST_ENTRIES];
+} ns_xlate_jit_tlb_tables_t;
+/* Two-level per-segment occupancy bitmaps for O(populated) mtsr / DBAT clears (#36 Item 10.2b):
+ * ld_wmask[seg] / st_wmask[seg] hold 1 bit per 64-slot word in ld_bmp[seg] / st_bmp[seg].
+ * Conservative superset (tlbie does not need to clear bits; put sets, clear_segment/bat/meta
+ * exhaustively prune). */
+typedef struct ns_xlate_jit_tlb_meta {
+	uint64_t ld_wmask[16];
+	uint64_t st_wmask[16];
+	uint64_t ld_bmp[16][NS_XLATE_JIT_TLB_LD_WORDS];
+	uint64_t st_bmp[16][NS_XLATE_JIT_TLB_ST_WORDS];
+} ns_xlate_jit_tlb_meta_t;
+extern ns_xlate_jit_tlb_tables_t ns_xlate_jit_tlb;
 /* 16-bit segment occupancy mask for ns_xlate_jit_tlb (bit s set on put for ea>>28; cleared on
- * full clear or after an exhaustive scan of segment s confirms none remain). */
+ * full clear or after an exhaustive walk of segment s confirms none remain). */
 extern uint16_t ns_xlate_jit_tlb_seg_mask;
+extern ns_xlate_jit_tlb_meta_t ns_xlate_jit_tlb_meta;
 
 /* #3174 WP6 (NS_JIT_XLATE_FAST_HIT) + #15 (NS_JIT_XLATE_FAST_TIGHT): the second tag the
  * shortened hit path compares.
@@ -156,26 +179,61 @@ extern uint16_t ns_xlate_jit_tlb_seg_mask;
  * tag (page | PR<<1 | 1) the same comparator needs a fourth instruction.  Validity: a cleared
  * entry has ftag 0, and every comparator has bits 1..11 set, so a cleared entry can never
  * match (the compare fails closed after a flush).  Straddle: the comparator's page is the page
- * of the LAST byte; an entry in slot s always holds a page whose bits 12..21 equal s (the writer
- * below indexes by the same EA it tags), and the next page differs from it in bit 12, so an
- * access that runs into the next page never matches.
+ * of the LAST byte; an entry in slot s always holds a page whose indexed bits equal s (the
+ * writer below indexes by the same EA it tags), and the next page differs from it in bit 12,
+ * so an access that runs into the next page never matches.
  * WHY (plain): one compare answers "is this the right page, for this privilege level, and does
  * the access stay inside it", and an emptied entry always answers no.
  * INVARIANT: every write of a valid entry goes through ns_xlate_jit_tlb_put, which writes tag
- * and ftag from the same (ea, msr), so the two tags always agree.  The only other writer is the
- * whole-table memset clear (both tags 0).  NOT established here: anything about the guest's page
- * table; an entry is only as current as the last flush. */
-static inline uint32_t ns_xlate_jit_ftag(uint32_t ea, uint32_t msr, uint64_t base)
+ * and ftag from the same (ea, msr) and records the slot in ns_xlate_jit_tlb_meta, so the two
+ * tags and occupancy bitmaps always agree.  The only other writer is the whole-table memset
+ * clear (both tags 0 + ns_xlate_jit_tlb_clear_meta).  NOT established here: anything about the
+ * guest's page table; an entry is only as current as the last flush. */
+static inline __attribute__((always_inline)) uint32_t ns_xlate_jit_ftag(uint32_t ea, uint32_t msr, uint64_t base)
 {
 	return (ea & 0xfffff000u) | (base ? 0xffeu : 0xdfeu) | ((msr >> 14) & 1u);
 }
-static inline void ns_xlate_jit_tlb_put(unsigned table, uint32_t ea, uint32_t msr, uint64_t base)
+__attribute__((always_inline)) static inline void ns_xlate_jit_tlb_put(unsigned table, uint32_t ea, uint32_t msr, uint64_t base)
 {
-	ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb[table][(ea >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u)];
+	const uint32_t seg = ea >> 28;
+	ns_xlate_jit_tlb_entry_t *e;
+	if (table == 0u) {
+		const uint32_t slot = (ea >> 12) & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u);
+		const uint32_t word = slot >> 6;
+		e = &ns_xlate_jit_tlb.ld[slot];
+		ns_xlate_jit_tlb_meta.ld_bmp[seg][word] |= UINT64_C(1) << (slot & 63u);
+		ns_xlate_jit_tlb_meta.ld_wmask[seg] |= UINT64_C(1) << word;
+	} else {
+		const uint32_t slot = (ea >> 12) & (NS_XLATE_JIT_TLB_ST_ENTRIES - 1u);
+		const uint32_t word = slot >> 6;
+		e = &ns_xlate_jit_tlb.st[slot];
+		ns_xlate_jit_tlb_meta.st_bmp[seg][word] |= UINT64_C(1) << (slot & 63u);
+		ns_xlate_jit_tlb_meta.st_wmask[seg] |= UINT64_C(1) << word;
+	}
 	e->base = base;
 	e->tag = (ea & 0xfffff000u) | ((msr & 0x4000u) ? 0x2u : 0x0u) | 0x1u;
 	e->ftag = ns_xlate_jit_ftag(ea, msr, base);
-	ns_xlate_jit_tlb_seg_mask |= (uint16_t)(1u << (ea >> 28));
+	ns_xlate_jit_tlb_seg_mask |= (uint16_t)(1u << seg);
+}
+static inline void ns_xlate_jit_tlb_clear_meta(void)
+{
+	ns_xlate_jit_tlb_seg_mask = 0;
+	for (uint32_t s = 0; s < 16u; ++s) {
+		uint64_t wm = ns_xlate_jit_tlb_meta.ld_wmask[s];
+		ns_xlate_jit_tlb_meta.ld_wmask[s] = 0;
+		while (wm != 0) {
+			const unsigned w = (unsigned)__builtin_ctzll(wm);
+			wm &= wm - 1u;
+			ns_xlate_jit_tlb_meta.ld_bmp[s][w] = 0;
+		}
+		wm = ns_xlate_jit_tlb_meta.st_wmask[s];
+		ns_xlate_jit_tlb_meta.st_wmask[s] = 0;
+		while (wm != 0) {
+			const unsigned w = (unsigned)__builtin_ctzll(wm);
+			wm &= wm - 1u;
+			ns_xlate_jit_tlb_meta.st_bmp[s][w] = 0;
+		}
+	}
 }
 /* Selective mirror clear helpers (always zero tag, ftag and base together so emit_xlate_fast_hit
  * and the legacy overlay stay in lockstep).  Kept here so run-xlate-fast-hit.py's source pin
@@ -183,18 +241,22 @@ static inline void ns_xlate_jit_tlb_put(unsigned table, uint32_t ea, uint32_t ms
 static inline void ns_xlate_jit_tlb_clear_page(uint32_t ea)
 {
 	/* Architectural tlbie matches EA[4:19] (0x0ffff000) across all 16 segments and both PR
-	 * states.  Because NS_XLATE_JIT_TLB_ENTRIES (1024) is a power of two <= 65536, every
-	 * matching entry lives in this single slot. */
-	const uint32_t slot = (ea >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u);
+	 * states.  Because LD (2048) and ST (512) sizes are powers of two <= 65536, every
+	 * matching entry lives in one O(1) slot per table. */
 	const uint32_t page_idx = ea & 0x0ffff000u;
-	for (unsigned t = 0; t < 2u; ++t) {
-		ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb[t][slot];
-		if ((e->tag != 0 && (e->tag & 0x0ffff000u) == page_idx) ||
-		    (e->ftag != 0 && (e->ftag & 0x0ffff000u) == page_idx)) {
-			e->tag = 0;
-			e->ftag = 0;
-			e->base = 0;
-		}
+	ns_xlate_jit_tlb_entry_t *e_ld = &ns_xlate_jit_tlb.ld[(ea >> 12) & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u)];
+	if ((e_ld->tag != 0 && (e_ld->tag & 0x0ffff000u) == page_idx) ||
+	    (e_ld->ftag != 0 && (e_ld->ftag & 0x0ffff000u) == page_idx)) {
+		e_ld->tag = 0;
+		e_ld->ftag = 0;
+		e_ld->base = 0;
+	}
+	ns_xlate_jit_tlb_entry_t *e_st = &ns_xlate_jit_tlb.st[(ea >> 12) & (NS_XLATE_JIT_TLB_ST_ENTRIES - 1u)];
+	if ((e_st->tag != 0 && (e_st->tag & 0x0ffff000u) == page_idx) ||
+	    (e_st->ftag != 0 && (e_st->ftag & 0x0ffff000u) == page_idx)) {
+		e_st->tag = 0;
+		e_st->ftag = 0;
+		e_st->base = 0;
 	}
 }
 static inline void ns_xlate_jit_tlb_clear_segment(uint32_t sr_idx)
@@ -204,14 +266,43 @@ static inline void ns_xlate_jit_tlb_clear_segment(uint32_t sr_idx)
 	const uint16_t bit = (uint16_t)(1u << sr_idx);
 	if ((ns_xlate_jit_tlb_seg_mask & bit) == 0)
 		return;
-	for (unsigned t = 0; t < 2u; ++t) {
-		ns_xlate_jit_tlb_entry_t *tbl = ns_xlate_jit_tlb[t];
-		for (uint32_t i = 0; i < NS_XLATE_JIT_TLB_ENTRIES; ++i) {
-			if ((tbl[i].tag != 0 && (tbl[i].tag >> 28) == sr_idx) ||
-			    (tbl[i].ftag != 0 && (tbl[i].ftag >> 28) == sr_idx)) {
-				tbl[i].tag = 0;
-				tbl[i].ftag = 0;
-				tbl[i].base = 0;
+	/* O(populated in segment) clear via two-level occupancy bitmap (#36 Item 10.2b):
+	 * prevents mtsr storms (~273k clears) from scanning all 2560 entries (40 KiB). */
+	uint64_t wm = ns_xlate_jit_tlb_meta.ld_wmask[sr_idx];
+	ns_xlate_jit_tlb_meta.ld_wmask[sr_idx] = 0;
+	while (wm != 0) {
+		const unsigned w = (unsigned)__builtin_ctzll(wm);
+		wm &= wm - 1u;
+		uint64_t bits = ns_xlate_jit_tlb_meta.ld_bmp[sr_idx][w];
+		ns_xlate_jit_tlb_meta.ld_bmp[sr_idx][w] = 0;
+		while (bits != 0) {
+			const unsigned b = (unsigned)__builtin_ctzll(bits);
+			bits &= bits - 1u;
+			ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb.ld[(w << 6) | b];
+			if ((e->tag != 0 && (e->tag >> 28) == sr_idx) ||
+			    (e->ftag != 0 && (e->ftag >> 28) == sr_idx)) {
+				e->tag = 0;
+				e->ftag = 0;
+				e->base = 0;
+			}
+		}
+	}
+	wm = ns_xlate_jit_tlb_meta.st_wmask[sr_idx];
+	ns_xlate_jit_tlb_meta.st_wmask[sr_idx] = 0;
+	while (wm != 0) {
+		const unsigned w = (unsigned)__builtin_ctzll(wm);
+		wm &= wm - 1u;
+		uint64_t bits = ns_xlate_jit_tlb_meta.st_bmp[sr_idx][w];
+		ns_xlate_jit_tlb_meta.st_bmp[sr_idx][w] = 0;
+		while (bits != 0) {
+			const unsigned b = (unsigned)__builtin_ctzll(bits);
+			bits &= bits - 1u;
+			ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb.st[(w << 6) | b];
+			if ((e->tag != 0 && (e->tag >> 28) == sr_idx) ||
+			    (e->ftag != 0 && (e->ftag >> 28) == sr_idx)) {
+				e->tag = 0;
+				e->ftag = 0;
+				e->base = 0;
 			}
 		}
 	}
@@ -228,42 +319,68 @@ static inline void ns_xlate_jit_tlb_clear_bat_one(uint32_t batu)
 	const uint32_t bl = (batu >> 2) & 0x7ffu;
 	const uint32_t hmask = (bl << 17) | 0x1ffffu;
 	const uint32_t bepi = (batu & 0xfffe0000u) & ~hmask;
-	const bool contiguous = (bl & (bl + 1u)) == 0;
-	const uint32_t pages = (bl + 1u) * 32u;
-	if (contiguous && pages < NS_XLATE_JIT_TLB_ENTRIES) {
-		const uint32_t start = (bepi >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u);
-		for (uint32_t p = 0; p < pages; ++p) {
-			const uint32_t slot = (start + p) & (NS_XLATE_JIT_TLB_ENTRIES - 1u);
-			for (unsigned t = 0; t < 2u; ++t) {
-				ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb[t][slot];
-				if ((e->tag != 0 && (e->tag & ~hmask) == bepi) ||
-				    (e->ftag != 0 && (e->ftag & ~hmask) == bepi)) {
-					e->tag = 0;
-					e->ftag = 0;
-					e->base = 0;
-				}
-			}
-		}
-		return;
-	}
-	bool seg_any_left = false;
-	for (unsigned t = 0; t < 2u; ++t) {
-		ns_xlate_jit_tlb_entry_t *tbl = ns_xlate_jit_tlb[t];
-		for (uint32_t i = 0; i < NS_XLATE_JIT_TLB_ENTRIES; ++i) {
-			const uint32_t tag = tbl[i].tag;
-			const uint32_t ftag = tbl[i].ftag;
+	/* Every PowerPC BAT lies strictly inside one 256 MiB segment (seg = batu >> 28 because
+	 * ~hmask always retains bits 31..28).  Walking the segment's two-level occupancy bitmap
+	 * is O(populated in segment) for all BAT sizes (128 KiB..256 MiB, contiguous or not). */
+	uint64_t wm = ns_xlate_jit_tlb_meta.ld_wmask[seg];
+	uint64_t new_ld_wm = 0;
+	while (wm != 0) {
+		const unsigned w = (unsigned)__builtin_ctzll(wm);
+		wm &= wm - 1u;
+		uint64_t bits = ns_xlate_jit_tlb_meta.ld_bmp[seg][w];
+		uint64_t keep = 0;
+		while (bits != 0) {
+			const unsigned b = (unsigned)__builtin_ctzll(bits);
+			bits &= bits - 1u;
+			ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb.ld[(w << 6) | b];
+			const uint32_t tag = e->tag;
+			const uint32_t ftag = e->ftag;
 			if ((tag != 0 && (tag & ~hmask) == bepi) ||
 			    (ftag != 0 && (ftag & ~hmask) == bepi)) {
-				tbl[i].tag = 0;
-				tbl[i].ftag = 0;
-				tbl[i].base = 0;
+				e->tag = 0;
+				e->ftag = 0;
+				e->base = 0;
 			} else if ((tag != 0 && (tag >> 28) == seg) ||
 			           (ftag != 0 && (ftag >> 28) == seg)) {
-				seg_any_left = true;
+				keep |= UINT64_C(1) << b;
 			}
 		}
+		ns_xlate_jit_tlb_meta.ld_bmp[seg][w] = keep;
+		if (keep != 0)
+			new_ld_wm |= UINT64_C(1) << w;
 	}
-	if (!seg_any_left)
+	ns_xlate_jit_tlb_meta.ld_wmask[seg] = new_ld_wm;
+
+	wm = ns_xlate_jit_tlb_meta.st_wmask[seg];
+	uint64_t new_st_wm = 0;
+	while (wm != 0) {
+		const unsigned w = (unsigned)__builtin_ctzll(wm);
+		wm &= wm - 1u;
+		uint64_t bits = ns_xlate_jit_tlb_meta.st_bmp[seg][w];
+		uint64_t keep = 0;
+		while (bits != 0) {
+			const unsigned b = (unsigned)__builtin_ctzll(bits);
+			bits &= bits - 1u;
+			ns_xlate_jit_tlb_entry_t *e = &ns_xlate_jit_tlb.st[(w << 6) | b];
+			const uint32_t tag = e->tag;
+			const uint32_t ftag = e->ftag;
+			if ((tag != 0 && (tag & ~hmask) == bepi) ||
+			    (ftag != 0 && (ftag & ~hmask) == bepi)) {
+				e->tag = 0;
+				e->ftag = 0;
+				e->base = 0;
+			} else if ((tag != 0 && (tag >> 28) == seg) ||
+			           (ftag != 0 && (ftag >> 28) == seg)) {
+				keep |= UINT64_C(1) << b;
+			}
+		}
+		ns_xlate_jit_tlb_meta.st_bmp[seg][w] = keep;
+		if (keep != 0)
+			new_st_wm |= UINT64_C(1) << w;
+	}
+	ns_xlate_jit_tlb_meta.st_wmask[seg] = new_st_wm;
+
+	if (new_ld_wm == 0 && new_st_wm == 0)
 		ns_xlate_jit_tlb_seg_mask &= (uint16_t)~bit;
 }
 static inline void ns_xlate_jit_tlb_clear_bat_range(uint32_t old_batu, uint32_t new_batu)
@@ -330,6 +447,43 @@ uint32_t ns_xlate_hle_scope_enter(uint32_t trapping_msr);
 void ns_xlate_hle_scope_leave(uint32_t token);
 uint32_t ns_xlate_hle_scope_suspend(void);
 void ns_xlate_hle_scope_resume(uint32_t prev);
+
+/* ---- #36 Item 10.2b: 2-tier -mgeneral-regs-only leaf fast-fill ABI -------------------
+ * Published by guest_data_mmu_live.cpp and ppc-execute.cpp and consumed ONLY by the
+ * dedicated -mgeneral-regs-only TU (ns_xlate_jit_leaf.c) so Tier-1 C-TLB hit -> JIT-TLB
+ * fill executes with ZERO extern calls and ZERO FP/SIMD/FPCR/FPSR instructions. */
+#ifndef NS_XLATE_LEAF_GEO_DEFINED
+#define NS_XLATE_LEAF_GEO_DEFINED
+typedef struct ns_xlate_leaf_ram_extent {
+	uint32_t base;
+	uint32_t size;
+	uintptr_t host_base;
+	uint8_t present;
+} ns_xlate_leaf_ram_extent_t;
+
+typedef struct ns_xlate_leaf_geo {
+	uint32_t valid;
+	uint32_t ram_count;
+	ns_xlate_leaf_ram_extent_t ram[2];
+} ns_xlate_leaf_geo_t;
+#endif
+
+extern ns_xlate_leaf_geo_t ns_xlate_leaf_geo_state;
+extern guest_tlb_t *const ns_xlate_leaf_tlb_ptr;
+extern guest_xlate_counts_t *const ns_xlate_leaf_counts_ptr;
+extern const bool *const ns_xlate_leaf_ready_ptr;
+extern uint64_t *const ns_xlate_leaf_jit_miss_ptr;
+extern uint64_t *const ns_xlate_leaf_jit_fill_ptr;
+extern const uint64_t *const ns_xlate_leaf_mmio_fast_clear_lo_ptr;
+extern void (**const ns_xlate_leaf_mmio_hook_slot_ptr)(void);
+extern void (*const ns_xlate_leaf_expected_mmio_hook)(void);
+extern const void *const *const ns_xlate_leaf_test_data_slot_ptr;
+extern const uint32_t ns_xlate_leaf_msr_offset;
+
+extern uint32_t ns_xlate_leaf_fastfill_armed;
+extern uint64_t ns_xlate_leaf_hits;
+extern uint64_t ns_xlate_leaf_fallbacks;
+uint64_t ns_xlate_jit_leaf_fill(uint32_t ea, uint32_t flags, const void *regs_ptr);
 
 #ifdef __cplusplus
 }

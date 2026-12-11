@@ -57,20 +57,23 @@ put = re.search(r'static inline void ns_xlate_jit_tlb_put\(unsigned table, uint3
                 r'uint64_t base\)\s*\{(.*?)\n\}', hdr, re.S)
 assert put, 'ns_xlate_jit_tlb_put missing'
 body = put.group(1)
-for needle in ('[(ea >> 12) & (NS_XLATE_JIT_TLB_ENTRIES - 1u)]', 'e->base = base;',
+for needle in ('(ea >> 12) & (NS_XLATE_JIT_TLB_LD_ENTRIES - 1u)',
+               '(ea >> 12) & (NS_XLATE_JIT_TLB_ST_ENTRIES - 1u)',
+               'e->base = base;',
                'e->tag = (ea & 0xfffff000u)', 'e->ftag = ns_xlate_jit_ftag(ea, msr, base);'):
     assert needle in body, ('writer lost', needle)
-ftag = re.search(r'static inline uint32_t ns_xlate_jit_ftag\(uint32_t ea, uint32_t msr, uint64_t base\)\s*\{\s*'
+ftag = re.search(r'static inline (?:\s*__attribute__\(\(always_inline\)\)\s*)?uint32_t ns_xlate_jit_ftag\(uint32_t ea, uint32_t msr, uint64_t base\)\s*\{\s*'
                  r'return \(ea & 0xfffff000u\) \| \(base \? 0xffeu : 0xdfeu\) \| \(\(msr >> 14\) & 1u\);\s*\}', hdr)
 assert ftag, 'ftag encoding changed: the emitter comparator must change with it'
 # (b) no other writer: every assignment to an entry field outside the helper, in any source file.
 writers = []
-for path in (src / 'kpx_cpu').rglob('*.cpp'):
-    text = strip_comments(path.read_text(errors='replace'))
-    for m in re.finditer(r'ns_xlate_jit_tlb\s*\[[^\]]*\]\s*\[[^\]]*\]\s*\.\s*(tag|ftag|base)\s*=(?!=)', text):
-        writers.append((path.name, m.group(0)))
-    if 'memset(ns_xlate_jit_tlb' in text:
-        assert path.name in ('ppc-execute.cpp',), ('unexpected whole-table writer', path.name)
+for ext in ('*.cpp', '*.c'):
+    for path in (src / 'kpx_cpu').rglob(ext):
+        text = strip_comments(path.read_text(errors='replace'))
+        for m in re.finditer(r'ns_xlate_jit_tlb(?:\s*\.\s*(?:ld|st)\s*\[[^\]]*\]|\s*\[[^\]]*\]\s*\[[^\]]*\])\s*\.\s*(tag|ftag|base)\s*=(?!=)', text):
+            writers.append((path.name, m.group(0)))
+        if 'memset(&ns_xlate_jit_tlb' in text or 'memset(ns_xlate_jit_tlb' in text:
+            assert path.name in ('ppc-execute.cpp',), ('unexpected whole-table writer', path.name)
 assert not writers, ('a mirror entry is written outside ns_xlate_jit_tlb_put', writers)
 assert exe.count('ns_xlate_jit_tlb_put(') >= 3, 'ns_xlate_jit_miss no longer fills through the writer'
 # (c) the single default and the latch
@@ -391,7 +394,7 @@ for env, want in (({}, '1'), ({'NS_JIT_XLATE_FAST_TIGHT': '0'}, '0'), ({'NS_JIT_
     assert f'fast_tight={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
 ft_on = re.search(r'\[JIT-XLFH-SELFTEST\] fast_tight armed=(\d+) sites=(\d+) tlb_hoisted=(\d+) wrap_absorbed=(\d+)', fx_text)
 assert ft_on and ft_on.group(1) == '1' and int(ft_on.group(2)) > 0 and int(ft_on.group(3)) > 0 and int(ft_on.group(4)) > 0, (ft_on and ft_on.groups())
-for c in ('fast-tight/ea-wrap-cold', 'fast-tight/tlb-hoist-poison'):
+for c in ('fast-tight/ea-wrap-cold', 'fast-tight/tlb-hoist-poison', 'fast-tight/tlb-asym-2048-512', 'leaf-fastfill/tier1-no-simd-clobber'):
     assert f'[JIT-XLFH-SELFTEST] case={c} PASS' in fx_text, (c, fx_text[-2000:])
 rc_ft_off, text_ft_off = run({'NS_JIT_XLATE_FAST_TIGHT': '0'})
 (out / 'fast-tight-off.log').write_text(text_ft_off)
@@ -468,4 +471,20 @@ for mname, want_fail in (
     print(f'xlate-fast-hit cold-flush mutant {mname}: RED as required ({want_fail})')
 print(f'xlate-fast-hit cold-flush: PASS (default armed=1 sites={cf_on.group(2)} hot_stores_saved={cf_on.group(3)} '
       f'cold_stores={cf_on.group(4)} fallback={cf_on.group(5)}, =0 armed=0, {m_cf_off.group(1)} cases)')
+
+# 14. #36 Item 10.2b: 2-tier -mgeneral-regs-only leaf fast-fill rollback knob (NS_JIT_XLATE_LEAF_FASTFILL)
+for env, want in (({}, '1'), ({'NS_JIT_XLATE_LEAF_FASTFILL': '0'}, '0'), ({'NS_JIT_XLATE_LEAF_FASTFILL': '1'}, '1')):
+    q = subprocess.run([str(binary), '--config', str(prefs)],
+                       env={**clean, 'NS_TEST_HEX': '60000000', 'NS_TEST_JIT': '1',
+                            'NS_TEST_JIT_XLATE_FAST_HIT': 'switch', **env},
+                       capture_output=True, text=True, timeout=120)
+    t = q.stdout + q.stderr
+    src_word = 'env' if env else 'default'
+    assert f'[XL-LEAF-FASTFILL] armed={want} (NS_JIT_XLATE_LEAF_FASTFILL, #36; {src_word})' in t, (env, t[-2000:])
+    assert f'leaf_fastfill={want}' in t and '[JIT-XLFH-SELFTEST] PASS' in t, (env, t[-2000:])
+rc_lf_off, text_lf_off = run({'NS_JIT_XLATE_LEAF_FASTFILL': '0'})
+(out / 'leaf-fastfill-off.log').write_text(text_lf_off)
+m_lf_off = re.search(r'\[JIT-XLFH-SELFTEST\] cases=(\d+) pass=(\d+) fail=(\d+) mutant=-1', text_lf_off)
+assert rc_lf_off == 0 and m_lf_off and m_lf_off.group(1) == m_lf_off.group(2) and m_lf_off.group(3) == '0', (rc_lf_off, text_lf_off[-2000:])
+print(f'xlate-fast-hit leaf-fastfill: PASS (default armed=1, =0 armed=0, {m_lf_off.group(1)} cases)')
 print(f'JIT XLATE fast hit path fixture: PASS (logs {out})')

@@ -21009,7 +21009,8 @@ have_ram:
                         const unsigned leaders=ppc_jit_aarch64_retry_tail_leader_count();
                         for(unsigned i=0;i<leaders&&i<4;++i)ppc_jit_aarch64_retry_tail_leader(i,&pcs[i],&n[i],ops[i]);
                         constexpr size_t fb=offsetof(powerpc_registers,spcflags),fe=fb+sizeof(retry_regs->spcflags);
-                        uint8_t saved[sizeof(powerpc_registers)],expected[sizeof(powerpc_registers)];
+                        constexpr size_t arch_end=offsetof(powerpc_registers,ras_top);
+                        uint8_t saved[arch_end],expected[arch_end];
                         for(unsigned i=0;i<leaders&&i<4&&ok;++i)for(unsigned variant=0;variant<2&&ok;++variant) {
                             for(unsigned g=0;g<32;++g)retry_regs->gpr[g]=0x13579bdfu^(g*0x10204081u)^variant;
                             // #2927: with native SPRG the 00f15928 body runs mtlr r25 ... beqlr in one
@@ -21048,7 +21049,8 @@ have_ram:
                         // architectural state: neither copy nor overwrite it.
                         constexpr size_t flags_begin=offsetof(powerpc_registers,spcflags);
                         constexpr size_t flags_end=flags_begin+sizeof(retry_regs->spcflags);
-                        uint8 initial[sizeof(powerpc_registers)], expected[sizeof(powerpc_registers)];
+                        constexpr size_t arch_end=offsetof(powerpc_registers,ras_top);
+                        uint8 initial[arch_end], expected[arch_end];
                         for (unsigned i=0;i<32;++i) retry_regs->gpr[i]=0x13579bdfu ^ (i*0x10204081u);
                         for(unsigned i=0;i<32;++i)retry_regs->fpr[i].j=UINT64_C(0x3ff0010203040506)+(UINT64_C(0x102030405)*i);
                         for(unsigned i=0;i<sizeof(retry_regs->vr);++i)((uint8*)retry_regs->vr)[i]=(uint8)(i*37u+11u);
@@ -21172,6 +21174,17 @@ have_ram:
 					if(!s_in_batch)ppc_jit_aarch64_exit();
 					goto regdump;
 				}
+				const char *ras_edge_selftest=getenv("NS_TEST_JIT_RAS_EDGE");
+				if(ras_edge_selftest && strcmp(ras_edge_selftest,"1")==0){
+					/* #36 Wave 2: Ptolemy ras-jit.c edge tests + RAS census fixture. */
+					cpu->jit_set_active();
+					auto *ras_regs=static_cast<powerpc_registers *>(cpu->regs_for_jit());
+					bool ok=ppc_jit_aarch64_test_ras_edge(test_ram,test_ram_size,ras_regs);
+					fprintf(stderr,"[JIT-RAS-EDGE-SELFTEST] %s\n",ok?"PASS":"FAIL");
+					cpu->set_register(powerpc_registers::GPR(3),any_register((uint32)(ok?1:0)));
+					if(!s_in_batch)ppc_jit_aarch64_exit();
+					goto regdump;
+				}
 				const char *gcl_selftest=getenv("NS_TEST_JIT_GUEST_CLOCK_LATCH");
 				if(gcl_selftest && strcmp(gcl_selftest,"1")==0){
 					/* #2927 C4 step 3a: Ticks producer latch vs inline-hit routes (fixture). */
@@ -21268,6 +21281,25 @@ have_ram:
 					bool ok = ppc_jit_aarch64_test_guest_cycle_sampler(test_ram, test_ram_size, gs_regs);
 					fprintf(stderr, "[GUEST-SAMPLER-SELFTEST] %s\n", ok ? "PASS" : "FAIL");
 					cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)(ok ? 1 : 0)));
+					if (!s_in_batch) ppc_jit_aarch64_exit();
+					goto regdump;
+				}
+				/* Wave 2 GO #5 (inspired by FEX-Emu InstCountCI / Sonicadvance1 and
+				 * contributors, MIT): compile-only codegen gate harness mode so
+				 * tools/check_jit_codegen.py can inspect both flat (=1) and XLATE
+				 * (=xlate) emitted ARM64 blocks via NS_JIT_DUMP_ARM64 without executing
+				 * unmapped guest pages or looping. Harness-only; zero production effect. */
+				const char *codegen_only = getenv("NS_TEST_JIT_CODEGEN_ONLY");
+				if (codegen_only && *codegen_only && strcmp(codegen_only, "0") != 0) {
+					const bool want_xlate = (strcmp(codegen_only, "xlate") == 0);
+					const uint32_t saved_xlate = ns_xlate_armed;
+					if (want_xlate)
+						ns_xlate_armed = 1;
+					ppc_jit_block cblk = {};
+					const bool ok = ppc_jit_aarch64_compile(test_addr, test_ram, test_ram_size, &cblk);
+					ns_xlate_armed = saved_xlate;
+					fprintf(stderr, "NS_TEST_JIT_CODEGEN: compiled %d PPC insns -> %zu bytes native (complete=%d xlate=%d ok=%d)\n",
+					        cblk.n_insns, cblk.code_size, cblk.complete ? 1 : 0, want_xlate ? 1 : 0, ok ? 1 : 0);
 					if (!s_in_batch) ppc_jit_aarch64_exit();
 					goto regdump;
 				}
