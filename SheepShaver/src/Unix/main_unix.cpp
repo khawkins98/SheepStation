@@ -3572,12 +3572,16 @@ static void *gclk_heartbeat_main(void *)
 		if (g_gclk_idle_relax && GuestClockIsIdle(&g_gclk))
 			continue;
 		GuestClockHeartbeat(&g_gclk, gclk_wall_ns());
-		/* While CPU is active under NS_GCLK_IDLE_RELAX=1, tick_sleep_paced_until
-		 * may still be sleeping out its 16.625 ms idle tick. Driving the ~1 kHz
-		 * checkpoint request on every 2nd active heartbeat (starting on beat 0)
-		 * keeps published_ns advancing for EventScheduler/OHCI/Cuda/DEC timers
-		 * immediately on early nap exit with zero extra host wakeups. */
-		if (g_gclk_idle_relax && (active_beats++ & 1ull) == 0)
+		/* While CPU is active under NS_GCLK_IDLE_RELAX=1 after at least one nap
+		 * (and only while the live 60 Hz tick thread is running, never during
+		 * NS_TEST_HEX in-process JIT selftests where tick_thread_active==false),
+		 * tick_sleep_paced_until may still be sleeping out its 16.625 ms idle tick.
+		 * Driving ~1 kHz checkpoint requests on every 2nd active heartbeat (starting
+		 * on beat 0) keeps published_ns advancing for EventScheduler/OHCI/Cuda/DEC
+		 * timers immediately on early nap exit with zero extra host wakeups. */
+		if (g_gclk_idle_relax && tick_thread_active && !tick_thread_cancel &&
+		    g_gclk.idle_relax_entries.load(std::memory_order_relaxed) > 0 &&
+		    (active_beats++ & 1ull) == 0)
 			ns_request_cpu_clock_checkpoint();
 	}
 	return NULL;
