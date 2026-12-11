@@ -1443,8 +1443,15 @@ extern "C" bool ss_snapshot_prepare_restore_early(void)
 	}
 
 	std::string err;
+	// Pass verify_bundled_disks=false: the restored emulator never opens
+	// bundle/disks/*.img; ss_snapshot_verify_runtime_compat() unconditionally
+	// verifies full SHA-256 + size of every attached runtime disk against
+	// manifest.disks[i].sha256 (which is itself bound by snapshot_digest), so
+	// skipping the unused template copy cuts restore I/O in half without
+	// weakening tamper detection.
 	if (!VmSnapshotVerifyBundleIntegrity(g_cfg.restore_dir, &g_restore.manifest,
-	                                     &g_restore.sections, &err)) {
+	                                     &g_restore.sections, &err,
+	                                     /*verify_bundled_disks=*/false)) {
 		fprintf(stderr, "[SNAPSHOT-RESTORE] status=refused reason=%s\n", err.c_str());
 		fflush(stderr);
 		return false;

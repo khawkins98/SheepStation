@@ -17,6 +17,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__APPLE__) && !defined(VM_SNAPSHOT_FORCE_PORTABLE_SHA256)
+#include <CommonCrypto/CommonDigest.h>
+#endif
+
 namespace vm_snapshot {
 
 static const uint32_t kFormatVersion = 1u;
@@ -205,12 +209,16 @@ public:
 	std::string FinalHex();
 
 private:
+#if defined(__APPLE__) && !defined(VM_SNAPSHOT_FORCE_PORTABLE_SHA256)
+	CC_SHA256_CTX cc_ctx_;
+#else
 	void CompressBlock(const uint8_t block[64]);
 
 	uint32_t state_[8];
 	uint8_t buffer_[64];
 	size_t buffer_len_;
 	uint64_t total_bytes_;
+#endif
 };
 
 std::string Sha256Hex(const void *data, size_t len);
@@ -422,7 +430,8 @@ bool VmSnapshotLoadManifest(const std::string &bundle_dir,
 bool VmSnapshotVerifyBundleIntegrity(const std::string &bundle_dir,
                                      SnapshotManifest *manifest_out = nullptr,
                                      std::vector<TlvSection> *sections_out = nullptr,
-                                     std::string *error_out = nullptr);
+                                     std::string *error_out = nullptr,
+                                     bool verify_bundled_disks = true);
 
 // Verifies both bundles and checks canonical equality (ignoring envelope
 // snapshot_uuid, created_unix_ms, and host-local disk.path).

@@ -16,11 +16,14 @@
 #include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
+#include <functional>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <thread>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -35,7 +38,7 @@ static const size_t kStateHeaderBytes = 24u;
 static const size_t kStateSectionHeaderBytes = 16u;
 static const size_t kStateTrailerBytes = 32u;
 static const size_t kMaxSectionPayloadBytes = 256u * 1024u * 1024u;
-static const size_t kIoChunkBytes = 256u * 1024u;
+static const size_t kIoChunkBytes = 4u * 1024u * 1024u;
 
 void SetError(std::string *error_out, const std::string &msg)
 {
@@ -114,10 +117,12 @@ int HexNibble(char c)
 	return -1;
 }
 
+#if !(defined(__APPLE__) && !defined(VM_SNAPSHOT_FORCE_PORTABLE_SHA256))
 uint32_t Rotr32(uint32_t v, unsigned n)
 {
 	return (v >> n) | (v << (32u - n));
 }
+#endif
 
 std::string JoinPath(const std::string &dir, const std::string &name)
 {
@@ -890,6 +895,51 @@ bool VerifyFileMatchesRegion(const std::string &bundle_dir,
 	return true;
 }
 
+struct ParallelTaskResult {
+	bool ok;
+	std::string error;
+
+	ParallelTaskResult() : ok(false) {}
+};
+
+bool RunParallelTasks(const std::vector<std::function<bool(std::string *)>> &tasks,
+                      std::string *error_out)
+{
+	if (tasks.empty())
+		return true;
+	if (tasks.size() == 1u)
+		return tasks[0](error_out);
+
+	std::vector<ParallelTaskResult> results(tasks.size());
+	const size_t num_workers = std::min<size_t>(tasks.size(), 4u);
+	std::atomic<size_t> next_idx(0);
+
+	auto worker = [&tasks, &results, &next_idx]() {
+		for (;;) {
+			const size_t idx = next_idx.fetch_add(1u, std::memory_order_relaxed);
+			if (idx >= tasks.size())
+				break;
+			results[idx].ok = tasks[idx](&results[idx].error);
+		}
+	};
+
+	std::vector<std::thread> threads;
+	threads.reserve(num_workers - 1u);
+	for (size_t w = 1u; w < num_workers; ++w)
+		threads.emplace_back(worker);
+	worker();
+	for (size_t w = 0; w < threads.size(); ++w)
+		threads[w].join();
+
+	for (size_t i = 0; i < results.size(); ++i) {
+		if (!results[i].ok) {
+			SetError(error_out, results[i].error);
+			return false;
+		}
+	}
+	return true;
+}
+
 bool FilesByteEqual(const std::string &path_a,
                     const std::string &path_b,
                     std::string *diff_out)
@@ -1019,6 +1069,34 @@ Sha256::Sha256()
 	Reset();
 }
 
+#if defined(__APPLE__) && !defined(VM_SNAPSHOT_FORCE_PORTABLE_SHA256)
+
+void Sha256::Reset()
+{
+	CC_SHA256_Init(&cc_ctx_);
+}
+
+void Sha256::Update(const void *data, size_t len)
+{
+	if (len == 0 || data == nullptr)
+		return;
+	const uint8_t *p = static_cast<const uint8_t *>(data);
+	static const size_t kMaxCcChunk = 0x40000000u;
+	while (len > 0) {
+		const size_t chunk = (len > kMaxCcChunk) ? kMaxCcChunk : len;
+		CC_SHA256_Update(&cc_ctx_, p, static_cast<CC_LONG>(chunk));
+		p += chunk;
+		len -= chunk;
+	}
+}
+
+void Sha256::FinalRaw(uint8_t out_digest[32])
+{
+	CC_SHA256_Final(out_digest, &cc_ctx_);
+}
+
+#else
+
 void Sha256::Reset()
 {
 	state_[0] = 0x6a09e667u;
@@ -1086,6 +1164,8 @@ void Sha256::CompressBlock(const uint8_t block[64])
 
 void Sha256::Update(const void *data, size_t len)
 {
+	if (len == 0 || data == nullptr)
+		return;
 	const uint8_t *p = static_cast<const uint8_t *>(data);
 	total_bytes_ += static_cast<uint64_t>(len);
 	if (buffer_len_ > 0) {
@@ -1109,6 +1189,31 @@ void Sha256::Update(const void *data, size_t len)
 		buffer_len_ = len;
 	}
 }
+
+void Sha256::FinalRaw(uint8_t out_digest[32])
+{
+	const uint64_t total_bits = total_bytes_ * 8u;
+	buffer_[buffer_len_++] = 0x80u;
+	if (buffer_len_ > 56u) {
+		std::memset(buffer_ + buffer_len_, 0, 64u - buffer_len_);
+		CompressBlock(buffer_);
+		buffer_len_ = 0;
+	}
+	std::memset(buffer_ + buffer_len_, 0, 56u - buffer_len_);
+	for (size_t i = 0; i < 8u; ++i)
+		buffer_[63u - i] = static_cast<uint8_t>((total_bits >> (i * 8u)) & 0xffu);
+	CompressBlock(buffer_);
+	buffer_len_ = 0;
+
+	for (size_t i = 0; i < 8u; ++i) {
+		out_digest[i * 4u] = static_cast<uint8_t>(state_[i] >> 24);
+		out_digest[i * 4u + 1u] = static_cast<uint8_t>(state_[i] >> 16);
+		out_digest[i * 4u + 2u] = static_cast<uint8_t>(state_[i] >> 8);
+		out_digest[i * 4u + 3u] = static_cast<uint8_t>(state_[i]);
+	}
+}
+
+#endif
 
 void Sha256::UpdateByte(uint8_t byte)
 {
@@ -1135,29 +1240,6 @@ void Sha256::UpdateLengthPrefixedString(const std::string &s)
 	UpdateU64LE(static_cast<uint64_t>(s.size()));
 	if (!s.empty())
 		Update(s.data(), s.size());
-}
-
-void Sha256::FinalRaw(uint8_t out_digest[32])
-{
-	const uint64_t total_bits = total_bytes_ * 8u;
-	buffer_[buffer_len_++] = 0x80u;
-	if (buffer_len_ > 56u) {
-		std::memset(buffer_ + buffer_len_, 0, 64u - buffer_len_);
-		CompressBlock(buffer_);
-		buffer_len_ = 0;
-	}
-	std::memset(buffer_ + buffer_len_, 0, 56u - buffer_len_);
-	for (size_t i = 0; i < 8u; ++i)
-		buffer_[63u - i] = static_cast<uint8_t>((total_bits >> (i * 8u)) & 0xffu);
-	CompressBlock(buffer_);
-	buffer_len_ = 0;
-
-	for (size_t i = 0; i < 8u; ++i) {
-		out_digest[i * 4u] = static_cast<uint8_t>(state_[i] >> 24);
-		out_digest[i * 4u + 1u] = static_cast<uint8_t>(state_[i] >> 16);
-		out_digest[i * 4u + 2u] = static_cast<uint8_t>(state_[i] >> 8);
-		out_digest[i * 4u + 3u] = static_cast<uint8_t>(state_[i]);
-	}
 }
 
 std::string Sha256::FinalHex()
@@ -1197,6 +1279,11 @@ bool Sha256File(const std::string &path,
 		SetError(error_out, "not a regular file: " + path);
 		return false;
 	}
+#if defined(__APPLE__)
+	(void)::fcntl(fd, F_RDAHEAD, 1);
+#elif defined(POSIX_FADV_SEQUENTIAL)
+	(void)::posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+#endif
 	Sha256 hasher;
 	std::vector<uint8_t> buf(kIoChunkBytes);
 	uint64_t total = 0;
@@ -2095,6 +2182,7 @@ bool VmSnapshotVerifyCompat(const SnapshotManifest &manifest,
 		expected_by_role[ed.role] = &ed;
 	}
 
+	std::vector<const DiskDescriptor *> expected_for_manifest(manifest.disks.size(), nullptr);
 	for (size_t i = 0; i < manifest.disks.size(); ++i) {
 		const DiskDescriptor &sd = manifest.disks[i];
 		std::map<std::string, const DiskDescriptor *>::const_iterator it =
@@ -2103,21 +2191,45 @@ bool VmSnapshotVerifyCompat(const SnapshotManifest &manifest,
 			SetError(error_out, "missing runtime disk for snapshot role '" + sd.role + "'");
 			return false;
 		}
-		const DiskDescriptor &ed = *it->second;
+		const DiskDescriptor *ed = it->second;
+		if (ed->sha256.empty() && ed->path.empty()) {
+			SetError(error_out, "runtime disk '" + ed->role + "' has neither sha256 nor path");
+			return false;
+		}
+		expected_for_manifest[i] = ed;
+	}
+
+	std::vector<uint64_t> hashed_sizes(manifest.disks.size(), 0);
+	std::vector<std::string> hashed_shas(manifest.disks.size());
+	std::vector<std::function<bool(std::string *)>> hash_tasks;
+	for (size_t i = 0; i < manifest.disks.size(); ++i) {
+		const DiskDescriptor *ed = expected_for_manifest[i];
+		if (!ed->sha256.empty())
+			continue;
+		std::string *sha_slot = &hashed_shas[i];
+		uint64_t *size_slot = &hashed_sizes[i];
+		hash_tasks.push_back([ed, sha_slot, size_slot](std::string *err) {
+			std::string hash_err;
+			if (!Sha256File(ed->path, sha_slot, size_slot, &hash_err)) {
+				SetError(err, "failed hashing runtime disk '" + ed->role +
+				              "' (" + ed->path + "): " + hash_err);
+				return false;
+			}
+			return true;
+		});
+	}
+	if (!RunParallelTasks(hash_tasks, error_out))
+		return false;
+
+	for (size_t i = 0; i < manifest.disks.size(); ++i) {
+		const DiskDescriptor &sd = manifest.disks[i];
+		const DiskDescriptor &ed = *expected_for_manifest[i];
 
 		uint64_t actual_size = ed.size_bytes;
 		std::string actual_sha = ToLowerAscii(ed.sha256);
 		if (actual_sha.empty()) {
-			if (ed.path.empty()) {
-				SetError(error_out, "runtime disk '" + ed.role + "' has neither sha256 nor path");
-				return false;
-			}
-			std::string hash_err;
-			if (!Sha256File(ed.path, &actual_sha, &actual_size, &hash_err)) {
-				SetError(error_out, "failed hashing runtime disk '" + ed.role +
-				                    "' (" + ed.path + "): " + hash_err);
-				return false;
-			}
+			actual_size = hashed_sizes[i];
+			actual_sha = hashed_shas[i];
 		}
 
 		if (sd.read_only != ed.read_only) {
@@ -2361,18 +2473,7 @@ bool VmSnapshotWriteBundle(const std::string &final_bundle_dir,
 		RemoveDirectoryRecursive(staging_dir);
 	};
 
-	// Write ram.bin
-	if (!WriteFileAtomicContents(JoinPath(staging_dir, kRamFilename),
-	                             input.ram_data, input.ram_size, error_out)) {
-		abort_staging();
-		return false;
-	}
-	m.ram_layout.ram.filename = kRamFilename;
-	m.ram_layout.ram.size_bytes = input.ram_size;
-	m.ram_layout.ram.payload_bytes = input.ram_size;
-	m.ram_layout.ram.sha256 = Sha256Hex(input.ram_data, input.ram_size);
-
-	// Write emu_lowmem.bin (optionally zero-padded to ram_page_size)
+	// Prepare emu_lowmem.bin buffer (optionally zero-padded to ram_page_size).
 	std::vector<uint8_t> emu_buf;
 	const uint8_t *emu_ptr = input.emu_lowmem_data;
 	size_t emu_file_size = input.emu_lowmem_size;
@@ -2382,118 +2483,154 @@ bool VmSnapshotWriteBundle(const std::string &final_bundle_dir,
 		std::memcpy(emu_buf.data(), input.emu_lowmem_data, input.emu_lowmem_size);
 		emu_ptr = emu_buf.data();
 	}
-	if (!WriteFileAtomicContents(JoinPath(staging_dir, kEmuLowmemFilename),
-	                             emu_ptr, emu_file_size, error_out)) {
-		abort_staging();
-		return false;
-	}
-	m.ram_layout.emu_lowmem.filename = kEmuLowmemFilename;
-	m.ram_layout.emu_lowmem.size_bytes = emu_file_size;
-	m.ram_layout.emu_lowmem.payload_bytes = input.emu_lowmem_size;
-	m.ram_layout.emu_lowmem.sha256 = Sha256Hex(emu_ptr, emu_file_size);
 
-	// Write nvram.bin
-	if (!WriteFileAtomicContents(JoinPath(staging_dir, kNvramFilename),
-	                             input.nvram_data, input.nvram_size, error_out)) {
-		abort_staging();
-		return false;
-	}
-	m.ram_layout.nvram.filename = kNvramFilename;
-	m.ram_layout.nvram.size_bytes = input.nvram_size;
-	m.ram_layout.nvram.payload_bytes = input.nvram_size;
-	m.ram_layout.nvram.sha256 = Sha256Hex(input.nvram_data, input.nvram_size);
-
-	// Write optional vram.bin
-	m.ram_layout.vram.filename = (input.vram_size > 0) ? kVramFilename : "";
-	m.ram_layout.vram.size_bytes = input.vram_size;
-	if (input.vram_size > 0) {
-		if (!WriteFileAtomicContents(JoinPath(staging_dir, kVramFilename),
-		                             input.vram_data, input.vram_size, error_out)) {
+	// Validate disk_clones and prepare staging subdirectories sequentially before
+	// launching parallel workers so directory creation and role checks stay deterministic.
+	std::set<std::string> seen_roles;
+	std::set<std::string> seen_rel_paths;
+	for (size_t j = 0; j < m.disks.size(); ++j)
+		seen_roles.insert(m.disks[j].role);
+	bool created_disks_dir = false;
+	std::vector<DiskDescriptor> cloned_disks(input.disk_clones.size());
+	for (size_t i = 0; i < input.disk_clones.size(); ++i) {
+		const DiskCloneSpec &spec = input.disk_clones[i];
+		if (spec.role.empty() || spec.src_host_path.empty()) {
+			SetError(error_out, "disk_clone entry missing role or src_host_path");
 			abort_staging();
 			return false;
 		}
-		m.ram_layout.vram.sha256 = Sha256Hex(input.vram_data, input.vram_size);
-	} else {
-		m.ram_layout.vram.sha256.clear();
-	}
-
-	// Write state.bin
-	if (!WriteFileAtomicContents(JoinPath(staging_dir, kStateFilename),
-	                             state_bytes.data(), state_bytes.size(), error_out)) {
-		abort_staging();
-		return false;
-	}
-	m.ram_layout.state.filename = kStateFilename;
-	m.ram_layout.state.size_bytes = state_bytes.size();
-	m.ram_layout.state.payload_bytes = state_bytes.size();
-	m.ram_layout.state.sha256 = Sha256Hex(state_bytes.data(), state_bytes.size());
-
-	// Clone optional writable mounted disks into staging_dir/disks/ before
-	// computing the canonical digest and writing manifest.json.
-	if (!input.disk_clones.empty()) {
-		bool created_disks_dir = false;
-		for (size_t i = 0; i < input.disk_clones.size(); ++i) {
-			const DiskCloneSpec &spec = input.disk_clones[i];
-			if (spec.role.empty() || spec.src_host_path.empty()) {
-				SetError(error_out, "disk_clone entry missing role or src_host_path");
+		if (!seen_roles.insert(spec.role).second) {
+			SetError(error_out, "duplicate disk role in snapshot: " + spec.role);
+			abort_staging();
+			return false;
+		}
+		cloned_disks[i].role = spec.role;
+		cloned_disks[i].read_only = spec.read_only;
+		cloned_disks[i].mounted = spec.mounted;
+		if (!spec.read_only && spec.mounted) {
+			if (!IsSafeBundleRelPath(spec.bundle_rel_path)) {
+				SetError(error_out, "unsafe disk_clone bundle_rel_path: " + spec.bundle_rel_path);
 				abort_staging();
 				return false;
 			}
-			for (size_t j = 0; j < m.disks.size(); ++j) {
-				if (m.disks[j].role == spec.role) {
-					SetError(error_out, "duplicate disk role in snapshot: " + spec.role);
-					abort_staging();
-					return false;
-				}
+			if (!seen_rel_paths.insert(spec.bundle_rel_path).second) {
+				SetError(error_out, "duplicate disk_clone bundle_rel_path in snapshot: " + spec.bundle_rel_path);
+				abort_staging();
+				return false;
 			}
+			if (!created_disks_dir) {
+				const std::string disks_dir = JoinPath(staging_dir, "disks");
+				if (::mkdir(disks_dir.c_str(), 0755) != 0 && errno != EEXIST) {
+					SetError(error_out, "mkdir(" + disks_dir + ") failed: " + ErrnoString(errno));
+					abort_staging();
+					return false;
+				}
+				created_disks_dir = true;
+			}
+			if (!EnsureParentDirs(staging_dir, spec.bundle_rel_path, error_out)) {
+				abort_staging();
+				return false;
+			}
+			cloned_disks[i].path = spec.bundle_rel_path;
+		} else {
+			cloned_disks[i].path = spec.src_host_path;
+		}
+	}
 
-			DiskDescriptor d;
-			d.role = spec.role;
-			d.read_only = spec.read_only;
-			d.mounted = spec.mounted;
+	std::string ram_sha, emu_sha, nvram_sha, vram_sha, state_sha;
+	std::vector<std::function<bool(std::string *)>> tasks;
+	tasks.reserve(6u + input.disk_clones.size());
 
-			if (!spec.read_only && spec.mounted) {
-				if (!IsSafeBundleRelPath(spec.bundle_rel_path)) {
-					SetError(error_out, "unsafe disk_clone bundle_rel_path: " + spec.bundle_rel_path);
-					abort_staging();
+	tasks.push_back([&staging_dir, &input](std::string *err) {
+		return WriteFileAtomicContents(JoinPath(staging_dir, kRamFilename),
+		                               input.ram_data, input.ram_size, err);
+	});
+	tasks.push_back([&input, &ram_sha](std::string *) {
+		ram_sha = Sha256Hex(input.ram_data, input.ram_size);
+		return true;
+	});
+	tasks.push_back([&staging_dir, emu_ptr, emu_file_size, &emu_sha](std::string *err) {
+		if (!WriteFileAtomicContents(JoinPath(staging_dir, kEmuLowmemFilename),
+		                             emu_ptr, emu_file_size, err))
+			return false;
+		emu_sha = Sha256Hex(emu_ptr, emu_file_size);
+		return true;
+	});
+	tasks.push_back([&staging_dir, &input, &nvram_sha](std::string *err) {
+		if (!WriteFileAtomicContents(JoinPath(staging_dir, kNvramFilename),
+		                             input.nvram_data, input.nvram_size, err))
+			return false;
+		nvram_sha = Sha256Hex(input.nvram_data, input.nvram_size);
+		return true;
+	});
+	if (input.vram_size > 0) {
+		tasks.push_back([&staging_dir, &input, &vram_sha](std::string *err) {
+			if (!WriteFileAtomicContents(JoinPath(staging_dir, kVramFilename),
+			                             input.vram_data, input.vram_size, err))
+				return false;
+			vram_sha = Sha256Hex(input.vram_data, input.vram_size);
+			return true;
+		});
+	}
+	tasks.push_back([&staging_dir, &state_bytes, &state_sha](std::string *err) {
+		if (!WriteFileAtomicContents(JoinPath(staging_dir, kStateFilename),
+		                             state_bytes.data(), state_bytes.size(), err))
+			return false;
+		state_sha = Sha256Hex(state_bytes.data(), state_bytes.size());
+		return true;
+	});
+
+	for (size_t i = 0; i < input.disk_clones.size(); ++i) {
+		const DiskCloneSpec *spec = &input.disk_clones[i];
+		DiskDescriptor *out = &cloned_disks[i];
+		tasks.push_back([&staging_dir, spec, out](std::string *err) {
+			if (!spec->read_only && spec->mounted) {
+				const std::string dst_path = JoinPath(staging_dir, spec->bundle_rel_path);
+				if (!VmSnapshotCloneDiskOrCopy(spec->src_host_path, dst_path, nullptr, err))
 					return false;
-				}
-				if (!created_disks_dir) {
-					const std::string disks_dir = JoinPath(staging_dir, "disks");
-					if (::mkdir(disks_dir.c_str(), 0755) != 0 && errno != EEXIST) {
-						SetError(error_out, "mkdir(" + disks_dir + ") failed: " + ErrnoString(errno));
-						abort_staging();
-						return false;
-					}
-					created_disks_dir = true;
-				}
-				if (!EnsureParentDirs(staging_dir, spec.bundle_rel_path, error_out)) {
-					abort_staging();
-					return false;
-				}
-				const std::string dst_path = JoinPath(staging_dir, spec.bundle_rel_path);
-				if (!VmSnapshotCloneDiskOrCopy(spec.src_host_path, dst_path, nullptr, error_out)) {
-					abort_staging();
-					return false;
-				}
 				// Golden bundled disk artifacts must remain immutable on disk; clone
 				// overlays make their own writable copies before booting.
 				(void)::chmod(dst_path.c_str(), 0444);
-				if (!Sha256File(dst_path, &d.sha256, &d.size_bytes, error_out)) {
-					abort_staging();
-					return false;
-				}
-				d.path = spec.bundle_rel_path;
-			} else {
-				if (!Sha256File(spec.src_host_path, &d.sha256, &d.size_bytes, error_out)) {
-					abort_staging();
-					return false;
-				}
-				d.path = spec.src_host_path;
+				return Sha256File(dst_path, &out->sha256, &out->size_bytes, err);
 			}
-			m.disks.push_back(std::move(d));
-		}
+			return Sha256File(spec->src_host_path, &out->sha256, &out->size_bytes, err);
+		});
 	}
+
+	if (!RunParallelTasks(tasks, error_out)) {
+		abort_staging();
+		return false;
+	}
+
+	m.ram_layout.ram.filename = kRamFilename;
+	m.ram_layout.ram.size_bytes = input.ram_size;
+	m.ram_layout.ram.payload_bytes = input.ram_size;
+	m.ram_layout.ram.sha256 = std::move(ram_sha);
+
+	m.ram_layout.emu_lowmem.filename = kEmuLowmemFilename;
+	m.ram_layout.emu_lowmem.size_bytes = emu_file_size;
+	m.ram_layout.emu_lowmem.payload_bytes = input.emu_lowmem_size;
+	m.ram_layout.emu_lowmem.sha256 = std::move(emu_sha);
+
+	m.ram_layout.nvram.filename = kNvramFilename;
+	m.ram_layout.nvram.size_bytes = input.nvram_size;
+	m.ram_layout.nvram.payload_bytes = input.nvram_size;
+	m.ram_layout.nvram.sha256 = std::move(nvram_sha);
+
+	m.ram_layout.vram.filename = (input.vram_size > 0) ? kVramFilename : "";
+	m.ram_layout.vram.size_bytes = input.vram_size;
+	if (input.vram_size > 0)
+		m.ram_layout.vram.sha256 = std::move(vram_sha);
+	else
+		m.ram_layout.vram.sha256.clear();
+
+	m.ram_layout.state.filename = kStateFilename;
+	m.ram_layout.state.size_bytes = state_bytes.size();
+	m.ram_layout.state.payload_bytes = state_bytes.size();
+	m.ram_layout.state.sha256 = std::move(state_sha);
+
+	for (size_t i = 0; i < cloned_disks.size(); ++i)
+		m.disks.push_back(std::move(cloned_disks[i]));
 
 	// Compute canonical snapshot digest and serialize manifest.json.
 	m.snapshot_digest = ComputeCanonicalSnapshotDigest(m);
@@ -2533,7 +2670,8 @@ bool VmSnapshotLoadManifest(const std::string &bundle_dir,
 bool VmSnapshotVerifyBundleIntegrity(const std::string &bundle_dir,
                                      SnapshotManifest *manifest_out,
                                      std::vector<TlvSection> *sections_out,
-                                     std::string *error_out)
+                                     std::string *error_out,
+                                     bool verify_bundled_disks)
 {
 	SnapshotManifest m;
 	if (!VmSnapshotLoadManifest(bundle_dir, &m, error_out))
@@ -2575,11 +2713,21 @@ bool VmSnapshotVerifyBundleIntegrity(const std::string &bundle_dir,
 		return false;
 	}
 
-	if (!VerifyFileMatchesRegion(bundle_dir, m.ram_layout.ram, "ram.bin", error_out) ||
-	    !VerifyFileMatchesRegion(bundle_dir, m.ram_layout.emu_lowmem, "emu_lowmem.bin", error_out) ||
-	    !VerifyFileMatchesRegion(bundle_dir, m.ram_layout.nvram, "nvram.bin", error_out) ||
-	    !VerifyFileMatchesRegion(bundle_dir, m.ram_layout.state, "state.bin", error_out))
-		return false;
+	std::vector<std::function<bool(std::string *)>> tasks;
+	tasks.reserve(5u + (verify_bundled_disks ? m.disks.size() : 0u));
+
+	tasks.push_back([&bundle_dir, &m](std::string *err) {
+		return VerifyFileMatchesRegion(bundle_dir, m.ram_layout.ram, "ram.bin", err);
+	});
+	tasks.push_back([&bundle_dir, &m](std::string *err) {
+		return VerifyFileMatchesRegion(bundle_dir, m.ram_layout.emu_lowmem, "emu_lowmem.bin", err);
+	});
+	tasks.push_back([&bundle_dir, &m](std::string *err) {
+		return VerifyFileMatchesRegion(bundle_dir, m.ram_layout.nvram, "nvram.bin", err);
+	});
+	tasks.push_back([&bundle_dir, &m](std::string *err) {
+		return VerifyFileMatchesRegion(bundle_dir, m.ram_layout.state, "state.bin", err);
+	});
 
 	if (m.ram_layout.vram.size_bytes > 0) {
 		RegionDescriptor vreg;
@@ -2587,33 +2735,44 @@ bool VmSnapshotVerifyBundleIntegrity(const std::string &bundle_dir,
 		vreg.size_bytes = m.ram_layout.vram.size_bytes;
 		vreg.payload_bytes = m.ram_layout.vram.size_bytes;
 		vreg.sha256 = m.ram_layout.vram.sha256;
-		if (!VerifyFileMatchesRegion(bundle_dir, vreg, "vram.bin", error_out))
-			return false;
+		tasks.push_back([&bundle_dir, vreg](std::string *err) {
+			return VerifyFileMatchesRegion(bundle_dir, vreg, "vram.bin", err);
+		});
 	}
 
-	// Verify any bundled disk images stored under disks/ inside the bundle.
+	// Verify any bundled disk images stored under disks/ inside the bundle
+	// unless caller explicitly skips redundant template copies (e.g. live
+	// emulator restore, which hashes every attached runtime disk directly).
 	for (size_t i = 0; i < m.disks.size(); ++i) {
-		const DiskDescriptor &d = m.disks[i];
-		if (d.path.compare(0, 6, "disks/") == 0) {
-			if (!IsSafeBundleRelPath(d.path)) {
-				SetError(error_out, "unsafe bundled disk path: " + d.path);
+		const DiskDescriptor *dp = &m.disks[i];
+		if (dp->path.compare(0, 6, "disks/") == 0) {
+			if (!IsSafeBundleRelPath(dp->path)) {
+				SetError(error_out, "unsafe bundled disk path: " + dp->path);
 				return false;
 			}
-			const std::string disk_full = JoinPath(bundle_dir, d.path);
-			std::string actual_sha;
-			uint64_t actual_size = 0;
-			if (!Sha256File(disk_full, &actual_sha, &actual_size, error_out))
-				return false;
-			if (actual_size != d.size_bytes) {
-				SetError(error_out, "bundled disk '" + d.role + "' size mismatch");
-				return false;
-			}
-			if (actual_sha != ToLowerAscii(d.sha256)) {
-				SetError(error_out, "bundled disk '" + d.role + "' sha256 mismatch");
-				return false;
+			if (verify_bundled_disks) {
+				tasks.push_back([&bundle_dir, dp](std::string *err) {
+					const std::string disk_full = JoinPath(bundle_dir, dp->path);
+					std::string actual_sha;
+					uint64_t actual_size = 0;
+					if (!Sha256File(disk_full, &actual_sha, &actual_size, err))
+						return false;
+					if (actual_size != dp->size_bytes) {
+						SetError(err, "bundled disk '" + dp->role + "' size mismatch");
+						return false;
+					}
+					if (actual_sha != ToLowerAscii(dp->sha256)) {
+						SetError(err, "bundled disk '" + dp->role + "' sha256 mismatch");
+						return false;
+					}
+					return true;
+				});
 			}
 		}
 	}
+
+	if (!RunParallelTasks(tasks, error_out))
+		return false;
 
 	std::vector<uint8_t> state_bytes;
 	if (!ReadWholeFile(JoinPath(bundle_dir, m.ram_layout.state.filename),
