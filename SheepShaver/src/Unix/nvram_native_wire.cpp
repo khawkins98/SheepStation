@@ -174,16 +174,45 @@ bool native_wire_bind(of_ci_context *ctx) {
     if(!enabled) {ns_ofci_shim_bind(ctx,of_ci_callback);return true;}
     return (ctx==context && ns_ofci_shim_bind_legacy_nvram(ctx,&ram,callback)) || refuse("shim bind");
 }
-bool native_wire_restore_active_bank() try {
+bool native_wire_save_banks(std::vector<uint8_t> *out) try {
+    if(!enabled) {
+        if(out) out->clear();
+        return true;
+    }
+    if(!out || bad || !owner_admitted || !owner.borrow()) {
+        return refuse("snapshot save on uninitialized/failed native wire");
+    }
+    if(owner.borrow()->phase()==DurableFlash::Phase::checkpoint) {
+        out->resize(parameter_bytes);
+        if(!owner.borrow()->checkpoint_copy(out->data())) {
+            return refuse("checkpoint copy for snapshot save");
+        }
+        return true;
+    }
+    auto snap=owner.snapshot();
+    if(!snap || snap->payload.size()!=parameter_payload_bytes) {
+        return refuse("firmware snapshot unavailable for snapshot save");
+    }
+    out->assign(snap->payload.begin()+context_digest_bytes,snap->payload.end());
+    return true;
+} catch(...) {return refuse("native wire save exception");}
+bool native_wire_restore_active_bank(const uint8_t *banks, size_t banks_len) try {
     if(!enabled) return true;
     if(bad || tramp_ofci_legacy_nvram_failed()) {
         return refuse("snapshot restore on failed native wire");
+    }
+    if(!banks || banks_len!=parameter_bytes) {
+        return refuse("missing/invalid Core99 native NVRAM snapshot banks");
     }
     if(!owner_admitted) {
         if(owner.open(options)!=Error::ok) return refuse("launch owner admission on restore");
         owner_admitted=true;
     }
     if(owner.borrow()->phase()==DurableFlash::Phase::firmware) {
+        Bytes bank_bytes(banks,banks+banks_len);
+        if(owner.borrow()->restore_banks_for_snapshot(bank_bytes)!=Error::ok) {
+            return refuse("restore Core99 flash banks on restore");
+        }
         if(owner.borrow()->seal_firmware()!=Error::ok) return refuse("firmware seal on restore");
     }
     if(!checkpoint && backing && backing_size && page_size) {

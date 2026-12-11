@@ -166,6 +166,11 @@ void ns_edp_redirect_reset_for_test(void);
 void ns_edp_redirect_activate(uint32_t live_edp, uint64_t vm_base_diff, uint8_t *live_host,
                               uint8_t *forge_host, uint8_t *forge_emu_host,
                               unsigned shadow_active);
+/* Snapshot-restore variant: live_edp page in restored RAM already contains post-activation
+ * contents, so re-arm redirect pointers WITHOUT seeding from stale forge words. */
+void ns_edp_redirect_restore_active(uint32_t live_edp, uint64_t vm_base_diff, uint8_t *live_host,
+                                    uint8_t *forge_host, uint8_t *forge_emu_host,
+                                    unsigned shadow_active);
 
 /* #1620 T4 DIAGNOSTIC OVERRIDE: NS_M18_EDP_REDIRECT_ALLOW_IPL_MIRROR=1 (default OFF).
  *

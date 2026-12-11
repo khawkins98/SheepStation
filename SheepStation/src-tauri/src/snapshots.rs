@@ -497,7 +497,8 @@ fn system_clonefile(src: &Path, dst: &Path) -> io::Result<()> {
         let dst_c = CString::new(dst.as_os_str().as_bytes())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         // SAFETY: both CStrings stay alive and NUL-terminated for the duration of the call.
-        if unsafe { clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) } == 0 {
+        const CLONE_NOFOLLOW: u32 = 0x0001;
+        if unsafe { clonefile(src_c.as_ptr(), dst_c.as_ptr(), CLONE_NOFOLLOW) } == 0 {
             return Ok(());
         }
         Err(io::Error::last_os_error())
@@ -667,10 +668,19 @@ pub fn prepare_restore_disk_overlays(
             return Err(err);
         }
         let src = bundle_dir.join(&rel_path);
-        if !src.is_file() {
+        let src_meta = fs::symlink_metadata(&src).map_err(|e| {
+            cleanup_created_overlays(&created);
+            format!(
+                "Snapshot disk for role '{}' is missing: {} ({})",
+                disk.role,
+                src.display(),
+                e
+            )
+        })?;
+        if src_meta.file_type().is_symlink() || !src_meta.is_file() {
             cleanup_created_overlays(&created);
             return Err(format!(
-                "Snapshot disk for role '{}' is missing: {}",
+                "Snapshot disk for role '{}' must be a regular file (symlinks are refused): {}",
                 disk.role,
                 src.display()
             ));
@@ -735,6 +745,7 @@ pub fn resolve_active_disk_target(
     primary_disk: Option<&str>,
     secondary_disk: Option<&str>,
     disk_paths: &[String],
+    writable_volume_paths: &[String],
     role: &str,
 ) -> Option<PathBuf> {
     let lower = role.to_ascii_lowercase();
@@ -746,10 +757,19 @@ pub fn resolve_active_disk_target(
             secondary_disk
         }
         _ => {
-            if let Some(idx_str) = lower
-                .strip_prefix("hle_disk_")
-                .or_else(|| lower.strip_prefix("disk"))
-            {
+            if let Some(idx_str) = lower.strip_prefix("hle_disk_") {
+                let idx = idx_str.parse::<usize>().ok()?;
+                writable_volume_paths
+                    .get(idx)
+                    .map(String::as_str)
+                    .or_else(|| {
+                        if writable_volume_paths.is_empty() && primary_disk.is_none() {
+                            disk_paths.get(idx).map(String::as_str)
+                        } else {
+                            None
+                        }
+                    })
+            } else if let Some(idx_str) = lower.strip_prefix("disk") {
                 idx_str
                     .parse::<usize>()
                     .ok()
@@ -791,6 +811,8 @@ pub struct RestoredDiskSwapGuard {
     overlays_dir: PathBuf,
     swapped: Vec<(PathBuf, Option<PathBuf>)>,
     unswapped_overlays: Vec<PathBuf>,
+    nvram_backup_dir: Option<PathBuf>,
+    nvram_backups: Vec<(PathBuf, PathBuf)>,
     committed: bool,
 }
 
@@ -803,13 +825,115 @@ impl RestoredDiskSwapGuard {
         primary_disk: Option<&str>,
         secondary_disk: Option<&str>,
         disk_paths: &[String],
+        writable_volume_paths: &[String],
     ) -> Result<Self, String> {
         let mut guard = Self {
             overlays_dir,
             swapped: Vec::new(),
             unswapped_overlays: Vec::new(),
+            nvram_backup_dir: None,
+            nvram_backups: Vec::new(),
             committed: false,
         };
+        let nvram_dir = mac_dir.join("nvram-state");
+        match fs::symlink_metadata(&nvram_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    for (_, overlay_path) in overlays {
+                        guard.unswapped_overlays.push(overlay_path);
+                    }
+                    return Err(format!(
+                        "Refusing restore: nvram-state is a symlink or non-directory at '{}'.",
+                        nvram_dir.display()
+                    ));
+                }
+                let nvram_bak_dir = guard
+                    .overlays_dir
+                    .join(format!("{}-nvram-rollback", instance_id));
+                if let Err(e) = fs::create_dir_all(&nvram_bak_dir) {
+                    for (_, overlay_path) in overlays {
+                        guard.unswapped_overlays.push(overlay_path);
+                    }
+                    return Err(format!(
+                        "Could not stage nvram-state rollback folder '{}': {}",
+                        nvram_bak_dir.display(),
+                        e
+                    ));
+                }
+                guard.nvram_backup_dir = Some(nvram_bak_dir.clone());
+                let entries = fs::read_dir(&nvram_dir).map_err(|e| {
+                    format!("Could not read nvram-state '{}': {}", nvram_dir.display(), e)
+                });
+                let entries = match entries {
+                    Ok(rd) => rd,
+                    Err(msg) => {
+                        for (_, overlay_path) in overlays {
+                            guard.unswapped_overlays.push(overlay_path);
+                        }
+                        return Err(msg);
+                    }
+                };
+                for entry in entries {
+                    let entry = match entry {
+                        Ok(e) => e,
+                        Err(e) => {
+                            for (_, overlay_path) in overlays {
+                                guard.unswapped_overlays.push(overlay_path);
+                            }
+                            return Err(format!("Could not scan nvram-state entry: {}", e));
+                        }
+                    };
+                    let orig = entry.path();
+                    let emeta = match fs::symlink_metadata(&orig) {
+                        Ok(m) => m,
+                        Err(e) => {
+                            for (_, overlay_path) in overlays {
+                                guard.unswapped_overlays.push(overlay_path);
+                            }
+                            return Err(format!(
+                                "Could not stat nvram-state file '{}': {}",
+                                orig.display(),
+                                e
+                            ));
+                        }
+                    };
+                    if emeta.file_type().is_symlink() {
+                        for (_, overlay_path) in overlays {
+                            guard.unswapped_overlays.push(overlay_path);
+                        }
+                        return Err(format!(
+                            "Refusing restore: nvram-state contains symlink '{}'.",
+                            orig.display()
+                        ));
+                    }
+                    if emeta.is_file() {
+                        let bak = nvram_bak_dir.join(entry.file_name());
+                        if let Err(e) = copy_file_exclusive(&orig, &bak) {
+                            for (_, overlay_path) in overlays {
+                                guard.unswapped_overlays.push(overlay_path);
+                            }
+                            return Err(format!(
+                                "Could not stage nvram-state backup for '{}': {}",
+                                orig.display(),
+                                e
+                            ));
+                        }
+                        guard.nvram_backups.push((orig, bak));
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                for (_, overlay_path) in overlays {
+                    guard.unswapped_overlays.push(overlay_path);
+                }
+                return Err(format!(
+                    "Could not inspect nvram-state '{}': {}",
+                    nvram_dir.display(),
+                    e
+                ));
+            }
+        }
         let mut used_targets: Vec<PathBuf> = Vec::new();
         for (idx, (role, overlay_path)) in overlays.into_iter().enumerate() {
             let Some(target) = resolve_active_disk_target(
@@ -817,6 +941,7 @@ impl RestoredDiskSwapGuard {
                 primary_disk,
                 secondary_disk,
                 disk_paths,
+                writable_volume_paths,
                 &role,
             ) else {
                 guard.unswapped_overlays.push(overlay_path);
@@ -832,21 +957,37 @@ impl RestoredDiskSwapGuard {
                     target.display()
                 ));
             }
-            let backup = if target.exists() {
-                let backup_path = guard
-                    .overlays_dir
-                    .join(format!("{}-rollback-{}.img", instance_id, idx));
-                fs::rename(&target, &backup_path).map_err(|e| {
-                    guard.unswapped_overlays.push(overlay_path.clone());
-                    format!(
-                        "Could not stage rollback backup of '{}': {}",
+            let backup = match fs::symlink_metadata(&target) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        guard.unswapped_overlays.push(overlay_path);
+                        return Err(format!(
+                            "Refusing to overwrite symlink or non-regular disk target '{}'.",
+                            target.display()
+                        ));
+                    }
+                    let backup_path = guard
+                        .overlays_dir
+                        .join(format!("{}-rollback-{}.img", instance_id, idx));
+                    fs::rename(&target, &backup_path).map_err(|e| {
+                        guard.unswapped_overlays.push(overlay_path.clone());
+                        format!(
+                            "Could not stage rollback backup of '{}': {}",
+                            target.display(),
+                            e
+                        )
+                    })?;
+                    Some(backup_path)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    guard.unswapped_overlays.push(overlay_path);
+                    return Err(format!(
+                        "Could not inspect disk target '{}': {}",
                         target.display(),
                         e
-                    )
-                })?;
-                Some(backup_path)
-            } else {
-                None
+                    ));
+                }
             };
             if let Err(err) = fs::rename(&overlay_path, &target) {
                 if let Some(ref b) = backup {
@@ -875,6 +1016,10 @@ impl RestoredDiskSwapGuard {
         for leftover in self.unswapped_overlays.drain(..) {
             let _ = fs::remove_file(leftover);
         }
+        self.nvram_backups.clear();
+        if let Some(dir) = self.nvram_backup_dir.take() {
+            let _ = fs::remove_dir_all(dir);
+        }
         let _ = fs::remove_dir(&self.overlays_dir);
     }
 }
@@ -889,6 +1034,12 @@ impl Drop for RestoredDiskSwapGuard {
             if let Some(b) = backup {
                 let _ = fs::rename(b, &target);
             }
+        }
+        for (orig, bak) in self.nvram_backups.drain(..) {
+            let _ = fs::rename(bak, orig);
+        }
+        if let Some(dir) = self.nvram_backup_dir.take() {
+            let _ = fs::remove_dir_all(dir);
         }
         for leftover in self.unswapped_overlays.drain(..) {
             let _ = fs::remove_file(leftover);
@@ -1203,7 +1354,11 @@ mod tests {
         let overlay = overlays_dir.join("inst-1-hd0.img");
         fs::write(&overlay, b"restored-from-snap").unwrap();
 
-        // Dropping without commit must restore the pre-restore disk byte-for-byte.
+        // Dropping without commit must restore pre-restore disk and nvram-state byte-for-byte.
+        let nvram_dir = mac_dir.join("nvram-state");
+        fs::create_dir_all(&nvram_dir).unwrap();
+        let nvram_state = nvram_dir.join("state.v1");
+        fs::write(&nvram_state, b"live-nvram-before-restore").unwrap();
         {
             let _guard = RestoredDiskSwapGuard::apply(
                 mac_dir,
@@ -1213,11 +1368,43 @@ mod tests {
                 Some(active.to_str().unwrap()),
                 None,
                 &[],
+                &[],
             )
             .unwrap();
             assert_eq!(fs::read(&active).unwrap(), b"restored-from-snap");
+            fs::write(&nvram_state, b"mutated-nvram-during-failed-restore").unwrap();
         }
         assert_eq!(fs::read(&active).unwrap(), b"live-before-restore");
+        assert_eq!(fs::read(&nvram_state).unwrap(), b"live-nvram-before-restore");
+
+        // NewWorld Work Disk (`hle_disk_0`) resolves to writable_volumes without colliding with ata0 (`system.dsk`).
+        fs::create_dir_all(&overlays_dir).unwrap();
+        let work_disk = mac_dir.join("work.dsk");
+        fs::write(&work_disk, b"live-work-disk").unwrap();
+        let ata0_overlay = overlays_dir.join("inst-wd-ata0.img");
+        let hle0_overlay = overlays_dir.join("inst-wd-hle0.img");
+        fs::write(&ata0_overlay, b"snap-ata0").unwrap();
+        fs::write(&hle0_overlay, b"snap-work").unwrap();
+        {
+            let _guard = RestoredDiskSwapGuard::apply(
+                mac_dir,
+                overlays_dir.clone(),
+                "inst-wd",
+                vec![
+                    ("ata0".to_string(), ata0_overlay),
+                    ("hle_disk_0".to_string(), hle0_overlay),
+                ],
+                Some(active.to_str().unwrap()),
+                None,
+                &[active.to_string_lossy().to_string()],
+                &[work_disk.to_string_lossy().to_string()],
+            )
+            .unwrap();
+            assert_eq!(fs::read(&active).unwrap(), b"snap-ata0");
+            assert_eq!(fs::read(&work_disk).unwrap(), b"snap-work");
+        }
+        assert_eq!(fs::read(&active).unwrap(), b"live-before-restore");
+        assert_eq!(fs::read(&work_disk).unwrap(), b"live-work-disk");
 
         // Unknown/unmapped writable roles must fail closed and leave active disk untouched.
         fs::create_dir_all(&overlays_dir).unwrap();
@@ -1230,6 +1417,7 @@ mod tests {
             vec![("usb_msd0".to_string(), unknown_overlay)],
             Some(active.to_str().unwrap()),
             None,
+            &[],
             &[],
         )
         .is_err());
@@ -1247,11 +1435,58 @@ mod tests {
             Some(active.to_str().unwrap()),
             None,
             &[],
+            &[],
         )
         .unwrap();
         guard.commit();
         assert_eq!(fs::read(&active).unwrap(), b"restored-committed");
         assert!(!overlays_dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_refuses_symlinks_in_bundle_and_active_target() {
+        use std::os::unix::fs::symlink;
+        let tmp = TempDir::new("symlink-refuse");
+        let root = snapshots_root(tmp.path());
+        fs::create_dir_all(&root).unwrap();
+        let outside = tmp.path().join("outside-secret.img");
+        fs::write(&outside, b"secret-bytes").unwrap();
+
+        let disk_entry = SnapshotDisk {
+            role: "ata0".to_string(),
+            path: "disks/ata0.img".to_string(),
+            size_bytes: 12,
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string(),
+            read_only: false,
+            mounted: true,
+        };
+        let manifest = sample_manifest("uuid-sym", 1_750_000_000_000, vec![disk_entry]);
+        let bundle = write_bundle(&root, "snap-symlink", &manifest);
+        fs::create_dir_all(bundle.join("disks")).unwrap();
+        symlink(&outside, bundle.join("disks/ata0.img")).unwrap();
+
+        let overlays_dir = restore_overlays_dir(tmp.path());
+        assert!(prepare_restore_disk_overlays(&bundle, &overlays_dir, "inst-sym").is_err());
+
+        // Also refuse overwriting a symlink active target in RestoredDiskSwapGuard.
+        fs::create_dir_all(&overlays_dir).unwrap();
+        let real_overlay = overlays_dir.join("inst-sym-ata0.img");
+        fs::write(&real_overlay, b"overlay").unwrap();
+        let symlink_target = tmp.path().join("system.dsk");
+        symlink(&outside, &symlink_target).unwrap();
+        assert!(RestoredDiskSwapGuard::apply(
+            tmp.path(),
+            overlays_dir,
+            "inst-sym",
+            vec![("ata0".to_string(), real_overlay)],
+            Some(symlink_target.to_str().unwrap()),
+            None,
+            &[],
+            &[],
+        )
+        .is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"secret-bytes");
     }
 
     #[test]

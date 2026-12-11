@@ -8314,6 +8314,8 @@ static int redraw_func(void *arg)
 void video_set_dirty_area(int x, int y, int w, int h)
 {
 #ifdef ENABLE_VOSF
+	if (!drv)
+		return;
 	const VIDEO_MODE &mode = drv->mode;
 	const unsigned screen_width = VIDEO_MODE_X;
 	const unsigned screen_height = VIDEO_MODE_Y;

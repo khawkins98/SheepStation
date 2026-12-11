@@ -3495,6 +3495,7 @@ static const NsVmSleepOps k_vm_sleep_ops = {
 	vm_sleep_wait_if_active_sched,
 	vm_sleep_wait_if_active_ms,
 	ss_snapshot_save_to_bundle,
+	ss_snapshot_get_restore_status,
 };
 
 /* mode=clamp freeze detector: stamps the host clock every ~0.5 ms (guest_clock.h, THE RULE).

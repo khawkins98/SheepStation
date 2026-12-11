@@ -899,7 +899,10 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 	if (mode_i >= 0 && mode_i < NS_VMODES_CAPACITY && VModes[mode_i].viType != DIS_INVALID) {
 		cur_mode = mode_i;
 		if (cur_mode != old_mode) {
-			(void)VideoSwitchToCurrentModeForSnapshot();
+			if (!VideoSwitchToCurrentModeForSnapshot()) {
+				if (err) *err = "VideoSwitchToCurrentModeForSnapshot failed";
+				return false;
+			}
 		}
 	}
 	screen_base = sbase;
@@ -954,6 +957,9 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 			}
 		}
 	} else {
+		if (audio_open) {
+			AudioExit();
+		}
 		AudioStatus.sample_rate = sr;
 		AudioStatus.sample_size = ss;
 		AudioStatus.channels = ch;
@@ -1272,6 +1278,10 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 		}
 	}
 
+	std::vector<uint8_t> native_nvram_banks;
+	if (!ns_nvram::native_wire_save_banks(&native_nvram_banks))
+		return fail("failed to capture Core99 native NVRAM flash banks");
+
 	input.state_sections.emplace_back(SectionId::kCpuPpc, 1u, std::move(cpu_payload));
 	input.state_sections.emplace_back(SectionId::kMmuState, 1u, std::move(mmu_payload));
 	input.state_sections.emplace_back(SectionId::kNkPk, 1u, std::move(pk_payload));
@@ -1279,6 +1289,9 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	input.state_sections.emplace_back(SectionId::kDevices, 1u, std::move(devices_payload));
 	input.state_sections.emplace_back(SectionId::kHleDrivers, 1u, std::move(hle_payload));
 	input.state_sections.emplace_back(SectionId::kStorageMeta, 1u, std::move(storage_payload));
+	if (!native_nvram_banks.empty()) {
+		input.state_sections.emplace_back(SectionId::kNativeNvram, 1u, std::move(native_nvram_banks));
+	}
 
 	SnapshotManifest written;
 	std::string write_err;
@@ -1307,17 +1320,28 @@ static bool SaveSnapshotInternal(const char *output_dir, int clock_policy_mode,
 	return true;
 }
 
-static const TlvSection *RequireSection(const std::vector<TlvSection> &sections,
-                                        SectionId id, std::string *err)
+static const TlvSection *FindSection(const std::vector<TlvSection> &sections,
+                                      SectionId id)
 {
 	for (const auto &s : sections) {
 		if (s.id == id)
 			return &s;
 	}
+	return nullptr;
+}
+
+static const TlvSection *RequireSection(const std::vector<TlvSection> &sections,
+                                        SectionId id, std::string *err)
+{
+	if (const TlvSection *s = FindSection(sections, id))
+		return s;
 	if (err)
 		*err = std::string("missing required TLV section: ") + SectionIdName(id);
 	return nullptr;
 }
+
+static std::atomic<bool> g_was_restore_launch{false};
+static std::atomic<bool> g_restore_completed{false};
 
 } // namespace
 
@@ -1348,6 +1372,8 @@ extern "C" void ss_snapshot_configure_from_cli_and_env(const char *cli_restore_d
 {
 	g_cfg = RuntimeSnapshotConfig();
 	g_restore = LoadedRestoreBundle();
+	g_was_restore_launch.store(false, std::memory_order_release);
+	g_restore_completed.store(false, std::memory_order_release);
 
 	const char *chosen = nullptr;
 	if (cli_restore_dir && cli_restore_dir[0] != '\0') {
@@ -1361,6 +1387,7 @@ extern "C" void ss_snapshot_configure_from_cli_and_env(const char *cli_restore_d
 		return;
 
 	g_cfg.restoring = true;
+	g_was_restore_launch.store(true, std::memory_order_release);
 	g_cfg.restore_dir = chosen;
 
 	const char *mmap_env = getenv("NS_SNAPSHOT_RAM_MMAP");
@@ -1625,7 +1652,11 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		memcpy(XPRAM, nvram_bytes.data(), XPRAM_SIZE);
 		if (g_host.last_xpram && g_host.last_xpram_size == (size_t)XPRAM_SIZE)
 			memcpy(g_host.last_xpram, XPRAM, XPRAM_SIZE);
-		if (!ns_nvram::native_wire_restore_active_bank())
+		const TlvSection *native_nvram_sec =
+		    FindSection(g_restore.sections, SectionId::kNativeNvram);
+		const uint8_t *nbanks = native_nvram_sec ? native_nvram_sec->payload.data() : nullptr;
+		const size_t nlen = native_nvram_sec ? native_nvram_sec->payload.size() : 0u;
+		if (!ns_nvram::native_wire_restore_active_bank(nbanks, nlen))
 			return fail_restore("native NVRAM wire restore failed");
 	}
 
@@ -1826,6 +1857,7 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		return fail_restore("failed to start post-restore runtime producers/threads");
 
 	audio_set_vm_sleep_quiet(false);
+	g_restore_completed.store(true, std::memory_order_release);
 	if (entry_pc_out)
 		*entry_pc_out = ss_ppc_cpu_current_pc();
 	return true;
@@ -1835,4 +1867,12 @@ extern "C" bool ss_snapshot_save_to_bundle(const char *output_dir, int clock_pol
                                            char *json_out, size_t json_cap)
 {
 	return SaveSnapshotInternal(output_dir, clock_policy_mode, false, json_out, json_cap);
+}
+
+extern "C" void ss_snapshot_get_restore_status(bool *restoring_out, bool *completed_out)
+{
+	if (restoring_out)
+		*restoring_out = g_was_restore_launch.load(std::memory_order_acquire);
+	if (completed_out)
+		*completed_out = g_restore_completed.load(std::memory_order_acquire);
 }

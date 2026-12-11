@@ -977,6 +977,7 @@ const char *SectionIdName(SectionId id)
 	case SectionId::kDevices: return "DEVICES";
 	case SectionId::kHleDrivers: return "HLE_DRIVERS";
 	case SectionId::kStorageMeta: return "STORAGE_META";
+	case SectionId::kNativeNvram: return "NATIVE_NVRAM";
 	}
 	return "UNKNOWN";
 }
@@ -984,7 +985,7 @@ const char *SectionIdName(SectionId id)
 bool IsKnownSectionId(uint32_t raw_id)
 {
 	return raw_id >= static_cast<uint32_t>(SectionId::kCpuPpc) &&
-	       raw_id <= static_cast<uint32_t>(SectionId::kStorageMeta);
+	       raw_id <= static_cast<uint32_t>(SectionId::kNativeNvram);
 }
 
 const char *ClockPolicyModeName(ClockPolicyMode mode)

@@ -340,6 +340,31 @@ Error DurableFlash::reopen_firmware_from_checkpoint() {
     phase_ = Phase::firmware;
     return Error::ok;
 }
+Error DurableFlash::restore_banks_for_snapshot(const Bytes &banks) {
+    if (phase_ == Phase::faulted) return Error::indeterminate;
+    if (phase_ != Phase::firmware || !owned_ || active_ || firmware_active_)
+        return Error::conflict;
+    if (banks.size() != parameter_bytes)
+        return Error::invalid;
+    ns_nvram_firmware_txn::Selection selected;
+    if (ns_nvram_firmware_txn::select(banks, selected) != ns_nvram_firmware_txn::Result::ok &&
+        !(erased_diagnostic_ && erased_banks(banks))) {
+        phase_ = Phase::faulted;
+        return Error::invalid;
+    }
+    auto snapshot = store_.snapshot();
+    if (!snapshot) {
+        phase_ = Phase::faulted;
+        return Error::indeterminate;
+    }
+    Error error = store_.commit(snapshot->generation, bind_context(banks));
+    if (error != Error::ok) {
+        phase_ = Phase::faulted;
+        return error;
+    }
+    attach(banks);
+    return Error::ok;
+}
 MicronFlash::Result DurableFlash::checkpoint_read(uint32_t off, uint8_t &out) const {
     if (phase_ != Phase::checkpoint || off < bank_start || off-bank_start >= parameter_bytes)
         return MicronFlash::Result::range;

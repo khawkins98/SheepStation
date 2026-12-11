@@ -41,6 +41,7 @@ enum class SectionId : uint32_t {
 	kDevices = 5u,
 	kHleDrivers = 6u,
 	kStorageMeta = 7u,
+	kNativeNvram = 8u,
 };
 
 const char *SectionIdName(SectionId id);

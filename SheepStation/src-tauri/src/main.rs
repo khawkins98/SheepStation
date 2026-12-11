@@ -7324,9 +7324,6 @@ fn ensure_rpc(running: &mut HashMap<String, RunningVm>, id: &str) -> Result<(), 
     let vm_dir = vm::vm_dir_for(id);
     match rpc_client::RpcClient::connect_from_vm(&vm_dir) {
         Ok(client) => {
-            if let Some(guard) = vm.pending_restore_swap_guard.take() {
-                guard.commit();
-            }
             vm.rpc = Some(client);
             Ok(())
         }
@@ -9487,12 +9484,16 @@ fn restore_vm_snapshot(
 
     // Clone writable snapshot disk images via CoW into independent active disk files before
     // launch so the golden snapshot bundle is never mutated or shared between sessions.
-    let swap_guard = if clone_disks.unwrap_or(true) {
+    let swap_guard = {
         let overlays_dir = snapshots::restore_overlays_dir(&mac_dir);
         let instance_id = snapshots::allocate_instance_id();
-        let overlays =
-            snapshots::prepare_restore_disk_overlays(&bundle_dir, &overlays_dir, &instance_id)?;
-        if overlays.is_empty() {
+        let overlays = if clone_disks.unwrap_or(true) {
+            snapshots::prepare_restore_disk_overlays(&bundle_dir, &overlays_dir, &instance_id)?
+        } else {
+            Vec::new()
+        };
+        let has_nvram_state = std::fs::symlink_metadata(mac_dir.join("nvram-state")).is_ok();
+        if overlays.is_empty() && !has_nvram_state {
             None
         } else {
             let primary_disk = profile
@@ -9503,6 +9504,17 @@ fn restore_vm_snapshot(
                 .exchange_disk
                 .as_deref()
                 .or_else(|| profile.disk_paths.get(1).map(String::as_str));
+            let mut writable_volume_paths: Vec<String> = Vec::new();
+            if let Some(first) = first_launch_writable_volume(&mac_dir, &profile) {
+                writable_volume_paths.push(first.path.clone());
+            }
+            for vol in &profile.writable_volumes {
+                if volume_attachable_at_launch(&mac_dir, vol)
+                    && !writable_volume_paths.contains(&vol.path)
+                {
+                    writable_volume_paths.push(vol.path.clone());
+                }
+            }
             Some(snapshots::RestoredDiskSwapGuard::apply(
                 &mac_dir,
                 overlays_dir,
@@ -9511,10 +9523,9 @@ fn restore_vm_snapshot(
                 primary_disk,
                 secondary_disk,
                 &profile.disk_paths,
+                &writable_volume_paths,
             )?)
         }
-    } else {
-        None
     };
 
     if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
@@ -9547,26 +9558,63 @@ fn restore_vm_snapshot(
     drop(running);
 
     if has_swap_guard {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {
             let (outcome, reaped_threads) = {
                 let mut running = state.running.lock().map_err(|e| e.to_string())?;
-                let (_, threads) =
+                let (_, mut threads) =
                     refresh_running_vms_collecting(&mut running, &state.inspector);
-                if !running.contains_key(&id) {
-                    (Some(Err("Snapshot restore failed during Mac startup".to_string())), threads)
+                let mut step_outcome: Option<Result<(), String>> = if !running.contains_key(&id) {
+                    Some(Err("Snapshot restore failed during Mac startup".to_string()))
                 } else if ensure_rpc(&mut running, &id).is_ok() {
-                    (Some(Ok(())), threads)
-                } else if std::time::Instant::now() >= deadline {
-                    if let Some(vm) = running.get_mut(&id) {
-                        if let Some(guard) = vm.pending_restore_swap_guard.take() {
-                            guard.commit();
+                    let status_res = running
+                        .get_mut(&id)
+                        .and_then(|vm| vm.rpc.as_mut())
+                        .map(|client| client.get_snapshot_status());
+                    match status_res {
+                        Some(Ok(st)) if !st.restoring || st.restore_completed => {
+                            if let Some(vm) = running.get_mut(&id) {
+                                if let Some(guard) = vm.pending_restore_swap_guard.take() {
+                                    guard.commit();
+                                }
+                            }
+                            Some(Ok(()))
                         }
+                        Some(Err(_)) => {
+                            if let Some(vm) = running.get_mut(&id) {
+                                vm.rpc = None;
+                            }
+                            None
+                        }
+                        _ => None,
                     }
-                    (Some(Ok(())), threads)
                 } else {
-                    (None, threads)
+                    None
+                };
+                if step_outcome.is_none() && std::time::Instant::now() >= deadline {
+                    if let Some(mut vm) = running.remove(&id) {
+                        vm.thumbnail_stop.stop();
+                        let _ = vm.child.kill();
+                        let _ = vm.child.wait();
+                        for th in [
+                            vm.reader_thread.take(),
+                            vm.event_thread.take(),
+                            vm.thumbnail_thread.take(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            threads.push(th);
+                        }
+                        // Dropping `vm` after child exit rolls back disk overlays & nvram-state.
+                        drop(vm);
+                    }
+                    step_outcome = Some(Err(
+                        "Snapshot restore timed out before the Mac finished restoring; pre-restore disks and NVRAM were restored."
+                            .to_string(),
+                    ));
                 }
+                (step_outcome, threads)
             };
             join_reaped_threads(reaped_threads);
             if let Some(res) = outcome {

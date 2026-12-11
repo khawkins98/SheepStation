@@ -24,6 +24,7 @@ struct NsVmSleepOps {
 	void (*wait_if_active_ms)(uint32_t ms);
 	bool (*save_snapshot)(const char *output_dir, int clock_policy_mode,
 	                      char *json_out, size_t json_cap);
+	void (*snapshot_restore_status)(bool *restoring_out, bool *completed_out);
 };
 
 inline std::atomic<uint32_t> &ns_vm_sleep_requested_word(void)
@@ -122,6 +123,20 @@ inline bool ss_vm_snapshot_save(const char *output_dir, int clock_policy_mode,
 		return false;
 	}
 	return ops->save_snapshot(output_dir, clock_policy_mode, json_out, json_cap);
+}
+
+inline void ss_vm_snapshot_restore_status(bool *restoring_out, bool *completed_out)
+{
+	const NsVmSleepOps *ops =
+	    ns_vm_sleep_ops_slot().load(std::memory_order_acquire);
+	if (ops && ops->snapshot_restore_status) {
+		ops->snapshot_restore_status(restoring_out, completed_out);
+		return;
+	}
+	if (restoring_out)
+		*restoring_out = false;
+	if (completed_out)
+		*completed_out = false;
 }
 
 #endif /* VM_SLEEP_H */

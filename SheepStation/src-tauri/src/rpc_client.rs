@@ -68,6 +68,7 @@ pub const METHOD_YIELD_ACTIVATION: i32 = 63;
 #[allow(dead_code)]
 pub const METHOD_SYNC_GUEST_NAME: i32 = 64;
 pub const METHOD_SAVE_SNAPSHOT: i32 = 65;
+pub const METHOD_GET_SNAPSHOT_STATUS: i32 = 66;
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
@@ -108,6 +109,12 @@ pub struct SaveSnapshotReply {
     pub path: String,
     pub snapshot_uuid: String,
     pub snapshot_digest: String,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct SnapshotStatusReply {
+    pub restoring: bool,
+    pub restore_completed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -444,6 +451,12 @@ impl RpcClient {
             let raw = client.read_string_reply()?;
             parse_save_snapshot_reply(&raw)
         })
+    }
+
+    pub fn get_snapshot_status(&mut self) -> Result<SnapshotStatusReply, String> {
+        let raw = self.invoke_get_string(METHOD_GET_SNAPSHOT_STATUS)?;
+        serde_json::from_str::<SnapshotStatusReply>(&raw)
+            .map_err(|e| format!("Invalid snapshot status JSON: {}", e))
     }
 
     #[allow(dead_code)]

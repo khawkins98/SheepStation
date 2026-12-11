@@ -98,6 +98,7 @@ public:
     // the on-disk Store and bank selection without dropping owner locks; any
     // mismatch or corruption transitions to Phase::faulted instead of guessing.
     Error reopen_firmware_from_checkpoint();
+    Error restore_banks_for_snapshot(const Bytes &banks);
     MicronFlash::Result checkpoint_read(uint32_t, uint8_t &) const;
     MicronFlash::Result checkpoint_write(uint32_t, uint8_t, bool &changed);
     bool checkpoint_array() const;

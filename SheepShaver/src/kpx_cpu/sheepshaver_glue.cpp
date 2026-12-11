@@ -24491,7 +24491,8 @@ static void ss_restore_exc_from(const SsExcCoreSnapshot *in)
 
 extern "C" int ss_ppc_cpu_execute_depth(void)
 {
-	return ppc_cpu ? ppc_cpu->current_execute_depth() : 0;
+	NsCpuRef cpu;
+	return cpu ? cpu->current_execute_depth() : 0;
 }
 
 extern "C" void ss_ppc_cpu_set_preexec_resave(bool active)
@@ -24501,17 +24502,19 @@ extern "C" void ss_ppc_cpu_set_preexec_resave(bool active)
 
 extern "C" uint32_t ss_ppc_cpu_current_pc(void)
 {
-	return ppc_cpu ? ppc_cpu->get_register(powerpc_registers::PC).i : 0u;
+	NsCpuRef cpu;
+	return cpu ? cpu->get_register(powerpc_registers::PC).i : 0u;
 }
 
 extern "C" bool ss_ppc_cpu_capture_struct(SsPpcCpuSnapshot *out)
 {
-	if (!ppc_cpu || !out)
+	NsCpuRef cpu;
+	if (!cpu || !out)
 		return false;
 	/* Refuse capture inside an active HLE handler scope or nested execute(). */
 	if (ns_xlate_hle_scope != 0u)
 		return false;
-	if (!ppc_cpu->ss_snapshot_capture_cpu(out))
+	if (!cpu->ss_snapshot_capture_cpu(out))
 		return false;
 
 	if (VirtClockReady(&g_virt_clock)) {
@@ -24540,9 +24543,10 @@ extern "C" bool ss_ppc_cpu_capture_struct(SsPpcCpuSnapshot *out)
 
 extern "C" bool ss_ppc_cpu_restore_struct(const SsPpcCpuSnapshot *in)
 {
-	if (!ppc_cpu || !in || !ss_snapshot_cpu_validate(in))
+	NsCpuRef cpu;
+	if (!cpu || !in || !ss_snapshot_cpu_validate(in))
 		return false;
-	if (!ppc_cpu->ss_snapshot_restore_cpu(in))
+	if (!cpu->ss_snapshot_restore_cpu(in))
 		return false;
 
 	if (VirtClockReady(&g_virt_clock)) {
@@ -24644,8 +24648,11 @@ extern "C" bool ss_mmu_restore_struct(const SsMmuSnapshot *in)
 	 * cold-rebuild directly from the restored HTAB/BAT/SR/MSR state. */
 	if (ns_xlate_armed)
 		ns_xlate_flush("snapshot-restore");
-	if (ppc_cpu)
-		ppc_cpu->invalidate_cache();
+	{
+		NsCpuRef cpu;
+		if (cpu)
+			cpu->invalidate_cache();
+	}
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 	ppc_jit_aarch64_flush();
 #endif
@@ -24807,12 +24814,13 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 	ns_m18_sysinfo_published = (flags & (1u << 13)) != 0;
 	g_ns_trampoline_processor_info = proc_info;
 
-	if (MachineProfileIsNewWorld() && ppc_cpu) {
+	NsCpuRef cpu;
+	if (MachineProfileIsNewWorld() && cpu) {
 		// 1. Re-notify non-identity DBAT host VM aliases (DBAT0L..DBAT3U -> SPR 536..543;
 		//    send lower before upper per pair so s_bat[batl] is ready when upper fires)
 		for (int p = 0; p < 4; ++p) {
-			ns_m18_bat_arena_notify_bat(537u + (uint32)(2 * p), ppc_cpu->bat_reg(8 + 2 * p + 1));
-			ns_m18_bat_arena_notify_bat(536u + (uint32)(2 * p), ppc_cpu->bat_reg(8 + 2 * p));
+			ns_m18_bat_arena_notify_bat(537u + (uint32)(2 * p), cpu->bat_reg(8 + 2 * p + 1));
+			ns_m18_bat_arena_notify_bat(536u + (uint32)(2 * p), cpu->bat_reg(8 + 2 * p));
 		}
 
 		// 2. Propagate restore-phase kernel regions (sub-KDP, HTAB, pgdesc) into NATMEM_EMU
@@ -24856,7 +24864,7 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 			g_ns_irp_alias_done = false;
 			ns_irp_redirect_live_irp = 0;
 			ns_irp_redirect_note_reset();
-			ns_m18_irp_alias(ppc_cpu->sdr1_reg());
+			ns_m18_irp_alias(cpu->sdr1_reg());
 		}
 		ns_kdp_inforec_alias_live_kdp = kdp_inforec_kdp;
 		if (edp_live != 0) {
@@ -24867,14 +24875,14 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 			uint8 *forge_emu_host = ns_m18_natmem_emu_base
 			    ? (uint8 *)(uintptr_t)(ns_m18_natmem_emu_base + 0x68fff000u)
 			    : NULL;
-			ns_edp_redirect_activate(edp_live, (uint64_t)VMBaseDiff, live_host, forge_host,
-			                         forge_emu_host, ns_m18_vm_shadow_active_flag != 0);
+			ns_edp_redirect_restore_active(edp_live, (uint64_t)VMBaseDiff, live_host, forge_host,
+			                               forge_emu_host, ns_m18_vm_shadow_active_flag != 0);
 		}
 
 		ns_xlate_edp_route_changed();
 		if (ns_xlate_armed)
 			ns_xlate_flush("snapshot-restore");
-		ppc_cpu->invalidate_cache();
+		cpu->invalidate_cache();
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 		ppc_jit_aarch64_flush();
 #endif
