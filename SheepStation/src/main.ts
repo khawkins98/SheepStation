@@ -329,6 +329,7 @@ const sleepingVmIds: Set<string> = new Set();
 const snapshotsByVm = new Map<string, SnapshotSummary[]>();
 const snapshotsLoadedForVm = new Set<string>();
 const snapshotBusyByVm = new Map<string, string>();
+const snapshotRaiseLibraryOnError = new Set<string>();
 const snapshotResyncRtcByVm = new Map<string, boolean>();
 const sdl3HostAudioQuietByVm = new Map<string, boolean>();
 const sdl3FullscreenByVm = new Map<string, boolean>();
@@ -3862,9 +3863,11 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       return;
     }
     case "mac.savesnapshot":
+      snapshotRaiseLibraryOnError.add(vmId);
       triggerVmAction("save-snapshot", vmId);
       return;
     case "mac.suspend":
+      snapshotRaiseLibraryOnError.add(vmId);
       triggerVmAction("suspend-to-disk", vmId);
       return;
     case "mac.forcestop": {
@@ -4044,6 +4047,7 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
       break;
     case "hibernate_requested":
       if (!snapshotBusyByVm.has(id)) {
+        snapshotRaiseLibraryOnError.add(id);
         triggerVmAction("suspend-to-disk", id);
       }
       break;
@@ -5988,9 +5992,12 @@ async function handleAction(e: Event) {
         showToast("Snapshot saved.", "success", 4000);
       } catch (err) {
         console.error("Failed to save snapshot:", err);
-        await bringLibraryWindowToFront().catch(() => {});
+        if (snapshotRaiseLibraryOnError.has(id)) {
+          await bringLibraryWindowToFront().catch(() => {});
+        }
         showToast(formatSnapshotActionError("save", err), "error", 6000);
       } finally {
+        snapshotRaiseLibraryOnError.delete(id);
         snapshotBusyByVm.delete(id);
         render();
         void syncSdl3ChromeForVm(id);
@@ -6011,9 +6018,12 @@ async function handleAction(e: Event) {
         showToast("Mac suspended to disk.", "success", 4000);
       } catch (err) {
         console.error("Failed to suspend Mac:", err);
-        await bringLibraryWindowToFront().catch(() => {});
+        if (snapshotRaiseLibraryOnError.has(id)) {
+          await bringLibraryWindowToFront().catch(() => {});
+        }
         showToast(formatSnapshotActionError("suspend", err), "error", 6000);
       } finally {
+        snapshotRaiseLibraryOnError.delete(id);
         snapshotBusyByVm.delete(id);
         render();
         void syncSdl3ChromeForVm(id);
@@ -6071,7 +6081,7 @@ async function handleAction(e: Event) {
         showToast("Snapshot deleted.", "info", 3500);
       } catch (err) {
         console.error("Failed to delete snapshot:", err);
-        showToast(`Couldn't delete snapshot: ${err}`, "error", 6000);
+        showToast(formatSnapshotActionError("delete", err), "error", 6000);
       } finally {
         snapshotBusyByVm.delete(id);
         render();

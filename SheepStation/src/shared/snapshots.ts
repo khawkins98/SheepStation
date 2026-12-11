@@ -124,23 +124,26 @@ export function snapshotEmptyMessage(isRunning: boolean): string {
     : "No snapshots yet. Start this Mac to save a snapshot or suspend it to disk.";
 }
 
-export type SnapshotActionKind = "save" | "suspend" | "restore";
+export type SnapshotActionKind = "save" | "suspend" | "restore" | "delete";
 
 const SNAPSHOT_ACTION_LEAD: Record<SnapshotActionKind, string> = {
   save: "Couldn't save snapshot",
   suspend: "Couldn't suspend this Mac",
   restore: "Couldn't restore this Mac from snapshot",
+  delete: "Couldn't delete snapshot",
 };
 
 const REDUNDANT_SNAPSHOT_ERROR_PREFIXES = [
   /^couldn't save snapshot:\s*/i,
   /^couldn't suspend this mac:\s*/i,
   /^couldn't restore this mac from snapshot:\s*/i,
+  /^couldn't delete snapshot:\s*/i,
   /^could not save snapshot:\s*/i,
   /^could not suspend this mac:\s*/i,
   /^could not restore this mac from snapshot:\s*/i,
+  /^could not delete snapshot:\s*/i,
   /^error:\s*/i,
-  /^snapshot (?:save|suspend|restore) (?:failed|refused):\s*/i,
+  /^snapshot (?:save|suspend|restore|delete) (?:failed|refused):\s*/i,
   /^snapshot (?:failed|refused):\s*/i,
   /^refused:\s*/i,
 ];
@@ -209,6 +212,13 @@ export function formatSnapshotActionError(
     return `${lead}: this Mac isn't running. Start this Mac first and try again.`;
   }
 
+  if (
+    action === "restore"
+    && /^snapshot restore failed during mac startup\.?$/i.test(raw)
+  ) {
+    return `${lead}: this Mac exited during startup.`;
+  }
+
   const cleaned = stripRedundantSnapshotErrorPrefixes(raw)
     // Normalize any unsanitized backend wording to Mac vocabulary.
     .replace(/\bvirtual machines\b/gi, "Macs")
@@ -216,7 +226,7 @@ export function formatSnapshotActionError(
     .replace(/\b[V]Ms\b/g, "Macs")
     .replace(/\b[V]M\b/g, "Mac");
 
-  if (!cleaned || /^snapshot (?:save|suspend|restore) (?:failed|refused)\.?$/i.test(cleaned)) {
+  if (!cleaned || /^snapshot (?:save|suspend|restore|delete) (?:failed|refused)\.?$/i.test(cleaned)) {
     return `${lead}.`;
   }
 

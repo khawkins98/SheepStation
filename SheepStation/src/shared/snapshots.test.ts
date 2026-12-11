@@ -212,6 +212,28 @@ describe("snapshot formatting and state", () => {
     const emptyFallback = formatSnapshotActionError("restore", "");
     expect(emptyFallback).toBe("Couldn't restore this Mac from snapshot.");
 
+    const startupExit = formatSnapshotActionError(
+      "restore",
+      "Snapshot restore failed during Mac startup",
+    );
+    expect(startupExit).toBe(
+      "Couldn't restore this Mac from snapshot: this Mac exited during startup.",
+    );
+
+    const startupRefusedDigest = formatSnapshotActionError(
+      "restore",
+      "Snapshot restore refused: disk 'ata0' sha256 mismatch (modified disk refused): snapshot=aa runtime=bb",
+    );
+    expect(startupRefusedDigest).toBe(
+      "Couldn't restore this Mac from snapshot: a disk image changed since this snapshot was saved, so SheepStation refused to restore it.",
+    );
+
+    const deleteErr = formatSnapshotActionError(
+      "delete",
+      "Couldn't delete snapshot: Error: Permission denied",
+    );
+    expect(deleteErr).toBe("Couldn't delete snapshot: Permission denied");
+
     const vmSanitized = formatSnapshotActionError(
       "save",
       "VM is busy; virtual machine snapshots and VMs cannot run here",
@@ -233,6 +255,9 @@ describe("snapshot formatting and state", () => {
       strippedPrefix,
       noDoubleLead,
       emptyFallback,
+      startupExit,
+      startupRefusedDigest,
+      deleteErr,
       vmSanitized,
     ];
     for (const msg of allMessages) {
