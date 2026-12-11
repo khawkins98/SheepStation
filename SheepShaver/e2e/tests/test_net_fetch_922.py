@@ -432,6 +432,49 @@ def test_open_browser_folders_uses_finder_primitives_and_captures_evidence(monke
     assert (tmp_path / "folder-2.png").is_file()
 
 
+def _request_kind(transport, monkeypatch) -> str | None:
+    """What one snapshot() through ``transport`` would ask the guest for."""
+    seen = []
+
+    def fake_snapshot(dump_dir, timeout=5.0):
+        seen.append("foreground-v1" if net.uidump._foreground_requests.get() else None)
+        return net.uidump.Snapshot({"nonce": "n", "windows": []})
+
+    monkeypatch.setattr(net.uidump, "snapshot", fake_snapshot)
+    transport.snapshot(timeout=1.0)
+    return seen[0]
+
+
+def test_finder_navigation_is_foreground_qualified_when_the_boot_armed_it(monkeypatch, tmp_path):
+    # #64: ordinary replies describe the *current* process (Control Strip Extension
+    # for >20 s while Finder was front); armed boots must ask for foreground-v1.
+    runner = SimpleNamespace(dump_dir=tmp_path, extra_env={"NS_UI_FOREGROUND_SNAPSHOT": "1"})
+    transport = net.finder_snapshot_transport(runner)
+    assert transport.qualified is True
+    assert _request_kind(transport, monkeypatch) == "foreground-v1"
+    driver = net.finder_navigation_driver(runner, SimpleNamespace(), tmp_path)
+    assert driver._explicit_transport.qualified is True
+
+
+@pytest.mark.parametrize("env", [None, {}, {"NS_UI_FOREGROUND_SNAPSHOT": "0"}])
+def test_finder_navigation_stays_ordinary_without_the_guest_gate(monkeypatch, tmp_path, env):
+    # Negative control: an unarmed guest refuses foreground-v1, so never request it.
+    runner = SimpleNamespace(dump_dir=tmp_path)
+    if env is not None:
+        runner.extra_env = env
+    transport = net.finder_snapshot_transport(runner)
+    assert transport.qualified is False
+    assert _request_kind(transport, monkeypatch) is None
+
+
+def test_both_lanes_arm_the_gate_their_finder_navigation_relies_on():
+    # Qualification follows the launch env, so dropping the gate from either lane would
+    # silently return its Finder waits to ordinary replies.
+    here = Path(net.__file__).parent
+    assert 'env["NS_UI_FOREGROUND_SNAPSHOT"] = "1"' in (here / "run_net_fetch_922.py").read_text()
+    assert '"NS_UI_FOREGROUND_SNAPSHOT": "1"' in (here / "run_sheepssl_922.py").read_text()
+
+
 def _make_snap(
     title: str,
     *,

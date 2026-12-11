@@ -262,18 +262,48 @@ def _await_finder_answers(runner: SlotRunner, timeout: float = 90.0) -> float:
         ) from exc
 
 
-def open_browser_folders(runner, vnc, artifacts, components):
-    # Saved windows and background extensions can interleave with Finder idle.
-    # Converge to Desktop and open each folder component structurally via sse2e.finder.
-    driver = UiDriver(
+def finder_snapshot_transport(runner) -> session.FilePollSnapshotTransport:
+    """Snapshot source for Finder navigation: foreground-qualified when the boot armed it.
+
+    An ordinary Backend A snapshot is served from the guest idle hook and describes
+    whichever process is *current* there, not the front one. Control Strip Extension
+    (and Folder Actions) routinely hold that point while Finder is front, and their
+    replies show an untitled window and an empty menu bar. #64 measured runs of these
+    lasting 6 s and over 20 s after `Applications (Mac OS 9)` had opened, so an
+    ordinary-snapshot wait timed out on a correctly opened folder. A `foreground-v1`
+    request is deferred in the guest until current and front agree, so each reply
+    describes Finder's own windows (UI-INTROSPECTION.md, "Qualified foreground
+    snapshots").
+
+    Bound: qualified only when this runner's launch env set the guest gate
+    `NS_UI_FOREGROUND_SNAPSHOT=1`; without the gate the guest refuses a qualified
+    request, so other callers keep the ordinary request. This chooses which process the
+    reply describes; it does not loosen any predicate or timeout, and an unqualified
+    or refused reply still cannot satisfy a Finder wait.
+    """
+    env = getattr(runner, "extra_env", None) or {}
+    qualified = env.get("NS_UI_FOREGROUND_SNAPSHOT") == "1"
+    return session.FilePollSnapshotTransport(runner.dump_dir, qualified=qualified)
+
+
+def finder_navigation_driver(runner, vnc, artifacts, *, guards_pipeline=None) -> UiDriver:
+    """UiDriver for Finder folder navigation over `finder_snapshot_transport`."""
+    return UiDriver(
         session=runner,
         vnc=vnc,
-        snapshot_transport=session.FilePollSnapshotTransport(runner.dump_dir),
+        snapshot_transport=finder_snapshot_transport(runner),
         dump_dir=runner.dump_dir,
         artifacts_dir=artifacts,
+        guard_pipeline=guards_pipeline,
         clock=time.monotonic,
         sleep=time.sleep,
     )
+
+
+def open_browser_folders(runner, vnc, artifacts, components):
+    # Saved windows and background extensions can interleave with Finder idle.
+    # Converge to Desktop and open each folder component structurally via sse2e.finder.
+    driver = finder_navigation_driver(runner, vnc, artifacts)
     finder_mod.close_to_desktop(driver, timeout=60.0)
     for index, component in enumerate(components):
         parent = "Desktop" if index == 0 else components[index - 1]
