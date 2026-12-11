@@ -705,15 +705,18 @@ fn build_native_newworld_command_with_transport(
 
 const SINGLE_DISK_OWNER_ENV: &str = "NS_EXTFS_SINGLE_DISK_OWNER";
 /// Whether the app opts eligible Macs into the single-owner Shared Folder driver by default.
-/// Off since rc.1 testing (#29 golden): on an installed 9.2.2 Mac with its CD drive attached,
-/// Apple's `.AppleCD` driver already occupies unit 62, the single-owner install refuses and the
-/// Unix volume never mounts, while the classic free-slot path works. An explicit or inherited
-/// `NS_EXTFS_SINGLE_DISK_OWNER=1` still opts in. Re-enable only once single-owner copes with an
-/// occupied unit 62 (tracked separately).
-const SINGLE_DISK_OWNER_APP_DEFAULT: bool = false;
+/// On again since #38. It was off after rc.1 testing (#29 golden): with the CD drive attached,
+/// Apple's `.AppleCD` holds unit 62, and the old owner, fixed to unit 62, refused and withheld
+/// the Unix volume. The engine now installs the owner at a free unit (never 62), labels Unix with
+/// that unit, and falls back to the classic path (logging `[EXTFS-SINGLE-OWNER] FALLBACK
+/// classic`) when it cannot install. Explicit or inherited `NS_EXTFS_SINGLE_DISK_OWNER=0` (or an
+/// explicit empty value) still opts out; `=1` still opts in. Live golden verification of the
+/// default-on path with the CD attached is pending.
+const SINGLE_DISK_OWNER_APP_DEFAULT: bool = true;
 
-// Test-only: lets the eligibility tests keep exercising the (currently disabled) default opt-in
-// rules on their own thread. Shipping builds read SINGLE_DISK_OWNER_APP_DEFAULT directly.
+// Test-only: lets a test pin the default on its own thread, so the eligibility rules stay covered
+// whatever the shipped value is, and the off path stays covered while it ships on. Shipping
+// builds read SINGLE_DISK_OWNER_APP_DEFAULT directly.
 #[cfg(test)]
 thread_local! {
     static SINGLE_DISK_OWNER_DEFAULT_OVERRIDE: std::cell::Cell<Option<bool>> =
@@ -12001,16 +12004,16 @@ sys.exit(cli.main(sys.argv[1:]))
         profile_from_json(fields)
     }
 
-    /// Turns the app's single-owner default on for this test thread, so the eligibility rules
-    /// stay covered while the shipped default is off (#29 golden).
-    struct OwnerDefaultOn;
-    impl OwnerDefaultOn {
-        fn new() -> Self {
-            super::SINGLE_DISK_OWNER_DEFAULT_OVERRIDE.with(|cell| cell.set(Some(true)));
+    /// Pins the app's single-owner default for this test thread, so the eligibility rules do
+    /// not depend on the shipped value (on since #38; it was off after #29 golden).
+    struct OwnerDefault;
+    impl OwnerDefault {
+        fn pinned(value: bool) -> Self {
+            super::SINGLE_DISK_OWNER_DEFAULT_OVERRIDE.with(|cell| cell.set(Some(value)));
             Self
         }
     }
-    impl Drop for OwnerDefaultOn {
+    impl Drop for OwnerDefault {
         fn drop(&mut self) {
             super::SINGLE_DISK_OWNER_DEFAULT_OVERRIDE.with(|cell| cell.set(None));
         }
@@ -12067,15 +12070,40 @@ sys.exit(cli.main(sys.argv[1:]))
     }
 
     #[test]
-    fn single_owner_default_is_off_but_explicit_optin_is_honoured() {
-        // #29 golden: on an installed 9.2.2 Mac with its CD drive attached, `.AppleCD` holds
-        // unit 62 and the single-owner install refuses, so the app must not opt in by default.
-        assert!(!super::SINGLE_DISK_OWNER_APP_DEFAULT);
+    fn single_owner_default_is_on_and_explicit_values_are_honoured() {
+        // #38: the owner no longer needs unit 62 (it takes a free unit and the engine falls back
+        // to the classic path if it cannot), so the shipped default is on again. The override
+        // must not be set here: this test reads the real shipped value.
+        assert!(super::SINGLE_DISK_OWNER_APP_DEFAULT);
+        assert!(super::single_disk_owner_app_default());
         let rom = rom_receipt_fixture().selection;
         let profile = shared_owner_app_profile(serde_json::json!({}));
         let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
         let vars = shared_owner_app_env(&rom);
         let none: Vec<String> = Vec::new();
+        // Eligible Mac, nothing supplied: the shipped default opts in once.
+        assert_eq!(
+            shared_owner_app_values(&shared_owner_app_command(&profile, &pf, Some(&rom), &vars, &HashMap::new())),
+            ["1"]
+        );
+        // Explicit 0 still opts out; explicit 1 still opts in.
+        for value in ["0", "1"] {
+            let mut explicit = vars.clone();
+            explicit.insert(super::SINGLE_DISK_OWNER_ENV.into(), value.into());
+            assert_eq!(
+                shared_owner_app_values(&shared_owner_app_command(&profile, &pf, Some(&rom), &explicit, &HashMap::new())),
+                [value]
+            );
+        }
+        // An inherited parent 0 also beats the default.
+        let inherited = HashMap::from([(super::SINGLE_DISK_OWNER_ENV.to_string(), "0".to_string())]);
+        assert_eq!(
+            shared_owner_app_values(&shared_owner_app_command(&profile, &pf, Some(&rom), &vars, &inherited)),
+            ["0"]
+        );
+        // With the default pinned off (the #29 rc.1 policy), nothing is generated, but an
+        // explicit opt-in is still honoured.
+        let _default_off = OwnerDefault::pinned(false);
         assert_eq!(
             shared_owner_app_values(&shared_owner_app_command(&profile, &pf, Some(&rom), &vars, &HashMap::new())),
             none
@@ -12090,7 +12118,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_connected_empty_and_startup_work_emit_one_wrapper_optin() {
-        let _default_on = OwnerDefaultOn::new();
+        let _default_on = OwnerDefault::pinned(true);
         let rom = rom_receipt_fixture().selection;
         let inherited = HashMap::new();
         for work in [false, true] {
@@ -12151,7 +12179,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_disconnect_and_reconnect_use_current_enforced_prefs() {
-        let _default_on = OwnerDefaultOn::new();
+        let _default_on = OwnerDefault::pinned(true);
         let profile = shared_owner_app_profile(serde_json::json!({}));
         let rom = rom_receipt_fixture().selection;
         let vars = shared_owner_app_env(&rom);
@@ -12177,7 +12205,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_explicit_then_parent_then_default_precedence_preserves_optouts() {
-        let _default_on = OwnerDefaultOn::new();
+        let _default_on = OwnerDefault::pinned(true);
         let profile = shared_owner_app_profile(serde_json::json!({}));
         let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
         let rom = rom_receipt_fixture().selection;
@@ -12267,7 +12295,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_does_not_generate_optin_outside_the_exact_installed_contract() {
-        let _default_on = OwnerDefaultOn::new();
+        let _default_on = OwnerDefault::pinned(true);
         let rom = rom_receipt_fixture().selection;
         let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
         let vars = shared_owner_app_env(&rom);
@@ -12338,7 +12366,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_historical_missing_target_keeps_the_qualified_922_contract() {
-        let _default_on = OwnerDefaultOn::new();
+        let _default_on = OwnerDefault::pinned(true);
         let rom = rom_receipt_fixture().selection;
         let vars = shared_owner_app_env(&rom);
         let connected = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
@@ -12409,7 +12437,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_conflicting_rom_inputs_cannot_generate_an_optin() {
-        let _default_on = OwnerDefaultOn::new();
+        let _default_on = OwnerDefault::pinned(true);
         let profile = shared_owner_app_profile(serde_json::json!({}));
         let pf = crate::prefs::PrefsFile::parse("extfs /tmp/owned-shared\n");
         let rom = rom_receipt_fixture().selection;
@@ -12450,7 +12478,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
     #[test]
     fn shared_owner_app_does_not_change_preflight_installer_legacy_or_newclassic_builders() {
-        let _default_on = OwnerDefaultOn::new();
+        let _default_on = OwnerDefault::pinned(true);
         let dir = Path::new("/tmp/test.sheepvm");
         let vars = shared_owner_app_env(&rom_receipt_fixture().selection);
         let commands = [
