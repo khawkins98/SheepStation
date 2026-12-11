@@ -470,6 +470,16 @@ and closed on 2026-10-22 after an 8/8 golden soak on `f1667d92a` was accepted fo
 Later golden results are recorded in [HANDOFF RIGHT NOW](dev/HANDOFF.md#right-now).
 Separate stage receipts cannot populate an all-six PASS.
 
+Run the same journey with the PowerBook profile using
+`NS_GOLDEN_ARGS="--all --machine-type laptop" tools/gates.sh golden`. The create stage
+sets Laptop (PowerBook) through Mac Settings regardless of the host's power source.
+The shared-folder stage verifies the guest booted with a PMU and checks that the
+single-owner driver mounts the folder before and after Finder Restart.
+If the known guest sleep refusal from [#37](https://github.com/khawkins98/SheepStation/pull/37)
+appears before Restart, the stage records the alert and acknowledges its qualified OK
+button. Restart requires a fresh Finder snapshot and selects the Restart
+row from the opened Special menu.
+
 To watch the golden guest in an SDL3 window, run
 `NS_SILICONSHEEP_SHOW_SDL=1 tools/gates.sh golden` from the repository root. This opt-in makes
 Console-owned emulator windows visible; it keeps the VNC server used by the installer and Console

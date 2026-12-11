@@ -13,6 +13,7 @@ from pathlib import Path
 from sse2e.library_manifest import read_manifest
 
 from sse2e import fast_path, native_nvram, siliconsheep, uidump, vnc as vnc_driver
+from sse2e.finder import FINDER_SIG_HEX, FINDER_TYPE_HEX
 from sse2e.vnc import Vnc
 from sse2e.session import powerdown_ack_count, reset_ack_count
 
@@ -40,6 +41,31 @@ def sha256_bytes(data: bytes) -> str:
 # a Finder open failure.
 EXTFS_MOUNTED_MARKER = "[EXTFS-NEWWORLD] install mounted"
 RESTART_EXTFS_ERROR = "ExtFS not mounted after Restart"
+POWERBOOK_SLEEP_ALERT = (
+    "Your computer can't sleep because some system software is missing. "
+    "Reinstall the software that came with your computer."
+)
+
+
+def powerbook_sleep_dialog(snap: uidump.Snapshot) -> uidump.Window | None:
+    """Require the live dialog and controls alongside the global ParamText."""
+    owner = snap.foreground_process
+    front = snap.front_window()
+    if (owner is None or not owner.named("Finder") or owner.type_hex != FINDER_TYPE_HEX or
+            owner.signature_hex != FINDER_SIG_HEX or not snap.front_window_is_dialog_record or
+            front is None or front.title != "" or not front.is_dialog or
+            not front.active or not snap.clickable(front)):
+        return None
+    buttons = [item for item in front.items if item.type == "button" and item.hidden is False]
+    if [(item.text, item.is_default, item.actionable) for item in buttons] != [
+        ("OK", True, True), ("Shut Down", False, True),
+    ]:
+        return None
+    messages = [item for item in front.items if item.type == "staticText" and item.hidden is False]
+    if (len(messages) == 1 and messages[0].authored is not None and
+            messages[0].authored.text == "^0" and " ".join(messages[0].text.split()) == POWERBOOK_SLEEP_ALERT):
+        return front
+    return None
 
 # Container opens (volume `Unix`) may re-issue a dropped select/Cmd-O at most this many times,
 # under uidump's guard (qualified Finder, Desktop only, no modal). Documents never re-issue
@@ -617,6 +643,8 @@ def _main(argv: list[str] | None = None) -> int:
     shared = (args.shared.resolve() if args.shared else work / "shared")
     for path in (artifacts, ui, shared):
         path.mkdir(exist_ok=True)
+    sleep_alert_path = artifacts / "powerbook-sleep-alert.json"
+    sleep_alert_path.unlink(missing_ok=True)
     host_source = shared / SOURCE_NAME
     guest_copy = shared / GUEST_NAME
     host_source.write_bytes(SOURCE_BYTES)
@@ -683,6 +711,9 @@ def _main(argv: list[str] | None = None) -> int:
     )
     if first_ready is None or "[SYSV] osVersion=0x0922" not in first_text:
         raise siliconsheep.AcceptanceError("shared-folder boot did not reach Mac OS 9.2.2 Finder")
+    laptop_golden = os.environ.get("NS_SILICONSHEEP_UI_TEST_MACHINE_TYPE") == "laptop"
+    if laptop_golden and "[MACHINE-FORM] form_factor=laptop model=PowerBook3,2 via=pmu " not in first_text:
+        raise siliconsheep.AcceptanceError("shared-folder boot did not use the PowerBook profile")
     if created is not None:  # only a Mac this lane created; an existing library may predate #2759
         native = native_nvram.app_default_witness(adapter.profile(vm_id)["profile"],
                                                        first_log.read_text(errors="replace"))
@@ -696,6 +727,8 @@ def _main(argv: list[str] | None = None) -> int:
         raise siliconsheep.AcceptanceError(
             "shared-folder boot reached Finder but did not mount the ExtFS Unix volume"
         )
+    if laptop_golden and "[EXTFS-SINGLE-OWNER] VERIFIED " not in first_text:
+        raise siliconsheep.AcceptanceError("PowerBook boot did not mount through the single-owner driver")
     first_socket = installer.packaged_rpc_socket(first_log.read_text(errors="replace"))
     if first_socket is None:
         raise siliconsheep.AcceptanceError("shared-folder boot log has no unique RPC listener")
@@ -747,11 +780,65 @@ def _main(argv: list[str] | None = None) -> int:
         return any(event.get("event") in accepted_events
                    for event in siliconsheep.parse_events(reader.text()))
 
-    run_newworld_restart._finder_restart(vnc, ui, confirm=restart_began)
+    sleep_alert = None
+    last_sleep_click = 0.0
+    def acknowledge_sleep_alert(snap):
+        nonlocal sleep_alert, last_sleep_click
+        dialog = powerbook_sleep_dialog(snap)
+        if dialog is None:
+            return False
+        if sleep_alert is None:
+            sleep_alert = {"text": POWERBOOK_SLEEP_ALERT, "bootLog": str(first_log), "attempts": []}
+            sleep_alert_path.write_text(json.dumps(sleep_alert, indent=2) + "\n")
+        elif len(sleep_alert["attempts"]) >= 2 or time.monotonic() - last_sleep_click < 1.5:
+            return True
+        item = uidump.find_item(dialog, text="OK", type="button", default=True, actionable=True)
+        uidump.sync_guest_geometry(vnc, snap)
+        x, y = item.rect.center
+        vnc.move(x, y, settle=0)
+
+        def cursor_at_ok():
+            point = vnc.cursor_point()
+            return (point is not None and item.rect.left <= point[0] < item.rect.right
+                    and item.rect.top <= point[1] < item.rect.bottom)
+
+        # A press during pointer travel could hit the adjacent Shut Down button.
+        until = time.monotonic() + 2.0
+        while time.monotonic() < until and not cursor_at_ok():
+            time.sleep(0.05)
+        if not cursor_at_ok():
+            raise siliconsheep.AcceptanceError("guest cursor did not reach the PowerBook sleep alert's OK button")
+        fresh = uidump.snapshot(ui, timeout=2.0)
+        fresh_dialog = powerbook_sleep_dialog(fresh)
+        if fresh_dialog is None:
+            return True
+        fresh_item = uidump.find_item(fresh_dialog, text="OK", type="button", default=True, actionable=True)
+        if fresh_item.rect != item.rect or not cursor_at_ok():
+            return True
+        attempt = {"snapshotNonce": fresh.nonce, "guestTicks": fresh.raw.get("ticks"), "action": "none"}
+        sleep_alert["attempts"].append(attempt)
+        sleep_alert_path.write_text(json.dumps(sleep_alert, indent=2) + "\n")
+        # A quick tap left this alert visible on the PowerBook. Hold through a
+        # guest event poll and requalify the alert before any retry.
+        vnc.held_click(x, y, settle=0, hold=0.5)
+        last_sleep_click = time.monotonic()
+        attempt["action"] = "OK submitted"
+        sleep_alert_path.write_text(json.dumps(sleep_alert, indent=2) + "\n")
+        print(f"PowerBook guest sleep alert: submitted OK; evidence={sleep_alert_path}", flush=True)
+        return True
+
+    run_newworld_restart._finder_restart(
+        vnc, ui, confirm=restart_began,
+        acknowledge_alert=acknowledge_sleep_alert if laptop_golden else None,
+        review_menu=laptop_golden,
+    )
     # Still assert through await_restart: it reports the event stream with exit codes, which is
     # what separates "the menu never took" from "the emulator exited by a path the supervisor
     # does not count as a restart".
     installer.await_restart(vm_home, proc, reader, None, 1, "Finder")
+    if sleep_alert is not None:
+        sleep_alert["finderRestartConfirmed"] = True
+        sleep_alert_path.write_text(json.dumps(sleep_alert, indent=2) + "\n")
     restart_log = installer.wait_for_new_packaged_boot_log(
         vm_home, first_log, proc, timeout=60.0, expected_generation=2,
     )
@@ -776,6 +863,8 @@ def _main(argv: list[str] | None = None) -> int:
             f"{RESTART_EXTFS_ERROR}: restarted guest reached Finder but "
             f"{EXTFS_MOUNTED_MARKER!r} did not appear within 30s"
         )
+    if laptop_golden and "[EXTFS-SINGLE-OWNER] VERIFIED " not in installer.post_restart_slice(restart_text):
+        raise siliconsheep.AcceptanceError("PowerBook Restart did not mount through the single-owner driver")
     restart_socket = installer.packaged_rpc_socket(restart_log.read_text(errors="replace"))
     if restart_socket is None:
         raise siliconsheep.AcceptanceError("restarted boot log has no unique RPC listener")
@@ -841,6 +930,7 @@ def _main(argv: list[str] | None = None) -> int:
         "finderOpens": opens.entries,
         "reissuedOpens": sum(1 for entry in opens.entries if len(entry.get("issues") or []) > 1),
         "wrongDocumentRecoveries": sum(1 for entry in opens.entries if entry.get("recovery")),
+        "powerbookSleepAlert": sleep_alert,
         "diagnostics": {"NS_ADB_KEY_TRACE": "1"},
         "claimBoundary": "ordinary data fork only; no resource-fork or Finder-metadata claim",
         "webviewConfigured": bool(args.existing_library),

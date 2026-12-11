@@ -317,6 +317,97 @@ def test_restart_declares_guest_geometry_before_first_drag(monkeypatch, tmp_path
     restart._finder_restart(Pointer(), tmp_path)
 
 
+@pytest.mark.parametrize("next_owner,modal,allows_restart", [
+    ("Finder", False, True),
+    ("Control Strip Extension", True, False),
+    ("SimpleText", False, False),
+    ("Finder", True, False),
+])
+def test_restart_waits_out_only_nonmodal_control_strip(
+    monkeypatch, tmp_path, next_owner, modal, allows_restart,
+):
+    from types import SimpleNamespace
+    import run_newworld_restart as restart
+
+    def snap(name, modal=False):
+        state = navigation_snapshot(name)
+        state.raw = {"screen": {"width": 640, "height": 480}}
+        state.modal_active = modal
+        state.render = lambda: name
+        return state
+
+    states = iter([snap("Finder"), snap("Control Strip Extension"), snap(next_owner, modal)])
+    monkeypatch.setattr(uidump, "snapshot", lambda *a, **kw: next(states))
+    monkeypatch.setattr(uidump, "find_menu_item", lambda *a, **kw: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(restart.time, "sleep", lambda _: None)
+    drags = []
+    vnc = SimpleNamespace(set_guest_geometry=lambda *_: None, menu_select=lambda *args: drags.append(args))
+    with uidump.foreground_snapshots():
+        if allows_restart:
+            restart._finder_restart(vnc, tmp_path)
+        else:
+            with pytest.raises(AssertionError, match="foreground authority changed"):
+                restart._finder_restart(vnc, tmp_path)
+    assert drags == ([(230, 270, 120)] if allows_restart else [])
+
+
+def test_restart_review_uses_fresh_finder_after_acknowledgement(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import run_newworld_restart as restart
+
+    before, alert, after = [navigation_snapshot() for _ in range(3)]
+    for snap in (before, alert, after):
+        snap.raw = {"screen": {"width": 640, "height": 480}}
+    alert.front_window_is_dialog_record = True
+    states = iter([before, alert, after])
+    monkeypatch.setattr(uidump, "snapshot", lambda *a, **kw: next(states))
+    monkeypatch.setattr(uidump, "find_menu_item", lambda *a, **kw: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(restart.time, "sleep", lambda _: None)
+    calls = []
+
+    def acknowledge(snap):
+        if snap is alert:
+            calls.append("OK")
+            return True
+        return False
+
+    def select(_driver, menu, item, *, snapshot, **_):
+        assert snapshot is after
+        calls.append((menu, item))
+
+    monkeypatch.setattr(restart.menus, "select_menu", select)
+    restart._finder_restart(Input(), tmp_path, acknowledge_alert=acknowledge, review_menu=True)
+    assert calls == ["OK", ("Special", "Restart")]
+
+
+@pytest.mark.parametrize("owner,expected_message,shutdown,expected", [
+    ("Finder", True, True, True),
+    ("Finder", False, True, False),
+    ("Finder", True, False, False),
+    ("SimpleText", True, True, False),
+])
+def test_powerbook_sleep_recovery_requires_exact_dialog(owner, expected_message, shutdown, expected):
+    from types import SimpleNamespace
+    import run_siliconsheep_shared_folder as shared
+
+    def button(text, default=False):
+        return SimpleNamespace(type="button", hidden=False, text=text,
+                               is_default=default, actionable=True)
+
+    message = SimpleNamespace(type="staticText", hidden=False,
+                              authored=SimpleNamespace(text="^0"),
+                              text=(shared.POWERBOOK_SLEEP_ALERT if expected_message else "Disk error"))
+    items = [button("OK", default=True), message]
+    if shutdown:
+        items.append(button("Shut Down"))
+    dialog = SimpleNamespace(title="", active=True, is_dialog=True, items=items)
+    snap = navigation_snapshot(owner)
+    snap.front_window_is_dialog_record = True
+    snap.front_window = lambda: dialog
+    snap.clickable = lambda _: True
+    assert shared.powerbook_sleep_dialog(snap) is (dialog if expected else None)
+
+
 def test_guest_read_refusal_cannot_become_empty_desktop():
     payload = {"nonce": "owned", "snapshotStatus": "UNAVAILABLE",
                "snapshotReason": "guest-read-refused"}
