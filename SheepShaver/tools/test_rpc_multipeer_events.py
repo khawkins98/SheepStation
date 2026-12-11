@@ -175,6 +175,38 @@ inline void ns_input_lockout_set(bool v) { g_test_input_lockout = v; }
 inline void ns_ui_snapshot_set_wake_hook(bool (*)(void)) {}
 inline std::string ns_ui_snapshot_rpc(const std::string &) { return "{}"; }
 """,
+    "guest_settings_bridge.h": r"""#pragma once
+#include <cstdint>
+#include <string>
+enum {
+    NS_GS_FLAG_HOST_AUDIO_MUTED = (1u << 12),
+};
+inline uint32_t g_test_guest_status_w0 = 0;
+inline uint32_t g_test_guest_status_w1 = 0;
+inline uint32_t g_test_guest_status_w2 = 0;
+inline int g_test_guest_status_calls = 0;
+inline std::string g_test_guest_name;
+inline int g_test_guest_name_calls = 0;
+inline uint32_t g_test_guest_live_flag_mask = 0;
+inline uint32_t g_test_guest_live_flag_bits = 0;
+inline void ns_guest_settings_set_snapshot(uint32_t w0, uint32_t w1, uint32_t w2) {
+    g_test_guest_status_w0 = w0;
+    g_test_guest_status_w1 = w1;
+    g_test_guest_status_w2 = w2;
+    ++g_test_guest_status_calls;
+}
+inline void ns_guest_settings_set_vm_name(const char *name) {
+    g_test_guest_name = name ? name : "";
+    ++g_test_guest_name_calls;
+}
+inline void ns_guest_settings_set_live_flag(uint32_t bit, int value) {
+    g_test_guest_live_flag_mask |= bit;
+    if (value)
+        g_test_guest_live_flag_bits |= bit;
+    else
+        g_test_guest_live_flag_bits &= ~bit;
+}
+""",
 }
 
 
@@ -193,6 +225,7 @@ TEST_DRIVER_CPP = r"""#include <arpa/inet.h>
 
 #include "adb.h"
 #include "audio.h"
+#include "guest_settings_bridge.h"
 #include "../SDL/input_lockout.h"
 #include "rpc.h"
 #include "rpc_server.h"
@@ -210,10 +243,19 @@ static std::string g_last_chrome_json;
 static std::string g_last_activation_token;
 static int g_raise_calls = 0;
 static bool g_test_mouse_grabbed = false;
+static bool g_test_window_focused = false;
+static int32_t g_test_yield_pid = 0;
+static int g_test_yield_calls = 0;
 static uint64_t g_test_present_frames = 42;
 
 bool SDLVideoRequestMouseGrab(bool want) { g_test_mouse_grabbed = want; return true; }
 bool SDLVideoIsMouseGrabbed(void) { return g_test_mouse_grabbed; }
+bool SDLVideoIsWindowFocused(void) { return g_test_window_focused; }
+bool SDLVideoYieldActivationToPid(int32_t target_pid) {
+    g_test_yield_pid = target_pid;
+    ++g_test_yield_calls;
+    return true;
+}
 bool SDLVideoEnsureMouseUngrabbedSync(void) {
     if (!g_test_mouse_grabbed)
         return true;
@@ -749,6 +791,146 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     send_i32(ctrl_fd, WIRE_END);
     assert(recv_i32(ctrl_fd) == WIRE_ACK);
     assert((g_test_keys.back() == std::pair<int, bool>{0x24, true}));
+
+    // Guest settings RPCs (methods 60, 61, 62) and guest_settings_action event stream.
+    send_i32(ctrl_fd, WIRE_START);
+    send_i32(ctrl_fd, RPC_METHOD_SYNC_GUEST_STATUS);
+    send_i32(ctrl_fd, RPC_TYPE_INT32);
+    send_i32(ctrl_fd, 0x12345678);
+    send_i32(ctrl_fd, RPC_TYPE_INT32);
+    send_i32(ctrl_fd, 0x00abcdef);
+    send_i32(ctrl_fd, RPC_TYPE_INT32);
+    send_i32(ctrl_fd, 0x0000000f);
+    send_i32(ctrl_fd, WIRE_END);
+    assert(recv_i32(ctrl_fd) == WIRE_ACK);
+    assert(g_test_guest_status_calls == 1);
+    assert(g_test_guest_status_w0 == 0x12345678u);
+    assert(g_test_guest_status_w1 == 0x00abcdefu);
+    assert(g_test_guest_status_w2 == 0x0000000fu);
+
+    send_i32(ctrl_fd, WIRE_START);
+    send_i32(ctrl_fd, RPC_METHOD_SYNC_GUEST_NAME);
+    send_str_arg(ctrl_fd, "Mac OS 9.2.2 Studio");
+    send_i32(ctrl_fd, WIRE_END);
+    assert(recv_i32(ctrl_fd) == WIRE_ACK);
+    assert(g_test_guest_name_calls == 1);
+    assert(g_test_guest_name == "Mac OS 9.2.2 Studio");
+
+    send_i32(ctrl_fd, WIRE_START);
+    send_i32(ctrl_fd, RPC_METHOD_YIELD_ACTIVATION);
+    send_i32(ctrl_fd, RPC_TYPE_INT32);
+    send_i32(ctrl_fd, (int32_t)getpid());
+    send_i32(ctrl_fd, WIRE_END);
+    assert(recv_i32(ctrl_fd) == WIRE_ACK);
+    assert(g_test_yield_calls == 1);
+    assert(g_test_yield_pid == (int32_t)getpid());
+
+    assert(!ns_rpc_emit_guest_settings_action("open_section", "network", -1, nullptr));
+
+    // Fresh subscriber with window already focused must receive seeded focus_changed
+    // followed by guest_settings_action events.
+    g_test_window_focused = true;
+    int ev_fd2 = connect_uds(sock_path);
+    send_i32(ev_fd2, WIRE_START);
+    send_i32(ev_fd2, RPC_METHOD_SUBSCRIBE_EVENTS);
+    send_i32(ev_fd2, WIRE_END);
+    assert(recv_i32(ev_fd2) == WIRE_ACK);
+    std::string seeded_focus = recv_string_reply(ev_fd2);
+    assert(seeded_focus.find("\"event\":\"focus_changed\"") != std::string::npos);
+    assert(seeded_focus.find("\"focused\":true") != std::string::npos);
+
+    assert(ns_rpc_emit_guest_settings_action("open_section", "network", -1, nullptr));
+    std::string open_ev = recv_string_reply(ev_fd2);
+    assert(open_ev.find("\"event\":\"guest_settings_action\"") != std::string::npos);
+    assert(open_ev.find("\"kind\":\"open_section\"") != std::string::npos);
+    assert(open_ev.find("\"target\":\"network\"") != std::string::npos);
+
+    assert(ns_rpc_emit_guest_settings_action("set_toggle", "audio_mute", 1, nullptr));
+    std::string toggle_ev = recv_string_reply(ev_fd2);
+    assert(toggle_ev.find("\"kind\":\"set_toggle\"") != std::string::npos);
+    assert(toggle_ev.find("\"target\":\"audio_mute\"") != std::string::npos);
+    assert(toggle_ev.find("\"value\":true") != std::string::npos);
+
+    assert(ns_rpc_emit_guest_settings_action("set_vm_name", "name", -1, "Power Mac G4"));
+    std::string name_ev = recv_string_reply(ev_fd2);
+    assert(name_ev.find("\"kind\":\"set_vm_name\"") != std::string::npos);
+    assert(name_ev.find("\"value_str\":\"Power Mac G4\"") != std::string::npos);
+    close(ev_fd2);
+    g_test_window_focused = false;
+
+    // Unauthorized peer must be rejected for SYNC_GUEST_STATUS, SYNC_GUEST_NAME, and YIELD_ACTIVATION.
+    snprintf(pid_buf, sizeof(pid_buf), "%d", (int)getpid() + 1);
+    setenv("NS_CONSOLE_OWNER_PID", pid_buf, 1);
+    {
+        int unauth_fd = connect_uds(sock_path);
+        uint32_t frame[9] = {
+            htonl((uint32_t)WIRE_START),
+            htonl((uint32_t)RPC_METHOD_SYNC_GUEST_STATUS),
+            htonl((uint32_t)RPC_TYPE_INT32),
+            htonl(0xdeadbeefu),
+            htonl((uint32_t)RPC_TYPE_INT32),
+            htonl(0x00000001u),
+            htonl((uint32_t)RPC_TYPE_INT32),
+            htonl(0x0000000fu),
+            htonl((uint32_t)WIRE_END),
+        };
+#ifdef MSG_NOSIGNAL
+        const int send_flags = MSG_NOSIGNAL;
+#else
+        const int send_flags = 0;
+#endif
+        ssize_t sent = send(unauth_fd, frame, sizeof(frame), send_flags);
+        assert(sent > 0 || errno == EPIPE || errno == ECONNRESET);
+        assert(recv_i32(unauth_fd) == WIRE_FAILURE);
+        close(unauth_fd);
+    }
+    {
+        int unauth_fd = connect_uds(sock_path);
+        const char *hijack = "Hijacked";
+        uint32_t hdr[4] = {
+            htonl((uint32_t)WIRE_START),
+            htonl((uint32_t)RPC_METHOD_SYNC_GUEST_NAME),
+            htonl((uint32_t)RPC_TYPE_STRING),
+            htonl(8u),
+        };
+        uint32_t tail = htonl((uint32_t)WIRE_END);
+        unsigned char buf[sizeof(hdr) + 8 + sizeof(tail)];
+        memcpy(buf, hdr, sizeof(hdr));
+        memcpy(buf + sizeof(hdr), hijack, 8);
+        memcpy(buf + sizeof(hdr) + 8, &tail, sizeof(tail));
+#ifdef MSG_NOSIGNAL
+        const int send_flags = MSG_NOSIGNAL;
+#else
+        const int send_flags = 0;
+#endif
+        ssize_t sent = send(unauth_fd, buf, sizeof(buf), send_flags);
+        assert(sent > 0 || errno == EPIPE || errno == ECONNRESET);
+        assert(recv_i32(unauth_fd) == WIRE_FAILURE);
+        close(unauth_fd);
+    }
+    {
+        int unauth_fd = connect_uds(sock_path);
+        uint32_t frame[5] = {
+            htonl((uint32_t)WIRE_START),
+            htonl((uint32_t)RPC_METHOD_YIELD_ACTIVATION),
+            htonl((uint32_t)RPC_TYPE_INT32),
+            htonl((uint32_t)getpid()),
+            htonl((uint32_t)WIRE_END),
+        };
+#ifdef MSG_NOSIGNAL
+        const int send_flags = MSG_NOSIGNAL;
+#else
+        const int send_flags = 0;
+#endif
+        ssize_t sent = send(unauth_fd, frame, sizeof(frame), send_flags);
+        assert(sent > 0 || errno == EPIPE || errno == ECONNRESET);
+        assert(recv_i32(unauth_fd) == WIRE_FAILURE);
+        close(unauth_fd);
+    }
+    unsetenv("NS_CONSOLE_OWNER_PID");
+    assert(g_test_guest_status_calls == 1);
+    assert(g_test_guest_name_calls == 1);
+    assert(g_test_yield_calls == 1);
 
     close(ctrl_fd);
     close(ev_fd);

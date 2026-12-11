@@ -195,7 +195,7 @@ disc goes in through the same runtime insert the Software Library uses. The disc
 top-level `Read Me`, `Setup Guest Tools` (the guided wizard app), `Guest Tools Index`, and one
 folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
 **SheepStation Printer**, **Network Check**, **Shared Folder Helper**, **Desktop Setup**,
-**Guest System Report**, **System Preset**, and **Get Classic Software**).
+**Guest System Report**, **System Preset**, **Get Classic Software**, and **SheepStation Settings**).
 
 - **SheepStation Printer** installs the `SheepStation PDF` PPD into
   `System Folder:Extensions:Printer Descriptions:`, creates the `SheepStation PDF` LPR desktop
@@ -219,6 +219,14 @@ folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set
   Appearance Manager themes on the host and inserts a single self-contained Classic Software disc
   holding both the installer app and the software payload (works with SheepSSL off, with no disc
   swap).
+- **SheepStation Settings:** period-authentic 3-tab Mac OS 9 control panel (**General**,
+  **Hardware**, and **Sharing & Network**) that lets you rename your Mac live, toggle host-parity
+  settings on the fly (host audio mute, display resolution lock, PDF Printer **Open in Preview**),
+  stage next-restart RAM (`64 / 128 / 256 / 512 MB`) with a native Platinum slider, inspect live
+  host integration status (works with Networking Off, VDE Bridge, or Internet NAT), and jump
+  straight to the matching section of **Mac Settings** with clean pointer release and macOS focus
+  handoff. Optionally copies a self-contained application into `Control Panels` (also reachable
+  via **Apple menu → Control Panels**) or `Apple Menu Items` with zero extensions or INITs.
 
 When a newer app ships an updated Guest Tools disc or component, the Optical Drive menu shows
 **Insert Guest Tools (Update Available)** and **Mac Settings → CD/DVD** shows an **Update

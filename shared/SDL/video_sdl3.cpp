@@ -73,6 +73,7 @@
 #include "rpc_server.h"
 #include "console_frame.h"
 #include "vm_sleep.h"
+#include "guest_settings_bridge.h"
 #endif
 #include "drop_uri.h"
 #include "sdl3_managed_controls.h"
@@ -652,6 +653,7 @@ static bool native_sdl3_chrome_enabled()
 }
 
 static std::atomic<bool> s_resolution_locked{false};
+static std::atomic<bool> s_sdl3_window_focused{false};
 static std::mutex s_chrome_json_mutex;
 static std::string s_latest_chrome_json;
 static std::atomic<uint32_t> resize_pending_wh(0);	// (w<<16)|h; 0 = nothing pending
@@ -672,6 +674,7 @@ static void suppress_programmatic_resize_echoes(uint64_t duration_ns = 750ULL * 
 static void sdl3_chrome_set_resolution_locked(bool locked)
 {
 	s_resolution_locked.store(locked, std::memory_order_relaxed);
+	ns_guest_settings_set_live_flag(NS_GS_FLAG_RESOLUTION_LOCKED, locked ? 1 : 0);
 	if (locked)
 		resize_pending_wh.store(0, std::memory_order_relaxed);
 }
@@ -1707,25 +1710,47 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		install_sdl_event_filter();
 
 		if (!sdl_renderer) {
-			if (!render_driver_str.empty()) {
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver_str.c_str());
-			} else {
+			// "auto" is the documented spelling for "no preference" (prefs_unix.cpp's
+			// sdlrender help text), but SDL3 has no render driver of that name, so
+			// passing it through verbatim made SDL_CreateRenderer fail outright.
 #ifdef WIN32
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+			const char *const default_render_driver = "software";
 #elif defined(SDL_PLATFORM_MACOS)
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, effective_flags & SDL_WINDOW_METAL ? "metal" : "opengl");
+			const char *const default_render_driver = effective_flags & SDL_WINDOW_METAL ? "metal" : "opengl";
 #else
-				SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+			const char *const default_render_driver = "opengl";
 #endif
-			}
+			// "auto" (any case) is the documented spelling for "no preference"
+			// (prefs_unix.cpp's sdlrender help text), but SDL3 has no render driver
+			// of that name, so passing it through verbatim made SDL_CreateRenderer
+			// fail outright.
+			const bool custom_render_driver = !render_driver_str.empty() &&
+				SDL_strcasecmp(render_driver_str.c_str(), "auto") != 0;
+			SDL_SetHint(SDL_HINT_RENDER_DRIVER,
+			            custom_render_driver ? render_driver_str.c_str() : default_render_driver);
 
 			if (sdl_vsync) {
 				SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
 			}
 
 			sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
-			if (!sdl_renderer)
+			// A misspelt or unavailable sdlrender pref used to leave the guest with
+			// no renderer and no message. Retry exactly once with the platform
+			// default (unless that is what just failed); a failure of the default
+			// itself is reported and returned as before. Same design as asvitkine's
+			// fallback in BasiliskII/src/SDL/video_sdl3.cpp, kanjitalk755/macemu
+			// 052ed9c02f; own code (upstream resets the hint instead).
+			if (!sdl_renderer && custom_render_driver &&
+			    SDL_strcasecmp(render_driver_str.c_str(), default_render_driver) != 0) {
+				fprintf(stderr, "[VIDEO] sdlrender \"%s\" failed (%s); retrying with \"%s\"\n",
+				        render_driver_str.c_str(), SDL_GetError(), default_render_driver);
+				SDL_SetHint(SDL_HINT_RENDER_DRIVER, default_render_driver);
+				sdl_renderer = SDL_CreateRenderer(sdl_window, NULL);
+			}
+			if (!sdl_renderer) {
+				fprintf(stderr, "[VIDEO] SDL_CreateRenderer failed: %s\n", SDL_GetError());
 				return;
+			}
 			sdl_renderer_thread_id = SDL_ThreadID();
 
 			printf("Using SDL_Renderer driver: %s\n", SDL_GetRendererName(sdl_renderer));
@@ -3081,6 +3106,9 @@ void driver_base::grab_mouse(void)
 	if (!mouse_grabbed) {
 		mouse_grabbed = true;
 		s_sdl3_mouse_grabbed.store(true, std::memory_order_release);
+#ifdef SHEEPSHAVER
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_MOUSE_GRABBED, 1);
+#endif
 		seed_edge_release_from_host_pointer(VIDEO_MODE_X, VIDEO_MODE_Y);
 		reset_motion_accumulators();	// no phantom jump from a stale fraction
 		if (motion_trace_on) fprintf(stderr, "[MOTION] grab ON\n");
@@ -3098,6 +3126,9 @@ void driver_base::ungrab_mouse(void)
 	if (mouse_grabbed) {
 		mouse_grabbed = false;
 		s_sdl3_mouse_grabbed.store(false, std::memory_order_release);
+#ifdef SHEEPSHAVER
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_MOUSE_GRABBED, 0);
+#endif
 		reset_motion_accumulators();
 		if (motion_trace_on) fprintf(stderr, "[MOTION] grab OFF\n");
 		update_mouse_grab();
@@ -3275,6 +3306,11 @@ bool SDLVideoIsMouseGrabbed(void)
 	return s_sdl3_mouse_grabbed.load(std::memory_order_acquire);
 }
 
+bool SDLVideoIsWindowFocused(void)
+{
+	return s_sdl3_window_focused.load(std::memory_order_acquire);
+}
+
 void SDLVideoConvertHostPointToGuest(int *x, int *y)
 {
 	if (!x || !y)
@@ -3433,6 +3469,9 @@ bool SDLVideoSetFullscreen(int want)
 			if (native_sdl3_chrome_enabled())
 				ns_macosx_chrome_set_fullscreen(enter);
 #endif
+#ifdef SHEEPSHAVER
+			ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, enter ? 1 : 0);
+#endif
 			if (!enter && s_pre_fs_w > 0 && s_pre_fs_h > 0) {
 				set_window_content_size_on_main(sdl_window, s_pre_fs_w, s_pre_fs_h);
 				SDL_SyncWindow(sdl_window);
@@ -3456,6 +3495,7 @@ bool SDLVideoSyncChrome(const char *json)
 	bool locked = false;
 	if (ns_parse_chrome_resolution_locked(payload.c_str(), &locked)) {
 		s_resolution_locked.store(locked, std::memory_order_relaxed);
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_RESOLUTION_LOCKED, locked ? 1 : 0);
 		if (locked)
 			resize_pending_wh.store(0, std::memory_order_relaxed);
 	}
@@ -3474,6 +3514,25 @@ bool SDLVideoSyncChrome(const char *json)
 	}
 #endif
 	return true;
+}
+
+bool SDLVideoYieldActivationToPid(int32_t target_pid)
+{
+	if (target_pid <= 0)
+		return false;
+	bool ok = false;
+	if (!run_sdl_main_sync([target_pid, &ok]() {
+		apply_mouse_grab_on_main_thread(false, "guest-settings-handoff");
+#ifdef SDL_PLATFORM_MACOS
+		ok = ns_macosx_yield_activation_to_pid(target_pid);
+#else
+		(void)target_pid;
+		ok = true;
+#endif
+	})) {
+		return false;
+	}
+	return ok;
 }
 
 bool SDLVideoRaiseWindow(const char *activation_token)
@@ -3502,6 +3561,8 @@ bool SDLVideoRaiseWindow(const char *activation_token)
 #ifdef SDL_PLATFORM_MACOS
 		ns_macosx_raise_window(sdl_window);
 #endif
+		if ((SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_INPUT_FOCUS) != 0)
+			s_sdl3_window_focused.store(true, std::memory_order_release);
 		ok = true;
 	})) {
 		return false;
@@ -4351,6 +4412,9 @@ static void do_toggle_fullscreen(void)
 #endif
 		}
 		SDL_SyncWindow(sdl_window);
+#ifdef SHEEPSHAVER
+		ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, enter_fullscreen ? 1 : 0);
+#endif
 	});
 
 	// switch modes
@@ -5269,19 +5333,23 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event)
 			break;
 
 		case SDL_EVENT_WINDOW_FOCUS_GAINED:
+			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window)) {
+				s_sdl3_window_focused.store(true, std::memory_order_release);
 #ifdef SHEEPSHAVER
-			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window))
 				ns_rpc_emit_focus_changed(true);
 #endif
+			}
 			break;
 
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
+			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window)) {
+				s_sdl3_window_focused.store(false, std::memory_order_release);
 #ifdef SHEEPSHAVER
-			if (sdl_window && event->window.windowID == SDL_GetWindowID(sdl_window))
 				ns_rpc_emit_focus_changed(false);
 			s_sleep_swallow_scancode.store(0, std::memory_order_release);
 			s_sleep_swallow_mouse_button.store(0, std::memory_order_release);
 #endif
+			}
 			suppress_capture_click_release.store(false, std::memory_order_release);
 			suppress_hotkey_f5_release.store(false, std::memory_order_release);
 			// A button-up delivered to another window never reaches us, and a
@@ -5636,6 +5704,44 @@ static void deliver_mouse_wheel(bool down)
 	}
 }
 
+// Turn SDL3's fractional wheel deltas into whole guest scroll steps.
+// A trackpad reports many small deltas (0.1 and less) per gesture; sending one
+// guest step per event regardless of size made a gentle two-finger swipe
+// scroll dozens of lines. The remainder carries over to the next event, and a
+// change of direction drops the leftover so the first step the other way is
+// not delayed. The 1e-3 epsilon absorbs float rounding, so a run of deltas that
+// should total a whole step (three of 1/3, ten of 0.1) is not left a hair short.
+// Steps per event are capped at NS_WHEEL_MAX_STEPS_PER_EVENT = 1 (excess
+// dropped), so no event scrolls further than the old one-step-per-event code
+// did: an accelerated wheel or a trackpad flick reports deltas of 3-10 per
+// event, and each step already sends mouse_wheel_lines key pairs (or one
+// Page Up/Down). Raising the cap would be a behaviour change, not a fix.
+// SDL3's own integer_y accumulator needs 3.2.12, newer than configure's
+// `sdl3 >= 3.0` floor, so this is a local accumulator. Credit: carbjo,
+// PocketShaver 761d66fcb1 (accumulate fractional wheel deltas); reimplemented
+// here (upstream's is Swift, for Mac Catalyst).
+enum { NS_WHEEL_MAX_STEPS_PER_EVENT = 1 };
+static int ns_wheel_accumulate_steps(double &accum, float delta)
+{
+	// A NaN or infinite delta would poison the accumulator for the rest of the
+	// session (every later sum stays non-finite), so it is ignored.
+	if (!std::isfinite(delta))
+		return 0;
+	if ((accum > 0 && delta < 0) || (accum < 0 && delta > 0))
+		accum = 0;
+	accum += delta;
+	// Saturate before the int conversion: converting a double outside int's
+	// range is undefined behaviour, and SDL does not bound event.wheel.y. A
+	// capped event drops its excess, remainder included.
+	if (accum >= NS_WHEEL_MAX_STEPS_PER_EVENT) { accum = 0; return NS_WHEEL_MAX_STEPS_PER_EVENT; }
+	if (accum <= -NS_WHEEL_MAX_STEPS_PER_EVENT) { accum = 0; return -NS_WHEEL_MAX_STEPS_PER_EVENT; }
+	const double eps = 1e-3;
+	const int steps = (int)(accum + (accum > 0 ? eps : -eps));
+	accum -= steps;
+	return steps;
+}
+static double ns_wheel_accum_y = 0;
+
 static void handle_events(void)
 {
 #if defined(SHEEPSHAVER) && !defined(WIN32)
@@ -5866,10 +5972,13 @@ static void handle_events(void)
 				break;
 			}
 
-			case SDL_EVENT_MOUSE_WHEEL:
-				if (event.wheel.y)
-					deliver_mouse_wheel(event.wheel.y < 0);
-			break;
+			case SDL_EVENT_MOUSE_WHEEL: {
+				// Positive y scrolls up, matching the old `y < 0` == down test.
+				const int steps = ns_wheel_accumulate_steps(ns_wheel_accum_y, event.wheel.y);
+				for (int i = 0; i < (steps < 0 ? -steps : steps); ++i)
+					deliver_mouse_wheel(steps < 0);
+				break;
+			}
 
 			// Keyboard
 			case SDL_EVENT_KEY_DOWN: {
@@ -5943,8 +6052,17 @@ static void handle_events(void)
 			}
 			
 			case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+				suppress_programmatic_resize_echoes();
+#ifdef SHEEPSHAVER
+				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 1);
+#endif
+				break;
+
 			case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
 				suppress_programmatic_resize_echoes();
+#ifdef SHEEPSHAVER
+				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 0);
+#endif
 				break;
 
 			case SDL_EVENT_WINDOW_EXPOSED:

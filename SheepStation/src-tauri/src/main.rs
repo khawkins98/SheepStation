@@ -25,6 +25,7 @@ mod newclassic_snapshot;
 mod software_update;
 mod bug_report;
 mod guest_tools;
+mod guest_settings;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -1146,7 +1147,7 @@ struct RunningVm {
     reader_thread: Option<std::thread::JoinHandle<()>>,
     event_thread: Option<std::thread::JoinHandle<()>>,
     thumbnail_thread: Option<std::thread::JoinHandle<()>>,
-    _printer_watcher: Option<printer::VmWatcherGuard>,
+    printer_watcher: Option<printer::VmWatcherGuard>,
 }
 
 impl Drop for RunningVm {
@@ -1413,6 +1414,8 @@ struct AppState {
     last_focused_sdl3_vm_id: Arc<Mutex<Option<String>>>,
     sleeping_vm_ids: Arc<Mutex<HashSet<String>>>,
     host_sleep_paused_vm_ids: Arc<Mutex<HashSet<String>>>,
+    /// Per-VM foreground focus gate and live flags for in-guest SheepStation Settings (Issue #35).
+    guest_settings_state: Arc<Mutex<guest_settings::HostGuestSettingsState>>,
 }
 
 /// #3013 part 3: the stopped library Macs to ask about turning their Software Update schedule
@@ -4619,7 +4622,43 @@ fn update_vm_setting_for_state(
         );
     }
     if key == "name" {
-        return vm::rename_profile(id, value);
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err("Mac name cannot be empty.".to_string());
+        }
+        if trimmed.chars().any(|c| c.is_control()) {
+            return Err("Mac name cannot contain control characters.".to_string());
+        }
+        let (is_running, live_title) = {
+            let running = state.running.lock().map_err(|e| e.to_string())?;
+            let is_running = running.contains_key(id);
+            let _storage = if is_running {
+                None
+            } else {
+                Some(vm::lock_storage(id)?)
+            };
+            let os_version = vm::get_profile(id).ok().and_then(|p| p.os_version);
+            vm::rename_profile(id, trimmed)?;
+            let live_title = if let Some(os) = os_version.as_deref() {
+                format!("{} — {}", os, trimmed)
+            } else {
+                trimmed.to_string()
+            };
+            (is_running, live_title)
+        };
+        if is_running {
+            for attempt in 0..5 {
+                match with_borrowed_rpc(state, id, |client| client.set_window_title(&live_title)) {
+                    Ok(_) => break,
+                    Err(err) if err.contains("busy") && attempt < 4 => {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    Err(_) => break,
+                }
+            }
+            push_guest_name_for_vm(state, id, trimmed);
+        }
+        return Ok(());
     }
     if key == "description" {
         return vm::update_metadata(id, |vm| vm.description = Some(value.to_string()));
@@ -4766,65 +4805,91 @@ fn update_vm_setting_for_state(
             "false" => false,
             _ => return Err("Open in Preview setting must be 'true' or 'false'.".to_string()),
         };
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err("Shut down this Mac before changing PDF printer settings.".to_string());
+        // Hold `state.running` across metadata persistence so a running VM cannot exit
+        // and drop its StorageLock in between (matches live `frameskip` below).
+        let is_running = {
+            let running = state.running.lock().map_err(|e| e.to_string())?;
+            let is_running = if let Some(vm) = running.get(id) {
+                if let Some(watcher) = vm.printer_watcher.as_ref() {
+                    watcher.set_open_preview(enabled);
+                }
+                true
+            } else {
+                false
+            };
+            let _storage = if is_running {
+                None
+            } else {
+                Some(vm::lock_storage(id)?)
+            };
+            vm::update_metadata(id, |vm| vm.printer_open_preview = Some(enabled))?;
+            is_running
+        };
+        if is_running {
+            push_guest_status_snapshot_for_vm(state, id);
         }
-        let _storage = vm::lock_storage(id)?;
-        return vm::update_metadata(id, |vm| vm.printer_open_preview = Some(enabled));
+        return Ok(());
     }
     validate_vm_setting_value(key, value)?;
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if key != "frameskip" && running.contains_key(id) {
-        return Err(format!("Shut down this Mac before changing {}.", key));
-    }
-    // A live frameskip edit is already covered by the retained running lease;
-    // every stopped prefs write acquires custody before touching its first byte.
-    let _storage = if running.contains_key(id) {
-        None
-    } else {
-        Some(vm::lock_storage(id)?)
+    let is_running = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        let is_running = running.contains_key(id);
+        if key != "frameskip" && key != "ramsize" && is_running {
+            return Err(format!("Shut down this Mac before changing {}.", key));
+        }
+        // A live frameskip or next-start ramsize edit is already covered by the retained
+        // running lease; every stopped prefs write acquires custody before touching its first byte.
+        let _storage = if is_running {
+            None
+        } else {
+            Some(vm::lock_storage(id)?)
+        };
+        let bundle = vm::vm_dir_for(id);
+        crate::manifest_store::require_settled(bundle.parent().ok_or("Missing library parent")?)?;
+        vm::require_no_policy_marker(&vm::vm_dir_for(id))?;
+        let profile = vm::get_profile(id)?;
+        if key == "ethernet_adapter" && value == "host-call"
+            && !host_call_supported(
+                &profile,
+                profile.media_rom.as_ref().map(|rom| rom.family.as_str()),
+                profile.rom_override.as_deref().unwrap_or("").is_empty(),
+            )
+        {
+            return Err(HOST_CALL_REFUSAL.into());
+        }
+        validate_display_setting_combination(
+            key,
+            value,
+            profile.r100_graphics,
+            None,
+        )?;
+        if profile.machine_target == "newworld" && vm::is_newworld_profile_owned_pref(key) {
+            return Err(format!(
+                "'{}' is owned by the NewWorld launch profile and cannot be edited directly",
+                key
+            ));
+        }
+        let vm_dir = vm::vm_dir_for(id);
+        let prefs_path = vm_dir.join("prefs");
+        let mut pf = prefs::load_prefs(&prefs_path)?;
+        if key == SHEEPSSL_PREF {
+            check_sheepssl_enable(value, &pf, sheepssl_engine_built)?;
+        }
+        if key == "ramsize" && profile.machine_target == "newworld" {
+            let mut proposed = prefs::PrefsFile::parse("");
+            proposed.set("ramsize", value);
+            let bytes = proposed.get_int("ramsize").ok_or("Invalid Mac memory size")?;
+            ram_policy::validate_saved(&profile, bytes)?;
+        }
+        apply_vm_setting_policy(&mut pf, &profile.machine_target, key, value);
+        prefs::save_prefs(&prefs_path, &pf)?;
+        vm::sync_profile_from_prefs(id)?;
+        is_running
     };
-    let bundle = vm::vm_dir_for(id);
-    crate::manifest_store::require_settled(bundle.parent().ok_or("Missing library parent")?)?;
-    vm::require_no_policy_marker(&vm::vm_dir_for(id))?;
-    let profile = vm::get_profile(id)?;
-    if key == "ethernet_adapter" && value == "host-call"
-        && !host_call_supported(
-            &profile,
-            profile.media_rom.as_ref().map(|rom| rom.family.as_str()),
-            profile.rom_override.as_deref().unwrap_or("").is_empty(),
-        )
-    {
-        return Err(HOST_CALL_REFUSAL.into());
+    if is_running && key == "ramsize" {
+        push_guest_status_snapshot_for_vm(state, id);
     }
-    validate_display_setting_combination(
-        key,
-        value,
-        profile.r100_graphics,
-        None,
-    )?;
-    if profile.machine_target == "newworld" && vm::is_newworld_profile_owned_pref(key) {
-        return Err(format!(
-            "'{}' is owned by the NewWorld launch profile and cannot be edited directly",
-            key
-        ));
-    }
-    let vm_dir = vm::vm_dir_for(id);
-    let prefs_path = vm_dir.join("prefs");
-    let mut pf = prefs::load_prefs(&prefs_path)?;
-    if key == SHEEPSSL_PREF {
-        check_sheepssl_enable(value, &pf, sheepssl_engine_built)?;
-    }
-    if key == "ramsize" && profile.machine_target == "newworld" {
-        let mut proposed = prefs::PrefsFile::parse("");
-        proposed.set("ramsize", value);
-        let bytes = proposed.get_int("ramsize").ok_or("Invalid Mac memory size")?;
-        ram_policy::validate_saved(&profile, bytes)?;
-    }
-    apply_vm_setting_policy(&mut pf, &profile.machine_target, key, value);
-    prefs::save_prefs(&prefs_path, &pf)?;
-    vm::sync_profile_from_prefs(id)
+    Ok(())
 }
 
 #[tauri::command]
@@ -6167,7 +6232,7 @@ fn spawn_vm(
         reader_thread,
         event_thread,
         thumbnail_thread,
-        _printer_watcher: printer_watcher,
+        printer_watcher,
     })
 }
 
@@ -6573,12 +6638,106 @@ fn show_vm_window(id: String, state: State<AppState>) -> Result<(), String> {
     activate_macos_process_pid(pid)
 }
 
+fn compute_guest_status_inputs_for_vm(
+    state: &AppState,
+    vm_id: &str,
+) -> Option<guest_settings::GuestStatusInputs> {
+    let profile = vm::get_profile(vm_id).ok()?;
+    let prefs_map: HashMap<String, String> = prefs::load_prefs(&vm::vm_dir_for(vm_id).join("prefs"))
+        .map(|pf| {
+            pf.entries
+                .into_iter()
+                .map(|entry| (entry.key, entry.value))
+                .collect()
+        })
+        .unwrap_or_default();
+    let emu_status = current_emulator_status();
+    let live = state
+        .guest_settings_state
+        .lock()
+        .ok()
+        .map(|guard| guard.live_flags(vm_id))
+        .unwrap_or_default();
+    Some(guest_settings::build_guest_status_inputs(
+        &profile,
+        &prefs_map,
+        emu_status.sheepssl,
+        emu_status.sheepssl_automatic_on,
+        emu_status.printer,
+        &emu_status.ghostscript_source,
+        live.resolution_locked,
+        live.host_muted,
+        live.mouse_grabbed,
+        live.fullscreen,
+    ))
+}
+
+/// Compute and push the packed 3-word non-sensitive guest status snapshot to a
+/// running VM via RPC_METHOD_SYNC_GUEST_STATUS (60). Never encodes host paths.
+fn push_guest_status_snapshot_for_vm(state: &AppState, vm_id: &str) {
+    let Some(inputs) = compute_guest_status_inputs_for_vm(state, vm_id) else {
+        return;
+    };
+    let (word0, word1, word2) = guest_settings::pack_guest_status(&inputs);
+    // Retry briefly on transient `rpc_borrowed` contention so concurrent chrome
+    // sync calls do not silently drop a status refresh.
+    for attempt in 0..5 {
+        match with_borrowed_rpc(state, vm_id, |client| client.sync_guest_status(word0, word1, word2)) {
+            Ok(Some(())) | Ok(None) => return,
+            Err(err) if err.contains("busy") && attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Push the VM's display name to a running VM via RPC_METHOD_SYNC_GUEST_NAME (62).
+fn push_guest_name_for_vm(state: &AppState, vm_id: &str, name: &str) {
+    for attempt in 0..5 {
+        match with_borrowed_rpc(state, vm_id, |client| client.sync_guest_name(name)) {
+            Ok(Some(())) | Ok(None) => return,
+            Err(err) if err.contains("busy") && attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+fn refresh_guest_status_for_all_running_vms(app: &tauri::AppHandle) {
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let ids: Vec<String> = app_state
+        .running
+        .lock()
+        .ok()
+        .map(|running| running.keys().cloned().collect())
+        .unwrap_or_default();
+    for vm_id in ids {
+        push_guest_status_snapshot_for_vm(&app_state, &vm_id);
+    }
+}
+
+#[tauri::command]
+fn activate_host_app_macos() -> Result<(), String> {
+    activate_macos_process_pid(std::process::id())
+}
+
 #[tauri::command]
 fn sync_vm_sdl3_chrome(id: String, state_json: String, state: State<AppState>) -> Result<(), String> {
-    match with_borrowed_rpc(&state, &id, |client| client.sync_chrome(&state_json))? {
+    if let Ok(mut gs) = state.guest_settings_state.lock() {
+        gs.update_live_from_chrome_json(&id, &state_json);
+    }
+    let result = match with_borrowed_rpc(&state, &id, |client| client.sync_chrome(&state_json))? {
         Some(()) => Ok(()),
         None => Err("That Mac is not running".to_string()),
+    };
+    if result.is_ok() {
+        push_guest_status_snapshot_for_vm(&state, &id);
     }
+    result
 }
 
 #[tauri::command]
@@ -6631,15 +6790,31 @@ fn spawn_sdl3_event_thread(
         if client.subscribe_events().is_err() {
             return;
         }
+        // Push initial guest status snapshot and VM display name as soon as the event stream connects.
+        if let Some(app_state) = app.try_state::<AppState>() {
+            push_guest_status_snapshot_for_vm(&app_state, &vm_id);
+            if let Ok(profile) = vm::get_profile(&vm_id) {
+                push_guest_name_for_vm(&app_state, &vm_id, &profile.name);
+            }
+        }
         client.set_read_timeout(Some(std::time::Duration::from_millis(250)));
         while !stop_signal.is_stopped() {
             match client.read_event_or_timeout() {
                 Ok(Some(event)) => {
                     match &event {
-                        rpc_client::ConsoleEvent::FocusChanged { focused: true, .. } => {
+                        rpc_client::ConsoleEvent::FocusChanged { focused, .. } => {
                             if let Some(app_state) = app.try_state::<AppState>() {
-                                if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock() {
-                                    *guard = Some(vm_id.clone());
+                                if *focused {
+                                    if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock() {
+                                        *guard = Some(vm_id.clone());
+                                    }
+                                }
+                                if let Ok(mut gs) = app_state.guest_settings_state.lock() {
+                                    gs.focus_gate.record_focus(
+                                        &vm_id,
+                                        *focused,
+                                        std::time::Instant::now(),
+                                    );
                                 }
                             }
                         }
@@ -6666,6 +6841,82 @@ fn spawn_sdl3_event_thread(
                                 let _ = app.emit("vm-sleep-state", sleep_payload);
                             }
                         }
+                        rpc_client::ConsoleEvent::GuestSettingsAction {
+                            kind,
+                            target,
+                            value,
+                            value_str,
+                            ..
+                        } => {
+                            let decision = if let Some(app_state) = app.try_state::<AppState>() {
+                                let caps = compute_guest_status_inputs_for_vm(&app_state, &vm_id)
+                                    .map(|inputs| guest_settings::GuestToggleCapabilities {
+                                        can_toggle_resolution_lock: inputs.dynamic_resize_enabled,
+                                        can_toggle_open_preview: inputs.printer_effective,
+                                        ram_allowed_mask: inputs.ram_allowed_mask,
+                                    })
+                                    .unwrap_or_default();
+                                app_state
+                                    .guest_settings_state
+                                    .lock()
+                                    .ok()
+                                    .map(|gs| {
+                                        guest_settings::validate_guest_action(
+                                            &vm_id,
+                                            kind,
+                                            target,
+                                            *value,
+                                            value_str.as_deref(),
+                                            &gs.focus_gate,
+                                            caps,
+                                            std::time::Instant::now(),
+                                        )
+                                    })
+                            } else {
+                                None
+                            };
+                            match decision {
+                                Some(Ok(guest_settings::ValidatedGuestAction::OpenSection(_))) => {
+                                    // Cooperative macOS handoff before surfacing Mac Settings:
+                                    // ungrab mouse synchronously and yield activation to Tauri.
+                                    if let Some(app_state) = app.try_state::<AppState>() {
+                                        let host_pid = std::process::id();
+                                        for attempt in 0..5 {
+                                            match with_borrowed_rpc(&app_state, &vm_id, |c| {
+                                                c.yield_activation(host_pid)
+                                            }) {
+                                                Ok(_) => break,
+                                                Err(err) if err.contains("busy") && attempt < 4 => {
+                                                    std::thread::sleep(std::time::Duration::from_millis(20));
+                                                }
+                                                Err(_) => break,
+                                            }
+                                        }
+                                    }
+                                    let _ = activate_macos_process_pid(std::process::id());
+                                }
+                                Some(Ok(guest_settings::ValidatedGuestAction::SetToggle { .. })) => {}
+                                Some(Ok(guest_settings::ValidatedGuestAction::SetVmName { name })) => {
+                                    if let Some(app_state) = app.try_state::<AppState>() {
+                                        if update_vm_setting_for_state(&vm_id, "name", &name, &app_state).is_ok() {
+                                            let _ = app.emit("vm-updated", serde_json::json!({ "id": &vm_id }));
+                                        }
+                                    }
+                                }
+                                Some(Ok(guest_settings::ValidatedGuestAction::SetRamMb { ram_mb })) => {
+                                    if let Some(app_state) = app.try_state::<AppState>() {
+                                        let ram_val = format!("{}M", ram_mb);
+                                        if update_vm_setting_for_state(&vm_id, "ramsize", &ram_val, &app_state).is_ok() {
+                                            let _ = app.emit("vm-updated", serde_json::json!({ "id": &vm_id }));
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    // Rejected by host allowlist, capability guard, or foreground-VM focus gate.
+                                    continue;
+                                }
+                            }
+                        }
                         _ => {}
                     }
                     let payload = serde_json::json!({ "id": &vm_id, "event": &event });
@@ -6677,6 +6928,11 @@ fn spawn_sdl3_event_thread(
                 }
                 Ok(None) => continue,
                 Err(_) => break,
+            }
+        }
+        if let Some(app_state) = app.try_state::<AppState>() {
+            if let Ok(mut gs) = app_state.guest_settings_state.lock() {
+                gs.remove_vm(&vm_id);
             }
         }
     })
@@ -6774,10 +7030,17 @@ fn set_vm_window_title(id: String, title: String, state: State<AppState>) -> Res
 
 #[tauri::command]
 fn set_vm_host_audio_quiet(id: String, quiet: bool, state: State<AppState>) -> Result<(), String> {
-    match with_borrowed_rpc(&state, &id, |client| client.set_host_audio_quiet(quiet))? {
+    if let Ok(mut gs) = state.guest_settings_state.lock() {
+        gs.set_host_muted(&id, quiet);
+    }
+    let result = match with_borrowed_rpc(&state, &id, |client| client.set_host_audio_quiet(quiet))? {
         Some(()) => Ok(()),
         None => Err("That Mac is not running".to_string()),
+    };
+    if result.is_ok() {
+        push_guest_status_snapshot_for_vm(&state, &id);
     }
+    result
 }
 
 fn emit_vm_sleep_state(app: &tauri::AppHandle, id: &str, sleeping: bool) {
@@ -8804,6 +9067,7 @@ async fn install_pdf_converter(app: tauri::AppHandle) -> Result<EmulatorStatus, 
     .map_err(|e| format!("PDF converter install task failed: {e}"))??;
     // Emit from Rust so multi-window sync succeeds even if the initiating Settings window closed.
     let _ = app.emit("pdf-converter-changed", ());
+    refresh_guest_status_for_all_running_vms(&app);
     Ok(status)
 }
 
@@ -8816,6 +9080,7 @@ async fn remove_pdf_converter(app: tauri::AppHandle) -> Result<EmulatorStatus, S
     .await
     .map_err(|e| format!("PDF converter removal task failed: {e}"))??;
     let _ = app.emit("pdf-converter-changed", ());
+    refresh_guest_status_for_all_running_vms(&app);
     Ok(status)
 }
 
@@ -11190,6 +11455,7 @@ sys.exit(cli.main(sys.argv[1:]))
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
         };
 
         // External storage lock (e.g. running emulator or concurrent transition) rejects both
@@ -11239,7 +11505,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 reader_thread: None,
                 event_thread: None,
                 thumbnail_thread: None,
-                _printer_watcher: None,
+                printer_watcher: None,
             },
         );
         assert!(update_vm_setting_for_state(id, "host_3d_backend", "auto", &state)
@@ -13016,6 +13282,7 @@ sys.exit(cli.main(sys.argv[1:]))
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
         };
 
         let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
@@ -13056,7 +13323,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 reader_thread: None,
                 event_thread: None,
                 thumbnail_thread: None,
-                _printer_watcher: None,
+                printer_watcher: None,
             }
         };
 
@@ -13612,6 +13879,7 @@ sys.exit(cli.main(sys.argv[1:]))
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
         };
 
         for id in [nw_id, nc_id] {
@@ -13673,7 +13941,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 reader_thread: None,
                 event_thread: None,
                 thumbnail_thread: None,
-                _printer_watcher: None,
+                printer_watcher: None,
             },
         );
         let running_err = update_vm_setting_for_state(nw_id, "altivec", "false", &state).unwrap_err();
@@ -14114,6 +14382,7 @@ sys.exit(cli.main(sys.argv[1:]))
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
         };
 
         let stop_child = |id: &str| {
@@ -15049,6 +15318,7 @@ macro_rules! silicon_sheep_invoke_handler {
             set_vm_window_frame,
             set_vm_fullscreen,
             sync_vm_sdl3_chrome,
+            activate_host_app_macos,
             raise_vm_window,
             get_vm_inspector,
             rpc_set_input_lockout,
@@ -15165,6 +15435,7 @@ fn main() {
             last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
         })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -15901,6 +16172,7 @@ mod tests {
                 last_focused_sdl3_vm_id: Arc::new(Mutex::new(None)),
             sleeping_vm_ids: Arc::new(Mutex::new(HashSet::new())),
             host_sleep_paused_vm_ids: Arc::new(Mutex::new(HashSet::new())),
+            guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             });
 
             assert_eq!(
@@ -15935,7 +16207,7 @@ mod tests {
                     reader_thread: None,
                     event_thread: None,
                     thumbnail_thread: None,
-                    _printer_watcher: None,
+                    printer_watcher: None,
                 },
             );
 

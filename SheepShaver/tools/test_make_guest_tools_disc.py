@@ -60,6 +60,7 @@ DESKTOP_SETUP = next(c for c in MANIFEST["components"] if c["id"] == "desktop-se
 SYS_REPORT = next(c for c in MANIFEST["components"] if c["id"] == "guest-system-report")
 SYS_PRESET = next(c for c in MANIFEST["components"] if c["id"] == "system-preset")
 CLASSIC_SW = next(c for c in MANIFEST["components"] if c["id"] == "get-classic-software")
+SETTINGS_APP = next(c for c in MANIFEST["components"] if c["id"] == "sheepstation-settings")
 
 CLASSIC_WEB_URLS = (
     "http://10.0.2.2:4430/",
@@ -215,7 +216,10 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 5)
+        self.assertEqual(MANIFEST["disc_version"], 6)
+        self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
+        self.assertEqual(SETTINGS_APP["wizard_order"], 65)
+        self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
         self.assertEqual(MANIFEST["volume_name"], "SheepStation Guest Tools")
         self.assertEqual(MANIFEST["wizard"], {
             "name": "Setup Guest Tools",
@@ -617,6 +621,7 @@ class Build(unittest.TestCase):
                 "setup-guest-tools",
                 "setup-printer",
                 "shared-folder-helper",
+                "sheepstation-settings",
                 "system-preset",
             ],
         )
@@ -631,6 +636,7 @@ class Build(unittest.TestCase):
             "guest-system-report": 2,
             "system-preset": 1,
             "get-classic-software": 1,
+            "sheepstation-settings": 1,
         })
         self.assertLessEqual(len(CERT["description"]), gt.WIZARD_SUMMARY_MAX)
         self.assertLessEqual(len(SYS_PRESET["description"]), gt.WIZARD_SUMMARY_MAX)

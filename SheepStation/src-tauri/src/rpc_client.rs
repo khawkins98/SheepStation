@@ -61,6 +61,12 @@ pub const METHOD_INPUT_KEY: i32 = 58;
 pub const METHOD_SET_VM_SLEEP: i32 = 60;
 #[allow(dead_code)]
 pub const METHOD_GET_VM_SLEEP: i32 = 61;
+#[allow(dead_code)]
+pub const METHOD_SYNC_GUEST_STATUS: i32 = 62;
+#[allow(dead_code)]
+pub const METHOD_YIELD_ACTIVATION: i32 = 63;
+#[allow(dead_code)]
+pub const METHOD_SYNC_GUEST_NAME: i32 = 64;
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
@@ -106,6 +112,15 @@ pub enum ConsoleEvent {
     FocusChanged { seq: u64, focused: bool },
     MenuAction { seq: u64, action: String },
     SleepState { seq: u64, sleeping: bool },
+    GuestSettingsAction {
+        seq: u64,
+        kind: String,
+        target: String,
+        #[serde(default)]
+        value: Option<bool>,
+        #[serde(default)]
+        value_str: Option<String>,
+    },
 }
 
 impl RpcClient {
@@ -307,6 +322,36 @@ impl RpcClient {
             return Err(format!("Invalid Mac keycode: {mac_keycode}"));
         }
         self.invoke_int32_pair(METHOD_INPUT_KEY, mac_keycode, if down { 1 } else { 0 })
+    }
+
+    #[allow(dead_code)]
+    pub fn sync_guest_status(&mut self, word0: u32, word1: u32, word2: u32) -> Result<(), String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_SYNC_GUEST_STATUS)?;
+        for v in [word0 as i32, word1 as i32, word2 as i32] {
+            self.write_i32(RPC_TYPE_INT32)?;
+            self.write_i32(v)?;
+        }
+        self.write_i32(RPC_MESSAGE_END)?;
+        self.stream
+            .flush()
+            .map_err(|e| format!("RPC flush failed: {}", e))?;
+        let resp = self.read_i32()?;
+        if resp == RPC_MESSAGE_ACK {
+            Ok(())
+        } else {
+            Err(format!("RPC sync_guest_status failed with code {}", resp))
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn sync_guest_name(&mut self, name: &str) -> Result<(), String> {
+        self.invoke_string_ack(METHOD_SYNC_GUEST_NAME, name)
+    }
+
+    #[allow(dead_code)]
+    pub fn yield_activation(&mut self, target_pid: u32) -> Result<(), String> {
+        self.invoke_int32(METHOD_YIELD_ACTIVATION, target_pid as i32)
     }
 
     /// Send a method with one string argument, wait for ACK
@@ -1017,6 +1062,8 @@ mod tests {
             r#"{"event":"files_dropped","seq":3,"paths":["/tmp/a.dsk","/tmp/b.iso"]}"#,
             r#"{"event":"focus_changed","seq":4,"focused":true}"#,
             r#"{"event":"menu_action","seq":5,"action":"toggle_fullscreen"}"#,
+            r#"{"event":"guest_settings_action","seq":6,"kind":"open_section","target":"network"}"#,
+            r#"{"event":"guest_settings_action","seq":7,"kind":"set_toggle","target":"audio_mute","value":true}"#,
         ];
 
         let server = thread::spawn(move || {
@@ -1080,6 +1127,26 @@ mod tests {
             ConsoleEvent::MenuAction {
                 seq: 5,
                 action: "toggle_fullscreen".to_string(),
+            }
+        );
+        assert_eq!(
+            client.read_event().unwrap(),
+            ConsoleEvent::GuestSettingsAction {
+                seq: 6,
+                kind: "open_section".to_string(),
+                target: "network".to_string(),
+                value: None,
+                value_str: None,
+            }
+        );
+        assert_eq!(
+            client.read_event().unwrap(),
+            ConsoleEvent::GuestSettingsAction {
+                seq: 7,
+                kind: "set_toggle".to_string(),
+                target: "audio_mute".to_string(),
+                value: Some(true),
+                value_str: None,
             }
         );
         server.join().unwrap();

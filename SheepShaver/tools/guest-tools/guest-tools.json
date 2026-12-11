@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 5,
+  "disc_version": 6,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -358,6 +358,33 @@
         {
           "name": "Read Me",
           "source": "get-classic-software/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "sheepstation-settings",
+      "name": "SheepStation Settings",
+      "version": 1,
+      "description": "View live SheepStation host status, toggle live settings, and jump straight to Mac Settings (optional install in Control Panels).",
+      "folder": "SheepStation Settings",
+      "wizard_order": 65,
+      "wizard_default": false,
+      "wizard_entry": "SheepStation Settings",
+      "wizard_mode": "interactive",
+      "instructions": "Open the SheepStation Settings folder and double-click \"SheepStation Settings\" to inspect live status, toggle live host settings, or install a self-contained copy in Control Panels or Apple Menu Items.",
+      "files": [
+        {
+          "name": "SheepStation Settings",
+          "artifact": "sheepstation-settings",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "sheepstation-settings/read-me.txt",
           "line_endings": "cr",
           "type": "TEXT",
           "creator": "ttxt"

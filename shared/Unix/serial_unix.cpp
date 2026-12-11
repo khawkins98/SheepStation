@@ -1031,21 +1031,25 @@ bool XSERDPort::configure(uint16 config)
 			return false;
 	}
 
-	// Set parity mode
+	// Set parity mode. PARENB and PARODD are termios *control* flags
+	// (c_cflag). They used to be written into c_oflag, so the host port never
+	// changed parity; on Darwin the same bits in c_oflag are CRDLY, inert only
+	// because open() applies cfmakeraw, which clears OPOST. Credit:
+	// nerdistmonk, basilisk68k f33c6a9b99 (same field fix); reimplemented here.
 	switch (config & 0x3000) {
 		case noParity:
 			mode.c_iflag &= ~INPCK;
-			mode.c_oflag &= ~PARENB;
+			mode.c_cflag &= ~PARENB;
 			break;
 		case oddParity:
 			mode.c_iflag |= INPCK;
-			mode.c_oflag |= PARENB;
-			mode.c_oflag |= PARODD;
+			mode.c_cflag |= PARENB;
+			mode.c_cflag |= PARODD;
 			break;
 		case evenParity:
 			mode.c_iflag |= INPCK;
-			mode.c_oflag |= PARENB;
-			mode.c_oflag &= ~PARODD;
+			mode.c_cflag |= PARENB;
+			mode.c_cflag &= ~PARODD;
 			break;
 		default:
 			return false;

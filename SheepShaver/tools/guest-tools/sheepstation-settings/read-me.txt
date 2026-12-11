@@ -1,0 +1,27 @@
+SheepStation Settings
+=====================
+
+Period-authentic Mac OS 9 control panel for SheepStation with three tabs:
+
+- General: rename your Mac live (updates SheepStation's Mac List and window
+  title immediately) and toggle live settings (Host Audio Mute, Lock Display
+  Resolution, and Open Printed PDFs in Preview).
+- Hardware: drag the Mac Memory slider (64 / 128 / 256 / 512 MB) to stage RAM
+  for the next restart, inspect Display, Input & Clipboard, and Sound status,
+  and jump straight to host Mac Settings.
+- Sharing & Network: inspect live Networking (NAT / VDE / Off), SheepSSL,
+  PDF Printer, and Shared Folder status and open the matching host settings.
+
+Works with Networking set to Internet (NAT), VDE Bridge, or Off.
+
+Installing for quick access
+---------------------------
+Click "Install on Mac..." inside SheepStation Settings to copy this
+self-contained application into System Folder:Control Panels (where it
+also appears under Apple Menu -> Control Panels) or Apple Menu Items.
+
+Because it copies the application itself rather than an alias, it keeps
+working after you eject the SheepStation Guest Tools disc, with zero
+System Extensions or INITs. To remove it later, click "Remove Install..."
+from the Guest Tools copy or drag it out of Control Panels / Apple Menu
+Items into the Trash.

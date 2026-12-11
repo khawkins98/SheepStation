@@ -101,7 +101,7 @@ TESTS += test_pk_device_tree test_pk_diagnostics
 TESTS += test_host_battery test_dev_pmu
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
-test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-string-fastpath check-machine-py-timeouts
+test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
 	./test_wp4_poll_return_lease
 	./test_nvram_native_wire
 	./test_nvram_bank_checkpoint
@@ -322,7 +322,7 @@ check-portable-build:
 # a threshold for the same `-nt` test that follows, so any file at the maximum
 # mtime gives the same verdict. It does not track dependencies: it says a
 # binary is older than some source here, not which source that binary uses.
-check-portable: check-portable-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-string-fastpath check-machine-py-timeouts
+check-portable: check-portable-build check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
 	$(MAKE) --no-print-directory test_ata_production_memory_join
 	@LC_ALL=C; export LC_ALL; newest=; \
 	for src in *.cpp *.h ../include/*.h; do \
@@ -1320,6 +1320,13 @@ check-serial-open-alloc:
 .PHONY: check-serial-unix-open
 check-serial-unix-open:
 	python3 check_serial_unix_open_test.py
+
+# 2026-12 fork-audit hardening: actual-source regressions for SDL3 wheel
+# accumulation and SDL_Init polarity, rotl/rotr at shift 0 under UBSan,
+# PrefsRemoveItem head unlink, .mp3 type, and open_rsrc O_CREAT mode.
+.PHONY: check-host-hardening
+check-host-hardening:
+	python3 check_host_hardening_test.py
 
 # #2937: etherhelper framed packet reader bounds, error return, and stream latch.
 test_etherhelper_read_packet: test_etherhelper_read_packet.cpp ../include/etherhelper_packet.h

@@ -980,6 +980,8 @@ int rpc_message_recv_string(rpc_message_t *message, char **ret)
   if ((error = _rpc_message_recv_bytes(message, (unsigned char *)&r_value, sizeof(r_value))) < 0)
 	return error;
   length = ntohl(r_value);
+  if (length < 0 || length > (16 * 1024 * 1024))
+	return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
   if (length == 0) {
 	str = NULL;
   } else {
