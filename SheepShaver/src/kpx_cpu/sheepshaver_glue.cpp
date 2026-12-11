@@ -21172,6 +21172,17 @@ have_ram:
 					if(!s_in_batch)ppc_jit_aarch64_exit();
 					goto regdump;
 				}
+				const char *ras_edge_selftest=getenv("NS_TEST_JIT_RAS_EDGE");
+				if(ras_edge_selftest && strcmp(ras_edge_selftest,"1")==0){
+					/* #36 Wave 2: Ptolemy ras-jit.c edge tests + RAS census fixture. */
+					cpu->jit_set_active();
+					auto *ras_regs=static_cast<powerpc_registers *>(cpu->regs_for_jit());
+					bool ok=ppc_jit_aarch64_test_ras_edge(test_ram,test_ram_size,ras_regs);
+					fprintf(stderr,"[JIT-RAS-EDGE-SELFTEST] %s\n",ok?"PASS":"FAIL");
+					cpu->set_register(powerpc_registers::GPR(3),any_register((uint32)(ok?1:0)));
+					if(!s_in_batch)ppc_jit_aarch64_exit();
+					goto regdump;
+				}
 				const char *gcl_selftest=getenv("NS_TEST_JIT_GUEST_CLOCK_LATCH");
 				if(gcl_selftest && strcmp(gcl_selftest,"1")==0){
 					/* #2927 C4 step 3a: Ticks producer latch vs inline-hit routes (fixture). */

@@ -12726,6 +12726,35 @@ records:
     superseded_by: null
     receipt: "jit-test/run-xl-cross-chain.py"
 
+  - name: "NS_TEST_JIT_RAS_EDGE"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    purpose: "Test-only: inside NS_TEST_HEX/NS_TEST_JIT, runs the [#36](https://github.com/khawkins98/SheepStation/issues/36) Wave 2 Ptolemy ras-jit.c edge test fixture (ras-edge-fixture.inc: icbi/isync self-modifying caller, full cache flush during active callee, tlbie/mtsr/MSR[PR] remap before blr, 100-deep recursion, longjmp mismatched mtlr/blr, bcl 20,31,.+4 PIC LR-grab, cross-thread spcflags loop, and NS_JIT_RAS_CENSUS verification)."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[JIT-RAS-EDGE-SELFTEST]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "jit-test/run-ras-edge.py only; never set in a guest boot"
+    blind_to: "guest ROMs and wall-clock speed"
+    issue: 36
+    added: "2026-12-11"
+    superseded_by: null
+    receipt: "jit-test/run-ras-edge.py"
+  - name: "NS_JIT_RAS_CENSUS"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    purpose: "[#36](https://github.com/khawkins98/SheepStation/issues/36) Wave 2 default-off telemetry splitting s_ilk_ram_hits and s_ilk_hits into bclr vs bcctr and tracking 64-entry shadow-stack LR == top_bl_pc + 4 match rates (global and within-ppc_jit_invoke) on non-arena bl/bcl/bclr edges (excluding bcl 20,31,.+4 PIC LR-grabs). Literal 1 enables; unset or any other value emits zero instructions and prints no line."
+    default: "off (unset or != 1)"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[JIT-RAS-CENSUS]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "AArch64 JIT non-arena bl/bcl/bclr and RAM/ROM inline jump-cache hit paths; printed at ready and exit"
+    blind_to: "68k DR arena calls/returns and interpreter-only execution"
+    issue: 36
+    added: "2026-12-11"
+    superseded_by: null
+    receipt: "[JIT-RAS-CENSUS] phase=ready|exit|selftest with pushes_bl, skipped_pic_bcl, bclr_total, global_match_pct, injit_match_pct, ilk_ram_bclr/bcctr, and ilk_rom_bclr/bcctr"
+
   - name: "NS_TEST_JIT_INDIRECT_LOOKUP"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Literal 1 runs the [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 2 fixture under NS_TEST_HEX/NS_TEST_JIT: registers a zeroed 4 MiB host buffer as the ROM at 0x50000000, compiles real RAM- and ROM-source bctr/bctrl/beqctr/blr/blrl/beqlr blocks and a ROM target, and checks the taken-arm inline lookup (bdnzlr included) hits the target's chain entry, misses on pending spcflags (bits 0-3, 6, 10), on every deferred-flush request (VM-shadow, S1a, and the shared request for each latch id), on an observer mask armed after compile, after range/single-PC/metadata/full invalidation, on an incomplete entry, a neighbour-only entry, out-of-range and odd targets, refuses arena/DR sources and an unbased ROM, and that each miss advances exactly its reason counter. [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stage 4 adds the RAM-target stub cases under an XLATE-armed fetch-class memo and the real block-front table: hit, every negative control by reason (flags, flush, mask armed after compile, XLATE off, both NK gaps, IR=0, memo tag/epoch/class, remap to another frame, a same-key alias in the front slot, icbi, single-PC kill, forged entry states, metadata flush, a forced pool-full reset, late target), switch-off differential, unarmed compile, bcctr never probed, and the site-word cost."

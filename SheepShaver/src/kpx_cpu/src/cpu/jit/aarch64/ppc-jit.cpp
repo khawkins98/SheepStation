@@ -14204,6 +14204,210 @@ static bool jit_indirect_lookup_ram_bcctr_site(void)
 	}
 	return true;
 }
+#endif
+/* ---- #36 Wave 2: default-off RAS match-rate & bclr/bcctr split census ----
+ * Upstream inspirations:
+ *   - Dolphin Emulator Project (Source/Core/Core/PowerPC/JitArm64/Jit.cpp
+ *     WriteBLRExit / JosJuice, GPL-2.0-or-later)
+ *   - Box64 (BOX64_DYNAREC_CALLRET / ptitSeb & ksco, MIT)
+ *   - Ptolemy (tests/ras-jit.c / dadanobel, GPL-2.0 test matrix reference)
+ *
+ * Activated only by NS_JIT_RAS_CENSUS=1 (default 0: zero emitted instructions,
+ * zero runtime cost, zero output lines). Splits s_ilk_ram_hits and s_ilk_hits
+ * into bclr vs bcctr, and maintains a 64-entry shadow ring of non-arena bl/bcl
+ * return PCs (excluding bcl 20,31,.+4 PIC LR-grabs) to report both global and
+ * within-ppc_jit_invoke LR == top_bl_pc + 4 match rates on live workloads. */
+struct JitRasCensus {
+	uint32_t top;                  /* offset 0:  ring write cursor [0..63] */
+	uint32_t depth;                /* offset 4:  global saturating depth [0..64] */
+	uint32_t jit_depth;            /* offset 8:  in-JIT saturating depth [0..64], reset on ABI prologue */
+	uint32_t pad;                  /* offset 12 */
+	uint64_t pushes_bl;            /* offset 16 */
+	uint64_t pushes_bcl;           /* offset 24 */
+	uint64_t skipped_pic_bcl;      /* offset 32 */
+	uint64_t bclr_total;           /* offset 40 */
+	uint64_t bclr_match_global;    /* offset 48 */
+	uint64_t bclr_mismatch_global; /* offset 56 */
+	uint64_t bclr_empty_global;    /* offset 64 */
+	uint64_t bclr_match_injit;     /* offset 72 */
+	uint64_t bclr_mismatch_injit;  /* offset 80 */
+	uint64_t bclr_empty_injit;     /* offset 88 */
+	uint64_t ram_hits_bclr;        /* offset 96 */
+	uint64_t ram_hits_bcctr;       /* offset 104 */
+	uint64_t rom_hits_bclr;        /* offset 112 */
+	uint64_t rom_hits_bcctr;       /* offset 120 */
+	uint32_t stack[64];            /* offset 128..383 */
+};
+static_assert(offsetof(JitRasCensus, top) == 0 &&
+              offsetof(JitRasCensus, depth) == 4 &&
+              offsetof(JitRasCensus, jit_depth) == 8 &&
+              offsetof(JitRasCensus, pushes_bl) == 16 &&
+              offsetof(JitRasCensus, pushes_bcl) == 24 &&
+              offsetof(JitRasCensus, skipped_pic_bcl) == 32 &&
+              offsetof(JitRasCensus, bclr_total) == 40 &&
+              offsetof(JitRasCensus, bclr_match_global) == 48 &&
+              offsetof(JitRasCensus, bclr_mismatch_global) == 56 &&
+              offsetof(JitRasCensus, bclr_empty_global) == 64 &&
+              offsetof(JitRasCensus, bclr_match_injit) == 72 &&
+              offsetof(JitRasCensus, bclr_mismatch_injit) == 80 &&
+              offsetof(JitRasCensus, bclr_empty_injit) == 88 &&
+              offsetof(JitRasCensus, ram_hits_bclr) == 96 &&
+              offsetof(JitRasCensus, ram_hits_bcctr) == 104 &&
+              offsetof(JitRasCensus, rom_hits_bclr) == 112 &&
+              offsetof(JitRasCensus, rom_hits_bcctr) == 120 &&
+              offsetof(JitRasCensus, stack) == 128,
+              "JitRasCensus offsets are hardcoded by emit_ras_census_*");
+static JitRasCensus s_ras_census = {};
+static int s_ras_census_enabled = -1;
+static inline bool jit_ras_census_enabled(void)
+{
+	if (__builtin_expect(s_ras_census_enabled < 0, 0)) {
+		const char *e = getenv("NS_JIT_RAS_CENSUS");
+		s_ras_census_enabled = (e && strcmp(e, "1") == 0) ? 1 : 0;
+		if (s_ras_census_enabled)
+			fprintf(stderr, "[JIT-RAS-CENSUS] ARMED (NS_JIT_RAS_CENSUS=1)\n");
+	}
+	return s_ras_census_enabled == 1;
+}
+/* Clobbers only x16, x17; preserves x0..x15 and NZCV. */
+static void emit_ras_census_inc(uint64_t *ctr)
+{
+	emit_load_imm64(16, (uint64_t)(uintptr_t)ctr);
+	emit32(0xF9400000u | (16u << 5) | 17u);   /* LDR x17, [x16] */
+	emit32(0x91000400u | (17u << 5) | 17u);   /* ADD x17, x17, #1 */
+	emit32(0xF9000000u | (16u << 5) | 17u);   /* STR x17, [x16] */
+}
+/* Reset in-JIT shadow depth on ABI prologue entry (x16 only, preserves NZCV). */
+static void emit_ras_census_prologue_reset(void)
+{
+	emit_load_imm64(16, (uint64_t)(uintptr_t)&s_ras_census.jit_depth);
+	emit32(0xB9000000u | (16u << 5) | 31u);   /* STR wzr, [x16] */
+}
+/* Push non-arena bl/bcl ret_pc onto census shadow ring. Clobbers RTMP0, RTMP1, x16, x17, NZCV. */
+static void emit_ras_census_push(uint32_t ret_pc, bool is_bcl, bool is_pic_grab)
+{
+	if (is_pic_grab) {
+		emit_ras_census_inc(&s_ras_census.skipped_pic_bcl);
+		return;
+	}
+	emit_load_imm64(16, (uint64_t)(uintptr_t)&s_ras_census);
+	emit32(0xB9400000u | (16u << 5) | 17u);                              /* LDR w17, [x16, #0] (top) */
+	emit32(0x91000000u | (128u << 10) | (16u << 5) | RTMP0);             /* ADD x0, x16, #128 (stack) */
+	emit_load_imm32(RTMP1, (int32_t)ret_pc);
+	emit32(0xB8207800u | (17u << 16) | (RTMP0 << 5) | RTMP1);            /* STR w1, [x0, x17, LSL #2] */
+	emit32(0x11000400u | (17u << 5) | 17u);                              /* ADD w17, w17, #1 */
+	emit32(0x12001400u | (17u << 5) | 17u);                              /* AND w17, w17, #63 */
+	emit32(0xB9000000u | (16u << 5) | 17u);                              /* STR w17, [x16, #0] */
+	/* Saturating depth++ (offset 4) */
+	emit32(0xB9400000u | (1u << 10) | (16u << 5) | 17u);                 /* LDR w17, [x16, #4] */
+	emit32(0x7101001Fu | (17u << 5));                                    /* CMP w17, #64 */
+	emit32(0x1A802400u | (17u << 16) | (17u << 5) | 17u);                /* CSINC w17, w17, w17, HS */
+	emit32(0xB9000000u | (1u << 10) | (16u << 5) | 17u);                 /* STR w17, [x16, #4] */
+	/* Saturating jit_depth++ (offset 8) */
+	emit32(0xB9400000u | (2u << 10) | (16u << 5) | 17u);                 /* LDR w17, [x16, #8] */
+	emit32(0x7101001Fu | (17u << 5));                                    /* CMP w17, #64 */
+	emit32(0x1A802400u | (17u << 16) | (17u << 5) | 17u);                /* CSINC w17, w17, w17, HS */
+	emit32(0xB9000000u | (2u << 10) | (16u << 5) | 17u);                 /* STR w17, [x16, #8] */
+	/* pushes_bl (offset 16) or pushes_bcl (offset 24) */
+	const uint32_t ctr_idx = is_bcl ? 3u : 2u;
+	emit32(0xF9400000u | (ctr_idx << 10) | (16u << 5) | 17u);            /* LDR x17, [x16, #off] */
+	emit32(0x91000400u | (17u << 5) | 17u);                              /* ADD x17, x17, #1 */
+	emit32(0xF9000000u | (ctr_idx << 10) | (16u << 5) | 17u);            /* STR x17, [x16, #off] */
+}
+/* Probe census shadow ring on taken non-arena bclr (!lk). RTMP2 holds LR & ~3 and is preserved.
+ * Clobbers RTMP0, RTMP1, RTMP3, x16, x17, NZCV. */
+static void emit_ras_census_bclr_probe(void)
+{
+	auto emit_bump64 = [](uint32_t byte_off) {
+		const uint32_t idx = byte_off / 8u;
+		emit32(0xF9400000u | (idx << 10) | (16u << 5) | RTMP1);          /* LDR x1, [x16, #off] */
+		emit32(0x91000400u | (RTMP1 << 5) | RTMP1);                      /* ADD x1, x1, #1 */
+		emit32(0xF9000000u | (idx << 10) | (16u << 5) | RTMP1);          /* STR x1, [x16, #off] */
+	};
+	auto patch_cbz = [](uint32_t *at, uint32_t *to, int rt) {
+		const int32_t off = (int32_t)((uint8_t *)to - (uint8_t *)at);
+		*at = 0x34000000u | (((off >> 2) & 0x7FFFFu) << 5) | (uint32_t)rt;
+	};
+	auto patch_b = [](uint32_t *at, uint32_t *to) {
+		const int32_t off = (int32_t)((uint8_t *)to - (uint8_t *)at);
+		*at = 0x14000000u | ((off >> 2) & 0x03FFFFFFu);
+	};
+	emit_load_imm64(16, (uint64_t)(uintptr_t)&s_ras_census);
+	emit_bump64(40u);                                                    /* bclr_total++ */
+	emit32(0xB9400000u | (16u << 5) | RTMP0);                            /* LDR w0, [x16, #0] (top) */
+	emit32(0x51000400u | (RTMP0 << 5) | RTMP3);                          /* SUB w3, w0, #1 */
+	emit32(0x12001400u | (RTMP3 << 5) | RTMP3);                          /* AND w3, w3, #63 */
+	emit32(0x91000000u | (128u << 10) | (16u << 5) | 17u);               /* ADD x17, x16, #128 */
+	emit32(0xB8607800u | (RTMP3 << 16) | (17u << 5) | RTMP1);            /* LDR w1, [x17, x3, LSL #2] */
+	emit32(0x6B00001Fu | (RTMP2 << 16) | (RTMP1 << 5));                  /* CMP w1, w2 */
+	emit32(0x1A9F17E0u | RTMP0);                                         /* CSET w0, EQ (1=match) */
+	/* Global depth check (offset 4) */
+	emit32(0xB9400000u | (1u << 10) | (16u << 5) | 17u);                 /* LDR w17, [x16, #4] */
+	uint32_t *b_gempty = jit_code_ptr; emit32(0);                        /* CBZ w17, g_empty */
+	uint32_t *b_gmis = jit_code_ptr; emit32(0);                          /* CBZ w0, g_mis */
+	emit_bump64(48u);                                                    /* bclr_match_global++ */
+	emit32(0x51000400u | (17u << 5) | 17u);                              /* SUB w17, w17, #1 */
+	emit32(0xB9000000u | (1u << 10) | (16u << 5) | 17u);                 /* STR w17, [x16, #4] */
+	emit32(0xB9000000u | (16u << 5) | RTMP3);                            /* STR w3, [x16, #0] (pop top) */
+	uint32_t *b_gdone1 = jit_code_ptr; emit32(0);                        /* B injit */
+	uint32_t *l_gmis = jit_code_ptr;
+	emit_bump64(56u);                                                    /* bclr_mismatch_global++ */
+	uint32_t *b_gdone2 = jit_code_ptr; emit32(0);                        /* B injit */
+	uint32_t *l_gempty = jit_code_ptr;
+	emit_bump64(64u);                                                    /* bclr_empty_global++ */
+	/* In-JIT depth check (offset 8) */
+	uint32_t *l_injit = jit_code_ptr;
+	emit32(0xB9400000u | (2u << 10) | (16u << 5) | 17u);                 /* LDR w17, [x16, #8] */
+	uint32_t *b_jempty = jit_code_ptr; emit32(0);                        /* CBZ w17, j_empty */
+	uint32_t *b_jmis = jit_code_ptr; emit32(0);                          /* CBZ w0, j_mis */
+	emit_bump64(72u);                                                    /* bclr_match_injit++ */
+	emit32(0x51000400u | (17u << 5) | 17u);                              /* SUB w17, w17, #1 */
+	emit32(0xB9000000u | (2u << 10) | (16u << 5) | 17u);                 /* STR w17, [x16, #8] */
+	uint32_t *b_jdone1 = jit_code_ptr; emit32(0);                        /* B done */
+	uint32_t *l_jmis = jit_code_ptr;
+	emit_bump64(80u);                                                    /* bclr_mismatch_injit++ */
+	uint32_t *b_jdone2 = jit_code_ptr; emit32(0);                        /* B done */
+	uint32_t *l_jempty = jit_code_ptr;
+	emit_bump64(88u);                                                    /* bclr_empty_injit++ */
+	uint32_t *l_done = jit_code_ptr;
+	patch_cbz(b_gempty, l_gempty, 17);
+	patch_cbz(b_gmis, l_gmis, RTMP0);
+	patch_b(b_gdone1, l_injit);
+	patch_b(b_gdone2, l_injit);
+	patch_cbz(b_jempty, l_jempty, 17);
+	patch_cbz(b_jmis, l_jmis, RTMP0);
+	patch_b(b_jdone1, l_done);
+	patch_b(b_jdone2, l_done);
+}
+static void jit_ras_census_report(const char *when)
+{
+	if (s_ras_census_enabled != 1)
+		return;
+	const uint64_t tot = s_ras_census.bclr_total;
+	const double g_pct = tot ? (100.0 * (double)s_ras_census.bclr_match_global / (double)tot) : 0.0;
+	const double j_pct = tot ? (100.0 * (double)s_ras_census.bclr_match_injit / (double)tot) : 0.0;
+	fprintf(stderr,
+	        "[JIT-RAS-CENSUS] phase=%s pushes_bl=%llu pushes_bcl=%llu skipped_pic_bcl=%llu "
+	        "bclr_total=%llu global_match=%llu global_mismatch=%llu global_empty=%llu global_match_pct=%.2f "
+	        "injit_match=%llu injit_mismatch=%llu injit_empty=%llu injit_match_pct=%.2f "
+	        "ilk_ram_bclr=%llu ilk_ram_bcctr=%llu ilk_rom_bclr=%llu ilk_rom_bcctr=%llu\n",
+	        when,
+	        (unsigned long long)s_ras_census.pushes_bl,
+	        (unsigned long long)s_ras_census.pushes_bcl,
+	        (unsigned long long)s_ras_census.skipped_pic_bcl,
+	        (unsigned long long)tot,
+	        (unsigned long long)s_ras_census.bclr_match_global,
+	        (unsigned long long)s_ras_census.bclr_mismatch_global,
+	        (unsigned long long)s_ras_census.bclr_empty_global, g_pct,
+	        (unsigned long long)s_ras_census.bclr_match_injit,
+	        (unsigned long long)s_ras_census.bclr_mismatch_injit,
+	        (unsigned long long)s_ras_census.bclr_empty_injit, j_pct,
+	        (unsigned long long)s_ras_census.ram_hits_bclr,
+	        (unsigned long long)s_ras_census.ram_hits_bcctr,
+	        (unsigned long long)s_ras_census.rom_hits_bclr,
+	        (unsigned long long)s_ras_census.rom_hits_bcctr);
+}
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
 /* The site, at the stage-2 probe's miss_range.  Returns the CBZ placeholder the caller patches to
  * its range-miss counting code (the stub's miss); a hit leaves here.  For bcctrl (`lk`), LR = pc+4
  * is written ONLY on the hit path (after CBZ x3, miss); on a miss or shadow-verify prediction, LR
@@ -14218,6 +14422,8 @@ static uint32_t *emit_ilk_ram_site(uint32_t pc, bool lk, int charge, bool bcctr_
 		emit32(0xD63F0200u);                                           /* BLR x16 */
 	}
 	uint32_t *to_miss = jit_code_ptr; emit32(0);                       /* CBZ x3, miss */
+	if (jit_ras_census_enabled())
+		emit_ras_census_inc(bcctr_site ? &s_ras_census.ram_hits_bcctr : &s_ras_census.ram_hits_bclr);
 	if (lk) {
 		emit_load_imm32(RTMP0, (int32_t)(pc + 4));
 		a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
@@ -14323,7 +14529,8 @@ extern "C" void ppc_jit_aarch64_ilk_verify_note(uint32_t, int, const void *, int
  *    (`t.flat_chain`, #3493 Step 1), `s_direct_arena_chain_block.chain_table[]` stores direct
  *    `chain_code` pointers kept in step at all arena writers while leaving `jit_bc_entry` intact. */
 static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitIlkTable &t,
-                                    bool ram_tgt = false, bool ram_bcctr = false, bool ram_first = false)
+                                    bool ram_tgt = false, bool ram_bcctr = false, bool ram_first = false,
+                                    bool is_bcctr = false)
 {
 	const uint32_t span = t.span;
 	uint32_t *to_range = NULL, *to_rom = NULL, *ram_first_miss = NULL;
@@ -14421,6 +14628,8 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 	}
 	/* hit (the counter word was chosen by the caller: emit_indirect_lookup; exact, #3174) */
 	emit_ilk_hit_count(t.hits, 16, t.table, RTMP1, RTMP0);
+	if (t.base == 0x50000000u && jit_ras_census_enabled())
+		emit_ras_census_inc(is_bcctr ? &s_ras_census.rom_hits_bcctr : &s_ras_census.rom_hits_bclr);
 	if (lk) {
 		emit_load_imm32(RTMP0, (int32_t)(pc + 4));
 		a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
@@ -14505,7 +14714,7 @@ static void emit_indirect_lookup(uint32_t pc, bool lk, int charge, bool bclr_sit
 #endif
 	const JitIlkTable rom = { 0x50000000u, jit_indirect_lookup_span(), &g_direct_rom[0],
 	                          xl_ram_src ? &s_ilk_hits_xl_ram : &s_ilk_hits, &s_ilk_miss[0], false };
-	emit_indirect_lookup_in(pc, lk, charge, rom, ram_tgt, ram_bcctr, ram_first);
+	emit_indirect_lookup_in(pc, lk, charge, rom, ram_tgt, ram_bcctr, ram_first, !bclr_site);
 }
 /* Stage 3b: arena targets [0x68000000, 0x68100000) from an arena source (see the block above).
  * Stage 3c (`bcctr`): the same table and range, its own hit and miss words. */
@@ -14595,6 +14804,7 @@ extern "C" void ppc_jit_aarch64_indirect_lookup_report(const char *when)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	jit_ilk_ram_report(when);   /* #2927 C4 stage 4 sibling line */
 #endif
+	jit_ras_census_report(when);
 }
 /* HB suffix: the hits the heartbeat's blocks= no longer contains.  Empty when off. */
 extern "C" int ppc_jit_aarch64_indirect_lookup_hb(char *buf, size_t n)
@@ -19559,7 +19769,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				/* bdnz: branch if CTR != 0 */
 				/* Forward-only: backward intra-block branches must return to the dispatcher
 				 * so the spcflags poll at block entry runs each iteration (VBL hang fix). */
-				uint32_t *target_code = (target_pc > pc) ? find_forward_code_for_pc(target_pc) : NULL;
+				uint32_t *target_code = (target_pc > pc && !(lk && jit_ras_census_enabled())) ? find_forward_code_for_pc(target_pc) : NULL;
 				if (target_code) {
 					int32_t offset = (int32_t)((uint8_t *)target_code - (uint8_t *)jit_code_ptr);
 					if (offset >= -(1 << 20) && offset < (1 << 20)) { /* 19-bit signed ±1MB */
@@ -19580,6 +19790,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				const uint8_t r24_skip_saved = gs_r24_save();
 				emit32(0); /* placeholder CBZ */
 				lazy_flush_cr0();
+				if (lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
+					emit_ras_census_push(pc + 4u, true, target_pc == pc + 4u);
 				emit_epilogue_with_pc(target_pc); /* taken path */
 				/* Patch skip: CBZ RTMP0, <here> */
 				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
@@ -19589,7 +19801,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			} else {
 				/* bdz: branch if CTR == 0 */
 				/* Forward-only: same spcflags poll reason as bdnz above. */
-				uint32_t *target_code = (target_pc > pc) ? find_forward_code_for_pc(target_pc) : NULL;
+				uint32_t *target_code = (target_pc > pc && !(lk && jit_ras_census_enabled())) ? find_forward_code_for_pc(target_pc) : NULL;
 				if (target_code) {
 					int32_t offset = (int32_t)((uint8_t *)target_code - (uint8_t *)jit_code_ptr);
 					if (offset >= -(1 << 20) && offset < (1 << 20)) { /* 19-bit signed ±1MB */
@@ -19610,6 +19822,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				const uint8_t r24_skip_saved = gs_r24_save();
 				emit32(0); /* placeholder CBNZ */
 				lazy_flush_cr0();
+				if (lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
+					emit_ras_census_push(pc + 4u, true, target_pc == pc + 4u);
 				emit_epilogue_with_pc(target_pc); /* taken path */
 				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
 				*skip_loc = 0x35000000 | (((skip_off >> 2) & 0x7FFFF) << 5) | RTMP0;
@@ -19643,7 +19857,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			if (fused_cond >= 0) {
 				const uint32_t taken_cond = branch_if_set ? (uint32_t)fused_cond : ((uint32_t)fused_cond ^ 1u);
 				const uint32_t skip_cond = taken_cond ^ 1u;
-				uint32_t *target_code = (target_pc > pc) ? find_forward_code_for_pc(target_pc) : NULL;
+				uint32_t *target_code = (target_pc > pc && !(lk && jit_ras_census_enabled())) ? find_forward_code_for_pc(target_pc) : NULL;
 				if (target_code) {
 					int32_t offset = (int32_t)((uint8_t *)target_code - (uint8_t *)jit_code_ptr);
 					if (offset >= -(1 << 20) && offset < (1 << 20)) {
@@ -19654,6 +19868,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				uint32_t *skip_loc = jit_code_ptr;
 				const uint8_t r24_skip_saved = gs_r24_save();
 				emit32(0); /* placeholder B.<skip_cond> */
+				if (lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
+					emit_ras_census_push(pc + 4u, true, target_pc == pc + 4u);
 				emit_epilogue_with_pc(target_pc); /* taken path */
 				int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
 				*skip_loc = 0x54000000u | (((skip_off >> 2) & 0x7FFFF) << 5) | skip_cond;
@@ -19682,7 +19898,7 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			/* Forward-only: backward intra-block branches bypass the spcflags poll
 			 * (poll is before insn_code_offset[0], not in find_forward_code_for_pc range).
 			 * A backward branch must return to the dispatcher so the poll runs. */
-			uint32_t *target_code = (target_pc > pc) ? find_forward_code_for_pc(target_pc) : NULL;
+			uint32_t *target_code = (target_pc > pc && !(lk && jit_ras_census_enabled())) ? find_forward_code_for_pc(target_pc) : NULL;
 			if (target_code) {
 				int32_t offset = (int32_t)((uint8_t *)target_code - (uint8_t *)jit_code_ptr);
 				if (offset >= -(1 << 20) && offset < (1 << 20)) { /* 19-bit signed ±1MB */
@@ -19709,6 +19925,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			const uint8_t r24_skip_saved = gs_r24_save();
 			emit32(0); /* placeholder TBZ/TBNZ */
 			lazy_flush_cr0();
+			if (lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
+				emit_ras_census_push(pc + 4u, true, target_pc == pc + 4u);
 			emit_epilogue_with_pc(target_pc); /* taken path */
 			int32_t skip_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_loc);
 			*skip_loc = (branch_if_set ? 0x36000000u : 0x37000000u) |
@@ -19725,6 +19943,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			/* Unconditional: BO=1x1xx → always branch */
 			emit_save_lr_if_link(pc, lk);
 			lazy_flush_cr0();
+			if (lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
+				emit_ras_census_push(pc + 4u, true, target_pc == pc + 4u);
 			emit_epilogue_with_pc(target_pc);
 			if (all_paths_exit)
 				*all_paths_exit = true;
@@ -19951,6 +20171,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				} else {
 					ra_flush_all();
 				}
+				if (!lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
+					emit_ras_census_bclr_probe();
 				emit_indirect_lookup_bclr(pc, ilk_kind, jit_icount_pos);
 				if (s_arena_pin_active && ilk_kind == JIT_ILK_ARENA &&
 				    __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
@@ -19998,6 +20220,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 				const uint8_t r24_ft_nt_saved = gs_r24_save();
 				emit32(0); /* placeholder TBZ/TBNZ or CBZ RTMP0, not_taken */
 				ra_flush_all();
+				if (!lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
+					emit_ras_census_bclr_probe();
 				a64_str_w_imm(RTMP2, RSTATE, PPCR_PC);
 				emit_icount_exit();   /* #1951: the bclr executed */
 				a64_ldp_post(27, 28, A64_SP, 16);
@@ -20032,6 +20256,14 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			a64_str_w_imm(RTMP1, RSTATE, PPCR_PC);
 			lazy_flush_cr0();
 			ra_flush_all();
+			if (!lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled() &&
+			    !passive_native_emission.active && !gap_observe && !jip_observe) {
+				uint32_t *skip_census = jit_code_ptr;
+				emit32(0); /* CBZ RTMP0, skip_census */
+				emit_ras_census_bclr_probe();
+				const int32_t coff = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_census);
+				*skip_census = 0x34000000u | (((coff >> 2) & 0x7FFFFu) << 5) | RTMP0;
+			}
             if (passive_native_emission.active) a64_stp_pre(RTMP0,31,A64_SP,-16);
 			if (gap_observe) {
 				emit_gap_target_observe(pc, op);
@@ -20281,6 +20513,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
 		}
 		lazy_flush_cr0();
+		if (lk && !jit_pc_in_arena_emulator(pc) && jit_ras_census_enabled())
+			emit_ras_census_push(pc + 4u, false, target == pc + 4u);
 		emit_epilogue_with_pc(target);
 		return true;
 	}
@@ -25892,6 +26126,7 @@ static void jit_cache_full_reset(jit_cache_reset_reason reason)
 		jit_native_map_addresses_unique = false;
 	__atomic_add_fetch(&jit_cache_flushes, 1u, __ATOMIC_ACQ_REL);
 	jit_cache_wp = (uint32_t *)jit_cache_base;
+	s_ras_census.jit_depth = 0;
 	guest_probe_rewind();
 	jit_mmio_site_pc_map.clear();
 	jit_cache_receipt_clear();
@@ -30286,6 +30521,8 @@ bool ppc_jit_aarch64_compile_body(
 	}
 #endif
 	emit_fgap_count(1);   /* #2967 census only: ABI entry (the dispatcher's call), never a chain */
+	if (!in_arena_emulator && jit_ras_census_enabled())
+		emit_ras_census_prologue_reset();
 
 	/* NS_JIT_PROFILE full-dispatch entry counter.  All chain entry pointers are
 	 * below this increment, so only calls through code_start execute it. */
@@ -31018,12 +31255,19 @@ bool ppc_jit_aarch64_compile_body(
 			 * (jit_indirect_lookup_bclr_kind). */
 			if (blr_ilk != JIT_ILK_NONE) {
 				emit_and_imm32(RTMP2, RTMP0, ~3u, RTMP1);
+				if (!jit_pc_in_arena_emulator(cur_pc) && jit_ras_census_enabled())
+					emit_ras_census_bclr_probe();
 				emit_indirect_lookup_bclr(cur_pc, blr_ilk, n_compiled + 1);
 				if (blr_pin_arena && __builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
 					emit_arena_pin_flush(true);
 				a64_mov_reg(RTMP0, RTMP2);   /* miss: today's exit below, unchanged */
 			} else {
 				emit_and_imm32(RTMP0, RTMP0, ~3u, RTMP1);
+				if (!jit_pc_in_arena_emulator(cur_pc) && jit_ras_census_enabled()) {
+					a64_mov_reg(RTMP2, RTMP0);
+					emit_ras_census_bclr_probe();
+					a64_mov_reg(RTMP0, RTMP2);
+				}
 			}
 			a64_str_w_imm(RTMP0, RSTATE, PPCR_PC);
             emit_passive_native_complete();
@@ -31705,6 +31949,7 @@ bool ppc_jit_aarch64_retry_tail_leader(unsigned i, uint32_t *pc, unsigned *n, ui
 #include "xl-cross-chain-fixture.inc"   /* #2871 perf3 */
 #include "xlate-fast-hit-fixture.inc"   /* #3174 WP6 */
 #include "ea-wrap-fixture.inc"          /* #3730 32-bit EA wrap across 2^32 */
+#include "ras-edge-fixture.inc"         /* #36 Wave 2 Ptolemy ras-jit.c edge tests */
 #endif
 #include "indirect-fallthrough-fixture.inc"   /* #2927 C4 stage 1 */
 #include "flush-wake-fixture.inc"   /* #2967 */
