@@ -141,7 +141,7 @@ static void test_second_transform()
     const UpperTransform upper;
     const std::string all = kCss + kPlain + kHtml + kCss;
     for (size_t step : {size_t(0), size_t(1), size_t(4)}) {
-        ResponseStream rs({&css_escape_transform(), &upper});
+        ResponseStream rs({&css_escape_transform(), &upper}, "a.localhost");
         for (int k = 0; k < 4; ++k) rs.on_request(kGet);
         Run r = respond(rs, all, step);
         CHECK(r.out == kCssOut + kPlainOut + kHtml + kCssOut);
@@ -240,7 +240,7 @@ static void test_set_header_duplicates()
     const UpperTransform greedy(true);
     const std::string dup = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-B: 2\r\ncontent-type: text/html\r\n"
                             "X-Upper: a\r\nX-UPPER: b\r\nContent-Length: 3\r\n\r\nabc";
-    ResponseStream rs({&greedy});
+    ResponseStream rs({&greedy}, "a.localhost");
     rs.on_request(kGet);
     Run r = respond(rs, dup);
     CHECK(r.out == "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=x-upper; was=text/plain\r\nX-B: 2\r\n"
@@ -251,32 +251,56 @@ static void test_set_header_duplicates()
 static void test_request_context()
 {
     // What the transform sees, through the URL it writes into the head.
+    // The url is always https:// + the host the bridge verified (the stream's
+    // upstream host) + the target's path: never the guest's Host field, never
+    // an absolute-form target's scheme or authority.
     struct Case {
+        const char *upstream; // the bridge-verified host passed to the stream
+        unsigned port;
         const char *head;
-        const char *scheme;
         const char *url;
     };
     const Case cases[] = {
-        {"GET /p?q=1 HTTP/1.1\r\nHost: a.localhost:8443\r\n\r\n", "https", "https://a.localhost:8443/p?q=1"},
-        {"GET http://b.example/x HTTP/1.0\r\nHost: a\r\n\r\n", "https", "http://b.example/x"},
-        {"GET /p HTTP/1.1\r\nHost: a\r\n\r\n", "http", "http://a/p"},
-        {"GET /p HTTP/1.0\r\n\r\n", "https", "-"},                          // no Host: no URL
-        {"GET /p HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", "https", "-"},     // ambiguous Host
-        {"GET * HTTP/1.1\r\nHost: a\r\n\r\n", "https", "-"},                 // not origin-form
+        {"real.example", 443, "GET /p?q=1 HTTP/1.1\r\nHost: real.example\r\n\r\n", "https://real.example/p?q=1"},
+        {"real.example", 8443, "GET /p HTTP/1.1\r\nHost: real.example:8443\r\n\r\n", "https://real.example:8443/p"},
+        // A query holding "://" is still origin-form: no open redirect into the link.
+        {"real.example", 443, "GET /redirect?u=https://evil.example/ HTTP/1.1\r\nHost: real.example\r\n\r\n",
+         "https://real.example/redirect?u=https://evil.example/"},
+        // Absolute form: its scheme and authority are discarded.
+        {"real.example", 443, "GET http://evil.example/x?y HTTP/1.0\r\nHost: real.example\r\n\r\n",
+         "https://real.example/x?y"},
+        {"real.example", 443, "GET https://evil.example HTTP/1.0\r\n\r\n", "https://real.example/"},
+        {"real.example", 443, "GET https://evil.example?q HTTP/1.0\r\n\r\n", "https://real.example/?q"},
+        // Host absent (the bridge chose the name from DNS): the url still has it.
+        {"real.example", 443, "GET /p HTTP/1.0\r\n\r\n", "https://real.example/p"},
+        // The guest's Host field is never used, hostile or not.
+        {"real.example", 443, "GET /p HTTP/1.1\r\nHost: a b\"<x>\r\n\r\n", "https://real.example/p"},
+        {"real.example", 443, "GET /p HTTP/1.1\r\nHost: other.example\r\n\r\n", "https://real.example/p"},
+        {"[2001:db8::1]", 443, "GET /p HTTP/1.1\r\n\r\n", "https://[2001:db8::1]/p"},
+        // No usable origin, or no nameable path: no url.
+        {"", 443, "GET /p HTTP/1.1\r\nHost: a\r\n\r\n", "-"},
+        {"a b\"<x>", 443, "GET /p HTTP/1.1\r\nHost: a\r\n\r\n", "-"},  // fails host_name_ok
+        {"Real.Example", 443, "GET /p HTTP/1.1\r\n\r\n", "-"},        // not canonical
+        {"real.example", 0, "GET /p HTTP/1.1\r\n\r\n", "-"},
+        {"real.example", 443, "GET * HTTP/1.1\r\n\r\n", "-"},
+        {"real.example", 443, "GET x?u=https://evil.example/p HTTP/1.1\r\n\r\n", "-"}, // "?" before "://"
+        {"real.example", 443, "GET ://evil.example/p HTTP/1.1\r\n\r\n", "-"},
     };
     const UpperTransform upper;
     const std::string plain = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\n\r\nz";
     for (const Case &c : cases) {
-        ResponseStream rs({&upper});
-        rs.on_request(c.head, c.scheme);
+        ResponseStream rs({&upper}, c.upstream, c.port);
+        rs.on_request(c.head);
         Run r = respond(rs, plain);
-        CHECK(r.out.find(std::string("X-Original-URL: ") + c.url + "\r\n") != std::string::npos);
-        if (r.out.find(std::string("X-Original-URL: ") + c.url + "\r\n") == std::string::npos)
-            fprintf(stderr, "  case: %s\n", c.head);
+        const std::string want = std::string("X-Original-URL: ") + c.url + "\r\n";
+        CHECK(r.out.find(want) != std::string::npos);
+        CHECK(r.out.find("evil") == std::string::npos || std::string(c.url).find("evil") != std::string::npos);
+        CHECK(r.out.find('<') == std::string::npos && r.out.find('"') == std::string::npos);
+        if (r.out.find(want) == std::string::npos) fprintf(stderr, "  case: %s\n", c.head);
     }
     // A flag set by request_head() reaches wants(): the opt-out request's
     // response is untouched, the next one is rewritten.
-    ResponseStream rs({&css_escape_transform(), &upper});
+    ResponseStream rs({&css_escape_transform(), &upper}, "a");
     rs.request("GET /p?original HTTP/1.1\r\nHost: a\r\n\r\n");
     rs.request("GET /p HTTP/1.1\r\nHost: a\r\n\r\n");
     Run r = respond(rs, plain + plain);
@@ -315,8 +339,37 @@ static void test_refusals()
     }
 }
 
+// Once the stream stops interpreting, it stops recording requests: a long
+// kept-alive connection must not grow the queue for its whole life.
+static void test_pending_bounded()
+{
+    const UpperTransform upper;
+    ResponseStream rs({&css_escape_transform(), &upper}, "a.localhost");
+    size_t recorded = 0;
+    for (size_t k = 0; k < 10 * ResponseStream::kPendingMax; ++k) recorded += rs.on_request(kGet);
+    CHECK(recorded == ResponseStream::kPendingMax + 1); // the one that tips it over is still counted
+    // request() still returns the bytes to send (rewritten by the hooks).
+    CHECK(rs.request(kGet) == "GET /x HTTP/1.1\r\nX-Upper: 1\r\nHost: a.localhost\r\n\r\n");
+    // Lost: everything from here is relayed raw.
+    Run r = respond(rs, kCss);
+    CHECK(r.out == kCss && rs.passthrough());
+    // Passthrough (not HTTP/1.x): nothing more is recorded either.
+    ResponseStream p({&css_escape_transform()});
+    CHECK(p.on_request(kGet));
+    r = respond(p, "<html>");
+    CHECK(p.passthrough() && r.out == "<html>");
+    CHECK(!p.on_request(kGet));
+    CHECK(p.request(kGet) == kGet);
+    // 101 Switching Protocols hands the connection over: same.
+    ResponseStream u({});
+    CHECK(u.on_request(kGet));
+    respond(u, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n");
+    CHECK(u.passthrough() && !u.on_request(kGet));
+}
+
 int main()
 {
+    test_pending_bounded();
     test_header_helpers();
     test_second_transform();
     test_owner_cap_and_decline();

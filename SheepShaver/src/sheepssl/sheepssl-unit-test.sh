@@ -158,9 +158,14 @@ http-set-header-not-appended|sheepssl_http.cpp|s/if (!used\[k\] \&\& !is_framing
 http-set-header-framing-accepted|sheepssl_http.cpp|s/!is_framing_field(norm_name(rw.set_headers\[k\].first))/!is_framing_field("x")/
 http-set-header-name-untrimmed|sheepssl_http.cpp|s/std::string norm_name(const std::string \&n) { return lower_c(trim(n)); }/std::string norm_name(const std::string \&n) { return lower_c(n); }/
 http-request-chain-skipped|sheepssl_http.cpp|s/        sent = t->request_head(sent, r);/        (void)t;/
-http-request-flags-lost|sheepssl_http.cpp|s/    pending_.back().flags = flags;//
-http-url-host-ignored|sheepssl_http.cpp|s/r.url = std::string(scheme) + ":\/\/" + host\[0\] + r.target;/r.url = std::string(scheme) + ":\/\/" + r.target;/
-http-url-host-ambiguous|sheepssl_http.cpp|s/if (host.size() == 1 \&\& /if (!host.empty() \&\& /
+http-request-flags-lost|sheepssl_http.cpp|s/if (on_request(sent)) pending_.back().flags = flags;/on_request(sent);/
+http-url-origin-unvalidated|sheepssl_http.cpp|s/if (host_name_ok(upstream_host) \&\& /if (/
+http-url-default-port-shown|sheepssl_http.cpp|s/(upstream_port == 443 ? "" : /(upstream_port == 1 ? "" : /
+http-url-authority-kept|sheepssl_http.cpp|s/return t\[slash\] == '\/' ? t.substr(slash) : "\/" + t.substr(slash);/return t;/
+http-url-scheme-unchecked|sheepssl_http.cpp|s/if (!std::isalpha(static_cast<unsigned char>(t\[k\]))) return {};/(void)k;/
+http-url-empty-scheme-accepted|sheepssl_http.cpp|s/if (s == std::string::npos || s == 0) return {};/if (s == std::string::npos) return {};/
+http-pending-after-lost|sheepssl_http.cpp|s/    if (lost_ || state_ == State::passthrough) {/    if (false) {/
+http-pending-after-passthrough|sheepssl_http.cpp|s/    if (lost_ || state_ == State::passthrough) {/    if (lost_) {/
 http-drop-headers-ignored|sheepssl_http.cpp|s/dropped |= norm_name(d) == n;/(void)d;/
 http-bad-header-accepted|sheepssl_http.cpp|s/if (ok \&\& !set_headers_safe(rw)) {/if (false \&\& !set_headers_safe(rw)) {/
 http-bad-header-nul-allowed|sheepssl_http.cpp|s/std::string("\\r\\n\\0", 3)/std::string("\\r\\n", 2)/
@@ -379,7 +384,11 @@ need "$HERE/sheepssl_upstream.cpp" 'st_->buf.drain(out, live, resume)' "upstream
 # Since #47 both are the ResponseStream (sheepssl_http.cpp) with the CSS
 # escape registered as its body transform; the request rule is reached
 # through the transform's request_head hook (css_request_head).
-need "$HERE/sheepssl_bridge.cpp" 'ResponseStream stream({&css_escape_transform()})' "CSS escape registered as the stream's transform"
+need "$HERE/sheepssl_bridge.cpp" 'ResponseStream stream({&css_escape_transform()}, host, ntohs(c.fport));' "CSS escape registered; url origin from the verified upstream host"
+# That `host` is the upstream name the bridge chose and verified, not a
+# second variable a later edit could fill from the guest's Host field.
+need "$HERE/sheepssl_bridge.cpp" 'const std::string host = choose_upstream_host(first_head, c.names);' "url host = the verified upstream choice"
+need "$HERE/sheepssl_bridge.cpp" 'upp->connect(host, std::to_string(ntohs(c.fport))' "upstream connects to that host and port"
 need "$HERE/sheepssl_bridge.cpp" 'css_on ? stream.request(head) : head' "request heads via the transforms' request hook"
 need "$HERE/sheepssl_css.cpp" 'return css_request_head(head, stripped);' "CSS request hook via css_request_head"
 need "$HERE/sheepssl_bridge.cpp" 'stream.feed(data.data(), data.size(), out, events)' "response bytes via ResponseStream"

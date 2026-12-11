@@ -58,8 +58,14 @@ std::string charset_param(const std::string &content_type);
 struct Request {
     std::string method;   // "GET", "HEAD", ... as the guest wrote it
     std::string target;   // the request-target as sent upstream
-    // The absolute URL: the target itself in absolute form, else
-    // scheme://<Host field><target>; "" when there is no usable Host.
+    // The absolute URL the guest asked for, as the bridge fetched it: the
+    // stream's origin (https:// + the bridge-validated upstream host, with
+    // the port when it is not 443) + the target's path and query. Nothing of
+    // it comes from the request's Host field or from the authority of an
+    // absolute-form target: those are guest bytes the bridge did not connect
+    // to. "" when the stream has no origin or the target is neither
+    // origin-form ("/...") nor absolute-form ("scheme://authority[/...]",
+    // scheme letters only, so "/r?u=https://x/" stays origin-form).
     std::string url;
     // Per-request marks set by request_head() hooks (e.g. a "show the
     // original" opt-out), read back by the same or a later transform.
@@ -124,14 +130,20 @@ public:
 class ResponseStream {
 public:
     // Transforms in priority order; not owned, and must outlive the stream.
-    explicit ResponseStream(std::vector<const BodyTransform *> transforms);
+    // upstream_host/port: the name and port the bridge connected to and
+    // verified (choose_upstream_host); they make Request::url. A name that
+    // fails host_name_ok(), or port 0, leaves every url empty.
+    explicit ResponseStream(std::vector<const BodyTransform *> transforms, const std::string &upstream_host = "",
+                            unsigned upstream_port = 443);
     // One request head on its way upstream: passed through every transform's
     // request_head() in order, recorded (responses arrive in request order),
-    // and returned as the bytes to send. scheme builds Request::url for an
-    // origin-form target (the bridge only carries https).
-    std::string request(const std::string &head, const char *scheme = "https");
+    // and returned as the bytes to send.
+    std::string request(const std::string &head);
     // Records one forwarded request head as is (no transform rewrite).
-    void on_request(const std::string &head, const char *scheme = "https");
+    // Returns false, recording nothing, once the stream has stopped
+    // interpreting (passthrough, or more than kPendingMax unanswered), so a
+    // long kept-alive connection cannot grow the queue without bound.
+    bool on_request(const std::string &head);
     // Upstream bytes. Appends what the guest should receive to out, and one
     // log fragment per transform decision to events ("css_escape=rewritten ...").
     void feed(const char *data, size_t len, std::string &out, std::vector<std::string> &events);
@@ -152,7 +164,10 @@ private:
     void end_response(std::string &out, std::vector<std::string> &events);
     void give_up(std::string &out);
 
+    Request parse_request(const std::string &head) const;
+
     std::vector<const BodyTransform *> transforms_;
+    std::string origin_; // "https://host[:port]", or "" (no url)
     State state_ = State::head;
     std::deque<Request> pending_; // per forwarded request, in order
     Request req_;                 // the request the current response answers
