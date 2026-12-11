@@ -107,6 +107,9 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	const int saved_pin_mutant = s_arena_pin_mutant;
 	const int saved_lr_fwd = s_lr_forward_enabled;
 	const int saved_arena_xl = s_arena_xl_hoist_enabled;
+	const int saved_disp_opt = s_arena_disp_opt_enabled;
+	const int saved_bcctr_ft = s_arena_bcctr_ft_enabled;
+	const bool saved_bcctr_noxl = s_arena_bcctr_ft_allow_no_xlate;
 	const uint32_t saved_shadow = ns_m18_vm_shadow_active_flag;
 	s_arena_flat_mutant = ARENA_FLAT_MUT_NONE;
 	s_arena_pin_mutant = ARENA_PIN_MUT_NONE;
@@ -136,6 +139,8 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	(void)jit_arena_pin_gprs_enabled();
 	(void)jit_lr_forward_enabled();
 	(void)jit_arena_xl_hoist_enabled();
+	(void)jit_arena_dispatch_opt_enabled();
+	(void)jit_arena_bcctr_ft_enabled();
 	uint32_t saved_fires = 0, saved_g60 = 0;
 	int saved_unseen = 0;
 	ns_test_guest_ticks_state(&saved_fires, &saved_g60, &saved_unseen);
@@ -1182,6 +1187,149 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 		if (ok) fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] arena pin gprs PASS\n");
 	}
 
+	/* ---- #36 Wave 3 W3-C: dispatch opt (X6/X7/X8) and bcctr fallthrough continuation --- */
+	if (ok) {
+		auto has_word = [](const ppc_jit_block &b, uint32_t w) {
+			const uint32_t *p = (const uint32_t *)b.code;
+			for (size_t i = 0; i < b.code_size / 4; ++i)
+				if (p[i] == w) return true;
+			return false;
+		};
+		/* W3-1: Multi-hop chained X6 hit accumulation + C-call flush/reload + fused mask|flags priority */
+		if (ok && jit_arena_pin_gprs_enabled() && jit_indirect_lookup_arena_flat_enabled()) {
+			const uint32_t H1 = AB + 0x00071000u, H2 = AB + 0x00072000u, H3 = AB + 0x00073000u, H4 = AB + 0x00074000u;
+			ppc_jit_aarch64_flush();
+			put(H1, 0x38840001u); put(H1 + 4, 0x4c880020u);   /* addi r4,r4,1; bgelr cr2 -> H2 */
+			put(H2, 0x38840002u); put(H2 + 4, 0x7ec803a6u);   /* addi r4,r4,2; mtlr r22 (H3) */
+			put(H2 + 8, 0x4c880020u);                         /* bgelr cr2 -> H3 */
+			put(H3, 0x38840004u); put(H3 + 4, 0x7ee803a6u);   /* addi r4,r4,4; mtlr r23 (H4) */
+			put(H3 + 8, 0x4c880020u);                         /* bgelr cr2 -> H4 */
+			put(H4, 0x38840008u); put(H4 + 4, branch(H4 + 4, W));
+			ppc_jit_block b1 = {}, b2 = {}, b3 = {}, b4 = {};
+			require(compile(H4, b4) && compile(H3, b3) && compile(H2, b2) && compile(H1, b1), "w3-x6-chain-compile");
+			if (jit_arena_dispatch_opt_enabled()) {
+				require(has_word(b1, 0x910004C6u) && has_word(b1, 0xF8617903u), "w3-disp-opt-encoding");
+			} else {
+				require(!has_word(b1, 0x910004C6u), "w3-disp-opt-off-encoding");
+			}
+			const uint64_t h0 = jit_ilk_arena_hits_total();
+			raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_GPR(22) / 4] = H3; raw[PPCR_GPR(23) / 4] = H4;
+			raw[PPCR_LR / 4] = H2; raw[PPCR_CR / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b1.code, regs);
+			raw[PPCR_SPCFLAGS / 4] = saved_flags;
+			require(raw[PPCR_GPR(4) / 4] == 15u && raw[PPCR_PC / 4] == W &&
+			        jit_ilk_arena_hits_total() == h0 + 3u, "w3-x6-3hop-exact-hits");
+			/* Fused mask|flags priority: mask!=0 AND flags!=0 must attribute to MISS_MASK, and flush earlier X6! */
+			const uint64_t hm0 = jit_ilk_arena_hits_total();
+			const uint64_t mm0 = s_ilk_arena_miss[JIT_ILK_MISS_MASK];
+			const uint64_t mf0 = s_ilk_arena_miss[JIT_ILK_MISS_FLAGS];
+			*mask = NS_DOBS_PROBE_PC;
+			raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_LR / 4] = H2; raw[PPCR_CR / 4] = 0;
+			raw[PPCR_SPCFLAGS / 4] = (1u << 1) | (1u << 11);
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)b1.code, regs);
+			*mask = 0;
+			raw[PPCR_SPCFLAGS / 4] = saved_flags;
+			require(jit_ilk_arena_hits_total() == hm0 &&
+			        s_ilk_arena_miss[JIT_ILK_MISS_MASK] == mm0 + 1u &&
+			        s_ilk_arena_miss[JIT_ILK_MISS_FLAGS] == mf0, "w3-fused-mask-priority");
+			/* Mid-chain C-call (emulop bridge): H1 (bclr hit, X6=1) -> SE (C-call flushes X6,
+			 * callback actively poisons X6/X7/X8, reload restores X6=0/X7/X8, unhandled falls
+			 * through to bgelr -> H4, X6=1) -> exit (flushes X6=1): total hits == +2! */
+			if (ok) {
+				const int old_eb_state = s_emulop_bridge_state;
+				const uint32_t old_raise = s_emulop_raise_pc;
+				const uint32_t old_ltop = s_emulop_loop_top_pc;
+				auto *const old_fn = s_emulop_fline_test_fn;
+				const uint32_t SE = AB + 0x0006d740u;
+				s_emulop_bridge_state = 1;
+				s_emulop_raise_pc = SE;
+				s_emulop_loop_top_pc = H4;
+				s_emulop_fline_test_fn = []() -> int {
+					__asm__ volatile(
+						"mov x6, #0x1234\n"
+						"mov x7, #0x5678\n"
+						"mov x8, #0x9abc\n"
+						::: "x6", "x7", "x8");
+					return 0; /* unhandled: exercises C-call flush + reload + continuation */
+				};
+				ppc_jit_aarch64_flush();
+				put(H1, 0x38840001u); put(H1 + 4, 0x4c880020u); /* bgelr -> SE */
+				put(SE, 0x7ee803a6u);                           /* mtlr r23 (H4) */
+				put(SE + 4u, 0x4c880020u);                      /* bgelr -> H4 */
+				put(H4, 0x38840010u); put(H4 + 4, branch(H4 + 4, W));
+				ppc_jit_block br = {}; b1 = {}; b4 = {};
+				require(compile(H4, b4) && compile(SE, br) && compile(H1, b1), "w3-emulop-x6-compile");
+				const uint64_t hc0 = jit_ilk_arena_hits_total();
+				raw[PPCR_GPR(4) / 4] = 0; raw[PPCR_GPR(23) / 4] = H4; raw[PPCR_LR / 4] = SE;
+				raw[PPCR_CR / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
+				ppc_jit_invoke((ppc_jit_entry_fn)(void *)b1.code, regs);
+				raw[PPCR_SPCFLAGS / 4] = saved_flags;
+				s_emulop_fline_test_fn = old_fn;
+				s_emulop_loop_top_pc = old_ltop;
+				s_emulop_raise_pc = old_raise;
+				s_emulop_bridge_state = old_eb_state;
+				require(raw[PPCR_GPR(4) / 4] == 0x11u && raw[PPCR_PC / 4] == W &&
+				        jit_ilk_arena_hits_total() == hc0 + 2u, "w3-emulop-c-call-exact-x6-hits");
+			}
+		}
+
+		/* W3-2: Arena condition-only bcctr fallthrough continuation (68067f64/68067da0 shape) */
+		if (ok && jit_arena_pin_gprs_enabled()) {
+			const uint32_t S_BC = AB + 0x00067000u, T_LR = AB + 0x00075000u, T_CTR = AB + 0x00076000u;
+			const uint32_t W_LR = AB + 0x00075100u, W_CTR = AB + 0x00076100u;
+			s_arena_bcctr_ft_allow_no_xlate = true;
+			ppc_jit_aarch64_flush();
+			put(T_LR,  0x38a50011u); put(T_LR + 4,  branch(T_LR + 4,  W_LR));
+			put(T_CTR, 0x38a50022u); put(T_CTR + 4, branch(T_CTR + 4, W_CTR));
+			put(W_LR,  0x00000000u); put(W_CTR, 0x00000000u);
+			put(S_BC,      0x7fa803a6u); /* mtlr r29 (T_LR) */
+			put(S_BC + 4,  0x38c40003u); /* addi r6, r4, 3 (dirty non-pinned GPR!) */
+			put(S_BC + 8,  0x4d850420u); /* bcctr 12, 5 (branch if CR1.SO == 1) */
+			put(S_BC + 12, 0x4c880020u); /* bgelr cr2 (branch if CR2.LT == 0) */
+			put(S_BC + 16, 0x00000000u);
+			const uint64_t ft0 = s_arena_bcctr_ft_sites;
+			ppc_jit_block btl = {}, btc = {}, bbc = {}, bft = {};
+			require(compile(T_LR, btl) && compile(T_CTR, btc) && compile(S_BC, bbc), "w3-bcctr-ft-compile");
+			if (jit_arena_bcctr_ft_enabled()) {
+				require(s_arena_bcctr_ft_sites == ft0 + 1u && bbc.n_insns == 4, "w3-bcctr-ft-continued");
+			} else {
+				require(s_arena_bcctr_ft_sites == ft0 && bbc.n_insns == 3, "w3-bcctr-ft-off");
+				require(compile(S_BC + 12, bft), "w3-bcctr-ft-off-tail");
+			}
+			/* Case A: Not-taken bcctr (CR1.SO=0, CR2.LT=0) -> falls straight into bgelr -> T_LR -> W_LR */
+			const uint64_t hb0 = jit_ilk_arena_hits_total(), hc0 = jit_ilk_arena_bcctr_hits_total();
+			raw[PPCR_GPR(4) / 4] = 50u; raw[PPCR_GPR(5) / 4] = 0; raw[PPCR_GPR(6) / 4] = 0;
+			raw[PPCR_GPR(29) / 4] = T_LR; raw[PPCR_LR / 4] = 0; raw[PPCR_CTR / 4] = T_CTR;
+			raw[PPCR_CR / 4] = 0; raw[PPCR_SPCFLAGS / 4] = 0;
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)bbc.code, regs);
+			raw[PPCR_SPCFLAGS / 4] = saved_flags;
+			require(raw[PPCR_PC / 4] == W_LR && raw[PPCR_GPR(5) / 4] == 0x11u &&
+			        raw[PPCR_GPR(6) / 4] == 53u && raw[PPCR_LR / 4] == T_LR &&
+			        jit_ilk_arena_hits_total() == hb0 + 1u &&
+			        jit_ilk_arena_bcctr_hits_total() == hc0, "w3-bcctr-ft-nottaken");
+			/* Case B: Taken bcctr (CR1.SO=1 = bit 26 = 0x04000000) -> cold tail flushes dirty r6, hits T_CTR -> W_CTR */
+			const uint64_t hb1 = jit_ilk_arena_hits_total(), hc1 = jit_ilk_arena_bcctr_hits_total();
+			raw[PPCR_GPR(4) / 4] = 70u; raw[PPCR_GPR(5) / 4] = 0; raw[PPCR_GPR(6) / 4] = 0;
+			raw[PPCR_GPR(29) / 4] = T_LR; raw[PPCR_LR / 4] = 0; raw[PPCR_CTR / 4] = T_CTR;
+			raw[PPCR_CR / 4] = (1u << (31u - 5u)); raw[PPCR_SPCFLAGS / 4] = 0;
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)bbc.code, regs);
+			raw[PPCR_SPCFLAGS / 4] = saved_flags;
+			require(raw[PPCR_PC / 4] == W_CTR && raw[PPCR_GPR(5) / 4] == 0x22u &&
+			        raw[PPCR_GPR(6) / 4] == 73u &&
+			        jit_ilk_arena_hits_total() == hb1 &&
+			        jit_ilk_arena_bcctr_hits_total() == hc1 + 1u, "w3-bcctr-ft-taken");
+			/* Case C: Taken bcctr to an uncompiled target (miss path from cold tail) -> flushes r6 and exits at CTR & ~3 */
+			raw[PPCR_GPR(4) / 4] = 80u; raw[PPCR_GPR(6) / 4] = 0;
+			raw[PPCR_CTR / 4] = W_CTR | 3u; raw[PPCR_CR / 4] = (1u << (31u - 5u)); raw[PPCR_SPCFLAGS / 4] = 0;
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)bbc.code, regs);
+			raw[PPCR_SPCFLAGS / 4] = saved_flags;
+			require(raw[PPCR_PC / 4] == W_CTR && raw[PPCR_GPR(6) / 4] == 83u, "w3-bcctr-ft-taken-miss");
+			s_arena_bcctr_ft_allow_no_xlate = false;
+		}
+		ppc_jit_aarch64_flush();
+		if (ok) fprintf(stderr, "[JIT-ILOOKUP-ARENA-SELFTEST] arena w3 fast PASS\n");
+	}
+
 	}   /* !refused_env */
 	s_arena_flat_mutant = saved_mutant;
 	s_ilk_arena_flat_enabled = saved_arena_flat;
@@ -1189,6 +1337,9 @@ bool ppc_jit_aarch64_test_arena_lookup(uint8_t *ram, size_t size, powerpc_regist
 	s_arena_pin_gprs_enabled = saved_pin;
 	s_lr_forward_enabled = saved_lr_fwd;
 	s_arena_xl_hoist_enabled = saved_arena_xl;
+	s_arena_disp_opt_enabled = saved_disp_opt;
+	s_arena_bcctr_ft_enabled = saved_bcctr_ft;
+	s_arena_bcctr_ft_allow_no_xlate = saved_bcctr_noxl;
 	ppc_jit_aarch64_flush();
 	ns_test_guest_ticks_restore(saved_target, saved_unseen, saved_g60, saved_fires);
 	raw[PPCR_SPCFLAGS / 4] = saved_flags;

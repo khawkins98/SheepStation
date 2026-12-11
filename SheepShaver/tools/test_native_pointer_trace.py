@@ -37,6 +37,11 @@ thread_local NsNativePointerToken ns_native_pointer_token = {};
 static UsbHidMouse usb_hid_mouse;
 struct FakeUsbOhci {};
 static FakeUsbOhci usb_ohci;
+struct FakeNewWorldMachine {
+ void WakeUSBFrameTimerLocked(){}
+ uint32_t usb_frame_elapsed_ms() const { return 1u; }
+};
+static FakeNewWorldMachine newworld_machine;
 static uint16_t frame=100;
 static uint32_t raw=(81u<<16)|42u;
 static unsigned reads=0, observations=0, wakes=0, printed=0;

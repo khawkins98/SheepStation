@@ -43,6 +43,11 @@ enum UsbHostMouseOp { USB_HOST_MOTION, USB_HOST_BUTTON, USB_HOST_MODE };
 static UsbHostMouseRoute route{};
 static UsbHidMouse usb_hid_mouse;
 static int usb_ohci;
+struct FakeNewWorldMachine {
+    void WakeUSBFrameTimerLocked() {}
+    uint32_t usb_frame_elapsed_ms() const { return 1u; }
+};
+static FakeNewWorldMachine newworld_machine;
 // These existing observer tests keep native pointer capture disabled.
 static uint32_t UsbOhciFrameNumber(int *) { assert(false); return 0; }
 static constexpr unsigned USB_OHCI_CORE99_BASE = 0;

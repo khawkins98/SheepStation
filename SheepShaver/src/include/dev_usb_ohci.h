@@ -158,6 +158,7 @@ enum {
 #define OHCI_INT_MIE          0x80000000u   /* master interrupt enable */
 
 typedef void (*UsbOhciIRQFn)(void *opaque, bool asserted);
+typedef void (*UsbOhciWakeFn)(void *opaque);
 typedef int (*UsbOhciMemoryFn)(void *opaque, uint32_t physical_addr,
                               void *buf, size_t len, int write);
 
@@ -192,6 +193,14 @@ struct UsbOhci {
 	UsbOhciIRQFn irq_fn;
 	void *irq_opaque;
 	bool irq_asserted;
+	/* Optional quiet-batching wake hook (NS_USB_OHCI_QUIET; inspired by Ptolemy
+	 * dadanobel/ptolemy pt_ohci_quiet by dadanobel, GPL-2.0, reimplemented to spec,
+	 * and tracker #36 census #394). Invoked under the OHCI region lock whenever
+	 * guest MMIO or device state requires returning immediately to 1 kHz cadence. */
+	UsbOhciWakeFn wake_fn;
+	void *wake_opaque;
+	bool hcca_frame_synced;
+	uint16_t hcca_frame_last;
 	UsbOhciMemoryFn memory;
 	void *memory_opaque;
 	void *hid_mouse;              /* bound UsbHidMouse; opaque here to keep layering */
@@ -263,6 +272,7 @@ struct UsbOhci {
 	uint64_t dma_failures;
 	uint64_t malformed_lists;
 	uint64_t remote_wakeups; /* successful device resume signals; survives HCR */
+	uint64_t quiet_wake_events; /* immediate wakes from quiet batching; survives HCR */
 	uint64_t reg_reads[64];        /* aligned offsets 0x00..0xfc */
 	uint32_t write_trace_off[64];  /* first 64 writes, enough for UIM startup */
 	uint32_t write_trace_value[64];
@@ -284,9 +294,10 @@ struct UsbOhci {
 extern void UsbOhciReset(UsbOhci *u, uint32_t base,
                          uint64_t (*now_ns)(void *), void *clock_opaque);
 
-/* Bind the controller's PCI INTA output, DMA memory, and a physical attachment.
- * Port numbers are zero-based. */
+/* Bind the controller's PCI INTA output, optional quiet-mode wake hook, DMA
+ * memory, and a physical attachment. Port numbers are zero-based. */
 extern void UsbOhciBindIRQOutput(UsbOhci *u, UsbOhciIRQFn fn, void *opaque);
+extern void UsbOhciBindWakeOutput(UsbOhci *u, UsbOhciWakeFn fn, void *opaque);
 extern void UsbOhciBindMemory(UsbOhci *u, UsbOhciMemoryFn memory, void *opaque);
 extern void UsbOhciSetProducerTrace(UsbOhci *u, bool enabled);
 /* Associate a shared/include/usb_hid_mouse.h UsbHidMouse with a root-hub port without
@@ -301,6 +312,14 @@ extern void UsbOhciSetPortConnected(UsbOhci *u, unsigned port,
  * calls this under the OHCI region lock; the UIM uses SF to advance its simulated
  * root-hub transfer queue. */
 extern void UsbOhciFrameTick(UsbOhci *u);
+/* Quiet-batching predicate (NS_USB_OHCI_QUIET; inspired by Ptolemy pt_ohci_quiet,
+ * GPL-2.0, reimplemented to spec, and #36 census #394). True iff SF interrupts are
+ * masked, async lists/port resets/done queue are idle, and bound HID/MSD devices
+ * have no pending host work. */
+extern bool UsbOhciIsQuiet(const UsbOhci *u);
+/* Flush HccaFrameNumber (hcca + 0x80) if OPERATIONAL and the clock-derived frame
+ * advanced since the last HCCA write (called before HcFmNumber/HcFmRemaining reads). */
+extern void UsbOhciSyncHccaFrame(UsbOhci *u);
 /* Called for actual bound mouse input, under the region lock. Requires guest
  * remote-wake permission; never consumes reports or forces OPERATIONAL. */
 extern bool UsbOhciHidMouseWakeup(UsbOhci *u);

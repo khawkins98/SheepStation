@@ -1735,6 +1735,51 @@ static inline bool jit_arena_xl_hoist_enabled(void)
 	return s_arena_xl_hoist_enabled == 1;
 }
 #endif
+/* #36 Wave 3 W3-C: Arena dispatch optimization (hoist X7=&observe_mask, X8=&chain_table[0],
+ * register-accumulate bclr hits in X6 flushed on exit/C-call, speculative early table load,
+ * fused mask|spcflags check). Literal 0 rolls back to Wave 2 arena probe. */
+#ifndef JIT_ARENA_DISPATCH_OPT_DEFAULT
+#define JIT_ARENA_DISPATCH_OPT_DEFAULT 1
+#endif
+static int s_arena_disp_opt_enabled = -1;
+static inline bool jit_arena_dispatch_opt_enabled(void)
+{
+	if (__builtin_expect(s_arena_disp_opt_enabled < 0, 0)) {
+		const char *e = getenv("NS_JIT_ARENA_DISPATCH_OPT");
+		s_arena_disp_opt_enabled = (e && *e) ? (strcmp(e, "0") != 0) : JIT_ARENA_DISPATCH_OPT_DEFAULT;
+		fprintf(stderr, "[JIT-ARENA-DISP-OPT] armed=%d (NS_JIT_ARENA_DISPATCH_OPT, #36 Wave 3; %s)\n",
+		        s_arena_disp_opt_enabled, (e && *e) ? "env" : "default");
+	}
+	return s_arena_disp_opt_enabled == 1;
+}
+/* #36 Wave 3 W3-C: Arena condition-only non-linking bcctr fallthrough continuation
+ * (e.g. 68067f64/68067da0 `bcctr 12,5` -> inline `bclr 5,8` with s_lr_shadow_ppc intact;
+ * taken bcctr probe/bridge emitted out-of-line at block end). Literal 0 rolls back. */
+static constexpr int ARENA_BCCTR_FT_MAX_INSNS = 24;
+static bool s_arena_bcctr_ft_allow_no_xlate = false; /* fixture-only; false in production */
+#ifndef JIT_ARENA_BCCTR_FT_DEFAULT
+#define JIT_ARENA_BCCTR_FT_DEFAULT 1
+#endif
+static int s_arena_bcctr_ft_enabled = -1;
+static inline bool jit_arena_bcctr_ft_enabled(void)
+{
+	if (__builtin_expect(s_arena_bcctr_ft_enabled < 0, 0)) {
+		const char *e = getenv("NS_JIT_ARENA_BCCTR_FT");
+		s_arena_bcctr_ft_enabled = (e && *e) ? (strcmp(e, "0") != 0) : JIT_ARENA_BCCTR_FT_DEFAULT;
+		fprintf(stderr, "[JIT-ARENA-BCCTR-FT] armed=%d (NS_JIT_ARENA_BCCTR_FT, #36 Wave 3; %s)\n",
+		        s_arena_bcctr_ft_enabled, (e && *e) ? "env" : "default");
+	}
+	return s_arena_bcctr_ft_enabled == 1;
+}
+static uint64_t s_arena_bcctr_ft_sites = 0;
+static bool s_arena_disp_opt_active = false;
+static uint32_t *s_arena_disp_load_stub = NULL;
+static uint32_t *s_arena_disp_flush_stub = NULL;
+#define RSHADOW_ARENA_HITS 6
+#define RSHADOW_ARENA_MASK 7
+#define RSHADOW_ARENA_TBL  8
+static void emit_arena_disp_load_regs(void);
+static void emit_arena_disp_flush_hits(void);
 static bool jit_pc_is_phase_auto_site(uint32_t pc);
 static inline bool jit_chain_arena_mismatch(uint32_t owner_pc, uint32_t target_pc)
 {
@@ -4637,6 +4682,8 @@ static void emit_arena_pin_flush(bool update_gs_r24 = true)
 		if (update_gs_r24 && i == 0)
 			gs_r24_set(GS_R24_MEM_X20);
 	}
+	if (s_arena_disp_opt_active)
+		emit_arena_disp_flush_hits();
 }
 static void ra_flush_nonpinned(void)
 {
@@ -5439,16 +5486,17 @@ extern "C" void ns_jit_fp_slow_tramp(void);
 #define NS_JIT_FP_SYM(x) #x
 #endif
 /* Cold slow-path trampoline for subnormals/Inf/NaN/non-binary32 fused inputs.
- * Preserves hoisted RSHADOW_MSR (x12), RSHADOW_VSCR (x15), FPSR (incl. QC),
- * and full 128-bit FP/VR RA (Q8..Q31; AAPCS64 only preserves low 64-bit
- * D8..D15!) across the C call so mixed blocks continue without corrupting
- * W12/W15/FPSR.QC or flushing registers. */
+ * Preserves hoisted RSHADOW_MSR (x12), RSHADOW_VSCR (x15), hoisted arena
+ * dispatch bases (x6..x8), FPSR (incl. QC), and full 128-bit FP/VR RA
+ * (Q8..Q31; AAPCS64 only preserves low 64-bit D8..D15!) across the C call so
+ * mixed and arena blocks continue without corrupting W12/W15/X6..X8/FPSR.QC
+ * or flushing registers. */
 __asm__(
 	".text\n"
 	".p2align 4\n"
 	".globl " NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) "\n"
 	NS_JIT_FP_SYM(ns_jit_fp_slow_tramp) ":\n"
-	"	sub sp, sp, #448\n"
+	"	sub sp, sp, #480\n"
 	"	stp x29, x30, [sp, #0]\n"
 	"	stp x12, x13, [sp, #16]\n"
 	"	stp x14, x15, [sp, #32]\n"
@@ -5466,7 +5514,11 @@ __asm__(
 	"	stp q26, q27, [sp, #352]\n"
 	"	stp q28, q29, [sp, #384]\n"
 	"	stp q30, q31, [sp, #416]\n"
+	"	stp x6, x7, [sp, #448]\n"
+	"	str x8, [sp, #464]\n"
 	"	bl " NS_JIT_FP_SYM(ns_jit_fp_slow_exec) "\n"
+	"	ldr x8, [sp, #464]\n"
+	"	ldp x6, x7, [sp, #448]\n"
 	"	ldp q8, q9, [sp, #64]\n"
 	"	ldp q10, q11, [sp, #96]\n"
 	"	ldp q12, q13, [sp, #128]\n"
@@ -5484,7 +5536,7 @@ __asm__(
 	"	ldp x14, x15, [sp, #32]\n"
 	"	ldp x12, x13, [sp, #16]\n"
 	"	ldp x29, x30, [sp, #0]\n"
-	"	add sp, sp, #448\n"
+	"	add sp, sp, #480\n"
 	"	ret\n");
 #undef NS_JIT_FP_SYM
 
@@ -6616,13 +6668,29 @@ extern "C" void ns_xlate_jit_unflushed_stop(void)
 #else
 #define NS_XL_SYM(x) #x
 #endif
-/* #36 Item 10.2b: 2-tier -mgeneral-regs-only leaf fast-fill rollback knob
- * (NS_JIT_XLATE_LEAF_FASTFILL, default ON, =0 forces Tier-2 full Q+FPCR+FPSR path).
+/* #36 Item 10.2b + Wave 3 W3-B1: 2-tier -mgeneral-regs-only leaf fast-fill rollback knobs
+ * (NS_JIT_XLATE_LEAF_FASTFILL, default ON, =0 forces Tier-2 full Q+FPCR+FPSR path;
+ * NS_JIT_XLATE_LEAF_STRADDLE, default ON, =0 routes 4 KiB page straddles back to Tier-2).
  * Inspired by #36 Item 10.2 retrospective and Dolphin/Ptolemy two-tier TLB fast-fill. */
 #ifndef NS_JIT_XLATE_LEAF_FASTFILL_DEFAULT
 #define NS_JIT_XLATE_LEAF_FASTFILL_DEFAULT 1
 #endif
+#ifndef NS_JIT_XLATE_LEAF_STRADDLE_DEFAULT
+#define NS_JIT_XLATE_LEAF_STRADDLE_DEFAULT 1
+#endif
 static int s_xl_leaf_fastfill = -1;
+static int s_xl_leaf_straddle = -1;
+static inline bool ns_xl_leaf_straddle_enabled(void)
+{
+	if (__builtin_expect(s_xl_leaf_straddle < 0, 0)) {
+		const char *e = getenv("NS_JIT_XLATE_LEAF_STRADDLE");
+		s_xl_leaf_straddle = (e && *e) ? (strcmp(e, "0") != 0) : NS_JIT_XLATE_LEAF_STRADDLE_DEFAULT;
+		ns_xlate_leaf_straddle_armed = (s_xl_leaf_straddle == 1) ? 1u : 0u;
+		fprintf(stderr, "[XL-LEAF-STRADDLE] armed=%d (NS_JIT_XLATE_LEAF_STRADDLE, #36; %s)\n",
+		        s_xl_leaf_straddle, (e && *e) ? "env" : "default");
+	}
+	return s_xl_leaf_straddle == 1;
+}
 static inline bool ns_xl_leaf_fastfill_enabled(void)
 {
 	if (__builtin_expect(s_xl_leaf_fastfill < 0, 0)) {
@@ -6631,6 +6699,7 @@ static inline bool ns_xl_leaf_fastfill_enabled(void)
 		ns_xlate_leaf_fastfill_armed = (s_xl_leaf_fastfill == 1) ? 1u : 0u;
 		fprintf(stderr, "[XL-LEAF-FASTFILL] armed=%d (NS_JIT_XLATE_LEAF_FASTFILL, #36; %s)\n",
 		        s_xl_leaf_fastfill, (e && *e) ? "env" : "default");
+		(void)ns_xl_leaf_straddle_enabled();
 	}
 	return s_xl_leaf_fastfill == 1;
 }
@@ -7083,6 +7152,8 @@ static inline void emit_xl_hoist_load_regs(bool drop_msr_for_mutant = false)
 				emit_load_imm64(RSHADOW_TLB_ST, (uint64_t)t1);
 		}
 	}
+	if (s_arena_disp_opt_active)
+		emit_arena_disp_load_regs();
 }
 static inline void emit_xl_msr_hoist_reload_if_active(void)
 {
@@ -7416,7 +7487,11 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 	s.to_done[1] = jit_code_ptr; emit32(0x14000000u);                           /* B done */
 }
 #else
-static inline void emit_xl_msr_hoist_reload_if_active(void) {}
+static inline void emit_xl_msr_hoist_reload_if_active(void)
+{
+	if (s_arena_disp_opt_active)
+		emit_arena_disp_load_regs();
+}
 #endif
 
 /* Stage 5 counts attempted native arena data operations before either XLATE
@@ -11364,7 +11439,7 @@ struct VfpNj1ColdState {
 };
 static VfpNj1ColdState s_vfp_nj1_cold = {};
 static inline size_t vfp_nj1_cold_pending_bytes(void) {
-	return s_vfp_nj1_cold.active ? 224u : 0u;
+	return s_vfp_nj1_cold.active ? (224u + (s_arena_pin_active ? 40u : 0u)) : 0u;
 }
 
 enum VfpSpecOpKind : uint8_t {
@@ -12127,7 +12202,7 @@ __asm__(
 	".p2align 4\n"
 	".globl " NS_JIT_VFP_SYM(ns_jit_vfp_explog_tramp) "\n"
 	NS_JIT_VFP_SYM(ns_jit_vfp_explog_tramp) ":\n"
-	"	sub sp, sp, #464\n"
+	"	sub sp, sp, #496\n"
 	"	stp x29, x30, [sp, #0]\n"
 	"	stp x12, x13, [sp, #16]\n"
 	"	stp x14, x15, [sp, #32]\n"
@@ -12147,10 +12222,14 @@ __asm__(
 	"	stp q26, q27, [sp, #368]\n"
 	"	stp q28, q29, [sp, #400]\n"
 	"	stp q30, q31, [sp, #432]\n"
+	"	stp x6, x7, [sp, #464]\n"
+	"	str x8, [sp, #480]\n"
 	"	mov w2, w1\n"
 	"	mov w1, w0\n"
 	"	add x0, sp, #64\n"
 	"	bl " NS_JIT_VFP_SYM(ns_jit_vfp_explog_c) "\n"
+	"	ldr x8, [sp, #480]\n"
+	"	ldp x6, x7, [sp, #464]\n"
 	"	ldr q0, [sp, #64]\n"
 	"	ldp q8, q9, [sp, #80]\n"
 	"	ldp q10, q11, [sp, #112]\n"
@@ -12170,7 +12249,7 @@ __asm__(
 	"	ldp x14, x15, [sp, #32]\n"
 	"	ldp x12, x13, [sp, #16]\n"
 	"	ldp x29, x30, [sp, #0]\n"
-	"	add sp, sp, #464\n"
+	"	add sp, sp, #496\n"
 	"	ret\n");
 #undef NS_JIT_VFP_SYM
 
@@ -15938,7 +16017,7 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 {
 	const uint32_t span = t.span;
 	uint32_t *to_range = NULL, *to_rom = NULL, *ram_first_miss = NULL;
-	uint32_t *to_mask, *to_flags, *to_tag[3] = { NULL, NULL, NULL };
+	uint32_t *to_mask = NULL, *to_flags = NULL, *to_mask_or_flags = NULL, *to_tag[3] = { NULL, NULL, NULL };
 	auto cbz_x = [](uint32_t *at, uint32_t *to, int rt, bool nz) {
 		const int32_t off = (int32_t)((uint8_t *)to - (uint8_t *)at);
 		*at = (nz ? 0xB5000000u : 0xB4000000u) | (((off >> 2) & 0x7FFFF) << 5) | (uint32_t)rt;
@@ -15962,8 +16041,43 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 	const bool do_ram_first = false;
 	(void)ram_first;
 #endif
+	const bool arena_disp_fast = t.flat_chain && s_arena_disp_opt_active && range_pow2 &&
+	                             t.base == 0x68000000u && !do_ram_first;
 	uint32_t range_cond = 0x1u;
 	uint32_t *rom_probe = NULL;
+	if (arena_disp_fast) {
+		/* #36 Wave 3 W3-C (NS_JIT_ARENA_DISPATCH_OPT):
+		 * 1. Speculatively issue UBFX + LDR X3 from hoisted X8 (&chain_table[0]) FIRST:
+		 *    UBFX #2, #18 clamps X1 to [0, 262143] unconditionally inside chain_table[262144],
+		 *    hiding the 12-14 cycle L2 load latency behind range/mask/flags checks.
+		 * 2. Use hoisted X7 (&g_dispatch_observe_mask) and fuse (mask | masked_spcflags)
+		 *    into a single ORR+CBNZ (cold tail preserves exact miss_mask/miss_flags/miss_flush).
+		 * 3. For bclr (!is_bcctr), accumulate hits in X6 (ADD X6,X6,#1; flushed on arena exit)
+		 *    instead of a 3-insn LDUR/ADD/STUR serial RMW loop on chain_table[-16]. */
+		emit32(0x53000000u | (2u << 16) | ((span_log2 - 1u) << 10) | (RTMP2 << 5) | RTMP1);   /* UBFX w1, w2, #2, #18 */
+		emit32(0xF8607800u | (RTMP1 << 16) | (RSHADOW_ARENA_TBL << 5) | RTMP3);               /* LDR x3, [x8, x1, LSL #3] */
+		emit32(0x53007C00u | (span_log2 << 16) | (RTMP2 << 5) | RTMP1);                       /* LSR w1, w2, #20 */
+		emit32(0x7100001Fu | ((t.base >> span_log2) << 10) | (RTMP1 << 5));                   /* CMP w1, #0x680 */
+		range_cond = 0x1u;                                                                    /* B.NE miss_range */
+		to_range = jit_code_ptr; emit32(0);
+		emit32(0xF9400000u | (RSHADOW_ARENA_MASK << 5) | RTMP0);                              /* LDR x0, [x7] */
+		a64_ldr_w_imm(RTMP1, RSTATE, PPCR_SPCFLAGS);                                          /* LDR w1, [x20, #SPCFLAGS] */
+		emit_and_imm32(RTMP1, RTMP1, ~JIT_SPCFLAG_JIT_EXEC_RETURN, 16);                       /* AND w1, w1, #~0x10 */
+		emit32(0xAA000000u | (RTMP1 << 16) | (RTMP0 << 5) | RTMP0);                           /* ORR x0, x0, x1 */
+		to_mask_or_flags = jit_code_ptr; emit32(0);                                           /* CBNZ x0, miss_mask_or_flags */
+		to_tag[0] = jit_code_ptr; emit32(0);                                                  /* CBZ x3, miss_tag */
+		if (!is_bcctr)
+			emit32(0x91000400u | (RSHADOW_ARENA_HITS << 5) | RSHADOW_ARENA_HITS);             /* ADD x6, x6, #1 */
+		else
+			emit_ilk_hit_count(t.hits, RSHADOW_ARENA_TBL, t.table, RTMP1, RTMP0);             /* bcctr_hits at [x8, #-8] */
+		if (lk) {
+			emit_load_imm32(RTMP0, (int32_t)(pc + 4));
+			a64_str_w_imm(RTMP0, RSTATE, PPCR_LR);
+		}
+		a64_str_w_imm(RTMP2, RSTATE, PPCR_PC);
+		emit_icount_charge(charge);                                                           /* #1951: x16/x17 only */
+		emit32(0xD61F0000u | (RTMP3 << 5));                                                   /* BR x3 */
+	} else {
 	if (do_ram_first) {
 		/* #36 Item 10.1: RAM sources return to RAM ~13x more often than ROM; branch B.EQ to the
 		 * cold ROM probe and fall straight through into BL s_ilk_ram_stub (0 taken branches). */
@@ -16041,6 +16155,7 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 	a64_str_w_imm(RTMP2, RSTATE, PPCR_PC);
 	emit_icount_charge(charge);                                    /* #1951: x16/x17 only */
 	emit32(0xD61F0000u | (RTMP3 << 5));                           /* BR x3 */
+	}
 	/* misses: w1 = reason, then one shared counter update; falls through to the caller */
 	uint32_t *to_count[3];
 	uint32_t *miss_range = jit_code_ptr;
@@ -16059,8 +16174,23 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 #endif
 	uint32_t *miss_range_count = jit_code_ptr;
 	a64_movz(RTMP1, JIT_ILK_MISS_RANGE, 0); to_count[0] = jit_code_ptr; emit32(0);
+	uint32_t *miss_mask_or_flags = NULL;
+	uint32_t *mof_to_flags = NULL;
+	if (to_mask_or_flags) {
+		/* Cold disambiguator for fused (observe_mask | masked_spcflags):
+		 * observe_mask takes strict priority over spcflags, matching legacy order. */
+		miss_mask_or_flags = jit_code_ptr;
+		emit32(0xF9400000u | (RSHADOW_ARENA_MASK << 5) | RTMP0);   /* LDR x0, [x7] */
+		mof_to_flags = jit_code_ptr; emit32(0);                    /* CBZ x0, mof_flags */
+		/* fall through to miss_mask */
+	}
 	uint32_t *miss_mask = jit_code_ptr;
 	a64_movz(RTMP1, JIT_ILK_MISS_MASK, 0); to_count[1] = jit_code_ptr; emit32(0);
+	if (mof_to_flags) {
+		uint32_t *mof_flags = jit_code_ptr;
+		cbz_x(mof_to_flags, mof_flags, RTMP0, false);
+		emit32(0x2A0003E0u | (RTMP1 << 16) | RTMP0);               /* MOV w0, w1 (masked flags, bit 11 intact) */
+	}
 	uint32_t *miss_flags = jit_code_ptr;
 	a64_movz(RTMP1, JIT_ILK_MISS_FLUSH, 0);
 	uint32_t *flush_tbnz = jit_code_ptr; emit32(0);                /* TBNZ w0, #11, count */
@@ -16089,8 +16219,10 @@ static void emit_indirect_lookup_in(uint32_t pc, bool lk, int charge, const JitI
 		const int32_t off = (int32_t)((uint8_t *)miss_range - (uint8_t *)to_range);
 		*to_range = 0x54000000u | (((off >> 2) & 0x7FFFF) << 5) | range_cond;   /* B.NE or B.HS */
 	}
-	cbz_x(to_mask, miss_mask, RTMP0, true);
-	{
+	if (to_mask_or_flags) {
+		cbz_x(to_mask_or_flags, miss_mask_or_flags, RTMP0, true);
+	} else {
+		cbz_x(to_mask, miss_mask, RTMP0, true);
 		const int32_t off = (int32_t)((uint8_t *)miss_flags - (uint8_t *)to_flags);
 		*to_flags = 0x35000000u | (((off >> 2) & 0x7FFFF) << 5) | RTMP0;  /* CBNZ w0 */
 	}
@@ -16133,7 +16265,7 @@ static void emit_indirect_lookup_arena(uint32_t pc, bool lk, int charge, bool bc
 		bcctr ? &s_ilk_arena_bcctr_miss[0] : &s_ilk_arena_miss[0],
 		flat
 	};
-	emit_indirect_lookup_in(pc, lk, charge, arena);
+	emit_indirect_lookup_in(pc, lk, charge, arena, false, false, false, bcctr);
 }
 /* A taken-bclr site of kind JIT_ILK_ROM or JIT_ILK_ARENA: emit its probe and count the site. */
 static void emit_indirect_lookup_bclr(uint32_t pc, int kind, int charge)
@@ -16178,7 +16310,9 @@ extern "C" void ppc_jit_aarch64_indirect_lookup_report(const char *when)
 	        "bcctr_miss_tag=%llu bcctr_refused_switch=%llu bcctr_refused_no_chain=%llu "
 	        "bcctr_refused_icount_verify=%llu bcctr_refused_dispatch_observer=%llu "
 	        "bcctr_refused_site_observer=%llu bcctr_refused_vm_shadow=%llu bcctr_refused_newclassic=%llu "
-	        "bcctr_refused_not_heavy=%llu bcctr_refused_nk_gap=%llu note=hits-are-not-in-READY-WORK-blocks\n", when,
+	        "bcctr_refused_not_heavy=%llu bcctr_refused_nk_gap=%llu "
+	        "disp_opt=%d bcctr_ft_armed=%d bcctr_ft_sites=%llu "
+	        "note=hits-are-not-in-READY-WORK-blocks\n", when,
 	        (armed && jit_indirect_lookup_arena_enabled()) ? 1 : 0,
 	        (unsigned long long)s_ilk_arena_sites_bclr, (unsigned long long)jit_ilk_arena_hits_total(),
 	        (unsigned long long)s_ilk_arena_miss[JIT_ILK_MISS_RANGE],
@@ -16204,7 +16338,10 @@ extern "C" void ppc_jit_aarch64_indirect_lookup_report(const char *when)
 	        (unsigned long long)rc[JIT_ILK_AREFUSE_DISPATCH_OBSERVER],
 	        (unsigned long long)rc[JIT_ILK_AREFUSE_SITE_OBSERVER], (unsigned long long)rc[JIT_ILK_AREFUSE_VM_SHADOW],
 	        (unsigned long long)rc[JIT_ILK_AREFUSE_NEWCLASSIC], (unsigned long long)rc[JIT_ILK_AREFUSE_NOT_HEAVY],
-	        (unsigned long long)rc[JIT_ILK_AREFUSE_NK_GAP]);
+	        (unsigned long long)rc[JIT_ILK_AREFUSE_NK_GAP],
+	        jit_arena_dispatch_opt_enabled() ? 1 : 0,
+	        jit_arena_bcctr_ft_enabled() ? 1 : 0,
+	        (unsigned long long)s_arena_bcctr_ft_sites);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	jit_ilk_ram_report(when);   /* #2927 C4 stage 4 sibling line */
 #endif
@@ -16870,6 +17007,8 @@ static void emit_virt_tick_body_entry(void)
 	emit32(0xEB000000 | (RTMP0 << 16) | (RTMP1 << 5) | 31); /* CMP  X1, X0 */
 	uint32_t *below = jit_code_ptr;
 	emit32(0); /* B.LO skip (patched) */
+	if (s_arena_disp_opt_active)
+		emit_arena_disp_flush_hits();
 	a64_mov_reg(0, RSTATE);
 	emit_load_imm64(16, (uint64_t)(uintptr_t)&ppc_jit_aarch64_virt_tick_crossed);
 	a64_blr(16);
@@ -17486,6 +17625,8 @@ static void emit_vfp_nj1_cold_tail(void)
 	gs_r24_set(s_vfp_nj1_cold.r24_state);
 	jit_icount_pos = 1;     /* ppc_jit_interp_one executes word0 */
 	s_live_ca = JIT_CA_MEM; /* pre-body: no live host carry */
+	if (s_arena_pin_active)
+		emit_arena_pin_flush(true);
 	emit_load_imm32(RTMP0, (int32_t)s_vfp_nj1_cold.block_start_pc);
 	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_jit_vfp_spec_deopt_pc);
 	a64_blr(16);
@@ -17520,8 +17661,8 @@ static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec
 	    in_bl_margin(s_xl_slow_exit_stub) &&
 	    in_bl_margin(s_xl_legacy_stub) &&
 	    in_bl_margin(s_xl_ea_wrap_tramp))
-		return (184u + (arena_pin ? (size_t)ARENA_PIN_COUNT * 4u : 0u)) + extra;
-	return 436u + extra;
+		return (184u + (arena_pin ? ((size_t)ARENA_PIN_COUNT * 4u + (s_arena_disp_opt_active ? 20u : 0u)) : 0u)) + extra;
+	return 436u + (arena_pin && s_arena_disp_opt_active ? 20u : 0u) + extra;
 }
 static void emit_xl_ea_wrap_tramp(void)
 {
@@ -17611,14 +17752,53 @@ static void emit_bare_epilogue_stub(void)
 	jit_cache_end_write(stub, bytes);
 	s_bare_epilogue_stub = stub;
 }
+/* #36 Wave 3 W3-C: shared leaf stubs for arena dispatch hoisting (load X6=0, X7=&observe_mask,
+ * X8=&chain_table[0]; flush X6 -> chain_table[-16] and zero X6). Preserves X0..X5, NZCV. */
+static void emit_arena_disp_load_inline(void)
+{
+	emit32(0xAA1F03E0u | RSHADOW_ARENA_HITS);                              /* MOV x6, xzr */
+	emit_xl_legacy_load_global(RSHADOW_ARENA_MASK, (const void *)ns_dispatch_observe_mask_addr());
+	emit_xl_legacy_load_global(RSHADOW_ARENA_TBL, (const void *)&s_direct_arena_chain_block.chain_table[0]);
+}
+static void emit_arena_disp_flush_inline(void)
+{
+	emit32(0xB4000000u | (5u << 5) | RSHADOW_ARENA_HITS);                  /* CBZ x6, +20 */
+	emit32(0xF8400000u | (0x1f0u << 12) | (RSHADOW_ARENA_TBL << 5) | 17u); /* LDUR x17, [x8, #-16] */
+	emit32(0x8B000000u | (RSHADOW_ARENA_HITS << 16) | (17u << 5) | 17u);   /* ADD x17, x17, x6 */
+	emit32(0xF8000000u | (0x1f0u << 12) | (RSHADOW_ARENA_TBL << 5) | 17u); /* STUR x17, [x8, #-16] */
+	emit32(0xAA1F03E0u | RSHADOW_ARENA_HITS);                              /* MOV x6, xzr */
+}
+static void emit_arena_disp_stubs(void)
+{
+	s_arena_disp_load_stub = NULL;
+	s_arena_disp_flush_stub = NULL;
+	if (!jit_cache_base || !jit_cache_wp ||
+	    (uint8_t *)jit_cache_end - (uint8_t *)jit_cache_wp < 128)
+		return;
+	jit_cache_begin_write();
+	jit_code_ptr = jit_cache_wp;
+	uint32_t *load_stub = jit_code_ptr;
+	emit_arena_disp_load_inline();
+	a64_ret();
+	uint32_t *flush_stub = jit_code_ptr;
+	emit_arena_disp_flush_inline();
+	a64_ret();
+	const size_t bytes = (size_t)(jit_code_ptr - load_stub) * 4u;
+	jit_cache_wp = jit_code_ptr;
+	guest_probe_note_stub(load_stub, jit_code_ptr, 0xFFFFFF08u);
+	jit_cache_flush(load_stub, bytes);
+	jit_cache_end_write(load_stub, bytes);
+	s_arena_disp_load_stub = load_stub;
+	s_arena_disp_flush_stub = flush_stub;
+}
 static void emit_jit_shared_stubs(void)
 {
 	s_stub_island_start = NULL;
 	s_stub_island_end = NULL;
 	if (!jit_cache_base || !jit_cache_wp)
 		return;
-	/* When the code cache exceeds ARM64 +/-128 MiB B/BL reach, lay all six
-	 * shared stubs in the midpoint island [JIT_STUB_ISLAND_OFFSET, +16 KiB)
+	/* When the code cache exceeds ARM64 +/-128 MiB B/BL reach, lay all shared
+	 * stubs in the midpoint island [JIT_STUB_ISLAND_OFFSET, +16 KiB)
 	 * and leave jit_cache_wp at cache start. Smaller caches (<=128 MiB) keep
 	 * the stubs at cache start so small-cache fixtures remain unchanged. */
 	if (jit_cache_size > (size_t)0x08000000u &&
@@ -17635,6 +17815,7 @@ static void emit_jit_shared_stubs(void)
 		emit_xl_slow_exit_stub();
 		emit_xl_ea_wrap_tramp();
 		emit_bare_epilogue_stub();
+		emit_arena_disp_stubs();
 		jit_cache_wp = saved_wp;
 		jit_cache_end = saved_end;
 		s_stub_island_start = island_start;
@@ -17647,6 +17828,7 @@ static void emit_jit_shared_stubs(void)
 	emit_xl_slow_exit_stub();  /* #15: shared slow-exit trampoline to ppc_jit_interp_one */
 	emit_xl_ea_wrap_tramp();   /* shared BL trampoline to ns_ea_wrap_stub */
 	emit_bare_epilogue_stub(); /* #36 Item 10.4: shared cold bare-epilogue stub */
+	emit_arena_disp_stubs();   /* #36 Wave 3: shared arena dispatch hoist load/flush stubs */
 }
 static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_flushed, int icount_pos)
 {
@@ -17930,7 +18112,114 @@ extern "C" void ns_m18_dispatch_trace(uint32_t site_pc);  /* sheepshaver_glue.cp
  * see exactly how far the host-nested context gets vs the main stream (NS_PROBE_PC/
  * DECODE_TRACE are blind to these JIT-chained interiors). Flush CR0 + RA so the
  * regs struct read by the helper is coherent; pass the site PC in w0. */
+static void emit_arena_disp_load_regs(void)
+{
+	if (!s_arena_disp_opt_active) return;
+	if (s_arena_disp_load_stub) {
+		const int64_t off = (int64_t)((uint8_t *)s_arena_disp_load_stub - (uint8_t *)jit_code_ptr);
+		if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
+			emit32(0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_arena_disp_load_stub */
+			return;
+		}
+	}
+	emit32(0xAA1F03E0u | RSHADOW_ARENA_HITS); /* MOV x6, xzr */
+	emit_load_imm64(RSHADOW_ARENA_MASK, (uint64_t)(uintptr_t)ns_dispatch_observe_mask_addr());
+	emit_load_imm64(RSHADOW_ARENA_TBL, (uint64_t)(uintptr_t)&s_direct_arena_chain_block.chain_table[0]);
+}
+static void emit_arena_disp_flush_hits(void)
+{
+	if (!s_arena_disp_opt_active) return;
+	if (s_arena_disp_flush_stub) {
+		const int64_t off = (int64_t)((uint8_t *)s_arena_disp_flush_stub - (uint8_t *)jit_code_ptr);
+		if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
+			emit32(0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_arena_disp_flush_stub */
+			return;
+		}
+	}
+	emit32(0xB4000000u | (5u << 5) | RSHADOW_ARENA_HITS);                  /* CBZ x6, +20 */
+	emit32(0xF8400000u | (0x1f0u << 12) | (RSHADOW_ARENA_TBL << 5) | 17u); /* LDUR x17, [x8, #-16] */
+	emit32(0x8B000000u | (RSHADOW_ARENA_HITS << 16) | (17u << 5) | 17u);   /* ADD x17, x17, x6 */
+	emit32(0xF8000000u | (0x1f0u << 12) | (RSHADOW_ARENA_TBL << 5) | 17u); /* STUR x17, [x8, #-16] */
+	emit32(0xAA1F03E0u | RSHADOW_ARENA_HITS);                              /* MOV x6, xzr */
+}
+static constexpr int ARENA_BCCTR_COLD_MAX = 4;
+struct ArenaBcctrCold {
+	uint32_t *br_loc;
+	uint32_t  pc;
+	uint32_t  op;
+	uint32_t  bi;
+	bool      branch_if_set;
+	int       icount_pos;
+	uint8_t   r24_saved;
+	int       dirty_n;
+	int       dirty_host[RA_NUM_REGS];
+	int       dirty_ppc[RA_NUM_REGS];
+};
+static ArenaBcctrCold s_arena_bcctr_cold[ARENA_BCCTR_COLD_MAX];
+static int s_arena_bcctr_cold_n = 0;
+static bool s_arena_bcctr_ft_can_continue = false;
+static bool s_arena_bcctr_continued = false;
+struct ArenaBcctrColdScope {
+	ArenaBcctrColdScope() { s_arena_bcctr_cold_n = 0; s_arena_bcctr_ft_can_continue = false; s_arena_bcctr_continued = false; }
+	~ArenaBcctrColdScope() { s_arena_bcctr_cold_n = 0; s_arena_bcctr_ft_can_continue = false; s_arena_bcctr_continued = false; }
+};
+static inline size_t arena_bcctr_cold_pending_bytes(void)
+{
+	return (size_t)s_arena_bcctr_cold_n * 384u;
+}
+static void emit_arena_bcctr_cold_tails(void)
+{
+	if (s_arena_bcctr_cold_n <= 0)
+		return;
+	const uint8_t saved_r24 = gs_r24_save();
+	const int saved_icount = jit_icount_pos;
+	const JitLiveCaState saved_live_ca = s_live_ca;
+	s_live_ca = JIT_CA_MEM;
+	for (int k = 0; k < s_arena_bcctr_cold_n; ++k) {
+		const ArenaBcctrCold &ce = s_arena_bcctr_cold[k];
+		uint32_t *const taken_cold = jit_code_ptr;
+		const int32_t diff = (int32_t)(taken_cold - ce.br_loc);
+		if (diff < -8192 || diff >= 8192)
+			abort();
+		/* Branch to taken_cold when CR[bi] == branch_if_set: TBNZ if set, TBZ if clear. */
+		*ce.br_loc = (ce.branch_if_set ? 0x37000000u : 0x36000000u) |
+		             ((31u - ce.bi) << 19) | (((uint32_t)diff & 0x3FFFu) << 5) | RTMP0;
+		gs_r24_set(ce.r24_saved);
+		jit_icount_pos = ce.icount_pos;
+		for (int d = 0; d < ce.dirty_n; ++d)
+			a64_str_w_imm(ce.dirty_host[d], RSTATE, PPCR_GPR(ce.dirty_ppc[d]));
+		a64_ldr_w_imm(RTMP2, RSTATE, PPCR_CTR);
+		uint32_t *odd_ctr = jit_code_ptr;
+		emit32(0); /* placeholder TBNZ RTMP2, #0, bridge */
+		emit_and_imm32(RTMP2, RTMP2, ~3u, RTMP1);
+		emit_indirect_lookup_arena(ce.pc, false, ce.icount_pos, true);
+		uint32_t *bridge = jit_code_ptr;
+		const int32_t odd_off = (int32_t)((uint8_t *)bridge - (uint8_t *)odd_ctr);
+		*odd_ctr = 0x37000000u | (((odd_off >> 2) & 0x3FFFu) << 5) | RTMP2;
+		if (__builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
+			emit_arena_pin_flush(true);
+		emit_inline_interp_call(ce.op, ce.pc);
+	}
+	s_live_ca = saved_live_ca;
+	jit_icount_pos = saved_icount;
+	gs_r24_restore(saved_r24);
+	s_arena_bcctr_cold_n = 0;
+}
+
+static inline bool jit_dispatch_trace_armed(void)
+{
+	static int armed = -1;
+	if (__builtin_expect(armed < 0, 0)) {
+		const char *dt = getenv("NS_M18_DISPATCH_TRACE");
+		const char *vr = getenv("NS_M18_VM_PAYLOAD_RETURN_RECEIPT");
+		armed = ((dt && *dt && *dt != '0') || (vr && strcmp(vr, "1") == 0)) ? 1 : 0;
+	}
+	return armed != 0;
+}
+
 static void emit_dispatch_trace(uint32_t site_pc) {
+	if (!jit_dispatch_trace_armed())
+		return;
 	lazy_flush_cr0();
 	ra_flush_all();
 	emit_load_imm32(0, (int32_t)site_pc);
@@ -18024,13 +18313,11 @@ static void emit_emulop_fline_bridge(uint32_t loop_top_pc) {
 		gs_r24_set(GS_R24_REG_BASE + 21);
 		ra_bind_arena_pins();
 	}
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	/* BLR clobbered caller-saved W12/X13/X14 (and W15); reload BEFORE cbz_loc
+	/* BLR clobbered caller-saved W12/X13/X14 (and X6/X7/X8); reload BEFORE cbz_loc
 	 * (preserves W0!) so BOTH the handled arena chain to loop_top_pc and the
-	 * unhandled fallthrough see valid hoisted MSR and TLB base pointers. */
+	 * unhandled fallthrough see valid hoisted MSR, TLB, and arena dispatch regs. */
 	if (__builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_EMULOP_XL_RELOAD, 1))
 		emit_xl_msr_hoist_reload_if_active();
-#endif
 	/* w0 = handled? CBZ skips the resume-exit when not handled (real F-line),
 	 * falling through to the normal frame-builder codegen for this instruction. */
 	uint32_t *cbz_loc = jit_code_ptr;
@@ -18043,10 +18330,8 @@ static void emit_emulop_fline_bridge(uint32_t loop_top_pc) {
 	int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)cbz_loc);
 	*cbz_loc = 0x34000000 | (((off >> 2) & 0x7FFFF) << 5) | 0; /* CBZ W0, fallthrough */
 	gs_r24_restore(r24_fline_saved);
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (__builtin_expect(s_arena_pin_mutant == ARENA_PIN_MUT_DROP_EMULOP_XL_RELOAD, 0))
 		emit_xl_msr_hoist_reload_if_active();
-#endif
 }
 
 /* Gate: HEAVY-on (ns_m18_natmem_emu_base != 0) AND not opted out. Cached once. */
@@ -20900,6 +21185,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			 * dirty FPRs now, while they are intact, and drop the FP cache
 			 * after the call so the epilogue has nothing stale to write. */
 			ra_fp_flush_all();
+			if (s_arena_disp_opt_active)
+				emit_arena_disp_flush_hits();
 			a64_mov_reg(RTMP1, RTMP0);       /* w1 = exact PPC PC follows below */
 			a64_mov_reg(RTMP2, hS);          /* w2 temporarily holds logical value */
 			a64_mov_reg(RTMP0, RSTATE);      /* x0 = powerpc_registers* */
@@ -21789,6 +22076,39 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			const bool ilk = ilk_kind != JIT_ILK_NONE;
 			if (!ft && !ilk)
 				return false;
+			/* #36 Wave 3 W3-C (NS_JIT_ARENA_BCCTR_FT): arena condition-only non-linking bcctr
+			 * (notably 68067f64/68067da0 `bcctr 12,5` before `bclr 5,8`): keep the ~99%
+			 * not-taken fallthrough inline with zero RA flush and s_lr_shadow_ppc intact;
+			 * defer the rare taken bcctr probe+bridge to emit_arena_bcctr_cold_tails(). */
+			if (s_arena_pin_active && jit_arena_bcctr_ft_enabled() &&
+			    s_arena_bcctr_ft_can_continue && cond_only && !lk && ft &&
+			    ilk_kind == JIT_ILK_ARENA && s_arena_bcctr_cold_n < ARENA_BCCTR_COLD_MAX) {
+				lazy_flush_cr0();
+				emit_flush_live_ca();
+				ra_fp_flush_all();
+				a64_ldr_w_imm(RTMP0, RSTATE, PPCR_CR);
+				ArenaBcctrCold &ce = s_arena_bcctr_cold[s_arena_bcctr_cold_n++];
+				ce.br_loc = jit_code_ptr;
+				emit32(0); /* placeholder TBNZ/TBZ RTMP0, #(31-bi), taken_cold */
+				ce.pc = pc;
+				ce.op = op;
+				ce.bi = bi;
+				ce.branch_if_set = (bo & 0x08) != 0;
+				ce.icount_pos = jit_icount_pos;
+				ce.r24_saved = gs_r24_save();
+				ce.dirty_n = 0;
+				for (int slot = ARENA_PIN_COUNT; slot < RA_NUM_REGS; ++slot) {
+					if (ra_host_to_ppc[slot] >= 0 && ra_dirty[slot]) {
+						ce.dirty_host[ce.dirty_n] = RA_FIRST_REG + slot;
+						ce.dirty_ppc[ce.dirty_n] = ra_host_to_ppc[slot];
+						ce.dirty_n++;
+					}
+				}
+				s_ilk_arena_sites_bcctr++;
+				s_arena_bcctr_ft_sites++;
+				s_arena_bcctr_continued = true;
+				return true;
+			}
 			lazy_flush_cr0();
 			/* With the probe, the not-taken arm may jump straight to the bridge, so the
 			 * register flush must precede the condition test to dominate it.  Without it,
@@ -27246,6 +27566,8 @@ void ppc_jit_aarch64_exit(void)
 		s_xl_slow_exit_stub = NULL;
 		s_xl_ea_wrap_tramp = NULL;
 		s_bare_epilogue_stub = NULL;
+		s_arena_disp_load_stub = NULL;
+		s_arena_disp_flush_stub = NULL;
 #endif
 		s_stub_island_start = NULL;
 		s_stub_island_end = NULL;
@@ -29217,7 +29539,7 @@ void ppc_jit_aarch64_invalidate_range_profiled(uint32_t start, uint32_t end,
 		if (!e || !e->code || e->n_insns <= 0)
 			return false;
 		uint64_t block_start = e->pc;
-		uint64_t block_end = block_start + (uint64_t)(uint32_t)e->n_insns * 4u;
+		uint64_t block_end = block_start + (uint64_t)e->n_insns * 4u;
 		return block_start < (uint64_t)end && (uint64_t)start < block_end;
 	};
 	/* Default-off equivalence audit: snapshot only the legacy exhaustive identity
@@ -30239,7 +30561,7 @@ static int try_emit_seq_span_coalesce(
 	bool has_update = false;
 	/* Bound run length when deferred hot/cold sites are already pending so the keep:
 	 * per-op fallback loop cannot overshoot TBZ imm14 (+/-32 KiB) headroom. */
-	const int max_run = (s_xl_cold_count > 0) ? 16 : 32;
+	const int max_run = (s_xl_cold_count > 0 || s_arena_bcctr_cold_n > 0) ? 16 : 32;
 	for (int k = 1; k < max_run; ++k) {
 		if (cur_i + k >= max_insns) break;
 		if (insn_count + k > PPC_JIT_AARCH64_MAX_BLOCK_INSNS) break;
@@ -32081,7 +32403,25 @@ bool ppc_jit_aarch64_compile_body(
 	const bool in_arena_emulator = jit_pc_in_arena_emulator(pc);
 	s_arena_pin_active = in_arena_emulator && jit_arena_pin_gprs_enabled() &&
 		!phase_auto_site && !jit_pc_is_phase_auto_site(pc);
-	struct ArenaPinScope { ~ArenaPinScope() { s_arena_pin_active = false; } } arena_pin_scope;
+	s_arena_disp_opt_active = s_arena_pin_active &&
+		jit_indirect_lookup_enabled() &&
+		jit_indirect_lookup_arena_enabled() &&
+		jit_indirect_lookup_arena_bcctr_enabled() &&
+		jit_indirect_lookup_arena_flat_enabled() &&
+		jit_arena_dispatch_opt_enabled()
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		&& !ns_nk_integrity_enabled()
+		&& !pc_sample_enabled()
+		&& !ns_dr_stack_transition_observe_enabled()
+#endif
+		;
+	struct ArenaPinScope {
+		~ArenaPinScope() {
+			s_arena_pin_active = false;
+			s_arena_disp_opt_active = false;
+		}
+	} arena_pin_scope;
+	ArenaBcctrColdScope arena_bcctr_cold_scope;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	XlColdScope xl_cold_scope;
 #endif
@@ -32138,6 +32478,8 @@ bool ppc_jit_aarch64_compile_body(
 		s_xl_tlb_st_hoisted = true;
 		++s_xl_msr_hoist_blocks;
 		emit_xl_hoist_load_regs(__builtin_expect(s_arena_pin_mutant == ARENA_PIN_MUT_DROP_XL_PRELOAD, 0));
+	} else if (s_arena_disp_opt_active) {
+		emit_arena_disp_load_regs();
 	}
 	/* Fixture-only prechain mutant: hoisting W12 before chain_entry_start leaves W12 stale on chained entry. */
 	if (__builtin_expect(s_xl_msr_hoist_test_drop == 2, 0)) {
@@ -32146,6 +32488,9 @@ bool ppc_jit_aarch64_compile_body(
 		else
 			emit32(0xB9400000u | ((PPCR_MSR / 4u) << 10) | (RSTATE << 5) | RSHADOW_MSR);
 	}
+#else
+	if (s_arena_disp_opt_active)
+		emit_arena_disp_load_regs();
 #endif
 	emit_fgap_count(1);   /* #2967 census only: ABI entry (the dispatcher's call), never a chain */
 	if (!in_arena_emulator && jit_ras_census_enabled())
@@ -32814,7 +33159,24 @@ bool ppc_jit_aarch64_compile_body(
 		         xl_cold_pending_bytes() +
 #endif
 		         vfp_cold_pending_bytes() + 2048u >= 28672u);
+		const bool arena_bcctr_tbz_near_limit =
+		    (s_arena_bcctr_cold_n > 0 &&
+		     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_arena_bcctr_cold[0].br_loc) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+		         fp_ni_cold_pending_bytes() +
+		         fp_cold_pending_bytes() +
+#endif
+		         vfp_nj1_cold_pending_bytes() +
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		         xl_cold_pending_bytes() +
+#endif
+		         vfp_cold_pending_bytes() +
+		         vfp_spec_replay_pending_bytes() +
+		         fpscr_ni_cold_pending_bytes() +
+		         divw_cold_pending_bytes() +
+		         arena_bcctr_cold_pending_bytes() + 4096u >= 28672u);
 		if (n_compiled > 0 && (fp_ni_cold_tbz_near_limit || xl_cold_tbz_near_limit || vfp_cold_tbz_near_limit ||
+		    arena_bcctr_tbz_near_limit ||
 		    (size_t)((uintptr_t)jit_code_ptr-(uintptr_t)code_start)
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 		    + xl_cold_pending_bytes()
@@ -32829,6 +33191,7 @@ bool ppc_jit_aarch64_compile_body(
 		    + fpscr_ni_cold_pending_bytes()
 		    + vfp_spec_replay_pending_bytes()
 		    + entry_poll_cold_pending_bytes()
+		    + arena_bcctr_cold_pending_bytes()
 		    >= jit_compile_byte_limit(compile_reserve))) {
 			if (jit_complete_split_blocks_enabled()) {
 				lazy_flush_cr0();
@@ -33215,7 +33578,8 @@ bool ppc_jit_aarch64_compile_body(
 			    + vfp_cold_pending_bytes()
 			    + fpscr_ni_cold_pending_bytes()
 			    + vfp_spec_replay_pending_bytes()
-			    + entry_poll_cold_pending_bytes();
+			    + entry_poll_cold_pending_bytes()
+			    + arena_bcctr_cold_pending_bytes();
 			const bool xl_cold_near_tbz_split =
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
 			    (s_fp_ni_cold.active && s_fp_ni_cold.ni_tbnz != NULL &&
@@ -33239,7 +33603,22 @@ bool ppc_jit_aarch64_compile_body(
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 			         xl_cold_pending_bytes() +
 #endif
-			         vfp_cold_pending_bytes() + 4096u >= 28672u);
+			         vfp_cold_pending_bytes() + 4096u >= 28672u) ||
+			    (s_arena_bcctr_cold_n > 0 &&
+			     (size_t)((uintptr_t)jit_code_ptr - (uintptr_t)s_arena_bcctr_cold[0].br_loc) +
+#if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
+			         fp_ni_cold_pending_bytes() +
+			         fp_cold_pending_bytes() +
+#endif
+			         vfp_nj1_cold_pending_bytes() +
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+			         xl_cold_pending_bytes() +
+#endif
+			         vfp_cold_pending_bytes() +
+			         vfp_spec_replay_pending_bytes() +
+			         fpscr_ni_cold_pending_bytes() +
+			         divw_cold_pending_bytes() +
+			         arena_bcctr_cold_pending_bytes() + 4096u >= 28672u);
 			const size_t byte_lim = jit_compile_byte_limit(compile_reserve);
 			uint8_t cur_cr_write = 0;
 			const bool want_cr_scan = !cr0w_enabled() &&
@@ -33345,6 +33724,35 @@ bool ppc_jit_aarch64_compile_body(
 				++s_sl_refused_ra;
 			}
 		}
+		s_arena_bcctr_continued = false;
+		s_arena_bcctr_ft_can_continue = false;
+		if (term_opc == 19 && ((op >> 1) & 0x3FFu) == 528u &&
+		    in_arena_emulator && s_arena_pin_active && jit_arena_bcctr_ft_enabled() &&
+		    !vm_data_deopt && !jit_profile_enabled &&
+		    n_compiled + 1 < ARENA_BCCTR_FT_MAX_INSNS &&
+		    i + 1 < compile_insn_limit &&
+		    (s_max_insns == 0 || n_compiled + 1 < s_max_insns) &&
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
+		    (s_xl_jit_emit || s_arena_bcctr_ft_allow_no_xlate) &&
+		    !ns_dr_stack_transition_observe_enabled() &&
+		    !jit_2043_pio_armed() && !jit_2043_cdef_decision_armed() &&
+#else
+		    s_arena_bcctr_ft_allow_no_xlate &&
+#endif
+		    cur_pc + 4u < 0x68100000u &&
+		    !(cur_pc + 4u >= 0x6806d700u && cur_pc + 4u < 0x6806d800u) &&
+		    !(ns_m18_emulop_bridge_enabled() && cur_pc + 4u == s_emulop_raise_pc) &&
+		    !jit_chain_break_target(pc) && !jit_chain_break_target(cur_pc + 4u) &&
+		    !jit_pc_is_phase_auto_site(cur_pc + 4u) &&
+		    !jit_pc_wp4_arena_poll_site(cur_pc + 4u)) {
+			const uint8_t *np = jit_fetch_ptr(cur_pc + 4u, ram, ramsize);
+			if (np) {
+				const uint32_t nop_w = ((uint32_t)np[0] << 24) | ((uint32_t)np[1] << 16) |
+				                       ((uint32_t)np[2] << 8) | np[3];
+				if (nop_w != 0u)
+					s_arena_bcctr_ft_can_continue = true;
+			}
+		}
 		if (!sl_handled && (vm_data_deopt || !compile_one(op, cur_pc, &compile_one_exits))) {
 			s_dead_cr_mask = 0;
 			s_dead_xer_ca = false;
@@ -33411,6 +33819,10 @@ bool ppc_jit_aarch64_compile_body(
 		n_compiled++;
 		cur_pc += 4;
 		jit_icount_pos = n_compiled;   /* #1951: later exits (splits, cap, fall-through) */
+		if (s_arena_bcctr_continued) {
+			is_terminator = false;
+			s_arena_bcctr_continued = false;
+		}
 		/* The protected block can contain a native loop back to its own first
 		 * instruction. Inbound chain suppression cannot see that intra-block edge.
 		 * End the target block after its one native instruction so every repeated
@@ -33491,6 +33903,7 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 		emit_fpscr_ni_cold_tails();
 		emit_divw_cold_tails();
+		emit_arena_bcctr_cold_tails();
 		emit_entry_poll_cold_tail();
 	}
 

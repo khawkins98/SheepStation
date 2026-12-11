@@ -19,6 +19,8 @@
 #include <thread>
 #include <atomic>
 #include <chrono>
+#include <mutex>
+#include <condition_variable>
 
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
@@ -1082,6 +1084,197 @@ static void test_suspend_resume_clamp_cpu_work(void)
 	}
 }
 
+static void test_clamp_idle_relax_and_heartbeat(void)
+{
+	/* 1. Single-threaded contract: idle extrapolation, monotonic published reads,
+	 *    zero false freeze clips on wake, and SIGSTOP oversleep clamping. */
+	{
+		static GuestClock c;
+		const uint64_t US = 1000ull;
+		uint64_t wall = 0;
+		GuestClockInit(&c, BASE, wall, 0, 0, 0);
+		GuestClockConfigureClamp(&c, 1 * MS, 500 * US, 2 * MS);
+		for (int i = 0; i < 4; i++) {
+			wall += 500 * US;
+			GuestClockHeartbeat(&c, wall);
+		}
+		CHECK(GuestClockReadOwner(&c, wall) == BASE + 2 * MS);
+
+		/* Enter bounded 20 ms nap: non-owner reads advance smoothly up to cap. */
+		GuestClockIdleBegin(&c, wall, 20 * MS);
+		CHECK(GuestClockIsIdle(&c));
+		CHECK(GuestClockReadPublishedAt(&c, wall + 5 * MS) == BASE + 7 * MS);
+		CHECK(GuestClockReadPublishedAt(&c, wall + 12 * MS) == BASE + 14 * MS);
+		/* Extrapolation caps at wall + max_sleep_ns (20 ms) so a SIGSTOP never leaks. */
+		CHECK(GuestClockReadPublishedAt(&c, wall + 80 * MS) == BASE + 22 * MS);
+		/* Heartbeat call arriving while idle records no freeze. */
+		GuestClockHeartbeat(&c, wall + 15 * MS);
+		CHECK(c.fz_count.load() == 0);
+
+		/* Normal wake at +16 ms (within 20 ms cap): credits full 16 ms, stays >= 22 ms floor. */
+		wall += 16 * MS;
+		const uint64_t end1 = GuestClockIdleEnd(&c, wall);
+		CHECK(!GuestClockIsIdle(&c));
+		CHECK(end1 >= BASE + 22 * MS);
+		CHECK(c.clamp_clips.load() == 0);
+		CHECK(c.fz_count.load() == 0);
+
+		/* Next heartbeat at +500 us after wake: anchored at idle_resume_wall_ns, zero false freeze. */
+		GuestClockHeartbeat(&c, wall + 500 * US);
+		CHECK(c.fz_count.load() == 0);
+		CHECK(c.hb_max_gap_ns.load() <= 500 * US);
+
+		/* Normal 10 ms nap (without prior overshoot read) credits exact 10 ms. */
+		GuestClockInit(&c, BASE, 0, 0, 0, 0);
+		GuestClockConfigureClamp(&c, 1 * MS, 500 * US, 2 * MS);
+		GuestClockIdleBegin(&c, 1 * MS, 15 * MS);
+		CHECK(GuestClockReadPublishedAt(&c, 11 * MS) == BASE + 11 * MS);
+		CHECK(GuestClockIdleEnd(&c, 12 * MS) == BASE + 12 * MS);
+		CHECK(c.clamp_clips.load() == 0);
+		GuestClockHeartbeat(&c, 12 * MS + 500 * US);
+		CHECK(c.fz_count.load() == 0);
+
+		/* Oversleep > clamp_hb_threshold_ns (50 ms SIGSTOP during 10 ms nap): clamped to max_step. */
+		GuestClockIdleBegin(&c, 13 * MS, 10 * MS);
+		CHECK(GuestClockReadPublishedAt(&c, 18 * MS) == BASE + 18 * MS);
+		/* Wake at 13 + 10 + 50 = 73 ms -> oversleep 50 ms clipped to 1 ms -> +11 ms total. */
+		CHECK(GuestClockIdleEnd(&c, 73 * MS) == BASE + 24 * MS);
+		CHECK(c.clamp_clips.load() == 1);
+		CHECK(c.clipped_ns.load() == 49 * MS);
+		/* Post-wake active read stays monotonic and does not double-clip. */
+		GuestClockHeartbeat(&c, 73 * MS + 500 * US);
+		CHECK(GuestClockReadOwner(&c, 74 * MS) == BASE + 25 * MS);
+		CHECK(c.clamp_clips.load() == 1);
+	}
+
+	/* 2. Threaded heartbeat park + immediate wakeup + zero shutdown deadlock
+	 *    using the exact Dekker seq_cst condvar protocol from gclk_heartbeat_main. */
+	{
+		static GuestClock c;
+		GuestClockInit(&c, BASE, 0, 0, 0, 0);
+		GuestClockConfigureClamp(&c, 1 * MS, 500000ull, 2 * MS);
+
+		std::mutex mtx;
+		std::condition_variable cv;
+		std::atomic<bool> parked{false};
+		std::atomic<bool> quit{false};
+		std::atomic<uint64_t> wall_clock{0};
+		std::atomic<uint64_t> wakes_seen{0};
+
+		std::thread hb([&]() {
+			while (!quit.load(std::memory_order_acquire)) {
+				if (GuestClockIsIdle(&c)) {
+					std::unique_lock<std::mutex> lk(mtx);
+					parked.store(true, std::memory_order_seq_cst);
+					bool counted = false;
+					while (GuestClockIsIdle(&c) && !quit.load(std::memory_order_acquire)) {
+						if (!counted) {
+							c.idle_relax_parks.fetch_add(1, std::memory_order_relaxed);
+							counted = true;
+						}
+						cv.wait(lk);
+					}
+					parked.store(false, std::memory_order_relaxed);
+					if (counted && !quit.load(std::memory_order_acquire))
+						wakes_seen.fetch_add(1, std::memory_order_relaxed);
+					continue;
+				}
+				std::this_thread::sleep_for(std::chrono::microseconds(200));
+				if (quit.load(std::memory_order_acquire) || GuestClockIsIdle(&c))
+					continue;
+				GuestClockHeartbeat(&c, wall_clock.fetch_add(500000ull, std::memory_order_relaxed) + 500000ull);
+			}
+		});
+
+		/* Exercise 5 park/immediate-wake cycles. */
+		for (int round = 0; round < 5; round++) {
+			const uint64_t t0 = wall_clock.fetch_add(500000ull, std::memory_order_relaxed) + 500000ull;
+			const uint64_t parks_before = c.idle_relax_parks.load(std::memory_order_relaxed);
+			GuestClockIdleBegin(&c, t0, 20 * MS);
+			auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+			while (c.idle_relax_parks.load(std::memory_order_relaxed) == parks_before &&
+			       std::chrono::steady_clock::now() < deadline) {
+				std::this_thread::sleep_for(std::chrono::microseconds(200));
+			}
+			CHECK(c.idle_relax_parks.load(std::memory_order_relaxed) > parks_before);
+
+			const uint64_t t1 = wall_clock.fetch_add(15 * MS, std::memory_order_relaxed) + 15 * MS;
+			GuestClockIdleEnd(&c, t1);
+			if (parked.load(std::memory_order_seq_cst)) {
+				std::lock_guard<std::mutex> lk(mtx);
+				cv.notify_one();
+			}
+			deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+			while (wakes_seen.load(std::memory_order_relaxed) < (uint64_t)(round + 1) &&
+			       std::chrono::steady_clock::now() < deadline) {
+				std::this_thread::sleep_for(std::chrono::microseconds(200));
+			}
+			CHECK(wakes_seen.load(std::memory_order_relaxed) >= (uint64_t)(round + 1));
+		}
+
+		/* Park one final time and verify shutdown broadcast exits with zero deadlock. */
+		const uint64_t t_final = wall_clock.fetch_add(500000ull, std::memory_order_relaxed) + 500000ull;
+		const uint64_t parks_final = c.idle_relax_parks.load(std::memory_order_relaxed);
+		GuestClockIdleBegin(&c, t_final, 20 * MS);
+		auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+		while (c.idle_relax_parks.load(std::memory_order_relaxed) == parks_final &&
+		       std::chrono::steady_clock::now() < deadline) {
+			std::this_thread::sleep_for(std::chrono::microseconds(200));
+		}
+		{
+			std::lock_guard<std::mutex> lk(mtx);
+			quit.store(true, std::memory_order_release);
+			cv.notify_all();
+		}
+		hb.join();
+		GuestClockIdleEnd(&c, t_final + 5 * MS);
+		CHECK(c.idle_relax_entries.load() == 6);
+		CHECK(c.idle_relax_parks.load() >= 6);
+		CHECK(c.fz_count.load() == 0);
+	}
+
+	/* 3. ARM64 seqlock tear-freedom & strict cross-thread monotonicity across
+	 *    rapid GuestClockIdleBegin / GuestClockIdleEnd epochs. */
+	{
+		static GuestClock c;
+		GuestClockInit(&c, BASE, 0, 0, 0, 0);
+		GuestClockConfigureClamp(&c, 1 * MS, 500000ull, 2 * MS);
+		std::atomic<bool> stop{false};
+		std::atomic<uint64_t> cur_wall{0};
+		std::atomic<uint64_t> bad_mono{0};
+		std::atomic<uint64_t> bad_bound{0};
+
+		std::thread reader([&]() {
+			uint64_t prev = GuestClockReadPublished(&c);
+			while (!stop.load(std::memory_order_acquire)) {
+				const uint64_t w = cur_wall.load(std::memory_order_acquire);
+				const uint64_t v = GuestClockReadPublishedAt(&c, w);
+				const uint64_t w_after = cur_wall.load(std::memory_order_acquire);
+				if (v < prev)
+					bad_mono.fetch_add(1, std::memory_order_relaxed);
+				/* Guest time can never exceed BASE + live wall_after. */
+				if (v > BASE + w_after)
+					bad_bound.fetch_add(1, std::memory_order_relaxed);
+				prev = v;
+			}
+		});
+
+		uint64_t wall = 0;
+		for (int i = 0; i < 5000; i++) {
+			wall += 1 * MS;
+			cur_wall.store(wall, std::memory_order_release);
+			GuestClockIdleBegin(&c, wall, 10 * MS);
+			wall += 5 * MS;
+			cur_wall.store(wall, std::memory_order_release);
+			GuestClockIdleEnd(&c, wall);
+		}
+		stop.store(true, std::memory_order_release);
+		reader.join();
+		CHECK(bad_mono.load() == 0);
+		CHECK(bad_bound.load() == 0);
+	}
+}
+
 int main(void)
 {
 	test_parse();
@@ -1115,6 +1308,7 @@ int main(void)
 	test_clamp_cross_thread();
 	test_clamp_gate_off_cpu_unchanged();
 	test_suspend_resume_clamp_cpu_work();
+	test_clamp_idle_relax_and_heartbeat();
 	if (failures) {
 		fprintf(stderr, "test_guest_clock: %d FAILURE(S)\n", failures);
 		return 1;

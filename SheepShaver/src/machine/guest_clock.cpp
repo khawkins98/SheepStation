@@ -100,6 +100,13 @@ void GuestClockInit(GuestClock *c, uint64_t base_guest_ns, uint64_t wall_ns, uin
 	}
 	c->suspend_active.store(false, std::memory_order_relaxed);
 	c->suspend_resume_wall_ns.store(0, std::memory_order_relaxed);
+	c->idle_seq.store(0, std::memory_order_relaxed);
+	c->idle_base_guest_ns.store(base_guest_ns, std::memory_order_relaxed);
+	c->idle_start_wall_ns.store(wall_ns, std::memory_order_relaxed);
+	c->idle_max_wall_ns.store(wall_ns, std::memory_order_relaxed);
+	c->idle_resume_wall_ns.store(0, std::memory_order_relaxed);
+	c->idle_relax_entries.store(0, std::memory_order_relaxed);
+	c->idle_relax_parks.store(0, std::memory_order_relaxed);
 }
 
 void GuestClockConfigureWork(GuestClock *c, const uint64_t units[GUEST_CLOCK_WORK_LANES],
@@ -134,8 +141,8 @@ void GuestClockConfigureClamp(GuestClock *c, uint64_t max_step_ns, uint64_t hb_p
 
 void GuestClockHeartbeat(GuestClock *c, uint64_t now_ns)
 {
-	/* Load suspend_active (acquire) before reading suspend_resume_wall_ns so any
-	 * resume anchor written before clearing suspend_active is visible here. */
+	/* Load suspend_active (acquire) before reading resume anchors so any resume
+	 * anchor written before clearing suspend/idle is visible here. */
 	const bool suspended = c->suspend_active.load(std::memory_order_acquire);
 	const uint64_t hb_raw = c->hb_last_ns.load(std::memory_order_relaxed);   /* single writer */
 	if (suspended) {
@@ -145,8 +152,13 @@ void GuestClockHeartbeat(GuestClock *c, uint64_t now_ns)
 			c->hb_last_ns.store(now_ns, std::memory_order_release);
 		return;
 	}
+	if (GuestClockIsIdle(c))
+		return;
 	const uint64_t res = c->suspend_resume_wall_ns.load(std::memory_order_acquire);
-	const uint64_t hb = res > hb_raw ? res : hb_raw;
+	const uint64_t idle_res = c->idle_resume_wall_ns.load(std::memory_order_acquire);
+	uint64_t hb = res > hb_raw ? res : hb_raw;
+	if (idle_res > hb)
+		hb = idle_res;
 	if (now_ns <= hb)
 		return;
 	const uint64_t gap = now_ns - hb;
@@ -259,12 +271,14 @@ static inline unsigned gap_bucket(uint64_t gap_ns)
 	return 4;
 }
 
-static inline void publish(GuestClock *c, uint64_t v)
+static inline uint64_t publish(GuestClock *c, uint64_t v)
 {
-	/* Single writer, so a plain compare suffices; the value is monotonic by construction
-	 * (both credited_ns and last_returned_ns only grow), the check is belt and braces. */
-	if (v > c->published_ns.load(std::memory_order_relaxed))
-		c->published_ns.store(v, std::memory_order_relaxed);
+	/* Monotonic CAS-max so owner publishes and mode=clamp idle-window extrapolations
+	 * from non-owner threads can never move published_ns backwards. */
+	uint64_t cur = c->published_ns.load(std::memory_order_acquire);
+	while (v > cur && !c->published_ns.compare_exchange_weak(
+	           cur, v, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+	return v > cur ? v : cur;
 }
 
 /* mode=work: weighted picoseconds of work between the checkpoint counters and `units`
@@ -301,7 +315,10 @@ static uint64_t frozen_overlap(const GuestClock *c, uint64_t a, uint64_t b)
 {
 	const uint64_t hb_raw = c->hb_last_ns.load(std::memory_order_acquire);
 	const uint64_t res = c->suspend_resume_wall_ns.load(std::memory_order_acquire);
-	const uint64_t hb = res > hb_raw ? res : hb_raw;
+	const uint64_t idle_res = c->idle_resume_wall_ns.load(std::memory_order_acquire);
+	uint64_t hb = res > hb_raw ? res : hb_raw;
+	if (idle_res > hb)
+		hb = idle_res;
 	const uint64_t n = c->fz_count.load(std::memory_order_acquire);
 	uint64_t h = 0, newest_end = 0;
 	for (uint64_t k = 0; k < n && k < (uint64_t)GUEST_CLOCK_CLAMP_FREEZE_RING; k++) {
@@ -364,11 +381,11 @@ static inline uint64_t clamp_observe(GuestClock *c, uint64_t wall_ns, bool is_ck
 	owner_add(c->clamp_observations, 1);
 	c->ckpt_wall_ns = wall_ns;
 	c->credited_ns += credit;
-	/* credited_ns only grows and every clamp read returns it, so it is already >= every value
-	 * returned; the max keeps the MONOTONIC contract explicit. */
+	/* credited_ns only grows and every clamp read returns it; fold in published_ns
+	 * too so owner reads remain monotonic after a mode=clamp idle-window extrapolation. */
 	if (c->credited_ns > c->last_returned_ns)
 		c->last_returned_ns = c->credited_ns;
-	publish(c, c->last_returned_ns);
+	c->last_returned_ns = publish(c, c->last_returned_ns);
 	return c->last_returned_ns;
 }
 
@@ -540,6 +557,88 @@ void GuestClockSuspendEnd(GuestClock *c, uint64_t wall_ns, uint64_t cpu_ns,
 	c->suspend_active.store(false, std::memory_order_release);
 }
 
+void GuestClockIdleBegin(GuestClock *c, uint64_t wall_ns, uint64_t max_sleep_ns)
+{
+	if (c->mode != GUEST_CLOCK_MODE_CLAMP ||
+	    c->suspend_active.load(std::memory_order_relaxed))
+		return;
+	const uint64_t seq = c->idle_seq.load(std::memory_order_relaxed);
+	if ((seq & 3ull) != 0)
+		return;
+	/* Settle any active-window gap and freeze overlap before relaxing the heartbeat. */
+	clamp_observe(c, wall_ns, false);
+	const uint64_t start = c->ckpt_wall_ns;
+	const uint64_t max_w = (max_sleep_ns > UINT64_MAX - start)
+	                     ? UINT64_MAX : (start + max_sleep_ns);
+	/* Seqlock write protocol (C++11 / ARMv8): store odd seq, then a release fence
+	 * (DMB ISH) so the subsequent relaxed payload stores cannot float ahead of seq+1,
+	 * then publish even-active seq+2 with seq_cst. */
+	c->idle_seq.store(seq + 1ull, std::memory_order_relaxed);
+	std::atomic_thread_fence(std::memory_order_release);
+	c->idle_base_guest_ns.store(c->credited_ns, std::memory_order_relaxed);
+	c->idle_start_wall_ns.store(start, std::memory_order_relaxed);
+	c->idle_max_wall_ns.store(max_w, std::memory_order_relaxed);
+	c->idle_seq.store(seq + 2ull, std::memory_order_seq_cst);
+	owner_add(c->idle_relax_entries, 1);
+}
+
+uint64_t GuestClockIdleEnd(GuestClock *c, uint64_t wall_ns)
+{
+	const uint64_t seq = c->idle_seq.load(std::memory_order_relaxed);
+	if ((seq & 3ull) != 2ull)
+		return c->last_returned_ns;
+	const uint64_t start = c->idle_start_wall_ns.load(std::memory_order_relaxed);
+	const uint64_t max_w = c->idle_max_wall_ns.load(std::memory_order_relaxed);
+	const uint64_t actual = wall_ns > start ? wall_ns - start : 0;
+	const uint64_t oversleep = wall_ns > max_w ? wall_ns - max_w : 0;
+	if (c->pending_idle_ns.load(std::memory_order_relaxed))
+		c->pending_idle_ns.exchange(0, std::memory_order_acq_rel);
+	uint64_t credit = actual;
+	if (oversleep > c->clamp_hb_threshold_ns && oversleep > c->clamp_max_step_ns) {
+		/* Whole-process freeze during the bounded nap: oversleep beyond the
+		 * scheduled cap is clamped to max_step without needing a 2 kHz heartbeat. */
+		const uint64_t drop = oversleep - c->clamp_max_step_ns;
+		credit = actual > drop ? actual - drop : 0;
+		owner_add(c->clipped_ns, drop);
+		owner_add(c->clamp_clips, 1);
+	}
+	if (actual > c->clamp_max_gap_ns.load(std::memory_order_relaxed))
+		c->clamp_max_gap_ns.store(actual, std::memory_order_relaxed);
+	owner_add(c->clamp_observations, 1);
+	if (wall_ns > c->ckpt_wall_ns)
+		c->ckpt_wall_ns = wall_ns;
+	c->credited_ns += credit;
+	if (c->credited_ns > c->last_returned_ns)
+		c->last_returned_ns = c->credited_ns;
+	/* Publish the settled value and resume wall anchor BEFORE clearing idle_seq so:
+	 *  - non-owner readers that see idle_seq inactive immediately see the new published_ns,
+	 *  - the waking heartbeat thread anchors at >= ckpt_wall_ns and records no false freeze. */
+	c->last_returned_ns = publish(c, c->last_returned_ns);
+	c->idle_resume_wall_ns.store(c->ckpt_wall_ns, std::memory_order_release);
+	c->idle_seq.store(seq + 2ull, std::memory_order_seq_cst);
+	return c->last_returned_ns;
+}
+
+uint64_t GuestClockReadPublishedAt(GuestClock *c, uint64_t wall_ns)
+{
+	if (c->mode != GUEST_CLOCK_MODE_CLAMP ||
+	    c->suspend_active.load(std::memory_order_acquire))
+		return c->published_ns.load(std::memory_order_acquire);
+	const uint64_t s1 = c->idle_seq.load(std::memory_order_acquire);
+	if ((s1 & 3ull) != 2ull)
+		return c->published_ns.load(std::memory_order_acquire);
+	const uint64_t base = c->idle_base_guest_ns.load(std::memory_order_relaxed);
+	const uint64_t start = c->idle_start_wall_ns.load(std::memory_order_relaxed);
+	const uint64_t max_w = c->idle_max_wall_ns.load(std::memory_order_relaxed);
+	std::atomic_thread_fence(std::memory_order_acquire);
+	const uint64_t s2 = c->idle_seq.load(std::memory_order_relaxed);
+	if (s1 != s2)
+		return c->published_ns.load(std::memory_order_acquire);
+	const uint64_t w = wall_ns < max_w ? wall_ns : max_w;
+	const uint64_t v = w > start ? base + (w - start) : base;
+	return publish(c, v);
+}
+
 uint64_t GuestClockNoteIdle(GuestClock *c, GuestClockIdleKind kind, uint64_t slept_ns)
 {
 	if ((unsigned)kind >= (unsigned)GUEST_CLOCK_IDLE_N)
@@ -602,6 +701,8 @@ void GuestClockSnapshot(const GuestClock *c, uint64_t wall_now_ns, GuestClockRep
 		out->busy_hist[i] = c->clamp_busy_hist[i].load(std::memory_order_relaxed);
 	out->hb_beats = c->hb_beats.load(std::memory_order_relaxed);
 	out->hb_max_gap_ms = (double)c->hb_max_gap_ns.load(std::memory_order_relaxed) / 1e6;
+	out->idle_relax_entries = c->idle_relax_entries.load(std::memory_order_relaxed);
+	out->idle_relax_parks = c->idle_relax_parks.load(std::memory_order_relaxed);
 }
 
 static const uint32_t kGuestClockStateTag = 0x4B4C4347u; /* "GCLK" */
@@ -849,6 +950,13 @@ bool GuestClock::LoadState(DeviceStateReader &r, uint64_t fresh_wall_ns,
 	}
 	this->suspend_resume_wall_ns.store(fresh_wall_ns, std::memory_order_release);
 	this->suspend_active.store(suspend_active_v, std::memory_order_release);
+	/* Reset owner-driven idle-relaxation seqlock so restored clocks never
+	 * extrapolate against pre-save host wall timestamps. */
+	this->idle_seq.store(0, std::memory_order_release);
+	this->idle_base_guest_ns.store(published_v, std::memory_order_relaxed);
+	this->idle_start_wall_ns.store(fresh_wall_ns, std::memory_order_relaxed);
+	this->idle_max_wall_ns.store(fresh_wall_ns, std::memory_order_relaxed);
+	this->idle_resume_wall_ns.store(fresh_wall_ns, std::memory_order_release);
 	return true;
 }
 

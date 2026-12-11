@@ -103,6 +103,12 @@ public:
 	void cancel_event(uint32_t event_id);
 	void cancel_all_events();
 
+	// Update a live timer's deadline and re-arm period in-place without allocating
+	// or copying its callback (safe from Mach exception/MMIO write paths under a
+	// device lock). Notifies the pump outside the lock iff new_deadline_ns moves
+	// the timer earlier than its previous deadline.
+	bool reschedule_event(uint32_t event_id, uint64_t new_deadline_ns, uint64_t new_period_ns);
+
 	// Snapshot/restore support: clear all queued timers and reset event_id
 	// allocation before devices re-arm their own timers from restored state.
 	// Preserves wired host dependencies (clock_fn, notify hook, time_scale).

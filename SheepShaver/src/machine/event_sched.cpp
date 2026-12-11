@@ -272,6 +272,32 @@ void EventScheduler::cancel_all_events()
 	m->sweep_dead_locked();
 }
 
+bool EventScheduler::reschedule_event(uint32_t event_id, uint64_t new_deadline_ns,
+                                      uint64_t new_period_ns)
+{
+	QueueChangedFn notify_copy;
+	bool found = false;
+	bool earlier = false;
+	{
+		std::lock_guard<std::mutex> g(m->lock);
+		for (size_t i = 0; i < m->timers.size(); ++i) {
+			TimerRec *t = m->timers[i];
+			if (t->event_id == event_id && !t->dead) {
+				earlier = new_deadline_ns < t->deadline;
+				t->deadline = new_deadline_ns;
+				t->period = new_period_ns;
+				found = true;
+				if (earlier)
+					notify_copy = m->notify;
+				break;
+			}
+		}
+	}
+	if (earlier && notify_copy)
+		notify_copy();
+	return found;
+}
+
 void EventScheduler::ResetAndClearAll()
 {
 	std::lock_guard<std::mutex> g(m->lock);

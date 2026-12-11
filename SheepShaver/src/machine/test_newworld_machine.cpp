@@ -980,6 +980,113 @@ static void test_runtime_lifecycle()
 	assert(unlink(ata_path) == 0);
 }
 
+static bool fake_quiet_captured_flag = false;
+static bool fake_quiet_captured(void *) { return fake_quiet_captured_flag; }
+
+static void test_usb_quiet_batching_and_hid_retire()
+{
+	NewWorldMachine machine;
+	NewWorldDisplayConfig display = {};
+	display.enabled = false;
+	assert(machine.ConfigureDisplay(display));
+	NewWorldUSBConfig usb = {};
+	usb.enabled = true;
+	usb.hid_mouse_enabled = true;
+	usb.hid_attach_ticks = 2;
+	usb.now_ns = fake_producer_now;
+	usb.quiet_enabled = true;
+	usb.quiet_captured = fake_quiet_captured;
+	assert(machine.ConfigureUSB(usb));
+
+	EventScheduler scheduler;
+	producer_now = 0;
+	unsigned pump_kicks = 0;
+	unsigned frames_run = 0;
+	fake_quiet_captured_flag = false;
+	scheduler.set_clock_source([]() { return producer_now; });
+	scheduler.set_queue_changed_hook([&]() { pump_kicks++; });
+	NewWorldProducerConfig config = {};
+	config.scheduler = &scheduler;
+	config.now_ns = fake_producer_now;
+	config.locked_call = fake_locked_call;
+	config.before_usb_frame = [](void *op) { (*static_cast<unsigned *>(op))++; };
+	config.before_usb_frame_opaque = &frames_run;
+	assert(machine.ConfigureProducers(config));
+	assert(machine.StartProducers());
+
+	/* Put OHCI in booted Mac OS 9.2.2 state: OPERATIONAL, PLE/CLE/BLE enabled,
+	 * MIE+RHSC enabled, SF masked off. */
+	UsbOhciWrite(&machine.usb_ohci(), USB_OHCI_CORE99_BASE + OHCI_CONTROL, 4,
+	             OHCI_HCFS_OPERATIONAL | 0x3Cu);
+	UsbOhciWrite(&machine.usb_ohci(), USB_OHCI_CORE99_BASE + OHCI_INTENABLE, 4,
+	             OHCI_INT_MIE | OHCI_INT_RHSC);
+
+	/* Run past the 20-frame active holdover at 1 ms cadence; at ms=20 quiet batching
+	 * engages with next deadline at 20 + 16 = 36 ms. */
+	for (unsigned ms = 1; ms <= 25; ms++) {
+		producer_now = (uint64_t)ms * 1000000ull;
+		scheduler.run_due_events();
+	}
+	assert(machine.usb_frame_period_ns() == 16000000ull);
+	assert(machine.usb_frame_elapsed_ms() == 16u);
+	assert(machine.usb_quiet_entries() >= 1);
+
+	/* Verify batched ticks skip 1 ms beats and fire once at 20 + 16 = 36 ms. */
+	const unsigned before_quiet = frames_run;
+	for (unsigned ms = 26; ms <= 35; ms++) {
+		producer_now = (uint64_t)ms * 1000000ull;
+		scheduler.run_due_events();
+	}
+	assert(frames_run == before_quiet);
+	producer_now = 36000000ull;
+	scheduler.run_due_events();
+	assert(frames_run == before_quiet + 1);
+	producer_now = 40000000ull;
+	scheduler.run_due_events();
+	assert(frames_run == before_quiet + 1);
+
+	/* Immediate wake on host mouse input kicks pump and runs a frame at current now. */
+	const unsigned kicks_before_wake = pump_kicks;
+	machine.WakeUSBFrameTimerLocked();
+	assert(machine.usb_frame_period_ns() == 1000000ull);
+	assert(pump_kicks == kicks_before_wake + 1);
+	scheduler.run_due_events();
+	assert(frames_run == before_quiet + 2);
+
+	/* Switch to captured mode -> quiet cadence becomes 10 ms (~100 Hz cursor liveness). */
+	fake_quiet_captured_flag = true;
+	for (unsigned i = 1; i <= 25; i++) {
+		producer_now += 1000000ull;
+		scheduler.run_due_events();
+	}
+	assert(machine.usb_frame_period_ns() == 10000000ull);
+	assert(machine.usb_frame_elapsed_ms() == 10u);
+
+	/* Immediate wake on OHCI_CMDSTATUS CLF doorbell while quiet. */
+	const unsigned kicks_before_clf = pump_kicks;
+	UsbOhciWrite(&machine.usb_ohci(), USB_OHCI_CORE99_BASE + OHCI_CMDSTATUS, 4,
+	             OHCI_CMDSTATUS_CLF);
+	assert(machine.usb_frame_period_ns() == 1000000ull);
+	assert(pump_kicks == kicks_before_clf + 1);
+
+	/* Hotplug timer retires once all configured ports attach (after 2 x 100 ms ticks). */
+	assert(!machine.usb_hid_timer_retired());
+	producer_now = 100000000ull;
+	scheduler.run_due_events();
+	assert(!machine.usb_hid_timer_retired());
+	producer_now = 200000000ull;
+	scheduler.run_due_events();
+	assert(machine.usb_hid_timer_retired());
+	assert((machine.usb_ohci().portstatus[0] & OHCI_PORT_CCS) != 0);
+
+	/* Restart re-arms producers cleanly (retired flag resets). */
+	machine.StopProducers();
+	machine.ResetUSB();
+	assert(machine.StartProducers());
+	assert(!machine.usb_hid_timer_retired());
+	machine.StopProducers();
+}
+
 static void test_mmio_registration(NewWorldMachine &machine)
 {
 	NewWorldCoreMMIOConfig core = core_mmio_config(MMIOBusRegister);
@@ -1212,6 +1319,7 @@ int main()
 	test_usb_lifecycle();
 	test_display_lifecycle();
 	test_producer_lifecycle();
+	test_usb_quiet_batching_and_hid_retire();
 	test_runtime_lifecycle();
 	test_mmio_registration_contract();
 	test_mmio_registration(machine);

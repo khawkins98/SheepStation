@@ -48,14 +48,16 @@
 extern "C" {
 #endif
 
-/* Direct-mapped for READ/WRITE, 4-way set-associative for FETCH, indexed by
+/* 4-way set-associative for READ, WRITE, and FETCH, indexed by
  * (EA >> 12) & (GUEST_TLB_ENTRIES - 1).  Must be a power of two no larger than 65536:
  * tlbie names a page by EA[4:19] (16 bits) across ALL segments, and with this index
- * every entry sharing that page index lands in the same set.  4-way FETCH avoids
- * direct-mapped conflict thrashing (e.g. 68k DR arena 0x680xxxxx vs RAM code at the
- * same 16 MiB-mod page index, or PR=0/1 of one page), which otherwise evicts a valid
- * entry and bumps g_guest_tlb_fetch_epoch, wiping the entire fetch-class memo. */
+ * every entry sharing that page index lands in the same set.  4-way associativity
+ * (16,384 entries = 64 MiB reach, matching Mac OS 9's ~12k-15k active PTE working set)
+ * eliminates 16 MiB direct-mapped conflict thrashing (33.8M C-TLB misses in CINEBENCH
+ * and 8.2M in MacBench) while fitting one 4-way set (48 B) inside a single 128 B Apple
+ * Silicon cache line.  Prior art: Dolphin/Ptolemy set-associative software TLB designs. */
 #define GUEST_TLB_ENTRIES 4096u
+#define GUEST_TLB_DATA_WAYS 4u
 #define GUEST_TLB_FETCH_WAYS 4u
 
 typedef enum guest_tlb_kind {
@@ -87,6 +89,7 @@ typedef struct guest_tlb_stats {
 	uint64_t page_invalidations;
 	uint64_t flushes;
 	uint64_t fetch_evicts;                      /* 4-way FETCH set evictions that bumped fetch epoch */
+	uint64_t data_evicts[2];                    /* READ/WRITE set evictions (all ways full) */
 	uint64_t hle_page_list;                     /* resolver served from the page list */
 	uint64_t hle_refused;                       /* resolver refused (nonresident etc.) */
 	uint64_t hle_tlb_writes;                    /* resolver served write via WRITE TLB hit */
@@ -118,9 +121,11 @@ typedef struct guest_tlb_aperture {
 } guest_tlb_aperture_t;
 
 typedef struct guest_tlb {
-	guest_tlb_entry_t table[2][GUEST_TLB_ENTRIES];          /* GUEST_TLB_READ, GUEST_TLB_WRITE */
+	guest_tlb_entry_t table[2][GUEST_TLB_ENTRIES][GUEST_TLB_DATA_WAYS]; /* GUEST_TLB_READ, GUEST_TLB_WRITE */
 	guest_tlb_entry_t fetch_table[GUEST_TLB_ENTRIES][GUEST_TLB_FETCH_WAYS];
+	uint8_t data_rr[2][GUEST_TLB_ENTRIES];                  /* round-robin victim way per data set */
 	uint8_t fetch_rr[GUEST_TLB_ENTRIES];                    /* round-robin victim way per fetch set */
+	uint8_t data_1way_mode;                                 /* 0 = 4-way default, 1 = 1-way rollback */
 	/* Per-kind 16-bit segment occupancy masks (bit s set when an entry with EA[0:3]==s is
 	 * installed; cleared only after an exhaustive clear/scan confirms none remain).  False
 	 * positives are harmless; false negatives are impossible because install() is the sole writer. */
@@ -149,6 +154,8 @@ static inline bool guest_tlb_maybe_eager_aperture(const guest_tlb_t *tlb, uint32
 }
 
 void guest_tlb_init(guest_tlb_t *tlb);
+/* Configure READ/WRITE data-TLB rollback mode (one_way=true restricts install/lookup to way 0). */
+void guest_tlb_set_data_1way(guest_tlb_t *tlb, bool one_way);
 
 /* Returns the aperture index, or -1 if full, overlapping an existing aperture, empty, or
  * wrapping past 2^32.  Overlap is refused so one EA can never belong to two owners. */
