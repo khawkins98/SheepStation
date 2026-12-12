@@ -40,7 +40,7 @@ static const uint32_t kMsrLe = 0x00000001u;
 static const uint32_t kMsrIle = 0x00010000u;
 
 /* NS_PPC_LE_MODEL. Stop is the default: the first LE instruction fetch is a loud
- * fail-stop, the behaviour before this model existed except that it is now loud.
+ * fail-stop. Previously the interpreter could silently execute a BE word.
  * Munge is this implementation (interpreter only). Any other spelling is Invalid,
  * and the caller must refuse it rather than guess. */
 enum class Model : uint8_t { Stop = 0, Munge = 1, Invalid = 2 };

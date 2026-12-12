@@ -2,6 +2,7 @@
  * Machine Layer M3a (docs/archive/2026-06/superpowers/plans/2026-06-10-machine-layer-m3a.md §Task 1).
  * Build: make -C SheepShaver/src/machine test */
 #include "exc_core.h"
+#include "ppc_encode.h"
 #include <stdio.h>
 #include <assert.h>
 #include <stdint.h>
@@ -631,17 +632,24 @@ int main()
 		/* DSISR (PEM Table 6-14). Expected words are hand-derived, and cross-checked
 		 * against the Linux aligninfo index ((dsisr >> 10) & 0x7f): lmw = 7,
 		 * stmw = 23, lwarx = 0, lswx = 40, stswi = 43, lfd = 9. */
-		CHECK(ExcAlignmentSyndrome(0xb8640008u) == 0x00001c64u);  /* lmw r3,8(r4) */
-		CHECK(ExcAlignmentSyndrome(0xbc640008u) == 0x00005c64u);  /* stmw r3,8(r4) */
-		CHECK(ExcAlignmentSyndrome(0x7c642828u) == 0x00000064u);  /* lwarx r3,r4,r5 */
-		CHECK(ExcAlignmentSyndrome(0x7ca63c2au) == 0x0000a0a6u);  /* lswx r5,r6,r7 */
-		CHECK(ExcAlignmentSyndrome(0x7ca625aau) == 0x0000aca6u);  /* stswi r5,r6,4 */
-		CHECK(ExcAlignmentSyndrome(0xc8290002u) == 0x00002429u);  /* lfd f1,2(r9) */
-		CHECK(((ExcAlignmentSyndrome(0xb8640008u) >> 10) & 0x7fu) == 7u);
-		CHECK(((ExcAlignmentSyndrome(0xbc640008u) >> 10) & 0x7fu) == 23u);
-		CHECK(((ExcAlignmentSyndrome(0x7ca63c2au) >> 10) & 0x7fu) == 40u);
-		CHECK(((ExcAlignmentSyndrome(0x7ca625aau) >> 10) & 0x7fu) == 43u);
-		CHECK(((ExcAlignmentSyndrome(0xc8290002u) >> 10) & 0x7fu) == 9u);
+		using namespace ppc_encode;
+		constexpr uint32_t lmw = dform(46, 3, 4, 8);
+		constexpr uint32_t stmw = dform(47, 3, 4, 8);
+		constexpr uint32_t lfd = dform(50, 1, 9, 2);
+		constexpr uint32_t lwarx = primary(31) | rt(3) | ra(4) | (5u << 11) | xo10(20);
+		constexpr uint32_t lswx = primary(31) | rt(5) | ra(6) | (7u << 11) | xo10(533);
+		constexpr uint32_t stswi = primary(31) | rt(5) | ra(6) | (4u << 11) | xo10(725);
+		CHECK(ExcAlignmentSyndrome(lmw) == 0x00001c64u);  /* lmw r3,8(r4) */
+		CHECK(ExcAlignmentSyndrome(stmw) == 0x00005c64u);  /* stmw r3,8(r4) */
+		CHECK(ExcAlignmentSyndrome(lwarx) == 0x00000064u);  /* lwarx r3,r4,r5 */
+		CHECK(ExcAlignmentSyndrome(lswx) == 0x0000a0a6u);  /* lswx r5,r6,r7 */
+		CHECK(ExcAlignmentSyndrome(stswi) == 0x0000aca6u);  /* stswi r5,r6,4 */
+		CHECK(ExcAlignmentSyndrome(lfd) == 0x00002429u);  /* lfd f1,2(r9) */
+		CHECK(((ExcAlignmentSyndrome(lmw) >> 10) & 0x7fu) == 7u);
+		CHECK(((ExcAlignmentSyndrome(stmw) >> 10) & 0x7fu) == 23u);
+		CHECK(((ExcAlignmentSyndrome(lswx) >> 10) & 0x7fu) == 40u);
+		CHECK(((ExcAlignmentSyndrome(stswi) >> 10) & 0x7fu) == 43u);
+		CHECK(((ExcAlignmentSyndrome(lfd) >> 10) & 0x7fu) == 9u);
 		/* Bits 0-14 are never set, for any word. */
 		for (uint32_t w = 0; w < 0x100000u; ++w) {
 			const uint32_t insn = (w << 12) ^ (w * 0x9e3779b9u);

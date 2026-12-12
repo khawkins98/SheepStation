@@ -59,6 +59,7 @@ constexpr uint32_t mfsprg(uint32_t t, uint32_t n) { return mfspr(t, SPR_SPRG0 + 
 constexpr uint32_t mtsprg(uint32_t n, uint32_t s) { return mtspr(SPR_SPRG0 + (n & 3u), s); }
 constexpr uint32_t mfsrr1(uint32_t t) { return mfspr(t, SPR_SRR1); }
 constexpr uint32_t mtsrr1(uint32_t s) { return mtspr(SPR_SRR1, s); }
+constexpr uint32_t mfmsr(uint32_t t) { return primary(31) | rt(t) | xo10(83); }
 constexpr uint32_t mfcr(uint32_t t) { return primary(31) | rt(t) | xo10(19); }
 
 /* XL-form: bclr BO=0b10100 (branch always), BI=0; rfi. */
@@ -101,6 +102,7 @@ static_assert(x_primary(addi(11, 11, 1)) == 14 && x_d(addi(11, 11, 1)) == 1, "ad
 static_assert(x_primary(oris(1, 1, 0x200)) == 25 && (oris(1, 1, 0x200) & 0xffffu) == 0x200, "oris");
 static_assert(x_primary(cmpwi(0, 8, 0xf20)) == 11 && x_ra(cmpwi(0, 8, 0xf20)) == 8 &&
               ((cmpwi(0, 8, 0xf20) >> 21) & 1u) == 0, "cmpwi (L=0)");
+static_assert(x_primary(mfmsr(24)) == 31 && x_rt(mfmsr(24)) == 24 && x_xo10(mfmsr(24)) == 83, "mfmsr");
 static_assert(x_xo10(mfcr(13)) == 19 && x_rt(mfcr(13)) == 13, "mfcr");
 static_assert(blrl() == (blr() | 1u) && x_xo10(blrl()) == 16, "blrl");
 static_assert(x_primary(rfi()) == 19 && x_xo10(rfi()) == 50, "rfi");

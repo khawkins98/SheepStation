@@ -24,9 +24,9 @@
  *  be big-endian; it stops (ppc_le_stray_data_access). Under the default `stop` model
  *  the first LE fetch stops, and data accesses keep their pre-model behaviour.
  *
- *  COST WITH LE=0. Nothing in this file runs. The callers pay one MSR bit test per
- *  dispatch edge / uncached fetch / canonical-DR1 admission and one XOR per
- *  architectural MSR write (the edge receipt).
+ *  LE=0. Dispatch, uncached fetch and canonical-DR1 admission check LE. Cached
+ *  blocks containing mtmsr use the precise loop to catch LE changes. The cost of
+ *  these checks and the MSR edge receipt is unmeasured.
  */
 
 #include "ppc_le_mode.h"

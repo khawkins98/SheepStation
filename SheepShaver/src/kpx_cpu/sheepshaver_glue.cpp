@@ -59,6 +59,7 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "virt_clock.h"
 #include "event_sched.h"
 #include "exc_core.h"
+#include "ppc_encode.h"
 #include "exc_entry_plan.h"
 #include "wp4_ext_trial.h"
 #include "wp4_dec_frame.h"
@@ -18147,6 +18148,9 @@ static bool ns_test_instruction_mmu_parse_request(
 	} else if (strcmp(value, "guarded-isi") == 0) {
 		fixture->scenario = NS_TEST_INSTRUCTION_MMU_GUARDED;
 		fixture->name = "guarded-isi";
+	} else if (strcmp(value, "le-protection-rfi") == 0) {
+		fixture->scenario = NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI;
+		fixture->name = "le-protection-rfi";
 	} else if (strcmp(value, "protection-rfi") == 0) {
 		fixture->scenario = NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI;
 		fixture->name = "protection-rfi";
@@ -18195,7 +18199,7 @@ static bool ns_test_instruction_mmu_parse_request(
 	}
 	if (!ns_test_mmu_foreign_sdr1_value_ok() ||
 	    (ns_test_mmu_foreign_sdr1_requested() &&
-	     fixture->scenario != NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI)) {
+	     strcmp(fixture->name, "protection-rfi") != 0)) {
 		fprintf(stderr, "[INSTRUCTION-MMU-TEST] REJECT scenario=%s NS_TEST_MMU_FOREIGN_SDR1 "
 		        "(only =1 with protection-rfi)\n", fixture->name);
 		return false;
@@ -18807,7 +18811,14 @@ static bool ns_test_instruction_mmu_setup(
 			fixture, NS_TEST_INSTRUCTION_MMU_VSID_A, sdr1,
 			NS_TEST_INSTRUCTION_MMU_PA_A_BASE, 0u,
 			&fixture->pte_a0, &fixture->pte_a1);
-		if (fixture->scenario == NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI)
+		if (strcmp(fixture->name, "le-protection-rfi") == 0) {
+			/* Same logical step program and BE repair handler. Reversing
+			 * the pair makes an unmunged retry exit before incrementing r5. */
+			msr |= 1u;
+			const uint32 le_step[] = { POWERPC_EXEC_RETURN, NS_TEST_INSTRUCTION_MMU_STEP_MARKER };
+			ns_test_instruction_mmu_write_words(
+				fixture->low_ram, NS_TEST_INSTRUCTION_MMU_PA_A, le_step, 2);
+		} else if (fixture->scenario == NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI)
 			ns_test_instruction_mmu_write_words(
 				fixture->low_ram, NS_TEST_INSTRUCTION_MMU_PA_A,
 				step_program, sizeof(step_program) / sizeof(step_program[0]));
@@ -19546,15 +19557,16 @@ static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 		SheepExcHostIrqAssert();
 	}
 	if (knob_align_stub) {
+		using namespace ppc_encode;
 		static const uint32 align_stub[] = {
-			0x7E9302A6,	/* mfspr r20,dar   */
-			0x7EB202A6,	/* mfspr r21,dsisr */
-			0x7EDA02A6,	/* mfspr r22,srr0  */
-			0x7EFB02A6,	/* mfspr r23,srr1  */
-			0x7F0000A6,	/* mfmsr r24       */
-			0x3B360004,	/* addi r25,r22,4  */
-			0x7F3A03A6,	/* mtspr srr0,r25  */
-			0x4C000064,	/* rfi             */
+			mfspr(20, 19), /* DAR */
+			mfspr(21, 18), /* DSISR */
+			mfspr(22, SPR_SRR0),
+			mfsrr1(23),
+			mfmsr(24),
+			addi(25, 22, 4),
+			mtspr(SPR_SRR0, 25),
+			rfi()
 		};
 		uint8 *p = Mac2HostAddr(0x600);
 		for (size_t i = 0; i < sizeof(align_stub) / sizeof(align_stub[0]); i++) {

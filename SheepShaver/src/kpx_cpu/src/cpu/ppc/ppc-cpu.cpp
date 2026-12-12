@@ -694,7 +694,7 @@ namespace {
 
 static bool guest_isi_completed_opcode(
 	const newsheep::nkdr::internal::GuestIsiLiveOutcome &outcome,
-	uint32_t fetch_pc,
+	uint32_t fetch_ea,
 	uint32_t *out_opcode)
 {
 	using namespace newsheep::nkdr;
@@ -707,11 +707,11 @@ static bool guest_isi_completed_opcode(
 	const InstructionTransactionResult &result =
 		outcome.transaction_result();
 	const GuestAddress expected = GuestAddress::claim_effective(
-		fetch_pc, AccessIntent::PpcFetch);
+		fetch_ea, AccessIntent::PpcFetch);
 	if (result.status != InstructionTransactionStatus::Completed ||
 	    result.fault != InstructionFaultCause::None ||
 	    result.reject != InstructionRejectCause::None ||
-	    result.fault_ea != fetch_pc || !result.candidate_present ||
+	    result.fault_ea != fetch_ea || !result.candidate_present ||
 	    result.candidate.common.source != expected ||
 	    validate_translation_evidence_candidate(result.candidate) !=
 	        WitnessValidation::StructurallyComplete ||
@@ -727,7 +727,7 @@ static bool guest_isi_completed_opcode(
 
 static bool guest_isi_fault_plan_valid(
 	const newsheep::nkdr::internal::GuestIsiLiveOutcome &outcome,
-	uint32_t fetch_pc)
+	uint32_t fetch_pc, uint32_t fetch_ea)
 {
 	using namespace newsheep::nkdr;
 	using namespace newsheep::nkdr::internal;
@@ -739,12 +739,12 @@ static bool guest_isi_fault_plan_valid(
 		outcome.transaction_result();
 	const GuestIsiLiveDeliveryPlan &plan = outcome.delivery_plan();
 	const GuestAddress expected = GuestAddress::claim_effective(
-		fetch_pc, AccessIntent::PpcFetch);
+		fetch_ea, AccessIntent::PpcFetch);
 	return plan.staged() &&
 	       result.status == InstructionTransactionStatus::ArchitecturalFault &&
 	       result.fault != InstructionFaultCause::None &&
 	       result.reject == InstructionRejectCause::None &&
-	       result.fault_ea == fetch_pc && result.opcode == 0 &&
+	       result.fault_ea == fetch_ea && result.opcode == 0 &&
 	       !result.candidate_present &&
 	       result.witness.state() == WitnessState::Unresolved &&
 	       result.witness.source() == expected &&
@@ -40256,11 +40256,12 @@ void powerpc_cpu::execute(uint32 entry)
 						break;
 					}
 				}
-				/* Match the decoder's mtmsr identity, including aliases.
-				 * Its block keeps the old poll boundary unless the handler
-				 * publishes an exact EE edge at runtime. */
-				if (ii->mnemo == PPC_I(MTMSR) &&
-				    MachineProfileIsNewWorld() && wp3_line_exact_interpreter())
+				/* An mtmsr (including decoder aliases) may change the next
+				 * fetch from PC to PC^4. Keep these blocks out of the unrolled
+				 * loop on every profile. Stop dynamically on LE entry, since
+				 * ending the block here would move the terminal poll even on
+				 * ordinary BE writes (WP3 empty-msr-keeps-terminal-poll-boundary). */
+				if (ii->mnemo == PPC_I(MTMSR))
 					bi->wp3_has_mtmsr = true;
 #endif
 				/* #3008: no block longer than DECODE_MAX_INSNS words, because
@@ -42984,7 +42985,7 @@ void powerpc_cpu::execute(uint32 entry)
 						/* Observer-on must stop a cached tail after every fault/branch,
 						 * even when the data-MMU route is off, or a later decoded word
 						 * can falsely satisfy a staged successor. */
-						if ((wp3_msr_block && wp3_exact_msr_poll_pending) ||
+						if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) ||
 						    ((ledger_exact_block || stack_transition_observer || ijit_owner_exact_block ||
 						     newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
 						     ns_xlate_armed != 0 ||   /* #1621 S3: see the precise loop below */
@@ -43042,7 +43043,7 @@ void powerpc_cpu::execute(uint32 entry)
 							/* Always stop after the exact rfi changes PC, including
 							 * when pre-rfi authentication refused. A fail-closed
 							 * observer must never execute a stale decoded tail. */
-							if ((wp3_msr_block && wp3_exact_msr_poll_pending) || (ipc == 0x00f24524u && pc() != ipc + 4u))
+							if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) || (ipc == 0x00f24524u && pc() != ipc + 4u))
 								break;
 							if ((newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
 							     ns_xlate_armed != 0 ||   /* #1621 S3: see the precise loop below */
@@ -43092,7 +43093,7 @@ void powerpc_cpu::execute(uint32 entry)
                         wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);
 						if (ns_icount_armed())   /* #1951: per handler call */
 							ns_icount_add(NS_VIRT_TICK_LANE_CACHED, 1);
-						if ((wp3_msr_block && wp3_exact_msr_poll_pending) || pc() != ipc + 4)
+						if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) || pc() != ipc + 4)
 							break;
 					}
 				} else if (__builtin_expect(wp3_msr_block, false)) {
@@ -43102,7 +43103,7 @@ void powerpc_cpu::execute(uint32 entry)
 						if (__builtin_expect(ns_loader_read_on, false))
 							ns_loader_read_instruction(regs_ptr(), bi->pc + (retired - 1) * 4u, insn.opcode, 1);
 						insn.execute(this, insn.opcode);
-						if (wp3_exact_msr_poll_pending)
+						if (wp3_exact_msr_poll_pending || (regs().msr & 1u))
 							break;
 					}
 					if (ns_icount_armed())
@@ -43434,7 +43435,7 @@ void powerpc_cpu::execute(uint32 entry)
 				++phase_cost.entry_faults;
 			const GuestIsiLiveOutcome outcome = session.entry_outcome();
 			guest_instruction_jit_live_discard(&session);
-			if (!guest_isi_fault_plan_valid(outcome, fetch_pc)) {
+			if (!guest_isi_fault_plan_valid(outcome, fetch_pc, fetch_pc)) {
 				fprintf(stderr,
 				        "[GUEST-IJIT] FATAL malformed entry fault pc=%08x\n",
 				        fetch_pc);
@@ -43909,9 +43910,12 @@ void powerpc_cpu::execute(uint32 entry)
 			 * unless NS_M18_DECODE_TRACE was accepted. */
 			if (__builtin_expect(ns_dtrace_enabled(), false))
 				dtrace_probe_instr(fetch_pc,true);
+			/* The transaction witnesses the actual word read. Preserve the
+			 * architectural PC for dispatch, diagnostics and the ISI retry. */
+			const uint32 fetch_ea = fetch_pc ^ le_fetch_xor;
 			InstructionFetchRequest request;
 			request.source = GuestAddress::claim_effective(
-				fetch_pc, AccessIntent::PpcFetch);
+				fetch_ea, AccessIntent::PpcFetch);
 			request.kind = AccessKind::PpcInstructionFetch;
 			request.width = 4;
 			request.byte_order = GuestByteOrder::BigEndian;
@@ -43922,7 +43926,7 @@ void powerpc_cpu::execute(uint32 entry)
 				/* #1621 S0 fetch lane: a translated (ISI-transaction) fetch. */
 				if (__builtin_expect(ns_fl_fetch_on != 0, 0)) ns_fl_fetch_note(2, (uint32_t)fetch_pc, (uint32_t)regs().msr);
 				if (__builtin_expect(ns_q7_on != 0, 0)) ns_q7_pc_note(2, (uint32_t)fetch_pc);   /* #1621 Q7 */
-				if (!guest_isi_completed_opcode(outcome, fetch_pc, &opcode)) {
+				if (!guest_isi_completed_opcode(outcome, fetch_ea, &opcode)) {
 					const InstructionTransactionResult &result =
 						outcome.transaction_result();
 					fprintf(stderr,
@@ -43938,34 +43942,13 @@ void powerpc_cpu::execute(uint32 entry)
 					fflush(stderr);
 					abort();
 				}
-				/* PPC-LE: the transaction above at the architectural PC decided the
-				 * fault (SRR0 must name PC, not PC^4).  The LE word is at PC^4 in the
-				 * same page, so a second transaction there must complete too; anything
-				 * else is a model failure, never an ISI. */
-				if (__builtin_expect(le_fetch_xor != 0, 0)) {
-					InstructionFetchRequest le_request = request;
-					le_request.source = GuestAddress::claim_effective(
-						fetch_pc ^ le_fetch_xor, AccessIntent::PpcFetch);
-					const GuestIsiLiveOutcome le_outcome =
-						guest_isi_live_execute(le_request);
-					if (le_outcome.status() != GuestIsiLiveOutcomeStatus::Completed ||
-					    !guest_isi_completed_opcode(le_outcome, fetch_pc ^ le_fetch_xor,
-					                                &opcode)) {
-						fprintf(stderr, "[PPC-LE] STOP reason=le-fetch-second-word-not-"
-						        "completed pc=%08x fetch_ea=%08x outcome=%u msr=%08x\n",
-						        fetch_pc, fetch_pc ^ le_fetch_xor,
-						        (unsigned)le_outcome.status(), (unsigned)regs().msr);
-						fflush(stderr);
-						abort();
-					}
-				}
 			} else if (outcome.status() ==
 			           GuestIsiLiveOutcomeStatus::FaultPrepared) {
 				const InstructionTransactionResult &result =
 					outcome.transaction_result();
 				const GuestIsiLiveDeliveryPlan &plan =
 					outcome.delivery_plan();
-				if (!guest_isi_fault_plan_valid(outcome, fetch_pc)) {
+				if (!guest_isi_fault_plan_valid(outcome, fetch_pc, fetch_ea)) {
 					fprintf(stderr,
 					        "[GUEST-ISI] malformed FaultPrepared pc=%08x "
 					        "outcome=%u reject=%u transaction=%u fault=%u "

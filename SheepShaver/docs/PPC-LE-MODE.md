@@ -1,6 +1,6 @@
 # PowerPC little-endian mode (MSR[LE]=1)
 
-Virtual PC 6.1 runs its x86 engine with `MSR[LE]=1`. A G4 does not byte-swap in that mode.
+Virtual PC 6.1 is suspected to use `MSR[LE]=1` for its x86 engine. A G4 keeps the bus big-endian in that mode.
 It *munges* the effective address and keeps moving data big-endian. This page states the
 rules the emulator follows, says what is implemented and tested, and lists what is still
 unverified. The address math is in [`src/include/ppc_le_mode.h`](../src/include/ppc_le_mode.h).
@@ -61,11 +61,14 @@ doubleword byte-reversed; the unit test pins this identity.
   Compiled code cannot cross an LE transition. No compiled instruction writes the MSR
   mid-block, because `mtmsr`, `rfi`, `sc` and taken traps all exit the block, so a chained
   block always runs under the MSR it was entered with. The `NS_TEST_JIT` harness driver
-  refuses LE too.
+  refuses LE too. Decode-cache blocks containing `mtmsr` use a loop that checks LE
+  after each instruction. An LE transition discards the decoded tail before the next
+  fetch. An ordinary BE write keeps the existing interrupt poll boundary.
 - **Fetch.** All three `do_interpret` fetch paths read the word at `PC ^ 4`: the XLATE
   ITLB fetch, the canonical ISI transaction and the raw/S1 physical fetch. The canonical
-  path first runs its transaction at PC, so an ISI names PC. The word at `PC ^ 4` is then a
-  second transaction in the same page, and it must complete or the process stops.
+  path authenticates a single transaction at the address selected by the live PC and
+  MSR. Its witness and fault address name that word. An ISI saves the architectural
+  PC in SRR0 so the handler can retry it with `rfi`.
 - **Data.** `do_interpret` gives each LE-fetched instruction to `execute_le_memory()` first.
   That function owns every data-memory class: integer loads and stores of all sizes,
   including update and indexed forms; byte-reverse forms; FP including `stfiwx`;
@@ -120,16 +123,19 @@ LE code under `stop`, because the fetch stop would have ended the run.
     spellings.
   - `test_exc_core` checks the alignment vector, the transition and the DSISR. The DSISR
     values are cross-checked against Linux's `aligninfo` index.
-  - The harness lane [`run-le-mode.py`](../jit-test/run-le-mode.py) has 56 checks. Each
-    arm runs on the interpreter and through the JIT driver, and the two must agree. The arms
-    are: LE fetch of a munged code page (`fetch`); word, halfword and byte loads and stores
+  - The harness lane [`run-le-mode.py`](../jit-test/run-le-mode.py) checks LE fetch
+    after `rfi` and `mtmsr` and compares the interpreter and JIT driver register dumps
+    for the flat-memory programs. Coverage includes word, halfword and byte loads and stores
     (`word`, `halfbyte`); in-doubleword misaligned (`misaligned`); doubleword-crossing split
     (`split`); byte-reverse forms (`brx`); FP (`fp`); `lwarx`/`stwcx.` (`reserve`); AltiVec
     (`altivec`); and nine alignment arms (lmw, stmw, lswi, lswx, stswi, stswx, lfd, lwarx,
     stwcx.). The alignment arms check DAR, DSISR, SRR0, SRR1 and the handler MSR, check that
     the trapping instruction had no effect, and resume in LE after the BE handler's `rfi`,
     which covers the LE to BE to LE exception round trip. The `stop` and invalid-model
-    controls are included.
+    controls verify the PC at the first refused LE fetch. A separate interpreter
+    fixture (`le-protection-rfi`) uses the synthetic instruction MMU to fault on a
+    protected LE fetch. It verifies SRR0, SRR1, one BE repair handler entry and a
+    successful LE retry that executes the word at `PC ^ 4`.
 - Mutation check: six mutants, each of which turned the lane red. They removed the fetch
   XOR, removed the data munge, treated a split as contiguous, removed the dispatcher
   diverts, removed the string alignment interrupt, and dropped the `lvx` half swap.
@@ -143,18 +149,11 @@ LE code under `stop`, because the fetch stop would have ended the run.
     `xori 7`, which is exact only for bytes.
   - 7450UM Rev 5, which could not be fetched: no LE-related HID bit was seen in Rev 3.1.
 - **UNMEASURED:**
-  - The canonical ISI second-word fetch, DSI delivery from LE code and the XLATE fetch path.
-    The harness lane uses the flat route; the MMU fixtures are not extended to LE.
+  - LE fetch on the XLATE and live real-mode bootstrap paths, and DSI delivery from LE code.
   - MMIO from LE code.
-  - Any guest boot. No boots were run for this slice.
+  - Alignment delivery and LE execution in a booted guest. These fixtures run without guest media.
 - **Partial stores.** A doubleword-crossing split store that takes a DSI on its second page
   leaves the bytes before the fault stored. The restarted instruction stores them again.
-- **mid-block `mtmsr`.** An `mtmsr` that sets LE inside a decode-cache block runs the rest of
-  that block's already-decoded words. Under `munge`, any data access in that tail stops as
-  `le-data-access-without-le-fetch`. Non-memory words in the tail are not caught. Software
-  normally enters LE with `rfi`. The `EDGE` receipt names the site.
-- **Performance.** LE code runs only in the uncached interpreter, about 18.6 M PPC
-  instructions/s by the `ppc-cpu.cpp` measurement, against roughly 1000 to 2400 guest-MIPS
-  for the JIT. A JIT LE path would key blocks on LE and add `EOR ea,#k` per access; it is a
-  follow-up. With LE=0 the cost is one MSR bit test per dispatch edge, uncached fetch and
-  canonical-DR1 admission, plus one XOR per MSR write.
+- **Performance.** LE throughput and the cost to BE execution are unmeasured. LE code
+  runs in the uncached interpreter. BE dispatch checks the LE bit and blocks containing
+  `mtmsr` may use a more precise execution loop.

@@ -225,7 +225,7 @@ int main(int argc,char **argv){
             self.assertIn('entry-readback',log);self.assertNotIn('event=entry ',log);self.assertNotIn('STATUS interval-observed',log)
     def test_actual_cached_tail_break_and_mutant(self):
         self.assertIn('STATUS interval-observed',self.run_case('cached-break'))
-        needle='if ((wp3_msr_block && wp3_exact_msr_poll_pending) || pc() != ipc + 4)'
+        needle='if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) || pc() != ipc + 4)'
         self.assertIn(needle,self.cached)
         mutated=self.cached.replace(needle,'if (false)')
         bad=self.template.replace('/* NATIVE */',self.native).replace('/* CACHED */',mutated).replace('/* OBSERVATION_IDENTITY */',self.observation_identity).replace('/* APPLY */',self.apply).replace('/* DRIVER */',self.driver)

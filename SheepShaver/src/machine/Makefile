@@ -604,7 +604,7 @@ test_ns_chrp_relocated_entry_normal_exit: test_ns_chrp_relocated_entry_normal_ex
 test_ns_chrp_transition_normal_exit: test_ns_chrp_transition_normal_exit.cpp ../include/ns_chrp_transition_receipt.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wextra -Werror -o $@ test_ns_chrp_transition_normal_exit.cpp
 
-test_exc_core: test_exc_core.cpp exc_core.cpp ../include/exc_core.h
+test_exc_core: test_exc_core.cpp exc_core.cpp ../include/exc_core.h ../include/ppc_encode.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_exc_core.cpp exc_core.cpp
 
 # #1286 prototype (NS_VEC_GATE): opcode set, env policy, and F20 plan.

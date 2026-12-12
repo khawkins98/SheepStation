@@ -24,10 +24,10 @@ happened), every alignment arm "[PPC-LE] ALIGN #1".
 Controls: the default model (`stop`) must refuse the first LE fetch with a STOP line and no
 REGDUMP; an invalid NS_PPC_LE_MODEL must be REFUSED and behave as `stop`.
 
-NOT covered here: DSI delivery from LE code (DAR de-munging) and the canonical data/ISI
-routes (they need the data/instruction MMU fixtures); MMIO from LE code; a booted guest.
+NOT covered here: DSI delivery from LE code (DAR de-munging) and the canonical data
+route; MMIO from LE code; a booted guest.
 """
-import argparse, os, re, subprocess, sys
+import argparse, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 p = argparse.ArgumentParser(description=__doc__)
@@ -55,8 +55,8 @@ def spr_field(spr): return ((spr & 31) << 5) | (spr >> 5)
 def mfspr(rt, spr): return (31 << 26) | (rt << 21) | (spr_field(spr) << 11) | (339 << 1)
 def mtspr(spr, rs): return (31 << 26) | (rs << 21) | (spr_field(spr) << 11) | (467 << 1)
 def rlwinm(ra, rs, sh, mb, me): return (21 << 26) | (rs << 21) | (ra << 16) | (sh << 11) | (mb << 6) | (me << 1)
-RFI = 0x4C000064
-NOP = 0x60000000
+RFI = (19 << 26) | (50 << 1)
+NOP = ori(0, 0, 0)
 SRR0, SRR1 = 26, 27
 OPS = dict(lwz=32, lwzu=33, lbz=34, lbzu=35, stw=36, stwu=37, stb=38, stbu=39, lhz=40,
            lhzu=41, lha=42, lhau=43, sth=44, sthu=45, lmw=46, stmw=47, lfs=48, lfsu=49,
@@ -82,14 +82,21 @@ def be_store_words(pairs):
     return out
 
 
-def program(prologue, le_body, epilogue):
+def program(prologue, le_body, epilogue, mtmsr=False):
     """Lay out prologue (BE), le_body (LE, pair-swapped), epilogue (BE)."""
     words = set32(31, DATA) + prologue
-    enter = 7  # lis/ori r3, mtspr srr0, mfmsr r4, ori r4,r4,1, mtspr srr1, rfi
-    pad = (len(words) + enter) % 2
-    le_start = CODE + 4 * (len(words) + enter + pad)
-    words += set32(3, le_start) + [mtspr(SRR0, 3), mfmsr(4), ori(4, 4, 1), mtspr(SRR1, 4), RFI]
-    words += [NOP] * pad
+    if mtmsr:
+        # Keep the LE body in the same straight-line sequence, so a stale
+        # cached BE tail changes the arithmetic even if no memory op runs.
+        assert not prologue
+        words += [mfmsr(4), ori(4, 4, 1), NOP, X(4, 0, 0, 146)]
+        le_start = CODE + 4 * len(words)
+    else:
+        enter = 7  # lis/ori r3, mtspr srr0, mfmsr r4, ori r4,r4,1, mtspr srr1, rfi
+        pad = (len(words) + enter) % 2
+        le_start = CODE + 4 * (len(words) + enter + pad)
+        words += set32(3, le_start) + [mtspr(SRR0, 3), mfmsr(4), ori(4, 4, 1), mtspr(SRR1, 4), RFI]
+        words += [NOP] * pad
     exit_seq = [mfmsr(5), rlwinm(5, 5, 0, 0, 30), mtspr(SRR1, 5), None, None, mtspr(SRR0, 6), RFI]
     body = list(le_body)
     if (len(body) + len(exit_seq)) % 2:
@@ -110,7 +117,9 @@ def run(hexstr, extra_env, jit):
     for k in list(env):
         if k.startswith('NS_'):
             del env[k]
-    env.update(NS_TEST_DUMP='1', NS_TEST_HEX=hexstr, NS_TEST_MSR='0x%08x' % BE_MSR)
+    env.update(NS_TEST_DUMP='1', NS_TEST_HEX=hexstr)
+    if 'NS_TEST_INSTRUCTION_MMU' not in extra_env:
+        env['NS_TEST_MSR'] = '0x%08x' % BE_MSR
     if jit:
         env['NS_TEST_JIT'] = '1'
     env.update(extra_env)
@@ -130,8 +139,8 @@ def fields(regdump):
 
 
 ARMS = []
-def arm(name, prologue, le_body, epilogue, expect, env=None, witness='[PPC-LE] FETCH #1'):
-    ARMS.append((name, program(prologue, le_body, epilogue), expect,
+def arm(name, prologue, le_body, epilogue, expect, env=None, witness='[PPC-LE] FETCH #1', mtmsr=False):
+    ARMS.append((name, program(prologue, le_body, epilogue, mtmsr), expect,
                  dict(NS_PPC_LE_MODEL='munge', **(env or {})), witness))
 
 
@@ -139,10 +148,10 @@ def h(v): return '%08x' % v
 
 # fetch: a dependency chain whose result depends on executing the LE words in LE order
 # (li 5; mulli 3; addi 1 -> 16). Read as BE pairs it would run mulli before li.
-arm('fetch', [],
-    [li(10, 5), mulli(10, 10, 3), addi(10, 10, 1), mfmsr(11)],
-    [mfmsr(12)],
-    {'GPR10': h(16), 'GPR11': h(LE_MSR), 'GPR12': h(BE_MSR)})
+fetch_body = [li(10, 5), mulli(10, 10, 3), addi(10, 10, 1), mfmsr(11)]
+for name in ('fetch', 'mtmsr'):
+    arm(name, [], fetch_body, [mfmsr(12)],
+        {'GPR10': h(16), 'GPR11': h(LE_MSR), 'GPR12': h(BE_MSR)}, mtmsr=name == 'mtmsr')
 
 SEED = [(0, 0x00112233), (4, 0x44556677), (8, 0x8899AABB), (12, 0xCCDDEEFF)]
 
@@ -307,13 +316,39 @@ for name, hexstr, expect, env, witness in ARMS:
         passed += 1
         print('LE-VECTOR %s.cross PASS' % name)
 
+# Canonical PTE protection fault. The BE handler repairs PP and retries
+# the pair in LE. An unmunged retry sees the return sentinel and skips r5.
+if not only or 'le-protection-rfi' in only:
+    with tempfile.TemporaryDirectory() as work:
+        sidecar = Path(work) / 'raw'
+        sentinel = (6 << 26) | 1  # POWERPC_EXEC_RETURN
+        step = addi(5, 5, 1)
+        rc, out, rd = run('%08x %08x' % (step, sentinel), dict(
+            NS_PPC_LE_MODEL='munge', NS_TEST_INSTRUCTION_MMU='le-protection-rfi',
+            NS_TEST_INSTRUCTION_MMU_OUT=str(sidecar), NS_GUEST_INSTRUCTION_MMU='1'), False)
+        tokens = set(sidecar.read_text().split()) if sidecar.exists() else set()
+        expected = {'scenario=le-protection-rfi', 'route_enabled=1', 'scope_entered=1',
+                    'physical_a0=' + h(sentinel), 'physical_a1=' + h(step),
+                    'pte_a1=00200102', 'handler_count=00000001', 'gpr5=00000001',
+                    'pc=10012124', 'msr=00000021', 'srr0=10012120', 'srr1=08000021'}
+        if rc == 0 and rd and '[PPC-LE] FETCH #1' in out and expected <= tokens:
+            passed += 1
+            print('LE-VECTOR le-protection-rfi PASS')
+        else:
+            failed += 1
+            print('LE-VECTOR le-protection-rfi FAIL rc=%d missing=%s' %
+                  (rc, sorted(expected - tokens)))
+            print(out[-1200:])
+
 # Controls: default model stops at the first LE fetch; an invalid model is refused.
 if not only or 'stop' in only:
-    for label, env in (('stop-default', {}), ('stop-invalid', {'NS_PPC_LE_MODEL': 'byteswap'})):
-        rc, out, rd = run(ARMS[0][1], env, False)
+    for label, env, idx, pc in (('stop-default', {}, 0, CODE + 40),
+                                ('stop-invalid', {'NS_PPC_LE_MODEL': 'byteswap'}, 0, CODE + 40),
+                                ('stop-mtmsr', {}, 1, CODE + 24)):
+        rc, out, rd = run(ARMS[idx][1], env, False)
         ok = (rc != 0 and rd is None and
-              'reason=le-fetch-under-stop-model' in out and
-              (label == 'stop-default' or '[PPC-LE] REFUSED NS_PPC_LE_MODEL=byteswap' in out))
+              'reason=le-fetch-under-stop-model model=stop pc=' + h(pc) in out and
+              (not env or '[PPC-LE] REFUSED NS_PPC_LE_MODEL=byteswap' in out))
         if ok:
             passed += 1
             print('LE-VECTOR %s PASS' % label)

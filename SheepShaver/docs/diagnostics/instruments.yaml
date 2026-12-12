@@ -9642,7 +9642,7 @@ records:
     output_marker: "[PPC-LE]"
     output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-le-mode.inc"
     lane_visibility: "do_interpret (the only lane that runs LE code), the dispatcher divert edges (counted as diverts=), every architectural MSR write that changes LE (EDGE lines, interpreter and JIT exception entry, rfi, mtmsr), and the canonical-DR1 admission seam for the stray-access stop."
-    blind_to: "No JIT LE path (LE code is interpreter-only, about 18.6 M insn/s uncached). Unmeasured: the canonical ISI second-word fetch, DSI delivery from LE code (DAR de-munge), the XLATE fetch path and MMIO from LE code; no guest boot has run with munge. DAR on a hardware-walk DSI in LE and 7450 Rev 5 are unverified against silicon. Non-memory words left in a decode-cache block after a mid-block mtmsr that sets LE are not caught (data accesses there stop). A split store that takes a DSI on its second page leaves the earlier bytes stored."
+    blind_to: "LE code is interpreter-only. LE throughput, XLATE and live real-mode LE fetch, DSI delivery and MMIO in LE remain unmeasured. The synthetic le-protection-rfi fixture checks canonical ISI delivery and retry without guest media. DAR on a hardware-walk DSI in LE and 7450 Rev 5 are unverified against silicon. A split store that takes a DSI on its second page leaves the earlier bytes stored."
     issue: null
     added: "2026-12-12"
     superseded_by: null
@@ -10668,7 +10668,7 @@ records:
     receipt: null
   - name: "NS_TEST_INSTRUCTION_MMU"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes and page-boundary prefix/fault ordering. Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
+    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes, page-boundary prefix/fault ordering and le-protection-rfi (LE fault, BE repair, LE retry). Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -10680,7 +10680,7 @@ records:
     receipt: null
   - name: "NS_TEST_INSTRUCTION_MMU_OUT"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes and page-boundary prefix/fault ordering. Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
+    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes, page-boundary prefix/fault ordering and le-protection-rfi (LE fault, BE repair, LE retry). Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
     default: null
     output_marker: null
     output_marker_source_file: null
