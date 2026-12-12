@@ -25,8 +25,10 @@ static int g_fail = 0;
 
 static const uint32_t kRamBase = 0;
 static const uint32_t k256 = 0x10000000u, k128 = 0x08000000u, k512 = 0x20000000u;
-/* Kernel SDR1s at RAM top (256 MiB value measured on 9.2.2, vpc11-sdr1; the
- * 128 MiB value appears in COHERENT-VM-ON-DESIGN; 512 MiB by the same rule). */
+/* Kernel SDR1s at RAM top.  Only 0x0fe0001f is a traced value (vpc11-sdr1:
+ * v02.28 universal 9.2.2, 256 MiB, VM on, product medium).  0x07f0000f is quoted
+ * by COHERENT-VM-ON-DESIGN (128 MiB) and 0x1fc0003f is DERIVED by the same
+ * RAM-top rule, not measured; the state machine does not depend on which. */
 static const uint32_t kSdr1_256 = 0x0fe0001fu, kKdp_256 = 0x0fdfe000u;
 static const uint32_t kSdr1_128 = 0x07f0000fu, kKdp_128 = 0x07efe000u;
 static const uint32_t kSdr1_512 = 0x1fc0003fu, kKdp_512 = 0x1fbfe000u;
@@ -116,6 +118,39 @@ static void test_relocation_and_follow(void)
 	CHECK(g.kdp == 0);
 }
 
+static void test_late_reconciliation(void)
+{
+	/* Init.s-order second install (the S4 disk `krnl 0` risk): SDR1 moves while
+	 * SPRG0 still names the old KDP -> foreign; SPRG0 then follows -> promoted. */
+	NsNkKdpIdentity &s = fresh(NS_NK_KDP_MODE_IDENTITY);
+	ns_nk_identity_note_sdr1(s, kSdr1_256, kKdp_256, kRamBase, k256);
+	CHECK(!ns_nk_identity_reconcile(s, kSdr1_256, kKdp_256, kRamBase, k256)); /* not foreign */
+	CHECK(ns_nk_identity_note_sdr1(s, kSdr1_128, kKdp_256, kRamBase, k256) == NS_NK_SDR1_FOREIGN);
+	CHECK(ns_nk_identity_kdp_for(kSdr1_128) == kKdp_256);                    /* window: stale */
+	CHECK(!ns_nk_identity_reconcile(s, kSdr1_128, kKdp_256, kRamBase, k256)); /* SPRG0 not yet */
+	CHECK(!ns_nk_identity_reconcile(s, kSdr1_128, 0x12345000u, kRamBase, k256));
+	CHECK(!ns_nk_identity_reconcile(s, kSdr1_128, kKdp_128, kRamBase, k128 / 2)); /* outside RAM */
+	CHECK(ns_nk_identity_reconcile(s, kSdr1_128, kKdp_128, kRamBase, k256));
+	CHECK(s.kdp == kKdp_128 && s.kernel_sdr1 == kSdr1_128 && s.generation == 2 &&
+	      s.source == NS_NK_ID_SRC_RELOCATION && !s.foreign_active && s.relocations == 1);
+	CHECK(ns_nk_identity_kdp_for(kSdr1_128) == kKdp_128);
+	CHECK(!ns_nk_identity_reconcile(s, kSdr1_128, kKdp_128, kRamBase, k256)); /* idempotent */
+	/* Unknown geometry (ISI/DSI units) relies on SPRG0 alone. */
+	NsNkKdpIdentity &u = fresh(NS_NK_KDP_MODE_IDENTITY);
+	ns_nk_identity_note_sdr1(u, kSdr1_256, kKdp_256, kRamBase, k256);
+	ns_nk_identity_note_sdr1(u, kSdr1_512, kKdp_256, kRamBase, k512);
+	CHECK(ns_nk_identity_reconcile(u, kSdr1_512, kKdp_512, 0, 0) && u.kdp == kKdp_512);
+	/* A real foreign context (VPC) whose SPRG0 never follows stays foreign. */
+	NsNkKdpIdentity &v = fresh(NS_NK_KDP_MODE_IDENTITY);
+	ns_nk_identity_note_sdr1(v, kSdr1_256, kKdp_256, kRamBase, k256);
+	ns_nk_identity_note_sdr1(v, kVpc, kKdp_256, kRamBase, k256);
+	CHECK(!ns_nk_identity_reconcile(v, kVpc, kKdp_256, kRamBase, k256) && v.kdp == kKdp_256);
+	/* Escape: never reconciles (no identity). */
+	NsNkKdpIdentity &e = fresh(NS_NK_KDP_MODE_FROM_SDR1);
+	ns_nk_identity_note_sdr1(e, kSdr1_256, kKdp_256, kRamBase, k256);
+	CHECK(!ns_nk_identity_reconcile(e, kSdr1_128, kKdp_128, kRamBase, k256));
+}
+
 static void test_restart_geometries(void)
 {
 	NsNkKdpIdentity &s = fresh(NS_NK_KDP_MODE_IDENTITY);
@@ -172,14 +207,14 @@ static void test_receipts_and_parse(void)
 	unsigned printed = 0;
 	for (unsigned i = 1; i <= 40; ++i) {
 		const NsNkSdr1Class c = ns_nk_identity_note_sdr1(s, kVpc, kKdp_256, kRamBase, k256);
-		printed += ns_nk_identity_receipt(sink, s, c, 0, kSdr1_256, kVpc, kKdp_256, k256) ? 1u : 0u;
+		printed += ns_nk_identity_receipt(sink, s, c, 0, kSdr1_256, kVpc, kKdp_256, k256, kKdp_256) ? 1u : 0u;
 		ns_nk_identity_note_sdr1(s, kSdr1_256, kKdp_256, kRamBase, k256);
 	}
 	CHECK(s.foreign_writes == 40 && s.kernel_returns == 40);
 	CHECK(printed == 10);   /* 1..8, 16, 32 */
-	CHECK(!ns_nk_identity_receipt(sink, s, NS_NK_SDR1_KERNEL, 0, 0, kSdr1_256, 0, k256));
+	CHECK(!ns_nk_identity_receipt(sink, s, NS_NK_SDR1_KERNEL, 0, 0, kSdr1_256, 0, k256, 0));
 	for (unsigned i = 0; i < 40; ++i)
-		ns_nk_identity_receipt(sink, s, NS_NK_SDR1_RELOCATED, 0, 0, kSdr1_256, 0, k256);
+		ns_nk_identity_receipt(sink, s, NS_NK_SDR1_RELOCATED, 0, 0, kSdr1_256, 0, k256, 0);
 	CHECK(s.rare_receipts == 32);
 	fclose(sink);
 
@@ -197,6 +232,7 @@ int main()
 {
 	test_vpc_sequence();
 	test_relocation_and_follow();
+	test_late_reconciliation();
 	test_restart_geometries();
 	test_snapshot_seed();
 	test_receipts_and_parse();

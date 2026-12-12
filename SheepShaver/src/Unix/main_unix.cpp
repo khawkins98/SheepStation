@@ -19287,6 +19287,28 @@ int main(int argc, char **argv)
 		// here (no NanoKernel), so this checks that the emitted tail preserves flags, scratch
 		// and the selected base; it does not exercise a redirected access.
 		ns_edp_redirect_arm_value(getenv("NS_M18_EDP_REDIRECT"));
+		/* The opcode harness never captures machine config, so every graduated gate
+		 * (MachineFrontierGate) reads OFF there regardless of env.  An explicit
+		 * NS_M18_NK_KDP_LIVE asks for the live-KDP accessor, which the KDP identity
+		 * lane needs to assert what consumers read; capture config only then, so
+		 * unarmed harness runs stay byte-identical. */
+		if (const char *kl = getenv("NS_M18_NK_KDP_LIVE"))
+			if (*kl)
+				MachineConfigInit();
+		/* Harness only (jit-test/run-nk-kdp-identity.sh): declare a published live EDP
+		 * frame so execute_mtspr(SDR1)'s wp3-edp-live-frame-changed stop is reachable
+		 * without a NanoKernel; pair with NS_WP3=...,edp-one-page.  Exactly 8 hex digits. */
+		if (const char *edp = getenv("NS_TEST_EDP_LIVE")) {
+			char *end = NULL;
+			const unsigned long v = strtoul(edp, &end, 16);
+			if (strlen(edp) != 8 || !end || *end || v == 0) {
+				fprintf(stderr, "[NK-KDP] REFUSED NS_TEST_EDP_LIVE=%s (8 hex digits, nonzero)\n", edp);
+				return 2;
+			}
+			ns_edp_redirect_live_edp = (uint32_t)v;
+			fprintf(stderr, "[NK-KDP] FIXTURE edp_live=%08x edp_one_page=%u\n",
+			        ns_edp_redirect_live_edp, ns_wp3_edp_one_page() ? 1u : 0u);
+		}
 		/* #1621 S1a: with NS_M18_BLUE_VIEW=low the harness compiles every JIT data
 		 * access WITH the S1 base-swap sequence (emission gate only: no alias is
 		 * built and ns_s1_low_armed stays 0, so the harness's test RAM at

@@ -355,7 +355,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_fmc_lanes_core test_saverec_return \
 	    test_sigsegv_fault_path test_cpu_fault_null_snapshot \
 	    test_ramtop_band_guard \
-	    test_s1_lowmem_core test_pic_vwin_physical_shadow test_xlate_s3_pr1_wiring test_contract_tripwire test_wp3_arena_census test_wp3_stage1 test_wp3_rfi_notify_parity \
+	    test_s1_lowmem_core test_pic_vwin_physical_shadow test_xlate_s3_pr1_wiring test_contract_tripwire test_wp3_arena_census test_wp3_stage1 test_wp3_rfi_notify_parity test_nk_kdp_identity_wiring \
 	    test_boot_signature_provenance test_build_identity \
 	    test_ns_loadgate test_ss_measurement_lease test_ns_flock test_ns_boot_lock test_host_subprocess_timeouts test_ns_host_lease test_siliconsheep_bundle_resources test_software_stage_unar test_ns_nvram_creator_cache \
 	    test_slot_stale_profile_guard \

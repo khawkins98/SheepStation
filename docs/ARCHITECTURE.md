@@ -563,10 +563,19 @@ translation (PML, TLB/JIT mirrors, decode cache) follows every SDR1 write. A lat
 *foreign* when SPRG0 still names the identity KDP (the identity is kept; Virtual PC 6.1 installs its
 own HTAB this way), a *relocation* when SPRG0 already names the new derived KDP (the identity moves
 and the old relocation fail-stops still apply), and otherwise follows SDR1 exactly as before.
-FlatPageList HLE and the WP3 trap/RFI seals act only in the kernel's own translation context.
-Restart clears the identity; snapshot restore re-establishes it from the published live KDP.
-`NS_NK_KDP_FROM_SDR1=1` restores the old per-read derivation for A/B. This does not establish that
-a foreign context's own exception handling or world switch works.
+An install in `Init.s` order (SDR1 first, SPRG0 after) is first seen as foreign and promoted
+(*relocated-late*) once SPRG0 follows, checked at the next SDR1 write, the canonical ISI/DSI
+preflights and DEC delivery; consumers read the old KDP in between (named risk: S4's disk
+`krnl 0` was recorded as relocating KDP again). FlatPageList HLE and the WP3 trap/RFI seals act
+only in the kernel's own translation context; the eager `forge-kdp-edp` aperture, the upper-RAM
+fallback and the `fmc` census are not yet scoped to it. Restart clears the identity; snapshot
+restore re-establishes it from the published live KDP, letting the restored SPRG0 decide when that
+and the restored SDR1 disagree. `NS_NK_KDP_FROM_SDR1=1` restores the old per-read derivation for
+A/B. "The kernel writes SDR1 once per boot" rests on one traced run (`v02.28` universal 9.2.2,
+256 MiB, VM on, product medium); a stock boot, a real Restart and snapshot restore, other RAM
+sizes, New Classic and other ROMs are UNMEASURED with this rule, and it does not establish that a
+foreign context's own exception handling or world switch works. Receipts and limits:
+[`DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md#nanokernel-kdp-identity-nk-kdp).
 
 **Guest Virtual Memory policy** ([#3451](https://github.com/khawkins98/NewSheep/issues/3451),
 `SheepShaver/src/include/ns_guest_vm.h`). Whether the guest's StartVM runs as authored is decided

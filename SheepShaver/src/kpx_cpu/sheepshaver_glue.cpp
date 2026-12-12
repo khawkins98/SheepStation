@@ -5554,6 +5554,19 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		}
 #endif
 
+		/* Late-reconciliation seam (nk_kdp_identity.h): every DEC delivery checks,
+		 * in O(1) when no foreign SDR1 is active, whether SPRG0 has followed an
+		 * Init.s-order kernel install that was first classified foreign. */
+		{
+			NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
+			if (ns_nk_identity_reconcile(nk_id, sdr1_reg(), sprg_reg(0), (uint32_t)RAMBase,
+			                             (uint32_t)RAMSize) &&
+			    ns_nk_identity_receipt(stderr, nk_id, NS_NK_SDR1_RELOCATED_LATE, pc(),
+			                           sdr1_reg(), sdr1_reg(), sprg_reg(0), (uint32_t)RAMSize,
+			                           ns_nk_live_kdp_base(sdr1_reg())))
+				fflush(stderr);
+			ns_nk_identity_apply_late_relocation();   /* this seam or an ISI/DSI seam */
+		}
 		if (!g_nk_ext_vector_live) {
 			uint32 live_ext = ExcResolveNkVector(ns_nk_live_kdp_base(sdr1_reg()),
 			                                     NK_KDP_EXT_VECTOR_OFFSET,
@@ -25155,29 +25168,51 @@ extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val);
  * snapshot taken while Virtual PC had its HTAB installed) and cannot name
  * Mac OS's KDP.  A snapshot taken before that publication (live_kdp == 0) falls
  * back to the restored SDR1, i.e. the pre-identity derivation; such a snapshot
- * taken inside a foreign context is UNMEASURED.  Idempotent; the runtime calls
- * it before ss_mmu_load so translation re-arm already sees the identity. */
+ * taken inside a foreign context is UNMEASURED.  g_nw_live_kdp is a one-shot
+ * (set once at the EXT publication) and does not follow a later relocation, so
+ * when it disagrees with the restored SDR1's derived KDP the restored SPRG0 --
+ * the kernel's own pointer -- picks between them.  Runs once per restore: the
+ * runtime calls it before ss_mmu_load, and the aperture loader skips its own
+ * call when that already happened. */
+static bool g_ss_nk_identity_seeded = false;
 extern "C" void ss_snapshot_seed_nk_identity(uint32_t live_kdp)
 {
 	NsCpuRef cpu;
 	if (!cpu)
 		return;
+	g_ss_nk_identity_seeded = true;
 	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
 	ns_nk_identity_reset_boot(id);
 	const uint32_t sdr1 = cpu->sdr1_reg();
 	const uint32_t sprg0 = cpu->test_sprg(0);
-	const uint32_t kdp = (live_kdp != 0 && live_kdp != (uint32_t)KernelDataAddr)
-		? live_kdp : ns_nk_kdp_derive(sdr1);
+	const uint32_t published = (live_kdp != 0 && live_kdp != (uint32_t)KernelDataAddr)
+		? live_kdp : 0u;
+	const uint32_t derived = ns_nk_kdp_derive(sdr1);
+	uint32_t kdp = 0;
+	const char *from = "restored-sdr1";
+	if (published && derived && published != derived) {
+		if (sprg0 == derived) {
+			kdp = derived; from = "restored-sdr1(sprg0-names-it;published-stale)";
+		} else if (sprg0 == published) {
+			kdp = published; from = "published-live-kdp(sprg0-names-it)";
+		} else {
+			kdp = published; from = "published-live-kdp(sprg0-names-neither)";
+		}
+	} else if (published) {
+		kdp = published; from = "published-live-kdp";
+	} else {
+		kdp = derived;
+		from = live_kdp ? "restored-sdr1(published-was-forge)" : "restored-sdr1";
+	}
 	if (!ns_nk_kdp_geometry_ok(kdp, (uint32_t)RAMBase, (uint32_t)RAMSize)) {
 		fprintf(stderr, "[NK-KDP] SNAPSHOT identity=none live_kdp=%08x sdr1=%08x sprg0=%08x "
 		        "-- pre-identity derivation\n", live_kdp, sdr1, sprg0);
 		return;
 	}
 	ns_nk_identity_seed(id, kdp, sdr1, sprg0, NS_NK_ID_SRC_SNAPSHOT);
-	fprintf(stderr, "[NK-KDP] SNAPSHOT identity_kdp=%08x from=%s sdr1=%08x sprg0=%08x "
-	        "kernel_context=%u corroborated=%u gen=%u\n", kdp,
-	        live_kdp ? "published-live-kdp" : "restored-sdr1", sdr1, sprg0,
-	        id.foreign_active ? 0u : 1u, id.corroborated, id.generation);
+	fprintf(stderr, "[NK-KDP] SNAPSHOT identity_kdp=%08x from=%s published=%08x sdr1=%08x "
+	        "sprg0=%08x kernel_context=%u corroborated=%u gen=%u\n", kdp, from, live_kdp,
+	        sdr1, sprg0, id.foreign_active ? 0u : 1u, id.corroborated, id.generation);
 }
 
 extern "C" void ss_snapshot_glue_seed_nk_identity(const uint8_t *buf, size_t len)
@@ -25228,7 +25263,8 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 
 	g_nw_live_kdp = live_kdp;
 	g_nk_ext_vector_live = ext_vec;
-	ss_snapshot_seed_nk_identity(live_kdp);
+	if (!g_ss_nk_identity_seeded)   /* the runtime seeds before ss_mmu_load */
+		ss_snapshot_seed_nk_identity(live_kdp);
 	ns_coherent_vmon_active = (flags & (1u << 0)) != 0;
 	g_nw_ecb_republish_done = (flags & (1u << 1)) != 0;
 	g_nw_hwinfo_publish_done = (flags & (1u << 2)) != 0;

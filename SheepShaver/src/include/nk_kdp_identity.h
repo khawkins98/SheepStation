@@ -35,16 +35,29 @@
  *  A write whose derived KDP equals K is KERNEL (a return from a foreign
  *  context when one was active).
  *
+ *  LATE RECONCILIATION.  Init.s orders a kernel install as `mtsdr1` THEN SPRG0,
+ *  so a genuine second install (historically: S4's disk `krnl 0` was recorded
+ *  as relocating the KDP AGAIN, old -> new) is first seen with SPRG0 still
+ *  naming the old KDP and is classified FOREIGN.  While a foreign SDR1 is
+ *  active, ns_nk_identity_reconcile() promotes it to RELOCATED-LATE as soon as
+ *  SPRG0 names the derived KDP of that SDR1: checked at the next SDR1 write,
+ *  every canonical ISI/DSI preflight, and every DEC delivery seam.  Not an
+ *  mtsprg0 hook: the JIT stores SPRGs natively, so such a hook would be
+ *  lane-dependent.  Between the two events every consumer reads the old KDP.
+ *
  *  BOUNDS / WHAT THIS DOES NOT ESTABLISH.
  *   - Translation state is untouched: the SDR1 register, PML notification,
  *     TLB/JIT/decode-cache invalidation all still follow every write.  This
  *     header only decides which KDP the KERNEL-DATA consumers read.
- *   - A genuine relocation written in Init.s order (SDR1 first, SPRG0 after)
- *     while SPRG0 still names the old KDP is classified FOREIGN.  On the
- *     supported 9.2.2/v02.28 path the kernel writes SDR1 exactly once per boot
- *     (vpc11-sdr1: seq 56, 00f10604, SDR1=0fe0001f), so this cannot arise
- *     there; other ROM/disk-krnl paths are UNMEASURED and
- *     NS_NK_KDP_FROM_SDR1=1 restores the old derivation for A/B.
+ *   - NAMED RISK (S4 disk `krnl 0` re-relocation, formerly recorded in
+ *     nk_kdp.h): an Init.s-order relocation is FOREIGN until late
+ *     reconciliation sees SPRG0 follow; consumers in that window, and a
+ *     relocation whose SPRG0 never names the new KDP at a checked seam, keep
+ *     the old KDP.  One traced run wrote SDR1 exactly once (vpc11-sdr1: v02.28
+ *     universal 9.2.2, 256 MiB, VM on, product medium; seq 56, 00f10604,
+ *     SDR1=0fe0001f).  Other ROMs, media, RAM sizes, New Classic and
+ *     disk-krnl paths are UNMEASURED; NS_NK_KDP_FROM_SDR1=1 restores the old
+ *     derivation for A/B.
  *   - It does not make VPC's world switch work end to end; it only stops the
  *     emulator from mistaking VPC's HTAB for a moved KDP.
  *
@@ -83,7 +96,8 @@ enum NsNkSdr1Class : uint8_t {
 	NS_NK_SDR1_RELOCATED,
 	NS_NK_SDR1_PROVISIONAL_FOLLOW,
 	NS_NK_SDR1_AMBIGUOUS_FOLLOW,
-	NS_NK_SDR1_ESCAPE
+	NS_NK_SDR1_ESCAPE,
+	NS_NK_SDR1_RELOCATED_LATE     /* reconcile: an earlier foreign write was the kernel's */
 };
 
 struct NsNkKdpIdentity {
@@ -94,6 +108,8 @@ struct NsNkKdpIdentity {
 	uint8_t  corroborated;   /* SPRG0 == kdp has been observed */
 	uint8_t  mode;
 	uint8_t  foreign_active; /* the last observed SDR1 was a foreign context */
+	uint8_t  late_pending;   /* a late reconciliation moved kdp; the emulator's
+	                          * EDP-frame / alias checks have not run for it yet */
 	uint64_t foreign_writes;
 	uint64_t kernel_returns;
 	uint64_t relocations;
@@ -221,6 +237,28 @@ static inline NsNkSdr1Class ns_nk_identity_note_sdr1(NsNkKdpIdentity &s, uint32_
 	return cls;
 }
 
+/* Late reconciliation (see header): while a foreign SDR1 is active, SPRG0 now
+ * naming that SDR1's derived KDP means the earlier "foreign" write was a kernel
+ * install in Init.s order.  Promote it.  `sdr1` is the SDR1 that was current
+ * when that SPRG0 value was observed.  Returns true on promotion.  Geometry is
+ * checked only when the caller knows it (ram_size != 0); the ISI/DSI units do
+ * not, and rely on SPRG0 -- the kernel's own pointer -- naming the page. */
+static inline bool ns_nk_identity_reconcile(NsNkKdpIdentity &s, uint32_t sdr1, uint32_t sprg0,
+                                            uint32_t ram_base, uint32_t ram_size)
+{
+	if (__builtin_expect(!s.foreign_active, 1))
+		return false;
+	if (s.mode != NS_NK_KDP_MODE_IDENTITY || s.kdp == 0)
+		return false;
+	const uint32_t d = ns_nk_kdp_derive(sdr1);
+	if (d == 0 || d == s.kdp || sprg0 != d || !ns_nk_kdp_geometry_ok(d, ram_base, ram_size))
+		return false;
+	ns_nk_identity_establish(s, d, sdr1, NS_NK_ID_SRC_RELOCATION, true);
+	s.relocations++;
+	s.late_pending = 1;
+	return true;
+}
+
 /* The KDP every kernel-data consumer should read for an access made while
  * `sdr1` is current.  0 = no KDP derivable (callers map that to the forge). */
 static inline uint32_t ns_nk_identity_kdp_for(uint32_t sdr1)
@@ -294,6 +332,7 @@ static inline const char *ns_nk_sdr1_class_name(NsNkSdr1Class c)
 	case NS_NK_SDR1_PROVISIONAL_FOLLOW: return "provisional-follow";
 	case NS_NK_SDR1_AMBIGUOUS_FOLLOW:   return "ambiguous-follow";
 	case NS_NK_SDR1_ESCAPE:             return "escape";
+	case NS_NK_SDR1_RELOCATED_LATE:     return "relocated-late";
 	}
 	return "?";
 }
@@ -311,7 +350,8 @@ static inline const char *ns_nk_identity_source_name(uint8_t src)
 	return "?";
 }
 
-/* Bounded receipts.  Frequent classes (foreign, kernel-return, escape) print
+/* Bounded receipts.  class=kernel (a same-KDP rewrite) and pre-identity writes
+ * print nothing.  Frequent classes (foreign, kernel-return, escape) print
  * their first 8 events and then only at powers of two, so a guest that flips
  * contexts on every call cannot flood the log; the count in each line keeps
  * the total readable.  Rare classes share a 32-line budget per boot.
@@ -321,9 +361,13 @@ static inline bool ns_nk_identity_receipt_due(uint64_t n)
 	return n <= 8u || (n & (n - 1u)) == 0u;
 }
 
+/* live_kdp is what the CONSUMERS read after the event (ns_nk_live_kdp_base,
+ * which also folds in NS_M18_NK_KDP_LIVE and the forge fallback); the tests
+ * assert it, so a regression in the accessor itself cannot pass on identity
+ * state alone. */
 static inline bool ns_nk_identity_receipt(FILE *out, NsNkKdpIdentity &s, NsNkSdr1Class c,
                                           uint32_t pc, uint32_t before, uint32_t sdr1,
-                                          uint32_t sprg0, uint32_t ram_size)
+                                          uint32_t sprg0, uint32_t ram_size, uint32_t live_kdp)
 {
 	uint64_t n = 0;
 	switch (c) {
@@ -345,17 +389,18 @@ static inline bool ns_nk_identity_receipt(FILE *out, NsNkKdpIdentity &s, NsNkSdr
 	if (!ns_nk_identity_receipt_due(n))
 		return false;
 	if (c == NS_NK_SDR1_ESCAPE) {
-		fprintf(out, "[NK-KDP] SDR1 class=escape #%llu pc=%08x sdr1=%08x kdp=%08x (derived)\n",
-		        (unsigned long long)n, pc, sdr1, ns_nk_kdp_derive(sdr1));
+		fprintf(out, "[NK-KDP] SDR1 class=escape #%llu pc=%08x sdr1=%08x kdp=%08x (derived) "
+		        "live_kdp=%08x\n", (unsigned long long)n, pc, sdr1, ns_nk_kdp_derive(sdr1), live_kdp);
 		return true;
 	}
 	fprintf(out,
 	        "[NK-KDP] SDR1 class=%s #%llu pc=%08x before=%08x sdr1=%08x derived=%08x sprg0=%08x "
-	        "identity_kdp=%08x kernel_sdr1=%08x gen=%u source=%s corroborated=%u geometry=%s\n",
+	        "identity_kdp=%08x kernel_sdr1=%08x gen=%u source=%s corroborated=%u geometry=%s "
+	        "live_kdp=%08x\n",
 	        ns_nk_sdr1_class_name(c), (unsigned long long)n, pc, before, sdr1,
 	        ns_nk_kdp_derive(sdr1), sprg0, s.kdp, s.kernel_sdr1, s.generation,
 	        ns_nk_identity_source_name(s.source), s.corroborated,
-	        ram_size ? "ram" : "unknown");
+	        ram_size ? "ram" : "unknown", live_kdp);
 	return true;
 }
 

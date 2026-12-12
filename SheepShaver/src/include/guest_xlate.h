@@ -425,6 +425,10 @@ void ns_xlate_flush_bat(bool is_dbat, uint32_t old_batu, uint32_t new_batu);
 /* CPU thread only. A Stage 6 publication changes a JIT data-aperture
  * answer, with no change to architectural translation or fetch. */
 void ns_xlate_edp_route_changed(void);
+/* nk_kdp_identity.h late reconciliation: apply the SDR1 handler's relocation
+ * consequences (EDP-frame fail-stop, InfoRecord alias re-point) once the
+ * identity moved outside an SDR1 write.  No-op unless one is pending. */
+void ns_nk_identity_apply_late_relocation(void);
 /* Called only at a same-process machine restart, between CPU owners. */
 void ns_xlate_reset_boot(void);
 /* Runtime half of the interlock, at the first MSR[DR]=1/[IR]=1 access.  True once armed. */

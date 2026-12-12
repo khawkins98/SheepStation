@@ -8057,6 +8057,33 @@ extern "C" void ns_xlate_fail_stop(const char *why)
 	abort();
 }
 
+/* A late reconciliation (nk_kdp_identity.h) moves the identity KDP outside the
+ * SDR1 write that the handler below guards, so the same two consequences must
+ * follow here: an armed Stage 6 EDP frame cannot be retargeted (stop, exactly as
+ * for a relocation seen at the write), and the KDP/InfoRecord alias follows the
+ * new KDP under the handler's own range check.  Called from every seam that can
+ * promote (the SDR1 handler, the DEC delivery seam); the ISI/DSI units only set
+ * late_pending and leave this to the next of those seams. */
+extern "C" void ns_nk_identity_apply_late_relocation(void)
+{
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	if (__builtin_expect(!id.late_pending, 1))
+		return;
+	id.late_pending = 0;
+	const uint32_t new_kdp = ns_nk_live_kdp_base(id.kernel_sdr1);
+	if (ns_wp3_edp_one_page() && ns_edp_redirect_live_edp != 0 &&
+	    new_kdp + 0x1000u != ns_edp_redirect_live_edp)
+		ns_xlate_fail_stop("wp3-edp-live-frame-changed");
+	if (ns_kdp_inforec_alias_live_kdp != 0) {
+		ns_kdp_inforec_alias_live_kdp =
+			(new_kdp != 0 && new_kdp != (uint32_t)KernelDataAddr &&
+			 new_kdp >= RAMBase + 0x1000u &&
+			 (uint64_t)new_kdp + 0x1000u <= (uint64_t)RAMBase + (uint64_t)RAMSize)
+			? new_kdp : 0u;
+		ns_xlate_edp_route_changed();
+	}
+}
+
 extern "C" void ns_xlate_register_report(void)
 {
 	static bool registered;
@@ -8151,6 +8178,22 @@ extern "C" uint64_t ns_xlate_pre_sdr1_defer_count(void)
  * (0x0fdfxxxx) keep flat host backing.  Once StartVM grows VMLogicalPages past usable_pages,
  * admission closes cleanly so BAT/HTAB mappings and kDsiNoTranslation VM demand-paging faults
  * both work through [0x0fa22000, 0x10000000). */
+/* Bounded receipt (first 8, then powers of two) for a Mac OS-specific host
+ * surface serving while a FOREIGN SDR1 is current (nk_kdp_identity.h): the
+ * eager forge-kdp-edp aperture and the upper-RAM fallback both encode Mac OS
+ * layout, not the foreign context's map.  Observation only; scoping these
+ * surfaces to the kernel context is follow-up work.  Blind to JIT accesses that
+ * hit an already-cached host page (they never reach these C paths). */
+static void ns_xlate_foreign_flat_note(const char *what, uint32_t ea, uint32_t sdr1)
+{
+	static uint64_t s_n = 0;
+	const uint64_t n = ++s_n;
+	if (ns_nk_identity_receipt_due(n))
+		fprintf(stderr, "[NK-KDP] FOREIGN-FLAT #%llu what=%s ea=%08x sdr1=%08x identity_kdp=%08x "
+		        "-- Mac OS host surface served under a foreign SDR1\n",
+		        (unsigned long long)n, what, ea, sdr1, ns_nk_kdp_identity_state().kdp);
+}
+
 static bool ns_xlate_upper_ram_fallback_admit(void *opaque, uint32_t ea)
 {
 	const bool is_handoff = opaque != NULL;
@@ -8180,6 +8223,8 @@ static bool ns_xlate_upper_ram_fallback_admit(void *opaque, uint32_t ea)
 		        s_refuse_logged, is_handoff ? "fw-handoff" : "nk-private",
 		        ea, kdp, entries, usable_pages);
 	}
+	if (admit && __builtin_expect(!ns_nk_identity_kernel_context(sdr1), 0))
+		ns_xlate_foreign_flat_note("upper-ram-fallback", ea, sdr1);
 	return admit;
 }
 
@@ -8845,8 +8890,15 @@ static uint8 *ns_xlate_served(uint32 instruction_pc, uint32 msr, uint32 ea, uint
 		return host;
 	if (guest_xlate_is_aperture(ea) || guest_xlate_is_fallback_admitted(ea) ||
 	    MMIOApertureSpanInRange(ea, width) ||
-	    (mmio_bus_active && MMIOBusSpanIntersects(ea, width)))
+	    (mmio_bus_active && MMIOBusSpanIntersects(ea, width))) {
+		/* forge-kdp-edp is registered eagerly at [0x68ff0000, +64 KiB). */
+		if (__builtin_expect((ea - 0x68ff0000u) < 0x00010000u, 0)) {
+			const uint32_t cur_sdr1 = pml_live_get_sdr1();
+			if (!ns_nk_identity_kernel_context(cur_sdr1))
+				ns_xlate_foreign_flat_note("forge-kdp-edp", ea, cur_sdr1);
+		}
 		return NULL;
+	}
 	fprintf(stderr, "[XLATE] served-without-grant pc=%08x msr=%08x ea=%08x width=%u\n",
 	        instruction_pc, msr, ea, width);
 	ns_xlate_fail_stop("served-without-grant");
@@ -14868,10 +14920,20 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 		 * foreign context's own exception handling or world switch works. */
 		{
 			NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
+			/* Late reconciliation first: if the SDR1 being replaced was classified
+			 * foreign but SPRG0 has since followed it, it was a kernel install. */
+			if (ns_nk_identity_reconcile(nk_id, sdr1_before, regs().sprg[0],
+			                             (uint32_t)RAMBase, (uint32_t)RAMSize) &&
+			    ns_nk_identity_receipt(stderr, nk_id, NS_NK_SDR1_RELOCATED_LATE, pc(),
+			                           sdr1_before, sdr1_before, regs().sprg[0],
+			                           (uint32_t)RAMSize, ns_nk_live_kdp_base(sdr1_before)))
+				fflush(stderr);
+			ns_nk_identity_apply_late_relocation();   /* this write or an ISI/DSI seam */
 			const NsNkSdr1Class nk_cls = ns_nk_identity_note_sdr1(
 				nk_id, s, regs().sprg[0], (uint32_t)RAMBase, (uint32_t)RAMSize);
 			if (ns_nk_identity_receipt(stderr, nk_id, nk_cls, pc(), sdr1_before, s,
-			                           regs().sprg[0], (uint32_t)RAMSize))
+			                           regs().sprg[0], (uint32_t)RAMSize,
+			                           ns_nk_live_kdp_base(s)))
 				fflush(stderr);
 		}
 		// A redirect survives a same-frame SDR1 update. A moved EDP must

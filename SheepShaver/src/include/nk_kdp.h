@@ -20,8 +20,12 @@
  *  SPRG0 vouches for; the `sdr1` argument below is used only before the
  *  identity exists or under the NS_NK_KDP_FROM_SDR1=1 A/B escape.
  *
- *  This is the single shared accessor for that mechanism. Route ALL newworld-
- *  reachable KDP reads through here rather than duplicating the formula.
+ *  This is the single shared accessor for that mechanism. It recurs: S4's disk
+ *  `krnl 0` was recorded as relocating the KDP AGAIN (old -> new KDP). That
+ *  install writes SDR1 before SPRG0, so the identity first sees it as foreign
+ *  and promotes it only by late reconciliation (nk_kdp_identity.h, NAMED
+ *  RISK). Route ALL newworld-reachable KDP reads through here rather than
+ *  duplicating the formula.
  *
  *  Gating / safety:
  *   - Only reached on the newworld supervisor path (callers are gated).
