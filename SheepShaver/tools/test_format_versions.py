@@ -210,11 +210,11 @@ class FormatVersionCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _copy_monitored_tree(root)
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
-            subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
-            subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
-            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
-            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "base"], check=True)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=60)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True, timeout=60)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True, timeout=60)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True, timeout=60)
+            subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "base"], check=True, timeout=60)
 
             # Bump SNAPSHOT_FORMAT_VERSION without touching any docs -> diff coupling fails (all 3 docs)
             snap_rs = root / "SheepStation/src-tauri/src/snapshots.rs"

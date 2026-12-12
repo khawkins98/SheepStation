@@ -697,6 +697,7 @@ def _git_show(root: Path, rev: str, rel_path: str) -> str | None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
     if proc.returncode != 0:
         return None
