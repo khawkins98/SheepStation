@@ -216,10 +216,15 @@ def main():
     cancel = Cancellation()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, cancel.request)
+    lease_mode = None
     if os.environ.get("NS_BOOT_ADMITTED") not in ("shared", "exclusive"):
+        lease_mode = "shared"
+    elif not args.vnc and os.environ.get("NS_GUI_ADMITTED") != "exclusive":
+        lease_mode = "gui"
+    if lease_mode:
         # The lease forwards TERM but a terminal interrupt could release it
         # while its child still drains. Only this foreground proxy gets Ctrl-C.
-        lease = [TOOLS / "ns-host-lease", "shared", "--purpose", "Unclassic demo", "--",
+        lease = [TOOLS / "ns-host-lease", lease_mode, "--purpose", "Unclassic demo", "--",
                  sys.executable, Path(__file__).resolve(), *sys.argv[1:]]
         with sp.Popen(lease, start_new_session=True) as owner:
             while not cancel.signum:
@@ -227,8 +232,14 @@ def main():
                     return owner.wait(timeout=0.25)
                 except sp.TimeoutExpired:
                     continue
-            owner.terminate()
-            owner.wait()
+            # A signal forwarded between lease acquisition and child spawn
+            # can be lost. Retry until the lease owner confirms teardown.
+            while owner.poll() is None:
+                owner.terminate()
+                try:
+                    owner.wait(timeout=3)
+                except sp.TimeoutExpired:
+                    continue
             return 128 + cancel.signum
     args.app = args.mac_build / ("UnclassicTTY.bin" if args.terminal else "Unclassic.bin")
     os.umask(0o077)
