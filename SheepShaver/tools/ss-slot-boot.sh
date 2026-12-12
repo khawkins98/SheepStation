@@ -1044,7 +1044,7 @@ wait_for_host_exclusive() {
     elif [[ "$BOOT_FLOCK_ROOT" == "/tmp/ns-boot-flock" ]]; then
         legacy_root="/tmp/ns-boot-lock"
     fi
-    local stfile
+    local stfile st=""
     stfile="$(mktemp "${TMPDIR:-/tmp}/ss-boot-wait.XXXXXX")" || die "mktemp failed"
     HOST_EXCLUSIVE_STFILE="$stfile"
     trap 'release_host_exclusive' EXIT
@@ -1056,20 +1056,33 @@ wait_for_host_exclusive() {
         --purpose "ss-slot-boot (${LABEL:-diag})" --wait "$wait_s" &
     HOST_EXCLUSIVE_HOLDER_PID=$!
     while :; do
-        if [[ "$(cat "$stfile" 2>/dev/null)" == "acquired" ]]; then
-            rm -f "$stfile"
-            HOST_EXCLUSIVE_STFILE=""
-            export NS_BOOT_ADMITTED="shared"
-            return 0
-        fi
         if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
             local rc=0
             wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || rc=$?
+            read -r st < "$stfile" 2>/dev/null || st=""
             HOST_EXCLUSIVE_HOLDER_PID=""
             rm -f "$stfile"
             HOST_EXCLUSIVE_STFILE=""
             [[ $rc -eq 3 ]] && die "timed out waiting for shared boot pool ($BOOT_FLOCK_ROOT)"
+            if [[ $rc -eq 0 ]]; then
+                if [[ "$st" == "acquired" ]]; then
+                    die "boot admission failed: lock holder exited prematurely after acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+                fi
+                die "boot admission failed: lock holder exited prematurely without acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+            fi
             die "boot admission failed (rc=$rc) for $BOOT_FLOCK_ROOT"
+        fi
+        read -r st < "$stfile" 2>/dev/null || st=""
+        if [[ "$st" == "acquired" ]]; then
+            # Confirm the holder is still alive AFTER observing "acquired" so a holder
+            # that exited right as it wrote the status file cannot leave us unguarded.
+            if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+                continue
+            fi
+            rm -f "$stfile"
+            HOST_EXCLUSIVE_STFILE=""
+            export NS_BOOT_ADMITTED="shared"
+            return 0
         fi
         sleep 0.05
     done
@@ -1103,7 +1116,7 @@ acquire_host_exclusive() {
         legacy_root="/tmp/ns-boot-lock"
     fi
     local deadline=$(( $(date +%s) + wait_s ))
-    local stfile announced=0
+    local stfile announced=0 st=""
     stfile="$(mktemp "${TMPDIR:-/tmp}/ss-boot-ex.XXXXXX")" || die "mktemp failed"
     HOST_EXCLUSIVE_STFILE="$stfile"
     trap 'release_host_exclusive' EXIT
@@ -1115,21 +1128,34 @@ acquire_host_exclusive() {
         --purpose "ss-slot-boot --exclusive (${LABEL:-diag})" --wait "$wait_s" &
     HOST_EXCLUSIVE_HOLDER_PID=$!
     while :; do
-        if [[ "$(cat "$stfile" 2>/dev/null)" == "acquired" ]]; then
+        if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+            local rc=0
+            wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || rc=$?
+            read -r st < "$stfile" 2>/dev/null || st=""
+            HOST_EXCLUSIVE_HOLDER_PID=""
+            rm -f "$stfile"
+            HOST_EXCLUSIVE_STFILE=""
+            [[ $rc -eq 3 ]] && die "--exclusive: timed out acquiring exclusive boot lock ($BOOT_FLOCK_ROOT)"
+            if [[ $rc -eq 0 ]]; then
+                if [[ "$st" == "acquired" ]]; then
+                    die "--exclusive: lock holder exited prematurely after acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+                fi
+                die "--exclusive: lock holder exited prematurely without acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+            fi
+            die "--exclusive: failed to acquire exclusive boot lock ($BOOT_FLOCK_ROOT, rc=$rc)"
+        fi
+        read -r st < "$stfile" 2>/dev/null || st=""
+        if [[ "$st" == "acquired" ]]; then
+            # Confirm the holder is still alive AFTER observing "acquired" so a holder
+            # that exited right as it wrote the status file cannot leave us unguarded.
+            if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+                continue
+            fi
             rm -f "$stfile"
             HOST_EXCLUSIVE_STFILE=""
             HOST_EXCLUSIVE_STATE="acquired"
             export NS_BOOT_ADMITTED="exclusive"
             break
-        fi
-        if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
-            local rc=0
-            wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || rc=$?
-            HOST_EXCLUSIVE_HOLDER_PID=""
-            rm -f "$stfile"
-            HOST_EXCLUSIVE_STFILE=""
-            [[ $rc -eq 3 ]] && die "--exclusive: timed out acquiring exclusive boot lock ($BOOT_FLOCK_ROOT)"
-            die "--exclusive: failed to acquire exclusive boot lock ($BOOT_FLOCK_ROOT, rc=$rc)"
         fi
         sleep 0.05
     done
