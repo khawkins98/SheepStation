@@ -1425,7 +1425,7 @@ bool html_image_convertible(const std::string &url)
             if ((k == "fm" || k == "format" || k == "f") && (v == "webp" || v == "avif")) return true;
         }
         if (e >= query.size() || query[e] == '#') break;
-        p = e + 1;
+        p = e + 1; // next query parameter
     }
     return false;
 }

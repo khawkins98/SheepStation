@@ -248,8 +248,11 @@ static void test_gate()
     CHECK(g.used() == 0);
     {
         const DecodeGate::Hold a(&g, 70, 0);
-        const DecodeGate::Hold b(&g, 70, 0); // no room: not held
-        CHECK(a.held() && !b.held() && g.used() == 70);
+        {
+            const DecodeGate::Hold b(&g, 70, 0); // no room: not held
+            CHECK(a.held() && !b.held() && g.used() == 70);
+        }
+        CHECK(g.used() == 70); // b released nothing: a's share is intact
     }
     CHECK(g.used() == 0);
     {

@@ -338,7 +338,7 @@ html-convertible-beats-classic|s/if (rank == 0 \&\& opts_.images_convertible) co
 html-convertible-known-ext-ignored|s/if (in_list(ext, kKnown)) return false;/(void)kKnown;/
 html-convertible-query-ignored|s/(v == "webp" || v == "avif")) return true;/(v == "webp" || v == "avif")) return false;/
 html-convertible-query-substring|s/            if ((k == "fm" || k == "format" || k == "f") \&\& (v == "webp" || v == "avif")) return true;/            if (kv.find("webp") != std::string::npos || kv.find("avif") != std::string::npos) return true; (void)k; (void)v;/
-html-convertible-query-first-only|s/        p = e + 1;/        p = query.size() + 1; (void)e;/
+html-convertible-query-first-only|s/        p = e + 1; \/\/ next query parameter/        p = query.size() + 1;/
 html-convertible-svg-path|s/    if (path.find("\/svg\/") != std::string::npos) return false;//
 html-convertible-srcset-before-src|s/std::string u = widths ? html_pick_convertible/std::string u = widths || true ? html_pick_convertible/
 html-convertible-amp-not-separator|s/        if (kv.compare(0, 4, "amp;") == 0) kv.erase(0, 4);//
