@@ -136,6 +136,19 @@ budget for bodies held for rewriting; past it a response is relayed unchanged an
 `fixtures/html/` are synthetic: their text was written for this repository, and the
 Wikipedia-shaped one copies only the markup structure.
 
+**WebP/AVIF images (with the simplifier).** `sheepssl_image.cpp` is a third body transform,
+registered by `bridge_transforms()` only when the simplifier is on and ImageIO decodes both WebP
+and AVIF (every supported macOS). It converts `image/webp` and `image/avif` responses to JPEG, or
+PNG when the picture has real transparency, at most 800 px wide and 2,000,000 pixels, frame 0 of
+an animation; the simplifier then keeps a WebP/AVIF-only `<img>` instead of its alt text
+(`SimplifyOptions::images_convertible`). Decoding untrusted images is attack surface, so before
+ImageIO sees a pixel the body must be a complete WebP/AVIF container, ImageIO's sniffed type must
+be the declared one (it decodes ~60 formats by content), and the header's size must pass the
+caps; decodes share a 128 MiB memory gate. Any refusal relays the original exactly as received.
+HEIC and JPEG XL are deliberately not converted. Bounds and reasons are in `sheepssl_image.h`;
+`fixtures/image/` holds synthetic test images made by `make_image_fixtures.py` (flat colours, no
+photographs). The ImageIO tests and their mutants run on macOS only; Linux builds the pure parts.
+
 **Prefs.** `sheepssl` is `on`, `off` or `auto` (`true`/`false` also work). Unset means `auto`:
 the build's product default, `SHEEPSSL_PRODUCT_DEFAULT_ON` in `sheepssl.h`, which is `1` (on by
 default in `--with-sheepssl` builds since `#3757`). The pref has no registered default, so saved

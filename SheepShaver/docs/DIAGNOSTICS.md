@@ -253,6 +253,22 @@ the simplifier off the bytes are exactly those of the CSS escape alone, and a
 `sheepstation-original=1` marker is then forwarded to the site as written. Plain HTTP is not
 simplified yet.
 
+**WebP/AVIF conversion (#47 slice 5).** On the simplifier's switch (no switch of its own), and
+only where ImageIO decodes both WebP (macOS 11+) and AVIF (macOS 13+): every supported Mac, since
+the app needs macOS 15. The bridge then converts each `200` non-HEAD response with exactly one
+`Content-Type: image/webp` or `image/avif` (identity encoding, at most 8 MiB, not marked View
+original) to JPEG, or PNG when the frame has real transparency, at most 800 px wide and 2,000,000
+pixels, EXIF orientation applied, frame 0 of an animation. The head gets the new `Content-Type`
+and loses `ETag`, `Last-Modified`, `Content-MD5`, `Digest`, `Content-Location` and
+`Accept-Ranges`; `Cache-Control` is kept. Before any decode the body must be a complete RIFF/WebP
+or ISOBMFF/AVIF container, ImageIO's sniffed type must match the declared one, and the header's
+size must be at most 16384 px a side and 2^24 pixels; decodes share a 128 MiB memory gate
+(waiting up to 10 s). HEIC and JPEG XL are not converted. The simplifier keeps a WebP/AVIF-only
+`<img>` instead of its alt text whenever the converter is registered. One line per image:
+`conn=N image_convert=rewritten framing= bytes_in= bytes_out= from=webp|avif to=jpeg|png in=WxH
+out=WxH frames=N`, or `image_convert=skipped reason=not-webp|not-avif|truncated|bad-chunk|bad-box|no-image-box|type-mismatch|incomplete|no-frames|no-size|too-large-side|too-many-pixels|decode-busy|decode|encode|output-too-large|budget|compressed|too-large|...`
+with the original relayed exactly as received.
+
 **Reading it.** A positive render needs the `request=` line for the fresh URL (a test that must
 match its own token runs with `NS_SHEEPSSL_LOG_URLS=1`, or times the request) **and** a
 framebuffer capture of the page. A trust failure must show `upstream=failed ...

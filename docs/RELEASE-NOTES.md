@@ -117,7 +117,8 @@ too much for these browsers. Full guide, limits and troubleshooting:
 
 **Coming in the next release ([#47](https://github.com/khawkins98/SheepStation/issues/47)):**
 SheepSSL also simplifies modern secure pages so these browsers can show them: scripts removed,
-newer layout and images replaced with ones the browser knows, and text the Mac can display. Each
+newer layout and images replaced with ones the browser knows (WebP and AVIF pictures are
+converted to JPEG or PNG, at most 800 pixels wide), and text the Mac can display. Each
 simplified page starts with a "Simplified by SheepStation · View original" line, and View original
 shows the page as the site sent it. It is on by default, best effort, and not a safety filter;
 **Mac Settings → Networking → Simplify modern web pages** turns it off

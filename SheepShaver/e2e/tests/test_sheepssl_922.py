@@ -891,7 +891,7 @@ def test_images_arm_needs_conversion_and_drawn_pixels():
                                pixels=pixels, images=lane.images_expectation(scale))
     good = log(*_images_log())
     arm = score(good)
-    assert arm.status == sx.VERIFIED and "c.webp:converted/0px" in arm.detail   # PNG alpha: reported only
+    assert arm.status == sx.VERIFIED and "c.webp:converted/0px" in arm.reason   # PNG alpha: reported only
     assert score(good, before=[[1, 6]]).status == sx.UNMEASURED                  # an earlier arm's conn
     assert score(log(*_images_log(image_events=[]))).status == sx.FAIL           # relayed as WebP
     one = _images_log(image_events=["image_convert=rewritten framing=length from=webp to=jpeg in=160x120 out=1x1",

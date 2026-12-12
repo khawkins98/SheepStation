@@ -81,10 +81,11 @@ constexpr size_t kImageOutMax = 8u << 20;
 // 64 MiB at 4 bytes/px.
 constexpr uint64_t kImageSideMax = 16384;
 constexpr uint64_t kImagePixelsMax = uint64_t(1) << 24;
-// Output pixel cap: Navigator 4 and IE 5 decode every image into a 32-bit
-// offscreen buffer inside their own memory partition (Navigator 4.77's is
-// ~10-20 MB by default). 2,000,000 px is 8 MB there, e.g. 800x2500: a tall
-// infographic stays readable while one image cannot exhaust the browser.
+// Output pixel cap: Navigator 4 and IE 5 decode each image into an offscreen
+// buffer (up to 4 bytes/px) inside their own fixed Mac OS 9 memory partition,
+// typically a few tens of MB. 2,000,000 px is at most 8 MB there, e.g.
+// 800x2500: a tall infographic stays readable while one image is unlikely to
+// exhaust the browser (the partition sizes in use are UNMEASURED here).
 constexpr uint64_t kImageOutPixelsMax = 2000000;
 // The process-wide decode memory budget, charged 4 bytes per input pixel plus
 // 8 per output pixel (the scaled image and the drawing context). 128 MiB
