@@ -1655,7 +1655,7 @@ test-ppc-le-mode: build-ss
 	trap 'rm -f "$$le_test"' EXIT; \
 	c++ -std=c++17 -Wall -Wextra -Werror -I src -o "$$le_test" \
 		src/ppc_le_mode_test.cpp && "$$le_test"
-	@$(MAKE) -C src/machine test_exc_core >/dev/null && src/machine/test_exc_core | tail -1
+	@$(MAKE) -C src/machine test_exc_core >/dev/null && src/machine/test_exc_core
 	@log="$$(mktemp -t ss-ppc-le-lane.XXXXXX)"; status=0; \
 	python3 jit-test/run-le-mode.py --binary src/Unix/SheepShaver >"$$log" 2>&1 || status=$$?; \
 	grep -E "FAIL|METRIC|Traceback" "$$log" || true; rm -f "$$log"; exit "$$status"
