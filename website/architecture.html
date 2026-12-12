@@ -45,6 +45,7 @@
 <span class="story-number">01</span>
 <h2>Translate the instructions.</h2>
 <p>Mac OS and its applications still run as guest PowerPC software. SheepStation’s just-in-time compiler translates their instructions to ARM64 on the fly, pairing ARM NEON translations for hot AltiVec operations with interpreter fallbacks for the rest.</p>
+<p id="virtual-pc"><strong>A PC inside the Mac.</strong> Microsoft Virtual PC 6.1 switches the G4 into little-endian mode to emulate a Pentium. In current <code>main</code> builds, SheepStation automatically hands that code to the PowerPC interpreter. For each instruction, the interpreter reads the other 32-bit word in the same eight-byte block, just as a G4 does. <a href="product.html#virtual-pc">See the FreeDOS boot test →</a></p>
 </article>
 <article id="accuracy">
 <span class="story-number">02</span>
