@@ -3,10 +3,8 @@
  *  SPRG3-selected vector table names, with the r1/LR the real 0xC00 stub leaves.
  *  DEFAULT ON; NS_EXC_SC_VIA_SPRG3=0 is the escape back to the [KDP+0x390] route.
  *
- *  WHY (technical). The NanoKernel's physical 0xC00 stub (ROM template file 0x300c08,
- *  transcribed in sheepshaver_glue.cpp SheepExcSyscallShim) is
- *      mtsprg1 r1; mflr r1; mtsprg2 r1; mfsprg3 r1; lwz r1,0x30(r1); mtlr r1; blrl
- *  so it enters [SPRG3 + 0x30] ((0xc00 >> 6) & 0xfc). With the NK supervisor on,
+ *  The physical system-call vector selects [SPRG3 + 0x30].
+ *  With the NK supervisor on,
  *  execute_syscall used to enter [KDP+0x390] (still the escape and fallback route),
  *  which is slot 0x30 of ONE table, VecBaseSystem (KDP+0x360). The two agree only while SPRG3 = KDP+0x360 and nobody has
  *  re-pointed that table's slot. The NK switches SPRG3 between tables (Alternate,
@@ -25,9 +23,8 @@
  *
  *  BOUNDS. IP=1 vectors to 0xFFF00C00 (firmware), not the NK's low stub, and ILE=1 would
  *  run the stub and handler little-endian, a mode no NK on this platform uses and this
- *  route has not been measured in: both are UnsupportedMsr. (The interrupted LE bit does
- *  not matter: the stub runs under the handler MSR, whose LE comes from ILE; and an
- *  aligned lwz reads the same word in either mode.) A 0/DEADBEEF/~0 SPRG3, or one whose
+ *  route has not been measured in: both are UnsupportedMsr. The handler takes LE from ILE,
+ *  independently of the interrupted LE bit. A 0/DEADBEEF/~0 SPRG3, or one whose
  *  +0x30 overflows, is NoTable. An unreadable, sentinel or misaligned slot is NoHandler.
  *  The slot is read PHYSICALLY, as the stub's lwz does with translation off; the caller's
  *  reader enforces alignment, RAM/kernel-window bounds, MMIO refusal and host backing.
@@ -37,14 +34,10 @@
  *  cannot report a refused read and it has no overflow check, and both are receipts here.
  *
  *  REGISTER CONTRACT ON ENTRY (routed only). SPRG1 = caller r1, SPRG2 = caller LR, and
- *  SRR0/SRR1/MSR as for every sc; plus what the stub leaves: r1 = the handler (its
- *  `lwz r1,0x30(r1)`) and LR = kStubReturn (its `blrl`). The 0xC00 vector page reads, at
- *  mnemonic level in the v02.27 (9.0.1) and v02.28 (9.2.2) ROM images, ROM 0x50300c00
- *  `b 0xc08`, 0xc04 `b 0xc2c`, 0xc08..0xc20 the seven-word stub above with `blrl` at
- *  0xc20. The template base 0x50300000 corresponds to physical 0 (the 0xF20 and 0x800
- *  stubs in vec_unavailable_nk.h use the same mapping; its kFpStubReturn is 0x824), and
- *  with MSR[IP]=0 (the only MSR this route accepts) the CPU vectors to physical 0xC00, so
- *  LR = 0x00000c24. CORRECTION (vpc15 M-A, 2026-12-12): under Coherent Memory the NK's
+ *  SRR0/SRR1/MSR as for every sc. The handler address is in r1. LR is the
+ *  physical continuation address 0x00000c24 for low vectors in both v02.27
+ *  and v02.28. Check the template before relying on this contract.
+ *  CORRECTION (vpc15 M-A, 2026-12-12): under Coherent Memory the NK's
  *  stubs ARE installed in guest PHYSICAL memory -- an NS_EXIT_RAMDUMP of a Finder boot
  *  (v02.28, VM on, product medium) holds this full stub at 0xC00 (and 0x300-0x900), the
  *  short stub at 0xF00/0xF20 and the 0x180 dispatcher. The earlier "never installed"

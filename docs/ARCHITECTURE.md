@@ -131,7 +131,7 @@ counters that will say which actually fire:
 | Contract | What it does today | Why it is a candidate |
 |---|---|---|
 | Forged kernel data (KDP/EDP) and the PC-keyed IRP view | The 68k arena sees the live NanoKernel interrupt block while NanoKernel, ROM and host code see a forged copy; `rfi` and DEC delivery copy fields between them. "Live" is the per-boot NanoKernel identity, not the current SDR1 (see Coherent Memory below) | Routed-era residue; an architectural MMU cannot express a PC-dependent view. Highest value (WP3; [design](planning/2026-11-13-CPU-CONTRACT-UNIFICATION.md)) |
-| Host-resolved exception vectors | Every exception class jumps to a host-resolved NanoKernel handler instead of running the real vector stubs | Running the real stubs, checked by an in-band shadow and the QEMU exception census (WP4) |
+| Host-resolved exception vectors | Kernel exceptions use host-resolved handlers. Foreign supervisors run checked physical vector stubs | Running the real stubs, checked by an in-band shadow and the QEMU exception census (WP4) |
 | No interrupt delivery inside the 68k arena | Polls are suppressed in the DR emulator and arena ranges; delivery happens at C dispatches, and since [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stages 3b and 3c the arena jump-cache probe at each taken `bclr` and even-CTR `bcctr` (the end of a 68k instruction) tests every pending flag and returns to C for it, so the delivery points are the same instruction boundaries | Real hardware interrupts there (QEMU's first DEC arrives from the arena); trial after WP4 |
 | Lenient illegal and privilege handling | Unknown opcodes are skipped as no-ops, no privilege checks, unknown SPRs read 0 and drop writes | Count hits first; fail-stop if zero through boot and lifecycle |
 | Host-BAT remap under `NATMEM` | `mtspr` BAT remaps host memory so `NATMEM`+EA aliases the BAT's PA | Likely redundant once XLATE serves by PA; still load-bearing for arena fetch, so last |
@@ -576,9 +576,10 @@ fallback and the `fmc` census are not yet scoped to it. Restart clears the ident
 restore re-establishes it from the published live KDP, letting the restored SPRG0 decide when that
 and the restored SDR1 disagree. `NS_NK_KDP_FROM_SDR1=1` restores the old per-read derivation for
 A/B. "The kernel writes SDR1 once per boot" rests on one traced run (`v02.28` universal 9.2.2,
-256 MiB, VM on, product medium); a stock boot, a real Restart and snapshot restore, other RAM
-sizes, New Classic and other ROMs are UNMEASURED with this rule, and it does not establish that a
-foreign context's own exception handling or world switch works. Receipts and limits:
+256 MiB, VM on, product medium). On that configuration, `19cebf4b` reached Finder from cold
+boot, Restart and snapshot restore with zero foreign routes. Other RAM sizes, New Classic,
+other ROMs and restoring a snapshot taken inside a foreign context remain unmeasured.
+Receipts and limits:
 [`DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md#nanokernel-kdp-identity-nk-kdp).
 
 **Foreign supervisor realm: physical vector entry** (`SheepShaver/src/include/guest_vec_route.h`,
@@ -595,8 +596,10 @@ resident in guest physical memory); the guest's stub then indexes its own `[SPRG
 r1/LR or kernel-data write is made for the foreign context, a refused stub is a fail-stop and
 never a NanoKernel fallback, and lazy-FP/AltiVec gating cannot be disarmed by a foreign handler.
 Stock boots must report `routed=0`. The LE model's
-alignment interrupt (0x600) plugs in through `powerpc_cpu::guest_vector_route`. Harness-tested
-only (`make test-jit-guest-vectors`); no Virtual PC run yet. Receipts and limits:
+alignment interrupt (0x600) plugs in through `powerpc_cpu::guest_vector_route`. On `ea8e1934`, Virtual PC 6.1
+reached the FreeDOS 1.2 prompt under `NS_PPC_LE_MODEL=munge` on the same product profile
+with a VPC-equipped disk. See [measurements](../SheepShaver/docs/PPC-LE-MODE.md#guest-measurement).
+Receipts and limits:
 [`DIAGNOSTIC-INDEX.md`](../SheepShaver/docs/DIAGNOSTIC-INDEX.md).
 
 **Guest Virtual Memory policy** ([#3451](https://github.com/khawkins98/NewSheep/issues/3451),

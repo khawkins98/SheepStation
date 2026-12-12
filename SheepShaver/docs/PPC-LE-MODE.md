@@ -1,6 +1,6 @@
 # PowerPC little-endian mode (MSR[LE]=1)
 
-Virtual PC 6.1 is suspected to use `MSR[LE]=1` for its x86 engine. A G4 keeps the bus big-endian in that mode.
+Virtual PC 6.1 uses `MSR[LE]=1` for its x86 engine. A G4 keeps the bus big-endian in that mode.
 It *munges* the effective address and keeps moving data big-endian. This page states the
 rules the emulator follows, says what is implemented and tested, and lists what is still
 unverified. The address math is in [`src/include/ppc_le_mode.h`](../src/include/ppc_le_mode.h).
@@ -143,6 +143,18 @@ LE code under `stop`, because the fetch stop would have ended the run.
   diverts, removed the string alignment interrupt, and dropped the `lvx` half swap.
 - Stock `MSR[LE]=0` behaviour: plain `make -C SheepShaver test-jit`.
 
+## Guest measurement
+
+On 2026-12-12, `ea8e1934` ran Virtual PC 6.1 inside Mac OS 9.2.2
+(`newworld-native-product-v0228`, G4, 256 MiB, guest VM on, productivity disk
+with VPC installed, `NS_PPC_LE_MODEL=munge`). After the ISI at `ee001b50`,
+the first LE fetch used `ee001b54`. The kernel regained its SDR1. The run
+recorded 39,571 LE DSIs and as many physical DSI entries, zero refused foreign
+vectors and zero alignment interrupts. A captured FreeDOS 1.2 floppy booted
+to setup. Returning to DOS and running `ver` printed FreeCOM 0.84-pre2 and
+returned to the prompt. This exercised floppy boot and command input.
+Hard disk installation and sustained workloads remain unmeasured.
+
 ## Unverified, unmeasured, limits
 
 - **UNVERIFIED on silicon:**
@@ -151,9 +163,9 @@ LE code under `stop`, because the fetch stop would have ended the run.
     `xori 7`, which is exact only for bytes.
   - 7450UM Rev 5, which could not be fetched: no LE-related HID bit was seen in Rev 3.1.
 - **UNMEASURED:**
-  - LE fetch on the XLATE and live real-mode bootstrap paths, and DSI delivery from LE code.
+  - LE fetch on the XLATE and live real-mode bootstrap paths.
   - MMIO from LE code.
-  - Alignment delivery and LE execution in a booted guest. These fixtures run without guest media.
+  - Alignment delivery in a booted guest. The synthetic fixtures run without guest media.
 - **Partial stores.** A doubleword-crossing split store that takes a DSI on its second page
   leaves the bytes before the fault stored. The restarted instruction stores them again.
 - **Performance.** LE throughput and the cost to BE execution are unmeasured. LE code
