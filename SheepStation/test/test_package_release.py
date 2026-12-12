@@ -378,6 +378,8 @@ class Licences(unittest.TestCase):
 
 
 MACHO_BYTES = b"\xcf\xfa\xed\xfe" + b"\0" * 28
+# #47: a release engine also carries the HTML simplifier pair (capability + one Auto marker).
+SIMPLIFY_MARKERS = pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[0]
 
 
 def make_tar(path: Path, entries: dict[str, bytes | str]) -> Path:
@@ -1302,7 +1304,7 @@ class CellarOverride(unittest.TestCase):
                                licence_name="COPYING", spdx="GPL-2.0-or-later AND LGPL-2.1-or-later")
         emu = self.tmp / "SheepShaver"
         emu.write_bytes(pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0"
-                        + pr.SHEEPSSL_AUTO_MARKERS[1])
+                        + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS)
         emu.chmod(0o755)
         unar = self.tmp / "unar"
         unar.write_bytes(MACHO_BYTES)
@@ -1382,6 +1384,12 @@ class SheepSSL(unittest.TestCase):
         self.assertIn(f'"{pr.SHEEPSSL_CAPABILITY.decode()}"', engine)
         self.assertIn('"NewSheep-Engine-SheepSSL-Auto/on"', engine)
         self.assertIn('"NewSheep-Engine-SheepSSL-Auto/off"', engine)
+        # #47: the simplifier pair is spelled the same in all three places.
+        self.assertIn(f'b"{pr.SHEEPSSL_SIMPLIFY_CAPABILITY.decode()}\\0"', rust)
+        self.assertIn('b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\\0"', rust)
+        self.assertIn(f'"{pr.SHEEPSSL_SIMPLIFY_CAPABILITY.decode()}"', engine)
+        for marker in pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS:
+            self.assertIn(f'"{marker[:-1].decode()}"', engine)
 
     def test_capability_detection(self):
         marked, plain = self.tmp / "marked", self.tmp / "plain"
@@ -1408,6 +1416,11 @@ class SheepSSL(unittest.TestCase):
             (pr.ENGINE_MARKER + b"1\0", "lacks the SheepSSL capability marker"),
             (pr.ENGINE_MARKER + b"1\0NewSheep-Engine-Capability/sheepssl/1\0", "lacks the SheepSSL capability marker"),
             (pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0", "SheepSSL Automatic-default marker"),
+            (pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0],
+             "lacks the HTML simplifier markers"),
+            (pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0]
+             + pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[1],
+             "Simplify-Auto/off; release builds ship the simplifier"),
         ]:
             emu.write_bytes(payload)
             err = []
@@ -1419,7 +1432,8 @@ class SheepSSL(unittest.TestCase):
                 rc = pr.main(["--emulator", str(emu), "--release-tag", f"{MAIN_TAG}"])
             self.assertEqual(rc, 2)
             self.assertIn(needle, "\n".join(err))
-            self.assertIn("build-release.sh" if "Automatic-default" in needle else "--with-sheepssl", "\n".join(err))
+            self.assertIn("build-release.sh" if "Automatic-default" in needle or "simplifier" in needle or "Simplify" in needle
+                          else "--with-sheepssl", "\n".join(err))
 
     def test_pins_are_read_from_the_build_script(self):
         sources = pr.sheepssl_sources()
@@ -1559,7 +1573,7 @@ class SheepSSL(unittest.TestCase):
         (app / "Contents" / "Frameworks").mkdir()
         engine = app / "Contents" / pr.HELPER_BINARY_REL
         engine.write_bytes(MACHO_BYTES + pr.ENGINE_MARKER + b"1\0"
-                           + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1])
+                           + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS)
         stage = self.tmp / "stage"
         self.staged_index()
         for bundle_path, source in pr.stage_sheepssl_licences(sources, tarballs, stage).items():
@@ -1599,10 +1613,24 @@ class SheepSSL(unittest.TestCase):
         self.assertIn("SheepSSL Automatic-default marker", problems())
         engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0")
         self.assertIn("SheepSSL Automatic-default marker", problems())
-        engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0])
+        engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0] + SIMPLIFY_MARKERS)
         self.assertEqual(problems(), "")
-        engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1])
+        engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS)
         self.assertEqual(problems(), "")
+        # #47: the simplifier pair is required too (capability plus exactly one Auto marker).
+        ssl = MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0]
+        for extra in (b"", pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[0],
+                      pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0",
+                      pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + b"".join(pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS)):
+            engine_path.write_bytes(ssl + extra)
+            self.assertIn("lacks the HTML simplifier markers", problems(), extra)
+        engine_path.write_bytes(ssl + pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[1])
+        self.assertEqual(pr.sheepssl_simplify_state(engine_path), "off")
+        # Release builds ship the simplifier on by default: an Auto/off engine is refused.
+        self.assertIn("Simplify-Auto/off; release builds ship", problems())
+        self.assertNotIn("lacks the HTML simplifier markers", problems())
+        engine_path.write_bytes(ssl + SIMPLIFY_MARKERS)
+        self.assertEqual(pr.sheepssl_simplify_state(engine_path), "on")
         dynamic = pr.MachO(["/opt/homebrew/opt/gnutls/lib/libgnutls.30.dylib"], None, [], "26.2")
         self.assertIn("libgnutls.30.dylib: SheepSSL's GnuTLS stack must be static",
                       problems(inspector=lambda p: dynamic))
@@ -1723,7 +1751,7 @@ class SourceOffer(unittest.TestCase):
         """Run main() up to the source-offer gate; staging is stubbed to stop right after it."""
         emu = Path(tempfile.mkdtemp()) / "SheepShaver"
         emu.write_bytes(pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0"
-                        + pr.SHEEPSSL_AUTO_MARKERS[1])
+                        + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS)
         out, err = [], []
         stop = pr.PackagingError("stopped after the source-offer gate")
         with patch.object(pr.sys, "platform", "darwin"), \
@@ -2283,7 +2311,7 @@ class Gplv2LicenceGuard(unittest.TestCase):
         helper_bin = contents / pr.HELPER_BINARY_REL
         helper_bin.write_bytes(
             MACHO_BYTES + pr.ENGINE_MARKER + b"1\0"
-            + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1]
+            + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS
         )
         helper_bin.chmod(0o755)
 

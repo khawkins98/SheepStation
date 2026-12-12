@@ -32,8 +32,27 @@ Tokens: the bridge logs only method, site and first path segment (fe07a5d4c), so
 carries the run token as its first segment (`/tok-<8 digits>/...`). The lane keeps default
 logging (no `NS_SHEEPSSL_LOG_URLS`), so it qualifies what users run.
 
+* simplify-state (bridge on): the one `[SHEEPSSL] html_simplify=` witness matches `--simplify`
+  (#47 slice 4): `default` (the lane's default: no pref, no env) -> `on source=default`, the
+  product default through the pref path; `off` (`--sheepssl_simplify off`: the per-Mac pref key, on the command line) ->
+  `off source=pref`; `on` (NS_SHEEPSSL_SIMPLIFY=1) -> `on source=env`.
+* simplified / view-original (`--simplify default|on`, #47 slices 3-4): the synthetic UTF-8 page
+  `/tok-<n>/simple` on the ok host must be rewritten (`html_simplify=rewritten ... link=1` on a
+  new connection), then the banner's View original link (clicked, found by colour; typed as a
+  recorded fallback) must fetch it unsimplified (`html_simplify=original`) without the marker
+  ever reaching the fixture.
+* unsimplified (`--simplify off`): the same page on a new connection with no `html_simplify=`
+  event at all.
+
 Bridge off: state=off, plain-http, and https-not-bridged (an https://example.com/ attempt
 gives zero `[SHEEPSSL] conn=` lines; a public host because the guest keeps 127.0.0.1 local).
+
+* images (simplifier on, #47 slice 5): the synthetic page `/tok-<n>/images` on the ok host
+  has a WebP-only `<img>` (`img/a.webp`, magenta), an extension-less URL answering image/webp
+  (`img/b`, cyan) and a WebP with alpha (`img/c.webp`, green). The bridge must convert the
+  first two to JPEG (`image_convert=rewritten from=webp to=jpeg`) and the third to PNG, and the
+  page window's crop must show the magenta and cyan blocks. The green (PNG with alpha) block is
+  informative only: it records how each browser draws transparency.
 
 Test-only loopback DNS remap (`sheepssl_test_dns_addr`): Open Transport answers
 127.0.0.1 itself ("connection was refused") without sending a SYN to slirp
@@ -193,11 +212,14 @@ def score_user_state(before: dict, after: dict) -> sx.Arm:
 
 # ---------------------------------------------------------------- arm plan
 
-def plan_arms(bridge: str, public: str) -> list[tuple[str, str, bool]]:
+def plan_arms(bridge: str, public: str, simplify: str = "default") -> list[tuple[str, str, bool]]:
     """(arm name, source, required) for the driven arms, in execution order.
 
     Bridge on: the local fixture arms are required (the anchor hook makes them decidable);
     public arms are optional extras. Bridge off: the plain control and https-not-bridged.
+    With the simplifier on (`--simplify default|on`, #47) the simplified page and its View
+    original link are added; with it off (`--simplify off`) the unsimplified page. All three
+    are on the local fixture.
     """
     if bridge == "off":
         return [("plain-http", "local", True), ("https-not-bridged", "local", True)]
@@ -206,6 +228,15 @@ def plan_arms(bridge: str, public: str) -> list[tuple[str, str, bool]]:
             ("expired", "local", True),
             ("wronghost", "local", True),
             ("untrusted", "local", True)]
+    if simplify in ("default", "on"):
+        # images (#47 slice 5: WebP/AVIF conversion rides on the simplifier's switch). Every arm
+        # on the ok host shares the token segment; each arm's connection window is bounded at
+        # both ends (conns_before/conns_after), so the order is free. It once mattered: with an
+        # open-ended window, the images page rewritten after View original read as "View
+        # original simplified anyway" (live sheepssl-922-20261212-021618).
+        arms += [("images", "local", True), ("simplified", "local", True), ("view-original", "local", True)]
+    else:
+        arms += [("unsimplified", "local", True)]
     if public == "on":
         arms += [(name, "public", False) for name in PUBLIC]
     return arms
@@ -638,6 +669,217 @@ def _local_url(names: fx.RunNames, arm: str) -> str:
     return f"https://{names.host(arm)}{names.path(arm)}"
 
 
+# ---------------------------------------------------------------- #47 simplifier arms
+
+def _conn_keys(runner) -> list[list[int]]:
+    """Bridge connections logged so far: a later arm counts only connections after these."""
+    return [list(k) for k in sx.parse(runner.log_text()).conns]
+
+
+def _page_window(snap: Optional[uidump.Snapshot]):
+    """The front page window (title_of's choice) as a uidump window, or None."""
+    title = title_of(snap)
+    return find_window(snap, title) if title else None
+
+
+def _guest_scale(snap: Optional[uidump.Snapshot], frame: Image.Image) -> float:
+    """Captured-frame pixels per guest pixel (1.0 unless the guest runs a smaller mode)."""
+    screen = snap.raw.get("screen") if snap is not None and isinstance(snap.raw, dict) else None
+    width = screen.get("width") if isinstance(screen, dict) else None
+    return frame.width / width if width else 1.0
+
+
+def _window_box(snap, win, frame: Image.Image) -> tuple[int, int, int, int]:
+    k = _guest_scale(snap, frame)
+    sb = win.struct_bounds
+    return (max(0, int(sb.left * k)), max(0, int(sb.top * k)),
+            min(frame.width, int(sb.right * k)), min(frame.height, int(sb.bottom * k)))
+
+
+def crop_window(artifacts: Path, frame_name: str, snap: Optional[uidump.Snapshot], out_name: str) -> Optional[str]:
+    """Save the front page window alone from a captured guest frame (no full-screen evidence)."""
+    win = _page_window(snap)
+    src = artifacts / frame_name
+    if win is None or not src.exists():
+        return None
+    with Image.open(src) as frame:
+        box = _window_box(snap, win, frame)
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return None
+        frame.crop(box).save(artifacts / out_name)
+    return out_name
+
+
+def _is_banner_grey(p) -> bool:
+    # The banner's bgcolor #e8e8e8 lands as (232,232,232) in both browsers' frames (measured
+    # live 2026-12-11, Navigator). Platinum window chrome is 221 or 238, outside this band.
+    return p[0] == p[1] == p[2] and 228 <= p[0] <= 236
+
+
+def _is_link_blue(p) -> bool:
+    return p[2] >= 150 and p[0] <= 100 and p[1] <= 100
+
+
+def find_link(frame: Image.Image, box: tuple[int, int, int, int]) -> Optional[tuple[int, int]]:
+    """Centre (frame pixels) of the blue link text on the simplifier banner inside `box`.
+
+    The banner is a full-width #e8e8e8 bar, so only rows where that grey covers at least 30% of
+    the box count, and only blue pixels with banner grey within 4 px beside them. That excludes
+    the browsers' toolbars and Navigator's floating Component Bar, whose blue icons sit on
+    Platinum grey (the first live run, which searched the yellow page's bounding box, clicked
+    Navigator's Home button). The fixture page has no link of its own. None when no banner row
+    or no blue text on it is found.
+    """
+    px = frame.convert("RGB").load()
+    left, top, right, bottom = box
+    need = max(1, int(0.3 * (right - left)))
+    blue = []
+    for y in range(top, bottom):
+        grey = [x for x in range(left, right) if _is_banner_grey(px[x, y])]
+        if len(grey) < need:
+            continue
+        for x in range(left, right):
+            if _is_link_blue(px[x, y]) and any(
+                    left <= x + d < right and _is_banner_grey(px[x + d, y]) for d in (-4, -3, -2, -1, 1, 2, 3, 4)):
+                blue.append((x, y))
+    if not blue:
+        return None
+    first = min(y for _x, y in blue)
+    line = [(x, y) for x, y in blue if y <= first + 12]
+    return ((min(x for x, _ in line) + max(x for x, _ in line)) // 2,
+            (min(y for _, y in line) + max(y for _, y in line)) // 2)
+
+
+def click_view_original(runner, vnc, artifacts: Path) -> dict:
+    """Click the banner's View original link, found by colour in the front page window."""
+    rec: dict = {"method": None}
+    snap = front(runner)
+    win = _page_window(snap)
+    frame_name = "simplified-link-probe.png"
+    if win is None or not nf.capture_evidence(vnc, artifacts, frame_name):
+        rec["stopped_at"] = "no page window or no frame"
+        return rec
+    with Image.open(artifacts / frame_name) as frame:
+        k = _guest_scale(snap, frame)
+        at = find_link(frame, _window_box(snap, win, frame))
+    if at is None:
+        rec["stopped_at"] = "no blue link on a banner row"
+        return rec
+    gx, gy = int(at[0] / k), int(at[1] / k)
+    rec.update(frame_point=list(at), guest_point=[gx, gy], method="click")
+    uidump.sync_guest_geometry(vnc, snap)
+    vnc.held_click(gx, gy, settle=1.0)
+    return rec
+
+
+def _drive_simplifier_arm(ctx: dict, name: str, args) -> dict:
+    runner, vnc, artifacts, names = ctx["runner"], ctx["vnc"], ctx["artifacts"], ctx["names"]
+    host, seg, title = names.host("ok"), names.segment(), fx.simple_title(names)
+    before = _conn_keys(runner)
+    want = "html_simplify=original" if name == "view-original" else "html_simplify=rewritten"
+
+    def seen(ev) -> bool:
+        keys = {tuple(k) for k in before}
+        return any(c.key not in keys and any(line.startswith(want) for line in c.lines)
+                   for c, r in ev.requests_for(host) if r.segment == seg)
+
+    def relayed(ev) -> bool:
+        # Off: no html_simplify line will ever come, so "done" is a new connection for the token
+        # that reached the upstream (as the positive arm's `bridged`); with the page's title on
+        # screen the response has been relayed. The scorer checks that it carried no event.
+        keys = {tuple(k) for k in before}
+        return any(c.key not in keys and (c.upstream or c.outcome)
+                   for c, r in ev.requests_for(host) if r.segment == seg)
+
+    if name == "unsimplified":
+        rec = visit(runner, vnc, artifacts, args.browser, f"https://{host}{fx.simple_path(names)}", name,
+                    done=relayed, titles=(title,), timeout=35)
+    elif name == "simplified":
+        rec = visit(runner, vnc, artifacts, args.browser, f"https://{host}{fx.simple_path(names)}", name,
+                    done=seen, titles=(title,), timeout=35)
+    else:
+        click = click_view_original(runner, vnc, artifacts)
+        rec = {"click": click, "title": None, "done": False}
+        if click.get("method") != "click":
+            # Fallback: type the link's URL. That still tests the marker, not the link.
+            rec["input"] = open_url(vnc, f"https://{host}{fx.simple_path(names)}?{sx.SIMPLIFY_ORIGINAL_MARKER}")
+            click["method"] = "typed"
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            time.sleep(2.0)
+            runner.verify(require_live=True)
+            rec["done"] = seen(sx.parse(runner.log_text()))
+            rec["title"] = front_title(runner)
+            if rec["done"] and rec["title"] is not None and sx.title_matches(rec["title"], title):
+                break
+        nf.capture_evidence(vnc, artifacts, f"{name}.png")
+    rec["conns_before"] = before
+    rec["window_png"] = crop_window(artifacts, f"{name}.png", front(runner), f"{name}-window.png")
+    return rec
+
+
+# ---------------------------------------------------------------- #47 slice 5 images arm
+
+def _is_colour(p, want: tuple[int, int, int]) -> bool:
+    # JPEG at quality 0.8 moves a flat colour by a few levels; 48 is far from every other colour
+    # on the white page and the platinum chrome.
+    return all(abs(int(a) - b) <= 48 for a, b in zip(p[:3], want))
+
+
+def count_image_pixels(crop: Path) -> dict:
+    """Pixels of each fixture image's colour in the page window's crop."""
+    counts = {name: 0 for name in fx.IMAGES}
+    with Image.open(crop) as im:
+        rgb = im.convert("RGB")
+        data = rgb.tobytes()
+    for i in range(0, len(data), 3):
+        p = data[i:i + 3]
+        for name, (_size, colour, _alpha) in fx.IMAGES.items():
+            if _is_colour(p, colour):
+                counts[name] += 1
+    return counts
+
+
+def images_expectation(scale: float) -> dict:
+    """What score_images expects per fixture image: the converted event's `in=` size and target
+    type, the opaque area in captured-frame pixels, and whether the arm requires it."""
+    out = {}
+    for name, ((w, h), _colour, alpha) in fx.IMAGES.items():
+        out[name] = {"in": f"{w}x{h}", "to": "png" if alpha else "jpeg",
+                     "expected_px": int(w * h * (0.5 if alpha else 1.0) * scale * scale), "required": not alpha}
+    return out
+
+
+def _drive_images_arm(ctx: dict, args) -> dict:
+    runner, vnc, artifacts, names = ctx["runner"], ctx["vnc"], ctx["artifacts"], ctx["names"]
+    host, seg, title = names.host("ok"), names.segment(), fx.images_title(names)
+    try:
+        for image in fx.IMAGES:
+            fx.image_bytes(image)
+    except fx.FixtureUnavailable as exc:
+        return {"skipped": str(exc)}
+    before = _conn_keys(runner)
+
+    def converted(ev) -> bool:
+        keys = {tuple(k) for k in before}
+        conns = {c.key: c for c, r in ev.requests_for(host) if r.segment == seg and c.key not in keys}
+        done = [line for c in conns.values() for line in c.lines if line.startswith("image_convert=")]
+        return len(done) >= len(fx.IMAGES)
+
+    rec = visit(runner, vnc, artifacts, args.browser, f"https://{host}{fx.images_path(names)}", "images",
+                done=converted, titles=(title,), timeout=45)
+    # The last image response can land just before the browser paints it.
+    time.sleep(3.0)
+    rec["conns_before"] = before
+    snap = front(runner)
+    if nf.capture_evidence(vnc, artifacts, "images.png"):
+        with Image.open(artifacts / "images.png") as frame:
+            rec["scale"] = _guest_scale(snap, frame)
+    rec["window_png"] = crop_window(artifacts, "images.png", snap, "images-window.png")
+    rec["pixels"] = count_image_pixels(artifacts / rec["window_png"]) if rec["window_png"] else None
+    return rec
+
+
 def _execute_arms(ctx: dict, plan: list, args) -> dict:
     """Drive every planned arm; return per-arm drive records (scored after shutdown)."""
     runner, vnc, artifacts, names = ctx["runner"], ctx["vnc"], ctx["artifacts"], ctx["names"]
@@ -647,7 +889,12 @@ def _execute_arms(ctx: dict, plan: list, args) -> dict:
         return lambda ev: any(c.upstream or (c.outcome or {}).get("outcome") for c, _ in ev.requests_for(host))
 
     for name, source, _required in plan:
-        if name == "plain-http":
+        if name in ("simplified", "view-original", "unsimplified"):
+            if ctx.get("tls") is None:
+                drives[name] = {"skipped": ctx.get("tls_unavailable", "fixture unavailable")}
+                continue
+            drives[name] = _drive_simplifier_arm(ctx, name, args)
+        elif name == "plain-http":
             url = f"http://10.0.2.2:{ctx['plain'].port}{ctx['plain'].path}"
             drives[name] = visit(runner, vnc, artifacts, args.browser, url, name,
                                  done=lambda _ev: bool(ctx["plain"].rows()), titles=(ctx["plain"].title,), timeout=30)
@@ -660,6 +907,11 @@ def _execute_arms(ctx: dict, plan: list, args) -> dict:
             drives[name]["attempted"] = drives[name]["input"].get("complete", False)
             # The pre-existing "no common encryption" / connection alert: dismiss with Return.
             vnc.key("return")
+        elif name == "images":
+            if ctx.get("tls") is None:
+                drives[name] = {"skipped": ctx.get("tls_unavailable", "fixture unavailable")}
+                continue
+            drives[name] = _drive_images_arm(ctx, args)
         elif source == "local":
             arm = "ok" if name == "positive" else name
             if ctx.get("tls") is None:
@@ -673,6 +925,10 @@ def _execute_arms(ctx: dict, plan: list, args) -> dict:
             url = f"https://{host}{names.segment()}/"
             drives[name] = visit(runner, vnc, artifacts, args.browser, url, name, done=bridged(host),
                                  titles=("Example Domain", sx.ERROR_TITLE_TRUST, sx.ERROR_TITLE_IO), timeout=40)
+        # The arm's window ends here: connections logged after this belong to later arms (#47
+        # slice 5 review). Scored arms read it through conns_after.
+        if isinstance(drives.get(name), dict) and "skipped" not in drives[name]:
+            drives[name]["conns_after"] = _conn_keys(runner)
     return drives
 
 
@@ -681,17 +937,40 @@ def score_all(log: str, ctx: dict, plan: list, drives: dict, args) -> list[sx.Ar
     names: fx.RunNames = ctx["names"]
     arms = [sx.score_state(ev, expect_on=args.bridge == "on")]
     if args.bridge == "on":
+        arms.append(sx.score_simplify_state(ev, expect=getattr(args, "simplify", "default")))
         arms.append(sx.score_test_anchors(ev, ctx.get("ca_sha256")))
         arms.append(sx.score_ca_served(ev, ctx.get("ca_flow", {}), browser=args.browser))
     tls_rows = ctx["tls"].rows() if ctx.get("tls") else None
     for name, source, required in plan:
         d = drives.get(name, {})
         title = d.get("title")
-        if name == "plain-http":
+        if name in ("simplified", "view-original", "unsimplified"):
+            host, path = names.host("ok"), fx.simple_path(names)
+            common = dict(host=host, path=path, title=title, expected_title=fx.simple_title(names),
+                          fixture_rows=tls_rows, conns_before=d.get("conns_before", []),
+                          conns_after=d.get("conns_after"))
+            if "skipped" in d:
+                arm = sx.Arm(name, sx.UNMEASURED, d["skipped"], "local", required)
+            elif name == "simplified":
+                arm = sx.score_simplified(ev, **common)
+            elif name == "unsimplified":
+                arm = sx.score_unsimplified(ev, **common)
+            else:
+                arm = sx.score_view_original(ev, **common, method=(d.get("click") or {}).get("method") or "none")
+        elif name == "plain-http":
             arm = sx.score_plain(ev, fixture_rows=ctx["plain"].rows(), host_port=f"10.0.2.2:{ctx['plain'].port}",
                                  path=ctx["plain"].path, expected_title=ctx["plain"].title, title=title)
         elif name == "https-not-bridged":
             arm = sx.score_https_not_bridged(ev, host=names.host("ok"), attempted=bool(d.get("attempted")))
+        elif name == "images":
+            if "skipped" in d:
+                arm = sx.Arm(name, sx.UNMEASURED, d["skipped"], "local", required)
+            else:
+                arm = sx.score_images(ev, host=names.host("ok"), path=fx.images_path(names), title=title,
+                                      expected_title=fx.images_title(names), fixture_rows=tls_rows,
+                                      conns_before=d.get("conns_before", []), conns_after=d.get("conns_after"),
+                                      pixels=d.get("pixels"),
+                                      images=images_expectation(d.get("scale", 1.0)))
         elif source == "local":
             key = "ok" if name == "positive" else name
             common = dict(name=name, host=names.host(key), path=names.path(key), title=title,
@@ -719,7 +998,7 @@ def run(args) -> int:
     artifacts = args.artifact_dir.resolve()
     artifacts.mkdir(parents=True, exist_ok=False)
     result: dict = {"schema_version": 1, "verdict": "UNMEASURED", "profile": PROFILE, "browser": args.browser,
-                    "bridge": args.bridge, "arm": "v02.28 x default VM policy (#3451) x private disk-apps-922 clone",
+                    "bridge": args.bridge, "simplify": args.simplify, "arm": "v02.28 x default VM policy (#3451) x private disk-apps-922 clone",
                     "argv": sys.argv, "refusals": [], "arms": []}
     arms: list[sx.Arm] = []
     runner = vnc = monitor = None
@@ -733,7 +1012,7 @@ def run(args) -> int:
     names = fx.RunNames(fx.new_token())
     ctx: dict = {"artifacts": artifacts, "names": names}
     result.update(token=names.token, state_dir=str(state_dir))
-    plan = plan_arms(args.bridge, args.public)
+    plan = plan_arms(args.bridge, args.public, args.simplify)
     with ExitStack() as stack:
         try:
             result["admission"] = nf._shared_boot_admission()
@@ -764,6 +1043,8 @@ def run(args) -> int:
                     result["tls_fixture"] = {"port": tls.port, "bind_errors": tls.bind_errors}
                     # f2495cb41: trusted for .localhost upstreams only, in this process only.
                     env["NS_SHEEPSSL_TEST_ANCHORS"] = str(pki.ca_pem)
+                    if args.simplify == "on":
+                        env["NS_SHEEPSSL_SIMPLIFY"] = "1"
                     ctx["ca_sha256"] = pki.ca_sha256
                 except fx.FixtureUnavailable as exc:
                     # Without the fixture there is no anchor and no required local arm, so a
@@ -775,6 +1056,12 @@ def run(args) -> int:
                                         "--interval", "5", "--duration", str(BOOT_TIMEOUT_S)])
             emulator_args = ("--mousebus", "adb", "--noclipboard", "true", "--sheepssl", args.bridge,
                              "--host_domain", "localhost")
+            if args.simplify == "off":
+                # #47 slice 4: Off goes through the same pref key Mac Settings writes
+                # (`sheepssl_simplify`), here given on the command line; the app's own writer is
+                # covered by its Rust tests and the set-sheepssl-simplify acceptance verb, not by
+                # this lane. `default` sets neither pref nor env, so it measures the default.
+                emulator_args += ("--sheepssl_simplify", "off")
             runner = SlotRunner(media, artifacts / "ui", args.slot, profile=PROFILE, extra_env=env,
                                 emulator_args=emulator_args, timeout=BOOT_TIMEOUT_S, slot_exclusive=False,
                                 functional_admission=result["admission"].get("mode") == "exclusive",
@@ -890,7 +1177,7 @@ def run(args) -> int:
     nf.save_json(artifacts / "result.json", result)
     print(sx.verdict_line(verdict, browser=args.browser, bridge=args.bridge, trust=trust, arms=arms,
                           artifacts=str(artifacts),
-                          extra=f"vm={(result.get('vm') or {}).get('label', 'vm-unmeasured')}"), flush=True)
+                          extra=f"simplify={args.simplify} vm={(result.get('vm') or {}).get('label', 'vm-unmeasured')}"), flush=True)
     return 0 if verdict == "PASS" else 1 if verdict == "FAIL" else 4
 
 
@@ -901,6 +1188,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="pin the sheepssl pref (--sheepssl on|off); the default flip never changes the arm")
     ap.add_argument("--public", choices=("on", "off"), default="on",
                     help="optional public extras (example.com, badssl.com); never required")
+    ap.add_argument("--simplify", choices=("default", "on", "off"), default="default",
+                    help="#47 (bridge on only): default = no pref, no env (the product default, on); "
+                         "off = the per-Mac pref key on the command line, --sheepssl_simplify off; on = NS_SHEEPSSL_SIMPLIFY=1. "
+                         "default/on add the simplified and View original arms, off the unsimplified arm")
     ap.add_argument("--system", type=Path, help=f"installed 9.2.2 disk (default: asset {DISK_ASSET})")
     ap.add_argument("--slot", type=int, default=5, choices=range(8),
                     help="slot (default 5; net-fetch uses 6, apps lanes 3)")
@@ -912,9 +1203,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.simplify != "default" and args.bridge != "on":
+        parser.error(f"--simplify {args.simplify} needs --bridge on")
     if args.plan:
-        print(json.dumps({"trust": trust_label(args.bridge), "arms": plan_arms(args.bridge, args.public)}))
+        print(json.dumps({"trust": trust_label(args.bridge),
+                          "arms": plan_arms(args.bridge, args.public, args.simplify)}))
         return 0
     return run(args)
 

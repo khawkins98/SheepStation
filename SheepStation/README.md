@@ -464,6 +464,13 @@ unavailable. Each browser needs the SheepStation certificate installed once, fro
 Tools** (see [Guest Tools](#guest-tools)). Setup, limits and troubleshooting are in the handbook's
 [Secure websites (SheepSSL)](../SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
 
+**Simplify modern web pages**, just under it ([#47](https://github.com/khawkins98/SheepStation/issues/47)),
+rewrites secure pages into plain HTML those browsers can show, with a "Simplified by SheepStation ·
+View original" line at the top of each. It is per Mac: **Automatic** (on, the default), **On** or
+**Off**, takes effect at the next start, and is greyed out while SheepSSL is off for that Mac. It is
+best effort and not a safety filter; see
+[Simplified pages](../SheepShaver/docs/USER-HANDBOOK.md#simplified-pages).
+
 ### Graphics adapters and input
 
 - **NewWorld Display adapters (`Mac Settings → Display`):** Three mutually exclusive options:

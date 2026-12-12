@@ -188,6 +188,7 @@ describe("disclosure inventory", () => {
         "network:setting-printer_dir",
         "network:setting-printer_open_preview",
         "network:setting-sheepssl",
+        "network:setting-sheepssl-simplify",
         "network:setting-vncport",
         "network:setting-vncserver",
         "pram:setting-native-nvram",

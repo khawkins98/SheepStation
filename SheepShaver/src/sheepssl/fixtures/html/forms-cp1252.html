@@ -1,0 +1,24 @@
+<HTML>
+<HEAD>
+<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=windows-1252">
+<TITLE>Parish newsletter sign-up</TITLE>
+</HEAD>
+<BODY BGCOLOR="#FFFFFF" onLoad="init()">
+<H1>Parish newsletter sign-up</H1>
+<P>“Join the list” – it is free — and we post twice a month…</P>
+<FORM ACTION="/subscribe" METHOD="post" onsubmit="return check(this)" novalidate>
+<FIELDSET><LEGEND>Your details</LEGEND>
+<LABEL FOR="n">Name</LABEL> <INPUT TYPE="text" ID="n" NAME="name" VALUE="René Dupont" required autocomplete="name" placeholder="Full name"><BR/>
+<LABEL FOR="e">Email</LABEL> <INPUT type=email id=e name=email placeholder='you@example.org' required /><BR />
+<INPUT type="search" name="q" value="café “opening”">
+<SELECT name="village"><OPTION value="a">Ashby</OPTION><OPTION value="b" selected>Bôrdeaux-on-Sea</OPTION></SELECT>
+<TEXTAREA name="msg" rows="4" cols="40">Notes – keep this <b>literal</b>
+second line</TEXTAREA>
+<INPUT type="checkbox" name="ok" checked> I agree
+<BUTTON type="submit" onclick="track()">Subscribe</BUTTON>
+<INPUT type="submit" value="Send ®">
+</FIELDSET>
+</FORM>
+<P>Price: £5 per year.</P>
+</BODY>
+</HTML>

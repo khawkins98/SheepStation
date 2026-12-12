@@ -182,6 +182,22 @@ extern "C" __attribute__((used)) const char ns_sheepssl_auto_marker[] =
 #else
 	"NewSheep-Engine-SheepSSL-Auto/off";
 #endif
+/*
+ *  The HTML simplifier's pair (#47). The capability says the engine reads the per-Mac
+ *  `sheepssl_simplify` pref (contract 1: the tri-state `on|off|auto` string pref, unset = auto),
+ *  so Mac Settings can grey "Simplify modern web pages" on engines that predate it; the Auto
+ *  marker is derived from SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON exactly as above. A separate
+ *  marker, not a bump of the `sheepssl` contract, so engines and apps that only know `sheepssl/2`
+ *  keep working unchanged.
+ */
+extern "C" __attribute__((used)) const char ns_sheepssl_simplify_capability_marker[] =
+	"NewSheep-Engine-Capability/sheepssl-simplify/1";
+extern "C" __attribute__((used)) const char ns_sheepssl_simplify_auto_marker[] =
+#if SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON
+	"NewSheep-Engine-SheepSSL-Simplify-Auto/on";
+#else
+	"NewSheep-Engine-SheepSSL-Simplify-Auto/off";
+#endif
 #endif
 
 /*

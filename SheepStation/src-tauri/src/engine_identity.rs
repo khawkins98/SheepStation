@@ -104,6 +104,18 @@ pub fn sheepssl_automatic_on(bytes: &[u8]) -> bool {
     find(bytes, SHEEPSSL_AUTO_ON_MARKER).is_some()
 }
 
+/// The HTML simplifier's capability marker (#47): the engine reads the per-Mac
+/// `sheepssl_simplify` pref (`on|off|auto`, unset = auto). Defined next to the SheepSSL marker
+/// under `ENABLE_SHEEPSSL` in `user_strings_unix.cpp`. A separate marker rather than a bump of
+/// the `sheepssl` contract, so engines and apps that know only `sheepssl/2` are unaffected. Its
+/// `/` after `sheepssl` differs from this marker's `-`, so `SHEEPSSL_CAPABILITY_PREFIX` never
+/// matches it. Requires the NUL: a later `/10` must not read as `/1`.
+pub const SHEEPSSL_SIMPLIFY_CAPABILITY: &[u8] = b"NewSheep-Engine-Capability/sheepssl-simplify/1\0";
+
+/// What Automatic means for the simplifier in this engine, derived from
+/// `SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON` in `sheepssl.h`. Present => on; absent => off.
+pub const SHEEPSSL_SIMPLIFY_AUTO_ON_MARKER: &[u8] = b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\0";
+
 /// The SheepSSL marker's contract number, or `None` when the bytes carry no marker.
 pub fn sheepssl_contract(bytes: &[u8]) -> Option<u32> {
     let mut rest = bytes;
@@ -151,6 +163,10 @@ pub struct SheepSslSupport {
     pub contract: Option<u32>,
     /// Automatic means on in this engine. Only meaningful with a contract.
     pub automatic_on: bool,
+    /// The engine reads the `sheepssl_simplify` pref (#47). Only with a SheepSSL contract.
+    pub simplify: bool,
+    /// Automatic means the simplifier is on in this engine. Only meaningful with `simplify`.
+    pub simplify_automatic_on: bool,
 }
 
 /// Identity, SheepSSL support, and PDF printer capability from ONE read of the engine file.
@@ -159,8 +175,11 @@ pub fn scan_with_printer(path: &Path) -> (EngineIdentity, SheepSslSupport, Optio
         Ok(bytes) => {
             let contract = sheepssl_contract(&bytes);
             let automatic_on = contract.is_some() && sheepssl_automatic_on(&bytes);
+            let simplify = contract.is_some() && find(&bytes, SHEEPSSL_SIMPLIFY_CAPABILITY).is_some();
+            let simplify_automatic_on = simplify && find(&bytes, SHEEPSSL_SIMPLIFY_AUTO_ON_MARKER).is_some();
             let printer = printer_contract(&bytes);
-            (identify_bytes(&bytes), SheepSslSupport { contract, automatic_on }, printer)
+            let support = SheepSslSupport { contract, automatic_on, simplify, simplify_automatic_on };
+            (identify_bytes(&bytes), support, printer)
         }
         Err(error) => (EngineIdentity::Unreadable(error.to_string()), SheepSslSupport::default(), None),
     }
@@ -287,13 +306,32 @@ mod tests {
         std::fs::write(&auto_on, b"NewSheep-Engine-Capability/sheepssl/2\0NewSheep-Engine-SheepSSL-Auto/on\0").unwrap();
         std::fs::write(&auto_off, b"NewSheep-Engine-Capability/sheepssl/2\0NewSheep-Engine-SheepSSL-Auto/off\0").unwrap();
         std::fs::write(&orphan, b"NewSheep-Engine-SheepSSL-Auto/on\0").unwrap();
-        let support = |contract, automatic_on| SheepSslSupport { contract, automatic_on };
+        let support = |contract, automatic_on| SheepSslSupport { contract, automatic_on, ..Default::default() };
         assert_eq!(scan(&with), (EngineIdentity::NewSheep { contract: 1 }, support(Some(1), false)));
         assert_eq!(scan(&without), (EngineIdentity::NewSheep { contract: 1 }, support(None, false)));
         assert_eq!(scan(&auto_on).1, support(Some(2), true));
         assert_eq!(scan(&auto_off).1, support(Some(2), false));
         assert_eq!(scan(&orphan).1, support(None, false));
         assert!(matches!(scan(&dir.join("missing")), (EngineIdentity::Unreadable(_), s) if s == support(None, false)));
+        // #47: the simplifier pair, read only alongside a SheepSSL contract.
+        let ssl = b"NewSheep-Engine-Capability/sheepssl/2\0NewSheep-Engine-SheepSSL-Auto/on\0".to_vec();
+        let write = |name: &str, extra: &[u8], with_ssl: bool| {
+            let path = dir.join(name);
+            let mut bytes = if with_ssl { ssl.clone() } else { Vec::new() };
+            bytes.extend_from_slice(extra);
+            std::fs::write(&path, bytes).unwrap();
+            scan(&path).1
+        };
+        let simp = |auto_on| SheepSslSupport { contract: Some(2), automatic_on: true, simplify: true, simplify_automatic_on: auto_on };
+        let cap = b"NewSheep-Engine-Capability/sheepssl-simplify/1\0";
+        assert_eq!(write("s-on", &[&cap[..], b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\0"].concat(), true), simp(true));
+        assert_eq!(write("s-off", &[&cap[..], b"NewSheep-Engine-SheepSSL-Simplify-Auto/off\0"].concat(), true), simp(false));
+        assert_eq!(write("s-none", b"", true), support(Some(2), true), "pre-#47 engine: no simplifier");
+        assert_eq!(write("s-auto-only", b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\0", true), support(Some(2), true));
+        assert_eq!(write("s-no-ssl", &[&cap[..], b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\0"].concat(), false), support(None, false));
+        assert_eq!(write("s-bumped", b"NewSheep-Engine-Capability/sheepssl-simplify/10\0", true), support(Some(2), true));
+        // The simplifier marker never reads as the SheepSSL contract.
+        assert_eq!(sheepssl_contract(cap), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
