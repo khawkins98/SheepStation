@@ -12,7 +12,7 @@ static Rect canvas, content;
 static const char *failure;
 static char request[64], line[8212];
 static size_t sent, used;
-static UInt32 started;
+static unsigned stalledPolls;
 
 static Scene *lookup(WindowPtr w)
 {
@@ -57,7 +57,7 @@ static void submit(Scene *s, const char *verb, int x, int y)
     sprintf(request, "UC %d %s %d %d\n", s == scenes ? 1 : 2, verb, x, y);
     sent = used = 0;
     pending = s;
-    started = TickCount();
+    stalledPolls = 0;
     refresh(s);
 }
 
@@ -74,17 +74,19 @@ static void stop(const char *reason)
 static void pump(void)
 {
     if (failure) return;
-    if (pending && TickCount() - started > 60 * 30u) {
-        stop("Timed out");
-        return;
-    }
     for (int calls = 0; calls < 96; ++calls) {
         UInt32 regs[4];
         int writing = pending && request[sent];
         int n = transfer(regs, writing ? request + sent : NULL,
                          writing ? strlen(request + sent) : 0);
         if (n < 0) { stop("Disconnected"); return; }
-        if (!n) return;
+        /* Menu tracking and window dragging suspend the event loop.
+         * Count unsuccessful attempts, never time spent away from it. */
+        if (!n) {
+            if (pending && ++stalledPolls >= 1800) stop("Timed out");
+            return;
+        }
+        stalledPolls = 0;
         if (writing) {
             sent += n;
             continue;
@@ -118,7 +120,8 @@ static void menus(void)
 {
     Scene *s = lookup(FrontWindow());
     int idle = s && !failure && !pending;
-    enable(129, 1, s != NULL);
+    enable(129, 1, s != NULL && !pending);
+    enable(129, 3, !pending);
     enable(130, 1, idle && s->frame.undo);
     enable(131, 0, idle);
     CheckItem(GetMenuHandle(131), 2, s && s->frame.inverted);
@@ -142,6 +145,9 @@ static void choose(long cmd)
         }
         break;
     case 129:
+        /* Finish consuming the reply so a subsequent launch cannot
+         * inherit the tail of a frame, even after the last window hides. */
+        if (pending) break;
         if (item == 1 && s) HideWindow(s->window);
         if (item == 3) quit = 1;
         break;
@@ -175,7 +181,7 @@ static void mouse(EventRecord *e)
     case inSysWindow: SystemClick(e, w); break;
     case inDrag: DragWindow(w, p, &qd.screenBits.bounds); break;
     case inGoAway:
-        if (TrackGoAway(w, p)) HideWindow(w);
+        if (!pending && TrackGoAway(w, p)) HideWindow(w);
         break;
     case inContent:
         if (FrontWindow() != w) SelectWindow(w);

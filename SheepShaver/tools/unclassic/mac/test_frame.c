@@ -1,5 +1,8 @@
 /* cc -std=c11 -Wall -Werror test_frame.c frame.c -o /tmp/test_frame */
 #include "frame.h"
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <string.h>
 
