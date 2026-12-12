@@ -541,7 +541,10 @@ static void test_system_alternate_cause_and_msr_matrix()
 				 * separate success-only bootstrap contract below. */
 				const uint32_t interrupted_msr = msrs[m] | 0x20u;
 				g_cpu.state.msr = interrupted_msr;
-				const InstructionFetchRequest r = request(g_cpu.pc);
+				/* G4 LE swaps word lanes for the fetch. Keep the saved PC
+				 * architectural for the SRR0 and rfi checks below. */
+				const uint32_t ea = g_cpu.pc ^ ((interrupted_msr & 1u) ? 4u : 0u);
+				const InstructionFetchRequest r = request(ea);
 				g_transaction_result = fault_result(r, causes[c]);
 				const GuestDataMmuCpuSnapshot before = g_cpu;
 				const GuestIsiLiveOutcome result = guest_isi_live_execute(r);
@@ -668,8 +671,8 @@ static void test_preflight_negatives()
 static void test_request_mismatch()
 {
 	reset_fixture();
-	InstructionFetchRequest invalid[7];
-	for (unsigned i = 0; i < 7; ++i)
+	InstructionFetchRequest invalid[8];
+	for (unsigned i = 0; i < 8; ++i)
 		invalid[i] = request(g_cpu.pc);
 	invalid[0] = request(g_cpu.pc + 4u);
 	invalid[1].source = GuestAddress::claim_machine_physical(
@@ -680,8 +683,10 @@ static void test_request_mismatch()
 	invalid[4].width = 8;
 	invalid[5].byte_order = GuestByteOrder::LittleEndian;
 	invalid[6] = request(g_cpu.pc + 2u);
-	for (unsigned i = 0; i < 7; ++i) {
+	for (unsigned i = 0; i < 8; ++i) {
 		reset_fixture();
+		/* The unmodified PC in the last request must fail before PTE R. */
+		if (i == 7) g_cpu.state.msr |= 1u;
 		const GuestIsiLiveOutcome result = guest_isi_live_execute(invalid[i]);
 		CHECK(result.status() == GuestIsiLiveOutcomeStatus::PreflightRejected);
 		CHECK(result.reject_cause() == GuestIsiLiveRejectCause::RequestMismatch);
