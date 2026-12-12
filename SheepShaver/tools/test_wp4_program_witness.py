@@ -55,6 +55,11 @@ class ProgramWitness(unittest.TestCase):
         assert 'core().stop("execution-scope-change")' in function(cpu,'static void guest_data_mmu_advance_scope_serial(')
         cls.template=r'''
 #define SHEEPSHAVER 1
+// NS_EXC_RING is observation-only and default off; the extracted applier and DEC
+// slices name its hooks, which compile to nothing here (as in the wp3-stage3 fixture).
+#define NS_EXC_RING_APPLY(regs, plan, kind, site) do { } while (0)
+#define NS_EXC_RING_HINT(v) do { } while (0)
+#define NS_EXC_RING_DIRECT(regs, plan, vec, site) do { } while (0)
 #include "wp4_program_witness.h"
 #include "wp4_dec_frame.h"
 #include "ns_wp4_program_exc.h"
