@@ -53,6 +53,12 @@ int sheepssl_route_decide(int enabled, uint32_t faddr, uint16_t fport,
  * builds without SheepSSL never see it and stay off. sheepssl-unit-test checks
  * that it stays 1 and inside ENABLE_SHEEPSSL. */
 #define SHEEPSSL_PRODUCT_DEFAULT_ON 1
+/* What `sheepssl_simplify auto` (and an unset pref) means while the bridge
+ * runs: the #47 HTML simplifier is on by default (maintainer decision,
+ * 2026-12-11). Flipping it changes this line and the static
+ * NewSheep-Engine-SheepSSL-Simplify-Auto marker together; sheepssl-unit-test
+ * checks that it stays 1 and inside ENABLE_SHEEPSSL. */
+#define SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON 1
 
 /* Runtime (sheepssl_bridge.cpp). Safe to call when SheepSSL is off. */
 int sheepssl_route(uint32_t faddr, uint16_t fport, uint32_t special_addr,

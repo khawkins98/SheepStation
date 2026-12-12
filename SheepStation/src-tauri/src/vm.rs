@@ -1419,6 +1419,7 @@ const NEWWORLD_USER_PREF_DEFAULTS: &[(&str, &str)] = &[
     ("extfs", "false"),
     // SheepSSL is deliberately NOT here (#3757): an absent key is the user's "Automatic" choice,
     // which must stay distinguishable from an explicit Off so a later default change reaches it.
+    // The same holds for `sheepssl_simplify` (#47).
 ];
 
 /// The per-Mac SheepSSL pref key (#3725).
@@ -1454,6 +1455,30 @@ pub fn apply_sheepssl_choice(pf: &mut crate::prefs::PrefsFile, value: &str) {
         SheepSslChoice::Automatic => {}
         SheepSslChoice::On => pf.set(SHEEPSSL_PREF, "on"),
         SheepSslChoice::Off => pf.set(SHEEPSSL_PREF, "off"),
+    }
+}
+
+/// The per-Mac HTML simplifier pref key (#47): "Simplify modern web pages" under SheepSSL.
+/// Stored exactly like `sheepssl`: Automatic is NO key (the engine's
+/// `SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON`, on since #47 slice 4, then decides), On/Off are
+/// `sheepssl_simplify on|off`. Read by the engine at start-up only while SheepSSL runs.
+pub const SHEEPSSL_SIMPLIFY_PREF: &str = "sheepssl_simplify";
+
+/// Parse a simplifier choice from Mac Settings or the acceptance seam: the same three app words
+/// as SheepSSL.
+pub fn parse_sheepssl_simplify_choice(value: &str) -> Result<SheepSslChoice, String> {
+    parse_sheepssl_choice(value).map_err(|_| "Simplify modern web pages must be 'auto', 'on' or 'off'.".into())
+}
+
+/// Write a simplifier choice: `on`/`off` lines for an explicit choice, no key for Automatic.
+/// Earlier lines are replaced; unknown values are ignored (callers validate first).
+pub fn apply_sheepssl_simplify_choice(pf: &mut crate::prefs::PrefsFile, value: &str) {
+    let Ok(choice) = parse_sheepssl_simplify_choice(value) else { return };
+    pf.remove_all(SHEEPSSL_SIMPLIFY_PREF);
+    match choice {
+        SheepSslChoice::Automatic => {}
+        SheepSslChoice::On => pf.set(SHEEPSSL_SIMPLIFY_PREF, "on"),
+        SheepSslChoice::Off => pf.set(SHEEPSSL_SIMPLIFY_PREF, "off"),
     }
 }
 
@@ -9688,6 +9713,31 @@ mod tests {
                 assert_eq!(pf.get_all("sheepssl"), vec![choice], "ether {ether:?}");
                 assert_eq!(pf.get("ethernet_adapter"), Some("host-call"), "ether {ether:?}");
             }
+        }
+    }
+
+    #[test]
+    fn sheepssl_simplify_stores_three_choices_and_is_never_backfilled() {
+        // #47: Automatic is no key, so the engine's product default (on) reaches every Mac that
+        // never chose; normalization neither adds nor rewrites it.
+        let mut pf = crate::prefs::PrefsFile::parse("machine newworld\nether slirp\n");
+        normalize_newworld_prefs(&mut pf);
+        assert_eq!(pf.get(SHEEPSSL_SIMPLIFY_PREF), None);
+        for (value, stored) in [("on", Some("on")), ("off", Some("off")), ("auto", None)] {
+            let mut pf = crate::prefs::PrefsFile::parse(
+                "machine newworld\nsheepssl_simplify on\nsheepssl_simplify off\nsheepssl on\n",
+            );
+            apply_sheepssl_simplify_choice(&mut pf, value);
+            normalize_newworld_prefs(&mut pf);
+            let pf = crate::prefs::PrefsFile::parse(&pf.serialize());
+            assert_eq!(pf.get_all(SHEEPSSL_SIMPLIFY_PREF), stored.into_iter().collect::<Vec<_>>(), "{value}");
+            assert_eq!(pf.get_all(SHEEPSSL_PREF), vec!["on"], "the SheepSSL choice is separate");
+        }
+        for bad in ["", "true", "false", "yes", "Auto", "simplified"] {
+            assert!(parse_sheepssl_simplify_choice(bad).unwrap_err().contains("Simplify modern web pages"), "{bad:?}");
+            let mut pf = crate::prefs::PrefsFile::parse("sheepssl_simplify off\n");
+            apply_sheepssl_simplify_choice(&mut pf, bad);
+            assert_eq!(pf.get_all(SHEEPSSL_SIMPLIFY_PREF), vec!["off"], "{bad:?} must not clear a choice");
         }
     }
 
