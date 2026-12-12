@@ -1,0 +1,66 @@
+# Unclassic
+
+Unclassic is a local Reverse Classic experiment. An application running inside Mac OS 9 presents interactive windows backed by a second, diskless ARM64 Linux VM. Both VMs run on the same Apple silicon Mac. All software in the classic guest shares access to the experimental bridge. Use disposable media and no secrets.
+
+## Try it
+
+Run from the root of a fresh macOS SheepStation build using the product profile. The launcher expects Python 3.11+, hfsutils, Homebrew QEMU with HVF, Go and the Retro68 PPC tools with Multiversal Interfaces. The system disk must be an offline, installed 9.2.2 ATA/APM image on an APFS volume supporting clone copies to the temporary directory. The launcher never mounts it. It makes a new copy and a private HFS exchange volume on every run. Do not select a disk in use by another session.
+
+Obtain the [Alpine 3.25.0 aarch64 virt ISO](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/) and verify its detached signature against [Alpine's signing key](https://alpinelinux.org/downloads/). The launcher also checks the kernel, initramfs and optional ISO against fixed SHA-256 digests. Keep all media and generated artifacts outside git. Set SYSTEM, ISO, RETRO68 (the installed toolchain prefix) and LAB (private build directory) to absolute paths. Use a short path for LAB.
+
+```bash
+umask 077
+mkdir -p "$LAB"
+bsdtar -xf "$ISO" -C "$LAB" boot/vmlinuz-virt boot/initramfs-virt
+tools=SheepShaver/tools/unclassic
+cmake -S "$tools/mac" -B "$LAB/mac" \
+  -DCMAKE_TOOLCHAIN_FILE="$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake"
+cmake --build "$LAB/mac"
+"$tools/check.sh"
+python3 "$tools/run.py" --system "$SYSTEM" --boot "$LAB/boot" --mac-build "$LAB/mac"
+```
+
+Open **Gallery** on the Finder desktop and double-click its application. The launcher takes a shared boot lease and a GUI lease for interactive use. The default timeout is 15 minutes. Shut down the Mac or press Control-C in the launching terminal. Changes to both guests are discarded. The optional `--vnc` mode uses the slot's local test display instead of the interactive GUI. The Mac retains product NAT, disables clipboard sharing and leaves ExtFS off. Linux has no NIC, shared folder, QEMU monitor or writable drive.
+
+| Mode | Guest app | What to try |
+|---|---|---|
+| Default | Unclassic | Switch between Sunrise and Orbit with Command-1 and Command-2. Open Scene in each, advance the picture, invert it, click to stamp a star and undo with Command-Z. Restore Original appears after an edit. |
+| `--terminal --live "$ISO"` | UnclassicTTY | Log in as root on the isolated Alpine live console. Try `uname -m`, `uptime` and `expr 52 - 17`. |
+| `--terminal` | UnclassicTTY | Minimal initramfs with a PID 1 shell and no job control. Try `busybox uname -m`. |
+
+The terminal is a fixed 80 × 24 ASCII grid with basic CSI support. Command-K resets the screen parser. OSC strings and unsupported escape commands are ignored. Quitting the terminal retires the Linux connection. A new boot is required to start another terminal.
+
+## Wayland calculator
+
+This separate demo runs the stock Alpine galculator executable on a private Sway output. Build the two extra archives into a new directory. Package preparation downloads from Alpine on the host. It boots Linux twice to resolve and verify the signed packages offline. The package indexes can change. Keep the resolved package list and SHA-256 of your working tar.
+
+```bash
+mkdir -p "$LAB/calc"
+python3 "$tools/alpine/stage.py" --boot "$LAB/boot" --live "$ISO" --out "$LAB/calc/repo.tar"
+"$tools/waylinux/build.sh" "$LAB/calc/helper.tar"
+python3 "$tools/run.py" --system "$SYSTEM" --boot "$LAB/boot" --mac-build "$LAB/mac" \
+  --wayland "$LAB/calc" --live "$ISO"
+```
+
+Open Gallery and double-click **UnclassicCalc**. Try `7x6` and Return, Command-K to clear, and `12.5/5` and Return. Click individual calculator buttons. Command-R requests a complete repaint. The Calculator menu belongs to the Mac client. The separate Sunrise and Orbit experiment demonstrates Linux-provided action labels.
+
+The calculator guest runs in 2 GiB with two virtual CPUs. The ISO, package tar and trusted helper tar are attached read-only in that order as vda, vdb and vdc. The host uses a fixed local login to start the helper before starting the Mac. The helper installs packages into RAM, drops privileges and starts a headless compositor with Xwayland disabled. The GTK button style and initial visibility of the application menu are set through configuration. No galculator code changes are required.
+
+This is one dedicated 512 × 384 monochrome output. The helper checks the focused PID, Wayland shell type and geometry before sending input and around capture. It cannot distinguish every popup within the same client. Calculator keys map to button coordinates for this specific layout. A changed package, theme or font could move those targets. Free typing, drag gestures, arbitrary desktop applications and automatic menu discovery are outside this prototype. A display change is sampled on a request. Unsolicited repaints require Refresh.
+
+Each full image uses 24,576 bytes of pixels before hex encoding. After the first complete frame, the helper can send only changed rows, with a consecutive revision. Both receivers validate all rows before publishing an update. A missing or corrupt delta ends the connection. Requesting a full image also permits recovery from a local redraw issue.
+
+## Design and trust boundary
+
+The host starts an approved QEMU argument vector independently of the Mac. The engine receives a private Unix socket path from the launcher. Only the host chooses executables and storage. The path is not a secret and the private directory is not authentication against other processes under the same account. Do not expose this setup to untrusted clients.
+
+The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer bytes with a status and count in D0 and up to 12 reply bytes in D1–D3. T requests a fresh single-use session and X retires it. Nonblocking I/O keeps the emulation thread out of the supervisor's wait loop. The guest handles partial writes and does its own QuickDraw repaint. Reset invalidates an open connection. There is no coordinated snapshot support. Avoid suspend, restore and live media changes.
+
+Each mode gets one guest executable, a distinct Linux boot and a separate protocol. Never feed an interactive shell into the graphics decoder. The scene experiment runs a custom Go application as Linux init. It owns the image, revision, undo and invert state, and a small list of named actions. Mac OS 9 owns native windows, menu tracking, keyboard shortcuts and selection. A bounded parser rejects unknown action IDs, ambiguous labels, duplicate actions and inconsistent revisions before replacing a backing image. Linux and Mac both retain one drawing per window. While a frame is in flight, further edits wait for completion or are ignored. The raw protocol prioritizes inspectability over streaming performance.
+
+## Next architectural decisions
+
+- Keep application identity, window lifetime, focus and menus separate from the VM provider. Today the two windows share one Mac process. A future adapter needs explicit generation IDs, popup ownership, modal state and cancelable close.
+- Treat global menus as a capability. KDE AppMenu, a custom export and Windows accessibility actions require different validation. Leave unsupported controls in the client. Never dispatch a privileged action by matching a translated label.
+- For a Windows experiment use a dedicated user session, per-window capture and an explicit focus check before input. Stop at secure desktops and protected content. VM provisioning and licensing remain separate decisions.
+- Measure input through paint and the cost of busy redraws before adding a bulk transfer or shared aperture. The terminal and scene transport establish no video-rate claim.

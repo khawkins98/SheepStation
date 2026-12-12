@@ -134,6 +134,7 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | Guest Virtual Memory policy (who decides VM on or off) | [`ARCHITECTURE.md`](ARCHITECTURE.md#system-architecture-coherent-memory-default-and-new-classic-experimental) | convention |
 | Why the Epicycle hypervisor CPU was closed, and when it would be reconsidered | [`planning/EPICYCLE-DECISION.md`](planning/EPICYCLE-DECISION.md) | convention |
 | How performance and efficiency claims are measured (work counts, not host time) | [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md#accepting-performance-work) | convention |
+| Unclassic experimental ARM64 Linux windows in Mac OS 9 | [`dev/UNCLASSIC.md`](dev/UNCLASSIC.md) | local prototype |
 | How to run sub-agents (roles, team makeups, rules, and reusable swarm gate/merge prompt block) | [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md#working-with-agents) ([swarm gate/merge discipline](dev/HOW-WE-WORK.md#gate-rebase-and-merge-discipline-for-swarms-and-orchestrators)) | convention |
 | Native NVRAM layer: components, lifecycle, switches, measured scope, and which NVRAM doc is current | [`newworld-boot/NVRAM.md`](newworld-boot/NVRAM.md) (byte formats and contracts stay in the `NVRAM-*.md` docs it maps) | convention |
 | Persistent format versions, magics, sidecars, and snapshot restore compatibility | [`dev/PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md) | `SheepShaver/tools/check_format_versions.py` (`test-tools-ci`) |
