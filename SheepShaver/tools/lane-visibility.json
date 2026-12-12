@@ -73,6 +73,56 @@
     }
    }
   },
+  "ns_jit_exit_census_note_exit": {
+   "lanes": [],
+   "block_observers_gated": null,
+   "hosted_by": [],
+   "reviewed": true,
+   "sites": [],
+   "unverified": "The call chain reaches ppc_jit_interp_one through emitted code outside the execute() source model. Live AArch64 JIT runs and opcode tests exercise this callback.",
+   "domain": {
+    "counts": "One entry to powerpc_cpu::jit_interp_one, recording the emitted why_before exit cause tag, pre-execution FPSCR/VSCR/MSR/FP-input signature, and candidate form tally when NS_JIT_EXIT_CENSUS is armed.",
+    "granularity": [],
+    "arming": {
+     "env": [
+      "NS_JIT_EXIT_CENSUS"
+     ],
+     "precondition": "An AArch64 JIT build resolves non-zero NS_JIT_EXIT_CENSUS at startup."
+    }
+   }
+  },
+  "ns_jit_exit_census_note_block_fallback": {
+   "lanes": [
+    "legacy-jit"
+   ],
+   "block_observers_gated": false,
+   "hosted_by": [],
+   "reviewed": true,
+   "sites": [
+    {
+     "lane": "legacy-jit",
+     "via": [],
+     "gated": false
+    },
+    {
+     "lane": "legacy-jit",
+     "via": [],
+     "gated": false
+    }
+   ],
+   "domain": {
+    "counts": "One whole-block fallback out of legacy-jit dispatch (either JIT disabled/VM copy-access custody skip_jit or JIT dispatch uncompiled fallthrough such as DR arena).",
+    "granularity": [
+     "jit-block-entry"
+    ],
+    "arming": {
+     "env": [
+      "NS_JIT_EXIT_CENSUS"
+     ],
+     "precondition": "An AArch64 JIT build resolves non-zero NS_JIT_EXIT_CENSUS at startup."
+    }
+   }
+  },
    "ns_loader_read_init": {
     "lanes": [
      "dispatch-prologue"
@@ -3389,6 +3439,7 @@
  "_not_instruments_doc": "Symbols the discovery predicate flags as instrument-shaped that are NOT observers. Each needs a reason a future reader can check; a stale entry (symbol gone from the source) fails the audit, so this cannot rot into a bare allowlist. Symbols that the predicate does not flag at all need no entry -- that is derived, not allowed.",
  "not_instruments": {
   "ns_ppc_le_fetch_stop": "Non-returning execution guard. Rejects an LE instruction before fetch under the stop model to prevent executing the wrong word. No events are counted.",
+  "ns_jit_exit_census_armed": "#15 arming predicate (default off) for NS_JIT_EXIT_CENSUS, not a guest observer: returns cached env state (0 or 1). When 0, no why_before tags or census calls run; actual exit and fallback recording happens in ns_jit_exit_census_note_exit and ns_jit_exit_census_note_block_fallback.",
   "ns_exc_rate_sample": "#3218 review NS_EXC_RATE_SAMPLE (default off) [EXC-RATE] sampler: at most once per host second, on the legacy-JIT 4096-C-dispatch cadence, it PRINTS the cumulative delivered dec/sc/program/ext totals (kept by the exception delivery path in every lane), ATA sectors written and the guest clock's nap/guest seconds. It observes no guest event itself and keeps no count of its own; every line carries running totals, so a missing line (interpreter-only lane, a stretch with no C dispatch) is a gap in sampling, never a zero.",
   "ns_dispatch_clock_note": "#2927 C4 stage 3b [DISPATCH-CLOCK] bookkeeping: once per 4096 C dispatches it records the host wall time between those checks. It reads no guest state and observes no guest event; it measures the dispatcher's own cadence.",
   "ns_dispatch_clock_report": "#2927 C4 stage 3b: prints the [DISPATCH-CLOCK] line (READY and exit) from ns_dispatch_clock_note's counters. Host cadence only, no guest observation, so its lane placement says nothing about a guest zero.",

@@ -504,7 +504,7 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 		 * "keep route" before asking the fixture map (its MMIO/aperture span checks), and the legacy
 		 * flat access then faults the host in BOTH arms.  The wrap is covered by the comparator
 		 * argument at ns_xlate_jit_ftag: the last byte's page (0) differs from slot 1023's page. */
-		if (store && f.shape != S_RESERVE) {
+		if (store) {
 			cases.push_back({"readonly", E_MISS_SLOW});
 			cases.push_back({"code-page", E_HIT});
 		}
@@ -589,6 +589,15 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				const bool f_changed = memcmp(mem_on[2], host_of + F, 4096) != 0;
 				good &= check(p_changed == flat && f_changed == !flat, f, c,
 				              flat ? "store-not-flat" : "store-not-to-frame");
+			}
+			if (!strcmp(f.name, "stwcx.")) {
+				good &= check(fn.regs[PPCR_RESERVE_VALID / 4] == 0u, f, c, "stwcx-reserve-not-cleared");
+				good &= check(((fn.regs[PPCR_CR / 4] >> 29) & 1u) == 1u, f, c, "stwcx-cr0-eq-wrong");
+				if (!strcmp(c, "readonly")) {
+					seed_mem();
+					const bool p_changed = memcmp(mem_on[0], host_of + P, 4096) != 0;
+					good &= check(p_changed, f, c, "stwcx-readonly-store-skipped");
+				}
 			}
 			if (good) {
 				++n_pass;

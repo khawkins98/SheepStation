@@ -27,23 +27,43 @@ INEXACT_STATUS = 0x82020000
 DISTINCT = (0, 1, 2, 3)
 
 
-def fpr_bits(value, precision):
-    """Encode an input exactly representable at the instruction's width."""
+def fpr_bits(value, precision, *, allow_binary64_inputs=False):
+    """Encode an input representable at the target width (or binary64 when requested)."""
     if value == "-zero":
         return SIGN
     encoded = struct.pack(">d", float(value))
     assert Fraction(struct.unpack(">d", encoded)[0]) == value
-    if precision == 24:
+    if precision == 24 and not allow_binary64_inputs:
         assert Fraction(struct.unpack(">f", struct.pack(">f", float(value)))[0]) == value
     return int.from_bytes(encoded, "big")
 
 
 def round_normal(value, precision, mode):
-    """Encode one rounding of a nonzero rational with a normal result."""
+    """Encode one rounding of a nonzero rational (normal or binary32 subnormal)."""
     magnitude = abs(value)
     exponent = magnitude.numerator.bit_length() - magnitude.denominator.bit_length()
     if magnitude < Fraction(2) ** exponent:
         exponent -= 1
+    minimum, maximum = (-126, 127) if precision == 24 else (-1022, 1023)
+    if exponent < minimum:
+        assert precision == 24, (value, precision, mode)
+        step_exp = minimum - (precision - 1)  # 2^-149 for binary32
+        units = magnitude * Fraction(2) ** (-step_exp)
+        significand, remainder = divmod(units.numerator, units.denominator)
+        if mode == 0:
+            halfway = units.denominator
+            increment = 2 * remainder > halfway or (2 * remainder == halfway and significand & 1)
+        else:
+            increment = remainder and ((mode == 2 and value > 0) or (mode == 3 and value < 0))
+        significand += bool(increment)
+        if significand == 0:
+            return SIGN if value < 0 else 0
+        if significand == (1 << (precision - 1)):
+            return (SIGN if value < 0 else 0) | (minimum + 1023) << 52
+        # Widened binary32 subnormal in a binary64 FPR.
+        sub_exp = significand.bit_length() - 1
+        frac = (significand - (1 << sub_exp)) << (52 - sub_exp)
+        return (SIGN if value < 0 else 0) | (step_exp + sub_exp + 1023) << 52 | frac
     units = magnitude * Fraction(2) ** (precision - 1 - exponent)
     significand, remainder = divmod(units.numerator, units.denominator)
     if mode == 0:
@@ -55,7 +75,6 @@ def round_normal(value, precision, mode):
     if significand == (1 << precision):
         significand >>= 1
         exponent += 1
-    minimum, maximum = (-126, 127) if precision == 24 else (-1022, 1023)
     assert minimum <= exponent <= maximum, (value, precision, mode)
     fraction = (significand - (1 << (precision - 1))) << (53 - precision)
     return (SIGN if value < 0 else 0) | (exponent + 1023) << 52 | fraction
@@ -99,7 +118,27 @@ def distinct_samples(op, precision):
     yield "negative-zero", ("-zero", "-zero" if addend_sign > 0 else 0, 1)
 
 
-def fixture(op, precision, record, mode, groups, label, inputs, helpers, exceptions=False):
+def non_binary32_single_samples(op):
+    """Non-binary32 inputs to opcode-59 fused ops that expose binary64->binary32 double rounding."""
+    addend_sign = -1 if op.endswith("sub") else 1
+    # a = 1 + 2^-24 is the exact midpoint between 1.0f (even) and 1.0f + 2^-23 (odd).
+    # Adding +2^-80 pushes above midpoint -> single-rounds to 1.0f + 2^-23 (0x3f800001),
+    # whereas (float)fma(a, 1, 2^-80) double-rounds to 1.0f (0x3f800000).
+    yield "double-tie-above-even", (1 + Fraction(2) ** -24, addend_sign * Fraction(2) ** -80, 1)
+    yield "double-tie-above-even-neg", (-(1 + Fraction(2) ** -24), -addend_sign * Fraction(2) ** -80, 1)
+    # a = 1 + 3*2^-24 is the midpoint between 1 + 2^-23 (odd) and 1 + 2^-22 (even).
+    # Subtracting 2^-80 pushes below midpoint -> single-rounds to 1 + 2^-23 (0x3f800001),
+    # whereas double rounding gives 1 + 2^-22 (0x3f800002).
+    yield "double-tie-below-odd", (1 + 3 * Fraction(2) ** -24, -addend_sign * Fraction(2) ** -80, 1)
+    # Binary32 subnormal midpoint: (2^-149 + 2^-150) * 1 - 2^-200 -> 2^-149, not 2^-148.
+    yield "double-subn-tie-below", (Fraction(2) ** -149 + Fraction(2) ** -150, -addend_sign * Fraction(2) ** -200, 1)
+    # Product underflows binary64 (2^-1000 * 2^-1000) while addend is at binary32 midpoint.
+    yield "double-tiny-prod-tie-above", (Fraction(2) ** -1000, addend_sign * (1 + Fraction(2) ** -24), Fraction(2) ** -1000)
+    # Exact cancellation on non-binary32 operands (tests -0.0 under FE_DOWNWARD).
+    yield "double-exact-cancel", (1 + Fraction(2) ** -30, -addend_sign * (1 + Fraction(2) ** -30), 1)
+
+
+def fixture(op, precision, record, mode, groups, label, inputs, helpers, exceptions=False, *, allow_binary64_inputs=False):
     load_word, load_fpr, save_fpr = helpers
     fd, fa, fb, fc = (group + 1 for group in groups)
     sources = {fa: inputs[0], fb: inputs[1], fc: inputs[2]}
@@ -108,13 +147,15 @@ def fixture(op, precision, record, mode, groups, label, inputs, helpers, excepti
     expected = {4: result >> 32, 5: result & 0xFFFFFFFF}
     negative = bool(result & SIGN)
     if result & (SIGN - 1):
-        fprf = 0x08 if negative else 0x04
+        exp = (result >> 52) & 0x7FF
+        is_subnormal = (exp == 0) or (precision == 24 and exp < 1023 - 126)
+        fprf = (0x08 if negative else 0x04) | (0x10 if is_subnormal else 0)
     else:
         fprf = 0x12 if negative else 0x02
     expected[6] = 0x10000000 | fprf << 12 | mode
     setup = [*load_word(CR_SEED), 0x7C6FF120,  # mtcrf 255,r3
              0xFC00110C, 0xFF80010C | mode << 12]  # seed OX, set RN
-    source_bits = {reg: fpr_bits(value, precision) for reg, value in sources.items()}
+    source_bits = {reg: fpr_bits(value, precision, allow_binary64_inputs=allow_binary64_inputs) for reg, value in sources.items()}
     for register, value in sorted(source_bits.items()):
         setup.extend(load_fpr(register, value, load_word))
     setup.extend((0x48000008, 0x60000000))
@@ -146,6 +187,11 @@ def cases_for_run(moves, helpers, qemu, exceptions=False):
         for label, inputs in distinct_samples(op, precision):
             if not qemu or label in ("midpoint-below-sign1", "midpoint-above-sign-1", "fused-cancellation", "opposed-zero"):
                 yield fixture(op, precision, record, mode, DISTINCT, label, inputs, helpers, exceptions)
+        if precision == 24:
+            for label, inputs in non_binary32_single_samples(op):
+                if not qemu or label in ("double-tie-above-even", "double-tie-below-odd"):
+                    yield fixture(op, precision, record, mode, DISTINCT, label, inputs, helpers, exceptions,
+                                  allow_binary64_inputs=True)
         group_values = (Fraction(5, 4), Fraction(-3, 2), Fraction(1, 2), Fraction(2))
         for groups in layouts:
             if qemu and groups != (0, 0, 0, 0):

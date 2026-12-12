@@ -2845,6 +2845,7 @@ extern "C" void ns_fl_hle_scope_leave(uint32_t token);
 
 void sheepshaver_cpu::execute_emul_op(uint32 emul_op, bool preserve_entry_cr)
 {
+	ScopedHostFpRoundingGuard fp_round_guard(*this);
 	if (emul_op == OP_FIX_MEMTOP &&
 	    ns_nw_vm_provider_page_consume(gpr(24))) {
 		/* Exact ptch420 provider seam replacing `move.l d7,-(sp)`.  Apple's
@@ -17326,7 +17327,8 @@ public:
 	explicit NsOpcodeTestV0227DataMmuScope(
 		const NsTestDataMmuFixture &fixture)
 		: armed_(fixture.validated &&
-		         !s_opcode_test_v0227_data_mmu_scope)
+		         !s_opcode_test_v0227_data_mmu_scope),
+		  instr_armed_(false)
 	{
 		if (armed_) {
 			s_opcode_test_v0227_data_mmu_scope = true;
@@ -17334,9 +17336,15 @@ public:
 			/* Publication activates canonical instruction fetch as well. This
 			 * one fully initialized fixture has registered its synthetic ROM
 			 * and current IR=0 CPU/PML state before either lexical lease opens. */
-			if (s_opcode_test_native_vector_scope &&
-			    strcmp(fixture.vector_case, "store-authority") == 0)
+			if (((s_opcode_test_native_vector_scope &&
+			      fixture.vector_case &&
+			      strcmp(fixture.vector_case, "store-authority") == 0) ||
+			     (fixture.vector_case &&
+			      strcmp(fixture.vector_case, "xlate-stwcx") == 0)) &&
+			    !s_opcode_test_v0227_instruction_mmu_scope) {
 				s_opcode_test_v0227_instruction_mmu_scope = true;
+				instr_armed_ = true;
+			}
 		}
 	}
 
@@ -17344,7 +17352,7 @@ public:
 	{
 		if (armed_) {
 			s_opcode_test_v0227_data_mmu_scope = false;
-			if (s_opcode_test_native_vector_scope)
+			if (instr_armed_)
 				s_opcode_test_v0227_instruction_mmu_scope = false;
 			s_opcode_test_native_vector_scope = false;
 		}
@@ -17354,6 +17362,7 @@ public:
 
 private:
 	bool armed_;
+	bool instr_armed_;
 };
 
 /* Quoted-hex receipt helper for the native-vector fixture sidecar. The name
@@ -21666,6 +21675,9 @@ have_ram:
 	}
 #endif
 
+	if (getenv("NS_TEST_JIT_XLATE_STWCX") && strcmp(getenv("NS_TEST_JIT_XLATE_STWCX"), "1") == 0)
+		MachineConfigInit();
+
 	/* Create CPU (batch: reuse the session CPU, resetting its caches + spcflags so
 	   the same guest PC recompiles fresh and no execute-return flag bleeds over). */
 	sheepshaver_cpu *cpu;
@@ -21892,6 +21904,27 @@ have_ram:
 			return true;
 		}
 	}
+
+#if !REAL_ADDRESSING
+	{
+		const char *fp_round = getenv("NS_TEST_EMULOP_FP_ROUND");
+		if (fp_round && *fp_round && strcmp(fp_round, "0") != 0) {
+			static bool lowmem_mapped = false;
+			uint8 *lm_host = Mac2HostAddr(0);
+			if (!lowmem_mapped) {
+				void *lm = mmap((void *)lm_host, 0x4000, PROT_READ | PROT_WRITE,
+				                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+				if (lm == MAP_FAILED || lm != (void *)lm_host) {
+					fprintf(stderr, "NS_TEST_EMULOP_FP_ROUND: cannot map guest lowmem at %p: %s\n",
+					        (void *)lm_host, strerror(errno));
+					exit(1);
+				}
+				lowmem_mapped = true;
+			}
+			memset(lm_host, 0, 0x4000);
+		}
+	}
+#endif
 
 	/* Compile-only capacity fixture: declared source, no generated execution. */
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
@@ -22143,6 +22176,170 @@ have_ram:
 		goto regdump;
 	}
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	{
+		const char *xlstwcx = getenv("NS_TEST_JIT_XLATE_STWCX");
+		if (xlstwcx && strcmp(xlstwcx, "1") == 0) {
+			if (s_in_batch || test_ram_size != NS_TEST_RAM_SIZE) {
+				fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT requires single mode\n");
+				return true;
+			}
+#if REAL_ADDRESSING
+			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT requires disjoint low/direct mappings\n");
+			return true;
+#else
+			uint8 *low_host = Mac2HostAddr(0);
+			uint8 *low_ram = static_cast<uint8 *>(mmap(
+				low_host, NS_TEST_DATA_MMU_LOW_SIZE, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+			if (low_ram == MAP_FAILED || low_ram != low_host) {
+				fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT low-map errno=%s\n", strerror(errno));
+				return true;
+			}
+			const size_t rom_sz = 0x00400000u;
+			uint8 *rom_ram = static_cast<uint8 *>(mmap(
+				Mac2HostAddr(NS_TEST_DATA_MMU_ROM_BASE), rom_sz, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+			if (rom_ram == MAP_FAILED) {
+				munmap(low_ram, NS_TEST_DATA_MMU_LOW_SIZE);
+				fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT rom-map errno=%s\n", strerror(errno));
+				return true;
+			}
+			memset(low_ram, 0, NS_TEST_DATA_MMU_LOW_SIZE);
+			memset(rom_ram, 0, rom_sz);
+
+			struct XlStwcxCtx {
+				sheepshaver_cpu *cpu;
+				uint8 *low_ram;
+				uint32 pte0_pa, pte1_pa, pte0_base, sr;
+			} stwcx_ctx = {
+				cpu, low_ram, 0u, 0u, 0u, NS_TEST_DATA_MMU_VSID | 0x40000000u
+			};
+			const uint32 page_idx = (NS_TEST_DATA_MMU_EA >> 12) & 0xffffu;
+			stwcx_ctx.pte0_pa = ns_test_data_mmu_pteg(
+				NS_TEST_DATA_MMU_VSID, page_idx, NS_TEST_DATA_MMU_SDR1);
+			stwcx_ctx.pte1_pa = stwcx_ctx.pte0_pa + 4u;
+			stwcx_ctx.pte0_base = 0x80000000u | (NS_TEST_DATA_MMU_VSID << 7) |
+			                      ((page_idx >> 10) & 0x3fu);
+
+			const uint32 saved_rom_base = ROMBase;
+			uint8 *const saved_rom_host = ROMBaseHost;
+			const uint32 saved_pvr = PVR;
+			ROMBase = NS_TEST_DATA_MMU_ROM_BASE;
+			ROMBaseHost = rom_ram;
+			PVR = 0x000c0209u;
+
+			using namespace newsheep::nkdr::internal;
+			guest_data_mmu_live_reset_geometry();
+			GuestDataMmuPhysicalGeometry geometry;
+			geometry.ram[geometry.ram_count++] = GuestDataMmuPhysicalExtent(
+				0u, NS_TEST_DATA_MMU_LOW_SIZE, reinterpret_cast<uintptr_t>(low_ram));
+			geometry.ram[geometry.ram_count++] = GuestDataMmuPhysicalExtent(
+				RAMBase, (uint32)test_ram_size, reinterpret_cast<uintptr_t>(test_ram));
+			geometry.rom = GuestDataMmuPhysicalExtent(
+				NS_TEST_DATA_MMU_ROM_BASE, (uint32)rom_sz, reinterpret_cast<uintptr_t>(rom_ram));
+
+			bool ok = false;
+			if (guest_data_mmu_live_register_geometry(geometry)) {
+				ns_test_data_mmu_store_be32(
+					low_ram + NS_TEST_DATA_MMU_TABLE + 0x0cu,
+					NS_TEST_DATA_MMU_HANDLER);
+				static const uint32 stop_handler[] = {
+					0x7c3042a6u, 0xbc410008u, 0x7d7142a6u, 0x90010000u,
+					POWERPC_EXEC_RETURN
+				};
+				for (size_t i = 0; i < sizeof(stop_handler) / sizeof(stop_handler[0]); ++i)
+					ns_test_data_mmu_store_be32(
+						low_ram + NS_TEST_DATA_MMU_HANDLER + i * 4u,
+						stop_handler[i]);
+
+				NsTestDataMmuFixture xl_scope_fixture;
+				xl_scope_fixture.validated = true;
+				xl_scope_fixture.vector_case = "xlate-stwcx";
+				NsOpcodeTestV0227DataMmuScope scope_guard(xl_scope_fixture);
+
+				auto phys_rd32 = [](uint32 pa, void *opaque) -> uint32 {
+					const XlStwcxCtx *c = static_cast<const XlStwcxCtx *>(opaque);
+					if (!c || !c->low_ram || pa > NS_TEST_DATA_MMU_LOW_SIZE - 4u)
+						return 0u;
+					return ns_test_data_mmu_load_be32(c->low_ram + pa);
+				};
+				auto set_pte_rw = [](void *opaque, bool rw) {
+					const XlStwcxCtx *c = static_cast<const XlStwcxCtx *>(opaque);
+					ns_test_data_mmu_store_be32(c->low_ram + c->pte0_pa, c->pte0_base);
+					ns_test_data_mmu_store_be32(
+						c->low_ram + c->pte1_pa,
+						((NS_TEST_DATA_MMU_PA >> 12) << 12) | (rw ? 2u : 3u));
+				};
+				auto clear_fault_regs = [](void *opaque) {
+					const XlStwcxCtx *c = static_cast<const XlStwcxCtx *>(opaque);
+					c->cpu->configure_data_mmu_for_test(
+						0x00000010u, NS_TEST_DATA_MMU_SDR1,
+						NS_TEST_DATA_MMU_EA >> 28, c->sr,
+						NS_TEST_DATA_MMU_KDP, NS_TEST_DATA_MMU_TABLE);
+					pml_live_notify_sr(NS_TEST_DATA_MMU_EA >> 28, c->sr);
+					pml_live_notify_sdr1(NS_TEST_DATA_MMU_SDR1);
+					pml_live_notify_msr(0x00000010u);
+				};
+				auto exec_fn = [](void *opaque, uint32_t pc) {
+					static_cast<XlStwcxCtx *>(opaque)->cpu->execute(pc);
+				};
+				auto inv_cache_fn = [](void *opaque) {
+					static_cast<XlStwcxCtx *>(opaque)->cpu->invalidate_cache();
+				};
+				auto read_fault_regs = [](void *opaque, uint32_t *dsisr, uint32_t *dar,
+				                          uint32_t *srr0, uint32_t *srr1) {
+					sheepshaver_cpu *sc = static_cast<XlStwcxCtx *>(opaque)->cpu;
+					*dsisr = sc->test_dsisr();
+					*dar = sc->test_dar();
+					*srr0 = sc->test_srr0();
+					*srr1 = sc->test_srr1();
+				};
+
+				set_pte_rw(&stwcx_ctx, false);
+				pml_live_reset();
+				pml_set_phys_reader_flat(1);
+				paged_mmu_set_phys_reader(phys_rd32, &stwcx_ctx);
+				clear_fault_regs(&stwcx_ctx);
+
+				/* Warm up lazy JIT init via a trivial blr at RAMBase+0x8004 before arming XLATE. */
+				ns_test_data_mmu_store_be32(test_ram + 0x8004u, 0x4e800020u);
+				cpu->set_register(powerpc_registers::LR, any_register(RAMBase + 0x8000u));
+				cpu->execute(RAMBase + 0x8004u);
+
+				ns_xlate_requested = 1u;
+				if (!RomCompatIsV0227() &&
+				    ns_xlate_try_arm(0x00000010u, test_addr, "xlate-stwcx-fixture") &&
+				    ns_xlate_armed != 0u) {
+					ppc_jit_xlate_stwcx_host host_cb = {
+						&stwcx_ctx, low_ram, NS_TEST_DATA_MMU_LOW_SIZE,
+						NS_TEST_DATA_MMU_EA, NS_TEST_DATA_MMU_PA,
+						NS_TEST_DATA_MMU_KDP, stwcx_ctx.pte0_pa, stwcx_ctx.pte1_pa,
+						stwcx_ctx.pte0_base, exec_fn, inv_cache_fn, set_pte_rw,
+						clear_fault_regs, read_fault_regs
+					};
+					auto *xl_regs = static_cast<powerpc_registers *>(cpu->regs_for_jit());
+					ok = ppc_jit_aarch64_test_xlate_stwcx(test_ram, test_ram_size, xl_regs, &host_cb);
+				} else {
+					fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT xlate arm failed\n");
+				}
+				paged_mmu_set_phys_reader(NULL, NULL);
+				pml_set_phys_reader_flat(0);
+				pml_live_reset();
+			}
+
+			guest_data_mmu_live_reset_geometry();
+			ROMBase = saved_rom_base;
+			ROMBaseHost = saved_rom_host;
+			PVR = saved_pvr;
+			munmap(rom_ram, rom_sz);
+			munmap(low_ram, NS_TEST_DATA_MMU_LOW_SIZE);
+			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] %s\n", ok ? "PASS" : "FAIL");
+			cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)(ok ? 1 : 0)));
+			ppc_jit_aarch64_exit();
+			goto regdump;
+#endif
+		}
+	}
 	{
 		/* Guest-generated-code fixture (see ns_test_jit_guest_codegen).  It
 		 * must run before the NS_TEST_JIT block below, which initialises the
@@ -22528,39 +22725,43 @@ have_ram:
 					int guard = 0;
 					unsigned native_blocks = 0;
 					bool jit_ok = true;
-					for (;;) {
-						uint32 cur = (uint32)cpu->get_register(powerpc_registers::PC).i;
-						if (cur == sentinel) {
-							icount_sentinel_skipped = true;   /* #1951, see vector start */
-							break;
+					{
+						powerpc_cpu::ScopedHostFpRoundingGuard fp_round_guard(
+							*cpu, powerpc_cpu::ScopedHostFpRoundingGuard::GuestEntry{});
+						for (;;) {
+							uint32 cur = (uint32)cpu->get_register(powerpc_registers::PC).i;
+							if (cur == sentinel) {
+								icount_sentinel_skipped = true;   /* #1951, see vector start */
+								break;
+							}
+							/* PPC-LE: like every production dispatch edge, this direct
+							 * driver never runs MSR[LE]=1 code natively; the interpreter
+							 * finishes the vector (docs/PPC-LE-MODE.md). */
+							if (static_cast<powerpc_registers *>(cpu->regs_for_jit())->msr & 1u) {
+								jit_ok = false;
+								break;
+							}
+							if (++guard > 100000) { jit_ok = false; break; }
+							/* NS_TEST_GUEST_VECTORS: the planted physical vector page is outside
+							 * test RAM; execute() runs it (S1a: uncached, physical fetch). */
+							if (s_guest_vec_test_low_size && cur < s_guest_vec_test_low_size) {
+								jit_ok = false;
+								break;
+							}
+							if (!ppc_jit_aarch64_compile(cur, test_ram, test_ram_size, &jblk)
+							    || !jblk.complete) {
+								/* Can't JIT this point — let the interpreter finish. */
+								jit_ok = false;
+								break;
+							}
+							/* NS_SEED_MEM (PC-triggered): mirror the execute()-loop JIT
+							 * block-entry hook here, since the harness drives the JIT
+							 * directly (bypassing execute()). Fires seeds at this block PC. */
+							ns_seed_mem_check_pc(cur);
+							ppc_jit_entry_fn fn = (ppc_jit_entry_fn)(void *)jblk.code;
+							ppc_jit_invoke(fn, cpu->regs_for_jit());
+							++native_blocks;
 						}
-						/* PPC-LE: like every production dispatch edge, this direct
-						 * driver never runs MSR[LE]=1 code natively; the interpreter
-						 * finishes the vector (docs/PPC-LE-MODE.md). */
-						if (static_cast<powerpc_registers *>(cpu->regs_for_jit())->msr & 1u) {
-							jit_ok = false;
-							break;
-						}
-						if (++guard > 100000) { jit_ok = false; break; }
-						/* NS_TEST_GUEST_VECTORS: the planted physical vector page is outside
-						 * test RAM; execute() runs it (S1a: uncached, physical fetch). */
-						if (s_guest_vec_test_low_size && cur < s_guest_vec_test_low_size) {
-							jit_ok = false;
-							break;
-						}
-						if (!ppc_jit_aarch64_compile(cur, test_ram, test_ram_size, &jblk)
-						    || !jblk.complete) {
-							/* Can't JIT this point — let the interpreter finish. */
-							jit_ok = false;
-							break;
-						}
-						/* NS_SEED_MEM (PC-triggered): mirror the execute()-loop JIT
-						 * block-entry hook here, since the harness drives the JIT
-						 * directly (bypassing execute()). Fires seeds at this block PC. */
-						ns_seed_mem_check_pc(cur);
-						ppc_jit_entry_fn fn = (ppc_jit_entry_fn)(void *)jblk.code;
-						ppc_jit_invoke(fn, cpu->regs_for_jit());
-						++native_blocks;
 					}
 					/* #1279: the historical completion line is also emitted on
 					 * fallback, even before any native call. Count actual returns
@@ -22584,6 +22785,15 @@ have_ram:
 	cpu->execute(test_addr);
 
 regdump:
+
+	{
+		const char *fp_round = getenv("NS_TEST_EMULOP_FP_ROUND");
+		if (fp_round && *fp_round && strcmp(fp_round, "0") != 0) {
+			const int rmode = fegetround();
+			fprintf(stderr, "[HOST-FP-ROUND] round=%d nearest=%d match=%d\n",
+			        rmode, FE_TONEAREST, rmode == FE_TONEAREST ? 1 : 0);
+		}
+	}
 
 	/* Dump registers */
 	if (ns_test_dump_enabled()) {
@@ -25152,6 +25362,7 @@ static void ns_native_op_census_dump(void)
 // Execute NATIVE_OP routine
 void sheepshaver_cpu::execute_native_op(uint32 selector)
 {
+	ScopedHostFpRoundingGuard fp_round_guard(*this);
 	const NksNativeOpScope nks_scope;
 	if (selector < (uint32)NATIVE_OP_MAX) {
 		static bool census_registered = false;

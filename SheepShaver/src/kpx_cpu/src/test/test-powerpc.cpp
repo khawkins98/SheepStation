@@ -40,6 +40,13 @@
 #include "vm_alloc.h"
 #include "cpu/ppc/ppc-cpu.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
+#ifdef SHEEPSHAVER
+#include "cpu_emulation.h"
+#include "cpu/vm.hpp"
+#ifdef USE_AARCH64_JIT
+#include "cpu/jit/aarch64/ppc-jit.h"
+#endif
+#endif
 #endif
 
 #if EMU_MICROLIB
@@ -194,31 +201,45 @@ static void inline ppc_flush_icache_range(uint32 *start_p, uint32 length)
 #endif
 
 #if EMU_KHEPERIX
-// Wrappers when building from SheepShaver tree
+// When built inside SheepShaver (linking the production CPU/JIT objects with
+// main_unix.cpp compiled via -Dmain=sheepshaver_main, following Christian Bauer's
+// Frodo 4.5 test harness precedent), global machine symbols come from main_unix
+// and guest RAM is mapped in-address-space via Mac2HostAddr/vm_acquire*.
 #ifdef SHEEPSHAVER
-uint32 ROMBase = 0x40800000;
-int64 TimebaseSpeed = 25000000;	// Default:  25 MHz
-uint32 PVR = 0x000c0000;		// Default: 7400 (with AltiVec)
+extern int64 TimebaseSpeed;
+extern uint32 PVR;
 
-bool PrefsFindBool(const char *name)
-{
-	return false;
-}
+static const uint32 TEST_RAM_BASE_DEFAULT = 0x10000000u;
+static const uint32 TEST_RAM_SIZE = 0x100000u;
+static const uint32 TEST_TRAMPOLINE_OFF = 0x08000u;
+static const uint32 TEST_FUNC_OFF = 0x10000u;
+static const uint32 TEST_FUNC_WORDS = 16384u;
+static const uint32 TEST_VMX_VD_OFF = 0x20000u;
+static const uint32 TEST_VMX_RA_OFF = 0x20010u;
+static const uint32 TEST_VMX_RB_OFF = 0x20020u;
+static const uint32 TEST_VMX_RC_OFF = 0x20030u;
+static const uint32 TEST_VMX_VSCR_OFF = 0x20040u;
 
-uint64 GetTicks_usec(void)
+static void init_test_guest_ram(void)
 {
-	return clock();
-}
-
-void HandleInterrupt(powerpc_registers *)
-{
-}
-
-#if PPC_ENABLE_JIT && PPC_REENTRANT_JIT
-void init_emul_op_trampolines(basic_dyngen & dg)
-{
-}
+	RAMSize = TEST_RAM_SIZE;
+#if REAL_ADDRESSING
+	RAMBaseHost = (uint8 *)vm_acquire(RAMSize);
+	if (RAMBaseHost == VM_MAP_FAILED) {
+		fprintf(stderr, "ERROR: vm_acquire(%u) failed\n", RAMSize);
+		exit(EXIT_FAILURE);
+	}
+	RAMBase = Host2MacAddr(RAMBaseHost);
+#else
+	RAMBase = TEST_RAM_BASE_DEFAULT;
+	RAMBaseHost = Mac2HostAddr(RAMBase);
+	if (vm_acquire_fixed(RAMBaseHost, RAMSize) < 0) {
+		fprintf(stderr, "ERROR: vm_acquire_fixed(%p, %u) failed\n", RAMBaseHost, RAMSize);
+		exit(EXIT_FAILURE);
+	}
 #endif
+	memset(RAMBaseHost, 0, RAMSize);
+}
 #endif
 
 struct powerpc_cpu_base
@@ -228,7 +249,11 @@ struct powerpc_cpu_base
 	void init_decoder();
 	void execute_return(uint32 opcode);
 	void invalidate_cache_range(uint32 *start, uint32 size)
+#ifdef SHEEPSHAVER
+		{ (void)start; (void)size; /* execute() uses an append-only guest ring buffer and calls invalidate_cache() on wrap */ }
+#else
 		{ powerpc_cpu::invalidate_cache_range((uintptr)start, ((uintptr)start) + size); }
+#endif
 
 	uint32 emul_get_xer() const			{ return xer().get(); }
 	void emul_set_xer(uint32 value)		{ xer().set(value); }
@@ -854,6 +879,39 @@ void powerpc_test_cpu::put_vector(vector_t const & v)
 
 void powerpc_test_cpu::execute(uint32 *code_p)
 {
+#ifdef SHEEPSHAVER
+	const uint32 trampoline_pc = RAMBase + TEST_TRAMPOLINE_OFF;
+	uint32 *trampoline_host = (uint32 *)Mac2HostAddr(trampoline_pc);
+	static bool trampoline_init = false;
+	if (!trampoline_init) {
+		trampoline_host[0] = htonl(POWERPC_BLRL);
+		trampoline_host[1] = htonl(POWERPC_EMUL_OP);
+		trampoline_init = true;
+	}
+
+	uint32 *func_host = (uint32 *)Mac2HostAddr(RAMBase + TEST_FUNC_OFF);
+	static uint32 old_i = 0;
+  again:
+	uint32 i = old_i;
+	for (uint32 j = 0; ; j++, i++) {
+		if (i >= TEST_FUNC_WORDS) {
+			old_i = 0;
+			powerpc_cpu::invalidate_cache_range(
+				RAMBase + TEST_FUNC_OFF,
+				RAMBase + TEST_FUNC_OFF + TEST_FUNC_WORDS * 4);
+			goto again;
+		}
+		uint32 opcode = code_p[j];
+		func_host[i] = htonl(opcode);
+		if (opcode == POWERPC_BLR)
+			break;
+	}
+	const uint32 func_pc = RAMBase + TEST_FUNC_OFF + old_i * 4;
+	old_i = i + 1;
+
+	set_lr(func_pc);
+	powerpc_cpu_base::execute(trampoline_pc);
+#else
 	static uint32 code[2];
 	code[0] = htonl(POWERPC_BLRL);
 	code[1] = htonl(POWERPC_EMUL_OP);
@@ -884,6 +942,7 @@ void powerpc_test_cpu::execute(uint32 *code_p)
 
 	assert((uintptr)code <= UINT_MAX);
 	powerpc_cpu_base::execute((uintptr)code);
+#endif
 }
 
 void powerpc_test_cpu::gen_xer_values(uint32 use_mask, uint32 set_mask)
@@ -1661,12 +1720,33 @@ void powerpc_test_cpu::test_one_vector(uint32 *code, vector_test_t const & vt, u
 	static aligned_vector_t emul_vSCR;
 	emul_vSCR.clear();
 	emul_set_cr(init_cr);
+#ifdef SHEEPSHAVER
+	const uint32 guest_vD = RAMBase + TEST_VMX_VD_OFF;
+	const uint32 guest_rA = RAMBase + TEST_VMX_RA_OFF;
+	const uint32 guest_rB = RAMBase + TEST_VMX_RB_OFF;
+	const uint32 guest_rC = RAMBase + TEST_VMX_RC_OFF;
+	const uint32 guest_vSCR = RAMBase + TEST_VMX_VSCR_OFF;
+	memset(Mac2HostAddr(guest_vD), 0, sizeof(vector_t));
+	memset(Mac2HostAddr(guest_vSCR), 0, sizeof(vector_t));
+	memcpy(Mac2HostAddr(guest_rA), rAp, sizeof(vector_t));
+	memcpy(Mac2HostAddr(guest_rB), rBp, sizeof(vector_t));
+	memcpy(Mac2HostAddr(guest_rC), rCp, sizeof(vector_t));
+	set_gpr(RD, guest_vD);
+	set_gpr(RA, guest_rA);
+	set_gpr(RB, guest_rB);
+	set_gpr(RC, guest_rC);
+	set_gpr(VSCR, guest_vSCR);
+	execute(code);
+	memcpy(emul_vD.addr(), Mac2HostAddr(guest_vD), sizeof(vector_t));
+	memcpy(emul_vSCR.addr(), Mac2HostAddr(guest_vSCR), sizeof(vector_t));
+#else
 	set_gpr(RD, (uintptr)emul_vD.addr());
 	set_gpr(RA, (uintptr)rAp);
 	set_gpr(RB, (uintptr)rBp);
 	set_gpr(RC, (uintptr)rCp);
 	set_gpr(VSCR, (uintptr)emul_vSCR.addr());
 	execute(code);
+#endif
 	vector_helper_t emul_vSCR_helper;
 	memcpy(&emul_vSCR_helper, emul_vSCR.addr(), sizeof(vector_t));
 	const uint32 emul_cr = emul_get_cr();
@@ -1705,7 +1785,7 @@ void powerpc_test_cpu::test_one_vector(uint32 *code, vector_test_t const & vt, u
 			printf(#vX " = %d\n", vX##_field::extract(vt.opcode));	\
 			break;													\
 		case rX:													\
-			printf(#rX " = %08x", rX##p);							\
+			printf(#rX " = %p", (const void *)rX##p);				\
 			if (rX##p) switch (op_type) {							\
 			case 'b': printf(" [%02x]", *rX##p); break;				\
 			case 'h': printf(" [%04x]", *((uint16 *)rX##p)); break;	\
@@ -2180,22 +2260,49 @@ bool powerpc_test_cpu::test(void)
 
 int main(int argc, char *argv[])
 {
+	bool use_jit = false;
+	if (argc > 1) {
+		const char *arg = argv[1];
+		if (strcmp(arg, "--jit") == 0) {
+			use_jit = true;
+			--argc;
+			argv[1] = argv[0];
+			++argv;
+		}
+	}
+
 #ifdef EMU_KHEPERIX
 	// Initialize VM system (predecode cache uses vm_acquire())
 	vm_init();
 #endif
 
+#ifdef SHEEPSHAVER
+	// Latch JIT runtime mode before constructing powerpc_cpu (ppc-cpu.cpp
+	// caches NS_USE_JIT in a static bool on first check).
+	setenv("NS_JIT_NO_ROM", "1", 1);
+	setenv("NS_USE_JIT", use_jit ? "1" : "0", 1);
+	PVR = 0x000c0000;		// Default: 7400 (with AltiVec)
+	init_test_guest_ram();
+#endif
+
 	FILE *fp = NULL;
 	powerpc_test_cpu *ppc = new powerpc_test_cpu;
 
-	if (argc > 1) {
-		const char *arg = argv[1];
-		if (strcmp(arg, "--jit") == 0) {
-			--argc;
-			argv[1] = argv[0];
-			++argv;
-			ppc->enable_jit();
-		}
+	if (use_jit) {
+#if defined(SHEEPSHAVER)
+#if defined(USE_AARCH64_JIT)
+		// AArch64 JIT activates automatically inside execute() via NS_USE_JIT=1.
+#elif PPC_ENABLE_JIT
+		ppc->enable_jit();
+#else
+		fprintf(stderr, "ERROR: --jit requested but JIT is disabled in this build\n");
+		return EXIT_FAILURE;
+#endif
+#elif PPC_ENABLE_JIT
+		ppc->enable_jit();
+#else
+		ppc->enable_jit();
+#endif
 	}
 
 	if (argc > 1) {
@@ -2236,6 +2343,16 @@ int main(int argc, char *argv[])
 #endif
 
 	bool ok = ppc->test();
+#if defined(SHEEPSHAVER) && defined(USE_AARCH64_JIT)
+	if (use_jit) {
+		const uint32_t jit_blocks = ppc_jit_aarch64_blocks_compiled();
+		printf("AArch64 JIT blocks compiled: %u\n", jit_blocks);
+		if (jit_blocks == 0) {
+			fprintf(stderr, "ERROR: Stage B --jit ran without compiling any AArch64 JIT blocks\n");
+			ok = false;
+		}
+	}
+#endif
 	if (fp) fclose(fp);
 	delete ppc;
 	return !ok;

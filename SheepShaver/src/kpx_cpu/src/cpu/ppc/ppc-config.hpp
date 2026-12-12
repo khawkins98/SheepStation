@@ -40,8 +40,16 @@
 /**
  *	PPC_ENABLE_FPU_EXCEPTIONS
  *
- *		Define to enable a more precise FPU emulation with support for
- *		exception bits. This is slower and not fully correct yet.
+ *		Intentionally 0 on SheepStation (Decision #6): Mac OS 9.2.2 apps and
+ *		toolbox FP code rely on rounded results, FPSCR[RN], and FPSCR[FPRF]/
+ *		FPCC/FR/FI rather than hardware-trapping sticky FPSCR exception bits,
+ *		and enabling it forces all 21 JIT-lowered scalar FP arithmetic,
+ *		compare, and convert emitters in ppc-jit.cpp (13 in opcode 63, 8 in
+ *		opcode 59) back onto the single-instruction interpreter bridge, plus
+ *		host feclearexcept/fetestexcept per scalar FP instruction.
+ *		Revisit trigger: a real Mac OS 9.2.2 workload observed polling sticky
+ *		FPSCR exception bits (OX/UX/ZX/XX/VX*); enabling it requires implementing
+ *		architectural sticky-flag propagation (or bridging those 21 emitters).
  **/
 
 #ifndef PPC_ENABLE_FPU_EXCEPTIONS

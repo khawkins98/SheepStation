@@ -4,16 +4,18 @@
  *  Header-only so both the emulator and the standalone machine-layer test suite can
  *  use it without new build wiring.
  *
- *  WHY THIS EXISTS: the ROM area is vm_protect()ed READ|EXECUTE before the guest
- *  starts (main_unix.cpp, "write protect ROM"). A host-side developer poke into that
- *  range (NS_SEED_MEM) therefore never lands — the store faults, the memory-fault
- *  handler skips it, and the poke silently does nothing while reporting success.
+ *  WHY THIS EXISTS: the ROM area is vm_protect()ed read-only before the guest
+ *  starts (main_unix.cpp, "write protect ROM": VM_PAGE_READ under EMULATED_PPC,
+ *  VM_PAGE_READ | VM_PAGE_EXECUTE on native PPC). A host-side developer poke
+ *  into that range (NS_SEED_MEM) therefore never lands — the store faults, the
+ *  memory-fault handler skips it, and the poke silently does nothing while
+ *  reporting success.
  *
- *  THE arm64 TRAP THIS ENCODES: do NOT ask for WRITE|EXECUTE. macOS on Apple Silicon
- *  enforces W^X and refuses the whole mprotect() call, so the "helpful" RWX request
- *  leaves the page read-only and the write is dropped exactly as before — with the
- *  unprotect step now silently failing too. Ask for READ|WRITE, then restore
- *  READ|EXECUTE.
+ *  THE arm64 TRAP THIS ENCODES: do NOT ask for WRITE|EXECUTE (W^X refuses RWX),
+ *  and under EMULATED_PPC do NOT restore PROT_EXEC either (Hardened Runtime
+ *  allow-jit-only SIGKILLs non-MAP_JIT PROT_EXEC pages on first fault, and the
+ *  emulator only reads ROM bytes as data). Ask for READ|WRITE, then restore
+ *  READ (or READ|EXECUTE when !EMULATED_PPC).
  *
  *  Callers MUST still verify the write by reading the location back. This helper
  *  makes the write possible; it does not make it certain.
@@ -58,11 +60,16 @@ static inline host_page_span ns_page_write_begin(void *addr, size_t len)
 	return span;
 }
 
-/* Restore the read-only executable protection the ROM area normally carries. */
+/* Restore the write-protected protection the ROM area normally carries. */
 static inline void ns_page_write_end(const host_page_span &span)
 {
-	if (span.granted && span.base)
+	if (span.granted && span.base) {
+#if !EMULATED_PPC
 		mprotect(span.base, span.len, PROT_READ | PROT_EXEC);
+#else
+		mprotect(span.base, span.len, PROT_READ);
+#endif
+	}
 }
 
 #endif /* HOST_PAGE_PROT_H */
