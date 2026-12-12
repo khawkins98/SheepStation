@@ -10,6 +10,7 @@ import subprocess as sp
 import sys
 import tempfile
 import signal
+import time
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -129,6 +130,24 @@ def stop_linux(linux):
             linux.wait()
 
 
+def drain_mac(mac):
+    # The nested admission relay may exit before ss-slot-boot has finished
+    # forwarding TERM. This process group belongs to our new session alone.
+    # Do not release the media or boot lease while a descendant is alive.
+    if mac.poll() is None:
+        try:
+            os.killpg(mac.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    mac.wait()
+    while True:
+        try:
+            os.killpg(mac.pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+
+
 def supervise(cmd, args, listener, work, cancel):
     linux_cmd = linux_args(args.boot, work, args.terminal)
     if cancel.signum:
@@ -159,12 +178,9 @@ def supervise(cmd, args, listener, work, cancel):
                 return 128 + cancel.signum
             return mac.returncode or int(failed)
         finally:
-            # sheep forwards TERM to its slot wrapper. Keep the disk clone
-            # and lease alive until the wrapper has reaped the emulator.
-            if mac is not None and mac.poll() is None:
-                mac.terminate()
-                mac.wait()
             stop_linux(linux)
+            if mac is not None:
+                drain_mac(mac)
 
 
 def main():
