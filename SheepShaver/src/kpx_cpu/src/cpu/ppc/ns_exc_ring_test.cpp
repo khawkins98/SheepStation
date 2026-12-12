@@ -3,6 +3,7 @@
 // seq ordering and dropped count, the exact row format (with the appended t_ns/icount and
 // sc-argument fields), the freeze triggers, and that a dumped ring stays closed. The live delivery path is covered by jit-test/run-exc-ring.sh.
 #include "ns_exc_ring.h"
+#include "sc_sprg3_route.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -170,6 +171,63 @@ static void test_row_format()
 	if (failures) fprintf(stderr, "got:\n%s", s.c_str());
 }
 
+static void test_sc_route_row()
+{
+	char *buf = nullptr;
+	size_t len = 0;
+	FILE *f = open_memstream(&buf, &len);
+	Event e = ev(0xc00, 0x10004004);
+	e.seq = 1; e.kind = "HOST_SC"; e.site = "sc_tnk"; e.target = TargetRam; e.walk = "-";
+	e.has_sc_args = true; e.r5 = 0x416c7452;
+	e.has_sc_route = true; e.sprg3 = 0x10020000; e.kdp = 0x1000e000;
+	e.slot30_ok = true; e.slot30 = 0x1000c004; e.kdp390_ok = true; e.kdp390 = 0x1000c000;
+	Ring::print_event(f, "first", e);
+	e.slot30_ok = false;
+	Ring::print_event(f, "first", e);
+	e.slot30_ok = true; e.slot30 = 0x1000c000;
+	Ring::print_event(f, "first", e);
+	fclose(f);
+	const std::string s(buf, len);
+	free(buf);
+	const char *common = " r0=00000000 r3=00000000 r4=00000000 r5=416c7452 r6=00000000 sprg3=10020000 ";
+	CHECK(s.find(std::string(common) + "slot30=1000c004 kdp=1000e000 kdp390=1000c000 slot_differs=1 r5s='AltR'\n") != std::string::npos);
+	CHECK(s.find(std::string(common) + "slot30=unread kdp=1000e000 kdp390=1000c000 slot_differs=- r5s='AltR'\n") != std::string::npos);
+	CHECK(s.find(std::string(common) + "slot30=1000c000 kdp=1000e000 kdp390=1000c000 slot_differs=0 r5s='AltR'\n") != std::string::npos);
+	if (failures) fprintf(stderr, "got:\n%s", s.c_str());
+}
+
+/* sc_sprg3_route.h: the vec_unavailable_nk rules, slot 0x30, no handler identity check. */
+struct FakeMem { uint32_t base, words[64]; };
+static bool fake_read(uint32_t a, uint32_t *out, void *ctx)
+{
+	const FakeMem *m = static_cast<const FakeMem *>(ctx);
+	if ((a & 3u) || a < m->base || a - m->base >= sizeof m->words) return false;
+	*out = m->words[(a - m->base) / 4];
+	return true;
+}
+static void test_sc_sprg3_resolve()
+{
+	using namespace ns_sc_sprg3;
+	CHECK(kSlotOffset == 0x30u);
+	FakeMem m = {};
+	m.base = 0x2000;
+	m.words[0x30 / 4] = 0x1000c004u;
+	uint32_t h = 1;
+	CHECK(resolve(0x1032, 0x2000, fake_read, &m, &h) == Outcome::Resolved && h == 0x1000c004u);
+	CHECK(resolve(0x1072, 0x2000, fake_read, &m, &h) == Outcome::UnsupportedMsr && h == 0);  /* IP */
+	CHECK(resolve(0x1033, 0x2000, fake_read, &m, &h) == Outcome::UnsupportedMsr);           /* LE */
+	CHECK(resolve(0x1032, 0, fake_read, &m, &h) == Outcome::NoTable);
+	CHECK(resolve(0x1032, 0xdeadbeefu, fake_read, &m, &h) == Outcome::NoTable);
+	CHECK(resolve(0x1032, 0xffffffffu, fake_read, &m, &h) == Outcome::NoTable);
+	CHECK(resolve(0x1032, 0x2000, nullptr, &m, &h) == Outcome::NoTable);
+	CHECK(resolve(0x1032, 0x9000, fake_read, &m, &h) == Outcome::NoHandler);   /* unreadable */
+	m.words[0x30 / 4] = 0xdeadbeefu;
+	CHECK(resolve(0x1032, 0x2000, fake_read, &m, &h) == Outcome::NoHandler);
+	m.words[0x30 / 4] = 0x1000c002u;
+	CHECK(resolve(0x1032, 0x2000, fake_read, &m, &h) == Outcome::NoHandler);   /* misaligned */
+	CHECK(!strcmp(outcome_name(Outcome::NoTable), "no-table"));
+}
+
 static void test_ostype()
 {
 	char b[8];
@@ -304,12 +362,14 @@ int main()
 	test_bound_and_order();
 	test_row_format();
 	test_ostype();
+	test_sc_route_row();
+	test_sc_sprg3_resolve();
 	test_parse_freeze();
 	test_freeze();
 	if (failures) {
 		fprintf(stderr, "ns_exc_ring_test: %d failure(s)\n", failures);
 		return 1;
 	}
-	printf("ns_exc_ring_test: PASS (parse, filter, first+last bound, row format, sc/OSType, freeze, closed-after-dump)\n");
+	printf("ns_exc_ring_test: PASS (parse, filter, first+last bound, row format, sc/OSType, sc route row, SPRG3 slot resolver, freeze, closed-after-dump)\n");
 	return 0;
 }

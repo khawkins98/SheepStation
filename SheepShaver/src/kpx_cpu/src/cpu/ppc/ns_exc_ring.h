@@ -27,7 +27,9 @@
  *  absolute epoch so rows can be aligned with wall-clock logs) and icount= (the
  *  NS_ICOUNT_EXACT total at delivery, "-" when that counter is not armed). System-call
  *  rows (vector 0xc00) also carry r0 and r3..r6 as the guest handed them to `sc`, with r5
- *  rendered as an OSType when its four bytes are printable.
+ *  rendered as an OSType when its four bytes are printable, and the two candidate sc
+ *  handler slots: sprg3= slot30=[SPRG3+0x30] (what the real 0xC00 stub enters), kdp=
+ *  kdp390=[KDP+0x390] (what the NK-supervisor route enters) and slot_differs=.
  *
  *  FREEZE: NS_EXC_RING_FREEZE_AFTER_PC=<hex>[,N] stops admission N admitted entries after
  *  the first delivery (filtered or not) whose SRR0 equals <hex>; NS_EXC_RING_FREEZE_AFTER_NS
@@ -90,6 +92,10 @@ struct Event {
 	uint64_t icount = 0;
 	bool has_sc_args = false;  /* vector 0xc00: the registers `sc` was issued with */
 	uint32_t r0 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0;
+	bool has_sc_route = false; /* vector 0xc00: the two candidate sc handler slots */
+	uint32_t sprg3 = 0, kdp = 0;
+	bool slot30_ok = false, kdp390_ok = false;
+	uint32_t slot30 = 0, kdp390 = 0;   /* [SPRG3+0x30], [KDP+0x390] */
 };
 
 struct Config {
@@ -352,13 +358,23 @@ public:
 		case WordUnreadable: strcpy(word, "unreadable"); break;
 		default: strcpy(word, "unread"); break;
 		}
-		char icount[24], sc[96] = "";
+		char icount[24], sc[224] = "";
 		if (e.has_icount) snprintf(icount, sizeof icount, "%llu", (unsigned long long)e.icount);
 		else strcpy(icount, "-");
 		if (e.has_sc_args) {
-			char os[8];
-			snprintf(sc, sizeof sc, " r0=%08x r3=%08x r4=%08x r5=%08x r6=%08x r5s=%s",
-			         e.r0, e.r3, e.r4, e.r5, e.r6, ostype(e.r5, os));
+			char os[8], route[128] = "", s30[12], k390[12];
+			if (e.has_sc_route) {
+				if (e.slot30_ok) snprintf(s30, sizeof s30, "%08x", e.slot30);
+				else strcpy(s30, "unread");
+				if (e.kdp390_ok) snprintf(k390, sizeof k390, "%08x", e.kdp390);
+				else strcpy(k390, "unread");
+				const char *differs = (e.slot30_ok && e.kdp390_ok)
+					? (e.slot30 != e.kdp390 ? "1" : "0") : "-";
+				snprintf(route, sizeof route, " sprg3=%08x slot30=%s kdp=%08x kdp390=%s "
+				         "slot_differs=%s", e.sprg3, s30, e.kdp, k390, differs);
+			}
+			snprintf(sc, sizeof sc, " r0=%08x r3=%08x r4=%08x r5=%08x r6=%08x%s r5s=%s",
+			         e.r0, e.r3, e.r4, e.r5, e.r6, route, ostype(e.r5, os));
 		}
 		/* The fields up to word= are the original row, unchanged; t_ns/icount and the sc
 		 * fields are appended so existing parsers keep working. r5s is last because a

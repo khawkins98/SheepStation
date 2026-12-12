@@ -119,6 +119,7 @@ extern "C" void ns_ofci_ata_epoch_reset(void);
 #include "cpu/ppc/ppc-cpu.hpp"
 #include "cpu/ppc/ns_exc_ring.h"        /* NS_EXC_RING core (default off) */
 #include "cpu/ppc/ns_exc_ring_hook.h"   /* NS_EXC_RING call-site hooks */
+#include "sc_sprg3_route.h"   /* NS_EXC_SC_VIA_SPRG3 (experimental, default off) */
 #include <new>
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
@@ -1160,6 +1161,8 @@ extern "C" void ns_saverec_return_instruction(const powerpc_registers *regs, uin
 extern "C" int ns_exc_ring_state = -1;
 extern "C" uint32_t ns_exc_ring_vector_hint = 0;
 static ns_exc_ring::Ring *s_exc_ring = nullptr;
+/* Defined with NS_EXC_SC_VIA_SPRG3 below: main RAM or the kernel-data window, else false. */
+static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *);
 
 /* t_ns= epoch. CLOCK_UPTIME_RAW is the clock [EXC-RATE] and the guest-clock reports use, so
  * rows line up with them; it is captured at this TU's static initialisation (process start,
@@ -1317,6 +1320,16 @@ void ns_exc_ring_note_entry(const powerpc_registers &r, const ExcEntryPlan &plan
 		ev.r4 = r.gpr[4];
 		ev.r5 = r.gpr[5];
 		ev.r6 = r.gpr[6];
+		/* Which handler the real 0xC00 stub would enter ([SPRG3+0x30]) beside the one the
+		 * NK-supervisor route reads ([KDP+0x390], KDP from SDR1 as execute_syscall does).
+		 * handler= above is what this delivery actually entered. Read-only, refused off
+		 * main RAM and the kernel-data window (sc_sprg3_route.h, NS_EXC_SC_VIA_SPRG3). */
+		ev.has_sc_route = true;
+		ev.sprg3 = r.sprg[3];
+		ev.kdp = ns_nk_live_kdp_base(r.sdr1);
+		ev.slot30_ok = ev.sprg3 <= 0xffffffffu - 0x30u &&
+		               ns_sc_route_read32(ev.sprg3 + 0x30u, &ev.slot30, nullptr);
+		ev.kdp390_ok = ns_sc_route_read32(ev.kdp + 0x390u, &ev.kdp390, nullptr);
 	}
 	ev.kind = kind;
 	ev.site = site;
@@ -15226,6 +15239,102 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t c
 	uint32_t vec = 0;
 	return ExcInjectProgram(restart_pc, cur_msr, kdp_base,
 	                        nk_kdp_read32, NULL, &vec);
+}
+
+/* NS_EXC_SC_VIA_SPRG3 (experimental, DEFAULT OFF). Contract, bounds and what it does not
+ * establish: sc_sprg3_route.h. Reader: guest main RAM (where the live KDP and its vector
+ * tables sit on NewWorld) or the kernel-data window (the forge KDP), the same two regions
+ * ns_vec_gate_diag_read32 admits, and only when the host page is mapped readable and not
+ * a device; anything else is refused so a bad SPRG3 can neither fault the host nor read a
+ * device. The value is ReadMacInt32's view, as for the KDP route this replaces. */
+static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *)
+{
+	if (a & 3u)
+		return false;
+	const uint32_t kd = 0x68ffe000u, kd_size = 0x2000u;   /* KERNEL_DATA_BASE/AREA_SIZE */
+	const bool in_ram = RAMSize >= 4u && a >= RAMBase && a - RAMBase <= RAMSize - 4u;
+	const bool in_kd = a >= kd && a - kd <= kd_size - 4u;
+	if (!in_ram && !in_kd)
+		return false;
+	/* The kernel-data window is not mapped on every arm (the NS_TEST_HEX harness maps only
+	 * test RAM; measured: an unprobed read of KDP+0x390 at the forge base was SIGSEGV), so
+	 * the host page is probed too. One mach_vm_region per read: acceptable only because
+	 * this runs on an armed ring row or with the experimental gate on. */
+	if (vm_is_mmio(a) || !ns_host_span_readable((uintptr_t)vm_do_get_real_address(a), 4))
+		return false;
+	*out = ReadMacInt32(a);
+	return true;
+}
+
+static int s_sc_sprg3_gate = -1;   /* -1 unread, 0 off, 1 on */
+static uint64_t s_sc_sprg3_routed = 0, s_sc_sprg3_routed_differs = 0;
+static uint64_t s_sc_sprg3_fallback[4] = {};   /* indexed by ns_sc_sprg3::Outcome */
+
+static void sc_sprg3_report(void)
+{
+	fprintf(stderr, "[EXC-SC-SPRG3] summary routed=%llu routed_differs=%llu "
+	        "fallback_unsupported_msr=%llu fallback_no_table=%llu fallback_no_handler=%llu\n",
+	        (unsigned long long)s_sc_sprg3_routed,
+	        (unsigned long long)s_sc_sprg3_routed_differs,
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::UnsupportedMsr],
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoTable],
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoHandler]);
+}
+
+static bool sc_sprg3_gate(void)
+{
+	if (__builtin_expect(s_sc_sprg3_gate >= 0, 1))
+		return s_sc_sprg3_gate != 0;
+	const char *v = getenv("NS_EXC_SC_VIA_SPRG3");
+	s_sc_sprg3_gate = 0;
+	if (!v || !*v || !strcmp(v, "0"))
+		return false;
+	if (strcmp(v, "1") != 0) {
+		/* Only "1" arms it: a typo must not run an arm its operator believes was routed. */
+		fprintf(stderr, "[EXC-SC-SPRG3] REFUSED: NS_EXC_SC_VIA_SPRG3=%s is not 0 or 1; "
+		        "sc keeps the KDP+0x390 route\n", v);
+		return false;
+	}
+	s_sc_sprg3_gate = 1;
+	fprintf(stderr, "[EXC-SC-SPRG3] ARMED experimental default-off: NK-supervisor sc enters "
+	        "[SPRG3+0x%x] like the real 0xC00 stub; fallback=KDP+0x390 on unsupported-msr|"
+	        "no-table|no-handler; SPRG1/SPRG2/SRR0/SRR1/MSR unchanged, r1/LR not stub values\n",
+	        (unsigned)ns_sc_sprg3::kSlotOffset);
+	NSExitDumpRegisterNamed("sc_sprg3_report", sc_sprg3_report);
+	return true;
+}
+
+extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t cur_msr,
+                                                   uint32_t sprg3, ExcTransition kdp_route)
+{
+	if (!sc_sprg3_gate())
+		return kdp_route;
+	uint32_t handler = 0;
+	const ns_sc_sprg3::Outcome o =
+		ns_sc_sprg3::resolve(cur_msr, sprg3, ns_sc_route_read32, NULL, &handler);
+	const char *kdp_txt = kdp_route.pc == EXC_PC_UNRESOLVED ? "unresolved" : "resolved";
+	if (o != ns_sc_sprg3::Outcome::Resolved) {
+		/* One line per reason (the first), then counted in the exit summary. */
+		if (s_sc_sprg3_fallback[(int)o]++ == 0)
+			fprintf(stderr, "[EXC-SC-SPRG3] FALLBACK reason=%s sc_pc=%08x msr=%08x sprg3=%08x "
+			        "kdp_route=%s kdp_handler=%08x (first of this reason; later ones counted)\n",
+			        ns_sc_sprg3::outcome_name(o), restart_pc, cur_msr, sprg3, kdp_txt,
+			        kdp_route.pc);
+		return kdp_route;
+	}
+	ExcEntryTable tbl = {};
+	tbl.syscall_entry = handler;
+	const ExcTransition t = ExcEnter(restart_pc, cur_msr, EXC_SC, &tbl);
+	const bool differs = kdp_route.pc != handler;
+	++s_sc_sprg3_routed;
+	if (differs) ++s_sc_sprg3_routed_differs;
+	if (s_sc_sprg3_routed == 1 || (differs && s_sc_sprg3_routed_differs <= 16))
+		fprintf(stderr, "[EXC-SC-SPRG3] ROUTED #%llu sc_pc=%08x r0=%08x sprg3=%08x "
+		        "handler=%08x kdp_route=%s kdp_handler=%08x differs=%d\n",
+		        (unsigned long long)s_sc_sprg3_routed, restart_pc,
+		        ppc_cpu ? ppc_cpu->gpr(0) : 0u, sprg3, handler, kdp_txt, kdp_route.pc,
+		        differs ? 1 : 0);
+	return t;
 }
 
 // M3a Task 4 telemetry export (heartbeat + crash-path dump).

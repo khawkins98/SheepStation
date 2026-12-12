@@ -20,6 +20,10 @@
 # (FREEZE_AFTER_PC with N=1 and N=0, FREEZE_AFTER_NS) stopping admission while seen=
 # keeps counting; malformed freeze values REFUSED.
 #
+# NS_EXC_SC_VIA_SPRG3 arms (NK supervisor ON, tables built by the vector itself): gate off
+# enters [KDP+0x390]; gate on enters [SPRG3+0x30]; poison/empty SPRG3 table and IP=1 fall
+# back to [KDP+0x390] with one receipt; a malformed gate value is REFUSED.
+#
 # What a PASS does not establish: that the row matches real G4 hardware (that is what
 # the ring is for), or coverage of deliveries that never reach these two sites.
 set -u
@@ -112,7 +116,7 @@ run_mmu() { # <name> <mode:interp|jit> <scenario> <hex> <data_feature> <env...>
 # The appended M1 fields. Every row ends in t_ns/icount; a 0xc00 row, and only such a row,
 # then carries the sc registers with r5s last.
 TAIL_RE='^ t_ns=[0-9]+ icount=(-|[0-9]+)$'
-SC_TAIL_RE='^ t_ns=[0-9]+ icount=(-|[0-9]+) r0=[0-9a-f]{8} r3=[0-9a-f]{8} r4=[0-9a-f]{8} r5=[0-9a-f]{8} r6=[0-9a-f]{8} r5s=(-|'"'"'[^'"'"']{4}'"'"')$'
+SC_TAIL_RE='^ t_ns=[0-9]+ icount=(-|[0-9]+) r0=[0-9a-f]{8} r3=[0-9a-f]{8} r4=[0-9a-f]{8} r5=[0-9a-f]{8} r6=[0-9a-f]{8} sprg3=[0-9a-f]{8} slot30=([0-9a-f]{8}|unread) kdp=[0-9a-f]{8} kdp390=([0-9a-f]{8}|unread) slot_differs=[-01] r5s=(-|'"'"'[^'"'"']{4}'"'"')$'
 
 # check_row <name> <expected-row-prefix-after-#1> <summary-tokens...>
 # Exactly one ARMED line, exactly one event row whose original fields (through word=)
@@ -204,7 +208,9 @@ check_row dsi.jit \
 # ---- M1: sc arguments. r0/r3-r6 are what the guest issued `sc` with; r5 renders as an --
 # OSType. li r0,0x3f; lis/ori r5,'AltR'; li r3,1; li r4,2; li r6,-1; sc.
 SCARGS_HEX="3800003F 3CA0416C 60A57452 38600001 38800002 38C0FFFF 44000002"
-SCARGS_TAIL="r0=0000003f r3=00000001 r4=00000002 r5=416c7452 r6=ffffffff r5s='AltR'"
+# NK supervisor off here: SPRG3 is 0 and SDR1 0 puts KDP at the forge base, which this
+# harness does not map, so both slots read as refused (not as zero) and nothing faults.
+SCARGS_TAIL="r0=0000003f r3=00000001 r4=00000002 r5=416c7452 r6=ffffffff sprg3=00000000 slot30=unread kdp=68ffe000 kdp390=unread slot_differs=- r5s='AltR'"
 for mode in interp jit; do
     jit=""; [ "$mode" = jit ] && jit=1
     run_exc "scargs.$mode" "$jit" "$SCARGS_HEX" "${SC_ENV[@]}" NS_EXC_RING=4
@@ -316,6 +322,76 @@ for bad in "PC=zz" "PC=1000402c," "PC=1000402c,x" "PC=1000402c;4" "NS=0" "NS=5s"
         report "$name" 0 "(expected REFUSED for $var=$val and no ARMED/summary/row)"
     fi
 done
+
+# ---- NS_EXC_SC_VIA_SPRG3 (experimental, default off): the sc target under the NK --------
+# supervisor. This lane maps no NanoKernel, so the program builds the two tables itself:
+#   lis r9,0x1001; mtsdr1 r9        -> live KDP = (SDR1 & ffff0000) - 0x2000 = 1000e000
+#   [KDP+0x390] = 1000c000          (the NK-supervisor route: the capture stub)
+#   SPRG3 = 10020000, [SPRG3+0x30] = 1000c004   (the real stub's slot: the same stub one
+#                                    word in, so both targets return through its blr)
+#   li r0,0x3f; r5='AltR'; sc
+# NS_M18_PAGED_MMU=0 and an untranslated supervisor MSR (0x3000) keep the SDR1 write
+# inert for fetches. The JIT never compiles sc (ppc-jit.cpp case 17 returns false), so
+# the jit arms exercise the JIT -> interpreter hand-off, not a native sc.
+# What a PASS does not establish: anything about a real NanoKernel's tables, or that a
+# routed handler behaves; only which address the delivery entered.
+NK_PRE="3D201001 7D3903A6 3D401000 614AC000 3D601000 616BE390 914B0000"
+NK_TABLE="3D801002 394A0004 914C0030 7D9343A6"     # SPRG3 = 10020000, slot = 1000c004
+NK_EMPTY="3D801003 7D9343A6"                         # SPRG3 = 10030000, slot = 0
+NK_POISON="3D80DEAD 618CBEEF 7D9343A6"               # SPRG3 = deadbeef
+NK_SC="3800003F 3CA0416C 60A57452 44000002"
+run_nk() { # <name> <jit:""|1> <table words> <env...>
+    local name="$1" jit="$2" tbl="$3"; shift 3
+    ss_timeout env "${RING_UNSET[@]}" -u NS_EXC_SC_VIA_SPRG3 -u NS_EXC_ENTRY \
+        NS_MACHINE=newworld NS_EXC_BARE=1 NS_TEST_DUMP=1 NS_NW_DEC_PUBLISHED=0 \
+        NS_M18_NK_SUPERVISOR=1 NS_M18_PAGED_MMU=0 NS_TEST_EXC_STUB=1 NS_TEST_MSR=0x00003000 \
+        NS_EXC_RING=4 "$@" NS_TEST_HEX="$NK_PRE $tbl $NK_SC" NS_TEST_JIT="$jit" "$BIN" \
+        > "$RUN_DIR/$name.log" 2>&1
+}
+# nk_check <name> <handler> <slot fields> <grep -E for a required receipt or ""> <forbid receipts 0|1>
+nk_check() {
+    local name="$1" handler="$2" slots="$3" want="$4" forbid="$5" log="$RUN_DIR/$1.log"
+    local row; row="$(grep '^\[EXC-RING\] #1 ' "$log")"
+    if [[ "$row" == *" site=HOST_SC/sc_tnk "*" handler=$handler "* ]] &&
+       [[ "$row" == *" r0=0000003f "*" $slots r5s='AltR'" ]] &&
+       grep -q '^REGDUMP:' "$log" &&
+       { [ -z "$want" ] || grep -Eq "$want" "$log"; } &&
+       { [ "$forbid" = 0 ] || ! grep -q 'EXC-SC-SPRG3' "$log"; }; then
+        report "$name" 1 "(handler=$handler; $slots)"
+    else
+        report "$name" 0 "(expected handler=$handler, '$slots', receipt '${want:-none}')"
+    fi
+}
+TABLE_SLOTS="sprg3=10020000 slot30=1000c004 kdp=1000e000 kdp390=1000c000 slot_differs=1"
+for mode in interp jit; do
+    jit=""; [ "$mode" = jit ] && jit=1
+    run_nk "sprg3-off.$mode" "$jit" "$NK_TABLE"
+    nk_check "sprg3-off.$mode" 1000c000 "$TABLE_SLOTS" "" 1
+    run_nk "sprg3-on.$mode" "$jit" "$NK_TABLE" NS_EXC_SC_VIA_SPRG3=1
+    nk_check "sprg3-on.$mode" 1000c004 "$TABLE_SLOTS" \
+        '^\[EXC-SC-SPRG3\] ROUTED #1 sc_pc=10004038 r0=0000003f sprg3=10020000 handler=1000c004 kdp_route=resolved kdp_handler=1000c000 differs=1$' 0
+    run_nk "sprg3-poison.$mode" "$jit" "$NK_POISON" NS_EXC_SC_VIA_SPRG3=1
+    nk_check "sprg3-poison.$mode" 1000c000 \
+        "sprg3=deadbeef slot30=unread kdp=1000e000 kdp390=1000c000 slot_differs=-" \
+        '^\[EXC-SC-SPRG3\] FALLBACK reason=no-table sc_pc=10004034 msr=00003000 sprg3=deadbeef kdp_route=resolved kdp_handler=1000c000 ' 0
+done
+run_nk sprg3-empty "" "$NK_EMPTY" NS_EXC_SC_VIA_SPRG3=1
+nk_check sprg3-empty 1000c000 \
+    "sprg3=10030000 slot30=00000000 kdp=1000e000 kdp390=1000c000 slot_differs=1" \
+    '^\[EXC-SC-SPRG3\] FALLBACK reason=no-handler sc_pc=10004030 ' 0
+run_nk sprg3-ip "" "$NK_TABLE" NS_EXC_SC_VIA_SPRG3=1 NS_TEST_MSR=0x00003040
+nk_check sprg3-ip 1000c000 "$TABLE_SLOTS" \
+    '^\[EXC-SC-SPRG3\] FALLBACK reason=unsupported-msr sc_pc=10004038 msr=00003040 ' 0
+run_nk sprg3-refused "" "$NK_TABLE" NS_EXC_SC_VIA_SPRG3=yes
+nk_check sprg3-refused 1000c000 "$TABLE_SLOTS" \
+    '^\[EXC-SC-SPRG3\] REFUSED: NS_EXC_SC_VIA_SPRG3=yes is not 0 or 1' 0
+if grep -q '^\[EXC-SC-SPRG3\] summary routed=0 routed_differs=0 fallback_unsupported_msr=0 fallback_no_table=1 fallback_no_handler=0$' \
+        "$RUN_DIR/sprg3-poison.interp.log" &&
+   grep -q '^\[EXC-SC-SPRG3\] summary routed=1 routed_differs=1 ' "$RUN_DIR/sprg3-on.interp.log"; then
+    report sprg3-summary 1 "(exit summary counts the routed and the fallback delivery)"
+else
+    report sprg3-summary 0 "(expected [EXC-SC-SPRG3] summary counts)"
+fi
 
 # ---- controls ----------------------------------------------------------------------
 run_exc sc.unset "" 44000002 "${SC_ENV[@]}"

@@ -445,6 +445,11 @@ extern ExcEntryTable g_exc_entry_table;
  * KERNEL_DATA_BASE (0x68ffe000) is stale once the real NK relocates KDP to RAM-top. */
 extern "C" ExcTransition SheepExcSyscallVectorNk(uint32_t restart_pc, uint32_t cur_msr, uint32_t kdp_base);
 extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t cur_msr, uint32_t kdp_base);
+/* NS_EXC_SC_VIA_SPRG3 (experimental, default OFF; sc_sprg3_route.h): returns kdp_route
+ * unchanged when the gate is off or [sprg3+0x30] does not resolve (one receipt per
+ * fallback reason); otherwise the same transition re-pointed at [sprg3+0x30]. */
+extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t cur_msr,
+                                                   uint32_t sprg3, ExcTransition kdp_route);
 #endif
 
 #endif /* EXC_CORE_H */

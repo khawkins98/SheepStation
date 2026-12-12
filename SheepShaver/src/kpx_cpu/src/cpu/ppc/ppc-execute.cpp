@@ -13673,6 +13673,11 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 			const uint32 syscall_pc = pc();
 			ExcTransition tnk = SheepExcSyscallVectorNk(pc(), regs().msr,
 			                        ns_nk_live_kdp_base(regs().sdr1));   /* S3 A1: live KDP */
+			/* NS_EXC_SC_VIA_SPRG3 (experimental, default OFF; sc_sprg3_route.h): the real
+			 * 0xC00 stub enters [SPRG3+0x30], of which [KDP+0x390] is only the System
+			 * table's copy. Off, or when that slot does not resolve, tnk is returned
+			 * unchanged, so the default path is today's route. */
+			tnk = SheepExcSyscallRouteSprg3(pc(), regs().msr, sprg_reg(3), tnk);
 			if (tnk.pc == EXC_PC_UNRESOLVED) {
 				fprintf(stderr, "[EXC-NK] FATAL: sc at pc=%08x but KDP+0x390 (NK SC "
 				        "vector) unresolved — the NK install has not run (pre-S2b "

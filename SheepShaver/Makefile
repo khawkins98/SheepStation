@@ -1609,7 +1609,7 @@ test-exc-ring: build-ss
 	@echo "=== NS_EXC_RING exception-entry ring ==="
 	@ring_test="$$(mktemp -t ss-exc-ring-unit.XXXXXX)"; \
 	trap 'rm -f "$$ring_test"' EXIT; \
-	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -o "$$ring_test" \
+	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -I src/include -o "$$ring_test" \
 		src/kpx_cpu/src/cpu/ppc/ns_exc_ring_test.cpp && "$$ring_test"
 	@bash jit-test/run-exc-ring.sh
 
