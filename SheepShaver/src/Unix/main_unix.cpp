@@ -642,6 +642,17 @@ static void tick_health_atexit(void)
 	g_arena_work.report(stderr);        /* #1166: per-lane work + its coverage */
 	g_tick_inject.receipt(stderr);      /* ARMED / NOT-REQUESTED / UNARMABLE */
 	g_tick_inject.report(stderr);
+	{
+		const NsInterruptFlagAtomicsStats stats = ns_interrupt_flag_atomics_stats_snapshot();
+		const uint64_t total_retries = stats.retries_add + stats.retries_and + stats.retries_or;
+		fprintf(stderr,
+		        "[INTERRUPT-FLAG-ATOMICS] retries_add=%llu retries_and=%llu "
+		        "retries_or=%llu total_retries=%llu\n",
+		        (unsigned long long)stats.retries_add,
+		        (unsigned long long)stats.retries_and,
+		        (unsigned long long)stats.retries_or,
+		        (unsigned long long)total_retries);
+	}
 	fflush(stderr);
 }
 

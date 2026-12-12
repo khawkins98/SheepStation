@@ -10362,6 +10362,20 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_TEST_EMULOP_FP_ROUND"
+    source_anchor: "SheepShaver/src/emul_op.cpp"
+    purpose: "Test-only probe under NS_TEST_HEX/NS_TEST_JIT printing fegetround() on entry to EmulOp() and at host return after guest execution, verifying guest FPSCR[RN] does not leak FE_TOWARDZERO/UPWARD/DOWNWARD into host EmulOp handlers."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[EMULOP-FP-ROUND]"
+    output_marker_source_file: "SheepShaver/src/emul_op.cpp"
+    lane_visibility: "Asset-free native opcode harness (NS_TEST_HEX / NS_TEST_JIT); interpreter and JIT."
+    blind_to: "Helper threads outside the CPU thread."
+    issue: 78
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "jit-test/run-emulop-fp-rounding.py"
   - name: "NS_TEST_DUMP"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Harness state / exception-stat dumps"

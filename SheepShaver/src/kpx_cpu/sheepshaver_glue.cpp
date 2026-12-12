@@ -2604,6 +2604,7 @@ extern "C" void ns_fl_hle_scope_leave(uint32_t token);
 
 void sheepshaver_cpu::execute_emul_op(uint32 emul_op, bool preserve_entry_cr)
 {
+	ScopedHostFpRoundingGuard fp_round_guard(*this);
 	if (emul_op == OP_FIX_MEMTOP &&
 	    ns_nw_vm_provider_page_consume(gpr(24))) {
 		/* Exact ptch420 provider seam replacing `move.l d7,-(sp)`.  Apple's
@@ -20905,6 +20906,27 @@ have_ram:
 		}
 	}
 
+#if !REAL_ADDRESSING
+	{
+		const char *fp_round = getenv("NS_TEST_EMULOP_FP_ROUND");
+		if (fp_round && *fp_round && strcmp(fp_round, "0") != 0) {
+			static bool lowmem_mapped = false;
+			uint8 *lm_host = Mac2HostAddr(0);
+			if (!lowmem_mapped) {
+				void *lm = mmap((void *)lm_host, 0x4000, PROT_READ | PROT_WRITE,
+				                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+				if (lm == MAP_FAILED || lm != (void *)lm_host) {
+					fprintf(stderr, "NS_TEST_EMULOP_FP_ROUND: cannot map guest lowmem at %p: %s\n",
+					        (void *)lm_host, strerror(errno));
+					exit(1);
+				}
+				lowmem_mapped = true;
+			}
+			memset(lm_host, 0, 0x4000);
+		}
+	}
+#endif
+
 	/* Compile-only capacity fixture: declared source, no generated execution. */
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 	{
@@ -21535,26 +21557,30 @@ have_ram:
 					int guard = 0;
 					unsigned native_blocks = 0;
 					bool jit_ok = true;
-					for (;;) {
-						uint32 cur = (uint32)cpu->get_register(powerpc_registers::PC).i;
-						if (cur == sentinel) {
-							icount_sentinel_skipped = true;   /* #1951, see vector start */
-							break;
+					{
+						powerpc_cpu::ScopedHostFpRoundingGuard fp_round_guard(
+							*cpu, powerpc_cpu::ScopedHostFpRoundingGuard::GuestEntry{});
+						for (;;) {
+							uint32 cur = (uint32)cpu->get_register(powerpc_registers::PC).i;
+							if (cur == sentinel) {
+								icount_sentinel_skipped = true;   /* #1951, see vector start */
+								break;
+							}
+							if (++guard > 100000) { jit_ok = false; break; }
+							if (!ppc_jit_aarch64_compile(cur, test_ram, test_ram_size, &jblk)
+							    || !jblk.complete) {
+								/* Can't JIT this point — let the interpreter finish. */
+								jit_ok = false;
+								break;
+							}
+							/* NS_SEED_MEM (PC-triggered): mirror the execute()-loop JIT
+							 * block-entry hook here, since the harness drives the JIT
+							 * directly (bypassing execute()). Fires seeds at this block PC. */
+							ns_seed_mem_check_pc(cur);
+							ppc_jit_entry_fn fn = (ppc_jit_entry_fn)(void *)jblk.code;
+							ppc_jit_invoke(fn, cpu->regs_for_jit());
+							++native_blocks;
 						}
-						if (++guard > 100000) { jit_ok = false; break; }
-						if (!ppc_jit_aarch64_compile(cur, test_ram, test_ram_size, &jblk)
-						    || !jblk.complete) {
-							/* Can't JIT this point — let the interpreter finish. */
-							jit_ok = false;
-							break;
-						}
-						/* NS_SEED_MEM (PC-triggered): mirror the execute()-loop JIT
-						 * block-entry hook here, since the harness drives the JIT
-						 * directly (bypassing execute()). Fires seeds at this block PC. */
-						ns_seed_mem_check_pc(cur);
-						ppc_jit_entry_fn fn = (ppc_jit_entry_fn)(void *)jblk.code;
-						ppc_jit_invoke(fn, cpu->regs_for_jit());
-						++native_blocks;
 					}
 					/* #1279: the historical completion line is also emitted on
 					 * fallback, even before any native call. Count actual returns
@@ -21578,6 +21604,15 @@ have_ram:
 	cpu->execute(test_addr);
 
 regdump:
+
+	{
+		const char *fp_round = getenv("NS_TEST_EMULOP_FP_ROUND");
+		if (fp_round && *fp_round && strcmp(fp_round, "0") != 0) {
+			const int rmode = fegetround();
+			fprintf(stderr, "[HOST-FP-ROUND] round=%d nearest=%d match=%d\n",
+			        rmode, FE_TONEAREST, rmode == FE_TONEAREST ? 1 : 0);
+		}
+	}
 
 	/* Dump registers */
 	if (ns_test_dump_enabled()) {
@@ -24146,6 +24181,7 @@ static void ns_native_op_census_dump(void)
 // Execute NATIVE_OP routine
 void sheepshaver_cpu::execute_native_op(uint32 selector)
 {
+	ScopedHostFpRoundingGuard fp_round_guard(*this);
 	const NksNativeOpScope nks_scope;
 	if (selector < (uint32)NATIVE_OP_MAX) {
 		static bool census_registered = false;

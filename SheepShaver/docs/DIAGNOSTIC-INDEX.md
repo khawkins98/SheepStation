@@ -871,6 +871,7 @@
 | NS_TEST_DATA_MMU_OUT | SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp | Process-isolated canonical-data scenarios and their one-line raw state receipt; only `jit-test/run-data-mmu.sh` supplies the lexical synthetic-v02.27 authority, and batch/file mode rejects | null | null | null | null | null | null | null | null | null | null | null |
 | NS_TEST_DEC_PENDING | SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp | Harness register, exception, and delivery-state seeding | null | null | null | null | null | null | null | null | null | null | null |
 | NS_TEST_DSISR | SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp | Harness register, exception, and delivery-state seeding | null | null | null | null | null | null | null | null | null | null | null |
+| NS_TEST_EMULOP_FP_ROUND | SheepShaver/src/emul_op.cpp | Test-only probe under NS_TEST_HEX/NS_TEST_JIT printing fegetround() on entry to EmulOp() and at host return after guest execution, verifying guest FPSCR[RN] does not leak FE_TOWARDZERO/UPWARD/DOWNWARD into host EmulOp handlers. | off | absent-line | false | [EMULOP-FP-ROUND] | SheepShaver/src/emul_op.cpp | Asset-free native opcode harness (NS_TEST_HEX / NS_TEST_JIT); interpreter and JIT. | Helper threads outside the CPU thread. | 78 | 2026-12-12 | null | jit-test/run-emulop-fp-rounding.py |
 | NS_TEST_DUMP | SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp | Harness state / exception-stat dumps | null | null | null | null | null | null | null | null | null | null | null |
 | NS_TEST_EXC_STATS | SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp | Harness state / exception-stat dumps | null | null | null | null | null | null | null | null | null | null | null |
 | NS_TEST_EXC_STUB | SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp | Harness register, exception, and delivery-state seeding | null | null | null | null | null | null | null | null | null | null | null |
@@ -1987,6 +1988,7 @@
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfVEVTVF9EQVRBX01NVV9PVVQ -->
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfVEVTVF9ERUNfUEVORElORw -->
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfVEVTVF9EU0lTUg -->
+<!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfVEVTVF9FTVVMT1BfRlBfUk9VTkQ -->
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfVEVTVF9EVU1Q -->
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfVEVTVF9FWENfU1RBVFM -->
 <!-- W3:OWNER fact=DIAGNOSTIC-INDEX key=env:TlNfVEVTVF9FWENfU1RVQg -->

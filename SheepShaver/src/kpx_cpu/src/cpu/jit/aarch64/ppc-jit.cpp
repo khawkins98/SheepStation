@@ -99,6 +99,7 @@ extern "C" NsVmShadowActiveGeometry ns_m18_vm_shadow_geometry = {0, 0, 0, 0};
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fenv.h>
 #include <math.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -5253,10 +5254,17 @@ static inline void jit_fpr_f32_clear(uint32_t frd)
 }
 
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
-/* Native AArch64 scalar FP lowering (opcodes 59 and 63, Rc == 0) for builds
- * without PPC_ENABLE_FPU_EXCEPTIONS.  Latched rollback switch: NS_JIT_SCALAR_FP=0
- * restores the #889 interpreter bridge for all newly lowered forms without
- * affecting pre-existing fmr/fabs/fneg/fnabs/fsel. */
+/* Native AArch64 scalar FP lowering (Decision #6: PPC_ENABLE_FPU_EXCEPTIONS
+ * intentionally stays 0). Gates 21 Rc=0 arithmetic/compare/convert emitters
+ * across opcode 63 (13: fcmpu, fcmpo, frsp, fctiw, fctiwz, fadd, fsub, fmul,
+ * fdiv, fmadd, fmsub, fnmadd, fnmsub) and opcode 59 (8: fadds, fsubs, fmuls,
+ * fdivs, fmadds, fmsubs, fnmadds, fnmsubs), alongside 5 ungated simple ops
+ * (fmr, fneg, fabs, fnabs, fsel) and 5 NS_JIT_NATIVE_FPSCR_OPS-gated FPSCR
+ * control ops (mffs, mtfsf, mtfsfi, mtfsb0, mtfsb1). Revisit only if a real
+ * 9.2.2 app polls sticky FPSCR exception bits; enabling it requires bridging or
+ * updating those 21 emitters to track sticky VX/OX/UX/ZX/XX bits. Latched
+ * rollback switch: NS_JIT_SCALAR_FP=0 restores the #889 interpreter bridge
+ * for those 21 forms without affecting pre-existing fmr/fabs/fneg/fnabs/fsel. */
 static bool jit_scalar_fp_enabled(void)
 {
 	static int latched = -1;
@@ -5405,12 +5413,38 @@ extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
 			return d;
 		}
 		if (is_single) {
+#if defined(__clang__)
+			_Pragma("STDC FENV_ACCESS ON")
+#endif
 			float r;
 			if (jit_fp_exact_finite_binary32(a) &&
 			    jit_fp_exact_finite_binary32(b) &&
 			    jit_fp_exact_finite_binary32(c)) {
 				const float addend = (float)b;
 				r = fmaf((float)a, (float)c, subtract ? -addend : addend);
+			} else if (isfinite(a) && isfinite(b) && isfinite(c)) {
+				// Round-to-odd via FE_TOWARDZERO + FE_INEXACT bit-0 jam so
+				// non-binary32 fused single inputs do not double-round
+				// (Dolphin `dolphin-emu/dolphin#13868` by Geotale and
+				// `dolphin-emu/dolphin#13900` by JosJuice).
+				const int saved_round = fegetround();
+				fesetround(FE_TOWARDZERO);
+				feclearexcept(FE_ALL_EXCEPT);
+				const double addend = subtract ? -b : b;
+				const double truncated = fma(a, c, addend);
+				const int fma_except = fetestexcept(FE_ALL_EXCEPT);
+				fesetround(saved_round);
+				if (truncated == 0.0 && !(fma_except & FE_INEXACT)) {
+					r = (float)fma(a, c, addend);
+				} else {
+					uint64_t bits;
+					memcpy(&bits, &truncated, sizeof(bits));
+					if (fma_except & FE_INEXACT)
+						bits |= 1ULL;
+					double odd;
+					memcpy(&odd, &bits, sizeof(odd));
+					r = (float)odd;
+				}
 			} else {
 				r = (float)fma(a, c, subtract ? -b : b);
 			}

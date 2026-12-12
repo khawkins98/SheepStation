@@ -36298,6 +36298,7 @@ inline bool powerpc_cpu::spcflags_needs_check() const
 
 bool powerpc_cpu::check_spcflags()
 {
+	ScopedHostFpRoundingGuard fp_round_guard(*this);
 	if (__builtin_expect(s_exec_depth_receipt > 0, 0)) {   /* #2975 receipt, default off */
 		const bool nested = execute_depth > 1;
 		++s_xd_polls; s_xd_polls_nested += nested;
@@ -39758,6 +39759,7 @@ void powerpc_cpu::execute(uint32 entry)
 		ns_nested_stuck_enter(execute_depth + 1, pc(), entry, gpr(24));
 #endif
 	pc() = entry;
+	ScopedHostFpRoundingGuard fp_round_guard(*this, ScopedHostFpRoundingGuard::GuestEntry{});
 #ifdef SHEEPSHAVER
 	/* This is the committed hand-off PC, before either engine mutates state.
 	 * Capturing earlier would confuse the caller's launch request with CPU state. */
@@ -40252,10 +40254,10 @@ void powerpc_cpu::execute(uint32 entry)
 				        (uint32)bi->pc, dpc, (unsigned)block_info::DECODE_MAX_INSNS);
 				abort();
 			}
-			/* Historical fields, not the extent (ppc-blockinfo.hpp); intersect() uses
-			 * [pc, end_pc]. */
-			bi->min_pc = dpc;
-			bi->max_pc = entry;
+			/* Historical extent fields populated with [bi->pc, dpc]; intersect()
+			 * and active range checks use [pc, end_pc] directly. */
+			bi->min_pc = bi->pc;
+			bi->max_pc = dpc;
 			bi->size = di - bi->di;
 			my_block_cache.add_to_cl_list(bi);
 			my_block_cache.add_to_active_list(bi);
@@ -43024,9 +43026,9 @@ void powerpc_cpu::execute(uint32 entry)
 				                * Duff loop would run the block's remaining words at the
 				                * handler PC. Default off: no cost unarmed. */
 				               ns_wp4_program_exc_any() ||
-				               (bi->pc <= 0x500f50f4u && bi->max_pc >= 0x500f50f4u) ||
-				               (bi->pc <= 0x500f5108u && bi->max_pc >= 0x500f5108u) ||
-				               (bi->pc <= 0x50318230u && bi->max_pc >= 0x50318230u),
+				               (bi->pc <= 0x500f50f4u && bi->end_pc >= 0x500f50f4u) ||
+				               (bi->pc <= 0x500f5108u && bi->end_pc >= 0x500f5108u) ||
+				               (bi->pc <= 0x50318230u && bi->end_pc >= 0x50318230u),
 				               false)) {
 					/* The legacy Duff loop assumes every non-control instruction
 					 * advances sequentially and therefore executes the whole decoded
@@ -43034,12 +43036,14 @@ void powerpc_cpu::execute(uint32 entry)
 					 * at an ordinary lwz/stw; stop at that instruction so a decoded
 					 * tail cannot overwrite the handler PC before dispatch. */
 					uint32 ipc = bi->pc;
-					for (int k = 0; k < bi->size; ++k, ipc += 4) {
-						if (__builtin_expect(ns_copy_call_observer_on, false)) ns_copy_call_observe(regs_ptr(),ipc,bi->di[k].opcode,1);
-						if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),ipc,bi->di[k].opcode,1);
+					const int block_size = bi->size;
+					block_info::decode_info *const block_di = bi->di;
+					for (int k = 0; k < block_size; ++k, ipc += 4) {
+						if (__builtin_expect(ns_copy_call_observer_on, false)) ns_copy_call_observe(regs_ptr(),ipc,block_di[k].opcode,1);
+						if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),ipc,block_di[k].opcode,1);
 						wp4_dec_frame::ns_wp4_dec_boundary(regs_ptr(),ipc);
-						const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),ipc,bi->di[k].opcode,false);
-                        bi->di[k].execute(this, bi->di[k].opcode);
+						const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),ipc,block_di[k].opcode,false);
+                        block_di[k].execute(this, block_di[k].opcode);
                         wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);
 						if (ns_icount_armed())   /* #1951: per handler call */
 							ns_icount_add(NS_VIRT_TICK_LANE_CACHED, 1);
@@ -43047,11 +43051,14 @@ void powerpc_cpu::execute(uint32 entry)
 							break;
 					}
 				} else if (__builtin_expect(wp3_msr_block, false)) {
+					const int block_size = bi->size;
+					block_info::decode_info *const block_di = bi->di;
+					const uint32 block_pc = (uint32)bi->pc;
 					int retired = 0;
-					for (; retired < bi->size; ) {
-						const auto &insn = bi->di[retired++];
+					for (; retired < block_size; ) {
+						const auto &insn = block_di[retired++];
 						if (__builtin_expect(ns_loader_read_on, false))
-							ns_loader_read_instruction(regs_ptr(), bi->pc + (retired - 1) * 4u, insn.opcode, 1);
+							ns_loader_read_instruction(regs_ptr(), block_pc + (retired - 1) * 4u, insn.opcode, 1);
 						insn.execute(this, insn.opcode);
 						if (wp3_exact_msr_poll_pending)
 							break;
@@ -43060,21 +43067,25 @@ void powerpc_cpu::execute(uint32 entry)
 						ns_icount_add(NS_VIRT_TICK_LANE_CACHED, retired);
 				} else {
 				const int r = bi->size % 4;
-				di = bi->di + r;
-				int n = (bi->size + 3) / 4;
+				const int block_size = bi->size;
+				block_info::decode_info *const block_di = bi->di;
+				const uint32 block_pc = (uint32)bi->pc;
+				di = block_di + r;
+				int n = (block_size + 3) / 4;
 				switch (r) {
 				case 0: do {
 						di += 4;
-						if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),bi->pc+uint32(di-4-bi->di)*4u,di[-4].opcode,1); di[-4].execute(this, di[-4].opcode);
-				case 3: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),bi->pc+uint32(di-3-bi->di)*4u,di[-3].opcode,1); di[-3].execute(this, di[-3].opcode);
-				case 2: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),bi->pc+uint32(di-2-bi->di)*4u,di[-2].opcode,1); di[-2].execute(this, di[-2].opcode);
-				case 1: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),bi->pc+uint32(di-1-bi->di)*4u,di[-1].opcode,1); di[-1].execute(this, di[-1].opcode);
+						if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-4-block_di)*4u,di[-4].opcode,1); di[-4].execute(this, di[-4].opcode);
+				case 3: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-3-block_di)*4u,di[-3].opcode,1); di[-3].execute(this, di[-3].opcode);
+				case 2: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-2-block_di)*4u,di[-2].opcode,1); di[-2].execute(this, di[-2].opcode);
+				case 1: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-1-block_di)*4u,di[-1].opcode,1); di[-1].execute(this, di[-1].opcode);
 					} while (--n > 0);
 				}
-				/* #1951: this unrolled loop calls every one of the bi->size handlers with no
-				 * early exit, so the block's size IS the instruction count. */
+				/* #1951: this unrolled loop calls every one of the block_size handlers with no
+				 * early exit, so the block's size IS the instruction count (snapshotted before
+				 * execution in case icbi invalidates bi mid-block). */
 				if (ns_icount_armed())
-					ns_icount_add(NS_VIRT_TICK_LANE_CACHED, (uint64_t)bi->size);
+					ns_icount_add(NS_VIRT_TICK_LANE_CACHED, (uint64_t)block_size);
 				}
 
 				if (!spcflags().empty()) {

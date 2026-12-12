@@ -515,10 +515,13 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  PPC_I(ICBI),
 	  X_form, 31, 982, CFLOW_NORMAL
 	},
+	// Synchronizing instructions must terminate decoded blocks so subsequent
+	// instructions see any icbi / self-modifying code before execution continues
+	// (Mihai Parparita `mihaip`, `mihaip/macemu` f44bedce69).
 	{ "isync",
 	  EXECUTE_0(isync),
 	  PPC_I(ISYNC),
-	  X_form, 19, 150, CFLOW_NORMAL
+	  X_form, 19, 150, CFLOW_TRAP
 	},
 	{ "rfi",
 	  EXECUTE_0(rfi),

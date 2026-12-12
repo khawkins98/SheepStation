@@ -1593,6 +1593,22 @@ test-decode-cache-span: build-ss
 		-I src/kpx_cpu/src -o "$$unit_test" jit-test/test-decode-cache-span.cpp && "$$unit_test"
 	@python3 jit-test/run-decode-cache-span.py --binary src/Unix/SheepShaver
 
+# Verify guest mtfsfi 7,1 FP rounding mode does not leak into EmulOp or host return.
+.PHONY: test-emulop-fp-rounding
+test-jit: test-emulop-fp-rounding
+test-emulop-fp-rounding: build-ss
+	@echo ""
+	@echo "=== Guest FP rounding host-boundary guard ==="
+	@python3 jit-test/run-emulop-fp-rounding.py --binary src/Unix/SheepShaver
+
+# Verify interpreter isync terminates decoded blocks on SMC and block_info lifetime under ASan.
+.PHONY: test-isync-smc
+test-jit: test-isync-smc
+test-isync-smc: build-ss
+	@echo ""
+	@echo "=== Interpreter isync SMC + ASan block lifetime ==="
+	@python3 jit-test/run-isync-smc.py --bin src/Unix/SheepShaver
+
 # test-xer-compare (#3249): XER[16-23] read-back VALUES in both engines. run.sh's
 # equivalence table cannot see this: main dropped the byte identically in both engines.
 test-jit: test-xer-compare
