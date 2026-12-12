@@ -1,0 +1,17 @@
+#!/bin/bash
+# Fast host-only checks. No ROM, guest boots or media are needed.
+set -euo pipefail
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+flags=(-Wall -Wextra -Werror -fsanitize=address,undefined)
+clang++ -std=c++17 "${flags[@]}" test_bridge.cpp -o "$work/bridge"
+"$work/bridge"
+for unit in frame screen calc; do
+    source=$unit
+    if [[ $unit == calc ]]; then source=calc_protocol; fi
+    clang -std=c11 "${flags[@]}" "mac/test_$unit.c" "mac/$source.c" -o "$work/$unit"
+    "$work/$unit"
+done
+python3 test_supervisor.py
+(cd linux && go test ./... && GOOS=linux GOARCH=arm64 go vet ./...)

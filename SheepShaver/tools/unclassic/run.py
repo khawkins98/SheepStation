@@ -126,10 +126,12 @@ def relay(mac, linux, listener, terminal, cancel, wayland=None):
                     while b"\n" in commands:
                         request, _, commands = commands.partition(b"\n")
                         if not calculator.allowed(request):
-                            raise ValueError("Invalid calculator command")
+                            print("Invalid calculator command. Disconnecting.", file=sys.stderr)
+                            return
                         to_linux.extend(request + b"\n")
                     if len(commands) > 40:
-                        raise ValueError("Oversized calculator command")
+                        print("Oversized calculator command. Disconnecting.", file=sys.stderr)
+                        return
                 elif stream is peer:
                     to_linux.extend(chunk)
                 elif terminal:

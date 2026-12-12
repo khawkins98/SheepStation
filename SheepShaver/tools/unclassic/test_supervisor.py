@@ -88,6 +88,19 @@ class SupervisorTest(unittest.TestCase):
             self.output.sendall(b"UW 0 abc\n" + frame)
             self.assertEqual(self.read_exact(self.client, len(frame)), frame)
 
+    def test_malformed_disconnect_only(self):
+        # Raising out of relay would take the supervisor down with the Mac.
+        with self.relay(terminal=False, wayland=self.work):
+            self.client.sendall(b"UW KEY esc 0\n")
+            self.assertEqual(self.client.recv(1), b"")
+            self.assertIsNone(self.mac.poll())
+
+    def test_oversized_disconnect_only(self):
+        with self.relay(terminal=False, wayland=self.work):
+            self.client.sendall(b"a" * 41)
+            self.assertEqual(self.client.recv(1), b"")
+            self.assertIsNone(self.mac.poll())
+
     def test_key_boundary(self):
         for bad in (b"UW KEY esc 0", b"UW CLICK 512 0", b"UW CLICK 0 384",
                     b"UW GET 0 0\r", b"UW KEY 11 0", b"UW KEY enter 0\n"):
