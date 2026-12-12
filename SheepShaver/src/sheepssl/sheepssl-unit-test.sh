@@ -414,7 +414,7 @@ html-banner-off|s/opts.banner = true;/opts.banner = false;/
 html-link-without-marker|s/opts.original_url = original_view_url(req.url);/opts.original_url = req.url;/
 html-charset-label-ignored|s/simplify_html(body, charset_param(content_type), /simplify_html(body, std::string(content_type, 0, 0), /
 html-content-type-not-set|s/rw.set_headers.push_back({"Content-Type", ct});//
-html-cache-control-kept|s/rw.set_headers.push_back({"Cache-Control", simplified_cache_control(received_head)});/(void)received_head; (void)rw;/
+html-cache-control-kept|s/rw.set_headers.push_back({"Cache-Control", simplified_cache_control(received_head)});/do { (void)received_head; (void)rw; } while (false);/
 cache-no-store-dropped|s/        out.push_back(d);/        if (directive_name(d) != "no-store") out.push_back(d);/
 cache-private-dropped|s/        out.push_back(d);/        if (directive_name(d) != "private") out.push_back(d);/
 cache-no-cache-not-added|s/if (!plain_no_cache) out.insert/if (!plain_no_cache \&\& false) out.insert/
