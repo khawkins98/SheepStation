@@ -38,7 +38,7 @@ using int16 = int16_t; using int32 = int32_t; using int64 = int64_t; using uintp
 enum { noErr = 0, dirFulErr = -33, dskFulErr = -34, nsvErr = -35, ioErr = -36, bdNamErr = -37,
        fnOpnErr = -38, eofErr = -39, posErr = -40, tmfoErr = -42, fnfErr = -43, wPrErr = -44,
        fLckdErr = -45, fBsyErr = -47, dupFNErr = -48, paramErr = -50, rfNumErr = -51,
-       permErr = -54, wrPermErr = -61, dirNFErr = -120 };
+       permErr = -54, wrPermErr = -61, memFullErr = -108, dirNFErr = -120 };
 // IOParam / HFileParam offsets used by the handlers (macos_util.h).
 enum { ioTrap = 6, ioResult = 16, ioNamePtr = 18, ioVRefNum = 22, ioRefNum = 24, ioPermssn = 27,
        ioMisc = 28, ioBuffer = 32, ioReqCount = 36, ioActCount = 40, ioPosMode = 44,
@@ -53,7 +53,8 @@ static int drive_number = 7;
 static struct stat root_stat;
 static const char VOLUME_NAME[28] = {4, 'U', 'n', 'i', 'x'};
 static uint32 next_cnid = 100;
-static uint32 TimeToMacTime(time_t value) { return uint32(value); }
+uint32 TimeToMacTime(time_t value) { return uint32(value); }
+time_t MacTimeToTime(uint32 value) { return time_t(value); }
 static uint32 get_creation_time(const char *) { return 0; }
 #define save_trace_current 0
 static void save_trace_field(const char *, int64_t, int64_t = 0, int64_t = 0, int64_t = 0) {}
@@ -92,7 +93,7 @@ static char full_path[MAX_PATH_LENGTH];
 static FSItem dir_item, file_item;
 // Pascal name at ioNamePtr -> <root>/<name>; the item's guest name is the
 // canonical host leaf, which differs from the caller's spelling on purpose.
-static int16 get_item_and_path(uint32 pb, uint32, FSItem *&out)
+static int16 get_item_and_path(uint32 pb, uint32, FSItem *&out, bool = false, bool = true)
 {
     const uint32 np = ReadMacInt32(pb + ioNamePtr);
     if (!np) return bdNamErr;
@@ -114,6 +115,20 @@ static FSItem *find_fsitem(const char *name, FSItem *)
 {
     std::snprintf(file_item.guest_name, sizeof file_item.guest_name, "%s", name);
     return &file_item;
+}
+static void retire_fsitem(FSItem *) {}
+static bool extfs_dir_entry_at(FSItem *, const char *dir_path, int dir_index, char *out_name, size_t out_cap)
+{
+    DIR *d = opendir(dir_path);
+    if (!d) return false;
+    struct dirent *de = nullptr;
+    for (int i = 0; i < dir_index; ++i) {
+        do { de = readdir(d); } while (de && de->d_name[0] == '.');
+        if (!de) { closedir(d); return false; }
+    }
+    std::snprintf(out_name, out_cap, "%s", de->d_name);
+    closedir(d);
+    return true;
 }
 
 @BODIES@
@@ -420,6 +435,86 @@ static void large_file_cases(const char *leaf, int64 size)
     unlink(root_file(leaf).c_str());
 }
 
+static void sparse_rfork(const char *leaf, int64 size)
+{
+    write_file(leaf, "data");
+    const std::string rpath = root_file(leaf) + "/..namedfork/rsrc";
+    const int fd = open(rpath.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0644);
+    assert(fd >= 0);
+    assert(ftruncate(fd, off_t(size)) == 0);
+    close(fd);
+}
+
+static void grow_past_limit_and_large_rfork_cases()
+{
+    // Ordinary file: SetEOF past 2 GiB limit must fail and leave host size unchanged.
+    write_file("grow-seteof", "0123456789");
+    int16 err = open_file("grow-seteof", fsRdWrPerm);
+    assert(err == noErr);
+    io_pb(0, 0, 0);
+    WriteMacInt32(PB + ioMisc, 0x80000000u);  // 2 GiB
+    err = fs_set_eof(PB);
+    report("ordinary-seteof-2g-refused", err == dskFulErr && host_size("grow-seteof") == 10,
+           num("err", err) + num("host", host_size("grow-seteof")));
+    io_pb(0, 0, 0);
+    WriteMacInt32(PB + ioMisc, LIMIT + 1);
+    err = fs_set_eof(PB);
+    report("ordinary-seteof-over-limit-refused", err == dskFulErr && host_size("grow-seteof") == 10,
+           num("err", err) + num("host", host_size("grow-seteof")));
+    close_fcb();
+    unlink(root_file("grow-seteof").c_str());
+
+    // Ordinary file: Write past 2 GiB limit (fsFromStart) must fail and leave host size unchanged.
+    write_file("grow-write", "0123456789");
+    err = open_file("grow-write", fsRdWrPerm);
+    assert(err == noErr);
+    io_pb(fsFromStart, 0x80000000u, 4);
+    std::memcpy(memory + BUF, "ABCD", 4);
+    err = fs_write(PB);
+    report("ordinary-write-start-2g-refused", err == dskFulErr && ReadMacInt32(PB + ioActCount) == 0 && host_size("grow-write") == 10,
+           num("err", err) + num("act", ReadMacInt32(PB + ioActCount)) + num("host", host_size("grow-write")));
+    // Crossing limit from below (offset = LIMIT - 2, count = 4).
+    io_pb(fsFromStart, LIMIT - 2, 4);
+    err = fs_write(PB);
+    report("ordinary-write-cross-limit-refused", err == dskFulErr && ReadMacInt32(PB + ioActCount) == 0 && host_size("grow-write") == 10,
+           num("err", err) + num("act", ReadMacInt32(PB + ioActCount)) + num("host", host_size("grow-write")));
+    close_fcb();
+    unlink(root_file("grow-write").c_str());
+
+    // Near-limit file: fsFromLEOF write crossing LIMIT must fail without growing past LIMIT.
+    sparse_file("near-limit", LIMIT - 2);
+    err = open_file("near-limit", fsRdWrPerm);
+    assert(err == noErr);
+    io_pb(fsFromLEOF, 0, 4);
+    std::memcpy(memory + BUF, "ABCD", 4);
+    err = fs_write(PB);
+    report("near-limit-write-leof-refused", err == dskFulErr && ReadMacInt32(PB + ioActCount) == 0 && host_size("near-limit") == LIMIT - 2,
+           num("err", err) + num("act", ReadMacInt32(PB + ioActCount)) + num("host", host_size("near-limit")));
+    // Writing exactly up to LIMIT succeeds.
+    io_pb(fsFromLEOF, 0, 2);
+    err = fs_write(PB);
+    report("near-limit-write-at-limit-ok", err == noErr && ReadMacInt32(PB + ioActCount) == 2 && host_size("near-limit") == LIMIT,
+           num("err", err) + num("act", ReadMacInt32(PB + ioActCount)) + num("host", host_size("near-limit")));
+    close_fcb();
+    unlink(root_file("near-limit").c_str());
+
+    // >4 GiB resource fork: GetFileInfo/GetCatInfo must clamp to LIMIT, not wrap to 0 or 1 GiB.
+    sparse_rfork("rsrc5g", INT64_C(0x140000000));  // 5 GiB
+    new_pb(256, 128);
+    put_pname(NAME, "rsrc5g");
+    WriteMacInt32(PB + ioNamePtr, NAME);
+    err = fs_get_file_info(PB, @HFS_ARG@0);
+    report("rsrc5g-getfinfo-clamped", err == noErr && ReadMacInt32(PB + ioFlRLgLen) == LIMIT && (ReadMacInt8(PB + ioFlAttrib) & faLocked) != 0,
+           num("err", err) + num("rlg", ReadMacInt32(PB + ioFlRLgLen)));
+    new_pb(256, 120);
+    put_pname(NAME, "rsrc5g");
+    WriteMacInt32(PB + ioNamePtr, NAME);
+    err = fs_get_cat_info(PB);
+    report("rsrc5g-getcatinfo-clamped", err == noErr && ReadMacInt32(PB + ioFlRLgLen) == LIMIT && (ReadMacInt8(PB + ioFlAttrib) & faLocked) != 0,
+           num("err", err) + num("rlg", ReadMacInt32(PB + ioFlRLgLen)));
+    unlink(root_file("rsrc5g").c_str());
+}
+
 static void small_file_cases()
 {
     // Ordinary files keep their existing behaviour (positive controls).
@@ -470,6 +565,7 @@ int main(int argc, char **argv)
     } else if (which == "large") {
         large_file_cases("big2g5", INT64_C(0xA0000000));   // 2.5 GiB
         large_file_cases("big5g", INT64_C(0x140000000));   // 5 GiB
+        grow_past_limit_and_large_rfork_cases();
     } else {
         return 2;
     }

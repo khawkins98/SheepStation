@@ -272,16 +272,33 @@ void get_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 	}
 }
 
+/*
+ *  Tier 3 port from upstream cat7/macemu-cat7, file BasiliskII/src/Unix/extfs_unix.cpp,
+ *  revision e4af3fa079 (GPL-2.0-or-later). Local adaptation: split into explicit
+ *  extfs_set_dates(path, cr_date, mod_date) called from shared/extfs.cpp after
+ *  #1958/#2871 PB extent validation instead of offsetting backward from finfo inside
+ *  set_finfo().
+ *
+ *  Set the modification date, but only if the guest changed it: the guest
+ *  writes back the dates it read, and a local time in the hour repeated
+ *  at the end of daylight saving time does not convert back exactly.
+ *  The creation date cannot be set here (and reads as 0).
+ */
+void extfs_set_dates(const char *path, uint32_t /*cr_date*/, uint32_t mod_date)
+{
+	struct stat st;
+	if (mod_date != 0 && stat(path, &st) == 0 && TimeToMacTime(st.st_mtime) != mod_date) {
+		struct utimbuf times;
+		times.actime = st.st_atime;
+		times.modtime = MacTimeToTime(mod_date);
+		if (times.modtime != -1 && utime(path, &times) < 0) {
+			D(bug("utime failed on %s\n", path));
+		}
+	}
+}
+
 void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 {
-	struct utimbuf times;
-	times.actime = MacTimeToTime(ReadMacInt32(finfo - ioFlFndrInfo + ioFlCrDat));
-	times.modtime = MacTimeToTime(ReadMacInt32(finfo - ioFlFndrInfo + ioFlMdDat));
-
-	if (utime(path, &times) < 0) {
-		D(bug("utime failed on %s\n", path));
-	}
-
 	// Open Finder info file
 	int fd = open_finf(path, O_RDWR);
 	if (fd < 0)
@@ -306,7 +323,7 @@ void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
  *  Resource fork emulation functions
  */
 
-uint32 get_rfork_size(const char *path)
+int64_t get_rfork_size(const char *path)
 {
 	// Open resource file
 	int fd = open_rsrc(path, O_RDONLY);
@@ -318,7 +335,7 @@ uint32 get_rfork_size(const char *path)
 	
 	// Close file and return size
 	close(fd);
-	return size < 0 ? 0 : size;
+	return size < 0 ? 0 : (int64_t)size;
 }
 
 int open_rfork(const char *path, int flag)

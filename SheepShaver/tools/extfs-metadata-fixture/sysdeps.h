@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <netinet/in.h>
 
@@ -17,3 +18,5 @@ using int32 = int32_t;
 #define FOURCC(a, b, c, d) ((uint32(a) << 24) | (uint32(b) << 16) | (uint32(c) << 8) | uint32(d))
 uint8 ReadMacInt8(uint32 addr);
 void WriteMacInt8(uint32 addr, uint8 value);
+uint32 TimeToMacTime(time_t t);
+time_t MacTimeToTime(uint32 t);
