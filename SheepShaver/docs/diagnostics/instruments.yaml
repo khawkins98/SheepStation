@@ -9647,6 +9647,20 @@ records:
     added: "2026-10-24"
     superseded_by: null
     receipt: "Per claim, rate-limited (first 8, then each power-of-two total): [PAST-RAM] unassigned load|store size=N ea=0x... -> read 0|dropped guest_block=... cpu_pc=... host_pc=... a64=... total=N. Unclaimed NATMEM-based JIT access on the fatal path: [PAST-RAM] NOT CLAIMED reason=off(NS_PAST_RAM_UNASSIGNED=0)|in-ram-or-rom|host-mapped|vm-on (exit stays 70). Bad token: [PAST-RAM] REFUSED NS_PAST_RAM_UNASSIGNED='<v>' ... keeping the default (on). Silent until the first unbacked fault."
+  - name: "NS_PPC_LE_MODEL"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-le-mode.inc:ppc_le_model_arm"
+    purpose: "PowerPC little-endian mode (MSR[LE]=1) model, read once at startup (docs/PPC-LE-MODE.md). Unset or `stop` (default): the first instruction fetch with MSR[LE]=1 stops the process; before this switch existed the engine silently executed the big-endian word at PC. `munge`: G4 pseudo-little-endian in the interpreter only. Every dispatcher edge diverts LE code to the uncached do_interpret loop (never the decode cache or any JIT lane), instructions are fetched at PC^4, and every data-memory instruction goes through ppc-le-mode.inc: the EA is XORed by size (8:0, 4:4, 2:6, 1:7), a misaligned access inside a doubleword is one contiguous BE access and a doubleword-crossing one is split per byte, byte-reverse forms munge then reverse, lvx/stvx swap doubleword halves, element forms use mirrored slots, and lmw/stmw/string forms, FP not word-aligned and misaligned lwarx/stwcx. take the alignment interrupt (0x600, physical vector, DAR = unmunged EA, DSISR per PEM Table 6-14) before any effect. Under munge, any other data access that reaches the canonical-DR1 admission with MSR[LE]=1 stops instead of running big-endian. Any other value is REFUSED and behaves as stop."
+    default: "stop"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[PPC-LE]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-le-mode.inc"
+    lane_visibility: "do_interpret (the only lane that runs LE code), the dispatcher divert edges (counted as diverts=), every architectural MSR write that changes LE (EDGE lines, interpreter and JIT exception entry, rfi, mtmsr), and the canonical-DR1 admission seam for the stray-access stop."
+    blind_to: "LE code is interpreter-only. LE throughput, XLATE and live real-mode LE fetch, DSI delivery and MMIO in LE remain unmeasured. The synthetic le-protection-rfi fixture checks canonical ISI delivery and retry without guest media. DAR on a hardware-walk DSI in LE and 7450 Rev 5 are unverified against silicon. A split store that takes a DSI on its second page leaves the earlier bytes stored."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[PPC-LE] ARMED model=munge|stop (only when the variable is set) or [PPC-LE] REFUSED NS_PPC_LE_MODEL=...; [PPC-LE] EDGE #n be->le|le->be pc= old= new= site= model= (first 16); [PPC-LE] FETCH #n pc= fetch_ea= op= msr= (first 4); [PPC-LE] ALIGN #n pc= op= dar= dsisr= vector= srr1= why= (first 16); [PPC-LE] DSI #n ... dar= munged= (first 16); [PPC-LE] MMIO #n (first 16); at exit after any LE event [PPC-LE] SUMMARY model= fetches= memops= aligned= misaligned_contiguous= split= align_irq= dsi= mmio= edges= block_ops= diverts=; fail-stops [PPC-LE] STOP reason=le-fetch-under-stop-model|le-data-access-outside-le-executor|le-data-access-without-le-fetch|le-split-access-to-mmio|le-eciwx-ecowx-unsupported|... pc= op= msr= ea="
   - name: "NS_PIC_FORCE_EOI_CLEAR"
     source_anchor: "SheepShaver/src/machine/dev_openpic.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -10540,6 +10554,20 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_TEST_ALIGN_STUB"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_exc_knobs_apply"
+    purpose: "Opcode-harness only (NS_TEST_HEX): =1 maps the zero lowmem page and plants a big-endian alignment capture handler at physical 0x600 (DAR->r20, DSISR->r21, SRR0->r22, SRR1->r23, MSR->r24, SRR0+=4, rfi), used by jit-test/run-le-mode.py to check the MSR[LE] model's alignment interrupt and the LE->BE->LE round trip. Refused by the data/instruction MMU fixtures."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[EXC-TEST]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "Harness vectors only; no boot path reads it."
+    blind_to: "Captures only the last alignment interrupt of a vector (the stub overwrites r20-r25)."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[EXC-TEST] alignment capture stub at physical 0x600"
   - name: "NS_TEST_EXC_STUB"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
@@ -10654,7 +10682,7 @@ records:
     receipt: null
   - name: "NS_TEST_INSTRUCTION_MMU"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes and page-boundary prefix/fault ordering. Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
+    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes, page-boundary prefix/fault ordering and le-protection-rfi (LE fault, BE repair, LE retry). Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -10666,7 +10694,7 @@ records:
     receipt: null
   - name: "NS_TEST_INSTRUCTION_MMU_OUT"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes and page-boundary prefix/fault ordering. Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
+    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes, page-boundary prefix/fault ordering and le-protection-rfi (LE fault, BE repair, LE retry). Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
     default: null
     output_marker: null
     output_marker_source_file: null

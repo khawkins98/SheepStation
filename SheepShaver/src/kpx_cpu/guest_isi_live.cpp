@@ -9,6 +9,7 @@
  * performs no CPU mutation.
  */
 #include "guest_isi_live.h"
+#include "ppc_le_mode.h"
 #include "nk_kdp_identity.h"
 #include "guest_data_mmu_live_platform.h"
 #include "guest_instruction_mmu_live.hpp"
@@ -423,12 +424,18 @@ static GuestIsiLiveRejectCause preflight_current(
 		: GuestIsiLiveRejectCause::SnapshotChanged;
 }
 
+/* PEM 3.1.4.4. Only the transaction address is munged. The architectural
+ * snapshot must retain PC so ISI and rfi agree on the interrupted word. */
+static uint32_t instruction_ea(const GuestDataMmuCpuSnapshot &cpu)
+{
+	return (cpu.state.msr & ppc_le::kMsrLe) ? ppc_le::fetch_ea(cpu.pc) : cpu.pc;
+}
+
 static bool request_matches_cpu(
 	const InstructionFetchRequest &request,
 	const GuestDataMmuCpuSnapshot &cpu)
 {
-	/* The Effective fetch address is the interrupted PC. Numeric equality joins
-	 * the semantic request to this CPU scope; it never selects the handler. */
+	/* Bind the request to this CPU scope before a transaction can set PTE R. */
 	return request.source.well_formed_claim() &&
 	       request.source.realm() == GuestRealm::Effective &&
 	       request.source.encoding() == GuestEncoding::RealmNative &&
@@ -438,7 +445,7 @@ static bool request_matches_cpu(
 	       request.width == 4u &&
 	       request.byte_order == GuestByteOrder::BigEndian &&
 	       (request.source.bits() & 3u) == 0 &&
-	       request.source.bits() == cpu.pc;
+	       request.source.bits() == instruction_ea(cpu);
 }
 
 static bool completed_candidate_equal(const TranslationEvidenceCandidate &a,
@@ -485,9 +492,9 @@ static bool valid_completed_result(const InstructionFetchRequest &request,
 	return result.status == InstructionTransactionStatus::Completed &&
 	       result.fault == InstructionFaultCause::None &&
 	       result.reject == InstructionRejectCause::None &&
-	       result.fault_ea == cpu.pc && result.candidate_present &&
+	       result.fault_ea == instruction_ea(cpu) && result.candidate_present &&
 	       result.candidate.common.source == request.source &&
-	       result.candidate.common.logical_ea == cpu.pc &&
+	       result.candidate.common.logical_ea == instruction_ea(cpu) &&
 	       validate_translation_evidence_candidate(result.candidate) ==
 	           WitnessValidation::StructurallyComplete &&
 	       result.witness.authenticated() &&
@@ -533,13 +540,13 @@ static bool valid_real_mode_completed(
 	if (result.status != InstructionTransactionStatus::Completed ||
 	    result.fault != InstructionFaultCause::None ||
 	    result.reject != InstructionRejectCause::None ||
-	    result.fault_ea != cpu.pc || !result.candidate_present ||
+	    result.fault_ea != instruction_ea(cpu) || !result.candidate_present ||
 	    validate_translation_evidence_candidate(result.candidate) !=
 	        WitnessValidation::StructurallyComplete ||
 	    result.candidate.route != TranslationRoute::RealModeIdentity ||
 	    result.candidate.common.source != request.source ||
-	    result.candidate.common.logical_ea != cpu.pc ||
-	    result.candidate.common.resolved_pa != cpu.pc ||
+	    result.candidate.common.logical_ea != instruction_ea(cpu) ||
+	    result.candidate.common.resolved_pa != instruction_ea(cpu) ||
 	    result.candidate.common.kind != AccessKind::PpcInstructionFetch ||
 	    result.candidate.common.width != 4u ||
 	    result.candidate.common.byte_order != GuestByteOrder::BigEndian ||
@@ -687,11 +694,11 @@ static GuestIsiLiveRejectCause prepare_fault(
 	ExcEntryTable table = {};
 	table.instruction_storage_entry = recipe->handler_pa;
 	const ExcTransition transition = ExcEnter(
-		request.source.bits(), preflight.cpu.state.msr,
+		preflight.cpu.pc, preflight.cpu.state.msr,
 		EXC_INSTRUCTION_STORAGE, &table);
 	if (transition.pc != recipe->handler_pa ||
 	    transition.pc == EXC_PC_UNRESOLVED ||
-	    transition.srr0 != request.source.bits() ||
+	    transition.srr0 != preflight.cpu.pc ||
 	    transition.srr1 !=
 	        (preflight.cpu.state.msr & EXC_SRR1_KEEP_MASK))
 		return GuestIsiLiveRejectCause::HandlerInvalid;

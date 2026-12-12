@@ -1589,6 +1589,22 @@ test-xer-compare: build-ss
 	@echo "=== XER compare-byte lane (#3249) ==="
 	@bash jit-test/run-xer-compare.sh
 
+# test-ppc-le-mode: the MSR[LE]=1 interpreter model (docs/PPC-LE-MODE.md). Unit tests of the
+# munge math (PEM Table 3-2) and the alignment exception core, then the harness lane: LE
+# fetch, every data class, alignment interrupts with DAR/DSISR, interp == JIT driver.
+test-jit: test-ppc-le-mode
+.PHONY: test-ppc-le-mode
+test-ppc-le-mode: build-ss
+	@echo ""
+	@echo "=== PowerPC little-endian (MSR[LE]) model ==="
+	@le_test="$$(mktemp -t ss-ppc-le-mode.XXXXXX)"; \
+	trap 'rm -f "$$le_test"' EXIT; \
+	c++ -std=c++17 -Wall -Wextra -Werror -I src -o "$$le_test" \
+		src/ppc_le_mode_test.cpp && "$$le_test"
+	@$(MAKE) -C src/machine test_exc_core >/dev/null && src/machine/test_exc_core | tail -1
+	@log="$$(mktemp -t ss-ppc-le-lane.XXXXXX)"; status=0; \
+	python3 jit-test/run-le-mode.py --binary src/Unix/SheepShaver >"$$log" 2>&1 || status=$$?; \
+	grep -E "FAIL|METRIC|Traceback" "$$log" || true; rm -f "$$log"; exit "$$status"
 # test-hid0-model (#2927): HID0 read-back VALUES in both engines plus the NS_HID0_MODEL=0
 # control. run.sh's equivalence table cannot see this: both engines bridge HID0 to one handler.
 test-jit: test-hid0-model
