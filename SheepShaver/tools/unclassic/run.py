@@ -140,11 +140,15 @@ def drain_mac(mac):
         except ProcessLookupError:
             pass
     mac.wait()
+    next_notice = time.monotonic() + 10
     while True:
         try:
             os.killpg(mac.pid, 0)
         except ProcessLookupError:
             return
+        if time.monotonic() >= next_notice:
+            print(f"Waiting for Mac session {mac.pid} to drain", file=sys.stderr)
+            next_notice += 30
         time.sleep(0.1)
 
 
@@ -192,14 +196,24 @@ def main():
     parser.add_argument("--vnc", action="store_true")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
-    if os.environ.get("NS_BOOT_ADMITTED") not in ("shared", "exclusive"):
-        lease = TOOLS / "ns-host-lease"
-        os.execv(lease, [str(lease), "shared", "--purpose", "Unclassic demo", "--",
-                         sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
-    args.app = args.mac_build / ("UnclassicTTY.bin" if args.terminal else "Unclassic.bin")
     cancel = Cancellation()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, cancel.request)
+    if os.environ.get("NS_BOOT_ADMITTED") not in ("shared", "exclusive"):
+        # The lease forwards TERM but a terminal interrupt could release it
+        # while its child still drains. Only this foreground proxy gets Ctrl-C.
+        lease = [TOOLS / "ns-host-lease", "shared", "--purpose", "Unclassic demo", "--",
+                 sys.executable, Path(__file__).resolve(), *sys.argv[1:]]
+        with sp.Popen(lease, start_new_session=True) as owner:
+            while not cancel.signum:
+                try:
+                    return owner.wait(timeout=0.25)
+                except sp.TimeoutExpired:
+                    continue
+            owner.terminate()
+            owner.wait()
+            return 128 + cancel.signum
+    args.app = args.mac_build / ("UnclassicTTY.bin" if args.terminal else "Unclassic.bin")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="unc-", dir="/tmp") as tmp, socket.socket(
             socket.AF_UNIX, socket.SOCK_STREAM) as listener:
