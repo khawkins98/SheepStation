@@ -181,6 +181,42 @@ static void refusals() {
     CHECK(owner.open(unlocked.options())==Error::busy);CHECK(file(unlocked.dir+"/state.v1").empty());
     Fixture wrong;auto wrong_fd=wrong.options();wrong_fd.directory=f.dir;CHECK(owner.open(wrong_fd)==Error::identity);
 }
+// #81: the inherited transition descriptor is the admission authority, and each refusal names
+// its check. Positive control: the handoff the creator and `sheep boot` relay (a dedicated
+// FD >= 64 that IS the bundle's held .storage.lock) is admitted with no refused check.
+// Negative controls: the shapes a broken launcher relay produces are refused, each by name: a
+// number that was closed on the way (`make e2e` before #81: ns_flock spawned close_fds=True), an
+// open FD naming another file, and a number below the dedicated range.
+static void transition_handoff() {
+    {
+        Fixture f;LaunchOwner owner;
+        CHECK(owner.open(f.options())==Error::ok);CHECK(owner.borrow());CHECK(!owner.refused_check());
+    }
+    {
+        Fixture f;LaunchOwner owner;auto o=f.options();::close(o.transition_fd); // relay dropped it
+        CHECK(owner.open(o)==Error::identity);CHECK(!owner.borrow());
+        CHECK(owner.refused_check()&&!strcmp(owner.refused_check(),"transition-fd-not-open"));
+        CHECK(file(f.dir+"/state.v1").empty()); // refusal formats nothing
+        CHECK(f.busy()); // the caller's own lease is untouched
+    }
+    {
+        Fixture f;LaunchOwner owner;auto o=f.options();::close(o.transition_fd);
+        int other=::open(f.dir.c_str(),O_RDONLY|O_CLOEXEC);CHECK(other>=0);
+        o.transition_fd=fcntl(other,F_DUPFD_CLOEXEC,64);::close(other);CHECK(o.transition_fd>=64);
+        CHECK(owner.open(o)==Error::identity);
+        CHECK(owner.refused_check()&&!strcmp(owner.refused_check(),"transition-fd-not-storage-lock"));
+    }
+    {
+        Fixture f;LaunchOwner owner;auto o=f.options();::close(o.transition_fd);o.transition_fd=f.lease;
+        if(f.lease<64) {
+            CHECK(owner.open(o)==Error::invalid);
+            CHECK(owner.refused_check()&&!strcmp(owner.refused_check(),"transition-fd-range"));
+        }
+        // A later admitted open clears the previous refusal name.
+        CHECK(owner.open(f.options())==Error::ok);CHECK(!owner.refused_check());
+    }
+    CHECK(!strcmp(launch_error_name(Error::identity),"identity"));
+}
 static void failures_and_crashes() {
     for(auto stage:{"owner_receipt_open","owner_receipt_write","owner_receipt_sync","owner_receipt_link",
                    "owner_receipt_directory_sync","owner_receipt_unlink","owner_receipt_cleanup_sync"}) {
@@ -243,6 +279,6 @@ static int helper(int argc,char **argv) {
 }
 int main(int argc,char **argv) {
     for(int i=1;i<argc;++i) if(!strcmp(argv[i],"--launch-owner-helper")) return helper(argc,argv);
-    codec();scalar_parser();erased_lifecycle();lifecycle();refusals();failures_and_crashes();printf("NVRAM launch owner: ALL PASS (%u checks)\n",checks);
+    codec();scalar_parser();erased_lifecycle();lifecycle();refusals();transition_handoff();failures_and_crashes();printf("NVRAM launch owner: ALL PASS (%u checks)\n",checks);
     return 0;
 }

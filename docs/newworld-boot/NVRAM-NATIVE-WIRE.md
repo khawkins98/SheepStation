@@ -15,7 +15,11 @@ functional route on its named arm.
 Unset/0 retains the existing constructor and shim binding. Complete existing
 `--nvram-*` launch options are required when enabled; explicit options without the
 switch refuse. The directory and inherited `.storage.lock` descriptor retain the
-[launch-owner contract](NVRAM-LAUNCH-INTENT.md). There is no second Store or XPRAM
+[launch-owner contract](NVRAM-LAUNCH-INTENT.md). A refused admission prints
+`[NVRAM-NATIVE-WIRE] REFUSED launch owner admission check=<name> error=<code>`, where `<name>`
+is the one `LaunchOwner::open()` check that failed ([#81](https://github.com/khawkins98/SheepStation/issues/81)).
+For example, `transition-fd-not-open` means a launcher relay closed the inherited descriptor,
+and `transition-fd-not-storage-lock` means the descriptor names another file. There is no second Store or XPRAM
 import. On NewWorld profiles, authentic Restart resets in-process in the same PID
 preserving native NVRAM (`#3411`, `#3448`); `NS_NEWWORLD_RESTART` and the exit-75
 supervisor relaunch are retired (`#3507`).

@@ -28,6 +28,7 @@ struct LaunchOptions {
 // No options returns missing. Refusal leaves both outputs untouched.
 Error parse_launch_options(const std::vector<std::string> &, LaunchOptions &,
                            std::vector<std::string> &remaining);
+const char *launch_error_name(Error);
 // Unexposed lifecycle owner, no global constructor or native/OF publication.
 // open consumes the explicit dedicated fd>=64 even on refusal. Never LOCK_UN.
 // Caller fences CPU/executor and detaches borrowed callbacks before close;
@@ -44,10 +45,15 @@ public:
     DurableFlash *borrow() { return admitted_ ? &flash_ : nullptr; }
     // Immutable ADMISSION snapshot; not live status after later OF/native writes.
     std::shared_ptr<const Snapshot> snapshot() const { return admitted_ ? snapshot_ : nullptr; }
+    // #81: the admission check that refused the last open(), or nullptr after an admitted
+    // open. A static string naming one check (e.g. "transition-lock-busy"), so a refusal is
+    // diagnosable from the log alone. Diagnostic text only: never an admission input.
+    const char *refused_check() const { return refused_check_; }
 private:
     DurableFlash flash_;
     int transition_ = -1, directory_ = -1;
     bool admitted_ = false;
+    const char *refused_check_ = nullptr;
     std::shared_ptr<const Snapshot> snapshot_;
     Fault fault_ = nullptr;
     void *arg_ = nullptr;

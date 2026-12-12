@@ -1,6 +1,7 @@
 """Tests for ns-host-lease front-door classes: shared, exclusive, gui, status (#39)."""
 from __future__ import annotations
 
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -93,6 +94,81 @@ class HostLeaseTests(unittest.TestCase):
     def test_retired_gate_hold_subcommand_is_rejected(self):
         r = self.run_lease("gate-hold")
         self.assertEqual(r.returncode, 2)
+
+
+# The child prints, for each descriptor number it is given, the (dev, inode) it refers to or
+# "closed". Run with -I -S so the probe imports nothing from the caller's directory.
+_FD_PROBE = (
+    "import os, sys\n"
+    "for n in sys.argv[1:]:\n"
+    "    try:\n"
+    "        st = os.fstat(int(n)); print(n, st.st_dev, st.st_ino)\n"
+    "    except OSError:\n"
+    "        print(n, 'closed')\n"
+)
+
+
+class LaunchFdRelayTests(unittest.TestCase):
+    """#81: the boot front door must carry the native NVRAM lease FD to the engine.
+
+    `sheep boot` hands the bundle's `.storage.lock` to the engine as `--nvram-transition-fd N`
+    (N >= 64) through Popen(pass_fds=...), then relays via ns-host-lease -> ns-boot-lock.sh ->
+    ns_flock.py run. Since #42 that last hop spawned with Python's default close_fds=True and
+    dropped N, so the engine's LaunchOwner refused (`make e2e` EXIT=70). Positive control: an
+    inheritable lease FD reaches the command on all three routes (fresh shared admission,
+    pass-through under an ancestor's NS_BOOT_ADMITTED, fresh exclusive). Negative control: a
+    descriptor the caller did NOT pass stays closed, so the relay forwards only what was handed
+    to it and does not leak arbitrary descriptors.
+    Not established here: the engine's own admission checks (test_nvram_launch_owner).
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.env = {
+            **os.environ,
+            "NS_BOOT_FLOCK_ROOT": str(self.root / "boot-flock"),
+            "NS_BOOT_LOCK_ROOT": str(self.root / "legacy-lock"),
+            "NS_BOOT_LOCK_POLL_S": "0.1",
+        }
+        self.env.pop("NS_BOOT_ADMITTED", None)
+        lock = self.root / ".storage.lock"
+        lock.write_bytes(b"")
+        opened = os.open(lock, os.O_RDWR | os.O_CLOEXEC)
+        # Dedicated FD >= 64, allocated like the creator's F_DUPFD_CLOEXEC (never clobbers one).
+        self.lease = fcntl.fcntl(opened, fcntl.F_DUPFD_CLOEXEC, 64)
+        os.close(opened)
+        self.addCleanup(os.close, self.lease)
+        st = os.fstat(self.lease)
+        self.expected = f"{self.lease} {st.st_dev} {st.st_ino}"
+        # Opened by the caller but NOT passed: must not appear in the command.
+        self.unpassed = os.open(self.root, os.O_RDONLY)
+        self.addCleanup(os.close, self.unpassed)
+
+    def relay(self, mode: str, env_extra: dict[str, str] | None = None) -> list[str]:
+        probe = [sys.executable, "-I", "-S", "-c", _FD_PROBE, str(self.lease), str(self.unpassed)]
+        r = subprocess.run(
+            [str(TOOL), mode, "--purpose", "fd-relay", "--", *probe],
+            env={**self.env, **(env_extra or {})}, text=True, capture_output=True,
+            timeout=30, pass_fds=(self.lease,),
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.splitlines()
+
+    def check(self, lines: list[str]) -> None:
+        self.assertEqual(lines[0], self.expected, "the NVRAM lease FD did not reach the command")
+        self.assertEqual(lines[1], f"{self.unpassed} closed", "an unpassed descriptor leaked")
+
+    def test_fresh_shared_admission_forwards_lease_fd(self):
+        self.check(self.relay("shared"))
+
+    def test_passthrough_under_parent_admission_forwards_lease_fd(self):
+        # The `make e2e` route: NS_E2E_ADMIT already holds a shared boot token.
+        self.check(self.relay("shared", {"NS_BOOT_ADMITTED": "shared"}))
+
+    def test_fresh_exclusive_admission_forwards_lease_fd(self):
+        self.check(self.relay("exclusive"))
 
 
 if __name__ == "__main__":
