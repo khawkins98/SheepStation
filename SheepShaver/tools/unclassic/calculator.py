@@ -62,3 +62,39 @@ def bootstrap(linux, cancel):
         if reply:
             linux.stdin.write(reply)
     print("Wayland calculator ready", flush=True)
+
+
+class FrameStream:
+    """Track complete pixels to compare the Linux stream with QuickDraw output."""
+
+    def __init__(self):
+        self.revision = 0
+        self.pixels = None
+
+    def apply(self, record):
+        if FRAME.fullmatch(record):
+            _, rev, pixels = record.split()
+            image = bytearray.fromhex(pixels.decode())
+        elif re.fullmatch(rb"UD [1-9][0-9]{0,9} (?:-|[0-9a-f]{131,49125})", record):
+            _, rev, rows = record.split()
+            if self.pixels is None or int(rev) != self.revision + 1:
+                return None
+            if rows == b"-":
+                rows = b""
+            if len(rows) % 131:
+                return None
+            image = self.pixels.copy()
+            previous = -1
+            for i in range(0, len(rows), 131):
+                y = int(rows[i:i+3], 16)
+                if not previous < y < 384:
+                    return None
+                previous = y
+                image[y*64:(y+1)*64] = bytes.fromhex(rows[i+3:i+131].decode())
+        else:
+            return None
+        if not self.revision < int(rev) <= 0xffffffff:
+            return None
+        self.revision = int(rev)
+        self.pixels = image
+        return image

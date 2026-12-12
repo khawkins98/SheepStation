@@ -129,6 +129,39 @@ func parse(line string) (string, point) {
 	return "", point{}
 }
 
+// The single-outstanding-request stream establishes the previous frame.
+// GET always supplies a full refresh. Keep each delta smaller than a full
+// hex frame, including the three hex digits identifying each changed row.
+func encodeUpdate(previous, current *frame, revision uint32, full bool) []byte {
+	const stride = width / 8
+	var line bytes.Buffer
+	if !full && revision > 1 {
+		fmt.Fprintf(&line, "UD %d ", revision)
+		rows := 0
+		for y := 0; y < height; y++ {
+			start := y * stride
+			row := current[start : start+stride]
+			if !bytes.Equal(row, previous[start:start+stride]) {
+				rows++
+				if rows > 375 {
+					break
+				}
+				fmt.Fprintf(&line, "%03x%x", y, row)
+			}
+		}
+		if rows == 0 {
+			line.WriteByte('-')
+		}
+		if rows <= 375 {
+			line.WriteByte('\n')
+			return line.Bytes()
+		}
+		line.Reset()
+	}
+	fmt.Fprintf(&line, "UW %d %x\n", revision, current[:])
+	return line.Bytes()
+}
+
 func serve(ptr net.Conn, pid int, in io.Reader, out io.Writer) error {
 	first, err := capture(pid)
 	if err != nil {
@@ -141,6 +174,7 @@ func serve(ptr net.Conn, pid int, in io.Reader, out io.Writer) error {
 	r := bufio.NewScanner(in)
 	r.Buffer(make([]byte, 64), 64)
 	var revision uint32
+	var previous frame
 	for r.Scan() {
 		verb, args := parse(r.Text())
 		if verb == "" {
@@ -161,9 +195,10 @@ func serve(ptr net.Conn, pid int, in io.Reader, out io.Writer) error {
 			return err
 		}
 		revision++
-		if _, err := fmt.Fprintf(out, "UW %d %x\n", revision, pixels[:]); err != nil {
+		if _, err := out.Write(encodeUpdate(&previous, &pixels, revision, verb == "GET")); err != nil {
 			return err
 		}
+		previous = pixels
 	}
 	return r.Err()
 }

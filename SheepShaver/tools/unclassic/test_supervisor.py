@@ -85,8 +85,13 @@ class SupervisorTest(unittest.TestCase):
             self.client.sendall(b"CK 511 383\n")
             self.assertEqual(self.read_exact(self.input, 17), b"UW CLICK 511 383\n")
             frame = b"UW 7 " + b"0f" * 24576 + b"\n"
-            self.output.sendall(b"UW 0 abc\n" + frame)
+            self.output.sendall(b"extra startup noise\n" + frame)
             self.assertEqual(self.read_exact(self.client, len(frame)), frame)
+
+    def test_bad_reply_disconnects(self):
+        with self.relay(terminal=False, wayland=self.work):
+            self.output.sendall(b"UW 0 abc\n")
+            self.assertEqual(self.client.recv(1), b"")
 
     def test_malformed_disconnect_only(self):
         # Raising out of relay would take the supervisor down with the Mac.
@@ -100,6 +105,22 @@ class SupervisorTest(unittest.TestCase):
             self.client.sendall(b"a" * 41)
             self.assertEqual(self.client.recv(1), b"")
             self.assertIsNone(self.mac.poll())
+
+    def test_delta(self):
+        frames = calculator.FrameStream()
+        self.assertIsNone(frames.apply(b"UD 1 -"))
+        full = b"UW 1 " + b"00" * 24576
+        frames.apply(full)
+        top = b"000" + b"ff" * 64
+        bottom = b"17f" + b"08" * 64
+        for bad in (b"UD 3 -", b"UD 2 180" + top[3:], b"UD 2 " + top + top,
+                    b"UD 2 " + bottom + top, b"UD 2 " + top + b"a"):
+            self.assertIsNone(frames.apply(bad))
+            self.assertEqual(frames.pixels, bytes(24576))
+        expected = b"\xff"*64 + bytes(382*64) + b"\x08"*64
+        self.assertEqual(frames.apply(b"UD 2 " + top + bottom), expected)
+        self.assertEqual(frames.apply(b"UD 3 -"), expected)
+        self.assertIsNone(frames.apply(full))
 
     def test_key_boundary(self):
         for bad in (b"UW KEY esc 0", b"UW CLICK 512 0", b"UW CLICK 0 384",

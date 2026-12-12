@@ -104,7 +104,7 @@ def relay(mac, linux, listener, terminal, cancel, wayland=None):
         os.set_blocking(linux.stdout.fileno(), False)
         to_linux, to_mac, line = bytearray(), bytearray(), bytearray()
         commands = bytearray()
-        expected = calculator.FRAME if wayland else SCENE
+        frames = calculator.FrameStream() if wayland else None
         print("Unclassic attached", flush=True)
         while not cancel.signum and mac.poll() is None and linux.poll() is None:
             reads, writes = [], []
@@ -142,11 +142,21 @@ def relay(mac, linux, listener, terminal, cancel, wayland=None):
                     line.extend(chunk)
                     while b"\n" in line:
                         record, _, line = line.partition(b"\n")
-                        if expected.fullmatch(record):
-                            header, _, pixels = record.rpartition(b" ")
-                            digest = hashlib.sha256(bytes.fromhex(pixels.decode())).hexdigest()
-                            print("Linux frame", header.decode(), digest[:16], flush=True)
-                            to_mac.extend(record + b"\n")
+                        if frames:
+                            pixels = frames.apply(record)
+                            if pixels is None:
+                                if record.startswith((b"UW ", b"UD ")):
+                                    print("Invalid calculator frame. Disconnecting.", file=sys.stderr)
+                                    return
+                                continue
+                        elif SCENE.fullmatch(record):
+                            pixels = bytes.fromhex(record[-8192:].decode())
+                        else:
+                            continue
+                        header = record[:record.rfind(b" ")].decode()
+                        digest = hashlib.sha256(pixels).hexdigest()
+                        print("Linux frame", header, digest[:16], len(record)+1, flush=True)
+                        to_mac.extend(record + b"\n")
                     if len(line) > 50000:
                         return
             for stream in writable:

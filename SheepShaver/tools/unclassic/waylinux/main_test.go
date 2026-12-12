@@ -108,3 +108,31 @@ func TestClick(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEncodeUpdate(t *testing.T) {
+	var a, b frame
+	for _, full := range [][]byte{encodeUpdate(&a, &b, 1, false), encodeUpdate(&a, &b, 3, true)} {
+		if len(full) != 49158 || !bytes.HasPrefix(full, []byte("UW ")) {
+			t.Fatal("missing full refresh")
+		}
+	}
+	if string(encodeUpdate(&a, &b, 2, false)) != "UD 2 -\n" {
+		t.Fatal("unchanged frame")
+	}
+	b[0] = 255
+	b[len(b)-1] = 0x42
+	rows := encodeUpdate(&a, &b, 2, false)
+	if len(rows) != 268 || string(rows[:10]) != "UD 2 000ff" || string(rows[136:139]) != "17f" || string(rows[265:]) != "42\n" {
+		t.Fatal("wrong row encoding")
+	}
+	for y := 0; y < 374; y++ {
+		b[y*64] = 1
+	}
+	if len(encodeUpdate(&a, &b, 2, false)) != 375*131+6 {
+		t.Fatal("wrong delta threshold")
+	}
+	b[374*64] = 1
+	if !bytes.HasPrefix(encodeUpdate(&a, &b, 2, false), []byte("UW ")) {
+		t.Fatal("full fallback")
+	}
+}
