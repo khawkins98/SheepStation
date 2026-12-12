@@ -19,7 +19,19 @@ func exchange(t *testing.T, input io.Reader, headers ...string) []bitmap {
 		if string(output.Next(len(prefix))) != prefix {
 			t.Fatalf("reply %d expected %q", i, prefix)
 		}
-		data, err := output.ReadString('\n')
+		record, err := output.ReadString('\n')
+		if err != nil || len(record) < 8194 {
+			t.Fatal("short record")
+		}
+		menu, data := record[:len(record)-8193], record[len(record)-8193:]
+		expected := "STEP:Advance Sunrise|INVERT:Invert Landscape"
+		if header[0] == '2' {
+			expected = "STEP:Advance Orbit|INVERT:Invert Space"
+		}
+		if err != nil || (menu != expected+" " && menu != expected+"|RESET:Restore Original ") {
+			t.Fatalf("reply %d wrong menu %q", i, menu)
+		}
+
 		if err != nil || len(data) != 8193 || data != strings.ToLower(data) {
 			t.Fatalf("reply %d invalid framing", i)
 		}
@@ -88,4 +100,14 @@ func TestIgnoreMalformed(t *testing.T) {
 		"UC 1 STAMP -1 0\nUC 1 STAMP 0 1 extra\nUC 1 BAD 0 0\nUC 2 STAMP 0 0\x00\n" +
 		strings.Repeat("x", 128) + "UC 1 STEP 0 0\nUC 1 GET 0 0\nUC 2 INVERT 0 0"
 	exchange(t, strings.NewReader(input), "1 1 0 0")
+}
+
+func TestMenuState(t *testing.T) {
+	var d document
+	for _, action := range []string{"STEP", "RESET", "INVERT", "UNDO"} {
+		d.apply(action, 0, 0)
+		if strings.Contains(d.menu(2), "RESET:") != (action == "STEP" || action == "INVERT") {
+			t.Fatal(action)
+		}
+	}
 }

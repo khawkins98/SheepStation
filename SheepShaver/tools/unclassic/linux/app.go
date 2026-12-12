@@ -77,6 +77,20 @@ func flag(b bool) int {
 	return 0
 }
 
+// Export the actions for this document together with its pixels. The
+// Macintosh owns shortcuts and system menus, while Linux names the actions
+// and suppresses Reset when the drawing already has its original state.
+func (d *document) menu(id int) string {
+	actions := "STEP:Advance Sunrise|INVERT:Invert Landscape"
+	if id == 2 {
+		actions = "STEP:Advance Orbit|INVERT:Invert Space"
+	}
+	if d.view != (scene{}) {
+		actions += "|RESET:Restore Original"
+	}
+	return actions
+}
+
 func serve(in io.Reader, out io.Writer) {
 	docs := [2]document{{revision: 1}, {revision: 1}}
 	r := bufio.NewReaderSize(in, 64)
@@ -107,7 +121,7 @@ func serve(in io.Reader, out io.Writer) {
 			continue
 		}
 		frame := d.view.render(id)
-		if _, err := fmt.Fprintf(out, "UC %d %d %d %d %x\n", id, d.revision, flag(d.undo), flag(d.view.inverted), frame[:]); err != nil {
+		if _, err := fmt.Fprintf(out, "UC %d %d %d %d %s %x\n", id, d.revision, flag(d.undo), flag(d.view.inverted), d.menu(id), frame[:]); err != nil {
 			return
 		}
 	}

@@ -109,9 +109,9 @@ def relay(mac, linux, listener, terminal, cancel):
                     line.extend(chunk)
                     while b"\n" in line:
                         record, _, line = line.partition(b"\n")
-                        if re.fullmatch(rb"UC [12] [0-9]{1,10} [01] [01] [0-9a-f]{8192}", record):
+                        if re.fullmatch(rb"UC [12] [0-9]{1,10} [01] [01] [a-zA-Z0-9 |:]{1,95} [0-9a-f]{8192}", record):
                             print("Linux frame", record[:record.rfind(b" ")].decode(),
-                                  hashlib.sha256(record[-8192:]).hexdigest()[:16], flush=True)
+                                  hashlib.sha256(bytes.fromhex(record[-8192:].decode())).hexdigest()[:16], flush=True)
                             to_mac.extend(record + b"\n")
                     if len(line) > 16384:
                         return
