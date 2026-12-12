@@ -40,7 +40,7 @@ struct powerpc_block_info
 
 #if PPC_DECODE_CACHE
 	decode_info *		di;
-	bool wp3_has_mtmsr; // Forced-interpreter precision is needed only in these blocks.
+	bool wp3_has_mtmsr; // Precise LE redispatch and forced-interpreter WP3 interrupt boundaries.
 #endif
 #if PPC_ENABLE_JIT
 	uint8 *				entry_point;

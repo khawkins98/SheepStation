@@ -18,6 +18,7 @@
 #include "guest_xlate.h"
 #include "../kpx_cpu/guest_data_mmu_live_platform.h"
 #include "mmio_bus.h"
+#include "nk_kdp_identity.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -259,6 +260,50 @@ int main()
 	guest_xlate_get_counts(&c);
 	CHECK(c.tlbie == 1 && c.flush_mtsr == 3 && c.flush_other == 1);
 	CHECK(c.data[1][GUEST_XLATE_FAULT] == 2 && c.data[0][GUEST_XLATE_STRADDLE] == 1);
+
+	/* Same low EA, distinct supervisor. A stale hit must still stop even
+	 * when the old frame remains backed by RAM. */
+	{
+		const auto saved = cpu;
+		auto &id = ns_nk_kdp_identity_state();
+		id.mode = NS_NK_KDP_MODE_IDENTITY;
+		ns_nk_identity_establish(id, 0x3e000, 0x40000, NS_NK_ID_SRC_FIXTURE, true);
+		CHECK(ns_nk_identity_note_sdr1(id, kSdr1, id.kdp, 0, kRamSize) == NS_NK_SDR1_FOREIGN);
+		cpu.owner_cookie = cpu.scope_serial = 1;
+		cpu.pc = 0x20000;
+		cpu.sprg0 = 0x22000;
+		cpu.state.msr = kMsrDr | 1u;
+		const uint32_t slot = install_pte(4, 0xdu, 2u);
+		CHECK(guest_xlate_data(4, 4, true, kMsrDr, &host, &pa, &bits) == GUEST_XLATE_OK);
+		CHECK(pa == 0xd004 && host == ram + pa);
+		auto matches = [&]() {
+			return guest_xlate_foreign_low_matches(cpu.pc, 4, 4, true, kMsrDr, pa, host);
+		};
+		CHECK(matches());
+		CHECK(guest_xlate_data(4, 4, false, kMsrDr, &host, &pa, &bits) == GUEST_XLATE_OK);
+		CHECK(guest_xlate_foreign_low_matches(cpu.pc, 4, 4, false, kMsrDr, pa, host));
+		CHECK(!guest_xlate_foreign_low_matches(cpu.pc, 4, 4, false, kMsrDr, pa, ram + 0x4004));
+		CHECK(!guest_xlate_foreign_low_matches(cpu.pc + 4, 4, 4, false, kMsrDr, pa, host));
+		cpu.owner_cookie = 0;
+		CHECK(!matches());
+		cpu.owner_cookie = 1;
+		cpu.state.msr &= ~1u;
+		CHECK(!matches());
+		cpu.state.msr |= 1u;
+		cpu.sprg0 = id.kdp;
+		CHECK(!matches());
+		cpu.sprg0 = 0x22000;
+		be32_put(slot, 0xd003u);
+		CHECK(!matches());
+		be32_put(slot, 0xe002u);
+		CHECK(!matches());
+		be32_put(slot, 0xd182u);
+		CHECK(matches());
+		cpu.state.sdr1 = id.kernel_sdr1;
+		CHECK(!matches());
+		ns_nk_identity_reset_boot(id);
+		cpu = saved;
+	}
 
 	/* A new boot reuses the host aperture, but neither its admission nor a
 	 * cached physical frame can carry over from the previous guest map. */

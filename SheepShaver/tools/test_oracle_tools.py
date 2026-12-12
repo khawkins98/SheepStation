@@ -296,7 +296,9 @@ class QemuChrpEntryOracleSchema(unittest.TestCase):
     def test_sprg0_sprg3_disagree_with_isi_preflights_expected_kdp(self):
         # #1078 red-team fix: confirm the numeric reason RouteInvalid fires --
         # guest_isi_live.cpp derives kdp=(SDR1&0xffff0000)-0x2000 and requires
-        # sprg0==kdp (and sprg3>=kdp); neither holds in this capture.
+        # sprg0==kdp (and sprg3>=kdp); neither holds in this capture.  (Since the
+        # NanoKernel identity, sprg0 may instead equal the established identity
+        # KDP -- nk_kdp_identity.h -- which a QEMU capture has no notion of.)
         cpu = self.doc["cpu_state_at_breakpoint"]
         sdr1 = int(cpu["sdr1"], 16)
         sprg0 = int(cpu["sprg0"], 16)

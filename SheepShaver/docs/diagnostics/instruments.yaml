@@ -1098,6 +1098,104 @@ records:
     added: "2026-11-12"
     superseded_by: null
     receipt: "[EXC-CENSUS] ARMED classes=dec,ext,sc,program window_s=10; at exit: [EXC-CENSUS] total dec= ext= sc= program=, [EXC-CENSUS] program_slot kcallN= nonslot=, one [EXC-CENSUS] window t=S row per non-empty window"
+  - name: "NS_EXC_RING"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:exc_ring_arm"
+    purpose: "Default-off bounded record of exception entries delivered to the guest, for checking the exact frame a guest handler receives (written for Virtual PC 6.1's \"Unknown Exception 0\" under Mac OS 9.2.2). =N (decimal 1..4096) keeps the first N and the last N admitted deliveries; each row has the vector, the call site, SRR0, SRR1, MSR before and after, the handler address and its class (rom, ram, low, unresolved), DAR/DSISR when the entry writes them, the instruction-side walk class of SRR0 under the interrupted MSR, the selected PTE's second word, and the word at SRR0 when that walk resolves. Every row also ends in t_ns= (host CLOCK_UPTIME_RAW ns since process start; the ARMED line prints that epoch as t0_mono_ns= with CLOCK_REALTIME t0_realtime= for wall-clock alignment) and icount= (the NS_ICOUNT_EXACT total at delivery, block-granular so approximate per row on every lane, or - when that counter is off); a vector 0xc00 row then adds r0= r3= r4= r5= r6= as the guest issued sc, the two candidate sc handler slots sprg3= slot30= ([SPRG3+0x30], what the real 0xC00 stub enters) kdp= kdp390= ([KDP+0x390], the System table's copy that the NS_EXC_SC_VIA_SPRG3=0 route enters; live KDP from the kernel identity or its configured fallback) and slot_differs=0|1|- (- when either read was refused), and r5s= with r5 as a quoted 4-char OSType when printable (else -). NS_EXC_RING_FREEZE_AFTER_PC / _NS stop admission at a chosen moment. Hooked at powerpc_cpu::apply_exception_entry (interpreter and JIT) plus the legacy static-table EXT branch that bypasses it. Observation only: the walk is paged_mmu_walk_instruction (pure, no TLB fill or R/C update) and physical reads refuse MMIO and unmapped host pages. Malformed values are REFUSED, never widened. Cost when on: one clock read and a spin-lock per seen delivery, plus one walk and a few host-page probes per admitted delivery; off: one cached compare per delivery."
+    default: "OFF"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[EXC-RING]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_exc_ring.h"
+    lane_visibility: "Every call of powerpc_cpu::apply_exception_entry (ISI, DSI, program, sc, DEC, EXT, FP/AltiVec unavailable) on the interpreter and the AArch64 JIT, and the direct EXT branch in sheepshaver_cpu::deliver_pending_dec_exception (site=DIRECT/ext_static). Armed lazily at the first delivery, so it also runs on the NS_TEST_HEX harness. sc (0xc00) reaches the applier on both engines: the JIT never compiles sc (it hands the block to the interpreter), and execute_syscall's NK (sc_tnk) and forged-table (sc_t) arms both call apply_exception_entry."
+    blind_to: "Exceptions that never reach an architectural entry (HLE/EmulOp traps, lenient illegal-opcode fallbacks, host SIGSEGV recoveries), and what guest software does after the NanoKernel vector (for example NK dispatch to an installed exception handler); vec=0000 means an uncovered caller. walk= and word= use literal aligned SRR0. For G4 LE the fetch lane differs by XOR 4, so word= reports the adjacent word. The walk is at delivery time, not the translation the emulator used for the faulting access; walk=pteg-unreadable means the page table could not be read safely. The middle of a long run is counted (dropped=) but not kept. The report prints at exit, so a SIGTERM without NS_TERM_DUMP=1 loses it, and SIGKILL always does. sc rows are blind to `sc` the emulator serves without a delivery: the newclassic host handler (PkHandleSyscall), the paravirtual/NS_EXC_SC=legacy illegal-opcode path, and KCall#8-style EmulOp NanoKernel calls, which are not sc at all. icount= lags the instructions already run in the delivering block (measured 2/11/19 against an instruction-exact 5/15/21 on the harness), so use it for order and coarse distance only. There is no on-demand dump: the codebase has no signal dump hook for rings, only per-method RPCs, so the freeze triggers are the way to capture a mid-run moment."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[EXC-RING] ARMED n= pc= vec= keeps=first-n+last-n observation-only report=exit freeze=off|pc:<hex>+N|ns:<ns> t0_mono_ns= t0_realtime=<s>.<ns> icount=off|NS_ICOUNT_EXACT (or [EXC-RING] REFUSED: ...); at exit: [EXC-RING] summary seen= admitted= first= last= dropped= n= by_vec: 0400=..., [EXC-RING] freeze trigger= state=armed|fired|frozen by= trigger_seen= trigger_seq= trigger_t_ns= frozen_after_seq= frozen_t_ns= seen_after_freeze= (only with a freeze trigger), then one [EXC-RING] #seq part=first|last vec= site=KIND/SITE srr0= srr1= msr_before= msr_after= handler= tgt= dar= dsisr= walk= pa= pte1= word= t_ns= icount= [r0= r3= r4= r5= r6= sprg3= slot30= kdp= kdp390= slot_differs= r5s=] row per kept delivery"
+  - name: "NS_EXC_SC_VIA_SPRG3"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:sc_sprg3_gate"
+    purpose: "Escape switch for the NK-supervisor sc entry. DEFAULT (unset or 1): execute_syscall enters the sc handler at [SPRG3+0x30], the physical system-call slot, and sets r1 = handler and LR = 0x00000c24 after SPRG1/SPRG2 have taken the ORIGINAL r1/LR and with the usual SRR0 = sc+4 and handler MSR. The slot is read physically (alignment, overflow, RAM/kernel-window bounds, MMIO and host backing checked). At the first NK sc the ROM template of the 0xC00 vector page (ROMBase+0x300c00: b .+8; b; the seven-word stub) is checked word by word; a readable mismatch refuses the route (stub-mismatch, lr_source=REFUSED-MISMATCH); an unreadable template still routes with the derived LR and says lr_source=derived-harness on the opcode harness and lr_source=DERIVED-UNVERIFIED anywhere else. A stock-boot pass needs lr_source=rom-template. Behaviour changes against the KDP route, each closer to hardware and measured by routed_differs=/fallback_*= on the stock 19cebf4b boot (zero differences and fallbacks): NS_M18_NK_KDP_LIVE=0 no longer steers sc; the slot is the raw physical word, without the EDP/inforec-alias/IRP redirects ReadMacInt32 applied; an unresolved [KDP+0x390] with a resolved slot enters the slot's handler instead of aborting. =0 restores the previous route: [KDP+0x390], only the System table's (VecBaseSystem, KDP+0x360) copy of that slot, with the caller's r1/LR. Written for Virtual PC 6.1, suspected of hooking 'AltR' sc calls in the current table. Even by default a call falls back to [KDP+0x390] and the caller's r1/LR when the interrupted MSR has IP or ILE set (unsupported-msr), SPRG3 is 0/DEADBEEF/~0 (no-table), or the slot is unreadable, a sentinel or misaligned (no-handler), or the ROM stub template does not match (stub-mismatch). Any value other than 0 or 1 is REFUSED and keeps the default."
+    default: "ON (SPRG3 route); 0 = KDP+0x390 route"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[EXC-SC-SPRG3]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "The NK-supervisor arm of powerpc_cpu::execute_syscall (site=HOST_SC/sc_tnk), on the interpreter and, through the JIT's hand-off of sc to the interpreter, the JIT. Read at the first NK-supervisor sc, so a run that takes none prints nothing. The NS_EXC_RING sc row's handler= field shows which target each call entered."
+    blind_to: "The forged-table sc_t arm (NK supervisor off) and New Classic (host-served sc) are not routed. LR=0xc24 is checked against the ROM template, not the installed copy (which vpc15 M-A found resident in guest physical memory under Coherent Memory; guest_vec_route.h reads that page for the foreign realm). Foreign sc uses the installed physical stub when NS_EXC_GUEST_VECTORS is enabled. The template check was read offline as matching in the v02.27, v02.28 and a patched-ROM image; the 19cebf4b stock product boot printed lr_source=rom-template. No handler identity check is made (the point is to enter a handler that was not read). Calls whose SPRG3 slot equals [KDP+0x390] are only counted (routed=), not printed. A ROUTED-DIFFERS line does not show that the handler ran, accepted the call or returned. The stock v02.28 boot recorded routed_differs=0."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[EXC-SC-SPRG3] route=sprg3+0x30 r1=handler lr=00000c24 lr_source=rom-template|derived-harness|DERIVED-UNVERIFIED|REFUSED-MISMATCH template= (default; NS_EXC_SC_VIA_SPRG3=0 restores KDP+0x390) ... or [EXC-SC-SPRG3] ESCAPED: NS_EXC_SC_VIA_SPRG3=0 ...; [EXC-SC-SPRG3] ROUTED-DIFFERS #n sc_pc= r0= sprg3= handler= kdp_route=resolved|unresolved kdp_handler= (first 16 differing calls); [EXC-SC-SPRG3] FALLBACK #n reason=unsupported-msr|no-table|no-handler|stub-mismatch sc_pc= r0= msr= sprg3= slot=<word>|refused|- kdp_route= kdp_handler= (first 16 of each reason); at exit [EXC-SC-SPRG3] summary routed= routed_differs= fallback_unsupported_msr= fallback_no_table= fallback_no_handler= fallback_stub_mismatch= lr_source=rom-template|derived-harness|DERIVED-UNVERIFIED|REFUSED-MISMATCH (not when escaped); or [EXC-SC-SPRG3] REFUSED: ..."
+  - name: "NS_EXC_GUEST_VECTORS"
+    source_anchor: "SheepShaver/src/include/guest_vec_route.h:enabled"
+    purpose: "Escape switch for foreign-realm exception entry (guest_vec_route.h). DEFAULT (unset or 1): when the NanoKernel KDP identity is established and SPRG0 differs from it (and SPRG0 is not that derived KDP, i.e. not an Init.s-order relocation), the supervisor is classified FOREIGN (Virtual PC 6.1: SDR1 00be0000, SPRG0 00bdc000, SPRG3 its own table). Then ISI, DSI, EXT, program (taken tw/twi and the opt-in WP4/G3 causes), FP unavailable, DEC, sc and AltiVec unavailable enter the PHYSICAL vector (0x400, 0x300, 0x500, 0x700, 0x800, 0x900, 0xC00, 0xF20) with ExcEnter's architectural frame only (SRR0, SRR1 with cause bits, MSR with IR=DR=0 and LE from ILE, plus DAR/DSISR for DSI), no SPRG1/SPRG2, r1 or LR writes and no KDP/EWA/ECB writes, after checking that the vector page holds the measured stub shape (full stub at 0x300 through 0xC00, short stub with dispatcher at 0xF00/0xF20) and that [SPRG3+slot] is readable RAM holding an aligned non-sentinel word. A refused check is a fail-stop with a receipt, never a fallback to a NanoKernel route. The realm check runs BEFORE any NanoKernel route validation, so ISI and DSI change only where kernel authentication would refuse delivery. FP/AltiVec unavailable in the foreign realm never reach the vec_gate NK admission, so a foreign handler cannot disarm lazy-FP/AltiVec gating. NS_EXC_GUEST_VECTORS=0 restores the NanoKernel routes everywhere (foreign events counted as foreign_escaped). Any other value is REFUSED and keeps the default."
+    default: "ON; 0 = NanoKernel routes"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[EXC-GUEST-VEC]"
+    output_marker_source_file: "SheepShaver/src/include/guest_vec_route.h"
+    lane_visibility: "Every arm: the ARMED line prints at the first realm check of any lane (DEC/EXT delivery, a tw/twi, a gated FP/AltiVec word with MSR[FP|VEC]=0, sc, an ISI fault, a canonical DSI preflight), so a stock boot prints it once and its exit summary must read routed=0. ISI/DSI through guest_isi_live/guest_dsi_live (interpreter, canonical A64 lane, JIT faults that reach the canonical slow paths); DEC/EXT in sheepshaver_cpu::deliver_pending_dec_exception and deliver_ext_injection_nk; program in execute_illegal and the WP4/G3 program sites; FP/AltiVec in execute_vec_gated (the JIT hands gated words to it)."
+    blind_to: "0xD00 (trace) has no measured stub and is never raised. LE alignment interrupts use the checked physical 0x600 stub. IP=1 and ILE=1 are refused, not routed. The stub check reads the INSTALLED physical page but not the foreign handler, so a routed line does not show the handler ran, accepted the event or returned. Untaken traps, other illegal words, the legacy HandleInterrupt fall-through on an EE=0 deferral and New Classic keep today's paths. IR=0 low fetch of the stub is the existing S1a path; on an arm without S1a the cached JIT could compile physical 0x300 through the logical view (not exercised). Measured on the opcode harness with planted stubs (jit-test/run-guest-vectors.sh); Virtual PC 6.1 booted FreeDOS on ea8e1934 (PPC-LE-MODE.md)."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[EXC-GUEST-VEC] ARMED gate=on|off ...; [EXC-GUEST-VEC] vec=0400 realm=foreign pc= srr0= msr= sprg0= sprg3= stub=ok shape=full|dispatch entry= slot= handler= #n (first 16 per vector); [EXC-GUEST-VEC] vec= realm=foreign pc= msr= sprg0= sprg3= stub=refused reason=unsupported-msr|no-shape|stub-unreadable|stub-mismatch|no-table|slot-invalid at= got= want= lane= ... STOP; at exit (and on those fatal stops) [EXC-GUEST-VEC] summary gate= routed= <vec>=n ... refused= <reason>=n ... foreign_escaped=; or [EXC-GUEST-VEC] REFUSED: ..."
+  - name: "NS_EXC_RING_FREEZE_AFTER_PC"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:exc_ring_arm"
+    purpose: "Freeze trigger for NS_EXC_RING: <hexpc>[,N] (N decimal 0..1000000000, default 64). The first delivery whose SRR0 equals <hexpc> fires it, whether or not the PC/vector filters admit that delivery; the trigger row (if admitted) plus N further admitted rows are stored, then the ring stops admitting, so its last part ends at the moment of interest instead of at exit. Inert unless NS_EXC_RING is set; a malformed value refuses the whole instrument."
+    default: "unset (no freeze)"
+    off_state: "printed-with-status"
+    couples_behaviour: "false"
+    output_marker: "[EXC-RING]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_exc_ring.h"
+    lane_visibility: "Shown in the ARMED line as freeze=pc:<hex>+N and at exit in the [EXC-RING] freeze line."
+    blind_to: "Matches SRR0 exactly, which for sc is the instruction after the sc. state=armed in the freeze line means it never fired and the ring holds the end of the run. Deliveries after the freeze are counted (seen=, seen_after_freeze=) but not stored or walked."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[EXC-RING] freeze trigger=pc:<hex>+N state=frozen by=pc trigger_seen= trigger_seq= trigger_t_ns= frozen_after_seq= frozen_t_ns= seen_after_freeze="
+  - name: "NS_EXC_RING_FREEZE_AFTER_NS"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:exc_ring_arm"
+    purpose: "Freeze trigger for NS_EXC_RING: decimal nanoseconds since process start (the t_ns= clock, >= 1). The first delivery at or after that time is not stored and closes the ring. Combines with NS_EXC_RING_FREEZE_AFTER_PC (whichever freezes first wins). Inert unless NS_EXC_RING is set; a malformed value refuses the whole instrument."
+    default: "unset (no freeze)"
+    off_state: "printed-with-status"
+    couples_behaviour: "false"
+    output_marker: "[EXC-RING]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_exc_ring.h"
+    lane_visibility: "Shown in the ARMED line as freeze=ns:<ns> and at exit in the [EXC-RING] freeze line."
+    blind_to: "It freezes at a delivery, not at a timer: with no delivery after the threshold it never fires (state=armed). The clock is host time, not guest time."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[EXC-RING] freeze trigger=ns:<ns> state=frozen by=ns ... frozen_t_ns= seen_after_freeze="
+  - name: "NS_EXC_RING_PC"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:exc_ring_arm"
+    purpose: "Filter for NS_EXC_RING: <lo>-<hi> in hex, inclusive, on SRR0. Deliveries outside the range are counted as seen but not stored. Inert unless NS_EXC_RING is set; a malformed range refuses the whole instrument."
+    default: "unset (all SRR0 values)"
+    off_state: "printed-with-status"
+    couples_behaviour: "false"
+    output_marker: "[EXC-RING]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_exc_ring.h"
+    lane_visibility: "Shown in the ARMED line as pc=lo-hi."
+    blind_to: "Filters on SRR0 only, which for sc is the instruction after the sc."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[EXC-RING] ARMED n=N pc=<lo>-<hi> ..."
+  - name: "NS_EXC_RING_VEC"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:exc_ring_arm"
+    purpose: "Filter for NS_EXC_RING: comma-separated hex vector offsets (at most 16), for example 0x400,0x300. Other vectors are counted as seen but not stored. Inert unless NS_EXC_RING is set; a malformed list refuses the whole instrument."
+    default: "unset (all vectors)"
+    off_state: "printed-with-status"
+    couples_behaviour: "false"
+    output_marker: "[EXC-RING]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ns_exc_ring.h"
+    lane_visibility: "Shown in the ARMED line as vec=0300,0400."
+    blind_to: "Deliveries whose vector the hook could not name (vec=0000) never match a vector filter."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[EXC-RING] ARMED n=N pc=... vec=<list> ..."
   - name: "NS_EXC_ENTRY"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Exception-entry / `sc` / bare-path logging"
@@ -6147,9 +6245,107 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_NK_KDP_FROM_SDR1"
+    source_anchor: "SheepShaver/src/include/nk_kdp_identity.h:ns_nk_kdp_mode"
+    purpose: "A/B escape for the per-boot NanoKernel KDP identity (nk_kdp_identity.h). Default (unset/0): every kernel-data consumer (ns_nk_live_kdp_base, KDP/InfoRecord alias, Stage 6 EDP frame, canonical ISI/DSI realm) reads the KDP established at the kernel's first SDR1 install; a later SDR1 write is classified by SPRG0 as foreign (identity kept; Virtual PC 6.1 installs its own HTAB this way), relocated (SPRG0 names the new derived KDP), relocated-late (an Init.s-order install first seen as foreign, promoted when SPRG0 follows: checked at the next SDR1 write, ISI/DSI preflights and DEC delivery) or followed exactly as before. `=1` restores the pre-identity rule KDP=(current SDR1 & 0xFFFF0000)-0x2000 on every read, so a foreign SDR1 again trips `wp3-edp-live-frame-changed` and the ISI/DSI route rejects. Any other value is refused (exit 2) before either lane runs. Receipts: `[NK-KDP] SDR1 class=` (class=kernel prints nothing; rare classes up to 32 per boot; foreign/kernel-return/escape the first 8 then powers of two; `live_kdp=` is what consumers read), `[NK-KDP] HLE-REFUSED`, `[NK-KDP] FOREIGN-FLAT`, `[NK-KDP] HOST-KERNEL-RESOLVE thread=host-thread|cpu-identified-reader` (an alias-tail or direct host-reader lookup resolved via the kernel identity's page list under a foreign SDR1), `[NK-KDP] HOST-LIVE-KEPT thread=cpu-scope0` (a CPU-thread generic-accessor lookup with no DR=1 scope kept the live map), `[NK-KDP] SNAPSHOT`."
+    default: "off (unset): identity"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[NK-KDP]"
+    output_marker_source_file: "SheepShaver/src/include/nk_kdp_identity.h"
+    lane_visibility: "execute_mtspr(SPR_SDR1) in every lane (the JIT bridges mtsdr1 to it); canonical ISI/DSI preflights; DEC delivery seam; FlatPageList HLE callbacks; WP3 trap/RFI seal sites; the forge-kdp-edp aperture and upper-RAM fallback C paths; Restart (SheepResetNewWorldBootLatches); snapshot restore before ss_mmu_load."
+    blind_to: "NAMED RISK (S4 disk `krnl 0` re-relocation): an Init.s-order relocation reads the old KDP until a checked seam sees SPRG0 follow. 'One SDR1 write per boot' rests on one traced run (vpc11-sdr1: v02.28 universal 9.2.2, 256 MiB, VM on, product medium). Stock boot, Restart and restore measured on 19cebf4b. Foreign snapshot restore, other RAM sizes, New Classic and other ROMs remain unmeasured. Not scoped to the kernel context (follow-up): the eager forge-kdp-edp aperture and ns_xlate_upper_ram_fallback_admit (receipt FOREIGN-FLAT, blind to JIT cached-page hits) and the fmc flatmap census (no receipt, misclassifies under a foreign SDR1). The host kernel route covers only the alias tail [0x3000, 0x00c00000) and the direct host readers; reads at or above 0x00c00000 use the live map; HTAB-indexed FlatPageList descriptors decoded against the kernel SDR1 are unexercised by any lane (the fixture descriptor is directly resident); its live need is SUSPECTED (vpc12 stop #2 came during the fatal dumps). Does not establish that a foreign context's own vectors, SPRGs or world switch work. NS_EXC_GUEST_VECTORS controls physical delivery for foreign contexts."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[NK-KDP] SDR1 class=established` once per boot, then `class=foreign` and `class=kernel-return` around a foreign HTAB with identity_kdp and live_kdp unchanged; under =1 the `[NK-KDP] ESCAPE` banner and `class=escape ... (derived) live_kdp=<derived>` rows instead."
+  - name: "NS_TEST_EDP_LIVE"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp:NS_TEST_EDP_LIVE"
+    purpose: "Opcode-harness only (jit-test/run-nk-kdp-identity.sh): exactly 8 hex digits, nonzero, else refused (exit 2). Publishes ns_edp_redirect_live_edp so execute_mtspr(SDR1)'s wp3-edp-live-frame-changed stop is reachable without a NanoKernel; pair with NS_WP3=...,edp-one-page. Pair with NS_TEST_MACHINE_CONFIG=1 so an explicit NS_M18_NK_KDP_LIVE is honoured in the harness."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[NK-KDP] FIXTURE edp_live="
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: "opcode harness only"
+    blind_to: "No Stage 6 aperture or JIT redirect is armed; only the SDR1-handler predicate is exercised."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[NK-KDP] FIXTURE edp_live=10dff000 edp_one_page=1`."
+  - name: "NS_TEST_FOREIGN_LOWFETCH"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_foreign_lowfetch_run"
+    purpose: "Opcode-harness fixture, single mode only, values fetch|host-read|handler|cpu-scope0|nonresident (anything else is rejected); cpu-scope0 sets the harness-only ns_xlate_test_cpu_thread_override so the fixture thread classifies as the CPU thread with no DR=1 scope (expected: HOST-LIVE-KEPT and the old fail-stop); nonresident reads a non-resident Mac page on a host thread (expected: resolve -1 and the old fail-stop). Recreates Virtual PC 6.1's foreign-SDR1 state without a guest: S1a and XLATE armed with static low end 0x3000, NanoKernel identity at kernel SDR1 RAMBase+0x00e0001f / KDP RAMBase+0x00dfe000 == SPRG0, live SDR1 00be0000, and a Mac OS FlatPageList mapping logical 00800abc to frame RAMBase+0x00b00abc. fetch: an IR=0 bctrl to physical 00800000 must run without an alias-tail access; host-read: ReadMacInt32(00800abc) on a separate pthread must resolve via the kernel identity; handler: the identified-reader entry inside a DR=1 HLE scope must keep the live (refusing) behaviour. Driven by jit-test/run-host-tail-foreign.sh."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[NK-KDP] FIXTURE-LOWFETCH"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "opcode harness only; execute() with NS_USE_JIT=0 or 1"
+    blind_to: "Not a boot and not Virtual PC's code; one page; host threads racing an SDR1 write are not exercised."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[NK-KDP] FIXTURE-LOWFETCH RESULT mode=... gpr5=00000001 pc=10008000 ...` plus, for host-read/handler, `[NK-KDP] HOST-KERNEL-RESOLVE #1 ea=00800abc resolve=1 pa=10b00abc`."
+  - name: "NS_TEST_MACHINE_CONFIG"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:NS_TEST_MACHINE_CONFIG"
+    purpose: "Opcode-harness only, single mode, exactly `1` (else the vector is rejected): ns_run_one_vector performs the boot's MachineConfigInit capture before the vector runs, so graduated gates (MachineFrontierGate) resolve from env in the harness as they do at boot. Used by jit-test/run-nk-kdp-identity.sh to honour an explicit NS_M18_NK_KDP_LIVE=1. When unset, ordinary single vectors skip this capture. Other fixtures can still initialize the config."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[MACHINE] profile="
+    output_marker_source_file: "SheepShaver/src/machine/machine_profile.cpp"
+    lane_visibility: "opcode harness only"
+    blind_to: "Uses available harness prefs and environment. Does not exercise guest boot."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[MACHINE] profile=... mmio_bus=...` before the vector's receipts."
+  - name: "NS_TEST_MMU_FOREIGN_SDR1"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_mmu_foreign_sdr1_requested"
+    purpose: "Opcode-harness fixture variant, only `1` with NS_TEST_DATA_MMU=stw-protection-rfi or NS_TEST_INSTRUCTION_MMU=protection-rfi or le-protection-rfi (other values or scenarios are rejected): the tested PTE lives in a foreign HTAB at 0x00e00000 while the declared NanoKernel identity stays at SDR1 0x00f00000 / KDP 0x00efe000 == SPRG0, so the fault must reach the kernel handler and rfi must retry through the foreign HTAB. Driven by jit-test/run-nk-kdp-identity.sh."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[NK-KDP] FIXTURE"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "opcode harness only"
+    blind_to: "Not a boot; no Virtual PC code; a single fault round trip."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[NK-KDP] FIXTURE data|instruction foreign-sdr1 ... kernel_context=0 mode=identity` and raw pte*_pa=00e011xx with handler_count=1."
+  - name: "NS_TEST_GUEST_VECTORS"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_guest_vectors_setup"
+    purpose: "Opcode-harness fixture, single mode only, values foreign|kernel|badstub|noslot (anything else is rejected). Maps physical [0, 0x10000), admits it to the guest-vector reader and arms S1a, plants the measured stub shapes from ppc_encode mnemonics (full stub at 0x300/0x400/0x500/0x600/0x700/0x800/0x900/0xC00, short stub at 0xF00/0xF20, a 0x180 dispatcher with the measured four-word prefix), a foreign table at RAMBase+0x100000 and one recording handler per vector, and seeds the NanoKernel identity (KDP RAMBase+0xdfe000, kernel SDR1 RAMBase+0xe0001f). foreign: SDR1 00be0000 and SPRG0 RAMBase+0x102000 (Foreign realm); kernel: the kernel's SDR1/SPRG0; badstub: the DEC and sc slot loads altered; noslot: [SPRG3+0x24] and [SPRG3+0x30] zero. Driven by jit-test/run-guest-vectors.sh."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[EXC-GUEST-VEC] FIXTURE"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "opcode harness only; interpreter and NS_TEST_JIT=1 (the harness driver hands the low page to execute())"
+    blind_to: "Not a boot and not Virtual PC's code; the stubs are planted from the same mnemonics the checker expects (their match with the real NanoKernel page is the vpc15 measurement, not this fixture)."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[EXC-GUEST-VEC] FIXTURE mode=foreign realm=foreign sdr1=00be0000 sprg0=10102000 sprg3=10100000 identity_kdp=10dfe000 low=00010000`."
+  - name: "NS_TEST_MMU_FOREIGN_VECTORS"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_mmu_foreign_vectors_requested"
+    purpose: "Opcode-harness fixture variant, only `1`, honoured with NS_TEST_MMU_FOREIGN_SDR1=1 on NS_TEST_DATA_MMU=stw-protection-rfi or NS_TEST_INSTRUCTION_MMU=protection-rfi or le-protection-rfi: the foreign context also owns SPRG0 (0x00d02000) and SPRG3 (0x00d00000), as Virtual PC 6.1 does, so the fault must enter physical 0x300/0x400 (the full stub planted from mnemonics), whose dispatch reaches a foreign handler at 0x00d01000 that repairs the PTE and rfi's; the retried access completes through the foreign HTAB and the NanoKernel handler never runs. Also arms S1a. Driven by jit-test/run-guest-vectors.sh."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[EXC-GUEST-VEC] FIXTURE"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "opcode harness only"
+    blind_to: "Not a boot; no Virtual PC code; a single fault round trip."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[EXC-GUEST-VEC] FIXTURE data|instruction foreign-vectors vec=0300|0400 sprg0=00d02000 sprg3=00d00000 handler=00d01000 ... realm=foreign`, then a routed `[EXC-GUEST-VEC] vec=` line and raw handler_count=00000000."
   - name: "NS_M18_NK_TRACE"
     source_anchor: "SheepShaver/src/machine/nk_mmu_trace.cpp"
-    purpose: "Trace NK MMU activity"
+    purpose: "Trace NK MMU activity. The value is the OUTPUT FILE PATH (line-buffered, survives abort()); `=1` writes a file named `1`. Records every interpreted mtsdr1 (`MTSDR1 pc= val=`) and BAT write."
     default: "off (unset)"
     output_marker: "NK MMU trace"
     output_marker_source_file: null
@@ -9507,6 +9703,20 @@ records:
     added: "2026-10-24"
     superseded_by: null
     receipt: "Per claim, rate-limited (first 8, then each power-of-two total): [PAST-RAM] unassigned load|store size=N ea=0x... -> read 0|dropped guest_block=... cpu_pc=... host_pc=... a64=... total=N. Unclaimed NATMEM-based JIT access on the fatal path: [PAST-RAM] NOT CLAIMED reason=off(NS_PAST_RAM_UNASSIGNED=0)|in-ram-or-rom|host-mapped|vm-on (exit stays 70). Bad token: [PAST-RAM] REFUSED NS_PAST_RAM_UNASSIGNED='<v>' ... keeping the default (on). Silent until the first unbacked fault."
+  - name: "NS_PPC_LE_MODEL"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-le-mode.inc:ppc_le_model_arm"
+    purpose: "PowerPC little-endian mode (MSR[LE]=1) model, read once at startup (docs/PPC-LE-MODE.md). Unset or empty selects `munge` on G4 (MPC7400) and `stop` elsewhere. Under `stop` the first instruction fetch with MSR[LE]=1 stops the process; before this switch existed the engine silently executed the big-endian word at PC. `munge`: G4 pseudo-little-endian in the interpreter only. Every dispatcher edge diverts LE code to the uncached do_interpret loop (never the decode cache or any JIT lane), instructions are fetched at PC^4, and every data-memory instruction goes through ppc-le-mode.inc: the EA is XORed by size (8:0, 4:4, 2:6, 1:7), a misaligned access inside a doubleword is one contiguous BE access and a doubleword-crossing one is split per byte, byte-reverse forms munge then reverse, lvx/stvx swap doubleword halves, element forms use mirrored slots, and lmw/stmw/string forms, FP not word-aligned and misaligned lwarx/stwcx. take the alignment interrupt (0x600, physical vector, DAR = unmunged EA, DSISR per PEM Table 6-14) before any effect. Under munge, any other data access that reaches the canonical-DR1 admission with MSR[LE]=1 stops instead of running big-endian. Any other value is REFUSED and behaves as stop."
+    default: "G4 munge, otherwise stop"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[PPC-LE]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-le-mode.inc"
+    lane_visibility: "do_interpret (the only lane that runs LE code), the dispatcher divert edges (counted as diverts=), every architectural MSR write that changes LE (EDGE lines, interpreter and JIT exception entry, rfi, mtmsr), and the canonical-DR1 admission seam for the stray-access stop."
+    blind_to: "LE code is interpreter-only. LE throughput, XLATE and live real-mode LE fetch and MMIO in LE remain unmeasured. Virtual PC exercised LE DSI delivery (PPC-LE-MODE.md). The synthetic le-protection-rfi fixture checks canonical ISI delivery and retry without guest media. DAR on a hardware-walk DSI in LE and 7450 Rev 5 are unverified against silicon. A split store that takes a DSI on its second page leaves the earlier bytes stored."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[PPC-LE] ARMED model=munge|stop (only when the variable is set) or [PPC-LE] REFUSED NS_PPC_LE_MODEL=...; [PPC-LE] EDGE #n be->le|le->be pc= old= new= site= model= (first 16); [PPC-LE] FETCH #n pc= fetch_ea= op= msr= (first 4); [PPC-LE] ALIGN #n pc= op= dar= dsisr= vector= srr1= why= (first 16); [PPC-LE] DSI #n ... dar= munged= (first 16); [PPC-LE] MMIO #n (first 16); at exit after any LE event [PPC-LE] SUMMARY model= fetches= memops= aligned= misaligned_contiguous= split= align_irq= dsi= mmio= edges= block_ops= diverts=; fail-stops [PPC-LE] STOP reason=le-fetch-under-stop-model|le-data-access-outside-le-executor|le-data-access-without-le-fetch|le-split-access-to-mmio|le-eciwx-ecowx-unsupported|... pc= op= msr= ea="
   - name: "NS_PIC_FORCE_EOI_CLEAR"
     source_anchor: "SheepShaver/src/machine/dev_openpic.cpp"
     purpose: "*(undescribed — see handler)*"
@@ -10414,6 +10624,20 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_TEST_ALIGN_STUB"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_exc_knobs_apply"
+    purpose: "Opcode-harness only (NS_TEST_HEX): =1 maps the zero lowmem page and plants a big-endian alignment capture handler at physical 0x600 (DAR->r20, DSISR->r21, SRR0->r22, SRR1->r23, MSR->r24, SRR0+=4, rfi), used by jit-test/run-le-mode.py to check the MSR[LE] model's alignment interrupt and the LE->BE->LE round trip. Refused by the data/instruction MMU fixtures."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[EXC-TEST]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "Harness vectors only; no boot path reads it."
+    blind_to: "Captures only the last alignment interrupt of a vector (the stub overwrites r20-r25)."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "[EXC-TEST] alignment capture stub at physical 0x600"
   - name: "NS_TEST_EXC_STUB"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
     purpose: "Harness register, exception, and delivery-state seeding"
@@ -10528,7 +10752,7 @@ records:
     receipt: null
   - name: "NS_TEST_INSTRUCTION_MMU"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes and page-boundary prefix/fault ordering. Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
+    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes, page-boundary prefix/fault ordering and le-protection-rfi (LE fault, BE repair, LE retry). Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -10540,7 +10764,7 @@ records:
     receipt: null
   - name: "NS_TEST_INSTRUCTION_MMU_OUT"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes and page-boundary prefix/fault ordering. Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
+    purpose: "Process-isolated, exact-source canonical-fetch/ISI scenarios and their raw receipt, including A64 forced-barrier mapping changes, page-boundary prefix/fault ordering and le-protection-rfi (LE fault, BE repair, LE retry). Only the enumerated opcode fixture may hold its distinct lexical synthetic-v02.27 scope; normal boot, batch/file mode, and unrelated harness knobs cannot acquire it."
     default: null
     output_marker: null
     output_marker_source_file: null
@@ -12755,7 +12979,7 @@ records:
     receipt: "jit-test/run-xlate-stwcx.py"
   - name: "NS_TEST_JIT_EA_WRAP"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Runs the [#3730](https://github.com/khawkins98/NewSheep/issues/3730) 32-bit guest EA wrap past 2^32 fixture under NS_TEST_HEX/NS_TEST_JIT (literal 1/all runs all cases, list enumerates cases, or a single case name runs that case). Covers loads, stores, update forms, byte-reversed/FP/lwarx/stwcx., lmw/stmw, lswi/stswi, lq under vm_shadow, coalesced sequences, CR0/NZCV preservation, XLATE aperture/paged/mixed routes with NATMEM low/high pages and a 0x400100000000 PROT_NONE guard wall, and interpreter flat parity."
+    purpose: "Use make test-jit-ea-wrap for both policies. Direct 1/all or lswx_xlate needs NS_PPC_LE_MODEL=stop for the legacy slow-exit assertions. The G4 default rejects the intentionally unfetched LE store. Runs the [#3730](https://github.com/khawkins98/NewSheep/issues/3730) 32-bit guest EA wrap past 2^32 fixture under NS_TEST_HEX/NS_TEST_JIT (literal 1/all runs all cases, list enumerates cases, or a single case name runs that case). Covers loads, stores, update forms, byte-reversed/FP/lwarx/stwcx., lmw/stmw, lswi/stswi, lq under vm_shadow, coalesced sequences, CR0/NZCV preservation, XLATE aperture/paged/mixed routes with NATMEM low/high pages and a 0x400100000000 PROT_NONE guard wall, and interpreter flat parity."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"

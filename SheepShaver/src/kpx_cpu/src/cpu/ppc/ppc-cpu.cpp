@@ -57,6 +57,8 @@
 #include "exc_core.h"          /* M8 Task A: deferred-EE-edge latch (rfi-atomicity emulation) */
 #include "ns_contract_tripwire.h" /* #2927 WP2: NS_CONTRACT_TRIPWIRE counters */
 #include "exc_entry_plan.h"
+#include "ns_exc_ring_hook.h"   /* NS_EXC_RING vector hints (default off) */
+#include "guest_vec_route.h"   /* foreign realm physical vectors (ns_guest_vec) */
 #include "wp4_ext_trial.h"
 #include "ns_wp3.h"
 extern uint32 PVR; // Actual model returned by mfspr PVR (main_unix.cpp).
@@ -480,6 +482,14 @@ bool guest_data_mmu_live_matches_registers(const void *registers,
 		expected_scope == s_guest_data_mmu_cpu_tls.scope_serial;
 }
 
+/* True only on a thread currently inside powerpc_cpu::execute (the execution
+ * TLS scope is live).  Used to tell CPU-thread accesses from host-thread ones
+ * (ppc-execute.cpp ns_xlate_resolve_mac_logical). */
+extern "C" bool ns_cpu_execution_tls_active(void)
+{
+	return s_guest_data_mmu_cpu_tls.registers != 0;
+}
+
 bool guest_data_mmu_live_capture_cpu_snapshot(
 	GuestDataMmuCpuSnapshot *out_snapshot)
 {
@@ -687,7 +697,7 @@ namespace {
 
 static bool guest_isi_completed_opcode(
 	const newsheep::nkdr::internal::GuestIsiLiveOutcome &outcome,
-	uint32_t fetch_pc,
+	uint32_t fetch_ea,
 	uint32_t *out_opcode)
 {
 	using namespace newsheep::nkdr;
@@ -700,11 +710,11 @@ static bool guest_isi_completed_opcode(
 	const InstructionTransactionResult &result =
 		outcome.transaction_result();
 	const GuestAddress expected = GuestAddress::claim_effective(
-		fetch_pc, AccessIntent::PpcFetch);
+		fetch_ea, AccessIntent::PpcFetch);
 	if (result.status != InstructionTransactionStatus::Completed ||
 	    result.fault != InstructionFaultCause::None ||
 	    result.reject != InstructionRejectCause::None ||
-	    result.fault_ea != fetch_pc || !result.candidate_present ||
+	    result.fault_ea != fetch_ea || !result.candidate_present ||
 	    result.candidate.common.source != expected ||
 	    validate_translation_evidence_candidate(result.candidate) !=
 	        WitnessValidation::StructurallyComplete ||
@@ -720,7 +730,7 @@ static bool guest_isi_completed_opcode(
 
 static bool guest_isi_fault_plan_valid(
 	const newsheep::nkdr::internal::GuestIsiLiveOutcome &outcome,
-	uint32_t fetch_pc)
+	uint32_t fetch_pc, uint32_t fetch_ea)
 {
 	using namespace newsheep::nkdr;
 	using namespace newsheep::nkdr::internal;
@@ -732,12 +742,12 @@ static bool guest_isi_fault_plan_valid(
 		outcome.transaction_result();
 	const GuestIsiLiveDeliveryPlan &plan = outcome.delivery_plan();
 	const GuestAddress expected = GuestAddress::claim_effective(
-		fetch_pc, AccessIntent::PpcFetch);
+		fetch_ea, AccessIntent::PpcFetch);
 	return plan.staged() &&
 	       result.status == InstructionTransactionStatus::ArchitecturalFault &&
 	       result.fault != InstructionFaultCause::None &&
 	       result.reject == InstructionRejectCause::None &&
-	       result.fault_ea == fetch_pc && result.opcode == 0 &&
+	       result.fault_ea == fetch_ea && result.opcode == 0 &&
 	       !result.candidate_present &&
 	       result.witness.state() == WitnessState::Unresolved &&
 	       result.witness.source() == expected &&
@@ -752,6 +762,14 @@ static void guest_isi_apply_plan(
 {
 	/* Synchronous exception publication is one same-thread transition. PC is
 	 * deliberately last so no later fetch can observe a half-published ISI. */
+	/* Foreign realm (guest_vec_route.h): the physical 0x400 stub saves r1/LR itself,
+	 * so only the architectural SRR0/SRR1/MSR/PC are published. */
+	if (plan.guest_vector()) {
+		cpu->apply_exception_entry(ExcEntryPlan(
+			{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}),
+			"HOST_ISI", "guest_isi_apply_plan");
+		return;
+	}
 	cpu->apply_exception_entry(ExcEntryPlan::with_sprg_save(
 		{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}, plan.sprg1(), plan.sprg2()),
 		"HOST_ISI", "guest_isi_apply_plan");
@@ -34621,6 +34639,20 @@ void powerpc_cpu::execute_vec_gated(uint32 opcode)
 		vec_gate_real[idx](this, opcode);
 		return;
 	}
+	/* Foreign supervisor realm (guest_vec_route.h): the CPU raises FP/AltiVec
+	 * Unavailable architecturally and the foreign system's own 0x800/0xF20 stub
+	 * dispatches it. None of the NanoKernel admission below runs, so a foreign handler
+	 * can neither be "refused" here nor disarm this unit (ns_vec_gate::disarm), which
+	 * would switch lazy-FP/AltiVec gating off for Mac OS for the rest of the process.
+	 * The NK-handler counters and nk_counter sampling are Mac OS-only and untouched. */
+	if (__builtin_expect(guest_vector_foreign(), 0)) {
+		ExcEntryTable none = {};
+		NS_EXC_RING_HINT(fp ? 0x800u : 0xf20u);
+		guest_vector_enter(fp ? ns_guest_vec::kFpUnavail : ns_guest_vec::kVecUnavail,
+		                   ExcEnter(uint32(pc()), uint32(regs().msr), EXC_VECTOR_UNAVAILABLE, &none),
+		                   fp ? "fp_unavailable" : "altivec_unavailable");
+		return;
+	}
 	ns_vec_gate_register_summary();
 	const char *tag = fp ? "[FP-GATE]" : "[VEC-GATE]";
 	NsUnavailStats &st = fp ? s_fp_gate_stats : s_vec_gate_stats;
@@ -34697,7 +34729,20 @@ void powerpc_cpu::execute_vec_gated(uint32 opcode)
 	entry.writes |= ExcEntryPlan::WriteStubR1Lr;
 	entry.r1 = plan.gpr1;
 	entry.lr = plan.lr;
+	NS_EXC_RING_HINT(fp ? 0x800u : 0xf20u);   /* this applier call passes no srr_kind */
 	apply_exception_entry(entry);
+}
+
+/* PPC-LE: the LE model (ppc-le-mode.inc) defers an FP/AltiVec memory word to its
+ * decoded handler when an armed unavailable gate would act on it, so the gate's
+ * delivery (or its documented permissive fallback) is decided in one place. */
+bool powerpc_cpu::le_unavailable_gate_owns(uint32 opcode)
+{
+	if (!ns_vec_gate::is_gated(opcode))
+		return false;
+	const bool fp = ns_vec_gate::is_gated_fp(opcode);
+	const uint32 bit = fp ? ns_vec_gate::kMsrFp : ns_vec_gate::kMsrVec;
+	return (regs().msr & bit) == 0;
 }
 
 powerpc_cpu::powerpc_cpu()
@@ -34716,6 +34761,13 @@ powerpc_cpu::powerpc_cpu(task_struct *parent_task)
 	use_jit = false;
 #endif
 	spcflags().init();
+#ifdef SHEEPSHAVER
+	/* Both the opcode harness and guest boot resolve PVR before creating
+	 * the CPU. A process constructor runs too early to distinguish G3. */
+	extern void ppc_le_model_arm(uint32 pvr);
+	if (ppc_refcount == 0)
+		ppc_le_model_arm(PVR);
+#endif
 	++ppc_refcount;
 	initialize();
 }
@@ -39835,6 +39887,28 @@ static inline uint32 ns_s1_fetch_word(uint32 pc, uint32 msr)
 	}
 	return vm_read_memory_4(pc);
 }
+/* PPC-LE (NS_PPC_LE_MODEL; docs/PPC-LE-MODE.md).  MSR[LE]=1 code runs ONLY in the
+ * uncached do_interpret loop: it fetches at PC^4 there, and no PC-keyed cache (decode
+ * cache, legacy JIT, canonical A64 lane, ijit translation cache) is keyed by LE, so
+ * none of them may run or record LE code.  Every dispatcher edge that can reach a
+ * cache or the JIT tests the bit first and diverts, reusing the S1 divert/rejoin flag
+ * (the rejoin at the end of do_interpret waits for LE=0).  Compiled JIT code cannot
+ * cross an LE transition: no compiled instruction writes MSR mid-block (mtmsr, rfi,
+ * sc and taken traps all exit, ppc-jit.cpp "MSR hoist"), so a chained block always
+ * runs under the MSR it was entered with, and every entry passes one of these tests.
+ * Cost with LE=0: one bit test of the MSR per dispatch edge. */
+extern "C" uint32 ns_ppc_le_fetch_pc;              /* ppc-le-mode.inc */
+extern "C" volatile uint32 ns_ppc_le_munge;        /* ppc-le-mode.inc */
+extern "C" void ns_ppc_le_fetch_stop(uint32 pc, uint32 msr) __attribute__((noreturn));
+extern "C" void ns_ppc_le_fetch_note(uint32 pc, uint32 msr, uint32 opcode);
+extern "C" uint64_t ns_ppc_le_diverts;              /* ppc-le-mode.inc (SUMMARY) */
+#define NS_PPC_LE_DIVERT() do {                                                       \
+	if (__builtin_expect((regs().msr & 1u) != 0, 0)) {                                \
+		++ns_ppc_le_diverts;                                                          \
+		s1_phys_interp = true;                                                        \
+		goto do_interpret;                                                            \
+	}                                                                                 \
+} while (0)
 /* #1621 S3 (NS_M18_XLATE=1, default off): the translation-safe decode cache.
  * WHY (technical).  The decode cache (my_block_cache) is keyed by EA alone, so on its own
  * it cannot tell an IR=1 block from an IR=0 block at the same PC, nor follow a PTE, BAT or
@@ -40778,6 +40852,7 @@ void powerpc_cpu::execute(uint32 entry)
 	 * it was first the exit of the retired NS_M18_VECTOR_LANE physical-F20 route
 	 * (#2210), whose `if (ns_vector_route) goto do_interpret;` sat here. */
   vector_rfi_dispatch:
+	NS_PPC_LE_DIVERT();   /* before any cache, JIT or canonical-A64 route */
 	#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 	if (guest_instruction_jit_route &&
 	    !ns_m18_instruction_arena_pc((uint32)pc()))
@@ -40872,6 +40947,7 @@ void powerpc_cpu::execute(uint32 entry)
 			/* #1621 S1a: this loop decodes the next block without passing
 			 * vector_rfi_dispatch, so it repeats the IR=0 low divert before any
 			 * word of a block is decoded into the PC-keyed cache. */
+			NS_PPC_LE_DIVERT();
 			if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr)) {
 				++s_s1_fetch_diverts;
 				s1_phys_interp = true;
@@ -40984,11 +41060,12 @@ void powerpc_cpu::execute(uint32 entry)
 						break;
 					}
 				}
-				/* Match the decoder's mtmsr identity, including aliases.
-				 * Its block keeps the old poll boundary unless the handler
-				 * publishes an exact EE edge at runtime. */
-				if (ii->mnemo == PPC_I(MTMSR) &&
-				    MachineProfileIsNewWorld() && wp3_line_exact_interpreter())
+				/* An mtmsr (including decoder aliases) may change the next
+				 * fetch from PC to PC^4. Keep these blocks out of the unrolled
+				 * loop on every profile. Stop dynamically on LE entry, since
+				 * ending the block here would move the terminal poll even on
+				 * ordinary BE writes (WP3 empty-msr-keeps-terminal-poll-boundary). */
+				if (ii->mnemo == PPC_I(MTMSR))
 					bi->wp3_has_mtmsr = true;
 #endif
 				/* #3008: no block longer than DECODE_MAX_INSNS words, because
@@ -41055,6 +41132,7 @@ void powerpc_cpu::execute(uint32 entry)
 			 * same PC must not run it.  A pending activation flush sends this PC
 			 * through do_interpret, which rejoins vector_rfi_dispatch (where the
 			 * flush is consumed) on its next instruction. */
+			NS_PPC_LE_DIVERT();
 			if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 			    __builtin_expect(ns_s1_cache_flush_pending != 0, 0)) {
 				++s_s1_fetch_diverts;
@@ -41807,6 +41885,7 @@ void powerpc_cpu::execute(uint32 entry)
 				ns_m18_vm_shadow_consume_jit_flush();
 				/* #1621 S1a: the JIT's cache holds only IR=1 low blocks; a pending
 				 * activation flush leaves the JIT (consumed at vector_rfi_dispatch). */
+				NS_PPC_LE_DIVERT();
 				if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 				    __builtin_expect(ns_s1_cache_flush_pending != 0, 0)) {
 					++s_s1_fetch_diverts;
@@ -43159,6 +43238,7 @@ void powerpc_cpu::execute(uint32 entry)
 						goto do_instruction_jit;
 #endif
 					/* #1621 S1a: the block-to-block fast edge, same rule. */
+					NS_PPC_LE_DIVERT();
 					if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 					    __builtin_expect(ns_s1_cache_flush_pending != 0, 0)) {
 						++s_s1_fetch_diverts;
@@ -43722,7 +43802,7 @@ void powerpc_cpu::execute(uint32 entry)
 						/* Observer-on must stop a cached tail after every fault/branch,
 						 * even when the data-MMU route is off, or a later decoded word
 						 * can falsely satisfy a staged successor. */
-						if ((wp3_msr_block && wp3_exact_msr_poll_pending) ||
+						if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) ||
 						    ((ledger_exact_block || stack_transition_observer || ijit_owner_exact_block ||
 						     newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
 						     ns_xlate_armed != 0 ||   /* #1621 S3: see the precise loop below */
@@ -43780,7 +43860,7 @@ void powerpc_cpu::execute(uint32 entry)
 							/* Always stop after the exact rfi changes PC, including
 							 * when pre-rfi authentication refused. A fail-closed
 							 * observer must never execute a stale decoded tail. */
-							if ((wp3_msr_block && wp3_exact_msr_poll_pending) || (ipc == 0x00f24524u && pc() != ipc + 4u))
+							if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) || (ipc == 0x00f24524u && pc() != ipc + 4u))
 								break;
 							if ((newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
 							     ns_xlate_armed != 0 ||   /* #1621 S3: see the precise loop below */
@@ -43832,7 +43912,7 @@ void powerpc_cpu::execute(uint32 entry)
                         wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);
 						if (ns_icount_armed())   /* #1951: per handler call */
 							ns_icount_add(NS_VIRT_TICK_LANE_CACHED, 1);
-						if ((wp3_msr_block && wp3_exact_msr_poll_pending) || pc() != ipc + 4)
+						if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) || pc() != ipc + 4)
 							break;
 					}
 				} else if (__builtin_expect(wp3_msr_block, false)) {
@@ -43844,7 +43924,7 @@ void powerpc_cpu::execute(uint32 entry)
 						if (__builtin_expect(ns_loader_read_on, false))
 							ns_loader_read_instruction(regs_ptr(), block_pc + (retired - 1) * 4u, insn.opcode, 1);
 						insn.execute(this, insn.opcode);
-						if (wp3_exact_msr_poll_pending)
+						if (wp3_exact_msr_poll_pending || (regs().msr & 1u))
 							break;
 					}
 					if (ns_icount_armed())
@@ -43904,6 +43984,7 @@ void powerpc_cpu::execute(uint32 entry)
 				}
 #endif
 				/* #1621 S1a: the same edge, the IR=0 low rule (and a pending flush). */
+				NS_PPC_LE_DIVERT();
 				if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 				    __builtin_expect(ns_s1_cache_flush_pending != 0, 0)) {
 					++s_s1_fetch_diverts;
@@ -44021,6 +44102,9 @@ void powerpc_cpu::execute(uint32 entry)
 		if (__builtin_expect(ijit_stats != 0 && ijit_sample_log2 == 0, 0))
 			ijit_full_t0 = ns_ijit_cpu_ns();
 		using namespace newsheep::nkdr::internal;
+		/* PPC-LE: the canonical lane compiles and runs PC-keyed native code; LE code
+		 * leaves it for do_interpret before any lookup or session. */
+		NS_PPC_LE_DIVERT();
 		const uint32 fetch_pc = (uint32)pc();
 		if (__builtin_expect(real_chain_census, 0))
 			guest_instruction_jit_live_real_chain_entry(fetch_pc);
@@ -44179,7 +44263,7 @@ void powerpc_cpu::execute(uint32 entry)
 				++phase_cost.entry_faults;
 			const GuestIsiLiveOutcome outcome = session.entry_outcome();
 			guest_instruction_jit_live_discard(&session);
-			if (!guest_isi_fault_plan_valid(outcome, fetch_pc)) {
+			if (!guest_isi_fault_plan_valid(outcome, fetch_pc, fetch_pc)) {
 				fprintf(stderr,
 				        "[GUEST-IJIT] FATAL malformed entry fault pc=%08x\n",
 				        fetch_pc);
@@ -44524,6 +44608,15 @@ void powerpc_cpu::execute(uint32 entry)
 		if (__builtin_expect(nk_integrity_armed, false))
 			ns_nk_integrity_safe_boundary();
 		uint32 opcode = 0;
+#ifdef SHEEPSHAVER
+		/* PPC-LE: this instruction is fetched little-endian (PC^4) and its data
+		 * accesses go through the LE model.  `stop` refuses here, before the fetch:
+		 * the engine used to read the BE word at PC and run garbage silently. */
+		const bool le_insn = __builtin_expect((regs().msr & 1u) != 0, 0);
+		if (__builtin_expect(le_insn, 0) && !ns_ppc_le_munge)
+			ns_ppc_le_fetch_stop((uint32)pc(), (uint32)regs().msr);
+		const uint32 le_fetch_xor = le_insn ? 4u : 0u;
+#endif
 		/* #1166 arena-lane work counter: ONE GUEST INSTRUCTION per iteration.
 		 * The relocated 68k DR arena executes here (see the arena route test a
 		 * few lines below), and this loop has no diag-region counter either, so
@@ -44574,11 +44667,14 @@ void powerpc_cpu::execute(uint32 entry)
 		/* Arena execution may return directly to guest PPC without passing the
 		 * outer cached dispatcher. Re-sample the mandatory one-way route before
 		 * every raw fetch so that edge immediately rejoins canonical A64. */
-		if (newsheep::nkdr::internal::
+		/* PPC-LE: neither re-route may take LE code back to a PC-keyed lane. */
+		if ((regs().msr & 1u) == 0 &&
+		    newsheep::nkdr::internal::
 		        guest_instruction_jit_live_route_enabled() &&
 		    !ns_m18_instruction_arena_pc((uint32)pc()))
 			goto do_instruction_jit;
-		if (ns_m18_vm_shadow_active_flag != 0 &&
+		if ((regs().msr & 1u) == 0 &&
+		    ns_m18_vm_shadow_active_flag != 0 &&
 		    execute_depth == 1 && jit_runtime_enabled() &&
 		    !ns_nk_copy_access_active(regs_ptr()) && newsheep::nkdr::internal::
 		        guest_instruction_jit_live_route_enabled() &&
@@ -44598,8 +44694,9 @@ void powerpc_cpu::execute(uint32 entry)
 		if (__builtin_expect(ns_xlate_armed != 0, 0) &&
 		    (regs().msr & 0x20u) != 0) {
 			uint32 xpa = 0;
+			/* PPC-LE: the word lives at PC^4; same page, so same status and frame. */
 			const guest_xlate_status_t xs =
-				guest_xlate_fetch((uint32)pc(), (uint32)regs().msr, &opcode, &xpa);
+				guest_xlate_fetch((uint32)pc() ^ le_fetch_xor, (uint32)regs().msr, &opcode, &xpa);
 			if (xs == GUEST_XLATE_OK) {
 				xlate_fetch = 1;
 				/* The fetch half of the host-view coupling (s1::xlate_low_consistent).
@@ -44608,8 +44705,8 @@ void powerpc_cpu::execute(uint32 entry)
 				 * dynamically through ns_xlate_host_tail. */
 				const bool active_alias = ns_s1_low_armed != 0;
 				if (__builtin_expect(!(active_alias && (uint32)pc() >= ns_xlate_static_low_end) &&
-				                     !s1::xlate_low_consistent((uint32)pc(), xpa, active_alias), 0))
-					ns_xlate_low_disagree((uint32)pc(), xpa, "interp-fetch");
+				                     !s1::xlate_low_consistent((uint32)pc() ^ le_fetch_xor, xpa, active_alias), 0))
+					ns_xlate_low_disagree((uint32)pc() ^ le_fetch_xor, xpa, "interp-fetch");
 			} else if (xs != GUEST_XLATE_APERTURE) {
 				xlate_fetch = 2;
 				/* The canonical ISI branch below excludes the 68k arena (emulator code
@@ -44641,9 +44738,12 @@ void powerpc_cpu::execute(uint32 entry)
 			 * unless NS_M18_DECODE_TRACE was accepted. */
 			if (__builtin_expect(ns_dtrace_enabled(), false))
 				dtrace_probe_instr(fetch_pc,true);
+			/* The transaction witnesses the actual word read. Preserve the
+			 * architectural PC for dispatch, diagnostics and the ISI retry. */
+			const uint32 fetch_ea = fetch_pc ^ le_fetch_xor;
 			InstructionFetchRequest request;
 			request.source = GuestAddress::claim_effective(
-				fetch_pc, AccessIntent::PpcFetch);
+				fetch_ea, AccessIntent::PpcFetch);
 			request.kind = AccessKind::PpcInstructionFetch;
 			request.width = 4;
 			request.byte_order = GuestByteOrder::BigEndian;
@@ -44654,7 +44754,7 @@ void powerpc_cpu::execute(uint32 entry)
 				/* #1621 S0 fetch lane: a translated (ISI-transaction) fetch. */
 				if (__builtin_expect(ns_fl_fetch_on != 0, 0)) ns_fl_fetch_note(2, (uint32_t)fetch_pc, (uint32_t)regs().msr);
 				if (__builtin_expect(ns_q7_on != 0, 0)) ns_q7_pc_note(2, (uint32_t)fetch_pc);   /* #1621 Q7 */
-				if (!guest_isi_completed_opcode(outcome, fetch_pc, &opcode)) {
+				if (!guest_isi_completed_opcode(outcome, fetch_ea, &opcode)) {
 					const InstructionTransactionResult &result =
 						outcome.transaction_result();
 					fprintf(stderr,
@@ -44676,7 +44776,7 @@ void powerpc_cpu::execute(uint32 entry)
 					outcome.transaction_result();
 				const GuestIsiLiveDeliveryPlan &plan =
 					outcome.delivery_plan();
-				if (!guest_isi_fault_plan_valid(outcome, fetch_pc)) {
+				if (!guest_isi_fault_plan_valid(outcome, fetch_pc, fetch_ea)) {
 					fprintf(stderr,
 					        "[GUEST-ISI] malformed FaultPrepared pc=%08x "
 					        "outcome=%u reject=%u transaction=%u fault=%u "
@@ -44709,14 +44809,27 @@ void powerpc_cpu::execute(uint32 entry)
 		} else
 #endif
 		{
-			opcode = vm_read_memory_4(pc());
 #ifdef SHEEPSHAVER
 			/* #1621 S1a: below 0x00c00000 the word is IR-keyed (alias for IR=1,
-			 * physical for IR=0); the host accessor above would give the alias
-			 * for both, so an armed low fetch is re-read here.  Unarmed: one
-			 * load of a zero flag. */
-			if (__builtin_expect(ns_s1_low_armed != 0, 0) && (uint32)pc() < s1::LOW_END)
-				opcode = ns_s1_fetch_word((uint32)pc(), (uint32)regs().msr);
+			 * physical for IR=0), so an armed low fetch reads ONLY through
+			 * ns_s1_fetch_word.  It used to read vm_read_memory_4(pc) first and
+			 * discard it; for an IR=0 PC in the alias tail [0x3000, 0x00c00000)
+			 * that throwaway host read treated the PHYSICAL fetch address as a
+			 * Mac OS logical address and asked the host-tail resolver, which
+			 * fail-stops (host-access-to-alias-tail) when a foreign SDR1 is live
+			 * (Virtual PC's sc hook at 00bdd510/514, IR=0).  The opcode is
+			 * unchanged in every case; host_tail_accesses no longer counts these
+			 * discarded reads.  Unarmed or >= LOW_END: the old single host read.
+			 * Unarmed: one load of a zero flag. */
+			/* PPC-LE: XOR 0 unless this is an LE fetch (PC^4, same page and the same
+			 * side of LOW_END, which is 4 KiB-aligned). */
+			const uint32 raw_fetch_ea = (uint32)pc() ^ le_fetch_xor;
+			if (__builtin_expect(ns_s1_low_armed != 0, 0) && raw_fetch_ea < s1::LOW_END)
+				opcode = ns_s1_fetch_word(raw_fetch_ea, (uint32)regs().msr);
+			else
+				opcode = vm_read_memory_4(raw_fetch_ea);
+#else
+			opcode = vm_read_memory_4(pc());
 #endif
 #ifdef SHEEPSHAVER
 			/* #1621 S0 fetch lane: the raw flat fetch (arena, pre-publish, VM off). */
@@ -44997,6 +45110,19 @@ void powerpc_cpu::execute(uint32 entry)
         // and execute. A nonlocal exit leaves PENDING, never an invented return.
 		const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),(uint32_t)pc(),opcode,false);
         const uint64_t selection_token=s_selection_state==1 ? ns_selection_before(regs_ptr(),(uint32_t)pc(),opcode,(unsigned)execute_depth,0u) : 0;
+#ifdef SHEEPSHAVER
+		/* PPC-LE: data-memory instructions fetched in LE run through the LE model
+		 * (munged EA, alignment interrupt); everything else is byte-order neutral
+		 * and runs its decoded handler.  ns_ppc_le_fetch_pc admits exactly this
+		 * instruction to the stray-access check, and is cleared right after. */
+		if (__builtin_expect(le_insn, 0)) {
+			ns_ppc_le_fetch_note((uint32)pc(), (uint32)regs().msr, opcode);
+			ns_ppc_le_fetch_pc = (uint32)pc();
+			if (!execute_le_memory(opcode, ii->mnemo))
+				ii->execute(this, opcode);
+			ns_ppc_le_fetch_pc = 1u;
+		} else
+#endif
 		ii->execute(this, opcode);
         if(selection_token)ns_selection_after(selection_token,regs_ptr(),(uint32_t)pc(),(unsigned)execute_depth,0u);
         wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);
@@ -45032,7 +45158,10 @@ void powerpc_cpu::execute(uint32 entry)
 		 * unserved frame at a decode-cache site).  That divert is about ONE fetch, so the
 		 * loop rejoins after this instruction and the cached dispatcher re-translates the
 		 * next PC; staying here while IR=1 was PR1's uncached lane (~18.6 M insn/s). */
+		/* PPC-LE: stay here while MSR[LE]=1 (an LE divert also set the flag); a pending
+		 * S1 flush only discards cached blocks, which LE code never uses, so it waits. */
 		if (__builtin_expect(s1_phys_interp, 0) &&
+		    (regs().msr & 1u) == 0 &&
 		    (!ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 		     __builtin_expect(ns_s1_cache_flush_pending != 0, 0))) {
 			s1_phys_interp = false;
