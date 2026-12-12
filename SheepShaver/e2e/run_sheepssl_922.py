@@ -229,11 +229,11 @@ def plan_arms(bridge: str, public: str, simplify: str = "default") -> list[tuple
             ("wronghost", "local", True),
             ("untrusted", "local", True)]
     if simplify in ("default", "on"):
-        # images (#47 slice 5: WebP/AVIF conversion rides on the simplifier's switch) runs
-        # BEFORE simplified: every arm on the ok host shares the token segment and a scorer's
-        # window has no end, so view-original must be the last arm that touches that host (an
-        # images page rewritten after it reads as "View original simplified anyway"; measured
-        # live sheepssl-922-20261212-021618).
+        # images (#47 slice 5: WebP/AVIF conversion rides on the simplifier's switch). Every arm
+        # on the ok host shares the token segment; each arm's connection window is bounded at
+        # both ends (conns_before/conns_after), so the order is free. It once mattered: with an
+        # open-ended window, the images page rewritten after View original read as "View
+        # original simplified anyway" (live sheepssl-922-20261212-021618).
         arms += [("images", "local", True), ("simplified", "local", True), ("view-original", "local", True)]
     else:
         arms += [("unsimplified", "local", True)]
@@ -925,6 +925,10 @@ def _execute_arms(ctx: dict, plan: list, args) -> dict:
             url = f"https://{host}{names.segment()}/"
             drives[name] = visit(runner, vnc, artifacts, args.browser, url, name, done=bridged(host),
                                  titles=("Example Domain", sx.ERROR_TITLE_TRUST, sx.ERROR_TITLE_IO), timeout=40)
+        # The arm's window ends here: connections logged after this belong to later arms (#47
+        # slice 5 review). Scored arms read it through conns_after.
+        if isinstance(drives.get(name), dict) and "skipped" not in drives[name]:
+            drives[name]["conns_after"] = _conn_keys(runner)
     return drives
 
 
@@ -943,7 +947,8 @@ def score_all(log: str, ctx: dict, plan: list, drives: dict, args) -> list[sx.Ar
         if name in ("simplified", "view-original", "unsimplified"):
             host, path = names.host("ok"), fx.simple_path(names)
             common = dict(host=host, path=path, title=title, expected_title=fx.simple_title(names),
-                          fixture_rows=tls_rows, conns_before=d.get("conns_before", []))
+                          fixture_rows=tls_rows, conns_before=d.get("conns_before", []),
+                          conns_after=d.get("conns_after"))
             if "skipped" in d:
                 arm = sx.Arm(name, sx.UNMEASURED, d["skipped"], "local", required)
             elif name == "simplified":
@@ -963,7 +968,8 @@ def score_all(log: str, ctx: dict, plan: list, drives: dict, args) -> list[sx.Ar
             else:
                 arm = sx.score_images(ev, host=names.host("ok"), path=fx.images_path(names), title=title,
                                       expected_title=fx.images_title(names), fixture_rows=tls_rows,
-                                      conns_before=d.get("conns_before", []), pixels=d.get("pixels"),
+                                      conns_before=d.get("conns_before", []), conns_after=d.get("conns_after"),
+                                      pixels=d.get("pixels"),
                                       images=images_expectation(d.get("scale", 1.0)))
         elif source == "local":
             key = "ok" if name == "positive" else name

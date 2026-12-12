@@ -421,6 +421,14 @@ static void test_convertible_images()
     CHECK(html_image_convertible("/img?id=1&fm=webp"));
     CHECK(html_image_convertible("/img.php?format=avif"));
     CHECK(html_image_convertible("/i?f=webp"));
+    CHECK(html_image_convertible("/i?w=300&FM=WEBP&q=80"));    // any position, any case
+    CHECK(html_image_convertible("/i?w=300&format=avif#x"));
+    CHECK(!html_image_convertible("/i?ref=webpage"));           // whole parameters only
+    CHECK(!html_image_convertible("/i?xf=webp"));
+    CHECK(!html_image_convertible("/i?fm=webpx"));
+    CHECK(!html_image_convertible("/i#fm=webp"));               // a fragment is not a query
+    CHECK(!html_image_convertible("/i?a=1#&fm=webp"));
+    CHECK(html_image_convertible("/i?id=1&amp;fm=webp"));      // undecoded attribute value
     CHECK(!html_image_convertible("/a/b.svg"));
     CHECK(!html_image_convertible("/a/b.svg?fm=webp")); // the extension says SVG
     CHECK(!html_image_convertible("/a/b.jpg?fm=webp"));

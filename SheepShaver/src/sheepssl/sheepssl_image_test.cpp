@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <new>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -95,7 +96,8 @@ static void test_container()
         CHECK(image_container_ok(load(f), ImageFormat::webp, why));
         CHECK(!image_container_ok(load(f), ImageFormat::avif, why) && why == "not-avif");
     }
-    for (const char *f : {"opaque-1000x500.avif", "alpha-120x80.avif"}) {
+    for (const char *f : {"opaque-1000x500.avif", "alpha-120x80.avif", "anim-2-96x64.avif",
+                          "ispe-lie-opaque.avif", "ispe-lie-alpha.avif"}) {
         CHECK(image_container_ok(load(f), ImageFormat::avif, why));
         CHECK(!image_container_ok(load(f), ImageFormat::webp, why) && why == "not-webp");
     }
@@ -201,8 +203,9 @@ static void test_target_size()
             CHECK(uint64_t(tw) * th <= kImageOutPixelsMax);
         }
     // The largest decode the caps allow fits the gate, with room beside it.
-    CHECK(image_decode_charge(4096, 4096, 800, 800) <= kImageDecodeBudgetMax / 3 * 2);
-    CHECK(image_decode_charge(10, 10, 5, 5) == 10 * 10 * 4 + 5 * 5 * 8);
+    CHECK(image_decode_charge(4096, 4096, 800, 800) + (32u << 20) <= kImageDecodeBudgetMax);
+    // 5 bytes per input pixel: ImageIO held ~1.2x a 4-byte frame (measured, see the header).
+    CHECK(image_decode_charge(10, 10, 5, 5) == 10 * 10 * 5 + 5 * 5 * 8);
 }
 
 static void test_gate()
@@ -234,6 +237,25 @@ static void test_gate()
     CHECK(g.used() == 0);
     g.release(5); // over-release never wraps
     CHECK(g.used() == 0);
+    // Hold: released on every exit, an exception included; nothing released
+    // when it was never acquired.
+    try {
+        const DecodeGate::Hold h(&g, 70, 0);
+        CHECK(h.held() && g.used() == 70);
+        throw std::bad_alloc();
+    } catch (const std::bad_alloc &) {
+    }
+    CHECK(g.used() == 0);
+    {
+        const DecodeGate::Hold a(&g, 70, 0);
+        const DecodeGate::Hold b(&g, 70, 0); // no room: not held
+        CHECK(a.held() && !b.held() && g.used() == 70);
+    }
+    CHECK(g.used() == 0);
+    {
+        const DecodeGate::Hold none(nullptr, 1u << 30, 0); // no gate: always held, nothing charged
+        CHECK(none.held());
+    }
 }
 
 // ------------------------------------------------------- the transform, streamed
@@ -416,7 +438,9 @@ static void test_convert()
     // ... and its colour channels are white there, for Navigator 4, which
     // ignores PNG alpha (straight, not premultiplied, values in the file).
     CHECK(png_rgb_at(c.body, 20, 100) == 0xFFFFFFu);
-    CHECK(png_rgb_at(c.body, 280, 100) != 0xFFFFFFu);
+    // An opaque pixel keeps its colour exactly: the lossless source's gradient,
+    // (x*255/299, y*255/199, 128) at (280, 100).
+    CHECK(png_rgb_at(c.body, 280, 100) == (uint32_t(280 * 255 / 299) << 16 | uint32_t(100 * 255 / 199) << 8 | 128u));
     // An alpha channel that is opaque everywhere: JPEG.
     CHECK(convert("opaque-alpha-flag-200x100.webp", ImageFormat::webp, c, why));
     CHECK(c.content_type == "image/jpeg" && !c.alpha && c.out_w == 200 && c.out_h == 100);
@@ -436,6 +460,16 @@ static void test_convert()
     CHECK(convert("alpha-120x80.avif", ImageFormat::avif, c, why));
     CHECK(c.content_type == "image/png" && c.alpha && c.out_w == 120 && c.out_h == 80);
     CHECK(decode(c.body, d) && px(d, 10, 40)[3] == 0 && px(d, 110, 40)[3] == 255);
+    // An AVIF whose ispe property lies (coded 1000x1000, ispe 100x100): ImageIO
+    // hands back an all-transparent frame, which must be refused, not sent as
+    // a blank PNG. Opaque and with alpha.
+    CHECK(!convert("ispe-lie-opaque.avif", ImageFormat::avif, c, why) && why == "decode" && c.body.empty());
+    CHECK(!convert("ispe-lie-alpha.avif", ImageFormat::avif, c, why) && why == "decode" && c.body.empty());
+    // Animated AVIF (an avis sequence): ImageIO types it public.avis, not
+    // public.avif, so it is refused and relayed as it came (measured; the
+    // container check alone would accept its avis brand).
+    CHECK(image_container_ok(load("anim-2-96x64.avif"), ImageFormat::avif, why));
+    CHECK(!convert("anim-2-96x64.avif", ImageFormat::avif, c, why) && why == "type-mismatch");
     // Tall: within the width cap but past the output pixel cap.
     CHECK(convert("tall-800x4000.webp", ImageFormat::webp, c, why));
     CHECK(c.out_w == 632 && c.out_h == 3162 && decode(c.body, d) && d.w == 632 && d.h == 3162);

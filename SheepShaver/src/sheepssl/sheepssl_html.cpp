@@ -1206,9 +1206,11 @@ private:
         if (set.empty()) set = t.val("data-srcset");
         bool widths = false;
         for (const Candidate &c : parse_srcset(set)) widths |= c.w > 0;
+        // With width descriptors the width rule decides; without them src is
+        // the 1x candidate and goes first (as in image()).
         std::string u = widths ? html_pick_convertible(set, opts_.max_image_width) : std::string();
         if (u.empty() && html_image_convertible(trim(src))) u = trim(src);
-        if (u.empty()) u = html_pick_convertible(set, opts_.max_image_width);
+        if (u.empty() && !widths) u = html_pick_convertible(set, opts_.max_image_width);
         for (const Tag &so : sources_) {
             if (!u.empty()) break;
             const std::string type = lower_ascii(trim(ascii_refs(so.val("type"))));
@@ -1406,8 +1408,25 @@ bool html_image_convertible(const std::string &url)
         if (in_list(ext, kKnown)) return false;
     }
     if (path.find("/svg/") != std::string::npos) return false;
-    for (const char *m : {"fm=webp", "fm=avif", "format=webp", "format=avif", "f=webp", "f=avif"})
-        if (query.find(m) != std::string::npos) return true;
+    // Whole query parameters only: fm=, format= or f= with the value webp or
+    // avif, so "?ref=webpage" or "?xf=webp" never count. query is lower case
+    // and starts with '?' (a '#' ends it).
+    if (query.empty() || query[0] != '?') return false;
+    size_t p = 1;
+    while (p <= query.size()) {
+        size_t e = query.find_first_of("&#", p);
+        if (e == std::string::npos) e = query.size();
+        std::string kv = query.substr(p, e - p);
+        // Attribute values reach here undecoded, so "&amp;" separates too.
+        if (kv.compare(0, 4, "amp;") == 0) kv.erase(0, 4);
+        const size_t eq = kv.find('=');
+        if (eq != std::string::npos) {
+            const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+            if ((k == "fm" || k == "format" || k == "f") && (v == "webp" || v == "avif")) return true;
+        }
+        if (e >= query.size() || query[e] == '#') break;
+        p = e + 1;
+    }
     return false;
 }
 

@@ -70,6 +70,28 @@ def main(out):
     ImageDraw.Draw(im).rectangle([0, 0, 59, 79], fill=(0, 0, 0, 0))
     im.save(p("alpha-120x80.avif"), quality=60)
 
+    # Animated AVIF (an avis sequence): frame 0 red, frame 1 green.
+    frames = [Image.new("RGB", (96, 64), c) for c in ((255, 0, 0), (0, 255, 0))]
+    frames[0].save(p("anim-2-96x64.avif"), save_all=True, append_images=frames[1:], duration=100, quality=60)
+
+    # An AVIF whose ispe property lies: coded 1000x1000, ispe says 100x100.
+    # ImageIO then returns an all-transparent frame (slice 5 review); the
+    # converter must relay the original instead of a blank image. Opaque and
+    # with alpha.
+    for name, mode, colour in (("ispe-lie-opaque.avif", "RGB", (200, 40, 40)),
+                               ("ispe-lie-alpha.avif", "RGBA", (200, 40, 40, 255))):
+        im = Image.new(mode, (1000, 1000), colour)
+        if mode == "RGBA":
+            ImageDraw.Draw(im).rectangle([0, 0, 499, 999], fill=(0, 0, 0, 0))
+        buf = io.BytesIO()
+        im.save(buf, "AVIF", quality=50)
+        d = bytearray(buf.getvalue())
+        i = d.find(b"ispe")
+        assert i > 0 and d.find(b"ispe", i + 4) < 0
+        d[i + 8:i + 16] = (100).to_bytes(4, "big") + (100).to_bytes(4, "big")
+        with open(p(name), "wb") as f:
+            f.write(d)
+
     # Past the 2^24 input-pixel cap (5000x4000 = 20 Mpx), tiny on disk: refused from its
     # header, before any decode.
     Image.new("RGB", (5000, 4000), (40, 90, 160)).save(p("huge-5000x4000.webp"), lossless=True)

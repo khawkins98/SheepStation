@@ -336,9 +336,13 @@ html-convertible-ignored|s/if (rank == 0 \&\& opts_.images_convertible) converti
 html-convertible-always|s/if (rank == 0 \&\& opts_.images_convertible) convertible_image/if (rank == 0) convertible_image/
 html-convertible-beats-classic|s/if (rank == 0 \&\& opts_.images_convertible) convertible_image/if (opts_.images_convertible) convertible_image/
 html-convertible-known-ext-ignored|s/if (in_list(ext, kKnown)) return false;/(void)kKnown;/
-html-convertible-query-ignored|s/if (query.find(m) != std::string::npos) return true;/if (query.find(m) != std::string::npos) return false;/
+html-convertible-query-ignored|s/(v == "webp" || v == "avif")) return true;/(v == "webp" || v == "avif")) return false;/
+html-convertible-query-substring|s/            if ((k == "fm" || k == "format" || k == "f") \&\& (v == "webp" || v == "avif")) return true;/            if (kv.find("webp") != std::string::npos || kv.find("avif") != std::string::npos) return true; (void)k; (void)v;/
+html-convertible-query-first-only|s/        p = e + 1;/        p = query.size() + 1; (void)e;/
 html-convertible-svg-path|s/    if (path.find("\/svg\/") != std::string::npos) return false;//
 html-convertible-srcset-before-src|s/std::string u = widths ? html_pick_convertible/std::string u = widths || true ? html_pick_convertible/
+html-convertible-amp-not-separator|s/        if (kv.compare(0, 4, "amp;") == 0) kv.erase(0, 4);//
+html-convertible-xset-ignored|s/if (u.empty() \&\& !widths) u = html_pick_convertible/if (u.empty() \&\& false \&\& !widths) u = html_pick_convertible/
 html-convertible-src-ignored|s/if (u.empty() \&\& html_image_convertible(trim(src))) u = trim(src);/(void)src;/
 html-convertible-sources-ignored|s/            u = html_pick_convertible(ss, opts_.max_image_width, typed);/            (void)ss;/
 html-convertible-source-type-ignored|s/if (!typed \&\& !type.empty()) continue;//
@@ -503,7 +507,10 @@ img-pixel-cap-ignored|sheepssl_image.cpp|s/    if (w \* h > kImagePixelsMax) {/ 
 img-width-cap-ignored|sheepssl_image.cpp|s/    if (sw > max_width) {/    if (false) {/
 img-out-pixels-ignored|sheepssl_image.cpp|s/if (sw \* sh > double(kImageOutPixelsMax)) {/if (false) {/
 img-out-pixels-row-kept|sheepssl_image.cpp|s/ \&\& th > 1) --th;/ \&\& false) --th;/
-img-charge-input-free|sheepssl_image.cpp|s/return size_t(w \* h \* 4 + /return size_t(0 * w * h + /
+img-charge-input-free|sheepssl_image.cpp|s/return size_t(w \* h \* 5 + /return size_t(0 * w * h + /
+img-charge-four-bytes|sheepssl_image.cpp|s/return size_t(w \* h \* 5 + /return size_t(w * h * 4 + /
+img-hold-not-released|sheepssl_image.cpp|s/    if (g_ \&\& ok_) g_->release(n_);/    if (g_ \&\& ok_ \&\& false) g_->release(n_);/
+img-hold-releases-unheld|sheepssl_image.cpp|s/    if (g_ \&\& ok_) g_->release(n_);/    if (g_) g_->release(n_);/
 img-gate-oversize-waits|sheepssl_image.cpp|s/    if (n > max_) return false;//
 img-gate-no-wait|sheepssl_image.cpp|s/std::chrono::milliseconds(wait_ms)/std::chrono::milliseconds(wait_ms * 0)/
 img-gate-no-notify|sheepssl_image.cpp|s/    cv_.notify_all();//
@@ -516,9 +523,9 @@ img-type-sniff-ignored|sheepssl_image.cpp|s/if (!type || !CFEqual(type, uti_of(f
 img-container-skipped|sheepssl_image.cpp|s/    if (!image_container_ok(body, f, why)) return false;//
 img-size-refusal-ignored|sheepssl_image.cpp|s/if (!image_target_size(uint64_t(w), uint64_t(h), max_width, tw, th, why)) return false;/image_target_size(uint64_t(w), uint64_t(h), max_width, tw, th, why); why.clear();/
 img-body-cap-ignored|sheepssl_image.cpp|s/    if (body.size() > kImageBodyMax) {/    if (false) {/
-img-gate-skipped|sheepssl_image.cpp|s/if (gate \&\& !gate->acquire(charge, kImageDecodeWaitMs)) {/if (false) {/
-img-gate-not-released|sheepssl_image.cpp|s/    if (gate) gate->release(charge);//
-img-alpha-scan-ignored|sheepssl_image.cpp|s/if (px\[y \* stride + x \* 4 + 3\] != 0xFF) {/if (px[y * stride + x * 4 + 3] != 0xFF \&\& false) {/
+img-gate-skipped|sheepssl_image.cpp|s/    if (!hold.held()) {/    if (false) {/
+img-alpha-scan-ignored|sheepssl_image.cpp|s/alpha |= a != 0xFF;/alpha |= false;/
+img-blank-frame-kept|sheepssl_image.cpp|s/    if (!visible) {/    if (!visible \&\& false) {/
 img-png-not-matted|sheepssl_image.cpp|s/d\[k\] = uint8_t(std::min(255, s\[k\] + 255 - s\[3\]));/d[k] = s[k];/
 img-alpha-flag-trusted|sheepssl_image.cpp|s/    bool alpha = false;/    bool alpha = true;/
 img-orientation-ignored|sheepssl_image.cpp|s/if (orient >= 5 \&\& orient <= 8) std::swap(w, h);//

@@ -956,3 +956,27 @@ def test_count_image_pixels(tmp_path):
             img.putpixel((x + 60, y), (128, 128, 128))  # neither
     img.save(tmp_path / "w.png")
     assert lane.count_image_pixels(tmp_path / "w.png") == {"a.webp": 100, "b": 100, "c.webp": 100}
+
+
+def test_arm_windows_are_bounded_so_arm_order_is_free():
+    # View original (conn 5), then the images page rewritten on conn 6: same host, same token
+    # segment. With the window's end recorded, conn 6 belongs to the later arm.
+    text = log(*_simplified_log(), *_simplified_log(cid=5, event="html_simplify=original"), *_images_log(cid=6))
+
+    def view(after):
+        return sx.score_view_original(sx.parse(text), host=OK, path=SIMPLE, title=SIMPLE_TITLE,
+                                      expected_title=fx.simple_title(NAMES), fixture_rows=FIXTURE_SIMPLE,
+                                      conns_before=[[1, 4]], conns_after=after, method="click")
+    assert view([[1, 4], [1, 5]]).status == sx.VERIFIED
+    assert view(None).status == sx.FAIL                     # open-ended: conn 6 misread as this arm's
+    assert view([[1, 4]]).status == sx.UNMEASURED           # no connection inside the window
+    # The images arm before both: its window ends before the simplifier arms' connections.
+    images_first = log(*_images_log(cid=4), *_simplified_log(cid=5, event="html_simplify=rewritten framing=length "
+                                                             "scripts=0 renamed=0 images=0 images_to_alt=3 link=1"))
+    arm = sx.score_images(sx.parse(images_first), host=OK, path=IMAGES, title=IMAGES_TITLE,
+                          expected_title=fx.images_title(NAMES), fixture_rows=FIXTURE_IMAGES, conns_before=[],
+                          conns_after=[[1, 4]], pixels=DRAWN, images=lane.images_expectation(1.0))
+    assert arm.status == sx.VERIFIED and arm.evidence["conns"] == [4]
+    # A late event on a connection inside the window still counts (the bound is on connections).
+    late = sx._new_conns_for(sx.parse(text), OK, SEG, before=[], after=[[1, 5]])
+    assert [c.id for c in late] == [5]

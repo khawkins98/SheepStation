@@ -33,8 +33,11 @@
 //   5. decode memory is reserved from a process-wide DecodeGate first
 //      (kImageDecodeBudgetMax): a request waits up to kImageDecodeWaitMs for
 //      room and is otherwise relayed unchanged;
-//   6. an animated image keeps frame 0, deliberately (classic browsers do
-//      animate GIF, but re-encoding animation is out of scope);
+//   6. an animated WebP keeps frame 0, deliberately (classic browsers do
+//      animate GIF, but re-encoding animation is out of scope). An animated
+//      AVIF is sniffed as public.avis, so step 3 refuses it (unit-tested). A
+//      frame with no visible pixel at all (ImageIO's answer to an AVIF whose
+//      ispe understates the coded size) is refused as "decode";
 //   7. any failure relays the original response exactly as received
 //      ("image_convert=skipped reason=..."): the guest then shows the same
 //      broken image it shows today, never a corrupted stream.
@@ -78,7 +81,7 @@ constexpr size_t kImageOutMax = 8u << 20;
 // side; AVIF has none, so 16384 is a format-neutral cap that every real web
 // image meets. 2^24 pixels (16.7 Mpx: 4096x4096, or a 12 Mpx phone photo
 // with room) bounds the full-size decode ImageIO may do before it scales:
-// 64 MiB at 4 bytes/px.
+// 80 MiB at the 5 bytes/px the gate charges (below).
 constexpr uint64_t kImageSideMax = 16384;
 constexpr uint64_t kImagePixelsMax = uint64_t(1) << 24;
 // Output pixel cap: Navigator 4 and IE 5 decode each image into an offscreen
@@ -87,11 +90,14 @@ constexpr uint64_t kImagePixelsMax = uint64_t(1) << 24;
 // 800x2500: a tall infographic stays readable while one image is unlikely to
 // exhaust the browser (the partition sizes in use are UNMEASURED here).
 constexpr uint64_t kImageOutPixelsMax = 2000000;
-// The process-wide decode memory budget, charged 4 bytes per input pixel plus
-// 8 per output pixel (the scaled image and the drawing context). 128 MiB
-// admits one maximal decode (64 + 16 MiB) beside any number of typical small
-// ones, while 32 connections cannot multiply it into gigabytes. The charge is
-// an estimate: a 10/12-bit AVIF may use more inside ImageIO.
+// The process-wide decode memory budget, charged 5 bytes per input pixel plus
+// 8 per output pixel (the scaled image and the drawing context). Why 5, not
+// the 4 of an RGBA buffer: a 4096x4096 lossless WebP grew the process RSS by
+// ~78 MB against a 4-byte charge of 69 MiB (slice 5 review, 2026-12-12), so
+// ImageIO holds ~1.2x the decoded frame; 5 bytes covers that. 128 MiB admits
+// one maximal decode (80 + 16 MiB) beside typical small ones, while 32
+// connections cannot multiply it into gigabytes. Still an estimate: a
+// 10/12-bit AVIF may use more inside ImageIO (UNMEASURED).
 constexpr size_t kImageDecodeBudgetMax = 128u << 20;
 // How long a decode waits for budget before the original is relayed. Image
 // requests of one page arrive together; waiting a little converts them in
@@ -133,6 +139,24 @@ public:
     void release(size_t n);
     size_t used() const;
     size_t max() const { return max_; }
+
+    // A reservation released when it goes out of scope, so an exception
+    // (bad_alloc inside ImageIO or the encoder) cannot leak the charge and
+    // leave every later image "decode-busy". held() is false when acquire
+    // failed (then nothing is released).
+    class Hold {
+    public:
+        Hold(DecodeGate *g, size_t n, unsigned wait_ms);
+        ~Hold();
+        Hold(const Hold &) = delete;
+        Hold &operator=(const Hold &) = delete;
+        bool held() const { return ok_; }
+
+    private:
+        DecodeGate *g_;
+        size_t n_;
+        bool ok_;
+    };
 
 private:
     mutable std::mutex m_;

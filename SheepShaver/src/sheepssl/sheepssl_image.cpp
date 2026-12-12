@@ -208,7 +208,7 @@ bool image_target_size(uint64_t w, uint64_t h, unsigned max_width, unsigned &tw,
 
 size_t image_decode_charge(uint64_t w, uint64_t h, unsigned tw, unsigned th)
 {
-    return size_t(w * h * 4 + uint64_t(tw) * th * 8);
+    return size_t(w * h * 5 + uint64_t(tw) * th * 8);
 }
 
 bool DecodeGate::acquire(size_t n, unsigned wait_ms)
@@ -228,6 +228,16 @@ void DecodeGate::release(size_t n)
         used_ = n > used_ ? 0 : used_ - n;
     }
     cv_.notify_all();
+}
+
+DecodeGate::Hold::Hold(DecodeGate *g, size_t n, unsigned wait_ms)
+    : g_(g), n_(n), ok_(!g || g->acquire(n, wait_ms))
+{
+}
+
+DecodeGate::Hold::~Hold()
+{
+    if (g_ && ok_) g_->release(n_);
 }
 
 size_t DecodeGate::used() const
@@ -321,12 +331,20 @@ bool render(CGImageSourceRef src, unsigned tw, unsigned th, ImageConversion &out
         return false;
     }
     const size_t stride = CGBitmapContextGetBytesPerRow(ctx.ref);
-    for (unsigned y = 0; y < th && !alpha; ++y)
-        for (unsigned x = 0; x < tw; ++x)
-            if (px[y * stride + x * 4 + 3] != 0xFF) {
-                alpha = true;
-                break;
-            }
+    bool visible = false;
+    for (unsigned y = 0; y < th; ++y)
+        for (unsigned x = 0; x < tw; ++x) {
+            const uint8_t a = px[y * stride + x * 4 + 3];
+            alpha |= a != 0xFF;
+            visible |= a != 0;
+        }
+    // Nothing drawn at all: ImageIO returned an empty frame, as it does for an
+    // AVIF whose ispe box lies about the coded size (slice 5 review). A white
+    // box would hide the failure; relaying the original is the honest outcome.
+    if (!visible) {
+        why = "decode";
+        return false;
+    }
     // A PNG keeps its alpha channel, but its colour channels are matted onto
     // white: Navigator 4.77 ignores PNG alpha and draws the colour channels
     // as they are, so a transparent pixel left at (0,0,0) shows black (measured
@@ -410,10 +428,10 @@ bool image_convert(const std::string &body, ImageFormat f, unsigned max_width, D
         return false;
     }
     if (!image_container_ok(body, f, why)) return false;
-    // No copy: data lives no longer than body (every reference is released
-    // before return).
-    CF<CFDataRef> data(CFDataCreateWithBytesNoCopy(nullptr, reinterpret_cast<const UInt8 *>(body.data()),
-                                                   CFIndex(body.size()), kCFAllocatorNull));
+    // A copy (at most kImageBodyMax, and held under the stream's budget
+    // already): with a no-copy CFData, safety would depend on ImageIO never
+    // keeping a reference past this call, which nothing documents.
+    CF<CFDataRef> data(CFDataCreate(nullptr, reinterpret_cast<const UInt8 *>(body.data()), CFIndex(body.size())));
     const void *sk[] = {kCGImageSourceShouldCache, kCGImageSourceTypeIdentifierHint};
     const void *sv[] = {kCFBooleanFalse, uti_of(f)};
     CF<CFDictionaryRef> sopts(dict(sk, sv, 2));
@@ -452,13 +470,12 @@ bool image_convert(const std::string &body, ImageFormat f, unsigned max_width, D
     out.in_w = unsigned(w);
     out.in_h = unsigned(h);
     const size_t charge = image_decode_charge(uint64_t(w), uint64_t(h), tw, th);
-    if (gate && !gate->acquire(charge, kImageDecodeWaitMs)) {
+    const DecodeGate::Hold hold(gate, charge, kImageDecodeWaitMs);
+    if (!hold.held()) {
         why = "decode-busy";
         return false;
     }
-    const bool ok = render(src.ref, tw, th, out, why);
-    if (gate) gate->release(charge);
-    return ok;
+    return render(src.ref, tw, th, out, why);
 }
 
 #else // !SHEEPSSL_HAVE_IMAGEIO: SheepSSL is macOS-only; the pure parts above are still unit-tested.

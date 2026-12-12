@@ -259,7 +259,9 @@ the app needs macOS 15. The bridge then converts each `200` non-HEAD response wi
 `Content-Type: image/webp` or `image/avif` (identity encoding, at most 8 MiB, not marked View
 original) to JPEG, or PNG when the frame has real transparency (colour channels matted onto white, because
 Navigator 4.77 ignores PNG alpha and would draw transparent pixels black), at most 800 px wide and 2,000,000
-pixels, EXIF orientation applied, frame 0 of an animation. The head gets the new `Content-Type`
+pixels, EXIF orientation applied, frame 0 of an animated WebP. An animated AVIF (ImageIO type `public.avis`) is relayed unchanged
+(`reason=type-mismatch`), and so is a frame that decodes with no visible pixel (`reason=decode`;
+an AVIF whose `ispe` box understates the coded size does this). The head gets the new `Content-Type`
 and loses `ETag`, `Last-Modified`, `Content-MD5`, `Digest`, `Content-Location` and
 `Accept-Ranges`; `Cache-Control` is kept. Before any decode the body must be a complete RIFF/WebP
 or ISOBMFF/AVIF container, ImageIO's sniffed type must match the declared one, and the header's

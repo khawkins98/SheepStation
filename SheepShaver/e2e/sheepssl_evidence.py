@@ -531,11 +531,18 @@ def score_simplify_state(ev: Evidence, *, expect: str) -> Arm:
                f"expected {want} source={want_source}", "engine", evidence=rec)
 
 
-def _new_conns_for(ev: Evidence, host: str, segment: str, before: Iterable) -> list[Conn]:
+def _new_conns_for(ev: Evidence, host: str, segment: str, before: Iterable,
+                   after: Optional[Iterable] = None) -> list[Conn]:
+    """The arm's bridge connections for this host and token: not logged before the arm began and,
+    when `after` (the keys logged when the arm's drive ended) is given, logged by then. Every arm
+    on the ok host shares the token segment, so without the end bound a LATER arm's connection
+    (say, the images page rewritten after View original) would be read as this arm's. Events a
+    connection of the window logs later still count: the bound is on connections, not lines."""
     seen = {tuple(k) for k in before}
+    until = None if after is None else {tuple(k) for k in after}
     out = []
     for c, _r in _matching(ev, host, segment):
-        if c.key not in seen and c not in out:
+        if c.key not in seen and (until is None or c.key in until) and c not in out:
             out.append(c)
     return out
 
@@ -545,7 +552,8 @@ def _simplify_events(conns: list[Conn]) -> list[str]:
 
 
 def score_simplified(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
-                     fixture_rows: Optional[list], conns_before: Iterable) -> Arm:
+                     fixture_rows: Optional[list], conns_before: Iterable,
+                     conns_after: Optional[Iterable] = None) -> Arm:
     """The fixture page went through a verified upstream and the bridge rewrote it (with a link).
 
     Witnesses: a NEW bridge connection (not one counted before this visit) for this run's host and
@@ -555,7 +563,7 @@ def score_simplified(ev: Evidence, *, host: str, path: str, title: Optional[str]
     """
     name = "simplified"
     segment = first_segment(path)
-    conns = _new_conns_for(ev, host, segment, conns_before)
+    conns = _new_conns_for(ev, host, segment, conns_before, conns_after)
     events = _simplify_events(conns)
     rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events}
     if ev.budget_exhausted:
@@ -583,7 +591,8 @@ def score_simplified(ev: Evidence, *, host: str, path: str, title: Optional[str]
 
 
 def score_unsimplified(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
-                       fixture_rows: Optional[list], conns_before: Iterable) -> Arm:
+                       fixture_rows: Optional[list], conns_before: Iterable,
+                     conns_after: Optional[Iterable] = None) -> Arm:
     """With the simplifier Off (the per-Mac pref), the same page is relayed untouched (#47 slice 4).
 
     Witnesses: a NEW bridge connection for this host and token with NO `html_simplify=` event at
@@ -593,7 +602,7 @@ def score_unsimplified(ev: Evidence, *, host: str, path: str, title: Optional[st
     """
     name = "unsimplified"
     segment = first_segment(path)
-    conns = _new_conns_for(ev, host, segment, conns_before)
+    conns = _new_conns_for(ev, host, segment, conns_before, conns_after)
     events = _simplify_events(conns)
     rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events}
     if ev.budget_exhausted:
@@ -614,7 +623,8 @@ def score_unsimplified(ev: Evidence, *, host: str, path: str, title: Optional[st
 
 
 def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
-                        fixture_rows: Optional[list], conns_before: Iterable, method: str) -> Arm:
+                        fixture_rows: Optional[list], conns_before: Iterable,
+                        conns_after: Optional[Iterable] = None, method: str) -> Arm:
     """View original fetched the same page unsimplified, and the site never saw the marker.
 
     Witnesses: a NEW bridge connection for this host and token logging `html_simplify=original`
@@ -626,7 +636,7 @@ def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[s
     """
     name = "view-original"
     segment = first_segment(path)
-    conns = _new_conns_for(ev, host, segment, conns_before)
+    conns = _new_conns_for(ev, host, segment, conns_before, conns_after)
     events = _simplify_events(conns)
     rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events,
                  "method": method}
@@ -659,7 +669,8 @@ def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[s
 
 
 def score_images(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
-                 fixture_rows: Optional[list], conns_before: Iterable, pixels: Optional[dict],
+                 fixture_rows: Optional[list], conns_before: Iterable,
+                 conns_after: Optional[Iterable] = None, pixels: Optional[dict],
                  images: dict) -> Arm:
     """WebP images on a simplified page were converted by the bridge and drawn (#47 slice 5).
 
@@ -673,7 +684,7 @@ def score_images(ev: Evidence, *, host: str, path: str, title: Optional[str], ex
     """
     name = "images"
     segment = first_segment(path)
-    conns = _new_conns_for(ev, host, segment, conns_before)
+    conns = _new_conns_for(ev, host, segment, conns_before, conns_after)
     events = [line for c in conns for line in c.lines if line.startswith("image_convert=")]
     pages = [e for e in _simplify_events(conns) if e.startswith("html_simplify=rewritten")]
     rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events,
