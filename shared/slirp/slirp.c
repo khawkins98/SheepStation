@@ -127,10 +127,6 @@ static int get_dns_addr(struct in_addr *pdns_addr)
 
 #endif
 
-#define SLIRP_DNS_REFRESH_MS 10000u
-static u_int last_dns_refresh_ms;
-static int dns_refresh_initialized;
-
 #ifdef _WIN32
 void slirp_cleanup(void)
 {
@@ -139,9 +135,6 @@ void slirp_cleanup(void)
 }
 #endif
 
-#define SLIRP_DNS_REFRESH_MS 10000u
-static u_int last_dns_refresh_ms;
-static int dns_refresh_initialized;
 static void updtime(void);
 
 int slirp_init(void)

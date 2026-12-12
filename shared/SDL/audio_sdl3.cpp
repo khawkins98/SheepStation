@@ -661,14 +661,18 @@ static void stop_threads() {
 		SDL_DestroyAudioStream(interrupt_stream);
 		interrupt_stream = NULL;
 	}
-	if (native_stream != NULL) {
-		{
-			std::lock_guard<std::mutex> lock(native_queue_mutex);
+	SDL_AudioStream *stream_to_destroy = NULL;
+	{
+		std::lock_guard<std::mutex> lock(native_queue_mutex);
+		if (native_stream != NULL) {
+			stream_to_destroy = native_stream;
+			native_stream = NULL;
 			native_stream_epoch.fetch_add(1, std::memory_order_acq_rel);
 		}
+	}
+	if (stream_to_destroy != NULL) {
 		native_queue_cv.notify_all();
-		SDL_DestroyAudioStream(native_stream);
-		native_stream = NULL;
+		SDL_DestroyAudioStream(stream_to_destroy);
 	}
 }
 

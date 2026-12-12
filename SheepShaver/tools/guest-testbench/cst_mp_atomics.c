@@ -535,7 +535,8 @@ int main(void)
     tb_log_line(&log, "SUITE END pass=%d fail=%d skip=%d", pass, fail, skip);
     tb_log_close(&log);
 
-    rc = (fail == 0) ? 0 : 1;
+    /* Do not let skipped CST-03/CST-04 suites certify PASS rc=0. */
+    rc = (fail != 0) ? 1 : (skip != 0) ? 2 : 0;
     if (gt_host_present()) {
         (void)tb_report_auto((unsigned)rc);
     }

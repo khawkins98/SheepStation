@@ -1,7 +1,7 @@
 """Round-trip timezone/DST and guest-set date tests for macos_util.cpp & extfs.
 
 Tier 3 port of regression harness structure from upstream cat7/macemu-cat7,
-file BasiliskII/src/Unix/timeconv/test_timeconv.cpp, revision e4af3fa079
+file tools/timeconv/test_timeconv.cpp, revision e4af3fa079
 (GPL-2.0-or-later). Local adaptation: ported into unittest harness testing
 both TimeToMacTime/MacTimeToTime round-trip across timezones and APFS
 fs_set_file_info/fs_set_cat_info date preservation on macOS.

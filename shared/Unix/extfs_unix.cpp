@@ -378,28 +378,45 @@ ssize_t extfs_write(int fd, void *buffer, size_t length)
 
 bool extfs_remove(const char *path)
 {
-	// Remove helpers first, don't complain if this fails
+	// Remove target first so failed removals (e.g. non-empty dirs or permission
+	// errors) never destroy FinderInfo/resource-fork helpers.
 	char helper_path[MAX_PATH_LENGTH];
+	if (remove(path) < 0) {
+		if (errno == EISDIR || errno == ENOTEMPTY) {
+			DIR *d = opendir(path);
+			if (d != NULL) {
+				struct dirent *de;
+				while ((de = readdir(d)) != NULL) {
+					if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0 &&
+					    strcmp(de->d_name, ".finf") != 0 && strcmp(de->d_name, ".rsrc") != 0) {
+						closedir(d);
+						errno = ENOTEMPTY;
+						return false;
+					}
+				}
+				closedir(d);
+			}
+			helper_path[0] = 0;
+			strncpy(helper_path, path, MAX_PATH_LENGTH - 1);
+			helper_path[MAX_PATH_LENGTH - 1] = 0;
+			add_path_component(helper_path, ".finf");
+			rmdir(helper_path);
+			helper_path[0] = 0;
+			strncpy(helper_path, path, MAX_PATH_LENGTH - 1);
+			helper_path[MAX_PATH_LENGTH - 1] = 0;
+			add_path_component(helper_path, ".rsrc");
+			rmdir(helper_path);
+			if (rmdir(path) < 0)
+				return false;
+		} else {
+			return false;
+		}
+	}
+
 	make_helper_path(path, helper_path, ".finf/", false);
 	remove(helper_path);
 	make_helper_path(path, helper_path, ".rsrc/", false);
 	remove(helper_path);
-
-	// Now remove file or directory (and helper directories in the directory)
-	if (remove(path) < 0) {
-		if (errno == EISDIR || errno == ENOTEMPTY) {
-			helper_path[0] = 0;
-			strncpy(helper_path, path, MAX_PATH_LENGTH-1);
-			add_path_component(helper_path, ".finf");
-			rmdir(helper_path);
-			helper_path[0] = 0;
-			strncpy(helper_path, path, MAX_PATH_LENGTH-1);
-			add_path_component(helper_path, ".rsrc");
-			rmdir(helper_path);
-			return rmdir(path) == 0;
-		} else
-			return false;
-	}
 	return true;
 }
 
@@ -411,19 +428,24 @@ bool extfs_remove(const char *path)
 
 bool extfs_rename(const char *old_path, const char *new_path)
 {
-	// Rename helpers first, don't complain if this fails
+	// Rename file/directory first so failed renames never orphan/clobber helpers.
+	if (rename(old_path, new_path) < 0)
+		return false;
+
 	char old_helper_path[MAX_PATH_LENGTH], new_helper_path[MAX_PATH_LENGTH];
 	make_helper_path(old_path, old_helper_path, ".finf/", false);
-	make_helper_path(new_path, new_helper_path, ".finf/", false);
-	create_helper_dir(new_path, ".finf/");
-	rename(old_helper_path, new_helper_path);
+	if (access(old_helper_path, F_OK) == 0) {
+		make_helper_path(new_path, new_helper_path, ".finf/", false);
+		create_helper_dir(new_path, ".finf/");
+		rename(old_helper_path, new_helper_path);
+	}
 	make_helper_path(old_path, old_helper_path, ".rsrc/", false);
-	make_helper_path(new_path, new_helper_path, ".rsrc/", false);
-	create_helper_dir(new_path, ".rsrc/");
-	rename(old_helper_path, new_helper_path);
-
-	// Now rename file
-	return rename(old_path, new_path) == 0;
+	if (access(old_helper_path, F_OK) == 0) {
+		make_helper_path(new_path, new_helper_path, ".rsrc/", false);
+		create_helper_dir(new_path, ".rsrc/");
+		rename(old_helper_path, new_helper_path);
+	}
+	return true;
 }
 
 

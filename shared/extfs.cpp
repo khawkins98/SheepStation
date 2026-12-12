@@ -3669,9 +3669,10 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 	int fd = creat(full_path, 0666);
 	const int create_errno = errno;
 	save_trace_field("host-creat", fd >= 0, fd < 0 ? create_errno : 0);
-	if (fd < 0)
+	if (fd < 0) {
+		retire_fsitem(fs_item);
 		return errno2oserr();
-	else {
+	} else {
 		close(fd);
 		return noErr;
 	}
@@ -3693,9 +3694,10 @@ static int16 fs_dir_create(uint32 pb)
 		return dupFNErr;
 
 	// Create directory
-	if (mkdir(full_path, 0777) < 0)
+	if (mkdir(full_path, 0777) < 0) {
+		retire_fsitem(fs_item);
 		return errno2oserr();
-	else {
+	} else {
 		extfs_dir_invalidate(fs_item->parent);
 		WriteMacInt32(pb + ioDirID, fs_item->id);
 		return noErr;

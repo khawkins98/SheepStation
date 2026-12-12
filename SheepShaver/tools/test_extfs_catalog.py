@@ -963,6 +963,47 @@ int main(int argc, char **argv)
     report("missing-stat-retires-fsitem", err == fnfErr && find_fsitem_by_id(van_id) == NULL,
            "err=" + std::to_string(err) + " still_present=" + std::to_string(find_fsitem_by_id(van_id) != NULL));
 
+    // Failed fs_create / fs_dir_create (EACCES) must retire any newly allocated FSItem.
+    if (geteuid() != 0) {
+        std::string ro_path = std::string(RootPath) + "/ro_create";
+        assert(mkdir(ro_path.c_str(), 0755) == 0);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, ":ro_create");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        assert(ExtFSHFS(VCB_ADDR, kFSMGetCatInfo | kHFSMask, PB, 0, MY_FSID) == noErr);
+        const uint32 ro_id = ReadMacInt32(PB + ioDirID);
+        FSItem *ro_item = find_fsitem_by_id(ro_id);
+        assert(ro_item != NULL);
+        assert(chmod(ro_path.c_str(), 0555) == 0);
+
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "denied_file.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ro_id);
+        const int16 cerr = ExtFSHFS(VCB_ADDR, kFSMCreate | kHFSMask, PB, 0, MY_FSID);
+
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "denied_dir");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ro_id);
+        const int16 derr = ExtFSHFS(VCB_ADDR, kFSMDirCreate | kHFSMask, PB, 0, MY_FSID);
+
+        const bool file_retired = (find_fsitem_guest("denied_file.txt", ro_item, false) == NULL);
+        const bool dir_retired = (find_fsitem_guest("denied_dir", ro_item, false) == NULL);
+        chmod(ro_path.c_str(), 0755);
+        report("create-failure-retires-fsitem",
+               cerr != noErr && derr != noErr && file_retired && dir_retired,
+               "cerr=" + std::to_string(cerr) + " derr=" + std::to_string(derr) +
+               " file_retired=" + std::to_string(file_retired) +
+               " dir_retired=" + std::to_string(dir_retired));
+    } else {
+        report("create-failure-retires-fsitem", true, "skipped-as-root");
+    }
+
     // 6. >31-byte filename collisions must yield distinct <=31-byte guest names that open their own host files.
     std::string col_path = std::string(RootPath) + "/col";
     assert(mkdir(col_path.c_str(), 0755) == 0);
@@ -1079,6 +1120,7 @@ class ExtFSCatalogTest(unittest.TestCase):
             'errno2oserr-mappings',
             'delete-retires-fsitem',
             'missing-stat-retires-fsitem',
+            'create-failure-retires-fsitem',
             'unique-31byte-mac-names',
         ):
             self.assertEqual(cases.get(name), 'PASS', name)
@@ -1111,6 +1153,126 @@ class ExtFSCatalogTest(unittest.TestCase):
         failed = [l for l in res.stdout.splitlines() if ' FAIL' in l]
         self.assertEqual(res.returncode, 0, '\n'.join(failed) + res.stderr)
         self.assertEqual(cases.get('live-root-add-remove-preserves-cnids'), 'PASS')
+
+    def test_extfs_unix_target_first_helpers(self):
+        cxx = shutil.which('c++') or shutil.which('g++') or shutil.which('clang++')
+        if cxx is None:
+            self.skipTest('no C++ compiler on PATH')
+        inc = Path(self.scratch.name) / 'unix_inc'
+        inc.mkdir(exist_ok=True)
+        (inc / 'sysdeps.h').write_text(
+            '#pragma once\n'
+            '#include <cstdint>\n'
+            '#include <cstring>\n'
+            '#include <ctime>\n'
+            '#include <fcntl.h>\n'
+            'using uint8 = uint8_t;\n'
+            'using uint16 = uint16_t;\n'
+            'using uint32 = uint32_t;\n'
+            'using int16 = int16_t;\n'
+            'using int32 = int32_t;\n'
+            'using int64 = int64_t;\n'
+            'using uintptr = uintptr_t;\n'
+            '#define MACOS_UTIL_H\n'
+            '#define FOURCC(a,b,c,d) ((uint32(a) << 24) | (uint32(b) << 16) | (uint32(c) << 8) | uint32(d))\n'
+            'extern uint8 ReadMacInt8(uint32);\n'
+            'extern void WriteMacInt8(uint32, uint8);\n'
+            'extern uint16 ReadMacInt16(uint32);\n'
+            'extern void WriteMacInt16(uint32, uint16);\n'
+            'extern uint32 ReadMacInt32(uint32);\n'
+            'extern void WriteMacInt32(uint32, uint32);\n'
+            'extern time_t MacTimeToTime(uint32);\n'
+            'extern uint32 TimeToMacTime(time_t);\n'
+            'extern void Mac_memset(uint32, int, size_t);\n',
+            encoding='utf-8',
+        )
+        (inc / 'debug.h').write_text('#pragma once\n#define D(x)\n', encoding='utf-8')
+        drv = Path(self.scratch.name) / 'unix_driver.cpp'
+        drv.write_text(
+            '#include "sysdeps.h"\n'
+            '#include "extfs.h"\n'
+            '#include <cassert>\n'
+            '#include <cstdio>\n'
+            '#include <string>\n'
+            '#include <sys/stat.h>\n'
+            '#include <unistd.h>\n'
+            'uint8 ReadMacInt8(uint32) { return 0; }\n'
+            'void WriteMacInt8(uint32, uint8) {}\n'
+            'uint16 ReadMacInt16(uint32) { return 0; }\n'
+            'void WriteMacInt16(uint32, uint16) {}\n'
+            'uint32 ReadMacInt32(uint32) { return 0; }\n'
+            'void WriteMacInt32(uint32, uint32) {}\n'
+            'time_t MacTimeToTime(uint32 v) { return static_cast<time_t>(v); }\n'
+            'uint32 TimeToMacTime(time_t v) { return static_cast<uint32>(v); }\n'
+            'void Mac_memset(uint32, int, size_t) {}\n'
+            'const char *host_encoding_to_macroman(const char *s);\n'
+            'const char *macroman_to_host_encoding(const char *s);\n'
+            'static void touch(const std::string &p, const char *data) {\n'
+            '    FILE *f = std::fopen(p.c_str(), "wb");\n'
+            '    assert(f != nullptr);\n'
+            '    std::fwrite(data, 1, std::strlen(data), f);\n'
+            '    std::fclose(f);\n'
+            '}\n'
+            'static bool exists(const std::string &p) { return access(p.c_str(), F_OK) == 0; }\n'
+            'int main(int argc, char **argv) {\n'
+            '    assert(argc == 2);\n'
+            '    const std::string root = argv[1];\n'
+            '    assert(mkdir((root + "/.finf").c_str(), 0755) == 0);\n'
+            '    assert(mkdir((root + "/.rsrc").c_str(), 0755) == 0);\n'
+            '    const std::string busy = root + "/busydir";\n'
+            '    assert(mkdir(busy.c_str(), 0755) == 0);\n'
+            '    assert(mkdir((busy + "/.finf").c_str(), 0755) == 0);\n'
+            '    touch(busy + "/keep.txt", "keep");\n'
+            '    touch(root + "/.finf/busydir", "finf-busy");\n'
+            '    touch(root + "/.rsrc/busydir", "rsrc-busy");\n'
+            '    assert(!extfs_remove(busy.c_str()));\n'
+            '    assert(exists(busy));\n'
+            '    assert(exists(busy + "/.finf"));\n'
+            '    assert(exists(root + "/.finf/busydir"));\n'
+            '    assert(exists(root + "/.rsrc/busydir"));\n'
+            '    assert(unlink((busy + "/keep.txt").c_str()) == 0);\n'
+            '    assert(extfs_remove(busy.c_str()));\n'
+            '    assert(!exists(busy));\n'
+            '    assert(!exists(root + "/.finf/busydir"));\n'
+            '    assert(!exists(root + "/.rsrc/busydir"));\n'
+            '    const std::string src = root + "/srcfile";\n'
+            '    const std::string dst_dir = root + "/nonempty_dst";\n'
+            '    assert(mkdir(dst_dir.c_str(), 0755) == 0);\n'
+            '    touch(dst_dir + "/inside", "x");\n'
+            '    touch(src, "src");\n'
+            '    touch(root + "/.finf/srcfile", "finf-src");\n'
+            '    touch(root + "/.rsrc/srcfile", "rsrc-src");\n'
+            '    assert(!extfs_rename(src.c_str(), dst_dir.c_str()));\n'
+            '    assert(exists(src));\n'
+            '    assert(exists(root + "/.finf/srcfile"));\n'
+            '    assert(exists(root + "/.rsrc/srcfile"));\n'
+            '    const std::string sub = root + "/moved";\n'
+            '    assert(mkdir(sub.c_str(), 0755) == 0);\n'
+            '    const std::string dst = sub + "/dstfile";\n'
+            '    assert(extfs_rename(src.c_str(), dst.c_str()));\n'
+            '    assert(!exists(src));\n'
+            '    assert(exists(dst));\n'
+            '    assert(!exists(root + "/.finf/srcfile"));\n'
+            '    assert(!exists(root + "/.rsrc/srcfile"));\n'
+            '    assert(exists(sub + "/.finf/dstfile"));\n'
+            '    assert(exists(sub + "/.rsrc/dstfile"));\n'
+            '    return 0;\n'
+            '}\n',
+            encoding='utf-8',
+        )
+        bin_path = Path(self.scratch.name) / 'unix_helpers'
+        comp = subprocess.run(
+            [cxx, '-std=c++17', '-Wall', '-Wextra', '-Wno-unused-parameter',
+             '-I', str(inc), '-I', str(ROOT / 'shared/include'),
+             '-I', str(ROOT / 'SheepShaver/src/include'),
+             str(ROOT / 'shared/Unix/extfs_unix.cpp'), str(drv), '-o', str(bin_path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+        unix_root = Path(self.scratch.name) / 'unix_root'
+        unix_root.mkdir(exist_ok=True)
+        run = subprocess.run([str(bin_path), str(unix_root)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
 if __name__ == '__main__':
