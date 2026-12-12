@@ -16486,6 +16486,10 @@ void powerpc_cpu::execute_rfi(uint32 opcode)
 			const uint64_t dec_token = wp4_dec_frame::active.load() ?
                 wp4_dec_frame::rfi_before_active(regs_ptr(),{cur_pc,opcode,rfi_srr0,rfi_srr1,old_msr,next_pc,next_msr,true}) : 0;
 			regs().msr = next_msr;
+			/* The latched path bypasses set_msr_architectural. Observe the
+			 * same byte-order changes without changing RFI eligibility. */
+			if (__builtin_expect(((old_msr ^ next_msr) & 1u) != 0, 0))
+				ppc_le_edge_note(old_msr, next_msr, "execute_rfi", cur_pc);
 			if (rfi_latch.notify_pml_msr)
 				pml_live_notify_msr(next_msr);
 			pc() = next_pc;
