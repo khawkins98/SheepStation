@@ -1,0 +1,18 @@
+{
+  "schema": 2,
+  "revision": "0123456789abcdef0123456789abcdef",
+  "incarnations": {
+    "a": "fedcba9876543210fedcba9876543210"
+  },
+  "profiles": [
+    {
+      "id": "a",
+      "name": "Original",
+      "disk": "old.dsk",
+      "future": {
+        "zero": 0,
+        "opaque": [255, 0, 17]
+      }
+    }
+  ]
+}

@@ -6,6 +6,33 @@ This public changelog lists releases only. SheepStation (earlier alphas were cal
 SiliconSheep) runs universal Mac OS 9.2.2 on Apple silicon Macs, using SheepShaver with an
 AArch64 JIT. The alphas below were private pre-releases for invited testers.
 
+## Unreleased (towards v1.0.0)
+
+### Compatibility
+
+- **Data folders (`v1.0.0-rc.1` onward):** App data lives in
+  `~/Library/Application Support/SheepStation` and the ROM cache in
+  `~/Library/Caches/SheepStation/roms`. Earlier `SiliconSheep` alpha folders do not migrate
+  automatically; move them by hand and leave compatibility symlinks (or rewrite paths in
+  `VMs/vms.json` and per-Mac `prefs`) as described in `SheepStation/README.md`.
+- **Shared Folder default (`#56` / `#38`):** `v1.0.0-rc.1` temporarily turned the Shared Folder
+  default off (`#33`) because the single-owner `.Disk` collided with `.AppleCD` on unit 62. Post-rc.1
+  builds move single-owner `.Disk` to a free unit, fall back to classic ExtFS when needed, and
+  re-enable the default for eligible Macs.
+- **Whole-machine snapshots & cross-build restore (`#50`, `#74`):** Snapshot bundles
+  (`<bundle>/snapshots/<id>/`) use `manifest.json` `format_version: 1` and `state.bin` `SSVMST01`
+  format version `1` (per-section TLV `schema_version: 1`). Since `#74`, `build_id` is retained
+  as provenance rather than an exact-build gate (`require_exact_build_id = false`), so snapshots
+  and `"Suspended"` Macs restore across compatible builds and updates whenever wire versions, ROM
+  digest/version, profile, machine form factor, CPU PVR, RAM layout, network mode, and disk
+  SHA-256 digests match (fail-closed on mismatch). `v1.0.0-rc.1` itself did not ship snapshots.
+- **Persisted format versions:** `vms.json` uses `schema: 2` (one-way upgrade from legacy bare
+  arrays, preserving original bytes in `.manifest-originals/`), native NVRAM uses `NSNVRAM1` v1
+  (`NSNVI001` / `NSNVRC01` / `NSNVRAI1` / `NSNVRCM1` v1), full-state archive/restore uses
+  `NSFSAR01`/`NSFSRS01` v1, the Software Update schedule receipt uses `schema: 2` (reads `1` and
+  `2`), and Guest Tools uses `sheepstation-guest-tools/1`. See
+  [`docs/dev/PERSISTENT-FORMATS.md`](docs/dev/PERSISTENT-FORMATS.md).
+
 ## v1.0.0-rc.1 — 2026-12-10
 
 The first public release and the release candidate for 1.0.
