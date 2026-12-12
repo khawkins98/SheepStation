@@ -987,6 +987,19 @@ def probe_status(root: Path, cap: int, legacy_boot_root: Path | None = None) -> 
     return 0
 
 
+# #81: the wrapped command is spawned with close_fds=False, on BOTH routes below.
+# WHY (plain): before #42 this wrapper exec'd the command, so every descriptor the caller handed
+# down reached it. Python's subprocess default (close_fds=True) instead closes every inherited
+# descriptor >= 3, so `sheep boot`'s native NVRAM lease (`--nvram-transition-fd 64`, passed with
+# Popen(pass_fds=...)) and the install-claim FDs never reached the emulator, and `make e2e`
+# refused at launch owner admission. WHY this is safe: Python (PEP 446) and this module open
+# every descriptor O_CLOEXEC/non-inheritable, including the pool lock fds, so only descriptors a
+# caller explicitly made inheritable cross, exactly the set the old exec carried.
+# NOT established: that any forwarded descriptor is valid; the receiver (e.g. the engine's
+# LaunchOwner) still checks what it is handed.
+FORWARD_INHERITED_FDS = False  # subprocess close_fds value; must stay False (see above)
+
+
 def _run_wrapped(
     pool: FlockPool,
     command: list[str],
@@ -1009,7 +1022,7 @@ def _run_wrapped(
         prev[sig] = signal.getsignal(sig)
         signal.signal(sig, forward)
     try:
-        child = subprocess.Popen(command, env=child_env)
+        child = subprocess.Popen(command, env=child_env, close_fds=FORWARD_INHERITED_FDS)
         while True:
             try:
                 rc = child.wait()
@@ -1233,7 +1246,7 @@ def _exec_passthrough(
     if env_updates:
         child_env.update(env_updates)
     try:
-        proc = subprocess.run(command, env=child_env)
+        proc = subprocess.run(command, env=child_env, close_fds=FORWARD_INHERITED_FDS)
         return proc.returncode
     except FileNotFoundError:
         print(f"ns_flock: ERROR: command not found: {command[0]}", file=sys.stderr)
