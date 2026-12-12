@@ -40,8 +40,10 @@
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "ns_wp3_bridge.h"
 #include "ns_altivec_fallback_census.h"
+#include "ns_jit_exit_census.h"
 #ifdef __APPLE__
 #include <libproc.h>
+#include <dlfcn.h>
 #endif
 #ifdef SHEEPSHAVER
 #include "process_census_entry_diag.h"
@@ -55,6 +57,8 @@
 #include "exc_core.h"          /* M8 Task A: deferred-EE-edge latch (rfi-atomicity emulation) */
 #include "ns_contract_tripwire.h" /* #2927 WP2: NS_CONTRACT_TRIPWIRE counters */
 #include "exc_entry_plan.h"
+#include "ns_exc_ring_hook.h"   /* NS_EXC_RING vector hints (default off) */
+#include "guest_vec_route.h"   /* foreign realm physical vectors (ns_guest_vec) */
 #include "wp4_ext_trial.h"
 #include "ns_wp3.h"
 extern uint32 PVR; // Actual model returned by mfspr PVR (main_unix.cpp).
@@ -478,6 +482,14 @@ bool guest_data_mmu_live_matches_registers(const void *registers,
 		expected_scope == s_guest_data_mmu_cpu_tls.scope_serial;
 }
 
+/* True only on a thread currently inside powerpc_cpu::execute (the execution
+ * TLS scope is live).  Used to tell CPU-thread accesses from host-thread ones
+ * (ppc-execute.cpp ns_xlate_resolve_mac_logical). */
+extern "C" bool ns_cpu_execution_tls_active(void)
+{
+	return s_guest_data_mmu_cpu_tls.registers != 0;
+}
+
 bool guest_data_mmu_live_capture_cpu_snapshot(
 	GuestDataMmuCpuSnapshot *out_snapshot)
 {
@@ -685,7 +697,7 @@ namespace {
 
 static bool guest_isi_completed_opcode(
 	const newsheep::nkdr::internal::GuestIsiLiveOutcome &outcome,
-	uint32_t fetch_pc,
+	uint32_t fetch_ea,
 	uint32_t *out_opcode)
 {
 	using namespace newsheep::nkdr;
@@ -698,11 +710,11 @@ static bool guest_isi_completed_opcode(
 	const InstructionTransactionResult &result =
 		outcome.transaction_result();
 	const GuestAddress expected = GuestAddress::claim_effective(
-		fetch_pc, AccessIntent::PpcFetch);
+		fetch_ea, AccessIntent::PpcFetch);
 	if (result.status != InstructionTransactionStatus::Completed ||
 	    result.fault != InstructionFaultCause::None ||
 	    result.reject != InstructionRejectCause::None ||
-	    result.fault_ea != fetch_pc || !result.candidate_present ||
+	    result.fault_ea != fetch_ea || !result.candidate_present ||
 	    result.candidate.common.source != expected ||
 	    validate_translation_evidence_candidate(result.candidate) !=
 	        WitnessValidation::StructurallyComplete ||
@@ -718,7 +730,7 @@ static bool guest_isi_completed_opcode(
 
 static bool guest_isi_fault_plan_valid(
 	const newsheep::nkdr::internal::GuestIsiLiveOutcome &outcome,
-	uint32_t fetch_pc)
+	uint32_t fetch_pc, uint32_t fetch_ea)
 {
 	using namespace newsheep::nkdr;
 	using namespace newsheep::nkdr::internal;
@@ -730,12 +742,12 @@ static bool guest_isi_fault_plan_valid(
 		outcome.transaction_result();
 	const GuestIsiLiveDeliveryPlan &plan = outcome.delivery_plan();
 	const GuestAddress expected = GuestAddress::claim_effective(
-		fetch_pc, AccessIntent::PpcFetch);
+		fetch_ea, AccessIntent::PpcFetch);
 	return plan.staged() &&
 	       result.status == InstructionTransactionStatus::ArchitecturalFault &&
 	       result.fault != InstructionFaultCause::None &&
 	       result.reject == InstructionRejectCause::None &&
-	       result.fault_ea == fetch_pc && result.opcode == 0 &&
+	       result.fault_ea == fetch_ea && result.opcode == 0 &&
 	       !result.candidate_present &&
 	       result.witness.state() == WitnessState::Unresolved &&
 	       result.witness.source() == expected &&
@@ -750,6 +762,14 @@ static void guest_isi_apply_plan(
 {
 	/* Synchronous exception publication is one same-thread transition. PC is
 	 * deliberately last so no later fetch can observe a half-published ISI. */
+	/* Foreign realm (guest_vec_route.h): the physical 0x400 stub saves r1/LR itself,
+	 * so only the architectural SRR0/SRR1/MSR/PC are published. */
+	if (plan.guest_vector()) {
+		cpu->apply_exception_entry(ExcEntryPlan(
+			{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}),
+			"HOST_ISI", "guest_isi_apply_plan");
+		return;
+	}
 	cpu->apply_exception_entry(ExcEntryPlan::with_sprg_save(
 		{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}, plan.sprg1(), plan.sprg2()),
 		"HOST_ISI", "guest_isi_apply_plan");
@@ -3028,9 +3048,13 @@ static void ns_m18_prof_sigprof(int, siginfo_t *, void *ucv)
 	}
 }
 
+static void ns_pt_prof_dump_owners_and_modes(uint32_t n);
+
 static void ns_m18_prof_dump(void)
 {
+	static int dumped = 0;
 	if (getenv("NS_M18_PC_PROF") == NULL) return;
+	if (__atomic_exchange_n(&dumped, 1, __ATOMIC_RELAXED)) return;
 	if (s_prof_widx == 0) {
 		fprintf(stderr, "[PC-PROF] 0 samples — ITIMER_PROF never fired (process burned no CPU "
 		        "time => the terminal state is IDLE/PARK, not a busy spin) OR s_active_regs was NULL.\n");
@@ -3044,6 +3068,7 @@ static void ns_m18_prof_dump(void)
 	ns_pcs_hist64("HOST ARM pc (staleness-immune)", s_prof_host, n);
 	ns_pcs_hist("guest PPC pc()", s_prof_pc, n);
 	ns_pcs_hist("68k-PC gpr(24)", s_prof_r24, n);
+	ns_pt_prof_dump_owners_and_modes(n);
 	if (s_prof_halt_captured) {
 		fprintf(stderr, "[PC-PROF] FROZEN 68k register file at halt 0x%08x (bra.b-to-self => regs frozen):\n",
 		        (unsigned)s_prof_halt_pc);
@@ -3084,9 +3109,9 @@ static void ns_m18_prof_arm(void)
 	it.it_interval.tv_sec = 0; it.it_interval.tv_usec = usec;
 	it.it_value = it.it_interval;
 	setitimer(ITIMER_PROF, &it, NULL);
-	atexit(ns_m18_prof_dump);
+	NS_EXIT_DUMP(ns_m18_prof_dump);
 	fprintf(stderr, "[PC-PROF] armed (NS_M18_PC_PROF=%s -> ~%u Hz ITIMER_PROF): samples guest pc()+gpr(24) "
-	        "wherever the CPU is (intra-block / interp / spin); histogram + count dumped atexit\n", e, hz);
+	        "wherever the CPU is (intra-block / interp / spin); [PT-PROF] owners dumped on exit\n", e, hz);
 }
 
 // [S82-ZONE] (#82, NS_M18_ZONE_DUMP=<hex base; default RAMBase>) — NON-PERTURBING
@@ -3283,6 +3308,724 @@ extern "C" void ns_m18_mark_guest_mem_gone(void) { s_ns_guest_mem_gone = true; }
 /* Read side of the same guard, for exit reporters outside this file (#1621 S1a
  * vector_f20 read). */
 extern "C" bool ns_m18_guest_mem_is_gone(void) { return s_ns_guest_mem_gone; }
+
+/* ---- #15 PT_PROF: PEF / 68k Resource / Traceback / Host-Mode Owner Resolution ----
+ * Credits: Ptolemy (`dadanobel/ptolemy`, GPL-2.0 reference) `PT_PROF`
+ * methodology: resolve chained JIT host PCs back to owning guest code, break
+ * samples into execution modes (JIT PPC / JIT 68k-DR / host C/interp / idle),
+ * and attribute hotspots to owning Mac OS PEF containers, PPC traceback-table
+ * symbols, ROM/NanoKernel routines, or 68k Resource Manager entries. */
+enum {
+	NS_PT_OWNER_PEF = 0,
+	NS_PT_OWNER_68K_RES = 1,
+	NS_PT_OWNER_TRACEBACK = 2
+};
+enum {
+	NS_PT_OWNER_CAP = 768,
+	NS_PT_CFRG_CAP = 128
+};
+struct NsPtOwnerRange {
+	uint32_t start;
+	uint32_t end;
+	uint8_t kind;
+	char name[56];
+};
+struct NsPtCfrgHint {
+	uint32_t offset;
+	uint32_t length;
+	uint8_t where;
+	char name[48];
+};
+static NsPtOwnerRange s_pt_owners[NS_PT_OWNER_CAP];
+static uint32_t s_pt_owner_count = 0;
+static uint32_t s_pt_owner_overflow = 0;
+static bool s_pt_owners_captured = false;
+
+static bool ns_pt_prof_safe_read32(uint32_t ea, uint32_t *out)
+{
+	if (s_ns_guest_mem_gone) return false;
+	const uint64_t h = ns_m18_guest_host_addr(ea);
+	if (!h || !ns_m18_diag_host_ok(ea, h)) return false;
+	*out = __builtin_bswap32(*(volatile uint32_t *)(uintptr_t)h);
+	return true;
+}
+
+static bool ns_pt_prof_safe_read16(uint32_t ea, uint16_t *out)
+{
+	uint32_t w = 0;
+	if (!ns_pt_prof_safe_read32(ea & ~3u, &w)) return false;
+	const unsigned shift = (ea & 2u) ? 0u : 16u;
+	*out = (uint16_t)((w >> shift) & 0xffffu);
+	return true;
+}
+
+static bool ns_pt_prof_safe_read8(uint32_t ea, uint8_t *out)
+{
+	uint32_t w = 0;
+	if (!ns_pt_prof_safe_read32(ea & ~3u, &w)) return false;
+	const unsigned shift = 24u - 8u * (ea & 3u);
+	*out = (uint8_t)((w >> shift) & 0xffu);
+	return true;
+}
+
+static void ns_pt_prof_sanitize_ascii(const char *src, size_t len, char *dst, size_t cap)
+{
+	size_t o = 0;
+	for (size_t i = 0; i < len && o + 1 < cap; i++) {
+		unsigned char c = (unsigned char)src[i];
+		if (c == 0) break;
+		if (c < 0x20u || c > 0x7eu || c == '\n' || c == '\r')
+			c = '?';
+		dst[o++] = (char)c;
+	}
+	dst[o] = '\0';
+}
+
+static bool ns_pt_prof_safe_read_pstr(uint32_t ea, char *dst, size_t cap)
+{
+	if (cap == 0) return false;
+	dst[0] = '\0';
+	uint8_t plen = 0;
+	if (!ns_pt_prof_safe_read8(ea, &plen) || plen > 63u) return false;
+	char raw[64];
+	uint8_t n = 0;
+	for (uint8_t i = 0; i < plen; i++) {
+		uint8_t ch = 0;
+		if (!ns_pt_prof_safe_read8(ea + 1u + i, &ch)) break;
+		raw[n++] = (char)ch;
+	}
+	ns_pt_prof_sanitize_ascii(raw, n, dst, cap);
+	return dst[0] != '\0';
+}
+
+static bool ns_pt_prof_safe_read_cstr(uint32_t ea, char *dst, size_t cap)
+{
+	if (cap == 0) return false;
+	dst[0] = '\0';
+	char raw[64];
+	size_t n = 0;
+	for (size_t i = 0; i < sizeof(raw) - 1u; i++) {
+		uint8_t ch = 0;
+		if (!ns_pt_prof_safe_read8(ea + (uint32_t)i, &ch)) break;
+		if (ch == 0) break;
+		raw[n++] = (char)ch;
+	}
+	ns_pt_prof_sanitize_ascii(raw, n, dst, cap);
+	return dst[0] != '\0';
+}
+
+static void ns_pt_owner_add(uint32_t start, uint32_t end, uint8_t kind, const char *name)
+{
+	if (end <= start || !name || !*name) return;
+	for (uint32_t i = 0; i < s_pt_owner_count; i++) {
+		NsPtOwnerRange &r = s_pt_owners[i];
+		if (r.kind == kind && r.start == start && r.end == end) {
+			if (strstr(r.name, "pef@") && !strstr(name, "pef@"))
+				snprintf(r.name, sizeof(r.name), "%s", name);
+			return;
+		}
+	}
+	if (s_pt_owner_count < NS_PT_OWNER_CAP) {
+		NsPtOwnerRange &r = s_pt_owners[s_pt_owner_count++];
+		r.start = start;
+		r.end = end;
+		r.kind = kind;
+		snprintf(r.name, sizeof(r.name), "%s", name);
+	} else {
+		s_pt_owner_overflow++;
+	}
+}
+
+static bool ns_pt_prof_find_traceback(uint32_t start_pc, uint32_t *out_fn_start, uint32_t *out_fn_end,
+                                      char *out_name, size_t out_cap)
+{
+	if (s_ns_guest_mem_gone || start_pc < 0x3000u) return false;
+	const uint32_t scan_base = start_pc & ~3u;
+	for (uint32_t off = 0; off < 8192u; off += 4u) {
+		const uint32_t ea = scan_base + off;
+		uint32_t w0 = 0;
+		if (!ns_pt_prof_safe_read32(ea, &w0)) break;
+		if (w0 != 0u) continue;
+		uint32_t w1 = 0, w2 = 0;
+		if (!ns_pt_prof_safe_read32(ea + 4u, &w1) || !ns_pt_prof_safe_read32(ea + 8u, &w2))
+			break;
+		const uint8_t version = (uint8_t)((w1 >> 24) & 0xffu);
+		const uint8_t lang = (uint8_t)((w1 >> 16) & 0xffu);
+		const bool has_tboff = (w1 & 0x00002000u) != 0;
+		const bool int_hndl = (w1 & 0x00000080u) != 0;
+		const bool has_ctl = (w1 & 0x00000800u) != 0;
+		const bool name_present = (w1 & 0x00000040u) != 0;
+		if (version != 0u || lang > 15u || !name_present) continue;
+		const uint8_t fixedparms = (uint8_t)((w2 >> 8) & 0xffu);
+		const uint8_t floatparms = (uint8_t)((w2 >> 1) & 0x7fu);
+		if (fixedparms > 32u || floatparms > 32u) continue;
+		uint32_t cur = ea + 12u;
+		if (fixedparms > 0u || floatparms > 0u) cur += 4u;
+		uint32_t fn_len = 0;
+		if (has_tboff) {
+			if (!ns_pt_prof_safe_read32(cur, &fn_len)) continue;
+			if (fn_len == 0u || fn_len > 0x00100000u) continue;
+			cur += 4u;
+		}
+		if (int_hndl) cur += 4u;
+		if (has_ctl) {
+			uint32_t ctl_cnt = 0;
+			if (!ns_pt_prof_safe_read32(cur, &ctl_cnt) || ctl_cnt > 32u) continue;
+			cur += 4u + 4u * ctl_cnt;
+		}
+		uint16_t nlen = 0;
+		if (!ns_pt_prof_safe_read16(cur, &nlen) || nlen == 0u || nlen > 128u) continue;
+		cur += 2u;
+		char raw[129];
+		bool ok = true;
+		for (uint16_t k = 0; k < nlen; k++) {
+			uint8_t ch = 0;
+			if (!ns_pt_prof_safe_read8(cur + k, &ch) || ch < 0x20u || ch > 0x7eu) {
+				ok = false;
+				break;
+			}
+			raw[k] = (char)ch;
+		}
+		if (!ok) continue;
+		raw[nlen] = '\0';
+		const char *sym = (raw[0] == '.' && raw[1]) ? &raw[1] : raw;
+		uint32_t fn_start = (fn_len > 0u && ea >= fn_len) ? (ea - fn_len) : scan_base;
+		if (fn_start > start_pc) fn_start = scan_base;
+		if (out_fn_start) *out_fn_start = fn_start;
+		if (out_fn_end) *out_fn_end = ea;
+		ns_pt_prof_sanitize_ascii(sym, strlen(sym), out_name, out_cap);
+		return out_name[0] != '\0';
+	}
+	return false;
+}
+
+static bool ns_pt_prof_is_68k_exec_type(uint32_t t)
+{
+	switch (t) {
+	case 0x434f4445u: /* CODE */
+	case 0x44525652u: /* DRVR */
+	case 0x494e4954u: /* INIT */
+	case 0x57444546u: /* WDEF */
+	case 0x4d444546u: /* MDEF */
+	case 0x43444546u: /* CDEF */
+	case 0x4c444546u: /* LDEF */
+	case 0x50444546u: /* PDEF */
+	case 0x5041434bu: /* PACK */
+	case 0x41444253u: /* ADBS */
+	case 0x53455244u: /* SERD */
+	case 0x70746368u: /* ptch */
+	case 0x67646576u: /* gdev */
+	case 0x70726f63u: /* proc */
+	case 0x58434d44u: /* XCMD */
+	case 0x5846434eu: /* XFCN */
+		return true;
+	default:
+		return false;
+	}
+}
+
+static void ns_pt_prof_scan_pef_band(uint32_t band_lo, uint32_t band_hi,
+                                     const NsPtCfrgHint *cfrg, uint32_t cfrg_cnt)
+{
+	if (band_hi <= band_lo + 40u) return;
+	for (uint32_t pg = band_lo & ~0xfffu; pg < band_hi; pg += 0x1000u) {
+		if (pg < band_lo) continue;
+		const uint64_t h = ns_m18_guest_host_addr(pg);
+		if (!h || !ns_host_span_readable((uintptr_t)h, 0x1000u)) continue;
+		const volatile uint32_t *words = (const volatile uint32_t *)(uintptr_t)h;
+		for (uint32_t wi = 0; wi < 1024u; wi++) {
+			if (words[wi] != __builtin_bswap32(0x4a6f7921u)) /* "Joy!" */
+				continue;
+			const uint32_t pef_addr = pg + wi * 4u;
+			uint32_t tag2 = 0, arch = 0;
+			if (!ns_pt_prof_safe_read32(pef_addr + 4u, &tag2) || tag2 != 0x70656666u)
+				continue;
+			if (!ns_pt_prof_safe_read32(pef_addr + 8u, &arch) || arch != 0x70777063u)
+				continue;
+			uint16_t sec_cnt = 0;
+			if (!ns_pt_prof_safe_read16(pef_addr + 32u, &sec_cnt) || sec_cnt == 0u || sec_cnt > 32u)
+				continue;
+
+			char frag_name[48];
+			frag_name[0] = '\0';
+			uint32_t max_end = 0;
+			for (uint16_t si = 0; si < sec_cnt; si++) {
+				const uint32_t sh = pef_addr + 40u + (uint32_t)si * 28u;
+				uint32_t cont_off = 0, packed_sz = 0;
+				if (ns_pt_prof_safe_read32(sh + 0x14u, &cont_off) &&
+				    ns_pt_prof_safe_read32(sh + 0x10u, &packed_sz)) {
+					if (cont_off + packed_sz > max_end && packed_sz < 0x04000000u)
+						max_end = cont_off + packed_sz;
+				}
+			}
+			for (uint32_t ci = 0; ci < cfrg_cnt; ci++) {
+				if ((cfrg[ci].where == 0u && cfrg[ci].offset == pef_addr) ||
+				    (cfrg[ci].length > 0u && cfrg[ci].length == max_end)) {
+					snprintf(frag_name, sizeof(frag_name), "%s", cfrg[ci].name);
+					break;
+				}
+			}
+
+			const uint32_t strtab = pef_addr + 40u + (uint32_t)sec_cnt * 28u;
+			char export_hint[32];
+			export_hint[0] = '\0';
+			if (!frag_name[0]) {
+				for (uint16_t si = 0; si < sec_cnt; si++) {
+					const uint32_t sh = pef_addr + 40u + (uint32_t)si * 28u;
+					uint32_t unpacked_sz = 0, packed_sz = 0, cont_off = 0;
+					uint8_t sec_kind = 0xffu;
+					if (!ns_pt_prof_safe_read32(sh + 0x0cu, &unpacked_sz) ||
+					    !ns_pt_prof_safe_read32(sh + 0x10u, &packed_sz) ||
+					    !ns_pt_prof_safe_read32(sh + 0x14u, &cont_off) ||
+					    !ns_pt_prof_safe_read8(sh + 0x18u, &sec_kind))
+						continue;
+					if (sec_kind != 4u) continue; /* PEFLoaderSection */
+					const uint32_t ldr = pef_addr + cont_off;
+					uint32_t str_off = 0, hash_off = 0, hash_pwr = 0, exp_cnt = 0;
+					if (ns_pt_prof_safe_read32(ldr + 0x28u, &str_off) &&
+					    ns_pt_prof_safe_read32(ldr + 0x2cu, &hash_off) &&
+					    ns_pt_prof_safe_read32(ldr + 0x30u, &hash_pwr) &&
+					    ns_pt_prof_safe_read32(ldr + 0x34u, &exp_cnt) &&
+					    exp_cnt > 0u && hash_pwr <= 14u) {
+						const uint32_t sym_tbl = ldr + hash_off + ((1u << hash_pwr) * 4u) + (exp_cnt * 4u);
+						uint32_t class_and_name = 0;
+						if (ns_pt_prof_safe_read32(sym_tbl, &class_and_name)) {
+							const uint32_t soff = class_and_name & 0x00ffffffu;
+							if (soff < 65536u)
+								ns_pt_prof_safe_read_cstr(ldr + str_off + soff, export_hint, sizeof(export_hint));
+						}
+					}
+					break;
+				}
+			}
+			for (uint16_t si = 0; si < sec_cnt; si++) {
+				const uint32_t sh = pef_addr + 40u + (uint32_t)si * 28u;
+				uint32_t name_off = 0, unpacked_sz = 0, packed_sz = 0, cont_off = 0;
+				uint8_t sec_kind = 0xffu;
+				if (!ns_pt_prof_safe_read32(sh + 0x00u, &name_off) ||
+				    !ns_pt_prof_safe_read32(sh + 0x0cu, &unpacked_sz) ||
+				    !ns_pt_prof_safe_read32(sh + 0x10u, &packed_sz) ||
+				    !ns_pt_prof_safe_read32(sh + 0x14u, &cont_off) ||
+				    !ns_pt_prof_safe_read8(sh + 0x18u, &sec_kind))
+					continue;
+				if (sec_kind != 0u) continue;
+				const uint32_t code_sz = packed_sz ? packed_sz : unpacked_sz;
+				if (code_sz == 0u || code_sz > 0x04000000u) continue;
+				const uint32_t code_start = pef_addr + cont_off;
+				char label[56];
+				if (frag_name[0]) {
+					snprintf(label, sizeof(label), "pef:%s", frag_name);
+				} else if (export_hint[0]) {
+					snprintf(label, sizeof(label), "pef@%08x[%s]", pef_addr, export_hint);
+				} else {
+					char sname[32];
+					sname[0] = '\0';
+					if ((int32_t)name_off >= 0 && name_off < 4096u)
+						ns_pt_prof_safe_read_cstr(strtab + name_off, sname, sizeof(sname));
+					if (sname[0]) {
+						snprintf(label, sizeof(label), "pef:%s@%08x", sname, pef_addr);
+					} else {
+						char tbsym[32];
+						if (ns_pt_prof_find_traceback(code_start, NULL, NULL, tbsym, sizeof(tbsym)))
+							snprintf(label, sizeof(label), "pef@%08x:%s", pef_addr, tbsym);
+						else
+							snprintf(label, sizeof(label), "pef@%08x", pef_addr);
+					}
+				}
+				ns_pt_owner_add(code_start, code_start + code_sz, NS_PT_OWNER_PEF, label);
+			}
+		}
+	}
+}
+
+extern "C" void ns_pt_prof_snapshot_owners(void)
+{
+	if (s_pt_owners_captured || s_ns_guest_mem_gone) return;
+	if (getenv("NS_M18_PC_PROF") == NULL) return;
+	s_pt_owners_captured = true;
+
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	ppc_jit_aarch64_host_pc_map_capture();
+#endif
+
+	NsPtCfrgHint cfrg_hints[NS_PT_CFRG_CAP];
+	uint32_t cfrg_cnt = 0;
+
+	/* 1. Walk Mac OS Resource Manager map chain from TopMapHndl [0x0a50]. */
+	uint32_t top_map_h = 0;
+	if (ns_pt_prof_safe_read32(0x0a50u, &top_map_h) && top_map_h >= 0x400u) {
+		uint32_t seen_maps[24];
+		uint32_t map_h = top_map_h;
+		for (uint32_t depth = 0; depth < 24u && map_h >= 0x400u; depth++) {
+			bool dup = false;
+			for (uint32_t k = 0; k < depth; k++) {
+				if (seen_maps[k] == map_h) { dup = true; break; }
+			}
+			if (dup) break;
+			seen_maps[depth] = map_h;
+
+			uint32_t map_body = 0;
+			if (!ns_pt_prof_safe_read32(map_h, &map_body) || map_body < 0x400u) break;
+			uint32_t next_map = 0;
+			uint16_t type_off = 0, name_off_base = 0;
+			ns_pt_prof_safe_read32(map_body + 0x10u, &next_map);
+			if (!ns_pt_prof_safe_read16(map_body + 0x18u, &type_off) ||
+			    !ns_pt_prof_safe_read16(map_body + 0x1au, &name_off_base) ||
+			    type_off < 0x1cu) {
+				map_h = next_map;
+				continue;
+			}
+			const uint32_t type_base = map_body + type_off;
+			uint16_t type_cnt_m1 = 0xffffu;
+			if (!ns_pt_prof_safe_read16(type_base, &type_cnt_m1) ||
+			    type_cnt_m1 == 0xffffu || type_cnt_m1 >= 256u) {
+				map_h = next_map;
+				continue;
+			}
+			for (uint32_t ti = 0; ti <= type_cnt_m1; ti++) {
+				const uint32_t te = type_base + 2u + ti * 8u;
+				uint32_t fourcc = 0;
+				uint16_t ref_cnt_m1 = 0, ref_off = 0;
+				if (!ns_pt_prof_safe_read32(te, &fourcc) ||
+				    !ns_pt_prof_safe_read16(te + 4u, &ref_cnt_m1) ||
+				    !ns_pt_prof_safe_read16(te + 6u, &ref_off))
+					break;
+				const bool is_cfrg = (fourcc == 0x63667267u);
+				const bool is_68k = ns_pt_prof_is_68k_exec_type(fourcc);
+				if (!is_cfrg && !is_68k) continue;
+				const uint32_t max_refs = (ref_cnt_m1 < 256u) ? (uint32_t)ref_cnt_m1 + 1u : 256u;
+				for (uint32_t ri = 0; ri < max_refs; ri++) {
+					const uint32_t ra = type_base + ref_off + ri * 12u;
+					uint16_t res_id_u = 0, rname_off_u = 0;
+					uint32_t res_h = 0;
+					if (!ns_pt_prof_safe_read16(ra, &res_id_u) ||
+					    !ns_pt_prof_safe_read16(ra + 2u, &rname_off_u) ||
+					    !ns_pt_prof_safe_read32(ra + 8u, &res_h) || res_h < 0x400u)
+						continue;
+					uint32_t ptr = 0;
+					if (!ns_pt_prof_safe_read32(res_h, &ptr) || ptr < 0x1000u) continue;
+					uint32_t tag = 0, extent = 0, len = 0;
+					if (ns_pt_prof_safe_read32(ptr - 12u, &tag) &&
+					    ns_pt_prof_safe_read32(ptr - 8u, &extent) &&
+					    (tag >> 24) == 0xabu && !(extent & 0xfu) &&
+					    extent >= 16u + (tag & 0xffu) && extent < 0x02000000u) {
+						len = extent - (12u + (tag & 0xffu));
+					}
+					if (len == 0u) continue;
+
+					if (is_cfrg) {
+						uint32_t mcnt = 0;
+						if (len >= 32u && ns_pt_prof_safe_read32(ptr + 0x1cu, &mcnt) &&
+						    mcnt > 0u && mcnt <= 64u) {
+							uint32_t off = 0x20u;
+							for (uint32_t mi = 0; mi < mcnt && off + 44u <= len; mi++) {
+								uint32_t arch = 0, frag_off = 0, frag_len = 0;
+								uint8_t where = 0xffu;
+								uint16_t rec_sz = 0;
+								ns_pt_prof_safe_read32(ptr + off + 0x00u, &arch);
+								ns_pt_prof_safe_read8(ptr + off + 0x17u, &where);
+								ns_pt_prof_safe_read32(ptr + off + 0x18u, &frag_off);
+								ns_pt_prof_safe_read32(ptr + off + 0x1cu, &frag_len);
+								ns_pt_prof_safe_read16(ptr + off + 0x28u, &rec_sz);
+								if (rec_sz < 44u || off + rec_sz > len) break;
+								if (arch == 0x70777063u && cfrg_cnt < NS_PT_CFRG_CAP) {
+									char fname[48];
+									if (ns_pt_prof_safe_read_pstr(ptr + off + 0x2au, fname, sizeof(fname))) {
+										NsPtCfrgHint &h = cfrg_hints[cfrg_cnt++];
+										h.offset = frag_off;
+										h.length = frag_len;
+										h.where = where;
+										snprintf(h.name, sizeof(h.name), "%s", fname);
+										if (where == 0u && frag_off >= 0x3000u &&
+										    frag_len > 0u && frag_len < 0x04000000u) {
+											char plabel[56];
+											snprintf(plabel, sizeof(plabel), "cfrg:%s", fname);
+											ns_pt_owner_add(frag_off, frag_off + frag_len, NS_PT_OWNER_PEF, plabel);
+										}
+									}
+								}
+								off += rec_sz;
+							}
+						}
+					}
+					if (is_68k) {
+						char tstr[5];
+						for (int b = 0; b < 4; b++) {
+							unsigned char ch = (unsigned char)((fourcc >> (24 - 8 * b)) & 0xffu);
+							tstr[b] = (ch >= 0x20u && ch <= 0x7eu) ? (char)ch : '?';
+						}
+						tstr[4] = '\0';
+						char rname[28];
+						rname[0] = '\0';
+						if (rname_off_u != 0xffffu)
+							ns_pt_prof_safe_read_pstr(map_body + name_off_base + rname_off_u, rname, sizeof(rname));
+						char label[56];
+						if (rname[0])
+							snprintf(label, sizeof(label), "68k:%s(%d)#%s", tstr, (int)(int16_t)res_id_u, rname);
+						else
+							snprintf(label, sizeof(label), "68k:%s(%d)", tstr, (int)(int16_t)res_id_u);
+						ns_pt_owner_add(ptr, ptr + len, NS_PT_OWNER_68K_RES, label);
+					}
+				}
+			}
+			map_h = next_map;
+		}
+	}
+
+	/* 2. Scan ROM and guest RAM for Joy!peffpwpc PEF containers. */
+	ns_pt_prof_scan_pef_band(0x50000000u, 0x50400000u, cfrg_hints, cfrg_cnt);
+	if (RAMSize > 0x3000u)
+		ns_pt_prof_scan_pef_band(RAMBase + 0x3000u, RAMBase + RAMSize, cfrg_hints, cfrg_cnt);
+
+	/* 3. Resolve PPC traceback tables for sampled guest PPC PCs while RAM is still mapped. */
+	uint64_t total = s_prof_widx;
+	uint32_t n = (uint32_t)(total < NS_PCS_CAP ? total : NS_PCS_CAP);
+	uint32_t seen_tb_pcs[128];
+	uint32_t seen_tb_n = 0;
+	for (uint32_t i = 0; i < n && seen_tb_n < 128u; i++) {
+		uint32_t gpc = s_prof_pc[i];
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		if (ppc_jit_aarch64_host_in_code_cache(s_prof_host[i])) {
+			uint32_t resolved = 0;
+			if (ppc_jit_aarch64_host_pc_lookup(s_prof_host[i], &resolved))
+				gpc = resolved;
+		}
+#endif
+		if (gpc < 0x3000u || (gpc >= 0x68000000u && gpc < 0x68100000u)) continue;
+		bool already = false;
+		for (uint32_t k = 0; k < s_pt_owner_count; k++) {
+			if (s_pt_owners[k].kind == NS_PT_OWNER_TRACEBACK &&
+			    gpc >= s_pt_owners[k].start && gpc < s_pt_owners[k].end) {
+				already = true;
+				break;
+			}
+		}
+		if (already) continue;
+		const uint32_t page = gpc & ~0xffu;
+		for (uint32_t k = 0; k < seen_tb_n; k++) {
+			if (seen_tb_pcs[k] == page) { already = true; break; }
+		}
+		if (already) continue;
+		seen_tb_pcs[seen_tb_n++] = page;
+		uint32_t fn_s = 0, fn_e = 0;
+		char tname[48];
+		if (ns_pt_prof_find_traceback(gpc, &fn_s, &fn_e, tname, sizeof(tname))) {
+			char label[56];
+			snprintf(label, sizeof(label), "tb:%s", tname);
+			ns_pt_owner_add(fn_s, fn_e + 4u, NS_PT_OWNER_TRACEBACK, label);
+		}
+	}
+}
+
+static void ns_pt_prof_describe_ppc_owner(uint32_t gpc, char *out, size_t cap)
+{
+	const char *pef_name = NULL;
+	const char *tb_name = NULL;
+	for (uint32_t i = 0; i < s_pt_owner_count; i++) {
+		const NsPtOwnerRange &r = s_pt_owners[i];
+		if (gpc >= r.start && gpc < r.end) {
+			if (r.kind == NS_PT_OWNER_TRACEBACK && !tb_name)
+				tb_name = r.name;
+			else if (r.kind == NS_PT_OWNER_PEF && !pef_name)
+				pef_name = r.name;
+		}
+	}
+	if (pef_name && tb_name) {
+		snprintf(out, cap, "%s/%s", pef_name, tb_name);
+		return;
+	}
+	if (tb_name) {
+		snprintf(out, cap, "%s", tb_name);
+		return;
+	}
+	if (pef_name) {
+		snprintf(out, cap, "%s", pef_name);
+		return;
+	}
+	const char *romsym = ns_m18_symbolize(gpc);
+	if (romsym && *romsym) {
+		snprintf(out, cap, "rom:%s", romsym);
+		return;
+	}
+	if (gpc >= 0x68060000u && gpc < 0x68070000u) {
+		snprintf(out, cap, "68k-DR-Arena");
+		return;
+	}
+	if ((gpc >= 0x50300000u && gpc < 0x50400000u) ||
+	    (gpc >= 0x00f10000u && gpc < 0x00f50000u)) {
+		snprintf(out, cap, "NanoKernel");
+		return;
+	}
+	if ((gpc >= 0x00200000u && gpc < 0x00220000u) ||
+	    (gpc >= 0x00f00000u && gpc < 0x00f10000u)) {
+		snprintf(out, cap, "Trampoline");
+		return;
+	}
+	if (gpc >= 0x50000000u && gpc < 0x50300000u) {
+		snprintf(out, cap, "ROM:Code(%08x)", gpc & ~0xfffu);
+		return;
+	}
+	if (gpc < 0x3000u) {
+		snprintf(out, cap, "LowMem(%04x)", gpc);
+		return;
+	}
+	snprintf(out, cap, "SysRAM:PPC(%08x)", gpc & ~0xffffu);
+}
+
+static void ns_pt_prof_describe_68k_owner(uint32_t r24, char *out, size_t cap)
+{
+	for (uint32_t i = 0; i < s_pt_owner_count; i++) {
+		const NsPtOwnerRange &r = s_pt_owners[i];
+		if (r.kind == NS_PT_OWNER_68K_RES && r24 >= r.start && r24 < r.end) {
+			snprintf(out, cap, "%s", r.name);
+			return;
+		}
+	}
+	if (r24 >= 0x50000000u && r24 < 0x50400000u) {
+		snprintf(out, cap, "ROM:68k(%08x)", r24 & ~0xfffu);
+		return;
+	}
+	snprintf(out, cap, "SysHeap:68k(%08x)", r24 & ~0xffffu);
+}
+
+static void ns_pt_prof_dump_owners_and_modes(uint32_t n)
+{
+	if (!s_pt_owners_captured && !s_ns_guest_mem_gone)
+		ns_pt_prof_snapshot_owners();
+
+	struct OwnerBucket { char name[64]; uint32_t hits; uint32_t sample_pc; };
+	enum { PT_BUCKET_CAP = 512 };
+	static OwnerBucket ppc_b[PT_BUCKET_CAP], m68k_b[PT_BUCKET_CAP], host_b[PT_BUCKET_CAP];
+	uint32_t ppc_n = 0, m68k_n = 0, host_n = 0;
+
+	uint32_t cnt_jit_ppc = 0, cnt_jit_68k = 0, cnt_host_emu = 0, cnt_host_idle = 0;
+	uint32_t cnt_jit_total = 0, cnt_jit_resolved = 0, cnt_m68k_samples = 0;
+
+	auto add_bucket = [](OwnerBucket *arr, uint32_t &cnt, const char *name, uint32_t pc_sample) {
+		for (uint32_t k = 0; k < cnt; k++) {
+			if (strncmp(arr[k].name, name, sizeof(arr[k].name)) == 0) {
+				arr[k].hits++;
+				return;
+			}
+		}
+		if (cnt < PT_BUCKET_CAP) {
+			snprintf(arr[cnt].name, sizeof(arr[cnt].name), "%s", name);
+			arr[cnt].hits = 1u;
+			arr[cnt].sample_pc = pc_sample;
+			cnt++;
+		}
+	};
+
+	for (uint32_t i = 0; i < n; i++) {
+		const uint64_t hostpc = s_prof_host[i];
+		uint32_t gpc = s_prof_pc[i];
+		bool in_jit = false;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+		in_jit = ppc_jit_aarch64_host_in_code_cache(hostpc);
+		if (in_jit) {
+			cnt_jit_total++;
+			uint32_t resolved = 0;
+			if (ppc_jit_aarch64_host_pc_lookup(hostpc, &resolved)) {
+				gpc = resolved;
+				cnt_jit_resolved++;
+			}
+		}
+#endif
+		const bool is_68k_dr = (gpc >= 0x68060000u && gpc < 0x68070000u);
+		if (in_jit) {
+			if (is_68k_dr) cnt_jit_68k++;
+			else cnt_jit_ppc++;
+
+			char owner[64];
+			ns_pt_prof_describe_ppc_owner(gpc, owner, sizeof(owner));
+			add_bucket(ppc_b, ppc_n, owner, gpc);
+
+			if (is_68k_dr) {
+				cnt_m68k_samples++;
+				char o68[64];
+				ns_pt_prof_describe_68k_owner(s_prof_r24[i], o68, sizeof(o68));
+				add_bucket(m68k_b, m68k_n, o68, s_prof_r24[i]);
+			}
+		} else {
+			bool is_idle = false;
+			char hname[64];
+			snprintf(hname, sizeof(hname), "host:%016llx", (unsigned long long)hostpc);
+#ifdef __APPLE__
+			Dl_info dli;
+			if (hostpc && dladdr((const void *)(uintptr_t)hostpc, &dli)) {
+				const char *sname = dli.dli_sname ? dli.dli_sname : "(anon)";
+				const char *fname = dli.dli_fname ? strrchr(dli.dli_fname, '/') : NULL;
+				const char *mod = fname ? (fname + 1) : (dli.dli_fname ? dli.dli_fname : "?");
+				if (strstr(mod, "libsystem_kernel") || strstr(sname, "__psynch") ||
+				    strstr(sname, "mach_msg") || strstr(sname, "kevent") ||
+				    strstr(sname, "poll") || strstr(sname, "nanosleep") ||
+				    strstr(sname, "usleep") || strstr(sname, "__semwait"))
+					is_idle = true;
+				snprintf(hname, sizeof(hname), "%s:%s", mod, sname);
+			}
+#endif
+			if (is_idle) cnt_host_idle++;
+			else cnt_host_emu++;
+			add_bucket(host_b, host_n, hname, (uint32_t)(hostpc & 0xffffffffu));
+		}
+	}
+
+	fprintf(stderr,
+	        "[PT-PROF] modes total=%u jit_ppc=%u (%.1f%%) jit_68k_dr=%u (%.1f%%) "
+	        "host_emu_c=%u (%.1f%%) host_idle=%u (%.1f%%) jit_pc_resolved=%u/%u "
+	        "owners=%u (overflow=%u)\n",
+	        n,
+	        cnt_jit_ppc, 100.0 * cnt_jit_ppc / (double)n,
+	        cnt_jit_68k, 100.0 * cnt_jit_68k / (double)n,
+	        cnt_host_emu, 100.0 * cnt_host_emu / (double)n,
+	        cnt_host_idle, 100.0 * cnt_host_idle / (double)n,
+	        cnt_jit_resolved, cnt_jit_total,
+	        s_pt_owner_count, s_pt_owner_overflow);
+
+	auto sort_desc = [](OwnerBucket *arr, uint32_t cnt) {
+		for (uint32_t a = 0; a < cnt; a++) {
+			uint32_t best = a;
+			for (uint32_t b = a + 1; b < cnt; b++) {
+				if (arr[b].hits > arr[best].hits) best = b;
+			}
+			if (best != a) {
+				OwnerBucket tmp = arr[a]; arr[a] = arr[best]; arr[best] = tmp;
+			}
+		}
+	};
+
+	if (ppc_n > 0) {
+		sort_desc(ppc_b, ppc_n);
+		fprintf(stderr, "[PT-PROF] top guest PPC owners (JIT=%u samples):\n", cnt_jit_total);
+		const uint32_t lim = ppc_n < 20u ? ppc_n : 20u;
+		for (uint32_t k = 0; k < lim; k++) {
+			fprintf(stderr, "[PT-PROF]   ppc  %7u  (%5.1f%%)  %-40s  eg_pc=%08x\n",
+			        ppc_b[k].hits, 100.0 * ppc_b[k].hits / (double)n,
+			        ppc_b[k].name, ppc_b[k].sample_pc);
+		}
+	}
+	if (m68k_n > 0) {
+		sort_desc(m68k_b, m68k_n);
+		fprintf(stderr, "[PT-PROF] top 68k owners (DR-gated=%u samples):\n", cnt_m68k_samples);
+		const uint32_t lim = m68k_n < 16u ? m68k_n : 16u;
+		for (uint32_t k = 0; k < lim; k++) {
+			fprintf(stderr, "[PT-PROF]   68k  %7u  (%5.1f%%)  %-40s  eg_r24=%08x\n",
+			        m68k_b[k].hits, 100.0 * m68k_b[k].hits / (double)n,
+			        m68k_b[k].name, m68k_b[k].sample_pc);
+		}
+	}
+	if (host_n > 0) {
+		sort_desc(host_b, host_n);
+		fprintf(stderr, "[PT-PROF] top host C/runtime symbols (non-JIT=%u samples):\n",
+		        cnt_host_emu + cnt_host_idle);
+		const uint32_t lim = host_n < 12u ? host_n : 12u;
+		for (uint32_t k = 0; k < lim; k++) {
+			fprintf(stderr, "[PT-PROF]   host %7u  (%5.1f%%)  %s\n",
+			        host_b[k].hits, 100.0 * host_b[k].hits / (double)n,
+			        host_b[k].name);
+		}
+	}
+}
 
 /* #2588: probed like the exit-dump reader, so a pointer the caller followed out of guest
  * data cannot fault when it lands off RAM (main_unix.cpp's cursor clamp-rect walk, IRQ
@@ -33261,6 +34004,41 @@ void powerpc_cpu::jit_interp_one(uint32 opcode, uint32 pc_val)
 	pc() = pc_val;
 	jit_ring_record(regs_ptr(), 'C', pc_val, 0, opcode);
 	const instr_info_t *ii = decode(opcode);
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	if (__builtin_expect(ns_jit_exit_census_armed(), 0)) {
+		/* #15 why_before census: consume block exit tag and capture pre-execution
+		 * FPSCR/VSCR/MSR/FP-operand class before execute() mutates anything. */
+		const uint8_t cause = (ns_jit_exit_why_pc == pc_val)
+			? ns_jit_exit_why_tag : (uint8_t)JIT_EXIT_WHY_UNKNOWN;
+		ns_jit_exit_why_tag = JIT_EXIT_WHY_UNKNOWN;
+		ns_jit_exit_why_pc = 0;
+
+		const uint32_t op_hi = opcode >> 26;
+		uint8_t fp_in_class = JIT_FP_IN_NORM;
+		if (op_hi == 59u || op_hi == 63u) {
+			const uint8_t ra = (uint8_t)((opcode >> 16) & 31u);
+			const uint8_t rb = (uint8_t)((opcode >> 11) & 31u);
+			const uint8_t rc = (uint8_t)((opcode >> 6) & 31u);
+			const uint8_t ridxs[3] = { ra, rb, rc };
+			for (int k = 0; k < 3; k++) {
+				const double v = fpr(ridxs[k]);
+				const int cls = fpclassify(v);
+				uint8_t c = JIT_FP_IN_NORM;
+				if (cls == FP_NAN) c = JIT_FP_IN_NAN;
+				else if (cls == FP_INFINITE) c = JIT_FP_IN_INF;
+				else if (cls == FP_SUBNORMAL) c = JIT_FP_IN_DENORM;
+				else if (cls == FP_ZERO) c = JIT_FP_IN_ZERO;
+				if (c > fp_in_class) fp_in_class = c;
+			}
+		}
+		const bool is_rc = (op_hi == 59u || op_hi == 63u) ? ((opcode & 1u) != 0u)
+			: (ii->format == VXR_form && (opcode & 0x400u) != 0u);
+		const uint32_t why_sig = ns_jit_exit_pack_why(
+			(uint32_t)fpscr(), (uint32_t)vscr().get(), (uint32_t)regs().msr,
+			fp_in_class, is_rc, ns_dr_r24_live(pc_val));
+		ns_jit_exit_census_note_exit(cause, ii->name, opcode, pc_val, why_sig);
+	}
+#endif
 	// JIT, nested execution and the host opcode fixture call synchronously
 	// on the CPU owner. Count before execute(), which can deliver or re-enter.
 	if (__builtin_expect(ns_wp3_bridge::enabled, false))
@@ -33861,6 +34639,20 @@ void powerpc_cpu::execute_vec_gated(uint32 opcode)
 		vec_gate_real[idx](this, opcode);
 		return;
 	}
+	/* Foreign supervisor realm (guest_vec_route.h): the CPU raises FP/AltiVec
+	 * Unavailable architecturally and the foreign system's own 0x800/0xF20 stub
+	 * dispatches it. None of the NanoKernel admission below runs, so a foreign handler
+	 * can neither be "refused" here nor disarm this unit (ns_vec_gate::disarm), which
+	 * would switch lazy-FP/AltiVec gating off for Mac OS for the rest of the process.
+	 * The NK-handler counters and nk_counter sampling are Mac OS-only and untouched. */
+	if (__builtin_expect(guest_vector_foreign(), 0)) {
+		ExcEntryTable none = {};
+		NS_EXC_RING_HINT(fp ? 0x800u : 0xf20u);
+		guest_vector_enter(fp ? ns_guest_vec::kFpUnavail : ns_guest_vec::kVecUnavail,
+		                   ExcEnter(uint32(pc()), uint32(regs().msr), EXC_VECTOR_UNAVAILABLE, &none),
+		                   fp ? "fp_unavailable" : "altivec_unavailable");
+		return;
+	}
 	ns_vec_gate_register_summary();
 	const char *tag = fp ? "[FP-GATE]" : "[VEC-GATE]";
 	NsUnavailStats &st = fp ? s_fp_gate_stats : s_vec_gate_stats;
@@ -33937,7 +34729,20 @@ void powerpc_cpu::execute_vec_gated(uint32 opcode)
 	entry.writes |= ExcEntryPlan::WriteStubR1Lr;
 	entry.r1 = plan.gpr1;
 	entry.lr = plan.lr;
+	NS_EXC_RING_HINT(fp ? 0x800u : 0xf20u);   /* this applier call passes no srr_kind */
 	apply_exception_entry(entry);
+}
+
+/* PPC-LE: the LE model (ppc-le-mode.inc) defers an FP/AltiVec memory word to its
+ * decoded handler when an armed unavailable gate would act on it, so the gate's
+ * delivery (or its documented permissive fallback) is decided in one place. */
+bool powerpc_cpu::le_unavailable_gate_owns(uint32 opcode)
+{
+	if (!ns_vec_gate::is_gated(opcode))
+		return false;
+	const bool fp = ns_vec_gate::is_gated_fp(opcode);
+	const uint32 bit = fp ? ns_vec_gate::kMsrFp : ns_vec_gate::kMsrVec;
+	return (regs().msr & bit) == 0;
 }
 
 powerpc_cpu::powerpc_cpu()
@@ -33956,6 +34761,13 @@ powerpc_cpu::powerpc_cpu(task_struct *parent_task)
 	use_jit = false;
 #endif
 	spcflags().init();
+#ifdef SHEEPSHAVER
+	/* Both the opcode harness and guest boot resolve PVR before creating
+	 * the CPU. A process constructor runs too early to distinguish G3. */
+	extern void ppc_le_model_arm(uint32 pvr);
+	if (ppc_refcount == 0)
+		ppc_le_model_arm(PVR);
+#endif
 	++ppc_refcount;
 	initialize();
 }
@@ -36298,6 +37110,7 @@ inline bool powerpc_cpu::spcflags_needs_check() const
 
 bool powerpc_cpu::check_spcflags()
 {
+	ScopedHostFpRoundingGuard fp_round_guard(*this);
 	if (__builtin_expect(s_exec_depth_receipt > 0, 0)) {   /* #2975 receipt, default off */
 		const bool nested = execute_depth > 1;
 		++s_xd_polls; s_xd_polls_nested += nested;
@@ -39074,6 +39887,28 @@ static inline uint32 ns_s1_fetch_word(uint32 pc, uint32 msr)
 	}
 	return vm_read_memory_4(pc);
 }
+/* PPC-LE (NS_PPC_LE_MODEL; docs/PPC-LE-MODE.md).  MSR[LE]=1 code runs ONLY in the
+ * uncached do_interpret loop: it fetches at PC^4 there, and no PC-keyed cache (decode
+ * cache, legacy JIT, canonical A64 lane, ijit translation cache) is keyed by LE, so
+ * none of them may run or record LE code.  Every dispatcher edge that can reach a
+ * cache or the JIT tests the bit first and diverts, reusing the S1 divert/rejoin flag
+ * (the rejoin at the end of do_interpret waits for LE=0).  Compiled JIT code cannot
+ * cross an LE transition: no compiled instruction writes MSR mid-block (mtmsr, rfi,
+ * sc and taken traps all exit, ppc-jit.cpp "MSR hoist"), so a chained block always
+ * runs under the MSR it was entered with, and every entry passes one of these tests.
+ * Cost with LE=0: one bit test of the MSR per dispatch edge. */
+extern "C" uint32 ns_ppc_le_fetch_pc;              /* ppc-le-mode.inc */
+extern "C" volatile uint32 ns_ppc_le_munge;        /* ppc-le-mode.inc */
+extern "C" void ns_ppc_le_fetch_stop(uint32 pc, uint32 msr) __attribute__((noreturn));
+extern "C" void ns_ppc_le_fetch_note(uint32 pc, uint32 msr, uint32 opcode);
+extern "C" uint64_t ns_ppc_le_diverts;              /* ppc-le-mode.inc (SUMMARY) */
+#define NS_PPC_LE_DIVERT() do {                                                       \
+	if (__builtin_expect((regs().msr & 1u) != 0, 0)) {                                \
+		++ns_ppc_le_diverts;                                                          \
+		s1_phys_interp = true;                                                        \
+		goto do_interpret;                                                            \
+	}                                                                                 \
+} while (0)
 /* #1621 S3 (NS_M18_XLATE=1, default off): the translation-safe decode cache.
  * WHY (technical).  The decode cache (my_block_cache) is keyed by EA alone, so on its own
  * it cannot tell an IR=1 block from an IR=0 block at the same PC, nor follow a PTE, BAT or
@@ -39758,6 +40593,7 @@ void powerpc_cpu::execute(uint32 entry)
 		ns_nested_stuck_enter(execute_depth + 1, pc(), entry, gpr(24));
 #endif
 	pc() = entry;
+	ScopedHostFpRoundingGuard fp_round_guard(*this, ScopedHostFpRoundingGuard::GuestEntry{});
 #ifdef SHEEPSHAVER
 	/* This is the committed hand-off PC, before either engine mutates state.
 	 * Capturing earlier would confuse the caller's launch request with CPU state. */
@@ -39949,6 +40785,18 @@ void powerpc_cpu::execute(uint32 entry)
 	// intra-block/interp/spin terminal state the block-entry sampler is blind to).
 	if (__builtin_expect(execute_depth == 1, true))
 		ns_m18_prof_arm();
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	if (__builtin_expect(execute_depth == 1, true) && ns_jit_exit_census_armed()) {
+		static int s_exit_census_dump_reg = 0;
+		if (!__atomic_exchange_n(&s_exit_census_dump_reg, 1, __ATOMIC_RELAXED)) {
+			const char *e = getenv("NS_JIT_EXIT_CENSUS");
+			NS_EXIT_DUMP(ns_jit_exit_census_dump);
+			fprintf(stderr, "[JIT-EXIT-CENSUS] armed (NS_JIT_EXIT_CENSUS=%s): "
+			        "why_before exit causes + FP slow + whole-block fallback census\n",
+			        e ? e : "1");
+		}
+	}
+#endif
 	// NS_M18_ZONE_DUMP: arm the NON-PERTURBING atexit system-zone/free-block-tree dump
 	// (#82). Reads the SETTLED zone after the boot loop, so unlike paged-read/trace-ring
 	// it does not perturb the racy heap build. Zero cost when unset.
@@ -40004,6 +40852,7 @@ void powerpc_cpu::execute(uint32 entry)
 	 * it was first the exit of the retired NS_M18_VECTOR_LANE physical-F20 route
 	 * (#2210), whose `if (ns_vector_route) goto do_interpret;` sat here. */
   vector_rfi_dispatch:
+	NS_PPC_LE_DIVERT();   /* before any cache, JIT or canonical-A64 route */
 	#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 	if (guest_instruction_jit_route &&
 	    !ns_m18_instruction_arena_pc((uint32)pc()))
@@ -40098,6 +40947,7 @@ void powerpc_cpu::execute(uint32 entry)
 			/* #1621 S1a: this loop decodes the next block without passing
 			 * vector_rfi_dispatch, so it repeats the IR=0 low divert before any
 			 * word of a block is decoded into the PC-keyed cache. */
+			NS_PPC_LE_DIVERT();
 			if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr)) {
 				++s_s1_fetch_diverts;
 				s1_phys_interp = true;
@@ -40210,11 +41060,12 @@ void powerpc_cpu::execute(uint32 entry)
 						break;
 					}
 				}
-				/* Match the decoder's mtmsr identity, including aliases.
-				 * Its block keeps the old poll boundary unless the handler
-				 * publishes an exact EE edge at runtime. */
-				if (ii->mnemo == PPC_I(MTMSR) &&
-				    MachineProfileIsNewWorld() && wp3_line_exact_interpreter())
+				/* An mtmsr (including decoder aliases) may change the next
+				 * fetch from PC to PC^4. Keep these blocks out of the unrolled
+				 * loop on every profile. Stop dynamically on LE entry, since
+				 * ending the block here would move the terminal poll even on
+				 * ordinary BE writes (WP3 empty-msr-keeps-terminal-poll-boundary). */
+				if (ii->mnemo == PPC_I(MTMSR))
 					bi->wp3_has_mtmsr = true;
 #endif
 				/* #3008: no block longer than DECODE_MAX_INSNS words, because
@@ -40252,10 +41103,10 @@ void powerpc_cpu::execute(uint32 entry)
 				        (uint32)bi->pc, dpc, (unsigned)block_info::DECODE_MAX_INSNS);
 				abort();
 			}
-			/* Historical fields, not the extent (ppc-blockinfo.hpp); intersect() uses
-			 * [pc, end_pc]. */
-			bi->min_pc = dpc;
-			bi->max_pc = entry;
+			/* Historical extent fields populated with [bi->pc, dpc]; intersect()
+			 * and active range checks use [pc, end_pc] directly. */
+			bi->min_pc = bi->pc;
+			bi->max_pc = dpc;
 			bi->size = di - bi->di;
 			my_block_cache.add_to_cl_list(bi);
 			my_block_cache.add_to_active_list(bi);
@@ -40281,6 +41132,7 @@ void powerpc_cpu::execute(uint32 entry)
 			 * same PC must not run it.  A pending activation flush sends this PC
 			 * through do_interpret, which rejoins vector_rfi_dispatch (where the
 			 * flush is consumed) on its next instruction. */
+			NS_PPC_LE_DIVERT();
 			if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 			    __builtin_expect(ns_s1_cache_flush_pending != 0, 0)) {
 				++s_s1_fetch_diverts;
@@ -40957,6 +41809,12 @@ void powerpc_cpu::execute(uint32 entry)
 				const bool jit_enabled = jit_runtime_enabled() &&
 					!ns_nk_copy_access_active(regs_ptr());
 				if (!jit_enabled) {
+					if (__builtin_expect(ns_jit_exit_census_armed(), 0)) {
+						ns_jit_exit_census_note_block_fallback(
+							ns_nk_copy_access_active(regs_ptr())
+							? (uint8_t)JIT_BLK_FB_VM_SHADOW
+							: (uint8_t)JIT_BLK_FB_INTERP_ONLY);
+					}
 					goto skip_jit; /* GATE 1: NS_USE_JIT=0 diagnostic override (or #1170 custody-open force) */
 				}
 				if (__builtin_expect(!jit_profile_checked, false)) {
@@ -41027,6 +41885,7 @@ void powerpc_cpu::execute(uint32 entry)
 				ns_m18_vm_shadow_consume_jit_flush();
 				/* #1621 S1a: the JIT's cache holds only IR=1 low blocks; a pending
 				 * activation flush leaves the JIT (consumed at vector_rfi_dispatch). */
+				NS_PPC_LE_DIVERT();
 				if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 				    __builtin_expect(ns_s1_cache_flush_pending != 0, 0)) {
 					++s_s1_fetch_diverts;
@@ -42379,6 +43238,7 @@ void powerpc_cpu::execute(uint32 entry)
 						goto do_instruction_jit;
 #endif
 					/* #1621 S1a: the block-to-block fast edge, same rule. */
+					NS_PPC_LE_DIVERT();
 					if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 					    __builtin_expect(ns_s1_cache_flush_pending != 0, 0)) {
 						++s_s1_fetch_diverts;
@@ -42459,6 +43319,12 @@ void powerpc_cpu::execute(uint32 entry)
 					/* Region profiling: JIT dispatch could not handle this PC (typically
 					 * the DR emulator range) — falling through to the interpreter. */
 					rgn_jit_to_interp++;
+					if (__builtin_expect(ns_jit_exit_census_armed(), 0)) {
+						const uint32_t cur = (uint32_t)pc();
+						ns_jit_exit_census_note_block_fallback(
+							ns_dr_r24_live(cur) ? (uint8_t)JIT_BLK_FB_DR_ARENA
+							: (uint8_t)JIT_BLK_FB_OTHER);
+					}
 					bi = my_block_cache.find(pc());
 					if (bi) {
 						if (__builtin_expect(jit_phase_cpu_active, false))
@@ -42858,6 +43724,7 @@ void powerpc_cpu::execute(uint32 entry)
 					if (__builtin_expect(s_c5_fe06_helper_receipt.active ||
 					    (s_fe06_segment_digest_enabled && s_fe06_segment_digest.active), false))
 						ns_fe06_symmetric_poll(regs_ptr(), (uint32_t)bi->pc);
+					const uint32 block_pc = (uint32)bi->pc;
 					if (__builtin_expect(iring_enabled ||
 					                        stack_transition_observer || c5_payload_observer ||
 					                        ledger_exact_block || ijit_owner_exact_block, false)) {
@@ -42935,7 +43802,7 @@ void powerpc_cpu::execute(uint32 entry)
 						/* Observer-on must stop a cached tail after every fault/branch,
 						 * even when the data-MMU route is off, or a later decoded word
 						 * can falsely satisfy a staged successor. */
-						if ((wp3_msr_block && wp3_exact_msr_poll_pending) ||
+						if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) ||
 						    ((ledger_exact_block || stack_transition_observer || ijit_owner_exact_block ||
 						     newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
 						     ns_xlate_armed != 0 ||   /* #1621 S3: see the precise loop below */
@@ -42993,7 +43860,7 @@ void powerpc_cpu::execute(uint32 entry)
 							/* Always stop after the exact rfi changes PC, including
 							 * when pre-rfi authentication refused. A fail-closed
 							 * observer must never execute a stale decoded tail. */
-							if ((wp3_msr_block && wp3_exact_msr_poll_pending) || (ipc == 0x00f24524u && pc() != ipc + 4u))
+							if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) || (ipc == 0x00f24524u && pc() != ipc + 4u))
 								break;
 							if ((newsheep::nkdr::internal::guest_dsi_live_route_enabled() ||
 							     ns_xlate_armed != 0 ||   /* #1621 S3: see the precise loop below */
@@ -43024,9 +43891,9 @@ void powerpc_cpu::execute(uint32 entry)
 				                * Duff loop would run the block's remaining words at the
 				                * handler PC. Default off: no cost unarmed. */
 				               ns_wp4_program_exc_any() ||
-				               (bi->pc <= 0x500f50f4u && bi->max_pc >= 0x500f50f4u) ||
-				               (bi->pc <= 0x500f5108u && bi->max_pc >= 0x500f5108u) ||
-				               (bi->pc <= 0x50318230u && bi->max_pc >= 0x50318230u),
+				               (bi->pc <= 0x500f50f4u && bi->end_pc >= 0x500f50f4u) ||
+				               (bi->pc <= 0x500f5108u && bi->end_pc >= 0x500f5108u) ||
+				               (bi->pc <= 0x50318230u && bi->end_pc >= 0x50318230u),
 				               false)) {
 					/* The legacy Duff loop assumes every non-control instruction
 					 * advances sequentially and therefore executes the whole decoded
@@ -43034,50 +43901,61 @@ void powerpc_cpu::execute(uint32 entry)
 					 * at an ordinary lwz/stw; stop at that instruction so a decoded
 					 * tail cannot overwrite the handler PC before dispatch. */
 					uint32 ipc = bi->pc;
-					for (int k = 0; k < bi->size; ++k, ipc += 4) {
-						if (__builtin_expect(ns_copy_call_observer_on, false)) ns_copy_call_observe(regs_ptr(),ipc,bi->di[k].opcode,1);
-						if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),ipc,bi->di[k].opcode,1);
+					const int block_size = bi->size;
+					block_info::decode_info *const block_di = bi->di;
+					for (int k = 0; k < block_size; ++k, ipc += 4) {
+						if (__builtin_expect(ns_copy_call_observer_on, false)) ns_copy_call_observe(regs_ptr(),ipc,block_di[k].opcode,1);
+						if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),ipc,block_di[k].opcode,1);
 						wp4_dec_frame::ns_wp4_dec_boundary(regs_ptr(),ipc);
-						const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),ipc,bi->di[k].opcode,false);
-                        bi->di[k].execute(this, bi->di[k].opcode);
+						const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),ipc,block_di[k].opcode,false);
+                        block_di[k].execute(this, block_di[k].opcode);
                         wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);
 						if (ns_icount_armed())   /* #1951: per handler call */
 							ns_icount_add(NS_VIRT_TICK_LANE_CACHED, 1);
-						if ((wp3_msr_block && wp3_exact_msr_poll_pending) || pc() != ipc + 4)
+						if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) || pc() != ipc + 4)
 							break;
 					}
 				} else if (__builtin_expect(wp3_msr_block, false)) {
+					const int block_size = bi->size;
+					block_info::decode_info *const block_di = bi->di;
 					int retired = 0;
-					for (; retired < bi->size; ) {
-						const auto &insn = bi->di[retired++];
+					for (; retired < block_size; ) {
+						const auto &insn = block_di[retired++];
 						if (__builtin_expect(ns_loader_read_on, false))
-							ns_loader_read_instruction(regs_ptr(), bi->pc + (retired - 1) * 4u, insn.opcode, 1);
+							ns_loader_read_instruction(regs_ptr(), block_pc + (retired - 1) * 4u, insn.opcode, 1);
 						insn.execute(this, insn.opcode);
-						if (wp3_exact_msr_poll_pending)
+						if (wp3_exact_msr_poll_pending || (regs().msr & 1u))
 							break;
 					}
 					if (ns_icount_armed())
 						ns_icount_add(NS_VIRT_TICK_LANE_CACHED, retired);
 				} else {
 				const int r = bi->size % 4;
-				di = bi->di + r;
-				int n = (bi->size + 3) / 4;
+				const int block_size = bi->size;
+				block_info::decode_info *const block_di = bi->di;
+				di = block_di + r;
+				int n = (block_size + 3) / 4;
 				switch (r) {
 				case 0: do {
 						di += 4;
-						if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),bi->pc+uint32(di-4-bi->di)*4u,di[-4].opcode,1); di[-4].execute(this, di[-4].opcode);
-				case 3: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),bi->pc+uint32(di-3-bi->di)*4u,di[-3].opcode,1); di[-3].execute(this, di[-3].opcode);
-				case 2: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),bi->pc+uint32(di-2-bi->di)*4u,di[-2].opcode,1); di[-2].execute(this, di[-2].opcode);
-				case 1: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),bi->pc+uint32(di-1-bi->di)*4u,di[-1].opcode,1); di[-1].execute(this, di[-1].opcode);
+						if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-4-block_di)*4u,di[-4].opcode,1); di[-4].execute(this, di[-4].opcode);
+				case 3: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-3-block_di)*4u,di[-3].opcode,1); di[-3].execute(this, di[-3].opcode);
+				case 2: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-2-block_di)*4u,di[-2].opcode,1); di[-2].execute(this, di[-2].opcode);
+				case 1: if (__builtin_expect(ns_loader_read_on, false)) ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-1-block_di)*4u,di[-1].opcode,1); di[-1].execute(this, di[-1].opcode);
 					} while (--n > 0);
 				}
-				/* #1951: this unrolled loop calls every one of the bi->size handlers with no
-				 * early exit, so the block's size IS the instruction count. */
+				/* #1951: this unrolled loop calls every one of the block_size handlers with no
+				 * early exit, so the block's size IS the instruction count (snapshotted before
+				 * execution in case icbi invalidates bi mid-block). */
 				if (ns_icount_armed())
-					ns_icount_add(NS_VIRT_TICK_LANE_CACHED, (uint64_t)bi->size);
+					ns_icount_add(NS_VIRT_TICK_LANE_CACHED, (uint64_t)block_size);
 				}
 
+				/* check_spcflags() may re-enter execute() and consume SPCFLAG_JIT_EXEC_RETURN
+				 * or invalidate my_block_cache, freeing bi; re-validate bi below whenever it runs. */
+				bool spcflags_ran = false;
 				if (!spcflags().empty()) {
+					spcflags_ran = true;
 					if (!check_spcflags())
 						goto return_site;
 
@@ -43099,13 +43977,14 @@ void powerpc_cpu::execute(uint32 entry)
 				 * never meet the compiler — leaving most of the OS interpreted and
 				 * JIT mode slower than pure interpreter mode.
 				 * Cost: 2-4 compares per interpreted block. */
-				if (bi->pc != pc() && ppc_jit_aarch64_is_compilable(pc())) {
+				if (block_pc != pc() && ppc_jit_aarch64_is_compilable(pc())) {
 					if (__builtin_expect(jit_phase_cpu_active, false))
 						jit_phase_interpreter_to_jit++;
 					break;
 				}
 #endif
 				/* #1621 S1a: the same edge, the IR=0 low rule (and a pending flush). */
+				NS_PPC_LE_DIVERT();
 				if (ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 				    __builtin_expect(ns_s1_cache_flush_pending != 0, 0)) {
 					++s_s1_fetch_diverts;
@@ -43113,7 +43992,7 @@ void powerpc_cpu::execute(uint32 entry)
 					goto do_interpret;
 				}
 
-				if ((bi->pc != pc()) && ((bi = my_block_cache.find(pc())) == NULL))
+				if ((block_pc != pc() || spcflags_ran) && ((bi = my_block_cache.find(pc())) == NULL))
 					break;
 #ifdef SHEEPSHAVER
 				/* #1621 S3: this edge reuses the next block (or re-runs bi itself on a
@@ -43223,6 +44102,9 @@ void powerpc_cpu::execute(uint32 entry)
 		if (__builtin_expect(ijit_stats != 0 && ijit_sample_log2 == 0, 0))
 			ijit_full_t0 = ns_ijit_cpu_ns();
 		using namespace newsheep::nkdr::internal;
+		/* PPC-LE: the canonical lane compiles and runs PC-keyed native code; LE code
+		 * leaves it for do_interpret before any lookup or session. */
+		NS_PPC_LE_DIVERT();
 		const uint32 fetch_pc = (uint32)pc();
 		if (__builtin_expect(real_chain_census, 0))
 			guest_instruction_jit_live_real_chain_entry(fetch_pc);
@@ -43381,7 +44263,7 @@ void powerpc_cpu::execute(uint32 entry)
 				++phase_cost.entry_faults;
 			const GuestIsiLiveOutcome outcome = session.entry_outcome();
 			guest_instruction_jit_live_discard(&session);
-			if (!guest_isi_fault_plan_valid(outcome, fetch_pc)) {
+			if (!guest_isi_fault_plan_valid(outcome, fetch_pc, fetch_pc)) {
 				fprintf(stderr,
 				        "[GUEST-IJIT] FATAL malformed entry fault pc=%08x\n",
 				        fetch_pc);
@@ -43726,6 +44608,15 @@ void powerpc_cpu::execute(uint32 entry)
 		if (__builtin_expect(nk_integrity_armed, false))
 			ns_nk_integrity_safe_boundary();
 		uint32 opcode = 0;
+#ifdef SHEEPSHAVER
+		/* PPC-LE: this instruction is fetched little-endian (PC^4) and its data
+		 * accesses go through the LE model.  `stop` refuses here, before the fetch:
+		 * the engine used to read the BE word at PC and run garbage silently. */
+		const bool le_insn = __builtin_expect((regs().msr & 1u) != 0, 0);
+		if (__builtin_expect(le_insn, 0) && !ns_ppc_le_munge)
+			ns_ppc_le_fetch_stop((uint32)pc(), (uint32)regs().msr);
+		const uint32 le_fetch_xor = le_insn ? 4u : 0u;
+#endif
 		/* #1166 arena-lane work counter: ONE GUEST INSTRUCTION per iteration.
 		 * The relocated 68k DR arena executes here (see the arena route test a
 		 * few lines below), and this loop has no diag-region counter either, so
@@ -43776,11 +44667,14 @@ void powerpc_cpu::execute(uint32 entry)
 		/* Arena execution may return directly to guest PPC without passing the
 		 * outer cached dispatcher. Re-sample the mandatory one-way route before
 		 * every raw fetch so that edge immediately rejoins canonical A64. */
-		if (newsheep::nkdr::internal::
+		/* PPC-LE: neither re-route may take LE code back to a PC-keyed lane. */
+		if ((regs().msr & 1u) == 0 &&
+		    newsheep::nkdr::internal::
 		        guest_instruction_jit_live_route_enabled() &&
 		    !ns_m18_instruction_arena_pc((uint32)pc()))
 			goto do_instruction_jit;
-		if (ns_m18_vm_shadow_active_flag != 0 &&
+		if ((regs().msr & 1u) == 0 &&
+		    ns_m18_vm_shadow_active_flag != 0 &&
 		    execute_depth == 1 && jit_runtime_enabled() &&
 		    !ns_nk_copy_access_active(regs_ptr()) && newsheep::nkdr::internal::
 		        guest_instruction_jit_live_route_enabled() &&
@@ -43800,8 +44694,9 @@ void powerpc_cpu::execute(uint32 entry)
 		if (__builtin_expect(ns_xlate_armed != 0, 0) &&
 		    (regs().msr & 0x20u) != 0) {
 			uint32 xpa = 0;
+			/* PPC-LE: the word lives at PC^4; same page, so same status and frame. */
 			const guest_xlate_status_t xs =
-				guest_xlate_fetch((uint32)pc(), (uint32)regs().msr, &opcode, &xpa);
+				guest_xlate_fetch((uint32)pc() ^ le_fetch_xor, (uint32)regs().msr, &opcode, &xpa);
 			if (xs == GUEST_XLATE_OK) {
 				xlate_fetch = 1;
 				/* The fetch half of the host-view coupling (s1::xlate_low_consistent).
@@ -43810,8 +44705,8 @@ void powerpc_cpu::execute(uint32 entry)
 				 * dynamically through ns_xlate_host_tail. */
 				const bool active_alias = ns_s1_low_armed != 0;
 				if (__builtin_expect(!(active_alias && (uint32)pc() >= ns_xlate_static_low_end) &&
-				                     !s1::xlate_low_consistent((uint32)pc(), xpa, active_alias), 0))
-					ns_xlate_low_disagree((uint32)pc(), xpa, "interp-fetch");
+				                     !s1::xlate_low_consistent((uint32)pc() ^ le_fetch_xor, xpa, active_alias), 0))
+					ns_xlate_low_disagree((uint32)pc() ^ le_fetch_xor, xpa, "interp-fetch");
 			} else if (xs != GUEST_XLATE_APERTURE) {
 				xlate_fetch = 2;
 				/* The canonical ISI branch below excludes the 68k arena (emulator code
@@ -43843,9 +44738,12 @@ void powerpc_cpu::execute(uint32 entry)
 			 * unless NS_M18_DECODE_TRACE was accepted. */
 			if (__builtin_expect(ns_dtrace_enabled(), false))
 				dtrace_probe_instr(fetch_pc,true);
+			/* The transaction witnesses the actual word read. Preserve the
+			 * architectural PC for dispatch, diagnostics and the ISI retry. */
+			const uint32 fetch_ea = fetch_pc ^ le_fetch_xor;
 			InstructionFetchRequest request;
 			request.source = GuestAddress::claim_effective(
-				fetch_pc, AccessIntent::PpcFetch);
+				fetch_ea, AccessIntent::PpcFetch);
 			request.kind = AccessKind::PpcInstructionFetch;
 			request.width = 4;
 			request.byte_order = GuestByteOrder::BigEndian;
@@ -43856,7 +44754,7 @@ void powerpc_cpu::execute(uint32 entry)
 				/* #1621 S0 fetch lane: a translated (ISI-transaction) fetch. */
 				if (__builtin_expect(ns_fl_fetch_on != 0, 0)) ns_fl_fetch_note(2, (uint32_t)fetch_pc, (uint32_t)regs().msr);
 				if (__builtin_expect(ns_q7_on != 0, 0)) ns_q7_pc_note(2, (uint32_t)fetch_pc);   /* #1621 Q7 */
-				if (!guest_isi_completed_opcode(outcome, fetch_pc, &opcode)) {
+				if (!guest_isi_completed_opcode(outcome, fetch_ea, &opcode)) {
 					const InstructionTransactionResult &result =
 						outcome.transaction_result();
 					fprintf(stderr,
@@ -43878,7 +44776,7 @@ void powerpc_cpu::execute(uint32 entry)
 					outcome.transaction_result();
 				const GuestIsiLiveDeliveryPlan &plan =
 					outcome.delivery_plan();
-				if (!guest_isi_fault_plan_valid(outcome, fetch_pc)) {
+				if (!guest_isi_fault_plan_valid(outcome, fetch_pc, fetch_ea)) {
 					fprintf(stderr,
 					        "[GUEST-ISI] malformed FaultPrepared pc=%08x "
 					        "outcome=%u reject=%u transaction=%u fault=%u "
@@ -43911,14 +44809,27 @@ void powerpc_cpu::execute(uint32 entry)
 		} else
 #endif
 		{
-			opcode = vm_read_memory_4(pc());
 #ifdef SHEEPSHAVER
 			/* #1621 S1a: below 0x00c00000 the word is IR-keyed (alias for IR=1,
-			 * physical for IR=0); the host accessor above would give the alias
-			 * for both, so an armed low fetch is re-read here.  Unarmed: one
-			 * load of a zero flag. */
-			if (__builtin_expect(ns_s1_low_armed != 0, 0) && (uint32)pc() < s1::LOW_END)
-				opcode = ns_s1_fetch_word((uint32)pc(), (uint32)regs().msr);
+			 * physical for IR=0), so an armed low fetch reads ONLY through
+			 * ns_s1_fetch_word.  It used to read vm_read_memory_4(pc) first and
+			 * discard it; for an IR=0 PC in the alias tail [0x3000, 0x00c00000)
+			 * that throwaway host read treated the PHYSICAL fetch address as a
+			 * Mac OS logical address and asked the host-tail resolver, which
+			 * fail-stops (host-access-to-alias-tail) when a foreign SDR1 is live
+			 * (Virtual PC's sc hook at 00bdd510/514, IR=0).  The opcode is
+			 * unchanged in every case; host_tail_accesses no longer counts these
+			 * discarded reads.  Unarmed or >= LOW_END: the old single host read.
+			 * Unarmed: one load of a zero flag. */
+			/* PPC-LE: XOR 0 unless this is an LE fetch (PC^4, same page and the same
+			 * side of LOW_END, which is 4 KiB-aligned). */
+			const uint32 raw_fetch_ea = (uint32)pc() ^ le_fetch_xor;
+			if (__builtin_expect(ns_s1_low_armed != 0, 0) && raw_fetch_ea < s1::LOW_END)
+				opcode = ns_s1_fetch_word(raw_fetch_ea, (uint32)regs().msr);
+			else
+				opcode = vm_read_memory_4(raw_fetch_ea);
+#else
+			opcode = vm_read_memory_4(pc());
 #endif
 #ifdef SHEEPSHAVER
 			/* #1621 S0 fetch lane: the raw flat fetch (arena, pre-publish, VM off). */
@@ -44199,6 +45110,19 @@ void powerpc_cpu::execute(uint32 entry)
         // and execute. A nonlocal exit leaves PENDING, never an invented return.
 		const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),(uint32_t)pc(),opcode,false);
         const uint64_t selection_token=s_selection_state==1 ? ns_selection_before(regs_ptr(),(uint32_t)pc(),opcode,(unsigned)execute_depth,0u) : 0;
+#ifdef SHEEPSHAVER
+		/* PPC-LE: data-memory instructions fetched in LE run through the LE model
+		 * (munged EA, alignment interrupt); everything else is byte-order neutral
+		 * and runs its decoded handler.  ns_ppc_le_fetch_pc admits exactly this
+		 * instruction to the stray-access check, and is cleared right after. */
+		if (__builtin_expect(le_insn, 0)) {
+			ns_ppc_le_fetch_note((uint32)pc(), (uint32)regs().msr, opcode);
+			ns_ppc_le_fetch_pc = (uint32)pc();
+			if (!execute_le_memory(opcode, ii->mnemo))
+				ii->execute(this, opcode);
+			ns_ppc_le_fetch_pc = 1u;
+		} else
+#endif
 		ii->execute(this, opcode);
         if(selection_token)ns_selection_after(selection_token,regs_ptr(),(uint32_t)pc(),(unsigned)execute_depth,0u);
         wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);
@@ -44234,7 +45158,10 @@ void powerpc_cpu::execute(uint32 entry)
 		 * unserved frame at a decode-cache site).  That divert is about ONE fetch, so the
 		 * loop rejoins after this instruction and the cached dispatcher re-translates the
 		 * next PC; staying here while IR=1 was PR1's uncached lane (~18.6 M insn/s). */
+		/* PPC-LE: stay here while MSR[LE]=1 (an LE divert also set the flag); a pending
+		 * S1 flush only discards cached blocks, which LE code never uses, so it waits. */
 		if (__builtin_expect(s1_phys_interp, 0) &&
+		    (regs().msr & 1u) == 0 &&
 		    (!ns_s1_fetch_phys_low((uint32)pc(), (uint32)regs().msr) ||
 		     __builtin_expect(ns_s1_cache_flush_pending != 0, 0))) {
 			s1_phys_interp = false;

@@ -24,7 +24,7 @@ In our hybrid there are **two** in play, and most of the boot bugs were a cell r
 | Base | Address | Origin | Fixed / Dynamic |
 |---|---|---|---|
 | **Forge KDP** | `0x68ffe000` (`KERNEL_DATA_BASE`) | our paravirtual/trampoline seed, planted *before* the NK programs SDR1 | **FIXED** `[NK-RE: cpu_emulation.h:43]` |
-| **Live KDP** | `(SDR1 & 0xFFFF0000) − 0x2000` ≈ `0x1fdfe000` | what the **real NK** self-programs (`Init.s` `mtspr sdr1` once, then `SPRG0 = HTAB−0x2000`) | **DYNAMIC** `[EXT-DOC: elliotnunn Init.s:122-125]` |
+| **Live KDP** | `(SDR1 & 0xFFFF0000) − 0x2000` at the NK's **first** SDR1 install ≈ `0x0fdfe000` (256 MiB) | what the **real NK** self-programs (`Init.s` `mtspr sdr1` once, then `SPRG0 = HTAB−0x2000`); later SDR1 writes by other supervisor code (Virtual PC) do not move it — SheepStation keeps it as the per-boot NanoKernel identity (`nk_kdp_identity.h`) | **DYNAMIC** `[EXT-DOC: elliotnunn Init.s:122-125]` |
 
 > **The disease, in one line:** cold-init builds state on the **forge** KDP; the NK then flips SDR1 so the
 > running world reads the **live** KDP; anything not republished to live is read as 0. `[NK-RE]` Recurs on
@@ -71,7 +71,7 @@ disasm + `KDP-FIELD-MAP` unless tagged otherwise.
 | +0x374 | EXT (external interrupt) vector → `ExtIntHandlerTNT` (`0x00f14880`) | the EXT/NKHWInfo consumer; reads via global SPRG0 |
 | +0x37c | PROGRAM vector | slot/trap dispatch |
 | +0x384 | DECREMENTER vector → DEC handler (`0x00f13200`) | the timer tick that drives the scheduler |
-| +0x390 | SC (system call) vector → `0x50314ac0` | `[from PRIOR-ATTEMPTS-LEARNINGS, archived]`; not yet independently corroborated against a live disasm at this offset |
+| +0x390 | SC (system call) vector → `0x50314ac0` | `[from PRIOR-ATTEMPTS-LEARNINGS, archived]`; not yet independently corroborated against a live disasm at this offset. This is the System table's copy only: the real 0xC00 stub (and SheepStation by default since 2026-12-12) enters the CURRENT `[SPRG3+0x30]`; `NS_EXC_SC_VIA_SPRG3=0` restores this cell |
 
 ### Context model — DYNAMIC (built by NK init, read by the scheduler)
 | Offset | Cell | Fixed/Dyn |

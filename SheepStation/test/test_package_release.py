@@ -2115,8 +2115,16 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
             self.assertNotIn("--timestamp=none", argv)
 
     def test_entitlement_problems_enforces_jit_isolation(self):
+        self.assertEqual(pr.JIT_ENTITLEMENT_KEY, "com.apple.security.cs.allow-jit")
+        helper_ents = plistlib.loads(pr.HELPER_ENTITLEMENTS.read_bytes())
+        self.assertEqual(helper_ents, {"com.apple.security.cs.allow-jit": True})
+
         app = self._build_fake_app()
         jit_xml = plistlib.dumps({pr.JIT_ENTITLEMENT_KEY: True}, fmt=plistlib.FMT_XML).decode()
+        broad_xml = plistlib.dumps({
+            pr.JIT_ENTITLEMENT_KEY: True,
+            pr.DISALLOWED_JIT_ENTITLEMENT_KEY: True,
+        }, fmt=plistlib.FMT_XML).decode()
         empty_xml = plistlib.dumps({}, fmt=plistlib.FMT_XML).decode()
 
         def make_runner(mapping):
@@ -2131,6 +2139,14 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
             f"Contents/{pr.HELPER_BUNDLE_REL}": jit_xml,
         }
         self.assertEqual(pr.entitlement_problems(app, runner=make_runner(ok_map)), [])
+
+        # Helper carrying broadened allow-unsigned-executable-memory must be rejected.
+        broad_helper = {
+            f"Contents/{pr.HELPER_BINARY_REL}": broad_xml,
+            f"Contents/{pr.HELPER_BUNDLE_REL}": jit_xml,
+        }
+        problems_broad = pr.entitlement_problems(app, runner=make_runner(broad_helper))
+        self.assertTrue(any("allow-unsigned-executable-memory" in p for p in problems_broad), problems_broad)
 
         # Outer app carrying JIT entitlement must be rejected.
         bad_outer = dict(ok_map, **{"Contents/MacOS/SheepStation": jit_xml})

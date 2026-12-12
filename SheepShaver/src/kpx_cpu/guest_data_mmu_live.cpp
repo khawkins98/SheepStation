@@ -2949,6 +2949,7 @@ bool native_execution_before_live(const nkdr::DataAccessRequest &request)
  * ======================================================================== */
 #if !defined(MACHINE_PROFILE_STANDALONE_TEST) || defined(NS_XLATE_ADAPTER_TEST)
 #include "guest_xlate.h"
+#include "guest_vec_route.h"
 #include "ns_contract_tripwire.h"   /* #2927 WP2: aperture rows */
 
 extern "C" {
@@ -3274,6 +3275,38 @@ extern "C" guest_xlate_status_t guest_xlate_data(uint32_t ea, uint32_t width, bo
 	if (out_pa)
 		*out_pa = pa;
 	return xlate_count_data(write, GUEST_XLATE_OK);
+}
+
+/* VPC installs its own page zero. The static alias belongs to Mac OS and
+ * must stay put for host users. Accept a different CPU frame only under an
+ * independently established foreign translation AND exception context.
+ * le_access already applied the address XOR and masked LE in the access
+ * MSR. Require the real executing CPU to corroborate that exact transition.
+ * A fresh, permission-checked PTE walk and the pointer the accessor will
+ * actually consume must agree with the grant. No BAT, aperture or stale hit. */
+extern "C" bool guest_xlate_foreign_low_matches(uint32_t pc, uint32_t ea, uint32_t width,
+                                                bool write, uint32_t msr, uint32_t pa, uint8_t *host)
+{
+	internal::GuestDataMmuCpuSnapshot cpu;
+	const NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	if (!s_xlate_ready || !host || !width || (ea & 0xfffu) + (uint64_t)width > 4096 ||
+	    (msr & 0x11u) != 0x10u || !id.foreign_active || !id.corroborated || !id.kernel_sdr1 ||
+	    !internal::guest_data_mmu_live_capture_cpu_snapshot(&cpu) || !cpu.owner_cookie ||
+	    !cpu.scope_serial || cpu.pc != pc || cpu.state.msr != (msr | 1u) ||
+	    !cpu.state.sdr1 || !cpu.sprg0 || ns_nk_identity_kernel_context(cpu.state.sdr1) ||
+	    ns_guest_vec::classify(cpu.state.sdr1, cpu.sprg0) != ns_guest_vec::Realm::Foreign)
+		return false;
+	paged_mmu_data_walk_t walk = {};
+	if (paged_mmu_walk_data(&cpu.state, ea, write, xlate_read_be32, nullptr, &walk) !=
+	        PAGED_MMU_DATA_RESOLVED_PTE || walk.pa != pa ||
+	    guest_xlate_served_host(ea, width, msr) != host)
+		return false;
+	static unsigned receipts;
+	if (receipts < 4)
+		fprintf(stderr, "[XLATE] FOREIGN-LE-LOW #%u pc=%08x ea=%08x pa=%08x width=%u "
+		        "write=%u sdr1=%08x sprg0=%08x pte_at=%08x\n", ++receipts, pc, ea, pa,
+		        width, unsigned(write), cpu.state.sdr1, cpu.sprg0, walk.pte1_address);
+	return true;
 }
 
 extern "C" uint8_t *guest_xlate_served_host(uint32_t ea, uint32_t width, uint32_t msr)

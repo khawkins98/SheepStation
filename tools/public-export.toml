@@ -302,13 +302,6 @@ reason = "Stale upstream-Linux 8.6 workload list; no inbound links"
 paths = ["SheepShaver/docs/AARCH64_JIT_GOLDEN_WORKLOADS.md"]
 
 [[exclude]]
-reason = "Real-G4 ppctester results (2.8 MB) and their provenance: no build target reads them yet; kept private"
-paths = [
-  "SheepShaver/src/kpx_cpu/src/test/ppc-testresults.dat.bz2",
-  "SheepShaver/src/kpx_cpu/src/test/RESULTS-FILE-PROVENANCE.md",
-]
-
-[[exclude]]
 reason = """Parked bounded PPC HVF experiments (decision doc already private). Their unit tests
 live inside each directory, so they leave with it; no Makefile target or workflow runs them."""
 paths = [

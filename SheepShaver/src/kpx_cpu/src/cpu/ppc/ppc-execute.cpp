@@ -78,6 +78,9 @@ extern "C" void ppc_2043_cdef_loaded_byte(uint32_t,uint32_t,uint32_t,
 #include "virt_clock.h"
 #include "exc_core.h"
 #include "exc_entry_plan.h"
+#include "ns_exc_ring_hook.h"   /* NS_EXC_RING applier hook (default off) */
+#include "sc_sprg3_route.h"    /* sc entry: [SPRG3+0x30] and the stub's r1/LR */
+#include "guest_vec_route.h"   /* foreign realm: enter the physical vector (NS_EXC_GUEST_VECTORS) */
 #include "wp4_ext_trial.h"
 #include "wp4_dec_frame.h"
 #include "wp4_context_return.h"
@@ -836,6 +839,38 @@ if (ns_stub_on()) {
 		}
 	}
 
+#ifdef SHEEPSHAVER
+	/* Foreign supervisor realm (guest_vec_route.h): a TAKEN tw/twi is a program
+	 * exception the foreign system handles through its own physical 0x700 stub. Ahead
+	 * of the NanoKernel trap arm below, whose pre-delivery hooks (ECB republish, the
+	 * program shim's page-coordinate patch, the trap latch) write kernel data, and
+	 * ahead of the opcode-harness exit so the fixture can test it. Bounded to the
+	 * NewWorld profile and to taken traps; untaken traps, other illegal words and every
+	 * Kernel-realm trap take exactly the paths below. */
+	if (MachineProfileIsNewWorld()) {
+		const uint32 g_primary = opcode >> 26;
+		const bool g_twi = (g_primary == 3);
+		const bool g_tw = (g_primary == 31 && ((opcode >> 1) & 0x3FF) == 4);
+		if ((g_twi || g_tw) && guest_vector_foreign()) {
+			const uint32 to = (opcode >> 21) & 0x1F;
+			const int32 a = (int32)gpr((opcode >> 16) & 0x1F);
+			const int32 b = g_twi ? (int32)(int16)(opcode & 0xFFFF)
+			                      : (int32)gpr((opcode >> 11) & 0x1F);
+			const bool taken = ((to & 0x10) && (a < b)) || ((to & 0x08) && (a > b)) ||
+			                   ((to & 0x04) && (a == b)) ||
+			                   ((to & 0x02) && ((uint32)a < (uint32)b)) ||
+			                   ((to & 0x01) && ((uint32)a > (uint32)b));
+			if (taken) {
+				ExcEntryTable none = {};
+				guest_vector_enter(ns_guest_vec::kProgram,
+				                   ExcEnter(pc(), regs().msr, EXC_PROGRAM, &none),
+				                   "program_trap");
+				return;   /* PC set absolutely: no increment_pc */
+			}
+		}
+	}
+#endif
+
 	/* In opcode test mode, illegal instruction = clean exit (single or batch) */
 	static const char *s_test_hex = getenv("NS_TEST_HEX");
 	static const char *s_test_hex_file = getenv("NS_TEST_HEX_FILE");
@@ -1575,6 +1610,17 @@ bool powerpc_cpu::wp4_program_exception(uint32 opcode, int cause_index)
 		s.refused_scope[cause]++;
 		return false;
 	}
+	/* Foreign supervisor realm (guest_vec_route.h): its own physical 0x700 stub, with
+	 * the same cause bits; none of the NanoKernel pre-delivery hooks below run. */
+	if (guest_vector_foreign()) {
+		ExcEntryTable none = {};
+		guest_vector_enter(ns_guest_vec::kProgram,
+		                   ns_wp4_program_with_cause(ExcEnter(pc(), regs().msr, EXC_PROGRAM, &none),
+		                                             cause),
+		                   "program_wp4");
+		s.delivered[cause]++;
+		return true;
+	}
 	ns_nk_republish_ecb_live(regs().sdr1);
 	ns_m18_heavy_resume_redirect(regs().sdr1, pc());
 	ns_diag_seed_dispatch_live(regs().sdr1);
@@ -1613,6 +1659,14 @@ bool powerpc_cpu::deliver_g3_altivec_program_exception(uint32 opcode)
 {
 	if (!NkSupervisorEnabled())
 		return false;
+	if (guest_vector_foreign()) {   /* foreign realm: its own 0x700 stub (guest_vec_route.h) */
+		ExcEntryTable none = {};
+		guest_vector_enter(ns_guest_vec::kProgram,
+		                   ns_wp4_program_with_cause(ExcEnter(pc(), regs().msr, EXC_PROGRAM, &none),
+		                                             NS_WP4_PROGRAM_ILLEGAL),
+		                   "program_g3_altivec");
+		return true;
+	}
 	ns_nk_republish_ecb_live(regs().sdr1);
 	ns_m18_heavy_resume_redirect(regs().sdr1, pc());
 	ns_diag_seed_dispatch_live(regs().sdr1);
@@ -1648,21 +1702,6 @@ bool powerpc_cpu::deliver_g3_altivec_program_exception(uint32 opcode)
 void powerpc_cpu::execute_nop(uint32 opcode)
 {
 	increment_pc(4);
-}
-
-/**
- *  Floating-point rounding modes conversion
- **/
-
-static inline int ppc_to_native_rounding_mode(int round)
-{
-	switch (round) {
-	case 0: return FE_TONEAREST;
-	case 1: return FE_TOWARDZERO;
-	case 2: return FE_UPWARD;
-	case 3: return FE_DOWNWARD;
-	}
-	return FE_TONEAREST;
 }
 
 /**
@@ -7640,7 +7679,7 @@ extern "C" uint64_t ns_s1_jit_sites_refused __attribute__((weak));
 extern "C" uint64_t ns_s1_jit_chain_suppressed __attribute__((weak));
 enum { NS_S1_VERIFY_MS = 2000 };
 static struct {
-	uint64_t verifies, not_ready, first_pass_ms, last_ms, polls;
+	uint64_t verifies, not_ready, first_pass_ms, last_ms, polls, foreign_deferred;
 	s1::VerifyReport first, last;
 	uint32_t f20[3], f20_now[3], f20_bad[3];
 	int f20_have;
@@ -7772,19 +7811,36 @@ static s1::VerifyReport ns_s1_verify_range(const s1::LowMapProbe &p, uint32_t li
 	}
 	return r;
 }
-static void ns_s1_verify_now(bool at_exit)
+static void ns_s1_verify_now(bool at_exit, uint64_t now)
 {
-	if (!PagedMmuEnabled() || pml_live_get_sdr1() == 0) { ++s_s1.not_ready; return; }
 	paged_mmu_arch_state_t st;
-	if (!pml_live_try_arch_state(&st) || st.sdr1 == 0) { ++s_s1.not_ready; return; }
+	const bool ready = PagedMmuEnabled() && pml_live_get_sdr1() != 0 &&
+	                   pml_live_try_arch_state(&st) && st.sdr1 != 0;
+	/* The static alias belongs to Mac OS. A FlatPageList descriptor may
+	 * index the kernel HTAB, while both the live HTAB and the SR/BATs now
+	 * belong to another supervisor. Leave the deadline due so the first
+	 * kernel poll rechecks both sources. Do not count a deferral as a pass. */
+	if (ready && !ns_nk_identity_kernel_context(st.sdr1)) {
+		++s_s1.foreign_deferred;
+		if (s_s1.foreign_deferred <= 4 || at_exit)
+			fprintf(stderr, "[S1-LOWMEM] VERIFY deferred live_sdr1=%08x kernel_sdr1=%08x "
+			        "at_exit=%u count=%llu\n", st.sdr1, ns_nk_kdp_identity_state().kernel_sdr1,
+			        unsigned(at_exit), (unsigned long long)s_s1.foreign_deferred);
+		if (at_exit)
+			s_s1.last.result = s1::VERIFY_NOT_READY;
+		return;
+	}
+	if (!at_exit)
+		s_s1.last_ms = now ? now : 1;
+	if (!ready) { ++s_s1.not_ready; return; }
 	s1::LowMapProbe probe = { ns_s1_pl_cb, ns_s1_xl_cb, &st };
 	const s1::VerifyReport r = ns_s1_verify_range(probe, ns_xlate_static_low_end);
 	++s_s1.verifies;
 	s_s1.last = r;
 	if (r.result == s1::VERIFY_NOT_READY) { ++s_s1.not_ready; return; }
 	if (s1::verify_fail_stops(r.result)) {
-		fprintf(stderr, "[S1-LOWMEM] VERIFY %s page=%08x frame=%08x src=%d after %u pages\n",
-		        s1::verify_name(r.result), r.bad_page, r.bad_frame, r.bad_src, r.pages);
+		fprintf(stderr, "[S1-LOWMEM] VERIFY %s page=%08x frame=%08x src=%d after %u pages sdr1=%08x\n",
+		        s1::verify_name(r.result), r.bad_page, r.bad_frame, r.bad_src, r.pages, st.sdr1);
 		if (at_exit)
 			return;   /* reported by the exit report; never abort from an exit handler */
 		ns_s1_fail_stop("low-map-moved");
@@ -7860,8 +7916,7 @@ extern "C" void ns_s1_periodic(void)
 	const uint64_t now = ns_dsi_band_now_ms();
 	if (s_s1.last_ms && now - s_s1.last_ms < NS_S1_VERIFY_MS)
 		return;
-	s_s1.last_ms = now ? now : 1;
-	ns_s1_verify_now(false);
+	ns_s1_verify_now(false, now);
 }
 /* The 0x284c fetch witness (XLM_EXEC_RETURN_OPCODE), from the F-line bridge's
  * authenticated M68K_EXEC_RETURN arm (sheepshaver_glue.cpp try_fline_emulop_bridge). */
@@ -7904,7 +7959,7 @@ static void ns_s1_report(void)
 	 * NATMEM+0xf20 after release, which turned an authentic shutdown into exit 139. */
 	const bool mem_gone = ns_m18_guest_mem_is_gone();
 	if (ns_s1_low_armed && !mem_gone)
-		ns_s1_verify_now(true);
+		ns_s1_verify_now(true, 0);
 	fprintf(stderr, "[S1-LOWMEM] REPORT activation{active=%d t_ms=%llu tries=%llu heavy_resume_calls=%llu requested=%d}\n",
 	        ns_s1_low_armed ? 1 : 0, (unsigned long long)s_s1_active_ms, (unsigned long long)s_s1_act_tries,
 	        (unsigned long long)s_s1_resume_calls, ns_s1_requested ? 1 : 0);
@@ -8057,6 +8112,33 @@ extern "C" void ns_xlate_fail_stop(const char *why)
 	abort();
 }
 
+/* A late reconciliation (nk_kdp_identity.h) moves the identity KDP outside the
+ * SDR1 write that the handler below guards, so the same two consequences must
+ * follow here: an armed Stage 6 EDP frame cannot be retargeted (stop, exactly as
+ * for a relocation seen at the write), and the KDP/InfoRecord alias follows the
+ * new KDP under the handler's own range check.  Called from every seam that can
+ * promote (the SDR1 handler, the DEC delivery seam); the ISI/DSI units only set
+ * late_pending and leave this to the next of those seams. */
+extern "C" void ns_nk_identity_apply_late_relocation(void)
+{
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	if (__builtin_expect(!id.late_pending, 1))
+		return;
+	id.late_pending = 0;
+	const uint32_t new_kdp = ns_nk_live_kdp_base(id.kernel_sdr1);
+	if (ns_wp3_edp_one_page() && ns_edp_redirect_live_edp != 0 &&
+	    new_kdp + 0x1000u != ns_edp_redirect_live_edp)
+		ns_xlate_fail_stop("wp3-edp-live-frame-changed");
+	if (ns_kdp_inforec_alias_live_kdp != 0) {
+		ns_kdp_inforec_alias_live_kdp =
+			(new_kdp != 0 && new_kdp != (uint32_t)KernelDataAddr &&
+			 new_kdp >= RAMBase + 0x1000u &&
+			 (uint64_t)new_kdp + 0x1000u <= (uint64_t)RAMBase + (uint64_t)RAMSize)
+			? new_kdp : 0u;
+		ns_xlate_edp_route_changed();
+	}
+}
+
 extern "C" void ns_xlate_register_report(void)
 {
 	static bool registered;
@@ -8151,6 +8233,22 @@ extern "C" uint64_t ns_xlate_pre_sdr1_defer_count(void)
  * (0x0fdfxxxx) keep flat host backing.  Once StartVM grows VMLogicalPages past usable_pages,
  * admission closes cleanly so BAT/HTAB mappings and kDsiNoTranslation VM demand-paging faults
  * both work through [0x0fa22000, 0x10000000). */
+/* Bounded receipt (first 8, then powers of two) for a Mac OS-specific host
+ * surface serving while a FOREIGN SDR1 is current (nk_kdp_identity.h): the
+ * eager forge-kdp-edp aperture and the upper-RAM fallback both encode Mac OS
+ * layout, not the foreign context's map.  Observation only; scoping these
+ * surfaces to the kernel context is follow-up work.  Blind to JIT accesses that
+ * hit an already-cached host page (they never reach these C paths). */
+static void ns_xlate_foreign_flat_note(const char *what, uint32_t ea, uint32_t sdr1)
+{
+	static uint64_t s_n = 0;
+	const uint64_t n = ++s_n;
+	if (ns_nk_identity_receipt_due(n))
+		fprintf(stderr, "[NK-KDP] FOREIGN-FLAT #%llu what=%s ea=%08x sdr1=%08x identity_kdp=%08x "
+		        "-- Mac OS host surface served under a foreign SDR1\n",
+		        (unsigned long long)n, what, ea, sdr1, ns_nk_kdp_identity_state().kdp);
+}
+
 static bool ns_xlate_upper_ram_fallback_admit(void *opaque, uint32_t ea)
 {
 	const bool is_handoff = opaque != NULL;
@@ -8180,6 +8278,8 @@ static bool ns_xlate_upper_ram_fallback_admit(void *opaque, uint32_t ea)
 		        s_refuse_logged, is_handoff ? "fw-handoff" : "nk-private",
 		        ea, kdp, entries, usable_pages);
 	}
+	if (admit && __builtin_expect(!ns_nk_identity_kernel_context(sdr1), 0))
+		ns_xlate_foreign_flat_note("upper-ram-fallback", ea, sdr1);
 	return admit;
 }
 
@@ -8382,11 +8482,14 @@ static inline void ns_xlate_low_note(uint32 ea, uint32 pa, const char *lane)
  * the answer is per access (no caching), and it races the guest exactly as a flat access
  * would.  Returns the physical address to serve. */
 extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa);
+static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identified_reader);
 extern "C" uint32_t ns_xlate_host_tail(uint32_t addr, void *caller)
 {
 	++s_xl.host_tail;
 	uint32_t pa = 0;
-	const int r = ns_xlate_host_thread_pa(addr, &pa);
+	/* Generic accessor: not an identified host reader, so a CPU-thread caller keeps
+	 * the live map under a foreign SDR1 (see ns_xlate_resolve_mac_logical). */
+	const int r = ns_xlate_resolve_mac_logical(addr, &pa, false);
 	static unsigned printed;
 	if (r != 1 || printed < 8) {
 		++printed;
@@ -8437,21 +8540,37 @@ extern "C" void ns_xlate_hle_scope_resume(uint32_t prev)
  * install.  Same KDP fields the census reads (ns_fl_pagelist_lookup), plus the 68040
  * descriptor's write-protect bit (M68pdWriteProtect, 0x4; VMInit sets it on its own page
  * array, I1151-EXTERNAL-VM-RESEARCH.md). */
-static guest_tlb_page_list_status_t ns_xlate_page_list_cb(void *, uint32_t ea,
-                                                          uint32_t *out_frame,
-                                                          bool *out_writable)
+/* Bounded receipt for an HLE FlatPageList consult refused under a foreign SDR1
+ * (nk_kdp_identity.h): first 8, then powers of two. */
+static void ns_xlate_hle_foreign_refusal_note(const char *what, uint32_t sdr1)
+{
+	static uint64_t s_n = 0;
+	const uint64_t n = ++s_n;
+	if (ns_nk_identity_receipt_due(n))
+		fprintf(stderr, "[NK-KDP] HLE-REFUSED #%llu what=%s sdr1=%08x identity_kdp=%08x "
+		        "-- FlatPageList is not consulted outside the kernel's translation context\n",
+		        (unsigned long long)n, what, sdr1, ns_nk_kdp_identity_state().kdp);
+}
+/* Decode Mac OS's FlatPageList row for logical `ea` against the HTAB that `sdr1`
+ * names.  Callers choose the SDR1: the live one in the kernel's own context, or
+ * the NanoKernel identity's kernel SDR1 for host-side readers under a foreign
+ * SDR1 (ns_xlate_host_thread_pa).  Reads are physical; no SR is consulted. */
+static guest_tlb_page_list_status_t ns_xlate_page_list_decode(uint32_t sdr1, uint32_t kdp,
+                                                              uint32_t ea,
+                                                              uint32_t *out_frame,
+                                                              bool *out_writable)
 {
 	*out_frame = 0;
 	*out_writable = false;
-	const uint32_t sdr1 = pml_live_get_sdr1();
-	if (!sdr1)
-		return GUEST_TLB_PAGE_LIST_FAILURE;
 	const uint32_t htaborg = sdr1 & 0xffff0000u;
 	const uint32_t htab_bytes = ((sdr1 & 0x1ffu) + 1u) << 16;
-	const uint32_t kdp = ns_nk_live_kdp_base(sdr1);
+	const uint64_t ram_top = (uint64_t)RAMBase + RAMSize;
+	/* Physical KDP fields must fit before the first read, even if a
+	 * restored or just-relocated map has not been used by the CPU yet. */
+	if (kdp < RAMBase || (uint64_t)kdp + 0x6b4u > ram_top)
+		return GUEST_TLB_PAGE_LIST_FAILURE;
 	const uint32_t entries = vm_phys_read_memory_4(kdp + 0x6a8u);
 	const uint32_t flat = vm_phys_read_memory_4(kdp + 0x6b0u);
-	const uint64_t ram_top = (uint64_t)RAMBase + RAMSize;
 	if (!flat || (flat & 3u) || flat < RAMBase ||
 	    (uint64_t)flat + (uint64_t)entries * 4u > ram_top || (ea >> 12) >= entries)
 		return GUEST_TLB_PAGE_LIST_FAILURE;
@@ -8465,6 +8584,25 @@ static guest_tlb_page_list_status_t ns_xlate_page_list_cb(void *, uint32_t ea,
 	*out_frame = frame;
 	*out_writable = (desc & 0x4u) == 0;
 	return GUEST_TLB_PAGE_LIST_RESIDENT;
+}
+static guest_tlb_page_list_status_t ns_xlate_page_list_cb(void *, uint32_t ea,
+                                                          uint32_t *out_frame,
+                                                          bool *out_writable)
+{
+	*out_frame = 0;
+	*out_writable = false;
+	const uint32_t sdr1 = pml_live_get_sdr1();
+	if (!sdr1)
+		return GUEST_TLB_PAGE_LIST_FAILURE;
+	/* The FlatPageList is Mac OS's map for the KERNEL's HTAB; pairing it with a
+	 * foreign HTAB would decode Mac descriptor indices against someone else's
+	 * PTEGs.  Refuse (the HLE caller counts hle_refused) rather than act. */
+	if (!ns_nk_identity_kernel_context(sdr1)) {
+		ns_xlate_hle_foreign_refusal_note("page-list", sdr1);
+		return GUEST_TLB_PAGE_LIST_FAILURE;
+	}
+	return ns_xlate_page_list_decode(sdr1, ns_nk_live_kdp_base(sdr1), ea, out_frame,
+	                                 out_writable);
 }
 /* #2871 Stage 4: live adapter entry points in guest_data_mmu_live.cpp for FlatPageList
  * write-side dirtying (S5) and PA->EA reverse-indexed icbi cross-alias invalidation. */
@@ -8485,6 +8623,12 @@ static bool ns_xlate_flat_page_list_info_cb(void *, guest_tlb_flat_page_list_t *
 	const uint32_t sdr1 = pml_live_get_sdr1();
 	if (!sdr1)
 		return false;
+	/* Write-side dirtying CASes PTEs in the CURRENT HTAB using Mac OS descriptor
+	 * indices: only valid in the kernel's own translation context. */
+	if (!ns_nk_identity_kernel_context(sdr1)) {
+		ns_xlate_hle_foreign_refusal_note("flat-page-list", sdr1);
+		return false;
+	}
 	const uint32_t htaborg = sdr1 & 0xffff0000u;
 	const uint32_t htab_bytes = ((sdr1 & 0x1ffu) + 1u) << 16;
 	const uint32_t kdp = ns_nk_live_kdp_base(sdr1);
@@ -8517,22 +8661,111 @@ static bool ns_xlate_flat_page_list_info_cb(void *, guest_tlb_flat_page_list_t *
  * address; -1 = armed but not resident / not decodable (treat as unreadable).
  * Limits: VM-off FlatPageList mapping only -- BAT-mapped or HTAB-only logical ranges are not
  * resolved (answer -1), and the read races the guest exactly as the flat read did. */
-extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)
+/* Host-side Mac OS resolution under a FOREIGN SDR1 (nk_kdp_identity.h).
+ * WHY (technical).  Host readers (ReadMacInt32 callers, the [APP]/Ticks pollers,
+ * RPC, disk-repair) name Mac OS LOGICAL addresses whatever context the CPU is in.
+ * When supervisor code such as Virtual PC 6.1 has its own SDR1 and segment
+ * registers loaded, the live map is the foreign one: the FlatPageList consult is
+ * refused and the architectural walk would use the foreign SRs/HTAB, so the first
+ * host poll during the excursion fail-stopped (host-access-to-alias-tail, vpc12
+ * stop #2 at 000688d0 -- SUSPECTED as a live need: it came during the fatal dumps
+ * after stop #1).  So, for genuinely HOST-SIDE callers, decode Mac OS's FlatPageList
+ * against the identity's KERNEL SDR1.  Host-side means: (a) a thread that is not
+ * inside powerpc_cpu::execute (ns_cpu_execution_tls_active() false: the tick/60 Hz,
+ * RPC, disk-repair and redraw threads), or (b) an explicitly identified host reader
+ * on any thread: the direct callers of ns_xlate_host_thread_pa (RPC, ui_introspect,
+ * disk-repair).  The generic vm.hpp alias-tail path (ns_xlate_host_tail) running ON
+ * the CPU thread with no DR=1 scope -- DR=0 handlers, nested-execute suspension,
+ * exception/delivery code -- acts for the current (foreign) context, whose
+ * addresses are physical or foreign-logical, so it keeps the live behaviour
+ * (refusal / live walk / fail-stop) and prints [NK-KDP] HOST-LIVE-KEPT.  The page list needs no segment registers;
+ * the kernel's SRs are not saved anywhere SheepStation can read, so the SR-based
+ * architectural walk is skipped under a foreign SDR1 (BAT- or HTAB-only Mac ranges
+ * then stay unresolved, -1, as a non-resident page always did).
+ * Scope: only Mac OS logical addresses that reach this resolver -- the S1a alias
+ * tail [0x3000, 0x00c00000) through vm.hpp, and the direct callers above.  Host
+ * reads at or above 0x00c00000 still go through pml_live_consult_ea, i.e. the live
+ * (foreign) map.  Inside a DR=1 handler on the CPU thread the access belongs to the
+ * trapping context and keeps the live behaviour. Pin the published pair even when the
+ * first sample looks like the kernel. A context switch before fallback must
+ * never redirect a Mac read to a foreign architectural walk. */
+extern "C" bool ns_cpu_execution_tls_active(void);   /* ppc-cpu.cpp */
+/* Harness only (NS_TEST_FOREIGN_LOWFETCH=cpu-scope0): make the calling thread
+ * classify as the CPU thread outside any DR=1 scope. */
+extern "C" { thread_local int ns_xlate_test_cpu_thread_override = 0; }
+enum NsXlHostClass { NS_XL_HOST_KERNEL_CONTEXT = 0, NS_XL_HOST_THREAD, NS_XL_HOST_CPU_READER,
+                     NS_XL_HOST_CPU_DR1, NS_XL_HOST_CPU_SCOPE0 };
+static const char *const k_xl_host_class_name[] = {
+	"kernel-context", "host-thread", "cpu-identified-reader", "cpu-dr1-handler", "cpu-scope0" };
+static uint64_t s_xl_host_kernel_resolves[5], s_xl_host_live_kept[5];
+static NsXlHostClass ns_xlate_host_classify(bool identified_reader, NsNkKernelMap id)
+{
+	const uint32_t live = pml_live_get_sdr1();
+	if (!live || !id.kdp || ns_nk_kdp_derive(live) == id.kdp)
+		return NS_XL_HOST_KERNEL_CONTEXT;
+	const bool cpu = ns_xlate_test_cpu_thread_override != 0 || ns_cpu_execution_tls_active() ||
+	                 (ns_xlate_hle_scope != 0 && pthread_equal(pthread_self(), s_xl_hle_thread));
+	if (!cpu)
+		return NS_XL_HOST_THREAD;
+	if (ns_xlate_hle_scope != 0 && pthread_equal(pthread_self(), s_xl_hle_thread))
+		return NS_XL_HOST_CPU_DR1;
+	return identified_reader ? NS_XL_HOST_CPU_READER : NS_XL_HOST_CPU_SCOPE0;
+}
+static void ns_xlate_host_kernel_note(NsXlHostClass c, uint32_t ea, uint32_t pa, int r,
+                                      uint32_t kernel_sdr1)
+{
+	const uint64_t n = __atomic_add_fetch(&s_xl_host_kernel_resolves[c], 1, __ATOMIC_RELAXED);
+	if (ns_nk_identity_receipt_due(n))
+		fprintf(stderr, "[NK-KDP] HOST-KERNEL-RESOLVE thread=%s #%llu ea=%08x resolve=%d pa=%08x "
+		        "kernel_sdr1=%08x live_sdr1=%08x -- host read resolved in the kernel's "
+		        "context under a foreign SDR1\n", k_xl_host_class_name[c],
+		        (unsigned long long)n, ea, r, pa, kernel_sdr1, pml_live_get_sdr1());
+}
+static void ns_xlate_host_live_note(NsXlHostClass c, uint32_t ea)
+{
+	const uint64_t n = __atomic_add_fetch(&s_xl_host_live_kept[c], 1, __ATOMIC_RELAXED);
+	if (ns_nk_identity_receipt_due(n))
+		fprintf(stderr, "[NK-KDP] HOST-LIVE-KEPT thread=%s #%llu ea=%08x live_sdr1=%08x -- "
+		        "CPU-thread access under a foreign SDR1 keeps the live map\n",
+		        k_xl_host_class_name[c], (unsigned long long)n, ea, pml_live_get_sdr1());
+}
+static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identified_reader)
 {
 	if (!ns_xlate_armed || ea < 0x3000u)
 		return 0;
 	uint32_t frame = 0;
 	bool writable = false;
-	if (ns_xlate_page_list_cb(NULL, ea, &frame, &writable) == GUEST_TLB_PAGE_LIST_RESIDENT) {
+	const NsNkKernelMap id = ns_nk_read_kernel(ns_nk_kdp_identity_state());
+	const NsXlHostClass c = ns_xlate_host_classify(identified_reader, id);
+	const bool foreign_reader = c == NS_XL_HOST_THREAD || c == NS_XL_HOST_CPU_READER;
+	/* A snapshot taken inside a foreign context may identify the kernel
+	 * without its HTAB. Never borrow the guest supervisor's map for Mac reads. */
+	if (id.kdp && !id.kernel_sdr1 && (foreign_reader || c == NS_XL_HOST_KERNEL_CONTEXT))
+		return -1;
+	const bool pinned = id.kernel_sdr1 && id.kdp &&
+	                    (foreign_reader || c == NS_XL_HOST_KERNEL_CONTEXT);
+	if (c == NS_XL_HOST_CPU_SCOPE0)
+		ns_xlate_host_live_note(c, ea);
+	auto lookup = [&](uint32_t addr, uint32_t *out, bool *w) {
+		return pinned ? ns_xlate_page_list_decode(id.kernel_sdr1, id.kdp, addr, out, w)
+		              : ns_xlate_page_list_cb(NULL, addr, out, w);
+	};
+	if (lookup(ea, &frame, &writable) == GUEST_TLB_PAGE_LIST_RESIDENT) {
 		*pa = (frame & 0xfffff000u) | (ea & 0xfffu);
-		if ((uint64_t)*pa >= (uint64_t)RAMBase + RAMSize || *pa < RAMBase)
-			return -1;
-		return 1;
+		const bool valid = *pa >= RAMBase && (uint64_t)*pa < (uint64_t)RAMBase + RAMSize;
+		if (pinned && foreign_reader)
+			ns_xlate_host_kernel_note(c, ea, valid ? *pa : 0u, valid ? 1 : -1, id.kernel_sdr1);
+		return valid ? 1 : -1;
+	}
+	if (pinned && foreign_reader) {
+		ns_xlate_host_kernel_note(c, ea, 0, -1, id.kernel_sdr1);
+		return -1;
 	}
 	/* During VMInit's FlatPageList handoff (or for BAT/HTAB-only mappings), the live
 	 * architectural DR=1 BAT/SR/HTAB walk still holds the guest's active translation. */
 	paged_mmu_arch_state_t st;
-	if (PagedMmuEnabled() && pml_live_try_arch_state(&st) && st.sdr1 != 0) {
+	if (PagedMmuEnabled() && pml_live_try_arch_state(&st) && st.sdr1 != 0 &&
+	    (!pinned || id.accepts(st.sdr1))) {
 		uint32_t arch_pa = 0;
 		if (paged_mmu_translate(st.sr, st.bat, st.sdr1, ea, 1u, &arch_pa) &&
 		    arch_pa >= RAMBase && (uint64_t)arch_pa < (uint64_t)RAMBase + RAMSize) {
@@ -8549,7 +8782,7 @@ extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)
 	if (ns_s1_low_armed != 0 && ea < s1::SHIFT_END) {
 		uint32_t p0_frame = 0;
 		bool p0_w = false;
-		if (ns_xlate_page_list_cb(NULL, 0u, &p0_frame, &p0_w) == GUEST_TLB_PAGE_LIST_NONRESIDENT) {
+		if (lookup(0u, &p0_frame, &p0_w) == GUEST_TLB_PAGE_LIST_NONRESIDENT) {
 			static unsigned s_handoff_logged = 0;
 			if (s_handoff_logged < 8u) {
 				++s_handoff_logged;
@@ -8562,6 +8795,12 @@ extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)
 		}
 	}
 	return -1;
+}
+/* The direct host readers (RPC, ui_introspect, disk-repair) are identified host-side
+ * callers; the vm.hpp tail path classifies by thread (ns_xlate_host_tail). */
+extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)
+{
+	return ns_xlate_resolve_mac_logical(ea, pa, true);
 }
 /* vm.hpp vm_do_get_real_address_intent, while ns_xlate_hle_scope is set.
  *
@@ -8821,8 +9060,15 @@ static uint8 *ns_xlate_served(uint32 instruction_pc, uint32 msr, uint32 ea, uint
 		return host;
 	if (guest_xlate_is_aperture(ea) || guest_xlate_is_fallback_admitted(ea) ||
 	    MMIOApertureSpanInRange(ea, width) ||
-	    (mmio_bus_active && MMIOBusSpanIntersects(ea, width)))
+	    (mmio_bus_active && MMIOBusSpanIntersects(ea, width))) {
+		/* forge-kdp-edp is registered eagerly at [0x68ff0000, +64 KiB). */
+		if (__builtin_expect((ea - 0x68ff0000u) < 0x00010000u, 0)) {
+			const uint32_t cur_sdr1 = pml_live_get_sdr1();
+			if (!ns_nk_identity_kernel_context(cur_sdr1))
+				ns_xlate_foreign_flat_note("forge-kdp-edp", ea, cur_sdr1);
+		}
 		return NULL;
+	}
 	fprintf(stderr, "[XLATE] served-without-grant pc=%08x msr=%08x ea=%08x width=%u\n",
 	        instruction_pc, msr, ea, width);
 	ns_xlate_fail_stop("served-without-grant");
@@ -10671,9 +10917,16 @@ static inline int ns_xlate_data_check(uint32 instruction_pc, uint32 msr, uint32 
 		guest_xlate_data(ea, width, write, msr, &host, &pa, &fault_bits);
 	if (xs == GUEST_XLATE_APERTURE)
 		return -1;
-	if (xs == GUEST_XLATE_OK)
-		ns_xlate_low_note(ea, pa, "interp-data");
-	else {
+	if (xs == GUEST_XLATE_OK) {
+		/* Only the interpreter data grant may name a foreign LE page.
+		 * Keep the host alias, fetch and JIT checks unchanged. */
+		const bool active = ns_s1_low_armed != 0;
+		if (__builtin_expect((!active || ea < ns_xlate_static_low_end) &&
+		                     !s1::xlate_low_consistent(ea, pa, active), 0) &&
+		    !(active && guest_xlate_foreign_low_matches(instruction_pc, ea, width,
+		                                                 write, msr, pa, host)))
+			ns_xlate_low_disagree(ea, pa, "interp-data");
+	} else {
 		/* Bounded receipt: the first 32 accesses XLATE did not serve, each of which goes
 		 * to the canonical transaction (normally the guest's DSI).  Round 2 of the PR1
 		 * acceptance (#1621) stalled in the NK right after 8 such faults with no record of
@@ -10697,6 +10950,12 @@ static inline int ns_xlate_data_check(uint32 instruction_pc, uint32 msr, uint32 
 	return xs == GUEST_XLATE_OK ? 0 : 1;
 }
 
+#ifdef SHEEPSHAVER
+static void ppc_le_stray_data_access(uint32 instruction_pc, uint32 msr, uint32 ea,
+                                     uint32 width);   /* ppc-le-mode.inc */
+static void ppc_le_edge_note(uint32 old_msr, uint32 new_msr, const char *caller,
+                             uint32 pc);              /* ppc-le-mode.inc */
+#endif
 static inline bool ppc_data_needs_canonical_dr1(powerpc_registers *access_owner, uint32 instruction_pc,
 	                                            uint32 msr, uint32 ea,
 	                                            uint32 width,
@@ -10705,6 +10964,12 @@ static inline bool ppc_data_needs_canonical_dr1(powerpc_registers *access_owner,
 	                                            uint32 opcode = 0)
 {
 #ifdef SHEEPSHAVER
+	/* PPC-LE: every interpreter load/store reaches this entry. With MSR[LE]=1 the only
+	 * admitted caller is the LE model (ppc-le-mode.inc), which has already munged the
+	 * EA and passes LE masked; anything else here would be a silent big-endian access
+	 * of LE data, so under NS_PPC_LE_MODEL=munge it stops. One bit test when LE=0. */
+	if (__builtin_expect((msr & 1u) != 0, 0))
+		ppc_le_stray_data_access(instruction_pc, msr, ea, width);
 	ns_edp_stage6_guard_span(ea, width);
 #endif
 	// Native physical ownership precedes both EA-MMIO and VM-publication
@@ -11889,8 +12154,11 @@ extern "C" void ns_vm_fault_instruments_arm(void)
 static ExcEntryPlan dsi_exception_entry_plan(
 	const newsheep::nkdr::internal::GuestDsiLiveDeliveryPlan &plan)
 {
-	auto entry = ExcEntryPlan::with_sprg_save(
-		{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}, plan.sprg1(), plan.sprg2());
+	/* Foreign realm (guest_vec_route.h): physical 0x300, whose stub saves r1/LR itself. */
+	auto entry = plan.guest_vector()
+		? ExcEntryPlan({plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()})
+		: ExcEntryPlan::with_sprg_save(
+			{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}, plan.sprg1(), plan.sprg2());
 	entry.writes |= ExcEntryPlan::WriteDarDsisr;
 	entry.dar = plan.dar();
 	entry.dsisr = plan.dsisr();
@@ -13659,6 +13927,15 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 			const char *e = getenv("NS_EXC_SC");
 			return e && e[0] == 'l';  /* "legacy" prefix */
 		}();
+		/* A foreign sc belongs to the installed physical stub. Looking up
+		 * the kernel slot first would bypass validation of that stub and
+		 * pre-save the registers that the guest itself must save. */
+		if (__builtin_expect(guest_vector_foreign(), 0)) {
+			ExcEntryTable table = {};
+			table.syscall_entry = ns_guest_vec::kSc;
+			guest_vector_enter(ns_guest_vec::kSc, ExcEnter(pc(), regs().msr, EXC_SC, &table), "sc");
+			return;
+		}
 		/* NS_M18 S3-impl T4 (Operation NewSheep): under the master gate the real NK
 		 * SC vector (0x50314ac0, NK-published [KDP+0x390]) OWNS sc. Resolve it LIVE
 		 * (never the forged g_exc_entry_table.syscall_entry — that field is NULLED by
@@ -13672,6 +13949,14 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 			const uint32 syscall_pc = pc();
 			ExcTransition tnk = SheepExcSyscallVectorNk(pc(), regs().msr,
 			                        ns_nk_live_kdp_base(regs().sdr1));   /* S3 A1: live KDP */
+			/* The real 0xC00 stub enters [SPRG3+0x30]; [KDP+0x390] is only the System
+			 * table's copy of that slot, so a guest that hooks sc in the CURRENT table
+			 * (suspected: Virtual PC's 'AltR' calls) was bypassed. Default ON
+			 * (sc_sprg3_route.h); NS_EXC_SC_VIA_SPRG3=0, or a slot that does not resolve,
+			 * keeps the KDP+0x390 route with today's register contract. */
+			bool sc_via_sprg3 = false;
+			tnk = SheepExcSyscallRouteSprg3(pc(), regs().msr, sprg_reg(3), gpr(0), tnk,
+			                                &sc_via_sprg3);
 			if (tnk.pc == EXC_PC_UNRESOLVED) {
 				fprintf(stderr, "[EXC-NK] FATAL: sc at pc=%08x but KDP+0x390 (NK SC "
 				        "vector) unresolved — the NK install has not run (pre-S2b "
@@ -13681,8 +13966,16 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 			}
 			const uint32 caller_r1 = gpr(1), caller_lr = lr();
 			SheepExcSyscallShim(caller_r1, caller_lr, gpr(0), tnk.pc);
-			apply_exception_entry(ExcEntryPlan::with_sprg_save(tnk, caller_r1, caller_lr),
-			                      "HOST_SC", "sc_tnk");
+			ExcEntryPlan sc_plan = ExcEntryPlan::with_sprg_save(tnk, caller_r1, caller_lr);
+			if (sc_via_sprg3) {
+				/* What the stub leaves on entry: `lwz r1,0x30(r1)` makes r1 the handler and
+				 * `blrl` makes LR the word after it (sc_sprg3_route.h kStubReturn). The
+				 * KDP+0x390 route keeps the caller's r1/LR, as it always has. */
+				sc_plan.writes |= ExcEntryPlan::WriteStubR1Lr;
+				sc_plan.r1 = tnk.pc;
+				sc_plan.lr = ns_sc_sprg3::kStubReturn;
+			}
+			apply_exception_entry(sc_plan, "HOST_SC", "sc_tnk");
 			ns_nk_copy_access::syscall_applied(regs_ptr(), syscall_pc, opcode);
 			return;  /* NO increment_pc — PC set absolutely; sc-as-illegal retired */
 		}
@@ -14212,6 +14505,9 @@ void powerpc_cpu::apply_exception_entry(const ExcEntryPlan &plan, const char *sr
                                         const char *srr_site)
 {
 #ifdef SHEEPSHAVER
+	// NS_EXC_RING (default off, observation only): record the frame before any register
+	// write so msr_before is the interrupted MSR. Unset: one cached compare.
+	NS_EXC_RING_APPLY(regs(), plan, srr_kind, srr_site);
     // Any competing entry invalidates the one-use permit before register writes.
     if(wp4_program_witness::active.load())
         wp4_program_witness::core().applying(plan,wp4_program_witness::observation_identity(regs_ptr()));
@@ -14256,6 +14552,31 @@ void powerpc_cpu::apply_exception_entry(const ExcEntryPlan &plan, const char *sr
 	// During MSR publication observers still see the interrupted PC. Publish
 	// the handler only once the full register frame is ready for dispatch.
 	pc() = plan.entry.pc;
+}
+#endif
+
+#ifdef SHEEPSHAVER
+/* Foreign supervisor realm (guest_vec_route.h). The realm check is a few loads; the
+ * first call of the process prints the [EXC-GUEST-VEC] ARMED line on every arm. */
+bool powerpc_cpu::guest_vector_foreign()
+{
+	return ns_guest_vec::foreign_route(regs().sdr1, regs().sprg[0]);
+}
+
+ExcTransition powerpc_cpu::guest_vector_route(uint32 vec, const ExcTransition &arch,
+                                              const char *site)
+{
+	return SheepExcGuestVectorRoute(vec, arch, (uint32)pc(), regs().msr, regs().sprg[0],
+	                                regs().sprg[3], site);
+}
+
+void powerpc_cpu::guest_vector_enter(uint32 vec, const ExcTransition &arch, const char *site)
+{
+	const ExcTransition t = guest_vector_route(vec, arch, site);
+	NS_EXC_RING_HINT(vec);
+	/* Architectural frame only: SRR0, SRR1, MSR (IR=DR=0, LE from ILE), PC = physical
+	 * vector. The guest's stub saves r1/LR; nothing of the NanoKernel is touched. */
+	apply_exception_entry(ExcEntryPlan(t), "HOST_GUEST_VEC", site);
 }
 #endif
 
@@ -14328,6 +14649,10 @@ void powerpc_cpu::set_msr_architectural(uint32 value, const char *caller)
 #endif
 	regs().msr = value;
 #ifdef SHEEPSHAVER
+	/* PPC-LE: receipt for every MSR[LE] change (mtmsr, rfi, exception entry); one
+	 * XOR and test otherwise. Observation only. */
+	if (__builtin_expect(((previous ^ value) & 1u) != 0, 0))
+		ppc_le_edge_note(previous, value, caller, (uint32)pc());
     native_transition.committed();
 	if (__builtin_expect(ns_wp3_line_witness::enabled, false) && ExcEdgeReRaise(previous, value, 1))
 		ns_wp3_line_witness::ee_rise(caller, execute_depth, ExcAsyncPending());
@@ -14831,6 +15156,35 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 		if (__builtin_expect(ns_jit_flush_gap_on, false))   /* #2967 census, default off */
 			ns_jit_flush_gap_note_mapping_write(NS_FGAP_TRIG_SDR1, 0, sdr1_before, s);
 		ns_xlate_flush("mtsdr1");
+		/* Everything above follows EVERY SDR1 write: register, PML shadow, TLB/JIT
+		 * mirror and decode-cache invalidation, so translation always uses the
+		 * HTAB the guest just installed.  Only the KERNEL-DATA identity below is
+		 * not re-derived from it (nk_kdp_identity.h): supervisor code such as
+		 * Virtual PC 6.1 installs its own HTAB without moving KDP.  The note
+		 * classifies this write by the kernel's own SPRG0 pointer; after it,
+		 * ns_nk_live_kdp_base(s) returns the identity KDP, so the EDP-frame
+		 * stop and the InfoRecord alias re-point below act only when that
+		 * identity really moved (relocation, or a not-positively-foreign write
+		 * that follows SDR1 exactly as before).  This does not establish that a
+		 * foreign context's own exception handling or world switch works. */
+		{
+			NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
+			/* Late reconciliation first: if the SDR1 being replaced was classified
+			 * foreign but SPRG0 has since followed it, it was a kernel install. */
+			if (ns_nk_identity_reconcile(nk_id, sdr1_before, regs().sprg[0],
+			                             (uint32_t)RAMBase, (uint32_t)RAMSize) &&
+			    ns_nk_identity_receipt(stderr, nk_id, NS_NK_SDR1_RELOCATED_LATE, pc(),
+			                           sdr1_before, sdr1_before, regs().sprg[0],
+			                           (uint32_t)RAMSize, ns_nk_live_kdp_base(sdr1_before)))
+				fflush(stderr);
+			ns_nk_identity_apply_late_relocation();   /* this write or an ISI/DSI seam */
+			const NsNkSdr1Class nk_cls = ns_nk_identity_note_sdr1(
+				nk_id, s, regs().sprg[0], (uint32_t)RAMBase, (uint32_t)RAMSize);
+			if (ns_nk_identity_receipt(stderr, nk_id, nk_cls, pc(), sdr1_before, s,
+			                           regs().sprg[0], (uint32_t)RAMSize,
+			                           ns_nk_live_kdp_base(s)))
+				fflush(stderr);
+		}
 		// A redirect survives a same-frame SDR1 update. A moved EDP must
 		// never keep supplying bytes from the previously published frame.
 		if (s != sdr1_before && ns_wp3_edp_one_page() && ns_edp_redirect_live_edp != 0 &&
@@ -14844,9 +15198,9 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 				 (uint64_t)new_kdp + 0x1000u <= (uint64_t)RAMBase + (uint64_t)RAMSize)
 				? new_kdp : 0u;
 		}
-		/* #3116/#3220 WP3 (NS_WP3=trap-latch / rfi-latch): live KDP and its
-		 * vector/ConfigInfo/MMCB/EDP addresses derive from SDR1, so any mtsdr1
-		 * invalidates the latched trap and RFI arms. */
+		/* #3116/#3220 WP3 (NS_WP3=trap-latch / rfi-latch): the sealed arms are keyed
+		 * to the SDR1 they sealed under, so any mtsdr1 invalidates them (kept for a
+		 * foreign SDR1 too; they cannot re-seal until the kernel context returns). */
 		if (__builtin_expect(ns_wp3_trap_latch(), false))
 			ns_wp3_trap_latch_invalidate(ns_wp3_trap_latch_state());
 		if (__builtin_expect(ns_wp3_rfi_latch(), false))
@@ -16124,6 +16478,10 @@ void powerpc_cpu::execute_rfi(uint32 opcode)
 			const uint64_t dec_token = wp4_dec_frame::active.load() ?
                 wp4_dec_frame::rfi_before_active(regs_ptr(),{cur_pc,opcode,rfi_srr0,rfi_srr1,old_msr,next_pc,next_msr,true}) : 0;
 			regs().msr = next_msr;
+			/* The latched path bypasses set_msr_architectural. Observe the
+			 * same byte-order changes without changing RFI eligibility. */
+			if (__builtin_expect(((old_msr ^ next_msr) & 1u) != 0, 0))
+				ppc_le_edge_note(old_msr, next_msr, "execute_rfi", cur_pc);
 			if (rfi_latch.notify_pml_msr)
 				pml_live_notify_msr(next_msr);
 			pc() = next_pc;
@@ -16381,7 +16739,10 @@ void powerpc_cpu::execute_rfi(uint32 opcode)
 	 * resumes through the wrong address space.  Use the same tested transition
 	 * math as NewWorld, while retaining NewWorld's separate interrupt policy. */
 	uint32 old_msr = regs().msr;
-	if (__builtin_expect(ns_wp3_rfi_latch() && rfi_latch.latched_sdr1 == 0 && !rfi_latch.blocked, false))
+	/* Never seal the RFI arm (its live EDP/KDP cells are Mac OS kernel data) while a
+	 * foreign SDR1 is current; see nk_kdp_identity.h. */
+	if (__builtin_expect(ns_wp3_rfi_latch() && rfi_latch.latched_sdr1 == 0 && !rfi_latch.blocked, false) &&
+	    ns_nk_identity_kernel_context(regs().sdr1))
 		ns_wp3_rfi_latch_try_seal_live(regs().sdr1, old_msr, ext_rfi_pc,
 		                               g_exc_riser_window.reload_end,
 		                               s_diag_rfi_probe, s_rfi_compare_state > 0);
@@ -16653,6 +17014,12 @@ void powerpc_cpu::execute_vector_store(uint32 opcode)
 	}
 	increment_pc(4);
 }
+
+#ifdef SHEEPSHAVER
+/* MSR[LE]=1 interpreter model (NS_PPC_LE_MODEL). Kept in its own file; it reuses this
+ * file's static data-access helpers, so it must be included after them. */
+#include "ppc-le-mode.inc"
+#endif
 
 /**
  *	Vector arithmetic

@@ -2,20 +2,22 @@
  *  test_host_page_prot.cpp - the write-protected-page poke sequence (NS_SEED_MEM ROM seeds)
  *
  *  REGRESSION THIS LOCKS: NS_SEED_MEM printed "applied" for writes into the ROM area
- *  and changed nothing. The ROM is vm_protect()ed READ|EXECUTE before the guest runs,
+ *  and changed nothing. The ROM is vm_protect()ed read-only before the guest runs,
  *  so the store faulted and the memory-fault handler skipped it. Two boot-stall A/B
  *  experiments were run against an unmodified ROM and read as "no effect" when they
  *  had in fact tested nothing.
  *
  *  The first attempted fix ALSO failed, for a second reason worth pinning in a test:
  *  it asked for READ|WRITE|EXECUTE. macOS on Apple Silicon enforces W^X and refuses
- *  the entire mprotect() call, so the page stayed read-only. Ask for READ|WRITE.
+ *  the entire mprotect() call, so the page stayed read-only. Ask for READ|WRITE,
+ *  and restore READ under EMULATED_PPC so Hardened Runtime allow-jit-only does not
+ *  SIGKILL untouched non-MAP_JIT PROT_EXEC pages.
  *
  *  Cases:
- *    1. A write into an R|X page is dropped or fatal WITHOUT the unprotect  (macOS only:
- *       needs the SIGBUS/SIGSEGV catch, so it is proven in a forked child).
+ *    1. A write into a read-only page is dropped or fatal WITHOUT the unprotect
+ *       (needs the SIGBUS/SIGSEGV catch, so it is proven in a forked child).
  *    2. begin -> write -> end lands the value.
- *    3. end() restores execute permission (the page is executable again afterwards).
+ *    3. end() restores read-only protection (a second write is dropped again).
  *    4. Requesting WRITE|EXECUTE is refused on arm64 macOS — the exact trap above.
  *    5. begin() covers a span that straddles a page boundary.
  */
@@ -30,14 +32,14 @@
 
 #include "host_page_prot.h"
 
-static void *map_rx_page(size_t len, uint32_t fill)
+static void *map_ro_page(size_t len, uint32_t fill)
 {
 	void *p = mmap(NULL, len, PROT_READ | PROT_WRITE,
 	               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	assert(p != MAP_FAILED);
 	for (size_t off = 0; off + 4 <= len; off += 4)
 		*(uint32_t *)((char *)p + off) = fill;
-	assert(mprotect(p, len, PROT_READ | PROT_EXEC) == 0);
+	assert(mprotect(p, len, PROT_READ) == 0);
 	return p;
 }
 
@@ -45,7 +47,7 @@ static void *map_rx_page(size_t len, uint32_t fill)
 static void test_write_without_unprotect_fails()
 {
 	const size_t pgsz = (size_t)getpagesize();
-	void *page = map_rx_page(pgsz, 0xAAAAAAAAu);
+	void *page = map_ro_page(pgsz, 0xAAAAAAAAu);
 
 	pid_t pid = fork();
 	assert(pid >= 0);
@@ -61,16 +63,16 @@ static void test_write_without_unprotect_fails()
 	// be visible. "Silently dropped" is exactly the NS_SEED_MEM failure mode.
 	assert(faulted || unchanged);
 	assert(unchanged);
-	printf("  case 1: store into R|X page did not land (%s)\n",
+	printf("  case 1: store into read-only page did not land (%s)\n",
 	       faulted ? "faulted" : "silently dropped");
 	munmap(page, pgsz);
 }
 
-/* Case 2 + 3: the begin -> write -> end sequence lands, and restores execute. */
+/* Case 2 + 3: the begin -> write -> end sequence lands, and restores read-only. */
 static void test_begin_write_end_lands()
 {
 	const size_t pgsz = (size_t)getpagesize();
-	void *page = map_rx_page(pgsz, 0xAAAAAAAAu);
+	void *page = map_ro_page(pgsz, 0xAAAAAAAAu);
 	uint32_t *target = (uint32_t *)((char *)page + 0x40);
 
 	host_page_span span = ns_page_write_begin(target, 4);
@@ -83,7 +85,7 @@ static void test_begin_write_end_lands()
 	assert(*(volatile uint32_t *)target == 0xC0FC0006u);
 	printf("  case 2: value landed through begin/write/end\n");
 
-	// Case 3: execute permission restored. A second write must be dropped again.
+	// Case 3: read-only protection restored. A second write must be dropped again.
 	pid_t pid = fork();
 	assert(pid >= 0);
 	if (pid == 0) { *(volatile uint32_t *)target = 0x11111111u; _exit(0); }
@@ -103,7 +105,7 @@ static void test_begin_write_end_lands()
 static void test_write_execute_is_refused()
 {
 	const size_t pgsz = (size_t)getpagesize();
-	void *page = map_rx_page(pgsz, 0xAAAAAAAAu);
+	void *page = map_ro_page(pgsz, 0xAAAAAAAAu);
 	const bool rwx_ok = (mprotect(page, pgsz, PROT_READ | PROT_WRITE | PROT_EXEC) == 0);
 	const bool rw_ok  = (mprotect(page, pgsz, PROT_READ | PROT_WRITE) == 0);
 
@@ -126,7 +128,7 @@ static void test_write_execute_is_refused()
 static void test_span_crosses_page_boundary()
 {
 	const size_t pgsz = (size_t)getpagesize();
-	void *pages = map_rx_page(pgsz * 2, 0xAAAAAAAAu);
+	void *pages = map_ro_page(pgsz * 2, 0xAAAAAAAAu);
 	char *straddle = (char *)pages + pgsz - 2;   // 4 bytes spanning the boundary
 
 	host_page_span span = ns_page_write_begin(straddle, 4);
