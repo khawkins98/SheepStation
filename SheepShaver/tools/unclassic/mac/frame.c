@@ -21,7 +21,7 @@ int decode(Frame *frame, int id, const char *line, size_t length)
         if (i > 15 || rev > (UINT32_MAX - digit) / 10) return 0;
         rev = rev * 10 + digit;
     }
-    if (rev <= frame->revision || length != i + 5 + sizeof next.pixels * 2 ||
+    if (!rev || rev < frame->revision || length != i + 5 + sizeof next.pixels * 2 ||
         line[i] != ' ' || line[i+2] != ' ' || line[i+4] != ' ') return 0;
     next.revision = rev;
     next.undo = line[i+1] - '0';
@@ -34,6 +34,11 @@ int decode(Frame *frame, int id, const char *line, size_t length)
         if (hi < 0 || lo < 0) return 0;
         next.pixels[j] = hi * 16 + lo;
     }
+    /* Resetting an untouched scene returns the same revision. A stale
+     * number must never authorize different pixels or menu state. */
+    if (rev == frame->revision)
+        return frame->undo == next.undo && frame->inverted == next.inverted &&
+            !memcmp(frame->pixels, next.pixels, sizeof next.pixels);
     *frame = next;
     return 1;
 }

@@ -14,6 +14,8 @@ int main(void)
     assert(!decode(&f, 1, line, 8204));
     assert(decode(&f, 1, line, 8203));
     assert(f.pixels[4095] == 0xaa && f.revision == 1 && !f.undo && f.inverted);
+    assert(decode(&f, 1, line, 8203));
+    line[16] = 'f';
     assert(!decode(&f, 1, line, 8203));
     memcpy(line, "UC 1 4294967296 1 0 ", 20);
     assert(!decode(&f, 1, line, 8212));
