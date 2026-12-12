@@ -301,7 +301,6 @@ paths = ["docs/dev/ledger-cause.json"]
 reason = "Stale upstream-Linux 8.6 workload list; no inbound links"
 paths = ["SheepShaver/docs/AARCH64_JIT_GOLDEN_WORKLOADS.md"]
 
-
 [[exclude]]
 reason = """Parked bounded PPC HVF experiments (decision doc already private). Their unit tests
 live inside each directory, so they leave with it; no Makefile target or workflow runs them."""

@@ -64,7 +64,7 @@ static inline host_page_span ns_page_write_begin(void *addr, size_t len)
 static inline void ns_page_write_end(const host_page_span &span)
 {
 	if (span.granted && span.base) {
-#if defined(EMULATED_PPC) && !EMULATED_PPC
+#if !EMULATED_PPC
 		mprotect(span.base, span.len, PROT_READ | PROT_EXEC);
 #else
 		mprotect(span.base, span.len, PROT_READ);

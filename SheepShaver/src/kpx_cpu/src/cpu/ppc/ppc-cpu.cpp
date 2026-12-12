@@ -43644,6 +43644,7 @@ void powerpc_cpu::execute(uint32 entry)
 					if (__builtin_expect(s_c5_fe06_helper_receipt.active ||
 					    (s_fe06_segment_digest_enabled && s_fe06_segment_digest.active), false))
 						ns_fe06_symmetric_poll(regs_ptr(), (uint32_t)bi->pc);
+					const uint32 block_pc = (uint32)bi->pc;
 					if (__builtin_expect(iring_enabled ||
 					                        stack_transition_observer || c5_payload_observer ||
 					                        ledger_exact_block || ijit_owner_exact_block, false)) {
@@ -43837,7 +43838,6 @@ void powerpc_cpu::execute(uint32 entry)
 				} else if (__builtin_expect(wp3_msr_block, false)) {
 					const int block_size = bi->size;
 					block_info::decode_info *const block_di = bi->di;
-					const uint32 block_pc = (uint32)bi->pc;
 					int retired = 0;
 					for (; retired < block_size; ) {
 						const auto &insn = block_di[retired++];
@@ -43853,7 +43853,6 @@ void powerpc_cpu::execute(uint32 entry)
 				const int r = bi->size % 4;
 				const int block_size = bi->size;
 				block_info::decode_info *const block_di = bi->di;
-				const uint32 block_pc = (uint32)bi->pc;
 				di = block_di + r;
 				int n = (block_size + 3) / 4;
 				switch (r) {
@@ -43872,7 +43871,11 @@ void powerpc_cpu::execute(uint32 entry)
 					ns_icount_add(NS_VIRT_TICK_LANE_CACHED, (uint64_t)block_size);
 				}
 
+				/* check_spcflags() may re-enter execute() and consume SPCFLAG_JIT_EXEC_RETURN
+				 * or invalidate my_block_cache, freeing bi; re-validate bi below whenever it runs. */
+				bool spcflags_ran = false;
 				if (!spcflags().empty()) {
+					spcflags_ran = true;
 					if (!check_spcflags())
 						goto return_site;
 
@@ -43894,7 +43897,7 @@ void powerpc_cpu::execute(uint32 entry)
 				 * never meet the compiler — leaving most of the OS interpreted and
 				 * JIT mode slower than pure interpreter mode.
 				 * Cost: 2-4 compares per interpreted block. */
-				if (bi->pc != pc() && ppc_jit_aarch64_is_compilable(pc())) {
+				if (block_pc != pc() && ppc_jit_aarch64_is_compilable(pc())) {
 					if (__builtin_expect(jit_phase_cpu_active, false))
 						jit_phase_interpreter_to_jit++;
 					break;
@@ -43908,7 +43911,7 @@ void powerpc_cpu::execute(uint32 entry)
 					goto do_interpret;
 				}
 
-				if ((bi->pc != pc()) && ((bi = my_block_cache.find(pc())) == NULL))
+				if ((block_pc != pc() || spcflags_ran) && ((bi = my_block_cache.find(pc())) == NULL))
 					break;
 #ifdef SHEEPSHAVER
 				/* #1621 S3: this edge reuses the next block (or re-runs bi itself on a

@@ -118,10 +118,12 @@ static inline bool jit_wx_selftest(void) {
     jit_cache_begin_write();
     code[0] = 0x52824680u; /* mov w0, #0x1234 */
     code[1] = 0xD65F03C0u; /* ret */
+    jit_cache_flush((void *)page, 8);
     jit_cache_end_write(page, 8);
     const uint32_t r1 = reinterpret_cast<wx_probe_fn>(page)();
     jit_cache_begin_write();
     code[0] = 0x528acf00u; /* mov w0, #0x5678 */
+    jit_cache_flush((void *)page, 8);
     jit_cache_end_write(page, 8);
     const uint32_t r2 = reinterpret_cast<wx_probe_fn>(page)();
     munmap(page, page_sz);

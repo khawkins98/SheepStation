@@ -148,7 +148,7 @@ bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size, powerpc_registe
 	fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] config fast_hit=%d cold_flush=%d\n",
 	        fast_hit_on ? 1 : 0, cold_flush_on ? 1 : 0);
 
-	/* 1. Real PTE PP=RO (PP=0, Ks=1): both same-block and split-block lwarx; stwcx.
+	/* 1. Real PTE PP=RO (PP=3, Ks=1): both same-block and split-block lwarx; stwcx.
 	 * must raise DSI with DSISR[store] rather than clearing reserve_valid and skipping. */
 	ns_xlate_jit_test_data = NULL;
 	h->set_pte_rw(h->ctx, false);

@@ -27758,7 +27758,8 @@ extern "C" void ns_stub_trace_dump(void);   /* NS_STUB_TRACE probe dump (ppc-exe
 
 void ppc_jit_aarch64_exit(void)
 {
-	ppc_jit_aarch64_host_pc_map_capture();
+	if (getenv("NS_M18_PC_PROF") != NULL)
+		ppc_jit_aarch64_host_pc_map_capture();
 	ns_jit_exit_census_dump();
     if (wp4_native_requested() && wp4_native_cache_epoch<UINT32_MAX) ++wp4_native_cache_epoch;
 	if (s_vfp_spec_deopt_count > 0u) {
