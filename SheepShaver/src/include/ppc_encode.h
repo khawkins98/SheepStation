@@ -88,6 +88,7 @@ static_assert(blr() == 0x4e800020u, "blr");
 static_assert(mflr(0) == 0x7c0802a6u, "mflr r0");
 static_assert(mtlr(0) == 0x7c0803a6u, "mtlr r0");
 static_assert(stw(0, 8, 1) == 0x90010008u, "stw r0,8(r1)");
+static_assert(mfspr(0, 287) == 0x7c1f42a6u, "mfpvr r0 (mfspr r0,287): SPR halves swapped");
 /* Round trips through the independent extractors. */
 static_assert(x_primary(mtsprg(1, 1)) == 31 && x_xo10(mtsprg(1, 1)) == 467 &&
               x_spr(mtsprg(1, 1)) == 273 && x_rt(mtsprg(1, 1)) == 1, "mtsprg1 r1");

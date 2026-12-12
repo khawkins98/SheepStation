@@ -195,7 +195,7 @@ def main():
         for name, fragment in current_slices(*source).items():
             (directory / f"{name}.inc").write_text(fragment)
         for header in ("ns_wp3.h", "ns_wp3_line_witness.h", "exc_entry_plan.h", "host_ext_input.hpp",
-                       "sc_sprg3_route.h"):
+                       "sc_sprg3_route.h", "ppc_encode.h"):
             shutil.copyfile(SRC / "include" / header, directory / "src/include" / header)
         base, *mutants = applier_bodies(source[2])
         for name, body, early_pc in (base, *mutants):

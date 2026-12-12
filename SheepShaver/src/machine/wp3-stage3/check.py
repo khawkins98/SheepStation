@@ -51,6 +51,7 @@ SOURCES = (
     "src/include/virt_clock.h",
     "src/include/ns_virt_tick.h",
     "src/include/vec_unavailable_nk.h",
+    "src/include/ppc_encode.h",
 )
 
 
