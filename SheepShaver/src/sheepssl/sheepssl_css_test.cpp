@@ -501,6 +501,7 @@ static void test_reduction()
         "margin:-.2em auto;padding:1px 2px;Display: BLOCK ! important;}"
         ".q::after{content:\"\\002192\";font-family:\"A\\\";{}\",sans-serif}p{}";
     check(classic, classic);
+    check("p{font-family:\\0030D2,Arial;font-family:var(--font)}", "p{font-family:\\0030D2,Arial;}");
     check("@charset \"utf-8\";@import url(a.css);@media screen{p{display:block}"
           "@supports(display:grid){.grid{color:red}}}" + classic +
           "@keyframes t{0%{color:blue}100%{color:green}}", classic);
@@ -516,6 +517,14 @@ static void test_reduction()
     check("a\\{b[data-x=';{}']{background:url(data:image/png;base64,abc);--foo:\"}\";display:none}",
           "a\\{b[data-x=';{}']{background:url(data:image/png;base64,abc);display:none}");
     check("a{--x:{}{}color:red;color:blue;--y:{}display:none}", "a{color:blue;}");
+    // A block in a property value cannot expose the tail of that value
+    // as a new declaration, even when the name uses an escaped hyphen.
+    for (const char *ambiguous : {"p{\\2d -x:{}color:red;background:green}",
+                                  "p{unknown:{}color:red;background:green}",
+                                  "p{--x:url(/a/*);color:red}q{background:url(/b*/);display:none}",
+                                  "@media screen{p{background:url(/a/*)}}q{background:url(/b*/);display:none}"})
+        check(ambiguous, ambiguous);
+    check("p{background:url('a/*');display:flex}", "p{background:url('a/*');}");
     // An uncertain boundary anywhere invalidates even a completed edit.
     for (const char *tail : {"p{", "}", "a{content:'bad}", "x/*", "@media{p{}", "a{color:rgb(1,2;}",
                              "a{content:\"x\ny\"}", "a{color:red}\\", "a[){color:red}", "a{color:\xff}"}) {

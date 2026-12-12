@@ -245,6 +245,12 @@ bool css_part(const std::string &s, size_t &i, std::string &code, char &end, boo
     while (i < s.size()) {
         char c = s[i++];
         if (c == '/' && i < s.size() && s[i] == '*') {
+            // In an unquoted url() this pair is data. Scanning to the
+            // next comment end could swallow a closing brace and move
+            // declarations to another selector. Function names can be
+            // escaped, so decline this ambiguity in any parentheses.
+            for (size_t j = 0; j < depth; ++j)
+                if (stack[j] == ')') return false;
             const size_t j = s.find("*/", i + 1);
             if (j == std::string::npos) return false;
             i = j + 2;
@@ -305,6 +311,10 @@ bool css_classic(const std::string &decl)
     if (bang != std::string::npos && trim(value.substr(bang + 1)) == "important")
         value = trim(value.substr(0, bang));
     if (value.empty()) return false;
+    // Family names may be unquoted identifiers. Keep the escapes from
+    // css_escape_body and the rest of the fallback list. Function calls
+    // such as var() still disqualify the declaration.
+    if (prop == "font-family") return value.find('(') == std::string::npos;
     if (prop == "display")
         return value == "block" || value == "inline" || value == "list-item" ||
                value == "none" || value == "inherit";
@@ -353,7 +363,14 @@ bool css_declarations(const std::string &s, size_t &i, bool inline_style, std::s
             // A nested rule ends at its block. A custom property can
             // instead *contain* blocks, so discarding only its first one
             // could promote more of the value into live declarations.
-            const bool custom = trim(code).compare(0, 2, "--") == 0;
+            const std::string prelude = trim(code);
+            const bool custom = prelude.compare(0, 2, "--") == 0;
+            // An escaped name may itself spell --x. A type selector
+            // followed by a pseudo-class also looks like a property
+            // with a block value. Leave either ambiguity untouched.
+            if (prelude.find('\\') != std::string::npos) return false;
+            if (!custom && prelude.find(':') != std::string::npos &&
+                prelude.find_first_of("@&#.[:>+~*") != 0) return false;
             do {
                 if (!css_part(s, i, code, end, true)) return false;
                 if (custom && !css_part(s, i, code, end)) return false;
