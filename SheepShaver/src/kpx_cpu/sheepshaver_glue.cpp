@@ -15305,7 +15305,8 @@ static bool sc_sprg3_gate(void)
 }
 
 extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t cur_msr,
-                                                   uint32_t sprg3, ExcTransition kdp_route)
+                                                   uint32_t sprg3, uint32_t r0,
+                                                   ExcTransition kdp_route)
 {
 	if (!sc_sprg3_gate())
 		return kdp_route;
@@ -15332,7 +15333,7 @@ extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t
 		fprintf(stderr, "[EXC-SC-SPRG3] ROUTED #%llu sc_pc=%08x r0=%08x sprg3=%08x "
 		        "handler=%08x kdp_route=%s kdp_handler=%08x differs=%d\n",
 		        (unsigned long long)s_sc_sprg3_routed, restart_pc,
-		        ppc_cpu ? ppc_cpu->gpr(0) : 0u, sprg3, handler, kdp_txt, kdp_route.pc,
+		        r0, sprg3, handler, kdp_txt, kdp_route.pc,
 		        differs ? 1 : 0);
 	return t;
 }

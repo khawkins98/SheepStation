@@ -447,9 +447,11 @@ extern "C" ExcTransition SheepExcSyscallVectorNk(uint32_t restart_pc, uint32_t c
 extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t cur_msr, uint32_t kdp_base);
 /* NS_EXC_SC_VIA_SPRG3 (experimental, default OFF; sc_sprg3_route.h): returns kdp_route
  * unchanged when the gate is off or [sprg3+0x30] does not resolve (one receipt per
- * fallback reason); otherwise the same transition re-pointed at [sprg3+0x30]. */
+ * fallback reason); otherwise the same transition re-pointed at [sprg3+0x30]. r0 is the
+ * caller's sc selector, passed in for the receipt (the glue must not touch ppc_cpu here). */
 extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t cur_msr,
-                                                   uint32_t sprg3, ExcTransition kdp_route);
+                                                   uint32_t sprg3, uint32_t r0,
+                                                   ExcTransition kdp_route);
 #endif
 
 #endif /* EXC_CORE_H */
