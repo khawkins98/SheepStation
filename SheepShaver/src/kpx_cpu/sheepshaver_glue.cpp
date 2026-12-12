@@ -17812,6 +17812,14 @@ static void ns_test_native_vector_write_sidecar(
  * Restores every global it sets.  Not a boot and not Virtual PC's own code. */
 extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa);
 extern "C" thread_local int ns_xlate_test_cpu_thread_override;
+/* Host-thread reader for the fixture below: no CPU state, only ReadMacInt32. */
+struct NsTestForeignHostRead { uint32 ea, word; };
+static void *ns_test_foreign_host_read_thread(void *arg)
+{
+	NsTestForeignHostRead *h = static_cast<NsTestForeignHostRead *>(arg);
+	h->word = ReadMacInt32(h->ea);
+	return NULL;
+}
 static bool ns_test_foreign_lowfetch_run(sheepshaver_cpu *cpu, uint8 *test_ram,
                                          size_t test_ram_size, uint32 test_addr)
 {
@@ -17867,13 +17875,12 @@ static bool ns_test_foreign_lowfetch_run(sheepshaver_cpu *cpu, uint8 *test_ram,
 	cpu->execute(test_addr);
 	int handler_r = 2, outside_r = 2;
 	uint32 handler_pa = 0, outside_pa = 0, host_word = 0;
-	struct HostRead { uint32 ea, word; static void *run(void *p) {
-		HostRead *h = static_cast<HostRead *>(p); h->word = ReadMacInt32(h->ea); return NULL; } };
 	if (m_host || m_nonres) {
 		/* A genuine non-CPU thread, as the Ticks/[APP] pollers are. */
-		HostRead h = { m_nonres ? 0x00801abcu : ea, 0 };
+		NsTestForeignHostRead h = { m_nonres ? 0x00801abcu : ea, 0 };
 		pthread_t t;
-		if (pthread_create(&t, NULL, &HostRead::run, &h) != 0 || pthread_join(t, NULL) != 0) {
+		if (pthread_create(&t, NULL, ns_test_foreign_host_read_thread, &h) != 0 ||
+		    pthread_join(t, NULL) != 0) {
 			fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT pthread\n");
 			return false;
 		}
