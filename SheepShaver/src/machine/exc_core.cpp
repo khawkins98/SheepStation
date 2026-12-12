@@ -111,6 +111,7 @@ ExcTransition ExcEnter(uint32_t cur_pc_restart, uint32_t cur_msr,
 	                                      ? tbl->instruction_storage_entry
 	               : (cls == EXC_VECTOR_UNAVAILABLE)
 	                                      ? tbl->vector_unavailable_entry
+	               : (cls == EXC_ALIGNMENT) ? tbl->alignment_entry
 	               : (cls == EXC_EXTERNAL && tbl->external_entry != 0)
 	                                      ? tbl->external_entry
 	                                      : tbl->interrupt_entry;

@@ -380,7 +380,19 @@ public:
 	// gated words natively behind one MSR test per block; when the unit is off
 	// that test sends the word here through the inline interpreter bridge.
 	void execute_vec_gated(uint32 opcode);
+	// MSR[LE]=1 interpreter model (NS_PPC_LE_MODEL=munge; ppc-le-mode.inc,
+	// docs/PPC-LE-MODE.md). do_interpret offers every LE-fetched instruction to
+	// execute_le_memory() before its decoded handler; true = retired or excepted here.
+	bool execute_le_memory(uint32 opcode, unsigned mnemo);
+	// True when an armed FP/AltiVec unavailable gate would own this word (MSR enable
+	// bit clear): the LE model then defers to the decoded (gated) handler.
+	bool le_unavailable_gate_owns(uint32 opcode);
 private:
+	bool le_access(uint32 opcode, uint32 arch_ea, uint32 aea, unsigned width,
+	               bool store, uint64 &value, bool atomic = false);
+	bool le_scalar(uint32 opcode, uint32 ea, unsigned size, bool store,
+	               uint64 &value, bool atomic = false);
+	void le_alignment_interrupt(uint32 opcode, uint32 ea, const char *why);
 	// Aligned with ii_table (one entry per decode entry) and empty unless armed.
 	std::vector<execute_fn> vec_gate_real;
 public:
@@ -464,6 +476,16 @@ public:
 	/* #3599: G3/750 has no AltiVec unit; AltiVec opcodes deliver 0x700 PROGRAM
 	 * illegal-instruction via the live NK vector without logging generic illegals. */
 	bool deliver_g3_altivec_program_exception(uint32 opcode);
+	/* Foreign supervisor realm (guest_vec_route.h, NS_EXC_GUEST_VECTORS): true when SPRG0
+	 * differs from the established KDP outside relocation and the gate is on. Then the caller
+	 * delivers with guest_vector_enter() instead of any NanoKernel route. */
+	bool guest_vector_foreign();
+	/* Enter physical `vec` with the caller's ExcEnter transition `arch` (pc ignored) after
+	 * the stub check (a refusal fail-stops). No SPRG1/2, r1 or LR writes. */
+	void guest_vector_enter(uint32 vec, const ExcTransition &arch, const char *site);
+	/* The same stub check, returning `arch` re-pointed at the physical vector without
+	 * applying it, for a caller that applies its own plan (DAR/DSISR). */
+	ExcTransition guest_vector_route(uint32 vec, const ExcTransition &arch, const char *site);
 #endif
 	uint32 & dsisr_reg() { return regs().dsisr; }
 	uint32 & dar_reg() { return regs().dar; }

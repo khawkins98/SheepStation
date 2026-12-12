@@ -327,15 +327,17 @@ static void test_exc_core_roundtrip_and_parity(void)
 	CHECK(wrote2 == wrote1 && memcmp(&buf1[0], &buf2[0], req) == 0);
 
 	/* Verify ExcEnter / ExcRfi / ExcDeliveryDecision parity across save/load. */
+	/* Alignment has no snapshot field. The LE fault path derives its target
+	 * from the current MSR at delivery, leaving both saved tables unresolved. */
 	ExcEntryTable t_orig = {
 		orig.entry_interrupt, orig.entry_syscall, orig.entry_program,
 		orig.entry_external, orig.entry_data_storage,
-		orig.entry_instruction_storage, orig.entry_vector_unavailable
+		orig.entry_instruction_storage, orig.entry_vector_unavailable, 0u
 	};
 	ExcEntryTable t_rest = {
 		loaded.entry_interrupt, loaded.entry_syscall, loaded.entry_program,
 		loaded.entry_external, loaded.entry_data_storage,
-		loaded.entry_instruction_storage, loaded.entry_vector_unavailable
+		loaded.entry_instruction_storage, loaded.entry_vector_unavailable, 0u
 	};
 	const ExcTransition e1 = ExcEnter(0x6806f900u, 0x0200d032u, EXC_EXTERNAL, &t_orig);
 	const ExcTransition e2 = ExcEnter(0x6806f900u, 0x0200d032u, EXC_EXTERNAL, &t_rest);

@@ -393,6 +393,8 @@ static const RfiHook kRfiSlowHooks[] = {
 	{"get", "accessor", ""}, {"gpr", "accessor", ""}, {"lr", "accessor", ""},
 	{"regs_ptr", "accessor", ""}, {"__builtin_expect", "hint", ""},  /* uint32 cast left with closing-rfi, #2210 */
 	{"ns_wp3_rfi_latch", "latch selector", ""},
+	{"ns_nk_identity_kernel_context", "seal only, changing SDR1 invalidates the latch",
+	 "ns_nk_identity_kernel_context(regs().sdr1))\n\t\tns_wp3_rfi_latch_try_seal_live("},
 	{"ns_wp3_rfi_latch_try_seal_live", "the seal itself", ""},
 	/* Replicated in the fast path. */
 	{"ExcRelocatedNkRfiPC", "fast path re-checks reload_end and compares the cached ext_rfi_pc",
@@ -486,6 +488,8 @@ static const RfiHook kSetMsrHooks[] = {
 	{"ns_core99_native_engine_active", "pml gate term", ""},
 	{"newsheep::nkdr::internal::guest_dsi_live_route_enabled", "pml gate term", ""},
 	{"newsheep::nkdr::internal::guest_isi_live_route_requested", "pml gate term", ""},
+	{"ppc_le_edge_note", "replicated on byte-order changes",
+	 "ppc_le_edge_note(old_msr, next_msr, \"execute_rfi\", cur_pc);"},
 	{"pml_live_notify_msr", "replicated", "pml_live_notify_msr(next_msr);"},
 	{"ns_m18_2337_history_note", "2337-history interlock", "return \"2337-history\";"},
 };

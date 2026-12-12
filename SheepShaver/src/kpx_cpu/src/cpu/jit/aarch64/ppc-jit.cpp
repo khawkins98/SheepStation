@@ -14125,6 +14125,8 @@ static_assert((JIT_DIRECT_ARENA_SIZE << 2) == 0x00100000u, "the arena probe span
  * WHAT A HIT SKIPS that a C dispatch does (the fast-edge statement list pinned by
  * tools/test_dispatch_observe_mask_source.py FAST_EDGE_INLINE_CALLS; that test also pins that
  * this comment names every item), and why each is acceptable for an IR=1 RAM target:
+ *  - NS_PPC_LE_DIVERT: only BE blocks reach the native branch stub. A bclr cannot
+ *    change MSR[LE], and an MSR change returns to the dispatcher before chaining.
  *  - ns_m18_vm_shadow_consume_jit_flush, ns_s1_fetch_phys_low (and the S1 cache flush flag): a
  *    pending flush keeps bit 11 up (flags test above); S1 diverts only IR=0 low PCs (IR=1 required).
  *  - ns_xlate_jit_fetch_class: read, not run.  Its side effects (MMIO TLB clear, deferred arm or
@@ -14157,6 +14159,7 @@ static_assert((JIT_DIRECT_ARENA_SIZE << 2) == 0x00100000u, "the arena probe span
  * WHAT AN IR=0 HIT SKIPS (#3218, the IR=0 arm; the list above, item by item, for an IR=0 RAM
  * target, which on the measured arm is NanoKernel code at 0x00fxxxxx):
  *  - ns_m18_vm_shadow_consume_jit_flush and the S1 cache-flush flag: bit 11 (shared flags test).
+ *  - NS_PPC_LE_DIVERT: the same BE-only branch invariant applies with IR clear.
  *  - ns_s1_fetch_phys_low: replaced by the arm's LOW_END refusal (stricter: armed or not).
  *  - the ns_vector_route rejoin (retired with the research route, #2210; ns_vector_custody_latched
  *    retired in #3380): the lay-time v02.27 refusal is kept.

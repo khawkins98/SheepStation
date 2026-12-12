@@ -132,7 +132,16 @@ static void test_wiring(void)
 	const size_t helper_end = exec.find("\n}\n", helper);
 	const std::string body = exec.substr(helper, helper_end - helper);
 	CHECK(body.find("NkSupervisorEnabled()") != std::string::npos);
-	CHECK(body.find("SheepExcProgramVectorNk(") < body.find("ns_wp4_program_with_cause("));
+	/* Both routes need a cause. The foreign handler must be entered and
+	 * return from this helper before any NanoKernel delivery hook. */
+	const size_t foreign = find_once(body, "if (guest_vector_foreign())");
+	const size_t enter = find_once(body, "guest_vector_enter(ns_guest_vec::kProgram,");
+	const size_t cause = find_once(body, "ns_wp4_program_with_cause(ExcEnter(");
+	const size_t done = body.find("return true;", cause);
+	const size_t kernel = find_once(body, "ns_nk_republish_ecb_live(");
+	const size_t vector = find_once(body, "SheepExcProgramVectorNk(");
+	CHECK(foreign < enter && enter < cause && cause < done && done < kernel);
+	CHECK(kernel < vector && vector < find_once(body, "ns_wp4_program_with_cause(trap_entry, cause)"));
 	CHECK(body.find("SheepExcProgramShim(") < body.find("apply_exception_entry("));
 
 	/* A delivery moves PC from an ordinary word that does not end a decoded block, so all

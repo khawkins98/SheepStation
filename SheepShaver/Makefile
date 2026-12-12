@@ -31,7 +31,7 @@ HEARTBEAT_TEST := tools/hb-test
 HEARTBEAT_CXXFLAGS := $(filter-out -g,$(JIT_CXXFLAGS))
 
 .PHONY: all build build-ss test-sdl2-link test-sdl2-link-vosf test-sdl2-link-freshness video-ndrv-check ijit-runtime-link-audit build-rom-harness build-rom-inspect inspect-rom \
-        test test-opcodes test-powerpc test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-vm-first-interp-shadow-scalar-load-receipt test-c5-return-trajectory-latch test-c5-payload-landmark-census test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-c5-inner-jsr-latch test-c5-descriptor-lookup-receipt test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-stwcx test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
+        test test-opcodes test-powerpc test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-vm-first-interp-shadow-scalar-load-receipt test-c5-return-trajectory-latch test-c5-payload-landmark-census test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-c5-inner-jsr-latch test-c5-descriptor-lookup-receipt test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-stwcx test-exc-ring test-jit-nk-kdp-identity test-jit-host-tail-foreign test-jit-guest-vectors test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
 		e2e e2e-oldworld e2e-smoke e2e-golden-path e2e-test e2e-setup e2e-clean ui-dump \
 		test-phase-attempt-e2e \
         of-audit bootstate-diff disk-substrate-test disk-substrate-audit disk-substrate-mountseq \
@@ -86,6 +86,7 @@ help:
 	@echo "    make test-jit-vector-memory-native  Native vector MMIO/backpatch/trace seams"
 	@echo "    make test-opcodes   Interpreter determinism only (not a JIT test)"
 	@echo "    make test-exc-vectors  Exception-delivery lane (W2-1 H1-H5; env-dependent)"
+	@echo "    make test-exc-ring  NS_EXC_RING core unit + live ISI/DSI/sc/DEC/EXT rows"
 	@echo "    make test-data-mmu-vectors  Canonical lwz/stw + restartable DSI, interpreter/A64"
 	@echo "    make test-instruction-mmu-vectors  Canonical fetch/ISI + uncached A64 prefix lane"
 	@echo "    make test-rom [ROM=<raw 4 MiB OldWorld ROM>]  ROM harness; default ROM = asset rom-copland-tnt"
@@ -356,7 +357,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_fmc_lanes_core test_saverec_return \
 	    test_sigsegv_fault_path test_cpu_fault_null_snapshot \
 	    test_ramtop_band_guard \
-	    test_s1_lowmem_core test_pic_vwin_physical_shadow test_xlate_s3_pr1_wiring test_contract_tripwire test_wp3_arena_census test_wp3_stage1 test_wp3_rfi_notify_parity \
+	    test_s1_lowmem_core test_pic_vwin_physical_shadow test_xlate_s3_pr1_wiring test_contract_tripwire test_wp3_arena_census test_wp3_stage1 test_wp3_rfi_notify_parity test_nk_kdp_identity_wiring \
 	    test_boot_signature_provenance test_build_identity \
 	    test_ns_loadgate test_ss_measurement_lease test_ns_flock test_ns_boot_lock test_host_subprocess_timeouts test_ns_host_lease test_siliconsheep_bundle_resources test_software_stage_unar test_ns_nvram_creator_cache \
 	    test_slot_stale_profile_guard \
@@ -569,7 +570,7 @@ test-powerpc:
 	    exit 1; \
 	fi; \
 	echo "=== test-powerpc Stage A (interpreter, MD5=$$got_md5) ==="; \
-	./$(NS_DIR)/test-powerpc "$$tmpdat"; \
+	./$(NS_DIR)/test-powerpc "$$tmpdat" || exit $$?; \
 	if grep -Eq '(-DUSE_AARCH64_JIT|-DUSE_JIT)' $(NS_DIR)/Makefile || grep -Eq '^#define (USE_AARCH64_JIT|PPC_ENABLE_JIT) 1' $(NS_DIR)/config.h; then \
 	    echo "=== test-powerpc Stage B (JIT, MD5=$$got_md5) ==="; \
 	    ./$(NS_DIR)/test-powerpc --jit "$$tmpdat"; \
@@ -1072,6 +1073,25 @@ test-jit-native-sysreg: build-ss
 		*) echo "METRIC native_sysreg=skipped (requires native arm64)" ;; \
 	esac
 
+# NanoKernel KDP identity vs a foreign SDR1 (Virtual PC 6.1's own HTAB): SDR1-write
+# classification, foreign-SDR1 DSI/ISI round trips and the NS_NK_KDP_FROM_SDR1=1
+# negative control, interpreter and JIT lanes (jit-test/run-nk-kdp-identity.sh).
+test-jit-nk-kdp-identity: build-ss
+	@bash jit-test/run-nk-kdp-identity.sh
+
+# Host alias-tail accesses under a foreign SDR1: IR=0 low fetch without the host
+# accessor, host-side reads resolved in the kernel's context, DR=1-handler lookups
+# kept live (jit-test/run-host-tail-foreign.sh).
+test-jit-host-tail-foreign: build-ss
+	@bash jit-test/run-host-tail-foreign.sh
+
+# Foreign-realm physical vector entry (guest_vec_route.h, NS_EXC_GUEST_VECTORS): the pure
+# unit, then DEC/EXT/program/FP/AltiVec/sc/ISI/DSI, the kernel-realm and escape controls
+# and stub refusals, interpreter and JIT lanes (jit-test/run-guest-vectors.sh).
+test-jit-guest-vectors: build-ss
+	@$(MAKE) -s -C src/machine test_guest_vec_route >/dev/null && ./src/machine/test_guest_vec_route
+	@bash jit-test/run-guest-vectors.sh
+
 # fsqrt is not implemented by the emulated 603/604/750 interpreter. The JIT must
 # preserve that model-illegal disposition instead of executing a numeric-only host
 # FSQRT with missing FPSCR state.
@@ -1551,7 +1571,7 @@ endif
 test-vector-to-fixed: build-ss
 	@python3 jit-test/run-merge-unpack-alias.py --family to-fixed
 
-test-jit: test-jit-codegen test-jit-altivec-shift128 test-jit-guest-cycle-sampler test-jit-wp4-context-native test-jit-native-phase-map test-jit-retry-sc-reuse test-jit-retry-tail-reuse test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-stwcx test-jit-xlate-leaf-nosimd test-jit-ea-wrap test-jit-indirect-fallthrough test-jit-flush-wake test-jit-flush-gap test-jit-installer-psn-fix test-jit-indirect-lookup test-jit-ras-edge test-jit-guest-clock-latch test-jit-arena-lookup test-jit-host-quit-depth test-jit-cpu-lifetime test-extfs-unit62-state test-jit-icount test-jit-chain-invalidation test-jit-guest-codegen test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-bootstack-resource-contract test-jit-phase-work-state test-jit-phase-span-state test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-gap-target-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-jit-fptb-native test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-guest-fetch-fault-live test-jit-fatal-map-live past-ram-unassigned-test test-past-ram-unassigned-live
+test-jit: test-jit-codegen test-jit-altivec-shift128 test-jit-guest-cycle-sampler test-jit-wp4-context-native test-jit-native-phase-map test-jit-retry-sc-reuse test-jit-retry-tail-reuse test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-xlate-stwcx test-exc-ring test-jit-nk-kdp-identity test-jit-host-tail-foreign test-jit-guest-vectors test-jit-xlate-leaf-nosimd test-jit-ea-wrap test-jit-indirect-fallthrough test-jit-flush-wake test-jit-flush-gap test-jit-installer-psn-fix test-jit-indirect-lookup test-jit-ras-edge test-jit-guest-clock-latch test-jit-arena-lookup test-jit-host-quit-depth test-jit-cpu-lifetime test-extfs-unit62-state test-jit-icount test-jit-chain-invalidation test-jit-guest-codegen test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-bootstack-resource-contract test-jit-phase-work-state test-jit-phase-span-state test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-gap-target-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-jit-fptb-native test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-guest-fetch-fault-live test-jit-fatal-map-live past-ram-unassigned-test test-past-ram-unassigned-live
 	@echo ""
 	@echo "=== JIT<->Interpreter Equivalence Harness (codegen correctness gate) ==="
 	@cd jit-test && log="$$(mktemp -t ss-jit-harness.XXXXXX)"; status=0; \
@@ -1623,6 +1643,22 @@ test-xer-compare: build-ss
 	@echo "=== XER compare-byte lane (#3249) ==="
 	@bash jit-test/run-xer-compare.sh
 
+# test-ppc-le-mode: the MSR[LE]=1 interpreter model (docs/PPC-LE-MODE.md). Unit tests of the
+# munge math (PEM Table 3-2) and the alignment exception core, then the harness lane: LE
+# fetch, every data class, alignment interrupts with DAR/DSISR, interp == JIT driver.
+test-jit: test-ppc-le-mode
+.PHONY: test-ppc-le-mode
+test-ppc-le-mode: build-ss
+	@echo ""
+	@echo "=== PowerPC little-endian (MSR[LE]) model ==="
+	@le_test="$$(mktemp -t ss-ppc-le-mode.XXXXXX)"; \
+	trap 'rm -f "$$le_test"' EXIT; \
+	c++ -std=c++17 -Wall -Wextra -Werror -I src -o "$$le_test" \
+		src/ppc_le_mode_test.cpp && "$$le_test"
+	@$(MAKE) -C src/machine test_exc_core >/dev/null && src/machine/test_exc_core
+	@log="$$(mktemp -t ss-ppc-le-lane.XXXXXX)"; status=0; \
+	python3 jit-test/run-le-mode.py --binary src/Unix/SheepShaver >"$$log" 2>&1 || status=$$?; \
+	grep -E "FAIL|METRIC|Traceback" "$$log" || true; rm -f "$$log"; exit "$$status"
 # test-hid0-model (#2927): HID0 read-back VALUES in both engines plus the NS_HID0_MODEL=0
 # control. run.sh's equivalence table cannot see this: both engines bridge HID0 to one handler.
 test-jit: test-hid0-model
@@ -1644,6 +1680,20 @@ test-exc-vectors: build-ss
 	@echo ""
 	@echo "=== Exception-Delivery Vector Lane (Wave-2 W2-1; env-dependent, separate from the 353-table) ==="
 	@cd jit-test && bash run-exc.sh
+
+# NS_EXC_RING (default-off exception-entry ring): the pure core's unit contract, then
+# real deliveries (sc, DEC, EXT direct branch, guarded ISI, PTE-protection DSI) on the
+# interpreter and the JIT, with unset/filter/refusal controls; then the sc-argument,
+# t_ns/icount and freeze-trigger arms (with freeze refusals). Harness only; no boot.
+.PHONY: test-exc-ring
+test-exc-ring: build-ss
+	@echo ""
+	@echo "=== NS_EXC_RING exception-entry ring ==="
+	@ring_test="$$(mktemp -t ss-exc-ring-unit.XXXXXX)"; \
+	trap 'rm -f "$$ring_test"' EXIT; \
+	c++ -std=c++17 -Wall -Wextra -Werror -I src/kpx_cpu/src/cpu/ppc -I src/include -o "$$ring_test" \
+		src/kpx_cpu/src/cpu/ppc/ns_exc_ring_test.cpp && "$$ring_test"
+	@bash jit-test/run-exc-ring.sh
 
 # Process-isolated because the lexical v02.27 test authority is valid for one
 # exact vector only, and an A64 block compiled inside that scope must never be

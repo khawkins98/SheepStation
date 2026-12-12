@@ -201,8 +201,9 @@ class GraduatedGateConsistencyCase(SourceAuditCase):
         # normal boot configuration there as well.
         # #2210 step 3 removed the vector-unavailable and vector-restart fixture captures (8 -> 6).
         # #3380 item 3 removed the native-A/B and native-cache fixture captures (6 -> 4).
-        # Wave 2A added the NS_TEST_JIT_XLATE_STWCX fixture inside ns_run_one_vector (4 -> 5).
-        self.assertEqual(glue.count("MachineConfigInit();"), 5)
+        # ns_run_one_vector captures configuration for both NS_TEST_MACHINE_CONFIG
+        # and NS_TEST_JIT_XLATE_STWCX before normal boot configuration (4 -> 6).
+        self.assertEqual(glue.count("MachineConfigInit();"), 6)
         self.assertIn('e = getenv("NS_MACHINE");', glue)
         self.assertNotIn("MachineProfileInit", main + glue)
 
