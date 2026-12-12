@@ -1,0 +1,15 @@
+{
+  "schema": "sheepstation-guest-tools/1",
+  "disc_version": 1,
+  "volume_name": "SheepStation Guest Tools",
+  "components": [
+    {
+      "id": "sample-component",
+      "name": "Sample Component",
+      "version": 1,
+      "description": "Legacy sample fixture for format inventory checks.",
+      "folder": "Sample Component",
+      "files": []
+    }
+  ]
+}

@@ -42,9 +42,9 @@ New since the alphas:
 - **Faster on Apple silicon.** Most AltiVec vector and floating-point instructions now run as
   native Apple silicon code, alongside lighter memory and dispatch work. In the maintainer's
   benchmarks on an Apple M5 against QEMU 11.0.2 (256 MB, Virtual Memory on), Mac OS 9.2.2 starts in
-  about half the time and apps such as Photoshop 7.0.1 and iTunes run noticeably faster, with
-  identical output. Figures and method: [README Performance](../README.md#performance) and
-  [BENCHMARKS.md](BENCHMARKS.md).
+  about half the time[^spread-boot] and apps such as Photoshop 7.0.1 and iTunes run noticeably
+  faster,[^spread-apps] with identical output. Figures and method:
+  [README Performance](../README.md#performance) and [BENCHMARKS.md](BENCHMARKS.md).
 - **Faster disks.** Hard disks and CDs use DMA transfers by default (the install copy is about 15% quicker).
   **Mac Settings → Advanced → Storage bus** changes the mode if a disk misbehaves.
 - **More installer discs work.** The MacOS9Lives "Unsupported G4s" disc and some other 9.2.2 discs
@@ -74,8 +74,8 @@ Also included, from the last alpha:
 - **Virtual Memory follows Mac OS.** With **Follow Mac OS** (the default, in **Mac Settings → Mac
   Memory**), universal Mac OS 9.2.2 at 128, 256 or 512 MB uses the setting in Mac OS's own Memory
   control panel, which a fresh install turns on. Virtual Memory uses about 11% more host CPU
-  instructions. It is always off at 64 MB and under experimental New Classic. With a ROM other than
-  9.2.2's own, it is off unless you choose **On**. You can choose **On** or **Off** per Mac.
+  instructions.[^spread-vm] It is always off at 64 MB and under experimental New Classic. With a ROM
+  other than 9.2.2's own, it is off unless you choose **On**. You can choose **On** or **Off** per Mac.
 - **Restart in place.** **Special → Restart** restarts New World Macs in the same window, keeping
   PRAM and the **Startup Disk** choice. Old World and New Classic Macs shut down cleanly instead.
 - **Mac Settings in its own window**, with options that don't apply to 9.2.2 hidden (your saved
@@ -123,6 +123,30 @@ simplified page starts with a "Simplified by SheepStation · View original" line
 shows the page as the site sent it. It is on by default, best effort, and not a safety filter;
 **Mac Settings → Networking → Simplify modern web pages** turns it off
 ([Simplified pages](../SheepShaver/docs/USER-HANDBOOK.md#simplified-pages)).
+
+## Compatibility
+
+- **Data folders (`v1.0.0-rc.1` onward):** App data lives under
+  `~/Library/Application Support/SheepStation` and the ROM cache under
+  `~/Library/Caches/SheepStation/roms`. Earlier `SiliconSheep` alpha folders do not migrate
+  automatically; move them manually and leave compatibility symlinks (or rewrite paths in
+  `VMs/vms.json` and per-Mac `prefs`) per [`SheepStation/README.md`](../SheepStation/README.md#upgrading-from-siliconsheep).
+- **Shared Folder default (`#56` / `#38`):** `v1.0.0-rc.1` turned the Shared Folder default off
+  (`#33`) because the single-owner `.Disk` conflicted with `.AppleCD` on unit 62. Subsequent builds
+  towards 1.0 move single-owner `.Disk` to a free unit (with classic ExtFS fallback) and turn the
+  default back on for eligible Macs.
+- **Snapshots & cross-build restore (`#50`, `#74`):** `v1.0.0-rc.1` shipped without whole-machine
+  snapshots. Builds towards 1.0 add immutable snapshots (`manifest.json` `format_version: 1`,
+  `state.bin` `SSVMST01` v1 with TLV section `schema_version: 1`). Since `#74`, `build_id` is kept
+  as provenance while exact-build matching defaults off (`require_exact_build_id = false`), so
+  snapshots and `"Suspended"` Macs restore across compatible builds/updates as long as wire
+  versions, ROM digest/version, profile, machine form factor, CPU PVR, RAM layout, network mode,
+  and disk SHA-256 digests match (fail-closed on mismatch).
+- **Library and bundle formats:** `vms.json` uses `schema: 2` (one-way upgrade from legacy bare
+  arrays, preserving originals in `.manifest-originals/`), native NVRAM uses `NSNVRAM1` v1,
+  full-state archive/restore uses `NSFSAR01`/`NSFSRS01` v1, Software Update receipts use
+  `schema: 2` (reading `1` and `2`), and Guest Tools uses `sheepstation-guest-tools/1`. See
+  [`PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md).
 
 ## Opening the app the first time
 
@@ -175,6 +199,17 @@ Other limits:
   modes Mac OS's ATI driver offers. For custom startup sizes or the broader mode list, choose
   **Standard Display** (Default Display). The experimental **ATI Radeon R100** option is 2D only
   and fixed at 640×480 ([details](../SheepStation/README.md#graphics-adapters-and-input)).
+
+### Reported, not yet tested
+
+Observations from launch testing and known coverage boundaries that remain unverified or untested across setups:
+
+- **Intermittent early-startup `SIGTRAP` (exit `133`):** Observed twice in launch testing with no matching crash report (retrying reached Finder).
+- **Pasted Save filename ignored once:** Reported once (the file saved under a content-derived name); cause unresolved.
+- **RPC ACK send/flush errors:** Currently ignored by the dispatcher; failure behaviour on send error is unmeasured.
+- **Clean-Mac `v1.0.0-rc.1 → 1.0` upgrade & quarantined download path:** Formal clean-second-Mac verification of the upgrade and browser-quarantined first-open rows (`U1`, `C1`, `C2`, `Q1`, `S1`, `G1` in [`RELEASE-CLEAN-MAC-TEST.md`](dev/RELEASE-CLEAN-MAC-TEST.md)) remains pending.
+- **Non-universal Mac OS 9 installers:** Translated and machine-specific Mac OS 9 installers are untested for the "Updating Apple hard disk drivers" 10-second pause patch (US 9.0.4/9.1/9.2.1 match by code inspection only).
+- **VDE, AppleTalk, 3D titles & older Mac OS pairings:** VDE bridged networking, AppleTalk bridging, Rage 128 Pro 3D rendering across games, and softly deprecated pairings (`7.5–9.0.4`, `9.2.1`, non-`v02.28` ROMs) are best-effort and unverified end-to-end.
 
 ## If something breaks
 
@@ -290,10 +325,14 @@ no need for Homebrew `hfsutils` or system `unar` (`#3534`, `#3565`, `#3660`). ma
 - Carried forward: persistent native PRAM `#2681`; NAT Ethernet (`Internet (NAT)` + DHCP + HTTP in
   IE 5).
 
-**alpha.2 (2026-11-01) differences.** The installer can hang at **"Updating Apple hard disk
-drivers"** ([#2626](https://github.com/khawkins98/NewSheep/issues/2626); fixed in `alpha.3` by
-[#3245](https://github.com/khawkins98/NewSheep/issues/3245)). To work around it, reinstall with
-**Options… → Update Apple Hard Disk Drivers** cleared. Virtual Memory was not yet supported: new
-Macs started with **Virtual Memory Off** (under `Configure → Overview → How Mac OS 9.2.2 runs`), and
-Mac OS's own requests for it were declined unless an experimental switch was on
-([glossary](GLOSSARY.md)). Resizing the window by dragging needed Default Display.
+- **alpha.2 (2026-11-01) differences.** The installer can hang at **"Updating Apple hard disk
+  drivers"** ([#2626](https://github.com/khawkins98/NewSheep/issues/2626); fixed in `alpha.3` by
+  [#3245](https://github.com/khawkins98/NewSheep/issues/3245)). To work around it, reinstall with
+  **Options… → Update Apple Hard Disk Drivers** cleared. Virtual Memory was not yet supported: new
+  Macs started with **Virtual Memory Off** (under `Configure → Overview → How Mac OS 9.2.2 runs`), and
+  Mac OS's own requests for it were declined unless an experimental switch was on
+  ([glossary](GLOSSARY.md)). Resizing the window by dragging needed Default Display.
+
+[^spread-boot]: Cold boot to Finder desktop on Apple M5: SheepStation `13.1 / 13.3 / 14.2 s` (3 interleaved runs; `13.9–14.2 s` on `0a5ac363`) vs. QEMU 11.0.2 `30.2–31.0 s` (mean `30.8 s`) and Ptolemy 1.0b6 `26.0–28.5 s` (7 runs, mean `27.5 s`, excluding 3 runs under heavy host load; [`BENCHMARKS.md`](BENCHMARKS.md#ptolemy-10-beta-6-on-the-same-mac-os-922-disk-2026-12-1011)).
+[^spread-apps]: Apple M5 run-to-run ranges: CINEBENCH 2003 1-CPU `347–353 CB-CPU` (2-run mean `350.0`, wall `78.83 s`, `a8a2f4ea`); Photoshop 7.0.1 Unsharp Mask `2.12 s` wall (`1.72 s` CPU); iTunes 2.0.4 MP3 encode `3.07–3.20 s` wall (`1.33–1.41 s` CPU); AltiVec Fractal Carbon `1.0 s` (`13,499 MFlops`, paired load spread `6,302.8–7,535.4 MFlops`; [`BENCHMARKS.md`](BENCHMARKS.md)).
+[^spread-vm]: Guest Virtual Memory adds ~`11%` host CPU instructions ([ARCHITECTURE.md](ARCHITECTURE.md#system-architecture-coherent-memory-default-and-new-classic-experimental) / [BENCHMARKS.md](BENCHMARKS.md)), measured across controlled VM-on vs. VM-off arms on Mac OS 9.2.2 (`v02.28`).
