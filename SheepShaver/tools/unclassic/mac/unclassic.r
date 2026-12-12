@@ -17,10 +17,7 @@ resource 'MENU' (130) {
 };
 resource 'MENU' (131) {
     131, textMenuProc, allEnabled, enabled, "Scene",
-    { "Step", noIcon, "S", noMark, plain;
-      "Invert", noIcon, "I", noMark, plain;
-      "-", noIcon, noKey, noMark, plain;
-      "Reset", noIcon, "R", noMark, plain; }
+    { "Item", noIcon, noKey, noMark, plain; }
 };
 resource 'MENU' (132) {
     132, textMenuProc, allEnabled, enabled, "Window",

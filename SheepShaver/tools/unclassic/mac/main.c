@@ -10,7 +10,7 @@ static Scene scenes[2], *pending;
 static int quit, scale;
 static Rect canvas, content;
 static const char *failure;
-static char request[64], line[8212];
+static char request[64], line[maxReply];
 static size_t sent, used;
 static unsigned stalledPolls;
 
@@ -63,6 +63,7 @@ static void submit(Scene *s, const char *verb, int x, int y)
 
 static void stop(const char *reason)
 {
+    terminalSession('X');
     failure = reason;
     pending = NULL;
     refresh(scenes);
@@ -99,8 +100,9 @@ static void pump(void)
                     stop("Invalid reply");
                     return;
                 }
-                refresh(pending);
+                Scene *complete = pending;
                 pending = NULL;
+                refresh(complete);
                 if (!scenes[1].frame.revision) submit(scenes + 1, "GET", 0, 0);
                 return;
             }
@@ -116,6 +118,39 @@ static void enable(int menu, int item, int active)
     else DisableItem(GetMenuHandle(menu), item);
 }
 
+static Scene *menuOwner;
+static uint32_t menuRevision;
+
+static void bindScene(Scene *s)
+{
+    MenuHandle menu = GetMenuHandle(131);
+    menuOwner = NULL;
+    if (!s || pending || failure || !s->frame.count) {
+        DisableItem(menu, 0);
+        return;
+    }
+    Frame *f = &s->frame;
+    /* Append only a constant placeholder. Labels pass through the literal
+     * text API and the shortcut always comes from a validated action. */
+    int count = CountMItems(menu);
+    for (int i = count; i > f->count; --i) DeleteMenuItem(menu, i);
+    for (int i = count; i < f->count; ++i)
+        AppendMenu(menu, (ConstStringPtr)"\pItem");
+    if (CountMItems(menu) != f->count) { DisableItem(menu, 0); return; }
+    for (int i = 0; i < f->count; ++i) {
+        Str255 label;
+        SceneEntry *e = &f->entries[i];
+        gt_cstr_to_pstr(e->label, label);
+        SetMenuItemText(menu, i+1, label);
+        SetItemCmd(menu, i+1, e->verb[0]);
+        CheckItem(menu, i+1, f->inverted && !strcmp(e->verb, "INVERT"));
+    }
+    CalcMenuSize(menu);
+    EnableItem(menu, 0);
+    menuOwner = s;
+    menuRevision = f->revision;
+}
+
 static void menus(void)
 {
     Scene *s = lookup(FrontWindow());
@@ -123,8 +158,7 @@ static void menus(void)
     enable(129, 1, s != NULL && !pending);
     enable(129, 3, !pending);
     enable(130, 1, idle && s->frame.undo);
-    enable(131, 0, idle);
-    CheckItem(GetMenuHandle(131), 2, s && s->frame.inverted);
+    bindScene(s);
     for (int i = 0; i < 2; ++i)
         CheckItem(GetMenuHandle(132), i + 1, s == &scenes[i]);
 }
@@ -155,9 +189,9 @@ static void choose(long cmd)
         if (s && s->frame.undo) submit(s, "UNDO", 0, 0);
         break;
     case 131:
-        if (item == 1) submit(s, "STEP", 0, 0);
-        if (item == 2) submit(s, "INVERT", 0, 0);
-        if (item == 4) submit(s, "RESET", 0, 0);
+        if (s && s == menuOwner && s->frame.revision == menuRevision &&
+            item >= 1 && item <= s->frame.count)
+            submit(s, s->frame.entries[item-1].verb, 0, 0);
         break;
     case 132:
         if (item == 1 || item == 2) {
