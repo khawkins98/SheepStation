@@ -531,11 +531,18 @@ def score_simplify_state(ev: Evidence, *, expect: str) -> Arm:
                f"expected {want} source={want_source}", "engine", evidence=rec)
 
 
-def _new_conns_for(ev: Evidence, host: str, segment: str, before: Iterable) -> list[Conn]:
+def _new_conns_for(ev: Evidence, host: str, segment: str, before: Iterable,
+                   after: Optional[Iterable] = None) -> list[Conn]:
+    """The arm's bridge connections for this host and token: not logged before the arm began and,
+    when `after` (the keys logged when the arm's drive ended) is given, logged by then. Every arm
+    on the ok host shares the token segment, so without the end bound a LATER arm's connection
+    (say, the images page rewritten after View original) would be read as this arm's. Events a
+    connection of the window logs later still count: the bound is on connections, not lines."""
     seen = {tuple(k) for k in before}
+    until = None if after is None else {tuple(k) for k in after}
     out = []
     for c, _r in _matching(ev, host, segment):
-        if c.key not in seen and c not in out:
+        if c.key not in seen and (until is None or c.key in until) and c not in out:
             out.append(c)
     return out
 
@@ -545,7 +552,8 @@ def _simplify_events(conns: list[Conn]) -> list[str]:
 
 
 def score_simplified(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
-                     fixture_rows: Optional[list], conns_before: Iterable) -> Arm:
+                     fixture_rows: Optional[list], conns_before: Iterable,
+                     conns_after: Optional[Iterable] = None) -> Arm:
     """The fixture page went through a verified upstream and the bridge rewrote it (with a link).
 
     Witnesses: a NEW bridge connection (not one counted before this visit) for this run's host and
@@ -555,7 +563,7 @@ def score_simplified(ev: Evidence, *, host: str, path: str, title: Optional[str]
     """
     name = "simplified"
     segment = first_segment(path)
-    conns = _new_conns_for(ev, host, segment, conns_before)
+    conns = _new_conns_for(ev, host, segment, conns_before, conns_after)
     events = _simplify_events(conns)
     rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events}
     if ev.budget_exhausted:
@@ -583,7 +591,8 @@ def score_simplified(ev: Evidence, *, host: str, path: str, title: Optional[str]
 
 
 def score_unsimplified(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
-                       fixture_rows: Optional[list], conns_before: Iterable) -> Arm:
+                       fixture_rows: Optional[list], conns_before: Iterable,
+                     conns_after: Optional[Iterable] = None) -> Arm:
     """With the simplifier Off (the per-Mac pref), the same page is relayed untouched (#47 slice 4).
 
     Witnesses: a NEW bridge connection for this host and token with NO `html_simplify=` event at
@@ -593,7 +602,7 @@ def score_unsimplified(ev: Evidence, *, host: str, path: str, title: Optional[st
     """
     name = "unsimplified"
     segment = first_segment(path)
-    conns = _new_conns_for(ev, host, segment, conns_before)
+    conns = _new_conns_for(ev, host, segment, conns_before, conns_after)
     events = _simplify_events(conns)
     rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events}
     if ev.budget_exhausted:
@@ -614,7 +623,8 @@ def score_unsimplified(ev: Evidence, *, host: str, path: str, title: Optional[st
 
 
 def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
-                        fixture_rows: Optional[list], conns_before: Iterable, method: str) -> Arm:
+                        fixture_rows: Optional[list], conns_before: Iterable,
+                        conns_after: Optional[Iterable] = None, method: str) -> Arm:
     """View original fetched the same page unsimplified, and the site never saw the marker.
 
     Witnesses: a NEW bridge connection for this host and token logging `html_simplify=original`
@@ -626,7 +636,7 @@ def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[s
     """
     name = "view-original"
     segment = first_segment(path)
-    conns = _new_conns_for(ev, host, segment, conns_before)
+    conns = _new_conns_for(ev, host, segment, conns_before, conns_after)
     events = _simplify_events(conns)
     rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events,
                  "method": method}
@@ -657,6 +667,67 @@ def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[s
     return Arm(name, VERIFIED, f"conn {owner.id}: html_simplify=original, relayed unsimplified ({method})",
                "local", True, rec)
 
+
+def score_images(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
+                 fixture_rows: Optional[list], conns_before: Iterable,
+                 conns_after: Optional[Iterable] = None, pixels: Optional[dict],
+                 images: dict) -> Arm:
+    """WebP images on a simplified page were converted by the bridge and drawn (#47 slice 5).
+
+    `images` maps each fixture image to {"in": "WxH", "to": "jpeg"|"png", "expected_px",
+    "required"}; `pixels` counts each image's colour in the page window's crop. Witnesses, per
+    required image: an `image_convert=rewritten from=webp to=<to> ... in=<in>` event on a NEW
+    bridge connection for this host and token, and at least half its area in its colour in the
+    crop (the browser drew it). Also: the page itself was simplified with no image turned into
+    alt text (`images_to_alt=0`), the fixture sent the images, and the title. Converted but not
+    drawn is a FAIL. An optional image (the PNG with alpha) is reported, never scored.
+    """
+    name = "images"
+    segment = first_segment(path)
+    conns = _new_conns_for(ev, host, segment, conns_before, conns_after)
+    events = [line for c in conns for line in c.lines if line.startswith("image_convert=")]
+    pages = [e for e in _simplify_events(conns) if e.startswith("html_simplify=rewritten")]
+    rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events,
+                 "page_events": pages, "pixels": pixels, "images": images}
+    if ev.budget_exhausted:
+        return Arm(name, UNMEASURED, "bridge per-connection log budget exhausted", "local", True, rec)
+    if not conns:
+        return Arm(name, UNMEASURED, "no new bridge connection for the host: stimulus never reached the bridge",
+                   "local", True, rec)
+    if not pages:
+        return Arm(name, FAIL, "the images page was not simplified", "local", True, rec)
+    if " images_to_alt=0 " not in pages[0] + " ":
+        return Arm(name, FAIL, f"the simplifier turned an image into alt text: {pages[0]}", "local", True, rec)
+    notes, missing, undrawn = [], [], []
+    for img, want in images.items():
+        hit = any(e.startswith("image_convert=rewritten") and f" from=webp to={want['to']} " in e
+                  and f" in={want['in']} " in e for e in events)
+        count = pixels.get(img, 0) if pixels is not None else None
+        drawn = count is not None and want["expected_px"] > 0 and count * 2 >= want["expected_px"]
+        notes.append(f"{img}:{'converted' if hit else 'not-converted'}/{'?' if count is None else count}px")
+        if want.get("required"):
+            if not hit:
+                missing.append(img)
+            elif not drawn:
+                undrawn.append(img)
+    detail = " ".join(notes)
+    if missing:
+        return Arm(name, FAIL, f"not converted: {missing}; events {events}", "local", True, rec)
+    if fixture_rows is not None:
+        rows = [r for r in fixture_rows if r.get("event") == "request" and (r.get("host") or "").lower() == host.lower()
+                and (r.get("path") or "").startswith(segment + "/img/") and r.get("response_sent")
+                and r.get("status") == 200]
+        rec["fixture_rows"] = len(rows)
+        if len(rows) < sum(1 for w in images.values() if w.get("required")):
+            return Arm(name, FAIL, "converted, but the fixture sent fewer images than required", "local", True, rec)
+    if not title_matches(title, expected_title):
+        return Arm(name, UNMEASURED, f"window title {title!r} is not {expected_title!r}", "local", True, rec)
+    if pixels is None:
+        return Arm(name, UNMEASURED, f"converted ({detail}), but no page-window crop to check drawing",
+                   "local", True, rec)
+    if undrawn:
+        return Arm(name, FAIL, f"converted but not drawn: {undrawn} ({detail})", "local", True, rec)
+    return Arm(name, VERIFIED, detail, "local", True, rec)
 
 # ---------------------------------------------------------------- verdict
 

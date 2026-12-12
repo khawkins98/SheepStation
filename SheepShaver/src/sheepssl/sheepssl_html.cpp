@@ -1180,6 +1180,7 @@ private:
             if (!u.empty() && r >= sr) { url = u; rank = r; }
             else { url = trim(src); rank = sr; }
         }
+        if (rank == 0 && opts_.images_convertible) convertible_image(t, src, url, rank);
         sources_.clear();
         const bool in_picture = picture_;
         picture_ = false; // one <img> per <picture>: whatever follows is ordinary content
@@ -1193,6 +1194,35 @@ private:
         out_ += "<img src";
         put_attr_value(url);
         emit_tag_attrs(t);
+    }
+
+    // #47 slice 5: nothing classic or unknown is on offer, and the bridge
+    // converts WebP/AVIF responses, so keep one of those rather than the alt
+    // text (SimplifyOptions::images_convertible says the order). Sets url and
+    // rank (1, like an unknown format) only when a candidate is found.
+    void convertible_image(const Tag &t, const std::string &src, std::string &url, int &rank) const
+    {
+        std::string set = t.val("srcset");
+        if (set.empty()) set = t.val("data-srcset");
+        bool widths = false;
+        for (const Candidate &c : parse_srcset(set)) widths |= c.w > 0;
+        // With width descriptors the width rule decides; without them src is
+        // the 1x candidate and goes first (as in image()).
+        std::string u = widths ? html_pick_convertible(set, opts_.max_image_width) : std::string();
+        if (u.empty() && html_image_convertible(trim(src))) u = trim(src);
+        if (u.empty() && !widths) u = html_pick_convertible(set, opts_.max_image_width);
+        for (const Tag &so : sources_) {
+            if (!u.empty()) break;
+            const std::string type = lower_ascii(trim(ascii_refs(so.val("type"))));
+            const bool typed = type == "image/webp" || type == "image/avif";
+            if (!typed && !type.empty()) continue;
+            std::string ss = so.val("srcset");
+            if (ss.empty()) ss = so.val("data-srcset");
+            u = html_pick_convertible(ss, opts_.max_image_width, typed);
+        }
+        if (u.empty()) return;
+        url = u;
+        rank = 1;
     }
 
     void emit_tag_attrs(const Tag &t)
@@ -1357,6 +1387,63 @@ int html_image_rank(const std::string &url)
     for (const char *c : {"fm=jpg", "fm=png", "fm=gif", "format=jpg", "format=jpeg", "format=png", "format=gif"})
         if (query.find(c) != std::string::npos) return 2;
     return 1;
+}
+
+bool html_image_convertible(const std::string &url)
+{
+    const std::string u = lower_ascii(trim(url));
+    if (u.empty() || u.compare(0, 5, "data:") == 0) return false;
+    const size_t qpos = u.find_first_of("?#");
+    const std::string path = u.substr(0, qpos);
+    const std::string query = qpos == std::string::npos ? std::string() : u.substr(qpos);
+    const size_t slash = path.rfind('/');
+    const size_t dot = path.rfind('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) {
+        const std::string ext = path.substr(dot + 1);
+        if (ext == "webp" || ext == "avif") return true;
+        // An extension html_image_rank knows says what the URL is: a query
+        // cannot turn a ".svg" (or a ".jpg") into WebP.
+        static const char *const kKnown[] = {"jpg", "jpeg", "jpe", "jfif", "png", "gif", "svg", "svgz",
+                                             "heic", "heif", "jxl", "jp2", nullptr};
+        if (in_list(ext, kKnown)) return false;
+    }
+    if (path.find("/svg/") != std::string::npos) return false;
+    // Whole query parameters only: fm=, format= or f= with the value webp or
+    // avif, so "?ref=webpage" or "?xf=webp" never count. query is lower case
+    // and starts with '?' (a '#' ends it).
+    if (query.empty() || query[0] != '?') return false;
+    size_t p = 1;
+    while (p <= query.size()) {
+        size_t e = query.find_first_of("&#", p);
+        if (e == std::string::npos) e = query.size();
+        std::string kv = query.substr(p, e - p);
+        // Attribute values reach here undecoded, so "&amp;" separates too.
+        if (kv.compare(0, 4, "amp;") == 0) kv.erase(0, 4);
+        const size_t eq = kv.find('=');
+        if (eq != std::string::npos) {
+            const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+            if ((k == "fm" || k == "format" || k == "f") && (v == "webp" || v == "avif")) return true;
+        }
+        if (e >= query.size() || query[e] == '#') break;
+        p = e + 1; // next query parameter
+    }
+    return false;
+}
+
+std::string html_pick_convertible(const std::string &srcset, unsigned max_width, bool any_format)
+{
+    // The width rule of html_pick_srcset, over the convertible candidates.
+    const std::vector<Candidate> cands = parse_srcset(srcset);
+    const Candidate *best = nullptr, *narrow = nullptr;
+    double best_w = 0, narrow_w = 0;
+    for (const Candidate &c : cands) {
+        if (!html_image_convertible(c.url) && !(any_format && html_image_rank(c.url) > 0)) continue;
+        const double w = c.w > 0 ? c.w : c.x * max_width;
+        if (w <= max_width && (!best || w > best_w)) { best = &c; best_w = w; }
+        if (!narrow || w < narrow_w) { narrow = &c; narrow_w = w; }
+    }
+    if (!narrow) return {};
+    return (best ? best : narrow)->url;
 }
 
 std::string html_pick_srcset(const std::string &srcset, unsigned max_width, int *rank_out)

@@ -47,6 +47,13 @@ logging (no `NS_SHEEPSSL_LOG_URLS`), so it qualifies what users run.
 Bridge off: state=off, plain-http, and https-not-bridged (an https://example.com/ attempt
 gives zero `[SHEEPSSL] conn=` lines; a public host because the guest keeps 127.0.0.1 local).
 
+* images (simplifier on, #47 slice 5): the synthetic page `/tok-<n>/images` on the ok host
+  has a WebP-only `<img>` (`img/a.webp`, magenta), an extension-less URL answering image/webp
+  (`img/b`, cyan) and a WebP with alpha (`img/c.webp`, green). The bridge must convert the
+  first two to JPEG (`image_convert=rewritten from=webp to=jpeg`) and the third to PNG, and the
+  page window's crop must show the magenta and cyan blocks. The green (PNG with alpha) block is
+  informative only: it records how each browser draws transparency.
+
 Test-only loopback DNS remap (`sheepssl_test_dns_addr`): Open Transport answers
 127.0.0.1 itself ("connection was refused") without sending a SYN to slirp
 (observed on live-nav-on6 and ie5-on-2). When `NS_SHEEPSSL_TEST_ANCHORS` is loaded,
@@ -222,7 +229,12 @@ def plan_arms(bridge: str, public: str, simplify: str = "default") -> list[tuple
             ("wronghost", "local", True),
             ("untrusted", "local", True)]
     if simplify in ("default", "on"):
-        arms += [("simplified", "local", True), ("view-original", "local", True)]
+        # images (#47 slice 5: WebP/AVIF conversion rides on the simplifier's switch). Every arm
+        # on the ok host shares the token segment; each arm's connection window is bounded at
+        # both ends (conns_before/conns_after), so the order is free. It once mattered: with an
+        # open-ended window, the images page rewritten after View original read as "View
+        # original simplified anyway" (live sheepssl-922-20261212-021618).
+        arms += [("images", "local", True), ("simplified", "local", True), ("view-original", "local", True)]
     else:
         arms += [("unsimplified", "local", True)]
     if public == "on":
@@ -806,6 +818,68 @@ def _drive_simplifier_arm(ctx: dict, name: str, args) -> dict:
     return rec
 
 
+# ---------------------------------------------------------------- #47 slice 5 images arm
+
+def _is_colour(p, want: tuple[int, int, int]) -> bool:
+    # JPEG at quality 0.8 moves a flat colour by a few levels; 48 is far from every other colour
+    # on the white page and the platinum chrome.
+    return all(abs(int(a) - b) <= 48 for a, b in zip(p[:3], want))
+
+
+def count_image_pixels(crop: Path) -> dict:
+    """Pixels of each fixture image's colour in the page window's crop."""
+    counts = {name: 0 for name in fx.IMAGES}
+    with Image.open(crop) as im:
+        rgb = im.convert("RGB")
+        data = rgb.tobytes()
+    for i in range(0, len(data), 3):
+        p = data[i:i + 3]
+        for name, (_size, colour, _alpha) in fx.IMAGES.items():
+            if _is_colour(p, colour):
+                counts[name] += 1
+    return counts
+
+
+def images_expectation(scale: float) -> dict:
+    """What score_images expects per fixture image: the converted event's `in=` size and target
+    type, the opaque area in captured-frame pixels, and whether the arm requires it."""
+    out = {}
+    for name, ((w, h), _colour, alpha) in fx.IMAGES.items():
+        out[name] = {"in": f"{w}x{h}", "to": "png" if alpha else "jpeg",
+                     "expected_px": int(w * h * (0.5 if alpha else 1.0) * scale * scale), "required": not alpha}
+    return out
+
+
+def _drive_images_arm(ctx: dict, args) -> dict:
+    runner, vnc, artifacts, names = ctx["runner"], ctx["vnc"], ctx["artifacts"], ctx["names"]
+    host, seg, title = names.host("ok"), names.segment(), fx.images_title(names)
+    try:
+        for image in fx.IMAGES:
+            fx.image_bytes(image)
+    except fx.FixtureUnavailable as exc:
+        return {"skipped": str(exc)}
+    before = _conn_keys(runner)
+
+    def converted(ev) -> bool:
+        keys = {tuple(k) for k in before}
+        conns = {c.key: c for c, r in ev.requests_for(host) if r.segment == seg and c.key not in keys}
+        done = [line for c in conns.values() for line in c.lines if line.startswith("image_convert=")]
+        return len(done) >= len(fx.IMAGES)
+
+    rec = visit(runner, vnc, artifacts, args.browser, f"https://{host}{fx.images_path(names)}", "images",
+                done=converted, titles=(title,), timeout=45)
+    # The last image response can land just before the browser paints it.
+    time.sleep(3.0)
+    rec["conns_before"] = before
+    snap = front(runner)
+    if nf.capture_evidence(vnc, artifacts, "images.png"):
+        with Image.open(artifacts / "images.png") as frame:
+            rec["scale"] = _guest_scale(snap, frame)
+    rec["window_png"] = crop_window(artifacts, "images.png", snap, "images-window.png")
+    rec["pixels"] = count_image_pixels(artifacts / rec["window_png"]) if rec["window_png"] else None
+    return rec
+
+
 def _execute_arms(ctx: dict, plan: list, args) -> dict:
     """Drive every planned arm; return per-arm drive records (scored after shutdown)."""
     runner, vnc, artifacts, names = ctx["runner"], ctx["vnc"], ctx["artifacts"], ctx["names"]
@@ -833,6 +907,11 @@ def _execute_arms(ctx: dict, plan: list, args) -> dict:
             drives[name]["attempted"] = drives[name]["input"].get("complete", False)
             # The pre-existing "no common encryption" / connection alert: dismiss with Return.
             vnc.key("return")
+        elif name == "images":
+            if ctx.get("tls") is None:
+                drives[name] = {"skipped": ctx.get("tls_unavailable", "fixture unavailable")}
+                continue
+            drives[name] = _drive_images_arm(ctx, args)
         elif source == "local":
             arm = "ok" if name == "positive" else name
             if ctx.get("tls") is None:
@@ -846,6 +925,10 @@ def _execute_arms(ctx: dict, plan: list, args) -> dict:
             url = f"https://{host}{names.segment()}/"
             drives[name] = visit(runner, vnc, artifacts, args.browser, url, name, done=bridged(host),
                                  titles=("Example Domain", sx.ERROR_TITLE_TRUST, sx.ERROR_TITLE_IO), timeout=40)
+        # The arm's window ends here: connections logged after this belong to later arms (#47
+        # slice 5 review). Scored arms read it through conns_after.
+        if isinstance(drives.get(name), dict) and "skipped" not in drives[name]:
+            drives[name]["conns_after"] = _conn_keys(runner)
     return drives
 
 
@@ -864,7 +947,8 @@ def score_all(log: str, ctx: dict, plan: list, drives: dict, args) -> list[sx.Ar
         if name in ("simplified", "view-original", "unsimplified"):
             host, path = names.host("ok"), fx.simple_path(names)
             common = dict(host=host, path=path, title=title, expected_title=fx.simple_title(names),
-                          fixture_rows=tls_rows, conns_before=d.get("conns_before", []))
+                          fixture_rows=tls_rows, conns_before=d.get("conns_before", []),
+                          conns_after=d.get("conns_after"))
             if "skipped" in d:
                 arm = sx.Arm(name, sx.UNMEASURED, d["skipped"], "local", required)
             elif name == "simplified":
@@ -878,6 +962,15 @@ def score_all(log: str, ctx: dict, plan: list, drives: dict, args) -> list[sx.Ar
                                  path=ctx["plain"].path, expected_title=ctx["plain"].title, title=title)
         elif name == "https-not-bridged":
             arm = sx.score_https_not_bridged(ev, host=names.host("ok"), attempted=bool(d.get("attempted")))
+        elif name == "images":
+            if "skipped" in d:
+                arm = sx.Arm(name, sx.UNMEASURED, d["skipped"], "local", required)
+            else:
+                arm = sx.score_images(ev, host=names.host("ok"), path=fx.images_path(names), title=title,
+                                      expected_title=fx.images_title(names), fixture_rows=tls_rows,
+                                      conns_before=d.get("conns_before", []), conns_after=d.get("conns_after"),
+                                      pixels=d.get("pixels"),
+                                      images=images_expectation(d.get("scale", 1.0)))
         elif source == "local":
             key = "ok" if name == "positive" else name
             common = dict(name=name, host=names.host(key), path=names.path(key), title=title,

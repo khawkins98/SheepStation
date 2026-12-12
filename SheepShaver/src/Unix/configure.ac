@@ -797,7 +797,9 @@ dnl
 dnl Licence (recorded in README.md and #3740): GnuTLS and libtasn1 are taken
 dnl under LGPL-2.1-or-later, gmp and nettle under their GPL-2.0-or-later
 dnl options, so a --with-sheepssl emulator stays GPL-2.0-or-later. Nothing here
-dnl may link OpenSSL (Apache-2.0 is GPLv2-incompatible).
+dnl may link OpenSSL (Apache-2.0 is GPLv2-incompatible). ImageIO and
+dnl CoreGraphics (macOS system frameworks) decode WebP/AVIF for the #47 image
+dnl transform (sheepssl_image.cpp).
 AC_ARG_WITH(sheepssl,
   AS_HELP_STRING([--with-sheepssl@<:@=PREFIX@:>@],
     [build the SheepSSL HTTPS bridge for classic browsers into slirp (macOS only), linking the static, patched GnuTLS 3.8.14 stack in PREFIX; with no PREFIX, ~/Library/Caches/SheepStation/sheepssl-deps/gnutls-3.8.14-p1, built there by ../sheepssl/build-gnutls.sh if missing @<:@default=yes on macOS with slirp@:>@]),
@@ -859,10 +861,10 @@ if test "x$WANT_SHEEPSSL" != "xno"; then
   done
   AC_MSG_RESULT([yes])
   AC_DEFINE(ENABLE_SHEEPSSL, 1, [Define to build the SheepSSL legacy-TLS bridge into slirp (#3725).])
-  SHEEPSSL_SRCS="../sheepssl/sheepssl_bridge.cpp ../sheepssl/sheepssl_pki.cpp ../sheepssl/sheepssl_upstream.cpp ../sheepssl/sheepssl_dnsmap.cpp ../sheepssl/sheepssl_css.cpp ../sheepssl/sheepssl_http.cpp ../sheepssl/sheepssl_html.cpp ../sheepssl/sheepssl_simplify.cpp"
+  SHEEPSSL_SRCS="../sheepssl/sheepssl_bridge.cpp ../sheepssl/sheepssl_pki.cpp ../sheepssl/sheepssl_upstream.cpp ../sheepssl/sheepssl_dnsmap.cpp ../sheepssl/sheepssl_css.cpp ../sheepssl/sheepssl_http.cpp ../sheepssl/sheepssl_html.cpp ../sheepssl/sheepssl_simplify.cpp ../sheepssl/sheepssl_image.cpp"
   SHEEPSSL_CPPFLAGS="-I$SHEEPSSL_PREFIX/include"
   dnl Archives by path, never -l: a Homebrew GnuTLS dylib (no SSL 3.0) must not win.
-  SHEEPSSL_LIBS="$SHEEPSSL_PREFIX/lib/libgnutls.a $SHEEPSSL_PREFIX/lib/libhogweed.a $SHEEPSSL_PREFIX/lib/libnettle.a $SHEEPSSL_PREFIX/lib/libtasn1.a $SHEEPSSL_PREFIX/lib/libgmp.a -liconv -framework Network -framework Security -framework CoreFoundation"
+  SHEEPSSL_LIBS="$SHEEPSSL_PREFIX/lib/libgnutls.a $SHEEPSSL_PREFIX/lib/libhogweed.a $SHEEPSSL_PREFIX/lib/libnettle.a $SHEEPSSL_PREFIX/lib/libtasn1.a $SHEEPSSL_PREFIX/lib/libgmp.a -liconv -framework Network -framework Security -framework CoreFoundation -framework ImageIO -framework CoreGraphics"
   WANT_SHEEPSSL=yes
 fi
 AC_SUBST(SHEEPSSL_POLICY_SRCS)

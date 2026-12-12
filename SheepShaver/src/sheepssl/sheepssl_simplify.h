@@ -139,9 +139,11 @@ std::string simplified_cache_control(const std::string &received_head);
 const BodyTransform &html_simplify_transform();
 
 // The transforms one bridged connection runs, in priority order: the CSS
-// escape first (when css_on), then the simplifier (when html_on). The two
-// switches are independent; the bridge bypasses the stream entirely when the
-// result is empty, so both off is exactly the pre-#3756 relay.
+// escape first (when css_on), then the simplifier (when html_on), then the
+// WebP/AVIF converter (when html_on and images_convertible(); see
+// sheepssl_image.h). The two switches are independent; the bridge bypasses
+// the stream entirely when the result is empty, so both off is exactly the
+// pre-#3756 relay.
 std::vector<const BodyTransform *> bridge_transforms(bool css_on, bool html_on);
 
 } // namespace sheepssl

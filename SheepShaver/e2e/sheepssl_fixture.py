@@ -149,6 +149,73 @@ def simple_page(names: RunNames) -> bytes:
     ).encode("utf-8")
 
 
+# #47 slice 5: the image arm's page, served on the ok host at `<segment>/images`. Synthetic,
+# drawn here from flat colours (no third-party image). Three WebP images, each a colour the
+# lane counts in the page window's crop (run_sheepssl_922.py count_image_pixels):
+#   a  `<segment>/img/a.webp`  magenta 160x120, a WebP-only <img> (no classic candidate), so
+#      it appears only if the simplifier keeps it and the bridge converts it (JPEG);
+#   b  `<segment>/img/b`       cyan 200x100, an extension-less URL that answers image/webp,
+#      as CDNs that ignore Accept do (JPEG);
+#   c  `<segment>/img/c.webp`  green 120x80 whose left half is transparent (PNG): informative
+#      only, it measures how each browser shows a PNG with alpha.
+# The page is white, so none of the three colours occurs on it by accident.
+IMAGES = {
+    "a.webp": ((160, 120), (255, 0, 255), False),
+    "b": ((200, 100), (0, 255, 255), False),
+    "c.webp": ((120, 80), (0, 160, 0), True),
+}
+
+
+def images_path(names: RunNames) -> str:
+    return f"{names.segment()}/images"
+
+
+def images_title(names: RunNames) -> str:
+    return f"SheepSSL images {names.token}"
+
+
+def images_page(names: RunNames) -> bytes:
+    seg = names.segment()
+    return (
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        f"<title>{images_title(names)}</title></head>\n"
+        "<body bgcolor=\"#ffffff\" text=\"#000000\">\n"
+        f"<h3>IMAGES FIXTURE {names.token}</h3>\n"
+        f"<p><img src=\"{seg}/img/a.webp\" alt=\"WEBP-A\"> "
+        f"<img src=\"{seg}/img/b\" alt=\"WEBP-B\"> "
+        f"<img src=\"{seg}/img/c.webp\" alt=\"WEBP-C\"></p>\n"
+        "<p>END OF IMAGES</p>\n</body></html>\n"
+    ).encode("utf-8")
+
+
+def image_bytes(name: str) -> bytes:
+    """The WebP bytes of IMAGES[name], lossless so the colours arrive exact before conversion."""
+    import io
+
+    from PIL import Image, ImageDraw, features
+
+    if not features.check("webp"):
+        raise FixtureUnavailable("Pillow here has no WebP encoder: the images arm cannot be served")
+    (w, h), colour, alpha = IMAGES[name]
+    im = Image.new("RGBA" if alpha else "RGB", (w, h), colour + ((255,) if alpha else ()))
+    if alpha:
+        ImageDraw.Draw(im).rectangle([0, 0, w // 2 - 1, h - 1], fill=(0, 0, 0, 0))
+    buf = io.BytesIO()
+    im.save(buf, "WEBP", lossless=True)
+    return buf.getvalue()
+
+
+def images_route(names: RunNames, path: str) -> Optional[tuple[bytes, str]]:
+    """(body, content type) for the images page or one of its images; None for any other path."""
+    path = path.split("?")[0]
+    if path == images_path(names):
+        return images_page(names), SIMPLE_CONTENT_TYPE
+    prefix = f"{names.segment()}/img/"
+    if path.startswith(prefix) and path[len(prefix):] in IMAGES:
+        return image_bytes(path[len(prefix):]), "image/webp"
+    return None
+
+
 # ---------------------------------------------------------------- PKI
 
 def openssl_version(binary: str) -> Optional[tuple[int, int]]:
@@ -385,6 +452,8 @@ class TlsFixture:
             content_type = "text/html"
             if arm == "ok" and path.split("?")[0] == simple_path(self.names):
                 body, content_type = simple_page(self.names), SIMPLE_CONTENT_TYPE
+            if arm == "ok" and (routed := images_route(self.names, path)) is not None:
+                body, content_type = routed
             if path == "/health":
                 body = b"health\n"
             status, sent, error = _respond(conn, body, content_type)

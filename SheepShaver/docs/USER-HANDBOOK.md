@@ -451,7 +451,9 @@ their way to the Mac, so they can show something readable:
 
 - scripts are removed;
 - newer layout tags become plain ones, and each image is given a version the browser can load
-  where the page offers one (otherwise its description is shown);
+  where the page offers one; pictures in the newer WebP and AVIF formats are converted to JPEG
+  (or PNG where they have see-through parts) and shrunk to at most 800 pixels wide. Only drawings
+  in SVG format, and pictures too large to convert, show their description instead;
 - text becomes plain characters the Mac can display: most Western European accented letters keep
   their accents, typographic quotes and dashes become plain ones, characters the Mac has no glyph
   for are spelled out (`½` becomes `1/2`, `²` becomes `^2`, `×` becomes `x`, `ý` becomes `y`),
