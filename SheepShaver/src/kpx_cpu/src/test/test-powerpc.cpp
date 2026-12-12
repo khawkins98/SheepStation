@@ -2280,6 +2280,9 @@ int main(int argc, char *argv[])
 	// Latch JIT runtime mode before constructing powerpc_cpu (ppc-cpu.cpp
 	// caches NS_USE_JIT in a static bool on first check).
 	setenv("NS_JIT_NO_ROM", "1", 1);
+	// This CPU-only fixture has no Mac low memory. A JIT heartbeat during
+	// a long run would read WindowList at 0x9d6 before any stall is reported.
+	setenv("NS_BOOT_STALL_SECS", "0", 1);
 	setenv("NS_USE_JIT", use_jit ? "1" : "0", 1);
 	PVR = 0x000c0000;		// Default: 7400 (with AltiVec)
 	init_test_guest_ram();
