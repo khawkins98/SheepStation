@@ -889,6 +889,7 @@ def _execute_arms(ctx: dict, plan: list, args) -> dict:
         return lambda ev: any(c.upstream or (c.outcome or {}).get("outcome") for c, _ in ev.requests_for(host))
 
     for name, source, _required in plan:
+        before = _conn_keys(runner)
         if name in ("simplified", "view-original", "unsimplified"):
             if ctx.get("tls") is None:
                 drives[name] = {"skipped": ctx.get("tls_unavailable", "fixture unavailable")}
@@ -926,8 +927,9 @@ def _execute_arms(ctx: dict, plan: list, args) -> dict:
             drives[name] = visit(runner, vnc, artifacts, args.browser, url, name, done=bridged(host),
                                  titles=("Example Domain", sx.ERROR_TITLE_TRUST, sx.ERROR_TITLE_IO), timeout=40)
         # The arm's window ends here: connections logged after this belong to later arms (#47
-        # slice 5 review). Scored arms read it through conns_after.
+        # slice 5 review, #82). All per-arm scorers read [conns_before, conns_after].
         if isinstance(drives.get(name), dict) and "skipped" not in drives[name]:
+            drives[name].setdefault("conns_before", before)
             drives[name]["conns_after"] = _conn_keys(runner)
     return drives
 
@@ -974,7 +976,8 @@ def score_all(log: str, ctx: dict, plan: list, drives: dict, args) -> list[sx.Ar
         elif source == "local":
             key = "ok" if name == "positive" else name
             common = dict(name=name, host=names.host(key), path=names.path(key), title=title,
-                          fixture_rows=tls_rows, source="local", required=required)
+                          fixture_rows=tls_rows, source="local", required=required,
+                          conns_before=d.get("conns_before"), conns_after=d.get("conns_after"))
             if "skipped" in d:
                 arm = sx.Arm(name, sx.UNMEASURED, d["skipped"], "local", required)
             elif name == "positive":
@@ -987,7 +990,8 @@ def score_all(log: str, ctx: dict, plan: list, drives: dict, args) -> list[sx.Ar
         else:
             host, expect = PUBLIC[name]
             common = dict(name=name, host=host, path=names.segment() + "/", title=title,
-                          fixture_rows=None, source="public", required=required)
+                          fixture_rows=None, source="public", required=required,
+                          conns_before=d.get("conns_before"), conns_after=d.get("conns_after"))
             arm = (sx.score_positive(ev, expected_title=expect, **common) if name == "positive-public"
                    else sx.score_trust_failure(ev, expected_reason=expect, **common))
         arms.append(arm)

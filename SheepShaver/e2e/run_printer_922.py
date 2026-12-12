@@ -157,6 +157,27 @@ def list_tree(path: Path) -> list[str]:
     return sorted(p.name for p in path.iterdir())
 
 
+def open_printer_folder(runner, vnc, artifacts: Path, *, guards_pipeline=None) -> None:
+    """Navigate Finder to Guest Tools -> SheepStation Printer (#69).
+
+    Finder navigation runs on #68's foreground-qualified UIDUMP driver when the
+    guest armed `NS_UI_FOREGROUND_SNAPSHOT=1` (and ordinary transport when
+    unarmed), translating refused qualification into `nf.ObservationUnavailable`
+    so callers report `UNMEASURED` rather than failing or silently reading a
+    background process's snapshot.
+    """
+    finder_driver = nf.finder_navigation_driver(
+        runner, vnc, artifacts, guards_pipeline=guards_pipeline
+    )
+    with nf.finder_navigation_unmeasured():
+        finder_mod.close_to_desktop(finder_driver, step_timeout=25.0, timeout=60.0)
+        finder_mod.open_path(
+            finder_driver,
+            ("SheepStation Guest Tools", "SheepStation Printer"),
+            close_to_desktop_first=False,
+        )
+
+
 def run(args) -> int:
     artifacts = args.artifact_dir.resolve()
     artifacts.mkdir(parents=True, exist_ok=False)
@@ -276,12 +297,7 @@ def run(args) -> int:
                 time.sleep(1.0)
 
         # Open SheepStation Guest Tools -> SheepStation Printer -> Setup Printer
-        finder_mod.close_to_desktop(driver, step_timeout=25.0, timeout=60.0)
-        finder_mod.open_path(
-            driver,
-            ("SheepStation Guest Tools", "SheepStation Printer"),
-            close_to_desktop_first=False,
-        )
+        open_printer_folder(runner, vnc, artifacts, guards_pipeline=pipeline)
         nf.capture_evidence(vnc, artifacts, "02-folder.png")
         vnc.type_text("Setup")
         time.sleep(0.5)
@@ -417,7 +433,15 @@ def run(args) -> int:
         if isinstance(exc, LifecycleLeaseError):
             result.update(classify_lease_refusal(runner, exc))
             result["verdict"] = "FATAL-HARNESS"
-        elif isinstance(exc, (FileNotFoundError, native_nvram.Unavailable, BootAdmissionError)):
+        elif isinstance(
+            exc,
+            (
+                FileNotFoundError,
+                native_nvram.Unavailable,
+                BootAdmissionError,
+                nf.ObservationUnavailable,
+            ),
+        ):
             result["verdict"] = "UNMEASURED"
         else:
             result["verdict"] = "FAIL"

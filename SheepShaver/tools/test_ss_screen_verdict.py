@@ -816,5 +816,118 @@ class DSErrCodeVeto(unittest.TestCase):
         m = self.log_run(self.af0("0000", "ffff"), [{"sha256": PARK_WELCOME}] * 3)
         self.assertEqual(run(m, "--profile", self.PROFILE)[0], "NOT-AUTHENTICATED")
 
+
+def _encode_png(width: int, height: int, color_type: int, rows: list[bytes]) -> bytes:
+    """Minimal stdlib 8-bit PNG writer (color types: 0=Gray, 2=RGB, 4=LA, 6=RGBA)."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    raw = b"".join(b"\x00" + r for r in rows)
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+
+
+class IconSearchBomb(unittest.TestCase):
+    """Icon-search BOMB rule (Copland-Revamped technique) with $AF0 veto strictly first."""
+
+    @staticmethod
+    def _render_frame(width: int, height: int, *, color_type: int = 2,
+                      bg: tuple[int, ...] = (221, 221, 221),
+                      fg: tuple[int, ...] = (0, 0, 0),
+                      stamp_bomb_at: tuple[int, int] | None = None,
+                      stripes: bool = False) -> bytes:
+        ch = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
+        bg_px = bytes(bg[:ch])
+        fg_px = bytes(fg[:ch])
+        rows = [bytearray(bg_px * width) for _ in range(height)]
+        if stripes:
+            for y in range(0, height, 4):
+                for x in range(10, width - 10, 6):
+                    rows[y][x * ch:(x + 2) * ch] = fg_px * 2
+        if stamp_bomb_at is not None:
+            ox, oy = stamp_bomb_at
+            for ty, line in enumerate(SCREEN.BOMB_ICON_32X32):
+                for tx, bit in enumerate(line):
+                    px = fg_px if bit == "#" else bg_px
+                    rows[oy + ty][(ox + tx) * ch:(ox + tx + 1) * ch] = px
+        return _encode_png(width, height, color_type, [bytes(r) for r in rows])
+
+    def _write_run(self, pngs: list[tuple[str, bytes]], log_text: str = "",
+                   *, live_rect: bool = False) -> Path:
+        tmp = Path(tempfile.mkdtemp())
+        frames = []
+        for idx, (name, blob) in enumerate(pngs):
+            (tmp / name).write_bytes(blob)
+            entry: dict[str, object] = {
+                "file": name,
+                "sha256": hashlib.sha256(blob).hexdigest(),
+            }
+            if live_rect:
+                entry["region_sha256"] = f"unpinned-region-{idx // 2}"
+                entry["region_exclude_rects"] = LIVE_RECT
+                entry["region_hashed_pixel_fraction"] = 0.85
+            frames.append(entry)
+        manifest = tmp / "manifest.json"
+        manifest.write_text(json.dumps({"frames": frames}))
+        (tmp / "boot.log").write_text(log_text)
+        return manifest
+
+    def test_dserr_veto_stays_strictly_first_over_icon_search(self):
+        """When $AF0 is an error AND the bomb icon appears on screen, Rule 0 wins."""
+        blob = self._render_frame(160, 120, color_type=2, stamp_bomb_at=(40, 30))
+        log = ("\n".join("[UI-AUTH] BYTES field=candidate_AF0 address=00000af0 length=2 "
+                         f"status=1 domain=1 hex={c}" for c in ("0000", "ffff", "0002"))
+               + "\n")
+        m = self._write_run([("t000.png", blob), ("t001.png", blob), ("t002.png", blob)], log)
+        verdict, rc, out = run(m)
+        self.assertEqual(verdict, "BOMB")
+        self.assertEqual(rc, 0)
+        self.assertIn("DSErrCode [$AF0] veto:", out)
+        # Verify the underlying non-veto reason still detected icon search as well:
+        self.assertIn("bomb icon matched", out)
+
+    def test_icon_search_detects_unpinned_bomb_across_depths_and_positions(self):
+        """An unpinned bomb icon at arbitrary coordinates/depth reads BOMB without $AF0."""
+        for color_type, bg, fg, pos in (
+            (0, (240,), (10,), (12, 8)),                 # 8-bit grayscale on near-white
+            (4, (221, 255), (0, 255), (90, 60)),         # Gray + alpha on Platinum gray
+            (2, (221, 221, 221), (0, 0, 0), (110, 75)),  # 24-bit RGB
+            (6, (255, 255, 255, 255), (15, 15, 15, 255), (5, 5)),  # 32-bit RGBA
+        ):
+            blob = self._render_frame(160, 120, color_type=color_type, bg=bg, fg=fg,
+                                      stamp_bomb_at=pos, stripes=True)
+            m = self._write_run([("t000.png", blob), ("t001.png", blob), ("t002.png", blob)])
+            verdict, rc, out = run(m, "--expect", "PARK")
+            self.assertEqual(verdict, "BOMB", f"color_type={color_type} failed: {out}")
+            self.assertEqual(rc, 3)
+            self.assertIn("bomb icon", out)
+
+    def test_icon_search_catches_unsettled_or_live_rect_bomb(self):
+        """Even with fewer than --settle frames or a live-paint mask, a bomb icon reads BOMB."""
+        clean = self._render_frame(120, 100, color_type=2, stripes=True)
+        bomb = self._render_frame(120, 100, color_type=2, stamp_bomb_at=(44, 34))
+        m_short = self._write_run([("t000.png", bomb)])
+        self.assertEqual(run(m_short)[0], "BOMB")
+
+        m_live = self._write_run([("t000.png", clean), ("t001.png", clean), ("t002.png", bomb)],
+                                 live_rect=True)
+        self.assertEqual(run(m_live)[0], "BOMB")
+
+    def test_normal_screens_without_bomb_icon_do_not_false_positive(self):
+        """Plain/striped/checkerboard PNGs without the bomb icon settle to PARK, not BOMB."""
+        normal = self._render_frame(160, 120, color_type=2, stripes=True)
+        m = self._write_run([("t000.png", normal), ("t001.png", normal), ("t002.png", normal)])
+        verdict, rc, _out = run(m)
+        self.assertEqual(verdict, "PARK")
+        self.assertEqual(rc, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

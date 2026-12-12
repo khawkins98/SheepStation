@@ -337,6 +337,17 @@ def _matching(ev: Evidence, host: str, segment: str) -> list[tuple[Conn, Request
     return [(c, r) for c, r in ev.requests_for(host) if r.segment == segment]
 
 
+def _window_keys(before: Optional[Iterable],
+                 after: Optional[Iterable]) -> tuple[set[tuple], Optional[set[tuple]]]:
+    seen = set() if before is None else {tuple(k) for k in before}
+    until = None if after is None else {tuple(k) for k in after}
+    return seen, until
+
+
+def _in_window(conn: Conn, seen: set[tuple], until: Optional[set[tuple]]) -> bool:
+    return conn.key not in seen and (until is None or conn.key in until)
+
+
 def title_matches(title: Optional[str], expected: str) -> bool:
     if title is None:
         return False
@@ -355,7 +366,9 @@ def fixture_requests(rows: Iterable[dict], host: str, path: Optional[str] = None
 
 def score_positive(ev: Evidence, *, name: str, host: str, path: str,
                    expected_title: str, title: Optional[str], fixture_rows: Optional[list] = None,
-                   source: str = "local", required: bool = True) -> Arm:
+                   source: str = "local", required: bool = True,
+                   conns_before: Optional[Iterable] = None,
+                   conns_after: Optional[Iterable] = None) -> Arm:
     """A fresh-token page rendered at its original https:// URL through a verified upstream.
 
     Witnesses, all for THIS run's token: the bridge request (first path segment, in clear),
@@ -368,9 +381,10 @@ def score_positive(ev: Evidence, *, name: str, host: str, path: str,
     rec: dict = {"host": host, "path": path, "segment": segment, "title": title}
     if ev.budget_exhausted:
         return Arm(name, UNMEASURED, "bridge per-connection log budget exhausted", source, required, rec)
-    matches = _matching(ev, host, segment)
+    seen, until = _window_keys(conns_before, conns_after)
+    matches = [(c, r) for c, r in _matching(ev, host, segment) if _in_window(c, seen, until)]
     if not matches:
-        attached = ev.attaches_naming(host)
+        attached = [c for c in ev.attaches_naming(host) if _in_window(c, seen, until)]
         rec["attached_conns"] = [c.id for c in attached]
         if not attached:
             return Arm(name, UNMEASURED, "no bridge connection for the host: stimulus never reached the bridge",
@@ -413,7 +427,9 @@ def score_positive(ev: Evidence, *, name: str, host: str, path: str,
 
 def score_trust_failure(ev: Evidence, *, name: str, host: str, path: str,
                         expected_reason: str, title: Optional[str], fixture_rows: Optional[list] = None,
-                        source: str = "local", required: bool = True) -> Arm:
+                        source: str = "local", required: bool = True,
+                        conns_before: Optional[Iterable] = None,
+                        conns_after: Optional[Iterable] = None) -> Arm:
     """A site macOS refuses: error page, the exact trust verdict, and zero upstream bytes.
 
     `expected_reason` is exact (`trust:expired`) or a prefix ending in `(` for the
@@ -438,9 +454,11 @@ def score_trust_failure(ev: Evidence, *, name: str, host: str, path: str,
         if leaked:
             return Arm(name, FAIL, f"{len(leaked)} HTTP request(s) reached the untrusted fixture", source,
                        required, rec, security=True)
-    matches = _matching(ev, host, segment)
+    seen, until = _window_keys(conns_before, conns_after)
+    matches = [(c, r) for c, r in _matching(ev, host, segment) if _in_window(c, seen, until)]
     if not matches:
-        if not ev.attaches_naming(host):
+        attached = [c for c in ev.attaches_naming(host) if _in_window(c, seen, until)]
+        if not attached:
             return Arm(name, UNMEASURED, "no bridge connection for the host: stimulus never reached the bridge",
                        source, required, rec)
         return Arm(name, UNMEASURED, "bridge attached but no request with this run's token", source, required, rec)
