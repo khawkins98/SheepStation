@@ -337,7 +337,7 @@ html-convertible-always|s/if (rank == 0 \&\& opts_.images_convertible) convertib
 html-convertible-beats-classic|s/if (rank == 0 \&\& opts_.images_convertible) convertible_image/if (opts_.images_convertible) convertible_image/
 html-convertible-known-ext-ignored|s/if (in_list(ext, kKnown)) return false;/(void)kKnown;/
 html-convertible-query-ignored|s/(v == "webp" || v == "avif")) return true;/(v == "webp" || v == "avif")) return false;/
-html-convertible-query-substring|s/            if ((k == "fm" || k == "format" || k == "f") \&\& (v == "webp" || v == "avif")) return true;/            if (kv.find("webp") != std::string::npos || kv.find("avif") != std::string::npos) return true; (void)k; (void)v;/
+html-convertible-query-substring|s/            if ((k == "fm" || k == "format" || k == "f") \&\& (v == "webp" || v == "avif")) return true;/            (void)k; (void)v; if (kv.find("webp") != std::string::npos || kv.find("avif") != std::string::npos) return true;/
 html-convertible-query-first-only|s/        p = e + 1; \/\/ next query parameter/        p = query.size() + 1;/
 html-convertible-svg-path|s/    if (path.find("\/svg\/") != std::string::npos) return false;//
 html-convertible-srcset-before-src|s/std::string u = widths ? html_pick_convertible/std::string u = widths || true ? html_pick_convertible/
