@@ -41,6 +41,9 @@ constexpr uint32_t stw(uint32_t s, int32_t d, uint32_t a) { return dform(36, s, 
 constexpr uint32_t addi(uint32_t t, uint32_t a, int32_t simm) { return dform(14, t, a, simm); }
 /* oris rA,rS,UIMM: rS sits in the rT slot. */
 constexpr uint32_t oris(uint32_t a, uint32_t s, uint32_t uimm) { return dform(25, s, a, (int32_t)uimm); }
+constexpr uint32_t ori(uint32_t a, uint32_t s, uint32_t uimm) { return dform(24, s, a, (int32_t)uimm); }
+/* lis rD,SIMM = addis rD,0,SIMM. */
+constexpr uint32_t lis(uint32_t t, uint32_t simm) { return dform(15, t, 0, (int32_t)simm); }
 /* cmpwi crfD,rA,SIMM = cmpi crfD,L=0,rA,SIMM: crfD in bits 6-8. */
 constexpr uint32_t cmpwi(uint32_t crf, uint32_t a, int32_t simm)
 {
@@ -60,6 +63,13 @@ constexpr uint32_t mtsprg(uint32_t n, uint32_t s) { return mtspr(SPR_SPRG0 + (n 
 constexpr uint32_t mfsrr1(uint32_t t) { return mfspr(t, SPR_SRR1); }
 constexpr uint32_t mtsrr1(uint32_t s) { return mtspr(SPR_SRR1, s); }
 constexpr uint32_t mfcr(uint32_t t) { return primary(31) | rt(t) | xo10(19); }
+/* X-form mfmsr rD (XO 83) and or rA,rS,rB (XO 444; rS in the rT slot); mr is or rA,rS,rS.
+ * Used by guest_vec_route.h's test fixture handlers, not by any comparison. */
+constexpr uint32_t mfmsr(uint32_t t) { return primary(31) | rt(t) | xo10(83); }
+constexpr uint32_t rb(uint32_t r) { return (r & 0x1fu) << 11; }
+constexpr uint32_t or_(uint32_t a, uint32_t s, uint32_t b) { return primary(31) | rt(s) | ra(a) | rb(b) | xo10(444); }
+constexpr uint32_t mr(uint32_t a, uint32_t s) { return or_(a, s, s); }
+enum : uint32_t { SPR_DSISR = 18, SPR_DAR = 19 };
 
 /* XL-form: bclr BO=0b10100 (branch always), BI=0; rfi. */
 constexpr uint32_t bclr(uint32_t bo, uint32_t bi, uint32_t lk)
@@ -102,6 +112,11 @@ static_assert(x_primary(oris(1, 1, 0x200)) == 25 && (oris(1, 1, 0x200) & 0xffffu
 static_assert(x_primary(cmpwi(0, 8, 0xf20)) == 11 && x_ra(cmpwi(0, 8, 0xf20)) == 8 &&
               ((cmpwi(0, 8, 0xf20) >> 21) & 1u) == 0, "cmpwi (L=0)");
 static_assert(x_xo10(mfcr(13)) == 19 && x_rt(mfcr(13)) == 13, "mfcr");
+/* Textbook idioms: `mr r31,r1` (frame pointer copy) and `mfmsr r0`. */
+static_assert(mr(31, 1) == 0x7c3f0b78u, "mr r31,r1");
+static_assert(lis(3, 0x1234) == 0x3c601234u && ori(3, 3, 0x5678) == 0x60635678u, "lis/ori");
+static_assert(mfmsr(0) == 0x7c0000a6u, "mfmsr r0");
+static_assert(x_spr(mfspr(3, SPR_DAR)) == 19 && x_spr(mfspr(3, SPR_DSISR)) == 18, "dar/dsisr");
 static_assert(blrl() == (blr() | 1u) && x_xo10(blrl()) == 16, "blrl");
 static_assert(x_primary(rfi()) == 19 && x_xo10(rfi()) == 50, "rfi");
 static_assert(is_plain_b(b(8)) && (b(8) & 0x03fffffcu) == 8u && b(-4) == (primary(18) | 0x03fffffcu), "b");

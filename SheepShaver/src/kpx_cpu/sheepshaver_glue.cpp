@@ -84,6 +84,7 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "guest_data_mmu_live_platform.h"
 #include "guest_data_mmu.hpp"
 #include "guest_isi_live.h"
+#include "guest_vec_route.h"	// foreign-realm physical vector entry (NS_EXC_GUEST_VECTORS)
 #include "opcode_test_authority.h"
 #include "guest_instruction_jit_live.h"
 #include "rom_identity_digest.hpp"
@@ -5464,6 +5465,31 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		break;
 	}
 
+	/* Foreign supervisor realm (guest_vec_route.h): DEC enters physical 0x900 and EXT
+	 * physical 0x500, the foreign system's own stubs, with the architectural frame only.
+	 * Ahead of every NanoKernel step below: the SPRG3/KDP vector resolution, the KDP
+	 * register-save shim, the EXT-vector publication, the IPL mirror and the late
+	 * reconciliation all read or write kernel data that is not this context's. Source
+	 * order (DEC before EXT) and the latch/level contract are the ones below. */
+	if (guest_vector_foreign()) {
+		ExcEntryTable none = {};
+		const uint32 restart = pc();
+		if (dec_pending) {
+			guest_vector_enter(ns_guest_vec::kDec,
+			                   ExcEnter(restart, msr_reg(), EXC_DECREMENTER, &none), "dec");
+			VirtClockClearDECPending(&g_virt_clock);
+			exc_stat_delivered_dec++;
+		} else {
+			guest_vector_enter(ns_guest_vec::kExt,
+			                   ExcEnter(restart, msr_reg(), EXC_EXTERNAL, &none), "ext");
+			exc_stat_delivered_ext++;
+			// LEVEL-HELD PIC source stays set (the guest retires it); the host edge
+			// latch is consumed by this delivery, as on the kernel path.
+			exc_host_irq_consume(host_input, pic_pending);
+		}
+		return true;
+	}
+
 	// --- Source selection: DEC before EXT (M3b rev 2 m11/C1, justified
 	// locally as required): OEA ranks External ABOVE Decrementer, but our DEC
 	// latch is ONE-SHOT-clear-on-delivery while PIC pending is LEVEL-HELD —
@@ -7922,6 +7948,18 @@ bool sheepshaver_cpu::deliver_ext_injection_nk()
 			        "msr=%08x EE=%d run_mode=%08x r24=%08x\n", (int)decision, current_execute_depth(),
 			        msr_reg(), (msr_reg() & 0x8000) ? 1 : 0, ReadMacInt32(XLM_RUN_MODE), gpr(24));
 		return false;	// deferred: leave the level-held / latched source set
+	}
+
+	/* Foreign supervisor realm (guest_vec_route.h): physical 0x500, the foreign system's
+	 * own stub, before the NanoKernel table resolution and the HWInfo/VIA publication,
+	 * the KDP+0xEF4 guard and the IRP capture below, which write or read kernel data. */
+	if (guest_vector_foreign()) {
+		ExcEntryTable none = {};
+		guest_vector_enter(ns_guest_vec::kExt,
+		                   ExcEnter(pc(), msr_reg(), EXC_EXTERNAL, &none), "ext_nk");
+		exc_stat_delivered_ext++;
+		exc_host_irq_consume(host_input, pic_pending);
+		return true;
 	}
 
 	// The physical 0x500 exception stub indexes the CURRENT table selected by
@@ -15452,6 +15490,67 @@ extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t
 	return t;
 }
 
+/* ---- Foreign-realm physical vector entry (guest_vec_route.h; NS_EXC_GUEST_VECTORS) ----
+ * The DEC, EXT, program, FP-unavailable and AltiVec-unavailable sites call
+ * SheepExcGuestVectorRoute only after ns_guest_vec::foreign_route() said Foreign; ISI and
+ * DSI do the same check inside guest_isi_live / guest_dsi_live with RAM-word receipts.
+ *
+ * Reader: guest main RAM only (on NewWorld RAMBase is 0, so the vector page, the 0x180
+ * dispatcher and a foreign table all sit there), aligned, never a device, host page probed;
+ * PHYSICAL (NATMEM) words, the view the vpc15 RAM dump measured. The opcode harness has no
+ * RAM at physical 0; its NS_TEST_GUEST_VECTORS fixture maps a low page and admits it here
+ * through s_guest_vec_test_low_size, which nothing else sets. */
+static uint32 s_guest_vec_test_low_size = 0;
+static bool ns_guest_vec_phys_read32(uint32_t pa, uint32_t *out, void *)
+{
+	if (pa & 3u)
+		return false;
+	const bool in_ram = RAMSize >= 4u && pa >= RAMBase && pa - RAMBase <= RAMSize - 4u;
+	const bool in_fixture = s_guest_vec_test_low_size >= 4u &&
+	                        pa <= s_guest_vec_test_low_size - 4u;
+	if (!in_ram && !in_fixture)
+		return false;
+	if (vm_is_mmio(pa) || vm_is_mmio(pa + 3u) ||
+	    !ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(pa)), 4))
+		return false;
+	*out = vm_phys_read_memory_4(pa);
+	return true;
+}
+
+static void ns_guest_vec_summary_dump(void) { ns_guest_vec::summary(stderr); }
+static void ns_guest_vec_register_summary(void)
+{
+	NSExitDumpRegisterNamed("guest_vec_summary", ns_guest_vec_summary_dump);
+}
+/* The header prints its ARMED line at the first realm check of any lane; the summary then
+ * rides the exit-dump registry (it also runs on the fatal paths) instead of atexit. */
+__attribute__((constructor)) static void ns_guest_vec_install_registrar(void)
+{
+	ns_guest_vec::state().register_summary = ns_guest_vec_register_summary;
+}
+
+/* arch is the architectural transition the caller computed with ExcEnter for this class
+ * (SRR0, SRR1 with any cause bits, handler MSR); its pc is ignored. Returns it re-pointed
+ * at the physical vector after the stub check. A refusal is a fail-stop with a receipt:
+ * a foreign context is never handed to a NanoKernel route. */
+extern "C" ExcTransition SheepExcGuestVectorRoute(uint32_t vec, ExcTransition arch,
+                                                  uint32_t pc, uint32_t msr, uint32_t sprg0,
+                                                  uint32_t sprg3, const char *lane)
+{
+	NS_ASSERT_CPU_THREAD();
+	const ns_guest_vec::Check c =
+		ns_guest_vec::check(vec, msr, sprg3, ns_guest_vec_phys_read32, NULL);
+	if (c.refusal != ns_guest_vec::Refusal::None) {
+		ns_guest_vec::note_refused(vec, pc, msr, sprg0, sprg3, c, lane);
+		NSExitDumpRunFatalRegistered("guest-vector-refused");   /* incl. the summary */
+		fflush(stderr);
+		abort();
+	}
+	ns_guest_vec::note_routed(vec, pc, arch.srr0, msr, sprg0, sprg3, c);
+	arch.pc = c.vector_pa;
+	return arch;
+}
+
 // M3a Task 4 telemetry export (heartbeat + crash-path dump).
 // M6a W2: + out[3] = deferred_native (the native-excursion DEC fence).
 // NK-syscall-surface Task A: + out[4] = delivered_sc (plan rev 2 P-M4).
@@ -17153,6 +17252,47 @@ static void ns_test_mmu_seed_foreign_identity(uint32 kernel_sdr1, uint32 kdp,
 	        ns_nk_kdp_mode(id) == NS_NK_KDP_MODE_FROM_SDR1 ? "from-sdr1" : "identity");
 }
 
+/* NS_TEST_MMU_FOREIGN_VECTORS=1 (with NS_TEST_MMU_FOREIGN_SDR1=1 and the *-rfi scenario
+ * of either MMU fixture; jit-test/run-guest-vectors.sh): the foreign context ALSO owns
+ * SPRG0/SPRG3, as Virtual PC 6.1 does (vpc14 B4: SPRG0=00bdc000, SPRG3=00bdcd50). The
+ * fault must then enter physical `vec` (the measured full stub, planted here from
+ * mnemonics), which dispatches through [SPRG3+slot] to a foreign handler at 0x00d01000
+ * that repairs the faulting PTE, records r1/LR at entry (r16/r17), SRR0/SRR1 (r18/r19)
+ * and a count (r15), restores LR/r1 from SPRG2/SPRG1 and rfi's: the retry must complete
+ * through the foreign HTAB. No NanoKernel table, handler prefix or EWA is consulted. */
+static void ns_test_data_mmu_store_be32(uint8 *p, uint32 value);   /* below */
+static bool ns_test_mmu_foreign_vectors_requested(void)
+{
+	const char *v = getenv("NS_TEST_MMU_FOREIGN_VECTORS");
+	return v && strcmp(v, "1") == 0;
+}
+static void ns_test_mmu_plant_foreign_vectors(uint8 *low, sheepshaver_cpu *cpu, uint32 vec,
+                                              uint32 pte1_pa, const char *who)
+{
+	using namespace ns_guest_vec;
+	const uint32 table = 0x00d00000u, handler = 0x00d01000u, sprg0 = 0x00d02000u;
+	for (unsigned i = 0; i < kFullWords; ++i)
+		ns_test_data_mmu_store_be32(low + vec + 4u * i, i == 1 ? ppc_encode::b(0x20)
+		                                                       : full_word(vec, i));
+	ns_test_data_mmu_store_be32(low + table + slot_offset(vec), handler);
+	const uint32 words[] = {
+		ppc_encode::lis(12, pte1_pa >> 16), ppc_encode::ori(12, 12, pte1_pa & 0xffffu),
+		ppc_encode::lwz(13, 0, 12), ppc_encode::ori(13, 13, 2), ppc_encode::stw(13, 0, 12),
+		ppc_encode::addi(15, 15, 1), ppc_encode::mr(16, 1), ppc_encode::mflr(17),
+		ppc_encode::mfspr(18, ppc_encode::SPR_SRR0), ppc_encode::mfspr(19, ppc_encode::SPR_SRR1),
+		ppc_encode::mfsprg(14, 2), ppc_encode::mtlr(14), ppc_encode::mfsprg(1, 1),
+		ppc_encode::rfi()
+	};
+	for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i)
+		ns_test_data_mmu_store_be32(low + handler + 4u * i, words[i]);
+	cpu->sprg_reg(0) = sprg0;
+	cpu->sprg_reg(3) = table;
+	ns_s1_low_armed = 1u;   /* the vector page runs uncached, physically (see the fixture above) */
+	fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE %s foreign-vectors vec=%04x sprg0=%08x sprg3=%08x "
+	        "handler=%08x pte1=%08x realm=%s\n", who, vec, sprg0, table, handler, pte1_pa,
+	        classify(cpu->sdr1_reg(), sprg0) == Realm::Foreign ? "foreign" : "kernel");
+}
+
 struct NsTestDataMmuFixture {
 	NsTestDataMmuFixture()
 		: scenario(NS_TEST_DATA_MMU_NONE), name("none"), requested(false),
@@ -17572,6 +17712,9 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 	if (foreign_sdr1)
 		ns_test_mmu_seed_foreign_identity(NS_TEST_DATA_MMU_SDR1, NS_TEST_DATA_MMU_KDP,
 		                                  fixture_sdr1, "data");
+	if (foreign_sdr1 && ns_test_mmu_foreign_vectors_requested())
+		ns_test_mmu_plant_foreign_vectors(fixture->low_ram, cpu, ns_guest_vec::kDsi,
+		                                  fixture->pte1_pa, "data");
 	cpu->set_register(powerpc_registers::GPR(3),
 	                  any_register(NS_TEST_DATA_MMU_EA));
 	cpu->set_register(powerpc_registers::GPR(4),
@@ -19069,6 +19212,9 @@ static bool ns_test_instruction_mmu_setup(
 	if (foreign_sdr1)
 		ns_test_mmu_seed_foreign_identity(NS_TEST_INSTRUCTION_MMU_SDR1_A,
 		                                  NS_TEST_INSTRUCTION_MMU_KDP, sdr1, "instruction");
+	if (foreign_sdr1 && ns_test_mmu_foreign_vectors_requested())
+		ns_test_mmu_plant_foreign_vectors(fixture->low_ram, cpu, ns_guest_vec::kIsi,
+		                                  fixture->pte_a1, "instruction");
 	cpu->set_register(powerpc_registers::GPR(3), any_register(gpr3));
 	cpu->set_register(powerpc_registers::GPR(4), any_register(gpr4));
     if(fixture->scenario==NS_TEST_INSTRUCTION_MMU_AUTHORITY_DISPATCH && getenv("NS_TEST_COPY_CALL_HOOK") && !strcmp(getenv("NS_TEST_COPY_CALL_HOOK"),"1"))
@@ -19388,6 +19534,117 @@ static bool ns_test_instruction_mmu_write_sidecar(
  * keeps the legacy HandleInterrupt fall-through (deferral case) read-safe
  * (XLM_IRQ_NEST=0, run_mode=MODE_68K). REAL_ADDRESSING cannot map guest page
  * 0 (it is the host NULL page) — the knob refuses loudly there. */
+/* ---- NS_TEST_GUEST_VECTORS=foreign|kernel|badstub|noslot (opcode harness, single mode;
+ * jit-test/run-guest-vectors.sh): the foreign-realm physical vector lanes of
+ * guest_vec_route.h without a guest.
+ *   Low page: harness RAM starts at 0x10000000, so physical [0, 0x10000) is mapped here and
+ *   admitted to the guest-vector reader (s_guest_vec_test_low_size). It holds the measured
+ *   stub shapes (vpc15 M-A), assembled from mnemonics with the same ppc_encode words the
+ *   checker expects: the full stub at 0x300/0x400/0x500/0x700/0x800/0x900/0xC00, the short
+ *   stub at 0xF00/0xF20, and a 0x180 dispatcher whose first four words are the measured
+ *   prefix and whose tail (fixture-only, F00/F20 slot 0x3c) leaves the vec_unavailable_nk.h
+ *   contract: SPRG2 = interrupted LR, LR = handler, r1 = 0xf20, r2 restored.
+ *   Foreign table at RAMBase+0x100000 (RAM, so the sc [SPRG3+0x30] reader admits it), one
+ *   handler per vector at RAMBase+0x101000+0x80*i. Each handler records r1/LR at entry
+ *   (r29/r28), SPRG1/SPRG2 (r27/r26), SRR0/SRR1 (r21/r22), its MSR (r23), DAR (r24), its
+ *   vector (r25) and a delivery count (r20); restores LR and r1 from SPRG2/SPRG1 and rfi's
+ *   to r30 (the program's continuation).
+ *   Identity: kernel KDP RAMBase+0xdfe000, kernel SDR1 RAMBase+0xe0001f. foreign: SDR1
+ *   0x00be0000 and SPRG0 RAMBase+0x102000 (both off the identity: Foreign realm). kernel:
+ *   SDR1/SPRG0 the kernel's (Kernel realm). badstub: foreign, with the 0x900 stub's lwz
+ *   word altered. noslot: foreign, with [SPRG3+0x24] and [SPRG3+0x30] = 0.
+ * Not a boot, not Virtual PC's code, and not evidence about real G4 timing. */
+static bool ns_test_guest_vectors_setup(sheepshaver_cpu *cpu, uint8 *test_ram,
+                                        size_t test_ram_size)
+{
+	using namespace ns_guest_vec;
+	const char *mode = getenv("NS_TEST_GUEST_VECTORS");
+	const bool m_foreign = !strcmp(mode, "foreign"), m_kernel = !strcmp(mode, "kernel"),
+	           m_bad = !strcmp(mode, "badstub"), m_noslot = !strcmp(mode, "noslot");
+	if (s_in_batch || !(m_foreign || m_kernel || m_bad || m_noslot) ||
+	    test_ram_size != NS_TEST_RAM_SIZE || RAMBase != 0x10000000u) {
+		fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE REJECT mode=%s (single mode; "
+		        "foreign|kernel|badstub|noslot; harness RAM at 0x10000000)\n", mode);
+		return false;
+	}
+#if REAL_ADDRESSING
+	fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE REJECT requires disjoint low/direct mappings\n");
+	return false;
+#else
+	const uint32 low_size = 0x10000u;
+	uint8 *low = static_cast<uint8 *>(mmap(Mac2HostAddr(0), low_size, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+	if (low == MAP_FAILED || low != Mac2HostAddr(0)) {
+		fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE REJECT low-map errno=%s\n", strerror(errno));
+		return false;
+	}
+	memset(low, 0, low_size);
+	s_guest_vec_test_low_size = low_size;
+	auto put = [](uint8 *at, uint32 w) { ns_test_data_mmu_store_be32(at, w); };
+	static const uint32 full_vecs[] = { kDsi, kIsi, kExt, kProgram, kFpUnavail, kDec, kSc };
+	for (uint32 v : full_vecs)
+		for (unsigned i = 0; i < kFullWords; ++i)
+			put(low + v + 4u * i, i == 1 ? ppc_encode::b(0x20) : full_word(v, i));
+	static const uint32 dispatch_vecs[] = { kPerfMon, kVecUnavail };
+	for (uint32 v : dispatch_vecs)
+		for (unsigned i = 0; i < kDispatchWords; ++i)
+			put(low + v + 4u * i, dispatch_word(v, i));
+	const uint32 dispatcher[] = {
+		dispatcher_word(0), dispatcher_word(1), dispatcher_word(2), dispatcher_word(3),
+		ppc_encode::lwz(1, 0x3c, 1),        /* fixture tail: r1 = [table+0x3c] */
+		ppc_encode::mflr(2), ppc_encode::mtsprg(2, 2),   /* SPRG2 = interrupted LR */
+		ppc_encode::mtlr(1),                /* LR = handler */
+		ppc_encode::mfsprg(1, 3), ppc_encode::lwz(2, 0, 1),   /* restore r2 */
+		ppc_encode::addi(1, 0, (int32_t)kVecUnavail),   /* r1 = vector offset */
+		ppc_encode::blr()
+	};
+	for (unsigned i = 0; i < sizeof dispatcher / sizeof dispatcher[0]; ++i)
+		put(low + kDispatcher + 4u * i, dispatcher[i]);
+	if (m_bad)   /* the 0x900 stub's lwz now loads slot+4: a shape the checker must refuse */
+		put(low + kDec + 24u, ppc_encode::lwz(1, (int32_t)slot_offset(kDec) + 4, 1));
+
+	const uint32 table = RAMBase + 0x00100000u, handlers = RAMBase + 0x00101000u;
+	static const uint32 all_vecs[] = { kDsi, kIsi, kExt, kProgram, kFpUnavail, kDec, kSc,
+	                                   kPerfMon, kVecUnavail };
+	for (uint32 v : all_vecs) {
+		const uint32 h = handlers + 0x80u * vec_index(v);
+		if (!(v == kPerfMon))   /* F00 and F20 share slot 0x3c: F20's handler owns it */
+			put(test_ram + (table - RAMBase) + slot_offset(v), (m_noslot && (v == kDec || v == kSc)) ? 0u : h);
+		const uint32 words[] = {
+			ppc_encode::mr(29, 1), ppc_encode::mflr(28),
+			ppc_encode::mfsprg(27, 1), ppc_encode::mfsprg(26, 2),
+			ppc_encode::mfspr(21, ppc_encode::SPR_SRR0), ppc_encode::mfspr(22, ppc_encode::SPR_SRR1),
+			ppc_encode::mfmsr(23), ppc_encode::mfspr(24, ppc_encode::SPR_DAR),
+			ppc_encode::addi(20, 20, 1), ppc_encode::addi(25, 0, (int32_t)v),
+			ppc_encode::mtlr(26), ppc_encode::mr(1, 27),
+			ppc_encode::mtspr(ppc_encode::SPR_SRR0, 30), ppc_encode::rfi()
+		};
+		for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i)
+			put(test_ram + (h - RAMBase) + 4u * i, words[i]);
+	}
+
+	const uint32 kdp = RAMBase + 0x00dfe000u, kernel_sdr1 = RAMBase + 0x00e0001fu;
+	const bool foreign = !m_kernel;
+	const uint32 sdr1 = foreign ? 0x00be0000u : kernel_sdr1;
+	const uint32 sprg0 = foreign ? RAMBase + 0x00102000u : kdp;
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	ns_nk_identity_seed(id, kdp, sdr1, sprg0, NS_NK_ID_SRC_FIXTURE);
+	id.kernel_sdr1 = kernel_sdr1;
+	cpu->sdr1_reg() = sdr1;
+	cpu->sprg_reg(0) = sprg0;
+	cpu->sprg_reg(3) = table;
+	/* S1a armed, as on the Coherent VM-on arm Virtual PC runs on: IR=0 code below
+	 * 0x00c00000 (the vector page) runs uncached with a PHYSICAL fetch and never enters
+	 * a PC-keyed cache or the JIT (whose harness ROM range would cover physical 0). */
+	ns_s1_low_armed = 1u;
+	fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE mode=%s realm=%s sdr1=%08x sprg0=%08x sprg3=%08x "
+	        "identity_kdp=%08x low=%08x\n", mode,
+	        classify(sdr1, sprg0) == Realm::Foreign ? "foreign" : "kernel", sdr1, sprg0, table,
+	        kdp, low_size);
+	return true;
+#endif
+}
+
 static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 {
 	static int parsed = 0;
@@ -21528,9 +21785,17 @@ have_ram:
 	/* Wave-2 W2-1: deliverability knobs (default-off; see ns_test_exc_knobs_apply).
 	 * AFTER all register setup (so NS_TEST_MSR overrides the reset value) and
 	 * AFTER the RAM memset above (so the capture stub survives into this vector). */
-	if (!data_mmu_fixture.requested && !instruction_mmu_fixture.requested)
+	if (!data_mmu_fixture.requested && !instruction_mmu_fixture.requested) {
 		ns_test_exc_knobs_apply(cpu, test_ram);
-	else if (data_mmu_fixture.requested) {
+		/* After the knobs (NS_TEST_MSR, the F2 low page): the foreign-realm fixture. */
+		if (ns_test_data_mmu_env_present("NS_TEST_GUEST_VECTORS") &&
+		    !ns_test_guest_vectors_setup(cpu, test_ram, test_ram_size)) {
+			ns_cpu_retire_and_delete(cpu);
+			ppc_cpu = NULL;
+			munmap(test_ram, test_ram_size);
+			return true;
+		}
+	} else if (data_mmu_fixture.requested) {
 		if (!ns_test_data_mmu_setup(
 		        &data_mmu_fixture, cpu, test_ram, test_ram_size)) {
 			ns_test_data_mmu_teardown(&data_mmu_fixture);
@@ -22192,6 +22457,12 @@ have_ram:
 							break;
 						}
 						if (++guard > 100000) { jit_ok = false; break; }
+						/* NS_TEST_GUEST_VECTORS: the planted physical vector page is outside
+						 * test RAM; execute() runs it (S1a: uncached, physical fetch). */
+						if (s_guest_vec_test_low_size && cur < s_guest_vec_test_low_size) {
+							jit_ok = false;
+							break;
+						}
 						if (!ppc_jit_aarch64_compile(cur, test_ram, test_ram_size, &jblk)
 						    || !jblk.complete) {
 							/* Can't JIT this point — let the interpreter finish. */

@@ -10,6 +10,7 @@
  */
 #include "guest_dsi_live.h"
 #include "nk_kdp_identity.h"
+#include "guest_vec_route.h"
 #include "core99_native_execution_live.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -229,13 +230,16 @@ static const uint32_t kEwaLength = 0xa0u;
 
 struct GuestDsiLivePreflight {
 	GuestDsiLivePreflight()
-		: cpu(), recipe(0), kdp(0), table_offset(0), handler_pa(0), ewa(),
-		  vector()
+		: cpu(), recipe(0), foreign(false), kdp(0), table_offset(0),
+		  handler_pa(0), ewa(), vector()
 	{
 	}
 
 	GuestDataMmuCpuSnapshot cpu;
 	const DsiHandlerRecipe *recipe;
+	/* Foreign realm (guest_vec_route.h): only cpu and recipe are captured; no KDP,
+	 * table, EWA or handler receipt applies to a foreign supervisor. */
+	bool foreign;
 	uint32_t kdp;
 	uint32_t table_offset;
 	uint32_t handler_pa;
@@ -365,6 +369,26 @@ static GuestDsiLiveRejectCause capture_preflight(
 	    first.owner_cookie == 0 || first.scope_serial == 0)
 		return GuestDsiLiveRejectCause::SnapshotUnavailable;
 
+	/* Realm first (guest_vec_route.h), BEFORE the NanoKernel route validation below
+	 * (which runs before the data transaction): a foreign supervisor's access must not
+	 * be refused for lacking a kernel exception realm.  Its fault, if any, is checked
+	 * against the physical 0x300 stub at prepare time. */
+	if (ns_guest_vec::foreign_route(first.state.sdr1, first.sprg0)) {
+		GuestDsiLivePreflight captured;
+		captured.cpu = first;
+		captured.recipe = recipe;
+		captured.foreign = true;
+		if (guest_dsi_live_active_recipe() != recipe)
+			return GuestDsiLiveRejectCause::UnsupportedRuntime;
+		GuestDataMmuCpuSnapshot final_cpu;
+		if (!guest_data_mmu_live_capture_cpu_snapshot(&final_cpu))
+			return GuestDsiLiveRejectCause::SnapshotUnavailable;
+		if (!first.same_exception_delivery_state(final_cpu))
+			return GuestDsiLiveRejectCause::SnapshotChanged;
+		*out_preflight = captured;
+		return GuestDsiLiveRejectCause::None;
+	}
+
 	/* Exception realm: the kernel's own pointer (SPRG0) must name the KDP this
 	 * route reads.  Historically that KDP was derived from the CURRENT SDR1
 	 * only; nk_kdp_identity.h also admits the established NanoKernel identity,
@@ -451,6 +475,16 @@ static GuestDsiLiveRejectCause preflight_current(
 	if (preflight.recipe == 0 ||
 	    guest_dsi_live_active_recipe() != preflight.recipe)
 		return GuestDsiLiveRejectCause::UnsupportedRuntime;
+	if (preflight.foreign) {
+		GuestDataMmuCpuSnapshot now;
+		if (!guest_data_mmu_live_capture_cpu_snapshot(&now))
+			return GuestDsiLiveRejectCause::SnapshotUnavailable;
+		return preflight.cpu.same_exception_delivery_state(now) &&
+		       ns_guest_vec::classify(now.state.sdr1, now.sprg0) ==
+		           ns_guest_vec::Realm::Foreign
+			? GuestDsiLiveRejectCause::None
+			: GuestDsiLiveRejectCause::SnapshotChanged;
+	}
 	GuestDsiLiveRejectCause current = preflight_receipts_current(preflight);
 	if (current != GuestDsiLiveRejectCause::None)
 		return current;
@@ -492,6 +526,76 @@ static bool map_fault_cause(DataFaultCause cause,
 	return false;
 }
 
+/* Foreign realm (guest_vec_route.h): stub/slot words as RAM-word receipts, so the
+ * post-transaction revalidation proves they did not change (the ISI twin). */
+struct ForeignStubReceipts {
+	ForeignStubReceipts() : n(0), overflow(false) {}
+	GuestDataMmuBe32RamWordReceipt word[16];
+	unsigned n;
+	bool overflow;
+};
+
+static bool foreign_stub_read(uint32_t pa, uint32_t *out, void *ctx)
+{
+	ForeignStubReceipts *r = static_cast<ForeignStubReceipts *>(ctx);
+	if (!r || r->n >= 16u) {
+		if (r) r->overflow = true;
+		return false;
+	}
+	GuestDataMmuBe32RamWordReceipt receipt;
+	if (!guest_data_mmu_live_capture_be32_ram_word(pa, &receipt) || receipt.pa() != pa)
+		return false;
+	r->word[r->n++] = receipt;
+	*out = receipt.value();
+	return true;
+}
+
+/* The DSI's architectural parts (translation, cause, DSISR/DAR) are composed by the
+ * caller exactly as for the kernel lane; this replaces only the NanoKernel route with
+ * the physical 0x300 stub check, and the plan saves nothing (the stub does). */
+static GuestDsiLiveRejectCause prepare_foreign_fault(
+	const GuestDsiLivePreflight &preflight,
+	const DataTransactionResult &result, uint32_t dsisr,
+	PreparedFields *out_fields)
+{
+	const GuestDataMmuCpuSnapshot &cpu = preflight.cpu;
+	ForeignStubReceipts receipts;
+	const ns_guest_vec::Check c = ns_guest_vec::check(
+		ns_guest_vec::kDsi, cpu.state.msr, cpu.sprg3, foreign_stub_read, &receipts);
+	if (c.refusal != ns_guest_vec::Refusal::None) {
+		ns_guest_vec::note_refused(ns_guest_vec::kDsi, cpu.pc, cpu.state.msr, cpu.sprg0,
+		                           cpu.sprg3, c, "dsi");
+		return GuestDsiLiveRejectCause::GuestVectorRefused;
+	}
+	ExcEntryTable table = {};
+	table.data_storage_entry = c.vector_pa;
+	const ExcTransition transition = ExcEnter(
+		cpu.pc, cpu.state.msr, EXC_DATA_STORAGE, &table);
+	if (transition.pc != c.vector_pa)
+		return GuestDsiLiveRejectCause::FaultInvalid;
+	/* Revalidate after the real MMU result: stub and slot unchanged, CPU snapshot,
+	 * recipe authority and realm unchanged (preflight_current's foreign arm). */
+	if (receipts.overflow)
+		return GuestDsiLiveRejectCause::GuestVectorRefused;
+	for (unsigned i = 0; i < receipts.n; ++i)
+		if (!guest_data_mmu_live_be32_ram_word_current(&receipts.word[i]))
+			return GuestDsiLiveRejectCause::GuestVectorRefused;
+	const GuestDsiLiveRejectCause current = preflight_current(preflight);
+	if (current != GuestDsiLiveRejectCause::None)
+		return current;
+	ns_guest_vec::note_routed(ns_guest_vec::kDsi, cpu.pc, transition.srr0, cpu.state.msr,
+	                          cpu.sprg0, cpu.sprg3, c);
+	PreparedFields fields;
+	fields.dsisr = dsisr;
+	fields.dar = result.dar;
+	fields.srr0 = transition.srr0;
+	fields.srr1 = transition.srr1;
+	fields.msr = transition.msr;
+	fields.handler_pc = transition.pc;
+	*out_fields = fields;
+	return GuestDsiLiveRejectCause::None;
+}
+
 static GuestDsiLiveRejectCause prepare_fault(
 	const GuestDsiLivePreflight &preflight,
 	const DataAccessRequest &request,
@@ -513,6 +617,9 @@ static GuestDsiLiveRejectCause prepare_fault(
 	if (!ExcDataStorageSyndrome(
 	        exc_cause, result.store_fault ? 1 : 0, &dsisr))
 		return GuestDsiLiveRejectCause::FaultInvalid;
+
+	if (preflight.foreign)
+		return prepare_foreign_fault(preflight, result, dsisr, out_fields);
 
 	/* This is the prepare-time capture required after the real MMU result. It
 	 * also rechecks vector, code, geometry, and committed runtime identity; a
@@ -627,7 +734,8 @@ GuestDsiLiveOutcome guest_dsi_live_execute_unbacked_as_miss(const DataAccessRequ
 				true, result, no_plan);
 		const GuestDsiLiveDeliveryPlan plan(
 			fields.dsisr, fields.dar, fields.sprg1, fields.sprg2,
-			fields.srr0, fields.srr1, fields.msr, fields.handler_pc);
+			fields.srr0, fields.srr1, fields.msr, fields.handler_pc,
+			preflight.foreign);
 		if (synthesized && converted)
 			*converted = true;
 		return GuestDsiLiveOutcome(

@@ -56,6 +56,7 @@
 #include "ns_contract_tripwire.h" /* #2927 WP2: NS_CONTRACT_TRIPWIRE counters */
 #include "exc_entry_plan.h"
 #include "ns_exc_ring_hook.h"   /* NS_EXC_RING vector hints (default off) */
+#include "guest_vec_route.h"   /* foreign realm physical vectors (ns_guest_vec) */
 #include "wp4_ext_trial.h"
 #include "ns_wp3.h"
 extern uint32 PVR; // Actual model returned by mfspr PVR (main_unix.cpp).
@@ -759,6 +760,14 @@ static void guest_isi_apply_plan(
 {
 	/* Synchronous exception publication is one same-thread transition. PC is
 	 * deliberately last so no later fetch can observe a half-published ISI. */
+	/* Foreign realm (guest_vec_route.h): the physical 0x400 stub saves r1/LR itself,
+	 * so only the architectural SRR0/SRR1/MSR/PC are published. */
+	if (plan.guest_vector()) {
+		cpu->apply_exception_entry(ExcEntryPlan(
+			{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}),
+			"HOST_ISI", "guest_isi_apply_plan");
+		return;
+	}
 	cpu->apply_exception_entry(ExcEntryPlan::with_sprg_save(
 		{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}, plan.sprg1(), plan.sprg2()),
 		"HOST_ISI", "guest_isi_apply_plan");
@@ -33868,6 +33877,20 @@ void powerpc_cpu::execute_vec_gated(uint32 opcode)
 	/* Disarmed by an unrecognised NK: the old behaviour, the original handler. */
 	if (__builtin_expect(ns_vec_gate::disarmed(fp), 0)) {
 		vec_gate_real[idx](this, opcode);
+		return;
+	}
+	/* Foreign supervisor realm (guest_vec_route.h): the CPU raises FP/AltiVec
+	 * Unavailable architecturally and the foreign system's own 0x800/0xF20 stub
+	 * dispatches it. None of the NanoKernel admission below runs, so a foreign handler
+	 * can neither be "refused" here nor disarm this unit (ns_vec_gate::disarm), which
+	 * would switch lazy-FP/AltiVec gating off for Mac OS for the rest of the process.
+	 * The NK-handler counters and nk_counter sampling are Mac OS-only and untouched. */
+	if (__builtin_expect(guest_vector_foreign(), 0)) {
+		ExcEntryTable none = {};
+		NS_EXC_RING_HINT(fp ? 0x800u : 0xf20u);
+		guest_vector_enter(fp ? ns_guest_vec::kFpUnavail : ns_guest_vec::kVecUnavail,
+		                   ExcEnter(uint32(pc()), uint32(regs().msr), EXC_VECTOR_UNAVAILABLE, &none),
+		                   fp ? "fp_unavailable" : "altivec_unavailable");
 		return;
 	}
 	ns_vec_gate_register_summary();

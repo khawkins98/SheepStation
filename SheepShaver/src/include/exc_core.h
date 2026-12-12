@@ -453,6 +453,13 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t c
 extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t cur_msr,
                                                    uint32_t sprg3, uint32_t r0,
                                                    ExcTransition kdp_route, bool *via_sprg3);
+/* Foreign-realm physical vector entry (guest_vec_route.h): call only after
+ * ns_guest_vec::foreign_route() returned true. Returns `arch` (the caller's ExcEnter
+ * transition) re-pointed at the physical vector once its stub checks out; a refusal
+ * fail-stops inside with a receipt. Apply with ExcEntryPlan(t): no SPRG/r1/LR writes. */
+extern "C" ExcTransition SheepExcGuestVectorRoute(uint32_t vec, ExcTransition arch,
+                                                  uint32_t pc, uint32_t msr, uint32_t sprg0,
+                                                  uint32_t sprg3, const char *lane);
 #endif
 
 #endif /* EXC_CORE_H */

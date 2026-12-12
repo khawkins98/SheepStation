@@ -581,6 +581,22 @@ sizes, New Classic and other ROMs are UNMEASURED with this rule, and it does not
 foreign context's own exception handling or world switch works. Receipts and limits:
 [`DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md#nanokernel-kdp-identity-nk-kdp).
 
+**Foreign supervisor realm: physical vector entry** (`SheepShaver/src/include/guest_vec_route.h`,
+`NS_EXC_GUEST_VECTORS`, default on). Every exception route above enters a handler resolved from
+NanoKernel structures. When another supervisor owns the CPU (Virtual PC 6.1: its own SDR1, SPRG0
+and SPRG3 vector table), the realm is *foreign*: the identity is established and both SPRG0 and
+the SDR1-derived KDP are off it. That is decided before any NanoKernel route validation, so only
+events the kernel routes already refused change. In the foreign realm ISI, DSI, EXT, program,
+FP/AltiVec unavailable and DEC enter the physical vector with the architectural frame only, after
+checking that the page holds the measured NanoKernel stub (under Coherent Memory the stubs are
+resident in guest physical memory); the guest's stub then indexes its own `[SPRG3+slot]`. No SPRG,
+r1/LR or kernel-data write is made for the foreign context, a refused stub is a fail-stop and
+never a NanoKernel fallback, and lazy-FP/AltiVec gating cannot be disarmed by a foreign handler.
+`sc` keeps the measured `[SPRG3+0x30]` route. Stock boots must report `routed=0`. The LE model's
+alignment interrupt (0x600) plugs in through `powerpc_cpu::guest_vector_route`. Harness-tested
+only (`make test-jit-guest-vectors`); no Virtual PC run yet. Receipts and limits:
+[`DIAGNOSTIC-INDEX.md`](../SheepShaver/docs/DIAGNOSTIC-INDEX.md).
+
 **Guest Virtual Memory policy** ([#3451](https://github.com/khawkins98/NewSheep/issues/3451),
 `SheepShaver/src/include/ns_guest_vm.h`). Whether the guest's StartVM runs as authored is decided
 once, in `ns_architecture_finalize()` after PatchROM has bound the ROM identity and `RAMSize`, and
