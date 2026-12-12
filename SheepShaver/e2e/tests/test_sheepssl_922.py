@@ -712,3 +712,271 @@ def test_navigator_unauthenticated_finder_owner_scores_unmeasured(monkeypatch, t
     src = Path(lane.__file__).read_text()
     unmeasured = src.split('"UNMEASURED" if isinstance(exc, (', 1)[1].split(")) else", 1)[0]
     assert "nf.ObservationUnavailable" in unmeasured
+
+
+# ---------------------------------------------------------------- #47 simplifier arms
+
+SIMPLE = fx.simple_path(NAMES)
+SIMPLE_TITLE = "Netscape: " + fx.simple_title(NAMES)
+
+
+def test_simplify_state_witness_matches_the_pin():
+    witnesses = {
+        "default": log("[SHEEPSSL] html_simplify=on source=default"),
+        "on": log("[SHEEPSSL] html_simplify=on source=env"),
+        "off": log("[SHEEPSSL] html_simplify=off source=pref"),
+    }
+    # Each arm accepts exactly its own witness (#47 slice 4: default on, Off via the pref).
+    for expect in witnesses:
+        for given, text in witnesses.items():
+            want = sx.VERIFIED if given == expect else sx.FAIL
+            assert sx.score_simplify_state(sx.parse(text), expect=expect).status == want, (expect, given)
+    # The pre-slice-4 default (off) and an inherited NS_SHEEPSSL_SIMPLIFY are not the arm claimed.
+    for text in ("[SHEEPSSL] html_simplify=off source=default", "[SHEEPSSL] html_simplify=off source=env"):
+        assert sx.score_simplify_state(sx.parse(log(text)), expect="off").status == sx.FAIL
+        assert sx.score_simplify_state(sx.parse(log(text)), expect="default").status == sx.FAIL
+    # A refused input fails even when on/source match.
+    refused = log("[SHEEPSSL] html_simplify=on source=default env=refused")
+    assert sx.score_simplify_state(sx.parse(refused), expect="default").status == sx.FAIL
+    refused = log("[SHEEPSSL] html_simplify=off source=pref pref=refused")
+    assert sx.score_simplify_state(sx.parse(refused), expect="off").status == sx.FAIL
+    assert sx.score_simplify_state(sx.parse(log()), expect="default").status == sx.UNMEASURED
+    # A per-connection event is not a lifecycle witness.
+    conn_only = log(*positive_lines(), "[SHEEPSSL] conn=4 html_simplify=original")
+    assert sx.score_simplify_state(sx.parse(conn_only), expect="on").status == sx.UNMEASURED
+
+
+def _simplified_log(cid=4, event="html_simplify=rewritten framing=length bytes_in=900 bytes_out=700 scripts=1 "
+                                 "renamed=5 images=0 images_to_alt=0 entities=12 fallbacks=6 unknown=0 link=1"):
+    return positive_lines(cid=cid) + [f"[SHEEPSSL] conn={cid} {event}"]
+
+
+FIXTURE_SIMPLE = [{"event": "request", "host": OK, "path": SIMPLE, "status": 200, "response_sent": True}]
+
+
+def test_simplified_arm_needs_a_new_rewritten_conn_with_link():
+    def score(text, before=(), title=SIMPLE_TITLE, rows=FIXTURE_SIMPLE):
+        return sx.score_simplified(sx.parse(text), host=OK, path=SIMPLE, title=title,
+                                   expected_title=fx.simple_title(NAMES), fixture_rows=rows, conns_before=before)
+    good = log(*_simplified_log())
+    assert score(good).status == sx.VERIFIED
+    assert score(good, before=[[1, 4]]).status == sx.UNMEASURED          # an earlier arm's connection
+    assert score(log(*positive_lines())).status == sx.FAIL                # relayed, never rewritten
+    assert score(log(*_simplified_log(event="html_simplify=skipped reason=charset framing=length bytes=9"))
+                 ).status == sx.FAIL
+    assert score(log(*_simplified_log(event="html_simplify=rewritten framing=length link=0"))).status == sx.FAIL
+    assert score(good, rows=[]).status == sx.FAIL
+    assert score(good, title="Netscape: something else").status == sx.UNMEASURED
+
+
+def test_view_original_arm_needs_the_opt_out_and_no_marker_at_the_site():
+    def score(text, before=([1, 4],), rows=FIXTURE_SIMPLE, method="click"):
+        return sx.score_view_original(sx.parse(text), host=OK, path=SIMPLE, title=SIMPLE_TITLE,
+                                      expected_title=fx.simple_title(NAMES), fixture_rows=rows,
+                                      conns_before=before, method=method)
+    text = log(*_simplified_log(), *_simplified_log(cid=5, event="html_simplify=original"))
+    arm = score(text)
+    assert arm.status == sx.VERIFIED and arm.evidence["method"] == "click"
+    # No forging: a typed marker URL proves the marker, not the banner link.
+    assert score(text, method="typed").status == sx.UNMEASURED
+    assert score(text, method="none").status == sx.UNMEASURED
+    assert score(log(*_simplified_log(), *_simplified_log(cid=5)), method="typed").status == sx.FAIL
+    leaked = FIXTURE_SIMPLE + [{"event": "request", "host": OK, "path": SIMPLE + "?sheepstation-original=1",
+                                "status": 404, "response_sent": True}]
+    assert score(text, rows=leaked).status == sx.FAIL
+    assert score(log(*_simplified_log(), *_simplified_log(cid=5))).status == sx.FAIL     # simplified anyway
+    both = log(*_simplified_log(), *_simplified_log(cid=5, event="html_simplify=original"),
+               "[SHEEPSSL] conn=5 html_simplify=rewritten framing=length link=1")
+    assert score(both).status == sx.FAIL
+    assert score(log(*_simplified_log())).status == sx.UNMEASURED                       # no new conn
+
+
+def test_plan_and_args_for_simplify():
+    for simplify in ("default", "on"):
+        plan = {n: (s, r) for n, s, r in lane.plan_arms("on", "off", simplify)}
+        assert plan["simplified"] == ("local", True) and plan["view-original"] == ("local", True)
+        assert "unsimplified" not in plan
+    # The product default is on (#47 slice 4), so a plain bridge-on run checks the simplifier.
+    assert "simplified" in {n for n, _s, _r in lane.plan_arms("on", "off")}
+    off = {n: (s, r) for n, s, r in lane.plan_arms("on", "off", "off")}
+    assert off["unsimplified"] == ("local", True)
+    assert "simplified" not in off and "view-original" not in off
+    assert set(n for n, _s, _r in lane.plan_arms("off", "off", "default")) == {"plain-http", "https-not-bridged"}
+    for simplify in ("on", "off"):
+        with pytest.raises(SystemExit):
+            lane.main(["--bridge", "off", "--simplify", simplify, "--plan"])
+    assert lane.main(["--bridge", "off", "--plan"]) == 0
+    assert lane.build_parser().parse_args([]).simplify == "default"
+
+
+def test_unsimplified_arm_needs_a_new_conn_with_no_simplifier_event():
+    def score(text, before=(), title=SIMPLE_TITLE, rows=FIXTURE_SIMPLE):
+        return sx.score_unsimplified(sx.parse(text), host=OK, path=SIMPLE, title=title,
+                                     expected_title=fx.simple_title(NAMES), fixture_rows=rows, conns_before=before)
+    plain = log(*positive_lines())
+    assert score(plain).status == sx.VERIFIED
+    assert score(plain, before=[[1, 4]]).status == sx.UNMEASURED            # no new connection
+    for event in ("html_simplify=rewritten framing=length link=1", "html_simplify=original",
+                  "html_simplify=skipped reason=charset framing=length bytes=9"):
+        assert score(log(*_simplified_log(event=event))).status == sx.FAIL, event
+    assert score(plain, rows=[]).status == sx.FAIL
+    assert score(plain, title="Netscape: something else").status == sx.UNMEASURED
+
+
+def test_simplify_fixture_page_is_served_as_utf8(pki):
+    with fx.TlsFixture(NAMES, pki, port=0, addresses=("127.0.0.1",)) as srv:
+        reply = _get(srv.port, OK, SIMPLE + "?x=1", pki.ca_pem)
+    head, _, body = reply.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.0 200") and b"Content-Type: text/html; charset=utf-8" in head
+    assert body == fx.simple_page(NAMES)
+    text = body.decode("utf-8")
+    assert fx.simple_title(NAMES) in text and "&middot;" in text and "é" in text and "<script>" in text
+    assert "<a " not in text.lower()  # find_link relies on the banner being the only link
+
+
+def test_find_link_reads_blue_text_on_the_banner_only():
+    from PIL import Image as PILImage
+    img = PILImage.new("RGB", (200, 150), (221, 221, 221))
+    for x in range(10, 30):                       # a blue toolbar icon on Platinum grey
+        for y in range(5, 15):
+            img.putpixel((x, y), (0, 0, 255))
+    for x in range(5, 195):                       # the yellow page
+        for y in range(40, 145):
+            img.putpixel((x, y), (255, 255, 0))
+    for x in range(150, 190):                     # a floating palette over the page, blue icon
+        for y in range(40, 100):
+            img.putpixel((x, y), (221, 221, 221) if not (160 <= x < 170 and y < 60) else (0, 0, 255))
+    for x in range(20, 150):                      # the banner row (#e8e8e8)
+        for y in range(45, 60):
+            img.putpixel((x, y), (232, 232, 232))
+    for x in range(100, 140):                     # "View original"
+        for y in range(48, 56):
+            img.putpixel((x, y), (0, 0, 238))
+    assert lane.find_link(img, (0, 0, 200, 150)) == (119, 51)
+    assert lane.find_link(img, (0, 0, 200, 30)) is None       # no banner row in the box
+    plain = PILImage.new("RGB", (50, 50), (255, 255, 0))
+    assert lane.find_link(plain, (0, 0, 50, 50)) is None
+
+
+# ---------------------------------------------------------------- #47 slice 5: images arm
+
+IMAGES = fx.images_path(NAMES)
+IMAGES_TITLE = "Netscape: " + fx.images_title(NAMES)
+
+
+def _images_log(cid=6, page_event=None, image_events=None):
+    page_event = page_event or ("html_simplify=rewritten framing=length bytes_in=400 bytes_out=500 scripts=0 "
+                                "renamed=0 images=0 images_to_alt=0 entities=0 fallbacks=0 unknown=0 link=1")
+    image_events = image_events if image_events is not None else [
+        "image_convert=rewritten framing=length bytes_in=90 bytes_out=1200 from=webp to=jpeg in=160x120 "
+        "out=160x120 frames=1",
+        "image_convert=rewritten framing=length bytes_in=80 bytes_out=1100 from=webp to=jpeg in=200x100 "
+        "out=200x100 frames=1",
+        "image_convert=rewritten framing=length bytes_in=70 bytes_out=900 from=webp to=png in=120x80 "
+        "out=120x80 frames=1",
+    ]
+    return positive_lines(cid=cid) + [f"[SHEEPSSL] conn={cid} {e}" for e in [page_event, *image_events]]
+
+
+FIXTURE_IMAGES = [{"event": "request", "host": OK, "path": IMAGES, "status": 200, "response_sent": True}] + [
+    {"event": "request", "host": OK, "path": f"{SEG}/img/{n}", "status": 200, "response_sent": True}
+    for n in fx.IMAGES]
+DRAWN = {"a.webp": 160 * 120, "b": 200 * 100, "c.webp": 0}
+
+
+def test_images_arm_needs_conversion_and_drawn_pixels():
+    def score(text, before=(), title=IMAGES_TITLE, rows=FIXTURE_IMAGES, pixels=DRAWN, scale=1.0):
+        return sx.score_images(sx.parse(text), host=OK, path=IMAGES, title=title,
+                               expected_title=fx.images_title(NAMES), fixture_rows=rows, conns_before=before,
+                               pixels=pixels, images=lane.images_expectation(scale))
+    good = log(*_images_log())
+    arm = score(good)
+    assert arm.status == sx.VERIFIED and "c.webp:converted/0px" in arm.reason   # PNG alpha: reported only
+    assert score(good, before=[[1, 6]]).status == sx.UNMEASURED                  # an earlier arm's conn
+    assert score(log(*_images_log(image_events=[]))).status == sx.FAIL           # relayed as WebP
+    one = _images_log(image_events=["image_convert=rewritten framing=length from=webp to=jpeg in=160x120 out=1x1",
+                                    "image_convert=skipped reason=truncated framing=length bytes=80"])
+    assert score(log(*one)).status == sx.FAIL                                    # b not converted
+    alt = ("html_simplify=rewritten framing=length scripts=0 renamed=0 images=0 images_to_alt=2 entities=0 "
+           "fallbacks=0 unknown=0 link=1")
+    assert score(log(*_images_log(page_event=alt))).status == sx.FAIL           # alt text, not images
+    assert score(log(*_images_log(page_event="html_simplify=skipped reason=charset"))).status == sx.FAIL
+    assert score(good, pixels={"a.webp": 160 * 120, "b": 10, "c.webp": 0}).status == sx.FAIL   # not drawn
+    assert score(good, pixels={"a.webp": 160 * 120, "b": 200 * 100}, scale=2.0).status == sx.FAIL
+    assert score(good, pixels={"a.webp": 4 * 160 * 120, "b": 4 * 200 * 100}, scale=2.0).status == sx.VERIFIED
+    assert score(good, pixels=None).status == sx.UNMEASURED
+    assert score(good, rows=FIXTURE_IMAGES[:1]).status == sx.FAIL
+    assert score(good, title="Netscape: other").status == sx.UNMEASURED
+
+
+def test_images_arm_planned_with_the_simplifier_only():
+    for simplify in ("on", "default"):
+        names = [n for n, _s, _r in lane.plan_arms("on", "off", simplify)]
+        assert ("images", "local", True) in lane.plan_arms("on", "off", simplify)
+        # view-original stays the last arm on the ok host (its scoring window has no end)
+        assert names.index("images") < names.index("simplified") < names.index("view-original")
+    assert "images" not in {n for n, _s, _r in lane.plan_arms("on", "off", "off")}
+    assert "images" not in {n for n, _s, _r in lane.plan_arms("off", "off", "on")}
+    want = lane.images_expectation(1.0)
+    assert want["a.webp"] == {"in": "160x120", "to": "jpeg", "expected_px": 19200, "required": True}
+    assert want["c.webp"]["to"] == "png" and not want["c.webp"]["required"]
+
+
+def test_images_fixture_serves_webp_pages_and_images(pki):
+    from io import BytesIO
+
+    from PIL import Image as PILImage
+    with fx.TlsFixture(NAMES, pki, port=0, addresses=("127.0.0.1",)) as srv:
+        page = _get(srv.port, OK, IMAGES, pki.ca_pem)
+        imgs = {n: _get(srv.port, OK, f"{SEG}/img/{n}", pki.ca_pem) for n in fx.IMAGES}
+        other = _get(srv.port, OK, f"{SEG}/img/zz.webp", pki.ca_pem)
+    head, _, body = page.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.0 200") and body == fx.images_page(NAMES)
+    text = body.decode("ascii")
+    assert f'src="{SEG}/img/a.webp"' in text and f'src="{SEG}/img/b"' in text and ".jpg" not in text
+    for n, reply in imgs.items():
+        head, _, body = reply.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.0 200") and b"Content-Type: image/webp" in head
+        (w, h), colour, alpha = fx.IMAGES[n]
+        with PILImage.open(BytesIO(body)) as im:
+            assert im.format == "WEBP" and im.size == (w, h)
+            assert im.convert("RGBA").getpixel((w - 1, h - 1)) == colour + (255,)
+            assert im.convert("RGBA").getpixel((0, 0))[3] == (0 if alpha else 255)
+    assert other.startswith(b"HTTP/1.0 404")
+
+
+def test_count_image_pixels(tmp_path):
+    from PIL import Image as PILImage
+    img = PILImage.new("RGB", (100, 50), (255, 255, 255))
+    for x in range(10):
+        for y in range(10):
+            img.putpixel((x, y), (250, 20, 245))      # magenta after JPEG
+            img.putpixel((x + 20, y), (10, 240, 250))  # cyan
+            img.putpixel((x + 40, y), (5, 150, 10))    # green
+            img.putpixel((x + 60, y), (128, 128, 128))  # neither
+    img.save(tmp_path / "w.png")
+    assert lane.count_image_pixels(tmp_path / "w.png") == {"a.webp": 100, "b": 100, "c.webp": 100}
+
+
+def test_arm_windows_are_bounded_so_arm_order_is_free():
+    # View original (conn 5), then the images page rewritten on conn 6: same host, same token
+    # segment. With the window's end recorded, conn 6 belongs to the later arm.
+    text = log(*_simplified_log(), *_simplified_log(cid=5, event="html_simplify=original"), *_images_log(cid=6))
+
+    def view(after):
+        return sx.score_view_original(sx.parse(text), host=OK, path=SIMPLE, title=SIMPLE_TITLE,
+                                      expected_title=fx.simple_title(NAMES), fixture_rows=FIXTURE_SIMPLE,
+                                      conns_before=[[1, 4]], conns_after=after, method="click")
+    assert view([[1, 4], [1, 5]]).status == sx.VERIFIED
+    assert view(None).status == sx.FAIL                     # open-ended: conn 6 misread as this arm's
+    assert view([[1, 4]]).status == sx.UNMEASURED           # no connection inside the window
+    # The images arm before both: its window ends before the simplifier arms' connections.
+    images_first = log(*_images_log(cid=4), *_simplified_log(cid=5, event="html_simplify=rewritten framing=length "
+                                                             "scripts=0 renamed=0 images=0 images_to_alt=3 link=1"))
+    arm = sx.score_images(sx.parse(images_first), host=OK, path=IMAGES, title=IMAGES_TITLE,
+                          expected_title=fx.images_title(NAMES), fixture_rows=FIXTURE_IMAGES, conns_before=[],
+                          conns_after=[[1, 4]], pixels=DRAWN, images=lane.images_expectation(1.0))
+    assert arm.status == sx.VERIFIED and arm.evidence["conns"] == [4]
+    # A late event on a connection inside the window still counts (the bound is on connections).
+    late = sx._new_conns_for(sx.parse(text), OK, SEG, before=[], after=[[1, 5]])
+    assert [c.id for c in late] == [5]

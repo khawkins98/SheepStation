@@ -1,4 +1,4 @@
-# SheepSSL offline unit and 85-mutant C++ suite (`make -C SheepShaver sheepssl-unit-test`).
+# SheepSSL offline unit and 253-mutant C++ suite (`make -C SheepShaver sheepssl-unit-test`).
 #
 # WHY THIS EXISTS: compiling and running all 85 SheepSSL C++ mutants takes ~9-10m on Contabo,
 # which would block contabo-short's fast queue if left in source-contracts.yml. Splitting it

@@ -115,6 +115,15 @@ only, the padlock shows SheepStation's certificate rather than the site's, and m
 too much for these browsers. Full guide, limits and troubleshooting:
 [Secure websites (SheepSSL)](../SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
 
+**Coming in the next release ([#47](https://github.com/khawkins98/SheepStation/issues/47)):**
+SheepSSL also simplifies modern secure pages so these browsers can show them: scripts removed,
+newer layout and images replaced with ones the browser knows (WebP and AVIF pictures are
+converted to JPEG or PNG, at most 800 pixels wide), and text the Mac can display. Each
+simplified page starts with a "Simplified by SheepStation · View original" line, and View original
+shows the page as the site sent it. It is on by default, best effort, and not a safety filter;
+**Mac Settings → Networking → Simplify modern web pages** turns it off
+([Simplified pages](../SheepShaver/docs/USER-HANDBOOK.md#simplified-pages)).
+
 ## Opening the app the first time
 
 `v1.0.0-rc.1` isn't signed with an Apple Developer ID or notarised by Apple yet
@@ -178,6 +187,7 @@ us if you needed to.
 | Networking (the Ethernet card) | **Mac Settings → Networking**, choose **None** |
 | ATI graphics (Follow Window Size or the ATI adapter) | **Mac Settings → Display**: turn **Follow Window Size** off, or choose **Default Display** (**Standard Display**) |
 | Secure websites (SheepSSL) | **Mac Settings → Networking**, set **SheepSSL** to **Off** |
+| Simplified secure pages (next release, [#47](https://github.com/khawkins98/SheepStation/issues/47)) | **Mac Settings → Networking**, set **Simplify modern web pages** to **Off** |
 | Disk DMA transfers | **Mac Settings → Advanced → Storage bus**, choose **PIO: Compatibility** |
 | Remembered PRAM settings | **Mac Settings → PRAM**, set **Remember PRAM settings** to **Off** |
 

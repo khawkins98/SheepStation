@@ -206,6 +206,72 @@ One lifecycle line at start: `[SHEEPSSL] css_escape=on source=default`.
 `NS_SHEEPSSL_CSS_ESCAPE=0|off|false|no` turns it off (`css_escape=off source=env`): stylesheets
 then reach the browser exactly as the site sent them.
 
+**HTML simplifier (`sheepssl_simplify` pref, `NS_SHEEPSSL_SIMPLIFY`, [#47](https://github.com/khawkins98/SheepStation/issues/47)).** On by
+default since #47 slice 4 (`SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON 1` in `sheepssl.h`). Resolved
+once per start like the bridge switch: a valid `NS_SHEEPSSL_SIMPLIFY` (`1|on|true|yes`,
+`0|off|false|no`) wins, and `NS_SHEEPSSL_SIMPLIFY=auto` forces the product default; else the
+per-Mac string pref `sheepssl_simplify` (`on|off|auto`, same spellings; no registered default, so
+unset is `auto`; Mac Settings → Networking → **Simplify modern web pages** writes it, Automatic
+being no key); else the product default. An unrecognised value in either input is ignored and
+flagged. SheepStation scrubs `NS_SHEEPSSL_SIMPLIFY` from app launches. When on, the bridge rewrites a 200 `text/html` response (exactly one `Content-Type`, non-HEAD,
+identity encoding, at most 4 MiB in and out, UTF-8 or windows-1252) with `simplify_html()`
+(`sheepssl_html.h` lists the rules): scripts gone, HTML5 tags as HTML 4, one classic image per
+`<picture>`/`srcset`, pure-ASCII text, and a one-line "Simplified by SheepStation · View original"
+banner. Pure ASCII means U+00A0-U+00FF become named entities except the fifteen MacRoman has no
+glyph for (`¤ ¦ ² ³ ¹ ¼ ½ ¾ Ð × Ý Þ ð ý þ`, which the browsers draw as `?`): those, in any spelling
+(UTF-8, windows-1252 byte, numeric or named reference), become ASCII (`(currency) | ^2 ^3 ^1 1/4
+1/2 3/4 D x Y Th d y th`; a fraction right after a digit gets a space, `3 1/2`) and count as
+`fallbacks=`. The rewritten head says `Content-Type: text/html; charset=iso-8859-1` and
+`Expires: Thu, 01 Jan 1970 00:00:00 GMT`, loses `ETag`, `Last-Modified`, `Content-MD5`, `Digest`
+and `Content-Location`, so a cached simplified copy cannot revalidate as `304` once the
+simplifier is off, and keeps every `Cache-Control` directive the site sent with an unqualified
+`no-cache` added unless one is already there (a field-qualified `no-cache="Set-Cookie"` does not
+count; plus `no-store` when only a `Pragma` line asked for it): a `no-store, private` bank page
+stays `no-cache, no-store, private`. Whether adding only `no-cache` (not `no-store`) keeps Back
+and POST result pages working in these browsers is UNMEASURED; IE over HTTPS historically treats
+`no-cache` like `no-store`. The reverse case is not covered: a page cached while the simplifier
+was off keeps its validators, so after switching it on the browser may revalidate it, get `304`,
+and show the original until it refetches (the user handbook says so). While on, every request loses `Accept-Encoding` (not only `.css`), so pages
+arrive uncompressed; a server that compresses anyway is relayed unchanged
+(`html_simplify=skipped reason=compressed`). **View original** links to the same URL with
+`sheepstation-original=1` appended as the last query component; the bridge removes exactly that
+trailing component before the request goes upstream (the site never sees it) and relays that
+response unsimplified, logging `conn=N html_simplify=original`. Only the page itself is
+unsimplified: links followed from it are simplified again. The marker is site-controllable (a
+site can link to its own pages with it), so the simplifier is never a safety filter. All bridged
+connections share one 64 MiB budget (`kHoldBudgetMax`) for bodies held for rewriting, CSS and
+HTML alike; a response that would pass it is relayed unchanged as it stands and logs
+`<name>=skipped reason=budget`. One line per rewritten page, counts
+only: `conn=N html_simplify=rewritten framing= bytes_in= bytes_out= scripts= renamed= images=
+images_to_alt= entities= fallbacks= unknown= link=0|1`; a page left alone logs
+`html_simplify=skipped reason=compressed|too-large|budget|output-too-large|charset|meta-charset|utf-16-bom|nesting|range|transfer-coding|header-form|incomplete|style:<why>`.
+One lifecycle line at start, only while the bridge runs: `[SHEEPSSL] html_simplify=on|off
+source=default|default(auto)|pref|env` (`default(auto)` only when `NS_SHEEPSSL_SIMPLIFY=auto` forced the default over the pref), with ` env=refused` / ` pref=refused` appended when that input held an
+unrecognised value (ignored). The CSS escape and the simplifier are independent:
+either may run alone. With both off the bridge relays HTTPS bytes exactly as before #3756; with
+the simplifier off the bytes are exactly those of the CSS escape alone, and a
+`sheepstation-original=1` marker is then forwarded to the site as written. Plain HTTP is not
+simplified yet.
+
+**WebP/AVIF conversion (#47 slice 5).** On the simplifier's switch (no switch of its own), and
+only where ImageIO decodes both WebP (macOS 11+) and AVIF (macOS 13+): every supported Mac, since
+the app needs macOS 15. The bridge then converts each `200` non-HEAD response with exactly one
+`Content-Type: image/webp` or `image/avif` (identity encoding, at most 8 MiB, not marked View
+original) to JPEG, or PNG when the frame has real transparency (colour channels matted onto white, because
+Navigator 4.77 ignores PNG alpha and would draw transparent pixels black), at most 800 px wide and 2,000,000
+pixels, EXIF orientation applied, frame 0 of an animated WebP. An animated AVIF (ImageIO type `public.avis`) is relayed unchanged
+(`reason=type-mismatch`), and so is a frame that decodes with no visible pixel (`reason=decode`;
+an AVIF whose `ispe` box understates the coded size does this). The head gets the new `Content-Type`
+and loses `ETag`, `Last-Modified`, `Content-MD5`, `Digest`, `Content-Location` and
+`Accept-Ranges`; `Cache-Control` is kept. Before any decode the body must be a complete RIFF/WebP
+or ISOBMFF/AVIF container, ImageIO's sniffed type must match the declared one, and the header's
+size must be at most 16384 px a side and 2^24 pixels; decodes share a 128 MiB memory gate
+(waiting up to 10 s). HEIC and JPEG XL are not converted. The simplifier keeps a WebP/AVIF-only
+`<img>` instead of its alt text whenever the converter is registered. One line per image:
+`conn=N image_convert=rewritten framing= bytes_in= bytes_out= from=webp|avif to=jpeg|png in=WxH
+out=WxH frames=N`, or `image_convert=skipped reason=not-webp|not-avif|truncated|bad-chunk|bad-box|no-image-box|type-mismatch|incomplete|no-frames|no-size|too-large-side|too-many-pixels|decode-busy|decode|encode|output-too-large|budget|compressed|too-large|...`
+with the original relayed exactly as received.
+
 **Reading it.** A positive render needs the `request=` line for the fresh URL (a test that must
 match its own token runs with `NS_SHEEPSSL_LOG_URLS=1`, or times the request) **and** a
 framebuffer capture of the page. A trust failure must show `upstream=failed ...

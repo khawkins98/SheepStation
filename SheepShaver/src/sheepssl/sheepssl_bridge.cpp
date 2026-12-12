@@ -31,6 +31,7 @@
 // caps, and kLogBudget budgeted log lines per guest generation.
 #include "sheepssl.h"
 #include "sheepssl_css.h"
+#include "sheepssl_simplify.h"
 #include "sheepssl_dnsmap.h"
 #include "sheepssl_pki.h"
 #include "sheepssl_policy.h"
@@ -123,6 +124,10 @@ bool log_full_urls()
 }
 std::atomic<bool> g_log_capped{false};
 
+// #47 review: one cap on the response bytes all connections hold for
+// rewriting at once (kHoldBudgetMax in sheepssl_http.h says why 64 MiB).
+HoldBudget g_hold_budget(kHoldBudgetMax);
+
 // NS_SHEEPSSL_CSS_ESCAPE=0 turns off the #3756 CSS escape workaround (on by
 // default): text/css responses are then relayed exactly as the site sent them.
 bool css_escape_on()
@@ -130,6 +135,16 @@ bool css_escape_on()
     static const bool on = css_escape_enabled(getenv("NS_SHEEPSSL_CSS_ESCAPE"));
     return on;
 }
+
+// The #47 HTML simplifier: text/html responses are rewritten into markup
+// Navigator 4.77 and IE 5 render, with a "View original" banner. Decided once
+// per runtime_start from the `sheepssl_simplify` pref, NS_SHEEPSSL_SIMPLIFY
+// and the product default (decide_html_simplify, read in ether_unix.cpp), so
+// the switch and its witness always agree. Same-PID Restart keeps it, like
+// the bridge switch. Independent of the CSS escape: either, both or neither
+// may run.
+std::atomic<bool> g_html_simplify{false};
+bool html_simplify_on() { return g_html_simplify.load(); }
 
 void vlog(bool budgeted, const char *fmt, va_list ap)
 {
@@ -812,18 +827,28 @@ void serve_tls(Core &core, Conn &c)
     size_t to_up = 0, to_guest = 0;
     std::string end_reason;
     // #3756: Navigator 4.77 quits on stylesheets holding bytes 0x80-0x9F, so
-    // text/css bodies are rewritten as pure-ASCII CSS escapes. The stream
-    // follows every response's framing on this connection; anything it cannot
-    // follow exactly is relayed raw from then on (sheepssl_css.h has the bounds).
-    const bool css_on = css_escape_on();
-    CssResponseStream css;
-    // Each head goes upstream through here: a .css request loses its
-    // Accept-Encoding (so the sheet arrives rewritable), and the response
-    // stream learns the request order and which ones were HEAD.
+    // text/css bodies are rewritten as pure-ASCII CSS escapes; #47: text/html
+    // bodies are simplified for 2001 browsers when NS_SHEEPSSL_SIMPLIFY is on.
+    // The stream follows every response's framing on this connection and
+    // offers each body to its transforms; anything it cannot follow exactly
+    // is relayed raw from then on (sheepssl_http.h, sheepssl_css.h and
+    // sheepssl_simplify.h have the bounds). With no transform at all the
+    // stream is bypassed: heads and bytes go through exactly as received.
+    const bool css_on = css_escape_on(), html_on = html_simplify_on();
+    // host/port are what the upstream connected to and verified (step 4);
+    // they, not the guest's Host field, make each request's url (and so the
+    // simplified page's "View original" link).
+    ResponseStream stream(bridge_transforms(css_on, html_on), host, ntohs(c.fport), &g_hold_budget);
+    const bool stream_on = css_on || html_on;
+    // Each head goes upstream through here: the transforms may rewrite it (a
+    // .css request, or every request while the simplifier is on, loses its
+    // Accept-Encoding so bodies arrive rewritable; a "View original" mark is
+    // removed and remembered), and the response stream learns the request
+    // order and which ones were HEAD.
     auto send_head = [&](const std::string &head) {
-        bool stripped = false;
-        const std::string sent = css_on ? css_request_head(head, stripped) : head;
-        if (css_on) css.on_request(sent);
+        std::vector<std::string> events;
+        const std::string sent = stream_on ? stream.request(head, &events) : head;
+        for (auto &e : events) LOG("conn=%u %s", c.id, e.c_str());
         up.send(sent);
         to_up += sent.size();
     };
@@ -883,11 +908,11 @@ void serve_tls(Core &core, Conn &c)
             std::string data;
             const bool more = up.drain(data);
             if (status.empty() && !data.empty()) status = data.substr(0, data.find("\r\n"));
-            if (css_on) {
+            if (stream_on) {
                 std::string out;
                 std::vector<std::string> events;
-                css.feed(data.data(), data.size(), out, events);
-                if (!more) css.finish(out, events); // completes a close-delimited sheet
+                stream.feed(data.data(), data.size(), out, events);
+                if (!more) stream.finish(out, events); // completes a close-delimited body
                 for (auto &e : events) LOG("conn=%u %s", c.id, e.c_str());
                 data.swap(out);
             }
@@ -1000,9 +1025,11 @@ std::atomic<bool> g_test_anchors_loaded{false};
 
 } // namespace
 
-void runtime_start(const SwitchDecision &d, const char *backend, const std::string &state_dir)
+void runtime_start(const SwitchDecision &d, const SimplifyDecision &simplify, const char *backend,
+                   const std::string &state_dir)
 {
     g_test_anchors_loaded.store(false);
+    g_html_simplify.store(simplify.on);
     if (!d.on) {
         LOG_ALWAYS("%s", format_witness(d, backend).c_str());
         return;
@@ -1072,6 +1099,7 @@ void runtime_start(const SwitchDecision &d, const char *backend, const std::stri
     g_log_capped = false;
     g_enabled = true;
     LOG_ALWAYS("%s", format_css_escape_witness(getenv("NS_SHEEPSSL_CSS_ESCAPE")).c_str());
+    LOG_ALWAYS("%s", format_html_simplify_witness(simplify).c_str());
     LOG_ALWAYS("%s ca_url=http://10.0.2.2:%d%s max_conns=%zu handshake_idle_s=%d stall_s=%d",
                format_witness(d, backend).c_str(), SHEEPSSL_CA_PORT, SHEEPSSL_CA_PATH, kMaxConns,
                kHandshakeIdleMs / 1000, kStallMs / 1000);

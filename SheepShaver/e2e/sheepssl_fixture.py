@@ -115,6 +115,107 @@ def page(names: RunNames, arm: str) -> bytes:
             f"<H1>SHEEPSSL {arm.upper()} OK</H1><H2>RUN {names.token}</H2></BODY></HTML>\r\n").encode("ascii")
 
 
+# #47 slice 3: the simplifier arms' page, served on the ok host at `<segment>/simple`. Synthetic
+# (written for this lane). It carries what the simplifier must change and a browser can show:
+# a document.write script (its "SCRIPT RAN" line appears only in the original), HTML5 sectioning
+# tags, Latin-1 both as named references and as raw UTF-8, &middot;, typographic punctuation and
+# a euro sign. It has no link of its own, so the lane can find the banner's "View original" link
+# as the blue text on the grey banner bar (find_link in run_sheepssl_922.py); yellow marks the page.
+SIMPLE_CONTENT_TYPE = "text/html; charset=utf-8"
+
+
+def simple_path(names: RunNames) -> str:
+    return f"{names.segment()}/simple"
+
+
+def simple_title(names: RunNames) -> str:
+    return f"SheepSSL simple {names.token}"
+
+
+def simple_page(names: RunNames) -> bytes:
+    return (
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        f"<title>{simple_title(names)}</title>"
+        "<link rel=\"preload\" href=\"/none.js\" as=\"script\">"
+        "<script>document.write(\"<p>SCRIPT RAN</p>\");</script></head>\n"
+        "<body bgcolor=\"#ffff00\" text=\"#000000\">\n"
+        f"<header><h2>SIMPLIFIER FIXTURE {names.token}</h2></header>\n"
+        "<nav>Home &middot; News &middot; About</nav>\n"
+        "<main><article><section>\n"
+        "<p>Named: caf&eacute; &copy; &laquo;q&raquo; na&iuml;ve &Aring;ngstr&ouml;m 10&deg;C &frac12;</p>\n"
+        "<p>UTF-8: café © «q» naïve Ångström 10°C ½</p>\n"
+        "<p>Punct: “smart” ‘single’ a—b a–b wait… €5</p>\n"
+        "</section></article></main>\n<footer>END OF FIXTURE</footer>\n</body></html>\n"
+    ).encode("utf-8")
+
+
+# #47 slice 5: the image arm's page, served on the ok host at `<segment>/images`. Synthetic,
+# drawn here from flat colours (no third-party image). Three WebP images, each a colour the
+# lane counts in the page window's crop (run_sheepssl_922.py count_image_pixels):
+#   a  `<segment>/img/a.webp`  magenta 160x120, a WebP-only <img> (no classic candidate), so
+#      it appears only if the simplifier keeps it and the bridge converts it (JPEG);
+#   b  `<segment>/img/b`       cyan 200x100, an extension-less URL that answers image/webp,
+#      as CDNs that ignore Accept do (JPEG);
+#   c  `<segment>/img/c.webp`  green 120x80 whose left half is transparent (PNG): informative
+#      only, it measures how each browser shows a PNG with alpha.
+# The page is white, so none of the three colours occurs on it by accident.
+IMAGES = {
+    "a.webp": ((160, 120), (255, 0, 255), False),
+    "b": ((200, 100), (0, 255, 255), False),
+    "c.webp": ((120, 80), (0, 160, 0), True),
+}
+
+
+def images_path(names: RunNames) -> str:
+    return f"{names.segment()}/images"
+
+
+def images_title(names: RunNames) -> str:
+    return f"SheepSSL images {names.token}"
+
+
+def images_page(names: RunNames) -> bytes:
+    seg = names.segment()
+    return (
+        "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+        f"<title>{images_title(names)}</title></head>\n"
+        "<body bgcolor=\"#ffffff\" text=\"#000000\">\n"
+        f"<h3>IMAGES FIXTURE {names.token}</h3>\n"
+        f"<p><img src=\"{seg}/img/a.webp\" alt=\"WEBP-A\"> "
+        f"<img src=\"{seg}/img/b\" alt=\"WEBP-B\"> "
+        f"<img src=\"{seg}/img/c.webp\" alt=\"WEBP-C\"></p>\n"
+        "<p>END OF IMAGES</p>\n</body></html>\n"
+    ).encode("utf-8")
+
+
+def image_bytes(name: str) -> bytes:
+    """The WebP bytes of IMAGES[name], lossless so the colours arrive exact before conversion."""
+    import io
+
+    from PIL import Image, ImageDraw, features
+
+    if not features.check("webp"):
+        raise FixtureUnavailable("Pillow here has no WebP encoder: the images arm cannot be served")
+    (w, h), colour, alpha = IMAGES[name]
+    im = Image.new("RGBA" if alpha else "RGB", (w, h), colour + ((255,) if alpha else ()))
+    if alpha:
+        ImageDraw.Draw(im).rectangle([0, 0, w // 2 - 1, h - 1], fill=(0, 0, 0, 0))
+    buf = io.BytesIO()
+    im.save(buf, "WEBP", lossless=True)
+    return buf.getvalue()
+
+
+def images_route(names: RunNames, path: str) -> Optional[tuple[bytes, str]]:
+    """(body, content type) for the images page or one of its images; None for any other path."""
+    path = path.split("?")[0]
+    if path == images_path(names):
+        return images_page(names), SIMPLE_CONTENT_TYPE
+    prefix = f"{names.segment()}/img/"
+    if path.startswith(prefix) and path[len(prefix):] in IMAGES:
+        return image_bytes(path[len(prefix):]), "image/webp"
+    return None
+
+
 # ---------------------------------------------------------------- PKI
 
 def openssl_version(binary: str) -> Optional[tuple[int, int]]:
@@ -254,11 +355,11 @@ def _parse_head(head: bytes) -> tuple[str, str, str]:
     return method, path, host
 
 
-def _respond(conn, body: Optional[bytes]) -> tuple[int, bool, Optional[str]]:
+def _respond(conn, body: Optional[bytes], content_type: str = "text/html") -> tuple[int, bool, Optional[str]]:
     status = 200 if body is not None else 404
     payload = body if body is not None else b"not found\r\n"
     reason = "OK" if status == 200 else "Not Found"
-    head = (f"HTTP/1.0 {status} {reason}\r\nContent-Type: text/html\r\nContent-Length: {len(payload)}\r\n"
+    head = (f"HTTP/1.0 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {len(payload)}\r\n"
             "Cache-Control: no-store\r\nPragma: no-cache\r\nConnection: close\r\n\r\n").encode("ascii")
     try:
         conn.sendall(head + payload)
@@ -348,9 +449,14 @@ class TlsFixture:
             method, path, host = _parse_head(head)
             arm = self.names.arm_for_host(host)
             body = page(self.names, arm) if arm and path.split("?")[0] == self.names.path(arm) else None
+            content_type = "text/html"
+            if arm == "ok" and path.split("?")[0] == simple_path(self.names):
+                body, content_type = simple_page(self.names), SIMPLE_CONTENT_TYPE
+            if arm == "ok" and (routed := images_route(self.names, path)) is not None:
+                body, content_type = routed
             if path == "/health":
                 body = b"health\n"
-            status, sent, error = _respond(conn, body)
+            status, sent, error = _respond(conn, body, content_type)
             self.receipts.add({"event": "request", "sni": sni, "host": host, "method": method, "path": path,
                                "arm": arm, "status": status, "response_sent": sent, "response_error": error,
                                "bytes": len(body) if body else 0,
