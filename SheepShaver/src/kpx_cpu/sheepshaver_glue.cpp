@@ -119,7 +119,7 @@ extern "C" void ns_ofci_ata_epoch_reset(void);
 #include "cpu/ppc/ppc-cpu.hpp"
 #include "cpu/ppc/ns_exc_ring.h"        /* NS_EXC_RING core (default off) */
 #include "cpu/ppc/ns_exc_ring_hook.h"   /* NS_EXC_RING call-site hooks */
-#include "sc_sprg3_route.h"   /* NS_EXC_SC_VIA_SPRG3 (experimental, default off) */
+#include "sc_sprg3_route.h"   /* NK sc entry via [SPRG3+0x30] (default on; NS_EXC_SC_VIA_SPRG3=0 escapes) */
 #include <new>
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
@@ -15242,11 +15242,34 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t c
 }
 
 /* NK-supervisor sc entry through [SPRG3+0x30] (DEFAULT ON; NS_EXC_SC_VIA_SPRG3=0 escapes
- * to [KDP+0x390]). Contract, bounds and what it does not establish: sc_sprg3_route.h. Reader: guest main RAM (where the live KDP and its vector
- * tables sit on NewWorld) or the kernel-data window (the forge KDP), the same two regions
- * ns_vec_gate_diag_read32 admits, and only when the host page is mapped readable and not
- * a device; anything else is refused so a bad SPRG3 can neither fault the host nor read a
- * device. The value is ReadMacInt32's view, as for the KDP route this replaces. */
+ * to [KDP+0x390]). Contract, bounds and what it does not establish: sc_sprg3_route.h.
+ * Reader: guest main RAM (where the live KDP and its vector tables sit on NewWorld) or the
+ * kernel-data window (the forge KDP), the same two regions ns_vec_gate_diag_read32 admits,
+ * and only when the host page is mapped readable and not a device; anything else is
+ * refused so a bad SPRG3 can neither fault the host nor read a device. The value is the
+ * raw physical (NATMEM) word, NOT ReadMacInt32's view: the KDP route this replaces read
+ * through ReadMacInt32 and so saw its EDP / inforec-alias / IRP redirects; the stub's
+ * untranslated lwz does not (sc_sprg3_route.h, BEHAVIOUR CHANGES). */
+
+/* Host pages already probed readable by ns_sc_route_read32, so a default boot pays one
+ * mach_vm_region per new page rather than one per sc (host_mapping_probe.h asks hot-path
+ * callers to cache). Two entries: the SPRG3 table page and the KDP page. Sound because
+ * both regions are mapped at emulator start and never unmapped for the process lifetime
+ * (a snapshot restore rewrites their contents, not their mappings). CPU thread only. */
+static uintptr_t s_sc_route_ok_page[2] = { ~(uintptr_t)0, ~(uintptr_t)0 };
+static unsigned s_sc_route_ok_next = 0;
+static bool sc_route_host_readable(uintptr_t host)
+{
+	const uintptr_t page = host & ~(uintptr_t)0xfff;   /* a 4-byte aligned read never crosses 4 KiB */
+	if (page == s_sc_route_ok_page[0] || page == s_sc_route_ok_page[1])
+		return true;
+	if (!ns_host_span_readable(host, 4))
+		return false;
+	s_sc_route_ok_page[s_sc_route_ok_next] = page;
+	s_sc_route_ok_next ^= 1u;
+	return true;
+}
+
 static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *)
 {
 	/* Alignment, then bounds written without overflow (a - base, never a + 4). */
@@ -15261,9 +15284,9 @@ static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *)
 	 * address, never the paged-MMU consult ReadMacInt32 may apply. The host page is probed
 	 * because the kernel-data window is not mapped on every arm (the NS_TEST_HEX harness
 	 * maps only test RAM; measured: an unprobed read of KDP+0x390 at the forge base was
-	 * SIGSEGV). One mach_vm_region per read, on the sc slow path. */
+	 * SIGSEGV). The probe result is cached per host page (sc_route_host_readable). */
 	if (vm_is_mmio(a) || vm_is_mmio(a + 3u) ||
-	    !ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a)), 4))
+	    !sc_route_host_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a))))
 		return false;
 	*out = vm_phys_read_memory_4(a);
 	return true;
@@ -15285,6 +15308,7 @@ static uint64_t s_sc_sprg3_routed = 0, s_sc_sprg3_routed_differs = 0;
 static uint64_t s_sc_sprg3_fallback[ns_sc_sprg3::kOutcomes] = {};   /* by Outcome */
 /* -1 unchecked; else ns_sc_sprg3::StubCheck. Checked once, at the first NK-supervisor sc. */
 static int s_sc_sprg3_stub = -1;
+static const char *s_sc_sprg3_lr_source = "unchecked";   /* receipt token, set with it */
 
 static void sc_sprg3_report(void)
 {
@@ -15297,7 +15321,7 @@ static void sc_sprg3_report(void)
 	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoTable],
 	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoHandler],
 	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::StubMismatch],
-	        s_sc_sprg3_stub == (int)ns_sc_sprg3::StubCheck::Verified ? "rom-template" : "derived");
+	        s_sc_sprg3_lr_source);
 }
 
 static bool sc_sprg3_gate(void)
@@ -15323,9 +15347,15 @@ static bool sc_sprg3_gate(void)
 	const ns_sc_sprg3::StubCheck sc = ns_sc_sprg3::verify_stub(
 		ROMBase + ns_sc_sprg3::kStubTemplateRomOffset, ns_sc_rom_read32, NULL);
 	s_sc_sprg3_stub = (int)sc;
+	/* lr_source: rom-template is the only stock-boot pass. An unreadable template is
+	 * expected only on the opcode harness (no ROM mapped) and says derived-harness there;
+	 * anywhere else it is DERIVED-UNVERIFIED in capitals, so a stock-boot check can treat
+	 * it as a failure. The route still runs (fail-open) with the derived LR. */
+	const bool harness = ns_vec_gate::opcode_harness();
 	const char *lr_source = sc == ns_sc_sprg3::StubCheck::Verified ? "rom-template"
-	                      : sc == ns_sc_sprg3::StubCheck::Unreadable
-	                      ? "derived(rom-template-unreadable)" : "REFUSED(rom-template-mismatch)";
+	                      : sc == ns_sc_sprg3::StubCheck::Mismatch ? "REFUSED-MISMATCH"
+	                      : harness ? "derived-harness" : "DERIVED-UNVERIFIED";
+	s_sc_sprg3_lr_source = lr_source;
 	fprintf(stderr, "[EXC-SC-SPRG3] route=sprg3+0x%x r1=handler lr=%08x lr_source=%s "
 	        "template=%08x (default; NS_EXC_SC_VIA_SPRG3=0 restores KDP+0x390); "
 	        "fallback=KDP+0x390 on unsupported-msr|no-table|no-handler|stub-mismatch; "

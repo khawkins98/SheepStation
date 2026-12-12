@@ -48,9 +48,22 @@
  *  shared with 68k data), so the installed copy cannot be read; instead verify_stub()
  *  checks the ROM template the NK copies from (ROMBase + 0x300c00) at run time, word by
  *  word against the mnemonics below, and the caller refuses the route (StubMismatch) if a
- *  readable template differs. Where no ROM is mapped (the opcode harness) the derived
- *  value is used and the receipt says lr_source=derived.
+ *  readable template differs. Where the template is unreadable the derived value is used
+ *  (fail-open) and the receipt says lr_source=derived-harness on the opcode harness and
+ *  lr_source=DERIVED-UNVERIFIED anywhere else, which a stock-boot check treats as a fail.
  *  The fallback (KDP+0x390) route keeps the caller's r1/LR, its historical contract.
+ *
+ *  BEHAVIOUR CHANGES against the [KDP+0x390] route (each closer to hardware; whether any
+ *  occurs on a stock boot is measured by routed_differs= and fallback_*= in the exit
+ *  summary, not yet recorded):
+ *    1. NS_M18_NK_KDP_LIVE=0 (the forge-KDP A/B switch) and any window before SDR1 is set
+ *       no longer steer sc: the target comes from the NK's own SPRG3, not a KDP base.
+ *    2. The slot is read as the raw physical (NATMEM) word, not through ReadMacInt32, so
+ *       the EDP / inforec-alias / IRP redirects and HLE translation scope that read went
+ *       through do not apply (a forge-window SPRG3 would see the unaliased page).
+ *    3. An unresolved [KDP+0x390] with a resolved [SPRG3+0x30] now enters the slot's
+ *       handler instead of the "[EXC-NK] FATAL ... STOP" abort; a fallback with an
+ *       unresolved KDP route still aborts.
  *
  *  WHAT IT DOES NOT ESTABLISH. A resolved route is not evidence that the handler ran,
  *  accepted the call, or returned. The stub's transient use of r1 before the handler is

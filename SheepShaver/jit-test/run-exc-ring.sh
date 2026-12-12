@@ -401,7 +401,7 @@ for mode in interp jit; do
 done
 run_nk sprg3-explicit "" "$NK_T" NS_EXC_SC_VIA_SPRG3=1
 nk_check sprg3-explicit 10030000 "$ROUTE_SLOTS" "10004094 10030000 00000c24 10ffc000 10008000" \
-    '^\[EXC-SC-SPRG3\] route=sprg3\+0x30 r1=handler lr=00000c24 lr_source=derived\(rom-template-unreadable\) template=[0-9a-f]{8} \(default;' 0
+    '^\[EXC-SC-SPRG3\] route=sprg3\+0x30 r1=handler lr=00000c24 lr_source=derived-harness template=[0-9a-f]{8} \(default;' 0
 run_nk sprg3-empty "" "$NK_EMPTY"
 nk_check sprg3-empty 1000c000 \
     "sprg3=10030000 slot30=00000000 kdp=1000e000 kdp390=1000c000 slot_differs=1" \
@@ -413,7 +413,7 @@ nk_check sprg3-ip 1000c000 "$ROUTE_SLOTS" "10004094 00000000 00000000 10ffc000 0
 run_nk sprg3-refused "" "$NK_T" NS_EXC_SC_VIA_SPRG3=off
 nk_check sprg3-refused 10030000 "$ROUTE_SLOTS" "10004094 10030000 00000c24 10ffc000 10008000" \
     '^\[EXC-SC-SPRG3\] REFUSED: NS_EXC_SC_VIA_SPRG3=off is not 0 or 1; keeping the default' 0
-if grep -q '^\[EXC-SC-SPRG3\] summary routed=0 routed_differs=0 fallback_unsupported_msr=0 fallback_no_table=1 fallback_no_handler=0 fallback_stub_mismatch=0 lr_source=derived$' \
+if grep -q '^\[EXC-SC-SPRG3\] summary routed=0 routed_differs=0 fallback_unsupported_msr=0 fallback_no_table=1 fallback_no_handler=0 fallback_stub_mismatch=0 lr_source=derived-harness$' \
         "$RUN_DIR/sprg3-poison.interp.log" &&
    grep -q '^\[EXC-SC-SPRG3\] summary routed=1 routed_differs=1 ' "$RUN_DIR/sprg3-default.interp.log" &&
    ! grep -q '^\[EXC-SC-SPRG3\] summary' "$RUN_DIR/sprg3-escape.interp.log"; then
