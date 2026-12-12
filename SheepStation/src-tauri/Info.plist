@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>sheepstation</string>
+			</array>
+			<key>CFBundleTypeName</key>
+			<string>SheepStation Mac</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.allaboutken.sheepstation.mac-pointer</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>sheepvm</string>
+			</array>
+			<key>CFBundleTypeName</key>
+			<string>SheepShaver Virtual Machine</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSTypeIsPackage</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>dsk</string>
+				<string>img</string>
+				<string>hfv</string>
+				<string>iso</string>
+				<string>toast</string>
+				<string>cdr</string>
+				<string>dmg</string>
+			</array>
+			<key>CFBundleTypeName</key>
+			<string>Classic Mac Disk Image</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+		</dict>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>SheepStation Mac pointer</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.allaboutken.sheepstation.mac-pointer</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>sheepstation</string>
+				</array>
+				<key>public.mime-type</key>
+				<string>application/x-sheepstation+json</string>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

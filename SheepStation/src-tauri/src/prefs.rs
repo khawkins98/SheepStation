@@ -1,10 +1,11 @@
-// SheepShaver prefs parser with round-trip comment preservation.
+// SheepShaver prefs parser with round-trip comment and unknown-key preservation.
 //
-// CAVEAT: SheepShaver's own SavePrefs() (prefs.cpp) rewrites the prefs file on
-// exit WITHOUT preserving comments. So any #-comments we carefully round-trip
-// here will be stripped the next time the emulator shuts down. This parser is
-// still valuable for reading commented prefs and for edits between runs, but
-// don't promise users that comments survive an emulator session.
+// SheepShaver's Unix/macOS prefs backend (`SheepShaver/src/Unix/prefs_unix.cpp`)
+// does not rewrite the prefs file on emulator exit, and when `SavePrefs()` runs
+// (only on first-run missing-file initialization or legacy prefs-editor calls) it
+// calls `SavePrefsToStreamMerging()` (`SheepShaver/src/prefs.cpp`), which preserves
+// `#`/`;` comments, blank lines, and unknown keys. (Only the unused Windows backend
+// calls `SavePrefsToStream()`.)
 
 use serde::{Deserialize, Serialize};
 use std::fs;

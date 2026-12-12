@@ -96,6 +96,14 @@ class FormatVersionCheckTests(unittest.TestCase):
             errs = cfv.validate_fixtures(root)
             self.assertTrue(any("vms-legacy-array.json" in e for e in errs), errs)
 
+            # Corrupt .sheepstation mac pointer fixture schema
+            ptr_path = root / cfv.FIXTURES_REL_DIR / "mac-pointer-v1.json"
+            ptr_doc = json.loads(ptr_path.read_text(encoding="utf-8"))
+            ptr_doc["schema"] = "sheepstation-mac-pointer/99"
+            ptr_path.write_text(json.dumps(ptr_doc), encoding="utf-8")
+            errs = cfv.validate_fixtures(root)
+            self.assertTrue(any("mac-pointer-v1.json" in e for e in errs), errs)
+
     def test_version_drift_without_doc_updates_fails(self):
         mutations = (
             (
@@ -157,6 +165,12 @@ class FormatVersionCheckTests(unittest.TestCase):
                 "if plan.schema != 1",
                 "if plan.schema != 2",
                 "profile_policy_plan_schema_rs",
+            ),
+            (
+                "SheepStation/src-tauri/src/mac_pointer.rs",
+                'pub const MAC_POINTER_SCHEMA: &str = "sheepstation-mac-pointer/1";',
+                'pub const MAC_POINTER_SCHEMA: &str = "sheepstation-mac-pointer/2";',
+                "mac_pointer_schema_rs",
             ),
         )
         for rel_path, old, new, expected_id in mutations:

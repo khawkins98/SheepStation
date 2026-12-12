@@ -2314,6 +2314,27 @@ class Gplv2LicenceGuard(unittest.TestCase):
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": "SheepStation",
             "LSMinimumSystemVersion": pr.RELEASE_MACOS_TARGET,
+            "CFBundleDocumentTypes": [
+                {
+                    "CFBundleTypeExtensions": ["sheepstation"],
+                    "CFBundleTypeName": "SheepStation Mac",
+                    "CFBundleTypeRole": "Editor",
+                    "LSHandlerRank": "Owner",
+                },
+                {
+                    "CFBundleTypeExtensions": ["sheepvm"],
+                    "CFBundleTypeName": "SheepShaver Virtual Machine",
+                    "CFBundleTypeRole": "Editor",
+                    "LSHandlerRank": "Alternate",
+                    "LSTypeIsPackage": True,
+                },
+                {
+                    "CFBundleTypeExtensions": list(pr.DISK_IMAGE_ASSOCIATION_EXTS),
+                    "CFBundleTypeName": "Classic Mac Disk Image",
+                    "CFBundleTypeRole": "Viewer",
+                    "LSHandlerRank": "Alternate",
+                },
+            ],
         }))
         outer_bin = contents / "MacOS" / "SheepStation"
         outer_bin.write_bytes(MACHO_BYTES)
@@ -2527,6 +2548,73 @@ class Gplv2LicenceGuard(unittest.TestCase):
         problems = pr.gplv2_licence_problems(app, sources=ssl_sources)
         self.assertTrue(any("libssl.4.dylib" in p and "#3740" in p for p in problems), problems)
         self.assertTrue(any("SheepShaver" in p and "libssl.4.dylib" in p for p in problems), problems)
+
+
+class DocumentTypesAndHelperBanTests(unittest.TestCase):
+    """Verify outer Info.plist / tauri.conf.json file associations and helper plist ban."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ss-doctypes-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_checked_in_tauri_conf_and_info_plist_match_contract(self):
+        tauri_conf = json.loads((HERE.parent / "src-tauri" / "tauri.conf.json").read_text())
+        assocs = tauri_conf["bundle"]["fileAssociations"]
+        by_ext = {}
+        for assoc in assocs:
+            for ext in assoc["ext"]:
+                by_ext[ext.lower()] = assoc
+
+        self.assertEqual(by_ext["sheepstation"]["rank"], "Owner")
+        self.assertEqual(by_ext["sheepvm"]["role"], "Editor")
+        self.assertIn(by_ext["sheepvm"]["rank"], ("Default", "Alternate"))
+        for ext in pr.DISK_IMAGE_ASSOCIATION_EXTS:
+            self.assertEqual(by_ext[ext]["rank"], "Alternate", ext)
+
+        outer_app = self.tmp / "CheckedIn.app"
+        (outer_app / "Contents").mkdir(parents=True)
+        shutil.copy2(HERE.parent / "src-tauri" / "Info.plist", outer_app / "Contents" / "Info.plist")
+        self.assertEqual(pr.document_type_problems(outer_app), [])
+
+    def test_document_type_problems_enforces_ranks_package_and_helper_ban(self):
+        app = self.tmp / "SheepStation.app"
+        contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / pr.HELPER_CONTENTS_REL / "MacOS").mkdir(parents=True)
+        (contents / pr.HELPER_RESOURCES_REL).mkdir(parents=True)
+        (contents / pr.HELPER_BINARY_REL).write_bytes(MACHO_BYTES)
+        (contents / pr.HELPER_BINARY_REL).chmod(0o755)
+        (contents / pr.HELPER_RESOURCES_REL / "icon.icns").write_bytes(b"icns")
+        (contents / pr.HELPER_PLIST_REL).write_bytes(pr.helper_info_plist(version="1.0.0"))
+
+        valid_plist = plistlib.loads((HERE.parent / "src-tauri" / "Info.plist").read_bytes())
+        (contents / "Info.plist").write_bytes(plistlib.dumps(valid_plist))
+        self.assertEqual(pr.document_type_problems(app), [])
+        self.assertEqual(pr.helper_bundle_problems(app), [])
+
+        # Missing LSTypeIsPackage on .sheepvm fails.
+        no_pkg = json.loads(json.dumps(valid_plist))
+        no_pkg["CFBundleDocumentTypes"][1].pop("LSTypeIsPackage", None)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(no_pkg))
+        self.assertTrue(any("LSTypeIsPackage" in p for p in pr.document_type_problems(app)))
+
+        # Non-Owner rank on .sheepstation fails.
+        non_owner = json.loads(json.dumps(valid_plist))
+        non_owner["CFBundleDocumentTypes"][0]["LSHandlerRank"] = "Alternate"
+        (contents / "Info.plist").write_bytes(plistlib.dumps(non_owner))
+        self.assertTrue(any(".sheepstation" in p and "Owner" in p for p in pr.document_type_problems(app)))
+
+        # Non-Alternate rank on disk images fails.
+        bad_disk_rank = json.loads(json.dumps(valid_plist))
+        bad_disk_rank["CFBundleDocumentTypes"][2]["LSHandlerRank"] = "Owner"
+        (contents / "Info.plist").write_bytes(plistlib.dumps(bad_disk_rank))
+        self.assertTrue(any("Alternate" in p for p in pr.document_type_problems(app)))
+
+        # Helper plist must NEVER carry CFBundleDocumentTypes.
+        bad_helper = plistlib.loads((contents / pr.HELPER_PLIST_REL).read_bytes())
+        bad_helper["CFBundleDocumentTypes"] = valid_plist["CFBundleDocumentTypes"]
+        (contents / pr.HELPER_PLIST_REL).write_bytes(plistlib.dumps(bad_helper))
+        self.assertTrue(any("CFBundleDocumentTypes" in p for p in pr.helper_bundle_problems(app)))
 
 
 if __name__ == "__main__":

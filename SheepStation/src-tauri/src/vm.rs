@@ -1497,7 +1497,7 @@ pub fn migrate_branch_era_sheepssl(pf: &mut crate::prefs::PrefsFile) {
     }
 }
 
-fn make_vm_id(name: &str) -> String {
+pub(crate) fn make_vm_id(name: &str) -> String {
     let slug: String = name
         .to_lowercase()
         .chars()
@@ -1566,7 +1566,7 @@ pub fn system_disk_file_name_for(mac_name: &str) -> String {
     file
 }
 
-fn display_title(name: &str) -> String {
+pub(crate) fn display_title(name: &str) -> String {
     let printable = name
         .chars()
         .map(|character| {
@@ -1768,7 +1768,7 @@ pub fn vm_library_path() -> PathBuf {
     vm_library_dir()
 }
 
-fn vm_library_dir() -> PathBuf {
+pub(crate) fn vm_library_dir() -> PathBuf {
     #[cfg(test)]
     if let Some(dir) = TEST_DIR_OVERRIDE
         .lock()
@@ -1813,12 +1813,12 @@ pub fn resume_profile_policy_migration(id: &str, nonce: &str) -> Result<VmProfil
     profile_policy::resume(id, nonce)
 }
 
-type ManifestSnapshot = crate::manifest_store::Snapshot<VmProfile>;
-type ManifestCommitError = crate::manifest_store::CommitError;
+pub(crate) type ManifestSnapshot = crate::manifest_store::Snapshot<VmProfile>;
+pub(crate) type ManifestCommitError = crate::manifest_store::CommitError;
 
 // Pure reads: policy upgrades and prefs rewrites require explicit custody.
 // Unknown/corrupt libraries retain the existing poison/refusal behavior.
-fn load_manifest() -> ManifestSnapshot {
+pub(crate) fn load_manifest() -> ManifestSnapshot {
     let path = manifest_path();
     match crate::manifest_store::load(&path) {
         Ok(snapshot) => {
@@ -1833,7 +1833,7 @@ fn load_manifest() -> ManifestSnapshot {
     }
 }
 
-fn save_manifest_checked(vms: &ManifestSnapshot) -> Result<(), ManifestCommitError> {
+pub(crate) fn save_manifest_checked(vms: &ManifestSnapshot) -> Result<(), ManifestCommitError> {
     save_manifest_with_policy_permit(vms, None)
 }
 fn save_manifest_with_policy_permit(

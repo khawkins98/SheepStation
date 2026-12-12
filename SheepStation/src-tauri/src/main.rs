@@ -27,6 +27,8 @@ mod software_update;
 mod bug_report;
 mod guest_tools;
 mod guest_settings;
+mod mac_pointer;
+mod sheepvm_import;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -8928,6 +8930,185 @@ fn import_from_prefs(prefs_path: String, name: String) -> Result<vm::VmProfile, 
     vm::import_from_prefs_file(&prefs_path, &name)
 }
 
+fn running_vm_disk_paths(state: &AppState) -> Vec<(String, Vec<String>)> {
+    let running_ids: Vec<String> = {
+        let running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.keys().cloned().collect()
+    };
+    let mut out = Vec::new();
+    for vm_id in running_ids {
+        if let Ok(profile) = vm::get_profile(&vm_id) {
+            let mut paths = profile.disk_paths.clone();
+            if let Some(sys) = profile.system_disk {
+                paths.push(sys);
+            }
+            if let Some(ex) = profile.exchange_disk {
+                paths.push(ex);
+            }
+            if let Some(cd) = profile.runtime_optical_media {
+                paths.push(cd);
+            }
+            for vol in profile.writable_volumes {
+                paths.push(vol.path);
+            }
+            out.push((profile.name, paths));
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn export_mac_pointer(id: String, path: String) -> Result<String, String> {
+    mac_pointer::export_mac_pointer(&id, Path::new(&path))
+        .map(|written| written.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn open_mac_pointer(path: String) -> Result<mac_pointer::MacPointerOpenResult, String> {
+    mac_pointer::open_mac_pointer(Path::new(&path))
+}
+
+#[tauri::command]
+fn inspect_sheepvm_bundle(
+    path: String,
+    state: State<AppState>,
+) -> Result<sheepvm_import::SheepvmInspectResult, String> {
+    let running = running_vm_disk_paths(&state);
+    sheepvm_import::inspect_sheepvm_bundle(Path::new(&path), &running)
+}
+
+#[tauri::command]
+fn import_sheepvm_bundle(
+    path: String,
+    name: Option<String>,
+    allow_quarantined: Option<bool>,
+    state: State<AppState>,
+) -> Result<sheepvm_import::SheepvmImportResult, String> {
+    let running = running_vm_disk_paths(&state);
+    sheepvm_import::import_sheepvm_bundle(
+        Path::new(&path),
+        name.as_deref(),
+        allow_quarantined == Some(true),
+        &running,
+    )
+}
+
+#[tauri::command]
+fn check_file_quarantine(path: String) -> Result<bool, String> {
+    mac_pointer::has_quarantine_xattr(Path::new(&path))
+}
+
+/// Thread-safe queue of file/bundle paths opened via `--open` or macOS `RunEvent::Opened`.
+///
+/// Cold-start AppleEvents (`RunEvent::Opened`) and CLI `--open PATH` arrive before the
+/// WebView mounts its JS event listeners. Queuing here and letting the Library window drain
+/// via `take_pending_open_paths` once ready guarantees zero dropped opens without
+/// auto-booting. Credits: Em Adespoton (`adespoton`, `dadanobel/ptolemy#14`) and
+/// Christian Bauer (Frodo 4.5).
+#[derive(Default)]
+struct PendingOpenQueue(Mutex<Vec<String>>);
+
+impl PendingOpenQueue {
+    fn new(initial: Vec<String>) -> Self {
+        Self(Mutex::new(initial))
+    }
+
+    fn enqueue(&self, paths: Vec<String>) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for path in paths {
+            if !path.is_empty() {
+                guard.push(path);
+            }
+        }
+    }
+
+    fn drain(&self) -> Vec<String> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+}
+
+#[tauri::command]
+fn take_pending_open_paths(queue: State<PendingOpenQueue>) -> Vec<String> {
+    queue.drain()
+}
+
+fn strip_trailing_slash(raw: String) -> String {
+    if raw.len() > 1 {
+        raw.trim_end_matches('/').to_string()
+    } else {
+        raw
+    }
+}
+
+fn normalize_open_arg(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--open requires a non-empty file or bundle path.".into());
+    }
+    if trimmed.starts_with("file://") {
+        let url = tauri::Url::parse(trimmed)
+            .map_err(|e| format!("Invalid --open file URL {trimmed:?}: {e}"))?;
+        let path = url
+            .to_file_path()
+            .map_err(|()| format!("Invalid --open file URL {trimmed:?}: not a local path"))?;
+        return Ok(strip_trailing_slash(path.to_string_lossy().into_owned()));
+    }
+    Ok(strip_trailing_slash(trimmed.to_string()))
+}
+
+fn parse_open_paths_from_args(args: &[String]) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--open" {
+            let next = args
+                .get(i + 1)
+                .ok_or_else(|| "usage: SheepStation --open <path>".to_string())?;
+            if next.starts_with("--") {
+                return Err("usage: SheepStation --open <path>".to_string());
+            }
+            paths.push(normalize_open_arg(next)?);
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("--open=") {
+            paths.push(normalize_open_arg(rest)?);
+        }
+        i += 1;
+    }
+    Ok(paths)
+}
+
+#[cfg(target_os = "macos")]
+fn opened_urls_to_paths(urls: &[tauri::Url]) -> Vec<String> {
+    urls.iter()
+        .filter_map(|url| {
+            if url.scheme() == "file" {
+                url.to_file_path()
+                    .ok()
+                    .map(|p| strip_trailing_slash(p.to_string_lossy().into_owned()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn handle_run_event_opened(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
+    let paths = opened_urls_to_paths(&urls);
+    if paths.is_empty() {
+        return;
+    }
+    app.state::<PendingOpenQueue>().enqueue(paths);
+    show_library_window(app);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.emit("open-paths-available", ());
+    }
+}
+
 fn find_emulator_binary() -> Result<String, String> {
     emulator_locator::locate().map(|path| path.to_string_lossy().to_string())
 }
@@ -16288,7 +16469,13 @@ macro_rules! silicon_sheep_invoke_handler {
             revert_newclassic_snapshot,
             delete_newclassic_snapshot,
             clear_quarantine,
-            check_quarantine
+            check_quarantine,
+            export_mac_pointer,
+            open_mac_pointer,
+            inspect_sheepvm_bundle,
+            import_sheepvm_bundle,
+            check_file_quarantine,
+            take_pending_open_paths
             $(, $extra)*
         ]
     };
@@ -16315,6 +16502,14 @@ fn main() {
         };
         std::process::exit(code);
     }
+
+    let initial_open_paths = match parse_open_paths_from_args(&args) {
+        Ok(paths) => paths,
+        Err(detail) => {
+            eprintln!("{}", detail);
+            std::process::exit(2);
+        }
+    };
 
     let ui_acceptance = match parse_ui_acceptance_library(&args) {
         Err(detail) => {
@@ -16368,6 +16563,7 @@ fn main() {
 
     let builder = builder
         .manage(StageOperations::default())
+        .manage(PendingOpenQueue::new(initial_open_paths))
         .manage(AppState {
             running: Mutex::new(HashMap::new()),
             inspector: Arc::new(Mutex::new(HashMap::new())),
@@ -16795,6 +16991,7 @@ fn main() {
                 // Clicking the Dock icon is the first thing a Mac user tries after closing a
                 // window, and until now it did nothing.
                 tauri::RunEvent::Reopen { .. } => show_library_window(app),
+                tauri::RunEvent::Opened { urls } => handle_run_event_opened(app, urls),
                 // Closing the last window must not end the session. tao exits when the window
                 // count reaches zero, which on macOS is wrong twice over: the app vanishes from
                 // the Dock, and with it the menu bar that is the only remaining way back.
@@ -17225,6 +17422,53 @@ mod tests {
         assert_eq!(
             parse_snapshot_restore_refusal("[SNAPSHOT-RESTORE] status=ok path=/tmp/bundle ms=758"),
             None
+        );
+    }
+
+    #[test]
+    fn parse_open_paths_handles_flags_urls_and_refuses_missing_values() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_open_paths_from_args(&s(&["SheepStation"])).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_open_paths_from_args(&s(&[
+                "SheepStation",
+                "--open",
+                "/Users/test/My Mac.sheepstation",
+                "--open=/Users/test/Old.sheepvm",
+                "--open",
+                "file:///Users/test/Disk%201.dsk",
+            ]))
+            .unwrap(),
+            vec![
+                "/Users/test/My Mac.sheepstation",
+                "/Users/test/Old.sheepvm",
+                "/Users/test/Disk 1.dsk",
+            ]
+        );
+        assert!(parse_open_paths_from_args(&s(&["SheepStation", "--open"])).is_err());
+        assert!(parse_open_paths_from_args(&s(&["SheepStation", "--open="])).is_err());
+        assert!(parse_open_paths_from_args(&s(&["SheepStation", "--open", "--other"])).is_err());
+    }
+
+    #[test]
+    fn pending_open_queue_preserves_cold_start_and_drains_atomically() {
+        let queue = PendingOpenQueue::new(vec!["/a.sheepstation".into()]);
+        queue.enqueue(vec!["".into(), "/b.sheepvm".into()]);
+        assert_eq!(queue.drain(), vec!["/a.sheepstation", "/b.sheepvm"]);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opened_urls_to_paths_decodes_file_urls_and_skips_non_file_schemes() {
+        let urls = vec![
+            tauri::Url::parse("file:///Users/test/My%20Mac.sheepstation").unwrap(),
+            tauri::Url::parse("file:///Users/test/Legacy.sheepvm/").unwrap(),
+            tauri::Url::parse("https://example.com/ignored").unwrap(),
+        ];
+        assert_eq!(
+            opened_urls_to_paths(&urls),
+            vec!["/Users/test/My Mac.sheepstation", "/Users/test/Legacy.sheepvm"]
         );
     }
 }
