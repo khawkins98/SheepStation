@@ -78,6 +78,7 @@ extern "C" void ppc_2043_cdef_loaded_byte(uint32_t,uint32_t,uint32_t,
 #include "virt_clock.h"
 #include "exc_core.h"
 #include "exc_entry_plan.h"
+#include "ns_exc_ring_hook.h"   /* NS_EXC_RING applier hook (default off) */
 #include "wp4_ext_trial.h"
 #include "wp4_dec_frame.h"
 #include "wp4_context_return.h"
@@ -14212,6 +14213,9 @@ void powerpc_cpu::apply_exception_entry(const ExcEntryPlan &plan, const char *sr
                                         const char *srr_site)
 {
 #ifdef SHEEPSHAVER
+	// NS_EXC_RING (default off, observation only): record the frame before any register
+	// write so msr_before is the interrupted MSR. Unset: one cached compare.
+	NS_EXC_RING_APPLY(regs(), plan, srr_kind, srr_site);
     // Any competing entry invalidates the one-use permit before register writes.
     if(wp4_program_witness::active.load())
         wp4_program_witness::core().applying(plan,wp4_program_witness::observation_identity(regs_ptr()));

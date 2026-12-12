@@ -1,0 +1,221 @@
+#!/bin/bash
+# run-exc-ring.sh -- NS_EXC_RING (default-off exception-entry ring) through the real
+# binary on the opcode harness. No boot, no assets.
+#
+# Each arm is its own process (the ring arms once per process from the environment) and
+# drives a real delivery through powerpc_cpu::apply_exception_entry or the legacy EXT
+# branch, on the interpreter and the JIT:
+#   sc       run-exc.sh H5r geometry: sc -> HOST_SC, vector 0xc00
+#   dec      run-exc.sh H1 geometry: mtmsr EE edge -> DEC, vector 0x900 (hinted site)
+#   ext      run-exc.sh H6 geometry: level-held EXT -> the direct (non-applier) branch
+#   isi      run-instruction-mmu.sh guarded-isi fixture: G=1 fetch -> HOST_ISI, 0x400
+#   dsi      run-instruction-mmu.sh native-pte-protection-stw: PP denial -> HOST_DSI, 0x300
+# and checks the exact [EXC-RING] row. Controls: the same sc vector with NS_EXC_RING
+# unset prints no [EXC-RING] text at all; a vector filter that excludes 0xc00 records
+# nothing but still counts the delivery as seen; a malformed value is REFUSED.
+#
+# What a PASS does not establish: that the row matches real G4 hardware (that is what
+# the ring is for), or coverage of deliveries that never reach these two sites.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BIN="$SCRIPT_DIR/../src/Unix/SheepShaver"
+RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ss-exc-ring.XXXXXX")"
+trap 'rm -rf "$RUN_DIR"' EXIT
+
+case "$(uname -m)" in
+    arm64|aarch64) ;;
+    *) echo "METRIC exc_ring=skipped reason=requires_direct_aarch64"; exit 0 ;;
+esac
+if [ ! -x "$BIN" ]; then
+    echo "ERROR: $BIN not built -- run 'make build-ss' first" >&2
+    echo "METRIC pass=0 fail=0 total=0 score=0"
+    exit 1
+fi
+
+if command -v timeout >/dev/null 2>&1; then
+    ss_timeout() { timeout -k 3s 15s "$@"; }
+elif command -v gtimeout >/dev/null 2>&1; then
+    ss_timeout() { gtimeout -k 3s 15s "$@"; }
+else
+    ss_timeout() {
+        perl -e '
+            my $pid = fork(); die "fork: $!" unless defined $pid;
+            if ($pid == 0) { exec @ARGV or die "exec: $!"; }
+            my $phase = 0;
+            local $SIG{ALRM} = sub {
+                if (!$phase) { kill "TERM", $pid; $phase = 1; alarm 3; }
+                else { kill "KILL", $pid; }
+            };
+            alarm 15; waitpid($pid, 0); alarm 0;
+            exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+        ' -- "$@"
+    }
+fi
+
+PASS=0; FAIL=0; TOTAL=0
+report() { # <name> <ok> <detail>
+    TOTAL=$((TOTAL + 1))
+    if [ "$2" = 1 ]; then
+        PASS=$((PASS + 1)); echo "EXC-RING-VECTOR $1 PASS $3"
+    else
+        FAIL=$((FAIL + 1)); echo "EXC-RING-VECTOR $1 FAIL $3"
+        [ -f "$RUN_DIR/$1.log" ] && grep -E "EXC-RING|REGDUMP|FATAL" "$RUN_DIR/$1.log" |
+            cut -c1-240 | tail -8 | sed 's/^/    | /'
+    fi
+}
+
+# Unset every ring variable first so the caller's shell cannot leak a filter into a lane.
+RING_UNSET=(-u NS_EXC_RING -u NS_EXC_RING_PC -u NS_EXC_RING_VEC)
+# run-exc.sh's BASE_ENV and its #1230 reasoning: no NK/KDP is mapped on this path.
+EXC_BASE=(NS_MACHINE=newworld NS_EXC_BARE=1 NS_TEST_DUMP=1 NS_NW_DEC_PUBLISHED=0
+          NS_M18_NK_SUPERVISOR=0)
+
+run_exc() { # <name> <jit:""|1> <hex> <env...>
+    local name="$1" jit="$2" hex="$3"; shift 3
+    ss_timeout env "${RING_UNSET[@]}" "${EXC_BASE[@]}" "$@" NS_TEST_HEX="$hex" \
+        NS_TEST_JIT="$jit" "$BIN" > "$RUN_DIR/$name.log" 2>&1
+}
+
+# The instruction-MMU lane's fixture env (run-instruction-mmu.sh run_arm), one scenario.
+run_mmu() { # <name> <mode:interp|jit> <scenario> <hex> <data_feature> <env...>
+    local name="$1" mode="$2" scenario="$3" hex="$4" data="$5"; shift 5
+    local jit=0 debug_pc=10012120
+    [ "$mode" = jit ] && jit=1
+    printf '%s\n' 'nogui true' 'nosound true' 'nocdrom true' \
+        'noclipconversion true' 'ramsize 16777216' > "$RUN_DIR/prefs"
+    ss_timeout env "${RING_UNSET[@]}" \
+        -u NS_TEST_HEX_FILE -u NS_HARNESS_BATCH -u NS_TEST_DATA_MMU \
+        -u NS_TEST_DATA_MMU_OUT -u NS_GUEST_DATA_MMU -u NS_TEST_INIT \
+        -u NS_TEST_MSR -u NS_TEST_DSISR -u NS_TEST_DAR \
+        -u NS_TEST_DEC_PENDING -u NS_TEST_EXT_PENDING -u NS_TEST_HOST_IRQ \
+        -u NS_TEST_EXC_STUB -u NS_SEED_MEM -u NS_JIT_INTERP_RANGE \
+        -u NS_M18_INTERP_WINDOW -u NS_M18_PAGED_MMU -u NS_M18_PML_FLAT_PHYS_READER \
+        -u NS_MACHINE -u NS_GUEST_INSTRUCTION_A64 -u NS_GUEST_INSTRUCTION_A64_TRACE \
+        NS_JIT_ARENA_POSTPUBLISH=0 \
+        NS_TEST_HEX="$hex" NS_TEST_INSTRUCTION_MMU="$scenario" \
+        NS_TEST_INSTRUCTION_MMU_OUT="$RUN_DIR/$name.raw" \
+        NS_GUEST_INSTRUCTION_MMU=1 NS_GUEST_DATA_MMU="$data" \
+        NS_GUEST_INSTRUCTION_A64="$jit" NS_TEST_DUMP=1 \
+        NS_TEST_JIT="$jit" NS_USE_JIT="$jit" NS_JIT_DEBUG_PC="$debug_pc" \
+        SDL_VIDEODRIVER=dummy "$@" "$BIN" --config "$RUN_DIR/prefs" \
+        > "$RUN_DIR/$name.log" 2>&1
+}
+
+# check_row <name> <expected-row-prefix-after-#1> <summary-tokens...>
+# Exactly one ARMED line, exactly one event row equal to the expectation, and a
+# summary carrying each token.
+check_row() {
+    local name="$1" want="$2"; shift 2
+    local log="$RUN_DIR/$name.log"
+    if [ "$(grep -c '^\[EXC-RING\] ARMED ' "$log")" -ne 1 ]; then
+        report "$name" 0 "(expected exactly one ARMED line)"; return
+    fi
+    if [ "$(grep -c '^\[EXC-RING\] #' "$log")" -ne 1 ]; then
+        report "$name" 0 "(expected exactly one event row)"; return
+    fi
+    local row; row="$(grep '^\[EXC-RING\] #' "$log")"
+    if [ "$row" != "[EXC-RING] #1 part=first $want" ]; then
+        report "$name" 0 "(row mismatch: got '$row')"; return
+    fi
+    local summary; summary="$(grep '^\[EXC-RING\] summary ' "$log")"
+    local tok
+    for tok in "$@"; do
+        case " $summary " in
+            *" $tok "*) ;;
+            *) report "$name" 0 "(summary missing $tok: '$summary')"; return ;;
+        esac
+    done
+    report "$name" 1 "(row + $# summary fields pinned)"
+}
+
+# ---- sc: vector 0xc00 through the applier (HOST_SC). SRR0 = sc+4. --------------------
+# The harness MSR 0xf072 has IR=1 with zeroed SRs/SDR1, so the architectural walk of
+# SRR0 needs a PTEG at physical 0, which is not host-mapped here: the reader refuses it
+# (walk=pteg-unreadable, word=noroute) instead of faulting. That is the honest report for
+# this register state; the harness itself fetches flat.
+SC_ENV=(NS_EXC_ENTRY=0x1000C000,0x1000C000 NS_TEST_EXC_STUB=1)
+SC_ROW_TAIL="srr1=0000f072 msr_before=0000f072 msr_after=00001040 handler=1000c000 tgt=ram dar=- dsisr=-"
+for mode in interp jit; do
+    jit=""; [ "$mode" = jit ] && jit=1
+    run_exc "sc.$mode" "$jit" 44000002 "${SC_ENV[@]}" NS_EXC_RING=4
+    check_row "sc.$mode" \
+        "vec=0c00 site=HOST_SC/sc_t srr0=10004004 $SC_ROW_TAIL walk=pteg-unreadable pa=- pte1=- word=noroute" \
+        seen=1 admitted=1 first=1 last=0 dropped=0 n=4 by_vec: 0c00=1
+done
+
+# ---- dec: vector 0x900 through the applier with the call-site hint. -------------------
+for mode in interp jit; do
+    jit=""; [ "$mode" = jit ] && jit=1
+    run_exc "dec.$mode" "$jit" "3C600000 6063F072 7C600124 48000000" \
+        NS_TEST_DEC_PENDING=1 NS_TEST_MSR=0x00007072 NS_EXC_ENTRY=0x1000C000,0 \
+        NS_TEST_EXC_STUB=1 NS_EXC_RING=4
+    check_row "dec.$mode" \
+        "vec=0900 site=-/- srr0=1000400c srr1=0000f072 msr_before=0000f072 msr_after=00001040 handler=1000c000 tgt=ram dar=- dsisr=- walk=pteg-unreadable pa=- pte1=- word=noroute" \
+        seen=1 admitted=1 0900=1
+done
+
+# ---- ext: the legacy static-table branch that bypasses the applier. ------------------
+for mode in interp jit; do
+    jit=""; [ "$mode" = jit ] && jit=1
+    run_exc "ext.$mode" "$jit" "3C600000 6063F072 7C600124 48000000" \
+        NS_TEST_EXT_PENDING=1 NS_TEST_MSR=0x00007072 NS_EXC_ENTRY=0,0,0x1000C000 \
+        NS_TEST_EXC_STUB=1 NS_EXC_RING=4
+    check_row "ext.$mode" \
+        "vec=0500 site=DIRECT/ext_static srr0=1000400c srr1=0000f072 msr_before=0000f072 msr_after=00001040 handler=1000c000 tgt=ram dar=- dsisr=- walk=pteg-unreadable pa=- pte1=- word=noroute" \
+        seen=1 admitted=1 0500=1
+done
+
+# ---- isi: guarded fetch (the Virtual PC suspect). The walk re-derives G=1 from the -----
+# same PTE (pte1 WIMG=...a: G set), and there is no fetchable word.
+for mode in interp jit; do
+    run_mmu "isi.$mode" "$mode" guarded-isi 48000000 0 NS_EXC_RING=8
+    check_row "isi.$mode" \
+        "vec=0400 site=HOST_ISI/guest_isi_apply_plan srr0=10012120 srr1=10000020 msr_before=00000020 msr_after=00000000 handler=00f13940 tgt=ram dar=- dsisr=- walk=guarded pa=- pte1=0020010a word=noroute" \
+        seen=1 admitted=1 0400=1
+done
+
+# ---- dsi: a PTE protection store fault records DAR/DSISR. JIT-only, as in its lane. ---
+run_mmu dsi.jit jit native-pte-protection-stw '90860000 18000001' 1 NS_EXC_RING=8
+check_row dsi.jit \
+    "vec=0300 site=HOST_DSI_SCALAR/loadstore_fault srr0=10012120 srr1=00000030 msr_before=00000030 msr_after=00000000 handler=00f132c0 tgt=ram dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=90860000" \
+    seen=1 admitted=1 0300=1
+
+# ---- controls ----------------------------------------------------------------------
+run_exc sc.unset "" 44000002 "${SC_ENV[@]}"
+if grep -q "^REGDUMP:" "$RUN_DIR/sc.unset.log" && ! grep -q "EXC-RING" "$RUN_DIR/sc.unset.log"; then
+    report sc.unset 1 "(delivery ran; no [EXC-RING] text with NS_EXC_RING unset)"
+else
+    report sc.unset 0 "(expected a REGDUMP and no [EXC-RING] text)"
+fi
+
+run_exc sc.filtered "" 44000002 "${SC_ENV[@]}" NS_EXC_RING=4 NS_EXC_RING_VEC=0x300,0x400
+if grep -q '^\[EXC-RING\] ARMED n=4 pc=all vec=0300,0400 ' "$RUN_DIR/sc.filtered.log" &&
+   grep -q '^\[EXC-RING\] summary seen=1 admitted=0 first=0 last=0 dropped=0 n=4 by_vec:$' \
+        "$RUN_DIR/sc.filtered.log" &&
+   ! grep -q '^\[EXC-RING\] #' "$RUN_DIR/sc.filtered.log"; then
+    report sc.filtered 1 "(vector filter: seen=1 admitted=0, no row)"
+else
+    report sc.filtered 0 "(vector filter did not exclude the sc delivery)"
+fi
+
+run_exc sc.pcfilter "" 44000002 "${SC_ENV[@]}" NS_EXC_RING=4 NS_EXC_RING_PC=10004000-10004004
+if grep -q '^\[EXC-RING\] #1 part=first vec=0c00 ' "$RUN_DIR/sc.pcfilter.log"; then
+    report sc.pcfilter 1 "(inclusive SRR0 range admits 10004004)"
+else
+    report sc.pcfilter 0 "(inclusive SRR0 range did not admit the delivery)"
+fi
+
+run_exc sc.refused "" 44000002 "${SC_ENV[@]}" NS_EXC_RING=lots
+if grep -q '^\[EXC-RING\] REFUSED: NS_EXC_RING=lots ' "$RUN_DIR/sc.refused.log" &&
+   ! grep -Eq '^\[EXC-RING\] (ARMED|summary|#)' "$RUN_DIR/sc.refused.log" &&
+   grep -q "^REGDUMP:" "$RUN_DIR/sc.refused.log"; then
+    report sc.refused 1 "(malformed count refused; delivery unaffected)"
+else
+    report sc.refused 0 "(expected REFUSED and no ARMED/summary/row)"
+fi
+
+SCORE=0
+[ "$TOTAL" -gt 0 ] && SCORE=$((PASS * 100 / TOTAL))
+echo "METRIC pass=$PASS fail=$FAIL total=$TOTAL score=$SCORE"
+[ "$FAIL" -eq 0 ]

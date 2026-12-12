@@ -296,6 +296,11 @@ struct Observer {
 };
 [[maybe_unused]] static Observer &core() { static Observer observer; return observer; }
 }
+// NS_EXC_RING hooks (ns_exc_ring_hook.h) only read the frame being applied; they write no
+// register, so the architectural traces are the same with them stubbed out here.
+#define NS_EXC_RING_HINT(v) ((void)0)
+#define NS_EXC_RING_APPLY(regs, plan, kind, site) ((void)0)
+#define NS_EXC_RING_DIRECT(regs, plan, vec, site) ((void)0)
 #endif
 
 #if defined(WP3_STAGE3_CANDIDATE) || defined(WP3_STAGE3_WIRING)

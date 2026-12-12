@@ -117,6 +117,9 @@ extern "C" void ns_ofci_ata_epoch_reset(void);
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
 #include "cpu/ppc/ppc-cpu.hpp"
+#include "cpu/ppc/ns_exc_ring.h"        /* NS_EXC_RING core (default off) */
+#include "cpu/ppc/ns_exc_ring_hook.h"   /* NS_EXC_RING call-site hooks */
+#include <new>
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "cpu/jit/jit_sfx_queue_capsule_state.h"
@@ -1144,6 +1147,155 @@ extern "C" void ns_saverec_return_instruction(const powerpc_registers *regs, uin
                 row.restored_sp, row.lr, row.next_pc,
                 after_warning ? s_save_return_warning.inuse : 0);
     }
+}
+
+/* NS_EXC_RING (default off): the production half of ns_exc_ring.h; contract, bound and
+ * coverage are in that header and ns_exc_ring_hook.h. Armed lazily at the first delivery
+ * because the NS_TEST_HEX harness never runs init_emul_ppc. Observation only: the word
+ * and walk below use paged_mmu_walk_instruction (pure; never fills a TLB or sets R/C) and
+ * a reader that refuses MMIO and unmapped host pages, so a diagnostic cannot poke a
+ * device or fault the host. walk=/word= report what the architectural instruction-side
+ * walk of SRR0 under the interrupted MSR gives NOW (at delivery); they do not establish
+ * which translation the emulator itself used for the faulting access. */
+extern "C" int ns_exc_ring_state = -1;
+extern "C" uint32_t ns_exc_ring_vector_hint = 0;
+static ns_exc_ring::Ring *s_exc_ring = nullptr;
+
+static void exc_ring_report(void)
+{
+	if (s_exc_ring) s_exc_ring->dump(stderr);
+}
+
+static bool exc_ring_arm(void)
+{
+	ns_exc_ring::Config cfg;
+	char err[192];
+	if (!ns_exc_ring::parse(getenv("NS_EXC_RING"), getenv("NS_EXC_RING_PC"),
+	                        getenv("NS_EXC_RING_VEC"), &cfg, err, sizeof err)) {
+		if (err[0]) fprintf(stderr, "[EXC-RING] REFUSED: %s; nothing will be recorded\n", err);
+		ns_exc_ring_state = 0;
+		return false;
+	}
+	/* Static storage, never destroyed: the exit dump may run from atexit after other
+	 * static destructors, or from the NS_TERM_DUMP drain thread while the CPU still runs. */
+	alignas(ns_exc_ring::Ring) static unsigned char storage[sizeof(ns_exc_ring::Ring)];
+	s_exc_ring = new (storage) ns_exc_ring::Ring;
+	s_exc_ring->configure(cfg);
+	char pc[40] = "all", vec[16 * 6 + 8] = "all";
+	if (cfg.pc_filter) snprintf(pc, sizeof pc, "%08x-%08x", cfg.pc_lo, cfg.pc_hi);
+	if (cfg.nvec) {
+		size_t o = 0;
+		for (unsigned i = 0; i < cfg.nvec; i++)
+			o += snprintf(vec + o, sizeof vec - o, "%s%04x", i ? "," : "", cfg.vectors[i]);
+	}
+	fprintf(stderr, "[EXC-RING] ARMED n=%u pc=%s vec=%s keeps=first-n+last-n "
+	        "observation-only report=exit\n", cfg.n, pc, vec);
+	if (!MachineEnvFlag("NS_TERM_DUMP") && !ns_nvram::native_wire_enabled())
+		fprintf(stderr, "[EXC-RING] NOTE: NS_TERM_DUMP=1 is required to emit the exit report "
+		        "on SIGTERM (#2958)\n");
+	NSExitDumpRegisterNamed("exc_ring_report", exc_ring_report);
+	ns_exc_ring_state = 1;
+	return true;
+}
+
+/* The kinds come from the applier call sites (ppc-execute.cpp, ppc-cpu.cpp). */
+static uint32_t exc_ring_vector_for(const char *kind, uint32_t hint)
+{
+	if (kind) {
+		if (!strcmp(kind, "HOST_ISI")) return 0x400;
+		if (!strncmp(kind, "HOST_DSI", 8)) return 0x300;
+		if (!strcmp(kind, "HOST_PROGRAM")) return 0x700;
+		if (!strcmp(kind, "HOST_SC")) return 0xc00;
+	}
+	return hint;   /* 0 = unknown: an uncovered caller, visible as vec=0000 */
+}
+
+static const char *exc_ring_walk_name(const paged_mmu_instruction_walk_t &w)
+{
+	switch (w.status) {
+	case PAGED_MMU_INSTRUCTION_RESOLVED_REAL: return "real";
+	case PAGED_MMU_INSTRUCTION_RESOLVED_BAT: return "ibat";
+	case PAGED_MMU_INSTRUCTION_RESOLVED_PTE: return "pte";
+	case PAGED_MMU_INSTRUCTION_DIRECT_STORE: return "direct-store";
+	case PAGED_MMU_INSTRUCTION_NO_EXECUTE: return "no-execute";
+	case PAGED_MMU_INSTRUCTION_TRANSLATION_MISS: return "miss";
+	case PAGED_MMU_INSTRUCTION_PROTECTION: return w.guarded ? "protection+guarded" : "protection";
+	case PAGED_MMU_INSTRUCTION_GUARDED: return "guarded";
+	case PAGED_MMU_INSTRUCTION_BACKEND_FAILURE: return "pteg-unreadable";   /* the reader refused a PTEG word */
+	default: return "invalid";
+	}
+}
+
+/* Physical word for the walk (PTEGs) and the SRR0 word. Refuses MMIO by address (a device
+ * read can change device state) and any host page that is not mapped readable (the read
+ * must not be able to fault the host). One mach_vm_region per read: acceptable only
+ * because this runs when NS_EXC_RING is armed. */
+static bool exc_ring_read_phys_be32(void *, uint32_t pa, uint32_t *out)
+{
+	if (!out || (pa & 3u) || vm_is_mmio(pa) || vm_is_mmio(pa + 3u))
+		return false;
+	if (!ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(pa)), 4))
+		return false;
+	*out = vm_phys_read_memory_4(pa);
+	return true;
+}
+
+void ns_exc_ring_note_entry(const powerpc_registers &r, const ExcEntryPlan &plan,
+                            uint32_t vector, const char *kind, const char *site)
+{
+	const uint32_t hint = ns_exc_ring_vector_hint;
+	ns_exc_ring_vector_hint = 0;
+	if (ns_exc_ring_state < 0 && !exc_ring_arm())
+		return;
+	if (ns_exc_ring_state != 1)
+		return;
+	if (!vector) vector = exc_ring_vector_for(kind, hint);
+	s_exc_ring->note_seen();
+	if (!s_exc_ring->admits(vector, plan.entry.srr0))
+		return;
+	ns_exc_ring::Event ev;
+	ev.vector = vector;
+	ev.kind = kind;
+	ev.site = site;
+	ev.srr0 = plan.entry.srr0;
+	ev.srr1 = plan.entry.srr1;
+	ev.msr_before = r.msr;
+	ev.msr_after = plan.entry.msr;
+	ev.handler = plan.entry.pc;
+	if (plan.writes & ExcEntryPlan::WriteDarDsisr) {
+		ev.has_dar = true;
+		ev.dar = plan.dar;
+		ev.dsisr = plan.dsisr;
+	}
+	const uint32_t h = plan.entry.pc;
+	ev.target = h == EXC_PC_UNRESOLVED ? ns_exc_ring::TargetUnresolved
+	          : (h >= ROMBase && h - ROMBase < ROM_AREA_SIZE) ? ns_exc_ring::TargetRom
+	          : h < 0x3000u ? ns_exc_ring::TargetLow : ns_exc_ring::TargetRam;
+	paged_mmu_arch_state_t st;
+	memcpy(st.sr, r.sr, sizeof st.sr);
+	memcpy(st.bat, r.bat, sizeof st.bat);
+	st.sdr1 = r.sdr1;
+	st.msr = r.msr;   /* the interrupted context's IR/PR decide how SRR0 was fetched */
+	st.mapping_generation = 0;
+	paged_mmu_instruction_walk_t w;
+	memset(&w, 0, sizeof w);
+	w.pte_slot = 0xffu;
+	paged_mmu_walk_instruction(&st, ev.srr0 & ~3u, exc_ring_read_phys_be32, nullptr, &w);
+	ev.walk = exc_ring_walk_name(w);
+	if (w.pte_slot != 0xffu) {
+		ev.has_pte1 = true;
+		ev.pte1 = w.pte1;
+	}
+	if (w.status == PAGED_MMU_INSTRUCTION_RESOLVED_REAL ||
+	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_BAT ||
+	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_PTE) {
+		ev.pa = w.pa;
+		ev.word_state = exc_ring_read_phys_be32(nullptr, w.pa & ~3u, &ev.word)
+			? ns_exc_ring::WordRead : ns_exc_ring::WordUnreadable;
+	} else {
+		ev.word_state = ns_exc_ring::WordNoRoute;
+	}
+	s_exc_ring->record(ev);
 }
 
 /* One call per delivered exception at the four counter sites below; with both
@@ -5275,6 +5427,10 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		// state. The DEC KDP save shim does NOT transfer (same verdict as sc
 		// Q-S2) — deliberately absent here. Unconditional like the sc/program
 		// shims (no NS_EXC_BARE gate: two register writes, no guest memory).
+		// NS_EXC_RING: this branch publishes SRR0/SRR1/MSR itself rather than through
+		// apply_exception_entry, so it records here, before any write (observation only).
+		NS_EXC_RING_DIRECT(*static_cast<const powerpc_registers *>(regs_for_jit()),
+		                   ExcEntryPlan(te), 0x500u, "ext_static");
 		sprg_reg(1) = gpr(1);
 		sprg_reg(2) = lr();
 		// SRR1.EE=1 mandatory (the NK EXT body's punch-through guard PANICS on
@@ -5786,6 +5942,7 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		? ExcEntryPlan::with_sprg_save(t, gpr(1), lr()) : ExcEntryPlan(t);
 	if (wp4_dec_frame::active.load())
 		wp4_dec_frame::core().permit(dec_plan, wp4_dec_frame::identity(static_cast<const powerpc_registers *>(regs_for_jit())), dec_published);
+	NS_EXC_RING_HINT(0x900u);   /* this applier call passes no srr_kind */
 	apply_exception_entry(dec_plan);
 	if (wp4_dec_frame::active.load()) wp4_dec_frame::applied(static_cast<const powerpc_registers *>(regs_for_jit()));
 	exc_stat_delivered_dec++;
@@ -7889,6 +8046,7 @@ bool sheepshaver_cpu::deliver_ext_injection_nk()
 	ns_ext_origin_cr = (uint32)cr().get();
 	ns_ext_gen_active = 1;
 
+	NS_EXC_RING_HINT(0x500u);   /* this applier call passes no srr_kind */
 	if (physical) {
 		ExcTransition vector = te;
 		vector.pc = 0x500u;
