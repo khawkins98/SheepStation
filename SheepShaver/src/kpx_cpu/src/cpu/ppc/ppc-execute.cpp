@@ -79,6 +79,7 @@ extern "C" void ppc_2043_cdef_loaded_byte(uint32_t,uint32_t,uint32_t,
 #include "exc_core.h"
 #include "exc_entry_plan.h"
 #include "ns_exc_ring_hook.h"   /* NS_EXC_RING applier hook (default off) */
+#include "sc_sprg3_route.h"    /* sc entry: [SPRG3+0x30] and the stub's r1/LR */
 #include "wp4_ext_trial.h"
 #include "wp4_dec_frame.h"
 #include "wp4_context_return.h"
@@ -13673,11 +13674,14 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 			const uint32 syscall_pc = pc();
 			ExcTransition tnk = SheepExcSyscallVectorNk(pc(), regs().msr,
 			                        ns_nk_live_kdp_base(regs().sdr1));   /* S3 A1: live KDP */
-			/* NS_EXC_SC_VIA_SPRG3 (experimental, default OFF; sc_sprg3_route.h): the real
-			 * 0xC00 stub enters [SPRG3+0x30], of which [KDP+0x390] is only the System
-			 * table's copy. Off, or when that slot does not resolve, tnk is returned
-			 * unchanged, so the default path is today's route. */
-			tnk = SheepExcSyscallRouteSprg3(pc(), regs().msr, sprg_reg(3), gpr(0), tnk);
+			/* The real 0xC00 stub enters [SPRG3+0x30]; [KDP+0x390] is only the System
+			 * table's copy of that slot, so a guest that hooks sc in the CURRENT table
+			 * (suspected: Virtual PC's 'AltR' calls) was bypassed. Default ON
+			 * (sc_sprg3_route.h); NS_EXC_SC_VIA_SPRG3=0, or a slot that does not resolve,
+			 * keeps the KDP+0x390 route with today's register contract. */
+			bool sc_via_sprg3 = false;
+			tnk = SheepExcSyscallRouteSprg3(pc(), regs().msr, sprg_reg(3), gpr(0), tnk,
+			                                &sc_via_sprg3);
 			if (tnk.pc == EXC_PC_UNRESOLVED) {
 				fprintf(stderr, "[EXC-NK] FATAL: sc at pc=%08x but KDP+0x390 (NK SC "
 				        "vector) unresolved — the NK install has not run (pre-S2b "
@@ -13687,8 +13691,16 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 			}
 			const uint32 caller_r1 = gpr(1), caller_lr = lr();
 			SheepExcSyscallShim(caller_r1, caller_lr, gpr(0), tnk.pc);
-			apply_exception_entry(ExcEntryPlan::with_sprg_save(tnk, caller_r1, caller_lr),
-			                      "HOST_SC", "sc_tnk");
+			ExcEntryPlan sc_plan = ExcEntryPlan::with_sprg_save(tnk, caller_r1, caller_lr);
+			if (sc_via_sprg3) {
+				/* What the stub leaves on entry: `lwz r1,0x30(r1)` makes r1 the handler and
+				 * `blrl` makes LR the word after it (sc_sprg3_route.h kStubReturn). The
+				 * KDP+0x390 route keeps the caller's r1/LR, as it always has. */
+				sc_plan.writes |= ExcEntryPlan::WriteStubR1Lr;
+				sc_plan.r1 = tnk.pc;
+				sc_plan.lr = ns_sc_sprg3::kStubReturn;
+			}
+			apply_exception_entry(sc_plan, "HOST_SC", "sc_tnk");
 			ns_nk_copy_access::syscall_applied(regs_ptr(), syscall_pc, opcode);
 			return;  /* NO increment_pc — PC set absolutely; sc-as-illegal retired */
 		}

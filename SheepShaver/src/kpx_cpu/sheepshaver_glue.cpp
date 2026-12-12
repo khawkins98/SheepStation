@@ -15241,8 +15241,8 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t c
 	                        nk_kdp_read32, NULL, &vec);
 }
 
-/* NS_EXC_SC_VIA_SPRG3 (experimental, DEFAULT OFF). Contract, bounds and what it does not
- * establish: sc_sprg3_route.h. Reader: guest main RAM (where the live KDP and its vector
+/* NK-supervisor sc entry through [SPRG3+0x30] (DEFAULT ON; NS_EXC_SC_VIA_SPRG3=0 escapes
+ * to [KDP+0x390]). Contract, bounds and what it does not establish: sc_sprg3_route.h. Reader: guest main RAM (where the live KDP and its vector
  * tables sit on NewWorld) or the kernel-data window (the forge KDP), the same two regions
  * ns_vec_gate_diag_read32 admits, and only when the host page is mapped readable and not
  * a device; anything else is refused so a bad SPRG3 can neither fault the host nor read a
@@ -15266,7 +15266,7 @@ static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *)
 	return true;
 }
 
-static int s_sc_sprg3_gate = -1;   /* -1 unread, 0 off, 1 on */
+static int s_sc_sprg3_gate = -1;   /* -1 unread, 0 escaped (KDP+0x390), 1 on (default) */
 static uint64_t s_sc_sprg3_routed = 0, s_sc_sprg3_routed_differs = 0;
 static uint64_t s_sc_sprg3_fallback[4] = {};   /* indexed by ns_sc_sprg3::Outcome */
 
@@ -15285,29 +15285,33 @@ static bool sc_sprg3_gate(void)
 {
 	if (__builtin_expect(s_sc_sprg3_gate >= 0, 1))
 		return s_sc_sprg3_gate != 0;
+	/* Read at the first NK-supervisor sc, so only boots that take one print anything.
+	 * Exactly "0" escapes and "1"/unset is the default; any other spelling is REFUSED
+	 * loudly and keeps the default, so a typo cannot silently select either route. */
 	const char *v = getenv("NS_EXC_SC_VIA_SPRG3");
-	s_sc_sprg3_gate = 0;
-	if (!v || !*v || !strcmp(v, "0"))
-		return false;
-	if (strcmp(v, "1") != 0) {
-		/* Only "1" arms it: a typo must not run an arm its operator believes was routed. */
+	const bool escaped = v && !strcmp(v, "0");
+	if (v && *v && !escaped && strcmp(v, "1") != 0)
 		fprintf(stderr, "[EXC-SC-SPRG3] REFUSED: NS_EXC_SC_VIA_SPRG3=%s is not 0 or 1; "
-		        "sc keeps the KDP+0x390 route\n", v);
+		        "keeping the default [SPRG3+0x30] route\n", v);
+	s_sc_sprg3_gate = escaped ? 0 : 1;
+	if (escaped) {
+		fprintf(stderr, "[EXC-SC-SPRG3] ESCAPED: NS_EXC_SC_VIA_SPRG3=0, NK-supervisor sc "
+		        "enters [KDP+0x390] with the caller's r1/LR (the pre-default route)\n");
 		return false;
 	}
-	s_sc_sprg3_gate = 1;
-	fprintf(stderr, "[EXC-SC-SPRG3] ARMED experimental default-off: NK-supervisor sc enters "
-	        "[SPRG3+0x%x] like the real 0xC00 stub; fallback=KDP+0x390 on unsupported-msr|"
-	        "no-table|no-handler; SPRG1/SPRG2/SRR0/SRR1/MSR unchanged, r1/LR not stub values\n",
-	        (unsigned)ns_sc_sprg3::kSlotOffset);
+	fprintf(stderr, "[EXC-SC-SPRG3] route=sprg3+0x%x r1=handler lr=%08x (default; "
+	        "NS_EXC_SC_VIA_SPRG3=0 restores KDP+0x390); fallback=KDP+0x390 on "
+	        "unsupported-msr|no-table|no-handler; summary at exit\n",
+	        (unsigned)ns_sc_sprg3::kSlotOffset, (unsigned)ns_sc_sprg3::kStubReturn);
 	NSExitDumpRegisterNamed("sc_sprg3_report", sc_sprg3_report);
 	return true;
 }
 
 extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t cur_msr,
                                                    uint32_t sprg3, uint32_t r0,
-                                                   ExcTransition kdp_route)
+                                                   ExcTransition kdp_route, bool *via_sprg3)
 {
+	*via_sprg3 = false;
 	if (!sc_sprg3_gate())
 		return kdp_route;
 	uint32_t handler = 0;
@@ -15329,12 +15333,15 @@ extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t
 	const bool differs = kdp_route.pc != handler;
 	++s_sc_sprg3_routed;
 	if (differs) ++s_sc_sprg3_routed_differs;
-	if (s_sc_sprg3_routed == 1 || (differs && s_sc_sprg3_routed_differs <= 16))
-		fprintf(stderr, "[EXC-SC-SPRG3] ROUTED #%llu sc_pc=%08x r0=%08x sprg3=%08x "
-		        "handler=%08x kdp_route=%s kdp_handler=%08x differs=%d\n",
-		        (unsigned long long)s_sc_sprg3_routed, restart_pc,
-		        r0, sprg3, handler, kdp_txt, kdp_route.pc,
-		        differs ? 1 : 0);
+	/* Default-on verbosity: an agreeing route is only counted (a normal boot takes
+	 * thousands); the first 16 routes whose target differs from [KDP+0x390] -- the case
+	 * this route exists for -- print one line each. */
+	if (differs && s_sc_sprg3_routed_differs <= 16)
+		fprintf(stderr, "[EXC-SC-SPRG3] ROUTED-DIFFERS #%llu sc_pc=%08x r0=%08x sprg3=%08x "
+		        "handler=%08x kdp_route=%s kdp_handler=%08x\n",
+		        (unsigned long long)s_sc_sprg3_routed_differs, restart_pc,
+		        r0, sprg3, handler, kdp_txt, kdp_route.pc);
+	*via_sprg3 = true;
 	return t;
 }
 

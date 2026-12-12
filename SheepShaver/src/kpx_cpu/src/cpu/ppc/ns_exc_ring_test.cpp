@@ -209,6 +209,7 @@ static void test_sc_sprg3_resolve()
 {
 	using namespace ns_sc_sprg3;
 	CHECK(kSlotOffset == 0x30u);
+	CHECK(kStubReturn == 0x00000c24u);   /* the word after the 0xC00 stub blrl at 0xc20 */
 	FakeMem m = {};
 	m.base = 0x2000;
 	m.words[0x30 / 4] = 0x1000c004u;
