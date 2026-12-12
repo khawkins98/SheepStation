@@ -50,6 +50,7 @@ extern "C" uint32_t ns_nk_usable_top; /* existing #1621 upper-RAM floor */
  * carries the S1 base swap or none does; 0 emits nothing (NS_JIT_EMIT_DIGEST). */
 #include "s1_lowmem_view.h"
 #include "ns_jit_flush_latch.h"   /* #2927 C4: receipt counts */
+#include "ns_jit_exit_census.h"  /* #15 CPU census: why_before + FP slow + fallback accounting */
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 #include "guest_xlate.h"   /* B-prime XLATE JIT lane */
 #include "ns_xlate_fetch_memo.h"   /* fetch-class memo entry, shared with ppc-execute.cpp */
@@ -58,6 +59,45 @@ extern "C" uint32_t ns_nk_usable_top; /* existing #1621 upper-RAM floor */
 #endif
 extern "C" { volatile uint32_t ns_s1_jit_mode = 0; }
 extern "C" { uint64_t ns_s1_jit_sites = 0, ns_s1_jit_sites_refused = 0, ns_s1_jit_chain_suppressed = 0; }
+extern "C" {
+	volatile uint8_t ns_jit_exit_why_tag = JIT_EXIT_WHY_UNKNOWN;
+	volatile uint32_t ns_jit_exit_why_pc = 0;
+}
+static NsJitExitCensusState s_jit_exit_census;
+static int s_jit_exit_census_armed_cache = -1;
+
+extern "C" int ns_jit_exit_census_armed(void)
+{
+	int cached = __atomic_load_n(&s_jit_exit_census_armed_cache, __ATOMIC_RELAXED);
+	if (__builtin_expect(cached < 0, 0)) {
+		const char *e = getenv("NS_JIT_EXIT_CENSUS");
+		cached = (e && e[0] && e[0] != '0') ? 1 : 0;
+		__atomic_store_n(&s_jit_exit_census_armed_cache, cached, __ATOMIC_RELAXED);
+	}
+	return cached;
+}
+
+static inline bool jit_exit_census_armed(void)
+{
+	return ns_jit_exit_census_armed() != 0;
+}
+
+extern "C" void ns_jit_exit_census_note_exit(
+	uint8_t cause, const char *mnemo, uint32_t opcode, uint32_t pc_val, uint32_t why_sig)
+{
+	if (!jit_exit_census_armed())
+		return;
+	ns_jit_exit_census_record_exit(&s_jit_exit_census, cause, mnemo, opcode, pc_val, why_sig);
+}
+
+extern "C" void ns_jit_exit_census_note_block_fallback(uint8_t reason)
+{
+	if (!jit_exit_census_armed())
+		return;
+	ns_jit_exit_census_record_block_fallback(&s_jit_exit_census, reason);
+}
+
+extern "C" void ns_jit_exit_census_dump(void);
 #if defined(PPC_JIT_STANDALONE_HARNESS)
 /* The standalone codegen harness has no Unix machine layer.  Keep the shadow
  * inactive while still compiling the exact production resolver sequence. */
@@ -5393,6 +5433,14 @@ extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
 		float d = (float)a;
 		if (ni && fpclassify(d) == FP_SUBNORMAL)
 			d = copysignf(0.0f, d);
+		if (__builtin_expect(jit_exit_census_armed(), 0)) {
+			const uint8_t rsn = isnan(a) ? JIT_FPSLOW_NAN
+				: isinf(a) ? JIT_FPSLOW_INF
+				: (fpclassify(d) == FP_SUBNORMAL) ? JIT_FPSLOW_TINY_DENORM_SINGLE
+				: (a == 0.0 || d == 0.0f) ? JIT_FPSLOW_ZERO
+				: JIT_FPSLOW_OTHER;
+			ns_jit_exit_census_record_fp_slow(&s_jit_exit_census, (uint8_t)kind, rsn);
+		}
 		jit_fp_set_fprf(fpscr, fpclassify(d), signbit(d) != 0);
 		return (double)d;
 	}
@@ -5409,6 +5457,13 @@ extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
 		if (jit_fp_fused_special(subtract, negate, a, b, c, &spec_bits)) {
 			double d;
 			memcpy(&d, &spec_bits, sizeof(d));
+			if (__builtin_expect(jit_exit_census_armed(), 0)) {
+				const uint8_t rsn = isnan(d) ? JIT_FPSLOW_NAN
+					: isinf(d) ? JIT_FPSLOW_INF
+					: (d == 0.0) ? JIT_FPSLOW_ZERO
+					: JIT_FPSLOW_OTHER;
+				ns_jit_exit_census_record_fp_slow(&s_jit_exit_census, (uint8_t)kind, rsn);
+			}
 			jit_fp_set_fprf(fpscr, fpclassify(d), signbit(d) != 0);
 			return d;
 		}
@@ -5417,12 +5472,14 @@ extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
 			_Pragma("STDC FENV_ACCESS ON")
 #endif
 			float r;
+			bool non_b32 = false;
 			if (jit_fp_exact_finite_binary32(a) &&
 			    jit_fp_exact_finite_binary32(b) &&
 			    jit_fp_exact_finite_binary32(c)) {
 				const float addend = (float)b;
 				r = fmaf((float)a, (float)c, subtract ? -addend : addend);
 			} else if (isfinite(a) && isfinite(b) && isfinite(c)) {
+				non_b32 = true;
 				// Round-to-odd via FE_TOWARDZERO + FE_INEXACT bit-0 jam so
 				// non-binary32 fused single inputs do not double-round
 				// (Dolphin `dolphin-emu/dolphin#13868` by Geotale and
@@ -5452,8 +5509,18 @@ extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
 				const volatile float rounded = r;
 				r = -rounded;
 			}
-			if (ni && fpclassify(r) == FP_SUBNORMAL)
+			const bool r_sub = (fpclassify(r) == FP_SUBNORMAL);
+			if (ni && r_sub)
 				r = copysignf(0.0f, r);
+			if (__builtin_expect(jit_exit_census_armed(), 0)) {
+				const uint8_t rsn = non_b32 ? JIT_FPSLOW_NON_BINARY32_FMA
+					: r_sub ? JIT_FPSLOW_TINY_DENORM_SINGLE
+					: isnan(r) ? JIT_FPSLOW_NAN
+					: isinf(r) ? JIT_FPSLOW_INF
+					: (r == 0.0f) ? JIT_FPSLOW_ZERO
+					: JIT_FPSLOW_OTHER;
+				ns_jit_exit_census_record_fp_slow(&s_jit_exit_census, (uint8_t)kind, rsn);
+			}
 			jit_fp_set_fprf(fpscr, fpclassify(r), signbit(r) != 0);
 			return (double)r;
 		} else {
@@ -5462,8 +5529,17 @@ extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
 				const volatile double rounded = r;
 				r = -rounded;
 			}
-			if (ni && fpclassify(r) == FP_SUBNORMAL)
+			const bool r_sub = (fpclassify(r) == FP_SUBNORMAL);
+			if (ni && r_sub)
 				r = copysign(0.0, r);
+			if (__builtin_expect(jit_exit_census_armed(), 0)) {
+				const uint8_t rsn = r_sub ? JIT_FPSLOW_TINY_DENORM_DOUBLE
+					: isnan(r) ? JIT_FPSLOW_NAN
+					: isinf(r) ? JIT_FPSLOW_INF
+					: (r == 0.0) ? JIT_FPSLOW_ZERO
+					: JIT_FPSLOW_OTHER;
+				ns_jit_exit_census_record_fp_slow(&s_jit_exit_census, (uint8_t)kind, rsn);
+			}
 			jit_fp_set_fprf(fpscr, fpclassify(r), signbit(r) != 0);
 			return r;
 		}
@@ -5494,15 +5570,24 @@ extern "C" double ns_jit_fp_slow_exec(uint32_t kind, void *regs,
 			memcpy(&d, &q, sizeof(d));
 		}
 	}
-	if (ni) {
-		if (!is_single) {
-			if (fpclassify(d) == FP_SUBNORMAL)
-				d = copysign(0.0, d);
-		} else if (!isnan(d)) {
-			const float sf = (float)d;
-			if (fpclassify(sf) == FP_SUBNORMAL)
-				d = copysign(0.0, d);
-		}
+	bool sub_result = false;
+	if (!is_single) {
+		sub_result = (fpclassify(d) == FP_SUBNORMAL);
+		if (ni && sub_result)
+			d = copysign(0.0, d);
+	} else if (!isnan(d)) {
+		const float sf = (float)d;
+		sub_result = (fpclassify(sf) == FP_SUBNORMAL);
+		if (ni && sub_result)
+			d = copysign(0.0, d);
+	}
+	if (__builtin_expect(jit_exit_census_armed(), 0)) {
+		const uint8_t rsn = isnan(d) ? JIT_FPSLOW_NAN
+			: isinf(d) ? JIT_FPSLOW_INF
+			: sub_result ? (is_single ? JIT_FPSLOW_TINY_DENORM_SINGLE : JIT_FPSLOW_TINY_DENORM_DOUBLE)
+			: (d == 0.0) ? JIT_FPSLOW_ZERO
+			: JIT_FPSLOW_OTHER;
+		ns_jit_exit_census_record_fp_slow(&s_jit_exit_census, (uint8_t)kind, rsn);
 	}
 	if (is_single) {
 		const float sf = (float)d;
@@ -6804,7 +6889,7 @@ static inline uint32_t xl_tlb_ubfx_insn(bool use_store, uint32_t ea_reg, uint32_
 	const uint32_t bits = use_store ? kXlTlbStIndexBits : kXlTlbLdIndexBits;
 	return 0x53000000u | (12u << 16) | ((12u + bits - 1u) << 10) | (ea_reg << 5) | rd;
 }
-static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc);
+static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc, uint8_t why_cause = JIT_EXIT_WHY_UNHANDLED);
 static void emit_bare_epilogue(void);
 static void emit_load_imm64(int rd, uint64_t imm);
 /* Returns the B-to-done placeholder (patched by emit_shadow_base at its end), or NULL when
@@ -6872,7 +6957,7 @@ static uint32_t *emit_xlate_overlay(int ea_reg, uint32_t width, bool store, uint
 	if (s_vscr_sat_qc_armed)
 		emit_vscr_sat_qc_flush_always();
 	if (s_xl_cur_flushed) {
-		emit_inline_interp_call(s_xl_cur_op, s_xl_cur_pc);
+		emit_inline_interp_call(s_xl_cur_op, s_xl_cur_pc, JIT_EXIT_WHY_XLATE_SLOW);
 	} else {
 		++s_xl_jit_sites_unflushed;
 		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_xlate_jit_unflushed_stop);
@@ -17579,7 +17664,7 @@ static void emit_fptb_native_note(uint32_t op, uint32_t pc, bool is_load, int rb
  * Stack alignment: the block prologue pushes 6 STP pairs = 96 bytes (a multiple
  * of 16) from a 16-aligned SP, so SP is 16-aligned at the BLR. No extra
  * adjustment needed. */
-static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc) {
+static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc, uint8_t why_cause) {
 	/* Sync guest PC into regs->pc before the call. The bridge also sets it,
 	 * but emitting it here keeps the contract explicit and matches the plan.
 	 * Order matters: do this first (uses RTMP0 as scratch) before loading the
@@ -17601,6 +17686,17 @@ static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc) {
 		emit32(0xF9000000u | (16u << 5) | RTMP2);   /* STR X2,[X16] */
 	}
 #endif
+	if (__builtin_expect(jit_exit_census_armed(), 0)) {
+		/* #15 why_before cause tag (default-off): stamp cause + cur_pc before
+		 * ppc_jit_interp_one so jit_interp_one attributes the exact reason this
+		 * block exited (zero overhead when NS_JIT_EXIT_CENSUS is unset). */
+		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_jit_exit_why_tag);
+		emit_load_imm32(RTMP2, (int32_t)why_cause);
+		emit32(0x39000000u | (16u << 5) | RTMP2);   /* STRB W2,[X16] */
+		emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_jit_exit_why_pc);
+		emit_load_imm32(RTMP2, (int32_t)cur_pc);
+		emit32(0xB9000000u | (16u << 5) | RTMP2);   /* STR W2,[X16] */
+	}
 	/* Arguments: w0 = opcode, w1 = cur_pc.  RTMP0==x0, RTMP1==x1. */
 	emit_load_imm32(RTMP0, (int32_t)op);   /* w0 = opcode */
 	emit_load_imm32(RTMP1, (int32_t)cur_pc); /* w1 = cur_pc */
@@ -17631,7 +17727,7 @@ static void emit_fp_ni_cold_tail(void)
 	gs_r24_set(s_fp_ni_cold.r24_state);
 	jit_icount_pos = 1;     /* ppc_jit_interp_one executes word0 */
 	s_live_ca = JIT_CA_MEM; /* pre-body: no live host carry */
-	emit_inline_interp_call(s_fp_ni_cold.word0, s_fp_ni_cold.block_start_pc);
+	emit_inline_interp_call(s_fp_ni_cold.word0, s_fp_ni_cold.block_start_pc, JIT_EXIT_WHY_FP_NI_COLD);
 	s_live_ca = saved_live_ca;
 	jit_icount_pos = saved_icount;
 	gs_r24_restore(saved_r24);
@@ -17664,7 +17760,7 @@ static void emit_vfp_nj1_cold_tail(void)
 	emit_load_imm32(RTMP0, (int32_t)s_vfp_nj1_cold.block_start_pc);
 	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_jit_vfp_spec_deopt_pc);
 	a64_blr(16);
-	emit_inline_interp_call(s_vfp_nj1_cold.word0, s_vfp_nj1_cold.block_start_pc);
+	emit_inline_interp_call(s_vfp_nj1_cold.word0, s_vfp_nj1_cold.block_start_pc, JIT_EXIT_WHY_VFP_NJ1_COLD);
 	s_live_ca = saved_live_ca;
 	jit_icount_pos = saved_icount;
 	gs_r24_restore(saved_r24);
@@ -17875,7 +17971,8 @@ static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_fl
 	}
 	const bool fptb_tag = (__builtin_expect(ns_fptb_tag_bridge != 0, 0) &&
 	                       ns_fptb_op_is_fp8(cur_op, NULL, NULL, NULL));
-	if (ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub && !ns_icount_armed() && !fptb_tag) {
+	if (ns_xl_hot_cold_enabled() && s_xl_slow_exit_stub && !ns_icount_armed() && !fptb_tag &&
+	    !jit_exit_census_armed()) {
 		const int64_t off = (int64_t)((uint8_t *)s_xl_slow_exit_stub - (uint8_t *)jit_code_ptr);
 		/* Account for up to 4 instructions (16 B) emitted before B s_xl_slow_exit_stub. */
 		if (off >= -(int64_t)0x07fffff0 && off < (int64_t)0x07fffff0) {
@@ -17890,7 +17987,7 @@ static void emit_xl_slow_exit_body(uint32_t cur_op, uint32_t cur_pc, bool cur_fl
 	const int saved_icount = jit_icount_pos;
 	if (icount_pos >= 0)
 		jit_icount_pos = icount_pos;
-	emit_inline_interp_call(cur_op, cur_pc);
+	emit_inline_interp_call(cur_op, cur_pc, JIT_EXIT_WHY_XLATE_SLOW);
 	jit_icount_pos = saved_icount;
 }
 static void emit_xl_cold_tails(void)
@@ -18232,7 +18329,7 @@ static void emit_arena_bcctr_cold_tails(void)
 		*odd_ctr = 0x37000000u | (((odd_off >> 2) & 0x3FFFu) << 5) | RTMP2;
 		if (__builtin_expect(s_arena_pin_mutant != ARENA_PIN_MUT_DROP_MISS_STORE, 1))
 			emit_arena_pin_flush(true);
-		emit_inline_interp_call(ce.op, ce.pc);
+		emit_inline_interp_call(ce.op, ce.pc, JIT_EXIT_WHY_ARENA_ODD_CTR);
 	}
 	s_live_ca = saved_live_ca;
 	jit_icount_pos = saved_icount;
@@ -18817,7 +18914,7 @@ static void pjit_unavail_gate_emit_check(uint32_t op, uint32_t cur_pc)
 	uint32_t *tbnz = jit_code_ptr;
 	const uint8_t r24_gate_saved = gs_r24_save();
 	emit32(0);                               /* TBNZ W16,#bit,native (patched) */
-	emit_inline_interp_call(op, cur_pc);     /* disabled: deliver via the bridge */
+	emit_inline_interp_call(op, cur_pc, JIT_EXIT_WHY_UNAVAIL_GATE);     /* disabled: deliver via the bridge */
 	const int32_t off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)tbnz);
 	*tbnz = 0x37000000u | (bit << 19) | (((uint32_t)(off >> 2) & 0x3fffu) << 5) | 16u;
 	gs_r24_restore(r24_gate_saved);
@@ -19279,7 +19376,7 @@ static bool emit_string_x(bool is_store, uint32_t op, uint32_t pc)
 		if (s_arena_pin_active)
 			gs_r24_set(GS_R24_MEM_X20);
 		emit_vscr_sat_qc_flush();
-		emit_inline_interp_call(op, pc);
+		emit_inline_interp_call(op, pc, JIT_EXIT_WHY_XLATE_SLOW);
 		gs_r24_restore(r24_slow_saved);
 	}
 
@@ -24466,6 +24563,93 @@ extern "C" bool ppc_jit_aarch64_native_owner(
 	return false;
 }
 
+/* #15 PT_PROF: capture sorted [code, code_end) -> guest_pc map from jit_bc_pool
+ * so chained-block host ARM PC samples resolve to exact guest PPC block PCs even
+ * after jit_cache_free(). Not signal-safe; called only during teardown/dump. */
+struct JitHostPcRange {
+	uintptr_t start;
+	uintptr_t end;
+	uint32_t guest_pc;
+};
+static JitHostPcRange *s_jit_host_pc_map = NULL;
+static size_t s_jit_host_pc_map_len = 0;
+static uintptr_t s_jit_host_cache_lo = 0;
+static uintptr_t s_jit_host_cache_hi = 0;
+
+static int jit_host_pc_range_cmp(const void *a, const void *b)
+{
+	const JitHostPcRange *ra = (const JitHostPcRange *)a;
+	const JitHostPcRange *rb = (const JitHostPcRange *)b;
+	if (ra->start < rb->start) return -1;
+	if (ra->start > rb->start) return 1;
+	return 0;
+}
+
+extern "C" bool ppc_jit_aarch64_host_in_code_cache(uint64_t host_pc)
+{
+	if (jit_cache_base && jit_cache_size) {
+		const uintptr_t lo = (uintptr_t)jit_cache_base;
+		const uintptr_t hi = lo + jit_cache_size;
+		if ((uintptr_t)host_pc >= lo && (uintptr_t)host_pc < hi)
+			return true;
+	}
+	if (s_jit_host_cache_lo && (uintptr_t)host_pc >= s_jit_host_cache_lo &&
+	    (uintptr_t)host_pc < s_jit_host_cache_hi)
+		return true;
+	return false;
+}
+
+extern "C" void ppc_jit_aarch64_host_pc_map_capture(void)
+{
+	if (jit_cache_base && jit_cache_size) {
+		s_jit_host_cache_lo = (uintptr_t)jit_cache_base;
+		s_jit_host_cache_hi = s_jit_host_cache_lo + jit_cache_size;
+	}
+	if (jit_bc_pool_next <= 0)
+		return;
+	JitHostPcRange *arr = (JitHostPcRange *)malloc(
+		(size_t)jit_bc_pool_next * sizeof(JitHostPcRange));
+	if (!arr)
+		return;
+	size_t n = 0;
+	for (int i = 0; i < jit_bc_pool_next; i++) {
+		const struct jit_bc_entry *entry = &jit_bc_pool[i];
+		if (!entry->code || !entry->code_end || entry->code_end <= entry->code)
+			continue;
+		arr[n].start = (uintptr_t)entry->code;
+		arr[n].end = (uintptr_t)entry->code_end;
+		arr[n].guest_pc = entry->pc;
+		n++;
+	}
+	if (n > 1)
+		qsort(arr, n, sizeof(JitHostPcRange), jit_host_pc_range_cmp);
+	free(s_jit_host_pc_map);
+	s_jit_host_pc_map = arr;
+	s_jit_host_pc_map_len = n;
+}
+
+extern "C" bool ppc_jit_aarch64_host_pc_lookup(uint64_t host_pc, uint32_t *out_guest_pc)
+{
+	if (!s_jit_host_pc_map && jit_bc_pool_next > 0)
+		ppc_jit_aarch64_host_pc_map_capture();
+	const uintptr_t p = (uintptr_t)host_pc;
+	size_t lo = 0, hi = s_jit_host_pc_map_len;
+	while (lo < hi) {
+		const size_t mid = lo + (hi - lo) / 2u;
+		const JitHostPcRange &r = s_jit_host_pc_map[mid];
+		if (p < r.start) {
+			hi = mid;
+		} else if (p >= r.end) {
+			lo = mid + 1u;
+		} else {
+			if (out_guest_pc)
+				*out_guest_pc = r.guest_pc;
+			return true;
+		}
+	}
+	return false;
+}
+
 extern "C" void ppc_jit_aarch64_fatal_map_dump(const void *host_pc, FILE *stream)
 {
 	if (!jit_fatal_map_armed) return;
@@ -27574,6 +27758,8 @@ extern "C" void ns_stub_trace_dump(void);   /* NS_STUB_TRACE probe dump (ppc-exe
 
 void ppc_jit_aarch64_exit(void)
 {
+	ppc_jit_aarch64_host_pc_map_capture();
+	ns_jit_exit_census_dump();
     if (wp4_native_requested() && wp4_native_cache_epoch<UINT32_MAX) ++wp4_native_cache_epoch;
 	if (s_vfp_spec_deopt_count > 0u) {
 		fprintf(stderr, "[JIT-VFP-SPEC] nj1_deopts=%llu\n",
@@ -27935,6 +28121,23 @@ void ppc_jit_aarch64_code_cache_occupancy(size_t *out_peak_used, size_t *out_use
 	if (out_capacity)       *out_capacity       = jit_cache_size;
 	if (out_forced_flushes) *out_forced_flushes = jit_cache_forced_flushes;
 	if (out_pool_full)      *out_pool_full      = jit_bc_pool_full_events;
+}
+
+extern "C" void ns_jit_exit_census_dump(void)
+{
+	static int dumped = 0;
+	if (!jit_exit_census_armed() || __atomic_exchange_n(&dumped, 1, __ATOMIC_RELAXED))
+		return;
+	int blocks = 0, pool = 0;
+	size_t used = 0, total = 0, peak = 0;
+	unsigned long long forced_flushes = 0, pool_full = 0;
+	ppc_jit_aarch64_get_stats(&blocks, &pool, &used, &total);
+	ppc_jit_aarch64_code_cache_occupancy(&peak, NULL, NULL, &forced_flushes, &pool_full);
+	ns_jit_exit_census_format(stderr, &s_jit_exit_census, 25);
+	fprintf(stderr,
+	        "[JIT-EXIT-CENSUS] blocks compiled=%d pool=%d cache_used=%zu peak=%zu flushes=%llu pool_full=%llu\n",
+	        blocks, pool, used, peak, forced_flushes, pool_full);
+	fflush(stderr);
 }
 
 void ppc_jit_aarch64_get_chain_owner_stats(ppc_jit_chain_owner_stats *out)
@@ -33081,7 +33284,7 @@ bool ppc_jit_aarch64_compile_body(
 				int32_t off = (int32_t)((uint8_t *)unavail_bail - (uint8_t *)fp_tbz);
 				*fp_tbz = 0x36000000u | (13u << 19) | (((uint32_t)(off >> 2) & 0x3fffu) << 5) | 16u;
 			}
-			emit_inline_interp_call(sl_plan.word0, pc);
+			emit_inline_interp_call(sl_plan.word0, pc, JIT_EXIT_WHY_UNAVAIL_GATE);
 			const uint32_t ok_bit = (need_vec_gate) ? 25u : 13u;
 			int32_t ok_off = (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)ok_tbnz);
 			*ok_tbnz = 0x37000000u | (ok_bit << 19) | (((uint32_t)(ok_off >> 2) & 0x3fffu) << 5) | 16u;
@@ -33833,7 +34036,8 @@ bool ppc_jit_aarch64_compile_body(
 			ra_flush_all();
             retry_sc_exit = pc == JIT_RETRY_SC_PC && n_compiled == 1 &&
                 cur_pc == pc + 4u && op == JIT_RETRY_SC_WORDS[1];
-			emit_inline_interp_call(op, cur_pc);
+			emit_inline_interp_call(op, cur_pc,
+			                        vm_data_deopt ? JIT_EXIT_WHY_VM_DEOPT : JIT_EXIT_WHY_UNHANDLED);
 			insn_code_end[insn_count - 1] = jit_code_ptr;
 			emitted_exit = true;
 			n_compiled++;
@@ -35144,7 +35348,7 @@ static bool emit_canonical_scalar_terminator(uint32_t op, uint32_t pc,
 	}
 
 	uint32_t *slow = jit_code_ptr;
-	emit_inline_interp_call(op, pc);
+	emit_inline_interp_call(op, pc, JIT_EXIT_WHY_CANONICAL_TERM);
 
 	if (join) {
 		/* Continuation point: the next word is emitted here.  Register state
@@ -35519,7 +35723,8 @@ ppc_jit_aarch64_compile_canonical(
 			 * second flush is harmless; without it, cached state would be stale. */
 			lazy_flush_cr0();
 			ra_flush_all();
-			emit_inline_interp_call(op, cur_pc - 4u);
+			emit_inline_interp_call(op, cur_pc - 4u,
+			                        vm_data_deopt ? JIT_EXIT_WHY_VM_DEOPT : JIT_EXIT_WHY_CANONICAL_TERM);
 			all_paths_exit = true;
 		}
 

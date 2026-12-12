@@ -288,6 +288,20 @@ unsigned long long ppc_jit_aarch64_thrash_warnings(void);
 extern "C" bool ppc_jit_aarch64_native_owner(
 	const void *host_pc, uint32_t *out_guest_pc, uint32_t *out_guest_insns,
 	size_t *out_native_offset, size_t *out_native_size);
+/* Snapshot/lookup helpers for PT_PROF (NS_M18_PC_PROF): check whether a host PC
+ * lies inside the JIT code cache and resolve chained-block host PCs to their
+ * owning guest PPC block PC in O(log N). */
+extern "C" bool ppc_jit_aarch64_host_in_code_cache(uint64_t host_pc);
+extern "C" void ppc_jit_aarch64_host_pc_map_capture(void);
+extern "C" bool ppc_jit_aarch64_host_pc_lookup(uint64_t host_pc, uint32_t *out_guest_pc);
+/* #15 CPU census (NS_JIT_EXIT_CENSUS, default off): why_before tags & exit counters. */
+extern "C" volatile uint8_t ns_jit_exit_why_tag;
+extern "C" volatile uint32_t ns_jit_exit_why_pc;
+extern "C" int ns_jit_exit_census_armed(void);
+extern "C" void ns_jit_exit_census_note_exit(
+	uint8_t cause, const char *mnemo, uint32_t opcode, uint32_t pc_val, uint32_t why_sig);
+extern "C" void ns_jit_exit_census_note_block_fallback(uint8_t reason);
+extern "C" void ns_jit_exit_census_dump(void);
 /* Default-off compile-time source/native interval receipt for a fatal JIT PC. */
 extern "C" void ppc_jit_aarch64_fatal_map_dump(const void *host_pc, FILE *stream);
 extern "C" void ppc_jit_aarch64_target_entry_fatal_dump(FILE *stream);

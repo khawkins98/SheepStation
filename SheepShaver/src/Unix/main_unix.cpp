@@ -416,6 +416,7 @@ extern "C" uint32_t SheepGetLiveKDPBase(void);	// CGRP-INJECT-TEST: live SDR1-de
 extern "C" uint32_t ns_m18_bootstate_read32(uint32_t ea);	// dual-page-aware (EMU-low-mem + NATMEM) guarded guest reader (0xffffffff sentinel)
 extern "C" bool ns_m18_bootstate_write32(uint32_t ea, uint32_t val);	// RESEARCH-ONLY dual-page guest writer (#681 interventions)
 extern "C" void ns_m18_mark_guest_mem_gone(void);	// teardown guard for the diagnostic readers
+extern "C" void ns_pt_prof_snapshot_owners(void);	// #15 PT_PROF owner snapshot before unmap
 static pthread_t emul_thread;				// MacOS thread
 static void ns_boot_phase_platform_mark(const char *name);
 
@@ -22114,6 +22115,9 @@ static void Quit(void)
 		free(extra_stack.ss_sp);
 #endif
 
+	/* #15 PT_PROF: capture live PEF/68k owner ranges & JIT host->guest PC map
+	 * before guest RAM/ROM mappings are torn down. */
+	ns_pt_prof_snapshot_owners();
 	/* #681: diagnostic readers must learn that guest memory is going away
 	 * before teardown starts. Their atexit handlers run after Quit(), and a
 	 * late plain-NATMEM read otherwise dereferences an unmapped low-memory page. */
