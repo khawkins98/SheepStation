@@ -1,0 +1,114 @@
+"""Host-only framing and cancellation checks. No guest media required."""
+import contextlib
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import calculator
+import run
+
+
+class SupervisorTest(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
+        self.cancel = run.Cancellation()
+        self.mac = SimpleNamespace(poll=lambda: None)
+        self.linux = SimpleNamespace(poll=lambda: None)
+        self.input, self.linux.stdin = socket.socketpair()
+        self.output, self.linux.stdout = socket.socketpair()
+        self.client = socket.socket(socket.AF_UNIX)
+        self.listener = socket.socket(socket.AF_UNIX)
+        for endpoint in (self.input, self.output, self.linux.stdin, self.linux.stdout,
+                         self.client, self.listener):
+            stack.enter_context(endpoint)
+        for endpoint in (self.input, self.output, self.client):
+            endpoint.settimeout(3)
+        path = str(self.work / "bridge")
+        self.listener.bind(path)
+        self.listener.listen(1)
+        self.client.connect(path)
+
+    @contextlib.contextmanager
+    def relay(self, **kw):
+        errors = []
+
+        def start():
+            try:
+                run.relay(self.mac, self.linux, self.listener, cancel=self.cancel, **kw)
+            except Exception as error:
+                errors.append(error)
+
+        worker = threading.Thread(target=start, daemon=True)
+        worker.start()
+        try:
+            yield
+        finally:
+            self.cancel.request(15, None)
+            worker.join(timeout=3)
+            self.assertFalse(worker.is_alive())
+            if errors:
+                raise errors[0]
+
+    def read_exact(self, endpoint, size):
+        received = bytearray()
+        while len(received) < size:
+            part = endpoint.recv(size - len(received))
+            self.assertTrue(part)
+            received.extend(part)
+        return received
+
+    def test_terminal_binary_and_burst(self):
+        with self.relay(terminal=True):
+            burst = bytes(range(256)) * 49
+            self.output.sendall(burst)
+            self.assertEqual(self.read_exact(self.client, len(burst)), burst)
+            self.client.sendall(b"\x00\x1b[A")
+            self.assertEqual(self.input.recv(10), b"\x00\x1b[A")
+
+    def test_graphics_filter(self):
+        with self.relay(terminal=False):
+            header = b"UC 2 17 1 0 STEP:Advance Orbit "
+            frame = header + b"a" * 8192 + b"\n"
+            self.output.sendall(b"boot\r\nUW READY\n" + header + b"1234\n" + frame[:40])
+            self.output.sendall(frame[40:])
+            self.assertEqual(self.read_exact(self.client, len(frame)), frame)
+
+    def test_calculator(self):
+        with self.relay(terminal=False, wayland=self.work):
+            self.client.sendall(b"UW CLI")
+            self.client.sendall(b"CK 511 383\n")
+            self.assertEqual(self.read_exact(self.input, 17), b"UW CLICK 511 383\n")
+            frame = b"UW 7 " + b"0f" * 24576 + b"\n"
+            self.output.sendall(b"UW 0 abc\n" + frame)
+            self.assertEqual(self.read_exact(self.client, len(frame)), frame)
+
+    def test_key_boundary(self):
+        for bad in (b"UW KEY esc 0", b"UW CLICK 512 0", b"UW CLICK 0 384",
+                    b"UW GET 0 0\r", b"UW KEY 11 0", b"UW KEY enter 0\n"):
+            self.assertFalse(calculator.allowed(bad))
+        for key in (*calculator.KEYS, b"0", b"9"):
+            self.assertTrue(calculator.allowed(b"UW KEY " + key + b" 0"))
+
+    def test_bootstrap(self):
+        # A progress bar may contain '# ' before login. It must not be enough.
+        self.linux.stdin = Mock()
+        self.output.sendall(b"## # localhost login: ")
+        replies = [b"localhost:~# ", b"\nUW READY\n"]
+        self.linux.stdin.write.side_effect = lambda _: self.output.sendall(replies.pop(0))
+        calculator.bootstrap(self.linux, self.cancel)
+        self.assertEqual(len(replies), 0)
+        self.assertEqual(self.linux.stdin.write.call_args_list[0].args, (b"root\r",))
+
+    def test_missing_media(self):
+        with self.assertRaises(FileNotFoundError):
+            calculator.disks(self.work / "missing", self.work)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,6 +16,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import apm
 import ata_driver
+import calculator
 
 KERNEL = "fac19d8a244a8bf921081ff993c299220f9eafe2410343cc9c217a745eeeaa43"
 INITRD = "4f060df9643210ddc4e6164758a906b0e28121fac59beb15dda7b7dbadd6eee6"
@@ -42,12 +43,12 @@ def media(work, app, system):
     return clone, exchange
 
 
-def linux_args(boot, work, terminal, live):
+def linux_args(boot, work, terminal, live, wayland=None):
     kernel, base = boot / "vmlinuz-virt", boot / "initramfs-virt"
     for path, digest in [(kernel, KERNEL), (base, INITRD)]:
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f"Unexpected Alpine image {path}")
-    if terminal:
+    if terminal or wayland:
         initrd, init = base, "/bin/sh"
     else:
         initrd, init = work / "art.gz", "/unclassic"
@@ -66,9 +67,11 @@ def linux_args(boot, work, terminal, live):
         disk.symlink_to(iso)
         devices = ["-drive", f"file={disk},format=raw,if=none,id=live,readonly=on",
                    "-device", "virtio-blk-pci,drive=live"]
+    if wayland:
+        devices += calculator.disks(wayland, work)
     return ["qemu-system-aarch64", "-name", "Unclassic", "-nodefaults",
             "-no-user-config", "-M", "virt", "-accel", "hvf", "-cpu", "host",
-            "-smp", "1", "-m", "512M", "-display", "none", "-monitor", "none",
+            "-smp", "2" if wayland else "1", "-m", "2048M" if wayland else "512M", "-display", "none", "-monitor", "none",
             "-nic", "none", "-no-reboot", "-chardev", "stdio,id=tty,signal=off,mux=off",
             "-serial", "chardev:tty", "-kernel", kernel, "-initrd", initrd,
             "-append", options, *devices]
@@ -82,7 +85,10 @@ class Cancellation:
         self.signum = signum
 
 
-def relay(mac, linux, listener, terminal, cancel):
+SCENE = re.compile(rb"UC [12] [0-9]{1,10} [01] [01] [a-zA-Z0-9 |:]{1,95} [0-9a-f]{8192}")
+
+
+def relay(mac, linux, listener, terminal, cancel, wayland=None):
     # No reconnect or replay. Kernel buffers backpressure both endpoints.
     while not cancel.signum and mac.poll() is None and linux.poll() is None:
         if select.select([listener], [], [], 0.25)[0]:
@@ -97,6 +103,8 @@ def relay(mac, linux, listener, terminal, cancel):
         os.set_blocking(linux.stdin.fileno(), False)
         os.set_blocking(linux.stdout.fileno(), False)
         to_linux, to_mac, line = bytearray(), bytearray(), bytearray()
+        commands = bytearray()
+        expected = calculator.FRAME if wayland else SCENE
         print("Unclassic attached", flush=True)
         while not cancel.signum and mac.poll() is None and linux.poll() is None:
             reads, writes = [], []
@@ -113,7 +121,16 @@ def relay(mac, linux, listener, terminal, cancel):
                 chunk = os.read(stream.fileno(), 4096)
                 if not chunk:
                     return
-                if stream is peer:
+                if stream is peer and wayland:
+                    commands.extend(chunk)
+                    while b"\n" in commands:
+                        request, _, commands = commands.partition(b"\n")
+                        if not calculator.allowed(request):
+                            raise ValueError("Invalid calculator command")
+                        to_linux.extend(request + b"\n")
+                    if len(commands) > 40:
+                        raise ValueError("Oversized calculator command")
+                elif stream is peer:
                     to_linux.extend(chunk)
                 elif terminal:
                     to_mac.extend(chunk)
@@ -123,11 +140,12 @@ def relay(mac, linux, listener, terminal, cancel):
                     line.extend(chunk)
                     while b"\n" in line:
                         record, _, line = line.partition(b"\n")
-                        if re.fullmatch(rb"UC [12] [0-9]{1,10} [01] [01] [a-zA-Z0-9 |:]{1,95} [0-9a-f]{8192}", record):
-                            print("Linux frame", record[:record.rfind(b" ")].decode(),
-                                  hashlib.sha256(bytes.fromhex(record[-8192:].decode())).hexdigest()[:16], flush=True)
+                        if expected.fullmatch(record):
+                            header, _, pixels = record.rpartition(b" ")
+                            digest = hashlib.sha256(bytes.fromhex(pixels.decode())).hexdigest()
+                            print("Linux frame", header.decode(), digest[:16], flush=True)
                             to_mac.extend(record + b"\n")
-                    if len(line) > 16384:
+                    if len(line) > 50000:
                         return
             for stream in writable:
                 buf = to_mac if stream is peer else to_linux
@@ -167,19 +185,21 @@ def drain_mac(mac):
 
 
 def supervise(cmd, args, listener, work, cancel):
-    linux_cmd = linux_args(args.boot, work, args.terminal, args.live)
+    linux_cmd = linux_args(args.boot, work, args.terminal, args.live, args.wayland)
     if cancel.signum:
         return 128 + cancel.signum
     with sp.Popen(linux_cmd, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0,
                   start_new_session=True) as linux:
         mac = None
         try:
+            if args.wayland:
+                calculator.bootstrap(linux, cancel)
             if cancel.signum:
                 return 128 + cancel.signum
             print(f"Linux PID {linux.pid}. Open Gallery, then {args.app.stem}.", flush=True)
             mac = sp.Popen(cmd, start_new_session=True)
             try:
-                relay(mac, linux, listener, args.terminal, cancel)
+                relay(mac, linux, listener, args.terminal, cancel, args.wayland)
             except (BrokenPipeError, ConnectionResetError):
                 pass
             failed = linux.poll() is not None and not cancel.signum
@@ -206,13 +226,17 @@ def main():
     parser.add_argument("--system", type=Path, required=True)
     parser.add_argument("--boot", type=Path, required=True)
     parser.add_argument("--mac-build", type=Path, required=True)
-    parser.add_argument("--terminal", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--terminal", action="store_true")
+    modes.add_argument("--wayland", type=Path, help="calculator directory with repo.tar and helper.tar")
     parser.add_argument("--live", type=Path, help="read-only Alpine virt 3.25.0 aarch64 ISO")
     parser.add_argument("--vnc", action="store_true")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
-    if args.live and not args.terminal:
-        parser.error("--live requires --terminal")
+    if args.live and not (args.terminal or args.wayland):
+        parser.error("--live requires --terminal or --wayland")
+    if args.wayland and not args.live:
+        parser.error("--wayland requires --live")
     cancel = Cancellation()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, cancel.request)
@@ -241,7 +265,8 @@ def main():
                 except sp.TimeoutExpired:
                     continue
             return 128 + cancel.signum
-    args.app = args.mac_build / ("UnclassicTTY.bin" if args.terminal else "Unclassic.bin")
+    name = "UnclassicTTY" if args.terminal else "UnclassicCalc" if args.wayland else "Unclassic"
+    args.app = args.mac_build / (name + ".bin")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="unc-", dir="/tmp") as tmp, socket.socket(
             socket.AF_UNIX, socket.SOCK_STREAM) as listener:
