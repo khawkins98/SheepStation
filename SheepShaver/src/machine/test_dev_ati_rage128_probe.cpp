@@ -11647,6 +11647,32 @@ CHECK(strstr(ring_stats,
 		CHECK(samp.pm4_sample[2][1] == 0x33333333u);
 	}
 
+	/* Fog format / context / blend helpers (TEX_CNTL bit 7 = 0x80). */
+	{
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_ALPHA_ST) == 7u);
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST) == 10u);
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA) == 7u);
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG) == 8u);
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG_ST) == 11u);
+		CHECK(AtiRage128VCFormatDwords(0xffu) == 0u);
+
+		uint32_t fog_ctx[ATI_RAGE128_3D_CONTEXT_DWORDS] = {};
+		fog_ctx[ATI_RAGE128_CTX_TEX_CNTL] = ATI_RAGE128_TEX_CNTL_FOG_EN;
+		CHECK(!AtiRage128ContextReady(fog_ctx, ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK));
+		CHECK(AtiRage128ContextReady(fog_ctx,
+		    ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK | (1u << ATI_RAGE128_CTX_FOG_COLOR)));
+
+		CHECK(AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, 1.0f) == 0x80e63319u);
+		CHECK(AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, 0.0f) == 0x803f7fbfu);
+		const uint32_t half_fog = AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, 0.5f);
+		CHECK(((half_fog >> 24u) & 0xffu) == 0x80u);
+		CHECK(((half_fog >> 16u) & 0xffu) == 147u);
+		CHECK(((half_fog >> 8u) & 0xffu) == 89u);
+		CHECK((half_fog & 0xffu) == 108u);
+		CHECK(AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, 1.5f) == 0x80e63319u);
+		CHECK(AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, -0.5f) == 0x803f7fbfu);
+	}
+
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);
 	return 0;
 }
