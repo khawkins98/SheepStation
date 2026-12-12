@@ -1,0 +1,110 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"io"
+	"net"
+	"testing"
+	"time"
+)
+
+func TestParse(t *testing.T) {
+	for _, bad := range []string{"", "UW", "UW GET 0 1", "UW KEY + 0", "UW KEY clear 1",
+		"UW KEY enter 0 x", "UW CLICK -1 0", "UW CLICK 512 0", "UW CLICK 0 384",
+		"UW CLICK 0 8;", "UW CLICK 0 1234567890", "uw CLICK 0 0"} {
+		if verb, _ := parse(bad); verb != "" {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	if verb, pos := parse("UW CLICK 511 383"); verb != "CLICK" || pos != (point{511, 383}) {
+		t.Fatal("bad bounds")
+	}
+	if verb, _ := parse("UW GET 0 0"); verb != "GET" {
+		t.Fatal("GET")
+	}
+	buttons := make(map[point]bool)
+	for _, key := range []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "plus", "minus", "multiply", "divide", "enter", "clear", "backspace", "period"} {
+		verb, pos := parse("UW KEY " + key + " 0")
+		if verb != "KEY" || pos.x >= width || pos.y >= height || buttons[pos] {
+			t.Fatalf("invalid button %q", key)
+		}
+		buttons[pos] = true
+	}
+}
+
+func TestQuickDraw(t *testing.T) {
+	data := append([]byte("P6\n512 384\n255\n"), bytes.Repeat([]byte{255}, width*height*3)...)
+	pix := data[len(data)-width*height*3:]
+	for _, index := range []int{0, 7, 8, width*height - 1} {
+		clear(pix[index*3 : index*3+3])
+	}
+	var expected frame
+	expected[0], expected[1], expected[len(expected)-1] = 129, 128, 1
+	if got, err := monochrome(data); err != nil || got != expected {
+		t.Fatal("wrong bit order or geometry")
+	}
+	if _, err := monochrome(data[:len(data)-1]); err == nil {
+		t.Fatal("accepted incomplete frame")
+	}
+	data[1] = '5'
+	if _, err := monochrome(data); err == nil {
+		t.Fatal("accepted unexpected format")
+	}
+}
+
+func TestFocus(t *testing.T) {
+	child := node{Focused: true, PID: 42, Shell: "xdg_shell"}
+	child.Rect.Width, child.Rect.Height = 512, 384
+	root := node{Nodes: []node{child}}
+	if !root.owns(42) || root.owns(1) {
+		t.Fatal("PID mismatch")
+	}
+	root.Floating = []node{child}
+	if root.owns(42) {
+		t.Fatal("floating window")
+	}
+	root.Floating = nil
+	root.Nodes[0].Rect.X = 8
+	if root.owns(42) {
+		t.Fatal("incorrect window position")
+	}
+	root.Nodes[0].Rect.X = 0
+	root.Nodes[0].Shell = "xwayland"
+	if root.owns(42) {
+		t.Fatal("unexpected protocol")
+	}
+	root.Nodes[0].Shell = "xdg_shell"
+	root.Nodes[0].Focused = false
+	if root.owns(42) {
+		t.Fatal("missing focus")
+	}
+}
+
+func TestClick(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	server.SetDeadline(time.Now().Add(time.Second))
+	done := make(chan error, 1)
+	go func() { done <- click(client, 123, 54) }()
+	// Motion and both button transitions need an explicit pointer frame.
+	for _, packet := range [][]uint32{
+		{4, 28<<16 | 1, 0, 123, 54, 512, 384}, {4, 8<<16 | 4},
+		{4, 20<<16 | 2, 0, 0x110, 1}, {4, 8<<16 | 4},
+		{4, 20<<16 | 2, 0, 0x110, 0}, {4, 8<<16 | 4},
+	} {
+		buf := make([]byte, len(packet)*4)
+		if _, err := io.ReadFull(server, buf); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range packet {
+			if i != 2 && binary.NativeEndian.Uint32(buf[i*4:]) != want {
+				t.Fatalf("unexpected packet %x", buf)
+			}
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,0 +1,230 @@
+// An isolated Wayland calculator for the Unclassic monochrome client.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const width, height = 512, 384
+
+type frame [width * height / 8]byte
+
+// A fixed compositor output keeps mouse and QuickDraw coordinates identical.
+// Refuse to capture any pixels if an unexpected client acquires focus.
+type node struct {
+	PID      int
+	Focused  bool
+	Shell    string
+	Rect     struct{ X, Y, Width, Height int }
+	Nodes    []node
+	Floating []node `json:"floating_nodes"`
+}
+
+func (n node) owns(pid int) bool {
+	if n.Focused {
+		r := n.Rect
+		return n.PID == pid && n.Shell == "xdg_shell" && r.X == 0 && r.Y == 0 && r.Width == width && r.Height == height
+	}
+	if len(n.Floating) > 0 {
+		return false
+	}
+	for _, child := range n.Nodes {
+		if child.owns(pid) {
+			return true
+		}
+	}
+	return false
+}
+
+func invoke(name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+
+	return cmd.Output()
+}
+
+func focused(pid int) bool {
+	b, err := invoke("swaymsg", "-r", "-t", "get_tree")
+	var tree node
+	return err == nil && json.Unmarshal(b, &tree) == nil && tree.owns(pid)
+}
+
+func monochrome(data []byte) (frame, error) {
+	var result frame
+	prefix := []byte("P6\n512 384\n255\n")
+	if !bytes.HasPrefix(data, prefix) || len(data) != len(prefix)+width*height*3 {
+		return result, errors.New("unexpected capture format")
+	}
+	rgb := data[len(prefix):]
+	for i := 0; i < width*height; i++ {
+		p := rgb[i*3:]
+		if 3*int(p[0])+6*int(p[1])+int(p[2]) < 1800 {
+			result[i/8] |= 128 >> (i & 7)
+		}
+	}
+	return result, nil
+}
+
+func capture(pid int) (frame, error) {
+	if !focused(pid) {
+		return frame{}, errors.New("calculator lost focus")
+	}
+	data, err := invoke("grim", "-g", "0,0 512x384", "-t", "ppm", "-")
+	if err != nil {
+		return frame{}, err
+	}
+	if !focused(pid) {
+		return frame{}, errors.New("focus changed during capture")
+	}
+	return monochrome(data)
+}
+
+type point struct{ x, y uint32 }
+
+// This demo's keys are button shortcuts for this exact galculator
+// layout. No keyboard events or host shortcuts reach the compositor.
+var keys = map[string]point{
+	"7": {54, 195}, "8": {155, 195}, "9": {256, 195}, "divide": {357, 195},
+	"4": {54, 248}, "5": {155, 248}, "6": {256, 248}, "multiply": {357, 248},
+	"1": {54, 301}, "2": {155, 301}, "3": {256, 301}, "minus": {357, 301},
+	"0": {54, 354}, "period": {155, 354}, "plus": {357, 354}, "enter": {459, 328},
+	"clear": {419, 89}, "backspace": {480, 89},
+}
+
+func parse(line string) (string, point) {
+	parts := strings.Split(line, " ")
+	if len(parts) != 4 || parts[0] != "UW" {
+		return "", point{}
+	}
+	switch parts[1] {
+	case "GET":
+		if parts[2] == "0" && parts[3] == "0" {
+			return "GET", point{}
+		}
+	case "KEY":
+		if key, ok := keys[parts[2]]; ok && parts[3] == "0" {
+			return "KEY", key
+		}
+	case "CLICK":
+		x, e1 := strconv.ParseUint(parts[2], 10, 16)
+		y, e2 := strconv.ParseUint(parts[3], 10, 16)
+		if e1 == nil && e2 == nil && x < width && y < height {
+			return "CLICK", point{uint32(x), uint32(y)}
+		}
+	}
+	return "", point{}
+}
+
+func serve(ptr net.Conn, pid int, in io.Reader, out io.Writer) error {
+	first, err := capture(pid)
+	if err != nil {
+		return err
+	}
+	if first == (frame{}) {
+		return errors.New("blank frame")
+	}
+	fmt.Fprintln(out, "UW READY")
+	r := bufio.NewScanner(in)
+	r.Buffer(make([]byte, 64), 64)
+	var revision uint32
+	for r.Scan() {
+		verb, args := parse(r.Text())
+		if verb == "" {
+			return errors.New("unexpected input")
+		}
+		if !focused(pid) {
+			return errors.New("unexpected app")
+		}
+		if verb != "GET" {
+			if err := click(ptr, args.x, args.y); err != nil {
+				return err
+			}
+			// Include the GTK frame clock tick after the button release.
+			time.Sleep(90 * time.Millisecond)
+		}
+		pixels, err := capture(pid)
+		if err != nil {
+			return err
+		}
+		revision++
+		if _, err := fmt.Fprintf(out, "UW %d %x\n", revision, pixels[:]); err != nil {
+			return err
+		}
+	}
+	return r.Err()
+}
+
+func start(name string, args ...string) (*exec.Cmd, error) {
+	cmd := exec.Command(name, args...)
+
+	return cmd, cmd.Start()
+}
+
+func stop(cmd *exec.Cmd) {
+	cmd.Process.Kill()
+	cmd.Wait()
+}
+
+func run() error {
+	if os.Geteuid() == 0 {
+		return errors.New("refusing privileged compositor")
+	}
+	sway, err := start("sway", "-c", "/tmp/sway.conf")
+	if err != nil {
+		return err
+	}
+	defer stop(sway)
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	for i := 0; ; i++ {
+		ipc, _ := filepath.Glob(dir + "/sway-ipc.*.sock")
+		display, _ := filepath.Glob(dir + "/wayland-?")
+		if len(ipc) == 1 && len(display) == 1 {
+			os.Setenv("SWAYSOCK", ipc[0])
+			os.Setenv("WAYLAND_DISPLAY", filepath.Base(display[0]))
+			break
+		}
+		if i == 100 {
+			return errors.New("no compositor sockets")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	ptr, err := pointer(filepath.Join(dir, os.Getenv("WAYLAND_DISPLAY")))
+	if err != nil {
+		return err
+	}
+	defer ptr.Close()
+	calc, err := start("galculator")
+	if err != nil {
+		return err
+	}
+	defer stop(calc)
+	for i := 0; i < 100; i++ {
+		time.Sleep(100 * time.Millisecond)
+		if focused(calc.Process.Pid) {
+			time.Sleep(300 * time.Millisecond)
+			return serve(ptr, calc.Process.Pid, os.Stdin, os.Stdout)
+		}
+	}
+	return errors.New("calculator did not map")
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "UW ERROR", err)
+		os.Exit(1)
+	}
+}
