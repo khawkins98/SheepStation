@@ -89,6 +89,7 @@ static uint64_t ns_rpc_event_seq = 0;
 static NsRpcPeer *ns_rpc_dispatch_peer = nullptr;
 
 static std::atomic<uint64_t> ns_rpc_hibernate_due_ms{0};
+static std::atomic<bool> ns_rpc_guest_ready{false};
 
 static uint64_t ns_rpc_monotonic_ms(void)
 {
@@ -911,6 +912,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 	         "ati_hostdata_default_readback_mismatch=%llu "
 	         "ati_hostdata_default_bytes_changed=%llu "
 	         "ati_hostdata_default_mismatched_bytes=%llu "
+	         "ready=%s "
 	         "cpu_pct=%d",
 	         blocks, pool_size, cache_used/1024, cache_total/1024,
 	         (unsigned long long)requested_epoch,
@@ -933,6 +935,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 	         (unsigned long long)ati_hostdata.readback_mismatch,
 	         (unsigned long long)ati_hostdata.bytes_changed,
 	         (unsigned long long)ati_hostdata.mismatched_bytes,
+	         ns_rpc_guest_ready.load(std::memory_order_acquire) ? "true" : "false",
 	         cpu_pct);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 #else
@@ -940,7 +943,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 	snprintf(buf, sizeof buf,
 	         "no-jit system_reads=%llu system_writes=%llu exchange_reads=%llu "
 	         "exchange_writes=%llu optical_reads=%llu guest_ejects=%llu "
-	         "present_frames=%llu cpu_pct=%d",
+	         "present_frames=%llu ready=%s cpu_pct=%d",
 	         (unsigned long long)console_stats.system_reads,
 	         (unsigned long long)console_stats.system_writes,
 	         (unsigned long long)console_stats.exchange_reads,
@@ -948,6 +951,7 @@ static int ns_rpc_handle_get_stats(rpc_connection_t *conn) {
 	         (unsigned long long)optical_reads,
 	         (unsigned long long)guest_ejects,
 	         (unsigned long long)present_frames,
+	         ns_rpc_guest_ready.load(std::memory_order_acquire) ? "true" : "false",
 	         cpu_pct);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 #endif
@@ -1857,6 +1861,18 @@ void ns_rpc_emit_sleep_state(bool sleeping) {
 	});
 }
 
+void ns_rpc_set_guest_ready(bool ready) {
+	ns_rpc_guest_ready.store(ready, std::memory_order_release);
+}
+
+void ns_rpc_emit_guest_ready(uint32_t ticks) {
+	ns_rpc_guest_ready.store(true, std::memory_order_release);
+	ns_rpc_enqueue_event([ticks](uint64_t seq) {
+		return std::string("{\"event\":\"guest_ready\",\"seq\":") + std::to_string(seq) +
+		       ",\"ticks\":" + std::to_string(ticks) + "}";
+	});
+}
+
 bool ns_rpc_has_event_subscriber(void) {
 	return ns_rpc_running.load(std::memory_order_acquire) &&
 	       ns_rpc_subscriber_count.load(std::memory_order_acquire) > 0;
@@ -2233,6 +2249,7 @@ void ns_rpc_init_server(void) {
 	}
 	ns_rpc_subscriber_count.store(0, std::memory_order_release);
 	ns_rpc_hibernate_due_ms.store(0u, std::memory_order_release);
+	ns_rpc_guest_ready.store(false, std::memory_order_release);
 	ns_rpc_stop_requested.store(false, std::memory_order_release);
 	ns_rpc_running.store(true, std::memory_order_release);
 	if (pthread_create(&ns_rpc_poll_thread, nullptr, ns_rpc_poll_main, nullptr) != 0) {

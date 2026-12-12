@@ -957,10 +957,26 @@ Guest Tools also call two 68k interfaces directly.
   [`OP_DEBUG_STR` (`0xfe67`)](../SheepShaver/src/emul_op.cpp). The Settings handler validates its
   allowlisted requests, rate-limits actions before queueing them, and returns status in
   `D0`–`D3`. [Settings PR #43](https://github.com/khawkins98/SheepStation/pull/43)
+- **Testbench Verdict Channel (`[SHEEPSTATION-TESTBENCH]`)** also reuses
+  [`OP_DEBUG_STR` (`0xfe67`)](../SheepShaver/src/emul_op.cpp) rather than adding an EmulOp
+  selector, gated on `NS_TESTBENCH=1` (design precedent: Frodo 4.5, Christian Bauer / cebix).
+  A guest tool queries the per-run nonce (`[SHEEPSTATION-TESTBENCH]nonce`, packed in `D0`–`D3`
+  with zero guest RAM writes) or sends `[SHEEPSTATION-TESTBENCH]rc=<0-49> nonce=<X>`; the host
+  prints `[TESTBENCH] rc=<N> nonce=<X>`, sets process exit code `200+N` via
+  `NSSetFatalExitCode()`, and requests unwind via `RequestHostForceQuit()`. Without
+  `NS_TESTBENCH=1`, `[SHEEPSTATION-TESTBENCH]` payloads are ignored without quitting.
 - **Finder Hibernate** uses [`0xfe7f`](../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)
   on NewWorld. The guest extension probes support and requests Hibernate through registers.
   The engine handles it before regular EmulOp dispatch and defers the `hibernate_requested`
   event to the host app. [Hibernate PR #50](https://github.com/khawkins98/SheepStation/pull/50)
+- **Host-presence guard:** Before executing `0xfe67` or `0xfe7f`, Guest Tools and
+  `TestbenchReport` verify SheepStation's 8-byte signature in guest logical low memory:
+  `'SHST'` at `0x2860` (`XLM_SHEEPSTATION_SIG`) and `'Baah'` at `0x2864`
+  (`XLM_SHEEPSTATION_SIG2`, published through `vm_guest_buffer_host_access_ex` once
+  `SysVersion` is initialized, leaving `0x2800` untouched for NewWorld's NanoKernel branch;
+  design precedent: Bill Cavalieri, `sheepforce` `2df196c6c3`, design only) so real Macs,
+  QEMU, DingusPPC, and unpatched SheepShaver builds never receive an F-line trap
+  (`dsLineFErr`) or unhandled `DebugStr`.
 
 Installed guest tools can outlive their installer disc. Preserve both calling conventions
 if their implementations are consolidated. The guest-generated code test runs in the offline
