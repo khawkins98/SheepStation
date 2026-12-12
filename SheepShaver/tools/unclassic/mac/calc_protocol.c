@@ -83,7 +83,9 @@ static int decodeReply(Calculator *c)
     if (revision <= c->revision) return 0;
     size_t length = c->used - delimiter - 1;
     if (delta) {
-        if (!c->revision || revision != c->revision + 1 ||
+        /* Refresh must repair even a corrupted backing image. */
+        if (!strcmp(c->commands[c->head], "UW GET 0 0\n") ||
+            !c->revision || revision != c->revision + 1 ||
             !applyRows(c, c->line + delimiter + 1, length)) return 0;
         c->revision = revision;
         return 1;

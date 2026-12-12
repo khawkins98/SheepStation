@@ -41,6 +41,9 @@ static void testDelta(void)
     assert(delta("UD 2 --\n") == -1);
     assert(delta("UD 2 \n") == -1);
     assert(delta("UD 2 000f\n") == -1);
+    strcpy(calc.commands[calc.head], "UW GET 0 0\n");
+    assert(delta("UD 2 -\n") == -1);
+    strcpy(calc.commands[calc.head], "UW KEY 1 0\n");
     assert(delta("UD 2 -\n") == 1);
     assert(calc.revision == 2 && calc.pixels[0] == 0xaa);
 
