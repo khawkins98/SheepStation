@@ -1,4 +1,4 @@
-"""One disposable Mac and one diskless Linux VM. Run under ns-host-lease shared."""
+"""One disposable Mac and one diskless Linux VM. Acquires a shared boot lease."""
 import argparse
 import hashlib
 import os
@@ -9,7 +9,7 @@ import socket
 import subprocess as sp
 import sys
 import tempfile
-import time
+import signal
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -59,14 +59,23 @@ def linux_args(boot, work, terminal):
             "-append", "console=ttyAMA0 quiet rdinit=" + init]
 
 
-def relay(mac, linux, listener, terminal):
+class Cancellation:
+    """Defer signals across Popen so we never lose a newly created child."""
+    signum = 0
+
+    def request(self, signum, _):
+        self.signum = signum
+
+
+def relay(mac, linux, listener, terminal, cancel):
     # No reconnect or replay. Kernel buffers backpressure both endpoints.
-    while mac.poll() is None and linux.poll() is None:
+    while not cancel.signum and mac.poll() is None and linux.poll() is None:
         if select.select([listener], [], [], 0.25)[0]:
             break
     else:
         return
     peer, _ = listener.accept()
+    Path(listener.getsockname()).unlink()
     listener.close()
     with peer:
         peer.setblocking(False)
@@ -74,7 +83,7 @@ def relay(mac, linux, listener, terminal):
         os.set_blocking(linux.stdout.fileno(), False)
         to_linux, to_mac, line = bytearray(), bytearray(), bytearray()
         print("Unclassic attached", flush=True)
-        while mac.poll() is None and linux.poll() is None:
+        while not cancel.signum and mac.poll() is None and linux.poll() is None:
             reads, writes = [], []
             if len(to_linux) < 4096:
                 reads.append(peer)
@@ -110,15 +119,71 @@ def relay(mac, linux, listener, terminal):
                 del buf[:os.write(stream.fileno(), buf)]
 
 
+def stop_linux(linux):
+    if linux.poll() is None:
+        linux.terminate()
+        try:
+            linux.wait(4)
+        except sp.TimeoutExpired:
+            linux.kill()
+            linux.wait()
+
+
+def supervise(cmd, args, listener, work, cancel):
+    linux_cmd = linux_args(args.boot, work, args.terminal)
+    if cancel.signum:
+        return 128 + cancel.signum
+    with sp.Popen(linux_cmd, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0,
+                  start_new_session=True) as linux:
+        mac = None
+        try:
+            if cancel.signum:
+                return 128 + cancel.signum
+            print(f"Linux PID {linux.pid}. Open Gallery, then {args.app.stem}.", flush=True)
+            mac = sp.Popen(cmd, start_new_session=True)
+            try:
+                relay(mac, linux, listener, args.terminal, cancel)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            failed = linux.poll() is not None and not cancel.signum
+            if failed:
+                print("Linux exited unexpectedly. Shut down the Mac to finish.", file=sys.stderr)
+            stop_linux(linux)
+            print("Unclassic detached", flush=True)
+            while mac.poll() is None and not cancel.signum:
+                try:
+                    mac.wait(timeout=0.25)
+                except sp.TimeoutExpired:
+                    continue
+            if cancel.signum:
+                return 128 + cancel.signum
+            return mac.returncode or int(failed)
+        finally:
+            # sheep forwards TERM to its slot wrapper. Keep the disk clone
+            # and lease alive until the wrapper has reaped the emulator.
+            if mac is not None and mac.poll() is None:
+                mac.terminate()
+                mac.wait()
+            stop_linux(linux)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--system", type=Path, required=True)
     parser.add_argument("--boot", type=Path, required=True)
-    parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--mac-build", type=Path, required=True)
     parser.add_argument("--terminal", action="store_true")
     parser.add_argument("--vnc", action="store_true")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
+    if os.environ.get("NS_BOOT_ADMITTED") not in ("shared", "exclusive"):
+        lease = TOOLS / "ns-host-lease"
+        os.execv(lease, [str(lease), "shared", "--purpose", "Unclassic demo", "--",
+                         sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]])
+    args.app = args.mac_build / ("UnclassicTTY.bin" if args.terminal else "Unclassic.bin")
+    cancel = Cancellation()
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, cancel.request)
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="unc-", dir="/tmp") as tmp, socket.socket(
             socket.AF_UNIX, socket.SOCK_STREAM) as listener:
@@ -134,27 +199,7 @@ def main():
         if not args.vnc:
             cmd.append("--gui")
         cmd += ["--", "--test-boot"]
-        with sp.Popen(linux_args(args.boot, work, args.terminal), stdin=sp.PIPE,
-                      stdout=sp.PIPE, bufsize=0) as linux:
-            try:
-                print(f"Linux PID {linux.pid}. Open Gallery, then {args.app.stem}.", flush=True)
-                mac = sp.Popen(cmd)
-                try:
-                    relay(mac, linux, listener, args.terminal)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-                finally:
-                    print("Unclassic detached", flush=True)
-                    status = mac.wait()
-            finally:
-                if linux.poll() is None:
-                    linux.terminate()
-                    try:
-                        linux.wait(4)
-                    except sp.TimeoutExpired:
-                        linux.kill()
-                        linux.wait()
-            return status
+        return supervise(cmd, args, listener, work, cancel)
 
 
 if __name__ == "__main__":
