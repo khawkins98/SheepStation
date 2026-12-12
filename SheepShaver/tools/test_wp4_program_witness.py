@@ -28,7 +28,7 @@ class ProgramWitness(unittest.TestCase):
         cls.driver=function(source,'bool powerpc_cpu::wp4_program_exception(')
         cls.apply=function(source,'void powerpc_cpu::apply_exception_entry(')
         cls.observation_identity=function(source,'Identity observation_identity(')
-        cls.cached=function(cpu,'for (int k = 0; k < bi->size; ++k, ipc += 4)')
+        cls.cached=function(cpu,'for (int k = 0; k < block_size; ++k, ipc += 4)')
         token='const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),jit_block_start_pc,0,true);'
         post='wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),true);'
         fn='ppc_jit_invoke(fn, (void*)regs_ptr());'
@@ -48,9 +48,11 @@ class ProgramWitness(unittest.TestCase):
         # Pin the real selected loops, not a fabricated pre-only dispatcher.
         assert cpu.count('const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),jit_block_start_pc,0,true);')==2
         assert cpu.count('wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),true);')==2
-        assert cpu.count('bi->di[k].execute(this, bi->di[k].opcode);\n                        wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);')==3
+        assert (cpu.count('bi->di[k].execute(this, bi->di[k].opcode);\n                        wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);')
+                + cpu.count('block_di[k].execute(this, block_di[k].opcode);\n                        wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);')) == 3
         assert 'ns_wp4_program_after(program_token,regs_ptr(),false);' in cpu.split('ii->execute(this, opcode);')[-1]
-        for frag in cpu.split('bi->di[k].execute(this, bi->di[k].opcode);')[1:]:
+        for frag in (cpu.split('bi->di[k].execute(this, bi->di[k].opcode);')[1:]
+                     + cpu.split('block_di[k].execute(this, block_di[k].opcode);')[1:]):
             assert 'pc() != ipc + 4' in frag[:3000]
         assert 'core().stop("execution-scope-change")' in function(cpu,'static void guest_data_mmu_advance_scope_serial(')
         cls.template=r'''
@@ -99,7 +101,7 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32 pc,uint32 msr,uint32){re
 namespace wp4_ext_trial {bool active=false,context_open=false;template<class...A>void context_exception(A...){} }
 class powerpc_cpu;
 struct Decoded {void (*execute)(powerpc_cpu *,uint32);uint32 opcode;};
-struct Block {uint32 pc;int size;Decoded *di;};
+struct Block {using decode_info = Decoded; uint32 pc;int size;Decoded *di;};
 static bool ns_copy_call_observer_on=false,ns_loader_read_on=false;
 static bool ns_test_vector_restart_observer_active(){return false;}
 static bool ns_icount_armed(){return false;}
@@ -128,6 +130,8 @@ namespace wp4_program_witness { /* OBSERVATION_IDENTITY */ }
 void powerpc_cpu::run_cached(Block *bi) {
  bool wp3_msr_block=false,wp3_exact_msr_poll_pending=false;
  uint32 ipc=bi->pc;
+ const int block_size=bi->size;
+ Block::decode_info *const block_di=bi->di;
  /* CACHED */
 }
 /* APPLY */

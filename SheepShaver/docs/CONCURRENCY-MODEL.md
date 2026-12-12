@@ -29,7 +29,7 @@ placement does not matter. Cite mechanisms, not line numbers.
 | Helper thread / source | Shared touchpoint | Synchronization (mechanism) |
 |---|---|---|
 | 60 Hz timer (`tick_thread` / `tick_func`) | `spcflags` (sets the interrupt-trigger bit) | **`std::atomic<uint32>`** with `fetch_or`/`fetch_and`, release/relaxed ordering — `spcflags.hpp` (the "P0d" lock-free spcflags) |
-| 60 Hz timer (and the Time Manager, audio, ether, serial and ADB producers; under `NS_VIRT_EVENTS=cpu` they only queue, and the CPU thread applies the flag) | `InterruptFlags` | **`atomic_or`/`atomic_and`**: single `__atomic_fetch_or`/`__atomic_fetch_and` RMWs, seq_cst (`Unix/interrupt_flag_atomics.h`, called from `SetInterruptFlag`/`ClearInterruptFlag` in `main_unix.cpp`; race test `make test-interrupt-flag-atomics`, run by `test-jit`). Lock-free, so it no longer depends on `spin_lock`, which was an empty function on macOS arm64 until `sysdeps.h` gained an aarch64 `testandset`. Each RMW is atomic; a caller's multi-step sequence (RMW, latch, PIC edge, kick) is not, and `ClearInterruptFlag` re-checks the level after deasserting to cover that. |
+| 60 Hz timer (and the Time Manager, audio, ether, serial and ADB producers; under `NS_VIRT_EVENTS=cpu` they only queue, and the CPU thread applies the flag) | `InterruptFlags` | **`atomic_or`/`atomic_and`**: `seq_cst` CAS loops (`Unix/interrupt_flag_atomics.h`, called from `SetInterruptFlag`/`ClearInterruptFlag` in `main_unix.cpp`) with per-op CAS retry counters reported at exit (`[INTERRUPT-FLAG-ATOMICS]`; contention test `make test-interrupt-flag-atomics`, run by `test-jit`). Lock-free, so it no longer depends on `spin_lock`, which was an empty function on macOS arm64 until `sysdeps.h` gained an aarch64 `testandset`. Each CAS commit is `seq_cst` atomic; a caller's multi-step sequence (RMW, latch, PIC edge, kick) is not, and `ClearInterruptFlag` re-checks the level after deasserting to cover that. |
 | 60 Hz timer → CPU | interrupt *delivery* | **async-signal-safe `pthread_kill(emul_thread, SIGUSR2)`** guarded by `ready_for_signals` (`TriggerInterrupt`, `main_unix.cpp`) — no lock, signal-safe by construction |
 | Video redraw (`redraw_thread` / `redraw_func`) & VNC (`vnc_thread` / `vnc_thread_func`) | guest framebuffer (`the_buffer`) / scanout | X11/legacy paths retain their `frame_buffer_lock`. The SDL3 native-PCI path cannot lock ordinary guest stores to BAR0; instead the refresh worker copies dirty pixels to a host-owned staging surface while holding `sdl_update_video_mutex`, and the main-thread texture/VNC reader holds the same mutex (plus `vnc_mutex`/`vnc_cond` between frame producer and `vnc_thread`). |
 | Cuda system-control callback (`cuda_system_control_adapter`) | guest system-control notification | Cuda invokes the adapter synchronously under the VIA MMIO-region lock after ACK framing and counters. NewWorld's adapter accepts both `CUDA_CMD_POWERDOWN` and `CUDA_CMD_RESET_SYSTEM`: it release-stores intent and requests `ns_request_cpu_exec_return()` (`SPCFLAG_CPU_EXEC_RETURN`); it never logs, blocks, calls `Quit()`, or tears down devices. On `emul_thread` after `execute()` returns, `SaveXPRAM()` runs and `CUDA_CMD_RESET_SYSTEM` on `MachineProfileIsNewWorld()` runs `ns_newworld_reset_machine()` for same-PID warm Restart (`#3360` Stage 3; `#3507` retired exit-75 relaunch), failing closed (`exit(70)`) on durability/reopen errors. |
@@ -50,6 +50,39 @@ Notes on non-threaded and offline-only modules on `origin/main`:
 
 The JIT block-entry poll reads `spcflags`; the timer writes it atomically. This is the only hot
 cross-thread pair, and it is lock-free and ordered.
+
+### Why relaxed `spcflags` readers remain sound (`#717`, post-`#51`)
+
+Now that `#51` replaced the broken no-op `spin_lock` around `InterruptFlags` with real `seq_cst`
+atomic RMWs (explicit CAS loops with retry counters), the memory-ordering contract of
+`basic_spcflags` (`spcflags.hpp`) can be stated cleanly by separating the single control-plane word
+from any associated cross-thread payload (`#717`):
+
+1. **Single-word modification-order coherence:** `basic_spcflags` stores a single
+   `std::atomic<uint32>` word. Cross-thread writers publish bits via `fetch_or(..., release)` and
+   clear via `fetch_and(..., release)`. Fast-path readers (`empty()`, `test()`, and the JIT
+   block-entry/exit `ldr + tst` check) load with `memory_order_relaxed`, which still obeys C++
+   modification-order coherence for the `spcflags` word itself and never tears or loses individual
+   bits across concurrent producers.
+2. **Three bit classes, separated by payload synchronization:**
+   - **Class A — Control-only wake bits whose state lives in independent atomics**
+     (`SPCFLAG_CPU_TRIGGER_INTERRUPT`, `SPCFLAG_CPU_HANDLE_INTERRUPT`, `SPCFLAG_CPU_EXEC_RETURN`,
+     `SPCFLAG_CPU_TERMINAL_UNWIND`, `SPCFLAG_JIT_FLUSH_REQUEST`, `SPCFLAG_CPU_CLOCK_CHECKPOINT`):
+     the `spcflags` bit only wakes `check_spcflags()`. Once there, `HandleInterrupt` / exception
+     delivery reads `InterruptFlags` (`seq_cst` CAS RMWs) and dedicated release/acquire latches
+     (`g_virt_clock.dec_pending`, `SheepExcExtPending`, `SheepExcHostIrqPending`). Correctness does
+     not depend on the `spcflags` load forming a happens-before edge.
+   - **Class B — Payload-gated wake bits** (`SPCFLAG_CPU_VIRT_EVENTS`,
+     `SPCFLAG_CPU_STATE_SNAPSHOT`, `SPCFLAG_CPU_SFX_CAPSULE`): these bits signal separately
+     published host-written mailboxes or rings. Their consumers inside `check_spcflags()` use
+     `spcflags().test_acquire(...)` (`memory_order_acquire`) to pair with `set()`'s `release`
+     before reading or clearing the payload.
+   - **Class C — CPU-thread-only bits** (`SPCFLAG_JIT_EXEC_RETURN`, `SPCFLAG_CPU_VIRT_TICK`): set
+     and consumed exclusively on `emul_thread`, so single-thread program order governs them.
+
+Because Class B consumers enforce acquire ordering before reading payload and `InterruptFlags` is
+independently `seq_cst`-atomic, keeping the hot `spcflags` poll `relaxed` avoids an acquire barrier
+at every block boundary without reintroducing stale-payload reads.
 
 ## Why "pin to one core" doesn't apply here
 

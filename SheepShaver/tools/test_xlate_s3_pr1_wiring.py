@@ -152,7 +152,7 @@ class XlateS3DecodeCacheWiring(unittest.TestCase):
         pdi = self.cpu.index("\t\t  pdi_execute:")
         first_reuse = self.cpu.index("ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa)")
         self.assertLess(pdi, first_reuse)
-        edge = self.cpu.index("if ((bi->pc != pc()) && ((bi = my_block_cache.find(pc())) == NULL))")
+        edge = self.cpu.index("if ((block_pc != pc() || spcflags_ran) && ((bi = my_block_cache.find(pc())) == NULL))")
         self.assertLess(edge, self.cpu.index("ns_xlate_dcache_gate(bi, &xl_mode, &xl_pa)",
                                              first_reuse + 1))
 

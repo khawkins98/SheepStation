@@ -33,6 +33,7 @@
 #include "cpu/ppc/ppc-jit.hpp"
 #endif
 #include "cpu/ppc/ppc-instructions.hpp"
+#include <fenv.h>
 #include <vector>
 #ifdef SHEEPSHAVER
 #include "paged_mmu_live.h" // canonical PagedMmuEnabled declaration
@@ -290,6 +291,48 @@ public:
 		fn();
 		execute_depth = saved;
 	}
+
+	static inline int ppc_to_native_rounding_mode(int round) {
+		switch (round) {
+		case 0: return FE_TONEAREST;
+		case 1: return FE_TOWARDZERO;
+		case 2: return FE_UPWARD;
+		case 3: return FE_DOWNWARD;
+		}
+		return FE_TONEAREST;
+	}
+
+	// RAII host/guest FP rounding boundary guard (informed by Bill Cavalieri's
+	// `sheepforce` ppc-fp-environment.hpp). Keeps host C++ (EmulOps, native ops,
+	// spcflags handlers, and host return paths) in FE_TONEAREST while preserving
+	// guest FPSCR[RN] across guest execution; skips fesetround when already in sync.
+	struct ScopedHostFpRoundingGuard {
+		struct GuestEntry {};
+		const powerpc_cpu &cpu;
+		const bool restore_saved;
+		const int saved_host_round;
+
+		explicit ScopedHostFpRoundingGuard(const powerpc_cpu &c)
+			: cpu(c), restore_saved(false), saved_host_round(FE_TONEAREST) {
+			if (fegetround() != FE_TONEAREST)
+				fesetround(FE_TONEAREST);
+		}
+
+		ScopedHostFpRoundingGuard(const powerpc_cpu &c, GuestEntry)
+			: cpu(c), restore_saved(true), saved_host_round(fegetround()) {
+			const int guest_round = ppc_to_native_rounding_mode(FPSCR_RN_field::extract(cpu.fpscr()));
+			if (saved_host_round != guest_round)
+				fesetround(guest_round);
+		}
+
+		~ScopedHostFpRoundingGuard() {
+			const int target = restore_saved
+				? saved_host_round
+				: ppc_to_native_rounding_mode(FPSCR_RN_field::extract(cpu.fpscr()));
+			if (fegetround() != target)
+				fesetround(target);
+		}
+	};
 
 	// Initialization & finalization
 	void initialize();

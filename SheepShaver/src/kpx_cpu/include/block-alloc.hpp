@@ -21,6 +21,17 @@
 #ifndef BLOCK_ALLOC_H
 #define BLOCK_ALLOC_H
 
+#if defined(__SANITIZE_ADDRESS__)
+#define NS_HAS_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define NS_HAS_ASAN 1
+#endif
+#endif
+#ifdef NS_HAS_ASAN
+#include <sanitizer/asan_interface.h>
+#endif
+
 /**
  *	Slow memory allocator
  *
@@ -77,6 +88,10 @@ lazy_allocator<data>::~lazy_allocator()
 	while (p) {
 		pool * d = p;
 		p = p->next;
+#ifdef NS_HAS_ASAN
+		for (int i = 0; i < pool_count; i++)
+			__asan_unpoison_memory_region(&d->chunks[i].value, sizeof(data));
+#endif
 		delete d;
 	}
 }
@@ -91,12 +106,19 @@ data * lazy_allocator<data>::acquire()
 		for (chunk * c = &p->chunks[0]; c < &p->chunks[pool_count]; c++) {
 			c->next = chunks;
 			chunks = c;
+#ifdef NS_HAS_ASAN
+			// Poison only the payload so the freelist link c->next stays readable.
+			__asan_poison_memory_region(&c->value, sizeof(data));
+#endif
 		}
 		p->next = pools;
 		pools = p;
 	}
 	chunk * c = chunks;
 	chunks = c->next;
+#ifdef NS_HAS_ASAN
+	__asan_unpoison_memory_region(&c->value, sizeof(data));
+#endif
 	return &c->value;
 }
 
@@ -104,6 +126,9 @@ template< class data >
 void lazy_allocator<data>::release(data * const d)
 {
 	chunk *c = (chunk *)d;
+#ifdef NS_HAS_ASAN
+	__asan_poison_memory_region(&c->value, sizeof(data));
+#endif
 	c->next = chunks;
 	chunks = c;
 }

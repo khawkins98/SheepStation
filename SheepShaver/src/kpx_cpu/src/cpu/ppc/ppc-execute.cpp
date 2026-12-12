@@ -1651,21 +1651,6 @@ void powerpc_cpu::execute_nop(uint32 opcode)
 }
 
 /**
- *  Floating-point rounding modes conversion
- **/
-
-static inline int ppc_to_native_rounding_mode(int round)
-{
-	switch (round) {
-	case 0: return FE_TONEAREST;
-	case 1: return FE_TOWARDZERO;
-	case 2: return FE_UPWARD;
-	case 3: return FE_DOWNWARD;
-	}
-	return FE_TONEAREST;
-}
-
-/**
  *	Helper class to compute the overflow/carry condition
  *
  *		OP		Operation to perform

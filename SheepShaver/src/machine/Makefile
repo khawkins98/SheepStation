@@ -428,7 +428,7 @@ test_ns_vector_hist: test_ns_vector_hist.cpp ../include/ns_vector_hist.h ../incl
 # NS_SEED_MEM ROM-poke page dance: unprotect READ|WRITE (never |EXEC — arm64 W^X
 # refuses it), write, verify, restore READ|EXEC. Header-only helper, no .cpp to link.
 test_host_page_prot: test_host_page_prot.cpp ../include/host_page_prot.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_host_page_prot.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DEMULATED_PPC=1 -o $@ test_host_page_prot.cpp
 
 test_mouse_button_queue: test_mouse_button_queue.cpp ../../../shared/include/adb_button_queue.h ../../../shared/include/mouse_button_queue.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mouse_button_queue.cpp

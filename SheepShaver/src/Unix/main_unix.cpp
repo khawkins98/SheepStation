@@ -416,6 +416,7 @@ extern "C" uint32_t SheepGetLiveKDPBase(void);	// CGRP-INJECT-TEST: live SDR1-de
 extern "C" uint32_t ns_m18_bootstate_read32(uint32_t ea);	// dual-page-aware (EMU-low-mem + NATMEM) guarded guest reader (0xffffffff sentinel)
 extern "C" bool ns_m18_bootstate_write32(uint32_t ea, uint32_t val);	// RESEARCH-ONLY dual-page guest writer (#681 interventions)
 extern "C" void ns_m18_mark_guest_mem_gone(void);	// teardown guard for the diagnostic readers
+extern "C" void ns_pt_prof_snapshot_owners(void);	// #15 PT_PROF owner snapshot before unmap
 static pthread_t emul_thread;				// MacOS thread
 static void ns_boot_phase_platform_mark(const char *name);
 
@@ -642,6 +643,17 @@ static void tick_health_atexit(void)
 	g_arena_work.report(stderr);        /* #1166: per-lane work + its coverage */
 	g_tick_inject.receipt(stderr);      /* ARMED / NOT-REQUESTED / UNARMABLE */
 	g_tick_inject.report(stderr);
+	{
+		const NsInterruptFlagAtomicsStats stats = ns_interrupt_flag_atomics_stats_snapshot();
+		const uint64_t total_retries = stats.retries_add + stats.retries_and + stats.retries_or;
+		fprintf(stderr,
+		        "[INTERRUPT-FLAG-ATOMICS] retries_add=%llu retries_and=%llu "
+		        "retries_or=%llu total_retries=%llu\n",
+		        (unsigned long long)stats.retries_add,
+		        (unsigned long long)stats.retries_and,
+		        (unsigned long long)stats.retries_or,
+		        (unsigned long long)total_retries);
+	}
 	fflush(stderr);
 }
 
@@ -899,7 +911,7 @@ static bool ns_m18_map_arena_alias(void)
 		return false;
 	}
 	mach_vm_address_t dst = (mach_vm_address_t)Mac2HostAddr(ARENA_VA);
-	// Report the granted protections (validates the signed-binary rwx-grant caveat).
+	// Report the granted protections (non-executable read-only data alias under allow-jit).
 	mach_vm_address_t qa = dst; mach_vm_size_t qsz = 0;
 	vm_region_basic_info_data_64_t info;
 	mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
@@ -910,7 +922,7 @@ static bool ns_m18_map_arena_alias(void)
 		cur = info.protection; max = info.max_protection;
 	}
 	fprintf(stderr, "[HEAVY-68K] arena alias mapped: NATMEM|0x%08x -> phys 0x%08x "
-	        "(1MiB, cur=%c%c%c max=%c%c%c) — JIT can now execute arena code\n",
+	        "(1MiB, cur=%c%c%c max=%c%c%c) — JIT can now read arena code\n",
 	        ARENA_VA, PHYS_TARGET,
 	        (cur & VM_PROT_READ)?'r':'-', (cur & VM_PROT_WRITE)?'w':'-', (cur & VM_PROT_EXECUTE)?'x':'-',
 	        (max & VM_PROT_READ)?'r':'-', (max & VM_PROT_WRITE)?'w':'-', (max & VM_PROT_EXECUTE)?'x':'-');
@@ -21838,8 +21850,13 @@ int main(int argc, char **argv)
 	// Clear caches (as we loaded and patched code) and write protect ROM
 #if !EMULATED_PPC
 	flush_icache_range(ROMBase, ROMBase + ROM_AREA_SIZE);
-#endif
 	vm_protect(ROMBaseHost, ROM_AREA_SIZE, VM_PAGE_READ | VM_PAGE_EXECUTE);
+#else
+	/* EMULATED_PPC reads guest ROM bytes as data only (compiled code executes
+	 * from MAP_JIT). Hardened Runtime allow-jit-only SIGKILLs non-MAP_JIT
+	 * VM_PAGE_EXECUTE pages on first fault (matches main_windows.cpp). */
+	vm_protect(ROMBaseHost, ROM_AREA_SIZE, VM_PAGE_READ);
+#endif
 
 	if (!ss_snapshot_is_restoring()) {
 		// Start 60Hz thread
@@ -22098,6 +22115,9 @@ static void Quit(void)
 		free(extra_stack.ss_sp);
 #endif
 
+	/* #15 PT_PROF: capture live PEF/68k owner ranges & JIT host->guest PC map
+	 * before guest RAM/ROM mappings are torn down. */
+	ns_pt_prof_snapshot_owners();
 	/* #681: diagnostic readers must learn that guest memory is going away
 	 * before teardown starts. Their atexit handlers run after Quit(), and a
 	 * late plain-NATMEM read otherwise dereferences an unmapped low-memory page. */

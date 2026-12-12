@@ -153,7 +153,7 @@ for f in CC_FORMS:
         if c in ('straddle', 'unaligned') and f.startswith('cmp+lbz'):
             continue
         assert f'[JIT-XLFH-SELFTEST] case={f}/{c} PASS' in text, (f, c)
-for f in ('stb', 'stw', 'stfd', 'stmw', 'stvx', 'dcbz'):
+for f in ('stb', 'stw', 'stfd', 'stmw', 'stvx', 'dcbz', 'stwcx.'):
     for c in ('readonly', 'code-page'):
         assert f'[JIT-XLFH-SELFTEST] case={f}/{c} PASS' in text, (f, c)
 fh = re.search(r'\[JIT-XLFH-SELFTEST\] sites fast=(\d+) adrp=(\d+) abs_table=(\d+) '
