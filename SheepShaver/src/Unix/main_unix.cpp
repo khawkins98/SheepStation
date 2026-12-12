@@ -19287,14 +19287,6 @@ int main(int argc, char **argv)
 		// here (no NanoKernel), so this checks that the emitted tail preserves flags, scratch
 		// and the selected base; it does not exercise a redirected access.
 		ns_edp_redirect_arm_value(getenv("NS_M18_EDP_REDIRECT"));
-		/* The opcode harness never captures machine config, so every graduated gate
-		 * (MachineFrontierGate) reads OFF there regardless of env.  An explicit
-		 * NS_M18_NK_KDP_LIVE asks for the live-KDP accessor, which the KDP identity
-		 * lane needs to assert what consumers read; capture config only then, so
-		 * unarmed harness runs stay byte-identical. */
-		if (const char *kl = getenv("NS_M18_NK_KDP_LIVE"))
-			if (*kl)
-				MachineConfigInit();
 		/* Harness only (jit-test/run-nk-kdp-identity.sh): declare a published live EDP
 		 * frame so execute_mtspr(SDR1)'s wp3-edp-live-frame-changed stop is reachable
 		 * without a NanoKernel; pair with NS_WP3=...,edp-one-page.  Exactly 8 hex digits. */

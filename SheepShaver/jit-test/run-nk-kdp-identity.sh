@@ -6,7 +6,7 @@
 # re-derived KDP from every SDR1 write and its canonical ISI/DSI routes refused
 # any fault taken under that HTAB. Three groups, each on interp and JIT:
 #
-#   Every SDR1 arm sets NS_M18_NK_KDP_LIVE=1 so the harness honours the live-KDP
+#   Every SDR1 arm sets NS_M18_NK_KDP_LIVE=1 NS_TEST_MACHINE_CONFIG=1 so the harness honours the live-KDP
 #   accessor, and asserts live_kdp= -- what ns_nk_live_kdp_base() returned to the
 #   consumers after the write -- not only the identity state, so reverting the
 #   accessor to SDR1 derivation fails here.
@@ -99,7 +99,7 @@ LATE="3C6010E0 6063001F 3CA010DF 60A5E000 7C7903A6 7CB043A6 3CC01070 3CE0106F 60
 for mode in interp jit; do
     jit=0; [ "$mode" = jit ] && jit=1
     name=sdr1.$mode
-    run "$name" 15 NS_TEST_HEX="$HEX" NS_TEST_JIT=$jit NS_JIT_DEBUG_PC=10004000 NS_M18_NK_KDP_LIVE=1
+    run "$name" 15 NS_TEST_HEX="$HEX" NS_TEST_JIT=$jit NS_JIT_DEBUG_PC=10004000 NS_M18_NK_KDP_LIVE=1 NS_TEST_MACHINE_CONFIG=1
     if [ "$(grep -c '^REGDUMP:' "$TMP/$name.log")" -ne 1 ]; then bad "$name" regdump_liveness
     elif [ $jit = 1 ] && ! grep -Fq 'FALLBACK->inline-interp at +0x10 op=7c7903a6' "$TMP/$name.log"; then
         bad "$name" mtsdr1_not_bridged_in_jit_lane
@@ -116,7 +116,7 @@ for mode in interp jit; do
     fi
     name=sdr1-escape.$mode
     run "$name" 15 NS_TEST_HEX="$HEX" NS_TEST_JIT=$jit NS_JIT_DEBUG_PC=10004000 NS_NK_KDP_FROM_SDR1=1 \
-        NS_M18_NK_KDP_LIVE=1
+        NS_M18_NK_KDP_LIVE=1 NS_TEST_MACHINE_CONFIG=1
     if [ "$(grep -c '^REGDUMP:' "$TMP/$name.log")" -ne 1 ]; then bad "$name" regdump_liveness
     elif grep -q 'class=foreign\|class=established' "$TMP/$name.log"; then bad "$name" identity_ran_under_escape
     else
@@ -129,7 +129,7 @@ for mode in interp jit; do
     #  lis/ori r3, lis/ori r5; mtsdr1 r3; mtsprg0 r5; lis r6,0x1070; lis/ori r7=106fe000
     #  mtsdr1 r6 (foreign: SPRG0 still 10dfe000); mtsprg0 r7; mtsdr1 r6 (promotes)
     name=late.$mode
-    run "$name" 15 NS_TEST_HEX="$LATE" NS_TEST_JIT=$jit NS_M18_NK_KDP_LIVE=1
+    run "$name" 15 NS_TEST_HEX="$LATE" NS_TEST_JIT=$jit NS_M18_NK_KDP_LIVE=1 NS_TEST_MACHINE_CONFIG=1
     if [ "$(grep -c '^REGDUMP:' "$TMP/$name.log")" -ne 1 ]; then bad "$name" regdump_liveness
     elif [ "$(grep -c '^\[NK-KDP\] SDR1 class=' "$TMP/$name.log")" -ne 3 ]; then
         bad "$name" expected_exactly_3_receipts
@@ -147,7 +147,7 @@ for mode in interp jit; do
             foreign|escape) hex=$FOREIGN ;; ambiguous) hex=$AMBIG ;; late) hex=$LATE ;;
         esac
         extra=(); [ $arm = escape ] && extra=(NS_NK_KDP_FROM_SDR1=1)
-        run "$name" 15 NS_TEST_HEX="$hex" NS_TEST_JIT=$jit NS_M18_NK_KDP_LIVE=1 \
+        run "$name" 15 NS_TEST_HEX="$hex" NS_TEST_JIT=$jit NS_M18_NK_KDP_LIVE=1 NS_TEST_MACHINE_CONFIG=1 \
             NS_WP3=line,apply,edp-one-page NS_TEST_EDP_LIVE=10dff000 ${extra[@]+"${extra[@]}"}
         rc=$?
         if ! grep -Fq '[NK-KDP] FIXTURE edp_live=10dff000 edp_one_page=1' "$TMP/$name.log"; then

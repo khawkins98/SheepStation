@@ -201,7 +201,9 @@ class GraduatedGateConsistencyCase(SourceAuditCase):
         # normal boot configuration there as well.
         # #2210 step 3 removed the vector-unavailable and vector-restart fixture captures (8 -> 6).
         # #3380 item 3 removed the native-A/B and native-cache fixture captures (6 -> 4).
-        self.assertEqual(glue.count("MachineConfigInit();"), 4)
+        # The NanoKernel KDP identity lane's NS_TEST_MACHINE_CONFIG capture in
+        # ns_run_one_vector (opcode entry precedes boot config there too) (4 -> 5).
+        self.assertEqual(glue.count("MachineConfigInit();"), 5)
         self.assertIn('e = getenv("NS_MACHINE");', glue)
         self.assertNotIn("MachineProfileInit", main + glue)
 

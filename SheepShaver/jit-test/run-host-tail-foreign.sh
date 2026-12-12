@@ -59,7 +59,7 @@ for mode in fetch host-read handler cpu-scope0 nonresident; do
         name=$mode.$lane
         ( env -u NS_TEST_HEX_FILE -u NS_TEST_JIT -u NS_NK_KDP_FROM_SDR1 -u NS_TEST_MSR \
             -u NS_TEST_INIT -u NS_SEED_MEM \
-            NS_TEST_FOREIGN_LOWFETCH=$mode NS_M18_NK_KDP_LIVE=1 NS_USE_JIT=$jit \
+            NS_TEST_FOREIGN_LOWFETCH=$mode NS_USE_JIT=$jit \
             NS_TEST_HEX="$HEX" NS_TEST_DUMP=1 SDL_VIDEODRIVER=dummy \
             perl -e 'alarm 15; exec @ARGV' "$BIN" --config "$TMP/prefs" > "$TMP/$name.log" 2>&1 )
         rc=$?

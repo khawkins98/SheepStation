@@ -21129,6 +21129,19 @@ static bool ns_run_one_vector(const char *hex)
 	ns_test_copy_call_ring_init();
 	const uint64_t icount_vector_start = ns_icount_state()->total;
 	bool icount_sentinel_skipped = false;
+	/* NS_TEST_MACHINE_CONFIG=1 (single mode only): the opcode harness never captures
+	 * machine config, so every graduated gate (MachineFrontierGate) reads OFF here
+	 * regardless of env.  The KDP identity lanes (jit-test/run-nk-kdp-identity.sh)
+	 * need an explicit NS_M18_NK_KDP_LIVE=1 honoured to assert what consumers read,
+	 * so they ask for the boot's own config capture, resolved through MachineConfig
+	 * like every other fixture capture in this function.  Unset: byte-identical. */
+	if (const char *mc = getenv("NS_TEST_MACHINE_CONFIG")) {
+		if (s_in_batch || strcmp(mc, "1") != 0) {
+			fprintf(stderr, "[HARNESS] REJECT NS_TEST_MACHINE_CONFIG=%s (single mode, exactly 1)\n", mc);
+			return false;
+		}
+		MachineConfigInit();
+	}
 
 	uint32 words[1024];
 	size_t n_words = 0;
