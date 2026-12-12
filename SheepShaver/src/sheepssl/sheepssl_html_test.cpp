@@ -290,6 +290,77 @@ static void test_chars()
           "<meta http-equiv=\"Content-Se[?]curity-Policy\" content=\"x\">"); // U+FFFD in a value
 }
 
+// #80: URL-bearing attributes percent-encode non-ASCII as UTF-8 bytes (both
+// path and query) and preserve %XX, leaving text and non-URL attributes alone.
+static void test_url_attrs()
+{
+    g_ctx = "url-attrs";
+    // Positive controls across all URL-bearing attributes: href, src, action,
+    // background, longdesc, usemap, and image candidate URLs.
+    CHECK(nb("<a href=\"/caf\xC3\xA9/\xC2\xBD?q=\xE2\x82\xAC&x=1&amp;y=\xE6\x97\xA5#s-\xF0\x9F\x98\x80\">x</a>") ==
+          "<a href=\"/caf%C3%A9/%C2%BD?q=%E2%82%AC&amp;x=1&amp;y=%E6%97%A5#s-%F0%9F%98%80\">x</a>");
+    CHECK(nb("<form action=\"/rechercher/\xC3\xA9?q=\xC2\xBD\"><input type=image src=\"/btn/\xC3\xBC.png\"></form>") ==
+          "<form action=\"/rechercher/%C3%A9?q=%C2%BD\"><input type=\"image\" src=\"/btn/%C3%BC.png\"></form>");
+    CHECK(nb("<body background=\"/bg/\xC3\xA9.png\">ok</body>") ==
+          "<body background=\"/bg/%C3%A9.png\">ok</body>");
+    CHECK(nb("<img src=\"/\xC2\xBD.png\" alt=\"\xC2\xBD price\" longdesc=\"/\xC3\xA9.html\" usemap=\"#m-\xC3\xB1\">") ==
+          "<img src=\"/%C2%BD.png\" alt=\"1/2 price\" longdesc=\"/%C3%A9.html\" usemap=\"#m-%C3%B1\">");
+    CHECK(nb("<iframe src=\"/f/\xC3\xA9.html\" longdesc=\"/d/\xC3\xA8.html\">fallback</iframe>") ==
+          "<iframe src=\"/f/%C3%A9.html\" longdesc=\"/d/%C3%A8.html\"></iframe>");
+    // Image candidate URLs (srcset, data-src, <picture>/<source>, <video>/<audio>)
+    CHECK(nb("<img src=x.jpg srcset=\"/\xC3\xA9-400.jpg 400w, /\xC3\xA9-1600.jpg 1600w\" alt=P>") ==
+          "<img src=\"/%C3%A9-400.jpg\" alt=\"P\">");
+    CHECK(nb("<img src=\"\" data-src=\"/lazy/\xC2\xBD.png\">") == "<img src=\"/lazy/%C2%BD.png\">");
+    CHECK(nb("<picture><source type=\"image/png\" srcset=\"/pic/\xC3\xA9.png 400w\"><img src=\"/fb.jpg\"></picture>") ==
+          "<img src=\"/pic/%C3%A9.png\">");
+    CHECK(nb("<video src=\"/vid/\xC3\xA9.mp4\">no</video><audio src=\"/aud/\xC2\xBD.mp3\">no</audio>") ==
+          "<a href=\"/vid/%C3%A9.mp4\">[Video]</a><a href=\"/aud/%C2%BD.mp3\">[Audio]</a>");
+    // windows-1252 source bytes in path and query also become UTF-8 %XX.
+    CHECK(nb("<a href=\"/caf\xE9/\xBD?q=\x80\" title=\"\xBD \x80\">caf\xE9 \xBD</a>", "windows-1252") ==
+          "<a href=\"/caf%C3%A9/%C2%BD?q=%E2%82%AC\" title=\"1/2 EUR\">caf&eacute; 1/2</a>");
+    // Non-ASCII character references inside URL attributes also become UTF-8 %XX.
+    CHECK(nb("<a href=\"/caf&eacute;/&#189;/&frac12;/&#x20AC;/&#128512;\">x</a>") ==
+          "<a href=\"/caf%C3%A9/%C2%BD/%C2%BD/%E2%82%AC/%F0%9F%98%80\">x</a>");
+    // Already-encoded %XX is preserved untouched (not double-encoded).
+    CHECK(nb("<a href=\"/caf%C3%A9/\xC3\xA9%20%2f?a=1&b=2\">x</a>") ==
+          "<a href=\"/caf%C3%A9/%C3%A9%20%2f?a=1&amp;b=2\">x</a>");
+    // Negative controls: text and non-URL attributes keep entity/ASCII fallbacks;
+    // URL encoding does not increment entity/fallback/unknown stats.
+    {
+        SimplifyStats st;
+        const std::string out = simp("<a href=\"/\xC3\xA9/\xC2\xBD/\xE6\x97\xA5\" title=\"\xC2\xBD\" data-x=\"\xC3\xA9\">\xC2\xBD</a>",
+                                     "", nullptr, nullptr, "", &st);
+        CHECK(has(out, "href=\"/%C3%A9/%C2%BD/%E6%97%A5\""));
+        CHECK(has(out, "title=\"1/2\""));
+        CHECK(has(out, "data-x=\"&eacute;\""));
+        CHECK(has(out, ">1/2</a>"));
+        CHECK(st.entities == 1 && st.ascii_fallbacks == 2 && st.unknown == 0);
+    }
+    // Idempotent double-simplification: simplify(simplify(doc)) == simplify(doc).
+    const struct { const char *html; const char *cs; } idemp[] = {
+        {"<body background=\"/bg/\xC3\xA9.png\"><a href=\"/caf\xC3\xA9/\xC2\xBD?q=\xE2\x82\xAC&a=1&amp;b=2\" title=\"\xC2\xBD\">\xC3\xA9 \xC2\xBD \xE6\x97\xA5</a>"
+         "<form action=\"/\xC3\xBC?x=\xC2\xBD\"><img src=\"/\xC3\xA9.jpg\" longdesc=\"/\xC2\xBD.html\" usemap=\"#u-\xC3\xA9\" alt=\"\xC2\xBD\"></form></body>",
+         "utf-8"},
+        {"<a href=\"/caf\xE9/\xBD?q=\x80&k=%20%C3%A9\" title=\"\xE9 \xBD\">x</a>", "windows-1252"},
+        {"<picture><source srcset=\"/\xC3\xA9-400.png 400w\"><img src=\"/a.jpg\"></picture>"
+         "<video src=\"/v-\xC3\xA9.mp4\">no</video>", "utf-8"},
+    };
+    for (const auto &c : idemp) {
+        const std::string once = simp(c.html, c.cs, nullptr, nullptr, "http://o/p?k=\xC3\xA9");
+        const std::string twice = simp(once, "iso-8859-1", nullptr, nullptr, "http://o/p?k=\xC3\xA9", nullptr, nullptr, false);
+        CHECK(twice == once);
+    }
+    // Output cap holds per byte inside URL percent-encoding too (windows-1252 0x80 -> 9x %E2%82%AC).
+    {
+        bool ok = true;
+        std::string why;
+        SimplifyStats st;
+        simp("<a href='" + std::string(kHtmlOutMax / 9 + 1024, '\x80') + "'>x</a>", "windows-1252",
+             &ok, &why, "", &st);
+        CHECK(!ok && why == "output-too-large" && st.out_peak <= kHtmlOutMax + 64);
+    }
+}
+
 static void test_strip()
 {
     g_ctx = "strip";
@@ -994,6 +1065,7 @@ int main(int argc, char **argv)
     const std::string dir = argc > 1 ? argv[1] : "fixtures/html";
     test_charset();
     test_chars();
+    test_url_attrs();
     test_strip();
     test_html5();
     test_images();

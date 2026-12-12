@@ -32,6 +32,10 @@ fd_set *global_readfds, *global_writefds, *global_xfds;
 
 char slirp_hostname[33];
 
+#define SLIRP_DNS_REFRESH_MS 10000u
+static u_int last_dns_refresh_ms;
+static int dns_refresh_initialized;
+
 #ifdef _WIN32
 
 static int get_dns_addr(struct in_addr *pdns_addr)
@@ -123,6 +127,10 @@ static int get_dns_addr(struct in_addr *pdns_addr)
 
 #endif
 
+#define SLIRP_DNS_REFRESH_MS 10000u
+static u_int last_dns_refresh_ms;
+static int dns_refresh_initialized;
+
 #ifdef _WIN32
 void slirp_cleanup(void)
 {
@@ -131,12 +139,17 @@ void slirp_cleanup(void)
 }
 #endif
 
+#define SLIRP_DNS_REFRESH_MS 10000u
+static u_int last_dns_refresh_ms;
+static int dns_refresh_initialized;
+static void updtime(void);
+
 int slirp_init(void)
 {
     //    debug_init("/tmp/slirp.log", DEBUG_DEFAULT);
 
 	load_host_domains();
-    
+
 #ifdef _WIN32
     {
         WSADATA Data;
@@ -156,13 +169,33 @@ int slirp_init(void)
     /* set default addresses */
     inet_aton("127.0.0.1", &loopback_addr);
 
+    updtime();
     if (get_dns_addr(&dns_addr) < 0)
         return -1;
+    last_dns_refresh_ms = curtime;
+    dns_refresh_initialized = 1;
 
     inet_aton(CTL_SPECIAL, &special_addr);
 	alias_addr.s_addr = special_addr.s_addr | htonl(CTL_ALIAS);
 	getouraddr();
     return 0;
+}
+
+/* Rate-limited host DNS re-read (Benjamin Herrenschmidt, Snow acb229d380,
+ * technique only): re-read host DNS configuration at most once per
+ * SLIRP_DNS_REFRESH_MS so host network/VPN switches reach a running guest,
+ * keeping the previous valid address across transient empty/missing files. */
+struct in_addr slirp_get_dns_addr(void)
+{
+    if (!dns_refresh_initialized ||
+        (u_int)(curtime - last_dns_refresh_ms) >= SLIRP_DNS_REFRESH_MS) {
+        struct in_addr fresh;
+        last_dns_refresh_ms = curtime;
+        dns_refresh_initialized = 1;
+        if (get_dns_addr(&fresh) == 0)
+            dns_addr = fresh;
+    }
+    return dns_addr;
 }
 
 #define CONN_CANFSEND(so) (((so)->so_state & (SS_FCANTSENDMORE|SS_ISFCONNECTED)) == SS_ISFCONNECTED)
@@ -172,6 +205,7 @@ int slirp_init(void)
 /*
  * curtime kept to an accuracy of 1ms
  */
+
 #ifdef _WIN32
 static void updtime(void)
 {

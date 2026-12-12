@@ -98,6 +98,17 @@ host and is never in the repository. While SheepSSL is on, the bridge answers gu
 hellos with no SNI. A guest program with its own modern TLS (TLS 1.2 or later, or SNI), such as
 Classilla, is relayed unread to the real site, as if SheepSSL were off.
 
+**Port-443 interception and `10.0.2.x` loopback policy.** By design, when SheepSSL is on it
+intercepts **all** non-alias port-443 destinations, including LAN / RFC 1918 and link-local
+addresses (for example `192.168.1.1:443`). Because the bridge verifies upstream certificates against
+macOS system trust with no click-through bypass, LAN devices using self-signed or private-CA
+certificates are rejected unless macOS trusts their certificate or SheepSSL is turned off for that
+Mac. Conversely, slirp's `10.0.2.x` virtual addresses are never TLS-intercepted: every `10.0.2.x`
+address other than `10.0.2.3` (DNS) and `10.0.2.2:4430` (the SheepSSL CA page, and `10.0.2.2:515`
+when the PDF printer is active) connects directly to host loopback `127.0.0.1`, exposing host
+loopback services to the guest. (Policy and exposure review informed by Benjamin Herrenschmidt's
+Snow commits ``twvd/snow`` `85608d80e9` and `40068aa037`, design reference only.)
+
 **Logs.** `boot.log` names each decrypted request by method, site and first path segment only
 (`GET example.com /account/...`): no further path, no query and no headers.
 `NS_SHEEPSSL_LOG_URLS=1` logs full URLs and the CA page's User-Agent for local diagnosis.
@@ -116,8 +127,13 @@ turns HTML5 sectioning tags into `div`/`span`, picks one JPEG/PNG/GIF from `<pic
 and lazy-load attributes, and replaces inline SVG and `<video>` with text or a link. The output is
 pure ASCII: Latin-1 becomes named entities, except the fifteen Latin-1 characters Mac OS Roman has
 no glyph for (the browsers would draw them as `?`), which become ASCII (`½` -> `1/2`, `²` -> `^2`,
-`×` -> `x`, `þ` -> `th`, ...; the table is `latin1_fallback()`), and typographic punctuation
-becomes ASCII. It also adds a one-line "Simplified by SheepStation" banner. A page over 4 MiB, in
+`×` -> `x`, `þ` -> `th`, ...; the table is `latin1_fallback()`), and typographic punctuation becomes ASCII. URL-bearing attributes (`href`, `src`, `action`, `background`,
+`longdesc`, `usemap`, and chosen image candidate URLs) use a dedicated writer (`#80`) that
+percent-encodes non-ASCII characters (including non-ASCII character references) as UTF-8 `%XX` bytes
+across both the path and the query string (origin HTTPS servers expect UTF-8 IRIs, matching the
+banner's `View original` URL writer, and keeping the simplified page 7-bit ASCII and idempotent)
+while preserving existing `%XX` escapes untouched; page text and non-URL attributes keep entity and
+ASCII fallback encoding. It also adds a one-line "Simplified by SheepStation" banner. A page over 4 MiB, in
 an unsupported charset or nested beyond the tokenizer's counters is left for the caller to relay
 unchanged. `sheepssl_simplify.cpp` registers it as the bridge's second body transform, after the
 CSS escape and independent of it. It runs unless the per-Mac `sheepssl_simplify` pref (Mac
