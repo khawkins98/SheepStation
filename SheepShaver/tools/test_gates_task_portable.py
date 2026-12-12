@@ -2710,18 +2710,22 @@ class HostGateLock(unittest.TestCase):
 
     def tearDown(self):
         for proc in self.holders:
-            if proc.poll() is None:
+            if proc.stdin is not None:
+                # Let the fixture shell wait for its lock helper to exit before
+                # removing the root. Killing the shell first races helper cleanup.
+                if not proc.stdin.closed:
+                    proc.stdin.close()
+            elif proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=30)
             proc.stdout.close()
-            if proc.stdin is not None and not proc.stdin.closed:
-                proc.stdin.close()
         self.tmp.cleanup()
 
     def hold(self, seconds=60, tier="holder-tier", reason="holding for a unit"):
         """Start a runner that takes the lock and keeps it; return once it is held."""
-        proc = subprocess.Popen(["bash", "-c", ACQUIRE + f'sleep {seconds}', "fixture", str(GATES), tier, reason],
-                                env=lock_env(self.root), text=True,
+        script = ACQUIRE + 'read -r -t "$4" _ || true; gates_host_lock_release'
+        proc = subprocess.Popen(["bash", "-c", script, "fixture", str(GATES), tier, reason, str(seconds)],
+                                env=lock_env(self.root), text=True, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.holders.append(proc)
         line = proc.stdout.readline()
@@ -2779,9 +2783,10 @@ class HostGateLock(unittest.TestCase):
         # alive and requires no grant (`rc=`) in that window; then the waiter must report the
         # marker, which the holder writes only after release was requested. What this does NOT
         # cover: an early grant after the watch window closes but before the holder's flock child
-        # notices its parent exited (<= 1 s); other HostGateLock tests bound that interval.
+        # exits; other HostGateLock tests cover that release boundary.
         released = Path(self.tmp.name) / "released"
-        holder = subprocess.Popen(["bash", "-c", ACQUIRE + 'read -r _; touch "$4"', "fixture", str(GATES),
+        release = 'read -r _; touch "$4"; gates_host_lock_release'
+        holder = subprocess.Popen(["bash", "-c", ACQUIRE + release, "fixture", str(GATES),
                                    "holder-tier", "first in line", str(released)],
                                   env=lock_env(self.root), text=True, stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
