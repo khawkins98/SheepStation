@@ -53,7 +53,7 @@
  *
  *  BEHAVIOUR CHANGES against the [KDP+0x390] route (each closer to hardware; whether any
  *  occurs on a stock boot is measured by routed_differs= and fallback_*= in the exit
- *  summary, not yet recorded):
+ *  summary, zero differences and fallbacks on 19cebf4b):
  *    1. NS_M18_NK_KDP_LIVE=0 (the forge-KDP A/B switch) and any window before SDR1 is set
  *       no longer steer sc: the target comes from the NK's own SPRG3, not a KDP base.
  *    2. The slot is read as the raw physical (NATMEM) word, not through ReadMacInt32, so

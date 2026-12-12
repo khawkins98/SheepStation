@@ -10,6 +10,33 @@
   "interp": "do_interpret -- post-publish this serves the DR arena (0x68000000-0x68100000)"
  },
  "instruments": {
+  "ns_ppc_le_fetch_note": {
+   "unverified": "The source scanner also matches the file-scope extern declaration. Only the do_interpret call executes. The counter body lives in ppc-le-mode.inc outside the scanner.",
+   "lanes": [
+    "interp"
+   ],
+   "block_observers_gated": false,
+   "hosted_by": [],
+   "reviewed": true,
+   "sites": [
+    {
+     "lane": "interp",
+     "via": [],
+     "gated": false
+    }
+   ],
+   "note": "[PPC-LE] FETCH prints the first four events. The exit summary counts all such dispatches, including instructions that subsequently fault.",
+   "domain": {
+    "counts": "One successfully fetched LE instruction reaching interpreter dispatch before execution. Excludes failed fetches, BE instructions and the stop-model refusal.",
+    "granularity": [
+     "interpreted-instruction"
+    ],
+    "arming": {
+     "env": [],
+     "precondition": "NS_PPC_LE_MODEL=munge is selected at startup outside ppc-cpu.cpp. The interpreter checks MSR[LE] for each fetch."
+    }
+   }
+  },
   "ns_wp3_bridge_record": {
    "lanes": [],
    "block_observers_gated": null,
@@ -3361,6 +3388,7 @@
  },
  "_not_instruments_doc": "Symbols the discovery predicate flags as instrument-shaped that are NOT observers. Each needs a reason a future reader can check; a stale entry (symbol gone from the source) fails the audit, so this cannot rot into a bare allowlist. Symbols that the predicate does not flag at all need no entry -- that is derived, not allowed.",
  "not_instruments": {
+  "ns_ppc_le_fetch_stop": "Non-returning execution guard. Rejects an LE instruction before fetch under the default stop model to prevent executing the wrong word. No events are counted.",
   "ns_exc_rate_sample": "#3218 review NS_EXC_RATE_SAMPLE (default off) [EXC-RATE] sampler: at most once per host second, on the legacy-JIT 4096-C-dispatch cadence, it PRINTS the cumulative delivered dec/sc/program/ext totals (kept by the exception delivery path in every lane), ATA sectors written and the guest clock's nap/guest seconds. It observes no guest event itself and keeps no count of its own; every line carries running totals, so a missing line (interpreter-only lane, a stretch with no C dispatch) is a gap in sampling, never a zero.",
   "ns_dispatch_clock_note": "#2927 C4 stage 3b [DISPATCH-CLOCK] bookkeeping: once per 4096 C dispatches it records the host wall time between those checks. It reads no guest state and observes no guest event; it measures the dispatcher's own cadence.",
   "ns_dispatch_clock_report": "#2927 C4 stage 3b: prints the [DISPATCH-CLOCK] line (READY and exit) from ns_dispatch_clock_note's counters. Host cadence only, no guest observation, so its lane placement says nothing about a guest zero.",
