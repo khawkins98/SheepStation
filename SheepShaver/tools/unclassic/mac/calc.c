@@ -144,8 +144,10 @@ int main(void)
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();
     Rect r = {0, 0, calcHeight + 24, calcWidth + 8};
+    /* Leave room for both the title bar and the open Control Strip on
+     * the 640 by 480 product desktop. */
     OffsetRect(&r, (qd.screenBits.bounds.right - r.right) / 2,
-               24 + (qd.screenBits.bounds.bottom - r.bottom) / 2);
+               7 + (qd.screenBits.bounds.bottom - r.bottom) / 2);
     window = NewWindow(NULL, &r, (ConstStringPtr)"\pCalculator - Unclassic",
                        true, noGrowDocProc, (WindowPtr)-1, true, 0);
     if (!window) return 1;

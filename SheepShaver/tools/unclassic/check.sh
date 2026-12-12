@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-flags=(-Wall -Wextra -Werror -fsanitize=address,undefined)
+flags=(-Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined)
 clang++ -std=c++17 "${flags[@]}" test_bridge.cpp -o "$work/bridge"
 "$work/bridge"
 for unit in frame screen calc; do
@@ -14,4 +14,7 @@ for unit in frame screen calc; do
     "$work/$unit"
 done
 python3 test_supervisor.py
-(cd linux && go test ./... && GOOS=linux GOARCH=arm64 go vet ./...)
+(cd alpine && python3 -m unittest test_stage)
+for module in linux waylinux; do
+    (cd "$module" && go test ./... && GOOS=linux GOARCH=arm64 go vet ./...)
+done

@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import re
 import select
-import signal
 import subprocess as sp
 import sys
 import tarfile
@@ -175,13 +174,7 @@ def main():
     args = parser.parse_args()
     if args.out.exists() or args.out.is_symlink():
         parser.error("Choose an unused output path")
-    if os.environ.get("NS_BOOT_ADMITTED") not in {"shared", "exclusive"}:
-        lease = run.TOOLS / "ns-host-lease"
-        os.execv(lease, [lease, "shared", "--purpose", "Unclassic offline APK staging",
-                         "--", sys.executable, Path(__file__).resolve(), *sys.argv[1:]])
-    cancel = run.Cancellation()
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, cancel.request)
+    cancel = run.admission()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
         stage(args, Path(tmp), cancel)
