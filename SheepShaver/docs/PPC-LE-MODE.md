@@ -143,9 +143,21 @@ fetch ends the run before the instruction executes.
 - Mutation check: six mutants, each of which turned the lane red. They removed the fetch
   XOR, removed the data munge, treated a split as contiguous, removed the dispatcher
   diverts, removed the string alignment interrupt, and dropped the `lvx` half swap.
+- `make -C SheepShaver test-jit-ea-wrap` checks both policies. The synthetic
+  `le1_stswx` case in `lswx_xlate` deliberately invokes compiled code with LE set,
+  bypassing the dispatcher and instruction fetch. The runner uses `stop` to check
+  the original slow exit and untouched translated frame. On the G4 default, direct
+  invocation of that case (including via `NS_TEST_JIT_EA_WRAP=all`) must abort
+  with `le-data-access-without-le-fetch`. The runner verifies the exact fault.
 - Stock `MSR[LE]=0` behaviour: plain `make -C SheepShaver test-jit`.
 
 ## Guest measurement
+
+On 2026-12-12, `657c3919` ran Virtual PC 6.1 on `newworld-native-product-v0228`
+with `NS_PPC_LE_MODEL` unset (G4, 256 MiB, VM on, installed productivity disk).
+FreeDOS 1.2 booted from the floppy image. After declining installation, `ver`
+reported FreeCOM 0.84-pre2 and returned to the prompt. The run recorded 439,109
+foreign vector entries, including 39,553 data faults, and zero refusals.
 
 On 2026-12-12, `ea8e1934` ran Virtual PC 6.1 inside Mac OS 9.2.2
 (`newworld-native-product-v0228`, G4, 256 MiB, guest VM on, productivity disk

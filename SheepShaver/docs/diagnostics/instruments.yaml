@@ -12937,7 +12937,7 @@ records:
     receipt: "jit-test/run-xlate-fast-hit.py"
   - name: "NS_TEST_JIT_EA_WRAP"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
-    purpose: "Runs the [#3730](https://github.com/khawkins98/NewSheep/issues/3730) 32-bit guest EA wrap past 2^32 fixture under NS_TEST_HEX/NS_TEST_JIT (literal 1/all runs all cases, list enumerates cases, or a single case name runs that case). Covers loads, stores, update forms, byte-reversed/FP/lwarx/stwcx., lmw/stmw, lswi/stswi, lq under vm_shadow, coalesced sequences, CR0/NZCV preservation, XLATE aperture/paged/mixed routes with NATMEM low/high pages and a 0x400100000000 PROT_NONE guard wall, and interpreter flat parity."
+    purpose: "Use make test-jit-ea-wrap for both policies. Direct 1/all or lswx_xlate needs NS_PPC_LE_MODEL=stop for the legacy slow-exit assertions. The G4 default rejects the intentionally unfetched LE store. Runs the [#3730](https://github.com/khawkins98/NewSheep/issues/3730) 32-bit guest EA wrap past 2^32 fixture under NS_TEST_HEX/NS_TEST_JIT (literal 1/all runs all cases, list enumerates cases, or a single case name runs that case). Covers loads, stores, update forms, byte-reversed/FP/lwarx/stwcx., lmw/stmw, lswi/stswi, lq under vm_shadow, coalesced sequences, CR0/NZCV preservation, XLATE aperture/paged/mixed routes with NATMEM low/high pages and a 0x400100000000 PROT_NONE guard wall, and interpreter flat parity."
     default: "off"
     off_state: "absent-line"
     couples_behaviour: "true"
