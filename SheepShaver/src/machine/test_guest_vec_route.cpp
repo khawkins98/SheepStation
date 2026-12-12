@@ -61,8 +61,8 @@ void test_classify()
 	CHECK(classify_values(true, K, 0x00be0000u, 0x00bdc000u) == Realm::Foreign);
 	/* The window between VPC's mtsdr1 and its SPRG0 load: SPRG0 still the kernel's. */
 	CHECK(classify_values(true, K, 0x00be0000u, K) == Realm::Kernel);
-	/* Kernel SDR1 with a stray SPRG0: not positively foreign -> today's behaviour. */
-	CHECK(classify_values(true, K, kernel_sdr1, 0x00bdc000u) == Realm::Kernel);
+	/* Restoring SDR1 first leaves the foreign exception table active. */
+	CHECK(classify_values(true, K, kernel_sdr1, 0x00bdc000u) == Realm::Foreign);
 	/* Stock: both on the identity. */
 	CHECK(classify_values(true, K, kernel_sdr1, K) == Realm::Kernel);
 	/* An Init.s-order relocation (SPRG0 == the new SDR1's derived KDP) is the kernel's. */

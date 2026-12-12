@@ -19551,7 +19551,7 @@ static bool ns_test_instruction_mmu_write_sidecar(
  *   to r30 (the program's continuation).
  *   Identity: kernel KDP RAMBase+0xdfe000, kernel SDR1 RAMBase+0xe0001f. foreign: SDR1
  *   0x00be0000 and SPRG0 RAMBase+0x102000 (both off the identity: Foreign realm). kernel:
- *   SDR1/SPRG0 the kernel's (Kernel realm). badstub: foreign, with the 0x900 stub's lwz
+ *   SDR1/SPRG0 the kernel's (Kernel realm). badstub: foreign, with the DEC and sc stubs' lwz
  *   word altered. noslot: foreign, with [SPRG3+0x24] and [SPRG3+0x30] = 0.
  * Not a boot, not Virtual PC's code, and not evidence about real G4 timing. */
 static bool ns_test_guest_vectors_setup(sheepshaver_cpu *cpu, uint8 *test_ram,
@@ -19600,8 +19600,11 @@ static bool ns_test_guest_vectors_setup(sheepshaver_cpu *cpu, uint8 *test_ram,
 	};
 	for (unsigned i = 0; i < sizeof dispatcher / sizeof dispatcher[0]; ++i)
 		put(low + kDispatcher + 4u * i, dispatcher[i]);
-	if (m_bad)   /* the 0x900 stub's lwz now loads slot+4: a shape the checker must refuse */
-		put(low + kDec + 24u, ppc_encode::lwz(1, (int32_t)slot_offset(kDec) + 4, 1));
+	if (m_bad)   /* Either stub loading the next slot must be refused before dispatch. */
+		for (uint32 v : full_vecs)
+			if (v == kDec || v == kSc)
+				put(low + v + 24u, ppc_encode::lwz(1, (int32_t)slot_offset(v) + 4, 1));
+
 
 	const uint32 table = RAMBase + 0x00100000u, handlers = RAMBase + 0x00101000u;
 	static const uint32 all_vecs[] = { kDsi, kIsi, kExt, kProgram, kFpUnavail, kDec, kSc,

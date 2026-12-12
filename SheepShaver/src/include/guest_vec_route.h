@@ -23,12 +23,10 @@
  *  REALM (classify). FOREIGN iff ALL of:
  *    - the NanoKernel identity is in its default mode and established (kdp != 0);
  *    - SPRG0 != the identity KDP (the kernel's own pointer no longer names it);
- *    - the SDR1-derived KDP != the identity KDP (a foreign translation context is live:
- *      a kernel SDR1 with a stray SPRG0 stays Kernel, i.e. today's behaviour);
- *    - SPRG0 != the SDR1-derived KDP (that pair is an Init.s-order kernel relocation the
+ *    - SPRG0 != the nonzero SDR1-derived KDP (that pair is an Init.s-order kernel relocation the
  *      late reconciliation in nk_kdp_identity.h promotes, never a foreign realm).
  *  Everything else is KERNEL and keeps today's code byte-for-byte. Foreign therefore
- *  implies ns_nk_identity_route_kdp() == 0, i.e. only cases the kernel routes already
+ *  implies ns_nk_identity_route_kdp() == 0, i.e. only ISI/DSI cases the kernel routes already
  *  refused (RouteInvalid, fatal) change. The realm is decided from SPRG0/SDR1 BEFORE any
  *  route validation, never as "kernel authentication failed, so accept".
  *  NS_NK_KDP_FROM_SDR1=1 (identity escape) and a pre-identity boot are always Kernel.
@@ -96,7 +94,7 @@ inline Realm classify_values(bool identity_mode, uint32_t kdp, uint32_t sdr1, ui
 	if (!identity_mode || kdp == 0)
 		return Realm::Kernel;
 	const uint32_t derived = ns_nk_kdp_derive(sdr1);
-	if (sprg0 == kdp || derived == kdp || sprg0 == derived)
+	if (sprg0 == kdp || (derived != 0 && sprg0 == derived))
 		return Realm::Kernel;
 	return Realm::Foreign;
 }
@@ -298,11 +296,10 @@ struct State {
 	uint64_t routed[kVecIndexes];
 	uint64_t refused[kRefusals];
 	uint64_t foreign_escaped;     /* foreign-realm events left on today's path (gate off) */
-	uint64_t sc_foreign_sprg3;    /* foreign-realm sc kept on the [SPRG3+0x30] route */
 };
 inline State &state()
 {
-	static State s = { -1, false, NULL, {}, {}, 0, 0 };
+	static State s = { -1, false, NULL, {}, {}, 0 };
 	return s;
 }
 
@@ -321,8 +318,8 @@ inline void summary(FILE *out)
 	for (unsigned i = 1; i < kRefusals; ++i)
 		if (s.refused[i])
 			fprintf(out, " %s=%llu", refusal_name((Refusal)i), (unsigned long long)s.refused[i]);
-	fprintf(out, " foreign_escaped=%llu sc_foreign_sprg3=%llu\n",
-	        (unsigned long long)s.foreign_escaped, (unsigned long long)s.sc_foreign_sprg3);
+	fprintf(out, " foreign_escaped=%llu\n",
+	        (unsigned long long)s.foreign_escaped);
 }
 inline void summary_atexit(void) { summary(stderr); }
 
@@ -341,7 +338,7 @@ inline bool enabled(void)
 	s.gate = p == 0 ? 0 : 1;
 	if (!s.armed_printed) {
 		s.armed_printed = true;
-		fprintf(stderr, "[EXC-GUEST-VEC] ARMED gate=%s (foreign realm: SPRG0 and SDR1 both off "
+		fprintf(stderr, "[EXC-GUEST-VEC] ARMED gate=%s (foreign realm: SPRG0 outside "
 		        "the NanoKernel identity -> enter the physical vector; NS_EXC_GUEST_VECTORS=0 "
 		        "restores the NanoKernel routes); summary at exit\n", s.gate ? "on" : "off");
 		if (s.register_summary) s.register_summary();

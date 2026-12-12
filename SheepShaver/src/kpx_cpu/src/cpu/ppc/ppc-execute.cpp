@@ -13902,6 +13902,15 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 			const char *e = getenv("NS_EXC_SC");
 			return e && e[0] == 'l';  /* "legacy" prefix */
 		}();
+		/* A foreign sc belongs to the installed physical stub. Looking up
+		 * the kernel slot first would bypass validation of that stub and
+		 * pre-save the registers that the guest itself must save. */
+		if (__builtin_expect(guest_vector_foreign(), 0)) {
+			ExcEntryTable table = {};
+			table.syscall_entry = ns_guest_vec::kSc;
+			guest_vector_enter(ns_guest_vec::kSc, ExcEnter(pc(), regs().msr, EXC_SC, &table), "sc");
+			return;
+		}
 		/* NS_M18 S3-impl T4 (Operation NewSheep): under the master gate the real NK
 		 * SC vector (0x50314ac0, NK-published [KDP+0x390]) OWNS sc. Resolve it LIVE
 		 * (never the forged g_exc_entry_table.syscall_entry — that field is NULLED by
@@ -13923,35 +13932,6 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 			bool sc_via_sprg3 = false;
 			tnk = SheepExcSyscallRouteSprg3(pc(), regs().msr, sprg_reg(3), gpr(0), tnk,
 			                                &sc_via_sprg3);
-			/* Foreign supervisor realm (guest_vec_route.h): sc deliberately KEEPS the
-			 * [SPRG3+0x30] route above. It reproduces exactly what the verified 0xC00
-			 * stub leaves (SPRG1/2, r1 = handler, LR = 0xc24) without the physical
-			 * fetch, it writes no kernel data (SheepExcSyscallShim only counts), and it
-			 * is the route Virtual PC 6.1's 'AltR' calls were measured working on
-			 * (vpc14 B4); moving it to physical 0xC00 would put a measured-good path on
-			 * the newly exercised IR=0 low fetch at the same time. What it must not do
-			 * is fall back to the System table's [KDP+0x390] for a foreign context:
-			 * that is refused unless NS_EXC_SC_VIA_SPRG3=0 asked for the old route. */
-			if (__builtin_expect(guest_vector_foreign(), 0)) {
-				if (sc_via_sprg3) {
-					++ns_guest_vec::state().sc_foreign_sprg3;
-				} else {
-					static const bool sc_escaped = [] {
-						const char *e = getenv("NS_EXC_SC_VIA_SPRG3");
-						return e && !strcmp(e, "0");
-					}();
-					if (!sc_escaped) {
-						fprintf(stderr, "[EXC-GUEST-VEC] vec=0c00 realm=foreign pc=%08x "
-						        "msr=%08x sprg0=%08x sprg3=%08x stub=refused "
-						        "reason=sc-sprg3-unresolved lane=sc -- a foreign context is "
-						        "never handed to [KDP+0x390]; STOP\n", pc(), regs().msr,
-						        sprg_reg(0), sprg_reg(3));
-						ns_fatal_exit_dumps("guest-vector-sc");   /* incl. the summary */
-						fflush(stderr);
-						abort();
-					}
-				}
-			}
 			if (tnk.pc == EXC_PC_UNRESOLVED) {
 				fprintf(stderr, "[EXC-NK] FATAL: sc at pc=%08x but KDP+0x390 (NK SC "
 				        "vector) unresolved — the NK install has not run (pre-S2b "

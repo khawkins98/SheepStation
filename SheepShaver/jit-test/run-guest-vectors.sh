@@ -15,9 +15,7 @@
 #                  handler), SPRG1/SPRG2 = the interrupted r1/LR (saved by the GUEST
 #                  stub, not by us), SRR0/SRR1 architectural, handler MSR with
 #                  IR=DR=EE=0, and rfi returns to the program's continuation.
-#     sc           the foreign realm keeps the [SPRG3+0x30] route (counted as
-#                  sc_foreign_sprg3, routed stays 0); an unresolvable slot STOPs
-#                  instead of entering [KDP+0x390].
+#     sc           the physical 0xC00 stub enters [SPRG3+0x30] and saves the return PC.
 #     kernel       SPRG0/SDR1 on the identity: today's routes (capture stub), routed=0.
 #     escape       foreign + NS_EXC_GUEST_VECTORS=0: today's routes, foreign_escaped=1.
 #     badstub/noslot  the stub check refuses: a receipt and a fail-stop, no delivery.
@@ -172,22 +170,28 @@ for mode in interp jit; do
         "regs $name r20=00000001 r25=00000f20 r21=10004010 r22=00001032 r29=00000f20 r28=10101500 r27=10ffc000 r26=10004014 r2=00000000" \
         "summary_has $name routed=1 0f20=1"
 
-    # sc under the NK supervisor: the foreign realm keeps [SPRG3+0x30] (r1 = handler,
-    # LR = 0xc24 as the stub leaves them), counted, not routed physically.
+    # The installed stub must establish r1/LR and save the interrupted pair.
     name=sc.$mode
     run $name NS_MACHINE=newworld NS_EXC_BARE=1 NS_NW_DEC_PUBLISHED=0 NS_M18_NK_SUPERVISOR=1 \
         NS_M18_PAGED_MMU=0 NS_TEST_EXC_STUB=1 NS_TEST_MSR=0x00003000 "${J[@]}" \
         NS_TEST_GUEST_VECTORS=foreign NS_TEST_HEX="$SC_HEX"; rc=$?
     check $name 0 $rc \
         "regs $name r20=00000001 r25=00000c00 r21=10004014 r29=10101380 r28=00000c24 r27=10ffc000 r26=10004014" \
-        "summary_has $name routed=0 sc_foreign_sprg3=1"
+        "summary_has $name routed=1 0c00=1 refused=0"
 
     name=sc-noslot.$mode
     run $name NS_MACHINE=newworld NS_EXC_BARE=1 NS_NW_DEC_PUBLISHED=0 NS_M18_NK_SUPERVISOR=1 \
         NS_M18_PAGED_MMU=0 NS_TEST_EXC_STUB=1 NS_TEST_MSR=0x00003000 "${J[@]}" \
         NS_TEST_GUEST_VECTORS=noslot NS_TEST_HEX="$SC_HEX"; rc=$?
     check $name stop $rc \
-        "line $name 'stub=refused reason=sc-sprg3-unresolved lane=sc'"
+        "line $name 'stub=refused reason=slot-invalid at=10100030'"
+
+    name=sc-badstub.$mode
+    run $name NS_MACHINE=newworld NS_EXC_BARE=1 NS_NW_DEC_PUBLISHED=0 NS_M18_NK_SUPERVISOR=1 \
+        NS_M18_PAGED_MMU=0 NS_TEST_EXC_STUB=1 NS_TEST_MSR=0x00003000 "${J[@]}" \
+        NS_TEST_GUEST_VECTORS=badstub NS_TEST_HEX="$SC_HEX"; rc=$?
+    check $name stop $rc \
+        "line $name 'stub=refused reason=stub-mismatch at=00000c18'"
 
     # Kernel realm: the capture stub at 1000c000 (mfmsr r20; mfsrr0 r21; mfsrr1 r22; blr),
     # nothing routed, the guest vectors untouched.
@@ -216,7 +220,7 @@ for mode in interp jit; do
     run $name "${BASE[@]}" "${J[@]}" NS_TEST_GUEST_VECTORS=badstub NS_TEST_DEC_PENDING=1 NS_NW_DEC_PUBLISHED=1 \
         NS_TEST_MSR=0x00007072 NS_EXC_ENTRY=0x1000C000,0 NS_TEST_HEX="$EE_HEX"; rc=$?
     check $name stop $rc \
-        "line $name 'vec=0900 realm=foreign pc=1000401c msr=00009032 sprg0=10102000 sprg3=10100000 stub=refused reason=stub-mismatch at=00000918 got=80210028 want=80210024 lane=dec'" \
+        "line $name 'vec=0900 realm=foreign pc=1000401c msr=00009032 sprg0=10102000 sprg3=10100000 stub=refused reason=stub-mismatch at=00000918'" \
         "summary_has $name routed=0 refused=1 stub-mismatch=1"
 
     name=noslot.$mode

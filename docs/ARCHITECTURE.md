@@ -584,15 +584,17 @@ foreign context's own exception handling or world switch works. Receipts and lim
 **Foreign supervisor realm: physical vector entry** (`SheepShaver/src/include/guest_vec_route.h`,
 `NS_EXC_GUEST_VECTORS`, default on). Every exception route above enters a handler resolved from
 NanoKernel structures. When another supervisor owns the CPU (Virtual PC 6.1: its own SDR1, SPRG0
-and SPRG3 vector table), the realm is *foreign*: the identity is established and both SPRG0 and
-the SDR1-derived KDP are off it. That is decided before any NanoKernel route validation, so only
-events the kernel routes already refused change. In the foreign realm ISI, DSI, EXT, program,
+and SPRG3 vector table), SPRG0 differs from the established kernel identity. The
+realm is foreign even if SDR1 has already returned to its kernel value. A matching nonzero
+SDR1-derived KDP and SPRG0 still identify a kernel relocation. Classification precedes route
+validation. For ISI and DSI only previously refused contexts change. Foreign `sc` enters
+physical 0xC00 and the guest stub selects `[SPRG3+0x30]`. ISI, DSI, EXT, program,
 FP/AltiVec unavailable and DEC enter the physical vector with the architectural frame only, after
 checking that the page holds the measured NanoKernel stub (under Coherent Memory the stubs are
 resident in guest physical memory); the guest's stub then indexes its own `[SPRG3+slot]`. No SPRG,
 r1/LR or kernel-data write is made for the foreign context, a refused stub is a fail-stop and
 never a NanoKernel fallback, and lazy-FP/AltiVec gating cannot be disarmed by a foreign handler.
-`sc` keeps the measured `[SPRG3+0x30]` route. Stock boots must report `routed=0`. The LE model's
+Stock boots must report `routed=0`. The LE model's
 alignment interrupt (0x600) plugs in through `powerpc_cpu::guest_vector_route`. Harness-tested
 only (`make test-jit-guest-vectors`); no Virtual PC run yet. Receipts and limits:
 [`DIAGNOSTIC-INDEX.md`](../SheepShaver/docs/DIAGNOSTIC-INDEX.md).
