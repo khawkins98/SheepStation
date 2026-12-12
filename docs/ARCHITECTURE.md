@@ -567,7 +567,11 @@ An install in `Init.s` order (SDR1 first, SPRG0 after) is first seen as foreign 
 (*relocated-late*) once SPRG0 follows, checked at the next SDR1 write, the canonical ISI/DSI
 preflights and DEC delivery; consumers read the old KDP in between (named risk: S4's disk
 `krnl 0` was recorded as relocating KDP again). FlatPageList HLE and the WP3 trap/RFI seals act
-only in the kernel's own translation context; the eager `forge-kdp-edp` aperture, the upper-RAM
+only in the kernel's own translation context, while host-side reads of the S1a alias tail
+`[0x3000, 0x00c00000)` (through `vm.hpp`) and the direct host readers (RPC, ui_introspect,
+disk-repair) resolve through the kernel identity's page list when they run on a non-CPU thread or
+are those identified readers (CPU-thread accesses with no DR=1 scope keep the live map; host reads
+at or above `0x00c00000` still use the live map through `pml_live_consult_ea`); the eager `forge-kdp-edp` aperture, the upper-RAM
 fallback and the `fmc` census are not yet scoped to it. Restart clears the identity; snapshot
 restore re-establishes it from the published live KDP, letting the restored SPRG0 decide when that
 and the restored SDR1 disagree. `NS_NK_KDP_FROM_SDR1=1` restores the old per-read derivation for

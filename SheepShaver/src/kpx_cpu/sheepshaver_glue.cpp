@@ -17787,6 +17787,132 @@ static void ns_test_native_vector_write_sidecar(
 	fclose(out);
 }
 
+/* NS_TEST_FOREIGN_LOWFETCH=fetch|host-read|handler|cpu-scope0|nonresident (opcode
+ * harness only, single
+ * mode; jit-test/run-host-tail-foreign.sh).  Reproduces the Virtual PC 6.1 state
+ * behind host-access-to-alias-tail without a guest: S1a armed, XLATE armed with
+ * the static low end at 0x3000 (Coherent VM-on), the NanoKernel identity at
+ * kernel SDR1 RAMBase+0x00e0001f / KDP RAMBase+0x00dfe000 == SPRG0, and the LIVE
+ * SDR1 a foreign 0x00be0000.  A Mac OS FlatPageList in test RAM maps logical page
+ * 0x00800000 to frame RAMBase+0x00b00000; physical 0x00800000 holds IR=0 code
+ * (`addi r5,r5,1; blr`) and physical 0x00800abc a different word than the logical
+ * frame, so the two answers are distinguishable.
+ *   fetch      the vector bctrl's to physical 0x00800000 with IR=0: the raw
+ *              interpreter fetch must read physical memory without touching the
+ *              host alias tail (the pre-fix discarded read fail-stopped).
+ *   host-read  then ReadMacInt32(0x00800abc) on a separate (non-CPU) pthread must
+ *              resolve through the kernel identity's page list (logical frame).
+ *   handler    the identified-reader entry inside a DR=1 HLE scope must keep the
+ *              live (foreign) behaviour and refuse; outside it, resolve.
+ *   cpu-scope0 ReadMacInt32 on a thread classified as the CPU thread with no DR=1
+ *              scope (ns_xlate_test_cpu_thread_override) must keep the live map,
+ *              i.e. still fail-stop host-access-to-alias-tail.
+ *   nonresident a host-thread read of a page the kernel list marks non-resident
+ *              must resolve -1 and fail-stop as before.
+ * Restores every global it sets.  Not a boot and not Virtual PC's own code. */
+extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa);
+extern "C" thread_local int ns_xlate_test_cpu_thread_override;
+/* Host-thread reader for the fixture below: no CPU state, only ReadMacInt32. */
+struct NsTestForeignHostRead { uint32 ea, word; };
+static void *ns_test_foreign_host_read_thread(void *arg)
+{
+	NsTestForeignHostRead *h = static_cast<NsTestForeignHostRead *>(arg);
+	h->word = ReadMacInt32(h->ea);
+	return NULL;
+}
+static bool ns_test_foreign_lowfetch_run(sheepshaver_cpu *cpu, uint8 *test_ram,
+                                         size_t test_ram_size, uint32 test_addr)
+{
+	const char *mode = getenv("NS_TEST_FOREIGN_LOWFETCH");
+	const bool m_fetch = !strcmp(mode, "fetch"), m_host = !strcmp(mode, "host-read"),
+	           m_handler = !strcmp(mode, "handler"), m_cpu0 = !strcmp(mode, "cpu-scope0"),
+	           m_nonres = !strcmp(mode, "nonresident");
+	if (s_in_batch || !(m_fetch || m_host || m_handler || m_cpu0 || m_nonres) || test_ram_size != NS_TEST_RAM_SIZE ||
+	    RAMBase != 0x10000000u) {
+		fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT mode=%s (single mode; fetch|host-read|"
+		        "handler|cpu-scope0|nonresident; harness RAM at 0x10000000)\n", mode);
+		return false;
+	}
+#if REAL_ADDRESSING
+	fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT requires disjoint low/direct mappings\n");
+	return false;
+#else
+	uint8 *low = static_cast<uint8 *>(mmap(Mac2HostAddr(0), NS_TEST_DATA_MMU_LOW_SIZE,
+		PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+	if (low == MAP_FAILED || low != Mac2HostAddr(0)) {
+		fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT low-map errno=%s\n", strerror(errno));
+		return false;
+	}
+	memset(low, 0, NS_TEST_DATA_MMU_LOW_SIZE);
+	const uint32 kernel_sdr1 = RAMBase + 0x00e0001fu, kdp = RAMBase + 0x00dfe000u;
+	const uint32 foreign_sdr1 = 0x00be0000u, flat = RAMBase + 0x00a00000u;
+	const uint32 frame = RAMBase + 0x00b00000u, ea = 0x00800abcu;
+	ns_test_data_mmu_store_be32(test_ram + (kdp + 0x6a8u - RAMBase), 0x1000u);
+	ns_test_data_mmu_store_be32(test_ram + (kdp + 0x6b0u - RAMBase), flat);
+	ns_test_data_mmu_store_be32(test_ram + (flat - RAMBase) + (ea >> 12) * 4u, frame | 1u);
+	ns_test_data_mmu_store_be32(test_ram + (frame - RAMBase) + (ea & 0xfffu), 0xc0defaceu);
+	ns_test_data_mmu_store_be32(low + ea, 0xbadbadbau);
+	ns_test_data_mmu_store_be32(low + 0x00800000u, 0x38a50001u);   /* addi r5,r5,1 */
+	ns_test_data_mmu_store_be32(low + 0x00800004u, 0x4e800020u);   /* blr */
+
+	cpu->configure_data_mmu_for_test(0u, foreign_sdr1, 16u, 0u, kdp, kdp + 0x360u);
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	ns_nk_identity_seed(id, kdp, foreign_sdr1, kdp, NS_NK_ID_SRC_FIXTURE);
+	id.kernel_sdr1 = kernel_sdr1;
+	pml_live_reset();
+	pml_live_notify_sdr1(foreign_sdr1);
+	pml_live_notify_msr(0u);
+	const uint32 saved_s1 = ns_s1_low_armed, saved_xl = ns_xlate_armed,
+	             saved_low_end = ns_xlate_static_low_end;
+	ns_s1_low_armed = 1u;
+	ns_xlate_armed = 1u;
+	ns_xlate_static_low_end = 0x00003000u;
+	fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH mode=%s live_sdr1=%08x kernel_sdr1=%08x "
+	        "identity_kdp=%08x kernel_context=%u s1=1 xlate=1 static_low_end=00003000\n", mode,
+	        foreign_sdr1, kernel_sdr1, kdp, ns_nk_identity_kernel_context(foreign_sdr1) ? 1u : 0u);
+	fflush(stderr);
+
+	cpu->execute(test_addr);
+	int handler_r = 2, outside_r = 2;
+	uint32 handler_pa = 0, outside_pa = 0, host_word = 0;
+	if (m_host || m_nonres) {
+		/* A genuine non-CPU thread, as the Ticks/[APP] pollers are. */
+		NsTestForeignHostRead h = { m_nonres ? 0x00801abcu : ea, 0 };
+		pthread_t t;
+		if (pthread_create(&t, NULL, ns_test_foreign_host_read_thread, &h) != 0 ||
+		    pthread_join(t, NULL) != 0) {
+			fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT pthread\n");
+			return false;
+		}
+		host_word = h.word;
+	}
+	if (m_cpu0) {
+		ns_xlate_test_cpu_thread_override = 1;
+		host_word = ReadMacInt32(ea);   /* expected: live map -> fail-stop */
+		ns_xlate_test_cpu_thread_override = 0;
+	}
+	if (m_handler) {
+		const uint32 token = ns_xlate_hle_scope_enter(0x00000010u);   /* DR=1 trap */
+		handler_r = ns_xlate_host_thread_pa(ea, &handler_pa);
+		ns_xlate_hle_scope_leave(token);
+		outside_r = ns_xlate_host_thread_pa(ea, &outside_pa);
+	}
+	fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH RESULT mode=%s gpr5=%08x pc=%08x host_word=%08x "
+	        "handler_resolve=%d handler_pa=%08x outside_resolve=%d outside_pa=%08x\n", mode,
+	        (unsigned)cpu->get_register(powerpc_registers::GPR(5)).i, cpu->ns_guest_pc_ppc(),
+	        host_word, handler_r, handler_pa, outside_r, outside_pa);
+	fflush(stderr);
+
+	ns_xlate_static_low_end = saved_low_end;
+	ns_xlate_armed = saved_xl;
+	ns_s1_low_armed = saved_s1;
+	ns_nk_identity_reset_boot(id);
+	pml_live_reset();
+	munmap(low, NS_TEST_DATA_MMU_LOW_SIZE);
+	return true;
+#endif
+}
+
 /* #1070: process-isolated instruction-MMU adoption fixture. It deliberately
  * uses a different lexical authority from the data lane: source words, low
  * geometry, table/vector/prefix, CPU state and feature polarity are all
@@ -21663,6 +21789,11 @@ have_ram:
 		(void)ns_test_data_mmu_write_sidecar(
 			data_mmu_fixture, cpu, low_word, direct_word,
 			pte0, pte1, handler_save, handler_count);
+		goto regdump;
+	}
+	if (ns_test_data_mmu_env_present("NS_TEST_FOREIGN_LOWFETCH")) {
+		if (!ns_test_foreign_lowfetch_run(cpu, test_ram, test_ram_size, test_addr))
+			return true;
 		goto regdump;
 	}
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)

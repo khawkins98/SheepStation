@@ -48,12 +48,33 @@ class NkKdpIdentityWiring(unittest.TestCase):
 
     def test_hle_flat_page_list_refuses_foreign_context(self):
         for sig, use in (
-            ("static guest_tlb_page_list_status_t ns_xlate_page_list_cb(", "vm_phys_read_memory_4(kdp + 0x6a8u)"),
+            ("static guest_tlb_page_list_status_t ns_xlate_page_list_cb(", "return ns_xlate_page_list_decode(sdr1,"),
             ("static bool ns_xlate_flat_page_list_info_cb(", "ns_nk_live_kdp_base(sdr1)"),
         ):
             fn = body(EXECUTE, sig)
             self.assertBefore(fn, "if (!ns_nk_identity_kernel_context(sdr1)) {", use)
             self.assertIn("ns_xlate_hle_foreign_refusal_note(", fn)
+
+    def test_host_resolution_is_thread_classified(self):
+        cls = body(EXECUTE, "static NsXlHostClass ns_xlate_host_classify(bool identified_reader)")
+        self.assertBefore(cls, "ns_nk_identity_kernel_context(live)", "ns_cpu_execution_tls_active()")
+        self.assertIn("return identified_reader ? NS_XL_HOST_CPU_READER : NS_XL_HOST_CPU_SCOPE0;", cls)
+        fn = body(EXECUTE, "static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identified_reader)\n{")
+        self.assertIn("if (c == NS_XL_HOST_THREAD || c == NS_XL_HOST_CPU_READER) {", fn)
+        self.assertIn("const NsNkKdpIdentity id = ns_nk_kdp_identity_state();", fn)
+        self.assertBefore(fn, "ns_xlate_page_list_decode(id.kernel_sdr1, id.kdp, ea,", "paged_mmu_translate(")
+        self.assertIn("ns_xlate_host_live_note(c, ea);", fn)
+        tail = body(EXECUTE, 'extern "C" uint32_t ns_xlate_host_tail(uint32_t addr, void *caller)')
+        self.assertIn("ns_xlate_resolve_mac_logical(addr, &pa, false)", tail)
+        direct = body(EXECUTE, 'extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)\n{')
+        self.assertIn("ns_xlate_resolve_mac_logical(ea, pa, true)", direct)
+
+    def test_s1_low_raw_fetch_has_no_discarded_host_read(self):
+        cpu = (SRC / "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp").read_text()
+        guard = ("if (__builtin_expect(ns_s1_low_armed != 0, 0) && (uint32)pc() < s1::LOW_END)\n"
+                 "\t\t\t\topcode = ns_s1_fetch_word((uint32)pc(), (uint32)regs().msr);\n"
+                 "\t\t\telse\n\t\t\t\topcode = vm_read_memory_4(pc());")
+        self.assertIn(guard, cpu)
 
     def test_wp3_seals_are_kernel_context_only(self):
         trap = body(GLUE, "static void ns_wp3_trap_latch_after_slow(uint32 sdr1, uint32 resolved_entry)\n{")
