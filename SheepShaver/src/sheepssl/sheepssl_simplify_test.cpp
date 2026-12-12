@@ -11,6 +11,7 @@
 #include "sheepssl_css.h"
 #include "sheepssl_html.h"
 #include "sheepssl_http.h"
+#include "sheepssl_image.h"
 #include "sheepssl_simplify.h"
 
 #include <cstdio>
@@ -316,12 +317,18 @@ static void test_independence()
         CHECK(t.size() == 1 && t[0] == &css_escape_transform());
     }
     {
+        // The WebP/AVIF converter (#47 slice 5) rides on the simplifier's
+        // switch, last, wherever ImageIO decodes both formats.
         const auto t = bridge_transforms(false, true);
-        CHECK(t.size() == 1 && t[0] == &html_simplify_transform());
+        const size_t img = images_convertible() ? 1 : 0;
+        CHECK(t.size() == 1 + img && t[0] == &html_simplify_transform());
+        CHECK(!img || t.back() == &image_convert_transform());
     }
     {
         const auto t = bridge_transforms(true, true);
-        CHECK(t.size() == 2 && t[0] == &css_escape_transform() && t[1] == &html_simplify_transform());
+        const size_t img = images_convertible() ? 1 : 0;
+        CHECK(t.size() == 2 + img && t[0] == &css_escape_transform() && t[1] == &html_simplify_transform());
+        CHECK(!img || t.back() == &image_convert_transform());
     }
     const std::string css = "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 21\r\n\r\n"
                             "#a{font-family:\"\xE3\x83\x92\"}";

@@ -56,8 +56,9 @@
 //      with src as the 1x candidate when srcset has no width descriptors;
 //      data-src/data-lazy-src/data-original replace an empty or data: src;
 //      an <img> left with no classic or unknown-format URL (SVG, WebP, AVIF,
-//      data:, a "/svg/" renderer path) becomes its alt text (WebP/AVIF
-//      transcoding is a later slice); <video>/<audio> become a link to their
+//      data:, a "/svg/" renderer path) becomes its alt text, unless
+//      opts.images_convertible (below) lets it keep a WebP/AVIF candidate;
+//      <video>/<audio> become a link to their
 //      first source; inline <svg> becomes its <title> text (else its
 //      aria-label, else nothing) and <math> is dropped; self-closing "/>"
 //      is dropped because every kept tag is re-serialized. A DOCTYPE becomes
@@ -164,6 +165,17 @@ struct SimplifyOptions {
     // to the caller (the bridge never re-simplifies its own output);
     // nothing in the page can suppress the banner.
     bool banner = true;
+    // The bridge converts WebP and AVIF responses to JPEG/PNG (#47 slice 5,
+    // sheepssl_image.h), so an <img> left with no classic or unknown-format
+    // candidate keeps a WebP/AVIF one (html_pick_convertible: the img's
+    // srcset when it has width descriptors, else its src, else its srcset,
+    // else a <picture> <source> typed image/webp or image/avif) instead of
+    // becoming its alt text. A classic or unknown candidate still wins
+    // whenever one exists, so with this on an image is never worse than
+    // with it off. SVG and data: are never kept (no rasteriser). Only the
+    // caller knows whether conversion runs: the bridge sets this exactly
+    // when it registers the image transform (bridge_transforms).
+    bool images_convertible = false;
 };
 
 struct SimplifyStats {
@@ -200,6 +212,20 @@ int html_image_rank(const std::string &url);
 // than max_width, else the narrowest; x-descriptors prefer 1x, then the
 // smallest. Returns "" when no candidate is usable; rank_out gets its rank.
 std::string html_pick_srcset(const std::string &srcset, unsigned max_width, int *rank_out = nullptr);
+
+// A WebP or AVIF URL the bridge's image transform can convert: a .webp or
+// .avif extension, or an fm=/format=/f= webp|avif query (html_image_rank's
+// own spellings). Never data:. The format is only a hint: the transform
+// decides by the response's Content-Type and bytes.
+bool html_image_convertible(const std::string &url);
+
+// The srcset candidate to keep when only convertible ones exist (see
+// SimplifyOptions::images_convertible): among the candidates for which
+// html_image_convertible() holds (with any_format, for a <source> whose type
+// already says image/webp or image/avif, also those html_image_rank() does
+// not rule out), the widest w-descriptor no wider than max_width, else the
+// narrowest, as html_pick_srcset. "" when none.
+std::string html_pick_convertible(const std::string &srcset, unsigned max_width, bool any_format = false);
 
 // Simplifies body. Returns true with out and out_content_type set; false with
 // why set ("too-large", "output-too-large", "utf-16-bom", "charset",

@@ -823,3 +823,99 @@ def test_find_link_reads_blue_text_on_the_banner_only():
     assert lane.find_link(img, (0, 0, 200, 30)) is None       # no banner row in the box
     plain = PILImage.new("RGB", (50, 50), (255, 255, 0))
     assert lane.find_link(plain, (0, 0, 50, 50)) is None
+
+
+# ---------------------------------------------------------------- #47 slice 5: images arm
+
+IMAGES = fx.images_path(NAMES)
+IMAGES_TITLE = "Netscape: " + fx.images_title(NAMES)
+
+
+def _images_log(cid=6, page_event=None, image_events=None):
+    page_event = page_event or ("html_simplify=rewritten framing=length bytes_in=400 bytes_out=500 scripts=0 "
+                                "renamed=0 images=0 images_to_alt=0 entities=0 fallbacks=0 unknown=0 link=1")
+    image_events = image_events if image_events is not None else [
+        "image_convert=rewritten framing=length bytes_in=90 bytes_out=1200 from=webp to=jpeg in=160x120 "
+        "out=160x120 frames=1",
+        "image_convert=rewritten framing=length bytes_in=80 bytes_out=1100 from=webp to=jpeg in=200x100 "
+        "out=200x100 frames=1",
+        "image_convert=rewritten framing=length bytes_in=70 bytes_out=900 from=webp to=png in=120x80 "
+        "out=120x80 frames=1",
+    ]
+    return positive_lines(cid=cid) + [f"[SHEEPSSL] conn={cid} {e}" for e in [page_event, *image_events]]
+
+
+FIXTURE_IMAGES = [{"event": "request", "host": OK, "path": IMAGES, "status": 200, "response_sent": True}] + [
+    {"event": "request", "host": OK, "path": f"{SEG}/img/{n}", "status": 200, "response_sent": True}
+    for n in fx.IMAGES]
+DRAWN = {"a.webp": 160 * 120, "b": 200 * 100, "c.webp": 0}
+
+
+def test_images_arm_needs_conversion_and_drawn_pixels():
+    def score(text, before=(), title=IMAGES_TITLE, rows=FIXTURE_IMAGES, pixels=DRAWN, scale=1.0):
+        return sx.score_images(sx.parse(text), host=OK, path=IMAGES, title=title,
+                               expected_title=fx.images_title(NAMES), fixture_rows=rows, conns_before=before,
+                               pixels=pixels, images=lane.images_expectation(scale))
+    good = log(*_images_log())
+    arm = score(good)
+    assert arm.status == sx.VERIFIED and "c.webp:converted/0px" in arm.detail   # PNG alpha: reported only
+    assert score(good, before=[[1, 6]]).status == sx.UNMEASURED                  # an earlier arm's conn
+    assert score(log(*_images_log(image_events=[]))).status == sx.FAIL           # relayed as WebP
+    one = _images_log(image_events=["image_convert=rewritten framing=length from=webp to=jpeg in=160x120 out=1x1",
+                                    "image_convert=skipped reason=truncated framing=length bytes=80"])
+    assert score(log(*one)).status == sx.FAIL                                    # b not converted
+    alt = ("html_simplify=rewritten framing=length scripts=0 renamed=0 images=0 images_to_alt=2 entities=0 "
+           "fallbacks=0 unknown=0 link=1")
+    assert score(log(*_images_log(page_event=alt))).status == sx.FAIL           # alt text, not images
+    assert score(log(*_images_log(page_event="html_simplify=skipped reason=charset"))).status == sx.FAIL
+    assert score(good, pixels={"a.webp": 160 * 120, "b": 10, "c.webp": 0}).status == sx.FAIL   # not drawn
+    assert score(good, pixels={"a.webp": 160 * 120, "b": 200 * 100}, scale=2.0).status == sx.FAIL
+    assert score(good, pixels={"a.webp": 4 * 160 * 120, "b": 4 * 200 * 100}, scale=2.0).status == sx.VERIFIED
+    assert score(good, pixels=None).status == sx.UNMEASURED
+    assert score(good, rows=FIXTURE_IMAGES[:1]).status == sx.FAIL
+    assert score(good, title="Netscape: other").status == sx.UNMEASURED
+
+
+def test_images_arm_planned_with_the_simplifier_only():
+    assert ("images", "local", True) in lane.plan_arms("on", "off", "on")
+    assert "images" not in {n for n, _s, _r in lane.plan_arms("on", "off", "off")}
+    assert "images" not in {n for n, _s, _r in lane.plan_arms("off", "off", "on")}
+    want = lane.images_expectation(1.0)
+    assert want["a.webp"] == {"in": "160x120", "to": "jpeg", "expected_px": 19200, "required": True}
+    assert want["c.webp"]["to"] == "png" and not want["c.webp"]["required"]
+
+
+def test_images_fixture_serves_webp_pages_and_images(pki):
+    from io import BytesIO
+
+    from PIL import Image as PILImage
+    with fx.TlsFixture(NAMES, pki, port=0, addresses=("127.0.0.1",)) as srv:
+        page = _get(srv.port, OK, IMAGES, pki.ca_pem)
+        imgs = {n: _get(srv.port, OK, f"{SEG}/img/{n}", pki.ca_pem) for n in fx.IMAGES}
+        other = _get(srv.port, OK, f"{SEG}/img/zz.webp", pki.ca_pem)
+    head, _, body = page.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.0 200") and body == fx.images_page(NAMES)
+    text = body.decode("ascii")
+    assert f'src="{SEG}/img/a.webp"' in text and f'src="{SEG}/img/b"' in text and ".jpg" not in text
+    for n, reply in imgs.items():
+        head, _, body = reply.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.0 200") and b"Content-Type: image/webp" in head
+        (w, h), colour, alpha = fx.IMAGES[n]
+        with PILImage.open(BytesIO(body)) as im:
+            assert im.format == "WEBP" and im.size == (w, h)
+            assert im.convert("RGBA").getpixel((w - 1, h - 1)) == colour + (255,)
+            assert im.convert("RGBA").getpixel((0, 0))[3] == (0 if alpha else 255)
+    assert other.startswith(b"HTTP/1.0 404")
+
+
+def test_count_image_pixels(tmp_path):
+    from PIL import Image as PILImage
+    img = PILImage.new("RGB", (100, 50), (255, 255, 255))
+    for x in range(10):
+        for y in range(10):
+            img.putpixel((x, y), (250, 20, 245))      # magenta after JPEG
+            img.putpixel((x + 20, y), (10, 240, 250))  # cyan
+            img.putpixel((x + 40, y), (5, 150, 10))    # green
+            img.putpixel((x + 60, y), (128, 128, 128))  # neither
+    img.save(tmp_path / "w.png")
+    assert lane.count_image_pixels(tmp_path / "w.png") == {"a.webp": 100, "b": 100, "c.webp": 100}

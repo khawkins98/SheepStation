@@ -358,6 +358,91 @@ static void test_images()
     CHECK(nb("<p>a<video src=v.mp4>never closed") == "<p>a<a href=\"v.mp4\">[Video]</a>");
 }
 
+// #47 slice 5: with SimplifyOptions::images_convertible (the bridge converts
+// WebP/AVIF responses), a WebP/AVIF-only <img> keeps a URL instead of
+// becoming its alt text; classic and unknown candidates still win.
+static std::string nbc(const std::string &body, bool convertible = true)
+{
+    SimplifyOptions o;
+    o.banner = false;
+    o.images_convertible = convertible;
+    std::string out, type, why;
+    if (!simplify_html(body, "", o, out, type, why)) return "<<NOT SIMPLIFIED: " + why + ">>";
+    return out;
+}
+
+static void test_convertible_images()
+{
+    g_ctx = "convertible-images";
+    CHECK(html_image_convertible("/a/b.webp"));
+    CHECK(html_image_convertible("/a/B.AVIF?x=1"));
+    CHECK(html_image_convertible("/img?id=1&fm=webp"));
+    CHECK(html_image_convertible("/img.php?format=avif"));
+    CHECK(html_image_convertible("/i?f=webp"));
+    CHECK(!html_image_convertible("/a/b.svg"));
+    CHECK(!html_image_convertible("/a/b.svg?fm=webp")); // the extension says SVG
+    CHECK(!html_image_convertible("/a/b.jpg?fm=webp"));
+    CHECK(!html_image_convertible("/a/b.heic"));
+    CHECK(!html_image_convertible("/a/b.jxl"));
+    CHECK(!html_image_convertible("/media/math/render/svg/3f1e?fm=webp"));
+    CHECK(!html_image_convertible("data:image/webp;base64,UklGRg=="));
+    CHECK(!html_image_convertible("/img/1234"));
+    CHECK(!html_image_convertible(""));
+    CHECK(html_pick_convertible("a-400.webp 400w, a-800.webp 800w, a-1600.webp 1600w", 800) == "a-800.webp");
+    CHECK(html_pick_convertible("a-1600.webp 1600w, a-1200.avif 1200w", 800) == "a-1200.avif"); // narrowest
+    CHECK(html_pick_convertible("a.svg 400w, b.webp 900w", 800) == "b.webp");
+    CHECK(html_pick_convertible("a.webp 2x, b.webp 1x", 800) == "b.webp");
+    CHECK(html_pick_convertible("a.svg, data:x", 800).empty());
+    CHECK(html_pick_convertible("/cdn/x?id=1 400w", 800).empty());
+    CHECK(html_pick_convertible("/cdn/x?id=1 400w", 800, true) == "/cdn/x?id=1");
+    CHECK(html_pick_convertible("a.svg 400w", 800, true).empty());
+
+    // Off (the default, and every pre-slice-5 caller): unchanged.
+    CHECK(nbc("<p><img src=x.webp alt=X>!", false) == "<p>X!");
+    // On: a WebP/AVIF-only image keeps its URL and attributes.
+    CHECK(nbc("<p><img src=x.webp alt=X>!") == "<p><img src=\"x.webp\" alt=\"X\">!");
+    CHECK(nbc("<img src=\"/p/hero.AVIF\" width=10>") == "<img src=\"/p/hero.AVIF\" width=\"10\">");
+    CHECK(nbc("<img src=\"/i?id=1&amp;fm=webp\">") == "<img src=\"/i?id=1&amp;fm=webp\">");
+    // srcset with widths: the width rule picks among the convertible ones.
+    CHECK(nbc("<img src=s.webp srcset=\"a-400.webp 400w, a-800.webp 800w, a-2000.webp 2000w\" alt=A>") ==
+          "<img src=\"a-800.webp\" alt=\"A\">");
+    // srcset without widths: src is the 1x candidate.
+    CHECK(nbc("<img src=s.webp srcset=\"s2.webp 2x\">") == "<img src=\"s.webp\">");
+    CHECK(nbc("<img src=\"data:image/gif;base64,R0\" srcset=\"s2.webp 2x\">") == "<img src=\"s2.webp\">");
+    // lazy-load sources are restored first, as without the option.
+    CHECK(nbc("<img src=\"data:x\" data-src=\"/lazy.webp\" alt=L>") == "<img src=\"/lazy.webp\" alt=\"L\">");
+    // classic and unknown candidates still win.
+    CHECK(nbc("<img src=x.jpg srcset=\"x2.webp 2x\">") == "<img src=\"x.jpg\">");
+    CHECK(nbc("<img src=x.webp srcset=\"/cdn/x?id=1 400w\">") == "<img src=\"/cdn/x?id=1\">");
+    CHECK(nbc("<picture><source type=image/webp srcset=a.webp><img src=a.jpg alt=P></picture>") ==
+          "<img src=\"a.jpg\" alt=\"P\">");
+    // picture: the img's own WebP first, then a WebP/AVIF-typed or untyped source.
+    CHECK(nbc("<picture><source type=image/avif srcset=a.avif><img src=a.webp alt=P></picture>") ==
+          "<img src=\"a.webp\" alt=\"P\">");
+    CHECK(nbc("<picture><source type=image/avif srcset=\"/cdn/a?id=2\"><img src=\"data:x\" alt=P></picture>") ==
+          "<img src=\"/cdn/a?id=2\" alt=\"P\">");
+    CHECK(nbc("<picture><source type=image/svg+xml srcset=\"/cdn/a?id=3\"><source srcset=b.webp>"
+              "<img src=\"data:x\" alt=P></picture>") == "<img src=\"b.webp\" alt=\"P\">");
+    // a <source> typed as anything but WebP/AVIF is not taken for one
+    CHECK(nbc("<picture><source type=image/svg+xml srcset=s.webp><img src=\"data:x\" alt=P></picture>") == "P");
+    // SVG and data: are still never kept.
+    CHECK(nbc("<p><img src=logo.svg alt=Logo>!") == "<p>Logo!");
+    CHECK(nbc("<p><img src=\"data:image/webp;base64,UklGRg==\" alt=D>!") == "<p>D!");
+    CHECK(nbc("<p><img src=\"/media/math/render/svg/3f1e\" alt=M>!") == "<p>M!");
+    SimplifyStats st;
+    SimplifyOptions o;
+    o.images_convertible = true;
+    std::string out, type, why;
+    CHECK(simplify_html("<img src=a.webp><img src=b.svg alt=B>", "", o, out, type, why, st));
+    CHECK(st.images_to_alt == 1);
+    // Stable on a second pass, like every other rule.
+    for (const char *in : {"<picture><source type=image/avif srcset=\"/cdn/a?id=2\"><img src=\"data:x\" alt=P></picture>",
+                           "<img src=s.webp srcset=\"a-400.webp 400w, a-800.webp 800w\" alt=\"&eacute;\">"}) {
+        const std::string once = nbc(in);
+        CHECK(nbc(once) == once);
+    }
+}
+
 static void test_svg()
 {
     g_ctx = "svg";
@@ -862,6 +947,7 @@ int main(int argc, char **argv)
     test_strip();
     test_html5();
     test_images();
+    test_convertible_images();
     test_svg();
     test_raw_text();
     test_banner();

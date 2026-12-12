@@ -2,6 +2,7 @@
 #include "sheepssl_simplify.h"
 #include "sheepssl_css.h"
 #include "sheepssl_html.h"
+#include "sheepssl_image.h"
 #include "sheepssl_policy.h"
 
 #include <cctype>
@@ -200,6 +201,9 @@ public:
         // feeds its own output back in, so every page gets its banner.
         opts.banner = true;
         opts.original_url = original_view_url(req.url);
+        // Exactly when bridge_transforms registers the image transform beside
+        // this one (#47 slice 5): WebP/AVIF-only images keep their URL.
+        opts.images_convertible = images_convertible();
         std::string ct;
         SimplifyStats st;
         if (!simplify_html(body, charset_param(content_type), opts, rw.body, ct, why, st)) return false;
@@ -227,6 +231,9 @@ std::vector<const BodyTransform *> bridge_transforms(bool css_on, bool html_on)
     std::vector<const BodyTransform *> ts;
     if (css_on) ts.push_back(&css_escape_transform());
     if (html_on) ts.push_back(&html_simplify_transform());
+    // WebP/AVIF conversion (#47 slice 5) runs with the simplifier, on the
+    // same switch, wherever ImageIO decodes both formats.
+    if (html_on && images_convertible()) ts.push_back(&image_convert_transform());
     return ts;
 }
 

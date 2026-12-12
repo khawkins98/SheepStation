@@ -616,6 +616,66 @@ def score_view_original(ev: Evidence, *, host: str, path: str, title: Optional[s
                "local", True, rec)
 
 
+def score_images(ev: Evidence, *, host: str, path: str, title: Optional[str], expected_title: str,
+                 fixture_rows: Optional[list], conns_before: Iterable, pixels: Optional[dict],
+                 images: dict) -> Arm:
+    """WebP images on a simplified page were converted by the bridge and drawn (#47 slice 5).
+
+    `images` maps each fixture image to {"in": "WxH", "to": "jpeg"|"png", "expected_px",
+    "required"}; `pixels` counts each image's colour in the page window's crop. Witnesses, per
+    required image: an `image_convert=rewritten from=webp to=<to> ... in=<in>` event on a NEW
+    bridge connection for this host and token, and at least half its area in its colour in the
+    crop (the browser drew it). Also: the page itself was simplified with no image turned into
+    alt text (`images_to_alt=0`), the fixture sent the images, and the title. Converted but not
+    drawn is a FAIL. An optional image (the PNG with alpha) is reported, never scored.
+    """
+    name = "images"
+    segment = first_segment(path)
+    conns = _new_conns_for(ev, host, segment, conns_before)
+    events = [line for c in conns for line in c.lines if line.startswith("image_convert=")]
+    pages = [e for e in _simplify_events(conns) if e.startswith("html_simplify=rewritten")]
+    rec: dict = {"host": host, "path": path, "title": title, "conns": [c.id for c in conns], "events": events,
+                 "page_events": pages, "pixels": pixels, "images": images}
+    if ev.budget_exhausted:
+        return Arm(name, UNMEASURED, "bridge per-connection log budget exhausted", "local", True, rec)
+    if not conns:
+        return Arm(name, UNMEASURED, "no new bridge connection for the host: stimulus never reached the bridge",
+                   "local", True, rec)
+    if not pages:
+        return Arm(name, FAIL, "the images page was not simplified", "local", True, rec)
+    if " images_to_alt=0 " not in pages[0] + " ":
+        return Arm(name, FAIL, f"the simplifier turned an image into alt text: {pages[0]}", "local", True, rec)
+    notes, missing, undrawn = [], [], []
+    for img, want in images.items():
+        hit = any(e.startswith("image_convert=rewritten") and f" from=webp to={want['to']} " in e
+                  and f" in={want['in']} " in e for e in events)
+        count = pixels.get(img, 0) if pixels is not None else None
+        drawn = count is not None and want["expected_px"] > 0 and count * 2 >= want["expected_px"]
+        notes.append(f"{img}:{'converted' if hit else 'not-converted'}/{'?' if count is None else count}px")
+        if want.get("required"):
+            if not hit:
+                missing.append(img)
+            elif not drawn:
+                undrawn.append(img)
+    detail = " ".join(notes)
+    if missing:
+        return Arm(name, FAIL, f"not converted: {missing}; events {events}", "local", True, rec)
+    if fixture_rows is not None:
+        rows = [r for r in fixture_rows if r.get("event") == "request" and (r.get("host") or "").lower() == host.lower()
+                and (r.get("path") or "").startswith(segment + "/img/") and r.get("response_sent")
+                and r.get("status") == 200]
+        rec["fixture_rows"] = len(rows)
+        if len(rows) < sum(1 for w in images.values() if w.get("required")):
+            return Arm(name, FAIL, "converted, but the fixture sent fewer images than required", "local", True, rec)
+    if not title_matches(title, expected_title):
+        return Arm(name, UNMEASURED, f"window title {title!r} is not {expected_title!r}", "local", True, rec)
+    if pixels is None:
+        return Arm(name, UNMEASURED, f"converted ({detail}), but no page-window crop to check drawing",
+                   "local", True, rec)
+    if undrawn:
+        return Arm(name, FAIL, f"converted but not drawn: {undrawn} ({detail})", "local", True, rec)
+    return Arm(name, VERIFIED, detail, "local", True, rec)
+
 # ---------------------------------------------------------------- verdict
 
 def lane_verdict(arms: list[Arm], refusals: list[str]) -> str:

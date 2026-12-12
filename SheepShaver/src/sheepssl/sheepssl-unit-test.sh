@@ -20,6 +20,13 @@
 #    bridge's second body transform, its switch, the "View original" marker,
 #    the Accept-Encoding policy and the Off-mode byte-identity control) and
 #    requires PASS, then against mutants of sheepssl_simplify.cpp.
+# 6. Builds sheepssl_image_test.cpp (#47 slice 5: WebP/AVIF conversion) against
+#    fixtures/image/ and requires PASS, then against mutants of
+#    sheepssl_image.cpp (and of sheepssl_simplify.cpp's image wiring). The
+#    pure checks and their mutants run everywhere; the ImageIO conversion and
+#    its mutants run on macOS only (SheepSSL is macOS-only; the Linux CI
+#    builds the non-ImageIO variant, which macOS also builds and runs here
+#    with -DSHEEPSSL_NO_IMAGEIO).
 # No TLS library, network or assets are needed.
 set -eu
 export LC_ALL=C # slirp sources hold Latin-1 bytes
@@ -29,6 +36,15 @@ CXX=${CXX:-c++}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sheepssl-unit.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 FLAGS="-std=c++14 -Wall -Wextra -Werror" # the emulator compiles at its default, gnu++14
+# What sheepssl_image.cpp links: ImageIO and CoreGraphics on macOS (configure
+# adds the same to SHEEPSSL_LIBS), nothing elsewhere. -pthread for its
+# DecodeGate and the test's waiter thread.
+IMG_LIBS="-pthread"
+IMAGEIO=0
+if [ "$(uname -s)" = Darwin ]; then
+    IMG_LIBS="-pthread -framework ImageIO -framework CoreGraphics -framework CoreFoundation"
+    IMAGEIO=1
+fi
 
 build() { # dir-with-policy-dnsmap-css-and-http out (also builds out.css, the #3756 CSS escape test, and
           # out.http, the #47 response-framing transform test)
@@ -309,15 +325,29 @@ html-raw-crosses-cap|s/if (out_.size() + m.size() > kHtmlOutMax) {/if (out_.size
 html-rule-ref-search-unbounded|s/j < v.size() \&\& j <= k + kRefMax; ++j/j < v.size() \&\& kRefMax > 0; ++j/
 html-rule-ref-digits-lax|s/^                            else c = -1;$/                            else c = c + 0;/
 html-noscript-not-reset-at-body|s/if (name == "body") noscript_ = 0;//
+html-convertible-ignored|s/if (rank == 0 \&\& opts_.images_convertible) convertible_image/if (false) convertible_image/
+html-convertible-always|s/if (rank == 0 \&\& opts_.images_convertible) convertible_image/if (rank == 0) convertible_image/
+html-convertible-beats-classic|s/if (rank == 0 \&\& opts_.images_convertible) convertible_image/if (opts_.images_convertible) convertible_image/
+html-convertible-known-ext-ignored|s/if (in_list(ext, kKnown)) return false;//
+html-convertible-query-ignored|s/if (query.find(m) != std::string::npos) return true;/if (query.find(m) != std::string::npos) return false;/
+html-convertible-svg-path|s/    if (path.find("\/svg\/") != std::string::npos) return false;//
+html-convertible-srcset-before-src|s/std::string u = widths ? html_pick_convertible(set, opts_.max_image_width) : std::string();/std::string u = html_pick_convertible(set, opts_.max_image_width);/
+html-convertible-src-ignored|s/if (u.empty() \&\& html_image_convertible(trim(src))) u = trim(src);//
+html-convertible-sources-ignored|s/            u = html_pick_convertible(ss, opts_.max_image_width, typed);/            (void)ss;/
+html-convertible-source-type-ignored|s/if (!typed \&\& !type.empty()) continue;//
+html-convertible-any-format-ignored|s/!(any_format \&\& html_image_rank(c.url) > 0)/!(false)/
+html-convertible-width-cap-ignored|s/if (w <= max_width \&\& (!best || w > best_w))/if (!best || w > best_w)/
+html-convertible-widest|s/if (!narrow || w < narrow_w)/if (!narrow || w > narrow_w)/
 EOF
 
 # The simplifier as a bridge transform (#47 slice 3). Its own test binary and
 # mutant list; each mutant recompiles only sheepssl_simplify.cpp.
 "$CXX" $FLAGS -I"$HERE" -c -o "$WORK/simp_test.o" "$HERE/sheepssl_simplify_test.cpp"
 "$CXX" $FLAGS -I"$HERE" -c -o "$WORK/simp_html.o" "$HERE/sheepssl_html.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/simp_image.o" "$HERE/sheepssl_image.cpp"
 build_simp() { # sheepssl_simplify.cpp out
     "$CXX" $FLAGS -I"$HERE" -o "$2" "$1" "$WORK/simp_test.o" "$WORK/simp_html.o" "$WORK/html_css.o" \
-        "$WORK/html_policy.o" "$WORK/html_http.o"
+        "$WORK/html_policy.o" "$WORK/html_http.o" "$WORK/simp_image.o" $IMG_LIBS
 }
 build_simp "$HERE/sheepssl_simplify.cpp" "$WORK/s"
 "$WORK/s"
@@ -380,6 +410,116 @@ transforms-html-always|s/if (html_on) ts.push_back/if (html_on || true) ts.push_
 transforms-html-needs-css|s/if (html_on) ts.push_back/if (html_on \&\& css_on) ts.push_back/
 transforms-html-first|s/if (html_on) ts.push_back(\&html_simplify_transform());/if (html_on) ts.insert(ts.begin(), \&html_simplify_transform());/
 EOF
+
+# WebP/AVIF conversion (#47 slice 5). Its own test binary; each mutant
+# recompiles only the mutated file (sheepssl_image.cpp, or
+# sheepssl_simplify.cpp for the wiring). Two mutant lists: the pure
+# container/size/gate logic everywhere; the ImageIO path and the wiring (which
+# exists only where ImageIO decodes both formats) on macOS only.
+IFIX=$HERE/fixtures/image
+"$CXX" $FLAGS -pthread -I"$HERE" -c -o "$WORK/img_test.o" "$HERE/sheepssl_image_test.cpp"
+"$CXX" $FLAGS -I"$HERE" -c -o "$WORK/img_simp.o" "$HERE/sheepssl_simplify.cpp"
+build_img() { # sheepssl_image.cpp sheepssl_simplify.o out
+    "$CXX" $FLAGS -I"$HERE" -o "$3" "$1" "$2" "$WORK/img_test.o" "$WORK/simp_html.o" "$WORK/html_css.o" \
+        "$WORK/html_policy.o" "$WORK/html_http.o" $IMG_LIBS
+}
+build_img "$HERE/sheepssl_image.cpp" "$WORK/img_simp.o" "$WORK/i"
+"$WORK/i" "$IFIX"
+if [ "$IMAGEIO" = 1 ]; then
+    # The variant Linux CI builds (no ImageIO), on a Mac: nothing registered,
+    # images_convertible false, the pure checks still pass.
+    "$CXX" $FLAGS -pthread -DSHEEPSSL_NO_IMAGEIO -I"$HERE" -o "$WORK/i-noimageio" "$HERE/sheepssl_image_test.cpp" \
+        "$HERE/sheepssl_image.cpp" "$HERE/sheepssl_simplify.cpp" "$WORK/simp_html.o" "$WORK/html_css.o" \
+        "$WORK/html_policy.o" "$WORK/html_http.o"
+    "$WORK/i-noimageio" "$IFIX"
+fi
+
+img_mutants() { # reads name|file|expr lines on stdin
+    while IFS='|' read -r name file expr; do
+        [ -n "$name" ] || continue
+        m="$WORK/$name"
+        mkdir -p "$m"
+        cp "$HERE/$file" "$m/"
+        sed -i.orig "$expr" "$m/$file"
+        if cmp -s "$m/$file" "$m/$file.orig"; then
+            echo "MUTANT $name: sed did not change $file (stale mutation)" >&2
+            fails=$((fails + 1))
+            continue
+        fi
+        img_src="$HERE/sheepssl_image.cpp"
+        simp_obj="$WORK/img_simp.o"
+        built=1
+        if [ "$file" = sheepssl_image.cpp ]; then
+            img_src="$m/$file"
+        elif "$CXX" $FLAGS -I"$HERE" -c -o "$m/simp.o" "$m/$file" 2>"$m/build.err"; then
+            simp_obj="$m/simp.o"
+        else
+            built=0
+        fi
+        if [ "$built" = 0 ] || ! build_img "$img_src" "$simp_obj" "$m/i" 2>>"$m/build.err"; then
+            echo "MUTANT $name: does not compile (invalid control)" >&2
+            fails=$((fails + 1))
+        elif "$m/i" "$IFIX" >"$m/out" 2>&1; then
+            echo "MUTANT $name: SURVIVED (test passed against a broken $file)" >&2
+            fails=$((fails + 1))
+        else
+            echo "MUTANT $name: killed ($(grep -c '^FAIL' "$m/out") check(s) failed)"
+            killed=$((killed + 1))
+        fi
+    done
+}
+
+img_mutants <<'EOF'
+img-webp-riff-size-ignored|sheepssl_image.cpp|s/    if (riff_end > b.size()) {/    if (false) {/
+img-webp-first-chunk-any|sheepssl_image.cpp|s/if (first \&\& tag != "VP8 "/if (false \&\& tag != "VP8 "/
+img-webp-chunk-overrun|sheepssl_image.cpp|s/        if (end > riff_end) {/        if (end > riff_end + 1000000) {/
+img-webp-padding-ignored|sheepssl_image.cpp|s/ + size + (size \& 1);/ + size;/
+img-webp-partial-chunk-header|sheepssl_image.cpp|s/if (riff_end - p < 8) {/if (riff_end < p) {/
+img-avif-brand-ignored|sheepssl_image.cpp|s/            if (!brand) {/            if (false) {/
+img-avif-minor-version-brand|sheepssl_image.cpp|s/if (q == p + header + 4) continue;//
+img-avif-box-overrun|sheepssl_image.cpp|s/        if (size > b.size() - p) {/        if (false) {/
+img-avif-largesize-ignored|sheepssl_image.cpp|s/size = be(b, p + 8, 8);/size = 16;/
+img-avif-no-image-box-ok|sheepssl_image.cpp|s/    if (!image_box) {/    if (false) {/
+img-avif-ftyp-anywhere|sheepssl_image.cpp|s/if (type != "ftyp" || size < header + 8) {/if (size < header + 8) {/
+img-side-cap-ignored|sheepssl_image.cpp|s/if (w > kImageSideMax || h > kImageSideMax) {/if (false) {/
+img-pixel-cap-ignored|sheepssl_image.cpp|s/    if (w \* h > kImagePixelsMax) {/    if (false) {/
+img-width-cap-ignored|sheepssl_image.cpp|s/    if (sw > max_width) {/    if (false) {/
+img-out-pixels-ignored|sheepssl_image.cpp|s/if (sw \* sh > double(kImageOutPixelsMax)) {/if (false) {/
+img-out-pixels-row-kept|sheepssl_image.cpp|s/ \&\& th > 1) --th;/ \&\& false) --th;/
+img-charge-input-free|sheepssl_image.cpp|s/return size_t(w \* h \* 4 + /return size_t(/
+img-gate-oversize-waits|sheepssl_image.cpp|s/    if (n > max_) return false;//
+img-gate-no-wait|sheepssl_image.cpp|s/std::chrono::milliseconds(wait_ms)/std::chrono::milliseconds(0)/
+img-gate-no-notify|sheepssl_image.cpp|s/    cv_.notify_all();//
+img-gate-release-wraps|sheepssl_image.cpp|s/used_ = n > used_ ? 0 : used_ - n;/used_ -= n;/
+img-format-avif-unknown|sheepssl_image.cpp|s/if (media == "image\/avif") return ImageFormat::avif;//
+EOF
+if [ "$IMAGEIO" = 1 ]; then
+    img_mutants <<'EOF'
+img-type-sniff-ignored|sheepssl_image.cpp|s/if (!type || !CFEqual(type, uti_of(f))) {/if (!type) {/
+img-container-skipped|sheepssl_image.cpp|s/    if (!image_container_ok(body, f, why)) return false;//
+img-size-refusal-ignored|sheepssl_image.cpp|s/if (!image_target_size(uint64_t(w), uint64_t(h), max_width, tw, th, why)) return false;/image_target_size(uint64_t(w), uint64_t(h), max_width, tw, th, why); why.clear();/
+img-body-cap-ignored|sheepssl_image.cpp|s/    if (body.size() > kImageBodyMax) {/    if (false) {/
+img-gate-skipped|sheepssl_image.cpp|s/if (gate \&\& !gate->acquire(charge, kImageDecodeWaitMs)) {/if (false) {/
+img-gate-not-released|sheepssl_image.cpp|s/    if (gate) gate->release(charge);//
+img-alpha-scan-ignored|sheepssl_image.cpp|s/if (px\[y \* stride + x \* 4 + 3\] != 0xFF) {/if (false) {/
+img-alpha-flag-trusted|sheepssl_image.cpp|s/    bool alpha = false;/    bool alpha = true;/
+img-orientation-ignored|sheepssl_image.cpp|s/if (orient >= 5 \&\& orient <= 8) std::swap(w, h);//
+img-thumbnail-untransformed|sheepssl_image.cpp|s/const void \*tv\[\] = {kCFBooleanTrue, max_n.ref, kCFBooleanTrue,/const void *tv[] = {kCFBooleanTrue, max_n.ref, kCFBooleanFalse,/
+img-frames-not-counted|sheepssl_image.cpp|s/out.frames = CGImageSourceGetCount(src.ref);/out.frames = 1;/
+img-type-swapped|sheepssl_image.cpp|s/out.content_type = alpha ? "image\/png" : "image\/jpeg";/out.content_type = alpha ? "image\/jpeg" : "image\/png";/
+img-accept-ranges-kept|sheepssl_image.cpp|s/^\( *\)"Accept-Ranges"};$/\1"X-Accept-Ranges"};/
+img-etag-kept|sheepssl_image.cpp|s/kImageDropHeaders\[6\] = {"ETag",/kImageDropHeaders[6] = {"X-ETag",/
+img-content-type-not-set|sheepssl_image.cpp|s/rw.set_headers.push_back({"Content-Type", c.content_type});//
+img-width-not-800|sheepssl_image.cpp|s/image_convert(body, f, kHtmlImageWidthMax, /image_convert(body, f, 4 * kHtmlImageWidthMax, /
+img-wants-head|sheepssl_image.cpp|s/if (req.head() || req.has_flag(kOriginalFlag) || status != 200) return false;/if (req.has_flag(kOriginalFlag) || status != 200) return false;/
+img-wants-original|sheepssl_image.cpp|s/if (req.head() || req.has_flag(kOriginalFlag) || status != 200) return false;/if (req.head() || status != 200) return false;/
+img-wants-any-status|sheepssl_image.cpp|s/|| status != 200) return false;/|| status >= 400) return false;/
+img-wants-two-types|sheepssl_image.cpp|s/        if (ct.size() != 1) return false;/        if (ct.empty()) return false;/
+img-unregistered|sheepssl_simplify.cpp|s/if (html_on \&\& images_convertible()) ts.push_back(\&image_convert_transform());//
+img-registered-when-off|sheepssl_simplify.cpp|s/if (html_on \&\& images_convertible()) ts.push_back/if (images_convertible()) ts.push_back/
+img-html-rule-off|sheepssl_simplify.cpp|s/opts.images_convertible = images_convertible();/opts.images_convertible = false;/
+EOF
+fi
 
 # No mutable static state in the simplifier or its transform (#60 review):
 # the bridge calls them from one thread per connection, so every static must
@@ -530,6 +670,18 @@ for f in tcp_subr.c socket.c; do
     awk '/#ifdef ENABLE_SHEEPSSL/ {g++} /#endif/ {if (g) g--} /sheepssl_(attach|dns_observe|route|test_dns_addr)\(/ && !g {bad=1} END {exit bad}' \
         "$SLIRP/$f" || { echo "WIRING: a SheepSSL call in $f is outside #ifdef ENABLE_SHEEPSSL" >&2; fails=$((fails + 1)); }
 done
+
+# WebP/AVIF conversion (#47 slice 5): built and linked into --with-sheepssl
+# emulators, and reached only through bridge_transforms (no second
+# registration a later edit could leave on while the simplifier is off).
+need "$HERE/../Unix/configure.ac" '../sheepssl/sheepssl_simplify.cpp ../sheepssl/sheepssl_image.cpp"' "image converter in SHEEPSSL_SRCS"
+need "$HERE/../Unix/configure.ac" '-framework ImageIO -framework CoreGraphics"' "ImageIO and CoreGraphics in SHEEPSSL_LIBS"
+if grep -q 'image_convert_transform()' "$HERE/sheepssl_bridge.cpp"; then
+    echo "WIRING: the bridge registers the image converter itself (bypassing bridge_transforms)" >&2; fails=$((fails + 1))
+fi
+if [ "$(grep -c 'image_convert_transform()' "$HERE/sheepssl_simplify.cpp")" -ne 1 ]; then
+    echo "WIRING: expected exactly one image_convert_transform() in sheepssl_simplify.cpp" >&2; fails=$((fails + 1))
+fi
 
 if [ "$fails" -ne 0 ]; then
     echo "sheepssl-unit-test: FAIL ($fails control(s))" >&2
