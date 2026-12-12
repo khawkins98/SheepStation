@@ -111,8 +111,8 @@ it off; bounds and log lines are in DIAGNOSTICS.md.
 
 **CSS reduction ([#47 M2](https://github.com/khawkins98/SheepStation/issues/47)).**
 With page simplification on, SheepSSL filters escaped HTTPS stylesheets, including
-ASCII sheets, and embedded `<style>` blocks. It also filters ASCII `style` attributes
-without `&`, since character references can hide delimiters. Disabling the CSS escape
+ASCII sheets, and embedded `<style>` blocks. It also filters `style` attributes whose HTML-encoded
+form contains no `&`, since character references can hide delimiters. Disabling the CSS escape
 disables external sheet processing. Embedded styles follow the page setting alone.
 
 `css_reduce` copies selected declarations verbatim, keeping common fonts, colours,

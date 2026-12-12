@@ -526,6 +526,12 @@ static void test_raw_text()
           "<img src=\"a.png\" style=\"width:20px\">");
     CHECK(nb("<p style='display:flex;font-family:&quot;A;B&quot;'>") ==
           "<p style=\"display:flex;font-family:&quot;A;B&quot;\">");
+    // Two landing-page mutations reached by GCC's argument order in
+    // test_fuzz. Exercise both regardless of the compiler's evaluation order.
+    for (const std::string value : {"90deg\x80 #fff, #eef", "90deg, #fff, #\x80" "eef"}) {
+        const std::string page = "<p style='background: linear-gradient(" + value + ")'>x";
+        CHECK(nb(page, "utf-8") == "<p style=\"\">x");
+    }
     // Embedded sheets use CSS escapes for non-ASCII text.
     CHECK(nb("<style>.a::after{content:\"\xE2\x86\x92\"}</style>") == "<style>.a::after{content:\"\\002192\"}</style>");
     CHECK(nb("<style>.a::after{content:\"\x93\"}</style>", "windows-1252") ==

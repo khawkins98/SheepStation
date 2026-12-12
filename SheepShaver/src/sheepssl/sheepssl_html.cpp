@@ -613,10 +613,19 @@ private:
         cap_check();
     }
 
-    void put_attr_value(const std::string &v)
+    void put_attr_value(const std::string &v, bool style = false)
     {
         out_ += "=\"";
+        const size_t start = out_.size();
         put_chars(v, 0, v.size(), ATTR);
+        // Reduce the encoded spelling so a second pass sees the same
+        // delimiters even after replacement of invalid bytes. A surviving
+        // HTML reference can hide a quote or semicolon, so skip that case.
+        if (style && !over_cap() && out_.find('&', start) == std::string::npos) {
+            std::string reduced;
+            if (css_reduce(out_.substr(start), true, reduced))
+                out_.replace(start, std::string::npos, reduced);
+        }
         out_ += '"';
     }
 
@@ -624,16 +633,7 @@ private:
     {
         out_ += ' ';
         out_ += a.name;
-        if (!a.has_value) return;
-        // A character reference may encode a quote or delimiter. Leave
-        // these attributes to the existing HTML encoder, never split them
-        // at the semicolon that terminates the reference.
-        std::string reduced;
-        if (a.name == "style" && a.value.find('&') == std::string::npos &&
-            css_reduce(a.value, true, reduced))
-            put_attr_value(reduced);
-        else
-            put_attr_value(a.value);
+        if (a.has_value) put_attr_value(a.value, a.name == "style");
     }
 
     bool attr_dropped(const std::string &n) const
