@@ -1,0 +1,161 @@
+"""One disposable Mac and one diskless Linux VM. Run under ns-host-lease shared."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import re
+import select
+import socket
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+import apm
+import ata_driver
+
+KERNEL = "fac19d8a244a8bf921081ff993c299220f9eafe2410343cc9c217a745eeeaa43"
+INITRD = "4f060df9643210ddc4e6164758a906b0e28121fac59beb15dda7b7dbadd6eee6"
+
+
+def media(work, app, system):
+    # hfsutils edits an ordinary flat file. Its global .hcwd must be private.
+    env = dict(os.environ, HOME=str(work))
+    raw = work / "exchange.hfs"
+    with raw.open("xb") as f:
+        f.truncate(16 << 20)
+    sp.run(["hformat", "-l", "Gallery", raw], env=env, check=True)
+    try:
+        sp.run(["hcopy", "-m", app, ":"], env=env, check=True)
+        sp.run(["hls", "-l"], env=env, check=True)
+    finally:
+        sp.run(["humount"], env=env, check=True)
+    exchange = work / "gallery.dsk"
+    data = b"LK" + raw.read_bytes()[2:]
+    exchange.write_bytes(apm.wrap_hfs_with_driver(
+        data, ata_driver.driver_image(), writable=True, name="Gallery"))
+    clone = work / "mac.dsk"
+    sp.run(["/bin/cp", "-c", system, clone], check=True)
+    return clone, exchange
+
+
+def linux_args(boot, work, terminal):
+    kernel, base = boot / "vmlinuz-virt", boot / "initramfs-virt"
+    for path, digest in [(kernel, KERNEL), (base, INITRD)]:
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Unexpected Alpine image {path}")
+    if terminal:
+        initrd, init = base, "/bin/sh"
+    else:
+        initrd, init = work / "art.gz", "/unclassic"
+        sp.run([TOOLS / "unclassic/linux/build.sh", base, initrd], check=True)
+    return ["qemu-system-aarch64", "-name", "Unclassic", "-nodefaults",
+            "-no-user-config", "-M", "virt", "-accel", "hvf", "-cpu", "host",
+            "-smp", "1", "-m", "512M", "-display", "none", "-monitor", "none",
+            "-nic", "none", "-no-reboot", "-chardev", "stdio,id=tty,signal=off,mux=off",
+            "-serial", "chardev:tty", "-kernel", kernel, "-initrd", initrd,
+            "-append", "console=ttyAMA0 quiet rdinit=" + init]
+
+
+def relay(mac, linux, listener, terminal):
+    # No reconnect or replay. Kernel buffers backpressure both endpoints.
+    while mac.poll() is None and linux.poll() is None:
+        if select.select([listener], [], [], 0.25)[0]:
+            break
+    else:
+        return
+    peer, _ = listener.accept()
+    listener.close()
+    with peer:
+        peer.setblocking(False)
+        os.set_blocking(linux.stdin.fileno(), False)
+        os.set_blocking(linux.stdout.fileno(), False)
+        to_linux, to_mac, line = bytearray(), bytearray(), bytearray()
+        print("Unclassic attached", flush=True)
+        while mac.poll() is None and linux.poll() is None:
+            reads, writes = [], []
+            if len(to_linux) < 4096:
+                reads.append(peer)
+            if len(to_mac) < 65536:
+                reads.append(linux.stdout)
+            if to_linux:
+                writes.append(linux.stdin)
+            if to_mac:
+                writes.append(peer)
+            ready, writable, _ = select.select(reads, writes, [], 0.25)
+            for stream in ready:
+                chunk = os.read(stream.fileno(), 4096)
+                if not chunk:
+                    return
+                if stream is peer:
+                    to_linux.extend(chunk)
+                elif terminal:
+                    to_mac.extend(chunk)
+                else:
+                    # Discard serial boot noise. Only complete Linux frame records
+                    # can reach the graphics client. Never parse shell output here.
+                    line.extend(chunk)
+                    while b"\n" in line:
+                        record, _, line = line.partition(b"\n")
+                        if re.fullmatch(rb"UC [12] [0-9]{1,10} [01] [01] [0-9a-f]{8192}", record):
+                            print("Linux frame", record[:record.rfind(b" ")].decode(),
+                                  hashlib.sha256(record[-8192:]).hexdigest()[:16], flush=True)
+                            to_mac.extend(record + b"\n")
+                    if len(line) > 16384:
+                        return
+            for stream in writable:
+                buf = to_mac if stream is peer else to_linux
+                del buf[:os.write(stream.fileno(), buf)]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--system", type=Path, required=True)
+    parser.add_argument("--boot", type=Path, required=True)
+    parser.add_argument("--app", type=Path, required=True)
+    parser.add_argument("--terminal", action="store_true")
+    parser.add_argument("--vnc", action="store_true")
+    parser.add_argument("--timeout", type=int, default=900)
+    args = parser.parse_args()
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="unc-", dir="/tmp") as tmp, socket.socket(
+            socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        work = Path(tmp)
+        clone, exchange = media(work, args.app, args.system)
+        path = str(work / "bridge")
+        listener.bind(path)
+        listener.listen(1)
+        cmd = [TOOLS / "sheep", "boot", "--profile", "newworld-native-product-v0228",
+               "--system", clone, "--exchange", exchange, "--label", "unclassic",
+               "--timeout", str(args.timeout), "--env", "NS_UI_AUTH=1",
+               "--env", "NS_UNCLASSIC_SOCKET=" + path]
+        if not args.vnc:
+            cmd.append("--gui")
+        cmd += ["--", "--test-boot"]
+        with sp.Popen(linux_args(args.boot, work, args.terminal), stdin=sp.PIPE,
+                      stdout=sp.PIPE, bufsize=0) as linux:
+            try:
+                print(f"Linux PID {linux.pid}. Open Gallery, then {args.app.stem}.", flush=True)
+                mac = sp.Popen(cmd)
+                try:
+                    relay(mac, linux, listener, args.terminal)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    print("Unclassic detached", flush=True)
+                    status = mac.wait()
+            finally:
+                if linux.poll() is None:
+                    linux.terminate()
+                    try:
+                        linux.wait(4)
+                    except sp.TimeoutExpired:
+                        linux.kill()
+                        linux.wait()
+            return status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
