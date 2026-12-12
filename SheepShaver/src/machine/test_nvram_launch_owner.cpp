@@ -180,6 +180,7 @@ static void refusals() {
     Fixture unlocked;::close(unlocked.lease);unlocked.lease=::open((unlocked.bundle+"/.storage.lock").c_str(),O_RDWR|O_CLOEXEC);
     CHECK(owner.open(unlocked.options())==Error::busy);CHECK(file(unlocked.dir+"/state.v1").empty());
     Fixture wrong;auto wrong_fd=wrong.options();wrong_fd.directory=f.dir;CHECK(owner.open(wrong_fd)==Error::identity);
+    CHECK(owner.refused_check()&&!strcmp(owner.refused_check(),"transition-fd-not-storage-lock"));
 }
 // #81: the inherited transition descriptor is the admission authority, and each refusal names
 // its check. Positive control: the handoff the creator and `sheep boot` relay (a dedicated
@@ -200,18 +201,23 @@ static void transition_handoff() {
         CHECK(f.busy()); // the caller's own lease is untouched
     }
     {
+        // A regular single-link file, so the refusal comes from the dev/inode comparison
+        // itself, not from the S_ISREG or link-count guards.
         Fixture f;LaunchOwner owner;auto o=f.options();::close(o.transition_fd);
-        int other=::open(f.dir.c_str(),O_RDONLY|O_CLOEXEC);CHECK(other>=0);
+        const std::string other_path=f.bundle+"/not-the-lock";put(other_path,"x");
+        int other=::open(other_path.c_str(),O_RDWR|O_CLOEXEC);CHECK(other>=0);
+        struct stat st{};CHECK(!fstat(other,&st)&&S_ISREG(st.st_mode)&&st.st_nlink==1);
         o.transition_fd=fcntl(other,F_DUPFD_CLOEXEC,64);::close(other);CHECK(o.transition_fd>=64);
         CHECK(owner.open(o)==Error::identity);
         CHECK(owner.refused_check()&&!strcmp(owner.refused_check(),"transition-fd-not-storage-lock"));
     }
     {
+        // Precondition, not a skip: the fixture's own lease is a low descriptor, so it must
+        // be refused by range before any lock check runs.
         Fixture f;LaunchOwner owner;auto o=f.options();::close(o.transition_fd);o.transition_fd=f.lease;
-        if(f.lease<64) {
-            CHECK(owner.open(o)==Error::invalid);
-            CHECK(owner.refused_check()&&!strcmp(owner.refused_check(),"transition-fd-range"));
-        }
+        CHECK(f.lease>=0&&f.lease<64);
+        CHECK(owner.open(o)==Error::invalid);
+        CHECK(owner.refused_check()&&!strcmp(owner.refused_check(),"transition-fd-range"));
         // A later admitted open clears the previous refusal name.
         CHECK(owner.open(f.options())==Error::ok);CHECK(!owner.refused_check());
     }

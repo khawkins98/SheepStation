@@ -46,8 +46,9 @@ public:
     // Immutable ADMISSION snapshot; not live status after later OF/native writes.
     std::shared_ptr<const Snapshot> snapshot() const { return admitted_ ? snapshot_ : nullptr; }
     // #81: the admission check that refused the last open(), or nullptr after an admitted
-    // open. A static string naming one check (e.g. "transition-lock-busy"), so a refusal is
-    // diagnosable from the log alone. Diagnostic text only: never an admission input.
+    // open. A static string naming one check (e.g. "transition-fd-lock",
+    // "storage-lock-not-held"), so a refusal is diagnosable from the log alone.
+    // Diagnostic text only: never an admission input.
     const char *refused_check() const { return refused_check_; }
 private:
     DurableFlash flash_;
