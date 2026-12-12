@@ -16708,7 +16708,8 @@ public:
 	explicit NsOpcodeTestV0227DataMmuScope(
 		const NsTestDataMmuFixture &fixture)
 		: armed_(fixture.validated &&
-		         !s_opcode_test_v0227_data_mmu_scope)
+		         !s_opcode_test_v0227_data_mmu_scope),
+		  instr_armed_(false)
 	{
 		if (armed_) {
 			s_opcode_test_v0227_data_mmu_scope = true;
@@ -16716,9 +16717,15 @@ public:
 			/* Publication activates canonical instruction fetch as well. This
 			 * one fully initialized fixture has registered its synthetic ROM
 			 * and current IR=0 CPU/PML state before either lexical lease opens. */
-			if (s_opcode_test_native_vector_scope &&
-			    strcmp(fixture.vector_case, "store-authority") == 0)
+			if (((s_opcode_test_native_vector_scope &&
+			      fixture.vector_case &&
+			      strcmp(fixture.vector_case, "store-authority") == 0) ||
+			     (fixture.vector_case &&
+			      strcmp(fixture.vector_case, "xlate-stwcx") == 0)) &&
+			    !s_opcode_test_v0227_instruction_mmu_scope) {
 				s_opcode_test_v0227_instruction_mmu_scope = true;
+				instr_armed_ = true;
+			}
 		}
 	}
 
@@ -16726,7 +16733,7 @@ public:
 	{
 		if (armed_) {
 			s_opcode_test_v0227_data_mmu_scope = false;
-			if (s_opcode_test_native_vector_scope)
+			if (instr_armed_)
 				s_opcode_test_v0227_instruction_mmu_scope = false;
 			s_opcode_test_native_vector_scope = false;
 		}
@@ -16736,6 +16743,7 @@ public:
 
 private:
 	bool armed_;
+	bool instr_armed_;
 };
 
 /* Quoted-hex receipt helper for the native-vector fixture sidecar. The name
@@ -21186,7 +21194,6 @@ have_ram:
 			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT requires disjoint low/direct mappings\n");
 			return true;
 #else
-			MachineConfigInit();
 			uint8 *low_host = Mac2HostAddr(0);
 			uint8 *low_ram = static_cast<uint8 *>(mmap(
 				low_host, NS_TEST_DATA_MMU_LOW_SIZE, PROT_READ | PROT_WRITE,
@@ -21252,18 +21259,10 @@ have_ram:
 						low_ram + NS_TEST_DATA_MMU_HANDLER + i * 4u,
 						stop_handler[i]);
 
-				struct ScopeGuard {
-					bool d, i;
-					ScopeGuard() : d(!s_opcode_test_v0227_data_mmu_scope),
-					               i(!s_opcode_test_v0227_instruction_mmu_scope) {
-						if (d) s_opcode_test_v0227_data_mmu_scope = true;
-						if (i) s_opcode_test_v0227_instruction_mmu_scope = true;
-					}
-					~ScopeGuard() {
-						if (d) s_opcode_test_v0227_data_mmu_scope = false;
-						if (i) s_opcode_test_v0227_instruction_mmu_scope = false;
-					}
-				} scope_guard;
+				NsTestDataMmuFixture xl_scope_fixture;
+				xl_scope_fixture.validated = true;
+				xl_scope_fixture.vector_case = "xlate-stwcx";
+				NsOpcodeTestV0227DataMmuScope scope_guard(xl_scope_fixture);
 
 				auto phys_rd32 = [](uint32 pa, void *opaque) -> uint32 {
 					const XlStwcxCtx *c = static_cast<const XlStwcxCtx *>(opaque);

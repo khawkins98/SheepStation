@@ -6889,7 +6889,8 @@ static inline uint32_t xl_tlb_ubfx_insn(bool use_store, uint32_t ea_reg, uint32_
 	const uint32_t bits = use_store ? kXlTlbStIndexBits : kXlTlbLdIndexBits;
 	return 0x53000000u | (12u << 16) | ((12u + bits - 1u) << 10) | (ea_reg << 5) | rd;
 }
-static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc, uint8_t why_cause = JIT_EXIT_WHY_UNHANDLED);
+static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc, uint8_t why_cause);
+static inline void emit_inline_interp_call(uint32_t op, uint32_t cur_pc);
 static void emit_bare_epilogue(void);
 static void emit_load_imm64(int rd, uint64_t imm);
 /* Returns the B-to-done placeholder (patched by emit_shadow_base at its end), or NULL when
@@ -17664,7 +17665,9 @@ static void emit_fptb_native_note(uint32_t op, uint32_t pc, bool is_load, int rb
  * Stack alignment: the block prologue pushes 6 STP pairs = 96 bytes (a multiple
  * of 16) from a 16-aligned SP, so SP is 16-aligned at the BLR. No extra
  * adjustment needed. */
+static uint8_t s_pending_inline_interp_why = JIT_EXIT_WHY_UNHANDLED;
 static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc, uint8_t why_cause) {
+	s_pending_inline_interp_why = JIT_EXIT_WHY_UNHANDLED;
 	/* Sync guest PC into regs->pc before the call. The bridge also sets it,
 	 * but emitting it here keeps the contract explicit and matches the plan.
 	 * Order matters: do this first (uses RTMP0 as scratch) before loading the
@@ -17706,6 +17709,12 @@ static void emit_inline_interp_call(uint32_t op, uint32_t cur_pc, uint8_t why_ca
 	a64_blr(16);
 	/* The bridge advanced regs->pc; do not store a new PC, do not chain. */
 	emit_bare_epilogue();
+}
+
+static inline void emit_inline_interp_call(uint32_t op, uint32_t cur_pc) {
+	const uint8_t why = s_pending_inline_interp_why;
+	s_pending_inline_interp_why = JIT_EXIT_WHY_UNHANDLED;
+	emit_inline_interp_call(op, cur_pc, why);
 }
 
 #if !defined(PPC_ENABLE_FPU_EXCEPTIONS) || !PPC_ENABLE_FPU_EXCEPTIONS
@@ -27758,8 +27767,10 @@ extern "C" void ns_stub_trace_dump(void);   /* NS_STUB_TRACE probe dump (ppc-exe
 
 void ppc_jit_aarch64_exit(void)
 {
+#if !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (getenv("NS_M18_PC_PROF") != NULL)
 		ppc_jit_aarch64_host_pc_map_capture();
+#endif
 	ns_jit_exit_census_dump();
     if (wp4_native_requested() && wp4_native_cache_epoch<UINT32_MAX) ++wp4_native_cache_epoch;
 	if (s_vfp_spec_deopt_count > 0u) {
@@ -35349,7 +35360,8 @@ static bool emit_canonical_scalar_terminator(uint32_t op, uint32_t pc,
 	}
 
 	uint32_t *slow = jit_code_ptr;
-	emit_inline_interp_call(op, pc, JIT_EXIT_WHY_CANONICAL_TERM);
+	s_pending_inline_interp_why = JIT_EXIT_WHY_CANONICAL_TERM;
+	emit_inline_interp_call(op, pc);
 
 	if (join) {
 		/* Continuation point: the next word is emitted here.  Register state
@@ -35724,8 +35736,9 @@ ppc_jit_aarch64_compile_canonical(
 			 * second flush is harmless; without it, cached state would be stale. */
 			lazy_flush_cr0();
 			ra_flush_all();
-			emit_inline_interp_call(op, cur_pc - 4u,
-			                        vm_data_deopt ? JIT_EXIT_WHY_VM_DEOPT : JIT_EXIT_WHY_CANONICAL_TERM);
+			s_pending_inline_interp_why =
+				vm_data_deopt ? JIT_EXIT_WHY_VM_DEOPT : JIT_EXIT_WHY_CANONICAL_TERM;
+			emit_inline_interp_call(op, cur_pc - 4u);
 			all_paths_exit = true;
 		}
 

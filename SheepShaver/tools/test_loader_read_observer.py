@@ -19,8 +19,9 @@ class LoaderReadObserverTest(unittest.TestCase):
   self.assertLess(helper.index('ra_flush_all();'),helper.index('a64_blr(16);'))
   self.assertIn('ra_reset(); ra_fp_reset();',helper)
   self.assertEqual(s.count('"NS_M18_2043_WDEF_RESOURCE", "NS_LOADER_READ_OBSERVE"'),2)
-  self.assertEqual(c.count('ns_loader_read_instruction(regs_ptr(),ipc,bi->di[k].opcode,1);'),3)
-  self.assertEqual(c.count('ns_loader_read_instruction(regs_ptr(),bi->pc+uint32(di-'),4)
+  self.assertEqual(c.count('ns_loader_read_instruction(regs_ptr(),ipc,bi->di[k].opcode,1);')
+                   + c.count('ns_loader_read_instruction(regs_ptr(),ipc,block_di[k].opcode,1);'),3)
+  self.assertEqual(c.count('ns_loader_read_instruction(regs_ptr(),block_pc+uint32(di-'),4)
   self.assertIn('ns_loader_read_instruction(regs_ptr(),pc(),opcode,2);',c)
   bridge=c.split('void powerpc_cpu::jit_interp_one(',1)[1].split('void powerpc_cpu::jit_set_active',1)[0]
   self.assertNotIn('ns_loader_read_instruction',bridge) # native pre-hook already owns this call
@@ -76,7 +77,9 @@ class LoaderReadDispatchPlacementTest(unittest.TestCase):
    if 'ns_loader_read_instruction(regs_ptr(),' not in line:continue
    if 'bi->di[k].opcode,1);' in line:
     lines.append(line.strip()+' bi->di[k].execute(this,bi->di[k].opcode);')
-   elif 'bi->pc+uint32(di-' in line:
+   elif 'block_di[k].opcode,1);' in line:
+    lines.append(line.strip()+' block_di[k].execute(this,block_di[k].opcode);')
+   elif 'block_pc+uint32(di-' in line:
     lines.append(line.strip().removeprefix('case 3: ').removeprefix('case 2: ').removeprefix('case 1: '))
    elif 'pc(),opcode,2);' in line:
     lines.append(line.strip()+' ii->execute(this,opcode);')
@@ -101,12 +104,13 @@ class PlacementCpu { public:
   methods=''
   for index,code in enumerate(lines):
    # The unchanged Duff source indexes the just-advanced instruction pointer.
-   match=re.search(r'di-(\d)-bi->di',code)
+   match=re.search(r'di-(\d)-(?:bi->di|block_di)',code)
    advance=int(match.group(1)) if match else 1
    methods+=f'''void run{index}() {{
  PlacementInsn storage[4];for(auto &x:storage)x={{0x807f0720u,&original_handler}};
  PlacementInsn *di=storage+{advance},*ii=storage;
  PlacementBlock block={{0x680d0010u,storage}},*bi=&block;
+ const uint32_t block_pc=bi->pc;PlacementInsn *const block_di=bi->di;
  uint32_t ipc=0x680d0010u,opcode=0x807f0720u;int k=0;
  {code}
  }}\n'''
