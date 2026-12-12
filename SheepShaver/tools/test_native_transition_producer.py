@@ -61,6 +61,8 @@ namespace newsheep { namespace nkdr { namespace internal {
 static bool guest_dsi_live_route_enabled() { return false; }
 static bool guest_isi_live_route_requested() { return false; }
 }}}
+// These synthetic MSR transitions preserve byte order.
+static void ppc_le_edge_note(uint32, uint32, const char *, uint32) { assert(false); }
 static void pml_live_notify_msr(uint32_t) { assert(false); }
 static int ns_m18_2337_history_on=0;
 namespace ns2337 { enum { MsrStore }; }
@@ -222,11 +224,18 @@ int main(int argc,char **argv) {
 
     def test_compiled_order_and_omitted_commit_controls(self):
         source=(self.directory/'synthetic.cpp').read_text()
-        assignment='regs().msr = value;\n#ifdef SHEEPSHAVER\n    native_transition.committed();'
-        self.assertIn(assignment,source)
+        # Mutate only the commit. Keep the intervening LE edge check in
+        # both compiled controls so they differ solely in capture ordering.
+        write='regs().msr = value;'
+        commit='native_transition.committed();'
+        self.assertEqual(source.count(write),1)
+        start=source.index(write)
+        end=source.index(commit,start)
+        prefix=source[start:end]
+        assignment=prefix+commit
         for name,replacement in (
-            ('wrong-order','native_transition.committed();\nregs().msr = value;\n#ifdef SHEEPSHAVER'),
-            ('omitted-commit','regs().msr = value;\n#ifdef SHEEPSHAVER')):
+            ('wrong-order',commit+'\n'+prefix),
+            ('omitted-commit',prefix)):
             cpp=self.directory/(name+'.cpp')
             binary=self.directory/name
             cpp.write_text(source.replace(assignment,replacement,1))

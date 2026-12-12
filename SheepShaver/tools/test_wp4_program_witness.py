@@ -28,7 +28,7 @@ class ProgramWitness(unittest.TestCase):
         cls.driver=function(source,'bool powerpc_cpu::wp4_program_exception(')
         cls.apply=function(source,'void powerpc_cpu::apply_exception_entry(')
         cls.observation_identity=function(source,'Identity observation_identity(')
-        cls.cached=function(cpu,'for (int k = 0; k < bi->size; ++k, ipc += 4)')
+        cls.cached=function(cpu,'for (int k = 0; k < block_size; ++k, ipc += 4)')
         token='const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),jit_block_start_pc,0,true);'
         post='wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),true);'
         fn='ppc_jit_invoke(fn, (void*)regs_ptr());'
@@ -43,18 +43,27 @@ class ProgramWitness(unittest.TestCase):
 
         assert cls.driver.index('core().begin(')<cls.driver.index('ns_nk_republish_ecb_live(')
         assert cls.driver.index('committed_entry(')>cls.driver.index('apply_exception_entry(plan,')
-        assert cls.driver.index('committed_entry(')<cls.driver.index('s.delivered[cause]++')
+        kernel = cls.driver.index('ns_nk_republish_ecb_live(')
+        assert cls.driver.index('guest_vector_enter(') < kernel
+        assert kernel < cls.driver.index('committed_entry(')<cls.driver.index('s.delivered[cause]++', kernel)
         assert cls.apply.index('core().applying(')<cls.apply.index('srr0_reg() =')
         # Pin the real selected loops, not a fabricated pre-only dispatcher.
         assert cpu.count('const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),jit_block_start_pc,0,true);')==2
         assert cpu.count('wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),true);')==2
-        assert cpu.count('bi->di[k].execute(this, bi->di[k].opcode);\n                        wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);')==3
+        assert (cpu.count('bi->di[k].execute(this, bi->di[k].opcode);\n                        wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);')
+                + cpu.count('block_di[k].execute(this, block_di[k].opcode);\n                        wp4_program_witness::ns_wp4_program_after(program_token,regs_ptr(),false);')) == 3
         assert 'ns_wp4_program_after(program_token,regs_ptr(),false);' in cpu.split('ii->execute(this, opcode);')[-1]
-        for frag in cpu.split('bi->di[k].execute(this, bi->di[k].opcode);')[1:]:
+        for frag in (cpu.split('bi->di[k].execute(this, bi->di[k].opcode);')[1:]
+                     + cpu.split('block_di[k].execute(this, block_di[k].opcode);')[1:]):
             assert 'pc() != ipc + 4' in frag[:3000]
         assert 'core().stop("execution-scope-change")' in function(cpu,'static void guest_data_mmu_advance_scope_serial(')
         cls.template=r'''
 #define SHEEPSHAVER 1
+// NS_EXC_RING is observation-only and default off; the extracted applier and DEC
+// slices name its hooks, which compile to nothing here (as in the wp3-stage3 fixture).
+#define NS_EXC_RING_APPLY(regs, plan, kind, site) do { } while (0)
+#define NS_EXC_RING_HINT(v) do { } while (0)
+#define NS_EXC_RING_DIRECT(regs, plan, vec, site) do { } while (0)
 #include "wp4_program_witness.h"
 #include "wp4_dec_frame.h"
 #include "ns_wp4_program_exc.h"
@@ -97,9 +106,15 @@ template<class... A> static bool ns_wp3_srr_write_before(A...){return false;}
 template<class... A> static void ns_wp3_srr_write_after(A...){}
 extern "C" ExcTransition SheepExcProgramVectorNk(uint32 pc,uint32 msr,uint32){return {pc,msr&EXC_SRR1_KEEP_MASK,msr&~EXC_MSR_CLEAR_MASK,resolved?0x5000u:EXC_PC_UNRESOLVED};}
 namespace wp4_ext_trial {bool active=false,context_open=false;template<class...A>void context_exception(A...){} }
+// This fixture measures the kernel witness. The guest vector lane
+// exercises the separate physical stub and cannot supply kernel evidence.
+// GCC can retain the foreign branch at -O0 even with a constexpr false
+// predicate. Supply its link dependency and fail if this fixture takes it.
+ExcTransition ExcEnter(uint32_t,uint32_t,ExcClass,const ExcEntryTable *){std::abort();}
+namespace ns_guest_vec {constexpr uint32 kProgram=0x700;}
 class powerpc_cpu;
 struct Decoded {void (*execute)(powerpc_cpu *,uint32);uint32 opcode;};
-struct Block {uint32 pc;int size;Decoded *di;};
+struct Block {using decode_info = Decoded; uint32 pc;int size;Decoded *di;};
 static bool ns_copy_call_observer_on=false,ns_loader_read_on=false;
 static bool ns_test_vector_restart_observer_active(){return false;}
 static bool ns_icount_armed(){return false;}
@@ -110,6 +125,8 @@ template<class... A> void ns_loader_read_instruction(A...){}
 template<class... A> void ns_icount_add(A...){}
 class powerpc_cpu {
 public:powerpc_registers r;
+static constexpr bool guest_vector_foreign(){return false;}
+void guest_vector_enter(uint32,const ExcTransition &,const char *){std::abort();}
 powerpc_registers &regs(){return r;}powerpc_registers *regs_ptr(){return &r;}
 uint32 &pc(){return r.pc;}uint32 &lr(){return r.lr;}uint32 &gpr(unsigned n){return r.gpr[n];}
 uint32 &sprg_reg(unsigned n){return r.sprg[n];}uint32 &srr0_reg(){return r.srr0;}uint32 &srr1_reg(){return r.srr1;}
@@ -128,6 +145,8 @@ namespace wp4_program_witness { /* OBSERVATION_IDENTITY */ }
 void powerpc_cpu::run_cached(Block *bi) {
  bool wp3_msr_block=false,wp3_exact_msr_poll_pending=false;
  uint32 ipc=bi->pc;
+ const int block_size=bi->size;
+ Block::decode_info *const block_di=bi->di;
  /* CACHED */
 }
 /* APPLY */
@@ -220,7 +239,7 @@ int main(int argc,char **argv){
             self.assertIn('entry-readback',log);self.assertNotIn('event=entry ',log);self.assertNotIn('STATUS interval-observed',log)
     def test_actual_cached_tail_break_and_mutant(self):
         self.assertIn('STATUS interval-observed',self.run_case('cached-break'))
-        needle='if ((wp3_msr_block && wp3_exact_msr_poll_pending) || pc() != ipc + 4)'
+        needle='if ((wp3_msr_block && (wp3_exact_msr_poll_pending || (regs().msr & 1u))) || pc() != ipc + 4)'
         self.assertIn(needle,self.cached)
         mutated=self.cached.replace(needle,'if (false)')
         bad=self.template.replace('/* NATIVE */',self.native).replace('/* CACHED */',mutated).replace('/* OBSERVATION_IDENTITY */',self.observation_identity).replace('/* APPLY */',self.apply).replace('/* DRIVER */',self.driver)

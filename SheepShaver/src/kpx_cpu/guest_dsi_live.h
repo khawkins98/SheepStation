@@ -38,7 +38,10 @@ enum class GuestDsiLiveRejectCause : uint8_t {
 	VectorInvalid,
 	HandlerInvalid,
 	RequestMismatch,
-	FaultInvalid
+	FaultInvalid,
+	/* Foreign realm (guest_vec_route.h): the physical 0x300 stub or the foreign
+	 * table slot did not check out.  Fatal: never handed to the NanoKernel route. */
+	GuestVectorRefused
 };
 
 /* The scalar route is admitted only when both the default-off feature switch
@@ -58,10 +61,13 @@ class GuestDsiLiveOutcome;
 class GuestDsiLiveDeliveryPlan {
 public:
 	GuestDsiLiveDeliveryPlan()
-		: staged_(false), dsisr_(0), dar_(0), sprg1_(0), sprg2_(0),
-		  srr0_(0), srr1_(0), msr_(0), handler_pc_(0) {}
+		: staged_(false), guest_vector_(false), dsisr_(0), dar_(0), sprg1_(0),
+		  sprg2_(0), srr0_(0), srr1_(0), msr_(0), handler_pc_(0) {}
 
 	bool staged() const { return staged_; }
+	/* Foreign realm: handler_pc is the PHYSICAL vector (0x300); the guest's stub
+	 * saves r1/LR, so the applier writes DAR/DSISR and the frame only. */
+	bool guest_vector() const { return guest_vector_; }
 	uint32_t dsisr() const { return dsisr_; }
 	uint32_t dar() const { return dar_; }
 	uint32_t sprg1() const { return sprg1_; }
@@ -75,9 +81,10 @@ private:
 	GuestDsiLiveDeliveryPlan(uint32_t dsisr, uint32_t dar,
 	                         uint32_t sprg1, uint32_t sprg2,
 	                         uint32_t srr0, uint32_t srr1,
-	                         uint32_t msr, uint32_t handler_pc)
-		: staged_(true), dsisr_(dsisr), dar_(dar), sprg1_(sprg1),
-		  sprg2_(sprg2), srr0_(srr0), srr1_(srr1), msr_(msr),
+	                         uint32_t msr, uint32_t handler_pc,
+	                         bool guest_vector = false)
+		: staged_(true), guest_vector_(guest_vector), dsisr_(dsisr), dar_(dar),
+		  sprg1_(sprg1), sprg2_(sprg2), srr0_(srr0), srr1_(srr1), msr_(msr),
 		  handler_pc_(handler_pc) {}
 
 	friend class GuestDsiLiveOutcome;
@@ -87,6 +94,7 @@ private:
 		const DataAccessRequest &, bool *);
 
 	bool staged_;
+	bool guest_vector_;
 	uint32_t dsisr_;
 	uint32_t dar_;
 	uint32_t sprg1_;

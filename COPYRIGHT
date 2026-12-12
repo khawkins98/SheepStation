@@ -107,11 +107,10 @@ Test data
 
 The golden results file for the PowerPC Emulator Tester
 (ppc-testresults.dat.bz2), recorded by Gwenole Beauchesne on real PowerPC
-hardware and recovered from the Internet Archive, is held in the private
-development archive (khawkins98/NewSheep, access on request) at
-SheepShaver/src/kpx_cpu/src/test/, with its provenance record
-RESULTS-FILE-PROVENANCE.md. The public repository does not ship them; no build
-target reads them yet. Its md5 matches the one documented in test-powerpc.cpp.
+hardware and recovered from the Internet Archive, is shipped at
+SheepShaver/src/kpx_cpu/src/test/ with its provenance record
+RESULTS-FILE-PROVENANCE.md and exercised by `make -C SheepShaver test-powerpc`.
+Its decompressed md5 matches the one documented in test-powerpc.cpp.
 
 Each source file retains its own copyright and license header, and cites any
 upstream it studied in the file and the commit that introduced it.

@@ -44,6 +44,8 @@ TESTS += test_ns_apr_ext_bound
 TESTS += test_nk_window_guard
 TESTS += test_ns_lowmem_zero_canonical
 TESTS += test_ns_wp3_trap_latch
+TESTS += test_nk_kdp_identity
+TESTS += test_guest_vec_route
 TESTS += test_ns_wp3_rfi_latch
 TESTS += test_ns_altivec_fallback_census
 TESTS += test_ns_wp4_program_exc
@@ -272,6 +274,8 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_pk_vec_state
 	./test_pk_device_tree
 	./test_pk_diagnostics
+	./test_nk_kdp_identity
+	./test_guest_vec_route
 	./test_host_battery
 	./test_dev_pmu
 	./test_vm_snapshot
@@ -430,7 +434,7 @@ test_ns_vector_hist: test_ns_vector_hist.cpp ../include/ns_vector_hist.h ../incl
 # NS_SEED_MEM ROM-poke page dance: unprotect READ|WRITE (never |EXEC — arm64 W^X
 # refuses it), write, verify, restore READ|EXEC. Header-only helper, no .cpp to link.
 test_host_page_prot: test_host_page_prot.cpp ../include/host_page_prot.h
-	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_host_page_prot.cpp
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DEMULATED_PPC=1 -o $@ test_host_page_prot.cpp
 
 test_mouse_button_queue: test_mouse_button_queue.cpp ../../../shared/include/adb_button_queue.h ../../../shared/include/mouse_button_queue.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mouse_button_queue.cpp
@@ -604,7 +608,7 @@ test_ns_chrp_relocated_entry_normal_exit: test_ns_chrp_relocated_entry_normal_ex
 test_ns_chrp_transition_normal_exit: test_ns_chrp_transition_normal_exit.cpp ../include/ns_chrp_transition_receipt.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -Wextra -Werror -o $@ test_ns_chrp_transition_normal_exit.cpp
 
-test_exc_core: test_exc_core.cpp exc_core.cpp ../include/exc_core.h
+test_exc_core: test_exc_core.cpp exc_core.cpp ../include/exc_core.h ../include/ppc_encode.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_exc_core.cpp exc_core.cpp
 
 # #1286 prototype (NS_VEC_GATE): opcode set, env policy, and F20 plan.
@@ -1116,6 +1120,12 @@ test_ns_lowmem_zero_canonical: test_ns_lowmem_zero_canonical.cpp ../include/ns_l
 
 test_ns_wp3_trap_latch: test_ns_wp3_trap_latch.cpp ../include/ns_wp3_trap_latch.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_wp3_trap_latch.cpp
+
+test_nk_kdp_identity: test_nk_kdp_identity.cpp ../include/nk_kdp_identity.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_nk_kdp_identity.cpp
+
+test_guest_vec_route: test_guest_vec_route.cpp ../include/guest_vec_route.h ../include/nk_kdp_identity.h ../include/ppc_encode.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_guest_vec_route.cpp
 
 test_ns_wp3_rfi_latch: test_ns_wp3_rfi_latch.cpp exc_core.cpp paged_mmu_live.cpp paged_mmu.cpp ../include/ns_wp3_rfi_latch.h ../include/exc_core.h ../include/paged_mmu_live.h ../include/paged_mmu.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_wp3_rfi_latch.cpp exc_core.cpp paged_mmu_live.cpp paged_mmu.cpp

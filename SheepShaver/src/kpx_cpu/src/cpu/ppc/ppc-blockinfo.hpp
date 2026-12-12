@@ -40,7 +40,7 @@ struct powerpc_block_info
 
 #if PPC_DECODE_CACHE
 	decode_info *		di;
-	bool wp3_has_mtmsr; // Forced-interpreter precision is needed only in these blocks.
+	bool wp3_has_mtmsr; // Precise LE redispatch and forced-interpreter WP3 interrupt boundaries.
 #endif
 #if PPC_ENABLE_JIT
 	uint8 *				entry_point;
@@ -54,17 +54,9 @@ struct powerpc_block_info
 	link_info			li[MAX_TARGETS];
 #endif
 #endif
-	/* #3008: what these hold.  They are NOT this block's extent and nothing may use them as
-	 * one.  The dyngen translator (ppc-translate.cpp, ENABLE_DYNGEN, not built on macOS
-	 * arm64) stores the lowest and highest PC it translated.  The decode cache (ppc-cpu.cpp,
-	 * the only creator in this build) has stored min_pc = the LAST decoded word and
-	 * max_pc = the argument of the execute() call that decoded the block, since 2003.
-	 * intersect() used to test them, so a block that started before an invalidated range
-	 * and ended inside it was kept (the stale linker `bl` of #3006).  The extent is
-	 * [pc, end_pc] below.  One reader remains, the precise-loop clause for ROM PCs
-	 * 0x500f50f4/0x500f5108/0x50318230 in execute(): it reads max_pc as an end, so with
-	 * execute(0x50310000) it selects every block below 0x500f50f4 and never one holding
-	 * 0x50318230.  Left as is here (it changes which loop runs, not what is cached). */
+	/* #3008: historical min_pc/max_pc extent fields.  The decode cache in
+	 * ppc-cpu.cpp populates [bi->pc, dpc] cleanly; intersect() and all active
+	 * range predicates use [pc, end_pc] directly. */
 	uintptr				min_pc, max_pc;
 	/* #3008: the longest block the decode cache creates.  The decoder ends a straight-line
 	 * run at this many words (ending a block without a control-flow instruction is safe:

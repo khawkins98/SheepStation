@@ -33,8 +33,7 @@ development app expecting it to find the checkout's emulator. Leaving a bundled 
 would silently make every later e2e run test a stale copy instead of the fresh build.
 
 WHAT THIS DOES NOT DO. It does not Developer-ID sign or notarise: that needs the maintainer's
-Apple credentials, hardened-runtime entitlements for the JIT (allow-jit / unsigned executable
-memory) and a decision on the signing identity. An ad-hoc-signed app runs on the machine that
+Apple credentials, hardened-runtime entitlements for the JIT (allow-jit) and a decision on the signing identity. An ad-hoc-signed app runs on the machine that
 built it and on any Mac where the user clears quarantine; Gatekeeper rejects it when downloaded.
 It does not make the app run on macOS older than the dylibs it bundles: the Homebrew bottles set
 `minos`; dependencies newer than the release floor are refused rather than relabelled.
@@ -80,7 +79,8 @@ HELPER_BUNDLE_ID = "com.allaboutken.sheepstation.machine"
 HELPER_DISPLAY_NAME = "SheepStation Machine"
 HELPER_ICON_SOURCE = TAURI_DIR / "icons" / "icon.icns"
 HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "MacOSX" / "SheepShaver.entitlements"
-JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-unsigned-executable-memory"
+JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-jit"
+DISALLOWED_JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-unsigned-executable-memory"
 FRAMEWORK_REF = "@executable_path/../Frameworks/"
 # Alpha.1 compatibility: a newer build host must not raise the release floor.
 RELEASE_MACOS_TARGET = "26.2"
@@ -1958,8 +1958,11 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
         ents, err = _read_entitlements(target, runner=runner)
         if err:
             problems.append(err)
-        elif not bool(ents.get(JIT_ENTITLEMENT_KEY, False)):
-            problems.append(f"{target.relative_to(app)} lacks {JIT_ENTITLEMENT_KEY}")
+        else:
+            if not bool(ents.get(JIT_ENTITLEMENT_KEY, False)):
+                problems.append(f"{target.relative_to(app)} lacks {JIT_ENTITLEMENT_KEY}")
+            if bool(ents.get(DISALLOWED_JIT_ENTITLEMENT_KEY, False)):
+                problems.append(f"{target.relative_to(app)} must not carry {DISALLOWED_JIT_ENTITLEMENT_KEY}")
     outer_targets: list[Path] = [app]
     outer_bin = contents / "MacOS" / "SheepStation"
     if outer_bin.exists():
@@ -1974,9 +1977,12 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
         ents, err = _read_entitlements(target, runner=runner)
         if err:
             problems.append(err)
-        elif bool(ents.get(JIT_ENTITLEMENT_KEY, False)):
+        else:
             label = target.name if target == app else str(target.relative_to(app))
-            problems.append(f"{label} must not carry {JIT_ENTITLEMENT_KEY}")
+            if bool(ents.get(JIT_ENTITLEMENT_KEY, False)):
+                problems.append(f"{label} must not carry {JIT_ENTITLEMENT_KEY}")
+            if bool(ents.get(DISALLOWED_JIT_ENTITLEMENT_KEY, False)):
+                problems.append(f"{label} must not carry {DISALLOWED_JIT_ENTITLEMENT_KEY}")
     return problems
 
 

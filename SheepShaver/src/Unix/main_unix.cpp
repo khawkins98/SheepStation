@@ -416,6 +416,7 @@ extern "C" uint32_t SheepGetLiveKDPBase(void);	// CGRP-INJECT-TEST: live SDR1-de
 extern "C" uint32_t ns_m18_bootstate_read32(uint32_t ea);	// dual-page-aware (EMU-low-mem + NATMEM) guarded guest reader (0xffffffff sentinel)
 extern "C" bool ns_m18_bootstate_write32(uint32_t ea, uint32_t val);	// RESEARCH-ONLY dual-page guest writer (#681 interventions)
 extern "C" void ns_m18_mark_guest_mem_gone(void);	// teardown guard for the diagnostic readers
+extern "C" void ns_pt_prof_snapshot_owners(void);	// #15 PT_PROF owner snapshot before unmap
 static pthread_t emul_thread;				// MacOS thread
 static void ns_boot_phase_platform_mark(const char *name);
 
@@ -642,6 +643,17 @@ static void tick_health_atexit(void)
 	g_arena_work.report(stderr);        /* #1166: per-lane work + its coverage */
 	g_tick_inject.receipt(stderr);      /* ARMED / NOT-REQUESTED / UNARMABLE */
 	g_tick_inject.report(stderr);
+	{
+		const NsInterruptFlagAtomicsStats stats = ns_interrupt_flag_atomics_stats_snapshot();
+		const uint64_t total_retries = stats.retries_add + stats.retries_and + stats.retries_or;
+		fprintf(stderr,
+		        "[INTERRUPT-FLAG-ATOMICS] retries_add=%llu retries_and=%llu "
+		        "retries_or=%llu total_retries=%llu\n",
+		        (unsigned long long)stats.retries_add,
+		        (unsigned long long)stats.retries_and,
+		        (unsigned long long)stats.retries_or,
+		        (unsigned long long)total_retries);
+	}
 	fflush(stderr);
 }
 
@@ -899,7 +911,7 @@ static bool ns_m18_map_arena_alias(void)
 		return false;
 	}
 	mach_vm_address_t dst = (mach_vm_address_t)Mac2HostAddr(ARENA_VA);
-	// Report the granted protections (validates the signed-binary rwx-grant caveat).
+	// Report the granted protections (non-executable read-only data alias under allow-jit).
 	mach_vm_address_t qa = dst; mach_vm_size_t qsz = 0;
 	vm_region_basic_info_data_64_t info;
 	mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
@@ -910,7 +922,7 @@ static bool ns_m18_map_arena_alias(void)
 		cur = info.protection; max = info.max_protection;
 	}
 	fprintf(stderr, "[HEAVY-68K] arena alias mapped: NATMEM|0x%08x -> phys 0x%08x "
-	        "(1MiB, cur=%c%c%c max=%c%c%c) — JIT can now execute arena code\n",
+	        "(1MiB, cur=%c%c%c max=%c%c%c) — JIT can now read arena code\n",
 	        ARENA_VA, PHYS_TARGET,
 	        (cur & VM_PROT_READ)?'r':'-', (cur & VM_PROT_WRITE)?'w':'-', (cur & VM_PROT_EXECUTE)?'x':'-',
 	        (max & VM_PROT_READ)?'r':'-', (max & VM_PROT_WRITE)?'w':'-', (max & VM_PROT_EXECUTE)?'x':'-');
@@ -1734,6 +1746,7 @@ static void ns_xlate_prepare(uint64 EMU_BASE, bool coherent)
 #include "ns_wp4_program_exc.h"	/* #3117 WP4 step 4: opt-in program-exception causes */
 #include "ns_wp3_trap_latch.h"	/* #3116/#3220 WP3: change-driven trap arm */
 #include "ns_wp3_rfi_latch.h"	/* #3116/#3220 WP3: opt-in latched real-mode RFI fast path */
+#include "nk_kdp_identity.h"	/* NS_NK_KDP_FROM_SDR1 startup refusal */
 extern bool TrampolineLoaderActiveRomIsExactV0228(void);   /* machine/trampoline_loader.cpp */
 /* Capability hook for the New Classic series (#2851): it supplies a strong definition
  * returning true when its host-reconstructed kernel is in the build, and then owns
@@ -19251,6 +19264,15 @@ int main(int argc, char **argv)
 		NSExitDumpRegisterNamed("ns_wp3_rfi_latch_report_exit", ns_wp3_rfi_latch_report_exit);
 	/* #3117 WP4 step 4: resolved before the CPU or JIT starts; a bad value is fatal so a
 	 * typo cannot silently run the stock lenient arm. */
+	/* NS_NK_KDP_FROM_SDR1 selects which KDP every kernel-data consumer reads
+	 * (nk_kdp_identity.h); refuse a typo before either lane runs rather than
+	 * silently picking an arm.  Resolving here also prints the escape banner once. */
+	if (ns_nk_kdp_from_sdr1_parse(getenv("NS_NK_KDP_FROM_SDR1")) < 0) {
+		fprintf(stderr, "[NK-KDP] REFUSED NS_NK_KDP_FROM_SDR1=%s (accepted: 0, 1)\n",
+		        getenv("NS_NK_KDP_FROM_SDR1"));
+		return 2;
+	}
+	(void)ns_nk_kdp_mode(ns_nk_kdp_identity_state());
 	wp4_dec_frame::init(); // Parse/refuse before either opcode fixtures or guest execution.
 	if (!ns_wp4_program_exc_init(getenv("NS_WP4_PROGRAM_EXC")))
 		exit(2);
@@ -19300,6 +19322,20 @@ int main(int argc, char **argv)
 		// here (no NanoKernel), so this checks that the emitted tail preserves flags, scratch
 		// and the selected base; it does not exercise a redirected access.
 		ns_edp_redirect_arm_value(getenv("NS_M18_EDP_REDIRECT"));
+		/* Harness only (jit-test/run-nk-kdp-identity.sh): declare a published live EDP
+		 * frame so execute_mtspr(SDR1)'s wp3-edp-live-frame-changed stop is reachable
+		 * without a NanoKernel; pair with NS_WP3=...,edp-one-page.  Exactly 8 hex digits. */
+		if (const char *edp = getenv("NS_TEST_EDP_LIVE")) {
+			char *end = NULL;
+			const unsigned long v = strtoul(edp, &end, 16);
+			if (strlen(edp) != 8 || !end || *end || v == 0) {
+				fprintf(stderr, "[NK-KDP] REFUSED NS_TEST_EDP_LIVE=%s (8 hex digits, nonzero)\n", edp);
+				return 2;
+			}
+			ns_edp_redirect_live_edp = (uint32_t)v;
+			fprintf(stderr, "[NK-KDP] FIXTURE edp_live=%08x edp_one_page=%u\n",
+			        ns_edp_redirect_live_edp, ns_wp3_edp_one_page() ? 1u : 0u);
+		}
 		/* #1621 S1a: with NS_M18_BLUE_VIEW=low the harness compiles every JIT data
 		 * access WITH the S1 base-swap sequence (emission gate only: no alias is
 		 * built and ns_s1_low_armed stays 0, so the harness's test RAM at
@@ -21861,8 +21897,13 @@ int main(int argc, char **argv)
 	// Clear caches (as we loaded and patched code) and write protect ROM
 #if !EMULATED_PPC
 	flush_icache_range(ROMBase, ROMBase + ROM_AREA_SIZE);
-#endif
 	vm_protect(ROMBaseHost, ROM_AREA_SIZE, VM_PAGE_READ | VM_PAGE_EXECUTE);
+#else
+	/* EMULATED_PPC reads guest ROM bytes as data only (compiled code executes
+	 * from MAP_JIT). Hardened Runtime allow-jit-only SIGKILLs non-MAP_JIT
+	 * VM_PAGE_EXECUTE pages on first fault (matches main_windows.cpp). */
+	vm_protect(ROMBaseHost, ROM_AREA_SIZE, VM_PAGE_READ);
+#endif
 
 	if (!ss_snapshot_is_restoring()) {
 		// Start 60Hz thread
@@ -22121,6 +22162,9 @@ static void Quit(void)
 		free(extra_stack.ss_sp);
 #endif
 
+	/* #15 PT_PROF: capture live PEF/68k owner ranges & JIT host->guest PC map
+	 * before guest RAM/ROM mappings are torn down. */
+	ns_pt_prof_snapshot_owners();
 	/* #681: diagnostic readers must learn that guest memory is going away
 	 * before teardown starts. Their atexit handlers run after Quit(), and a
 	 * late plain-NATMEM read otherwise dereferences an unmapped low-memory page. */

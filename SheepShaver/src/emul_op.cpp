@@ -18,6 +18,7 @@
  *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
+#include <fenv.h>
 #include <stdio.h>
 #include <string.h>	// E2E harness frontmost-app change tracking (strcmp/strncpy)
 #include <vector>
@@ -2976,6 +2977,18 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 		if (g == 1)
 			fprintf(stderr, "[EMULOP] selector=0x%04x pc=0x%08x\n",
 			        (unsigned)(selector & 0xffff), (unsigned)pc);
+	}
+	{
+		static int fp_round_probe = -1;
+		if (fp_round_probe < 0) {
+			const char *o = getenv("NS_TEST_EMULOP_FP_ROUND");
+			fp_round_probe = (o && *o && strcmp(o, "0") != 0) ? 1 : 0;
+		}
+		if (fp_round_probe == 1) {
+			const int rmode = fegetround();
+			fprintf(stderr, "[EMULOP-FP-ROUND] selector=%d round=%d nearest=%d match=%d\n",
+			        selector, rmode, FE_TONEAREST, rmode == FE_TONEAREST ? 1 : 0);
+		}
 	}
 	// NS_M18_MEM_PRUNE (default-off): every EMUL_OP dispatch is genuine EMUL_OP
 	// mode, so this is the widest reachable trigger surface for the guest-reclaim

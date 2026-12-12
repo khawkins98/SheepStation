@@ -96,6 +96,10 @@ bool guest_xlate_is_fallback_admitted(uint32_t ea);
 guest_xlate_status_t guest_xlate_data(uint32_t ea, uint32_t width, bool write, uint32_t msr,
                                       uint8_t **out_host, uint32_t *out_pa,
                                       uint32_t *out_fault_bits);
+/* Only after a successful interpreter data grant disagrees with the active
+ * kernel low alias. Revalidate the foreign LE mapping without changing it. */
+bool guest_xlate_foreign_low_matches(uint32_t pc, uint32_t ea, uint32_t width,
+                                     bool write, uint32_t msr, uint32_t pa, uint8_t *host);
 /* The served host pointer for an access guest_xlate_data() just answered OK.  Peeks the
  * READ table (a write fill also installs the read entry), never fills and never counts.
  * NULL means no entry: the caller must treat that as a broken invariant, not as "flat". */
@@ -425,6 +429,10 @@ void ns_xlate_flush_bat(bool is_dbat, uint32_t old_batu, uint32_t new_batu);
 /* CPU thread only. A Stage 6 publication changes a JIT data-aperture
  * answer, with no change to architectural translation or fetch. */
 void ns_xlate_edp_route_changed(void);
+/* nk_kdp_identity.h late reconciliation: apply the SDR1 handler's relocation
+ * consequences (EDP-frame fail-stop, InfoRecord alias re-point) once the
+ * identity moved outside an SDR1 write.  No-op unless one is pending. */
+void ns_nk_identity_apply_late_relocation(void);
 /* Called only at a same-process machine restart, between CPU owners. */
 void ns_xlate_reset_boot(void);
 /* Runtime half of the interlock, at the first MSR[DR]=1/[IR]=1 access.  True once armed. */

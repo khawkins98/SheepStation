@@ -21,8 +21,10 @@
 #ifndef PPC_OPERATIONS_H
 #define PPC_OPERATIONS_H
 
+#include <fenv.h>
 #include <limits>
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 #include "mathlib/mathlib.hpp"
 
@@ -204,7 +206,9 @@ static inline bool ppc_exact_finite_binary32(double value)
 template<bool Subtract, bool Negate>
 static inline double ppc_fused_single(double a, double c, double b)
 {
-	PPC_SCALAR_FP_ENV
+#if defined(__clang__)
+	_Pragma("STDC FENV_ACCESS ON")
+#endif
 	float result;
 	if (ppc_exact_finite_binary32(a) && ppc_exact_finite_binary32(c) &&
 		ppc_exact_finite_binary32(b)) {
@@ -214,6 +218,43 @@ static inline double ppc_fused_single(double a, double c, double b)
 		const float addend = static_cast<float>(b);
 		result = fmaf(static_cast<float>(a), static_cast<float>(c),
 					  Subtract ? -addend : addend);
+	} else if (isfinite(a) && isfinite(c) && isfinite(b)) {
+		// Non-binary32 finite operands cannot use fmaf(), and casting
+		// (float)fma(a, c, +/-b) double-rounds (e.g. a = 1 + 2^-24, c = 1,
+		// b = 2^-80 rounds to even in binary64, discarding the sticky tail
+		// before binary32 tie-breaking). Compute the binary64 FMA under
+		// round-toward-zero and jam bit 0 if inexact (round-to-odd, per
+		// Dolphin `dolphin-emu/dolphin#13868` by Geotale and
+		// `dolphin-emu/dolphin#13900` by JosJuice) so the cast to float
+		// yields the exact single-rounded binary32 value.
+		const int saved_round = fegetround();
+#if PPC_ENABLE_FPU_EXCEPTIONS
+		fexcept_t saved_flags;
+		fegetexceptflag(&saved_flags, FE_ALL_EXCEPT);
+#endif
+		fesetround(FE_TOWARDZERO);
+		feclearexcept(FE_ALL_EXCEPT);
+		const double addend = Subtract ? -b : b;
+		const double truncated = fma(a, c, addend);
+		const int fma_except = fetestexcept(FE_ALL_EXCEPT);
+		fesetround(saved_round);
+#if PPC_ENABLE_FPU_EXCEPTIONS
+		fesetexceptflag(&saved_flags, FE_ALL_EXCEPT);
+		feraiseexcept(fma_except & (FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT));
+#endif
+		if (truncated == 0.0 && !(fma_except & FE_INEXACT)) {
+			// Exact zero: re-evaluate under the active rounding mode to
+			// preserve IEEE-754 signed zero (e.g. x - x under FE_DOWNWARD).
+			result = static_cast<float>(fma(a, c, addend));
+		} else {
+			uint64_t bits;
+			memcpy(&bits, &truncated, sizeof(bits));
+			if (fma_except & FE_INEXACT)
+				bits |= 1ULL;
+			double odd;
+			memcpy(&odd, &bits, sizeof(odd));
+			result = static_cast<float>(odd);
+		}
 	} else {
 		// Preserve the prior NaN, infinity and out-of-domain input path.
 		result = static_cast<float>(Subtract ? mathlib_fmsub(a, c, b)
