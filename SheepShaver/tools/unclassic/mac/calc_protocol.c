@@ -34,11 +34,46 @@ static int nibble(char ch)
     return -1;
 }
 
+enum { rowBytes = calcWidth / 8, rowChars = 3 + 2 * rowBytes,
+       maxRows = 2 * pixelBytes / rowChars };
+
+static int applyRows(Calculator *c, const char *data, size_t length)
+{
+    if (length == 1 && data[0] == '-') return 1;
+    if (!length || length % rowChars || length > maxRows * rowChars) return 0;
+
+    /* Validate the entire delta before touching the only backing image.
+     * Save just the row offsets to keep the guest stack small. */
+    uint16_t rows[maxRows];
+    size_t count = length / rowChars;
+    for (size_t i = 0; i < count; ++i) {
+        const char *row = data + i * rowChars;
+        int index = 0;
+        for (size_t j = 0; j < rowChars; ++j) {
+            int value = nibble(row[j]);
+            if (value < 0) return 0;
+            if (j < 3) index = index * 16 + value;
+        }
+        if (index >= calcHeight || (i && index <= rows[i-1])) return 0;
+        rows[i] = index;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const char *hex = data + i * rowChars + 3;
+        unsigned char *dst = c->pixels + rows[i] * rowBytes;
+        for (size_t j = 0; j < rowBytes; ++j)
+            dst[j] = nibble(hex[2*j]) * 16 + nibble(hex[2*j+1]);
+    }
+    return 1;
+}
+
 static int decodeReply(Calculator *c)
 {
-    if (c->used < 5 + pixelBytes * 2 || memcmp(c->line, "UW ", 3)) return 0;
-    size_t delimiter = c->used - pixelBytes * 2 - 1;
-    if (c->line[delimiter] != ' ' || c->line[3] == '0') return 0;
+    if (c->used < 6 || c->line[3] == '0') return 0;
+    int delta = !memcmp(c->line, "UD ", 3);
+    if (!delta && memcmp(c->line, "UW ", 3)) return 0;
+    size_t delimiter = 3;
+    while (delimiter < c->used && c->line[delimiter] != ' ') ++delimiter;
+    if (delimiter == c->used) return 0;
     uint32_t revision = 0;
     for (size_t i = 3; i < delimiter; ++i) {
         unsigned digit = c->line[i] - '0';
@@ -46,6 +81,14 @@ static int decodeReply(Calculator *c)
         revision = 10 * revision + digit;
     }
     if (revision <= c->revision) return 0;
+    size_t length = c->used - delimiter - 1;
+    if (delta) {
+        if (!c->revision || revision != c->revision + 1 ||
+            !applyRows(c, c->line + delimiter + 1, length)) return 0;
+        c->revision = revision;
+        return 1;
+    }
+    if (length != pixelBytes * 2) return 0;
     /* Decode into the consumed prefix of the reply. The previous QuickDraw
      * backing stays valid until all pixels have passed validation. */
     const char *hex = c->line + delimiter + 1;
