@@ -1,7 +1,7 @@
 // ns_exc_ring_test.cpp - unit contract for the NS_EXC_RING core (ns_exc_ring.h).
 // Pins the env parse (and its refusals), the filter, the first-N + last-N bound with its
-// seq ordering and dropped count, the exact row format, and that a dumped ring stays
-// closed. The live delivery path is covered by jit-test/run-exc-ring.sh.
+// seq ordering and dropped count, the exact row format (with the appended t_ns/icount and
+// sc-argument fields), the freeze triggers, and that a dumped ring stays closed. The live delivery path is covered by jit-test/run-exc-ring.sh.
 #include "ns_exc_ring.h"
 
 #include <stdio.h>
@@ -134,20 +134,167 @@ static void test_row_format()
 	u.word_state = WordUnreadable; u.handler = 0xffffffffu;
 	u.target = TargetUnresolved;
 	Ring::print_event(f, "last", u);
+	Event sc = ev(0xc00, 0x10004004);
+	sc.seq = 3; sc.kind = "HOST_SC"; sc.site = "sc_t"; sc.srr1 = 0xf072; sc.msr_before = 0xf072;
+	sc.msr_after = 0x1040; sc.handler = 0x1000c000; sc.target = TargetRam;
+	sc.walk = "pteg-unreadable"; sc.word_state = WordNoRoute;
+	sc.t_ns = 123456789; sc.has_icount = true; sc.icount = 42;
+	sc.has_sc_args = true; sc.r0 = 0x3f; sc.r3 = 1; sc.r4 = 2; sc.r5 = 0x416c7452; sc.r6 = 0xffffffffu;
+	Ring::print_event(f, "last", sc);
+	Event sq = ev(0xc00, 0x10004004);   /* a quote byte is not printable as an OSType */
+	sq.seq = 4; sq.kind = "HOST_SC"; sq.site = "sc_t"; sq.target = TargetRam; sq.walk = "-";
+	sq.t_ns = 7; sq.has_sc_args = true; sq.r5 = 0x41270000;
+	Ring::print_event(f, "last", sq);
 	fclose(f);
 	const std::string s(buf, len);
 	free(buf);
 	CHECK(s ==
 	      "[EXC-RING] #7 part=first vec=0300 site=HOST_DSI_SCALAR/loadstore_fault srr0=10012120 "
 	      "srr1=00000030 msr_before=00000030 msr_after=00000000 handler=00f132c0 tgt=ram "
-	      "dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=90860000\n"
+	      "dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=90860000 "
+	      "t_ns=0 icount=-\n"
 	      "[EXC-RING] #1 part=last vec=0400 site=HOST_ISI/guest_isi_apply_plan srr0=10012120 "
 	      "srr1=10000020 msr_before=00000020 msr_after=00000000 handler=50314880 tgt=rom "
-	      "dar=- dsisr=- walk=guarded pa=- pte1=- word=noroute\n"
+	      "dar=- dsisr=- walk=guarded pa=- pte1=- word=noroute t_ns=0 icount=-\n"
 	      "[EXC-RING] #2 part=last vec=0900 site=-/- srr0=1000400c srr1=00000000 "
 	      "msr_before=00000000 msr_after=00000000 handler=ffffffff tgt=unresolved "
-	      "dar=- dsisr=- walk=real pa=1000400c pte1=- word=unreadable\n");
+	      "dar=- dsisr=- walk=real pa=1000400c pte1=- word=unreadable t_ns=0 icount=-\n"
+	      "[EXC-RING] #3 part=last vec=0c00 site=HOST_SC/sc_t srr0=10004004 srr1=0000f072 "
+	      "msr_before=0000f072 msr_after=00001040 handler=1000c000 tgt=ram dar=- dsisr=- "
+	      "walk=pteg-unreadable pa=- pte1=- word=noroute t_ns=123456789 icount=42 "
+	      "r0=0000003f r3=00000001 r4=00000002 r5=416c7452 r6=ffffffff r5s='AltR'\n"
+	      "[EXC-RING] #4 part=last vec=0c00 site=HOST_SC/sc_t srr0=10004004 srr1=00000000 "
+	      "msr_before=00000000 msr_after=00000000 handler=00000000 tgt=ram dar=- dsisr=- "
+	      "walk=- pa=- pte1=- word=unread t_ns=7 icount=- "
+	      "r0=00000000 r3=00000000 r4=00000000 r5=41270000 r6=00000000 r5s=-\n");
 	if (failures) fprintf(stderr, "got:\n%s", s.c_str());
+}
+
+static void test_ostype()
+{
+	char b[8];
+	CHECK(!strcmp(ostype(0x416c7452, b), "'AltR'"));
+	CHECK(!strcmp(ostype(0x73632020, b), "'sc  '"));     /* spaces are printable */
+	CHECK(!strcmp(ostype(0x416c7400, b), "-"));
+	CHECK(!strcmp(ostype(0x7f414141, b), "-"));
+	CHECK(!strcmp(ostype(0x415c4141, b), "-"));          /* backslash */
+}
+
+static void test_parse_freeze()
+{
+	Config c;
+	char err[192];
+	CHECK(parse("8", nullptr, nullptr, &c, err, sizeof err));
+	CHECK(parse_freeze(nullptr, nullptr, &c, err, sizeof err) && !c.freeze_pc_set && !c.freeze_ns_set);
+	CHECK(parse_freeze("", "", &c, err, sizeof err) && !c.freeze_pc_set && !c.freeze_ns_set);
+	CHECK(parse_freeze("0x10004018", nullptr, &c, err, sizeof err) && c.freeze_pc_set &&
+	      c.freeze_pc == 0x10004018u && c.freeze_after == 64);
+	Config d;
+	CHECK(parse("8", nullptr, nullptr, &d, err, sizeof err));
+	CHECK(parse_freeze("e0001234,0", "5000000000", &d, err, sizeof err) && d.freeze_after == 0 &&
+	      d.freeze_ns_set && d.freeze_ns == 5000000000ull);
+	const char *bad_pc[] = {"zz", "10004018,", "10004018,x", "10004018,-1", "10004018;4",
+	                        "10004018,4,5", "100000000", "10004018,1000000001"};
+	for (const char *b : bad_pc) {
+		Config e;
+		CHECK(!parse_freeze(b, nullptr, &e, err, sizeof err) && err[0]);
+	}
+	const char *bad_ns[] = {"0", "abc", "12x", "-5", " 5", "18446744073709551615"};
+	for (const char *b : bad_ns) {
+		Config e;
+		CHECK(!parse_freeze(nullptr, b, &e, err, sizeof err) && err[0]);
+	}
+}
+
+static Event at(uint32_t srr0, uint64_t t)
+{
+	Event e = ev(0xc00, srr0);
+	e.t_ns = t;
+	return e;
+}
+
+/* Drive the production call order: note_seen, pre_admit, then admits -> record or
+ * not_admitted. Returns whether it was stored. */
+static bool deliver(Ring &r, uint32_t vector, uint32_t srr0, uint64_t t)
+{
+	r.note_seen();
+	if (!r.pre_admit(srr0, t)) return false;
+	if (!r.admits(vector, srr0)) { r.not_admitted(t); return false; }
+	const uint64_t before = r.admitted();
+	Event e = at(srr0, t);
+	e.vector = vector;
+	r.record(e);
+	return r.admitted() != before;
+}
+
+static void test_freeze()
+{
+	char err[192];
+	{   /* PC trigger, N=2: the trigger plus two more are stored, then admission stops. */
+		Config c;
+		CHECK(parse("4", nullptr, nullptr, &c, err, sizeof err));
+		CHECK(parse_freeze("2000,2", nullptr, &c, err, sizeof err));
+		Ring r;
+		r.configure(c);
+		CHECK(deliver(r, 0xc00, 0x1000, 10));
+		CHECK(deliver(r, 0xc00, 0x2000, 20));   /* trigger */
+		CHECK(deliver(r, 0xc00, 0x3000, 30));
+		CHECK(deliver(r, 0xc00, 0x2000, 40));   /* a second match does not re-fire */
+		CHECK(r.frozen());
+		CHECK(!deliver(r, 0xc00, 0x4000, 50));
+		CHECK(!deliver(r, 0xc00, 0x4000, 60));
+		const std::string s = dump_text(r);
+		CHECK(s.find("summary seen=6 admitted=4 ") != std::string::npos);
+		CHECK(s.find("[EXC-RING] freeze trigger=pc:00002000+2 state=frozen by=pc trigger_seen=2 "
+		             "trigger_seq=2 trigger_t_ns=20 frozen_after_seq=4 frozen_t_ns=40 "
+		             "seen_after_freeze=2\n") != std::string::npos);
+	}
+	{   /* N=0 with the trigger filtered out: freezes at the trigger, nothing stored after. */
+		Config c;
+		CHECK(parse("4", nullptr, "300", &c, err, sizeof err));
+		CHECK(parse_freeze("2000,0", nullptr, &c, err, sizeof err));
+		Ring r;
+		r.configure(c);
+		CHECK(deliver(r, 0x300, 0x1000, 10));
+		CHECK(!deliver(r, 0xc00, 0x2000, 20));  /* trigger, filtered by vector */
+		CHECK(r.frozen());
+		CHECK(!deliver(r, 0x300, 0x1000, 30));
+		const std::string s = dump_text(r);
+		CHECK(s.find("by=pc trigger_seen=2 trigger_seq=- trigger_t_ns=20 frozen_after_seq=1 "
+		             "frozen_t_ns=20 seen_after_freeze=1\n") != std::string::npos);
+	}
+	{   /* ns trigger: the first delivery at or after the threshold is not stored. */
+		Config c;
+		CHECK(parse("4", nullptr, nullptr, &c, err, sizeof err));
+		CHECK(parse_freeze(nullptr, "100", &c, err, sizeof err));
+		Ring r;
+		r.configure(c);
+		CHECK(deliver(r, 0x900, 0x1000, 99));
+		CHECK(!deliver(r, 0x900, 0x1000, 100));
+		CHECK(!deliver(r, 0x900, 0x1000, 101));
+		const std::string s = dump_text(r);
+		CHECK(s.find("[EXC-RING] freeze trigger=ns:100 state=frozen by=ns trigger_seen=- "
+		             "trigger_seq=- trigger_t_ns=- frozen_after_seq=1 frozen_t_ns=100 "
+		             "seen_after_freeze=2\n") != std::string::npos);
+	}
+	{   /* Never fired: state=armed is printed so an end-of-run ring is not misread. */
+		Config c;
+		CHECK(parse("4", nullptr, nullptr, &c, err, sizeof err));
+		CHECK(parse_freeze("dead0000", nullptr, &c, err, sizeof err));
+		Ring r;
+		r.configure(c);
+		CHECK(deliver(r, 0x900, 0x1000, 1));
+		const std::string s = dump_text(r);
+		CHECK(s.find("freeze trigger=pc:dead0000+64 state=armed by=- ") != std::string::npos);
+	}
+	{   /* No trigger configured: no freeze line, rows unchanged. */
+		Config c;
+		CHECK(parse("4", nullptr, nullptr, &c, err, sizeof err));
+		Ring r;
+		r.configure(c);
+		CHECK(deliver(r, 0x900, 0x1000, 1));
+		CHECK(dump_text(r).find("freeze") == std::string::npos);
+	}
 }
 
 int main()
@@ -156,10 +303,13 @@ int main()
 	test_filter();
 	test_bound_and_order();
 	test_row_format();
+	test_ostype();
+	test_parse_freeze();
+	test_freeze();
 	if (failures) {
 		fprintf(stderr, "ns_exc_ring_test: %d failure(s)\n", failures);
 		return 1;
 	}
-	printf("ns_exc_ring_test: PASS (parse, filter, first+last bound, row format, closed-after-dump)\n");
+	printf("ns_exc_ring_test: PASS (parse, filter, first+last bound, row format, sc/OSType, freeze, closed-after-dump)\n");
 	return 0;
 }

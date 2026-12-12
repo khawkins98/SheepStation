@@ -14,6 +14,12 @@
 # unset prints no [EXC-RING] text at all; a vector filter that excludes 0xc00 records
 # nothing but still counts the delivery as seen; a malformed value is REFUSED.
 #
+# M1 extension arms (both engines): exact r0/r3-r6 and the r5 OSType on a seeded `sc`;
+# three `sc` in one process with t_ns non-decreasing, and with NS_ICOUNT_EXACT=1 an
+# icount equal across the engines and strictly increasing; the freeze triggers
+# (FREEZE_AFTER_PC with N=1 and N=0, FREEZE_AFTER_NS) stopping admission while seen=
+# keeps counting; malformed freeze values REFUSED.
+#
 # What a PASS does not establish: that the row matches real G4 hardware (that is what
 # the ring is for), or coverage of deliveries that never reach these two sites.
 set -u
@@ -66,7 +72,8 @@ report() { # <name> <ok> <detail>
 }
 
 # Unset every ring variable first so the caller's shell cannot leak a filter into a lane.
-RING_UNSET=(-u NS_EXC_RING -u NS_EXC_RING_PC -u NS_EXC_RING_VEC)
+RING_UNSET=(-u NS_EXC_RING -u NS_EXC_RING_PC -u NS_EXC_RING_VEC
+            -u NS_EXC_RING_FREEZE_AFTER_PC -u NS_EXC_RING_FREEZE_AFTER_NS -u NS_ICOUNT_EXACT)
 # run-exc.sh's BASE_ENV and its #1230 reasoning: no NK/KDP is mapped on this path.
 EXC_BASE=(NS_MACHINE=newworld NS_EXC_BARE=1 NS_TEST_DUMP=1 NS_NW_DEC_PUBLISHED=0
           NS_M18_NK_SUPERVISOR=0)
@@ -102,9 +109,15 @@ run_mmu() { # <name> <mode:interp|jit> <scenario> <hex> <data_feature> <env...>
         > "$RUN_DIR/$name.log" 2>&1
 }
 
+# The appended M1 fields. Every row ends in t_ns/icount; a 0xc00 row, and only such a row,
+# then carries the sc registers with r5s last.
+TAIL_RE='^ t_ns=[0-9]+ icount=(-|[0-9]+)$'
+SC_TAIL_RE='^ t_ns=[0-9]+ icount=(-|[0-9]+) r0=[0-9a-f]{8} r3=[0-9a-f]{8} r4=[0-9a-f]{8} r5=[0-9a-f]{8} r6=[0-9a-f]{8} r5s=(-|'"'"'[^'"'"']{4}'"'"')$'
+
 # check_row <name> <expected-row-prefix-after-#1> <summary-tokens...>
-# Exactly one ARMED line, exactly one event row equal to the expectation, and a
-# summary carrying each token.
+# Exactly one ARMED line, exactly one event row whose original fields (through word=)
+# equal the expectation and whose appended tail is well formed, and a summary carrying
+# each token.
 check_row() {
     local name="$1" want="$2"; shift 2
     local log="$RUN_DIR/$name.log"
@@ -115,8 +128,15 @@ check_row() {
         report "$name" 0 "(expected exactly one event row)"; return
     fi
     local row; row="$(grep '^\[EXC-RING\] #' "$log")"
-    if [ "$row" != "[EXC-RING] #1 part=first $want" ]; then
+    local core="${row%% t_ns=*}"
+    local tail="${row#"$core"}"
+    if [ "$core" != "[EXC-RING] #1 part=first $want" ]; then
         report "$name" 0 "(row mismatch: got '$row')"; return
+    fi
+    local re="$TAIL_RE"
+    case "$want" in vec=0c00\ *) re="$SC_TAIL_RE" ;; esac
+    if ! [[ "$tail" =~ $re ]]; then
+        report "$name" 0 "(appended fields malformed: '$tail')"; return
     fi
     local summary; summary="$(grep '^\[EXC-RING\] summary ' "$log")"
     local tok
@@ -180,6 +200,122 @@ run_mmu dsi.jit jit native-pte-protection-stw '90860000 18000001' 1 NS_EXC_RING=
 check_row dsi.jit \
     "vec=0300 site=HOST_DSI_SCALAR/loadstore_fault srr0=10012120 srr1=00000030 msr_before=00000030 msr_after=00000000 handler=00f132c0 tgt=ram dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=90860000" \
     seen=1 admitted=1 0300=1
+
+# ---- M1: sc arguments. r0/r3-r6 are what the guest issued `sc` with; r5 renders as an --
+# OSType. li r0,0x3f; lis/ori r5,'AltR'; li r3,1; li r4,2; li r6,-1; sc.
+SCARGS_HEX="3800003F 3CA0416C 60A57452 38600001 38800002 38C0FFFF 44000002"
+SCARGS_TAIL="r0=0000003f r3=00000001 r4=00000002 r5=416c7452 r6=ffffffff r5s='AltR'"
+for mode in interp jit; do
+    jit=""; [ "$mode" = jit ] && jit=1
+    run_exc "scargs.$mode" "$jit" "$SCARGS_HEX" "${SC_ENV[@]}" NS_EXC_RING=4
+    row="$(grep '^\[EXC-RING\] #' "$RUN_DIR/scargs.$mode.log")"
+    if [ "$(grep -c '^\[EXC-RING\] #' "$RUN_DIR/scargs.$mode.log")" -eq 1 ] &&
+       [[ "$row" == "[EXC-RING] #1 part=first vec=0c00 site=HOST_SC/sc_t srr0=1000401c "* ]] &&
+       [[ "$row" =~ \ t_ns=[0-9]+\ icount=-\ (r0=.*)$ ]] &&
+       [ "${BASH_REMATCH[1]}" = "$SCARGS_TAIL" ]; then
+        report "scargs.$mode" 1 "($SCARGS_TAIL)"
+    else
+        report "scargs.$mode" 0 "(expected sc tail '$SCARGS_TAIL', got '$row')"
+    fi
+done
+
+# ---- M1: three sc deliveries in one process. The capture stub returns with blr, so each
+# group points LR just past its own sc: bl .+4; mflr r7; addi r7,r7,16; mtlr r7; sc.
+# The prologue saves the harness LR in r8 and the last sc returns through it.
+# SRR0s: 10004018, 1000402c, 10004034.
+MULTI_HEX="7D0802A6 48000005 7CE802A6 38E70010 7CE803A6 44000002 48000005 7CE802A6 38E70010 7CE803A6 44000002 7D0803A6 44000002"
+MULTI_SRR0S="10004018 1000402c 10004034"
+# field <log> <name>: that field of every event row, one per line, in print order.
+field() { grep '^\[EXC-RING\] #' "$1" | sed -E "s/.* $2=([^ ]+).*/\1/"; }
+nondecreasing() { awk 'NR > 1 && $1 < prev { bad = 1 } { prev = $1 } END { exit bad }'; }
+increasing() { awk 'NR > 1 && $1 <= prev { bad = 1 } { prev = $1 } END { exit bad }'; }
+IC_interp=""; IC_jit=""
+for mode in interp jit; do
+    jit=""; [ "$mode" = jit ] && jit=1
+    run_exc "multi.$mode" "$jit" "$MULTI_HEX" "${SC_ENV[@]}" NS_EXC_RING=8
+    log="$RUN_DIR/multi.$mode.log"
+    t="$(field "$log" t_ns)"
+    if [ "$(field "$log" srr0 | tr '\n' ' ')" = "$MULTI_SRR0S " ] &&
+       [ "$(field "$log" icount | sort -u)" = "-" ] &&
+       [ "$(printf '%s\n' "$t" | grep -c '^[0-9][0-9]*$')" -eq 3 ] &&
+       printf '%s\n' "$t" | nondecreasing &&
+       grep -Eq '^\[EXC-RING\] ARMED .* report=exit freeze=off t0_mono_ns=[0-9]+ t0_realtime=[0-9]+\.[0-9]{9} icount=off$' "$log"; then
+        report "multi.$mode" 1 "(3 rows in SRR0 order, t_ns non-decreasing: $(echo $t))"
+    else
+        report "multi.$mode" 0 "(expected SRR0s $MULTI_SRR0S, icount=-, numeric non-decreasing t_ns)"
+    fi
+
+    run_exc "multi-icount.$mode" "$jit" "$MULTI_HEX" "${SC_ENV[@]}" NS_EXC_RING=8 NS_ICOUNT_EXACT=1
+    log="$RUN_DIR/multi-icount.$mode.log"
+    ic="$(field "$log" icount)"
+    if [ "$mode" = interp ]; then IC_interp="$(echo $ic)"; else IC_jit="$(echo $ic)"; fi
+    if [ "$(printf '%s\n' "$ic" | grep -c '^[0-9][0-9]*$')" -eq 3 ] &&
+       printf '%s\n' "$ic" | increasing &&
+       grep -q '^\[EXC-RING\] ARMED .* icount=NS_ICOUNT_EXACT$' "$log"; then
+        report "multi-icount.$mode" 1 "(icount strictly increasing: $(echo $ic))"
+    else
+        report "multi-icount.$mode" 0 "(expected 3 strictly increasing icounts, got '$(echo $ic)')"
+    fi
+done
+# Both engines charge NS_ICOUNT_EXACT per block, so a row's icount lags the instructions
+# of its own block (measured 2/11/19 where an instruction-exact count is 5/15/21). On this
+# straight program the engines' block partitions agree, so their icount rows must too; a
+# PASS pins that agreement here, not instruction exactness.
+if [ -n "$IC_interp" ] && [ "$IC_interp" = "$IC_jit" ]; then
+    report multi-icount.cross 1 "(interp == jit: $IC_interp)"
+else
+    report multi-icount.cross 0 "(interp '$IC_interp' != jit '$IC_jit')"
+fi
+
+# ---- M1: freeze triggers. --------------------------------------------------------------
+# freeze_check <name> <expected srr0 list> <summary prefix> <freeze line>
+freeze_check() {
+    local name="$1" srr0s="$2" summary="$3" fline="$4" log="$RUN_DIR/$1.log"
+    if [ "$(field "$log" srr0 | tr '\n' ' ')" = "$srr0s" ] &&
+       grep -q "^\[EXC-RING\] summary $summary" "$log" &&
+       grep -Eq "^\[EXC-RING\] freeze $fline\$" "$log"; then
+        report "$name" 1 "(rows: ${srr0s:-none}; $summary)"
+    else
+        report "$name" 0 "(expected rows '${srr0s}', summary '$summary', freeze '$fline')"
+    fi
+}
+for mode in interp jit; do
+    jit=""; [ "$mode" = jit ] && jit=1
+    # Trigger on the 1st sc, N=1: the trigger and one more are kept; the 3rd is only seen.
+    run_exc "freeze-pc.$mode" "$jit" "$MULTI_HEX" "${SC_ENV[@]}" NS_EXC_RING=8 \
+        NS_EXC_RING_FREEZE_AFTER_PC=0x10004018,1
+    freeze_check "freeze-pc.$mode" "10004018 1000402c " \
+        "seen=3 admitted=2 first=2 last=0 dropped=0 " \
+        "trigger=pc:10004018\+1 state=frozen by=pc trigger_seen=1 trigger_seq=1 trigger_t_ns=[0-9]+ frozen_after_seq=2 frozen_t_ns=[0-9]+ seen_after_freeze=1"
+    # Trigger on the 1st sc, N=0: only the trigger is kept; two later deliveries are seen.
+    run_exc "freeze-pc0.$mode" "$jit" "$MULTI_HEX" "${SC_ENV[@]}" NS_EXC_RING=8 \
+        NS_EXC_RING_FREEZE_AFTER_PC=10004018,0
+    freeze_check "freeze-pc0.$mode" "10004018 " \
+        "seen=3 admitted=1 first=1 last=0 dropped=0 " \
+        "trigger=pc:10004018\+0 state=frozen by=pc trigger_seen=1 trigger_seq=1 trigger_t_ns=[0-9]+ frozen_after_seq=1 frozen_t_ns=[0-9]+ seen_after_freeze=2"
+done
+# 1 ns after process start has always passed by the first delivery: nothing is stored.
+run_exc freeze-ns "" "$MULTI_HEX" "${SC_ENV[@]}" NS_EXC_RING=8 NS_EXC_RING_FREEZE_AFTER_NS=1
+freeze_check freeze-ns "" "seen=3 admitted=0 " \
+    "trigger=ns:1 state=frozen by=ns trigger_seen=- trigger_seq=- trigger_t_ns=- frozen_after_seq=0 frozen_t_ns=[0-9]+ seen_after_freeze=3"
+# A trigger that never fires says so (the ring then holds the end of the run).
+run_exc freeze-unfired "" "$MULTI_HEX" "${SC_ENV[@]}" NS_EXC_RING=8 \
+    NS_EXC_RING_FREEZE_AFTER_PC=deadbeef
+freeze_check freeze-unfired "10004018 1000402c 10004034 " "seen=3 admitted=3 " \
+    "trigger=pc:deadbeef\+64 state=armed by=- trigger_seen=- trigger_seq=- trigger_t_ns=- frozen_after_seq=- frozen_t_ns=- seen_after_freeze=0"
+
+for bad in "PC=zz" "PC=1000402c," "PC=1000402c,x" "PC=1000402c;4" "NS=0" "NS=5s"; do
+    var="NS_EXC_RING_FREEZE_AFTER_${bad%%=*}"; val="${bad#*=}"
+    name="freeze-refused.${bad%%=*}.$(printf '%s' "$val" | tr -c 'A-Za-z0-9' '_')"
+    run_exc "$name" "" 44000002 "${SC_ENV[@]}" NS_EXC_RING=4 "$var=$val"
+    if grep -qF "[EXC-RING] REFUSED: $var=$val " "$RUN_DIR/$name.log" &&
+       ! grep -Eq '^\[EXC-RING\] (ARMED|summary|freeze|#)' "$RUN_DIR/$name.log" &&
+       grep -q "^REGDUMP:" "$RUN_DIR/$name.log"; then
+        report "$name" 1 "($var=$val refused; delivery unaffected)"
+    else
+        report "$name" 0 "(expected REFUSED for $var=$val and no ARMED/summary/row)"
+    fi
+done
 
 # ---- controls ----------------------------------------------------------------------
 run_exc sc.unset "" 44000002 "${SC_ENV[@]}"

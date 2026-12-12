@@ -22,6 +22,19 @@
  *  record path never allocates. Every admitted delivery past the first N overwrites the
  *  oldest "last" slot, so the middle of a long run is counted (dropped=) but not kept.
  *
+ *  TIME AND ORDER (M1 extension): every row carries t_ns= (host CLOCK_UPTIME_RAW ns since
+ *  the CPU glue's static initialisation, i.e. process start; the ARMED line prints the
+ *  absolute epoch so rows can be aligned with wall-clock logs) and icount= (the
+ *  NS_ICOUNT_EXACT total at delivery, "-" when that counter is not armed). System-call
+ *  rows (vector 0xc00) also carry r0 and r3..r6 as the guest handed them to `sc`, with r5
+ *  rendered as an OSType when its four bytes are printable.
+ *
+ *  FREEZE: NS_EXC_RING_FREEZE_AFTER_PC=<hex>[,N] stops admission N admitted entries after
+ *  the first delivery (filtered or not) whose SRR0 equals <hex>; NS_EXC_RING_FREEZE_AFTER_NS
+ *  stops admission at the first delivery at or after that t_ns. Once frozen the ring keeps
+ *  counting seen= but never stores again, so its "last" part ends at the moment of interest
+ *  rather than at process exit.
+ *
  *  OBSERVATION ONLY: nothing here writes guest memory or CPU state. It does not establish
  *  that the guest handler accepted or rejected the frame, what the NanoKernel did after its
  *  vector entry, or anything about exceptions the emulator resolves without a delivery
@@ -40,6 +53,7 @@
 namespace ns_exc_ring {
 
 enum { NS_EXC_RING_MAX_N = 4096, NS_EXC_RING_MAX_VECTORS = 16 };
+enum : uint32_t { NS_EXC_RING_FREEZE_DEFAULT_AFTER = 64, NS_EXC_RING_FREEZE_MAX_AFTER = 1000000000u };
 
 /* Where the word at SRR0 came from. The read never fills a TLB or sets R/C. */
 enum WordState : uint8_t {
@@ -71,6 +85,11 @@ struct Event {
 	uint8_t target = TargetUnresolved;
 	const char *kind = nullptr; /* static strings from the call site */
 	const char *site = nullptr;
+	uint64_t t_ns = 0;         /* host monotonic ns since process start, at delivery */
+	bool has_icount = false;   /* NS_ICOUNT_EXACT armed: executed-instruction total */
+	uint64_t icount = 0;
+	bool has_sc_args = false;  /* vector 0xc00: the registers `sc` was issued with */
+	uint32_t r0 = 0, r3 = 0, r4 = 0, r5 = 0, r6 = 0;
 };
 
 struct Config {
@@ -79,6 +98,11 @@ struct Config {
 	uint32_t pc_lo = 0, pc_hi = 0;
 	unsigned nvec = 0;
 	uint32_t vectors[NS_EXC_RING_MAX_VECTORS] = {};
+	bool freeze_pc_set = false;   /* NS_EXC_RING_FREEZE_AFTER_PC */
+	uint32_t freeze_pc = 0;
+	uint32_t freeze_after = NS_EXC_RING_FREEZE_DEFAULT_AFTER;
+	bool freeze_ns_set = false;   /* NS_EXC_RING_FREEZE_AFTER_NS */
+	uint64_t freeze_ns = 0;
 };
 
 static inline bool parse_u32(const char *s, const char **end, uint32_t *out)
@@ -143,6 +167,63 @@ static inline bool parse(const char *ring, const char *pc, const char *vec, Conf
 	return true;
 }
 
+/* NS_EXC_RING_FREEZE_AFTER_PC=<hex>[,N] (N decimal 0..1e9, default 64) and
+ * NS_EXC_RING_FREEZE_AFTER_NS=<decimal ns since process start, >= 1>. Call after parse()
+ * succeeded; unset/empty leaves that trigger off. A malformed value refuses the whole
+ * instrument (false, err set): a freeze that silently never fired would hand back an
+ * end-of-run ring that looks like the moment of failure. */
+static inline bool parse_freeze(const char *pc, const char *ns, Config *out, char *err,
+                                size_t errlen)
+{
+	if (errlen) err[0] = 0;
+	if (pc && *pc) {
+		const char *p = pc;
+		if (!parse_u32(p, &p, &out->freeze_pc) || (*p && *p != ',')) {
+			snprintf(err, errlen, "NS_EXC_RING_FREEZE_AFTER_PC=%s is not <hexpc>[,<decimal N>]", pc);
+			return false;
+		}
+		out->freeze_after = NS_EXC_RING_FREEZE_DEFAULT_AFTER;
+		if (*p == ',') {
+			char *e = nullptr;
+			const char *q = p + 1;
+			const unsigned long long n = (*q >= '0' && *q <= '9') ? strtoull(q, &e, 10) : ~0ull;
+			if (n == ~0ull || !e || *e || n > NS_EXC_RING_FREEZE_MAX_AFTER) {
+				snprintf(err, errlen, "NS_EXC_RING_FREEZE_AFTER_PC=%s is not <hexpc>[,<decimal N "
+				         "0..%u>]", pc, (unsigned)NS_EXC_RING_FREEZE_MAX_AFTER);
+				return false;
+			}
+			out->freeze_after = (uint32_t)n;
+		}
+		out->freeze_pc_set = true;
+	}
+	if (ns && *ns) {
+		char *e = nullptr;
+		const unsigned long long v = (*ns >= '0' && *ns <= '9') ? strtoull(ns, &e, 10) : 0;
+		if (!e || *e || v == 0 || v == ~0ull) {
+			snprintf(err, errlen, "NS_EXC_RING_FREEZE_AFTER_NS=%s is not a decimal ns count >= 1", ns);
+			return false;
+		}
+		out->freeze_ns = v;
+		out->freeze_ns_set = true;
+	}
+	return true;
+}
+
+/* r5 of an `sc` as a 4-char OSType ('AltR') when every byte is printable ASCII other than
+ * the quote and backslash; else "-". `buf` needs 7 bytes. */
+static inline const char *ostype(uint32_t v, char *buf)
+{
+	buf[0] = '\'';
+	for (int i = 0; i < 4; i++) {
+		const unsigned char c = (unsigned char)(v >> (24 - 8 * i));
+		if (c < 0x20 || c > 0x7e || c == '\'' || c == '\\') return "-";
+		buf[1 + i] = (char)c;
+	}
+	buf[5] = '\'';
+	buf[6] = 0;
+	return buf;
+}
+
 static inline const char *target_name(uint8_t t)
 {
 	switch (t) {
@@ -190,14 +271,61 @@ public:
 	 * NS_TERM_DUMP drain thread while the CPU is still live, so a torn row is prevented
 	 * rather than merely unlikely. After dump() the ring is closed and stays quiet. */
 	void note_seen() { ++seen_; }
+
+	/* Freeze gate, called once per seen delivery BEFORE the filter (the PC trigger matches
+	 * any delivery, admitted or not). Returns false when the ring is frozen, so the caller
+	 * skips the walk and the record. */
+	bool pre_admit(uint32_t srr0, uint64_t t_ns)
+	{
+		bool open = true;
+		lock();
+		if (frozen_) {
+			++seen_after_freeze_;
+			open = false;
+		} else if (cfg_.freeze_ns_set && t_ns >= cfg_.freeze_ns) {
+			freeze_locked(FrozenByNs, t_ns);
+			++seen_after_freeze_;
+			open = false;
+		} else if (cfg_.freeze_pc_set && !fired_ && srr0 == cfg_.freeze_pc) {
+			fired_ = true;
+			trigger_pending_ = true;
+			trigger_t_ns_ = t_ns;
+			trigger_seen_ = seen_.load();
+			remaining_ = cfg_.freeze_after;
+		}
+		unlock();
+		return open;
+	}
+
+	/* The delivery that passed pre_admit was filtered out: if it was the trigger and N=0,
+	 * the ring freezes now (nothing else would). */
+	void not_admitted(uint64_t t_ns)
+	{
+		lock();
+		if (trigger_pending_) {
+			trigger_pending_ = false;
+			if (remaining_ == 0) freeze_locked(FrozenByPc, t_ns);
+		}
+		unlock();
+	}
+
 	void record(Event ev)
 	{
 		lock();
-		if (!closed_ && cfg_.n) {
+		if (!closed_ && !frozen_ && cfg_.n) {
 			ev.seq = ++admitted_;
 			++by_vec_[vector_slot(ev.vector)];
 			if (admitted_ <= cfg_.n) first_[admitted_ - 1] = ev;
 			else last_[(admitted_ - cfg_.n - 1) % cfg_.n] = ev;
+			if (fired_) {
+				if (trigger_pending_) {
+					trigger_pending_ = false;      /* the trigger itself is kept, not counted */
+					trigger_seq_ = ev.seq;
+				} else if (remaining_) {
+					--remaining_;
+				}
+				if (remaining_ == 0) freeze_locked(FrozenByPc, ev.t_ns);
+			}
 		}
 		unlock();
 	}
@@ -224,12 +352,24 @@ public:
 		case WordUnreadable: strcpy(word, "unreadable"); break;
 		default: strcpy(word, "unread"); break;
 		}
+		char icount[24], sc[96] = "";
+		if (e.has_icount) snprintf(icount, sizeof icount, "%llu", (unsigned long long)e.icount);
+		else strcpy(icount, "-");
+		if (e.has_sc_args) {
+			char os[8];
+			snprintf(sc, sizeof sc, " r0=%08x r3=%08x r4=%08x r5=%08x r6=%08x r5s=%s",
+			         e.r0, e.r3, e.r4, e.r5, e.r6, ostype(e.r5, os));
+		}
+		/* The fields up to word= are the original row, unchanged; t_ns/icount and the sc
+		 * fields are appended so existing parsers keep working. r5s is last because a
+		 * printable OSType may contain spaces (inside its quotes). */
 		fprintf(f, "[EXC-RING] #%llu part=%s vec=%04x site=%s/%s srr0=%08x srr1=%08x "
 		        "msr_before=%08x msr_after=%08x handler=%08x tgt=%s dar=%s dsisr=%s "
-		        "walk=%s pa=%s pte1=%s word=%s\n",
+		        "walk=%s pa=%s pte1=%s word=%s t_ns=%llu icount=%s%s\n",
 		        (unsigned long long)e.seq, part, e.vector, e.kind ? e.kind : "-",
 		        e.site ? e.site : "-", e.srr0, e.srr1, e.msr_before, e.msr_after, e.handler,
-		        target_name(e.target), dar, dsisr, e.walk ? e.walk : "-", pa, pte1, word);
+		        target_name(e.target), dar, dsisr, e.walk ? e.walk : "-", pa, pte1, word,
+		        (unsigned long long)e.t_ns, icount, sc);
 	}
 
 	void dump(FILE *f)
@@ -253,6 +393,7 @@ public:
 			else fprintf(f, " %04x=%llu", s << 8, (unsigned long long)by_vec_[s]);
 		}
 		fprintf(f, "\n");
+		if (cfg_.freeze_pc_set || cfg_.freeze_ns_set) print_freeze(f);
 		for (uint64_t i = 0; i < nfirst; i++)
 			print_event(f, "first", first_[i]);
 		/* Oldest kept "last" row first, so rows stay in seq order. */
@@ -265,10 +406,52 @@ public:
 
 	uint64_t admitted() const { return admitted_; }
 	uint64_t seen() const { return seen_.load(); }
+	bool frozen() const { return frozen_; }
 
 private:
+	enum FrozenBy : uint8_t { FrozenNot = 0, FrozenByPc, FrozenByNs };
+
 	void lock() { while (lock_.test_and_set(std::memory_order_acquire)) {} }
 	void unlock() { lock_.clear(std::memory_order_release); }
+	void freeze_locked(FrozenBy why, uint64_t t_ns)
+	{
+		frozen_ = true;
+		frozen_by_ = why;
+		frozen_t_ns_ = t_ns;
+		frozen_seq_ = admitted_;
+	}
+
+	/* One line, only when a freeze trigger was configured. state=armed means the trigger
+	 * never fired: the ring then holds the end of the run, NOT the moment of interest. */
+	void print_freeze(FILE *f) const
+	{
+		char trig[96] = "", pc[48], ns[48];
+		if (cfg_.freeze_pc_set) {
+			snprintf(pc, sizeof pc, "pc:%08x+%u", cfg_.freeze_pc, cfg_.freeze_after);
+			strcat(trig, pc);
+		}
+		if (cfg_.freeze_ns_set) {
+			snprintf(ns, sizeof ns, "%sns:%llu", trig[0] ? "," : "",
+			         (unsigned long long)cfg_.freeze_ns);
+			strcat(trig, ns);
+		}
+		const char *state = frozen_ ? "frozen" : fired_ ? "fired" : "armed";
+		const char *by = frozen_by_ == FrozenByPc ? "pc" : frozen_by_ == FrozenByNs ? "ns" : "-";
+		char tseq[24] = "-", tt[24] = "-", tseen[24] = "-", ft[24] = "-", fseq[24] = "-";
+		if (fired_) {
+			snprintf(tt, sizeof tt, "%llu", (unsigned long long)trigger_t_ns_);
+			snprintf(tseen, sizeof tseen, "%llu", (unsigned long long)trigger_seen_);
+			if (trigger_seq_) snprintf(tseq, sizeof tseq, "%llu", (unsigned long long)trigger_seq_);
+		}
+		if (frozen_) {
+			snprintf(ft, sizeof ft, "%llu", (unsigned long long)frozen_t_ns_);
+			snprintf(fseq, sizeof fseq, "%llu", (unsigned long long)frozen_seq_);
+		}
+		fprintf(f, "[EXC-RING] freeze trigger=%s state=%s by=%s trigger_seen=%s trigger_seq=%s "
+		        "trigger_t_ns=%s frozen_after_seq=%s frozen_t_ns=%s seen_after_freeze=%llu\n",
+		        trig, state, by, tseen, tseq, tt, fseq, ft,
+		        (unsigned long long)seen_after_freeze_);
+	}
 
 	Config cfg_;
 	std::vector<Event> first_, last_;
@@ -276,6 +459,12 @@ private:
 	uint64_t admitted_ = 0;
 	uint64_t by_vec_[34] = {};
 	bool closed_ = false;
+	/* Freeze state, written only under lock_. trigger_seq_ 0 = the trigger was filtered. */
+	bool fired_ = false, trigger_pending_ = false, frozen_ = false;
+	uint8_t frozen_by_ = FrozenNot;
+	uint32_t remaining_ = 0;
+	uint64_t trigger_t_ns_ = 0, trigger_seen_ = 0, trigger_seq_ = 0;
+	uint64_t frozen_t_ns_ = 0, frozen_seq_ = 0, seen_after_freeze_ = 0;
 	std::atomic_flag lock_ = ATOMIC_FLAG_INIT;
 };
 

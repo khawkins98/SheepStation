@@ -1601,7 +1601,8 @@ test-exc-vectors: build-ss
 
 # NS_EXC_RING (default-off exception-entry ring): the pure core's unit contract, then
 # real deliveries (sc, DEC, EXT direct branch, guarded ISI, PTE-protection DSI) on the
-# interpreter and the JIT, with unset/filter/refusal controls. Harness only; no boot.
+# interpreter and the JIT, with unset/filter/refusal controls; then the sc-argument,
+# t_ns/icount and freeze-trigger arms (with freeze refusals). Harness only; no boot.
 .PHONY: test-exc-ring
 test-exc-ring: build-ss
 	@echo ""

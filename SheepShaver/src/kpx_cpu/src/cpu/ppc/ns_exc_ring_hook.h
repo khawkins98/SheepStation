@@ -10,6 +10,12 @@
  *  vector with NS_EXC_RING_HINT immediately before the applier call. The one delivery that
  *  bypasses the applier -- the legacy static-table EXT branch in
  *  sheepshaver_cpu::deliver_pending_dec_exception -- records with NS_EXC_RING_DIRECT.
+ *  sc (0xC00): both execute_syscall arms (NK vector "sc_tnk", forged table "sc_t") call the
+ *  applier, and the AArch64 JIT never compiles sc (case 17 stops compilation, so the
+ *  interpreter executes it), so every delivered sc is a row on both engines; the sc
+ *  registers are read here because the applier runs before any register write. Not rows:
+ *  sc the host serves without a delivery (newclassic PkHandleSyscall, the paravirtual /
+ *  NS_EXC_SC=legacy illegal-opcode path) and EmulOp NanoKernel calls, which are not sc.
  *  NOT COVERED: anything that never reaches an architectural entry (HLE/EmulOp traps,
  *  "lenient" illegal-opcode fallbacks, host SIGSEGV recoveries), and guest-software
  *  dispatch after the NanoKernel vector (e.g. NK calling an installed exception handler).

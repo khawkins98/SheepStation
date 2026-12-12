@@ -1161,6 +1161,28 @@ extern "C" int ns_exc_ring_state = -1;
 extern "C" uint32_t ns_exc_ring_vector_hint = 0;
 static ns_exc_ring::Ring *s_exc_ring = nullptr;
 
+/* t_ns= epoch. CLOCK_UPTIME_RAW is the clock [EXC-RATE] and the guest-clock reports use, so
+ * rows line up with them; it is captured at this TU's static initialisation (process start,
+ * before main) so t_ns means "since emulator start" whether or not the ring is armed later.
+ * The ARMED line prints this epoch together with CLOCK_REALTIME read at the same moment,
+ * which is what aligning rows to a wall-clock log (a click epoch) needs. */
+static uint64_t exc_ring_mono_ns(void)
+{
+#if defined(__APPLE__)
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
+}
+static const uint64_t s_exc_ring_t0_ns = exc_ring_mono_ns();
+static const struct timespec s_exc_ring_t0_wall = [] {
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	return ts;
+}();
+
 static void exc_ring_report(void)
 {
 	if (s_exc_ring) s_exc_ring->dump(stderr);
@@ -1171,7 +1193,9 @@ static bool exc_ring_arm(void)
 	ns_exc_ring::Config cfg;
 	char err[192];
 	if (!ns_exc_ring::parse(getenv("NS_EXC_RING"), getenv("NS_EXC_RING_PC"),
-	                        getenv("NS_EXC_RING_VEC"), &cfg, err, sizeof err)) {
+	                        getenv("NS_EXC_RING_VEC"), &cfg, err, sizeof err) ||
+	    !ns_exc_ring::parse_freeze(getenv("NS_EXC_RING_FREEZE_AFTER_PC"),
+	                               getenv("NS_EXC_RING_FREEZE_AFTER_NS"), &cfg, err, sizeof err)) {
 		if (err[0]) fprintf(stderr, "[EXC-RING] REFUSED: %s; nothing will be recorded\n", err);
 		ns_exc_ring_state = 0;
 		return false;
@@ -1188,8 +1212,20 @@ static bool exc_ring_arm(void)
 		for (unsigned i = 0; i < cfg.nvec; i++)
 			o += snprintf(vec + o, sizeof vec - o, "%s%04x", i ? "," : "", cfg.vectors[i]);
 	}
+	char freeze[96] = "off";
+	if (cfg.freeze_pc_set && cfg.freeze_ns_set)
+		snprintf(freeze, sizeof freeze, "pc:%08x+%u,ns:%llu", cfg.freeze_pc, cfg.freeze_after,
+		         (unsigned long long)cfg.freeze_ns);
+	else if (cfg.freeze_pc_set)
+		snprintf(freeze, sizeof freeze, "pc:%08x+%u", cfg.freeze_pc, cfg.freeze_after);
+	else if (cfg.freeze_ns_set)
+		snprintf(freeze, sizeof freeze, "ns:%llu", (unsigned long long)cfg.freeze_ns);
+	/* Fields before report=exit are unchanged; the M1 fields are appended. */
 	fprintf(stderr, "[EXC-RING] ARMED n=%u pc=%s vec=%s keeps=first-n+last-n "
-	        "observation-only report=exit\n", cfg.n, pc, vec);
+	        "observation-only report=exit freeze=%s t0_mono_ns=%llu t0_realtime=%lld.%09ld "
+	        "icount=%s\n", cfg.n, pc, vec, freeze, (unsigned long long)s_exc_ring_t0_ns,
+	        (long long)s_exc_ring_t0_wall.tv_sec, (long)s_exc_ring_t0_wall.tv_nsec,
+	        ns_icount_armed() ? "NS_ICOUNT_EXACT" : "off");
 	if (!MachineEnvFlag("NS_TERM_DUMP") && !ns_nvram::native_wire_enabled())
 		fprintf(stderr, "[EXC-RING] NOTE: NS_TERM_DUMP=1 is required to emit the exit report "
 		        "on SIGTERM (#2958)\n");
@@ -1250,11 +1286,38 @@ void ns_exc_ring_note_entry(const powerpc_registers &r, const ExcEntryPlan &plan
 	if (ns_exc_ring_state != 1)
 		return;
 	if (!vector) vector = exc_ring_vector_for(kind, hint);
+	const uint64_t now = exc_ring_mono_ns();
+	const uint64_t t_ns = now > s_exc_ring_t0_ns ? now - s_exc_ring_t0_ns : 0;
 	s_exc_ring->note_seen();
-	if (!s_exc_ring->admits(vector, plan.entry.srr0))
+	if (!s_exc_ring->pre_admit(plan.entry.srr0, t_ns))
+		return;   /* frozen: no walk, no record */
+	if (!s_exc_ring->admits(vector, plan.entry.srr0)) {
+		s_exc_ring->not_admitted(t_ns);
 		return;
+	}
 	ns_exc_ring::Event ev;
 	ev.vector = vector;
+	ev.t_ns = t_ns;
+	/* NS_ICOUNT_EXACT total at the hook, APPROXIMATE per row on every lane: the counter is
+	 * charged per handler call only on do_interpret, and at block end/exit on the cached
+	 * lane and the JIT, so a delivery raised inside a block reads that block's earlier
+	 * instructions (and itself) not yet charged. Measured on the opcode harness (three sc,
+	 * run-exc-ring.sh multi-icount): 2/11/19 on both engines where an instruction-exact
+	 * count before each sc is 5/15/21. It never decreases: use it as an ordering and
+	 * coarse-distance aid, not a per-row retirement count. */
+	if (ns_icount_armed()) {
+		ev.has_icount = true;
+		ev.icount = ns_icount_state()->total;
+	}
+	if (vector == 0xc00u) {
+		/* The applier runs before any register write, so these are the caller's values. */
+		ev.has_sc_args = true;
+		ev.r0 = r.gpr[0];
+		ev.r3 = r.gpr[3];
+		ev.r4 = r.gpr[4];
+		ev.r5 = r.gpr[5];
+		ev.r6 = r.gpr[6];
+	}
 	ev.kind = kind;
 	ev.site = site;
 	ev.srr0 = plan.entry.srr0;
