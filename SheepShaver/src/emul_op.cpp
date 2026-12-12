@@ -76,6 +76,7 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "ns_wp3_bridge.h"
 #include "ns_cpu_model.h"
 #include "extfs_unit62_state.h"	// #3737: idle-time ExtFS admission (unit-tested)
+#include "unclassic_bridge.h"
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 #include "testbench_bridge.h"	// In-guest [SHEEPSTATION-TESTBENCH] verdict channel
 
@@ -355,8 +356,11 @@ enum ExtfsIdleState {
 static int g_newworld_extfs_state = EXTFS_IDLE_DISABLED;
 static bool g_force_altivec_done = false;
 
+static UnclassicBridge unclassic;
+
 extern "C" void EmulOpResetGuestServices(void)
 {
+	unclassic.reset();
  NsVMHybridInstallReset();
 	ns_nw_vm_range_adapter_continuation = 0;
 	ns_nw_vm_range_adapter_ready = false;
@@ -3416,6 +3420,8 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			for (uint32 i = 0; i < pstr_len; ++i)
 				str[i] = (char)ReadMacInt8(pstr_addr + 1 + i);
 			str[pstr_len] = 0;
+			if (unclassic.dispatch(str, pstr_len, r->d))
+				break;
 			if (pstr_len >= 10 && memcmp(str, "[VM-STATE]", 10) == 0) {
 				fprintf(stderr, "%.*s\n", (int)pstr_len, str);
 				break;
