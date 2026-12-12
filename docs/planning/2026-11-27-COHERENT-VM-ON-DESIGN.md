@@ -88,11 +88,16 @@ four page-map invariants that Coherent VM-on must preserve:
 2. **Live KDP / InfoRecord alias (`[0x68ff2000, 0x68ff4000)`, [#3372](https://github.com/khawkins98/NewSheep/issues/3372)):** The guest reads
    InfoRecords and KDP fields through the `[0x68ff2000, 0x68ff4000)` window; Coherent VM-on maps
    that window directly to `[live_kdp - 0x1000, live_kdp + 0x1000)` (`ns_kdp_inforec_alias.h`)
-   so reads see live NanoKernel state instead of stale forge copies.
-3. **One-page EDP redirect at `0x68ffe000` (WP3-K Stage 6, `edp-one-page`):** The 68k DR
+   so reads see live NanoKernel state instead of stale forge copies. `live_kdp` is the per-boot
+   NanoKernel identity (`nk_kdp_identity.h`), not a fresh derivation from the current SDR1:
+   supervisor code may install its own HTAB without moving KDP (Virtual PC 6.1 does), and the
+   alias re-points only when that identity moves.
+3. **One-page EDP redirect at `0x68fff000` (WP3-K Stage 6, `edp-one-page`):** The 68k DR
    emulator and NanoKernel share the live EmulatorData Page (`EDP`) rather than a shadowed forge
    page. Under Coherent VM-on, `main_unix.cpp` automatically arms WP3-K Stage 6 (`edp-one-page`,
-   `edp_redirect.cpp` / `ns_wp3.h`), redirecting `0x68ffe000` to the live guest EDP frame while
+   `edp_redirect.cpp` / `ns_wp3.h`), redirecting the forge EDP page `0x68fff000`
+   (`NS_EDP_REDIRECT_FORGE_EDP`, `edp_redirect.h`) to the live guest EDP frame (identity KDP
+   `+0x1000`) while
    leaving VM-off Coherent (64 MiB, or explicit `NS_M18_GUEST_VM_OFF=1`) unchanged (where
    Stage 6 remains opt-in).
 4. **Opt-in one-page IRP redirect (WP3-K Stage 8, `NS_WP3=...,irp-one-page`, [#3391](https://github.com/khawkins98/NewSheep/issues/3391)):** Default

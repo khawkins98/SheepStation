@@ -9,6 +9,7 @@
  * This file performs no CPU-state mutation.
  */
 #include "guest_dsi_live.h"
+#include "nk_kdp_identity.h"
 #include "core99_native_execution_live.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -309,9 +310,9 @@ static bool table_handler(const DsiHandlerRecipe *recipe,
 static GuestDsiLiveRejectCause preflight_receipts_current(
 	const GuestDsiLivePreflight &preflight)
 {
-	const uint32_t htab_origin = preflight.cpu.state.sdr1 & 0xffff0000u;
-	if (htab_origin < 0x2000u ||
-	    preflight.kdp != htab_origin - 0x2000u ||
+	if (preflight.kdp == 0 ||
+	    ns_nk_identity_route_kdp(preflight.cpu.state.sdr1,
+	                             preflight.cpu.sprg0) != preflight.kdp ||
 	    preflight.cpu.sprg0 != preflight.kdp ||
 	    preflight.cpu.sprg0 < kEwaBefore ||
 	    preflight.cpu.sprg0 >
@@ -364,10 +365,26 @@ static GuestDsiLiveRejectCause capture_preflight(
 	    first.owner_cookie == 0 || first.scope_serial == 0)
 		return GuestDsiLiveRejectCause::SnapshotUnavailable;
 
-	const uint32_t htab_origin = first.state.sdr1 & 0xffff0000u;
-	if (htab_origin < 0x2000u)
+	/* Exception realm: the kernel's own pointer (SPRG0) must name the KDP this
+	 * route reads.  Historically that KDP was derived from the CURRENT SDR1
+	 * only; nk_kdp_identity.h also admits the established NanoKernel identity,
+	 * so a fault taken while supervisor code (e.g. Virtual PC) has its own HTAB
+	 * installed still reaches the kernel's authenticated handler.  The fixed
+	 * vector/handler-prefix authentication below is unchanged: a foreign
+	 * context that replaced SPRG0/SPRG3, the table slot or the handler is still
+	 * rejected, exactly as before. */
+	/* Late reconciliation seam (nk_kdp_identity.h): a fault taken after the
+	 * kernel loaded SPRG0 for an Init.s-order install promotes it here. */
+	{
+		NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
+		if (ns_nk_identity_reconcile(nk_id, first.state.sdr1, first.sprg0, 0u, 0u))
+			ns_nk_identity_receipt(stderr, nk_id, NS_NK_SDR1_RELOCATED_LATE, first.pc,
+			                       first.state.sdr1, first.state.sdr1, first.sprg0, 0u,
+			                       nk_id.kdp);
+	}
+	const uint32_t kdp = ns_nk_identity_route_kdp(first.state.sdr1, first.sprg0);
+	if (kdp == 0)
 		return GuestDsiLiveRejectCause::RouteInvalid;
-	const uint32_t kdp = htab_origin - 0x2000u;
 	if (first.sprg0 != kdp || first.sprg0 < kEwaBefore ||
 	    first.sprg0 > UINT32_MAX - (kEwaLength - kEwaBefore - 1u))
 		return GuestDsiLiveRejectCause::RouteInvalid;
