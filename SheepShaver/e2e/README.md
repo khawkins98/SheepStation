@@ -28,7 +28,11 @@ The child receives `SHEEP_NVRAM_HANDOFF`, a JSON object with `schema: 1`, the
 canonical `bundle`, `device` (null for legacy), and an `engine_args` string
 array. Native arguments include the dedicated inherited transition FD, at least
 64. A child launcher must preserve that FD with `pass_fds` through every relay
-and forward the argument array without shell interpolation. The transport holds
+and forward the argument array without shell interpolation. That includes the boot
+admission wrappers `sheep boot` runs under (`ns-host-lease` -> `ns-boot-lock.sh` ->
+`ns_flock.py run`), which spawn with `close_fds=False`. A wrapper that closed it made
+`make e2e` refuse with `check=transition-fd-not-open` ([#81](https://github.com/khawkins98/SheepStation/issues/81));
+`SheepShaver/tools/test_ns_host_lease.py` (`LaunchFdRelayTests`) pins the relay. The transport holds
 the same close-only storage lease until the child ends; a surviving engine
 retains its inherited holder if the parent dies. A caller must not turn this
 transport into an unlock/reacquire sequence between guest Restart launches.
