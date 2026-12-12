@@ -4,7 +4,7 @@
 # guest-tools launcher, env inventory, addresses TSV, or poke ledger) do not need the full
 # ~150+ module Python harness sweep in tool-tests.yml. Running these stdlib/fast-C++ checks on
 # contabo-short gives ~1-2m PR feedback while keeping tool-tests.yml PR triggers focused on
-# SheepShaver/tools/** and emulator integration paths (and SheepSSL's 252-mutant C++ suite on
+# SheepShaver/tools/** and emulator integration paths (and SheepSSL's 253-mutant C++ suite on
 # sheepssl-units.yml).
 name: Source contracts
 

@@ -20,7 +20,7 @@ and `sheepssl-units` runs on `[self-hosted, contabo]`**, for PRs and pushes to `
 splitting fast source/catalogue/lint/VDE checks (`env_inventory`, `gate-poke-lint`,
 `test_env_catalogue_parity`, `test_host_subprocess_timeouts`, `check_addresses_tsv`,
 `check_test_references`, `vde-reconnect-policy-test`), generated-configure addressing
-probes (`make -C SheepShaver test-configure-addressing`), and the 252-mutant SheepSSL C++
+probes (`make -C SheepShaver test-configure-addressing`), and the 253-mutant SheepSSL C++
 suite (`make -C SheepShaver sheepssl-unit-test`) out of `tool-tests.yml`'s heavy PR path.
 
 **`e2e-harness` runs the full offline harness collection on Linux**
