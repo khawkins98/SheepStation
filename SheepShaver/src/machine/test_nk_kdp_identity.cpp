@@ -201,9 +201,10 @@ static void test_snapshot_seed(void)
 	NsNkKdpIdentity &f = fresh(NS_NK_KDP_MODE_IDENTITY);
 	ns_nk_identity_seed(f, kKdp_256, kVpc, kKdp_256, NS_NK_ID_SRC_SNAPSHOT);
 	CHECK(f.kdp == kKdp_256 && f.kernel_sdr1 == 0 && f.foreign_active);
+	CHECK(!ns_nk_read_kernel(f).accepts(kVpc));
 	CHECK(ns_nk_identity_kdp_for(kVpc) == kKdp_256 && !ns_nk_identity_kernel_context(kVpc));
 	CHECK(ns_nk_identity_note_sdr1(f, kSdr1_256, kKdp_256, kRamBase, k256) == NS_NK_SDR1_KERNEL_RETURN);
-	CHECK(f.kernel_sdr1 == kSdr1_256);
+	CHECK(f.kernel_sdr1 == kSdr1_256 && ns_nk_read_kernel(f).accepts(kSdr1_256));
 }
 
 static void test_receipts_and_parse(void)

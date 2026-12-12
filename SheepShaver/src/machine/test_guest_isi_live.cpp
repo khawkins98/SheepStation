@@ -2,6 +2,7 @@
 #include "../kpx_cpu/guest_isi_live.h"
 #include "../kpx_cpu/guest_data_mmu_live_platform.h"
 #include "exc_core.h"
+#include "nk_kdp_identity.h"
 
 #include <assert.h>
 #include <map>
@@ -92,6 +93,7 @@ static unsigned g_cpu_drift_call;
 static CpuDrift g_cpu_drift;
 static uint64_t g_geometry_generation;
 static bool g_span_capture_ok;
+static bool g_truncated_kdp;
 static unsigned g_span_capture_calls;
 static unsigned g_span_current_calls;
 static unsigned g_span_current_fail_call;
@@ -211,7 +213,8 @@ bool guest_data_mmu_live_capture_writable_ram_span(
 	if (!out_receipt)
 		return false;
 	*out_receipt = GuestDataMmuWritableRamSpanReceipt();
-	if (!g_span_capture_ok || length == 0 ||
+	if ((g_truncated_kdp && pa == kKdp && length == 0x1000u) ||
+	    !g_span_capture_ok || length == 0 ||
 	    static_cast<uint64_t>(pa) + length > UINT64_C(0x100000000))
 		return false;
 	*out_receipt = GuestDataMmuWritableRamSpanReceipt(
@@ -614,6 +617,18 @@ static void test_preflight_negatives()
 		g_cpu.sprg3 = kKdp + bad_offsets[i];
 		expect_preflight_reject(GuestIsiLiveRejectCause::RouteInvalid);
 	}
+
+	/* SPRG0 caught up with SDR1, but only the exception workspace fits.
+	 * A failed relocation must leave the published host map unchanged. */
+	reset_fixture();
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	const uint32_t old_kdp = kKdp - 0x10000u;
+	ns_nk_identity_seed(id, old_kdp, kSdr1, old_kdp, NS_NK_ID_SRC_FIXTURE);
+	g_truncated_kdp = true;
+	expect_preflight_reject(GuestIsiLiveRejectCause::GeometryInvalid);
+	CHECK(id.kdp == old_kdp && ns_nk_read_kernel(id).kdp == old_kdp && !id.late_pending);
+	g_truncated_kdp = false;
+	ns_nk_identity_reset_boot(id);
 
 	reset_fixture();
 	g_span_capture_ok = false;

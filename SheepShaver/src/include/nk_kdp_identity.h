@@ -136,7 +136,7 @@ static inline uint32_t ns_nk_kdp_derive(uint32_t sdr1)
 struct NsNkKernelMap {
 	uint32_t kernel_sdr1, kdp;
 	bool accepts(uint32_t captured_sdr1) const {
-		return !kernel_sdr1 || captured_sdr1 == kernel_sdr1;
+		return !kdp || (kernel_sdr1 && captured_sdr1 == kernel_sdr1);
 	}
 };
 
@@ -267,8 +267,8 @@ static inline NsNkSdr1Class ns_nk_identity_note_sdr1(NsNkKdpIdentity &s, uint32_
  * naming that SDR1's derived KDP means the earlier "foreign" write was a kernel
  * install in Init.s order.  Promote it.  `sdr1` is the SDR1 that was current
  * when that SPRG0 value was observed.  Returns true on promotion.  Geometry is
- * checked only when the caller knows it (ram_size != 0); the ISI/DSI units do
- * not, and rely on SPRG0 -- the kernel's own pointer -- naming the page. */
+ * checked only when the caller knows it (ram_size != 0); the ISI/DSI units instead
+ * authenticate a full writable RAM page before invoking this helper. */
 static inline bool ns_nk_identity_reconcile(NsNkKdpIdentity &s, uint32_t sdr1, uint32_t sprg0,
                                             uint32_t ram_base, uint32_t ram_size)
 {

@@ -70,6 +70,11 @@ class NkKdpIdentityWiring(unittest.TestCase):
             self.assertBefore(fn, "if (!ns_nk_identity_kernel_context(sdr1)) {", use)
             self.assertIn("ns_xlate_hle_foreign_refusal_note(", fn)
 
+    def test_page_list_geometry_precedes_physical_reads(self):
+        decode = body(EXECUTE, "static guest_tlb_page_list_status_t ns_xlate_page_list_decode(")
+        self.assertBefore(decode, "kdp < RAMBase || (uint64_t)kdp + 0x6b4u > ram_top",
+                          "vm_phys_read_memory_4(")
+
     def test_host_resolution_is_thread_classified(self):
         cls = body(EXECUTE, "static NsXlHostClass ns_xlate_host_classify(bool identified_reader, NsNkKernelMap id)")
         self.assertBefore(cls, "ns_nk_kdp_derive(live) == id.kdp", "ns_cpu_execution_tls_active()")
@@ -77,6 +82,8 @@ class NkKdpIdentityWiring(unittest.TestCase):
         fn = body(EXECUTE, "static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identified_reader)\n{")
         self.assertIn("c == NS_XL_HOST_THREAD || c == NS_XL_HOST_CPU_READER", fn)
         self.assertIn("const NsNkKernelMap id = ns_nk_read_kernel(ns_nk_kdp_identity_state());", fn)
+        missing = fn.index("id.kdp && !id.kernel_sdr1 && (foreign_reader || c == NS_XL_HOST_KERNEL_CONTEXT)")
+        self.assertLess(fn.index("return -1;", missing), fn.index("ns_xlate_page_list_cb("))
         self.assertBefore(fn, "ns_xlate_page_list_decode(id.kernel_sdr1, id.kdp, addr,", "paged_mmu_translate(")
         self.assertBefore(fn, "id.accepts(st.sdr1)", "paged_mmu_translate(")
         self.assertIn("ns_xlate_host_live_note(c, ea);", fn)
@@ -128,12 +135,17 @@ class NkKdpIdentityWiring(unittest.TestCase):
         self.assertBefore(dec, "ns_nk_identity_reconcile(nk_id, sdr1_reg(), sprg_reg(0)",
                           "ns_nk_identity_apply_late_relocation();")
 
+        self.assertBefore(dec, "ns_nk_identity_apply_late_relocation();",
+                          "publish_before_dec_delivery(sdr1_reg());")
+
     def test_isi_dsi_admit_through_identity(self):
         for name, text in (("isi", ISI), ("dsi", DSI)):
             capture = body(text, "static " + ("GuestIsiLiveRejectCause" if name == "isi" else "GuestDsiLiveRejectCause")
                            + " capture_preflight(")
-            self.assertBefore(capture, "ns_nk_identity_reconcile(nk_id, first.state.sdr1, first.sprg0",
-                              "ns_nk_identity_route_kdp(first.state.sdr1, first.sprg0)")
+            page = "guest_data_mmu_live_capture_writable_ram_span(kdp, 0x1000u, &page)"
+            self.assertBefore(capture, "ns_nk_identity_route_kdp(first.state.sdr1, first.sprg0)", page)
+            self.assertBefore(capture, "captured.ewa.length() != kEwaLength", page)
+            self.assertBefore(capture, page, "ns_nk_identity_reconcile(nk_id, first.state.sdr1, first.sprg0")
             self.assertNotIn("htab_origin - 0x2000u", text, name)
 
 

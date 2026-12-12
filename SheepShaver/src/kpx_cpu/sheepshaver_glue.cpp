@@ -997,7 +997,7 @@ void ns_exc_ring_note_entry(const powerpc_registers &r, const ExcEntryPlan &plan
 		ev.r5 = r.gpr[5];
 		ev.r6 = r.gpr[6];
 		/* Which handler the real 0xC00 stub would enter ([SPRG3+0x30]) beside the one the
-		 * NK-supervisor route reads ([KDP+0x390], KDP from SDR1 as execute_syscall does).
+		 * NK-supervisor route reads ([KDP+0x390], live KDP from the kernel identity or its configured fallback).
 		 * handler= above is what this delivery actually entered. Read-only, refused off
 		 * main RAM and the kernel-data window (sc_sprg3_route.h, NS_EXC_SC_VIA_SPRG3). */
 		ev.has_sc_route = true;
@@ -1027,7 +1027,7 @@ void ns_exc_ring_note_entry(const powerpc_registers &r, const ExcEntryPlan &plan
 	memcpy(st.sr, r.sr, sizeof st.sr);
 	memcpy(st.bat, r.bat, sizeof st.bat);
 	st.sdr1 = r.sdr1;
-	st.msr = r.msr;   /* the interrupted context's IR/PR decide how SRR0 was fetched */
+	st.msr = r.msr;   /* IR/PR for a literal SRR0 walk, without LE lane selection */
 	st.mapping_generation = 0;
 	paged_mmu_instruction_walk_t w;
 	memset(&w, 0, sizeof w);
@@ -5625,6 +5625,20 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 			spcflags().set(SPCFLAG_CPU_HANDLE_INTERRUPT);   // re-poll
 			return false;
 		}
+		/* Late-reconciliation seam (nk_kdp_identity.h): every DEC delivery checks,
+		 * in O(1) when no foreign SDR1 is active, whether SPRG0 has followed an
+		 * Init.s-order kernel install that was first classified foreign. Apply
+		 * before publication or IPL mirroring can write through the old EDP. */
+		{
+			NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
+			if (ns_nk_identity_reconcile(nk_id, sdr1_reg(), sprg_reg(0), (uint32_t)RAMBase,
+			                             (uint32_t)RAMSize) &&
+			    ns_nk_identity_receipt(stderr, nk_id, NS_NK_SDR1_RELOCATED_LATE, pc(),
+			                           sdr1_reg(), sdr1_reg(), sprg_reg(0), (uint32_t)RAMSize,
+			                           ns_nk_live_kdp_base(sdr1_reg())))
+				fflush(stderr);
+			ns_nk_identity_apply_late_relocation();   /* this seam or an ISI/DSI seam */
+		}
 		dec_tbl.interrupt_entry = live_dec;
 		dec_tbl_p = &dec_tbl;
 		/* #756: the first-three delivery log above is exhausted during boot setup,
@@ -5817,19 +5831,6 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		}
 #endif
 
-		/* Late-reconciliation seam (nk_kdp_identity.h): every DEC delivery checks,
-		 * in O(1) when no foreign SDR1 is active, whether SPRG0 has followed an
-		 * Init.s-order kernel install that was first classified foreign. */
-		{
-			NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
-			if (ns_nk_identity_reconcile(nk_id, sdr1_reg(), sprg_reg(0), (uint32_t)RAMBase,
-			                             (uint32_t)RAMSize) &&
-			    ns_nk_identity_receipt(stderr, nk_id, NS_NK_SDR1_RELOCATED_LATE, pc(),
-			                           sdr1_reg(), sdr1_reg(), sprg_reg(0), (uint32_t)RAMSize,
-			                           ns_nk_live_kdp_base(sdr1_reg())))
-				fflush(stderr);
-			ns_nk_identity_apply_late_relocation();   /* this seam or an ISI/DSI seam */
-		}
 		if (!g_nk_ext_vector_live) {
 			uint32 live_ext = ExcResolveNkVector(ns_nk_live_kdp_base(sdr1_reg()),
 			                                     NK_KDP_EXT_VECTOR_OFFSET,

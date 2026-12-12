@@ -8579,9 +8579,13 @@ static guest_tlb_page_list_status_t ns_xlate_page_list_decode(uint32_t sdr1, uin
 	*out_writable = false;
 	const uint32_t htaborg = sdr1 & 0xffff0000u;
 	const uint32_t htab_bytes = ((sdr1 & 0x1ffu) + 1u) << 16;
+	const uint64_t ram_top = (uint64_t)RAMBase + RAMSize;
+	/* Physical KDP fields must fit before the first read, even if a
+	 * restored or just-relocated map has not been used by the CPU yet. */
+	if (kdp < RAMBase || (uint64_t)kdp + 0x6b4u > ram_top)
+		return GUEST_TLB_PAGE_LIST_FAILURE;
 	const uint32_t entries = vm_phys_read_memory_4(kdp + 0x6a8u);
 	const uint32_t flat = vm_phys_read_memory_4(kdp + 0x6b0u);
-	const uint64_t ram_top = (uint64_t)RAMBase + RAMSize;
 	if (!flat || (flat & 3u) || flat < RAMBase ||
 	    (uint64_t)flat + (uint64_t)entries * 4u > ram_top || (ea >> 12) >= entries)
 		return GUEST_TLB_PAGE_LIST_FAILURE;
@@ -8697,8 +8701,7 @@ static bool ns_xlate_flat_page_list_info_cb(void *, guest_tlb_flat_page_list_t *
  * tail [0x3000, 0x00c00000) through vm.hpp, and the direct callers above.  Host
  * reads at or above 0x00c00000 still go through pml_live_consult_ea, i.e. the live
  * (foreign) map.  Inside a DR=1 handler on the CPU thread the access belongs to the
- * trapping context and keeps the live behaviour; kernel_sdr1 == 0 (a snapshot
- * restored inside a foreign context) keeps it too.  Pin the published pair even when the
+ * trapping context and keeps the live behaviour. Pin the published pair even when the
  * first sample looks like the kernel. A context switch before fallback must
  * never redirect a Mac read to a foreign architectural walk. */
 extern "C" bool ns_cpu_execution_tls_active(void);   /* ppc-cpu.cpp */
@@ -8750,6 +8753,10 @@ static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identifi
 	const NsNkKernelMap id = ns_nk_read_kernel(ns_nk_kdp_identity_state());
 	const NsXlHostClass c = ns_xlate_host_classify(identified_reader, id);
 	const bool foreign_reader = c == NS_XL_HOST_THREAD || c == NS_XL_HOST_CPU_READER;
+	/* A snapshot taken inside a foreign context may identify the kernel
+	 * without its HTAB. Never borrow the guest supervisor's map for Mac reads. */
+	if (id.kdp && !id.kernel_sdr1 && (foreign_reader || c == NS_XL_HOST_KERNEL_CONTEXT))
+		return -1;
 	const bool pinned = id.kernel_sdr1 && id.kdp &&
 	                    (foreign_reader || c == NS_XL_HOST_KERNEL_CONTEXT);
 	if (c == NS_XL_HOST_CPU_SCOPE0)

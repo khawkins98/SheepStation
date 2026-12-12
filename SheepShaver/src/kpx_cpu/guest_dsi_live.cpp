@@ -397,15 +397,6 @@ static GuestDsiLiveRejectCause capture_preflight(
 	 * vector/handler-prefix authentication below is unchanged: a foreign
 	 * context that replaced SPRG0/SPRG3, the table slot or the handler is still
 	 * rejected, exactly as before. */
-	/* Late reconciliation seam (nk_kdp_identity.h): a fault taken after the
-	 * kernel loaded SPRG0 for an Init.s-order install promotes it here. */
-	{
-		NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
-		if (ns_nk_identity_reconcile(nk_id, first.state.sdr1, first.sprg0, 0u, 0u))
-			ns_nk_identity_receipt(stderr, nk_id, NS_NK_SDR1_RELOCATED_LATE, first.pc,
-			                       first.state.sdr1, first.state.sdr1, first.sprg0, 0u,
-			                       nk_id.kdp);
-	}
 	const uint32_t kdp = ns_nk_identity_route_kdp(first.state.sdr1, first.sprg0);
 	if (kdp == 0)
 		return GuestDsiLiveRejectCause::RouteInvalid;
@@ -464,6 +455,21 @@ static GuestDsiLiveRejectCause capture_preflight(
 		return GuestDsiLiveRejectCause::SnapshotUnavailable;
 	if (!first.same_exception_delivery_state(final_cpu))
 		return GuestDsiLiveRejectCause::SnapshotChanged;
+
+	/* A matching SPRG0 can identify a relocation before the old KDP is
+	 * replaced. Publish only after preflight succeeds and RAM covers the
+	 * whole page. The smaller exception workspace omits FlatPageList fields. */
+	NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
+	if (nk_id.foreign_active && kdp != nk_id.kdp) {
+		GuestDataMmuWritableRamSpanReceipt page;
+		if (!guest_data_mmu_live_capture_writable_ram_span(kdp, 0x1000u, &page) ||
+		    page.pa() != kdp || page.length() != 0x1000u)
+			return GuestDsiLiveRejectCause::GeometryInvalid;
+		if (ns_nk_identity_reconcile(nk_id, first.state.sdr1, first.sprg0, 0u, 0u))
+			ns_nk_identity_receipt(stderr, nk_id, NS_NK_SDR1_RELOCATED_LATE, first.pc,
+			                       first.state.sdr1, first.state.sdr1, first.sprg0, 0u,
+			                       nk_id.kdp);
+	}
 
 	*out_preflight = captured;
 	return GuestDsiLiveRejectCause::None;
