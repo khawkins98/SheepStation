@@ -7,3 +7,7 @@ target_link_libraries(Unclassic AppearanceLib)
 add_application(UnclassicTTY tty.c screen.c tty.r TYPE APPL CREATOR UcTy)
 target_compile_options(UnclassicTTY PRIVATE -Wall -Wextra -Werror -O2)
 target_link_libraries(UnclassicTTY AppearanceLib)
+
+add_application(UnclassicCalc calc.c calc_protocol.c calc.r TYPE APPL CREATOR UcCl)
+target_compile_options(UnclassicCalc PRIVATE -Wall -Wextra -Werror -O2)
+target_link_libraries(UnclassicCalc AppearanceLib)
