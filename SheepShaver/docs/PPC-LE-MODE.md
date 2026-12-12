@@ -104,7 +104,7 @@ doubleword byte-reversed; the unit test pins this identity.
 
 | Line | When |
 |---|---|
-| `[PPC-LE] ARMED model=` | NS_PPC_LE_MODEL is set |
+| `[PPC-LE] ARMED model=` | `NS_PPC_LE_MODEL` explicitly selects `munge` or `stop` |
 | `[PPC-LE] EDGE #n be->le\|le->be pc= old= new= site=` | the first 16 MSR[LE] changes (mtmsr, rfi, exception entry) |
 | `[PPC-LE] FETCH #n` | the first 4 LE fetches |
 | `[PPC-LE] ALIGN #n` | the first 16 alignment interrupts |
@@ -112,8 +112,9 @@ doubleword byte-reversed; the unit test pins this identity.
 | `[PPC-LE] MMIO #n` | the first 16 LE flat MMIO accesses |
 | `[PPC-LE] SUMMARY model= fetches= memops= aligned= misaligned_contiguous= split= align_irq= dsi= mmio= edges= block_ops= diverts=` | at exit, after any LE event |
 
-A run with no LE event prints none of these lines. That silence is not a measurement of zero
-LE code under `stop`, because the fetch stop would have ended the run.
+`ARMED` reports configuration even when no LE instruction executes. With the variable
+unset, a run without LE events prints none of these lines. Under `stop`, the first LE
+fetch ends the run before the instruction executes.
 
 ## Tests
 
@@ -132,7 +133,7 @@ LE code under `stop`, because the fetch stop would have ended the run.
     (`altivec`); and nine alignment arms (lmw, stmw, lswi, lswx, stswi, stswx, lfd, lwarx,
     stwcx.). The alignment arms check DAR, DSISR, SRR0, SRR1 and the handler MSR, check that
     the trapping instruction had no effect, and resume in LE after the BE handler's `rfi`,
-    which covers the LE to BE to LE exception round trip. The `stop` and invalid-model
+    which covers the LE to BE to LE exception round trip. The G3 default, explicit `stop` and invalid-model
     controls verify the PC at the first refused LE fetch. A separate interpreter
     fixture (`le-protection-rfi`) uses the synthetic instruction MMU to fault on a
     protected LE fetch. It verifies SRR0, SRR1, one BE repair handler entry and a
