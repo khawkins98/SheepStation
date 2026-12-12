@@ -14,11 +14,14 @@ Offline: no assets, no build, no launch.
 Run: python3 -m unittest test_sheep_doctor_remedies  (from SheepShaver/tools/)
 """
 
+import contextlib
 import importlib.machinery
+import io
 import importlib.util
 import re
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
@@ -391,6 +394,111 @@ class SheepSslCheckTests(unittest.TestCase):
             expected = fake_pw_dir / "Library" / "Application Support" / "SheepStation" / "sheepssl" / "sheepssl-ca.der"
             self.assertIn(str(expected), check.detail)
             self.assertNotIn("ignored-env-home", check.detail)
+
+class AssetDriverChecks(unittest.TestCase):
+    """#70 stage 3: doctor names stale generated ATA drivers in resolved assets with the
+    copy-only refresh command, keeps the asset's scope (an advanced asset never gates), and says
+    nothing about media whose driver this project did not write."""
+
+    def run_checks(self, states, tier=None):
+        A = sheep_cli.assets_mod
+        results = {}
+        for name in states:
+            spec = A.AssetSpec(name=name, tier=tier or A.TIER_ADVANCED)
+            results[name] = A.Resolution(spec=spec, path=Path(f"/m/{name}.dsk"), source="legacy")
+        results["missing"] = A.Resolution(spec=A.AssetSpec(name="missing"))
+        by_path = {f"/m/{name}.dsk": state for name, state in states.items()}
+
+        def identity(path):
+            found = by_path[str(path)]
+            if found is None:
+                raise sheep_cli.media_mod.MediaError("vanished")
+            return found
+
+        with mock.patch.object(sheep_cli.media_mod, "generated_driver_identity",
+                               side_effect=identity) as probe:
+            checks = sheep_cli.asset_driver_checks(results)
+        self.assertEqual(probe.call_count, len(states))  # unresolved assets are not read
+        return {c.name: c for c in checks}
+
+    def test_stale_current_unknown_unmanaged_and_vanished(self):
+        checks = self.run_checks({
+            "stale": ("stale", "bdc8c141" + "0" * 56),
+            "fresh": ("current", "51051b20" + "0" * 56),
+            "odd": ("unknown-generated", "abcdef12" + "0" * 56),
+            "apple": ("unmanaged", None),
+            "gone": None,
+        })
+        self.assertEqual(sorted(checks), ["ata-driver:fresh", "ata-driver:odd", "ata-driver:stale"])
+        stale = checks["ata-driver:stale"]
+        # B2: an advanced asset follows the wrong-file convention -- WARN, never FAIL.
+        self.assertEqual(stale.status, sheep_cli.preflight_mod.WARN)
+        self.assertEqual(stale.scope, sheep_cli.SCOPE_ADVANCED)
+        self.assertIn("bdc8c141", stale.detail)
+        self.assertIn("blinking ?", stale.detail)
+        self.assertIn("media refresh-driver /m/stale.dsk -o /m/stale-refreshed.dsk", stale.remedy)
+        self.assertEqual(checks["ata-driver:fresh"].status, sheep_cli.preflight_mod.OK)
+        self.assertEqual(checks["ata-driver:odd"].status, sheep_cli.preflight_mod.WARN)
+
+    def test_stale_supported_asset_fails_and_gates_boot(self):
+        checks = self.run_checks({"stale": ("stale", "b" * 64)},
+                                 tier=sheep_cli.assets_mod.TIER_SUPPORTED)
+        self.assertEqual(checks["ata-driver:stale"].status, sheep_cli.preflight_mod.FAIL)
+        self.assertEqual(checks["ata-driver:stale"].scope, sheep_cli.preflight_mod.SCOPE_BOOT)
+
+
+class DoctorStaleAdvancedAsset(unittest.TestCase):
+    """#70 review B2, behaviourally: a real `cmd_doctor` run with a stale ADVANCED asset prints
+    the ata-driver line as a warning with its refresh remedy, never in the deferred "Not ready
+    ... `make e2e-setup` fixes and gates on them" block, and does not change the exit code."""
+
+    def run_doctor(self, stale: bool):
+        A = sheep_cli.assets_mod
+        spec = A.AssetSpec(name="disk-bench", tier=A.TIER_ADVANCED)
+        results = {"disk-bench": A.Resolution(spec=spec, path=Path("/m/bench.dsk"),
+                                              source="legacy")}
+        identity = ("stale", "bdc8c141" + "0" * 56) if stale else ("current", "5" * 64)
+        ok = sheep_cli.preflight_mod.Check("stub", sheep_cli.preflight_mod.OK, "")
+        out = io.StringIO()
+        patches = [
+            mock.patch.object(A, "resolve_all", return_value=results),
+            mock.patch.object(sheep_cli.media_mod, "generated_driver_identity",
+                              return_value=identity),
+            mock.patch.object(sheep_cli.readiness_mod, "check_configured", return_value=ok),
+            mock.patch.object(sheep_cli.readiness_mod, "check_binary", return_value=[]),
+            mock.patch.object(sheep_cli.readiness_mod, "check_dylibs", return_value=[]),
+            mock.patch.object(sheep_cli.readiness_mod, "check_sheepssl", return_value=ok),
+            mock.patch.object(sheep_cli.readiness_mod, "check_compile_cache", return_value=ok),
+            mock.patch.object(sheep_cli.readiness_mod, "check_rage128ps_assets", return_value=[]),
+            mock.patch.object(sheep_cli.readiness_mod, "check_gui_session", return_value=ok),
+            mock.patch.object(sheep_cli, "check_prefs", return_value=ok),
+            mock.patch.object(sheep_cli, "check_frontend_toolchain", return_value=ok),
+            mock.patch.object(sheep_cli.dumps_mod, "doctor_check", return_value=ok),
+            mock.patch.object(sheep_cli.readiness_e2e_mod, "all_checks", return_value=[]),
+            mock.patch.object(sheep_cli.golden_path_mod, "receipt_summary",
+                              return_value=("receipt", False)),
+        ]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(contextlib.redirect_stdout(out))
+            rc = sheep_cli.cmd_doctor(SimpleNamespace(
+                require=sheep_cli.preflight_mod.SCOPE_BOOT, deep=False, fix=False))
+        return rc, out.getvalue()
+
+    def test_stale_advanced_asset_is_a_warning_not_a_deferred_problem(self):
+        rc_stale, text = self.run_doctor(stale=True)
+        rc_clean, _ = self.run_doctor(stale=False)
+        self.assertEqual(rc_stale, rc_clean)
+        line = next(l for l in text.splitlines() if "ata-driver:disk-bench" in l)
+        self.assertIn("[warn]", line.lower())
+        self.assertIn("STALE DRIVER", line)
+        # The deferred block lists "NAME [scope]" and is headed "Not ready ... `make e2e-setup`
+        # fixes"; the stale driver must not be in it (other stubbed findings may be).
+        self.assertNotIn("ata-driver:disk-bench [advanced]", text)
+        self.assertNotIn("── [advanced] ata-driver:disk-bench", text)
+        self.assertIn("[advanced] ata-driver:disk-bench: refresh a copy", text)
+        self.assertIn("media refresh-driver /m/bench.dsk -o /m/bench-refreshed.dsk", text)
 
 
 if __name__ == "__main__":

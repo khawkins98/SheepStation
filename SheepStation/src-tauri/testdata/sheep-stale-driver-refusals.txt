@@ -1,0 +1,24 @@
+=== role: exchange ===
+sheep: unusable launch storage: exchange disk carries a stale SheepStation-generated ATA driver: /Macs/A.sheepvm/exchange.dsk
+  one such driver kept an exchange disk from mounting (#58) and a system disk from booting (blinking ?, measured 2026-12-11 on newworld-native-product-v0228); other old driver versions are treated the same way but were not measured.
+  Refresh a copy (the original is left untouched), then pass the copy as --exchange:
+    /sheep media refresh-driver /Macs/A.sheepvm/exchange.dsk -o /Macs/A.sheepvm/exchange-refreshed.dsk
+sheep-refusal: {"code": "stale-ata-driver", "path": "/Macs/A.sheepvm/exchange.dsk", "recovery": "/sheep media refresh-driver /Macs/A.sheepvm/exchange.dsk -o /Macs/A.sheepvm/exchange-refreshed.dsk", "role": "exchange"}
+=== role: system ===
+sheep: unusable launch storage: system disk carries a stale SheepStation-generated ATA driver: /Macs/A.sheepvm/system.dsk
+  one such driver kept an exchange disk from mounting (#58) and a system disk from booting (blinking ?, measured 2026-12-11 on newworld-native-product-v0228); other old driver versions are treated the same way but were not measured.
+  Refresh a copy (the original is left untouched), then boot the copy with --system and keep using it instead of the original (the copy keeps every file; later guest changes land only in it):
+    /sheep media refresh-driver /Macs/A.sheepvm/system.dsk -o /Macs/A.sheepvm/system-refreshed.dsk
+sheep-refusal: {"code": "stale-ata-driver", "path": "/Macs/A.sheepvm/system.dsk", "recovery": "/sheep media refresh-driver /Macs/A.sheepvm/system.dsk -o /Macs/A.sheepvm/system-refreshed.dsk", "role": "system"}
+=== role: media ===
+sheep: unusable launch storage: --media boot image carries a stale SheepStation-generated ATA driver: /Macs/A.sheepvm/boot.dsk
+  --media copies a locked, profile-ready ATA image byte-for-byte, driver included; one such driver kept an exchange disk from mounting (#58) and a system disk from booting (blinking ?, measured 2026-12-11 on newworld-native-product-v0228); other old driver versions are treated the same way but were not measured.
+  Refresh a copy (the original is left untouched), then boot the copy with --media:
+    /sheep media refresh-driver /Macs/A.sheepvm/boot.dsk -o /Macs/A.sheepvm/boot-refreshed.dsk
+sheep-refusal: {"code": "stale-ata-driver", "path": "/Macs/A.sheepvm/boot.dsk", "recovery": "/sheep media refresh-driver /Macs/A.sheepvm/boot.dsk -o /Macs/A.sheepvm/boot-refreshed.dsk", "role": "media"}
+=== role: manual-ata ===
+sheep: unusable launch storage: NS_M18_ATA_IMAGE disk carries a stale SheepStation-generated ATA driver: /Macs/A.sheepvm/combined.dsk
+  one such driver kept an exchange disk from mounting (#58) and a system disk from booting (blinking ?, measured 2026-12-11 on newworld-native-product-v0228); other old driver versions are treated the same way but were not measured.
+  Refresh a copy (the original is left untouched), then pass the copy as NS_M18_ATA_IMAGE (or, deliberately, export NS_E2E_ALLOW_STALE_ATA_DRIVER=1 in the environment, not as --env, to attach it anyway):
+    /sheep media refresh-driver /Macs/A.sheepvm/combined.dsk -o /Macs/A.sheepvm/combined-refreshed.dsk
+sheep-refusal: {"code": "stale-ata-driver", "path": "/Macs/A.sheepvm/combined.dsk", "recovery": "/sheep media refresh-driver /Macs/A.sheepvm/combined.dsk -o /Macs/A.sheepvm/combined-refreshed.dsk", "role": "manual-ata"}

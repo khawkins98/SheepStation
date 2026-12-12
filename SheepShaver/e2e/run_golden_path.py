@@ -193,7 +193,7 @@ def run(command: list[str], *, cwd: Path, env: dict[str, str] | None = None) -> 
         raise GoldenPathError(message)
 
 
-def vm_id_from(library: Path) -> str:
+def golden_profile(library: Path) -> dict:
     manifest_path = library / "vms.json"
     if not manifest_path.exists():
         raise GoldenPathError(
@@ -205,10 +205,28 @@ def vm_id_from(library: Path) -> str:
         raise GoldenPathError(f"invalid library manifest: {error}") from error
     if len(manifest) != 1:
         raise GoldenPathError(f"{manifest_path} does not hold exactly one Mac")
-    vm_id = manifest[0].get("id")
-    if not vm_id:
+    if not manifest[0].get("id"):
         raise GoldenPathError("the Mac in this library has no stable id")
-    return vm_id
+    return manifest[0]
+
+
+def vm_id_from(library: Path) -> str:
+    return golden_profile(library)["id"]
+
+
+def resume_machine_type(library: Path, requested: str | None) -> str:
+    profile = golden_profile(library)
+    if (profile.get("machine_target") == "newworld"
+            and profile.get("system_architecture") != "newclassic"):
+        saved = profile.get("machine_type") or "desktop"
+    else:
+        saved = "desktop"
+    if saved not in ("auto", "desktop", "laptop"):
+        raise GoldenPathError("the Mac in this library has an invalid machine type")
+    if requested is not None and saved != requested:
+        raise GoldenPathError(
+            f"the Mac in this library is configured as {saved}, but the journey requested {requested}")
+    return saved
 
 
 def desktop_lock_state() -> tuple[str, str]:
@@ -566,7 +584,7 @@ def reap_stage_leftovers(library: Path, *, settle: float = 45.0) -> None:
             pass
 
 
-def resume_hint(stage: Stage, library: Path, work: Path) -> str:
+def resume_hint(stage: Stage, library: Path, work: Path, machine_type: str = "desktop") -> str:
     """How to retry after `stage` failed — which is not always "run that stage again".
 
     `install` consumes a freshly created VM and, via Mark as Installed, rewrites the very storage
@@ -583,12 +601,13 @@ def resume_hint(stage: Stage, library: Path, work: Path) -> str:
     only the resumed run looking at the previous run's folder.
     """
     make = f"make -C {Path(__file__).resolve().parent.parent} e2e-golden-path"
+    machine_arg = " --machine-type laptop" if machine_type == "laptop" else ""
     if not stage.resumable_in_place:
         return (f"`{stage.name}` cannot re-run against a library it already changed — it needs a "
-                f"freshly created Mac. Start the chain over:\n  {make} GOLDEN_ARGS=\"--all\"\n"
+                f"freshly created Mac. Start the chain over:\n  {make} GOLDEN_ARGS=\"--all{machine_arg}\"\n"
                 f"(the library it failed in is still at {library} if you want to inspect it)")
     return (f"re-run just this stage (make rebuilds the app first):\n"
-            f'  {make} GOLDEN_ARGS="--stage {stage.name} --library {library} --work {work}"')
+            f'  {make} GOLDEN_ARGS="--stage {stage.name}{machine_arg} --library {library} --work {work}"')
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -602,6 +621,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--iso", type=Path)
     parser.add_argument("--package-binary", type=Path)
     parser.add_argument("--emulator", type=Path)
+    parser.add_argument("--machine-type", choices=("desktop", "laptop"),
+                        help="machine profile to exercise (default: desktop for create; saved type on resume)")
     # #2681: "Remember PRAM settings" is ticked by default in the wizard. `off` makes the
     # create stage untick it, so the same journey can be run on both product states.
     parser.add_argument("--native-nvram", choices=("on", "off"), default="on",
@@ -633,6 +654,8 @@ def main(argv: list[str] | None = None) -> int:
 
     work = (args.work or Path(f"/tmp/golden-path-{os.getpid()}")).resolve()
     library = (args.library or (work / "VMs")).resolve()
+    machine_type = (args.machine_type or "desktop" if selected[0].name == "create"
+                    else resume_machine_type(library, args.machine_type))
     library.mkdir(parents=True, exist_ok=True)
     artifacts = work / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -649,11 +672,14 @@ def main(argv: list[str] | None = None) -> int:
         "NS_SILICONSHEEP_UI_TEST_ISO": str(iso),
         "NS_SLOT_BINARY": str(emulator),
         "NS_SILICONSHEEP_UI_TEST_NATIVE_NVRAM": args.native_nvram,
+        "NS_SILICONSHEEP_UI_TEST_MACHINE_TYPE": machine_type,
         # Isolate default-on SheepSSL CA state per golden-path work dir (#3757).
         "NS_SHEEPSSL_DIR": os.environ.get("NS_SHEEPSSL_DIR") or str(work / "sheepssl"),
     }
 
     timings: list[dict[str, object]] = []
+    receipt = {"library": str(library), "nativeNvram": args.native_nvram,
+               "machineType": machine_type, "stages": timings}
     for stage in selected:
         print(f"\n=== {stage.name} — {stage.summary}", flush=True)
         started = time.monotonic()
@@ -683,11 +709,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"\nUNMEASURED: {refusal} -- rerun on a quieter host; the stage's "
                       f"shutdown receipts record load and progress", flush=True)
             reap_stage_leftovers(library)
-            print(resume_hint(stage, library, work), flush=True)
+            print(resume_hint(stage, library, work, machine_type), flush=True)
             (artifacts / "golden-path.json").write_text(
-                json.dumps({"verdict": "UNMEASURED", "reason": reason,
-                            "unmeasuredStage": stage.name, "library": str(library),
-                            "nativeNvram": args.native_nvram, "stages": timings}, indent=2) + "\n")
+                json.dumps({**receipt, "verdict": "UNMEASURED", "reason": reason,
+                            "unmeasuredStage": stage.name}, indent=2) + "\n")
             # Last verdict line; tools/gates.sh scores the gate UNMEASURED from it.
             print(f"{VERDICT_PREFIX} UNMEASURED {reason} stage={stage.name}",
                   flush=True)
@@ -709,10 +734,9 @@ def main(argv: list[str] | None = None) -> int:
             # rebuilds the SheepStation bundle first; calling the script by hand skips that and
             # silently tests the previous build, which cost a full debugging round when a UI fix
             # "did not work" because the binary under test predated it.
-            print(resume_hint(stage, library, work), flush=True)
+            print(resume_hint(stage, library, work, machine_type), flush=True)
             (artifacts / "golden-path.json").write_text(
-                json.dumps({"verdict": "FAIL", "failedStage": stage.name,
-                            "library": str(library), "nativeNvram": args.native_nvram, "stages": timings}, indent=2) + "\n")
+                json.dumps({**receipt, "verdict": "FAIL", "failedStage": stage.name}, indent=2) + "\n")
             print(f"{VERDICT_PREFIX} FAIL stage={stage.name}", flush=True)
             return 1
         elapsed = time.monotonic() - started
@@ -724,8 +748,7 @@ def main(argv: list[str] | None = None) -> int:
 
     total = sum(float(t["seconds"]) for t in timings)
     (artifacts / "golden-path.json").write_text(
-        json.dumps({"verdict": "PASS", "library": str(library),
-                    "totalSeconds": round(total, 1), "nativeNvram": args.native_nvram, "stages": timings}, indent=2) + "\n")
+        json.dumps({**receipt, "verdict": "PASS", "totalSeconds": round(total, 1)}, indent=2) + "\n")
     print(f"\nPASS — {len(selected)} stage(s) in {total/60:.1f} min")
     print(f"evidence: {artifacts / 'golden-path.json'}")
     print(f"{VERDICT_PREFIX} PASS", flush=True)

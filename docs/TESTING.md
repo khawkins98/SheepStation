@@ -470,6 +470,16 @@ and closed on 2026-10-22 after an 8/8 golden soak on `f1667d92a` was accepted fo
 Later golden results are recorded in [HANDOFF RIGHT NOW](dev/HANDOFF.md#right-now).
 Separate stage receipts cannot populate an all-six PASS.
 
+Run the same journey with the PowerBook profile using
+`NS_GOLDEN_ARGS="--all --machine-type laptop" tools/gates.sh golden`. The create stage
+sets Laptop (PowerBook) through Mac Settings regardless of the host's power source.
+The shared-folder stage verifies the guest booted with a PMU and checks that the
+single-owner driver mounts the folder before and after Finder Restart.
+If the known guest sleep refusal from [#37](https://github.com/khawkins98/SheepStation/pull/37)
+appears before Restart, the stage records the alert and acknowledges its qualified OK
+button. Restart requires a fresh Finder snapshot and selects the Restart
+row from the opened Special menu.
+
 To watch the golden guest in an SDL3 window, run
 `NS_SILICONSHEEP_SHOW_SDL=1 tools/gates.sh golden` from the repository root. This opt-in makes
 Console-owned emulator windows visible; it keeps the VNC server used by the installer and Console
@@ -847,6 +857,7 @@ or campaign results here. Use `make -C SheepShaver help` for the executable targ
 |------|---------|------|
 | **JIT↔interp equivalence — THE codegen gate** | `cd SheepShaver && make test-jit` | score=100 — count: `make harness-count` |
 | JIT content-validated reuse ([#2601](https://github.com/khawkins98/NewSheep/issues/2601)) | `cd SheepShaver && make test-jit-content-reuse` | Native fixture passes with `NS_JIT_CONTENT_REUSE` at `0`, `1` and `shadow`; also included by `test-jit`. The opt-in `make test-jit-content-reuse-mutations JIT_CONTENT_REUSE_MUTATION_ARTIFACTS=<fresh dir>` kills four key-element mutants and is not in CI |
+| JIT guest-generated code | `cd SheepShaver && make test-jit-guest-codegen` | Guest `icbi`/`isync` reach the JIT through `execute()`; variants a–h (no XLATE; defined in `jit-test/run-jit-guest-codegen.py`) match pre-registered values, with native-buffer and survivor witnesses; b, c and d's second buffer pin the emulator's current stale choice (architecturally undefined), not hardware behaviour; also included by `test-jit` |
 | Past-RAM unassigned access ([#2620](https://github.com/khawkins98/NewSheep/issues/2620)) | `cd SheepShaver && make past-ram-unassigned-test test-past-ram-unassigned-live` | Decoder/policy unit test and the production SIGSEGV-handler fixture pass; both also included by `test-jit` |
 | JIT invalidation observer semantics | `cd SheepShaver && make test-jit-invalidation-profile` | Callable range/RAM/arena/page/report cases pass; also included by `test-jit` |
 | JIT indirect-branch observer | `cd SheepShaver && make test-jit-indirect-profile-native` | Default-off silence, native `blr`, armed-zero reporting, and bridged `bcctr` target capture pass; also included by `test-jit` |

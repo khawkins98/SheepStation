@@ -318,7 +318,8 @@ def test_golden_same_pid_service_packet_validation(tmp_path):
         golden.service_packet(bad_mode, **kwargs)
 
 
-def test_golden_same_pid_verify_pass_and_reset_marker_enforcement(monkeypatch, tmp_path, wire):
+@pytest.mark.parametrize("controller", ["CUDA", "PMU"])
+def test_golden_same_pid_verify_pass_and_reset_marker_enforcement(monkeypatch, tmp_path, wire, controller):
     library, artifacts = tmp_path / "VMs", tmp_path / "artifacts"
     artifacts.mkdir()
     _populate_golden_bundle(library, wire)
@@ -328,11 +329,11 @@ def test_golden_same_pid_verify_pass_and_reset_marker_enforcement(monkeypatch, t
     log.parent.mkdir()
     pre = "[NVRAM-NATIVE-WIRE] OWNER admitted generation=5 raw-hardware carrier\n[RESTART-POLICY] mode=same-pid source=default\n"
     post = (
-        "[CUDA] authentic guest RESET acknowledged; unwinding CPU\n"
+        f"[{controller}] authentic guest RESET acknowledged; unwinding CPU\n"
         "[NVRAM-NATIVE-WIRE] RESTART reset to firmware phase; owner lock retained\n"
         "[RESTART] machine reset/rebind complete; host resources preserved\n"
     )
-    tail = "[CUDA] authentic guest POWERDOWN acknowledged; Shutdown complete.\n"
+    tail = f"[{controller}] authentic guest POWERDOWN acknowledged; Shutdown complete.\n"
     raw = (pre + post + tail).encode("utf-8")
     log.write_bytes(raw)
     b0 = len(pre.encode("utf-8"))
@@ -352,11 +353,11 @@ def test_golden_same_pid_verify_pass_and_reset_marker_enforcement(monkeypatch, t
     with pytest.raises(golden.WitnessUnmeasured, match="reset/rebind"):
         golden.verify(library, artifacts, nonce="stage-attempt", expected_on=True)
 
-    # Missing CUDA reset, missing rebind, or missing NVRAM owner-retention must be rejected
+    # Missing reset, missing rebind, or missing NVRAM owner-retention must be rejected.
     for missing_post in (
         "[NVRAM-NATIVE-WIRE] RESTART reset to firmware phase; owner lock retained\n[RESTART] machine reset/rebind complete\n",
-        "[CUDA] authentic guest RESET acknowledged; unwinding CPU\n[NVRAM-NATIVE-WIRE] RESTART reset to firmware phase; owner lock retained\n",
-        "[CUDA] authentic guest RESET acknowledged; unwinding CPU\n[RESTART] machine reset/rebind complete\n",
+        f"[{controller}] authentic guest RESET acknowledged; unwinding CPU\n[NVRAM-NATIVE-WIRE] RESTART reset to firmware phase; owner lock retained\n",
+        f"[{controller}] authentic guest RESET acknowledged; unwinding CPU\n[RESTART] machine reset/rebind complete\n",
     ):
         log.write_bytes((pre + missing_post).encode("utf-8"))
         (artifacts / "native-nvram-lifecycle.json").write_text(

@@ -264,6 +264,9 @@ import {
   withoutGuestVmPair,
 } from "./settings/guest-vm-choice.ts";
 import {
+  findActiveSuspendedSnapshot,
+  formatSnapshotActionError,
+  primaryLaunchButtonLabel,
   renderSnapshotsSection,
   runningSnapshotActions,
   snapshotDisplayTitle,
@@ -328,6 +331,7 @@ const sleepingVmIds: Set<string> = new Set();
 const snapshotsByVm = new Map<string, SnapshotSummary[]>();
 const snapshotsLoadedForVm = new Set<string>();
 const snapshotBusyByVm = new Map<string, string>();
+const snapshotRaiseLibraryOnError = new Set<string>();
 const snapshotResyncRtcByVm = new Map<string, boolean>();
 const sdl3HostAudioQuietByVm = new Map<string, boolean>();
 const sdl3FullscreenByVm = new Map<string, boolean>();
@@ -674,11 +678,65 @@ function submitWorkDiskForm(shell: ModalShell<WorkDiskRequest | null>, limits: W
 const pendingStarts = new Set<string>();
 
 /** Shared start path keeps install completion subject to the normal launch guards and recovery UI. */
+async function restoreSnapshotAndMarkRunning(
+  id: string,
+  snapshotId: string,
+  busyLabel: string,
+  successToast: string,
+): Promise<void> {
+  const resyncRtc = snapshotResyncRtcByVm.get(id) ?? false;
+  snapshotBusyByVm.set(id, busyLabel);
+  render();
+  try {
+    await invoke("restore_vm_snapshot", {
+      id,
+      snapshotId,
+      resyncRtc,
+      macOverride: null,
+      cloneDisks: true,
+    });
+    vms = await loadVms();
+    await emit("vm-updated", { id });
+    guestVmRuntimeStatusByVm.clear(id);
+    runningVmIds.add(id);
+    vmLaunchTimestamps.set(id, Date.now());
+    await emit("vm-running-state", { id, running: true });
+    emulatorUnavailable = false;
+    errorBanner = null;
+    errorBannerVmId = null;
+    await refreshSnapshotsForVm(id, false);
+    void refreshGuestToolsStatus(id, false);
+    void syncSdl3ChromeForVm(id, true);
+    void restoreSdl3WindowFrame(id);
+    void refreshWritableVolumes(id);
+    void pollConsoleDeviceActivity(id);
+    showToast(successToast, "success", 4000);
+  } finally {
+    snapshotBusyByVm.delete(id);
+  }
+}
+
 async function startMac(id: string): Promise<void> {
   if (id) admissionTimeoutByVm.delete(id);
-  if (id && !pendingStarts.has(id)) {
+  if (id && !pendingStarts.has(id) && !snapshotBusyByVm.has(id)) {
     pendingStarts.add(id);
+    let resumingSuspended = false;
     try {
+      if (!snapshotsLoadedForVm.has(id)) {
+        await refreshSnapshotsForVm(id, false);
+      }
+      const suspended = findActiveSuspendedSnapshot(snapshotsByVm.get(id) ?? []);
+      if (suspended) {
+        resumingSuspended = true;
+        await restoreSnapshotAndMarkRunning(
+          id,
+          suspended.id,
+          "Resuming Mac…",
+          "Mac resumed from suspended state.",
+        );
+        render();
+        return;
+      }
       if (!await prepareGraphicsForStart(id)) return;
       const launchEnvVars = { ...getDebugEnvVars(id) };
       if (vms.find((vm) => vm.id === id)?.machine_target === "newworld") {
@@ -723,13 +781,26 @@ async function startMac(id: string): Promise<void> {
     } catch (err) {
       selectedVmId = id;
       emulatorUnavailable = String(err).includes("SheepShaver binary");
-      const explained = explainStartError(err);
-      errorBanner = startErrorBanner("This Mac could not start.", explained);
+      const explained = explainStartError(
+        resumingSuspended ? formatSnapshotActionError("restore", err) : err,
+      );
+      errorBanner = startErrorBanner(
+        resumingSuspended ? "This Mac could not resume." : "This Mac could not start.",
+        explained,
+      );
       errorBannerVmId = id;
       pendingFocusSelector = "#launch-recovery";
       // The banner holds the backend's words in the Library; the Console has no banner, so
       // there the dialog carries them.
-      showToast(startErrorDialog("Start failed.", explained, currentView !== "library"), "error", 15000);
+      showToast(
+        startErrorDialog(
+          resumingSuspended ? "Resume failed." : "Start failed.",
+          explained,
+          currentView !== "library",
+        ),
+        "error",
+        15000,
+      );
       render();
     } finally {
       pendingStarts.delete(id);
@@ -2554,6 +2625,7 @@ async function refreshNewWorldSupport() {
 function renderVmRow(vm: VmProfile): string {
   const isRunning = runningVmIds.has(vm.id);
   const isSleeping = isRunning && sleepingVmIds.has(vm.id);
+  const hasSuspended = !isRunning && Boolean(findActiveSuspendedSnapshot(snapshotsByVm.get(vm.id) ?? []));
   const isSelected = vm.id === selectedVmId;
   const screenshotSrc = vmScreenshots.get(vm.id);
   // Once the guest has reported its own version, that is strictly better than the generation this
@@ -2564,7 +2636,7 @@ function renderVmRow(vm: VmProfile): string {
   const launchTs = vmLaunchTimestamps.get(vm.id);
   const elapsed = isRunning && launchTs ? formatElapsed(launchTs) : "";
   const stateLabel = !isRunning
-    ? "Stopped"
+    ? (hasSuspended ? "Suspended" : "Stopped")
     : isSleeping
       ? `Sleeping${elapsed ? " · " + elapsed : ""}`
       : `Running${elapsed ? " · " + elapsed : ""}`;
@@ -2779,9 +2851,12 @@ function renderDetailPane(): string {
     loaded: snapshotsLoadedForVm.has(vm.id),
   });
   if (!running) {
+    const hasSuspended = Boolean(findActiveSuspendedSnapshot(snapshotsByVm.get(vm.id) ?? []));
+    const launchLabel = escapeHtml(primaryLaunchButtonLabel(hasSuspended));
+    const launchDisabled = snapshotBusy ? " disabled" : blockedWhenNoEngine();
     return `<div class="detail-header"><div class="detail-header__actions">
       <button class="btn btn-secondary detail-header__configure" data-action="settings" data-id="${id}">Mac Settings…</button>
-      <button class="btn btn-primary" data-action="launch" data-id="${id}"${blockedWhenNoEngine()}>Start Up</button>
+      <button class="btn btn-primary" data-action="launch" data-id="${id}"${launchDisabled}>${launchLabel}</button>
     </div></div>${snapshotsHtml}`;
   }
   const frontApp = formatFrontAppDisplay(consoleFrontAppByVm.get(vm.id));
@@ -3861,9 +3936,11 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
       return;
     }
     case "mac.savesnapshot":
+      snapshotRaiseLibraryOnError.add(vmId);
       triggerVmAction("save-snapshot", vmId);
       return;
     case "mac.suspend":
+      snapshotRaiseLibraryOnError.add(vmId);
       triggerVmAction("suspend-to-disk", vmId);
       return;
     case "mac.forcestop": {
@@ -4043,6 +4120,7 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
       break;
     case "hibernate_requested":
       if (!snapshotBusyByVm.has(id)) {
+        snapshotRaiseLibraryOnError.add(id);
         triggerVmAction("suspend-to-disk", id);
       }
       break;
@@ -5990,8 +6068,12 @@ async function handleAction(e: Event) {
         showToast("Snapshot saved.", "success", 4000);
       } catch (err) {
         console.error("Failed to save snapshot:", err);
-        showToast(`Couldn't save snapshot: ${err}`, "error", 6000);
+        if (snapshotRaiseLibraryOnError.has(id)) {
+          await bringLibraryWindowToFront().catch(() => {});
+        }
+        showToast(formatSnapshotActionError("save", err), "error", 6000);
       } finally {
+        snapshotRaiseLibraryOnError.delete(id);
         snapshotBusyByVm.delete(id);
         render();
         void syncSdl3ChromeForVm(id);
@@ -6012,8 +6094,12 @@ async function handleAction(e: Event) {
         showToast("Mac suspended to disk.", "success", 4000);
       } catch (err) {
         console.error("Failed to suspend Mac:", err);
-        showToast(`Couldn't suspend this Mac: ${err}`, "error", 6000);
+        if (snapshotRaiseLibraryOnError.has(id)) {
+          await bringLibraryWindowToFront().catch(() => {});
+        }
+        showToast(formatSnapshotActionError("suspend", err), "error", 6000);
       } finally {
+        snapshotRaiseLibraryOnError.delete(id);
         snapshotBusyByVm.delete(id);
         render();
         void syncSdl3ChromeForVm(id);
@@ -6024,25 +6110,17 @@ async function handleAction(e: Event) {
     case "restore-snapshot": {
       const snapshotId = target.dataset.snapshotId;
       if (!id || !snapshotId || snapshotBusyByVm.has(id)) break;
-      const resyncRtc = snapshotResyncRtcByVm.get(id) ?? false;
-      snapshotBusyByVm.set(id, "Restoring Mac from snapshot…");
-      render();
       try {
-        await invoke("restore_vm_snapshot", {
+        await restoreSnapshotAndMarkRunning(
           id,
           snapshotId,
-          resyncRtc,
-          macOverride: null,
-          cloneDisks: true,
-        });
-        runningVmIds.add(id);
-        vmLaunchTimestamps.set(id, Date.now());
-        showToast("Mac restored from snapshot.", "success", 4000);
+          "Restoring Mac from snapshot…",
+          "Mac restored from snapshot.",
+        );
       } catch (err) {
         console.error("Failed to restore snapshot:", err);
-        showToast(`Couldn't restore this Mac from snapshot: ${err}`, "error", 6000);
+        showToast(formatSnapshotActionError("restore", err), "error", 6000);
       } finally {
-        snapshotBusyByVm.delete(id);
         render();
       }
       break;
@@ -6071,7 +6149,7 @@ async function handleAction(e: Event) {
         showToast("Snapshot deleted.", "info", 3500);
       } catch (err) {
         console.error("Failed to delete snapshot:", err);
-        showToast(`Couldn't delete snapshot: ${err}`, "error", 6000);
+        showToast(formatSnapshotActionError("delete", err), "error", 6000);
       } finally {
         snapshotBusyByVm.delete(id);
         render();

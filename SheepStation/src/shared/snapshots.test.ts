@@ -1,8 +1,13 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { SnapshotSummary } from "./ipc-types.ts";
 import {
+  SUSPENDED_SNAPSHOT_NAME,
+  findActiveSuspendedSnapshot,
+  formatSnapshotActionError,
   formatSnapshotRam,
   formatSnapshotTimestamp,
+  isSuspendedSnapshot,
+  primaryLaunchButtonLabel,
   renderSnapshotsSection,
   runningSnapshotActions,
   shortSnapshotDigest,
@@ -144,5 +149,156 @@ describe("snapshot formatting and state", () => {
       expect(copy).not.toMatch(/\bVMs?\b/);
       expect(copy.toLowerCase()).not.toContain("virtual machine");
     }
+  });
+
+  it("formats actionable snapshot refusals cleanly without VM vocabulary", () => {
+    const extfsSave = formatSnapshotActionError("save", "refused: ExtFS has open host file handles");
+    expect(extfsSave).toBe(
+      "Couldn't save snapshot: close any open files in the Shared Folder inside Mac OS and try again.",
+    );
+
+    const extfsSuspend = formatSnapshotActionError(
+      "suspend",
+      "Snapshot save refused: ExtFS has open host file handles",
+    );
+    expect(extfsSuspend).toBe(
+      "Couldn't suspend this Mac: close any open files in the Shared Folder inside Mac OS and try again.",
+    );
+
+    const dmaNewWorld = formatSnapshotActionError(
+      "suspend",
+      "refused: NewWorld device has in-flight DMA",
+    );
+    expect(dmaNewWorld).toContain("Couldn't suspend this Mac:");
+    expect(dmaNewWorld.toLowerCase()).toContain("busy with disk or network activity");
+    expect(dmaNewWorld.toLowerCase()).toContain("try again");
+
+    const dmaGmac = formatSnapshotActionError("save", "refused: GMAC has in-flight DMA");
+    expect(dmaGmac).toContain("Couldn't save snapshot:");
+    expect(dmaGmac.toLowerCase()).toContain("busy with disk or network activity");
+
+    const shaMismatch = formatSnapshotActionError(
+      "restore",
+      "disk 'hd0' sha256 mismatch (modified disk refused): snapshot=abc runtime=def",
+    );
+    expect(shaMismatch).toBe(
+      "Couldn't restore this Mac from snapshot: a disk image changed since this snapshot was saved, so SheepStation refused to restore it.",
+    );
+
+    const modifiedDisk = formatSnapshotActionError("restore", "modified disk refused");
+    expect(modifiedDisk).toBe(shaMismatch);
+
+    const sizeMismatch = formatSnapshotActionError("restore", "bundled disk 'hd0' size mismatch");
+    expect(sizeMismatch).toBe(shaMismatch);
+
+    const notRunningSave = formatSnapshotActionError("save", "That Mac is not running");
+    expect(notRunningSave).toBe(
+      "Couldn't save snapshot: this Mac isn't running. Start this Mac first and try again.",
+    );
+
+    const notConnectedSuspend = formatSnapshotActionError("suspend", "RPC socket not connected");
+    expect(notConnectedSuspend).toBe(
+      "Couldn't suspend this Mac: this Mac isn't running. Start this Mac first and try again.",
+    );
+
+    const strippedPrefix = formatSnapshotActionError(
+      "save",
+      new Error("Error: Snapshot save refused: refused: CPU is not parked at execute_depth == 1"),
+    );
+    expect(strippedPrefix).toBe("Couldn't save snapshot: CPU is not parked at execute_depth == 1");
+
+    const noDoubleLead = formatSnapshotActionError(
+      "suspend",
+      "Couldn't suspend this Mac: Error: disk write failed",
+    );
+    expect(noDoubleLead).toBe("Couldn't suspend this Mac: disk write failed");
+
+    const emptyFallback = formatSnapshotActionError("restore", "");
+    expect(emptyFallback).toBe("Couldn't restore this Mac from snapshot.");
+
+    const startupExit = formatSnapshotActionError(
+      "restore",
+      "Snapshot restore failed during Mac startup",
+    );
+    expect(startupExit).toBe(
+      "Couldn't restore this Mac from snapshot: this Mac exited during startup.",
+    );
+
+    const startupRefusedDigest = formatSnapshotActionError(
+      "restore",
+      "Snapshot restore refused: disk 'ata0' sha256 mismatch (modified disk refused): snapshot=aa runtime=bb",
+    );
+    expect(startupRefusedDigest).toBe(
+      "Couldn't restore this Mac from snapshot: a disk image changed since this snapshot was saved, so SheepStation refused to restore it.",
+    );
+
+    const incompatibleFormat = formatSnapshotActionError(
+      "restore",
+      "snapshot format_version mismatch: got 2, expected 1",
+    );
+    expect(incompatibleFormat).toBe(
+      "Couldn't restore this Mac from snapshot: this snapshot was created by an incompatible version of SheepStation and cannot be restored.",
+    );
+
+    const incompatibleSchema = formatSnapshotActionError(
+      "restore",
+      "unsupported TLV section schema_version for kDevices: got 2, expected 1",
+    );
+    expect(incompatibleSchema).toBe(incompatibleFormat);
+
+    const deleteErr = formatSnapshotActionError(
+      "delete",
+      "Couldn't delete snapshot: Error: Permission denied",
+    );
+    expect(deleteErr).toBe("Couldn't delete snapshot: Permission denied");
+
+    const vmSanitized = formatSnapshotActionError(
+      "save",
+      "VM is busy; virtual machine snapshots and VMs cannot run here",
+    );
+    expect(vmSanitized).toBe(
+      "Couldn't save snapshot: Mac is busy; Mac snapshots and Macs cannot run here",
+    );
+
+    const allMessages = [
+      extfsSave,
+      extfsSuspend,
+      dmaNewWorld,
+      dmaGmac,
+      shaMismatch,
+      modifiedDisk,
+      sizeMismatch,
+      notRunningSave,
+      notConnectedSuspend,
+      strippedPrefix,
+      noDoubleLead,
+      emptyFallback,
+      startupExit,
+      startupRefusedDigest,
+      incompatibleFormat,
+      incompatibleSchema,
+      deleteErr,
+      vmSanitized,
+    ];
+    for (const msg of allMessages) {
+      expect(msg).not.toMatch(/\bVMs?\b/);
+      expect(msg.toLowerCase()).not.toContain("virtual machine");
+    }
+  });
+
+  it("identifies active suspended snapshots and formats the primary launch button label", () => {
+    const regular = sampleSnapshot({ id: "snap-1", name: "Golden" });
+    const unnamed = sampleSnapshot({ id: "snap-2", name: null });
+    const suspended = sampleSnapshot({ id: "snap-3", name: SUSPENDED_SNAPSHOT_NAME });
+
+    expect(isSuspendedSnapshot(regular)).toBe(false);
+    expect(isSuspendedSnapshot(unnamed)).toBe(false);
+    expect(isSuspendedSnapshot(suspended)).toBe(true);
+
+    expect(findActiveSuspendedSnapshot([regular, unnamed])).toBeNull();
+    expect(findActiveSuspendedSnapshot([regular, suspended, unnamed])).toEqual(suspended);
+
+    expect(primaryLaunchButtonLabel(false)).toBe("Start Up");
+    expect(primaryLaunchButtonLabel(true)).toBe("Resume");
   });
 });
