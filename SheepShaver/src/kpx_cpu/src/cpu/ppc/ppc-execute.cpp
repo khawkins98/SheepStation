@@ -8698,10 +8698,9 @@ static bool ns_xlate_flat_page_list_info_cb(void *, guest_tlb_flat_page_list_t *
  * reads at or above 0x00c00000 still go through pml_live_consult_ea, i.e. the live
  * (foreign) map.  Inside a DR=1 handler on the CPU thread the access belongs to the
  * trapping context and keeps the live behaviour; kernel_sdr1 == 0 (a snapshot
- * restored inside a foreign context) keeps it too.  Host threads copy the identity
- * once per resolution without a lock, so one resolution never pairs one
- * generation's HTAB with another's KDP; a copy torn by a concurrent relocation can
- * still be stale for that one read (rare: one SDR1 write per traced boot). */
+ * restored inside a foreign context) keeps it too.  Pin the published pair even when the
+ * first sample looks like the kernel. A context switch before fallback must
+ * never redirect a Mac read to a foreign architectural walk. */
 extern "C" bool ns_cpu_execution_tls_active(void);   /* ppc-cpu.cpp */
 /* Harness only (NS_TEST_FOREIGN_LOWFETCH=cpu-scope0): make the calling thread
  * classify as the CPU thread outside any DR=1 scope. */
@@ -8711,10 +8710,10 @@ enum NsXlHostClass { NS_XL_HOST_KERNEL_CONTEXT = 0, NS_XL_HOST_THREAD, NS_XL_HOS
 static const char *const k_xl_host_class_name[] = {
 	"kernel-context", "host-thread", "cpu-identified-reader", "cpu-dr1-handler", "cpu-scope0" };
 static uint64_t s_xl_host_kernel_resolves[5], s_xl_host_live_kept[5];
-static NsXlHostClass ns_xlate_host_classify(bool identified_reader)
+static NsXlHostClass ns_xlate_host_classify(bool identified_reader, NsNkKernelMap id)
 {
 	const uint32_t live = pml_live_get_sdr1();
-	if (!live || ns_nk_identity_kernel_context(live))
+	if (!live || !id.kdp || ns_nk_kdp_derive(live) == id.kdp)
 		return NS_XL_HOST_KERNEL_CONTEXT;
 	const bool cpu = ns_xlate_test_cpu_thread_override != 0 || ns_cpu_execution_tls_active() ||
 	                 (ns_xlate_hle_scope != 0 && pthread_equal(pthread_self(), s_xl_hle_thread));
@@ -8748,34 +8747,33 @@ static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identifi
 		return 0;
 	uint32_t frame = 0;
 	bool writable = false;
-	const NsXlHostClass c = ns_xlate_host_classify(identified_reader);
-	if (c == NS_XL_HOST_THREAD || c == NS_XL_HOST_CPU_READER) {
-		const NsNkKdpIdentity id = ns_nk_kdp_identity_state();   /* one consistent copy */
-		if (id.kernel_sdr1 != 0 && id.kdp != 0) {
-			int r = -1;
-			if (ns_xlate_page_list_decode(id.kernel_sdr1, id.kdp, ea, &frame, &writable) ==
-			    GUEST_TLB_PAGE_LIST_RESIDENT) {
-				*pa = (frame & 0xfffff000u) | (ea & 0xfffu);
-				r = ((uint64_t)*pa >= (uint64_t)RAMBase + RAMSize || *pa < RAMBase) ? -1 : 1;
-			}
-			ns_xlate_host_kernel_note(c, ea, r == 1 ? *pa : 0u, r, id.kernel_sdr1);
-			/* No foreign SR walk and no VMInit handoff: both describe the live
-			 * (foreign) context, not Mac OS. */
-			return r;
-		}
-	} else if (c == NS_XL_HOST_CPU_SCOPE0) {
+	const NsNkKernelMap id = ns_nk_read_kernel(ns_nk_kdp_identity_state());
+	const NsXlHostClass c = ns_xlate_host_classify(identified_reader, id);
+	const bool foreign_reader = c == NS_XL_HOST_THREAD || c == NS_XL_HOST_CPU_READER;
+	const bool pinned = id.kernel_sdr1 && id.kdp &&
+	                    (foreign_reader || c == NS_XL_HOST_KERNEL_CONTEXT);
+	if (c == NS_XL_HOST_CPU_SCOPE0)
 		ns_xlate_host_live_note(c, ea);
-	}
-	if (ns_xlate_page_list_cb(NULL, ea, &frame, &writable) == GUEST_TLB_PAGE_LIST_RESIDENT) {
+	auto lookup = [&](uint32_t addr, uint32_t *out, bool *w) {
+		return pinned ? ns_xlate_page_list_decode(id.kernel_sdr1, id.kdp, addr, out, w)
+		              : ns_xlate_page_list_cb(NULL, addr, out, w);
+	};
+	if (lookup(ea, &frame, &writable) == GUEST_TLB_PAGE_LIST_RESIDENT) {
 		*pa = (frame & 0xfffff000u) | (ea & 0xfffu);
-		if ((uint64_t)*pa >= (uint64_t)RAMBase + RAMSize || *pa < RAMBase)
-			return -1;
-		return 1;
+		const bool valid = *pa >= RAMBase && (uint64_t)*pa < (uint64_t)RAMBase + RAMSize;
+		if (pinned && foreign_reader)
+			ns_xlate_host_kernel_note(c, ea, valid ? *pa : 0u, valid ? 1 : -1, id.kernel_sdr1);
+		return valid ? 1 : -1;
+	}
+	if (pinned && foreign_reader) {
+		ns_xlate_host_kernel_note(c, ea, 0, -1, id.kernel_sdr1);
+		return -1;
 	}
 	/* During VMInit's FlatPageList handoff (or for BAT/HTAB-only mappings), the live
 	 * architectural DR=1 BAT/SR/HTAB walk still holds the guest's active translation. */
 	paged_mmu_arch_state_t st;
-	if (PagedMmuEnabled() && pml_live_try_arch_state(&st) && st.sdr1 != 0) {
+	if (PagedMmuEnabled() && pml_live_try_arch_state(&st) && st.sdr1 != 0 &&
+	    (!pinned || id.accepts(st.sdr1))) {
 		uint32_t arch_pa = 0;
 		if (paged_mmu_translate(st.sr, st.bat, st.sdr1, ea, 1u, &arch_pa) &&
 		    arch_pa >= RAMBase && (uint64_t)arch_pa < (uint64_t)RAMBase + RAMSize) {
@@ -8792,7 +8790,7 @@ static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identifi
 	if (ns_s1_low_armed != 0 && ea < s1::SHIFT_END) {
 		uint32_t p0_frame = 0;
 		bool p0_w = false;
-		if (ns_xlate_page_list_cb(NULL, 0u, &p0_frame, &p0_w) == GUEST_TLB_PAGE_LIST_NONRESIDENT) {
+		if (lookup(0u, &p0_frame, &p0_w) == GUEST_TLB_PAGE_LIST_NONRESIDENT) {
 			static unsigned s_handoff_logged = 0;
 			if (s_handoff_logged < 8u) {
 				++s_handoff_logged;

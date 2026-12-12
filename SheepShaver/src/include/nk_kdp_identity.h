@@ -102,6 +102,7 @@ enum NsNkSdr1Class : uint8_t {
 
 struct NsNkKdpIdentity {
 	uint32_t kdp;            /* 0 = no identity (legacy SDR1 derivation) */
+	uint64_t published_kernel; /* host readers access only via atomic helpers */
 	uint32_t kernel_sdr1;    /* last kernel-context SDR1; 0 = unknown (snapshot taken in a foreign context) */
 	uint32_t generation;     /* monotonic across reset_boot; bumps on every (re)establishment */
 	uint8_t  source;
@@ -128,6 +129,28 @@ static inline uint32_t ns_nk_kdp_derive(uint32_t sdr1)
 {
 	const uint32_t htab = sdr1 & 0xFFFF0000u;
 	return htab >= 0x2000u ? htab - 0x2000u : 0u;
+}
+
+/* CPU owns the mutable identity. Host readers must never combine the HTAB
+ * of one kernel generation with another generation's descriptor table. */
+struct NsNkKernelMap {
+	uint32_t kernel_sdr1, kdp;
+	bool accepts(uint32_t captured_sdr1) const {
+		return !kernel_sdr1 || captured_sdr1 == kernel_sdr1;
+	}
+};
+
+static inline void ns_nk_publish_kernel(NsNkKdpIdentity &s)
+{
+	const uint64_t pair = s.mode == NS_NK_KDP_MODE_FROM_SDR1 ? 0 :
+	                      (uint64_t(s.kernel_sdr1) << 32) | s.kdp;
+	__atomic_store_n(&s.published_kernel, pair, __ATOMIC_RELEASE);
+}
+
+static inline NsNkKernelMap ns_nk_read_kernel(const NsNkKdpIdentity &s)
+{
+	const uint64_t pair = __atomic_load_n(&s.published_kernel, __ATOMIC_ACQUIRE);
+	return {uint32_t(pair >> 32), uint32_t(pair)};
 }
 
 /* -1 = refused, 0 = identity (default), 1 = derive from current SDR1. Only the
@@ -175,6 +198,7 @@ static inline void ns_nk_identity_establish(NsNkKdpIdentity &s, uint32_t kdp, ui
 {
 	s.kdp = kdp;
 	s.kernel_sdr1 = sdr1;
+	ns_nk_publish_kernel(s);
 	s.generation++;
 	s.source = source;
 	s.corroborated = corroborated ? 1u : 0u;
@@ -201,6 +225,7 @@ static inline NsNkSdr1Class ns_nk_identity_note_sdr1(NsNkKdpIdentity &s, uint32_
 	}
 	if (d == s.kdp) {
 		s.kernel_sdr1 = sdr1;
+		ns_nk_publish_kernel(s);
 		if (sprg0 == s.kdp) s.corroborated = 1;
 		if (s.foreign_active) {
 			s.foreign_active = 0;
@@ -230,6 +255,7 @@ static inline NsNkSdr1Class ns_nk_identity_note_sdr1(NsNkKdpIdentity &s, uint32_
 		 * the pre-identity accessor returned for this SDR1. */
 		s.kdp = 0;
 		s.kernel_sdr1 = 0;
+		ns_nk_publish_kernel(s);
 		s.source = NS_NK_ID_SRC_NONE;
 		s.corroborated = 0;
 		s.foreign_active = 0;
@@ -302,9 +328,11 @@ static inline void ns_nk_identity_reset_boot(NsNkKdpIdentity &s)
 {
 	s.kdp = 0;
 	s.kernel_sdr1 = 0;
+	ns_nk_publish_kernel(s);
 	s.source = NS_NK_ID_SRC_NONE;
 	s.corroborated = 0;
 	s.foreign_active = 0;
+	s.late_pending = 0;
 	s.rare_receipts = 0;
 }
 

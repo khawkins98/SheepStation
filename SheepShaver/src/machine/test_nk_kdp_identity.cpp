@@ -140,10 +140,18 @@ static void test_late_reconciliation(void)
 	ns_nk_identity_note_sdr1(u, kSdr1_256, kKdp_256, kRamBase, k256);
 	ns_nk_identity_note_sdr1(u, kSdr1_512, kKdp_256, kRamBase, k512);
 	CHECK(ns_nk_identity_reconcile(u, kSdr1_512, kKdp_512, 0, 0) && u.kdp == kKdp_512);
+	CHECK(u.late_pending);
+	ns_nk_identity_reset_boot(u);
+	CHECK(!u.late_pending && !ns_nk_read_kernel(u).kdp && !ns_nk_read_kernel(u).kernel_sdr1);
 	/* A real foreign context (VPC) whose SPRG0 never follows stays foreign. */
 	NsNkKdpIdentity &v = fresh(NS_NK_KDP_MODE_IDENTITY);
 	ns_nk_identity_note_sdr1(v, kSdr1_256, kKdp_256, kRamBase, k256);
+	/* Switch immediately after the host pinned a kernel read, before its
+	 * architecture fallback captures the new live registers. */
+	const auto pin = ns_nk_read_kernel(v);
+	CHECK(pin.kdp == kKdp_256 && pin.accepts(kSdr1_256));
 	ns_nk_identity_note_sdr1(v, kVpc, kKdp_256, kRamBase, k256);
+	CHECK(!pin.accepts(kVpc) && ns_nk_read_kernel(v).kernel_sdr1 == kSdr1_256);
 	CHECK(!ns_nk_identity_reconcile(v, kVpc, kKdp_256, kRamBase, k256) && v.kdp == kKdp_256);
 	/* Escape: never reconciles (no identity). */
 	NsNkKdpIdentity &e = fresh(NS_NK_KDP_MODE_FROM_SDR1);

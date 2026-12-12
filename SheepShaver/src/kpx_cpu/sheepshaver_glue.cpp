@@ -17248,6 +17248,7 @@ static void ns_test_mmu_seed_foreign_identity(uint32 kernel_sdr1, uint32 kdp,
 	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
 	ns_nk_identity_seed(id, kdp, current_sdr1, kdp, NS_NK_ID_SRC_FIXTURE);
 	id.kernel_sdr1 = kernel_sdr1;
+	ns_nk_publish_kernel(id);
 	fprintf(stderr, "[NK-KDP] FIXTURE %s foreign-sdr1 current_sdr1=%08x kernel_sdr1=%08x "
 	        "identity_kdp=%08x sprg0=%08x kernel_context=%u mode=%s\n", who, current_sdr1,
 	        kernel_sdr1, kdp, kdp, ns_nk_identity_kernel_context(current_sdr1) ? 1u : 0u,
@@ -18008,6 +18009,7 @@ static bool ns_test_foreign_lowfetch_run(sheepshaver_cpu *cpu, uint8 *test_ram,
 	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
 	ns_nk_identity_seed(id, kdp, foreign_sdr1, kdp, NS_NK_ID_SRC_FIXTURE);
 	id.kernel_sdr1 = kernel_sdr1;
+	ns_nk_publish_kernel(id);
 	pml_live_reset();
 	pml_live_notify_sdr1(foreign_sdr1);
 	pml_live_notify_msr(0u);
@@ -19646,6 +19648,7 @@ static bool ns_test_guest_vectors_setup(sheepshaver_cpu *cpu, uint8 *test_ram,
 	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
 	ns_nk_identity_seed(id, kdp, sdr1, sprg0, NS_NK_ID_SRC_FIXTURE);
 	id.kernel_sdr1 = kernel_sdr1;
+	ns_nk_publish_kernel(id);
 	cpu->sdr1_reg() = sdr1;
 	cpu->sprg_reg(0) = sprg0;
 	cpu->sprg_reg(3) = table;
