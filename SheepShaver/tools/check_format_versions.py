@@ -32,6 +32,18 @@ REQUIRED_FIXTURES = (
     "state-header-v1.bin",
 )
 
+ROW_VMS = "| **Library manifest (`vms.json`)** |"
+ROW_NVRAM_STORE = "| **Native NVRAM store (`state.v1`, `previous.v1`)** |"
+ROW_NVRAM_INTENT = "| **NVRAM launch / creation intent (`creation.intent.v1`)** |"
+ROW_NVRAM_JSON = "| **NVRAM JSON views (`identity.json`, `creation.json`, `creation-committed.json`)** |"
+ROW_NVRAM_RECOVERY = "| **NVRAM cold recovery (`NSNVRC01`, `NSNVRAI1`, `NSNVRCM1`)** |"
+ROW_NVRAM_RESET = "| **NVRAM reset & policy migration plans** |"
+ROW_FULL_STATE = "| **Full-state archive & restore journal (`NSFSAR01`, `NSFSRS01`)** |"
+ROW_SOFTWARE_UPDATE = "| **Software Update receipt (`software-update-schedule.json`)** |"
+ROW_GUEST_TOOLS = "| **Guest Tools manifest, bundle & stamp** |"
+ROW_SNAPSHOT = "| **Whole-machine snapshot bundle (`#50`, `#74`)** |"
+ROW_PDF_CONVERTER = "| **PDF converter manifest (`pdf-converter.json`)** |"
+
 
 @dataclass(frozen=True)
 class FormatSpec:
@@ -39,7 +51,10 @@ class FormatSpec:
     source_path: str
     pattern: str
     expected: str
+    row_prefix: str
+    row_column: str  # "version" (col 3) or "stamp" (col 2)
     inventory_tokens: tuple[str, ...]
+    compat_tokens: tuple[str, ...] = ()
 
 
 FORMAT_SPECS: tuple[FormatSpec, ...] = (
@@ -48,27 +63,38 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         source_path="SheepStation/src-tauri/src/manifest_store.rs",
         pattern=r"e\.schema\s*!=\s*(\d+)",
         expected="2",
+        row_prefix=ROW_VMS,
+        row_column="version",
         inventory_tokens=("vms.json", "manifest_store.rs", "`2`"),
+        compat_tokens=("`vms.json`", "`schema: 2`"),
     ),
     FormatSpec(
         format_id="nvram_store_magic",
         source_path="SheepShaver/src/machine/nvram_image.cpp",
         pattern=r'memcpy\(b\.data\(\),\s*"([A-Z0-9]+)"\s*,\s*8\)',
         expected="NSNVRAM1",
+        row_prefix=ROW_NVRAM_STORE,
+        row_column="stamp",
         inventory_tokens=("`NSNVRAM1`", "nvram_image.cpp"),
+        compat_tokens=("`NSNVRAM1` v1",),
     ),
     FormatSpec(
         format_id="nvram_store_version",
         source_path="SheepShaver/src/machine/nvram_image.cpp",
         pattern=r"put\(b,\s*8,\s*(\d+),\s*4\)",
         expected="1",
+        row_prefix=ROW_NVRAM_STORE,
+        row_column="version",
         inventory_tokens=("`NSNVRAM1`", "`1`"),
+        compat_tokens=("`NSNVRAM1` v1",),
     ),
     FormatSpec(
         format_id="nvram_launch_intent_magic",
         source_path="SheepShaver/src/Unix/nvram_launch_owner.cpp",
         pattern=r'const char magic\[\]\s*=\s*"([A-Z0-9]+)"',
         expected="NSNVI001",
+        row_prefix=ROW_NVRAM_INTENT,
+        row_column="stamp",
         inventory_tokens=("`NSNVI001`", "nvram_launch_owner.cpp"),
     ),
     FormatSpec(
@@ -76,13 +102,35 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         source_path="SheepShaver/src/Unix/nvram_launch_owner.cpp",
         pattern=r"le32\(bytes,\s*8,\s*(\d+)\)",
         expected="1",
+        row_prefix=ROW_NVRAM_INTENT,
+        row_column="version",
         inventory_tokens=("`NSNVI001`", "`1`"),
+    ),
+    FormatSpec(
+        format_id="nvram_ownership_intent_magic_rs",
+        source_path="SheepStation/src-tauri/src/nvram_ownership.rs",
+        pattern=r'bytes\[\.\.8\]\.copy_from_slice\(b"([A-Z0-9]+)"\)',
+        expected="NSNVI001",
+        row_prefix=ROW_NVRAM_INTENT,
+        row_column="stamp",
+        inventory_tokens=("`NSNVI001`", "nvram_ownership.rs"),
+    ),
+    FormatSpec(
+        format_id="nvram_ownership_json_schema_rs",
+        source_path="SheepStation/src-tauri/src/nvram_ownership.rs",
+        pattern=r'if self\.schema != (\d+)\s*\|\|\s*self\.provenance != "explicit-new-vm-v1"',
+        expected="1",
+        row_prefix=ROW_NVRAM_JSON,
+        row_column="version",
+        inventory_tokens=('`"schema": 1`', "nvram_ownership.rs"),
     ),
     FormatSpec(
         format_id="nvram_recovery_plan_magic",
         source_path="SheepShaver/src/Unix/nvram_recovery_owner.cpp",
         pattern=r'text_put\(b,0,"([A-Z0-9]+)"\);recovery_put\(b,8,1,4\);recovery_put\(b,12,b\.size\(\),4\)',
         expected="NSNVRC01",
+        row_prefix=ROW_NVRAM_RECOVERY,
+        row_column="stamp",
         inventory_tokens=("`NSNVRC01`", "nvram_recovery_owner.cpp"),
     ),
     FormatSpec(
@@ -90,6 +138,8 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         source_path="SheepShaver/src/Unix/nvram_recovery_owner.cpp",
         pattern=r'Bytes b\(320,0\);text_put\(b,0,"([A-Z0-9]+)"\)',
         expected="NSNVRCM1",
+        row_prefix=ROW_NVRAM_RECOVERY,
+        row_column="stamp",
         inventory_tokens=("`NSNVRCM1`", "nvram_recovery_owner.cpp"),
     ),
     FormatSpec(
@@ -97,48 +147,85 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         source_path="SheepShaver/src/Unix/nvram_recovery_owner.cpp",
         pattern=r'Bytes b\(256,0\);text_put\(b,0,"([A-Z0-9]+)"\)',
         expected="NSNVRAI1",
+        row_prefix=ROW_NVRAM_RECOVERY,
+        row_column="stamp",
         inventory_tokens=("`NSNVRAI1`", "nvram_recovery_owner.cpp"),
+    ),
+    FormatSpec(
+        format_id="nvram_reset_plan_schema_rs",
+        source_path="SheepStation/src-tauri/src/nvram_reset.rs",
+        pattern=r"if plan\.schema != (\d+)\s*\|\|\s*plan\.profile != id",
+        expected="1",
+        row_prefix=ROW_NVRAM_RESET,
+        row_column="version",
+        inventory_tokens=('`"schema": 1`', "nvram_reset.rs"),
+    ),
+    FormatSpec(
+        format_id="profile_policy_plan_schema_rs",
+        source_path="SheepStation/src-tauri/src/profile_policy.rs",
+        pattern=r"if plan\.schema != (\d+)",
+        expected="1",
+        row_prefix=ROW_NVRAM_RESET,
+        row_column="version",
+        inventory_tokens=('`"schema": 1`', "profile_policy.rs"),
     ),
     FormatSpec(
         format_id="full_state_archive_magic",
         source_path="SheepShaver/src/Unix/nvram_full_state_archive.hpp",
         pattern=r'std::memcmp\(b\.data\(\),"([A-Z0-9]+)",8\)',
         expected="NSFSAR01",
+        row_prefix=ROW_FULL_STATE,
+        row_column="stamp",
         inventory_tokens=("`NSFSAR01`", "nvram_full_state_archive.hpp"),
+        compat_tokens=("`NSFSAR01`/`NSFSRS01` v1",),
     ),
     FormatSpec(
         format_id="full_state_archive_version",
         source_path="SheepShaver/src/Unix/nvram_full_state_archive.hpp",
         pattern=r"if\(u32\(\)!=(\d+)\)return Error::version;",
         expected="1",
+        row_prefix=ROW_FULL_STATE,
+        row_column="version",
         inventory_tokens=("`NSFSAR01`", "`1`"),
+        compat_tokens=("`NSFSAR01`/`NSFSRS01` v1",),
     ),
     FormatSpec(
         format_id="full_state_restore_magic",
         source_path="SheepShaver/src/Unix/nvram_full_state_restore.hpp",
         pattern=r'std::memcmp\(bytes\.data\(\),"([A-Z0-9]+)",8\)',
         expected="NSFSRS01",
+        row_prefix=ROW_FULL_STATE,
+        row_column="stamp",
         inventory_tokens=("`NSFSRS01`", "nvram_full_state_restore.hpp"),
+        compat_tokens=("`NSFSAR01`/`NSFSRS01` v1",),
     ),
     FormatSpec(
         format_id="software_update_schema",
         source_path="SheepStation/src-tauri/src/software_update.rs",
         pattern=r"pub const SCHEMA:\s*u32\s*=\s*(\d+);",
         expected="2",
+        row_prefix=ROW_SOFTWARE_UPDATE,
+        row_column="version",
         inventory_tokens=("software-update-schedule.json", "software_update.rs", "`2`"),
+        compat_tokens=("Software Update", "`schema: 2`"),
     ),
     FormatSpec(
         format_id="guest_tools_schema_rs",
         source_path="SheepStation/src-tauri/src/guest_tools.rs",
         pattern=r'pub const SCHEMA:\s*&str\s*=\s*"([^"]+)";',
         expected="sheepstation-guest-tools/1",
+        row_prefix=ROW_GUEST_TOOLS,
+        row_column="stamp",
         inventory_tokens=('"sheepstation-guest-tools/1"', "guest_tools.rs"),
+        compat_tokens=("`sheepstation-guest-tools/1`",),
     ),
     FormatSpec(
         format_id="guest_tools_bundle_schema_rs",
         source_path="SheepStation/src-tauri/src/guest_tools.rs",
         pattern=r'pub const BUNDLE_SCHEMA:\s*&str\s*=\s*"([^"]+)";',
         expected="sheepstation-guest-tools-bundle/1",
+        row_prefix=ROW_GUEST_TOOLS,
+        row_column="stamp",
         inventory_tokens=('"sheepstation-guest-tools-bundle/1"', "guest_tools.rs"),
     ),
     FormatSpec(
@@ -146,6 +233,8 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         source_path="SheepStation/src-tauri/src/guest_tools.rs",
         pattern=r'const STAMP_SCHEMA:\s*&str\s*=\s*"([^"]+)";',
         expected="sheepstation-guest-tools-stamp/1",
+        row_prefix=ROW_GUEST_TOOLS,
+        row_column="stamp",
         inventory_tokens=('"sheepstation-guest-tools-stamp/1"', "guest_tools.rs"),
     ),
     FormatSpec(
@@ -153,49 +242,97 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         source_path="SheepShaver/tools/make-guest-tools-disc.py",
         pattern=r'^SCHEMA\s*=\s*"([^"]+)"',
         expected="sheepstation-guest-tools/1",
+        row_prefix=ROW_GUEST_TOOLS,
+        row_column="stamp",
         inventory_tokens=('"sheepstation-guest-tools/1"', "make-guest-tools-disc.py"),
+        compat_tokens=("`sheepstation-guest-tools/1`",),
+    ),
+    FormatSpec(
+        format_id="guest_tools_bundle_schema_py",
+        source_path="SheepShaver/tools/make-guest-tools-disc.py",
+        pattern=r'^BUNDLE_SCHEMA\s*=\s*"([^"]+)"',
+        expected="sheepstation-guest-tools-bundle/1",
+        row_prefix=ROW_GUEST_TOOLS,
+        row_column="stamp",
+        inventory_tokens=('"sheepstation-guest-tools-bundle/1"', "make-guest-tools-disc.py"),
     ),
     FormatSpec(
         format_id="guest_tools_schema_json",
         source_path="SheepShaver/tools/guest-tools/guest-tools.json",
         pattern=r'"schema"\s*:\s*"([^"]+)"',
         expected="sheepstation-guest-tools/1",
+        row_prefix=ROW_GUEST_TOOLS,
+        row_column="stamp",
         inventory_tokens=('"sheepstation-guest-tools/1"', "guest-tools.json"),
+        compat_tokens=("`sheepstation-guest-tools/1`",),
     ),
     FormatSpec(
         format_id="snapshot_format_version_rs",
         source_path="SheepStation/src-tauri/src/snapshots.rs",
         pattern=r"pub const SNAPSHOT_FORMAT_VERSION:\s*u32\s*=\s*(\d+);",
         expected="1",
-        inventory_tokens=("snapshots.rs", "`format_version: 1`"),
+        row_prefix=ROW_SNAPSHOT,
+        row_column="version",
+        inventory_tokens=("snapshots.rs", "`format_version`: 1", "`1`"),
+        compat_tokens=("`format_version: 1`", "`SSVMST01`"),
     ),
     FormatSpec(
         format_id="snapshot_format_version_h",
         source_path="SheepShaver/src/include/vm_snapshot.h",
         pattern=r"static const uint32_t kFormatVersion\s*=\s*(\d+)u;",
         expected="1",
-        inventory_tokens=("vm_snapshot.h", "`format_version = 1`"),
+        row_prefix=ROW_SNAPSHOT,
+        row_column="version",
+        inventory_tokens=("vm_snapshot.h", "`format_version = 1`", "`1`"),
+        compat_tokens=("`format_version: 1`", "`SSVMST01`"),
     ),
     FormatSpec(
         format_id="snapshot_state_magic_cpp",
         source_path="SheepShaver/src/machine/vm_snapshot.cpp",
         pattern=r"kStateMagic\[8\]\s*=\s*\{([^}]+)\}",
         expected="SSVMST01",
+        row_prefix=ROW_SNAPSHOT,
+        row_column="stamp",
         inventory_tokens=("`SSVMST01`", "vm_snapshot.cpp"),
+        compat_tokens=("`SSVMST01`",),
     ),
     FormatSpec(
         format_id="snapshot_section_schema_version",
         source_path="SheepShaver/src/Unix/vm_snapshot_runtime.cpp",
         pattern=r"sec->schema_version\s*!=\s*(\d+)u",
         expected="1",
-        inventory_tokens=("vm_snapshot_runtime.cpp", "`schema_version = 1`"),
+        row_prefix=ROW_SNAPSHOT,
+        row_column="version",
+        inventory_tokens=("vm_snapshot_runtime.cpp", "`schema_version = 1`", "`1`"),
+        compat_tokens=("`schema_version: 1`",),
+    ),
+    FormatSpec(
+        format_id="snapshot_nvram_section_schema_version",
+        source_path="SheepShaver/src/Unix/vm_snapshot_runtime.cpp",
+        pattern=r"nvram_sec->schema_version\s*!=\s*(\d+)u",
+        expected="1",
+        row_prefix=ROW_SNAPSHOT,
+        row_column="version",
+        inventory_tokens=("vm_snapshot_runtime.cpp", "`schema_version = 1`", "`1`"),
+        compat_tokens=("`schema_version: 1`",),
     ),
     FormatSpec(
         format_id="pdf_converter_schema_version",
         source_path="SheepStation/src-tauri/src/printer.rs",
         pattern=r"if manifest\.schema_version\s*!=\s*(\d+)",
         expected="1",
-        inventory_tokens=("pdf-converter.json", "printer.rs"),
+        row_prefix=ROW_PDF_CONVERTER,
+        row_column="version",
+        inventory_tokens=("pdf-converter.json", "printer.rs", "`1`"),
+    ),
+    FormatSpec(
+        format_id="pdf_converter_manifest_json",
+        source_path="SheepStation/src-tauri/pdf-converter.json",
+        pattern=r'"schemaVersion"\s*:\s*(\d+)',
+        expected="1",
+        row_prefix=ROW_PDF_CONVERTER,
+        row_column="version",
+        inventory_tokens=('"schemaVersion": 1', "pdf-converter.json", "`1`"),
     ),
 )
 
@@ -208,8 +345,7 @@ def _normalize_extracted(format_id: str, raw_value: str) -> str:
 
 
 def extract_spec_value(text: str, spec: FormatSpec) -> str:
-    flags = re.M
-    m = re.search(spec.pattern, text, flags)
+    m = re.search(spec.pattern, text, re.M)
     if not m:
         raise ValueError(
             f"{spec.format_id}: pattern {spec.pattern!r} did not match in {spec.source_path}"
@@ -225,6 +361,10 @@ def extract_all_from_tree(root: Path, specs: tuple[FormatSpec, ...] = FORMAT_SPE
             raise FileNotFoundError(f"missing monitored source file: {spec.source_path}")
         values[spec.format_id] = extract_spec_value(src.read_text(encoding="utf-8"), spec)
     return values
+
+
+def _is_hex64(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-fA-F]{64}", value))
 
 
 def _validate_vms_legacy_array(path: Path) -> None:
@@ -286,8 +426,7 @@ def _validate_snapshot_manifest(path: Path) -> None:
     if not isinstance(data, dict) or data.get("format_version") != 1:
         raise ValueError("snapshot-manifest-v1.json: expected format_version == 1")
     for field in ("rom_digest_sha256", "snapshot_digest"):
-        val = data.get(field, "")
-        if not isinstance(val, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", val):
+        if not _is_hex64(data.get(field)):
             raise ValueError(f"snapshot-manifest-v1.json: invalid {field}")
     for field in ("snapshot_uuid", "build_id", "profile", "rom_version", "machine_form_factor"):
         if not isinstance(data.get(field), str) or not data[field].strip():
@@ -303,6 +442,74 @@ def _validate_snapshot_manifest(path: Path) -> None:
         or ram_size % page_size != 0
     ):
         raise ValueError("snapshot-manifest-v1.json: invalid RAM layout")
+
+    ram_layout = data.get("ram_layout")
+    if not isinstance(ram_layout, dict):
+        raise ValueError("snapshot-manifest-v1.json: missing ram_layout object")
+    for region in ("ram", "emu_lowmem", "nvram", "state"):
+        entry = ram_layout.get(region)
+        if not isinstance(entry, dict):
+            raise ValueError(f"snapshot-manifest-v1.json: missing ram_layout.{region}")
+        if not isinstance(entry.get("filename"), str) or not entry["filename"].strip():
+            raise ValueError(f"snapshot-manifest-v1.json: invalid ram_layout.{region}.filename")
+        if (
+            not isinstance(entry.get("size_bytes"), int)
+            or entry["size_bytes"] <= 0
+            or not isinstance(entry.get("payload_bytes"), int)
+            or entry["payload_bytes"] <= 0
+        ):
+            raise ValueError(f"snapshot-manifest-v1.json: invalid ram_layout.{region} sizes")
+        if not _is_hex64(entry.get("sha256")):
+            raise ValueError(f"snapshot-manifest-v1.json: invalid ram_layout.{region}.sha256")
+    vram = ram_layout.get("vram")
+    if not isinstance(vram, dict):
+        raise ValueError("snapshot-manifest-v1.json: missing ram_layout.vram")
+    if not isinstance(vram.get("filename"), str) or not vram["filename"].strip():
+        raise ValueError("snapshot-manifest-v1.json: invalid ram_layout.vram.filename")
+    if not _is_hex64(vram.get("sha256")):
+        raise ValueError("snapshot-manifest-v1.json: invalid ram_layout.vram.sha256")
+    if (
+        not isinstance(vram.get("size_bytes"), int)
+        or vram["size_bytes"] <= 0
+        or not isinstance(vram.get("width"), int)
+        or vram["width"] <= 0
+        or not isinstance(vram.get("height"), int)
+        or vram["height"] <= 0
+        or vram.get("depth") not in (1, 2, 4, 8, 16, 32)
+        or not isinstance(vram.get("bytes_per_row"), int)
+        or vram["bytes_per_row"] <= 0
+    ):
+        raise ValueError("snapshot-manifest-v1.json: invalid ram_layout.vram geometry")
+
+    disks = data.get("disks")
+    if not isinstance(disks, list):
+        raise ValueError("snapshot-manifest-v1.json: disks must be a list")
+    for idx, disk in enumerate(disks):
+        if not isinstance(disk, dict):
+            raise ValueError(f"snapshot-manifest-v1.json: disks[{idx}] must be an object")
+        for sfield in ("role", "path"):
+            if not isinstance(disk.get(sfield), str) or not disk[sfield].strip():
+                raise ValueError(f"snapshot-manifest-v1.json: invalid disks[{idx}].{sfield}")
+        if not isinstance(disk.get("size_bytes"), int) or disk["size_bytes"] < 0:
+            raise ValueError(f"snapshot-manifest-v1.json: invalid disks[{idx}].size_bytes")
+        if not _is_hex64(disk.get("sha256")):
+            raise ValueError(f"snapshot-manifest-v1.json: invalid disks[{idx}].sha256")
+        if not isinstance(disk.get("read_only"), bool) or not isinstance(disk.get("mounted"), bool):
+            raise ValueError(f"snapshot-manifest-v1.json: invalid disks[{idx}] booleans")
+
+    clock = data.get("clock_policy")
+    if not isinstance(clock, dict) or clock.get("mode") not in ("frozen", "resync_rtc"):
+        raise ValueError("snapshot-manifest-v1.json: invalid clock_policy.mode")
+    for cfield in ("ticks_16a", "mac_time_20c", "tb_raw"):
+        if not isinstance(clock.get(cfield), int) or clock[cfield] < 0:
+            raise ValueError(f"snapshot-manifest-v1.json: invalid clock_policy.{cfield}")
+
+    net = data.get("network")
+    if not isinstance(net, dict) or net.get("mode") not in ("none", "slirp", "vde"):
+        raise ValueError("snapshot-manifest-v1.json: invalid network.mode")
+    mac = net.get("mac_address", "")
+    if not isinstance(mac, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", mac):
+        raise ValueError("snapshot-manifest-v1.json: invalid network.mac_address")
 
 
 def _validate_nvram_store(path: Path) -> None:
@@ -361,21 +568,57 @@ def validate_fixtures(root: Path) -> list[str]:
     return errors
 
 
+def _inventory_rows(inv_text: str) -> dict[str, list[str]]:
+    rows: dict[str, list[str]] = {}
+    for line in inv_text.splitlines():
+        if not line.startswith("| **"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 6:
+            rows[line] = cells
+    return rows
+
+
+def _extract_compat_section(doc_text: str) -> str | None:
+    lines = doc_text.splitlines()
+    start_idx: int | None = None
+    start_level = 0
+    for idx, line in enumerate(lines):
+        m = re.match(r"^(#{2,3})\s+Compatibility\b", line)
+        if m:
+            start_idx = idx + 1
+            start_level = len(m.group(1))
+            break
+    if start_idx is None:
+        return None
+    end_idx = len(lines)
+    for idx in range(start_idx, len(lines)):
+        m = re.match(r"^(#{1,6})\s+", lines[idx])
+        if m and len(m.group(1)) <= start_level:
+            end_idx = idx
+            break
+    return "\n".join(lines[start_idx:end_idx])
+
+
 def check_docs_sync(root: Path, specs: tuple[FormatSpec, ...] = FORMAT_SPECS) -> list[str]:
     errors: list[str] = []
     inv_path = root / PERSISTENT_FORMATS_DOC
     if not inv_path.is_file():
         return [f"missing format inventory doc: {PERSISTENT_FORMATS_DOC}"]
     inv_text = inv_path.read_text(encoding="utf-8")
+    inv_rows = _inventory_rows(inv_text)
 
+    compat_sections: dict[str, str] = {}
     for doc_rel in (CHANGELOG_DOC, RELEASE_NOTES_DOC):
         doc_path = root / doc_rel
         if not doc_path.is_file():
             errors.append(f"missing release doc: {doc_rel}")
             continue
-        doc_text = doc_path.read_text(encoding="utf-8")
-        if not re.search(r"^#{2,3}\s+Compatibility\b", doc_text, re.M):
+        section = _extract_compat_section(doc_path.read_text(encoding="utf-8"))
+        if section is None:
             errors.append(f"{doc_rel}: missing Compatibility section")
+        else:
+            compat_sections[doc_rel] = section
 
     for spec in specs:
         src_path = root / spec.source_path
@@ -394,17 +637,57 @@ def check_docs_sync(root: Path, specs: tuple[FormatSpec, ...] = FORMAT_SPECS) ->
                 f"expected {spec.expected!r} (update {PERSISTENT_FORMATS_DOC}, "
                 f"{CHANGELOG_DOC}/{RELEASE_NOTES_DOC}, and check_format_versions.py)"
             )
-        for token in spec.inventory_tokens:
-            if token not in inv_text:
+
+        matching = [(row, cells) for row, cells in inv_rows.items() if row.startswith(spec.row_prefix)]
+        if len(matching) != 1:
+            errors.append(
+                f"{PERSISTENT_FORMATS_DOC} must contain exactly one table row starting with "
+                f"{spec.row_prefix!r} for {spec.format_id} (found {len(matching)})"
+            )
+            continue
+        row_line, cells = matching[0]
+        target_cell = cells[3] if spec.row_column == "version" else cells[2]
+        expected_cell_token = f"`{actual}`"
+        if spec.row_column == "version":
+            if not (target_cell == expected_cell_token or target_cell.startswith(expected_cell_token + " ")):
                 errors.append(
-                    f"{PERSISTENT_FORMATS_DOC} missing expected token {token!r} "
+                    f"{PERSISTENT_FORMATS_DOC} row {spec.row_prefix!r} Version/schema cell "
+                    f"{target_cell!r} does not start with {expected_cell_token!r} for {spec.format_id}"
+                )
+        else:
+            if actual not in target_cell:
+                errors.append(
+                    f"{PERSISTENT_FORMATS_DOC} row {spec.row_prefix!r} Stamp/magic cell "
+                    f"{target_cell!r} does not document {actual!r} for {spec.format_id}"
+                )
+
+        # Normalize backticked key/value phrasing in row text so either `"schema": 1` or `schema: 1`
+        # is verified cleanly within this exact row only.
+        for token in spec.inventory_tokens:
+            if token == '`"schema": 1`':
+                if '"schema": 1' not in row_line:
+                    errors.append(
+                        f"{PERSISTENT_FORMATS_DOC} row {spec.row_prefix!r} missing '\"schema\": 1' "
+                        f"for {spec.format_id}"
+                    )
+            elif token == "`format_version`: 1":
+                if '"format_version": 1' not in row_line:
+                    errors.append(
+                        f"{PERSISTENT_FORMATS_DOC} row {spec.row_prefix!r} missing '\"format_version\": 1' "
+                        f"for {spec.format_id}"
+                    )
+            elif token not in row_line:
+                errors.append(
+                    f"{PERSISTENT_FORMATS_DOC} row {spec.row_prefix!r} missing expected token {token!r} "
                     f"for {spec.format_id}"
                 )
-        if actual not in inv_text:
-            errors.append(
-                f"{PERSISTENT_FORMATS_DOC} does not document current value {actual!r} "
-                f"for {spec.format_id}"
-            )
+
+        for doc_rel, section in compat_sections.items():
+            for ctok in spec.compat_tokens:
+                if ctok not in section:
+                    errors.append(
+                        f"{doc_rel} Compatibility section missing {ctok!r} for {spec.format_id}"
+                    )
     return errors
 
 
@@ -450,20 +733,17 @@ def check_diff_coupling(root: Path, base_rev: str, specs: tuple[FormatSpec, ...]
             f"format version/magic changed ({names}) since {base_rev} without updating {PERSISTENT_FORMATS_DOC}"
         )
 
-    rel_changed = False
     for rel_doc in (CHANGELOG_DOC, RELEASE_NOTES_DOC):
         cur_file = root / rel_doc
         if not cur_file.is_file():
             continue
         cur_text = cur_file.read_text(encoding="utf-8")
         old_text = _git_show(root, base_rev, rel_doc)
-        if old_text is None or cur_text != old_text:
-            rel_changed = True
-    if not rel_changed:
-        names = ", ".join(s.format_id for s, _, _ in drifted)
-        errors.append(
-            f"format version/magic changed ({names}) since {base_rev} without updating {CHANGELOG_DOC} or {RELEASE_NOTES_DOC}"
-        )
+        if old_text is not None and cur_text == old_text:
+            names = ", ".join(s.format_id for s, _, _ in drifted)
+            errors.append(
+                f"format version/magic changed ({names}) since {base_rev} without updating {rel_doc}"
+            )
     return errors
 
 
