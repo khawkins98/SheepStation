@@ -709,6 +709,10 @@ class ExclusiveLease(DryRunCase):
                     f"holders={wrapper_pid}", events[0],
                     f"boot flock holder exited prematurely under non-exec shim: {events}",
                 )
+                self.assertEqual(
+                    list((self.hostx / "holders").iterdir()), [],
+                    "non-exec shim holder lingered in holders/ after wrapper exit",
+                )
                 self.assertTrue(self.boot_flock_free(),
                                 "boot flock stayed held after shimmed wrapper exit")
 
@@ -754,6 +758,51 @@ class ExclusiveLease(DryRunCase):
                     self.assertFalse(
                         self.events.exists(),
                         "wrapper launched stub after lock holder exited prematurely",
+                    )
+
+    def test_delayed_premature_holder_exit_refused_without_zombie_admission(self):
+        """#85: a holder exiting rc=0 right after writing 'acquired' at the 0.05s poll
+        boundary becomes an unreaped zombie (Z) where `kill -0` still returns 0.
+        ss-slot-boot.sh must detect the zombie/exited state and refuse loudly."""
+        real_py = shutil.which("python3")
+        self.assertIsNotNone(real_py)
+        for mode_args in ((), ("--exclusive",)):
+            with self.subTest(mode_args=mode_args):
+                self.events.unlink(missing_ok=True)
+                bindir = self.tmp / f"zombie-boundary-{len(mode_args)}"
+                bindir.mkdir(exist_ok=True)
+                shim = bindir / "python3"
+                shim.write_text(
+                    "#!/bin/bash\n"
+                    'if [[ "${4:-}" == "hold-for-parent" ]]; then\n'
+                    '  stfile=""\n'
+                    '  prev=""\n'
+                    '  for arg in "$@"; do\n'
+                    '    if [[ "$prev" == "--status-file" ]]; then stfile="$arg"; break; fi\n'
+                    '    prev="$arg"\n'
+                    '  done\n'
+                    '  sleep "${ZOMBIE_DELAY:-0.05}"\n'
+                    '  printf "acquired\\n" > "$stfile"\n'
+                    "  exit 0\n"
+                    "fi\n"
+                    f"exec {shlex.quote(real_py)} \"$@\"\n",
+                    encoding="utf-8",
+                )
+                shim.chmod(0o755)
+                # Sweep across the 0.05s poll boundary (6 attempts per mode) to cover
+                # both pre-fix zombie-window hits and normal early exits.
+                for delay in ("0.04", "0.045", "0.05", "0.05", "0.05", "0.055"):
+                    proc = self.run_wrapper(
+                        *mode_args,
+                        PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}",
+                        ZOMBIE_DELAY=delay,
+                    )
+                    self.assertEqual(proc.returncode, 2, f"delay={delay}\n{proc.stderr}")
+                    self.assertIn("exited prematurely", proc.stderr)
+                    self.assertIn("after acquiring", proc.stderr)
+                    self.assertFalse(
+                        self.events.exists(),
+                        f"wrapper admitted stub on zombie holder at delay={delay}",
                     )
 
     def test_hold_for_parent_refuses_non_ancestor_parent_pid(self):
