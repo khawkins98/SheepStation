@@ -12,8 +12,11 @@
 #ifndef JIT_TARGET_CACHE_HPP
 #define JIT_TARGET_CACHE_HPP
 
+#include <errno.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 /* ---- W^X / write-protect policy ----------------------------------------
  *
@@ -97,7 +100,48 @@ static inline void jit_cache_icache_invalidate(void *addr, size_t len) {
 #endif
 }
 
+/* Startup W^X + icache self-test: proves MAP_JIT write/exec toggling and
+ * icache invalidation across two distinct stub versions before emitting blocks.
+ * Precedent: Sierra Burkhart (sierra760, PocketShaver b4290ecad7, jit-wx.hpp,
+ * GPL-2.0-or-later) and Carl Björkman (carbjo, 6a6ca9e75d). */
+#if defined(__aarch64__)
+static inline bool jit_wx_selftest(void) {
+    const size_t page_sz = (size_t)getpagesize();
+    void *page = mmap(NULL, page_sz, PROT_READ | PROT_WRITE | PROT_EXEC,
+                      JIT_CACHE_MAP_FLAGS, -1, 0);
+    if (page == MAP_FAILED) {
+        fprintf(stderr, "[JIT-WX-SELFTEST] fail (mmap errno=%d)\n", errno);
+        return false;
+    }
+    typedef uint32_t (*wx_probe_fn)(void);
+    volatile uint32_t *code = (volatile uint32_t *)page;
+    jit_cache_begin_write();
+    code[0] = 0x52824680u; /* mov w0, #0x1234 */
+    code[1] = 0xD65F03C0u; /* ret */
+    jit_cache_end_write(page, 8);
+    const uint32_t r1 = reinterpret_cast<wx_probe_fn>(page)();
+    jit_cache_begin_write();
+    code[0] = 0x528acf00u; /* mov w0, #0x5678 */
+    jit_cache_end_write(page, 8);
+    const uint32_t r2 = reinterpret_cast<wx_probe_fn>(page)();
+    munmap(page, page_sz);
+    const bool ok = (r1 == 0x1234u && r2 == 0x5678u);
+    fprintf(stderr, "[JIT-WX-SELFTEST] %s\n", ok ? "pass" : "fail");
+    return ok;
+}
+#endif
+
 static inline void *jit_cache_alloc(size_t size) {
+#if defined(__aarch64__)
+    static bool wx_checked = false;
+    static bool wx_ok = false;
+    if (!wx_checked) {
+        wx_checked = true;
+        wx_ok = jit_wx_selftest();
+    }
+    if (!wx_ok)
+        return NULL;
+#endif
     void *p = mmap(NULL, size,
                    PROT_READ | PROT_WRITE | PROT_EXEC,
                    JIT_CACHE_MAP_FLAGS, -1, 0);
