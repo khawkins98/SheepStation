@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(Unclassic C)
+add_application(Unclassic main.c frame.c unclassic.r TYPE APPL CREATOR UnCl)
+target_compile_options(Unclassic PRIVATE -Wall -Wextra -Werror -O2)
+target_link_libraries(Unclassic AppearanceLib)
