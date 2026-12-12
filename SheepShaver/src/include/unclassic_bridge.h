@@ -59,6 +59,16 @@ public:
         // Never send malformed requests or terminal data to WarningAlert.
         memset(d, 0, 4 * sizeof *d);
 #ifdef __APPLE__
+        // A terminal must never inherit an invisible partial command
+        // after Quit, a crash or a second launch.
+        if (len == n + 1 && msg[n] == 'T') {
+            if (fd < 0 && attach()) d[0] = 0x55430000u;
+            return true;
+        }
+        if (len == n + 1 && msg[n] == 'X') {
+            reset();
+            return true;
+        }
         const bool read_op = len == n + 1 && msg[n] == 'R';
         const bool write_op = len > n + 1 && len <= n + 129 && msg[n] == 'W';
         if ((!read_op && !write_op) || !attach()) return true;

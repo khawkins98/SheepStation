@@ -60,6 +60,15 @@ int main() {
     assert(next.dispatch("[UNCLASSIC1]R", 13, regs) && !regs[0]);
     assert(!recv(peer, payload, 1, 0));
     close(peer);
+    UnclassicBridge tty;
+    assert(tty.dispatch("[UNCLASSIC1]T", 13, regs) && regs[0] == 0x55430000);
+    peer = accept(listener, nullptr, nullptr);
+    assert(peer >= 0);
+    assert(tty.dispatch("[UNCLASSIC1]T", 13, regs) && !regs[0]);
+    assert(tty.dispatch("[UNCLASSIC1]X", 13, regs) && !regs[0]);
+    assert(!recv(peer, payload, 1, 0));
+    assert(tty.dispatch("[UNCLASSIC1]T", 13, regs) && !regs[0]);
+    close(peer);
     close(listener);
     unlink(a.sun_path);
     rmdir(dir);

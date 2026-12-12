@@ -141,6 +141,8 @@ int main(void)
     clearScreen(&grid);
     ShowWindow(terminal);
 
+    int attached = terminalSession('T');
+    if (!attached) disconnect();
     int active = 1;
     while (!quit) {
         EventRecord e;
@@ -158,7 +160,8 @@ int main(void)
                 break;
             }
         }
-        active = pump();
+        if (!quit) active = pump();
     }
+    if (attached) terminalSession('X');
     return 0;
 }

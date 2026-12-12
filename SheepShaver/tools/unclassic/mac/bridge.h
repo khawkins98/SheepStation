@@ -27,6 +27,15 @@ static UInt16 stub[] = {
 
 _Static_assert(TARGET_CPU_PPC && sizeof(UInt32) == 4, "PPC32 CFM only");
 
+static int terminalSession(char operation)
+{
+    UInt32 regs[4] = {0};
+    Str255 msg = "\p[UNCLASSIC1]T";
+    msg[13] = operation;
+    CallUniversalProc((UniversalProcPtr)(void *)stub, 0x3f1, msg, regs);
+    return regs[0] == 0x55430000u;
+}
+
 static int transfer(UInt32 regs[4], const char *out, size_t count)
 {
     if (count > 128 || (!out && count)) return -1;
