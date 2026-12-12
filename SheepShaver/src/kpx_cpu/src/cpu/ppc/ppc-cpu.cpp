@@ -34001,6 +34001,13 @@ powerpc_cpu::powerpc_cpu(task_struct *parent_task)
 	use_jit = false;
 #endif
 	spcflags().init();
+#ifdef SHEEPSHAVER
+	/* Both the opcode harness and guest boot resolve PVR before creating
+	 * the CPU. A process constructor runs too early to distinguish G3. */
+	extern void ppc_le_model_arm(uint32 pvr);
+	if (ppc_refcount == 0)
+		ppc_le_model_arm(PVR);
+#endif
 	++ppc_refcount;
 	initialize();
 }

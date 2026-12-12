@@ -131,13 +131,17 @@ int main()
 		CHECK(le_load_contiguous(m.off, m.size) == m.value);
 
 	/* T6 */
-	CHECK(ppc_le::parse_model(NULL) == ppc_le::Model::Stop);
-	CHECK(ppc_le::parse_model("") == ppc_le::Model::Stop);
-	CHECK(ppc_le::parse_model("stop") == ppc_le::Model::Stop);
-	CHECK(ppc_le::parse_model("munge") == ppc_le::Model::Munge);
-	CHECK(ppc_le::parse_model("byteswap") == ppc_le::Model::Invalid);
-	CHECK(ppc_le::parse_model("Munge") == ppc_le::Model::Invalid);
-	CHECK(ppc_le::parse_model("1") == ppc_le::Model::Invalid);
+	CHECK(ppc_le::parse_model(NULL, 0x000c0000) == ppc_le::Model::Munge);
+	CHECK(ppc_le::parse_model("", 0x000c1234) == ppc_le::Model::Munge);
+	CHECK(ppc_le::parse_model(NULL, 0x00080000) == ppc_le::Model::Stop);
+	CHECK(ppc_le::parse_model("munge", 0x00080000) == ppc_le::Model::Munge);
+	CHECK(ppc_le::parse_model(NULL, 0) == ppc_le::Model::Stop);
+	CHECK(ppc_le::parse_model("", 0x00080000) == ppc_le::Model::Stop);
+	CHECK(ppc_le::parse_model("stop", 0x000c0000) == ppc_le::Model::Stop);
+	CHECK(ppc_le::parse_model("munge", 0x000c0000) == ppc_le::Model::Munge);
+	CHECK(ppc_le::parse_model("byteswap", 0x000c0000) == ppc_le::Model::Invalid);
+	CHECK(ppc_le::parse_model("Munge", 0x000c0000) == ppc_le::Model::Invalid);
+	CHECK(ppc_le::parse_model("1", 0x000c0000) == ppc_le::Model::Invalid);
 
 	printf("ppc_le_mode_test: PASS (%d checks)\n", n_pass);
 	return 0;

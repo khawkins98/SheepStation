@@ -21,7 +21,7 @@
  *  FAIL-CLOSED. A data access that reaches ppc_data_needs_canonical_dr1() with MSR[LE]=1
  *  under munge, other than a cache-block-sized (>= 32 byte) access by the instruction
  *  do_interpret just fetched in LE, did not come through this model and would silently
- *  be big-endian; it stops (ppc_le_stray_data_access). Under the default `stop` model
+ *  be big-endian; it stops (ppc_le_stray_data_access). Under the `stop` model
  *  the first LE fetch stops, and data accesses keep their pre-model behaviour.
  *
  *  LE=0. Dispatch, uncached fetch and canonical-DR1 admission check LE. Cached
@@ -48,7 +48,7 @@ ppc_le::Model s_ppc_le_model = ppc_le::Model::Stop;
 bool s_ppc_le_summary_registered = false;
 }
 
-extern "C" volatile uint32 ns_ppc_le_munge = 0;   /* 1 iff NS_PPC_LE_MODEL=munge */
+extern "C" volatile uint32 ns_ppc_le_munge = 0;   /* 1 iff the effective model is munge */
 
 static void ppc_le_summary(void)
 {
@@ -76,15 +76,16 @@ static void ppc_le_register_summary(void)
 	}
 }
 
-__attribute__((constructor)) static void ppc_le_model_arm(void)
+void ppc_le_model_arm(uint32 pvr)
 {
 	const char *v = getenv("NS_PPC_LE_MODEL");
-	const ppc_le::Model m = ppc_le::parse_model(v);
+	const ppc_le::Model m = ppc_le::parse_model(v, pvr);
 	if (m == ppc_le::Model::Invalid) {
-		/* Refuse rather than guess: the fail-closed model is the default. */
+		/* An invalid override must never inherit the G4 default. */
 		fprintf(stderr, "[PPC-LE] REFUSED NS_PPC_LE_MODEL=%s (valid: stop, munge); "
 		        "model=stop\n", v);
 		s_ppc_le_model = ppc_le::Model::Stop;
+		ns_ppc_le_munge = 0;
 		return;
 	}
 	s_ppc_le_model = m;

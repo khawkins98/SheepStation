@@ -11,7 +11,8 @@ The interpreter model is in
 
 | `NS_PPC_LE_MODEL` | Behaviour |
 |---|---|
-| unset or `stop` (default) | The first instruction fetch with `MSR[LE]=1` stops the process with `[PPC-LE] STOP reason=le-fetch-under-stop-model`. Before this model existed, the engine silently ran the big-endian word at PC. |
+| unset or empty | The emulated G4 (MPC7400) uses `munge`. Other CPUs use `stop`. |
+| `stop` | The first instruction fetch with `MSR[LE]=1` stops the process with `[PPC-LE] STOP reason=le-fetch-under-stop-model`. Before this model existed, the engine silently ran the big-endian word at PC. |
 | `munge` | The interpreter runs LE code as described below. The JIT never runs LE code. |
 | anything else | `[PPC-LE] REFUSED NS_PPC_LE_MODEL=...`, then behaves as `stop`. |
 

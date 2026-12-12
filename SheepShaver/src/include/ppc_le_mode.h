@@ -39,15 +39,19 @@ namespace ppc_le {
 static const uint32_t kMsrLe = 0x00000001u;
 static const uint32_t kMsrIle = 0x00010000u;
 
-/* NS_PPC_LE_MODEL. Stop is the default: the first LE instruction fetch is a loud
+/* NS_PPC_LE_MODEL. Under stop, the first LE instruction fetch is a loud
  * fail-stop. Previously the interpreter could silently execute a BE word.
  * Munge is this implementation (interpreter only). Any other spelling is Invalid,
  * and the caller must refuse it rather than guess. */
 enum class Model : uint8_t { Stop = 0, Munge = 1, Invalid = 2 };
 
-inline Model parse_model(const char *value)
+inline Model parse_model(const char *value, uint32_t pvr)
 {
-	if (!value || !*value || strcmp(value, "stop") == 0)
+	/* main_unix normalizes newer G4s to the product MPC7400. Match the
+	 * version, ignoring silicon revision. Unknown CPUs stay fail-closed. */
+	if (!value || !*value)
+		return (pvr >> 16) == 0x000c ? Model::Munge : Model::Stop;
+	if (strcmp(value, "stop") == 0)
 		return Model::Stop;
 	if (strcmp(value, "munge") == 0)
 		return Model::Munge;

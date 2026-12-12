@@ -21,7 +21,7 @@ Each arm runs on the interpreter (NS_TEST_JIT unset) and through the JIT driver
 identical. In-band liveness: every munge arm must print "[PPC-LE] FETCH #1" (an LE fetch
 happened), every alignment arm "[PPC-LE] ALIGN #1".
 
-Controls: the default model (`stop`) must refuse the first LE fetch with a STOP line and no
+Controls: explicit stop and the G3 default must refuse the first LE fetch with a STOP line and no
 REGDUMP; an invalid NS_PPC_LE_MODEL must be REFUSED and behave as `stop`.
 
 NOT covered here: DSI delivery from LE code (DAR de-munging) and the canonical data
@@ -141,7 +141,7 @@ def fields(regdump):
 ARMS = []
 def arm(name, prologue, le_body, epilogue, expect, env=None, witness='[PPC-LE] FETCH #1', mtmsr=False):
     ARMS.append((name, program(prologue, le_body, epilogue, mtmsr), expect,
-                 dict(NS_PPC_LE_MODEL='munge', **(env or {})), witness))
+                 dict(env or {}), witness))
 
 
 def h(v): return '%08x' % v
@@ -358,15 +358,15 @@ for foreign in (False, True):
                   (case, rc, sorted(expected - tokens)))
             print(out[-1200:])
 
-# Controls: default model stops at the first LE fetch; an invalid model is refused.
+# Controls: G3 and explicit stop halt at the first LE fetch; an invalid model is refused.
 if not only or 'stop' in only:
-    for label, env, idx, pc in (('stop-default', {}, 0, CODE + 40),
+    for label, env, idx, pc in (('stop-g3', {'NS_CPU_MODEL': 'g3'}, 0, CODE + 40),
                                 ('stop-invalid', {'NS_PPC_LE_MODEL': 'byteswap'}, 0, CODE + 40),
-                                ('stop-mtmsr', {}, 1, CODE + 24)):
+                                ('stop-mtmsr', {'NS_PPC_LE_MODEL': 'stop'}, 1, CODE + 24)):
         rc, out, rd = run(ARMS[idx][1], env, False)
         ok = (rc != 0 and rd is None and
               'reason=le-fetch-under-stop-model model=stop pc=' + h(pc) in out and
-              (not env or '[PPC-LE] REFUSED NS_PPC_LE_MODEL=byteswap' in out))
+              (('[PPC-LE] REFUSED NS_PPC_LE_MODEL=byteswap' in out) == (label == 'stop-invalid')))
         if ok:
             passed += 1
             print('LE-VECTOR %s PASS' % label)
