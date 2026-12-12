@@ -648,9 +648,14 @@ SEAM
 
         # The legacy fetch remains solely in the explicit gate-off branch. All
         # non-Completed/non-FaultPrepared canonical outcomes terminate loudly.
+        # (Foreign-SDR1 host-tail fix: an S1a-armed low PC reads only through
+        # ns_s1_fetch_word; every other PC keeps the single legacy read.)
         self.assertRegex(
             body,
-            re.compile(r"\}\s*else\s*\n#endif\n\s*\{\s*\n\s*opcode\s*=\s*vm_read_memory_4\(pc\(\)\);"),
+            re.compile(r"\}\s*else\s*\n#endif\n\s*\{\s*\n#ifdef SHEEPSHAVER\n\s*/\*.*?\*/\n"
+                       r"\s*if \(__builtin_expect\(ns_s1_low_armed != 0, 0\) && \(uint32\)pc\(\) < s1::LOW_END\)\n"
+                       r"\s*opcode = ns_s1_fetch_word\(\(uint32\)pc\(\), \(uint32\)regs\(\)\.msr\);\n"
+                       r"\s*else\n\s*opcode\s*=\s*vm_read_memory_4\(pc\(\)\);", re.S),
         )
         failure = body.index("[GUEST-ISI] canonical fetch failed")
         self.assertLess(failure, body.index("abort();", failure))
