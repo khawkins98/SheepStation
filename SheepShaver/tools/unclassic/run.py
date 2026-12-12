@@ -42,7 +42,7 @@ def media(work, app, system):
     return clone, exchange
 
 
-def linux_args(boot, work, terminal):
+def linux_args(boot, work, terminal, live):
     kernel, base = boot / "vmlinuz-virt", boot / "initramfs-virt"
     for path, digest in [(kernel, KERNEL), (base, INITRD)]:
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
@@ -52,12 +52,26 @@ def linux_args(boot, work, terminal):
     else:
         initrd, init = work / "art.gz", "/unclassic"
         sp.run([TOOLS / "unclassic/linux/build.sh", base, initrd], check=True)
+    options = "console=ttyAMA0 quiet rdinit=" + init
+    devices = []
+    if live:
+        iso = live.resolve(strict=True)
+        with iso.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != (
+                    "5a5c3af8b52faecae4bfae32ba103a96ab15ccbfc3ba36c079cc7b245fa2627a"):
+                raise ValueError("Unexpected Alpine live media")
+        options = "modules=loop,squashfs,sd-mod,usb-storage,virtio_blk console=ttyAMA0 quiet"
+        # Keep host paths out of QEMU's comma-delimited option parser.
+        disk = work / "live.iso"
+        disk.symlink_to(iso)
+        devices = ["-drive", f"file={disk},format=raw,if=none,id=live,readonly=on",
+                   "-device", "virtio-blk-pci,drive=live"]
     return ["qemu-system-aarch64", "-name", "Unclassic", "-nodefaults",
             "-no-user-config", "-M", "virt", "-accel", "hvf", "-cpu", "host",
             "-smp", "1", "-m", "512M", "-display", "none", "-monitor", "none",
             "-nic", "none", "-no-reboot", "-chardev", "stdio,id=tty,signal=off,mux=off",
             "-serial", "chardev:tty", "-kernel", kernel, "-initrd", initrd,
-            "-append", "console=ttyAMA0 quiet rdinit=" + init]
+            "-append", options, *devices]
 
 
 class Cancellation:
@@ -153,7 +167,7 @@ def drain_mac(mac):
 
 
 def supervise(cmd, args, listener, work, cancel):
-    linux_cmd = linux_args(args.boot, work, args.terminal)
+    linux_cmd = linux_args(args.boot, work, args.terminal, args.live)
     if cancel.signum:
         return 128 + cancel.signum
     with sp.Popen(linux_cmd, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0,
@@ -193,9 +207,12 @@ def main():
     parser.add_argument("--boot", type=Path, required=True)
     parser.add_argument("--mac-build", type=Path, required=True)
     parser.add_argument("--terminal", action="store_true")
+    parser.add_argument("--live", type=Path, help="read-only Alpine virt 3.25.0 aarch64 ISO")
     parser.add_argument("--vnc", action="store_true")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
+    if args.live and not args.terminal:
+        parser.error("--live requires --terminal")
     cancel = Cancellation()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, cancel.request)
