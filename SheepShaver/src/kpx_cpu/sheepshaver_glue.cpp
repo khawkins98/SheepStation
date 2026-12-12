@@ -15249,6 +15249,7 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t c
  * device. The value is ReadMacInt32's view, as for the KDP route this replaces. */
 static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *)
 {
+	/* Alignment, then bounds written without overflow (a - base, never a + 4). */
 	if (a & 3u)
 		return false;
 	const uint32_t kd = 0x68ffe000u, kd_size = 0x2000u;   /* KERNEL_DATA_BASE/AREA_SIZE */
@@ -15256,29 +15257,47 @@ static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *)
 	const bool in_kd = a >= kd && a - kd <= kd_size - 4u;
 	if (!in_ram && !in_kd)
 		return false;
-	/* The kernel-data window is not mapped on every arm (the NS_TEST_HEX harness maps only
-	 * test RAM; measured: an unprobed read of KDP+0x390 at the forge base was SIGSEGV), so
-	 * the host page is probed too. One mach_vm_region per read: acceptable only because
-	 * this runs on an armed ring row or with the experimental gate on. */
-	if (vm_is_mmio(a) || !ns_host_span_readable((uintptr_t)vm_do_get_real_address(a), 4))
+	/* PHYSICAL, as the stub's lwz runs with translation off: the NATMEM view at that
+	 * address, never the paged-MMU consult ReadMacInt32 may apply. The host page is probed
+	 * because the kernel-data window is not mapped on every arm (the NS_TEST_HEX harness
+	 * maps only test RAM; measured: an unprobed read of KDP+0x390 at the forge base was
+	 * SIGSEGV). One mach_vm_region per read, on the sc slow path. */
+	if (vm_is_mmio(a) || vm_is_mmio(a + 3u) ||
+	    !ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a)), 4))
 		return false;
-	*out = ReadMacInt32(a);
+	*out = vm_phys_read_memory_4(a);
+	return true;
+}
+
+/* The ROM image (the stub template), host-probed; never device space. */
+static bool ns_sc_rom_read32(uint32_t a, uint32_t *out, void *)
+{
+	if ((a & 3u) || a < ROMBase || a - ROMBase > ROM_AREA_SIZE - 4u)
+		return false;
+	if (vm_is_mmio(a) || !ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a)), 4))
+		return false;
+	*out = vm_phys_read_memory_4(a);
 	return true;
 }
 
 static int s_sc_sprg3_gate = -1;   /* -1 unread, 0 escaped (KDP+0x390), 1 on (default) */
 static uint64_t s_sc_sprg3_routed = 0, s_sc_sprg3_routed_differs = 0;
-static uint64_t s_sc_sprg3_fallback[4] = {};   /* indexed by ns_sc_sprg3::Outcome */
+static uint64_t s_sc_sprg3_fallback[ns_sc_sprg3::kOutcomes] = {};   /* by Outcome */
+/* -1 unchecked; else ns_sc_sprg3::StubCheck. Checked once, at the first NK-supervisor sc. */
+static int s_sc_sprg3_stub = -1;
 
 static void sc_sprg3_report(void)
 {
 	fprintf(stderr, "[EXC-SC-SPRG3] summary routed=%llu routed_differs=%llu "
-	        "fallback_unsupported_msr=%llu fallback_no_table=%llu fallback_no_handler=%llu\n",
+	        "fallback_unsupported_msr=%llu fallback_no_table=%llu fallback_no_handler=%llu "
+	        "fallback_stub_mismatch=%llu lr_source=%s\n",
 	        (unsigned long long)s_sc_sprg3_routed,
 	        (unsigned long long)s_sc_sprg3_routed_differs,
 	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::UnsupportedMsr],
 	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoTable],
-	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoHandler]);
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoHandler],
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::StubMismatch],
+	        s_sc_sprg3_stub == (int)ns_sc_sprg3::StubCheck::Verified ? "rom-template" : "derived");
 }
 
 static bool sc_sprg3_gate(void)
@@ -15299,10 +15318,20 @@ static bool sc_sprg3_gate(void)
 		        "enters [KDP+0x390] with the caller's r1/LR (the pre-default route)\n");
 		return false;
 	}
-	fprintf(stderr, "[EXC-SC-SPRG3] route=sprg3+0x%x r1=handler lr=%08x (default; "
-	        "NS_EXC_SC_VIA_SPRG3=0 restores KDP+0x390); fallback=KDP+0x390 on "
-	        "unsupported-msr|no-table|no-handler; summary at exit\n",
-	        (unsigned)ns_sc_sprg3::kSlotOffset, (unsigned)ns_sc_sprg3::kStubReturn);
+	/* Check the stub's LR against the ROM template the NK installs from (see
+	 * sc_sprg3_route.h). Mismatch refuses the route for every call (counted below). */
+	const ns_sc_sprg3::StubCheck sc = ns_sc_sprg3::verify_stub(
+		ROMBase + ns_sc_sprg3::kStubTemplateRomOffset, ns_sc_rom_read32, NULL);
+	s_sc_sprg3_stub = (int)sc;
+	const char *lr_source = sc == ns_sc_sprg3::StubCheck::Verified ? "rom-template"
+	                      : sc == ns_sc_sprg3::StubCheck::Unreadable
+	                      ? "derived(rom-template-unreadable)" : "REFUSED(rom-template-mismatch)";
+	fprintf(stderr, "[EXC-SC-SPRG3] route=sprg3+0x%x r1=handler lr=%08x lr_source=%s "
+	        "template=%08x (default; NS_EXC_SC_VIA_SPRG3=0 restores KDP+0x390); "
+	        "fallback=KDP+0x390 on unsupported-msr|no-table|no-handler|stub-mismatch; "
+	        "summary at exit\n",
+	        (unsigned)ns_sc_sprg3::kSlotOffset, (unsigned)ns_sc_sprg3::kStubReturn, lr_source,
+	        (unsigned)(ROMBase + ns_sc_sprg3::kStubTemplateRomOffset));
 	NSExitDumpRegisterNamed("sc_sprg3_report", sc_sprg3_report);
 	return true;
 }
@@ -15314,17 +15343,28 @@ extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t
 	*via_sprg3 = false;
 	if (!sc_sprg3_gate())
 		return kdp_route;
-	uint32_t handler = 0;
-	const ns_sc_sprg3::Outcome o =
-		ns_sc_sprg3::resolve(cur_msr, sprg3, ns_sc_route_read32, NULL, &handler);
+	ns_sc_sprg3::Result res = ns_sc_sprg3::resolve(cur_msr, sprg3, ns_sc_route_read32, NULL);
+	if (res.outcome == ns_sc_sprg3::Outcome::Resolved &&
+	    s_sc_sprg3_stub == (int)ns_sc_sprg3::StubCheck::Mismatch)
+		res.outcome = ns_sc_sprg3::Outcome::StubMismatch;
+	const ns_sc_sprg3::Outcome o = res.outcome;
+	const uint32_t handler = res.handler;
 	const char *kdp_txt = kdp_route.pc == EXC_PC_UNRESOLVED ? "unresolved" : "resolved";
 	if (o != ns_sc_sprg3::Outcome::Resolved) {
-		/* One line per reason (the first), then counted in the exit summary. */
-		if (s_sc_sprg3_fallback[(int)o]++ == 0)
-			fprintf(stderr, "[EXC-SC-SPRG3] FALLBACK reason=%s sc_pc=%08x msr=%08x sprg3=%08x "
-			        "kdp_route=%s kdp_handler=%08x (first of this reason; later ones counted)\n",
-			        ns_sc_sprg3::outcome_name(o), restart_pc, cur_msr, sprg3, kdp_txt,
-			        kdp_route.pc);
+		/* Falling back to the System table's slot silently is the shape of the original
+		 * bug, so every fallback is counted, and the first 16 of each reason print with
+		 * the table, the slot as read, and the KDP target used instead. */
+		const uint64_t n = ++s_sc_sprg3_fallback[(int)o];
+		if (n <= 16) {
+			char slot[24];
+			if (res.read_ok) snprintf(slot, sizeof slot, "%08x", res.slot);
+			else strcpy(slot, o == ns_sc_sprg3::Outcome::NoHandler ? "refused" : "-");
+			fprintf(stderr, "[EXC-SC-SPRG3] FALLBACK #%llu reason=%s sc_pc=%08x r0=%08x "
+			        "msr=%08x sprg3=%08x slot=%s kdp_route=%s kdp_handler=%08x%s\n",
+			        (unsigned long long)n, ns_sc_sprg3::outcome_name(o), restart_pc, r0,
+			        cur_msr, sprg3, slot, kdp_txt, kdp_route.pc,
+			        n == 16 ? " (later ones of this reason counted only)" : "");
+		}
 		return kdp_route;
 	}
 	ExcEntryTable tbl = {};

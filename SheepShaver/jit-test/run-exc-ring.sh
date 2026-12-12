@@ -21,7 +21,8 @@
 # keeps counting; malformed freeze values REFUSED.
 #
 # NK-supervisor sc arms (tables built by the vector itself): by default sc enters
-# [SPRG3+0x30] with r1 = handler and LR = 0xc24 as the real stub leaves them;
+# [SPRG3+0x30] with r1 = handler and LR = 0xc24 as the real stub leaves them, and
+# SPRG1/SPRG2 holding the ORIGINAL r1/LR (the handler restores and returns through them);
 # NS_EXC_SC_VIA_SPRG3=0 restores [KDP+0x390] with the caller's r1/LR; poison/empty SPRG3
 # table and IP=1 fall back to [KDP+0x390] with one receipt; a malformed value is REFUSED.
 #
@@ -357,16 +358,20 @@ run_nk() { # <name> <jit:""|1> <table words> <env...>
         NS_EXC_RING=4 "$@" NS_TEST_HEX="$NK_PRE $tbl $NK_SC" NS_TEST_JIT="$jit" "$BIN" \
         > "$RUN_DIR/$name.log" 2>&1
 }
-# nk_check <name> <handler> <slot fields> <REGDUMP r21 r23 r24> <grep -E receipt or ""> <forbid ROUTED-DIFFERS 0|1>
+# nk_check <name> <handler> <slot fields> <REGDUMP r21 r23 r24 r1 r25> <grep -E receipt or ""> <forbid ROUTED-DIFFERS 0|1>
+# r21 = SRR0 as the handler saw it; r23/r24 = r1/LR on entry (SPRG3 handler only);
+# r1/r25 = what the SPRG3 handler restored from SPRG1/SPRG2, i.e. the ORIGINAL caller
+# r1/LR (harness r1 10ffc000, LR 10008000); the capture stub leaves r1 and writes no r25.
 nk_check() {
     local name="$1" handler="$2" slots="$3" regs="$4" want="$5" forbid="$6" log="$RUN_DIR/$1.log"
     local row; row="$(grep '^\[EXC-RING\] #1 ' "$log")"
-    local r21 r23 r24; read -r r21 r23 r24 <<< "$regs"
+    local r21 r23 r24 r1 r25; read -r r21 r23 r24 r1 r25 <<< "$regs"
     local dump; dump="$(grep '^REGDUMP:' "$log")"
     if [[ "$row" == *" site=HOST_SC/sc_tnk "*" handler=$handler "* ]] &&
        [[ "$row" == *" r0=0000003f "*" $slots r5s='AltR'" ]] &&
        [[ " $dump " == *" GPR21=$r21 "* ]] && [[ " $dump " == *" GPR23=$r23 "* ]] &&
-       [[ " $dump " == *" GPR24=$r24 "* ]] &&
+       [[ " $dump " == *" GPR24=$r24 "* ]] && [[ " $dump " == *" GPR1=$r1 "* ]] &&
+       [[ " $dump " == *" GPR25=$r25 "* ]] &&
        { [ -z "$want" ] || grep -Eq "$want" "$log"; } &&
        { [ "$forbid" = 0 ] || ! grep -q 'ROUTED-DIFFERS' "$log"; }; then
         report "$name" 1 "(handler=$handler r1@entry=$r23 lr@entry=$r24; $slots)"
@@ -381,34 +386,34 @@ for mode in interp jit; do
     jit=""; [ "$mode" = jit ] && jit=1
     # Default (unset): [SPRG3+0x30], entered with r1 = handler and LR = 0xc24.
     run_nk "sprg3-default.$mode" "$jit" "$NK_T"
-    nk_check "sprg3-default.$mode" 10030000 "$ROUTE_SLOTS" "10004094 10030000 00000c24" \
+    nk_check "sprg3-default.$mode" 10030000 "$ROUTE_SLOTS" "10004094 10030000 00000c24 10ffc000 10008000" \
         '^\[EXC-SC-SPRG3\] ROUTED-DIFFERS #1 sc_pc=10004090 r0=0000003f sprg3=10020000 handler=10030000 kdp_route=resolved kdp_handler=1000c000$' 0
     # Escape: the KDP+0x390 route, caller r1/LR untouched (the stub does not write r23/r24).
     run_nk "sprg3-escape.$mode" "$jit" "$NK_T" NS_EXC_SC_VIA_SPRG3=0
-    nk_check "sprg3-escape.$mode" 1000c000 "$ROUTE_SLOTS" "10004094 00000000 00000000" \
+    nk_check "sprg3-escape.$mode" 1000c000 "$ROUTE_SLOTS" "10004094 00000000 00000000 10ffc000 00000000" \
         '^\[EXC-SC-SPRG3\] ESCAPED: NS_EXC_SC_VIA_SPRG3=0' 1
     # Poison SPRG3: fallback to KDP+0x390 with the old register contract, one receipt.
     run_nk "sprg3-poison.$mode" "$jit" "$NK_POISON"
     nk_check "sprg3-poison.$mode" 1000c000 \
         "sprg3=deadbeef slot30=unread kdp=1000e000 kdp390=1000c000 slot_differs=-" \
-        "10004038 00000000 00000000" \
-        '^\[EXC-SC-SPRG3\] FALLBACK reason=no-table sc_pc=10004034 msr=00003000 sprg3=deadbeef kdp_route=resolved kdp_handler=1000c000 ' 1
+        "10004038 00000000 00000000 10ffc000 00000000" \
+        '^\[EXC-SC-SPRG3\] FALLBACK #1 reason=no-table sc_pc=10004034 r0=0000003f msr=00003000 sprg3=deadbeef slot=- kdp_route=resolved kdp_handler=1000c000$' 1
 done
 run_nk sprg3-explicit "" "$NK_T" NS_EXC_SC_VIA_SPRG3=1
-nk_check sprg3-explicit 10030000 "$ROUTE_SLOTS" "10004094 10030000 00000c24" \
-    '^\[EXC-SC-SPRG3\] route=sprg3\+0x30 r1=handler lr=00000c24 \(default;' 0
+nk_check sprg3-explicit 10030000 "$ROUTE_SLOTS" "10004094 10030000 00000c24 10ffc000 10008000" \
+    '^\[EXC-SC-SPRG3\] route=sprg3\+0x30 r1=handler lr=00000c24 lr_source=derived\(rom-template-unreadable\) template=[0-9a-f]{8} \(default;' 0
 run_nk sprg3-empty "" "$NK_EMPTY"
 nk_check sprg3-empty 1000c000 \
     "sprg3=10030000 slot30=00000000 kdp=1000e000 kdp390=1000c000 slot_differs=1" \
-    "10004034 00000000 00000000" \
-    '^\[EXC-SC-SPRG3\] FALLBACK reason=no-handler sc_pc=10004030 ' 1
+    "10004034 00000000 00000000 10ffc000 00000000" \
+    '^\[EXC-SC-SPRG3\] FALLBACK #1 reason=no-handler sc_pc=10004030 r0=0000003f msr=00003000 sprg3=10030000 slot=00000000 kdp_route=resolved kdp_handler=1000c000$' 1
 run_nk sprg3-ip "" "$NK_T" NS_TEST_MSR=0x00003040
-nk_check sprg3-ip 1000c000 "$ROUTE_SLOTS" "10004094 00000000 00000000" \
-    '^\[EXC-SC-SPRG3\] FALLBACK reason=unsupported-msr sc_pc=10004090 msr=00003040 ' 1
+nk_check sprg3-ip 1000c000 "$ROUTE_SLOTS" "10004094 00000000 00000000 10ffc000 00000000" \
+    '^\[EXC-SC-SPRG3\] FALLBACK #1 reason=unsupported-msr sc_pc=10004090 r0=0000003f msr=00003040 sprg3=10020000 slot=- ' 1
 run_nk sprg3-refused "" "$NK_T" NS_EXC_SC_VIA_SPRG3=off
-nk_check sprg3-refused 10030000 "$ROUTE_SLOTS" "10004094 10030000 00000c24" \
+nk_check sprg3-refused 10030000 "$ROUTE_SLOTS" "10004094 10030000 00000c24 10ffc000 10008000" \
     '^\[EXC-SC-SPRG3\] REFUSED: NS_EXC_SC_VIA_SPRG3=off is not 0 or 1; keeping the default' 0
-if grep -q '^\[EXC-SC-SPRG3\] summary routed=0 routed_differs=0 fallback_unsupported_msr=0 fallback_no_table=1 fallback_no_handler=0$' \
+if grep -q '^\[EXC-SC-SPRG3\] summary routed=0 routed_differs=0 fallback_unsupported_msr=0 fallback_no_table=1 fallback_no_handler=0 fallback_stub_mismatch=0 lr_source=derived$' \
         "$RUN_DIR/sprg3-poison.interp.log" &&
    grep -q '^\[EXC-SC-SPRG3\] summary routed=1 routed_differs=1 ' "$RUN_DIR/sprg3-default.interp.log" &&
    ! grep -q '^\[EXC-SC-SPRG3\] summary' "$RUN_DIR/sprg3-escape.interp.log"; then

@@ -23,11 +23,18 @@
  *
  *  Pure: stdint only, no emulator globals; unit-tested in ns_exc_ring_test.cpp.
  *
- *  BOUNDS. The rules mirror vec_unavailable_nk.h prepare(): LE=1 or IP=1 is not the
- *  NK's low-stub route (UnsupportedMsr); a 0/DEADBEEF/~0 SPRG3 is NoTable; an unreadable,
- *  sentinel or misaligned slot is NoHandler. Unlike that module there is NO handler
- *  prefix check: the point is to enter a handler we have not read (the guest's hook).
- *  Every non-Resolved outcome makes the caller keep the KDP+0x390 route.
+ *  BOUNDS. IP=1 vectors to 0xFFF00C00 (firmware), not the NK's low stub, and ILE=1 would
+ *  run the stub and handler little-endian, a mode no NK on this platform uses and this
+ *  route has not been measured in: both are UnsupportedMsr. (The interrupted LE bit does
+ *  not matter: the stub runs under the handler MSR, whose LE comes from ILE; and an
+ *  aligned lwz reads the same word in either mode.) A 0/DEADBEEF/~0 SPRG3, or one whose
+ *  +0x30 overflows, is NoTable. An unreadable, sentinel or misaligned slot is NoHandler.
+ *  The slot is read PHYSICALLY, as the stub's lwz does with translation off; the caller's
+ *  reader enforces alignment, RAM/kernel-window bounds, MMIO refusal and host backing.
+ *  There is NO handler prefix check: the point is to enter a handler we have not read
+ *  (the guest's hook). Every non-Resolved outcome makes the caller keep the KDP+0x390
+ *  route. exc_inject.cpp's ExcResolveNkVector (used by EXT/DEC) is not reused: its reader
+ *  cannot report a refused read and it has no overflow check, and both are receipts here.
  *
  *  REGISTER CONTRACT ON ENTRY (routed only). SPRG1 = caller r1, SPRG2 = caller LR, and
  *  SRR0/SRR1/MSR as for every sc; plus what the stub leaves: r1 = the handler (its
@@ -37,8 +44,12 @@
  *  0xc20. The template base 0x50300000 corresponds to physical 0 (the 0xF20 and 0x800
  *  stubs in vec_unavailable_nk.h use the same mapping; its kFpStubReturn is 0x824), and
  *  with MSR[IP]=0 (the only MSR this route accepts) the CPU vectors to physical 0xC00, so
- *  LR = 0x00000c24. It is derived, not read at run time: this engine never installs the
- *  stub at 0xC00 (low memory is shared with 68k data), so there is no live word to read.
+ *  LR = 0x00000c24. This engine never installs the stub at physical 0xC00 (low memory is
+ *  shared with 68k data), so the installed copy cannot be read; instead verify_stub()
+ *  checks the ROM template the NK copies from (ROMBase + 0x300c00) at run time, word by
+ *  word against the mnemonics below, and the caller refuses the route (StubMismatch) if a
+ *  readable template differs. Where no ROM is mapped (the opcode harness) the derived
+ *  value is used and the receipt says lr_source=derived.
  *  The fallback (KDP+0x390) route keeps the caller's r1/LR, its historical contract.
  *
  *  WHAT IT DOES NOT ESTABLISH. A resolved route is not evidence that the handler ran,
@@ -55,9 +66,11 @@ namespace ns_sc_sprg3 {
 static const uint32_t kVectorOffset = 0x00000c00u;
 static const uint32_t kSlotOffset = (kVectorOffset >> 6) & 0xfcu;   /* 0x30 */
 /* LR the 0xC00 stub leaves: the word after its blrl at physical 0xc20 (see above). */
-static const uint32_t kStubReturn = 0x00000c24u;
+enum : uint32_t { kStubReturnValue = 0x00000c24u };
+static const uint32_t kStubReturn = kStubReturnValue;
 
-enum class Outcome { Resolved, UnsupportedMsr, NoTable, NoHandler };
+enum class Outcome { Resolved, UnsupportedMsr, NoTable, NoHandler, StubMismatch };
+enum { kOutcomes = 5 };
 
 /* Reader contract: false when addr is not safely readable guest memory; no faults,
  * no side effects. */
@@ -74,23 +87,72 @@ inline const char *outcome_name(Outcome o)
 	case Outcome::Resolved: return "resolved";
 	case Outcome::UnsupportedMsr: return "unsupported-msr";
 	case Outcome::NoTable: return "no-table";
-	default: return "no-handler";
+	case Outcome::NoHandler: return "no-handler";
+	default: return "stub-mismatch";
 	}
 }
 
-/* msr is the interrupted MSR. On Resolved, *handler is [sprg3 + 0x30]. */
-inline Outcome resolve(uint32_t msr, uint32_t sprg3, Read32 rd, void *ctx, uint32_t *handler)
+struct Result {
+	Outcome outcome;
+	uint32_t handler;   /* Resolved only */
+	uint32_t slot;      /* raw [sprg3+0x30] when read_ok, for receipts */
+	bool read_ok;
+};
+
+static const uint32_t kMsrIp = 0x00000040u, kMsrIle = 0x00010000u;
+
+/* msr is the interrupted MSR. On Resolved, handler is [sprg3 + 0x30]. */
+inline Result resolve(uint32_t msr, uint32_t sprg3, Read32 rd, void *ctx)
 {
-	*handler = 0;
-	if ((msr & 0x1u) || (msr & 0x40u))
-		return Outcome::UnsupportedMsr;
+	Result r = { Outcome::NoTable, 0u, 0u, false };
+	if (msr & (kMsrIp | kMsrIle)) {
+		r.outcome = Outcome::UnsupportedMsr;
+		return r;
+	}
 	if (!rd || sentinel(sprg3) || sprg3 > 0xffffffffu - kSlotOffset)
-		return Outcome::NoTable;
-	uint32_t h = 0;
-	if (!rd(sprg3 + kSlotOffset, &h, ctx) || sentinel(h) || (h & 3u))
-		return Outcome::NoHandler;
-	*handler = h;
-	return Outcome::Resolved;
+		return r;   /* NoTable */
+	r.read_ok = rd(sprg3 + kSlotOffset, &r.slot, ctx);
+	if (!r.read_ok || sentinel(r.slot) || (r.slot & 3u)) {
+		r.outcome = Outcome::NoHandler;
+		return r;
+	}
+	r.handler = r.slot;
+	r.outcome = Outcome::Resolved;
+	return r;
+}
+
+/* The 0xC00 vector page as the ROM template holds it: `b +8`, one more `b` (its target
+ * differs by ROM), then the seven-word stub. Encoded here from the mnemonics. */
+static const uint32_t kStubTemplateRomOffset = 0x00300c00u;
+static const unsigned kStubWords = 9;
+static const uint32_t kStubBranchPlus8 = 0x48000008u;   /* b .+8 */
+static const uint32_t kStubBody[7] = {
+	0x7c3143a6u,   /* mtsprg1 r1 */
+	0x7c2802a6u,   /* mflr r1 */
+	0x7c3243a6u,   /* mtsprg2 r1 */
+	0x7c3342a6u,   /* mfsprg3 r1 */
+	0x80210030u,   /* lwz r1,0x30(r1) */
+	0x7c2803a6u,   /* mtlr r1 */
+	0x4e800021u,   /* blrl (word 8, at vector offset 0xc20) */
+};
+enum class StubCheck { Verified, Unreadable, Mismatch };
+
+/* template_base = ROMBase + kStubTemplateRomOffset. Verified means the page matches and
+ * kStubReturn is the word after its blrl; Unreadable means there is nothing to check. */
+inline StubCheck verify_stub(uint32_t template_base, Read32 rd, void *ctx)
+{
+	uint32_t w[kStubWords];
+	for (unsigned i = 0; i < kStubWords; i++)
+		if (!rd || !rd(template_base + 4u * i, &w[i], ctx))
+			return StubCheck::Unreadable;
+	if (w[0] != kStubBranchPlus8 || (w[1] & 0xfc000003u) != 0x48000000u)
+		return StubCheck::Mismatch;
+	for (unsigned i = 0; i < 7; i++)
+		if (w[2 + i] != kStubBody[i])
+			return StubCheck::Mismatch;
+	/* blrl is word 8 of the page: LR = 0xc00 + 8*4 + 4. */
+	static_assert(0xc00u + 8u * 4u + 4u == kStubReturnValue, "stub LR derivation");
+	return StubCheck::Verified;
 }
 
 } // namespace ns_sc_sprg3

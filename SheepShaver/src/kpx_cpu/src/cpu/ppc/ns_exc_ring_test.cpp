@@ -196,7 +196,7 @@ static void test_sc_route_row()
 	if (failures) fprintf(stderr, "got:\n%s", s.c_str());
 }
 
-/* sc_sprg3_route.h: the vec_unavailable_nk rules, slot 0x30, no handler identity check. */
+/* sc_sprg3_route.h: MSR/table/slot rules, slot 0x30, stub LR and template check. */
 struct FakeMem { uint32_t base, words[64]; };
 static bool fake_read(uint32_t a, uint32_t *out, void *ctx)
 {
@@ -213,20 +213,42 @@ static void test_sc_sprg3_resolve()
 	FakeMem m = {};
 	m.base = 0x2000;
 	m.words[0x30 / 4] = 0x1000c004u;
-	uint32_t h = 1;
-	CHECK(resolve(0x1032, 0x2000, fake_read, &m, &h) == Outcome::Resolved && h == 0x1000c004u);
-	CHECK(resolve(0x1072, 0x2000, fake_read, &m, &h) == Outcome::UnsupportedMsr && h == 0);  /* IP */
-	CHECK(resolve(0x1033, 0x2000, fake_read, &m, &h) == Outcome::UnsupportedMsr);           /* LE */
-	CHECK(resolve(0x1032, 0, fake_read, &m, &h) == Outcome::NoTable);
-	CHECK(resolve(0x1032, 0xdeadbeefu, fake_read, &m, &h) == Outcome::NoTable);
-	CHECK(resolve(0x1032, 0xffffffffu, fake_read, &m, &h) == Outcome::NoTable);
-	CHECK(resolve(0x1032, 0x2000, nullptr, &m, &h) == Outcome::NoTable);
-	CHECK(resolve(0x1032, 0x9000, fake_read, &m, &h) == Outcome::NoHandler);   /* unreadable */
+	Result r = resolve(0x1032, 0x2000, fake_read, &m);
+	CHECK(r.outcome == Outcome::Resolved && r.handler == 0x1000c004u && r.read_ok);
+	CHECK(resolve(0x1033, 0x2000, fake_read, &m).outcome == Outcome::Resolved);   /* LE: stub runs BE */
+	r = resolve(0x1072, 0x2000, fake_read, &m);                                   /* IP */
+	CHECK(r.outcome == Outcome::UnsupportedMsr && r.handler == 0 && !r.read_ok);
+	CHECK(resolve(0x11032, 0x2000, fake_read, &m).outcome == Outcome::UnsupportedMsr);   /* ILE */
+	CHECK(resolve(0x1032, 0, fake_read, &m).outcome == Outcome::NoTable);
+	CHECK(resolve(0x1032, 0xdeadbeefu, fake_read, &m).outcome == Outcome::NoTable);
+	CHECK(resolve(0x1032, 0xffffffffu, fake_read, &m).outcome == Outcome::NoTable);
+	CHECK(resolve(0x1032, 0xffffffd4u, fake_read, &m).outcome == Outcome::NoTable);   /* +0x30 wraps */
+	CHECK(resolve(0x1032, 0xffffffcfu, fake_read, &m).outcome == Outcome::NoHandler); /* no wrap; unreadable */
+	CHECK(resolve(0x1032, 0x2000, nullptr, &m).outcome == Outcome::NoTable);
+	r = resolve(0x1032, 0x9000, fake_read, &m);                                   /* unreadable */
+	CHECK(r.outcome == Outcome::NoHandler && !r.read_ok);
 	m.words[0x30 / 4] = 0xdeadbeefu;
-	CHECK(resolve(0x1032, 0x2000, fake_read, &m, &h) == Outcome::NoHandler);
+	r = resolve(0x1032, 0x2000, fake_read, &m);
+	CHECK(r.outcome == Outcome::NoHandler && r.read_ok && r.slot == 0xdeadbeefu);
 	m.words[0x30 / 4] = 0x1000c002u;
-	CHECK(resolve(0x1032, 0x2000, fake_read, &m, &h) == Outcome::NoHandler);   /* misaligned */
+	CHECK(resolve(0x1032, 0x2000, fake_read, &m).outcome == Outcome::NoHandler);   /* misaligned */
 	CHECK(!strcmp(outcome_name(Outcome::NoTable), "no-table"));
+	CHECK(!strcmp(outcome_name(Outcome::StubMismatch), "stub-mismatch"));
+
+	/* verify_stub: the 0xC00 page as b .+8; b <anything>; the seven-word stub. */
+	FakeMem rom = {};
+	rom.base = 0x50300c00u;
+	rom.words[0] = kStubBranchPlus8;
+	rom.words[1] = 0x48000028u;
+	for (unsigned i = 0; i < 7; i++) rom.words[2 + i] = kStubBody[i];
+	CHECK(verify_stub(0x50300c00u, fake_read, &rom) == StubCheck::Verified);
+	CHECK(verify_stub(0x50300c00u, nullptr, &rom) == StubCheck::Unreadable);
+	CHECK(verify_stub(0x60000000u, fake_read, &rom) == StubCheck::Unreadable);
+	rom.words[6] = 0x80210020u;   /* lwz r1,0x20(r1): the 0x800 stub's slot, not sc's */
+	CHECK(verify_stub(0x50300c00u, fake_read, &rom) == StubCheck::Mismatch);
+	rom.words[6] = kStubBody[4];
+	rom.words[1] = 0x48000029u;   /* bl: not a plain branch */
+	CHECK(verify_stub(0x50300c00u, fake_read, &rom) == StubCheck::Mismatch);
 }
 
 static void test_ostype()
