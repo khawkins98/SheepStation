@@ -652,7 +652,7 @@ SEAM
         # ns_s1_fetch_word; every other PC keeps the single legacy read.)
         self.assertRegex(
             body,
-            re.compile(r"\}\s*else\s*\n#endif\n\s*\{\s*\n#ifdef SHEEPSHAVER\n\s*/\*.*?\*/\n"
+            re.compile(r"\}\s*else\s*\n#endif\n\s*\{\s*\n#ifdef SHEEPSHAVER\n\s*/\*(?:(?!\*/).)*\*/\n"
                        r"\s*if \(__builtin_expect\(ns_s1_low_armed != 0, 0\) && \(uint32\)pc\(\) < s1::LOW_END\)\n"
                        r"\s*opcode = ns_s1_fetch_word\(\(uint32\)pc\(\), \(uint32\)regs\(\)\.msr\);\n"
                        r"\s*else\n\s*opcode\s*=\s*vm_read_memory_4\(pc\(\)\);", re.S),

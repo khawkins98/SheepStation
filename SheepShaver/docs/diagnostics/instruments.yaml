@@ -6275,14 +6275,14 @@ records:
     receipt: "`[NK-KDP] FIXTURE-LOWFETCH RESULT mode=... gpr5=00000001 pc=10008000 ...` plus, for host-read/handler, `[NK-KDP] HOST-KERNEL-RESOLVE #1 ea=00800abc resolve=1 pa=10b00abc`."
   - name: "NS_TEST_MACHINE_CONFIG"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:NS_TEST_MACHINE_CONFIG"
-    purpose: "Opcode-harness only, single mode, exactly `1` (else the vector is rejected): ns_run_one_vector performs the boot's MachineConfigInit capture before the vector runs, so graduated gates (MachineFrontierGate) resolve from env in the harness as they do at boot. Used by jit-test/run-nk-kdp-identity.sh to honour an explicit NS_M18_NK_KDP_LIVE=1. Unset: the harness never captures config and every graduated gate reads off."
+    purpose: "Opcode-harness only, single mode, exactly `1` (else the vector is rejected): ns_run_one_vector performs the boot's MachineConfigInit capture before the vector runs, so graduated gates (MachineFrontierGate) resolve from env in the harness as they do at boot. Used by jit-test/run-nk-kdp-identity.sh to honour an explicit NS_M18_NK_KDP_LIVE=1. When unset, ordinary single vectors skip this capture. Other fixtures can still initialize the config."
     default: "off (unset)"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[MACHINE] profile="
     output_marker_source_file: "SheepShaver/src/machine/machine_profile.cpp"
     lane_visibility: "opcode harness only"
-    blind_to: "Captures the config the env describes; it does not reproduce boot-time profile selection from prefs."
+    blind_to: "Uses available harness prefs and environment. Does not exercise guest boot."
     issue: null
     added: "2026-12-12"
     superseded_by: null
