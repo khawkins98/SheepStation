@@ -50,7 +50,7 @@ static void run(int which) {
         assert(error == KERN_SUCCESS && stage == 3);
         assert(history().summary().roots == 2);
         assert(protection(base + 0xf00000) == (VM_PROT_READ | VM_PROT_WRITE));
-        assert(protection(alias) == (VM_PROT_READ | VM_PROT_EXECUTE));
+        assert(protection(alias) == VM_PROT_READ);
         *(volatile uint32_t *)(base + 0xf00000) = 0xabcdef01;
         assert(*(volatile uint32_t *)alias == 0xabcdef01);
         SyntheticLifecycle::begin();

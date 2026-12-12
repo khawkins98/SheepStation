@@ -910,7 +910,7 @@ static bool ns_m18_map_arena_alias(void)
 		return false;
 	}
 	mach_vm_address_t dst = (mach_vm_address_t)Mac2HostAddr(ARENA_VA);
-	// Report the granted protections (validates the signed-binary rwx-grant caveat).
+	// Report the granted protections (non-executable read-only data alias under allow-jit).
 	mach_vm_address_t qa = dst; mach_vm_size_t qsz = 0;
 	vm_region_basic_info_data_64_t info;
 	mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
@@ -921,7 +921,7 @@ static bool ns_m18_map_arena_alias(void)
 		cur = info.protection; max = info.max_protection;
 	}
 	fprintf(stderr, "[HEAVY-68K] arena alias mapped: NATMEM|0x%08x -> phys 0x%08x "
-	        "(1MiB, cur=%c%c%c max=%c%c%c) — JIT can now execute arena code\n",
+	        "(1MiB, cur=%c%c%c max=%c%c%c) — JIT can now read arena code\n",
 	        ARENA_VA, PHYS_TARGET,
 	        (cur & VM_PROT_READ)?'r':'-', (cur & VM_PROT_WRITE)?'w':'-', (cur & VM_PROT_EXECUTE)?'x':'-',
 	        (max & VM_PROT_READ)?'r':'-', (max & VM_PROT_WRITE)?'w':'-', (max & VM_PROT_EXECUTE)?'x':'-');
@@ -21849,8 +21849,13 @@ int main(int argc, char **argv)
 	// Clear caches (as we loaded and patched code) and write protect ROM
 #if !EMULATED_PPC
 	flush_icache_range(ROMBase, ROMBase + ROM_AREA_SIZE);
-#endif
 	vm_protect(ROMBaseHost, ROM_AREA_SIZE, VM_PAGE_READ | VM_PAGE_EXECUTE);
+#else
+	/* EMULATED_PPC reads guest ROM bytes as data only (compiled code executes
+	 * from MAP_JIT). Hardened Runtime allow-jit-only SIGKILLs non-MAP_JIT
+	 * VM_PAGE_EXECUTE pages on first fault (matches main_windows.cpp). */
+	vm_protect(ROMBaseHost, ROM_AREA_SIZE, VM_PAGE_READ);
+#endif
 
 	if (!ss_snapshot_is_restoring()) {
 		// Start 60Hz thread
