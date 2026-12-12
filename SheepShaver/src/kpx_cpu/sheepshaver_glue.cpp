@@ -117,6 +117,10 @@ extern "C" void ns_ofci_ata_epoch_reset(void);
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
 #include "cpu/ppc/ppc-cpu.hpp"
+#include "cpu/ppc/ns_exc_ring.h"        /* NS_EXC_RING core (default off) */
+#include "cpu/ppc/ns_exc_ring_hook.h"   /* NS_EXC_RING call-site hooks */
+#include "sc_sprg3_route.h"   /* NK sc entry via [SPRG3+0x30] (default on; NS_EXC_SC_VIA_SPRG3=0 escapes) */
+#include <new>
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "cpu/jit/jit_sfx_queue_capsule_state.h"
@@ -1144,6 +1148,230 @@ extern "C" void ns_saverec_return_instruction(const powerpc_registers *regs, uin
                 row.restored_sp, row.lr, row.next_pc,
                 after_warning ? s_save_return_warning.inuse : 0);
     }
+}
+
+/* NS_EXC_RING (default off): the production half of ns_exc_ring.h; contract, bound and
+ * coverage are in that header and ns_exc_ring_hook.h. Armed lazily at the first delivery
+ * because the NS_TEST_HEX harness never runs init_emul_ppc. Observation only: the word
+ * and walk below use paged_mmu_walk_instruction (pure; never fills a TLB or sets R/C) and
+ * a reader that refuses MMIO and unmapped host pages, so a diagnostic cannot poke a
+ * device or fault the host. walk=/word= report what the architectural instruction-side
+ * walk of SRR0 under the interrupted MSR gives NOW (at delivery); they do not establish
+ * which translation the emulator itself used for the faulting access. */
+extern "C" int ns_exc_ring_state = -1;
+extern "C" uint32_t ns_exc_ring_vector_hint = 0;
+static ns_exc_ring::Ring *s_exc_ring = nullptr;
+/* Defined with NS_EXC_SC_VIA_SPRG3 below: main RAM or the kernel-data window, else false. */
+static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *);
+
+/* t_ns= epoch. CLOCK_UPTIME_RAW is the clock [EXC-RATE] and the guest-clock reports use, so
+ * rows line up with them; it is captured at this TU's static initialisation (process start,
+ * before main) so t_ns means "since emulator start" whether or not the ring is armed later.
+ * The ARMED line prints this epoch together with CLOCK_REALTIME read at the same moment,
+ * which is what aligning rows to a wall-clock log (a click epoch) needs. */
+static uint64_t exc_ring_mono_ns(void)
+{
+#if defined(__APPLE__)
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
+}
+static const uint64_t s_exc_ring_t0_ns = exc_ring_mono_ns();
+static const struct timespec s_exc_ring_t0_wall = [] {
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	return ts;
+}();
+
+static void exc_ring_report(void)
+{
+	if (s_exc_ring) s_exc_ring->dump(stderr);
+}
+
+static bool exc_ring_arm(void)
+{
+	ns_exc_ring::Config cfg;
+	char err[192];
+	if (!ns_exc_ring::parse(getenv("NS_EXC_RING"), getenv("NS_EXC_RING_PC"),
+	                        getenv("NS_EXC_RING_VEC"), &cfg, err, sizeof err) ||
+	    !ns_exc_ring::parse_freeze(getenv("NS_EXC_RING_FREEZE_AFTER_PC"),
+	                               getenv("NS_EXC_RING_FREEZE_AFTER_NS"), &cfg, err, sizeof err)) {
+		if (err[0]) fprintf(stderr, "[EXC-RING] REFUSED: %s; nothing will be recorded\n", err);
+		ns_exc_ring_state = 0;
+		return false;
+	}
+	/* Static storage, never destroyed: the exit dump may run from atexit after other
+	 * static destructors, or from the NS_TERM_DUMP drain thread while the CPU still runs. */
+	alignas(ns_exc_ring::Ring) static unsigned char storage[sizeof(ns_exc_ring::Ring)];
+	s_exc_ring = new (storage) ns_exc_ring::Ring;
+	s_exc_ring->configure(cfg);
+	char pc[40] = "all", vec[16 * 6 + 8] = "all";
+	if (cfg.pc_filter) snprintf(pc, sizeof pc, "%08x-%08x", cfg.pc_lo, cfg.pc_hi);
+	if (cfg.nvec) {
+		size_t o = 0;
+		for (unsigned i = 0; i < cfg.nvec; i++)
+			o += snprintf(vec + o, sizeof vec - o, "%s%04x", i ? "," : "", cfg.vectors[i]);
+	}
+	char freeze[96] = "off";
+	if (cfg.freeze_pc_set && cfg.freeze_ns_set)
+		snprintf(freeze, sizeof freeze, "pc:%08x+%u,ns:%llu", cfg.freeze_pc, cfg.freeze_after,
+		         (unsigned long long)cfg.freeze_ns);
+	else if (cfg.freeze_pc_set)
+		snprintf(freeze, sizeof freeze, "pc:%08x+%u", cfg.freeze_pc, cfg.freeze_after);
+	else if (cfg.freeze_ns_set)
+		snprintf(freeze, sizeof freeze, "ns:%llu", (unsigned long long)cfg.freeze_ns);
+	/* Fields before report=exit are unchanged; the M1 fields are appended. */
+	fprintf(stderr, "[EXC-RING] ARMED n=%u pc=%s vec=%s keeps=first-n+last-n "
+	        "observation-only report=exit freeze=%s t0_mono_ns=%llu t0_realtime=%lld.%09ld "
+	        "icount=%s\n", cfg.n, pc, vec, freeze, (unsigned long long)s_exc_ring_t0_ns,
+	        (long long)s_exc_ring_t0_wall.tv_sec, (long)s_exc_ring_t0_wall.tv_nsec,
+	        ns_icount_armed() ? "NS_ICOUNT_EXACT" : "off");
+	if (!MachineEnvFlag("NS_TERM_DUMP") && !ns_nvram::native_wire_enabled())
+		fprintf(stderr, "[EXC-RING] NOTE: NS_TERM_DUMP=1 is required to emit the exit report "
+		        "on SIGTERM (#2958)\n");
+	NSExitDumpRegisterNamed("exc_ring_report", exc_ring_report);
+	ns_exc_ring_state = 1;
+	return true;
+}
+
+/* The kinds come from the applier call sites (ppc-execute.cpp, ppc-cpu.cpp). */
+static uint32_t exc_ring_vector_for(const char *kind, uint32_t hint)
+{
+	if (kind) {
+		if (!strcmp(kind, "HOST_ISI")) return 0x400;
+		if (!strncmp(kind, "HOST_DSI", 8)) return 0x300;
+		if (!strcmp(kind, "HOST_PROGRAM")) return 0x700;
+		if (!strcmp(kind, "HOST_SC")) return 0xc00;
+	}
+	return hint;   /* 0 = unknown: an uncovered caller, visible as vec=0000 */
+}
+
+static const char *exc_ring_walk_name(const paged_mmu_instruction_walk_t &w)
+{
+	switch (w.status) {
+	case PAGED_MMU_INSTRUCTION_RESOLVED_REAL: return "real";
+	case PAGED_MMU_INSTRUCTION_RESOLVED_BAT: return "ibat";
+	case PAGED_MMU_INSTRUCTION_RESOLVED_PTE: return "pte";
+	case PAGED_MMU_INSTRUCTION_DIRECT_STORE: return "direct-store";
+	case PAGED_MMU_INSTRUCTION_NO_EXECUTE: return "no-execute";
+	case PAGED_MMU_INSTRUCTION_TRANSLATION_MISS: return "miss";
+	case PAGED_MMU_INSTRUCTION_PROTECTION: return w.guarded ? "protection+guarded" : "protection";
+	case PAGED_MMU_INSTRUCTION_GUARDED: return "guarded";
+	case PAGED_MMU_INSTRUCTION_BACKEND_FAILURE: return "pteg-unreadable";   /* the reader refused a PTEG word */
+	default: return "invalid";
+	}
+}
+
+/* Physical word for the walk (PTEGs) and the SRR0 word. Refuses MMIO by address (a device
+ * read can change device state) and any host page that is not mapped readable (the read
+ * must not be able to fault the host). One mach_vm_region per read: acceptable only
+ * because this runs when NS_EXC_RING is armed. */
+static bool exc_ring_read_phys_be32(void *, uint32_t pa, uint32_t *out)
+{
+	if (!out || (pa & 3u) || vm_is_mmio(pa) || vm_is_mmio(pa + 3u))
+		return false;
+	if (!ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(pa)), 4))
+		return false;
+	*out = vm_phys_read_memory_4(pa);
+	return true;
+}
+
+void ns_exc_ring_note_entry(const powerpc_registers &r, const ExcEntryPlan &plan,
+                            uint32_t vector, const char *kind, const char *site)
+{
+	const uint32_t hint = ns_exc_ring_vector_hint;
+	ns_exc_ring_vector_hint = 0;
+	if (ns_exc_ring_state < 0 && !exc_ring_arm())
+		return;
+	if (ns_exc_ring_state != 1)
+		return;
+	if (!vector) vector = exc_ring_vector_for(kind, hint);
+	const uint64_t now = exc_ring_mono_ns();
+	const uint64_t t_ns = now > s_exc_ring_t0_ns ? now - s_exc_ring_t0_ns : 0;
+	s_exc_ring->note_seen();
+	if (!s_exc_ring->pre_admit(plan.entry.srr0, t_ns))
+		return;   /* frozen: no walk, no record */
+	if (!s_exc_ring->admits(vector, plan.entry.srr0)) {
+		s_exc_ring->not_admitted(t_ns);
+		return;
+	}
+	ns_exc_ring::Event ev;
+	ev.vector = vector;
+	ev.t_ns = t_ns;
+	/* NS_ICOUNT_EXACT total at the hook, APPROXIMATE per row on every lane: the counter is
+	 * charged per handler call only on do_interpret, and at block end/exit on the cached
+	 * lane and the JIT, so a delivery raised inside a block reads that block's earlier
+	 * instructions (and itself) not yet charged. Measured on the opcode harness (three sc,
+	 * run-exc-ring.sh multi-icount): 2/11/19 on both engines where an instruction-exact
+	 * count before each sc is 5/15/21. It never decreases: use it as an ordering and
+	 * coarse-distance aid, not a per-row retirement count. */
+	if (ns_icount_armed()) {
+		ev.has_icount = true;
+		ev.icount = ns_icount_state()->total;
+	}
+	if (vector == 0xc00u) {
+		/* The applier runs before any register write, so these are the caller's values. */
+		ev.has_sc_args = true;
+		ev.r0 = r.gpr[0];
+		ev.r3 = r.gpr[3];
+		ev.r4 = r.gpr[4];
+		ev.r5 = r.gpr[5];
+		ev.r6 = r.gpr[6];
+		/* Which handler the real 0xC00 stub would enter ([SPRG3+0x30]) beside the one the
+		 * NK-supervisor route reads ([KDP+0x390], KDP from SDR1 as execute_syscall does).
+		 * handler= above is what this delivery actually entered. Read-only, refused off
+		 * main RAM and the kernel-data window (sc_sprg3_route.h, NS_EXC_SC_VIA_SPRG3). */
+		ev.has_sc_route = true;
+		ev.sprg3 = r.sprg[3];
+		ev.kdp = ns_nk_live_kdp_base(r.sdr1);
+		ev.slot30_ok = ev.sprg3 <= 0xffffffffu - 0x30u &&
+		               ns_sc_route_read32(ev.sprg3 + 0x30u, &ev.slot30, nullptr);
+		ev.kdp390_ok = ns_sc_route_read32(ev.kdp + 0x390u, &ev.kdp390, nullptr);
+	}
+	ev.kind = kind;
+	ev.site = site;
+	ev.srr0 = plan.entry.srr0;
+	ev.srr1 = plan.entry.srr1;
+	ev.msr_before = r.msr;
+	ev.msr_after = plan.entry.msr;
+	ev.handler = plan.entry.pc;
+	if (plan.writes & ExcEntryPlan::WriteDarDsisr) {
+		ev.has_dar = true;
+		ev.dar = plan.dar;
+		ev.dsisr = plan.dsisr;
+	}
+	const uint32_t h = plan.entry.pc;
+	ev.target = h == EXC_PC_UNRESOLVED ? ns_exc_ring::TargetUnresolved
+	          : (h >= ROMBase && h - ROMBase < ROM_AREA_SIZE) ? ns_exc_ring::TargetRom
+	          : h < 0x3000u ? ns_exc_ring::TargetLow : ns_exc_ring::TargetRam;
+	paged_mmu_arch_state_t st;
+	memcpy(st.sr, r.sr, sizeof st.sr);
+	memcpy(st.bat, r.bat, sizeof st.bat);
+	st.sdr1 = r.sdr1;
+	st.msr = r.msr;   /* the interrupted context's IR/PR decide how SRR0 was fetched */
+	st.mapping_generation = 0;
+	paged_mmu_instruction_walk_t w;
+	memset(&w, 0, sizeof w);
+	w.pte_slot = 0xffu;
+	paged_mmu_walk_instruction(&st, ev.srr0 & ~3u, exc_ring_read_phys_be32, nullptr, &w);
+	ev.walk = exc_ring_walk_name(w);
+	if (w.pte_slot != 0xffu) {
+		ev.has_pte1 = true;
+		ev.pte1 = w.pte1;
+	}
+	if (w.status == PAGED_MMU_INSTRUCTION_RESOLVED_REAL ||
+	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_BAT ||
+	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_PTE) {
+		ev.pa = w.pa;
+		ev.word_state = exc_ring_read_phys_be32(nullptr, w.pa & ~3u, &ev.word)
+			? ns_exc_ring::WordRead : ns_exc_ring::WordUnreadable;
+	} else {
+		ev.word_state = ns_exc_ring::WordNoRoute;
+	}
+	s_exc_ring->record(ev);
 }
 
 /* One call per delivered exception at the four counter sites below; with both
@@ -5275,6 +5503,10 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		// state. The DEC KDP save shim does NOT transfer (same verdict as sc
 		// Q-S2) — deliberately absent here. Unconditional like the sc/program
 		// shims (no NS_EXC_BARE gate: two register writes, no guest memory).
+		// NS_EXC_RING: this branch publishes SRR0/SRR1/MSR itself rather than through
+		// apply_exception_entry, so it records here, before any write (observation only).
+		NS_EXC_RING_DIRECT(*static_cast<const powerpc_registers *>(regs_for_jit()),
+		                   ExcEntryPlan(te), 0x500u, "ext_static");
 		sprg_reg(1) = gpr(1);
 		sprg_reg(2) = lr();
 		// SRR1.EE=1 mandatory (the NK EXT body's punch-through guard PANICS on
@@ -5786,6 +6018,7 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		? ExcEntryPlan::with_sprg_save(t, gpr(1), lr()) : ExcEntryPlan(t);
 	if (wp4_dec_frame::active.load())
 		wp4_dec_frame::core().permit(dec_plan, wp4_dec_frame::identity(static_cast<const powerpc_registers *>(regs_for_jit())), dec_published);
+	NS_EXC_RING_HINT(0x900u);   /* this applier call passes no srr_kind */
 	apply_exception_entry(dec_plan);
 	if (wp4_dec_frame::active.load()) wp4_dec_frame::applied(static_cast<const powerpc_registers *>(regs_for_jit()));
 	exc_stat_delivered_dec++;
@@ -7889,6 +8122,7 @@ bool sheepshaver_cpu::deliver_ext_injection_nk()
 	ns_ext_origin_cr = (uint32)cr().get();
 	ns_ext_gen_active = 1;
 
+	NS_EXC_RING_HINT(0x500u);   /* this applier call passes no srr_kind */
 	if (physical) {
 		ExcTransition vector = te;
 		vector.pc = 0x500u;
@@ -15005,6 +15239,187 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t c
 	uint32_t vec = 0;
 	return ExcInjectProgram(restart_pc, cur_msr, kdp_base,
 	                        nk_kdp_read32, NULL, &vec);
+}
+
+/* NK-supervisor sc entry through [SPRG3+0x30] (DEFAULT ON; NS_EXC_SC_VIA_SPRG3=0 escapes
+ * to [KDP+0x390]). Contract, bounds and what it does not establish: sc_sprg3_route.h.
+ * Reader: guest main RAM (where the live KDP and its vector tables sit on NewWorld) or the
+ * kernel-data window (the forge KDP), the same two regions ns_vec_gate_diag_read32 admits,
+ * and only when the host page is mapped readable and not a device; anything else is
+ * refused so a bad SPRG3 can neither fault the host nor read a device. The value is the
+ * raw physical (NATMEM) word, NOT ReadMacInt32's view: the KDP route this replaces read
+ * through ReadMacInt32 and so saw its EDP / inforec-alias / IRP redirects; the stub's
+ * untranslated lwz does not (sc_sprg3_route.h, BEHAVIOUR CHANGES). */
+
+/* Host pages already probed readable by ns_sc_route_read32, so a default boot pays one
+ * mach_vm_region per new page rather than one per sc (host_mapping_probe.h asks hot-path
+ * callers to cache). Two entries: the SPRG3 table page and the KDP page. Sound because
+ * both regions are mapped at emulator start and never unmapped for the process lifetime
+ * (a snapshot restore rewrites their contents, not their mappings). CPU thread only. */
+static uintptr_t s_sc_route_ok_page[2] = { ~(uintptr_t)0, ~(uintptr_t)0 };
+static unsigned s_sc_route_ok_next = 0;
+static bool sc_route_host_readable(uintptr_t host)
+{
+	const uintptr_t page = host & ~(uintptr_t)0xfff;   /* a 4-byte aligned read never crosses 4 KiB */
+	if (page == s_sc_route_ok_page[0] || page == s_sc_route_ok_page[1])
+		return true;
+	if (!ns_host_span_readable(host, 4))
+		return false;
+	s_sc_route_ok_page[s_sc_route_ok_next] = page;
+	s_sc_route_ok_next ^= 1u;
+	return true;
+}
+
+static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *)
+{
+	/* Alignment, then bounds written without overflow (a - base, never a + 4). */
+	if (a & 3u)
+		return false;
+	const uint32_t kd = 0x68ffe000u, kd_size = 0x2000u;   /* KERNEL_DATA_BASE/AREA_SIZE */
+	const bool in_ram = RAMSize >= 4u && a >= RAMBase && a - RAMBase <= RAMSize - 4u;
+	const bool in_kd = a >= kd && a - kd <= kd_size - 4u;
+	if (!in_ram && !in_kd)
+		return false;
+	/* PHYSICAL, as the stub's lwz runs with translation off: the NATMEM view at that
+	 * address, never the paged-MMU consult ReadMacInt32 may apply. The host page is probed
+	 * because the kernel-data window is not mapped on every arm (the NS_TEST_HEX harness
+	 * maps only test RAM; measured: an unprobed read of KDP+0x390 at the forge base was
+	 * SIGSEGV). The probe result is cached per host page (sc_route_host_readable). */
+	if (vm_is_mmio(a) || vm_is_mmio(a + 3u) ||
+	    !sc_route_host_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a))))
+		return false;
+	*out = vm_phys_read_memory_4(a);
+	return true;
+}
+
+/* The ROM image (the stub template), host-probed; never device space. */
+static bool ns_sc_rom_read32(uint32_t a, uint32_t *out, void *)
+{
+	if ((a & 3u) || a < ROMBase || a - ROMBase > ROM_AREA_SIZE - 4u)
+		return false;
+	if (vm_is_mmio(a) || !ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a)), 4))
+		return false;
+	*out = vm_phys_read_memory_4(a);
+	return true;
+}
+
+static int s_sc_sprg3_gate = -1;   /* -1 unread, 0 escaped (KDP+0x390), 1 on (default) */
+static uint64_t s_sc_sprg3_routed = 0, s_sc_sprg3_routed_differs = 0;
+static uint64_t s_sc_sprg3_fallback[ns_sc_sprg3::kOutcomes] = {};   /* by Outcome */
+/* -1 unchecked; else ns_sc_sprg3::StubCheck. Checked once, at the first NK-supervisor sc. */
+static int s_sc_sprg3_stub = -1;
+static const char *s_sc_sprg3_lr_source = "unchecked";   /* receipt token, set with it */
+
+static void sc_sprg3_report(void)
+{
+	fprintf(stderr, "[EXC-SC-SPRG3] summary routed=%llu routed_differs=%llu "
+	        "fallback_unsupported_msr=%llu fallback_no_table=%llu fallback_no_handler=%llu "
+	        "fallback_stub_mismatch=%llu lr_source=%s\n",
+	        (unsigned long long)s_sc_sprg3_routed,
+	        (unsigned long long)s_sc_sprg3_routed_differs,
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::UnsupportedMsr],
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoTable],
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoHandler],
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::StubMismatch],
+	        s_sc_sprg3_lr_source);
+}
+
+static bool sc_sprg3_gate(void)
+{
+	if (__builtin_expect(s_sc_sprg3_gate >= 0, 1))
+		return s_sc_sprg3_gate != 0;
+	/* Read at the first NK-supervisor sc, so only boots that take one print anything.
+	 * Exactly "0" escapes and "1"/unset is the default; any other spelling is REFUSED
+	 * loudly and keeps the default, so a typo cannot silently select either route. */
+	const char *v = getenv("NS_EXC_SC_VIA_SPRG3");
+	const bool escaped = v && !strcmp(v, "0");
+	if (v && *v && !escaped && strcmp(v, "1") != 0)
+		fprintf(stderr, "[EXC-SC-SPRG3] REFUSED: NS_EXC_SC_VIA_SPRG3=%s is not 0 or 1; "
+		        "keeping the default [SPRG3+0x30] route\n", v);
+	s_sc_sprg3_gate = escaped ? 0 : 1;
+	if (escaped) {
+		fprintf(stderr, "[EXC-SC-SPRG3] ESCAPED: NS_EXC_SC_VIA_SPRG3=0, NK-supervisor sc "
+		        "enters [KDP+0x390] with the caller's r1/LR (the pre-default route)\n");
+		return false;
+	}
+	/* Check the stub's LR against the ROM template the NK installs from (see
+	 * sc_sprg3_route.h). Mismatch refuses the route for every call (counted below). */
+	unsigned bad_word = 0;
+	uint32_t bad_value = 0;
+	const ns_sc_sprg3::StubCheck sc = ns_sc_sprg3::verify_stub(
+		ROMBase + ns_sc_sprg3::kStubTemplateRomOffset, ns_sc_rom_read32, NULL,
+		&bad_word, &bad_value);
+	if (sc == ns_sc_sprg3::StubCheck::Mismatch)
+		fprintf(stderr, "[EXC-SC-SPRG3] stub template mismatch at word %u (vector offset "
+		        "%03x): read %08x; every NK sc falls back to KDP+0x390 (stub-mismatch)\n",
+		        bad_word, 0xc00u + 4u * bad_word, bad_value);
+	s_sc_sprg3_stub = (int)sc;
+	/* lr_source: rom-template is the only stock-boot pass. An unreadable template is
+	 * expected only on the opcode harness (no ROM mapped) and says derived-harness there;
+	 * anywhere else it is DERIVED-UNVERIFIED in capitals, so a stock-boot check can treat
+	 * it as a failure. The route still runs (fail-open) with the derived LR. */
+	const bool harness = ns_vec_gate::opcode_harness();
+	const char *lr_source = sc == ns_sc_sprg3::StubCheck::Verified ? "rom-template"
+	                      : sc == ns_sc_sprg3::StubCheck::Mismatch ? "REFUSED-MISMATCH"
+	                      : harness ? "derived-harness" : "DERIVED-UNVERIFIED";
+	s_sc_sprg3_lr_source = lr_source;
+	fprintf(stderr, "[EXC-SC-SPRG3] route=sprg3+0x%x r1=handler lr=%08x lr_source=%s "
+	        "template=%08x (default; NS_EXC_SC_VIA_SPRG3=0 restores KDP+0x390); "
+	        "fallback=KDP+0x390 on unsupported-msr|no-table|no-handler|stub-mismatch; "
+	        "summary at exit\n",
+	        (unsigned)ns_sc_sprg3::kSlotOffset, (unsigned)ns_sc_sprg3::kStubReturn, lr_source,
+	        (unsigned)(ROMBase + ns_sc_sprg3::kStubTemplateRomOffset));
+	NSExitDumpRegisterNamed("sc_sprg3_report", sc_sprg3_report);
+	return true;
+}
+
+extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t cur_msr,
+                                                   uint32_t sprg3, uint32_t r0,
+                                                   ExcTransition kdp_route, bool *via_sprg3)
+{
+	*via_sprg3 = false;
+	if (!sc_sprg3_gate())
+		return kdp_route;
+	ns_sc_sprg3::Result res = ns_sc_sprg3::resolve(cur_msr, sprg3, ns_sc_route_read32, NULL);
+	if (res.outcome == ns_sc_sprg3::Outcome::Resolved &&
+	    s_sc_sprg3_stub == (int)ns_sc_sprg3::StubCheck::Mismatch)
+		res.outcome = ns_sc_sprg3::Outcome::StubMismatch;
+	const ns_sc_sprg3::Outcome o = res.outcome;
+	const uint32_t handler = res.handler;
+	const char *kdp_txt = kdp_route.pc == EXC_PC_UNRESOLVED ? "unresolved" : "resolved";
+	if (o != ns_sc_sprg3::Outcome::Resolved) {
+		/* Falling back to the System table's slot silently is the shape of the original
+		 * bug, so every fallback is counted, and the first 16 of each reason print with
+		 * the table, the slot as read, and the KDP target used instead. */
+		const uint64_t n = ++s_sc_sprg3_fallback[(int)o];
+		if (n <= 16) {
+			char slot[24];
+			if (res.read_ok) snprintf(slot, sizeof slot, "%08x", res.slot);
+			else strcpy(slot, o == ns_sc_sprg3::Outcome::NoHandler ? "refused" : "-");
+			fprintf(stderr, "[EXC-SC-SPRG3] FALLBACK #%llu reason=%s sc_pc=%08x r0=%08x "
+			        "msr=%08x sprg3=%08x slot=%s kdp_route=%s kdp_handler=%08x%s\n",
+			        (unsigned long long)n, ns_sc_sprg3::outcome_name(o), restart_pc, r0,
+			        cur_msr, sprg3, slot, kdp_txt, kdp_route.pc,
+			        n == 16 ? " (later ones of this reason counted only)" : "");
+		}
+		return kdp_route;
+	}
+	ExcEntryTable tbl = {};
+	tbl.syscall_entry = handler;
+	const ExcTransition t = ExcEnter(restart_pc, cur_msr, EXC_SC, &tbl);
+	const bool differs = kdp_route.pc != handler;
+	++s_sc_sprg3_routed;
+	if (differs) ++s_sc_sprg3_routed_differs;
+	/* Default-on verbosity: an agreeing route is only counted (a normal boot takes
+	 * thousands); the first 16 routes whose target differs from [KDP+0x390] -- the case
+	 * this route exists for -- print one line each. */
+	if (differs && s_sc_sprg3_routed_differs <= 16)
+		fprintf(stderr, "[EXC-SC-SPRG3] ROUTED-DIFFERS #%llu sc_pc=%08x r0=%08x sprg3=%08x "
+		        "handler=%08x kdp_route=%s kdp_handler=%08x\n",
+		        (unsigned long long)s_sc_sprg3_routed_differs, restart_pc,
+		        r0, sprg3, handler, kdp_txt, kdp_route.pc);
+	*via_sprg3 = true;
+	return t;
 }
 
 // M3a Task 4 telemetry export (heartbeat + crash-path dump).

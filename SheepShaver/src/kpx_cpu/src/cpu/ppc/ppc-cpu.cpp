@@ -55,6 +55,7 @@
 #include "exc_core.h"          /* M8 Task A: deferred-EE-edge latch (rfi-atomicity emulation) */
 #include "ns_contract_tripwire.h" /* #2927 WP2: NS_CONTRACT_TRIPWIRE counters */
 #include "exc_entry_plan.h"
+#include "ns_exc_ring_hook.h"   /* NS_EXC_RING vector hints (default off) */
 #include "wp4_ext_trial.h"
 #include "ns_wp3.h"
 extern uint32 PVR; // Actual model returned by mfspr PVR (main_unix.cpp).
@@ -33937,6 +33938,7 @@ void powerpc_cpu::execute_vec_gated(uint32 opcode)
 	entry.writes |= ExcEntryPlan::WriteStubR1Lr;
 	entry.r1 = plan.gpr1;
 	entry.lr = plan.lr;
+	NS_EXC_RING_HINT(fp ? 0x800u : 0xf20u);   /* this applier call passes no srr_kind */
 	apply_exception_entry(entry);
 }
 

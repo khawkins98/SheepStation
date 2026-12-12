@@ -71,7 +71,7 @@ disasm + `KDP-FIELD-MAP` unless tagged otherwise.
 | +0x374 | EXT (external interrupt) vector → `ExtIntHandlerTNT` (`0x00f14880`) | the EXT/NKHWInfo consumer; reads via global SPRG0 |
 | +0x37c | PROGRAM vector | slot/trap dispatch |
 | +0x384 | DECREMENTER vector → DEC handler (`0x00f13200`) | the timer tick that drives the scheduler |
-| +0x390 | SC (system call) vector → `0x50314ac0` | `[from PRIOR-ATTEMPTS-LEARNINGS, archived]`; not yet independently corroborated against a live disasm at this offset |
+| +0x390 | SC (system call) vector → `0x50314ac0` | `[from PRIOR-ATTEMPTS-LEARNINGS, archived]`; not yet independently corroborated against a live disasm at this offset. This is the System table's copy only: the real 0xC00 stub (and SheepStation by default since 2026-12-12) enters the CURRENT `[SPRG3+0x30]`; `NS_EXC_SC_VIA_SPRG3=0` restores this cell |
 
 ### Context model — DYNAMIC (built by NK init, read by the scheduler)
 | Offset | Cell | Fixed/Dyn |
