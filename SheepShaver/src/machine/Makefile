@@ -44,6 +44,7 @@ TESTS += test_ns_apr_ext_bound
 TESTS += test_nk_window_guard
 TESTS += test_ns_lowmem_zero_canonical
 TESTS += test_ns_wp3_trap_latch
+TESTS += test_nk_kdp_identity
 TESTS += test_ns_wp3_rfi_latch
 TESTS += test_ns_altivec_fallback_census
 TESTS += test_ns_wp4_program_exc
@@ -270,6 +271,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_pk_vec_state
 	./test_pk_device_tree
 	./test_pk_diagnostics
+	./test_nk_kdp_identity
 	./test_host_battery
 	./test_dev_pmu
 	./test_vm_snapshot
@@ -1103,6 +1105,9 @@ test_ns_lowmem_zero_canonical: test_ns_lowmem_zero_canonical.cpp ../include/ns_l
 
 test_ns_wp3_trap_latch: test_ns_wp3_trap_latch.cpp ../include/ns_wp3_trap_latch.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_wp3_trap_latch.cpp
+
+test_nk_kdp_identity: test_nk_kdp_identity.cpp ../include/nk_kdp_identity.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_nk_kdp_identity.cpp
 
 test_ns_wp3_rfi_latch: test_ns_wp3_rfi_latch.cpp exc_core.cpp paged_mmu_live.cpp paged_mmu.cpp ../include/ns_wp3_rfi_latch.h ../include/exc_core.h ../include/paged_mmu_live.h ../include/paged_mmu.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_wp3_rfi_latch.cpp exc_core.cpp paged_mmu_live.cpp paged_mmu.cpp

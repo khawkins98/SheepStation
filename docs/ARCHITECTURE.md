@@ -130,7 +130,7 @@ counters that will say which actually fire:
 
 | Contract | What it does today | Why it is a candidate |
 |---|---|---|
-| Forged kernel data (KDP/EDP) and the PC-keyed IRP view | The 68k arena sees the live NanoKernel interrupt block while NanoKernel, ROM and host code see a forged copy; `rfi` and DEC delivery copy fields between them | Routed-era residue; an architectural MMU cannot express a PC-dependent view. Highest value (WP3; [design](planning/2026-11-13-CPU-CONTRACT-UNIFICATION.md)) |
+| Forged kernel data (KDP/EDP) and the PC-keyed IRP view | The 68k arena sees the live NanoKernel interrupt block while NanoKernel, ROM and host code see a forged copy; `rfi` and DEC delivery copy fields between them. "Live" is the per-boot NanoKernel identity, not the current SDR1 (see Coherent Memory below) | Routed-era residue; an architectural MMU cannot express a PC-dependent view. Highest value (WP3; [design](planning/2026-11-13-CPU-CONTRACT-UNIFICATION.md)) |
 | Host-resolved exception vectors | Every exception class jumps to a host-resolved NanoKernel handler instead of running the real vector stubs | Running the real stubs, checked by an in-band shadow and the QEMU exception census (WP4) |
 | No interrupt delivery inside the 68k arena | Polls are suppressed in the DR emulator and arena ranges; delivery happens at C dispatches, and since [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stages 3b and 3c the arena jump-cache probe at each taken `bclr` and even-CTR `bcctr` (the end of a 68k instruction) tests every pending flag and returns to C for it, so the delivery points are the same instruction boundaries | Real hardware interrupts there (QEMU's first DEC arrives from the arena); trial after WP4 |
 | Lenient illegal and privilege handling | Unknown opcodes are skipped as no-ops, no privilege checks, unknown SPRs read 0 and drop writes | Count hits first; fail-stop if zero through boot and lifecycle |
@@ -553,6 +553,20 @@ PA-indexed `icbi`/swap invalidation; 64 MiB and producer-only stay VM off, and n
 ROMs (such as `v02.27`) run Coherent Memory with VM off on a best-effort basis (`[best-effort outside exact v02.28]`).
 Mechanics and receipts: the `NS_ARCHITECTURE`, `NS_M18_XLATE` and `NS_M18_GUEST_VM_OFF` rows in
 [`DIAGNOSTIC-INDEX.md`](../SheepShaver/docs/DIAGNOSTIC-INDEX.md).
+
+**NanoKernel identity vs. the current SDR1** (`SheepShaver/src/include/nk_kdp_identity.h`). The
+NanoKernel places its kernel-data page at `(SDR1 & 0xFFFF0000) - 0x2000` when it first installs
+SDR1, then finds it through SPRG0; it never re-derives KDP from SDR1. Every kernel-data consumer
+(`ns_nk_live_kdp_base`, the KDP/InfoRecord alias, the Stage 6 EDP frame, the canonical ISI/DSI
+exception realm) therefore reads a per-boot identity established at that first install, while
+translation (PML, TLB/JIT mirrors, decode cache) follows every SDR1 write. A later SDR1 write is
+*foreign* when SPRG0 still names the identity KDP (the identity is kept; Virtual PC 6.1 installs its
+own HTAB this way), a *relocation* when SPRG0 already names the new derived KDP (the identity moves
+and the old relocation fail-stops still apply), and otherwise follows SDR1 exactly as before.
+FlatPageList HLE and the WP3 trap/RFI seals act only in the kernel's own translation context.
+Restart clears the identity; snapshot restore re-establishes it from the published live KDP.
+`NS_NK_KDP_FROM_SDR1=1` restores the old per-read derivation for A/B. This does not establish that
+a foreign context's own exception handling or world switch works.
 
 **Guest Virtual Memory policy** ([#3451](https://github.com/khawkins98/NewSheep/issues/3451),
 `SheepShaver/src/include/ns_guest_vm.h`). Whether the guest's StartVM runs as authored is decided

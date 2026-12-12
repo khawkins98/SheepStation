@@ -1291,6 +1291,10 @@ extern "C" void SheepResetNewWorldBootLatches(void)
 		ns_rtbg_disarm("newworld-boot-latch-reset");
 	g_nk_ext_vector_live = 0;
 	g_nw_live_kdp = 0;
+	/* Restart re-runs the NanoKernel's cold init, which installs SDR1 (and so
+	 * the KDP identity) afresh; RAM size or geometry may differ, so the next
+	 * generation must establish its own identity rather than inherit this one. */
+	ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());
 	g_nw_ecb_republish_done = false;
 	g_nw_hwinfo_publish_done = false;
 	g_nw_dtbase_done = false;
@@ -2133,6 +2137,9 @@ public:
 		set_msr_architectural(0xf072);
 		dsisr_reg() = 0;
 		dar_reg() = 0;
+		/* SDR1 returns to 0: so must the NanoKernel identity, or a batch vector
+		 * would classify its SDR1 writes against a previous vector's kernel. */
+		ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());
 	}
 
 	// Wave-2 W2-1 opcode-test helper (NS_TEST_MSR): set the initial MSR for a
@@ -14808,6 +14815,13 @@ static void ns_wp3_trap_latch_after_slow(uint32 sdr1, uint32 resolved_entry)
 	s.slow_calls++;
 	if (s.blocked)
 		return;
+	/* The trap arm's completion bits describe Mac OS publications (ECB, IRP,
+	 * ConfigInfo, MMCB...) keyed to the KERNEL's translation context.  While a
+	 * foreign SDR1 is current (nk_kdp_identity.h) those bits say nothing about
+	 * the active HTAB, so never seal under it; the slow path keeps running and
+	 * the next kernel-context trap seals as before. */
+	if (!ns_nk_identity_kernel_context(sdr1))
+		return;
 	static bool s_interlock_checked = false;
 	if (__builtin_expect(!s_interlock_checked, false)) {
 		s_interlock_checked = true;
@@ -16677,6 +16691,36 @@ static const uint32 NS_TEST_DATA_MMU_KDP = 0x00efe000u;
 static const uint32 NS_TEST_DATA_MMU_TABLE = NS_TEST_DATA_MMU_KDP + 0x360u;
 static const uint32 NS_TEST_DATA_MMU_HANDLER = 0x00f132c0u;
 static const uint32 NS_TEST_DATA_MMU_STORE = 0xa1b2c3d4u;
+/* NS_TEST_MMU_FOREIGN_SDR1=1 (both MMU fixtures): the declared NanoKernel
+ * installed SDR1=0x00f00000 (KDP 0x00efe000 == SPRG0), but the CURRENT SDR1 is
+ * a foreign context's HTAB at 0x00e00000 holding the tested PTEs -- the shape
+ * Virtual PC 6.1 creates (nk_kdp_identity.h).  The fault must still be
+ * delivered to the kernel's authenticated handler and its rfi must retry
+ * through the FOREIGN HTAB. */
+static const uint32 NS_TEST_MMU_FOREIGN_SDR1_VALUE = 0x00e00000u;
+static bool ns_test_mmu_foreign_sdr1_requested(void)
+{
+	const char *v = getenv("NS_TEST_MMU_FOREIGN_SDR1");
+	return v && strcmp(v, "1") == 0;
+}
+static bool ns_test_mmu_foreign_sdr1_value_ok(void)
+{
+	const char *v = getenv("NS_TEST_MMU_FOREIGN_SDR1");
+	return !v || !*v || strcmp(v, "0") == 0 || strcmp(v, "1") == 0;
+}
+/* Declare the kernel identity the foreign context runs beside.  Called after
+ * configure_*_for_test (whose supervisor reset clears the identity). */
+static void ns_test_mmu_seed_foreign_identity(uint32 kernel_sdr1, uint32 kdp,
+                                              uint32 current_sdr1, const char *who)
+{
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	ns_nk_identity_seed(id, kdp, current_sdr1, kdp, NS_NK_ID_SRC_FIXTURE);
+	id.kernel_sdr1 = kernel_sdr1;
+	fprintf(stderr, "[NK-KDP] FIXTURE %s foreign-sdr1 current_sdr1=%08x kernel_sdr1=%08x "
+	        "identity_kdp=%08x sprg0=%08x kernel_context=%u mode=%s\n", who, current_sdr1,
+	        kernel_sdr1, kdp, kdp, ns_nk_identity_kernel_context(current_sdr1) ? 1u : 0u,
+	        ns_nk_kdp_mode(id) == NS_NK_KDP_MODE_FROM_SDR1 ? "from-sdr1" : "identity");
+}
 
 struct NsTestDataMmuFixture {
 	NsTestDataMmuFixture()
@@ -16842,6 +16886,13 @@ static bool ns_test_data_mmu_parse_request(NsTestDataMmuFixture *fixture,
 		return false;
 	}
 
+	if (!ns_test_mmu_foreign_sdr1_value_ok() ||
+	    (ns_test_mmu_foreign_sdr1_requested() &&
+	     fixture->scenario != NS_TEST_DATA_MMU_STW_PROTECTION_RFI)) {
+		fprintf(stderr, "[DATA-MMU-TEST] REJECT scenario=%s NS_TEST_MMU_FOREIGN_SDR1 "
+		        "(only =1 with stw-protection-rfi)\n", fixture->name);
+		return false;
+	}
 	const bool fault_scenario =
 		fixture->scenario == NS_TEST_DATA_MMU_LWZ_MISS_DSI ||
 		fixture->scenario == NS_TEST_DATA_MMU_STW_PROTECTION_DSI;
@@ -16999,9 +17050,12 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 	}
 	fixture->geometry_registered = true;
 
+	const bool foreign_sdr1 = ns_test_mmu_foreign_sdr1_requested();
+	const uint32 fixture_sdr1 = foreign_sdr1 ? NS_TEST_MMU_FOREIGN_SDR1_VALUE
+	                                         : NS_TEST_DATA_MMU_SDR1;
 	const uint32 page_index = (NS_TEST_DATA_MMU_EA >> 12) & 0xffffu;
 	fixture->pte0_pa = ns_test_data_mmu_pteg(
-		NS_TEST_DATA_MMU_VSID, page_index, NS_TEST_DATA_MMU_SDR1);
+		NS_TEST_DATA_MMU_VSID, page_index, fixture_sdr1);
 	fixture->pte1_pa = fixture->pte0_pa + 4u;
 	const uint32 pte0 = 0x80000000u | (NS_TEST_DATA_MMU_VSID << 7) |
 	                    ((page_index >> 10) & 0x3fu);
@@ -17040,7 +17094,9 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 	 *   mfspr r1,SPRG1; rfi.                (retry exact SRR0)
 	 * Keeping the decode beside the words prevents an uncertain literal from
 	 * turning a host-written PTE into a counterfeit retry test. */
-	static const uint32 rfi_handler[] = {
+	/* Words 4/5 name pte1_pa (0x00f01104 for the stock HTAB); the foreign-SDR1
+	 * arm repairs the PTE in the foreign HTAB it actually faulted through. */
+	uint32 rfi_handler[] = {
 		0x7c3042a6u, /* mfspr r1,SPRG0 */
 		0xbc410008u, /* stmw  r2,8(r1) */
 		0x7d7142a6u, /* mfspr r11,SPRG1 */
@@ -17056,6 +17112,8 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 		0x7c3142a6u, /* mfspr r1,SPRG1 */
 		0x4c000064u  /* rfi */
 	};
+	rfi_handler[4] = 0x3d800000u | (fixture->pte1_pa >> 16);
+	rfi_handler[5] = 0x618c0000u | (fixture->pte1_pa & 0xffffu);
 	const uint32 *handler =
 		fixture->scenario == NS_TEST_DATA_MMU_STW_PROTECTION_RFI
 			? rfi_handler : stop_handler;
@@ -17077,9 +17135,12 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 	    fixture->scenario == NS_TEST_DATA_MMU_STW_PROTECTION_RFI)
 		sr |= 0x40000000u; /* supervisor key 1 + PP0 => protection */
 	cpu->configure_data_mmu_for_test(
-		0x00000010u, NS_TEST_DATA_MMU_SDR1,
+		0x00000010u, fixture_sdr1,
 		NS_TEST_DATA_MMU_EA >> 28, sr,
 		NS_TEST_DATA_MMU_KDP, NS_TEST_DATA_MMU_TABLE);
+	if (foreign_sdr1)
+		ns_test_mmu_seed_foreign_identity(NS_TEST_DATA_MMU_SDR1, NS_TEST_DATA_MMU_KDP,
+		                                  fixture_sdr1, "data");
 	cpu->set_register(powerpc_registers::GPR(3),
 	                  any_register(NS_TEST_DATA_MMU_EA));
 	cpu->set_register(powerpc_registers::GPR(4),
@@ -17087,7 +17148,7 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 
 	pml_live_reset();
 	pml_live_notify_sr(NS_TEST_DATA_MMU_EA >> 28, sr);
-	pml_live_notify_sdr1(NS_TEST_DATA_MMU_SDR1);
+	pml_live_notify_sdr1(fixture_sdr1);
 	pml_live_notify_msr(0x00000010u);
 	pml_set_phys_reader_flat(1);
 	paged_mmu_set_phys_reader(ns_test_data_mmu_phys_read32, fixture);
@@ -17573,6 +17634,13 @@ static bool ns_test_instruction_mmu_parse_request(
 		        value);
 		return false;
 	}
+	if (!ns_test_mmu_foreign_sdr1_value_ok() ||
+	    (ns_test_mmu_foreign_sdr1_requested() &&
+	     fixture->scenario != NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI)) {
+		fprintf(stderr, "[INSTRUCTION-MMU-TEST] REJECT scenario=%s NS_TEST_MMU_FOREIGN_SDR1 "
+		        "(only =1 with protection-rfi)\n", fixture->name);
+		return false;
+	}
 
 	static const uint32 gate_off[] = {
 		NS_TEST_INSTRUCTION_MMU_FLAT_MARKER, POWERPC_EXEC_RETURN
@@ -18055,7 +18123,12 @@ static bool ns_test_instruction_mmu_setup(
 		poison_words, sizeof(poison_words) / sizeof(poison_words[0]));
 
 	uint32 msr = 0x00000020u;
-	uint32 sdr1 = NS_TEST_INSTRUCTION_MMU_SDR1_A;
+	/* NS_TEST_MMU_FOREIGN_SDR1=1 (protection-rfi only): the tested PTE lives in a
+	 * foreign HTAB while the kernel identity stays at SDR1_A (see the data
+	 * fixture's NS_TEST_MMU_FOREIGN_SDR1_VALUE). */
+	const bool foreign_sdr1 = ns_test_mmu_foreign_sdr1_requested();
+	uint32 sdr1 = foreign_sdr1 ? NS_TEST_MMU_FOREIGN_SDR1_VALUE
+	                           : NS_TEST_INSTRUCTION_MMU_SDR1_A;
 	uint32 sr = NS_TEST_INSTRUCTION_MMU_VSID_A;
 	uint32 ibat0u = 0;
 	uint32 ibat0l = 0;
@@ -18179,6 +18252,18 @@ static bool ns_test_instruction_mmu_setup(
 			ns_test_instruction_mmu_write_words(
 				fixture->low_ram, NS_TEST_INSTRUCTION_MMU_PA_A,
 				step_program, sizeof(step_program) / sizeof(step_program[0]));
+		if (foreign_sdr1) {
+			/* repair_tail words 3/4 (lis/ori r12) name the stock PTE1 at
+			 * 0x00f01104; repair the PTE the fault really went through. */
+			const uint32 repair_pte[] = {
+				0x3d800000u | (fixture->pte_a1 >> 16),
+				0x618c0000u | (fixture->pte_a1 & 0xffffu)
+			};
+			ns_test_instruction_mmu_write_words(
+				fixture->low_ram,
+				NS_TEST_INSTRUCTION_MMU_HANDLER + sizeof(handler_prefix) + 12u,
+				repair_pte, 2);
+		}
 		break;
 	case NS_TEST_INSTRUCTION_MMU_NO_EXECUTE:
 		sr |= 0x10000000u;
@@ -18424,6 +18509,9 @@ static bool ns_test_instruction_mmu_setup(
 		msr, sdr1, fixture->ea >> 28, sr,
 		NS_TEST_INSTRUCTION_MMU_KDP, NS_TEST_INSTRUCTION_MMU_TABLE,
 		ibat0u, ibat0l);
+	if (foreign_sdr1)
+		ns_test_mmu_seed_foreign_identity(NS_TEST_INSTRUCTION_MMU_SDR1_A,
+		                                  NS_TEST_INSTRUCTION_MMU_KDP, sdr1, "instruction");
 	cpu->set_register(powerpc_registers::GPR(3), any_register(gpr3));
 	cpu->set_register(powerpc_registers::GPR(4), any_register(gpr4));
     if(fixture->scenario==NS_TEST_INSTRUCTION_MMU_AUTHORITY_DISPATCH && getenv("NS_TEST_COPY_CALL_HOOK") && !strcmp(getenv("NS_TEST_COPY_CALL_HOOK"),"1"))
@@ -25059,6 +25147,50 @@ extern "C" bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t
 
 extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val);
 
+/* Snapshot restore of the NanoKernel identity (nk_kdp_identity.h).  The
+ * snapshot does not carry the identity as such; it carries g_nw_live_kdp, which
+ * the EXT-vector publication seam set from ns_nk_live_kdp_base() -- i.e. from
+ * the identity -- once the kernel published its vectors.  That is the
+ * authoritative source: the restored SDR1 may belong to a foreign context (a
+ * snapshot taken while Virtual PC had its HTAB installed) and cannot name
+ * Mac OS's KDP.  A snapshot taken before that publication (live_kdp == 0) falls
+ * back to the restored SDR1, i.e. the pre-identity derivation; such a snapshot
+ * taken inside a foreign context is UNMEASURED.  Idempotent; the runtime calls
+ * it before ss_mmu_load so translation re-arm already sees the identity. */
+extern "C" void ss_snapshot_seed_nk_identity(uint32_t live_kdp)
+{
+	NsCpuRef cpu;
+	if (!cpu)
+		return;
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	ns_nk_identity_reset_boot(id);
+	const uint32_t sdr1 = cpu->sdr1_reg();
+	const uint32_t sprg0 = cpu->test_sprg(0);
+	const uint32_t kdp = (live_kdp != 0 && live_kdp != (uint32_t)KernelDataAddr)
+		? live_kdp : ns_nk_kdp_derive(sdr1);
+	if (!ns_nk_kdp_geometry_ok(kdp, (uint32_t)RAMBase, (uint32_t)RAMSize)) {
+		fprintf(stderr, "[NK-KDP] SNAPSHOT identity=none live_kdp=%08x sdr1=%08x sprg0=%08x "
+		        "-- pre-identity derivation\n", live_kdp, sdr1, sprg0);
+		return;
+	}
+	ns_nk_identity_seed(id, kdp, sdr1, sprg0, NS_NK_ID_SRC_SNAPSHOT);
+	fprintf(stderr, "[NK-KDP] SNAPSHOT identity_kdp=%08x from=%s sdr1=%08x sprg0=%08x "
+	        "kernel_context=%u corroborated=%u gen=%u\n", kdp,
+	        live_kdp ? "published-live-kdp" : "restored-sdr1", sdr1, sprg0,
+	        id.foreign_active ? 0u : 1u, id.corroborated, id.generation);
+}
+
+extern "C" void ss_snapshot_glue_seed_nk_identity(const uint8_t *buf, size_t len)
+{
+	size_t pos = 0;
+	uint32 ver = 0, flags = 0, live_kdp = 0;
+	if (!buf || !ss_snap_get_u32(buf, len, &pos, &ver) || ver != 2u ||
+	    !ss_snap_get_u32(buf, len, &pos, &flags) ||
+	    !ss_snap_get_u32(buf, len, &pos, &live_kdp))
+		live_kdp = 0;
+	ss_snapshot_seed_nk_identity(live_kdp);
+}
+
 extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 {
 	static const size_t kHdrBytes = 52u;
@@ -25096,6 +25228,7 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 
 	g_nw_live_kdp = live_kdp;
 	g_nk_ext_vector_live = ext_vec;
+	ss_snapshot_seed_nk_identity(live_kdp);
 	ns_coherent_vmon_active = (flags & (1u << 0)) != 0;
 	g_nw_ecb_republish_done = (flags & (1u << 1)) != 0;
 	g_nw_hwinfo_publish_done = (flags & (1u << 2)) != 0;

@@ -6147,9 +6147,37 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_NK_KDP_FROM_SDR1"
+    source_anchor: "SheepShaver/src/include/nk_kdp_identity.h:ns_nk_kdp_mode"
+    purpose: "A/B escape for the per-boot NanoKernel KDP identity (nk_kdp_identity.h). Default (unset/0): every kernel-data consumer (ns_nk_live_kdp_base, KDP/InfoRecord alias, Stage 6 EDP frame, canonical ISI/DSI realm) reads the KDP established at the kernel's first SDR1 install; a later SDR1 write is classified by SPRG0 as foreign (identity kept; Virtual PC 6.1 installs its own HTAB this way), relocated (SPRG0 names the new derived KDP: identity moves, old fail-stops apply) or followed exactly as before. `=1` restores the pre-identity rule KDP=(current SDR1 & 0xFFFF0000)-0x2000 on every read, so a foreign SDR1 again trips `wp3-edp-live-frame-changed` and the ISI/DSI route rejects. Any other value is refused (exit 2) before either lane runs. Every SDR1 write prints a bounded `[NK-KDP] SDR1 class=` receipt (rare classes up to 32 per boot; foreign/kernel-return/escape the first 8 then powers of two); a FlatPageList HLE consult refused outside the kernel context prints `[NK-KDP] HLE-REFUSED`; snapshot restore prints `[NK-KDP] SNAPSHOT`."
+    default: "off (unset): identity"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[NK-KDP]"
+    output_marker_source_file: "SheepShaver/src/include/nk_kdp_identity.h"
+    lane_visibility: "execute_mtspr(SPR_SDR1) in every lane (the JIT bridges mtsdr1 to it); canonical ISI/DSI preflights; FlatPageList HLE callbacks; WP3 trap/RFI seal sites; Restart (SheepResetNewWorldBootLatches); snapshot restore before ss_mmu_load."
+    blind_to: "A genuine relocation written in Init.s order (SDR1 first, SPRG0 after) while SPRG0 still names the old KDP is classified foreign; on 9.2.2/v02.28 the kernel writes SDR1 once per boot, other ROM/disk-krnl paths are UNMEASURED. Does not establish that a foreign context's own exception vectors, SPRGs or world switch work; a foreign context that replaces SPRG0/SPRG3, the table slot or the handler is still rejected by the ISI/DSI routes. A snapshot taken inside a foreign context before the kernel published its EXT vector is UNMEASURED."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[NK-KDP] SDR1 class=established` once per boot, then `class=foreign` and `class=kernel-return` around a foreign HTAB with identity_kdp unchanged; under =1 the `[NK-KDP] ESCAPE` banner and `class=escape ... (derived)` rows instead."
+  - name: "NS_TEST_MMU_FOREIGN_SDR1"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_mmu_foreign_sdr1_requested"
+    purpose: "Opcode-harness fixture variant, only `1` with NS_TEST_DATA_MMU=stw-protection-rfi or NS_TEST_INSTRUCTION_MMU=protection-rfi (other values or scenarios are rejected): the tested PTE lives in a foreign HTAB at 0x00e00000 while the declared NanoKernel identity stays at SDR1 0x00f00000 / KDP 0x00efe000 == SPRG0, so the fault must reach the kernel handler and rfi must retry through the foreign HTAB. Driven by jit-test/run-nk-kdp-identity.sh."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[NK-KDP] FIXTURE"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "opcode harness only"
+    blind_to: "Not a boot; no Virtual PC code; a single fault round trip."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[NK-KDP] FIXTURE data|instruction foreign-sdr1 ... kernel_context=0 mode=identity` and raw pte*_pa=00e011xx with handler_count=1."
   - name: "NS_M18_NK_TRACE"
     source_anchor: "SheepShaver/src/machine/nk_mmu_trace.cpp"
-    purpose: "Trace NK MMU activity"
+    purpose: "Trace NK MMU activity. The value is the OUTPUT FILE PATH (line-buffered, survives abort()); `=1` writes a file named `1`. Records every interpreted mtsdr1 (`MTSDR1 pc= val=`) and BAT write."
     default: "off (unset)"
     output_marker: "NK MMU trace"
     output_marker_source_file: null

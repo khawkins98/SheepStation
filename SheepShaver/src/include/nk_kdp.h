@@ -3,18 +3,24 @@
  *
  *  The real NanoKernel relocates its kernel-data page (KDP) to RAM-top and
  *  self-publishes its exception vectors / ECB there, then OVERRIDES the
- *  Trampoline's initial base. The live base is derived from the live SDR1 HTAB
- *  by the NK's own Init.s formula:
+ *  Trampoline's initial base. The NK places KDP by its own Init.s formula
  *
  *      KDP_base = (SDR1 & 0xFFFF0000) - 0x2000
  *
- *  (e.g. live HTAB 0x1fe00000 -> KDP 0x1fdfe000). The forge's KERNEL_DATA_BASE
+ *  (e.g. live HTAB 0x0fe00000 -> KDP 0x0fdfe000) and then FINDS it through
+ *  SPRG0 (EWA), never through SDR1 again. The forge's KERNEL_DATA_BASE
  *  (0x68ffe000) is stale + dead-to-guest once the real NK runs, so any newworld
  *  supervisor-path read of a KDP-relative cell (exception vectors, ECB, ...) must
  *  follow the LIVE base, not the constant.
  *
- *  This is the single shared accessor for that mechanism. It recurs: S4's disk
- *  `krnl 0` relocates the KDP AGAIN (old -> new KDP), so route ALL newworld-
+ *  The live base is the per-boot NanoKernel identity (nk_kdp_identity.h), not
+ *  the CURRENT SDR1: supervisor code may install its own HTAB without moving
+ *  KDP (Virtual PC 6.1 does, 2026-12-12). The identity is established at the
+ *  kernel's first SDR1 install and only moves on a relocation the kernel's own
+ *  SPRG0 vouches for; the `sdr1` argument below is used only before the
+ *  identity exists or under the NS_NK_KDP_FROM_SDR1=1 A/B escape.
+ *
+ *  This is the single shared accessor for that mechanism. Route ALL newworld-
  *  reachable KDP reads through here rather than duplicating the formula.
  *
  *  Gating / safety:
@@ -32,6 +38,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "machine_profile.h"
+#include "nk_kdp_identity.h"
 
 /* The forge / Trampoline-initial kernel-data base. Equal to KERNEL_DATA_BASE
  * (cpu_emulation.h); kept as a literal here so this header stays dependency-free
@@ -39,7 +46,7 @@
  *
  * ⚠ DEAD-END PATH (analogous to the LIGHT-vs-HEAVY 68k split): the forge base is the
  * Trampoline's INITIAL placeholder. Once the real NanoKernel runs it relocates its KDP to
- * the LIVE base (SDR1-derived, below) and builds its vectors/ECB/ConfigInfo THERE — the
+ * the LIVE base (the per-boot identity, below) and builds its vectors/ECB/ConfigInfo THERE — the
  * forge base is then STALE + dead-to-guest. The LIVE base is the default for every
  * supervisor-path KDP read (ns_nk_live_kdp_base below; default-ON). The forge page itself
  * is NOT removable yet — it is still load-bearing for (a) trampoline-era setup that runs
@@ -65,8 +72,13 @@ static inline uint32_t ns_nk_live_kdp_base(uint32_t sdr1)
 			        "LIVE SDR1-derived base); A/B-bisection ONLY, NOT a viable boot. I hope you know "
 			        "what you're doing.\n", NK_KDP_FORGE_BASE);
 	}
-	uint32_t htab = sdr1 & 0xFFFF0000u;
-	return (s_live && htab) ? (htab - 0x2000u) : NK_KDP_FORGE_BASE;
+	if (!s_live)
+		return NK_KDP_FORGE_BASE;
+	/* Identity KDP once the kernel has installed SDR1; before that (and under
+	 * the NS_NK_KDP_FROM_SDR1=1 escape) the historical derivation from `sdr1`,
+	 * with htab==0 still meaning "no SDR1 yet" -> forge. */
+	const uint32_t kdp = ns_nk_identity_kdp_for(sdr1);
+	return kdp ? kdp : NK_KDP_FORGE_BASE;
 }
 
 /* S3 ECB re-publish (write-side use of the KDP-follow mechanism; impl in

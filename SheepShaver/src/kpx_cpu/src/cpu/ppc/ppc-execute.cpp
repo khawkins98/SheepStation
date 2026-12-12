@@ -8437,6 +8437,17 @@ extern "C" void ns_xlate_hle_scope_resume(uint32_t prev)
  * install.  Same KDP fields the census reads (ns_fl_pagelist_lookup), plus the 68040
  * descriptor's write-protect bit (M68pdWriteProtect, 0x4; VMInit sets it on its own page
  * array, I1151-EXTERNAL-VM-RESEARCH.md). */
+/* Bounded receipt for an HLE FlatPageList consult refused under a foreign SDR1
+ * (nk_kdp_identity.h): first 8, then powers of two. */
+static void ns_xlate_hle_foreign_refusal_note(const char *what, uint32_t sdr1)
+{
+	static uint64_t s_n = 0;
+	const uint64_t n = ++s_n;
+	if (ns_nk_identity_receipt_due(n))
+		fprintf(stderr, "[NK-KDP] HLE-REFUSED #%llu what=%s sdr1=%08x identity_kdp=%08x "
+		        "-- FlatPageList is not consulted outside the kernel's translation context\n",
+		        (unsigned long long)n, what, sdr1, ns_nk_kdp_identity_state().kdp);
+}
 static guest_tlb_page_list_status_t ns_xlate_page_list_cb(void *, uint32_t ea,
                                                           uint32_t *out_frame,
                                                           bool *out_writable)
@@ -8446,6 +8457,13 @@ static guest_tlb_page_list_status_t ns_xlate_page_list_cb(void *, uint32_t ea,
 	const uint32_t sdr1 = pml_live_get_sdr1();
 	if (!sdr1)
 		return GUEST_TLB_PAGE_LIST_FAILURE;
+	/* The FlatPageList is Mac OS's map for the KERNEL's HTAB; pairing it with a
+	 * foreign HTAB would decode Mac descriptor indices against someone else's
+	 * PTEGs.  Refuse (the HLE caller counts hle_refused) rather than act. */
+	if (!ns_nk_identity_kernel_context(sdr1)) {
+		ns_xlate_hle_foreign_refusal_note("page-list", sdr1);
+		return GUEST_TLB_PAGE_LIST_FAILURE;
+	}
 	const uint32_t htaborg = sdr1 & 0xffff0000u;
 	const uint32_t htab_bytes = ((sdr1 & 0x1ffu) + 1u) << 16;
 	const uint32_t kdp = ns_nk_live_kdp_base(sdr1);
@@ -8485,6 +8503,12 @@ static bool ns_xlate_flat_page_list_info_cb(void *, guest_tlb_flat_page_list_t *
 	const uint32_t sdr1 = pml_live_get_sdr1();
 	if (!sdr1)
 		return false;
+	/* Write-side dirtying CASes PTEs in the CURRENT HTAB using Mac OS descriptor
+	 * indices: only valid in the kernel's own translation context. */
+	if (!ns_nk_identity_kernel_context(sdr1)) {
+		ns_xlate_hle_foreign_refusal_note("flat-page-list", sdr1);
+		return false;
+	}
 	const uint32_t htaborg = sdr1 & 0xffff0000u;
 	const uint32_t htab_bytes = ((sdr1 & 0x1ffu) + 1u) << 16;
 	const uint32_t kdp = ns_nk_live_kdp_base(sdr1);
@@ -14831,6 +14855,25 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 		if (__builtin_expect(ns_jit_flush_gap_on, false))   /* #2967 census, default off */
 			ns_jit_flush_gap_note_mapping_write(NS_FGAP_TRIG_SDR1, 0, sdr1_before, s);
 		ns_xlate_flush("mtsdr1");
+		/* Everything above follows EVERY SDR1 write: register, PML shadow, TLB/JIT
+		 * mirror and decode-cache invalidation, so translation always uses the
+		 * HTAB the guest just installed.  Only the KERNEL-DATA identity below is
+		 * not re-derived from it (nk_kdp_identity.h): supervisor code such as
+		 * Virtual PC 6.1 installs its own HTAB without moving KDP.  The note
+		 * classifies this write by the kernel's own SPRG0 pointer; after it,
+		 * ns_nk_live_kdp_base(s) returns the identity KDP, so the EDP-frame
+		 * stop and the InfoRecord alias re-point below act only when that
+		 * identity really moved (relocation, or a not-positively-foreign write
+		 * that follows SDR1 exactly as before).  This does not establish that a
+		 * foreign context's own exception handling or world switch works. */
+		{
+			NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
+			const NsNkSdr1Class nk_cls = ns_nk_identity_note_sdr1(
+				nk_id, s, regs().sprg[0], (uint32_t)RAMBase, (uint32_t)RAMSize);
+			if (ns_nk_identity_receipt(stderr, nk_id, nk_cls, pc(), sdr1_before, s,
+			                           regs().sprg[0], (uint32_t)RAMSize))
+				fflush(stderr);
+		}
 		// A redirect survives a same-frame SDR1 update. A moved EDP must
 		// never keep supplying bytes from the previously published frame.
 		if (s != sdr1_before && ns_wp3_edp_one_page() && ns_edp_redirect_live_edp != 0 &&
@@ -14844,9 +14887,9 @@ void powerpc_cpu::execute_mtspr(uint32 opcode)
 				 (uint64_t)new_kdp + 0x1000u <= (uint64_t)RAMBase + (uint64_t)RAMSize)
 				? new_kdp : 0u;
 		}
-		/* #3116/#3220 WP3 (NS_WP3=trap-latch / rfi-latch): live KDP and its
-		 * vector/ConfigInfo/MMCB/EDP addresses derive from SDR1, so any mtsdr1
-		 * invalidates the latched trap and RFI arms. */
+		/* #3116/#3220 WP3 (NS_WP3=trap-latch / rfi-latch): the sealed arms are keyed
+		 * to the SDR1 they sealed under, so any mtsdr1 invalidates them (kept for a
+		 * foreign SDR1 too; they cannot re-seal until the kernel context returns). */
 		if (__builtin_expect(ns_wp3_trap_latch(), false))
 			ns_wp3_trap_latch_invalidate(ns_wp3_trap_latch_state());
 		if (__builtin_expect(ns_wp3_rfi_latch(), false))
@@ -16381,7 +16424,10 @@ void powerpc_cpu::execute_rfi(uint32 opcode)
 	 * resumes through the wrong address space.  Use the same tested transition
 	 * math as NewWorld, while retaining NewWorld's separate interrupt policy. */
 	uint32 old_msr = regs().msr;
-	if (__builtin_expect(ns_wp3_rfi_latch() && rfi_latch.latched_sdr1 == 0 && !rfi_latch.blocked, false))
+	/* Never seal the RFI arm (its live EDP/KDP cells are Mac OS kernel data) while a
+	 * foreign SDR1 is current; see nk_kdp_identity.h. */
+	if (__builtin_expect(ns_wp3_rfi_latch() && rfi_latch.latched_sdr1 == 0 && !rfi_latch.blocked, false) &&
+	    ns_nk_identity_kernel_context(regs().sdr1))
 		ns_wp3_rfi_latch_try_seal_live(regs().sdr1, old_msr, ext_rfi_pc,
 		                               g_exc_riser_window.reload_end,
 		                               s_diag_rfi_probe, s_rfi_compare_state > 0);

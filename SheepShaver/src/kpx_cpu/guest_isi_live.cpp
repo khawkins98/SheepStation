@@ -9,6 +9,7 @@
  * performs no CPU mutation.
  */
 #include "guest_isi_live.h"
+#include "nk_kdp_identity.h"
 #include "guest_data_mmu_live_platform.h"
 #include "guest_instruction_mmu_live.hpp"
 #include "opcode_test_authority.h"
@@ -276,9 +277,9 @@ static bool admitted_table(uint32_t table_offset)
 static GuestIsiLiveRejectCause receipts_current(
 	const GuestIsiLivePreflight &preflight)
 {
-	const uint32_t htab_origin = preflight.cpu.state.sdr1 & 0xffff0000u;
-	if (htab_origin < 0x2000u ||
-	    preflight.kdp != htab_origin - 0x2000u ||
+	if (preflight.kdp == 0 ||
+	    ns_nk_identity_route_kdp(preflight.cpu.state.sdr1,
+	                             preflight.cpu.sprg0) != preflight.kdp ||
 	    preflight.cpu.sprg0 != preflight.kdp ||
 	    preflight.cpu.sprg0 < kEwaBefore ||
 	    preflight.cpu.sprg0 >
@@ -326,10 +327,17 @@ static GuestIsiLiveRejectCause capture_preflight(
 		return GuestIsiLiveRejectCause::RouteInvalid;
 	*out_preflight = GuestIsiLivePreflight();
 
-	const uint32_t htab_origin = first.state.sdr1 & 0xffff0000u;
-	if (htab_origin < 0x2000u)
+	/* Exception realm: the kernel's own pointer (SPRG0) must name the KDP this
+	 * route reads.  Historically that KDP was derived from the CURRENT SDR1
+	 * only; nk_kdp_identity.h also admits the established NanoKernel identity,
+	 * so a fault taken while supervisor code (e.g. Virtual PC) has its own HTAB
+	 * installed still reaches the kernel's authenticated handler.  The fixed
+	 * vector/handler-prefix authentication below is unchanged: a foreign
+	 * context that replaced SPRG0/SPRG3, the table slot or the handler is still
+	 * rejected, exactly as before. */
+	const uint32_t kdp = ns_nk_identity_route_kdp(first.state.sdr1, first.sprg0);
+	if (kdp == 0)
 		return GuestIsiLiveRejectCause::RouteInvalid;
-	const uint32_t kdp = htab_origin - 0x2000u;
 	if (first.sprg0 != kdp || first.sprg0 < kEwaBefore ||
 	    first.sprg0 > UINT32_MAX - (kEwaLength - kEwaBefore - 1u) ||
 	    first.sprg3 < kdp || first.sprg3 > UINT32_MAX - kIsiSlotOffset)

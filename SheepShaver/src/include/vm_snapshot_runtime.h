@@ -86,6 +86,10 @@ bool ss_snapshot_save_to_bundle(const char *output_dir, int clock_policy_mode,
 void ss_snapshot_get_restore_status(bool *restoring_out, bool *completed_out);
 bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t *out_len);
 bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len);
+/* Re-establish the NanoKernel KDP identity from the glue section's published
+ * live KDP before MMU/translation state is reloaded (nk_kdp_identity.h). */
+void ss_snapshot_glue_seed_nk_identity(const uint8_t *buf, size_t len);
+void ss_snapshot_seed_nk_identity(uint32_t live_kdp);
 
 #ifdef __cplusplus
 }

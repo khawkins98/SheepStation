@@ -872,7 +872,8 @@ The census and query-return receipts retain their exact-binary scope.
 | Inject / trace DBAT mappings | `NS_M18_DBAT_INJECT=…` | `[DBAT-INJECT]` |
 | JIT honors the MMU: re-alias DBAT EA windows onto PA backing (shadow-arena; zero codegen; [#142](https://github.com/khawkins98/NewSheep/issues/142)). **Default ON** on the paged-MMU path since [#146](https://github.com/khawkins98/NewSheep/issues/146) (2026-06-28): `ns_m18_bat_arena_notify_bat()` returns early only for `=0` or an active native aperture, and its caller runs only under `PagedMmuEnabled()` or a live guest DSI/ISI route, so paravirtual never reaches it | `NS_M18_BAT_ARENA=0` opts out | `[BAT-ARENA]` |
 | /mmu=S1 shadow-verify: cross-check OF `/mmu` against the `pml` (non-behavioral, default-OFF; [#138](https://github.com/khawkins98/NewSheep/issues/138)) | `NS_M18_MMU_S1=1` | `[S2B-MMU-S1]` AGREE/DIVERGE/SHADOW |
-| Trace NK MMU activity | `NS_M18_NK_TRACE=1` | NK MMU trace |
+| Trace NK MMU activity (every interpreted `mtsdr1` as `MTSDR1 pc= val=`, plus BAT writes) | `NS_M18_NK_TRACE=<file path>` — the value is the output path; `=1` writes a file named `1` | NK MMU trace file (line-buffered, survives `abort()`) |
+| Which KDP do kernel-data consumers read, and was an SDR1 write foreign? | always on; `NS_NK_KDP_FROM_SDR1=1` restores the pre-identity per-read derivation for A/B | `[NK-KDP] SDR1 class=established\|foreign\|kernel-return\|relocated\|provisional-follow\|ambiguous-follow` (bounded), `[NK-KDP] HLE-REFUSED`, `[NK-KDP] SNAPSHOT`; see [NanoKernel KDP identity](#nanokernel-kdp-identity-nk-kdp) |
 | Benchmark vm-access under S1 | `NS_S1_BENCH_VMACCESS=1` | bench line |
 | Select NewWorld memory architecture (`coherent` default, `newclassic` [#2851](https://github.com/khawkins98/NewSheep/issues/2851); `routed` retired) | `NS_ARCHITECTURE=coherent\|newclassic` (`coherent` default) | `[ARCHITECTURE] SELECTING ...`, final `[ARCHITECTURE] architecture=...` (refuses retired `routed`) |
 | Coherent Memory live translation (`guest_tlb` + HLE accessor) | `NS_M18_XLATE=1` (set by `coherent`) | `[XLATE] REQUESTED / ARMED / LOW-ALIAS ACTIVE / VM-SHADOW DECLINED / REPORT` |
@@ -4224,6 +4225,42 @@ detector with phase attribution explicitly disabled and returns immediately.
 This path performs no repair-state or repair-phase transition and cannot reach
 ADB input; enabling either confirmation feature preserves the existing detector
 and confirmation behavior.
+
+## NanoKernel KDP identity (`[NK-KDP]`)
+
+`SheepShaver/src/include/nk_kdp_identity.h`. The NanoKernel finds its kernel-data page through
+SPRG0, not SDR1, so SheepStation keeps a per-boot identity (KDP, kernel SDR1, generation)
+established at the kernel's first SDR1 install, separate from the current translation context.
+Every SDR1 write is classified by the kernel's own SPRG0 and printed (bounded: rare classes share 32
+lines per boot; `foreign`, `kernel-return` and `escape` print their first 8 events, then powers of
+two, with the count in `#n`):
+
+| `class=` | Condition | Effect |
+|---|---|---|
+| `established` | first SDR1 whose derived KDP lies in RAM | identity = derived KDP (`source=first-sdr1`) |
+| `foreign` | derived KDP differs, SPRG0 == identity KDP | identity kept; translation still follows the new HTAB |
+| `kernel-return` | derived KDP == identity after a foreign write | back in the kernel's context |
+| `relocated` | SPRG0 == the new derived KDP | identity moves (`gen` +1); the EDP-frame fail-stop and alias re-point act as before |
+| `provisional-follow` / `ambiguous-follow` | SPRG0 names neither (before / after SPRG0 corroboration) | identity follows SDR1 exactly as the pre-identity code did |
+
+Read `identity_kdp=` for what every kernel-data consumer used after the write. Virtual PC 6.1 shows
+`class=foreign ... sdr1=00be0000 ... sprg0=<identity_kdp>` (its own 64 KB HTAB) and, if it switches
+back, `class=kernel-return`. A FlatPageList HLE consult under a foreign SDR1 prints
+`[NK-KDP] HLE-REFUSED` and is refused (counted as `hle_refused`), and the WP3 trap/RFI arms do not
+seal until the kernel context returns. Restart clears the identity; snapshot restore prints
+`[NK-KDP] SNAPSHOT identity_kdp= from=published-live-kdp|restored-sdr1`.
+
+`NS_NK_KDP_FROM_SDR1=1` (A/B only) prints `[NK-KDP] ESCAPE` once and `class=escape ... (derived)`
+rows, and restores the old rule: a foreign SDR1 again moves the KDP, trips
+`wp3-edp-live-frame-changed` when the Stage 6 EDP redirect is armed, and makes the canonical
+ISI/DSI routes reject (`reject=4`). Any value other than unset, `0` or `1` is refused with exit 2.
+
+Limits: a genuine relocation written in `Init.s` order (SDR1 first, SPRG0 after) while SPRG0 still
+names the old KDP is classified `foreign` (the 9.2.2/`v02.28` kernel writes SDR1 once per boot;
+other paths are UNMEASURED). The identity does not make a foreign context's own vectors, SPRGs or
+world switch work; a foreign context that replaces SPRG0/SPRG3, the table slot or the handler is
+still rejected by the ISI/DSI routes. Lanes: `jit-test/run-nk-kdp-identity.sh`
+(`make test-jit-nk-kdp-identity`) and `src/machine/test_nk_kdp_identity.cpp`.
 
 ## `NS_VM_PAGE_CENSUS` — walk the guest's own page tables at exit ([#1151](https://github.com/khawkins98/NewSheep/issues/1151), 2026-09-03)
 

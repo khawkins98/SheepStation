@@ -24,7 +24,7 @@ In our hybrid there are **two** in play, and most of the boot bugs were a cell r
 | Base | Address | Origin | Fixed / Dynamic |
 |---|---|---|---|
 | **Forge KDP** | `0x68ffe000` (`KERNEL_DATA_BASE`) | our paravirtual/trampoline seed, planted *before* the NK programs SDR1 | **FIXED** `[NK-RE: cpu_emulation.h:43]` |
-| **Live KDP** | `(SDR1 & 0xFFFF0000) − 0x2000` ≈ `0x1fdfe000` | what the **real NK** self-programs (`Init.s` `mtspr sdr1` once, then `SPRG0 = HTAB−0x2000`) | **DYNAMIC** `[EXT-DOC: elliotnunn Init.s:122-125]` |
+| **Live KDP** | `(SDR1 & 0xFFFF0000) − 0x2000` at the NK's **first** SDR1 install ≈ `0x0fdfe000` (256 MiB) | what the **real NK** self-programs (`Init.s` `mtspr sdr1` once, then `SPRG0 = HTAB−0x2000`); later SDR1 writes by other supervisor code (Virtual PC) do not move it — SheepStation keeps it as the per-boot NanoKernel identity (`nk_kdp_identity.h`) | **DYNAMIC** `[EXT-DOC: elliotnunn Init.s:122-125]` |
 
 > **The disease, in one line:** cold-init builds state on the **forge** KDP; the NK then flips SDR1 so the
 > running world reads the **live** KDP; anything not republished to live is read as 0. `[NK-RE]` Recurs on
