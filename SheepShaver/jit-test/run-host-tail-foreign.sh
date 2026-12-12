@@ -45,7 +45,16 @@ trap 'rm -rf "$TMP"' EXIT
 printf '%s\n' 'nogui true' 'nosound true' 'nocdrom true' 'noclipconversion true' \
     'ramsize 16777216' > "$TMP/prefs"
 # mflr r11; lis r12,0x0080; mtctr r12; bctrl; mtlr r11  (harness appends blr)
-HEX="7D6802A6 3D800080 7D8903A6 4E800421 7D6803A6"
+${CXX:-c++} -std=c++11 -Isrc/include -x c++ - -o "$TMP/program" <<'CPP' || exit 1
+#include "ppc_encode.h"
+#include <cstdio>
+int main() {
+    using namespace ppc_encode;
+    const unsigned mtctr12 = mtspr(9,12), bctrl = primary(19) | rt(20) | xo10(528) | 1u;
+    std::printf("%08x %08x %08x %08x %08x\n", mflr(11), lis(12,0x80), mtctr12, bctrl, mtlr(11));
+}
+CPP
+HEX="$("$TMP/program")" || exit 1
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); echo "HOST-TAIL-VECTOR $1 PASS"; }
 bad() {

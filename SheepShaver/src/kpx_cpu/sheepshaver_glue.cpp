@@ -17688,8 +17688,8 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 		0x7c3142a6u, /* mfspr r1,SPRG1 */
 		0x4c000064u  /* rfi */
 	};
-	rfi_handler[4] = 0x3d800000u | (fixture->pte1_pa >> 16);
-	rfi_handler[5] = 0x618c0000u | (fixture->pte1_pa & 0xffffu);
+	rfi_handler[4] = ppc_encode::lis(12, fixture->pte1_pa >> 16);
+	rfi_handler[5] = ppc_encode::ori(12, 12, fixture->pte1_pa & 0xffffu);
 	const uint32 *handler =
 		fixture->scenario == NS_TEST_DATA_MMU_STW_PROTECTION_RFI
 			? rfi_handler : stop_handler;
@@ -18003,8 +18003,8 @@ static bool ns_test_foreign_lowfetch_run(sheepshaver_cpu *cpu, uint8 *test_ram,
 	ns_test_data_mmu_store_be32(test_ram + (flat - RAMBase) + (ea >> 12) * 4u, frame | 1u);
 	ns_test_data_mmu_store_be32(test_ram + (frame - RAMBase) + (ea & 0xfffu), 0xc0defaceu);
 	ns_test_data_mmu_store_be32(low + ea, 0xbadbadbau);
-	ns_test_data_mmu_store_be32(low + 0x00800000u, 0x38a50001u);   /* addi r5,r5,1 */
-	ns_test_data_mmu_store_be32(low + 0x00800004u, 0x4e800020u);   /* blr */
+	ns_test_data_mmu_store_be32(low + 0x00800000u, ppc_encode::addi(5, 5, 1));
+	ns_test_data_mmu_store_be32(low + 0x00800004u, ppc_encode::blr());
 
 	cpu->configure_data_mmu_for_test(0u, foreign_sdr1, 16u, 0u, kdp, kdp + 0x360u);
 	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
@@ -18972,8 +18972,8 @@ static bool ns_test_instruction_mmu_setup(
 			/* repair_tail words 3/4 (lis/ori r12) name the stock PTE1 at
 			 * 0x00f01104; repair the PTE the fault really went through. */
 			const uint32 repair_pte[] = {
-				0x3d800000u | (fixture->pte_a1 >> 16),
-				0x618c0000u | (fixture->pte_a1 & 0xffffu)
+				ppc_encode::lis(12, fixture->pte_a1 >> 16),
+				ppc_encode::ori(12, 12, fixture->pte_a1 & 0xffffu)
 			};
 			ns_test_instruction_mmu_write_words(
 				fixture->low_ram,

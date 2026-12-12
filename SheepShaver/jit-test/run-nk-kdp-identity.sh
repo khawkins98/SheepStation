@@ -16,7 +16,7 @@
 #           identity kept), the kernel SDR1 returns (kernel-return), SPRG0 and
 #           SDR1 move together (relocated: identity follows, gen 2), and a write
 #           with SPRG0 naming neither (ambiguous-follow: old behaviour). The JIT
-#           arm must show mtsdr1 bridged (FALLBACK op=7c7903a6) so the same
+#           arm must show mtsdr1 bridged (FALLBACK for mtsdr1 r3) so the same
 #           execute_mtspr handler is what both lanes measured. The escape arm
 #           (NS_NK_KDP_FROM_SDR1=1) must instead print the derived KDP for
 #           every write; an invalid value must be refused with exit 2.
@@ -92,16 +92,45 @@ run() {  # name timeout-s env...  (writes $TMP/name.log, returns the exit code)
 #  lis r6,0x1070; lis r7,0x106f; ori r7,r7,0xe000; mtsprg0 r7; mtsdr1 r6
 #                       -> relocated kdp=106fe000 gen=2
 #  li r8,0; mtsprg0 r8; mtsdr1 r4 -> ambiguous-follow kdp=10bde000
-HEX="3C6010E0 6063001F 3CA010DF 60A5E000 7C7903A6 7CB043A6 3C8010BE 7C9903A6 7C7903A6 3CC01070 3CE0106F 60E7E000 7CF043A6 7CD903A6 39000000 7D1043A6 7C9903A6"
-FOREIGN="3C6010E0 6063001F 3CA010DF 60A5E000 7C7903A6 7CB043A6 3C8010BE 7C9903A6 7C7903A6"
-AMBIG="$FOREIGN 39000000 7D1043A6 7C9903A6"
-LATE="3C6010E0 6063001F 3CA010DF 60A5E000 7C7903A6 7CB043A6 3CC01070 3CE0106F 60E7E000 7CD903A6 7CF043A6 7CD903A6"
+${CXX:-c++} -std=c++11 -Isrc/include -x c++ - -o "$TMP/programs" <<'CPP' || exit 1
+#include "ppc_encode.h"
+#include <cstdio>
+#include <initializer_list>
+using namespace ppc_encode;
+static void program(std::initializer_list<unsigned> words) {
+    for (unsigned w : words) std::printf("%08x ", w);
+    std::putchar('\n');
+}
+int main() {
+    const unsigned sdr1 = 25, emul_return = primary(6) | 1u;
+    program({lis(3,0x10e0), ori(3,3,0x1f), lis(5,0x10df), ori(5,5,0xe000),
+             mtspr(sdr1,3), mtsprg(0,5)});
+    program({lis(4,0x10be), mtspr(sdr1,4), mtspr(sdr1,3)});
+    program({lis(6,0x1070), lis(7,0x106f), ori(7,7,0xe000)});
+    program({mtsprg(0,7), mtspr(sdr1,6)});
+    program({addi(8,0,0), mtsprg(0,8), mtspr(sdr1,4)});
+    program({mtspr(sdr1,6)});
+    program({mtspr(sdr1,3)});
+    program({stw(4,0,3)});
+    program({addi(5,5,1), emul_return});
+}
+CPP
+"$TMP/programs" > "$TMP/words" || exit 1
+{
+    read -r ESTABLISH && read -r SWITCH_BACK && read -r NEW_PAIR && read -r RELOCATE &&
+        read -r CLEAR_FOLLOW && read -r EARLY_SDR1 && read -r MTSDR1_R3 &&
+        read -r DSI_HEX && read -r ISI_HEX
+} < "$TMP/words" || exit 1
+FOREIGN="$ESTABLISH $SWITCH_BACK"
+AMBIG="$FOREIGN $CLEAR_FOLLOW"
+HEX="$FOREIGN $NEW_PAIR $RELOCATE $CLEAR_FOLLOW"
+LATE="$ESTABLISH $NEW_PAIR $EARLY_SDR1 $RELOCATE"
 for mode in interp jit; do
     jit=0; [ "$mode" = jit ] && jit=1
     name=sdr1.$mode
     run "$name" 15 NS_TEST_HEX="$HEX" NS_TEST_JIT=$jit NS_JIT_DEBUG_PC=10004000 NS_M18_NK_KDP_LIVE=1 NS_TEST_MACHINE_CONFIG=1
     if [ "$(grep -c '^REGDUMP:' "$TMP/$name.log")" -ne 1 ]; then bad "$name" regdump_liveness
-    elif [ $jit = 1 ] && ! grep -Fq 'FALLBACK->inline-interp at +0x10 op=7c7903a6' "$TMP/$name.log"; then
+    elif [ $jit = 1 ] && ! grep -Fq "FALLBACK->inline-interp at +0x10 op=$MTSDR1_R3" "$TMP/$name.log"; then
         bad "$name" mtsdr1_not_bridged_in_jit_lane
     elif [ "$(grep -c '^\[NK-KDP\] SDR1 class=' "$TMP/$name.log")" -ne 5 ]; then
         bad "$name" expected_exactly_5_receipts
@@ -192,7 +221,7 @@ fi
 
 # ---- dsi / isi: foreign-SDR1 fault round trips -----------------------------
 dsi_env() {  # jit
-    echo NS_TEST_HEX=90830000 NS_TEST_DATA_MMU=stw-protection-rfi NS_GUEST_DATA_MMU=1 \
+    echo NS_TEST_HEX="$DSI_HEX" NS_TEST_DATA_MMU=stw-protection-rfi NS_GUEST_DATA_MMU=1 \
          NS_TEST_JIT=$1 NS_USE_JIT=$1 NS_JIT_DEBUG_PC=10004000
 }
 isi_env() {  # jit
@@ -228,7 +257,7 @@ for mode in interp jit; do
     run "$name" 15 $(dsi_env $jit) NS_TEST_DATA_MMU_OUT="$TMP/$name.raw" NS_TEST_MMU_FOREIGN_SDR1=1 \
         NS_NK_KDP_FROM_SDR1=1
     rc=$?
-    if [ $rc -ne 0 ] && grep -Eq '^\[GUEST-DATA-MMU\] FATAL pc=10004000 op=90830000 .*status=1 reject=4 ' "$TMP/$name.log" &&
+    if [ $rc -ne 0 ] && grep -Eq '^\[GUEST-DATA-MMU\] FATAL pc=10004000 op='"$DSI_HEX"' .*status=1 reject=4 ' "$TMP/$name.log" &&
        grep -Fq "mode=from-sdr1" "$TMP/$name.log"; then
         ok "$name"
     else
@@ -236,7 +265,7 @@ for mode in interp jit; do
     fi
 
     name=isi.$mode
-    run "$name" 15 NS_TEST_HEX='38a50001 18000001' $(isi_env $jit) \
+    run "$name" 15 NS_TEST_HEX="$ISI_HEX" $(isi_env $jit) \
         NS_TEST_INSTRUCTION_MMU_OUT="$TMP/$name.raw" NS_TEST_MMU_FOREIGN_SDR1=1
     rc=$?
     if [ $rc -ne 0 ]; then bad "$name" "rc=$rc"
@@ -253,7 +282,7 @@ for mode in interp jit; do
             srr1=08000020 sprg0=00efe000 sprg3=00efe360 && ok "$name"
     fi
     name=isi-escape.$mode
-    run "$name" 15 NS_TEST_HEX='38a50001 18000001' $(isi_env $jit) \
+    run "$name" 15 NS_TEST_HEX="$ISI_HEX" $(isi_env $jit) \
         NS_TEST_INSTRUCTION_MMU_OUT="$TMP/$name.raw" NS_TEST_MMU_FOREIGN_SDR1=1 NS_NK_KDP_FROM_SDR1=1
     rc=$?
     if [ $rc -ne 0 ] && grep -Fq "mode=from-sdr1" "$TMP/$name.log" &&

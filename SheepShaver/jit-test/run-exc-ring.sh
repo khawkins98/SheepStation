@@ -155,6 +155,55 @@ check_row() {
     report "$name" 1 "(row + $# summary fields pinned)"
 }
 
+# Assemble each synthetic program from mnemonics. The expected register and
+# exception addresses below are independent of these sequences.
+${CXX:-c++} -std=c++11 -I"$SCRIPT_DIR/../src/include" -x c++ - -o "$RUN_DIR/programs" <<'CPP' || exit 1
+#include "ppc_encode.h"
+#include <cstdio>
+#include <initializer_list>
+using namespace ppc_encode;
+static void program(std::initializer_list<unsigned> words) {
+    for (unsigned w : words) std::printf("%08x ", w);
+    std::putchar('\n');
+}
+int main() {
+    const unsigned sc = primary(17) | 2u, mtmsr3 = primary(31) | rt(3) | xo10(146);
+    const unsigned bl_next = b(4) | 1u, emul_return = primary(6) | 1u;
+    program({sc});
+    program({lis(3,0), ori(3,3,0xf072), mtmsr3, b(0)});
+    program({b(0)});
+    program({stw(4,0,6), emul_return});
+    program({addi(0,0,0x3f), lis(5,0x416c), ori(5,5,0x7452), addi(3,0,1),
+             addi(4,0,2), addi(6,0,-1), sc});
+    program({mflr(8), bl_next, mflr(7), addi(7,7,16), mtlr(7), sc,
+             bl_next, mflr(7), addi(7,7,16), mtlr(7), sc, mtlr(8), sc});
+
+    // Publish SPRG0 as the kernel does to keep these seven words in kernel context.
+    program({lis(9,0x1001), mtspr(25,9), lis(10,0x1000), ori(10,10,0xc000),
+             addi(11,9,-0x2000), mtsprg(0,11), stw(10,0x390,11)});
+    program({lis(12,0x1002), lis(10,0x1003), stw(10,0x30,12), mtsprg(3,12)});
+    // The guest program writes its own handler to the address in r13.
+    const unsigned handler[] = {mr(23,1), mflr(24), mfspr(21,SPR_SRR0),
+                                mfsprg(1,1), mfsprg(25,2), mtlr(25), blr()};
+    std::printf("%08x", lis(13,0x1003));
+    int offset = 0;
+    for (unsigned w : handler) {
+        std::printf(" %08x %08x %08x", lis(10,w >> 16), ori(10,10,w), stw(10,offset,13));
+        offset += 4;
+    }
+    std::putchar('\n');
+    program({lis(12,0x1003), mtsprg(3,12)});
+    program({lis(12,0xdead), ori(12,12,0xbeef), mtsprg(3,12)});
+    program({addi(0,0,0x3f), lis(5,0x416c), ori(5,5,0x7452), sc});
+}
+CPP
+"$RUN_DIR/programs" > "$RUN_DIR/words" || exit 1
+{
+    read -r SC_HEX && read -r EE_HEX && read -r ISI_HEX && read -r DSI_HEX &&
+        read -r SCARGS_HEX && read -r MULTI_HEX && read -r NK_PRE && read -r NK_TABLE &&
+        read -r NK_HANDLER && read -r NK_EMPTY && read -r NK_POISON && read -r NK_SC
+} < "$RUN_DIR/words" || exit 1
+
 # ---- sc: vector 0xc00 through the applier (HOST_SC). SRR0 = sc+4. --------------------
 # The harness MSR 0xf072 has IR=1 with zeroed SRs/SDR1, so the architectural walk of
 # SRR0 needs a PTEG at physical 0, which is not host-mapped here: the reader refuses it
@@ -164,7 +213,7 @@ SC_ENV=(NS_EXC_ENTRY=0x1000C000,0x1000C000 NS_TEST_EXC_STUB=1)
 SC_ROW_TAIL="srr1=0000f072 msr_before=0000f072 msr_after=00001040 handler=1000c000 tgt=ram dar=- dsisr=-"
 for mode in interp jit; do
     jit=""; [ "$mode" = jit ] && jit=1
-    run_exc "sc.$mode" "$jit" 44000002 "${SC_ENV[@]}" NS_EXC_RING=4
+    run_exc "sc.$mode" "$jit" "$SC_HEX" "${SC_ENV[@]}" NS_EXC_RING=4
     check_row "sc.$mode" \
         "vec=0c00 site=HOST_SC/sc_t srr0=10004004 $SC_ROW_TAIL walk=pteg-unreadable pa=- pte1=- word=noroute" \
         seen=1 admitted=1 first=1 last=0 dropped=0 n=4 by_vec: 0c00=1
@@ -173,7 +222,7 @@ done
 # ---- dec: vector 0x900 through the applier with the call-site hint. -------------------
 for mode in interp jit; do
     jit=""; [ "$mode" = jit ] && jit=1
-    run_exc "dec.$mode" "$jit" "3C600000 6063F072 7C600124 48000000" \
+    run_exc "dec.$mode" "$jit" "$EE_HEX" \
         NS_TEST_DEC_PENDING=1 NS_TEST_MSR=0x00007072 NS_EXC_ENTRY=0x1000C000,0 \
         NS_TEST_EXC_STUB=1 NS_EXC_RING=4
     check_row "dec.$mode" \
@@ -184,7 +233,7 @@ done
 # ---- ext: the legacy static-table branch that bypasses the applier. ------------------
 for mode in interp jit; do
     jit=""; [ "$mode" = jit ] && jit=1
-    run_exc "ext.$mode" "$jit" "3C600000 6063F072 7C600124 48000000" \
+    run_exc "ext.$mode" "$jit" "$EE_HEX" \
         NS_TEST_EXT_PENDING=1 NS_TEST_MSR=0x00007072 NS_EXC_ENTRY=0,0,0x1000C000 \
         NS_TEST_EXC_STUB=1 NS_EXC_RING=4
     check_row "ext.$mode" \
@@ -195,21 +244,20 @@ done
 # ---- isi: guarded fetch (the Virtual PC suspect). The walk re-derives G=1 from the -----
 # same PTE (pte1 WIMG=...a: G set), and there is no fetchable word.
 for mode in interp jit; do
-    run_mmu "isi.$mode" "$mode" guarded-isi 48000000 0 NS_EXC_RING=8
+    run_mmu "isi.$mode" "$mode" guarded-isi "$ISI_HEX" 0 NS_EXC_RING=8
     check_row "isi.$mode" \
         "vec=0400 site=HOST_ISI/guest_isi_apply_plan srr0=10012120 srr1=10000020 msr_before=00000020 msr_after=00000000 handler=00f13940 tgt=ram dar=- dsisr=- walk=guarded pa=- pte1=0020010a word=noroute" \
         seen=1 admitted=1 0400=1
 done
 
 # ---- dsi: a PTE protection store fault records DAR/DSISR. JIT-only, as in its lane. ---
-run_mmu dsi.jit jit native-pte-protection-stw '90860000 18000001' 1 NS_EXC_RING=8
+run_mmu dsi.jit jit native-pte-protection-stw "$DSI_HEX" 1 NS_EXC_RING=8
 check_row dsi.jit \
-    "vec=0300 site=HOST_DSI_SCALAR/loadstore_fault srr0=10012120 srr1=00000030 msr_before=00000030 msr_after=00000000 handler=00f132c0 tgt=ram dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=90860000" \
+    "vec=0300 site=HOST_DSI_SCALAR/loadstore_fault srr0=10012120 srr1=00000030 msr_before=00000030 msr_after=00000000 handler=00f132c0 tgt=ram dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=${DSI_HEX%% *}" \
     seen=1 admitted=1 0300=1
 
 # ---- M1: sc arguments. r0/r3-r6 are what the guest issued `sc` with; r5 renders as an --
 # OSType. li r0,0x3f; lis/ori r5,'AltR'; li r3,1; li r4,2; li r6,-1; sc.
-SCARGS_HEX="3800003F 3CA0416C 60A57452 38600001 38800002 38C0FFFF 44000002"
 # NK supervisor off here: SPRG3 is 0 and SDR1 0 puts KDP at the forge base, which this
 # harness does not map, so both slots read as refused (not as zero) and nothing faults.
 SCARGS_TAIL="r0=0000003f r3=00000001 r4=00000002 r5=416c7452 r6=ffffffff sprg3=00000000 slot30=unread kdp=68ffe000 kdp390=unread slot_differs=- r5s='AltR'"
@@ -231,7 +279,6 @@ done
 # group points LR just past its own sc: bl .+4; mflr r7; addi r7,r7,16; mtlr r7; sc.
 # The prologue saves the harness LR in r8 and the last sc returns through it.
 # SRR0s: 10004018, 1000402c, 10004034.
-MULTI_HEX="7D0802A6 48000005 7CE802A6 38E70010 7CE803A6 44000002 48000005 7CE802A6 38E70010 7CE803A6 44000002 7D0803A6 44000002"
 MULTI_SRR0S="10004018 1000402c 10004034"
 # field <log> <name>: that field of every event row, one per line, in print order.
 field() { grep '^\[EXC-RING\] #' "$1" | sed -E "s/.* $2=([^ ]+).*/\1/"; }
@@ -315,7 +362,7 @@ freeze_check freeze-unfired "10004018 1000402c 10004034 " "seen=3 admitted=3 " \
 for bad in "PC=zz" "PC=1000402c," "PC=1000402c,x" "PC=1000402c;4" "NS=0" "NS=5s"; do
     var="NS_EXC_RING_FREEZE_AFTER_${bad%%=*}"; val="${bad#*=}"
     name="freeze-refused.${bad%%=*}.$(printf '%s' "$val" | tr -c 'A-Za-z0-9' '_')"
-    run_exc "$name" "" 44000002 "${SC_ENV[@]}" NS_EXC_RING=4 "$var=$val"
+    run_exc "$name" "" "$SC_HEX" "${SC_ENV[@]}" NS_EXC_RING=4 "$var=$val"
     if grep -qF "[EXC-RING] REFUSED: $var=$val " "$RUN_DIR/$name.log" &&
        ! grep -Eq '^\[EXC-RING\] (ARMED|summary|freeze|#)' "$RUN_DIR/$name.log" &&
        grep -q "^REGDUMP:" "$RUN_DIR/$name.log"; then
@@ -339,30 +386,6 @@ done
 # the jit arms exercise the JIT -> interpreter hand-off, not a native sc.
 # What a PASS does not establish: anything about a real NanoKernel's tables, or that a
 # routed handler behaves; only which address the delivery entered and with which r1/LR.
-# Publish SPRG0 as the kernel does. Otherwise this fixture would exercise a
-# foreign supervisor and require an installed physical vector. Keep seven
-# words so the independently pinned sc and SRR0 addresses stay unchanged.
-c++ -std=c++11 -I"$SCRIPT_DIR/../src/include" -x c++ - -o "$RUN_DIR/pre" <<'CPP' || exit 1
-#include "ppc_encode.h"
-#include <cstdio>
-int main() {
-    using namespace ppc_encode;
-    const unsigned words[] = {lis(9,0x1001), mtspr(25,9), lis(10,0x1000), ori(10,10,0xc000),
-                              addi(11,9,-0x2000), mtsprg(0,11), stw(10,0x390,11)};
-    for (unsigned w : words) std::printf("%08X ", w);
-}
-CPP
-NK_PRE="$("$RUN_DIR/pre")" || exit 1
-NK_TABLE="3D801002 3D401003 914C0030 7D9343A6"     # SPRG3 = 10020000, slot = 10030000
-NK_HANDLER="3DA01003"                                # lis r13,0x1003, then 7 x (lis/ori/stw)
-off=0
-for w in 7C370B78 7F0802A6 7EBA02A6 7C3142A6 7F3242A6 7F2803A6 4E800020; do
-    NK_HANDLER="$NK_HANDLER 3D40${w:0:4} 614A${w:4:4} $(printf '914D%04X' "$off")"
-    off=$((off + 4))
-done
-NK_EMPTY="3D801003 7D9343A6"                         # SPRG3 = 10030000, slot = 0
-NK_POISON="3D80DEAD 618CBEEF 7D9343A6"               # SPRG3 = deadbeef
-NK_SC="3800003F 3CA0416C 60A57452 44000002"
 run_nk() { # <name> <jit:""|1> <table words> <env...>
     local name="$1" jit="$2" tbl="$3"; shift 3
     ss_timeout env "${RING_UNSET[@]}" -u NS_EXC_SC_VIA_SPRG3 -u NS_EXC_ENTRY \
@@ -436,14 +459,14 @@ else
 fi
 
 # ---- controls ----------------------------------------------------------------------
-run_exc sc.unset "" 44000002 "${SC_ENV[@]}"
+run_exc sc.unset "" "$SC_HEX" "${SC_ENV[@]}"
 if grep -q "^REGDUMP:" "$RUN_DIR/sc.unset.log" && ! grep -q "EXC-RING" "$RUN_DIR/sc.unset.log"; then
     report sc.unset 1 "(delivery ran; no [EXC-RING] text with NS_EXC_RING unset)"
 else
     report sc.unset 0 "(expected a REGDUMP and no [EXC-RING] text)"
 fi
 
-run_exc sc.filtered "" 44000002 "${SC_ENV[@]}" NS_EXC_RING=4 NS_EXC_RING_VEC=0x300,0x400
+run_exc sc.filtered "" "$SC_HEX" "${SC_ENV[@]}" NS_EXC_RING=4 NS_EXC_RING_VEC=0x300,0x400
 if grep -q '^\[EXC-RING\] ARMED n=4 pc=all vec=0300,0400 ' "$RUN_DIR/sc.filtered.log" &&
    grep -q '^\[EXC-RING\] summary seen=1 admitted=0 first=0 last=0 dropped=0 n=4 by_vec:$' \
         "$RUN_DIR/sc.filtered.log" &&
@@ -453,14 +476,14 @@ else
     report sc.filtered 0 "(vector filter did not exclude the sc delivery)"
 fi
 
-run_exc sc.pcfilter "" 44000002 "${SC_ENV[@]}" NS_EXC_RING=4 NS_EXC_RING_PC=10004000-10004004
+run_exc sc.pcfilter "" "$SC_HEX" "${SC_ENV[@]}" NS_EXC_RING=4 NS_EXC_RING_PC=10004000-10004004
 if grep -q '^\[EXC-RING\] #1 part=first vec=0c00 ' "$RUN_DIR/sc.pcfilter.log"; then
     report sc.pcfilter 1 "(inclusive SRR0 range admits 10004004)"
 else
     report sc.pcfilter 0 "(inclusive SRR0 range did not admit the delivery)"
 fi
 
-run_exc sc.refused "" 44000002 "${SC_ENV[@]}" NS_EXC_RING=lots
+run_exc sc.refused "" "$SC_HEX" "${SC_ENV[@]}" NS_EXC_RING=lots
 if grep -q '^\[EXC-RING\] REFUSED: NS_EXC_RING=lots ' "$RUN_DIR/sc.refused.log" &&
    ! grep -Eq '^\[EXC-RING\] (ARMED|summary|#)' "$RUN_DIR/sc.refused.log" &&
    grep -q "^REGDUMP:" "$RUN_DIR/sc.refused.log"; then

@@ -3,6 +3,7 @@
 // seq ordering and dropped count, the exact row format (with the appended t_ns/icount and
 // sc-argument fields), the freeze triggers, and that a dumped ring stays closed. The live delivery path is covered by jit-test/run-exc-ring.sh.
 #include "ns_exc_ring.h"
+#include "ppc_encode.h"
 #include "sc_sprg3_route.h"
 
 #include <stdio.h>
@@ -124,7 +125,7 @@ static void test_row_format()
 	e.target = TargetRam;
 	e.has_dar = true; e.dar = 0x1f915120; e.dsisr = 0x0a000000;
 	e.walk = "pte"; e.pa = 0x00200120; e.has_pte1 = true; e.pte1 = 0x00200102;
-	e.word_state = WordRead; e.word = 0x90860000;
+	e.word_state = WordRead; e.word = ppc_encode::stw(4, 0, 6);
 	Ring::print_event(f, "first", e);
 	Event g = ev(0x400, 0x10012120);
 	g.seq = 1; g.srr1 = 0x10000020; g.msr_before = 0x20; g.handler = 0x50314880;
@@ -149,10 +150,12 @@ static void test_row_format()
 	fclose(f);
 	const std::string s(buf, len);
 	free(buf);
+	char word[9];
+	snprintf(word, sizeof word, "%08x", e.word);
 	CHECK(s ==
 	      "[EXC-RING] #7 part=first vec=0300 site=HOST_DSI_SCALAR/loadstore_fault srr0=10012120 "
 	      "srr1=00000030 msr_before=00000030 msr_after=00000000 handler=00f132c0 tgt=ram "
-	      "dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=90860000 "
+	      "dar=1f915120 dsisr=0a000000 walk=pte pa=00200120 pte1=00200102 word=" + std::string(word) + " "
 	      "t_ns=0 icount=-\n"
 	      "[EXC-RING] #1 part=last vec=0400 site=HOST_ISI/guest_isi_apply_plan srr0=10012120 "
 	      "srr1=10000020 msr_before=00000020 msr_after=00000000 handler=50314880 tgt=rom "
