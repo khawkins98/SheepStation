@@ -1,0 +1,310 @@
+/* Wave 2 Slice 2A: XLATE stwcx. slow-exit, real-PTE RO fault, and CR0 fixture
+ * (asset-free, no boot; NS_TEST_JIT_XLATE_STWCX=1).
+ *
+ * Exercises ppc-jit case 150 (stwcx.) through powerpc_cpu::execute() with real
+ * HTAB PTEs under NsOpcodeTestV0227DataMmuScope + ns_xlate_armed:
+ *   1. PP=RO PTE (PP=3, Ks=1): same-block (lwarx; stwcx.) and split-block
+ *      (lwarx then stwcx.) must take the XLATE slow exit and raise DSI with
+ *      DSISR[store] (0x0a000000), DAR=EA, SRR0=stwcx_pc, leaving [PA], CR0, and
+ *      reserve_valid intact rather than silently clearing reserve_valid and
+ *      skipping both store and DSI.
+ *   2. PP=RW PTE (PP=2) TLB-miss -> slow exit (GUEST_XLATE_UNSERVED): store must
+ *      land iff reserve_valid && reserve_addr==EA, CR0 must reflect real outcome
+ *      {0,0,EQ,XER.SO} without rebuilding from clobbered caller-saved regs, and
+ *      reserve_valid must clear to 0.
+ *   3. PP=RW PTE (PP=2) TLB-miss -> fast-fill served + lwarx; stwcx.; bne- fusion.
+ */
+extern "C" {
+extern guest_xlate_status_t (*ns_xlate_jit_test_data)(uint32_t ea, uint32_t width, bool store,
+                                                      uint32_t msr, uint8_t **host);
+void ns_xlate_jit_test_counts(uint64_t out[4]);
+}
+
+static uint64_t s_xlstwcx_unserved_calls = 0;
+
+static guest_xlate_status_t xlstwcx_unserved_once(uint32_t ea, uint32_t width, bool store,
+                                                  uint32_t msr, uint8_t **host)
+{
+	(void)ea; (void)width; (void)store; (void)msr; (void)host;
+	++s_xlstwcx_unserved_calls;
+	/* Clear immediately so the inline interpreter retry (execute_stwcx)
+	 * walks the real HTAB PTE rather than hitting this JIT-miss hook. */
+	ns_xlate_jit_test_data = NULL;
+	return GUEST_XLATE_UNSERVED;
+}
+
+bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size, powerpc_registers *regs,
+                                      const ppc_jit_xlate_stwcx_host *h)
+{
+	if (!ram || !regs || !h || !h->low_ram || !h->exec || !h->inv_cache ||
+	    !h->set_pte_rw || !h->clear_fault_regs || !h->read_fault_regs)
+		return false;
+
+	const uint32_t base = jit_ram_guest_base(ram);
+	const uint32_t EA = h->ea;
+	const uint32_t PA = h->pa;
+	const uint32_t SENTINEL = base + 0x8000u;
+	const uint32_t CODE1 = base + 0x4000u;
+	const uint32_t CODE2 = base + 0x5000u;
+	const uint32_t CODE3 = base + 0x6000u;
+	const uint32_t CODE4 = base + 0x7000u;
+	const uint32_t CODE5 = base + 0x7080u;
+	uint32_t *raw = (uint32_t *)(void *)regs;
+
+	auto put_ram = [&](uint32_t addr, uint32_t w) {
+		uint8_t *p = ram + (addr - base);
+		p[0] = (uint8_t)(w >> 24); p[1] = (uint8_t)(w >> 16);
+		p[2] = (uint8_t)(w >> 8);  p[3] = (uint8_t)w;
+	};
+	auto put_low = [&](uint32_t pa, uint32_t w) {
+		uint8_t *p = h->low_ram + pa;
+		p[0] = (uint8_t)(w >> 24); p[1] = (uint8_t)(w >> 16);
+		p[2] = (uint8_t)(w >> 8);  p[3] = (uint8_t)w;
+	};
+	auto get_low = [&](uint32_t pa) -> uint32_t {
+		const uint8_t *p = h->low_ram + pa;
+		return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+		       ((uint32_t)p[2] << 8)  | (uint32_t)p[3];
+	};
+	auto flush_all = [&]() {
+		guest_xlate_flush_all("xlate-stwcx-fixture");
+		memset(&ns_xlate_jit_tlb, 0, sizeof ns_xlate_jit_tlb);
+		ns_xlate_jit_tlb_clear_meta();
+		ppc_jit_aarch64_flush();
+		h->inv_cache(h->ctx);
+	};
+	auto prep = [&](uint32_t pc, uint32_t cr_init, uint32_t xer_so,
+	                uint32_t res_valid, uint32_t res_addr, bool flush_caches) {
+		if (flush_caches)
+			flush_all();
+		memset(raw, 0, PPCR_MSR);
+		raw[PPCR_GPR(1) / 4] = base + (uint32_t)size - 0x4000u;
+		raw[PPCR_GPR(4) / 4] = EA;
+		raw[PPCR_GPR(5) / 4] = 0xdeadbeefu;
+		raw[PPCR_CR / 4] = cr_init;
+		((uint8_t *)raw)[PPCR_XER_SO] = (uint8_t)(xer_so ? 1u : 0u);
+		raw[PPCR_LR / 4] = SENTINEL;
+		raw[PPCR_PC / 4] = pc;
+		raw[PPCR_RESERVE_VALID / 4] = res_valid;
+		raw[PPCR_RESERVE_ADDR / 4] = res_addr;
+		raw[PPCR_MSR / 4] = 0x00000010u;
+		h->clear_fault_regs(h->ctx);
+		put_low(h->kdp + 8u, 0xfeedfaceu);
+		put_low(PA, 0x11223344u);
+	};
+	auto counts = [&](uint64_t &miss, uint64_t &fill, uint64_t &slow) {
+		uint64_t c[4] = {};
+		ns_xlate_jit_test_counts(c);
+		miss = c[0]; fill = c[1]; slow = c[3];
+	};
+
+	const uint32_t LWARX_R3_R4 = 0x7c602028u; /* lwarx  r3, 0, r4 */
+	const uint32_t STWCX_R5_R4 = 0x7ca0212du; /* stwcx. r5, 0, r4 */
+	const uint32_t LI_R7_1     = 0x38e00001u; /* li     r7, 1 */
+	const uint32_t LI_R7_2     = 0x38e00002u; /* li     r7, 2 */
+	const uint32_t BLR         = 0x4e800020u;
+	const uint32_t BNE_M8      = 0x4082fff8u; /* bne-   -8 */
+	const uint32_t BNE_P40     = 0x40820040u; /* bne-   +0x40 */
+
+	put_ram(CODE1 + 0, LWARX_R3_R4);
+	put_ram(CODE1 + 4, STWCX_R5_R4);
+	put_ram(CODE1 + 8, LI_R7_1);
+	put_ram(CODE1 + 12, BLR);
+
+	put_ram(CODE2 + 0, LWARX_R3_R4);
+	put_ram(CODE2 + 4, BLR);
+
+	put_ram(CODE3 + 0, STWCX_R5_R4);
+	put_ram(CODE3 + 4, LI_R7_1);
+	put_ram(CODE3 + 8, BLR);
+
+	put_ram(CODE4 + 0, LWARX_R3_R4);
+	put_ram(CODE4 + 4, STWCX_R5_R4);
+	put_ram(CODE4 + 8, BNE_M8);
+	put_ram(CODE4 + 12, LI_R7_1);
+	put_ram(CODE4 + 16, BLR);
+
+	put_ram(CODE5 + 0, STWCX_R5_R4);
+	put_ram(CODE5 + 4, BNE_P40);
+	put_ram(CODE5 + 8, LI_R7_1);
+	put_ram(CODE5 + 12, BLR);
+	put_ram(CODE5 + 0x44u, LI_R7_2);
+	put_ram(CODE5 + 0x48u, BLR);
+
+	int n_pass = 0, n_fail = 0;
+	auto check_case = [&](const char *cname, bool ok, const char *detail) {
+		if (ok) {
+			++n_pass;
+			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] case=%s PASS (%s)\n", cname, detail);
+		} else {
+			++n_fail;
+			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] case=%s FAIL (%s)\n", cname, detail);
+		}
+		return ok;
+	};
+
+	const bool fast_hit_on = ns_xl_fast_hit_enabled();
+	const bool cold_flush_on = ns_xl_cold_flush_enabled();
+	fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] config fast_hit=%d cold_flush=%d\n",
+	        fast_hit_on ? 1 : 0, cold_flush_on ? 1 : 0);
+
+	/* 1. Real PTE PP=RO (PP=0, Ks=1): both same-block and split-block lwarx; stwcx.
+	 * must raise DSI with DSISR[store] rather than clearing reserve_valid and skipping. */
+	ns_xlate_jit_test_data = NULL;
+	h->set_pte_rw(h->ctx, false);
+
+	/* 1a: same block (lwarx; stwcx.; li r7,1; blr) */
+	{
+		prep(CODE1, 0x12340000u, 0u, 0u, 0u, true);
+		h->exec(h->ctx, CODE1);
+		uint32_t dsisr = 0, dar = 0, srr0 = 0, srr1 = 0;
+		h->read_fault_regs(h->ctx, &dsisr, &dar, &srr0, &srr1);
+		const uint32_t hsave = get_low(h->kdp + 8u);
+		const uint32_t mem_pa = get_low(PA);
+		const uint32_t r3 = raw[PPCR_GPR(3) / 4];
+		const uint32_t r7 = raw[PPCR_GPR(7) / 4];
+		const uint32_t cr = raw[PPCR_CR / 4];
+		const uint32_t rv = raw[PPCR_RESERVE_VALID / 4];
+		char detail[160];
+		snprintf(detail, sizeof detail,
+		         "hsave=%08x dsisr=%08x dar=%08x srr0=%08x r3=%08x r7=%u mem=%08x rv=%u cr=%08x",
+		         hsave, dsisr, dar, srr0, r3, r7, mem_pa, rv, cr);
+		const bool ok = (hsave == 0u) && (dsisr == 0x0a000000u) && (dar == EA) &&
+		                (srr0 == CODE1 + 4u) && (r3 == 0x11223344u) && (r7 == 0u) &&
+		                (mem_pa == 0x11223344u) && (rv == 1u) && (cr == 0x12340000u);
+		check_case("ro-same-block", ok, detail);
+	}
+
+	/* 1b: split block (lwarx; blr then stwcx.; li r7,1; blr) */
+	{
+		prep(CODE2, 0x12340000u, 0u, 0u, 0u, true);
+		h->exec(h->ctx, CODE2);
+		const uint32_t after_lwarx_r3 = raw[PPCR_GPR(3) / 4];
+		const uint32_t after_lwarx_rv = raw[PPCR_RESERVE_VALID / 4];
+		const uint32_t after_lwarx_ra = raw[PPCR_RESERVE_ADDR / 4];
+		raw[PPCR_CR / 4] = 0x12340000u;
+		raw[PPCR_GPR(7) / 4] = 0u;
+		raw[PPCR_LR / 4] = SENTINEL;
+		raw[PPCR_PC / 4] = CODE3;
+		raw[PPCR_MSR / 4] = 0x00000010u;
+		h->clear_fault_regs(h->ctx);
+		put_low(h->kdp + 8u, 0xfeedfaceu);
+		h->exec(h->ctx, CODE3);
+		uint32_t dsisr = 0, dar = 0, srr0 = 0, srr1 = 0;
+		h->read_fault_regs(h->ctx, &dsisr, &dar, &srr0, &srr1);
+		const uint32_t hsave = get_low(h->kdp + 8u);
+		const uint32_t mem_pa = get_low(PA);
+		const uint32_t r7 = raw[PPCR_GPR(7) / 4];
+		const uint32_t cr = raw[PPCR_CR / 4];
+		const uint32_t rv = raw[PPCR_RESERVE_VALID / 4];
+		char detail[192];
+		snprintf(detail, sizeof detail,
+		         "lwarx=(%08x,%u,%08x) hsave=%08x dsisr=%08x dar=%08x srr0=%08x r7=%u mem=%08x rv=%u cr=%08x",
+		         after_lwarx_r3, after_lwarx_rv, after_lwarx_ra,
+		         hsave, dsisr, dar, srr0, r7, mem_pa, rv, cr);
+		const bool ok = (after_lwarx_r3 == 0x11223344u) && (after_lwarx_rv == 1u) &&
+		                (after_lwarx_ra == EA) && (hsave == 0u) && (dsisr == 0x0a000000u) &&
+		                (dar == EA) && (srr0 == CODE3) && (r7 == 0u) &&
+		                (mem_pa == 0x11223344u) && (rv == 1u) && (cr == 0x12340000u);
+		check_case("ro-split-block", ok, detail);
+	}
+
+	/* 2. Real PTE PP=RW (PP=2), TLB-miss forced to slow exit (GUEST_XLATE_UNSERVED):
+	 * verify store lands iff reserve_valid && reserve_addr==EA, CR0 reflects
+	 * real {0,0,EQ,XER.SO} without clobbering across emit_inline_interp_call. */
+	h->set_pte_rw(h->ctx, true);
+	struct SlowCase {
+		const char *name;
+		uint32_t rv, ra, so;
+		bool want_store;
+	} slow_cases[] = {
+		{"rw-slow-match-so0",    1u, EA,      0u, true},
+		{"rw-slow-match-so1",    1u, EA,      1u, true},
+		{"rw-slow-invalid-so0",  0u, EA,      0u, false},
+		{"rw-slow-invalid-so1",  0u, EA,      1u, false},
+		{"rw-slow-mismatch-so0", 1u, EA + 4u, 0u, false},
+		{"rw-slow-mismatch-so1", 1u, EA + 4u, 1u, false},
+	};
+	for (const SlowCase &sc : slow_cases) {
+		prep(CODE3, 0x12340000u, sc.so, sc.rv, sc.ra, true);
+		s_xlstwcx_unserved_calls = 0;
+		ns_xlate_jit_test_data = xlstwcx_unserved_once;
+		uint64_t m0 = 0, f0 = 0, sl0 = 0, m1 = 0, f1 = 0, sl1 = 0;
+		counts(m0, f0, sl0);
+		h->exec(h->ctx, CODE3);
+		counts(m1, f1, sl1);
+		ns_xlate_jit_test_data = NULL;
+		const uint32_t mem_pa = get_low(PA);
+		const uint32_t cr = raw[PPCR_CR / 4];
+		const uint32_t rv = raw[PPCR_RESERVE_VALID / 4];
+		const uint32_t r7 = raw[PPCR_GPR(7) / 4];
+		const uint32_t hsave = get_low(h->kdp + 8u);
+		const uint32_t want_cr0 = (sc.want_store ? 2u : 0u) | (sc.so ? 1u : 0u);
+		const uint32_t want_cr = (want_cr0 << 28) | 0x02340000u;
+		const uint32_t want_mem = sc.want_store ? 0xdeadbeefu : 0x11223344u;
+		const bool route_ok = !sc.want_store ||
+		                      (s_xlstwcx_unserved_calls == 1u && (m1 - m0) >= 1u && (sl1 - sl0) >= 1u);
+		char detail[160];
+		snprintf(detail, sizeof detail,
+		         "mem=%08x cr=%08x want_cr=%08x rv=%u r7=%u hsave=%08x calls=%llu miss=%llu slow=%llu",
+		         mem_pa, cr, want_cr, rv, r7, hsave,
+		         (unsigned long long)s_xlstwcx_unserved_calls,
+		         (unsigned long long)(m1 - m0), (unsigned long long)(sl1 - sl0));
+		const bool ok = route_ok && (mem_pa == want_mem) && (cr == want_cr) &&
+		                (rv == 0u) && (r7 == 1u) && (hsave == 0xfeedfaceu);
+		check_case(sc.name, ok, detail);
+	}
+
+	/* 3. Real PTE PP=RW (PP=2), TLB-miss -> fast-fill served + bne- branch fusion. */
+	{
+		prep(CODE4, 0x12340000u, 0u, 0u, 0u, true);
+		uint64_t m0 = 0, f0 = 0, sl0 = 0, m1 = 0, f1 = 0, sl1 = 0;
+		counts(m0, f0, sl0);
+		h->exec(h->ctx, CODE4);
+		counts(m1, f1, sl1);
+		const uint32_t mem_pa = get_low(PA);
+		const uint32_t cr = raw[PPCR_CR / 4];
+		const uint32_t rv = raw[PPCR_RESERVE_VALID / 4];
+		const uint32_t r3 = raw[PPCR_GPR(3) / 4];
+		const uint32_t r7 = raw[PPCR_GPR(7) / 4];
+		char detail[160];
+		snprintf(detail, sizeof detail,
+		         "r3=%08x mem=%08x cr=%08x rv=%u r7=%u miss=%llu fill=%llu slow=%llu",
+		         r3, mem_pa, cr, rv, r7,
+		         (unsigned long long)(m1 - m0), (unsigned long long)(f1 - f0),
+		         (unsigned long long)(sl1 - sl0));
+		const bool ok = (r3 == 0x11223344u) && (mem_pa == 0xdeadbeefu) &&
+		                (cr == 0x22340000u) && (rv == 0u) && (r7 == 1u) &&
+		                ((m1 - m0) >= 2u) && ((f1 - f0) >= 2u) && ((sl1 - sl0) == 0u);
+		check_case("rw-fill-lwarx-stwcx-bne", ok, detail);
+	}
+
+	for (int match = 0; match < 2; ++match) {
+		prep(CODE5, 0x12340000u, 1u, 1u, match ? EA : (EA + 4u), true);
+		uint64_t m0 = 0, f0 = 0, sl0 = 0, m1 = 0, f1 = 0, sl1 = 0;
+		counts(m0, f0, sl0);
+		h->exec(h->ctx, CODE5);
+		counts(m1, f1, sl1);
+		const uint32_t mem_pa = get_low(PA);
+		const uint32_t cr = raw[PPCR_CR / 4];
+		const uint32_t rv = raw[PPCR_RESERVE_VALID / 4];
+		const uint32_t r7 = raw[PPCR_GPR(7) / 4];
+		const uint32_t want_cr = match ? 0x32340000u : 0x12340000u;
+		const uint32_t want_mem = match ? 0xdeadbeefu : 0x11223344u;
+		const uint32_t want_r7 = match ? 1u : 2u;
+		const bool route_ok = !match || ((m1 - m0) == 1u && (f1 - f0) == 1u && (sl1 - sl0) == 0u);
+		char detail[160];
+		snprintf(detail, sizeof detail,
+		         "mem=%08x cr=%08x rv=%u r7=%u miss=%llu fill=%llu slow=%llu",
+		         mem_pa, cr, rv, r7,
+		         (unsigned long long)(m1 - m0), (unsigned long long)(f1 - f0),
+		         (unsigned long long)(sl1 - sl0));
+		const bool ok = route_ok && (mem_pa == want_mem) && (cr == want_cr) &&
+		                (rv == 0u) && (r7 == want_r7);
+		check_case(match ? "rw-fill-branch-match-so1" : "rw-skip-branch-mismatch-so1", ok, detail);
+	}
+
+	ns_xlate_jit_test_data = NULL;
+	fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] summary pass=%d fail=%d\n", n_pass, n_fail);
+	return n_fail == 0 && n_pass == 11;
+}

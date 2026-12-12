@@ -563,6 +563,11 @@ Example — remote TAP over ssh:
 ./SheepShaver --ether 'vde:cmd://ssh root@server vde_plug tap://tap0'
 ```
 
+- **No SheepStation PDF printer under VDE:** The built-in SheepStation PDF printer (`10.0.2.2:515`)
+  only listens on **Internet (NAT)** (`ether slirp`) and requires guest **TCP/IP** configured for
+  slirp. Under VDE (`ether vde` / `vde:<dest>`) or Networking Off, the PDF printer is inactive;
+  print to a network printer on your bridged LAN or switch to Internet (NAT) to save PDFs.
+
 ## Guest Tools & Setup Wizard
 
 **SheepStation Guest Tools** is a virtual CD packaged inside SheepStation that helps Classic Mac OS

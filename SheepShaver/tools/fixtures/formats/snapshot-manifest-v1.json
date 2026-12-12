@@ -1,0 +1,70 @@
+{
+  "format_version": 1,
+  "snapshot_uuid": "11111111-2222-4333-8444-555555555555",
+  "created_unix_ms": 1733800000000,
+  "build_id": "sheepstation-test",
+  "profile": "newworld-native-product-v0228",
+  "rom_digest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "rom_version": "v02.28",
+  "machine_form_factor": "desktop",
+  "pvr": 786432,
+  "ram_size_bytes": 268435456,
+  "ram_page_size": 16384,
+  "ram_offset": 0,
+  "ram_layout": {
+    "ram": {
+      "filename": "ram.bin",
+      "size_bytes": 268435456,
+      "payload_bytes": 268435456,
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "emu_lowmem": {
+      "filename": "emu_lowmem.bin",
+      "size_bytes": 16384,
+      "payload_bytes": 12288,
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "vram": {
+      "filename": "vram.bin",
+      "size_bytes": 3145728,
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "width": 1024,
+      "height": 768,
+      "depth": 32,
+      "bytes_per_row": 4096
+    },
+    "nvram": {
+      "filename": "nvram.bin",
+      "size_bytes": 8192,
+      "payload_bytes": 8192,
+      "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "state": {
+      "filename": "state.bin",
+      "size_bytes": 4096,
+      "payload_bytes": 4096,
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    }
+  },
+  "disks": [
+    {
+      "role": "hd0",
+      "path": "disks/hd0.img",
+      "size_bytes": 4096,
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "read_only": false,
+      "mounted": true
+    }
+  ],
+  "clock_policy": {
+    "mode": "frozen",
+    "ticks_16a": 1234,
+    "mac_time_20c": 3800000000,
+    "tb_raw": 987654321
+  },
+  "network": {
+    "mac_address": "52:54:00:12:34:56",
+    "mode": "slirp"
+  },
+  "snapshot_digest": "1111111111111111111111111111111111111111111111111111111111111111"
+}

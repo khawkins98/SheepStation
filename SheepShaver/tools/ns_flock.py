@@ -839,6 +839,7 @@ class FlockPool:
         poll_s: float = 0.25,
         notice_s: float = 300.0,
         parent_pid: int | None = None,
+        parent_alive: Callable[[], bool] | None = None,
         on_wait=None,
     ) -> bool:
         """Acquire the lock within `wait_s` seconds. Returns True if acquired."""
@@ -861,7 +862,12 @@ class FlockPool:
                     self._publish_holder()
                     self._history("acquire")
                     return True
-            if parent_pid is not None and os.getppid() != parent_pid:
+            if parent_alive is not None:
+                if not parent_alive():
+                    self._drop_ticket()
+                    self._history("abandon")
+                    return False
+            elif parent_pid is not None and os.getppid() != parent_pid:
                 self._drop_ticket()
                 self._history("abandon")
                 return False
@@ -1253,12 +1259,38 @@ def _exec_passthrough(
         return 127
 
 
+def _parent_holder_live(parent_pid: int, *, direct_parent: bool) -> bool:
+    """True while `parent_pid` remains a live ancestor of this holder process.
+
+    Direct children use getppid() (zero subprocess overhead, immune to PID reuse
+    because parent exit reparents the child). When launched through a non-exec
+    shim/wrapper (where `parent_pid` is a higher ancestor), inspect the process
+    ancestry instead so the holder stays alive until `parent_pid` actually exits.
+    """
+    if parent_pid <= 0:
+        return False
+    if direct_parent:
+        return os.getppid() == parent_pid
+    return pid_is_ancestor(parent_pid)
+
+
 def cmd_hold_for_parent(args: argparse.Namespace) -> int:
     """Background lock holder for shell callers (tools/gates.sh).
 
     Acquires the lock, writes 'acquired\\n' to --status-file, then stays alive
     until --parent-pid exits or SIGTERM/SIGINT/SIGHUP arrives.
     """
+    direct_parent = os.getppid() == args.parent_pid
+    parent_alive = lambda: _parent_holder_live(
+        args.parent_pid, direct_parent=direct_parent
+    )
+    if not parent_alive():
+        print(
+            f"ns_flock: ERROR: --parent-pid {args.parent_pid} is not a live ancestor",
+            file=sys.stderr,
+        )
+        return 2
+
     legacy_root = Path(args.legacy_boot_root) if args.legacy_boot_root else None
     try:
         pool = FlockPool(
@@ -1287,8 +1319,15 @@ def cmd_hold_for_parent(args: argparse.Namespace) -> int:
         wait_s=args.wait,
         poll_s=args.poll,
         parent_pid=args.parent_pid,
+        parent_alive=parent_alive,
     ):
         pool.release()
+        if not parent_alive():
+            print(
+                f"ns_flock: ERROR: --parent-pid {args.parent_pid} exited before lock acquisition",
+                file=sys.stderr,
+            )
+            return 2
         return 3
 
     status_path = Path(args.status_file)
@@ -1298,7 +1337,7 @@ def cmd_hold_for_parent(args: argparse.Namespace) -> int:
         pool.release()
         return 2
 
-    while os.getppid() == args.parent_pid:
+    while parent_alive():
         time.sleep(0.5)
     pool.release()
     return 0

@@ -79,6 +79,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md`](dev/HOST-SIDE-MAC-SOFTWARE-INSTALL.md) | Getting period Mac software onto a disk image from the host with resource forks intact. |
 | [`dev/SHEEPSSL-BRIDGE-SPIKE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/dev/SHEEPSSL-BRIDGE-SPIKE.md) | SheepSSL ([#3719](https://github.com/khawkins98/NewSheep/issues/3719)) host-only spike: legacy-TLS server library choice, bridge prototype measurements, slirp integration point, go-with-conditions verdict. |
 | [`dev/PUBLIC-EXPORT.md`](dev/PUBLIC-EXPORT.md) | How the curated public tree is built ([#3646](https://github.com/khawkins98/NewSheep/issues/3646)): exclusion manifest, pinned archive links, checks. |
+| [`dev/PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md) | Inventory of all persisted host-side formats, stamps/versions, sidecar rules, and `#50`/`#74` snapshot restore compatibility. |
 | [`dev/GOLDEN-PATH-LAST-PASS.json`](dev/GOLDEN-PATH-LAST-PASS.json) | Machine-readable receipt from the last passing golden-path product run. |
 
 ## Deep reference
@@ -133,6 +134,7 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | How performance and efficiency claims are measured (work counts, not host time) | [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md#accepting-performance-work) | convention |
 | How to run sub-agents (roles, team makeups, rules, and reusable swarm gate/merge prompt block) | [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md#working-with-agents) ([swarm gate/merge discipline](dev/HOW-WE-WORK.md#gate-rebase-and-merge-discipline-for-swarms-and-orchestrators)) | convention |
 | Native NVRAM layer: components, lifecycle, switches, measured scope, and which NVRAM doc is current | [`newworld-boot/NVRAM.md`](newworld-boot/NVRAM.md) (byte formats and contracts stay in the `NVRAM-*.md` docs it maps) | convention |
+| Persistent format versions, magics, sidecars, and snapshot restore compatibility | [`dev/PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md) | `SheepShaver/tools/check_format_versions.py` (`test-tools-ci`) |
 | What a user sees from PRAM/NVRAM (per-Mac setting, Duplicate, damaged store, reset) | [`../SheepShaver/docs/USER-HANDBOOK.md`](../SheepShaver/docs/USER-HANDBOOK.md#pram-and-nvram-settings) | convention |
 | Prefs keys, user-facing per-run `NS_*` overrides, and runtime behavior users see (display, networking, SheepSSL, Guest Tools, shutdown) | [`../SheepShaver/docs/USER-HANDBOOK.md`](../SheepShaver/docs/USER-HANDBOOK.md) | convention |
 | Exact `configure` command, compile cache, video backend (SDL3/SDL2) and VDE build notes | [`GETTING-STARTED.md`](GETTING-STARTED.md#configure-and-build) (`sheeplib/readiness.py` `CONFIGURE_REMEDY` mirrors the flags) | convention |

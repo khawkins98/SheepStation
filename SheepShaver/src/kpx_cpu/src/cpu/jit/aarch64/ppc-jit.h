@@ -125,6 +125,24 @@ bool ppc_jit_aarch64_test_wp4_context_native(uint8_t *ram, size_t size,
     powerpc_registers *regs);
 bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #3174 WP6, NS_TEST_JIT_XLATE_FAST_HIT=1 */
+struct ppc_jit_xlate_stwcx_host {
+    void *ctx;
+    uint8_t *low_ram;
+    uint32_t low_size;
+    uint32_t ea;
+    uint32_t pa;
+    uint32_t kdp;
+    uint32_t pte0_pa;
+    uint32_t pte1_pa;
+    uint32_t pte0_base;
+    void (*exec)(void *ctx, uint32_t pc);
+    void (*inv_cache)(void *ctx);
+    void (*set_pte_rw)(void *ctx, bool rw);
+    void (*clear_fault_regs)(void *ctx);
+    void (*read_fault_regs)(void *ctx, uint32_t *dsisr, uint32_t *dar, uint32_t *srr0, uint32_t *srr1);
+};
+bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size,
+    powerpc_registers *regs, const ppc_jit_xlate_stwcx_host *host);
 bool ppc_jit_aarch64_test_indirect_fallthrough(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 stage 1, NS_TEST_JIT_INDIRECT_FALLTHROUGH=1 */
 bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size,
