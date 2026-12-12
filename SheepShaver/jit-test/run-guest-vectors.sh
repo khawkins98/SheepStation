@@ -92,13 +92,37 @@ check() {  # name rc_expect detail-producing-commands...: run each, first failur
     ok "$name"
 }
 
-# The program prologue: bl .+4; mflr r30; addi r30,r30,X; mtlr r30 -> r30 = LR = the
-# continuation (an illegal word: clean harness exit). The foreign handlers rfi to r30.
-pro() { printf '48000005 7FC802A6 3BDE%04X 7FC803A6' "$1"; }
+# Assemble synthetic programs with the same mnemonic encoder as the fixtures.
+# r30 holds the continuation after the faulting word (or after the EE spin).
+${CXX:-c++} -std=c++11 -Isrc/include -x c++ - -o "$TMP/programs" <<'CPP' || exit 1
+#include "ppc_encode.h"
+#include <cstdio>
+using namespace ppc_encode;
+static void pro(int offset) {
+    std::printf("%08X %08X %08X %08X ", b(4) | 1u, mflr(30), addi(30,30,offset), mtlr(30));
+}
+int main() {
+    const unsigned mtmsr3 = primary(31) | rt(3) | xo10(146);
+    pro(0x1c);
+    std::printf("%08X %08X %08X %08X %08X\n", lis(3,0), ori(3,3,0x9032), mtmsr3, b(0), 0u);
+    const unsigned twi = dform(3,31,0,0), lfd = dform(50,1,1,0);
+    const unsigned vor = primary(4) | 1156u, sc = primary(17) | 2u;
+    const unsigned faults[] = {twi, lfd, vor, sc};
+    for (unsigned word : faults) {
+        pro(0x10);
+        std::printf("%08X %08X\n", word, 0u);
+    }
+    const unsigned emul_return = primary(6) | 1u;
+    std::printf("%08X\n%08X %08X\n", stw(4,0,3), addi(5,5,1), emul_return);
+}
+CPP
+"$TMP/programs" > "$TMP/words" || exit 1
+{
+    read -r EE_HEX && read -r TRAP_HEX && read -r FP_HEX && read -r VEC_HEX &&
+        read -r SC_HEX && read -r DSI_HEX && read -r ISI_HEX
+} < "$TMP/words" || exit 1
 BASE=(NS_MACHINE=newworld NS_EXC_BARE=1 NS_NW_DEC_PUBLISHED=0 NS_M18_NK_SUPERVISOR=0
       NS_M18_PAGED_MMU=0 NS_TEST_EXC_STUB=1)
-# lis r3,0; ori r3,r3,0x9032; mtmsr r3 (EE edge); b . (delivered here, 1000401c); cont 10004020
-EE_HEX="$(pro 0x1c) 3C600000 60639032 7C600124 48000000 00000000"
 FOREIGN_FIX='[EXC-GUEST-VEC] FIXTURE mode=foreign realm=foreign sdr1=00be0000 sprg0=10102000 sprg3=10100000 identity_kdp=10dfe000'
 H=1010   # handler page RAMBase+0x101000; handler i at +0x80*i (guest_vec_route.h vec_index)
 
@@ -126,7 +150,7 @@ for mode in interp jit; do
     # twi 31,r0,0 at 10004010 (always taken); SRR1 carries the trap cause 0x00020000.
     name=trap.$mode
     run $name "${BASE[@]}" "${J[@]}" NS_TEST_GUEST_VECTORS=foreign NS_TEST_MSR=0x00009032 \
-        NS_TEST_HEX="$(pro 0x10) 0FE00000 00000000"; rc=$?
+        NS_TEST_HEX="$TRAP_HEX"; rc=$?
     check $name 0 $rc \
         "regs $name r20=00000001 r25=00000700 r21=10004010 r22=00029032 r23=00001000 r29=10101200 r28=00000724" \
         "summary_has $name routed=1 0700=1"
@@ -134,7 +158,7 @@ for mode in interp jit; do
     # lfd f1,0(r1) with MSR[FP]=0 and the FP gate armed: 0x800.
     name=fp.$mode
     run $name "${BASE[@]}" "${J[@]}" NS_TEST_GUEST_VECTORS=foreign NS_TEST_MSR=0x00001032 \
-        NS_FP_GATE=1 NS_TEST_HEX="$(pro 0x10) C8210000 00000000"; rc=$?
+        NS_FP_GATE=1 NS_TEST_HEX="$FP_HEX"; rc=$?
     check $name 0 $rc \
         "regs $name r20=00000001 r25=00000800 r21=10004010 r22=00001032 r23=00001000 r29=10101280 r28=00000824 r27=10ffc000 r26=10004014" \
         "summary_has $name routed=1 0800=1"
@@ -143,7 +167,7 @@ for mode in interp jit; do
     # the 0x180 dispatcher (r1 = 0xf20, LR = the handler on entry).
     name=altivec.$mode
     run $name "${BASE[@]}" "${J[@]}" NS_TEST_GUEST_VECTORS=foreign NS_TEST_MSR=0x00001032 \
-        NS_VEC_GATE=1 NS_TEST_HEX="$(pro 0x10) 10000484 00000000"; rc=$?
+        NS_VEC_GATE=1 NS_TEST_HEX="$VEC_HEX"; rc=$?
     check $name 0 $rc \
         "regs $name r20=00000001 r25=00000f20 r21=10004010 r22=00001032 r29=00000f20 r28=10101500 r27=10ffc000 r26=10004014 r2=00000000" \
         "summary_has $name routed=1 0f20=1"
@@ -153,7 +177,7 @@ for mode in interp jit; do
     name=sc.$mode
     run $name NS_MACHINE=newworld NS_EXC_BARE=1 NS_NW_DEC_PUBLISHED=0 NS_M18_NK_SUPERVISOR=1 \
         NS_M18_PAGED_MMU=0 NS_TEST_EXC_STUB=1 NS_TEST_MSR=0x00003000 "${J[@]}" \
-        NS_TEST_GUEST_VECTORS=foreign NS_TEST_HEX="$(pro 0x10) 44000002 00000000"; rc=$?
+        NS_TEST_GUEST_VECTORS=foreign NS_TEST_HEX="$SC_HEX"; rc=$?
     check $name 0 $rc \
         "regs $name r20=00000001 r25=00000c00 r21=10004014 r29=10101380 r28=00000c24 r27=10ffc000 r26=10004014" \
         "summary_has $name routed=0 sc_foreign_sprg3=1"
@@ -161,7 +185,7 @@ for mode in interp jit; do
     name=sc-noslot.$mode
     run $name NS_MACHINE=newworld NS_EXC_BARE=1 NS_NW_DEC_PUBLISHED=0 NS_M18_NK_SUPERVISOR=1 \
         NS_M18_PAGED_MMU=0 NS_TEST_EXC_STUB=1 NS_TEST_MSR=0x00003000 "${J[@]}" \
-        NS_TEST_GUEST_VECTORS=noslot NS_TEST_HEX="$(pro 0x10) 44000002 00000000"; rc=$?
+        NS_TEST_GUEST_VECTORS=noslot NS_TEST_HEX="$SC_HEX"; rc=$?
     check $name stop $rc \
         "line $name 'stub=refused reason=sc-sprg3-unresolved lane=sc'"
 
@@ -185,7 +209,7 @@ for mode in interp jit; do
 
     name=trap-kernel.$mode   # the harness's own clean exit at the trap, as before
     run $name "${BASE[@]}" "${J[@]}" NS_TEST_GUEST_VECTORS=kernel NS_TEST_MSR=0x00009032 \
-        NS_TEST_HEX="$(pro 0x10) 0FE00000 00000000"; rc=$?
+        NS_TEST_HEX="$TRAP_HEX"; rc=$?
     check $name 0 $rc "regs $name r20=00000000 r25=00000000" "summary_has $name routed=0"
 
     name=badstub.$mode
@@ -203,7 +227,7 @@ for mode in interp jit; do
 
     # ---- dsi / isi through the canonical MMU fixtures, foreign SDR1 + SPRG0/SPRG3 ----
     name=dsi.$mode
-    run $name NS_TEST_HEX=90830000 NS_TEST_DATA_MMU=stw-protection-rfi NS_GUEST_DATA_MMU=1 \
+    run $name NS_TEST_HEX="$DSI_HEX" NS_TEST_DATA_MMU=stw-protection-rfi NS_GUEST_DATA_MMU=1 \
         NS_TEST_JIT=$jit NS_USE_JIT=$jit NS_JIT_DEBUG_PC=10004000 \
         NS_TEST_DATA_MMU_OUT="$TMP/$name.raw" NS_TEST_MMU_FOREIGN_SDR1=1 \
         NS_TEST_MMU_FOREIGN_VECTORS=1; rc=$?
@@ -214,7 +238,7 @@ for mode in interp jit; do
         "grep -Eq '(^| )low_word=a1b2c3d4( |$)' $TMP/$name.raw && grep -Eq '(^| )handler_count=00000000( |$)' $TMP/$name.raw || { echo raw_sidecar; false; }"
 
     name=isi.$mode
-    run $name NS_TEST_HEX='38a50001 18000001' NS_JIT_ARENA_POSTPUBLISH=0 \
+    run $name NS_TEST_HEX="$ISI_HEX" NS_JIT_ARENA_POSTPUBLISH=0 \
         NS_TEST_INSTRUCTION_MMU=protection-rfi NS_GUEST_INSTRUCTION_MMU=1 NS_GUEST_DATA_MMU=0 \
         NS_GUEST_INSTRUCTION_A64=$jit NS_TEST_JIT=$jit NS_USE_JIT=$jit NS_JIT_DEBUG_PC=10012120 \
         NS_TEST_INSTRUCTION_MMU_OUT="$TMP/$name.raw" NS_TEST_MMU_FOREIGN_SDR1=1 \
