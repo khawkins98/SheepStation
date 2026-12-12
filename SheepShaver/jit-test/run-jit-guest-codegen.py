@@ -62,6 +62,11 @@ def stw(s, off, base): return (36 << 26) | (s << 21) | (base << 16) | (off & 0xf
 def stwx(s, ra, rb): return (31 << 26) | (s << 21) | (ra << 16) | (rb << 11) | (151 << 1)
 def slwi(d, s, n): return (21 << 26) | (s << 21) | (d << 16) | (n << 11) | ((31 - n) << 1)
 def cmplw(ra, rb): return (31 << 26) | (ra << 16) | (rb << 11) | (32 << 1)
+def cmplwi(ra, u): return (10 << 26) | (ra << 16) | (u & 0xffff)
+def andi_(d, s, u): return (28 << 26) | (s << 21) | (d << 16) | (u & 0xffff)
+def srwi(d, s, n): return (21 << 26) | (s << 21) | (d << 16) | ((32 - n) << 11) | (n << 6) | (31 << 1)
+def beq(rel): return (16 << 26) | (12 << 21) | (2 << 16) | (rel & 0xfffc)
+def bne(rel): return (16 << 26) | (4 << 21) | (2 << 16) | (rel & 0xfffc)
 def ble(rel): return (16 << 26) | (4 << 21) | (1 << 16) | (rel & 0xfffc)   # bc 4,gt
 def bdnz(rel): return (16 << 26) | (16 << 21) | (rel & 0xfffc)
 def bl(rel): return (18 << 26) | (rel & 0x3fffffc) | 1
@@ -72,6 +77,8 @@ def dcbst(ra, rb): return (31 << 26) | (ra << 16) | (rb << 11) | (54 << 1)
 def icbi(ra, rb): return (31 << 26) | (ra << 16) | (rb << 11) | (982 << 1)
 def li32(d, v): return [addis(d, 0, v >> 16), ori(d, d, v & 0xffff)]
 BCTRL, SYNC, ISYNC = 0x4E800421, 0x7C0004AC, 0x4C00012C
+LIS_R3 = 0x3C600000          # lis r3,0; OR in (k >> 16)
+ORI_R3 = 0x60630000          # ori r3,r3,0; OR in (k & 0xffff)
 LI_R3 = 0x38600000           # li r3,0; OR in the immediate
 BLR = 0x4E800020
 
@@ -86,8 +93,55 @@ BIG_LINES = 0x8001           # (g) 0x8001 * 32 bytes = 1 MiB + 32: just over the
 # Registers: r31=B1 r30=OUT r27=B2 r22=B2 outputs r26=`li r3,0` r25=blr r28=N r29=k r24=saved LR
 
 
+def program_stress(v, n):
+    """10^5-cycle SMC stress generator (scenario inspired by Bill Cavalieri's
+    sheepforce SheepBench; reference only) checking r3==k on every cycle in-guest
+    so n=100,000 completes without exceeding NS_TEST_GUEST_CODEGEN_MAX_WORDS."""
+    w = [mflr(24)]
+    w += li32(31, B1) + li32(30, OUT) + li32(28, n) + li32(29, 1)
+    w += li32(26, LIS_R3) + li32(27, ORI_R3) + li32(25, BLR)
+    w += [addi(21, 0, 0), addi(22, 0, 0), addi(23, 0, 0), addi(20, 0, 0)]
+
+    def call_b1():
+        if v == 'j':
+            here = CODE + 4 * len(w)
+            return [bl(B1 - here)]
+        return [mtctr(31), BCTRL]
+
+    # Prewarm B1 = lis r3,0 ; ori r3,r3,0 ; blr -> out[0] == 0
+    w += [stw(26, 0, 31), stw(27, 4, 31), stw(25, 8, 31)]
+    w += call_b1()
+    w += [stw(3, 0, 30)]
+
+    loop = len(w)
+    w += [srwi(4, 29, 16), or_(4, 26, 4), stw(4, 0, 31)]
+    w += [andi_(4, 29, 0xffff), or_(4, 27, 4), stw(4, 4, 31)]
+    w += [stw(25, 8, 31)]
+    w += [dcbst(0, 31), SYNC, icbi(0, 31), ISYNC]
+    w += call_b1()
+    w += [cmplw(3, 29)]
+    beq_idx = len(w)
+    w += [0]
+    w += [cmplwi(21, 0)]
+    bne_idx = len(w)
+    w += [0]
+    w += [or_(22, 29, 29), or_(23, 3, 3)]
+    inc_idx = len(w)
+    w[bne_idx] = bne(4 * (inc_idx - bne_idx))
+    w += [addi(21, 21, 1)]
+    after_idx = len(w)
+    w[beq_idx] = beq(4 * (after_idx - beq_idx))
+    w += [addi(20, 20, 1), addi(29, 29, 1), cmplw(29, 28)]
+    w += [ble(4 * (loop - len(w)))]
+    w += [stw(21, 4, 30), stw(22, 8, 30), stw(23, 12, 30), stw(20, 16, 30), mtlr(24)]
+    assert len(w) <= 1024
+    return w
+
+
 def program(v, n):
     """Return the generator words for variant v with n iterations."""
+    if v in ('i', 'j'):
+        return program_stress(v, n)
     w = [mflr(24)]
     w += li32(31, B1) + li32(30, OUT) + li32(27, B2) + li32(22, OUT + 4 * (n + 1))
     w += li32(26, LI_R3) + li32(25, BLR) + li32(28, n) + li32(29, 1)
@@ -169,6 +223,10 @@ EXPECT = {
     # (h) stress: a 1 MiB cache must force at least one full reset; output stays correct and
     # the survivor is recompiled fresh after the reset.
     'h': (10000, {'NS_JIT_CACHE_KB': '1024'}, fresh, None, 'fresh', False),
+    # (i)/(j) 10^5-cycle single-address MakeDataExecutable stress (Bill Cavalieri / sheepforce
+    # SheepBench scenario only, reference only): indirect bctrl/blr (i) and chained direct bl (j).
+    'i': (100000, {}, fresh, None, 'stale', False),
+    'j': (100000, {}, fresh, None, 'stale', False),
 }
 
 # Checked before any temp dir exists.  A SKIP is UNMEASURED, not a pass (the fixture and the
@@ -199,7 +257,8 @@ def run(name, arm):
     n, extra, rule1, rule2, surv_want, charac = EXPECT[name]
     v = name
     words = program(v, n)
-    nout = 2 * (n + 1) if rule2 else n + 1
+    stress = v in ('i', 'j')
+    nout = 5 if stress else (2 * (n + 1) if rule2 else n + 1)
     env = dict(clean, NS_TEST_HEX=' '.join('%08x' % x for x in words), NS_TEST_JIT='1',
                NS_TEST_JIT_GUEST_CODEGEN=str(nout), **extra)
     if arm == 'ledger':
@@ -245,30 +304,42 @@ def run(name, arm):
         fatal.append(f'b1_native={b1n}: B1 is not a JIT block')
     if rule2 and b2n != '1':
         fatal.append(f'b2_native={b2n}: B2 is not a JIT block')
-    if sv != surv_want:
+    if sv != surv_want and not (stress and int(kv(head, 'forced_flushes')) > 0 and sv == 'fresh'):
         fatal.append(f'survivor={sv} want={surv_want}')
-    # S is still cached exactly when it ran stale; a fresh S was flushed (h).
-    if cached != ('1' if surv_want == 'stale' else '0'):
-        fatal.append(f'survivor cached_after={cached} inconsistent with want={surv_want}')
+    # S is still cached exactly when it ran stale; a fresh S was flushed (h, or cache-full stress).
+    want_cached = '1' if sv == 'stale' else '0'
+    if cached != want_cached:
+        fatal.append(f'survivor cached_after={cached} inconsistent with survivor={sv}')
     # Output against the pre-registered rules.
-    b1 = vals[:n + 1]
-    if b1[0] != 0:
-        problems.append(f'prewarm out[0]={b1[0]:#x}')
-    bad1 = [k for k in range(1, n + 1) if b1[k] != rule1(k)]
-    fresh1 = sum(1 for k in range(1, n + 1) if b1[k] == (7 if v == 'e' else k))
-    stale1 = sum(1 for k in range(1, n + 1) if b1[k] == 0)
-    summary = f'B1 fresh={fresh1} stale={stale1} of {n}'
-    if bad1:
-        problems.append('B1 mismatch k=' + ','.join(f'{k}:{b1[k]:#x}' for k in bad1[:8]))
-    if rule2:
-        b2 = vals[n + 1:]
-        bad2 = [k for k in range(1, n + 1) if b2[k] != rule2(k)]
-        fresh2 = sum(1 for k in range(1, n + 1) if b2[k] == B2_TAG | k)
-        summary += f' B2 fresh={fresh2} stale={n - fresh2}'
-        if b2[0] != B2_TAG:
-            problems.append(f'B2 prewarm={b2[0]:#x}')
-        if bad2:
-            problems.append('B2 mismatch k=' + ','.join(f'{k}:{b2[k]:#x}' for k in bad2[:8]))
+    if stress:
+        prewarm, bad_cnt, first_k, first_got, completed = vals[0], vals[1], vals[2], vals[3], vals[4]
+        if prewarm != 0:
+            problems.append(f'prewarm out[0]={prewarm:#x}')
+        if completed != n:
+            problems.append(f'completed={completed} != {n}')
+        if bad_cnt != 0:
+            problems.append(f'mismatches={bad_cnt} first_bad=(k={first_k}, got={first_got:#x})')
+        fresh1 = completed - bad_cnt
+        summary = f'B1 fresh={fresh1} mismatches={bad_cnt} of {n}'
+    else:
+        b1 = vals[:n + 1]
+        if b1[0] != 0:
+            problems.append(f'prewarm out[0]={b1[0]:#x}')
+        bad1 = [k for k in range(1, n + 1) if b1[k] != rule1(k)]
+        fresh1 = sum(1 for k in range(1, n + 1) if b1[k] == (7 if v == 'e' else k))
+        stale1 = sum(1 for k in range(1, n + 1) if b1[k] == 0)
+        summary = f'B1 fresh={fresh1} stale={stale1} of {n}'
+        if bad1:
+            problems.append('B1 mismatch k=' + ','.join(f'{k}:{b1[k]:#x}' for k in bad1[:8]))
+        if rule2:
+            b2 = vals[n + 1:]
+            bad2 = [k for k in range(1, n + 1) if b2[k] != rule2(k)]
+            fresh2 = sum(1 for k in range(1, n + 1) if b2[k] == B2_TAG | k)
+            summary += f' B2 fresh={fresh2} stale={n - fresh2}'
+            if b2[0] != B2_TAG:
+                problems.append(f'B2 prewarm={b2[0]:#x}')
+            if bad2:
+                problems.append('B2 mismatch k=' + ','.join(f'{k}:{b2[k]:#x}' for k in bad2[:8]))
     # Each new value B returned needs its own compile.  e with reuse on revives instead, so it
     # needs only one; its ledger arm refuses reuse and must compile every time.
     need = 1 if (v == 'e' and arm == 'default') else max(fresh1, 1)
@@ -294,9 +365,9 @@ def run(name, arm):
     if led:
         bi, cr = int(kv(led, 'blocks_invalidated')), int(kv(led, 'chains_reverted'))
         summary += f' blocks_invalidated={bi} chains_reverted={cr}'
-        if v == 'f' and cr < 1:
-            problems.append('chains_reverted=0 through a patched bl chain')
-        if v in ('a', 'f') and bi < n:
+        if v in ('f', 'j') and cr < (n if v == 'j' else 1):
+            problems.append(f'chains_reverted={cr} through a patched bl chain')
+        if v in ('a', 'f', 'i', 'j') and bi < n:
             problems.append(f'blocks_invalidated={bi} < {n}')
         if v == 'c' and bi != 0:
             problems.append(f'blocks_invalidated={bi} with no icbi')

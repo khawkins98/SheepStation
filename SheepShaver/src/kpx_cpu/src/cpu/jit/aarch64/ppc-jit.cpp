@@ -20710,8 +20710,6 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			/* RTMP1 = reserve_valid (old); RTMP2 = reserve_addr (old) */
 			a64_ldr_w_imm(RTMP1, RSTATE, PPCR_RESERVE_VALID);
 			a64_ldr_w_imm(RTMP2, RSTATE, PPCR_RESERVE_ADDR);
-			/* reserve_valid = 0 (unconditional) */
-			a64_str_w_imm(31 /*WZR*/, RSTATE, PPCR_RESERVE_VALID);
 			/* success = reserve_valid_old && (reserve_addr_old == EA) → RTMP2 (0/1) */
 			emit32(0x6B00001F | (RTMP0 << 16) | (RTMP2 << 5));  /* CMP W2,W0 (reserve_addr==EA) */
 			emit32(0x1A9F07E0 | (0x1 << 12) | RTMP2);           /* CSET W2, EQ (inv=NE=0x1) */
@@ -20719,12 +20717,22 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			/* RTMP3 = byte-swapped rS, then conditional store mem[EA]=rS if success */
 			emit32(0x5AC00800 | (hS << 5) | RTMP3); /* REV W3,W(hS) */
 			uint32_t *skip_store = jit_code_ptr;
-			emit32(0); /* CBZ W2,<after resolved store>; patched below */
+			emit32(0); /* CBZ W2,<join after resolved store>; patched below */
 			emit_guest_str_w(RTMP3, RTMP0);  /* STR W3,[RMEMBASE,W0] (one instruction) */
 			const int32_t skip_store_off =
 			        (int32_t)((uint8_t *)jit_code_ptr - (uint8_t *)skip_store);
 			*skip_store = 0x34000000u |
 			        (((skip_store_off >> 2) & 0x7ffff) << 5) | RTMP2;
+			/* Clear reserve_valid ONLY at the native join after emit_guest_str_w,
+			 * never before it: emit_shadow_base's XLATE slow exit dispatches to
+			 * emit_inline_interp_call -> execute_stwcx and exits via bare epilogue
+			 * (never reaching this join). Clearing beforehand made execute_stwcx see
+			 * reserve_valid==0 on RO-page DSI or TLB-miss slow exits, skipping both
+			 * the store and DSI[store]. All native completions (fast-hit, miss-fill,
+			 * keep, ea_wrap, and single-word BL MMIO thunk returning to site+4)
+			 * preserve W2 and converge here; flagging by Bill Cavalieri (sheepforce,
+			 * idea only; independent find). */
+			a64_str_w_imm(31 /*WZR*/, RSTATE, PPCR_RESERVE_VALID);
 			/* CR0 (bits 31:28) nibble = 2*success + SO; LT=GT=0 */
 			emit_read_xer_so(RTMP1);                                  /* LDRB W1,[RSTATE,#XER_SO] */
 			emit32(0x0B000000 | (RTMP2 << 16) | (1 << 10) | (RTMP1 << 5) | RTMP3); /* ADD W3,W1,W2 LSL #1 */
@@ -25016,11 +25024,15 @@ extern "C" uint64_t ppc_jit_mmio_code_generation(void)
  * is Mach-suspended at exactly this site while we patch; pthread_jit_write_protect_np
  * is per-thread; after sys_icache_invalidate the resumed thread re-fetches the BL).
  *
- * (rev 2 N1) Single-instruction patch only: STR/LDR -> BL keeps any nearby CBZ +8
- * skip-target (the stwcx. reservation pattern) valid because BL is also 4 bytes.
- * Never change the patched insn count. lwarx/stwcx. sites lose reservation
- * semantics if patched — acceptable (no S3 device-space consumer uses atomics; the
- * cold fault path has the same property). */
+ * (rev 2 N1) Single-instruction patch only: stores always select
+ * MMIO_PATCH_MODE_SINGLE (a64_mmio_decode.h), replacing STR -> BL lay_mmio_thunk
+ * in place so CBZ skip-store offsets in stwcx. remain exact. lay_mmio_thunk
+ * saves/restores x0..x28 (including RTMP2/W2), NZCV, FPSR, and SIMD state,
+ * never takes emit_inline_interp_call, and returns to site + 4 — the exact
+ * stwcx. post-store join where reserve_valid is cleared and CR0 is built from W2.
+ * Never change the patched insn count or clobber x2 across the thunk. lwarx/stwcx.
+ * sites lose reservation semantics if patched — acceptable (no S3 device-space
+ * consumer uses atomics; the cold fault path has the same property). */
 extern "C" bool ppc_jit_backpatch_mmio(uint32_t *site, const A64MemAccess *acc, int *refusal,
                                        int *mode_out)
 {
@@ -34075,6 +34087,7 @@ bool ppc_jit_aarch64_retry_tail_leader(unsigned i, uint32_t *pc, unsigned *n, ui
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 #include "xl-cross-chain-fixture.inc"   /* #2871 perf3 */
 #include "xlate-fast-hit-fixture.inc"   /* #3174 WP6 */
+#include "xlate-stwcx-fixture.inc"      /* Wave 2 2A: stwcx. XLATE slow-exit + RO fault + CR0 */
 #include "ea-wrap-fixture.inc"          /* #3730 32-bit EA wrap across 2^32 */
 #include "ras-edge-fixture.inc"         /* #36 Wave 2 Ptolemy ras-jit.c edge tests */
 #endif
