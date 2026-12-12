@@ -364,6 +364,12 @@ struct ResetSaveTrace {{
 static ResetSaveTrace save_trace;
 static unsigned reset_open_handles_calls = 0;
 static void ss_extfs_reset_open_handles(void) {{ ++reset_open_handles_calls; }}
+static unsigned index_clear_calls = 0;
+static bool last_index_clear_keep_roots = false;
+static void extfs_index_clear(bool keep_roots) {{
+    ++index_clear_calls;
+    last_index_clear_keep_roots = keep_roots;
+}}
 
 {extfs_fn}
 
@@ -452,6 +458,7 @@ int main() {{
     assert(extfs_delete_mount.vcb == 0 && extfs_delete_mount.vref == 0 && extfs_delete_mount.drive == 0);
     assert(fs_data == 0u && drive_number == 0 && next_cnid == fsUsrCNID);
     assert(first_fs_item == nullptr && last_fs_item == nullptr);
+    assert(index_clear_calls == 1 && last_index_clear_keep_roots);
 
     // Build root parent + root + 2 dynamic Gen-1 FSItems.
     auto make_item = [](uint32 id, const char *s) {{
@@ -482,12 +489,14 @@ int main() {{
     assert(root->next == nullptr);
     assert(last_fs_item == root);
     assert(ready && std::strcmp(RootPath, "/tmp/shared-folder") == 0);
+    assert(index_clear_calls == 2 && last_index_clear_keep_roots);
     assert(trace_stop_calls == 0); // disabled resets must not stop the observer
 
     trace_enabled = true;
     ExtFSResetForRestart();
     assert(trace_stop_calls == 1); // enabled reset stops exactly once with "restart"
     assert(reset_open_handles_calls == 3);
+    assert(index_clear_calls == 3 && last_index_clear_keep_roots);
     assert(fs_data == 0u && drive_number == 0 && next_cnid == fsUsrCNID);
     assert(first_fs_item == root_parent && root_parent->next == root);
     assert(last_fs_item == root && root->next == nullptr);
