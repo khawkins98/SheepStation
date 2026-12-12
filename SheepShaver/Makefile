@@ -570,7 +570,7 @@ test-powerpc:
 	    exit 1; \
 	fi; \
 	echo "=== test-powerpc Stage A (interpreter, MD5=$$got_md5) ==="; \
-	./$(NS_DIR)/test-powerpc "$$tmpdat"; \
+	./$(NS_DIR)/test-powerpc "$$tmpdat" || exit $$?; \
 	if grep -Eq '(-DUSE_AARCH64_JIT|-DUSE_JIT)' $(NS_DIR)/Makefile || grep -Eq '^#define (USE_AARCH64_JIT|PPC_ENABLE_JIT) 1' $(NS_DIR)/config.h; then \
 	    echo "=== test-powerpc Stage B (JIT, MD5=$$got_md5) ==="; \
 	    ./$(NS_DIR)/test-powerpc --jit "$$tmpdat"; \
