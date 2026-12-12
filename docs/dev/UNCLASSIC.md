@@ -42,7 +42,7 @@ python3 "$tools/run.py" --system "$SYSTEM" --boot "$LAB/boot" --mac-build "$LAB/
   --wayland "$LAB/calc" --live "$ISO"
 ```
 
-Open Gallery and double-click **UnclassicCalc**. Try `7x6` and Return, Command-K to clear, and `12.5/5` and Return. Click individual calculator buttons. Command-R requests a complete repaint. The Calculator menu belongs to the Mac client. The separate Sunrise and Orbit experiment demonstrates Linux-provided action labels.
+Open Gallery and double-click **UnclassicCalc**. Try `7x6` and Return, Command-K to clear, and `12.5/5` and Return. Click individual calculator buttons. Command-R requests a complete repaint. Quitting UnclassicCalc retires its session. Launch the demo again for a new connection. The Calculator menu belongs to the Mac client. The separate Sunrise and Orbit experiment demonstrates Linux-provided action labels.
 
 The calculator guest runs in 2 GiB with two virtual CPUs. The ISO, package tar and trusted helper tar are attached read-only in that order as vda, vdb and vdc. The host uses a fixed local login to start the helper before starting the Mac. The helper installs packages into RAM, drops privileges and starts a headless compositor with Xwayland disabled. The GTK button style and initial visibility of the application menu are set through configuration. No galculator code changes are required.
 
@@ -56,7 +56,7 @@ The host starts an approved QEMU argument vector independently of the Mac. The e
 
 The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer bytes with a status and count in D0 and up to 12 reply bytes in D1–D3. T requests a fresh single-use session and X retires it. Nonblocking I/O keeps the emulation thread out of the supervisor's wait loop. The guest handles partial writes and does its own QuickDraw repaint. Reset invalidates an open connection. There is no coordinated snapshot support. Avoid suspend, restore and live media changes.
 
-Each mode gets one guest executable, a distinct Linux boot and a separate protocol. Never feed an interactive shell into the graphics decoder. The scene experiment runs a custom Go application as Linux init. It owns the image, revision, undo and invert state, and a small list of named actions. Mac OS 9 owns native windows, menu tracking, keyboard shortcuts and selection. A bounded parser rejects unknown action IDs, ambiguous labels, duplicate actions and inconsistent revisions before replacing a backing image. Linux and Mac both retain one drawing per window. While a frame is in flight, further edits wait for completion or are ignored. The raw protocol prioritizes inspectability over streaming performance.
+Each mode gets one guest executable, a distinct Linux boot and a separate protocol. Never feed an interactive shell into the graphics decoder. The scene experiment runs a custom Go application as Linux init. It owns the image, revision, undo and invert state, and a small list of named actions. Mac OS 9 owns native windows, menu tracking, keyboard shortcuts and selection. A bounded parser rejects unknown action IDs, invalid label characters, duplicate actions and inconsistent revisions before replacing a backing image. Linux and Mac both retain one drawing per window. While a frame is in flight, further edits wait for completion or are ignored. The raw protocol prioritizes inspectability over streaming performance.
 
 ## Next architectural decisions
 
