@@ -7694,7 +7694,7 @@ extern "C" uint64_t ns_s1_jit_sites_refused __attribute__((weak));
 extern "C" uint64_t ns_s1_jit_chain_suppressed __attribute__((weak));
 enum { NS_S1_VERIFY_MS = 2000 };
 static struct {
-	uint64_t verifies, not_ready, first_pass_ms, last_ms, polls;
+	uint64_t verifies, not_ready, first_pass_ms, last_ms, polls, foreign_deferred;
 	s1::VerifyReport first, last;
 	uint32_t f20[3], f20_now[3], f20_bad[3];
 	int f20_have;
@@ -7826,19 +7826,36 @@ static s1::VerifyReport ns_s1_verify_range(const s1::LowMapProbe &p, uint32_t li
 	}
 	return r;
 }
-static void ns_s1_verify_now(bool at_exit)
+static void ns_s1_verify_now(bool at_exit, uint64_t now)
 {
-	if (!PagedMmuEnabled() || pml_live_get_sdr1() == 0) { ++s_s1.not_ready; return; }
 	paged_mmu_arch_state_t st;
-	if (!pml_live_try_arch_state(&st) || st.sdr1 == 0) { ++s_s1.not_ready; return; }
+	const bool ready = PagedMmuEnabled() && pml_live_get_sdr1() != 0 &&
+	                   pml_live_try_arch_state(&st) && st.sdr1 != 0;
+	/* The static alias belongs to Mac OS. A FlatPageList descriptor may
+	 * index the kernel HTAB, while both the live HTAB and the SR/BATs now
+	 * belong to another supervisor. Leave the deadline due so the first
+	 * kernel poll rechecks both sources. Do not count a deferral as a pass. */
+	if (ready && !ns_nk_identity_kernel_context(st.sdr1)) {
+		++s_s1.foreign_deferred;
+		if (s_s1.foreign_deferred <= 4 || at_exit)
+			fprintf(stderr, "[S1-LOWMEM] VERIFY deferred live_sdr1=%08x kernel_sdr1=%08x "
+			        "at_exit=%u count=%llu\n", st.sdr1, ns_nk_kdp_identity_state().kernel_sdr1,
+			        unsigned(at_exit), (unsigned long long)s_s1.foreign_deferred);
+		if (at_exit)
+			s_s1.last.result = s1::VERIFY_NOT_READY;
+		return;
+	}
+	if (!at_exit)
+		s_s1.last_ms = now ? now : 1;
+	if (!ready) { ++s_s1.not_ready; return; }
 	s1::LowMapProbe probe = { ns_s1_pl_cb, ns_s1_xl_cb, &st };
 	const s1::VerifyReport r = ns_s1_verify_range(probe, ns_xlate_static_low_end);
 	++s_s1.verifies;
 	s_s1.last = r;
 	if (r.result == s1::VERIFY_NOT_READY) { ++s_s1.not_ready; return; }
 	if (s1::verify_fail_stops(r.result)) {
-		fprintf(stderr, "[S1-LOWMEM] VERIFY %s page=%08x frame=%08x src=%d after %u pages\n",
-		        s1::verify_name(r.result), r.bad_page, r.bad_frame, r.bad_src, r.pages);
+		fprintf(stderr, "[S1-LOWMEM] VERIFY %s page=%08x frame=%08x src=%d after %u pages sdr1=%08x\n",
+		        s1::verify_name(r.result), r.bad_page, r.bad_frame, r.bad_src, r.pages, st.sdr1);
 		if (at_exit)
 			return;   /* reported by the exit report; never abort from an exit handler */
 		ns_s1_fail_stop("low-map-moved");
@@ -7914,8 +7931,7 @@ extern "C" void ns_s1_periodic(void)
 	const uint64_t now = ns_dsi_band_now_ms();
 	if (s_s1.last_ms && now - s_s1.last_ms < NS_S1_VERIFY_MS)
 		return;
-	s_s1.last_ms = now ? now : 1;
-	ns_s1_verify_now(false);
+	ns_s1_verify_now(false, now);
 }
 /* The 0x284c fetch witness (XLM_EXEC_RETURN_OPCODE), from the F-line bridge's
  * authenticated M68K_EXEC_RETURN arm (sheepshaver_glue.cpp try_fline_emulop_bridge). */
@@ -7958,7 +7974,7 @@ static void ns_s1_report(void)
 	 * NATMEM+0xf20 after release, which turned an authentic shutdown into exit 139. */
 	const bool mem_gone = ns_m18_guest_mem_is_gone();
 	if (ns_s1_low_armed && !mem_gone)
-		ns_s1_verify_now(true);
+		ns_s1_verify_now(true, 0);
 	fprintf(stderr, "[S1-LOWMEM] REPORT activation{active=%d t_ms=%llu tries=%llu heavy_resume_calls=%llu requested=%d}\n",
 	        ns_s1_low_armed ? 1 : 0, (unsigned long long)s_s1_active_ms, (unsigned long long)s_s1_act_tries,
 	        (unsigned long long)s_s1_resume_calls, ns_s1_requested ? 1 : 0);

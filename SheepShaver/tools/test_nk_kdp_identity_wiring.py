@@ -46,6 +46,21 @@ class NkKdpIdentityWiring(unittest.TestCase):
         self.assertIn(second, text)
         self.assertLess(text.index(first), text.index(second), f"{first!r} must precede {second!r}")
 
+    def test_low_alias_verification_waits_for_kernel_without_consuming_deadline(self):
+        periodic = body(EXECUTE, "void ns_s1_periodic(void)")
+        self.assertNotIn("s_s1.last_ms =", periodic)
+        self.assertIn("ns_s1_verify_now(false, now)", periodic)
+        verify = body(EXECUTE, "static void ns_s1_verify_now(")
+        guard = verify.index("if (ready && !ns_nk_identity_kernel_context(st.sdr1))")
+        retry = verify.index("return;", guard)
+        deadline = verify.index("s_s1.last_ms =")
+        check = verify.index("ns_s1_verify_range(")
+        stop = verify.index('ns_s1_fail_stop("low-map-moved")')
+        self.assertLess(retry, deadline)
+        self.assertLess(deadline, check)
+        self.assertLess(check, stop)
+        self.assertIn("s1::VERIFY_NOT_READY", verify[guard:retry])
+
     def test_hle_flat_page_list_refuses_foreign_context(self):
         for sig, use in (
             ("static guest_tlb_page_list_status_t ns_xlate_page_list_cb(", "return ns_xlate_page_list_decode(sdr1,"),
@@ -71,9 +86,10 @@ class NkKdpIdentityWiring(unittest.TestCase):
 
     def test_s1_low_raw_fetch_has_no_discarded_host_read(self):
         cpu = (SRC / "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp").read_text()
-        guard = ("if (__builtin_expect(ns_s1_low_armed != 0, 0) && (uint32)pc() < s1::LOW_END)\n"
-                 "\t\t\t\topcode = ns_s1_fetch_word((uint32)pc(), (uint32)regs().msr);\n"
-                 "\t\t\telse\n\t\t\t\topcode = vm_read_memory_4(pc());")
+        guard = ("const uint32 raw_fetch_ea = (uint32)pc() ^ le_fetch_xor;\n"
+                 "\t\t\tif (__builtin_expect(ns_s1_low_armed != 0, 0) && raw_fetch_ea < s1::LOW_END)\n"
+                 "\t\t\t\topcode = ns_s1_fetch_word(raw_fetch_ea, (uint32)regs().msr);\n"
+                 "\t\t\telse\n\t\t\t\topcode = vm_read_memory_4(raw_fetch_ea);")
         self.assertIn(guard, cpu)
 
     def test_wp3_seals_are_kernel_context_only(self):

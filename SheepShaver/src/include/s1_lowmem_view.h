@@ -108,8 +108,9 @@ inline uint32_t alias_pa(uint32_t ea)
  * frame on every lane, and the host-thread writers cannot use the CPU-thread
  * TLB.  WHY (plain): the timer thread and the CPU must bump the same Ticks.
  * Returns true when the CPU's frame `pa` for logical `ea` is the static view's
- * frame.  False means the two disagree; the caller must activate the alias (the
- * first shifted access) or fail-stop.  NOT established here: anything about the
+ * frame. A mismatch requires activation or a fail-stop in the kernel context.
+ * Only interpreter data may use a distinct foreign LE frame, after a fresh
+ * permission and host-pointer check in guest_xlate_foreign_low_matches.  NOT established here: anything about the
  * tail [SHIFT_END, LOW_END) once the alias is active -- its host side is a
  * private block with no physical frame, so CPU frames there are accepted and a
  * host tail access fail-stops instead (vm.hpp). */

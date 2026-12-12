@@ -280,6 +280,13 @@ int main()
 			return guest_xlate_foreign_low_matches(cpu.pc, 4, 4, true, kMsrDr, pa, host);
 		};
 		CHECK(matches());
+		CHECK(guest_xlate_data(4, 4, false, kMsrDr, &host, &pa, &bits) == GUEST_XLATE_OK);
+		CHECK(guest_xlate_foreign_low_matches(cpu.pc, 4, 4, false, kMsrDr, pa, host));
+		CHECK(!guest_xlate_foreign_low_matches(cpu.pc, 4, 4, false, kMsrDr, pa, ram + 0x4004));
+		CHECK(!guest_xlate_foreign_low_matches(cpu.pc + 4, 4, 4, false, kMsrDr, pa, host));
+		cpu.owner_cookie = 0;
+		CHECK(!matches());
+		cpu.owner_cookie = 1;
 		cpu.state.msr &= ~1u;
 		CHECK(!matches());
 		cpu.state.msr |= 1u;
