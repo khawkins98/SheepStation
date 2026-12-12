@@ -1,9 +1,13 @@
+#ifdef NDEBUG
+#error "The bridge fixture requires active assertions"
+#endif
 #include <initializer_list>
 #include "../../src/include/unclassic_bridge.h"
 #include <cassert>
 #include <cstdio>
 
 int main() {
+    alarm(10);
     uint32_t regs[4] = {23, 24, 25, 26};
     UnclassicBridge b;
     auto read = [&]() {
