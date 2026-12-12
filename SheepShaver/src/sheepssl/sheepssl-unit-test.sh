@@ -335,14 +335,14 @@ html-noscript-not-reset-at-body|s/if (name == "body") noscript_ = 0;//
 html-convertible-ignored|s/if (rank == 0 \&\& opts_.images_convertible) convertible_image/if (false) convertible_image/
 html-convertible-always|s/if (rank == 0 \&\& opts_.images_convertible) convertible_image/if (rank == 0) convertible_image/
 html-convertible-beats-classic|s/if (rank == 0 \&\& opts_.images_convertible) convertible_image/if (opts_.images_convertible) convertible_image/
-html-convertible-known-ext-ignored|s/if (in_list(ext, kKnown)) return false;//
+html-convertible-known-ext-ignored|s/if (in_list(ext, kKnown)) return false;/(void)kKnown;/
 html-convertible-query-ignored|s/if (query.find(m) != std::string::npos) return true;/if (query.find(m) != std::string::npos) return false;/
 html-convertible-svg-path|s/    if (path.find("\/svg\/") != std::string::npos) return false;//
-html-convertible-srcset-before-src|s/std::string u = widths ? html_pick_convertible(set, opts_.max_image_width) : std::string();/std::string u = html_pick_convertible(set, opts_.max_image_width);/
-html-convertible-src-ignored|s/if (u.empty() \&\& html_image_convertible(trim(src))) u = trim(src);//
+html-convertible-srcset-before-src|s/std::string u = widths ? html_pick_convertible/std::string u = widths || true ? html_pick_convertible/
+html-convertible-src-ignored|s/if (u.empty() \&\& html_image_convertible(trim(src))) u = trim(src);/(void)src;/
 html-convertible-sources-ignored|s/            u = html_pick_convertible(ss, opts_.max_image_width, typed);/            (void)ss;/
 html-convertible-source-type-ignored|s/if (!typed \&\& !type.empty()) continue;//
-html-convertible-any-format-ignored|s/!(any_format \&\& html_image_rank(c.url) > 0)/!(false)/
+html-convertible-any-format-ignored|s/!(any_format \&\& html_image_rank(c.url) > 0)/!(any_format \&\& false)/
 html-convertible-width-cap-ignored|s/if (w <= max_width \&\& (!best || w > best_w))/if (!best || w > best_w)/
 html-convertible-widest|s/if (!narrow || w < narrow_w)/if (!narrow || w > narrow_w)/
 EOF
@@ -488,24 +488,24 @@ img_mutants() { # reads name|file|expr lines on stdin
 
 img_mutants <<'EOF'
 img-webp-riff-size-ignored|sheepssl_image.cpp|s/    if (riff_end > b.size()) {/    if (false) {/
-img-webp-first-chunk-any|sheepssl_image.cpp|s/if (first \&\& tag != "VP8 "/if (false \&\& tag != "VP8 "/
+img-webp-first-chunk-any|sheepssl_image.cpp|s/if (first \&\& tag != "VP8 "/if (first \&\& false \&\& tag != "VP8 "/
 img-webp-chunk-overrun|sheepssl_image.cpp|s/        if (end > riff_end) {/        if (end > riff_end + 1000000) {/
 img-webp-padding-ignored|sheepssl_image.cpp|s/ + size + (size \& 1);/ + size;/
 img-webp-partial-chunk-header|sheepssl_image.cpp|s/if (riff_end - p < 8) {/if (riff_end < p) {/
-img-avif-brand-ignored|sheepssl_image.cpp|s/            if (!brand) {/            if (false) {/
+img-avif-brand-ignored|sheepssl_image.cpp|s/            if (!brand) {/            if (!brand \&\& false) {/
 img-avif-minor-version-brand|sheepssl_image.cpp|s/if (q == p + header + 4) continue;//
 img-avif-box-overrun|sheepssl_image.cpp|s/        if (size > b.size() - p) {/        if (false) {/
 img-avif-largesize-ignored|sheepssl_image.cpp|s/size = be(b, p + 8, 8);/size = 16;/
-img-avif-no-image-box-ok|sheepssl_image.cpp|s/    if (!image_box) {/    if (false) {/
+img-avif-no-image-box-ok|sheepssl_image.cpp|s/    if (!image_box) {/    if (!image_box \&\& false) {/
 img-avif-ftyp-anywhere|sheepssl_image.cpp|s/if (type != "ftyp" || size < header + 8) {/if (size < header + 8) {/
 img-side-cap-ignored|sheepssl_image.cpp|s/if (w > kImageSideMax || h > kImageSideMax) {/if (false) {/
 img-pixel-cap-ignored|sheepssl_image.cpp|s/    if (w \* h > kImagePixelsMax) {/    if (false) {/
 img-width-cap-ignored|sheepssl_image.cpp|s/    if (sw > max_width) {/    if (false) {/
 img-out-pixels-ignored|sheepssl_image.cpp|s/if (sw \* sh > double(kImageOutPixelsMax)) {/if (false) {/
 img-out-pixels-row-kept|sheepssl_image.cpp|s/ \&\& th > 1) --th;/ \&\& false) --th;/
-img-charge-input-free|sheepssl_image.cpp|s/return size_t(w \* h \* 4 + /return size_t(/
+img-charge-input-free|sheepssl_image.cpp|s/return size_t(w \* h \* 4 + /return size_t(0 * w * h + /
 img-gate-oversize-waits|sheepssl_image.cpp|s/    if (n > max_) return false;//
-img-gate-no-wait|sheepssl_image.cpp|s/std::chrono::milliseconds(wait_ms)/std::chrono::milliseconds(0)/
+img-gate-no-wait|sheepssl_image.cpp|s/std::chrono::milliseconds(wait_ms)/std::chrono::milliseconds(wait_ms * 0)/
 img-gate-no-notify|sheepssl_image.cpp|s/    cv_.notify_all();//
 img-gate-release-wraps|sheepssl_image.cpp|s/used_ = n > used_ ? 0 : used_ - n;/used_ -= n;/
 img-format-avif-unknown|sheepssl_image.cpp|s/if (media == "image\/avif") return ImageFormat::avif;//
@@ -518,7 +518,8 @@ img-size-refusal-ignored|sheepssl_image.cpp|s/if (!image_target_size(uint64_t(w)
 img-body-cap-ignored|sheepssl_image.cpp|s/    if (body.size() > kImageBodyMax) {/    if (false) {/
 img-gate-skipped|sheepssl_image.cpp|s/if (gate \&\& !gate->acquire(charge, kImageDecodeWaitMs)) {/if (false) {/
 img-gate-not-released|sheepssl_image.cpp|s/    if (gate) gate->release(charge);//
-img-alpha-scan-ignored|sheepssl_image.cpp|s/if (px\[y \* stride + x \* 4 + 3\] != 0xFF) {/if (false) {/
+img-alpha-scan-ignored|sheepssl_image.cpp|s/if (px\[y \* stride + x \* 4 + 3\] != 0xFF) {/if (px[y * stride + x * 4 + 3] != 0xFF \&\& false) {/
+img-png-not-matted|sheepssl_image.cpp|s/d\[k\] = uint8_t(std::min(255, s\[k\] + 255 - s\[3\]));/d[k] = s[k];/
 img-alpha-flag-trusted|sheepssl_image.cpp|s/    bool alpha = false;/    bool alpha = true;/
 img-orientation-ignored|sheepssl_image.cpp|s/if (orient >= 5 \&\& orient <= 8) std::swap(w, h);//
 img-thumbnail-untransformed|sheepssl_image.cpp|s/const void \*tv\[\] = {kCFBooleanTrue, max_n.ref, kCFBooleanTrue,/const void *tv[] = {kCFBooleanTrue, max_n.ref, kCFBooleanFalse,/

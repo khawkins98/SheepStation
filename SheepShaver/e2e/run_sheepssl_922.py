@@ -229,14 +229,16 @@ def plan_arms(bridge: str, public: str, simplify: str = "default") -> list[tuple
             ("wronghost", "local", True),
             ("untrusted", "local", True)]
     if simplify in ("default", "on"):
-        arms += [("simplified", "local", True), ("view-original", "local", True)]
+        # images (#47 slice 5: WebP/AVIF conversion rides on the simplifier's switch) runs
+        # BEFORE simplified: every arm on the ok host shares the token segment and a scorer's
+        # window has no end, so view-original must be the last arm that touches that host (an
+        # images page rewritten after it reads as "View original simplified anyway"; measured
+        # live sheepssl-922-20261212-021618).
+        arms += [("images", "local", True), ("simplified", "local", True), ("view-original", "local", True)]
     else:
         arms += [("unsimplified", "local", True)]
     if public == "on":
         arms += [(name, "public", False) for name in PUBLIC]
-    # #47 slice 5: WebP/AVIF conversion rides on the simplifier's switch.
-    if simplify != "off":
-        arms += [("images", "local", True)]
     return arms
 
 
@@ -828,10 +830,13 @@ def count_image_pixels(crop: Path) -> dict:
     """Pixels of each fixture image's colour in the page window's crop."""
     counts = {name: 0 for name in fx.IMAGES}
     with Image.open(crop) as im:
-        for p in im.convert("RGB").getdata():
-            for name, (_size, colour, _alpha) in fx.IMAGES.items():
-                if _is_colour(p, colour):
-                    counts[name] += 1
+        rgb = im.convert("RGB")
+        data = rgb.tobytes()
+    for i in range(0, len(data), 3):
+        p = data[i:i + 3]
+        for name, (_size, colour, _alpha) in fx.IMAGES.items():
+            if _is_colour(p, colour):
+                counts[name] += 1
     return counts
 
 

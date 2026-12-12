@@ -152,6 +152,10 @@ static void test_container()
     CHECK(image_container_ok(box("ftyp", std::string("mif1") + be32s(0) + "avis") + box("moov", ""),
                              ImageFormat::avif, why));
     CHECK(!image_container_ok(box("meta", "") + ftyp, ImageFormat::avif, why) && why == "not-avif");
+    // the first box must be ftyp, even one whose payload looks like brands
+    CHECK(!image_container_ok(box("meta", std::string("avif") + be32s(0) + "avif") + box("mdat", ""),
+                              ImageFormat::avif, why) &&
+          why == "not-avif");
     CHECK(!image_container_ok(ftyp + box("meta", "") + be32s(4) + "mdat", ImageFormat::avif, why) &&
           why == "bad-box");
     // 64-bit size, and size 0 (to the end)
@@ -176,6 +180,9 @@ static void test_target_size()
     CHECK(image_target_size(1, 16384, 800, tw, th, why) && tw == 1 && th == 16384);
     CHECK(image_target_size(16384, 1, 800, tw, th, why) && tw == 800 && th == 1);
     CHECK(image_target_size(1001, 3, 800, tw, th, why) && tw == 800 && th == 2);
+    // floor(width) x round(height) can pass the pixel cap by part of a row: one row less.
+    CHECK(image_target_size(155, 13417, 800, tw, th, why) && tw == 152 && th == 13157);
+    CHECK(uint64_t(tw) * th <= kImageOutPixelsMax);
     CHECK(image_target_size(4096, 4096, 800, tw, th, why) && tw == 800 && th == 800);
     CHECK(!image_target_size(4097, 4096, 800, tw, th, why) && why == "too-many-pixels");
     CHECK(!image_target_size(16385, 1, 800, tw, th, why) && why == "too-large-side");
@@ -351,6 +358,31 @@ static std::string head_of(const std::string &resp) { return resp.substr(0, resp
 
 static const uint8_t *px(const Decoded &d, unsigned x, unsigned y) { return &d.rgba[(size_t(y) * d.w + x) * 4]; }
 
+// The straight (unpremultiplied) RGB a decoder that ignores alpha would show
+// at (x, y), as 0xRRGGBB: the PNG's own channel values, read without alpha.
+static uint32_t png_rgb_at(const std::string &b, unsigned x, unsigned y)
+{
+    CFDataRef data = CFDataCreate(nullptr, reinterpret_cast<const UInt8 *>(b.data()), CFIndex(b.size()));
+    CGImageSourceRef src = CGImageSourceCreateWithData(data, nullptr);
+    CFRelease(data);
+    CGImageRef img = src ? CGImageSourceCreateImageAtIndex(src, 0, nullptr) : nullptr;
+    if (src) CFRelease(src);
+    if (!img) return 0x1000000u;
+    const unsigned w = unsigned(CGImageGetWidth(img)), h = unsigned(CGImageGetHeight(img));
+    CGDataProviderRef prov = CGImageGetDataProvider(img);
+    CFDataRef raw = CGDataProviderCopyData(prov);
+    uint32_t v = 0x1000000u;
+    if (raw && CGImageGetBitsPerPixel(img) == 32 && x < w && y < h) {
+        const UInt8 *p = CFDataGetBytePtr(raw) + y * CGImageGetBytesPerRow(img) + x * 4;
+        const CGImageAlphaInfo ai = CGImageGetAlphaInfo(img);
+        const int off = (ai == kCGImageAlphaFirst || ai == kCGImageAlphaPremultipliedFirst) ? 1 : 0;
+        v = uint32_t(p[off]) << 16 | uint32_t(p[off + 1]) << 8 | p[off + 2];
+    }
+    if (raw) CFRelease(raw);
+    CGImageRelease(img);
+    return v;
+}
+
 static bool convert(const char *file, ImageFormat f, ImageConversion &c, std::string &why, DecodeGate *g = nullptr)
 {
     return image_convert(load(file), f, 800, g, c, why);
@@ -381,6 +413,10 @@ static void test_convert()
     CHECK(c.body.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0);
     CHECK(decode(c.body, d) && d.type == "public.png" && d.w == 300 && d.h == 200);
     CHECK(px(d, 20, 100)[3] == 0 && px(d, 280, 100)[3] == 255);
+    // ... and its colour channels are white there, for Navigator 4, which
+    // ignores PNG alpha (straight, not premultiplied, values in the file).
+    CHECK(png_rgb_at(c.body, 20, 100) == 0xFFFFFFu);
+    CHECK(png_rgb_at(c.body, 280, 100) != 0xFFFFFFu);
     // An alpha channel that is opaque everywhere: JPEG.
     CHECK(convert("opaque-alpha-flag-200x100.webp", ImageFormat::webp, c, why));
     CHECK(c.content_type == "image/jpeg" && !c.alpha && c.out_w == 200 && c.out_h == 100);

@@ -327,7 +327,32 @@ bool render(CGImageSourceRef src, unsigned tw, unsigned th, ImageConversion &out
                 alpha = true;
                 break;
             }
-    CF<CGImageRef> flat(CGBitmapContextCreateImage(ctx.ref));
+    // A PNG keeps its alpha channel, but its colour channels are matted onto
+    // white: Navigator 4.77 ignores PNG alpha and draws the colour channels
+    // as they are, so a transparent pixel left at (0,0,0) shows black (measured
+    // live, sheepssl-922-20261212-021618). With the matte it shows white, the
+    // background of nearly every page, while IE 5, which applies alpha, still
+    // composites the opaque and fully transparent pixels exactly (a
+    // half-transparent edge pixel is lightened, a faint halo on dark pages).
+    // Premultiplied p = c*a/255, so c*a/255 + 255*(1 - a/255) = p + 255 - a.
+    std::vector<uint8_t> matte;
+    if (alpha) {
+        matte.resize(size_t(tw) * th * 4);
+        for (unsigned y = 0; y < th; ++y)
+            for (unsigned x = 0; x < tw; ++x) {
+                const uint8_t *s = px + y * stride + x * 4;
+                uint8_t *d = &matte[(size_t(y) * tw + x) * 4];
+                for (int k = 0; k < 3; ++k) d[k] = uint8_t(std::min(255, s[k] + 255 - s[3]));
+                d[3] = s[3];
+            }
+    }
+    CF<CGDataProviderRef> prov(alpha ? CGDataProviderCreateWithData(nullptr, matte.data(), matte.size(), nullptr)
+                                     : nullptr);
+    CF<CGImageRef> flat(alpha ? (prov ? CGImageCreate(tw, th, 8, 32, size_t(tw) * 4, cs.ref,
+                                                      kCGImageAlphaLast | kCGBitmapByteOrder32Big, prov.ref,
+                                                      nullptr, false, kCGRenderingIntentDefault)
+                                      : nullptr)
+                              : CGBitmapContextCreateImage(ctx.ref));
     CF<CFMutableDataRef> data(CFDataCreateMutable(nullptr, 0));
     if (!flat || !data) {
         why = "encode";

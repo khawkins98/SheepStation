@@ -910,7 +910,11 @@ def test_images_arm_needs_conversion_and_drawn_pixels():
 
 
 def test_images_arm_planned_with_the_simplifier_only():
-    assert ("images", "local", True) in lane.plan_arms("on", "off", "on")
+    for simplify in ("on", "default"):
+        names = [n for n, _s, _r in lane.plan_arms("on", "off", simplify)]
+        assert ("images", "local", True) in lane.plan_arms("on", "off", simplify)
+        # view-original stays the last arm on the ok host (its scoring window has no end)
+        assert names.index("images") < names.index("simplified") < names.index("view-original")
     assert "images" not in {n for n, _s, _r in lane.plan_arms("on", "off", "off")}
     assert "images" not in {n for n, _s, _r in lane.plan_arms("off", "off", "on")}
     want = lane.images_expectation(1.0)

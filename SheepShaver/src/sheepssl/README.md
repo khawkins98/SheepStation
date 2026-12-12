@@ -139,7 +139,8 @@ Wikipedia-shaped one copies only the markup structure.
 **WebP/AVIF images (with the simplifier).** `sheepssl_image.cpp` is a third body transform,
 registered by `bridge_transforms()` only when the simplifier is on and ImageIO decodes both WebP
 and AVIF (every supported macOS). It converts `image/webp` and `image/avif` responses to JPEG, or
-PNG when the picture has real transparency, at most 800 px wide and 2,000,000 pixels, frame 0 of
+PNG when the picture has real transparency (matted onto white in its colour channels, since
+Navigator 4.77 ignores PNG alpha), at most 800 px wide and 2,000,000 pixels, frame 0 of
 an animation; the simplifier then keeps a WebP/AVIF-only `<img>` instead of its alt text
 (`SimplifyOptions::images_convertible`). Decoding untrusted images is attack surface, so before
 ImageIO sees a pixel the body must be a complete WebP/AVIF container, ImageIO's sniffed type must
