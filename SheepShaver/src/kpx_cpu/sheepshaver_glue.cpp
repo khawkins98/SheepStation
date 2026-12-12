@@ -15344,8 +15344,15 @@ static bool sc_sprg3_gate(void)
 	}
 	/* Check the stub's LR against the ROM template the NK installs from (see
 	 * sc_sprg3_route.h). Mismatch refuses the route for every call (counted below). */
+	unsigned bad_word = 0;
+	uint32_t bad_value = 0;
 	const ns_sc_sprg3::StubCheck sc = ns_sc_sprg3::verify_stub(
-		ROMBase + ns_sc_sprg3::kStubTemplateRomOffset, ns_sc_rom_read32, NULL);
+		ROMBase + ns_sc_sprg3::kStubTemplateRomOffset, ns_sc_rom_read32, NULL,
+		&bad_word, &bad_value);
+	if (sc == ns_sc_sprg3::StubCheck::Mismatch)
+		fprintf(stderr, "[EXC-SC-SPRG3] stub template mismatch at word %u (vector offset "
+		        "%03x): read %08x; every NK sc falls back to KDP+0x390 (stub-mismatch)\n",
+		        bad_word, 0xc00u + 4u * bad_word, bad_value);
 	s_sc_sprg3_stub = (int)sc;
 	/* lr_source: rom-template is the only stock-boot pass. An unreadable template is
 	 * expected only on the opcode harness (no ROM mapped) and says derived-harness there;

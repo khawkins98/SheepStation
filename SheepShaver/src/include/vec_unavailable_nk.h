@@ -83,6 +83,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "exc_core.h"
+#include "ppc_encode.h"   /* handler prefixes assembled from mnemonics */
 
 namespace ns_vec_gate {
 
@@ -146,15 +147,16 @@ static const unsigned kPrefixWords = 7;
 /* ROM 0x50314240: shared F00/F20 entry. mtlr r1; mfsprg0 r1; stw r8,-0x280(r1);
  * stw r13,-0x284(r1); mflr r8; mfcr r13; cmpwi r8,0xf20 (-> 0x50314180). */
 static const uint32_t kSharedEntryPrefix[kPrefixWords] = {
-	0x7c2803a6u, 0x7c3042a6u, 0x9101fd80u, 0x91a1fd7cu,
-	0x7d0802a6u, 0x7da00026u, 0x2c080f20u
+	ppc_encode::mtlr(1), ppc_encode::mfsprg(1, 0), ppc_encode::stw(8, -0x280, 1),
+	ppc_encode::stw(13, -0x284, 1), ppc_encode::mflr(8), ppc_encode::mfcr(13),
+	ppc_encode::cmpwi(0, 8, 0xf20)
 };
 /* ROM 0x50314bc0: the boot-time availability-probe handler NK init installs in
  * [KDP+0x39c] around the lvewx probe at 0x503113dc. mfsrr1 r1; oris r1,r1,0x200;
  * mtsrr1 r1; mfsprg2 r1; mtlr r1; mfsprg1 r1; rfi. It consumes SPRG1/SPRG2 only. */
 static const uint32_t kProbeEntryPrefix[kPrefixWords] = {
-	0x7c3b02a6u, 0x64210200u, 0x7c3b03a6u, 0x7c3242a6u,
-	0x7c2803a6u, 0x7c3142a6u, 0x4c000064u
+	ppc_encode::mfsrr1(1), ppc_encode::oris(1, 1, 0x200), ppc_encode::mtsrr1(1),
+	ppc_encode::mfsprg(1, 2), ppc_encode::mtlr(1), ppc_encode::mfsprg(1, 1), ppc_encode::rfi()
 };
 
 /* ROM 0x50313da0: FPUnavailInt. mfsprg0 r1; stw r11,-0x290(r1); stw r6,-0x28c(r1);
@@ -162,8 +164,9 @@ static const uint32_t kProbeEntryPrefix[kPrefixWords] = {
  * word-identical at relocated 0x00f13da0 in the i1608a2-Soff1 exit image, where
  * the System and Alternate tables hold it in slot 8 (MemRetry/idle: 00f272e0). */
 static const uint32_t kFpUnavailPrefix[kPrefixWords] = {
-	0x7c3042a6u, 0x9161fd70u, 0x90c1fd74u, 0x80c1fffcu,
-	0x81660e88u, 0x396b0001u, 0x91660e88u
+	ppc_encode::mfsprg(1, 0), ppc_encode::stw(11, -0x290, 1), ppc_encode::stw(6, -0x28c, 1),
+	ppc_encode::lwz(6, -4, 1), ppc_encode::lwz(11, 0xe88, 6), ppc_encode::addi(11, 11, 1),
+	ppc_encode::stw(11, 0xe88, 6)
 };
 
 enum class Outcome {

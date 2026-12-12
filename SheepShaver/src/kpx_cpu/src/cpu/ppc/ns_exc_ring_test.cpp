@@ -239,16 +239,22 @@ static void test_sc_sprg3_resolve()
 	FakeMem rom = {};
 	rom.base = 0x50300c00u;
 	rom.words[0] = kStubBranchPlus8;
-	rom.words[1] = 0x48000028u;
+	rom.words[1] = ppc_encode::b(0x28);
 	for (unsigned i = 0; i < 7; i++) rom.words[2 + i] = kStubBody[i];
 	CHECK(verify_stub(0x50300c00u, fake_read, &rom) == StubCheck::Verified);
 	CHECK(verify_stub(0x50300c00u, nullptr, &rom) == StubCheck::Unreadable);
 	CHECK(verify_stub(0x60000000u, fake_read, &rom) == StubCheck::Unreadable);
-	rom.words[6] = 0x80210020u;   /* lwz r1,0x20(r1): the 0x800 stub's slot, not sc's */
-	CHECK(verify_stub(0x50300c00u, fake_read, &rom) == StubCheck::Mismatch);
+	unsigned bad = 99;
+	uint32_t got = 0;
+	rom.words[6] = ppc_encode::lwz(1, 0x20, 1);   /* the 0x800 stub's slot, not sc's */
+	CHECK(verify_stub(0x50300c00u, fake_read, &rom, &bad, &got) == StubCheck::Mismatch);
+	CHECK(bad == 6 && got == ppc_encode::lwz(1, 0x20, 1));
 	rom.words[6] = kStubBody[4];
-	rom.words[1] = 0x48000029u;   /* bl: not a plain branch */
-	CHECK(verify_stub(0x50300c00u, fake_read, &rom) == StubCheck::Mismatch);
+	rom.words[1] = ppc_encode::b(0x28) | 1u;     /* bl: not a plain branch */
+	CHECK(verify_stub(0x50300c00u, fake_read, &rom, &bad) == StubCheck::Mismatch && bad == 1);
+	rom.words[1] = ppc_encode::b(0x28);
+	rom.words[0] = ppc_encode::b(0x10);
+	CHECK(verify_stub(0x50300c00u, fake_read, &rom, &bad) == StubCheck::Mismatch && bad == 0);
 }
 
 static void test_ostype()

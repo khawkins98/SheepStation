@@ -73,6 +73,7 @@
 #define NS_SC_SPRG3_ROUTE_H
 
 #include <stdint.h>
+#include "ppc_encode.h"
 
 namespace ns_sc_sprg3 {
 
@@ -138,31 +139,40 @@ inline Result resolve(uint32_t msr, uint32_t sprg3, Read32 rd, void *ctx)
  * differs by ROM), then the seven-word stub. Encoded here from the mnemonics. */
 static const uint32_t kStubTemplateRomOffset = 0x00300c00u;
 static const unsigned kStubWords = 9;
-static const uint32_t kStubBranchPlus8 = 0x48000008u;   /* b .+8 */
+/* Assembled from mnemonics (ppc_encode.h); see CONTRIBUTING.md "Public safety". */
+static const uint32_t kStubBranchPlus8 = ppc_encode::b(8);   /* b .+8 */
 static const uint32_t kStubBody[7] = {
-	0x7c3143a6u,   /* mtsprg1 r1 */
-	0x7c2802a6u,   /* mflr r1 */
-	0x7c3243a6u,   /* mtsprg2 r1 */
-	0x7c3342a6u,   /* mfsprg3 r1 */
-	0x80210030u,   /* lwz r1,0x30(r1) */
-	0x7c2803a6u,   /* mtlr r1 */
-	0x4e800021u,   /* blrl (word 8, at vector offset 0xc20) */
+	ppc_encode::mtsprg(1, 1),                 /* mtsprg1 r1 */
+	ppc_encode::mflr(1),                      /* mflr r1 */
+	ppc_encode::mtsprg(2, 1),                 /* mtsprg2 r1 */
+	ppc_encode::mfsprg(1, 3),                 /* mfsprg3 r1 */
+	ppc_encode::lwz(1, (int32_t)kSlotOffset, 1),   /* lwz r1,0x30(r1) */
+	ppc_encode::mtlr(1),                      /* mtlr r1 */
+	ppc_encode::blrl(),                       /* blrl (word 8, at vector offset 0xc20) */
 };
 enum class StubCheck { Verified, Unreadable, Mismatch };
 
 /* template_base = ROMBase + kStubTemplateRomOffset. Verified means the page matches and
- * kStubReturn is the word after its blrl; Unreadable means there is nothing to check. */
-inline StubCheck verify_stub(uint32_t template_base, Read32 rd, void *ctx)
+ * kStubReturn is the word after its blrl; Unreadable means there is nothing to check.
+ * On Mismatch, *bad_word (if given) is the first differing word index (0..8) and
+ * *bad_value what was read there, for the receipt. */
+inline StubCheck verify_stub(uint32_t template_base, Read32 rd, void *ctx,
+                             unsigned *bad_word = nullptr, uint32_t *bad_value = nullptr)
 {
 	uint32_t w[kStubWords];
 	for (unsigned i = 0; i < kStubWords; i++)
 		if (!rd || !rd(template_base + 4u * i, &w[i], ctx))
 			return StubCheck::Unreadable;
-	if (w[0] != kStubBranchPlus8 || (w[1] & 0xfc000003u) != 0x48000000u)
-		return StubCheck::Mismatch;
-	for (unsigned i = 0; i < 7; i++)
-		if (w[2 + i] != kStubBody[i])
+	for (unsigned i = 0; i < kStubWords; i++) {
+		const bool ok = i == 0 ? w[0] == kStubBranchPlus8
+		              : i == 1 ? ppc_encode::is_plain_b(w[1])
+		              : w[i] == kStubBody[i - 2];
+		if (!ok) {
+			if (bad_word) *bad_word = i;
+			if (bad_value) *bad_value = w[i];
 			return StubCheck::Mismatch;
+		}
+	}
 	/* blrl is word 8 of the page: LR = 0xc00 + 8*4 + 4. */
 	static_assert(0xc00u + 8u * 4u + 4u == kStubReturnValue, "stub LR derivation");
 	return StubCheck::Verified;
