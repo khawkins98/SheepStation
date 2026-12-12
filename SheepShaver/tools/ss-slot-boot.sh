@@ -131,6 +131,12 @@
 #                      finish before escalation (EXIT=137). The
 #                      effective window is max(--grace, NS_SLOT_DUMP_GRACE); breaks
 #                      immediately on process exit so clean boots aren't slowed.
+#   --testbench        Enable [SHEEPSTATION-TESTBENCH] guest-reported verdicts (NS_TESTBENCH=1)
+#                      with a fresh per-run nonce. Maps emulator exit 200..249 + matching
+#                      '[TESTBENCH] rc=N nonce=X' receipt in boot.log to
+#                      'GUEST-VERDICT: PASS|FAIL rc=N' (exit 0/3). Any missing or mismatched
+#                      receipt maps to 'GUEST-VERDICT: UNMEASURED (REFUSE: ...)' (exit 4).
+#   --testbench-nonce NONCE  Implies --testbench with an explicit nonce ([A-Za-z0-9_-]{1,64}).
 #   --require-arming 'NAME;;NAME'  Require exact ARMED owner receipts in this run.
 #                      Missing/unusable receipts forbid success; not observation liveness.
 #   --expect 'P1;;P2'  Boot-log assertions: fixed-string patterns (';;'-separated)
@@ -300,6 +306,8 @@ CLONE_ATA=0
 ATA_CANONICAL_IDENTITY=""
 EXCLUSIVE=0               # --exclusive: acquire the machine-wide lease for this run
 TEST_BOOT=0               # --test-boot: harness launch; defaults host clipboard sharing off (#3741)
+TESTBENCH=0               # --testbench: [SHEEPSTATION-TESTBENCH] guest-reported verdict mode
+TESTBENCH_NONCE=""
 HOST_EXCLUSIVE_STATE="off"  # recorded in lease/launch: off|acquired|inherited|dry-run-not-acquired
 HOST_EXCLUSIVE_HOLDER_PID=""  # background ns_flock.py hold-for-parent pid when acquired
 
@@ -461,6 +469,8 @@ while [[ $# -gt 0 ]]; do
         --clone-ata) CLONE_ATA=1; shift ;;
         --exclusive) EXCLUSIVE=1; shift ;;
         --test-boot) TEST_BOOT=1; shift ;;
+        --testbench) TESTBENCH=1; shift ;;
+        --testbench-nonce) [[ -n "${2:-}" ]] || { echo "ss-slot-boot: --testbench-nonce needs a value" >&2; exit 2; }; TESTBENCH=1; TESTBENCH_NONCE="$2"; shift 2 ;;
         --ata-identity) ATA_CANONICAL_IDENTITY="$2"; shift 2 ;;
         --slot)    WANT_SLOT="$2"; shift 2 ;;
         --binary)  BINARY="$2"; shift 2 ;;
@@ -700,6 +710,22 @@ _resolve_ns_env_var() {  # $1 = VAR name -> ambient-env-seeded, ENV_EXTRA-last-w
 }
 
 ATA_CLONE_SOURCE="$(_resolve_ns_env_var NS_M18_ATA_IMAGE)"
+
+if [[ $TESTBENCH -eq 1 ]]; then
+    if [[ -z "$TESTBENCH_NONCE" ]]; then
+        TESTBENCH_NONCE="$(_resolve_ns_env_var NS_TESTBENCH_NONCE)"
+    fi
+    if [[ -z "$TESTBENCH_NONCE" ]]; then
+        TESTBENCH_NONCE="$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
+    fi
+    [[ "$TESTBENCH_NONCE" =~ ^[A-Za-z0-9_-]{1,64}$ ]] \
+        || die "--testbench-nonce must match [A-Za-z0-9_-]{1,64}: $TESTBENCH_NONCE"
+    ENV_EXTRA+=("NS_TESTBENCH=1" "NS_TESTBENCH_NONCE=$TESTBENCH_NONCE")
+    dedupe_env_last_wins ENV_EXTRA
+elif [[ "$(_resolve_ns_env_var NS_TESTBENCH)" == "1" ]]; then
+    TESTBENCH=1
+    TESTBENCH_NONCE="$(_resolve_ns_env_var NS_TESTBENCH_NONCE)"
+fi
 
 # Validate caller env tokens early (K=V form).
 # --env is SPACE-separated (parsed via `read -a` above). A ';'-joined string is a
@@ -1981,6 +2007,7 @@ fi
     echo "binary=$BINARY"
     echo "prefs=$PREFS"
     echo "test_boot=$TEST_BOOT"
+    [[ $TESTBENCH -eq 0 ]] || echo "testbench_nonce=${TESTBENCH_NONCE:-}"
     echo "ata_clone_source=${ATA_CLONE_SOURCE:-}"
     echo "ata_clone_path=${ATA_CLONE_PATH:-}"
     echo "ata_clone_method=${ATA_CLONE_METHOD:-}"
@@ -2727,7 +2754,7 @@ classify_crash_reports() {
 CRASH_WAIT=0
 CRASH_ABNORMAL=0
 CRASH_DIRS="${NS_SLOT_CRASH_REPORT_DIRS:-$HOME/Library/Logs/DiagnosticReports:/Library/Logs/DiagnosticReports}"
-if (( EXIT_STATUS > 128 )); then
+if (( EXIT_STATUS > 128 )) && ! { [[ "${TESTBENCH:-0}" -eq 1 && $TIMED_OUT -eq 0 && $EXIT_STATUS -ge 200 && $EXIT_STATUS -le 249 ]]; }; then
     # After a timeout our own signals are already 124 (TERM, remapped above) or 137 (the
     # KILL after the TERM grace): expected, not crashes. Any other status above 128 is the
     # emulator's own death, with or without a timeout (#2958). WITHOUT a timeout every status
@@ -2934,6 +2961,64 @@ if [[ -n "$REQUIRE_ARMING_RAW" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+# [SHEEPSTATION-TESTBENCH] guest-reported verdict adjudication.
+# Maps emulator exit 200..249 + matching '[TESTBENCH] rc=N nonce=X' receipt
+# in boot.log to GUEST-VERDICT: PASS|FAIL rc=N. Any missing, conflicting, or
+# mismatched receipt is UNMEASURED / REFUSE (exit 4), never PASS.
+# ---------------------------------------------------------------------------
+GUEST_TB_VERDICT=""
+GUEST_TB_EXIT=0
+if [[ $TESTBENCH -eq 1 ]] || (( EXIT_STATUS >= 200 && EXIT_STATUS <= 249 )); then
+    if [[ $TIMED_OUT -ne 0 ]] || (( EXIT_STATUS < 200 || EXIT_STATUS > 249 )); then
+        verdict_say "GUEST-VERDICT: UNMEASURED (REFUSE: exit=$EXIT_STATUS timed_out=$TIMED_OUT not in testbench range 200..249)"
+        GUEST_TB_VERDICT="UNMEASURED"
+        GUEST_TB_EXIT=4
+    elif [[ -z "$TESTBENCH_NONCE" ]]; then
+        verdict_say "GUEST-VERDICT: UNMEASURED (REFUSE: missing expected testbench nonce for exit=$EXIT_STATUS)"
+        GUEST_TB_VERDICT="UNMEASURED"
+        GUEST_TB_EXIT=4
+    else
+        tb_rc=$((EXIT_STATUS - 200))
+        tb_check="$(python3 - "$BOOTLOG" "$tb_rc" "$TESTBENCH_NONCE" <<'PY_TB'
+import re, sys
+log_path, exp_rc, exp_nonce = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+pat = re.compile(r"^\[TESTBENCH\] rc=(\d+) nonce=([A-Za-z0-9_-]+)$")
+matches = []
+try:
+    with open(log_path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            m = pat.match(line.rstrip("\r\n"))
+            if m:
+                matches.append((int(m.group(1)), m.group(2)))
+except OSError:
+    matches = []
+if not matches:
+    print("MISSING")
+elif any(rc != exp_rc or nonce != exp_nonce for rc, nonce in matches):
+    print("MISMATCH")
+else:
+    print("OK")
+PY_TB
+)"
+        if [[ "$tb_check" == "OK" ]]; then
+            if (( tb_rc == 0 )); then
+                verdict_say "GUEST-VERDICT: PASS rc=0"
+                GUEST_TB_VERDICT="PASS"
+                GUEST_TB_EXIT=0
+            else
+                verdict_say "GUEST-VERDICT: FAIL rc=$tb_rc"
+                GUEST_TB_VERDICT="FAIL"
+                GUEST_TB_EXIT=3
+            fi
+        else
+            verdict_say "GUEST-VERDICT: UNMEASURED (REFUSE: testbench receipt $tb_check for rc=$tb_rc nonce=$TESTBENCH_NONCE)"
+            GUEST_TB_VERDICT="UNMEASURED"
+            GUEST_TB_EXIT=4
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Boot-log assertions (--expect / --absent). Fixed-string grep over the boot
 # log; ';;'-separated patterns. With assertions present, the VERDICT governs
 # the exit status (a timed-out diagnostic boot with the right markers PASSES).
@@ -3003,14 +3088,33 @@ if [[ -n "$EXPECT_RAW" || -n "$ABSENT_RAW" ]]; then
     fi
 
     if [[ $expect_hit -eq $expect_total && $absent_viol -eq 0 ]]; then
+        if [[ "$GUEST_TB_VERDICT" == "UNMEASURED" ]]; then
+            verdict_say "BOOT-VERDICT: INCONCLUSIVE"
+            write_verdict INCONCLUSIVE 4
+            exit 4
+        elif [[ "$GUEST_TB_VERDICT" == "FAIL" ]]; then
+            verdict_say "BOOT-VERDICT: FAIL"
+            write_verdict FAIL 3
+            exit 3
+        fi
         verdict_say "BOOT-VERDICT: PASS"
         write_verdict PASS 0
         exit 0
     else
+        if [[ "$GUEST_TB_VERDICT" == "UNMEASURED" ]]; then
+            verdict_say "BOOT-VERDICT: INCONCLUSIVE"
+            write_verdict INCONCLUSIVE 4
+            exit 4
+        fi
         verdict_say "BOOT-VERDICT: FAIL"
         write_verdict FAIL 3
         exit 3
     fi
+fi
+
+if [[ -n "$GUEST_TB_VERDICT" ]]; then
+    write_verdict "$GUEST_TB_VERDICT" "$GUEST_TB_EXIT"
+    exit "$GUEST_TB_EXIT"
 fi
 
 # No --expect/--absent was given, so the wrapper adjudicated nothing and the

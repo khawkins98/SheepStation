@@ -8,8 +8,7 @@
 #define GUEST_TOOLS_COMMON_H
 
 #include <Multiverse.h>
-#include <stddef.h>
-#include <string.h>
+#include "gt_host_guard.h"
 
 enum { fsSBFlAttrib = 0x00000004, fsSBFlFndrInfo = 0x00000008 };
 enum { launchNoFileFlags = 0x0800 };
@@ -112,17 +111,6 @@ static inline void gt_yield_ticks(unsigned long ticks)
         EventRecord ev;
         WaitNextEvent(everyEvent, &ev, 10, NULL);
     }
-}
-
-static inline void gt_cstr_to_pstr(const char *cstr, Str255 pstr)
-{
-    size_t len = 0;
-    if (cstr != NULL) {
-        len = strlen(cstr);
-        if (len > 255) len = 255;
-        memcpy(pstr + 1, cstr, len);
-    }
-    pstr[0] = (unsigned char)len;
 }
 
 static inline void gt_pstr_to_cstr(ConstStr255Param pstr, char *cstr, size_t cap)
