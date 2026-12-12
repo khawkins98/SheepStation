@@ -668,6 +668,115 @@ class ExclusiveLease(DryRunCase):
                          "dry-run-not-acquired")
         self.assertFalse(self.hostx.exists())
 
+    def test_shared_pool_timeout_still_refuses_loudly(self):
+        """A real shared-pool contention refusal must fail loudly, not retry or bypass."""
+        self.hold_exclusive_flock()
+        proc = self.run_wrapper(NS_HOST_EXCLUSIVE_WAIT_SECONDS="0")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("timed out waiting for shared boot pool", proc.stderr)
+        self.assertFalse(self.events.exists(), "refused run launched the stub payload")
+
+    def test_non_exec_python3_shim_keeps_holder_live_and_releases(self):
+        """#85: a non-exec python3 wrapper makes ns_flock.py a grandchild of ss-slot-boot.sh.
+
+        hold-for-parent must recognize the live ancestor rather than exiting rc=0 at once
+        and dropping the boot flock (or racing wait_for_host_exclusive into rc=0).
+        """
+        bindir = self.tmp / "non-exec-py"
+        bindir.mkdir()
+        real_py = shutil.which("python3")
+        self.assertIsNotNone(real_py)
+        shim = bindir / "python3"
+        shim.write_text(
+            "#!/bin/bash\n"
+            f"if {shlex.quote(real_py)} \"$@\"; then rc=0; else rc=$?; fi\n"
+            "exit \"$rc\"\n",
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        for mode_args in ((), ("--exclusive",)):
+            with self.subTest(mode_args=mode_args):
+                self.events.unlink(missing_ok=True)
+                proc = self.run_wrapper(
+                    *mode_args,
+                    PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}",
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                wrapper_pid = parse_record(
+                    self.rundir_of(proc).parent.parent / "lease")["wrapper_pid"]
+                events = self.events.read_text(encoding="utf-8").splitlines()
+                self.assertIn(
+                    f"holders={wrapper_pid}", events[0],
+                    f"boot flock holder exited prematurely under non-exec shim: {events}",
+                )
+                self.assertTrue(self.boot_flock_free(),
+                                "boot flock stayed held after shimmed wrapper exit")
+
+    def test_premature_holder_exit_refused_loudly(self):
+        """#85: if hold-for-parent exits rc=0 (before or after writing 'acquired'),
+        ss-slot-boot.sh must refuse loudly with nonzero status, never admit unguarded."""
+        real_py = shutil.which("python3")
+        self.assertIsNotNone(real_py)
+        for after_acquired in (False, True):
+            for mode_args in ((), ("--exclusive",)):
+                with self.subTest(after_acquired=after_acquired, mode_args=mode_args):
+                    self.events.unlink(missing_ok=True)
+                    bindir = self.tmp / f"premature-{int(after_acquired)}-{len(mode_args)}"
+                    bindir.mkdir(exist_ok=True)
+                    shim = bindir / "python3"
+                    write_st = (
+                        '  printf "acquired\\n" > "$stfile"\n' if after_acquired else ""
+                    )
+                    shim.write_text(
+                        "#!/bin/bash\n"
+                        'if [[ "${4:-}" == "hold-for-parent" ]]; then\n'
+                        '  stfile=""\n'
+                        '  prev=""\n'
+                        '  for arg in "$@"; do\n'
+                        '    if [[ "$prev" == "--status-file" ]]; then stfile="$arg"; break; fi\n'
+                        '    prev="$arg"\n'
+                        '  done\n'
+                        f"{write_st}"
+                        "  exit 0\n"
+                        "fi\n"
+                        f"exec {shlex.quote(real_py)} \"$@\"\n",
+                        encoding="utf-8",
+                    )
+                    shim.chmod(0o755)
+                    proc = self.run_wrapper(
+                        *mode_args,
+                        PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}",
+                    )
+                    self.assertEqual(proc.returncode, 2, proc.stderr)
+                    self.assertIn("exited prematurely", proc.stderr)
+                    expected_phase = "after acquiring" if after_acquired else "without acquiring"
+                    self.assertIn(expected_phase, proc.stderr)
+                    self.assertFalse(
+                        self.events.exists(),
+                        "wrapper launched stub after lock holder exited prematurely",
+                    )
+
+    def test_hold_for_parent_refuses_non_ancestor_parent_pid(self):
+        """hold-for-parent must refuse a dead or non-ancestor --parent-pid before acquiring."""
+        stfile = self.tmp / "non-ancestor.status"
+        stfile.write_text("", encoding="utf-8")
+        sleeper = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(self._cleanup_proc, sleeper)
+        # sleeper is a child of this test process, NOT an ancestor of ns_flock.py.
+        for bad_pid in (sleeper.pid, 99999999):
+            with self.subTest(bad_pid=bad_pid):
+                proc = subprocess.run(
+                    [sys.executable, "-I", "-S", str(SLOT_BOOT.with_name("ns_flock.py")),
+                     "hold-for-parent", "--root", str(self.hostx), "--mode", "shared",
+                     "--cap", "6", "--parent-pid", str(bad_pid),
+                     "--status-file", str(stfile), "--wait", "5"],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertIn("not a live ancestor", proc.stderr)
+                self.assertEqual(stfile.read_text(encoding="utf-8"), "")
+                self.assertTrue(self.boot_flock_free())
+
 
 
 class StrictDirectoryClaims(unittest.TestCase):
@@ -1160,19 +1269,23 @@ class SlotOwnerPublicationRefusal(DryRunCase):
                 "wrapper_pid=999999999\nemu_pid=999999998\n")
         bindir = root / "bin"
         bindir.mkdir()
-        # These interceptors run the real directory creator FIRST. Only its
-        # success injects an owner-filename directory, provoking EISDIR at the
-        # actual production printf. Both CLI and syscall-helper boundaries are
-        # covered so strict claims (#2370) cannot silently disable this control.
+        # These interceptors run the real directory creator FIRST only when
+        # injecting a publication fault on $PUBLICATION_LOCK; every other call
+        # execs directly so background children (ns_flock.py hold-for-parent)
+        # keep ss-slot-boot.sh as their direct parent. Both CLI and
+        # syscall-helper boundaries are covered so strict claims (#2370) cannot
+        # silently disable this control.
         for name, real, operand in (("mkdir", shutil.which("mkdir"), "$1"),
                                     ("python3", shutil.which("python3"), "${2:-}")):
             self.assertIsNotNone(real)
             shim = bindir / name
             shim.write_text(
                 "#!/bin/bash\n"
+                f'if [[ "$PUBLICATION_FAIL" != 1 || "{operand}" != "$PUBLICATION_LOCK" ]]; then\n'
+                f"  exec {shlex.quote(real)} \"$@\"\n"
+                "fi\n"
                 f"if {shlex.quote(real)} \"$@\"; then rc=0; else rc=$?; fi\n"
-                f'if [[ $rc == 0 && "{operand}" == "$PUBLICATION_LOCK" && '
-                '"$PUBLICATION_FAIL" == 1 ]]; then\n'
+                "if [[ $rc == 0 ]]; then\n"
                 f"  {shlex.quote(shutil.which('mkdir'))} \"$PUBLICATION_LOCK/wrapper_pid\" || exit 3\n"
                 # Production suppresses claim stderr; retain the reached fault
                 # outside the lock instead of mistaking a hidden log for zero.
@@ -1180,7 +1293,10 @@ class SlotOwnerPublicationRefusal(DryRunCase):
                 "fi\nexit \"$rc\"\n")
             shim.chmod(0o755)
         env = dict(os.environ, PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}",
-                   NS_SLOTS_ROOT=str(slots), NS_HOST_EXCLUSIVE_ROOT=str(root / "hostx"),
+                   NS_SLOTS_ROOT=str(slots),
+                   NS_BOOT_FLOCK_ROOT=str(root / "hostx"),
+                   NS_BOOT_SHARED_ROOT=str(root / "hostx"),
+                   NS_HOST_EXCLUSIVE_ROOT=str(root / "hostx"),
                    NS_HOST_EXCLUSIVE_TOKEN="", NS_HOST_EXCLUSIVE_EVIDENCE="",
                    NS_BOOT_LOCK_ROOT=str(root / "bootlock"), NS_BOOT_ADMITTED="",
                    NS_SLOT_TEST_CLAIM_DELAY="", NS_SLOT_ALLOW_NO_DISK="1",
@@ -1421,6 +1537,8 @@ class ClassicDiskStagingPrefersClone(DryRunCase):
         env = {
             **os.environ,
             "NS_SLOTS_ROOT": str(self.slots_root),
+            "NS_BOOT_FLOCK_ROOT": str(self.tmp / "hostx"),
+            "NS_BOOT_SHARED_ROOT": str(self.tmp / "hostx"),
             "NS_HOST_EXCLUSIVE_ROOT": str(self.tmp / "hostx"),
             "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
         }
