@@ -27,7 +27,7 @@ static UInt16 stub[] = {
 
 _Static_assert(TARGET_CPU_PPC && sizeof(UInt32) == 4, "PPC32 CFM only");
 
-static int terminalSession(char operation)
+static inline int terminalSession(char operation)
 {
     UInt32 regs[4] = {0};
     Str255 msg = "\p[UNCLASSIC1]T";
