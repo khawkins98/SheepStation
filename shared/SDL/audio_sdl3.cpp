@@ -34,6 +34,7 @@
 #include "vm_guest_buffer_policy.h"
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <atomic>
@@ -60,6 +61,8 @@
 #define MAIN_STREAM_EXTRA_DATA_MARGIN_MS 3
 #define INTERRUPT_STREAM_QUEUE_TARGET_MS 5
 #define INTERRUPT_RETRY_MS 5
+#define NATIVE_STREAM_MAX_QUEUE_MS 45
+#define NATIVE_STREAM_IDLE_DRAIN_MS 100
 
 // The currently selected audio parameters (indices in audio_sample_rates[] etc. vectors)
 static int audio_sample_rate_index = 0;
@@ -107,6 +110,16 @@ static SDL_AudioStream * interrupt_stream = NULL;
  * the HLE pump's per-block SDL_SetAudioStreamFormat can reinterpret native PCM
  * that is still queued, replaying a 22.05 kHz mono buffer at the wrong rate. */
 static SDL_AudioStream * native_stream = NULL;
+/* #3630: native_stream queue cap and Stop/Pause synchronization.
+ * Technique/precedent: Bill Cavalieri (sheepforce SheepBlaster, commits
+ * c65c6ecb, cb4fa437, audio.cpp GPL-2.0-or-later): clear host-queued PCM on
+ * StopSource/PauseSource and apply bounded back-pressure so QuickTime/Sound
+ * Manager cannot run hundreds of ms ahead of speaker consumption. */
+static std::mutex native_queue_mutex;
+static std::condition_variable native_queue_cv;
+static std::atomic<bool> native_stream_stopped{false};
+static std::atomic<uint64_t> native_stream_epoch{0};
+static std::atomic<uint64_t> native_drain_seq{0};
 static std::atomic<uint64_t> audio_census_irq_requested{0};
 static std::atomic<uint64_t> audio_census_irq_acked{0};
 static std::atomic<uint64_t> audio_census_irq_serviced{0};
@@ -139,6 +152,7 @@ static uint64 audio_native_reject_format = 0;
 static uint64 audio_native_reject_descriptor = 0;
 static uint64 audio_native_reject_stream_format = 0;
 static uint64 audio_native_reject_put = 0;
+static uint64 audio_native_reject_full = 0;
 static uint32 audio_native_last_sound_data = 0;
 static uint32 audio_native_last_format = 0;
 static uint16 audio_native_last_channels = 0;
@@ -488,7 +502,7 @@ static void audio_census_dump(void)
 	        (unsigned)RAMBase, (unsigned)RAMSize, (unsigned)ROMBase, (unsigned)ROM_AREA_SIZE);
 	fprintf(stderr,
 	        "[AUDIO-NATIVE-CENSUS] driver=sdl3 t_ms=%u calls=%llu accepted=%llu reject={boundary:%llu,"
-	        "format:%llu,descriptor:%llu,stream_format:%llu,put:%llu} callbacks=%llu "
+	        "format:%llu,descriptor:%llu,stream_format:%llu,put:%llu,full:%llu} callbacks=%llu "
 	        "muted=%d last={data:%08x,format:%08x,channels:%u,frames:%u,buffer:%08x,rate:%u}\n",
 	        audio_elapsed_ms_last,
 	        (unsigned long long)audio_native_calls,
@@ -498,6 +512,7 @@ static void audio_census_dump(void)
 	        (unsigned long long)audio_native_reject_descriptor,
 	        (unsigned long long)audio_native_reject_stream_format,
 	        (unsigned long long)audio_native_reject_put,
+	        (unsigned long long)audio_native_reject_full,
 	        (unsigned long long)audio_callback_count,
 	        (main_mute.load(std::memory_order_relaxed) || speaker_mute) ? 1 : 0,
 	        audio_native_last_sound_data, audio_native_last_format,
@@ -606,6 +621,8 @@ static bool start_threads() {
 		interrupt_stream = NULL;
 		return false;
 	}
+	native_stream_stopped.store(false, std::memory_order_release);
+	native_stream_epoch.fetch_add(1, std::memory_order_acq_rel);
 	/* The semaphore outlives format-driven stream replacement. Drain any guest
 	 * ACK racing the previous teardown so it cannot satisfy the new producer. */
 	while (audio_irq_done_sem != NULL && SDL_TryWaitSemaphore(audio_irq_done_sem)) {}
@@ -645,6 +662,11 @@ static void stop_threads() {
 		interrupt_stream = NULL;
 	}
 	if (native_stream != NULL) {
+		{
+			std::lock_guard<std::mutex> lock(native_queue_mutex);
+			native_stream_epoch.fetch_add(1, std::memory_order_acq_rel);
+		}
+		native_queue_cv.notify_all();
 		SDL_DestroyAudioStream(native_stream);
 		native_stream = NULL;
 	}
@@ -774,6 +796,33 @@ void audio_exit_stream()
 {
 }
 
+static int native_stream_max_queue_bytes(void)
+{
+	const int bytes_per_frame = audio_spec.channels *
+		(int)SDL_AUDIO_BYTESIZE(audio_spec.format);
+	if (audio_spec.freq <= 0 || bytes_per_frame <= 0)
+		return 0;
+	return (int)(((int64_t)audio_spec.freq * bytes_per_frame *
+	              NATIVE_STREAM_MAX_QUEUE_MS) / 1000);
+}
+
+void audio_start_native_stream(void)
+{
+	native_stream_stopped.store(false, std::memory_order_release);
+}
+
+void audio_stop_native_stream(void)
+{
+	{
+		std::lock_guard<std::mutex> lock(native_queue_mutex);
+		native_stream_stopped.store(true, std::memory_order_release);
+		native_stream_epoch.fetch_add(1, std::memory_order_acq_rel);
+		if (native_stream != NULL)
+			SDL_ClearAudioStream(native_stream);
+	}
+	native_queue_cv.notify_all();
+}
+
 // Queue the guest descriptor at the AWACS hardware boundary. SDL_AudioStream owns
 // rate/channel conversion here; copying raw bytes into the device-format stream
 // would make valid 22.05 kHz mono sounds play at the wrong speed and channel layout.
@@ -783,6 +832,10 @@ bool audio_enqueue_native_buffer(uint32 sound_data)
 	audio_native_last_sound_data = sound_data;
 	if (!native_stream || !sound_data) {
 		++audio_native_reject_boundary;
+		return false;
+	}
+	if (native_stream_stopped.load(std::memory_order_acquire)) {
+		++audio_native_reject_full;
 		return false;
 	}
 	// Only fields through scd_buffer are consumed; the reserved tail is unused.
@@ -847,8 +900,46 @@ bool audio_enqueue_native_buffer(uint32 sound_data)
 			SDL_free(converted);
 		return false;
 	}
-	const bool put = SDL_PutAudioStreamData(native_stream, converted, converted_size);
+	const int max_queue = native_stream_max_queue_bytes();
+	bool put = false;
+	bool rejected_full = false;
+	{
+		std::unique_lock<std::mutex> lock(native_queue_mutex);
+		const uint64_t start_epoch = native_stream_epoch.load(std::memory_order_acquire);
+		uint64_t last_drain = native_drain_seq.load(std::memory_order_acquire);
+		auto idle_deadline = std::chrono::steady_clock::now() +
+			std::chrono::milliseconds(NATIVE_STREAM_IDLE_DRAIN_MS);
+		while (max_queue > 0 &&
+		       native_stream != NULL &&
+		       !interrupt_thread_quit.load(std::memory_order_acquire) &&
+		       !native_stream_stopped.load(std::memory_order_acquire) &&
+		       native_stream_epoch.load(std::memory_order_acquire) == start_epoch &&
+		       SDL_GetAudioStreamQueued(native_stream) >= max_queue) {
+			const std::cv_status st = native_queue_cv.wait_until(lock, idle_deadline);
+			const uint64_t cur_drain = native_drain_seq.load(std::memory_order_acquire);
+			if (cur_drain != last_drain) {
+				last_drain = cur_drain;
+				idle_deadline = std::chrono::steady_clock::now() +
+					std::chrono::milliseconds(NATIVE_STREAM_IDLE_DRAIN_MS);
+			} else if (st == std::cv_status::timeout) {
+				break;
+			}
+		}
+		if (!native_stream ||
+		    interrupt_thread_quit.load(std::memory_order_acquire) ||
+		    native_stream_stopped.load(std::memory_order_acquire) ||
+		    native_stream_epoch.load(std::memory_order_acquire) != start_epoch ||
+		    (max_queue > 0 && SDL_GetAudioStreamQueued(native_stream) >= max_queue)) {
+			rejected_full = true;
+		} else {
+			put = SDL_PutAudioStreamData(native_stream, converted, converted_size);
+		}
+	}
 	SDL_free(converted);
+	if (rejected_full) {
+		++audio_native_reject_full;
+		return false;
+	}
 	if (!put) {
 		++audio_native_reject_put;
 		return false;
@@ -1081,6 +1172,11 @@ static void SDLCALL stream_func(void *, SDL_AudioStream *stream, int stream_len,
 		native_src.resize(stream_len);
 		native_i = SDL_GetAudioStreamData(native_stream, native_src.data(), stream_len);
 		if (native_i > 0) {
+			{
+				std::lock_guard<std::mutex> lock(native_queue_mutex);
+				native_drain_seq.fetch_add(1, std::memory_order_relaxed);
+			}
+			native_queue_cv.notify_all();
 			if (native_i < stream_len)
 				memset(native_src.data() + native_i, silence_byte, stream_len - native_i);
 			SDL_MixAudio(dst.data(), native_src.data(), audio_spec.format,
