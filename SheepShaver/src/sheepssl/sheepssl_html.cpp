@@ -620,6 +620,22 @@ private:
         out_ += '"';
     }
 
+    void put_attribute(const Attr &a)
+    {
+        out_ += ' ';
+        out_ += a.name;
+        if (!a.has_value) return;
+        // A character reference may encode a quote or delimiter. Leave
+        // these attributes to the existing HTML encoder, never split them
+        // at the semicolon that terminates the reference.
+        std::string reduced;
+        if (a.name == "style" && a.value.find('&') == std::string::npos &&
+            css_reduce(a.value, true, reduced))
+            put_attr_value(reduced);
+        else
+            put_attr_value(a.value);
+    }
+
     bool attr_dropped(const std::string &n) const
     {
         if (n.size() > 2 && n[0] == 'o' && n[1] == 'n') return true; // on* event handlers
@@ -633,9 +649,7 @@ private:
         for (auto &a : t.attrs) {
             if (over_cap()) return;
             if (attr_dropped(a.name) || (skip && in_list(a.name, skip))) continue;
-            out_ += ' ';
-            out_ += a.name;
-            if (a.has_value) put_attr_value(a.value);
+            put_attribute(a);
         }
         out_ += '>';
         unknown_run_ = false;
@@ -963,9 +977,13 @@ private:
         }
         std::string esc, why;
         CssEscapeStats cst;
-        if (css_escape_body(u8, "text/css; charset=utf-8", esc, cst, why)) raw(esc);
-        else if (why.empty()) raw(u8);
-        else why_ = "style:" + why;
+        if (css_escape_body(u8, "text/css; charset=utf-8", esc, cst, why)) u8.swap(esc);
+        if (!why.empty()) {
+            why_ = "style:" + why;
+            return;
+        }
+        std::string reduced;
+        raw(css_reduce(u8, false, reduced) ? reduced : u8);
     }
 
     void start_tag(Tag &t)
@@ -1230,9 +1248,7 @@ private:
         for (auto &a : t.attrs) {
             if (over_cap()) return;
             if (attr_dropped(a.name) || in_list(a.name, kImgConsumed)) continue;
-            out_ += ' ';
-            out_ += a.name;
-            if (a.has_value) put_attr_value(a.value);
+            put_attribute(a);
         }
         out_ += '>';
         unknown_run_ = false;

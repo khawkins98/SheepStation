@@ -304,7 +304,7 @@ html-comment-kept|s/if (!dropping() \&\& s_.compare(i_, end - i_, kMarker) == 0)
 html-doctype-kept|s/if (!dropping()) raw(kDoctype);/if (!dropping()) raw(std::string(kDoctype, 15) + ">");/
 html-meta-charset-kept|s/if (t.find("charset") || he == "content-type") { raw(kMetaCharset); return; }/if (false) { raw(kMetaCharset); return; }/
 html-content-type-wrong|s/out_content_type = "text\/html; charset=iso-8859-1";/out_content_type = "text\/html";/
-html-style-not-escaped|s/if (css_escape_body(u8, "text\/css; charset=utf-8", esc, cst, why)) raw(esc);/if (css_escape_body(u8, "text\/css; charset=utf-8", esc, cst, why) \&\& false) raw(esc);/
+html-style-not-escaped|s/if (css_escape_body(u8, "text\/css; charset=utf-8", esc, cst, why)) u8.swap(esc);/if (css_escape_body(u8, "text\/css; charset=utf-8", esc, cst, why) \&\& false) u8.swap(esc);/
 html-rcdata-not-escaped|s/if (keep) put_chars(s_, i_, e, TEXT_ESC);/if (keep) put_chars(s_, i_, e, TEXT);/
 html-rawtext-left-open|s/if (keep \&\& e == n_) raw("<\/" + name + ">");//
 html-banner-option-ignored|s/return opts_.banner \&\& !banner_done_ \&\& !frameset_;/return !banner_done_ \&\& !frameset_;/
