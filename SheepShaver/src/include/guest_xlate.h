@@ -96,6 +96,10 @@ bool guest_xlate_is_fallback_admitted(uint32_t ea);
 guest_xlate_status_t guest_xlate_data(uint32_t ea, uint32_t width, bool write, uint32_t msr,
                                       uint8_t **out_host, uint32_t *out_pa,
                                       uint32_t *out_fault_bits);
+/* Only after a successful interpreter data grant disagrees with the active
+ * kernel low alias. Revalidate the foreign LE mapping without changing it. */
+bool guest_xlate_foreign_low_matches(uint32_t pc, uint32_t ea, uint32_t width,
+                                     bool write, uint32_t msr, uint32_t pa, uint8_t *host);
 /* The served host pointer for an access guest_xlate_data() just answered OK.  Peeks the
  * READ table (a write fill also installs the read entry), never fills and never counts.
  * NULL means no entry: the caller must treat that as a broken invariant, not as "flat". */

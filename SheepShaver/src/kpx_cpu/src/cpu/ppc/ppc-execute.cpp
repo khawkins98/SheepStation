@@ -10911,9 +10911,16 @@ static inline int ns_xlate_data_check(uint32 instruction_pc, uint32 msr, uint32 
 		guest_xlate_data(ea, width, write, msr, &host, &pa, &fault_bits);
 	if (xs == GUEST_XLATE_APERTURE)
 		return -1;
-	if (xs == GUEST_XLATE_OK)
-		ns_xlate_low_note(ea, pa, "interp-data");
-	else {
+	if (xs == GUEST_XLATE_OK) {
+		/* Only the interpreter data grant may name a foreign LE page.
+		 * Keep the host alias, fetch and JIT checks unchanged. */
+		const bool active = ns_s1_low_armed != 0;
+		if (__builtin_expect((!active || ea < ns_xlate_static_low_end) &&
+		                     !s1::xlate_low_consistent(ea, pa, active), 0) &&
+		    !(active && guest_xlate_foreign_low_matches(instruction_pc, ea, width,
+		                                                 write, msr, pa, host)))
+			ns_xlate_low_disagree(ea, pa, "interp-data");
+	} else {
 		/* Bounded receipt: the first 32 accesses XLATE did not serve, each of which goes
 		 * to the canonical transaction (normally the guest's DSI).  Round 2 of the PR1
 		 * acceptance (#1621) stalled in the NK right after 8 such faults with no record of
