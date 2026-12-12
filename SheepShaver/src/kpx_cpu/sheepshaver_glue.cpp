@@ -17787,7 +17787,8 @@ static void ns_test_native_vector_write_sidecar(
 	fclose(out);
 }
 
-/* NS_TEST_FOREIGN_LOWFETCH=fetch|host-read|handler (opcode harness only, single
+/* NS_TEST_FOREIGN_LOWFETCH=fetch|host-read|handler|cpu-scope0|nonresident (opcode
+ * harness only, single
  * mode; jit-test/run-host-tail-foreign.sh).  Reproduces the Virtual PC 6.1 state
  * behind host-access-to-alias-tail without a guest: S1a armed, XLATE armed with
  * the static low end at 0x3000 (Coherent VM-on), the NanoKernel identity at
@@ -17799,22 +17800,29 @@ static void ns_test_native_vector_write_sidecar(
  *   fetch      the vector bctrl's to physical 0x00800000 with IR=0: the raw
  *              interpreter fetch must read physical memory without touching the
  *              host alias tail (the pre-fix discarded read fail-stopped).
- *   host-read  then a host-side ReadMacInt32(0x00800abc) outside any handler must
+ *   host-read  then ReadMacInt32(0x00800abc) on a separate (non-CPU) pthread must
  *              resolve through the kernel identity's page list (logical frame).
- *   handler    inside a DR=1 HLE scope the same lookup must keep the live
- *              (foreign) behaviour and refuse; outside it, resolve as host-read.
+ *   handler    the identified-reader entry inside a DR=1 HLE scope must keep the
+ *              live (foreign) behaviour and refuse; outside it, resolve.
+ *   cpu-scope0 ReadMacInt32 on a thread classified as the CPU thread with no DR=1
+ *              scope (ns_xlate_test_cpu_thread_override) must keep the live map,
+ *              i.e. still fail-stop host-access-to-alias-tail.
+ *   nonresident a host-thread read of a page the kernel list marks non-resident
+ *              must resolve -1 and fail-stop as before.
  * Restores every global it sets.  Not a boot and not Virtual PC's own code. */
 extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa);
+extern "C" thread_local int ns_xlate_test_cpu_thread_override;
 static bool ns_test_foreign_lowfetch_run(sheepshaver_cpu *cpu, uint8 *test_ram,
                                          size_t test_ram_size, uint32 test_addr)
 {
 	const char *mode = getenv("NS_TEST_FOREIGN_LOWFETCH");
 	const bool m_fetch = !strcmp(mode, "fetch"), m_host = !strcmp(mode, "host-read"),
-	           m_handler = !strcmp(mode, "handler");
-	if (s_in_batch || !(m_fetch || m_host || m_handler) || test_ram_size != NS_TEST_RAM_SIZE ||
+	           m_handler = !strcmp(mode, "handler"), m_cpu0 = !strcmp(mode, "cpu-scope0"),
+	           m_nonres = !strcmp(mode, "nonresident");
+	if (s_in_batch || !(m_fetch || m_host || m_handler || m_cpu0 || m_nonres) || test_ram_size != NS_TEST_RAM_SIZE ||
 	    RAMBase != 0x10000000u) {
 		fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT mode=%s (single mode; fetch|host-read|"
-		        "handler; harness RAM at 0x10000000)\n", mode);
+		        "handler|cpu-scope0|nonresident; harness RAM at 0x10000000)\n", mode);
 		return false;
 	}
 #if REAL_ADDRESSING
@@ -17859,8 +17867,23 @@ static bool ns_test_foreign_lowfetch_run(sheepshaver_cpu *cpu, uint8 *test_ram,
 	cpu->execute(test_addr);
 	int handler_r = 2, outside_r = 2;
 	uint32 handler_pa = 0, outside_pa = 0, host_word = 0;
-	if (m_host || m_handler)
-		host_word = ReadMacInt32(ea);
+	struct HostRead { uint32 ea, word; static void *run(void *p) {
+		HostRead *h = static_cast<HostRead *>(p); h->word = ReadMacInt32(h->ea); return NULL; } };
+	if (m_host || m_nonres) {
+		/* A genuine non-CPU thread, as the Ticks/[APP] pollers are. */
+		HostRead h = { m_nonres ? 0x00801abcu : ea, 0 };
+		pthread_t t;
+		if (pthread_create(&t, NULL, &HostRead::run, &h) != 0 || pthread_join(t, NULL) != 0) {
+			fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT pthread\n");
+			return false;
+		}
+		host_word = h.word;
+	}
+	if (m_cpu0) {
+		ns_xlate_test_cpu_thread_override = 1;
+		host_word = ReadMacInt32(ea);   /* expected: live map -> fail-stop */
+		ns_xlate_test_cpu_thread_override = 0;
+	}
 	if (m_handler) {
 		const uint32 token = ns_xlate_hle_scope_enter(0x00000010u);   /* DR=1 trap */
 		handler_r = ns_xlate_host_thread_pa(ea, &handler_pa);

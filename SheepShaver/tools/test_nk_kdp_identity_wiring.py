@@ -55,13 +55,19 @@ class NkKdpIdentityWiring(unittest.TestCase):
             self.assertBefore(fn, "if (!ns_nk_identity_kernel_context(sdr1)) {", use)
             self.assertIn("ns_xlate_hle_foreign_refusal_note(", fn)
 
-    def test_host_thread_resolution_uses_kernel_identity_outside_handlers(self):
-        pick = body(EXECUTE, "static inline uint32_t ns_xlate_host_kernel_sdr1(void)")
-        self.assertBefore(pick, "ns_nk_identity_kernel_context(live)", "kernel_sdr1;")
-        self.assertIn("ns_xlate_hle_scope != 0 && pthread_equal(pthread_self(), s_xl_hle_thread)", pick)
-        fn = body(EXECUTE, 'extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)\n{')
-        self.assertBefore(fn, "ns_xlate_page_list_decode(kernel_sdr1, ea,", "ns_xlate_page_list_cb(NULL, ea,")
-        self.assertBefore(fn, "ns_xlate_host_kernel_note(", "paged_mmu_translate(")
+    def test_host_resolution_is_thread_classified(self):
+        cls = body(EXECUTE, "static NsXlHostClass ns_xlate_host_classify(bool identified_reader)")
+        self.assertBefore(cls, "ns_nk_identity_kernel_context(live)", "ns_cpu_execution_tls_active()")
+        self.assertIn("return identified_reader ? NS_XL_HOST_CPU_READER : NS_XL_HOST_CPU_SCOPE0;", cls)
+        fn = body(EXECUTE, "static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identified_reader)\n{")
+        self.assertIn("if (c == NS_XL_HOST_THREAD || c == NS_XL_HOST_CPU_READER) {", fn)
+        self.assertIn("const NsNkKdpIdentity id = ns_nk_kdp_identity_state();", fn)
+        self.assertBefore(fn, "ns_xlate_page_list_decode(id.kernel_sdr1, id.kdp, ea,", "paged_mmu_translate(")
+        self.assertIn("ns_xlate_host_live_note(c, ea);", fn)
+        tail = body(EXECUTE, 'extern "C" uint32_t ns_xlate_host_tail(uint32_t addr, void *caller)')
+        self.assertIn("ns_xlate_resolve_mac_logical(addr, &pa, false)", tail)
+        direct = body(EXECUTE, 'extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)\n{')
+        self.assertIn("ns_xlate_resolve_mac_logical(ea, pa, true)", direct)
 
     def test_s1_low_raw_fetch_has_no_discarded_host_read(self):
         cpu = (SRC / "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp").read_text()

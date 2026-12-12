@@ -4265,20 +4265,27 @@ ISI/DSI routes reject (`reject=4`). Any value other than unset, `0` or `1` is re
 `NS_TEST_EDP_LIVE=<8 hex>` is opcode-harness only: it publishes a Stage 6 EDP frame so the
 lane can reach that stop without a NanoKernel.
 
-**Host-side reads under a foreign SDR1.** Host readers (`ReadMacInt32` callers, the Ticks and
-`[APP]` pollers, RPC, disk-repair) name Mac OS logical addresses. Outside a DR=1 HLE handler,
-`ns_xlate_host_thread_pa` (the alias-tail resolver) now decodes Mac OS's FlatPageList against the
-identity's kernel SDR1 when the live SDR1 is foreign, printing a bounded `[NK-KDP]
-HOST-KERNEL-RESOLVE #n ea= resolve= pa= kernel_sdr1= live_sdr1=`. It skips the SR-based
-architectural walk then: the kernel's segment registers are not saved anywhere SheepStation can
-read, and the live ones are the foreign context's, so a BAT- or HTAB-only Mac range stays
-unresolved (`-1`, fail-stop at the tail as before). Inside a DR=1 handler on the CPU thread, and
-when the kernel SDR1 is unknown (a snapshot restored inside a foreign context), the live behaviour
-is kept. Separately, the interpreter's raw fetch of an S1a-armed low PC no longer makes a discarded
-host read before the IR-keyed re-read: an IR=0 fetch in the alias tail used to resolve its
-PHYSICAL address as a Mac logical one and fail-stopped `host-access-to-alias-tail` under Virtual
-PC's SDR1 (vpc12, `00bdd514`). `[XLATE] REPORT ... host_tail` therefore no longer counts those
-fetches. Lane: `jit-test/run-host-tail-foreign.sh` (`make test-jit-host-tail-foreign`).
+**Host-side reads under a foreign SDR1.** Scope: the S1a alias tail `[0x3000, 0x00c00000)` reached
+through `vm.hpp` (`ns_xlate_host_tail`) and the direct callers of `ns_xlate_host_thread_pa` (RPC,
+ui_introspect, disk-repair); host reads at or above `0x00c00000` still use the live map
+(`pml_live_consult_ea`). Under a foreign SDR1 each lookup is classified by thread:
+`host-thread` (not inside `powerpc_cpu::execute`: the tick/60 Hz, RPC, disk-repair and redraw
+threads) and `cpu-identified-reader` (a direct `ns_xlate_host_thread_pa` caller on the CPU thread
+outside a DR=1 scope) decode Mac OS's FlatPageList against the identity's kernel SDR1 and KDP,
+copied once per lookup, and print a bounded `[NK-KDP] HOST-KERNEL-RESOLVE thread=<class> #n ea=
+resolve= pa= kernel_sdr1= live_sdr1=` (counted per class). `cpu-dr1-handler` and `cpu-scope0` (the
+generic accessor on the CPU thread with no DR=1 scope: DR=0 handlers, nested-execute suspension,
+exception/delivery code) keep the live behaviour; `cpu-scope0` prints `[NK-KDP] HOST-LIVE-KEPT` and
+still fail-stops `host-access-to-alias-tail` when the live map cannot resolve the address. The
+kernel route skips the SR-based architectural walk (the kernel's segment registers are not saved
+anywhere SheepStation can read, and the live ones are the foreign context's), so a BAT- or
+HTAB-only Mac range stays unresolved (`-1`). The live need for this route is SUSPECTED: vpc12's
+stop #2 (`000688d0`) came during the fatal dumps after stop #1. Separately, the interpreter's raw
+fetch of an S1a-armed low PC no longer makes a discarded host read before the IR-keyed re-read: an
+IR=0 fetch in the alias tail used to resolve its PHYSICAL address as a Mac logical one and
+fail-stopped `host-access-to-alias-tail` under Virtual PC's SDR1 (vpc12, `00bdd514`).
+`[XLATE] REPORT ... host_tail` therefore no longer counts those fetches. Lane:
+`jit-test/run-host-tail-foreign.sh` (`make test-jit-host-tail-foreign`).
 
 **Mac OS-specific surfaces not yet scoped to the kernel context** (follow-up; observation only):
 the eagerly registered `forge-kdp-edp` aperture at `[0x68ff0000, +64 KiB)` and

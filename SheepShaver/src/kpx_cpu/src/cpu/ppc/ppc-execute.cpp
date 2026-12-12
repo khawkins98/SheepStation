@@ -8429,11 +8429,14 @@ static inline void ns_xlate_low_note(uint32 ea, uint32 pa, const char *lane)
  * the answer is per access (no caching), and it races the guest exactly as a flat access
  * would.  Returns the physical address to serve. */
 extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa);
+static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identified_reader);
 extern "C" uint32_t ns_xlate_host_tail(uint32_t addr, void *caller)
 {
 	++s_xl.host_tail;
 	uint32_t pa = 0;
-	const int r = ns_xlate_host_thread_pa(addr, &pa);
+	/* Generic accessor: not an identified host reader, so a CPU-thread caller keeps
+	 * the live map under a foreign SDR1 (see ns_xlate_resolve_mac_logical). */
+	const int r = ns_xlate_resolve_mac_logical(addr, &pa, false);
 	static unsigned printed;
 	if (r != 1 || printed < 8) {
 		++printed;
@@ -8499,7 +8502,8 @@ static void ns_xlate_hle_foreign_refusal_note(const char *what, uint32_t sdr1)
  * names.  Callers choose the SDR1: the live one in the kernel's own context, or
  * the NanoKernel identity's kernel SDR1 for host-side readers under a foreign
  * SDR1 (ns_xlate_host_thread_pa).  Reads are physical; no SR is consulted. */
-static guest_tlb_page_list_status_t ns_xlate_page_list_decode(uint32_t sdr1, uint32_t ea,
+static guest_tlb_page_list_status_t ns_xlate_page_list_decode(uint32_t sdr1, uint32_t kdp,
+                                                              uint32_t ea,
                                                               uint32_t *out_frame,
                                                               bool *out_writable)
 {
@@ -8507,7 +8511,6 @@ static guest_tlb_page_list_status_t ns_xlate_page_list_decode(uint32_t sdr1, uin
 	*out_writable = false;
 	const uint32_t htaborg = sdr1 & 0xffff0000u;
 	const uint32_t htab_bytes = ((sdr1 & 0x1ffu) + 1u) << 16;
-	const uint32_t kdp = ns_nk_live_kdp_base(sdr1);
 	const uint32_t entries = vm_phys_read_memory_4(kdp + 0x6a8u);
 	const uint32_t flat = vm_phys_read_memory_4(kdp + 0x6b0u);
 	const uint64_t ram_top = (uint64_t)RAMBase + RAMSize;
@@ -8541,7 +8544,8 @@ static guest_tlb_page_list_status_t ns_xlate_page_list_cb(void *, uint32_t ea,
 		ns_xlate_hle_foreign_refusal_note("page-list", sdr1);
 		return GUEST_TLB_PAGE_LIST_FAILURE;
 	}
-	return ns_xlate_page_list_decode(sdr1, ea, out_frame, out_writable);
+	return ns_xlate_page_list_decode(sdr1, ns_nk_live_kdp_base(sdr1), ea, out_frame,
+	                                 out_writable);
 }
 /* #2871 Stage 4: live adapter entry points in guest_data_mmu_live.cpp for FlatPageList
  * write-side dirtying (S5) and PA->EA reverse-indexed icbi cross-alias invalidation. */
@@ -8607,53 +8611,92 @@ static bool ns_xlate_flat_page_list_info_cb(void *, guest_tlb_flat_page_list_t *
  * registers loaded, the live map is the foreign one: the FlatPageList consult is
  * refused and the architectural walk would use the foreign SRs/HTAB, so the first
  * host poll during the excursion fail-stopped (host-access-to-alias-tail, vpc12
- * stop #2 at 000688d0).  So, OUTSIDE a DR=1 handler, decode Mac OS's FlatPageList
- * against the identity's KERNEL SDR1.  The page list needs no segment registers;
+ * stop #2 at 000688d0 -- SUSPECTED as a live need: it came during the fatal dumps
+ * after stop #1).  So, for genuinely HOST-SIDE callers, decode Mac OS's FlatPageList
+ * against the identity's KERNEL SDR1.  Host-side means: (a) a thread that is not
+ * inside powerpc_cpu::execute (ns_cpu_execution_tls_active() false: the tick/60 Hz,
+ * RPC, disk-repair and redraw threads), or (b) an explicitly identified host reader
+ * on any thread: the direct callers of ns_xlate_host_thread_pa (RPC, ui_introspect,
+ * disk-repair).  The generic vm.hpp alias-tail path (ns_xlate_host_tail) running ON
+ * the CPU thread with no DR=1 scope -- DR=0 handlers, nested-execute suspension,
+ * exception/delivery code -- acts for the current (foreign) context, whose
+ * addresses are physical or foreign-logical, so it keeps the live behaviour
+ * (refusal / live walk / fail-stop) and prints [NK-KDP] HOST-LIVE-KEPT.  The page list needs no segment registers;
  * the kernel's SRs are not saved anywhere SheepStation can read, so the SR-based
  * architectural walk is skipped under a foreign SDR1 (BAT- or HTAB-only Mac ranges
  * then stay unresolved, -1, as a non-resident page always did).
- * Bounds: inside a DR=1 handler on the CPU thread the access belongs to the
- * trapping (foreign) context and keeps the live behaviour (refusal + live walk);
- * kernel_sdr1 == 0 (a snapshot restored inside a foreign context) keeps the live
- * behaviour too.  Host threads read the identity without a lock: it changes only
- * on SDR1 writes and a torn read can only pick the live route. */
-static uint64_t s_xl_host_kernel_resolves;
-static inline uint32_t ns_xlate_host_kernel_sdr1(void)
+ * Scope: only Mac OS logical addresses that reach this resolver -- the S1a alias
+ * tail [0x3000, 0x00c00000) through vm.hpp, and the direct callers above.  Host
+ * reads at or above 0x00c00000 still go through pml_live_consult_ea, i.e. the live
+ * (foreign) map.  Inside a DR=1 handler on the CPU thread the access belongs to the
+ * trapping context and keeps the live behaviour; kernel_sdr1 == 0 (a snapshot
+ * restored inside a foreign context) keeps it too.  Host threads copy the identity
+ * once per resolution without a lock, so one resolution never pairs one
+ * generation's HTAB with another's KDP; a copy torn by a concurrent relocation can
+ * still be stale for that one read (rare: one SDR1 write per traced boot). */
+extern "C" bool ns_cpu_execution_tls_active(void);   /* ppc-cpu.cpp */
+/* Harness only (NS_TEST_FOREIGN_LOWFETCH=cpu-scope0): make the calling thread
+ * classify as the CPU thread outside any DR=1 scope. */
+extern "C" { thread_local int ns_xlate_test_cpu_thread_override = 0; }
+enum NsXlHostClass { NS_XL_HOST_KERNEL_CONTEXT = 0, NS_XL_HOST_THREAD, NS_XL_HOST_CPU_READER,
+                     NS_XL_HOST_CPU_DR1, NS_XL_HOST_CPU_SCOPE0 };
+static const char *const k_xl_host_class_name[] = {
+	"kernel-context", "host-thread", "cpu-identified-reader", "cpu-dr1-handler", "cpu-scope0" };
+static uint64_t s_xl_host_kernel_resolves[5], s_xl_host_live_kept[5];
+static NsXlHostClass ns_xlate_host_classify(bool identified_reader)
 {
 	const uint32_t live = pml_live_get_sdr1();
 	if (!live || ns_nk_identity_kernel_context(live))
-		return 0;
+		return NS_XL_HOST_KERNEL_CONTEXT;
+	const bool cpu = ns_xlate_test_cpu_thread_override != 0 || ns_cpu_execution_tls_active() ||
+	                 (ns_xlate_hle_scope != 0 && pthread_equal(pthread_self(), s_xl_hle_thread));
+	if (!cpu)
+		return NS_XL_HOST_THREAD;
 	if (ns_xlate_hle_scope != 0 && pthread_equal(pthread_self(), s_xl_hle_thread))
-		return 0;
-	return ns_nk_kdp_identity_state().kernel_sdr1;
+		return NS_XL_HOST_CPU_DR1;
+	return identified_reader ? NS_XL_HOST_CPU_READER : NS_XL_HOST_CPU_SCOPE0;
 }
-static void ns_xlate_host_kernel_note(uint32_t ea, uint32_t pa, int r, uint32_t kernel_sdr1)
+static void ns_xlate_host_kernel_note(NsXlHostClass c, uint32_t ea, uint32_t pa, int r,
+                                      uint32_t kernel_sdr1)
 {
-	const uint64_t n = __atomic_add_fetch(&s_xl_host_kernel_resolves, 1, __ATOMIC_RELAXED);
+	const uint64_t n = __atomic_add_fetch(&s_xl_host_kernel_resolves[c], 1, __ATOMIC_RELAXED);
 	if (ns_nk_identity_receipt_due(n))
-		fprintf(stderr, "[NK-KDP] HOST-KERNEL-RESOLVE #%llu ea=%08x resolve=%d pa=%08x "
+		fprintf(stderr, "[NK-KDP] HOST-KERNEL-RESOLVE thread=%s #%llu ea=%08x resolve=%d pa=%08x "
 		        "kernel_sdr1=%08x live_sdr1=%08x -- host read resolved in the kernel's "
-		        "context under a foreign SDR1\n", (unsigned long long)n, ea, r, pa,
-		        kernel_sdr1, pml_live_get_sdr1());
+		        "context under a foreign SDR1\n", k_xl_host_class_name[c],
+		        (unsigned long long)n, ea, r, pa, kernel_sdr1, pml_live_get_sdr1());
 }
-extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)
+static void ns_xlate_host_live_note(NsXlHostClass c, uint32_t ea)
+{
+	const uint64_t n = __atomic_add_fetch(&s_xl_host_live_kept[c], 1, __ATOMIC_RELAXED);
+	if (ns_nk_identity_receipt_due(n))
+		fprintf(stderr, "[NK-KDP] HOST-LIVE-KEPT thread=%s #%llu ea=%08x live_sdr1=%08x -- "
+		        "CPU-thread access under a foreign SDR1 keeps the live map\n",
+		        k_xl_host_class_name[c], (unsigned long long)n, ea, pml_live_get_sdr1());
+}
+static int ns_xlate_resolve_mac_logical(uint32_t ea, uint32_t *pa, bool identified_reader)
 {
 	if (!ns_xlate_armed || ea < 0x3000u)
 		return 0;
 	uint32_t frame = 0;
 	bool writable = false;
-	const uint32_t kernel_sdr1 = ns_xlate_host_kernel_sdr1();
-	if (kernel_sdr1 != 0) {
-		int r = -1;
-		if (ns_xlate_page_list_decode(kernel_sdr1, ea, &frame, &writable) ==
-		    GUEST_TLB_PAGE_LIST_RESIDENT) {
-			*pa = (frame & 0xfffff000u) | (ea & 0xfffu);
-			r = ((uint64_t)*pa >= (uint64_t)RAMBase + RAMSize || *pa < RAMBase) ? -1 : 1;
+	const NsXlHostClass c = ns_xlate_host_classify(identified_reader);
+	if (c == NS_XL_HOST_THREAD || c == NS_XL_HOST_CPU_READER) {
+		const NsNkKdpIdentity id = ns_nk_kdp_identity_state();   /* one consistent copy */
+		if (id.kernel_sdr1 != 0 && id.kdp != 0) {
+			int r = -1;
+			if (ns_xlate_page_list_decode(id.kernel_sdr1, id.kdp, ea, &frame, &writable) ==
+			    GUEST_TLB_PAGE_LIST_RESIDENT) {
+				*pa = (frame & 0xfffff000u) | (ea & 0xfffu);
+				r = ((uint64_t)*pa >= (uint64_t)RAMBase + RAMSize || *pa < RAMBase) ? -1 : 1;
+			}
+			ns_xlate_host_kernel_note(c, ea, r == 1 ? *pa : 0u, r, id.kernel_sdr1);
+			/* No foreign SR walk and no VMInit handoff: both describe the live
+			 * (foreign) context, not Mac OS. */
+			return r;
 		}
-		ns_xlate_host_kernel_note(ea, r == 1 ? *pa : 0u, r, kernel_sdr1);
-		/* No foreign SR walk and no VMInit handoff: both describe the live
-		 * (foreign) context, not Mac OS. */
-		return r;
+	} else if (c == NS_XL_HOST_CPU_SCOPE0) {
+		ns_xlate_host_live_note(c, ea);
 	}
 	if (ns_xlate_page_list_cb(NULL, ea, &frame, &writable) == GUEST_TLB_PAGE_LIST_RESIDENT) {
 		*pa = (frame & 0xfffff000u) | (ea & 0xfffu);
@@ -8694,6 +8737,12 @@ extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)
 		}
 	}
 	return -1;
+}
+/* The direct host readers (RPC, ui_introspect, disk-repair) are identified host-side
+ * callers; the vm.hpp tail path classifies by thread (ns_xlate_host_tail). */
+extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)
+{
+	return ns_xlate_resolve_mac_logical(ea, pa, true);
 }
 /* vm.hpp vm_do_get_real_address_intent, while ns_xlate_hle_scope is set.
  *

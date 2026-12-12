@@ -479,6 +479,14 @@ bool guest_data_mmu_live_matches_registers(const void *registers,
 		expected_scope == s_guest_data_mmu_cpu_tls.scope_serial;
 }
 
+/* True only on a thread currently inside powerpc_cpu::execute (the execution
+ * TLS scope is live).  Used to tell CPU-thread accesses from host-thread ones
+ * (ppc-execute.cpp ns_xlate_resolve_mac_logical). */
+extern "C" bool ns_cpu_execution_tls_active(void)
+{
+	return s_guest_data_mmu_cpu_tls.registers != 0;
+}
+
 bool guest_data_mmu_live_capture_cpu_snapshot(
 	GuestDataMmuCpuSnapshot *out_snapshot)
 {
