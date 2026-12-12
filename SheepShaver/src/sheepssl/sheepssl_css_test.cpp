@@ -487,8 +487,52 @@ static void test_size_cap()
     CHECK(!css_escape_body(grow, "text/css", out, st, why) && why == "output-too-large");
 }
 
+static void test_reduction()
+{
+    auto check = [](const std::string &in, const std::string &expected, bool attr = false) {
+        std::string out, again;
+        CHECK(css_reduce(in, attr, out) == (expected != in));
+        if (expected != in) CHECK(out == expected);
+        CHECK(!css_reduce(expected, attr, again));
+    };
+    const std::string classic =
+        "/*page*/ .a, #b:hover{COLOR:#3355ff;background:url('a;}.png') no-repeat #123;"
+        "font:italic 10pt/1.5 'A;B';width:75%;border:1px solid rgb(1,2,3);"
+        "margin:-.2em auto;padding:1px 2px;Display: BLOCK ! important;}"
+        ".q::after{content:\"\\002192\";font-family:\"A\\\";{}\",sans-serif}p{}";
+    check(classic, classic);
+    check("@charset \"utf-8\";@import url(a.css);@media screen{p{display:block}"
+          "@supports(display:grid){.grid{color:red}}}" + classic +
+          "@keyframes t{0%{color:blue}100%{color:green}}", classic);
+    check(":root{--accent:#abc}.g{display:grid;grid-template-columns:repeat(2,1fr)}"
+          ".x{DISPLAY:InLiNe-FlEx!important;align-items:center;gap:1em;flex:1;animation:x;transform:none}", "");
+    check("p{display:grid;color:red;width:80%;width:CALC(100% - 1em);color:var(--red);"
+          "background:linear-gradient(red, blue);height:5vh;font-size:1rem;border-radius:4px;"
+          "color:#abcd;color:#11223344;@media screen{color:green}&:hover{color:pink}margin:0}",
+          "p{color:red;width:80%;margin:0}");
+    check("display: flex; padding: 1ex; width:min(3em,4vw); color:blue", " padding: 1ex; color:blue", true);
+    check("a{color:blue;/*;{}*/display:/**/grid;content:'var(;})';width:expression(1)}",
+          "a{color:blue;content:'var(;})';}");
+    check("a\\{b[data-x=';{}']{background:url(data:image/png;base64,abc);--foo:\"}\";display:none}",
+          "a\\{b[data-x=';{}']{background:url(data:image/png;base64,abc);display:none}");
+    check("a{--x:{}{}color:red;color:blue;--y:{}display:none}", "a{color:blue;}");
+    // An uncertain boundary anywhere invalidates even a completed edit.
+    for (const char *tail : {"p{", "}", "a{content:'bad}", "x/*", "@media{p{}", "a{color:rgb(1,2;}",
+                             "a{content:\"x\ny\"}", "a{color:red}\\", "a[){color:red}", "a{color:\xff}"}) {
+        const std::string bad = std::string("p{display:grid}") + tail;
+        check(bad, bad);
+    }
+    const std::string nul = std::string("display:grid;") + '\0';
+    check(nul, nul, true);
+    const std::string deep = "@media" + std::string(65, '{') + std::string(65, '}');
+    check(deep, deep);
+    const std::string huge = std::string(kCssOutMax, ' ') + "p{display:grid}";
+    check(huge, huge);
+}
+
 int main()
 {
+    test_reduction();
     test_escape_utf8();
     test_escape_c1_and_invalid();
     test_escape_contexts();

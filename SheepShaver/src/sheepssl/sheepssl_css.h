@@ -59,6 +59,11 @@ constexpr size_t kCssBodyMax = 2u << 20;
 // the body cap and an over-cap result is relayed unchanged instead.
 constexpr size_t kCssOutMax = 4u << 20;
 
+// Reduce a sheet or an inline declaration list after charset escaping.
+// Use distinct buffers. Only a true result supplies output. Unchanged,
+// structurally ambiguous, non-ASCII and over-cap input return false.
+bool css_reduce(const std::string &ascii, bool declarations_only, std::string &out);
+
 enum class CssCharset { utf8, windows1252, unsupported };
 
 // WHATWG "get an encoding" restricted to the two supported families: a UTF-8
