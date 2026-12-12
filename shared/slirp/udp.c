@@ -107,6 +107,10 @@ udp_input(m, iphlen)
 	 * If not enough data to reflect UDP length, drop.
 	 */
 	len = ntohs((u_int16_t)uh->uh_ulen);
+	if (len < (int)sizeof(struct udphdr)) {
+		udpstat.udps_badlen++;
+		goto bad;
+	}
 
 	if (ip->ip_len != len) {
 		if (len > ip->ip_len) {

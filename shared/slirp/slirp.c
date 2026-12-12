@@ -566,6 +566,9 @@ void arp_input(const uint8_t *pkt, int pkt_len)
     int ar_op;
     struct ex_list *ex_ptr;
 
+    if (pkt_len < (int)(ETH_HLEN + sizeof(struct arphdr)))
+        return;
+
     ar_op = ntohs(ah->ar_op);
     switch(ar_op) {
     case ARPOP_REQUEST:
