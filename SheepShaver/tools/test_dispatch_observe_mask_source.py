@@ -190,6 +190,7 @@ FAST_EDGE_INLINE_CALLS = [
     "ns_m18_vm_shadow_consume_jit_flush",          # VM-shadow/vec-gate/NK-split/FL flush + FL tick
     "guest_instruction_jit_live_route_enabled",    # one-way instruction-route latch (machine)
     "ns_m18_instruction_arena_pc",
+    "NS_PPC_LE_DIVERT",                           # LE must leave native dispatch
     "ns_s1_fetch_phys_low",                        # #1621 S1 divert (+ S1 cache flush flag)
     "ns_xlate_jit_fetch_class",                    # only while ns_xlate_requested
     "ns_dispatch_observe_load",                    # mask read 1: ijit forced-exact route
@@ -343,7 +344,7 @@ MASK_MENTIONS = {
 # Site 1 inline path (from its block-entry PC to pdi_jit_post, the three cold
 # lambda bodies excluded), as for the fast edge: changing it is deliberate.
 SITE1_INLINE_CALLS = [
-    "ns_m18_vm_shadow_consume_jit_flush", "ns_s1_fetch_phys_low", "ns_xlate_jit_fetch_class",
+    "ns_m18_vm_shadow_consume_jit_flush", "NS_PPC_LE_DIVERT", "ns_s1_fetch_phys_low", "ns_xlate_jit_fetch_class",
     "ns_dispatch_observe_load", "ns_m18_ijit_owner_armed", "force_exact",
     "ppc_jit_aarch64_xlate_lookup", "ppc_jit_aarch64_xlate_prepare",
     "ppc_jit_aarch64_lookup_fast",

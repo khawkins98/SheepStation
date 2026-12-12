@@ -29,8 +29,12 @@ class SelectionAuthTest(unittest.TestCase):
         start = source.index('const uint64_t selection_token=s_selection_state==1')
         end = source.index('\n', source.index('if(selection_token)ns_selection_after',start))
         seam = source[start:end]
-        self.assertEqual(seam.count('ii->execute(this, opcode);'), 1)
-        before, execute, after = seam.splitlines()
+        # Keep the whole dispatch conditional between the real hooks. This
+        # fixture exercises the BE arm. The LE fallback is inside SHEEPSHAVER.
+        before, *dispatch, after = seam.splitlines()
+        execute = '\n'.join(dispatch)
+        self.assertEqual(dispatch[-1].strip(), 'ii->execute(this, opcode);')
+        self.assertEqual(execute.count('ii->execute(this, opcode);'), 2)
         if seam_mutation == 'omit_before': before = 'const uint64_t selection_token=0;'
         if seam_mutation == 'omit_after': after = '(void)selection_token;'
         if seam_mutation == 'after_before_execute': seam = '\n'.join([before,after,execute])
