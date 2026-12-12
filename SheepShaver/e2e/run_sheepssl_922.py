@@ -34,7 +34,7 @@ logging (no `NS_SHEEPSSL_LOG_URLS`), so it qualifies what users run.
 
 * simplify-state (bridge on): the one `[SHEEPSSL] html_simplify=` witness matches `--simplify`
   (#47 slice 4): `default` (the lane's default: no pref, no env) -> `on source=default`, the
-  product default through the pref path; `off` (`--sheepssl_simplify off`, the per-Mac pref) ->
+  product default through the pref path; `off` (`--sheepssl_simplify off`: the per-Mac pref key, on the command line) ->
   `off source=pref`; `on` (NS_SHEEPSSL_SIMPLIFY=1) -> `on source=env`.
 * simplified / view-original (`--simplify default|on`, #47 slices 3-4): the synthetic UTF-8 page
   `/tok-<n>/simple` on the ok host must be rewritten (`html_simplify=rewritten ... link=1` on a
@@ -964,8 +964,10 @@ def run(args) -> int:
             emulator_args = ("--mousebus", "adb", "--noclipboard", "true", "--sheepssl", args.bridge,
                              "--host_domain", "localhost")
             if args.simplify == "off":
-                # #47 slice 4: Off goes through the per-Mac pref, the path Mac Settings writes.
-                # `default` sets neither pref nor env, so it measures the product default.
+                # #47 slice 4: Off goes through the same pref key Mac Settings writes
+                # (`sheepssl_simplify`), here given on the command line; the app's own writer is
+                # covered by its Rust tests and the set-sheepssl-simplify acceptance verb, not by
+                # this lane. `default` sets neither pref nor env, so it measures the default.
                 emulator_args += ("--sheepssl_simplify", "off")
             runner = SlotRunner(media, artifacts / "ui", args.slot, profile=PROFILE, extra_env=env,
                                 emulator_args=emulator_args, timeout=BOOT_TIMEOUT_S, slot_exclusive=False,
@@ -1095,7 +1097,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="optional public extras (example.com, badssl.com); never required")
     ap.add_argument("--simplify", choices=("default", "on", "off"), default="default",
                     help="#47 (bridge on only): default = no pref, no env (the product default, on); "
-                         "off = the per-Mac pref --sheepssl_simplify off; on = NS_SHEEPSSL_SIMPLIFY=1. "
+                         "off = the per-Mac pref key on the command line, --sheepssl_simplify off; on = NS_SHEEPSSL_SIMPLIFY=1. "
                          "default/on add the simplified and View original arms, off the unsimplified arm")
     ap.add_argument("--system", type=Path, help=f"installed 9.2.2 disk (default: asset {DISK_ASSET})")
     ap.add_argument("--slot", type=int, default=5, choices=range(8),

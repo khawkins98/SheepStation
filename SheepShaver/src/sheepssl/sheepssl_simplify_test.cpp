@@ -84,7 +84,7 @@ static void test_switch()
     // The per-Mac pref, every accepted spelling.
     for (const char *on : {"on", "1", "true", "YES"}) {
         CHECK(w(on, nullptr, false) == "html_simplify=on source=pref");
-        CHECK(w(on, "auto", false) == "html_simplify=off source=default"); // env auto ignores the pref
+        CHECK(w(on, "auto", false) == "html_simplify=off source=default(auto)"); // env auto ignores the pref
     }
     for (const char *off : {"off", "0", "false", "No"}) {
         CHECK(w(off, nullptr, true) == "html_simplify=off source=pref");
@@ -94,7 +94,8 @@ static void test_switch()
     CHECK(w("off", "1", false) == "html_simplify=on source=env");
     CHECK(w("on", "0", true) == "html_simplify=off source=env");
     CHECK(w(nullptr, "off", true) == "html_simplify=off source=env");
-    CHECK(w(nullptr, "auto", true) == "html_simplify=on source=default");
+    CHECK(w(nullptr, "auto", true) == "html_simplify=on source=default(auto)");
+    CHECK(w("off", "AUTO", true) == "html_simplify=on source=default(auto)"); // visible over a pref Off
     // Unrecognised values are ignored as unset and flagged, never guessed.
     CHECK(w("bogus", nullptr, true) == "html_simplify=on source=default pref=refused");
     CHECK(w("bogus", nullptr, false) == "html_simplify=off source=default pref=refused");

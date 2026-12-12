@@ -452,10 +452,11 @@ their way to the Mac, so they can show something readable:
 - scripts are removed;
 - newer layout tags become plain ones, and each image is given a version the browser can load
   where the page offers one (otherwise its description is shown);
-- text becomes plain characters the Mac can display: accented letters keep their accents,
-  typographic quotes and dashes become plain ones, characters the Mac has no glyph for are spelled
-  out (`½` becomes `1/2`, `²` becomes `^2`, `×` becomes `x`), and anything else, such as emoji,
-  becomes `[?]`.
+- text becomes plain characters the Mac can display: most Western European accented letters keep
+  their accents, typographic quotes and dashes become plain ones, characters the Mac has no glyph
+  for are spelled out (`½` becomes `1/2`, `²` becomes `^2`, `×` becomes `x`, `ý` becomes `y`),
+  letters from other European alphabets lose their accents (`ł` becomes `l`), and anything else,
+  such as emoji or Japanese, becomes `[?]`.
 
 Each simplified page starts with a grey line: **Simplified by SheepStation · View original**.
 Click **View original** to load that one page exactly as the site sent it (the next page you open
@@ -478,8 +479,9 @@ Good to know:
 - **Only secure pages.** Plain `http://` pages are not simplified.
 - **Pages cached while it was off can show the original** until the browser fetches them again.
   Reload the page; if the original still shows (the site may tell the browser its copy is
-  current), empty the browser's cache in its preferences. Simplified copies are never reused
-  without a fresh fetch, so switching simplification off takes effect on the next load.
+  current), empty the browser's cache in its preferences. Simplified copies are marked to be
+  fetched again, so switching simplification off normally shows the original on the next load;
+  pages reached with Back or Forward may still come from the browser's history.
 
 Advanced users launching SheepShaver directly can set `sheepssl_simplify off` (or `on`, `auto`)
 in the prefs file, or `NS_SHEEPSSL_SIMPLIFY=0`/`1`/`auto` in the environment for one run; the app

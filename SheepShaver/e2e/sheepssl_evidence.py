@@ -506,7 +506,7 @@ SIMPLIFY_ORIGINAL_MARKER = "sheepstation-original=1"  # sheepssl_simplify.h kOri
 
 # The lane's `--simplify` arm -> the witness it must produce (#47 slice 4). `default` sets
 # neither the pref nor the env, so it measures the product default through the pref path;
-# `off` pins the per-Mac pref (`--sheepssl_simplify off`); `on` sets NS_SHEEPSSL_SIMPLIFY=1.
+# `off` sets the per-Mac pref key on the command line (`--sheepssl_simplify off`); `on` sets NS_SHEEPSSL_SIMPLIFY=1.
 SIMPLIFY_EXPECTED = {"default": ("on", "default"), "on": ("on", "env"), "off": ("off", "pref")}
 
 

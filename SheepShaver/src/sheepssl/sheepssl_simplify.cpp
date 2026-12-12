@@ -74,6 +74,7 @@ SimplifyDecision decide_html_simplify(const char *pref, const char *env, bool pr
         d.source = "env";
     } else if (e == Choice::auto_) {
         d.on = product_default;
+        d.source = "default(auto)"; // the env forced the default: visible over a pref choice
     } else if (p == Choice::on || p == Choice::off) {
         d.on = p == Choice::on;
         d.source = "pref";

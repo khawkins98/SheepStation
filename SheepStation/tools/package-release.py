@@ -1346,6 +1346,12 @@ SHEEPSSL_SIMPLIFY_AUTO_MARKERS = (
     b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\0",
     b"NewSheep-Engine-SheepSSL-Simplify-Auto/off\0",
 )
+# Unlike the SheepSSL Auto marker (reported only), a release engine must say Simplify-Auto/on:
+# the maintainer decision on #47 is that simplification ships on by default, so an engine built
+# with SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON 0 is a mistaken release, not a variant.
+SIMPLIFY_AUTO_OFF_REFUSAL = ("carries NewSheep-Engine-SheepSSL-Simplify-Auto/off; release builds ship "
+                             "the simplifier on by default (#47, SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON 1). "
+                             "Rebuild with tools/build-release.sh.")
 SHEEPSSL_SRC_DIR = REPO_ROOT / "SheepShaver" / "src" / "sheepssl"
 SHEEPSSL_BUILD_SCRIPT = SHEEPSSL_SRC_DIR / "build-gnutls.sh"
 SHEEPSSL_PATCH = SHEEPSSL_SRC_DIR / "gnutls-sslv2-hello-resume.patch"
@@ -1657,10 +1663,13 @@ def sheepssl_problems(app: Path, inspector: Callable[[Path], MachO] = inspect,
     if sheepssl_auto_state(binary) is None:
         problems.append(f"{rel} lacks a unique SheepSSL Automatic-default marker "
                         "(NewSheep-Engine-SheepSSL-Auto/on|off)")
-    if sheepssl_simplify_state(binary) is None:
+    simplify_state = sheepssl_simplify_state(binary)
+    if simplify_state is None:
         problems.append(f"{rel} lacks the HTML simplifier markers "
                         f"({SHEEPSSL_SIMPLIFY_CAPABILITY.decode()} and one "
                         "NewSheep-Engine-SheepSSL-Simplify-Auto/on|off, #47)")
+    elif simplify_state != "on":
+        problems.append(f"{rel} {SIMPLIFY_AUTO_OFF_REFUSAL}")
     try:
         deps = inspector(binary).deps
     except (OSError, PackagingError) as exc:
@@ -2943,6 +2952,8 @@ def main(argv: list[str]) -> int:
                 f"{emulator} lacks the HTML simplifier markers ({SHEEPSSL_SIMPLIFY_CAPABILITY.decode()} "
                 "and one NewSheep-Engine-SheepSSL-Simplify-Auto/on|off, #47); it predates the "
                 "simplifier setting. Rebuild with tools/build-release.sh.")
+        if simplify_state != "on":
+            raise PackagingError(f"{emulator} {SIMPLIFY_AUTO_OFF_REFUSAL}")
         print(f"SheepSSL capability: {SHEEPSSL_CAPABILITY.decode()} (auto={auto_state}; "
               f"simplify auto={simplify_state})")
         sheepssl_prefix = args.sheepssl_prefix

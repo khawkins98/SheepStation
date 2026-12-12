@@ -1418,6 +1418,9 @@ class SheepSSL(unittest.TestCase):
             (pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0", "SheepSSL Automatic-default marker"),
             (pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0],
              "lacks the HTML simplifier markers"),
+            (pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0]
+             + pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[1],
+             "Simplify-Auto/off; release builds ship the simplifier"),
         ]:
             emu.write_bytes(payload)
             err = []
@@ -1429,7 +1432,7 @@ class SheepSSL(unittest.TestCase):
                 rc = pr.main(["--emulator", str(emu), "--release-tag", f"{MAIN_TAG}"])
             self.assertEqual(rc, 2)
             self.assertIn(needle, "\n".join(err))
-            self.assertIn("build-release.sh" if "Automatic-default" in needle or "simplifier" in needle
+            self.assertIn("build-release.sh" if "Automatic-default" in needle or "simplifier" in needle or "Simplify" in needle
                           else "--with-sheepssl", "\n".join(err))
 
     def test_pins_are_read_from_the_build_script(self):
@@ -1622,8 +1625,10 @@ class SheepSSL(unittest.TestCase):
             engine_path.write_bytes(ssl + extra)
             self.assertIn("lacks the HTML simplifier markers", problems(), extra)
         engine_path.write_bytes(ssl + pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[1])
-        self.assertEqual(problems(), "")
         self.assertEqual(pr.sheepssl_simplify_state(engine_path), "off")
+        # Release builds ship the simplifier on by default: an Auto/off engine is refused.
+        self.assertIn("Simplify-Auto/off; release builds ship", problems())
+        self.assertNotIn("lacks the HTML simplifier markers", problems())
         engine_path.write_bytes(ssl + SIMPLIFY_MARKERS)
         self.assertEqual(pr.sheepssl_simplify_state(engine_path), "on")
         dynamic = pr.MachO(["/opt/homebrew/opt/gnutls/lib/libgnutls.30.dylib"], None, [], "26.2")

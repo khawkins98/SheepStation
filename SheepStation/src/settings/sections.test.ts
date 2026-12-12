@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { VmProfile } from "../shared/ipc-types.ts";
 import { getPref, getPrefs } from "./prefs-cache.ts";
-import { renderSettingsSectionContent, sheepSslChoice, vdeHostStatusText, type SettingsRenderContext } from "./sections.ts";
+import { renderSettingsSectionContent, sheepSslChoice, sheepSslSimplifyChoice, vdeHostStatusText, type SettingsRenderContext } from "./sections.ts";
 import { settingsHelpContent } from "./context-help.ts";
 import type { WritableVolumesStatus } from "../shared/writable-volumes.ts";
 
@@ -715,6 +715,18 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
       expect(sheepSslChoice("on")).toBe("on");
       expect(sheepSslChoice("true")).toBe("on");
       expect(sheepSslChoice("off")).toBe("off");
+      // Hand-edited spellings read as the engine resolves them (#47 review); only the exact
+      // pre-#3757 `false` backfill is Automatic, because the backend migration removes it.
+      for (const on of ["1", "yes", "YES", "On", "TRUE"]) expect(sheepSslChoice(on), on).toBe("on");
+      for (const off of ["0", "no", "No", "OFF", "FALSE"]) expect(sheepSslChoice(off), off).toBe("off");
+      for (const auto of ["Auto", "bogus", null]) expect(sheepSslChoice(auto), String(auto)).toBe("auto");
+      // The simplifier pref has no migration: `false` is Off, like the engine.
+      expect(sheepSslSimplifyChoice("false")).toBe("off");
+      for (const on of ["1", "yes", "true", "on", "ON"]) expect(sheepSslSimplifyChoice(on), on).toBe("on");
+      for (const off of ["0", "no", "off", "Off"]) expect(sheepSslSimplifyChoice(off), off).toBe("off");
+      for (const auto of ["", undefined, "auto", "simplified"]) {
+        expect(sheepSslSimplifyChoice(auto), String(auto)).toBe("auto");
+      }
     });
 
     it("defaults to Automatic and says what Automatic does now", () => {
@@ -822,6 +834,19 @@ describe("Network settings on a Mac OS 9.2.2 Mac", () => {
           expect(g).toContain("next time this Mac starts");
           const autoOff = renderSettingsSectionContent(vm(), false, "network", { ...ready, sheepsslSimplifyAutomaticOn: false });
           expect(group(autoOff)).toContain("Automatic: currently off.");
+        });
+      });
+
+      it("shows a hand-edited spelling as the choice the engine will apply", () => {
+        for (const [saved, shown] of [["no", "off"], ["false", "off"], ["0", "off"], ["YES", "on"], ["1", "on"], ["junk", "auto"]]) {
+          withPrefs({ ether: "slirp", sheepssl_simplify: saved }, () => {
+            expect(group(renderSettingsSectionContent(vm(), false, "network", ready)), saved)
+              .toMatch(new RegExp(`<option value="${shown}" selected>`));
+          });
+        }
+        // A hand-edited SheepSSL `0` is Off, so the simplifier is greyed (the bridge will not run).
+        withPrefs({ ether: "slirp", sheepssl: "0" }, () => {
+          expect(simplifySelect(renderSettingsSectionContent(vm(), false, "network", ready))).toContain("disabled");
         });
       });
 

@@ -353,6 +353,7 @@ while IFS='|' read -r name expr; do
 done <<'EOF'
 simplify-env-not-first|s/    if (e == Choice::on || e == Choice::off) {/    if (false) {/
 simplify-env-auto-reads-pref|s/    } else if (e == Choice::auto_) {/    } else if (false) {/
+simplify-env-auto-unmarked|s/        d.source = "default(auto)";/        d.source = "default";/
 simplify-pref-ignored|s/    } else if (p == Choice::on || p == Choice::off) {/    } else if (false) {/
 simplify-pref-before-env|s/    if (e == Choice::on || e == Choice::off) {/    if ((e == Choice::on || e == Choice::off) \&\& p != Choice::on \&\& p != Choice::off) {/
 simplify-default-forced-on|s/^        d.on = product_default;$/        d.on = product_default || true;/

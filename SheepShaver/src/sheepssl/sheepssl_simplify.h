@@ -2,9 +2,10 @@
 //
 // sheepssl_html.{h,cpp} is the pure rewrite (simplify_html); this file is
 // what the bridge needs around it: the switch (the `sheepssl_simplify` pref,
-// NS_SHEEPSSL_SIMPLIFY, the product default) and its witness, the per-request "View original" opt-out, the request-side
-// Accept-Encoding policy, the ResponseStream transform, and the one function
-// that decides which transforms a bridged connection runs. Everything here is
+// NS_SHEEPSSL_SIMPLIFY, the product default) and its witness, the
+// per-request "View original" opt-out, the request-side Accept-Encoding
+// policy, the ResponseStream transform, and the one function that decides
+// which transforms a bridged connection runs. Everything here is
 // pure (no TLS, no I/O) so the offline unit test and its mutants cover it.
 //
 // Deliberate bounds (each unit-tested in sheepssl_simplify_test.cpp):
@@ -52,7 +53,9 @@ namespace sheepssl {
 // nothing is bridged and no html_simplify witness is printed.
 struct SimplifyDecision {
     bool on = false;
-    // Which input decided: "env" | "pref" | "default" (unset or auto).
+    // Which input decided: "env" (on/off), "pref" (on/off), "default(auto)"
+    // (NS_SHEEPSSL_SIMPLIFY=auto forced the default, whatever the pref
+    // says), or "default" (nothing chosen: unset, or the pref says auto).
     std::string source = "default";
     bool env_refused = false;
     bool pref_refused = false;

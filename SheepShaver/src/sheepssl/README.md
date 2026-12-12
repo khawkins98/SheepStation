@@ -147,7 +147,7 @@ registered default. `auto` is `SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON` in `sheepss
 `NS_SHEEPSSL_SIMPLIFY` outranks the pref (`NS_SHEEPSSL_SIMPLIFY=auto` forces the product default);
 an unrecognised value in either is ignored and flagged. It matters only while the bridge runs.
 `ether_unix.cpp` decides once per start (`decide_html_simplify()`) and hands the decision to
-`runtime_start`, which prints `[SHEEPSSL] html_simplify=on|off source=default|pref|env`. The
+`runtime_start`, which prints `[SHEEPSSL] html_simplify=on|off source=default|default(auto)|pref|env` (`default(auto)`: the env said auto). The
 engine advertises the pref with `NewSheep-Engine-Capability/sheepssl-simplify/1` and its default
 with `NewSheep-Engine-SheepSSL-Simplify-Auto/on|off` (`user_strings_unix.cpp`), which SheepStation
 reads to grey or describe the setting.

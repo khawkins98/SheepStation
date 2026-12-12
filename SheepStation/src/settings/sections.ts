@@ -113,11 +113,27 @@ export interface SettingsRenderContext {
 }
 
 /** The stored SheepSSL choice (#3757). No key is Automatic; the backend writes only `on`/`off`.
- * A leftover pre-#3757 `true`/`false` reads as the backend's migration will store it. */
+ * A leftover pre-#3757 exact `false` reads as Automatic, as the backend's migration
+ * (`migrate_branch_era_sheepssl`) will store it; every other value reads as the engine resolves
+ * it (`engineChoice`). */
 export type SheepSslChoice = "auto" | "on" | "off";
 export function sheepSslChoice(saved: string | null | undefined): SheepSslChoice {
-  if (saved === "on" || saved === "true") return "on";
-  if (saved === "off") return "off";
+  if (saved === "false") return "auto";
+  return engineChoice(saved);
+}
+
+/** The simplifier's stored choice (#47): exactly what the engine resolves, with no migration. */
+export function sheepSslSimplifyChoice(saved: string | null | undefined): SheepSslChoice {
+  return engineChoice(saved);
+}
+
+/** The engine's `parse_choice` (sheepssl_policy.cpp): case-insensitive `1/on/true/yes` is On,
+ * `0/off/false/no` is Off; `auto`, unset and anything unrecognised (which the engine ignores) are
+ * Automatic. A hand-edited prefs file therefore shows what the Mac will actually do. */
+function engineChoice(saved: string | null | undefined): SheepSslChoice {
+  const v = (saved ?? "").toLowerCase();
+  if (v === "1" || v === "on" || v === "true" || v === "yes") return "on";
+  if (v === "0" || v === "off" || v === "false" || v === "no") return "off";
   return "auto";
 }
 
@@ -209,7 +225,7 @@ export function renderSheepSslSimplifySetting(
   simplifyEngine: boolean | null | undefined,
   simplifyAutomaticOn: boolean,
 ): string {
-  const choice = sheepSslChoice(getPref("sheepssl_simplify"));
+  const choice = sheepSslSimplifyChoice(getPref("sheepssl_simplify"));
   const natOn = getPref("ether") === "slirp" && !/^(?:true|yes|1)$/i.test(getPref("nonet") || "");
   const sslChoice = sheepSslChoice(getPref("sheepssl"));
   const sslOn = sheepsslEngine === true && natOn && (sslChoice === "on" || (sslChoice === "auto" && sheepsslAutomaticOn));

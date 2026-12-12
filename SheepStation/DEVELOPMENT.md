@@ -143,7 +143,8 @@ second, clean Mac, follow [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-
   records must name the prefix's GnuTLS headers, not Homebrew's. Packaging refuses an engine
   without `NewSheep-Engine-Capability/sheepssl/2` and `NewSheep-Engine-SheepSSL-Auto/on|off`, or
   without the HTML simplifier pair `NewSheep-Engine-Capability/sheepssl-simplify/1` and
-  `NewSheep-Engine-SheepSSL-Simplify-Auto/on|off` (#47), and
+  `NewSheep-Engine-SheepSSL-Simplify-Auto/on|off` (#47), or one whose Simplify-Auto marker is
+  `off` (release builds ship the simplifier on by default), and
   `--verify` also fails if the engine links any GnuTLS/nettle/gmp/libtasn1 dylib, links
   `libssl`/`libcrypto` itself, defines an OpenSSL symbol, or defines no `gnutls_*` symbol. Release
   builds configure `--without-vnc` (`#3813`, `#3815`) so neither `libvncserver` nor OpenSSL enters

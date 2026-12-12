@@ -246,7 +246,7 @@ only: `conn=N html_simplify=rewritten framing= bytes_in= bytes_out= scripts= ren
 images_to_alt= entities= fallbacks= unknown= link=0|1`; a page left alone logs
 `html_simplify=skipped reason=compressed|too-large|budget|output-too-large|charset|meta-charset|utf-16-bom|nesting|range|transfer-coding|header-form|incomplete|style:<why>`.
 One lifecycle line at start, only while the bridge runs: `[SHEEPSSL] html_simplify=on|off
-source=default|pref|env`, with ` env=refused` / ` pref=refused` appended when that input held an
+source=default|default(auto)|pref|env` (`default(auto)` only when `NS_SHEEPSSL_SIMPLIFY=auto` forced the default over the pref), with ` env=refused` / ` pref=refused` appended when that input held an
 unrecognised value (ignored). The CSS escape and the simplifier are independent:
 either may run alone. With both off the bridge relays HTTPS bytes exactly as before #3756; with
 the simplifier off the bytes are exactly those of the CSS escape alone, and a
