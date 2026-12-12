@@ -31,7 +31,7 @@ HEARTBEAT_TEST := tools/hb-test
 HEARTBEAT_CXXFLAGS := $(filter-out -g,$(JIT_CXXFLAGS))
 
 .PHONY: all build build-ss test-sdl2-link test-sdl2-link-vosf test-sdl2-link-freshness video-ndrv-check ijit-runtime-link-audit build-rom-harness build-rom-inspect inspect-rom \
-        test test-opcodes test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-vm-first-interp-shadow-scalar-load-receipt test-c5-return-trajectory-latch test-c5-payload-landmark-census test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-c5-inner-jsr-latch test-c5-descriptor-lookup-receipt test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
+        test test-opcodes test-powerpc test-jit test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-vm-first-interp-shadow-scalar-load-receipt test-c5-return-trajectory-latch test-c5-payload-landmark-census test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-c5-inner-jsr-latch test-c5-descriptor-lookup-receipt test-jit-chain-invalidation test-jit-guest-codegen test-jit-content-reuse test-jit-xl-cross-chain test-jit-xlate-fast-hit test-jit-content-reuse-mutations test-jit-chrp-chain-entry test-jit-invalidation-profile test-phase-ledger-state test-fe06-segment-digest-state test-post-makeready-join-state test-jit-phase-work-state test-jit-phase-span-state test-jit-native-phase-map test-jit-phase-requested-state test-jit-interp-ranges test-jit-sfx-queue-probe test-jit-sfx-queue-capsule-state test-jit-indirect-profile-native test-jit-dispatch-profile-native test-jit-fres-delegated test-jit-fsqrt-delegated test-jit-native-sysreg test-jit-vector-memory-native test-exc-vectors test-data-mmu-vectors test-instruction-mmu-vectors test-authority-dispatch test-nw-init test-rom test-rom-oracle test-rom-compat-plan test-rom-patch-parity harness-count check-addresses-tsv check-docs-safety env-audit ui-introspect-test ui-introspect-serialize-test disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test test-past-ram-unassigned-live audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access cfm-contract-gate test-sdl-mainthread test-sdl2-mainthread-contract \
 		e2e e2e-oldworld e2e-smoke e2e-golden-path e2e-test e2e-setup e2e-clean ui-dump \
 		test-phase-attempt-e2e \
         of-audit bootstate-diff disk-substrate-test disk-substrate-audit disk-substrate-mountseq \
@@ -70,6 +70,7 @@ help:
 	@echo ""
 	@echo "  Test — the gates (run after every ppc-jit.cpp change):"
 	@echo "    make test-jit       JIT codegen gate — interp vs JIT diff (USE THIS)"
+	@echo "    make test-powerpc   G4 hardware oracle (2.24M ALU+VMX tests, Stage A interp + Stage B JIT)"
 	@echo "    make test-jit-chain-invalidation  Native arm64 chaining/SMC lifecycle"
 	@echo "    make test-jit-guest-codegen  Guest-generated code via icbi/isync through the JIT"
 	@echo "    make test-jit-invalidation-profile  Native invalidation observer semantics"
@@ -549,6 +550,32 @@ test-opcodes: build-ss
 	@echo ""
 	@echo "TIP: This only tests the interpreter. To test JIT codegen, run:"
 	@echo "     make test-jit"
+
+# G4 Hardware CPU Oracle (ppc-testresults.dat.bz2, MD5 3e29432abb6e21e625a2eef8cf2f0840):
+# Stage A (interpreter) and Stage B (AArch64 JIT when enabled) against Gwenole Beauchesne's
+# real PowerBook G4 (PPC 7410) ALU + VMX oracle (2,240,022 test cases).
+test-powerpc:
+	@$(MAKE) -C $(NS_DIR) test-powerpc
+	@tmpdat="$$(mktemp "$${TMPDIR:-/tmp}/ppc-testresults.XXXXXX")"; \
+	trap 'rm -f "$$tmpdat"' EXIT; \
+	bunzip2 -c src/kpx_cpu/src/test/ppc-testresults.dat.bz2 > "$$tmpdat"; \
+	if command -v md5sum >/dev/null 2>&1; then \
+	    got_md5="$$(md5sum "$$tmpdat" | awk '{print $$1}')"; \
+	else \
+	    got_md5="$$(md5 -q "$$tmpdat")"; \
+	fi; \
+	if [ "$$got_md5" != "3e29432abb6e21e625a2eef8cf2f0840" ]; then \
+	    echo "ERROR: decompressed ppc-testresults.dat MD5 mismatch: $$got_md5 (expected 3e29432abb6e21e625a2eef8cf2f0840)" >&2; \
+	    exit 1; \
+	fi; \
+	echo "=== test-powerpc Stage A (interpreter, MD5=$$got_md5) ==="; \
+	./$(NS_DIR)/test-powerpc "$$tmpdat"; \
+	if grep -Eq '(-DUSE_AARCH64_JIT|-DUSE_JIT)' $(NS_DIR)/Makefile || grep -Eq '^#define (USE_AARCH64_JIT|PPC_ENABLE_JIT) 1' $(NS_DIR)/config.h; then \
+	    echo "=== test-powerpc Stage B (JIT, MD5=$$got_md5) ==="; \
+	    ./$(NS_DIR)/test-powerpc --jit "$$tmpdat"; \
+	else \
+	    echo "=== test-powerpc Stage B (JIT): SKIPPED (JIT disabled in $(NS_DIR)/Makefile) ==="; \
+	fi
 
 # hb_tick has no return-value API because its diagnostic text is the product.
 # Exercise the real stderr boundary so formatting or rule drift cannot leave a
@@ -1978,7 +2005,7 @@ gate-model-tests: test-sysinfo-physical-source
 	@./src/machine/test_disk_mount_state
 
 # --- The two parent commands ---
-test-all-offline: test-jit test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test printer-unit-test guest-settings-unit-test test-phase-attempt-e2e
+test-all-offline: test-jit test-powerpc test-rom-oracle test-vm-selector-census test-vm-walk-segments test-vm-return-values test-vm-postret-trail test-heartbeat test-instrument-liveness test-boot-ladder-state test-extfs-unit62-state test-boot3-tail-reach test-boot3-transaction-receipt test-c5-structural-call-receipt test-nw-vm-range-adapter test-sheep test-siliconsheep-check-if-installed e2e-test $(E2E_OFFLINE_HOST_TARGET) gate-of-audit gate-poke-lint gate-rom-support-table gate-model-tests test-rom-compat-plan check-docs-safety disk-repair-test guest-ptr-bounds-test ptch420-vm-off-test rsrc-thng-patch-test guest-fetch-fault-test past-ram-unassigned-test audio-dispatch-locator-test audio-awacs-dispatch-test test-nk-copy-dsisr-trace test-nk-copy-access vde-reconnect-policy-test sheepssl-unit-test printer-unit-test guest-settings-unit-test test-phase-attempt-e2e
 	@echo ""
 	@echo "===================================================================="
 	@echo "  test-all-offline: ALL EXECUTED OFFLINE GATES GREEN"
