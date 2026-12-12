@@ -10885,6 +10885,12 @@ static inline int ns_xlate_data_check(uint32 instruction_pc, uint32 msr, uint32 
 	return xs == GUEST_XLATE_OK ? 0 : 1;
 }
 
+#ifdef SHEEPSHAVER
+static void ppc_le_stray_data_access(uint32 instruction_pc, uint32 msr, uint32 ea,
+                                     uint32 width);   /* ppc-le-mode.inc */
+static void ppc_le_edge_note(uint32 old_msr, uint32 new_msr, const char *caller,
+                             uint32 pc);              /* ppc-le-mode.inc */
+#endif
 static inline bool ppc_data_needs_canonical_dr1(powerpc_registers *access_owner, uint32 instruction_pc,
 	                                            uint32 msr, uint32 ea,
 	                                            uint32 width,
@@ -10893,6 +10899,12 @@ static inline bool ppc_data_needs_canonical_dr1(powerpc_registers *access_owner,
 	                                            uint32 opcode = 0)
 {
 #ifdef SHEEPSHAVER
+	/* PPC-LE: every interpreter load/store reaches this entry. With MSR[LE]=1 the only
+	 * admitted caller is the LE model (ppc-le-mode.inc), which has already munged the
+	 * EA and passes LE masked; anything else here would be a silent big-endian access
+	 * of LE data, so under NS_PPC_LE_MODEL=munge it stops. One bit test when LE=0. */
+	if (__builtin_expect((msr & 1u) != 0, 0))
+		ppc_le_stray_data_access(instruction_pc, msr, ea, width);
 	ns_edp_stage6_guard_span(ea, width);
 #endif
 	// Native physical ownership precedes both EA-MMIO and VM-publication
@@ -14535,6 +14547,10 @@ void powerpc_cpu::set_msr_architectural(uint32 value, const char *caller)
 #endif
 	regs().msr = value;
 #ifdef SHEEPSHAVER
+	/* PPC-LE: receipt for every MSR[LE] change (mtmsr, rfi, exception entry); one
+	 * XOR and test otherwise. Observation only. */
+	if (__builtin_expect(((previous ^ value) & 1u) != 0, 0))
+		ppc_le_edge_note(previous, value, caller, (uint32)pc());
     native_transition.committed();
 	if (__builtin_expect(ns_wp3_line_witness::enabled, false) && ExcEdgeReRaise(previous, value, 1))
 		ns_wp3_line_witness::ee_rise(caller, execute_depth, ExcAsyncPending());
@@ -16892,6 +16908,12 @@ void powerpc_cpu::execute_vector_store(uint32 opcode)
 	}
 	increment_pc(4);
 }
+
+#ifdef SHEEPSHAVER
+/* MSR[LE]=1 interpreter model (NS_PPC_LE_MODEL). Kept in its own file; it reuses this
+ * file's static data-access helpers, so it must be included after them. */
+#include "ppc-le-mode.inc"
+#endif
 
 /**
  *	Vector arithmetic

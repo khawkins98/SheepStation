@@ -337,7 +337,19 @@ public:
 	// gated words natively behind one MSR test per block; when the unit is off
 	// that test sends the word here through the inline interpreter bridge.
 	void execute_vec_gated(uint32 opcode);
+	// MSR[LE]=1 interpreter model (NS_PPC_LE_MODEL=munge; ppc-le-mode.inc,
+	// docs/PPC-LE-MODE.md). do_interpret offers every LE-fetched instruction to
+	// execute_le_memory() before its decoded handler; true = retired or excepted here.
+	bool execute_le_memory(uint32 opcode, unsigned mnemo);
+	// True when an armed FP/AltiVec unavailable gate would own this word (MSR enable
+	// bit clear): the LE model then defers to the decoded (gated) handler.
+	bool le_unavailable_gate_owns(uint32 opcode);
 private:
+	bool le_access(uint32 opcode, uint32 arch_ea, uint32 aea, unsigned width,
+	               bool store, uint64 &value, bool atomic = false);
+	bool le_scalar(uint32 opcode, uint32 ea, unsigned size, bool store,
+	               uint64 &value, bool atomic = false);
+	void le_alignment_interrupt(uint32 opcode, uint32 ea, const char *why);
 	// Aligned with ii_table (one entry per decode entry) and empty unless armed.
 	std::vector<execute_fn> vec_gate_real;
 public:

@@ -593,6 +593,65 @@ int main()
 		      == EXC_PC_UNRESOLVED);
 	}
 
+	/* --- Alignment (0x600), appended for the MSR[LE] model (PPC-LE-MODE.md) --- */
+	{
+		/* Physical vector, IP-selected like F20. */
+		CHECK(ExcAlignmentVectorPC(0x00000000u) == 0x00000600u);
+		CHECK(ExcAlignmentVectorPC(0x0000f073u) == 0xfff00600u);  /* IP=1 */
+		CHECK(ExcAlignmentVectorPC(0x00003033u) == 0x00000600u);  /* IP=0, LE=1 */
+
+		ExcEntryTable tbl = {};
+		tbl.alignment_entry = 0x00000600u;
+		tbl.data_storage_entry = 0x00000300u;   /* anti-vacuity: must not be chosen */
+		/* Interrupted LE code with ILE=0: the handler runs BE, SRR1 keeps LE=1 so rfi
+		 * returns to LE, and SRR0 is the faulting instruction (not +4). */
+		const uint32_t le_msr = 0x02003033u;
+		ExcTransition t = ExcEnter(0x10004010u, le_msr, EXC_ALIGNMENT, &tbl);
+		CHECK(t.pc == 0x00000600u);
+		CHECK(t.srr0 == 0x10004010u);
+		CHECK(t.srr1 == (le_msr & EXC_SRR1_KEEP_MASK));
+		CHECK((t.srr1 & 0xffff0000u & ~0x02000000u) == 0u);    /* no cause bits */
+		CHECK((t.msr & 1u) == 0u);
+		CHECK((t.msr & 0x30u) == 0u);                          /* IR/DR cleared */
+		uint32_t back_pc = 0, back_msr = 0;
+		ExcRfi(t.srr0, t.srr1, t.msr, &back_pc, &back_msr);
+		CHECK(back_pc == 0x10004010u);
+		CHECK(back_msr == le_msr);
+		/* ILE=1 selects an LE handler. */
+		t = ExcEnter(0x10004010u, le_msr | 0x00010000u, EXC_ALIGNMENT, &tbl);
+		CHECK((t.msr & 1u) == 1u);
+		/* Append-only: a table built before the field exists leaves it unresolved. */
+		ExcEntryTable legacy = {
+			0x50412b1cu, 0x50314ac0u, 0x50314700u, 0x50314880u,
+			0x50313a80u, 0x50313b00u, 0x00000f20u
+		};
+		CHECK(ExcEnter(0x10004010u, le_msr, EXC_ALIGNMENT, &legacy).pc
+		      == EXC_PC_UNRESOLVED);
+
+		/* DSISR (PEM Table 6-14). Expected words are hand-derived, and cross-checked
+		 * against the Linux aligninfo index ((dsisr >> 10) & 0x7f): lmw = 7,
+		 * stmw = 23, lwarx = 0, lswx = 40, stswi = 43, lfd = 9. */
+		CHECK(ExcAlignmentSyndrome(0xb8640008u) == 0x00001c64u);  /* lmw r3,8(r4) */
+		CHECK(ExcAlignmentSyndrome(0xbc640008u) == 0x00005c64u);  /* stmw r3,8(r4) */
+		CHECK(ExcAlignmentSyndrome(0x7c642828u) == 0x00000064u);  /* lwarx r3,r4,r5 */
+		CHECK(ExcAlignmentSyndrome(0x7ca63c2au) == 0x0000a0a6u);  /* lswx r5,r6,r7 */
+		CHECK(ExcAlignmentSyndrome(0x7ca625aau) == 0x0000aca6u);  /* stswi r5,r6,4 */
+		CHECK(ExcAlignmentSyndrome(0xc8290002u) == 0x00002429u);  /* lfd f1,2(r9) */
+		CHECK(((ExcAlignmentSyndrome(0xb8640008u) >> 10) & 0x7fu) == 7u);
+		CHECK(((ExcAlignmentSyndrome(0xbc640008u) >> 10) & 0x7fu) == 23u);
+		CHECK(((ExcAlignmentSyndrome(0x7ca63c2au) >> 10) & 0x7fu) == 40u);
+		CHECK(((ExcAlignmentSyndrome(0x7ca625aau) >> 10) & 0x7fu) == 43u);
+		CHECK(((ExcAlignmentSyndrome(0xc8290002u) >> 10) & 0x7fu) == 9u);
+		/* Bits 0-14 are never set, for any word. */
+		for (uint32_t w = 0; w < 0x100000u; ++w) {
+			const uint32_t insn = (w << 12) ^ (w * 0x9e3779b9u);
+			if ((ExcAlignmentSyndrome(insn) & 0xfffe0000u) != 0u) {
+				CHECK(false);
+			}
+		}
+		n_pass++;
+	}
+
 	printf("RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }

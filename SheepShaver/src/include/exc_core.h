@@ -81,7 +81,12 @@ enum ExcClass {
 	EXC_DATA_STORAGE,  /* synchronous data-storage interrupt; SRR0 retries the
 	                    * faulting instruction verbatim. */
 	EXC_INSTRUCTION_STORAGE, /* synchronous instruction-storage interrupt */
-	EXC_VECTOR_UNAVAILABLE /* MPC7400 physical F20; never the DEC fallback */
+	EXC_VECTOR_UNAVAILABLE, /* MPC7400 physical F20; never the DEC fallback */
+	EXC_ALIGNMENT      /* alignment interrupt, vector 0x600 (appended last).
+	                    * SRR0 = the faulting instruction, SRR1 = masked MSR with
+	                    * no cause bits; the caller writes DAR/DSISR
+	                    * (ExcAlignmentSyndrome). Raised only by the MSR[LE]=1
+	                    * interpreter model (ppc_le_mode.h, PPC-LE-MODE.md). */
 };
 
 /* 7400 DSI cause classes for the first canonical scalar data transaction.
@@ -157,12 +162,49 @@ struct ExcEntryTable {
 	uint32_t instruction_storage_entry; /* ISI target; 0 = unresolved
 	                                     * (appended last) */
 	uint32_t vector_unavailable_entry; /* physical IP-selected F20, not a KDP slot */
+	uint32_t alignment_entry;   /* ALIGNMENT (0x600) target; 0 = unresolved
+	                             * (appended last; see ExcAlignmentVectorPC) */
 };
 
 /* MPC7400UM table 4-15: IP selects the physical exception prefix. */
 static inline uint32_t ExcVectorUnavailablePC(uint32_t msr)
 {
 	return ((msr & 0x40u) ? 0xfff00000u : 0u) + 0xf20u;
+}
+
+/* PEM section 6.4.6: the alignment interrupt enters the physical vector 0x600,
+ * offset by the IP-selected prefix exactly like every other vector. This is the
+ * architectural target; a NanoKernel-specific route (SPRG3 tables) is a policy
+ * layered on top by the caller, never by this pure module. */
+static inline uint32_t ExcAlignmentVectorPC(uint32_t msr)
+{
+	return ((msr & 0x40u) ? 0xfff00000u : 0u) + 0x600u;
+}
+
+/* Alignment-interrupt DSISR for the 32-bit instruction word `insn` (PEM Table 6-14,
+ * MPC7450UM Table 4-12 p.4-26). IBM bit numbers:
+ *   DSISR 0-11   zero
+ *   DSISR 12-14  zero (12-13 carry DS-form bits, which are 64-bit only)
+ *   X-form (primary 31):   DSISR 15-16 <- insn 29-30, DSISR 17 <- insn 25,
+ *                          DSISR 18-21 <- insn 21-24
+ *   D-form (others):       DSISR 17 <- insn 5, DSISR 18-21 <- insn 1-4
+ *   DSISR 22-26  <- insn 6-10 (rD/rS)
+ *   DSISR 27-31  <- insn 11-15 (rA). The PEM defines this field for update forms and
+ *                lmw/lswi/lswx and leaves it undefined otherwise; copying rA always is
+ *                one of the permitted values and matches Linux's make_dsisr().
+ * There is no little-endian-specific encoding. */
+static inline uint32_t ExcAlignmentSyndrome(uint32_t insn)
+{
+	uint32_t dsisr = (insn & 0x03ff0000u) >> 16;          /* insn 6-15 -> 22-31 */
+	if ((insn >> 26) == 31u) {
+		dsisr |= (insn & 0x00000006u) << 14;              /* insn 29-30 -> 15-16 */
+		dsisr |= (insn & 0x00000040u) << 8;               /* insn 25 -> 17 */
+		dsisr |= (insn & 0x00000780u) << 3;               /* insn 21-24 -> 18-21 */
+	} else {
+		dsisr |= (insn & 0x04000000u) >> 12;              /* insn 5 -> 17 */
+		dsisr |= (insn & 0x78000000u) >> 17;              /* insn 1-4 -> 18-21 */
+	}
+	return dsisr;
 }
 
 /* Result of ExcEnter: the common machine-state transition. PROGRAM carries its

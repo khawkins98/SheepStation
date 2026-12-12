@@ -918,6 +918,7 @@ static uint32_t exc_ring_vector_for(const char *kind, uint32_t hint)
 		if (!strncmp(kind, "HOST_DSI", 8)) return 0x300;
 		if (!strcmp(kind, "HOST_PROGRAM")) return 0x700;
 		if (!strcmp(kind, "HOST_SC")) return 0xc00;
+		if (!strcmp(kind, "HOST_ALIGN")) return 0x600;   /* MSR[LE] model */
 	}
 	return hint;   /* 0 = unknown: an uncovered caller, visible as vec=0000 */
 }
@@ -17368,7 +17369,8 @@ static bool ns_test_data_mmu_parse_request(NsTestDataMmuFixture *fixture,
 	static const char *const forbidden[] = {
 		"NS_TEST_INIT", "NS_TEST_MSR", "NS_TEST_DSISR", "NS_TEST_DAR",
 		"NS_TEST_DEC_PENDING", "NS_TEST_EXT_PENDING", "NS_TEST_HOST_IRQ",
-		"NS_TEST_EXC_STUB", "NS_TEST_JIT_CHAIN_INVALIDATION", "NS_SEED_MEM"
+		"NS_TEST_EXC_STUB", "NS_TEST_JIT_CHAIN_INVALIDATION", "NS_SEED_MEM",
+		"NS_TEST_ALIGN_STUB"
 	};
 	for (unsigned i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); ++i) {
 		if (ns_test_data_mmu_env_present(forbidden[i])) {
@@ -18345,7 +18347,7 @@ static bool ns_test_instruction_mmu_parse_request(
 		"NS_TEST_MSR", "NS_TEST_DSISR", "NS_TEST_DAR",
 		"NS_TEST_DEC_PENDING", "NS_TEST_EXT_PENDING", "NS_TEST_HOST_IRQ",
 		"NS_TEST_EXC_STUB", "NS_TEST_JIT_CHAIN_INVALIDATION", "NS_SEED_MEM",
-		"NS_JIT_INTERP_RANGE", "NS_JIT_SKIP_OPC", "NS_JIT_SKIP_XO",
+		"NS_TEST_ALIGN_STUB", "NS_JIT_INTERP_RANGE", "NS_JIT_SKIP_OPC", "NS_JIT_SKIP_XO",
 		"NS_JIT_SKIP_XO31", "NS_M18_INTERP_WINDOW"
 	};
 	for (unsigned i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); ++i) {
@@ -19399,9 +19401,33 @@ static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 	static uint32 knob_dsisr = 0;
 	static uint32 knob_dar = 0;
 	static int knob_stub = 0;
+	static int knob_align_stub = 0;
 	if (!parsed) {
 		parsed = 1;
 		const char *e;
+		/* PPC-LE (docs/PPC-LE-MODE.md): NS_TEST_ALIGN_STUB=1 maps the zero lowmem page
+		 * and plants a big-endian capture handler at the physical alignment vector
+		 * 0x600 (IP=0): DAR->r20, DSISR->r21, SRR0->r22, SRR1->r23, MSR->r24, then
+		 * SRR0+=4 and rfi, so the interrupted (little-endian) code resumes after the
+		 * trapping instruction. Harness only. */
+		e = getenv("NS_TEST_ALIGN_STUB");
+		knob_align_stub = (e && e[0] && e[0] != '0') ? 1 : 0;
+		if (knob_align_stub) {
+#if REAL_ADDRESSING
+			fprintf(stderr, "NS_TEST_ALIGN_STUB: unsupported under REAL_ADDRESSING\n");
+			knob_align_stub = 0;
+#else
+			uint8 *lm_host = Mac2HostAddr(0);
+			void *lm = mmap((void *)lm_host, 0x4000, PROT_READ | PROT_WRITE,
+			                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+			if (lm == MAP_FAILED || lm != (void *)lm_host) {
+				fprintf(stderr, "NS_TEST_ALIGN_STUB: cannot map guest lowmem: %s\n",
+				        strerror(errno));
+				exit(1);
+			}
+			fprintf(stderr, "[EXC-TEST] alignment capture stub at physical 0x600\n");
+#endif
+		}
 		e = getenv("NS_TEST_DEC_PENDING");
 		knob_dec_pending = (e && e[0] && e[0] != '0') ? 1 : 0;
 		/* W2-3: NS_TEST_EXT_PENDING=1 — assert the level-held EXT source (the
@@ -19518,6 +19544,26 @@ static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 		 * observable (edges=1 consumed=1 pending=0 after one delivery). */
 		SheepExcHostIrqConfigure();
 		SheepExcHostIrqAssert();
+	}
+	if (knob_align_stub) {
+		static const uint32 align_stub[] = {
+			0x7E9302A6,	/* mfspr r20,dar   */
+			0x7EB202A6,	/* mfspr r21,dsisr */
+			0x7EDA02A6,	/* mfspr r22,srr0  */
+			0x7EFB02A6,	/* mfspr r23,srr1  */
+			0x7F0000A6,	/* mfmsr r24       */
+			0x3B360004,	/* addi r25,r22,4  */
+			0x7F3A03A6,	/* mtspr srr0,r25  */
+			0x4C000064,	/* rfi             */
+		};
+		uint8 *p = Mac2HostAddr(0x600);
+		for (size_t i = 0; i < sizeof(align_stub) / sizeof(align_stub[0]); i++) {
+			const uint32 w = align_stub[i];
+			p[4*i + 0] = (w >> 24) & 0xFF;
+			p[4*i + 1] = (w >> 16) & 0xFF;
+			p[4*i + 2] = (w >> 8)  & 0xFF;
+			p[4*i + 3] =  w        & 0xFF;
+		}
 	}
 	if (knob_msr_set)
 		cpu->set_msr_for_test(knob_msr);
@@ -22189,6 +22235,13 @@ have_ram:
 						uint32 cur = (uint32)cpu->get_register(powerpc_registers::PC).i;
 						if (cur == sentinel) {
 							icount_sentinel_skipped = true;   /* #1951, see vector start */
+							break;
+						}
+						/* PPC-LE: like every production dispatch edge, this direct
+						 * driver never runs MSR[LE]=1 code natively; the interpreter
+						 * finishes the vector (docs/PPC-LE-MODE.md). */
+						if (static_cast<powerpc_registers *>(cpu->regs_for_jit())->msr & 1u) {
+							jit_ok = false;
 							break;
 						}
 						if (++guard > 100000) { jit_ok = false; break; }
