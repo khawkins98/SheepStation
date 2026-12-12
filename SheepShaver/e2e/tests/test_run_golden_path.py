@@ -189,6 +189,22 @@ def test_stale_refusal_file_is_removed_before_the_attempt(monkeypatch, tmp_path)
     assert seen == {"exists": False}
 
 
+def _saved_mac(library, machine_type):
+    library.mkdir(exist_ok=True)
+    (library / "vms.json").write_text(json.dumps([{
+        "id": "test.sheepvm", "machine_target": "newworld", "machine_type": machine_type,
+    }]))
+
+
+@pytest.mark.parametrize(("saved", "requested"), [("desktop", "laptop"), ("laptop", "desktop"),
+                                                  ("auto", "laptop")])
+def test_resume_rejects_mismatched_machine_type(tmp_path, saved, requested):
+    _saved_mac(tmp_path, saved)
+    with pytest.raises(golden.GoldenPathError, match=f"configured as {saved}"):
+        golden.resume_machine_type(tmp_path, requested)
+    assert golden.resume_machine_type(tmp_path, None) == saved
+
+
 def _main(monkeypatch, tmp_path, *, lock, stage_error=None):
     """Drive main() for one stage with every host boundary substituted."""
     monkeypatch.setitem(sys.modules, "run_native_atapi_install",
@@ -197,6 +213,7 @@ def _main(monkeypatch, tmp_path, *, lock, stage_error=None):
                         types.SimpleNamespace(PACKAGED_BINARY=tmp_path / "app",
                                               EMULATOR=tmp_path / "SheepShaver"))
     (tmp_path / "x.iso").write_text("")
+    _saved_mac(tmp_path / "VMs", "desktop")
     monkeypatch.setattr(golden, "desktop_lock_state", lambda: lock)
     reaped = []
     monkeypatch.setattr(golden, "reap_stage_leftovers", lambda library: reaped.append(library))
@@ -253,8 +270,7 @@ def test_main_pass_prints_pass_verdict(monkeypatch, tmp_path, capsys):
     assert _verdicts(capsys.readouterr().out) == ["GOLDEN-PATH: PASS"]
 
 
-def test_native_nvram_choice_reaches_every_stage_and_the_record(monkeypatch, tmp_path):
-    """#2681: the wizard's Remember PRAM settings choice is a run parameter, recorded."""
+def test_wizard_choices_reach_every_stage_and_the_record(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "run_native_atapi_install",
                         types.SimpleNamespace(resolve=lambda name: tmp_path / "x.iso"))
     monkeypatch.setitem(sys.modules, "run_siliconsheep_install",
@@ -263,16 +279,21 @@ def test_native_nvram_choice_reaches_every_stage_and_the_record(monkeypatch, tmp
     (tmp_path / "x.iso").write_text("")
     monkeypatch.setattr(golden, "desktop_lock_state", lambda: ("unlocked", "flag false"))
     monkeypatch.setattr(golden, "reap_stage_leftovers", lambda library: None)
-    for argv, expected in (([], "on"), (["--native-nvram", "off"], "off")):
+    for argv, expected in (
+        ([], ("on", "desktop")),
+        (["--native-nvram", "off", "--machine-type", "laptop"], ("off", "laptop")),
+    ):
+        _saved_mac(tmp_path / "VMs", expected[1])
         seen = []
         monkeypatch.setattr(golden, "run_stage",
                             lambda stage, base_env, **_: seen.append(
-                                base_env["NS_SILICONSHEEP_UI_TEST_NATIVE_NVRAM"]))
+                                (base_env["NS_SILICONSHEEP_UI_TEST_NATIVE_NVRAM"],
+                                 base_env["NS_SILICONSHEEP_UI_TEST_MACHINE_TYPE"])))
         assert golden.main(["--stage", "console-interaction", "--library", str(tmp_path / "VMs"),
                             "--work", str(tmp_path), *argv]) == 0
         assert seen == [expected]
         record = json.loads((tmp_path / "artifacts" / "golden-path.json").read_text())
-        assert record["nativeNvram"] == expected
+        assert (record["nativeNvram"], record["machineType"]) == expected
 
 
 def test_desktop_lock_state_uses_the_shared_sheeplib_reader(monkeypatch):
