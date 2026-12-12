@@ -8495,22 +8495,16 @@ static void ns_xlate_hle_foreign_refusal_note(const char *what, uint32_t sdr1)
 		        "-- FlatPageList is not consulted outside the kernel's translation context\n",
 		        (unsigned long long)n, what, sdr1, ns_nk_kdp_identity_state().kdp);
 }
-static guest_tlb_page_list_status_t ns_xlate_page_list_cb(void *, uint32_t ea,
-                                                          uint32_t *out_frame,
-                                                          bool *out_writable)
+/* Decode Mac OS's FlatPageList row for logical `ea` against the HTAB that `sdr1`
+ * names.  Callers choose the SDR1: the live one in the kernel's own context, or
+ * the NanoKernel identity's kernel SDR1 for host-side readers under a foreign
+ * SDR1 (ns_xlate_host_thread_pa).  Reads are physical; no SR is consulted. */
+static guest_tlb_page_list_status_t ns_xlate_page_list_decode(uint32_t sdr1, uint32_t ea,
+                                                              uint32_t *out_frame,
+                                                              bool *out_writable)
 {
 	*out_frame = 0;
 	*out_writable = false;
-	const uint32_t sdr1 = pml_live_get_sdr1();
-	if (!sdr1)
-		return GUEST_TLB_PAGE_LIST_FAILURE;
-	/* The FlatPageList is Mac OS's map for the KERNEL's HTAB; pairing it with a
-	 * foreign HTAB would decode Mac descriptor indices against someone else's
-	 * PTEGs.  Refuse (the HLE caller counts hle_refused) rather than act. */
-	if (!ns_nk_identity_kernel_context(sdr1)) {
-		ns_xlate_hle_foreign_refusal_note("page-list", sdr1);
-		return GUEST_TLB_PAGE_LIST_FAILURE;
-	}
 	const uint32_t htaborg = sdr1 & 0xffff0000u;
 	const uint32_t htab_bytes = ((sdr1 & 0x1ffu) + 1u) << 16;
 	const uint32_t kdp = ns_nk_live_kdp_base(sdr1);
@@ -8530,6 +8524,24 @@ static guest_tlb_page_list_status_t ns_xlate_page_list_cb(void *, uint32_t ea,
 	*out_frame = frame;
 	*out_writable = (desc & 0x4u) == 0;
 	return GUEST_TLB_PAGE_LIST_RESIDENT;
+}
+static guest_tlb_page_list_status_t ns_xlate_page_list_cb(void *, uint32_t ea,
+                                                          uint32_t *out_frame,
+                                                          bool *out_writable)
+{
+	*out_frame = 0;
+	*out_writable = false;
+	const uint32_t sdr1 = pml_live_get_sdr1();
+	if (!sdr1)
+		return GUEST_TLB_PAGE_LIST_FAILURE;
+	/* The FlatPageList is Mac OS's map for the KERNEL's HTAB; pairing it with a
+	 * foreign HTAB would decode Mac descriptor indices against someone else's
+	 * PTEGs.  Refuse (the HLE caller counts hle_refused) rather than act. */
+	if (!ns_nk_identity_kernel_context(sdr1)) {
+		ns_xlate_hle_foreign_refusal_note("page-list", sdr1);
+		return GUEST_TLB_PAGE_LIST_FAILURE;
+	}
+	return ns_xlate_page_list_decode(sdr1, ea, out_frame, out_writable);
 }
 /* #2871 Stage 4: live adapter entry points in guest_data_mmu_live.cpp for FlatPageList
  * write-side dirtying (S5) and PA->EA reverse-indexed icbi cross-alias invalidation. */
@@ -8588,12 +8600,61 @@ static bool ns_xlate_flat_page_list_info_cb(void *, guest_tlb_flat_page_list_t *
  * address; -1 = armed but not resident / not decodable (treat as unreadable).
  * Limits: VM-off FlatPageList mapping only -- BAT-mapped or HTAB-only logical ranges are not
  * resolved (answer -1), and the read races the guest exactly as the flat read did. */
+/* Host-side Mac OS resolution under a FOREIGN SDR1 (nk_kdp_identity.h).
+ * WHY (technical).  Host readers (ReadMacInt32 callers, the [APP]/Ticks pollers,
+ * RPC, disk-repair) name Mac OS LOGICAL addresses whatever context the CPU is in.
+ * When supervisor code such as Virtual PC 6.1 has its own SDR1 and segment
+ * registers loaded, the live map is the foreign one: the FlatPageList consult is
+ * refused and the architectural walk would use the foreign SRs/HTAB, so the first
+ * host poll during the excursion fail-stopped (host-access-to-alias-tail, vpc12
+ * stop #2 at 000688d0).  So, OUTSIDE a DR=1 handler, decode Mac OS's FlatPageList
+ * against the identity's KERNEL SDR1.  The page list needs no segment registers;
+ * the kernel's SRs are not saved anywhere SheepStation can read, so the SR-based
+ * architectural walk is skipped under a foreign SDR1 (BAT- or HTAB-only Mac ranges
+ * then stay unresolved, -1, as a non-resident page always did).
+ * Bounds: inside a DR=1 handler on the CPU thread the access belongs to the
+ * trapping (foreign) context and keeps the live behaviour (refusal + live walk);
+ * kernel_sdr1 == 0 (a snapshot restored inside a foreign context) keeps the live
+ * behaviour too.  Host threads read the identity without a lock: it changes only
+ * on SDR1 writes and a torn read can only pick the live route. */
+static uint64_t s_xl_host_kernel_resolves;
+static inline uint32_t ns_xlate_host_kernel_sdr1(void)
+{
+	const uint32_t live = pml_live_get_sdr1();
+	if (!live || ns_nk_identity_kernel_context(live))
+		return 0;
+	if (ns_xlate_hle_scope != 0 && pthread_equal(pthread_self(), s_xl_hle_thread))
+		return 0;
+	return ns_nk_kdp_identity_state().kernel_sdr1;
+}
+static void ns_xlate_host_kernel_note(uint32_t ea, uint32_t pa, int r, uint32_t kernel_sdr1)
+{
+	const uint64_t n = __atomic_add_fetch(&s_xl_host_kernel_resolves, 1, __ATOMIC_RELAXED);
+	if (ns_nk_identity_receipt_due(n))
+		fprintf(stderr, "[NK-KDP] HOST-KERNEL-RESOLVE #%llu ea=%08x resolve=%d pa=%08x "
+		        "kernel_sdr1=%08x live_sdr1=%08x -- host read resolved in the kernel's "
+		        "context under a foreign SDR1\n", (unsigned long long)n, ea, r, pa,
+		        kernel_sdr1, pml_live_get_sdr1());
+}
 extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)
 {
 	if (!ns_xlate_armed || ea < 0x3000u)
 		return 0;
 	uint32_t frame = 0;
 	bool writable = false;
+	const uint32_t kernel_sdr1 = ns_xlate_host_kernel_sdr1();
+	if (kernel_sdr1 != 0) {
+		int r = -1;
+		if (ns_xlate_page_list_decode(kernel_sdr1, ea, &frame, &writable) ==
+		    GUEST_TLB_PAGE_LIST_RESIDENT) {
+			*pa = (frame & 0xfffff000u) | (ea & 0xfffu);
+			r = ((uint64_t)*pa >= (uint64_t)RAMBase + RAMSize || *pa < RAMBase) ? -1 : 1;
+		}
+		ns_xlate_host_kernel_note(ea, r == 1 ? *pa : 0u, r, kernel_sdr1);
+		/* No foreign SR walk and no VMInit handoff: both describe the live
+		 * (foreign) context, not Mac OS. */
+		return r;
+	}
 	if (ns_xlate_page_list_cb(NULL, ea, &frame, &writable) == GUEST_TLB_PAGE_LIST_RESIDENT) {
 		*pa = (frame & 0xfffff000u) | (ea & 0xfffu);
 		if ((uint64_t)*pa >= (uint64_t)RAMBase + RAMSize || *pa < RAMBase)

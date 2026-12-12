@@ -48,12 +48,27 @@ class NkKdpIdentityWiring(unittest.TestCase):
 
     def test_hle_flat_page_list_refuses_foreign_context(self):
         for sig, use in (
-            ("static guest_tlb_page_list_status_t ns_xlate_page_list_cb(", "vm_phys_read_memory_4(kdp + 0x6a8u)"),
+            ("static guest_tlb_page_list_status_t ns_xlate_page_list_cb(", "return ns_xlate_page_list_decode(sdr1,"),
             ("static bool ns_xlate_flat_page_list_info_cb(", "ns_nk_live_kdp_base(sdr1)"),
         ):
             fn = body(EXECUTE, sig)
             self.assertBefore(fn, "if (!ns_nk_identity_kernel_context(sdr1)) {", use)
             self.assertIn("ns_xlate_hle_foreign_refusal_note(", fn)
+
+    def test_host_thread_resolution_uses_kernel_identity_outside_handlers(self):
+        pick = body(EXECUTE, "static inline uint32_t ns_xlate_host_kernel_sdr1(void)")
+        self.assertBefore(pick, "ns_nk_identity_kernel_context(live)", "kernel_sdr1;")
+        self.assertIn("ns_xlate_hle_scope != 0 && pthread_equal(pthread_self(), s_xl_hle_thread)", pick)
+        fn = body(EXECUTE, 'extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa)\n{')
+        self.assertBefore(fn, "ns_xlate_page_list_decode(kernel_sdr1, ea,", "ns_xlate_page_list_cb(NULL, ea,")
+        self.assertBefore(fn, "ns_xlate_host_kernel_note(", "paged_mmu_translate(")
+
+    def test_s1_low_raw_fetch_has_no_discarded_host_read(self):
+        cpu = (SRC / "kpx_cpu/src/cpu/ppc/ppc-cpu.cpp").read_text()
+        guard = ("if (__builtin_expect(ns_s1_low_armed != 0, 0) && (uint32)pc() < s1::LOW_END)\n"
+                 "\t\t\t\topcode = ns_s1_fetch_word((uint32)pc(), (uint32)regs().msr);\n"
+                 "\t\t\telse\n\t\t\t\topcode = vm_read_memory_4(pc());")
+        self.assertIn(guard, cpu)
 
     def test_wp3_seals_are_kernel_context_only(self):
         trap = body(GLUE, "static void ns_wp3_trap_latch_after_slow(uint32 sdr1, uint32 resolved_entry)\n{")

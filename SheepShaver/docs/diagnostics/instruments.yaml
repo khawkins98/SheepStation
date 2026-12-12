@@ -6233,7 +6233,7 @@ records:
     receipt: null
   - name: "NS_NK_KDP_FROM_SDR1"
     source_anchor: "SheepShaver/src/include/nk_kdp_identity.h:ns_nk_kdp_mode"
-    purpose: "A/B escape for the per-boot NanoKernel KDP identity (nk_kdp_identity.h). Default (unset/0): every kernel-data consumer (ns_nk_live_kdp_base, KDP/InfoRecord alias, Stage 6 EDP frame, canonical ISI/DSI realm) reads the KDP established at the kernel's first SDR1 install; a later SDR1 write is classified by SPRG0 as foreign (identity kept; Virtual PC 6.1 installs its own HTAB this way), relocated (SPRG0 names the new derived KDP), relocated-late (an Init.s-order install first seen as foreign, promoted when SPRG0 follows: checked at the next SDR1 write, ISI/DSI preflights and DEC delivery) or followed exactly as before. `=1` restores the pre-identity rule KDP=(current SDR1 & 0xFFFF0000)-0x2000 on every read, so a foreign SDR1 again trips `wp3-edp-live-frame-changed` and the ISI/DSI route rejects. Any other value is refused (exit 2) before either lane runs. Receipts: `[NK-KDP] SDR1 class=` (class=kernel prints nothing; rare classes up to 32 per boot; foreign/kernel-return/escape the first 8 then powers of two; `live_kdp=` is what consumers read), `[NK-KDP] HLE-REFUSED`, `[NK-KDP] FOREIGN-FLAT`, `[NK-KDP] SNAPSHOT`."
+    purpose: "A/B escape for the per-boot NanoKernel KDP identity (nk_kdp_identity.h). Default (unset/0): every kernel-data consumer (ns_nk_live_kdp_base, KDP/InfoRecord alias, Stage 6 EDP frame, canonical ISI/DSI realm) reads the KDP established at the kernel's first SDR1 install; a later SDR1 write is classified by SPRG0 as foreign (identity kept; Virtual PC 6.1 installs its own HTAB this way), relocated (SPRG0 names the new derived KDP), relocated-late (an Init.s-order install first seen as foreign, promoted when SPRG0 follows: checked at the next SDR1 write, ISI/DSI preflights and DEC delivery) or followed exactly as before. `=1` restores the pre-identity rule KDP=(current SDR1 & 0xFFFF0000)-0x2000 on every read, so a foreign SDR1 again trips `wp3-edp-live-frame-changed` and the ISI/DSI route rejects. Any other value is refused (exit 2) before either lane runs. Receipts: `[NK-KDP] SDR1 class=` (class=kernel prints nothing; rare classes up to 32 per boot; foreign/kernel-return/escape the first 8 then powers of two; `live_kdp=` is what consumers read), `[NK-KDP] HLE-REFUSED`, `[NK-KDP] FOREIGN-FLAT`, `[NK-KDP] HOST-KERNEL-RESOLVE` (a host-side Mac OS read outside a DR=1 handler resolved via the kernel identity's page list under a foreign SDR1), `[NK-KDP] SNAPSHOT`."
     default: "off (unset): identity"
     off_state: "printed-with-status"
     couples_behaviour: "true"
@@ -6259,6 +6259,20 @@ records:
     added: "2026-12-12"
     superseded_by: null
     receipt: "`[NK-KDP] FIXTURE edp_live=10dff000 edp_one_page=1`."
+  - name: "NS_TEST_FOREIGN_LOWFETCH"
+    source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_foreign_lowfetch_run"
+    purpose: "Opcode-harness fixture, single mode only, values fetch|host-read|handler (anything else is rejected). Recreates Virtual PC 6.1's foreign-SDR1 state without a guest: S1a and XLATE armed with static low end 0x3000, NanoKernel identity at kernel SDR1 RAMBase+0x00e0001f / KDP RAMBase+0x00dfe000 == SPRG0, live SDR1 00be0000, and a Mac OS FlatPageList mapping logical 00800abc to frame RAMBase+0x00b00abc. fetch: an IR=0 bctrl to physical 00800000 must run without an alias-tail access; host-read: ReadMacInt32(00800abc) must resolve via the kernel identity; handler: inside a DR=1 HLE scope the lookup must keep the live (refusing) behaviour. Driven by jit-test/run-host-tail-foreign.sh."
+    default: "off (unset)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[NK-KDP] FIXTURE-LOWFETCH"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+    lane_visibility: "opcode harness only; execute() with NS_USE_JIT=0 or 1"
+    blind_to: "Not a boot and not Virtual PC's code; one page; host threads racing an SDR1 write are not exercised."
+    issue: null
+    added: "2026-12-12"
+    superseded_by: null
+    receipt: "`[NK-KDP] FIXTURE-LOWFETCH RESULT mode=... gpr5=00000001 pc=10008000 ...` plus, for host-read/handler, `[NK-KDP] HOST-KERNEL-RESOLVE #1 ea=00800abc resolve=1 pa=10b00abc`."
   - name: "NS_TEST_MMU_FOREIGN_SDR1"
     source_anchor: "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp:ns_test_mmu_foreign_sdr1_requested"
     purpose: "Opcode-harness fixture variant, only `1` with NS_TEST_DATA_MMU=stw-protection-rfi or NS_TEST_INSTRUCTION_MMU=protection-rfi (other values or scenarios are rejected): the tested PTE lives in a foreign HTAB at 0x00e00000 while the declared NanoKernel identity stays at SDR1 0x00f00000 / KDP 0x00efe000 == SPRG0, so the fault must reach the kernel handler and rfi must retry through the foreign HTAB. Driven by jit-test/run-nk-kdp-identity.sh."

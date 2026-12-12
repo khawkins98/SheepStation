@@ -43913,14 +43913,24 @@ void powerpc_cpu::execute(uint32 entry)
 		} else
 #endif
 		{
-			opcode = vm_read_memory_4(pc());
 #ifdef SHEEPSHAVER
 			/* #1621 S1a: below 0x00c00000 the word is IR-keyed (alias for IR=1,
-			 * physical for IR=0); the host accessor above would give the alias
-			 * for both, so an armed low fetch is re-read here.  Unarmed: one
-			 * load of a zero flag. */
+			 * physical for IR=0), so an armed low fetch reads ONLY through
+			 * ns_s1_fetch_word.  It used to read vm_read_memory_4(pc) first and
+			 * discard it; for an IR=0 PC in the alias tail [0x3000, 0x00c00000)
+			 * that throwaway host read treated the PHYSICAL fetch address as a
+			 * Mac OS logical address and asked the host-tail resolver, which
+			 * fail-stops (host-access-to-alias-tail) when a foreign SDR1 is live
+			 * (Virtual PC's sc hook at 00bdd510/514, IR=0).  The opcode is
+			 * unchanged in every case; host_tail_accesses no longer counts these
+			 * discarded reads.  Unarmed or >= LOW_END: the old single host read.
+			 * Unarmed: one load of a zero flag. */
 			if (__builtin_expect(ns_s1_low_armed != 0, 0) && (uint32)pc() < s1::LOW_END)
 				opcode = ns_s1_fetch_word((uint32)pc(), (uint32)regs().msr);
+			else
+				opcode = vm_read_memory_4(pc());
+#else
+			opcode = vm_read_memory_4(pc());
 #endif
 #ifdef SHEEPSHAVER
 			/* #1621 S0 fetch lane: the raw flat fetch (arena, pre-publish, VM off). */
