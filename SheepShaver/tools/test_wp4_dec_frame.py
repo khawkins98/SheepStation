@@ -53,6 +53,11 @@ class DecFrame(unittest.TestCase):
         cls.parts=dict(PROGRAM_IDENTITY=program_identity,PROGRAM_OBSERVATION_IDENTITY=program_observation_identity,SCOPE=scope,IDENTITY=identity,APPLY=apply,DELIVERY=delivery,RESOLUTION=resolution,BEGIN=begin,FAST=fast,SLOW=math+'\n'+slow)
         cls.template=r'''
 #define SHEEPSHAVER 1
+// NS_EXC_RING is observation-only and default off; the extracted applier and DEC
+// slices name its hooks, which compile to nothing here (as in the wp3-stage3 fixture).
+#define NS_EXC_RING_APPLY(regs, plan, kind, site) do { } while (0)
+#define NS_EXC_RING_HINT(v) do { } while (0)
+#define NS_EXC_RING_DIRECT(regs, plan, vec, site) do { } while (0)
 #include "wp4_dec_frame.h"
 #include "wp4_program_witness.h"
 #include "ns_architecture.h"

@@ -820,6 +820,233 @@ static uint64_t exc_log_window(void)
 	return window;
 }
 
+/* Placed before the #2927 census/SAVEREC block on purpose: tools/test_saverec_return.py
+ * and tools/test_qemu_ladder922.py compile that block's text verbatim, and the ring
+ * must not land inside either extracted range. */
+/* NS_EXC_RING (default off): the production half of ns_exc_ring.h; contract, bound and
+ * coverage are in that header and ns_exc_ring_hook.h. Armed lazily at the first delivery
+ * because the NS_TEST_HEX harness never runs init_emul_ppc. Observation only: the word
+ * and walk below use paged_mmu_walk_instruction (pure; never fills a TLB or sets R/C) and
+ * a reader that refuses MMIO and unmapped host pages, so a diagnostic cannot poke a
+ * device or fault the host. walk=/word= report what the architectural instruction-side
+ * walk of SRR0 under the interrupted MSR gives NOW (at delivery); they do not establish
+ * which translation the emulator itself used for the faulting access. */
+extern "C" int ns_exc_ring_state = -1;
+extern "C" uint32_t ns_exc_ring_vector_hint = 0;
+static ns_exc_ring::Ring *s_exc_ring = nullptr;
+/* Defined with NS_EXC_SC_VIA_SPRG3 below: main RAM or the kernel-data window, else false. */
+static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *);
+
+/* t_ns= epoch. CLOCK_UPTIME_RAW is the clock [EXC-RATE] and the guest-clock reports use, so
+ * rows line up with them; it is captured at this TU's static initialisation (process start,
+ * before main) so t_ns means "since emulator start" whether or not the ring is armed later.
+ * The ARMED line prints this epoch together with CLOCK_REALTIME read at the same moment,
+ * which is what aligning rows to a wall-clock log (a click epoch) needs. */
+static uint64_t exc_ring_mono_ns(void)
+{
+#if defined(__APPLE__)
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
+}
+static const uint64_t s_exc_ring_t0_ns = exc_ring_mono_ns();
+static const struct timespec s_exc_ring_t0_wall = [] {
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	return ts;
+}();
+
+static void exc_ring_report(void)
+{
+	if (s_exc_ring) s_exc_ring->dump(stderr);
+}
+
+static bool exc_ring_arm(void)
+{
+	ns_exc_ring::Config cfg;
+	char err[192];
+	if (!ns_exc_ring::parse(getenv("NS_EXC_RING"), getenv("NS_EXC_RING_PC"),
+	                        getenv("NS_EXC_RING_VEC"), &cfg, err, sizeof err) ||
+	    !ns_exc_ring::parse_freeze(getenv("NS_EXC_RING_FREEZE_AFTER_PC"),
+	                               getenv("NS_EXC_RING_FREEZE_AFTER_NS"), &cfg, err, sizeof err)) {
+		if (err[0]) fprintf(stderr, "[EXC-RING] REFUSED: %s; nothing will be recorded\n", err);
+		ns_exc_ring_state = 0;
+		return false;
+	}
+	/* Static storage, never destroyed: the exit dump may run from atexit after other
+	 * static destructors, or from the NS_TERM_DUMP drain thread while the CPU still runs. */
+	alignas(ns_exc_ring::Ring) static unsigned char storage[sizeof(ns_exc_ring::Ring)];
+	s_exc_ring = new (storage) ns_exc_ring::Ring;
+	s_exc_ring->configure(cfg);
+	char pc[40] = "all", vec[16 * 6 + 8] = "all";
+	if (cfg.pc_filter) snprintf(pc, sizeof pc, "%08x-%08x", cfg.pc_lo, cfg.pc_hi);
+	if (cfg.nvec) {
+		size_t o = 0;
+		for (unsigned i = 0; i < cfg.nvec; i++)
+			o += snprintf(vec + o, sizeof vec - o, "%s%04x", i ? "," : "", cfg.vectors[i]);
+	}
+	char freeze[96] = "off";
+	if (cfg.freeze_pc_set && cfg.freeze_ns_set)
+		snprintf(freeze, sizeof freeze, "pc:%08x+%u,ns:%llu", cfg.freeze_pc, cfg.freeze_after,
+		         (unsigned long long)cfg.freeze_ns);
+	else if (cfg.freeze_pc_set)
+		snprintf(freeze, sizeof freeze, "pc:%08x+%u", cfg.freeze_pc, cfg.freeze_after);
+	else if (cfg.freeze_ns_set)
+		snprintf(freeze, sizeof freeze, "ns:%llu", (unsigned long long)cfg.freeze_ns);
+	/* Fields before report=exit are unchanged; the M1 fields are appended. */
+	fprintf(stderr, "[EXC-RING] ARMED n=%u pc=%s vec=%s keeps=first-n+last-n "
+	        "observation-only report=exit freeze=%s t0_mono_ns=%llu t0_realtime=%lld.%09ld "
+	        "icount=%s\n", cfg.n, pc, vec, freeze, (unsigned long long)s_exc_ring_t0_ns,
+	        (long long)s_exc_ring_t0_wall.tv_sec, (long)s_exc_ring_t0_wall.tv_nsec,
+	        ns_icount_armed() ? "NS_ICOUNT_EXACT" : "off");
+	if (!MachineEnvFlag("NS_TERM_DUMP") && !ns_nvram::native_wire_enabled())
+		fprintf(stderr, "[EXC-RING] NOTE: NS_TERM_DUMP=1 is required to emit the exit report "
+		        "on SIGTERM (#2958)\n");
+	NSExitDumpRegisterNamed("exc_ring_report", exc_ring_report);
+	ns_exc_ring_state = 1;
+	return true;
+}
+
+/* The kinds come from the applier call sites (ppc-execute.cpp, ppc-cpu.cpp). */
+static uint32_t exc_ring_vector_for(const char *kind, uint32_t hint)
+{
+	if (kind) {
+		if (!strcmp(kind, "HOST_ISI")) return 0x400;
+		if (!strncmp(kind, "HOST_DSI", 8)) return 0x300;
+		if (!strcmp(kind, "HOST_PROGRAM")) return 0x700;
+		if (!strcmp(kind, "HOST_SC")) return 0xc00;
+	}
+	return hint;   /* 0 = unknown: an uncovered caller, visible as vec=0000 */
+}
+
+static const char *exc_ring_walk_name(const paged_mmu_instruction_walk_t &w)
+{
+	switch (w.status) {
+	case PAGED_MMU_INSTRUCTION_RESOLVED_REAL: return "real";
+	case PAGED_MMU_INSTRUCTION_RESOLVED_BAT: return "ibat";
+	case PAGED_MMU_INSTRUCTION_RESOLVED_PTE: return "pte";
+	case PAGED_MMU_INSTRUCTION_DIRECT_STORE: return "direct-store";
+	case PAGED_MMU_INSTRUCTION_NO_EXECUTE: return "no-execute";
+	case PAGED_MMU_INSTRUCTION_TRANSLATION_MISS: return "miss";
+	case PAGED_MMU_INSTRUCTION_PROTECTION: return w.guarded ? "protection+guarded" : "protection";
+	case PAGED_MMU_INSTRUCTION_GUARDED: return "guarded";
+	case PAGED_MMU_INSTRUCTION_BACKEND_FAILURE: return "pteg-unreadable";   /* the reader refused a PTEG word */
+	default: return "invalid";
+	}
+}
+
+/* Physical word for the walk (PTEGs) and the SRR0 word. Refuses MMIO by address (a device
+ * read can change device state) and any host page that is not mapped readable (the read
+ * must not be able to fault the host). One mach_vm_region per read: acceptable only
+ * because this runs when NS_EXC_RING is armed. */
+static bool exc_ring_read_phys_be32(void *, uint32_t pa, uint32_t *out)
+{
+	if (!out || (pa & 3u) || vm_is_mmio(pa) || vm_is_mmio(pa + 3u))
+		return false;
+	if (!ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(pa)), 4))
+		return false;
+	*out = vm_phys_read_memory_4(pa);
+	return true;
+}
+
+void ns_exc_ring_note_entry(const powerpc_registers &r, const ExcEntryPlan &plan,
+                            uint32_t vector, const char *kind, const char *site)
+{
+	const uint32_t hint = ns_exc_ring_vector_hint;
+	ns_exc_ring_vector_hint = 0;
+	if (ns_exc_ring_state < 0 && !exc_ring_arm())
+		return;
+	if (ns_exc_ring_state != 1)
+		return;
+	if (!vector) vector = exc_ring_vector_for(kind, hint);
+	const uint64_t now = exc_ring_mono_ns();
+	const uint64_t t_ns = now > s_exc_ring_t0_ns ? now - s_exc_ring_t0_ns : 0;
+	s_exc_ring->note_seen();
+	if (!s_exc_ring->pre_admit(plan.entry.srr0, t_ns))
+		return;   /* frozen: no walk, no record */
+	if (!s_exc_ring->admits(vector, plan.entry.srr0)) {
+		s_exc_ring->not_admitted(t_ns);
+		return;
+	}
+	ns_exc_ring::Event ev;
+	ev.vector = vector;
+	ev.t_ns = t_ns;
+	/* NS_ICOUNT_EXACT total at the hook, APPROXIMATE per row on every lane: the counter is
+	 * charged per handler call only on do_interpret, and at block end/exit on the cached
+	 * lane and the JIT, so a delivery raised inside a block reads that block's earlier
+	 * instructions (and itself) not yet charged. Measured on the opcode harness (three sc,
+	 * run-exc-ring.sh multi-icount): 2/11/19 on both engines where an instruction-exact
+	 * count before each sc is 5/15/21. It never decreases: use it as an ordering and
+	 * coarse-distance aid, not a per-row retirement count. */
+	if (ns_icount_armed()) {
+		ev.has_icount = true;
+		ev.icount = ns_icount_state()->total;
+	}
+	if (vector == 0xc00u) {
+		/* The applier runs before any register write, so these are the caller's values. */
+		ev.has_sc_args = true;
+		ev.r0 = r.gpr[0];
+		ev.r3 = r.gpr[3];
+		ev.r4 = r.gpr[4];
+		ev.r5 = r.gpr[5];
+		ev.r6 = r.gpr[6];
+		/* Which handler the real 0xC00 stub would enter ([SPRG3+0x30]) beside the one the
+		 * NK-supervisor route reads ([KDP+0x390], KDP from SDR1 as execute_syscall does).
+		 * handler= above is what this delivery actually entered. Read-only, refused off
+		 * main RAM and the kernel-data window (sc_sprg3_route.h, NS_EXC_SC_VIA_SPRG3). */
+		ev.has_sc_route = true;
+		ev.sprg3 = r.sprg[3];
+		ev.kdp = ns_nk_live_kdp_base(r.sdr1);
+		ev.slot30_ok = ev.sprg3 <= 0xffffffffu - 0x30u &&
+		               ns_sc_route_read32(ev.sprg3 + 0x30u, &ev.slot30, nullptr);
+		ev.kdp390_ok = ns_sc_route_read32(ev.kdp + 0x390u, &ev.kdp390, nullptr);
+	}
+	ev.kind = kind;
+	ev.site = site;
+	ev.srr0 = plan.entry.srr0;
+	ev.srr1 = plan.entry.srr1;
+	ev.msr_before = r.msr;
+	ev.msr_after = plan.entry.msr;
+	ev.handler = plan.entry.pc;
+	if (plan.writes & ExcEntryPlan::WriteDarDsisr) {
+		ev.has_dar = true;
+		ev.dar = plan.dar;
+		ev.dsisr = plan.dsisr;
+	}
+	const uint32_t h = plan.entry.pc;
+	ev.target = h == EXC_PC_UNRESOLVED ? ns_exc_ring::TargetUnresolved
+	          : (h >= ROMBase && h - ROMBase < ROM_AREA_SIZE) ? ns_exc_ring::TargetRom
+	          : h < 0x3000u ? ns_exc_ring::TargetLow : ns_exc_ring::TargetRam;
+	paged_mmu_arch_state_t st;
+	memcpy(st.sr, r.sr, sizeof st.sr);
+	memcpy(st.bat, r.bat, sizeof st.bat);
+	st.sdr1 = r.sdr1;
+	st.msr = r.msr;   /* the interrupted context's IR/PR decide how SRR0 was fetched */
+	st.mapping_generation = 0;
+	paged_mmu_instruction_walk_t w;
+	memset(&w, 0, sizeof w);
+	w.pte_slot = 0xffu;
+	paged_mmu_walk_instruction(&st, ev.srr0 & ~3u, exc_ring_read_phys_be32, nullptr, &w);
+	ev.walk = exc_ring_walk_name(w);
+	if (w.pte_slot != 0xffu) {
+		ev.has_pte1 = true;
+		ev.pte1 = w.pte1;
+	}
+	if (w.status == PAGED_MMU_INSTRUCTION_RESOLVED_REAL ||
+	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_BAT ||
+	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_PTE) {
+		ev.pa = w.pa;
+		ev.word_state = exc_ring_read_phys_be32(nullptr, w.pa & ~3u, &ev.word)
+			? ns_exc_ring::WordRead : ns_exc_ring::WordUnreadable;
+	} else {
+		ev.word_state = ns_exc_ring::WordNoRoute;
+	}
+	s_exc_ring->record(ev);
+}
+
 /* #2927 WP1: [EXC-CENSUS] and [SAVEREC-DEPTH], both DEFAULT-OFF.
  * Technical: the QEMU 9.2.2 ladder (qemu-ladder922-plugin.c) counts every
  * exception per vector and the 68k emulator's save-record depth (popcount of the
@@ -1148,230 +1375,6 @@ extern "C" void ns_saverec_return_instruction(const powerpc_registers *regs, uin
                 row.restored_sp, row.lr, row.next_pc,
                 after_warning ? s_save_return_warning.inuse : 0);
     }
-}
-
-/* NS_EXC_RING (default off): the production half of ns_exc_ring.h; contract, bound and
- * coverage are in that header and ns_exc_ring_hook.h. Armed lazily at the first delivery
- * because the NS_TEST_HEX harness never runs init_emul_ppc. Observation only: the word
- * and walk below use paged_mmu_walk_instruction (pure; never fills a TLB or sets R/C) and
- * a reader that refuses MMIO and unmapped host pages, so a diagnostic cannot poke a
- * device or fault the host. walk=/word= report what the architectural instruction-side
- * walk of SRR0 under the interrupted MSR gives NOW (at delivery); they do not establish
- * which translation the emulator itself used for the faulting access. */
-extern "C" int ns_exc_ring_state = -1;
-extern "C" uint32_t ns_exc_ring_vector_hint = 0;
-static ns_exc_ring::Ring *s_exc_ring = nullptr;
-/* Defined with NS_EXC_SC_VIA_SPRG3 below: main RAM or the kernel-data window, else false. */
-static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *);
-
-/* t_ns= epoch. CLOCK_UPTIME_RAW is the clock [EXC-RATE] and the guest-clock reports use, so
- * rows line up with them; it is captured at this TU's static initialisation (process start,
- * before main) so t_ns means "since emulator start" whether or not the ring is armed later.
- * The ARMED line prints this epoch together with CLOCK_REALTIME read at the same moment,
- * which is what aligning rows to a wall-clock log (a click epoch) needs. */
-static uint64_t exc_ring_mono_ns(void)
-{
-#if defined(__APPLE__)
-	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-#else
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-#endif
-}
-static const uint64_t s_exc_ring_t0_ns = exc_ring_mono_ns();
-static const struct timespec s_exc_ring_t0_wall = [] {
-	struct timespec ts;
-	clock_gettime(CLOCK_REALTIME, &ts);
-	return ts;
-}();
-
-static void exc_ring_report(void)
-{
-	if (s_exc_ring) s_exc_ring->dump(stderr);
-}
-
-static bool exc_ring_arm(void)
-{
-	ns_exc_ring::Config cfg;
-	char err[192];
-	if (!ns_exc_ring::parse(getenv("NS_EXC_RING"), getenv("NS_EXC_RING_PC"),
-	                        getenv("NS_EXC_RING_VEC"), &cfg, err, sizeof err) ||
-	    !ns_exc_ring::parse_freeze(getenv("NS_EXC_RING_FREEZE_AFTER_PC"),
-	                               getenv("NS_EXC_RING_FREEZE_AFTER_NS"), &cfg, err, sizeof err)) {
-		if (err[0]) fprintf(stderr, "[EXC-RING] REFUSED: %s; nothing will be recorded\n", err);
-		ns_exc_ring_state = 0;
-		return false;
-	}
-	/* Static storage, never destroyed: the exit dump may run from atexit after other
-	 * static destructors, or from the NS_TERM_DUMP drain thread while the CPU still runs. */
-	alignas(ns_exc_ring::Ring) static unsigned char storage[sizeof(ns_exc_ring::Ring)];
-	s_exc_ring = new (storage) ns_exc_ring::Ring;
-	s_exc_ring->configure(cfg);
-	char pc[40] = "all", vec[16 * 6 + 8] = "all";
-	if (cfg.pc_filter) snprintf(pc, sizeof pc, "%08x-%08x", cfg.pc_lo, cfg.pc_hi);
-	if (cfg.nvec) {
-		size_t o = 0;
-		for (unsigned i = 0; i < cfg.nvec; i++)
-			o += snprintf(vec + o, sizeof vec - o, "%s%04x", i ? "," : "", cfg.vectors[i]);
-	}
-	char freeze[96] = "off";
-	if (cfg.freeze_pc_set && cfg.freeze_ns_set)
-		snprintf(freeze, sizeof freeze, "pc:%08x+%u,ns:%llu", cfg.freeze_pc, cfg.freeze_after,
-		         (unsigned long long)cfg.freeze_ns);
-	else if (cfg.freeze_pc_set)
-		snprintf(freeze, sizeof freeze, "pc:%08x+%u", cfg.freeze_pc, cfg.freeze_after);
-	else if (cfg.freeze_ns_set)
-		snprintf(freeze, sizeof freeze, "ns:%llu", (unsigned long long)cfg.freeze_ns);
-	/* Fields before report=exit are unchanged; the M1 fields are appended. */
-	fprintf(stderr, "[EXC-RING] ARMED n=%u pc=%s vec=%s keeps=first-n+last-n "
-	        "observation-only report=exit freeze=%s t0_mono_ns=%llu t0_realtime=%lld.%09ld "
-	        "icount=%s\n", cfg.n, pc, vec, freeze, (unsigned long long)s_exc_ring_t0_ns,
-	        (long long)s_exc_ring_t0_wall.tv_sec, (long)s_exc_ring_t0_wall.tv_nsec,
-	        ns_icount_armed() ? "NS_ICOUNT_EXACT" : "off");
-	if (!MachineEnvFlag("NS_TERM_DUMP") && !ns_nvram::native_wire_enabled())
-		fprintf(stderr, "[EXC-RING] NOTE: NS_TERM_DUMP=1 is required to emit the exit report "
-		        "on SIGTERM (#2958)\n");
-	NSExitDumpRegisterNamed("exc_ring_report", exc_ring_report);
-	ns_exc_ring_state = 1;
-	return true;
-}
-
-/* The kinds come from the applier call sites (ppc-execute.cpp, ppc-cpu.cpp). */
-static uint32_t exc_ring_vector_for(const char *kind, uint32_t hint)
-{
-	if (kind) {
-		if (!strcmp(kind, "HOST_ISI")) return 0x400;
-		if (!strncmp(kind, "HOST_DSI", 8)) return 0x300;
-		if (!strcmp(kind, "HOST_PROGRAM")) return 0x700;
-		if (!strcmp(kind, "HOST_SC")) return 0xc00;
-	}
-	return hint;   /* 0 = unknown: an uncovered caller, visible as vec=0000 */
-}
-
-static const char *exc_ring_walk_name(const paged_mmu_instruction_walk_t &w)
-{
-	switch (w.status) {
-	case PAGED_MMU_INSTRUCTION_RESOLVED_REAL: return "real";
-	case PAGED_MMU_INSTRUCTION_RESOLVED_BAT: return "ibat";
-	case PAGED_MMU_INSTRUCTION_RESOLVED_PTE: return "pte";
-	case PAGED_MMU_INSTRUCTION_DIRECT_STORE: return "direct-store";
-	case PAGED_MMU_INSTRUCTION_NO_EXECUTE: return "no-execute";
-	case PAGED_MMU_INSTRUCTION_TRANSLATION_MISS: return "miss";
-	case PAGED_MMU_INSTRUCTION_PROTECTION: return w.guarded ? "protection+guarded" : "protection";
-	case PAGED_MMU_INSTRUCTION_GUARDED: return "guarded";
-	case PAGED_MMU_INSTRUCTION_BACKEND_FAILURE: return "pteg-unreadable";   /* the reader refused a PTEG word */
-	default: return "invalid";
-	}
-}
-
-/* Physical word for the walk (PTEGs) and the SRR0 word. Refuses MMIO by address (a device
- * read can change device state) and any host page that is not mapped readable (the read
- * must not be able to fault the host). One mach_vm_region per read: acceptable only
- * because this runs when NS_EXC_RING is armed. */
-static bool exc_ring_read_phys_be32(void *, uint32_t pa, uint32_t *out)
-{
-	if (!out || (pa & 3u) || vm_is_mmio(pa) || vm_is_mmio(pa + 3u))
-		return false;
-	if (!ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(pa)), 4))
-		return false;
-	*out = vm_phys_read_memory_4(pa);
-	return true;
-}
-
-void ns_exc_ring_note_entry(const powerpc_registers &r, const ExcEntryPlan &plan,
-                            uint32_t vector, const char *kind, const char *site)
-{
-	const uint32_t hint = ns_exc_ring_vector_hint;
-	ns_exc_ring_vector_hint = 0;
-	if (ns_exc_ring_state < 0 && !exc_ring_arm())
-		return;
-	if (ns_exc_ring_state != 1)
-		return;
-	if (!vector) vector = exc_ring_vector_for(kind, hint);
-	const uint64_t now = exc_ring_mono_ns();
-	const uint64_t t_ns = now > s_exc_ring_t0_ns ? now - s_exc_ring_t0_ns : 0;
-	s_exc_ring->note_seen();
-	if (!s_exc_ring->pre_admit(plan.entry.srr0, t_ns))
-		return;   /* frozen: no walk, no record */
-	if (!s_exc_ring->admits(vector, plan.entry.srr0)) {
-		s_exc_ring->not_admitted(t_ns);
-		return;
-	}
-	ns_exc_ring::Event ev;
-	ev.vector = vector;
-	ev.t_ns = t_ns;
-	/* NS_ICOUNT_EXACT total at the hook, APPROXIMATE per row on every lane: the counter is
-	 * charged per handler call only on do_interpret, and at block end/exit on the cached
-	 * lane and the JIT, so a delivery raised inside a block reads that block's earlier
-	 * instructions (and itself) not yet charged. Measured on the opcode harness (three sc,
-	 * run-exc-ring.sh multi-icount): 2/11/19 on both engines where an instruction-exact
-	 * count before each sc is 5/15/21. It never decreases: use it as an ordering and
-	 * coarse-distance aid, not a per-row retirement count. */
-	if (ns_icount_armed()) {
-		ev.has_icount = true;
-		ev.icount = ns_icount_state()->total;
-	}
-	if (vector == 0xc00u) {
-		/* The applier runs before any register write, so these are the caller's values. */
-		ev.has_sc_args = true;
-		ev.r0 = r.gpr[0];
-		ev.r3 = r.gpr[3];
-		ev.r4 = r.gpr[4];
-		ev.r5 = r.gpr[5];
-		ev.r6 = r.gpr[6];
-		/* Which handler the real 0xC00 stub would enter ([SPRG3+0x30]) beside the one the
-		 * NK-supervisor route reads ([KDP+0x390], KDP from SDR1 as execute_syscall does).
-		 * handler= above is what this delivery actually entered. Read-only, refused off
-		 * main RAM and the kernel-data window (sc_sprg3_route.h, NS_EXC_SC_VIA_SPRG3). */
-		ev.has_sc_route = true;
-		ev.sprg3 = r.sprg[3];
-		ev.kdp = ns_nk_live_kdp_base(r.sdr1);
-		ev.slot30_ok = ev.sprg3 <= 0xffffffffu - 0x30u &&
-		               ns_sc_route_read32(ev.sprg3 + 0x30u, &ev.slot30, nullptr);
-		ev.kdp390_ok = ns_sc_route_read32(ev.kdp + 0x390u, &ev.kdp390, nullptr);
-	}
-	ev.kind = kind;
-	ev.site = site;
-	ev.srr0 = plan.entry.srr0;
-	ev.srr1 = plan.entry.srr1;
-	ev.msr_before = r.msr;
-	ev.msr_after = plan.entry.msr;
-	ev.handler = plan.entry.pc;
-	if (plan.writes & ExcEntryPlan::WriteDarDsisr) {
-		ev.has_dar = true;
-		ev.dar = plan.dar;
-		ev.dsisr = plan.dsisr;
-	}
-	const uint32_t h = plan.entry.pc;
-	ev.target = h == EXC_PC_UNRESOLVED ? ns_exc_ring::TargetUnresolved
-	          : (h >= ROMBase && h - ROMBase < ROM_AREA_SIZE) ? ns_exc_ring::TargetRom
-	          : h < 0x3000u ? ns_exc_ring::TargetLow : ns_exc_ring::TargetRam;
-	paged_mmu_arch_state_t st;
-	memcpy(st.sr, r.sr, sizeof st.sr);
-	memcpy(st.bat, r.bat, sizeof st.bat);
-	st.sdr1 = r.sdr1;
-	st.msr = r.msr;   /* the interrupted context's IR/PR decide how SRR0 was fetched */
-	st.mapping_generation = 0;
-	paged_mmu_instruction_walk_t w;
-	memset(&w, 0, sizeof w);
-	w.pte_slot = 0xffu;
-	paged_mmu_walk_instruction(&st, ev.srr0 & ~3u, exc_ring_read_phys_be32, nullptr, &w);
-	ev.walk = exc_ring_walk_name(w);
-	if (w.pte_slot != 0xffu) {
-		ev.has_pte1 = true;
-		ev.pte1 = w.pte1;
-	}
-	if (w.status == PAGED_MMU_INSTRUCTION_RESOLVED_REAL ||
-	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_BAT ||
-	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_PTE) {
-		ev.pa = w.pa;
-		ev.word_state = exc_ring_read_phys_be32(nullptr, w.pa & ~3u, &ev.word)
-			? ns_exc_ring::WordRead : ns_exc_ring::WordUnreadable;
-	} else {
-		ev.word_state = ns_exc_ring::WordNoRoute;
-	}
-	s_exc_ring->record(ev);
 }
 
 /* One call per delivered exception at the four counter sites below; with both
