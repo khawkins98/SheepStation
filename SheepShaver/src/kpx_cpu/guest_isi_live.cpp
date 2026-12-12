@@ -11,6 +11,7 @@
 #include "guest_isi_live.h"
 #include "ppc_le_mode.h"
 #include "nk_kdp_identity.h"
+#include "guest_vec_route.h"
 #include "guest_data_mmu_live_platform.h"
 #include "guest_instruction_mmu_live.hpp"
 #include "opcode_test_authority.h"
@@ -714,6 +715,109 @@ static GuestIsiLiveRejectCause prepare_fault(
 	return GuestIsiLiveRejectCause::None;
 }
 
+/* Foreign realm (guest_vec_route.h).  Physical stub words and the foreign table slot
+ * are captured as RAM-word receipts so the post-transaction revalidation can prove they
+ * did not change, exactly as the kernel lane revalidates its vector and prefix. */
+struct ForeignStubReceipts {
+	ForeignStubReceipts() : n(0), overflow(false) {}
+	GuestDataMmuBe32RamWordReceipt word[16];
+	unsigned n;
+	bool overflow;
+};
+
+static bool foreign_stub_read(uint32_t pa, uint32_t *out, void *ctx)
+{
+	ForeignStubReceipts *r = static_cast<ForeignStubReceipts *>(ctx);
+	if (!r || r->n >= 16u) {
+		if (r) r->overflow = true;
+		return false;
+	}
+	GuestDataMmuBe32RamWordReceipt receipt;
+	if (!guest_data_mmu_live_capture_be32_ram_word(pa, &receipt) || receipt.pa() != pa)
+		return false;
+	r->word[r->n++] = receipt;
+	*out = receipt.value();
+	return true;
+}
+
+static bool foreign_receipts_current(const ForeignStubReceipts &r)
+{
+	if (r.overflow)
+		return false;
+	for (unsigned i = 0; i < r.n; ++i)
+		if (!guest_data_mmu_live_be32_ram_word_current(&r.word[i]))
+			return false;
+	return true;
+}
+
+/* The ISI transaction's architectural parts (translation, cause, SRR1 syndrome) are the
+ * same as prepare_fault's; only the NanoKernel route authentication is replaced by the
+ * physical-stub check.  The plan enters physical 0x400 and saves nothing. */
+static GuestIsiLiveRejectCause prepare_foreign_fault(
+	const GuestDataMmuCpuSnapshot &first,
+	const InstructionFetchRequest &request,
+	const InstructionTransactionResult &result,
+	PreparedFields *out_fields)
+{
+	if (!out_fields)
+		return GuestIsiLiveRejectCause::FaultInvalid;
+	*out_fields = PreparedFields();
+	if (result.status != InstructionTransactionStatus::ArchitecturalFault ||
+	    result.reject != InstructionRejectCause::None ||
+	    result.fault_ea != request.source.bits() ||
+	    result.fault == InstructionFaultCause::None ||
+	    result.opcode != 0 || result.candidate_present ||
+	    result.witness.state() != WitnessState::Unresolved ||
+	    result.witness.source() != request.source ||
+	    result.witness.untrusted_candidate_present() ||
+	    result.witness.structural_validation() != WitnessValidation::NoEvidence)
+		return GuestIsiLiveRejectCause::FaultInvalid;
+	ExcInstructionStorageCause cause = EXC_ISI_TRANSLATION_MISS;
+	if (!map_fault_cause(result.fault, &cause))
+		return GuestIsiLiveRejectCause::FaultInvalid;
+	uint32_t composed_srr1 = 0;
+	if (!ExcInstructionStorageSyndrome(cause, first.state.msr, &composed_srr1))
+		return GuestIsiLiveRejectCause::FaultInvalid;
+
+	ForeignStubReceipts receipts;
+	const ns_guest_vec::Check c = ns_guest_vec::check(
+		ns_guest_vec::kIsi, first.state.msr, first.sprg3, foreign_stub_read, &receipts);
+	if (c.refusal != ns_guest_vec::Refusal::None) {
+		ns_guest_vec::note_refused(ns_guest_vec::kIsi, first.pc, first.state.msr,
+		                           first.sprg0, first.sprg3, c, "isi");
+		return GuestIsiLiveRejectCause::GuestVectorRefused;
+	}
+	ExcEntryTable table = {};
+	table.instruction_storage_entry = c.vector_pa;
+	const ExcTransition transition = ExcEnter(
+		first.pc, first.state.msr, EXC_INSTRUCTION_STORAGE, &table);
+	if (transition.pc != c.vector_pa || transition.srr0 != first.pc)
+		return GuestIsiLiveRejectCause::FaultInvalid;
+
+	/* Revalidate after the real canonical result, as the kernel lane does: the stub,
+	 * the slot, the CPU snapshot and the realm must all be unchanged. */
+	GuestDataMmuCpuSnapshot now;
+	if (!foreign_receipts_current(receipts))
+		return GuestIsiLiveRejectCause::GuestVectorRefused;
+	if (!guest_isi_live_route_live())
+		return GuestIsiLiveRejectCause::UnsupportedRuntime;
+	if (!guest_data_mmu_live_capture_cpu_snapshot(&now))
+		return GuestIsiLiveRejectCause::SnapshotUnavailable;
+	if (!same_architectural_snapshot(first, now) ||
+	    ns_guest_vec::classify(now.state.sdr1, now.sprg0) != ns_guest_vec::Realm::Foreign)
+		return GuestIsiLiveRejectCause::SnapshotChanged;
+
+	ns_guest_vec::note_routed(ns_guest_vec::kIsi, first.pc, transition.srr0,
+	                          first.state.msr, first.sprg0, first.sprg3, c);
+	PreparedFields fields;
+	fields.srr0 = transition.srr0;
+	fields.srr1 = composed_srr1;
+	fields.msr = transition.msr;
+	fields.handler_pc = transition.pc;
+	*out_fields = fields;
+	return GuestIsiLiveRejectCause::None;
+}
+
 } // anonymous namespace
 
 GuestIsiLiveOutcome guest_isi_live_execute(
@@ -787,6 +891,22 @@ GuestIsiLiveOutcome guest_isi_live_execute(
 			GuestIsiLiveRejectCause::None, true, result, no_plan);
 	}
 	case InstructionTransactionStatus::ArchitecturalFault: {
+		/* Realm first (guest_vec_route.h), before any NanoKernel route validation:
+		 * a foreign supervisor's fault enters physical 0x400 and its own stub. */
+		if (ns_guest_vec::foreign_route(first.state.sdr1, first.sprg0)) {
+			PreparedFields fields;
+			reject = prepare_foreign_fault(first, request, result, &fields);
+			if (reject != GuestIsiLiveRejectCause::None)
+				return GuestIsiLiveOutcome(
+					GuestIsiLiveOutcomeStatus::PostTransactionFatal, reject,
+					true, result, no_plan);
+			const GuestIsiLiveDeliveryPlan plan(
+				0u, 0u, fields.srr0, fields.srr1, fields.msr,
+				fields.handler_pc, true);
+			return GuestIsiLiveOutcome(
+				GuestIsiLiveOutcomeStatus::FaultPrepared,
+				GuestIsiLiveRejectCause::None, true, result, plan);
+		}
 		GuestIsiLivePreflight preflight;
 		reject = capture_preflight(first, &preflight);
 		if (reject != GuestIsiLiveRejectCause::None)

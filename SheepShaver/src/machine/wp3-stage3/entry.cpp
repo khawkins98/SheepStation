@@ -272,6 +272,9 @@ public:
 	uint32 srr1() const { return entry_.srr1; }
 	uint32 msr() const { return entry_.msr; }
 	uint32 handler_pc() const { return entry_.pc; }
+	/* Foreign-realm physical entry (guest_vec_route.h) is outside this kernel-route
+	 * trace; the appliers' guest_vector() branch stays untaken here. */
+	bool guest_vector() const { return false; }
 };
 #ifdef WP3_STAGE3_WIRING
 using GuestDsiLiveDeliveryPlan = GuestIsiLiveDeliveryPlan;

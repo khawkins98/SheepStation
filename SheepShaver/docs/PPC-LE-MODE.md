@@ -81,8 +81,8 @@ doubleword byte-reversed; the unit test pins this identity.
 - **Alignment interrupt.** It is raised before any register or memory effect. SRR0 is the
   instruction. SRR1 is the masked MSR, so `rfi` returns to LE. The handler MSR comes from ILE.
   DAR is the unmunged EA and DSISR comes from `ExcAlignmentSyndrome`. The target is the
-  architectural physical vector, `0x600` or `0xfff00600` (IP). Routing to a foreign realm's
-  table is a separate policy, and `le_alignment_interrupt()` is the one place to add it.
+  architectural physical vector, `0x600` or `0xfff00600` (IP). Foreign delivery validates the installed
+  0x600 stub and its table slot before entry. It refuses IP=1 or ILE=1.
   `exc_core` gained `EXC_ALIGNMENT` and `alignment_entry`, appended last.
 - **DSI from LE code.** The delivery plan is unchanged except that DAR is rewritten to the
   unmunged EA of the faulting (sub)access.
@@ -135,7 +135,9 @@ LE code under `stop`, because the fetch stop would have ended the run.
     controls verify the PC at the first refused LE fetch. A separate interpreter
     fixture (`le-protection-rfi`) uses the synthetic instruction MMU to fault on a
     protected LE fetch. It verifies SRR0, SRR1, one BE repair handler entry and a
-    successful LE retry that executes the word at `PC ^ 4`.
+    successful LE retry that executes the word at `PC ^ 4`. The foreign variant
+    requires the physical 0x400 stub and zero kernel handler entries.
+    `foreign-align` checks the physical 0x600 stub, handler registers and LE resume.
 - Mutation check: six mutants, each of which turned the lane red. They removed the fetch
   XOR, removed the data munge, treated a split as contiguous, removed the dispatcher
   diverts, removed the string alignment interrupt, and dropped the `lvx` half swap.

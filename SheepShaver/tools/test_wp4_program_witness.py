@@ -43,7 +43,9 @@ class ProgramWitness(unittest.TestCase):
 
         assert cls.driver.index('core().begin(')<cls.driver.index('ns_nk_republish_ecb_live(')
         assert cls.driver.index('committed_entry(')>cls.driver.index('apply_exception_entry(plan,')
-        assert cls.driver.index('committed_entry(')<cls.driver.index('s.delivered[cause]++')
+        kernel = cls.driver.index('ns_nk_republish_ecb_live(')
+        assert cls.driver.index('guest_vector_enter(') < kernel
+        assert kernel < cls.driver.index('committed_entry(')<cls.driver.index('s.delivered[cause]++', kernel)
         assert cls.apply.index('core().applying(')<cls.apply.index('srr0_reg() =')
         # Pin the real selected loops, not a fabricated pre-only dispatcher.
         assert cpu.count('const uint64_t program_token=wp4_program_witness::ns_wp4_program_before(regs_ptr(),jit_block_start_pc,0,true);')==2
@@ -102,6 +104,9 @@ template<class... A> static bool ns_wp3_srr_write_before(A...){return false;}
 template<class... A> static void ns_wp3_srr_write_after(A...){}
 extern "C" ExcTransition SheepExcProgramVectorNk(uint32 pc,uint32 msr,uint32){return {pc,msr&EXC_SRR1_KEEP_MASK,msr&~EXC_MSR_CLEAR_MASK,resolved?0x5000u:EXC_PC_UNRESOLVED};}
 namespace wp4_ext_trial {bool active=false,context_open=false;template<class...A>void context_exception(A...){} }
+// This fixture measures the kernel witness. The guest vector lane
+// exercises the separate physical stub and cannot supply kernel evidence.
+namespace ns_guest_vec {constexpr uint32 kProgram=0x700;}
 class powerpc_cpu;
 struct Decoded {void (*execute)(powerpc_cpu *,uint32);uint32 opcode;};
 struct Block {uint32 pc;int size;Decoded *di;};
@@ -115,6 +120,8 @@ template<class... A> void ns_loader_read_instruction(A...){}
 template<class... A> void ns_icount_add(A...){}
 class powerpc_cpu {
 public:powerpc_registers r;
+static constexpr bool guest_vector_foreign(){return false;}
+void guest_vector_enter(uint32,const ExcTransition &,const char *){std::abort();}
 powerpc_registers &regs(){return r;}powerpc_registers *regs_ptr(){return &r;}
 uint32 &pc(){return r.pc;}uint32 &lr(){return r.lr;}uint32 &gpr(unsigned n){return r.gpr[n];}
 uint32 &sprg_reg(unsigned n){return r.sprg[n];}uint32 &srr0_reg(){return r.srr0;}uint32 &srr1_reg(){return r.srr1;}

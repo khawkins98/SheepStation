@@ -263,6 +263,15 @@ def align_arm(name, prologue, insn, ea):
         env={'NS_TEST_ALIGN_STUB': '1', 'NS_JIT_NO_ROM': '1'}, witness='[PPC-LE] ALIGN #1')
 
 SEEDP = be_store_words(SEED) + [li(9, 8), li(8, 2)]
+# The foreign fixture returns to r30 after saving the interrupted registers.
+# Two setup pairs plus seven entry words and a pad place the LE body at +48.
+arm('foreign-align', set32(30, CODE + 52), [dform('lmw', 28, 31, 0), li(26, 0x77)], [],
+    {'GPR20': h(1), 'GPR21': h(CODE + 48), 'GPR22': h(LE_MSR & 0x0200FFFF),
+     'GPR24': h(DATA), 'GPR25': h(0x600), 'GPR26': h(0x77),
+     'GPR28': h(0x624), 'GPR29': h(0x10101180)},
+    env={'NS_MACHINE': 'newworld', 'NS_EXC_BARE': '1', 'NS_TEST_GUEST_VECTORS': 'foreign',
+         'NS_M18_PAGED_MMU': '0', 'NS_TEST_EXC_STUB': '1'},
+    witness='[EXC-GUEST-VEC] vec=0600 realm=foreign')
 align_arm('align-lmw', SEEDP, dform('lmw', 28, 31, 0), DATA)
 align_arm('align-stmw', SEEDP, dform('stmw', 28, 31, 4), DATA + 4)
 align_arm('align-lswi', SEEDP, xform('lswi', 28, 31, 4), DATA)
@@ -318,26 +327,35 @@ for name, hexstr, expect, env, witness in ARMS:
 
 # Canonical PTE protection fault. The BE handler repairs PP and retries
 # the pair in LE. An unmunged retry sees the return sentinel and skips r5.
-if not only or 'le-protection-rfi' in only:
+for foreign in (False, True):
+    case = 'foreign-le-protection-rfi' if foreign else 'le-protection-rfi'
+    if only and case not in only:
+        continue
     with tempfile.TemporaryDirectory() as work:
         sidecar = Path(work) / 'raw'
         sentinel = (6 << 26) | 1  # POWERPC_EXEC_RETURN
         step = addi(5, 5, 1)
         rc, out, rd = run('%08x %08x' % (step, sentinel), dict(
             NS_PPC_LE_MODEL='munge', NS_TEST_INSTRUCTION_MMU='le-protection-rfi',
-            NS_TEST_INSTRUCTION_MMU_OUT=str(sidecar), NS_GUEST_INSTRUCTION_MMU='1'), False)
+            NS_TEST_INSTRUCTION_MMU_OUT=str(sidecar), NS_GUEST_INSTRUCTION_MMU='1',
+            **({'NS_TEST_MMU_FOREIGN_SDR1': '1', 'NS_TEST_MMU_FOREIGN_VECTORS': '1'}
+               if foreign else {})), False)
         tokens = set(sidecar.read_text().split()) if sidecar.exists() else set()
         expected = {'scenario=le-protection-rfi', 'route_enabled=1', 'scope_entered=1',
                     'physical_a0=' + h(sentinel), 'physical_a1=' + h(step),
                     'pte_a1=00200102', 'handler_count=00000001', 'gpr5=00000001',
                     'pc=10012124', 'msr=00000021', 'srr0=10012120', 'srr1=08000021'}
-        if rc == 0 and rd and '[PPC-LE] FETCH #1' in out and expected <= tokens:
+        if foreign:
+            expected.remove('handler_count=00000001')
+            expected.add('handler_count=00000000')
+        routed = '[EXC-GUEST-VEC] vec=0400 realm=foreign pc=10012120 srr0=10012120' in out
+        if rc == 0 and rd and routed == foreign and '[PPC-LE] FETCH #1' in out and expected <= tokens:
             passed += 1
-            print('LE-VECTOR le-protection-rfi PASS')
+            print('LE-VECTOR %s PASS' % case)
         else:
             failed += 1
-            print('LE-VECTOR le-protection-rfi FAIL rc=%d missing=%s' %
-                  (rc, sorted(expected - tokens)))
+            print('LE-VECTOR %s FAIL rc=%d missing=%s' %
+                  (case, rc, sorted(expected - tokens)))
             print(out[-1200:])
 
 # Controls: default model stops at the first LE fetch; an invalid model is refused.

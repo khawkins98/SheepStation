@@ -44,11 +44,16 @@
  *  0xc20. The template base 0x50300000 corresponds to physical 0 (the 0xF20 and 0x800
  *  stubs in vec_unavailable_nk.h use the same mapping; its kFpStubReturn is 0x824), and
  *  with MSR[IP]=0 (the only MSR this route accepts) the CPU vectors to physical 0xC00, so
- *  LR = 0x00000c24. This engine never installs the stub at physical 0xC00 (low memory is
- *  shared with 68k data), so the installed copy cannot be read; instead verify_stub()
- *  checks the ROM template the NK copies from (ROMBase + 0x300c00) at run time, word by
- *  word against the mnemonics below, and the caller refuses the route (StubMismatch) if a
- *  readable template differs. Where the template is unreadable the derived value is used
+ *  LR = 0x00000c24. CORRECTION (vpc15 M-A, 2026-12-12): under Coherent Memory the NK's
+ *  stubs ARE installed in guest PHYSICAL memory -- an NS_EXIT_RAMDUMP of a Finder boot
+ *  (v02.28, VM on, product medium) holds this full stub at 0xC00 (and 0x300-0x900), the
+ *  short stub at 0xF00/0xF20 and the 0x180 dispatcher. The earlier "never installed"
+ *  reading (68k low memory shares the LOGICAL page) is stale. This route still checks the
+ *  ROM template the NK copies from (ROMBase + 0x300c00) rather than the installed page:
+ *  verify_stub() compares it at run time, word by word against the mnemonics below, and
+ *  the caller refuses the route (StubMismatch) if a readable template differs. The
+ *  foreign-realm physical entry (guest_vec_route.h) is what reads the installed page.
+ *  Where the template is unreadable the derived value is used
  *  (fail-open) and the receipt says lr_source=derived-harness on the opcode harness and
  *  lr_source=DERIVED-UNVERIFIED anywhere else, which a stock-boot check treats as a fail.
  *  The fallback (KDP+0x390) route keeps the caller's r1/LR, its historical contract.

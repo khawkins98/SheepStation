@@ -286,13 +286,15 @@ bool powerpc_cpu::le_scalar(uint32 opcode, uint32 ea, unsigned size, bool store,
 /* Alignment interrupt, vector 0x600: SRR0 = this instruction, SRR1 = masked MSR (keeps
  * LE so rfi returns to LE), handler MSR from ILE, DAR = the instruction's EA (unmunged),
  * DSISR per PEM Table 6-14. Raised before any register or memory effect.
- * Target: the architectural physical vector (IP-selected). A foreign-realm or NK-table
- * route is a separate policy; this is the single place to plug it in. */
+ * Foreign delivery validates the installed stub before publishing the frame. */
 void powerpc_cpu::le_alignment_interrupt(uint32 opcode, uint32 ea, const char *why)
 {
 	ExcEntryTable table = {};
 	table.alignment_entry = ExcAlignmentVectorPC(regs().msr);
-	const ExcTransition t = ExcEnter(pc(), regs().msr, EXC_ALIGNMENT, &table);
+	ExcTransition t = ExcEnter(pc(), regs().msr, EXC_ALIGNMENT, &table);
+	if (guest_vector_foreign())
+		t = guest_vector_route(ns_guest_vec::kAlign, t, "alignment");
+	NS_EXC_RING_HINT(ns_guest_vec::kAlign);
 	ExcEntryPlan entry(t, ExcEntryPlan::WriteDarDsisr);
 	entry.dar = ea;
 	entry.dsisr = ExcAlignmentSyndrome(opcode);

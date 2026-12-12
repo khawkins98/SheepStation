@@ -80,6 +80,7 @@ extern "C" void ppc_2043_cdef_loaded_byte(uint32_t,uint32_t,uint32_t,
 #include "exc_entry_plan.h"
 #include "ns_exc_ring_hook.h"   /* NS_EXC_RING applier hook (default off) */
 #include "sc_sprg3_route.h"    /* sc entry: [SPRG3+0x30] and the stub's r1/LR */
+#include "guest_vec_route.h"   /* foreign realm: enter the physical vector (NS_EXC_GUEST_VECTORS) */
 #include "wp4_ext_trial.h"
 #include "wp4_dec_frame.h"
 #include "wp4_context_return.h"
@@ -838,6 +839,38 @@ if (ns_stub_on()) {
 		}
 	}
 
+#ifdef SHEEPSHAVER
+	/* Foreign supervisor realm (guest_vec_route.h): a TAKEN tw/twi is a program
+	 * exception the foreign system handles through its own physical 0x700 stub. Ahead
+	 * of the NanoKernel trap arm below, whose pre-delivery hooks (ECB republish, the
+	 * program shim's page-coordinate patch, the trap latch) write kernel data, and
+	 * ahead of the opcode-harness exit so the fixture can test it. Bounded to the
+	 * NewWorld profile and to taken traps; untaken traps, other illegal words and every
+	 * Kernel-realm trap take exactly the paths below. */
+	if (MachineProfileIsNewWorld()) {
+		const uint32 g_primary = opcode >> 26;
+		const bool g_twi = (g_primary == 3);
+		const bool g_tw = (g_primary == 31 && ((opcode >> 1) & 0x3FF) == 4);
+		if ((g_twi || g_tw) && guest_vector_foreign()) {
+			const uint32 to = (opcode >> 21) & 0x1F;
+			const int32 a = (int32)gpr((opcode >> 16) & 0x1F);
+			const int32 b = g_twi ? (int32)(int16)(opcode & 0xFFFF)
+			                      : (int32)gpr((opcode >> 11) & 0x1F);
+			const bool taken = ((to & 0x10) && (a < b)) || ((to & 0x08) && (a > b)) ||
+			                   ((to & 0x04) && (a == b)) ||
+			                   ((to & 0x02) && ((uint32)a < (uint32)b)) ||
+			                   ((to & 0x01) && ((uint32)a > (uint32)b));
+			if (taken) {
+				ExcEntryTable none = {};
+				guest_vector_enter(ns_guest_vec::kProgram,
+				                   ExcEnter(pc(), regs().msr, EXC_PROGRAM, &none),
+				                   "program_trap");
+				return;   /* PC set absolutely: no increment_pc */
+			}
+		}
+	}
+#endif
+
 	/* In opcode test mode, illegal instruction = clean exit (single or batch) */
 	static const char *s_test_hex = getenv("NS_TEST_HEX");
 	static const char *s_test_hex_file = getenv("NS_TEST_HEX_FILE");
@@ -1577,6 +1610,17 @@ bool powerpc_cpu::wp4_program_exception(uint32 opcode, int cause_index)
 		s.refused_scope[cause]++;
 		return false;
 	}
+	/* Foreign supervisor realm (guest_vec_route.h): its own physical 0x700 stub, with
+	 * the same cause bits; none of the NanoKernel pre-delivery hooks below run. */
+	if (guest_vector_foreign()) {
+		ExcEntryTable none = {};
+		guest_vector_enter(ns_guest_vec::kProgram,
+		                   ns_wp4_program_with_cause(ExcEnter(pc(), regs().msr, EXC_PROGRAM, &none),
+		                                             cause),
+		                   "program_wp4");
+		s.delivered[cause]++;
+		return true;
+	}
 	ns_nk_republish_ecb_live(regs().sdr1);
 	ns_m18_heavy_resume_redirect(regs().sdr1, pc());
 	ns_diag_seed_dispatch_live(regs().sdr1);
@@ -1615,6 +1659,14 @@ bool powerpc_cpu::deliver_g3_altivec_program_exception(uint32 opcode)
 {
 	if (!NkSupervisorEnabled())
 		return false;
+	if (guest_vector_foreign()) {   /* foreign realm: its own 0x700 stub (guest_vec_route.h) */
+		ExcEntryTable none = {};
+		guest_vector_enter(ns_guest_vec::kProgram,
+		                   ns_wp4_program_with_cause(ExcEnter(pc(), regs().msr, EXC_PROGRAM, &none),
+		                                             NS_WP4_PROGRAM_ILLEGAL),
+		                   "program_g3_altivec");
+		return true;
+	}
 	ns_nk_republish_ecb_live(regs().sdr1);
 	ns_m18_heavy_resume_redirect(regs().sdr1, pc());
 	ns_diag_seed_dispatch_live(regs().sdr1);
@@ -12089,8 +12141,11 @@ extern "C" void ns_vm_fault_instruments_arm(void)
 static ExcEntryPlan dsi_exception_entry_plan(
 	const newsheep::nkdr::internal::GuestDsiLiveDeliveryPlan &plan)
 {
-	auto entry = ExcEntryPlan::with_sprg_save(
-		{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}, plan.sprg1(), plan.sprg2());
+	/* Foreign realm (guest_vec_route.h): physical 0x300, whose stub saves r1/LR itself. */
+	auto entry = plan.guest_vector()
+		? ExcEntryPlan({plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()})
+		: ExcEntryPlan::with_sprg_save(
+			{plan.srr0(), plan.srr1(), plan.msr(), plan.handler_pc()}, plan.sprg1(), plan.sprg2());
 	entry.writes |= ExcEntryPlan::WriteDarDsisr;
 	entry.dar = plan.dar();
 	entry.dsisr = plan.dsisr();
@@ -13859,6 +13914,15 @@ void powerpc_cpu::execute_syscall(uint32 opcode)
 			const char *e = getenv("NS_EXC_SC");
 			return e && e[0] == 'l';  /* "legacy" prefix */
 		}();
+		/* A foreign sc belongs to the installed physical stub. Looking up
+		 * the kernel slot first would bypass validation of that stub and
+		 * pre-save the registers that the guest itself must save. */
+		if (__builtin_expect(guest_vector_foreign(), 0)) {
+			ExcEntryTable table = {};
+			table.syscall_entry = ns_guest_vec::kSc;
+			guest_vector_enter(ns_guest_vec::kSc, ExcEnter(pc(), regs().msr, EXC_SC, &table), "sc");
+			return;
+		}
 		/* NS_M18 S3-impl T4 (Operation NewSheep): under the master gate the real NK
 		 * SC vector (0x50314ac0, NK-published [KDP+0x390]) OWNS sc. Resolve it LIVE
 		 * (never the forged g_exc_entry_table.syscall_entry — that field is NULLED by
@@ -14475,6 +14539,31 @@ void powerpc_cpu::apply_exception_entry(const ExcEntryPlan &plan, const char *sr
 	// During MSR publication observers still see the interrupted PC. Publish
 	// the handler only once the full register frame is ready for dispatch.
 	pc() = plan.entry.pc;
+}
+#endif
+
+#ifdef SHEEPSHAVER
+/* Foreign supervisor realm (guest_vec_route.h). The realm check is a few loads; the
+ * first call of the process prints the [EXC-GUEST-VEC] ARMED line on every arm. */
+bool powerpc_cpu::guest_vector_foreign()
+{
+	return ns_guest_vec::foreign_route(regs().sdr1, regs().sprg[0]);
+}
+
+ExcTransition powerpc_cpu::guest_vector_route(uint32 vec, const ExcTransition &arch,
+                                              const char *site)
+{
+	return SheepExcGuestVectorRoute(vec, arch, (uint32)pc(), regs().msr, regs().sprg[0],
+	                                regs().sprg[3], site);
+}
+
+void powerpc_cpu::guest_vector_enter(uint32 vec, const ExcTransition &arch, const char *site)
+{
+	const ExcTransition t = guest_vector_route(vec, arch, site);
+	NS_EXC_RING_HINT(vec);
+	/* Architectural frame only: SRR0, SRR1, MSR (IR=DR=0, LE from ILE), PC = physical
+	 * vector. The guest's stub saves r1/LR; nothing of the NanoKernel is touched. */
+	apply_exception_entry(ExcEntryPlan(t), "HOST_GUEST_VEC", site);
 }
 #endif
 

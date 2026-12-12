@@ -339,7 +339,20 @@ done
 # the jit arms exercise the JIT -> interpreter hand-off, not a native sc.
 # What a PASS does not establish: anything about a real NanoKernel's tables, or that a
 # routed handler behaves; only which address the delivery entered and with which r1/LR.
-NK_PRE="3D201001 7D3903A6 3D401000 614AC000 3D601000 616BE390 914B0000"
+# Publish SPRG0 as the kernel does. Otherwise this fixture would exercise a
+# foreign supervisor and require an installed physical vector. Keep seven
+# words so the independently pinned sc and SRR0 addresses stay unchanged.
+c++ -std=c++11 -I"$SCRIPT_DIR/../src/include" -x c++ - -o "$RUN_DIR/pre" <<'CPP' || exit 1
+#include "ppc_encode.h"
+#include <cstdio>
+int main() {
+    using namespace ppc_encode;
+    const unsigned words[] = {lis(9,0x1001), mtspr(25,9), lis(10,0x1000), ori(10,10,0xc000),
+                              addi(11,9,-0x2000), mtsprg(0,11), stw(10,0x390,11)};
+    for (unsigned w : words) std::printf("%08X ", w);
+}
+CPP
+NK_PRE="$("$RUN_DIR/pre")" || exit 1
 NK_TABLE="3D801002 3D401003 914C0030 7D9343A6"     # SPRG3 = 10020000, slot = 10030000
 NK_HANDLER="3DA01003"                                # lis r13,0x1003, then 7 x (lis/ori/stw)
 off=0
