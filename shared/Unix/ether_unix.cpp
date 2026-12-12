@@ -1249,12 +1249,17 @@ static void sheepssl_ether_start(void)
 	const sheepssl::SwitchDecision d = sheepssl::decide_switch(
 		true, PrefsFindString("sheepssl"), getenv("NS_SHEEPSSL"),
 		SHEEPSSL_PRODUCT_DEFAULT_ON != 0, net_open, backend);
+	// #47: the HTML simplifier's per-Mac pref, its env override and the
+	// product default, resolved like the bridge switch above.
+	const sheepssl::SimplifyDecision simplify = sheepssl::decide_html_simplify(
+		PrefsFindString("sheepssl_simplify"), getenv("NS_SHEEPSSL_SIMPLIFY"),
+		SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON != 0);
 	std::string dir;
 	if (d.on) {
 		const struct passwd *pw = getpwuid(getuid());
 		dir = sheepssl::state_dir_for(getenv("NS_SHEEPSSL_DIR"), pw ? pw->pw_dir : NULL);
 	}
-	sheepssl::runtime_start(d, backend, dir);
+	sheepssl::runtime_start(d, simplify, backend, dir);
 #endif
 }
 

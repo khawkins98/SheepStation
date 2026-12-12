@@ -129,6 +129,35 @@ const char *const kLatin1Names[96] = {
     "eth",    "ntilde", "ograve", "oacute", "ocirc",  "otilde", "ouml",   "divide", "oslash", "ugrave",
     "uacute", "ucirc",  "uuml",   "yacute", "thorn",  "yuml"};
 
+// The Latin-1 characters Mac OS Roman has no glyph for (#47 slice 4). The
+// browsers map an iso-8859-1 page to MacRoman to draw it, so these show as '?'
+// (Navigator 4.77 turns &frac12; into '?'); they are written as ASCII instead
+// of an entity. Checked against Python's mac_roman codec, which is the
+// Mac OS 8.5+ table (0xDB is the euro, so U+00A4 has no glyph); every other
+// U+00A0-U+00FF character has one and stays a named entity. U+00AD (soft
+// hyphen) is dropped before this is consulted. nullptr = has a glyph.
+const char *latin1_fallback(uint32_t cp)
+{
+    switch (cp) {
+    case 0xA4: return "(currency)";
+    case 0xA6: return "|";
+    case 0xB2: return "^2";
+    case 0xB3: return "^3";
+    case 0xB9: return "^1";
+    case 0xBC: return "1/4";
+    case 0xBD: return "1/2";
+    case 0xBE: return "3/4";
+    case 0xD0: return "D";
+    case 0xD7: return "x";
+    case 0xDD: return "Y";
+    case 0xDE: return "Th";
+    case 0xF0: return "d";
+    case 0xFD: return "y";
+    case 0xFE: return "th";
+    }
+    return nullptr;
+}
+
 // Latin Extended-A (U+0100-U+017F) base letters; '?' marks the ligatures
 // handled in ascii_fallback.
 const char kLatinExtA[] = "AaAaAaCcCcCcCcDd"
@@ -466,6 +495,15 @@ private:
         }
         if (cp < 0xA0) return;  // C1 controls: nothing to show
         if (cp == 0xAD) return; // soft hyphen: invisible
+        if (const char *f = latin1_fallback(cp)) {
+            // "3½" must read "3 1/2", not "31/2": a fraction right after a
+            // digit gets a space first. The output is ASCII, so a second
+            // pass leaves it as it is (idempotence).
+            if (cp >= 0xBC && cp <= 0xBE && !out_.empty() && is_digit(out_.back())) out_ += ' ';
+            ++st_.ascii_fallbacks;
+            for (; *f; ++f) put_ascii(*f, ctx == TEXT ? TEXT_ESC : ctx);
+            return;
+        }
         if (cp <= 0xFF) {
             out_ += '&';
             out_ += kLatin1Names[cp - 0xA0];
@@ -529,7 +567,15 @@ private:
                 return k;
             }
         }
-        out_.append(s, a, k - a); // a Latin-1 or unknown name: as written
+        // A Latin-1 name MacRoman cannot draw (&frac12;) gets the same ASCII
+        // as the character itself, so a page's spelling does not matter.
+        for (uint32_t i = 0; i < 96; ++i) {
+            if (latin1_fallback(0xA0 + i) && name == kLatin1Names[i]) {
+                put_cp(0xA0 + i, ctx);
+                return k;
+            }
+        }
+        out_.append(s, a, k - a); // another Latin-1 name or an unknown one: as written
         unknown_run_ = false;
         return k;
     }

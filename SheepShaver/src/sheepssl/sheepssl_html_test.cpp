@@ -239,6 +239,48 @@ static void test_chars()
     CHECK(nb("<p>&copy; &eacute; &#233; &#xE9; &#60; &foo;") == "<p>&copy; &eacute; &eacute; &eacute; &#60; &foo;");
     CHECK(nb("<p>AT&T &amp; a&b=1 &#82 &") == "<p>AT&amp;T &amp; a&amp;b=1 &amp;#82 &amp;");
     CHECK(nb("<p>cafe&#769;") == "<p>cafe");
+    // #47 slice 4: Latin-1 characters MacRoman has no glyph for (Python's
+    // mac_roman codec, the Mac OS 8.5+ table) are ASCII, never an entity the
+    // browser would draw as '?'. Every spelling (UTF-8, windows-1252 byte,
+    // numeric and named reference) takes the one path.
+    {
+        // code point -> expected text; every other U+00A1-U+00FF (not U+00AD)
+        // must stay a named entity
+        static const struct { uint32_t cp; const char *ascii; } kNoGlyph[] = {
+            {0xA4, "(currency)"}, {0xA6, "|"},  {0xB2, "^2"}, {0xB3, "^3"}, {0xB9, "^1"},
+            {0xBC, "1/4"},        {0xBD, "1/2"}, {0xBE, "3/4"}, {0xD0, "D"},  {0xD7, "x"},
+            {0xDD, "Y"},          {0xDE, "Th"},  {0xF0, "d"},   {0xFD, "y"},  {0xFE, "th"}};
+        for (uint32_t cp = 0xA0; cp <= 0xFF; ++cp) {
+            if (cp == 0xAD) continue;
+            const std::string ref = "<p>[&#" + std::to_string(cp) + ";]";
+            std::string want;
+            for (const auto &e : kNoGlyph)
+                if (e.cp == cp) want = std::string("<p>[") + e.ascii + "]";
+            const std::string got = nb(ref);
+            if (want.empty()) {
+                CHECK(got.compare(0, 5, "<p>[&") == 0 && got.back() == ']' && got[got.size() - 2] == ';');
+            } else {
+                CHECK(got == want);
+                const std::string b(1, char(cp)); // windows-1252 byte
+                CHECK(nb("<p>[" + b + "]", "windows-1252") == want);
+            }
+        }
+    }
+    CHECK(nb("<p>\xC2\xBD \xC2\xB2 \xC3\x97 \xC3\xBE") == "<p>1/2 ^2 x th");
+    CHECK(nb("<p>&frac12; &sup2; &times; &thorn; &THORN; &ETH; &eth; &Yacute; &brvbar; &curren;") ==
+          "<p>1/2 ^2 x th Th D d Y | (currency)");
+    // A fraction after a digit gets a space; elsewhere it does not.
+    CHECK(nb("<p>3\xC2\xBD cups, 2&frac14;, 1&#190;, x\xC2\xBD, (\xC2\xBD)") ==
+          "<p>3 1/2 cups, 2 1/4, 1 3/4, x1/2, (1/2)");
+    CHECK(nb("<p>m\xC2\xB2") == "<p>m^2");
+    CHECK(nb("<p title=\"\xC2\xBD price\">x") == "<p title=\"1/2 price\">x");
+    // Glyphs MacRoman has keep their entity (named refs stay as written).
+    CHECK(nb("<p>\xC2\xAC \xC2\xB0 &not; &deg; &frac13;") == "<p>&not; &deg; &not; &deg; &frac13;");
+    {
+        SimplifyStats st;
+        simp("<p>\xC2\xBD\xC3\xA9", "", nullptr, nullptr, "", &st);
+        CHECK(st.ascii_fallbacks == 1 && st.entities == 1);
+    }
     // attribute values: same encoding, quotes and angle brackets escaped
     CHECK(nb("<p title='\"\xC3\xA9<\xE2\x80\x99'>x") == "<p title=\"&quot;&eacute;&lt;'\">x");
     CHECK(nb("<a href=\"/a?b=1&c=2&amp;d=3\">x</a>") == "<a href=\"/a?b=1&amp;c=2&amp;d=3\">x</a>");
@@ -617,7 +659,7 @@ static void test_fixtures(const std::string &dir)
           "A phrase in Japanese: [?] (vegetables", "it's \"fine\" -- really... \"yes\" ' -- &#39;quoted&#39; &copy; &eacute; "
                                                    "&unknownentity; [?] AT&amp;T &amp; co.",
           "a&nbsp;b, thin space here,  narrow no-break here, zerowidthjoins.",
-          "* one * two &middot; three - range 3-5 -- aside &frac12; &frac14; &frac34; (TM) &lt;- -&gt; &lt;= &gt;=",
+          "* one * two &middot; three - range 3-5 -- aside 1/2 1/4 3/4 (TM) &lt;- -&gt; &lt;= &gt;=",
           "<b>runner beans</b>", "<div open><div><b>Watering schedule</b></div>",
           "<pre class=\"code\">if (x &lt; 10) {\n    plant(\"leek\");   // spacing kept\n}\n</pre>",
           "Plant garlic -- before December\nsecond line</textarea>",

@@ -375,6 +375,9 @@ def check_dylibs(binary: Path | None = None) -> list[Check]:
 _SHEEPSSL_CAPABILITY_MARKER = b"NewSheep-Engine-Capability/sheepssl/2\0"
 _SHEEPSSL_AUTO_ON_MARKER = b"NewSheep-Engine-SheepSSL-Auto/on\0"
 _SHEEPSSL_AUTO_OFF_MARKER = b"NewSheep-Engine-SheepSSL-Auto/off\0"
+_SHEEPSSL_SIMPLIFY_CAPABILITY_MARKER = b"NewSheep-Engine-Capability/sheepssl-simplify/1\0"
+_SHEEPSSL_SIMPLIFY_AUTO_ON_MARKER = b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\0"
+_SHEEPSSL_SIMPLIFY_AUTO_OFF_MARKER = b"NewSheep-Engine-SheepSSL-Simplify-Auto/off\0"
 
 
 def check_sheepssl(binary: Path | None = None, *, state_dir: Path | None = None) -> Check:
@@ -404,5 +407,14 @@ def check_sheepssl(binary: Path | None = None, *, state_dir: Path | None = None)
     auto_on = _SHEEPSSL_AUTO_ON_MARKER in data
     auto_off = _SHEEPSSL_AUTO_OFF_MARKER in data
     default_state = "on" if auto_on and not auto_off else ("off" if auto_off and not auto_on else "unknown")
-    return Check("sheepssl", OK, f"built (--with-sheepssl, default={default_state}); {ca_state}",
+    # #47: the HTML simplifier's Automatic default, or `absent` for an engine that predates the
+    # `sheepssl_simplify` pref (the app then greys "Simplify modern web pages").
+    if _SHEEPSSL_SIMPLIFY_CAPABILITY_MARKER not in data:
+        simplify = "absent"
+    else:
+        s_on = _SHEEPSSL_SIMPLIFY_AUTO_ON_MARKER in data
+        s_off = _SHEEPSSL_SIMPLIFY_AUTO_OFF_MARKER in data
+        simplify = "on" if s_on and not s_off else ("off" if s_off and not s_on else "unknown")
+    return Check("sheepssl", OK,
+                 f"built (--with-sheepssl, default={default_state}, simplify={simplify}); {ca_state}",
                  scope=SCOPE_BUILD)

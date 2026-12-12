@@ -1,10 +1,11 @@
 // SheepSSL: the HTML simplifier as a bridge body transform (#47, M1 slice 3).
 //
 // sheepssl_html.{h,cpp} is the pure rewrite (simplify_html); this file is
-// what the bridge needs around it: the NS_SHEEPSSL_SIMPLIFY switch and its
-// witness, the per-request "View original" opt-out, the request-side
-// Accept-Encoding policy, the ResponseStream transform, and the one function
-// that decides which transforms a bridged connection runs. Everything here is
+// what the bridge needs around it: the switch (the `sheepssl_simplify` pref,
+// NS_SHEEPSSL_SIMPLIFY, the product default) and its witness, the
+// per-request "View original" opt-out, the request-side Accept-Encoding
+// policy, the ResponseStream transform, and the one function that decides
+// which transforms a bridged connection runs. Everything here is
 // pure (no TLS, no I/O) so the offline unit test and its mutants cover it.
 //
 // Deliberate bounds (each unit-tested in sheepssl_simplify_test.cpp):
@@ -25,7 +26,8 @@
 //     unsimplified, scripts included; and simplify_html strips best effort
 //     (sheepssl_html.h). Nothing may rely on it to remove scripts or other
 //     content for protection;
-//   - Off (the default in this slice) registers nothing: the bridge's bytes
+//   - Off (`sheepssl_simplify off` or NS_SHEEPSSL_SIMPLIFY=0; Automatic is
+//     on since slice 4) registers nothing: the bridge's bytes
 //     are exactly what they were before the simplifier existed, including
 //     the opt-out marker, which is then forwarded to the site unstripped.
 #pragma once
@@ -36,14 +38,33 @@
 
 namespace sheepssl {
 
-// NS_SHEEPSSL_SIMPLIFY: 1/on/true/yes turns the simplifier on. Anything else,
-// including unset, "auto" and an unrecognised value, leaves it off: slice 3
-// ships it default-off; slice 4 adds the per-Mac pref and flips the default.
-bool html_simplify_enabled(const char *env);
-// The witness printed once at runtime_start, e.g. "html_simplify=off
-// source=default". source is "env" for a recognised value, "env-invalid" for
-// one that is not (ignored, so the default holds), "default" when unset.
-std::string format_html_simplify_witness(const char *env);
+// Whether the bridge runs the simplifier, and why (#47 slice 4). Inputs are
+// resolved in the order decide_switch() uses for SheepSSL itself
+// (sheepssl_policy.h):
+//   env: NS_SHEEPSSL_SIMPLIFY. A valid on/off wins; "auto" means the product
+//     default and ignores the pref (so a diagnostic can force the default).
+//   pref: the per-Mac `sheepssl_simplify` string pref (on/off/auto; unset is
+//     auto). Like `sheepssl` it has NO registered default (prefs_items.cpp),
+//     so a saved prefs file records on/off only when someone chose it.
+//   product_default: SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON (sheepssl.h).
+// Spellings are parse_choice()'s. An unrecognised value in either input is
+// ignored as if unset and flagged (env_refused / pref_refused).
+// The decision matters only while the bridge itself is on: with SheepSSL off
+// nothing is bridged and no html_simplify witness is printed.
+struct SimplifyDecision {
+    bool on = false;
+    // Which input decided: "env" (on/off), "pref" (on/off), "default(auto)"
+    // (NS_SHEEPSSL_SIMPLIFY=auto forced the default, whatever the pref
+    // says), or "default" (nothing chosen: unset, or the pref says auto).
+    std::string source = "default";
+    bool env_refused = false;
+    bool pref_refused = false;
+};
+SimplifyDecision decide_html_simplify(const char *pref, const char *env, bool product_default);
+// The witness printed once at runtime_start, e.g. "html_simplify=on
+// source=default", with " env=refused" / " pref=refused" appended when an
+// input held a value that is none of the accepted spellings.
+std::string format_html_simplify_witness(const SimplifyDecision &d);
 
 // The "View original" opt-out. The banner's link is the page's own URL with
 // this query component appended as the LAST one ("?" + marker, or "&" +

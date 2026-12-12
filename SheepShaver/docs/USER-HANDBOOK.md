@@ -439,6 +439,56 @@ such as a style sheet, failed.
   the address; otherwise you get the "could not be reached" page.
 - **Not with VDE Bridge or None.** SheepSSL lives in the Internet (NAT) networking.
 
+#### Simplified pages
+
+<!-- Sources: #47 (decisions comment 2026-12-11: Simplified on by default, banner, HTTPS first),
+     SheepShaver/src/sheepssl/sheepssl_simplify.h and sheepssl_html.h. -->
+
+Most modern pages are built for browsers from the last few years: they depend on scripts, newer
+layout tags, image formats and text encodings that Navigator 4.77 and Internet Explorer 5 don't
+understand. While SheepSSL is on, SheepStation **simplifies** secure (`https://`) web pages on
+their way to the Mac, so they can show something readable:
+
+- scripts are removed;
+- newer layout tags become plain ones, and each image is given a version the browser can load
+  where the page offers one (otherwise its description is shown);
+- text becomes plain characters the Mac can display: most Western European accented letters keep
+  their accents, typographic quotes and dashes become plain ones, characters the Mac has no glyph
+  for are spelled out (`½` becomes `1/2`, `²` becomes `^2`, `×` becomes `x`, `ý` becomes `y`),
+  letters from other European alphabets lose their accents (`ł` becomes `l`), and anything else,
+  such as emoji or Japanese, becomes `[?]`.
+
+Each simplified page starts with a grey line: **Simplified by SheepStation · View original**.
+Click **View original** to load that one page exactly as the site sent it (the next page you open
+is simplified again).
+
+It's on by default. To turn it off for a Mac, shut it down, open **Mac Settings → Networking**,
+and set **Simplify modern web pages** (just under SheepSSL) to **Off**; it takes effect the next
+time the Mac starts. **Automatic** follows SheepStation's default, which is on. The setting is
+greyed out while SheepSSL is off for that Mac, since only pages that pass through SheepSSL are
+simplified.
+
+Good to know:
+
+- **It's best effort.** Pages are rewritten, not rendered: a page whose content is built entirely
+  by scripts can still come out empty, and some layouts still look odd. Big pages (over 4 MiB),
+  compressed responses and pages in character sets other than UTF-8 and Windows Latin-1 are
+  passed through unchanged.
+- **It's not a safety filter.** Any site can link to its own **View original** address, and the
+  rewrite can miss things, so don't rely on it to remove scripts or anything else for protection.
+- **Only secure pages.** Plain `http://` pages are not simplified.
+- **Pages cached while it was off can show the original** until the browser fetches them again.
+  Reload the page; if the original still shows (the site may tell the browser its copy is
+  current), empty the browser's cache in its preferences. Simplified copies are marked to be
+  fetched again, so switching simplification off normally shows the original on the next load;
+  pages reached with Back or Forward may still come from the browser's history.
+
+Advanced users launching SheepShaver directly can set `sheepssl_simplify off` (or `on`, `auto`)
+in the prefs file, or `NS_SHEEPSSL_SIMPLIFY=0`/`1`/`auto` in the environment for one run; the app
+ignores an inherited `NS_SHEEPSSL_SIMPLIFY` and uses the Mac's setting. `boot.log` says which
+won, for example `[SHEEPSSL] html_simplify=on source=default` or
+`[SHEEPSSL] html_simplify=off source=pref`.
+
 #### Privacy
 
 SheepStation decrypts each page in order to check the real site and pass the page on; that's how
@@ -738,6 +788,7 @@ One `key value` per line (`#` or `;` comments). Integers accept `K`, `M`, `G` su
 | `bootdriver` | int | 0 | Boot device: `0` = hard disk, `-62` = CD-ROM |
 | `ether` | string | — | Network: `slirp` for NAT, an interface name, or `vde:<dest>` for a VDE switch (see Networking) |
 | `sheepssl` | string | (unset = `auto`, on by default) | SheepSSL secure websites for Navigator 4.77 and IE5 (`on`, `off`, or `auto`; `true`/`false` accepted), in builds configured `--with-sheepssl` and only with `ether slirp`. `auto` follows the build default (`SHEEPSSL_PRODUCT_DEFAULT_ON`, `1` in `--with-sheepssl` builds; `#3757`); `NS_SHEEPSSL=0`/`1`/`auto` overrides per run. See [Secure websites (SheepSSL)](#secure-websites-sheepssl). |
+| `sheepssl_simplify` | string | (unset = `auto`, on by default) | Simplify modern secure web pages for classic browsers while SheepSSL runs (`on`, `off`, or `auto`; `true`/`false` accepted). `auto` follows `SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON` (`1`; `#47`); `NS_SHEEPSSL_SIMPLIFY=0`/`1`/`auto` overrides per run. See [Simplified pages](#simplified-pages). |
 | `printer` | string | (unset = `auto`, on by default) | SheepStation PDF printer (`on`, `off`, or `auto`; `true`/`false` accepted), only with `ether slirp` (Internet NAT). Receives RFC 1179 LPR jobs on `10.0.2.2:515` and converts PostScript to PDF via Ghostscript (`gs` on `PATH`, or SheepStation's optional on-demand converter at `~/Library/Application Support/SheepStation/tools/ghostscript/bin/gs`, overridable via `NS_PRINTER_GS_DIR`), falling back to `.ps` if `gs` is absent or fails. `NS_PRINTER=0`/`1`/`auto` overrides per run. |
 | `printer_dir` | path | `~/Documents/SheepStation Prints` | Host folder where SheepStation PDF printer saves `.pdf` (or fallback `.ps`) output files (`~` expands to `$HOME`; overridden per run by `NS_PRINTER_DIR`). |
 | `vncserver` | bool | false | Start a VNC server **in addition to** the SDL window (remote viewing and the supported guest-image capture path) |

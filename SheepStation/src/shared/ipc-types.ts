@@ -263,6 +263,10 @@ export interface EmulatorStatus {
   sheepssl?: boolean;
   /** Whether that engine turns SheepSSL on for a Mac left on Automatic (#3757). */
   sheepsslAutomaticOn?: boolean;
+  /** Whether the engine reads the per-Mac `sheepssl_simplify` pref (#47). */
+  sheepsslSimplify?: boolean;
+  /** Whether that engine simplifies pages for a Mac left on Automatic (#47). */
+  sheepsslSimplifyAutomaticOn?: boolean;
   /** Whether the engine includes the in-process PDF printer (Issue #13). */
   printer?: boolean;
   /** Whether Ghostscript (`gs`) is available on this host for PDF conversion. */

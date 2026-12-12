@@ -32,13 +32,17 @@ Tokens: the bridge logs only method, site and first path segment (fe07a5d4c), so
 carries the run token as its first segment (`/tok-<8 digits>/...`). The lane keeps default
 logging (no `NS_SHEEPSSL_LOG_URLS`), so it qualifies what users run.
 
-* simplify-state (bridge on): the one `[SHEEPSSL] html_simplify=` witness matches the pin
-  (`off source=default`, or `on source=env` with `--simplify on`).
-* simplified / view-original (`--simplify on`, #47 slice 3): NS_SHEEPSSL_SIMPLIFY=1; the
-  synthetic UTF-8 page `/tok-<n>/simple` on the ok host must be rewritten (`html_simplify=
-  rewritten ... link=1` on a new connection), then the banner's View original link (clicked,
-  found by colour; typed as a recorded fallback) must fetch it unsimplified
-  (`html_simplify=original`) without the marker ever reaching the fixture.
+* simplify-state (bridge on): the one `[SHEEPSSL] html_simplify=` witness matches `--simplify`
+  (#47 slice 4): `default` (the lane's default: no pref, no env) -> `on source=default`, the
+  product default through the pref path; `off` (`--sheepssl_simplify off`: the per-Mac pref key, on the command line) ->
+  `off source=pref`; `on` (NS_SHEEPSSL_SIMPLIFY=1) -> `on source=env`.
+* simplified / view-original (`--simplify default|on`, #47 slices 3-4): the synthetic UTF-8 page
+  `/tok-<n>/simple` on the ok host must be rewritten (`html_simplify=rewritten ... link=1` on a
+  new connection), then the banner's View original link (clicked, found by colour; typed as a
+  recorded fallback) must fetch it unsimplified (`html_simplify=original`) without the marker
+  ever reaching the fixture.
+* unsimplified (`--simplify off`): the same page on a new connection with no `html_simplify=`
+  event at all.
 
 Bridge off: state=off, plain-http, and https-not-bridged (an https://example.com/ attempt
 gives zero `[SHEEPSSL] conn=` lines; a public host because the guest keeps 127.0.0.1 local).
@@ -208,13 +212,14 @@ def score_user_state(before: dict, after: dict) -> sx.Arm:
 
 # ---------------------------------------------------------------- arm plan
 
-def plan_arms(bridge: str, public: str, simplify: str = "off") -> list[tuple[str, str, bool]]:
+def plan_arms(bridge: str, public: str, simplify: str = "default") -> list[tuple[str, str, bool]]:
     """(arm name, source, required) for the driven arms, in execution order.
 
     Bridge on: the local fixture arms are required (the anchor hook makes them decidable);
     public arms are optional extras. Bridge off: the plain control and https-not-bridged.
-    `--simplify on` (#47 slice 3, bridge on only) adds the simplified page and its View
-    original link, both on the local fixture.
+    With the simplifier on (`--simplify default|on`, #47) the simplified page and its View
+    original link are added; with it off (`--simplify off`) the unsimplified page. All three
+    are on the local fixture.
     """
     if bridge == "off":
         return [("plain-http", "local", True), ("https-not-bridged", "local", True)]
@@ -223,8 +228,10 @@ def plan_arms(bridge: str, public: str, simplify: str = "off") -> list[tuple[str
             ("expired", "local", True),
             ("wronghost", "local", True),
             ("untrusted", "local", True)]
-    if simplify == "on":
+    if simplify in ("default", "on"):
         arms += [("simplified", "local", True), ("view-original", "local", True)]
+    else:
+        arms += [("unsimplified", "local", True)]
     if public == "on":
         arms += [(name, "public", False) for name in PUBLIC]
     # #47 slice 5: WebP/AVIF conversion rides on the simplifier's switch.
@@ -774,7 +781,18 @@ def _drive_simplifier_arm(ctx: dict, name: str, args) -> dict:
         return any(c.key not in keys and any(line.startswith(want) for line in c.lines)
                    for c, r in ev.requests_for(host) if r.segment == seg)
 
-    if name == "simplified":
+    def relayed(ev) -> bool:
+        # Off: no html_simplify line will ever come, so "done" is a new connection for the token
+        # that reached the upstream (as the positive arm's `bridged`); with the page's title on
+        # screen the response has been relayed. The scorer checks that it carried no event.
+        keys = {tuple(k) for k in before}
+        return any(c.key not in keys and (c.upstream or c.outcome)
+                   for c, r in ev.requests_for(host) if r.segment == seg)
+
+    if name == "unsimplified":
+        rec = visit(runner, vnc, artifacts, args.browser, f"https://{host}{fx.simple_path(names)}", name,
+                    done=relayed, titles=(title,), timeout=35)
+    elif name == "simplified":
         rec = visit(runner, vnc, artifacts, args.browser, f"https://{host}{fx.simple_path(names)}", name,
                     done=seen, titles=(title,), timeout=35)
     else:
@@ -866,7 +884,7 @@ def _execute_arms(ctx: dict, plan: list, args) -> dict:
         return lambda ev: any(c.upstream or (c.outcome or {}).get("outcome") for c, _ in ev.requests_for(host))
 
     for name, source, _required in plan:
-        if name in ("simplified", "view-original"):
+        if name in ("simplified", "view-original", "unsimplified"):
             if ctx.get("tls") is None:
                 drives[name] = {"skipped": ctx.get("tls_unavailable", "fixture unavailable")}
                 continue
@@ -910,14 +928,14 @@ def score_all(log: str, ctx: dict, plan: list, drives: dict, args) -> list[sx.Ar
     names: fx.RunNames = ctx["names"]
     arms = [sx.score_state(ev, expect_on=args.bridge == "on")]
     if args.bridge == "on":
-        arms.append(sx.score_simplify_state(ev, expect_on=getattr(args, "simplify", "off") == "on"))
+        arms.append(sx.score_simplify_state(ev, expect=getattr(args, "simplify", "default")))
         arms.append(sx.score_test_anchors(ev, ctx.get("ca_sha256")))
         arms.append(sx.score_ca_served(ev, ctx.get("ca_flow", {}), browser=args.browser))
     tls_rows = ctx["tls"].rows() if ctx.get("tls") else None
     for name, source, required in plan:
         d = drives.get(name, {})
         title = d.get("title")
-        if name in ("simplified", "view-original"):
+        if name in ("simplified", "view-original", "unsimplified"):
             host, path = names.host("ok"), fx.simple_path(names)
             common = dict(host=host, path=path, title=title, expected_title=fx.simple_title(names),
                           fixture_rows=tls_rows, conns_before=d.get("conns_before", []))
@@ -925,6 +943,8 @@ def score_all(log: str, ctx: dict, plan: list, drives: dict, args) -> list[sx.Ar
                 arm = sx.Arm(name, sx.UNMEASURED, d["skipped"], "local", required)
             elif name == "simplified":
                 arm = sx.score_simplified(ev, **common)
+            elif name == "unsimplified":
+                arm = sx.score_unsimplified(ev, **common)
             else:
                 arm = sx.score_view_original(ev, **common, method=(d.get("click") or {}).get("method") or "none")
         elif name == "plain-http":
@@ -1025,6 +1045,12 @@ def run(args) -> int:
                                         "--interval", "5", "--duration", str(BOOT_TIMEOUT_S)])
             emulator_args = ("--mousebus", "adb", "--noclipboard", "true", "--sheepssl", args.bridge,
                              "--host_domain", "localhost")
+            if args.simplify == "off":
+                # #47 slice 4: Off goes through the same pref key Mac Settings writes
+                # (`sheepssl_simplify`), here given on the command line; the app's own writer is
+                # covered by its Rust tests and the set-sheepssl-simplify acceptance verb, not by
+                # this lane. `default` sets neither pref nor env, so it measures the default.
+                emulator_args += ("--sheepssl_simplify", "off")
             runner = SlotRunner(media, artifacts / "ui", args.slot, profile=PROFILE, extra_env=env,
                                 emulator_args=emulator_args, timeout=BOOT_TIMEOUT_S, slot_exclusive=False,
                                 functional_admission=result["admission"].get("mode") == "exclusive",
@@ -1151,9 +1177,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="pin the sheepssl pref (--sheepssl on|off); the default flip never changes the arm")
     ap.add_argument("--public", choices=("on", "off"), default="on",
                     help="optional public extras (example.com, badssl.com); never required")
-    ap.add_argument("--simplify", choices=("on", "off"), default="off",
-                    help="#47: run with NS_SHEEPSSL_SIMPLIFY=1 and add the simplified and View original "
-                         "arms (bridge on only)")
+    ap.add_argument("--simplify", choices=("default", "on", "off"), default="default",
+                    help="#47 (bridge on only): default = no pref, no env (the product default, on); "
+                         "off = the per-Mac pref key on the command line, --sheepssl_simplify off; on = NS_SHEEPSSL_SIMPLIFY=1. "
+                         "default/on add the simplified and View original arms, off the unsimplified arm")
     ap.add_argument("--system", type=Path, help=f"installed 9.2.2 disk (default: asset {DISK_ASSET})")
     ap.add_argument("--slot", type=int, default=5, choices=range(8),
                     help="slot (default 5; net-fetch uses 6, apps lanes 3)")
@@ -1167,8 +1194,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.simplify == "on" and args.bridge != "on":
-        parser.error("--simplify on needs --bridge on")
+    if args.simplify != "default" and args.bridge != "on":
+        parser.error(f"--simplify {args.simplify} needs --bridge on")
     if args.plan:
         print(json.dumps({"trust": trust_label(args.bridge),
                           "arms": plan_arms(args.bridge, args.public, args.simplify)}))
