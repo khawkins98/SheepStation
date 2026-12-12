@@ -106,6 +106,9 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32 pc,uint32 msr,uint32){re
 namespace wp4_ext_trial {bool active=false,context_open=false;template<class...A>void context_exception(A...){} }
 // This fixture measures the kernel witness. The guest vector lane
 // exercises the separate physical stub and cannot supply kernel evidence.
+// GCC can retain the foreign branch at -O0 even with a constexpr false
+// predicate. Supply its link dependency and fail if this fixture takes it.
+ExcTransition ExcEnter(uint32_t,uint32_t,ExcClass,const ExcEntryTable *){std::abort();}
 namespace ns_guest_vec {constexpr uint32 kProgram=0x700;}
 class powerpc_cpu;
 struct Decoded {void (*execute)(powerpc_cpu *,uint32);uint32 opcode;};
