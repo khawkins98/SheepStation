@@ -95,6 +95,46 @@ selected. The service never accepts paths, package names, commands or
 download requests. It has no Linux port. The host library, `linux_apps open`
 and `linux_apps shell` retain their independent selections.
 
+## Share a Mac OS 9 volume with Linux
+
+Use disposable test files. All changes to the Mac disks and Linux
+filesystem disappear at shutdown. The separate Software Center selection
+still persists. Use the same offline catalogue, builds and launch function
+as above. Rebuild both the emulator and the clients before the first run.
+
+1. Run `linux_apps volumes`. Other modes leave volume sharing unavailable.
+2. Open **Gallery → Linux Applications → Volume Sharing**. Select one
+   writable volume, such as **Gallery**, and click **Share**. Leave the app
+   running. Every app in the Linux VM can read and change files across that
+   volume, including files outside any Documents folder. Selecting a system
+   volume exposes system files too. Use no secrets.
+3. In Terminal try `ls /mac`, then `echo hello > /mac/hello.txt`.
+   Look for the file at the top level of the selected disk in Finder.
+   In Firefox, try `file:///mac/hello.txt`.
+4. Finish file operations before clicking **Stop Sharing** or quitting
+   Volume Sharing. This ends the connection for the rest of the boot.
+   Previously read data may remain in applications. Quit the clients
+   and shut down from Finder.
+
+Classic File Manager resolves each path on the selected volume. A dedicated
+virtio channel carries requests to the Classic app. The Linux helper mounts
+FUSE at `/mac` after Share and drops privilege before serving requests.
+The host relay has no filesystem operations on guest paths. The emulated
+Mac is one trust domain. Other Classic code can impersonate the sharing app.
+
+This pilot lists directories and reads, creates, truncates and writes data
+forks. New files are SimpleText documents. It leaves existing resource forks
+and Finder metadata under Mac control. Use printable ASCII names of at most
+31 bytes per component and 512 bytes per path. Leading dots, slashes within
+names, backslashes, colons, aliases and forks over 2 GiB minus one byte are
+unsupported. Application files are protected against writes. No permission
+changes, new folders, deletion, rename or durable sync. Applications that
+save by replacing a file may fail. Open handles refer to paths. Never edit,
+rename or replace a file concurrently across the two systems. A failed
+write or timeout can leave partial changes or an uncertain result. Verify
+the contents before retrying. There is no automatic conversion of encodings
+or line endings.
+
 ## Optional host utility and Linux Terminal
 
 [Software Center](../../SheepShaver/tools/unclassic/applications/center/README.md)
