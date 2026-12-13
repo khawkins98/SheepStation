@@ -50,6 +50,18 @@ _DRIVER = zlib.decompress(base64.b85decode("".join(_DRIVER_B85.split())))
 DRIVER_SHA256 = "1af997c2e06718a288c107fccf83afb9e5c9ff4c2e229d43652054b6eca06aba"
 
 
+# Append only, current last (#70). The first four predate #526 and
+# StartLib's control-17 physical-Prime contract.  Rewriting is deliberately
+# limited to these source-built artifacts: an arbitrary Apple_Driver_ATA may
+# have private metadata or loader rules that this tool cannot safely assume.
+PADDED_IDENTITIES = (
+    "b1f2e481fd76384cd724d68835adaf1474b977292e68f1b70f7988cb0bad2391",
+    "0933421884fa457ac889a77020faa5d465c5dd7e4a954b181b7a07feec6ab91e",
+    "d304341d824edfdf6da12be4d1708ca44a78ab5442bfb9982e969de548e60767",
+    "bdc8c141eea900a7458aacbf85cb01f59a7862f6bbf3a626e6c4b3594061567a",
+    "51051b20d60f240f6c5921ebcb1e54f8f91e58d4dd0c2de83f8de89735ea6f82",
+)
+
 def driver_image():
     """Return the exact unpadded payload and verify its committed identity."""
     actual = hashlib.sha256(_DRIVER).hexdigest()

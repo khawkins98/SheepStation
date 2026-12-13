@@ -1013,6 +1013,7 @@ gates_gui_lock_release() {
 # is harmless to a boot: a boot-path tool (ss-slot-boot.sh, sheep) is covered by
 # its offline unit tests here, not by a boot.
 GATES_TOOLS_BUILD_INPUTS="SheepShaver/tools/gen_video_ndrv.py
+    SheepShaver/tools/gen_ata_overlay.py SheepShaver/tools/apm.py SheepShaver/tools/ata_driver.py
     SheepShaver/tools/ns-ccache
     SheepShaver/tools/check_jit_codegen.py SheepShaver/tools/test_xlate_leaf_nosimd.py
     SheepShaver/tools/jit_dispatch_profile_gate.py SheepShaver/tools/jit_indirect_profile_gate.py

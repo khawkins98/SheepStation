@@ -2650,10 +2650,72 @@ size_t AtaFormatStats(const AtaDevice *d, char *buf, size_t buflen)
 }
 
 // ---------------------------------------------------------------------------
-// File-backed backend (prod).  pread/pwrite on a cached fd — no stdio, no malloc.
-// Not exercised by the unit test (which uses an in-memory backend).
+#ifdef SS_ATA_OVERLAY
+#include "rom_identity_digest.hpp"
+namespace ata_overlay {
+#include "ata_overlay_data.h"
+
+// Only the canonical seven-entry synthetic map is eligible. Compare the
+// generator's own bytes after normalizing the disk count and the three
+// fields that refresh-driver changes. Never infer ownership from a name.
+static uint32_t be32(const uint8_t *p)
+{
+	return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (p[2] << 8) | p[3];
+}
+
+static unsigned prepare(int fd, uint64_t sectors, uint8_t *prefix)
+{
+	const char *enabled = getenv("NS_ATA_DRIVER_OVERLAY");
+	if (!enabled || strcmp(enabled, "1") || sectors < 147 ||
+	    pread(fd, prefix, 128 * 512, 0) != 128 * 512) return 0;
+	// Block zero permits both total and total-1. ddSize at 22 counts
+	// sectors, while pmBootSize at 96 counts bytes (tools/apm.py).
+	const uint64_t blocks = be32(prefix + 4);
+	const unsigned n = (prefix[22] << 8) | prefix[23];
+	uint8_t *entry = prefix + 2 * 512;
+	uint8_t *body = prefix + 64 * 512;
+	if ((blocks != sectors && blocks + 1 != sectors) || !n || n > 64 ||
+	    be32(entry + 96) != n * 512) return 0;
+	// HFS name, status and length vary. Reject overlaps and extra drivers.
+	for (unsigned i = 6; i <= 7; ++i) {
+		const uint8_t *p = prefix + i * 512;
+		if (memcmp(p, "PM", 2) || be32(p + 4) != 7 ||
+		    be32(p + 8) != (i == 6 ? 128 : sectors - 16) ||
+		    be32(p + 12) != (i == 6 ? sectors - 144 : 16) ||
+		    memcmp(p + 48, i == 6 ? "Apple_HFS" : "Apple_Free", i == 6 ? 10 : 11))
+			return 0;
+	}
+	char hash[65];
+	rom_identity_sha256_hex(body, n * 512, hash);
+	bool known = false;
+	for (const char *id : stale_hashes) known |= !strcmp(id, hash);
+	if (!known) return 0;
+	uint16_t sum = 0;
+	for (unsigned i = 0; i < n * 512; ++i) {
+		sum += body[i];
+		sum = (sum << 1) | (sum >> 15);
+	}
+	if (be32(entry + 116) != sum) return 0;
+	memcpy(prefix + 22, mapping + 22, 2);
+	memcpy(entry + 96, mapping + 1024 + 96, 4);
+	memcpy(entry + 116, mapping + 1024 + 116, 4);
+	if (memcmp(prefix, mapping, 4) ||
+	    memcmp(prefix + 8, mapping + 8, sizeof(mapping) - 8)) return 0;
+	// Growth may consume only unused, zero-filled reserve.
+	for (unsigned i = n * 512; i < sizeof(payload); ++i)
+		if (body[i]) return 0;
+	memset(body, 0, n * 512);
+	memcpy(body, payload, sizeof(payload));
+	fprintf(stderr, "[ATA-OVERLAY] source=%s sectors=%u->%zu\n", hash, n, sizeof(payload)/512);
+	return 64 + (n > sizeof(payload)/512 ? n : sizeof(payload)/512);
+}
+} // namespace ata_overlay
+#endif
 
 struct AtaFileBackend {
+	// The cold-boot overlay owns only sectors 0, 2 and [64,end).
+	uint8_t *overlay;
+	unsigned overlay_end;
 	int fd;
 	int read_only;
 	// Observation-only storage-spike counters. Keep them in the backend so the
@@ -2699,50 +2761,24 @@ static bool storage_profile_now_ns(uint64_t *out)
 	return true;
 }
 
+// A single path for PIO, DMA and single-sector callbacks prevents reads
+// from mixing driver versions. A partial write also invalidates the view.
+static void overlay_io(AtaFileBackend *f, uint64_t lba, size_t bytes, uint8_t *read_buf)
+{
+	if (!f->overlay_end || lba >= f->overlay_end) return;
+	for (size_t off = 0; off < bytes && lba < f->overlay_end; off += 512, ++lba) {
+		if (lba != 0 && lba != 2 && lba < 64) continue;
+		if (!read_buf) {
+			f->overlay_end = 0;
+			return;
+		}
+		memcpy(read_buf + off, f->overlay + lba * 512, 512);
+	}
+}
+
 static int file_read_sector(void *opaque, uint64_t lba, uint8_t *buf512)
 {
-	AtaFileBackend *f = (AtaFileBackend *)opaque;
-	off_t pos = (off_t)lba * (off_t)ATA_SECTOR_SIZE;
-	const bool profile = storage_io_profile_enabled();
-	uint64_t t0 = 0, t1 = 0;
-	const bool clock_ok = !profile || storage_profile_now_ns(&t0);
-	ssize_t r = pread(f->fd, buf512, ATA_SECTOR_SIZE, pos);
-	if (profile) {
-		f->read_calls++;
-		f->read_bytes += ATA_SECTOR_SIZE;
-		if (!clock_ok || !storage_profile_now_ns(&t1)) f->clock_valid = 0;
-		else f->read_ns += t1 - t0;
-		if (f->have_read_lba && lba == f->last_read_lba + 1) f->sequential_reads++;
-		f->last_read_lba = lba;
-		f->have_read_lba = 1;
-	}
-	if (r < 0) {
-		const int err = errno;
-		s_ata_err.host_read_fails++;
-		StorageErrReceipt(&s_ata_printed_host_fail, &s_ata_err.suppressed, "[ATA-ERR]",
-		                  "host-read-fail",
-		                  "[ATA-ERR] host-read-fail lba=%llu want=%u errno=%d (count=%llu)",
-		                  (unsigned long long)lba, (unsigned)ATA_SECTOR_SIZE, err,
-		                  (unsigned long long)s_ata_err.host_read_fails);
-		return -1;
-	}
-	if (r < (ssize_t)ATA_SECTOR_SIZE) {           // short read at EOF: zero-fill
-		// #2524: observation only; the guest still gets a zero-filled sector and
-		// success, as before. Changing the status is a separate decision (it
-		// alters every guest's view of a short image). See dev_atapi.cpp.
-		const uint64_t zeroed = ATA_SECTOR_SIZE - (uint64_t)r;
-		s_ata_err.short_reads++;
-		s_ata_err.short_zero_bytes += zeroed;
-		StorageErrReceipt(&s_ata_printed_short, &s_ata_err.suppressed, "[ATA-ERR]",
-		                  "short-read",
-		                  "[ATA-ERR] short-read lba=%llu want=%u got=%lld zero_filled=%llu "
-		                  "(count=%llu)",
-		                  (unsigned long long)lba, (unsigned)ATA_SECTOR_SIZE, (long long)r,
-		                  (unsigned long long)zeroed,
-		                  (unsigned long long)s_ata_err.short_reads);
-		memset(buf512 + r, 0, (size_t)zeroed);
-	}
-	return 0;
+	return file_read_sectors(opaque, lba, 1, buf512);
 }
 
 static int file_read_sectors(void *opaque, uint64_t lba, uint32_t count, uint8_t *buf)
@@ -2801,28 +2837,13 @@ static int file_read_sectors(void *opaque, uint64_t lba, uint32_t count, uint8_t
 		f->last_read_lba = lba + count - 1;
 		f->have_read_lba = 1;
 	}
+	overlay_io(f, lba, total, buf);
 	return 0;
 }
 
 static int file_write_sector(void *opaque, uint64_t lba, const uint8_t *buf512)
 {
-	AtaFileBackend *f = (AtaFileBackend *)opaque;
-	if (f->read_only) return -1;
-	off_t pos = (off_t)lba * (off_t)ATA_SECTOR_SIZE;
-	const bool profile = storage_io_profile_enabled();
-	uint64_t t0 = 0, t1 = 0;
-	const bool clock_ok = !profile || storage_profile_now_ns(&t0);
-	ssize_t w = pwrite(f->fd, buf512, ATA_SECTOR_SIZE, pos);
-	if (profile) {
-		f->write_calls++;
-		f->write_bytes += ATA_SECTOR_SIZE;
-		if (!clock_ok || !storage_profile_now_ns(&t1)) f->clock_valid = 0;
-		else f->write_ns += t1 - t0;
-		if (f->have_write_lba && lba == f->last_write_lba + 1) f->sequential_writes++;
-		f->last_write_lba = lba;
-		f->have_write_lba = 1;
-	}
-	return (w == (ssize_t)ATA_SECTOR_SIZE) ? 0 : -1;
+	return file_write_sectors(opaque, lba, 1, buf512);
 }
 
 static int file_write_sectors(void *opaque, uint64_t lba, uint32_t count, const uint8_t *buf)
@@ -2853,12 +2874,13 @@ static int file_write_sectors(void *opaque, uint64_t lba, uint32_t count, const 
 		f->last_write_lba = lba + count - 1;
 		f->have_write_lba = 1;
 	}
+	overlay_io(f, lba, done, NULL);
 	return (done == total) ? 0 : -1;
 }
 
-/* Back the ATA disk with a host image file (NS_M18_ATA_IMAGE). This is a raw 512-byte
- * sector transport ONLY — it makes no assumptions about the on-disk format. But the
- * HEAVY (real-ROM) boot path DOES: the ROM's `.ATALoad` expects an Apple Partition Map
+/* Back the ATA disk with a host image file (NS_M18_ATA_IMAGE). By default this is a raw
+ * 512-byte sector transport. Only the opt-in #70 overlay recognizes generated disks.
+ * On the HEAVY (real-ROM) boot path, the ROM's `.ATALoad` expects an Apple Partition Map
  * with an `Apple_Driver_ATA` partition to load the disk driver from, plus a bootable
  * `Apple_HFS` partition. So a bare-HFS disk (no APM) or a Mac ISO (APM but ATAPI/CD
  * drivers) will read fine here yet fail to register/boot upstream. The format matrix,
@@ -2887,6 +2909,15 @@ int AtaBackendOpenFile(const char *path, AtaBackend *out)
 	f->fd = fd;
 	f->read_only = ro;
 	f->clock_valid = 1;
+#ifdef SS_ATA_OVERLAY
+	// Reuse idle staging storage for validation. Only matching disks keep a copy.
+	f->overlay_end = ata_overlay::prepare(fd, size / 512, f->batch_buf);
+	if (f->overlay_end) {
+		f->overlay = (uint8_t *)malloc(f->overlay_end * 512);
+		if (!f->overlay) { close(fd); free(f); return -1; }
+		memcpy(f->overlay, f->batch_buf, f->overlay_end * 512);
+	}
+#endif
 
 	memset(out, 0, sizeof(*out));
 	out->opaque = f;
@@ -2914,6 +2945,7 @@ void AtaBackendCloseFile(AtaBackend *b)
 		        (unsigned long long)f->write_ns,
 		        (unsigned long long)f->sequential_writes);
 	if (f->fd >= 0) close(f->fd);
+	free(f->overlay);
 	free(f);
 	b->opaque = NULL;
 }
@@ -2962,8 +2994,18 @@ bool AtaHasInFlightDMA(const AtaDevice *d)
 static const uint32_t kAtaStateTag = 0x30415441u; /* "ATA0" */
 static const uint16_t kAtaStateVersion = 1u;
 
+// The v1 snapshot has no driver identity. Refuse to pair RAM with a
+// different media view even after writes invalidate the overlay, since
+// guest RAM can still contain the substituted driver.
+static bool used_overlay(const AtaBackend &be)
+{
+	return be.read_sector == file_read_sector && be.opaque &&
+	       ((const AtaFileBackend *)be.opaque)->overlay != NULL;
+}
+
 bool AtaDevice::SaveState(DeviceStateWriter &w) const
 {
+	if (used_overlay(backend) || used_overlay(slave_backend)) return false;
 	if (this->data_len > ATA_SECTOR_SIZE || this->data_idx > this->data_len)
 		return false;
 
@@ -3098,6 +3140,7 @@ bool AtaDevice::SaveState(DeviceStateWriter &w) const
 
 bool AtaDevice::LoadState(DeviceStateReader &r)
 {
+	if (used_overlay(backend) || used_overlay(slave_backend)) return false;
 	DeviceStateReader sub;
 	if (!r.ReadBlock(kAtaStateTag, kAtaStateVersion, &sub))
 		return false;

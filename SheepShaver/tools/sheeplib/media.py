@@ -45,16 +45,7 @@ MIN_BLANK_BYTES = 800 * 1024
 MAX_BLANK_BYTES = 32 * 1024 * 1024 * 1024
 DEFAULT_BLANK_BYTES = 256 * 1024 * 1024
 
-# Exact padded identities emitted before #526 taught the clean-room driver
-# StartLib's control-17 physical-Prime contract.  Rewriting is deliberately
-# limited to these source-built artifacts: an arbitrary Apple_Driver_ATA may
-# have private metadata or loader rules that this tool cannot safely assume.
-REFRESHABLE_DRIVER_SHA256 = frozenset({
-    "b1f2e481fd76384cd724d68835adaf1474b977292e68f1b70f7988cb0bad2391",
-    "0933421884fa457ac889a77020faa5d465c5dd7e4a954b181b7a07feec6ab91e",
-    "d304341d824edfdf6da12be4d1708ca44a78ab5442bfb9982e969de548e60767",
-    "bdc8c141eea900a7458aacbf85cb01f59a7862f6bbf3a626e6c4b3594061567a",
-})
+REFRESHABLE_DRIVER_SHA256 = frozenset(ata_driver.PADDED_IDENTITIES[:-1])
 
 
 @dataclass(frozen=True)

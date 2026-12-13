@@ -102,3 +102,28 @@ internal linear address; visible taskfile advancement remains unmodeled. Compani
 ATAPI-DBDMA unit targets in `src/machine/Makefile` (`test_dev_atapi`: 187 `CHECK` + 4 `assert`;
 `test_dev_atapi_dma`: 54 `CHECK`; `test_dev_ata_dbdma_bridge`: 13 `CHECK` + 1 `assert`) cover
 ATAPI packet commands and Multiword DMA (`#2524`).
+
+## Cold-boot driver overlay experiment ([#70](https://github.com/khawkins98/SheepStation/issues/70))
+
+Unix builds can serve the current clean-room driver from memory on a disk with a
+known stale copy. The default stays off. To measure it with `sheep boot`, use a
+private disposable copy, export `NS_E2E_ALLOW_STALE_ATA_DRIVER=1` for admission
+and pass `--env NS_ATA_DRIVER_OVERLAY=1` on an explicit native profile. Omit
+the latter for the raw control. Verify the source hash and sector counts in
+`[ATA-OVERLAY]` and check the actual boot or mount separately. An unmatched disk
+still attaches raw under that admission override.
+
+The build generates the map template and payload from `apm.py` and
+`ata_driver.py`. Append each new padded SHA-256 to `PADDED_IDENTITIES` and
+retain the previous releases. The backend requires a canonical seven-entry
+layout, an exact historical digest, valid boot checksum and zero reserve where
+the driver grows. Only block 0, map entry 2 and the union of the old and new
+loaded sectors change in the guest view. ATAPI is separate.
+
+Opening the image never writes the refreshed driver. Guest writes still go
+to the backing file. A write touching substituted sectors drops the entire
+overlay for that attachment. A disk utility writing back only some of the
+virtual metadata can leave an inconsistent image. Avoid repairs and formatting
+during this experiment. Snapshot save and load refuse an attached backend
+that used the overlay, even after invalidation. The current snapshot format
+cannot verify which driver the guest loaded.

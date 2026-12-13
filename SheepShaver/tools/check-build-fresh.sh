@@ -13,8 +13,8 @@
 # this after the last link."
 #
 # SCOPE: only files that are COMPILED INTO the emulator count -- .c/.cpp/.h/.hpp
-# under SheepShaver/src and shared/. Harness and tooling files (tools/*.py, the
-# shell wrappers, docs) are not scanned and cannot make the binary stale; a STALE
+# under SheepShaver/src and shared/, plus the three ATA header inputs. Other tools,
+# shell wrappers and docs are not scanned and cannot make the binary stale; a STALE
 # verdict always names an emulator source, and says so on its first line.
 #
 # Usage:  SheepShaver/tools/check-build-fresh.sh            # checks src/Unix/SheepShaver
@@ -80,6 +80,11 @@ NEWER=$(find "${SCAN_DIRS[@]}" \( -name obj -o -name '.deps' \) -prune -o \
         ! -name 'test_*' ! -name '*_test.cpp' ! -name 'bench_*' \
         -newer "$BIN" -print 2>/dev/null | head -1 || true)
 
+# These Python files generate obj/ata_overlay_data.h for dev_ata.o.
+for input in "$SRC_DIR"/../tools/{apm,ata_driver,gen_ata_overlay}.py; do
+    if [[ -z "$NEWER" && "$input" -nt "$BIN" ]]; then NEWER="$input"; fi
+done
+
 if [[ -z "$NEWER" ]]; then
     echo "FRESH: $(basename "$BIN") is newer than all sources  (built $(date -r "$BIN" '+%Y-%m-%d %H:%M:%S'))"
     exit 0
@@ -89,10 +94,6 @@ REL="${NEWER#"$SRC_DIR"/}"; REL="${REL#"$SHARED_DIR"/}"
 # The triggering file goes on the FIRST line, and the line says which CLASS of
 # file it is.
 #
-# Technical: this guard counts only .c/.cpp/.h/.hpp under SheepShaver/src and
-# shared/ -- files that are compiled into the emulator binary. Harness and
-# tooling files (tools/*.py, *.sh, docs) are outside the scan entirely and can
-# never make the binary stale.
 # Plain: `sheep boot` quotes only the FIRST line of this output, so the old
 # heading ("... is OLDER than edited source(s), e.g.:") reached the reader with
 # the filename stripped off. An agent who had just edited a Python harness file
@@ -108,6 +109,7 @@ echo "         (class: emulator source, compiled into the binary)"
 HARNESS_NEWER=$(find "$SCRIPT_DIR" "$SCRIPT_DIR/../e2e" "$SCRIPT_DIR/../docs" \
         \( -name obj -o -name '.deps' -o -name '__pycache__' \) -prune -o \
         -type f \( -name '*.py' -o -name '*.sh' -o -name '*.md' \) \
+        ! -name apm.py ! -name ata_driver.py ! -name gen_ata_overlay.py \
         -newer "$BIN" -print 2>/dev/null | head -1 || true)
 if [[ -n "$HARNESS_NEWER" ]]; then
     echo "  note: harness/tooling files are also newer than the binary, e.g."

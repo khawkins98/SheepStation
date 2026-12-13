@@ -26,6 +26,68 @@ def bare_hfs(blocks=32):
 
 
 class DriverArtifactCase(unittest.TestCase):
+    def test_driver_history(self):
+        # Pin the ordered history through #70, including today's driver when
+        # it eventually becomes stale. Appending a release preserves this pin.
+        history = "".join(ata_driver.PADDED_IDENTITIES[:5]).encode()
+        self.assertEqual(hashlib.sha256(history).hexdigest(),
+                         "f9445a6f71510b716ae058fd7f731932587b2a4be8e8ce9ccfd7cc45e781fad4")
+        self.assertEqual(hashlib.sha256(ata_driver.padded_driver_image()).hexdigest(),
+                         ata_driver.PADDED_IDENTITIES[-1])
+
+    def test_file_overlay_matches_refresh(self):
+        import contextlib
+        import os
+        from pathlib import Path
+        import subprocess
+        import tempfile
+        from unittest import mock
+
+        import gen_ata_overlay
+        from sheeplib import media
+
+        tools = Path(__file__).resolve().parent
+        # Build a shorter, checksum-valid stand-in. Never ship a synthetic
+        # hash in the production allowlist or depend on a historical image.
+        old = b"NewSheep clean-room ATA driver".ljust(6 * 512, b"!")
+        digest = hashlib.sha256(old).hexdigest()
+        disk = apm.wrap_hfs_with_driver(bare_hfs(), old)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, dst, exe = root / "disk", root / "copy", root / "fixture"
+            src.write_bytes(disk)
+            with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", {digest}):
+                media.refresh_generated_driver(src, dst)
+            ledger = (digest, *ata_driver.PADDED_IDENTITIES)
+            with mock.patch.object(ata_driver, "PADDED_IDENTITIES", ledger), \
+                    (root / "ata_overlay_data.h").open("w") as out, contextlib.redirect_stdout(out):
+                gen_ata_overlay.emit()
+            subprocess.run(["c++", "-std=c++11", "-DMACHINE_PROFILE_STANDALONE_TEST",
+                            "-DSS_ATA_OVERLAY", "-I", tmp, "-I../src/include",
+                            "-I../../shared/include", "-include", "cstdint", "-include", "cstring",
+                            "-include", "cstdlib", "-include", "cstdio", "-include", "cassert",
+                            "ata_overlay_fixture.cpp", "../src/machine/dev_atapi.cpp", "-o", exe],
+                           cwd=tools, check=True)
+
+            def check(data, enabled=True, active=False):
+                src.write_bytes(data)
+                subprocess.run([exe, src, dst if active else src, str(int(active))], check=True,
+                               env=dict(os.environ, NS_ATA_DRIVER_OVERLAY=str(int(enabled))))
+                expected = bytearray(data)
+                if active:
+                    expected[63*512:65*512] = b"*" * 1024
+                    expected[128*512:129*512] = b"*" * 512
+                self.assertEqual(src.read_bytes(), expected)
+
+            check(disk, enabled=False)
+            check(disk, active=True)
+            check(dst.read_bytes())
+            check(apm.wrap_hfs_with_driver(bare_hfs(), old[:-1] + b"?"))
+            for offset in (16, 1024 + 116, 6*512 + 8, 70*512):
+                malformed = bytearray(disk)
+                malformed[offset] ^= 1
+                check(malformed)
+
     def test_committed_payload_is_reproducible_from_source(self):
         committed = ata_driver.driver_image()
         rebuilt = ata_driver.assemble()
