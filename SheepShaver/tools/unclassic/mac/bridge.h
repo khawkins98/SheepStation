@@ -45,7 +45,11 @@ static int transfer(UInt32 regs[4], const char *out, size_t count)
     if (count > 128 || (!out && count) || !gt_host_present()) return -1;
     Str255 msg;
     msg[0] = 13 + count;
+#ifdef UNCLASSIC_NOTES
+    memcpy(msg + 1, out ? "[UNCLASSICN]W" : "[UNCLASSICN]R", 13);
+#else
     memcpy(msg + 1, out ? "[UNCLASSIC1]W" : "[UNCLASSIC1]R", 13);
+#endif
     if (out) memcpy(msg + 14, out, count);
     /* C stack, two pointers, 4-byte result. */
     memset(regs, 0, sizeof(UInt32) * 4);

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.16)
+project(Notes C)
+add_application(LinuxNotes notes.c notes.r TYPE APPL CREATOR UcNo)
+target_compile_options(LinuxNotes PRIVATE -O2 -Wall -Wextra -Werror)
+target_link_libraries(LinuxNotes AppearanceLib)
