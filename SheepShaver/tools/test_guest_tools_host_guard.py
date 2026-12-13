@@ -16,6 +16,7 @@ TESTBENCH_BRIDGE = SHAVER / "src" / "include" / "testbench_bridge.h"
 HOST_GUARD_HARNESS = r"""
 #include <assert.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,8 +30,6 @@ typedef void *UniversalProcPtr;
 typedef UInt32 ProcInfoType;
 
 enum {
-    false = 0,
-    true = 1,
     kCStackBased = 1,
     kFourByteCode = 3
 };

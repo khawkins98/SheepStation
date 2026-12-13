@@ -419,18 +419,22 @@ class MachTimerTest(unittest.TestCase):
                  "-Dclock_sleep=ns_test_clock_sleep",
                  "-c", str(TIMER_CPP), "-o", str(timer_obj)],
                 check=True,
+                timeout=120,
             )
             subprocess.run(
                 [cxx, *common_flags, "-c", str(TIMER_UNIX_CPP), "-o", str(unix_obj)],
                 check=True,
+                timeout=120,
             )
             subprocess.run(
                 [cxx, *common_flags, "-c", str(td / "harness.cpp"), "-o", str(harness_obj)],
                 check=True,
+                timeout=120,
             )
             subprocess.run(
                 [cxx, "-pthread", str(timer_obj), str(unix_obj), str(harness_obj), "-o", str(exe)],
                 check=True,
+                timeout=120,
             )
             proc = subprocess.run([str(exe), "all"], capture_output=True, text=True, timeout=30)
             if proc.returncode != 0:

@@ -1166,6 +1166,7 @@ class ExtFSCatalogTest(unittest.TestCase):
             '#include <cstring>\n'
             '#include <ctime>\n'
             '#include <fcntl.h>\n'
+            '#include <sys/types.h>\n'
             'using uint8 = uint8_t;\n'
             'using uint16 = uint16_t;\n'
             'using uint32 = uint32_t;\n'
@@ -1189,13 +1190,14 @@ class ExtFSCatalogTest(unittest.TestCase):
         (inc / 'debug.h').write_text('#pragma once\n#define D(x)\n', encoding='utf-8')
         drv = Path(self.scratch.name) / 'unix_driver.cpp'
         drv.write_text(
+            '#include <sys/types.h>\n'
+            '#include <unistd.h>\n'
             '#include "sysdeps.h"\n'
             '#include "extfs.h"\n'
             '#include <cassert>\n'
             '#include <cstdio>\n'
             '#include <string>\n'
             '#include <sys/stat.h>\n'
-            '#include <unistd.h>\n'
             'uint8 ReadMacInt8(uint32) { return 0; }\n'
             'void WriteMacInt8(uint32, uint8) {}\n'
             'uint16 ReadMacInt16(uint32) { return 0; }\n'

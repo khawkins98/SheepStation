@@ -383,7 +383,7 @@ class SlirpEgressAndDnsTest(unittest.TestCase):
             cc = os.environ.get("CC", "cc")
             objs = []
             base_flags = [
-                "-std=gnu89", "-fno-strict-aliasing", "-O2", "-w",
+                "-std=gnu99", "-fno-strict-aliasing", "-O2", "-w",
                 "-I" + str(td), "-I" + str(SLIRP_DIR),
             ]
             for src in SLIRP_SRCS:
@@ -398,15 +398,17 @@ class SlirpEgressAndDnsTest(unittest.TestCase):
                 subprocess.run(
                     [cc, *base_flags, *extra, "-c", str(SLIRP_DIR / src), "-o", str(obj)],
                     check=True,
+                    timeout=120,
                 )
                 objs.append(str(obj))
             hobj = td / "harness.c.o"
             subprocess.run(
                 [cc, *base_flags, "-c", str(td / "harness.c"), "-o", str(hobj)],
                 check=True,
+                timeout=120,
             )
             exe = td / "test_slirp"
-            subprocess.run([cc, *objs, str(hobj), "-o", str(exe)], check=True)
+            subprocess.run([cc, *objs, str(hobj), "-o", str(exe)], check=True, timeout=120)
             resolv = td / "resolv.conf"
             proc = subprocess.run([str(exe), str(resolv)], capture_output=True, text=True, timeout=30)
             if proc.returncode != 0:
