@@ -2,6 +2,21 @@
 #include "calc_protocol.h"
 #include <stdio.h>
 
+#ifdef UNCLASSIC_WEB
+#include "web_keys.h"
+#define WINDOW_TITLE "\pFirefox - Unclassic"
+#define ABOUT_TITLE "\pUnclassic Web"
+#define ABOUT_TEXT "\pFirefox on ARM64 Linux. Offline pages only. Use Navigate to reload a page or refresh the displayed image."
+#define STATUS_PREFIX "Offline  /  ARM64"
+#define READY_TEXT "Click a link or type in a field"
+#else
+#define WINDOW_TITLE "\pCalculator - Unclassic"
+#define ABOUT_TITLE "\pUnclassic Calculator"
+#define ABOUT_TEXT "\pA Linux calculator in a Macintosh window. Use Return for equals or Escape to clear."
+#define STATUS_PREFIX "Wayland  /  ARM64"
+#define READY_TEXT "Click buttons or type an expression"
+#endif
+
 static Calculator calc;
 static WindowPtr window;
 static int quit, attached;
@@ -29,8 +44,8 @@ static void draw(void)
     MoveTo(6, image.bottom + 14);
     const char *state = failure ? failure :
         (!calc.revision ? "Waiting for Linux..." :
-         calc.count ? "Updating..." : "Click buttons or type an expression");
-    sprintf(status, "Wayland  /  ARM64    %lu    /    %s", (unsigned long)calc.revision, state);
+         calc.count ? "Updating..." : READY_TEXT);
+    sprintf(status, STATUS_PREFIX "    %lu    /    %s", (unsigned long)calc.revision, state);
     DrawText(status, 0, strlen(status));
     EndUpdate(window);
 }
@@ -90,8 +105,7 @@ static void choose(long cmd)
     switch (cmd >> 16) {
     case 128:
         if (item == 1)
-            gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pUnclassic Calculator",
-                (ConstStringPtr)"\pA Linux calculator in a Macintosh window. Use Return for equals or Escape to clear.");
+            gt_alert(kAlertNoteAlert, (ConstStringPtr)ABOUT_TITLE, (ConstStringPtr)ABOUT_TEXT);
         else {
             GetMenuItemText(GetMenuHandle(128), item, name);
             OpenDeskAcc(name);
@@ -99,8 +113,16 @@ static void choose(long cmd)
         break;
     case 129: quit = 1; break;
     case 130:
+#ifdef UNCLASSIC_WEB
+        if (item == 1) enqueue("UW KEY back 0\n");
+        if (item == 2) enqueue("UW KEY forward 0\n");
+        if (item == 3) enqueue("UW KEY home 0\n");
+        if (item == 4) enqueue("UW KEY reload 0\n");
+        if (item == 6) enqueue("UW GET 0 0\n");
+#else
         if (item == 1) enqueue("UW KEY clear 0\n");
         if (item == 2) enqueue("UW GET 0 0\n");
+#endif
         break;
     }
     HiliteMenu(0);
@@ -148,7 +170,7 @@ int main(void)
      * the 640 by 480 product desktop. */
     OffsetRect(&r, (qd.screenBits.bounds.right - r.right) / 2,
                7 + (qd.screenBits.bounds.bottom - r.bottom) / 2);
-    window = NewWindow(NULL, &r, (ConstStringPtr)"\pCalculator - Unclassic",
+    window = NewWindow(NULL, &r, (ConstStringPtr)WINDOW_TITLE,
                        true, noGrowDocProc, (WindowPtr)-1, true, 0);
     if (!window) return 1;
     attached = terminalSession('T');
@@ -164,7 +186,11 @@ int main(void)
                 if (e.modifiers & 0x100) {
                     if (e.what == keyDown) choose(MenuKey(e.message & charCodeMask));
                 } else {
+#ifdef UNCLASSIC_WEB
+                    const char *name = webKey(e.message & charCodeMask, e.modifiers);
+#else
                     const char *name = calcKey(e.message & charCodeMask);
+#endif
                     if (name) {
                         char request[commandSize];
                         sprintf(request, "UW KEY %s 0\n", name);
