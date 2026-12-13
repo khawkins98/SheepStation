@@ -27,9 +27,8 @@ def bare_hfs(blocks=32):
 
 class DriverArtifactCase(unittest.TestCase):
     def test_driver_history(self):
-        # Pin the ordered history through #70, including today's driver when
-        # it eventually becomes stale. Appending a release preserves this pin.
-        history = "".join(ata_driver.PADDED_IDENTITIES[:5]).encode()
+        # Each release must explicitly review and extend the ordered history pin.
+        history = "".join(ata_driver.PADDED_IDENTITIES).encode()
         self.assertEqual(hashlib.sha256(history).hexdigest(),
                          "f9445a6f71510b716ae058fd7f731932587b2a4be8e8ce9ccfd7cc45e781fad4")
         self.assertEqual(hashlib.sha256(ata_driver.padded_driver_image()).hexdigest(),

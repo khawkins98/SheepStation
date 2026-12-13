@@ -3032,6 +3032,9 @@ static bool snapshot_overlay_digest(const AtaDevice &d, char digest[65])
 
 bool AtaDevice::SaveState(DeviceStateWriter &w) const
 {
+	// An acknowledged PIO sector can still live only in the file batch
+	// buffer. Neither snapshot version serializes it. Retry after the flush.
+	if (batch_is_write && batch_sector_idx) return false;
 	char digest[65];
 	if (!snapshot_overlay_digest(*this, digest)) return false;
 	if (this->data_len > ATA_SECTOR_SIZE || this->data_idx > this->data_len)

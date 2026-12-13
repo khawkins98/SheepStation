@@ -596,6 +596,30 @@ class BootArgvCase(unittest.TestCase):
         self.assertEqual(system.read_bytes(), boot)
         self.assertEqual(exchange.read_bytes(), data)
 
+    def test_fixed_secondary_cannot_bypass_retirement_or_alias_system(self):
+        original = self.root / "system.dsk"
+        original.write_bytes(apm.wrap_hfs_with_driver(
+            bare_hfs(), ata_driver.driver_image(), writable=True))
+        disk, digest = stale_driver_disk()
+        secondary = self.root / "secondary.dsk"
+        secondary.write_bytes(disk)
+        alias = self.root / "alias.dsk"
+        os.link(original, alias)
+        key = "NS_M18_ATA_SLAVE_IMAGE="
+        args = Args(profile="newworld-native-product-v0228", system=str(original))
+        with mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256", {digest}), \
+                mock.patch.object(ata_driver, "COPY_ONLY_IDENTITIES", {digest}):
+            for cmd in (sheep_cli.cmd_preflight, sheep_cli.cmd_boot):
+                args.env = [key + str(alias), key + str(secondary)]
+                rc, text, _ = self._run_launch(cmd, args)
+                self.assertEqual(rc, 2, text)
+                self.assertEqual(self.refusal(text)["role"], "secondary")
+                self.assertIn("NS_M18_ATA_SLAVE_IMAGE", text)
+                args.env.reverse()
+                rc, text, _ = self._run_launch(cmd, args)
+                self.assertEqual(rc, 2, text)
+                self.assertIn("must differ from the primary", text)
+
     def test_retired_driver_keeps_copy_upgrade(self):
         payload, digest = stale_driver_disk()
         original, copy = self.root / "old.dsk", self.root / "new.dsk"

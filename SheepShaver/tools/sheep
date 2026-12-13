@@ -1640,7 +1640,7 @@ def requested_snapshot_restore(env_tokens: list[str] | None = None,
 _ROLE_NOUN = {"exchange": "exchange disk", "system": "system disk",
               "import-source": "import source", "manual-ata": "NS_M18_ATA_IMAGE disk",
               "media": "--media boot image", "target": "installer target disk",
-              "asset": "profile ATA_IMAGE disk"}
+              "secondary": "NS_M18_ATA_SLAVE_IMAGE disk", "asset": "profile ATA_IMAGE disk"}
 
 # Stable stderr tag for non-blocking findings, the counterpart of STALE_DRIVER_MARKER:
 # programs match the prefix and parse the JSON, never the prose line before it.
@@ -1712,6 +1712,9 @@ def stale_driver_message(role: str, path: Path) -> str:
         why = measured
         then = ("then boot the copy with --system and keep using it instead of the "
                 "original (the copy keeps every file; later guest changes land only in it)")
+    elif role == "secondary":
+        why = measured
+        then = "then pass the copy as NS_M18_ATA_SLAVE_IMAGE"
     elif role == "manual-ata":
         why = measured
         then = (f"then pass the copy as NS_M18_ATA_IMAGE (or, deliberately, export "
@@ -1769,7 +1772,7 @@ def managed_ata_source(prof, pf, args) -> Path | None:
 
 
 def judge_launch_disks(prof, pf, args, media_info=None) -> None:
-    """Judge --media, the managed ATA_IMAGE asset and --target with the one rule (#70 B1).
+    """Judge verbatim media, profile disks and device 1 for both preflight and boot.
 
     Runs after select_boot_profile/preflight_boot, because whether --media is copied verbatim
     (boot_media_preserve_ata6) and which ATA_IMAGE wins are only final then. Callers skip it
@@ -1782,12 +1785,21 @@ def judge_launch_disks(prof, pf, args, media_info=None) -> None:
     if src is not None:
         refuse_stale_generated_driver("asset", Path(src), restoring=restoring,
                                       tolerate_unreadable=True)
+    fixed = env_override(args.env, "NS_M18_ATA_SLAVE_IMAGE")
     target = getattr(args, "target", None)
-    if target:
-        # A blank installer target has no driver (unmanaged, silent); a reused disk that
-        # carries a stale generated one is judged like any other attached disk.
-        refuse_stale_generated_driver("target", Path(target).expanduser().resolve(),
-                                      restoring=restoring, tolerate_unreadable=True)
+    exchange = getattr(args, "exchange", None)
+    primary = getattr(args, "system", None) or env_override(args.env, "NS_M18_ATA_IMAGE")
+    if fixed and (target or exchange or (primary and getattr(args, "optical", None))):
+        raise ValueError("NS_M18_ATA_SLAVE_IMAGE conflicts with another device 1 disk")
+    secondary = fixed or target or exchange
+    if secondary:
+        path = Path(secondary).expanduser().resolve()
+        # A second attachment of the same inode could invalidate only one view.
+        if primary and path.is_file() and path.samefile(Path(primary).expanduser()):
+            raise ValueError("ATA device 1 must differ from the primary disk")
+        if not exchange:  # exchange_path already checked the driver
+            refuse_stale_generated_driver("secondary" if fixed else "target", path,
+                                          restoring=restoring, tolerate_unreadable=not fixed)
 
 
 def inspect_bootable_media(path: str) -> media_mod.MediaInfo:

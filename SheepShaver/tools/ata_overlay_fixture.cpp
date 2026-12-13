@@ -42,7 +42,19 @@ int main(int argc, char **argv)
 		memset(actual, 42, sizeof(actual));
 		assert(!be.write_sector(be.opaque, 128, actual));
 		assert(restore(d, w));
-		assert(!file_write_sectors(be.opaque, 63, 2, actual));
+		// Pause after the first acknowledged sector of a two-sector PIO
+		// write, before the second sector invalidates the driver view.
+		d.batch_is_write = d.batch_dev = 1;
+		d.batch_count = 2;
+		d.batch_start_lba = d.cur_lba = 63;
+		d.sectors_left = 1;
+		memset(d.buf, 42, sizeof(d.buf));
+		flush_write_sector(&d);
+		DeviceStateWriter pending;
+		assert(d.batch_sector_idx == 1 && file->overlay_end);
+		assert(!d.SaveState(pending) && !pending.Bytes());
+		flush_write_sector(&d);
+		assert(!d.batch_is_write && !file->overlay_end);
 		assert(!restore(d, w) && !d.SaveState(w)); // invalidation cannot change the driver in RAM
 		assert(!be.read_sector(be.opaque, 64, actual + 512));
 		assert(!memcmp(actual, actual + 512, 512));

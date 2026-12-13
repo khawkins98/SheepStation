@@ -213,10 +213,22 @@ share that controller and DBDMA engine (`dev_dbdma.cpp`), matching real Power Ma
   `sheep media create --preformat-from`) carry Apple's `Apple_Driver_ATA`, which negotiates MWDMA2
   automatically; synthetic disks carrying SheepShaver's `atadisk.s` remain on PIO (`0x20`/`0x30`)
   until `atadisk.s` is taught DMA.
-- **Generated ATA drivers** use one current payload and an append-only identity ledger.
-  The Unix ATA file backend owns the guest view for both PIO and DMA. Launchers report
-  eligibility and offer a copy upgrade. They never install a driver on the original image.
-  See [driver ownership, upgrades and retirement](../SheepShaver/docs/DEV-ATA.md#driver-lifecycle).
+- **Generated ATA drivers** follow the same path for system, fixed secondary and exchange
+  disks. The ROM reads a driver from disk before Mac OS starts. Previously that made
+  startup depend on which SheepStation build created the image. Today the Unix ATA file
+  backend serves the current driver for eligible images on both PIO and DMA reads.
+  The ATA controller and guest filesystem continue to handle normal I/O. Apple drivers,
+  unknown drivers and ATAPI optical media receive no substitution.
+
+  | Owner | Responsibility |
+  | --- | --- |
+  | `ata_driver.py` and `apm.py` | Define the current payload, historical hashes, retirement list and disk layout. |
+  | `gen_ata_overlay.py` and `dev_ata.cpp` | Build and validate the guest view. Keep the original driver on disk and bind snapshots to the view. |
+  | `sheeplib/media.py` and `sheep` | Inspect images, check launch eligibility and perform explicit copy upgrades. The app delegates to these tools. |
+
+  Removing automatic support keeps the digest available for recovery. Removing a layout
+  or a snapshot reader requires a separate compatibility decision. See the
+  [upgrade path and retirement criteria](../SheepShaver/docs/DEV-ATA.md#driver-lifecycle).
 - **Steady-state PIO path:** When PIO is active, multi-sector commands still batch into single host
   `pread`/`pwrite` syscalls (`#3242`), `AtaRead` mid-sector 16/32-bit FIFO hits run as a frameless
   leaf, and thread-local `MMIOAccessPC` tracking on the 16-bit direct path is refcount-gated behind

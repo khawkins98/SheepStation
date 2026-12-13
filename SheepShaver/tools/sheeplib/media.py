@@ -446,19 +446,41 @@ def _clone_or_copy_media(source: Path, output: Path, *, force: bool) -> None:
         clonefile.restype = ctypes.c_int
         if clonefile(os.fsencode(source), os.fsencode(output), 0) == 0:
             return
-        if output.exists():
-            output.unlink()
-        # EXDEV/ENOTSUP are ordinary cross-filesystem/non-APFS cases. Other errors still fall
-        # through to the established exclusive copy path, which reports an actionable failure.
-    try:
-        with source.open("rb") as src, _open_output(output, False) as dst:
-            shutil.copyfileobj(src, dst, 1024 * 1024)
-    except Exception:
+        # A concurrent creator may now own output. The exclusive open
+        # below must never remove that file, even if clonefile failed.
+    with source.open("rb") as src, _open_output(output, False) as dst:
         try:
-            output.unlink()
-        except OSError:
-            pass
-        raise
+            shutil.copyfileobj(src, dst, 1024 * 1024)
+            dst.flush()
+        except Exception:
+            output.unlink(missing_ok=True)
+            raise
+
+
+def _check_refresh_space(source: Path, driver_index: int, offset: int,
+                         old_size: int, new_size: int) -> None:
+    # Identification tolerates private metadata and incomplete maps so the
+    # launcher can still flag a known driver. Writing needs proof of ownership.
+    with source.open("rb") as fp:
+        prefix = fp.read(apm.SYNTH_HFS_START * BS)
+        sectors, partial = divmod(os.fstat(fp.fileno()).st_size, BS)
+    blocks, parts = apm.parse(prefix)
+    count = struct.unpack_from(">I", prefix, BS + apm.PM_MAP_CNT)[0]
+    start, end = apm.SYNTH_DRIVER_START, apm.SYNTH_HFS_START
+    if (partial or sectors < end or blocks not in (sectors, sectors - 1)
+            or prefix[2:4] != BS.to_bytes(2, "big") or offset != start * BS
+            or not len(parts) == count < start or parts[0].type != "Apple_partition_map"
+            or parts[0].start != 1 or parts[0].count < count):
+        raise MediaError("driver refresh requires a complete generated partition map")
+    for part in parts:
+        stop = part.start + part.count
+        if (struct.unpack_from(">I", prefix, part.idx * BS + apm.PM_MAP_CNT)[0] != count
+                or not part.start or stop > sectors
+                or (part.idx != 1 and part.start <= count)
+                or (part.idx != driver_index and part.start < end and stop > start)):
+            raise MediaError("driver refresh refuses unsafe partition bounds")
+    if any(prefix[offset + old_size:offset + new_size]):
+        raise MediaError("driver refresh refuses occupied driver growth space")
 
 
 def refresh_generated_driver(source: str | os.PathLike[str],
@@ -493,37 +515,25 @@ def refresh_generated_driver(source: str | os.PathLike[str],
     if len(target_driver) > apm.SYNTH_DRIVER_PART_BLOCKS * BS:
         raise MediaError("current generated ATA driver exceeds its reserved partition")
 
+    if changed:
+        _check_refresh_space(source_path, part_idx, driver_offset, old_size, len(target_driver))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     created = False
     try:
         _clone_or_copy_media(source_path, output_path, force=force)
         created = True
         if changed:
-            # WHY rewrite the complete previously loaded extent: the ROM checksums
-            # exactly ddSize sectors. Zeroing the tail prevents stale instructions
-            # from surviving when a later driver body becomes shorter.
-            new_loaded_size = ((len(target_driver) + BS - 1) // BS) * BS
-            if new_loaded_size > apm.SYNTH_DRIVER_PART_BLOCKS * BS:
-                raise MediaError("current generated ATA driver exceeds its reserved partition")
             with output_path.open("r+b") as dst:
+                # The general APM writers clear unused descriptors and processor
+                # padding. Preserve private fields on copy-only layouts.
                 dst.seek(driver_offset)
-                dst.write(target_driver)
-                if old_size > len(target_driver):
-                    dst.write(b"\0" * (old_size - len(target_driver)))
-                prefix = bytearray(apm.SYNTH_HFS_START * BS)
-                dst.seek(0)
-                if dst.readinto(prefix) != len(prefix):
-                    raise MediaError("refreshed output became truncated")
-                apm.set_drivers(
-                    prefix,
-                    [apm.DriverDescriptor(driver_offset // BS,
-                                          new_loaded_size // BS, 0x0701)],
-                )
-                apm.set_driver_boot_fields(
-                    prefix, part_idx, boot_size=new_loaded_size,
-                    cksum=apm.boot_cksum(target_driver), processor="68000")
-                dst.seek(0)
-                dst.write(prefix)
+                dst.write(target_driver.ljust(old_size, b"\0"))
+                dst.seek(apm.DDM_DRVR_TAB + 4)
+                dst.write(struct.pack(">H", len(target_driver) // BS))
+                dst.seek(part_idx * BS + apm.PM_BOOT_SIZE)
+                dst.write(struct.pack(">I", len(target_driver)))
+                dst.seek(part_idx * BS + apm.PM_BOOT_CKSUM)
+                dst.write(struct.pack(">I", apm.boot_cksum(target_driver)))
                 dst.flush()
                 os.fsync(dst.fileno())
         _idx, _off, _size, verified = _generated_driver_location(output_path)

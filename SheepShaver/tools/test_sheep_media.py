@@ -226,6 +226,38 @@ class MediaCase(unittest.TestCase):
         with self.assertRaisesRegex(media.MediaError, "must differ"):
             media.wrap(source, source, force=True)
 
+    def test_refresh_preserves_private_fields_and_refuses_unsafe_growth(self):
+        old = b"NewSheep clean-room ATA driver".ljust(6 * apm.BS, b"!")
+        disk = bytearray(apm.wrap_hfs_with_driver(bare_hfs(), old))
+        disk[32] = 42
+        source = self.put("old.dsk", disk)
+        output = self.root / "new.dsk"
+        with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", {hashlib.sha256(old).hexdigest()}):
+            media.refresh_generated_driver(source, output)
+            self.assertEqual(output.read_bytes()[32], 42)
+            output.unlink()
+            for offset, value in ((70 * apm.BS, 1), (6 * apm.BS + 11, 70),
+                                  (7 * apm.BS, 0), (3 * apm.BS + 7, 6)):
+                damaged = disk.copy()
+                damaged[offset] = value
+                source.write_bytes(damaged)
+                with self.subTest(offset=offset), self.assertRaises(media.MediaError):
+                    media.refresh_generated_driver(source, output)
+                self.assertEqual(source.read_bytes(), damaged)
+                self.assertFalse(output.exists())
+
+    def test_refresh_does_not_remove_concurrent_output(self):
+        source = self.put("source.dsk", b"source")
+        output = self.root / "winner.dsk"
+        def race(path, force):
+            path.write_bytes(b"winner")
+            raise FileExistsError(path)
+        with mock.patch.object(media.platform, "system", return_value="Linux"), \
+                mock.patch.object(media, "_open_output", side_effect=race), \
+                self.assertRaises(FileExistsError):
+            media._clone_or_copy_media(source, output, force=False)
+        self.assertEqual(output.read_bytes(), b"winner")
+
     def test_driver_refresh_is_copy_only_and_preserves_hfs_partitions(self):
         disk = bytearray(apm.wrap_hfs_with_driver(
             bare_hfs(blocks=40, name="Installer"),

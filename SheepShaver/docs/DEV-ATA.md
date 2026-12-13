@@ -130,6 +130,8 @@ Raw snapshots retain ATA v1. The v2 block binds the substituted sectors to
 their device slots. Restore requires the same view. For an older raw snapshot
 of an eligible disk, use the raw switch. Invalidating an overlay prevents
 snapshotting until a fresh boot because RAM can still contain the driver.
+Both versions refuse to save while an acknowledged PIO sector is still
+buffered in an unfinished write batch. Retry once disk activity has settled.
 
 ### Driver lifecycle
 
@@ -148,6 +150,11 @@ copy upgrades. The app delegates to `sheep` and has no separate migration.
 | Unknown generated | Warn and read as stored | Preserve until identified |
 | Apple, third-party or unrecognized | Read as stored | Outside this mechanism |
 
+These are normal native `sheep` launches, including explicit device 1 images.
+Direct emulator and slot launches bypass CLI admission. Their backend serves
+ineligible disks raw. Snapshot restore and the diagnostic stale-driver override
+can downgrade a CLI refusal to a warning. Neither changes snapshot validation.
+
 ### Upgrade an existing image
 
 Shut down the guest fully and disconnect the disk from other guests. If a
@@ -160,6 +167,12 @@ SheepShaver/tools/sheep media inspect "Old Mac.dsk"
 SheepShaver/tools/sheep media refresh-driver "Old Mac.dsk" -o "Updated Mac.dsk"
 SheepShaver/tools/sheep media inspect "Updated Mac.dsk"
 ```
+
+The converter checks that the partition map is complete, the driver has its
+own extent and any space needed for growth is zero-filled. It patches only
+the loaded driver, descriptor size, boot size and checksum. A known digest
+alone cannot authorize a write. If those checks fail, preserve the original.
+Do not use `--force` to work around a refusal.
 
 Confirm the copy reports `current`. Import it as a new Mac or reconnect it
 as the removable disk. Cold boot and check Finder and your files before
@@ -174,15 +187,28 @@ keep the original and investigate the layout before doing anything else.
    Verify the previous release against copy upgrades and compare default and
    raw boots in system, secondary and exchange roles. Refresh managed test
    assets under new names and update their manifest hashes.
-2. Before withdrawing automatic support, verify a copy upgrade preserves the
-   volumes and boots or mounts, move managed assets off that identity, and
-   publish the upgrade and snapshot instructions. Old snapshots may require
-   the previous build. There is no time-based expiry.
-3. To retire one identity, add its full padded digest to `COPY_ONLY_IDENTITIES`
-   and rebuild. Keep it in the ledger. The backend stops substituting it and
-   normal launches offer the copy upgrade. Test both outcomes with
-   `test_file_overlay_matches_refresh` and `test_retired_driver_keeps_copy_upgrade`.
-4. Once no supported image needs a legacy layout, remove its recognition from
-   both the backend and launcher together. Keep the offline converter and its
-   fixtures. Remove snapshot readers only when the corresponding saved states
-   are outside support. Never reinterpret an old snapshot as a raw disk boot.
+2. **Automatic support to copy-only.** No digest expires by age. Leave support
+   enabled until a release review records all of the following for that digest.
+   - A tested copy upgrade for every supported layout preserves volume bytes,
+     leaves the original intact and produces a current driver. Cold boot the
+     upgraded system to Finder and open upgraded secondary and exchange volumes.
+   - No managed asset or supported default profile still depends on substitution
+     for that digest. Check the asset manifest, `sheep doctor` and e2e preflight.
+   - Publish the affected hashes, copy command, last compatible build and steps
+     for resuming old snapshots and shutting down before migration.
+3. **Apply and verify.** Add only the reviewed full padded digest to
+   `COPY_ONLY_IDENTITIES`, retain it in `PADDED_IDENTITIES` and rebuild. Verify
+   the backend no longer substitutes it, ordinary launches request conversion,
+   and inspection and offline upgrade still work. Run `test_file_overlay_matches_refresh`,
+   `test_retired_driver_keeps_copy_upgrade` and the fixed secondary regression.
+   Roll back by removing the digest from the copy-only set and rebuilding.
+4. **Delete legacy runtime code separately.** An old layout can still carry
+   a newer driver. Remove a layout branch only when no supported disk, profile
+   or snapshot needs it. Remove the backend and launcher branches together,
+   keep refusal and offline conversion coverage, and verify other layouts still
+   work. Removing the last historical digest from automatic service does not
+   retire the common overlay needed for future releases.
+5. **Snapshot readers have their own lifetime.** Keep each reader while its
+   format is supported. ATA v1 is still written for raw disks. Stop producing a
+   format and publish its restore or migration path before ending support.
+   Reject unsupported saves explicitly. Never silently cold boot a saved Mac.
