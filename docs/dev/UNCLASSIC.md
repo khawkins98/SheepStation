@@ -2,6 +2,61 @@
 
 Unclassic is a local Reverse Classic experiment. An application running inside Mac OS 9 presents interactive windows backed by a second, diskless ARM64 Linux VM. Both VMs run on the same Apple silicon Mac. All software in the classic guest shares access to the experimental bridge. Use disposable media and no secrets.
 
+## Install Linux apps into Finder
+
+The opt-in package launcher supports Firefox and Galculator on Apple silicon.
+It uses Alpine's `apk`. Only these two package IDs have reviewed launchers.
+Keep the build, library and signed downloads in private storage outside git.
+Use the prerequisites below, plus Pillow for Classic icons. Supply the Alpine
+boot files, ISO, installed Mac system and Retro68 toolchain described below.
+
+From the repository root, create a complete shared build and offline website
+even for a Calculator-only session. Use a fresh directory the first time.
+
+```bash
+umask 077
+tools=SheepShaver/tools/unclassic
+apps="$tools/applications"
+work="$LAB/library-demo"
+mkdir "$work"
+bash "$apps/build.sh" "$work" "$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake"
+COPYFILE_DISABLE=1 tar -cf "$work/site.tar" -C "$tools/web" index.html page.css type.html
+shasum -a256 "$work/site.tar" > "$work/site.pin"
+linux_apps() {
+  python3 "$apps/packages.py" --build "$work" --state "$work/library" \
+    --boot "$LAB/boot" --live "$ISO" --system "$SYSTEM" \
+    --site "$work/site.tar" "$(awk '{print $1}' "$work/site.pin")" "$@"
+}
+linux_apps install firefox
+linux_apps install galculator
+linux_apps list
+linux_apps open
+```
+
+Open **Gallery → Linux Applications** in Finder. Double-click Firefox or
+Calculator. Both can run at once. Try Command-L and Command-F in Firefox.
+Command-Q quits the front application. After shutting down Mac OS 9,
+`linux_apps remove galculator` removes Calculator from the next session.
+`linux_apps install firefox galculator` installs both in one transaction.
+
+The host downloads the selected Alpine repository closure over HTTPS.
+A disposable offline Alpine VM resolves dependencies and another installs
+and verifies the APKs. The host checks installed desktop entries, ownership
+and icon conversion before changing the active library. Desktop commands
+and icon names never supply shell input. A package update that changes an
+existing app's version requires explicitly removing that app first.
+Reinstalling an intact selection is a local check. Reinstalling a damaged
+archive resolves the selected set again.
+
+The library retains approved versions and archives across sessions, including
+cached packages after removal. Each open reconstructs the selected packages
+in RAM and generates fresh Mac applications with private icon resources.
+Only selected applications get launch ports. Linux stays offline. The
+Firefox profile, changes to the Mac clone and Finder layout are temporary.
+Keep the entire build and input media unchanged while a session is running.
+The default session limit is 15 minutes. This experiment provides no
+general-purpose package execution, host clipboard or shared home directory.
+
 ## Shared Linux applications
 
 The opt-in shared launcher runs Firefox, Galculator and Linux Notes in **one**
