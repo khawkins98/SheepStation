@@ -85,6 +85,22 @@ def stw(rs, ra, d):
     return (36 << 26) | (rs << 21) | (ra << 16) | (d & 0xFFFF)
 
 
+def sth(rs, ra, d):
+    return (44 << 26) | (rs << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def sthu(rs, ra, d):
+    return (45 << 26) | (rs << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def lha(rd, ra, d):
+    return (42 << 26) | (rd << 21) | (ra << 16) | (d & 0xFFFF)
+
+
+def lhau(rd, ra, d):
+    return (43 << 26) | (rd << 21) | (ra << 16) | (d & 0xFFFF)
+
+
 def stwu(rs, ra, d):
     return (37 << 26) | (rs << 21) | (ra << 16) | (d & 0xFFFF)
 
@@ -170,6 +186,23 @@ def build_split_program(setup_words, loop_words, epilogue_words=None):
     return words, loop_pc
 
 
+def parse_regdump(log):
+    lines = [line for line in log.splitlines() if line.startswith("REGDUMP:")]
+    if len(lines) != 1:
+        raise AssertionError(f"expected 1 REGDUMP line, got {len(lines)}")
+    fields = {}
+    for k, v in re.findall(r"\b([A-Z]+[0-9]*)=([0-9a-fA-F]+)\b", lines[0]):
+        if k.startswith("GPR"):
+            fields[f"r{int(k[3:])}"] = v.lower()
+        elif k.startswith("FPR"):
+            fields[f"f{int(k[3:])}"] = v.lower()
+        elif k.startswith("VR"):
+            fields[f"v{int(k[2:])}"] = v.lower()
+        else:
+            fields[k.lower()] = v.lower()
+    return fields
+
+
 def run_prog(binary, prefs, home, words, site_pc, *, route="jit", extra_env=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("NS_")}
     env.update(
@@ -190,24 +223,23 @@ def run_prog(binary, prefs, home, words, site_pc, *, route="jit", extra_env=None
     log = proc.stdout + proc.stderr
     if proc.returncode != 0 or "REGDUMP:" not in log:
         raise RuntimeError(f"run failed route={route} rc={proc.returncode}\n{log}")
-    regs = CHECKS["actual_fields"](log)
-    return regs, log
+    return parse_regdump(log), log
 
 
 def parse_report(log):
     m = re.search(
         r"\[JIT-SELF-LOOP\] REPORT armed=(-?\d+) blocks=(\d+) bdnz=(\d+) bc=(\d+) "
         r"bdnzc=(\d+) ctr_reg=(\d+) poll_reg=(\d+) mem_loops=(\d+) "
-        r"refused_ra=(\d+) refused_regs=(\d+)",
+        r"refused_ra=(\d+) refused_regs=(\d+)(?: diamond=(\d+))?",
         log,
     )
     if not m:
         raise AssertionError(f"missing [JIT-SELF-LOOP] REPORT in log:\n{log[-2000:]}")
     keys = (
         "armed", "blocks", "bdnz", "bc", "bdnzc", "ctr_reg",
-        "poll_reg", "mem_loops", "refused_ra", "refused_regs",
+        "poll_reg", "mem_loops", "refused_ra", "refused_regs", "diamond",
     )
-    return {k: int(v) for k, v in zip(keys, m.groups())}
+    return {k: (int(v) if v is not None else 0) for k, v in zip(keys, m.groups())}
 
 
 def dump_arm64_words(log, site_pc):
@@ -513,6 +545,84 @@ def main():
         if rep["blocks"] != 0:
             raise AssertionError(f"refusal-{env_key}: expected blocks=0, got {rep}")
         passed += 1
+
+    # 13. Speedometer CPU bubble-sort diamond shape (lhau + lhau + cmpw + ble -> bdnz + swap sthu)
+    # Seed 8 alternating sorted/unsorted/equal 16-bit elements at DATA_BASE+0x200 and +0x400.
+    vals_a = [10, 50, 20, -3 & 0xFFFF, 100, 15, 7, 99]
+    vals_b = [20, 12, 20, -9 & 0xFFFF,  80, 15, 8, 11]
+    setup_dia = load_u32(3, DATA_BASE + 0x200) + load_u32(4, DATA_BASE + 0x400)
+    for k, (va, vb) in enumerate(zip(vals_a, vals_b)):
+        setup_dia += [li(7, va), sth(7, 3, 2 + k * 2), li(8, vb), sth(8, 4, 2 + k * 2)]
+    setup_dia += [li(8, 8), mtctr(8)]
+    loop_dia = [
+        lhau(5, 3, 2),
+        lhau(6, 4, 2),
+        cmpw(0, 5, 6),
+        bc(4, 1, 16),          # ble cr0, +16 -> bdnz
+        addi(7, 5, 0),
+        sthu(6, 3, 0),
+        sthu(7, 4, 0),
+        bdnz(-28),
+    ]
+    ep_dia = (
+        load_u32(9, DATA_BASE + 0x200)
+        + load_u32(10, DATA_BASE + 0x400)
+        + [lwz(11, 9, 4), lwz(12, 10, 4), lwz(13, 9, 12), lwz(14, 10, 12), mfctr(15)]
+    )
+    words, lpc = build_split_program(setup_dia, loop_dia, ep_dia)
+    verify_case(
+        "diamond-speedometer-lhau-sthu", words, lpc,
+        ["r3", "r4", "r5", "r6", "r7", "r11", "r12", "r13", "r14", "r15", "cr"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["diamond"] >= 1 and r["bdnz"] >= 1
+            and r["ctr_reg"] >= 1 and r["mem_loops"] >= 1 and r["refused_ra"] == 0
+        ) or (_ for _ in ()).throw(AssertionError(f"diamond-speedometer report={r}")),
+    )
+    # Also verify NS_JIT_DIAMOND=0 rollback and NS_JIT_VERIFY=1 on diamond loop
+    ref_d, _ = run_prog(binary, prefs, home, words, lpc, route="interp")
+    got_rb, log_rb = run_prog(
+        binary, prefs, home, words, lpc, route="jit",
+        extra_env={"NS_JIT_SELF_LOOP_DIAMOND": "0"},
+    )
+    assert_parity("diamond-rollback=0", ref_d, got_rb, ["r3", "r4", "r11", "r12", "r13", "r14", "r15", "cr"])
+    rep_rb = parse_report(log_rb)
+    if rep_rb["diamond"] != 0:
+        raise AssertionError(f"diamond rollback=0 expected diamond=0, got {rep_rb}")
+    got_dv, log_dv = run_prog(
+        binary, prefs, home, words, lpc, route="jit",
+        extra_env={"NS_JIT_VERIFY": "1"},
+    )
+    if "[VERIFY] DIVERGENCE" in log_dv:
+        raise AssertionError(f"diamond NS_JIT_VERIFY=1 divergence:\n{log_dv[-2000:]}")
+    assert_parity("diamond-verify=1", ref_d, got_dv, ["r3", "r4", "r11", "r12", "r13", "r14", "r15", "cr"])
+    passed += 2
+
+    # 14. Diamond forward-skip merging BEFORE bdnz + cross-page & backward-stride mem accesses
+    # Tests: intermediate merge target_pc < branch_pc, forward 4K boundary crossing (0x0FF8->0x1008),
+    # and backward 4K boundary crossing (0x1008->0x0FF8) inside one persistent diamond loop.
+    setup_mid = load_u32(3, DATA_BASE + 0x0FF0) + load_u32(4, DATA_BASE + 0x1010)
+    for k in range(8):
+        setup_mid += [li(7, (k * 3 - 5) & 0xFFFF), stw(7, 3, k * 4), li(8, (k * 7 + 1) & 0xFFFF), stw(8, 4, -k * 4)]
+    setup_mid += [li(8, 8), mtctr(8), li(9, 0)]
+    loop_mid = [
+        lwzu(5, 3, 4),
+        lwzu(6, 4, -4),
+        cmpw(0, 5, 6),
+        bc(12, 1, 8),          # bgt cr0, +8 -> skip stwu (merge BEFORE add r9)
+        stwu(5, 4, 0),
+        add(9, 9, 6),          # intermediate merge point (< branch_pc)
+        addi(9, 9, 1),
+        bdnz(-28),
+    ]
+    ep_mid = load_u32(10, DATA_BASE + 0x1000) + [lwz(11, 10, 0), lwz(12, 10, 4), mfctr(13)]
+    words, lpc = build_split_program(setup_mid, loop_mid, ep_mid)
+    verify_case(
+        "diamond-mid-merge-page-cross", words, lpc,
+        ["r3", "r4", "r9", "r11", "r12", "r13", "cr"],
+        expect_fn=lambda r: (
+            r["blocks"] >= 1 and r["diamond"] >= 1 and r["ctr_reg"] >= 1 and r["refused_ra"] == 0
+        ) or (_ for _ in ()).throw(AssertionError(f"diamond-mid-merge report={r}")),
+    )
 
     print(f"SELF-LOOP-PERSIST PASS: cases={passed} failures=0")
 

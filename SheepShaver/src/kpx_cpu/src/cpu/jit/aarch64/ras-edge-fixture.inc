@@ -285,8 +285,10 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		ok = ok && require(run_flat_until(CALLER, DONE, 64), "flush-warm-run");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 56u, "flush-warm-r3-56");
 
-		/* Now split CALLEE with isync so execution exits mid-callee, flush the entire
+		/* Now split CALLEE with a fallback op so execution exits mid-callee, flush the entire
 		 * JIT cache while callee is active, then resume at blr! */
+		const int saved_isync_fast = s_jit_isync_fast;
+		s_jit_isync_fast = 0;
 		ppc_jit_aarch64_flush();
 		put(CALLEE + 0x00u, ppc_addi(3, 3, 1));
 		put(CALLEE + 0x04u, PPC_ISYNC);
@@ -304,6 +306,7 @@ bool ppc_jit_aarch64_test_ras_edge(uint8_t *ram, size_t size, powerpc_registers 
 		/* Step 2: resume callee at blr -> must land on fresh RET_PC (+88 -> total 89) */
 		ok = ok && require(run_flat_until(CALLEE + 8u, DONE, 32), "flush-resume-blr");
 		ok = ok && require(raw[PPCR_GPR(3) / 4] == 89u, "flush-post-r3-89");
+		s_jit_isync_fast = saved_isync_fast;
 
 		if (ok)
 			fprintf(stderr, "[JIT-RAS-EDGE-SELFTEST] case=full-cache-flush PASS\n");

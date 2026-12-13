@@ -436,6 +436,11 @@ public:
 	// execute() does this automatically; the NS_TEST_JIT harness drives the JIT
 	// without going through execute() and must call this first.
 	void jit_set_active();
+	const void *cache_range_addr() const {
+		static_assert(sizeof(uintptr) == 8 && sizeof(cache_range) == 16,
+		              "cache_range LDP size");
+		return &cache_range;
+	}
 #endif
 
 	/* #1151 NS_M18_ATA_CALLER (read-only diagnostic).  Copies the architectural
