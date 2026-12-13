@@ -12,6 +12,14 @@ def shortcut(work, template, pin):
     data = template.read_bytes()
     if data[69:73] != b"UcSh" or hashlib.sha256(data).hexdigest() != pin:
         raise ValueError("unexpected Terminal template")
+    images = artwork()
+    target = work / "Terminal.bin"
+    with target.open("xb") as out:
+        out.write(macbinary(data, "Terminal", images))
+    return target
+
+
+def artwork(store=False):
     glyph = (
         "................",
         ".##############.",
@@ -30,10 +38,36 @@ def shortcut(work, template, pin):
         ".gggggggggggggg.",
         "................",
     )
+    if store:
+        glyph = (
+            "................",
+            "..############..",
+            ".#ww++ww++ww++#.",
+            ".#ww++ww++ww++#.",
+            "#ww++wwww++ww++#",
+            "#ww++wwww++ww++#",
+            ".##############.",
+            ".#wwwwwwwwwwww#.",
+            ".#w#####w####w#.",
+            ".#w#+++#w#bb#w#.",
+            ".#w#+++#w#bb#w#.",
+            ".#w#####w#bg#w#.",
+            ".#wwwwwww#bb#w#.",
+            ".#########bb###.",
+            "................",
+            "................",
+        )
     palette = dict(
         zip(
             ".#wgb+",
-            ("#00000000", "#000000", "#ffffff", "#999999", "#003333", "#66ff99"),
+            (
+                "#00000000",
+                "#000000",
+                "#ffffff",
+                "#999999",
+                "#003366" if store else "#003333",
+                "#3399ff" if store else "#66ff99",
+            ),
         )
     )
     icon = Image.new("RGBA", (16, 16))
@@ -45,7 +79,4 @@ def shortcut(work, template, pin):
         stream = io.BytesIO()
         icon.resize((size, size), Image.Resampling.NEAREST).save(stream, "PNG")
         images[size] = stream.getvalue()
-    target = work / "Terminal.bin"
-    with target.open("xb") as out:
-        out.write(macbinary(data, "Terminal", images))
-    return target
+    return images

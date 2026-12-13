@@ -25,3 +25,6 @@ add_application(Terminal ../../mac/tty.c ../../mac/screen.c ../../mac/tty.r TYPE
 target_compile_definitions(Terminal PRIVATE UNCLASSIC_SHELL=1)
 target_compile_options(Terminal PRIVATE -O2 -Wall -Wextra -Werror)
 target_link_libraries(Terminal AppearanceLib)
+add_application(SoftwareCenter store.c store.r TYPE APPL CREATOR UcSc)
+target_compile_options(SoftwareCenter PRIVATE -O2 -Wall -Wextra -Werror)
+target_link_libraries(SoftwareCenter AppearanceLib)

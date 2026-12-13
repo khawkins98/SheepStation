@@ -123,6 +123,33 @@ int main() {
     assert(notesPeer >= 0);
     wrong.reset();
     close(notesPeer);
+    int store = listener('S');
+    UnclassicBridge onlyStore;
+    auto query = [&](UnclassicBridge &client, const char *packet) {
+        assert(client.dispatch(packet, strlen(packet), regs));
+        return regs[0];
+    };
+    assert(!query(onlyStore, "[UNCLASSICS]W4"));
+    assert(!query(onlyStore, "[UNCLASSICS]W12"));
+    assert(!query(onlyStore, "[UNCLASSICS]R"));
+    assert(query(onlyStore, "[UNCLASSICS]W?") == 0x55430001);
+    int sc = accept(store, nullptr, nullptr);
+    assert(sc >= 0 && recv(sc, buf, 1, 0) == 1 && buf[0] == '?');
+    assert(query(onlyStore, "[UNCLASSICS]R") == 0x55430000);
+    assert(query(onlyStore, "[UNCLASSICS]W<") == 0x55430001);
+    int marker = accept(store, nullptr, nullptr);
+    assert(marker >= 0 && recv(marker, buf, 1, 0) == 1 && buf[0] == '<');
+    close(marker);
+    for (char digit : {'3', '2'}) {
+        assert(send(sc, &digit, 1, 0) == 1);
+        assert(query(onlyStore, "[UNCLASSICS]R") == 0x55430001);
+        assert(regs[1] == (uint32_t(digit) << 24));
+    }
+    assert(!recv(sc, buf, 1, 0));
+    close(sc);
+    onlyStore.reset();
+    assert(!query(onlyStore, "[UNCLASSICS]W?"));
+    assert(onlyStore.dispatch(launch, sizeof launch, regs) && !regs[0]);
     int terminal = listener('T');
     for (bool reset : {true, false}) {
         UnclassicBridge term;
@@ -134,6 +161,12 @@ int main() {
         assert(raw("[UNCLASSICT]T") == 0x55430000);
         int conn = accept(terminal, nullptr, nullptr);
         assert(conn >= 0);
+        assert(raw("[UNCLASSICS]W0") == 0x55430001);
+        int request = accept(store, nullptr, nullptr);
+        assert(request >= 0 && recv(request, buf, 1, 0) == 1 && buf[0] == '0');
+        assert(send(request, "30", 2, 0) == 2);
+        assert(raw("[UNCLASSICS]R") == 0x55430002 && regs[1] == 0x33300000);
+        close(request);
         assert(!raw("[UNCLASSICT]T") && !raw("[UNCLASSICN]Wno"));
         assert(!raw("[UNCLASSIC1]X") && !raw("[UNCLASSICN]R"));
         assert(raw("[UNCLASSICT]Wok") == 0x55430002);
@@ -145,6 +178,7 @@ int main() {
         assert(!raw("[UNCLASSICT]T") && !raw("[UNCLASSICT]R"));
         if (reset) assert(term.dispatch(launch, sizeof launch, regs) && !regs[0]);
     }
+    close(store);
     close(terminal);
     close(note);
     assert(call('C','W',c,third,key));
@@ -152,7 +186,7 @@ int main() {
     b.reset();
     assert(!call('W','T') && !call('C','T'));
     close(cp); close(wp); close(fresh); close(web); close(calc);
-    for (char slot : "WCNT") if (slot) {
+    for (char slot : "WCNTS") if (slot) {
         char file[128];
         snprintf(file, sizeof file, "%s/%c", path, slot);
         assert(!unlink(file));

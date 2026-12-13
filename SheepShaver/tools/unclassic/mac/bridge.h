@@ -48,7 +48,9 @@ static int transfer(UInt32 regs[4], const char *out, size_t count)
     if (count > 128 || (!out && count) || !gt_host_present()) return -1;
     Str255 msg;
     msg[0] = 13 + count;
-#ifdef UNCLASSIC_SHELL
+#ifdef UNCLASSIC_STORE
+    memcpy(msg + 1, out ? "[UNCLASSICS]W" : "[UNCLASSICS]R", 13);
+#elif defined(UNCLASSIC_SHELL)
     memcpy(msg + 1, out ? "[UNCLASSICT]W" : "[UNCLASSICT]R", 13);
 #elif defined(UNCLASSIC_NOTES)
     memcpy(msg + 1, out ? "[UNCLASSICN]W" : "[UNCLASSICN]R", 13);

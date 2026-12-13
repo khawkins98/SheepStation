@@ -15,4 +15,4 @@ export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 for v in 1 2; do
     (cd notes && go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$v" -o "$out/Notes-$v" .)
 done
-(cd "$out" && shasum -a256 helper terminal Notes-{1,2} build/{Terminal,LinuxNotes,UnclassicWeb,UnclassicCalc,UnclassicApp}.bin > pins)
+(cd "$out" && shasum -a256 helper terminal Notes-{1,2} build/{SoftwareCenter,Terminal,LinuxNotes,UnclassicWeb,UnclassicCalc,UnclassicApp}.bin > pins)

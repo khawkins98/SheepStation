@@ -35,20 +35,18 @@ class UnclassicBridge {
         }
     }
 
-    bool attach(char requested) {
-        if (fd >= 0) return requested == channel;
-        if (retired) return false;
+    static int openStream(char requested) {
         const char *path = getenv("NS_UNCLASSIC_SOCKET");
         sockaddr_un addr{};
         const bool paired = requested != '1';
         if (paired) path = getenv("NS_UNCLASSIC_PAIR");
         if (!path || path[0] != '/' || strlen(path) + (paired ? 2 : 0) >= sizeof addr.sun_path)
-            return false;
+            return -1;
         addr.sun_family = AF_UNIX;
         addr.sun_len = sizeof addr;
         strcpy(addr.sun_path, path);
-        if (paired) strcat(addr.sun_path, requested == 'T' ? "/T" : "/N");
-        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (paired) strcat(addr.sun_path, requested == 'T' ? "/T" : requested == 'S' ? "/S" : "/N");
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
         int one = 1;
         if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
             fcntl(fd, F_SETFL, O_NONBLOCK) < 0 ||
@@ -57,9 +55,62 @@ class UnclassicBridge {
             // An absent sibling endpoint must not consume the one-shot
             // stream before the provisioned client has even attached.
             if (fd >= 0) close(fd);
-            fd = -1;
-            return false;
+            return -1;
         }
+        return fd;
+    }
+
+    // One connection per Software Center request. Keep this independent
+    // of Terminal, and discard a stale reply if the Classic app restarts.
+    int storeFD = -1;
+    unsigned storePending = 0;
+    bool storeUsed = false;
+
+    void closeStore() {
+        if (storeFD >= 0) close(storeFD);
+        storeFD = -1;
+        storePending = 0;
+    }
+
+    void storeRequest(const char *msg, size_t len, uint32_t *d) {
+        if (pair_sealed || !getenv("NS_UNCLASSIC_PAIR") || getenv("NS_UNCLASSIC_SOCKET")) return;
+        // A native menu may open while the regular reply is fragmented.
+        // Its one-way notifications must never replace that transaction.
+        if (len == 14 && msg[12] == 'W' && (msg[13] == '<' || msg[13] == '>')) {
+            int marker = openStream('S');
+            if (marker < 0) return;
+            storeUsed = true;
+            if (send(marker, msg+13, 1, 0) == 1) d[0] = 0x55430001u;
+            close(marker);
+            return;
+        }
+        if (len == 14 && msg[12] == 'W' &&
+            (msg[13] == '?' || (msg[13] >= '0' && msg[13] <= '3'))) {
+            closeStore();
+            storeFD = openStream('S');
+            if (storeFD < 0) return;
+            storeUsed = true;
+            if (send(storeFD, msg+13, 1, 0) != 1) { closeStore(); return; }
+            storePending = 2;
+            d[0] = 0x55430001u;
+        } else if (len == 13 && msg[12] == 'R' && storeFD >= 0) {
+            uint8_t bytes[2];
+            ssize_t count = recv(storeFD, bytes, storePending, 0);
+            if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) count = 0;
+            else if (count <= 0) { closeStore(); return; }
+            for (int i = 0; i < count; ++i)
+                d[1] |= uint32_t(bytes[i]) << (24 - 8*i);
+            storePending -= count;
+            if (!storePending) closeStore();
+            d[0] = 0x55430000u | uint32_t(count);
+        }
+    }
+
+    bool attach(char requested) {
+        if (fd >= 0) return requested == channel;
+        if (retired) return false;
+        fd = openStream(requested);
+        if (fd < 0) return false;
         channel = requested;
         return true;
     }
@@ -70,7 +121,8 @@ public:
         // successful pair connection a reset ends the whole pilot, even
         // for an endpoint the previous Mac boot never opened.
 #ifdef __APPLE__
-        if (sessions.used() || (channel != '1' && (fd >= 0 || retired))) pair_sealed = true;
+        closeStore();
+        if (storeUsed || sessions.used() || (channel != '1' && (fd >= 0 || retired))) pair_sealed = true;
 #endif
         sessions.reset();
 #ifdef __APPLE__
@@ -85,6 +137,13 @@ public:
             if (pair_sealed) { memset(d, 0, 4 * sizeof *d); return true; }
 #endif
             sessions.dispatch(msg, len, d);
+            return true;
+        }
+        if (len >= 12 && !memcmp(msg, "[UNCLASSICS]", 12)) {
+            memset(d, 0, 4 * sizeof *d);
+#ifdef __APPLE__
+            storeRequest(msg, len, d);
+#endif
             return true;
         }
         constexpr char prefix[] = "[UNCLASSIC1]";

@@ -108,7 +108,7 @@ def padded(n):
 PROFILES = {"W": b"UcWb", "C": b"UcCa"}
 
 
-def macbinary(data, name, pngs, *, slot=None):
+def macbinary(data, name, pngs, *, slot=None, extra=None):
     header = bytearray(data[:128])
     if (
         len(header) != 128
@@ -130,6 +130,11 @@ def macbinary(data, name, pngs, *, slot=None):
     additions = bundle(bytes(header[69:73]), name, pngs)
     if slot is not None:
         additions[b"UPrf"] = [(128, b"1" + slot.encode("ascii") + PROFILES[slot])]
+    if extra:
+        if header[69:73] != b"UcSc" or slot is not None:
+            raise ValueError("unexpected catalogue resources")
+        for kind, entries in extra.items():
+            additions.setdefault(kind, []).extend(entries)
     fork = extend(data[start : start + length], additions)
     header[1:65] = struct.pack(">64p", name.encode("ascii"))
     # Request bundle registration and custom icon lookup on a fresh Gallery.

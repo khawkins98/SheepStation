@@ -68,7 +68,34 @@ Keep the entire build and input media unchanged while a session is running.
 The default session limit is 15 minutes. This experiment provides no
 general-purpose package execution, host clipboard or shared home directory.
 
-## Software Center and Linux Terminal
+## Mac OS 9 Software Center
+
+Run `linux_apps install firefox galculator` once on the host to approve
+and verify the offline catalogue. Rebuild the emulator and the shared
+clients from the same checkout. Then start with `linux_apps center`.
+In Mac OS 9, open **Gallery → Linux Applications → Software Center**.
+This is a Classic PowerPC application with native menus, buttons and
+icons. It is separate from the optional developer utility for macOS.
+
+- **Open** launches an installed app immediately or activates its window.
+- **Install** and **Remove** save your choices for the next Software Center
+  session. The current session keeps its applications until shutdown.
+- **Undo** reverses one pending change. **Undo Changes** restores the
+  running selection. Shut down from Finder and start `linux_apps center`
+  again to apply changes.
+- Terminal is always included in this mode. It is single-use per boot.
+
+The host stages the two signed packages before the first session.
+The offline Alpine VM installs the selected subset in RAM on each boot.
+The Classic app can change only the separate two-bit preference for this
+approved archive. Any Classic code can make that same choice during a
+Software Center session. The host checks both approvals at startup and
+accepts at most 64 changes per session. A new archive starts with both
+selected. The service never accepts paths, package names, commands or
+download requests. It has no Linux port. The host library, `linux_apps open`
+and `linux_apps shell` retain their independent selections.
+
+## Optional host utility and Linux Terminal
 
 [Software Center](../../SheepShaver/tools/unclassic/applications/center/README.md)
 is an optional native macOS window for the private library. It lists installed

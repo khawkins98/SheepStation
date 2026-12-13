@@ -5,6 +5,7 @@ tar -C /repo -xf /dev/vdb
 # Only these closed profiles can select packages and user accounts.
 case "$(cat /tmp/profile)" in
     WCN) slots="W C N"; apps="firefox galculator";;
+    T) slots=T; apps="";;
     WCT) slots="W C T"; apps="firefox galculator";;
     WT) slots="W T"; apps=firefox;;
     CT) slots="C T"; apps=galculator;;
@@ -82,5 +83,10 @@ if test -c /run/uc-T; then
     # a real PTY cannot interrupt foreground commands. Keep su foreground.
     # A closed terminal must not take down the independent app managers.
     su -s /bin/sh termapp -c 'ulimit -n 128 && ulimit -u 128 && exec /tmp/terminal' </dev/null >/dev/null 2>&1 || :
+fi
+# With no GUI packages selected there is no background manager to wait
+# for. Keep the offline companion alive after the one-shot terminal exits.
+if test "$slots" = T; then
+    while :; do sleep 3600; done
 fi
 wait

@@ -72,18 +72,27 @@ static void pollStore(void)
 {
     UInt32 regs[4];
     if (!busy) return;
-    if ((UInt32)(TickCount() - started) > 300) goto failed;
     if (!sent) {
         int n = transfer(regs, &request, 1);
-        if (!n) return;
+        if (!n) {
+            if ((UInt32)(TickCount() - started) > 300) goto failed;
+            return;
+        }
         if (n != 1) goto failed;
         sent = 1;
+        started = TickCount();
     }
     int count = transfer(regs, NULL, 0);
-    if (!count) return;
+    // A native menu or another app can hold the cooperative event loop
+    // longer than the deadline. Drain buffered replies before timing out.
+    if (!count) {
+        if ((UInt32)(TickCount() - started) > 300) goto failed;
+        return;
+    }
     if (count < 0 || count > 2 - used) goto failed;
     memcpy(reply + used, regs + 1, count);
     used += count;
+    started = TickCount();
     if (used < 2) return;
     if (reply[0] < '0' || reply[0] > '3' || reply[1] < '0' || reply[1] > '3' ||
         (installed >= 0 && installed != reply[0] - '0') ||
@@ -132,7 +141,7 @@ static void draw(void)
         TextFont(3);
         TextSize(10);
         if (i == 2) {
-            text(68, y + 47, "Temporary shell. Do not enter secrets.");
+            text(68, y + 47, "Single-use shell. Keep secrets out.");
         } else {
             int pending = installed >= 0 && ((installed ^ desired) & (1 << i));
             const char *state = installed < 0 ? (offline ? "Unavailable" : "Checking...") :
@@ -206,7 +215,15 @@ static void mouse(EventRecord *event)
     WindowPtr hit;
     ControlHandle control;
     switch (FindWindow(p, &hit)) {
-    case inMenuBar: choose(MenuSelect(p)); break;
+    case inMenuBar: {
+        // Modal menus can prevent the other Mac clients from pumping.
+        // Markers are independent of any pending selection reply.
+        UInt32 regs[4];
+        int tracked = transfer(regs, "<", 1) == 1;
+        choose(MenuSelect(p));
+        if (tracked) transfer(regs, ">", 1);
+        break;
+    }
     case inSysWindow: SystemClick(event, hit); break;
     case inDrag: DragWindow(hit, p, &qd.screenBits.bounds); break;
     case inGoAway: if (TrackGoAway(hit, p)) quit = 1; break;

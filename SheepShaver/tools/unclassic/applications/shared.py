@@ -381,6 +381,13 @@ def shared(work, cmd, listeners, cancel, args, rec):
             return 130
         if "N" in listeners:
             notes = notebook.Session(ports["N"], rec, args.state / "archive", menu)
+        # Software Center controls only the private host preference.
+        # It never gets a virtio port or participates in HELLO identity.
+        center = getattr(args, "center", None)
+        if center:
+            service = stack.enter_context(socket.socket(socket.AF_UNIX))
+            service.bind(str(work / "S"))
+            service.listen(2)
         stop = threading.Event()
         mac = sp.Popen(cmd, start_new_session=True)
         threads = []
@@ -393,6 +400,10 @@ def shared(work, cmd, listeners, cancel, args, rec):
                 listener.close()
 
         try:
+            if center:
+                t = threading.Thread(target=center.serve, args=(service, stop, menu))
+                t.start()
+                threads.append(t)
             if "N" in listeners:
                 t = threading.Thread(target=notes.relay, args=(listeners["N"], stop))
                 t.start()
@@ -462,14 +473,23 @@ def prepare(args, rec, work, selected=None):
         "build/UnclassicCalc.bin",
     ]
     pins = build_pins(args.build)
+    center = getattr(args, "center", None)
+    if center and center.slots != selected:
+        raise ValueError("selection mismatch")
     shell = bool(selected and selected.endswith("T"))
     if selected is not None and (
-        rec or selected not in ("W", "C", "WC", "WT", "CT", "WCT")
+        rec
+        or (
+            selected not in ("W", "C", "WC", "WT", "CT", "WCT")
+            and not (center and selected == "T")
+        )
     ):
         raise ValueError("unknown managed profile")
     required = ["helper"] if selected else files
     if shell:
         required += ["terminal", "build/Terminal.bin"]
+    if center:
+        required.append("build/SoftwareCenter.bin")
     for name in required:
         if name not in pins:
             raise SystemExit("Missing build pin. Rebuild with applications/build.sh")
@@ -508,6 +528,19 @@ def prepare(args, rec, work, selected=None):
 
             name = "build/Terminal.bin"
             apps.append(shortcut(work, args.build / name, pins[name]))
+        if center:
+            from icons.native import shortcut as store_shortcut
+
+            apps.insert(
+                0,
+                store_shortcut(
+                    work,
+                    args.build,
+                    pins["build/SoftwareCenter.bin"],
+                    args.repo,
+                    center.versions,
+                ),
+            )
         return apps
     return [args.build / n for n in files[2:]] + [
         notebook.shortcut(work, rec, args.build / files[1])
