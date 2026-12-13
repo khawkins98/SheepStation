@@ -244,6 +244,15 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ss-accent-soli
 .app-settings-shell .file-input { flex-wrap: wrap; }
 .app-settings-shell .file-input .file-path { flex-basis: 250px; }
 .app-settings-shell .form-group > div[style] { flex-wrap: wrap; }
+.app-settings-shell .unclassic {
+  display: grid;
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.app-settings-shell .unclassic > * { min-width: 0; margin: 0; }
+.app-settings-shell .unclassic .overview-section__heading { flex-wrap: nowrap; }
+.app-settings-shell .unclassic .overview-section__heading p { display: block; }
+.app-settings-shell .unclassic [aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 
 /* Menus scroll within their owning window. A compact chooser must not make
    the bottom actions unreachable simply because its menu is taller than it. */

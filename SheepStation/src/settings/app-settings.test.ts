@@ -22,6 +22,7 @@ beforeAll(() => {
 
 function context(over: Partial<AppSettingsContext> = {}): AppSettingsContext {
   return {
+    unclassic: { status: null, pending: null, error: null },
     engine: { found: true, path: "/opt/homebrew/bin/SheepShaver", detail: "SheepShaver is ready." },
     library: { path: "/Users/x/Library/Application Support/SheepStation/VMs", exists: true },
     expertMode: false,
@@ -246,5 +247,48 @@ describe("cache sizes", () => {
     expect(formatCacheSize(1536)).toBe("1.5 KB");
     expect(formatCacheSize(5 * 1024 * 1024)).toBe("5.0 MB");
     expect(formatCacheSize(12_884_901_888)).toBe("12 GB");
+  });
+});
+
+describe("Unclassic workspace", () => {
+  function workspace(connection: "absent" | "disabled" | "enabled", busy = false, problem: string | null = null) {
+    return renderAppSettings(context({ unclassic: {
+      status: { connection, ready: !problem, busy, problem, path: "/shared/<disk>" },
+      pending: null,
+      error: null,
+    } }));
+  }
+
+  it("is invisible without a provisioned companion", () => {
+    expect(renderAppSettings(context())).not.toMatch(/unclassic/i);
+  });
+
+  it("offers setup before engine settings without accepting a path or launching a Mac", () => {
+    const html = workspace("absent");
+    expect(html.indexOf("Set Up Unclassic")).toBeLessThan(html.indexOf("Emulator engine"));
+    expect(html).toContain('data-unclassic="setup"');
+    expect(html).not.toContain('data-unclassic="open"');
+    expect(html).toContain("/shared/&lt;disk&gt;");
+    expect(html).toContain("entire disk");
+    expect(html).toContain("Software Center");
+  });
+
+  it("blocks opening while busy and still lets the owner turn off or disconnect", () => {
+    const html = workspace("enabled", true);
+    expect(html).toMatch(/data-unclassic="open"\s+aria-disabled="true"/);
+    expect(html).toMatch(/data-unclassic="disable"\s*>/);
+    expect(html).toMatch(/data-unclassic="uninstall"\s*>/);
+    expect(html).toContain("Special → Shut Down");
+    expect(html).toContain("keep your workspace");
+  });
+
+  it("never offers Open while disabled, and reports a stale marker as text", () => {
+    const disabled = workspace("disabled");
+    expect(disabled).toContain('data-unclassic="enable"');
+    expect(disabled).not.toContain('data-unclassic="open"');
+    const stale = workspace("enabled", false, "Check <marker>");
+    expect(stale).toContain("Check &lt;marker&gt;");
+    expect(stale).toMatch(/data-unclassic="open"\s+aria-disabled="true"/);
+    expect(stale).toContain("Check Again");
   });
 });

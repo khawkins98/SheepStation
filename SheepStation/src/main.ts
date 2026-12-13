@@ -205,6 +205,7 @@ import { normalizeDiskTransferMode } from "./settings/disk-transfer-mode.ts";
 import { hardwareSummary, renderHardwarePage } from "./settings/hardware-pages.ts";
 import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
+import { unclassicActions, unclassicSettings } from "./settings/unclassic.ts";
 import { formatCacheSize } from "./settings/app-settings.ts";
 import { actionForMenuCommand, libraryMenuAction } from "./shared/menu-commands.ts";
 import { parseGuestSettingsAction } from "./shared/guest-settings.ts";
@@ -4529,6 +4530,7 @@ function render() {
     focusWizardHeading = false;
   } else if (activeId) {
     restore = document.getElementById(activeId);
+    if (!restore && activeAction === "unclassic") restore = document.getElementById("unclassic-primary");
   } else if (activeAction) {
     const targetPart = activeTarget ? `[data-target="${activeTarget}"]` : "";
     const modePart = activeMode ? `[data-mode="${activeMode}"]` : "";
@@ -5412,6 +5414,15 @@ async function handleAction(e: Event) {
       await invoke("reveal_staged_cache").catch((err) =>
         showToast(`Could not open that folder: ${String(err)}`, "error", 6000));
       break;
+
+    case "unclassic": {
+      if (currentView !== "app-settings" || target.getAttribute("aria-disabled") === "true") break;
+      // Setup and Open occupy the same spot. A double click must not start a Mac.
+      if (e instanceof MouseEvent && e.detail > 1) break;
+      const operation = unclassicActions.find((name) => name === target.dataset.unclassic);
+      if (operation) await unclassic.run(operation);
+      break;
+    }
 
     case "clear-staged-cache": {
       const cache = appSettingsCache;
@@ -7525,9 +7536,11 @@ let appSettingsEngine: EmulatorEngineStatus | null = null;
 let appSettingsLibrary: { path: string; exists: boolean } | null = null;
 let appSettingsCache: StagedCacheStatus | null = null;
 let appSettingsClearing = false;
+const unclassic = unclassicSettings((action) => invoke("unclassic", { action }), render);
 
 function appSettingsContext(): AppSettingsContext {
   return {
+    unclassic: unclassic.view,
     engine: appSettingsEngine,
     library: appSettingsLibrary,
     expertMode: developerToolsEnabled,
@@ -8520,6 +8533,8 @@ async function init() {
   if (params.get("appsettings")) {
     currentView = "app-settings";
     render();
+    window.addEventListener("focus", () => void unclassic.run());
+    void unclassic.run();
     await refreshAppSettings();
     // Expert mode is app-global, so a change here has to reach every other window.
     listen("developer-tools-changed", () => render());
