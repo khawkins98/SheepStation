@@ -58,11 +58,11 @@ func TestScratchPublish(t *testing.T) {
 		var calls string
 		s := newServer(func(q request) (result, int) {
 			calls += string(q.op)
-			if q.op != 'F' && q.path != "Docs/Sheet.gnumeric" {
+			if q.op == 'N' && q.path != "Docs/Sheet.gnumeric" {
 				t.Fatal(q.path)
 			}
-			if q.op == 'W' {
-				if int(q.offset) != len(written) || int(q.length) != len(q.data) || q.length > maxIO {
+			if q.op == 'A' {
+				if q.path != "" || int(q.offset) != len(written) || int(q.length) != len(q.data) || q.length > maxIO {
 					t.Fatal(q.offset, q.length)
 				}
 				written = append(written, q.data...)
@@ -84,6 +84,9 @@ func TestScratchPublish(t *testing.T) {
 		if got, e := s.operation(15, id, ioPayload(maxIO, []byte("abc"))[:40], creator); e != 0 || string(got) != "ab" {
 			t.Fatal(got, e)
 		}
+		if _, e := s.operation(op, dir, renamePayload(op, dir, scratchFile, "Sheet.gnumeric"), creator); e != ioError {
+			t.Fatal("published open scratch")
+		}
 		for _, closeOp := range []uint32{25, 18} {
 			if _, e := s.operation(closeOp, id, nil, creator); e != 0 {
 				t.Fatal(e)
@@ -96,7 +99,7 @@ func TestScratchPublish(t *testing.T) {
 			t.Fatal(e)
 		}
 		data[0] = 'b'
-		if calls != "CWWF" || !bytes.Equal(written, append(data, 'a', 'b')) || s.save != nil {
+		if calls != "NAAF" || !bytes.Equal(written, append(data, 'a', 'b')) || s.save != nil {
 			t.Fatal(calls, len(written))
 		}
 		next := createSave(t, s, dir)
@@ -187,7 +190,7 @@ func TestScratchFailures(t *testing.T) {
 	for _, fail := range []struct {
 		prefix string
 		status int
-	}{{"C", exists}, {"C", denied}, {"CW", ioError}, {"CWW", noSpace}, {"CWWF", ioError}} {
+	}{{"N", exists}, {"N", denied}, {"NA", ioError}, {"NAA", noSpace}, {"NAAF", ioError}} {
 		calls := ""
 		s := newServer(func(q request) (result, int) {
 			calls += string(q.op)
@@ -201,6 +204,9 @@ func TestScratchFailures(t *testing.T) {
 			if _, e := s.operation(16, id, ioPayload(off, make([]byte, maxIO)), creator); e != 0 {
 				t.Fatal(e)
 			}
+		}
+		if _, e := s.operation(25, id, nil, creator); e != 0 {
+			t.Fatal(e)
 		}
 		if _, e := s.operation(12, 1, renamePayload(12, 1, scratchFile, "New"), creator); e != fail.status || calls != fail.prefix {
 			t.Fatal(e, calls)

@@ -111,12 +111,12 @@ static int resolve(const Request *r, const uint8_t *path, Entry *result)
             FSSpec spec = { .vRefNum = volumes[selected].ref, .parID = parent };
             spec.name[0] = pos - start;
             memcpy(spec.name + 1, path + start, spec.name[0]);
-            if (r->op == 'C') {
+            if (r->op == 'C' || r->op == 'N') {
                 if (!err) return vExists;
                 if (err != vMissing) return err;
                 // Create never opens or truncates an existing document.
                 err = fileError(FSpCreate(&spec, 'ttxt', 'TEXT', smSystemScript));
-                if (!err) *result = (Entry){ .kind = vFile };
+                if (!err) *result = (Entry){ .kind = vFile, .spec = spec };
                 return err;
             }
             result->spec = spec;
@@ -164,16 +164,54 @@ static int dataFork(const Request *r, Entry *entry, const uint8_t *data,
     return fileError(err ? err : closeErr);
 }
 
+// Keep the new data fork open for the entire transfer. Reopening its
+// pathname per chunk could redirect writes after a Finder rename.
+static short publishing;
+static uint32_t published;
+
+static OSErr finishPublish(void)
+{
+    short ref = publishing;
+    publishing = 0;
+    published = 0;
+    return ref > 0 ? FSClose(ref) : noErr;
+}
+
 static int operate(const Request *r, const uint8_t *path, Entry *entry,
                    uint8_t *out, size_t *length)
 {
+    if (r->op == 'A') {
+        if (!publishing || published != r->offset) {
+            finishPublish();
+            return vDenied;
+        }
+        long count = r->length;
+        OSErr error = FSWrite(publishing, &count, path);
+        if (error || count != (long)r->length) {
+            finishPublish();
+            return vIO;
+        }
+        published += r->length;
+        *entry = (Entry){ .kind = vFile, .size = published };
+        return vOK;
+    }
     if (r->op == 'F') {
+        if (finishPublish()) return vIO;
         // respond() just rechecked the selected drive. FlushVol covers
         // Classic buffers only, with no promise of host power-loss safety.
         *entry = (Entry){ .kind = vFolder };
         return fileError(FlushVol(NULL, volumes[selected].ref));
     }
+    if (publishing) return vDenied;
     int err = resolve(r, path, entry);
+    if (!err && r->op == 'N') {
+        short ref = 0;
+        OSErr error = FSpOpenDF(&entry->spec, fsWrPerm, &ref);
+        if (error) return fileError(error);
+        if (ref <= 0) return vDenied;
+        publishing = ref;
+        return vOK;
+    }
     if (err || r->op == 'S' || r->op == 'C') return err;
     if (r->op != 'L')
         return dataFork(r, entry, path + r->path, out, length);
@@ -205,6 +243,7 @@ static void refresh(void)
 
 static void revoke(const char *message)
 {
+    finishPublish();
     if (sharing) terminalSession('X');
     sharing = 0;
     ended = 1;
@@ -397,6 +436,7 @@ int main(void)
         }
         if (sharing && !quit) pump();
     }
+    finishPublish();
     if (sharing) terminalSession('X');
     return 0;
 }

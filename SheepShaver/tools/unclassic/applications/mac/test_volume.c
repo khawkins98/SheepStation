@@ -27,6 +27,17 @@ int main(void)
     h[11] = 1;
     assert(!requestSize(h, &r));
     memset(h, 0, sizeof h);
+    h[0] = 'N';
+    assert(!requestSize(h, &r));
+    h[3] = 4;
+    assert(requestSize(h, &r) == vHeader + 4);
+    h[0] = 'A'; h[11] = 5;
+    assert(!requestSize(h, &r));
+    h[3] = 0;
+    assert(requestSize(h, &r) == vHeader + 5);
+    h[5] = 16;
+    assert(!requestSize(h, &r));
+    memset(h, 0, sizeof h);
     h[0] = 'F';
     assert(requestSize(h, &r) == vHeader);
     h[3] = 1;

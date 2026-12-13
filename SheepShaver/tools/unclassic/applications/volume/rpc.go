@@ -97,6 +97,10 @@ func (q request) decode(b []byte) (result, int) {
 		return result{}, ioError
 	}
 	switch q.op {
+	case 'A':
+		if r.kind != file || r.size != q.offset+q.length || len(r.data) != 0 {
+			return result{}, ioError
+		}
 	case 'F':
 		if r.kind != directory || r.size != 0 || len(r.data) != 0 {
 			return result{}, ioError

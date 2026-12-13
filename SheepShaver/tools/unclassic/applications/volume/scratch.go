@@ -12,10 +12,10 @@ import (
 const maxScratch = 1 << 20
 
 type scratch struct {
-	parent, name string
-	owner        uint32
-	data         []byte
-	failed       bool
+	parent, name   string
+	owner          uint32
+	data           []byte
+	failed, closed bool
 }
 
 func scratchName(name string) bool {
@@ -74,7 +74,8 @@ func (f *scratch) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte,
 		attr(out[16:], id, f.info())
 		f.private(out[16:])
 		return out, 0
-	case 18, 25: // RELEASE, FLUSH. Close precedes publication.
+	case 18, 25: // RELEASE can trail FLUSH. Refuse further writes after close.
+		f.closed = true
 		return nil, 0
 	case 15, 16: // READ, WRITE
 		if uid != f.owner || len(b) < 40 {
@@ -92,7 +93,7 @@ func (f *scratch) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte,
 		}
 		// Reject holes, oversized writes and publication of partial output
 		// even if the caller ignores the failed write.
-		if f.failed || n > maxIO || len(b)-40 != int(n) || off > uint64(len(f.data)) || off+uint64(n) > maxScratch {
+		if f.closed || f.failed || n > maxIO || len(b)-40 != int(n) || off > uint64(len(f.data)) || off+uint64(n) > maxScratch {
 			f.failed = true
 			return nil, tooLarge
 		}
@@ -139,22 +140,22 @@ func (s *server) finishScratch(op uint32, id uint64, b []byte, uid uint32) int {
 	if !ok {
 		return denied
 	}
-	if f.failed {
+	if f.failed || !f.closed {
 		return ioError
 	}
 	if len(s.paths) >= maxNodes && s.nodes[pathKey(dest)] == 0 {
 		return noSpace
 	}
 
-	// C is the exclusive create, not a check followed by truncation. An
-	// interrupted W or F can leave a partial new document. Never attempt
+	// N creates and holds the new data fork until F closes it. An
+	// interrupted A or F can leave a partial new document. Never attempt
 	// rollback by deleting it or retrying against the same path.
-	if _, e := s.call(request{op: 'C', path: dest}); e != 0 {
+	if _, e := s.call(request{op: 'N', path: dest}); e != 0 {
 		return e
 	}
 	for off := 0; off < len(f.data); off += maxIO {
 		part := f.data[off:min(off+maxIO, len(f.data))]
-		if _, e := s.call(request{op: 'W', path: dest, offset: uint32(off), length: uint32(len(part)), data: part}); e != 0 {
+		if _, e := s.call(request{op: 'A', offset: uint32(off), length: uint32(len(part)), data: part}); e != 0 {
 			return e
 		}
 	}

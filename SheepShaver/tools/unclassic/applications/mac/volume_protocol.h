@@ -29,6 +29,12 @@ static size_t requestSize(const uint8_t *p, Request *r)
     r->length = word32(p + 8);
     if (p[1] || r->path > vPath || r->length > vChunk) return 0;
     switch (r->op) {
+    case 'N':
+        if (!r->path || r->offset || r->length) return 0;
+        break;
+    case 'A':
+        if (r->path || !r->length || r->offset > (1u << 20) - r->length) return 0;
+        break;
     case 'F':
         if (r->path || r->offset || r->length) return 0;
         break;
@@ -42,7 +48,7 @@ static size_t requestSize(const uint8_t *p, Request *r)
         break;
     default: return 0;
     }
-    return vHeader + r->path + (r->op == 'W' ? r->length : 0);
+    return vHeader + r->path + ((r->op == 'W' || r->op == 'A') ? r->length : 0);
 }
 
 // A leading dot may name a Classic device driver. Colons can escape
