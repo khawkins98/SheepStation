@@ -195,6 +195,25 @@ def relay(
                     line.extend(chunk)
                     while b"\n" in line:
                         record, _, line = line.partition(b"\n")
+                        if record.startswith(b"UE ") and slot in documents.EDITORS:
+                            if (
+                                not frames.revision
+                                or line
+                                or pending is not None
+                                or to_mac
+                                or telemetry is None
+                                or telemetry.pending
+                                or record != f"UE CLOSED {telemetry.pid}".encode()
+                            ):
+                                raise ValueError("unconfirmed editor exit")
+                            # Sequence zero is reserved. Keep the read side open
+                            # briefly so a concurrent Classic ping cannot mask
+                            # this final record with a broken-pipe error.
+                            peer.settimeout(1)
+                            peer.sendall(bytes(4) + b"DONE")
+                            print("CLOSED", slot, attempt, telemetry.pid, flush=True)
+                            select.select([peer], [], [], 1)
+                            return
                         if telemetry is not None and telemetry(
                             record, frames.revision + 1
                         ):

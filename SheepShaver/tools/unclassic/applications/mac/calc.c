@@ -211,7 +211,12 @@ static void pump(void) {
         int n=transfer(regs,NULL,0);
         if(n<0){stop(END_MESSAGE);return;}
         if (!n) return;
-        int result=feed(&receiver,&callerPixels[0][0],(const unsigned char *)(regs+1),n);
+        int editor=0;
+#ifdef UNCLASSIC_MANAGED
+        editor=DOCUMENT_CLIENT;
+#endif
+        int result=feed(&receiver,&callerPixels[0][0],(const unsigned char *)(regs+1),n,editor);
+        if(result==editorClosed){quit=1;return;}
         if(result<0){stop("Invalid frame");return;}
         if(result) {
             calc.revision=receiver.seq;

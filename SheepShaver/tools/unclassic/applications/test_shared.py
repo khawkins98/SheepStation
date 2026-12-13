@@ -59,17 +59,52 @@ class Pair(unittest.TestCase):
             self.stack.enter_context(s)
         return a, b
 
-    def launch(self, label, n):
+    def launch(self, label, n, **options):
         peer, mac = self.pair()
         pipe, writer = self.pair()
         serial, guest = self.pair()
         alive = SimpleNamespace(poll=lambda: None, stdout=serial, stdin=serial)
         f = self.pool.submit(
-            duo.relay, alive, alive, pipe, peer, self.cancel, label == "W", label, n
+            duo.relay,
+            alive,
+            alive,
+            pipe,
+            peer,
+            self.cancel,
+            label == "W",
+            label,
+            n,
+            **options,
         )
         mac.sendall(b"UW PING 0\nUW GET 0 0\n")
         self.assertEqual(writer.recv(64), b"UW GET 0 0\n")
         return f, writer, mac, writer
+
+    def test_managed_exit_requires_credited_frame_and_current_identity(self):
+        for pid in (42, 43, None):
+            opts = duo.documents.relay_options("M", b"LIBRARY 42 /usr/bin/mousepad")
+            job, worker, mac, _ = self.launch("M", 1, **opts)
+            if pid:
+                worker.sendall(
+                    b"UT 1 42 5 1 0\nUR 1 "
+                    + base64.b64encode(zlib.compress(bytes(589824)))
+                    + b"\n"
+                )
+                left = 8 + 772 * 8
+                while left:
+                    data = mac.recv(left)
+                    self.assertTrue(data)
+                    left -= len(data)
+                mac.sendall(b"UW ACK 1 0\n")
+                self.assertEqual(worker.recv(64), b"UW ACK 1 0\n")
+            worker.sendall(f"UE CLOSED {pid or 42}\n".encode())
+            if pid == 42:
+                self.assertEqual(mac.recv(8), bytes(4) + b"DONE")
+                mac.close()
+                job.result(2)
+            else:
+                with self.assertRaisesRegex(ValueError, "unconfirmed"):
+                    job.result(2)
 
     def test_orphan(self):
         clock = duo.MenuClock()

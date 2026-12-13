@@ -13,7 +13,8 @@ typedef struct {
 static uint32_t big32(const unsigned char *p) {
     return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];
 }
-static int feed(Receiver *r,uint32_t *display,const unsigned char *p,size_t n) {
+enum { editorClosed = 2 };
+static int feed(Receiver *r,uint32_t *display,const unsigned char *p,size_t n,int editor) {
     int changed=0;
     while(n--) {
         r->buf[r->used++]=*p++;
@@ -21,6 +22,10 @@ static int feed(Receiver *r,uint32_t *display,const unsigned char *p,size_t n) {
         r->used=0;
         uint32_t a=big32(r->buf),b=big32(r->buf+4);
         if (!r->remaining) {
+            // Revision zero cannot carry pixels. Only a managed editor
+            // can end cleanly, after at least one complete credited image.
+            if (editor && !a && b==0x444f4e45 && r->seq && !changed && !n)
+                return editorClosed;
             if (!a || a!=r->seq+1 || b>Pixels || (!b && !r->seq)) return -1;
             r->remaining=b;
             r->next=0;

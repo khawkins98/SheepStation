@@ -21,6 +21,8 @@ clang -std=c11 -fpascal-strings "${flags[@]}" mac/test_presence.c -o "$work/pres
 "$work/presence"
 clang -std=c11 "${flags[@]}" applications/mac/test_profile.c -o "$work/profile"
 "$work/profile"
+clang -std=c11 "${flags[@]}" applications/mac/test_receive.c -o "$work/receive"
+"$work/receive"
 clang -std=c11 "${flags[@]}" applications/mac/test_volume.c -o "$work/volume"
 "$work/volume"
 clang -std=c11 "${flags[@]}" applications/mac/test_store_library.c -o "$work/library"
