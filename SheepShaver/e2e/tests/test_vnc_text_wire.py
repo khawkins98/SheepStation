@@ -108,25 +108,62 @@ def test_text_exact_wire_case_and_pacing(wire_vnc, monkeypatch,
 
 
 @pytest.mark.parametrize('force_caps', [False, True])
-def test_all_ascii_uppercase_have_one_balanced_shift(wire_vnc, force_caps):
+def test_printable_ascii_uses_us_positions(wire_vnc, force_caps):
     vnc, protocol = wire_vnc
     protocol.factory.force_caps = force_caps
-    vnc.type_text('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
-    assert edges(protocol) == sum((press(key, SHIFT) for key in range(0x61, 0x7b)), [])
+    shifted = dict(zip('~!@#$%^&*()_+{}|:"<>?', "`1234567890-=[]\\;',./", strict=True))
+    text = ''.join(map(chr, range(32, 127)))
+    vnc.type_text(text)
+    expected = []
+    for ch in text:
+        base = shifted.get(ch, ch.lower())
+        expected.extend(press(ord(base), SHIFT if base != ch else None))
+    assert edges(protocol) == expected
+    assert protocol.factory.force_caps is force_caps
 
 
 @pytest.mark.parametrize('force_caps', [False, True])
-def test_punctuation_keeps_supplied_factory_policy(wire_vnc, force_caps):
+def test_pipe_aliases_and_followup_on_one_proxy(wire_vnc, force_caps):
     vnc, protocol = wire_vnc
     protocol.factory.force_caps = force_caps
-    # Review all upstream US shifted symbols, including chord separator neighbors.
-    # This freezes forwarding policy, not guest punctuation/layout correctness.
-    text = '~!@#$%^&*()_+{}|:"<>? -.0123456789'
-    vnc.type_text(text)
-    shifted = set('~!@#$%^&*()_+{}|:"<>?')
-    assert edges(protocol) == sum((press(ord(ch), SHIFT if force_caps and ch in shifted
-                                       else None) for ch in text), [])
-    assert protocol.factory.force_caps is force_caps
+    for name in ('bar', '|', 'shift-backslash', 'shift-bslash', 'shift-bar'):
+        vnc.key(name)
+    vnc.key_down('bar')
+    vnc.key_up('bar')
+    vnc.key('rshift-bar')
+    vnc.key('backslash')
+    vnc.type_text('|a')
+    assert edges(protocol) == (press(92, SHIFT) * 6 + press(92, 0xffe2) +
+                               press(92) + press(92, SHIFT) + press(97))
+
+
+@pytest.mark.parametrize('method', ['key', 'key_down', 'key_up'])
+@pytest.mark.parametrize('force_caps', [False, True])
+@pytest.mark.parametrize('bad', ['', 'shift--', 'ctrl-unknown', 'bad-a'])
+def test_invalid_key_leaves_proxy_usable(wire_vnc, method, force_caps, bad):
+    vnc, protocol = wire_vnc
+    protocol.factory.force_caps = force_caps
+    with pytest.raises(ValueError):
+        getattr(vnc, method)(bad)
+    vnc.key('a')
+    assert edges(protocol) == press(97)
+
+
+@pytest.mark.parametrize('method', ['key', 'key_down', 'key_up'])
+@pytest.mark.parametrize('name', ['A-B', 'N-1'])
+def test_force_caps_rejects_unsafe_chord_before_proxy(wire_vnc, method, name):
+    vnc, protocol = wire_vnc
+    protocol.factory.force_caps = True
+    with pytest.raises(ValueError):
+        getattr(vnc, method)(name)
+    vnc.key('a')
+    assert edges(protocol) == press(97)
+
+
+def test_raw_multi_key_chord_without_force_caps(wire_vnc):
+    vnc, protocol = wire_vnc
+    vnc.key('A-B')
+    assert edges(protocol) == [(1, 65), (1, 66), (0, 66), (0, 65)]
 
 
 @pytest.mark.parametrize('force_caps', [False, True])

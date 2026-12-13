@@ -195,22 +195,23 @@ nothing and so cannot honour the request, still refuses it too.
 ## VNC text-entry contract
 
 `Vnc.type_text` sends one client `keyPress` per character and retains the caller's
-per-character delay (including `.01` seconds). ASCII `A` through `Z` use explicit
-left-Shift/lowercase-letter chords: Shift down, letter down, letter up, Shift up.
-The shared SDL server folds uppercase RFB keysyms into lowercase key positions
-without synthesizing Shift, so sending only an uppercase keysym loses its case.
-The lowercase chord also avoids a second Shift when the supplied client factory
-has `force_caps=True`; no factory configuration is changed. Both default and
-frame-receipt factories use this contract.
+per-character delay (including `.01` seconds). For printable ASCII, the console and VNC
+adapters use the same US keyboard positions. Uppercase letters and shifted
+punctuation use explicit Shift chords. For example, `|` sends Shift down,
+Backslash down, Backslash up, Shift up. The SDL server folds uppercase keysyms
+to lowercase positions and can ignore shifted symbols. Using the base key also
+avoids a second Shift with `force_caps=True` in either VNC factory.
 
-Supported case scope is ASCII letters on a US guest keyboard layout, Caps Lock
-off, with no pre-held or foreign modifiers. Lowercase letters, space and period
-keep their ordinary key pairs. Other characters retain vncdotool's configured
-policy: in particular `force_caps` also affects its US shifted punctuation set.
-This fix does not qualify shifted punctuation, Unicode, other layouts, Caps Lock,
-or interaction with concurrent input. `Vnc.key`, `key_down`, `key_up`, and
-`type_text_with_modifier` retain their explicit key/chord/held-modifier semantics.
-Use those APIs when deliberately testing modifiers.
+This assumes a US guest layout, Caps Lock off and no held modifiers. Unicode
+and other layouts are outside this contract. For explicit input, `key`,
+`key_down` and `key_up` accept shifted punctuation by glyph or keysym name
+(such as `bar`), as well as `shift-backslash` and vncdotool's `shift-bslash`.
+Use `minus` inside chords because a hyphen separates keys. Unknown names
+raise `ValueError` locally so the same connection remains usable. With
+`force_caps=True`, this also applies to multi-key inputs such as `A-B` and
+`N-1` that vncdotool tries to format as a single uppercase character.
+Single uppercase keys and `type_text_with_modifier` retain their raw client
+semantics.
 
 Offline controls in `tests/test_vnc_text_wire.py` execute the production wrapper,
 `api.connect`, synchronous proxy, actual factories/client and inherited RFB packet

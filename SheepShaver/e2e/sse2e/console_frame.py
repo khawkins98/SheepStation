@@ -160,29 +160,36 @@ _UNSHIFTED_CHAR_KEYCODES: dict[str, int] = {
     "\t": 0x30,
 }
 
+# Keep layout knowledge independent of Mac keycodes and vncdotool chord syntax.
+# Each shifted glyph names its physical base key and X11 keysym spelling.
+SHIFTED_PUNCTUATION = {
+    "~": ("`", "asciitilde"),
+    "!": ("1", "exclam"),
+    "@": ("2", "at"),
+    "#": ("3", "numbersign"),
+    "$": ("4", "dollar"),
+    "%": ("5", "percent"),
+    "^": ("6", "asciicircum"),
+    "&": ("7", "ampersand"),
+    "*": ("8", "asterisk"),
+    "(": ("9", "parenleft"),
+    ")": ("0", "parenright"),
+    "_": ("-", "underscore"),
+    "+": ("=", "plus"),
+    "{": ("[", "braceleft"),
+    "}": ("]", "braceright"),
+    "|": ("\\", "bar"),
+    ":": (";", "colon"),
+    '"': ("'", "quotedbl"),
+    "<": (",", "less"),
+    ">": (".", "greater"),
+    "?": ("/", "question"),
+}
+
 _SHIFTED_CHAR_KEYCODES: dict[str, int] = {
     **{ch.upper(): code for ch, code in _UNSHIFTED_CHAR_KEYCODES.items() if "a" <= ch <= "z"},
-    "!": 0x12,
-    "@": 0x13,
-    "#": 0x14,
-    "$": 0x15,
-    "%": 0x17,
-    "^": 0x16,
-    "&": 0x1A,
-    "*": 0x1C,
-    "(": 0x19,
-    ")": 0x1D,
-    "~": 0x32,
-    "_": 0x1B,
-    "+": 0x18,
-    "{": 0x21,
-    "}": 0x1E,
-    "|": 0x2A,
-    ":": 0x29,
-    '"': 0x27,
-    "<": 0x2B,
-    ">": 0x2F,
-    "?": 0x2C,
+    **{glyph: _UNSHIFTED_CHAR_KEYCODES[base]
+       for glyph, (base, _) in SHIFTED_PUNCTUATION.items()},
 }
 
 _NAMED_KEYCODES: dict[str, int] = {
@@ -293,27 +300,8 @@ _NAMED_KEYCODES: dict[str, int] = {
 }
 
 _SHIFTED_NAMED_KEYCODES: dict[str, int] = {
-    "asciitilde": 0x32,
-    "exclam": 0x12,
-    "at": 0x13,
-    "numbersign": 0x14,
-    "dollar": 0x15,
-    "percent": 0x17,
-    "asciicircum": 0x16,
-    "ampersand": 0x1A,
-    "asterisk": 0x1C,
-    "parenleft": 0x19,
-    "parenright": 0x1D,
-    "underscore": 0x1B,
-    "plus": 0x18,
-    "braceleft": 0x21,
-    "braceright": 0x1E,
-    "bar": 0x2A,
-    "colon": 0x29,
-    "quotedbl": 0x27,
-    "less": 0x2B,
-    "greater": 0x2F,
-    "question": 0x2C,
+    name: _UNSHIFTED_CHAR_KEYCODES[base]
+    for base, name in SHIFTED_PUNCTUATION.values()
 }
 
 
