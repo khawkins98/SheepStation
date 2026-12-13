@@ -212,7 +212,20 @@ def relay(
                             peer.settimeout(1)
                             peer.sendall(bytes(4) + b"DONE")
                             print("CLOSED", slot, attempt, telemetry.pid, flush=True)
-                            select.select([peer], [], [], 1)
+                            # Readability may just be a late key or ping.
+                            # Only EOF confirms detach. The normal menu
+                            # allowance applies without extending on input.
+                            sent = time.monotonic()
+                            while (
+                                not cancel.signum
+                                and mac.poll() is None
+                                and linux.poll() is None
+                                and not menu.expired(sent, time.monotonic())
+                            ):
+                                if select.select([peer], [], [], 0.2)[
+                                    0
+                                ] and not peer.recv(4096):
+                                    break
                             return
                         if telemetry is not None and telemetry(
                             record, frames.revision + 1

@@ -99,6 +99,11 @@ class Pair(unittest.TestCase):
                 self.assertEqual(worker.recv(64), b"UW ACK 1 0\n")
             worker.sendall(f"UE CLOSED {pid or 42}\n".encode())
             if pid == 42:
+                self.assertTrue(select.select([mac], [], [], 1)[0])
+                mac.sendall(b"UW PING 0\n")
+                with self.assertRaises(TimeoutError):
+                    job.result(0.1)
+                mac.sendall(b"UW KEY a 0\n")
                 self.assertEqual(mac.recv(8), bytes(4) + b"DONE")
                 mac.close()
                 job.result(2)
