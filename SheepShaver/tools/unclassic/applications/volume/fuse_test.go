@@ -278,3 +278,28 @@ func TestCreateAndTruncateGuards(t *testing.T) {
 		t.Fatal(mutations)
 	}
 }
+
+func TestSync(t *testing.T) {
+	for _, op := range []uint32{20, 30} {
+		for _, status := range []int{0, denied, ioError} {
+			called := 0
+			s := newServer(func(q request) (result, int) {
+				called++
+				if q.op != 'F' || q.path != "" || len(q.encode()) != 12 {
+					t.Fatal(q)
+				}
+				return result{}, status
+			})
+			if _, e := s.operation(op, 1, make([]byte, 16)); e != status || called != 1 {
+				t.Fatal(op, e, called)
+			}
+		}
+	}
+	q := request{op: 'F'}
+	if _, e := q.decode([]byte{0, directory, 0, 0, 0, 0, 0, 0}); e != 0 {
+		t.Fatal(e)
+	}
+	if _, e := q.decode([]byte{0, file, 0, 0, 0, 0, 0, 0}); e != ioError {
+		t.Fatal(e)
+	}
+}

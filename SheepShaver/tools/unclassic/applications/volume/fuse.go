@@ -249,8 +249,14 @@ func (s *server) operation(op uint32, id uint64, b []byte) ([]byte, int) {
 		return out, 0
 	case 18, 25, 29: // RELEASE, FLUSH, RELEASEDIR. W closes before reply.
 		return nil, 0
-	case 20, 30: // No durable storage promise in this pilot.
-		return nil, ioError
+	case 20, 30: // FSYNC, FSYNCDIR
+		// Every write closes its data fork before reply. Ask the Mac to
+		// flush that volume and propagate errors, including lost consent.
+		if len(b) != 16 {
+			return nil, invalid
+		}
+		_, e := s.call(request{op: 'F'})
+		return nil, e
 	}
 	return nil, notImplemented
 }

@@ -170,3 +170,13 @@ class Sessions(unittest.TestCase):
                 disk.symlink_to(source)
                 with self.assertRaises(ValueError):
                     workspace.system_copy(root, source)
+
+    def test_workspace_crash_marker(self):
+        import workspace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with workspace.in_use(root):
+                with self.assertRaises(SystemExit), workspace.in_use(root):
+                    self.fail("overlapping workspaces")
+            self.assertFalse((root / "workspace.in-use").exists())

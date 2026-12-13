@@ -167,6 +167,12 @@ static int dataFork(const Request *r, Entry *entry, const uint8_t *data,
 static int operate(const Request *r, const uint8_t *path, Entry *entry,
                    uint8_t *out, size_t *length)
 {
+    if (r->op == 'F') {
+        // respond() just rechecked the selected drive. FlushVol covers
+        // Classic buffers only, with no promise of host power-loss safety.
+        *entry = (Entry){ .kind = vFolder };
+        return fileError(FlushVol(NULL, volumes[selected].ref));
+    }
     int err = resolve(r, path, entry);
     if (err || r->op == 'S' || r->op == 'C') return err;
     if (r->op != 'L')
@@ -294,7 +300,7 @@ static void draw(void)
     MoveTo(18, 178);
     LineTo(510, 178);
     text(18, 202, "Linux apps and Terminal can read and change files on the whole disk.");
-    text(18, 220, "Use test files. Workspace keeps startup disk changes. Gallery resets.");
+    text(18, 220, "Only Workspace keeps startup disk changes. Gallery resets.");
     TextSize(10);
     text(18, 252, status);
     DrawControls(window);

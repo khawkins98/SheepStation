@@ -29,6 +29,9 @@ static size_t requestSize(const uint8_t *p, Request *r)
     r->length = word32(p + 8);
     if (p[1] || r->path > vPath || r->length > vChunk) return 0;
     switch (r->op) {
+    case 'F':
+        if (r->path || r->offset || r->length) return 0;
+        break;
     case 'S': case 'C': case 'Z':
         if (r->offset || r->length) return 0;
         break;

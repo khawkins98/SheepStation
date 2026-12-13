@@ -134,7 +134,7 @@ def main():
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--site", nargs=2)
     parser.add_argument("--vnc", action="store_true")
-    parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--timeout", type=int)
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("install", "remove"):
         actions.add_parser(action).add_argument("names", nargs="+", choices=APPS)
@@ -148,6 +148,10 @@ def main():
     for action in ("list", "discover", "cancel-trial", "cache-abiword", *launches):
         actions.add_parser(action)
     args = parser.parse_args()
+    # Killing an interactive workspace at the demonstration time limit
+    # risks leaving a persistent HFS volume mid-write.
+    if args.timeout is None:
+        args.timeout = 0 if args.action == "workspace" and not args.vnc else 900
     if args.action in ("install", "prepare", "cache", "cache-abiword", *launches):
         if not args.boot or not args.live or not args.build:
             parser.error("--boot, --live and --build required")
@@ -211,6 +215,11 @@ def main():
                 if args.action in ("library", "workspace"):
                     import trials
 
+                    if args.action == "workspace":
+                        from workspace import in_use
+
+                        with in_use(root):
+                            return trials.launch(args, root, digest, cancel)
                     return trials.launch(args, root, digest, cancel)
                 return shared.launch(args, cancel, args.center.slots)
             return shared.launch(

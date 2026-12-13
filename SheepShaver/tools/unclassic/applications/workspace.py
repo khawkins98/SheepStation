@@ -1,5 +1,6 @@
 """Private persistent Mac boot copy. Caller holds the package library exclusively."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import stat
@@ -33,3 +34,23 @@ def system_copy(root: Path, source: Path) -> Path:
     ):
         raise ValueError("invalid private workspace disk")
     return disk
+
+
+@contextmanager
+def in_use(root):
+    # The catalog flock dies with this process. A hard-killed supervisor
+    # may leave a separately launched Mac writing the same disk. Fail
+    # closed until the owner has checked for that guest.
+    marker = root / "workspace.in-use"
+    try:
+        stream = marker.open("x")
+    except FileExistsError:
+        raise SystemExit(
+            "Previous workspace may still be running. See workspace recovery in docs/dev/UNCLASSIC.md."
+        ) from None
+    with stream:
+        stream.write(str(os.getpid()) + "\n")
+    try:
+        yield
+    finally:
+        marker.unlink()
