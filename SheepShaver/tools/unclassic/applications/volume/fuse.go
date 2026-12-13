@@ -4,9 +4,9 @@
 package main
 
 import (
-	"bytes"
 	"encoding/binary"
 	"math"
+	"strings"
 )
 
 var le = binary.LittleEndian
@@ -25,15 +25,21 @@ func newServer(call func(request) (result, int)) *server {
 	return &server{[]string{"", ""}, map[string]uint64{"": 1}, call}
 }
 
+// The wire admits printable ASCII only. HFS treats case variants of
+// each path component as the same name. Tools such as cp use st_ino
+// to detect self-copies before truncating a destination. Fold the full
+// lookup key while preserving the original spelling sent to Classic.
+func pathKey(path string) string { return strings.ToLower(path) }
+
 func (s *server) intern(path string) uint64 {
-	if n := s.nodes[path]; n != 0 {
+	if n := s.nodes[pathKey(path)]; n != 0 {
 		return n
 	}
 	if len(s.paths) >= maxNodes {
 		return 0
 	}
 	id := uint64(len(s.paths))
-	s.nodes[path] = id
+	s.nodes[pathKey(path)] = id
 	s.paths = append(s.paths, path)
 	return id
 }
@@ -48,7 +54,7 @@ func (s *server) lookup(parent string, name []byte, create bool) ([]byte, int) {
 	}
 	op := byte('S')
 	if create {
-		if len(s.paths) >= maxNodes && s.nodes[path] == 0 {
+		if len(s.paths) >= maxNodes && s.nodes[pathKey(path)] == 0 {
 			return nil, noSpace
 		}
 		op = 'C'
@@ -118,10 +124,10 @@ func (s *server) list(id uint64, path string, off uint64, size uint32) ([]byte, 
 			item = dirent(id, 1, ".", true)
 		case 1:
 			parent := ""
-			if i := bytes.LastIndexByte([]byte(path), '/'); i >= 0 {
+			if i := strings.LastIndexByte(path, '/'); i >= 0 {
 				parent = path[:i]
 			}
-			item = dirent(s.nodes[parent], 2, "..", true)
+			item = dirent(s.nodes[pathKey(parent)], 2, "..", true)
 		default:
 			r, e := s.call(request{op: 'L', path: path, offset: uint32(off - 1)})
 			if e == endDirectory {
@@ -139,7 +145,7 @@ func (s *server) list(id uint64, path string, off uint64, size uint32) ([]byte, 
 				continue
 			}
 			// Directory scans must not consume the bounded lookup table.
-			ino := s.nodes[joined]
+			ino := s.nodes[pathKey(joined)]
 			if ino == 0 {
 				ino = math.MaxUint64
 			}
@@ -185,7 +191,13 @@ func (s *server) operation(op uint32, id uint64, b []byte) ([]byte, int) {
 		if op == 4 {
 			// Without FUSE_ATOMIC_O_TRUNC Linux uses SETATTR. Accept
 			// only a zero size plus incidental handle and time flags.
-			const size, incidental = 1 << 3, 0xff0
+			const (
+				size        = 1 << 3
+				times       = 1<<4 | 1<<5 | 1<<7 | 1<<8 | 1<<10
+				handle      = 1<<6 | 1<<9 // FH and LOCKOWNER
+				killSuidGid = 1 << 11     // synthetic modes already have neither
+				incidental  = times | handle | killSuidGid
+			)
 			if len(b) < 88 || le.Uint32(b)&^uint32(incidental) != size || le.Uint64(b[16:]) != 0 || path == "" {
 				return nil, denied
 			}

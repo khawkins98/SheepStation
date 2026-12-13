@@ -194,3 +194,87 @@ func TestIdleRevoke(t *testing.T) {
 		t.Fatal("mount survived revoke")
 	}
 }
+
+func TestCaseInsensitiveIdentity(t *testing.T) {
+	s := newServer(func(q request) (result, int) {
+		switch q.op {
+		case 'L':
+			if q.offset == 1 {
+				return result{kind: file, data: []byte("TeSt")}, 0
+			}
+			return result{}, endDirectory
+		case 'S':
+			if !strings.Contains(q.path, "/") {
+				return result{kind: directory}, 0
+			}
+			return result{kind: file}, 0
+		case 'R':
+			if q.path != "Docs/Test" {
+				t.Fatal("lost original case", q.path)
+			}
+			return result{kind: file}, 0
+		}
+		t.Fatal("unexpected mutation", q)
+		return result{}, ioError
+	})
+	for _, pair := range [][2]string{{"Docs", "Test"}, {"DOCS", "test"}, {"docs", "TEST"}} {
+		folder, e := s.lookup("", append([]byte(pair[0]), 0), false)
+		if e != 0 || le.Uint64(folder) != 2 {
+			t.Fatal(folder, e)
+		}
+		f, e := s.lookup(pair[0], append([]byte(pair[1]), 0), false)
+		if e != 0 || le.Uint64(f) != 3 || le.Uint64(f[40:]) != 3 {
+			t.Fatal(f, e)
+		}
+	}
+	listing, e := s.list(2, "docs", 2, 4096)
+	if e != 0 || le.Uint64(listing) != 3 || string(listing[24:28]) != "TeSt" {
+		t.Fatal(listing, e)
+	}
+	subdir := s.intern("Docs/Subdir")
+	listing, e = s.list(subdir, "DOCS/subdir", 1, 32)
+	if e != 0 || le.Uint64(listing) != 2 {
+		t.Fatal(listing, e)
+	}
+	if _, e = s.operation(15, 3, make([]byte, 40)); e != 0 {
+		t.Fatal(e)
+	}
+}
+
+func TestCreateAndTruncateGuards(t *testing.T) {
+	mutations := 0
+	s := newServer(func(q request) (result, int) {
+		if q.op != 'Z' || q.path != "temp" {
+			t.Fatal(q)
+		}
+		mutations++
+		return result{kind: file}, 0
+	})
+	id := s.intern("temp")
+	for _, mode := range []uint32{0644, 0040755, 0120777, 0060666} {
+		b := make([]byte, 16)
+		le.PutUint32(b[4:], mode)
+		if _, e := s.operation(35, 1, append(b, []byte("bad\x00")...)); e != denied {
+			t.Fatal(mode, e)
+		}
+	}
+	for _, flags := range []uint32{8, 8 | 1<<9, 8 | 1<<5 | 1<<8 | 1<<10, 8 | 1<<6 | 1<<9 | 1<<11} {
+		b := make([]byte, 88)
+		le.PutUint32(b, flags)
+		if _, e := s.operation(4, id, b); e != 0 {
+			t.Fatal(flags, e)
+		}
+		le.PutUint64(b[16:], 1)
+		if _, e := s.operation(4, id, b); e != denied {
+			t.Fatal("nonzero size accepted")
+		}
+		le.PutUint64(b[16:], 0)
+		le.PutUint32(b, flags|1)
+		if _, e := s.operation(4, id, b); e != denied {
+			t.Fatal("mode accepted")
+		}
+	}
+	if mutations != 4 {
+		t.Fatal(mutations)
+	}
+}
