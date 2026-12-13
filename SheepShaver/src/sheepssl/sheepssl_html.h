@@ -132,7 +132,7 @@
 //     handling (both browsers show it literally);
 //   - an RCDATA or RAWTEXT element still open at EOF is closed in the
 //     output, so the banner appended at the end cannot land inside it;
-//   - <style> and style= are otherwise untouched (CSS reduction is M2);
+//   - <style> and ASCII style= without & use css_reduce (sheepssl_css.h).
 //     <pre> and <textarea> whitespace is kept exactly.
 #pragma once
 #include <cstddef>

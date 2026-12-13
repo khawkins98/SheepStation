@@ -591,7 +591,19 @@ static void test_raw_text()
           "<textarea>x&lt;/div&gt;&lt;script&gt;y&lt;/script&gt;\n  z</textarea>");
     CHECK(nb("<pre>  a\n\tb &lt; \xE2\x80\x94</pre>") == "<pre>  a\n\tb &lt; --</pre>");
     CHECK(nb("<xmp><b>&amp;</b></xmp>") == "<xmp><b>&amp;</b></xmp>");
-    // <style> keeps its CSS but escapes non-ASCII as CSS escapes, not entities
+    CHECK(nb("<style>p{display:grid;color:red}</style>") == "<style>p{color:red}</style>");
+    CHECK(nb("<p style='display:flex;color:red'>x") == "<p style=\"color:red\">x");
+    CHECK(nb("<img src=a.png style='display:grid;width:20px'>") ==
+          "<img src=\"a.png\" style=\"width:20px\">");
+    CHECK(nb("<p style='display:flex;font-family:&quot;A;B&quot;'>") ==
+          "<p style=\"display:flex;font-family:&quot;A;B&quot;\">");
+    // Two landing-page mutations reached by GCC's argument order in
+    // test_fuzz. Exercise both regardless of the compiler's evaluation order.
+    for (const std::string value : {"90deg\x80 #fff, #eef", "90deg, #fff, #\x80" "eef"}) {
+        const std::string page = "<p style='background: linear-gradient(" + value + ")'>x";
+        CHECK(nb(page, "utf-8") == "<p style=\"\">x");
+    }
+    // Embedded sheets use CSS escapes for non-ASCII text.
     CHECK(nb("<style>.a::after{content:\"\xE2\x86\x92\"}</style>") == "<style>.a::after{content:\"\\002192\"}</style>");
     CHECK(nb("<style>.a::after{content:\"\x93\"}</style>", "windows-1252") ==
           "<style>.a::after{content:\"\\00201C\"}</style>");
@@ -745,11 +757,11 @@ static void test_fixtures(const std::string &dir)
           "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\">"},
          {"charset=\"utf-8\"", "&rsquo;", "&mdash;", "&#8220;", "&apos;"}},
         {"landing-flexgrid.html", "",
-         {".hero { display: flex; gap: 2rem;", "content: \"\\002192\";", "\"\\0030D2\\0030E9", "Notes that sync everywhere",
-          "style=\"background: linear-gradient(90deg, #fff, #eef)\"", "Screenshot of the Quillwork editor",
+         {"content: \"\\002192\";", "\"\\0030D2\\0030E9", "Notes that sync everywhere",
+          "Screenshot of the Quillwork editor",
           "<h3>Offline first</h3>", "Lock icon<h3>Encrypted</h3>", "New<h3>Shared folders</h3>",
           "<div class=\"pricing\" hidden>", "<a class=\"cta\" href=\"/signup\">Start free</a>"},
-         {"hero.webp", "qw-badge", "import(", "prefetch", "M12 2L2"}},
+         {"display: flex", "display: grid", "--accent", "linear-gradient", "hero.webp", "qw-badge", "import(", "prefetch", "M12 2L2"}},
         {"wiki-article.html", "",
          {"<b>Brindlemoor Lighthouse</b> is a disused lighthouse",
           "src=\"//upload.example.org/thumb/a/ab/Brindlemoor_light.jpg/250px-Brindlemoor_light.jpg\"",

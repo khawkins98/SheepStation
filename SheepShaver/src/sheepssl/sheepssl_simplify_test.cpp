@@ -333,6 +333,38 @@ static void test_transform()
 
 // ---------------------------------------------------------- switches are independent
 
+static void test_sheet_reduction()
+{
+    const std::string headers = "Content-Type: text/css\r\nETag: v1\r\nLast-Modified: yesterday\r\n"
+                                "Cache-Control: private, no-store\r\n";
+    const std::string sheet = response(headers, "p{display:grid;color:red}");
+    auto fetch = [](bool css, bool simplify, const std::string &wire, const std::string &path = "/theme") {
+        ResponseStream rs(bridge_transforms(css, simplify), "ok.localhost", 443);
+        rs.request("GET " + path + " HTTP/1.1\r\n\r\n");
+        return respond(rs, wire);
+    };
+    CHECK(fetch(true, false, sheet).out == sheet);
+    CHECK(fetch(false, true, sheet).out == sheet);
+    CHECK(fetch(true, true, sheet, "/theme?sheepstation-original=1").out == sheet);
+    const Run r = fetch(true, true, sheet);
+    const std::string h = head_of(r.out);
+    CHECK(r.out.substr(h.size()) == "p{color:red}");
+    CHECK(has(h, "Content-Length: 12\r\n"));
+    CHECK(has(h, "Cache-Control: no-cache, private, no-store\r\n"));
+    CHECK(has(h, "Expires: ") && !has(h, "ETag:") && !has(h, "Last-Modified:"));
+    CHECK(r.events.size() == 1 && has(r.events.front(), "reduced=1"));
+
+    const std::string mixed = response(headers, "p{display:flex;font-family:'\xC3\xA9'}");
+    CHECK(has(fetch(true, true, mixed).out, "p{font-family:'\\0000E9'}"));
+    const std::string malformed = response(headers, "p{display:flex;font-family:'\xC3\xA9'");
+    CHECK(fetch(true, true, malformed).out == fetch(true, false, malformed).out);
+    CHECK(has(fetch(true, true, malformed).out, "\\0000E9"));
+    for (const auto &wire : {response(headers, "p{color:red}"), response(headers, "p{display:flex"),
+                             response("Content-Type: text/css; charset=utf-16\r\n", "p{display:flex}"),
+                             response(headers + "Content-Encoding: gzip\r\n", "p{display:flex}")})
+        CHECK(fetch(true, true, wire).out == wire);
+}
+
 static void test_independence()
 {
     CHECK(bridge_transforms(false, false).empty());
@@ -351,7 +383,7 @@ static void test_independence()
     {
         const auto t = bridge_transforms(true, true);
         const size_t img = images_convertible() ? 1 : 0;
-        CHECK(t.size() == 2 + img && t[0] == &css_escape_transform() && t[1] == &html_simplify_transform());
+        CHECK(t.size() == 2 + img && t[0] != &css_escape_transform() && t[1] == &html_simplify_transform());
         CHECK(!img || t.back() == &image_convert_transform());
     }
     const std::string css = "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 21\r\n\r\n"
@@ -450,6 +482,7 @@ int main()
     test_request_head();
     test_cache_control();
     test_transform();
+    test_sheet_reduction();
     test_independence();
     test_off_control();
     if (g_fail) {

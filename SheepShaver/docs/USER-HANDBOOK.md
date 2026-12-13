@@ -461,6 +461,8 @@ understand. While SheepSSL is on, SheepStation **simplifies** secure (`https://`
 their way to the Mac, so they can show something readable:
 
 - scripts are removed;
+- SheepStation keeps common styles such as fonts, colours and borders and drops newer
+  layout rules such as flex and grid. Columns may stack and spacing may change.
 - newer layout tags become plain ones, and each image is given a version the browser can load
   where the page offers one; pictures in the newer WebP and AVIF formats are converted to JPEG
   (or PNG where they have see-through parts) and shrunk to at most 800 pixels wide. Only drawings
@@ -473,7 +475,7 @@ their way to the Mac, so they can show something readable:
 
 Each simplified page starts with a grey line: **Simplified by SheepStation · View original**.
 Click **View original** to load that one page exactly as the site sent it (the next page you open
-is simplified again).
+is simplified again). Separately loaded stylesheets still follow the Mac’s setting.
 
 It's on by default. To turn it off for a Mac, shut it down, open **Mac Settings → Networking**,
 and set **Simplify modern web pages** (just under SheepSSL) to **Off**; it takes effect the next
