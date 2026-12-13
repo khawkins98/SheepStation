@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"syscall"
+	"time"
 )
 
 const maxLaunches = 12
@@ -77,4 +78,25 @@ func output(w io.Writer, r io.Reader) bool {
 			return n == 1 && writeErr == nil && (err == io.EOF || errors.Is(err, syscall.EIO))
 		}
 	}
+}
+
+// A completed virtio write can still be buffered behind a Classic menu.
+// The host sends input EOF after consuming output EOF, or immediately on
+// explicit Quit when it starts discarding output. Allow the same 120s menu
+// and 45s ordinary grace as MenuClock, then bound cleanup independently.
+func joinPumps(hangup, drained, written <-chan struct{}, after func(time.Duration) <-chan time.Time) bool {
+	select {
+	case <-hangup:
+	case <-after(165 * time.Second):
+		return false
+	}
+	timeout := after(5 * time.Second)
+	for _, done := range []<-chan struct{}{drained, written} {
+		select {
+		case <-done:
+		case <-timeout:
+			return false
+		}
+	}
+	return true
 }

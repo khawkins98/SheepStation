@@ -6,6 +6,7 @@ import (
 	"io"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 func TestStart(t *testing.T) {
@@ -124,5 +125,71 @@ func TestNoBarrierOnIncompleteCleanup(t *testing.T) {
 	}{bytes.NewBufferString("GO 1\nGO 2\n"), &out}, func() bool { return false })
 	if out.Len() != 0 {
 		t.Fatal("sent a barrier after unsuccessful cleanup")
+	}
+}
+
+func TestIndependentDrainAndCleanup(t *testing.T) {
+	// Model buffered output: the Linux writer finished a large burst, but
+	// Classic won't read the last frame until menu tracking finishes.
+	var wire bytes.Buffer
+	if !output(&wire, bytes.NewReader(make([]byte, 256<<10))) {
+		t.Fatal("incomplete output")
+	}
+	drained := make(chan struct{})
+	close(drained)
+	hangup, written := make(chan struct{}), make(chan struct{})
+	calls := 0
+	after := func(d time.Duration) <-chan time.Time {
+		calls++
+		switch calls {
+		case 1:
+			if d != 165*time.Second {
+				t.Fatal("missing menu grace")
+			}
+			// The host can return its zero only after draining all frames.
+			for {
+				size, err := wire.ReadByte()
+				if err != nil {
+					t.Fatal("missing output EOF")
+				}
+				if size == 0 {
+					break
+				}
+				if _, err := io.CopyN(io.Discard, &wire, int64(size)); err != nil {
+					t.Fatal("truncated output record")
+				}
+			}
+			close(hangup)
+		case 2:
+			if d != 5*time.Second || wire.Len() != 0 {
+				t.Fatal("cleanup began before host acknowledgement")
+			}
+			close(written)
+		default:
+			t.Fatal("each pump must not extend cleanup")
+		}
+		return nil
+	}
+	if !joinPumps(hangup, drained, written, after) || calls != 2 {
+		t.Fatal("failed clean retirement")
+	}
+}
+
+func TestMissingPumpBarrier(t *testing.T) {
+	done := make(chan struct{})
+	close(done)
+	expired := make(chan time.Time)
+	close(expired)
+	if joinPumps(nil, done, done, func(time.Duration) <-chan time.Time { return expired }) {
+		t.Fatal("missing host EOF")
+	}
+	after := func(d time.Duration) <-chan time.Time {
+		if d == 5*time.Second {
+			return expired
+		}
+		return nil
+	}
+	if joinPumps(done, nil, done, after) || joinPumps(done, done, nil, after) {
+		t.Fatal("joined a stalled pump")
 	}
 }

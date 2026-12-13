@@ -177,21 +177,16 @@ func run(port *os.File, home string) bool {
 	// A second generation must never share a reader, writer or child
 	// with this one. Missing EOF, partial sends and lingering jobs all
 	// retire the supervisor without an END marker.
-	timeout := time.After(5 * time.Second)
-	select {
-	case <-drained:
-	case <-timeout:
+	if home == "" {
+		// Preserve the one-shot helper's original best-effort drain.
+		select {
+		case <-drained:
+		case <-time.After(time.Second):
+		}
 		return false
 	}
-	if home == "" {
+	if !joinPumps(hangup, drained, written, time.After) {
 		return false
-	} // legacy one-shot session
-	for _, done := range []chan struct{}{hangup, written} {
-		select {
-		case <-done:
-		case <-timeout:
-			return false
-		}
 	}
 	return reaped && inputOK && outputOK && cmd.ProcessState != nil && (detached || cmd.ProcessState.Exited())
 }
