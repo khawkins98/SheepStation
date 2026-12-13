@@ -3,6 +3,7 @@
 Run with Python 3.11+ on Apple silicon. Supply the same --boot and --live as
 ../run.py, plus --out NEW_REPO_TAR. The Mac only downloads signed metadata
 and packages. Alpine resolves, verifies and installs entirely in guest RAM.
+Choose --browser for the stock Firefox package in place of Galculator.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -23,12 +24,21 @@ import run
 
 MIRROR = "https://dl-cdn.alpinelinux.org/alpine/v3.25/"
 INDEXES = ("main/aarch64/APKINDEX.tar.gz", "community/aarch64/APKINDEX.tar.gz")
-PACKAGES = "sway grim wtype wlrctl galculator font-dejavu xkeyboard-config dbus seatd libinput jq"
+PACKAGES = "sway grim wtype wlrctl {app} font-dejavu xkeyboard-config dbus seatd libinput jq"
 APK = "apk --no-network --repositories-file /dev/null -X /repo/main -X /repo/community --no-progress"
 UNPACK = "mkdir /repo && tar -C /repo -xf /dev/vdb"
-INSTALL = f"{UNPACK} && {APK} add {PACKAGES}"
-RESOLVE = f"{UNPACK} && {APK} add --simulate {PACKAGES}"
 MIB = 1 << 20
+
+
+def commands(browser):
+    # Only these two host-selected application profiles can reach the shell.
+    app = "firefox" if browser else "galculator"
+    packages = PACKAGES.format(app=app)
+    resolve = f"{UNPACK} && {APK} add --simulate {packages}"
+    install = f"{UNPACK} && {APK} add {packages}"
+    verify = (f"{install} && apk verify /repo/*/aarch64/*.apk && "
+              f"which sway swaymsg wtype wlrctl grim {app} jq dbus-run-session")
+    return resolve, install, verify
 
 
 def fetch(root, name, limit):
@@ -94,7 +104,7 @@ def session(args, disk, command, cancel):
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-apk-") as tmp:
         folder = Path(tmp)
         cmd = run.linux_args(args.boot, folder, True, args.live)
-        cmd[cmd.index("-m") + 1] = "2048M"
+        cmd[cmd.index("-m") + 1] = "4096M" if args.browser else "2048M"
         link = folder / "repo.tar"
         link.symlink_to(disk.resolve(strict=True))
         cmd += ["-drive", f"file={link},format=raw,if=none,id=repo,readonly=on",
@@ -136,7 +146,8 @@ def stage(args, root, cancel):
         fetch(root, index, 8 * MIB)
     indexes = root / "index.tar"
     archive(root, INDEXES, indexes)
-    plan = select_packages(root, session(args, indexes, RESOLVE, cancel))
+    resolve, install, verify = commands(args.browser)
+    plan = select_packages(root, session(args, indexes, resolve, cancel))
     print(f"Fetching {len(plan)} signed Alpine packages", flush=True)
 
     def download(name):
@@ -150,8 +161,6 @@ def stage(args, root, cancel):
         list(pool.map(download, plan))
     candidate = root / "repo.tar"
     archive(root, [*INDEXES, *plan], candidate)
-    verify = (f"{INSTALL} && apk verify /repo/*/aarch64/*.apk && "
-              "which sway swaymsg wtype wlrctl grim galculator jq dbus-run-session")
     reply = session(args, candidate, verify, cancel)
     verified = re.findall(rb"^/repo/(\S+\.apk): OK$", reply, re.MULTILINE)
     if sorted(verified) != sorted(name.encode("ascii") for name in plan):
@@ -163,7 +172,7 @@ def stage(args, root, cancel):
     candidate.chmod(0o400)
     os.link(candidate, args.out)  # Atomic publication, never overwrite another run.
     print(f"{digest}  {args.out}")
-    print(f"Guest install command\n{INSTALL}")
+    print(f"Guest install command\n{install}")
 
 
 def main():
@@ -171,6 +180,7 @@ def main():
     parser.add_argument("--boot", type=Path, required=True)
     parser.add_argument("--live", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--browser", action="store_true", help="Stage Firefox instead of Galculator")
     args = parser.parse_args()
     if args.out.exists() or args.out.is_symlink():
         parser.error("Choose an unused output path")

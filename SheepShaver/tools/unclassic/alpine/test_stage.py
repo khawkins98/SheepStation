@@ -2,6 +2,7 @@
 import gzip
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +19,28 @@ class StageTest(unittest.TestCase):
             path.parent.mkdir(parents=True)
             data = f"\nP:{name}\nV:1-r1\nA:aarch64\nS:48\n"
             path.write_bytes(gzip.compress(data.encode()))
+
+    def test_wayland_profiles(self):
+        for browser, app, other in ((False, "galculator", "firefox"),
+                                    (True, "firefox", "galculator")):
+            resolve, install, verify = stage.commands(browser)
+            self.assertEqual(resolve.replace(" --simulate", ""), install)
+            self.assertIn("apk --no-network", install)
+            self.assertIn(f"sway grim wtype wlrctl {app} font-dejavu xkeyboard-config", install)
+            self.assertTrue(verify.startswith(install + " && apk verify "))
+            self.assertIn(app, verify.partition("which ")[2].split())
+            self.assertNotIn(other, verify)
+
+    def test_browser_memory_is_opt_in(self):
+        for browser, memory in ((False, "2048M"), (True, "4096M")):
+            args = SimpleNamespace(boot=None, live=None, browser=browser)
+            with patch.object(stage.run, "linux_args", return_value=["-m", "512M"]), \
+                    patch.object(stage.sp, "Popen", side_effect=OSError) as launch:
+                with self.assertRaises(OSError):
+                    stage.session(args, self.root / stage.INDEXES[0], "", stage.run.Cancellation())
+            cmd = launch.call_args.args[0]
+            self.assertEqual(cmd[cmd.index("-m") + 1], memory)
+            self.assertIn("readonly=on", cmd[cmd.index("-drive") + 1])
 
     def test_signed_name_selection(self):
         transaction = b"( 1/2) Installing app (1-r1)\n( 2/2) Installing lib (1-r1)\n"
