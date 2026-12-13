@@ -17,8 +17,10 @@ if [ -f /tmp/profile ]; then
         *) exit 1 ;;
     esac
 fi
+set -- "$app"
+if [ "$app" = ristretto ]; then set -- "$app" tumbler; fi
 apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add \
-    sway grim dbus "$app" font-dejavu xkeyboard-config
+    sway grim dbus "$@" font-dejavu xkeyboard-config
 if [ -f /tmp/profile ]; then
     apk --no-network --repositories-file /dev/null verify /repo/community/aarch64/"$app"-[0-9]*.apk
     binary=/usr/bin/$app

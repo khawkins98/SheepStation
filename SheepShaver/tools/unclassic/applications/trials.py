@@ -22,6 +22,10 @@ def commands(name):
     if name not in PROFILES or not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
         raise ValueError("unsupported application")
     packages = "sway grim dbus font-dejavu xkeyboard-config " + name
+    # Ristretto opens its main window without a thumbnailer, but a first
+    # image then blocks behind an XFCE service warning.
+    if name == "ristretto":
+        packages += " tumbler"
     start = f"{stage.UNPACK} && {stage.APK} add"
     binary = executable(name)
     return (

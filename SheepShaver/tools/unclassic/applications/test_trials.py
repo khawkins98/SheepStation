@@ -55,6 +55,12 @@ class Trials(unittest.TestCase):
         with self.assertRaises(ValueError):
             trials.approved(self.root, self.parent)
 
+    def test_thumbnail_provider(self):
+        for name in trials.PROFILES:
+            resolve, verify = trials.commands(name)
+            for cmd in (resolve, verify):
+                self.assertEqual("tumbler" in cmd.split(), name == "ristretto")
+
     def test_closed_staging(self):
         for bad in ("abiword; id", "-f", "../abiword", "libreoffice-writer", ""):
             with self.assertRaises(ValueError):
