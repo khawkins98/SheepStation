@@ -6,7 +6,7 @@ import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import wayland_bridge
 import run
@@ -33,6 +33,21 @@ class SupervisorTest(unittest.TestCase):
         self.listener.bind(path)
         self.listener.listen(1)
         self.client.connect(path)
+
+    def test_wayland_identity(self):
+        for browser in (True, False):
+            for web_helper in (True, False):
+                linux = Mock()
+                marker = b"\nUW READY WEB\n" if web_helper else b"\nUW READY\n"
+                prompts = [b"localhost login: ", b"localhost:~# ", marker[:-2], marker[-2:]]
+                with self.subTest(browser=browser, web_helper=web_helper), \
+                        patch("wayland_bridge.select.select", return_value=([1], [], [])), \
+                        patch("wayland_bridge.os.read", side_effect=prompts):
+                    if browser == web_helper:
+                        wayland_bridge.bootstrap(linux, self.cancel, browser)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "does not match"):
+                            wayland_bridge.bootstrap(linux, self.cancel, browser)
 
     @contextlib.contextmanager
     def relay(self, **kw):

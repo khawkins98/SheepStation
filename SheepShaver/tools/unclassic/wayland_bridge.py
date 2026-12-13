@@ -44,10 +44,14 @@ def disks(folder, work, browser=False):
 def bootstrap(linux, cancel, browser=False):
     # The login and command are fixed host inputs to the pinned, RAM-only
     # Alpine live system. No Mac is running until the shell has been replaced.
+    # Catch swapped media before starting a Mac with the wrong client.
+    ready, other = b"\nUW READY\n", b"\nUW READY WEB\n"
+    if browser:
+        ready, other = other, ready
     steps = [
         (b"localhost login: ", b"root\r", 30),
         (b"localhost:~# ", b"cd /tmp && tar xf /dev/vdc && exec sh /tmp/start.sh\r", 10),
-        (b"\nUW READY\n", b"", 90),
+        (ready, b"", 90),
     ]
     for token, reply, timeout in steps:
         pending = bytearray()
@@ -63,6 +67,8 @@ def bootstrap(linux, cancel, browser=False):
             if not data:
                 raise RuntimeError("Linux stopped during Wayland startup")
             pending.extend(data)
+            if token == ready and other in pending:
+                raise RuntimeError("Wayland helper does not match the selected application")
             del pending[:-8192]
         if reply:
             linux.stdin.write(reply)
