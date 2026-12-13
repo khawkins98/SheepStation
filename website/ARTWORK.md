@@ -15,13 +15,13 @@ packaging, and icon studies are not publication inputs.
 - Product page reference: maintainer-supplied photos of the Sonnet HARMONi G3 box and an Apple
   PowerBook G3 print spread. The detail strip takes its cue from the component cutouts and short
   feature captions, paired with SheepStation object illustrations.
-- Magazine spread reference (`magazine.html`): Apple’s 1999 *Mac OS 9* 9-feature print sheet
+- Features spread reference (`product.html`): Apple’s 1999 *Mac OS 9* 9-feature print sheet
   (archived on [ApfelWiki](https://www.apfelwiki.de/Main/MacOS9)), paired with original
   SheepStation Lunar Launch concept packaging (`rc2-box-lunar-launch.webp`) and four studio
   cutouts (`rc2-tile-1-sheepssl.webp`, `rc2-tile-3-virtual-pc.webp`, `rc2-tile-8-pdf-printer.webp`,
   `rc2-tile-9-powerbook-sleep.webp`) hosted on `https://media.allaboutken.com/n/sheepstation/website/`.
   Original Apple packaging artwork is not redistributed here. Interactive slideshows and the
-  `magazine.html` application gallery also embed published live Mac OS 9.2.2 captures from the
+  `product.html#gallery` application gallery also embed published live Mac OS 9.2.2 captures from the
   maintainer’s media host (`rc2-live-sheepssl-hn.webp` showing Internet Explorer 5 loading Hacker
   News via SheepSSL, `SheepStation Settings`, `Finder → Special → Hibernate`, `LaserWriter 8` PDF
   printing, and `PowerBook3,2` battery telemetry).

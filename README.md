@@ -139,7 +139,7 @@ and the app's earlier name was *SiliconSheep*, which is why `NS_*` and `ns-*` na
 Thanks to Christian Bauer, Gwenolé Beauchesne, Marc Hellwig and the macemu contributors,
 kanjitalk755, Rui Carmo, and the Classic Mac researchers whose work made this possible, including
 QEMU, DingusPPC, Dolphin and Elliot Nunn. Full credits are in [`COPYRIGHT`](COPYRIGHT), on the
-[credits page](https://khawkins98.github.io/SheepStation/credits.html), and in
+[credits page](https://khawkins98.github.io/SheepStation/story.html#credits), and in
 [sources](docs/newworld-boot/glossary-and-sources.md). The project story is in the
 [August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
 and the [December 2026 release post](https://www.allaboutken.com/posts/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/).

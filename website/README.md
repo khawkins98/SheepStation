@@ -14,7 +14,7 @@ python3 -m http.server 8000 --directory website
 
 Open `http://localhost:8000/`. Edit the HTML directly for copy and navigation. `styles.css` owns
 shared page styles, `landing.css` the magazine-style landing page and closing moon illustration,
-`magazine.css` the "9 ways it's different" feature spread (`magazine.html`), `setup-booklet.css`
+`magazine.css` the Features 9-feature spread and live gallery (`product.html`), `setup-booklet.css`
 the illustrated setup guide, and `brand.css` the brand lookbook. Keep shared navigation and footer
 links consistent across the pages.
 

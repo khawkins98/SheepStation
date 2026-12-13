@@ -24,8 +24,8 @@
 <nav aria-label="Main navigation">
 <a href="product.html">Features</a>
 <a href="setup.html">Get started</a>
-<a href="architecture.html">How it works</a>
 <a href="compare.html">Compare</a>
+<a href="architecture.html">How it works</a>
 <a href="download.html">Download</a>
 </nav>
 </header>
@@ -85,7 +85,7 @@ With rocket boots.</h1>
 </section>
 <div class="news">
 <strong>Project news</strong>
-<span>v1.0.0-rc.2 · Whole-machine snapshots &amp; Finder Hibernate, simplified modern web pages, PDF printing, PowerBook battery support, host sleep/wake, and G4 little-endian mode for Virtual PC 6.1 (FreeDOS). <a href="download.html">Download &amp; release notes →</a> · <a href="magazine.html">Read “9 ways it’s different” →</a></span>
+<span>v1.0.0-rc.2 · Whole-machine snapshots &amp; Finder Hibernate, simplified modern web pages, PDF printing, PowerBook battery support, host sleep/wake, and G4 little-endian mode for Virtual PC 6.1 (FreeDOS). <a href="download.html">Download &amp; release notes →</a> · <a href="product.html#tear-sheet">See 9 ways it’s different →</a></span>
 </div>
 <section class="promos" aria-label="Explore SheepStation">
 <article class="promo">
@@ -111,64 +111,40 @@ With rocket boots.</h1>
 <p class="kicker">The engineering, out of the way.</p>
 <h2>A lot under the hood.
 Less on your to-do list.</h2>
-<p class="under-hood-intro">An Apple silicon engine inside; guided setup, snapshots, software, files, printing, and everyday controls around it. See <a href="download.html#whats-new">what’s new in v1.0.0-rc.2</a>, <a href="magazine.html">the 9-feature magazine spread</a>, <a href="architecture.html#host">how your Mac helps</a>, or the <a href="https://github.com/khawkins98/sheepstation#readme">GitHub README ↗</a>.</p>
+<p class="under-hood-intro">An Apple silicon engine inside; guided setup, snapshots, software, files, printing, and everyday controls around it. Explore <a href="product.html">all 9 breakthroughs &amp; the live gallery</a>, <a href="download.html#whats-new">what’s new in v1.0.0-rc.2</a>, or <a href="architecture.html">how it works</a>.</p>
 <div class="engineering-flow">
 <article class="engineering-entry entry-jit image-left" id="feature-jit">
 <img class="entry-art" src="assets/processor-g4-sheep.webp" width="1254" height="1254" alt="" loading="lazy">
-<h3>PowerPC, meet Apple silicon.</h3> <p>Translates PowerPC instructions to ARM64 on the fly, leaving classic SheepShaver’s Apple silicon interpreter behind and running Mac OS 9.2.2 workloads 1.7–6.3× faster than QEMU (the engine behind UTM) across Photoshop, iTunes, Finder, and CINEBENCH 2003, while idling on Finder at 4.0–5.1% host CPU. It even lets <a href="product.html#virtual-pc">Virtual PC 6.1 boot FreeDOS</a> inside Mac OS 9.2.2. <a href="compare.html#performance">See benchmarks →</a></p>
-</article>
-<article class="engineering-entry entry-altivec image-right" id="feature-altivec">
-<img class="entry-art" src="assets/editorial-ignition.webp" width="1166" height="1349" alt="" loading="lazy">
-<h3>G4 AltiVec on Apple silicon.</h3> <p>AltiVec-aware apps can use vector instructions: hot vector math and loads compile directly to ARM NEON (running AltiVec Fractal Carbon ~35× faster than QEMU: 13,499 vs. 388 MFlops), with interpreter fallback for the rest. <a href="compare.html#performance">See benchmarks →</a> · <a href="architecture.html#accuracy">How it’s tested →</a></p>
-</article>
-<article class="engineering-entry entry-graphics image-left" id="feature-graphics">
-<img class="entry-art" src="assets/editorial-graphics-box-replica.webp" width="1447" height="1087" alt="" loading="lazy">
-<h3>ATI graphics. A proper picture.</h3> <p>Managed 9.2.2 Macs default to ATI Rage 128 Pro graphics. Turn on Follow Window Size to resize Mac OS right along with your window.</p>
+<h3>PowerPC, meet Apple silicon.</h3> <p>Compiles PowerPC and hot G4 AltiVec instructions to ARM64 and NEON on the fly: 1.7–6.3× faster than QEMU across Photoshop, iTunes, Finder, and CINEBENCH 2003 (~35× in AltiVec Fractal Carbon), while even letting <a href="product.html#virtual-pc">Virtual PC 6.1 boot FreeDOS</a> inside Mac OS 9.2.2. <a href="compare.html#performance">See benchmarks →</a></p>
 </article>
 <article class="engineering-entry entry-window image-right" id="feature-window">
 <img class="entry-art" src="assets/console-native-finder.webp" width="640" height="520" alt="" loading="lazy">
-<h3>Every Mac in its own window.</h3> <p>Each running Mac opens as a <a href="architecture.html#native-console">native macOS window</a> with a compact toolbar, Command-Tab switching, full screen, host Sleep &amp; Wake (dropping idle CPU to ~1.5%), and drag-and-drop mounting. No VNC viewer needed.</p>
+<h3>Every Mac in its own window.</h3> <p>Each running Mac opens in a <a href="architecture.html#native-console">native SDL3/Metal window</a> with ATI Rage 128 Pro graphics, Follow Window Size, host Sleep &amp; Wake (~1.5% idle CPU), and the in-guest <strong>SheepStation Settings</strong> control panel. No VNC viewer needed.</p>
 </article>
-<article class="engineering-entry entry-sound image-left" id="feature-sound">
-<img class="entry-art" src="assets/editorial-speakers-pair.webp" width="1536" height="1024" alt="" loading="lazy">
-<h3>Sound, back in the room.</h3> <p>Mac OS audio plays straight through your Mac, with per-Mac controls and your choice of the bundled startup chime, silence, or your own WAV or AIFF recording.</p>
-</article>
-<article class="engineering-entry entry-setup image-right" id="feature-setup">
+<article class="engineering-entry entry-setup image-left" id="feature-setup">
 <img class="entry-art" src="assets/editorial-disc.webp" width="1536" height="1024" alt="" loading="lazy">
-<h3>One installer. No ROM hunt.</h3> <p>Point SheepStation at your universal Mac OS 9.2.2 installer ISO. It verifies the disc, reads the matching ROM automatically, and prepares a fresh system disk.</p>
-</article>
-<article class="engineering-entry entry-software image-left" id="feature-software">
-<img class="entry-art" src="assets/editorial-cd-stack.webp" width="1229" height="1280" alt="" loading="lazy">
-<h3>A software shelf, built in.</h3> <p>Browse freeware and demos in the Software Library, or drop your own disc images, archives, or even a single classic file straight onto the window. Titles run on writable copies by default.</p>
-</article>
-<article class="engineering-entry entry-files image-right" id="feature-files">
-<img class="entry-art" src="assets/editorial-floppies.webp" width="1536" height="1024" alt="" loading="lazy">
-<h3>Files and clipboard across eras.</h3> <p>Keep Classic resource forks and Finder metadata intact with a Work Disk (or by dropping a lone classic file onto the window), copy text both ways over Clipboard Sharing, and share live host files via Shared Folder (on by default).</p>
-</article>
-<article class="engineering-entry entry-library image-left" id="feature-library">
-<img class="entry-art" src="assets/editorial-cardfile.webp" width="1312" height="1199" alt="" loading="lazy">
-<h3>A Mac for every project.</h3> <p>Keep named Macs side by side in one Library: fresh installs, imported bootable disks, suspended sessions, or duplicates, each with its own settings and window.</p>
+<h3>One installer. No ROM hunt.</h3> <p>Point SheepStation at your universal Mac OS 9.2.2 installer ISO: it reads the matching ROM automatically, supports guest-controlled Virtual Memory and persistent PRAM, and resets cleanly in place on <strong>Special → Restart</strong>.</p>
 </article>
 <article class="engineering-entry entry-backup image-right" id="feature-backup">
 <img class="entry-art" src="assets/editorial-flux-capacitor.webp" width="1254" height="1254" alt="" loading="lazy">
-<h3>Hibernate, snapshot, or roll back.</h3> <p>Save immutable whole-machine snapshots, use <strong>Suspend &amp; Close</strong>, or choose <strong>Finder → Special → Hibernate</strong> inside Mac OS 9.2.2, restoring a 2.0 GiB hibernated Mac in ~2.1 s via APFS copy-on-write and SHA-256 verification. Shut-down system-disk backups stay right beside them in Storage &amp; Recovery.</p>
+<h3>Hibernate, snapshot, or roll back.</h3> <p>Freeze a running Mac from the Machine menu or <strong>Finder → Special → Hibernate</strong> and restore a 2 GB session in ~2 seconds via APFS copy-on-write and SHA-256 verification, with shut-down system-disk backups right beside them. <a href="product.html#snapshots">Details →</a></p>
 </article>
-<article class="engineering-entry entry-network image-left" id="feature-network">
+<article class="engineering-entry entry-software image-left" id="feature-software">
+<img class="entry-art" src="assets/editorial-cd-stack.webp" width="1229" height="1280" alt="" loading="lazy">
+<h3>Software Library &amp; fork-safe files.</h3> <p>Browse freeware and demos in the built-in Software Library, drag disc images or lone classic files straight onto your window with resource forks intact, or share files via Work Disks, Clipboard Sharing, and Shared Folder. <a href="product.html#software">Details →</a></p>
+</article>
+<article class="engineering-entry entry-network image-right" id="feature-network">
 <img class="entry-art" src="assets/editorial-ethernet-period.webp" width="1536" height="1024" alt="" loading="lazy">
-<h3>Classic browsers and printing, online.</h3> <p>Outbound internet sharing works out of the box. SheepSSL bridges HTTPS and simplifies modern pages for Netscape 4.77 and IE 5 (with a one-click <em>View original</em> bar), and stock LaserWriter 8 prints straight to macOS PDFs. <a href="product.html#guest-tools">Explore Guest Tools →</a></p>
-</article>
-<article class="engineering-entry entry-pram image-right" id="feature-pram">
-<img class="entry-art" src="assets/editorial-pram-keys.webp" width="2170" height="725" alt="" loading="lazy">
-<h3>Acts like a real Mac.</h3> <p>Control Virtual Memory in Mac OS’s Memory control panel, boot as a <code>PowerBook3,2</code> with live MacBook battery telemetry on laptops, tweak host settings from the in-guest <strong>SheepStation Settings</strong> control panel, and even run Virtual PC 6.1 (FreeDOS) via G4 little-endian mode.</p>
+<h3>Online, printable, and laptop-aware.</h3> <p>SheepSSL bridges HTTPS and simplifies modern pages for Netscape 4.77 and IE 5, stock LaserWriter 8 prints straight to macOS PDFs, and MacBooks boot as <code>PowerBook3,2</code> with live Control Strip battery telemetry. <a href="product.html#gallery">See live gallery →</a></p>
 </article>
 </div>
 <div class="engineering-tail">
 <p>A hard fork of SheepShaver. Rebuilt for Apple silicon. Brought together in one app.</p>
 <nav aria-label="Engineering details">
-<a href="magazine.html">Read “9 ways it’s different” →</a>
+<a href="product.html#tear-sheet">See 9 ways it’s different →</a>
+<a href="product.html#gallery">Browse the 21-slide live gallery →</a>
 <a href="architecture.html">Meet the engine →</a>
-<a href="product.html">Explore the app’s features →</a>
-<a href="https://github.com/khawkins98/sheepstation#readme">Read the GitHub README ↗</a>
+<a href="compare.html">Compare emulators →</a>
 </nav>
 </div>
 </section>
@@ -244,12 +220,10 @@ Less on your to-do list.</h2>
 <span class="footer-links">
 <a href="product.html">Features</a>
 <a href="setup.html">Get started</a>
-<a href="architecture.html">How it works</a>
 <a href="compare.html">Compare</a>
-<a href="magazine.html">9 ways it’s different</a>
-<a href="story.html">Project story</a>
+<a href="architecture.html">How it works</a>
 <a href="download.html">Download</a>
-<a href="credits.html">Sources &amp; credits</a>
+<a href="story.html">Story &amp; credits</a>
 <a href="sitemap.html">Site map</a>
 <a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
 </span>

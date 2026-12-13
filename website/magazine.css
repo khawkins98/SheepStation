@@ -10,18 +10,18 @@
   --ad-body: #2c3540;
 }
 
-body[data-page="magazine"] {
+body[data-page="product"] {
   background: var(--ad-mat);
 }
 
 /* Header sits flush on a full-bleed white paper bar above the studio mat. */
-body[data-page="magazine"] .mast {
+body[data-page="product"] .mast {
   background: var(--ad-paper);
   box-shadow: 0 0 0 100vmax var(--ad-paper);
   clip-path: inset(0 -100vmax 0 -100vmax);
 }
 
-body[data-page="magazine"] .footer {
+body[data-page="product"] .footer {
   margin-block-start: 2.5rem;
   border-top: 1px solid #c4ced8;
 }
@@ -473,6 +473,88 @@ body[data-page="magazine"] .footer {
   flex: none;
 }
 
+/* Concise operational details & FAQ cards beneath the gallery on product.html */
+.product-panel {
+  margin-block-start: clamp(1.75rem, 3.5vw, 2.5rem);
+  padding: clamp(1.5rem, 3.5vw, 2.5rem);
+  background: var(--ad-paper);
+  box-shadow:
+    0 1px 2px rgba(15, 25, 38, 0.08),
+    0 14px 36px -14px rgba(15, 25, 38, 0.14),
+    0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.product-panel-head {
+  margin-block-end: 1.5rem;
+  max-inline-size: 64ch;
+}
+
+.product-panel-head .kicker {
+  margin: 0 0 0.35rem;
+}
+
+.product-panel-head h2 {
+  margin: 0 0 0.5rem;
+  font: normal clamp(1.55rem, 1.15rem + 1.4vw, 2.2rem)/1.12 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.025em;
+  color: var(--ad-ink);
+}
+
+.product-panel-head p {
+  margin: 0;
+  color: #4b5865;
+  font-size: 0.9375rem;
+}
+
+.product-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.5rem 2.25rem;
+}
+
+.product-detail-card {
+  padding-block-start: 1.1rem;
+  border-top: 1px solid #d5dfe8;
+  scroll-margin-top: 20px;
+}
+
+.product-detail-card h3 {
+  margin: 0 0 0.55rem;
+  font: 700 1.05rem/1.3 Arial, Helvetica, sans-serif;
+  color: var(--ad-ink);
+}
+
+.product-detail-card p,
+.product-detail-card li {
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--ad-body);
+}
+
+.product-detail-card ul,
+.product-detail-card ol {
+  margin: 0.4rem 0 0.5rem;
+  padding-inline-start: 1.2rem;
+}
+
+.product-detail-card li {
+  margin-block-end: 0.45rem;
+}
+
+.product-detail-card li:last-child {
+  margin-block-end: 0;
+}
+
+.product-detail-wide {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 780px) {
+  .product-detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Closing action band below the tear-sheet */
 .ad-afterword {
   display: flex;
@@ -557,7 +639,7 @@ body[data-page="magazine"] .footer {
 
 /* Print as a single clean magazine tear-sheet (artwork only, zero UI controls) */
 @media print {
-  body[data-page="magazine"] {
+  body[data-page="product"] {
     background: #ffffff;
   }
   .mast,
@@ -565,6 +647,7 @@ body[data-page="magazine"] .footer {
   .ad-sheet-hint,
   .ad-art-cue,
   .ad-gallery-band,
+  .product-panel,
   .ad-afterword,
   .footer,
   .skip {
