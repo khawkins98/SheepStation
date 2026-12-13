@@ -613,11 +613,27 @@ private:
         cap_check();
     }
 
-    void put_attr_value(const std::string &v)
+    void put_attr_value(const std::string &v, bool style = false)
     {
         out_ += "=\"";
+        const size_t start = out_.size();
         put_chars(v, 0, v.size(), ATTR);
+        // Reduce the encoded spelling so a second pass sees the same
+        // delimiters even after replacement of invalid bytes. A surviving
+        // HTML reference can hide a quote or semicolon, so skip that case.
+        if (style && !over_cap() && out_.find('&', start) == std::string::npos) {
+            std::string reduced;
+            if (css_reduce(out_.substr(start), true, reduced))
+                out_.replace(start, std::string::npos, reduced);
+        }
         out_ += '"';
+    }
+
+    void put_attribute(const Attr &a)
+    {
+        out_ += ' ';
+        out_ += a.name;
+        if (a.has_value) put_attr_value(a.value, a.name == "style");
     }
 
     bool attr_dropped(const std::string &n) const
@@ -633,9 +649,7 @@ private:
         for (auto &a : t.attrs) {
             if (over_cap()) return;
             if (attr_dropped(a.name) || (skip && in_list(a.name, skip))) continue;
-            out_ += ' ';
-            out_ += a.name;
-            if (a.has_value) put_attr_value(a.value);
+            put_attribute(a);
         }
         out_ += '>';
         unknown_run_ = false;
@@ -963,9 +977,13 @@ private:
         }
         std::string esc, why;
         CssEscapeStats cst;
-        if (css_escape_body(u8, "text/css; charset=utf-8", esc, cst, why)) raw(esc);
-        else if (why.empty()) raw(u8);
-        else why_ = "style:" + why;
+        if (css_escape_body(u8, "text/css; charset=utf-8", esc, cst, why)) u8.swap(esc);
+        if (!why.empty()) {
+            why_ = "style:" + why;
+            return;
+        }
+        std::string reduced;
+        raw(css_reduce(u8, false, reduced) ? reduced : u8);
     }
 
     void start_tag(Tag &t)
@@ -1230,9 +1248,7 @@ private:
         for (auto &a : t.attrs) {
             if (over_cap()) return;
             if (attr_dropped(a.name) || in_list(a.name, kImgConsumed)) continue;
-            out_ += ' ';
-            out_ += a.name;
-            if (a.has_value) put_attr_value(a.value);
+            put_attribute(a);
         }
         out_ += '>';
         unknown_run_ = false;

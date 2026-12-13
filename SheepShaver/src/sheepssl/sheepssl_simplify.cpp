@@ -197,6 +197,45 @@ const char *const kHtmlDropHeaders[5] = {"ETag", "Last-Modified", "Content-MD5",
 
 namespace {
 
+// Escape before reducing. Even a sheet the reducer cannot parse must get
+// Navigator's non-ASCII workaround. Keep the legacy transform for Off.
+class SimplifiedSheet : public BodyTransform {
+public:
+    const char *name() const override { return css_escape_transform().name(); }
+    std::string request_head(const std::string &head, Request &req) const override
+    {
+        return css_escape_transform().request_head(head, req);
+    }
+    bool wants(const Request &req, int status, const std::string &head) const override
+    {
+        return css_escape_transform().wants(req, status, head);
+    }
+    size_t body_max() const override { return kCssBodyMax; }
+    size_t out_max() const override { return kCssOutMax; }
+    bool apply(const Request &req, const std::string &body, const std::string &content_type, BodyRewrite &rw,
+               std::string &why) const override
+    {
+        const bool escaped = css_escape_transform().apply(req, body, content_type, rw, why);
+        // Only a clean ASCII no-op is eligible after an escape refusal.
+        if (!why.empty() || req.has_flag(kOriginalFlag)) return escaped;
+        std::string reduced;
+        if (!css_reduce(escaped ? rw.body : body, false, reduced)) return escaped;
+        rw.body.swap(reduced);
+        if (!escaped) rw.detail = "escaped=0 replaced=0";
+        rw.detail += " reduced=1";
+        // An origin validator could otherwise revalidate this copy after
+        // switching simplification off. Escape-only responses keep theirs.
+        rw.set_headers.push_back({"Expires", kHtmlExpires});
+        for (const char *h : kHtmlDropHeaders) rw.drop_headers.push_back(h);
+        return true;
+    }
+    void finish_head(const std::string &received_head, BodyRewrite &rw) const override
+    {
+        if (!rw.drop_headers.empty())
+            rw.set_headers.push_back({"Cache-Control", simplified_cache_control(received_head)});
+    }
+};
+
 class HtmlSimplifyTransform : public BodyTransform {
 public:
     const char *name() const override { return "html_simplify"; }
@@ -257,7 +296,8 @@ const BodyTransform &html_simplify_transform()
 std::vector<const BodyTransform *> bridge_transforms(bool css_on, bool html_on)
 {
     std::vector<const BodyTransform *> ts;
-    if (css_on) ts.push_back(&css_escape_transform());
+    static const SimplifiedSheet sheet;
+    if (css_on) ts.push_back(html_on ? &sheet : &css_escape_transform());
     if (html_on) ts.push_back(&html_simplify_transform());
     // WebP/AVIF conversion (#47 slice 5) runs with the simplifier, on the
     // same switch, wherever ImageIO decodes both formats.
