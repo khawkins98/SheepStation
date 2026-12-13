@@ -5,17 +5,22 @@ before Gallery creation. Use Python 3.11+ with Pillow and the verified
 offline APK archive produced by the Unclassic staging command. No vendor
 artwork is stored here.
 
-From the applications directory, use the expected creator for each slot
-and the digests recorded when the input files were built and staged.
+The package launcher uses one pinned `UcAp` template for both managed
+applications. The host chooses the slot and creates a separate Finder
+identity for each. From the applications directory, use the digests
+recorded when the input files were built and staged.
 
 ```python
 from icons import decorate
 
-web = decorate(work, build / "build/UnclassicWeb.bin", repo, repo_digest,
-               creator=b"UcWb", app_digest=pins["build/UnclassicWeb.bin"])
+name = "build/UnclassicApp.bin"
+web = decorate(work, build / name, repo, repo_digest,
+               slot="W", app_digest=pins[name])
+calc = decorate(work, build / name, repo, repo_digest,
+                slot="C", app_digest=pins[name])
 ```
 
-Pass the returned path to the normal Gallery builder. Use an empty private
+Pass the returned paths to the normal Gallery builder. Use an empty private
 work directory, with inputs outside it. Leave archive and build inputs
 unchanged during staging and launch.
 

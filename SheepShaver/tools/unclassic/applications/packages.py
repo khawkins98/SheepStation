@@ -14,16 +14,16 @@ import shared
 import run
 from alpine import stage
 
-# Package -> slot, trusted template, expected desktop identity. Neither Exec
+# Package -> slot, expected desktop identity. Neither Exec
 # nor Icon ever supplies a command, argument or pathname.
 APPS = {
-    "firefox": ("W", "UnclassicWeb", "Firefox", "/usr/lib/firefox/firefox %u"),
-    "galculator": ("C", "UnclassicCalc", "Galculator", "galculator"),
+    "firefox": ("W", "Firefox", "/usr/lib/firefox/firefox %u"),
+    "galculator": ("C", "Galculator", "galculator"),
 }
 
 
 def receipt(name, plan, reply):
-    _, _, label, command = APPS[name]
+    _, label, command = APPS[name]
     versions = [
         m[1]
         for path in plan
@@ -88,9 +88,7 @@ def publish(root, apps, digest):
 
 
 def selected(apps):
-    return {
-        slot: template for name, (slot, template, *_) in APPS.items() if name in apps
-    }
+    return "".join(slot for name, (slot, *_) in APPS.items() if name in apps)
 
 
 def install(args, root, previous, cancel):

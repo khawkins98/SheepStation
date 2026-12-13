@@ -430,19 +430,13 @@ def digest(path):
 def shortcuts(work, build, repo, selected, pins):
     from icons import decorate
 
-    apps = []
-    for slot, template in selected.items():
-        name = f"build/{template}.bin"
-        apps.append(
-            decorate(
-                work,
-                build / name,
-                *repo,
-                creator={"W": b"UcWb", "C": b"UcCa"}[slot],
-                app_digest=pins[name],
-            )
-        )
-    return apps
+    name = "build/UnclassicApp.bin"
+    if name not in pins or not (build / name).is_file():
+        raise SystemExit("Missing shared launcher. Rebuild with applications/build.sh")
+    return [
+        decorate(work, build / name, *repo, slot=slot, app_digest=pins[name])
+        for slot in selected
+    ]
 
 
 def build_pins(build):
@@ -461,7 +455,7 @@ def prepare(args, rec, work, selected=None):
         "build/UnclassicCalc.bin",
     ]
     pins = build_pins(args.build)
-    for name in files:
+    for name in ["helper"] if selected else files:
         if digest(args.build / name) != pins[name]:
             raise ValueError(name)
     if rec and pins["Notes-" + str(rec["version"])] != rec["digest"]:
@@ -474,7 +468,7 @@ def prepare(args, rec, work, selected=None):
     (assets / "repo.tar").symlink_to(args.repo[0].resolve())
     (assets / "site.tar").symlink_to(args.site[0].resolve())
     profile = work / "profile"
-    profile.write_text("".join(selected) if selected else "WCN")
+    profile.write_text(selected or "WCN")
     with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
         for name, path in [
             ("helper", args.build / "helper"),

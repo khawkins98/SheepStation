@@ -31,7 +31,10 @@ _Static_assert(TARGET_CPU_PPC && sizeof(UInt32) == 4, "PPC32 CFM only");
 #include <Processes.h>
 extern pascal OSErr GetFrontProcess(ProcessSerialNumber *);
 enum {suspendResumeMessage=1,resumeFlag=1};
-#ifdef UNCLASSIC_WEB
+#ifdef UNCLASSIC_MANAGED
+static char managedSlot;
+#define SLOT managedSlot
+#elif defined(UNCLASSIC_WEB)
 #define SLOT 'W'
 #else
 #define SLOT 'C'

@@ -84,6 +84,47 @@ def read_resources(data):
 
 
 class FinderIcons(unittest.TestCase):
+    def test_managed_pair(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            source = work / "UnclassicApp.bin"
+            data = template(b"UcAp")
+            source.write_bytes(data)
+            pin = hashlib.sha256(data).hexdigest()
+            for slot, creator in [("W", b"UcWb"), ("C", b"UcCa")]:
+                name, package, paths = APPS[creator]
+                path = work / "repo.tar"
+                h = repo(path, package, [(p, png(n)) for n, p in paths.items()])
+                out = decorate(work, source, path, h, slot=slot, app_digest=pin)
+                raw = out.read_bytes()
+                self.assertEqual(out.name, name + ".bin")
+                self.assertEqual(raw[128:256], data[128:256])
+                self.assertEqual(raw[69:73], creator)
+                resources = read_resources(raw)
+                self.assertEqual(
+                    resources[b"UPrf", 128], b"1" + slot.encode() + creator
+                )
+                self.assertEqual(resources[b"BNDL", 128][:4], creator)
+            self.assertEqual(source.read_bytes(), data)
+            for args in (
+                dict(slot="W"),
+                dict(slot="N", app_digest=pin),
+                dict(slot="C", app_digest="a" * 64),
+                dict(slot="C", creator=b"UcWb", app_digest=pin),
+            ):
+                with self.assertRaises(ValueError):
+                    decorate(work, source, "absent", "", **args)
+            source.write_bytes(template(b"UcWb"))
+            with self.assertRaises(ValueError):
+                decorate(
+                    work,
+                    source,
+                    "absent",
+                    "",
+                    slot="W",
+                    app_digest=hashlib.sha256(source.read_bytes()).hexdigest(),
+                )
+
     def test_roundtrip(self):
         for creator, (name, package, paths) in APPS.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as work:

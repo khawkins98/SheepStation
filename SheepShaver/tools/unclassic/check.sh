@@ -19,6 +19,8 @@ clang -std=c11 "${flags[@]}" mac/test_web.c -o "$work/web"
 "$work/web"
 clang -std=c11 -fpascal-strings "${flags[@]}" mac/test_presence.c -o "$work/presence"
 "$work/presence"
+clang -std=c11 "${flags[@]}" applications/mac/test_profile.c -o "$work/profile"
+"$work/profile"
 python3 test_supervisor.py
 (cd alpine && python3 -m unittest test_stage)
 (cd applications && python3 -m unittest test_catalog test_notebook test_shared test_packages icons.test_icons)

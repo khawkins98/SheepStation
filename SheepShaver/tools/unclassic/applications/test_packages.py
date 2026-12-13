@@ -49,6 +49,10 @@ class Packages(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.receipt("firefox", PLAN * 2, reply())
 
+    def test_old_build(self):
+        with self.assertRaisesRegex(SystemExit, "applications/build.sh"):
+            p.shared.shortcuts(self.root, self.root, [], "W", {})
+
     def test_select(self):
         self.assertEqual(list(p.selected({"galculator", "firefox"})), ["W", "C"])
         self.assertEqual(list(p.selected({"galculator"})), ["C"])
@@ -126,7 +130,7 @@ class Packages(unittest.TestCase):
             patch.object(p.shared, "launch") as launch,
         ):
             p.main()
-            self.assertEqual(launch.call_args.args[2], {"C": "UnclassicCalc"})
+            self.assertEqual(launch.call_args.args[2], "C")
 
     def test_repair(self):
         with p.catalog._locked(self.root, packages=True, write=True) as root:

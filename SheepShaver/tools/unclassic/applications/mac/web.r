@@ -1,8 +1,11 @@
 #include "Menus.r"
 
+#ifndef ABOUT_LABEL
+#define ABOUT_LABEL "About Unclassic Web..."
+#endif
 resource 'MENU' (128) {
     128, textMenuProc, allEnabled, enabled, apple,
-    { "About Unclassic Web...", noIcon, noKey, noMark, plain;
+    { ABOUT_LABEL, noIcon, noKey, noMark, plain;
       "-", noIcon, noKey, noMark, plain; }
 };
 resource 'MENU' (129) {

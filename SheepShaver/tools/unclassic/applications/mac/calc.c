@@ -4,11 +4,34 @@
 
 #ifdef UNCLASSIC_WEB
 #include "web_keys.h"
+#ifdef UNCLASSIC_MANAGED
+#include "profile.h"
+// Finder identity and the versioned profile must agree before the first
+// transaction. Neither authenticates Classic code to the host.
+static int readProfile(void)
+{
+    ProcessSerialNumber me = {0, kCurrentProcess};
+    ProcessInfoRec info = {0};
+    info.processInfoLength = sizeof info;
+    if (GetProcessInformation(&me, &info) != noErr) return 0;
+    Handle profile = Get1Resource('UPrf', 128);
+    if (!profile) return 0;
+    Size length = GetHandleSize(profile);
+    managedSlot = profileSlot(info.processSignature, *profile, length);
+    return managedSlot != 0;
+}
+#define WINDOW_TITLE (SLOT=='W' ? "\pFirefox - Unclassic" : "\pCalculator - Unclassic")
+#define ABOUT_TITLE (SLOT=='W' ? "\pUnclassic Web" : "\pUnclassic Calculator")
+#define ABOUT_TEXT (SLOT=='W' ? "\pFirefox on ARM64 Linux. Offline pages only." : "\pUse Return for equals or Escape to clear.")
+#define STATUS_PREFIX (SLOT=='W' ? "Offline  /  QuickTime RGB" : "Wayland  /  ARM64")
+#define READY_TEXT (SLOT=='W' ? "Click a link or type in a field" : "Click buttons or type an expression")
+#else
 #define WINDOW_TITLE "\pFirefox - Unclassic"
 #define ABOUT_TITLE "\pUnclassic Web"
 #define ABOUT_TEXT "\pFirefox on ARM64 Linux. Offline pages only. Use Navigate to reload a page or refresh the displayed image."
 #define STATUS_PREFIX "Offline  /  QuickTime RGB"
 #define READY_TEXT "Click a link or type in a field"
+#endif
 #else
 #define WINDOW_TITLE "\pCalculator - Unclassic"
 #define ABOUT_TITLE "\pUnclassic Calculator"
@@ -52,7 +75,7 @@ static void draw(void)
     const char *state = failure ? failure :
         (!calc.revision ? "Waiting for Linux..." :
          calc.count ? "Updating..." : READY_TEXT);
-    sprintf(status, STATUS_PREFIX "    %lu    /    %s", (unsigned long)calc.revision, state);
+    sprintf(status, "%s    %lu    /    %s", STATUS_PREFIX, (unsigned long)calc.revision, state);
     DrawText(status, 0, strlen(status));
     EndUpdate(window);
     // Return credit once per completed QuickDraw update. This is not a
@@ -76,9 +99,13 @@ static void stop(const char *reason)
 {
     retire();
     failure = reason;
+#ifdef UNCLASSIC_MANAGED
+    if (SLOT == 'C') DisableItem(GetMenuHandle(132), 0);
+    else
+#endif
     DisableItem(GetMenuHandle(130), 0);
 #ifdef UNCLASSIC_FIREFOX
-    DisableItem(GetMenuHandle(131), 0);
+    if (SLOT == 'W') DisableItem(GetMenuHandle(131), 0);
 #endif
     refresh();
 }
@@ -168,14 +195,23 @@ static void choose(long cmd)
 #ifdef UNCLASSIC_FIREFOX
     // Mousepad also uses W and the web keyboard, with a different menu.
     case 131:
+        if (SLOT != 'W') break;
         if (item == 1) enqueue("UW KEY undo 0\n");
         if (item == 2) enqueue("UW KEY all 0\n");
         if (item == 4) enqueue("UW KEY find 0\n");
         if (item == 5) enqueue("UW KEY next 0\n");
         break;
 #endif
+#ifdef UNCLASSIC_MANAGED
+    case 132:
+        if (SLOT != 'C') break;
+        if (item == 1) enqueue("UW KEY clear 0\n");
+        if (item == 2) enqueue("UW GET 0 0\n");
+        break;
+#endif
     case 130:
 #ifdef UNCLASSIC_WEB
+        if (SLOT != 'W') break;
         if (item == 1) enqueue("UW KEY back 0\n");
         if (item == 2) enqueue("UW KEY forward 0\n");
         if (item == 3) enqueue("UW KEY home 0\n");
@@ -241,7 +277,14 @@ int main(void)
     InitDialogs(NULL);
     InitCursor();
     MakeDataExecutable(stub, sizeof stub);
+#ifdef UNCLASSIC_MANAGED
+    if (!readProfile()) return 1;
+    Handle bar = GetNewMBar(SLOT == 'W' ? 128 : 132);
+    if (!bar) return 1;
+    SetMenuBar(bar);
+#else
     SetMenuBar(GetNewMBar(128));
+#endif
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();
     Rect r = {0, 0, calcHeight + 24, calcWidth + 8};
@@ -282,7 +325,9 @@ int main(void)
                         choose(MenuKey(e.message & charCodeMask));
                 } else {
 #ifdef UNCLASSIC_WEB
-                    const char *name = webKey(e.message & charCodeMask, e.modifiers);
+                    const char *name = SLOT == 'W'
+                        ? webKey(e.message & charCodeMask, e.modifiers)
+                        : calcKey(e.message & charCodeMask);
 #else
                     const char *name = calcKey(e.message & charCodeMask);
 #endif

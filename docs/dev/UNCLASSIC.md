@@ -48,6 +48,17 @@ existing app's version requires explicitly removing that app first.
 Reinstalling an intact selection is a local check. Reinstalling a damaged
 archive resolves the selected set again.
 
+Managed Firefox and Calculator share the PowerPC data fork from
+`UnclassicApp.bin`. Rebuild older clients with `applications/build.sh`
+before opening an existing library. The library survives the rebuild.
+The host puts a six-byte `UPrf` resource at ID 128 in each application.
+Its ASCII version, slot and creator must match a supported combination
+(`1WUcWb` or `1CUcCa`) and the running process signature. The client
+chooses the matching Mac menus and keyboard mapping before attaching.
+This check catches packaging errors. It cannot authenticate Classic callers.
+The host still enforces the selected ports and fixed command sets.
+Mousepad and the three-app demonstration retain their separate builds.
+
 The library retains approved versions and archives across sessions, including
 cached packages after removal. Each open reconstructs the selected packages
 in RAM and generates fresh Mac applications with private icon resources.

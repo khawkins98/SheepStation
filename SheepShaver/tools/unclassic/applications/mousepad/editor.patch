@@ -1,6 +1,6 @@
 --- a/calc.c
 +++ b/calc.c
-@@ -7,5 +7,5 @@
+@@ -29,5 +29,5 @@
 -#define WINDOW_TITLE "\pFirefox - Unclassic"
 -#define ABOUT_TITLE "\pUnclassic Web"
 -#define ABOUT_TEXT "\pFirefox on ARM64 Linux. Offline pages only. Use Navigate to reload a page or refresh the displayed image."
@@ -11,19 +11,19 @@
 +#define ABOUT_TEXT "\pMousepad on ARM64 Linux. Offline experiment. Files exist only in this temporary Linux session."
 +#define STATUS_PREFIX "Linux  /  Mousepad"
 +#define READY_TEXT "Temporary files only"
-@@ -95 +95 @@
+@@ -122 +122 @@
 -    if (!terminalSession('D')) {stop("Disconnected");return;}
 +    if (!terminalSession('D')) {stop("Session ended  /  Command-Q to close");return;}
-@@ -123 +123 @@
+@@ -150 +150 @@
 -        if(n<0){stop("Disconnected");return;}
 +        if(n<0){stop("Session ended  /  Command-Q to close");return;}
-@@ -129 +129 @@
+@@ -156 +156 @@
 -        if(n<0){stop("Disconnected");return;}
 +        if(n<0){stop("Session ended  /  Command-Q to close");return;}
-@@ -141 +141 @@
+@@ -168 +168 @@
 -        if(n<0){stop("Disconnected");return;}
 +        if(n<0){stop("Session ended  /  Command-Q to close");return;}
-@@ -167 +167,15 @@
+@@ -194 +194,15 @@
 -    case 129: quit=1;break;
 +    case 129:
 +        if (item == 1) enqueue("UW KEY new 0\n");
@@ -40,8 +40,9 @@
 +            (ConstStringPtr)"\pAll temporary documents, including saved files, will be lost.",
 +            (ConstStringPtr)"\pDiscard", (ConstStringPtr)"\pCancel")) quit=1;
 +        break;
-@@ -178,11 +192,3 @@
+@@ -213,12 +227,3 @@
 -#ifdef UNCLASSIC_WEB
+-        if (SLOT != 'W') break;
 -        if (item == 1) enqueue("UW KEY back 0\n");
 -        if (item == 2) enqueue("UW KEY forward 0\n");
 -        if (item == 3) enqueue("UW KEY home 0\n");
@@ -55,20 +56,22 @@
 +        if (item == 1) enqueue("UW KEY undo 0\n");
 +        if (item == 2) enqueue("UW KEY all 0\n");
 +        if (item == 4) enqueue("UW GET 0 0\n");
-@@ -212 +218 @@
+@@ -248 +253 @@
 -        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Disconnected");
 +        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Session ended  /  Command-Q to close");
-@@ -218 +224,4 @@
+@@ -254 +259,4 @@
 -    case inGoAway: if (TrackGoAway(w, p)) quit = 1; break;
 +    case inGoAway: if (TrackGoAway(w, p)) {
 +        if (attached) enqueue("UW KEY close 0\n");
 +        else quit=1;
 +    } break;
-@@ -258 +267 @@
+@@ -301 +309 @@
 -    if (!attached) stop("Disconnected");
 +    if (!attached) stop("Session ended  /  Command-Q to close");
-@@ -285 +294,4 @@
--                    const char *name = webKey(e.message & charCodeMask, e.modifiers);
+@@ -328,3 +336,4 @@
+-                    const char *name = SLOT == 'W'
+-                        ? webKey(e.message & charCodeMask, e.modifiers)
+-                        : calcKey(e.message & charCodeMask);
 +                    unsigned char ch=e.message & charCodeMask;
 +                    const char *name = webKey(ch, e.modifiers);
 +                    char shifted[2]={(char)ch,0};

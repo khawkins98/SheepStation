@@ -103,7 +103,12 @@ def padded(n):
     return (n + 127) & ~127
 
 
-def macbinary(data, name, pngs):
+# Paired with readProfile in mac/calc.c. Never derive a slot or creator
+# from a package label, filename or Mac-supplied launch request.
+PROFILES = {"W": b"UcWb", "C": b"UcCa"}
+
+
+def macbinary(data, name, pngs, *, slot=None):
     header = bytearray(data[:128])
     if (
         len(header) != 128
@@ -118,9 +123,14 @@ def macbinary(data, name, pngs):
     start = 128 + padded(size)
     if size == 0 or len(data) != start + padded(length):
         raise ValueError("unexpected MacBinary fork lengths")
-    fork = extend(
-        data[start : start + length], bundle(bytes(header[69:73]), name, pngs)
-    )
+    if slot is not None:
+        if header[69:73] != b"UcAp" or slot not in PROFILES:
+            raise ValueError("unexpected managed template or slot")
+        header[69:73] = PROFILES[slot]
+    additions = bundle(bytes(header[69:73]), name, pngs)
+    if slot is not None:
+        additions[b"UPrf"] = [(128, b"1" + slot.encode("ascii") + PROFILES[slot])]
+    fork = extend(data[start : start + length], additions)
     header[1:65] = struct.pack(">64p", name.encode("ascii"))
     # Request bundle registration and custom icon lookup on a fresh Gallery.
     # Clearing kHasBeenInited lets Finder choose the initial placement.
@@ -130,7 +140,7 @@ def macbinary(data, name, pngs):
     return bytes(header) + data[128:start] + fork.ljust(padded(len(fork)), b"\0")
 
 
-def decorate(work, app, repo, digest, *, creator=None, app_digest=None):
+def decorate(work, app, repo, digest, *, creator=None, app_digest=None, slot=None):
     """Return a new MacBinary Path in a fresh private work directory.
 
     Supply the staging digest from the verified repository. Pass the
@@ -140,15 +150,27 @@ def decorate(work, app, repo, digest, *, creator=None, app_digest=None):
     """
     with Path(app).open("rb") as src:
         data = src.read(4 * MIB + 1)
-    if len(data) > 4 * MIB or data[69:73] not in APPS:
+    source = data[69:73]
+    if slot is not None:
+        if (
+            slot not in PROFILES
+            or source != b"UcAp"
+            or creator is not None
+            or not app_digest
+        ):
+            raise ValueError("expected pinned managed application")
+        target_creator = PROFILES[slot]
+    else:
+        target_creator = source
+    if len(data) > 4 * MIB or target_creator not in APPS:
         raise ValueError("unrecognized Gallery application")
     if creator is not None and data[69:73] != creator:
         raise ValueError("unexpected Gallery creator")
     if app_digest is not None and hashlib.sha256(data).hexdigest() != app_digest:
         raise ValueError("unexpected Gallery template digest")
-    name, package, paths = APPS[data[69:73]]
+    name, package, paths = APPS[target_creator]
     pngs = package_pngs(repo, digest, package, paths)
-    result = macbinary(data, name, pngs)
+    result = macbinary(data, name, pngs, slot=slot)
     target = Path(work) / (name + ".bin")
     with target.open("xb") as out:
         out.write(result)
