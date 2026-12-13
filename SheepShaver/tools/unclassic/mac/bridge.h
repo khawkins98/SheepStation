@@ -34,6 +34,9 @@ static inline int terminalSession(char operation)
     if (!gt_host_present()) return 0;
     UInt32 regs[4] = {0};
     Str255 msg = "\p[UNCLASSIC1]T";
+#ifdef UNCLASSIC_SHELL
+    msg[11] = 'T';
+#endif
     msg[13] = operation;
     CallUniversalProc((UniversalProcPtr)(void *)stub, 0x3f1, msg, regs);
     return regs[0] == 0x55430000u;
@@ -45,7 +48,9 @@ static int transfer(UInt32 regs[4], const char *out, size_t count)
     if (count > 128 || (!out && count) || !gt_host_present()) return -1;
     Str255 msg;
     msg[0] = 13 + count;
-#ifdef UNCLASSIC_NOTES
+#ifdef UNCLASSIC_SHELL
+    memcpy(msg + 1, out ? "[UNCLASSICT]W" : "[UNCLASSICT]R", 13);
+#elif defined(UNCLASSIC_NOTES)
     memcpy(msg + 1, out ? "[UNCLASSICN]W" : "[UNCLASSICN]R", 13);
 #else
     memcpy(msg + 1, out ? "[UNCLASSIC1]W" : "[UNCLASSIC1]R", 13);

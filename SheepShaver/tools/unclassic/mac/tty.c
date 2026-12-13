@@ -35,14 +35,40 @@ static void disconnect(void)
 {
     offline = 1;
     queued = 0;
+#ifdef UNCLASSIC_SHELL
+    SetWTitle(terminal, (ConstStringPtr)"\pTerminal - Session ended (Command-Q to close)");
+#else
     SetWTitle(terminal, (ConstStringPtr)"\pUnclassic TTY - Disconnected");
+#endif
     refresh();
 }
+
+#ifdef UNCLASSIC_SHELL
+extern pascal OSErr GetFrontProcess(ProcessSerialNumber *);
+static int foreground(void)
+{
+    ProcessSerialNumber here, current;
+    Boolean same = false;
+    return FrontWindow() == terminal && !GetCurrentProcess(&here) &&
+        !GetFrontProcess(&current) && !SameProcess(&here, &current, &same) && same;
+}
+
+// ASCII input cannot encode these native menu tracking markers. The
+// supervisor consumes both so neither can ever reach the Linux shell.
+static int tracking(unsigned char state)
+{
+    UInt32 regs[4];
+    return !offline && transfer(regs, (const char *)&state, 1) == 1;
+}
+#endif
 
 static int pump(void)
 {
     if (offline) return 0;
     UInt32 regs[4];
+#ifdef UNCLASSIC_SHELL
+    if (queued && !foreground()) queued = 0;
+#endif
     if (queued) {
         int n = transfer(regs, queue, queued);
         if (n < 0) { disconnect(); return 0; }
@@ -65,6 +91,9 @@ static int pump(void)
 /* Enqueue complete sequences so a full queue cannot split an arrow key. */
 static void key(unsigned char c)
 {
+#ifdef UNCLASSIC_SHELL
+    if (!foreground()) return;
+#endif
     if (offline || FrontWindow() != terminal) return;
     if (c >= 28 && c <= 31) {
         if (queued + 3 > sizeof queue) { SysBeep(1); return; }
@@ -104,7 +133,16 @@ static void mouse(EventRecord *e)
 {
     WindowPtr w;
     switch (FindWindow(e->where, &w)) {
-    case inMenuBar: choose(MenuSelect(e->where)); break;
+    case inMenuBar: {
+#ifdef UNCLASSIC_SHELL
+        int held = tracking(0xfe);
+#endif
+        choose(MenuSelect(e->where));
+#ifdef UNCLASSIC_SHELL
+        if (held && !tracking(0xff)) disconnect();
+#endif
+        break;
+    }
     case inSysWindow: SystemClick(e, w); break;
     case inDrag: DragWindow(w, e->where, &qd.screenBits.bounds); break;
     case inGoAway: if (TrackGoAway(w, e->where)) quit = 1; break;
@@ -126,7 +164,12 @@ int main(void)
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();
     Rect r = {60, 36, 160, 136};
-    terminal = NewWindow(NULL, &r, (ConstStringPtr)"\pUnclassic TTY - Linux ARM64",
+#ifdef UNCLASSIC_SHELL
+    ConstStringPtr title = (ConstStringPtr)"\pTerminal - Alpine Linux (offline)";
+#else
+    ConstStringPtr title = (ConstStringPtr)"\pUnclassic TTY - Linux ARM64";
+#endif
+    terminal = NewWindow(NULL, &r, title,
                          false, noGrowDocProc, (WindowPtr)-1, true, 0);
     if (!terminal) return 1;
     SetPort(terminal);

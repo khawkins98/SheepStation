@@ -5,6 +5,9 @@ tar -C /repo -xf /dev/vdb
 # Only these closed profiles can select packages and user accounts.
 case "$(cat /tmp/profile)" in
     WCN) slots="W C N"; apps="firefox galculator";;
+    WCT) slots="W C T"; apps="firefox galculator";;
+    WT) slots="W T"; apps=firefox;;
+    CT) slots="C T"; apps=galculator;;
     WC) slots="W C"; apps="firefox galculator";;
     W) slots=W; apps=firefox;;
     C) slots=C; apps=galculator;;
@@ -13,7 +16,7 @@ esac
 apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway grim $apps font-dejavu xkeyboard-config
 modprobe virtio_console || true
 for slot in $slots; do
-    case "$slot" in W) user=webapp;; C) user=calcapp;; N) user=notesapp;; esac
+    case "$slot" in W) user=webapp;; C) user=calcapp;; N) user=notesapp;; T) user=termapp;; esac
     adduser -D -s /bin/sh "$user"
     chmod 700 "/home/$user"
     for i in 1 2 3 4 5; do
@@ -68,5 +71,16 @@ fi
 if test -c /run/uc-N; then
     su -s /bin/sh notesapp -c 'exec /tmp/notes' </dev/null >/tmp/notes.log 2>&1 &
 fi
+if test -c /run/uc-T; then
+    # The disposable ISO normally accepts a passwordless root login.
+    # Lock it before the interactive user can run any commands.
+    passwd -l root
+fi
 printf '\nUC SHARED READY\n'
+if test -c /run/uc-T; then
+    # In a background shell job ash ignores SIGINT across exec, so even
+    # a real PTY cannot interrupt foreground commands. Keep su foreground.
+    # A closed terminal must not take down the independent app managers.
+    su -s /bin/sh termapp -c 'ulimit -n 128 && ulimit -u 128 && exec /tmp/terminal' </dev/null >/dev/null 2>&1 || :
+fi
 wait

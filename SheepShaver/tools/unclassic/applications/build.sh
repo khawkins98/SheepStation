@@ -11,7 +11,8 @@ cmake -S mac -B "$out/build" -DCMAKE_TOOLCHAIN_FILE="$toolchain"
 cmake --build "$out/build"
 export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 (cd ../waylinux && go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/helper" .)
+(cd terminal && go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/terminal" .)
 for v in 1 2; do
     (cd notes && go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$v" -o "$out/Notes-$v" .)
 done
-(cd "$out" && shasum -a256 helper Notes-{1,2} build/{LinuxNotes,UnclassicWeb,UnclassicCalc,UnclassicApp}.bin > pins)
+(cd "$out" && shasum -a256 helper terminal Notes-{1,2} build/{Terminal,LinuxNotes,UnclassicWeb,UnclassicCalc,UnclassicApp}.bin > pins)

@@ -21,3 +21,7 @@ target_link_libraries(UnclassicApp AppearanceLib)
 # definitions current on incremental builds before recording the pins.
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/managed.r.rsrc.bin"
     APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web.r")
+add_application(Terminal ../../mac/tty.c ../../mac/screen.c ../../mac/tty.r TYPE APPL CREATOR UcSh)
+target_compile_definitions(Terminal PRIVATE UNCLASSIC_SHELL=1)
+target_compile_options(Terminal PRIVATE -O2 -Wall -Wextra -Werror)
+target_link_libraries(Terminal AppearanceLib)

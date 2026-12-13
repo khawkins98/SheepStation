@@ -116,13 +116,43 @@ int main() {
         assert(other.dispatch(launch, sizeof launch, regs) && !regs[0]);
         assert(other.dispatch("[UNCLASSICN]R", 13, regs) && !regs[0]);
     }
+    UnclassicBridge wrong;
+    assert(wrong.dispatch("[UNCLASSICT]T", 13, regs) && !regs[0]);
+    assert(wrong.dispatch("[UNCLASSICN]R", 13, regs) && regs[0]);
+    int notesPeer = accept(note, nullptr, nullptr);
+    assert(notesPeer >= 0);
+    wrong.reset();
+    close(notesPeer);
+    int terminal = listener('T');
+    for (bool reset : {true, false}) {
+        UnclassicBridge term;
+        auto raw = [&](const char *packet) {
+            assert(term.dispatch(packet, strlen(packet), regs));
+            return regs[0];
+        };
+        assert(!raw("[UNCLASSICT]R") && !raw("[UNCLASSICT]Wno"));
+        assert(raw("[UNCLASSICT]T") == 0x55430000);
+        int conn = accept(terminal, nullptr, nullptr);
+        assert(conn >= 0);
+        assert(!raw("[UNCLASSICT]T") && !raw("[UNCLASSICN]Wno"));
+        assert(!raw("[UNCLASSIC1]X") && !raw("[UNCLASSICN]R"));
+        assert(raw("[UNCLASSICT]Wok") == 0x55430002);
+        assert(recv(conn, buf, 2, MSG_WAITALL) == 2 && !memcmp(buf, "ok", 2));
+        if (reset) term.reset();
+        else assert(!raw("[UNCLASSICT]X"));
+        assert(!recv(conn, buf, 1, 0));
+        close(conn);
+        assert(!raw("[UNCLASSICT]T") && !raw("[UNCLASSICT]R"));
+        if (reset) assert(term.dispatch(launch, sizeof launch, regs) && !regs[0]);
+    }
+    close(terminal);
     close(note);
     assert(call('C','W',c,third,key));
     assert(call('C','X',c) && call('W','X',replacement));
     b.reset();
     assert(!call('W','T') && !call('C','T'));
     close(cp); close(wp); close(fresh); close(web); close(calc);
-    for (char slot : "WCN") if (slot) {
+    for (char slot : "WCNT") if (slot) {
         char file[128];
         snprintf(file, sizeof file, "%s/%c", path, slot);
         assert(!unlink(file));

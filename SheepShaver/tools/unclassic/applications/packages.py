@@ -138,15 +138,17 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("install", "remove"):
         actions.add_parser(action).add_argument("names", nargs="+", choices=APPS)
-    for action in ("list", "open"):
+    for action in ("list", "open", "shell"):
         actions.add_parser(action)
     args = parser.parse_args()
-    if args.action in ("install", "open"):
+    if args.action in ("install", "open", "shell"):
         if not args.boot or not args.live or not args.build:
             parser.error("--boot, --live and --build required")
-        if args.action == "open" and not (args.build and args.system and args.site):
+        if args.action in ("open", "shell") and not (
+            args.build and args.system and args.site
+        ):
             parser.error("--build, --system and --site required")
-        cancel = run.admission(gui=args.action == "open" and not args.vnc)
+        cancel = run.admission(gui=args.action in ("open", "shell") and not args.vnc)
     with catalog._locked(
         args.state, packages=True, write=args.action in ("install", "remove")
     ) as root:
@@ -164,12 +166,14 @@ def main():
         elif args.action == "remove" and apps:
             apps = {k: v for k, v in apps.items() if k not in args.names}
             publish(root, apps, digest)
-        elif args.action == "open":
+        elif args.action in ("open", "shell"):
             if not apps:
                 parser.error("install an application first")
             args.repo = [root / (digest + ".tar"), digest]
             args.site[0] = Path(args.site[0])
-            return shared.launch(args, cancel, selected(apps))
+            return shared.launch(
+                args, cancel, selected(apps) + ("T" if args.action == "shell" else "")
+            )
         for name in sorted(apps):
             print(name, apps[name])
 

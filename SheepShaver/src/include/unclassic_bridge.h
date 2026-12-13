@@ -21,9 +21,10 @@ class UnclassicBridge {
     int fd = -1;
     bool retired = false;
 
-    // Console and Notes are mutually exclusive. Notes has no access to
-    // console controls and cannot reset the independently credited pair.
-    bool is_notes = false;
+    // One byte stream per pilot. The host provisions either Notes (N)
+    // or a disposable, unprivileged terminal (T), never both. A different
+    // request prefix must not inherit the open descriptor.
+    char channel = 0;
     bool pair_sealed = false;
 
     void retireStream() {
@@ -34,28 +35,32 @@ class UnclassicBridge {
         }
     }
 
-    bool attach(bool notes) {
-        if (fd >= 0) return notes == is_notes;
+    bool attach(char requested) {
+        if (fd >= 0) return requested == channel;
         if (retired) return false;
         const char *path = getenv("NS_UNCLASSIC_SOCKET");
         sockaddr_un addr{};
-        if (notes) path = getenv("NS_UNCLASSIC_PAIR");
-        if (!path || path[0] != '/' || strlen(path) + (notes ? 2 : 0) >= sizeof addr.sun_path)
+        const bool paired = requested != '1';
+        if (paired) path = getenv("NS_UNCLASSIC_PAIR");
+        if (!path || path[0] != '/' || strlen(path) + (paired ? 2 : 0) >= sizeof addr.sun_path)
             return false;
         addr.sun_family = AF_UNIX;
         addr.sun_len = sizeof addr;
         strcpy(addr.sun_path, path);
-        if (notes) strcat(addr.sun_path, "/N");
-        is_notes = notes;
+        if (paired) strcat(addr.sun_path, requested == 'T' ? "/T" : "/N");
         fd = socket(AF_UNIX, SOCK_STREAM, 0);
         int one = 1;
         if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
             fcntl(fd, F_SETFL, O_NONBLOCK) < 0 ||
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one) ||
             connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr)) {
-            retireStream();
+            // An absent sibling endpoint must not consume the one-shot
+            // stream before the provisioned client has even attached.
+            if (fd >= 0) close(fd);
+            fd = -1;
             return false;
         }
+        channel = requested;
         return true;
     }
 #endif
@@ -65,7 +70,7 @@ public:
         // successful pair connection a reset ends the whole pilot, even
         // for an endpoint the previous Mac boot never opened.
 #ifdef __APPLE__
-        if (sessions.used() || (is_notes && (fd >= 0 || retired))) pair_sealed = true;
+        if (sessions.used() || (channel != '1' && (fd >= 0 || retired))) pair_sealed = true;
 #endif
         sessions.reset();
 #ifdef __APPLE__
@@ -85,26 +90,31 @@ public:
         constexpr char prefix[] = "[UNCLASSIC1]";
         constexpr size_t n = sizeof prefix - 1;
         const bool notes = len >= n && !memcmp(msg, "[UNCLASSICN]", n);
-        if (!notes && (len < n || memcmp(msg, prefix, n))) return false;
+        const bool shell = len >= n && !memcmp(msg, "[UNCLASSICT]", n);
+        if (!notes && !shell && (len < n || memcmp(msg, prefix, n))) return false;
         // Never send malformed requests or terminal data to WarningAlert.
         memset(d, 0, 4 * sizeof *d);
 #ifdef __APPLE__
-        if (notes) {
+        const char requested = notes ? 'N' : shell ? 'T' : '1';
+        if (notes || shell) {
             if (pair_sealed || !getenv("NS_UNCLASSIC_PAIR") || getenv("NS_UNCLASSIC_SOCKET")) return true;
         } else if (getenv("NS_UNCLASSIC_PAIR")) return true;
         // A terminal must never inherit an invisible partial command
         // after Quit, a crash or a second launch.
         if (!notes && len == n + 1 && msg[n] == 'T') {
-            if (fd < 0 && attach(notes)) d[0] = 0x55430000u;
+            if (fd < 0 && attach(requested)) d[0] = 0x55430000u;
             return true;
         }
         if (!notes && len == n + 1 && msg[n] == 'X') {
-            retireStream();
+            if (channel == requested) retireStream();
             return true;
         }
+        // Unlike the legacy scene stream, T requires explicit attachment.
+        // Never reopen a lost shell or auto-start it on arbitrary bytes.
+        if (shell && fd < 0) return true;
         const bool read_op = len == n + 1 && msg[n] == 'R';
         const bool write_op = len > n + 1 && len <= n + 129 && msg[n] == 'W';
-        if ((!read_op && !write_op) || !attach(notes)) return true;
+        if ((!read_op && !write_op) || !attach(requested)) return true;
         uint8_t bytes[12];
         ssize_t count = read_op ? recv(fd, bytes, sizeof bytes, 0)
                                 : send(fd, msg + n + 1, len - n - 1, 0);

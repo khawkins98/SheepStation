@@ -68,6 +68,35 @@ Keep the entire build and input media unchanged while a session is running.
 The default session limit is 15 minutes. This experiment provides no
 general-purpose package execution, host clipboard or shared home directory.
 
+## Software Center and Linux Terminal
+
+[Software Center](../../SheepShaver/tools/unclassic/applications/center/README.md)
+is an optional native macOS window for the private library. It lists installed
+versions and offers Install, Remove, Start Mac OS 9 and Start with Terminal.
+Package changes run on the trusted host between boots. The shell has no
+install authority over this library. Use a fresh shared build including
+`terminal` and `build/Terminal.bin` and a matching emulator build.
+
+After the setup above, choose **Start with Terminal** or run
+`linux_apps shell` with at least one package installed. In Mac OS 9,
+open **Gallery → Linux Applications → Terminal**. The Platinum window
+runs an interactive 80 × 24 ASCII shell in the same offline ARM64 VM as
+the selected apps. Try `uname -m`, `id`, `stty size` and
+`apk info -e firefox galculator`. Command-period sends Control-C and
+Command-K clears the local display. Use `exit` and Command-Q to finish.
+A new boot is required for another shell. Ordinary `linux_apps open`
+does not provision Terminal.
+
+This opt-in experiment trusts the entire Classic guest. Any Classic code
+can use the provisioned terminal connection. Only use disposable guests
+and never enter secrets. The T stream has separate framing and a one-shot
+attach. It cannot inherit Notes traffic or reopen after an interrupted
+session. The supervisor forwards bytes without logging commands. Linux
+locks the root account and runs the shell under a separate unprivileged
+user with a private home and no-new-privileges. These processes still
+share a VM, temporary storage and resources. Same-user jobs can signal the
+supervisor. Job cleanup is best effort until the VM shuts down.
+
 ## Shared Linux applications
 
 The opt-in shared launcher runs Firefox, Galculator and Linux Notes in **one**

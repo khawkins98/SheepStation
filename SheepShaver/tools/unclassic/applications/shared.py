@@ -18,6 +18,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 import catalog
+import console
 import notebook
 from codec import Colour
 from records import record as print
@@ -396,7 +397,13 @@ def shared(work, cmd, listeners, cancel, args, rec):
                 t = threading.Thread(target=notes.relay, args=(listeners["N"], stop))
                 t.start()
                 threads.append(t)
-            for slot in listeners.keys() - {"N"}:
+            if "T" in listeners:
+                t = threading.Thread(
+                    target=console.relay, args=(listeners["T"], ports["T"], stop, menu)
+                )
+                t.start()
+                threads.append(t)
+            for slot in listeners.keys() - {"N", "T"}:
                 s = listeners[slot]
                 worker = threading.Thread(
                     target=slot_worker, args=(slot, s, mac, cancel, linux, ports[slot])
@@ -455,7 +462,17 @@ def prepare(args, rec, work, selected=None):
         "build/UnclassicCalc.bin",
     ]
     pins = build_pins(args.build)
-    for name in ["helper"] if selected else files:
+    shell = bool(selected and selected.endswith("T"))
+    if selected is not None and (
+        rec or selected not in ("W", "C", "WC", "WT", "CT", "WCT")
+    ):
+        raise ValueError("unknown managed profile")
+    required = ["helper"] if selected else files
+    if shell:
+        required += ["terminal", "build/Terminal.bin"]
+    for name in required:
+        if name not in pins:
+            raise SystemExit("Missing build pin. Rebuild with applications/build.sh")
         if digest(args.build / name) != pins[name]:
             raise ValueError(name)
     if rec and pins["Notes-" + str(rec["version"])] != rec["digest"]:
@@ -469,20 +486,29 @@ def prepare(args, rec, work, selected=None):
     (assets / "site.tar").symlink_to(args.site[0].resolve())
     profile = work / "profile"
     profile.write_text(selected or "WCN")
+    extra = [("terminal", args.build / "terminal")] if shell else []
+    if rec:
+        extra.append(("notes", Path(rec["binary"])))
     with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
         for name, path in [
             ("helper", args.build / "helper"),
             ("profile", profile),
             ("start.sh", HERE / "start.sh"),
             ("sway.conf", HERE.parent / "waylinux/sway.conf"),
-        ] + ([("notes", Path(rec["binary"]))] if rec else []):
+        ] + extra:
             with path.open("rb") as src:
                 entry = tarfile.TarInfo(name)
                 entry.size = os.fstat(src.fileno()).st_size
-                entry.mode = 0o755 if name in ("helper", "notes") else 0o644
+                entry.mode = 0o755 if name in ("helper", "notes", "terminal") else 0o644
                 tar.addfile(entry, src)
     if selected:
-        return shortcuts(work, args.build, args.repo, selected, pins)
+        apps = shortcuts(work, args.build, args.repo, selected.removesuffix("T"), pins)
+        if shell:
+            from icons.terminal import shortcut
+
+            name = "build/Terminal.bin"
+            apps.append(shortcut(work, args.build / name, pins[name]))
+        return apps
     return [args.build / n for n in files[2:]] + [
         notebook.shortcut(work, rec, args.build / files[1])
     ]
