@@ -11,7 +11,7 @@ emulator chosen for other Macs.
 1. Open the dedicated launcher. In **SheepStation Settings** choose
    **Install Unclassic**. Setup verifies the local files, makes a private
    startup disk and turns the integration on. It does not boot either VM.
-   An existing installation instead offers **Set Up Unclassic** to reconnect.
+   An existing installation instead offers **Connect Workspace** to reconnect.
 2. Choose **Open Workspace**. The host needs a free boot slot and the GUI
    lease. The Linux VM starts first. Its user accounts, homes and installed
    filesystem live in RAM. Linux runs offline. Mac OS 9 keeps product NAT. The Mac window appears after the workers are ready.
