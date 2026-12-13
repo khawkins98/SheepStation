@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE.parent))
 import shared
 import volumes
 from shared import run, wayland_bridge
-from mousepad.profiles import PROFILES, executable
+from mousepad.profiles import MANIFEST, PROFILES, executable
 
 # Never enable these actions for a browser or forward arbitrary keysyms.
 KEYS = frozenset(
@@ -168,11 +168,19 @@ def prepare(args, work):
 
             add_profile(tar, app)
         if app:
-            data = app.encode("ascii")
-            entry = tarfile.TarInfo("profile")
-            entry.size = len(data)
-            entry.mode = 0o444
-            tar.addfile(entry, io.BytesIO(data))
+            # Linux consumes a single host-generated record. Keep the
+            # worker's profile ID distinct from the privileged install inputs.
+            profile = MANIFEST[app]
+            fields = (app, profile.executable, *profile.dependencies)
+            for name, value in (
+                ("profile", app),
+                ("install-profile", " ".join(fields) + "\n"),
+            ):
+                data = value.encode("ascii")
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                entry.mode = 0o444
+                tar.addfile(entry, io.BytesIO(data))
     if app:
         items = [shortcut(work, args.build / template, repo, args.repo[1], app)]
         if volume is not None:

@@ -7,14 +7,10 @@ set -eu
 # Only the fixed bootstrap can supply an ID. The guest application and
 # .desktop metadata never select a package or supply install arguments.
 app=mousepad
+extras=
 if [ -f /tmp/profile ]; then
-    case "$(cat /tmp/profile)" in
-        mousepad) app=mousepad ;;
-        abiword) app=abiword ;;
-        gnumeric) app=gnumeric ;;
-        ristretto) app=ristretto ;;
-        *) exit 1 ;;
-    esac
+    read -r app binary extras </tmp/install-profile
+    test "$app" = "$(cat /tmp/profile)"
 fi
 if [ -f /tmp/restore.sh ]; then
     sh /tmp/restore.sh "$app"
@@ -22,14 +18,15 @@ if [ -f /tmp/restore.sh ]; then
 else
     mkdir /repo
     tar -C /repo -xf /dev/vdb
-    set -- "$app"
-    if [ "$app" = ristretto ]; then set -- "$app" tumbler; fi
+    # The validated dependency list is space separated. No shell
+    # expansion or desktop metadata may add packages to this transaction.
+    set -f
+    set -- "$app" $extras
+    set +f
     apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add \
         sway grim dbus "$@" font-dejavu xkeyboard-config
     if [ -f /tmp/profile ]; then
         apk --no-network --repositories-file /dev/null verify /repo/community/aarch64/"$app"-[0-9]*.apk
-        binary=/usr/bin/$app
-        if [ "$app" = gnumeric ]; then binary=/usr/bin/gnumeric-1.12.60; fi
         owner=$(apk --no-network --repositories-file /dev/null info --who-owns "$binary")
         case "$owner" in
             "$binary is owned by $app-"[0-9]*) ;;

@@ -63,13 +63,11 @@ the disconnected Mac wrapper with Command-Q and shut down the Mac.
 
 ## Architecture and limits
 
-The external build applies a checked source overlay to the common Mac
-client, keyboard mapper and credited Wayland capture loop. It reuses the
-pointer transport, QuickTime wrapping, Mac protocol and Python supervisor
-helpers. The checkout stays unchanged. Use a fresh products directory per
-build. A failed patch check means the shared source has drifted and the
-overlay needs review. The build runs Go tests and Linux ARM64 vet before
-compiling the helper and Mac APPL.
+The Classic client compiles the shared frame source with editor menus.
+The Go workers use the common capture loop and key mapping directly.
+Only the editor workers bind a frame to a view and emit UT records.
+Build into a fresh products directory. Both workers run Go tests and
+Linux ARM64 vet when building with `--library`.
 
 The host accepts only the Mousepad executable marker and fixed command
 vocabulary. Each UT row contains revision, PID, active node, tiled count and
@@ -97,7 +95,8 @@ Open **Gallery → Linux Applications → AbiWord**. Each trial has exactly one
 application. Other experimental profiles are `gnumeric`, `mousepad` and
 `ristretto`. These profiles identify launch candidates, without guaranteeing
 that their windows fit or that every generic menu command works. All storage
-is temporary. Sharing a Mac volume is unavailable in this isolated mode.
+is temporary in this standalone launcher. For an explicitly selected
+Mac volume use the [workspace launcher](../../../../../docs/dev/UNCLASSIC.md#persistent-mac-workspace).
 
 The host checks a fixed label against a unique visible desktop entry in
 the pinned package. Its icon name identifies hicolor PNG members in that

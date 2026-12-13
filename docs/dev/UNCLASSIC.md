@@ -31,7 +31,7 @@ can use a provisioned slot.
 | C | Galculator manager, new generation per launch | Focus gates input. Calculator state is temporary. |
 | N | Notes service in the three-app demo, one connection with logical reconnect | Only the active tag edits. The host checkpoints drafts and notes in plaintext. |
 | T | Unprivileged shell, one attachment per boot | Temporary home. The host relays terminal bytes without logging commands. |
-| D | Volume Sharing and Linux FUSE, one attachment in volumes mode | The Classic File Manager serves the selected disposable volume to all Linux apps until sharing stops. |
+| D | Volume Sharing and Linux FUSE, one attachment in volumes or workspace mode | The Classic File Manager serves one selected volume to all Linux apps until sharing stops. |
 | S | Software Center, one request per connection to the host | The host persists the featured selection and optional pending trial against an approved archive. No Linux port. |
 
 **Shared session.** In [applications](../../SheepShaver/tools/unclassic/applications/),
@@ -44,8 +44,9 @@ running session.
 **Isolated trial.** On a library launch, `trials.py` consumes a pending
 choice before boot. It routes the session to `mousepad/launch.py` instead
 of `shared.py`. One trial reuses the Mac W socket with its own input rules
-and Linux frame port. Firefox and the shared services are absent. A trial
-cannot access the volume selected in a separate sharing session.
+and Linux frame port. Firefox and the shared services are absent. The opt-in
+workspace can add D for a trial. The user must choose the volume again
+after each boot. No trial inherits a previous sharing decision.
 
 ## Install Linux apps into Finder
 
@@ -153,7 +154,8 @@ bash "$apps/mousepad/build.sh" "$work/trials" \
 linux_apps install firefox galculator
 linux_apps prepare abiword gnumeric mousepad ristretto
 linux_apps prepare bash   # optional Readline shell in library mode
-linux_apps cache-abiword  # optional, only the pinned 121-package closure
+linux_apps discover       # inspect signed desktop identities
+linux_apps cache abiword gnumeric mousepad ristretto  # optional, pinned builds
 linux_apps library
 ```
 
@@ -180,12 +182,12 @@ For an **Experimental** row, click **Try Next Boot**. The pending trial
 can be cancelled in Software Center. Quit the clients, choose **Special →
 Shut Down** in Finder and run `linux_apps library` again. Open the selected
 app in **Gallery → Linux Applications**. Its isolated Linux guest takes
-the place of the shared desktop for that boot. No Terminal, shared Mac
-volume or Software Center is provided during the trial. A second Command-Q
+the place of the shared desktop for that boot. Terminal and Software
+Center are absent. Only workspace trials offer Volume Sharing. A second Command-Q
 closes the Classic window after the Linux app exits. Shut down and launch
 the library again to return to the catalogue. The trial is consumed before
 launch, including on a startup failure. Some GTK dialogs exceed the fixed
-512 × 384 display. User files are temporary.
+512 × 384 display. Linux home directories are temporary.
 
 Only the host can run `prepare`. It reuses the parent indexes and matching
 APKs, downloads missing dependencies from the fixed Alpine mirror, and
@@ -206,15 +208,76 @@ packages still need a launch profile and product testing. A launcher that
 hands off to another process, such as a suite with a separate writer
 process, needs additional window ownership checks.
 
-The optional AbiWord cache stores a verified installation in a private
-512 MiB image. The builder tests two cold restores before publishing its
-digest. Subsequent AbiWord trials validate that image on the host and
-attach it read-only instead of the repository disk. The APK archive remains
-necessary on the host for application metadata. Linux restores the installed
-files to RAM without running `apk add`. Homes and user changes are discarded.
-Only AbiWord 3.0.8-r0 with the tested package set has this path. Rebuild a
-damaged installation with `linux_apps cache-abiword`. Never alter host
-inputs during a session.
+Before publishing a trial and on each library boot, the host discovers
+the visible desktop entry and icon pair in each approved archive.
+`linux_apps discover` lists those applications without booting a guest.
+An entry from a dependency cannot add a Finder action. Missing or ambiguous
+entries and changes to a reviewed executable or desktop argument string
+fail closed. The catalogue still needs a reviewed profile for each action.
+
+### Persist installed software
+
+`linux_apps cache` builds an installation per selected profile. It verifies
+the complete signed archive, checks the installed executable and owner,
+then requires two independent cold restores with a mapped window before
+publishing the digest. The launcher checks the digest and attaches the
+image read-only. Linux restores the installation in RAM without running
+`apk add`. Keep the original archive for Finder metadata. Rebuild a damaged
+cache with the same command. Never change host inputs during a session.
+
+| Tested package | Packages in snapshot | Image size |
+| --- | ---: | ---: |
+| AbiWord 3.0.8-r0 | 121 | 512 MiB |
+| Gnumeric 1.12.60-r1 | 129 | 512 MiB |
+| Mousepad 0.7.0-r0 | 132 | 512 MiB |
+| Ristretto 0.14.0-r0 | 248 | 768 MiB |
+
+Only these pinned builds are eligible. The old `cache-abiword` command
+and its existing image still work. An installation contains no user
+documents or preferences. The GTK profile and independent volume helper
+are supplied at boot.
+
+## Persistent Mac workspace
+
+Run `linux_apps workspace` after the setup above. Use a separate private
+state directory for independent workspaces. This opt-in mode keeps a
+**writable copy of the complete startup disk**, including system changes,
+in `.uc-packages/workspace.dsk` under that state directory. The copy starts
+from the supplied stopped system image once. Later launches reuse it,
+even if the source changes. The Gallery disk is regenerated every boot.
+Use test data only. Do not mount the image on the host.
+
+1. Open **Gallery → Linux Applications → Volume Sharing**. Choose the
+   startup disk and click **Share**. Every Linux app in this session can
+   read and change that whole volume, including system files. Gallery
+   remains a disposable alternative. The guest has no host folder.
+2. Keep Volume Sharing open. In Terminal use a fresh name, for example
+   `echo hello > /mac/Example.txt`. Workspace uses ash. Bash approval
+   applies only to the separate library mode.
+3. In Software Center choose Mousepad and **Try Next Boot**. Quit the
+   clients and use **Special → Shut Down** in Finder. Run the same
+   workspace command, share the disk again and open Mousepad. Choose
+   **File → Open → Mac OS 9** and select the document. Save with Command-S.
+4. Finish all transfers before closing the Linux app or stopping sharing.
+   An isolated application's exit retires its Linux VM and D connection.
+   Shut down from Finder and relaunch the workspace for the catalogue.
+   Use the same command on both boots. Using `library` consumes a pending
+   choice in the same catalogue without attaching the workspace disk.
+
+Interactive workspaces have no default time limit. VNC tests retain a
+900-second limit. Force-quit, Control-C and a timeout can leave the disk
+dirty. Keep backups while the guest is stopped. The client cannot provide
+a transactional rollback or guarantee power-loss recovery.
+
+### Workspace recovery
+
+The launcher holds the exclusive catalogue lock until the Mac has drained.
+A hard-killed supervisor may leave `.uc-packages/workspace.in-use` behind.
+Its PID identifies the supervisor, which can disappear before the Mac.
+Check the owned boot slot and its process group, and verify no process
+has `workspace.dsk` open with `lsof`. If a guest is still running, shut
+it down through Finder. Only after verifying the workspace is stopped
+should the owner remove the stale marker. Keep the disk and catalogue.
 
 ## Adding a trial profile
 
@@ -223,8 +286,8 @@ the worker can attribute every mapped view, including dialogs, to the
 approved process. Within `applications/`, check these boundaries together.
 
 1. Choose a fixed package and executable in `mousepad/profiles.py`.
-   Match the package owner, binary path and extra dependencies in
-   `trials.py` and `mousepad/start.sh`. A desktop entry supplies display
+   The manifest supplies the executable and extra dependencies to
+   both the resolver and the guest bootstrap. A desktop entry supplies display
    metadata. Never execute its command line.
 2. Keep the action IDs in `library_index.py` and `mac/store_library.h`
    aligned. `mac/store.c` maps actions 3–7 to request bytes A–E. Only
@@ -241,12 +304,12 @@ approved process. Within `applications/`, check these boundaries together.
 
 ## Share a Mac OS 9 volume with Linux
 
-Use disposable test files. All changes to the Mac disks and Linux
-filesystem disappear at shutdown. The separate Software Center selection
+Use disposable test files. In `volumes` mode all Mac and Linux filesystem
+changes disappear at shutdown. Workspace retains the Mac startup disk. The separate Software Center selection
 still persists. Use the same offline catalogue, builds and launch function
 as above. Rebuild both the emulator and the clients before the first run.
 
-1. Run `linux_apps volumes`. Other modes leave volume sharing unavailable.
+1. Run `linux_apps volumes` or `linux_apps workspace`. Other modes omit D.
 2. Open **Gallery → Linux Applications → Volume Sharing**. Select one
    writable volume, such as **Gallery**, and click **Share**. Leave the app
    running. Every app in the Linux VM can read and change files across that
@@ -273,7 +336,9 @@ and Finder metadata under Mac control. Use printable ASCII names of at most
 31 bytes per component and 512 bytes per path. Leading dots, slashes within
 names, backslashes, colons, aliases and forks over 2 GiB minus one byte are
 unsupported. Application files are protected against writes. No permission
-changes, new folders, deletion, rename or durable sync. Applications that
+changes, new folders, deletion or general rename. Sync requests use
+Classic FlushVol on the selected volume. This does not guarantee durable
+storage through host power loss. Applications that
 save by replacing a file may fail. Open handles refer to paths. Never edit,
 rename or replace a file concurrently across the two systems. A failed
 write or timeout can leave partial changes or an uncertain result. Verify
@@ -475,9 +540,17 @@ The original drawing, terminal and monochrome demos each get one guest executabl
 
 ## Next architectural decisions
 
-- Consolidate the reviewed trial IDs, executable pins, dependencies and menu capabilities into one manifest. Generate the fixed tables or test their exact agreement.
-- Replace the hash-checked `mousepad/editor.patch` overlay on `calc.c`, `damage.go` and `keyboard.go` with directly compiled shared components. Keep focus checks, allowed keys and menus explicit per client so a trial keyboard change cannot widen browser input.
-- Separate a validated, immutable session plan (identities, channels and lifetimes) from provider startup. Today `packages.py`, `trials.py` and `shared.py` pass mutable launcher arguments. Keep Alpine package resolution and Sway-specific checks inside the Linux implementation.
+The shared frame client compiles directly for each Mac target. The two
+editor workers compile the same Go capture and keyboard sources as the
+browser with separate input policies. Only editors send a focus record
+with each revision. `check.sh` exercises both editor variants.
+`trials.SessionPlan` validates the library or trial identity and its allowed
+channels before launch. The provider adapters still use Python namespaces.
+
+- Move the remaining provider options into typed adapters before adding a
+  second OS. Keep Alpine and Sway checks inside the Linux implementation.
+- Derive per-app menu capabilities from the reviewed profile. Generic
+  editor actions still depend on each app's shortcut support.
 - Keep application identity, window lifetime, focus and menus separate from the VM provider. The drawing demo and Notes each have two windows in one Mac process. The shared launcher gives each application its own process. A future adapter needs explicit generation IDs, popup ownership, modal state and cancelable close.
 - Treat global menus as a capability. KDE AppMenu, a custom export and Windows accessibility actions require different validation. Leave unsupported controls in the client. Never dispatch a privileged action by matching a translated label.
 - For a Windows experiment use a dedicated user session, per-window capture and an explicit focus check before input. Stop at secure desktops and protected content. VM provisioning and licensing remain separate decisions.

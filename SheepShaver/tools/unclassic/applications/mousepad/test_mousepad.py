@@ -91,6 +91,11 @@ class Mousepad(unittest.TestCase):
                 with tarfile.open(root / "assets/helper.tar") as tar:
                     self.assertNotIn("volume", tar.getnames())
                     self.assertEqual(tar.extractfile("profile").read(), app.encode())
+                    fields = tar.extractfile("install-profile").read().decode().split()
+                    self.assertEqual(fields[:2], [app, launch.executable(app)])
+                    self.assertEqual(
+                        fields[2:], ["tumbler"] if app == "ristretto" else []
+                    )
                     self.assertEqual(tar.extractfile("helper").read(), b"fixture")
                     self.assertEqual(
                         tar.extractfile("platinum.css").read(),
