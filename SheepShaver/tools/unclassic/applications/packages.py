@@ -154,7 +154,14 @@ def main():
     ) as root:
         apps, digest = current(root)
         if args.action == "install":
-            if not set(args.names) <= apps.keys():
+            # Reinstall is a local no-op only for an intact archive. A new
+            # resolution still cannot upgrade any currently selected app.
+            archive = root / (digest + ".tar") if digest else None
+            if (
+                not set(args.names) <= apps.keys()
+                or not archive.is_file()
+                or shared.digest(archive) != digest
+            ):
                 apps = install(args, root, apps, cancel)
         elif args.action == "remove" and apps:
             apps = {k: v for k, v in apps.items() if k not in args.names}

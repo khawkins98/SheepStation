@@ -95,3 +95,59 @@ class Packages(unittest.TestCase):
             p.publish(self.root, apps, digest)
             with self.assertRaises(ValueError):
                 p.current(self.root)
+
+    def test_remove_preserves_other_slot(self):
+        apps = {"firefox": "161.0-r0", "galculator": "2.1.4-r5"}
+        with p.catalog._locked(self.root, packages=True, write=True) as root:
+            p.publish(root, apps, "a" * 64)
+        cmd = ["packages.py", "--state", str(self.root)]
+        with patch("sys.argv", cmd + ["remove", "firefox"]):
+            p.main()
+        with (
+            patch(
+                "sys.argv",
+                cmd
+                + [
+                    "--build",
+                    "build",
+                    "--live",
+                    "live",
+                    "--boot",
+                    "boot",
+                    "--site",
+                    "site",
+                    "pin",
+                    "--system",
+                    "system",
+                    "open",
+                ],
+            ),
+            patch.object(p.run, "admission"),
+            patch.object(p.shared, "launch") as launch,
+        ):
+            p.main()
+            self.assertEqual(launch.call_args.args[2], {"C": "UnclassicCalc"})
+
+    def test_repair(self):
+        with p.catalog._locked(self.root, packages=True, write=True) as root:
+            p.publish(root, {"firefox": "161.0-r0"}, "a" * 64)
+        cmd = [
+            "packages.py",
+            "--state",
+            str(self.root),
+            "--boot",
+            "boot",
+            "--live",
+            "live",
+            "--build",
+            "build",
+            "install",
+            "firefox",
+        ]
+        with (
+            patch("sys.argv", cmd),
+            patch.object(p.run, "admission"),
+            patch.object(p, "install", return_value={}) as repair,
+        ):
+            p.main()
+            repair.assert_called_once()
