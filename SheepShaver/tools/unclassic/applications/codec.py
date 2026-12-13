@@ -23,7 +23,12 @@ class Colour:
         ):
             raise ValueError("invalid RGB sequence")
         z = zlib.decompressobj()
-        data = z.decompress(base64.b64decode(body, validate=True), 589825)
+        try:
+            data = z.decompress(base64.b64decode(body, validate=True), 589825)
+        except zlib.error as exc:
+            # Treat a corrupt peer like any invalid record. Propagating
+            # a codec-specific exception can unwind a supervisor's Mac lease.
+            raise ValueError("invalid RGB compression") from exc
         if not z.eof or len(data) != 589824 or z.unused_data:
             raise ValueError("invalid RGB extent")
         rgb = np.frombuffer(data, dtype=np.uint8).reshape(-1, 3)

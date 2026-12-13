@@ -21,6 +21,7 @@ clang -std=c11 -fpascal-strings "${flags[@]}" mac/test_presence.c -o "$work/pres
 "$work/presence"
 python3 test_supervisor.py
 (cd alpine && python3 -m unittest test_stage)
-for module in linux waylinux; do
+(cd applications && python3 -m unittest test_catalog test_notebook test_shared)
+for module in linux waylinux applications/notes; do
     (cd "$module" && go test ./... && GOOS=linux GOARCH=arm64 go vet ./...)
 done

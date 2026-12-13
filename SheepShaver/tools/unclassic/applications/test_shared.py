@@ -12,6 +12,13 @@ import shared as duo
 
 
 class Pair(unittest.TestCase):
+    def test_bad_compression(self):
+        decoder = duo.Colour()
+        with self.assertRaisesRegex(ValueError, "compression"):
+            decoder.apply(b"UR 1 YmFk")
+        self.assertEqual(decoder.revision, 0)
+        self.assertIsNone(decoder.previous)
+
     def test_idle_slot_after_companion_loss(self):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
