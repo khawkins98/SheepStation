@@ -1,0 +1,239 @@
+package main
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Each unprivileged manager owns exactly one duplex port. The helper
+// inherits only pipes. A stopped child cannot write into its successor.
+func manager(slot string) error {
+	if (slot != "W" && slot != "C") || os.Geteuid() == 0 {
+		return errors.New("bad manager")
+	}
+	port, e := os.OpenFile("/run/uc-"+slot, os.O_RDWR, 0)
+	if e != nil {
+		return e
+	}
+	defer port.Close()
+	boot, e := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if e != nil {
+		return e
+	}
+	if _, e = fmt.Fprintf(port, "HELLO %s %d %d %s\n", slot, os.Geteuid(), os.Getpid(), strings.TrimSpace(string(boot))); e != nil {
+		return e
+	}
+	input := make(chan string, 8)
+	go func() {
+		defer close(input)
+		scan := bufio.NewScanner(port)
+		scan.Buffer(make([]byte, 64), 64)
+		for scan.Scan() {
+			input <- scan.Text()
+		}
+	}()
+	for n := 1; n <= 12; n++ {
+		start := fmt.Sprintf("GO %d", n)
+		if <-input != start {
+			return errors.New("unexpected launch generation")
+		}
+		if e := session(slot, n, input, port); e != nil {
+			return e
+		}
+		if _, e := fmt.Fprintf(port, "\nEND %d\n", n); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+func profile(slot, home string) error {
+	if slot == "W" {
+		js, e := os.ReadFile("/tmp/user.js")
+		if e != nil {
+			return e
+		}
+		if e = os.Mkdir(filepath.Join(home, "profile"), 0700); e != nil {
+			return e
+		}
+		return os.WriteFile(filepath.Join(home, "profile/user.js"), js, 0600)
+	}
+	css, e := os.ReadFile("/tmp/gtk.css")
+	if e != nil {
+		return e
+	}
+	for _, d := range []string{"gtk-3.0", "galculator"} {
+		if e = os.MkdirAll(filepath.Join(home, ".config", d), 0700); e != nil {
+			return e
+		}
+	}
+	if e = os.WriteFile(filepath.Join(home, ".config/gtk-3.0/gtk.css"), css, 0600); e != nil {
+		return e
+	}
+	return os.WriteFile(filepath.Join(home, ".config/galculator/galculator.conf"), []byte("[general]\nshow_menu_bar=FALSE\n"), 0600)
+}
+
+func session(slot string, n int, input <-chan string, port io.Writer) error {
+	dir, e := os.MkdirTemp(os.Getenv("HOME"), "launch-")
+	if e != nil {
+		return e
+	}
+	defer os.RemoveAll(dir) // best effort on error, verified on successful close
+	if e = profile(slot, dir); e != nil {
+		return e
+	}
+	args := []string{}
+	if slot == "W" {
+		args = []string{"--browser"}
+	}
+	cmd := exec.Command("/tmp/helper", append([]string{"--rgb"}, args...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Env = append(os.Environ(), "HOME="+dir, "XDG_RUNTIME_DIR="+dir)
+	cmd.Stderr = os.Stderr
+	stdin, e := cmd.StdinPipe()
+	if e != nil {
+		return e
+	}
+	defer stdin.Close()
+	r, w, e := os.Pipe()
+	if e != nil {
+		return e
+	}
+	defer r.Close()
+	defer w.Close()
+	cmd.Stdout = w
+	if e = cmd.Start(); e != nil {
+		return e
+	}
+	w.Close()
+	pid := cmd.Process.Pid
+	// Keep the leader unreaped until signalling its group. Even if it
+	// exited early its numeric PID cannot have been reassigned.
+	drained := make(chan error, 1)
+	stopped := false
+	cleanup := func() error {
+		if stopped {
+			return nil
+		}
+		stopped = true
+		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+			return err
+		}
+		finished := make(chan error, 1)
+		go func() { finished <- cmd.Wait() }()
+		select {
+		case <-finished:
+		case <-time.After(3 * time.Second):
+			return errors.New("worker timeout")
+		}
+		return nil
+	}
+	defer cleanup()
+	if _, e = fmt.Fprintf(port, "START %d %d\n", n, pid); e != nil {
+		return e
+	}
+	go func() { _, err := io.Copy(port, r); drained <- err }()
+	stop := fmt.Sprintf("STOP %d", n)
+	// A capped queue allows teardown even when an app stops reading.
+	requests := make(chan string, 32)
+	defer close(requests)
+	go func() {
+		for msg := range requests {
+			if _, err := io.WriteString(stdin, msg+"\n"); err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case msg, ok := <-input:
+			if !ok {
+				return io.EOF
+			}
+			if msg == stop {
+				if err := cleanup(); err != nil {
+					return err
+				}
+				if drained != nil {
+					select {
+					case err := <-drained:
+						if err != nil {
+							return err
+						}
+					case <-time.After(4 * time.Second):
+						return errors.New("undrained")
+					}
+				}
+				if err := quietUID(); err != nil {
+					return err
+				}
+				return os.RemoveAll(dir)
+			}
+			if msg == "" {
+				continue
+			}
+			if !strings.HasPrefix(msg, "UW ") {
+				return errors.New("invalid request")
+			}
+			select {
+			case requests <- msg:
+			default:
+				return errors.New("input overflow")
+			}
+		case err := <-drained:
+			if err != nil {
+				return err
+			}
+			drained = nil
+			if err := cleanup(); err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintf(port, "\nFAILED %d\n", n); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// No other service runs as this dedicated UID. A process which left the
+// worker group must also be gone before its successor can start.
+func quietUID() error {
+	for tries := 0; tries < 40; tries++ {
+		entries, err := os.ReadDir("/proc")
+		if err != nil {
+			return err
+		}
+		active := false
+		for _, entry := range entries {
+			pid := entry.Name()
+			if pid[0] < '0' || pid[0] > '9' || pid == fmt.Sprint(os.Getpid()) {
+				continue
+			}
+			data, err := os.ReadFile("/proc/" + pid + "/status")
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			status := "\n" + string(data)
+			if strings.Contains(status, fmt.Sprintf("\nUid:\t%d\t", os.Geteuid())) && !strings.Contains(status, "\nState:\tZ") {
+				active = true
+				break
+			}
+		}
+		if !active {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return errors.New("lingering application processes")
+}

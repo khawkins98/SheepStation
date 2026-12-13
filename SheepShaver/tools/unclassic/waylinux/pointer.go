@@ -63,7 +63,14 @@ func bind(c io.ReadWriter, names ...string) error {
 		for i := 0; i < n-4; i += 4 {
 			args = append(args, binary.NativeEndian.Uint32(data[i:]))
 		}
-		bindings[index] = append(args, 1, uint32(index+3))
+		version := uint32(1)
+		if name == "zwlr_screencopy_manager_v1" {
+			if binary.NativeEndian.Uint32(data[n-4:]) < 2 {
+				return errors.New("need screencopy v2")
+			}
+			version = 2
+		}
+		bindings[index] = append(args, version, uint32(index+3))
 		delete(missing, name)
 	}
 	// The compositor allocates client object IDs consecutively. Bind in

@@ -1,4 +1,4 @@
-// An isolated Wayland application for the Unclassic monochrome client.
+// An isolated Wayland application for the Unclassic RGB client.
 package main
 
 import (
@@ -25,6 +25,7 @@ type frame [width * height / 8]byte
 // A fixed compositor output keeps mouse and QuickDraw coordinates identical.
 // Refuse to capture any pixels if an unexpected client acquires focus.
 type node struct {
+	ID       uint64
 	PID      int
 	Focused  bool
 	Shell    string
@@ -34,12 +35,12 @@ type node struct {
 }
 
 func (n node) owns(pid int) bool {
+	if len(n.Floating) > 0 {
+		return false
+	}
 	if n.Focused {
 		r := n.Rect
 		return n.PID == pid && n.Shell == "xdg_shell" && r.X == 0 && r.Y == 0 && r.Width == width && r.Height == height
-	}
-	if len(n.Floating) > 0 {
-		return false
 	}
 	for _, child := range n.Nodes {
 		if child.owns(pid) {
@@ -57,10 +58,44 @@ func invoke(name string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+// Single session, one dispatcher. Refuse a new toplevel even when
+// the browser reuses the process and fullscreen dimensions.
+var targetID uint64
+
+func (n node) selected() uint64 {
+	if n.Focused {
+		return n.ID
+	}
+	for _, child := range n.Nodes {
+		if id := child.selected(); id != 0 {
+			return id
+		}
+	}
+	return 0
+}
+func (n node) matches(pid int) bool {
+	if !n.owns(pid) {
+		return false
+	}
+	id := n.selected()
+	if id == 0 {
+		return false
+	}
+	if targetID == 0 {
+		targetID = id
+	}
+	return id == targetID
+}
 func focused(pid int) bool {
 	b, err := invoke("swaymsg", "-r", "-t", "get_tree")
 	var tree node
-	return err == nil && json.Unmarshal(b, &tree) == nil && tree.owns(pid)
+	if err != nil || json.Unmarshal(b, &tree) != nil {
+		return false
+	}
+	if !rgb {
+		return tree.owns(pid)
+	}
+	return tree.matches(pid)
 }
 
 func monochrome(data []byte) (frame, error) {
@@ -186,6 +221,9 @@ func serve(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) error {
 	if _, err := fmt.Fprintln(out, ready); err != nil {
 		return err
 	}
+	if rgb {
+		return colourServe(ptr, keyboard, pid, in, out)
+	}
 	r := bufio.NewScanner(in)
 	r.Buffer(make([]byte, 64), 64)
 	var revision uint32
@@ -238,6 +276,10 @@ func stop(cmd *exec.Cmd) {
 	cmd.Wait()
 }
 
+// Shared app workers use the credited stream. Standalone callers keep
+// their original monochrome protocol and profile.
+var rgb bool
+
 func run() error {
 	if os.Geteuid() == 0 {
 		return errors.New("refusing privileged compositor")
@@ -276,7 +318,7 @@ func run() error {
 		}
 		defer keyboard.Close()
 		name = "firefox"
-		args = []string{"-profile", "/home/gallery/profile", "file:///tmp/www/index.html"}
+		args = []string{"-profile", filepath.Join(os.Getenv("HOME"), "profile"), "file:///tmp/www/index.html"}
 		delay = 2 * time.Second
 	}
 	app, err := start(name, args...)
@@ -288,15 +330,22 @@ func run() error {
 		time.Sleep(100 * time.Millisecond)
 		if focused(app.Process.Pid) {
 			time.Sleep(delay)
+			// Match the exact pinned Alpine executable before announcing the slot.
+			// A title or a new window with a matching client name cannot prove identity.
+			want := "/usr/bin/galculator"
 			if keyboard != nil {
-				// Alpine's launcher execs this ELF in place. A title, app
-				// ID or navigator.platform alone cannot identify the browser.
-				exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", app.Process.Pid))
-				if err != nil {
+				want = "/usr/lib/firefox/firefox"
+			}
+			exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", app.Process.Pid))
+			if err != nil {
+				return err
+			}
+			if exe != want {
+				return errors.New("unexpected application executable")
+			}
+			if rgb {
+				if _, err = fmt.Fprintf(os.Stdout, "APP %d %s\n", app.Process.Pid, exe); err != nil {
 					return err
-				}
-				if exe != "/usr/lib/firefox/firefox" {
-					return errors.New("unexpected browser executable")
 				}
 			}
 			return serve(ptr, keyboard, app.Process.Pid, os.Stdin, os.Stdout)
@@ -306,6 +355,17 @@ func run() error {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--manager" {
+		if err := manager(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--rgb" {
+		rgb = true
+		os.Args = os.Args[1:]
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "UW ERROR", err)
 		os.Exit(1)

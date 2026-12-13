@@ -1,0 +1,346 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"compress/zlib"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"syscall"
+)
+
+// Disposable, trusted single-output Sway. Use v2 copy_with_damage and one
+// fixed-size XRGB/ARGB8888 shm buffer. Nothing maps outside this Linux VM.
+const bytesPerFrame = width * height * 4
+
+func createBuffer(c *net.UnixConn, format uint32) (*os.File, error) {
+	f, err := os.CreateTemp(os.Getenv("XDG_RUNTIME_DIR"), "pixels-*")
+	if err != nil {
+		return nil, err
+	}
+	if err = os.Remove(f.Name()); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if err = f.Truncate(bytesPerFrame); err != nil {
+		f.Close()
+		return nil, err
+	}
+	var packet bytes.Buffer
+	request(&packet, 5, 0, 7, bytesPerFrame)
+	rights := syscall.UnixRights(int(f.Fd()))
+	n, o, err := c.WriteMsgUnix(packet.Bytes(), rights, nil)
+	if err != nil || n != packet.Len() || o != len(rights) {
+		f.Close()
+		return nil, fmt.Errorf("pool creation %v", err)
+	}
+	err = request(c, 7, 0, 8, 0, width, height, width*4, format)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+type update struct {
+	px    []byte
+	rects int
+	err   error
+}
+
+func damage(c *net.UnixConn, stop chan struct{}, events chan update) error {
+	if err := bind(c, "zwlr_screencopy_manager_v1", "wl_output", "wl_shm"); err != nil {
+		return err
+	}
+	var f *os.File
+	var format uint32
+	raw := make([]byte, bytesPerFrame)
+	for id := uint32(6); id < 65536; id++ {
+		if id == 7 {
+			id = 9
+		}
+		if err := request(c, 3, 0, id, 0, 4); err != nil {
+			return err
+		}
+		var ev update
+		var copied bool
+		for {
+			var hdr [8]byte
+			if _, err := io.ReadFull(c, hdr[:]); err != nil {
+				return err
+			}
+			u := binary.NativeEndian.Uint32
+			obj, tag := u(hdr[:]), u(hdr[4:])
+			size := int(tag>>16) - 8
+			if size < 0 || size%4 != 0 {
+				return fmt.Errorf("bad size")
+			}
+			b := make([]byte, size)
+			if _, err := io.ReadFull(c, b); err != nil {
+				return err
+			}
+			if obj == 1 && uint16(tag) == 0 {
+				return fmt.Errorf("Wayland error %q", b)
+			}
+			if obj != id {
+				continue
+			}
+			switch uint16(tag) {
+			case 0:
+				if len(b) != 16 || u(b) > 1 || u(b[4:]) != width || u(b[8:]) != height || u(b[12:]) != width*4 {
+					return fmt.Errorf("unexpected buffer %x", b)
+				}
+				if f == nil {
+					format = u(b)
+					var err error
+					f, err = createBuffer(c, format)
+					if err != nil {
+						return err
+					}
+					defer f.Close()
+				}
+				if format != u(b) || copied {
+					return fmt.Errorf("invalid buffer state")
+				}
+				if err := request(c, id, 2, 8); err != nil {
+					return err
+				}
+				copied = true
+			case 1:
+				if len(b) != 4 || u(b) != 0 {
+					return fmt.Errorf("unsupported flags %x", b)
+				}
+			case 2:
+				if !copied {
+					return fmt.Errorf("premature ready")
+				}
+				if _, err := f.ReadAt(raw, 0); err != nil {
+					return err
+				}
+				ev.px = make([]byte, width*height*3)
+				for i := 0; i < width*height; i++ {
+					src, dst := raw[i*4:], ev.px[i*3:]
+					dst[0], dst[1], dst[2] = src[2], src[1], src[0]
+				}
+
+				if err := request(c, id, 1); err != nil {
+					return err
+				}
+				select {
+				case events <- ev:
+				case <-stop:
+					return nil
+				}
+				goto next
+			case 3:
+				return fmt.Errorf("screencopy failed")
+			case 4:
+				ev.rects++
+			}
+		}
+	next:
+	}
+	return fmt.Errorf("frame bound reached")
+
+}
+
+// Do not put an image on the console during the login handoff. The first
+// explicit GET subscribes to damage events. Every subsequent GET sends the
+// most recently completed frame even when its pixels have not changed.
+func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) error {
+	reader := bufio.NewScanner(in)
+	reader.Buffer(make([]byte, 64), 64)
+	if !reader.Scan() || reader.Text() != "UW GET 0 0" || !focused(pid) {
+		return fmt.Errorf("expected initial GET")
+	}
+	path := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), os.Getenv("WAYLAND_DISPLAY"))
+	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	stop := make(chan struct{})
+	defer close(stop)
+	events := make(chan update, 1)
+	go func() {
+		if err := damage(c, stop, events); err != nil {
+			select {
+			case events <- update{err: err}:
+			case <-stop:
+			}
+		}
+	}()
+
+	encode := func(px []byte, rev uint32) error {
+		if rev == 0 || len(px) != width*height*3 {
+			return fmt.Errorf("bad RGB frame")
+		}
+		var buf bytes.Buffer
+		z, err := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
+		if err != nil {
+			return err
+		}
+		if _, err = z.Write(px); err != nil {
+			return err
+		}
+		if err = z.Close(); err != nil {
+			return err
+		}
+
+		_, err = fmt.Fprintf(out, "UR %d %s\n", rev, base64.StdEncoding.EncodeToString(buf.Bytes()))
+
+		return err
+	}
+	// Exactly one frame may be outstanding. The worker may block on
+	// VirtIO, but Linux still accepts keyboard and pointer commands.
+	type job struct {
+		px  []byte
+		rev uint32
+	}
+	work := make(chan job, 1)
+	failed := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case j := <-work:
+				if err := encode(j.px, j.rev); err != nil {
+					failed <- err
+					return
+				}
+			}
+		}
+	}()
+	var g gate
+	send := func() error {
+		px, seq, err := g.take()
+		if err != nil {
+			return err
+		}
+		if px != nil {
+			select {
+			case work <- job{px, seq}:
+			default:
+				return fmt.Errorf("worker occupied")
+			}
+		}
+		return nil
+	}
+	first := <-events
+	if first.err != nil {
+		return first.err
+	}
+	if !focused(pid) {
+		return fmt.Errorf("unexpected focus")
+	}
+	g.latest = first.px
+	if err := send(); err != nil {
+		return err
+	}
+	cmds := make(chan string)
+	go func() {
+		defer close(cmds)
+		for reader.Scan() {
+			select {
+			case cmds <- reader.Text():
+			case <-stop:
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case ev := <-events:
+			if ev.err != nil {
+				return ev.err
+			}
+			if !focused(pid) {
+				return fmt.Errorf("unexpected focus")
+			}
+			g.latest = ev.px
+			if err := send(); err != nil {
+				return err
+			}
+		case err := <-failed:
+			return err
+		case cmd, ok := <-cmds:
+			if !ok {
+				return reader.Err()
+			}
+			if g.ack(cmd) {
+				if !focused(pid) {
+					return fmt.Errorf("target changed")
+				}
+				if err := send(); err != nil {
+					return err
+				}
+				continue
+			}
+			verb, args, key := parse(cmd, keyboard != nil)
+			if !focused(pid) {
+				return fmt.Errorf("unexpected target")
+			}
+			switch verb {
+			case "GET":
+				g.refresh = true
+				err = send()
+			case "KEY", "CLICK":
+				err = deliver(ptr, keyboard, verb, args, key)
+			default:
+				return fmt.Errorf("bad command")
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// Only whole snapshots are replaceable. The host compares successive
+// transmitted images, so dropped intermediate damage cannot leave holes.
+type gate struct {
+	latest, sent     []byte
+	pending, refresh bool
+	seq              uint32
+}
+
+func (g *gate) ack(cmd string) bool {
+	if !g.pending || cmd != fmt.Sprintf("UW ACK %d 0", g.seq) {
+		return false
+	}
+	g.pending = false
+	return true
+}
+func (g *gate) take() ([]byte, uint32, error) {
+	if g.pending || (!g.refresh && bytes.Equal(g.latest, g.sent)) {
+		return nil, 0, nil
+	}
+	if g.seq == 0xffffffff || len(g.latest) != width*height*3 {
+		return nil, 0, fmt.Errorf("bad snapshot")
+	}
+	g.pending = true
+	g.refresh = false
+	g.seq++
+	g.sent = g.latest
+	return g.sent, g.seq, nil
+}
+
+// Galculator has no keyboard device. Each approved shortcut maps to a
+// button on this exact fixed layout. A missing Firefox key must never
+// fall back to a click. Only the dispatcher validates the guest focus.
+func deliver(ptr, keyboard net.Conn, verb string, pos point, key stroke) error {
+	switch {
+	case verb == "KEY" && keyboard != nil:
+		return press(keyboard, key)
+	case verb == "CLICK" || (verb == "KEY" && keyboard == nil):
+		return click(ptr, pos.x, pos.y)
+	default:
+		return fmt.Errorf("unexpected input")
+	}
+}

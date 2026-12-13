@@ -1,0 +1,281 @@
+#include "bridge.h"
+#include "calc_protocol.h"
+#include <stdio.h>
+
+#ifdef UNCLASSIC_WEB
+#include "web_keys.h"
+#define WINDOW_TITLE "\pFirefox - Unclassic"
+#define ABOUT_TITLE "\pUnclassic Web"
+#define ABOUT_TEXT "\pFirefox on ARM64 Linux. Offline pages only. Use Navigate to reload a page or refresh the displayed image."
+#define STATUS_PREFIX "Offline  /  QuickTime RGB"
+#define READY_TEXT "Click a link or type in a field"
+#else
+#define WINDOW_TITLE "\pCalculator - Unclassic"
+#define ABOUT_TITLE "\pUnclassic Calculator"
+#define ABOUT_TEXT "\pA Linux calculator in a Macintosh window. Use Return for equals or Escape to clear."
+#define STATUS_PREFIX "Wayland  /  ARM64"
+#define READY_TEXT "Click buttons or type an expression"
+#endif
+
+static Calculator calc;
+static WindowPtr window;
+static int quit, attached;
+enum { W=512,H=384 };
+static Rect bounds={0,0,H,W};
+#include "wrapper.h"
+#include "receive.h"
+static Receiver receiver;
+static UInt32 drawn;
+static int busy;
+static const char *failure;
+static Rect image = {4, 4, 4 + calcHeight, 4 + calcWidth};
+
+static void refresh(void)
+{
+    SetPort(window);
+    InvalRect(&window->portRect);
+}
+
+static void draw(void)
+{
+    char status[96];
+
+    SetPort(window);
+    BeginUpdate(window);
+    Rect footer={389,0,408,520};
+    EraseRect(&footer);
+    if (calc.revision)
+        CopyBits((BitMap *)*wrapMap, &window->portBits, &bounds, &image, srcCopy, NULL);
+    TextFont(3);
+    TextSize(9);
+    MoveTo(6, image.bottom + 14);
+    const char *state = failure ? failure :
+        (!calc.revision ? "Waiting for Linux..." :
+         calc.count ? "Updating..." : READY_TEXT);
+    sprintf(status, STATUS_PREFIX "    %lu    /    %s", (unsigned long)calc.revision, state);
+    DrawText(status, 0, strlen(status));
+    EndUpdate(window);
+    // Return credit once per completed QuickDraw update. This is not a
+    // display timestamp. Occluded windows can withhold credit indefinitely.
+    if (attached && calc.revision != drawn) {
+        char ack[commandSize];
+        sprintf(ack, "UW ACK %lu 0\n", (unsigned long)calc.revision);
+        if (addCommand(&calc, ack)) drawn=calc.revision;
+        else quit=1;
+    }
+}
+
+static void retire(void)
+{
+    if (attached) terminalSession('X');
+    attached = 0;
+    calc.count = 0;
+}
+
+static void stop(const char *reason)
+{
+    retire();
+    failure = reason;
+    DisableItem(GetMenuHandle(130), 0);
+    refresh();
+}
+
+static int front(void) {
+    ProcessSerialNumber here,active;
+    Boolean same=false;
+    return FrontWindow()==window && !GetCurrentProcess(&here) &&
+        !GetFrontProcess(&active) && !SameProcess(&here,&active,&same) && same;
+}
+
+static void revoke(void) {
+    if (!attached || !grant) return;
+    if (!terminalSession('D')) {stop("Disconnected");return;}
+    // Only draw credits and the startup request may cross a focus switch.
+    size_t kept=0;
+    for (size_t i=0;i<calc.count;i++) {
+        char *line=calc.commands[(calc.head+i)%maxCommands];
+        if (!strncmp(line,"UW ACK ",7)||!strncmp(line,"UW GET ",7)) {
+            memmove(calc.commands[(calc.head+kept)%maxCommands],line,strlen(line)+1);
+            kept++;
+        }
+    }
+    calc.count=kept;
+}
+
+static void enqueue(const char *request) {
+    if (!attached || !drawn || !front()) return;
+    // A real user event is the only way to reacquire the foreground grant.
+    if (!grant && !terminalSession('A'))return;
+    if (calc.count>=maxCommands-1 || !addCommand(&calc,request))SysBeep(1);
+}
+
+static void pump(void) {
+    if (!attached) return;
+    static UInt32 ping;
+    UInt32 regs[4];
+    if (grant && !front()) revoke();
+    if (!attached) return;
+    if ((UInt32)(TickCount()-ping)>120) {
+        int n=transfer(regs,"UW PING 0\n",10);
+        if(n<0){stop("Disconnected");return;}
+        if(n)ping=TickCount();
+    }
+    for (unsigned i=0;calc.count && i<8;i++) {
+        const char *out=calc.commands[calc.head];
+        int n=transfer(regs,out,strlen(out));
+        if(n<0){stop("Disconnected");return;}
+        if(!n)break;
+        calc.head=(calc.head+1)%maxCommands;
+        calc.count--;
+    }
+    busy=0;
+    UInt32 start=TickCount();
+    // Bound a burst even if guest ticks stop. Yield to Toolbox events
+    // between bursts without sleeping a full tick while data is ready.
+    for (unsigned i=0;i<2048;i++) {
+        if (i && !(i%128) && TickCount()!=start) {busy=1;return;}
+        int n=transfer(regs,NULL,0);
+        if(n<0){stop("Disconnected");return;}
+        if (!n) return;
+        int result=feed(&receiver,&callerPixels[0][0],(const unsigned char *)(regs+1),n);
+        if(result<0){stop("Invalid frame");return;}
+        if(result) {
+            calc.revision=receiver.seq;
+            refresh();
+            return;
+        }
+    }
+    busy=1;
+}
+
+static void choose(long cmd)
+{
+    short item = cmd & 65535;
+    Str255 name;
+    switch (cmd >> 16) {
+    case 128:
+        if (item == 1)
+            gt_alert(kAlertNoteAlert, (ConstStringPtr)ABOUT_TITLE, (ConstStringPtr)ABOUT_TEXT);
+        else {
+            GetMenuItemText(GetMenuHandle(128), item, name);
+            OpenDeskAcc(name);
+        }
+        break;
+    case 129: quit=1;break;
+    case 130:
+#ifdef UNCLASSIC_WEB
+        if (item == 1) enqueue("UW KEY back 0\n");
+        if (item == 2) enqueue("UW KEY forward 0\n");
+        if (item == 3) enqueue("UW KEY home 0\n");
+        if (item == 4) enqueue("UW KEY reload 0\n");
+        if (item == 6) enqueue("UW GET 0 0\n");
+#else
+        if (item == 1) enqueue("UW KEY clear 0\n");
+        if (item == 2) enqueue("UW GET 0 0\n");
+#endif
+        break;
+    }
+    HiliteMenu(0);
+}
+
+static void mouse(EventRecord *e)
+{
+    WindowPtr w;
+    Point p = e->where;
+    switch (FindWindow(p, &w)) {
+    case inMenuBar: {
+        // MenuSelect can withhold cooperative time from both applications.
+        // Never block on the transport or prevent File > Quit on failure.
+        UInt32 regs[4];
+        int tracking=attached && drawn && front() && (grant || terminalSession('A'))
+            && transfer(regs,"UW MENU 1\n",10)==10;
+        long choice=MenuSelect(p);
+        if(tracking && transfer(regs,"UW MENU 0\n",10)!=10)stop("Disconnected");
+        if (!front())revoke();
+        choose(choice);
+        break;
+    }
+    case inSysWindow: SystemClick(e, w); break;
+    case inDrag: DragWindow(w, p, &qd.screenBits.bounds); break;
+    case inGoAway: if (TrackGoAway(w, p)) quit = 1; break;
+    case inContent:
+        if (FrontWindow() != w) SelectWindow(w);
+        else if (w == window && calc.revision) {
+            SetPort(window);
+            GlobalToLocal(&p);
+            if (PtInRect(p, &image)) {
+                char request[commandSize];
+                sprintf(request, "UW CLICK %d %d\n", p.h-image.left, p.v-image.top);
+                enqueue(request);
+            }
+        }
+        break;
+    }
+}
+
+int main(void)
+{
+    InitGraf(&qd.thePort);
+    InitFonts();
+    InitWindows();
+    InitMenus();
+    TEInit();
+    InitDialogs(NULL);
+    InitCursor();
+    MakeDataExecutable(stub, sizeof stub);
+    SetMenuBar(GetNewMBar(128));
+    AppendResMenu(GetMenuHandle(128), 'DRVR');
+    DrawMenuBar();
+    Rect r = {0, 0, calcHeight + 24, calcWidth + 8};
+    /* Leave room for both the title bar and the open Control Strip on
+     * the 640 by 480 product desktop. */
+    OffsetRect(&r, SLOT=='W' ? 8 : qd.screenBits.bounds.right-r.right-8,
+               7 + (qd.screenBits.bounds.bottom - r.bottom) / 2);
+    window = NewCWindow(NULL, &r, (ConstStringPtr)WINDOW_TITLE,
+                       true, noGrowDocProc, (WindowPtr)-1, true, 0);
+    if (!window) return 1;
+    wrapResult=tryWrapping();
+    if(wrapResult){closeWrapping();return 2;}
+    attached = terminalSession('T');
+    if (!attached) stop("Disconnected");
+    else addCommand(&calc, "UW GET 0 0\n");
+    while (!quit) {
+        EventRecord e;
+        if (WaitNextEvent(everyEvent, &e, attached ? (busy ? 0 : 1) : 12, NULL)) {
+            switch (e.what) {
+            case activateEvt:
+                if ((WindowPtr)e.message==window && !(e.modifiers & activeFlag) && attached)
+                    revoke();
+                break;
+            case osEvt:
+                if ((e.message >> 24)==suspendResumeMessage && !(e.message & resumeFlag))revoke();
+                break;
+            case mouseDown: mouse(&e); break;
+            case keyDown:
+            case autoKey:
+                if (e.modifiers & 0x100) {
+                    if (e.what == keyDown) choose(MenuKey(e.message & charCodeMask));
+                } else {
+#ifdef UNCLASSIC_WEB
+                    const char *name = webKey(e.message & charCodeMask, e.modifiers);
+#else
+                    const char *name = calcKey(e.message & charCodeMask);
+#endif
+                    if (name) {
+                        char request[commandSize];
+                        sprintf(request, "UW KEY %s 0\n", name);
+                        enqueue(request);
+                    }
+                }
+                break;
+            case updateEvt:
+                if ((WindowPtr)e.message == window) draw();
+                break;
+            }
+        }
+        if (!quit) pump();
+    }
+    retire();
+    closeWrapping();
+    return 0;
+}

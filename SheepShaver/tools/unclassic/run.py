@@ -30,7 +30,8 @@ def media(work, app, system):
         f.truncate(16 << 20)
     sp.run(["hformat", "-l", "Gallery", raw], env=env, check=True)
     try:
-        sp.run(["hcopy", "-m", app, ":"], env=env, check=True)
+        for item in app if isinstance(app, list) else [app]:
+            sp.run(["hcopy", "-m", item, ":"], env=env, check=True)
         sp.run(["hls", "-l"], env=env, check=True)
     finally:
         sp.run(["humount"], env=env, check=True)
