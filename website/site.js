@@ -226,4 +226,37 @@ if(page==='download'){
   customElements.whenDefined('sheepstation-cd-case').then(schedule);
  }
 }
+
+/* Homepage old-school release announcement modal: opens once per session
+   (or anytime via ?promo=1 or the Announcement link in the news bar). */
+const promoModal=document.getElementById('rc2-promo-modal');
+if(promoModal && typeof promoModal.showModal==='function'){
+ const promoKey='ss-rc2-unclassic-promo-v1';
+ const forcePromo=new URLSearchParams(location.search).get('promo')==='1';
+ const markSeen=()=>{try{sessionStorage.setItem(promoKey,'1');}catch{}};
+ const hasSeen=()=>{try{return sessionStorage.getItem(promoKey)==='1';}catch{return false;}};
+
+ if(!('closedBy' in HTMLDialogElement.prototype)){
+  const outside=(e)=>{
+   const r=promoModal.getBoundingClientRect();
+   return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom;
+  };
+  let pressedOutside=false;
+  promoModal.addEventListener('pointerdown',e=>{pressedOutside=outside(e);});
+  promoModal.addEventListener('pointerup',e=>{if(pressedOutside&&outside(e))promoModal.close();});
+ }
+
+ promoModal.addEventListener('close',()=>{
+  markSeen();
+  promoModal.returnValue='';
+ });
+
+ document.querySelectorAll('[data-open-promo]').forEach(btn=>{
+  btn.addEventListener('click',()=>{if(!promoModal.open)promoModal.showModal();});
+ });
+
+ if(forcePromo||!hasSeen()){
+  promoModal.showModal();
+ }
+}
 })();
