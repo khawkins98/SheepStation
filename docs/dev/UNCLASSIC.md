@@ -2,7 +2,67 @@
 
 Unclassic is a local Reverse Classic experiment. An application running inside Mac OS 9 presents interactive windows backed by a second, diskless ARM64 Linux VM. Both VMs run on the same Apple silicon Mac. All software in the classic guest shares access to the experimental bridge. Use disposable media and no secrets.
 
-## Try it
+## Shared Linux applications
+
+The opt-in shared launcher runs Firefox, Galculator and Linux Notes in **one**
+offline Alpine VM with separate users and named virtio ports. The Mac sees
+three applications. The two graphics clients each own a 512 × 384 Sway
+output and return credit after drawing a complete RGB revision. The custom
+Notes service owns the document model. Its Mac client draws two Toolbox
+windows and sends document operations over the dedicated N stream.
+
+Use the prerequisites and absolute paths below, plus NumPy in the Python
+environment. Run these commands from the repository root with a new private
+directory outside the checkout. The staging command fetches signed packages
+on the host. The Linux guest stays offline. The host-selected input hashes
+detect changes after staging. Keep inputs private and immutable during use.
+
+```bash
+umask 077
+tools=SheepShaver/tools/unclassic
+apps="$tools/applications"
+work="$LAB/shared"
+mkdir "$work"
+"$apps/build.sh" "$work" "$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake"
+python3 "$tools/alpine/stage.py" --applications --boot "$LAB/boot" --live "$ISO" --out "$work/repo.tar"
+COPYFILE_DISABLE=1 tar -cf "$work/site.tar" -C "$tools/web" index.html page.css type.html
+cd "$work"
+shasum -a256 repo.tar site.tar > media.pins
+cd -
+python3 "$apps/catalog.py" "$work/state" install 1 "$work/Notes-1" "$(awk '$2=="Notes-1"{print $1}' "$work/pins")"
+python3 "$apps/shared.py" --build "$work" --state "$work/state" --system "$SYSTEM" \
+  --boot "$LAB/boot" --live "$ISO" \
+  --repo "$work/repo.tar" "$(awk '$2=="repo.tar"{print $1}' "$work/media.pins")" \
+  --site "$work/site.tar" "$(awk '$2=="site.tar"{print $1}' "$work/media.pins")"
+```
+
+Open Gallery and launch UnclassicCalc, UnclassicWeb and LinuxNotes. Try
+6 × 7, Firefox's offline Type test and a short note. Use Command-S to
+name a note, Command-2 for the second draft and Command-Q then Cancel to
+keep working. The last seven lines are visible. Each note accepts up to
+192 characters with a limited ASCII keyboard. Names take 1–16 lowercase
+letters or digits. Use only sample text. The broker writes a **plaintext**
+archive of saved notes and drafts in the selected private state directory
+after each accepted edit. Quitting with Keep Draft retains this checkpoint.
+A logical reconnect uses Command-R. Physical loss requires a new boot.
+
+Stop the session before changing the catalogue. To test an upgrade repeat
+the install command with version 2 and both occurrences of Notes-1 changed
+to Notes-2. The two builds use the same schema. The installation reference
+survives an update. The catalogue's uninstall operation revokes the old
+reference and retains the archive. This launcher requires a visible Notes
+installation. Every run builds a fresh Gallery. The reference guards against
+stale shortcuts within a trusted Mac guest. It does not authenticate callers.
+
+The shared VM is one failure domain. A Linux failure disconnects its clients
+while Finder can continue. The graphics clients use fixed W and C endpoints,
+bounded menu grace and one outstanding frame each. Their temporary profiles
+are discarded. Do not mix the separate
+[Mousepad experiment](../../SheepShaver/tools/unclassic/applications/mousepad/README.md)
+with the Firefox Gallery. Mousepad uses W exclusively and shows multiple GTK
+windows within one Mac window. Saved Mousepad files disappear at exit.
+
+## Single-application prerequisites and demos
 
 Run from the root of a fresh macOS SheepStation build using the product profile. The launcher expects Python 3.11+, hfsutils, Homebrew QEMU with HVF, Go and the Retro68 PPC tools with Multiversal Interfaces. The system disk must be an offline, installed 9.2.2 ATA/APM image on an APFS volume supporting clone copies to the temporary directory. The launcher never mounts it. It makes a new copy and a private HFS exchange volume on every run. Do not select a disk in use by another session.
 
@@ -77,7 +137,7 @@ Each mode gets one guest executable, a distinct Linux boot and a separate protoc
 
 ## Next architectural decisions
 
-- Keep application identity, window lifetime, focus and menus separate from the VM provider. Today the two windows share one Mac process. A future adapter needs explicit generation IDs, popup ownership, modal state and cancelable close.
+- Keep application identity, window lifetime, focus and menus separate from the VM provider. The drawing demo and Notes each have two windows in one Mac process. The shared launcher gives each application its own process. A future adapter needs explicit generation IDs, popup ownership, modal state and cancelable close.
 - Treat global menus as a capability. KDE AppMenu, a custom export and Windows accessibility actions require different validation. Leave unsupported controls in the client. Never dispatch a privileged action by matching a translated label.
 - For a Windows experiment use a dedicated user session, per-window capture and an explicit focus check before input. Stop at secure desktops and protected content. VM provisioning and licensing remain separate decisions.
 - Measure input through paint and the cost of busy redraws before adding a bulk transfer or shared aperture. The terminal and scene transport establish no video-rate claim.
