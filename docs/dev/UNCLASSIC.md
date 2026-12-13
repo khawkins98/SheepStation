@@ -110,7 +110,8 @@ as above. Rebuild both the emulator and the clients before the first run.
    volume exposes system files too. Use no secrets.
 3. In Terminal try `ls /mac`, then `echo hello > /mac/hello.txt`.
    Look for the file at the top level of the selected disk in Finder.
-   In Firefox, try `file:///mac/hello.txt`.
+   In Firefox, click **Mac files** on the offline home page and select
+   **hello.txt**. The link opens `file:///mac/` inside the Linux VM.
 4. Finish file operations before clicking **Stop Sharing** or quitting
    Volume Sharing. This ends the connection for the rest of the boot.
    Previously read data may remain in applications. Quit the clients

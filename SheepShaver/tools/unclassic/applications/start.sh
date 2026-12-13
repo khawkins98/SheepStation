@@ -43,6 +43,11 @@ mkdir -m 700 /tmp/www
 chown webapp /tmp/www
 su -s /bin/sh webapp -c 'tar -C /tmp/www -xf -' < /dev/vdd
 test -f /tmp/www/index.html
+if test -c /run/uc-D; then
+    # The demo keyboard deliberately omits URL punctuation. Put a fixed
+    # local link in the disposable page without widening the input protocol.
+    su -s /bin/sh webapp -c 'sed -i "s|<nav>|<nav><a href=\"file:///mac/\">Mac files</a>|" /tmp/www/index.html'
+fi
 fi
 cat >/tmp/user.js <<'PREFS'
 user_pref("browser.aboutwelcome.enabled", false);
