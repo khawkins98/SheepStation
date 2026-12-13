@@ -19,12 +19,15 @@ type server struct {
 	paths  []string
 	nodes  map[string]uint64
 	call   func(request) (result, int)
-	save   *scratch
+	saves  map[uint64]*scratch
 	serial uint64
 }
 
 func newServer(call func(request) (result, int)) *server {
-	return &server{paths: []string{"", ""}, nodes: map[string]uint64{"": 1}, call: call, serial: maxNodes}
+	return &server{
+		paths: []string{"", ""}, nodes: map[string]uint64{"": 1}, call: call,
+		saves: make(map[uint64]*scratch), serial: maxNodes,
+	}
 }
 
 // The wire admits printable ASCII only. HFS treats case variants of
@@ -187,10 +190,11 @@ func (s *server) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte, 
 	// Temporary IDs live outside the permanent path table. A stale
 	// descriptor must never resolve to another save or to a Mac path.
 	if id >= maxNodes {
-		if s.save == nil || id != s.serial {
+		f := s.saves[id]
+		if f == nil {
 			return nil, noEntry
 		}
-		return s.save.operation(op, id, b, uid)
+		return f.operation(op, id, b, uid)
 	}
 	if id == 0 || id >= uint64(len(s.paths)) {
 		return nil, ioError

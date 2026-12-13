@@ -1,6 +1,6 @@
 // libgsf saves a local document by closing .gsf-save-XXXXXX and renaming
-// it into place. A leading dot is unsafe on Classic. Keep one such file in
-// Linux RAM and never pass its name or a rename/delete request to the Mac.
+// it into place. A leading dot is unsafe on Classic. Keep one such file
+// per Linux UID in RAM. Never send its name or a rename/delete to the Mac.
 package main
 
 import (
@@ -9,13 +9,16 @@ import (
 	"strings"
 )
 
-const maxScratch = 1 << 20
+const (
+	maxScratch = 1 << 20
+	maxSaves   = 8 // at most 8 MiB of pending document data across the VM
+)
 
 type scratch struct {
-	parent, name   string
-	owner          uint32
-	data           []byte
-	failed, closed bool
+	parent, name             string
+	owner                    uint32
+	data                     []byte
+	failed, closed, released bool
 }
 
 func scratchName(name string) bool {
@@ -42,32 +45,68 @@ func (f *scratch) private(attr []byte) {
 	le.PutUint32(attr[68:], f.owner)
 }
 
+// The FUSE server handles one request at a time. A bounded scan avoids
+// keeping secondary indexes in sync across publication and unlink.
+func (s *server) ownerSave(uid uint32) (uint64, *scratch) {
+	for id, f := range s.saves {
+		if f.owner == uid {
+			return id, f
+		}
+	}
+	return 0, nil
+}
+
 func (s *server) lookupScratch(parent, name string, create bool, uid uint32) ([]byte, int) {
 	if len(parent)+1+len(name) > maxPath {
 		return nil, denied
 	}
-	f := s.save
-	if f != nil && f.parent == parent && f.name == name {
-		if create {
-			return nil, exists
+	// The kernel caches a single directory entry per name even when
+	// multiple users share the mount. Never assign one name two nodes.
+	for id, f := range s.saves {
+		if f.parent == parent && f.name == name {
+			if create {
+				return nil, exists
+			}
+			if uid != f.owner {
+				return nil, denied
+			}
+			return f.entry(id, false), 0
 		}
-	} else {
-		if !create {
-			return nil, noEntry
-		}
-		if f != nil || s.serial == math.MaxUint64 {
+	}
+	if !create {
+		return nil, noEntry
+	}
+	if s.serial == math.MaxUint64 {
+		return nil, noSpace
+	}
+	if id, f := s.ownerSave(uid); f != nil {
+		// A clean closed file may still be awaiting rename. Only a
+		// permanently poisoned write with no open handle can be retired.
+		if !f.failed || !f.released {
 			return nil, noSpace
 		}
-		s.serial++
-		f = &scratch{parent: parent, name: name, owner: uid, data: make([]byte, 0, maxScratch)}
-		s.save = f
+		delete(s.saves, id)
 	}
-	out := entry(s.serial, f.info(), create)
+	if len(s.saves) >= maxSaves {
+		return nil, noSpace
+	}
+	s.serial++
+	f := &scratch{parent: parent, name: name, owner: uid, data: make([]byte, 0, maxScratch)}
+	s.saves[s.serial] = f
+	return f.entry(s.serial, true), 0
+}
+
+func (f *scratch) entry(id uint64, create bool) []byte {
+	out := entry(id, f.info(), create)
 	f.private(out[40:])
-	return out, 0
+	return out
 }
 
 func (f *scratch) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte, int) {
+	// A foreign FLUSH must not make an open document publishable.
+	if uid != f.owner {
+		return nil, denied
+	}
 	switch op {
 	case 3: // GETATTR
 		out := make([]byte, 104)
@@ -76,9 +115,15 @@ func (f *scratch) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte,
 		return out, 0
 	case 18, 25: // RELEASE can trail FLUSH. Refuse further writes after close.
 		f.closed = true
+		if op == 18 {
+			f.released = true
+		}
 		return nil, 0
 	case 15, 16: // READ, WRITE
-		if uid != f.owner || len(b) < 40 {
+		if len(b) < 40 {
+			if op == 16 {
+				f.failed = true
+			}
 			return nil, denied
 		}
 		off, n := le.Uint64(b[8:]), le.Uint32(b[16:])
@@ -109,15 +154,15 @@ func (f *scratch) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte,
 }
 
 func (s *server) finishScratch(op uint32, id uint64, b []byte, uid uint32) int {
-	f := s.save
-	if f == nil || f.parent != s.paths[id] || f.owner != uid {
+	node, f := s.ownerSave(uid)
+	if f == nil || f.parent != s.paths[id] {
 		return denied
 	}
 	if op == 10 {
 		if string(b) != f.name+"\x00" {
 			return denied
 		}
-		s.save = nil
+		delete(s.saves, node)
 		return 0
 	}
 	// RENAME2 also carries flags and padding. Only NOREPLACE and zero
@@ -162,6 +207,6 @@ func (s *server) finishScratch(op uint32, id uint64, b []byte, uid uint32) int {
 	if _, e := s.call(request{op: 'F'}); e != 0 {
 		return e
 	}
-	s.save = nil
+	delete(s.saves, node)
 	return 0
 }
