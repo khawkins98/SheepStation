@@ -108,14 +108,6 @@ def test_text_exact_wire_case_and_pacing(wire_vnc, monkeypatch,
 
 
 @pytest.mark.parametrize('force_caps', [False, True])
-def test_all_ascii_uppercase_have_one_balanced_shift(wire_vnc, force_caps):
-    vnc, protocol = wire_vnc
-    protocol.factory.force_caps = force_caps
-    vnc.type_text('ABCDEFGHIJKLMNOPQRSTUVWXYZ')
-    assert edges(protocol) == sum((press(key, SHIFT) for key in range(0x61, 0x7b)), [])
-
-
-@pytest.mark.parametrize('force_caps', [False, True])
 def test_printable_ascii_uses_us_positions(wire_vnc, force_caps):
     vnc, protocol = wire_vnc
     protocol.factory.force_caps = force_caps
@@ -146,13 +138,32 @@ def test_pipe_aliases_and_followup_on_one_proxy(wire_vnc, force_caps):
 
 
 @pytest.mark.parametrize('method', ['key', 'key_down', 'key_up'])
+@pytest.mark.parametrize('force_caps', [False, True])
 @pytest.mark.parametrize('bad', ['', 'shift--', 'ctrl-unknown', 'bad-a'])
-def test_invalid_key_leaves_proxy_usable(wire_vnc, method, bad):
+def test_invalid_key_leaves_proxy_usable(wire_vnc, method, force_caps, bad):
     vnc, protocol = wire_vnc
+    protocol.factory.force_caps = force_caps
     with pytest.raises(ValueError):
         getattr(vnc, method)(bad)
     vnc.key('a')
     assert edges(protocol) == press(97)
+
+
+@pytest.mark.parametrize('method', ['key', 'key_down', 'key_up'])
+@pytest.mark.parametrize('name', ['A-B', 'N-1'])
+def test_force_caps_rejects_unsafe_chord_before_proxy(wire_vnc, method, name):
+    vnc, protocol = wire_vnc
+    protocol.factory.force_caps = True
+    with pytest.raises(ValueError):
+        getattr(vnc, method)(name)
+    vnc.key('a')
+    assert edges(protocol) == press(97)
+
+
+def test_raw_multi_key_chord_without_force_caps(wire_vnc):
+    vnc, protocol = wire_vnc
+    vnc.key('A-B')
+    assert edges(protocol) == [(1, 65), (1, 66), (0, 66), (0, 65)]
 
 
 @pytest.mark.parametrize('force_caps', [False, True])

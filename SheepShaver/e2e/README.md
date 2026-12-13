@@ -207,9 +207,11 @@ and other layouts are outside this contract. For explicit input, `key`,
 `key_down` and `key_up` accept shifted punctuation by glyph or keysym name
 (such as `bar`), as well as `shift-backslash` and vncdotool's `shift-bslash`.
 Use `minus` inside chords because a hyphen separates keys. Unknown names
-raise `ValueError` before reaching vncdotool, so the same connection remains
-usable. Explicit uppercase key names and `type_text_with_modifier` retain
-their raw client semantics.
+raise `ValueError` locally so the same connection remains usable. With
+`force_caps=True`, this also applies to multi-key inputs such as `A-B` and
+`N-1` that vncdotool tries to format as a single uppercase character.
+Single uppercase keys and `type_text_with_modifier` retain their raw client
+semantics.
 
 Offline controls in `tests/test_vnc_text_wire.py` execute the production wrapper,
 `api.connect`, synchronous proxy, actual factories/client and inherited RFB packet
