@@ -23,7 +23,6 @@ import argparse
 import os
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -31,7 +30,6 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BIN = ROOT / "src/Unix/SheepShaver"
-CHECKS = runpy.run_path(str(HERE / "run-merge-unpack-alias.py"))
 
 START = 0x10004000
 DATA = 0x10010000

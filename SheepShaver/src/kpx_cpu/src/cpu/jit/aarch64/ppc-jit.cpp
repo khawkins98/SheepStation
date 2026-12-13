@@ -6521,6 +6521,8 @@ static inline uint32_t xl_count_dirty_nonpinned_regs(bool skip_arena_pins)
 	return n;
 }
 static void emit_xl_dirty_snap_flush(const XlDirtyRegSnap &snap);
+static int8_t s_sl_cur_ctr_host = -1;
+static uint64_t s_sl_ctr_cold_flush_blocks = 0;
 static uint64_t s_xl_jit_sites = 0, s_xl_jit_sites_forced_slow = 0, s_xl_jit_sites_unflushed = 0,
                 s_xl_chain_suppressed = 0, s_xl_chain_intrapage = 0,
                 s_xl_chain_deferred = 0;   /* P1: same-page sites recorded for a later back-patch */
@@ -6974,6 +6976,8 @@ static uint32_t *emit_xlate_overlay(int ea_reg, uint32_t width, bool store, uint
 		snap.capture(s_arena_pin_active);
 		emit_xl_dirty_snap_flush(snap);
 	}
+	if (s_sl_cur_ctr_host >= 0)
+		a64_str_w_imm(s_sl_cur_ctr_host, RSTATE, PPCR_CTR);
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
 	if (s_vscr_sat_qc_armed)
 		emit_vscr_sat_qc_flush_always();
@@ -7409,8 +7413,6 @@ static inline bool ns_xl_hot_cold_enabled(void)
 	}
 	return s_xl_hot_cold == 1;
 }
-static int8_t s_sl_cur_ctr_host = -1;
-static uint64_t s_sl_ctr_cold_flush_blocks = 0;
 struct XlColdEntry {
 	uint32_t *hot_start;
 	uint32_t *to_keep[2];
@@ -7619,6 +7621,8 @@ static void emit_xlate_fast_hit(int ea_reg, uint32_t width, bool store, XlFastHi
 		snap.capture(s_arena_pin_active);
 		emit_xl_dirty_snap_flush(snap);
 	}
+	if (s_sl_cur_ctr_host >= 0)
+		a64_str_w_imm(s_sl_cur_ctr_host, RSTATE, PPCR_CTR);
 	emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
 	if (s_vscr_sat_qc_armed)
 		emit_vscr_sat_qc_flush_always();
@@ -10071,7 +10075,7 @@ static void emit_lvx_words(int vd)
 			const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL;
 			bool defer_cold = false;
 			const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
-			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true, dirty_n);
+			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true, dirty_n, s_sl_cur_ctr_host >= 0);
 			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 				const size_t hot_span = (s_xl_cold_count > 0)
 				    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -10538,7 +10542,7 @@ static void emit_stvx_words(int vs)
 			const bool ool_eligible = ns_xl_ool_legacy_enabled() && s_xl_legacy_stub != NULL;
 			bool defer_cold = false;
 			const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
-			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true, dirty_n);
+			const size_t next_cold_est = xl_cold_entry_max_bytes(s_arena_pin_active, s_xl_cur_flushed, true, dirty_n, s_sl_cur_ctr_host >= 0);
 			if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 				const size_t hot_span = (s_xl_cold_count > 0)
 				    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -18309,9 +18313,10 @@ struct IsyncColdEntry {
 	uint8_t sl_ctr_reg_plus1;
 	bool arena_pin_active;
 	bool vscr_sat_qc_armed;
-	struct { uint8_t kind; uint8_t ppc; uint8_t host; } vec_stores[32];
-	int vec_n;
-	XlDirtyRegSnap dirty_snap;
+	struct { uint8_t ppc; uint8_t host; } gpr_stores[RA_NUM_REGS];
+	uint8_t gpr_n;
+	struct { uint8_t kind; uint8_t ppc; uint8_t host; } vec_stores[RA_VEC_NUM_REGS];
+	uint8_t vec_n;
 };
 static constexpr int ISYNC_COLD_MAX = 16;
 static IsyncColdEntry s_isync_cold[ISYNC_COLD_MAX];
@@ -18319,7 +18324,8 @@ static int s_isync_cold_count = 0;
 static bool s_isync_cold_enabled = false;
 static inline size_t isync_cold_pending_bytes(void)
 {
-	return s_isync_cold_enabled ? (size_t)s_isync_cold_count * 352u : 0u;
+	/* Worst-case entry: arena_pin<=36 + gpr<=32 + vec<=96 + vscr<=20 + ctr<=4 + counter<=28 + inline_interp<=152 = 368 B. */
+	return s_isync_cold_enabled ? (size_t)s_isync_cold_count * 384u : 0u;
 }
 struct IsyncColdScope {
 	bool prev_enabled;
@@ -18348,14 +18354,21 @@ static bool emit_isync_fast_skip(uint32_t op, uint32_t pc)
 	e.sl_ctr_reg_plus1 = (s_sl_cur_ctr_host >= 0) ? (uint8_t)(s_sl_cur_ctr_host + 1) : 0u;
 	e.arena_pin_active = s_arena_pin_active;
 	e.vscr_sat_qc_armed = s_vscr_sat_qc_armed;
-	e.dirty_snap.capture(s_arena_pin_active);
+	const int first_gpr = s_arena_pin_active ? ARENA_PIN_COUNT : 0;
+	for (int i = first_gpr; i < RA_NUM_REGS; ++i) {
+		if (ra_host_to_ppc[i] >= 0 && ra_dirty[i]) {
+			e.gpr_stores[e.gpr_n].ppc = (uint8_t)ra_host_to_ppc[i];
+			e.gpr_stores[e.gpr_n].host = (uint8_t)(RA_FIRST_REG + i);
+			e.gpr_n++;
+		}
+	}
 	for (int i = 0; i < RA_VEC_NUM_REGS; ++i) {
-		if (ra_vec_host_to_ppc[i] < 0 || !ra_vec_dirty[i])
-			continue;
-		e.vec_stores[e.vec_n].kind = (uint8_t)ra_vec_kind[i];
-		e.vec_stores[e.vec_n].ppc = (uint8_t)ra_vec_host_to_ppc[i];
-		e.vec_stores[e.vec_n].host = (uint8_t)(RA_VEC_FIRST_REG + i);
-		e.vec_n++;
+		if (ra_vec_kind[i] != RA_VEC_FREE && ra_vec_host_to_ppc[i] >= 0 && ra_vec_dirty[i]) {
+			e.vec_stores[e.vec_n].kind = (uint8_t)ra_vec_kind[i];
+			e.vec_stores[e.vec_n].ppc = (uint8_t)ra_vec_host_to_ppc[i];
+			e.vec_stores[e.vec_n].host = (uint8_t)(RA_VEC_FIRST_REG + i);
+			e.vec_n++;
+		}
 	}
 	emit_load_imm64(16, (uint64_t)(uintptr_t)&ns_ppc_active_cache_range_ptr);
 	emit32(0xF9400210u); /* LDR X16, [X16] */
@@ -18387,8 +18400,8 @@ static void emit_isync_cold_tails(void)
 			emit_arena_pin_flush(true);
 		else
 			gs_r24_set(GS_R24_MEM_X20);
-		if (e.dirty_snap.n_stores > 0)
-			emit_xl_dirty_snap_flush(e.dirty_snap);
+		for (int gi = 0; gi < e.gpr_n; ++gi)
+			a64_str_w_imm(e.gpr_stores[gi].host, RSTATE, PPCR_GPR(e.gpr_stores[gi].ppc));
 		for (int vi = 0; vi < e.vec_n; ++vi) {
 			if (e.vec_stores[vi].kind == RA_VEC_FPR)
 				emit_store_fpr_raw(e.vec_stores[vi].host, e.vec_stores[vi].ppc);
@@ -28972,6 +28985,7 @@ static inline JitContentReuseRecord *jit_cr_slot(uint32_t pc, uint32_t xl_key = 
         h ^= (xl_key * 0x9e3779b1u) >> 12;
     return &jit_cr_table[h & (JIT_CR_TABLE - 1u)];
 }
+static bool jit_self_loop_diamond_enabled(void);
 static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size_t size)
 {
     JitContentReuseContext c = {};
@@ -28987,9 +29001,14 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.fp_vr_24reg = jit_fp_vr_24reg_enabled();
     c.vfp_nj1_mode = vfp_spec_compile_vscr_nj1();
     c.fptb_tag = (uint32_t)ns_fptb_tag_bridge;
-    c.sl_diamond = true;
-    c.mftb_fast = true;
-    c.isync_fast = true;
+    c.sl_diamond = jit_self_loop_diamond_enabled();
+#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
+    c.mftb_fast = jit_mftb_enabled();
+    c.isync_fast = jit_isync_fast_enabled();
+#else
+    c.mftb_fast = false;
+    c.isync_fast = false;
+#endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
     c.xl_emit = s_xl_jit_emit;
     if (s_xl_jit_emit) {

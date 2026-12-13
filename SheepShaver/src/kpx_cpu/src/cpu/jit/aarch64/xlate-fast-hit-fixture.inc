@@ -1961,6 +1961,114 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 					        (unsigned long long)(s_sl_ctr_cold_flush_blocks - ctr_c0));
 				}
 			}
+
+			/* (e) Non-deferred inline emit_xlate_fast_hit() slow-exit CTR flush regression test:
+			 * 12 x stvx (vec_fast=0, force_far=1) + 40 x addi r6,r6,1 + addi r4,r4,0x200 + stw + bdnz.
+			 * 48 cold tails + hot padding land ~28.3K before stw, forcing defer_cold=false on stw while
+			 * keeping inline stw below 28672 so SelfLoopPlan completes to bdnz (ctr_cold_flush=1).
+			 * On iter 0 r4=P+0xe00 succeeds and bdnz updates CTR 4->3 only in W28; on iter 1
+			 * r4=P2 misses TLB to s_xlfh_fx_fault_ea and takes inline slow exit -> flushes CTR=3. */
+			{
+				const int saved_sl3 = s_jit_self_loop_persist;
+				const int saved_cf3 = s_xl_cold_flush;
+				const int saved_vf3 = s_xl_vec_fast;
+				const int saved_far3 = s_xl_ool_legacy_force_far;
+				const uint64_t ref_before = s_xl_hot_cold_refused;
+				const uint64_t ctr_before = s_sl_ctr_cold_flush_blocks;
+				uint32_t sl_inline[41];
+				for (int k = 0; k < 12; ++k)
+					sl_inline[k] = (31u << 26) | (0u << 21) | (0u << 16) | (3u << 11) | (231u << 1); /* stvx v0, 0, r3 */
+				sl_inline[12] = D(36, 5, 3, 0);                       /* stw r5, 0(r3) */
+				for (int k = 13; k < 38; ++k)
+					sl_inline[k] = D(14, 6, 6, 1);                       /* addi r6, r6, 1 */
+				sl_inline[38] = D(14, 4, 4, 0x200);                   /* addi r4, r4, 0x200 */
+				sl_inline[39] = D(36, 5, 4, 0);                       /* stw r5, 0(r4) */
+				sl_inline[40] = (16u << 26) | (16u << 21) | ((uint32_t)(-40 * 4) & 0xFFFCu); /* bdnz -160 */
+				auto run_inline_ctr = [&](int sl_on, uint32_t regs_out[PPCR_MSR / 4 + 1],
+				                          uint64_t &slow_delta) -> bool {
+					s_jit_self_loop_persist = sl_on;
+					s_xl_cold_flush = 1;
+					s_xl_vec_fast = 0;
+					s_xl_ool_legacy_force_far = 1;
+					seed_mem();
+					s_xlfh_fx_page[0] = P;  s_xlfh_fx_frame[0] = host_of + F;
+					s_xlfh_fx_page[1] = P2; s_xlfh_fx_frame[1] = host_of + F2;
+					s_xlfh_fx_readonly = false;
+					s_xlfh_fx_fault_ea = P2;
+					s_xlfh_fx_msr = &raw[PPCR_MSR / 4];
+					tlb_clear();
+					fill_entry(P, MSR_BASE, F, true);
+					for (unsigned k = 0; k < 41u; ++k) put(CODE + k * 4u, sl_inline[k]);
+					put(CODE + 41u * 4u, 0x00000000u);
+					ppc_jit_aarch64_flush();
+					memset(raw, 0, PPCR_MSR + 4);
+					raw[PPCR_GPR(3) / 4] = P + 0x100u;
+					raw[PPCR_GPR(4) / 4] = P + 0xc00u;
+					raw[PPCR_GPR(5) / 4] = 0xCAFEBABEu;
+					raw[PPCR_CTR / 4] = 4u;
+					raw[PPCR_PC / 4] = CODE;
+					raw[PPCR_MSR / 4] = MSR_BASE;
+					ns_xlate_armed = 1;
+					ppc_jit_block blk_cache[64] = {};
+					uint64_t m0, fi0, sl0, m1, fi1, sl1;
+					counts(m0, fi0, sl0);
+					for (int step = 0; step < 128; ++step) {
+						const uint32_t cur = raw[PPCR_PC / 4];
+						if (cur < CODE || cur >= CODE + 41u * 4u)
+							break;
+						const uint32_t bidx = (cur - CODE) / 4u;
+						if (!blk_cache[bidx].code) {
+							ppc_jit_aarch64_xlate_prepare(cur, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+							bool cok = ppc_jit_aarch64_compile(cur, ram, size, &blk_cache[bidx]) && blk_cache[bidx].code;
+							ppc_jit_aarch64_xlate_done(cur, (CODE & 0xfffff000u) | 1u);
+							if (!cok) {
+								s_xlfh_fx_fault_ea = 0;
+								return false;
+							}
+						}
+						uint64_t sm0, sfi0, ssl0, sm1, sfi1, ssl1;
+						counts(sm0, sfi0, ssl0);
+						ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk_cache[bidx].code, regs);
+						counts(sm1, sfi1, ssl1);
+						if (ssl1 > ssl0)
+							break;
+					}
+					counts(m1, fi1, sl1);
+					slow_delta = sl1 - sl0;
+					memcpy(regs_out, raw, PPCR_MSR + 4);
+					s_xlfh_fx_fault_ea = 0;
+					return true;
+				};
+				uint32_t ir_off[PPCR_MSR / 4 + 1], ir_on[PPCR_MSR / 4 + 1];
+				uint64_t isl_off = 0, isl_on = 0;
+				const bool e_run_ok = run_inline_ctr(0, ir_off, isl_off) &&
+				                      run_inline_ctr(1, ir_on, isl_on);
+				const bool e_ok = e_run_ok &&
+				                  memcmp(ir_on, ir_off, sizeof ir_on) == 0 &&
+				                  ir_on[PPCR_CTR / 4] == 3u &&
+				                  isl_on == 1u &&
+				                  s_xl_hot_cold_refused > ref_before &&
+				                  s_sl_ctr_cold_flush_blocks > ctr_before;
+				s_jit_self_loop_persist = saved_sl3;
+				s_xl_cold_flush = saved_cf3;
+				s_xl_vec_fast = saved_vf3;
+				s_xl_ool_legacy_force_far = saved_far3;
+				if (!e_ok) {
+					mh_ok = false;
+					fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=self-loop/inline-slow-ctr-flush "
+					        "run=%d ctr=%u/%u sl=%llu/%llu ref=%llu ctr_blk=%llu\n",
+					        e_run_ok ? 1 : 0, ir_on[PPCR_CTR / 4], ir_off[PPCR_CTR / 4],
+					        (unsigned long long)isl_on, (unsigned long long)isl_off,
+					        (unsigned long long)(s_xl_hot_cold_refused - ref_before),
+					        (unsigned long long)(s_sl_ctr_cold_flush_blocks - ctr_before));
+				} else {
+					fprintf(stderr, "[JIT-XLFH-SELFTEST] case=self-loop/inline-slow-ctr-flush PASS "
+					        "ctr=%u ref=%llu ctr_cold=%llu\n",
+					        ir_on[PPCR_CTR / 4],
+					        (unsigned long long)(s_xl_hot_cold_refused - ref_before),
+					        (unsigned long long)(s_sl_ctr_cold_flush_blocks - ctr_before));
+				}
+			}
 		}
 
 		s_xl_seq_coalesce = saved_seq;

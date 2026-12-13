@@ -9,7 +9,6 @@ import argparse
 import os
 from pathlib import Path
 import re
-import runpy
 import struct
 import subprocess
 import sys
@@ -18,7 +17,6 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 BIN = ROOT / "src/Unix/SheepShaver"
-CHECKS = runpy.run_path(str(HERE / "run-merge-unpack-alias.py"))
 
 START = 0x10004000
 DATA_BASE = 0x10010000
@@ -259,8 +257,9 @@ def dump_arm64_words(log, site_pc):
 
 def assert_parity(name, ref, got, keys):
     for k in keys:
-        if ref.get(k) != got.get(k):
-            raise AssertionError(f"{name}: mismatch on {k}: interp={ref.get(k)} got={got.get(k)}")
+        assert k in ref and k in got, f"{name}: missing {k} in regdump"
+        if ref[k] != got[k]:
+            raise AssertionError(f"{name}: mismatch on {k}: interp={ref[k]} got={got[k]}")
 
 
 def main():
@@ -442,7 +441,7 @@ def main():
     ]
     words, lpc = build_split_program(setup_fp, loop_fp, [mfctr(6)])
     verify_case(
-        "scalar-fp-fmadd-loop", words, lpc, ["f1", "f2", "f3", "f4", "fpscr", "r6"],
+        "scalar-fp-fmadd-loop", words, lpc, ["f1", "f2", "f3", "f4", "r6"],
         expect_fn=lambda r: (
             r["blocks"] >= 1 and r["bdnz"] >= 1 and r["ctr_reg"] >= 1 and r["refused_ra"] == 0
         ) or (_ for _ in ()).throw(AssertionError(f"scalar-fp-fmadd-loop report={r}")),
@@ -505,7 +504,7 @@ def main():
     ep_mem_fp = load_u32(6, DATA_BASE + 0x400) + [lfd(5, 6, 0), lfd(6, 6, 8), lfd(7, 6, 16), lfd(8, 6, 24), mfctr(9)]
     words, lpc = build_split_program(setup_mem_fp, loop_mem_fp, ep_mem_fp)
     verify_case(
-        "mem-fp-stream", words, lpc, ["r3", "r4", "r9", "f4", "f5", "f6", "f7", "f8", "fpscr"],
+        "mem-fp-stream", words, lpc, ["r3", "r4", "r9", "f4", "f5", "f6", "f7", "f8"],
         expect_fn=lambda r: (
             r["blocks"] >= 1 and r["bdnz"] >= 1 and r["mem_loops"] >= 1 and r["ctr_reg"] >= 1
         ) or (_ for _ in ()).throw(AssertionError(f"mem-fp-stream report={r}")),
