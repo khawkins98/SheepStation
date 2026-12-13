@@ -46,9 +46,26 @@ Open Gallery and double-click **UnclassicCalc**. Try `7x6` and Return, Command-K
 
 The calculator guest runs in 2 GiB with two virtual CPUs. The ISO, package tar and trusted helper tar are attached read-only in that order as vda, vdb and vdc. The host uses a fixed local login to start the helper before starting the Mac. The helper installs packages into RAM, drops privileges and starts a headless compositor with Xwayland disabled. The GTK button style and initial visibility of the application menu are set through configuration. No galculator code changes are required.
 
-This is one dedicated 512 × 384 monochrome output. The helper checks the focused PID, Wayland shell type and geometry before sending input and around capture. It cannot distinguish every popup within the same client. Calculator keys map to button coordinates for this specific layout. A changed package, theme or font could move those targets. Free typing, drag gestures, arbitrary desktop applications and automatic menu discovery are outside this prototype. A display change is sampled on a request. Unsolicited repaints require Refresh.
+This is one dedicated 512 × 384 monochrome output. The helper checks the focused PID, Wayland shell type and geometry before sending input and around capture. It cannot distinguish every popup within the same client. Calculator keys map to button coordinates for this specific layout. A changed package, theme or font could move those targets. In the calculator, free typing, drag gestures, arbitrary desktop applications and automatic menu discovery are outside this prototype. A display change is sampled on a request. Unsolicited repaints require Refresh.
 
 Each full image uses 24,576 bytes of pixels before hex encoding. After the first complete frame, the helper can send only changed rows, with a consecutive revision. Both receivers validate all rows before publishing an update. A missing or corrupt delta ends the connection. Requesting a full image also permits recovery from a local redraw issue.
+
+## Offline Firefox
+
+Use the same boot and Mac build as above. Make a separate directory for the browser. The fourth read-only disk supplies two local pages. The helper extracts those pages as the unprivileged user. Only use trusted archives. The Linux guest needs 4 GiB and two virtual CPUs. It has no network interface. The normal Mac profile retains its own network settings.
+
+```bash
+mkdir -p "$LAB/browser"
+python3 "$tools/alpine/stage.py" --browser --boot "$LAB/boot" --live "$ISO" --out "$LAB/browser/repo.tar"
+"$tools/waylinux/build.sh" "$LAB/browser/helper.tar" --browser
+COPYFILE_DISABLE=1 tar -cf "$LAB/browser/site.tar" -C "$tools/web" index.html page.css type.html
+python3 "$tools/run.py" --system "$SYSTEM" --boot "$LAB/boot" --mac-build "$LAB/mac" \
+  --browser "$LAB/browser" --live "$ISO"
+```
+
+Open **UnclassicWeb** on Gallery. Click **Type test** and type `platinum9sheep42`. Firefox runs the local page's JavaScript to display **PLATINUM9SHEEP42**. Choose **Navigate → Back**, then **Forward**. The Mac client supplies that menu and sends fixed browser commands through a Wayland virtual keyboard. Firefox retains its own tabs and toolbar. Command-L reloads the page. Command-R samples the current image again. Use it when a late repaint or prompt needs to appear. Quitting ends the session.
+
+The browser shares the calculator's dedicated monochrome output and focus checks. It adds a distinct readiness marker to catch accidental archive swaps before Mac boot. Typed letters become lowercase. Digits, space, period, hyphen, Tab, Return, Escape, Backspace, arrows and page navigation are supported. The Mac beeps and drops excess commands when its 32-entry queue fills. Avoid passwords, additional windows and dialogs. A page's user agent can disguise the CPU model. Use the VM and package architecture to identify the platform.
 
 ## Design and trust boundary
 
