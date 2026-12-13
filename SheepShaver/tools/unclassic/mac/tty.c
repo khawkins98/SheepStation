@@ -143,6 +143,13 @@ static void choose(long cmd)
     case 130:
         if (item == 1) { clearScreen(&grid); refresh(); }
         if (item == 2) key(3);
+#ifdef UNCLASSIC_SHELL
+        /* Send the same single byte as the physical key. Only the
+         * foreground PTY program knows whether this is a shell prompt. */
+        if (item == 3) key(9);
+        if (item == 4) key(18);
+        if (item == 5) key(12);
+#endif
         break;
     }
     HiliteMenu(0);
@@ -181,6 +188,10 @@ int main(void)
     MakeDataExecutable(stub, sizeof stub);
     SetMenuBar(GetNewMBar(128));
     AppendResMenu(GetMenuHandle(128), 'DRVR');
+#ifdef UNCLASSIC_SHELL
+    /* The standalone console shares tty.r but has no Readline setup. */
+    AppendMenu(GetMenuHandle(130), (ConstStringPtr)"\pComplete Word/T;Search History/R;Redraw Line/L");
+#endif
     DrawMenuBar();
     Rect r = {60, 36, 160, 136};
 #ifdef UNCLASSIC_SHELL

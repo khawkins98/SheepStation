@@ -153,7 +153,7 @@ bash "$apps/mousepad/build.sh" "$work/trials" \
   "$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake" --library
 linux_apps install firefox galculator
 linux_apps prepare abiword gnumeric mousepad ristretto
-linux_apps prepare bash   # optional Readline shell in library mode
+linux_apps prepare bash   # optional Readline shell in library and workspace
 linux_apps discover       # inspect signed desktop identities
 linux_apps cache abiword gnumeric mousepad ristretto  # optional, pinned builds
 linux_apps library
@@ -252,8 +252,9 @@ Use test data only. Do not mount the image on the host.
    read and change that whole volume, including system files. Gallery
    remains a disposable alternative. The guest has no host folder.
 2. Keep Volume Sharing open. In Terminal use a fresh name, for example
-   `echo hello > /mac/Example.txt`. Workspace uses ash. Bash approval
-   applies only to the separate library mode.
+   `echo hello > /mac/Example.txt`. The [optional Bash shell](#library-appearance-and-shell)
+   uses the same sharing approval as ash. Stopping sharing cannot erase
+   contents already read into an application or recalled by the shell.
 3. In Software Center choose Mousepad and **Try Next Boot**. Quit the
    clients and use **Special → Shut Down** in Finder. Run the same
    workspace command, share the disk again and open Mousepad. Choose
@@ -368,16 +369,34 @@ and website content remain independent. Other toolkits need their own
 provider-side styling. No theme files are installed on the host.
 
 To add Bash to an existing two-app library, shut down and run
-`linux_apps prepare bash` on the host, then `linux_apps library`.
-The host stages a separate signed package set against the approved
-index. It grants no desktop launch slot. A new base archive needs a new
-approval. Other modes and libraries without this approval keep BusyBox ash.
+`linux_apps prepare bash` on the host, then `linux_apps library` or
+`linux_apps workspace`. The host stages a separate signed package set
+against the approved index. It grants no desktop launch slot or disk
+access. A new base archive needs a new approval. Other Terminal modes
+and libraries without this approval keep BusyBox ash. Bash still starts
+in the temporary Linux home. Sharing a disk never makes it a source of
+shell startup files or adds it to the command search path.
 
 Open **Gallery → Linux Applications → Terminal**. Run `mkdir Platinum`,
 type `cd Pla` and press Tab. After entering the directory, run `pwd`.
-Type `mk` and press Up to recall the matching command. Control-R searches
-session history, Control-C cancels and Control-L redraws the display.
-History stays in RAM. Readline scrolls long edits horizontally. The Mac
+Type `mk` and press Up to recall the matching command. Control-C cancels
+the line. Try these shortcuts at the Bash prompt.
+
+| Terminal menu | Shortcut | Key sent |
+| --- | --- | --- |
+| Complete Word | Command-T | Tab |
+| Search History | Command-R | Control-R |
+| Redraw Line | Command-L | Control-L |
+
+Type part of a previous command during search. Press Command-R again
+for an older match or Control-G to cancel. The menu sends keystrokes to
+the current foreground program. Other shells and programs may interpret
+them differently. Command-K clears the local screen without changing the
+input line. Use Command-L to see the line again at the Bash prompt.
+
+Bash keeps up to 500 history entries in RAM and shortens long paths in
+the prompt. Use `pwd` to see the full path. Readline scrolls long edits
+horizontally and asks before listing 20 or more completions. The Mac
 renders eight foreground colours on white. This remains a single ASCII
 session with a limited control sequence parser. There are no session tabs,
 Unicode rendering or full-screen terminal compatibility guarantees.
