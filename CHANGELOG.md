@@ -30,7 +30,8 @@ AArch64 JIT. The alphas below were private pre-releases for invited testers.
   arrays, preserving original bytes in `.manifest-originals/`), native NVRAM uses `NSNVRAM1` v1
   (`NSNVI001` / `NSNVRC01` / `NSNVRAI1` / `NSNVRCM1` v1), full-state archive/restore uses
   `NSFSAR01`/`NSFSRS01` v1, the Software Update schedule receipt uses `schema: 2` (reads `1` and
-  `2`), and Guest Tools uses `sheepstation-guest-tools/1`. See
+  `2`), Guest Tools uses `sheepstation-guest-tools/1`, and `.sheepstation` Mac pointer documents
+  use `sheepstation-mac-pointer/1`. See
   [`docs/dev/PERSISTENT-FORMATS.md`](docs/dev/PERSISTENT-FORMATS.md).
 
 ## v1.0.0-rc.1 — 2026-12-10

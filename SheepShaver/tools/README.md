@@ -804,6 +804,8 @@ This command only boots and observes. `installer-922-media.json` pins both origi
 | `sdl2-link-gate.sh` / `sdl2-link-freshness-test.sh` / `test-sdl2-finder-presentation.sh` | Secondary SDL2 backend: link gate, stale-link detector, and a full Finder presentation/lifecycle receipt (boot delegated to `e2e/run_newworld.py`). |
 | `test-vde-guest-recovery.sh`, `test-vde-reconnect.sh` + `vde-guest-peer.cpp` (`README-vde-guest-recovery.md`) | [#891](https://github.com/khawkins98/NewSheep/issues/891) VDE guest-traffic qualification — a passive real-VDE peer at the switch boundary, because a host-side send says nothing about whether Mac OS authored a frame. |
 | `hb-test.cpp` | Standalone regression test for `jit-heartbeat.hpp` warning rules (captures stderr — the diagnostic line *is* the contract). |
+| `pef_traceback_scan.py` + `test_pef_traceback_scan.py` | Offline PowerPC PEF container / RAM-dump traceback-table scanner and address resolver (never mounts disk images; `SamwiseMerriadoc/Copland-Revamped` `cc3939ad` reference). |
+| `fuzz/` (`fuzz_slirp_input.cpp`, `fuzz_lpd_control.cpp`, `fuzz_sheepssl_html.cpp`) | ASan + libFuzzer harnesses + seed corpora (`make -C SheepShaver build-fuzzers fuzz-smoke`; `SavantEnvs/macemu` `274123c42c` reference). |
 
 Synthetic example from the repository root; exit 3 belongs to the child control and is retained
 rather than becoming the runner's scientific verdict:

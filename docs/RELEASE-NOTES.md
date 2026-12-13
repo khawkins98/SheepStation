@@ -145,7 +145,8 @@ shows the page as the site sent it. It is on by default, best effort, and not a 
 - **Library and bundle formats:** `vms.json` uses `schema: 2` (one-way upgrade from legacy bare
   arrays, preserving originals in `.manifest-originals/`), native NVRAM uses `NSNVRAM1` v1,
   full-state archive/restore uses `NSFSAR01`/`NSFSRS01` v1, Software Update receipts use
-  `schema: 2` (reading `1` and `2`), and Guest Tools uses `sheepstation-guest-tools/1`. See
+  `schema: 2` (reading `1` and `2`), Guest Tools uses `sheepstation-guest-tools/1`, and
+  `.sheepstation` Mac pointer documents use `sheepstation-mac-pointer/1`. See
   [`PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md).
 
 ## Opening the app the first time

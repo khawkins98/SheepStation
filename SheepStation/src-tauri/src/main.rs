@@ -27,6 +27,8 @@ mod software_update;
 mod bug_report;
 mod guest_tools;
 mod guest_settings;
+mod mac_pointer;
+mod sheepvm_import;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -6215,6 +6217,9 @@ fn spawn_vm(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch SheepShaver: {}", e))?;
+    // #84: drop the Command (and its F_DUPFD_CLOEXEC duplicate descriptor) immediately
+    // after spawning sheep so the app retains only its own RunningVm::_storage_lock.
+    drop(cmd);
     // A fresh run owns both notices. Clear them before its stderr reader starts.
     if let Ok(mut states) = inspector.lock() {
         let state = states.entry(id.to_string()).or_default();
@@ -8926,6 +8931,185 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
 #[tauri::command]
 fn import_from_prefs(prefs_path: String, name: String) -> Result<vm::VmProfile, String> {
     vm::import_from_prefs_file(&prefs_path, &name)
+}
+
+fn running_vm_disk_paths(state: &AppState) -> Vec<(String, Vec<String>)> {
+    let running_ids: Vec<String> = {
+        let running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.keys().cloned().collect()
+    };
+    let mut out = Vec::new();
+    for vm_id in running_ids {
+        if let Ok(profile) = vm::get_profile(&vm_id) {
+            let mut paths = profile.disk_paths.clone();
+            if let Some(sys) = profile.system_disk {
+                paths.push(sys);
+            }
+            if let Some(ex) = profile.exchange_disk {
+                paths.push(ex);
+            }
+            if let Some(cd) = profile.runtime_optical_media {
+                paths.push(cd);
+            }
+            for vol in profile.writable_volumes {
+                paths.push(vol.path);
+            }
+            out.push((profile.name, paths));
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn export_mac_pointer(id: String, path: String) -> Result<String, String> {
+    mac_pointer::export_mac_pointer(&id, Path::new(&path))
+        .map(|written| written.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn open_mac_pointer(path: String) -> Result<mac_pointer::MacPointerOpenResult, String> {
+    mac_pointer::open_mac_pointer(Path::new(&path))
+}
+
+#[tauri::command]
+fn inspect_sheepvm_bundle(
+    path: String,
+    state: State<AppState>,
+) -> Result<sheepvm_import::SheepvmInspectResult, String> {
+    let running = running_vm_disk_paths(&state);
+    sheepvm_import::inspect_sheepvm_bundle(Path::new(&path), &running)
+}
+
+#[tauri::command]
+fn import_sheepvm_bundle(
+    path: String,
+    name: Option<String>,
+    allow_quarantined: Option<bool>,
+    state: State<AppState>,
+) -> Result<sheepvm_import::SheepvmImportResult, String> {
+    let running = running_vm_disk_paths(&state);
+    sheepvm_import::import_sheepvm_bundle(
+        Path::new(&path),
+        name.as_deref(),
+        allow_quarantined == Some(true),
+        &running,
+    )
+}
+
+#[tauri::command]
+fn check_file_quarantine(path: String) -> Result<bool, String> {
+    mac_pointer::has_quarantine_xattr(Path::new(&path))
+}
+
+/// Thread-safe queue of file/bundle paths opened via `--open` or macOS `RunEvent::Opened`.
+///
+/// Cold-start AppleEvents (`RunEvent::Opened`) and CLI `--open PATH` arrive before the
+/// WebView mounts its JS event listeners. Queuing here and letting the Library window drain
+/// via `take_pending_open_paths` once ready guarantees zero dropped opens without
+/// auto-booting. Credits: Em Adespoton (`adespoton`, `dadanobel/ptolemy#14`) and
+/// Christian Bauer (Frodo 4.5).
+#[derive(Default)]
+struct PendingOpenQueue(Mutex<Vec<String>>);
+
+impl PendingOpenQueue {
+    fn new(initial: Vec<String>) -> Self {
+        Self(Mutex::new(initial))
+    }
+
+    fn enqueue(&self, paths: Vec<String>) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for path in paths {
+            if !path.is_empty() {
+                guard.push(path);
+            }
+        }
+    }
+
+    fn drain(&self) -> Vec<String> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+}
+
+#[tauri::command]
+fn take_pending_open_paths(queue: State<PendingOpenQueue>) -> Vec<String> {
+    queue.drain()
+}
+
+fn strip_trailing_slash(raw: String) -> String {
+    if raw.len() > 1 {
+        raw.trim_end_matches('/').to_string()
+    } else {
+        raw
+    }
+}
+
+fn normalize_open_arg(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--open requires a non-empty file or bundle path.".into());
+    }
+    if trimmed.starts_with("file://") {
+        let url = tauri::Url::parse(trimmed)
+            .map_err(|e| format!("Invalid --open file URL {trimmed:?}: {e}"))?;
+        let path = url
+            .to_file_path()
+            .map_err(|()| format!("Invalid --open file URL {trimmed:?}: not a local path"))?;
+        return Ok(strip_trailing_slash(path.to_string_lossy().into_owned()));
+    }
+    Ok(strip_trailing_slash(trimmed.to_string()))
+}
+
+fn parse_open_paths_from_args(args: &[String]) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--open" {
+            let next = args
+                .get(i + 1)
+                .ok_or_else(|| "usage: SheepStation --open <path>".to_string())?;
+            if next.starts_with("--") {
+                return Err("usage: SheepStation --open <path>".to_string());
+            }
+            paths.push(normalize_open_arg(next)?);
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("--open=") {
+            paths.push(normalize_open_arg(rest)?);
+        }
+        i += 1;
+    }
+    Ok(paths)
+}
+
+#[cfg(target_os = "macos")]
+fn opened_urls_to_paths(urls: &[tauri::Url]) -> Vec<String> {
+    urls.iter()
+        .filter_map(|url| {
+            if url.scheme() == "file" {
+                url.to_file_path()
+                    .ok()
+                    .map(|p| strip_trailing_slash(p.to_string_lossy().into_owned()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn handle_run_event_opened(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
+    let paths = opened_urls_to_paths(&urls);
+    if paths.is_empty() {
+        return;
+    }
+    app.state::<PendingOpenQueue>().enqueue(paths);
+    show_library_window(app);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.emit("open-paths-available", ());
+    }
 }
 
 fn find_emulator_binary() -> Result<String, String> {
@@ -13718,6 +13902,276 @@ sys.exit(cli.main(sys.argv[1:]))
         crate::manifest_store::test_fork_control_complete();
     }
 
+    #[test]
+    fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit() {
+        crate::manifest_store::test_run_isolated_fork_control(
+            "main_tests::app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit_isolated_worker",
+        );
+    }
+
+    #[test]
+    #[ignore = "isolated real-spawn app launch FD custody check; invoked by its owning wrapper"]
+    fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit_isolated_worker() {
+        use std::os::unix::fs::MetadataExt;
+        use std::process::Stdio;
+        let root = std::env::temp_dir().join(format!("ss-app-fd-custody-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bundle = root.join("Mac.sheepvm");
+        let ctrl = root.join("ctrl");
+        let slots = root.join("slots");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(&ctrl).unwrap();
+        let system = bundle.join("system.dsk");
+        let rom = root.join("Mac OS ROM");
+        let elf = root.join("MacOS.elf");
+        std::fs::write(&system, vec![0u8; 4096]).unwrap();
+        std::fs::write(&rom, b"synthetic rom").unwrap();
+        std::fs::write(&elf, b"synthetic elf").unwrap();
+        std::fs::write(bundle.join("prefs"), "machine newworld\n").unwrap();
+
+        let lease = crate::vm::StorageLock::acquire(&bundle).unwrap();
+        let pending = lease
+            .begin_new_device(&bundle, crate::nvram_ownership::CONTEXT_DIGEST)
+            .unwrap();
+        let native = crate::nvram_ownership::admit_launch(&bundle, Some(pending.identity.id.as_str()))
+            .unwrap()
+            .unwrap();
+
+        let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools");
+        let stub_engine = root.join("stub_engine.py");
+        let python = crate::python_runtime::interpreter();
+        let engine_script = format!(
+            "#!{}\n\
+import fcntl, os, pathlib, sys, time\n\
+ctrl = pathlib.Path(os.environ['NS_APP_FD_TEST_CTRL'])\n\
+fd = int(sys.argv[sys.argv.index('--nvram-transition-fd') + 1])\n\
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
+print('PowerPC CPU emulator by app-fd-custody-stub', flush=True)\n\
+tmp = ctrl / 'engine.pid.tmp'\n\
+tmp.write_text(str(os.getpid()))\n\
+tmp.replace(ctrl / 'engine.pid')\n\
+while not (ctrl / 'release').exists():\n    time.sleep(0.02)\n",
+            python.display()
+        );
+        std::fs::write(&stub_engine, engine_script).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&stub_engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Delegate to the real `sheep` CLI while stubbing only asset/driver preflight
+        // so the test runs offline without proprietary ROMs or host disks.
+        let sheep_wrapper = root.join("sheep");
+        let wrapper_script = format!(
+            "#!{}\n\
+import importlib.machinery, importlib.util, pathlib, sys, types\n\
+from unittest import mock\n\
+tools = pathlib.Path({tools})\n\
+sys.path.insert(0, str(tools))\n\
+spec = importlib.util.spec_from_loader('sheep_app_fd_cli', importlib.machinery.SourceFileLoader('sheep_app_fd_cli', str(tools / 'sheep')))\n\
+cli = importlib.util.module_from_spec(spec)\n\
+spec.loader.exec_module(cli)\n\
+rom = pathlib.Path({rom})\n\
+elf = pathlib.Path({elf})\n\
+pf = types.SimpleNamespace(resolved={{'rom-newworld': rom, 'trampoline-elf': elf}})\n\
+with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}), None)), \\\n\
+     mock.patch.object(cli, 'select_boot_profile', side_effect=lambda _a, p, *_r: p), \\\n\
+     mock.patch.object(cli, 'preflight_boot', return_value=pf), \\\n\
+     mock.patch.object(cli, 'judge_launch_disks', return_value=None):\n    \
+    sys.exit(cli.main(sys.argv[1:]))\n",
+            python.display(),
+            tools = serde_json::to_string(&tools).unwrap(),
+            rom = serde_json::to_string(&rom).unwrap(),
+            elf = serde_json::to_string(&elf).unwrap(),
+            system = serde_json::to_string(&system).unwrap(),
+        );
+        std::fs::write(&sheep_wrapper, wrapper_script).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&sheep_wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut cmd = build_native_newworld_command_with_transport(
+            "boot",
+            sheep_wrapper.to_str().unwrap(),
+            stub_engine.to_str().unwrap(),
+            None,
+            None,
+            Some(system.to_str().unwrap()),
+            None,
+            Some(&bundle),
+            None,
+            crate::vm::ConsoleTransport::Sdl3,
+            "App FD Custody Test",
+        )
+        .unwrap();
+        append_native_nvram_handoff(&mut cmd, &native, &lease).unwrap();
+        cmd.env("NS_SLOTS_ROOT", &slots)
+            .env("NS_BOOT_FLOCK_ROOT", root.join("boot-flock"))
+            .env("NS_HOST_EXCLUSIVE_ROOT", root.join("host-ex"))
+            .env("NS_SLOT_ALLOW_NO_DISK", "1")
+            .env("NS_SLOT_CRASH_REPORT_WAIT", "0")
+            .env("NS_APP_FD_TEST_CTRL", &ctrl)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let expected_fd: i32 = cmd
+            .get_args()
+            .last()
+            .unwrap()
+            .to_string_lossy()
+            .parse()
+            .unwrap();
+
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        drop(lease);
+
+        let root_pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline && !ctrl.join("engine.pid").exists() {
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !ctrl.join("engine.pid").exists() {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "app stub engine did not start: status={:?}\nstdout:\n{}\nstderr:\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let engine_pid: u32 = std::fs::read_to_string(ctrl.join("engine.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        // Collect all descendant PIDs of `root_pid` via `ps` + find `follow_bootlog`.
+        let collect_tree = |root: u32| -> Vec<(u32, String)> {
+            let out = std::process::Command::new("ps")
+                .args(["-axo", "pid=,ppid=,stat="])
+                .output()
+                .unwrap();
+            let mut by_ppid: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+            let mut live: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                let (Some(p), Some(pp), Some(st)) = (parts.next(), parts.next(), parts.next()) else {
+                    continue;
+                };
+                if let (Ok(pid), Ok(ppid)) = (p.parse::<u32>(), pp.parse::<u32>()) {
+                    if !st.starts_with('Z') {
+                        live.insert(pid);
+                        by_ppid.entry(ppid).or_default().push(pid);
+                    }
+                }
+            }
+            let mut pids = Vec::new();
+            let mut queue = std::collections::VecDeque::from([root]);
+            while let Some(cur) = queue.pop_front() {
+                if live.contains(&cur) && !pids.contains(&cur) {
+                    pids.push(cur);
+                    if let Some(children) = by_ppid.get(&cur) {
+                        queue.extend(children);
+                    }
+                }
+            }
+            pids.into_iter()
+                .filter_map(|pid| {
+                    let c = std::process::Command::new("ps")
+                        .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
+                        .output()
+                        .ok()?;
+                    c.status
+                        .success()
+                        .then(|| (pid, String::from_utf8_lossy(&c.stdout).trim().to_string()))
+                })
+                .collect()
+        };
+
+        let mut follower_pid = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            let tree = collect_tree(root_pid);
+            if let Some((pid, _)) = tree
+                .iter()
+                .find(|(_, cmdline)| cmdline.contains(".follow-until") && cmdline.to_lowercase().contains("python"))
+            {
+                follower_pid = Some(*pid);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let follower_pid = follower_pid.expect("app launch did not start follow_bootlog helper");
+
+        // Positive & negative FD probe on every live PID in the app's launch tree.
+        let tree = collect_tree(root_pid);
+        let lock_meta = std::fs::metadata(bundle.join(".storage.lock")).unwrap();
+        let mut holders: std::collections::BTreeMap<u32, Vec<i32>> = std::collections::BTreeMap::new();
+        let pid_arg = tree
+            .iter()
+            .map(|(p, _)| p.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let lsof_out = std::process::Command::new("lsof")
+            .args(["-nP", "-p", &pid_arg, "-F", "pfn"])
+            .output()
+            .unwrap();
+        let mut cur_pid = None;
+        let mut cur_fd = None;
+        for line in String::from_utf8_lossy(&lsof_out.stdout).lines() {
+            if let Some(rest) = line.strip_prefix('p') {
+                cur_pid = rest.parse::<u32>().ok();
+                cur_fd = None;
+            } else if let Some(rest) = line.strip_prefix('f') {
+                cur_fd = rest.parse::<i32>().ok();
+            } else if let Some(path) = line.strip_prefix('n') {
+                if let (Some(pid), Some(fd)) = (cur_pid, cur_fd) {
+                    if let Ok(m) = std::fs::metadata(path) {
+                        if (m.dev(), m.ino()) == (lock_meta.dev(), lock_meta.ino()) {
+                            holders.entry(pid).or_default().push(fd);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(holders.get(&engine_pid), Some(&vec![expected_fd]), "holders={holders:?} tree={tree:?}");
+        assert_eq!(holders.len(), 1, "helpers/wrappers inherited .storage.lock FD: holders={holders:?} tree={tree:?}");
+        assert!(crate::vm::StorageLock::acquire(&bundle).is_err(), "lock must be busy while engine runs");
+
+        // Freeze follow_bootlog, let engine exit, prove lock is FREE while helper + wrappers stay alive.
+        unsafe { libc::kill(follower_pid as libc::pid_t, libc::SIGSTOP) };
+        std::fs::write(ctrl.join("release"), b"").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            let st = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &engine_pid.to_string()])
+                .output()
+                .unwrap();
+            let s = String::from_utf8_lossy(&st.stdout).trim().to_string();
+            if s.is_empty() || s.starts_with('Z') {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let live_after = collect_tree(root_pid);
+        let follower_alive = live_after.iter().any(|(p, _)| *p == follower_pid);
+        let lock_after_exit = crate::vm::StorageLock::acquire(&bundle);
+        unsafe { libc::kill(follower_pid as libc::pid_t, libc::SIGCONT) };
+        assert!(follower_alive, "paused follower exited prematurely: {live_after:?}");
+        assert!(
+            lock_after_exit.is_ok(),
+            ".storage.lock stayed held after engine exit while helpers alive: {:?}; tree={live_after:?}",
+            lock_after_exit.err()
+        );
+        drop(lock_after_exit);
+
+        let status = child.wait().unwrap();
+        assert!(status.success(), "app sheep wrapper failed with {status:?}");
+        let _ = std::fs::remove_dir_all(&root);
+        crate::manifest_store::test_fork_control_complete();
+    }
+
     /// #2503/#3451: the manifest, not the caller's launch variables, decides the Virtual Memory
     /// variable, and what it decides reaches the emulator's command line.
     #[test]
@@ -16288,7 +16742,13 @@ macro_rules! silicon_sheep_invoke_handler {
             revert_newclassic_snapshot,
             delete_newclassic_snapshot,
             clear_quarantine,
-            check_quarantine
+            check_quarantine,
+            export_mac_pointer,
+            open_mac_pointer,
+            inspect_sheepvm_bundle,
+            import_sheepvm_bundle,
+            check_file_quarantine,
+            take_pending_open_paths
             $(, $extra)*
         ]
     };
@@ -16315,6 +16775,14 @@ fn main() {
         };
         std::process::exit(code);
     }
+
+    let initial_open_paths = match parse_open_paths_from_args(&args) {
+        Ok(paths) => paths,
+        Err(detail) => {
+            eprintln!("{}", detail);
+            std::process::exit(2);
+        }
+    };
 
     let ui_acceptance = match parse_ui_acceptance_library(&args) {
         Err(detail) => {
@@ -16368,6 +16836,7 @@ fn main() {
 
     let builder = builder
         .manage(StageOperations::default())
+        .manage(PendingOpenQueue::new(initial_open_paths))
         .manage(AppState {
             running: Mutex::new(HashMap::new()),
             inspector: Arc::new(Mutex::new(HashMap::new())),
@@ -16795,6 +17264,7 @@ fn main() {
                 // Clicking the Dock icon is the first thing a Mac user tries after closing a
                 // window, and until now it did nothing.
                 tauri::RunEvent::Reopen { .. } => show_library_window(app),
+                tauri::RunEvent::Opened { urls } => handle_run_event_opened(app, urls),
                 // Closing the last window must not end the session. tao exits when the window
                 // count reaches zero, which on macOS is wrong twice over: the app vanishes from
                 // the Dock, and with it the menu bar that is the only remaining way back.
@@ -17225,6 +17695,53 @@ mod tests {
         assert_eq!(
             parse_snapshot_restore_refusal("[SNAPSHOT-RESTORE] status=ok path=/tmp/bundle ms=758"),
             None
+        );
+    }
+
+    #[test]
+    fn parse_open_paths_handles_flags_urls_and_refuses_missing_values() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_open_paths_from_args(&s(&["SheepStation"])).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_open_paths_from_args(&s(&[
+                "SheepStation",
+                "--open",
+                "/Users/test/My Mac.sheepstation",
+                "--open=/Users/test/Old.sheepvm",
+                "--open",
+                "file:///Users/test/Disk%201.dsk",
+            ]))
+            .unwrap(),
+            vec![
+                "/Users/test/My Mac.sheepstation",
+                "/Users/test/Old.sheepvm",
+                "/Users/test/Disk 1.dsk",
+            ]
+        );
+        assert!(parse_open_paths_from_args(&s(&["SheepStation", "--open"])).is_err());
+        assert!(parse_open_paths_from_args(&s(&["SheepStation", "--open="])).is_err());
+        assert!(parse_open_paths_from_args(&s(&["SheepStation", "--open", "--other"])).is_err());
+    }
+
+    #[test]
+    fn pending_open_queue_preserves_cold_start_and_drains_atomically() {
+        let queue = PendingOpenQueue::new(vec!["/a.sheepstation".into()]);
+        queue.enqueue(vec!["".into(), "/b.sheepvm".into()]);
+        assert_eq!(queue.drain(), vec!["/a.sheepstation", "/b.sheepvm"]);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opened_urls_to_paths_decodes_file_urls_and_skips_non_file_schemes() {
+        let urls = vec![
+            tauri::Url::parse("file:///Users/test/My%20Mac.sheepstation").unwrap(),
+            tauri::Url::parse("file:///Users/test/Legacy.sheepvm/").unwrap(),
+            tauri::Url::parse("https://example.com/ignored").unwrap(),
+        ];
+        assert_eq!(
+            opened_urls_to_paths(&urls),
+            vec!["/Users/test/My Mac.sheepstation", "/Users/test/Legacy.sheepvm"]
         );
     }
 }

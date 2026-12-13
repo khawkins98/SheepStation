@@ -81,6 +81,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/SHEEPSSL-BRIDGE-SPIKE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/dev/SHEEPSSL-BRIDGE-SPIKE.md) | SheepSSL ([#3719](https://github.com/khawkins98/NewSheep/issues/3719)) host-only spike: legacy-TLS server library choice, bridge prototype measurements, slirp integration point, go-with-conditions verdict. |
 | [`dev/PUBLIC-EXPORT.md`](dev/PUBLIC-EXPORT.md) | How the curated public tree is built ([#3646](https://github.com/khawkins98/NewSheep/issues/3646)): exclusion manifest, pinned archive links, checks. |
 | [`dev/PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md) | Inventory of all persisted host-side formats, stamps/versions, sidecar rules, and `#50`/`#74` snapshot restore compatibility. |
+| [`dev/PTOLEMY-BETA6-MACOS9-NOTES.md`](dev/PTOLEMY-BETA6-MACOS9-NOTES.md) | Mac OS 9.2.2 device review notes from Ptolemy `v1.0-beta6` and verification receipts for the Snow ADB and DingusPPC `VX`/`FEX` roundup checks. |
 | [`dev/GOLDEN-PATH-LAST-PASS.json`](dev/GOLDEN-PATH-LAST-PASS.json) | Machine-readable receipt from the last passing golden-path product run. |
 
 ## Deep reference

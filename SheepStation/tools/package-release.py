@@ -2041,6 +2041,72 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
     sign(app, with_entitlements=False)
 
 
+DISK_IMAGE_ASSOCIATION_EXTS = ("dsk", "img", "hfv", "iso", "toast", "cdr", "dmg")
+
+
+def document_type_problems(app: Path) -> list[str]:
+    """Verify outer Info.plist declares .sheepstation, .sheepvm (package), and disk images."""
+    plist_path = app / "Contents" / "Info.plist"
+    if not plist_path.is_file():
+        return ["no outer Info.plist at Contents/Info.plist"]
+    try:
+        with plist_path.open("rb") as handle:
+            plist = plistlib.load(handle)
+    except (OSError, ValueError, TypeError, plistlib.InvalidFileException) as exc:
+        return [f"cannot read outer Info.plist: {exc}"]
+
+    doc_types = plist.get("CFBundleDocumentTypes")
+    if not isinstance(doc_types, list) or not doc_types:
+        return ["outer Info.plist must declare CFBundleDocumentTypes"]
+
+    by_ext: dict[str, dict] = {}
+    for entry in doc_types:
+        if not isinstance(entry, dict):
+            continue
+        for ext in entry.get("CFBundleTypeExtensions", []) or []:
+            if isinstance(ext, str):
+                by_ext[ext.lower()] = entry
+
+    problems: list[str] = []
+    sheepstation_doc = by_ext.get("sheepstation")
+    if sheepstation_doc is None:
+        problems.append("outer Info.plist must declare .sheepstation in CFBundleDocumentTypes")
+    else:
+        if sheepstation_doc.get("LSHandlerRank") != "Owner":
+            problems.append(
+                f".sheepstation must declare LSHandlerRank 'Owner', got {sheepstation_doc.get('LSHandlerRank')!r}"
+            )
+        if sheepstation_doc.get("CFBundleTypeRole") not in ("Editor", "Viewer"):
+            problems.append(
+                f".sheepstation must declare Editor/Viewer CFBundleTypeRole, got {sheepstation_doc.get('CFBundleTypeRole')!r}"
+            )
+
+    sheepvm_doc = by_ext.get("sheepvm")
+    if sheepvm_doc is None:
+        problems.append("outer Info.plist must declare .sheepvm in CFBundleDocumentTypes")
+    else:
+        if sheepvm_doc.get("LSTypeIsPackage") is not True:
+            problems.append("outer Info.plist .sheepvm must declare LSTypeIsPackage=true")
+        if sheepvm_doc.get("CFBundleTypeRole") not in ("Editor", "Viewer"):
+            problems.append(
+                f".sheepvm must declare Editor/Viewer CFBundleTypeRole, got {sheepvm_doc.get('CFBundleTypeRole')!r}"
+            )
+        if sheepvm_doc.get("LSHandlerRank") not in ("Default", "Alternate"):
+            problems.append(
+                f".sheepvm must declare Default or Alternate LSHandlerRank, got {sheepvm_doc.get('LSHandlerRank')!r}"
+            )
+
+    for ext in DISK_IMAGE_ASSOCIATION_EXTS:
+        disk_doc = by_ext.get(ext)
+        if disk_doc is None:
+            problems.append(f"outer Info.plist must declare .{ext} in CFBundleDocumentTypes")
+        elif disk_doc.get("LSHandlerRank") != "Alternate":
+            problems.append(
+                f".{ext} must declare LSHandlerRank 'Alternate', got {disk_doc.get('LSHandlerRank')!r}"
+            )
+    return problems
+
+
 def verify_app(app: Path) -> list[str]:
     """Problems that would stop the bundled engine from running away from this checkout."""
     contents = app / "Contents"
@@ -2049,6 +2115,7 @@ def verify_app(app: Path) -> list[str]:
     if not binary.is_file() or not os.access(binary, os.X_OK):
         return [f"no executable engine at {binary}"]
     problems = helper_bundle_problems(app)
+    problems += document_type_problems(app)
     problems += bundle_macho_problems(app)
     if not has_engine_marker(binary):
         problems.append(f"{binary.relative_to(app)} lacks the NewSheep engine marker")

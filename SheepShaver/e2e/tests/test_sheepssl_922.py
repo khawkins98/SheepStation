@@ -980,3 +980,86 @@ def test_arm_windows_are_bounded_so_arm_order_is_free():
     # A late event on a connection inside the window still counts (the bound is on connections).
     late = sx._new_conns_for(sx.parse(text), OK, SEG, before=[], after=[[1, 5]])
     assert [c.id for c in late] == [5]
+
+
+def test_positive_and_trust_scorers_are_bounded_to_arm_window():
+    # #82: `positive` and the `images`/`simplified` arms all share (OK, SEG). Without a
+    # connection window, `score_positive` picked `matches[-1]`, misattributing a later arm's
+    # connection (e.g. conn 6 from `images`) to `positive` even when `positive` itself never
+    # completed (or failed handshake in conn 2).
+    bad_pos_attach = [
+        f"[SHEEPSSL] conn=2 attach route=tls dst=127.0.0.1:443 names={OK} live=1",
+        f"[SHEEPSSL] conn=2 outcome=local-handshake-failed ssl_error=unknown_ca",
+    ]
+    text = log(*bad_pos_attach, *_images_log(cid=6))
+    # Proof of the #82 bug when unbounded: conn 6 from `images` gets misattributed to `positive`.
+    unbounded = sx.score_positive(
+        sx.parse(text),
+        name="positive",
+        host=OK,
+        path=NAMES.path("ok"),
+        expected_title=NAMES.title("ok"),
+        title=NAMES.title("ok"),
+        fixture_rows=FIXTURE_OK,
+    )
+    assert unbounded.evidence.get("conn") == 6
+
+    arm = sx.score_positive(
+        sx.parse(text),
+        name="positive",
+        host=OK,
+        path=NAMES.path("ok"),
+        expected_title=NAMES.title("ok"),
+        title=NAMES.title("ok"),
+        fixture_rows=FIXTURE_OK,
+        conns_before=[],
+        conns_after=[[1, 2]],
+    )
+    assert arm.status == sx.FAIL
+    assert "local handshake failed" in arm.reason
+    assert arm.evidence.get("conn") is None
+    assert arm.evidence.get("attached_conns") == [2]
+
+    # Empty window (nothing attached for `positive` before conn 6 ran): must be UNMEASURED,
+    # never misattributed to conn 6.
+    arm_empty = sx.score_positive(
+        sx.parse(text),
+        name="positive",
+        host=OK,
+        path=NAMES.path("ok"),
+        expected_title=NAMES.title("ok"),
+        title=NAMES.title("ok"),
+        fixture_rows=FIXTURE_OK,
+        conns_before=[[1, 1]],
+        conns_after=[[1, 1]],
+    )
+    assert arm_empty.status == sx.UNMEASURED
+
+    # Trust failure scorer is also bounded to its own arm's window while keeping the global
+    # security check (verified/relayed anywhere for untrusted host -> FAIL).
+    trust_text = log(*positive_lines(cid=7, host=EXP, verdict="trust:expired"))
+    bounded_trust = sx.score_trust_failure(
+        sx.parse(trust_text),
+        name="expired",
+        host=EXP,
+        path=NAMES.path("expired"),
+        expected_reason="trust:expired",
+        title=sx.ERROR_TITLE_TRUST,
+        fixture_rows=(),
+        conns_before=[],
+        conns_after=[[1, 5]],
+    )
+    assert bounded_trust.status == sx.UNMEASURED
+
+    # `score_all` forwards each arm's `conns_before`/`conns_after` window to `score_positive`
+    # and `score_trust_failure` (and `_execute_arms` records `conns_before` for every arm).
+    ev_log = log(*positive_lines(cid=2, host=OK), *_images_log(cid=6))
+    ctx = {"names": NAMES, "tls": type("T", (), {"rows": lambda self: FIXTURE_OK})(),
+           "ca_sha256": None, "ca_flow": {}}
+    args = type("A", (), {"bridge": "on", "simplify": "default", "browser": "ie5"})()
+    plan = [("positive", "local", True)]
+    drives = {"positive": {"title": NAMES.title("ok"), "conns_before": [[1, 1]], "conns_after": [[1, 2]]}}
+    scored = lane.score_all(ev_log, ctx, plan, drives, args)
+    pos_arm = [a for a in scored if a.name == "positive"][0]
+    assert pos_arm.status == sx.VERIFIED
+    assert pos_arm.evidence["conn"] == 2

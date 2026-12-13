@@ -78,3 +78,68 @@ test-vde-reconnect: build-ss vde-reconnect-policy-test
 
 test-vde-guest-recovery: test-vde-reconnect build-vde-guest-peer
 	@tools/test-vde-guest-recovery.sh
+
+# --- LibFuzzer + ASan targets (SavantEnvs/macemu 274123c42c reference) ---
+# Apple Clang lacks libclang_rt.fuzzer_osx.a; prefer Homebrew LLVM on macOS.
+FUZZ_LLVM_BIN ?= /opt/homebrew/opt/llvm/bin
+FUZZ_CXX ?= $(if $(wildcard $(FUZZ_LLVM_BIN)/clang++),$(FUZZ_LLVM_BIN)/clang++,$(CXX))
+FUZZ_CC ?= $(if $(wildcard $(FUZZ_LLVM_BIN)/clang),$(FUZZ_LLVM_BIN)/clang,$(CC))
+FUZZ_BUILD_DIR ?= build/fuzz
+FUZZ_FLAGS ?= -O1 -g -fno-omit-frame-pointer -fsanitize=fuzzer,address
+FUZZ_RUNS ?= 1000
+
+FUZZ_SLIRP_SRCS := \
+	../shared/slirp/bootp.c ../shared/slirp/cksum.c ../shared/slirp/debug.c \
+	../shared/slirp/if.c ../shared/slirp/ip_icmp.c ../shared/slirp/ip_input.c \
+	../shared/slirp/ip_output.c ../shared/slirp/mbuf.c ../shared/slirp/misc.c \
+	../shared/slirp/sbuf.c ../shared/slirp/slirp.c ../shared/slirp/socket.c \
+	../shared/slirp/tcp_input.c ../shared/slirp/tcp_output.c ../shared/slirp/tcp_subr.c \
+	../shared/slirp/tcp_timer.c ../shared/slirp/tftp.c ../shared/slirp/udp.c
+
+.PHONY: fuzz-slirp-input fuzz-lpd-control fuzz-sheepssl-html build-fuzzers fuzz-smoke
+
+fuzz-slirp-input: $(FUZZ_BUILD_DIR)/fuzz_slirp_input
+
+$(FUZZ_BUILD_DIR)/fuzz_slirp_input: tools/fuzz/fuzz_slirp_input.cpp $(FUZZ_SLIRP_SRCS) tools/fuzz/slirp_inc/config.h
+	@mkdir -p $(FUZZ_BUILD_DIR)/slirp_objs
+	@for src in $(FUZZ_SLIRP_SRCS); do \
+		obj="$(FUZZ_BUILD_DIR)/slirp_objs/$$(basename "$$src" .c).o"; \
+		"$(FUZZ_CC)" $(FUZZ_FLAGS) -Itools/fuzz/slirp_inc -I../shared/slirp -Isrc/printer \
+			-Wno-deprecated-non-prototype -Wno-pointer-sign -Wno-deprecated-declarations -c "$$src" -o "$$obj"; \
+	done
+	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Wno-deprecated-register -Itools/fuzz/slirp_inc -I../shared/slirp \
+		tools/fuzz/fuzz_slirp_input.cpp $(FUZZ_BUILD_DIR)/slirp_objs/*.o -o $@
+
+fuzz-lpd-control: $(FUZZ_BUILD_DIR)/fuzz_lpd_control
+
+$(FUZZ_BUILD_DIR)/fuzz_lpd_control: tools/fuzz/fuzz_lpd_control.cpp src/printer/printer_policy.cpp src/printer/printer_policy.h src/printer/printer.h
+	@mkdir -p $(FUZZ_BUILD_DIR)
+	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Isrc/printer \
+		tools/fuzz/fuzz_lpd_control.cpp src/printer/printer_policy.cpp -o $@
+
+fuzz-sheepssl-html: $(FUZZ_BUILD_DIR)/fuzz_sheepssl_html
+
+$(FUZZ_BUILD_DIR)/fuzz_sheepssl_html: tools/fuzz/fuzz_sheepssl_html.cpp src/sheepssl/sheepssl_html.cpp src/sheepssl/sheepssl_html.h src/sheepssl/sheepssl_css.cpp src/sheepssl/sheepssl_css.h src/sheepssl/sheepssl_policy.cpp src/sheepssl/sheepssl_http.cpp
+	@mkdir -p $(FUZZ_BUILD_DIR)
+	"$(FUZZ_CXX)" -std=c++14 $(FUZZ_FLAGS) -Isrc/sheepssl \
+		tools/fuzz/fuzz_sheepssl_html.cpp src/sheepssl/sheepssl_html.cpp \
+		src/sheepssl/sheepssl_css.cpp src/sheepssl/sheepssl_policy.cpp \
+		src/sheepssl/sheepssl_http.cpp -o $@
+
+build-fuzzers: fuzz-slirp-input fuzz-lpd-control fuzz-sheepssl-html
+
+fuzz-smoke: build-fuzzers
+	@set -e; tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/sheep-fuzz-smoke.XXXXXX")"; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	for pair in \
+		"fuzz_slirp_input:slirp_input" \
+		"fuzz_lpd_control:lpd_control" \
+		"fuzz_sheepssl_html:sheepssl_html"; do \
+		bin="$${pair%%:*}"; \
+		corpus="tools/fuzz/corpus/$${pair#*:}"; \
+		work="$$tmp/$$bin"; \
+		mkdir -p "$$work"; \
+		cp "$$corpus"/* "$$work"/; \
+		echo "=== fuzz-smoke: $$bin (-runs=$(FUZZ_RUNS)) ==="; \
+		"$(FUZZ_BUILD_DIR)/$$bin" "$$work" -artifact_prefix="$$work/" -runs=$(FUZZ_RUNS); \
+	done

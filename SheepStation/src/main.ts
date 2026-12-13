@@ -103,6 +103,13 @@ import {
 import { pickFile, pickFiles, pickFolder } from "./shared/pick-file.ts";
 import { chooseDropTargetVm } from "./shared/drop-target.ts";
 import {
+  classifyOpenedPath,
+  dispatchSpecialOpenedPath,
+  type MacPointerOpenResult,
+  type SheepvmImportResult,
+  type SheepvmInspectResult,
+} from "./shared/open-dispatch.ts";
+import {
   libraryWritableAvailability,
   needsWritablePersistencePrompt,
   strandedVolumeMessage,
@@ -8262,10 +8269,55 @@ function showContextMenu(e: MouseEvent, vmId: string, vmName: string) {
   showVmActionsMenu(e.clientX, e.clientY, vmId, vmName, true, false, e.currentTarget as HTMLElement | null);
 }
 
+async function selectLibraryMacWithoutBoot(id: string): Promise<void> {
+  vms = await loadVms();
+  selectedVmId = id;
+  currentView = "library";
+  await loadVmPrefs(id);
+  render();
+  void syncMacMenu();
+}
+
+async function drainPendingOpenPaths(): Promise<void> {
+  const paths = await invoke<string[]>("take_pending_open_paths").catch(() => []);
+  if (paths.length) {
+    await handleFileDrop(paths);
+  }
+}
+
 async function handleFileDrop(paths: string[]) {
-  for (const path of paths) {
-    const basename = fileName(path).toLowerCase();
-    const extension = basename.includes(".") ? basename.slice(basename.lastIndexOf(".")) : "";
+  for (const rawPath of paths) {
+    const classified = classifyOpenedPath(rawPath);
+    const specialOutcome = await dispatchSpecialOpenedPath(classified, {
+      openMacPointer: (target) => invoke<MacPointerOpenResult>("open_mac_pointer", { path: target }),
+      inspectSheepvmBundle: (target) =>
+        invoke<SheepvmInspectResult>("inspect_sheepvm_bundle", { path: target }),
+      importSheepvmBundle: (target, allowQuarantined) =>
+        invoke<SheepvmImportResult>("import_sheepvm_bundle", {
+          path: target,
+          allowQuarantined,
+        }),
+      confirmQuarantinedSheepvm: (inspect) =>
+        askConfirm({
+          id: "sheepvm-quarantine-confirm",
+          title: `Import “${fileName(inspect.path)}”?`,
+          confirmLabel: "Import Mac",
+          busy: () => storageBusy,
+          body: `
+            <p>${escapeHtml(inspect.quarantineWarning ?? "macOS marked this .sheepvm bundle as downloaded from the internet (com.apple.quarantine).")}</p>
+            <p class="ss-text-muted">Importing copies its settings into your Mac Library without starting it. Only import bundles from a source you trust.</p>`,
+        }),
+      selectMac: selectLibraryMacWithoutBoot,
+      handleLegacyDrop: async () => {},
+      notifyInfo: (message, durationMs) => showToast(message, "info", durationMs),
+      notifySuccess: (message, durationMs) => showToast(message, "success", durationMs),
+      notifyError: (message, durationMs) => showToast(message, "error", durationMs),
+    });
+    if (specialOutcome === "handled") continue;
+
+    const path = classified.path;
+    const basename = classified.basename;
+    const extension = classified.extension;
     const onRomStep = currentView === "wizard" && wizardStep === 1;
     const onStorageStep = currentView === "wizard" && wizardStep === 2;
     const romExtensions = new Set([".rom", ".bin", ".img"]);
@@ -8318,6 +8370,14 @@ async function handleFileDrop(paths: string[]) {
       // running VM; otherwise refuse rather than guess).
       const target = chooseDropTargetVm({ vms, runningVmIds, selectedVmId });
       if (target.kind === "vm") {
+        const quarantined = await invoke<boolean>("check_file_quarantine", { path }).catch(() => false);
+        if (quarantined) {
+          showToast(
+            `Note: “${fileName(path)}” was marked by macOS as downloaded from the internet (com.apple.quarantine). Preparing it read-only without starting any Mac.`,
+            "info",
+            8000,
+          );
+        }
         await stageAndInsert(target.id, path, { title: titleFromFileName(fileName(path)) });
       } else if (target.reason === "none-running") {
         showToast("Start a Mac before dropping software onto it", "error");
@@ -8873,6 +8933,10 @@ async function init() {
     await guardLibraryCloseWhileMacsRun();
     render();
     void offerSoftwareUpdateChanges();
+    listen("open-paths-available", () => {
+      void drainPendingOpenPaths();
+    });
+    void drainPendingOpenPaths();
     const startupCommand = params.get("library-menu");
     if (libraryMenuAction(startupCommand)) {
       // Consume the cold-window handoff once, after state and handlers are ready.

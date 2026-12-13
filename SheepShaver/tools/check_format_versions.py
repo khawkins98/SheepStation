@@ -27,6 +27,7 @@ REQUIRED_FIXTURES = (
     "software-update-schema1.json",
     "software-update-schema2.json",
     "guest-tools-v1.json",
+    "mac-pointer-v1.json",
     "snapshot-manifest-v1.json",
     "nvram-store-v1.bin",
     "state-header-v1.bin",
@@ -43,6 +44,7 @@ ROW_SOFTWARE_UPDATE = "| **Software Update receipt (`software-update-schedule.js
 ROW_GUEST_TOOLS = "| **Guest Tools manifest, bundle & stamp** |"
 ROW_SNAPSHOT = "| **Whole-machine snapshot bundle (`#50`, `#74`)** |"
 ROW_PDF_CONVERTER = "| **PDF converter manifest (`pdf-converter.json`)** |"
+ROW_MAC_POINTER = "| **Mac pointer document (`.sheepstation`)** |"
 
 
 @dataclass(frozen=True)
@@ -334,6 +336,16 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         row_column="version",
         inventory_tokens=('"schemaVersion": 1', "pdf-converter.json", "`1`"),
     ),
+    FormatSpec(
+        format_id="mac_pointer_schema_rs",
+        source_path="SheepStation/src-tauri/src/mac_pointer.rs",
+        pattern=r'pub const MAC_POINTER_SCHEMA:\s*&str\s*=\s*"([^"]+)";',
+        expected="sheepstation-mac-pointer/1",
+        row_prefix=ROW_MAC_POINTER,
+        row_column="stamp",
+        inventory_tokens=('"sheepstation-mac-pointer/1"', "mac_pointer.rs"),
+        compat_tokens=("`sheepstation-mac-pointer/1`",),
+    ),
 )
 
 
@@ -419,6 +431,14 @@ def _validate_guest_tools(path: Path) -> None:
         raise ValueError("guest-tools-v1.json: invalid disc_version")
     if not isinstance(data.get("components"), list) or not data["components"]:
         raise ValueError("guest-tools-v1.json: components must be non-empty")
+
+
+def _validate_mac_pointer(path: Path) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema") != "sheepstation-mac-pointer/1":
+        raise ValueError("mac-pointer-v1.json: unexpected schema")
+    if not isinstance(data.get("id"), str) or not data["id"]:
+        raise ValueError("mac-pointer-v1.json: missing non-empty string 'id'")
 
 
 def _validate_snapshot_manifest(path: Path) -> None:
@@ -545,6 +565,7 @@ FIXTURE_VALIDATORS: dict[str, Callable[[Path], None]] = {
     "software-update-schema1.json": _validate_software_update(1),
     "software-update-schema2.json": _validate_software_update(2),
     "guest-tools-v1.json": _validate_guest_tools,
+    "mac-pointer-v1.json": _validate_mac_pointer,
     "snapshot-manifest-v1.json": _validate_snapshot_manifest,
     "nvram-store-v1.bin": _validate_nvram_store,
     "state-header-v1.bin": _validate_state_header,

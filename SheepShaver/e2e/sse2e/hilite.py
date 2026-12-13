@@ -288,7 +288,14 @@ def nvram_pass_fds(trailing: list[str]) -> tuple[int, ...]:
     index = trailing.index("--nvram-transition-fd")
     if index + 1 >= len(trailing) or not trailing[index + 1].isdigit():
         raise argparse.ArgumentTypeError("--nvram-transition-fd needs a numeric descriptor")
-    return (int(trailing[index + 1]),)
+    fd = int(trailing[index + 1])
+    # #84: keep the descriptor non-inheritable in the Python runner so only
+    # explicit pass_fds= launches carry it to the child chain.
+    try:
+        os.set_inheritable(fd, False)
+    except OSError:
+        pass
+    return (fd,)
 
 
 def launch_command(

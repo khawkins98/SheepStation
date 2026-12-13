@@ -143,7 +143,9 @@ import argparse
 import hashlib
 import json
 import re
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 # ── Pinned terminal frames ────────────────────────────────────────────────────
@@ -205,6 +207,197 @@ BOMB_REGION_FRAMES = {
         "96,89,448,126; displayed text and error number inside the excluded rectangle "
         "are not classified",
 }
+
+# Classic 32x32 1-bit Mac OS System Error bomb icon ('#' dark < 128, '.' light >= 128).
+# Technique reference: SamwiseMerriadoc/Copland-Revamped `cc3939ad` (`run_cst.py`
+# depth- and geometry-agnostic binarized template match; MIT).
+BOMB_ICON_32X32: tuple[str, ...] = (
+    ".......................#...#....",
+    "....................#..#..#.....",
+    ".......................#.#......",
+    ".................####...#..####.",
+    "................#....#..........",
+    "...............#......#.#.......",
+    "..............#.........#.......",
+    "..............#..........#......",
+    "...........#######..............",
+    "...........#######..............",
+    "...........#######..............",
+    "........#############...........",
+    "......#################.........",
+    ".....###################........",
+    "....#####################.......",
+    "...######...##############......",
+    "...#####..#..#############......",
+    "..#####..###..#############.....",
+    "..#####..##################.....",
+    "..#########################.....",
+    "..#########################.....",
+    "..#########################.....",
+    "..#########################.....",
+    "...#######################......",
+    "...#######################......",
+    "....#####################.......",
+    ".....###################........",
+    "......#################.........",
+    "........#############...........",
+    "................................",
+    "................................",
+    "................................",
+)
+_BOMB_ICON_ROWS: tuple[bytes, ...] = tuple(
+    bytes(1 if ch == "#" else 0 for ch in row) for row in BOMB_ICON_32X32
+)
+_BOMB_ANCHOR_TY = max(range(len(_BOMB_ICON_ROWS)), key=lambda i: _BOMB_ICON_ROWS[i].count(1))
+_GRAY_BIN_TABLE = bytes(1 if b < 128 else 0 for b in range(256))
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_PNG_CHANNELS = {0: 1, 2: 3, 4: 2, 6: 4}
+
+
+def _decode_png(blob: bytes) -> tuple[int, int, int, bytearray]:
+    """Decode an 8-bit non-interlaced PNG (color types 0, 2, 4, 6) with stdlib only.
+
+    Kept self-contained so ss-screen-verdict.py stays runnable inside the
+    packaged SheepStation bundle without extra bundle resources.
+    """
+    if not blob.startswith(_PNG_MAGIC):
+        raise ValueError("not a PNG")
+    pos = len(_PNG_MAGIC)
+    header = None
+    idat = bytearray()
+    while pos + 8 <= len(blob):
+        (length,) = struct.unpack(">I", blob[pos:pos + 4])
+        kind = blob[pos + 4:pos + 8]
+        body = blob[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat += body
+        elif kind == b"IEND":
+            break
+    if header is None:
+        raise ValueError("PNG missing IHDR")
+    width, height, depth, colour, compression, filtering, interlace = header
+    if depth != 8 or colour not in _PNG_CHANNELS or compression != 0 or filtering != 0 or interlace != 0:
+        raise ValueError("unsupported PNG encoding")
+    channels = _PNG_CHANNELS[colour]
+    raw = zlib.decompress(bytes(idat))
+    stride = width * channels
+    if len(raw) != (stride + 1) * height:
+        raise ValueError("unexpected PNG payload length")
+    out = bytearray(stride * height)
+    prev = bytearray(stride)
+    src = 0
+    for y in range(height):
+        ftype = raw[src]
+        src += 1
+        line = bytearray(raw[src:src + stride])
+        src += stride
+        if ftype == 1:
+            for i in range(channels, stride):
+                line[i] = (line[i] + line[i - channels]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                up = prev[i]
+                upleft = prev[i - channels] if i >= channels else 0
+                p = left + up - upleft
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - upleft)
+                pred = left if (pa <= pb and pa <= pc) else (up if pb <= pc else upleft)
+                line[i] = (line[i] + pred) & 0xFF
+        elif ftype != 0:
+            raise ValueError(f"unknown PNG filter {ftype}")
+        out[y * stride:(y + 1) * stride] = line
+        prev = line
+    return width, height, channels, out
+
+
+def _binarize_png_rows(blob: bytes) -> tuple[int, int, int, list[bytes]]:
+    width, height, channels, pixels = _decode_png(blob)
+    stride = width * channels
+    rows: list[bytes] = []
+    if channels == 1:
+        for y in range(height):
+            start = y * stride
+            rows.append(bytes(pixels[start:start + stride]).translate(_GRAY_BIN_TABLE))
+    elif channels == 2:
+        for y in range(height):
+            start = y * stride
+            rows.append(bytes(pixels[start:start + stride:2]).translate(_GRAY_BIN_TABLE))
+    elif channels in (3, 4):
+        for y in range(height):
+            start = y * stride
+            row = pixels[start:start + stride]
+            rows.append(bytes(
+                1 if (77 * r + 150 * g + 29 * b) < 32768 else 0
+                for r, g, b in zip(row[0::channels], row[1::channels], row[2::channels])
+            ))
+    else:
+        raise ValueError(f"unsupported channel count {channels}")
+    return width, height, channels, rows
+
+
+def _find_template_in_rows(rows: list[bytes], width: int, height: int,
+                           tmpl_rows: tuple[bytes, ...] = _BOMB_ICON_ROWS,
+                           anchor_ty: int = _BOMB_ANCHOR_TY) -> tuple[int, int] | None:
+    th = len(tmpl_rows)
+    tw = len(tmpl_rows[0]) if th else 0
+    if not th or not tw or width < tw or height < th:
+        return None
+    anchor = tmpl_rows[anchor_ty]
+    max_y = height - th
+    for y in range(max_y + 1):
+        row = rows[y + anchor_ty]
+        pos = row.find(anchor)
+        while pos != -1:
+            if all(rows[y + ty][pos:pos + tw] == tmpl_rows[ty]
+                   for ty in range(th) if ty != anchor_ty):
+                return pos, y
+            pos = row.find(anchor, pos + 1)
+    return None
+
+
+def _resolve_frame_png(frame: dict, frames_dir: Path | None) -> Path | None:
+    if "path" in frame:
+        p = Path(str(frame["path"]))
+        if p.is_file():
+            return p
+    if frames_dir is not None and "file" in frame:
+        p = frames_dir / str(frame["file"])
+        if p.is_file():
+            return p
+    return None
+
+
+def _find_bomb_icon_in_frames(frames: list[dict],
+                                frames_dir: Path | None) -> tuple[str, int, int, int, int, int] | None:
+    seen_hashes: set[str] = set()
+    for frame in reversed(frames):
+        sha = frame.get("sha256")
+        if sha and sha in seen_hashes:
+            continue
+        png_path = _resolve_frame_png(frame, frames_dir)
+        if png_path is None:
+            continue
+        if sha:
+            seen_hashes.add(sha)
+        try:
+            width, height, channels, rows = _binarize_png_rows(png_path.read_bytes())
+        except (OSError, ValueError, RuntimeError, zlib.error, struct.error):
+            continue
+        hit = _find_template_in_rows(rows, width, height)
+        if hit is not None:
+            ix, iy = hit
+            return str(frame.get("file") or png_path.name), ix, iy, width, height, channels
+    return None
 
 # A mask can be shopped for until nothing that moves is left inside it, at which
 # point "unchanged outside the rect" is trivially true. PARK_LIVE therefore refuses
@@ -411,14 +604,15 @@ def dserr_summary(d: dict) -> str:
 
 def classify(frames: list[dict], log_text: str, settle: int,
              bomb_hashes: dict[str, str],
-             bomb_region_hashes: dict[str, str] | None = None) -> tuple[str, str]:
+             bomb_region_hashes: dict[str, str] | None = None,
+             frames_dir: Path | None = None) -> tuple[str, str]:
     """Return (verdict, one-line reason). Pure function -- the tests drive it directly."""
     # Rule 0 (#1969): a MEASURED system error outranks log markers and pixels alike.
     # A half-drawn alert matches no pixel pin, and a run can log [READY] and bomb
     # afterwards; neither is a healthy outcome.
     dserr = dserr_from_log(log_text)
     verdict, reason = _classify_log_and_pixels(frames, log_text, settle, bomb_hashes,
-                                               bomb_region_hashes)
+                                               bomb_region_hashes, frames_dir=frames_dir)
     if dserr["status"] == "error":
         # The overridden verdict is kept in the reason: "PARK_LIVE, vetoed" is what
         # tells a reader the pixel matcher missed this alert.
@@ -429,7 +623,8 @@ def classify(frames: list[dict], log_text: str, settle: int,
 
 def _classify_log_and_pixels(frames: list[dict], log_text: str, settle: int,
                              bomb_hashes: dict[str, str],
-                             bomb_region_hashes: dict[str, str] | None
+                             bomb_region_hashes: dict[str, str] | None,
+                             frames_dir: Path | None = None
                              ) -> tuple[str, str]:
     """Rules 1-6: the [READY] markers, then the pixels. classify() applies rule 0."""
     if finder_in_log(log_text):
@@ -439,6 +634,10 @@ def _classify_log_and_pixels(frames: list[dict], log_text: str, settle: int,
     # not a frame: counting one would let a VNC failure masquerade as stability.
     good = [f for f in frames if "sha256" in f and "error" not in f]
     if len(good) < settle:
+        icon_hit = _find_bomb_icon_in_frames(good, frames_dir)
+        if icon_hit is not None:
+            fname, ix, iy, w, h, ch = icon_hit
+            return "BOMB", f"bomb icon matched in {fname} at ({ix},{iy}) ({w}x{h} {ch}ch)"
         return "CHANGING", (f"only {len(good)} usable frame(s); need {settle} "
                             f"identical to call the picture settled")
     tail = good[-settle:]
@@ -468,14 +667,29 @@ def _classify_log_and_pixels(frames: list[dict], log_text: str, settle: int,
             return "BOMB", (f"{settle} identical frames {window} == pinned "
                             f"{bomb_hashes[tail[0]['sha256']]} (whole-frame pin; a "
                             f"live-paint rect was declared but did not repaint)")
-        return _classify_live(tail, settle, window, repainted, len(good),
-                              bomb_region_hashes or {})
+        verdict, reason = _classify_live(tail, settle, window, repainted, len(good),
+                                         bomb_region_hashes or {})
+        if verdict == "BOMB":
+            return verdict, reason
+        icon_hit = _find_bomb_icon_in_frames(good, frames_dir)
+        if icon_hit is not None:
+            fname, ix, iy, w, h, ch = icon_hit
+            return "BOMB", f"bomb icon matched in {fname} at ({ix},{iy}) ({w}x{h} {ch}ch)"
+        return verdict, reason
 
     if len(hashes) == 1:
         digest = tail[0]["sha256"]
         if digest in bomb_hashes:
             return "BOMB", f"{settle} identical frames {window} == pinned {bomb_hashes[digest]}"
+        icon_hit = _find_bomb_icon_in_frames(good, frames_dir)
+        if icon_hit is not None:
+            fname, ix, iy, w, h, ch = icon_hit
+            return "BOMB", f"bomb icon matched in {fname} at ({ix},{iy}) ({w}x{h} {ch}ch)"
         return "PARK", f"{settle} identical frames {window} at sha256 {digest[:12]}, no bomb match"
+    icon_hit = _find_bomb_icon_in_frames(good, frames_dir)
+    if icon_hit is not None:
+        fname, ix, iy, w, h, ch = icon_hit
+        return "BOMB", f"bomb icon matched in {fname} at ({ix},{iy}) ({w}x{h} {ch}ch)"
     return "CHANGING", (f"last {settle} frames differ ({len(hashes)} distinct hashes); "
                         f"no live-paint rect was declared for this run, so 'unchanged "
                         f"outside the repaint' cannot be tested")
@@ -639,7 +853,8 @@ def main() -> int:
         region_bombs.setdefault(extra.strip().lower(),
                                 "operator-supplied masked bomb frame")
 
-    verdict, reason = classify(frames, log_text, args.settle, bombs, region_bombs)
+    verdict, reason = classify(frames, log_text, args.settle, bombs, region_bombs,
+                               frames_dir=args.manifest.parent)
     dserr = dserr_from_log(log_text)
     dserr_line = f"SCREEN-VERDICT-DSERR: {dserr_summary(dserr)}"
 
