@@ -3,7 +3,7 @@
 Run with Python 3.11+ on Apple silicon. Supply the same --boot and --live as
 ../run.py, plus --out NEW_REPO_TAR. The Mac only downloads signed metadata
 and packages. Alpine resolves, verifies and installs entirely in guest RAM.
-Choose --browser for the stock Firefox package in place of Galculator.
+Use --browser, --applications or --mousepad for the other fixed profiles.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -30,9 +30,17 @@ UNPACK = "mkdir /repo && tar -C /repo -xf /dev/vdb"
 MIB = 1 << 20
 
 
-def commands(browser):
-    # Only these two host-selected application profiles can reach the shell.
-    app = "firefox" if browser else "galculator"
+def commands(browser, *, applications=False, mousepad=False):
+    # These are complete host-selected profiles. Do not interpolate a
+    # package name or a desktop entry into the root shell.
+    if sum(map(bool, (browser, applications, mousepad))) > 1:
+        raise ValueError("conflicting package profiles")
+    if applications:
+        app = "firefox galculator"
+    elif mousepad:
+        app = "mousepad"
+    else:
+        app = "firefox" if browser else "galculator"
     packages = PACKAGES.format(app=app)
     resolve = f"{UNPACK} && {APK} add --simulate {packages}"
     install = f"{UNPACK} && {APK} add {packages}"
@@ -104,7 +112,7 @@ def session(args, disk, command, cancel):
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-apk-") as tmp:
         folder = Path(tmp)
         cmd = run.linux_args(args.boot, folder, True, args.live)
-        cmd[cmd.index("-m") + 1] = "4096M" if args.browser else "2048M"
+        cmd[cmd.index("-m") + 1] = "4096M" if args.browser or args.applications else "2048M"
         link = folder / "repo.tar"
         link.symlink_to(disk.resolve(strict=True))
         cmd += ["-drive", f"file={link},format=raw,if=none,id=repo,readonly=on",
@@ -146,7 +154,7 @@ def stage(args, root, cancel):
         fetch(root, index, 8 * MIB)
     indexes = root / "index.tar"
     archive(root, INDEXES, indexes)
-    resolve, install, verify = commands(args.browser)
+    resolve, install, verify = commands(args.browser, applications=args.applications, mousepad=args.mousepad)
     plan = select_packages(root, session(args, indexes, resolve, cancel))
     print(f"Fetching {len(plan)} signed Alpine packages", flush=True)
 
@@ -180,7 +188,10 @@ def main():
     parser.add_argument("--boot", type=Path, required=True)
     parser.add_argument("--live", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--browser", action="store_true", help="Stage Firefox instead of Galculator")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--applications", action="store_true", help="Stage Firefox and Galculator together")
+    profiles.add_argument("--mousepad", action="store_true", help="Stage Mousepad only")
+    profiles.add_argument("--browser", action="store_true", help="Stage Firefox instead of Galculator")
     args = parser.parse_args()
     if args.out.exists() or args.out.is_symlink():
         parser.error("Choose an unused output path")

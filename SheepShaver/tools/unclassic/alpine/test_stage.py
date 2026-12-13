@@ -31,9 +31,19 @@ class StageTest(unittest.TestCase):
             self.assertIn(app, verify.partition("which ")[2].split())
             self.assertNotIn(other, verify)
 
+    def test_companion_profiles(self):
+        for options, names in ((dict(applications=True), "firefox galculator"),
+                               (dict(mousepad=True), "mousepad")):
+            resolve, install, verify = stage.commands(False, **options)
+            self.assertEqual(resolve.replace(" --simulate", ""), install)
+            self.assertIn(f"wlrctl {names} font-dejavu", install)
+            self.assertIn(f"grim {names} jq", verify)
+            with self.assertRaises(ValueError):
+                stage.commands(True, **options)
+
     def test_browser_memory_is_opt_in(self):
         for browser, memory in ((False, "2048M"), (True, "4096M")):
-            args = SimpleNamespace(boot=None, live=None, browser=browser)
+            args = SimpleNamespace(boot=None, live=None, browser=browser, applications=False)
             with patch.object(stage.run, "linux_args", return_value=["-m", "512M"]), \
                     patch.object(stage.sp, "Popen", side_effect=OSError) as launch:
                 with self.assertRaises(OSError):

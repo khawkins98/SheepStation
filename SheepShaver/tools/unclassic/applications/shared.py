@@ -74,7 +74,19 @@ def bootstrap(linux, cancel):
 menu = MenuClock()
 
 
-def relay(mac, linux, pipe, peer, cancel, browser, slot, attempt):
+def relay(
+    mac,
+    linux,
+    pipe,
+    peer,
+    cancel,
+    browser,
+    slot,
+    attempt,
+    *,
+    allowed=wayland_bridge.allowed,
+    telemetry=None,
+):
     last = time.monotonic()
     with peer:
         peer.setblocking(False)
@@ -129,7 +141,7 @@ def relay(mac, linux, pipe, peer, cancel, browser, slot, attempt):
                                 time.monotonic(),
                                 flush=True,
                             )
-                        elif not wayland_bridge.allowed(request, browser):
+                        elif not allowed(request, browser):
                             print(
                                 "Invalid Wayland command. Disconnecting.",
                                 file=sys.stderr,
@@ -147,6 +159,10 @@ def relay(mac, linux, pipe, peer, cancel, browser, slot, attempt):
                     line.extend(chunk)
                     while b"\n" in line:
                         record, _, line = line.partition(b"\n")
+                        if telemetry is not None and telemetry(
+                            record, frames.revision + 1
+                        ):
+                            continue
                         if not record.startswith(b"UR "):
                             print("Unexpected Linux output, detaching", flush=True)
                             raise ValueError("invalid record")
