@@ -4,6 +4,7 @@
 #include "../../src/include/unclassic_bridge.h"
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 
 int main() {
     alarm(10);
@@ -83,12 +84,45 @@ int main() {
     int fresh = accept(web, nullptr, nullptr);
     assert(fresh >= 0 && send(fresh, "RGB", 3, 0) == 3);
     assert(call('W','R',replacement) == 0x55430003 && regs[1] == 0x52474200);
+    // A Notes connection has no console controls. Its EOF must not
+    // revoke the calculator's foreground grant or seal the pair.
+    int note = listener('N');
+    assert(b.dispatch("[UNCLASSICN]T", 13, regs) && !regs[0]);
+    setenv("NS_UNCLASSIC_SOCKET", path, 1);
+    assert(b.dispatch("[UNCLASSICN]R", 13, regs) && !regs[0]);
+    unsetenv("NS_UNCLASSIC_SOCKET");
+    assert(b.dispatch("[UNCLASSICN]Wabc", 16, regs) && regs[0] == 0x55430003);
+    int np = accept(note, nullptr, nullptr);
+    assert(np >= 0 && recv(np, buf, 3, MSG_WAITALL) == 3 && !memcmp(buf,"abc",3));
+    assert(b.dispatch("[UNCLASSICN]X", 13, regs) && !regs[0]);
+    assert(send(np, "a", 1, 0) == 1);
+    assert(b.dispatch("[UNCLASSICN]R", 13, regs) && regs[1] == 0x61000000);
+    close(np);
+    assert(b.dispatch("[UNCLASSICN]R", 13, regs) && !regs[0]);
+    assert(b.dispatch("[UNCLASSICN]R", 13, regs) && !regs[0]);
+    // Cold boot is repeatable. Warm reset closes even unused siblings.
+    char launch[22] = "[UNCLASSIC2]WT";
+    for (bool notesFirst : {true, false}) {
+        UnclassicBridge other;
+        other.reset();
+        other.reset();
+        if (notesFirst) assert(other.dispatch("[UNCLASSICN]R", 13, regs) && regs[0]);
+        else assert(other.dispatch(launch, sizeof launch, regs) && regs[0]);
+        int endpoint = accept(notesFirst ? note : web, nullptr, nullptr);
+        assert(endpoint >= 0);
+        other.reset();
+        assert(!recv(endpoint, buf, 1, 0));
+        close(endpoint);
+        assert(other.dispatch(launch, sizeof launch, regs) && !regs[0]);
+        assert(other.dispatch("[UNCLASSICN]R", 13, regs) && !regs[0]);
+    }
+    close(note);
     assert(call('C','W',c,third,key));
     assert(call('C','X',c) && call('W','X',replacement));
     b.reset();
     assert(!call('W','T') && !call('C','T'));
     close(cp); close(wp); close(fresh); close(web); close(calc);
-    for (char slot : "WC") if (slot) {
+    for (char slot : "WCN") if (slot) {
         char file[128];
         snprintf(file, sizeof file, "%s/%c", path, slot);
         assert(!unlink(file));

@@ -74,6 +74,14 @@ class UnclassicSessions {
     }
 #endif
 public:
+    bool used() const {
+#ifdef __APPLE__
+        return serial != 0;
+#else
+        return false;
+#endif
+    }
+
     void reset() {
 #ifdef __APPLE__
         // Cold boot resets before the first handshake. A later guest reset
