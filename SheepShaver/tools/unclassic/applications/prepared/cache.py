@@ -164,13 +164,17 @@ def main():
     if args.reuse:
         check_layer(args, cancel, args.reuse, args.sha256, set())
         return
-    if args.out.exists() or args.out.is_symlink() or digest(args.repo) != args.sha256:
+    build(args, cancel, args.repo, args.sha256, args.out)
+
+
+def build(args, cancel, repo, expected, out):
+    if out.exists() or out.is_symlink() or digest(repo) != expected:
         raise ValueError("check repository pin and choose fresh output")
-    with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         layer = Path(tmp) / "layer"
         with layer.open("xb") as f:
             f.truncate(SIZE)
-        seen = {boot(args, cancel, args.repo, layer)}
+        seen = {boot(args, cancel, repo, layer)}
         layer.chmod(0o400)
         with layer.open("rb") as f:
             os.fsync(f.fileno())
@@ -179,8 +183,9 @@ def main():
             check_layer(args, cancel, layer, pin, seen)
         if cancel.signum:
             raise SystemExit(128 + cancel.signum)
-        os.link(layer, args.out)
+        os.link(layer, out)
         print("UC-LAYER", pin)
+        return pin
 
 
 if __name__ == "__main__":

@@ -142,10 +142,10 @@ def main():
 
     launches = ("open", "shell", "center", "volumes", "library")
     actions.add_parser("prepare").add_argument("names", nargs="+", choices=PROFILES)
-    for action in ("list", "cancel-trial", *launches):
+    for action in ("list", "cancel-trial", "cache-abiword", *launches):
         actions.add_parser(action)
     args = parser.parse_args()
-    if args.action in ("install", "prepare", *launches):
+    if args.action in ("install", "prepare", "cache-abiword", *launches):
         if not args.boot or not args.live or not args.build:
             parser.error("--boot, --live and --build required")
         if args.action in launches and not (args.build and args.system and args.site):
@@ -154,19 +154,10 @@ def main():
     with catalog._locked(
         args.state,
         packages=True,
-        write=args.action
-        in (
-            "install",
-            "remove",
-            "center",
-            "volumes",
-            "prepare",
-            "library",
-            "cancel-trial",
-        ),
+        write=args.action not in ("list", "open", "shell"),
     ) as root:
         apps, digest = current(root)
-        if args.action in ("prepare", "cancel-trial"):
+        if args.action in ("prepare", "cancel-trial", "cache-abiword"):
             if set(apps) != set(APPS):
                 parser.error("install both featured apps first")
             if args.action == "cancel-trial":
@@ -174,6 +165,8 @@ def main():
                 return
             import trials
 
+            if args.action == "cache-abiword":
+                return trials.cache_abiword(args, root, digest, cancel)
             for name in dict.fromkeys(args.names):
                 trials.prepare(args, root, digest, name, cancel)
             return

@@ -96,6 +96,23 @@ def shortcut(work, template, repo, digest, app):
     return target
 
 
+def layer_disk(app, prepared):
+    from prepared.cache import SIZE
+
+    path, pin = prepared
+    # The guest unpacks these bytes as root. No guest IPC can select
+    # this path or vouch for a hash. Only host-built receipts qualify.
+    if (
+        app != "abiword"
+        or path.is_symlink()
+        or not path.is_file()
+        or path.stat().st_size != SIZE
+        or shared.digest(path) != pin
+    ):
+        raise ValueError("unapproved prepared installation")
+    return path.resolve(strict=True)
+
+
 def prepare(args, work):
     app = getattr(args, "app", None)
     if app is not None:
@@ -116,13 +133,19 @@ def prepare(args, work):
         raise ValueError("unapproved Alpine repository")
     assets = work / "assets"
     assets.mkdir()
-    (assets / "repo.tar").symlink_to(repo)
+    prepared = getattr(args, "prepared", None)
+    disk = layer_disk(app, prepared) if prepared else repo
+    (assets / "repo.tar").symlink_to(disk)
+    extra = []
+    if prepared:
+        extra.append(("restore.sh", HERE.parent / "prepared/restore.sh"))
+        print("Verified read-only AbiWord installation", flush=True)
     with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
         for name, path in [
             ("helper", args.build / helper),
             ("start.sh", HERE / "start.sh"),
             ("sway.conf", HERE / "sway.conf"),
-        ]:
+        ] + extra:
             with path.open("rb") as src:
                 entry = tarfile.TarInfo(name)
                 entry.size = os.fstat(src.fileno()).st_size
@@ -197,7 +220,10 @@ def serve(work, args, cancel):
         stack.callback(run.stop_linux, linux)
         end.close()
         print("COMPANION", linux.pid, flush=True)
-        shared.bootstrap(linux, cancel)
+        if getattr(args, "prepared", None):
+            shared.bootstrap(linux, cancel, prepared=True)
+        else:
+            shared.bootstrap(linux, cancel)
         companion = Companion(linux)
 
         def stopped():

@@ -31,7 +31,7 @@ import run
 import wayland_bridge
 
 
-def bootstrap(linux, cancel):
+def bootstrap(linux, cancel, *, prepared=False):
     # The login and command are fixed host inputs to the pinned, RAM-only
     # Alpine live system. No Mac is running until the shell has been replaced.
     # Catch swapped media before starting a Mac with the wrong client.
@@ -70,6 +70,10 @@ def bootstrap(linux, cancel):
             raise RuntimeError("unexpected serial output after ready")
         if reply:
             linux.stdin.write(reply)
+    if prepared:
+        if pending.replace(b"\r", b"").splitlines().count(b"UC RESTORED ABIWORD") != 1:
+            raise RuntimeError("missing installed filesystem confirmation")
+        print("Restored AbiWord installation", flush=True)
     print("Shared Alpine ready", flush=True)
 
 

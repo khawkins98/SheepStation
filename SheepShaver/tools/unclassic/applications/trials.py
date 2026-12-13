@@ -187,6 +187,32 @@ class Queue:
         return choice
 
 
+def cache_abiword(args, root, digest, cancel):
+    from prepared import cache
+
+    item = approved(root, digest).get("abiword")
+    if item is None:
+        raise ValueError("prepare abiword first")
+    archive, source = item
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        candidate = Path(tmp) / "candidate"
+        pin = cache.build(args, cancel, archive, source, candidate)
+        os.replace(candidate, root / f"abiword-{pin}.raw")
+        catalog._replace(root / ("layer-v1-" + source), pin.encode(), 0o600)
+
+
+def prepared_image(root, app, source):
+    if app != "abiword":
+        return None
+    try:
+        pin = catalog._read(root / ("layer-v1-" + source), 64).decode("ascii")
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch("[0-9a-f]{64}", pin):
+        raise ValueError("invalid prepared installation")
+    return root / f"abiword-{pin}.raw", pin
+
+
 def launch(args, root, digest, cancel):
     from mousepad import launch as editor
 
@@ -196,6 +222,7 @@ def launch(args, root, digest, cancel):
     if trial:
         args.app, archive, pin = trial
         args.repo = (archive, pin)
+        args.prepared = prepared_image(root, args.app, pin)
         args.build = args.build / "trials"
         print(
             f"Isolated trial. Open Gallery > Linux Applications > {PROFILES[args.app]}",

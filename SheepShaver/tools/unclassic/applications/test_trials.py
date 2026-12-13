@@ -61,6 +61,33 @@ class Trials(unittest.TestCase):
             for cmd in (resolve, verify):
                 self.assertEqual("tumbler" in cmd.split(), name == "ristretto")
 
+    def test_prepared_installation_is_bound_to_trial(self):
+        from mousepad.launch import layer_disk
+        from unittest.mock import patch
+
+        source = "c" * 64
+        data = b"layer"
+        pin = hashlib.sha256(data).hexdigest()
+        path = self.root / f"abiword-{pin}.raw"
+        path.write_bytes(data)
+        pointer = self.root / ("layer-v1-" + source)
+        pointer.write_text(pin)
+        item = trials.prepared_image(self.root, "abiword", source)
+        self.assertIsNone(trials.prepared_image(self.root, "abiword", "f" * 64))
+        self.assertIsNone(trials.prepared_image(self.root, "gnumeric", source))
+        with self.assertRaises(ValueError):
+            layer_disk("abiword", item)
+        with patch("prepared.cache.SIZE", len(data)):
+            self.assertEqual(layer_disk("abiword", item), path.resolve())
+            with self.assertRaises(ValueError):
+                layer_disk("mousepad", item)
+            path.write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                layer_disk("abiword", item)
+        pointer.write_text("../bad")
+        with self.assertRaises(ValueError):
+            trials.prepared_image(self.root, "abiword", source)
+
     def test_closed_staging(self):
         for bad in ("abiword; id", "-f", "../abiword", "libreoffice-writer", ""):
             with self.assertRaises(ValueError):
