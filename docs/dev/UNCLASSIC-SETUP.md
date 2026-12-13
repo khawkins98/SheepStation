@@ -30,6 +30,9 @@ emulator chosen for other Macs.
 5. For Gnumeric and AbiWord use **Save As** and a fresh name each time.
    Use simple printable ASCII names. Review [file limits and recovery](UNCLASSIC.md)
    before trying any existing document. Linux home files are temporary.
+   Avoid concurrent edits, moves or renames in Finder while a file is open
+   in Linux. After an interrupted save, check the file and retry with a new
+   name. Reopen the Finder folder if the listing has not updated.
 6. Quit the Linux apps, wait for saves to finish, then choose **Stop Sharing**.
    Sharing cannot resume until the next boot. It cannot revoke data already
    read. In Finder use **Special → Shut Down** and wait for the Mac to close.

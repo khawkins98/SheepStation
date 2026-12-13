@@ -16,6 +16,7 @@ static int count, selected = -1, sharing, ended, quit;
 static WindowPtr window;
 static ControlHandle choices[maxChoices], action;
 static const char *status;
+static int checkSave;
 
 static int localDisk(Volume *disk, short index, short ref)
 {
@@ -277,6 +278,9 @@ static void refresh(void)
 
 static void revoke(const char *message)
 {
+    // Stop immediately, including mid-transfer. Closing an unfinished
+    // fork does not make it complete. Never retry a write on revocation.
+    if (publishing) checkSave = 1;
     finishPublish();
     if (sharing) terminalSession('X');
     sharing = 0;
@@ -303,6 +307,11 @@ static void respond(void)
     Entry entry;
     size_t n = 0;
     int err = operate(&request, input + vHeader, &entry, output + vReply, &n);
+    if (!checkSave && saveFailed(request.op, err)) {
+        // Keep the first warning visible across later successful requests.
+        checkSave = 1;
+        refresh();
+    }
     memset(output, 0, vReply);
     output[0] = err;
     if (!err) {
@@ -381,6 +390,11 @@ static void draw(void)
     text(18, 202, "Linux apps and Terminal can read and change files on the whole disk.");
     text(18, 220, "Only Workspace keeps startup disk changes. Gallery resets.");
     TextSize(10);
+    if (checkSave) {
+        TextFace(bold);
+        text(18, 239, "Save interrupted. Check for an incomplete file.");
+        TextFace(0);
+    }
     text(18, 252, status);
     DrawControls(window);
     EndUpdate(window);

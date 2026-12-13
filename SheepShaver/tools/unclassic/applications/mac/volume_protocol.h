@@ -8,6 +8,19 @@ enum { vHeader = 12, vReply = 8, vPath = 512, vChunk = 4096 };
 enum { vOK, vMissing, vDenied, vIO, vExists, vEnd, vOffline, vNotDir, vIsDir };
 enum { vFile = 1, vFolder = 2 };
 
+// A failed write can follow successful chunks. Even a denied append
+// or a failed final flush means we cannot promise a complete save.
+// A name collision is a normal exclusive-create result, not a transfer.
+static int saveFailed(uint8_t op, int error)
+{
+    if (error == vOK) return 0;
+    switch (op) {
+    case 'C': case 'N': return error != vExists;
+    case 'W': case 'Z': case 'A': case 'F': return 1;
+    default: return 0;
+    }
+}
+
 // Legacy L treats every index above INT16_MAX as end-of-directory.
 // Probe only at the root and never send B unless the peer opts in.
 enum { vProbe = 0x55434231, vBatch = 16, vSkip = 0, vDone = 255 };

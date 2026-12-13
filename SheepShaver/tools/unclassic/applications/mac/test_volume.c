@@ -5,6 +5,13 @@
 #define PATH(s) volumePath((const uint8_t *)(s), sizeof(s) - 1)
 int main(void)
 {
+    for (const char *op = "CNWZAF"; *op; ++op) {
+        assert(!saveFailed(*op, vOK));
+        assert(saveFailed(*op, vIO));
+        assert(saveFailed(*op, vDenied));
+    }
+    assert(!saveFailed('C', vExists) && !saveFailed('N', vExists));
+    assert(!saveFailed('R', vIO) && !saveFailed('S', vMissing));
     assert(PATH("") && PATH("Linux Applications/Read Me.txt"));
     assert(PATH("1234567890123456789012345678901"));
     assert(!PATH("12345678901234567890123456789012"));
