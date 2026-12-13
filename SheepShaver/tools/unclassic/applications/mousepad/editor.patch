@@ -55,19 +55,19 @@
 +        if (item == 1) enqueue("UW KEY undo 0\n");
 +        if (item == 2) enqueue("UW KEY all 0\n");
 +        if (item == 4) enqueue("UW GET 0 0\n");
-@@ -209 +215 @@
+@@ -212 +218 @@
 -        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Disconnected");
 +        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Session ended  /  Command-Q to close");
-@@ -214 +220,4 @@
+@@ -218 +224,4 @@
 -    case inGoAway: if (TrackGoAway(w, p)) quit = 1; break;
 +    case inGoAway: if (TrackGoAway(w, p)) {
 +        if (attached) enqueue("UW KEY close 0\n");
 +        else quit=1;
 +    } break;
-@@ -254 +263 @@
+@@ -258 +267 @@
 -    if (!attached) stop("Disconnected");
 +    if (!attached) stop("Session ended  /  Command-Q to close");
-@@ -281 +290,4 @@
+@@ -285 +294,4 @@
 -                    const char *name = webKey(e.message & charCodeMask, e.modifiers);
 +                    unsigned char ch=e.message & charCodeMask;
 +                    const char *name = webKey(ch, e.modifiers);

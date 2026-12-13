@@ -203,10 +203,14 @@ static void mouse(EventRecord *e)
         int tracking=attached && drawn && front() && (grant || terminalSession('A'))
             && transfer(regs,"UW MENU 1\n",10)==10;
         long choice=MenuSelect(p);
-        // About may keep the other Classic event loops suspended too.
-        if (!front())revoke();
-        choose(choice);
+        // A modal command can stall the other Classic event loops too.
+        // An app switch ends tracking immediately. MENU 0 still needs the
+        // foreground grant, so release it only after notifying the relay.
+        int keptFocus=front();
+        if (keptFocus) choose(choice);
+        else HiliteMenu(0);
         if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Disconnected");
+        if (!keptFocus || !front()) revoke();
         break;
     }
     case inSysWindow: SystemClick(e, w); break;
