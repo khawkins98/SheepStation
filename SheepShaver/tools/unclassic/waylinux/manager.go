@@ -16,7 +16,7 @@ import (
 // Each unprivileged manager owns exactly one duplex port. The helper
 // inherits only pipes. A stopped child cannot write into its successor.
 func manager(slot string) error {
-	if (slot != "W" && slot != "C") || os.Geteuid() == 0 {
+	if (slot != "W" && slot != "C" && libraryApp(slot) == "") || os.Geteuid() == 0 {
 		return errors.New("bad manager")
 	}
 	port, e := os.OpenFile("/run/uc-"+slot, os.O_RDWR, 0)
@@ -55,7 +55,50 @@ func manager(slot string) error {
 	return nil
 }
 
+// One statically assigned identity per Linux user. No field in a GO
+// record may select an application, a command line or a profile directory.
+func libraryApp(slot string) string {
+	switch slot {
+	case "M":
+		return "mousepad"
+	case "A":
+		return "abiword"
+	case "G":
+		return "gnumeric"
+	case "R":
+		return "ristretto"
+	}
+	return ""
+}
+
+func libraryProfile(home string, css []byte, workspace bool) error {
+	gtk := filepath.Join(home, ".config/gtk-3.0")
+	if err := os.MkdirAll(gtk, 0700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(gtk, "gtk.css"), css, 0600); err != nil {
+		return err
+	}
+	if workspace {
+		// The bookmark advertises the mount point. Only the independent
+		// volume service can make a user-selected volume accessible.
+		return os.WriteFile(filepath.Join(gtk, "bookmarks"), []byte("file:///mac Mac OS 9\n"), 0600)
+	}
+	return nil
+}
+
 func profile(slot, home string) error {
+	if libraryApp(slot) != "" {
+		css, err := os.ReadFile("/tmp/platinum.css")
+		if err != nil {
+			return err
+		}
+		_, err = os.Stat("/run/uc-D")
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return libraryProfile(home, css, err == nil)
+	}
 	if slot == "W" {
 		js, e := os.ReadFile("/tmp/user.js")
 		if e != nil {
@@ -81,6 +124,31 @@ func profile(slot, home string) error {
 	return os.WriteFile(filepath.Join(home, ".config/galculator/galculator.conf"), []byte("[general]\nshow_menu_bar=FALSE\n"), 0600)
 }
 
+func worker(slot, dir string) (*exec.Cmd, error) {
+	var cmd *exec.Cmd
+	env := append(os.Environ(), "HOME="+dir, "XDG_RUNTIME_DIR="+dir)
+	switch slot {
+	case "W":
+		cmd = exec.Command("/tmp/helper", "--rgb", "--browser")
+	case "C":
+		cmd = exec.Command("/tmp/helper", "--rgb")
+	default:
+		name := libraryApp(slot)
+		if name == "" {
+			return nil, errors.New("unknown worker")
+		}
+		// A bus shared across launches can redirect a single-instance app
+		// into a stale compositor and leave thumbnail services behind.
+		cmd = exec.Command("/usr/bin/dbus-run-session", "--", "/tmp/library-helper", "--managed", name)
+		cmd.Dir = dir
+		env = append(env, "TMPDIR="+dir, "GSETTINGS_BACKEND=memory", "XDG_CURRENT_DESKTOP=XFCE")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Env = env
+	cmd.Stderr = os.Stderr
+	return cmd, nil
+}
+
 func session(slot string, n int, input <-chan string, port io.Writer) error {
 	dir, e := os.MkdirTemp(os.Getenv("HOME"), "launch-")
 	if e != nil {
@@ -90,14 +158,10 @@ func session(slot string, n int, input <-chan string, port io.Writer) error {
 	if e = profile(slot, dir); e != nil {
 		return e
 	}
-	args := []string{}
-	if slot == "W" {
-		args = []string{"--browser"}
+	cmd, e := worker(slot, dir)
+	if e != nil {
+		return e
 	}
-	cmd := exec.Command("/tmp/helper", append([]string{"--rgb"}, args...)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = append(os.Environ(), "HOME="+dir, "XDG_RUNTIME_DIR="+dir)
-	cmd.Stderr = os.Stderr
 	stdin, e := cmd.StdinPipe()
 	if e != nil {
 		return e

@@ -99,3 +99,31 @@ func TestLibrarySymbols(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedEditorTarget(t *testing.T) {
+	for _, args := range [][]string{
+		{"--managed"}, {"mousepad"}, {"--managed", "mousepad", "extra"},
+		{"--managed", "/usr/bin/mousepad"}, {"--managed", "sh"}, {"--managed", "M"},
+	} {
+		if _, err := editorTarget(args); err == nil {
+			t.Fatal("unexpected managed launch", args)
+		}
+	}
+	if len(approved) == 0 {
+		if got, err := editorTarget(nil); err != nil || got != "/usr/bin/mousepad" {
+			t.Fatal(got, err)
+		}
+		if _, err := editorTarget([]string{"--managed", "mousepad"}); err == nil {
+			t.Fatal("standalone helper entered managed mode")
+		}
+		return
+	}
+	for app, want := range map[string]string{
+		"mousepad": "/usr/bin/mousepad", "abiword": "/usr/bin/abiword",
+		"gnumeric": "/usr/bin/gnumeric-1.12.60", "ristretto": "/usr/bin/ristretto",
+	} {
+		if got, err := editorTarget([]string{"--managed", app}); err != nil || got != want {
+			t.Fatal(app, got, err)
+		}
+	}
+}

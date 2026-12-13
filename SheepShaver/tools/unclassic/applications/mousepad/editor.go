@@ -153,11 +153,40 @@ func selection(profile string) (string, error) {
 	return "", errors.New("unapproved application")
 }
 
+// A managed worker receives a fixed key from its per-slot manager. The
+// standalone pilot still reads the private bootstrap profile, which has a
+// different meaning in a shared VM and must never be its fallback.
+func editorTarget(args []string) (string, error) {
+	if len(args) == 2 && args[0] == "--managed" {
+		return selection(args[1])
+	}
+	if len(args) != 0 {
+		return "", errors.New("invalid editor arguments")
+	}
+	if len(approved) == 0 {
+		return "/usr/bin/mousepad", nil
+	}
+	key, err := os.ReadFile("/tmp/profile")
+	if err != nil {
+		return "", err
+	}
+	return selection(string(key))
+}
+
 func run() error {
 	if os.Geteuid() == 0 {
 		return errors.New("refusing privileged compositor")
 	}
-	sway, err := start("sway", "-c", "/tmp/sway.conf")
+	editor, err := editorTarget(os.Args[1:])
+	if err != nil {
+		return err
+	}
+	managed := len(os.Args) > 1
+	config := "/tmp/sway.conf"
+	if managed {
+		config = "/tmp/editor-sway.conf"
+	}
+	sway, err := start("sway", "-c", config)
 	if err != nil {
 		return err
 	}
@@ -187,18 +216,6 @@ func run() error {
 		return err
 	}
 	defer keyboard.Close()
-	editor, marker := "/usr/bin/mousepad", "MOUSEPAD"
-	if len(approved) != 0 {
-		key, err := os.ReadFile("/tmp/profile")
-		if err != nil {
-			return err
-		}
-		editor, err = selection(string(key))
-		if err != nil {
-			return err
-		}
-		marker = "LIBRARY"
-	}
 	app, err := start(editor)
 	if err != nil {
 		return err
@@ -214,18 +231,25 @@ func run() error {
 		if err != nil || exe != editor {
 			return errors.New("unexpected application executable")
 		}
-		// Open after launch so the app cannot inherit this descriptor.
-		// Both processes run as gallery, so the app can still open the
-		// device itself. The host must treat its frames as untrusted.
-		port, err := os.OpenFile("/run/uc-frames", os.O_RDWR, 0)
-		if err != nil {
+		in, out := os.Stdin, os.Stdout
+		if !managed {
+			// Standalone launch opens the port only after starting the
+			// app. Managed launches use pipes owned by one generation.
+			port, err := os.OpenFile("/run/uc-frames", os.O_RDWR, 0)
+			if err != nil {
+				return err
+			}
+			defer port.Close()
+			in, out = port, port
+		}
+		marker := "MOUSEPAD"
+		if len(approved) != 0 {
+			marker = "LIBRARY"
+		}
+		if _, err = fmt.Fprintf(out, "%s %d %s\n", marker, pid, exe); err != nil {
 			return err
 		}
-		defer port.Close()
-		if _, err = fmt.Fprintf(port, "%s %d %s\n", marker, pid, exe); err != nil {
-			return err
-		}
-		return colourServe(ptr, keyboard, pid, port, port)
+		return colourServe(ptr, keyboard, pid, in, out)
 	}
 	return errors.New("application did not map")
 }
