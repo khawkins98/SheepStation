@@ -24,13 +24,14 @@ func request(w io.Writer, id, op uint32, args ...uint32) error {
 
 // Each connection owns a registry (2) and binds the requested globals at
 // version 1. The compositor may announce them in any order.
-func bind(c net.Conn, names ...string) error {
+func bind(c io.ReadWriter, names ...string) error {
 	if err := request(c, 1, 1, 2); err != nil {
 		return err
 	} // wl_display.get_registry
-	missing := make(map[string]uint32)
+	bindings := make([][]uint32, len(names))
+	missing := make(map[string]int)
 	for i, name := range names {
-		missing[name] = uint32(i + 3)
+		missing[name] = i
 	}
 	var hdr [8]byte
 	for len(missing) > 0 {
@@ -54,7 +55,7 @@ func bind(c net.Conn, names ...string) error {
 			return errors.New("bad registry name")
 		}
 		name := string(data[8 : 8+size-1])
-		newID, ok := missing[name]
+		index, ok := missing[name]
 		if !ok {
 			continue
 		}
@@ -62,10 +63,15 @@ func bind(c net.Conn, names ...string) error {
 		for i := 0; i < n-4; i += 4 {
 			args = append(args, binary.NativeEndian.Uint32(data[i:]))
 		}
-		if err := request(c, 2, 0, append(args, 1, newID)...); err != nil {
+		bindings[index] = append(args, 1, uint32(index+3))
+		delete(missing, name)
+	}
+	// The compositor allocates client object IDs consecutively. Bind in
+	// request order even when the seat was advertised before its manager.
+	for _, args := range bindings {
+		if err := request(c, 2, 0, args...); err != nil {
 			return err
 		}
-		delete(missing, name)
 	}
 	return nil
 }

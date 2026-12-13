@@ -195,3 +195,34 @@ func TestBrowserShortcutRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSeatAdvertisedFirst(t *testing.T) {
+	var events, writes, want bytes.Buffer
+	advertise := func(id uint32, name string) []uint32 {
+		size := len(name) + 1
+		data := make([]byte, (size+3)&^3)
+		copy(data, name)
+		args := []uint32{id, uint32(size)}
+		for i := 0; i < len(data); i += 4 {
+			args = append(args, binary.NativeEndian.Uint32(data[i:]))
+		}
+		request(&events, 2, 0, append(args, 7)...)
+		return args
+	}
+	const keyboard = "zwp_virtual_keyboard_manager_v1"
+	seat := advertise(57, "wl_seat")
+	manager := advertise(80, keyboard)
+	request(&want, 1, 1, 2)
+	request(&want, 2, 0, append(manager, 1, 3)...)
+	request(&want, 2, 0, append(seat, 1, 4)...)
+	conn := struct {
+		io.Reader
+		io.Writer
+	}{&events, &writes}
+	if err := bind(conn, keyboard, "wl_seat"); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(writes.Bytes(), want.Bytes()) {
+		t.Fatalf("bind order: got %x want %x", writes.Bytes(), want.Bytes())
+	}
+}
