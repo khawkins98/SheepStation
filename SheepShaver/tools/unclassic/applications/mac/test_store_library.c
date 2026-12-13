@@ -33,6 +33,13 @@ int main(void)
     assert(!parseLibrary(&lib, bad, sizeof bad));
     assert(!lib.count);
     assert(parseLibrary(&lib, fixture, sizeof fixture));
+    assert(lib.prepared == 1);
+    assert(!strcmp(appState(0, -1, 0, 0), "Checking..."));
+    assert(!strcmp(appState(0, -1, 0, 1), "Unavailable"));
+    assert(!strcmp(appState(0, 1, 2, 0), "Remove next session"));
+    assert(!strcmp(appState(1, 1, 2, 0), "Install next session"));
+    assert(!strcmp(appState(0, 1, 2, 1), "Installed"));
+    assert(!strcmp(appState(1, 1, 2, 1), "Available"));
     filterLibrary(&lib, -1, NULL, 0);
     assert(lib.results == 3 && !lib.selection);
     assert(categoryItems[1] == 0 && categoryItems[2] == preparedOnly);
@@ -70,6 +77,7 @@ int main(void)
     assert(!parseLibrary(&lib, data, sizeof data));
     assert(parseLibrary(&lib, data, sizeof data - 1));
     filterLibrary(&lib, -1, NULL, 0);
+    assert(!lib.prepared);
     assert(lib.results == libraryLimit && lib.matches[libraryLimit-1] == libraryLimit - 1);
     filterLibrary(&lib, -1, (const uint8_t*)"59999", 5);
     assert(lib.results == 1 && lib.matches[0] == libraryLimit - 1);

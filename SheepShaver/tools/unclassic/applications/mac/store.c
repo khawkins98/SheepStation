@@ -39,9 +39,11 @@ static int available(int row)
 
 static Library *library;
 static int view, categoryItem = 1, trial = -1;
+static int focus;
+static ControlHandle ready;
 static ControlHandle tabs[4], previous, next, clear, filter, action, cancelTrial;
 static TEHandle search;
-static const Rect searchRect = {53, 78, 70, 288};
+static const Rect searchRect = {73, 78, 90, 288};
 static MenuHandle categories;
 static const char *const groups[] = {
     "Package", "Office", "Internet", "Graphics", "Multimedia",
@@ -87,13 +89,41 @@ static int selectionAction(void)
     return library->rows[library->matches[library->selection]][5];
 }
 
+static void enable(MenuHandle menu, int item, int enabled)
+{
+    if (enabled) EnableItem(menu, item);
+    else DisableItem(menu, item);
+}
+
+static ConstStringPtr changeTitle(int row)
+{
+    int pending = !offline && installed >= 0 && ((installed ^ desired) & (1 << row));
+    return (ConstStringPtr)(pending ? "\pUndo" : available(row) ? "\pRemove" : "\pInstall");
+}
+
 static void libraryControls(void)
 {
     int list = browsing();
+    if (!list && rowPosition(focus) < 0) focus = 2;
+    int id = list ? selectionAction() : 0;
+    int actionable = list ? (id && (id <= 2 || (!busy && !offline && trial == 0))) :
+        (focus < 2 && !busy && !offline && installed >= 0);
+    MenuHandle file = GetMenuHandle(129), channels = GetMenuHandle(132);
+    // Keep navigation and mutation on separate keys. A second press
+    // of Manage must never remove the app it just selected.
+    enable(file, 3, list ? (id == 1 || id == 2) : available(focus));
+    SetMenuItemText(file, 3, (ConstStringPtr)(list ? "\pManage" : "\pOpen"));
+    enable(file, 4, actionable && (!list || id > 2));
+    enable(file, 5, trial > 0 && !busy && !offline);
+    SetMenuItemText(file, 4, !list && focus < 2 ? changeTitle(focus) :
+        (ConstStringPtr)(list ? "\pTry Next Boot" : "\pInstall"));
+    for (int i = 0; i < 4; i++) CheckItem(channels, 1 + i, view == i);
+    enable(channels, 6, library->prepared > 0);
+    visible(ready, !list && library->prepared);
     for (int i = 0; i < 3; i++) {
         int position = rowPosition(i);
         if (position >= 0) {
-            short y = 101 + 70 * position;
+            short y = 121 + 70 * position;
             MoveControl(launch[i], 436, y);
             if (i < 2) MoveControl(change[i], 336, y);
         }
@@ -105,13 +135,13 @@ static void libraryControls(void)
     visible(previous, list);
     visible(next, list);
     visible(filter, view == browseView);
-    visible(action, list && selectionAction());
+    visible(action, id != 0);
+    HiliteControl(clear, (*search)->teLength ? 0 : 255);
     if (list) {
         HiliteControl(previous, library->selection < pageRows ? 255 : 0);
         HiliteControl(next, (library->selection / pageRows + 1) * pageRows >= library->results ? 255 : 0);
-        int id = selectionAction();
         SetControlTitle(action, (ConstStringPtr)(id > 2 ? "\pTry Next Boot" : "\pManage"));
-        HiliteControl(action, id > 2 && (busy || offline || trial != 0) ? 255 : 0);
+        HiliteControl(action, actionable ? 0 : 255);
         EnableItem(GetMenuHandle(130), 4);
     } else DisableItem(GetMenuHandle(130), 4);
     visible(cancelTrial, trial > 0);
@@ -127,9 +157,7 @@ static void refresh(void)
 {
     SetPort(window);
     for (int i = 0; i < 2; i++) {
-        int pending = installed >= 0 && ((installed ^ desired) & (1 << i));
-        SetControlTitle(change[i], (ConstStringPtr)(pending ? "\pUndo" :
-            available(i) ? "\pRemove" : "\pInstall"));
+        SetControlTitle(change[i], changeTitle(i));
         HiliteControl(change[i], (busy || offline || installed < 0) ? 255 : 0);
         HiliteControl(launch[i], available(i) ? 0 : 255);
     }
@@ -224,12 +252,32 @@ static void setView(int which)
     if (!library) return;
     SetPort(window);
     if (browsing()) TEDeactivate(search);
+    if (which == installedView && !available(focus)) {
+        focus = available(0) ? 0 : available(1) ? 1 : 2;
+    }
     view = which;
     if (browsing()) {
         TEActivate(search);
         TESetSelect(0, (*search)->teLength, search);
         findRows();
     } else refresh();
+}
+
+static void selectCategory(int item)
+{
+    categoryItem = item;
+    Str255 title;
+    GetMenuItemText(categories, item, title);
+    SetControlTitle(filter, title);
+}
+
+static void showReady(void)
+{
+    if (!library || !library->prepared) return;
+    SetPort(window);
+    TESetText((Ptr)"", 0, search);
+    selectCategory(2);
+    setView(browseView);
 }
 
 static void moveRows(int delta)
@@ -240,7 +288,23 @@ static void moveRows(int delta)
 
 static void searchKey(int key)
 {
-    if (!browsing() || FrontWindow() != window) return;
+    if (!library || FrontWindow() != window) return;
+    if (!browsing()) {
+        if (key == 30 || key == 31) {
+            int step = key == 30 ? -1 : 1;
+            for (int i = focus + step; i >= 0 && i < 3; i += step) {
+                if (rowPosition(i) < 0) continue;
+                focus = i;
+                refresh();
+                break;
+            }
+            return;
+        }
+        // Typing on the cards starts a fresh search across desktop apps.
+        if (key < 33 || key > 126) return;
+        selectCategory(1);
+        setView(browseView);
+    }
     SetPort(window);
     if (key == 30 || key == 31) moveRows(key == 30 ? -1 : 1);
     else if (key == 11 || key == 12) moveRows(key == 11 ? -pageRows : pageRows);
@@ -257,7 +321,7 @@ static void searchKey(int key)
 
 static void selectGroup(void)
 {
-    Point p = {51, 384};
+    Point p = {71, 384};
     LocalToGlobal(&p);
     UInt32 regs[4];
     int tracked = transfer(regs, "<", 1) == 1;
@@ -267,10 +331,7 @@ static void selectGroup(void)
     if (tracked) transfer(regs, ">", 1);
     unsigned item = cmd & 65535;
     if ((cmd >> 16) != 131 || !item || item >= sizeof categoryItems / sizeof *categoryItems) return;
-    categoryItem = item;
-    Str255 title;
-    GetMenuItemText(categories, categoryItem, title);
-    SetControlTitle(filter, title);
+    selectCategory(item);
     findRows();
 }
 
@@ -278,6 +339,7 @@ static void libraryClick(ControlHandle button)
 {
     for (int i = 0; i < 4; i++)
         if (button == tabs[i]) { setView(i); return; }
+    if (button == ready) { showReady(); return; }
     if (button == cancelTrial && trial > 0) begin('F');
     if (!browsing()) return;
     if (button == clear) searchKey(27);
@@ -285,20 +347,36 @@ static void libraryClick(ControlHandle button)
     if (button == next) moveRows(pageRows);
     if (button == action) {
         int id = selectionAction();
-        if (id == 1 || id == 2) setView(featuredView);
+        if (id == 1 || id == 2) { focus = id - 1; setView(featuredView); }
         if (id >= 3 && id <= 7 && trial == 0) begin('A' + id - 3);
     }
 }
 
 static int libraryHit(Point p, int extend)
 {
-    if (!browsing()) return 0;
+    if (!library) return 0;
+    if (p.v < 29) {
+        for (int i = 0; i < 4; i++) {
+            int x = 16 + 127 * i;
+            if (p.h >= x && p.h < x + 114) setView(i);
+        }
+        return 1;
+    }
+    if (!browsing()) {
+        if (p.h >= 16 && p.h < 330 && p.v >= 98 && p.v < 308) {
+            for (int i = 0; i < 3; i++)
+                if (rowPosition(i) == (p.v - 98) / 70) focus = i;
+            refresh();
+            return 1;
+        }
+        return 0;
+    }
     if (PtInRect(p, &searchRect)) {
         TEClick(p, extend != 0, search);
         return 1;
     }
-    if (p.h <= 16 || p.h >= 510 || p.v < 101 || p.v >= 101 + pageRows * 18) return 0;
-    int selected = library->selection / pageRows * pageRows + (p.v - 101) / 18;
+    if (p.h <= 16 || p.h >= 510 || p.v < 121 || p.v >= 121 + pageRows * 18) return 0;
+    int selected = library->selection / pageRows * pageRows + (p.v - 121) / 18;
     if (selected < library->results) {
         library->selection = selected;
         refresh();
@@ -327,43 +405,51 @@ static void shade(short x, short y, short right, short bottom, RGBColor color)
     ForeColor(blackColor);
 }
 
+#include "store_channels.h"
+
 static void paintLibrary(void)
 {
     RGBColor line = {0x9999, 0x9999, 0x9999};
     RGBColor accent = {0x2222, 0x4444, 0x8888};
-    short x = 16 + 127 * view;
-    shade(16, 37, 512, 38, line);
-    shade(x, 35, x + 114, 38, accent);
-    shade(16, 349, 512, 350, line);
+    channels(view);
+    shade(16, 369, 512, 370, line);
     TextFont(3);
     TextSize(10);
     char info[112];
-    if (offline) text(18, 372, "Library offline. Reopen Software Center to check your choices.");
-    else if (busy) text(18, 372, "Checking with the library...");
+    if (offline) text(18, 392, "Library offline. Reopen Software Center to check your choices.");
+    else if (busy) text(18, 392, "Checking with the library...");
     else if (trial > 0) {
         sprintf(info, "Isolated trial queued for %s", actionNames[trial]);
-        text(18, 365, info);
-        text(18, 380, "Shut down in Finder, then restart the launcher.");
-    } else text(18, 372, "Try Next Boot starts one experimental app in an isolated session.");
+        text(18, 385, info);
+        text(18, 400, "Shut down in Finder, then restart the launcher.");
+    } else if (browsing()) {
+        int id = selectionAction();
+        text(18, 392, id > 2 ? "Try Next Boot runs one isolated trial. It does not install the app." :
+            id ? "Choose Manage to install, remove or open this app in Featured." :
+            "Listings are for reference. Only prepared apps can run.");
+    } else {
+        sprintf(info, "Type to browse apps, or use Find Package to search all %d packages.", library->count);
+        text(18, 392, info);
+    }
     if (!browsing()) return;
 
     TextSize(12);
-    text(18, 65, "Search");
-    Rect frame = {49, 73, 72, 294};
+    text(18, 85, "Search");
+    Rect frame = {69, 73, 92, 294};
     FrameRect(&frame);
     TEUpdate(&searchRect, search);
-    Rect table = {81, 16, 246, 512};
-    shade(17, 82, 511, 101, (RGBColor){0xdddd, 0xdddd, 0xdddd});
+    Rect table = {101, 16, 266, 512};
+    shade(17, 102, 511, 121, (RGBColor){0xdddd, 0xdddd, 0xdddd});
     FrameRect(&table);
     TextSize(10);
     TextFace(1);
-    text(23, 95, "Package");
-    text(242, 95, "Category");
-    text(360, 95, "Status");
+    text(23, 115, "Package");
+    text(242, 115, "Category");
+    text(360, 115, "Status");
     TextFace(0);
     int first = library->selection / pageRows * pageRows;
     for (int i = first; i < first + pageRows && i < library->results; i++) {
-        int top = 101 + 18 * (i - first);
+        int top = 121 + 18 * (i - first);
         const uint8_t *row = library->rows[library->matches[i]];
         int id = row[5];
         if (library->selection == i) {
@@ -376,29 +462,29 @@ static void paintLibrary(void)
         TextSize(10);
         text(242, top + 13, groups[row[3]]);
         text(360, top + 13, id == 0 ? (row[3] ? "Untested" : "Listing only") :
-            id <= 2 ? (available(id-1) ? "Installed" : "Featured") :
-            id == trial ? "Trial queued" : "Experimental");
+            id <= 2 ? appState(id-1, installed, desired, offline) :
+            id == trial ? "Trial queued" : "Ready to try");
         ForeColor(blackColor);
         BackColor(whiteColor);
     }
     if (!library->results) {
-        text(30, 128, "No matching packages.");
-        text(30, 149, view == browseView ? "Try Packages to search the full index." : "Try a shorter name.");
+        text(30, 148, "No matching packages.");
+        text(30, 169, view == browseView ? "Try Packages to search the full index." : "Try a shorter name.");
         return;
     }
     int last = first + pageRows;
     if (last > library->results) last = library->results;
     sprintf(info, "%d - %d of %d", first + 1, last, library->results);
-    text(18, 270, info);
+    text(18, 290, info);
     const uint8_t *row = library->rows[library->matches[library->selection]];
     TextFace(1);
-    textPart(18, 294, row + 6, row[0], 200);
+    textPart(18, 314, row + 6, row[0], 200);
     TextFace(0);
-    textPart(224, 294, row + 6 + row[0], row[1], 104);
-    text(334, 294, row[4] ? "Community" : "Main");
+    textPart(224, 314, row + 6 + row[0], row[1], 96);
+    text(326, 314, row[4] ? "Community" : "Main");
     const uint8_t *desc = row + 6 + row[0] + row[1];
-    int n = textPart(18, 318, desc, row[2], 490);
-    if (n < row[2]) textPart(18, 334, desc + n, row[2] - n, 490);
+    int n = textPart(18, 338, desc, row[2], 490);
+    if (n < row[2]) textPart(18, 354, desc + n, row[2] - n, 490);
 }
 
 static void draw(void)
@@ -411,14 +497,14 @@ static void draw(void)
         DrawControls(window);
         if (view == browseView) {
             for (int i = 0; i < 5; i++) {
-                MoveTo(491 + i, 58 + i);
-                LineTo(499 - i, 58 + i);
+                MoveTo(491 + i, 78 + i);
+                LineTo(499 - i, 78 + i);
             }
         }
         EndUpdate(window);
         return;
     }
-    int offset = library ? 36 : 0;
+    int offset = library ? 56 : 0;
     TextFont(0);
     TextSize(12);
     text(18, 24 + offset, view == installedView ? "Installed Applications" : "Linux Applications");
@@ -435,6 +521,10 @@ static void draw(void)
         MoveTo(16, y);
         LineTo(510, y);
         ForeColor(blackColor);
+        if (library && focus == i) {
+            shade(16, y + 1, 328, y + 70, (RGBColor){0xeeee, 0xf333, 0xffff});
+            shade(16, y + 1, 19, y + 70, (RGBColor){0x2222, 0x4444, 0x8888});
+        }
         PlotIconID(&icon, atNone, ttNone, 201 + i);
         TextFont(0);
         TextSize(12);
@@ -445,22 +535,21 @@ static void draw(void)
         if (i == 2) {
             text(68, y + 47, "Single-use shell. Keep secrets out.");
         } else {
-            int pending = installed >= 0 && ((installed ^ desired) & (1 << i));
-            const char *state = installed < 0 ? (offline ? "Unavailable" : "Checking...") :
-                pending ? (available(i) ? "Remove next session" : "Install next session") :
-                available(i) ? "Installed" : "Available";
-            text(68, y + 47, state);
+            text(68, y + 47, appState(i, installed, desired, offline));
             if (versions[i][0] && TextWidth(versions[i], 0, strlen(versions[i])) < 120)
                 text(188, y + 47, versions[i]);
         }
     }
     MoveTo(16, 252 + offset);
     LineTo(510, 252 + offset);
-    text(18, 276 + offset, offline ? "Library offline. Changes could not be verified." :
+    text(18, 276 + offset, offline ? "Library offline. Check choices later." :
         busy ? "Checking with the library..." : canUndo() ?
-        "Changes saved for the next Software Center session." :
-        "Install or remove apps for the next session.");
-    text(18, 294 + offset, "Open runs an installed app now.");
+        "Changes saved for next session." : "Install or remove for next session.");
+    if (library && library->prepared) {
+        char status[48];
+        sprintf(status, "%d ready for an isolated trial.", library->prepared);
+        text(18, 294 + offset, status);
+    } else text(18, 294 + offset, "Open runs an installed app now.");
     DrawControls(window);
     EndUpdate(window);
 }
@@ -505,7 +594,24 @@ static void choose(long cmd)
             OpenDeskAcc(name);
         }
         break;
-    case 129: quit = 1; break;
+    case 129:
+        if (item == 1 || item == 7) quit = 1;
+        if (!library) break;
+        if (item == 3) {
+            if (!browsing() && available(focus)) openApp(focus);
+            else if (browsing() && selectionAction() <= 2) libraryClick(action);
+        }
+        if (item == 4) {
+            if (browsing()) {
+                if (selectionAction() > 2) libraryClick(action);
+            } else if (focus < 2 && installed >= 0) begin('0' + (desired ^ (1 << focus)));
+        }
+        if (item == 5 && trial > 0) begin('F');
+        break;
+    case 132:
+        if (item >= 1 && item <= 4) setView(item - 1);
+        if (item == 6) showReady();
+        break;
     case 130:
         if (item == 1 && canUndo()) begin('0' + installed);
         if (item == 3 && library) setView(packagesView);
@@ -549,11 +655,17 @@ static void mouse(EventRecord *event)
         if (!TrackControl(control, p, NULL)) break;
         if (library) libraryClick(control);
         for (int i = 0; i < 3; i++)
-            if (control == launch[i] && available(i)) openApp(i);
+            if (control == launch[i] && available(i)) {
+                focus = i;
+                refresh();
+                openApp(i);
+            }
         if (control == undo && canUndo()) begin('0' + installed);
         for (int i = 0; i < 2; i++)
-            if (control == change[i] && installed >= 0)
+            if (control == change[i] && installed >= 0) {
+                focus = i;
                 begin('0' + (desired ^ (1 << i)));
+            }
         break;
     }
 }
@@ -571,21 +683,22 @@ static int setupLibrary(void)
         (ConstStringPtr)"\pInstalled", (ConstStringPtr)"\pPackages"
     };
     for (int i = 0; i < 4; i++) {
-        tabs[i] = button(16 + 127 * i, 10, 114, titles[i]);
+        tabs[i] = button(16 + 127 * i, 29, 114, titles[i]);
         if (!tabs[i]) return 0;
     }
-    previous = button(328, 252, 90, (ConstStringPtr)"\pPrevious");
-    next = button(428, 252, 84, (ConstStringPtr)"\pNext");
-    clear = button(304, 50, 66, (ConstStringPtr)"\pClear");
-    filter = button(382, 50, 130, (ConstStringPtr)"\pAll categories");
-    action = button(397, 281, 115, (ConstStringPtr)"\pTry Next Boot");
-    cancelTrial = button(390, 358, 122, (ConstStringPtr)"\pCancel Trial");
+    previous = button(328, 272, 90, (ConstStringPtr)"\pPrevious");
+    next = button(428, 272, 84, (ConstStringPtr)"\pNext");
+    clear = button(304, 70, 66, (ConstStringPtr)"\pClear");
+    filter = button(382, 70, 130, (ConstStringPtr)"\pAll categories");
+    action = button(397, 301, 115, (ConstStringPtr)"\pTry Next Boot");
+    cancelTrial = button(390, 378, 122, (ConstStringPtr)"\pCancel Trial");
+    ready = button(212, 324, 152, (ConstStringPtr)"\pReady to Try");
     categories = GetMenu(131);
     if (categories) InsertMenu(categories, -1); // Hierarchical, off the menu bar.
     TextFont(4);
     TextSize(9);
     search = TENew(&searchRect, &searchRect);
-    return previous && next && clear && filter && action && cancelTrial && categories && search;
+    return ready && previous && next && clear && filter && action && cancelTrial && categories && search;
 }
 
 int main(void)
@@ -603,8 +716,10 @@ int main(void)
     DrawMenuBar();
     readLibrary();
     Rect r = {82, 56, 394, 584};
-    if (library) r = (Rect){48, 56, 436, 584};
+    if (library) r = (Rect){48, 56, 456, 584};
     else {
+        DisableItem(GetMenuHandle(132), 0);
+        for (int i = 3; i <= 5; i++) DisableItem(GetMenuHandle(129), i);
         DisableItem(GetMenuHandle(130), 3);
         DisableItem(GetMenuHandle(130), 4);
     }
@@ -621,7 +736,7 @@ int main(void)
             if (!change[i]) return 2;
         }
     }
-    undo = button(382, library ? 304 : 268, 128, (ConstStringPtr)"\pUndo Changes");
+    undo = button(382, library ? 324 : 268, 128, (ConstStringPtr)"\pUndo Changes");
     if (!undo || (library && !setupLibrary())) return 2;
     begin('?');
     while (!quit) {

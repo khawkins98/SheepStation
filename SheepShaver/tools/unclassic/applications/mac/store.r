@@ -8,6 +8,10 @@ resource 'MENU' (129) {
     129, textMenuProc, allEnabled, enabled, "File",
     { "Close", noIcon, "W", noMark, plain;
       "-", noIcon, noKey, noMark, plain;
+      "Open", noIcon, "O", noMark, plain;
+      "Manage", noIcon, "K", noMark, plain;
+      "Cancel Trial", noIcon, noKey, noMark, plain;
+      "-", noIcon, noKey, noMark, plain;
       "Quit", noIcon, "Q", noMark, plain; }
 };
 resource 'MENU' (130) {
@@ -29,7 +33,16 @@ resource 'MENU' (131) {
       "Utilities", noIcon, noKey, noMark, plain;
       "Games", noIcon, noKey, noMark, plain; }
 };
-resource 'MBAR' (128) { { 128, 129, 130 }; };
+resource 'MENU' (132) {
+    132, textMenuProc, allEnabled, enabled, "View",
+    { "Featured", noIcon, "1", noMark, plain;
+      "Browse", noIcon, "2", noMark, plain;
+      "Installed", noIcon, "3", noMark, plain;
+      "Packages", noIcon, "4", noMark, plain;
+      "-", noIcon, noKey, noMark, plain;
+      "Ready to Try", noIcon, "T", noMark, plain; }
+};
+resource 'MBAR' (128) { { 128, 129, 130, 132 }; };
 #include "Processes.r"
 resource 'SIZE' (-1) {
     reserved, acceptSuspendResumeEvents, reserved, canBackground,

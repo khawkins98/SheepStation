@@ -15,7 +15,7 @@ static const int categoryItems[] = { -1, 0, preparedOnly, 1, 2, 3, 4, 5, 6, 7 };
 typedef struct {
     const uint8_t *rows[libraryLimit];
     uint16_t matches[libraryLimit];
-    int count, results, selection;
+    int count, results, selection, prepared;
 } Library;
 
 static const char *const actionNames[] = {
@@ -23,9 +23,20 @@ static const char *const actionNames[] = {
     "ristretto", "libreoffice-writer"
 };
 
+// Only describe changes confirmed by the host. A disconnect can leave
+// the future state unknown even though this session's apps still open.
+static const char *appState(int row, int installed, int desired, int offline)
+{
+    if (installed < 0) return offline ? "Unavailable" : "Checking...";
+    int bit = 1 << row;
+    if (!offline && ((installed ^ desired) & bit))
+        return installed & bit ? "Remove next session" : "Install next session";
+    return installed & bit ? "Installed" : "Available";
+}
+
 static int parseLibrary(Library *lib, const uint8_t *data, size_t size)
 {
-    lib->count = lib->results = 0;
+    lib->count = lib->results = lib->prepared = 0;
     lib->selection = -1;
     if (size < 8 || size > libraryBytes || memcmp(data, "UCL1", 4) ||
         data[4] || data[5]) return 0;
@@ -48,6 +59,7 @@ static int parseLibrary(Library *lib, const uint8_t *data, size_t size)
             if (order > 0 || (!order && n <= last[0])) return 0;
         }
         lib->rows[i] = row;
+        if (action > 2) lib->prepared++;
         off += 6 + n + v + d;
     }
     if (off != size) return 0;
