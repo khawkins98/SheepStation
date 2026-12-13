@@ -391,7 +391,7 @@ def _find_bomb_icon_in_frames(frames: list[dict],
             seen_hashes.add(sha)
         try:
             width, height, channels, rows = _binarize_png_rows(png_path.read_bytes())
-        except (OSError, ValueError, RuntimeError, zlib.error):
+        except (OSError, ValueError, RuntimeError, zlib.error, struct.error):
             continue
         hit = _find_template_in_rows(rows, width, height)
         if hit is not None:

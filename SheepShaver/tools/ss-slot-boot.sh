@@ -741,7 +741,7 @@ if [[ $TESTBENCH -eq 1 ]]; then
         TESTBENCH_NONCE="$(_resolve_ns_env_var NS_TESTBENCH_NONCE)"
     fi
     if [[ -z "$TESTBENCH_NONCE" ]]; then
-        TESTBENCH_NONCE="$(( close_nvram_helper_fd; exec python3 -c 'import secrets; print(secrets.token_hex(6))' ))"
+        TESTBENCH_NONCE="$( close_nvram_helper_fd; python3 -c 'import secrets; print(secrets.token_hex(6))' )"
     fi
     [[ "$TESTBENCH_NONCE" =~ ^[A-Za-z0-9_-]{1,64}$ ]] \
         || die "--testbench-nonce must match [A-Za-z0-9_-]{1,64}: $TESTBENCH_NONCE"
@@ -1113,7 +1113,7 @@ wait_for_host_exclusive() {
     [[ -n "${NS_BOOT_ADMITTED:-}" || "${NS_SHEEP_BOOT_NO_TOKEN:-0}" == "1" ]] && return 0
     # #3696: recognize a kernel-verified live ancestor holder even if NS_BOOT_ADMITTED was stripped.
     local anc
-    anc="$(( close_nvram_helper_fd; exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" ) 2>/dev/null || true)"
+    anc="$( close_nvram_helper_fd; python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true )"
     if [[ "$anc" == "exclusive" || "$anc" == "shared" ]]; then
         export NS_BOOT_ADMITTED="$anc"
         return 0
@@ -1192,12 +1192,12 @@ acquire_host_exclusive() {
         die "--exclusive under a SHARED boot admission (NS_BOOT_ADMITTED=shared); run the parent under 'ns-host-lease exclusive' instead"
     if [[ -z "${NS_BOOT_ADMITTED:-}" ]]; then
         local anc
-        anc="$((
+        anc="$(
             if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
                 eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
             fi
-            exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT"
-        ) 2>/dev/null || true)"
+            python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true
+        )"
         if [[ "$anc" == "exclusive" ]]; then
             export NS_BOOT_ADMITTED="exclusive"
             HOST_EXCLUSIVE_STATE="inherited"
@@ -1224,15 +1224,12 @@ acquire_host_exclusive() {
         if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
             eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
         fi
-        if command -v python3 >/dev/null 2>&1; then
-            exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
-                --root "$BOOT_FLOCK_ROOT" --mode exclusive --cap 1 \
-                --parent-pid "$$" --status-file "$stfile" \
-                --legacy-boot-root "$legacy_root" \
-                --purpose "ss-slot-boot --exclusive (${LABEL:-diag})" --wait "$wait_s"
-        else
-            python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent
-        fi
+        command -v python3 >/dev/null 2>&1 || { echo "python3: command not found" >&2; exit 127; }
+        exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
+            --root "$BOOT_FLOCK_ROOT" --mode exclusive --cap 1 \
+            --parent-pid "$$" --status-file "$stfile" \
+            --legacy-boot-root "$legacy_root" \
+            --purpose "ss-slot-boot --exclusive (${LABEL:-diag})" --wait "$wait_s"
     ) &
     HOST_EXCLUSIVE_HOLDER_PID=$!
     while :; do
@@ -1731,7 +1728,7 @@ if [[ -n "$TEMPLATE" ]]; then
         # expanding that would try to resolve an asset literally called "NAME" (it did, first try).
         while [[ "$line" != \#* && "$line" =~ @asset:([a-zA-Z0-9_-]+)@ ]]; do
             _an="${BASH_REMATCH[1]}"
-            _ap="$(( close_nvram_helper_fd; exec "$SCRIPT_DIR/sheep" resolve "$_an" ) 2>/dev/null || true)"
+            _ap="$( close_nvram_helper_fd; "$SCRIPT_DIR/sheep" resolve "$_an" 2>/dev/null || true )"
             [[ -n "$_ap" ]] || die "template '$TEMPLATE' needs asset '$_an', which does not resolve.
        Run 'SheepShaver/tools/sheep doctor' - it reports where it looked and how to get it."
             line="${line//@asset:$_an@/$_ap}"
@@ -1946,7 +1943,7 @@ if [[ "$PROFILE_EXPECT_RAW" == *"[SYSV] osVersion=0x0921"* && "${NS_ALLOW_STALE_
     _stale_hits=""
     if [[ ${#_stale_args[@]} -gt 0 ]]; then
         # Fail open on a helper failure (missing python, import error): see DELIBERATE LIMITS.
-        _stale_hits="$(( close_nvram_helper_fd; exec python3 "$SCRIPT_DIR/ss-media-release.py" "${_stale_args[@]}" ) 2>/dev/null || true)"
+        _stale_hits="$( close_nvram_helper_fd; python3 "$SCRIPT_DIR/ss-media-release.py" "${_stale_args[@]}" 2>/dev/null || true )"
     fi
     if [[ -n "$_stale_hits" ]]; then
         die "profile '${PROFILE_NAME:-<none>}' is a Mac OS 9.2.1 recipe, but this launch boots Mac OS 9.2.2 media (#2642).
@@ -2106,7 +2103,7 @@ if [[ -x "$SCRIPT_DIR/boot-signature.sh" ]]; then
     BOOT_SIG_ARGS=(--binary "$BINARY" --prefs "$PREFS" --run-dir "$RUNDIR")
     [[ -n "$ATA_CANONICAL_IDENTITY" ]] && BOOT_SIG_ARGS+=(--ata-identity "$ATA_CANONICAL_IDENTITY")
     for kv in "${ENV_ALL[@]}"; do BOOT_SIG_ARGS+=(--env-item "$kv"); done
-    BOOT_SIG_REPORT="$(( close_nvram_helper_fd; exec "$SCRIPT_DIR/boot-signature.sh" "${BOOT_SIG_ARGS[@]}" ) 2>/dev/null)"
+    BOOT_SIG_REPORT="$( close_nvram_helper_fd; "$SCRIPT_DIR/boot-signature.sh" "${BOOT_SIG_ARGS[@]}" 2>/dev/null )"
     BOOT_SIG="$(printf '%s\n' "$BOOT_SIG_REPORT" | awk -F= '/^\[BOOT-SIG\]=/{print $2}')"
     if [[ -n "$BOOT_SIG" ]]; then
         while IFS= read -r _component; do

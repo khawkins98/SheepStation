@@ -862,6 +862,7 @@ class IconSearchBomb(unittest.TestCase):
     def _write_run(self, pngs: list[tuple[str, bytes]], log_text: str = "",
                    *, live_rect: bool = False) -> Path:
         tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         frames = []
         for idx, (name, blob) in enumerate(pngs):
             (tmp / name).write_bytes(blob)
@@ -926,6 +927,19 @@ class IconSearchBomb(unittest.TestCase):
         m = self._write_run([("t000.png", normal), ("t001.png", normal), ("t002.png", normal)])
         verdict, rc, _out = run(m)
         self.assertEqual(verdict, "PARK")
+        self.assertEqual(rc, 0)
+
+    def test_truncated_png_does_not_crash_icon_search(self):
+        """A truncated PNG chunk raising struct.error is ignored cleanly rather than crashing."""
+        valid = self._render_frame(160, 120, color_type=2, stripes=True)
+        # PNG signature + truncated 2-byte IHDR chunk triggers struct.error during chunk unpacking.
+        truncated = b"\x89PNG\r\n\x1a\n\x00\x00"
+        m = self._write_run([("t000.png", valid), ("t001.png", valid), ("t002.png", truncated)])
+        self.assertIsNone(SCREEN._find_bomb_icon_in_frames(
+            [{"file": "t002.png", "sha256": hashlib.sha256(truncated).hexdigest()}], m.parent
+        ))
+        verdict, rc, _out = run(m)
+        self.assertEqual(verdict, "CHANGING")
         self.assertEqual(rc, 0)
 
 
