@@ -1,0 +1,103 @@
+#ifndef UNCLASSIC_STORE_LIBRARY_H
+#define UNCLASSIC_STORE_LIBRARY_H
+
+#include <stdint.h>
+#include <string.h>
+
+// The Classic app indexes the locked ULib resource directly. No package
+// name, description, shell text or path crosses the selection channel.
+enum { libraryLimit = 60000, libraryBytes = 6 * 1024 * 1024, pageRows = 8 };
+enum { featuredView, browseView, installedView, packagesView };
+typedef struct {
+    const uint8_t *rows[libraryLimit];
+    uint16_t matches[libraryLimit];
+    int count, results, selection;
+} Library;
+
+static const char *const actionNames[] = {
+    "", "firefox", "galculator", "mousepad", "abiword", "gnumeric",
+    "ristretto", "libreoffice-writer"
+};
+
+static int parseLibrary(Library *lib, const uint8_t *data, size_t size)
+{
+    lib->count = lib->results = 0;
+    lib->selection = -1;
+    if (size < 8 || size > libraryBytes || memcmp(data, "UCL1", 4) ||
+        data[4] || data[5]) return 0;
+    int count = data[6] * 256 + data[7];
+    if (count < 1 || count > libraryLimit) return 0;
+    size_t off = 8;
+    for (int i = 0; i < count; i++) {
+        if (size - off < 6) return 0;
+        const uint8_t *row = data + off;
+        unsigned n = row[0], v = row[1], d = row[2], action = row[5];
+        if (!n || n > 127 || !v || v > 63 || d > 160 || row[3] > 7 ||
+            row[4] > 1 || action > 7 || 6 + n + v + d > size - off) return 0;
+        for (unsigned j = 0; j < n + v + d; j++)
+            if (row[6+j] < 32 || row[6+j] > 126) return 0;
+        if (action && (strlen(actionNames[action]) != n ||
+                       memcmp(actionNames[action], row + 6, n))) return 0;
+        if (i) {
+            const uint8_t *last = lib->rows[i-1];
+            int order = memcmp(last + 6, row + 6, n < last[0] ? n : last[0]);
+            if (order > 0 || (!order && n <= last[0])) return 0;
+        }
+        lib->rows[i] = row;
+        off += 6 + n + v + d;
+    }
+    if (off != size) return 0;
+    lib->count = count;
+    return 1;
+}
+
+static uint8_t lowerASCII(uint8_t c)
+{
+    return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
+static int containsName(const uint8_t *row, const uint8_t *query, int length)
+{
+    int n = row[0];
+    if (!length) return 1;
+    for (int i = 0; i <= n - length; i++) {
+        int j = 0;
+        while (j < length && lowerASCII(row[6+i+j]) == lowerASCII(query[j])) j++;
+        if (j == length) return 1;
+    }
+    return 0;
+}
+
+static void filterLibrary(Library *lib, int category, const uint8_t *query, int length)
+{
+    // Negative category includes every package. Zero is all desktop
+    // candidates. Keep the successful result set valid during paging.
+    lib->results = 0;
+    int exact = -1;
+    for (int i = 0; i < lib->count; i++) {
+        const uint8_t *row = lib->rows[i];
+        if (category >= 0 && (!row[3] || (category && row[3] != category))) continue;
+        if (!containsName(row, query, length)) continue;
+        if (length == row[0]) exact = lib->results;
+        lib->matches[lib->results++] = i;
+    }
+    lib->selection = lib->results ? (exact >= 0 ? exact : 0) : -1;
+}
+
+static void moveSelection(Library *lib, int delta)
+{
+    if (!lib->results) return;
+    lib->selection += delta;
+    if (lib->selection < 0) lib->selection = 0;
+    if (lib->selection >= lib->results) lib->selection = lib->results - 1;
+}
+
+// Do not translate a numeric selection acknowledgement into an app
+// launch or treat the opposite transaction as a successful install.
+static int trialReply(char op, const char reply[2])
+{
+    if (op < 'A' || op > 'G' || reply[0] != reply[1] ||
+        reply[0] < 'A' || reply[0] > 'F' || (op != 'G' && reply[0] != op)) return -1;
+    return reply[0] == 'F' ? 0 : reply[0] - 'A' + 3;
+}
+#endif

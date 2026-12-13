@@ -1,5 +1,7 @@
 #define UNCLASSIC_STORE 1
 #include "../../mac/bridge.h"
+#include "store_library.h"
+#include <stdio.h>
 
 static WindowPtr window;
 static ControlHandle launch[3], change[2], undo;
@@ -35,6 +37,87 @@ static int available(int row)
     return row == 2 || (installed >= 0 && (installed & (1 << row)));
 }
 
+static Library *library;
+static int view, category, trial = -1;
+static ControlHandle tabs[4], previous, next, clear, filter, action, cancelTrial;
+static TEHandle search;
+static const Rect searchRect = {53, 78, 70, 288};
+static MenuHandle categories;
+static const char *const groups[] = {
+    "Package", "Office", "Internet", "Graphics", "Multimedia",
+    "Development", "Utilities", "Games"
+};
+
+static void readLibrary(void)
+{
+    Handle h = Get1Resource('ULib', 128);
+    if (!h || !*h) return;
+    // Keep the bytes fixed while the row index points into this resource.
+    HLock(h);
+    Library *index = (Library *)NewPtrClear(sizeof(Library));
+    if (index && parseLibrary(index, (const uint8_t *)*h, GetHandleSize(h))) {
+        library = index;
+        return;
+    }
+    if (index) DisposePtr((Ptr)index);
+    HUnlock(h);
+    ReleaseResource(h);
+}
+
+static int browsing(void) { return view == browseView || view == packagesView; }
+
+static int rowPosition(int i)
+{
+    if (view == featuredView) return i;
+    if (view != installedView || !available(i)) return -1;
+    int pos = 0;
+    for (int j = 0; j < i; j++) if (available(j)) pos++;
+    return pos;
+}
+
+static void visible(ControlHandle button, int show)
+{
+    if (show) ShowControl(button);
+    else HideControl(button);
+}
+
+static int selectionAction(void)
+{
+    if (!library || library->selection < 0) return 0;
+    return library->rows[library->matches[library->selection]][5];
+}
+
+static void libraryControls(void)
+{
+    int list = browsing();
+    for (int i = 0; i < 3; i++) {
+        int position = rowPosition(i);
+        if (position >= 0) {
+            short y = 101 + 70 * position;
+            MoveControl(launch[i], 436, y);
+            if (i < 2) MoveControl(change[i], 336, y);
+        }
+        visible(launch[i], position >= 0);
+        if (i < 2) visible(change[i], position >= 0);
+    }
+    visible(undo, !list);
+    visible(clear, list);
+    visible(previous, list);
+    visible(next, list);
+    visible(filter, view == browseView);
+    visible(action, list && selectionAction());
+    if (list) {
+        HiliteControl(previous, library->selection < pageRows ? 255 : 0);
+        HiliteControl(next, (library->selection / pageRows + 1) * pageRows >= library->results ? 255 : 0);
+        int id = selectionAction();
+        SetControlTitle(action, (ConstStringPtr)(id > 2 ? "\pTry Next Boot" : "\pManage"));
+        HiliteControl(action, id > 2 && (busy || offline || trial != 0) ? 255 : 0);
+        EnableItem(GetMenuHandle(130), 4);
+    } else DisableItem(GetMenuHandle(130), 4);
+    visible(cancelTrial, trial > 0);
+    HiliteControl(cancelTrial, busy || offline ? 255 : 0);
+}
+
 static int canUndo(void)
 {
     return !busy && !offline && installed >= 0 && installed != desired;
@@ -53,6 +136,7 @@ static void refresh(void)
     HiliteControl(undo, canUndo() ? 0 : 255);
     if (canUndo()) EnableItem(GetMenuHandle(130), 1);
     else DisableItem(GetMenuHandle(130), 1);
+    if (library) libraryControls();
     InvalRect(&window->portRect);
 }
 
@@ -94,13 +178,22 @@ static void pollStore(void)
     used += count;
     started = TickCount();
     if (used < 2) return;
+    if (library && request >= 'A' && request <= 'G') {
+        int response = trialReply(request, reply);
+        if (response < 0) goto failed;
+        trial = response;
+        busy = 0;
+        refresh();
+        return;
+    }
     if (reply[0] < '0' || reply[0] > '3' || reply[1] < '0' || reply[1] > '3' ||
         (installed >= 0 && installed != reply[0] - '0') ||
         (request != '?' && request != reply[1])) goto failed;
     installed = reply[0] - '0';
     desired = reply[1] - '0';
     busy = 0;
-    refresh();
+    if (library && request == '?') begin('G');
+    else refresh();
     return;
 failed:
     busy = 0;
@@ -114,19 +207,218 @@ static void text(short x, short y, const char *s)
     DrawText((Ptr)s, 0, strlen(s));
 }
 
+// Handle search entirely inside Classic. Even partial names never leave
+// this application. The selected row supplies only a fixed action number.
+static void findRows(void)
+{
+    filterLibrary(library, view == browseView ? category : -1,
+        (const uint8_t *)*(*search)->hText, (*search)->teLength);
+    refresh();
+}
+
+static void setView(int which)
+{
+    if (!library) return;
+    SetPort(window);
+    if (browsing()) TEDeactivate(search);
+    view = which;
+    if (browsing()) {
+        TEActivate(search);
+        TESetSelect(0, (*search)->teLength, search);
+        findRows();
+    } else refresh();
+}
+
+static void moveRows(int delta)
+{
+    moveSelection(library, delta);
+    refresh();
+}
+
+static void searchKey(int key)
+{
+    if (!browsing() || FrontWindow() != window) return;
+    SetPort(window);
+    if (key == 30 || key == 31) moveRows(key == 30 ? -1 : 1);
+    else if (key == 11 || key == 12) moveRows(key == 11 ? -pageRows : pageRows);
+    else if (key == 27) {
+        TESetText((Ptr)"", 0, search);
+        findRows();
+    } else if (key == 28 || key == 29) TEKey(key, search);
+    else if (key == 8 || key == 127 || (key >= 32 && key <= 126 &&
+             ((*search)->teLength < 32 || (*search)->selStart != (*search)->selEnd))) {
+        TEKey(key, search);
+        findRows();
+    }
+}
+
+static void selectGroup(void)
+{
+    Point p = {51, 384};
+    LocalToGlobal(&p);
+    UInt32 regs[4];
+    int tracked = transfer(regs, "<", 1) == 1;
+    long cmd = PopUpMenuSelect(categories, p.v, p.h, category + 1);
+    if (tracked) transfer(regs, ">", 1);
+    int which = (cmd & 65535) - 1;
+    if (which < 0 || which > 7) return;
+    category = which;
+    Str255 title;
+    GetMenuItemText(categories, which + 1, title);
+    SetControlTitle(filter, title);
+    findRows();
+}
+
+static void libraryClick(ControlHandle button)
+{
+    for (int i = 0; i < 4; i++)
+        if (button == tabs[i]) { setView(i); return; }
+    if (button == cancelTrial && trial > 0) begin('F');
+    if (!browsing()) return;
+    if (button == clear) searchKey(27);
+    if (button == previous) moveRows(-pageRows);
+    if (button == next) moveRows(pageRows);
+    if (button == filter) selectGroup();
+    if (button == action) {
+        int id = selectionAction();
+        if (id == 1 || id == 2) setView(featuredView);
+        if (id >= 3 && id <= 7 && trial == 0) begin('A' + id - 3);
+    }
+}
+
+static int libraryHit(Point p, int extend)
+{
+    if (!browsing()) return 0;
+    if (PtInRect(p, &searchRect)) {
+        TEClick(p, extend != 0, search);
+        return 1;
+    }
+    if (p.h <= 16 || p.h >= 510 || p.v < 101 || p.v >= 101 + pageRows * 18) return 0;
+    int selected = library->selection / pageRows * pageRows + (p.v - 101) / 18;
+    if (selected < library->results) {
+        library->selection = selected;
+        refresh();
+    }
+    return 1;
+}
+
+static int textPart(short x, short y, const uint8_t *s, int n, int width)
+{
+    int used = 0;
+    short pixels = 0;
+    for (; used < n; used++) {
+        pixels += CharWidth(s[used]);
+        if (pixels > width) break;
+    }
+    MoveTo(x, y);
+    DrawText((Ptr)s, 0, used);
+    return used;
+}
+
+static void shade(short x, short y, short right, short bottom, RGBColor color)
+{
+    Rect bounds = {y, x, bottom, right};
+    RGBForeColor(&color);
+    PaintRect(&bounds);
+    ForeColor(blackColor);
+}
+
+static void paintLibrary(void)
+{
+    RGBColor line = {0x9999, 0x9999, 0x9999};
+    RGBColor accent = {0x2222, 0x4444, 0x8888};
+    short x = 16 + 127 * view;
+    shade(16, 37, 512, 38, line);
+    shade(x, 35, x + 114, 38, accent);
+    shade(16, 349, 512, 350, line);
+    TextFont(3);
+    TextSize(10);
+    char info[112];
+    if (offline) text(18, 372, "Library offline. Reopen Software Center to check your choices.");
+    else if (busy) text(18, 372, "Checking with the library...");
+    else if (trial > 0) {
+        sprintf(info, "Isolated trial queued for %s", actionNames[trial]);
+        text(18, 365, info);
+        text(18, 380, "Shut down in Finder, then restart the launcher.");
+    } else text(18, 372, "Try Next Boot starts one experimental app in an isolated session.");
+    if (!browsing()) return;
+
+    TextSize(12);
+    text(18, 65, "Search");
+    Rect frame = {49, 73, 72, 294};
+    FrameRect(&frame);
+    TEUpdate(&searchRect, search);
+    Rect table = {81, 16, 246, 512};
+    shade(17, 82, 511, 101, (RGBColor){0xdddd, 0xdddd, 0xdddd});
+    FrameRect(&table);
+    TextSize(10);
+    TextFace(1);
+    text(23, 95, "Package");
+    text(242, 95, "Category");
+    text(360, 95, "Status");
+    TextFace(0);
+    int first = library->selection / pageRows * pageRows;
+    for (int i = first; i < first + pageRows && i < library->results; i++) {
+        int top = 101 + 18 * (i - first);
+        const uint8_t *row = library->rows[library->matches[i]];
+        int id = row[5];
+        if (library->selection == i) {
+            shade(17, top, 511, top + 18, accent);
+            RGBBackColor(&accent);
+            ForeColor(whiteColor);
+        }
+        TextSize(12);
+        textPart(23, top + 14, row + 6, row[0], 208);
+        TextSize(10);
+        text(242, top + 13, groups[row[3]]);
+        text(360, top + 13, id == 0 ? (row[3] ? "Untested" : "Listing only") :
+            id <= 2 ? (available(id-1) ? "Installed" : "Featured") :
+            id == trial ? "Trial queued" : "Experimental");
+        ForeColor(blackColor);
+        BackColor(whiteColor);
+    }
+    if (!library->results) {
+        text(30, 128, "No matching packages.");
+        text(30, 149, view == browseView ? "Try Packages to search the full index." : "Try a shorter name.");
+        return;
+    }
+    int last = first + pageRows;
+    if (last > library->results) last = library->results;
+    sprintf(info, "%d - %d of %d", first + 1, last, library->results);
+    text(18, 270, info);
+    const uint8_t *row = library->rows[library->matches[library->selection]];
+    TextFace(1);
+    textPart(18, 294, row + 6, row[0], 200);
+    TextFace(0);
+    textPart(224, 294, row + 6 + row[0], row[1], 104);
+    text(334, 294, row[4] ? "Community" : "Main");
+    const uint8_t *desc = row + 6 + row[0] + row[1];
+    int n = textPart(18, 318, desc, row[2], 490);
+    if (n < row[2]) textPart(18, 334, desc + n, row[2] - n, 490);
+}
+
 static void draw(void)
 {
     SetPort(window);
     BeginUpdate(window);
     EraseRect(&window->portRect);
+    if (library) paintLibrary();
+    if (browsing()) {
+        DrawControls(window);
+        EndUpdate(window);
+        return;
+    }
+    int offset = library ? 36 : 0;
     TextFont(0);
     TextSize(12);
-    text(18, 24, "Linux Applications");
+    text(18, 24 + offset, view == installedView ? "Installed Applications" : "Linux Applications");
     TextFont(3);
     TextSize(10);
-    text(382, 24, "Alpine Linux  /  ARM64");
+    text(382, 24 + offset, "Alpine Linux  /  ARM64");
     for (int i = 0; i < 3; i++) {
-        short y = 42 + i * 70;
+        int position = rowPosition(i);
+        if (position < 0) continue;
+        short y = 42 + offset + position * 70;
         Rect icon = {y + 17, 20, y + 49, 52};
         RGBColor gray = {0xb800, 0xb800, 0xb800};
         RGBForeColor(&gray);
@@ -152,13 +444,13 @@ static void draw(void)
                 text(188, y + 47, versions[i]);
         }
     }
-    MoveTo(16, 252);
-    LineTo(510, 252);
-    text(18, 276, offline ? "Library offline. Changes could not be verified." :
+    MoveTo(16, 252 + offset);
+    LineTo(510, 252 + offset);
+    text(18, 276 + offset, offline ? "Library offline. Changes could not be verified." :
         busy ? "Checking with the library..." : canUndo() ?
         "Changes saved for the next Software Center session." :
         "Install or remove apps for the next session.");
-    text(18, 294, "Open runs an installed app now.");
+    text(18, 294 + offset, "Open runs an installed app now.");
     DrawControls(window);
     EndUpdate(window);
 }
@@ -204,7 +496,11 @@ static void choose(long cmd)
         }
         break;
     case 129: quit = 1; break;
-    case 130: if (canUndo()) begin('0' + installed); break;
+    case 130:
+        if (item == 1 && canUndo()) begin('0' + installed);
+        if (item == 3 && library) setView(packagesView);
+        if (item == 4 && browsing()) TESetSelect(0, (*search)->teLength, search);
+        break;
     }
     HiliteMenu(0);
 }
@@ -232,7 +528,9 @@ static void mouse(EventRecord *event)
         if (FrontWindow() != hit) { SelectWindow(hit); break; }
         SetPort(hit);
         GlobalToLocal(&p);
+        if (libraryHit(p, event->modifiers & shiftKey)) break;
         if (!FindControl(p, hit, &control) || !TrackControl(control, p, NULL)) break;
+        if (library) libraryClick(control);
         for (int i = 0; i < 3; i++)
             if (control == launch[i] && available(i)) openApp(i);
         if (control == undo && canUndo()) begin('0' + installed);
@@ -249,6 +547,29 @@ static ControlHandle button(short x, short y, short width, ConstStringPtr title)
     return NewControl(window, &bounds, title, true, 0, 0, 1, pushButProc, 0);
 }
 
+static int setupLibrary(void)
+{
+    static const unsigned char *const titles[] = {
+        (ConstStringPtr)"\pFeatured", (ConstStringPtr)"\pBrowse",
+        (ConstStringPtr)"\pInstalled", (ConstStringPtr)"\pPackages"
+    };
+    for (int i = 0; i < 4; i++) {
+        tabs[i] = button(16 + 127 * i, 10, 114, titles[i]);
+        if (!tabs[i]) return 0;
+    }
+    previous = button(328, 252, 90, (ConstStringPtr)"\pPrevious");
+    next = button(428, 252, 84, (ConstStringPtr)"\pNext");
+    clear = button(304, 50, 66, (ConstStringPtr)"\pClear");
+    filter = button(382, 50, 130, (ConstStringPtr)"\pAll categories");
+    action = button(397, 281, 115, (ConstStringPtr)"\pTry Next Boot");
+    cancelTrial = button(390, 358, 122, (ConstStringPtr)"\pCancel Trial");
+    categories = GetMenu(131);
+    TextFont(4);
+    TextSize(9);
+    search = TENew(&searchRect, &searchRect);
+    return previous && next && clear && filter && action && cancelTrial && categories && search;
+}
+
 int main(void)
 {
     InitGraf(&qd.thePort);
@@ -262,7 +583,13 @@ int main(void)
     SetMenuBar(GetNewMBar(128));
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();
+    readLibrary();
     Rect r = {82, 56, 394, 584};
+    if (library) r = (Rect){48, 56, 436, 584};
+    else {
+        DisableItem(GetMenuHandle(130), 3);
+        DisableItem(GetMenuHandle(130), 4);
+    }
     window = NewCWindow(NULL, &r, (ConstStringPtr)"\pSoftware Center", true,
                         noGrowDocProc, (WindowPtr)-1, true, 0);
     if (!window) return 1;
@@ -276,8 +603,8 @@ int main(void)
             if (!change[i]) return 2;
         }
     }
-    undo = button(382, 268, 128, (ConstStringPtr)"\pUndo Changes");
-    if (!undo) return 2;
+    undo = button(382, library ? 304 : 268, 128, (ConstStringPtr)"\pUndo Changes");
+    if (!undo || (library && !setupLibrary())) return 2;
     begin('?');
     while (!quit) {
         EventRecord e;
@@ -285,7 +612,18 @@ int main(void)
             if (e.what == mouseDown) mouse(&e);
             if (e.what == keyDown && (e.modifiers & cmdKey))
                 choose(MenuKey(e.message & charCodeMask));
+            else if ((e.what == keyDown || e.what == autoKey) && !(e.modifiers & cmdKey))
+                searchKey(e.message & charCodeMask);
+            if (e.what == activateEvt && (WindowPtr)e.message == window && browsing()) {
+                SetPort(window);
+                if (e.modifiers & activeFlag) TEActivate(search);
+                else TEDeactivate(search);
+            }
             if (e.what == updateEvt && (WindowPtr)e.message == window) draw();
+        }
+        if (browsing() && FrontWindow() == window) {
+            SetPort(window);
+            TEIdle(search);
         }
         if (!quit) pollStore();
     }

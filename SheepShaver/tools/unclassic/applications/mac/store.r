@@ -12,7 +12,21 @@ resource 'MENU' (129) {
 };
 resource 'MENU' (130) {
     130, textMenuProc, allEnabled, enabled, "Edit",
-    { "Undo Changes", noIcon, "Z", noMark, plain; }
+    { "Undo Changes", noIcon, "Z", noMark, plain;
+      "-", noIcon, noKey, noMark, plain;
+      "Find Package...", noIcon, "F", noMark, plain;
+      "Select All", noIcon, "A", noMark, plain; }
+};
+resource 'MENU' (131) {
+    131, textMenuProc, allEnabled, enabled, "Category",
+    { "All categories", noIcon, noKey, noMark, plain;
+      "Office", noIcon, noKey, noMark, plain;
+      "Internet", noIcon, noKey, noMark, plain;
+      "Graphics", noIcon, noKey, noMark, plain;
+      "Multimedia", noIcon, noKey, noMark, plain;
+      "Development", noIcon, noKey, noMark, plain;
+      "Utilities", noIcon, noKey, noMark, plain;
+      "Games", noIcon, noKey, noMark, plain; }
 };
 resource 'MBAR' (128) { { 128, 129, 130 }; };
 #include "Processes.r"
@@ -22,6 +36,6 @@ resource 'SIZE' (-1) {
     ignoreChildDiedEvents, is32BitCompatible, isHighLevelEventAware,
     onlyLocalHLEvents, notStationeryAware, dontUseTextEditServices,
     reserved, reserved, reserved,
-    1024 * 1024,
-    1024 * 1024
+    8 * 1024 * 1024,
+    8 * 1024 * 1024
 };
