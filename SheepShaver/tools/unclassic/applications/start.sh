@@ -19,6 +19,15 @@ case "$(cat /tmp/profile)" in
     *) exit 1;;
 esac
 apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway grim $apps font-dejavu xkeyboard-config
+# Only library sessions with an independently approved shell archive get
+# Readline. Install before starting any unprivileged user processes.
+if test -f /tmp/shell.tar; then
+    mkdir /shell
+    mv /tmp/inputrc /shell/inputrc
+    tar -C /shell -xf /tmp/shell.tar
+    apk --no-progress --no-network --repositories-file /dev/null -X /shell/main -X /shell/community add bash
+    test -x /bin/bash
+fi
 modprobe virtio_console || true
 for slot in $slots; do
     case "$slot" in W) user=webapp;; C) user=calcapp;; N) user=notesapp;; T) user=termapp;; D) user=volumeapp;; esac

@@ -70,7 +70,7 @@ func restrict() error {
 }
 
 // Job control means that killing a single process group misses background
-// jobs. When ash exits, this subreaper adopts its orphaned descendants.
+// jobs. When the shell exits, this subreaper adopts its orphaned descendants.
 // Signal only our direct children. No concurrent waiter can recycle a
 // matched PID before this pass completes. This is best effort in a
 // disposable guest. Same-UID code can still signal its own supervisor.
@@ -110,9 +110,22 @@ func run(port *os.File) {
 	}
 	defer master.Close()
 	cmd := exec.Command("/bin/ash", "-i")
+	greeting := banner
+	if _, err := os.Stat("/shell/inputrc"); err == nil {
+		cmd = exec.Command("/bin/bash", "--noprofile", "--norc", "-i")
+		greeting += "Bash   Tab complete   Up match prefix   Ctrl-R search   Ctrl-L clear\r\n\r\n"
+	}
 	cmd.Dir = "/home/termapp"
 	cmd.Env = []string{"HOME=" + cmd.Dir, "USER=termapp", "LOGNAME=termapp",
-		"SHELL=/bin/ash", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TERM=vt100", "PS1=linux $ "}
+		"SHELL=" + cmd.Path, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TERM=vt100"}
+	if cmd.Path == "/bin/bash" {
+		// Keep history in guest memory only. Mark colour escapes as
+		// zero-width so Readline can place the cursor after a completion.
+		cmd.Env = append(cmd.Env, "INPUTRC=/shell/inputrc", "HISTFILE=/dev/null",
+			"HISTCONTROL=ignoreboth", "LC_ALL=C", "PS1=\\[\\e[34m\\]linux \\w\\[\\e[0m\\] $ ")
+	} else {
+		cmd.Env = append(cmd.Env, "PS1=linux $ ")
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0, Pdeathsig: syscall.SIGKILL}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	err = cmd.Start()
@@ -142,7 +155,7 @@ func run(port *os.File) {
 	}()
 	go func() {
 		defer close(drained)
-		output(port, io.MultiReader(strings.NewReader(banner), master))
+		output(port, io.MultiReader(strings.NewReader(greeting), master))
 	}()
 	go func() {
 		_ = cmd.Wait()

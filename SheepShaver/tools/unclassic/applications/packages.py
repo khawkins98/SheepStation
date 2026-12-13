@@ -141,7 +141,9 @@ def main():
     from mousepad.profiles import PROFILES
 
     launches = ("open", "shell", "center", "volumes", "library")
-    actions.add_parser("prepare").add_argument("names", nargs="+", choices=PROFILES)
+    actions.add_parser("prepare").add_argument(
+        "names", nargs="+", choices=(*PROFILES, "bash")
+    )
     for action in ("list", "cancel-trial", "cache-abiword", *launches):
         actions.add_parser(action)
     args = parser.parse_args()

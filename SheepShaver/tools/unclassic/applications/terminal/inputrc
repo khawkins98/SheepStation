@@ -1,0 +1,8 @@
+# The native screen implements a small VT subset. Scroll long edits
+# horizontally so Readline need not move through previously wrapped rows.
+set horizontal-scroll-mode on
+set show-all-if-ambiguous on
+set completion-ignore-case on
+set mark-symlinked-directories on
+"\e[A": history-search-backward
+"\e[B": history-search-forward

@@ -16,18 +16,28 @@ from alpine import stage
 from mousepad.profiles import PROFILES, executable
 
 
+def program(name):
+    # Bash is an optional dependency of the native terminal. It never
+    # becomes a Finder trial or a selectable desktop executable.
+    return "/bin/bash" if name == "bash" else executable(name)
+
+
 def commands(name):
     # Only the host's static, independently reviewed short names can ever
     # reach the Alpine installer. The Classic client has no install command.
-    if name not in PROFILES or not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name):
+    if name not in (*PROFILES, "bash") or not re.fullmatch(
+        r"[a-z][a-z0-9-]{0,30}", name
+    ):
         raise ValueError("unsupported application")
     packages = "sway grim dbus font-dejavu xkeyboard-config " + name
     # Ristretto opens its main window without a thumbnailer, but a first
     # image then blocks behind an XFCE service warning.
     if name == "ristretto":
         packages += " tumbler"
+    if name == "bash":
+        packages = "bash"
     start = f"{stage.UNPACK} && {stage.APK} add"
-    binary = executable(name)
+    binary = program(name)
     return (
         f"{start} --simulate {packages}",
         f"{start} {packages} && apk verify /repo/*/aarch64/*.apk && "
@@ -111,31 +121,30 @@ def validate(name, plan, reply):
     if (
         len(versions) != 1
         or reply.splitlines().count(
-            f"{executable(name)} is owned by {versions[0]}".encode()
+            f"{program(name)} is owned by {versions[0]}".encode()
         )
         != 1
     ):
         raise ValueError("unverified executable owner")
 
 
+def approval(root, digest, name):
+    if name not in (*PROFILES, "bash"):
+        raise ValueError("unsupported approval")
+    try:
+        pin = catalog._read(root / f"approved-{name}-{digest}", 64).decode("ascii")
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch("[a-f0-9]{64}", pin):
+        raise ValueError("bad trial approval")
+    archive = root / f"trial-{name}-{pin}.tar"
+    if not archive.is_file() or archive.is_symlink() or shared.digest(archive) != pin:
+        raise ValueError("unapproved trial archive")
+    return archive, pin
+
+
 def approved(root, digest):
-    result = {}
-    for name in PROFILES:
-        try:
-            pin = catalog._read(root / f"approved-{name}-{digest}", 64).decode("ascii")
-        except FileNotFoundError:
-            continue
-        if not re.fullmatch("[a-f0-9]{64}", pin):
-            raise ValueError("bad trial approval")
-        archive = root / f"trial-{name}-{pin}.tar"
-        if (
-            not archive.is_file()
-            or archive.is_symlink()
-            or shared.digest(archive) != pin
-        ):
-            raise ValueError("unapproved trial archive")
-        result[name] = (archive, pin)
-    return result
+    return {name: item for name in PROFILES if (item := approval(root, digest, name))}
 
 
 class Queue:
@@ -143,6 +152,11 @@ class Queue:
 
     def __init__(self, root, digest, archives):
         self.path = root / ("next-" + digest)
+        # A..E are the only trial selectors in this wire version. F and G
+        # are cancel and status even when a new app becomes available.
+        ids = tuple(library_index.OPTIONAL.values())
+        if len(set(ids)) != len(ids) or not set(ids) <= set(range(3, 8)):
+            raise ValueError("incompatible trial selectors")
         self.choices = {
             bytes([65 + library_index.OPTIONAL[name] - 3]): (name, *archive)
             for name, archive in archives.items()
@@ -230,6 +244,7 @@ def launch(args, root, digest, cancel):
         )
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-trial-") as tmp:
             return editor.serve(Path(tmp), args, cancel)
+    args.shell_archive = approval(root, digest, "bash")
     args.center.queue = queue
     args.center.library = library_index.resources(*args.repo, frozenset(archives))
     return shared.launch(args, cancel, args.center.slots)

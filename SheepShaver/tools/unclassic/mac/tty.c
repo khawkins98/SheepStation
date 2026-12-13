@@ -13,9 +13,28 @@ static void paintGrid(void)
     BeginUpdate(terminal);
     EraseRect(&terminal->portRect);
     for (int i = 0; i < rows; ++i) {
+#ifdef UNCLASSIC_SHELL
+        /* Group adjacent cells so ordinary lines still cost one DrawText.
+         * Dark variants keep all eight ANSI inks visible on white paper. */
+        static RGBColor palette[] = {
+            {0,0,0}, {46000,4000,4000}, {0,29000,8000}, {34000,21000,0},
+            {5000,13000,42000}, {34000,6000,32000}, {0,26000,28000}, {25000,25000,25000}
+        };
+        for (int first = 0, end; first < cols; first = end) {
+            unsigned char ink = grid.ink[i][first];
+            for (end = first + 1; end < cols && grid.ink[i][end] == ink; ++end) {}
+            RGBForeColor(&palette[ink]);
+            MoveTo(8 + cell * first, 8 + i * height + ascent);
+            DrawText(grid.text[i], first, end - first);
+        }
+#else
         MoveTo(8, 8 + i * height + ascent);
         DrawText(grid.text[i], 0, cols);
+#endif
     }
+#ifdef UNCLASSIC_SHELL
+    ForeColor(blackColor);
+#endif
     if (!offline) {
         Rect cursor;
         int x = 8 + cell * grid.x, y = 8 + height * grid.y;
@@ -169,7 +188,11 @@ int main(void)
 #else
     ConstStringPtr title = (ConstStringPtr)"\pUnclassic TTY - Linux ARM64";
 #endif
+#ifdef UNCLASSIC_SHELL
+    terminal = NewCWindow(NULL, &r, title,
+#else
     terminal = NewWindow(NULL, &r, title,
+#endif
                          false, noGrowDocProc, (WindowPtr)-1, true, 0);
     if (!terminal) return 1;
     SetPort(terminal);

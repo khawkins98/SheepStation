@@ -1,7 +1,7 @@
 #include "screen.h"
 #include <string.h>
 
-/* Small ASCII serial console for BusyBox. Escape sequences are allowed to
+/* Small ASCII serial console for the Linux PTY. Escape sequences are allowed to
  * cross arbitrary bridge reads. Never feed their contents back as input. */
 enum { ttyNormal, escape, csi, discardCSI, discardString, stringEscape };
 
@@ -21,6 +21,8 @@ static void down(Screen *s)
 {
     if (++s->y == rows) {
         memmove(s->text, s->text + 1, (rows - 1) * cols);
+        memmove(s->ink, s->ink + 1, (rows - 1) * cols);
+        memset(s->ink[rows - 1], 0, cols);
         memset(s->text[--s->y], ' ', cols);
     }
     s->wrap = 0;
@@ -31,6 +33,15 @@ static void command(Screen *s, unsigned char c)
     int a = s->args[0], n = a ? a : 1;
     char *row = s->text[s->y];
     switch (c) {
+    case 'm':
+        /* Readline prompts need only foreground colours. Unsupported
+         * attributes never grant control of native menus or keyboard. */
+        for (int i = 0; i <= s->arg; ++i) {
+            int attr = s->args[i];
+            if (attr == 0 || attr == 39) s->foreground = 0;
+            if (attr >= 30 && attr <= 37) s->foreground = attr - 30;
+        }
+        return;
     case 'A': s->y = clamp(s->y - n, rows); break;
     case 'B': s->y = clamp(s->y + n, rows); break;
     case 'C': s->x = clamp(s->x + n, cols); break;
@@ -97,6 +108,7 @@ void feed(Screen *s, unsigned char c)
     default:
         if (c < 32 || c > 126) break;
         if (s->wrap) { down(s); s->x = 0; }
+        s->ink[s->y][s->x] = s->foreground;
         s->text[s->y][s->x] = c;
         if (s->x == cols - 1) s->wrap = 1;
         else ++s->x;

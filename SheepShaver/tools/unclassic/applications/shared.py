@@ -523,6 +523,12 @@ def prepare(args, rec, work, selected=None):
     profile = work / "profile"
     profile.write_text((selected or "WCN") + ("D" if sharing else ""))
     extra = [("terminal", args.build / "terminal")] if shell else []
+    if shell and getattr(args, "shell_archive", None):
+        archive, pin = args.shell_archive
+        if digest(archive) != pin:
+            raise ValueError("shell archive changed")
+        extra.append(("shell.tar", archive))
+        extra.append(("inputrc", HERE / "terminal/inputrc"))
     if sharing:
         extra.append(("volume", args.build / "volume"))
     if rec:

@@ -88,6 +88,31 @@ class Trials(unittest.TestCase):
         with self.assertRaises(ValueError):
             trials.prepared_image(self.root, "abiword", source)
 
+    def test_reserved_selectors(self):
+        from unittest.mock import patch
+
+        for slot in (2, 4, 8, 9):
+            with patch.dict(trials.library_index.OPTIONAL, extra=slot):
+                with self.assertRaises(ValueError):
+                    self.queue()
+
+    def test_shell_is_never_an_app(self):
+        self.assertIsNone(trials.approval(self.root, self.parent, "bash"))
+        path = self.root / f"trial-bash-{self.pin}.tar"
+        path.write_bytes(b"verified")
+        (self.root / f"approved-bash-{self.parent}").write_text(self.pin)
+        self.assertEqual(
+            trials.approval(self.root, self.parent, "bash"), (path, self.pin)
+        )
+        self.assertNotIn("bash", trials.approved(self.root, self.parent))
+        resolve, verify = trials.commands("bash")
+        self.assertTrue(resolve.endswith(" --simulate bash"))
+        self.assertIn("apk info --who-owns /bin/bash", verify)
+        self.assertNotIn("sway", verify)
+        path.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            trials.approval(self.root, self.parent, "bash")
+
     def test_closed_staging(self):
         for bad in ("abiword; id", "-f", "../abiword", "libreoffice-writer", ""):
             with self.assertRaises(ValueError):
