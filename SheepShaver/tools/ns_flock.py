@@ -1006,6 +1006,18 @@ def probe_status(root: Path, cap: int, legacy_boot_root: Path | None = None) -> 
 FORWARD_INHERITED_FDS = False  # subprocess close_fds value; must stay False (see above)
 
 
+def _nvram_transition_fds_in_command(command: list[str]) -> list[int]:
+    """Return bounded NVRAM transition FDs named in `command` so parents drop them after Popen."""
+    fds: list[int] = []
+    for i, token in enumerate(command[:-1]):
+        if token != "--nvram-transition-fd":
+            continue
+        raw = command[i + 1]
+        if raw.isdigit() and 64 <= int(raw) <= 2147483647:
+            fds.append(int(raw))
+    return fds
+
+
 def _run_wrapped(
     pool: FlockPool,
     command: list[str],
@@ -1029,6 +1041,11 @@ def _run_wrapped(
         signal.signal(sig, forward)
     try:
         child = subprocess.Popen(command, env=child_env, close_fds=FORWARD_INHERITED_FDS)
+        for fd in _nvram_transition_fds_in_command(command):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         while True:
             try:
                 rc = child.wait()
@@ -1252,11 +1269,21 @@ def _exec_passthrough(
     if env_updates:
         child_env.update(env_updates)
     try:
-        proc = subprocess.run(command, env=child_env, close_fds=FORWARD_INHERITED_FDS)
-        return proc.returncode
+        proc = subprocess.Popen(command, env=child_env, close_fds=FORWARD_INHERITED_FDS)
     except FileNotFoundError:
         print(f"ns_flock: ERROR: command not found: {command[0]}", file=sys.stderr)
         return 127
+    for fd in _nvram_transition_fds_in_command(command):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    while True:
+        try:
+            rc = proc.wait()
+            return (128 + (-rc)) if rc < 0 else rc
+        except InterruptedError:
+            continue
 
 
 def _parent_holder_live(parent_pid: int, *, direct_parent: bool) -> bool:

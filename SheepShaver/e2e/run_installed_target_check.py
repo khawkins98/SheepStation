@@ -486,6 +486,11 @@ def launch_overlays(values: list[str], trailing: list[str]) -> tuple[list[str], 
     fd = int(trailing[i + 1])
     if not 64 <= fd <= 2147483647:
         raise argparse.ArgumentTypeError("--nvram-transition-fd needs a dedicated FD>=64")
+    # #84: parent runner keeps FD_CLOEXEC set; only explicit pass_fds= forwards it.
+    try:
+        os.set_inheritable(fd, False)
+    except OSError:
+        pass
     # pass_fds alone does not attest the lease: sheep and LaunchOwner verify it.
     # No environment value may cause an unrelated descriptor to be inherited.
     return values, (fd,)

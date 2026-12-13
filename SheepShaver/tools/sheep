@@ -2546,8 +2546,17 @@ def run_child(cmd: list[str], extra_env: dict[str, str]) -> int:
     """
     env = {**os.environ, **extra_env}
     env.pop("NS_SLOT_INSTALL_CLAIM", None)
-    proc = subprocess.Popen(
-        cmd, env=env, pass_fds=nvram_transition_fds(cmd) + existing_install_fds(env))
+    nvram_fds = nvram_transition_fds(cmd)
+    install_fds = existing_install_fds(env)
+    proc = subprocess.Popen(cmd, env=env, pass_fds=nvram_fds + install_fds)
+    # #84: sheep never launches a second engine process; drop its own reference
+    # immediately after spawn so waiting for helpers or tmpdir cleanup cannot keep
+    # .storage.lock held once the engine exits.
+    for fd in nvram_fds:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
     prev_int = signal.getsignal(signal.SIGINT)
     prev_term = signal.getsignal(signal.SIGTERM)

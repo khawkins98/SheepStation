@@ -524,6 +524,26 @@ fi
 log() { [[ $QUIET -eq 1 ]] || echo "ss-slot-boot: $*" >&2; }
 die() { echo "ss-slot-boot: ERROR: $*" >&2; exit 2; }
 
+# #84: parse and validate any forwarded --nvram-transition-fd immediately after
+# CLI options so EVERY helper (including early host-lease holders, preflight scripts,
+# and post-launch followers) closes it instead of keeping .storage.lock held.
+NVRAM_TRANSITION_FD=""
+for ((_nv_i=0; _nv_i<${#EXTRA_ARGS[@]}; _nv_i++)); do
+    if [[ "${EXTRA_ARGS[$_nv_i]}" == --nvram-transition-fd ]]; then
+        [[ -z "$NVRAM_TRANSITION_FD" && $((_nv_i+1)) -lt ${#EXTRA_ARGS[@]} ]] || die "invalid duplicate NVRAM transition FD"
+        NVRAM_TRANSITION_FD="${EXTRA_ARGS[$((_nv_i+1))]}"
+        [[ "$NVRAM_TRANSITION_FD" =~ ^[1-9][0-9]{1,9}$ && "$NVRAM_TRANSITION_FD" -ge 64 && "$NVRAM_TRANSITION_FD" -le 2147483647 ]] || die "invalid dedicated NVRAM transition FD"
+    fi
+done
+close_nvram_helper_fd() {
+    # Bash 3.2 has no {var} descriptor close syntax. The ONLY interpolated token
+    # is the bounded decimal validated above; no caller shell text reaches eval.
+    if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
+        eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
+        NVRAM_TRANSITION_FD=""
+    fi
+}
+
 # External mkdir can report success to a losing non-recursive contender (uutils
 # 0.10.0, #2370). Only a successful mkdir syscall grants permission to publish
 # an owner. EEXIST is contention; interpreter/setup and other syscall failures
@@ -531,7 +551,11 @@ die() { echo "ss-slot-boot: ERROR: $*" >&2; exit 2; }
 # stale-reclaim or generation-aware release protocol.
 strict_mkdir() {
     local helper_rc
-    if python3 - "$1" <<'PY_CLAIM'
+    if (
+        if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
+            eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
+        fi
+        python3 - "$1" <<'PY_CLAIM'
 import os
 import sys
 
@@ -544,6 +568,7 @@ except OSError as error:
     print(f"ss-slot-boot: cannot create claim directory {sys.argv[1]}: {error}", file=sys.stderr)
     sys.exit(2)
 PY_CLAIM
+    )
     then
         return 0
     else
@@ -716,7 +741,7 @@ if [[ $TESTBENCH -eq 1 ]]; then
         TESTBENCH_NONCE="$(_resolve_ns_env_var NS_TESTBENCH_NONCE)"
     fi
     if [[ -z "$TESTBENCH_NONCE" ]]; then
-        TESTBENCH_NONCE="$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
+        TESTBENCH_NONCE="$(( close_nvram_helper_fd; exec python3 -c 'import secrets; print(secrets.token_hex(6))' ))"
     fi
     [[ "$TESTBENCH_NONCE" =~ ^[A-Za-z0-9_-]{1,64}$ ]] \
         || die "--testbench-nonce must match [A-Za-z0-9_-]{1,64}: $TESTBENCH_NONCE"
@@ -1005,7 +1030,7 @@ fi
 # The admission helper validates trusted ancestors and creates only a missing private root.
 # Secure existing roots are accepted; this does not authenticate previously imported contents.
 secure_slots_root() {
-    python3 "$SCRIPT_DIR/ns_flock.py" check-slots-root "$1" >/dev/null 2>&1
+    ( close_nvram_helper_fd; exec python3 "$SCRIPT_DIR/ns_flock.py" check-slots-root "$1" ) >/dev/null 2>&1
 }
 if [[ $DRY_RUN -ne 1 ]] && ! secure_slots_root "$SLOTS_ROOT"; then
     die "refusing slot root $SLOTS_ROOT: use a new private directory under trusted ancestors via NS_SLOTS_ROOT; existing state was not changed"
@@ -1088,7 +1113,7 @@ wait_for_host_exclusive() {
     [[ -n "${NS_BOOT_ADMITTED:-}" || "${NS_SHEEP_BOOT_NO_TOKEN:-0}" == "1" ]] && return 0
     # #3696: recognize a kernel-verified live ancestor holder even if NS_BOOT_ADMITTED was stripped.
     local anc
-    anc="$(python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true)"
+    anc="$(( close_nvram_helper_fd; exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" ) 2>/dev/null || true)"
     if [[ "$anc" == "exclusive" || "$anc" == "shared" ]]; then
         export NS_BOOT_ADMITTED="$anc"
         return 0
@@ -1105,11 +1130,14 @@ wait_for_host_exclusive() {
     HOST_EXCLUSIVE_STFILE="$stfile"
     trap 'release_host_exclusive' EXIT
     trap 'release_host_exclusive; exit 130' INT TERM
-    python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
-        --root "$BOOT_FLOCK_ROOT" --mode shared --cap "${NS_BOOT_SHARED_MAX:-6}" \
-        --parent-pid "$$" --status-file "$stfile" \
-        --legacy-boot-root "$legacy_root" \
-        --purpose "ss-slot-boot (${LABEL:-diag})" --wait "$wait_s" &
+    (
+        close_nvram_helper_fd
+        exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
+            --root "$BOOT_FLOCK_ROOT" --mode shared --cap "${NS_BOOT_SHARED_MAX:-6}" \
+            --parent-pid "$$" --status-file "$stfile" \
+            --legacy-boot-root "$legacy_root" \
+            --purpose "ss-slot-boot (${LABEL:-diag})" --wait "$wait_s"
+    ) &
     HOST_EXCLUSIVE_HOLDER_PID=$!
     while :; do
         if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
@@ -1164,7 +1192,12 @@ acquire_host_exclusive() {
         die "--exclusive under a SHARED boot admission (NS_BOOT_ADMITTED=shared); run the parent under 'ns-host-lease exclusive' instead"
     if [[ -z "${NS_BOOT_ADMITTED:-}" ]]; then
         local anc
-        anc="$(python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true)"
+        anc="$((
+            if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
+                eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
+            fi
+            exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT"
+        ) 2>/dev/null || true)"
         if [[ "$anc" == "exclusive" ]]; then
             export NS_BOOT_ADMITTED="exclusive"
             HOST_EXCLUSIVE_STATE="inherited"
@@ -1187,11 +1220,20 @@ acquire_host_exclusive() {
     HOST_EXCLUSIVE_STFILE="$stfile"
     trap 'release_host_exclusive' EXIT
     trap 'release_host_exclusive; exit 130' INT TERM
-    python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
-        --root "$BOOT_FLOCK_ROOT" --mode exclusive --cap 1 \
-        --parent-pid "$$" --status-file "$stfile" \
-        --legacy-boot-root "$legacy_root" \
-        --purpose "ss-slot-boot --exclusive (${LABEL:-diag})" --wait "$wait_s" &
+    (
+        if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
+            eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
+        fi
+        if command -v python3 >/dev/null 2>&1; then
+            exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
+                --root "$BOOT_FLOCK_ROOT" --mode exclusive --cap 1 \
+                --parent-pid "$$" --status-file "$stfile" \
+                --legacy-boot-root "$legacy_root" \
+                --purpose "ss-slot-boot --exclusive (${LABEL:-diag})" --wait "$wait_s"
+        else
+            python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent
+        fi
+    ) &
     HOST_EXCLUSIVE_HOLDER_PID=$!
     while :; do
         if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
@@ -1689,7 +1731,7 @@ if [[ -n "$TEMPLATE" ]]; then
         # expanding that would try to resolve an asset literally called "NAME" (it did, first try).
         while [[ "$line" != \#* && "$line" =~ @asset:([a-zA-Z0-9_-]+)@ ]]; do
             _an="${BASH_REMATCH[1]}"
-            _ap="$("$SCRIPT_DIR/sheep" resolve "$_an" 2>/dev/null || true)"
+            _ap="$(( close_nvram_helper_fd; exec "$SCRIPT_DIR/sheep" resolve "$_an" ) 2>/dev/null || true)"
             [[ -n "$_ap" ]] || die "template '$TEMPLATE' needs asset '$_an', which does not resolve.
        Run 'SheepShaver/tools/sheep doctor' - it reports where it looked and how to get it."
             line="${line//@asset:$_an@/$_ap}"
@@ -1904,7 +1946,7 @@ if [[ "$PROFILE_EXPECT_RAW" == *"[SYSV] osVersion=0x0921"* && "${NS_ALLOW_STALE_
     _stale_hits=""
     if [[ ${#_stale_args[@]} -gt 0 ]]; then
         # Fail open on a helper failure (missing python, import error): see DELIBERATE LIMITS.
-        _stale_hits="$(python3 "$SCRIPT_DIR/ss-media-release.py" "${_stale_args[@]}" 2>/dev/null || true)"
+        _stale_hits="$(( close_nvram_helper_fd; exec python3 "$SCRIPT_DIR/ss-media-release.py" "${_stale_args[@]}" ) 2>/dev/null || true)"
     fi
     if [[ -n "$_stale_hits" ]]; then
         die "profile '${PROFILE_NAME:-<none>}' is a Mac OS 9.2.1 recipe, but this launch boots Mac OS 9.2.2 media (#2642).
@@ -2064,7 +2106,7 @@ if [[ -x "$SCRIPT_DIR/boot-signature.sh" ]]; then
     BOOT_SIG_ARGS=(--binary "$BINARY" --prefs "$PREFS" --run-dir "$RUNDIR")
     [[ -n "$ATA_CANONICAL_IDENTITY" ]] && BOOT_SIG_ARGS+=(--ata-identity "$ATA_CANONICAL_IDENTITY")
     for kv in "${ENV_ALL[@]}"; do BOOT_SIG_ARGS+=(--env-item "$kv"); done
-    BOOT_SIG_REPORT="$("$SCRIPT_DIR/boot-signature.sh" "${BOOT_SIG_ARGS[@]}" 2>/dev/null)"
+    BOOT_SIG_REPORT="$(( close_nvram_helper_fd; exec "$SCRIPT_DIR/boot-signature.sh" "${BOOT_SIG_ARGS[@]}" ) 2>/dev/null)"
     BOOT_SIG="$(printf '%s\n' "$BOOT_SIG_REPORT" | awk -F= '/^\[BOOT-SIG\]=/{print $2}')"
     if [[ -n "$BOOT_SIG" ]]; then
         while IFS= read -r _component; do
@@ -2108,10 +2150,10 @@ if [[ -n "$CHRP_TRANSITION_PRE_IDENTITY" ]]; then
     CHRP_ROM_SCAN="$(awk '/^[[:space:]]*rom[[:space:]]+/ {sub(/^[[:space:]]*rom[[:space:]]+/, ""); if (++n == 1) first=$0} END {printf "%d:%s", n, first}' "$PREFS")"
     CHRP_ROM_COUNT="${CHRP_ROM_SCAN%%:*}"
     CHRP_ROM="${CHRP_ROM_SCAN#*:}"
-    if [[ "$CHRP_ROM_COUNT" != 1 || -z "$CHRP_ROM" ]] || ! python3 "$SCRIPT_DIR/chrp-transition-custody.py" \
+    if [[ "$CHRP_ROM_COUNT" != 1 || -z "$CHRP_ROM" ]] || ! ( close_nvram_helper_fd; exec python3 "$SCRIPT_DIR/chrp-transition-custody.py" \
         --run-dir "$RUNDIR" --emit-identity "$CHRP_TRANSITION_PRE_IDENTITY" --phase pre-launch \
         --source-root "$(cd "$SCRIPT_DIR/../.." && pwd)" --binary "$BINARY" --rom "$CHRP_ROM" \
-        --elf "$CHRP_TRANSITION_ELF" --prefs "$PREFS"; then
+        --elf "$CHRP_TRANSITION_ELF" --prefs "$PREFS" ); then
         echo "ss-slot-boot: CHRP pre-exec identity failed; emulator was not launched" >&2
         release_slot "preexec-identity-failed"
         exit 2
@@ -2128,22 +2170,8 @@ if [[ $FORCE_JIT_DIAG_LOG -eq 1 ]]; then
     log "tips:    NS_M18_PAGED_READ len is DECIMAL words. Docs: SheepShaver/docs/DIAGNOSTICS.md 'probe blindness'."
 fi
 
-# Only a complete explicit scalar handoff may carry this descriptor. The engine
-# independently validates canonical intent and shared lock ownership. Background
-# log/deadline helpers must never prolong the app/engine reservation after exit.
-NVRAM_TRANSITION_FD=""
-for ((_nv_i=0; _nv_i<${#EXTRA_ARGS[@]}; _nv_i++)); do
-    if [[ "${EXTRA_ARGS[$_nv_i]}" == --nvram-transition-fd ]]; then
-        [[ -z "$NVRAM_TRANSITION_FD" && $((_nv_i+1)) -lt ${#EXTRA_ARGS[@]} ]] || die "invalid duplicate NVRAM transition FD"
-        NVRAM_TRANSITION_FD="${EXTRA_ARGS[$((_nv_i+1))]}"
-        [[ "$NVRAM_TRANSITION_FD" =~ ^[1-9][0-9]{1,9}$ && "$NVRAM_TRANSITION_FD" -ge 64 && "$NVRAM_TRANSITION_FD" -le 2147483647 ]] || die "invalid dedicated NVRAM transition FD"
-    fi
-done
-close_nvram_helper_fd() {
-    # Bash 3.2 has no {var} descriptor close syntax. The ONLY interpolated token
-    # is the bounded decimal validated above; no caller shell text reaches eval.
-    [[ -z "$NVRAM_TRANSITION_FD" ]] || eval "exec ${NVRAM_TRANSITION_FD}>&-"
-}
+# NVRAM_TRANSITION_FD was validated and close_nvram_helper_fd defined immediately after
+# option parsing above so pre-launch helpers cannot inherit the lock descriptor.
 # NS_SLOT_STREAM_BOOTLOG follower (#2965, #3085). WHY (technical): the follower used to be
 # `tail -f`, killed the instant the emulator exited, which silently lost trailing bytes.
 # A later pure-Bash loop (`dd`/`wc`/`sleep` with `trap USR2` + `wait`) hit a native macOS
@@ -2374,6 +2402,10 @@ fi
     exec env "${ENV_ALL[@]}" "$BINARY" --config "$PREFS" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 ) > "$BOOTLOG" 2>&1 &
 EMU_PID=$!
+# #84: only the engine subshell holds the inherited NVRAM transition FD across exec;
+# drop the wrapper's own copy right after fork so neither ss-slot-boot.sh nor any
+# post-launch helper/drain can retain .storage.lock after the engine exits.
+close_nvram_helper_fd
 echo "emu_pid=$EMU_PID" >> "$LEASE"
 # #2246: the emulator's OWN start time, recorded at the fork. A pid alone cannot name a
 # process: leases persist, and a stale lease's pid is eventually reused, possibly by
