@@ -11,8 +11,8 @@ output and return credit after drawing a complete RGB revision. The custom
 Notes service owns the document model. Its Mac client draws two Toolbox
 windows and sends document operations over the dedicated N stream.
 
-Use the prerequisites and absolute paths below, plus NumPy in the Python
-environment. Run these commands from the repository root with a new private
+Follow the prerequisites below and extract the two Alpine boot files into
+`$LAB/boot` first. Run these commands from the repository root with a new private
 directory outside the checkout. The staging command fetches signed packages
 on the host. The Linux guest stays offline. The host-selected input hashes
 detect changes after staging. Keep inputs private and immutable during use.
@@ -64,7 +64,7 @@ windows within one Mac window. Saved Mousepad files disappear at exit.
 
 ## Single-application prerequisites and demos
 
-Run from the root of a fresh macOS SheepStation build using the product profile. The launcher expects Python 3.11+, hfsutils, Homebrew QEMU with HVF, Go and the Retro68 PPC tools with Multiversal Interfaces. The system disk must be an offline, installed 9.2.2 ATA/APM image on an APFS volume supporting clone copies to the temporary directory. The launcher never mounts it. It makes a new copy and a private HFS exchange volume on every run. Do not select a disk in use by another session.
+Run from the root of a fresh macOS SheepStation build using the product profile. The launcher expects Python 3.11+ with NumPy for the checks, hfsutils, Homebrew QEMU with HVF, Go and the Retro68 PPC tools with Multiversal Interfaces. The system disk must be an offline, installed 9.2.2 ATA/APM image on an APFS volume supporting clone copies to the temporary directory. The launcher never mounts it. It makes a new copy and a private HFS exchange volume on every run. Do not select a disk in use by another session.
 
 Obtain the [Alpine 3.25.0 aarch64 virt ISO](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/) and verify its detached signature against [Alpine's signing key](https://alpinelinux.org/downloads/). The launcher also checks the kernel, initramfs and optional ISO against fixed SHA-256 digests. Keep all media and generated artifacts outside git. Set SYSTEM, ISO, RETRO68 (the installed toolchain prefix) and LAB (private build directory) to absolute paths. Use a short path for LAB.
 
@@ -131,9 +131,9 @@ The browser shares the calculator's dedicated monochrome output and focus checks
 
 The host starts an approved QEMU argument vector independently of the Mac. The engine receives a private Unix socket path from the launcher. Only the host chooses executables and storage. The path is not a secret and the private directory is not authentication against other processes under the same account. Do not expose this setup to untrusted clients.
 
-The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer bytes with a status and count in D0 and up to 12 reply bytes in D1–D3. T requests a fresh single-use session and X retires it. Nonblocking I/O keeps the emulation thread out of the supervisor's wait loop. The guest handles partial writes and does its own QuickDraw repaint. Reset invalidates an open connection. There is no coordinated snapshot support. Avoid suspend, restore and live media changes.
+The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer bytes with a status and count in D0 and up to 12 reply bytes in D1–D3. In the original single-application protocol T requests a fresh single-use session and X retires it. The shared launcher uses version 2 with generation and focus checks for W and C, plus a separate R/W-only Notes endpoint. A disconnect retires the affected stream. A warm reset seals the shared session. Nonblocking I/O keeps the emulation thread out of the supervisor's wait loop. The guest handles partial writes and does its own QuickDraw repaint. Reset invalidates an open connection. There is no coordinated snapshot support. Avoid suspend, restore and live media changes.
 
-Each mode gets one guest executable, a distinct Linux boot and a separate protocol. Never feed an interactive shell into the graphics decoder. The scene experiment runs a custom Go application as Linux init. It owns the image, revision, undo and invert state, and a small list of named actions. Mac OS 9 owns native windows, menu tracking, keyboard shortcuts and selection. A bounded parser rejects unknown action IDs, invalid label characters, duplicate actions and inconsistent revisions before replacing a backing image. Linux and Mac both retain one drawing per window. While a frame is in flight, further edits wait for completion or are ignored. The raw protocol prioritizes inspectability over streaming performance.
+The original drawing, terminal and monochrome demos each get one guest executable, a distinct Linux boot and a separate protocol. Never feed an interactive shell into the graphics decoder. The scene experiment runs a custom Go application as Linux init. It owns the image, revision, undo and invert state, and a small list of named actions. Mac OS 9 owns native windows, menu tracking, keyboard shortcuts and selection. A bounded parser rejects unknown action IDs, invalid label characters, duplicate actions and inconsistent revisions before replacing a backing image. Linux and Mac both retain one drawing per window. While a frame is in flight, further edits wait for completion or are ignored. The raw protocol prioritizes inspectability over streaming performance.
 
 ## Next architectural decisions
 
