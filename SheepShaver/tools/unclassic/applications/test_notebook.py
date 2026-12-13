@@ -62,6 +62,7 @@ class Durability(unittest.TestCase):
         import socket
         import threading
 
+        self.s.menu = Mock()
         self.s.token = b"00001234ABCD1234"
         self.s.request = Mock(return_value=b"live")
         stop = threading.Event()
@@ -86,12 +87,20 @@ class Durability(unittest.TestCase):
                     [x.args[0] for x in self.s.request.call_args_list],
                     [b"VIEW", b"VIEW"],
                 )
+                self.s.menu.reset_mock()
+                peer.sendall(b"34567890:M1\n45678901:H00001234ABCD1234\n45678901:M1\n")
+                for tag in [b"34567890", b"45678901", b"45678901"]:
+                    self.assertEqual(r.readline(), tag + b":live\n")
+                self.assertEqual(
+                    [x[0] for x in self.s.menu.mock_calls], ["begin", "finish", "begin"]
+                )
                 self.s.request.side_effect = BrokenPipeError
                 with patch("builtins.print") as report:
-                    peer.sendall(b"34567890:K061\n")
+                    peer.sendall(b"45678901:K061\n")
                     self.assertEqual(r.readline(), b"")
                     t.join(2)
                     self.assertFalse(t.is_alive())
+                    self.assertEqual(self.s.menu.finish.call_count, 2)
                     report.assert_called_once_with(
                         "Notes disconnected. Restart to recover.",
                         "BrokenPipeError",

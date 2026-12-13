@@ -252,10 +252,13 @@ static void choose(long cmd) {
     HiliteMenu(0);
     if (!item)
         return;
-    if (menu == 128 && item == 1)
+    if (menu == 128 && item == 1) {
+        if (online) exchange("M1");
         gt_alert(kAlertNoteAlert, (ConstStringPtr) "\pLinux Notes",
                  (ConstStringPtr) "\pTwo short notes on ARM64 Linux. Offline pilot. Append or "
                                   "backspace up to 192 ASCII characters per note.");
+        if (online) exchange("M0");
+    }
     if (menu == 129 && item == 6) {
         closeNotes(-1);
         return;

@@ -185,6 +185,9 @@ class Session:
                 flush=True,
             )
 
+        finally:
+            self.menu.finish(("N", 1), time.monotonic())
+
     def _relay(self, listener, stop):
         # A logical reconnect discards any incomplete command. Only the
         # active tag can edit, and no path or executable is guest-selected.
@@ -212,6 +215,7 @@ class Session:
                     if not re.fullmatch(rb"[0-9A-F]{8}", tag):
                         continue
                     if cmd.startswith(b"H"):
+                        self.menu.finish(("N", 1), time.monotonic())
                         current = None
                         if cmd[1:] != self.token:
                             peer.sendall(tag + b":STALE\n")
