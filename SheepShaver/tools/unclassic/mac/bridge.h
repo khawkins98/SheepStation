@@ -34,7 +34,9 @@ static inline int terminalSession(char operation)
     if (!gt_host_present()) return 0;
     UInt32 regs[4] = {0};
     Str255 msg = "\p[UNCLASSIC1]T";
-#ifdef UNCLASSIC_SHELL
+#ifdef UNCLASSIC_VOLUME
+    msg[11] = 'D';
+#elif defined(UNCLASSIC_SHELL)
     msg[11] = 'T';
 #endif
     msg[13] = operation;
@@ -48,7 +50,10 @@ static int transfer(UInt32 regs[4], const char *out, size_t count)
     if (count > 128 || (!out && count) || !gt_host_present()) return -1;
     Str255 msg;
     msg[0] = 13 + count;
-#ifdef UNCLASSIC_STORE
+#ifdef UNCLASSIC_VOLUME
+    if (count > 31) return -1;
+    memcpy(msg + 1, out ? "[UNCLASSICD]W" : "[UNCLASSICD]R", 13);
+#elif defined(UNCLASSIC_STORE)
     memcpy(msg + 1, out ? "[UNCLASSICS]W" : "[UNCLASSICS]R", 13);
 #elif defined(UNCLASSIC_SHELL)
     memcpy(msg + 1, out ? "[UNCLASSICT]W" : "[UNCLASSICT]R", 13);

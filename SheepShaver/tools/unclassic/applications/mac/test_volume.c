@@ -1,0 +1,47 @@
+#include "volume_protocol.h"
+#include <assert.h>
+#include <string.h>
+
+#define PATH(s) volumePath((const uint8_t *)(s), sizeof(s) - 1)
+int main(void)
+{
+    assert(PATH("") && PATH("Linux Applications/Read Me.txt"));
+    assert(PATH("1234567890123456789012345678901"));
+    assert(!PATH("12345678901234567890123456789012"));
+    assert(!PATH("one//two") && !PATH("a/") && !PATH("/a"));
+    assert(!PATH("../a") && !PATH("a/.") && !PATH("a/../b"));
+    assert(!PATH(".Sony") && !PATH("one/..two"));
+    assert(!PATH("a:b") && !PATH("a\\b") && !PATH("a\0b"));
+    assert(!PATH("a\n") && !PATH("\177") && !PATH("\377"));
+    uint8_t p[vPath + 1];
+    memset(p, 'a', sizeof p);
+    for (size_t i = 15; i < vPath; i += 17) p[i] = '/';
+    assert(volumePath(p, vPath) && !volumePath(p, sizeof p));
+
+    Request r;
+    uint8_t h[vHeader] = {'W', 0, 2, 0, 1, 2, 3, 4, 0, 0, 16, 0};
+    assert(requestSize(h, &r) == vHeader + vPath + vChunk);
+    assert(r.offset == 0x01020304);
+    h[0] = 'R';
+    assert(requestSize(h, &r) == vHeader + vPath);
+    h[11] = 1;
+    assert(!requestSize(h, &r));
+    memset(h, 0, sizeof h);
+    h[0] = 'L';
+    assert(!requestSize(h, &r));
+    h[7] = 1;
+    assert(requestSize(h, &r) == vHeader);
+    h[0] = 'Z';
+    assert(!requestSize(h, &r));
+    h[7] = 0;
+    assert(requestSize(h, &r) == vHeader);
+    h[2] = 2; h[3] = 1;
+    assert(!requestSize(h, &r));
+    h[2] = 0; h[1] = 1;
+    assert(!requestSize(h, &r));
+    h[0] = 'X'; h[1] = 0;
+    assert(!requestSize(h, &r));
+    assert(writeFits(0, 0, vChunk) && writeFits(10, 5, 6));
+    assert(!writeFits(0, 1, 1) && !writeFits(0, UINT32_MAX, 1));
+    assert(!writeFits(INT32_MAX, INT32_MAX - 1, 2));
+}
