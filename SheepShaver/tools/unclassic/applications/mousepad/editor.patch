@@ -1,29 +1,33 @@
 --- a/calc.c
 +++ b/calc.c
-@@ -29,5 +29,5 @@
+@@ -29,5 +29,9 @@
 -#define WINDOW_TITLE "\pFirefox - Unclassic"
 -#define ABOUT_TITLE "\pUnclassic Web"
 -#define ABOUT_TEXT "\pFirefox on ARM64 Linux. Offline pages only. Use Navigate to reload a page or refresh the displayed image."
 -#define STATUS_PREFIX "Offline  /  QuickTime RGB"
 -#define READY_TEXT "Click a link or type in a field"
++#ifdef UNCLASSIC_LIBRARY
++#include "library.h"
++#else
 +#define WINDOW_TITLE "\pMousepad - Unclassic"
 +#define ABOUT_TITLE "\pUnclassic Mousepad"
 +#define ABOUT_TEXT "\pMousepad on ARM64 Linux. Offline experiment. Files exist only in this temporary Linux session."
 +#define STATUS_PREFIX "Linux  /  Mousepad"
 +#define READY_TEXT "Temporary files only"
-@@ -122 +122 @@
++#endif
+@@ -122 +126 @@
 -    if (!terminalSession('D')) {stop("Disconnected");return;}
 +    if (!terminalSession('D')) {stop("Session ended  /  Command-Q to close");return;}
-@@ -150 +150 @@
+@@ -150 +154 @@
 -        if(n<0){stop("Disconnected");return;}
 +        if(n<0){stop("Session ended  /  Command-Q to close");return;}
-@@ -156 +156 @@
+@@ -156 +160 @@
 -        if(n<0){stop("Disconnected");return;}
 +        if(n<0){stop("Session ended  /  Command-Q to close");return;}
-@@ -168 +168 @@
+@@ -168 +172 @@
 -        if(n<0){stop("Disconnected");return;}
 +        if(n<0){stop("Session ended  /  Command-Q to close");return;}
-@@ -194 +194,15 @@
+@@ -194 +198,15 @@
 -    case 129: quit=1;break;
 +    case 129:
 +        if (item == 1) enqueue("UW KEY new 0\n");
@@ -40,7 +44,7 @@
 +            (ConstStringPtr)"\pAll temporary documents, including saved files, will be lost.",
 +            (ConstStringPtr)"\pDiscard", (ConstStringPtr)"\pCancel")) quit=1;
 +        break;
-@@ -213,12 +227,3 @@
+@@ -213,12 +231,3 @@
 -#ifdef UNCLASSIC_WEB
 -        if (SLOT != 'W') break;
 -        if (item == 1) enqueue("UW KEY back 0\n");
@@ -56,19 +60,23 @@
 +        if (item == 1) enqueue("UW KEY undo 0\n");
 +        if (item == 2) enqueue("UW KEY all 0\n");
 +        if (item == 4) enqueue("UW GET 0 0\n");
-@@ -248 +253 @@
+@@ -248 +257 @@
 -        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Disconnected");
 +        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Session ended  /  Command-Q to close");
-@@ -254 +259,4 @@
+@@ -254 +263,4 @@
 -    case inGoAway: if (TrackGoAway(w, p)) quit = 1; break;
 +    case inGoAway: if (TrackGoAway(w, p)) {
 +        if (attached) enqueue("UW KEY close 0\n");
 +        else quit=1;
 +    } break;
-@@ -301 +309 @@
+@@ -279,0 +292,3 @@
++#ifdef UNCLASSIC_LIBRARY
++    if (!loadTitle()) return 1;
++#endif
+@@ -301 +316 @@
 -    if (!attached) stop("Disconnected");
 +    if (!attached) stop("Session ended  /  Command-Q to close");
-@@ -328,3 +336,4 @@
+@@ -328,3 +343,4 @@
 -                    const char *name = SLOT == 'W'
 -                        ? webKey(e.message & charCodeMask, e.modifiers)
 -                        : calcKey(e.message & charCodeMask);

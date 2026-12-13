@@ -17,6 +17,83 @@ import launch
 
 
 class Mousepad(unittest.TestCase):
+    def test_single_process_profiles(self):
+        for app in launch.PROFILES:
+            packet = f"LIBRARY 31 {launch.executable(app)}".encode()
+            self.assertEqual(launch.identity(packet, app), 31)
+            for other in [None, *launch.PROFILES]:
+                if app != other:
+                    with self.assertRaises(ValueError):
+                        launch.identity(packet, other)
+            for bad in [
+                packet + b" --open",
+                packet + b"\n",
+                packet.replace(b" 31 ", b" 0 "),
+                packet.replace(b"LIBRARY", b"MOUSEPAD"),
+            ]:
+                with self.assertRaises(ValueError):
+                    launch.identity(bad, app)
+        with self.assertRaises(ValueError):
+            launch.identity(b"LIBRARY 2 /usr/bin/gnumeric", "gnumeric")
+        for app in ["", "sh", "../abiword", "mousepad\n", "cat /tmp/profile"]:
+            with self.assertRaises(ValueError):
+                launch.identity(f"LIBRARY 1 /usr/bin/{app}".encode(), app)
+
+    def test_library_prepares_named_bundle_and_profile(self):
+        from icons.test_icons import png, read_resources, repo, template
+
+        for app, label in launch.PROFILES.items():
+            with (
+                self.subTest(app=app),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(launch.run, "media") as media,
+            ):
+                root = Path(tmp)
+                (root / "build").mkdir()
+                (root / "library-helper").write_bytes(b"fixture")
+                (root / "build/Library.bin").write_bytes(template(b"UcLb"))
+                (root / "pins").write_text(
+                    "\n".join(
+                        launch.shared.digest(root / n) + "  " + n
+                        for n in ("library-helper", "build/Library.bin")
+                    )
+                )
+                archive = root / "repo"
+                members = [(f"usr/bin/{app}", b"fixture")]
+                members.extend(
+                    (path, png(n)) for n, path in launch.ICON_PATHS.get(app, {}).items()
+                )
+                args = SimpleNamespace(
+                    system=root / "mac",
+                    repo=[archive, repo(archive, app, members)],
+                    build=root,
+                    app=app,
+                )
+                launch.prepare(args, root)
+                item = root / (label + ".bin")
+                media.assert_called_once_with(root, [item], args.system, folder=True)
+                data = item.read_bytes()
+                self.assertEqual(data[65:73], b"APPLUcLb")
+                self.assertEqual(
+                    read_resources(data)[b"UcLb", 0],
+                    bytes([len(label)]) + label.encode(),
+                )
+                with tarfile.open(root / "assets/helper.tar") as tar:
+                    self.assertEqual(tar.extractfile("profile").read(), app.encode())
+                    self.assertEqual(tar.extractfile("helper").read(), b"fixture")
+                wrong = repo(archive, "other", members)
+                with self.assertRaises(ValueError):
+                    launch.shortcut(
+                        root, root / "build/Library.bin", archive, wrong, app
+                    )
+                args.app = "unreviewed"
+                with self.assertRaises(ValueError):
+                    launch.prepare(args, root)
+                args.app = app
+                (root / "library-helper").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "unapproved build input"):
+                    launch.prepare(args, root)
+
     def test_isolated_commands(self):
         for command in [
             b"KEY saveas 0",

@@ -5,8 +5,30 @@ set -eu
 
 mkdir /repo
 tar -C /repo -xf /dev/vdb
+# Only the fixed bootstrap can supply an ID. The guest application and
+# .desktop metadata never select a package or supply install arguments.
+app=mousepad
+if [ -f /tmp/profile ]; then
+    case "$(cat /tmp/profile)" in
+        mousepad) app=mousepad ;;
+        abiword) app=abiword ;;
+        gnumeric) app=gnumeric ;;
+        ristretto) app=ristretto ;;
+        *) exit 1 ;;
+    esac
+fi
 apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add \
-    sway grim dbus mousepad font-dejavu xkeyboard-config
+    sway grim dbus "$app" font-dejavu xkeyboard-config
+if [ -f /tmp/profile ]; then
+    apk --no-network --repositories-file /dev/null verify /repo/community/aarch64/"$app"-[0-9]*.apk
+    binary=/usr/bin/$app
+    if [ "$app" = gnumeric ]; then binary=/usr/bin/gnumeric-1.12.60; fi
+    owner=$(apk --no-network --repositories-file /dev/null info --who-owns "$binary")
+    case "$owner" in
+        "$binary is owned by $app-"[0-9]*) ;;
+        *) exit 1 ;;
+    esac
+fi
 adduser -D -s /bin/sh gallery
 mkdir -m 700 /run/unclassic
 chown gallery /run/unclassic

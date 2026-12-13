@@ -1,7 +1,8 @@
-"""One disposable Mousepad session on an isolated Mac Gallery and offline Linux VM."""
+"""One disposable application session on an isolated Mac Gallery and offline Linux VM."""
 
 import argparse
 from contextlib import ExitStack
+import io
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import shared
 from shared import run, wayland_bridge
+from mousepad.profiles import PROFILES, executable
 
 # Never enable these actions for a browser or forward arbitrary keysyms.
 KEYS = frozenset(
@@ -61,20 +63,51 @@ class Views:
             raise ValueError("unexpected view record")
         seq, pid, node, tiled, floating = map(int, record.split()[1:])
         if seq != revision or pid != self.pid or not 1 <= tiled + floating <= 128:
-            raise ValueError("view does not match Mousepad")
+            raise ValueError("view does not match selected process")
         print("UT", seq, pid, node, tiled, floating, flush=True)
         self.pending = True
         return True
 
 
+ICON_PATHS = {
+    package: {n: f"usr/share/icons/hicolor/{n}x{n}/apps/{stem}.png" for n in (16, 32)}
+    for package, stem in {
+        "mousepad": "org.xfce.mousepad",
+        "abiword": "abiword",
+        "gnumeric": "org.gnumeric.gnumeric",
+        "ristretto": "org.xfce.ristretto",
+    }.items()
+}
+
+
+def shortcut(work, template, repo, digest, app):
+    from icons import macbinary, package_pngs
+
+    label = PROFILES[app]
+    data = template.read_bytes()
+    if data[69:73] != b"UcLb":
+        raise ValueError("unexpected library template")
+    # Inspect the single approved APK, never a .desktop-provided path.
+    images = package_pngs(repo, digest, app, ICON_PATHS[app])
+    target = work / (label + ".bin")
+    with target.open("xb") as out:
+        out.write(macbinary(data, label, images))
+    return target
+
+
 def prepare(args, work):
+    app = getattr(args, "app", None)
+    if app is not None:
+        executable(app)  # Reject unapproved callers of the Python entry point.
+    helper = "library-helper" if app else "helper"
+    template = "build/Library.bin" if app else "build/Mousepad.bin"
     pins = {
         name: digest
         for digest, name in (
             line.split() for line in (args.build / "pins").read_text().splitlines()
         )
     }
-    for name in ("helper", "build/Mousepad.bin"):
+    for name in (helper, template):
         if shared.digest(args.build / name) != pins.get(name):
             raise ValueError("unapproved build input: " + name)
     repo = Path(args.repo[0]).resolve(strict=True)
@@ -85,7 +118,7 @@ def prepare(args, work):
     (assets / "repo.tar").symlink_to(repo)
     with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
         for name, path in [
-            ("helper", args.build / "helper"),
+            ("helper", args.build / helper),
             ("start.sh", HERE / "start.sh"),
             ("sway.conf", HERE / "sway.conf"),
         ]:
@@ -94,7 +127,29 @@ def prepare(args, work):
                 entry.size = os.fstat(src.fileno()).st_size
                 entry.mode = 0o755 if name == "helper" else 0o644
                 tar.addfile(entry, src)
-    return run.media(work, args.build / "build/Mousepad.bin", args.system)
+        if app:
+            data = app.encode("ascii")
+            entry = tarfile.TarInfo("profile")
+            entry.size = len(data)
+            entry.mode = 0o444
+            tar.addfile(entry, io.BytesIO(data))
+    if app:
+        item = shortcut(work, args.build / template, repo, args.repo[1], app)
+        return run.media(work, [item], args.system, folder=True)
+    return run.media(work, args.build / template, args.system)
+
+
+def identity(hello, app):
+    # The helper has checked /proc/<pid>/exe against its own compiled
+    # manifest. Require that same executable here before starting the Mac.
+    if app is None:
+        marker, path = b"MOUSEPAD", b"/usr/bin/mousepad"
+    else:
+        marker, path = b"LIBRARY", executable(app).encode("ascii")
+    match = re.fullmatch(marker + rb" ([1-9][0-9]{0,9}) " + re.escape(path), hello)
+    if not match:
+        raise ValueError("unexpected application")
+    return int(match[1])
 
 
 class Companion:
@@ -152,11 +207,8 @@ def serve(work, args, cancel):
         except InterruptedError:
             if cancel.signum:
                 return 128 + cancel.signum
-            raise RuntimeError("Mousepad startup failed") from None
-        match = re.fullmatch(rb"MOUSEPAD ([1-9][0-9]{0,9}) /usr/bin/mousepad", hello)
-        if not match:
-            raise ValueError("unexpected application")
-        views = Views(int(match[1]))
+            raise RuntimeError("application startup failed") from None
+        views = Views(identity(hello, getattr(args, "app", None)))
         print("MAPPED", hello.decode(), flush=True)
         cmd = [
             run.TOOLS / "sheep",
@@ -205,7 +257,7 @@ def serve(work, args, cancel):
                         )
                     break
         except (ValueError, OSError, zlib.error) as exc:
-            print("Mousepad disconnected", type(exc).__name__, flush=True)
+            print("Application disconnected", type(exc).__name__, flush=True)
         finally:
             listener.close()
             run.stop_linux(linux)
@@ -221,6 +273,11 @@ def main():
     for name in ["system", "boot", "live", "build"]:
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--repo", required=True, nargs=2, metavar=("TAR", "SHA256"))
+    parser.add_argument(
+        "--app",
+        choices=PROFILES,
+        help="use a --library build and one approved application",
+    )
     parser.add_argument("--vnc", action="store_true")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()

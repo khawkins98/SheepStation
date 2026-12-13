@@ -122,6 +122,13 @@ func stop(cmd *exec.Cmd) {
 	cmd.Wait()
 }
 
+func selection(profile string) (string, error) {
+	if path, ok := approved[profile]; ok {
+		return path, nil
+	}
+	return "", errors.New("unapproved application")
+}
+
 func run() error {
 	if os.Geteuid() == 0 {
 		return errors.New("refusing privileged compositor")
@@ -156,7 +163,18 @@ func run() error {
 		return err
 	}
 	defer keyboard.Close()
-	const editor = "/usr/bin/mousepad"
+	editor, marker := "/usr/bin/mousepad", "MOUSEPAD"
+	if len(approved) != 0 {
+		key, err := os.ReadFile("/tmp/profile")
+		if err != nil {
+			return err
+		}
+		editor, err = selection(string(key))
+		if err != nil {
+			return err
+		}
+		marker = "LIBRARY"
+	}
 	app, err := start(editor)
 	if err != nil {
 		return err
@@ -179,12 +197,12 @@ func run() error {
 			return err
 		}
 		defer port.Close()
-		if _, err = fmt.Fprintf(port, "MOUSEPAD %d %s\n", pid, exe); err != nil {
+		if _, err = fmt.Fprintf(port, "%s %d %s\n", marker, pid, exe); err != nil {
 			return err
 		}
 		return colourServe(ptr, keyboard, pid, port, port)
 	}
-	return errors.New("Mousepad did not map")
+	return errors.New("application did not map")
 }
 
 func main() {

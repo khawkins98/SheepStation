@@ -1,8 +1,12 @@
+#ifndef ABOUT_LABEL
+#define ABOUT_LABEL "About Mousepad..."
+#define QUIT_LABEL "Quit Mousepad"
+#endif
 #include "Menus.r"
 
 resource 'MENU' (128) {
     128, textMenuProc, allEnabled, enabled, apple,
-    { "About Mousepad...", noIcon, noKey, noMark, plain;
+    { ABOUT_LABEL, noIcon, noKey, noMark, plain;
       "-", noIcon, noKey, noMark, plain; }
 };
 resource 'MENU' (129) {
@@ -15,7 +19,7 @@ resource 'MENU' (129) {
       "Save As...", noIcon, noKey, noMark, plain;
       "-", noIcon, noKey, noMark, plain;
       "Close Document", noIcon, "W", noMark, plain;
-      "Quit Mousepad", noIcon, "Q", noMark, plain;
+      QUIT_LABEL, noIcon, "Q", noMark, plain;
       "-", noIcon, noKey, noMark, plain;
       "Discard Linux Session...", noIcon, noKey, noMark, plain; }
 };

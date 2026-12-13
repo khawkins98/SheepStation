@@ -79,3 +79,31 @@ and checks delivery against the acknowledged view. Rapid focus round trips,
 same-view tabs and internal popups can evade the sampled identity check.
 No general-purpose text input, durable documents or arbitrary app launching
 is provided. Teardown closes the Linux side independently of Finder.
+
+## Isolated application trials
+
+Add `--library` to the build command to build a second worker and a
+single reusable Classic application. This retains the standalone Mousepad
+targets. Supply an approved repository and its digest from the same
+verified staging transaction.
+
+```sh
+bash build.sh "$WORK/products" "$PPC_TOOLCHAIN" --library
+python3 launch.py --app abiword --system "$SYSTEM" --boot "$BOOT" --live "$LIVE" \
+    --build "$WORK/products" --repo "$WORK/repo.tar" "$REPO_SHA256"
+```
+
+Open **Gallery → Linux Applications → AbiWord**. Each trial has exactly one
+application. Other experimental profiles are `gnumeric`, `mousepad` and
+`ristretto`. These profiles identify launch candidates, without guaranteeing
+that their windows fit or that every generic menu command works. All storage
+is temporary. Sharing a Mac volume is unavailable in this isolated mode.
+
+The Finder name and icons come from a fixed label and reviewed PNG paths in
+the pinned package. The window uses the bundle name. Linux verifies the
+package signature and executable owner, then an unprivileged process
+launches the exact compiled executable without arguments. The host checks
+the mapped executable against the selected profile before the Mac starts.
+All top-level windows and dialogs must belong to that same PID. A package
+version that changes the Gnumeric executable target needs a profile update.
+Packages that delegate to subprocesses need separate process verification.

@@ -46,3 +46,16 @@ func TestRefreshRequiresLiveView(t *testing.T) {
 		t.Fatal("stale refresh could reuse a former target")
 	}
 }
+
+func TestClosedProfile(t *testing.T) {
+	for _, bad := range []string{"", "Mousepad", "../mousepad", "mousepad\n", "mousepad --help", "/usr/bin/abiword", "sh"} {
+		if _, err := selection(bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	for key, expected := range approved {
+		if path, err := selection(key); err != nil || path != expected {
+			t.Fatalf("unexpected executable for %q", key)
+		}
+	}
+}
