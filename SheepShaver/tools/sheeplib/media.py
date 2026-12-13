@@ -45,16 +45,7 @@ MIN_BLANK_BYTES = 800 * 1024
 MAX_BLANK_BYTES = 32 * 1024 * 1024 * 1024
 DEFAULT_BLANK_BYTES = 256 * 1024 * 1024
 
-# Exact padded identities emitted before #526 taught the clean-room driver
-# StartLib's control-17 physical-Prime contract.  Rewriting is deliberately
-# limited to these source-built artifacts: an arbitrary Apple_Driver_ATA may
-# have private metadata or loader rules that this tool cannot safely assume.
-REFRESHABLE_DRIVER_SHA256 = frozenset({
-    "b1f2e481fd76384cd724d68835adaf1474b977292e68f1b70f7988cb0bad2391",
-    "0933421884fa457ac889a77020faa5d465c5dd7e4a954b181b7a07feec6ab91e",
-    "d304341d824edfdf6da12be4d1708ca44a78ab5442bfb9982e969de548e60767",
-    "bdc8c141eea900a7458aacbf85cb01f59a7862f6bbf3a626e6c4b3594061567a",
-})
+REFRESHABLE_DRIVER_SHA256 = frozenset(ata_driver.PADDED_IDENTITIES[:-1])
 
 
 @dataclass(frozen=True)
@@ -69,13 +60,10 @@ class MediaError(ValueError):
     """The input is not usable media, or the requested output is unsafe."""
 
 
-# What has been measured about stale identities, shared by every message that claims a
-# consequence (sheep's refusals and doctor, the e2e preflight): only identity bdc8c141... on
-# newworld-native-product-v0228; the other refreshable identities are unmeasured.
-STALE_MEASURED = ("one such driver kept an exchange disk from mounting (#58) and a system "
+# Name the measured example. Some older drivers still boot unmodified.
+STALE_MEASURED = ("driver bdc8c141 kept an exchange disk from mounting (#58) and a system "
                   "disk from booting (blinking ?, measured 2026-12-11 on "
-                  "newworld-native-product-v0228); other old driver versions are treated "
-                  "the same way but were not measured")
+                  "newworld-native-product-v0228)")
 
 
 class DriverNotManaged(MediaError):
@@ -355,39 +343,13 @@ def _generated_driver_location(source: Path) -> tuple[int, int, int, bytes]:
     return part.idx, offset, loaded_size, loaded
 
 
-def generated_driver_refresh_status(
-        source: str | os.PathLike[str]) -> tuple[str, str, bool]:
-    """Return (source hash, target hash, needs refresh) for managed generated media.
-
-    Derived from :func:`_driver_identity`, the one predicate shared with
-    :func:`generated_driver_identity`, so `refresh-driver --if-needed`, `media inspect`,
-    the launch refusals and `sheep doctor` cannot disagree about which disks are stale.
-    """
-    state, source_hash, reason = _driver_identity(source)
-    target_hash = hashlib.sha256(ata_driver.padded_driver_image()).hexdigest()
-    if state == "unmanaged":
-        raise DriverNotManaged(reason)
-    if state == "unknown-generated":
-        raise DriverNotManaged(
-            f"driver refresh refuses unknown clean-room identity {source_hash}")
-    return source_hash, target_hash, state == "stale"
-
-
-def _driver_identity(source: str | os.PathLike[str]) -> tuple[str, str | None, str]:
-    """(state, driver sha256 or None, why an unmanaged driver is not ours). Read-only."""
-    source_path = Path(source).expanduser().resolve()
-    if not source_path.is_file():
-        raise MediaError(f"cannot read media '{source_path}'")
-    try:
-        _idx, _offset, _size, loaded = _generated_driver_location(source_path)
-    except MediaError as exc:
-        return "unmanaged", None, str(exc)
-    source_hash = hashlib.sha256(loaded).hexdigest()
-    if source_hash == hashlib.sha256(ata_driver.padded_driver_image()).hexdigest():
-        return "current", source_hash, ""
+def _driver_state(source_hash: str, target_hash: str) -> str:
+    """Keep inspection and explicit copy-only recovery on the same identity ledger."""
+    if source_hash == target_hash:
+        return "current"
     if source_hash in REFRESHABLE_DRIVER_SHA256:
-        return "stale", source_hash, ""
-    return "unknown-generated", source_hash, ""
+        return "stale"
+    return "unknown-generated"
 
 
 def generated_driver_identity(source: str | os.PathLike[str]) -> tuple[str, str | None]:
@@ -395,8 +357,7 @@ def generated_driver_identity(source: str | os.PathLike[str]) -> tuple[str, str 
 
     States:
     - ``current``: this build's payload.
-    - ``stale``: exactly what ``refresh-driver --if-needed`` would rewrite, a known
-      historical NewSheep clean-room payload (#58; measured failures in docs/#70).
+    - ``stale``: a known historical SheepStation clean-room payload (#58, #70).
     - ``unknown-generated``: the layout, checksum and clean-room provenance marker prove
       SheepStation generated it, but the hash is neither current nor known-stale (a newer,
       unreleased or forgotten build). Callers warn loudly but still attach it (#70 stage 2):
@@ -407,8 +368,55 @@ def generated_driver_identity(source: str | os.PathLike[str]) -> tuple[str, str 
       treat them as before this check existed. A generated driver edited locally but still
       checksum-valid keeps its provenance marker and is ``unknown-generated``.
     """
-    state, source_hash, _reason = _driver_identity(source)
-    return state, source_hash
+    source_path = Path(source).expanduser().resolve()
+    if not source_path.is_file():
+        raise MediaError(f"cannot read media '{source_path}'")
+    try:
+        _idx, _offset, _size, loaded = _generated_driver_location(source_path)
+    except MediaError:
+        return "unmanaged", None
+    source_hash = hashlib.sha256(loaded).hexdigest()
+    target_hash = hashlib.sha256(ata_driver.padded_driver_image()).hexdigest()
+    return _driver_state(source_hash, target_hash), source_hash
+
+
+def overlay_eligible(source: Path, stale_hash: str) -> bool:
+    """Check a known stale disk against the Unix ATA view before admitting it.
+
+    Compare the generator's fixed entries verbatim. Volume names and flags can
+    change, but only the original free tail or a single graft can follow p6.
+    test_file_overlay_matches_refresh exercises both sides on the same bytes.
+    """
+    if stale_hash in ata_driver.COPY_ONLY_IDENTITIES:
+        return False
+    with source.open("rb") as fp:
+        prefix = fp.read(apm.SYNTH_HFS_START * BS)
+        sectors, partial = divmod(os.fstat(fp.fileno()).st_size, BS)
+    if partial or len(prefix) != apm.SYNTH_HFS_START * BS:
+        return False
+    blocks = int.from_bytes(prefix[4:8], "big")
+    n = int.from_bytes(prefix[22:24], "big")
+    if blocks not in (sectors, sectors - 1) or not 1 <= n <= apm.SYNTH_DRIVER_PART_BLOCKS:
+        return False
+    start = apm.SYNTH_DRIVER_START * BS
+    old = prefix[start:start + n * BS]
+    if (hashlib.sha256(old).hexdigest() != stale_hash or
+            any(prefix[start + len(old):start + len(ata_driver.padded_driver_image())])):
+        return False
+    template = apm.synthetic_apm_prefix(3, old)
+    if prefix[:4] != template[:4] or prefix[8:6*BS] != template[8:6*BS]:
+        return False
+    def entry(index):
+        return struct.unpack_from(">2s2xIII32x11s", prefix, index * BS)
+    sig, entries, offset, count, kind = entry(6)
+    if (sig, entries, offset, kind[:10]) != (b"PM", 7, 128, b"Apple_HFS\0") or count < 3:
+        return False
+    sig, entries, offset, size, kind = entry(7)
+    if (sig, entries) != (b"PM", 7) or offset + size != sectors:
+        return False
+    if kind[:10] == b"Apple_HFS\0":
+        return blocks == sectors - 1 and offset == 144 + count and size > 0
+    return kind == b"Apple_Free\0" and offset == 128 + count and size == 16
 
 
 def generated_driver_state(source: str | os.PathLike[str]) -> str:
@@ -430,8 +438,7 @@ def _clone_or_copy_media(source: Path, output: Path, *, force: bool) -> None:
         output.unlink()
     # WHY use clonefile rather than always streaming the image: legacy combined disks are
     # commonly several GiB, while the refresh changes only the driver partition. An APFS clone
-    # preserves the copy-only safety contract without turning a 3 KiB repair into another boot
-    # delay or requiring a second disk-image worth of free space.
+    # preserves the copy-only safety contract without requiring another disk image worth of space.
     if platform.system() == "Darwin":
         libc = ctypes.CDLL(None, use_errno=True)
         clonefile = libc.clonefile
@@ -439,25 +446,47 @@ def _clone_or_copy_media(source: Path, output: Path, *, force: bool) -> None:
         clonefile.restype = ctypes.c_int
         if clonefile(os.fsencode(source), os.fsencode(output), 0) == 0:
             return
-        if output.exists():
-            output.unlink()
-        # EXDEV/ENOTSUP are ordinary cross-filesystem/non-APFS cases. Other errors still fall
-        # through to the established exclusive copy path, which reports an actionable failure.
-    try:
-        with source.open("rb") as src, _open_output(output, False) as dst:
-            shutil.copyfileobj(src, dst, 1024 * 1024)
-    except Exception:
+        # A concurrent creator may now own output. The exclusive open
+        # below must never remove that file, even if clonefile failed.
+    with source.open("rb") as src, _open_output(output, False) as dst:
         try:
-            output.unlink()
-        except OSError:
-            pass
-        raise
+            shutil.copyfileobj(src, dst, 1024 * 1024)
+            dst.flush()
+        except Exception:
+            output.unlink(missing_ok=True)
+            raise
+
+
+def _check_refresh_space(source: Path, driver_index: int, offset: int,
+                         old_size: int, new_size: int) -> None:
+    # Identification tolerates private metadata and incomplete maps so the
+    # launcher can still flag a known driver. Writing needs proof of ownership.
+    with source.open("rb") as fp:
+        prefix = fp.read(apm.SYNTH_HFS_START * BS)
+        sectors, partial = divmod(os.fstat(fp.fileno()).st_size, BS)
+    blocks, parts = apm.parse(prefix)
+    count = struct.unpack_from(">I", prefix, BS + apm.PM_MAP_CNT)[0]
+    start, end = apm.SYNTH_DRIVER_START, apm.SYNTH_HFS_START
+    if (partial or sectors < end or blocks not in (sectors, sectors - 1)
+            or prefix[2:4] != BS.to_bytes(2, "big") or offset != start * BS
+            or not len(parts) == count < start or parts[0].type != "Apple_partition_map"
+            or parts[0].start != 1 or parts[0].count < count):
+        raise MediaError("driver refresh requires a complete generated partition map")
+    for part in parts:
+        stop = part.start + part.count
+        if (struct.unpack_from(">I", prefix, part.idx * BS + apm.PM_MAP_CNT)[0] != count
+                or not part.start or stop > sectors
+                or (part.idx != 1 and part.start <= count)
+                or (part.idx != driver_index and part.start < end and stop > start)):
+            raise MediaError("driver refresh refuses unsafe partition bounds")
+    if any(prefix[offset + old_size:offset + new_size]):
+        raise MediaError("driver refresh refuses occupied driver growth space")
 
 
 def refresh_generated_driver(source: str | os.PathLike[str],
                              output: str | os.PathLike[str], *,
                              force: bool = False) -> DriverRefresh:
-    """Copy media and refresh only a known pre-#526 generated ATA driver.
+    """Copy media and refresh only a known historical generated ATA driver.
 
     The source is never opened writable.  HFS partitions and all other blocks are
     copied byte-for-byte; only the driver payload and its checksum-bearing APM
@@ -478,47 +507,33 @@ def refresh_generated_driver(source: str | os.PathLike[str],
     source_hash = hashlib.sha256(old_driver).hexdigest()
     target_driver = ata_driver.padded_driver_image()
     target_hash = hashlib.sha256(target_driver).hexdigest()
-    if source_hash == target_hash:
-        changed = False
-    elif source_hash in REFRESHABLE_DRIVER_SHA256:
-        changed = True
-    else:
+    state = _driver_state(source_hash, target_hash)
+    if state == "unknown-generated":
         raise DriverNotManaged(
             f"driver refresh refuses unknown clean-room identity {source_hash}")
+    changed = state == "stale"
     if len(target_driver) > apm.SYNTH_DRIVER_PART_BLOCKS * BS:
         raise MediaError("current generated ATA driver exceeds its reserved partition")
 
+    if changed:
+        _check_refresh_space(source_path, part_idx, driver_offset, old_size, len(target_driver))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     created = False
     try:
         _clone_or_copy_media(source_path, output_path, force=force)
         created = True
         if changed:
-            # WHY rewrite the complete previously loaded extent: the ROM checksums
-            # exactly ddSize sectors. Zeroing the tail prevents stale instructions
-            # from surviving when a later driver body becomes shorter.
-            new_loaded_size = ((len(target_driver) + BS - 1) // BS) * BS
-            if new_loaded_size > apm.SYNTH_DRIVER_PART_BLOCKS * BS:
-                raise MediaError("current generated ATA driver exceeds its reserved partition")
             with output_path.open("r+b") as dst:
+                # The general APM writers clear unused descriptors and processor
+                # padding. Preserve private fields on copy-only layouts.
                 dst.seek(driver_offset)
-                dst.write(target_driver)
-                if old_size > len(target_driver):
-                    dst.write(b"\0" * (old_size - len(target_driver)))
-                prefix = bytearray(apm.SYNTH_HFS_START * BS)
-                dst.seek(0)
-                if dst.readinto(prefix) != len(prefix):
-                    raise MediaError("refreshed output became truncated")
-                apm.set_drivers(
-                    prefix,
-                    [apm.DriverDescriptor(driver_offset // BS,
-                                          new_loaded_size // BS, 0x0701)],
-                )
-                apm.set_driver_boot_fields(
-                    prefix, part_idx, boot_size=new_loaded_size,
-                    cksum=apm.boot_cksum(target_driver), processor="68000")
-                dst.seek(0)
-                dst.write(prefix)
+                dst.write(target_driver.ljust(old_size, b"\0"))
+                dst.seek(apm.DDM_DRVR_TAB + 4)
+                dst.write(struct.pack(">H", len(target_driver) // BS))
+                dst.seek(part_idx * BS + apm.PM_BOOT_SIZE)
+                dst.write(struct.pack(">I", len(target_driver)))
+                dst.seek(part_idx * BS + apm.PM_BOOT_CKSUM)
+                dst.write(struct.pack(">I", apm.boot_cksum(target_driver)))
                 dst.flush()
                 os.fsync(dst.fileno())
         _idx, _off, _size, verified = _generated_driver_location(output_path)

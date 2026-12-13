@@ -52,7 +52,7 @@ def test_stale_driver_is_refused_with_copy_only_remedy(stale_disk):
     before = stale_disk.read_bytes()
     with pytest.raises(media_preflight.StaleDriverMedia) as caught:
         media_preflight.check_ata_driver(stale_disk)
-    assert "pre-#526" in str(caught.value)
+    assert "stale generated ATA driver" in str(caught.value)
     assert f"-o {stale_disk.with_name('bench-refreshed.dsk')}" in str(caught.value)
     assert stale_disk.read_bytes() == before
 

@@ -393,7 +393,7 @@ fn publish_rom_environment(command: &mut Command, vars: Option<&HashMap<String, 
     }
 }
 
-/// sheep's deliberate opt-in to attach a known-stale ATA driver (#70 stage 3). It is read only
+/// sheep's override for a stale driver outside the automatic overlay (#70). It is read only
 /// from sheep's process environment and is meant for e2e measurements, so every app launch and
 /// preflight strips it: a shell export (or a per-Mac env entry relayed as process env to a
 /// preflight) must never weaken a user's Mac.
@@ -905,86 +905,6 @@ fn build_installed_native_newworld_command_with_transport(
 
 fn ofci_bootpath(partition: u32) -> String {
     format!("/pci/mac-io/ata-3/ata-disk@0:{}", partition)
-}
-
-fn legacy_generated_driver_refresh_media(profile: &VmProfile) -> Option<&str> {
-    // TODO(after 2027-02-10): remove this predicate, refresh_legacy_generated_driver(), its call
-    // in spawn_vm(), and their tests. The stale driver existed only in pre-release development
-    // VMs, so six months of dogfood migration is enough; PR #867 records the exact identities,
-    // safety boundary, and evidence (NewSheep PR #867, in the private pre-cutover history).
-    // Keep the current ATA driver and ordinary boot path -- only this launch-time cleanup expires.
-    // Only the historical graft workflow embedded NewSheep's generated ATA driver in a
-    // VM-owned disk. Plain-media VMs own no writable disk, and native-separate VMs may carry a
-    // user-supplied driver; widening this predicate would turn an exact migration into a guess.
-    (profile.machine_target == "newworld"
-        && !profile.is_native_separate_newworld()
-        && profile.active_boot_partition.is_some())
-    .then(|| profile.disk_paths.first().map(String::as_str))
-    .flatten()
-}
-
-fn refresh_legacy_generated_driver(profile: &VmProfile, sheep: &str) -> Result<(), String> {
-    let Some(media) = legacy_generated_driver_refresh_media(profile) else {
-        return Ok(());
-    };
-    let media_path = Path::new(media);
-    let parent = media_path.parent().ok_or_else(|| {
-        format!(
-            "Legacy combined disk has no parent: {}",
-            media_path.display()
-        )
-    })?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let staged = parent.join(format!(
-        ".{}.driver-refresh-{}-{}",
-        media_path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
-        nonce
-    ));
-    let output = Command::new(sheep)
-        .args(["media", "refresh-driver", media, "--output"])
-        .arg(&staged)
-        .args(["--if-needed", "--json"])
-        .output()
-        .map_err(|e| format!("Could not inspect the legacy ATA boot driver: {}", e))?;
-
-    // Exit 3 is an explicit "not a managed NewSheep driver" result. Preserve such media exactly
-    // and boot it as before; proprietary or locally modified drivers are not ours to rewrite.
-    if output.status.code() == Some(3) {
-        let _ = std::fs::remove_file(&staged);
-        return Ok(());
-    }
-    if !output.status.success() {
-        let _ = std::fs::remove_file(&staged);
-        let detail = if output.stderr.is_empty() {
-            String::from_utf8_lossy(&output.stdout)
-        } else {
-            String::from_utf8_lossy(&output.stderr)
-        };
-        return Err(format!(
-            "Could not safely refresh the legacy ATA boot driver: {}",
-            detail.trim()
-        ));
-    }
-    let facts: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|e| {
-        let _ = std::fs::remove_file(&staged);
-        format!("Could not read the ATA driver refresh result: {}", e)
-    })?;
-    if facts.get("changed").and_then(|value| value.as_bool()) != Some(true) {
-        let _ = std::fs::remove_file(&staged);
-        return Ok(());
-    }
-    // The media tool has already verified and fsynced the staged image. A same-directory rename
-    // publishes it atomically, so a crash cannot expose a half-written driver or HFS partition.
-    std::fs::rename(&staged, media_path).map_err(|e| {
-        let _ = std::fs::remove_file(&staged);
-        format!("Could not publish the refreshed ATA boot driver: {}", e)
-    })?;
-    let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
-    Ok(())
 }
 
 /// Boot command for a VM created with an installer + target disk (#446/#457): points
@@ -1896,18 +1816,8 @@ fn parse_stale_driver_refusal(detail: &str) -> Option<StaleDriverRefusal> {
         })
 }
 
-/// GUI wording for #58's stale-driver refusal. Native-separate Macs and Removable Disks have
-/// no in-app driver refresh. Legacy combined Macs do: `refresh_legacy_generated_driver` runs
-/// before a cold boot, so their launch never meets the refusal. A snapshot restore skips that
-/// refresh, and sheep downgrades the refusal to a warning for every role on a requested restore
-/// (the restored RAM already holds the driver), so restores do not reach this either.
-/// Plain-media Macs reach the `media` arm through `sheep preflight --media` when their image is a
-/// locked profile-ready ATA disk, which sheep copies verbatim. `manual-ata`, `asset` and `target`
-/// are CLI roles the app does not produce; they take the generic `_` wording (pinned by tests).
-/// Until native-separate Macs get an in-app refresh, the Terminal command sheep printed is a
-/// stopgap recovery, then reconnecting or importing the copy.
-/// Claims stay within what was measured (driver identity bdc8c141..., native product profile):
-/// an exchange disk did not mount (#58) and a system disk stopped at the blinking ? (2026-12-11).
+/// Eligible disks get the current driver in memory at ATA attach (#70). Keep the
+/// copy-only recovery command from sheep for disks it cannot safely attach (#58).
 fn stale_driver_gui_message(refusal: &StaleDriverRefusal) -> String {
     let name = Path::new(&refusal.path)
         .file_name()
@@ -2244,7 +2154,7 @@ fn run_system_import_preflight(source: &str, env_vars: &HashMap<String, String>)
             String::from_utf8_lossy(&check.stdout),
             String::from_utf8_lossy(&check.stderr)
         ).trim().to_string();
-        // #58: sheep refuses an import source with a stale generated driver; say so in app
+        // #58: sheep can refuse an import source with a stale generated driver; say so in app
         // words instead of relaying the CLI prose.
         return Err(match parse_stale_driver_refusal(&detail) {
             Some(refusal) => stale_driver_gui_message(&refusal),
@@ -6008,16 +5918,6 @@ fn spawn_vm(
         let sheep = find_sheep_cli()
             .ok_or("SheepStation launcher not found. Run SheepStation from a SheepStation checkout.")?;
         let emulator = find_emulator_binary()?;
-        // Same predicate as sheep's requested_snapshot_restore: a non-empty value naming an
-        // existing bundle. Otherwise this is a cold boot, which must migrate first, or sheep
-        // would refuse the stale disk at spawn with no GUI wording.
-        let restoring_snapshot = env_vars
-            .as_ref()
-            .and_then(|m| m.get("NS_RESTORE_SNAPSHOT"))
-            .is_some_and(|v| !v.is_empty() && Path::new(v).exists());
-        if !restoring_snapshot {
-            refresh_legacy_generated_driver(&profile, &sheep)?;
-        }
         vm::enforce_newworld_prefs_file_for_transport(id, console_transport)?;
         if let Some((binding, _)) = &rom_selection {
             let path = vm_dir.join("prefs");
@@ -6186,7 +6086,6 @@ fn spawn_vm(
     if let Some(native) = &native_nvram {
         append_native_nvram_handoff(&mut cmd, native, &storage_lock)?;
     }
-    let launch_notes: Vec<String> = Vec::new();
     cmd.stderr(Stdio::piped());
 
     // Managed launches pass the selected adapter via --setenv. Drop inherited
@@ -6197,6 +6096,8 @@ fn spawn_vm(
     cmd.env_remove(SHEEPSSL_ENV);
     cmd.env_remove(SHEEPSSL_SIMPLIFY_ENV);
     cmd.env_remove(STALE_DRIVER_ALLOW_ENV);
+    // Raw-driver comparisons must be explicit, never inherited from the shell.
+    cmd.env_remove("NS_ATA_DRIVER_OVERLAY");
     cmd.env_remove("NS_MACHINE_FORM_FACTOR");
     cmd.env_remove(printer::PRINTER_ENV);
     cmd.env_remove(printer::PRINTER_DIR_ENV);
@@ -6278,13 +6179,6 @@ fn spawn_vm(
             let log_name = format!("{}.log", ts);
             let log_path = logs_dir.join(&log_name);
             let mut log_file = std::fs::File::create(&log_path).ok();
-            // Launch-admission notes (#2766 port change) lead this run's own log.
-            if let Some(ref mut f) = log_file {
-                use std::io::Write;
-                for note in &launch_notes {
-                    writeln!(f, "{}", note).ok();
-                }
-            }
 
             // Direct OldWorld launches own this convenience link. NewWorld's slot wrapper
             // owns `last_run.log` and points it at the authoritative slot boot.log.
@@ -10621,9 +10515,9 @@ mod main_tests {
         checkout_sheep_cli_candidate, find_sheep_cli_in, emulator_processes_from_lease, ensure_shared_folder_change_allowed, force_stop_vm_for_state, get_writable_volumes_for_state, guest_vm_requested, parse_guest_virtual_memory,
         observe_samepid_restart, observe_vm_shadow_publication, observe_vm_state, vm_shadow_publication_receipt,
         AppState, GuestVmRuntimeStatus,
-        legacy_generated_driver_refresh_media, parse_last_json_line,
+        parse_last_json_line,
         parse_ui_acceptance_library, preflight_shared_folder, prepare_explicit_volume_attach,
-        refresh_legacy_generated_driver, require_native_nvram_launch_shape, route_pending_volume_poll,
+        require_native_nvram_launch_shape, route_pending_volume_poll,
         run_native_volume_command_phase, refresh_running_vms, spawn_vm, update_vm_setting_for_state,
         validate_display_setting_combination, validate_vm_setting_value,
         HostStartupSound, LaunchQueueState, NativeVolumeFlow,
@@ -12178,54 +12072,6 @@ sys.exit(cli.main(sys.argv[1:]))
         assert!(sound.child.is_none());
         #[cfg(unix)]
         assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, -1);
-    }
-
-    #[test]
-    fn only_legacy_persistent_media_is_eligible_for_generated_driver_refresh() {
-        let legacy = profile_from_json(serde_json::json!({"active_boot_partition": 6}));
-        assert_eq!(
-            legacy_generated_driver_refresh_media(&legacy),
-            Some("/tmp/test.sheepvm/combined.dsk")
-        );
-
-        let plain = profile_from_json(serde_json::json!({}));
-        assert_eq!(legacy_generated_driver_refresh_media(&plain), None);
-
-        let native = profile_from_json(serde_json::json!({
-            "active_boot_partition": 6,
-            "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1
-        }));
-        assert_eq!(legacy_generated_driver_refresh_media(&native), None);
-    }
-
-    #[test]
-    fn legacy_driver_refresh_publishes_the_verified_stage_at_the_same_path() {
-        let root = std::env::temp_dir().join(format!(
-            "siliconsheep-driver-refresh-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let disk = root.join("combined.dsk");
-        fs::write(&disk, b"old-media").unwrap();
-        let sheep = root.join("sheep");
-        crate::vm::write_test_script(
-            &sheep,
-            "cp \"$3\" \"$5\"\nprintf '\\nrefreshed' >> \"$5\"\nprintf '{\"changed\":true}\\n'",
-        );
-        let profile = profile_from_json(serde_json::json!({
-            "disk_paths": [disk.to_string_lossy()],
-            "active_boot_partition": 6
-        }));
-
-        refresh_legacy_generated_driver(&profile, sheep.to_str().unwrap()).unwrap();
-
-        assert_eq!(fs::read(&disk).unwrap(), b"old-media\nrefreshed");
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

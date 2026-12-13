@@ -1,6 +1,20 @@
 # W2.2 source-name records. Reviewed semantic fields are evidence-backed; null fields are deferred.
 # Edit this file, then run env_inventory.py emit for the generated view.
 records:
+  - name: "NS_ATA_DRIVER_OVERLAY"
+    source_anchor: "SheepShaver/src/machine/dev_ata.cpp"
+    purpose: "Serve the current clean-room ATA driver for exact known stale identities in canonical generated disks. Literal 0 requests raw sectors. Guest writes to substituted sectors invalidate the view."
+    default: "on"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[ATA-OVERLAY]"
+    output_marker_source_file: "SheepShaver/src/machine/dev_ata.cpp"
+    lane_visibility: "Unix file backend, one line per substitution on open."
+    blind_to: "Does not prove the ROM loaded the driver or mounted the volume."
+    issue: "70"
+    added: "2026-12-13"
+    superseded_by: null
+    receipt: "Source SHA-256 and loaded sector counts before and after substitution."
   - name: "NS_II_BOOT_DISK_HLE"
     source_anchor: "SheepShaver/src/rom_patches.cpp:NsIiBootDiskPatchSeam"
     purpose: "[#2847](https://github.com/khawkins98/NewSheep/issues/2847) option (ii) research gate. Literal non-0 on the NewWorld profile hands the boot disk delivered as NS_M18_ATA_IMAGE to the classic .Disk HLE instead of the ATA model (the ATA device stays registered with no medium unless NS_M18_DEV_ATA=0), retargets the StartBoot bsr.l at 0x5000033e to an 8-byte 68k stub at 0x502fd800 (OP_INSTALL_DRIVERS EMUL_OP then jmp 0x5002b69c) after the genuine 0x500009c4 driver/display routine returns, and installs .Disk there with nested 68k traps. On this lane only, .Disk also declines DriverGestalt 'boot' (StartLib otherwise sends the drive down a SCSIAction lookup that faulted). Sealed v02.28 plan path only; exact preimage or the seam refuses fail-closed. With NS_M18_DEV_ATA=0 and NS_M18_KEYLARGO_ATA_PARCEL=0 the ATA model is absent ([#2847](https://github.com/khawkins98/NewSheep/issues/2847) D1)."

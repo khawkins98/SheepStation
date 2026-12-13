@@ -102,3 +102,113 @@ internal linear address; visible taskfile advancement remains unmodeled. Compani
 ATAPI-DBDMA unit targets in `src/machine/Makefile` (`test_dev_atapi`: 187 `CHECK` + 4 `assert`;
 `test_dev_atapi_dma`: 54 `CHECK`; `test_dev_ata_dbdma_bridge`: 13 `CHECK` + 1 `assert`) cover
 ATAPI packet commands and Multiword DMA (`#2524`).
+
+## ATA driver overlay ([#70](https://github.com/khawkins98/SheepStation/issues/70))
+
+Unix builds serve the current clean-room driver from memory by default on
+eligible disks. Check `[ATA-OVERLAY]` for the source hash and sector counts.
+Confirm the actual boot or mount separately. For a raw comparison, use a
+private copy and `--env NS_ATA_DRIVER_OVERLAY=0` with an explicit profile.
+The diagnostic switch deliberately exposes the old bytes, which can prevent
+startup or leave the exchange volume invisible.
+
+The build generates the map template and payload from `apm.py` and
+`ata_driver.py`. Append each new padded SHA-256 to `PADDED_IDENTITIES` and
+retain the previous releases. The backend requires a canonical seven-entry
+layout, an exact historical digest, valid boot checksum and zero reserve where
+the driver grows. Partition 7 can be the original free space or the appended
+HFS volume of a legacy combined Mac. Only block 0, map entry 2 and the union
+of the old and new loaded sectors change in the guest view. ATAPI is separate.
+
+Opening the image never writes the refreshed driver. Guest writes still go
+to the backing file. A write touching substituted sectors drops the entire
+overlay for that attachment. Before repartitioning, use `sheep media
+refresh-driver` to make a current copy. Writing only some virtual metadata
+back to the original can leave an inconsistent driver.
+
+Raw snapshots retain ATA v1. The v2 block binds the substituted sectors to
+their device slots. Restore requires the same view. For an older raw snapshot
+of an eligible disk, use the raw switch. Invalidating an overlay prevents
+snapshotting until a fresh boot because RAM can still contain the driver.
+Both versions refuse to save while an acknowledged PIO sector is still
+buffered in an unfinished write batch. Retry once disk activity has settled.
+
+### Driver lifecycle
+
+`ata-driver/atadisk.s` defines the current driver. `ata_driver.py` carries its
+reproducible payload and the padded hashes of previous releases. Old images
+supply their own historical bytes. The emulator ships no old implementations.
+`apm.py` defines the disk layout. `gen_ata_overlay.py` builds the Unix backend's
+read-only data from those sources. `sheeplib/media.py` owns inspection and
+copy upgrades. The app delegates to `sheep` and has no separate migration.
+
+| Stored driver | Normal launch | Permanent upgrade |
+| --- | --- | --- |
+| Current | Read as stored | None needed |
+| Known older, eligible | Serve current from memory | Optional refreshed copy |
+| Known older, copy-only or outside overlay bounds | `sheep` stops and shows recovery | Refresh a copy if validation succeeds |
+| Unknown generated | Warn and read as stored | Preserve until identified |
+| Apple, third-party or unrecognized | Read as stored | Outside this mechanism |
+
+These are normal native `sheep` launches, including explicit device 1 images.
+Direct emulator and slot launches bypass CLI admission. Their backend serves
+ineligible disks raw. Snapshot restore and the diagnostic stale-driver override
+can downgrade a CLI refusal to a warning. Neither changes snapshot validation.
+
+### Upgrade an existing image
+
+Shut down the guest fully and disconnect the disk from other guests. If a
+saved session matters, resume it with its original build and disk first, then
+shut down. From the repository root, choose a new output path and run the
+copy step only for a recognized older driver.
+
+```sh
+SheepShaver/tools/sheep media inspect "Old Mac.dsk"
+SheepShaver/tools/sheep media refresh-driver "Old Mac.dsk" -o "Updated Mac.dsk"
+SheepShaver/tools/sheep media inspect "Updated Mac.dsk"
+```
+
+The converter checks that the partition map is complete, the driver has its
+own extent and any space needed for growth is zero-filled. It patches only
+the loaded driver, descriptor size, boot size and checksum. A known digest
+alone cannot authorize a write. If those checks fail, preserve the original.
+Do not use `--force` to work around a refusal.
+
+Confirm the copy reports `current`. Import it as a new Mac or reconnect it
+as the removable disk. Cold boot and check Finder and your files before
+switching over. Keep the original for rollback. New writes to the copy do
+not propagate back. Make new snapshots after switching. If validation fails,
+keep the original and investigate the layout before doing anything else.
+
+### Release and retirement
+
+1. For a new payload, reproduce it from assembly, append its padded digest to
+   `PADDED_IDENTITIES` and extend the history pin in `test_driver_history`.
+   Verify the previous release against copy upgrades and compare default and
+   raw boots in system, secondary and exchange roles. Refresh managed test
+   assets under new names and update their manifest hashes.
+2. **Automatic support to copy-only.** No digest expires by age. Leave support
+   enabled until a release review records all of the following for that digest.
+   - A tested copy upgrade for every supported layout preserves volume bytes,
+     leaves the original intact and produces a current driver. Cold boot the
+     upgraded system to Finder and open upgraded secondary and exchange volumes.
+   - No managed asset or supported default profile still depends on substitution
+     for that digest. Check the asset manifest, `sheep doctor` and e2e preflight.
+   - Publish the affected hashes, copy command, last compatible build and steps
+     for resuming old snapshots and shutting down before migration.
+3. **Apply and verify.** Add only the reviewed full padded digest to
+   `COPY_ONLY_IDENTITIES`, retain it in `PADDED_IDENTITIES` and rebuild. Verify
+   the backend no longer substitutes it, ordinary launches request conversion,
+   and inspection and offline upgrade still work. Run `test_file_overlay_matches_refresh`,
+   `test_retired_driver_keeps_copy_upgrade` and the fixed secondary regression.
+   Roll back by removing the digest from the copy-only set and rebuilding.
+4. **Delete legacy runtime code separately.** An old layout can still carry
+   a newer driver. Remove a layout branch only when no supported disk, profile
+   or snapshot needs it. Remove the backend and launcher branches together,
+   keep refusal and offline conversion coverage, and verify other layouts still
+   work. Removing the last historical digest from automatic service does not
+   retire the common overlay needed for future releases.
+5. **Snapshot readers have their own lifetime.** Keep each reader while its
+   format is supported. ATA v1 is still written for raw disks. Stop producing a
+   format and publish its restore or migration path before ending support.
+   Reject unsupported saves explicitly. Never silently cold boot a saved Mac.
