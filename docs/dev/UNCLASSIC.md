@@ -2,6 +2,11 @@
 
 Unclassic is a local Reverse Classic experiment. An application running inside Mac OS 9 presents interactive windows backed by a second, diskless ARM64 Linux VM. Both VMs run on the same Apple silicon Mac. All software in the classic guest shares access to the experimental bridge. Use disposable media and no secrets.
 
+For the combined desktop, see [Install and operate the development
+workspace](UNCLASSIC-SETUP.md). The regular SheepStation build leaves it off.
+The [standalone library](#browse-the-alpine-catalogue) and isolated trial
+paths remain available for testing individual profiles.
+
 ## How a session fits together
 
 In shared sessions and isolated trials, the Mac application owns its
@@ -29,6 +34,7 @@ can use a provisioned slot.
 | --- | --- | --- |
 | W | Firefox manager, new generation per launch | Focus gates input. The browser profile lives in guest RAM. |
 | C | Galculator manager, new generation per launch | Focus gates input. Calculator state is temporary. |
+| M, A, G, R | Mousepad, AbiWord, Gnumeric and Ristretto in the combined desktop | Each launch owns a private temporary home, compositor and D-Bus session. |
 | N | Notes service in the three-app demo, one connection with logical reconnect | Only the active tag edits. The host checkpoints drafts and notes in plaintext. |
 | T | Unprivileged shell, one attachment per boot | Temporary home. The host relays terminal bytes without logging commands. |
 | D | Volume Sharing and Linux FUSE, one attachment in volumes or workspace mode | The Classic File Manager serves one selected volume to all Linux apps until sharing stops. |
@@ -40,6 +46,30 @@ that each Linux worker reports a distinct user and process on the same
 boot. The separate Notes demo enters `shared.py` directly. Software Center
 changes future launches through `store.py`. It cannot add a port to a
 running session.
+
+**Combined desktop.** After approving all four document apps, use
+`linux_apps --documents workspace`. This selects a persistent Mac startup
+disk and one offline Linux VM. It leaves the isolated trial queue untouched.
+[documents.py](../../SheepShaver/tools/unclassic/applications/documents.py)
+maps fixed slots to the reviewed manifest. The same channel order drives
+the boot profile and virtio endpoints. [combined.py](../../SheepShaver/tools/unclassic/applications/combined.py)
+checks archive hashes and identical signed indexes, rejects conflicting
+members, and caps the temporary union at 320 APKs and 384 MiB of member
+data. Original archives supply icons and application identities. Alpine
+resolves one signed offline desktop transaction. A separately approved
+shell can follow before users start. Per-app cached installation layers
+have independent package databases and cannot be overlaid here.
+
+Each document manager runs as its own Linux user. Each app launch checks
+the mapped executable and starts a fresh view history. Every credited
+image has a matching process and compositor observation. Quit can open
+a save dialog. A clean close requires a successful app exit and credit
+for the last image. The host checks the process ID and forwards the
+reserved zero-revision `DONE` record. After Classic detaches, the
+manager retires the process group and verifies that no live process
+remains for that user before accepting another launch. A failed
+retirement disables just that slot. A lost session can leave a disconnected
+window open for inspection. Close it with Command-Q.
 
 **Isolated trial.** On a library launch, `trials.py` consumes a pending
 choice before boot. It routes the session to `mousepad/launch.py` instead
@@ -94,24 +124,23 @@ existing app's version requires explicitly removing that app first.
 Reinstalling an intact selection is a local check. Reinstalling a damaged
 archive resolves the selected set again.
 
-Managed Firefox and Calculator share the PowerPC data fork from
+Managed Firefox, Calculator and the combined document apps share the PowerPC data fork from
 `UnclassicApp.bin`. Rebuild older clients with `applications/build.sh`
 before opening an existing library. The library survives the rebuild.
 The host puts a six-byte `UPrf` resource at ID 128 in each application.
 Its ASCII version, slot and creator must match a supported combination
-(`1WUcWb` or `1CUcCa`) and the running process signature. The client
+(`1WUcWb`, `1CUcCa`, `1MUcMp`, `1AUcAw`, `1GUcGn` or `1RUcRi`) and the running process signature. The client
 chooses the matching Mac menus and keyboard mapping before attaching.
 This check catches packaging errors. It cannot authenticate Classic callers.
 The host still enforces the selected ports and fixed command sets.
-Mousepad and the three-app demonstration retain their separate builds.
+Standalone Mousepad and the three-app demonstration retain their separate builds.
 
 The library retains approved versions and archives across sessions, including
 cached packages after removal. Each open reconstructs the selected packages
 in RAM and generates fresh Mac applications with private icon resources.
-Only selected applications get launch ports. Linux stays offline. The
-Firefox profile, changes to the Mac clone and Finder layout are temporary.
+Only selected applications get launch ports. Linux stays offline. The Firefox profile and Gallery layout are temporary. Only workspace mode keeps the Mac startup clone.
 Keep the entire build and input media unchanged while a session is running.
-The default session limit is 15 minutes. This experiment provides no
+Interactive workspaces have no default time limit. Other sessions default to 15 minutes. This experiment provides no
 general-purpose package execution, host clipboard or shared home directory.
 
 ## Mac OS 9 Software Center
@@ -341,10 +370,20 @@ changes, new folders, deletion or general rename. Sync requests use
 Classic FlushVol on the selected volume. This does not guarantee durable
 storage through host power loss.
 
+A new volume client answers a read-only capability probe before Linux
+requests directory pages of up to 16 Classic entries. Older peers keep
+the scalar protocol. The client yields between bounded transfers. Lookup
+and metadata checks still go to the Mac. A scan that skips 64 consecutive
+unsupported entries can return an I/O error rather than holding the service
+indefinitely or reporting a false end of directory.
+
 For Gnumeric and AbiWord choose **Save As** and a **new filename**
-each time. The libgsf save path supports one temporary file matching
+each time. The libgsf save path supports one temporary file per Linux user,
+up to eight pending files in all. A file must match
 `.gsf-save-XXXXXX` (six ASCII letters or digits), up to 1 MiB, in Linux
-RAM. No hidden name reaches the Mac. After close, the helper can publish
+RAM. No hidden name reaches the Mac. A clean temporary file left behind
+by an interrupted app may need to be unlinked by its owner or cleared
+by shutting down the Linux VM. After close, the helper can publish
 to a new name in the same directory. The Mac creates the file exclusively,
 holds the same data fork across writes, closes it and flushes the volume.
 This is non-atomic. An interruption can leave a partial new file.
@@ -361,8 +400,8 @@ or line endings.
 ## Library appearance and shell
 
 The library stages [one GTK 3 stylesheet](../../SheepShaver/tools/unclassic/applications/platinum.css)
-over Adwaita in the disposable homes of Galculator and the isolated GTK
-trials. This includes restored AbiWord sessions. The stylesheet controls
+over Adwaita in the disposable homes of Galculator and both shared and isolated GTK
+document apps. This includes restored AbiWord sessions. The stylesheet controls
 bevels, menu selection, spacing and colours. The Mac draws the outer
 window. Sway decorations, application-specific drawing, Firefox chrome
 and website content remain independent. Other toolkits need their own
@@ -565,7 +604,7 @@ The browser shares the calculator's dedicated monochrome output and focus checks
 
 The host starts an approved QEMU argument vector independently of the Mac. The engine receives a private Unix socket path from the launcher. Only the host chooses executables and storage. The path is not a secret and the private directory is not authentication against other processes under the same account. Do not expose this setup to untrusted clients.
 
-The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer bytes with a status and count in D0 and up to 12 reply bytes in D1–D3. In the original single-application protocol T requests a fresh single-use session and X retires it. The shared launcher uses version 2 with generation and focus checks for W and C, plus a separate R/W-only Notes endpoint. A disconnect retires the affected stream. A warm reset seals the shared session. Nonblocking I/O keeps the emulation thread out of the supervisor's wait loop. The guest handles partial writes and does its own QuickDraw repaint. Reset invalidates an open connection. There is no coordinated snapshot support. Avoid suspend, restore and live media changes.
+The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer bytes with a status and count in D0 and up to 12 reply bytes in D1–D3. In the original single-application protocol T requests a fresh single-use session and X retires it. The shared launcher uses version 2 with generation and focus checks for W, C and the four managed document apps, plus a separate R/W-only Notes endpoint. A disconnect retires the affected stream. A warm reset seals the shared session. Nonblocking I/O keeps the emulation thread out of the supervisor's wait loop. The guest handles partial writes and does its own QuickDraw repaint. Reset invalidates an open connection. There is no coordinated snapshot support. Avoid suspend, restore and live media changes.
 
 The original drawing, terminal and monochrome demos each get one guest executable, a distinct Linux boot and a separate protocol. Never feed an interactive shell into the graphics decoder. The scene experiment runs a custom Go application as Linux init. It owns the image, revision, undo and invert state, and a small list of named actions. Mac OS 9 owns native windows, menu tracking, keyboard shortcuts and selection. A bounded parser rejects unknown action IDs, invalid label characters, duplicate actions and inconsistent revisions before replacing a backing image. Linux and Mac both retain one drawing per window. While a frame is in flight, further edits wait for completion or are ignored. The raw protocol prioritizes inspectability over streaming performance.
 

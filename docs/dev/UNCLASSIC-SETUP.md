@@ -1,0 +1,103 @@
+# Unclassic development workspace
+
+This is an opt-in Apple silicon experiment. A special SheepStation build
+starts a separate Mac OS 9.2.2 workspace with offline Alpine Linux
+applications. Normal Macs keep their existing configuration. The workspace
+uses the checkout's emulator and product profile, independently of the
+emulator chosen for other Macs.
+
+## First use
+
+1. Open the dedicated launcher. In **SheepStation Settings** choose
+   **Install Unclassic**. Setup verifies the local files, makes a private
+   startup disk and turns the integration on. It does not boot either VM.
+   An existing installation instead offers **Set Up Unclassic** to reconnect.
+2. Choose **Open Workspace**. The host needs a free boot slot and the GUI
+   lease. The Linux VM starts first. Its user accounts, homes and installed
+   filesystem live in RAM. The Mac window appears after the workers are ready.
+3. In Finder open **Gallery → Linux Applications → Software Center**.
+   **Installed** shows the shortcuts available now. Type to search, use
+   the arrow keys to select a result and press Command-O to open it.
+   Command-T shows the four document apps. Command-F searches the approved
+   package index. A listing by itself cannot install or run code.
+4. Save documents on the Mac startup disk if they should survive restart.
+   Open **Volume Sharing**, choose the startup volume and click **Share**.
+   This grants **every Linux app read and write access to the whole selected
+   volume**, including system files. Use only a disposable test system
+   without secrets. GTK file choosers have a **Mac OS 9** bookmark.
+   Terminal sees the same volume at `/mac`. Keep Volume Sharing open.
+   The Gallery disk is rebuilt every boot.
+5. For Gnumeric and AbiWord use **Save As** and a fresh name each time.
+   Use simple printable ASCII names. Review [file limits and recovery](UNCLASSIC.md)
+   before trying any existing document. Linux home files are temporary.
+6. Quit the Linux apps, wait for saves to finish, then choose **Stop Sharing**.
+   Sharing cannot resume until the next boot. It cannot revoke data already
+   read. In Finder use **Special → Shut Down** and wait for the Mac to close.
+   The next boot starts with no shared volume.
+
+## Turn off or uninstall the integration
+
+In **SheepStation → Settings** (Command-comma), **Disable** prevents new
+workspace launches. **Enable** restores the connection. **Disconnect**
+uninstalls the registration. None of these buttons terminates an active
+session or deletes the workspace, its packages, the setup media or any
+documents. Independent command-line tools remain independent. Quitting
+SheepStation alone does not shut down the workspace.
+
+For backup, shut down first. Keep the installation directory intact.
+The working disk lives at `Workspace/state/.uc-packages/workspace.dsk`.
+Its installation record binds the original directory, configuration and
+disk identity. Moving the folder, substituting a backup disk or deleting
+a receipt can require manual recovery. A partial installation must be
+investigated before retrying. Never replace a missing disk automatically.
+See [workspace recovery](UNCLASSIC.md#workspace-recovery) for a stale
+in-use marker. There is deliberately no erase button.
+
+## Prepare a kit on the development Mac
+
+Keep all media, manifests, build products, logs and paths private and
+outside git. Use a reviewed, stable checkout with a current emulator.
+The launcher depends on that checkout at runtime. It is not a distributable
+application bundle. The local user must trust the launcher, the checkout
+and the host-prepared installation directory. The webview supplies only
+a fixed action. It cannot choose an executable, pathname or URL.
+
+Start with the [local package build](UNCLASSIC.md#install-linux-apps-into-finder)
+and [approved document profiles](UNCLASSIC.md#browse-the-alpine-catalogue).
+The export source uses `$work/state` for the package library. Set the
+`--state` argument of the example function accordingly **before** preparing
+packages. Prepare Firefox, Calculator and all four document apps. Bash is
+optional. Run `linux_apps --documents workspace` once and shut down from
+Finder. Use the same build and private media for export. The source root
+must have a private `kit.json` containing the absolute `boot`, `live`,
+`system` and `site` paths, the site's lowercase `sha256`, and the boolean
+`documents` set to true. Use the original clean, stopped system image as
+`system`. Supply its separately verified digest as `SYSTEM_SHA256`.
+
+With `work` and a new `installer` on the same APFS volume, run these
+commands from the repository root. The installer path must be canonical.
+
+```bash
+umask 077
+apps="$PWD/SheepShaver/tools/unclassic/applications"
+mkdir "$installer" || exit 1
+pin=$(/opt/homebrew/bin/python3 -I "$apps/provision.py" export \
+    --source "$work" --system-sha256 "$SYSTEM_SHA256" \
+    --destination "$installer/Media") || exit 1
+printf '%s\n' "$pin" > "$installer/install.sha256"
+(cd SheepStation && pnpm vite:build && cd src-tauri &&
+    cargo build --release --features unclassic-dev) || exit 1
+NS_UNCLASSIC_KIT="$installer" SheepStation/src-tauri/target/release/silicon-sheep
+```
+
+The installer pins a private manifest separately from its payload.
+Export reads a stopped, locked library and copies only approved archives,
+selected helpers, boot media, offline site and clean system seed. It excludes
+the writable workspace disk, pending trial, cached installations and logs.
+The installer uses APFS clones and checks each clone against its digest.
+Quarantined files and unexpected extra metadata are refused. Keep the
+original media and launcher available. A prepared `kit.json` root can also
+be connected directly, skipping installation.
+
+See [the session architecture](UNCLASSIC.md#how-a-session-fits-together)
+for ownership and protocol boundaries.
