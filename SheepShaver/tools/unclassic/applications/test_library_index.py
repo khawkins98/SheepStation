@@ -99,6 +99,35 @@ class Catalogue(unittest.TestCase):
             ),
         )
 
+    def test_classic_dispatch_matches_manifest(self):
+        import re
+        from mousepad.profiles import MANIFEST
+
+        # The Classic parser refuses even an otherwise valid row if its
+        # wire action points at the wrong package. Detect drift before boot.
+        header = (Path(__file__).parent / "mac/store_library.h").read_text()
+        names = header.split("actionNames[] = {", 1)[1].split("};", 1)[0]
+        self.assertEqual(
+            re.findall(r'"([^"]*)"', names),
+            [
+                "",
+                "firefox",
+                "galculator",
+                "mousepad",
+                "abiword",
+                "gnumeric",
+                "ristretto",
+                "libreoffice-writer",
+            ],
+        )
+        self.assertEqual(
+            {key: value.action for key, value in MANIFEST.items()},
+            {"mousepad": 3, "abiword": 4, "gnumeric": 5, "ristretto": 6},
+        )
+        self.assertEqual(MANIFEST["ristretto"].dependencies, ("tumbler",))
+        self.assertEqual(lib.OPTIONAL["libreoffice-writer"], 7)
+        self.assertNotIn("libreoffice-writer", MANIFEST)
+
     def test_optional_actions_only_when_available(self):
         names = ["mousepad", "abiword", "gnumeric", "ristretto", "libreoffice-writer"]
         repo = self.pair(entry(b"cli"), b"".join(entry(x.encode()) for x in names))
@@ -106,7 +135,7 @@ class Catalogue(unittest.TestCase):
             payload = lib.resources(*repo, approved)[b"ULib"][0][1]
             actions = {r[0].decode(): r[-1] for r in unpack(payload)[2]}
             self.assertEqual(
-                [actions[n] for n in names], list(range(3, 8)) if approved else [0] * 5
+                [actions[n] for n in names], [3, 4, 5, 6, 0] if approved else [0] * 5
             )
 
     def test_limits(self):

@@ -16,6 +16,8 @@ import struct
 import tarfile
 import zlib
 
+from mousepad.profiles import MANIFEST
+
 MIB = 1 << 20
 MAX_ROWS = 60_000
 MAX_RESOURCE = 6 * MIB
@@ -70,13 +72,8 @@ CATEGORY = {
 # Exact package identities only. The client must still validate each
 # action against the actual host-approved inventory before using it.
 FEATURED = {"firefox": 1, "galculator": 2}
-OPTIONAL = {
-    "mousepad": 3,
-    "abiword": 4,
-    "gnumeric": 5,
-    "ristretto": 6,
-    "libreoffice-writer": 7,
-}
+OPTIONAL = {name: profile.action for name, profile in MANIFEST.items()}
+OPTIONAL["libreoffice-writer"] = 7  # Reserved wire ID, no launch profile yet.
 
 
 @dataclass(frozen=True)
@@ -207,8 +204,8 @@ def resources(repo: Path, digest: str, available: frozenset[str]):
     payload = bytearray(struct.pack(">4sI", b"UCL1", len(rows)))
     for row in rows:
         action = FEATURED.get(row.name, 0)
-        if row.name in available:
-            action = OPTIONAL.get(row.name, action)
+        if row.name in available and row.name in MANIFEST:
+            action = MANIFEST[row.name].action
         fields = [s.encode("ascii") for s in (row.name, row.version, row.description)]
         payload.extend((*(len(x) for x in fields), row.category, row.repo, action))
         payload.extend(b"".join(fields))

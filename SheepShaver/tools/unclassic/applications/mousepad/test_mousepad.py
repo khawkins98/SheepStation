@@ -64,10 +64,13 @@ class Mousepad(unittest.TestCase):
                     (f"usr/share/icons/hicolor/{n}x{n}/apps/sample.png", png(n))
                     for n in (16, 32)
                 )
+                suffix = (
+                    "--name org.gnumeric.gnumeric %U" if app == "gnumeric" else "%U"
+                )
                 members.append(
                     (
                         "usr/share/applications/name.desktop",
-                        f"[Desktop Entry]\nType=Application\nName={label}\nExec={app} %U\nIcon=sample\n".encode(),
+                        f"[Desktop Entry]\nType=Application\nName={label}\nExec={app} {suffix}\nIcon=sample\n".encode(),
                     )
                 )
                 args = SimpleNamespace(
@@ -162,6 +165,11 @@ class Mousepad(unittest.TestCase):
                 good.replace(b"Application", b"Link"),
                 good.replace(b"ristretto %U", b"ristretto-extra"),
                 good.replace(b"ristretto %U", b"env ristretto"),
+                good.replace(b"ristretto %U", b"ristretto --preferences"),
+                good.replace(b"ristretto %U", b"ristretto %U ; other"),
+                good + b"TryExec=other\n",
+                good + b"DBusActivatable=true\n",
+                good + b"Path=/tmp\n",
                 good.replace(b"Ristretto Image Viewer", b"Ristretto Settings"),
                 good.replace(b"org.sample.App", b"../../bad"),
                 good.replace(b"org.sample.App", b"/tmp/icon"),
@@ -179,6 +187,52 @@ class Mousepad(unittest.TestCase):
                     read([(name, good), (second, good)])
             with self.assertRaises(ValueError):
                 read([(name, good)], [(members[0][0], None), members[1]])
+
+    def test_discover_combined_closure(self):
+        import gzip
+        from icons.test_icons import archive, png
+        from mousepad.desktop import discover_all
+
+        def apk(name, label, ident, size=32):
+            desktop = f"[Desktop Entry]\nType=Application\nName={label}\nExec={name} %U\nIcon=sample\n"
+            files = [
+                ("usr/share/icons/hicolor/16x16/apps/sample.png", png(16)),
+                ("usr/share/icons/hicolor/32x32/apps/sample.png", png(size)),
+                (f"usr/share/applications/{ident}.desktop", desktop.encode()),
+            ]
+            return f"community/aarch64/{name}-1.0-r0.apk", gzip.compress(archive(files))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+
+            def scan(*entries):
+                repo.write_bytes(archive(entries))
+                return discover_all(repo, launch.shared.digest(repo))
+
+            mouse = apk("mousepad", "Mousepad", "org.xfce.mousepad")
+            abi = apk("abiword", "AbiWord", "abiword")
+            # An unrelated package cannot acquire an identity by bundling
+            # the same desktop entry and icon as a reviewed program.
+            other = ("community/aarch64/not-approved-1.0-r0.apk", mouse[1])
+            self.assertEqual(scan(other), {})
+            items = scan(abi, other, mouse)
+            self.assertEqual(set(items), {"abiword", "mousepad"})
+            self.assertEqual(items["mousepad"].desktop_id, "org.xfce.mousepad.desktop")
+            self.assertEqual(items["abiword"].label, "AbiWord")
+            self.assertEqual(items["abiword"].icon, "sample")
+            self.assertEqual(set(items["abiword"].images), {16, 32})
+            with self.assertRaises(ValueError):
+                discover_all(repo, "0" * 64)
+            for bad in (
+                mouse,
+                apk("abiword", "AbiWord", "org.xfce.mousepad"),
+                apk("abiword", "AbiWord", "invalid id"),
+                apk("abiword", "AbiWord", "abiword", 16),
+                apk("abiword", "Mousepad", "abiword"),
+                apk("gnumeric", "Gnumeric", "gnumeric"),
+            ):
+                with self.assertRaises(ValueError):
+                    scan(mouse, bad)
 
     def test_library_punctuation(self):
         import string

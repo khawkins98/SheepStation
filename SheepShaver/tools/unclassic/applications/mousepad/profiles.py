@@ -1,34 +1,78 @@
 """Reviewed single-process applications. No desktop entry is executable policy."""
 
-# Each profile names an Alpine package and matching direct /usr/bin program.
-# Wrappers, shell arguments, services and helpers that map another PID are
-# intentionally outside this contract. The labels are Classic display text.
-PROFILES = {
-    "mousepad": "Mousepad",
-    "abiword": "AbiWord",
-    "gnumeric": "Gnumeric",
-    "ristretto": "Ristretto",
-}
+from dataclasses import dataclass
+import re
+from types import MappingProxyType
+
+
+@dataclass(frozen=True)
+class Profile:
+    action: int
+    label: str
+    executable: str
+    dependencies: tuple[str, ...] = ()
+    # Compare these opaque fields, never parse them into a launch command.
+    desktop_args: str = "%U"
+    alternate_name: str | None = None
+
+
+# UCL1 action numbers are persistent identities shared with Classic code.
+# IDs 1 and 2 are featured, 7 is reserved for Writer pending process support.
+# Trial request bytes A..E derive from 3..7. F and G already mean cancel/status.
+MANIFEST = MappingProxyType(
+    {
+        "mousepad": Profile(3, "Mousepad", "/usr/bin/mousepad"),
+        "abiword": Profile(4, "AbiWord", "/usr/bin/abiword"),
+        # Pin the symlink target for the worker's /proc/PID/exe comparison.
+        "gnumeric": Profile(
+            5,
+            "Gnumeric",
+            "/usr/bin/gnumeric-1.12.60",
+            desktop_args="--name org.gnumeric.gnumeric %U",
+        ),
+        # Without the thumbnail service the first image triggers a modal warning.
+        "ristretto": Profile(
+            6,
+            "Ristretto",
+            "/usr/bin/ristretto",
+            dependencies=("tumbler",),
+            alternate_name="Ristretto Image Viewer",
+        ),
+    }
+)
+
+
+def _validate():
+    actions = set()
+    for package, profile in MANIFEST.items():
+        if profile.action not in range(3, 7) or profile.action in actions:
+            raise ValueError("reserved or duplicate trial action")
+        actions.add(profile.action)
+        # These tokens are used in a fixed Alpine install command and Go
+        # source generation. Reject typos that would introduce syntax.
+        for key in (package, *profile.dependencies):
+            if not re.fullmatch("[a-z][a-z0-9-]{0,30}", key):
+                raise ValueError("unexpected package key")
+        if not re.fullmatch(r"/usr/bin/[a-z][a-z0-9.-]{0,62}", profile.executable):
+            raise ValueError("unexpected program path")
+        if not re.fullmatch("[A-Za-z][A-Za-z0-9 -]{0,26}", profile.label):
+            raise ValueError("unexpected Finder label")
+
+
+_validate()
+PROFILES = {name: profile.label for name, profile in MANIFEST.items()}
 
 
 def executable(package):
-    if package not in PROFILES:
+    if package not in MANIFEST:
         raise ValueError("unapproved desktop application")
-    # This package installs /usr/bin/gnumeric as a symlink. Pin its real
-    # executable so /proc/PID/exe remains an exact comparison on both ends.
-    if package == "gnumeric":
-        return "/usr/bin/gnumeric-1.12.60"
-    return "/usr/bin/" + package
+    return MANIFEST[package].executable
 
 
 if __name__ == "__main__":
     # Compile a closed table into the Linux worker. It receives only a key
     # via the private bootstrap archive, never a path or command from Mac OS.
-    import re
-
     print("package main\nvar approved = map[string]string{")
-    for package in PROFILES:
-        if not re.fullmatch("[a-z][a-z0-9-]{0,30}", package):
-            raise ValueError("unexpected package key")
+    for package in MANIFEST:
         print(f'"{package}": "{executable(package)}",')
     print("}")
