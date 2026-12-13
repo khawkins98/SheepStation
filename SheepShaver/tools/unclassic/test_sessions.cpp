@@ -1,0 +1,97 @@
+#ifdef NDEBUG
+#error "Session tests require assertions"
+#endif
+#include "../../src/include/unclassic_bridge.h"
+#include <cassert>
+#include <cstdio>
+
+int main() {
+    alarm(10);
+    char path[] = "/tmp/pair-XXXXXX";
+    assert(mkdtemp(path));
+    unsetenv("NS_UNCLASSIC_SOCKET");
+    setenv("NS_UNCLASSIC_PAIR", path, 1);
+    auto listener = [&](char slot) {
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        snprintf(a.sun_path, sizeof a.sun_path, "%s/%c", path, slot);
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        assert(fd >= 0 && !bind(fd, (const sockaddr *)&a, sizeof a) && !listen(fd, 2));
+        return fd;
+    };
+    int web = listener('W'), calc = listener('C');
+    UnclassicBridge b;
+    uint32_t regs[4] = {};
+    auto call = [&](char slot, char op, uint32_t gen = 0, uint32_t grant = 0,
+                    const char *line = "") {
+        char packet[256] = "[UNCLASSIC2]";
+        packet[12] = slot;
+        packet[13] = op;
+        for (int i = 0; i < 4; ++i) {
+            packet[14+i] = char(gen >> (24-8*i));
+            packet[18+i] = char(grant >> (24-8*i));
+        }
+        memcpy(packet+22, line, strlen(line));
+        assert(b.dispatch(packet, 22+strlen(line), regs));
+        return regs[0];
+    };
+    b.reset();
+    assert(b.dispatch("[UNCLASSIC2]", 12, regs) && !regs[0]);
+    assert(b.dispatch("[UNCLASSIC1]T", 13, regs) && !regs[0]);
+    assert(!call('Z','T') && !call('W','R') && !call('W','T', 1));
+    assert(call('W','T')); auto w = regs[1];
+    assert(call('C','T')); auto c = regs[1];
+    assert(w && c && c != w);
+    int wp = accept(web, nullptr, nullptr), cp = accept(calc, nullptr, nullptr);
+    assert(wp >= 0 && cp >= 0);
+    assert(!call('C','X',w) && !call('C','R',w) && !call('W','A',w));
+    const char ack[] = "UW ACK 1 0\n", key[] = "UW KEY 7 0\n";
+    auto ready = [&](int peer, char slot, uint32_t gen) {
+        assert(!call(slot,'W',gen,0,ack));
+        assert(call(slot,'W',gen,0,"UW GET 0 0\n"));
+        char get[11];
+        assert(recv(peer,get,11,MSG_WAITALL)==11 && !memcmp(get,"UW GET 0 0\n",11));
+        char image[8+8*772] = {0,0,0,1,0,0,3,4};
+        assert(send(peer,image,5,0)==5 && call(slot,'R',gen)==0x55430005);
+        assert(!call(slot,'W',gen,0,ack));
+        assert(send(peer,image+5,sizeof image-5,0)==sizeof image-5);
+        for (size_t i=5; i<sizeof image;) {
+            assert(call(slot,'R',gen));
+            i+=regs[0]&255;
+        }
+        assert(!call(slot,'W',gen,0,"UW ACK x x\n"));
+        assert(call(slot,'W',gen,0,ack));
+    };
+    ready(wp,'W',w);
+    ready(cp,'C',c);
+    assert(call('W','A',w)); auto first = regs[1];
+    assert(!call('W','W',w,first,"UW KEY") && !call('W','W',w,first,"a\nb\n"));
+    assert(!call('C','W',c,first,key) && call('W','W',w,first,key));
+    assert(call('C','A',c)); auto second = regs[1];
+    assert(call('W','D',w,first) && !call('W','W',w,first,key));
+    assert(call('C','W',c,second,key));
+    char buf[64] = {};
+    assert(recv(wp, buf, 22, MSG_WAITALL) == 22 && !strcmp(buf,"UW ACK 1 0\nUW KEY 7 0\n"));
+    assert(recv(cp, buf, 22, MSG_WAITALL) == 22 && !strcmp(buf,"UW ACK 1 0\nUW KEY 7 0\n"));
+    assert(call('C','D',c,second) && !call('C','W',c,second,key));
+    assert(call('C','A',c)); auto third = regs[1];
+    assert(third != second && !call('C','W',c,second,key));
+    // Replace a crashed caller without trusting it to send X.
+    assert(call('W','T')); auto replacement = regs[1];
+    assert(replacement != w && !call('W','X',w) && !call('W','A',w));
+    assert(!recv(wp, buf, 1, 0));
+    int fresh = accept(web, nullptr, nullptr);
+    assert(fresh >= 0 && send(fresh, "RGB", 3, 0) == 3);
+    assert(call('W','R',replacement) == 0x55430003 && regs[1] == 0x52474200);
+    assert(call('C','W',c,third,key));
+    assert(call('C','X',c) && call('W','X',replacement));
+    b.reset();
+    assert(!call('W','T') && !call('C','T'));
+    close(cp); close(wp); close(fresh); close(web); close(calc);
+    for (char slot : "WC") if (slot) {
+        char file[128];
+        snprintf(file, sizeof file, "%s/%c", path, slot);
+        assert(!unlink(file));
+    }
+    assert(!rmdir(path));
+}

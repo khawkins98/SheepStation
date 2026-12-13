@@ -13,7 +13,10 @@
 #include <unistd.h>
 #endif
 
+#include "unclassic_sessions.h"
+
 class UnclassicBridge {
+    UnclassicSessions sessions;
 #ifdef __APPLE__
     int fd = -1;
     bool retired = false;
@@ -42,6 +45,7 @@ class UnclassicBridge {
 #endif
 public:
     void reset() {
+        sessions.reset();
 #ifdef __APPLE__
         // OP_RESET also runs at cold boot, before the first connection.
         if (fd >= 0) {
@@ -53,12 +57,17 @@ public:
     }
 
     bool dispatch(const char *msg, size_t len, uint32_t *d) {
+        if (len >= 12 && !memcmp(msg, "[UNCLASSIC2]", 12)) {
+            sessions.dispatch(msg, len, d);
+            return true;
+        }
         constexpr char prefix[] = "[UNCLASSIC1]";
         constexpr size_t n = sizeof prefix - 1;
         if (len < n || memcmp(msg, prefix, n)) return false;
         // Never send malformed requests or terminal data to WarningAlert.
         memset(d, 0, 4 * sizeof *d);
 #ifdef __APPLE__
+        if (getenv("NS_UNCLASSIC_PAIR")) return true;
         // A terminal must never inherit an invisible partial command
         // after Quit, a crash or a second launch.
         if (len == n + 1 && msg[n] == 'T') {

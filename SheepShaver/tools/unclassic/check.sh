@@ -7,6 +7,8 @@ trap 'rm -rf "$work"' EXIT
 flags=(-Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined)
 clang++ -std=c++17 "${flags[@]}" test_bridge.cpp -o "$work/bridge"
 "$work/bridge"
+clang++ -std=c++17 "${flags[@]}" test_sessions.cpp -o "$work/sessions"
+"$work/sessions"
 for unit in frame screen calc; do
     source=$unit
     if [[ $unit == calc ]]; then source=calc_protocol; fi
