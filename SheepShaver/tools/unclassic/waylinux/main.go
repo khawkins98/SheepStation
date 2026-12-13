@@ -1,4 +1,4 @@
-// An isolated Wayland calculator for the Unclassic monochrome client.
+// An isolated Wayland application for the Unclassic monochrome client.
 package main
 
 import (
@@ -81,7 +81,7 @@ func monochrome(data []byte) (frame, error) {
 
 func capture(pid int) (frame, error) {
 	if !focused(pid) {
-		return frame{}, errors.New("calculator lost focus")
+		return frame{}, errors.New("application lost focus")
 	}
 	data, err := invoke("grim", "-g", "0,0 512x384", "-t", "ppm", "-")
 	if err != nil {
@@ -105,28 +105,37 @@ var keys = map[string]point{
 	"clear": {419, 89}, "backspace": {480, 89},
 }
 
-func parse(line string) (string, point) {
+// Key interpretation is exclusive to the application that owns the seat.
+// In particular, a calculator command must never become a browser click.
+func parse(line string, browser bool) (string, point, stroke) {
 	parts := strings.Split(line, " ")
 	if len(parts) != 4 || parts[0] != "UW" {
-		return "", point{}
+		return "", point{}, stroke{}
 	}
 	switch parts[1] {
 	case "GET":
 		if parts[2] == "0" && parts[3] == "0" {
-			return "GET", point{}
+			return "GET", point{}, stroke{}
 		}
 	case "KEY":
-		if key, ok := keys[parts[2]]; ok && parts[3] == "0" {
-			return "KEY", key
+		if parts[3] != "0" {
+			break
+		}
+		if browser {
+			if key := browserKey(parts[2]); key.code != 0 {
+				return "KEY", point{}, key
+			}
+		} else if key, ok := keys[parts[2]]; ok {
+			return "KEY", key, stroke{}
 		}
 	case "CLICK":
 		x, e1 := strconv.ParseUint(parts[2], 10, 16)
 		y, e2 := strconv.ParseUint(parts[3], 10, 16)
 		if e1 == nil && e2 == nil && x < width && y < height {
-			return "CLICK", point{uint32(x), uint32(y)}
+			return "CLICK", point{uint32(x), uint32(y)}, stroke{}
 		}
 	}
-	return "", point{}
+	return "", point{}, stroke{}
 }
 
 // The single-outstanding-request stream establishes the previous frame.
@@ -162,7 +171,7 @@ func encodeUpdate(previous, current *frame, revision uint32, full bool) []byte {
 	return line.Bytes()
 }
 
-func serve(ptr net.Conn, pid int, in io.Reader, out io.Writer) error {
+func serve(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) error {
 	first, err := capture(pid)
 	if err != nil {
 		return err
@@ -170,13 +179,19 @@ func serve(ptr net.Conn, pid int, in io.Reader, out io.Writer) error {
 	if first == (frame{}) {
 		return errors.New("blank frame")
 	}
-	fmt.Fprintln(out, "UW READY")
+	ready := "UW READY"
+	if keyboard != nil {
+		ready += " WEB"
+	}
+	if _, err := fmt.Fprintln(out, ready); err != nil {
+		return err
+	}
 	r := bufio.NewScanner(in)
 	r.Buffer(make([]byte, 64), 64)
 	var revision uint32
 	var previous frame
 	for r.Scan() {
-		verb, args := parse(r.Text())
+		verb, args, key := parse(r.Text(), keyboard != nil)
 		if verb == "" {
 			return errors.New("unexpected input")
 		}
@@ -184,11 +199,20 @@ func serve(ptr net.Conn, pid int, in io.Reader, out io.Writer) error {
 			return errors.New("unexpected app")
 		}
 		if verb != "GET" {
-			if err := click(ptr, args.x, args.y); err != nil {
+			if key.code != 0 {
+				if err := press(keyboard, key); err != nil {
+					return err
+				}
+			} else if err := click(ptr, args.x, args.y); err != nil {
 				return err
 			}
-			// Include the GTK frame clock tick after the button release.
-			time.Sleep(90 * time.Millisecond)
+			// Page navigation takes longer than GTK input. GET can force
+			// another frame if the document is still rendering.
+			delay := 90 * time.Millisecond
+			if keyboard != nil && (verb == "CLICK" || key.alt || key.code == browserKey("reload").code) {
+				delay = 300 * time.Millisecond
+			}
+			time.Sleep(delay)
 		}
 		pixels, err := capture(pid)
 		if err != nil {
@@ -237,24 +261,48 @@ func run() error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	ptr, err := pointer(filepath.Join(dir, os.Getenv("WAYLAND_DISPLAY")))
+	path := filepath.Join(dir, os.Getenv("WAYLAND_DISPLAY"))
+	ptr, err := device(path, bindPointer)
 	if err != nil {
 		return err
 	}
 	defer ptr.Close()
-	calc, err := start("galculator")
+	var keyboard net.Conn
+	name, args, delay := "galculator", []string{}, 300*time.Millisecond
+	if len(os.Args) == 2 && os.Args[1] == "--browser" {
+		keyboard, err = device(path, bindKeyboard)
+		if err != nil {
+			return err
+		}
+		defer keyboard.Close()
+		name = "firefox"
+		args = []string{"-profile", "/home/gallery/profile", "file:///tmp/www/index.html"}
+		delay = 2 * time.Second
+	}
+	app, err := start(name, args...)
 	if err != nil {
 		return err
 	}
-	defer stop(calc)
-	for i := 0; i < 100; i++ {
+	defer stop(app)
+	for i := 0; i < 120; i++ {
 		time.Sleep(100 * time.Millisecond)
-		if focused(calc.Process.Pid) {
-			time.Sleep(300 * time.Millisecond)
-			return serve(ptr, calc.Process.Pid, os.Stdin, os.Stdout)
+		if focused(app.Process.Pid) {
+			time.Sleep(delay)
+			if keyboard != nil {
+				// Alpine's launcher execs this ELF in place. A title, app
+				// ID or navigator.platform alone cannot identify the browser.
+				exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", app.Process.Pid))
+				if err != nil {
+					return err
+				}
+				if exe != "/usr/lib/firefox/firefox" {
+					return errors.New("unexpected browser executable")
+				}
+			}
+			return serve(ptr, keyboard, app.Process.Pid, os.Stdin, os.Stdout)
 		}
 	}
-	return errors.New("calculator did not map")
+	return fmt.Errorf("%s pid %d did not map", name, app.Process.Pid)
 }
 
 func main() {

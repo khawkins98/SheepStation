@@ -9,12 +9,8 @@ import (
 	"time"
 )
 
-// No physical devices exist in this isolated compositor. Keep a pointer
-// present throughout the lifetime of the GTK client so it binds wl_pointer.
 // Wire format https://wayland.freedesktop.org/docs/html/ch04.html
-// Requests https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1
-// Client IDs are fixed because this single-use connection creates only a
-// registry (2), a version-1 virtual pointer manager (3) and its pointer (4).
+// The client retains each virtual device so GTK always has a seat.
 func request(w io.Writer, id, op uint32, args ...uint32) error {
 	packet := make([]byte, 8+4*len(args))
 	binary.NativeEndian.PutUint32(packet, id)
@@ -26,13 +22,18 @@ func request(w io.Writer, id, op uint32, args ...uint32) error {
 	return err
 }
 
-func bind(c net.Conn) error {
-	const name = "zwlr_virtual_pointer_manager_v1"
+// Each connection owns a registry (2) and binds the requested globals at
+// version 1. The compositor may announce them in any order.
+func bind(c net.Conn, names ...string) error {
 	if err := request(c, 1, 1, 2); err != nil {
 		return err
 	} // wl_display.get_registry
+	missing := make(map[string]uint32)
+	for i, name := range names {
+		missing[name] = uint32(i + 3)
+	}
 	var hdr [8]byte
-	for {
+	for len(missing) > 0 {
 		if _, err := io.ReadFull(c, hdr[:]); err != nil {
 			return err
 		}
@@ -49,30 +50,43 @@ func bind(c net.Conn) error {
 			continue
 		}
 		size := int(binary.NativeEndian.Uint32(data[4:]))
-		if size != len(name)+1 || n < 12+size || string(data[8:8+size]) != name+"\x00" {
+		if size < 1 || size > n-12 || n != 12+(size+3)&^3 || data[8+size-1] != 0 {
+			return errors.New("bad registry name")
+		}
+		name := string(data[8 : 8+size-1])
+		newID, ok := missing[name]
+		if !ok {
 			continue
 		}
-		// wl_registry.bind reuses the compositor's advertised interface name.
 		args := []uint32{}
 		for i := 0; i < n-4; i += 4 {
 			args = append(args, binary.NativeEndian.Uint32(data[i:]))
 		}
-		if err := request(c, 2, 0, append(args, 1, 3)...); err != nil {
+		if err := request(c, 2, 0, append(args, 1, newID)...); err != nil {
 			return err
 		}
-		return request(c, 3, 0, 0, 4) // create_virtual_pointer for the default seat
+		delete(missing, name)
 	}
+	return nil
 }
 
-func pointer(path string) (net.Conn, error) {
+// https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1
+func bindPointer(c *net.UnixConn) error {
+	if err := bind(c, "zwlr_virtual_pointer_manager_v1"); err != nil {
+		return err
+	}
+	return request(c, 3, 0, 0, 4)
+}
+
+func device(path string, setup func(*net.UnixConn) error) (net.Conn, error) {
 	c, err := net.DialTimeout("unix", path, 2*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	c.SetDeadline(time.Now().Add(2 * time.Second))
-	if err := bind(c); err != nil {
+	if err := setup(c.(*net.UnixConn)); err != nil {
 		c.Close()
-		return nil, fmt.Errorf("virtual pointer: %w", err)
+		return nil, fmt.Errorf("virtual input: %w", err)
 	}
 	c.SetDeadline(time.Time{})
 	return c, nil

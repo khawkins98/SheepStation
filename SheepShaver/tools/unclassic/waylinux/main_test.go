@@ -13,19 +13,19 @@ func TestParse(t *testing.T) {
 	for _, bad := range []string{"", "UW", "UW GET 0 1", "UW KEY + 0", "UW KEY clear 1",
 		"UW KEY enter 0 x", "UW CLICK -1 0", "UW CLICK 512 0", "UW CLICK 0 384",
 		"UW CLICK 0 8;", "UW CLICK 0 1234567890", "uw CLICK 0 0"} {
-		if verb, _ := parse(bad); verb != "" {
+		if verb, _, _ := parse(bad, false); verb != "" {
 			t.Fatalf("accepted %q", bad)
 		}
 	}
-	if verb, pos := parse("UW CLICK 511 383"); verb != "CLICK" || pos != (point{511, 383}) {
+	if verb, pos, _ := parse("UW CLICK 511 383", false); verb != "CLICK" || pos != (point{511, 383}) {
 		t.Fatal("bad bounds")
 	}
-	if verb, _ := parse("UW GET 0 0"); verb != "GET" {
+	if verb, _, _ := parse("UW GET 0 0", false); verb != "GET" {
 		t.Fatal("GET")
 	}
 	buttons := make(map[point]bool)
 	for _, key := range []string{"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "plus", "minus", "multiply", "divide", "enter", "clear", "backspace", "period"} {
-		verb, pos := parse("UW KEY " + key + " 0")
+		verb, pos, _ := parse("UW KEY "+key+" 0", false)
 		if verb != "KEY" || pos.x >= width || pos.y >= height || buttons[pos] {
 			t.Fatalf("invalid button %q", key)
 		}
@@ -134,5 +134,64 @@ func TestEncodeUpdate(t *testing.T) {
 	b[374*64] = 1
 	if !bytes.HasPrefix(encodeUpdate(&a, &b, 2, false), []byte("UW ")) {
 		t.Fatal("full fallback")
+	}
+}
+
+func TestBrowserKeys(t *testing.T) {
+	var names []string
+	for _, c := range "abcdefghijklmnopqrstuvwxyz0123456789" {
+		names = append(names, string(c))
+	}
+	names = append(names, "space", "backspace", "enter", "escape", "tab", "period", "minus", "up", "down", "left", "right", "pageup", "pagedown", "back", "forward", "reload", "home")
+	unique := map[stroke]bool{}
+	for _, name := range names {
+		verb, pos, key := parse("UW KEY "+name+" 0", true)
+		if verb != "KEY" || pos != (point{}) || key.code == 0 || unique[key] {
+			t.Fatalf("invalid key %q", name)
+		}
+		unique[key] = true
+		if key.alt != (name == "back" || name == "forward" || name == "home") {
+			t.Fatalf("unexpected modifier for %q", name)
+		}
+	}
+	for _, bad := range []string{"UW KEY clear 0", "UW KEY multiply 0", "UW KEY plus 0", "UW KEY x 1", "UW KEY CTRL 0", "UW KEY alt 0", "UW KEY q 0 extra", "UW KEY Q 0", "UW KEY  0", "UW KEY 123 0"} {
+		if verb, _, _ := parse(bad, true); verb != "" {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	if verb, _, _ := parse("UW KEY back 0", false); verb != "" {
+		t.Fatal("browser shortcut in calculator mode")
+	}
+}
+
+func TestBrowserShortcutRelease(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	server.SetDeadline(time.Now().Add(time.Second))
+	done := make(chan error, 1)
+	go func() { done <- press(client, browserKey("back")) }()
+	// Mod1 must be cleared after the left key release.
+	for _, packet := range [][]uint32{
+		{5, 24<<16 | 2, 8, 0, 0, 0},
+		{5, 20<<16 | 1, 0, 105, 1},
+		{5, 20<<16 | 1, 0, 105, 0},
+		{5, 24<<16 | 2, 0, 0, 0, 0},
+	} {
+		got := make([]uint32, len(packet))
+		if err := binary.Read(server, binary.NativeEndian, got); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range packet {
+			if i == 2 && len(packet) == 5 {
+				continue
+			} // monotonic event order, variable timestamp
+			if got[i] != want {
+				t.Fatalf("unexpected packet %v", got)
+			}
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
