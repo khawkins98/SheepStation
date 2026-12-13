@@ -109,6 +109,22 @@ same to a CSS parser, and drops `Accept-Encoding` from `.css` requests so the sh
 uncompressed. Other content types and plain HTTP are untouched. `NS_SHEEPSSL_CSS_ESCAPE=0` turns
 it off; bounds and log lines are in DIAGNOSTICS.md.
 
+**CSS reduction ([#47 M2](https://github.com/khawkins98/SheepStation/issues/47)).**
+With page simplification on, SheepSSL filters escaped HTTPS stylesheets, including
+ASCII sheets, and embedded `<style>` blocks. It also filters `style` attributes whose HTML-encoded
+form contains no `&`, since character references can hide delimiters. Disabling the CSS escape
+disables external sheet processing. Embedded styles follow the page setting alone.
+
+`css_reduce` copies selected declarations verbatim, keeping common fonts, colours,
+backgrounds, borders and box dimensions. It drops at-rules (including imports and
+media queries), nested rules, flex/grid layout, custom properties, animations and
+functions such as `calc()` and `var()`. It leaves selectors alone and does not
+reconstruct layouts or validate every value. Unbalanced quotes or brackets and
+excessive nesting cancel reduction for that input. External sheets that change
+through reduction get the same cache protections as simplified HTML. **View original**
+applies to the marked response only. Separately fetched stylesheets still follow the
+Mac's setting.
+
 **HTML simplifier (on by default).** `sheepssl_html.cpp` holds
 [#47](https://github.com/khawkins98/SheepStation/issues/47)'s rewrite: `simplify_html()` turns a modern page into
 markup a 2001 browser can render. It removes scripts and templates, keeps `<noscript>` content,

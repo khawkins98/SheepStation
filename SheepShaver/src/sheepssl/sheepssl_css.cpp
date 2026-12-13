@@ -6,6 +6,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <unordered_set>
 
 namespace sheepssl {
 namespace {
@@ -224,6 +225,201 @@ bool css_escape_body(const std::string &body, const std::string &content_type, s
     }
     if (pending_bs) out += '\\';
     return true;
+}
+
+namespace {
+
+// Only remove complete rules or declarations. Keep the original byte ranges
+// (including comments, quoted punctuation and terminators) so removal cannot
+// join tokens or introduce a new </style> in HTML raw text. "code" is only
+// for classification. Never emit it or try to reconstruct a selector.
+bool css_part(const std::string &s, size_t &i, std::string &code, char &end, bool skip_block = false)
+{
+    code.clear();
+    end = 0;
+    // Bound nesting independently of the sheet size. A deeper sheet or an
+    // ambiguous boundary abandons the entire reduction, including prior edits.
+    char stack[64];
+    size_t depth = 0;
+    if (skip_block) stack[depth++] = '}';
+    while (i < s.size()) {
+        char c = s[i++];
+        if (c == '/' && i < s.size() && s[i] == '*') {
+            // In an unquoted url() this pair is data. Scanning to the
+            // next comment end could swallow a closing brace and move
+            // declarations to another selector. Function names can be
+            // escaped, so decline this ambiguity in any parentheses.
+            for (size_t j = 0; j < depth; ++j)
+                if (stack[j] == ')') return false;
+            const size_t j = s.find("*/", i + 1);
+            if (j == std::string::npos) return false;
+            i = j + 2;
+            c = ' ';
+        } else if (c == '"' || c == '\'') {
+            const char quote = c;
+            while (i < s.size() && s[i] != quote) {
+                const char ch = s[i++];
+                if (ch == '\n' || ch == '\r' || ch == '\f') return false;
+                if (ch == '\\' && i < s.size()) {
+                    if (s[i++] == '\r' && i < s.size() && s[i] == '\n') ++i;
+                }
+            }
+            if (i == s.size()) return false;
+            ++i;
+            c = '"';
+        } else if (c == '\\') {
+            if (i == s.size() || s[i] == '\n' || s[i] == '\r' || s[i] == '\f') return false;
+            ++i;
+        } else if (!depth && (c == ';' || c == '{' || c == '}')) {
+            end = c;
+            return true;
+        } else if (c == '(' || c == '[' || c == '{') {
+            if (depth == sizeof stack) return false;
+            stack[depth++] = c == '(' ? ')' : c == '[' ? ']' : '}';
+        } else if (c == ')' || c == ']' || c == '}') {
+            if (!depth || stack[--depth] != c) return false;
+            if (skip_block && !depth) return true;
+        }
+        if (!skip_block) code += c;
+    }
+    return depth == 0;
+}
+
+bool css_classic(const std::string &decl)
+{
+    static const std::unordered_set<std::string> properties = {
+        "color", "background", "background-color", "background-image", "background-repeat",
+        "background-attachment", "background-position", "font", "font-family", "font-size",
+        "font-style", "font-weight", "font-variant", "line-height", "letter-spacing", "word-spacing",
+        "text-align", "text-decoration", "text-indent", "text-transform", "vertical-align", "white-space",
+        "display", "width", "min-width", "max-width", "height", "min-height", "max-height",
+        "margin", "margin-left", "margin-right", "margin-top", "margin-bottom",
+        "padding", "padding-left", "padding-right", "padding-top", "padding-bottom",
+        "border", "border-color", "border-style", "border-width", "border-collapse", "border-spacing",
+        "border-left", "border-left-color", "border-left-style", "border-left-width",
+        "border-right", "border-right-color", "border-right-style", "border-right-width",
+        "border-top", "border-top-color", "border-top-style", "border-top-width",
+        "border-bottom", "border-bottom-color", "border-bottom-style", "border-bottom-width",
+        "list-style", "list-style-image", "list-style-position", "list-style-type", "content"
+    };
+    const size_t colon = decl.find(':');
+    if (colon == std::string::npos) return false;
+    const std::string prop = lower_c(trim(decl.substr(0, colon)));
+    if (!properties.count(prop)) return false;
+    std::string value = lower_c(trim(decl.substr(colon + 1)));
+    const size_t bang = value.find('!');
+    if (bang != std::string::npos && trim(value.substr(bang + 1)) == "important")
+        value = trim(value.substr(0, bang));
+    if (value.empty()) return false;
+    // Family names may be unquoted identifiers. Keep the escapes from
+    // css_escape_body and the rest of the fallback list. Function calls
+    // such as var() still disqualify the declaration.
+    if (prop == "font-family") return value.find('(') == std::string::npos;
+    if (prop == "display")
+        return value == "block" || value == "inline" || value == "list-item" ||
+               value == "none" || value == "inherit";
+
+    // A conservative compatibility filter, not a validator or sanitizer.
+    // Reject unfamiliar functions and dimensions even on familiar properties
+    // so old fallback declarations survive var(), calc(), gradients and rem.
+    for (size_t i = 0; i < value.size();) {
+        const char c = value[i];
+        if (c == '(' || c == '\\') return false;
+        if (c == '#') {
+            const size_t hex = ++i;
+            while (i < value.size() && std::isxdigit(static_cast<unsigned char>(value[i]))) ++i;
+            if (i - hex != 3 && i - hex != 6) return false;
+            continue;
+        }
+        if ((c < 'a' || c > 'z') && c != '-' && c != '_') { ++i; continue; }
+        const size_t start = i++;
+        while (i < value.size() && ((value[i] >= 'a' && value[i] <= 'z') ||
+                                    value[i] == '-' || value[i] == '_')) ++i;
+        const std::string word = value.substr(start, i - start);
+        if (i < value.size() && value[i] == '(') {
+            if (word != "rgb" && word != "url") return false;
+            ++i;
+            while (i < value.size() && value[i] != ')') {
+                if (value[i] == '(' || value[i] == '\\') return false;
+                ++i;
+            }
+        } else if (start && value[start - 1] >= '0' && value[start - 1] <= '9' &&
+                   word != "px" && word != "em" && word != "ex" && word != "in" &&
+                   word != "cm" && word != "mm" && word != "pt" && word != "pc") {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool css_declarations(const std::string &s, size_t &i, bool inline_style, std::string &out)
+{
+    std::string code;
+    for (;;) {
+        const size_t start = i;
+        char end;
+        if (!css_part(s, i, code, end)) return false;
+        if (end == '{') {
+            // A nested rule ends at its block. A custom property can
+            // instead *contain* blocks, so discarding only its first one
+            // could promote more of the value into live declarations.
+            const std::string prelude = trim(code);
+            const bool custom = prelude.compare(0, 2, "--") == 0;
+            // An escaped name may itself spell --x. A type selector
+            // followed by a pseudo-class also looks like a property
+            // with a block value. Leave either ambiguity untouched.
+            if (prelude.find('\\') != std::string::npos) return false;
+            if (!custom && prelude.find(':') != std::string::npos &&
+                prelude.find_first_of("@&#.[:>+~*") != 0) return false;
+            do {
+                if (!css_part(s, i, code, end, true)) return false;
+                if (custom && !css_part(s, i, code, end)) return false;
+            } while (end == '{');
+            if (custom && end != ';') return inline_style ? !end : end == '}';
+            continue;
+        }
+        if (trim(code).empty() || css_classic(code))
+            out.append(s, start, i - start - (end == '}'));
+        if (end != ';') return inline_style ? !end : end == '}';
+    }
+}
+
+} // namespace
+
+bool css_reduce(const std::string &ascii, bool declarations_only, std::string &out)
+{
+    if (ascii.size() > kCssOutMax) return false;
+    for (unsigned char c : ascii)
+        if (!c || c >= 128) return false;
+    out.clear();
+    size_t i = 0;
+    if (declarations_only) return css_declarations(ascii, i, true, out) && out != ascii;
+
+    std::string code;
+    while (i < ascii.size()) {
+        const size_t start = i;
+        char end;
+        if (!css_part(ascii, i, code, end)) return false;
+        code = trim(code);
+        if (code.empty()) {
+            if (end && end != ';') return false;
+            out.append(ascii, start, i - start);
+        } else if (code[0] == '@') {
+            if (end == '{') {
+                if (!css_part(ascii, i, code, end, true)) return false;
+            } else if (end != ';') return false;
+        } else {
+            if (end != '{') return false;
+            const size_t before = out.size();
+            out.append(ascii, start, i - start);
+            const size_t body = out.size();
+            const bool empty = i < ascii.size() && ascii[i] == '}';
+            if (!css_declarations(ascii, i, false, out)) return false;
+            if (!empty && out.size() == body) out.resize(before);
+            else out += '}';
+        }
+    }
+    return out != ascii;
 }
 
 std::string css_request_head(const std::string &head, bool &stripped)
