@@ -81,26 +81,15 @@ class Views:
         return True
 
 
-ICON_PATHS = {
-    package: {n: f"usr/share/icons/hicolor/{n}x{n}/apps/{stem}.png" for n in (16, 32)}
-    for package, stem in {
-        "mousepad": "org.xfce.mousepad",
-        "abiword": "abiword",
-        "gnumeric": "org.gnumeric.gnumeric",
-        "ristretto": "org.xfce.ristretto",
-    }.items()
-}
-
-
 def shortcut(work, template, repo, digest, app):
-    from icons import macbinary, package_pngs
+    from icons import macbinary
+    from mousepad.desktop import artwork
 
     label = PROFILES[app]
     data = template.read_bytes()
     if data[69:73] != b"UcLb":
         raise ValueError("unexpected library template")
-    # Inspect the single approved APK, never a .desktop-provided path.
-    images = package_pngs(repo, digest, app, ICON_PATHS[app])
+    images = artwork(repo, digest, app)
     target = work / (label + ".bin")
     with target.open("xb") as out:
         out.write(macbinary(data, label, images))

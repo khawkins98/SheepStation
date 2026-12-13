@@ -61,7 +61,14 @@ class Mousepad(unittest.TestCase):
                 archive = root / "repo"
                 members = [(f"usr/bin/{app}", b"fixture")]
                 members.extend(
-                    (path, png(n)) for n, path in launch.ICON_PATHS.get(app, {}).items()
+                    (f"usr/share/icons/hicolor/{n}x{n}/apps/sample.png", png(n))
+                    for n in (16, 32)
+                )
+                members.append(
+                    (
+                        "usr/share/applications/name.desktop",
+                        f"[Desktop Entry]\nType=Application\nName={label}\nExec={app} %U\nIcon=sample\n".encode(),
+                    )
                 )
                 args = SimpleNamespace(
                     system=root / "mac",
@@ -93,6 +100,67 @@ class Mousepad(unittest.TestCase):
                 (root / "library-helper").write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "unapproved build input"):
                     launch.prepare(args, root)
+
+    def test_desktop_discovery(self):
+        from icons.test_icons import png, repo
+        from mousepad.desktop import artwork
+
+        name = "usr/share/applications/one.desktop"
+        other = "usr/share/applications/two.desktop"
+        good = (
+            b"[Desktop Entry]\nType=Application\nName=Ristretto Image Viewer\n"
+            b"Name[fr]=Visionneuse\nExec=ristretto %U\nIcon=org.sample.App\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "repo"
+            images = {n: png(n) for n in (16, 32)}
+            members = [
+                (f"usr/share/icons/hicolor/{n}x{n}/apps/org.sample.App.png", data)
+                for n, data in images.items()
+            ]
+
+            def read(entries, icons=members):
+                digest = repo(archive, "ristretto", icons + entries)
+                return artwork(archive, digest, "ristretto")
+
+            # The first entry is for settings. Its Exec token also matches,
+            # but visibility and the primary section determine the icon.
+            hidden = (
+                good.replace(b"Name=Ristretto Image Viewer", b"Name=Settings")
+                + b"NoDisplay=true\n"
+            )
+            action = b"[Desktop Action Custom]\nExec=other\nIcon=bad\n"
+            self.assertEqual(read([(other, hidden), (name, good + action)]), images)
+            with self.assertRaises(ValueError):
+                artwork(archive, "0" * 64, "ristretto")
+            with self.assertRaises(ValueError):
+                artwork(archive, launch.shared.digest(archive), "unknown")
+            for bad in [
+                hidden,
+                good + b"Hidden=true\n",
+                good + b"OnlyShowIn=Xfce;\n",
+                good + b"NotShowIn=GNOME;\n",
+                good + b"Terminal=true\n",
+                good.replace(b"Application", b"Link"),
+                good.replace(b"ristretto %U", b"ristretto-extra"),
+                good.replace(b"ristretto %U", b"env ristretto"),
+                good.replace(b"Ristretto Image Viewer", b"Ristretto Settings"),
+                good.replace(b"org.sample.App", b"../../bad"),
+                good.replace(b"org.sample.App", b"/tmp/icon"),
+                good + b"Icon=duplicate\n",
+                good + bytes(65536),
+                None,
+            ]:
+                with (
+                    self.subTest(entry=bad[:120] if bad else None),
+                    self.assertRaises(ValueError),
+                ):
+                    read([(name, bad)])
+            for second in (name, other):
+                with self.assertRaises(ValueError):
+                    read([(name, good), (second, good)])
+            with self.assertRaises(ValueError):
+                read([(name, good)], [(members[0][0], None), members[1]])
 
     def test_library_punctuation(self):
         import string
