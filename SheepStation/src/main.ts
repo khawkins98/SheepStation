@@ -5417,7 +5417,6 @@ async function handleAction(e: Event) {
 
     case "unclassic": {
       if (currentView !== "app-settings" || target.getAttribute("aria-disabled") === "true") break;
-      // Setup and Open occupy the same spot. A double click must not start a Mac.
       if (e instanceof MouseEvent && e.detail > 1) break;
       const operation = unclassicActions.find((name) => name === target.dataset.unclassic);
       if (operation) await unclassic.run(operation);
@@ -8534,6 +8533,11 @@ async function init() {
     currentView = "app-settings";
     render();
     window.addEventListener("focus", () => void unclassic.run());
+    window.addEventListener("keydown", (event) => {
+      // Holding Return across a setup redraw must not activate the new Open button.
+      if (event.repeat && event.key === "Enter" && event.target instanceof HTMLElement &&
+          event.target.dataset.action === "unclassic") event.preventDefault();
+    });
     void unclassic.run();
     await refreshAppSettings();
     // Expert mode is app-global, so a change here has to reach every other window.

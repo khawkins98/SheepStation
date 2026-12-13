@@ -24,9 +24,11 @@ export function unclassicSettings(
   const view: UnclassicView = { status: null, pending: null, error: null };
   let poll: ReturnType<typeof setTimeout> | undefined;
   let revision = 0;
+  let openAfter = 0;
 
   async function run(action: Action = "status"): Promise<void> {
-    if (view.pending) return;
+    // A redraw can reset click.detail mid-double-click while Open replaces Setup or Enable.
+    if (view.pending || (action === "open" && performance.now() < openAfter)) return;
     clearTimeout(poll);
     // A click can overtake a focus refresh. Ignore that read even if it completes last.
     const current = ++revision;
@@ -39,6 +41,7 @@ export function unclassicSettings(
     try {
       const status = await request(action);
       if (current !== revision) return;
+      if (action === "setup" || action === "enable") openAfter = performance.now() + 500;
       view.status = status;
       view.error = null;
     } catch (error) {
@@ -95,7 +98,7 @@ export function renderUnclassic(view: UnclassicView): string {
         ${problem ? button("status", "Check Again") : ""}
       </div>
       <p class="ss-text-muted" role="status">${pending === "open" ? "Opening workspace…" :
-        status?.busy ? "Workspace in use. In Finder, choose Special → Shut Down to finish." :
+        status?.busy ? "Workspace opening or in use. In Finder, choose Special → Shut Down to finish." :
         enabled ? "Open Gallery → Linux Applications in Finder for Software Center or a selected app. Choose Special → Shut Down when finished." :
         connected ? "Enable Unclassic to open your workspace again." :
         "Choose Open Workspace after setup. In Finder, open Gallery → Linux Applications for Software Center and Terminal."}</p>

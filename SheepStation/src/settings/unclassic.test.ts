@@ -53,16 +53,23 @@ it("keeps the previous state on refusal and permits a retry", async () => {
 });
 
 it("never opens automatically during setup or re-enabling", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
   const request = vi.fn()
+    .mockResolvedValue(ready)
     .mockResolvedValueOnce(ready)
     .mockResolvedValueOnce({ ...ready, connection: "disabled" })
     .mockResolvedValueOnce(ready);
   const ui = unclassicSettings(request, vi.fn());
   await ui.run("setup");
+  await ui.run("open");
   expect(ui.view.status?.connection).toBe("enabled");
   await ui.run("disable");
   expect(ui.view.status?.connection).toBe("disabled");
   await ui.run("enable");
+  await ui.run("open");
   expect(ui.view.status?.connection).toBe("enabled");
   expect(request.mock.calls).toEqual([["setup"], ["disable"], ["enable"]]);
+  vi.advanceTimersByTime(600);
+  await ui.run("open");
+  expect(request.mock.calls.slice(-2)).toEqual([["open"], ["status"]]);
 });
