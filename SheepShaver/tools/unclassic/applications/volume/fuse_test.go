@@ -91,7 +91,7 @@ func TestFUSE(t *testing.T) {
 func TestBoundaries(t *testing.T) {
 	s := newServer(func(q request) (result, int) { t.Fatalf("forbidden request %+v", q); return result{}, 0 })
 	for _, name := range []string{"", ".", "..", ".driver", "a/b", "a:b", "z\x00b", "a\\b", "ø", strings.Repeat("x", 32)} {
-		if _, e := s.operation(1, 1, append([]byte(name), 0)); e == 0 {
+		if _, e := s.operation(1, 1, append([]byte(name), 0), 0); e == 0 {
 			t.Fatal(name)
 		}
 	}
@@ -99,7 +99,7 @@ func TestBoundaries(t *testing.T) {
 		t.Fatal("path crossed wire limit")
 	}
 	for _, op := range []uint32{4, 5, 6, 8, 9, 10, 11, 12, 13, 16, 35, 45} {
-		if _, e := s.operation(op, 1, nil); e == 0 {
+		if _, e := s.operation(op, 1, nil, 0); e == 0 {
 			t.Fatal(op)
 		}
 	}
@@ -111,7 +111,7 @@ func TestBoundaries(t *testing.T) {
 	if s.dispatch(packet(42, 0, nil)) != nil {
 		t.Fatal("batch forget reply")
 	}
-	if _, e := s.operation(3, 998, nil); e != ioError {
+	if _, e := s.operation(3, 998, nil, 0); e != ioError {
 		t.Fatal(e)
 	}
 }
@@ -218,11 +218,11 @@ func TestCaseInsensitiveIdentity(t *testing.T) {
 		return result{}, ioError
 	})
 	for _, pair := range [][2]string{{"Docs", "Test"}, {"DOCS", "test"}, {"docs", "TEST"}} {
-		folder, e := s.lookup("", append([]byte(pair[0]), 0), false)
+		folder, e := s.lookup("", append([]byte(pair[0]), 0), false, 0)
 		if e != 0 || le.Uint64(folder) != 2 {
 			t.Fatal(folder, e)
 		}
-		f, e := s.lookup(pair[0], append([]byte(pair[1]), 0), false)
+		f, e := s.lookup(pair[0], append([]byte(pair[1]), 0), false, 0)
 		if e != 0 || le.Uint64(f) != 3 || le.Uint64(f[40:]) != 3 {
 			t.Fatal(f, e)
 		}
@@ -236,7 +236,7 @@ func TestCaseInsensitiveIdentity(t *testing.T) {
 	if e != 0 || le.Uint64(listing) != 2 {
 		t.Fatal(listing, e)
 	}
-	if _, e = s.operation(15, 3, make([]byte, 40)); e != 0 {
+	if _, e = s.operation(15, 3, make([]byte, 40), 0); e != 0 {
 		t.Fatal(e)
 	}
 }
@@ -254,23 +254,23 @@ func TestCreateAndTruncateGuards(t *testing.T) {
 	for _, mode := range []uint32{0644, 0040755, 0120777, 0060666} {
 		b := make([]byte, 16)
 		le.PutUint32(b[4:], mode)
-		if _, e := s.operation(35, 1, append(b, []byte("bad\x00")...)); e != denied {
+		if _, e := s.operation(35, 1, append(b, []byte("bad\x00")...), 0); e != denied {
 			t.Fatal(mode, e)
 		}
 	}
 	for _, flags := range []uint32{8, 8 | 1<<9, 8 | 1<<5 | 1<<8 | 1<<10, 8 | 1<<6 | 1<<9 | 1<<11} {
 		b := make([]byte, 88)
 		le.PutUint32(b, flags)
-		if _, e := s.operation(4, id, b); e != 0 {
+		if _, e := s.operation(4, id, b, 0); e != 0 {
 			t.Fatal(flags, e)
 		}
 		le.PutUint64(b[16:], 1)
-		if _, e := s.operation(4, id, b); e != denied {
+		if _, e := s.operation(4, id, b, 0); e != denied {
 			t.Fatal("nonzero size accepted")
 		}
 		le.PutUint64(b[16:], 0)
 		le.PutUint32(b, flags|1)
-		if _, e := s.operation(4, id, b); e != denied {
+		if _, e := s.operation(4, id, b, 0); e != denied {
 			t.Fatal("mode accepted")
 		}
 	}
@@ -290,7 +290,7 @@ func TestSync(t *testing.T) {
 				}
 				return result{}, status
 			})
-			if _, e := s.operation(op, 1, make([]byte, 16)); e != status || called != 1 {
+			if _, e := s.operation(op, 1, make([]byte, 16), 0); e != status || called != 1 {
 				t.Fatal(op, e, called)
 			}
 		}

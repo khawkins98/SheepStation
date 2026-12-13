@@ -1,5 +1,5 @@
 // Fixed Linux arm64 FUSE ABI 7.31. Offsets and operation numbers follow
-// include/uapi/linux/fuse.h. No locks, xattrs, links, delete, rename,
+// include/uapi/linux/fuse.h. No locks, xattrs, links, Mac deletes or renames,
 // page cache or writeback. The server serializes all requests to Classic.
 package main
 
@@ -16,13 +16,15 @@ var le = binary.LittleEndian
 const maxNodes = 32768
 
 type server struct {
-	paths []string
-	nodes map[string]uint64
-	call  func(request) (result, int)
+	paths  []string
+	nodes  map[string]uint64
+	call   func(request) (result, int)
+	save   *scratch
+	serial uint64
 }
 
 func newServer(call func(request) (result, int)) *server {
-	return &server{[]string{"", ""}, map[string]uint64{"": 1}, call}
+	return &server{paths: []string{"", ""}, nodes: map[string]uint64{"": 1}, call: call, serial: maxNodes}
 }
 
 // The wire admits printable ASCII only. HFS treats case variants of
@@ -44,11 +46,15 @@ func (s *server) intern(path string) uint64 {
 	return id
 }
 
-func (s *server) lookup(parent string, name []byte, create bool) ([]byte, int) {
+func (s *server) lookup(parent string, name []byte, create bool, uid uint32) ([]byte, int) {
 	if len(name) < 2 || name[len(name)-1] != 0 {
 		return nil, invalid
 	}
-	path, ok := child(parent, string(name[:len(name)-1]))
+	leaf := string(name[:len(name)-1])
+	if scratchName(leaf) {
+		return s.lookupScratch(parent, leaf, create, uid)
+	}
+	path, ok := child(parent, leaf)
 	if !ok {
 		return nil, denied
 	}
@@ -67,6 +73,10 @@ func (s *server) lookup(parent string, name []byte, create bool) ([]byte, int) {
 	if id == 0 {
 		return nil, noSpace
 	}
+	return entry(id, r, create), 0
+}
+
+func entry(id uint64, r result, create bool) []byte {
 	// fuse_entry_out, both TTLs zero so a Mac edit is visible on relookup.
 	out := make([]byte, 128)
 	le.PutUint64(out, id)
@@ -75,7 +85,7 @@ func (s *server) lookup(parent string, name []byte, create bool) ([]byte, int) {
 	if create {
 		out = append(out, opened(false)...)
 	}
-	return out, 0
+	return out
 }
 
 func attr(b []byte, id uint64, r result) {
@@ -163,7 +173,7 @@ func (s *server) list(id uint64, path string, off uint64, size uint32) ([]byte, 
 	return out, 0
 }
 
-func (s *server) operation(op uint32, id uint64, b []byte) ([]byte, int) {
+func (s *server) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte, int) {
 	if op == 26 { // INIT
 		if len(b) < 16 || le.Uint32(b) != 7 || le.Uint32(b[4:]) < 31 {
 			return nil, invalid
@@ -174,18 +184,28 @@ func (s *server) operation(op uint32, id uint64, b []byte) ([]byte, int) {
 		le.PutUint32(out[20:], maxIO)
 		return out, 0
 	}
+	// Temporary IDs live outside the permanent path table. A stale
+	// descriptor must never resolve to another save or to a Mac path.
+	if id >= maxNodes {
+		if s.save == nil || id != s.serial {
+			return nil, noEntry
+		}
+		return s.save.operation(op, id, b, uid)
+	}
 	if id == 0 || id >= uint64(len(s.paths)) {
 		return nil, ioError
 	}
 	path := s.paths[id]
 	switch op {
 	case 1: // LOOKUP
-		return s.lookup(path, b, false)
+		return s.lookup(path, b, false, uid)
 	case 35: // CREATE
 		if len(b) < 16 || le.Uint32(b[4:])&0170000 != 0100000 {
 			return nil, denied
 		}
-		return s.lookup(path, b[16:], true)
+		return s.lookup(path, b[16:], true, uid)
+	case 10, 12, 45: // UNLINK, RENAME, RENAME2
+		return nil, s.finishScratch(op, id, b, uid)
 	case 3, 4: // GETATTR, SETATTR
 		q := request{op: 'S', path: path}
 		if op == 4 {
@@ -269,7 +289,7 @@ func (s *server) dispatch(b []byte) []byte {
 	if op == 2 || op == 42 {
 		return nil
 	} // FORGET has no reply
-	body, e := s.operation(op, le.Uint64(b[16:]), b[40:])
+	body, e := s.operation(op, le.Uint64(b[16:]), b[40:], le.Uint32(b[24:]))
 	out := make([]byte, 16+len(body))
 	le.PutUint32(out, uint32(len(out)))
 	le.PutUint32(out[4:], uint32(-e))
