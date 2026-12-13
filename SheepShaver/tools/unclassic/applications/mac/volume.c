@@ -392,7 +392,7 @@ static void draw(void)
     TextSize(10);
     if (checkSave) {
         TextFace(bold);
-        text(18, 239, "Save interrupted. Check for an incomplete file.");
+        text(18, 239, "A save may be incomplete. Check your files.");
         TextFace(0);
     }
     text(18, 252, status);
