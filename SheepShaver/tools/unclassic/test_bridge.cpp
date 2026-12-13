@@ -51,6 +51,11 @@ int main() {
     char payload[128];
     assert(recv(peer, payload, 128, MSG_WAITALL) == 128);
     assert(memcmp(payload, packet + 13, 128) == 0);
+    constexpr size_t verdictBytes = sizeof verdict - 1;
+    assert(b.dispatch(nested, sizeof nested - 1, regs));
+    assert(regs[0] == 0x55430000u + verdictBytes);
+    assert(recv(peer, payload, verdictBytes, MSG_WAITALL) == verdictBytes);
+    assert(memcmp(payload, verdict, verdictBytes) == 0);
     assert(send(peer, "\0\1\2\3\4\5\6\7\10\11\12\13\377", 13, 0) == 13);
     assert(read() == 0x5543000c && regs[1] == 0x00010203 &&
            regs[2] == 0x04050607 && regs[3] == 0x08090a0b);
