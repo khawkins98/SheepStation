@@ -134,6 +134,8 @@ def main():
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--site", nargs=2)
     parser.add_argument("--vnc", action="store_true")
+    parser.add_argument("--connection", help=argparse.SUPPRESS)
+    parser.add_argument("--workspace-id", help="require the registered workspace disk")
     parser.add_argument("--timeout", type=int)
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("install", "remove"):
@@ -219,6 +221,11 @@ def main():
                         from workspace import in_use
 
                         with in_use(root):
+                            if args.connection is not None:
+                                from connection import admitted
+
+                                if not admitted(args.build, args.connection):
+                                    return
                             return trials.launch(args, root, digest, cancel)
                     return trials.launch(args, root, digest, cancel)
                 return shared.launch(args, cancel, args.center.slots)

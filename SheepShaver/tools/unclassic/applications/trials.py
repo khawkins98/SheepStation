@@ -283,6 +283,19 @@ def launch(args, root, digest, cancel):
     archives = approved(root, digest)
     found = discoveries(archives)
     queue = Queue(root, digest, archives)
+    # The GUI may have waited for a lease. Recheck the registered disk
+    # under the library lock before consuming the next-boot selection.
+    disk = None
+    if args.action == "workspace":
+        from workspace import disk_identity, system_copy
+
+        expected = getattr(args, "workspace_id", None)
+        if expected is None:
+            disk = system_copy(root, args.system)
+        else:
+            disk = root / "workspace.dsk"
+            if disk_identity(disk, args.system) != expected:
+                raise ValueError("registered workspace disk changed")
     trial = queue.take()
     plan = SessionPlan(
         "W" if trial else args.center.slots,
@@ -293,9 +306,7 @@ def launch(args, root, digest, cancel):
     # No Linux process receives the disk or a host filesystem path.
     options = vars(args).copy()
     if plan.workspace:
-        from workspace import system_copy
-
-        options["workspace_disk"] = system_copy(root, args.system)
+        options["workspace_disk"] = disk
     if trial:
         name, archive, pin = trial
         options.update(

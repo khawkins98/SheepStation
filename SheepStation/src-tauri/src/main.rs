@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod emulator_locator;
+mod unclassic;
 mod engine_identity;
 mod prefs;
 mod rpc_client;
@@ -16457,6 +16458,7 @@ macro_rules! silicon_sheep_invoke_handler {
             library_location,
             native_system_disk_bytes,
             staged_cache_status,
+            unclassic::unclassic,
             clear_staged_cache,
             reveal_staged_cache,
             get_developer_tools,

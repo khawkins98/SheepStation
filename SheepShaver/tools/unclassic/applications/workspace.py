@@ -13,7 +13,7 @@ def system_copy(root: Path, source: Path) -> Path:
     # regenerated, so an old Finder client cannot replace a new launch plan.
     disk = root / "workspace.dsk"
     try:
-        info = disk.lstat()
+        disk.lstat()
     except FileNotFoundError:
         with tempfile.TemporaryDirectory(dir=root) as tmp:
             candidate = Path(tmp) / "system"
@@ -23,7 +23,12 @@ def system_copy(root: Path, source: Path) -> Path:
             candidate.chmod(0o600)
             # Publish once, never replace an existing user's working disk.
             os.link(candidate, disk)
-        info = disk.lstat()
+    disk_identity(disk, source)
+    return disk
+
+
+def disk_identity(disk: Path, source: Path) -> str:
+    info = disk.lstat()
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_uid != os.geteuid()
@@ -33,7 +38,7 @@ def system_copy(root: Path, source: Path) -> Path:
         or disk.samefile(source)
     ):
         raise ValueError("invalid private workspace disk")
-    return disk
+    return f"{info.st_dev}.{info.st_ino}"
 
 
 @contextmanager
