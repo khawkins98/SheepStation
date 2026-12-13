@@ -1,0 +1,237 @@
+"""One disposable Mousepad session on an isolated Mac Gallery and offline Linux VM."""
+
+import argparse
+from contextlib import ExitStack
+import os
+from pathlib import Path
+import re
+import select
+import socket
+import subprocess as sp
+import sys
+import tarfile
+import tempfile
+import time
+import zlib
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import shared
+from shared import run, wayland_bridge
+
+# Never enable these actions for a browser or forward arbitrary keysyms.
+KEYS = frozenset(
+    b"space backspace enter escape tab period minus up down left right "
+    b"pageup pagedown home new window open save saveas close quit undo all".split()
+)
+
+
+def allowed(line, browser):
+    if browser:
+        return False
+    if line.startswith(b"UW KEY ") and line.endswith(b" 0"):
+        key = bytes(line[7:-2])
+        return key in KEYS or re.fullmatch(rb"[A-Za-z0-9]", key) is not None
+    return line == b"UW GET 0 0" or (
+        line.startswith(b"UW CLICK ") and wayland_bridge.allowed(line, False)
+    )
+
+
+class Views:
+    """Require one bounded, title-free Sway observation per revision."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.pending = False
+
+    def __call__(self, record, revision):
+        if record.startswith(b"UR "):
+            if not self.pending:
+                raise ValueError("frame without view metadata")
+            self.pending = False
+            return False
+        if (
+            self.pending
+            or len(record) > 64
+            or not re.fullmatch(
+                rb"UT [1-9][0-9]{0,9} [1-9][0-9]{0,9} [1-9][0-9]{0,19} [0-9]{1,3} [0-9]{1,3}",
+                record,
+            )
+        ):
+            raise ValueError("unexpected view record")
+        seq, pid, node, tiled, floating = map(int, record.split()[1:])
+        if seq != revision or pid != self.pid or not 1 <= tiled + floating <= 128:
+            raise ValueError("view does not match Mousepad")
+        print("UT", seq, pid, node, tiled, floating, flush=True)
+        self.pending = True
+        return True
+
+
+def prepare(args, work):
+    pins = {
+        name: digest
+        for digest, name in (
+            line.split() for line in (args.build / "pins").read_text().splitlines()
+        )
+    }
+    for name in ("helper", "build/Mousepad.bin"):
+        if shared.digest(args.build / name) != pins.get(name):
+            raise ValueError("unapproved build input: " + name)
+    repo = Path(args.repo[0]).resolve(strict=True)
+    if shared.digest(repo) != args.repo[1]:
+        raise ValueError("unapproved Alpine repository")
+    assets = work / "assets"
+    assets.mkdir()
+    (assets / "repo.tar").symlink_to(repo)
+    with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
+        for name, path in [
+            ("helper", args.build / "helper"),
+            ("start.sh", HERE / "start.sh"),
+            ("sway.conf", HERE / "sway.conf"),
+        ]:
+            with path.open("rb") as src:
+                entry = tarfile.TarInfo(name)
+                entry.size = os.fstat(src.fileno()).st_size
+                entry.mode = 0o755 if name == "helper" else 0o644
+                tar.addfile(entry, src)
+    return run.media(work, args.build / "build/Mousepad.bin", args.system)
+
+
+class Companion:
+    def __init__(self, linux):
+        self.linux = linux
+
+    def poll(self):
+        # After bootstrap, helper exit is the only further serial activity.
+        # A virtio port can stay open on the host after guest process death.
+        if select.select([self.linux.stdout], [], [], 0)[0]:
+            return 1
+        return self.linux.poll()
+
+
+def serve(work, args, cancel):
+    clone, exchange = prepare(args, work)
+    command = run.linux_args(args.boot, work, False, args.live, work / "assets")
+    command[command.index("-m") + 1] = "4096M"
+    with ExitStack() as stack:
+        listener = stack.enter_context(socket.socket(socket.AF_UNIX))
+        listener.bind(str(work / "W"))
+        listener.listen(1)
+        port, end = socket.socketpair()
+        stack.enter_context(port)
+        stack.enter_context(end)
+        command += [
+            "-device",
+            "virtio-serial-device,id=ucport",
+            "-chardev",
+            f"socket,id=frames,fd={end.fileno()}",
+            "-device",
+            "virtserialport,bus=ucport.0,nr=1,chardev=frames,name=uc.frames",
+        ]
+        linux = stack.enter_context(
+            sp.Popen(
+                command,
+                pass_fds=(end.fileno(),),
+                stdin=sp.PIPE,
+                stdout=sp.PIPE,
+                bufsize=0,
+                start_new_session=True,
+            )
+        )
+        stack.callback(run.stop_linux, linux)
+        end.close()
+        print("COMPANION", linux.pid, flush=True)
+        shared.bootstrap(linux, cancel)
+        companion = Companion(linux)
+
+        def stopped():
+            return cancel.signum or companion.poll() is not None
+
+        try:
+            hello = shared.line_from(port, 30, stopped)
+        except InterruptedError:
+            if cancel.signum:
+                return 128 + cancel.signum
+            raise RuntimeError("Mousepad startup failed") from None
+        match = re.fullmatch(rb"MOUSEPAD ([1-9][0-9]{0,9}) /usr/bin/mousepad", hello)
+        if not match:
+            raise ValueError("unexpected application")
+        views = Views(int(match[1]))
+        print("MAPPED", hello.decode(), flush=True)
+        cmd = [
+            run.TOOLS / "sheep",
+            "boot",
+            "--profile",
+            "newworld-native-product-v0228",
+            "--system",
+            clone,
+            "--exchange",
+            exchange,
+            "--label",
+            "unclassic",
+            "--timeout",
+            str(args.timeout),
+            "--env",
+            "NS_UI_AUTH=1",
+            "--env",
+            "NS_UNCLASSIC_PAIR=" + str(work),
+        ]
+        if not args.vnc:
+            cmd += ["--gui"]
+        cmd += ["--", "--test-boot"]
+        if cancel.signum:
+            return 128 + cancel.signum
+        mac = sp.Popen(cmd, start_new_session=True)
+        stack.callback(run.drain_mac, mac)
+        try:
+            while not stopped() and mac.poll() is None:
+                if select.select([listener], [], [], 0.2)[0]:
+                    peer, _ = listener.accept()
+                    # One image, one connection. Close the backlog before
+                    # accepting any input. A restart needs a new launcher.
+                    listener.close()
+                    with peer:
+                        shared.relay(
+                            mac,
+                            companion,
+                            port,
+                            peer,
+                            cancel,
+                            False,
+                            "W",
+                            1,
+                            allowed=allowed,
+                            telemetry=views,
+                        )
+                    break
+        except (ValueError, OSError, zlib.error) as exc:
+            print("Mousepad disconnected", type(exc).__name__, flush=True)
+        finally:
+            listener.close()
+            run.stop_linux(linux)
+        # Preserve native Mac work if the Linux helper exits or disconnects.
+        while mac.poll() is None and not cancel.signum:
+            time.sleep(0.2)
+        return 128 + cancel.signum if cancel.signum else mac.returncode
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ["system", "boot", "live", "build"]:
+        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--repo", required=True, nargs=2, metavar=("TAR", "SHA256"))
+    parser.add_argument("--vnc", action="store_true")
+    parser.add_argument("--timeout", type=int, default=900)
+    args = parser.parse_args()
+    cancel = run.admission(gui=not args.vnc)
+    print(
+        "Use sample text only. All files disappear when the Linux session ends.",
+        flush=True,
+    )
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-editor-") as tmp:
+        return serve(Path(tmp), args, cancel)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

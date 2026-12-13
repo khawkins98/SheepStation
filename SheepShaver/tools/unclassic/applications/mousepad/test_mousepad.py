@@ -1,0 +1,201 @@
+"""Offline checks for the dedicated Mousepad launcher and view allowlist."""
+
+import base64
+import os
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
+from pathlib import Path
+import socket
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zlib
+
+import launch
+
+
+class Mousepad(unittest.TestCase):
+    def test_isolated_commands(self):
+        for command in [
+            b"KEY saveas 0",
+            b"KEY A 0",
+            b"KEY window 0",
+            b"CLICK 511 383",
+            b"GET 0 0",
+        ]:
+            self.assertTrue(launch.allowed(bytearray(b"UW " + command), False))
+            self.assertFalse(launch.allowed(b"UW " + command, True))
+        for command in [
+            b"KEY reload 0",
+            b"KEY escape 1",
+            b"KEY back 0",
+            b"CLICK 512 0",
+            b"KEY quit 0\n",
+        ]:
+            self.assertFalse(launch.allowed(b"UW " + command, False))
+
+    def test_reject_stale_views(self):
+        views = launch.Views(4)
+        for record in [
+            b"UR 1 payload",
+            b"UT 1 4 5 0 0",
+            b"UT 1 4 5 128 1",
+            b"UT 1 5 5 2 0",
+            b"UT 2 4 5 2 0",
+            b"UT 1 4 " + b"9" * 70 + b" 1 1",
+        ]:
+            with self.assertRaises(ValueError):
+                views(record, 1)
+        good = b"UT 1 4 5 1 1"
+        self.assertTrue(views(good, 1))
+        with self.assertRaises(ValueError):
+            views(good, 1)
+        self.assertFalse(views(b"UR 1 payload", 1))
+
+    def test_serial_end_stops_remaining_port(self):
+        left, right = socket.socketpair()
+        with left, right:
+            guest = launch.Companion(SimpleNamespace(stdout=left, poll=lambda: None))
+            self.assertIsNone(guest.poll())
+            right.sendall(b"UC EDITOR ENDED\n")
+            self.assertIsNotNone(guest.poll())
+
+    def test_only_pinned_inputs(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(launch.run, "media") as media,
+        ):
+            root = Path(tmp)
+            (root / "build").mkdir()
+            (root / "helper").write_bytes(b"fixture")
+            (root / "build/Mousepad.bin").write_bytes(b"mac")
+            (root / "repo").write_bytes(b"repository")
+            args = SimpleNamespace(
+                system=root / "mac",
+                repo=[root / "repo", launch.shared.digest(root / "repo")],
+                build=root,
+            )
+            pins = [
+                launch.shared.digest(root / n) + "  " + n
+                for n in ("helper", "build/Mousepad.bin")
+            ]
+            (root / "pins").write_text("\n".join(pins))
+            launch.prepare(args, root)
+            media.assert_called_once_with(
+                root, root / "build/Mousepad.bin", args.system
+            )
+            with tarfile.open(root / "assets/helper.tar") as tar:
+                self.assertEqual(tar.getnames(), ["helper", "start.sh", "sway.conf"])
+            (root / "repo").write_bytes(b"wrong")
+            with self.assertRaises(ValueError):
+                launch.prepare(args, root)
+
+    def _startup(self, hello):
+        # Exercise the real identity read, view record parser, socket
+        # listener, relay and teardown without launching either machine.
+        with ExitStack() as stack:
+            work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
+            serial, other = socket.socketpair()
+            stack.enter_context(serial)
+            stack.enter_context(other)
+            linux = SimpleNamespace(stdout=serial, pid=1, poll=lambda: None)
+            mac = SimpleNamespace(returncode=0, stopped=False)
+            mac.poll = lambda: 0 if mac.stopped else None
+            stack.enter_context(
+                patch.object(launch, "prepare", return_value=("clone", "gallery"))
+            )
+            stack.enter_context(
+                patch.object(launch.run, "linux_args", return_value=["-m", "2048M"])
+            )
+            stack.enter_context(patch.object(launch.shared, "bootstrap"))
+            actions = []
+
+            def stop(proc):
+                actions.append("linux")
+
+            def drain(proc):
+                self.assertTrue(proc.stopped, "terminated Mac on companion error")
+                actions.append("mac")
+
+            def after_fault(seconds):
+                self.assertIn("linux", actions)
+                actions.append("finder")
+                mac.stopped = True
+
+            def spawn(command, **options):
+                if "pass_fds" in options:
+                    fd = options["pass_fds"][0]
+                    guest = stack.enter_context(socket.socket(fileno=os.dup(fd)))
+                    guest.sendall(hello + b"\nUT 1 4 7 1 0\nUR 1 YmFk\n")
+                    return nullcontext(linux)
+                actions.append("start")
+                client = stack.enter_context(socket.socket(socket.AF_UNIX))
+                client.connect(str(work / "W"))
+                return mac
+
+            stack.enter_context(patch.object(launch.run, "stop_linux", stop))
+            stack.enter_context(patch.object(launch.run, "drain_mac", drain))
+            stack.enter_context(patch.object(launch.sp, "Popen", spawn))
+            stack.enter_context(patch.object(launch.time, "sleep", after_fault))
+            args = SimpleNamespace(boot=work, live=work, timeout=10, vnc=True)
+            launch.serve(work, args, SimpleNamespace(signum=0))
+            return actions
+
+    def test_wrong_identity_refused_before_mac_start(self):
+        with self.assertRaisesRegex(ValueError, "unexpected application"):
+            self._startup(b"MOUSEPAD 4 /usr/bin/other")
+
+    def test_malformed_rgb_keeps_finder_alive(self):
+        actions = self._startup(b"MOUSEPAD 4 /usr/bin/mousepad")
+        self.assertEqual(actions[:4], ["start", "linux", "finder", "mac"])
+
+    def test_real_relay_on_socketpairs(self):
+        with ExitStack() as stack:
+            pool = stack.enter_context(ThreadPoolExecutor(1))
+            peer, mac = socket.socketpair()
+            port, guest = socket.socketpair()
+            for sock in (peer, mac, port, guest):
+                sock.settimeout(3)
+                stack.enter_context(sock)
+            live = SimpleNamespace(poll=lambda: None)
+            cancel = SimpleNamespace(signum=0)
+            stack.callback(setattr, cancel, "signum", 1)
+            worker = pool.submit(
+                launch.shared.relay,
+                live,
+                live,
+                port,
+                peer,
+                cancel,
+                False,
+                "W",
+                1,
+                allowed=launch.allowed,
+                telemetry=launch.Views(4),
+            )
+            mac.sendall(b"UW GET 0 0\n")
+            self.assertEqual(launch.shared.line_from(guest, 2), b"UW GET 0 0")
+            guest.sendall(
+                b"UT 1 4 7 2 1\nUR 1 "
+                + base64.b64encode(zlib.compress(bytes(512 * 384 * 3)))
+                + b"\n"
+            )
+            # A flat black frame needs one RLE entry per 255 pixels.
+            target = 8 + 8 * ((512 * 384 + 254) // 255)
+            reply = bytearray()
+            while len(reply) < target:
+                chunk = mac.recv(target - len(reply))
+                self.assertTrue(chunk)
+                reply.extend(chunk)
+            self.assertEqual(int.from_bytes(reply[:4], "big"), 1)
+            mac.sendall(b"UW ACK 1 0\nUW KEY saveas 0\n")
+            self.assertEqual(launch.shared.line_from(guest, 2), b"UW ACK 1 0")
+            self.assertEqual(launch.shared.line_from(guest, 2), b"UW KEY saveas 0")
+            mac.close()
+            worker.result(timeout=3)
+
+
+if __name__ == "__main__":
+    unittest.main()

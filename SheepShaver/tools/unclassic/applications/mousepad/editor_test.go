@@ -1,0 +1,48 @@
+package main
+
+import "testing"
+
+func TestOnlyOneOwnedFocus(t *testing.T) {
+	tile := node{PID: 7, Shell: "xdg_shell", ID: 5}
+	front := node{PID: 7, Shell: "xdg_shell", ID: 8, Focused: true}
+	tree := node{Nodes: []node{tile, {PID: 7, Shell: "xdg_shell", ID: 6}}, Floating: []node{front}}
+	var f focusInfo
+	if !tree.collect(7, false, &f) || f != (focusInfo{8, 2, 1}) {
+		t.Fatal(f)
+	}
+	tree.Nodes[1].PID = 15
+	if tree.collect(7, false, &focusInfo{}) {
+		t.Fatal("foreign view")
+	}
+	tree.Nodes[1].PID = 7
+	tree.Nodes[1].Focused = true
+	if tree.collect(7, false, &focusInfo{}) {
+		t.Fatal("two focused nodes")
+	}
+	tree.Nodes[1].Focused = false
+	tree.Floating[0].Shell = "xwayland"
+	if tree.collect(7, false, &focusInfo{}) {
+		t.Fatal("other shell")
+	}
+}
+func TestMenuAndKeyboard(t *testing.T) {
+	for name, want := range map[string]stroke{"saveas": {31, 5}, "window": {49, 5}, "open": {24, 4}, "close": {17, 4}, "quit": {16, 4}, "escape": {1, 0}, "a": {30, 0}, "A": {30, 1}, "Z": {44, 1}, "z": {44, 0}} {
+		kind, _, got := parse("UW KEY "+name+" 0", true)
+		if kind != "KEY" || got != want {
+			t.Fatal(name, got)
+		}
+	}
+	for _, bad := range []string{"UW KEY refresh 0", "UW KEY alt 0", "UW KEY new 1", "UW KEY new 0 EXTRA", "UW CLICK 512 384"} {
+		if action, _, _ := parse(bad, true); action != "" {
+			t.Fatal(bad)
+		}
+	}
+}
+
+func TestRefreshRequiresLiveView(t *testing.T) {
+	old := focusInfo{5, 1, 0}
+	modal := focusInfo{6, 1, 1}
+	if !old.current(old) || old.current(modal) || (focusInfo{}).current(focusInfo{}) {
+		t.Fatal("stale refresh could reuse a former target")
+	}
+}

@@ -1,0 +1,216 @@
+--- a/calc.c
++++ b/calc.c
+@@ -7,5 +7,5 @@
+-#define WINDOW_TITLE "\pFirefox - Unclassic"
+-#define ABOUT_TITLE "\pUnclassic Web"
+-#define ABOUT_TEXT "\pFirefox on ARM64 Linux. Offline pages only. Use Navigate to reload a page or refresh the displayed image."
+-#define STATUS_PREFIX "Offline  /  QuickTime RGB"
+-#define READY_TEXT "Click a link or type in a field"
++#define WINDOW_TITLE "\pMousepad - Unclassic"
++#define ABOUT_TITLE "\pUnclassic Mousepad"
++#define ABOUT_TEXT "\pMousepad on ARM64 Linux. Offline experiment. Files exist only in this temporary Linux session."
++#define STATUS_PREFIX "Linux  /  Mousepad"
++#define READY_TEXT "Temporary files only"
+@@ -92 +92 @@
+-    if (!terminalSession('D')) {stop("Disconnected");return;}
++    if (!terminalSession('D')) {stop("Session ended  /  Command-Q to close");return;}
+@@ -120 +120 @@
+-        if(n<0){stop("Disconnected");return;}
++        if(n<0){stop("Session ended  /  Command-Q to close");return;}
+@@ -126 +126 @@
+-        if(n<0){stop("Disconnected");return;}
++        if(n<0){stop("Session ended  /  Command-Q to close");return;}
+@@ -138 +138 @@
+-        if(n<0){stop("Disconnected");return;}
++        if(n<0){stop("Session ended  /  Command-Q to close");return;}
+@@ -164 +164,15 @@
+-    case 129: quit=1;break;
++    case 129:
++        if (item == 1) enqueue("UW KEY new 0\n");
++        if (item == 2) enqueue("UW KEY window 0\n");
++        if (item == 3) enqueue("UW KEY open 0\n");
++        if (item == 5) enqueue("UW KEY save 0\n");
++        if (item == 6) enqueue("UW KEY saveas 0\n");
++        if (item == 8) enqueue("UW KEY close 0\n");
++        if (item == 9) {
++            if (attached) enqueue("UW KEY quit 0\n");
++            else quit=1;
++        }
++        if (item == 11 && gt_confirm((ConstStringPtr)"\pDiscard this temporary Linux session?",
++            (ConstStringPtr)"\pAll temporary documents, including saved files, will be lost.",
++            (ConstStringPtr)"\pDiscard", (ConstStringPtr)"\pCancel")) quit=1;
++        break;
+@@ -166,10 +180,3 @@
+-#ifdef UNCLASSIC_WEB
+-        if (item == 1) enqueue("UW KEY back 0\n");
+-        if (item == 2) enqueue("UW KEY forward 0\n");
+-        if (item == 3) enqueue("UW KEY home 0\n");
+-        if (item == 4) enqueue("UW KEY reload 0\n");
+-        if (item == 6) enqueue("UW GET 0 0\n");
+-#else
+-        if (item == 1) enqueue("UW KEY clear 0\n");
+-        if (item == 2) enqueue("UW GET 0 0\n");
+-#endif
++        if (item == 1) enqueue("UW KEY undo 0\n");
++        if (item == 2) enqueue("UW KEY all 0\n");
++        if (item == 4) enqueue("UW GET 0 0\n");
+@@ -193 +200,2 @@
+-        if(tracking && transfer(regs,"UW MENU 0\n",10)!=10)stop("Disconnected");
++        // Keep the bounded cooperative grace while a native confirmation
++        // owns the event loop, including Discard and About dialogs.
+@@ -195,0 +204 @@
++        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Session ended  /  Command-Q to close");
+@@ -200 +209,4 @@
+-    case inGoAway: if (TrackGoAway(w, p)) quit = 1; break;
++    case inGoAway: if (TrackGoAway(w, p)) {
++        if (attached) enqueue("UW KEY close 0\n");
++        else quit=1;
++    } break;
+@@ -240 +252 @@
+-    if (!attached) stop("Disconnected");
++    if (!attached) stop("Session ended  /  Command-Q to close");
+@@ -260 +272,4 @@
+-                    const char *name = webKey(e.message & charCodeMask, e.modifiers);
++                    unsigned char ch=e.message & charCodeMask;
++                    const char *name = webKey(ch, e.modifiers);
++                    char shifted[2]={(char)ch,0};
++                    if (name && ch>='A' && ch<='Z') name=shifted;
+--- a/damage.go
++++ b/damage.go
+@@ -50,0 +51 @@
++	focus focusInfo
+@@ -56 +57 @@
+-func damage(c *net.UnixConn, stop chan struct{}, events chan update) error {
++func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) error {
+@@ -62,0 +64 @@
++	fresh := false
+@@ -71,0 +74,2 @@
++		var before focusInfo
++		var ok bool
+@@ -110 +114,12 @@
+-				if err := request(c, id, 2, 8); err != nil {
++				// copy_with_damage can wait across a dialog opening. Compare the
++				// selected view on either side of the actual screencopy and force an
++				// immediate recapture after a transition, even if pixels stop changing.
++				before, ok = active(pid)
++				if !ok {
++					return fmt.Errorf("unowned output before capture")
++				}
++				op := uint32(2)
++				if fresh {
++					op = 0
++				}
++				if err := request(c, id, op, 8); err != nil {
+@@ -120,0 +136,11 @@
++				}
++				ev.focus, ok = active(pid)
++				if !ok {
++					return fmt.Errorf("unowned output after capture")
++				}
++				fresh = ev.focus != before
++				if fresh {
++					if err := request(c, id, 1); err != nil {
++						return err
++					}
++					goto next
+@@ -171 +197 @@
+-		if err := damage(c, stop, events); err != nil {
++		if err := damage(c, pid, stop, events); err != nil {
+@@ -179 +205 @@
+-	encode := func(px []byte, rev uint32) error {
++	encode := func(px []byte, rev uint32, f focusInfo) error {
+@@ -195 +221 @@
+-		_, err = fmt.Fprintf(out, "UR %d %s\n", rev, base64.StdEncoding.EncodeToString(buf.Bytes()))
++		_, err = fmt.Fprintf(out, "UT %d %d %d %d %d\nUR %d %s\n", rev, pid, f.ID, f.Tiled, f.Floating, rev, base64.StdEncoding.EncodeToString(buf.Bytes()))
+@@ -203,0 +230 @@
++		f   focusInfo
+@@ -213 +240 @@
+-				if err := encode(j.px, j.rev); err != nil {
++				if err := encode(j.px, j.rev, j.f); err != nil {
+@@ -220,0 +248 @@
++	var latest, pending, drawn focusInfo
+@@ -228 +256,2 @@
+-			case work <- job{px, seq}:
++			case work <- job{px, seq, latest}:
++				pending = latest
+@@ -239 +268,2 @@
+-	if !focused(pid) {
++	latest, ok := active(pid)
++	if !ok || latest != first.focus {
+@@ -263 +293,2 @@
+-			if !focused(pid) {
++			f, ok := active(pid)
++			if !ok {
+@@ -265,0 +297,9 @@
++			// An image queued while the dispatcher was occupied must never
++			// be relabelled with the new focus or grant input to that target.
++			if ev.focus != f {
++				continue
++			}
++			if f != latest {
++				g.refresh = true
++			}
++			latest = f
+@@ -277 +317,3 @@
+-				if !focused(pid) {
++				drawn = pending
++				cur, valid := active(pid)
++				if !valid {
+@@ -278,0 +321,7 @@
++				}
++				if !latest.current(cur) {
++					drawn = focusInfo{}
++					continue
++				}
++				if cur != drawn {
++					drawn = focusInfo{}
+@@ -286 +335,2 @@
+-			if !focused(pid) {
++			f, valid := active(pid)
++			if !valid {
+@@ -290,0 +341,4 @@
++				if !latest.current(f) {
++					drawn = focusInfo{}
++					continue
++				}
+@@ -293,0 +348,3 @@
++				if !drawn.current(f) {
++					continue
++				}
+--- a/keyboard.go
++++ b/keyboard.go
+@@ -59 +59 @@
+-	alt  bool
++	mods uint32
+@@ -62 +62,6 @@
+-func browserKey(name string) stroke {
++func editorKey(name string) stroke {
++	if len(name) == 1 && name[0] >= 'A' && name[0] <= 'Z' {
++		key := editorKey(string(name[0] - 'A' + 'a'))
++		key.mods = 1
++		return key
++	}
+@@ -74 +79 @@
+-				return stroke{row.base + uint32(i), false}
++				return stroke{row.base + uint32(i), 0}
+@@ -79,4 +84,5 @@
+-		"space": {57, false}, "backspace": {14, false}, "enter": {28, false}, "escape": {1, false}, "tab": {15, false},
+-		"period": {52, false}, "minus": {12, false}, "up": {103, false}, "down": {108, false},
+-		"left": {105, false}, "right": {106, false}, "pageup": {104, false}, "pagedown": {109, false},
+-		"back": {105, true}, "forward": {106, true}, "reload": {63, false}, "home": {102, true},
++		"space": {57, 0}, "backspace": {14, 0}, "enter": {28, 0}, "escape": {1, 0}, "tab": {15, 0},
++		"period": {52, 0}, "minus": {12, 0}, "up": {103, 0}, "down": {108, 0},
++		"left": {105, 0}, "right": {106, 0}, "pageup": {104, 0}, "pagedown": {109, 0},
++		"home": {102, 0}, "new": {49, 4}, "window": {49, 5}, "open": {24, 4},
++		"save": {31, 4}, "saveas": {31, 5}, "close": {17, 4}, "quit": {16, 4}, "undo": {44, 4}, "all": {30, 4},
+@@ -91,2 +97,2 @@
+-	if key.alt {
+-		if err := request(c, 5, 2, 8, 0, 0, 0); err != nil {
++	if key.mods != 0 {
++		if err := request(c, 5, 2, key.mods, 0, 0, 0); err != nil {
+@@ -94 +100 @@
+-		} // Mod1
++		} // Fixed XKB layout, Ctrl=4, Shift=1.
+@@ -101 +107 @@
+-	if key.alt {
++	if key.mods != 0 {

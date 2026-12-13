@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(UnclassicMousepad C)
+add_application(Mousepad "${OVERLAY}/calc.c" ../../mac/calc_protocol.c mousepad.r TYPE APPL CREATOR UcMp)
+target_compile_definitions(Mousepad PRIVATE UNCLASSIC_WEB=1)
+target_compile_options(Mousepad PRIVATE -O2 -Wall -Wextra -Werror)
+target_include_directories(Mousepad PRIVATE ../mac ../../mac)
+target_link_libraries(Mousepad AppearanceLib)

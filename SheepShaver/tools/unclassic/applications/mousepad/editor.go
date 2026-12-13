@@ -1,0 +1,200 @@
+// An isolated Wayland application for the Unclassic RGB client.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const width, height = 512, 384
+
+type node struct {
+	ID       uint64
+	PID      int
+	Focused  bool
+	Shell    string
+	Nodes    []node
+	Floating []node `json:"floating_nodes"`
+}
+
+// A dedicated output is valid only when all mapped views belong to the
+// approved process. Floating dialogs are part of that application. The
+// active node is captured per frame to invalidate queued stale input.
+type focusInfo struct {
+	ID              uint64
+	Tiled, Floating int
+}
+
+func (n node) collect(pid int, floating bool, f *focusInfo) bool {
+	if n.PID != 0 || n.Shell != "" {
+		if n.PID != pid || n.Shell != "xdg_shell" || n.ID == 0 {
+			return false
+		}
+		if floating {
+			f.Floating++
+		} else {
+			f.Tiled++
+		}
+		if n.Focused {
+			if f.ID != 0 {
+				return false
+			}
+			f.ID = n.ID
+		}
+	}
+	for _, c := range n.Nodes {
+		if !c.collect(pid, floating, f) {
+			return false
+		}
+	}
+	for _, c := range n.Floating {
+		if !c.collect(pid, true, f) {
+			return false
+		}
+	}
+	return true
+}
+
+func fetchTree() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "swaymsg", "-r", "-t", "get_tree")
+
+	return cmd.Output()
+}
+
+func active(pid int) (focusInfo, bool) {
+	b, err := fetchTree()
+	var tree node
+	var f focusInfo
+	ok := err == nil && json.Unmarshal(b, &tree) == nil && tree.collect(pid, false, &f) && f.ID != 0
+	return f, ok
+}
+func focused(pid int) bool { _, ok := active(pid); return ok }
+
+type point struct{ x, y uint32 }
+
+func parse(line string, hasKeyboard bool) (string, point, stroke) {
+	parts := strings.Split(line, " ")
+	if len(parts) != 4 || parts[0] != "UW" {
+		return "", point{}, stroke{}
+	}
+	switch parts[1] {
+	case "GET":
+		if parts[2] == "0" && parts[3] == "0" {
+			return "GET", point{}, stroke{}
+		}
+	case "KEY":
+		if parts[3] != "0" {
+			break
+		}
+		if hasKeyboard {
+			if key := editorKey(parts[2]); key.code != 0 {
+				return "KEY", point{}, key
+			}
+		}
+	case "CLICK":
+		x, e1 := strconv.ParseUint(parts[2], 10, 16)
+		y, e2 := strconv.ParseUint(parts[3], 10, 16)
+		if e1 == nil && e2 == nil && x < width && y < height {
+			return "CLICK", point{uint32(x), uint32(y)}, stroke{}
+		}
+	}
+	return "", point{}, stroke{}
+}
+
+func start(name string, args ...string) (*exec.Cmd, error) {
+	cmd := exec.Command(name, args...)
+
+	return cmd, cmd.Start()
+}
+
+func stop(cmd *exec.Cmd) {
+	cmd.Process.Kill()
+	cmd.Wait()
+}
+
+func run() error {
+	if os.Geteuid() == 0 {
+		return errors.New("refusing privileged compositor")
+	}
+	sway, err := start("sway", "-c", "/tmp/sway.conf")
+	if err != nil {
+		return err
+	}
+	defer stop(sway)
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	for i := 0; ; i++ {
+		ipc, _ := filepath.Glob(dir + "/sway-ipc.*.sock")
+		display, _ := filepath.Glob(dir + "/wayland-?")
+		if len(ipc) == 1 && len(display) == 1 {
+			os.Setenv("SWAYSOCK", ipc[0])
+			os.Setenv("WAYLAND_DISPLAY", filepath.Base(display[0]))
+			break
+		}
+		if i == 100 {
+			return errors.New("no compositor sockets")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	path := filepath.Join(dir, os.Getenv("WAYLAND_DISPLAY"))
+	ptr, err := device(path, bindPointer)
+	if err != nil {
+		return err
+	}
+	defer ptr.Close()
+	keyboard, err := device(path, bindKeyboard)
+	if err != nil {
+		return err
+	}
+	defer keyboard.Close()
+	const editor = "/usr/bin/mousepad"
+	app, err := start(editor)
+	if err != nil {
+		return err
+	}
+	defer stop(app)
+	pid := app.Process.Pid
+	for i := 0; i < 120; i++ {
+		time.Sleep(100 * time.Millisecond)
+		if !focused(pid) {
+			continue
+		}
+		exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
+		if err != nil || exe != editor {
+			return errors.New("unexpected application executable")
+		}
+		// The helper alone opens the named port. The editor inherits
+		// neither the host command channel nor a writable serial console.
+		port, err := os.OpenFile("/run/uc-frames", os.O_RDWR, 0)
+		if err != nil {
+			return err
+		}
+		defer port.Close()
+		if _, err = fmt.Fprintf(port, "MOUSEPAD %d %s\n", pid, exe); err != nil {
+			return err
+		}
+		return colourServe(ptr, keyboard, pid, port, port)
+	}
+	return errors.New("Mousepad did not map")
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+// A manual GET cannot reissue an older image while a modal is appearing.
+func (last focusInfo) current(active focusInfo) bool {
+	return last.ID != 0 && last == active
+}

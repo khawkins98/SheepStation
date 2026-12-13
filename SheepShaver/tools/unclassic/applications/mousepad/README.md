@@ -1,0 +1,81 @@
+# Mousepad on a disposable Linux desktop
+
+Run one unmodified Alpine Mousepad package in a private Sway compositor. The
+Mac application supplies native File and Edit shortcuts. Its one QuickDraw
+content area shows the entire 512 × 384 Linux output, including tiled windows
+and GTK dialogs. The GTK menu remains accessible too.
+
+**Use sample text only.** Linux runs in RAM with no network or host folder.
+All files, including files saved under Home, disappear on disconnect, Linux
+exit, timeout or Mac shutdown. Start a new session to relaunch the app.
+Use a trusted Mac system image. This isolated Gallery reuses the W slot and
+must never be mixed with a Firefox launcher or other untrusted Mac clients.
+The slot does not authenticate the Mac application.
+
+## Stage, build and launch
+
+Follow the [Unclassic prerequisites](../../../../../docs/dev/UNCLASSIC.md)
+for Apple silicon, the product emulator, Python with NumPy, QEMU, Go,
+Retro68 PPC, hfsutils and the pinned Alpine boot files. Run below from
+`SheepShaver/tools/unclassic/applications/mousepad`. Set these absolute paths
+in your shell first.
+
+| Variable | Input |
+| --- | --- |
+| `WORK` | Fresh private directory outside the checkout |
+| `PPC_TOOLCHAIN` | Retro68 PPC CMake toolchain file |
+| `BOOT` | Directory containing vmlinuz-virt and initramfs-virt |
+| `LIVE` | Alpine 3.25 aarch64 virt ISO |
+| `SYSTEM` | Your stopped universal Mac OS 9.2.2 system disk for cloning |
+
+The staging command fetches official packages on the host. Its diskless
+Alpine guests resolve and verify the packages offline. Keep the SHA-256
+printed for the completed archive. To use an already verified repository,
+supply that same archive and its previously recorded digest.
+
+```sh
+umask 077
+python3 ../../alpine/stage.py --mousepad --boot "$BOOT" --live "$LIVE" \
+    --out "$WORK/repo.tar"
+bash build.sh "$WORK/products" "$PPC_TOOLCHAIN"
+python3 -m unittest -v test_mousepad
+```
+
+Set `REPO_SHA256` to the verified digest, then launch.
+
+```sh
+python3 launch.py --system "$SYSTEM" --boot "$BOOT" --live "$LIVE" \
+    --build "$WORK/products" --repo "$WORK/repo.tar" "$REPO_SHA256"
+```
+
+The launcher acquires the boot and GUI leases and starts the offline editor
+before starting the Mac from a disposable clone on
+`newworld-native-product-v0228`. Use `--vnc` for the slot test harness or
+`--timeout SECONDS` to change the 900-second Mac timeout. Leave the input
+files unchanged during the run.
+
+Open **Gallery → Mousepad**. Type two lines and choose **File → Save As**.
+Save a sample file in Home, then choose **File → New Window**. Type a
+different line there. Use Command-W, cancel the GTK prompt and keep typing.
+Click the first pane, close the saved document and reopen it with Command-O.
+Try Command-Q with the other document still unsaved. On editor exit, close
+the disconnected Mac wrapper with Command-Q and shut down the Mac.
+
+## Architecture and limits
+
+The external build applies a checked source overlay to the common Mac
+client, keyboard mapper and credited Wayland capture loop. It reuses the
+pointer transport, QuickTime wrapping, Mac protocol and Python supervisor
+helpers. The checkout stays unchanged. Use a fresh products directory per
+build. A failed patch check means the shared source has drifted and the
+overlay needs review. The build runs Go tests and Linux ARM64 vet before
+compiling the helper and Mac APPL.
+
+The host accepts only the Mousepad executable marker and fixed command
+vocabulary. Each UT row contains revision, PID, active node, tiled count and
+floating count, followed by one RGB frame. The adapter compares Sway focus
+before and after capture, retries transitions, rejects obsolete refreshes
+and checks delivery against the acknowledged view. Rapid focus round trips,
+same-view tabs and internal popups can evade the sampled identity check.
+No general-purpose text input, durable documents or arbitrary app launching
+is provided. Teardown closes the Linux side independently of Finder.
