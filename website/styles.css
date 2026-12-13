@@ -147,15 +147,15 @@ img[src$="/sheep.png"],.pixel-mascot{image-rendering:pixelated}
 
 /* Download page scroll-driven CD story */
 html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
-.alpha-story{display:grid;grid-template-columns:.9fr 1.25fr;gap:24px;border-bottom:1px solid #bbb;position:relative}
-.alpha-story-copy{position:relative;z-index:1}
-.alpha-story-step{min-height:76svh;display:flex;flex-direction:column;justify-content:center;padding:60px 0;max-width:460px}
+.alpha-story{display:grid;grid-template-columns:.9fr 1.25fr;gap:36px;border-bottom:1px solid #bbb;position:relative}
+.alpha-story-copy{position:relative;z-index:1;min-width:0}
+.alpha-story-step{min-height:76svh;display:flex;flex-direction:column;justify-content:center;padding:60px 0;max-width:440px}
 .alpha-story .subhero{padding:60px 0}
 .alpha-story-step h2{font:normal clamp(36px,4vw,52px)/1.05 Georgia,serif;letter-spacing:-1.5px;margin:18px 0}
 .alpha-story-step .lede{font-size:19px}
 .alpha-preview-note{font:italic 20px/1.5 Georgia,serif;color:var(--site-accent);margin-top:25px}
 .alpha-scroll-cue{font-size:12px;margin-top:35px;color:#666}
-.alpha-story-art{position:sticky;top:18svh;align-self:start;margin:0;padding-top:35px;text-align:center;z-index:0;overflow:visible}
+.alpha-story-art{position:sticky;top:18svh;align-self:start;margin:0;padding-top:35px;text-align:center;z-index:0;overflow:visible;min-width:0}
 .alpha-story-art figcaption{font:11px/1.5 Arial,sans-serif;color:#666;margin:28px 0 24px}
 .alpha-art-credit{font:12px/1.65 Arial,Helvetica,sans-serif;color:#666;max-width:760px;margin:22px 0 30px}
 .alpha-art-credit cite{font-style:italic}

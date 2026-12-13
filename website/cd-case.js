@@ -40,10 +40,10 @@
       const backLink = root.querySelector('.back .case-link');
       box.insertAdjacentHTML('afterbegin', `<div class="disc" aria-hidden="true"><div class="disc-side disc-label"><img alt=""></div><div class="disc-side disc-underside"><img src="${new URL('disc-back.svg', assets)}" alt=""></div></div>`);
       root.querySelector('.controls').insertAdjacentHTML('beforeend', '<a class="cover-link disc-link" target="_blank" rel="noopener">Disc label ↗</a>');
-      let yaw = 20, pitch = -7, scale = 1, drag = null;
+      let yaw = 20, pitch = -7, scale = 1, drag = null, vw = 0;
       const scrollDriven = this.hasAttribute('scroll-driven');
       const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-      let scrollProgress = 0, zoom = 1, panX = 0, panY = 0, moved = false;
+      let scrollProgress = 0, discAmount = 0, zoom = 1, panX = 0, panY = 0, moved = false;
       const clamp = value => Math.max(0, Math.min(1, value));
       const smooth = value => {const t = clamp(value); return t * t * (3 - 2 * t);};
       const disc = root.querySelector('.disc');
@@ -58,6 +58,7 @@
       };
       const reveal = () => {
         const amount = reducedMotion.matches ? 1 : .52 * smooth((scrollProgress - .34) / .25) + .48 * smooth((scrollProgress - .72) / .28);
+        discAmount = amount;
         disc.style.transform = `translateX(${255 * amount}px) rotateZ(${-12 + 32 * amount}deg)`;
         disc.style.setProperty('--reflection', `${scrollProgress * 280}deg`);
         this.dataset.disc = amount === 0 ? 'in' : amount === 1 ? 'out' : 'opening';
@@ -69,11 +70,21 @@
         if (drag || box.classList.contains('turning')) return;
         yaw = reducedMotion.matches ? 360 : 180 * smooth(progress / .42) + 180 * smooth((progress - .58) / .36);
         pitch = reducedMotion.matches ? -4 : -5 - 5 * Math.sin(progress * Math.PI * 2);
-        zoom = reducedMotion.matches ? 1 : 1 + .48 * smooth((progress - .58) / .42);
+        // Scale gently into full column width (0.90 -> 1.00) so the case and ejected disc
+        // fit cleanly inside the art column without overlapping copy or clipping on the right.
+        zoom = reducedMotion.matches ? 1 : .9 + .1 * smooth((progress - .58) / .42);
         reveal(); draw();
       };
       const draw = () => {
-        box.style.transform = `translate(${-65 * scale * zoom + panX}px,${panY}px) scale(${scale * zoom}) rotateX(${pitch}deg) rotateY(${yaw}deg)`;
+        const effectiveScale = scale * zoom;
+        let tx = (scrollDriven ? -105 * discAmount : -65) * effectiveScale + panX;
+        if (scrollDriven && vw > 0) {
+          // Keep the 420px case (+ 15px 3D depth margin) inside the art column's left edge
+          // so scroll progress and hover pan never intrude over the adjacent copy column.
+          const minTx = 225 * effectiveScale - vw / 2 + 8;
+          if (tx < minTx) tx = minTx;
+        }
+        box.style.transform = `translate(${tx}px,${panY}px) scale(${effectiveScale}) rotateX(${pitch}deg) rotateY(${yaw}deg)`;
         syncFaceFocus();
       };
       // A new gesture cancels the previous return timer. Otherwise an old idle
@@ -151,7 +162,8 @@
       this.resizeObserver = new ResizeObserver(() => {
         const {width, height} = viewport.getBoundingClientRect();
         if (width <= 0 || height <= 0) return;
-        scale = Math.max(0.1, Math.min((width - 36) / 610, (height - 34) / 440));
+        vw = width;
+        scale = Math.max(0.1, Math.min((width - 28) / 630, (height - 34) / 440));
         draw();
       });
       this.resizeObserver.observe(viewport);
