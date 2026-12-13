@@ -94,6 +94,27 @@ class Mousepad(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unapproved build input"):
                     launch.prepare(args, root)
 
+    def test_library_punctuation(self):
+        import string
+
+        extra = set(string.punctuation.encode()) - set(b".-")
+        for code in range(256):
+            token = bytearray(b"UW KEY " + bytes([code]) + b" 0")
+            self.assertEqual(
+                launch.library_allowed(token, False),
+                code in extra or launch.allowed(token, False),
+            )
+            self.assertFalse(launch.library_allowed(token, True))
+            if code in extra:
+                self.assertFalse(launch.allowed(token, False))
+        for bad in (
+            b"UW KEY ++ 0",
+            b"UW KEY + 1",
+            b"UW KEY + 0\n",
+            b"UW KEY + 0 extra",
+        ):
+            self.assertFalse(launch.library_allowed(bad, False))
+
     def test_isolated_commands(self):
         for command in [
             b"KEY saveas 0",

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import select
 import socket
+import string
 import subprocess as sp
 import sys
 import tarfile
@@ -37,6 +38,17 @@ def allowed(line, browser):
     return line == b"UW GET 0 0" or (
         line.startswith(b"UW CLICK ") and wayland_bridge.allowed(line, False)
     )
+
+
+# Keep the named period and minus tokens in both modes. All other
+# printable ASCII symbols are single-byte keys in library mode only.
+SYMBOL_COMMANDS = frozenset(
+    f"UW KEY {key} 0".encode("ascii") for key in string.punctuation if key not in ".-"
+)
+
+
+def library_allowed(line, browser):
+    return not browser and (allowed(line, False) or bytes(line) in SYMBOL_COMMANDS)
 
 
 class Views:
@@ -252,7 +264,9 @@ def serve(work, args, cancel):
                             False,
                             "W",
                             1,
-                            allowed=allowed,
+                            allowed=library_allowed
+                            if getattr(args, "app", None)
+                            else allowed,
                             telemetry=views,
                         )
                     break

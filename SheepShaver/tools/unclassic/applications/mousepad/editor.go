@@ -82,6 +82,18 @@ func focused(pid int) bool { _, ok := active(pid); return ok }
 
 type point struct{ x, y uint32 }
 
+// Bind single punctuation bytes to the fixed US layout. The only modifier
+// these can introduce is Shift. Period and minus remain named editor keys.
+var symbols = map[string]stroke{
+	"!": {2, 1}, "@": {3, 1}, "#": {4, 1}, "$": {5, 1}, "%": {6, 1},
+	"^": {7, 1}, "&": {8, 1}, "*": {9, 1}, "(": {10, 1}, ")": {11, 1},
+	"_": {12, 1}, "=": {13, 0}, "+": {13, 1},
+	"[": {26, 0}, "{": {26, 1}, "]": {27, 0}, "}": {27, 1},
+	";": {39, 0}, ":": {39, 1}, "'": {40, 0}, "\"": {40, 1},
+	"`": {41, 0}, "~": {41, 1}, "\\": {43, 0}, "|": {43, 1},
+	",": {51, 0}, "<": {51, 1}, ">": {52, 1}, "/": {53, 0}, "?": {53, 1},
+}
+
 func parse(line string, hasKeyboard bool) (string, point, stroke) {
 	parts := strings.Split(line, " ")
 	if len(parts) != 4 || parts[0] != "UW" {
@@ -97,6 +109,9 @@ func parse(line string, hasKeyboard bool) (string, point, stroke) {
 			break
 		}
 		if hasKeyboard {
+			if key, ok := symbols[parts[2]]; len(approved) != 0 && ok {
+				return "KEY", point{}, key
+			}
 			if key := editorKey(parts[2]); key.code != 0 {
 				return "KEY", point{}, key
 			}

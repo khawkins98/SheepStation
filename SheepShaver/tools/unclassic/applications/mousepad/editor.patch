@@ -76,7 +76,7 @@
 @@ -301 +316 @@
 -    if (!attached) stop("Disconnected");
 +    if (!attached) stop("Session ended  /  Command-Q to close");
-@@ -328,3 +343,4 @@
+@@ -328,3 +343,9 @@
 -                    const char *name = SLOT == 'W'
 -                        ? webKey(e.message & charCodeMask, e.modifiers)
 -                        : calcKey(e.message & charCodeMask);
@@ -84,6 +84,11 @@
 +                    const char *name = webKey(ch, e.modifiers);
 +                    char shifted[2]={(char)ch,0};
 +                    if (name && ch>='A' && ch<='Z') name=shifted;
++#ifdef UNCLASSIC_LIBRARY
++                    /* Keep webKey's control/option guard. Only printable US
++                     * punctuation is left after its named keys and letters. */
++                    if (!name && ch >= '!' && ch <= '~' && !(e.modifiers & 0xd900)) name=shifted;
++#endif
 --- a/damage.go
 +++ b/damage.go
 @@ -50,0 +51 @@

@@ -59,3 +59,43 @@ func TestClosedProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestLibrarySymbols(t *testing.T) {
+	for _, row := range []struct {
+		plain, shifted string
+		first          uint32
+	}{
+		{"            ", "!@#$%^&*()_+", 2},
+		{"=", " ", 13},
+		{"[]", "{}", 26},
+		{";'`", ":\"~", 39},
+		{"\\", "|", 43},
+		{", /", "<>?", 51},
+	} {
+		for mod, keys := range []string{row.plain, row.shifted} {
+			for i, ch := range keys {
+				if ch == ' ' {
+					continue
+				}
+				command := "UW KEY " + string(ch) + " 0"
+				verb, _, got := parse(command, true)
+				want := stroke{row.first + uint32(i), uint32(mod)}
+				if len(approved) == 0 {
+					if verb != "" {
+						t.Fatal("legacy accepted", command)
+					}
+				} else if verb != "KEY" || got != want {
+					t.Fatalf("%s produced %v, want %v", command, got, want)
+				}
+				if verb, _, _ := parse(command, false); verb != "" {
+					t.Fatal("keyboard disabled", command)
+				}
+			}
+		}
+	}
+	for _, cmd := range []string{"UW KEY ++ 0", "UW KEY + 1", "UW KEY . 0", "UW KEY - 0", "UW KEY + 0 extra"} {
+		if action, _, _ := parse(cmd, true); action != "" {
+			t.Fatal("accepted", cmd)
+		}
+	}
+}
