@@ -28,10 +28,17 @@ static void down(Screen *s)
     s->wrap = 0;
 }
 
+static void blank(Screen *s, int row, int start, int count)
+{
+    /* Stale colour runs on erased rows would still trigger a QuickDraw
+     * colour change and draw call per run on every repaint. */
+    memset(s->text[row] + start, ' ', count);
+    memset(s->ink[row] + start, 0, count);
+}
+
 static void command(Screen *s, unsigned char c)
 {
     int a = s->args[0], n = a ? a : 1;
-    char *row = s->text[s->y];
     switch (c) {
     case 'm':
         /* Readline prompts need only foreground colours. Unsupported
@@ -53,16 +60,18 @@ static void command(Screen *s, unsigned char c)
         s->y = clamp(n - 1, rows);
         break;
     case 'J':
-        if (a == 2) memset(s->text, ' ', sizeof s->text);
+        if (a == 2) {
+            for (int i = 0; i < rows; ++i) blank(s, i, 0, cols);
+        }
         if (!a) {
-            memset(row + s->x, ' ', cols - s->x);
-            for (int i = s->y + 1; i < rows; ++i) memset(s->text[i], ' ', cols);
+            blank(s, s->y, s->x, cols - s->x);
+            for (int i = s->y + 1; i < rows; ++i) blank(s, i, 0, cols);
         }
         break;
     case 'K':
-        if (a == 0) memset(row + s->x, ' ', cols - s->x);
-        if (a == 1) memset(row, ' ', s->x + 1);
-        if (a == 2) memset(row, ' ', cols);
+        if (a == 0) blank(s, s->y, s->x, cols - s->x);
+        if (a == 1) blank(s, s->y, 0, s->x + 1);
+        if (a == 2) blank(s, s->y, 0, cols);
         break;
     default: return;
     }

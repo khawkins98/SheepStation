@@ -152,6 +152,7 @@ bash "$apps/mousepad/build.sh" "$work/trials" \
   "$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake" --library
 linux_apps install firefox galculator
 linux_apps prepare abiword gnumeric mousepad ristretto
+linux_apps prepare bash   # optional Readline shell in library mode
 linux_apps cache-abiword  # optional, only the pinned 121-package closure
 linux_apps library
 ```
@@ -278,6 +279,31 @@ rename or replace a file concurrently across the two systems. A failed
 write or timeout can leave partial changes or an uncertain result. Verify
 the contents before retrying. There is no automatic conversion of encodings
 or line endings.
+
+## Library appearance and shell
+
+The library stages [one GTK 3 stylesheet](../../SheepShaver/tools/unclassic/applications/platinum.css)
+over Adwaita in the disposable homes of Galculator and the isolated GTK
+trials. This includes restored AbiWord sessions. The stylesheet controls
+bevels, menu selection, spacing and colours. The Mac draws the outer
+window. Sway decorations, application-specific drawing, Firefox chrome
+and website content remain independent. Other toolkits need their own
+provider-side styling. No theme files are installed on the host.
+
+To add Bash to an existing two-app library, shut down and run
+`linux_apps prepare bash` on the host, then `linux_apps library`.
+The host stages a separate signed package set against the approved
+index. It grants no desktop launch slot. A new base archive needs a new
+approval. Other modes and libraries without this approval keep BusyBox ash.
+
+Open **Gallery → Linux Applications → Terminal**. Run `mkdir Platinum`,
+type `cd Pla` and press Tab. After entering the directory, run `pwd`.
+Type `mk` and press Up to recall the matching command. Control-R searches
+session history, Control-C cancels and Control-L redraws the display.
+History stays in RAM. Readline scrolls long edits horizontally. The Mac
+renders eight foreground colours on white. This remains a single ASCII
+session with a limited control sequence parser. There are no session tabs,
+Unicode rendering or full-screen terminal compatibility guarantees.
 
 ## Optional host utility and Linux Terminal
 

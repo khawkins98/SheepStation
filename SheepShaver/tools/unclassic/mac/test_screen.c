@@ -22,6 +22,10 @@ int main(void)
     assert(s.ink[22][79] == 2 && s.ink[23][0] == 2 && !s.ink[23][1]);
     sendString(&s, "\033[?2004h\033[38;5;1mX");
     assert(s.text[23][2] == 'X' && !s.ink[23][2]);
+    sendString(&s, "\033[2K");
+    assert(!s.ink[23][0] && s.ink[22][79] == 2);
+    sendString(&s, "\033[2J");
+    assert(!s.ink[22][79]);
     clearScreen(&s);
     sendString(&s, "\0337progress\0338\033[0K~ # \033[6n");
     assert(s.x == 4 && !memcmp(s.text[0], "~ #     ", 8));

@@ -526,7 +526,11 @@ def prepare(args, rec, work, selected=None):
     profile = work / "profile"
     profile.write_text((selected or "WCN") + ("D" if sharing else ""))
     extra = [("terminal", args.build / "terminal")] if shell else []
-    if shell and getattr(args, "shell_archive", None):
+    if getattr(args, "shell_archive", None):
+        # A stale launch namespace must not change the shell of a
+        # shared-volume or legacy session, even with a valid archive.
+        if not shell or not center or center.library is None or sharing:
+            raise ValueError("Bash requires the library terminal")
         archive, pin = args.shell_archive
         if digest(archive) != pin:
             raise ValueError("shell archive changed")

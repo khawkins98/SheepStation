@@ -23,7 +23,7 @@ class StoreTest(unittest.TestCase):
     def selection(self):
         return Selection(self.root, self.approved, "a" * 64)
 
-    def test_library_calculator_styles_are_local_to_the_profile(self):
+    def test_library_assets_are_local_to_the_profile(self):
         (self.root / "build").mkdir()
         pins = {}
         for name in (
@@ -52,6 +52,8 @@ class StoreTest(unittest.TestCase):
                 work.mkdir()
                 shared.prepare(args, None, work, args.center.slots)
                 with tarfile.open(work / "assets/helper.tar") as tar:
+                    self.assertNotIn("shell.tar", tar.getnames())
+                    self.assertNotIn("inputrc", tar.getnames())
                     if mode == "library" and "C" in args.center.slots:
                         self.assertEqual(
                             tar.extractfile("platinum.css").read(),
@@ -59,6 +61,30 @@ class StoreTest(unittest.TestCase):
                         )
                     else:
                         self.assertNotIn("platinum.css", tar.getnames())
+
+            args.shell_archive = media
+            work = self.root / "bash"
+            work.mkdir()
+            shared.prepare(args, None, work, args.center.slots)
+            with tarfile.open(work / "assets/helper.tar") as tar:
+                self.assertEqual(tar.extractfile("shell.tar").read(), b"fixture")
+                self.assertEqual(
+                    tar.extractfile("inputrc").read(),
+                    (shared.HERE / "terminal/inputrc").read_bytes(),
+                )
+            args.shell_archive = (media[0], "a" * 64)
+            for mode in ("bad-pin", "legacy", "standalone"):
+                work = self.root / mode
+                work.mkdir()
+                if mode == "legacy":
+                    args.shell_archive = media
+                    args.center.library = None
+                if mode == "standalone":
+                    args.center = None
+                with self.assertRaisesRegex(
+                    ValueError, "shell archive|library terminal"
+                ):
+                    shared.prepare(args, None, work, "WT")
 
     def test_persistence(self):
         for command, slots in zip([b"0", b"1", b"2", b"3"], ["T", "WT", "CT", "WCT"]):
