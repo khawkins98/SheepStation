@@ -1,11 +1,12 @@
 #!/bin/sh
 # Fresh RAM-only Alpine. /dev/vdb carries the pinned installed files, never APKs.
 set -eu
-sh /tmp/restore.sh
+read -r app binary rest </tmp/layer-profile
+sh /tmp/restore.sh "$app"
 test ! -e /usr/share/cache-probe
 touch /usr/share/cache-probe
 echo "UC-RESTORED"
-sha256sum /usr/bin/abiword
+sha256sum "$binary"
 adduser -D -s /bin/sh gallery
 mkdir -m 700 /run/unclassic
 chown gallery /run/unclassic
