@@ -263,9 +263,12 @@ describe("Unclassic workspace", () => {
     expect(renderAppSettings(context())).not.toMatch(/unclassic/i);
   });
 
-  it("offers setup before engine settings without accepting a path or launching a Mac", () => {
+  it("offers the existing workspace before engine settings without reinstalling or starting it", () => {
     const html = workspace("absent");
-    expect(html.indexOf("Set Up Unclassic")).toBeLessThan(html.indexOf("Emulator engine"));
+    expect(html).toContain("Connect Workspace");
+    expect(html).toContain("reuse the existing startup disk");
+    expect(html).not.toContain("Install Unclassic");
+    expect(html.indexOf("Connect Workspace")).toBeLessThan(html.indexOf("Emulator engine"));
     expect(html).toContain('data-unclassic="setup"');
     expect(html).not.toContain('data-unclassic="open"');
     expect(html).toContain("/shared/&lt;disk&gt;");
@@ -281,6 +284,10 @@ describe("Unclassic workspace", () => {
     expect(html).toContain("Install Unclassic");
     expect(html).toContain("private Mac startup disk");
     expect(html).toContain("preparing your disk");
+    expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
+    expect(html).not.toContain("Connect Workspace");
+    expect(html).not.toContain("existing startup disk");
+    expect(html).not.toContain("your workspace, documents");
     expect(html).not.toContain('data-unclassic="open"');
   });
 
@@ -290,13 +297,48 @@ describe("Unclassic workspace", () => {
     expect(html).toMatch(/data-unclassic="disable"\s*>/);
     expect(html).toMatch(/data-unclassic="uninstall"\s*>/);
     expect(html).toContain("Special → Shut Down");
+    expect(html).toContain("Gallery → Linux Applications");
+    expect(html).toContain("Linux home and Gallery are temporary");
+    expect(html).toContain("including system files");
     expect(html).toContain("keep your workspace");
+  });
+
+  it("keeps the distinguishing path suffix visible with the full escaped location on hover", () => {
+    const path = '/Users/demo/Library/Application Support/SheepStation/"Example"/Workspace/state';
+    const html = renderAppSettings(context({ unclassic: {
+      status: { connection: "enabled", ready: true, busy: false, problem: null, path },
+      pending: null, error: null,
+    } }));
+    expect(html).toContain('title="/Users/demo/Library/Application Support/SheepStation/&quot;Example&quot;/Workspace/state"');
+    expect(html).toContain('>…/&quot;Example&quot;/Workspace/state</span>');
+  });
+
+  it.each(["disabled", "absent"] as const)("retains Finder guidance for a busy %s workspace", (connection) => {
+    const html = workspace(connection, true);
+    expect(html).toContain("Gallery → Linux Applications");
+    expect(html).toContain("Special → Shut Down");
+    expect(html).not.toContain('data-unclassic="open"');
+    expect(html).not.toContain("After connecting");
+  });
+
+  it("does not offer Finder instructions or imply personal files on a failed install", () => {
+    const html = renderAppSettings(context({ unclassic: {
+      status: { connection: "absent", install: true, ready: false, busy: false, problem: "Missing media", path: "/demo" },
+      pending: null, error: null,
+    } }));
+    expect(html).toContain("Missing media");
+    expect(html).toContain("Check Again");
+    expect(html).not.toContain("Gallery → Linux Applications");
+    expect(html).not.toContain("existing startup disk");
+    expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
   });
 
   it("allows recovery when the backend reports a previous failure but is ready", () => {
     const warning = "The last session did not finish normally.";
     const enabled = workspace("enabled", false, warning, true);
     expect(enabled).toContain(warning);
+    expect(enabled).toContain("Open Workspace to try again");
+    expect(enabled).not.toContain("Check Again");
     expect(enabled).toMatch(/data-unclassic="open"\s*>/);
     expect(workspace("disabled", false, warning, true)).toMatch(/data-unclassic="enable"\s*>/);
     expect(workspace("absent", false, warning, true)).toMatch(/data-unclassic="setup"\s*>/);
@@ -310,5 +352,6 @@ describe("Unclassic workspace", () => {
     expect(stale).toContain("Check &lt;marker&gt;");
     expect(stale).toMatch(/data-unclassic="open"\s+aria-disabled="true"/);
     expect(stale).toContain("Check Again");
+    expect(stale).not.toContain("Gallery → Linux Applications");
   });
 });

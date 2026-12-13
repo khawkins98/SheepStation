@@ -60,18 +60,49 @@ export function unclassicSettings(
   return { view, run };
 }
 
+function workspaceGuide({ status, pending, error }: UnclassicView): string {
+  if (pending === "setup") {
+    return status?.install ? "Checking the installation files and preparing your disk…" : "Connecting workspace…";
+  }
+  if (pending === "open") return "Opening workspace…";
+  if (error || !status?.ready) return "After resolving the problem, choose Check Again.";
+  const finder = "In Mac OS 9 Finder, open Gallery → Linux Applications for Software Center and Terminal.";
+  if (status.busy) return `Workspace opening or in use. ${finder} Choose Special → Shut Down when finished.`;
+  if (status.connection === "disabled") return "Enable Unclassic to open this workspace again.";
+  if (status.connection === "enabled" && status.problem) return "Choose Open Workspace to try again.";
+  const next = status.install ? "After installation, choose Open Workspace." :
+    status.connection === "absent" ? "After connecting, choose Open Workspace." : "Choose Open Workspace.";
+  return `${next} ${finder}`;
+}
+
+// Show the distinguishing project and workspace folders at narrow widths.
+// Keep the full path in the tooltip even when its leading folders are hidden.
+function workspaceLocation(path: string): string {
+  const parts = path.split("/");
+  if (path.length <= 42 || parts.length <= 4) return path;
+  return "…/" + parts.slice(-3).join("/");
+}
+
 export function renderUnclassic(view: UnclassicView): string {
   const { status, pending, error } = view;
   if (!status && !error) return "";
   const connected = status && status.connection !== "absent";
   const enabled = status?.connection === "enabled";
   const problem = error || status?.problem || (status && !status.ready ? "The workspace is unavailable." : null);
-  const badge = enabled ? "On" : connected ? "Off" : "Not connected";
+  const install = status?.install;
+  const blocked = !!error || !status?.ready;
+  const disconnectedBadge = install ? "Not installed" : "Not connected";
+  const badge = blocked ? "Unavailable" : enabled ? "On" : connected ? "Off" : disconnectedBadge;
   // A previous launch warning persists until the next open. Readiness is authoritative.
-  const available = !!status?.ready && !error && !(enabled && status.busy);
+  const available = !blocked && !(enabled && status.busy);
   const primary = !connected ? "setup" : enabled ? "open" : "enable";
-  const setup = status?.install;
-  const label = setup ? "Install Unclassic" : !connected ? "Set Up Unclassic" : enabled ? "Open Workspace" : "Enable";
+  const connectLabel = install ? "Install Unclassic" : "Connect Workspace";
+  const label = !connected ? connectLabel : enabled ? "Open Workspace" : "Enable";
+  const setupDetail = install
+    ? "Setup verifies local files and creates a private Mac startup disk. No download is needed."
+    : "Connect to reuse the existing startup disk without reinstalling.";
+  const detail = blocked ? "" : connected ? "Your other Macs stay unchanged." : setupDetail;
+
   // Keep the focused control in the tab order while the request is pending.
   function button(action: Action, text: string, main = false, available = true): string {
     return `<button class="btn btn-${main ? "primary" : "secondary"} btn-sm"
@@ -84,32 +115,27 @@ export function renderUnclassic(view: UnclassicView): string {
       <div class="overview-section__heading">
         <div>
           <h3 id="app-settings-unclassic">Unclassic</h3>
-          <p>Run offline Linux apps in a separate Mac OS 9 workspace.
-            ${setup ? "Install from verified local media and create a private Mac startup disk. No download is needed." :
-            connected ? "Your other Macs stay unchanged." : "Setup connects the prepared workspace and turns Unclassic on."}</p>
+          <p>Run offline Linux apps in a separate Mac OS 9 workspace. ${detail}</p>
         </div>
         <span class="managed-badge">${badge}</span>
       </div>
       ${status?.path ? `<div class="file-input">
         <span class="form-label">Workspace</span>
-        <span class="file-path" title="${escapeAttr(status.path)}">${escapeHtml(status.path)}</span>
+        <span class="file-path" title="${escapeAttr(status.path)}">${escapeHtml(workspaceLocation(status.path))}</span>
       </div>` : ""}
       ${problem ? `<div class="setup-callout error" role="alert">${escapeHtml(problem)}</div>` : ""}
       <div class="file-input">
         ${status ? button(primary, label, true, available) : ""}
         ${enabled ? button("disable", "Disable") : ""}
         ${connected ? button("uninstall", "Disconnect") : ""}
-        ${problem ? button("status", "Check Again") : ""}
+        ${blocked ? button("status", "Check Again") : ""}
       </div>
-      <p class="ss-text-muted" role="status">${pending === "setup" && setup ? "Checking the installation files and preparing your disk…" :
-        pending === "open" ? "Opening workspace…" :
-        status?.busy ? "Workspace opening or in use. In Finder, choose Special → Shut Down to finish." :
-        enabled ? "Open Gallery → Linux Applications in Finder for Software Center or a selected app. Choose Special → Shut Down when finished." :
-        connected ? "Enable Unclassic to open your workspace again." :
-        "After setup, choose Open Workspace. In Finder, open Gallery → Linux Applications for Software Center and Terminal."}</p>
-      <p class="ss-text-muted">Each boot, disks stay private unless you use <strong>Volume Sharing</strong>.
-        All Linux apps can read and change the entire disk you share, including system files.</p>
-      ${connected ? `<p class="ss-text-muted">Disable blocks new launches here. Disconnect also forgets the connection.
+      <p class="ss-text-muted" role="status">${workspaceGuide(view)}</p>
+      <p class="ss-text-muted">Linux home and Gallery are temporary. Each boot starts with sharing off.
+        To keep files, use <strong>Volume Sharing</strong> to share the startup disk and save there.
+        All Linux apps can read and change
+        the entire disk you share, including system files.</p>
+      ${connected ? `<p class="ss-text-muted">Disable blocks new launches here. Disconnect also removes the connection.
         Both keep your workspace, documents and any running session.</p>` : ""}
     </section>`;
 }
