@@ -293,7 +293,27 @@ func (s *server) dispatch(b []byte) []byte {
 	if op == 2 || op == 42 {
 		return nil
 	} // FORGET has no reply
-	body, e := s.operation(op, le.Uint64(b[16:]), b[40:], le.Uint32(b[24:]))
+	id, uid := le.Uint64(b[16:]), le.Uint32(b[24:])
+	var body []byte
+	var e int
+	if op == 18 && id >= maxNodes {
+		// Linux v6.18 fs/fuse/file.c fuse_prepare_release sets nocreds
+		// for RELEASE. Only this final close may have zero UID/GID/PID.
+		// CREATE returns fh=0 and the scratch node is never recycled.
+		f := s.saves[id]
+		switch {
+		case len(b) != 40+24 || le.Uint64(b[40:]) != 0:
+			e = invalid
+		case f == nil:
+			e = noEntry
+		case uid == 0 && le.Uint32(b[28:]) == 0 && le.Uint32(b[32:]) == 0:
+			f.release()
+		default:
+			body, e = f.operation(op, id, b[40:], uid)
+		}
+	} else {
+		body, e = s.operation(op, id, b[40:], uid)
+	}
 	out := make([]byte, 16+len(body))
 	le.PutUint32(out, uint32(len(out)))
 	le.PutUint32(out[4:], uint32(-e))

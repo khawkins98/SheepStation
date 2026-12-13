@@ -356,3 +356,53 @@ func TestReclaimOnlyReleasedFailedWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestKernelScratchRelease(t *testing.T) {
+	s := noMac(t)
+	id := createSave(t, s, 1)
+	// Linux fuse_release_in carries fh, open flags, release flags and
+	// lock owner. The kernel supplies no process credentials on release.
+	release := make([]byte, 24)
+	le.PutUint32(release[8:], 2) // O_RDWR
+	check := func(req []byte, want int) {
+		t.Helper()
+		reply := s.dispatch(req)
+		if len(reply) != 16 || le.Uint32(reply[4:]) != uint32(-want) {
+			t.Fatalf("op %d: reply %x, expected errno %d", le.Uint32(req[4:]), reply, want)
+		}
+	}
+	for _, offset := range []int{24, 28, 32} {
+		req := packet(18, id, release)
+		le.PutUint32(req[offset:], creator+1)
+		check(req, denied)
+	}
+	check(packet(18, id, release[:23]), invalid)
+	check(packet(18, id, append(release, 0)), invalid)
+	wrongHandle := packet(18, id, release)
+	le.PutUint64(wrongHandle[40:], 1)
+	check(wrongHandle, invalid)
+	check(packet(25, id, make([]byte, 24)), denied)
+	check(packet(15, id, ioPayload(0, nil)), denied)
+	check(packet(16, id, ioPayload(0, []byte("x"))), denied)
+	check(packet(12, 1, renamePayload(12, 1, scratchFile, "Doc")), denied)
+	if s.saves[id].closed || s.saves[id].failed {
+		t.Fatal("invalid packet changed owner's save")
+	}
+
+	// Simulate a failed write followed by close(2), then another Save As.
+	write := packet(16, id, ioPayload(1, []byte("x")))
+	le.PutUint32(write[24:], creator)
+	check(write, tooLarge)
+	flush := packet(25, id, make([]byte, 24))
+	le.PutUint32(flush[24:], creator)
+	check(flush, 0)
+	if s.saves[id].released {
+		t.Fatal("FLUSH retired the final handle")
+	}
+	check(packet(18, id, release), 0)
+	next := createFor(t, s, 1, ".gsf-save-abc987", creator)
+	check(packet(18, id, release), noEntry)
+	if _, e := s.operation(16, next, ioPayload(0, []byte("good")), creator); e != 0 {
+		t.Fatal("delayed kernel RELEASE affected replacement", e)
+	}
+}

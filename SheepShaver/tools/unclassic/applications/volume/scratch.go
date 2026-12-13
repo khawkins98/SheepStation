@@ -102,6 +102,11 @@ func (f *scratch) entry(id uint64, create bool) []byte {
 	return out
 }
 
+// RELEASE can trail FLUSH. Only the final close permits retiring a failed save.
+func (f *scratch) release() {
+	f.closed, f.released = true, true
+}
+
 func (f *scratch) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte, int) {
 	// A foreign FLUSH must not make an open document publishable.
 	if uid != f.owner {
@@ -113,11 +118,11 @@ func (f *scratch) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte,
 		attr(out[16:], id, f.info())
 		f.private(out[16:])
 		return out, 0
-	case 18, 25: // RELEASE can trail FLUSH. Refuse further writes after close.
+	case 18: // RELEASE
+		f.release()
+		return nil, 0
+	case 25: // FLUSH
 		f.closed = true
-		if op == 18 {
-			f.released = true
-		}
 		return nil, 0
 	case 15, 16: // READ, WRITE
 		if len(b) < 40 {
