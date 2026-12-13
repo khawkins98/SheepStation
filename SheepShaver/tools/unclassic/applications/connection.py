@@ -39,8 +39,9 @@ def directory(path, *, wait=False):
         os.close(fd)
 
 
-def prepared(kit, state):
-    raw = catalog._read(kit / "kit.json", 8192)
+def prepared(kit, state, *, raw=None):
+    if raw is None:
+        raw = catalog._read(kit / "kit.json", 8192)
     config = json.loads(raw)
     desktop = config.pop("documents", False) if isinstance(config, dict) else None
     if type(desktop) is not bool or set(config) != {
@@ -120,6 +121,71 @@ def submit(kit, fd, args, generation):
 def manage(kit, action):
     if not kit.is_absolute() or kit.resolve(strict=True) != kit:
         raise ValueError("canonical kit path required")
+    with directory(kit, wait=True):
+        if os.path.lexists(kit / "install.sha256") or os.path.lexists(
+            kit / "installed"
+        ):
+            return installer(kit, action)
+        return transition(kit, action)
+
+
+def installer(parent, action):
+    """The host supplies an offline bundle. Only Setup can create its disk."""
+    kit = parent / "Workspace"
+    receipt = parent / "installed"
+    status = dict(
+        connection="absent",
+        ready=False,
+        busy=False,
+        problem=None,
+        path=str(kit / "state"),
+        install=True,
+    )
+    if os.path.lexists(receipt):
+        # This marker outlives Disconnect. Losing an installation must not
+        # silently trigger a fresh, empty replacement at the same path.
+        try:
+            info = kit.lstat()
+            if (
+                not kit.is_dir()
+                or kit.is_symlink()
+                or catalog._read(receipt, 64) != f"{info.st_dev}.{info.st_ino}".encode()
+            ):
+                raise ValueError("unexpected installation")
+        except (ValueError, OSError):
+            status.update(
+                install=False,
+                problem="Restore the original workspace folder to reconnect. Your documents may be on its disk.",
+            )
+            return status
+    else:
+        if os.path.lexists(kit):
+            status.update(
+                install=False,
+                problem="Setup found an existing workspace. Keep it intact and check its installation record.",
+            )
+            return status
+        try:
+            import provision
+
+            source = parent / "Media"
+            pin = (
+                catalog._read(parent / "install.sha256", 65)
+                .decode("ascii")
+                .removesuffix("\n")
+            )
+            catalog._hex(pin, r"[0-9a-f]{64}")
+            if action != "setup":
+                status["ready"] = provision.probe(source, pin)
+                return status
+            provision.install(source, kit, pin)
+            info = kit.lstat()
+            catalog._replace(receipt, f"{info.st_dev}.{info.st_ino}".encode(), 0o600)
+        except (ValueError, OSError, ImportError):
+            status["problem"] = (
+                "Could not verify or install the offline workspace. Check the setup files and available storage."
+            )
+            return status
     with directory(kit, wait=True):
         return transition(kit, action)
 

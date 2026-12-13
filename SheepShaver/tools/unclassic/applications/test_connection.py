@@ -126,3 +126,44 @@ class Connection(unittest.TestCase):
         self.assertFalse(self.act("setup")["ready"])
         self.assertEqual(self.act()["connection"], "absent")
         self.assertEqual(self.disk.read_bytes(), b"documents")
+
+    def test_explicit_offline_install_does_not_replace_lost_state(self):
+        import shutil
+        from unittest.mock import Mock
+
+        host = self.kit / "Installer"
+        host.mkdir(mode=0o700)
+        (host / "install.sha256").write_text("a" * 64)
+        dest = host / "Workspace"
+
+        def install(source, target, pin):
+            self.assertEqual(source, host / "Media")
+            self.assertEqual(pin, "a" * 64)
+            self.assertEqual(target, dest)
+            target.mkdir(mode=0o700)
+            for name in ("kit.json", "pins", "trials", "state"):
+                src = self.kit / name
+                (shutil.copytree if src.is_dir() else shutil.copyfile)(
+                    src, target / name
+                )
+
+        builder = Mock()
+        builder.probe.return_value = True
+        builder.install.side_effect = install
+        with patch.dict("sys.modules", provision=builder):
+            for action in ("status", "open", "enable", "uninstall"):
+                self.assertTrue(c.manage(host, action)["install"])
+                self.assertFalse(dest.exists())
+            self.assertEqual(c.manage(host, "setup")["connection"], "enabled")
+            (host / "install.sha256").unlink()
+            self.assertEqual(c.manage(host, "uninstall")["connection"], "absent")
+            self.assertEqual(c.manage(host, "setup")["connection"], "enabled")
+            dest.rename(host / "Moved")
+            self.assertFalse(c.manage(host, "setup")["ready"])
+            self.assertFalse(dest.exists())
+            self.assertEqual(
+                (host / "Moved/state/.uc-packages/workspace.dsk").read_bytes(),
+                b"documents",
+            )
+            builder.install.assert_called_once()
+            self.submit.assert_not_called()
