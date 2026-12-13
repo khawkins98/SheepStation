@@ -1,54 +1,234 @@
-.pitch,.dispatch {
-  display:grid;
-  grid-template-columns:1.15fr 1fr;
-  gap:clamp(36px,6vw,80px);
+/* Single-column late-1990s editorial magazine ad layout for Unclassic. */
+.unclassic-ad {
+  padding-bottom: 48px;
+  border-bottom: 1px solid #bbb;
 }
-.pitch {align-items:center;padding:64px 0;border-bottom:1px solid #bbb}
-.pitch h1 {font:normal clamp(48px,6vw,82px)/.98 Georgia,serif;letter-spacing:-.05em;margin:20px 0}
-.pitch figure {margin:0;padding:5% 2% 0}
-.pitch figcaption {margin-top:14%;font:italic 14px Georgia,serif;text-align:center}
-.dispatch {font-size:17px;line-height:1.65}
-.dispatch .kicker,.pitch .kicker {color:var(--site-accent)}
-.dispatch blockquote {margin:24px 0;padding:2px 24px;background:#faf6eb;font:17px/1.5 Courier,monospace}
-.dispatch details {margin-top:30px;border-block:1px solid #bbb;padding:15px 0}
-.dispatch summary {cursor:pointer;color:var(--site-accent)}
-.dispatch small {display:block;font-weight:bold}
-#prototype {border-top:3px solid var(--site-accent);margin-top:-1px}
+.ad-hero {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: clamp(36px, 6vw, 60px) 0 40px;
+  text-align: center;
+  border-bottom: 3px double #bbb;
+}
+.unclassic-ad .kicker {
+  font: 700 12px/1.3 Arial, Helvetica, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 1.3px;
+  color: var(--site-accent);
+  margin: 0 0 12px;
+}
+.ad-hero h1 {
+  font: normal clamp(36px, 5.4vw, 64px)/1.04 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.03em;
+  color: #1c2630;
+  margin: 0 auto 22px;
+  max-width: 15ch;
+  text-wrap: balance;
+}
+.ad-hero .lede {
+  margin: 0 auto 30px;
+  max-width: 580px;
+  color: #3d4b58;
+  text-wrap: pretty;
+}
+.hero-art {
+  margin: 0 auto 14px;
+  max-width: 660px;
+}
+.hero-art img {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+.hero-art figcaption {
+  margin-top: 10px;
+  font: italic 14px/1.45 Georgia, 'Times New Roman', serif;
+  color: #5b6976;
+}
+.ad-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px 24px;
+  flex-wrap: wrap;
+  margin: 24px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+.ad-actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+}
 
-/* The catalog illustration scales with the width of the column. */
-.board {
-  position:relative;
-  aspect-ratio:1.92;
-  transform:rotate(-7deg);
-  border-radius:5px;
-  background:repeating-linear-gradient(45deg,transparent 0 7px,#ffffff20 7px 9px),#16645c;
-  box-shadow:inset 0 0 0 4px #154e48,0 4px #103d3b,0 18px 22px #19212633;
+.narrative {
+  max-width: 660px;
+  margin: 0 auto;
 }
-.board::before,.board::after,.board i,.board span,.board img {position:absolute}
-.board::before {
-  content:"";
-  left:-2%;top:-4%;width:4%;height:114%;
-  background:linear-gradient(90deg,#89999d,#fff,#89999d);
+.chapter {
+  padding: 46px 0;
+  border-bottom: 1px solid #d4dde5;
 }
-.board::after {
-  content:"";
-  left:15%;bottom:-10%;width:68%;height:10%;
-  background:repeating-linear-gradient(90deg,#efc971 0 2%,#174739 2% 2.6%);
-  border-radius:0 0 4px 4px;
+.chapter:last-of-type {
+  border-bottom: 0;
 }
-.board span {top:8%;left:10%;color:white;font:bold clamp(12px,1.3vw,18px) monospace;letter-spacing:.08em}
-.board img {
-  width:33%;height:auto;left:11%;bottom:11%;padding:4%;background:#242730;
-  box-shadow:0 0 0 3px #aaa,0 0 0 6px #323636;
-  image-rendering:pixelated;
+.chapter h2 {
+  font: normal clamp(28px, 3.8vw, 40px)/1.12 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.02em;
+  color: #1c2630;
+  margin: 0 0 22px;
+  text-wrap: balance;
 }
-.board i {
-  right:8%;width:39%;height:15%;top:16%;background:#22262b;
-  border-block:3px dotted #b6beba;box-shadow:2px 4px #133c39;
+.chapter p {
+  font: 18px/1.72 Georgia, 'Times New Roman', serif;
+  color: var(--site-ink);
+  margin: 0 0 18px;
+  text-wrap: pretty;
 }
-.board i+i {top:43%}
-.board i+i+i {top:70%}
-@media(max-width:800px) {
-  .pitch,.dispatch {grid-template-columns:1fr;gap:26px;padding:32px 0}
-  .pitch figure {width:min(94%,440px);margin:auto}
+.chapter p:last-child {
+  margin-bottom: 0;
+}
+
+.letter {
+  margin: 28px 0;
+  padding: 20px 24px;
+  background: #faf6eb;
+  border: 1px solid #e4dcc6;
+  border-left: 3px solid var(--site-accent);
+}
+.letter p {
+  font: 16.5px/1.6 'Courier New', Courier, monospace;
+  color: #2c2a24;
+  margin: 0 0 12px;
+}
+.letter p:last-child {
+  margin-bottom: 0;
+}
+
+.catalog-flow {
+  display: flow-root;
+}
+.catalog-box {
+  float: right;
+  width: 225px;
+  margin: 4px 0 18px 28px;
+  text-align: center;
+}
+.catalog-box img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.catalog-box figcaption {
+  margin-top: 8px;
+  font: italic 12.5px/1.4 Georgia, 'Times New Roman', serif;
+  color: #5b6976;
+}
+
+.reviews {
+  clear: both;
+  margin-top: 30px;
+  border-block: 1px solid #bbb;
+  padding: 14px 0;
+}
+.reviews summary {
+  cursor: pointer;
+  color: var(--site-accent);
+  font: 700 15px/1.4 Arial, Helvetica, sans-serif;
+  padding: 6px 0;
+  min-height: 40px;
+}
+.reviews p.reviews-note {
+  margin: 12px 0 14px;
+  margin-left: 0;
+  font: italic 14px/1.4 Georgia, 'Times New Roman', serif;
+  color: #5b6976;
+}
+.review-list {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.review-list li {
+  padding-top: 12px;
+  border-top: 1px solid #e1e8ee;
+  font: 16.5px/1.55 Georgia, 'Times New Roman', serif;
+  color: var(--site-ink);
+}
+.review-list small {
+  display: block;
+  margin-top: 3px;
+  font: 700 12.5px/1.4 Arial, Helvetica, sans-serif;
+  color: #4f5e6c;
+}
+
+.prototype-panel {
+  margin-top: 12px;
+  background: var(--site-panel);
+  border-top: 4px solid var(--site-accent);
+  padding: 36px 34px;
+}
+.prototype-panel h2 {
+  font: normal clamp(26px, 3.4vw, 34px)/1.14 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.02em;
+  color: #1c2630;
+  margin: 0 0 16px;
+  text-wrap: balance;
+}
+.prototype-panel p {
+  font: 16.5px/1.65 Arial, Helvetica, sans-serif;
+  color: var(--site-ink);
+  margin: 0 0 14px;
+  text-wrap: pretty;
+}
+.prototype-panel code {
+  background: #fff;
+  border: 1px solid #c5d1dc;
+  border-radius: 3px;
+  padding: 1px 6px;
+  font: 14.5px/1 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.prototype-divider {
+  border: 0;
+  border-top: 1px solid #c2cfd9;
+  margin: 28px 0;
+}
+.prototype-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin: 20px 0 0;
+}
+.prototype-actions .button {
+  display: inline-flex;
+  align-items: center;
+}
+
+@media (max-width: 740px) {
+  .ad-hero {
+    padding: 28px 0 30px;
+  }
+  .chapter {
+    padding: 34px 0;
+  }
+  .chapter p {
+    font-size: 17px;
+  }
+  .letter {
+    padding: 16px 18px;
+  }
+  .letter p {
+    font-size: 15px;
+  }
+  .catalog-box {
+    float: none;
+    width: min(240px, 78%);
+    margin: 0 auto 22px;
+  }
+  .prototype-panel {
+    padding: 26px 20px;
+  }
 }
