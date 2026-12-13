@@ -31,19 +31,23 @@ def _hex(value, pattern):
 
 
 @contextmanager
-def _locked(root, *, write=False):
+def _locked(root, *, write=False, packages=False):
     # The caller owns the trusted parent directory. Do not rely on the
     # caller's umask, cwd or document name choices for catalogue state.
     root = Path(root).absolute()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    folder = root / ".uc-editor-catalog"
+    folder = root / (".uc-packages" if packages else ".uc-editor-catalog")
     folder.mkdir(mode=0o700, exist_ok=True)
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         if info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise ValueError("editor catalogue must be private")
-        fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+            raise ValueError("catalogue must be private")
+        mode = fcntl.LOCK_EX if write else fcntl.LOCK_SH
+        try:
+            fcntl.flock(fd, mode | (fcntl.LOCK_NB if packages else 0))
+        except BlockingIOError:
+            raise SystemExit("Package library in use. Close the session first.")
         yield folder
     finally:
         os.close(fd)

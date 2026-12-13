@@ -22,7 +22,7 @@ KERNEL = "fac19d8a244a8bf921081ff993c299220f9eafe2410343cc9c217a745eeeaa43"
 INITRD = "4f060df9643210ddc4e6164758a906b0e28121fac59beb15dda7b7dbadd6eee6"
 
 
-def media(work, app, system):
+def media(work, app, system, *, folder=False):
     # hfsutils edits an ordinary flat file. Its global .hcwd must be private.
     env = dict(os.environ, HOME=str(work))
     raw = work / "exchange.hfs"
@@ -30,9 +30,12 @@ def media(work, app, system):
         f.truncate(16 << 20)
     sp.run(["hformat", "-l", "Gallery", raw], env=env, check=True)
     try:
+        target = ":Linux Applications" if folder else ":"
+        if folder:
+            sp.run(["hmkdir", target], env=env, check=True)
         for item in app if isinstance(app, list) else [app]:
-            sp.run(["hcopy", "-m", item, ":"], env=env, check=True)
-        sp.run(["hls", "-l"], env=env, check=True)
+            sp.run(["hcopy", "-m", item, target], env=env, check=True)
+        sp.run(["hls", "-l", target], env=env, check=True)
     finally:
         sp.run(["humount"], env=env, check=True)
     exchange = work / "gallery.dsk"

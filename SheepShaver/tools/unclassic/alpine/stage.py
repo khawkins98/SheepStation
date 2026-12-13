@@ -149,7 +149,7 @@ def session(args, disk, command, cancel):
                 run.stop_linux(vm)
 
 
-def stage(args, root, cancel):
+def stage(args, root, cancel, *, desktop_receipt=False):
     for index in INDEXES:
         fetch(root, index, 8 * MIB)
     indexes = root / "index.tar"
@@ -169,6 +169,17 @@ def stage(args, root, cancel):
         list(pool.map(download, plan))
     candidate = root / "repo.tar"
     archive(root, [*INDEXES, *plan], candidate)
+    if desktop_receipt:
+        if args.mousepad:
+            raise ValueError("unsupported desktop profile")
+        names = ("firefox", "galculator") if args.applications else (
+            "firefox" if args.browser else "galculator",)
+        # Read only fixed installed paths. Encode desktop metadata so it can
+        # never impersonate a console marker or a package verification line.
+        for name in names:
+            verify += (f" && apk info --who-owns /usr/share/applications/{name}.desktop"
+                       f" && echo UC-BEGIN-{name} && "
+                       f"base64 /usr/share/applications/{name}.desktop && echo UC-DONE")
     reply = session(args, candidate, verify, cancel)
     verified = re.findall(rb"^/repo/(\S+\.apk): OK$", reply, re.MULTILINE)
     if sorted(verified) != sorted(name.encode("ascii") for name in plan):
@@ -181,6 +192,7 @@ def stage(args, root, cancel):
     os.link(candidate, args.out)  # Atomic publication, never overwrite another run.
     print(f"{digest}  {args.out}")
     print(f"Guest install command\n{install}")
+    return digest, plan, reply
 
 
 def main():

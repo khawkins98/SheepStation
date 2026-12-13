@@ -1,0 +1,97 @@
+"""Private library transactions, without booting guests or downloading packages."""
+
+import base64
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import packages as p
+
+PLAN = ["community/aarch64/firefox-161.0-r0.apk"]
+ENTRY = b"""[Desktop Entry]
+Name=Firefox
+Type=Application
+Exec=/usr/lib/firefox/firefox %u
+Icon=firefox
+Terminal=false
+"""
+OWNER = b"/usr/share/applications/firefox.desktop is owned by firefox-161.0-r0"
+
+
+def reply(data=ENTRY):
+    return OWNER + b"\nUC-BEGIN-firefox\n" + base64.encodebytes(data) + b"UC-DONE\n"
+
+
+class Packages(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "pins").write_text("")
+        self.args = SimpleNamespace(names=["firefox"], build=self.root)
+
+    def test_identity(self):
+        data = ENTRY + b"[Desktop Action new-window]\nExec=ignored\n"
+        self.assertEqual(p.receipt("firefox", PLAN, reply(data)), "161.0-r0")
+        for bad in (
+            reply() * 2,
+            reply().replace(OWNER, b""),
+            reply().replace(b"161", b"160"),
+            reply(ENTRY.replace(b"%u", b"%u --execute")),
+            reply(ENTRY + b"NoDisplay=true\n"),
+            reply(ENTRY + b"TryExec=other\n"),
+            reply(ENTRY.replace(b"false", b"true")),
+        ):
+            with self.assertRaises(ValueError):
+                p.receipt("firefox", PLAN, bad)
+        with self.assertRaises(ValueError):
+            p.receipt("firefox", PLAN * 2, reply())
+
+    def test_select(self):
+        self.assertEqual(list(p.selected({"galculator", "firefox"})), ["W", "C"])
+        self.assertEqual(list(p.selected({"galculator"})), ["C"])
+        self.assertTrue(p.shared.same_boot([(1, 2, "id")], 1))
+        self.assertFalse(p.shared.same_boot([(1, 2, "id"), (1, 3, "id")], 2))
+
+    def test_busy_library(self):
+        with p.catalog._locked(self.root, packages=True):
+            with (
+                self.assertRaises(SystemExit),
+                p.catalog._locked(self.root, write=True, packages=True),
+            ):
+                self.fail("writer admitted during use")
+
+    def stage(self, args, work, cancel, *, desktop_receipt):
+        self.assertTrue(desktop_receipt and args.browser and not args.applications)
+        args.out.write_bytes(b"signed")
+        return "a" * 64, PLAN, reply()
+
+    def test_transaction(self):
+        cancel = SimpleNamespace(signum=0)
+        with (
+            patch.object(p.stage, "stage", self.stage),
+            patch.object(p.shared, "shortcuts") as icons,
+        ):
+            old = {"firefox": "150-r0"}
+            p.publish(self.root, old, "b" * 64)
+            with self.assertRaises(SystemExit):
+                p.install(self.args, self.root, old, cancel)
+            icons.side_effect = ValueError
+            with self.assertRaises(ValueError):
+                p.install(self.args, self.root, {}, cancel)
+            self.assertEqual(p.current(self.root), (old, "b" * 64))
+            icons.side_effect = None
+            apps = p.install(self.args, self.root, {}, cancel)
+            self.assertEqual(p.current(self.root), (apps, "a" * 64))
+            self.assertEqual((self.root / ("a" * 64 + ".tar")).read_bytes(), b"signed")
+
+    def test_untrusted_catalogue(self):
+        for apps, digest in (
+            ({"extra": "1-r1"}, "a" * 64),
+            ({"firefox": "1-r1"}, "../other"),
+        ):
+            p.publish(self.root, apps, digest)
+            with self.assertRaises(ValueError):
+                p.current(self.root)

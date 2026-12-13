@@ -306,11 +306,11 @@ def _serve_slot(slot, listener, mac, cancel, linux, port):
         print("STOP", slot, attempt, "active_same_uid=0", flush=True)
 
 
-def same_boot(ids):
+def same_boot(ids, count=3):
     return (
-        len(ids) == 3
+        len(ids) == count
         and len({x[2] for x in ids}) == 1
-        and all(len({x[i] for x in ids}) == 3 for i in [0, 1])
+        and all(len({x[i] for x in ids}) == count for i in [0, 1])
     )
 
 
@@ -322,7 +322,7 @@ def shared(work, cmd, listeners, cancel, args, rec):
     with ExitStack() as stack:
         ports = {}
         ends = []
-        for i, slot in enumerate("WCN", 1):
+        for i, slot in enumerate(listeners, 1):
             port, end = socket.socketpair()
             ports[slot] = stack.enter_context(port)
             ends.append(stack.enter_context(end))
@@ -362,11 +362,12 @@ def shared(work, cmd, listeners, cancel, args, rec):
                 raise ValueError("bad companion identity")
             ids.append(match.groups())
             print(hello.decode(), flush=True)
-        if not same_boot(ids):
+        if not same_boot(ids, len(listeners)):
             raise RuntimeError("expected separate users and managers on one boot")
         if cancel.signum:
             return 130
-        notes = notebook.Session(ports["N"], rec, args.state / "archive", menu)
+        if "N" in listeners:
+            notes = notebook.Session(ports["N"], rec, args.state / "archive", menu)
         stop = threading.Event()
         mac = sp.Popen(cmd, start_new_session=True)
         threads = []
@@ -379,10 +380,11 @@ def shared(work, cmd, listeners, cancel, args, rec):
                 listener.close()
 
         try:
-            t = threading.Thread(target=notes.relay, args=(listeners["N"], stop))
-            t.start()
-            threads.append(t)
-            for slot in "WC":
+            if "N" in listeners:
+                t = threading.Thread(target=notes.relay, args=(listeners["N"], stop))
+                t.start()
+                threads.append(t)
+            for slot in listeners.keys() - {"N"}:
                 s = listeners[slot]
                 worker = threading.Thread(
                     target=slot_worker, args=(slot, s, mac, cancel, linux, ports[slot])
@@ -413,7 +415,32 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def prepare(args, rec, work):
+def shortcuts(work, build, repo, selected, pins):
+    from icons import decorate
+
+    apps = []
+    for slot, template in selected.items():
+        name = f"build/{template}.bin"
+        apps.append(
+            decorate(
+                work,
+                build / name,
+                *repo,
+                creator={"W": b"UcWb", "C": b"UcCa"}[slot],
+                app_digest=pins[name],
+            )
+        )
+    return apps
+
+
+def build_pins(build):
+    return {
+        name: h
+        for h, name in (r.split() for r in (build / "pins").read_text().splitlines())
+    }
+
+
+def prepare(args, rec, work, selected=None):
     # All local build inputs and the approved package are chosen by the host.
     files = [
         "helper",
@@ -421,16 +448,11 @@ def prepare(args, rec, work):
         "build/UnclassicWeb.bin",
         "build/UnclassicCalc.bin",
     ]
-    pins = {
-        name: h
-        for h, name in (
-            r.split() for r in (args.build / "pins").read_text().splitlines()
-        )
-    }
+    pins = build_pins(args.build)
     for name in files:
         if digest(args.build / name) != pins[name]:
             raise ValueError(name)
-    if pins["Notes-" + str(rec["version"])] != rec["digest"]:
+    if rec and pins["Notes-" + str(rec["version"])] != rec["digest"]:
         raise ValueError("unknown Notes build")
     assets = work / "assets"
     assets.mkdir()
@@ -439,18 +461,22 @@ def prepare(args, rec, work):
             raise ValueError("media digest mismatch")
     (assets / "repo.tar").symlink_to(args.repo[0].resolve())
     (assets / "site.tar").symlink_to(args.site[0].resolve())
+    profile = work / "profile"
+    profile.write_text("".join(selected) if selected else "WCN")
     with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
         for name, path in [
             ("helper", args.build / "helper"),
-            ("notes", Path(rec["binary"])),
+            ("profile", profile),
             ("start.sh", HERE / "start.sh"),
             ("sway.conf", HERE.parent / "waylinux/sway.conf"),
-        ]:
+        ] + ([("notes", Path(rec["binary"]))] if rec else []):
             with path.open("rb") as src:
                 entry = tarfile.TarInfo(name)
                 entry.size = os.fstat(src.fileno()).st_size
                 entry.mode = 0o755 if name in ("helper", "notes") else 0o644
                 tar.addfile(entry, src)
+    if selected:
+        return shortcuts(work, args.build, args.repo, selected, pins)
     return [args.build / n for n in files[2:]] + [
         notebook.shortcut(work, rec, args.build / files[1])
     ]
@@ -470,14 +496,19 @@ def main():
     args = parser.parse_args()
     args.repo[0] = Path(args.repo[0])
     args.site[0] = Path(args.site[0])
-    cancel = run.admission(gui=not args.vnc)
+    return launch(args, run.admission(gui=not args.vnc))
+
+
+def launch(args, cancel, selected=None):
     with ExitStack() as stack:
-        rec = catalog.current(args.state)
-        if not rec or not rec["visible"]:
-            parser.error("Install and show Linux Notes first")
-        rec = stack.enter_context(catalog.pin(args.state, rec["token"]))
-        if not rec["visible"]:
-            parser.error("Notes is hidden")
+        rec = None
+        if selected is None:
+            rec = catalog.current(args.state)
+            if not rec or not rec["visible"]:
+                raise SystemExit("Install and show Linux Notes first")
+            rec = stack.enter_context(catalog.pin(args.state, rec["token"]))
+            if not rec["visible"]:
+                raise SystemExit("Notes is hidden")
         lock = stack.enter_context((args.state / "lease").open("a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         work = Path(
@@ -485,10 +516,10 @@ def main():
                 tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-apps-")
             )
         )
-        apps = prepare(args, rec, work)
-        clone, exchange = run.media(work, apps, args.system)
+        apps = prepare(args, rec, work, selected)
+        clone, exchange = run.media(work, apps, args.system, folder=bool(selected))
         listeners = {}
-        for slot in "WCN":
+        for slot in selected or "WCN":
             s = stack.enter_context(socket.socket(socket.AF_UNIX))
             s.bind(str(work / slot))
             s.listen(1)
