@@ -4,10 +4,11 @@
 #include <assert.h>
 #include <stdio.h>
 #include "store_library.h"
+#include "profile.h"
 
 static Library lib;
 
-static void testDocuments(void)
+static void testDocuments(FILE *slots)
 {
     static const uint8_t fixture[] = {
         'U','C','L','1',0,0,0,6,
@@ -33,10 +34,24 @@ static void testDocuments(void)
     assert(shortcutRow(0) == -1 && shortcutRow(7) == -1);
     assert(shortcutRow(1) == 0 && shortcutRow(2) == 1 && shortcutRow(terminalAction) == 2);
     for (int id = 3; id <= 6; id++) assert(shortcutRow(id) == id);
+    // The host and worker tests use the same six pinned identities.
+    // Terminal occupies a Finder row but has no graphical slot.
+    char names[appCount][32] = { [2] = "Terminal" };
+    for (unsigned i = 0; i < 6; i++) {
+        char record[7] = {0}, package[32];
+        unsigned action;
+        int row = i < 2 ? i : i + 1;
+        assert(fscanf(slots, "%6s%u%31s%31s", record, &action, names[row], package) == 4);
+        assert(action == i + 1 && shortcutRow(action) == row);
+        assert(!strcmp(actionNames[action], package));
+        uint32_t creator = 0;
+        for (int j = 2; j < 6; j++) creator = (creator << 8) | (unsigned char)record[j];
+        const AppProfile *profile = matchProfile(creator, record, strlen(record));
+        assert(profile && !strcmp(profile->name, names[row]));
+    }
     for (int category = -1; category <= 0; category++) {
         filterLibrary(&lib, category, NULL, 0);
         assert(lib.results == appCount);
-        const char *names[] = {"Firefox","Calculator","Terminal","Mousepad","AbiWord","Gnumeric","Ristretto"};
         for (int i = 0; i < appCount; i++) {
             filterLibrary(&lib, category, (const uint8_t *)names[i], strlen(names[i]));
             assert(lib.results == 1);
@@ -57,7 +72,7 @@ static void testDocuments(void)
     assert(!lib.results);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     static const uint8_t fixture[] = {
         'U','C','L','1',0,0,0,3,
@@ -116,7 +131,11 @@ int main(void)
     assert(trialReply('A', "BB") < 0 && trialReply('G', "AB") < 0);
     assert(trialReply('?', "AA") < 0 && trialReply('A', "11") < 0);
 
-    testDocuments();
+    assert(argc == 2);
+    FILE *slots = fopen(argv[1], "r");
+    assert(slots);
+    testDocuments(slots);
+    fclose(slots);
 
     // Check bounds and paging at the maximum catalogue size.
     static uint8_t data[8 + 12 * libraryLimit + 1] = {'U','C','L','1',0,0,0xea,0x60};

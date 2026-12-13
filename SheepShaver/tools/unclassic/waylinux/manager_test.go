@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,13 +9,34 @@ import (
 )
 
 func TestManagedCommands(t *testing.T) {
-	for slot, name := range map[string]string{
-		"M": "mousepad", "A": "abiword", "G": "gnumeric", "R": "ristretto",
-	} {
+	// Consume the same UPrf, action, label and package contract as the
+	// Classic launcher and the host's synthetic Finder media.
+	fixture, err := os.Open("../applications/testdata/slots.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fixture.Close()
+	for _, letter := range "WCMAGR" {
+		var profile, label, name string
+		var action int
+		if _, err := fmt.Fscan(fixture, &profile, &action, &label, &name); err != nil || len(profile) != 6 || profile[1] != byte(letter) {
+			t.Fatal("invalid slot fixture", letter, err)
+		}
+		slot := string(letter)
 		dir := t.TempDir()
 		cmd, err := worker(slot, dir)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if name == "firefox" || name == "galculator" {
+			want := []string{"/tmp/helper", "--rgb"}
+			if name == "firefox" {
+				want = append(want, "--browser")
+			}
+			if !slices.Equal(cmd.Args, want) {
+				t.Fatal(slot, cmd)
+			}
+			continue
 		}
 		want := []string{"/usr/bin/dbus-run-session", "--", "/tmp/library-helper", "--managed", name}
 		if !slices.Equal(cmd.Args, want) || cmd.Dir != dir || !cmd.SysProcAttr.Setpgid {
@@ -24,15 +46,6 @@ func TestManagedCommands(t *testing.T) {
 			if !slices.Contains(cmd.Environ(), prefix+dir) {
 				t.Fatalf("slot %s needs a private %s", slot, prefix)
 			}
-		}
-	}
-	for slot, args := range map[string][]string{
-		"W": {"/tmp/helper", "--rgb", "--browser"},
-		"C": {"/tmp/helper", "--rgb"},
-	} {
-		cmd, err := worker(slot, t.TempDir())
-		if err != nil || !slices.Equal(cmd.Args, args) {
-			t.Fatal(slot, cmd, err)
 		}
 	}
 	for _, slot := range []string{"", "m", "D", "N", "S", "T", "M ", "MA", "mousepad", "../M"} {

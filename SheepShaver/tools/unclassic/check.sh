@@ -26,7 +26,8 @@ clang -std=c11 "${flags[@]}" applications/mac/test_receive.c -o "$work/receive"
 clang -std=c11 "${flags[@]}" applications/mac/test_volume.c -o "$work/volume"
 "$work/volume"
 clang -std=c11 "${flags[@]}" applications/mac/test_store_library.c -o "$work/library"
-"$work/library"
+# Shared with the Finder resource and Linux manager tests.
+"$work/library" applications/testdata/slots.txt
 python3 test_supervisor.py
 (cd alpine && python3 -m unittest test_stage)
 (cd applications && python3 -m unittest test_catalog test_combined test_connection test_provision test_notebook test_shared test_packages test_console test_volumes test_store test_library_index test_trials icons.test_icons)

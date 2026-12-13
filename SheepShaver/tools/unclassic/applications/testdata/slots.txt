@@ -1,0 +1,6 @@
+1WUcWb 1 Firefox firefox
+1CUcCa 2 Calculator galculator
+1MUcMp 3 Mousepad mousepad
+1AUcAw 4 AbiWord abiword
+1GUcGn 5 Gnumeric gnumeric
+1RUcRi 6 Ristretto ristretto
