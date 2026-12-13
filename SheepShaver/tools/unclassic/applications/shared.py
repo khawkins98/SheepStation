@@ -26,6 +26,9 @@ from records import record as print
 from tracking import MenuClock
 
 HERE = Path(__file__).resolve().parent
+# Stage the same trusted GTK rules with either bootstrap. Keep them out of
+# the approved package archive and the reusable installation layer.
+PLATINUM = ("platinum.css", HERE / "platinum.css")
 sys.path.insert(0, str(HERE.parent))
 import run
 import wayland_bridge
@@ -529,6 +532,8 @@ def prepare(args, rec, work, selected=None):
             raise ValueError("shell archive changed")
         extra.append(("shell.tar", archive))
         extra.append(("inputrc", HERE / "terminal/inputrc"))
+    if center and center.library is not None and "C" in selected:
+        extra.append(PLATINUM)
     if sharing:
         extra.append(("volume", args.build / "volume"))
     if rec:

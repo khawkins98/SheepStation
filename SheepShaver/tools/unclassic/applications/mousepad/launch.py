@@ -136,7 +136,7 @@ def prepare(args, work):
     prepared = getattr(args, "prepared", None)
     disk = layer_disk(app, prepared) if prepared else repo
     (assets / "repo.tar").symlink_to(disk)
-    extra = []
+    extra = [shared.PLATINUM] if app else []
     if prepared:
         extra.append(("restore.sh", HERE.parent / "prepared/restore.sh"))
         print("Verified read-only AbiWord installation", flush=True)

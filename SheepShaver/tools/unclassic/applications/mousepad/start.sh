@@ -57,6 +57,11 @@ chown gallery /run/uc-frames
 stty raw -echo
 printf '\nUC SHARED READY\n'
 su -s /bin/sh gallery -c '
+    set -eu
+    if [ -f /tmp/profile ]; then
+        mkdir -p "$HOME/.config/gtk-3.0"
+        cp /tmp/platinum.css "$HOME/.config/gtk-3.0/gtk.css"
+    fi
     export XDG_RUNTIME_DIR=/run/unclassic
     export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
     export GDK_BACKEND=wayland NO_AT_BRIDGE=1 GTK_THEME=Adwaita

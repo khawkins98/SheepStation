@@ -88,6 +88,24 @@ class Mousepad(unittest.TestCase):
                 with tarfile.open(root / "assets/helper.tar") as tar:
                     self.assertEqual(tar.extractfile("profile").read(), app.encode())
                     self.assertEqual(tar.extractfile("helper").read(), b"fixture")
+                    self.assertEqual(
+                        tar.extractfile("platinum.css").read(),
+                        (launch.HERE.parent / "platinum.css").read_bytes(),
+                    )
+                if app == "abiword":
+                    restored = root / "restored"
+                    restored.mkdir()
+                    layer = root / "layer"
+                    layer.write_bytes(b"fixture")
+                    args.prepared = (layer, launch.shared.digest(layer))
+                    with patch("prepared.cache.SIZE", layer.stat().st_size):
+                        launch.prepare(args, restored)
+                    with tarfile.open(restored / "assets/helper.tar") as tar:
+                        self.assertIn("restore.sh", tar.getnames())
+                        self.assertEqual(
+                            tar.extractfile("platinum.css").read(),
+                            (launch.HERE.parent / "platinum.css").read_bytes(),
+                        )
                 wrong = repo(archive, "other", members)
                 with self.assertRaises(ValueError):
                     launch.shortcut(

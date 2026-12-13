@@ -66,7 +66,13 @@ user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("browser.startup.homepage", "file:///tmp/www/index.html");
 user_pref("browser.toolbars.bookmarks.visibility", "never");
 PREFS
-cat >/tmp/gtk.css <<'STYLE'
+# The calculator manager copies this file into each fresh launch home.
+# Keep the original keypad label size and leave the browser profile alone.
+if [ -f /tmp/platinum.css ]; then
+    cat /tmp/platinum.css >/tmp/gtk.css
+    echo 'button { font: bold 16px "DejaVu Sans"; }' >>/tmp/gtk.css
+else
+    cat >/tmp/gtk.css <<'STYLE'
 button {
     border: 1px solid black;
     color: black;
@@ -77,6 +83,7 @@ button {
 button:hover { border-width: 2px; }
 button:active { background: black; color: white; }
 STYLE
+fi
 chmod 644 /tmp/user.js /tmp/gtk.css
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 export GDK_BACKEND=wayland NO_AT_BRIDGE=1 GTK_THEME=Adwaita MOZ_ENABLE_WAYLAND=1

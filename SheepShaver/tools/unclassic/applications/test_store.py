@@ -1,10 +1,13 @@
 """Classic package selection must not alter host approval or grant new slots."""
 
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import shared
 from store import Selection
 
 
@@ -19,6 +22,43 @@ class StoreTest(unittest.TestCase):
 
     def selection(self):
         return Selection(self.root, self.approved, "a" * 64)
+
+    def test_library_calculator_styles_are_local_to_the_profile(self):
+        (self.root / "build").mkdir()
+        pins = {}
+        for name in (
+            "helper",
+            "terminal",
+            "build/Terminal.bin",
+            "build/SoftwareCenter.bin",
+        ):
+            path = self.root / name
+            path.write_bytes(b"fixture")
+            pins[name] = shared.digest(path)
+        media = [self.root / "helper", pins["helper"]]
+        args = SimpleNamespace(build=self.root, repo=media, site=media)
+        with (
+            patch.object(shared, "build_pins", return_value=pins),
+            patch.object(shared, "shortcuts", side_effect=lambda *a: []),
+            patch("icons.native.shortcut"),
+            patch("icons.terminal.shortcut"),
+        ):
+            for mode, mask in (("center", b"3"), ("library", b"3"), ("library", b"1")):
+                self.selection().request(mask)
+                args.center = self.selection()
+                if mode == "library":
+                    args.center.library = object()
+                work = self.root / (mode + args.center.slots)
+                work.mkdir()
+                shared.prepare(args, None, work, args.center.slots)
+                with tarfile.open(work / "assets/helper.tar") as tar:
+                    if mode == "library" and "C" in args.center.slots:
+                        self.assertEqual(
+                            tar.extractfile("platinum.css").read(),
+                            (shared.HERE / "platinum.css").read_bytes(),
+                        )
+                    else:
+                        self.assertNotIn("platinum.css", tar.getnames())
 
     def test_persistence(self):
         for command, slots in zip([b"0", b"1", b"2", b"3"], ["T", "WT", "CT", "WCT"]):

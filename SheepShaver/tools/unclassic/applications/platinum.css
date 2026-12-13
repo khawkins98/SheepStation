@@ -1,0 +1,93 @@
+/*
+ * Unclassic library, GTK 3 over Adwaita. Keep the native Mac frame and the
+ * application's document fonts, colours and icons. Only the GTK controls in
+ * the disposable home get this palette. Fixed bevels keep hit boxes stable
+ * between the frame the Mac displays and a later pointer press in Linux.
+ */
+@define-color uc_face #dddddd;
+@define-color uc_edge #555555;
+@define-color uc_shadow #888888;
+@define-color uc_ink #111111;
+@define-color uc_accent #333399;
+
+window.background, dialog.background, toolbar, menubar, statusbar,
+notebook > header {
+    background: @uc_face;
+    color: @uc_ink;
+}
+
+menubar, toolbar {
+    border-bottom: 1px solid @uc_shadow;
+    box-shadow: inset 0 1px white;
+    padding: 2px;
+}
+
+menu {
+    background: #eeeeee;
+    border: 1px solid @uc_ink;
+    padding: 1px;
+}
+
+menubar > menuitem, menu > menuitem {
+    padding: 3px 6px;
+    color: @uc_ink;
+    text-shadow: none;
+    font: bold 12px "DejaVu Sans";
+}
+
+menubar > menuitem:hover, menu > menuitem:hover {
+    background: @uc_accent;
+    color: white;
+}
+
+button, notebook > header tab, scrollbar slider {
+    background: linear-gradient(to bottom, #f8f8f8, #cccccc);
+    color: @uc_ink;
+    border: 1px solid @uc_edge;
+    border-radius: 3px;
+    box-shadow: inset 1px 1px white, inset -1px -1px @uc_shadow;
+    text-shadow: none;
+    transition: none;
+}
+
+button {
+    min-height: 18px;
+    min-width: 18px;
+    padding: 2px 5px;
+}
+
+toolbar button {
+    padding: 2px;
+}
+
+button:hover, scrollbar slider:hover {
+    background: #f5f5f5;
+    border-color: @uc_ink;
+}
+
+button:active, button:checked, notebook > header tab:checked,
+scrollbar slider:active {
+    background: #bbbbcc;
+    box-shadow: inset 1px 1px @uc_edge, inset -1px -1px white;
+}
+
+button:disabled, menuitem:disabled {
+    color: #777777;
+    text-shadow: 1px 1px white;
+}
+
+entry, scrollbar trough {
+    border: 1px solid @uc_edge;
+    border-radius: 0;
+    box-shadow: inset 1px 1px @uc_shadow;
+}
+
+entry:focus, button:focus {
+    border-color: @uc_accent;
+    outline: 1px solid @uc_accent;
+    outline-offset: -2px;
+}
+
+scrollbar trough {
+    background: #cccccc;
+}
