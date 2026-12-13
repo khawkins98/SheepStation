@@ -219,7 +219,19 @@ int main(void)
     ShowWindow(terminal);
 
     int attached = terminalSession('T');
-    if (!attached) disconnect();
+    if (!attached) {
+#ifdef UNCLASSIC_SHELL
+        /* The bridge deliberately gives no reason for refusing a session.
+         * Do not report the launch limit for a missing or busy service. */
+        const char *help =
+            "Terminal could not start a Linux shell.\r\n\r\n"
+            "Press Command-Q to close this window. If Terminal stays unavailable,\r\n"
+            "save your work, stop sharing and shut down from Finder.\r\n"
+            "Open the workspace again to start a new session.";
+        while (*help) feed(&grid, *help++);
+#endif
+        disconnect();
+    }
     int active = 1;
     while (!quit) {
         EventRecord e;
