@@ -38,8 +38,8 @@ if(tabs.length){
 }
 
 /* Art-first screenshot slideshows ([data-deck]) + native <dialog> lightbox.
-   Slide metadata stays declarative in HTML <template> / JSON so pages work cleanly
-   without JavaScript and check_site.py stays strict on local site.js refs. */
+   Slide metadata stays declarative in inline JSON so pages work cleanly
+   without JavaScript and check_site.py validates all local refs. */
 const decks=[...document.querySelectorAll('[data-deck]')];
 if(decks.length){
  let lbDialog=null;
@@ -48,6 +48,7 @@ if(decks.length){
  let lbTitle='';
  let lbTrigger=null;
  let touchStartX=null;
+ let touchStartY=null;
 
  function ensureLightbox(){
   if(lbDialog)return lbDialog;
@@ -81,7 +82,7 @@ if(decks.length){
    img.src=item.url;
    img.alt=item.alt||'';
    img.classList.toggle('is-capture',item.kind==='capture');
-   lbDialog.querySelector('.ss-lb-title').textContent=lbTitle;
+   lbDialog.querySelector('.ss-lb-title').textContent=item.feature||lbTitle;
    lbDialog.querySelector('.ss-lb-count').textContent=lbSlides.length>1?`${lbIndex+1} / ${lbSlides.length}`:'';
    lbDialog.querySelector('.ss-lb-caption').textContent=item.caption||item.alt||'';
    lbDialog.querySelector('.ss-lb-open').href=item.url;
@@ -103,13 +104,22 @@ if(decks.length){
    else if(event.key==='ArrowRight'){event.preventDefault();stepLb(1);}
   });
   lbDialog.addEventListener('touchstart',event=>{
-   if(event.touches.length===1)touchStartX=event.touches[0].clientX;
+   if(event.touches.length===1){
+    touchStartX=event.touches[0].clientX;
+    touchStartY=event.touches[0].clientY;
+   }else{
+    touchStartX=null;
+    touchStartY=null;
+   }
   },{passive:true});
+  lbDialog.addEventListener('touchcancel',()=>{touchStartX=null;touchStartY=null;},{passive:true});
   lbDialog.addEventListener('touchend',event=>{
-   if(touchStartX===null||!event.changedTouches.length)return;
+   if(touchStartX===null||touchStartY===null||!event.changedTouches.length)return;
    const dx=event.changedTouches[0].clientX-touchStartX;
+   const dy=event.changedTouches[0].clientY-touchStartY;
    touchStartX=null;
-   if(Math.abs(dx)>44)stepLb(dx<0?1:-1);
+   touchStartY=null;
+   if(Math.abs(dx)>44&&Math.abs(dx)>Math.abs(dy)*1.2)stepLb(dx<0?1:-1);
   },{passive:true});
   lbDialog.addEventListener('close',()=>{if(lbTrigger)lbTrigger.focus();});
   lbDialog._render=renderLb;
@@ -176,12 +186,11 @@ if(decks.length){
    const target=b.dataset.deckIndex!==undefined?Number(b.dataset.deckIndex):k;
    b.addEventListener('click',()=>update(target));
   });
-  zoomBtn?.addEventListener('click',()=>openLightbox(slides,idx,sTitle(),zoomBtn));
-  const sTitle=()=>slides[idx]?.feature||title;
+  zoomBtn?.addEventListener('click',()=>openLightbox(slides,idx,title,zoomBtn));
   if(stageEl){
-   stageEl.addEventListener('click',()=>openLightbox(slides,idx,sTitle(),stageEl));
+   stageEl.addEventListener('click',()=>openLightbox(slides,idx,title,stageEl));
    stageEl.addEventListener('keydown',event=>{
-    if(event.key==='Enter'||event.key===' '){event.preventDefault();openLightbox(slides,idx,sTitle(),stageEl);}
+    if(event.key==='Enter'||event.key===' '){event.preventDefault();openLightbox(slides,idx,title,stageEl);}
     else if(event.key==='ArrowLeft'&&slides.length>1){event.preventDefault();update(idx-1);}
     else if(event.key==='ArrowRight'&&slides.length>1){event.preventDefault();update(idx+1);}
    });

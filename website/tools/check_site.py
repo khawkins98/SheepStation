@@ -7,6 +7,7 @@ availability, browser layout, or product support.
 """
 import argparse
 from html.parser import HTMLParser
+import json
 from pathlib import Path
 import re
 import shutil
@@ -37,6 +38,9 @@ class Page(HTMLParser):
         self.ids = set()
         self.duplicates = set()
         self.refs = []
+        self.json_errors = []
+        self._in_json_script = False
+        self._json_buf = []
         self.feed(text)
 
     def handle_starttag(self, tag, attrs):
@@ -45,26 +49,50 @@ class Page(HTMLParser):
             if attrs['id'] in self.ids:
                 self.duplicates.add(attrs['id'])
             self.ids.add(attrs['id'])
+        if tag == 'script' and attrs.get('type') == 'application/json':
+            self._in_json_script = True
+            self._json_buf = []
         key = {'a': 'href', 'link': 'href', 'script': 'src', 'img': 'src',
                'image': 'href'}.get(tag)
         if key and attrs.get(key):
             self.refs.append(attrs[key])
 
+    def handle_data(self, data):
+        if self._in_json_script:
+            self._json_buf.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == 'script' and self._in_json_script:
+            self._in_json_script = False
+            raw = ''.join(self._json_buf).strip()
+            if not raw:
+                return
+            try:
+                payload = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                self.json_errors.append(f'invalid inline JSON: {exc}')
+                return
+            if isinstance(payload, list):
+                for item in payload:
+                    if isinstance(item, dict) and isinstance(item.get('url'), str):
+                        self.refs.append(item['url'])
+
 
 def check():
-    pages = {p: Page(p.read_text()) for p in ROOT.glob('*.html')}
+    pages = {p: Page(p.read_text(encoding='utf-8')) for p in ROOT.glob('*.html')}
     errors = []
     published = set(pages)
     pending = list(pages)
     seen = set()
     for path, page in pages.items():
         errors.extend(f'{path.name}: duplicate id #{value}' for value in page.duplicates)
+        errors.extend(f'{path.name}: {err}' for err in page.json_errors)
     while pending:
         path = pending.pop()
         if path in seen:
             continue
         seen.add(path)
-        text = path.read_text() if path.suffix in {'.html', '.css', '.js', '.svg'} else ''
+        text = path.read_text(encoding='utf-8') if path.suffix in {'.html', '.css', '.js', '.svg'} else ''
         refs = list(pages[path].refs) if path in pages else []
         if path.suffix == '.css':
             refs += re.findall(r'url\([\'"]?([^\)\'"\s]+)', text)

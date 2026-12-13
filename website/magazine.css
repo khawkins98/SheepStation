@@ -289,7 +289,6 @@ body[data-page="product"] .footer {
 .ad-badges {
   display: flex;
   flex-wrap: wrap;
-  flex-wrap: balance;
   align-items: center;
   justify-content: flex-end;
   gap: 0.85rem 1.35rem;
@@ -649,6 +648,7 @@ body[data-page="product"] .footer {
   .ad-gallery-band,
   .product-panel,
   .ad-afterword,
+  dialog.ss-lightbox,
   .footer,
   .skip {
     display: none !important;
@@ -667,8 +667,12 @@ body[data-page="product"] .footer {
     row-gap: 0.22in;
   }
   .ad-item {
-    grid-row: span 2;
+    grid-row: auto;
     grid-template-rows: 112px 1fr;
+    break-inside: avoid;
+  }
+  .ad-sheet-foot {
+    break-inside: avoid;
   }
   .ad-art {
     min-block-size: 112px;

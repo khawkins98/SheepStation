@@ -1,9 +1,10 @@
 # SheepStation website
 
 The selected site is ordinary HTML and CSS, with no package manager or framework. Text and
-navigation are available without JavaScript. `site.js` adds the landing-page gallery and download
-page scroll sequence; `cd-case.js` owns the interactive CD geometry. Relative URLs work at either a
-GitHub Pages project path or a custom-domain root.
+navigation are available without JavaScript. `site.js` adds the landing-page setup gallery,
+declarative `[data-deck]` slideshows and `<dialog>` lightbox, and download-page scroll sequence;
+`cd-case.js` owns the interactive CD geometry. Relative URLs work at either a GitHub Pages project
+path or a custom-domain root.
 
 From the repository root:
 
@@ -74,4 +75,3 @@ Still to do for the 1.0 release (the `v1.0.0-rc.2` download links are prepared):
 - Add showcase captures / animated GIF of Panic's Audion (MP3 encoding & playback) and Photoshop
   7.0.1, plus matched cross-emulator benchmark comparisons (classic SheepShaver vs. SheepStation
   vs. QEMU) once measured and published in `docs/BENCHMARKS.md`.
-- Link Ken's upcoming follow-up blog post on `story.html` and root `README.md` once published.

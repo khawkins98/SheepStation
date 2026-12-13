@@ -84,7 +84,7 @@
 <img src="assets/processor-g4-sheep.webp" alt="Purple PowerPC G4 processor illustration bearing the gold rocket-boot sheep emblem" width="1254" height="1254" loading="lazy">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>4. Faster Than a Dual G4.</strong> Leave Classic SheepShaver’s Apple silicon interpreter and slow general-purpose emulation behind. SheepStation’s ARM64 JIT and NEON AltiVec outpace real dual-CPU Power Mac G4 towers, beating QEMU 11.0.2 by <strong>2.4×</strong> in Photoshop, <strong>6.3×</strong> in CINEBENCH 2003, and <strong>~35×</strong> in AltiVec Fractal Carbon, while booting in ~14 seconds. <a class="ad-more" href="compare.html#performance">Benchmarks →</a></p>
+<p class="ad-copy"><strong>4. Faster Than a Dual G4.</strong> Leave Classic SheepShaver’s Apple silicon interpreter and slow general-purpose emulation behind. SheepStation’s ARM64 JIT and NEON AltiVec outpace real dual-CPU Power Mac G4 towers, beating QEMU 11.0.2 by <strong>2.4×</strong> in Photoshop, <strong>6.25×</strong> in CINEBENCH 2003 score (~6.1× wall time), and <strong>~35×</strong> in AltiVec Fractal Carbon, while booting in ~14 seconds. <a class="ad-more" href="compare.html#performance">Benchmarks →</a></p>
 </li>
 
 <li class="ad-item">
@@ -108,7 +108,7 @@
 <img src="assets/editorial-cd-stack.webp" alt="Stack of classic CD-ROM jewel cases representing SheepStation’s built-in Software Library and drag-and-drop disc mounting" width="1229" height="1280" loading="lazy">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>7. Built-In Software Library &amp; Fork-Safe Files.</strong> Assemble a shelf of classic software right inside SheepStation: browse freeware and demos in the attached <strong>Software Library</strong> (launched as writable copies by default), or drag any disc image, archive, or even a lone classic file straight onto your Mac window with resource forks intact, alongside <strong>Work Disks</strong> and the default-on <strong>Shared Folder</strong>. <a class="ad-more" href="#software">Details ↓</a></p>
+<p class="ad-copy"><strong>7. Built-In Software Library &amp; Fork-Safe Files.</strong> Assemble a shelf of classic software right inside SheepStation: browse freeware and demos in the attached <strong>Software Library</strong> (launched as writable copies by default), or drag any disc image, archive, or even a lone classic file straight onto your Mac window with resource forks intact, alongside <strong>Work Disks</strong> and an opt-in <strong>Shared Folder</strong>. <a class="ad-more" href="#software">Details ↓</a></p>
 </li>
 
 <li class="ad-item">
@@ -268,7 +268,7 @@
 <ul>
 <li>Use a <strong>Work Disk</strong> for Classic apps and documents so resource forks survive: drop files onto it, or use <strong>Open on This Mac</strong> and <strong>Put Back on the Mac</strong> to pass it cleanly between macOS Finder and Mac OS 9.</li>
 <li><strong>Attach Writable Disk Image…</strong> mounts a writable copy of a supported HFS+ image alongside your Work Disk and CD.</li>
-<li><strong>Clipboard Sharing</strong> (two-way plain text) and <strong>Shared Folder</strong> (live host folder on a free driver unit, with classic fallback) are both on by default.</li>
+<li><strong>Clipboard Sharing</strong> (two-way plain text) is on by default. An opt-in <strong>Shared Folder</strong> (nothing on your host is shared until you choose a folder) uses the single-owner free-unit driver alongside your CD drive, with classic ExtFS fallback.</li>
 </ul>
 </div>
 
@@ -331,7 +331,7 @@
 </details>
 <details>
 <summary>Does SheepStation include Mac OS?</summary>
-<p>No. Supply your own legally obtained universal Mac OS 9.2.2 installer ISO: it remains the tested, recommended gold-standard disc, and SheepStation reads the matching ROM straight from it. Other admitted 9.2.2 discs (including MacOS9Lives “Unsupported G4s” carrying ROM <code>10.2.1</code> and discs carrying ROM <code>8.8.1</code>) are also accepted; extract compressed archives (<code>.zip</code>, <code>.7z</code>) first. <a href="download.html#installer">Where people find the installer →</a></p>
+<p>No. Supply your own legally obtained universal Mac OS 9.2.2 installer ISO: it remains the tested, recommended gold-standard disc, and SheepStation reads the matching ROM straight from it. MacOS9Lives “Unsupported G4s” discs (ROM <code>10.2.1</code>, sharing the <code>v02.28</code> NanoKernel; installed via Drive Setup and Apple Software Restore) are also accepted by the assistant; older 9.2.2 discs carrying ROM <code>8.8.1</code> (<code>v02.27</code>) require manual/CLI ROM selection and keep Virtual Memory off by default. Extract compressed archives (<code>.zip</code>, <code>.7z</code>) first. <a href="download.html#installer">Where people find the installer →</a></p>
 </details>
 <details>
 <summary>Will it run every Classic Mac app and game?</summary>
@@ -339,7 +339,7 @@
 </details>
 <details>
 <summary>How do I move files between macOS and Mac OS 9?</summary>
-<p>Use a <strong>Work Disk</strong> for Classic apps and documents so resource forks stay intact: drop files onto it, or use <strong>Open on This Mac</strong> to mount it in macOS Finder and <strong>Put Back on the Mac</strong> when done. Dropping a single classic file onto a running window without a Work Disk also stages it as a disc with its resource fork and type/creator preserved. A <strong>Shared Folder</strong> (on by default for eligible Macs) gives live access to ordinary host files without guaranteeing Classic metadata.</p>
+<p>Use a <strong>Work Disk</strong> for Classic apps and documents so resource forks stay intact: drop files onto it, or use <strong>Open on This Mac</strong> to mount it in macOS Finder and <strong>Put Back on the Mac</strong> when done. Dropping a single classic file onto a running window without a Work Disk also stages it as a disc with its resource fork and type/creator preserved. An opt-in <strong>Shared Folder</strong> (off until you choose a host folder) gives live access to ordinary host files without guaranteeing Classic metadata.</p>
 </details>
 <details>
 <summary>Can my Mac OS 9 Mac go online or print?</summary>

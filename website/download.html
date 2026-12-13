@@ -35,7 +35,7 @@
 <a href="https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2" class="button">Download v1.0.0-rc.2 ↗</a>
 <a href="https://github.com/khawkins98/sheepstation#build">Build from source ↗</a>
 </div>
-<p class="alpha-scroll-cue">Scroll to unpack ↓ · <a href="#whats-new">What’s new in rc.2 ↓</a></p>
+<p class="alpha-scroll-cue"><span class="alpha-scroll-cue-text">Scroll to unpack ↓ · </span><a href="#whats-new">What’s new in rc.2 ↓</a></p>
 </div>
 <div class="alpha-story-step">
 <p class="kicker">A familiar feeling · 02</p>
@@ -87,7 +87,7 @@
 </ul>
 <div id="installer" class="installer-note">
 <h3>Finding the installer</h3>
-<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer hosts installers. Images labeled “Mac OS 9.2.2 Universal” are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. We do not endorse external sites or link to downloads. The universal Mac OS 9.2.2 installer remains the tested, recommended gold-standard disc; other admitted 9.2.2 discs (including MacOS9Lives “Unsupported G4s” with ROM <code>10.2.1</code>, sharing the <code>v02.28</code> NanoKernel, and 9.2.2 discs carrying ROM <code>8.8.1</code>) are accepted too. Extract compressed archives (<code>.zip</code>, <code>.7z</code>) first and select the disc image inside. Licensing for any copy is your responsibility.</p>
+<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer hosts installers. Images labeled “Mac OS 9.2.2 Universal” are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. We do not endorse external sites or link to downloads. The universal Mac OS 9.2.2 installer remains the tested, recommended gold-standard disc; MacOS9Lives “Unsupported G4s” discs (ROM <code>10.2.1</code>, sharing the <code>v02.28</code> NanoKernel; installed via Drive Setup and Apple Software Restore) are also admitted by the assistant, while older 9.2.2 discs carrying ROM <code>8.8.1</code> (<code>v02.27</code>) require manual/CLI ROM selection and keep Virtual Memory off by default. Extract compressed archives (<code>.zip</code>, <code>.7z</code>) first and select the disc image inside. Licensing for any copy is your responsibility.</p>
 </div>
 <h3 id="first-launch">First launch</h3>
 <p>Pre-release bundles aren’t notarized by Apple yet (they are ad-hoc signed). If macOS blocks the first launch, click <strong>Done</strong>, then open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>.</p>
@@ -101,7 +101,7 @@
 <li><strong>Built-in PDF Printer:</strong> print via stock <strong>LaserWriter 8</strong> straight to named macOS PDFs (optional Preview auto-open) using an on-demand SHA-256-verified Ghostscript 10.08.0 binary. <a href="product.html#pdf-printer">Details →</a></li>
 <li><strong>PowerBook mode &amp; Host Sleep/Wake:</strong> boots MacBooks as <code>PowerBook3,2</code> with live Control Strip battery telemetry and dims/sleeps cleanly (~1.5% idle host CPU when asleep). <a href="product.html#powerbook">Details →</a></li>
 <li><strong>In-guest SheepStation Settings control panel:</strong> zero-extension 3-tab Mac OS 9 control panel for live rename, RAM slider (64–512 MB), host toggles, and full-screen deep-links to Mac Settings. <a href="product.html#settings-cp">Details →</a></li>
-<li><strong>Shared Folder default-on &amp; lone dropped files:</strong> Shared Folder claims a free driver unit alongside <code>.AppleCD</code>, and dropping even a single classic file onto a window stages it with its resource fork intact. <a href="product.html#files">Details →</a></li>
+<li><strong>Updated Shared Folder driver &amp; lone dropped files:</strong> when you opt into sharing a host folder (nothing is shared by default), the single-owner Shared Folder driver claims a free unit alongside <code>.AppleCD</code> (with classic fallback); dropping even a single classic file onto a window stages it with its resource fork intact. <a href="product.html#files">Details →</a></li>
 <li><strong>Faster ARM64 JIT &amp; lower idle CPU:</strong> Wave 2 and Wave 3 wins lift AltiVec Fractal Carbon to 13,499 MFlops (~35× QEMU), CINEBENCH 2003 to 350 CB-CPU (6.25× QEMU), cold boot to ~14 s, and Finder idle CPU to 4.0–5.1%. <a href="compare.html#performance">Benchmarks →</a></li>
 <li><strong>Virtual PC 6.1 (FreeDOS) via G4 little-endian mode:</strong> automatic PowerPC little-endian execution lets Virtual PC 6.1 boot FreeDOS 1.2 inside Mac OS 9.2.2 with no flags. <a href="product.html#virtual-pc">Test scope →</a></li>
 <li><strong>Runtime, audio &amp; macOS polish:</strong> cuts audio pause tail from ~0.5 s to ≤3 ms, adds Rage 128 per-vertex fog, and registers macOS file associations for <code>.sheepstation</code>, <code>.sheepvm</code>, and disk images.</li>

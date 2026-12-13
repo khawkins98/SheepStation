@@ -91,6 +91,7 @@
       // callback could eject the disc in the middle of the next rotation.
       const retract = () => {
         clearTimeout(this.discTimer); clearTimeout(this.turnTimer);
+        discAmount = 0;
         disc.style.transform = ''; box.classList.remove('ejected', 'settling'); box.classList.add('turning'); this.dataset.disc = 'in';
       };
       const returnDisc = (delay = 450) => {
@@ -132,7 +133,7 @@
       });
       viewport.addEventListener('pointermove', event => {
         if (!drag) {
-          if (scrollDriven && scrollProgress > .75 && event.pointerType === 'mouse') {
+          if (scrollDriven && !reducedMotion.matches && scrollProgress > .75 && event.pointerType === 'mouse') {
             const rect = viewport.getBoundingClientRect();
             panX = ((event.clientX - rect.left) / rect.width - .5) * 36;
             panY = ((event.clientY - rect.top) / rect.height - .5) * 24; draw();
