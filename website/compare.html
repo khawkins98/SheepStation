@@ -58,7 +58,7 @@
 </div>
 </div>
 <div class="bench-caption bench-summary-foot">
-<span>UTM uses QEMU’s <code>mac99</code> engine underneath (same class). SheepStation leads all four MacBench 5.0 tests (1.71× to 3.44×) plus Speedometer Mix (2.71×), FPU (6.28×), and 16-bit color blits, while idling on Finder at 4.0–5.1% host CPU (-76% wakeups); QEMU still leads Speedometer’s short CPU micro-loop and 8-bit color blits (1.16×).</span>
+<span>UTM uses QEMU’s <code>mac99</code> engine underneath (same class). SheepStation leads all four MacBench 5.0 tests (1.71× to 3.44×) plus Speedometer FPU (6.28×), Math (4.18×), Mix (2.71×), CPU (1.16×, 234.0 vs. 202.0), and 16-bit color blits, with 8-bit QuickDraw within 0.5 ms of QEMU (0.99×) while idling on Finder at 4.0–5.1% host CPU (-76% wakeups).</span>
 <a class="bench-jump" href="#benchmarks">Full benchmark charts &amp; real Mac comparisons ↓</a>
 </div>
 </div>
@@ -372,46 +372,46 @@
 <div class="bench-group">
 <div class="bench-group-head">
 <h3 class="bench-group-title">Speedometer 4.02: CPU<span class="bench-group-meta">Quadra 605 = 1.0</span></h3>
-<span class="bench-callout">1.59× 1.8 GHz G4 · QEMU 1.15×</span>
+<span class="bench-callout">1.16× QEMU · 2.13× 1.8 GHz G4</span>
 </div>
 <div class="bench-rows">
 <div class="bench-row">
-<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:100%"></span></div>
-<span class="bench-val">199.6</span>
+<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:100%"></span></div>
+<span class="bench-val bench-val-ours">232.6–235.3</span>
 </div>
 <div class="bench-row">
-<span class="bench-label bench-label-ours">SheepStation (Apple M5)</span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ours" style="width:87.3%"></span></div>
-<span class="bench-val bench-val-ours">173.8–174.9</span>
+<span class="bench-label">QEMU 11.0.2 (UTM class)</span>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-ref" style="width:86.3%"></span></div>
+<span class="bench-val">202.0</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G4 (1.8 GHz 7448 upgrade, OS 9.1)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:55.0%"></span></div>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:46.9%"></span></div>
 <span class="bench-val">109.8</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G4 (1.53 GHz CPU upgrade)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:46.9%"></span></div>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:40.0%"></span></div>
 <span class="bench-val">93.4–93.7</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G5 Dual 2.3 GHz (Classic mode)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:40.6%"></span></div>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:34.6%"></span></div>
 <span class="bench-val">81.0</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">Power Mac G4/450 MHz (OS 9.1)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:16.4%"></span></div>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:14.0%"></span></div>
 <span class="bench-val">32.8</span>
 </div>
 <div class="bench-row">
 <span class="bench-label">PowerBook G4/400 MHz (OS 9.x)<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a></span>
-<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:15.3%"></span></div>
+<div class="bench-track" aria-hidden="true"><span class="bench-bar bench-bar-vintage" style="width:13.0%"></span></div>
 <span class="bench-val">30.5</span>
 </div>
 </div>
-<p class="bench-note">Speedometer Disk scores match across emulation and real hardware (4.87–4.93 SheepStation vs. 4.85 QEMU, 4.61–4.79 MDD<a class="bench-ref" href="#src-mdd" aria-label="Source 1">[1]</a>, 4.67 on 1.8 GHz G4, and 5.04 on G5<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a>; full suite 34.2 s vs. 39.7 s). Real NewWorld G4/G5 drivers could not run Speedometer’s legacy 1/2/4-bit Graphics suite; on 16-bit QuickDraw color blits SheepStation leads QEMU (177.6–178.8, mean 178.2 vs. 176.3), while QEMU leads 8-bit blits by 1.16× (95.0 vs. 82.2).</p>
+<p class="bench-note">Wave 5 diamond self-loop persistence lifted Speedometer CPU +32.3% (mean 234.0 vs. 202.0 QEMU, 1.16× faster). Speedometer Disk scores match across emulation and real hardware (4.87–4.93 SheepStation vs. 4.85 QEMU, 4.61–4.79 MDD<a class="bench-ref" href="#src-mdd" aria-label="Source 1">[1]</a>, 4.67 on 1.8 GHz G4, and 5.04 on G5<a class="bench-ref" href="#src-speedo" aria-label="Source 5">[5]</a>; full suite 34.2 s vs. 39.7 s). Real NewWorld G4/G5 drivers could not run Speedometer’s legacy 1/2/4-bit Graphics suite; on 16-bit QuickDraw color blits SheepStation leads QEMU (177.6–178.8, mean 178.2 vs. 176.3), and Wave 5 brought 8-bit blits within 0.5 ms of QEMU (92.6 vs. 93.3, 0.99× on quiet AC-power runs).</p>
 </div>
 <div class="bench-group">
 <div class="bench-group-head">
