@@ -12,14 +12,12 @@ import tempfile
 import signal
 import time
 
-TOOLS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(TOOLS))
+# Resolve the local tools before loading the emulator adapters.
+sys.path.insert(0, str(TOOLS := Path(__file__).resolve().parents[1]))
 import apm
 import ata_driver
 import wayland_bridge
-
-KERNEL = "fac19d8a244a8bf921081ff993c299220f9eafe2410343cc9c217a745eeeaa43"
-INITRD = "4f060df9643210ddc4e6164758a906b0e28121fac59beb15dda7b7dbadd6eee6"
+from alpine.images import INITRD, KERNEL, LIVE
 
 
 def media(work, app, system, *, folder=False, workspace_disk=None):
@@ -64,8 +62,7 @@ def linux_args(boot, work, terminal, live, wayland=None, browser=False):
     if live:
         iso = live.resolve(strict=True)
         with iso.open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != (
-                    "5a5c3af8b52faecae4bfae32ba103a96ab15ccbfc3ba36c079cc7b245fa2627a"):
+            if hashlib.file_digest(f, "sha256").hexdigest() != LIVE:
                 raise ValueError("Unexpected Alpine live media")
         options = "modules=loop,squashfs,sd-mod,usb-storage,virtio_blk console=ttyAMA0 quiet"
         # Keep host paths out of QEMU's comma-delimited option parser.

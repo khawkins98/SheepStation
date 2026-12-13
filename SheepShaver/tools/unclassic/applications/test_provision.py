@@ -13,6 +13,7 @@ import connection
 import packages
 import provision as p
 import trials
+import workspace
 
 
 def pin(data):
@@ -95,7 +96,7 @@ class Provision(unittest.TestCase):
         )
         self.assertEqual(p.install(self.bundle, self.fresh, digest), self.fresh)
         root = self.fresh / "state/.uc-packages"
-        _, args = connection.prepared(self.fresh, self.fresh / "state")
+        _, args = workspace.prepared(self.fresh, self.fresh / "state")
         self.assertIn("--documents", args)
         self.assertEqual(
             connection.manage(self.fresh, "status")["connection"], "absent"
@@ -177,7 +178,7 @@ class Provision(unittest.TestCase):
             raise ValueError("candidate rejected")
 
         with (
-            patch.object(connection, "prepared", reject),
+            patch.object(workspace, "prepared", reject),
             self.assertRaisesRegex(ValueError, "candidate rejected"),
         ):
             p.install(self.bundle, self.fresh, digest)
@@ -207,7 +208,7 @@ class Provision(unittest.TestCase):
 
     def test_refuse_locks_and_stale_workspace(self):
         for folder in (self.kit, self.state, self.root):
-            with connection.directory(folder), self.assertRaises(ValueError):
+            with workspace.directory(folder), self.assertRaises(ValueError):
                 p.export(self.kit, self.bundle, pin(b"fresh Mac"))
         (self.root / "workspace.in-use").touch()
         with self.assertRaises(ValueError):

@@ -18,15 +18,16 @@ import subprocess
 import sys
 import tempfile
 
+# Resolve the same pinned boot media as the launcher without importing it.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import catalog
-import connection
-import packages
+import featured
 import workspace
+from alpine.images import INITRD, KERNEL, LIVE
 from mousepad.profiles import MANIFEST
-from run import INITRD, KERNEL
 
 # Desktop mode needs only the shared launchers and the document worker.
 # Regenerate their pins instead of redistributing unrelated build products.
@@ -46,7 +47,7 @@ BUILDS = {
 ALPINE = {
     "boot/vmlinuz-virt": KERNEL,
     "boot/initramfs-virt": INITRD,
-    "live.iso": "5a5c3af8b52faecae4bfae32ba103a96ab15ccbfc3ba36c079cc7b245fa2627a",
+    "live.iso": LIVE,
 }
 MIB = 1 << 20
 LIMITS = {
@@ -72,7 +73,7 @@ def _locked(*paths):
     with ExitStack() as stack:
         for path in paths:
             _canonical(path)
-            if stack.enter_context(connection.directory(path)) is None:
+            if stack.enter_context(workspace.directory(path)) is None:
                 raise ValueError("workspace in use")
         yield
 
@@ -181,15 +182,12 @@ def _json(data):
 def _active(root):
     raw = _read(root / "active.json", 4096)
     try:
-        apps, base = packages.current(root)
+        apps, base = featured.decode(raw)
     except (TypeError, KeyError) as exc:
         raise ValueError("invalid active package record") from exc
-    # Match the canonical record written by packages.publish. No extra
+    # Match the canonical record written by featured.publish. No extra
     # fields may hitch a ride on a valid application digest.
-    if (
-        set(apps) != set(packages.APPS)
-        or raw != json.dumps(dict(apps=apps, sha256=base), sort_keys=True).encode()
-    ):
+    if set(apps) != set(featured.APPS) or raw != featured.encode(apps, base):
         raise ValueError("expected the two approved base applications")
     return base, hashlib.sha256(raw).hexdigest()
 
@@ -209,7 +207,7 @@ def _inputs(kit, root, system_sha256):
             or path.name.casefold() == "workspace.dsk"
         ):
             raise ValueError("workspace media cannot be exported")
-    connection.prepared(kit, kit / "state")
+    workspace.prepared(kit, kit / "state")
     inputs = {
         "system.dsk": (Path(config["system"]), system_sha256),
         "site.tar": (Path(config["site"]), config["sha256"]),
@@ -372,7 +370,7 @@ def install(source: Path, destination: Path, sha256: str) -> Path:
             raw = _json(config)
             if len(raw) > 8192:
                 raise ValueError("workspace paths too long")
-            connection.prepared(destination, state, raw=raw)
+            workspace.prepared(destination, state, raw=raw)
             _publish(destination / "kit.json", raw)
     return destination
 

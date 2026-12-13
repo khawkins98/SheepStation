@@ -3,23 +3,16 @@
 import argparse
 import base64
 import configparser
-import json
 import os
 from pathlib import Path
 import re
 import tempfile
 
 import catalog
+from featured import APPS, current, publish
 import shared
 import run
 from alpine import stage
-
-# Package -> slot, expected desktop identity. Neither Exec
-# nor Icon ever supplies a command, argument or pathname.
-APPS = {
-    "firefox": ("W", "Firefox", "/usr/lib/firefox/firefox %u"),
-    "galculator": ("C", "Galculator", "galculator"),
-}
 
 
 def receipt(name, plan, reply):
@@ -62,29 +55,6 @@ def receipt(name, plan, reply):
     ):
         raise ValueError("unexpected installed desktop entry")
     return versions[0]
-
-
-def current(root):
-    file = root / "active.json"
-    if not file.exists():
-        return {}, None
-    data = json.loads(catalog._read(file, 4096))
-    apps, digest = data["apps"], data["sha256"]
-    if (
-        not isinstance(apps, dict)
-        or not apps.keys() <= APPS.keys()
-        or not re.fullmatch("[a-f0-9]{64}", digest)
-    ):
-        raise ValueError("invalid package catalogue")
-    for version in apps.values():
-        if not re.fullmatch(r"[0-9][A-Za-z0-9._+-]{0,80}-r[0-9]+", version):
-            raise ValueError("invalid package version")
-    return apps, digest
-
-
-def publish(root, apps, digest):
-    data = json.dumps(dict(apps=apps, sha256=digest), sort_keys=True).encode()
-    catalog._replace(root / "active.json", data, 0o600)
 
 
 def selected(apps):
