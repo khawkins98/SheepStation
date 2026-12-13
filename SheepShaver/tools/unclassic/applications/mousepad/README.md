@@ -99,8 +99,10 @@ application. Other experimental profiles are `gnumeric`, `mousepad` and
 that their windows fit or that every generic menu command works. All storage
 is temporary. Sharing a Mac volume is unavailable in this isolated mode.
 
-The Finder name and icons come from a fixed label and reviewed PNG paths in
-the pinned package. The window uses the bundle name. Linux verifies the
+The host checks a fixed label against a unique visible desktop entry in
+the pinned package. Its icon name identifies hicolor PNG members in that
+archive. Desktop arguments are never executed. The window uses the bundle
+name. In an ordinary trial Linux verifies the
 package signature and executable owner, then an unprivileged process
 launches the exact compiled executable without arguments. The host checks
 the mapped executable against the selected profile before the Mac starts.

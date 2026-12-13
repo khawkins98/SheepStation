@@ -95,6 +95,81 @@ selected. The service never accepts paths, package names, commands or
 download requests. It has no Linux port. The host library, `linux_apps open`
 and `linux_apps shell` retain their independent selections.
 
+## Browse the Alpine catalogue
+
+The opt-in `library` mode adds a local index to the Classic Software Center.
+Use the build directory, function and pinned Alpine media above. Keep the
+host library private. Build the emulator and both client sets from one
+checkout. Choose a fresh trials output directory.
+
+```bash
+bash "$apps/mousepad/build.sh" "$work/trials" \
+  "$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake" --library
+linux_apps install firefox galculator
+linux_apps prepare abiword gnumeric mousepad ristretto
+linux_apps cache-abiword  # optional, only the pinned 121-package closure
+linux_apps library
+```
+
+Open **Gallery → Linux Applications → Software Center**. The four tabs
+distinguish different kinds of availability.
+
+- **Featured** keeps the two managed applications and Terminal.
+- **Browse** shows a curated set of desktop candidates. Press and hold
+  the category button and drag to **Ready to try** to find prepared trials.
+- **Installed** lists the applications available in this shared session.
+- **Packages** searches package names in the approved ARM64 main and
+  community indexes, including dependencies. Press Command-F, type a
+  name, and use Next or Previous to page through results. Escape clears
+  the search. Package descriptions stay on the Mac.
+
+The tested snapshot contained 28,519 distinct package names, including
+196 curated desktop candidates in seven categories. An entry marked
+**Untested** or **Listing only** does not have a launch action. The index
+prefers main and the first listed version on duplicates. The actual
+featured versions are shown on Featured. Compatibility depends on the
+package release, desktop services, dialogs and application process model.
+
+For an **Experimental** row, click **Try Next Boot**. The pending trial
+can be cancelled in Software Center. Quit the clients, choose **Special →
+Shut Down** in Finder and run `linux_apps library` again. Open the selected
+app in **Gallery → Linux Applications**. Its isolated Linux guest takes
+the place of the shared desktop for that boot. No Terminal, shared Mac
+volume or Software Center is provided during the trial. A second Command-Q
+closes the Classic window after the Linux app exits. Shut down and launch
+the library again to return to the catalogue. The trial is consumed before
+launch, including on a startup failure. Some GTK dialogs exceed the fixed
+512 × 384 display. User files are temporary.
+
+Only the host can run `prepare`. It reuses the parent indexes and matching
+APKs, downloads missing dependencies from the fixed Alpine mirror, and
+verifies the package transaction and executable owner in offline Linux.
+Each approval is tied to the parent archive. Repeat preparation after
+changing that archive or a profile's dependencies. A corrupt optional
+archive blocks library startup until re-prepared. A pending trial is
+specific to the parent and trial digests. Returning to a previous parent
+can restore a pending choice. Use `linux_apps cancel-trial` on that parent
+to clear it. All Classic code can make a choice among the prepared trials.
+The host accepts only fixed selectors and at most 32 trial changes per boot.
+No package name, path or executable comes from a Classic request.
+
+The [generic client](../../SheepShaver/tools/unclassic/applications/mousepad/README.md)
+checks the approved package's desktop metadata and converts its icons to
+Finder resources. It runs a reviewed executable with fixed arguments. New
+packages still need a launch profile and product testing. A launcher that
+hands off to another process, such as a suite with a separate writer
+process, needs additional window ownership checks.
+
+The optional AbiWord cache stores a verified installation in a private
+512 MiB image. The builder tests two cold restores before publishing its
+digest. Subsequent AbiWord trials validate that image on the host and
+attach it read-only instead of the repository disk. The APK archive remains
+necessary on the host for application metadata. Linux restores the installed
+files to RAM without running `apk add`. Homes and user changes are discarded.
+Only AbiWord 3.0.8-r0 with the tested package set has this path. Rebuild a
+damaged installation with `linux_apps cache-abiword`. Never alter host
+inputs during a session.
+
 ## Share a Mac OS 9 volume with Linux
 
 Use disposable test files. All changes to the Mac disks and Linux

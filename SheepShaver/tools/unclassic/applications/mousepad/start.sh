@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run once from diskless Alpine as root. The host supplies only read-only
-# block devices. /dev/vdb holds signed repositories, /dev/vdc this helper.
+# block devices. /dev/vdb holds a signed repository or a host-verified
+# AbiWord installation. /dev/vdc carries the trusted bootstrap files.
 set -eu
 
 # Only the fixed bootstrap can supply an ID. The guest application and
