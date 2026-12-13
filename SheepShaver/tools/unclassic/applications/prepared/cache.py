@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 import run  # noqa: E402 - sibling tool owns admission and the pinned boot recipe
 
 sys.path.insert(0, str(HERE.parent))
-from mousepad.profiles import PROFILES, executable  # noqa: E402
+from mousepad.profiles import MANIFEST, PROFILES, executable  # noqa: E402
 
 SIZE = 512 << 20
 
@@ -83,7 +83,7 @@ def layer_size(app):
 
 
 def dependencies(app):
-    return ("tumbler",) if app == "ristretto" else ()
+    return MANIFEST[app].dependencies
 
 
 def add_profile(tar, app):

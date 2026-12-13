@@ -34,7 +34,16 @@ import run
 import wayland_bridge
 
 
-def bootstrap(linux, cancel, *, prepared=False):
+def session_media(work, apps, args, *, folder):
+    disk = getattr(args, "workspace_disk", None)
+    if disk is None:
+        return run.media(work, apps, args.system, folder=folder)
+    if args.action != "workspace":
+        raise ValueError("persistent disk outside workspace")
+    return run.media(work, apps, args.system, folder=folder, workspace_disk=disk)
+
+
+def bootstrap(linux, cancel, *, prepared=None):
     # The login and command are fixed host inputs to the pinned, RAM-only
     # Alpine live system. No Mac is running until the shell has been replaced.
     # Catch swapped media before starting a Mac with the wrong client.
@@ -74,9 +83,14 @@ def bootstrap(linux, cancel, *, prepared=False):
         if reply:
             linux.stdin.write(reply)
     if prepared:
-        if pending.replace(b"\r", b"").splitlines().count(b"UC RESTORED ABIWORD") != 1:
+        if (
+            pending.replace(b"\r", b"")
+            .splitlines()
+            .count(b"UC RESTORED " + prepared.encode("ascii"))
+            != 1
+        ):
             raise RuntimeError("missing installed filesystem confirmation")
-        print("Restored AbiWord installation", flush=True)
+        print("Restored installation", prepared, flush=True)
     print("Shared Alpine ready", flush=True)
 
 
@@ -625,7 +639,7 @@ def launch(args, cancel, selected=None):
             )
         )
         apps = prepare(args, rec, work, selected)
-        clone, exchange = run.media(work, apps, args.system, folder=bool(selected))
+        clone, exchange = session_media(work, apps, args, folder=bool(selected))
         listeners = {}
         for slot in (selected or "WCN") + (
             "D" if getattr(args, "volumes", False) else ""

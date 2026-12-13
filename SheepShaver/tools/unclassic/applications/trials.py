@@ -1,6 +1,7 @@
 """Host-only approval of disposable app sessions against a pinned parent index."""
 
 import argparse
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
@@ -13,7 +14,7 @@ import catalog
 import library_index
 import shared
 from alpine import stage
-from mousepad.profiles import PROFILES, executable
+from mousepad.profiles import MANIFEST, PROFILES, executable
 
 
 def program(name):
@@ -29,13 +30,21 @@ def commands(name):
         r"[a-z][a-z0-9-]{0,30}", name
     ):
         raise ValueError("unsupported application")
-    packages = "sway grim dbus font-dejavu xkeyboard-config " + name
-    # Ristretto opens its main window without a thumbnailer, but a first
-    # image then blocks behind an XFCE service warning.
-    if name == "ristretto":
-        packages += " tumbler"
-    if name == "bash":
-        packages = "bash"
+    packages = (
+        "bash"
+        if name == "bash"
+        else " ".join(
+            (
+                "sway",
+                "grim",
+                "dbus",
+                "font-dejavu",
+                "xkeyboard-config",
+                name,
+                *MANIFEST[name].dependencies,
+            )
+        )
+    )
     start = f"{stage.UNPACK} && {stage.APK} add"
     binary = program(name)
     return (
@@ -98,6 +107,10 @@ def prepare(args, root, digest, name, cancel):
         if cancel.signum:
             raise SystemExit(128 + cancel.signum)
         pin = shared.digest(candidate)
+        if name != "bash":
+            from mousepad.desktop import discover
+
+            discover(candidate, pin, name)
         candidate.chmod(0o400)
         with candidate.open("rb") as stream:
             os.fsync(stream.fileno())
@@ -201,50 +214,107 @@ class Queue:
         return choice
 
 
-def cache_abiword(args, root, digest, cancel):
+def cache_install(args, root, digest, cancel, name):
     from prepared import cache
 
-    item = approved(root, digest).get("abiword")
+    if name not in MANIFEST:
+        raise ValueError("unapproved installation")
+    item = approval(root, digest, name)
     if item is None:
-        raise ValueError("prepare abiword first")
+        raise ValueError(f"prepare {name} first")
     archive, source = item
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         candidate = Path(tmp) / "candidate"
-        pin = cache.build(args, cancel, archive, source, candidate)
-        os.replace(candidate, root / f"abiword-{pin}.raw")
-        catalog._replace(root / ("layer-v1-" + source), pin.encode(), 0o600)
+        pin = cache.build(args, cancel, archive, source, candidate, app=name)
+        os.replace(candidate, root / f"{name}-{pin}.raw")
+        catalog._replace(layer_pointer(root, name, source), pin.encode(), 0o600)
+
+
+def layer_pointer(root, app, source):
+    # Only AbiWord had a v1 receipt. Bind all later approvals to both
+    # the application and its full signed repository, including dependencies.
+    key = "layer-v1-" if app == "abiword" else f"layer-v2-{app}-"
+    return root / (key + source)
 
 
 def prepared_image(root, app, source):
-    if app != "abiword":
+    if app not in MANIFEST:
         return None
     try:
-        pin = catalog._read(root / ("layer-v1-" + source), 64).decode("ascii")
+        pin = catalog._read(layer_pointer(root, app, source), 64).decode("ascii")
     except FileNotFoundError:
         return None
     if not re.fullmatch("[0-9a-f]{64}", pin):
         raise ValueError("invalid prepared installation")
-    return root / f"abiword-{pin}.raw", pin
+    return root / f"{app}-{pin}.raw", pin
+
+
+def discoveries(archives):
+    from mousepad.desktop import discover
+
+    # A dependency may have a desktop entry of its own. Only the reviewed
+    # application named by each approval can acquire a Finder shortcut.
+    return {name: discover(path, pin, name) for name, (path, pin) in archives.items()}
+
+
+@dataclass(frozen=True)
+class SessionPlan:
+    """The host picks capabilities before either provider can open a port."""
+
+    slots: str
+    trial: str | None
+    workspace: bool
+
+    def __post_init__(self):
+        if self.trial is None:
+            if self.slots not in ("T", "WT", "CT", "WCT"):
+                raise ValueError("invalid shared library session")
+        elif self.slots != "W" or self.trial not in MANIFEST:
+            raise ValueError("invalid isolated session")
+
+    @property
+    def channels(self):
+        return self.slots + ("D" if self.workspace else "")
 
 
 def launch(args, root, digest, cancel):
     from mousepad import launch as editor
 
     archives = approved(root, digest)
+    found = discoveries(archives)
     queue = Queue(root, digest, archives)
     trial = queue.take()
+    plan = SessionPlan(
+        "W" if trial else args.center.slots,
+        trial[0] if trial else None,
+        args.action == "workspace",
+    )
+    # Keep persistent boot media separate from the disposable library.
+    # No Linux process receives the disk or a host filesystem path.
+    options = vars(args).copy()
+    if plan.workspace:
+        from workspace import system_copy
+
+        options["workspace_disk"] = system_copy(root, args.system)
     if trial:
-        args.app, archive, pin = trial
-        args.repo = (archive, pin)
-        args.prepared = prepared_image(root, args.app, pin)
-        args.build = args.build / "trials"
+        name, archive, pin = trial
+        options.update(
+            app=name,
+            repo=(archive, pin),
+            prepared=prepared_image(root, name, pin),
+            volume_build=args.build if "D" in plan.channels else None,
+            build=args.build / "trials",
+        )
         print(
-            f"Isolated trial. Open Gallery > Linux Applications > {PROFILES[args.app]}",
+            f"Isolated trial. Open Gallery > Linux Applications > {found[name].label}",
             flush=True,
         )
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-trial-") as tmp:
-            return editor.serve(Path(tmp), args, cancel)
-    args.shell_archive = approval(root, digest, "bash")
+            return editor.serve(Path(tmp), argparse.Namespace(**options), cancel)
+    options.update(
+        volumes=plan.workspace,
+        shell_archive=None if plan.workspace else approval(root, digest, "bash"),
+    )
     args.center.queue = queue
-    args.center.library = library_index.resources(*args.repo, frozenset(archives))
-    return shared.launch(args, cancel, args.center.slots)
+    args.center.library = library_index.resources(*args.repo, frozenset(found))
+    return shared.launch(argparse.Namespace(**options), cancel, plan.slots)

@@ -99,16 +99,17 @@ def shortcut(work, template, repo, digest, app):
 
 
 def layer_disk(app, prepared):
-    from prepared.cache import SIZE
+    from prepared.cache import layer_size
 
     path, pin = prepared
     # The guest unpacks these bytes as root. No guest IPC can select
     # this path or vouch for a hash. Only host-built receipts qualify.
     if (
-        app != "abiword"
+        app not in PROFILES
+        or path.name != f"{app}-{pin}.raw"
         or path.is_symlink()
         or not path.is_file()
-        or path.stat().st_size != SIZE
+        or path.stat().st_size != layer_size(app)
         or shared.digest(path) != pin
     ):
         raise ValueError("unapproved prepared installation")
@@ -150,7 +151,7 @@ def prepare(args, work):
         extra.append(("volume", volume / "volume"))
     if prepared:
         extra.append(("restore.sh", HERE.parent / "prepared/restore.sh"))
-        print("Verified read-only AbiWord installation", flush=True)
+        print("Verified read-only installation", app, flush=True)
     with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
         for name, path in [
             ("helper", args.build / helper),
@@ -162,6 +163,10 @@ def prepare(args, work):
                 entry.size = os.fstat(src.fileno()).st_size
                 entry.mode = 0o755 if name in ("helper", "volume") else 0o644
                 tar.addfile(entry, src)
+        if prepared:
+            from prepared.cache import add_profile
+
+            add_profile(tar, app)
         if app:
             data = app.encode("ascii")
             entry = tarfile.TarInfo("profile")
@@ -172,7 +177,7 @@ def prepare(args, work):
         items = [shortcut(work, args.build / template, repo, args.repo[1], app)]
         if volume is not None:
             items.append(share)
-        return run.media(work, items, args.system, folder=True)
+        return shared.session_media(work, items, args, folder=True)
     return run.media(work, args.build / template, args.system)
 
 
@@ -237,7 +242,7 @@ def serve(work, args, cancel):
             end.close()
         print("COMPANION", linux.pid, flush=True)
         if getattr(args, "prepared", None):
-            shared.bootstrap(linux, cancel, prepared=True)
+            shared.bootstrap(linux, cancel, prepared=args.app)
         else:
             shared.bootstrap(linux, cancel)
         companion = Companion(linux)

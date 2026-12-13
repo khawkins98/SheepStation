@@ -99,7 +99,10 @@ class Mousepad(unittest.TestCase):
                 if app == "abiword":
                     restored = root / "restored"
                     restored.mkdir()
-                    layer = root / "layer"
+                    layer = (
+                        root
+                        / f"abiword-{launch.shared.digest(root / 'library-helper')}.raw"
+                    )
                     layer.write_bytes(b"fixture")
                     args.prepared = (layer, launch.shared.digest(layer))
                     with patch("prepared.cache.SIZE", layer.stat().st_size):

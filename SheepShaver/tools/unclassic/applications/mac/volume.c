@@ -294,7 +294,7 @@ static void draw(void)
     MoveTo(18, 178);
     LineTo(510, 178);
     text(18, 202, "Linux apps and Terminal can read and change files on the whole disk.");
-    text(18, 220, "Use test files only. Changes are lost at shutdown.");
+    text(18, 220, "Use test files. Workspace keeps startup disk changes. Gallery resets.");
     TextSize(10);
     text(18, 252, status);
     DrawControls(window);

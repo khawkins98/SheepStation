@@ -19,7 +19,7 @@ static int loadTitle(void)
 }
 #define WINDOW_TITLE appTitle
 #define ABOUT_TITLE appTitle
-#define ABOUT_TEXT "\pOffline Linux session. File and Edit send standard shortcuts. All files disappear when the session ends."
+#define ABOUT_TEXT "\pOffline Linux session. File and Edit send standard shortcuts. Linux home is temporary. Shared disk changes may persist."
 #define STATUS_PREFIX "Linux  /  ARM64"
-#define READY_TEXT "Temporary files only"
+#define READY_TEXT "Temporary Linux home"
 #endif

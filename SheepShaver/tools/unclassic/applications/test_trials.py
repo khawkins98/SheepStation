@@ -128,3 +128,45 @@ class Trials(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 trials.validate("abiword", [path], bad)
+
+
+class Sessions(unittest.TestCase):
+    def test_channels(self):
+        plan = trials.SessionPlan
+        self.assertEqual(plan("WCT", None, True).channels, "WCTD")
+        self.assertEqual(plan("T", None, False).channels, "T")
+        for app in trials.MANIFEST:
+            self.assertEqual(plan("W", app, True).channels, "WD")
+            self.assertEqual(plan("W", app, False).channels, "W")
+        for slots, name in (("W", None), ("D", None), ("WT", "abiword"), ("W", "bash")):
+            with self.assertRaises(ValueError):
+                plan(slots, name, True)
+
+    def test_private_copy(self):
+        import workspace
+        from unittest.mock import patch
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.write_bytes(b"base")
+
+            def clone(cmd, check):
+                shutil.copyfile(*cmd[-2:])
+
+            with patch.object(workspace.subprocess, "run", side_effect=clone) as cp:
+                disk = workspace.system_copy(root, source)
+                disk.write_bytes(b"user")
+                self.assertEqual(
+                    workspace.system_copy(root, source).read_bytes(), b"user"
+                )
+                self.assertEqual(source.read_bytes(), b"base")
+                self.assertEqual(cp.call_count, 1)
+                disk.chmod(0o644)
+                with self.assertRaises(ValueError):
+                    workspace.system_copy(root, source)
+                disk.unlink()
+                disk.symlink_to(source)
+                with self.assertRaises(ValueError):
+                    workspace.system_copy(root, source)

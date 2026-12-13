@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run once from diskless Alpine as root. The host supplies only read-only
 # block devices. /dev/vdb holds a signed repository or a host-verified
-# AbiWord installation. /dev/vdc carries the trusted bootstrap files.
+# application installation. /dev/vdc carries the trusted bootstrap files.
 set -eu
 
 # Only the fixed bootstrap can supply an ID. The guest application and
@@ -17,9 +17,8 @@ if [ -f /tmp/profile ]; then
     esac
 fi
 if [ -f /tmp/restore.sh ]; then
-    test "$app" = abiword
-    sh /tmp/restore.sh
-    echo 'UC RESTORED ABIWORD'
+    sh /tmp/restore.sh "$app"
+    echo "UC RESTORED $app"
 else
     mkdir /repo
     tar -C /repo -xf /dev/vdb
@@ -58,6 +57,7 @@ if [ -x /tmp/volume ]; then
     # Port 2 belongs only to the privilege-dropping FUSE helper. The
     # gallery user can access /mac only after the Classic Share action.
     test -f /tmp/profile
+    passwd -l root
     adduser -D -s /bin/sh volumeapp
     test "$(id -u volumeapp)" != "$(id -u gallery)"
     for i in 1 2 3 4 5; do

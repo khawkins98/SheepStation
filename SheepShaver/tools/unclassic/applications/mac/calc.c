@@ -220,7 +220,7 @@ static void choose(long cmd)
             else quit=1;
         }
         if (item == 11 && gt_confirm((ConstStringPtr)"\pDiscard this temporary Linux session?",
-            (ConstStringPtr)"\pAll temporary documents, including saved files, will be lost.",
+            (ConstStringPtr)"\pLinux home files will be lost. Shared disk changes may persist.",
             (ConstStringPtr)"\pDiscard", (ConstStringPtr)"\pCancel")) quit=1;
         break;
 #else

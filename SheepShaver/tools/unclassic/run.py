@@ -22,7 +22,7 @@ KERNEL = "fac19d8a244a8bf921081ff993c299220f9eafe2410343cc9c217a745eeeaa43"
 INITRD = "4f060df9643210ddc4e6164758a906b0e28121fac59beb15dda7b7dbadd6eee6"
 
 
-def media(work, app, system, *, folder=False):
+def media(work, app, system, *, folder=False, workspace_disk=None):
     # hfsutils edits an ordinary flat file. Its global .hcwd must be private.
     env = dict(os.environ, HOME=str(work))
     raw = work / "exchange.hfs"
@@ -42,6 +42,8 @@ def media(work, app, system, *, folder=False):
     data = b"LK" + raw.read_bytes()[2:]
     exchange.write_bytes(apm.wrap_hfs_with_driver(
         data, ata_driver.driver_image(), writable=True, name="Gallery"))
+    if workspace_disk is not None:
+        return workspace_disk, exchange
     clone = work / "mac.dsk"
     sp.run(["/bin/cp", "-c", system, clone], check=True)
     return clone, exchange

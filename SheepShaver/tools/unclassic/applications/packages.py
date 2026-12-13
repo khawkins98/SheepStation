@@ -140,14 +140,15 @@ def main():
         actions.add_parser(action).add_argument("names", nargs="+", choices=APPS)
     from mousepad.profiles import PROFILES
 
-    launches = ("open", "shell", "center", "volumes", "library")
+    launches = ("open", "shell", "center", "volumes", "library", "workspace")
     actions.add_parser("prepare").add_argument(
         "names", nargs="+", choices=(*PROFILES, "bash")
     )
-    for action in ("list", "cancel-trial", "cache-abiword", *launches):
+    actions.add_parser("cache").add_argument("names", nargs="+", choices=PROFILES)
+    for action in ("list", "discover", "cancel-trial", "cache-abiword", *launches):
         actions.add_parser(action)
     args = parser.parse_args()
-    if args.action in ("install", "prepare", "cache-abiword", *launches):
+    if args.action in ("install", "prepare", "cache", "cache-abiword", *launches):
         if not args.boot or not args.live or not args.build:
             parser.error("--boot, --live and --build required")
         if args.action in launches and not (args.build and args.system and args.site):
@@ -156,10 +157,19 @@ def main():
     with catalog._locked(
         args.state,
         packages=True,
-        write=args.action not in ("list", "open", "shell"),
+        write=args.action not in ("list", "discover", "open", "shell"),
     ) as root:
         apps, digest = current(root)
-        if args.action in ("prepare", "cancel-trial", "cache-abiword"):
+        if args.action == "discover":
+            import trials
+
+            if digest:
+                for name, entry in trials.discoveries(
+                    trials.approved(root, digest)
+                ).items():
+                    print(name, entry.label, entry.desktop_id)
+            return
+        if args.action in ("prepare", "cache", "cancel-trial", "cache-abiword"):
             if set(apps) != set(APPS):
                 parser.error("install both featured apps first")
             if args.action == "cancel-trial":
@@ -167,8 +177,11 @@ def main():
                 return
             import trials
 
-            if args.action == "cache-abiword":
-                return trials.cache_abiword(args, root, digest, cancel)
+            if args.action in ("cache", "cache-abiword"):
+                names = ["abiword"] if args.action == "cache-abiword" else args.names
+                for name in dict.fromkeys(names):
+                    trials.cache_install(args, root, digest, cancel, name)
+                return
             for name in dict.fromkeys(args.names):
                 trials.prepare(args, root, digest, name, cancel)
             return
@@ -190,12 +203,12 @@ def main():
                 parser.error("install an application first")
             args.repo = [root / (digest + ".tar"), digest]
             args.site[0] = Path(args.site[0])
-            if args.action in ("center", "volumes", "library"):
+            if args.action in ("center", "volumes", "library", "workspace"):
                 args.volumes = args.action == "volumes"
                 from store import Selection
 
                 args.center = Selection(root, apps, digest)
-                if args.action == "library":
+                if args.action in ("library", "workspace"):
                     import trials
 
                     return trials.launch(args, root, digest, cancel)
