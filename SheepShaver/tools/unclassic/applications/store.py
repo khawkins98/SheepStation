@@ -9,7 +9,7 @@ from records import record
 
 
 class Selection:
-    """The host supplies an approved pair. Only a separate two-bit preference is mutable."""
+    """Record future app and trial choices without changing the running session."""
 
     def __init__(self, root, apps, digest):
         if set(apps) != {"firefox", "galculator"}:

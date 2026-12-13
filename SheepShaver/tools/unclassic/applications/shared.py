@@ -1,4 +1,4 @@
-"""Three fixed applications on one disposable offline Alpine guest."""
+"""Run a fixed set of application channels on one disposable offline Alpine guest."""
 
 import argparse
 import fcntl
@@ -389,8 +389,8 @@ def shared(work, cmd, listeners, cancel, args, rec):
             return 130
         if "N" in listeners:
             notes = notebook.Session(ports["N"], rec, args.state / "archive", menu)
-        # Software Center controls only the private host preference.
-        # It never gets a virtio port or participates in HELLO identity.
+        # Software Center handles next-boot preferences and optional trial
+        # requests on the host. Keep it outside the Linux port and HELLO loop.
         center = getattr(args, "center", None)
         if center:
             service = stack.enter_context(socket.socket(socket.AF_UNIX))

@@ -205,8 +205,9 @@ func run() error {
 		if err != nil || exe != editor {
 			return errors.New("unexpected application executable")
 		}
-		// The helper alone opens the named port. The editor inherits
-		// neither the host command channel nor a writable serial console.
+		// Open after launch so the app cannot inherit this descriptor.
+		// Both processes run as gallery, so the app can still open the
+		// device itself. The host must treat its frames as untrusted.
 		port, err := os.OpenFile("/run/uc-frames", os.O_RDWR, 0)
 		if err != nil {
 			return err

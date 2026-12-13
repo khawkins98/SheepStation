@@ -2,10 +2,55 @@
 
 Unclassic is a local Reverse Classic experiment. An application running inside Mac OS 9 presents interactive windows backed by a second, diskless ARM64 Linux VM. Both VMs run on the same Apple silicon Mac. All software in the classic guest shares access to the experimental bridge. Use disposable media and no secrets.
 
+## How a session fits together
+
+In shared sessions and isolated trials, the Mac application owns its
+Toolbox window and menus. The host chooses which channels exist before
+boot. Each Linux graphics worker captures its own Sway output. The Mac
+draws the received pixels in the window and acknowledges each complete
+revision before the next one.
+
+```text
+Mac OS 9 apps <-> SheepStation bridge <-> private Unix sockets
+                                                  |
+                                        host supervisor
+                                        /             \
+                             S: host preferences     virtio serial
+                                                         |
+                                              offline Linux workers
+```
+
+The letters below name socket endpoints within one session. They are
+separate from the [bridge operations](#design-and-trust-boundary) and
+the trial request bytes. A slot identifies a service. Any Classic code
+can use a provisioned slot.
+
+| Slot | Owner and lifetime | Authority and storage |
+| --- | --- | --- |
+| W | Firefox manager, new generation per launch | Focus gates input. The browser profile lives in guest RAM. |
+| C | Galculator manager, new generation per launch | Focus gates input. Calculator state is temporary. |
+| N | Notes service in the three-app demo, one connection with logical reconnect | Only the active tag edits. The host checkpoints drafts and notes in plaintext. |
+| T | Unprivileged shell, one attachment per boot | Temporary home. The host relays terminal bytes without logging commands. |
+| D | Volume Sharing and Linux FUSE, one attachment in volumes mode | The Classic File Manager serves the selected disposable volume to all Linux apps until sharing stops. |
+| S | Software Center, one request per connection to the host | The host persists the featured selection and optional pending trial against an approved archive. No Linux port. |
+
+**Shared session.** In [applications](../../SheepShaver/tools/unclassic/applications/),
+`packages.py` selects the mode. `shared.py` creates the sockets and checks
+that each Linux worker reports a distinct user and process on the same
+boot. The separate Notes demo enters `shared.py` directly. Software Center
+changes future launches through `store.py`. It cannot add a port to a
+running session.
+
+**Isolated trial.** On a library launch, `trials.py` consumes a pending
+choice before boot. It routes the session to `mousepad/launch.py` instead
+of `shared.py`. One trial reuses the Mac W socket with its own input rules
+and Linux frame port. Firefox and the shared services are absent. A trial
+cannot access the volume selected in a separate sharing session.
+
 ## Install Linux apps into Finder
 
-The opt-in package launcher supports Firefox and Galculator on Apple silicon.
-It uses Alpine's `apk`. Only these two package IDs have reviewed launchers.
+The opt-in package launcher uses Alpine's `apk` to manage Firefox and
+Galculator in shared sessions on Apple silicon.
 Keep the build, library and signed downloads in private storage outside git.
 Use the prerequisites below, plus Pillow for Classic icons. Supply the Alpine
 boot files, ISO, installed Mac system and Retro68 toolchain described below.
@@ -169,6 +214,29 @@ files to RAM without running `apk add`. Homes and user changes are discarded.
 Only AbiWord 3.0.8-r0 with the tested package set has this path. Rebuild a
 damaged installation with `linux_apps cache-abiword`. Never alter host
 inputs during a session.
+
+## Adding a trial profile
+
+Keep a package browse-only until the host can verify its executable and
+the worker can attribute every mapped view, including dialogs, to the
+approved process. Within `applications/`, check these boundaries together.
+
+1. Choose a fixed package and executable in `mousepad/profiles.py`.
+   Match the package owner, binary path and extra dependencies in
+   `trials.py` and `mousepad/start.sh`. A desktop entry supplies display
+   metadata. Never execute its command line.
+2. Keep the action IDs in `library_index.py` and `mac/store_library.h`
+   aligned. `mac/store.c` maps actions 3–7 to request bytes A–E. Only
+   A–D currently have launch profiles. E is reserved for LibreOffice
+   Writer. A sixth trial would collide with F (cancel), followed by G
+   (status). Version the Mac client, the [bridge](../../SheepShaver/src/include/unclassic_bridge.h)
+   and the host handlers in `store.py` and `trials.py` before growing this
+   range. Preserve old IDs because a queued request survives boot.
+3. Check `test_trials.py`, `test_library_index.py` and the Classic
+   `mac/test_store_library.c` fixtures. Rebuild both worker variants
+   using the `--library` build command above. Verify
+   launch, focus changes, keyboard and menu actions, dialogs and quit
+   on `newworld-native-product-v0228` before claiming support.
 
 ## Share a Mac OS 9 volume with Linux
 
@@ -381,6 +449,9 @@ The original drawing, terminal and monochrome demos each get one guest executabl
 
 ## Next architectural decisions
 
+- Consolidate the reviewed trial IDs, executable pins, dependencies and menu capabilities into one manifest. Generate the fixed tables or test their exact agreement.
+- Replace the hash-checked `mousepad/editor.patch` overlay on `calc.c`, `damage.go` and `keyboard.go` with directly compiled shared components. Keep focus checks, allowed keys and menus explicit per client so a trial keyboard change cannot widen browser input.
+- Separate a validated, immutable session plan (identities, channels and lifetimes) from provider startup. Today `packages.py`, `trials.py` and `shared.py` pass mutable launcher arguments. Keep Alpine package resolution and Sway-specific checks inside the Linux implementation.
 - Keep application identity, window lifetime, focus and menus separate from the VM provider. The drawing demo and Notes each have two windows in one Mac process. The shared launcher gives each application its own process. A future adapter needs explicit generation IDs, popup ownership, modal state and cancelable close.
 - Treat global menus as a capability. KDE AppMenu, a custom export and Windows accessibility actions require different validation. Leave unsupported controls in the client. Never dispatch a privileged action by matching a translated label.
 - For a Windows experiment use a dedicated user session, per-window capture and an explicit focus check before input. Stop at secure desktops and protected content. VM provisioning and licensing remain separate decisions.
