@@ -338,8 +338,20 @@ names, backslashes, colons, aliases and forks over 2 GiB minus one byte are
 unsupported. Application files are protected against writes. No permission
 changes, new folders, deletion or general rename. Sync requests use
 Classic FlushVol on the selected volume. This does not guarantee durable
-storage through host power loss. Applications that
-save by replacing a file may fail. Open handles refer to paths. Never edit,
+storage through host power loss.
+
+For Gnumeric and AbiWord choose **Save As** and a **new filename**
+each time. The libgsf save path supports one temporary file matching
+`.gsf-save-XXXXXX` (six ASCII letters or digits), up to 1 MiB, in Linux
+RAM. No hidden name reaches the Mac. After close, the helper can publish
+to a new name in the same directory. The Mac creates the file exclusively,
+holds the same data fork across writes, closes it and flushes the volume.
+This is non-atomic. An interruption can leave a partial new file.
+Overwriting via rename and syncing the temporary RAM file are unsupported.
+Other applications may use incompatible save strategies.
+
+Mousepad can edit an existing text file in place. Direct writes use paths
+and are independent of the new-file save mechanism. Never edit,
 rename or replace a file concurrently across the two systems. A failed
 write or timeout can leave partial changes or an uncertain result. Verify
 the contents before retrying. There is no automatic conversion of encodings
@@ -538,7 +550,7 @@ The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer
 
 The original drawing, terminal and monochrome demos each get one guest executable, a distinct Linux boot and a separate protocol. Never feed an interactive shell into the graphics decoder. The scene experiment runs a custom Go application as Linux init. It owns the image, revision, undo and invert state, and a small list of named actions. Mac OS 9 owns native windows, menu tracking, keyboard shortcuts and selection. A bounded parser rejects unknown action IDs, invalid label characters, duplicate actions and inconsistent revisions before replacing a backing image. Linux and Mac both retain one drawing per window. While a frame is in flight, further edits wait for completion or are ignored. The raw protocol prioritizes inspectability over streaming performance.
 
-## Next architectural decisions
+## Architecture and next decisions
 
 The shared frame client compiles directly for each Mac target. The two
 editor workers compile the same Go capture and keyboard sources as the
