@@ -1824,6 +1824,251 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				        (unsigned long long)(s_sl_blocks - sl_blocks_before),
 				        (unsigned long long)(s_sl_mem_loops - sl_mem_before));
 			}
+
+			/* (d) Speedometer-shape diamond + DR=1 XLATE + ctr_cold_flush fault parity:
+			 * lhau r5,2(r3); lhau r6,2(r4); cmpw cr0,r5,r6; ble cr0,+16;
+			 * addi r7,r5,0; sthu r6,0(r3); sthu r7,0(r4); bdnz -28.
+			 * Tests: both fast-skip & swap arms across P -> P2 page crossing,
+			 * ctr_cold flush on RO sthu fault, and NS_JIT_SELF_LOOP_DIAMOND=0 parity. */
+			{
+				const int saved_sl2 = s_jit_self_loop_persist;
+				const int saved_dia = s_jit_self_loop_diamond;
+				const int saved_cf2 = s_xl_cold_flush;
+				const uint64_t dia_b0 = s_sl_diamond_blocks;
+				const uint64_t ctr_c0 = s_sl_ctr_cold_flush_blocks;
+				const uint32_t sl_diamond[] = {
+					D(43, 5, 3, 2),                                         /* lhau r5, 2(r3) */
+					D(43, 6, 4, 2),                                         /* lhau r6, 2(r4) */
+					(31u << 26) | (0u << 23) | (5u << 16) | (6u << 11),     /* cmpw cr0, r5, r6 */
+					(16u << 26) | (4u << 21) | (1u << 16) | 16u,            /* ble cr0, +16 -> bdnz */
+					D(14, 7, 5, 0),                                         /* addi r7, r5, 0 */
+					D(45, 6, 3, 0),                                         /* sthu r6, 0(r3) */
+					D(45, 7, 4, 0),                                         /* sthu r7, 0(r4) */
+					(16u << 26) | (16u << 21) | 0xFFE4u,                    /* bdnz -28 */
+				};
+				auto run_diamond_xlate = [&](const uint32_t *insns, unsigned n_insns,
+				                             uint32_t r3_i, uint32_t r4_i, uint32_t ctr_i,
+				                             bool ro_mode, int sl_on,
+				                             uint32_t regs_out[PPCR_MSR / 4 + 1],
+				                             uint8_t f_out[4096], uint8_t f2_out[4096],
+				                             uint64_t &slow_delta) -> bool {
+					s_jit_self_loop_persist = sl_on;
+					s_jit_self_loop_diamond = sl_on;
+					s_xl_cold_flush = 1;
+					seed_mem();
+					/* Put alternating sorted/unsorted big-endian s16 pairs straddling P -> P2. */
+					static const int16_t pairs_a[8] = { 10, 50, 20, -3, 100, 15, 7, 99 };
+					static const int16_t pairs_b[8] = { 20, 12, 20, -9,  80, 15, 8, 11 };
+					for (int k = 0; k < 8; ++k) {
+						const uint32_t ea_a = (uint32_t)(r3_i + 2 + k * 2);
+						const uint32_t ea_b = (uint32_t)(r4_i + 2 + k * 2);
+						auto wr16 = [&](uint32_t ea, int16_t v) {
+							uint8_t *dst = ((ea & 0xfffff000u) == P) ? (host_of + F + (ea & 0xfffu))
+							                                          : (host_of + F2 + (ea & 0xfffu));
+							uint16_t u = (uint16_t)v;
+							dst[0] = (uint8_t)(u >> 8);
+							dst[1] = (uint8_t)(u & 0xffu);
+						};
+						wr16(ea_a, pairs_a[k]);
+						wr16(ea_b, pairs_b[k]);
+					}
+					s_xlfh_fx_page[0] = P;  s_xlfh_fx_frame[0] = host_of + F;
+					s_xlfh_fx_page[1] = P2; s_xlfh_fx_frame[1] = host_of + F2;
+					s_xlfh_fx_readonly = ro_mode;
+					s_xlfh_fx_fault_ea = 0;
+					s_xlfh_fx_msr = &raw[PPCR_MSR / 4];
+					tlb_clear();
+					fill_entry(P, MSR_BASE, F, false);
+					if (!ro_mode) fill_entry(P, MSR_BASE, F, true);
+					for (unsigned k = 0; k < n_insns; ++k) put(CODE + k * 4u, insns[k]);
+					put(CODE + n_insns * 4u, 0x00000000u);
+					ppc_jit_aarch64_flush();
+					memset(raw, 0, PPCR_MSR + 4);
+					raw[PPCR_GPR(3) / 4] = r3_i;
+					raw[PPCR_GPR(4) / 4] = r4_i;
+					raw[PPCR_CTR / 4] = ctr_i;
+					raw[PPCR_PC / 4] = CODE;
+					raw[PPCR_MSR / 4] = MSR_BASE;
+					ns_xlate_armed = 1;
+					ppc_jit_block blk_cache[16] = {};
+					uint64_t m0, fi0, sl0, m1, fi1, sl1;
+					counts(m0, fi0, sl0);
+					for (int step = 0; step < 256; ++step) {
+						const uint32_t cur = raw[PPCR_PC / 4];
+						if (cur < CODE || cur >= CODE + n_insns * 4u)
+							break;
+						const uint32_t bidx = (cur - CODE) / 4u;
+						if (!blk_cache[bidx].code) {
+							ppc_jit_aarch64_xlate_prepare(cur, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+							bool cok = ppc_jit_aarch64_compile(cur, ram, size, &blk_cache[bidx]) && blk_cache[bidx].code;
+							ppc_jit_aarch64_xlate_done(cur, (CODE & 0xfffff000u) | 1u);
+							if (!cok) return false;
+						}
+						ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk_cache[bidx].code, regs);
+					}
+					counts(m1, fi1, sl1);
+					slow_delta = sl1 - sl0;
+					memcpy(regs_out, raw, PPCR_MSR + 4);
+					memcpy(f_out, host_of + F, 4096);
+					memcpy(f2_out, host_of + F2, 4096);
+					s_xlfh_fx_readonly = false;
+					return true;
+				};
+				static uint8_t df_off[4096], df2_off[4096], df_on[4096], df2_on[4096];
+				uint32_t dr_off[PPCR_MSR / 4 + 1], dr_on[PPCR_MSR / 4 + 1];
+				uint64_t dsl_off = 0, dsl_on = 0;
+				/* 1) RW cross-page P+0xff6..P2+0x006 (8 iterations crossing page boundary). */
+				const bool d1_ok =
+				    run_diamond_xlate(sl_diamond, 8, P + 0xff4u, P + 0xfd4u, 8u, false, 0, dr_off, df_off, df2_off, dsl_off) &&
+				    run_diamond_xlate(sl_diamond, 8, P + 0xff4u, P + 0xfd4u, 8u, false, 1, dr_on,  df_on,  df2_on,  dsl_on) &&
+				    memcmp(dr_on, dr_off, sizeof dr_on) == 0 &&
+				    memcmp(df_on, df_off, 4096) == 0 &&
+				    memcmp(df2_on, df2_off, 4096) == 0 &&
+				    dr_on[PPCR_CTR / 4] == 0u && dsl_on == 0u;
+				/* 2) RO fault with ctr_cold_flush: iter 0 skips (10<=20), iter 1 swaps (50>12) ->
+				 * sthu cold_miss -> slow_exit (dsl==1) must flush CTR matching =0 arm. */
+				uint32_t d2r_off[PPCR_MSR / 4 + 1], d2r_on[PPCR_MSR / 4 + 1];
+				uint64_t d2sl_off = 0, d2sl_on = 0;
+				const bool d2_ok =
+				    run_diamond_xlate(sl_diamond, 8, P + 0x100u, P + 0x200u, 8u, true, 0, d2r_off, df_off, df2_off, d2sl_off) &&
+				    run_diamond_xlate(sl_diamond, 8, P + 0x100u, P + 0x200u, 8u, true, 1, d2r_on,  df_on,  df2_on,  d2sl_on) &&
+				    memcmp(d2r_on, d2r_off, sizeof d2r_on) == 0 &&
+				    memcmp(df_on, df_off, 4096) == 0 &&
+				    d2sl_on == 1u;
+				const bool d_cnt_ok = (s_sl_diamond_blocks > dia_b0) &&
+				                      (s_sl_ctr_cold_flush_blocks > ctr_c0);
+				s_jit_self_loop_persist = saved_sl2;
+				s_jit_self_loop_diamond = saved_dia;
+				s_xl_cold_flush = saved_cf2;
+				if (!d1_ok || !d2_ok || !d_cnt_ok) {
+					mh_ok = false;
+					int d2_diff_idx = -1;
+					for (int ri = 0; ri <= (int)(PPCR_MSR / 4); ++ri) {
+						if (d2r_on[ri] != d2r_off[ri]) { d2_diff_idx = ri; break; }
+					}
+					fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=self-loop/diamond-and-ctr-cold "
+					        "d1=%d d2=%d cnt=%d d2ctr=%u/%u d2sl=%llu/%llu d2diff=%d(%x/%x) d2f=%d\n",
+					        d1_ok ? 1 : 0, d2_ok ? 1 : 0, d_cnt_ok ? 1 : 0,
+					        d2r_on[PPCR_CTR / 4], d2r_off[PPCR_CTR / 4],
+					        (unsigned long long)d2sl_on, (unsigned long long)d2sl_off,
+					        d2_diff_idx, d2_diff_idx >= 0 ? d2r_on[d2_diff_idx] : 0u,
+					        d2_diff_idx >= 0 ? d2r_off[d2_diff_idx] : 0u,
+					        memcmp(df_on, df_off, 4096) == 0 ? 1 : 0);
+				} else {
+					fprintf(stderr, "[JIT-XLFH-SELFTEST] case=self-loop/diamond-and-ctr-cold PASS "
+					        "dia=%llu ctr_cold=%llu\n",
+					        (unsigned long long)(s_sl_diamond_blocks - dia_b0),
+					        (unsigned long long)(s_sl_ctr_cold_flush_blocks - ctr_c0));
+				}
+			}
+
+			/* (e) Non-deferred inline emit_xlate_fast_hit() slow-exit CTR flush regression test:
+			 * 12 x stvx (vec_fast=0, force_far=1) + 40 x addi r6,r6,1 + addi r4,r4,0x200 + stw + bdnz.
+			 * 48 cold tails + hot padding land ~28.3K before stw, forcing defer_cold=false on stw while
+			 * keeping inline stw below 28672 so SelfLoopPlan completes to bdnz (ctr_cold_flush=1).
+			 * On iter 0 r4=P+0xe00 succeeds and bdnz updates CTR 4->3 only in W28; on iter 1
+			 * r4=P2 misses TLB to s_xlfh_fx_fault_ea and takes inline slow exit -> flushes CTR=3. */
+			{
+				const int saved_sl3 = s_jit_self_loop_persist;
+				const int saved_cf3 = s_xl_cold_flush;
+				const int saved_vf3 = s_xl_vec_fast;
+				const int saved_far3 = s_xl_ool_legacy_force_far;
+				const uint64_t ref_before = s_xl_hot_cold_refused;
+				const uint64_t ctr_before = s_sl_ctr_cold_flush_blocks;
+				uint32_t sl_inline[41];
+				for (int k = 0; k < 12; ++k)
+					sl_inline[k] = (31u << 26) | (0u << 21) | (0u << 16) | (3u << 11) | (231u << 1); /* stvx v0, 0, r3 */
+				sl_inline[12] = D(36, 5, 3, 0);                       /* stw r5, 0(r3) */
+				for (int k = 13; k < 38; ++k)
+					sl_inline[k] = D(14, 6, 6, 1);                       /* addi r6, r6, 1 */
+				sl_inline[38] = D(14, 4, 4, 0x200);                   /* addi r4, r4, 0x200 */
+				sl_inline[39] = D(36, 5, 4, 0);                       /* stw r5, 0(r4) */
+				sl_inline[40] = (16u << 26) | (16u << 21) | ((uint32_t)(-40 * 4) & 0xFFFCu); /* bdnz -160 */
+				auto run_inline_ctr = [&](int sl_on, uint32_t regs_out[PPCR_MSR / 4 + 1],
+				                          uint64_t &slow_delta) -> bool {
+					s_jit_self_loop_persist = sl_on;
+					s_xl_cold_flush = 1;
+					s_xl_vec_fast = 0;
+					s_xl_ool_legacy_force_far = 1;
+					seed_mem();
+					s_xlfh_fx_page[0] = P;  s_xlfh_fx_frame[0] = host_of + F;
+					s_xlfh_fx_page[1] = P2; s_xlfh_fx_frame[1] = host_of + F2;
+					s_xlfh_fx_readonly = false;
+					s_xlfh_fx_fault_ea = P2;
+					s_xlfh_fx_msr = &raw[PPCR_MSR / 4];
+					tlb_clear();
+					fill_entry(P, MSR_BASE, F, true);
+					for (unsigned k = 0; k < 41u; ++k) put(CODE + k * 4u, sl_inline[k]);
+					put(CODE + 41u * 4u, 0x00000000u);
+					ppc_jit_aarch64_flush();
+					memset(raw, 0, PPCR_MSR + 4);
+					raw[PPCR_GPR(3) / 4] = P + 0x100u;
+					raw[PPCR_GPR(4) / 4] = P + 0xc00u;
+					raw[PPCR_GPR(5) / 4] = 0xCAFEBABEu;
+					raw[PPCR_CTR / 4] = 4u;
+					raw[PPCR_PC / 4] = CODE;
+					raw[PPCR_MSR / 4] = MSR_BASE;
+					ns_xlate_armed = 1;
+					ppc_jit_block blk_cache[64] = {};
+					uint64_t m0, fi0, sl0, m1, fi1, sl1;
+					counts(m0, fi0, sl0);
+					for (int step = 0; step < 128; ++step) {
+						const uint32_t cur = raw[PPCR_PC / 4];
+						if (cur < CODE || cur >= CODE + 41u * 4u)
+							break;
+						const uint32_t bidx = (cur - CODE) / 4u;
+						if (!blk_cache[bidx].code) {
+							ppc_jit_aarch64_xlate_prepare(cur, (CODE & 0xfffff000u) | 1u, host_of + (CODE & 0xfffff000u));
+							bool cok = ppc_jit_aarch64_compile(cur, ram, size, &blk_cache[bidx]) && blk_cache[bidx].code;
+							ppc_jit_aarch64_xlate_done(cur, (CODE & 0xfffff000u) | 1u);
+							if (!cok) {
+								s_xlfh_fx_fault_ea = 0;
+								return false;
+							}
+						}
+						uint64_t sm0, sfi0, ssl0, sm1, sfi1, ssl1;
+						counts(sm0, sfi0, ssl0);
+						ppc_jit_invoke((ppc_jit_entry_fn)(void *)blk_cache[bidx].code, regs);
+						counts(sm1, sfi1, ssl1);
+						if (ssl1 > ssl0)
+							break;
+					}
+					counts(m1, fi1, sl1);
+					slow_delta = sl1 - sl0;
+					memcpy(regs_out, raw, PPCR_MSR + 4);
+					s_xlfh_fx_fault_ea = 0;
+					return true;
+				};
+				uint32_t ir_off[PPCR_MSR / 4 + 1], ir_on[PPCR_MSR / 4 + 1];
+				uint64_t isl_off = 0, isl_on = 0;
+				const bool e_run_ok = run_inline_ctr(0, ir_off, isl_off) &&
+				                      run_inline_ctr(1, ir_on, isl_on);
+				const bool e_ok = e_run_ok &&
+				                  memcmp(ir_on, ir_off, sizeof ir_on) == 0 &&
+				                  ir_on[PPCR_CTR / 4] == 3u &&
+				                  isl_on == 1u &&
+				                  s_xl_hot_cold_refused > ref_before &&
+				                  s_sl_ctr_cold_flush_blocks > ctr_before;
+				s_jit_self_loop_persist = saved_sl3;
+				s_xl_cold_flush = saved_cf3;
+				s_xl_vec_fast = saved_vf3;
+				s_xl_ool_legacy_force_far = saved_far3;
+				if (!e_ok) {
+					mh_ok = false;
+					fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=self-loop/inline-slow-ctr-flush "
+					        "run=%d ctr=%u/%u sl=%llu/%llu ref=%llu ctr_blk=%llu\n",
+					        e_run_ok ? 1 : 0, ir_on[PPCR_CTR / 4], ir_off[PPCR_CTR / 4],
+					        (unsigned long long)isl_on, (unsigned long long)isl_off,
+					        (unsigned long long)(s_xl_hot_cold_refused - ref_before),
+					        (unsigned long long)(s_sl_ctr_cold_flush_blocks - ctr_before));
+				} else {
+					fprintf(stderr, "[JIT-XLFH-SELFTEST] case=self-loop/inline-slow-ctr-flush PASS "
+					        "ctr=%u ref=%llu ctr_cold=%llu\n",
+					        ir_on[PPCR_CTR / 4],
+					        (unsigned long long)(s_xl_hot_cold_refused - ref_before),
+					        (unsigned long long)(s_sl_ctr_cold_flush_blocks - ctr_before));
+				}
+			}
 		}
 
 		s_xl_seq_coalesce = saved_seq;

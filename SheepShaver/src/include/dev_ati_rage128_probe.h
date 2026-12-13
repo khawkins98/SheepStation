@@ -2240,6 +2240,8 @@ struct AtiRage128TwoDReject {
 class DeviceStateWriter;
 class DeviceStateReader;
 
+struct Pm4GartLaunchCache;
+
 struct AtiRage128ProbeDevice {
 	uint32_t base;
 	bool initialized;
@@ -2920,6 +2922,11 @@ struct AtiRage128ProbeDevice {
 	uint64_t pm4_present_capture_armed_second;
 	uint64_t pm4_present_capture_armed_target_generation;
 	AtiRage128PresentationCapture pm4_present_capture;
+	uint32_t pm4_present_poll_skip;
+	uint32_t pm4_present_poll_stride;
+	uint32_t pm4_present_same_second_streak;
+	uint64_t pm4_present_last_target_generation;
+	Pm4GartLaunchCache *active_gart_cache;
 	uint64_t pm4_2d_hostdata_accepted;
 	uint64_t pm4_2d_hostdata_rejected;
 	uint64_t pm4_2d_hostdata_reject_sink;

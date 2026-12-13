@@ -100,6 +100,8 @@ EXEMPT = {
     "emit_canonical_scalar_terminator:ppc_jit_canonical_scalar_realm": "ra_fp_reset() runs before the call",
     "emit_canonical_scalar_terminator:ns_m18_2337_history_fatal": "fatal arm; " + NO_RETURN,
     "emit_canonical_scalar_terminator:ppc_jit_canonical_scalar_fatal": NO_RETURN,
+    "compile_one:s_mftb_tramp": "case 371 calls ra_vec_flush_and_invalidate_all() immediately before BL/BLR s_mftb_tramp",
+    "emit_mftb_tramp:pk_guest_tb": "shared stub invoked only by case 371 after ra_vec_flush_and_invalidate_all()",
 }
 
 # Expected number of BLR sites per key. Pinning the count means a second call
@@ -260,6 +262,36 @@ class JitBlrFpCacheTest(unittest.TestCase):
     def test_block_start_reset_follows_the_prologue_hooks(self):
         prologue = self.text.index("&ppc_sacrifice_vm_decision_hit")
         self.assertGreater(self.text.index("\tra_fp_reset();\n", prologue), prologue)
+
+    def test_mftb_tramp_flushes_and_evicts_fp_vec_cache(self):
+        flush_fn = self.text.split("static void ra_vec_flush_and_invalidate_all(void) {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("ra_fp_flush_all();", flush_fn)
+        self.assertIn("ra_vec_evict(i);", flush_fn)
+        for key, body, call in self.sites:
+            if key == "compile_one:s_mftb_tramp":
+                case_start = body.rfind("case 371:", 0, call)
+                self.assertGreater(case_start, 0)
+                case_block = body[case_start:body.index("case 119:", case_start)]
+                flush_pos = case_block.index("ra_vec_flush_and_invalidate_all();")
+                bl_pos = case_block.index("emit32(0x94000000u")
+                blr_pos = case_block.index("a64_blr(16);")
+                self.assertLess(flush_pos, bl_pos)
+                self.assertLess(bl_pos, blr_pos)
+                for idx, line in enumerate(self.text.splitlines(), 1):
+                    code = code_part(line)
+                    if "s_mftb_tramp" not in code:
+                        continue
+                    stripped = code.strip()
+                    if stripped in (
+                        "static uint32_t *s_mftb_tramp = NULL;",
+                        "s_mftb_tramp = NULL;",
+                        "s_mftb_tramp = stub;",
+                        "check(s_mftb_tramp, false);",
+                    ):
+                        continue
+                    self.assertIn(stripped, case_block, f"unexpected s_mftb_tramp site at line {idx}: {stripped}")
+                return
+        self.fail("compile_one:s_mftb_tramp site not found")
 
 
 if __name__ == "__main__":
