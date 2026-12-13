@@ -332,8 +332,12 @@ func TestReclaimOnlyReleasedFailedWrites(t *testing.T) {
 				t.Fatal(e)
 			}
 		}
-		if _, e := s.operation(25, id, nil, creator); e != 0 {
-			t.Fatal(e)
+		want := 0
+		if failed {
+			want = ioError
+		}
+		if _, e := s.operation(25, id, nil, creator); e != want || !s.saves[id].closed {
+			t.Fatalf("FLUSH after failed=%v: errno %d, closed %v", failed, e, s.saves[id].closed)
 		}
 		if _, e := s.lookup("", []byte(replacement+"\x00"), true, creator); e != noSpace {
 			t.Fatal("FLUSH may precede the final RELEASE", e)
@@ -395,7 +399,8 @@ func TestKernelScratchRelease(t *testing.T) {
 	check(write, tooLarge)
 	flush := packet(25, id, make([]byte, 24))
 	le.PutUint32(flush[24:], creator)
-	check(flush, 0)
+	check(flush, ioError)
+	check(flush, ioError) // A second close must not mask the failed write.
 	if s.saves[id].released {
 		t.Fatal("FLUSH retired the final handle")
 	}

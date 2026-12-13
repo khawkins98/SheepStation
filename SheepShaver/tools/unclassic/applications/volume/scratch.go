@@ -122,7 +122,12 @@ func (f *scratch) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte,
 		f.release()
 		return nil, 0
 	case 25: // FLUSH
+		// close(2) can report this error before the final RELEASE.
+		// Still close the write side, even if the caller ignores EIO.
 		f.closed = true
+		if f.failed {
+			return nil, ioError
+		}
 		return nil, 0
 	case 15, 16: // READ, WRITE
 		if len(b) < 40 {

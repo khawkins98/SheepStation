@@ -117,10 +117,24 @@ func (q request) decode(b []byte) (result, int) {
 		if r.kind != file || len(r.data) > int(q.length) {
 			return result{}, ioError
 		}
-	default:
-		if len(r.data) != 0 || (q.op != 'S' && r.kind != file) || (q.path == "" && r.kind != directory) {
+	case 'S':
+		if len(r.data) != 0 || (q.path == "" && r.kind != directory) {
 			return result{}, ioError
 		}
+	case 'C', 'Z', 'N':
+		// Classic creates an empty data fork or sets EOF to zero.
+		if q.path == "" || r.kind != file || r.size != 0 || len(r.data) != 0 {
+			return result{}, ioError
+		}
+	case 'W':
+		// The Mac returns post-write EOF, not a byte count. An interior
+		// overwrite leaves a longer fork intact. Never acknowledge a
+		// write whose last byte falls outside the reported fork.
+		if q.path == "" || r.kind != file || len(r.data) != 0 || uint64(r.size) < uint64(q.offset)+uint64(q.length) {
+			return result{}, ioError
+		}
+	default:
+		return result{}, ioError
 	}
 	return r, 0
 }

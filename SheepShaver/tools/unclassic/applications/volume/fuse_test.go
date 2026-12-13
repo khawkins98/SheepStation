@@ -305,3 +305,48 @@ func TestSync(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestMutationReplies(t *testing.T) {
+	for _, op := range []byte{'C', 'Z', 'N', 'W'} {
+		q := request{op: op, path: "Doc"}
+		for _, bad := range [][]byte{
+			{0, directory, 0, 0, 0, 0, 0, 0},
+			{0, file, 0, 1, 0, 0, 0, 0, 'x'},
+		} {
+			if _, e := q.decode(bad); e != ioError {
+				t.Fatalf("%c accepted malformed success %x", op, bad)
+			}
+		}
+		if op != 'W' {
+			if _, e := q.decode([]byte{0, file, 0, 0, 0, 0, 0, 0}); e != 0 {
+				t.Fatalf("%c rejected empty file", op)
+			}
+			if _, e := q.decode([]byte{0, file, 0, 0, 0, 0, 0, 1}); e != ioError {
+				t.Fatalf("%c accepted nonempty file", op)
+			}
+		}
+	}
+	// A wrapped sum could otherwise match a short reported data fork.
+	q := request{op: 'W', path: "Doc", offset: ^uint32(0), length: 1}
+	if _, e := q.decode([]byte{0, file, 0, 0, 0, 0, 0, 0}); e != ioError {
+		t.Fatal("accepted wrapped write end")
+	}
+}
+
+func TestWriteAcknowledgement(t *testing.T) {
+	// Write three bytes at offset four. The reported size can exceed
+	// seven when replacing existing bytes, but cannot be smaller.
+	for _, size := range []byte{6, 7, 8} {
+		s := newServer(func(q request) (result, int) {
+			return q.decode([]byte{0, file, 0, 0, 0, 0, 0, size})
+		})
+		reply := s.dispatch(packet(16, s.intern("Doc"), ioPayload(4, []byte("abc"))))
+		if size < 7 {
+			if len(reply) != 16 || int32(le.Uint32(reply[4:])) != -ioError {
+				t.Fatalf("short write acknowledged by FUSE: %x", reply)
+			}
+		} else if len(reply) != 24 || le.Uint32(reply[4:]) != 0 || le.Uint32(reply[16:]) != 3 {
+			t.Fatalf("valid write rejected at size %d: %x", size, reply)
+		}
+	}
+}
