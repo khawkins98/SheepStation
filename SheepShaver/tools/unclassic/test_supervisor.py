@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import calculator
+import wayland_bridge
 import run
 
 
@@ -107,7 +107,7 @@ class SupervisorTest(unittest.TestCase):
             self.assertIsNone(self.mac.poll())
 
     def test_delta(self):
-        frames = calculator.FrameStream()
+        frames = wayland_bridge.FrameStream()
         self.assertIsNone(frames.apply(b"UD 1 -"))
         full = b"UW 1 " + b"00" * 24576
         frames.apply(full)
@@ -125,9 +125,9 @@ class SupervisorTest(unittest.TestCase):
     def test_key_boundary(self):
         for bad in (b"UW KEY esc 0", b"UW CLICK 512 0", b"UW CLICK 0 384",
                     b"UW GET 0 0\r", b"UW KEY 11 0", b"UW KEY enter 0\n"):
-            self.assertFalse(calculator.allowed(bad))
-        for key in (*calculator.KEYS, b"0", b"9"):
-            self.assertTrue(calculator.allowed(b"UW KEY " + key + b" 0"))
+            self.assertFalse(wayland_bridge.allowed(bad))
+        for key in (*wayland_bridge.KEYS, b"0", b"9"):
+            self.assertTrue(wayland_bridge.allowed(b"UW KEY " + key + b" 0"))
 
     def test_bootstrap(self):
         # A progress bar may contain '# ' before login. It must not be enough.
@@ -135,13 +135,21 @@ class SupervisorTest(unittest.TestCase):
         self.output.sendall(b"## # localhost login: ")
         replies = [b"localhost:~# ", b"\nUW READY\n"]
         self.linux.stdin.write.side_effect = lambda _: self.output.sendall(replies.pop(0))
-        calculator.bootstrap(self.linux, self.cancel)
+        wayland_bridge.bootstrap(self.linux, self.cancel)
         self.assertEqual(len(replies), 0)
         self.assertEqual(self.linux.stdin.write.call_args_list[0].args, (b"root\r",))
 
+    def test_disjoint_input(self):
+        for key in (b"forward", b"a", b"pagedown", b"tab"):
+            msg = b"UW KEY " + key + b" 0"
+            self.assertTrue(wayland_bridge.allowed(msg, True))
+            self.assertFalse(wayland_bridge.allowed(msg))
+        for key in (b"multiply", b"ctrl", b"A", b"ab", b"q\n"):
+            self.assertFalse(wayland_bridge.allowed(b"UW KEY " + key + b" 0", True))
+
     def test_missing_media(self):
         with self.assertRaises(FileNotFoundError):
-            calculator.disks(self.work / "missing", self.work)
+            wayland_bridge.disks(self.work / "missing", self.work)
 
 
 if __name__ == "__main__":

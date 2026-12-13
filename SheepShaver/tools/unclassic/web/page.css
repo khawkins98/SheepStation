@@ -1,0 +1,17 @@
+* { box-sizing: border-box }
+body { margin: 0; color: black; background: white; font: bold 15px "DejaVu Sans", sans-serif }
+header { display: flex; justify-content: space-between; align-items: center; padding: 8px 18px; border-bottom: 2px solid }
+header b { font-size: 19px; letter-spacing: -1px }
+nav { display: flex; gap: 18px }
+a { color: black; text-underline-offset: 3px }
+a[aria-current] { text-decoration: none }
+main { padding: 12px 18px }
+.welcome { display: grid; grid-template-columns: 62% 38%; align-items: center }
+h1 { font-size: 34px; line-height: 1.1; letter-spacing: -2px; margin: 8px 0 }
+p { margin: 0 }
+#engine, label { text-transform: uppercase; letter-spacing: 1px; font-size: 13px }
+.button { display: inline-block; margin-top: 16px; background: black; color: white; padding: 8px 14px; border-radius: 6px; text-decoration: none }
+svg { width: 100%; max-height: 155px }
+.type { display: grid; gap: 12px; padding-top: 20px }
+input { font: bold 21px monospace; color: black; background: white; border: 2px solid; padding: 6px 12px }
+output { color: white; background: black; padding: 8px 12px; font: bold 38px "DejaVu Sans Mono", monospace; white-space: pre }

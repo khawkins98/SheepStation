@@ -13,6 +13,8 @@ for unit in frame screen calc; do
     clang -std=c11 "${flags[@]}" "mac/test_$unit.c" "mac/$source.c" -o "$work/$unit"
     "$work/$unit"
 done
+clang -std=c11 "${flags[@]}" mac/test_web.c -o "$work/web"
+"$work/web"
 python3 test_supervisor.py
 (cd alpine && python3 -m unittest test_stage)
 for module in linux waylinux; do

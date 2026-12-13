@@ -1,31 +1,36 @@
-"""Adapter for a single dedicated, offline Wayland calculator session."""
+"""Adapter for a single dedicated, offline Wayland session."""
 from pathlib import Path
 import os
 import re
 import select
 import time
 
-# No text, shell syntax, focus switching, arbitrary keysyms or shell commands
-# cross this channel. Only the dedicated calculator agent sees these records.
+# Only protocol tokens cross the serial channel. The dedicated client
+# determines how those tokens map to Linux input. Never pass raw keysyms.
 KEYS = (b"plus", b"minus", b"multiply", b"divide", b"enter",
         b"clear", b"backspace", b"period")
+WEB_KEYS = (b"space backspace enter escape tab period minus up down left right "
+            b"pageup pagedown back forward reload home").split()
 CLICK = re.compile(rb"UW CLICK ([0-9]{1,3}) ([0-9]{1,3})")
 FRAME = re.compile(rb"UW [1-9][0-9]{0,9} [0-9a-f]{49152}")
 
 
-def allowed(line):
+def allowed(line, browser=False):
     if line == b"UW GET 0 0":
         return True
     if line.startswith(b"UW KEY ") and line.endswith(b" 0"):
         key = line[7:-2]
+        if browser:
+            return key in WEB_KEYS or re.fullmatch(rb"[a-z0-9]", key) is not None
         return key in KEYS or (len(key) == 1 and key.isdigit())
     match = CLICK.fullmatch(line)
     return bool(match and int(match[1]) < 512 and int(match[2]) < 384)
 
 
-def disks(folder, work):
+def disks(folder, work, browser=False):
     result = []
-    for name in ("repo", "helper"):
+    names = ("repo", "helper", "site") if browser else ("repo", "helper")
+    for name in names:
         path = (Path(folder) / (name + ".tar")).resolve(strict=True)
         if not path.is_file() or path.stat().st_size % 512:
             raise ValueError(f"Expected block-aligned tar file {path}")
@@ -36,7 +41,7 @@ def disks(folder, work):
     return result
 
 
-def bootstrap(linux, cancel):
+def bootstrap(linux, cancel, browser=False):
     # The login and command are fixed host inputs to the pinned, RAM-only
     # Alpine live system. No Mac is running until the shell has been replaced.
     steps = [
@@ -61,7 +66,7 @@ def bootstrap(linux, cancel):
             del pending[:-8192]
         if reply:
             linux.stdin.write(reply)
-    print("Wayland calculator ready", flush=True)
+    print("Wayland Firefox ready" if browser else "Wayland calculator ready", flush=True)
 
 
 class FrameStream:

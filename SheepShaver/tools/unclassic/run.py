@@ -16,7 +16,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import apm
 import ata_driver
-import calculator
+import wayland_bridge
 
 KERNEL = "fac19d8a244a8bf921081ff993c299220f9eafe2410343cc9c217a745eeeaa43"
 INITRD = "4f060df9643210ddc4e6164758a906b0e28121fac59beb15dda7b7dbadd6eee6"
@@ -43,7 +43,7 @@ def media(work, app, system):
     return clone, exchange
 
 
-def linux_args(boot, work, terminal, live, wayland=None):
+def linux_args(boot, work, terminal, live, wayland=None, browser=False):
     kernel, base = boot / "vmlinuz-virt", boot / "initramfs-virt"
     for path, digest in [(kernel, KERNEL), (base, INITRD)]:
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
@@ -68,10 +68,10 @@ def linux_args(boot, work, terminal, live, wayland=None):
         devices = ["-drive", f"file={disk},format=raw,if=none,id=live,readonly=on",
                    "-device", "virtio-blk-pci,drive=live"]
     if wayland:
-        devices += calculator.disks(wayland, work)
+        devices += wayland_bridge.disks(wayland, work, browser)
     return ["qemu-system-aarch64", "-name", "Unclassic", "-nodefaults",
             "-no-user-config", "-M", "virt", "-accel", "hvf", "-cpu", "host",
-            "-smp", "2" if wayland else "1", "-m", "2048M" if wayland else "512M", "-display", "none", "-monitor", "none",
+            "-smp", "2" if wayland else "1", "-m", "4096M" if browser else "2048M" if wayland else "512M", "-display", "none", "-monitor", "none",
             "-nic", "none", "-no-reboot", "-chardev", "stdio,id=tty,signal=off,mux=off",
             "-serial", "chardev:tty", "-kernel", kernel, "-initrd", initrd,
             "-append", options, *devices]
@@ -88,7 +88,7 @@ class Cancellation:
 SCENE = re.compile(rb"UC [12] [0-9]{1,10} [01] [01] [a-zA-Z0-9 |:]{1,95} [0-9a-f]{8192}")
 
 
-def relay(mac, linux, listener, terminal, cancel, wayland=None):
+def relay(mac, linux, listener, terminal, cancel, wayland=None, browser=False):
     # No reconnect or replay. Kernel buffers backpressure both endpoints.
     while not cancel.signum and mac.poll() is None and linux.poll() is None:
         if select.select([listener], [], [], 0.25)[0]:
@@ -104,7 +104,7 @@ def relay(mac, linux, listener, terminal, cancel, wayland=None):
         os.set_blocking(linux.stdout.fileno(), False)
         to_linux, to_mac, line = bytearray(), bytearray(), bytearray()
         commands = bytearray()
-        frames = calculator.FrameStream() if wayland else None
+        frames = wayland_bridge.FrameStream() if wayland else None
         print("Unclassic attached", flush=True)
         while not cancel.signum and mac.poll() is None and linux.poll() is None:
             reads, writes = [], []
@@ -125,12 +125,12 @@ def relay(mac, linux, listener, terminal, cancel, wayland=None):
                     commands.extend(chunk)
                     while b"\n" in commands:
                         request, _, commands = commands.partition(b"\n")
-                        if not calculator.allowed(request):
-                            print("Invalid calculator command. Disconnecting.", file=sys.stderr)
+                        if not wayland_bridge.allowed(request, browser):
+                            print("Invalid Wayland command. Disconnecting.", file=sys.stderr)
                             return
                         to_linux.extend(request + b"\n")
                     if len(commands) > 40:
-                        print("Oversized calculator command. Disconnecting.", file=sys.stderr)
+                        print("Oversized Wayland command. Disconnecting.", file=sys.stderr)
                         return
                 elif stream is peer:
                     to_linux.extend(chunk)
@@ -146,7 +146,7 @@ def relay(mac, linux, listener, terminal, cancel, wayland=None):
                             pixels = frames.apply(record)
                             if pixels is None:
                                 if record.startswith((b"UW ", b"UD ")):
-                                    print("Invalid calculator frame. Disconnecting.", file=sys.stderr)
+                                    print("Invalid Wayland frame. Disconnecting.", file=sys.stderr)
                                     return
                                 continue
                         elif SCENE.fullmatch(record):
@@ -197,7 +197,7 @@ def drain_mac(mac):
 
 
 def supervise(cmd, args, listener, work, cancel):
-    linux_cmd = linux_args(args.boot, work, args.terminal, args.live, args.wayland)
+    linux_cmd = linux_args(args.boot, work, args.terminal, args.live, args.wayland, args.browser)
     if cancel.signum:
         return 128 + cancel.signum
     with sp.Popen(linux_cmd, stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0,
@@ -205,13 +205,13 @@ def supervise(cmd, args, listener, work, cancel):
         mac = None
         try:
             if args.wayland:
-                calculator.bootstrap(linux, cancel)
+                wayland_bridge.bootstrap(linux, cancel, args.browser)
             if cancel.signum:
                 return 128 + cancel.signum
             print(f"Linux PID {linux.pid}. Open Gallery, then {args.app.stem}.", flush=True)
             mac = sp.Popen(cmd, start_new_session=True)
             try:
-                relay(mac, linux, listener, args.terminal, cancel, args.wayland)
+                relay(mac, linux, listener, args.terminal, cancel, args.wayland, args.browser)
             except (BrokenPipeError, ConnectionResetError):
                 pass
             failed = linux.poll() is not None and not cancel.signum
@@ -273,16 +273,23 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--terminal", action="store_true")
     modes.add_argument("--wayland", type=Path, help="calculator directory with repo.tar and helper.tar")
+    modes.add_argument("--browser", type=Path, help="offline Firefox directory with repo, helper and site tar files")
     parser.add_argument("--live", type=Path, help="read-only Alpine virt 3.25.0 aarch64 ISO")
     parser.add_argument("--vnc", action="store_true")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
+    if args.browser:
+        args.wayland = args.browser
     if args.live and not (args.terminal or args.wayland):
-        parser.error("--live requires --terminal or --wayland")
+        parser.error("--live requires --terminal, --browser or --wayland")
     if args.wayland and not args.live:
-        parser.error("--wayland requires --live")
+        parser.error("Wayland modes require --live")
     cancel = admission(gui=not args.vnc)
-    name = "UnclassicTTY" if args.terminal else "UnclassicCalc" if args.wayland else "Unclassic"
+    name = "Unclassic"
+    if args.terminal:
+        name += "TTY"
+    elif args.wayland:
+        name += "Web" if args.browser else "Calc"
     args.app = args.mac_build / (name + ".bin")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="unc-", dir="/tmp") as tmp, socket.socket(

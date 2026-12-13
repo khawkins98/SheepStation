@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Type test</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+  <b>Unclassic</b>
+  <nav><a href="index.html">Home</a><a href="type.html" aria-current="page">Type test</a></nav>
+</header>
+<main class="type">
+  <label for="words">Type up to 16 letters or digits</label>
+  <input id="words" maxlength="16" spellcheck="false" autocomplete="off" autofocus placeholder="hello">
+  <output for="words" id="proof">HELLO</output>
+</main>
+<script>
+const words = document.getElementById("words");
+words.addEventListener("input", () => {
+    document.getElementById("proof").textContent = (words.value || words.placeholder).toUpperCase();
+});
+</script>
+</body>
+</html>

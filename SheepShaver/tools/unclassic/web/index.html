@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unclassic</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<header>
+  <b>Unclassic</b>
+  <nav><a aria-current="page" href="index.html">Home</a><a href="type.html">Type test</a></nav>
+</header>
+<main class="welcome">
+  <div>
+    <p id="engine">Local browser demo</p>
+    <h1>Hello, Mac OS 9.</h1>
+    <p id="platform">Linux  ·  Offline</p>
+    <a class="button" href="type.html">Try the type test →</a>
+  </div>
+  <svg viewBox="0 0 170 150" role="img" aria-label="Ink drawing of a sheep on a hillside">
+    <defs>
+      <pattern id="dots" width="4" height="4" patternUnits="userSpaceOnUse">
+        <path d="M0 0h1v1H0zM2 2h1v1H2z"/>
+      </pattern>
+    </defs>
+    <circle cx="92" cy="74" r="67" fill="url(#dots)"/>
+    <path d="M0 116Q65 87 170 121Q89 110 0 116Z"/>
+    <path d="M39 87h11l-2 28H37zm25 0h9l3 25H64zm33-4h10l-1 35H95zm17 3h8l6 27h-12z"/>
+    <path fill="white" stroke="black" stroke-width="4" d="M30 80C13 72 22 51 35 50Q36 28 56 34Q68 13 87 30Q109 20 115 39Q143 41 130 69Q143 93 118 94Q110 111 92 100Q74 113 59 99Q28 104 30 80Z"/>
+    <path d="M116 54Q99 49 95 59Q101 68 113 63Q116 92 141 87Q160 81 140 57Q151 52 151 43Q140 41 133 51Z"/>
+    <circle cx="133" cy="64" r="3" fill="white"/>
+    <path d="M51 51q9-12 17 0m-9 24q9-12 17 0m3-31q7-9 13 0M28 119l-5-7m7 6 2-9m108 13 7-11m-10 10-1-8" fill="none" stroke="black" stroke-width="3"/>
+  </svg>
+</main>
+<script>
+const version = navigator.userAgent.match(/Firefox\/([\d.]+)/);
+document.getElementById("engine").textContent = version ? "Firefox " + version[1] : "Local browser demo";
+</script>
+</body>
+</html>
