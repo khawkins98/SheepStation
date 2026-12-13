@@ -1626,12 +1626,16 @@ test-emulop-fp-rounding: build-ss
 	@python3 jit-test/run-emulop-fp-rounding.py --binary src/Unix/SheepShaver
 
 # Verify interpreter isync terminates decoded blocks on SMC and block_info lifetime under ASan.
-.PHONY: test-isync-smc
-test-jit: test-isync-smc
+.PHONY: test-isync-smc test-mftb-isync
+test-jit: test-isync-smc test-mftb-isync
 test-isync-smc: build-ss
 	@echo ""
 	@echo "=== Interpreter isync SMC + ASan block lifetime ==="
 	@python3 jit-test/run-isync-smc.py --bin src/Unix/SheepShaver
+test-mftb-isync: build-ss
+	@echo ""
+	@echo "=== Native mftb/mftbu + isync fast-skip vs SMC ==="
+	@python3 jit-test/run-mftb-isync-jit.py --binary src/Unix/SheepShaver
 
 # test-xer-compare (#3249): XER[16-23] read-back VALUES in both engines. run.sh's
 # equivalence table cannot see this: main dropped the byte identically in both engines.

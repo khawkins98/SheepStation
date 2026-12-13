@@ -24890,6 +24890,9 @@ int register_info_compare(const void *e1, const void *e2)
  * no back-pointer to the cpu, so we recover the cpu this way rather than from
  * the regs pointer. */
 static powerpc_cpu *s_active_cpu = NULL;
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+extern "C" const void *ns_ppc_active_cache_range_ptr = NULL;
+#endif
 
 /* ---- #1151 NS_M18_ATA_CALLER: architectural register snapshot -------------
  *
@@ -34059,6 +34062,7 @@ void powerpc_cpu::jit_set_active()
 	s_active_regs = regs_ptr();   /* NS_M18_PC_PROF: SIGPROF handler reads pc()/gpr[24] from here */
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
 	gs_regs_ptr = regs_ptr();
+	ns_ppc_active_cache_range_ptr = cache_range_addr();
 #endif
 }
 
@@ -34770,6 +34774,9 @@ powerpc_cpu::powerpc_cpu(task_struct *parent_task)
 #endif
 	++ppc_refcount;
 	initialize();
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	ns_ppc_active_cache_range_ptr = cache_range_addr();
+#endif
 }
 
 #ifdef SHEEPSHAVER
@@ -34784,6 +34791,10 @@ powerpc_cpu::~powerpc_cpu()
 	 * diagnostic shutdown into EXIT=139. Capture the final view while the CPU is
 	 * still valid; the later atexit handler becomes a report-only fallback. */
 	ns_m18_paged_read_cpu_teardown();
+#endif
+#if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	if (ns_ppc_active_cache_range_ptr == cache_range_addr())
+		ns_ppc_active_cache_range_ptr = NULL;
 #endif
 	--ppc_refcount;
 #if PPC_PROFILE_COMPILE_TIME
@@ -40614,6 +40625,7 @@ void powerpc_cpu::execute(uint32 entry)
 	s_active_cpu = this;
 	s_active_regs = regs_ptr();   /* NS_M18_PC_PROF: SIGPROF handler reads pc()/gpr[24] from here */
 	gs_regs_ptr = regs_ptr();
+	ns_ppc_active_cache_range_ptr = cache_range_addr();
 	FILE *jit_trace_fp_for_cpu = NULL; /* set by trace block at pdi_execute, read by JIT gate */
 #endif
 #if PPC_EXECUTE_DUMP_STATE
