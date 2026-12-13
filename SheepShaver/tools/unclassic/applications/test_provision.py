@@ -1,0 +1,333 @@
+"""Synthetic, offline provisioning. No sample or developer media required."""
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import connection
+import packages
+import provision as p
+import trials
+
+
+def pin(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@unittest.skipUnless(sys.platform == "darwin", "requires APFS clonefile")
+class Provision(unittest.TestCase):
+    def setUp(self):
+        tree = tempfile.TemporaryDirectory()
+        self.addCleanup(tree.cleanup)
+        self.base = Path(tree.name).resolve()
+        self.kit = self.base / "original kit"
+        self.bundle = self.base / "bundle"
+        self.fresh = self.base / "new kit"
+        self.state = self.kit / "state"
+        self.root = self.state / ".uc-packages"
+        for folder in (self.kit, self.state, self.root):
+            folder.mkdir(mode=0o700)
+
+        for prefix, files in p.BUILDS.items():
+            pins = []
+            for name in (*files, "unused"):
+                path = self.kit / prefix / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(name.encode())
+                pins.append(f"{pin(name.encode())}  {name}\n")
+            (self.kit / prefix / "pins").write_text("".join(pins))
+
+        self.system = self.base / "pristine"
+        self.system.write_bytes(b"fresh Mac")
+        (self.root / "workspace.dsk").write_bytes(b"documents")
+        (self.root / "workspace.dsk").chmod(0o600)
+        (self.base / "boot").mkdir()
+        for name in (*p.ALPINE, "site.tar"):
+            (self.base / name).write_bytes(name.encode())
+        fake = patch.dict(p.ALPINE, {name: pin(name.encode()) for name in p.ALPINE})
+        fake.start()
+        self.addCleanup(fake.stop)
+        self.config = dict(
+            boot=str(self.base / "boot"),
+            live=str(self.base / "live.iso"),
+            system=str(self.system),
+            site=str(self.base / "site.tar"),
+            sha256=pin(b"site.tar"),
+        )
+        (self.kit / "kit.json").write_text(json.dumps(self.config))
+        self.digest = pin(b"base")
+        (self.root / (self.digest + ".tar")).write_bytes(b"base")
+        packages.publish(
+            self.root, {"galculator": "2-r1", "firefox": "1-r2"}, self.digest
+        )
+        for name in p.MANIFEST:
+            self.approve(name)
+        for name in (
+            "next-" + self.digest,
+            "layer",
+            "center-" + self.digest,
+            "other.tar",
+        ):
+            (self.root / name).write_bytes(b"private")
+        for name in ("log", "sheepstation.connection", "launch.pending"):
+            (self.kit / name).write_bytes(b"private")
+
+    def approve(self, name):
+        key = pin(name.encode())
+        (self.root / f"approved-{name}-{self.digest}").write_text(key)
+        archive = self.root / f"trial-{name}-{key}.tar"
+        archive.write_bytes(name.encode())
+        return archive
+
+    def test_roundtrip(self):
+        self.approve("bash")
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        self.assertTrue(p.probe(self.bundle, digest))
+        manifest = self.bundle / "manifest.json"
+        self.assertEqual(pin(manifest.read_bytes()), digest)
+        self.assertEqual(
+            set(json.loads(manifest.read_bytes())["files"]), set(p.LIMITS) | {p.BASH}
+        )
+        self.assertEqual(p.install(self.bundle, self.fresh, digest), self.fresh)
+        root = self.fresh / "state/.uc-packages"
+        _, args = connection.prepared(self.fresh, self.fresh / "state")
+        self.assertIn("--documents", args)
+        self.assertEqual(
+            connection.manage(self.fresh, "status")["connection"], "absent"
+        )
+        self.assertNotIn(str(self.kit), (self.fresh / "kit.json").read_text())
+        self.assertEqual(packages.current(root), packages.current(self.root))
+        for name in (*p.MANIFEST, "bash"):
+            self.assertEqual(
+                trials.approval(root, self.digest, name)[1], pin(name.encode())
+            )
+        for tree in (self.bundle, self.fresh):
+            for file in tree.rglob("*"):
+                self.assertFalse(file.stat().st_mode & 0o077)
+                if file.is_file():
+                    self.assertNotIn(
+                        file.read_bytes(), (b"documents", b"private", b"unused")
+                    )
+        self.assertFalse((self.bundle / "workspace.dsk").exists())
+        disk = root / "workspace.dsk"
+        self.assertEqual(disk.read_bytes(), b"fresh Mac")
+        disk.write_bytes(b"my edits!")
+        self.assertEqual(self.system.read_bytes(), b"fresh Mac")
+        self.assertEqual((self.fresh / "system.dsk").read_bytes(), b"fresh Mac")
+        with self.assertRaises(FileExistsError):
+            p.install(self.bundle, self.fresh, digest)
+        self.assertEqual(disk.read_bytes(), b"my edits!")
+        self.assertEqual((self.root / "workspace.dsk").read_bytes(), b"documents")
+
+    def test_untrusted_system_never_cloned(self):
+        self.system.write_bytes(b"other Mac")
+        with patch.object(p, "_clone") as clone, self.assertRaises(ValueError):
+            p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        clone.assert_not_called()
+        self.assertFalse(self.bundle.exists())
+
+    def test_system_rechecked_after_preflight(self):
+        original = p._clone
+
+        def changed(path, target, size):
+            if path == self.system:
+                path.write_bytes(b"other Mac")
+            return original(path, target, size)
+
+        with patch.object(p, "_clone", changed), self.assertRaises(ValueError):
+            p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        self.assertFalse((self.bundle / "manifest.json").exists())
+
+    def test_metadata_rejected_in_both_directions(self):
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+
+        def mark(file, name):
+            subprocess.run(
+                ["/usr/bin/xattr", "-w", name, "synthetic", file], check=True
+            )
+
+        mark(self.system, "com.apple.ResourceFork")
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            p.export(self.kit, self.base / "second", pin(b"fresh Mac"))
+        mark(self.bundle / "helper", "org.example.private")
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            p.install(self.bundle, self.fresh, digest)
+        self.assertFalse((self.fresh / "kit.json").exists())
+
+    def test_bundle_nested_symlink(self):
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        folder = self.bundle / "packages"
+        folder.rename(self.base / "elsewhere")
+        folder.symlink_to(self.base / "elsewhere")
+        with self.assertRaises(ValueError):
+            p.install(self.bundle, self.fresh, digest)
+        self.assertFalse(self.fresh.exists())
+
+    def test_candidate_rejected_before_publication(self):
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+
+        def reject(kit, state, *, raw):
+            self.assertTrue(json.loads(raw)["documents"])
+            self.assertFalse((kit / "kit.json").exists())
+            raise ValueError("candidate rejected")
+
+        with (
+            patch.object(connection, "prepared", reject),
+            self.assertRaisesRegex(ValueError, "candidate rejected"),
+        ):
+            p.install(self.bundle, self.fresh, digest)
+        self.assertFalse((self.fresh / "kit.json").exists())
+
+    def test_settings_install_and_reconnect(self):
+        parent = self.base / "installer"
+        parent.mkdir(mode=0o700)
+        digest = p.export(self.kit, parent / "Media", pin(b"fresh Mac"))
+        (parent / "install.sha256").write_text(digest + "\n")
+        target = parent / "Workspace"
+        self.assertTrue(connection.manage(parent, "status")["ready"])
+        self.assertFalse(target.exists())
+        self.assertEqual(connection.manage(parent, "setup")["connection"], "enabled")
+        disk = target / "state/.uc-packages/workspace.dsk"
+        disk.write_bytes(b"edited!!!")
+        self.assertEqual(connection.manage(parent, "uninstall")["connection"], "absent")
+        self.assertEqual(connection.manage(parent, "setup")["connection"], "enabled")
+        self.assertEqual(disk.read_bytes(), b"edited!!!")
+
+    def test_no_bash(self):
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        p.install(self.bundle, self.fresh, digest)
+        self.assertIsNone(
+            trials.approval(self.fresh / "state/.uc-packages", self.digest, "bash")
+        )
+
+    def test_refuse_locks_and_stale_workspace(self):
+        for folder in (self.kit, self.state, self.root):
+            with connection.directory(folder), self.assertRaises(ValueError):
+                p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        (self.root / "workspace.in-use").touch()
+        with self.assertRaises(ValueError):
+            p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        self.assertFalse(self.bundle.exists())
+
+    def test_never_export_working_disk(self):
+        config = dict(self.config, system=str(self.root / "workspace.dsk"))
+        (self.kit / "kit.json").write_text(json.dumps(config))
+        with self.assertRaises(ValueError):
+            p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        self.assertFalse(self.bundle.exists())
+
+    def test_refuse_symlinks_and_insecure_parents(self):
+        alias = self.base / "alias"
+        alias.symlink_to(self.kit)
+        with self.assertRaises(ValueError):
+            p.export(alias, self.bundle, pin(b"fresh Mac"))
+        public = self.base / "public"
+        public.mkdir()
+        public.chmod(0o755)
+        with self.assertRaises(ValueError):
+            p.export(self.kit, public / "bundle", pin(b"fresh Mac"))
+        self.assertFalse((public / "bundle").exists())
+        folder = self.kit / "build"
+        folder.rename(self.base / "elsewhere")
+        folder.symlink_to(self.base / "elsewhere")
+        with self.assertRaises(ValueError):
+            p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        self.assertFalse((self.bundle / "manifest.json").exists())
+
+    def test_approval_and_build_pins(self):
+        for i, file in enumerate(
+            (
+                self.kit / "helper",
+                self.approve("bash"),
+                self.base / "live.iso",
+                self.base / "site.tar",
+                self.root / (self.digest + ".tar"),
+            )
+        ):
+            destination = self.base / str(i)
+            original = file.read_bytes()
+            file.write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                p.export(self.kit, destination, pin(b"fresh Mac"))
+            self.assertFalse((destination / "manifest.json").exists())
+            file.write_bytes(original)
+
+    def test_manifest_closed_schema(self):
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        with self.assertRaises(ValueError):
+            p.install(self.bundle, self.fresh, "0" * 64)
+        self.assertTrue(p.probe(self.bundle, digest))
+        manifest = self.bundle / "manifest.json"
+        original = json.loads(manifest.read_bytes())
+        files = original["files"]
+        for data in (
+            dict(original, version=True),
+            dict(original, version=2),
+            dict(original, extra=0),
+            dict(original, files={**files, "../escape": files["helper"]}),
+            dict(original, files=dict(files, helper=dict(files["helper"], extra=True))),
+            dict(original, files={k: v for k, v in files.items() if k != "volume"}),
+        ):
+            raw = p._json(data)
+            manifest.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                p.install(self.bundle, self.fresh, pin(raw))
+        self.assertFalse(self.fresh.exists())
+
+    def test_probe_is_only_a_presence_check(self):
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        target = self.bundle / "helper"
+        target.write_bytes(b"forged")
+        self.assertTrue(p.probe(self.bundle, digest))
+        with self.assertRaises(ValueError):
+            p.install(self.bundle, self.fresh, digest)
+        self.assertFalse((self.fresh / "kit.json").exists())
+        target.write_bytes(b"helper")
+        with self.assertRaises(FileExistsError):
+            p.install(self.bundle, self.fresh, digest)
+        target.unlink()
+        target.symlink_to(self.kit / "helper")
+        with self.assertRaises(ValueError):
+            p.probe(self.bundle, digest)
+
+    def test_missing_disk_blocks_publication(self):
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        with (
+            patch.object(p.workspace, "system_copy"),
+            self.assertRaises(FileNotFoundError),
+        ):
+            p.install(self.bundle, self.fresh, digest)
+        self.assertFalse((self.fresh / "kit.json").exists())
+
+    def test_destination_must_be_separate(self):
+        with self.assertRaises(ValueError):
+            p.export(self.kit, self.state / "output", pin(b"fresh Mac"))
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        with self.assertRaises(ValueError):
+            p.install(self.bundle, self.bundle / "new", digest)
+        self.assertTrue(p.probe(self.bundle, digest))
+
+    def test_refuse_extra_files_and_interrupted_install(self):
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        extra = self.bundle / "workspace.dsk"
+        extra.touch()
+        with self.assertRaises(ValueError):
+            p.install(self.bundle, self.fresh, digest)
+        extra.unlink()
+        with (
+            patch.object(p.workspace, "system_copy", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            p.install(self.bundle, self.fresh, digest)
+        self.assertFalse((self.fresh / "kit.json").exists())
+        with self.assertRaises(FileExistsError):
+            p.install(self.bundle, self.fresh, digest)
+
+
+if __name__ == "__main__":
+    unittest.main()
