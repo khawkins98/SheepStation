@@ -2075,6 +2075,10 @@ def cmd_boot(args: argparse.Namespace) -> int:
         print("sheep: --target/--exchange and --env NS_M18_ATA_SLAVE_IMAGE=... are mutually exclusive",
               file=sys.stderr)
         return 2
+    if system_value and optical_value and caller_supplied_slave:
+        print("sheep: --optical and NS_M18_ATA_SLAVE_IMAGE both use device 1 with --system",
+              file=sys.stderr)
+        return 2
     if optical_value and caller_supplied_atapi:
         print("sheep: --optical and --env NS_M18_ATAPI_IMAGE=... are mutually exclusive",
               file=sys.stderr)
@@ -2261,10 +2265,11 @@ def build_boot_command(prof, pf, args) -> tuple[list[str], dict[str, str], str |
         cmd += ["--setenv", f"NS_M18_ATA_IMAGE={system}"]
         ata_identity = source_identity("system", system)
         disk_serve_medium = system
-        if not exchange:
-            # An installed Mac normally keeps an empty packet drive at device 1.
-            # A managed exchange disk deliberately owns that same physical slot,
-            # so the two roles are mutually exclusive rather than overlapping.
+        # The empty CD drive would hide a fixed ATA disk just as it would
+        # hide a removable exchange disk. Only one device can occupy slot 1.
+        if not exchange and not env_override(args.env, "NS_M18_ATA_SLAVE_IMAGE"):
+            if "NS_M18_ATA_SLAVE_IMAGE" in os.environ:
+                child_env["NS_M18_ATA_SLAVE_IMAGE"] = ""
             cmd += ["--setenv", "NS_M18_ATAPI_DEVICE=1"]
         if not optical:
             child_env["NS_SLOT_NO_CDROM"] = "1"
@@ -3332,7 +3337,7 @@ def main(argv: list[str] | None = None) -> int:
     mw.set_defaults(func=cmd_media_wrap)
     mr = msub.add_parser(
         "refresh-driver",
-        help="copy media and refresh a known pre-#526 generated ATA boot driver")
+        help="copy media and refresh a known historical generated ATA boot driver")
     mr.add_argument("image", help="generated APM ATA disk; never opened writable")
     mr.add_argument("--output", "-o", required=True)
     mr.add_argument("--force", action="store_true", help="replace an existing output")

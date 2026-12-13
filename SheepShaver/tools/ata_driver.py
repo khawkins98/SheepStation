@@ -50,10 +50,9 @@ _DRIVER = zlib.decompress(base64.b85decode("".join(_DRIVER_B85.split())))
 DRIVER_SHA256 = "1af997c2e06718a288c107fccf83afb9e5c9ff4c2e229d43652054b6eca06aba"
 
 
-# Append only, current last (#70). The first four predate #526 and
-# StartLib's control-17 physical-Prime contract.  Rewriting is deliberately
-# limited to these source-built artifacts: an arbitrary Apple_Driver_ATA may
-# have private metadata or loader rules that this tool cannot safely assume.
+# Append only, current last (#70). The original refresh allowlist is in
+# archive PR order #560, #366, #386, #437. Only these exact source-built
+# identities qualify. Other drivers can have private metadata or loader rules.
 PADDED_IDENTITIES = (
     "b1f2e481fd76384cd724d68835adaf1474b977292e68f1b70f7988cb0bad2391",
     "0933421884fa457ac889a77020faa5d465c5dd7e4a954b181b7a07feec6ab91e",

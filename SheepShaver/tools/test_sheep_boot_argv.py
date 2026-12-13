@@ -548,6 +548,28 @@ class BootArgvCase(unittest.TestCase):
         self.assertFalse(any(token.startswith("NS_M18_ATAPI_IMAGE=") for token in cmd))
         self.assertIsNone(tmpdir)
 
+    def test_fixed_second_disk_owns_the_empty_optical_slot(self):
+        system = self.root / "system.dsk"
+        system.write_bytes(apm.wrap_hfs_with_driver(
+            bare_hfs(name="Macintosh HD"), ata_driver.driver_image(), writable=True))
+        slave = f"NS_M18_ATA_SLAVE_IMAGE={self.root / 'second.dsk'}"
+        args = Args(profile="newworld-native-product-v0228", system=str(system), env=[slave])
+        cmd, _, _ = self.build(ResolvedProfile(name=args.profile), {}, args)
+        self.assertIn(slave, cmd)
+        self.assertNotIn("NS_M18_ATAPI_DEVICE=1", cmd)
+        self.assertNotIn("NS_M18_ATA_SLAVE_REMOVABLE=1", cmd)
+        args.optical = str(self.root / "disc.iso")
+        with redirect_stderr(StringIO()) as err:
+            self.assertEqual(sheep_cli.cmd_boot(args), 2)
+        self.assertIn("both use device 1", err.getvalue())
+
+        args.env = []
+        args.optical = None
+        with mock.patch.dict(os.environ, {"NS_M18_ATA_SLAVE_IMAGE": "ambient.dsk"}):
+            cmd, env, _ = self.build(ResolvedProfile(name=args.profile), {}, args)
+        self.assertIn("NS_M18_ATAPI_DEVICE=1", cmd)
+        self.assertEqual(env["NS_M18_ATA_SLAVE_IMAGE"], "")
+
     def test_exchange_disk_requires_writable_ata_hfs(self):
         locked = self.root / "locked-exchange.dsk"
         locked.write_bytes(apm.wrap_hfs_with_driver(
@@ -619,7 +641,7 @@ class BootArgvCase(unittest.TestCase):
         message = str(refused.exception)
         self.assertIn("boot the copy with --system", message)
         self.assertIn("blinking ?", message, "state the measured system-disk failure")
-        self.assertIn("were not measured", message, "scope it to the measured identity")
+        self.assertIn("bdc8c141", message, "scope it to the measured identity")
         self.assertIn(sheep_cli.stale_driver_recovery_command(system.resolve()), message)
         with known, self.assertRaises(sheep_cli.StaleDriverRefusal) as imported:
             sheep_cli.system_path(str(system), import_source=True)

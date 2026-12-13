@@ -60,13 +60,10 @@ class MediaError(ValueError):
     """The input is not usable media, or the requested output is unsafe."""
 
 
-# What has been measured about stale identities, shared by every message that claims a
-# consequence (sheep's refusals and doctor, the e2e preflight): only identity bdc8c141... on
-# newworld-native-product-v0228; the other refreshable identities are unmeasured.
-STALE_MEASURED = ("one such driver kept an exchange disk from mounting (#58) and a system "
+# Name the measured example. Some older drivers still boot unmodified.
+STALE_MEASURED = ("driver bdc8c141 kept an exchange disk from mounting (#58) and a system "
                   "disk from booting (blinking ?, measured 2026-12-11 on "
-                  "newworld-native-product-v0228); other old driver versions are treated "
-                  "the same way but were not measured")
+                  "newworld-native-product-v0228)")
 
 
 class DriverNotManaged(MediaError):
@@ -465,7 +462,7 @@ def _clone_or_copy_media(source: Path, output: Path, *, force: bool) -> None:
 def refresh_generated_driver(source: str | os.PathLike[str],
                              output: str | os.PathLike[str], *,
                              force: bool = False) -> DriverRefresh:
-    """Copy media and refresh only a known pre-#526 generated ATA driver.
+    """Copy media and refresh only a known historical generated ATA driver.
 
     The source is never opened writable.  HFS partitions and all other blocks are
     copied byte-for-byte; only the driver payload and its checksum-bearing APM

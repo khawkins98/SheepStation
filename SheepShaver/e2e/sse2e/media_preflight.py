@@ -29,7 +29,7 @@ ALLOW_ENV = "NS_E2E_ALLOW_STALE_ATA_DRIVER"
 
 
 class StaleDriverMedia(RuntimeError):
-    """The e2e graft source carries a known pre-#526 generated ATA driver."""
+    """The e2e graft source carries a known historical generated ATA driver."""
 
 
 def check_ata_driver(path: Path | str, *, role: str = "boot disk") -> str | None:
@@ -40,7 +40,7 @@ def check_ata_driver(path: Path | str, *, role: str = "boot disk") -> str | None
         return None  # absent/unreadable: the caller's own existence check reports it
     if state == "stale":
         copy = _media.refreshed_copy_path(path)
-        message = (f"e2e {role} {path} carries the stale pre-#526 generated ATA driver "
+        message = (f"e2e {role} {path} carries the stale generated ATA driver "
                    f"{(sha256 or '')[:12]}; {_media.STALE_MEASURED} (#70). Refresh a copy (the original is never opened "
                    f"writable) and point the asset or env override at it: "
                    f"sheep media refresh-driver {shlex.quote(str(path))} "
