@@ -236,6 +236,34 @@ def supervise(cmd, args, listener, work, cancel):
                 drain_mac(mac)
 
 
+def application_command(args, work, clone, exchange):
+    cmd = [
+        TOOLS / "sheep",
+        "boot",
+        "--profile",
+        "newworld-native-product-v0228",
+        "--system",
+        clone,
+        "--exchange",
+        exchange,
+        "--label",
+        "unclassic",
+        "--timeout",
+        str(args.timeout),
+        "--env",
+        "NS_UNCLASSIC_PAIR=" + str(work),
+    ]
+    # The optional UI observer can record window titles and raw guest data.
+    # The Settings controller clears inherited overrides. Keep diagnostics
+    # on the explicit VNC test path only.
+    if args.vnc:
+        cmd += ["--env", "NS_UI_AUTH=1"]
+    else:
+        cmd += ["--gui"]
+    cmd += ["--", "--test-boot"]
+    return cmd
+
+
 def admission(*, gui=False):
     cancel = Cancellation()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):

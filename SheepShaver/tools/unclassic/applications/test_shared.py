@@ -12,6 +12,16 @@ import shared as duo
 
 
 class Pair(unittest.TestCase):
+    def test_application_diagnostics_are_vnc_only(self):
+        for vnc in (False, True):
+            args = SimpleNamespace(timeout=900 if vnc else 0, vnc=vnc)
+            command = duo.run.application_command(args, "/private/app", "mac", "gallery")
+            self.assertEqual("--gui" in command, not vnc)
+            self.assertEqual("NS_UI_AUTH=1" in command, vnc)
+            self.assertIn("NS_UNCLASSIC_PAIR=/private/app", command)
+            self.assertIn("newworld-native-product-v0228", command)
+            self.assertEqual(command[-2:], ["--", "--test-boot"])
+
     def test_firefox_actions(self):
         for name in b"location find next all undo".split():
             line = bytearray(b"UW KEY " + name + b" 0")

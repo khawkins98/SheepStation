@@ -279,27 +279,7 @@ def serve(work, args, cancel):
                 return 128 + cancel.signum
             raise RuntimeError("application startup failed") from None
         print("MAPPED", hello.decode(), flush=True)
-        cmd = [
-            run.TOOLS / "sheep",
-            "boot",
-            "--profile",
-            "newworld-native-product-v0228",
-            "--system",
-            clone,
-            "--exchange",
-            exchange,
-            "--label",
-            "unclassic",
-            "--timeout",
-            str(args.timeout),
-            "--env",
-            "NS_UI_AUTH=1",
-            "--env",
-            "NS_UNCLASSIC_PAIR=" + str(work),
-        ]
-        if not args.vnc:
-            cmd += ["--gui"]
-        cmd += ["--", "--test-boot"]
+        cmd = run.application_command(args, work, clone, exchange)
         if cancel.signum:
             return 128 + cancel.signum
         mac = sp.Popen(cmd, start_new_session=True)
