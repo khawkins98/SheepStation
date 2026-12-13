@@ -36,9 +36,18 @@ can use a provisioned slot.
 | C | Galculator manager, new generation per launch | Focus gates input. Calculator state is temporary. |
 | M, A, G, R | Mousepad, AbiWord, Gnumeric and Ristretto in the combined desktop | Each launch owns a private temporary home, compositor and D-Bus session. |
 | N | Notes service in the three-app demo, one connection with logical reconnect | Only the active tag edits. The host checkpoints drafts and notes in plaintext. |
-| T | Unprivileged shell, one attachment per boot | Temporary home. The host relays terminal bytes without logging commands. |
+| T | Unprivileged shell, one attachment per boot outside the combined documents workspace | Temporary home. The host relays terminal bytes without logging commands. |
 | D | Volume Sharing and Linux FUSE, one attachment in volumes or workspace mode | The Classic File Manager serves one selected volume to all Linux apps until sharing stops. |
 | S | Software Center, one request per connection to the host | The host persists the featured selection and optional pending trial against an approved archive. No Linux port. |
+
+**Terminal lifetime.** With `--documents workspace`, the Classic T slot
+uses a private U socket to distinguish the managed protocol. Each of up to
+12 launches gets a new PTY and home. Explicit Quit requests detach. The
+next launch waits for the previous input and output to finish, all children
+to be reaped, home removal and a matching end-of-session reply. An
+ambiguous disconnect retires the service. This resets shell history and
+home files only. The same Linux account can still see files it left in
+`/tmp`, `/home/termapp` or the shared Mac volume. The Linux VM stays up.
 
 **Shared session.** In [applications](../../SheepShaver/tools/unclassic/applications/),
 `packages.py` selects the mode. `shared.py` creates the sockets and checks

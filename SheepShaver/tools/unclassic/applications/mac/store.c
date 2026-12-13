@@ -516,7 +516,8 @@ static void paintLibrary(void)
     TextFace(0);
     textPart(224, 314, row + 6 + row[0], row[1], 96);
     if (row[5] == terminalAction) {
-        text(18, 338, "Single-use Linux shell. Keep secrets out.");
+        text(18, 338, documents() ? "Quit clears your home and stops jobs. Keep secrets out." :
+                      "Single-use Linux shell. Keep secrets out.");
         return;
     }
     text(326, 314, row[4] ? "Community" : "Main");
@@ -530,7 +531,7 @@ static void paintLibrary(void)
 static void drawInstalled(int i, int position)
 {
     static const char *const detail[] = {
-        "", "", "Single-use shell. Keep secrets out.", "Text editor",
+        "", "", "Quit clears home and jobs", "Text editor",
         "Word processor", "Spreadsheet", "Image viewer"
     };
     short y = compactTop + compactPitch * position;
@@ -600,7 +601,8 @@ static void draw(void)
         TextFont(3);
         TextSize(10);
         if (i == 2) {
-            text(68, y + 47, "Single-use shell. Keep secrets out.");
+            text(68, y + 47, documents() ? "Quit clears your home and stops jobs." :
+                                          "Single-use shell. Keep secrets out.");
         } else {
             text(68, y + 47, appState(i, installed, desired, offline));
             if (versions[i][0] && TextWidth(versions[i], 0, strlen(versions[i])) < 120)

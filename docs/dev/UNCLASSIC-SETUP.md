@@ -14,7 +14,7 @@ emulator chosen for other Macs.
    An existing installation instead offers **Set Up Unclassic** to reconnect.
 2. Choose **Open Workspace**. The host needs a free boot slot and the GUI
    lease. The Linux VM starts first. Its user accounts, homes and installed
-   filesystem live in RAM. The Mac window appears after the workers are ready.
+   filesystem live in RAM. Linux runs offline. Mac OS 9 keeps product NAT. The Mac window appears after the workers are ready.
 3. In Finder open **Gallery → Linux Applications → Software Center**.
    **Installed** shows the shortcuts available now. Type to search, use
    the arrow keys to select a result and press Command-O to open it.
@@ -34,6 +34,11 @@ emulator chosen for other Macs.
    Sharing cannot resume until the next boot. It cannot revoke data already
    read. In Finder use **Special → Shut Down** and wait for the Mac to close.
    The next boot starts with no shared volume.
+
+**Terminal** can open up to 12 times per documents workspace boot.
+Command-Q ends jobs and deletes the temporary home. If you type `exit`,
+quit the window before reopening. Save anything important on the shared
+Mac disk first. Keep secrets out of the test workspace.
 
 ## Turn off or uninstall the integration
 
@@ -76,16 +81,30 @@ must have a private `kit.json` containing the absolute `boot`, `live`,
 
 With `work` and a new `installer` on the same APFS volume, run these
 commands from the repository root. The installer path must be canonical.
+Rebuild the emulator and helpers together, including Terminal, and export
+fresh media for a new installation. Older helpers cannot start the managed
+shell. Preserve existing workspace directories.
 
 ```bash
 umask 077
 apps="$PWD/SheepShaver/tools/unclassic/applications"
+python3 - "$work" "$LAB/boot" "$ISO" "$SYSTEM" <<'PYKIT' || exit 1
+import json, sys
+from pathlib import Path
+work, boot, live, system = map(Path, sys.argv[1:])
+site = work / "site.tar"
+with (work / "kit.json").open("x") as out:
+    json.dump(dict(boot=str(boot.resolve()), live=str(live.resolve()),
+                   system=str(system.resolve()), site=str(site.resolve()),
+                   sha256=(work / "site.pin").read_text().split()[0],
+                   documents=True), out)
+PYKIT
 mkdir "$installer" || exit 1
 pin=$(/opt/homebrew/bin/python3 -I "$apps/provision.py" export \
     --source "$work" --system-sha256 "$SYSTEM_SHA256" \
     --destination "$installer/Media") || exit 1
 printf '%s\n' "$pin" > "$installer/install.sha256"
-(cd SheepStation && pnpm vite:build && cd src-tauri &&
+(cd SheepStation && pnpm install --frozen-lockfile && pnpm vite:build && cd src-tauri &&
     cargo build --release --features unclassic-dev) || exit 1
 NS_UNCLASSIC_KIT="$installer" SheepStation/src-tauri/target/release/silicon-sheep
 ```
@@ -96,7 +115,8 @@ selected helpers, boot media, offline site and clean system seed. It excludes
 the writable workspace disk, pending trial, cached installations and logs.
 The installer uses APFS clones and checks each clone against its digest.
 Quarantined files and unexpected extra metadata are refused. Keep the
-original media and launcher available. A prepared `kit.json` root can also
+original media and launcher available. Keep extra files, including Finder
+metadata, out of `Media`. A prepared `kit.json` root can also
 be connected directly, skipping installation.
 
 See [the session architecture](UNCLASSIC.md#how-a-session-fits-together)
