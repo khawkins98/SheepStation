@@ -1,7 +1,6 @@
-// LibFuzzer + ASan harness for #65/#47 SheepSSL HTML simplifier.
-// Uses only the public sheepssl_html.h interface so it compiles identically before
-// and after Wave 3 #80 merges.
+// LibFuzzer + ASan harness for #65/#47/#90 SheepSSL HTML simplifier and CSS reducer.
 
+#include "sheepssl_css.h"
 #include "sheepssl_html.h"
 
 #include <cstddef>
@@ -40,10 +39,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     sheepssl::SimplifyStats stats;
     (void)sheepssl::simplify_html(body, charset, opts, out, out_content_type, why, stats);
 
-    // Also exercise srcset and decode-choice helpers on bounded input slices.
+    // Also exercise srcset, decode-choice, and #90 CSS reduction helpers directly.
     bool bom = false;
     std::string decode_why;
     (void)sheepssl::html_decode_choice(body, charset, bom, decode_why);
     (void)sheepssl::html_pick_srcset(body, opts.max_image_width);
+
+    std::string css_out;
+    (void)sheepssl::css_reduce(body, (flags & 0x80) != 0, css_out);
     return 0;
 }
