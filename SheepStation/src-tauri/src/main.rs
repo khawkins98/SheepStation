@@ -17103,8 +17103,22 @@ fn main() {
     #[cfg(not(feature = "ui-test"))]
     let builder = builder.invoke_handler(silicon_sheep_invoke_handler![]);
 
+    let context = tauri::generate_context!();
+    #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
+    let context = {
+        let mut context = context;
+        // The dedicated development launcher opens Settings via the same
+        // cold-window handoff as Command-comma. No installation or guest
+        // launch happens until the user selects the corresponding button.
+        if std::env::var_os("NS_UNCLASSIC_KIT").is_some() && !ui_acceptance {
+            if let Some(main) = context.config_mut().app.windows.iter_mut().find(|w| w.label == "main") {
+                main.url = tauri::WebviewUrl::App(library_window_url(Some("app.settings")).into());
+            }
+        }
+        context
+    };
     builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building SheepStation")
         .run(|app, event| {
             #[cfg(target_os = "macos")]

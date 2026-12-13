@@ -273,6 +273,17 @@ describe("Unclassic workspace", () => {
     expect(html).toContain("Software Center");
   });
 
+  it("offers a local install only for a new workspace and describes the disk copy", () => {
+    const html = renderAppSettings(context({ unclassic: {
+      status: { connection: "absent", install: true, ready: true, busy: false, problem: null, path: "/demo" },
+      pending: "setup", error: null,
+    } }));
+    expect(html).toContain("Install Unclassic");
+    expect(html).toContain("private Mac startup disk");
+    expect(html).toContain("preparing your disk");
+    expect(html).not.toContain('data-unclassic="open"');
+  });
+
   it("blocks opening while busy and still lets the owner turn off or disconnect", () => {
     const html = workspace("enabled", true);
     expect(html).toMatch(/data-unclassic="open"\s+aria-disabled="true"/);

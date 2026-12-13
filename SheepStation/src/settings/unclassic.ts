@@ -2,6 +2,8 @@ import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 
 export interface UnclassicStatus {
   connection: "absent" | "disabled" | "enabled";
+  /** True only when the host has staged an offline installer for a new workspace. */
+  install?: boolean;
   ready: boolean;
   busy: boolean;
   path: string;
@@ -68,7 +70,8 @@ export function renderUnclassic(view: UnclassicView): string {
   // A previous launch warning persists until the next open. Readiness is authoritative.
   const available = !!status?.ready && !error && !(enabled && status.busy);
   const primary = !connected ? "setup" : enabled ? "open" : "enable";
-  const label = !connected ? "Set Up Unclassic" : enabled ? "Open Workspace" : "Enable";
+  const setup = status?.install;
+  const label = setup ? "Install Unclassic" : !connected ? "Set Up Unclassic" : enabled ? "Open Workspace" : "Enable";
   // Keep the focused control in the tab order while the request is pending.
   function button(action: Action, text: string, main = false, available = true): string {
     return `<button class="btn btn-${main ? "primary" : "secondary"} btn-sm"
@@ -82,7 +85,8 @@ export function renderUnclassic(view: UnclassicView): string {
         <div>
           <h3 id="app-settings-unclassic">Unclassic</h3>
           <p>Run offline Linux apps in a separate Mac OS 9 workspace.
-            ${connected ? "Your other Macs stay unchanged." : "Setup connects the prepared workspace and turns Unclassic on."}</p>
+            ${setup ? "Install from verified local media and create a private Mac startup disk. No download is needed." :
+            connected ? "Your other Macs stay unchanged." : "Setup connects the prepared workspace and turns Unclassic on."}</p>
         </div>
         <span class="managed-badge">${badge}</span>
       </div>
@@ -97,11 +101,12 @@ export function renderUnclassic(view: UnclassicView): string {
         ${connected ? button("uninstall", "Disconnect") : ""}
         ${problem ? button("status", "Check Again") : ""}
       </div>
-      <p class="ss-text-muted" role="status">${pending === "open" ? "Opening workspace…" :
+      <p class="ss-text-muted" role="status">${pending === "setup" && setup ? "Checking the installation files and preparing your disk…" :
+        pending === "open" ? "Opening workspace…" :
         status?.busy ? "Workspace opening or in use. In Finder, choose Special → Shut Down to finish." :
         enabled ? "Open Gallery → Linux Applications in Finder for Software Center or a selected app. Choose Special → Shut Down when finished." :
         connected ? "Enable Unclassic to open your workspace again." :
-        "Choose Open Workspace after setup. In Finder, open Gallery → Linux Applications for Software Center and Terminal."}</p>
+        "After setup, choose Open Workspace. In Finder, open Gallery → Linux Applications for Software Center and Terminal."}</p>
       <p class="ss-text-muted">Each boot, disks stay private unless you use <strong>Volume Sharing</strong>.
         All Linux apps can read and change the entire disk you share, including system files.</p>
       ${connected ? `<p class="ss-text-muted">Disable blocks new launches here. Disconnect also forgets the connection.
