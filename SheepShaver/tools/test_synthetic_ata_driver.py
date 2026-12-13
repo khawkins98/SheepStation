@@ -67,11 +67,11 @@ class DriverArtifactCase(unittest.TestCase):
                             "-I../../shared/include", "-include", "cstdint", "-include", "cstring",
                             "-include", "cstdlib", "-include", "cstdio", "-include", "cassert",
                             "ata_overlay_fixture.cpp", "../src/machine/dev_atapi.cpp", "-o", exe],
-                           cwd=tools, check=True)
+                           cwd=tools, check=True, timeout=120)
 
             def check(data, enabled=True, active=False):
                 src.write_bytes(data)
-                subprocess.run([exe, src, dst if active else src, str(int(active))], check=True,
+                subprocess.run([exe, src, dst if active else src, str(int(active))], check=True, timeout=15,
                                env=dict(os.environ, NS_ATA_DRIVER_OVERLAY=str(int(enabled))))
                 expected = bytearray(data)
                 if active:
