@@ -138,6 +138,7 @@ if(decks.length){
   const title=deck.dataset.deckTitle||'SheepStation';
   const captionEl=deck.querySelector('[data-deck-caption]');
   const statusEl=deck.querySelector('[data-deck-status]');
+  const featureEl=deck.querySelector('[data-deck-feature]');
   const tabBtns=[...deck.querySelectorAll('[data-deck-tab]')];
   const prevBtn=deck.querySelector('[data-deck-prev]');
   const nextBtn=deck.querySelector('[data-deck-next]');
@@ -153,30 +154,49 @@ if(decks.length){
    if(s.h)img.height=s.h;
    deck.dataset.frameKind=s.kind||'art';
    if(captionEl&&s.caption)captionEl.textContent=s.caption;
+   if(featureEl&&s.feature)featureEl.textContent=s.feature;
    if(statusEl){
     const label=s.label||(s.kind==='capture'?'Real screenshot':'Artwork');
     statusEl.textContent=`${idx+1} / ${slides.length} · ${label}`;
    }
    tabBtns.forEach((b,k)=>{
-    const on=k===idx;
+    const target=b.dataset.deckIndex!==undefined?Number(b.dataset.deckIndex):k;
+    const on=b.dataset.deckChapter!==undefined&&s.chapter!==undefined
+     ?b.dataset.deckChapter===String(s.chapter)
+     :target===idx;
     b.setAttribute('aria-pressed',String(on));
     b.classList.toggle('is-active',on);
    });
   };
 
+  deck._select=update;
   prevBtn?.addEventListener('click',()=>update(idx-1));
   nextBtn?.addEventListener('click',()=>update(idx+1));
-  tabBtns.forEach((b,k)=>b.addEventListener('click',()=>update(k)));
-  zoomBtn?.addEventListener('click',()=>openLightbox(slides,idx,title,zoomBtn));
+  tabBtns.forEach((b,k)=>{
+   const target=b.dataset.deckIndex!==undefined?Number(b.dataset.deckIndex):k;
+   b.addEventListener('click',()=>update(target));
+  });
+  zoomBtn?.addEventListener('click',()=>openLightbox(slides,idx,sTitle(),zoomBtn));
+  const sTitle=()=>slides[idx]?.feature||title;
   if(stageEl){
-   stageEl.addEventListener('click',()=>openLightbox(slides,idx,title,stageEl));
+   stageEl.addEventListener('click',()=>openLightbox(slides,idx,sTitle(),stageEl));
    stageEl.addEventListener('keydown',event=>{
-    if(event.key==='Enter'||event.key===' '){event.preventDefault();openLightbox(slides,idx,title,stageEl);}
+    if(event.key==='Enter'||event.key===' '){event.preventDefault();openLightbox(slides,idx,sTitle(),stageEl);}
     else if(event.key==='ArrowLeft'&&slides.length>1){event.preventDefault();update(idx-1);}
     else if(event.key==='ArrowRight'&&slides.length>1){event.preventDefault();update(idx+1);}
    });
   }
   update(0);
+ });
+
+ document.querySelectorAll('[data-deck-jump]').forEach(link=>{
+  link.addEventListener('click',()=>{
+   const targetDeck=document.getElementById(link.dataset.deckJump);
+   const targetIdx=Number(link.dataset.deckIndex||0);
+   if(targetDeck&&typeof targetDeck._select==='function'){
+    targetDeck._select(targetIdx);
+   }
+  });
  });
 }
 
