@@ -251,9 +251,9 @@ describe("cache sizes", () => {
 });
 
 describe("Unclassic workspace", () => {
-  function workspace(connection: "absent" | "disabled" | "enabled", busy = false, problem: string | null = null) {
+  function workspace(connection: "absent" | "disabled" | "enabled", busy = false, problem: string | null = null, ready = !problem) {
     return renderAppSettings(context({ unclassic: {
-      status: { connection, ready: !problem, busy, problem, path: "/shared/<disk>" },
+      status: { connection, ready, busy, problem, path: "/shared/<disk>" },
       pending: null,
       error: null,
     } }));
@@ -280,6 +280,15 @@ describe("Unclassic workspace", () => {
     expect(html).toMatch(/data-unclassic="uninstall"\s*>/);
     expect(html).toContain("Special → Shut Down");
     expect(html).toContain("keep your workspace");
+  });
+
+  it("allows recovery when the backend reports a previous failure but is ready", () => {
+    const warning = "The last session did not finish normally.";
+    const enabled = workspace("enabled", false, warning, true);
+    expect(enabled).toContain(warning);
+    expect(enabled).toMatch(/data-unclassic="open"\s*>/);
+    expect(workspace("disabled", false, warning, true)).toMatch(/data-unclassic="enable"\s*>/);
+    expect(workspace("absent", false, warning, true)).toMatch(/data-unclassic="setup"\s*>/);
   });
 
   it("never offers Open while disabled, and reports a stale marker as text", () => {

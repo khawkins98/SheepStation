@@ -62,7 +62,8 @@ export function renderUnclassic(view: UnclassicView): string {
   const enabled = status?.connection === "enabled";
   const problem = error || status?.problem || (status && !status.ready ? "The workspace is unavailable." : null);
   const badge = enabled ? "On" : connected ? "Off" : "Not connected";
-  const available = !!status?.ready && !problem && !(enabled && status.busy);
+  // A previous launch warning persists until the next open. Readiness is authoritative.
+  const available = !!status?.ready && !error && !(enabled && status.busy);
   const primary = !connected ? "setup" : enabled ? "open" : "enable";
   const label = !connected ? "Set Up Unclassic" : enabled ? "Open Workspace" : "Enable";
   // Keep the focused control in the tab order while the request is pending.
