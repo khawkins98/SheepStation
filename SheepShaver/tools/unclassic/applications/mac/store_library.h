@@ -13,9 +13,11 @@ enum { featuredView, browseView, installedView, packagesView };
 enum { preparedOnly = 8 };
 static const int categoryItems[] = { -1, 0, preparedOnly, 1, 2, 3, 4, 5, 6, 7 };
 typedef struct {
-    const uint8_t *rows[libraryLimit];
-    uint16_t matches[libraryLimit];
-    int count, results, selection, prepared;
+    // Reserve one local result for Terminal. It is a Finder shortcut,
+    // never an Alpine package and never a wire action.
+    const uint8_t *rows[libraryLimit + 1];
+    uint16_t matches[libraryLimit + 1];
+    int count, results, selection, prepared, documents;
 } Library;
 
 static const char *const actionNames[] = {
@@ -36,6 +38,7 @@ static const char *appState(int row, int installed, int desired, int offline)
 
 static int parseLibrary(Library *lib, const uint8_t *data, size_t size)
 {
+    lib->documents = 0;
     lib->count = lib->results = lib->prepared = 0;
     lib->selection = -1;
     if (size < 8 || size > libraryBytes || memcmp(data, "UCL1", 4) ||
@@ -67,18 +70,49 @@ static int parseLibrary(Library *lib, const uint8_t *data, size_t size)
     return 1;
 }
 
+enum { terminalAction = 8, appCount = 7 };
+
+// The catalogue alone does not grant immediate launch. Require the exact
+// shared image contract and all six approved packages, never a partial
+// set, a future trial ID or a display name supplied by the catalogue.
+static int enableDocuments(Library *lib, const void *record, size_t length)
+{
+    if (!record || length != 4 || memcmp(record, "MAGR", 4)) return 0;
+    unsigned actions = 0;
+    for (int i = 0; i < lib->count; i++) {
+        unsigned id = lib->rows[i][5];
+        if (id) actions |= 1u << id;
+    }
+    if (actions != 0x7e) return 0; // UCL1 ids 1 through 6.
+    static const uint8_t shell[] = {
+        8, 8, 0, 6, 0, terminalAction,
+        'T','e','r','m','i','n','a','l','B','u','i','l','t',' ','i','n'
+    };
+    lib->rows[lib->count] = shell;
+    lib->documents = 1;
+    return 1;
+}
+
+// Finder order starts with the three original shortcuts. In shared mode
+// the four document action IDs already match their Finder row indices.
+static int shortcutRow(int id)
+{
+    if (id == 1 || id == 2) return id - 1;
+    if (id == terminalAction) return 2;
+    return id >= 3 && id <= 6 ? id : -1;
+}
+
 static uint8_t lowerASCII(uint8_t c)
 {
     return c >= 'A' && c <= 'Z' ? c + 32 : c;
 }
 
-static int containsName(const uint8_t *row, const uint8_t *query, int length)
+static int containsName(const uint8_t *name, int n, const uint8_t *query, int length)
 {
-    int n = row[0];
     if (!length) return 1;
     for (int i = 0; i <= n - length; i++) {
         int j = 0;
-        while (j < length && lowerASCII(row[6+i+j]) == lowerASCII(query[j])) j++;
+        while (j < length && lowerASCII(name[i+j]) == lowerASCII(query[j])) j++;
         if (j == length) return 1;
     }
     return 0;
@@ -90,12 +124,17 @@ static void filterLibrary(Library *lib, int category, const uint8_t *query, int 
     // candidates. Keep the successful result set valid during paging.
     lib->results = 0;
     int exact = -1;
-    for (int i = 0; i < lib->count; i++) {
+    for (int i = 0; i < lib->count + lib->documents; i++) {
         const uint8_t *row = lib->rows[i];
         if (category == preparedOnly) {
-            if (row[5] < 3) continue;
+            if (row[5] < 3 || row[5] == terminalAction) continue;
         } else if (category >= 0 && (!row[3] || (category && row[3] != category))) continue;
-        if (!containsName(row, query, length)) continue;
+        // Calculator is the only package whose Finder name differs by
+        // more than letter case. Retain the package spelling for searches.
+        static const uint8_t calculator[] = "Calculator";
+        if (!containsName(row + 6, row[0], query, length) &&
+            !(lib->documents && row[5] == 2 &&
+              containsName(calculator, sizeof calculator - 1, query, length))) continue;
         if (length == row[0]) exact = lib->results;
         lib->matches[lib->results++] = i;
     }

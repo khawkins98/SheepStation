@@ -7,6 +7,56 @@
 
 static Library lib;
 
+static void testDocuments(void)
+{
+    static const uint8_t fixture[] = {
+        'U','C','L','1',0,0,0,6,
+        7,1,0,1,1,4, 'a','b','i','w','o','r','d','1',
+        7,1,0,2,1,1, 'f','i','r','e','f','o','x','1',
+        10,1,0,6,1,2, 'g','a','l','c','u','l','a','t','o','r','1',
+        8,1,0,1,1,5, 'g','n','u','m','e','r','i','c','1',
+        8,1,0,6,1,3, 'm','o','u','s','e','p','a','d','1',
+        9,1,0,3,1,6, 'r','i','s','t','r','e','t','t','o','1'
+    };
+    assert(!enableDocuments(&lib, "MAGR", 4)); // Only abiword in the previous fixture.
+    assert(parseLibrary(&lib, fixture, sizeof fixture));
+    assert(!enableDocuments(&lib, "MAG", 3));
+    assert(!enableDocuments(&lib, "MAGR", 5));
+    assert(!enableDocuments(&lib, "MAGG", 4));
+    assert(!enableDocuments(&lib, "AMGR", 4));
+    assert(!enableDocuments(&lib, NULL, 4));
+    assert(!lib.documents);
+    filterLibrary(&lib, -1, NULL, 0);
+    assert(lib.results == 6);
+    assert(enableDocuments(&lib, "MAGR", 4) && lib.documents);
+    assert(lib.count == 6 && lib.prepared == 4);
+    assert(shortcutRow(0) == -1 && shortcutRow(7) == -1);
+    assert(shortcutRow(1) == 0 && shortcutRow(2) == 1 && shortcutRow(terminalAction) == 2);
+    for (int id = 3; id <= 6; id++) assert(shortcutRow(id) == id);
+    for (int category = -1; category <= 0; category++) {
+        filterLibrary(&lib, category, NULL, 0);
+        assert(lib.results == appCount);
+        const char *names[] = {"Firefox","Calculator","Terminal","Mousepad","AbiWord","Gnumeric","Ristretto"};
+        for (int i = 0; i < appCount; i++) {
+            filterLibrary(&lib, category, (const uint8_t *)names[i], strlen(names[i]));
+            assert(lib.results == 1);
+            const uint8_t *row = lib.rows[lib.matches[lib.selection]];
+            assert(shortcutRow(row[5]) == i);
+        }
+        filterLibrary(&lib, category, (const uint8_t *)"galculator", 10);
+        assert(lib.results == 1 && shortcutRow(lib.rows[lib.matches[0]][5]) == 1);
+    }
+    filterLibrary(&lib, preparedOnly, NULL, 0);
+    assert(lib.results == 4);
+    for (int i=0; i < lib.results; i++) {
+        int row = shortcutRow(lib.rows[lib.matches[i]][5]);
+        assert(row >= 3 && row <= 6);
+    }
+    assert(parseLibrary(&lib, fixture, sizeof fixture) && !lib.documents);
+    filterLibrary(&lib, -1, (const uint8_t *)"terminal", 8);
+    assert(!lib.results);
+}
+
 int main(void)
 {
     static const uint8_t fixture[] = {
@@ -65,6 +115,8 @@ int main(void)
     assert(trialReply('F', "FF") == 0 && trialReply('G', "FF") == 0);
     assert(trialReply('A', "BB") < 0 && trialReply('G', "AB") < 0);
     assert(trialReply('?', "AA") < 0 && trialReply('A', "11") < 0);
+
+    testDocuments();
 
     // Check bounds and paging at the maximum catalogue size.
     static uint8_t data[8 + 12 * libraryLimit + 1] = {'U','C','L','1',0,0,0xea,0x60};
