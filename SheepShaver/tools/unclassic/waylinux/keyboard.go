@@ -56,7 +56,7 @@ func bindKeyboard(c *net.UnixConn) error {
 
 type stroke struct {
 	code uint32
-	alt  bool
+	mods uint32
 }
 
 func browserKey(name string) stroke {
@@ -71,15 +71,15 @@ func browserKey(name string) stroke {
 		}
 		for i := range row.letters {
 			if row.letters[i] == name[0] {
-				return stroke{row.base + uint32(i), false}
+				return stroke{row.base + uint32(i), 0}
 			}
 		}
 	}
 	return map[string]stroke{
-		"space": {57, false}, "backspace": {14, false}, "enter": {28, false}, "escape": {1, false}, "tab": {15, false},
-		"period": {52, false}, "minus": {12, false}, "up": {103, false}, "down": {108, false},
-		"left": {105, false}, "right": {106, false}, "pageup": {104, false}, "pagedown": {109, false},
-		"back": {105, true}, "forward": {106, true}, "reload": {63, false}, "home": {102, true},
+		"space": {57, 0}, "backspace": {14, 0}, "enter": {28, 0}, "escape": {1, 0}, "tab": {15, 0},
+		"period": {52, 0}, "minus": {12, 0}, "up": {103, 0}, "down": {108, 0},
+		"left": {105, 0}, "right": {106, 0}, "pageup": {104, 0}, "pagedown": {109, 0},
+		"back": {105, 8}, "forward": {106, 8}, "reload": {63, 0}, "home": {102, 8},
 	}[name]
 }
 
@@ -88,17 +88,17 @@ func press(c net.Conn, key stroke) error {
 		return errors.New("unknown key")
 	}
 	c.SetWriteDeadline(time.Now().Add(time.Second))
-	if key.alt {
-		if err := request(c, 5, 2, 8, 0, 0, 0); err != nil {
+	if key.mods != 0 {
+		if err := request(c, 5, 2, key.mods, 0, 0, 0); err != nil {
 			return err
-		} // Mod1
+		} // Fixed XKB layout, Ctrl=4, Mod1=8.
 	}
 	for _, state := range []uint32{1, 0} {
 		if err := request(c, 5, 1, uint32(time.Now().UnixMilli()), key.code, state); err != nil {
 			return err
 		}
 	}
-	if key.alt {
+	if key.mods != 0 {
 		return request(c, 5, 2, 0, 0, 0, 0)
 	}
 	return nil

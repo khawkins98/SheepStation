@@ -73,6 +73,18 @@ def bootstrap(linux, cancel):
 
 menu = MenuClock()
 
+# Shared Firefox has a larger menu than the standalone browser. Keep the
+# extra chords local to this transport and out of the Calculator slot.
+FIREFOX_ACTIONS = frozenset(
+    b"UW KEY " + name + b" 0" for name in b"location find next all undo".split()
+)
+
+
+def shared_allowed(request, browser):
+    return (browser and bytes(request) in FIREFOX_ACTIONS) or wayland_bridge.allowed(
+        request, browser
+    )
+
 
 def relay(
     mac,
@@ -84,7 +96,7 @@ def relay(
     slot,
     attempt,
     *,
-    allowed=wayland_bridge.allowed,
+    allowed=shared_allowed,
     telemetry=None,
 ):
     last = time.monotonic()

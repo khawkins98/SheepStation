@@ -46,6 +46,12 @@ archive of saved notes and drafts in the selected private state directory
 after each accepted edit. Quitting with Keep Draft retains this checkpoint.
 A logical reconnect uses Command-R. Physical loss requires a new boot.
 
+In shared Firefox, Command-L selects the location bar and Command-R
+reloads the page. Command-F opens Find, Command-G finds the next match,
+Command-A selects all and Command-Z undoes an edit. Choose Navigate →
+Refresh Image to request a repaint. The standalone monochrome demo below
+keeps its original shortcuts.
+
 Stop the session before changing the catalogue. To test an upgrade repeat
 the install command with version 2 and both occurrences of Notes-1 changed
 to Notes-2. The two builds use the same schema. The installation reference

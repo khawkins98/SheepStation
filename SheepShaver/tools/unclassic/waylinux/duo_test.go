@@ -62,3 +62,27 @@ func TestFocusedChildWithFloatingDialog(t *testing.T) {
 		t.Fatal("dialog was not rejected")
 	}
 }
+
+func TestSharedBrowserActions(t *testing.T) {
+	previous := rgb
+	defer func() { rgb = previous }()
+	for name, code := range map[string]uint32{"location": 38, "find": 33, "next": 34, "all": 30, "undo": 44} {
+		cmd := "UW KEY " + name + " 0"
+		rgb = false
+		if verb, _, _ := parse(cmd, true); verb != "" {
+			t.Fatal("standalone browser accepted", name)
+		}
+		rgb = true
+		if verb, _, _ := parse(cmd, false); verb != "" {
+			t.Fatal("calculator accepted", name)
+		}
+		if verb, _, key := parse(cmd, true); verb != "KEY" || key != (stroke{code, 4}) {
+			t.Fatalf("wrong shared action %q: %v", name, key)
+		}
+	}
+	for _, name := range []string{"save", "quit", "open", "window", "location 0", "ctrl"} {
+		if verb, _, _ := parse("UW KEY "+name+" 0", true); verb != "" {
+			t.Fatal("unexpected Firefox action", name)
+		}
+	}
+}

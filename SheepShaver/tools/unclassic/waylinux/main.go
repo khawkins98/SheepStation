@@ -140,6 +140,12 @@ var keys = map[string]point{
 	"clear": {419, 89}, "backspace": {480, 89},
 }
 
+// Fixed Ctrl chords for the shared Firefox Edit and Navigate menus.
+var firefoxActions = map[string]stroke{
+	"location": {38, 4}, "find": {33, 4}, "next": {34, 4},
+	"all": {30, 4}, "undo": {44, 4},
+}
+
 // Key interpretation is exclusive to the application that owns the seat.
 // In particular, a calculator command must never become a browser click.
 func parse(line string, browser bool) (string, point, stroke) {
@@ -157,6 +163,13 @@ func parse(line string, browser bool) (string, point, stroke) {
 			break
 		}
 		if browser {
+			// Shared Firefox only. Never accept raw Linux modifier masks
+			// or give a standalone monochrome session new shortcuts.
+			if rgb {
+				if key, ok := firefoxActions[parts[2]]; ok {
+					return "KEY", point{}, key
+				}
+			}
 			if key := browserKey(parts[2]); key.code != 0 {
 				return "KEY", point{}, key
 			}
@@ -247,7 +260,7 @@ func serve(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) error {
 			// Page navigation takes longer than GTK input. GET can force
 			// another frame if the document is still rendering.
 			delay := 90 * time.Millisecond
-			if keyboard != nil && (verb == "CLICK" || key.alt || key.code == browserKey("reload").code) {
+			if keyboard != nil && (verb == "CLICK" || key.mods != 0 || key.code == browserKey("reload").code) {
 				delay = 300 * time.Millisecond
 			}
 			time.Sleep(delay)

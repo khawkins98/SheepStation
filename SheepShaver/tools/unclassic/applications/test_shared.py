@@ -12,6 +12,17 @@ import shared as duo
 
 
 class Pair(unittest.TestCase):
+    def test_firefox_actions(self):
+        for name in b"location find next all undo".split():
+            line = bytearray(b"UW KEY " + name + b" 0")
+            self.assertTrue(duo.shared_allowed(line, True))
+            self.assertFalse(duo.shared_allowed(line, False))
+            self.assertFalse(duo.wayland_bridge.allowed(line, True))
+        for name in b"save open window quit ctrl".split():
+            self.assertFalse(duo.shared_allowed(b"UW KEY " + name + b" 0", True))
+        self.assertFalse(duo.shared_allowed(b"UW KEY find 1", True))
+        self.assertFalse(duo.shared_allowed(b"UW KEY next 0\n", True))
+
     def test_bad_compression(self):
         decoder = duo.Colour()
         with self.assertRaisesRegex(ValueError, "compression"):

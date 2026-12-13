@@ -14,11 +14,20 @@ resource 'MENU' (130) {
     { "Back", noIcon, "[", noMark, plain;
       "Forward", noIcon, "]", noMark, plain;
       "Home", noIcon, noKey, noMark, plain;
-      "Reload Page", noIcon, "L", noMark, plain;
+      "Reload Page", noIcon, "R", noMark, plain;
       "-", noIcon, noKey, noMark, plain;
-      "Refresh Image", noIcon, "R", noMark, plain; }
+      "Refresh Image", noIcon, noKey, noMark, plain;
+      "Open Location", noIcon, "L", noMark, plain; }
 };
-resource 'MBAR' (128) { { 128, 129, 130 }; };
+resource 'MENU' (131) {
+    131, textMenuProc, allEnabled, enabled, "Edit",
+    { "Undo", noIcon, "Z", noMark, plain;
+      "Select All", noIcon, "A", noMark, plain;
+      "-", noIcon, noKey, noMark, plain;
+      "Find...", noIcon, "F", noMark, plain;
+      "Find Next", noIcon, "G", noMark, plain; }
+};
+resource 'MBAR' (128) { { 128, 129, 131, 130 }; };
 #include "Processes.r"
 
 resource 'SIZE' (-1) {

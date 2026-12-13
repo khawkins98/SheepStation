@@ -150,7 +150,7 @@ func TestBrowserKeys(t *testing.T) {
 			t.Fatalf("invalid key %q", name)
 		}
 		unique[key] = true
-		if key.alt != (name == "back" || name == "forward" || name == "home") {
+		if (key.mods == 8) != (name == "back" || name == "forward" || name == "home") {
 			t.Fatalf("unexpected modifier for %q", name)
 		}
 	}
@@ -165,17 +165,22 @@ func TestBrowserKeys(t *testing.T) {
 }
 
 func TestBrowserShortcutRelease(t *testing.T) {
+	t.Run("history", func(t *testing.T) { checkShortcut(t, browserKey("back"), 8, 105) })
+	t.Run("location", func(t *testing.T) { checkShortcut(t, firefoxActions["location"], 4, 38) })
+}
+
+func checkShortcut(t *testing.T, key stroke, modifier, code uint32) {
 	client, server := net.Pipe()
 	defer client.Close()
 	defer server.Close()
 	server.SetDeadline(time.Now().Add(time.Second))
 	done := make(chan error, 1)
-	go func() { done <- press(client, browserKey("back")) }()
-	// Mod1 must be cleared after the left key release.
+	go func() { done <- press(client, key) }()
+	// The modifier must be cleared before the next ordinary keystroke.
 	for _, packet := range [][]uint32{
-		{5, 24<<16 | 2, 8, 0, 0, 0},
-		{5, 20<<16 | 1, 0, 105, 1},
-		{5, 20<<16 | 1, 0, 105, 0},
+		{5, 24<<16 | 2, modifier, 0, 0, 0},
+		{5, 20<<16 | 1, 0, code, 1},
+		{5, 20<<16 | 1, 0, code, 0},
 		{5, 24<<16 | 2, 0, 0, 0, 0},
 	} {
 		got := make([]uint32, len(packet))

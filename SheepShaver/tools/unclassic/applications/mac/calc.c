@@ -77,6 +77,9 @@ static void stop(const char *reason)
     retire();
     failure = reason;
     DisableItem(GetMenuHandle(130), 0);
+#ifdef UNCLASSIC_FIREFOX
+    DisableItem(GetMenuHandle(131), 0);
+#endif
     refresh();
 }
 
@@ -162,6 +165,15 @@ static void choose(long cmd)
         }
         break;
     case 129: quit=1;break;
+#ifdef UNCLASSIC_FIREFOX
+    // Mousepad also uses W and the web keyboard, with a different menu.
+    case 131:
+        if (item == 1) enqueue("UW KEY undo 0\n");
+        if (item == 2) enqueue("UW KEY all 0\n");
+        if (item == 4) enqueue("UW KEY find 0\n");
+        if (item == 5) enqueue("UW KEY next 0\n");
+        break;
+#endif
     case 130:
 #ifdef UNCLASSIC_WEB
         if (item == 1) enqueue("UW KEY back 0\n");
@@ -169,6 +181,7 @@ static void choose(long cmd)
         if (item == 3) enqueue("UW KEY home 0\n");
         if (item == 4) enqueue("UW KEY reload 0\n");
         if (item == 6) enqueue("UW GET 0 0\n");
+        if (item == 7) enqueue("UW KEY location 0\n");
 #else
         if (item == 1) enqueue("UW KEY clear 0\n");
         if (item == 2) enqueue("UW GET 0 0\n");
@@ -190,9 +203,10 @@ static void mouse(EventRecord *e)
         int tracking=attached && drawn && front() && (grant || terminalSession('A'))
             && transfer(regs,"UW MENU 1\n",10)==10;
         long choice=MenuSelect(p);
-        if(tracking && transfer(regs,"UW MENU 0\n",10)!=10)stop("Disconnected");
+        // About may keep the other Classic event loops suspended too.
         if (!front())revoke();
         choose(choice);
+        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Disconnected");
         break;
     }
     case inSysWindow: SystemClick(e, w); break;
@@ -254,7 +268,14 @@ int main(void)
             case keyDown:
             case autoKey:
                 if (e.modifiers & 0x100) {
-                    if (e.what == keyDown) choose(MenuKey(e.message & charCodeMask));
+#ifdef UNCLASSIC_FIREFOX
+                    // MenuKey sees a character only. Never reinterpret a modified
+                    // shortcut (including right Shift/Option/Control) as plain Cmd.
+                    if (e.what == keyDown && !(e.modifiers & 0xfa00) && front())
+#else
+                    if (e.what == keyDown)
+#endif
+                        choose(MenuKey(e.message & charCodeMask));
                 } else {
 #ifdef UNCLASSIC_WEB
                     const char *name = webKey(e.message & charCodeMask, e.modifiers);
