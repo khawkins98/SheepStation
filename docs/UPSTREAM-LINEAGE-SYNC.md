@@ -1,7 +1,7 @@
 # Upstream Lineage and Pickup Ledger
 
-**Last checked:** 2026-12-10\
-**SheepStation base:** `07c6343a39` (`origin/main`)\
+**Last checked:** 2026-12-13 (watchlist tips below were fetched 2026-12-10/11; December pickups closed 2026-12-13)\
+**SheepStation base:** `aebcc451c2` (`origin/main`)\
 **Comparison boundary:** 2026-08-11 (the previous sweep)
 
 > The 2026-12-10 sweep's outcome, credits and remaining candidates are in the
@@ -63,7 +63,7 @@ or too divergent to copy.
 
 | Repository | Relevant refs | Flavor and why it remains watched | Tier | License | Last-seen ref tip(s) | Checked |
 |---|---|---|---|---|---|---:|
-| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) | `master`, [pull request 30](https://github.com/carbjo/PocketShaver/pull/30) | iOS/Mac Catalyst SheepShaver with Metal NQD/RAVE/OpenGL/DSp HLE and a dyngen-style ARM64 JIT. Pull request 30 (desktop OpenGL/SDL, WIP Glide, CMake, Cinepak and media) was closed unmerged; that work continues in RandoOnSteam's fork. Gap-checked 2026-12-11. New leads beyond the December sweep: a hang on the Sound Manager `'cmfa'` query (Diablo II), a JIT self-test at launch, and evidence that `allow-jit` alone is enough. | Technique | GPL-2.0-or-later; PR-file caveat*; `UdpChecksum.mm` is GPL-2.0-only (QEMU) and the Bonjour files have no headers | `394a5a1952`; PR 30 closed unmerged at `4afe3947b4` (2026-09-14) | 2026-12-11 |
+| [carbjo/PocketShaver](https://github.com/carbjo/PocketShaver) | `master`, [pull request 30](https://github.com/carbjo/PocketShaver/pull/30) | iOS/Mac Catalyst SheepShaver with Metal NQD/RAVE/OpenGL/DSp HLE and a dyngen-style ARM64 JIT. Pull request 30 (desktop OpenGL/SDL, WIP Glide, CMake, Cinepak and media) was closed unmerged; that work continues in RandoOnSteam's fork. Gap-checked 2026-12-11. Three leads from that check (`'cmfa'` in `#89`, JIT W^X launch self-test and `allow-jit`-only entitlement narrowing in `#87`) have since landed. | Technique | GPL-2.0-or-later; PR-file caveat*; `UdpChecksum.mm` is GPL-2.0-only (QEMU) and the Bonjour files have no headers | `394a5a1952`; PR 30 closed unmerged at `4afe3947b4` (2026-09-14) | 2026-12-11 |
 | [Cronocide/macemu](https://github.com/Cronocide/macemu) | `master` | Parallel Linux AArch64 dyngen JIT; new monolithic RAVE/GL HLE, diagnostics and JIT follow-up needs provenance and behavioral review. | Technique | GPL-2.0-or-later* | `27e892cc3b` (the 2026-08-11 row recorded headline `35ca6d61b2`; 18 later June commits were missed) | 2026-12-10 |
 | [sgtbilge/macemu](https://github.com/sgtbilge/macemu) | `master` | SheepShaver on Apple Silicon/macOS 26/Xcode 26/SDL3; build-shim reconnaissance, not the same JIT. | Direct | GPL-2.0-or-later* | `e3faca1ade` | 2026-12-10 |
 | [zydeco/macemu](https://github.com/zydeco/macemu) | `rootless` | Native/rootless macOS UI, Xcode and static-dependency ideas; largely BasiliskII and divergent. | Technique | GPL-2.0-or-later* | `841a7cc048` | 2026-12-10 |
@@ -85,7 +85,7 @@ or too divergent to copy.
 | [e-z-g/macemu](https://github.com/e-z-g/macemu) | `master`, `carmen-android` | arm64 `testandset`/unlock (our `spin_lock` is a no-op on arm64), scripted macOS runs, Android. | Direct + technique | GPL-2.0-or-later* | `16620f9bfb`; `9e1f479423` | 2026-12-10 |
 | [RandoOnSteam/PocketShaver](https://github.com/RandoOnSteam/PocketShaver) | `master`, `osxguestnewglenginehack` | Continuation of PocketShaver PR 30 (desktop OpenGL/Glide HLE) and donor of kanjitalk PR #332. Scenario inventory only. | Technique | GPL-2.0-or-later for its own files; Sierra files vary* | `5e993413ce`; `9a57ba3847` | 2026-12-10 |
 | [metalsnake-classic-mac-ports/ouro-macemu](https://github.com/metalsnake-classic-mac-ports/ouro-macemu) | `ouro` | Fix collector plus headless runs, scripting monitor and resource-load trace. | Technique | GPL-2.0-or-later* | `d6865db922` | 2026-12-10 |
-| [billcavalieri/macemu](https://github.com/billcavalieri/macemu) | `sheepforce` | Independent NewWorld 9.2.1 effort with its own ARM64 JIT, per-VM control socket, MCP server and guest agent. Reviewed 2026-12-11. Useful leads: a long-running self-modifying-code stress test, an `stwcx.` reservation-on-slow-path issue (their `5626442e`; our JIT has the same shape, unconfirmed), and audio queue-depth and end-of-song hazards. | Technique | Mixed: audio, device and core JIT files are GPL-2.0-or-later; 52 files say "(C) Bill Cavalieri / Part of SheepShaver" with no grant and many have no header, so MCP, Shears, SheepBench, verify mode and the 68k JIT are reference-only | `6e90d26cde` (unchanged) | 2026-12-11 |
+| [billcavalieri/macemu](https://github.com/billcavalieri/macemu) | `sheepforce` | Independent NewWorld 9.2.1 effort with its own ARM64 JIT, per-VM control socket, MCP server and guest agent. Reviewed 2026-12-11. Its `stwcx.` reservation-on-slow-path and `#59` SMC stress leads landed in `#87`, and audio pause-bleed, `guest_ready` RPC, and Guest Tools host-presence guard landed in `#89`. | Technique | Mixed: audio, device and core JIT files are GPL-2.0-or-later; 52 files say "(C) Bill Cavalieri / Part of SheepShaver" with no grant and many have no header, so MCP, Shears, SheepBench, verify mode and the 68k JIT are reference-only | `6e90d26cde` (unchanged) | 2026-12-11 |
 | [cat7/macemu-cat7](https://github.com/cat7/macemu-cat7) (not a GitHub fork) | `usb-passthrough`, `scsi`, `vmnet` | 9.1/9.2 on stock SheepShaver via host-side NanoKernel 2 services (overlaps our New Classic profile), plus sound input, host printer and USB pass-through. Invisible to fork enumeration. Reviewed 2026-12-11. Its best lead is sound input, which needs VM-on-safe guest addressing. | Technique | GPL-2.0-or-later per-file grants, but the headers credit the original SheepShaver authors, all 76 cat7 commits carry AI co-author trailers, and the claimed virtio-print source is unpublished. Confirm provenance before any port. No repo licence metadata | `66e7f4867f` (`scsi` and `vmnet` merged into it) | 2026-12-11 |
 
 `*` means the repository inherits GPL-2.0-or-later headers and `COPYING`, but the row has not
@@ -243,7 +243,7 @@ primary licence texts, not legal advice.
 | Ref | Commits in window | Content finding | Verdict |
 |---|---:|---|---|
 | `cebix/master` | 10 (5 non-merge) | All five are the same changes as kanjitalk755 commits (`stfiwx`, ExtFS, K&R cleanup). | Covered under kanjitalk755. |
-| `kanjitalk755/master` | 63 (49 non-merge) | Mach timer lost wake-up (`2d6e326e9e`, `92f6dd6a75`), ExtFS Mac OS 9 fixes (`9107beb254`), >2 GiB file clamp (`6ee810156b`, `e6d6dd5187`), SDL3 init and renderer checks (`052ed9c02f`). `stfiwx` and the audio_sdl3 shutdown fix are already present. The rest is BasiliskII, Windows or packaging. | Three landed (see below); the timer port remains. Minor items (`ZapPRAM` `vmdir`, only reachable from the GTK editor; slirp `-std=gnu99`, already handled by our gnu89 probe) need no action. |
+| `kanjitalk755/master` | 63 (49 non-merge) | Mach timer lost wake-up (`2d6e326e9e`, `92f6dd6a75`), ExtFS Mac OS 9 fixes (`9107beb254`), >2 GiB file clamp (`6ee810156b`, `e6d6dd5187`), SDL3 init and renderer checks (`052ed9c02f`). `stfiwx` and the audio_sdl3 shutdown fix were already present. The rest is BasiliskII, Windows or packaging. | All relevant items landed (`#48`/`#52`, then timer and remaining ExtFS/>2 GiB work in `#89`). Minor items (`ZapPRAM` `vmdir`, only reachable from the GTK editor; slirp `-std=gnu99`, already handled by our gnu89 probe) need no action. |
 | `rcarmo/master` | 1 | BasiliskII checksum and constant-fold fixes; no SheepShaver path. Open PR #1 (our own carry fix) is redundant now that both trees use CMP+ADCS. | No port. |
 
 ### December 2026 findings
@@ -265,29 +265,26 @@ small GPL-2.0-or-later ports and which are independent reimplementations.
   kanjitalk755 `9107beb254`, cebix `32b0e8757a`) and safe handling of host files over 2 GiB
   (Photosounder `6ee810156b`, asvitkine `e6d6dd5187`, plus local read-only guarding).
 
-**Remaining candidates.** Each is unmeasured on a 9.2.2 guest unless stated. All of them, together
-with ideas from other emulator sources, are tracked with credits in
-[#78](https://github.com/khawkins98/SheepStation/issues/78), and they move to their own issue when work starts.
+**Landed (2026-12-12 to 2026-12-13, closing [#78](https://github.com/khawkins98/SheepStation/issues/78) + `Part of #15`).** Four aggregate waves (`#86`, `#87`, `#89`, `#91`) plus Wave 5 (`#94`) landed every accepted item from the December sweep and deep dives, with exact credits verified in code comments and PR bodies:
 
-- **Mach timer lost wake-up** (invariablyafk `c338b1edab`, asvitkine `92f6dd6a75`). Low impact:
-  the default clamp guest clock bounds the timer sleep to 10 ms. It is still worth porting for the
-  thread join on exit.
-- **slirp:**
-  - fill the TCP template on SYN (invariablyafk `143db2951b`, on a topic branch only);
-  - re-read host DNS after network changes (Snow `acb229d380`);
-  - decide the NAT policy for SheepSSL on LAN addresses and for guest access to host loopback (Snow
-    `85608d80e9`, `40068aa037`).
-- **OpenPIC:** a CTPR-masked edge interrupt is lost at IACK (QEMU `2c87618bcc`). Our model copies the
-  pre-fix QEMU on purpose, so measure the existing counters first, and record it as a known delta
-  from the pinned QEMU 11.0.2 oracle.
-- **Audio with no host device:** keep the guest audio clock running (carbjo `99b4523714`; DingusPPC
-  `57eb29e26c` as an oracle; Snow `7ef3ab81bf`).
-- **Sound input:** cat7's `.AppleSoundInput` (`macemu-cat7`, `usb-passthrough`).
-- **Rage128 fog:** the fog-enable bit is not read, so fogged draws render without fog. Scenario leads
-  come from the PocketShaver HLE line (Sierra Burkhart, Cronocide, RandoOnSteam). These are
-  behaviour references only.
-- **Not adopted:** kanjitalk755 PR #332 and the other HLE `gfxaccel` engines (synthetic capability,
-  and licence gaps).
+- [#86](https://github.com/khawkins98/SheepStation/pull/86) (`9680c673`, Wave 1; fixes `#85`): persistent-format inventory (`docs/dev/PERSISTENT-FORMATS.md`), 1.0 `Compatibility` and upgrade-test notes, `check_format_versions.py` (`cebix`/Frodo 4.5, `dadanobel`/Ptolemy), handbook VDE printing & `AGENTS.md` `$AF0` caveats, and the `#85` slot-boot admission fix.
+- [#87](https://github.com/khawkins98/SheepStation/pull/87) (`edff5bf2`, Wave 2): `stwcx.` XLATE slow-exit fix and `#59` `10^5`-cycle SMC stress (`billcavalieri` leads), public G4 `ppc-testresults.dat.bz2` oracle revival (`test-powerpc`, MD5 `3e29432abb6e21e625a2eef8cf2f0840`, 0/2,240,022 errors Stage A & B), `fmadds` single rounding (`dolphin-emu/dolphin#13868`, `dolphin-emu/dolphin#13900`), guest FP rounding isolation (`billcavalieri`), interpreter `isync` SMC (`mihaip` `f44bedce69`), `!PPC_ENABLE_FPU_EXCEPTIONS=0` scope comments, `#51` CAS-retry telemetry + `CONCURRENCY-MODEL.md` re-derivation (`#717`), `[JIT-WX-SELFTEST]` + `allow-jit`-only entitlement narrowing (`sierra760` `b4290ecad7`, `carbjo` `6a6ca9e75d`), `#15` CPU exit/profile census (`dadanobel`/Ptolemy), and `bench-vmx-fft`.
+- [#89](https://github.com/khawkins98/SheepStation/pull/89) (`a5c60658`, Wave 3; fixes `#80`): audio pause-bleed clear/cap (`<=3 ms`, `billcavalieri` `c65c6ecb`/`cb4fa437`) + `'cmfa'` `AudioGetInfo` (`sierra760` `89e8932167`), `[SHEEPSTATION-TESTBENCH]` (`cebix`/Frodo 4.5) + Guest Tools host-presence guard (`billcavalieri` `2df196c6c3`) + `guest_ready` RPC + CST MP atomics & 133-selector Gestalt census (`SamwiseMerriadoc`/Copland-Revamped), Mach timer condvar/join (`invariablyafk` `c338b1edab`, `asvitkine` `92f6dd6a75`), serialized ExtFS fixes (`Write`/`SetEOF` >2 GiB & >4 GiB rsrc growth by `Photosounder`/`asvitkine`; deferred Mac OS 9 FSM selectors `kanjitalk755/macemu#330` / `cebix/macemu#298`; unique <=31-byte names & 10k lookup by `ozbenh`/Snow; macOS guest-set dates `cat7/macemu-cat7` `e4af3fa079` as Tier 3 `GPL-2.0-or-later`; `cebix/macemu#297` journeys; CNID preservation invariant), full port-443/loopback SheepSSL policy (`ozbenh`/Snow) + `#80` UTF-8 URL encoding, slirp `tcp_template()` in `TCPS_LISTEN` (`invariablyafk` `143db2951b`) & rate-limited DNS refresh (`ozbenh`/Snow `acb229d380`), and Rage 128 per-vertex fog (`TEX_CNTL` bit 7; `sierra760`, `Cronocide`, `RandoOnSteam` scenario leads).
+- [#91](https://github.com/khawkins98/SheepStation/pull/91) (`8b56e11b`, Wave 4; fixes `#69`, `#82`, `#84`): `.sheepstation`/`.sheepvm`/disk-image file associations, `RunEvent::Opened`, `--open PATH`, and `prefs.rs` header fix (`cebix`/Frodo 4.5, `adespoton` `dadanobel/ptolemy#14`), `#84` `.storage.lock` fd-64 isolation across all 3 launch routes, E2E `#69`/`#82`/icon-search `BOMB` fixes (`SamwiseMerriadoc`/Copland-Revamped), ASan libFuzzer harnesses (`SavantEnvs` `274123c42c` reference; caught & fixed two `slirp` OOB bugs), `pef_traceback_scan.py` (`SamwiseMerriadoc`/Copland-Revamped), Ptolemy beta 6 notes, and August roundup checks.
+- [#94](https://github.com/khawkins98/SheepStation/pull/94) (`aebcc451`, Wave 5; `Part of #15`): `SelfLoopPlan` bounded diamond (`NS_JIT_SELF_LOOP_DIAMOND=1`), inline `isync` fast-skip, native `mftb`/`mftbu`, and Rage 128 PM4 scan/GART/raster fast-paths.
+
+**Measured and deferred (Wave 0 & `#15` census):**
+
+- **OpenPIC CTPR** (`qemu` `2c87618bcc`): Wave 0 measured `iacks_bad=0` and `lp_ctpr_gated=0` across loaded 9.2.2 and 3D game boots; kept as a known delta from the pinned QEMU 11.0.2 oracle.
+- **Null audio sink** (`carbjo` `99b4523714`, `ozbenh`/Snow `7ef3ab81bf`): Wave 0 measured `nosound` and forced open-failure boots cleanly rejecting via `noHardwareErr` without hanging.
+- **App Nap opt-out** (`billcavalieri`): Wave 0 measured `59.97 ticks/s` across 121.3s hidden `--gui`; no throttling observed.
+- **Census-0 FP/AltiVec forms** (`dadanobel`/Ptolemy `fres`/`frsqrte`/`vrfip`/`vrfim`/`vcmpbfp`/FP `Rc=1`/tiny denormals): 0 hits across `23.27M` exits in `#87`; moved to Later on `#78`. (`--deterministic` flag in `sheep` was skipped in favor of `SheepShaver/tools/ns-load-ab`.)
+
+**Remaining candidates.** Tracker [#78](https://github.com/khawkins98/SheepStation/issues/78) is now **CLOSED**.
+
+- **Sound input:** `cat7`'s `.AppleSoundInput` (`cat7/macemu-cat7`, `usb-passthrough`) remains in Later pending the maintainer's microphone permission/entitlement decision.
+- **Other Later items:** 48 lower-priority or trigger-gated items remain archived in `#78`'s collapsed "Later" list (only pull in when a concrete trigger fires).
+- **Not adopted:** `kanjitalk755/macemu#332` and the other HLE `gfxaccel` engines (synthetic capability and licence gaps).
 
 **Already present here:** `stfiwx`, the audio_sdl3 shutdown fix, the slirp `%256s` fix, the subfe/adde
 carry fix (rcarmo PR #1 is redundant) and the AltiVec aliasing fix.

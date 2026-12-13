@@ -28,7 +28,7 @@ tips are in [`UPSTREAM-LINEAGE-SYNC.md`](UPSTREAM-LINEAGE-SYNC.md).
 | Host-accelerated graphics study | PocketShaver/Cronocide | ✅ [#888](https://github.com/khawkins98/NewSheep/issues/888) closed 2026-08-14 (authentic Rage128 PM4 to Metal route; see `CHANGELOG.md`). December 2026: the HLE line continues as kanjitalk755 PR #332, which its maintainer does not expect to merge; SheepStation does not adopt it. |
 | Small red-first pickups, beginning with input edges | Snow and other audited sources | ✅ [#890](https://github.com/khawkins98/NewSheep/issues/890) closed (all six checklist items). |
 | VDE reconnect lifecycle | VirtualBuddy design reference; local libvdeplug contract | ✅ [#891](https://github.com/khawkins98/NewSheep/issues/891) closed after [#898](https://github.com/khawkins98/NewSheep/issues/898) proved host transport; whether guest-authored traffic recovery was separately measured is unverified (see the ledger). |
-| `spcflags` memory-ordering audit | Cronocide cross-check | ✅ [#717](https://github.com/khawkins98/NewSheep/issues/717) for `spcflags`. Its premise that `InterruptFlags` was locked was false on arm64 until [#51](https://github.com/khawkins98/SheepStation/pull/51) made the atomics real (2026-12-11; see the #717 entry below). |
+| `spcflags` memory-ordering audit | Cronocide cross-check | ✅ [#717](https://github.com/khawkins98/NewSheep/issues/717) for `spcflags`. Its premise that `InterruptFlags` was locked was false on arm64 until [#51](https://github.com/khawkins98/SheepStation/pull/51) made the atomics real (2026-12-11), and [#87](https://github.com/khawkins98/SheepStation/pull/87) added the CAS-retry counter telemetry and re-derived the relaxed-reader proof (2026-12-12; see the #717 entry below). |
 | Contiguous-allocation and bulk-memory content comparison | eyeonpower / AndrewNile | Watch; reopen only if a current local seam or failing gate appears. |
 
 > **Already integrated:** baseline VDE and the SDL3 `UnlockTexture` blit removal; see
@@ -67,6 +67,8 @@ Upstream merge: kanjitalk755/macemu@e2a210ef
 | [`7c6abd69`](https://github.com/khawkins98/NewSheep/commit/7c6abd69001279bb0db194db1e265fae744c26dc) — keyboard grab tracks mouse grab state | [robxnano keyboard-grab branch](https://github.com/robxnano/macemu/tree/keyboard-grab) | [kanjitalk755@e2a210ef](https://github.com/kanjitalk755/macemu/commit/e2a210ef3d7e6bf8d78323570f8c3b3ba4f8c037) |
 | [`5ac6396c`](https://github.com/khawkins98/NewSheep/commit/5ac6396c11d70efaf5dc85ea4c16da9a95dc29e9) — VDE bridge networking exposed as UI option | [quentinmit VDE work](https://github.com/quentinmit/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db) | [kanjitalk755@06d8bc02 (PR #298, merged 2026-04-19)](https://github.com/kanjitalk755/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db) |
 | [`396a7d36`](https://github.com/khawkins98/NewSheep/commit/396a7d36d363084439457e4189ffff39af2491dd) — SDL3 default backend + `UnlockTexture` blit-removal | [amcchord SDL3 fix](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) | [kanjitalk755@e596e215](https://github.com/kanjitalk755/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) |
+
+*For the December 2026 landings (`#48`, `#51`, `#52`, `#86`, `#87`, `#89`, `#91`, `#94`) and exact credits, see [December 2026 findings](UPSTREAM-LINEAGE-SYNC.md#december-2026-findings).*
 
 ---
 
@@ -218,9 +220,7 @@ portable work. The table is the quick answer; later sections give commit-level d
   epoch mailbox; interrupt payloads use atomic/locked source contracts. Relaxed readers are
   therefore correct here. Falsifier: any future flag that solely publishes associated payload
   must acquire at its consumer or give that payload an independent mailbox.
-  **⚠ Premise falsified 2026-12-10, fixed 2026-12-11 by [#51](https://github.com/khawkins98/SheepStation/pull/51)** (the `spcflags` atomics
-  themselves were unaffected; #51's PR body re-derives the relaxed-reader argument now that
-  `InterruptFlags` is really atomic):
+  **⚠ Premise falsified 2026-12-10, fixed 2026-12-11 by [#51](https://github.com/khawkins98/SheepStation/pull/51) and re-verified 2026-12-12 by [#87](https://github.com/khawkins98/SheepStation/pull/87)** (`#87` added the CAS-retry counter telemetry and re-derived the relaxed-reader argument in `SheepShaver/docs/CONCURRENCY-MODEL.md` now that `InterruptFlags` is atomic):
   "interrupt payloads use
   atomic/locked source contracts" is not true on arm64. `Unix/sysdeps.h` has no `__aarch64__`
   `testandset`, so `spin_lock` compiles to nothing, and `atomic_or`/`atomic_and` on `InterruptFlags`
