@@ -286,21 +286,26 @@ static void respond(void)
 
 // Exactly one outstanding RPC. Bound each turn so even sustained transfers
 // leave time for the other Classic apps and the Stop Sharing control.
-static void pump(void)
+// After progress, give the next request one zero-sleep turn through
+// WaitNextEvent. An idle poll immediately restores the one-tick sleep.
+static int pump(void)
 {
     UInt32 start = TickCount(), regs[4];
+    int moved = 0;
     for (int i = 0; sharing && i < 128 && (UInt32)(TickCount() - start) < 2; i++) {
         if (sent < ready) {
             size_t left = ready - sent;
             int n = transfer(regs, (const char *)output + sent, left > 31 ? 31 : left);
             if (n < 0) goto lost;
-            if (!n) return;
+            if (!n) return moved;
+            moved = 1;
             sent += n;
         } else {
             int n = transfer(regs, NULL, 0);
-            if (!n) return;
+            if (!n) return moved;
             if (n < 0 || (size_t)n > sizeof input - received) goto lost;
             memcpy(input + received, regs + 1, n);
+            moved = 1;
             received += n;
             if (received < vHeader) continue;
             if (!target) target = requestSize(input, &request);
@@ -308,9 +313,10 @@ static void pump(void)
             if (received == target) respond();
         }
     }
-    return;
+    return moved;
 lost:
     revoke("Connection lost. Sharing stopped.");
+    return 0;
 }
 
 static void text(short x, short y, const char *s)
@@ -426,15 +432,16 @@ int main(void)
     if (!action) return 2;
     status = "Sharing is off. You can share once per session.";
     refresh();
+    int busy = 0;
     while (!quit) {
         EventRecord e;
-        if (WaitNextEvent(everyEvent, &e, sharing ? 1 : 8, NULL)) {
+        if (WaitNextEvent(everyEvent, &e, sharing ? (busy ? 0 : 1) : 8, NULL)) {
             if (e.what == mouseDown) mouse(&e);
             if (e.what == keyDown && (e.modifiers & cmdKey))
                 choose(MenuKey(e.message & charCodeMask));
             if (e.what == updateEvt && (WindowPtr)e.message == window) draw();
         }
-        if (sharing && !quit) pump();
+        busy = sharing && !quit && pump();
     }
     finishPublish();
     if (sharing) terminalSession('X');
