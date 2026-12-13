@@ -272,16 +272,33 @@ void get_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 	}
 }
 
+/*
+ *  Tier 3 port from upstream cat7/macemu-cat7, file BasiliskII/src/Unix/extfs_unix.cpp,
+ *  revision e4af3fa079 (GPL-2.0-or-later). Local adaptation: split into explicit
+ *  extfs_set_dates(path, cr_date, mod_date) called from shared/extfs.cpp after
+ *  #1958/#2871 PB extent validation instead of offsetting backward from finfo inside
+ *  set_finfo().
+ *
+ *  Set the modification date, but only if the guest changed it: the guest
+ *  writes back the dates it read, and a local time in the hour repeated
+ *  at the end of daylight saving time does not convert back exactly.
+ *  The creation date cannot be set here (and reads as 0).
+ */
+void extfs_set_dates(const char *path, uint32_t /*cr_date*/, uint32_t mod_date)
+{
+	struct stat st;
+	if (mod_date != 0 && stat(path, &st) == 0 && TimeToMacTime(st.st_mtime) != mod_date) {
+		struct utimbuf times;
+		times.actime = st.st_atime;
+		times.modtime = MacTimeToTime(mod_date);
+		if (times.modtime != -1 && utime(path, &times) < 0) {
+			D(bug("utime failed on %s\n", path));
+		}
+	}
+}
+
 void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 {
-	struct utimbuf times;
-	times.actime = MacTimeToTime(ReadMacInt32(finfo - ioFlFndrInfo + ioFlCrDat));
-	times.modtime = MacTimeToTime(ReadMacInt32(finfo - ioFlFndrInfo + ioFlMdDat));
-
-	if (utime(path, &times) < 0) {
-		D(bug("utime failed on %s\n", path));
-	}
-
 	// Open Finder info file
 	int fd = open_finf(path, O_RDWR);
 	if (fd < 0)
@@ -306,7 +323,7 @@ void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
  *  Resource fork emulation functions
  */
 
-uint32 get_rfork_size(const char *path)
+int64_t get_rfork_size(const char *path)
 {
 	// Open resource file
 	int fd = open_rsrc(path, O_RDONLY);
@@ -318,7 +335,7 @@ uint32 get_rfork_size(const char *path)
 	
 	// Close file and return size
 	close(fd);
-	return size < 0 ? 0 : size;
+	return size < 0 ? 0 : (int64_t)size;
 }
 
 int open_rfork(const char *path, int flag)
@@ -361,28 +378,45 @@ ssize_t extfs_write(int fd, void *buffer, size_t length)
 
 bool extfs_remove(const char *path)
 {
-	// Remove helpers first, don't complain if this fails
+	// Remove target first so failed removals (e.g. non-empty dirs or permission
+	// errors) never destroy FinderInfo/resource-fork helpers.
 	char helper_path[MAX_PATH_LENGTH];
+	if (remove(path) < 0) {
+		if (errno == EISDIR || errno == ENOTEMPTY) {
+			DIR *d = opendir(path);
+			if (d != NULL) {
+				struct dirent *de;
+				while ((de = readdir(d)) != NULL) {
+					if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0 &&
+					    strcmp(de->d_name, ".finf") != 0 && strcmp(de->d_name, ".rsrc") != 0) {
+						closedir(d);
+						errno = ENOTEMPTY;
+						return false;
+					}
+				}
+				closedir(d);
+			}
+			helper_path[0] = 0;
+			strncpy(helper_path, path, MAX_PATH_LENGTH - 1);
+			helper_path[MAX_PATH_LENGTH - 1] = 0;
+			add_path_component(helper_path, ".finf");
+			rmdir(helper_path);
+			helper_path[0] = 0;
+			strncpy(helper_path, path, MAX_PATH_LENGTH - 1);
+			helper_path[MAX_PATH_LENGTH - 1] = 0;
+			add_path_component(helper_path, ".rsrc");
+			rmdir(helper_path);
+			if (rmdir(path) < 0)
+				return false;
+		} else {
+			return false;
+		}
+	}
+
 	make_helper_path(path, helper_path, ".finf/", false);
 	remove(helper_path);
 	make_helper_path(path, helper_path, ".rsrc/", false);
 	remove(helper_path);
-
-	// Now remove file or directory (and helper directories in the directory)
-	if (remove(path) < 0) {
-		if (errno == EISDIR || errno == ENOTEMPTY) {
-			helper_path[0] = 0;
-			strncpy(helper_path, path, MAX_PATH_LENGTH-1);
-			add_path_component(helper_path, ".finf");
-			rmdir(helper_path);
-			helper_path[0] = 0;
-			strncpy(helper_path, path, MAX_PATH_LENGTH-1);
-			add_path_component(helper_path, ".rsrc");
-			rmdir(helper_path);
-			return rmdir(path) == 0;
-		} else
-			return false;
-	}
 	return true;
 }
 
@@ -394,19 +428,24 @@ bool extfs_remove(const char *path)
 
 bool extfs_rename(const char *old_path, const char *new_path)
 {
-	// Rename helpers first, don't complain if this fails
+	// Rename file/directory first so failed renames never orphan/clobber helpers.
+	if (rename(old_path, new_path) < 0)
+		return false;
+
 	char old_helper_path[MAX_PATH_LENGTH], new_helper_path[MAX_PATH_LENGTH];
 	make_helper_path(old_path, old_helper_path, ".finf/", false);
-	make_helper_path(new_path, new_helper_path, ".finf/", false);
-	create_helper_dir(new_path, ".finf/");
-	rename(old_helper_path, new_helper_path);
+	if (access(old_helper_path, F_OK) == 0) {
+		make_helper_path(new_path, new_helper_path, ".finf/", false);
+		create_helper_dir(new_path, ".finf/");
+		rename(old_helper_path, new_helper_path);
+	}
 	make_helper_path(old_path, old_helper_path, ".rsrc/", false);
-	make_helper_path(new_path, new_helper_path, ".rsrc/", false);
-	create_helper_dir(new_path, ".rsrc/");
-	rename(old_helper_path, new_helper_path);
-
-	// Now rename file
-	return rename(old_path, new_path) == 0;
+	if (access(old_helper_path, F_OK) == 0) {
+		make_helper_path(new_path, new_helper_path, ".rsrc/", false);
+		create_helper_dir(new_path, ".rsrc/");
+		rename(old_helper_path, new_helper_path);
+	}
+	return true;
 }
 
 

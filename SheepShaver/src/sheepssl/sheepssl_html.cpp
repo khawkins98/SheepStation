@@ -289,6 +289,7 @@ const char *const kBlockToDiv[] = {"header", "nav",     "main",   "article", "se
 const char *const kInlineToSpan[] = {"time", "data", "bdi", "output", nullptr};
 const char *const kDropAttrs[] = {"integrity", "crossorigin", "nonce", "loading", "decoding", "fetchpriority",
                                   nullptr};
+const char *const kUrlAttrs[] = {"href", "src", "action", "background", "longdesc", "usemap", nullptr};
 const char *const kImgConsumed[] = {"src",         "srcset",         "sizes",       "data-src", "data-lazy-src",
                                     "data-original", "data-srcset", "data-lazy-srcset", nullptr};
 const char *const kDropLinkRel[] = {"preload",  "modulepreload", "prefetch", "preconnect",
@@ -423,7 +424,8 @@ public:
     }
 
 private:
-    enum Ctx { TEXT, TEXT_ESC, ATTR };
+    enum Ctx { TEXT, TEXT_ESC, ATTR, URL_ATTR };
+    bool is_attr_ctx(Ctx ctx) const { return ctx == ATTR || ctx == URL_ATTR; }
 
     const std::string &s_;
     size_t i_, n_;
@@ -473,14 +475,15 @@ private:
     void put_ascii(char c, Ctx ctx)
     {
         if (c == 0) {
-            // NUL: dropped in text (WHATWG's tree builder ignores it there);
-            // in an attribute value it is U+FFFD, so a rule that compared the
-            // value (http-equiv, rel) saw the same mismatch a browser would.
+            // NUL: dropped in text (WHATWG's tree builder ignores it there) and
+            // in URL attributes; in other attribute values it is U+FFFD, so a
+            // rule that compared the value (http-equiv, rel) saw the same
+            // mismatch a browser would.
             if (ctx == ATTR && !unknown_run_) out_ += "[?]";
             if (ctx == ATTR) unknown_run_ = true;
             return;
         }
-        if (ctx == ATTR && c == '"') out_ += "&quot;";
+        if (is_attr_ctx(ctx) && c == '"') out_ += "&quot;";
         else if (ctx != TEXT && c == '<') out_ += "&lt;";
         else if (ctx != TEXT && c == '>') out_ += "&gt;";
         else out_ += c;
@@ -489,6 +492,26 @@ private:
 
     void put_cp(uint32_t cp, Ctx ctx)
     {
+        if (ctx == URL_ATTR) {
+            // #80: percent-encode non-ASCII code points as UTF-8 bytes in both
+            // path and query (origin HTTPS servers expect UTF-8 IRIs, matching
+            // banner()'s original_url), keeping existing %XX escapes intact.
+            if (cp == 0) return;
+            if (cp < 0x80) {
+                put_ascii(char(cp), URL_ATTR);
+                return;
+            }
+            std::string u8;
+            put_utf8(u8, cp);
+            static const char kHex[] = "0123456789ABCDEF";
+            for (unsigned char b : u8) {
+                out_ += '%';
+                out_ += kHex[b >> 4];
+                out_ += kHex[b & 15];
+            }
+            unknown_run_ = false;
+            return;
+        }
         if (cp < 0x80) {
             put_ascii(char(cp), ctx == TEXT ? TEXT_ESC : ctx);
             return;
@@ -570,7 +593,7 @@ private:
         // A Latin-1 name MacRoman cannot draw (&frac12;) gets the same ASCII
         // as the character itself, so a page's spelling does not matter.
         for (uint32_t i = 0; i < 96; ++i) {
-            if (latin1_fallback(0xA0 + i) && name == kLatin1Names[i]) {
+            if ((ctx == URL_ATTR || latin1_fallback(0xA0 + i)) && name == kLatin1Names[i]) {
                 put_cp(0xA0 + i, ctx);
                 return k;
             }
@@ -629,11 +652,21 @@ private:
         out_ += '"';
     }
 
+    void put_url_attr_value(const std::string &v)
+    {
+        out_ += "=\"";
+        put_chars(v, 0, v.size(), URL_ATTR);
+        out_ += '"';
+    }
+
     void put_attribute(const Attr &a)
     {
         out_ += ' ';
         out_ += a.name;
-        if (a.has_value) put_attr_value(a.value, a.name == "style");
+        if (a.has_value) {
+            if (in_list(a.name, kUrlAttrs)) put_url_attr_value(a.value);
+            else put_attr_value(a.value, a.name == "style");
+        }
     }
 
     bool attr_dropped(const std::string &n) const
@@ -1140,7 +1173,7 @@ private:
         if (media_src_.empty()) return;
         note_body_content();
         out_ += "<a href";
-        put_attr_value(media_src_);
+        put_url_attr_value(media_src_);
         raw(media_kind_ == "audio" ? ">[Audio]</a>" : ">[Video]</a>");
         media_src_.clear();
     }
@@ -1210,7 +1243,7 @@ private:
         }
         if (url != t.val("src") || t.find("srcset") || in_picture) ++st_.images;
         out_ += "<img src";
-        put_attr_value(url);
+        put_url_attr_value(url);
         emit_tag_attrs(t);
     }
 

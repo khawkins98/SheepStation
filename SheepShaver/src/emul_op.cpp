@@ -77,6 +77,7 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "ns_cpu_model.h"
 #include "extfs_unit62_state.h"	// #3737: idle-time ExtFS admission (unit-tested)
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
+#include "testbench_bridge.h"	// In-guest [SHEEPSTATION-TESTBENCH] verdict channel
 
 #define DEBUG 0
 #include "debug.h"
@@ -154,12 +155,15 @@ extern "C" void ppc_jit_aarch64_startup_optimization_report(const char *when) __
 /* #3258: host-irq latch counters at READY. Weak, like the hook above: builds
  * without the PowerPC glue (ROM harness, other engines) simply skip the line. */
 extern "C" int SheepExcHostIrqFormatStats(char *buf, int len) __attribute__((weak));
+extern "C" void NSSetFatalExitCode(int code) __attribute__((weak));
 #if !defined(_WIN32)
 /* Defined in src/Unix/rpc_server.cpp; weak so non-Unix or standalone builds
  * without the RPC server link cleanly and treat an absent subscriber as false. */
 bool ns_rpc_emit_guest_menu_action(const char *action) __attribute__((weak));
 bool ns_rpc_has_event_subscriber(void) __attribute__((weak));
 bool ns_rpc_emit_guest_settings_action(const char *kind, const char *target, int value_tristate, const char *value_str) __attribute__((weak));
+void ns_rpc_emit_guest_ready(uint32_t ticks) __attribute__((weak));
+void ns_rpc_set_guest_ready(bool ready) __attribute__((weak));
 #endif
 
 static int ns_guest_settings_emit_trampoline(const char *kind, const char *target, int value_tristate, const char *value_str) {
@@ -1102,6 +1106,56 @@ static void file_mapping_gestalt_idle_service(void)
 	if (g_fm_gestalt_count == 2) file_mapping_gestalt_dump();
 }
 
+static bool g_host_sigs_published = false;
+
+static void ns_publish_guest_host_signatures(void)
+{
+	if (g_host_sigs_published)
+		return;
+	uint32 sv = 0;
+	if (!e2e_read_word(0x015a, 2, &sv) || sv < 0x0700 || sv > 0x0fff)
+		return;
+	uint8 *p_sig1 = vm_guest_buffer_host_access_ex(
+	    XLM_SHEEPSTATION_SIG, 4, VMGB_ACCESS_READWRITE, NULL, NULL, NULL);
+	uint8 *p_sig2 = vm_guest_buffer_host_access_ex(
+	    XLM_SHEEPSTATION_SIG2, 4, VMGB_ACCESS_READWRITE, NULL, NULL, NULL);
+	if (!p_sig1 || !p_sig2)
+		return;
+	auto read_be32 = [](const uint8 *p) -> uint32 {
+		return ((uint32)p[0] << 24) | ((uint32)p[1] << 16) |
+		       ((uint32)p[2] << 8) | (uint32)p[3];
+	};
+	auto write_be32 = [](uint8 *p, uint32 v) {
+		p[0] = (uint8)(v >> 24);
+		p[1] = (uint8)(v >> 16);
+		p[2] = (uint8)(v >> 8);
+		p[3] = (uint8)v;
+	};
+	const uint32 prev_sig1 = read_be32(p_sig1);
+	const uint32 prev_sig2 = read_be32(p_sig2);
+	const uint32 want_sig1 = FOURCC('S', 'H', 'S', 'T');
+	const uint32 want_sig2 = FOURCC('B', 'a', 'a', 'h');
+	if ((prev_sig1 == 0 || prev_sig1 == want_sig1) &&
+	    (prev_sig2 == 0 || prev_sig2 == want_sig2)) {
+		write_be32(p_sig1, want_sig1);
+		write_be32(p_sig2, want_sig2);
+		g_host_sigs_published = true;
+		fprintf(stderr,
+		        "[HOST-SIG] published guest logical 0x%04x=%08x->%08x "
+		        "0x%04x=%08x->%08x\n",
+		        (unsigned)XLM_SHEEPSTATION_SIG, (unsigned)prev_sig1, (unsigned)want_sig1,
+		        (unsigned)XLM_SHEEPSTATION_SIG2, (unsigned)prev_sig2, (unsigned)want_sig2);
+		fflush(stderr);
+	} else {
+		g_host_sigs_published = true;
+		fprintf(stderr,
+		        "[HOST-SIG] REFUSED non-zero guest logical 0x%04x=%08x 0x%04x=%08x\n",
+		        (unsigned)XLM_SHEEPSTATION_SIG, (unsigned)prev_sig1,
+		        (unsigned)XLM_SHEEPSTATION_SIG2, (unsigned)prev_sig2);
+		fflush(stderr);
+	}
+}
+
 bool EmulOpGuestDesktopReady(void)
 {
 	return g_ready_emitted;
@@ -1114,6 +1168,7 @@ void ns_reset_boot_observers(void) {
 #endif
 	g_boot_idle_emitted = false; g_detected_sysv = 0;
 	g_boot_emitted = g_ready_emitted = g_finder_seen = false;
+	g_host_sigs_published = false;
 	g_settled_since = g_last_app_emit = 0; g_last_app[0] = g_last_title[0] = '\0';
 	g_last_modal = -1;
 	++g_fm_gestalt_generation;
@@ -1121,10 +1176,15 @@ void ns_reset_boot_observers(void) {
 	e2e_reset_shutdown_state();
 	disk_repair_reset();
 	ns_nm_queue_reset();	// #3175: a new boot generation starts with no known records
+#if !defined(_WIN32)
+	if (ns_rpc_set_guest_ready)
+		ns_rpc_set_guest_ready(false);
+#endif
 }
 
 static void e2e_emit_idle_signals(void)
 {
+	ns_publish_guest_host_signatures();
 	// CurApName: low-mem 0x910, Pascal Str31 (length byte + chars). Sanitize to log-safe ASCII so an
 	// app name containing a quote/control char can't break the harness's frontApp='...' parser.
 	char app[32];
@@ -1211,6 +1271,10 @@ static void e2e_emit_idle_signals(void)
 		 * as a second READY. */
 		fprintf(stderr, "[READY-WALL] process_wall=%.1fs at READY (READY's own seconds are guest Ticks/60)\n",
 		        ns_ready_wall_s());
+#if !defined(_WIN32)
+		if (ns_rpc_emit_guest_ready)
+			ns_rpc_emit_guest_ready((uint32_t)ticks);
+#endif
 		/* #2927: what the generic illegal-opcode path skipped to READY (default on). */
 		if (ns_illegal_opcode_ready)
 			ns_illegal_opcode_ready();
@@ -3394,6 +3458,31 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				r->d[3] = out_d3;
 				break;
 			}
+			/* In-guest [SHEEPSTATION-TESTBENCH] verdict channel on OP_DEBUG_STR (0xfe67).
+			 * Gated on NS_TESTBENCH=1 so an ordinary guest cannot quit the emulator. */
+			if (pstr_len >= 24 && memcmp(str, "[SHEEPSTATION-TESTBENCH]", 24) == 0) {
+				const NsTestbenchDecision tb = ns_testbench_parse_and_decide(
+				    str, pstr_len, getenv("NS_TESTBENCH"), getenv("NS_TESTBENCH_NONCE"));
+				r->d[0] = tb.regs[0];
+				r->d[1] = tb.regs[1];
+				r->d[2] = tb.regs[2];
+				r->d[3] = tb.regs[3];
+				if (tb.kind == NS_TB_REPORT) {
+					fprintf(stderr, "[TESTBENCH] rc=%u nonce=%s\n",
+					        (unsigned)tb.rc, tb.nonce);
+					fflush(stderr);
+					if (NSSetFatalExitCode)
+						NSSetFatalExitCode(NS_TB_EXIT_BASE + (int)tb.rc);
+					RequestHostForceQuit();
+				} else if (tb.kind == NS_TB_NONCE_MISMATCH) {
+					fprintf(stderr, "[TESTBENCH] REFUSED nonce mismatch\n");
+					fflush(stderr);
+				} else if (tb.kind == NS_TB_MALFORMED) {
+					fprintf(stderr, "[TESTBENCH] REFUSED malformed payload\n");
+					fflush(stderr);
+				}
+				break;
+			}
 			if (PrefsFindBool("nogui"))
 				WarningAlert(str);
 			break;
@@ -3868,6 +3957,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
             uint32 type = ReadMacInt32(r->a[7]);
             int16 id = ReadMacInt16(r->a[2]);
             NSVMHybridLoadScope vm_load(type,id);
+			ns_publish_guest_host_signatures();
 			// #632: optional alternate seam for the display-mode switch --
 			// application task time rather than inside the event-loop wait.
 			VideoServiceDynamicModeFromCheckLoad(r->a[5]);

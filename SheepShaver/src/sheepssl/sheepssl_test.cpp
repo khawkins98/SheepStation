@@ -56,14 +56,24 @@ static void test_route()
     CHECK(route(1, "93.184.215.14", 80) == SHEEPSSL_ROUTE_NONE);
     CHECK(route(1, "93.184.215.14", 8443) == SHEEPSSL_ROUTE_NONE);
     CHECK(route(1, "93.184.215.14", SHEEPSSL_CA_PORT) == SHEEPSSL_ROUTE_NONE);
-    // slirp aliases are never TLS-intercepted: 10.0.2.2:443 is the host's
-    // own loopback service, 10.0.2.3 is slirp's DNS.
+    // Decision #4: SheepSSL intentionally intercepts all non-alias port-443
+    // destinations, including LAN / RFC 1918 and link-local addresses.
+    CHECK(route(1, "192.168.1.1", 443) == SHEEPSSL_ROUTE_TLS);
+    CHECK(route(1, "192.168.1.1", 80) == SHEEPSSL_ROUTE_NONE);
+    CHECK(route(1, "10.0.0.1", 443) == SHEEPSSL_ROUTE_TLS);
+    CHECK(route(1, "172.16.0.1", 443) == SHEEPSSL_ROUTE_TLS);
+    CHECK(route(1, "169.254.1.1", 443) == SHEEPSSL_ROUTE_TLS);
+    // slirp aliases are never TLS-intercepted: 10.0.2.x (other than DNS .3
+    // and CA port 4430 on .2) reaches host 127.0.0.1 loopback directly.
+    CHECK(route(1, "10.0.2.1", 443) == SHEEPSSL_ROUTE_NONE);
     CHECK(route(1, "10.0.2.2", 443) == SHEEPSSL_ROUTE_NONE);
     CHECK(route(1, "10.0.2.3", 443) == SHEEPSSL_ROUTE_NONE);
+    CHECK(route(1, "10.0.2.15", 443) == SHEEPSSL_ROUTE_NONE);
     CHECK(route(1, "10.0.2.99", 443) == SHEEPSSL_ROUTE_NONE);
     // The CA page: exactly the host alias and the CA port.
     CHECK(route(1, "10.0.2.2", SHEEPSSL_CA_PORT) == SHEEPSSL_ROUTE_CA);
     CHECK(route(1, "10.0.2.3", SHEEPSSL_CA_PORT) == SHEEPSSL_ROUTE_NONE);
+    CHECK(route(1, "10.0.2.99", SHEEPSSL_CA_PORT) == SHEEPSSL_ROUTE_NONE);
     CHECK(route(1, "10.0.2.2", 80) == SHEEPSSL_ROUTE_NONE);
     // A neighbouring /24 is not the alias net.
     CHECK(route(1, "10.0.3.2", 443) == SHEEPSSL_ROUTE_TLS);

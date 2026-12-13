@@ -322,6 +322,9 @@ extern int do_echo;
 
 #define DEFAULT_BAUD 115200
 
+/* slirp.c */
+struct in_addr slirp_get_dns_addr _P((void));
+
 /* cksum.c */
 int cksum(struct mbuf *m, int len);
 

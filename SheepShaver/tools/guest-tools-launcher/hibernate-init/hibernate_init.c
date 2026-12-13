@@ -53,6 +53,10 @@ void hibernate_init_entry(void)
     Str255 err_name;
     UniversalProcPtr upp;
 
+    if (*(const volatile uint32_t *)0x2860u != 0x53485354UL ||
+        *(const volatile uint32_t *)0x2864u != 0x42616168UL) {
+        return;
+    }
     if (call_hibernate_query() != kHibernateReplyOk) {
         return;
     }

@@ -68,3 +68,7 @@ add_guest_tool(SetupHibernate
     setup_hibernate.c
     setup_hibernate.r)
 target_link_libraries(SetupHibernate InterfaceLib)
+
+add_guest_tool(TestbenchReport
+    testbench_report.c
+    testbench_report.r)

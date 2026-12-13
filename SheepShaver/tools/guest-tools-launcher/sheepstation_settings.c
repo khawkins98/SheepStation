@@ -141,12 +141,15 @@ static UInt32 invoke_bridge(const char *msg, UInt32 out_regs[4])
 {
     static Boolean cache_synced = false;
     Str255 pstr;
+    out_regs[0] = out_regs[1] = out_regs[2] = out_regs[3] = 0;
+    if (!gt_host_present()) {
+        return 0u;
+    }
     gt_cstr_to_pstr(msg, pstr);
     if (!cache_synced) {
         MakeDataExecutable(kGuestSettingsStub, sizeof kGuestSettingsStub);
         cache_synced = true;
     }
-    out_regs[0] = out_regs[1] = out_regs[2] = out_regs[3] = 0;
     return (UInt32)CallUniversalProc((UniversalProcPtr)(void *)kGuestSettingsStub,
                                      kGuestSettingsProcInfo, pstr, out_regs);
 }

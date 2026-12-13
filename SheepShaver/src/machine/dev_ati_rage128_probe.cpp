@@ -6156,9 +6156,7 @@ static bool pm4_execute_3d_prim(AtiRage128ProbeDevice *d, uint32_t cursor,
 			d->pm4_3d_topology_considered++;
 			d->pm4_3d_topology_by_type[control & 0x0fu]++;
 			const uint32_t vc_format = format & 0xffu;
-			expand_dwords_per_vertex =
-			    vc_format == ATI_RAGE128_681_VC_FORMAT_ALPHA_ST ? 7u :
-			    vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST ? 10u : 0u;
+			expand_dwords_per_vertex = AtiRage128VCFormatDwords(vc_format);
 			expand_topology = expand_dwords_per_vertex != 0u &&
 			    (control & 0x0000fff0u) == 0x00000030u;
 		}
