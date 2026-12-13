@@ -3,6 +3,7 @@
 #endif
 #include <initializer_list>
 #include "../../src/include/unclassic_bridge.h"
+#include "../../src/include/testbench_bridge.h"
 #include <cassert>
 #include <cstdio>
 
@@ -16,6 +17,16 @@ int main() {
     };
     unsetenv("NS_UNCLASSIC_SOCKET");
     assert(!b.dispatch("[SHEEPSTATION-SETTINGS]", 23, regs) && regs[0] == 23);
+    // A verdict on shared FE67 may quit the emulator. Only a genuine
+    // testbench message may reach that branch, even with both modes armed.
+    const char verdict[] = "[SHEEPSTATION-TESTBENCH]rc=1 nonce=fixture";
+    assert(!b.dispatch(verdict, sizeof verdict - 1, regs) && regs[0] == 23);
+    assert(ns_testbench_parse_and_decide(verdict, sizeof verdict - 1, "1",
+                                         "fixture").kind == NS_TB_REPORT);
+    const char nested[] = "[UNCLASSIC1]W[SHEEPSTATION-TESTBENCH]rc=1 nonce=fixture";
+    assert(b.dispatch(nested, sizeof nested - 1, regs) && !regs[0]);
+    assert(ns_testbench_parse_and_decide(nested, sizeof nested - 1, "1",
+                                         "fixture").kind == NS_TB_NOT_OURS);
     assert(!read() && !regs[1] && !regs[2] && !regs[3]);
     char dir[] = "/tmp/uc-test-XXXXXX";
     assert(mkdtemp(dir));

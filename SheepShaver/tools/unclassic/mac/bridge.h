@@ -29,6 +29,9 @@ _Static_assert(TARGET_CPU_PPC && sizeof(UInt32) == 4, "PPC32 CFM only");
 
 static inline int terminalSession(char operation)
 {
+    /* On a different Mac the F-line call can cause a system error.
+     * Presence only permits the probe. The reply identifies this service. */
+    if (!gt_host_present()) return 0;
     UInt32 regs[4] = {0};
     Str255 msg = "\p[UNCLASSIC1]T";
     msg[13] = operation;
@@ -38,7 +41,8 @@ static inline int terminalSession(char operation)
 
 static int transfer(UInt32 regs[4], const char *out, size_t count)
 {
-    if (count > 128 || (!out && count)) return -1;
+    /* The scene client can start with a transfer, without a T request. */
+    if (count > 128 || (!out && count) || !gt_host_present()) return -1;
     Str255 msg;
     msg[0] = 13 + count;
     memcpy(msg + 1, out ? "[UNCLASSIC1]W" : "[UNCLASSIC1]R", 13);
