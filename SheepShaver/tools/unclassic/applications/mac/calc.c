@@ -6,6 +6,11 @@
 #include "web_keys.h"
 #ifdef UNCLASSIC_MANAGED
 #include "profile.h"
+static Str31 appTitle;
+// The isolated editor reuses the W transport. Only the managed
+// template determines document behavior from the validated slot.
+#define DOCUMENT_CLIENT (SLOT != 'W' && SLOT != 'C')
+enum { editorFile = 133, editorEdit = 134 };
 // Finder identity and the versioned profile must agree before the first
 // transaction. Neither authenticates Classic code to the host.
 static int readProfile(void)
@@ -17,14 +22,26 @@ static int readProfile(void)
     Handle profile = Get1Resource('UPrf', 128);
     if (!profile) return 0;
     Size length = GetHandleSize(profile);
-    managedSlot = profileSlot(info.processSignature, *profile, length);
-    return managedSlot != 0;
+    const AppProfile *app = matchProfile(info.processSignature, *profile, length);
+    if (!app) return 0;
+    managedSlot = app->record[1];
+    static const char suffix[] = " - Unclassic";
+    size_t n = strlen(app->name);
+    if (n + sizeof suffix > sizeof appTitle) return 0;
+    appTitle[0] = n + sizeof suffix - 1;
+    memcpy(appTitle + 1, app->name, n);
+    memcpy(appTitle + 1 + n, suffix, sizeof suffix - 1);
+    return 1;
 }
-#define WINDOW_TITLE (SLOT=='W' ? "\pFirefox - Unclassic" : "\pCalculator - Unclassic")
-#define ABOUT_TITLE (SLOT=='W' ? "\pUnclassic Web" : "\pUnclassic Calculator")
-#define ABOUT_TEXT (SLOT=='W' ? "\pFirefox on ARM64 Linux. Offline pages only." : "\pUse Return for equals or Escape to clear.")
+#define WINDOW_TITLE appTitle
+#define ABOUT_TITLE (SLOT=='W' ? (ConstStringPtr)"\pUnclassic Web" : \
+    SLOT=='C' ? (ConstStringPtr)"\pUnclassic Calculator" : appTitle)
+#define ABOUT_TEXT (SLOT=='W' ? "\pFirefox on ARM64 Linux. Offline pages only." : \
+    SLOT=='C' ? "\pUse Return for equals or Escape to clear." : \
+    "\pShared offline Linux session. File and Edit send standard shortcuts. Linux home is temporary. Shared disk changes may persist.")
 #define STATUS_PREFIX (SLOT=='W' ? "Offline  /  QuickTime RGB" : "Wayland  /  ARM64")
-#define READY_TEXT (SLOT=='W' ? "Click a link or type in a field" : "Click buttons or type an expression")
+#define READY_TEXT (SLOT=='W' ? "Click a link or type in a field" : \
+    SLOT=='C' ? "Click buttons or type an expression" : "Temporary Linux home")
 #elif defined(UNCLASSIC_EDITOR)
 #ifdef UNCLASSIC_LIBRARY
 #include "library.h"
@@ -50,8 +67,15 @@ static int readProfile(void)
 #define READY_TEXT "Click buttons or type an expression"
 #endif
 
+#if defined(UNCLASSIC_MANAGED) || defined(UNCLASSIC_EDITOR)
+#include "editor_keys.h"
+#endif
 #ifdef UNCLASSIC_EDITOR
+#define DOCUMENT_CLIENT 1
+enum { editorFile = 129, editorEdit = 130 };
 #define END_MESSAGE "Session ended  /  Command-Q to close"
+#elif defined(UNCLASSIC_MANAGED)
+#define END_MESSAGE (DOCUMENT_CLIENT ? "Session ended  /  Command-Q to close" : "Disconnected")
 #else
 #define END_MESSAGE "Disconnected"
 #endif
@@ -116,7 +140,11 @@ static void stop(const char *reason)
     retire();
     failure = reason;
 #ifdef UNCLASSIC_MANAGED
-    if (SLOT == 'C') DisableItem(GetMenuHandle(132), 0);
+    if (DOCUMENT_CLIENT) {
+        MenuHandle file = GetMenuHandle(editorFile);
+        for (int i = 1; i <= 11; i++) if (i != 9) DisableItem(file, i);
+        DisableItem(GetMenuHandle(editorEdit), 0);
+    } else if (SLOT == 'C') DisableItem(GetMenuHandle(132), 0);
     else
 #endif
     DisableItem(GetMenuHandle(130), 0);
@@ -207,8 +235,9 @@ static void choose(long cmd)
             OpenDeskAcc(name);
         }
         break;
-#ifdef UNCLASSIC_EDITOR
-    case 129:
+#ifdef DOCUMENT_CLIENT
+    case editorFile:
+        if (!DOCUMENT_CLIENT) break;
         if (item == 1) enqueue("UW KEY new 0\n");
         if (item == 2) enqueue("UW KEY window 0\n");
         if (item == 3) enqueue("UW KEY open 0\n");
@@ -219,15 +248,26 @@ static void choose(long cmd)
             if (attached) enqueue("UW KEY quit 0\n");
             else quit=1;
         }
+#ifdef UNCLASSIC_MANAGED
+        if (item == 11 && gt_confirm((ConstStringPtr)"\pDisconnect this Linux application?",
+            (ConstStringPtr)"\pUnsaved changes may be lost. Use Quit to let the application offer to save.",
+            (ConstStringPtr)"\pDisconnect", (ConstStringPtr)"\pCancel")) quit=1;
+#else
         if (item == 11 && gt_confirm((ConstStringPtr)"\pDiscard this temporary Linux session?",
             (ConstStringPtr)"\pLinux home files will be lost. Shared disk changes may persist.",
             (ConstStringPtr)"\pDiscard", (ConstStringPtr)"\pCancel")) quit=1;
-        break;
-#else
-    case 129: quit=1;break;
 #endif
+        break;
+    case editorEdit:
+        if (!DOCUMENT_CLIENT) break;
+        if (item == 1) enqueue("UW KEY undo 0\n");
+        if (item == 2) enqueue("UW KEY all 0\n");
+        if (item == 4) enqueue("UW GET 0 0\n");
+        break;
+#endif
+#ifndef UNCLASSIC_EDITOR
+    case 129: quit=1;break;
 #ifdef UNCLASSIC_FIREFOX
-    // Mousepad also uses W and the web keyboard, with a different menu.
     case 131:
         if (SLOT != 'W') break;
         if (item == 1) enqueue("UW KEY undo 0\n");
@@ -244,11 +284,7 @@ static void choose(long cmd)
         break;
 #endif
     case 130:
-#ifdef UNCLASSIC_EDITOR
-        if (item == 1) enqueue("UW KEY undo 0\n");
-        if (item == 2) enqueue("UW KEY all 0\n");
-        if (item == 4) enqueue("UW GET 0 0\n");
-#elif defined(UNCLASSIC_WEB)
+#ifdef UNCLASSIC_WEB
         if (SLOT != 'W') break;
         if (item == 1) enqueue("UW KEY back 0\n");
         if (item == 2) enqueue("UW KEY forward 0\n");
@@ -261,6 +297,7 @@ static void choose(long cmd)
         if (item == 2) enqueue("UW GET 0 0\n");
 #endif
         break;
+#endif
     }
     HiliteMenu(0);
 }
@@ -291,9 +328,9 @@ static void mouse(EventRecord *e)
     case inDrag: DragWindow(w, p, &qd.screenBits.bounds); break;
     case inGoAway:
         if (TrackGoAway(w, p)) {
-#ifdef UNCLASSIC_EDITOR
+#ifdef DOCUMENT_CLIENT
             /* Let Linux offer to save before retiring a document. */
-            if (attached) { enqueue("UW KEY close 0\n"); break; }
+            if (DOCUMENT_CLIENT && attached) { enqueue("UW KEY close 0\n"); break; }
 #endif
             quit = 1;
         }
@@ -313,6 +350,25 @@ static void mouse(EventRecord *e)
     }
 }
 
+static const char *keyName(unsigned char ch, unsigned modifiers, char literal[2])
+{
+    (void)literal;
+    (void)modifiers;
+#ifdef DOCUMENT_CLIENT
+    if (DOCUMENT_CLIENT) {
+#if defined(UNCLASSIC_LIBRARY) || defined(UNCLASSIC_MANAGED)
+        return editorKey(ch, modifiers, 1, literal);
+#else
+        return editorKey(ch, modifiers, 0, literal);
+#endif
+    }
+#endif
+#ifdef UNCLASSIC_WEB
+    if (SLOT == 'W') return webKey(ch, modifiers);
+#endif
+    return calcKey(ch);
+}
+
 int main(void)
 {
     InitGraf(&qd.thePort);
@@ -328,9 +384,19 @@ int main(void)
 #endif
 #ifdef UNCLASSIC_MANAGED
     if (!readProfile()) return 1;
-    Handle bar = GetNewMBar(SLOT == 'W' ? 128 : 132);
+    Handle bar = GetNewMBar(SLOT == 'W' ? 128 : SLOT == 'C' ? 132 : 133);
     if (!bar) return 1;
     SetMenuBar(bar);
+    // Ristretto is a viewer. Do not promise document creation or editing.
+    if (SLOT == 'R') {
+        MenuHandle file = GetMenuHandle(editorFile);
+        DisableItem(file, 1);
+        DisableItem(file, 2);
+        DisableItem(file, 5);
+        DisableItem(file, 6);
+        DisableItem(GetMenuHandle(editorEdit), 1);
+        DisableItem(GetMenuHandle(editorEdit), 2);
+    }
 #else
     SetMenuBar(GetNewMBar(128));
 #endif
@@ -339,8 +405,16 @@ int main(void)
     Rect r = {0, 0, calcHeight + 24, calcWidth + 8};
     /* Leave room for both the title bar and the open Control Strip on
      * the 640 by 480 product desktop. */
-    OffsetRect(&r, SLOT=='W' ? 8 : qd.screenBits.bounds.right-r.right-8,
-               7 + (qd.screenBits.bounds.bottom - r.bottom) / 2);
+    short left = SLOT=='W' ? 8 : qd.screenBits.bounds.right-r.right-8;
+#ifdef UNCLASSIC_MANAGED
+    // Keep an exposed edge to click when switching between adjacent
+    // documents, even on the minimum 640 by 480 desktop.
+    if (DOCUMENT_CLIENT) {
+        short column = SLOT == 'M' ? 1 : SLOT == 'A' ? 2 : SLOT == 'G' ? 3 : 4;
+        left = 8 + column * (left - 8) / 5;
+    }
+#endif
+    OffsetRect(&r, left, 7 + (qd.screenBits.bounds.bottom - r.bottom) / 2);
     window = NewCWindow(NULL, &r, (ConstStringPtr)WINDOW_TITLE,
                        true, noGrowDocProc, (WindowPtr)-1, true, 0);
     if (!window) return 1;
@@ -373,23 +447,8 @@ int main(void)
 #endif
                         choose(MenuKey(e.message & charCodeMask));
                 } else {
-#ifdef UNCLASSIC_EDITOR
-                    unsigned char ch=e.message & charCodeMask;
-                    const char *name = webKey(ch, e.modifiers);
-                    char shifted[2]={(char)ch,0};
-                    if (name && ch>='A' && ch<='Z') name=shifted;
-#ifdef UNCLASSIC_LIBRARY
-                    /* Keep webKey's control/option guard. Only printable US
-                     * punctuation is left after its named keys and letters. */
-                    if (!name && ch >= '!' && ch <= '~' && !(e.modifiers & 0xd900)) name=shifted;
-#endif
-#elif defined(UNCLASSIC_WEB)
-                    const char *name = SLOT == 'W'
-                        ? webKey(e.message & charCodeMask, e.modifiers)
-                        : calcKey(e.message & charCodeMask);
-#else
-                    const char *name = calcKey(e.message & charCodeMask);
-#endif
+                    char literal[2];
+                    const char *name = keyName(e.message & charCodeMask, e.modifiers, literal);
                     if (name) {
                         char request[commandSize];
                         sprintf(request, "UW KEY %s 0\n", name);

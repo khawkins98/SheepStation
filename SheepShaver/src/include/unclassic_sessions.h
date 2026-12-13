@@ -23,7 +23,10 @@ class UnclassicSessions {
         char header[8]{};
         size_t received = 0, expected = 0;
     };
-    Slot slots[2];
+    // Graphical endpoints only. Never accept arbitrary filenames or
+    // collide with the stream and store protocols in the same directory.
+    static constexpr size_t slotCount = 6;
+    Slot slots[slotCount];
     uint32_t serial = 0, owner = 0, grant = 0;
     bool sealed = false;
     static constexpr uint32_t ok = 0x55430000u;
@@ -42,7 +45,7 @@ class UnclassicSessions {
         sockaddr_un addr{};
         if (sealed || !base || base[0] != '/' || getenv("NS_UNCLASSIC_SOCKET") ||
             strlen(base) + 3 > sizeof addr.sun_path) return false;
-        // Only the supervisor names the private directory and the two
+        // Only the supervisor names the private directory and the
         // endpoints are fixed. No guest-supplied path reaches connect().
         addr.sun_family = AF_UNIX;
         addr.sun_len = sizeof addr;
@@ -85,7 +88,7 @@ public:
     void reset() {
 #ifdef __APPLE__
         // Cold boot resets before the first handshake. A later guest reset
-        // ends this pilot even if both applications already quit.
+        // ends this pilot even if every application already quit.
         if (serial) sealed = true;
         for (auto &s : slots) retire(s);
 #endif
@@ -95,8 +98,12 @@ public:
     void dispatch(const char *m, size_t len, uint32_t *d) {
         memset(d, 0, 4 * sizeof *d);
 #ifdef __APPLE__
-        if (len < 22 || len > 53 || (m[12] != 'W' && m[12] != 'C')) return;
-        Slot &s = slots[m[12] == 'C'];
+        if (len < 22 || len > 53) return;
+        static constexpr char endpoints[] = "WCMAGR";
+        static_assert(sizeof endpoints - 1 == slotCount, "Each endpoint needs a private slot");
+        auto name = static_cast<const char *>(memchr(endpoints, m[12], sizeof endpoints - 1));
+        if (!name) return;
+        Slot &s = slots[name - endpoints];
         char op = m[13];
         uint32_t generation = word(m+14), token = word(m+18);
         if (op != 'W' && len != 22) return;

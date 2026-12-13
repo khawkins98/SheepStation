@@ -218,11 +218,50 @@ int main() {
     close(terminal);
     close(note);
     assert(call('C','W',c,third,key));
+    // Hold six live sessions at once. The endpoint must select both the
+    // right socket and the right generation, including after focus changes.
+    struct Editor { char slot; int listener, peer; uint32_t generation; };
+    Editor editors[4]{};
+    char previous = 'C';
+    uint32_t generation = c, token = third;
+    for (unsigned i = 0; i < 4; ++i) {
+        auto &e = editors[i];
+        e.slot = "MAGR"[i];
+        e.listener = listener(e.slot);
+        assert(call(e.slot,'T'));
+        e.generation = regs[1];
+        assert(e.generation && e.generation != generation);
+        e.peer = accept(e.listener, nullptr, nullptr);
+        assert(e.peer >= 0);
+        assert(!call(e.slot,'A',e.generation));
+        ready(e.peer,e.slot,e.generation);
+        assert(!call(e.slot,'W',e.generation,token,key));
+        assert(call(e.slot,'A',e.generation));
+        auto next = regs[1];
+        assert(!call(previous,'W',generation,token,key));
+        assert(call(e.slot,'W',e.generation,next,key));
+        assert(recv(e.peer,buf,22,MSG_WAITALL) == 22 && !memcmp(buf,"UW ACK 1 0\nUW KEY 7 0\n",22));
+        previous = e.slot;
+        generation = e.generation;
+        token = next;
+    }
+    for (auto &e : editors) {
+        for (char other : "WCMAGR") {
+            if (other != e.slot) assert(!call(other,'X',e.generation));
+        }
+        assert(call(e.slot,'R',e.generation) == 0x55430000);
+    }
+    for (char other : "NTSD/.") assert(!call(other,'T'));
     assert(call('C','X',c) && call('W','X',replacement));
     b.reset();
     assert(!call('W','T') && !call('C','T'));
     close(cp); close(wp); close(fresh); close(web); close(calc);
-    for (char slot : "WCNTSD") if (slot) {
+    for (auto &e : editors) {
+        assert(!recv(e.peer,buf,1,0) && !call(e.slot,'T'));
+        close(e.peer);
+        close(e.listener);
+    }
+    for (char slot : "WCMAGRNTSD") if (slot) {
         char file[128];
         snprintf(file, sizeof file, "%s/%c", path, slot);
         assert(!unlink(file));

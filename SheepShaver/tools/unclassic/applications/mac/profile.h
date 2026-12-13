@@ -5,12 +5,27 @@
 #include <string.h>
 
 // The process signature is a big-endian Classic OSType. Compare its
-// numeric value independently of the host running the protocol tests.
-static char profileSlot(uint32_t creator, const void *record, size_t length)
+// bytes independently of the host running the protocol tests. The
+// overlay supplies no menu, title or endpoint outside this closed list.
+typedef struct {
+    char record[7];
+    const char *name;
+} AppProfile;
+
+static const AppProfile *matchProfile(uint32_t creator, const void *record, size_t length)
 {
-    if (!record || length != 6) return 0;
-    if (creator == 0x55635762 && !memcmp(record, "1WUcWb", 6)) return 'W';
-    if (creator == 0x55634361 && !memcmp(record, "1CUcCa", 6)) return 'C';
-    return 0;
+    static const AppProfile profiles[] = {
+        {"1WUcWb", "Firefox"}, {"1CUcCa", "Calculator"},
+        {"1MUcMp", "Mousepad"}, {"1AUcAw", "AbiWord"},
+        {"1GUcGn", "Gnumeric"}, {"1RUcRi", "Ristretto"}
+    };
+    if (!record || length != 6) return NULL;
+    const unsigned char signature[] = {creator >> 24, creator >> 16, creator >> 8, creator};
+    for (size_t i = 0; i < sizeof profiles / sizeof profiles[0]; i++) {
+        const AppProfile *p = &profiles[i];
+        if (!memcmp(record, p->record, length) && !memcmp(signature, p->record + 2, 4))
+            return p;
+    }
+    return NULL;
 }
 #endif
