@@ -33,10 +33,16 @@ func drop(uid, gid int) error {
 	return nil
 }
 
-func serve(dev *os.File, s *server) error {
+func serve(dev int, s *server) error {
 	buf := make([]byte, 128<<10)
 	for {
-		n, err := dev.Read(buf)
+		n, err := syscall.Read(dev, buf)
+		if err == syscall.EINTR || err == syscall.ENOENT {
+			continue
+		}
+		if n == 0 && err == nil {
+			return io.EOF
+		}
 		if err != nil {
 			return err
 		}
@@ -44,8 +50,21 @@ func serve(dev *os.File, s *server) error {
 		if reply == nil {
 			continue
 		}
-		if _, err := dev.Write(reply); err != nil && !os.IsNotExist(err) {
-			return err
+		for {
+			n, err = syscall.Write(dev, reply)
+			if err == syscall.EINTR {
+				continue
+			}
+			if err == syscall.ENOENT {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			if n != len(reply) {
+				return io.ErrShortWrite
+			}
+			break
 		}
 	}
 }
@@ -67,7 +86,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	dev, err := os.OpenFile("/dev/fuse", os.O_RDWR, 0)
+	// Before mount this descriptor has no FUSE connection. Registering
+	// it with Go's poller then can poison the first read with "not
+	// pollable". Keep the device blocking on its own serving goroutine.
+	dev, err := syscall.Open("/dev/fuse", syscall.O_RDWR|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
@@ -81,7 +103,7 @@ func run() error {
 	if _, err := io.ReadFull(port, start[:]); err != nil || start[0] != '+' {
 		return syscall.EACCES
 	}
-	options := fmt.Sprintf("fd=%d,rootmode=40777,user_id=%d,group_id=%d,allow_other,default_permissions,max_read=%d", dev.Fd(), uid, gid, maxIO)
+	options := fmt.Sprintf("fd=%d,rootmode=40777,user_id=%d,group_id=%d,allow_other,default_permissions,max_read=%d", dev, uid, gid, maxIO)
 	if err := syscall.Mount("Classic", "/mac", "fuse", syscall.MS_NOEXEC|syscall.MS_NODEV|syscall.MS_NOSUID, options); err != nil {
 		return err
 	}
