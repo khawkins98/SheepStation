@@ -925,7 +925,7 @@ sosendto(so, m)
 	  /* It's an alias */
 	  switch(ntohl(so->so_faddr.s_addr) & 0xff) {
 	  case CTL_DNS:
-	    addr.sin_addr = dns_addr;
+	    addr.sin_addr = slirp_get_dns_addr();
 		if (host_resolved_domain_suffixes != NULL) {
 			if (resolve_dns_request(so, addr, m->m_data, m->m_len))
 			return 0;

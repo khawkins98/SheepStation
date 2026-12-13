@@ -53,6 +53,9 @@ void WriteMacInt8(uint32 addr, uint8 value)
     reinterpret_cast<uint8 *>(&guest)[addr - basic] = value;
 }
 
+uint32 TimeToMacTime(time_t value) { return static_cast<uint32>(value); }
+time_t MacTimeToTime(uint32 value) { return static_cast<time_t>(value); }
+
 static constexpr auto native_attr = "com.apple.FinderInfo";
 static constexpr auto basic_attr = "org.BasiliskII.FinderInfo";
 static constexpr auto extended_attr = "org.BasiliskII.ExtendedFinderInfo";
@@ -227,7 +230,7 @@ static void check_forks()
     write_file(path, data, sizeof(data));
     std::array<uint8, 5> host = {0, 0xf1, 0x04, 0, 0x7f};
     put_attr(path, fork_attr, host);
-    CHECK(get_rfork_size(path) == host.size());
+    CHECK(get_rfork_size(path) == static_cast<int64_t>(host.size()));
     int fd = open_rfork(path, O_RDONLY);
     CHECK(fd >= 0);
     decltype(host) readback{};
@@ -258,7 +261,7 @@ static void check_forks()
         std::array<uint8, 7> update = {0, 0x6a, 0xff, 0, 0x2b, uint8(mode), 0x55};
         CHECK(extfs_write(fd, update.data(), update.size()) == update.size());
         close_rfork(fresh, fd);
-        CHECK(get_rfork_size(fresh) == update.size());
+        CHECK(get_rfork_size(fresh) == static_cast<int64_t>(update.size()));
         check_native_fork(fresh, update);
         check_file(fresh, data, sizeof(data));
     }

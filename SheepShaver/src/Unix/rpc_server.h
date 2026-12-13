@@ -26,6 +26,8 @@ void ns_rpc_emit_focus_changed(bool focused);
 void ns_rpc_emit_menu_action(const char *action);
 bool ns_rpc_emit_guest_menu_action(const char *action);
 void ns_rpc_emit_sleep_state(bool sleeping);
+void ns_rpc_emit_guest_ready(uint32_t ticks);
+void ns_rpc_set_guest_ready(bool ready);
 bool ns_rpc_has_event_subscriber(void);
 bool ns_rpc_emit_guest_settings_action(const char *kind, const char *target, int value_tristate, const char *value_str);
 

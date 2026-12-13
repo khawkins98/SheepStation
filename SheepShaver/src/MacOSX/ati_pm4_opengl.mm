@@ -152,6 +152,8 @@ static AtiPM4HostFallbackReason preflight_request(
 	/* This first GL slice is intentionally narrower than Metal: no texture,
 	 * depth, blend, perspective, alternate scale state, or RGB555. */
 	if (AtiPM4HostUnsupportedStateMask(request) != 0u ||
+	    (request->context[ATI_RAGE128_CTX_TEX_CNTL] &
+	     ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u ||
 	    !AtiRage128Scale3DStateSupported(request->scale_3d_cntl) ||
 	    request->scale_3d_cntl != ATI_RAGE128_SCALE_SRC_3D_SEL)
 		return ATI_PM4_HOST_FALLBACK_STATE;

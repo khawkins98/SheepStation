@@ -82,6 +82,13 @@
 //      browser that does not know RCDATA sees no tag in it.
 //      out_content_type is "text/html; charset=iso-8859-1" and every
 //      <meta charset> / <meta http-equiv=Content-Type> is rewritten to say so.
+//      URL-bearing attributes (href, src, action, background, longdesc,
+//      usemap, and chosen image candidate URLs; #80) use a separate URL writer
+//      that percent-encodes non-ASCII code points (and non-ASCII character
+//      references) as UTF-8 %XX bytes across both path and query (matching
+//      banner()'s original_url so origin HTTPS servers receive UTF-8 IRIs and
+//      a second pass is idempotent), while leaving existing %XX escapes
+//      untouched; text and non-URL attributes keep entities/ASCII fallbacks.
 //   Banner: right after the first <body> start tag (or, without one, before
 //      the first body content, or at the end), a one-line HTML 3.2 bar
 //      "Simplified by SheepStation &middot; View original", the link only when

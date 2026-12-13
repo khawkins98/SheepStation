@@ -41,6 +41,9 @@ static Boolean emulator_supports_hibernate(void)
     UniversalProcPtr upp;
     LONGINT reply = 0;
 
+    if (!gt_host_present()) {
+        return false;
+    }
     upp = NewRoutineDescriptor((ProcPtr)kHibernateProbe68k,
                                (ProcInfoType)kProcInfoProbe,
                                kM68kISA);

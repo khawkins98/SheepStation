@@ -73,6 +73,7 @@ const uint32 siHardwareVolume		= FOURCC('h','v','o','l');	// volume level of all
 const uint32 siHardwareVolumeSteps	= FOURCC('h','s','t','p');	// number of volume steps for hardware
 const uint32 siHardwareBusy			= FOURCC('h','w','b','s');	// sound hardware is in use
 const uint32 siHardwareFormat       = FOURCC('h','w','f','m');  // hardware format
+const uint32 siCompressionFactor    = FOURCC('c','m','f','a');  // compression factor (CompressionInfo)
 const uint32 siHeadphoneMute		= FOURCC('p','m','u','t');	// mute state of headphone
 const uint32 siHeadphoneVolume		= FOURCC('p','v','o','l');	// volume level of headphone
 const uint32 siHeadphoneVolumeSteps	= FOURCC('h','d','s','t');	// number of volume steps for headphone
@@ -152,6 +153,18 @@ enum {	// SoundComponentData struct
 enum {	// SoundInfoList struct
 	sil_count = 0,
 	sil_infoHandle = 2
+};
+
+enum {	// CompressionInfo struct (Inside Macintosh: Sound)
+	ci_recordSize = 0,
+	ci_format = 4,
+	ci_compressionID = 8,
+	ci_samplesPerPacket = 10,
+	ci_bytesPerPacket = 12,
+	ci_bytesPerFrame = 14,
+	ci_bytesPerSample = 16,
+	ci_futureUse1 = 18,
+	SIZEOF_ci = 20
 };
 
 #endif

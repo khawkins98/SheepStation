@@ -11702,6 +11702,7 @@ struct Vertex3D {
 	float rhw;
 	uint32_t color;
 	float u, v;
+	float f;
 };
 
 /* Bounded logarithmic texture diagnostics are process-wide so the source
@@ -12857,6 +12858,8 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	else if (vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST)
 		dwords_per_vertex = 10u;
 	else
+		dwords_per_vertex = AtiRage128VCFormatDwords(vc_format);
+	if (dwords_per_vertex == 0u)
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_VC_FORMAT, reject_tuple,
 		                            vc_format);
 
@@ -13266,24 +13269,33 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 			verts[j].x = u2f(vptr[0]);
 			verts[j].y = u2f(vptr[1]);
 			verts[j].z = u2f(vptr[2]);
-			verts[j].rhw = u2f(vptr[3]);
-			if (vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST) {
-				/* SDK F.24's 0x87 layout is XYZRHW followed by B, G, R,
-				 * A floats and S/T. Treating B as a packed color made the
-				 * dominant Deus Ex stream paint a uniform gray surface. */
+			verts[j].f = 1.0f;
+			if (vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST ||
+			    vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG_ST ||
+			    vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG ||
+			    vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA) {
+				const bool has_rhw = (vc_format & 0x01u) != 0u;
+				const bool has_fog = (vc_format & 0x20u) != 0u;
+				const bool has_st = (vc_format & 0x80u) != 0u;
+				const uint32_t color_base = has_rhw ? 4u : 3u;
+				verts[j].rhw = has_rhw ? u2f(vptr[3]) : 1.0f;
 				const float components[4] = {
-				    u2f(vptr[4]), u2f(vptr[5]), u2f(vptr[6]), u2f(vptr[7])
+				    u2f(vptr[color_base + 0u]), u2f(vptr[color_base + 1u]),
+				    u2f(vptr[color_base + 2u]), u2f(vptr[color_base + 3u])
 				};
-				verts[j].u = u2f(vptr[8]);
-				verts[j].v = u2f(vptr[9]);
+				if (has_fog)
+					verts[j].f = u2f(vptr[color_base + 4u]);
+				const uint32_t st_base = color_base + 4u + (has_fog ? 1u : 0u);
+				verts[j].u = has_st ? u2f(vptr[st_base + 0u]) : 0.0f;
+				verts[j].v = has_st ? u2f(vptr[st_base + 1u]) : 0.0f;
 				const uint32_t vertex_reject = AtiRage128Vertex3DRejectMask(
 				    verts[j].x, verts[j].y, verts[j].z, verts[j].rhw,
 				    verts[j].u, verts[j].v, components, 4u);
-				if (vertex_reject != 0u)
+				if (vertex_reject != 0u || !AtiRage128FloatFinite(verts[j].f))
 					return ati_pm4_prim_reject(ATI_PRIM_REJECT_VERTEX_87,
 					                            reject_tuple,
 					                            ((i + j) << 16u) | vertex_reject, vptr[0],
-					                            vptr[1], vptr[3],
+					                            vptr[1], has_rhw ? vptr[3] : 0x3f800000u,
 					                            (sink_color_written ? 1u : 0u) |
 					                                (sink_z_written ? 2u : 0u));
 				const uint8_t b = color_component(components[0]);
@@ -13294,6 +13306,7 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 				                 ((uint32_t)r << 16) |
 				                 ((uint32_t)g << 8) | b;
 			} else {
+				verts[j].rhw = u2f(vptr[3]);
 				verts[j].color = vptr[4];
 				verts[j].u = u2f(vptr[5]);
 				verts[j].v = u2f(vptr[6]);
@@ -13721,6 +13734,16 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 						}
 					}
 
+					if ((texture_cntl & ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u) {
+						const float fog_factor =
+						    l0 * v0.f + l1 * v1.f + l2 * v2.f;
+						if (!AtiRage128FloatFinite(fog_factor))
+							continue;
+						pixel_color = AtiRage128ApplyFogRGBA(
+						    pixel_color,
+						    context[ATI_RAGE128_CTX_FOG_COLOR],
+						    fog_factor);
+					}
 					const uint32_t combined_color = pixel_color;
 					uint32_t destination_color = 0u;
 					uint64_t pixel_idx = dst_byte_offset +

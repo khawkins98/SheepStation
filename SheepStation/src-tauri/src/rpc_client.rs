@@ -137,6 +137,11 @@ pub enum ConsoleEvent {
         value_str: Option<String>,
     },
     HibernateRequested { seq: u64 },
+    GuestReady {
+        seq: u64,
+        #[serde(default)]
+        ticks: u32,
+    },
 }
 
 impl RpcClient {
@@ -1443,6 +1448,9 @@ mod tests {
         let parsed_hibernate: ConsoleEvent =
             serde_json::from_str(r#"{"event":"hibernate_requested","seq":8}"#).unwrap();
         assert_eq!(parsed_hibernate, ConsoleEvent::HibernateRequested { seq: 8 });
+        let parsed_ready: ConsoleEvent =
+            serde_json::from_str(r#"{"event":"guest_ready","seq":9,"ticks":2400}"#).unwrap();
+        assert_eq!(parsed_ready, ConsoleEvent::GuestReady { seq: 9, ticks: 2400 });
 
         let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
         let server = thread::spawn(move || {

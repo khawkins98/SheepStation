@@ -412,8 +412,19 @@ such as a style sheet, failed.
   control/percent/userinfo characters — are refused immediately with the **This site could not be
   reached** error page and fail closed rather than falling back to DNS guessing or bypassing
   verification.
-- **Secure web pages on port 443 only.** Secure mail (IMAP, POP or SMTP over TLS), news and other
-  ports are not bridged.
+- **Secure web pages on port 443 only (including LAN devices).** Secure mail (IMAP, POP or SMTP
+  over TLS), news and other ports are not bridged. When SheepSSL is on, it intercepts **all**
+  non-alias port-443 destinations, including local network (RFC 1918 / link-local) addresses such
+  as `192.168.1.1:443`. A router, NAS, or LAN device using a self-signed certificate will be refused
+  with **This site could not be verified** unless you add its certificate to the macOS Keychain or
+  turn SheepSSL off for that Mac.
+- **Host loopback access on `10.0.2.x`.** Under **Internet (NAT)** (`ether slirp`), `10.0.2.x`
+  addresses are never TLS-intercepted by SheepSSL; every `10.0.2.x` address other than `10.0.2.3`
+  (DNS), `10.0.2.2:4430` (the SheepSSL CA page when SheepSSL is on), and `10.0.2.2:515` (the PDF
+  printer when enabled) forwards directly to your Mac's loopback (`127.0.0.1`). Any service
+  listening on `127.0.0.1` on the host Mac is reachable from the guest. (Policy and exposure
+  review informed by Benjamin Herrenschmidt, Snow `85608d80e9` and `40068aa037`, design reference
+  only.)
 - **The padlock describes the connection to SheepStation, not to the site.** The browser's
   padlock and certificate details show the SheepStation certificate, not the site's real one.
   macOS checked the real certificate before the page reached you, and refused it if it was bad;

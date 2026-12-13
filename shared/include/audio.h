@@ -46,6 +46,8 @@ extern void AudioInterrupt(void);
 
 extern void audio_enter_stream(void);
 extern void audio_exit_stream(void);
+extern void audio_start_native_stream(void);
+extern void audio_stop_native_stream(void);
 extern bool audio_enqueue_native_buffer(uint32 sound_data);
 
 extern bool audio_set_sample_rate(int index);

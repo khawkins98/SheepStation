@@ -621,6 +621,11 @@ findso:
 	    goto dropwithreset;
 	  if ((tiflags & TH_SYN) == 0)
 	    goto drop;
+
+	  /* Initialize the TCP/IP header template before entering TCPS_SYN_RECEIVED
+	   * so keepalive/timeout drops during a pending connect() never emit
+	   * protocol-0 / 0.0.0.0 segments (invariablyafk 143db2951b). */
+	  tcp_template(tp);
 		
 	  /*
 	   * This has way too many gotos...

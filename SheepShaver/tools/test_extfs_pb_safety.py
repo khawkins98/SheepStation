@@ -156,6 +156,11 @@ class ExtFSParamBlockSafetyTest(unittest.TestCase):
                          'read-inside-eof',
                          'write-refused', 'grown-seteof-refused', 'grown-write-refused'):
                 self.assertEqual(cases.get(f'{leaf}-{name}'), 'PASS', f'{leaf}-{name}')
+        for name in ('ordinary-seteof-2g-refused', 'ordinary-seteof-over-limit-refused',
+                     'ordinary-write-start-2g-refused', 'ordinary-write-cross-limit-refused',
+                     'near-limit-write-leof-refused', 'near-limit-write-at-limit-ok',
+                     'rsrc5g-getfinfo-clamped', 'rsrc5g-getcatinfo-clamped'):
+            self.assertEqual(cases.get(name), 'PASS', name)
 
 
 if __name__ == '__main__':

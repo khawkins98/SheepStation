@@ -119,6 +119,12 @@ when it is behind the identical gate.)
 divergence; a sink does not. QEMU mac99 evidence is QEMU evidence — it is not Apple Open
 Firmware evidence.
 
+**Two-reference Gestalt defect rule** (Copland-Revamped, `B3_Native_7.5.5_Comparison_Plan.md`):
+when comparing Gestalt or hardware-probe results against references (e.g. QEMU `mac99` and
+a second arm or real hardware), classify a value as a defect only when it differs from
+*both* references; when the references themselves disagree, file the difference as
+architecture, environment, or emulator fidelity rather than a guest-OS bug.
+
 **Do not forge values.** "Not measured" is an acceptable answer and often the required one.
 Never write guest queue state, completion flags, modes, or interrupt state merely to satisfy
 a consumer: that moves the terminal sink without changing the mechanism.
