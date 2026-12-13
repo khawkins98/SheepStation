@@ -2663,11 +2663,17 @@ static uint32_t be32(const uint8_t *p)
 	return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (p[2] << 8) | p[3];
 }
 
-static unsigned prepare(int fd, uint64_t sectors, uint8_t *prefix)
+static int prepare(int fd, uint64_t sectors, uint8_t *prefix)
 {
 	const char *enabled = getenv("NS_ATA_DRIVER_OVERLAY");
-	if (!enabled || strcmp(enabled, "1") || sectors < 147 ||
-	    pread(fd, prefix, 128 * 512, 0) != 128 * 512) return 0;
+	if ((enabled && !strcmp(enabled, "0")) || sectors < 147) return 0;
+	// Never silently fall back to an old driver on an interrupted or failed read.
+	for (size_t done = 0; done < 128 * 512;) {
+		ssize_t n = pread(fd, prefix + done, 128 * 512 - done, done);
+		if (n < 0 && errno == EINTR) continue;
+		if (n <= 0) return -1;
+		done += n;
+	}
 	// Block zero permits both total and total-1. ddSize at 22 counts
 	// sectors, while pmBootSize at 96 counts bytes (tools/apm.py).
 	const uint64_t blocks = be32(prefix + 4);
@@ -2676,15 +2682,18 @@ static unsigned prepare(int fd, uint64_t sectors, uint8_t *prefix)
 	uint8_t *body = prefix + 64 * 512;
 	if ((blocks != sectors && blocks + 1 != sectors) || !n || n > 64 ||
 	    be32(entry + 96) != n * 512) return 0;
-	// HFS name, status and length vary. Reject overlaps and extra drivers.
-	for (unsigned i = 6; i <= 7; ++i) {
-		const uint8_t *p = prefix + i * 512;
-		if (memcmp(p, "PM", 2) || be32(p + 4) != 7 ||
-		    be32(p + 8) != (i == 6 ? 128 : sectors - 16) ||
-		    be32(p + 12) != (i == 6 ? sectors - 144 : 16) ||
-		    memcmp(p + 48, i == 6 ? "Apple_HFS" : "Apple_Free", i == 6 ? 10 : 11))
-			return 0;
-	}
+	// graft_hfs(reuse_free=True) replaces the trailing free entry with a
+	// second HFS volume appended after the original 16 free blocks.
+	const uint8_t *hfs = prefix + 6 * 512, *tail = hfs + 512;
+	const uint64_t count = be32(hfs + 12), next = 128 + count;
+	const bool graft = !memcmp(tail + 48, "Apple_HFS", 10);
+	if (memcmp(hfs, "PM", 2) || be32(hfs + 4) != 7 || be32(hfs + 8) != 128 ||
+	    memcmp(hfs + 48, "Apple_HFS", 10) || count < 3 ||
+	    memcmp(tail, "PM", 2) || be32(tail + 4) != 7 ||
+	    be32(tail + 8) != next + (graft ? 16 : 0) ||
+	    uint64_t(be32(tail + 8)) + be32(tail + 12) != sectors) return 0;
+	if (graft ? (blocks + 1 != sectors || !be32(tail + 12))
+	          : (memcmp(tail + 48, "Apple_Free", 11) || be32(tail + 12) != 16)) return 0;
 	char hash[65];
 	rom_identity_sha256_hex(body, n * 512, hash);
 	bool known = false;
@@ -2713,7 +2722,7 @@ static unsigned prepare(int fd, uint64_t sectors, uint8_t *prefix)
 #endif
 
 struct AtaFileBackend {
-	// The cold-boot overlay owns only sectors 0, 2 and [64,end).
+	// The driver overlay owns only sectors 0, 2 and [64,end).
 	uint8_t *overlay;
 	unsigned overlay_end;
 	int fd;
@@ -2879,7 +2888,7 @@ static int file_write_sectors(void *opaque, uint64_t lba, uint32_t count, const 
 }
 
 /* Back the ATA disk with a host image file (NS_M18_ATA_IMAGE). By default this is a raw
- * 512-byte sector transport. Only the opt-in #70 overlay recognizes generated disks.
+ * 512-byte sector transport. Only the #70 overlay recognizes generated disks.
  * On the HEAVY (real-ROM) boot path, the ROM's `.ATALoad` expects an Apple Partition Map
  * with an `Apple_Driver_ATA` partition to load the disk driver from, plus a bootable
  * `Apple_HFS` partition. So a bare-HFS disk (no APM) or a Mac ISO (APM but ATAPI/CD
@@ -2911,7 +2920,9 @@ int AtaBackendOpenFile(const char *path, AtaBackend *out)
 	f->clock_valid = 1;
 #ifdef SS_ATA_OVERLAY
 	// Reuse idle staging storage for validation. Only matching disks keep a copy.
-	f->overlay_end = ata_overlay::prepare(fd, size / 512, f->batch_buf);
+	const int end = ata_overlay::prepare(fd, size / 512, f->batch_buf);
+	if (end < 0) { close(fd); free(f); return -1; }
+	f->overlay_end = end;
 	if (f->overlay_end) {
 		f->overlay = (uint8_t *)malloc(f->overlay_end * 512);
 		if (!f->overlay) { close(fd); free(f); return -1; }
@@ -2992,24 +3003,42 @@ bool AtaHasInFlightDMA(const AtaDevice *d)
 }
 
 static const uint32_t kAtaStateTag = 0x30415441u; /* "ATA0" */
-static const uint16_t kAtaStateVersion = 1u;
-
-// The v1 snapshot has no driver identity. Refuse to pair RAM with a
-// different media view even after writes invalidate the overlay, since
-// guest RAM can still contain the substituted driver.
-static bool used_overlay(const AtaBackend &be)
+// The snapshot manifest pins the backing files. Pin the substituted sectors
+// separately in slot order, since the same files can yield different reads
+// after an upgrade or with the overlay disabled. Raw devices keep v1 verbatim.
+static bool snapshot_overlay_digest(const AtaDevice &d, char digest[65])
 {
-	return be.read_sector == file_read_sector && be.opaque &&
-	       ((const AtaFileBackend *)be.opaque)->overlay != NULL;
+	digest[0] = 0;
+#ifdef SS_ATA_OVERLAY
+	DeviceStateWriter view;
+	for (const AtaBackend *be : {&d.backend, &d.slave_backend}) {
+		if (be->read_sector != file_read_sector || !be->opaque) continue;
+		const AtaFileBackend *f = (const AtaFileBackend *)be->opaque;
+		if (!f->overlay) continue;
+		// After invalidation RAM may still contain the substituted driver.
+		if (!f->overlay_end) return false;
+		view.WriteU8(be == &d.backend ? 0 : 1);
+		view.WriteU32(f->overlay_end);
+		view.WriteBytes(f->overlay, 512);
+		view.WriteBytes(f->overlay + 2 * 512, 512);
+		view.WriteBytes(f->overlay + 64 * 512, (f->overlay_end - 64) * 512);
+	}
+	if (view.Size()) rom_identity_sha256_hex(view.Bytes(), view.Size(), digest);
+#else
+	(void)d;
+#endif
+	return true;
 }
 
 bool AtaDevice::SaveState(DeviceStateWriter &w) const
 {
-	if (used_overlay(backend) || used_overlay(slave_backend)) return false;
+	char digest[65];
+	if (!snapshot_overlay_digest(*this, digest)) return false;
 	if (this->data_len > ATA_SECTOR_SIZE || this->data_idx > this->data_len)
 		return false;
 
-	if (!w.BeginBlock(kAtaStateTag, kAtaStateVersion))
+	if (!w.BeginBlock(kAtaStateTag, digest[0] ? 2 : 1) ||
+	    (digest[0] && !w.WriteBytes(digest, 64)))
 		return false;
 	if (!w.WriteU32(this->base) ||
 	    !w.WriteU8(this->slave_present) ||
@@ -3140,9 +3169,12 @@ bool AtaDevice::SaveState(DeviceStateWriter &w) const
 
 bool AtaDevice::LoadState(DeviceStateReader &r)
 {
-	if (used_overlay(backend) || used_overlay(slave_backend)) return false;
+	char digest[65];
+	if (!snapshot_overlay_digest(*this, digest)) return false;
 	DeviceStateReader sub;
-	if (!r.ReadBlock(kAtaStateTag, kAtaStateVersion, &sub))
+	char saved[64];
+	if (!r.ReadBlock(kAtaStateTag, digest[0] ? 2 : 1, &sub) ||
+	    (digest[0] && (!sub.ReadBytes(saved, sizeof(saved)) || memcmp(saved, digest, sizeof(saved)))))
 		return false;
 
 	uint32_t base_v = 0, data_idx_v = 0, data_len_v = 0, sectors_left_v = 0;

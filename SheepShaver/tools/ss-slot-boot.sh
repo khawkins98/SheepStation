@@ -662,11 +662,10 @@ done
 # `--profile heavy-finder --env 'NS_M18_ATA_ACCEPT=1'` still re-enables a gate the profile drops.
 # ---------------------------------------------------------------------------
 ENV_EXTRA=()
-# These four observers already reach the engine through its inherited environment.
-# Record their effective values so authenticated UI readers need not guess unseen
-# launch authority. Keep unset distinct from empty; profiles and CLI still win.
+# Inherited UI observers and the raw-driver switch already reach the engine.
+# Include them in the launch record. Profiles and CLI still win.
 # UNSET filters profile tokens below, not inherited shell values (existing policy).
-for _observer in NS_UI_DUMP_DIR NS_UI_FOREGROUND_SNAPSHOT NS_UI_AUTH NS_INPUT_LOCKOUT; do
+for _observer in NS_UI_DUMP_DIR NS_UI_FOREGROUND_SNAPSHOT NS_UI_AUTH NS_INPUT_LOCKOUT NS_ATA_DRIVER_OVERLAY; do
     [[ ${!_observer+x} ]] && ENV_EXTRA+=("$_observer=${!_observer}")
 done
 for kv in "${ENV_PROFILE[@]:-}"; do

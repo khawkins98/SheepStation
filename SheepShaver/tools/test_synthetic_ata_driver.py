@@ -69,10 +69,16 @@ class DriverArtifactCase(unittest.TestCase):
                             "ata_overlay_fixture.cpp", "../src/machine/dev_atapi.cpp", "-o", exe],
                            cwd=tools, check=True, timeout=120)
 
-            def check(data, enabled=True, active=False):
+            def check(data, enabled=None, active=False):
                 src.write_bytes(data)
-                subprocess.run([exe, src, dst if active else src, str(int(active))], check=True, timeout=15,
-                               env=dict(os.environ, NS_ATA_DRIVER_OVERLAY=str(int(enabled))))
+                env = os.environ.copy()
+                env.pop("NS_ATA_DRIVER_OVERLAY", None)
+                if enabled is not None:
+                    env["NS_ATA_DRIVER_OVERLAY"] = str(int(enabled))
+                if enabled is None:
+                    self.assertEqual(media.overlay_eligible(src, digest), active)
+                subprocess.run([exe, src, dst if active else src, str(int(active))],
+                               check=True, timeout=15, env=env)
                 expected = bytearray(data)
                 if active:
                     expected[63*512:65*512] = b"*" * 1024
@@ -81,12 +87,21 @@ class DriverArtifactCase(unittest.TestCase):
 
             check(disk, enabled=False)
             check(disk, active=True)
+            check(disk, enabled=True, active=True)
             check(dst.read_bytes())
             check(apm.wrap_hfs_with_driver(bare_hfs(), old[:-1] + b"?"))
-            for offset in (16, 1024 + 116, 6*512 + 8, 70*512):
+            for offset in (16, 32, 1024 + 116, 6*512 + 8, 7*512 + 12, 70*512):
                 malformed = bytearray(disk)
                 malformed[offset] ^= 1
                 check(malformed)
+            graft, _ = apm.graft_hfs(disk, bare_hfs(), reuse_free=True)
+            src.write_bytes(graft)
+            with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", {digest}):
+                media.refresh_generated_driver(src, dst, force=True)
+            check(graft, active=True)
+            malformed = bytearray(graft)
+            malformed[7*512 + 11] ^= 1
+            check(malformed)
 
     def test_committed_payload_is_reproducible_from_source(self):
         committed = ata_driver.driver_image()

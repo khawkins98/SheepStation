@@ -256,11 +256,9 @@ class MediaCase(unittest.TestCase):
         with mock.patch.object(
                 media, "REFRESHABLE_DRIVER_SHA256",
                 frozenset({hashlib.sha256(old).hexdigest()})):
-            source_hash, target_hash, needs_refresh = media.generated_driver_refresh_status(source)
-            self.assertEqual(source_hash, hashlib.sha256(old).hexdigest())
-            self.assertEqual(target_hash, hashlib.sha256(ata_driver.padded_driver_image()).hexdigest())
-            self.assertTrue(needs_refresh)
             result = media.refresh_generated_driver(source, output)
+        self.assertEqual(result.source_sha256, hashlib.sha256(old).hexdigest())
+        self.assertEqual(result.target_sha256, hashlib.sha256(ata_driver.padded_driver_image()).hexdigest())
         after = output.read_bytes()
         self.assertTrue(result.changed)
         self.assertEqual(source.read_bytes(), before)
@@ -275,12 +273,9 @@ class MediaCase(unittest.TestCase):
         self.assertEqual(
             apm.driver_boot_fields(after, 2)["boot_cksum"],
             apm.boot_cksum(payload))
-        self.assertEqual(
-            media.generated_driver_refresh_status(output),
-            (result.target_sha256, result.target_sha256, False))
+        self.assertEqual(media.generated_driver_identity(output), ("current", result.target_sha256))
 
-    def test_generated_driver_state_is_read_only_and_matches_if_needed(self):
-        # #58: the same predicate as `refresh-driver --if-needed` "changed", never a guess.
+    def test_generated_driver_state_is_read_only(self):
         current = self.put(
             "current.dsk",
             apm.wrap_hfs_with_driver(bare_hfs(), ata_driver.driver_image(), writable=True))
@@ -318,12 +313,8 @@ class MediaCase(unittest.TestCase):
         unknown = self.put("unknown.dsk", damaged)
         with self.assertRaisesRegex(media.MediaError, "checksum-invalid"):
             media.refresh_generated_driver(unknown, self.root / "nope.dsk")
-        with self.assertRaisesRegex(media.DriverNotManaged, "checksum-invalid"):
-            media.generated_driver_refresh_status(unknown)
 
-    def test_refresh_status_and_identity_share_one_predicate(self):
-        # #70 review P1: refresh-driver, media inspect, launch refusals and doctor all read
-        # _driver_identity, so they agree on every state, including the damaged case.
+    def test_driver_refresh_and_identity_share_one_predicate(self):
         current = self.put(
             "current.dsk", apm.wrap_hfs_with_driver(bare_hfs(), ata_driver.driver_image()))
         payload, old_hash = stale_driver_disk()
@@ -334,13 +325,13 @@ class MediaCase(unittest.TestCase):
         damaged = self.put("damaged.dsk", damaged)
         with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", frozenset({old_hash})):
             self.assertEqual(media.generated_driver_identity(stale), ("stale", old_hash))
-            self.assertTrue(media.generated_driver_refresh_status(stale)[2])
-        self.assertFalse(media.generated_driver_refresh_status(current)[2])
+            self.assertTrue(media.refresh_generated_driver(stale, self.root / "fixed.dsk").changed)
+        self.assertFalse(media.refresh_generated_driver(current, self.root / "copy.dsk").changed)
         with self.assertRaisesRegex(media.DriverNotManaged, "unknown clean-room identity"):
-            media.generated_driver_refresh_status(stale)
+            media.refresh_generated_driver(stale, self.root / "unknown.dsk")
         self.assertEqual(media.generated_driver_identity(damaged), ("unmanaged", None))
-        with self.assertRaisesRegex(media.DriverNotManaged, "checksum-invalid"):
-            media.generated_driver_refresh_status(damaged)
+        with self.assertRaisesRegex(media.MediaError, "checksum-invalid"):
+            media.refresh_generated_driver(damaged, self.root / "damaged-copy.dsk")
         with self.assertRaises(media.MediaError):
             media.generated_driver_identity(self.root / "missing.dsk")
 

@@ -1023,6 +1023,9 @@ void NewWorldMachine::StopStorage()
 	usb_ohci_.mass_storage = NULL;
 	memset(&usb_mass_storage_.backend, 0, sizeof(usb_mass_storage_.backend));
 	AtaFlushPendingWrites(&ata_);
+	// Snapshot validation consults these borrowed adapters even when idle.
+	ata_.backend = {};
+	ata_.slave_backend = {};
 	if (ata_backend_open_)
 		AtaBackendCloseFile(&ata_backend_);
 	if (ata_slave_backend_open_)

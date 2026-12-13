@@ -37,6 +37,13 @@ from test_sheep_media import (atapi_image, bare_hfs, bare_hfs_data, data_volume_
                               foreign_driver_disk, stale_driver_disk)
 from test_sheep_runs import hermetic_path
 
+def noncanonical_stale_disk(**kwargs):
+    # The historical payload can be identified, but an extra private DDM
+    # field disqualifies this disk from transparent substitution.
+    disk, digest = stale_driver_disk(**kwargs)
+    return disk[:32] + b"!" + disk[33:], digest
+
+
 TOOLS = Path(__file__).resolve().parent
 
 # `sheep` has no .py extension, so import it by path.
@@ -551,9 +558,25 @@ class BootArgvCase(unittest.TestCase):
                     ValueError, "exchange disk"):
                 sheep_cli.exchange_path(str(candidate))
 
+    def test_stale_system_and_exchange_admitted_by_default_without_rewrite(self):
+        system, exchange = self.root / "system.dsk", self.root / "exchange.dsk"
+        boot, digest = stale_driver_disk(name="Macintosh HD")
+        data, _ = stale_driver_disk()
+        system.write_bytes(boot)
+        exchange.write_bytes(data)
+        with mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256", {digest}):
+            args = Args(profile="newworld-native-product-v0228", system=str(system),
+                        exchange=str(exchange))
+            rc, text, _ = self._run_launch(sheep_cli.cmd_boot, args)
+            self.assertEqual(rc, "launched", text)
+            self.assertIsNone(self.refusal(text))
+            self.assertEqual(self.warnings(text), [])
+        self.assertEqual(system.read_bytes(), boot)
+        self.assertEqual(exchange.read_bytes(), data)
+
     def test_exchange_disk_with_stale_generated_driver_is_refused_with_recovery(self):
         # #58: this disk used to attach, boot, and silently never mount in the guest.
-        payload, old_hash = stale_driver_disk()
+        payload, old_hash = noncanonical_stale_disk()
         exchange = self.root / "old exchange.dsk"
         exchange.write_bytes(payload)
         known = mock.patch.object(
@@ -585,7 +608,7 @@ class BootArgvCase(unittest.TestCase):
 
     def test_system_disk_with_stale_generated_driver_is_refused_with_recovery(self):
         # #58 widened (N4): same read-only predicate, role-specific recovery wording.
-        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        payload, old_hash = noncanonical_stale_disk(name="Macintosh HD")
         system = self.root / "system.dsk"
         system.write_bytes(payload)
         known = mock.patch.object(
@@ -609,7 +632,7 @@ class BootArgvCase(unittest.TestCase):
 
     def test_stale_driver_refusal_carries_machine_readable_marker(self):
         # The app keys on this line, never the prose (N1).
-        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        payload, old_hash = noncanonical_stale_disk(name="Macintosh HD")
         system = self.root / "system.dsk"
         system.write_bytes(payload)
         err = StringIO()
@@ -634,7 +657,7 @@ class BootArgvCase(unittest.TestCase):
     def test_new_classic_system_disk_skips_the_ata_driver_check(self):
         # New Classic serves the disk through the .Disk HLE seam, never its ATA driver.
         from sheeplib import profiles as sheep_profiles
-        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        payload, old_hash = noncanonical_stale_disk(name="Macintosh HD")
         system = self.root / "system.dsk"
         system.write_bytes(payload)
         prof = sheep_profiles.resolve_profile("newclassic-product-v0228")
@@ -664,7 +687,7 @@ class BootArgvCase(unittest.TestCase):
     def test_build_boot_command_judges_the_driver_by_profile(self):
         # P1: the builder does not rely on its caller having validated.
         from sheeplib import profiles as sheep_profiles
-        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        payload, old_hash = noncanonical_stale_disk(name="Macintosh HD")
         system = self.root / "system.dsk"
         system.write_bytes(payload)
         with mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
@@ -678,7 +701,7 @@ class BootArgvCase(unittest.TestCase):
 
     def test_disc_insert_preflight_does_not_rejudge_the_admitted_system_disk(self):
         # B2: Insert Disc into an installed Mac must not refuse on device 0's driver.
-        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        payload, old_hash = noncanonical_stale_disk(name="Macintosh HD")
         system = self.root / "system.dsk"
         system.write_bytes(payload)
         optical = self.root / "data.iso"
@@ -712,7 +735,7 @@ class BootArgvCase(unittest.TestCase):
 
     def test_stale_exchange_disk_refuses_boot_before_launch(self):
         # N7: drive cmd_boot itself, not only the shared validator.
-        payload, old_hash = stale_driver_disk()
+        payload, old_hash = noncanonical_stale_disk()
         system = self.root / "system.dsk"
         system.write_bytes(apm.wrap_hfs_with_driver(
             bare_hfs(name="Macintosh HD"), ata_driver.driver_image(), writable=True))
@@ -739,7 +762,7 @@ class BootArgvCase(unittest.TestCase):
     def test_unknown_generated_driver_attaches_with_one_tagged_warning(self):
         # #70 stage 2: SheepStation provenance but an unrecognised identity is loud, not
         # refused; the check must not widen the refusal to it.
-        payload, old_hash = stale_driver_disk()
+        payload, old_hash = noncanonical_stale_disk()
         exchange = self.root / "unknown-driver-exchange.dsk"
         exchange.write_bytes(payload)
         err = StringIO()
@@ -770,7 +793,7 @@ class BootArgvCase(unittest.TestCase):
         # stage 3 migrated the stale bench asset, sheep owns the stale refusal at this seam;
         # NS_E2E_ALLOW_STALE_ATA_DRIVER=1 downgrades it to the tagged warning.
         from sheeplib import profiles as sheep_profiles
-        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        payload, old_hash = noncanonical_stale_disk(name="Macintosh HD")
         disk = self.root / "graft.dsk"
         disk.write_bytes(payload)
         foreign = self.root / "foreign.dsk"
@@ -817,14 +840,14 @@ class BootArgvCase(unittest.TestCase):
         self.assertEqual(disk.read_bytes(), payload)
 
     def _stale_manual_env(self):
-        payload, old_hash = stale_driver_disk(name="Macintosh HD")
+        payload, old_hash = noncanonical_stale_disk(name="Macintosh HD")
         disk = self.root / "combined.dsk"
         disk.write_bytes(payload)
         environ = {k: v for k, v in os.environ.items() if k != sheep_cli.ALLOW_STALE_ENV}
         return disk, payload, old_hash, environ
 
     def test_manual_ata_snapshot_restore_warns_instead_of_refusing(self):
-        # #70 review B1: the app skips its launch migration on restore, and the driver
+        # #70 review B1: on restore, the driver
         # already sits in the restored RAM, so a requested restore of an existing snapshot
         # attaches with the tagged warning; everything else is still refused.
         from sheeplib import profiles as sheep_profiles
@@ -959,10 +982,10 @@ class BootArgvCase(unittest.TestCase):
         # #70 parent review B1: --media copies a locked partition-6 ATA image verbatim, so its
         # stale driver reaches the guest; preflight and boot refuse it (role "media"). A
         # writable image is re-wrapped with the current driver and passes.
-        locked_payload, old_hash = stale_driver_disk(name="Mac OS 9", writable=False)
+        locked_payload, old_hash = noncanonical_stale_disk(name="Mac OS 9", writable=False)
         locked = self.root / "locked.dsk"
         locked.write_bytes(locked_payload)
-        writable_payload, writable_hash = stale_driver_disk(name="Mac OS 9", writable=True)
+        writable_payload, writable_hash = noncanonical_stale_disk(name="Mac OS 9", writable=True)
         writable = self.root / "writable.dsk"
         writable.write_bytes(writable_payload)
         known = mock.patch.object(sheep_cli.media_mod, "REFRESHABLE_DRIVER_SHA256",
@@ -983,7 +1006,7 @@ class BootArgvCase(unittest.TestCase):
 
     def test_profile_ata_image_asset_with_stale_driver_is_refused(self):
         # B1: the profile ATA_IMAGE branch clones the asset per run; judge the source.
-        payload, old_hash = stale_driver_disk(name="Macintosh HD", writable=False)
+        payload, old_hash = noncanonical_stale_disk(name="Macintosh HD", writable=False)
         asset = self.root / "asset.dsk"
         asset.write_bytes(payload)
         resolved = {"disk-ata-921-photoshop": asset}
@@ -1009,7 +1032,7 @@ class BootArgvCase(unittest.TestCase):
         self.assertEqual(asset.read_bytes(), payload)
 
     def test_stale_target_is_refused_and_blank_target_passes(self):
-        payload, old_hash = stale_driver_disk(name="Target", writable=True)
+        payload, old_hash = noncanonical_stale_disk(name="Target", writable=True)
         target = self.root / "target.dsk"
         target.write_bytes(payload)
         blank = self.root / "blank.dsk"
@@ -1033,10 +1056,10 @@ class BootArgvCase(unittest.TestCase):
         # One rule (review polish 1 and 5): a requested restore of an existing snapshot, or
         # the exported escape hatch, turns the stale refusal into the tagged warning for
         # --system and --exchange as well as manual-ata.
-        system_payload, system_hash = stale_driver_disk(name="Macintosh HD", writable=True)
+        system_payload, system_hash = noncanonical_stale_disk(name="Macintosh HD", writable=True)
         system = self.root / "system.dsk"
         system.write_bytes(system_payload)
-        exchange_payload, exchange_hash = stale_driver_disk(writable=True)
+        exchange_payload, exchange_hash = noncanonical_stale_disk(writable=True)
         exchange = self.root / "exchange.dsk"
         exchange.write_bytes(exchange_payload)
         snapshot = self.root / "snapshots" / "s1"
@@ -1069,7 +1092,7 @@ class BootArgvCase(unittest.TestCase):
             self.assertEqual(rc, 2, text)
 
     def test_stale_exchange_disk_fails_preflight_before_launch(self):
-        payload, old_hash = stale_driver_disk()
+        payload, old_hash = noncanonical_stale_disk()
         system = self.root / "system.dsk"
         system.write_bytes(apm.wrap_hfs_with_driver(
             bare_hfs(name="Macintosh HD"), ata_driver.driver_image(), writable=True))
@@ -1088,7 +1111,7 @@ class BootArgvCase(unittest.TestCase):
         self.assertIn("sheep media refresh-driver", err.getvalue())
 
     def test_media_inspect_reports_driver_state(self):
-        payload, old_hash = stale_driver_disk()
+        payload, old_hash = noncanonical_stale_disk()
         stale = self.root / "stale.dsk"
         stale.write_bytes(payload)
         current = self.root / "current.dsk"
@@ -2317,9 +2340,9 @@ class SheepRefusalGolden(unittest.TestCase):
         return text.replace(sheep_cli._sheep_invocation(), "/sheep")
 
     def test_golden_matches_real_sheep_output(self):
-        stale_payload, old_hash = stale_driver_disk(name="Macintosh HD", writable=True)
-        locked_payload, locked_hash = stale_driver_disk(name="Mac OS 9", writable=False)
-        exchange_payload, exchange_hash = stale_driver_disk(writable=True)
+        stale_payload, old_hash = noncanonical_stale_disk(name="Macintosh HD", writable=True)
+        locked_payload, locked_hash = noncanonical_stale_disk(name="Mac OS 9", writable=False)
+        exchange_payload, exchange_hash = noncanonical_stale_disk(writable=True)
         current = self.root / "current.dsk"
         current.write_bytes(apm.wrap_hfs_with_driver(
             bare_hfs(name="Macintosh HD"), ata_driver.driver_image(), writable=True))

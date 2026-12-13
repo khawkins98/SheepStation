@@ -3,8 +3,8 @@
 records:
   - name: "NS_ATA_DRIVER_OVERLAY"
     source_anchor: "SheepShaver/src/machine/dev_ata.cpp"
-    purpose: "Literal 1 serves the current clean-room ATA driver for exact known stale identities in canonical generated disks. Cold boots only. Guest writes to substituted sectors invalidate the view."
-    default: "off"
+    purpose: "Serve the current clean-room ATA driver for exact known stale identities in canonical generated disks. Literal 0 requests raw sectors. Guest writes to substituted sectors invalidate the view."
+    default: "on"
     off_state: "absent-line"
     couples_behaviour: "true"
     output_marker: "[ATA-OVERLAY]"

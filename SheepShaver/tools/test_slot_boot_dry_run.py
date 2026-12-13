@@ -1166,6 +1166,15 @@ class RepeatedKeysCollapseToTheValueThatRuns(DryRunCase):
     def env_tokens(value: str) -> list:
         return [t for t in value.split(" ") if "=" in t]
 
+    def test_raw_ata_driver_switch_is_recorded_and_cli_wins(self):
+        key = "NS_ATA_DRIVER_OVERLAY"
+        for extra, expected in (([], "0"), (["--setenv", key + "=1"], "1")):
+            proc = subprocess.run(
+                [str(SLOT_BOOT), "--print-resolved", "--profile", "newworld-native-product-v0228", *extra],
+                env={**os.environ, key: "0"}, capture_output=True, text=True, check=True, timeout=120)
+            env = next(line[4:] for line in proc.stdout.splitlines() if line.startswith("env="))
+            self.assertEqual([t for t in env.split() if t.startswith(key + "=")], [key + "=" + expected])
+
     def test_inherited_flip_is_resolved_once_to_the_childs_value(self):
         proc = subprocess.run(
             [str(SLOT_BOOT), "--print-resolved", "--profile", "heavy-finder-v0227-vmon"],
