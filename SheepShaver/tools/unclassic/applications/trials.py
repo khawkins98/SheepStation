@@ -151,7 +151,12 @@ def approval(root, digest, name):
     if not re.fullmatch("[a-f0-9]{64}", pin):
         raise ValueError("bad trial approval")
     archive = root / f"trial-{name}-{pin}.tar"
-    if not archive.is_file() or archive.is_symlink() or shared.digest(archive) != pin:
+    if (
+        not archive.is_file()
+        or archive.is_symlink()
+        or archive.stat().st_size > 300 * 1024 * 1024
+        or shared.digest(archive) != pin
+    ):
         raise ValueError("unapproved trial archive")
     return archive, pin
 
@@ -282,7 +287,12 @@ def launch(args, root, digest, cancel):
 
     archives = approved(root, digest)
     found = discoveries(archives)
-    queue = Queue(root, digest, archives)
+    desktop = getattr(args, "documents", False)
+    if desktop and set(found) != set(MANIFEST):
+        raise ValueError("prepare every approved document application first")
+    # A separately requested desktop must neither depend on nor consume
+    # a legacy trial scheduled for a future isolated session.
+    queue = None if desktop else Queue(root, digest, archives)
     # The GUI may have waited for a lease. Recheck the registered disk
     # under the library lock before consuming the next-boot selection.
     disk = None
@@ -296,7 +306,7 @@ def launch(args, root, digest, cancel):
             disk = root / "workspace.dsk"
             if disk_identity(disk, args.system) != expected:
                 raise ValueError("registered workspace disk changed")
-    trial = queue.take()
+    trial = queue.take() if queue else None
     plan = SessionPlan(
         "W" if trial else args.center.slots,
         trial[0] if trial else None,
@@ -324,7 +334,8 @@ def launch(args, root, digest, cancel):
             return editor.serve(Path(tmp), argparse.Namespace(**options), cancel)
     options.update(
         volumes=plan.workspace,
-        shell_archive=None if plan.workspace else approval(root, digest, "bash"),
+        shell_archive=approval(root, digest, "bash"),
+        editors=archives if desktop else None,
     )
     args.center.queue = queue
     args.center.library = library_index.resources(*args.repo, frozenset(found))

@@ -3,7 +3,20 @@ set -eu
 mkdir /repo
 tar -C /repo -xf /dev/vdb
 # Only these closed profiles can select packages and user accounts.
-case "$(cat /tmp/profile)" in
+profile=$(cat /tmp/profile)
+case "$profile" in
+    MAGRTD|WMAGRTD|CMAGRTD|WCMAGRTD)
+        slots="M A G R T D"; apps=dbus
+        case "$profile" in *C*) slots="C $slots"; apps="galculator $apps";; esac
+        case "$profile" in W*) slots="W $slots"; apps="firefox $apps";; esac
+        # The host writes these four lines from its reviewed manifest,
+        # never from .desktop Exec or a guest request. No glob expansion.
+        set -f
+        while read -r slot package binary deps; do
+            apps="$apps $package $deps"
+        done </tmp/editors
+        set +f
+        ;;
     WCN) slots="W C N"; apps="firefox galculator";;
     TD) slots="T D"; apps="";;
     WCTD) slots="W C T D"; apps="firefox galculator";;
@@ -19,7 +32,17 @@ case "$(cat /tmp/profile)" in
     *) exit 1;;
 esac
 apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway grim $apps font-dejavu xkeyboard-config
-# Only library sessions with an independently approved shell archive get
+if test -f /tmp/editors; then
+    while read -r slot package binary deps; do
+        apk --no-network --repositories-file /dev/null verify /repo/community/aarch64/"$package"-[0-9]*.apk
+        owner=$(apk --no-network --repositories-file /dev/null info --who-owns "$binary")
+        case "$owner" in
+            "$binary is owned by $package-"[0-9]*) ;;
+            *) exit 1 ;;
+        esac
+    done </tmp/editors
+fi
+# Only library or workspace sessions with an independently approved shell archive get
 # Readline. Install before starting any unprivileged user processes.
 if test -f /tmp/shell.tar; then
     mkdir /shell
@@ -30,7 +53,9 @@ if test -f /tmp/shell.tar; then
 fi
 modprobe virtio_console || true
 for slot in $slots; do
-    case "$slot" in W) user=webapp;; C) user=calcapp;; N) user=notesapp;; T) user=termapp;; D) user=volumeapp;; esac
+    case "$slot" in
+        M|A|G|R) user="editor$slot";;
+        W) user=webapp;; C) user=calcapp;; N) user=notesapp;; T) user=termapp;; D) user=volumeapp;; esac
     adduser -D -s /bin/sh "$user"
     chmod 700 "/home/$user"
     for i in 1 2 3 4 5; do
@@ -94,6 +119,13 @@ fi
 if test -c /run/uc-C; then
     su -s /bin/sh calcapp -c 'exec /tmp/helper --manager C' </dev/null >/tmp/calc.log 2>&1 &
 fi
+# Separate users keep an editor's D-Bus helpers and process cleanup
+# independent of its siblings. Only the volume service can mount /mac.
+for slot in M A G R; do
+    if test -c "/run/uc-$slot"; then
+        su -s /bin/sh "editor$slot" -c "exec /tmp/helper --manager $slot" </dev/null >/dev/null 2>&1 &
+    fi
+done
 if test -c /run/uc-N; then
     su -s /bin/sh notesapp -c 'exec /tmp/notes' </dev/null >/tmp/notes.log 2>&1 &
 fi

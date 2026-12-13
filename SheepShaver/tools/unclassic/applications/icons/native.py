@@ -6,7 +6,7 @@ from .resources import suite
 from .terminal import artwork
 
 
-def shortcut(work, build, pin, repo, versions, library=None):
+def shortcut(work, build, pin, repo, versions, library=None, documents=None):
     data = (build / "build/SoftwareCenter.bin").read_bytes()
     if data[69:73] != b"UcSc" or hashlib.sha256(data).hexdigest() != pin:
         raise ValueError("unexpected Software Center template")
@@ -23,6 +23,11 @@ def shortcut(work, build, pin, repo, versions, library=None):
     resources = {b"UVer": [(128, labels)]}
     if library is not None:
         resources[b"ULib"] = library[b"ULib"]
+    if documents is not None:
+        if library is None or len(documents) != 4:
+            raise ValueError("missing document profiles")
+        resources[b"UDsk"] = [(128, b"MAGR")]
+        icons.extend(documents)
     for rid, images in enumerate(icons, 201):
         for kind, payload in suite(images).items():
             resources.setdefault(kind, []).append((rid, payload))

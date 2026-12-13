@@ -18,6 +18,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 import catalog
+import documents
 import console
 import notebook
 import volumes
@@ -316,16 +317,22 @@ def _serve_slot(slot, listener, mac, cancel, linux, port):
                     raise ValueError("wrong generation")
                 print("WORKER", slot, attempt, started.split()[-1].decode(), flush=True)
                 app = line_from(port, 25, dead)
-                want = (
-                    b"/usr/lib/firefox/firefox" if browser else b"/usr/bin/galculator"
-                )
-                if not re.fullmatch(rb"APP [1-9][0-9]* " + want, app):
-                    raise ValueError("unexpected executable")
+                options = {}
+                if slot in documents.EDITORS:
+                    options = documents.relay_options(slot, app)
+                else:
+                    want = (
+                        b"/usr/lib/firefox/firefox"
+                        if browser
+                        else b"/usr/bin/galculator"
+                    )
+                    if not re.fullmatch(rb"APP [1-9][0-9]* " + want, app):
+                        raise ValueError("unexpected executable")
+                    ready = line_from(port, 3, dead)
+                    if ready != (b"UW READY WEB" if browser else b"UW READY"):
+                        raise ValueError("wrong application or startup error")
                 print("MAPPED", slot, attempt, app.decode(), flush=True)
-                ready = line_from(port, 3, dead)
-                if ready != (b"UW READY WEB" if browser else b"UW READY"):
-                    raise ValueError("wrong application or startup error")
-                relay(mac, linux, port, peer, cancel, browser, slot, attempt)
+                relay(mac, linux, port, peer, cancel, browser, slot, attempt, **options)
         except InterruptedError:
             print("EARLY", slot, attempt, flush=True)
         except Exception as e:
@@ -492,6 +499,14 @@ def build_pins(build):
     }
 
 
+def channels(args, selected):
+    # The helper profile, listener order and virtio ports must agree.
+    slots = selected or "WCN"
+    if getattr(args, "editors", None):
+        slots = slots.removesuffix("T") + documents.CHANNELS + "T"
+    return slots + ("D" if getattr(args, "volumes", False) else "")
+
+
 def prepare(args, rec, work, selected=None):
     # All local build inputs and the approved package are chosen by the host.
     files = [
@@ -535,22 +550,42 @@ def prepare(args, rec, work, selected=None):
     for path in [args.repo, args.site]:
         if digest(path[0]) != path[1]:
             raise ValueError("media digest mismatch")
-    (assets / "repo.tar").symlink_to(args.repo[0].resolve())
+    workspace = (
+        sharing
+        and getattr(args, "action", None) == "workspace"
+        and getattr(args, "workspace_disk", None) is not None
+        and center
+        and center.library is not None
+    )
+    editors = getattr(args, "editors", None)
+    additions = []
+    repo = args.repo[0]
+    if editors is not None:
+        if not workspace or set(editors) != set(documents.EDITORS.values()):
+            raise ValueError("documents require an approved workspace")
+        repo, additions = documents.media(work, args)
+    (assets / "repo.tar").symlink_to(repo.resolve())
     (assets / "site.tar").symlink_to(args.site[0].resolve())
     profile = work / "profile"
-    profile.write_text((selected or "WCN") + ("D" if sharing else ""))
+    profile.write_text(channels(args, selected))
     extra = [("terminal", args.build / "terminal")] if shell else []
+    extra.extend(additions)
     if getattr(args, "shell_archive", None):
         # A stale launch namespace must not change the shell of a
-        # shared-volume or legacy session, even with a valid archive.
-        if not shell or not center or center.library is None or sharing:
+        # legacy volumes session, even with a valid archive.
+        if (
+            not shell
+            or not center
+            or center.library is None
+            or (sharing and not workspace)
+        ):
             raise ValueError("Bash requires the library terminal")
         archive, pin = args.shell_archive
         if digest(archive) != pin:
             raise ValueError("shell archive changed")
         extra.append(("shell.tar", archive))
         extra.append(("inputrc", HERE / "terminal/inputrc"))
-    if center and center.library is not None and "C" in selected:
+    if center and center.library is not None and ("C" in selected or editors):
         extra.append(PLATINUM)
     if sharing:
         extra.append(("volume", args.build / "volume"))
@@ -568,12 +603,19 @@ def prepare(args, rec, work, selected=None):
                 entry.size = os.fstat(src.fileno()).st_size
                 entry.mode = (
                     0o755
-                    if name in ("helper", "notes", "terminal", "volume")
+                    if name
+                    in ("helper", "notes", "terminal", "volume", "library-helper")
                     else 0o644
                 )
                 tar.addfile(entry, src)
     if selected:
         apps = shortcuts(work, args.build, args.repo, selected.removesuffix("T"), pins)
+        images = None
+        if editors:
+            clients, images = documents.shortcuts(
+                work, args.build, pins["build/UnclassicApp.bin"], editors
+            )
+            apps.extend(clients)
         if shell:
             from icons.terminal import shortcut
 
@@ -591,6 +633,7 @@ def prepare(args, rec, work, selected=None):
                     args.repo,
                     center.versions,
                     center.library,
+                    images,
                 ),
             )
         if sharing:
@@ -641,9 +684,7 @@ def launch(args, cancel, selected=None):
         apps = prepare(args, rec, work, selected)
         clone, exchange = session_media(work, apps, args, folder=bool(selected))
         listeners = {}
-        for slot in (selected or "WCN") + (
-            "D" if getattr(args, "volumes", False) else ""
-        ):
+        for slot in channels(args, selected):
             s = stack.enter_context(socket.socket(socket.AF_UNIX))
             s.bind(str(work / slot))
             s.listen(1)

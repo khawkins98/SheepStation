@@ -77,6 +77,7 @@ def prepare(work, base, names):
         or path.name != pin + ".tar"
         or path.is_symlink()
         or not path.is_file()
+        or path.stat().st_size > 300 * MIB
         or digest(path) != pin
     ):
         raise ValueError("unapproved base archive")

@@ -2,6 +2,8 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 import trials
 from store import Selection
@@ -21,6 +23,36 @@ class Trials(unittest.TestCase):
 
     def queue(self):
         return trials.Queue(self.root, self.parent, self.catalog)
+
+    def test_documents_preserve_an_independent_trial_queue(self):
+        queue = self.queue()
+        queue.request(b"B")
+        center = Selection(self.root, {"firefox": "1", "galculator": "2"}, self.parent)
+        args = SimpleNamespace(
+            action="workspace",
+            system=self.root / "system",
+            documents=True,
+            center=center,
+            repo=(self.archive, self.pin),
+        )
+        with (
+            patch("workspace.system_copy", return_value=self.root / "disk"),
+            patch.object(trials, "discoveries", return_value=trials.MANIFEST),
+            patch.object(trials.library_index, "resources", return_value={}),
+            patch.object(trials.shared, "launch") as launch,
+        ):
+            for pointer in (queue.path.read_bytes(), b"malformed"):
+                queue.path.write_bytes(pointer)
+                trials.launch(args, self.root, self.parent, None)
+                self.assertEqual(queue.path.read_bytes(), pointer)
+                self.assertIsNone(center.queue)
+                self.assertEqual(launch.call_args.args[0].editors, self.catalog)
+                self.assertIsNone(launch.call_args.args[0].shell_archive)
+        with (
+            patch.object(trials, "discoveries", return_value={}),
+            self.assertRaises(ValueError),
+        ):
+            trials.launch(args, self.root, self.parent, None)
 
     def test_trial_reopen_cancel_consume(self):
         s = Selection(self.root, {"firefox": "1", "galculator": "2"}, self.parent)

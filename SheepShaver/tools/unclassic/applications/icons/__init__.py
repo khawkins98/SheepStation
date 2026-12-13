@@ -105,7 +105,10 @@ def padded(n):
 
 # Paired with readProfile in mac/calc.c. Never derive a slot or creator
 # from a package label, filename or Mac-supplied launch request.
-PROFILES = {"W": b"UcWb", "C": b"UcCa"}
+PROFILES = {
+    "W": b"UcWb", "C": b"UcCa",
+    "M": b"UcMp", "A": b"UcAw", "G": b"UcGn", "R": b"UcRi",
+}
 
 
 def macbinary(data, name, pngs, *, slot=None, extra=None):

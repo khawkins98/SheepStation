@@ -43,6 +43,20 @@ class Connection(unittest.TestCase):
     def act(self, action="status"):
         return c.manage(self.kit, action)
 
+    def test_kit_switch_requires_reconnect(self):
+        config = self.kit / "kit.json"
+        previous = json.loads(config.read_bytes())
+        self.act("setup")
+        config.write_text(json.dumps(dict(previous, documents=True)))
+        self.assertFalse(self.act("open")["ready"])
+        self.submit.assert_not_called()
+        self.act("uninstall")
+        self.act("setup")
+        self.act("open")
+        self.assertIn("--documents", self.submit.call_args.args[2])
+        config.write_text(json.dumps(dict(previous, documents=1)))
+        self.assertFalse(self.act()["ready"])
+
     def test_connection_lifetime(self):
         files = set(self.kit.rglob("*"))
         self.assertEqual(self.act()["connection"], "absent")

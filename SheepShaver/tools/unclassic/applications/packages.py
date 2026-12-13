@@ -133,6 +133,11 @@ def main():
     for name in ("boot", "live", "build", "system"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--site", nargs=2)
+    parser.add_argument(
+        "--documents",
+        action="store_true",
+        help="run all four approved editors in a shared workspace",
+    )
     parser.add_argument("--vnc", action="store_true")
     parser.add_argument("--connection", help=argparse.SUPPRESS)
     parser.add_argument("--workspace-id", help="require the registered workspace disk")
@@ -150,6 +155,8 @@ def main():
     for action in ("list", "discover", "cancel-trial", "cache-abiword", *launches):
         actions.add_parser(action)
     args = parser.parse_args()
+    if args.documents and args.action != "workspace":
+        parser.error("--documents requires workspace")
     # Killing an interactive workspace at the demonstration time limit
     # risks leaving a persistent HFS volume mid-write.
     if args.timeout is None:

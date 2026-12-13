@@ -23,6 +23,68 @@ class StoreTest(unittest.TestCase):
     def selection(self):
         return Selection(self.root, self.approved, "a" * 64)
 
+    def test_workspace_shell_and_desktop_are_independent(self):
+        (self.root / "build").mkdir()
+        pins = {}
+        for name in (
+            "helper",
+            "volume",
+            "terminal",
+            "build/Terminal.bin",
+            "build/VolumeShare.bin",
+            "build/UnclassicApp.bin",
+            "build/SoftwareCenter.bin",
+        ):
+            path = self.root / name
+            path.write_bytes(b"fixture")
+            pins[name] = shared.digest(path)
+        media = [self.root / "helper", pins["helper"]]
+        args = SimpleNamespace(
+            build=self.root,
+            repo=media,
+            site=media,
+            volumes=True,
+            action="workspace",
+            workspace_disk=self.root / "disk",
+        )
+        with (
+            patch.object(shared, "build_pins", return_value=pins),
+            patch.object(shared, "shortcuts", return_value=[]),
+            patch("icons.native.shortcut"),
+            patch("icons.terminal.shortcut"),
+            patch("icons.terminal.volume_shortcut"),
+            patch("documents.media", return_value=(media[0], [])),
+            patch("documents.shortcuts", return_value=([], [])),
+        ):
+            for mask, apps in ((b"3", "WC"), (b"0", "")):
+                self.selection().request(mask)
+                args.center = self.selection()
+                args.center.library = object()
+                for desktop in (False, True):
+                    args.editors = (
+                        dict.fromkeys(shared.documents.EDITORS.values())
+                        if desktop
+                        else None
+                    )
+                    for bash in (False, True):
+                        args.shell_archive = media if bash else None
+                        work = self.root / f"{apps}-{desktop}-{bash}"
+                        work.mkdir()
+                        shared.prepare(args, None, work, args.center.slots)
+                        channels = apps + ("MAGR" if desktop else "") + "TD"
+                        self.assertEqual((work / "profile").read_text(), channels)
+                        with tarfile.open(work / "assets/helper.tar") as tar:
+                            self.assertEqual("shell.tar" in tar.getnames(), bash)
+                            self.assertEqual(
+                                "platinum.css" in tar.getnames(), desktop or bool(apps)
+                            )
+            args.action = "volumes"
+            args.editors = None
+            bad = self.root / "stale"
+            bad.mkdir()
+            with self.assertRaisesRegex(ValueError, "library terminal"):
+                shared.prepare(args, None, bad, args.center.slots)
+
     def test_library_assets_are_local_to_the_profile(self):
         (self.root / "build").mkdir()
         pins = {}

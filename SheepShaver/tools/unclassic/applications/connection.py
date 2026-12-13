@@ -42,7 +42,8 @@ def directory(path, *, wait=False):
 def prepared(kit, state):
     raw = catalog._read(kit / "kit.json", 8192)
     config = json.loads(raw)
-    if not isinstance(config, dict) or set(config) != {
+    desktop = config.pop("documents", False) if isinstance(config, dict) else None
+    if type(desktop) is not bool or set(config) != {
         "boot",
         "live",
         "system",
@@ -52,6 +53,8 @@ def prepared(kit, state):
         raise ValueError("invalid kit")
     catalog._hex(config["sha256"], r"[a-f0-9]{64}")
     args = ["--build", str(kit), "--state", str(state)]
+    if desktop:
+        args.append("--documents")
     files = [kit / "pins", kit / "trials/pins", state / ".uc-packages/active.json"]
     for key in ("boot", "live", "system", "site"):
         path = Path(config[key])
