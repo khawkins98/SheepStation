@@ -78,6 +78,23 @@ def prepared(kit, state, *, raw=None):
     return identity, [*args, config["sha256"], "--workspace-id", disk]
 
 
+def receipt_prefix(kit):
+    info = kit.lstat()
+    if not kit.is_dir() or kit.is_symlink():
+        raise ValueError("unexpected workspace directory")
+    return f"{info.st_dev}.{info.st_ino} ".encode()
+
+
+def installed_identity(kit):
+    record = catalog._read(kit.parent / "installed", 128)
+    prefix = receipt_prefix(kit)
+    if not record.startswith(prefix):
+        raise ValueError("unexpected workspace folder")
+    identity = record[len(prefix) :].decode("ascii")
+    catalog._hex(identity, r"[0-9a-f]{64}")
+    return identity
+
+
 def admitted(kit, generation):
     # The boot and GUI leases may both have queued. Once the marker and
     # catalogue lock are held, linearize startup against Disable/Disconnect.
@@ -88,6 +105,14 @@ def admitted(kit, generation):
         except FileNotFoundError:
             return False
         identity, _ = prepared(kit, kit / "state")
+        # A queued installer launch cannot outlive the separate receipt
+        # that Settings needs to find it. Never take the parent lock here.
+        if generation.startswith("installed-"):
+            try:
+                if identity != installed_identity(kit):
+                    return False
+            except (ValueError, OSError):
+                return False
         return record == f"enabled {identity} {generation}\n".encode()
 
 
@@ -145,13 +170,7 @@ def installer(parent, action):
         # This marker outlives Disconnect. Losing an installation must not
         # silently trigger a fresh, empty replacement at the same path.
         try:
-            info = kit.lstat()
-            if (
-                not kit.is_dir()
-                or kit.is_symlink()
-                or catalog._read(receipt, 64) != f"{info.st_dev}.{info.st_ino}".encode()
-            ):
-                raise ValueError("unexpected installation")
+            original = installed_identity(kit)
         except (ValueError, OSError):
             status.update(
                 install=False,
@@ -179,18 +198,18 @@ def installer(parent, action):
                 status["ready"] = provision.probe(source, pin)
                 return status
             provision.install(source, kit, pin)
-            info = kit.lstat()
-            catalog._replace(receipt, f"{info.st_dev}.{info.st_ino}".encode(), 0o600)
+            original, _ = prepared(kit, kit / "state")
+            catalog._replace(receipt, receipt_prefix(kit) + original.encode(), 0o600)
         except (ValueError, OSError, ImportError):
             status["problem"] = (
                 "Could not verify or install the offline workspace. Check the setup files and available storage."
             )
             return status
     with directory(kit, wait=True):
-        return transition(kit, action)
+        return transition(kit, action, original=original)
 
 
-def transition(kit, action):
+def transition(kit, action, *, original=None):
     state = kit / "state"
     registration = kit / "sheepstation.connection"
     connection, bound = "absent", None
@@ -200,7 +219,8 @@ def transition(kit, action):
         pass
     else:
         match = re.fullmatch(
-            rb"(enabled|disabled) ([0-9a-f]{64}) ([0-9a-f]{32})\n", record
+            rb"(enabled|disabled) ([0-9a-f]{64}) ((?:installed-)?[0-9a-f]{32})\n",
+            record,
         )
         if not match:
             raise ValueError("invalid connection")
@@ -223,7 +243,7 @@ def transition(kit, action):
         raise ValueError("invalid action")
     try:
         identity, args = prepared(kit, state)
-        if bound and bound != identity:
+        if (bound and bound != identity) or (original and original != identity):
             raise ValueError("workspace changed")
         with directory(state) as fd:
             root = state / ".uc-packages"
@@ -250,7 +270,7 @@ def transition(kit, action):
                 and connection == "enabled"
                 and status["connection"] == "enabled"
                 and (kit / "launch.pending").exists()
-                and catalog._read(kit / "launch.pending", 32) == generation.encode()
+                and catalog._read(kit / "launch.pending", 48) == generation.encode()
             ):
                 status["problem"] = (
                     "The host may be busy or the last session ended early. Check the workspace and try again."
@@ -262,9 +282,10 @@ def transition(kit, action):
         status["ready"] = False
         return status
     if (action, connection) in (("setup", "absent"), ("enable", "disabled")):
+        generation = ("installed-" if original else "") + secrets.token_hex(16)
         catalog._replace(
             registration,
-            f"enabled {identity} {secrets.token_hex(16)}\n".encode(),
+            f"enabled {identity} {generation}\n".encode(),
             0o600,
         )
         status["connection"] = "enabled"
