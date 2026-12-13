@@ -544,7 +544,7 @@ static void draw(void)
     LineTo(510, 252 + offset);
     text(18, 276 + offset, offline ? "Library offline. Check choices later." :
         busy ? "Checking with the library..." : canUndo() ?
-        "Changes saved for next session." : "Install or remove for next session.");
+        "Saved for next library session." : "Changes apply next library session.");
     if (library && library->prepared) {
         char status[48];
         sprintf(status, "%d ready for an isolated trial.", library->prepared);
@@ -588,7 +588,7 @@ static void choose(long cmd)
     switch (cmd >> 16) {
     case 128:
         if (item == 1) gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pSoftware Center",
-            (ConstStringPtr)"\pUnclassic runs approved apps in an offline ARM64 Linux guest. Changes take effect next session.");
+            (ConstStringPtr)"\pUnclassic runs approved Linux apps offline. Remove hides the shortcut next library session and keeps the package and documents.");
         else {
             GetMenuItemText(GetMenuHandle(128), item, name);
             OpenDeskAcc(name);
