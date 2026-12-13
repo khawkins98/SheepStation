@@ -12340,6 +12340,32 @@ records:
     added: "2026-09-12"
     superseded_by: null
     receipt: "Four candidate windows,1024 pairs each; first AF0 change,64 predecessor samples with overwrite count; checked CPU snapshot or UNAVAILABLE."
+  - name: "NS_UNCLASSIC_PAIR"
+    source_anchor: "SheepShaver/src/include/unclassic_bridge.h:openStream"
+    purpose: "Base path for per-application Unix sockets in a developer workspace. Enables the corresponding Unclassic bridge mode on an explicit guest request."
+    default: "off"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Developer launches only. Setting both bridge modes refuses the connection."
+    blind_to: "A configured path alone cannot establish a connected application or a rendered frame."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: null
+  - name: "NS_UNCLASSIC_SOCKET"
+    source_anchor: "SheepShaver/src/include/unclassic_bridge.h:openStream"
+    purpose: "Absolute Unix socket path for a single developer session. Enables the corresponding Unclassic bridge mode on an explicit guest request."
+    default: "off"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Developer launches only. Setting both bridge modes refuses the connection."
+    blind_to: "A configured path alone cannot establish a connected application or a rendered frame."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: null
   - name: "NS_QEMU_VM_EXECUTION_MAP"
     source_anchor: "SheepShaver/tools/qemu-gestalt-observer-plugin.c:vmmap_configure"
     purpose: "[#1416](https://github.com/khawkins98/NewSheep/issues/1416) oracle binding for bounded time-bin observation."
