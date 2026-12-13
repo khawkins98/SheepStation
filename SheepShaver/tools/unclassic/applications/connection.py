@@ -100,8 +100,8 @@ def supervise(kit, args):
     return result.returncode
 
 
-def submit(kit, fd, args):
-    catalog._replace(kit / "launch.pending", b"opening\n", 0o600)
+def submit(kit, fd, args, generation):
+    catalog._replace(kit / "launch.pending", generation.encode(), 0o600)
     with open(os.devnull, "wb") as sink:
         subprocess.Popen(
             [sys.executable, "-I", Path(__file__).resolve(), "--supervise", kit, *args],
@@ -169,9 +169,20 @@ def transition(kit, action):
                     return status
             status["ready"] = True
             if action == "open" and connection == "enabled" and not status["busy"]:
-                submit(kit, fd, [*args, "--connection", generation, "workspace"])
+                submit(
+                    kit,
+                    fd,
+                    [*args, "--connection", generation, "workspace"],
+                    generation,
+                )
                 status["busy"] = True
-            elif not status["busy"] and (kit / "launch.pending").exists():
+            elif (
+                not status["busy"]
+                and connection == "enabled"
+                and status["connection"] == "enabled"
+                and (kit / "launch.pending").exists()
+                and catalog._read(kit / "launch.pending", 32) == generation.encode()
+            ):
                 status["problem"] = (
                     "The host may be busy or the last session ended early. Check the workspace and try again."
                 )

@@ -51,7 +51,7 @@ class Connection(unittest.TestCase):
             self.act("open")
         self.assertEqual(self.act("setup")["connection"], "enabled")
         self.assertTrue(self.act("open")["busy"])
-        args = self.submit.call_args.args[-1]
+        args = self.submit.call_args.args[2]
         self.assertEqual(args[-1], "workspace")
         generation = args[-2]
         self.assertTrue(c.admitted(self.kit, generation))
@@ -95,8 +95,12 @@ class Connection(unittest.TestCase):
 
     def test_failed_attempt_can_retry(self):
         self.act("setup")
-        (self.kit / "launch.pending").touch()
+        record = (self.kit / "sheepstation.connection").read_bytes()
+        (self.kit / "launch.pending").write_bytes(record.split()[-1])
         self.assertTrue(self.act()["problem"])
+        self.assertIsNone(self.act("uninstall")["problem"])
+        self.assertIsNone(self.act("setup")["problem"])
+        self.assertIsNone(self.act()["problem"])
         self.assertTrue(self.act("open")["busy"])
         self.submit.assert_called_once()
 
