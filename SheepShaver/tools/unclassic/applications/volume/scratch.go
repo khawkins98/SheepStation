@@ -148,7 +148,14 @@ func (f *scratch) operation(op uint32, id uint64, b []byte, uid uint32) ([]byte,
 		}
 		// Reject holes, oversized writes and publication of partial output
 		// even if the caller ignores the failed write.
-		if f.closed || f.failed || n > maxIO || len(b)-40 != int(n) || off > uint64(len(f.data)) || off+uint64(n) > maxScratch {
+		// FLUSH may be a duplicate descriptor closing. The supported
+		// one-shot writer must finish before its first close. A later
+		// write invalidates that save regardless of the file size.
+		if f.closed || f.failed {
+			f.failed = true
+			return nil, ioError
+		}
+		if n > maxIO || len(b)-40 != int(n) || off > uint64(len(f.data)) || off+uint64(n) > maxScratch {
 			f.failed = true
 			return nil, tooLarge
 		}

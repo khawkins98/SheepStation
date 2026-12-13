@@ -390,7 +390,10 @@ For Gnumeric and AbiWord choose **Save As** and a **new filename**
 each time. The libgsf save path supports one temporary file per Linux user,
 up to eight pending files in all. A file must match
 `.gsf-save-XXXXXX` (six ASCII letters or digits), up to 1 MiB, in Linux
-RAM. No hidden name reaches the Mac. A clean temporary file left behind
+RAM. No hidden name reaches the Mac. This reserved name is for a
+single libgsf writer. The first owner close seals the temporary file,
+so shell redirection or a program that duplicates and closes a descriptor
+can fail even on a small write. Use an ordinary name for Terminal files. A clean temporary file left behind
 by an interrupted app may need to be unlinked by its owner or cleared
 by shutting down the Linux VM. After close, the helper can publish
 to a new name in the same directory. The Mac creates the file exclusively,
@@ -398,6 +401,15 @@ holds the same data fork across writes, closes it and flushes the volume.
 This is non-atomic. An interruption can leave a partial new file.
 Overwriting via rename and syncing the temporary RAM file are unsupported.
 Other applications may use incompatible save strategies.
+
+Volume Sharing keeps a warning visible after a failed write or flush,
+or if sharing stops with an unfinished new file open for publication.
+A refusal can leave the file unchanged. Conversely, closing the window,
+a crash or stopping between independent writes can leave incomplete data
+without a visible warning. Check the contents before trusting a save.
+Retry with a fresh name. Do not edit, rename or replace files in Finder
+while the Linux client has them open. Ordinary writes resolve the path
+again for each chunk.
 
 Mousepad can edit an existing text file in place. Direct writes use paths
 and are independent of the new-file save mechanism. Never edit,

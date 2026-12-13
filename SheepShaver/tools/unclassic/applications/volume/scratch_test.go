@@ -411,3 +411,24 @@ func TestKernelScratchRelease(t *testing.T) {
 		t.Fatal("delayed kernel RELEASE affected replacement", e)
 	}
 }
+
+func TestWriteAfterFlushCannotPublish(t *testing.T) {
+	s := noMac(t)
+	id := createSave(t, s, 1)
+	if _, e := s.operation(25, id, nil, creator); e != 0 {
+		t.Fatal(e)
+	}
+	if _, e := s.operation(16, id, ioPayload(0, []byte{1}), creator); e != ioError {
+		t.Fatal("late write must report an I/O failure", e)
+	}
+	if _, e := s.operation(25, id, nil, creator); e != ioError {
+		t.Fatal("second close hid a failed write", e)
+	}
+	if _, e := s.operation(12, 1, renamePayload(12, 1, scratchFile, "Doc"), creator); e != ioError {
+		t.Fatal("published incomplete file", e)
+	}
+	if _, e := s.operation(18, id, nil, creator); e != 0 {
+		t.Fatal(e)
+	}
+	createFor(t, s, 1, ".gsf-save-ABC123", creator)
+}
