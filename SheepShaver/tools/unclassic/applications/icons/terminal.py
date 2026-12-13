@@ -19,7 +19,17 @@ def shortcut(work, template, pin):
     return target
 
 
-def artwork(store=False):
+def volume_shortcut(work, template, pin):
+    data = template.read_bytes()
+    if data[69:73] != b"UcVs" or hashlib.sha256(data).hexdigest() != pin:
+        raise ValueError("unexpected Volume Sharing template")
+    target = work / "Volume Sharing.bin"
+    with target.open("xb") as out:
+        out.write(macbinary(data, "Volume Sharing", artwork(volume=True)))
+    return target
+
+
+def artwork(store=False, volume=False):
     glyph = (
         "................",
         ".##############.",
@@ -55,6 +65,25 @@ def artwork(store=False):
             ".#wwwwwww#bb#w#.",
             ".#########bb###.",
             "................",
+            "................",
+        )
+    if volume:
+        glyph = (
+            "................",
+            "...##########...",
+            "..#wwwwwwwwww#..",
+            ".#wwwwwwwwwwww#.",
+            "#gggggggggggggg#",
+            "#www########g+w#",
+            "################",
+            ".......bb.......",
+            "..bbbbbbbbbbbb..",
+            "..b..........b..",
+            "#######..#######",
+            "#wwwww#..#wwwww#",
+            "#wwwww#..#wwwww#",
+            "#######..#######",
+            "..###......###..",
             "................",
         )
     palette = dict(

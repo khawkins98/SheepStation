@@ -152,6 +152,14 @@ int main() {
     assert(onlyStore.dispatch(launch, sizeof launch, regs) && !regs[0]);
     int terminal = listener('T');
     int volume = listener('D');
+    UnclassicBridge onlyDisk;
+    assert(onlyDisk.dispatch("[UNCLASSICD]T", 13, regs) && regs[0]);
+    int firstDisk = accept(volume, nullptr, nullptr);
+    assert(firstDisk >= 0);
+    onlyDisk.reset();
+    assert(!recv(firstDisk, buf, 1, 0));
+    close(firstDisk);
+    assert(onlyDisk.dispatch("[UNCLASSICT]T", 13, regs) && !regs[0]);
     for (bool reset : {true, false}) {
         UnclassicBridge term;
         auto raw = [&](const char *packet) {

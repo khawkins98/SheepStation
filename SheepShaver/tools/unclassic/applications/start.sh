@@ -5,6 +5,10 @@ tar -C /repo -xf /dev/vdb
 # Only these closed profiles can select packages and user accounts.
 case "$(cat /tmp/profile)" in
     WCN) slots="W C N"; apps="firefox galculator";;
+    TD) slots="T D"; apps="";;
+    WCTD) slots="W C T D"; apps="firefox galculator";;
+    WTD) slots="W T D"; apps=firefox;;
+    CTD) slots="C T D"; apps=galculator;;
     T) slots=T; apps="";;
     WCT) slots="W C T"; apps="firefox galculator";;
     WT) slots="W T"; apps=firefox;;
@@ -17,7 +21,7 @@ esac
 apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway grim $apps font-dejavu xkeyboard-config
 modprobe virtio_console || true
 for slot in $slots; do
-    case "$slot" in W) user=webapp;; C) user=calcapp;; N) user=notesapp;; T) user=termapp;; esac
+    case "$slot" in W) user=webapp;; C) user=calcapp;; N) user=notesapp;; T) user=termapp;; D) user=volumeapp;; esac
     adduser -D -s /bin/sh "$user"
     chmod 700 "/home/$user"
     for i in 1 2 3 4 5; do
@@ -31,7 +35,7 @@ for slot in $slots; do
     done
     test -c "/run/uc-$slot" || { echo "NO FRAME PORT"; exit 1; }
     chmod 600 "/run/uc-$slot"
-    chown "$user" "/run/uc-$slot"
+    if [ "$slot" != D ]; then chown "$user" "/run/uc-$slot"; fi
 done
 if test -c /run/uc-W; then
 echo '{"policies":{"DisableTelemetry":true}}' > /usr/lib/firefox/distribution/policies.json
@@ -77,6 +81,11 @@ if test -c /run/uc-T; then
     # Lock it before the interactive user can run any commands.
     passwd -l root
 fi
+if test -c /run/uc-D; then
+    modprobe fuse || test -c /dev/fuse
+    mkdir -m 000 /mac
+    /tmp/volume "$(id -u volumeapp)" "$(id -g volumeapp)" </dev/null >/dev/null 2>&1 &
+fi
 printf '\nUC SHARED READY\n'
 if test -c /run/uc-T; then
     # In a background shell job ash ignores SIGINT across exec, so even
@@ -86,7 +95,7 @@ if test -c /run/uc-T; then
 fi
 # With no GUI packages selected there is no background manager to wait
 # for. Keep the offline companion alive after the one-shot terminal exits.
-if test "$slots" = T; then
+if test "$slots" = T || test "$slots" = "T D"; then
     while :; do sleep 3600; done
 fi
 wait

@@ -138,21 +138,23 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("install", "remove"):
         actions.add_parser(action).add_argument("names", nargs="+", choices=APPS)
-    for action in ("list", "open", "shell", "center"):
+    for action in ("list", "open", "shell", "center", "volumes"):
         actions.add_parser(action)
     args = parser.parse_args()
-    if args.action in ("install", "open", "shell", "center"):
+    if args.action in ("install", "open", "shell", "center", "volumes"):
         if not args.boot or not args.live or not args.build:
             parser.error("--boot, --live and --build required")
-        if args.action in ("open", "shell", "center") and not (
+        if args.action in ("open", "shell", "center", "volumes") and not (
             args.build and args.system and args.site
         ):
             parser.error("--build, --system and --site required")
         cancel = run.admission(
-            gui=args.action in ("open", "shell", "center") and not args.vnc
+            gui=args.action in ("open", "shell", "center", "volumes") and not args.vnc
         )
     with catalog._locked(
-        args.state, packages=True, write=args.action in ("install", "remove", "center")
+        args.state,
+        packages=True,
+        write=args.action in ("install", "remove", "center", "volumes"),
     ) as root:
         apps, digest = current(root)
         if args.action == "install":
@@ -168,12 +170,13 @@ def main():
         elif args.action == "remove" and apps:
             apps = {k: v for k, v in apps.items() if k not in args.names}
             publish(root, apps, digest)
-        elif args.action in ("open", "shell", "center"):
+        elif args.action in ("open", "shell", "center", "volumes"):
             if not apps:
                 parser.error("install an application first")
             args.repo = [root / (digest + ".tar"), digest]
             args.site[0] = Path(args.site[0])
-            if args.action == "center":
+            if args.action in ("center", "volumes"):
+                args.volumes = args.action == "volumes"
                 from store import Selection
 
                 args.center = Selection(root, apps, digest)

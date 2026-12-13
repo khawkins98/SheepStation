@@ -20,6 +20,7 @@ from pathlib import Path
 import catalog
 import console
 import notebook
+import volumes
 from codec import Colour
 from records import record as print
 from tracking import MenuClock
@@ -414,7 +415,13 @@ def shared(work, cmd, listeners, cancel, args, rec):
                 )
                 t.start()
                 threads.append(t)
-            for slot in listeners.keys() - {"N", "T"}:
+            if "D" in listeners:
+                t = threading.Thread(
+                    target=volumes.relay, args=(listeners["D"], ports["D"], stop)
+                )
+                t.start()
+                threads.append(t)
+            for slot in listeners.keys() - {"N", "T", "D"}:
                 s = listeners[slot]
                 worker = threading.Thread(
                     target=slot_worker, args=(slot, s, mac, cancel, linux, ports[slot])
@@ -485,11 +492,16 @@ def prepare(args, rec, work, selected=None):
         )
     ):
         raise ValueError("unknown managed profile")
+    sharing = getattr(args, "volumes", False)
+    if sharing and not (center and shell):
+        raise ValueError("sharing requires the dedicated Software Center profile")
     required = ["helper"] if selected else files
     if shell:
         required += ["terminal", "build/Terminal.bin"]
     if center:
         required.append("build/SoftwareCenter.bin")
+    if sharing:
+        required += ["volume", "build/VolumeShare.bin"]
     for name in required:
         if name not in pins:
             raise SystemExit("Missing build pin. Rebuild with applications/build.sh")
@@ -505,8 +517,10 @@ def prepare(args, rec, work, selected=None):
     (assets / "repo.tar").symlink_to(args.repo[0].resolve())
     (assets / "site.tar").symlink_to(args.site[0].resolve())
     profile = work / "profile"
-    profile.write_text(selected or "WCN")
+    profile.write_text((selected or "WCN") + ("D" if sharing else ""))
     extra = [("terminal", args.build / "terminal")] if shell else []
+    if sharing:
+        extra.append(("volume", args.build / "volume"))
     if rec:
         extra.append(("notes", Path(rec["binary"])))
     with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
@@ -519,7 +533,11 @@ def prepare(args, rec, work, selected=None):
             with path.open("rb") as src:
                 entry = tarfile.TarInfo(name)
                 entry.size = os.fstat(src.fileno()).st_size
-                entry.mode = 0o755 if name in ("helper", "notes", "terminal") else 0o644
+                entry.mode = (
+                    0o755
+                    if name in ("helper", "notes", "terminal", "volume")
+                    else 0o644
+                )
                 tar.addfile(entry, src)
     if selected:
         apps = shortcuts(work, args.build, args.repo, selected.removesuffix("T"), pins)
@@ -541,6 +559,11 @@ def prepare(args, rec, work, selected=None):
                     center.versions,
                 ),
             )
+        if sharing:
+            from icons.terminal import volume_shortcut
+
+            name = "build/VolumeShare.bin"
+            apps.append(volume_shortcut(work, args.build / name, pins[name]))
         return apps
     return [args.build / n for n in files[2:]] + [
         notebook.shortcut(work, rec, args.build / files[1])
@@ -584,7 +607,9 @@ def launch(args, cancel, selected=None):
         apps = prepare(args, rec, work, selected)
         clone, exchange = run.media(work, apps, args.system, folder=bool(selected))
         listeners = {}
-        for slot in selected or "WCN":
+        for slot in (selected or "WCN") + (
+            "D" if getattr(args, "volumes", False) else ""
+        ):
             s = stack.enter_context(socket.socket(socket.AF_UNIX))
             s.bind(str(work / slot))
             s.listen(1)
