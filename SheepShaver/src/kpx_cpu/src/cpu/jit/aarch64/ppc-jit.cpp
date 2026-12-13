@@ -7409,80 +7409,14 @@ static inline bool ns_xl_hot_cold_enabled(void)
 	}
 	return s_xl_hot_cold == 1;
 }
-/* Wave 5 (#15): Per-base-GPR same-page translation cache inside persistent SelfLoopPlan
- * blocks (NS_JIT_SELF_LOOP_PAGE_CACHE, default ON).  For up to 3 D-form base GPRs, a pair
- * of unused caller-saved A64 regs (Xtag, Xbase) holds the cached 4 KiB page tag and RAM
- * host delta across loop iterations.  Hot path shrinks to 4-5 ALU/branch insns (0 loads);
- * bit 63 in Xtag enforces store-permission separation when the same base both loads and
- * stores; uninitialized tags start at 0x100000000ULL so iter 0 misses to cold_miss, which
- * runs the full TLB probe + miss stub and caches RAM hits (non-straddling only). */
-static constexpr int SL_PAGE_CACHE_MAX = 3;
-struct SlPageCacheSlot {
-	uint8_t ppc_gpr;
-	uint8_t tag_reg;
-	uint8_t base_reg;
-	bool has_load;
-	bool has_store;
-	bool dual_rw;
-};
-static SlPageCacheSlot s_sl_pc_active[SL_PAGE_CACHE_MAX];
-static int s_sl_pc_active_n = 0;
-static int8_t s_sl_cur_pc_slot = -1;
 static int8_t s_sl_cur_ctr_host = -1;
-static int s_jit_self_loop_page_cache = -1;
-static uint64_t s_sl_page_cache_blocks = 0, s_sl_page_cache_sites = 0, s_sl_ctr_cold_flush_blocks = 0;
-static inline bool jit_self_loop_page_cache_enabled(void)
-{
-	if (__builtin_expect(s_jit_self_loop_page_cache < 0, 0)) {
-		const char *e = getenv("NS_JIT_SELF_LOOP_PAGE_CACHE");
-		s_jit_self_loop_page_cache = (!e || !*e || strcmp(e, "0") != 0) ? 1 : 0;
-	}
-	return s_jit_self_loop_page_cache != 0;
-}
-static inline bool ppc_op_dform_base_info(uint32_t op, uint32_t &out_ra, bool &out_store, uint32_t &out_width)
-{
-	const uint32_t opc = op >> 26;
-	switch (opc) {
-	case 32: case 33: out_width = 4; out_store = false; break;
-	case 34: case 35: out_width = 1; out_store = false; break;
-	case 40: case 41: case 42: case 43: out_width = 2; out_store = false; break;
-	case 36: case 37: out_width = 4; out_store = true;  break;
-	case 38: case 39: out_width = 1; out_store = true;  break;
-	case 44: case 45: out_width = 2; out_store = true;  break;
-	case 48: case 49: out_width = 4; out_store = false; break;
-	case 50: case 51: out_width = 8; out_store = false; break;
-	case 52: case 53: out_width = 4; out_store = true;  break;
-	case 54: case 55: out_width = 8; out_store = true;  break;
-	default: return false;
-	}
-	const uint32_t ra = PPC_RA(op);
-	if (ra == 0)
-		return false;
-	out_ra = ra;
-	return true;
-}
-static inline int sl_pc_slot_for_op(uint32_t op)
-{
-	if (s_sl_pc_active_n <= 0)
-		return -1;
-	uint32_t ra = 0, w = 0;
-	bool st = false;
-	if (!ppc_op_dform_base_info(op, ra, st, w))
-		return -1;
-	(void)st; (void)w;
-	for (int i = 0; i < s_sl_pc_active_n; ++i) {
-		if (s_sl_pc_active[i].ppc_gpr == ra)
-			return i;
-	}
-	return -1;
-}
+static uint64_t s_sl_ctr_cold_flush_blocks = 0;
 struct XlColdEntry {
 	uint32_t *hot_start;
 	uint32_t *to_keep[2];
 	uint32_t *to_miss;
 	uint32_t *done_ptr;
 	uint32_t *after_access;
-	uint32_t *sl_pc_to_cold;
 	int ea_reg;
 	int wrap_rt;
 	uint32_t width;
@@ -7492,10 +7426,6 @@ struct XlColdEntry {
 	int icount_pos;
 	uint8_t r24_state;
 	uint8_t sl_ctr_reg_plus1;
-	uint8_t sl_pc_tag_reg;
-	uint8_t sl_pc_base_reg;
-	bool sl_pc_active;
-	bool sl_pc_dual_rw;
 	bool store;
 	bool miss_is_bne;
 	bool dr0_compact;
@@ -7526,7 +7456,7 @@ struct XlColdScope {
 	XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = true; s_xl_cur_cold_flush = false; }
 	~XlColdScope() { s_xl_cold_count = 0; s_xl_cold_est_bytes = 0; s_xl_cold_active = false; s_xl_cur_cold_flush = false; }
 };
-static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast = false, uint32_t dirty_stores = 0, bool sl_pc = false, bool sl_ctr = false);
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast = false, uint32_t dirty_stores = 0, bool sl_ctr = false);
 static inline size_t xl_cold_pending_bytes(void)
 {
 	return s_xl_cold_est_bytes;
@@ -7818,10 +7748,9 @@ static inline bool xl_can_absorb_ea_wrap(int ea_reg, uint32_t width)
 	    ns_shadow_access_census_enabled() || ns_shadow_jit_probe_enabled() ||
 	    ns_fl_jit_armed != 0 || !s_xl_cold_active || !ns_xl_hot_cold_enabled())
 		return false;
-	const int sl_pc_slot = (s_xl_cur_cold_flush && s_sl_cur_pc_slot >= 0) ? (int)s_sl_cur_pc_slot : -1;
 	const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
 	const size_t next_cold_est = xl_cold_entry_max_bytes(
-		s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, sl_pc_slot >= 0, s_sl_cur_ctr_host >= 0);
+		s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, s_sl_cur_ctr_host >= 0);
 	const size_t hot_span = (s_xl_cold_count > 0)
 	    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
 	    : 0u;
@@ -7855,13 +7784,9 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false
 		                          !shadow_census && !shadow_jit_probe &&
 		                          ns_fl_jit_armed == 0;
 		bool defer_cold = false;
-		const int sl_pc_slot = (!shadow_census && !shadow_jit_probe && ns_fl_jit_armed == 0 &&
-		                        s_xl_cur_cold_flush && s_sl_cur_pc_slot >= 0 &&
-		                        s_xlfh_test_drop < 0 && ea_reg == RTMP0 && width >= 1u && width <= 8u)
-		                       ? (int)s_sl_cur_pc_slot : -1;
 		const uint32_t dirty_n = s_xl_cur_cold_flush ? xl_count_dirty_nonpinned_regs(s_arena_pin_active) : 0u;
 		const size_t next_cold_est = xl_cold_entry_max_bytes(
-			s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, sl_pc_slot >= 0, s_sl_cur_ctr_host >= 0);
+			s_arena_pin_active, s_xl_cur_flushed, false, dirty_n, s_sl_cur_ctr_host >= 0);
 		if (ool_eligible && s_xl_cold_active && ns_xl_hot_cold_enabled()) {
 			const size_t hot_span = (s_xl_cold_count > 0)
 			    ? (size_t)((uint8_t *)jit_code_ptr - (uint8_t *)s_xl_cold[0].hot_start)
@@ -7904,50 +7829,15 @@ static void emit_shadow_base(int ea_reg, uint32_t width, bool store = false
 			                        shadow_census || shadow_jit_probe ||
 			                        ns_m18_vm_shadow_active_flag != 0 || s_xlfh_test_drop >= 0 ||
 			                        (s_jit_compile_policy && s_jit_compile_policy->canonical);
-			if (sl_pc_slot >= 0) {
-				const SlPageCacheSlot &pc_slot = s_sl_pc_active[sl_pc_slot];
-				ce.sl_pc_active = true;
-				ce.sl_pc_tag_reg = pc_slot.tag_reg;
-				ce.sl_pc_base_reg = pc_slot.base_reg;
-				ce.sl_pc_dual_rw = pc_slot.dual_rw;
-				if (ns_dr0_keep_compact_enabled()) {
-					if (!s_dr0c_block_base_is_jit_mem) {
-						++s_dr0c_refused_arena;
-					} else if (dr0c_lanes) {
-						++s_dr0c_refused_lane;
-					} else {
-						ce.dr0_compact = true;
-						++s_dr0c_sites;
-					}
-				}
-				/* Clear any pending NZCV compare fusion before CMP X16. (lazy_cr0_valid/s_live_ca
-				 * were already flushed pre-instruction by compile_body.) */
-				if (pc_slot.dual_rw && !store) {
-					uint32_t enc = 0;
-					a64_encode_logical_imm(0x7fffffffffffffffULL, true, &enc);
-					emit32(0x92000000u | enc | ((uint32_t)pc_slot.tag_reg << 5) | 16u); /* AND X16, Xtag, #0x7fffffffffffffff */
-					emit32(0xCB000000u | (16u << 16) | ((uint32_t)ea_reg << 5) | 16u); /* SUB X16, Xea, X16 */
+			emit_xlate_fast_hit(ea_reg, width, store, fh, &ce);
+			if ((ce.to_keep[0] || ce.dr_folded) && ns_dr0_keep_compact_enabled()) {
+				if (!s_dr0c_block_base_is_jit_mem) {
+					++s_dr0c_refused_arena;
+				} else if (dr0c_lanes) {
+					++s_dr0c_refused_lane;
 				} else {
-					emit32(0xCB000000u | ((uint32_t)pc_slot.tag_reg << 16) | ((uint32_t)ea_reg << 5) | 16u); /* SUB X16, Xea, Xtag */
-				}
-				emit32(0xF100001Fu | ((0x1000u - width) << 10) | (16u << 5)); /* CMP X16, #(0x1000 - width) */
-				ce.sl_pc_to_cold = jit_code_ptr;
-				emit32(0x54000008u); /* B.HI cold_miss (patched in emit_xl_cold_tails) */
-				emit32(0xAA0003E0u | ((uint32_t)pc_slot.base_reg << 16) | RSHADOW_BASE); /* MOV X10, Xbase */
-				ce.done_ptr = jit_code_ptr;
-				++s_sl_page_cache_sites;
-				++s_xl_jit_sites;
-			} else {
-				emit_xlate_fast_hit(ea_reg, width, store, fh, &ce);
-				if ((ce.to_keep[0] || ce.dr_folded) && ns_dr0_keep_compact_enabled()) {
-					if (!s_dr0c_block_base_is_jit_mem) {
-						++s_dr0c_refused_arena;
-					} else if (dr0c_lanes) {
-						++s_dr0c_refused_lane;
-					} else {
-						ce.dr0_compact = true;
-						++s_dr0c_sites;
-					}
+					ce.dr0_compact = true;
+					++s_dr0c_sites;
 				}
 			}
 			const uint32_t edp_on = (ns_edp_redirect_armed != 0) ? 1u : 0u;
@@ -17925,11 +17815,11 @@ static int xl_get_icount_pos(void)
 /* Conservative per-entry byte upper bound for emit_xl_cold_tails() so both compile_reserve
  * headroom and TBZ imm14 (+/-32 KiB) reach stay guaranteed across short-branch stub mode,
  * >128 MiB far-call fallback, !cur_flushed, icount, and fptb_tag modes. */
-static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast, uint32_t dirty_stores, bool sl_pc, bool sl_ctr)
+static size_t xl_cold_entry_max_bytes(bool arena_pin, bool cur_flushed, bool vec_fast, uint32_t dirty_stores, bool sl_ctr)
 {
 	const size_t extra = (vec_fast ? 80u : 0u) + (size_t)dirty_stores * 4u +
 	                     (s_vscr_sat_qc_armed ? 20u : 0u) +
-	                     (sl_pc ? 128u : 0u) + (sl_ctr ? 4u : 0u);
+	                     (sl_ctr ? 4u : 0u);
 	auto in_bl_margin = [](const uint32_t *stub) -> bool {
 		if (!stub) return false;
 		const int64_t off = (int64_t)((const uint8_t *)stub - (const uint8_t *)jit_code_ptr);
@@ -18219,58 +18109,9 @@ static void emit_xl_cold_tails(void)
 	};
 	const uint8_t r24_saved = gs_r24_save();
 	for (int idx = 0; idx < s_xl_cold_count; ++idx) {
-		const XlColdEntry &raw_e = s_xl_cold[idx];
-		XlColdEntry sl_sub_e;
-		const XlColdEntry *ep = &raw_e;
+		const XlColdEntry &e = s_xl_cold[idx];
 		uint32_t *cold_start = jit_code_ptr;
-		gs_r24_set(raw_e.r24_state);
-
-		auto emit_sl_cache_populate = [&](int src_base_reg, bool is_dr0) {
-			uint32_t *skip_straddle = NULL;
-			if (raw_e.width > 1u) {
-				emit32(0x12002C00u | ((uint32_t)raw_e.ea_reg << 5) | 16u); /* AND W16, Wea, #0xfff */
-				emit32(0x7100001Fu | ((0x1000u - raw_e.width) << 10) | (16u << 5)); /* CMP W16, #(0x1000-w) */
-				skip_straddle = jit_code_ptr;
-				emit32(0x54000008u); /* B.HI skip */
-			}
-			emit32(0xAA0003E0u | ((uint32_t)src_base_reg << 16) | (uint32_t)raw_e.sl_pc_base_reg); /* MOV Xbase, Xsrc */
-			emit32(0x12000000u | (20u << 16) | (19u << 10) | ((uint32_t)raw_e.ea_reg << 5) | (uint32_t)raw_e.sl_pc_tag_reg); /* AND Wtag, Wea, #0xfffff000 */
-			if (raw_e.sl_pc_dual_rw && !raw_e.store && !is_dr0) {
-				uint32_t b63_enc = 0;
-				a64_encode_logical_imm(1ULL << 63, true, &b63_enc);
-				emit32(0xB2000000u | b63_enc | ((uint32_t)raw_e.sl_pc_tag_reg << 5) | (uint32_t)raw_e.sl_pc_tag_reg); /* ORR Xtag, Xtag, #1<<63 */
-			}
-			if (skip_straddle) {
-				*skip_straddle = 0x54000008u | off19(skip_straddle, jit_code_ptr); /* B.HI skip */
-			}
-		};
-
-		uint32_t *wrap_br = NULL;
-		if (raw_e.sl_pc_active) {
-			sl_sub_e = raw_e;
-			sl_sub_e.sl_pc_active = false;
-			uint32_t *cold_miss = jit_code_ptr;
-			const int64_t pd = cold_miss - raw_e.sl_pc_to_cold;
-			if (pd < -262144 || pd >= 262144) abort();
-			*raw_e.sl_pc_to_cold = 0x54000008u | off19(raw_e.sl_pc_to_cold, cold_miss); /* B.HI cold_miss */
-			if (sl_sub_e.wrap_active && __builtin_expect(s_xl_fast_tight_mutant != 1, 1))
-				wrap_br = emit_ea_wrap_guard_begin(sl_sub_e.ea_reg, sl_sub_e.width);
-			XlFastHitSite fh = {};
-			emit_xlate_fast_hit(sl_sub_e.ea_reg, sl_sub_e.width, sl_sub_e.store, fh, &sl_sub_e);
-			sl_sub_e.done_ptr = raw_e.done_ptr;
-			sl_sub_e.dr0_compact = raw_e.dr0_compact && (sl_sub_e.to_keep[0] || sl_sub_e.dr_folded);
-			/* TLB hit guarantees RAM delta in X10 and non-straddling page containment. */
-			emit32(0xAA0003E0u | ((uint32_t)RSHADOW_BASE << 16) | (uint32_t)raw_e.sl_pc_base_reg);
-			emit32(0x12000000u | (20u << 16) | (19u << 10) | ((uint32_t)raw_e.ea_reg << 5) | (uint32_t)raw_e.sl_pc_tag_reg);
-			if (raw_e.sl_pc_dual_rw && !raw_e.store) {
-				uint32_t b63_enc = 0;
-				a64_encode_logical_imm(1ULL << 63, true, &b63_enc);
-				emit32(0xB2000000u | b63_enc | ((uint32_t)raw_e.sl_pc_tag_reg << 5) | (uint32_t)raw_e.sl_pc_tag_reg);
-			}
-			emit_b_to(raw_e.done_ptr);
-			ep = &sl_sub_e;
-		}
-		const XlColdEntry &e = *ep;
+		gs_r24_set(e.r24_state);
 
 		/* cold_miss: */
 		uint32_t *miss = jit_code_ptr;
@@ -18282,7 +18123,8 @@ static void emit_xl_cold_tails(void)
 			else
 				*e.to_miss = 0xB5000000u | off19(e.to_miss, miss) | 17u; /* CBNZ X17,miss */
 		}
-		if (!raw_e.sl_pc_active && e.wrap_active && __builtin_expect(s_xl_fast_tight_mutant != 1, 1)) {
+		uint32_t *wrap_br = NULL;
+		if (e.wrap_active && __builtin_expect(s_xl_fast_tight_mutant != 1, 1)) {
 			wrap_br = emit_ea_wrap_guard_begin(e.ea_reg, e.width);
 		}
 		uint32_t *tbz_from_miss = NULL;
@@ -18325,8 +18167,6 @@ static void emit_xl_cold_tails(void)
 		uint32_t *served = jit_code_ptr;
 		gs_r24_set(e.r24_state);
 		*served_cbnz = 0xB5000000u | off19(served_cbnz, served) | RSHADOW_BASE;
-		if (raw_e.sl_pc_active)
-			emit_sl_cache_populate(RSHADOW_BASE, false);
 		emit32(0xD51B4200u | RSHADOW_NZCV);                                         /* MSR NZCV,X9 */
 		emit_b_to(e.done_ptr);
 
@@ -18336,8 +18176,6 @@ static void emit_xl_cold_tails(void)
 		if (e.dr0_compact && tbz_branch) {
 			uint32_t *dr0c = jit_code_ptr;
 			emit32(0xAA0003E0u | (RMEMBASE << 16) | RSHADOW_BASE);                  /* MOV X10,X19 */
-			if (raw_e.sl_pc_active)
-				emit_sl_cache_populate(RMEMBASE, true);
 			emit_b_to(e.done_ptr);
 			tbz_target = dr0c;
 		}
@@ -29033,7 +28871,7 @@ struct JitContentReuseContext {
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
     bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
-    bool sl_diamond, sl_page_cache, mftb_fast, isync_fast;
+    bool sl_diamond, mftb_fast, isync_fast;
 };
 struct JitContentReuseRecord {
     uint32_t pc, xl_key;
@@ -29150,7 +28988,6 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.vfp_nj1_mode = vfp_spec_compile_vscr_nj1();
     c.fptb_tag = (uint32_t)ns_fptb_tag_bridge;
     c.sl_diamond = true;
-    c.sl_page_cache = true;
     c.mftb_fast = true;
     c.isync_fast = true;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
@@ -29188,7 +29025,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.icount == b.icount && a.self_loop_persist == b.self_loop_persist &&
         a.ool_poll_mm == b.ool_poll_mm && a.fp_vr_24reg == b.fp_vr_24reg &&
         a.vfp_nj1_mode == b.vfp_nj1_mode &&
-        a.sl_diamond == b.sl_diamond && a.sl_page_cache == b.sl_page_cache &&
+        a.sl_diamond == b.sl_diamond &&
         a.mftb_fast == b.mftb_fast && a.isync_fast == b.isync_fast;
 }
 /* Returns the interned id of the current context, or -1 when the table is full. */
@@ -31662,9 +31499,7 @@ static void jit_self_loop_report_atexit(void)
 	        (unsigned long long)s_sl_refused_regs,
 	        (unsigned long long)s_sl_diamond_blocks);
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	fprintf(stderr, " pgcache_blk=%llu pgcache_sites=%llu ctr_cold=%llu",
-	        (unsigned long long)s_sl_page_cache_blocks,
-	        (unsigned long long)s_sl_page_cache_sites,
+	fprintf(stderr, " ctr_cold=%llu",
 	        (unsigned long long)s_sl_ctr_cold_flush_blocks);
 #endif
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
@@ -31753,12 +31588,6 @@ struct SelfLoopPlan {
 	int n_fwd;
 	bool all_mem_cold_flush;
 	bool ctr_cold_flush;
-	uint8_t dform_loads[32];
-	uint8_t dform_stores[32];
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	SlPageCacheSlot page_cache[SL_PAGE_CACHE_MAX];
-	int page_cache_n;
-#endif
 };
 
 /* Audited allowlist of natively compiled, non-branching, non-trapping PPC body
@@ -32339,15 +32168,6 @@ static bool jit_self_loop_prescan(
 		if ((plan.load_ops + plan.store_ops) > prev_mem) {
 			if (!ns_xl_op_supports_cold_flush(sop))
 				plan.all_mem_cold_flush = false;
-			uint32_t df_ra = 0, df_w = 0;
-			bool df_st = false;
-			if (ppc_op_dform_base_info(sop, df_ra, df_st, df_w)) {
-				if (df_st) {
-					if (plan.dform_stores[df_ra] < 255u) plan.dform_stores[df_ra]++;
-				} else {
-					if (plan.dform_loads[df_ra] < 255u) plan.dform_loads[df_ra]++;
-				}
-			}
 		}
 #else
 		(void)prev_mem;
@@ -32514,9 +32334,6 @@ static void emit_self_loop_closing_branch(
 	}
 	if (has_hpoll) ++s_sl_poll_reg;
 	if (mem_loop) ++s_sl_mem_loops;
-#if !defined(PPC_JIT_STANDALONE_HARNESS)
-	if (plan.page_cache_n > 0) ++s_sl_page_cache_blocks;
-#endif
 }
 
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
@@ -33511,10 +33328,10 @@ bool ppc_jit_aarch64_compile_body(
 	IsyncColdScope isync_cold_scope;
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-	struct SlPageCacheScope {
-		SlPageCacheScope() { s_sl_pc_active_n = 0; s_sl_cur_pc_slot = -1; s_sl_cur_ctr_host = -1; }
-		~SlPageCacheScope() { s_sl_pc_active_n = 0; s_sl_cur_pc_slot = -1; s_sl_cur_ctr_host = -1; }
-	} sl_page_cache_scope;
+	struct SlCtrColdScope {
+		SlCtrColdScope() { s_sl_cur_ctr_host = -1; }
+		~SlCtrColdScope() { s_sl_cur_ctr_host = -1; }
+	} sl_ctr_cold_scope;
 #endif
 	jit_prof_compile_vr_q_loads = 0;
 	jit_prof_compile_vr_q_stores = 0;
@@ -33871,53 +33688,6 @@ bool ppc_jit_aarch64_compile_body(
 
 		ra_vr_nj_clean_mask = 0;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-		if (jit_self_loop_page_cache_enabled() && sl_plan.mem_ops > 0 &&
-		    s_xl_jit_emit && s_xl_msr_hoisted &&
-		    ns_xl_fast_hit_enabled() && ns_xl_fast_tight_enabled() &&
-		    ns_xl_hot_cold_enabled() && ns_xl_ool_legacy_enabled() &&
-		    s_xl_legacy_stub != NULL && ns_xl_cold_flush_enabled() &&
-		    !in_arena_emulator && !in_dr_emulator &&
-		    !s_arena_pin_active && !s_arena_disp_opt_active &&
-		    ns_fl_jit_armed == 0 && ns_s1_jit_mode == 0 && ns_edp_redirect_armed == 0 &&
-		    s_xlfh_test_drop < 0 && s_xl_fast_tight_mutant == 0 &&
-		    s_xl_cold_flush_mutant == XL_COLD_FLUSH_MUT_NONE &&
-		    !wp3_arena_census_armed() && !wp4_native_requested() &&
-		    !ns_shadow_access_census_enabled() && !ns_shadow_jit_probe_enabled()) {
-			struct { uint8_t tag, base; } cands[SL_PAGE_CACHE_MAX];
-			int n_cands = 0;
-			cands[n_cands++] = { 6u, 7u };
-			if (!sl_plan.has_fp && !sl_plan.has_vec) {
-				cands[n_cands++] = { 4u, 5u };
-				if (!s_vscr_hoisted)
-					cands[n_cands++] = { 8u, 15u };
-			}
-			uint32_t used_mask = 0;
-			for (int k = 0; k < n_cands; ++k) {
-				int best_r = -1;
-				int best_cnt = 0;
-				for (int r = 1; r < 32; ++r) {
-					if (used_mask & (1u << r)) continue;
-					const int cnt = (int)sl_plan.dform_loads[r] + (int)sl_plan.dform_stores[r];
-					if (cnt > best_cnt) {
-						best_cnt = cnt;
-						best_r = r;
-					}
-				}
-				if (best_r < 0)
-					break;
-				used_mask |= (1u << best_r);
-				SlPageCacheSlot slot = {};
-				slot.ppc_gpr = (uint8_t)best_r;
-				slot.tag_reg = cands[k].tag;
-				slot.base_reg = cands[k].base;
-				slot.has_load = sl_plan.dform_loads[best_r] > 0;
-				slot.has_store = sl_plan.dform_stores[best_r] > 0;
-				slot.dual_rw = slot.has_load && slot.has_store;
-				sl_plan.page_cache[sl_plan.page_cache_n++] = slot;
-				s_sl_pc_active[s_sl_pc_active_n++] = slot;
-				emit_load_imm64((int)slot.tag_reg, 0x100000000ULL);
-			}
-		}
 		if (sl_plan.ctr_cold_flush && sl_plan.kind != SL_BC && sl_plan.aux_host >= 0)
 			s_sl_cur_ctr_host = (int8_t)sl_plan.aux_host;
 #endif
@@ -34384,7 +34154,6 @@ bool ppc_jit_aarch64_compile_body(
 		s_xl_cur_pc = cur_pc;
 		s_xl_cur_flushed = false;
 		s_xl_cur_cold_flush = false;
-		s_sl_cur_pc_slot = -1;
 		if (__builtin_expect(s_xl_jit_emit, false) && !vm_data_deopt &&
 		    NsPpcOpcodeHasArchitecturalDataAccess(op)) {
 			if (ns_xl_cold_flush_enabled() && ns_xl_op_supports_cold_flush(op)) {
@@ -34392,20 +34161,6 @@ bool ppc_jit_aarch64_compile_body(
 				s_xl_cur_flushed = true;
 				++s_xl_cold_flush_sites;
 				s_xl_cold_flush_hot_stores_saved += xl_count_dirty_nonpinned_regs(s_arena_pin_active);
-				if (s_sl_pc_active_n > 0 && sl_pc_slot_for_op(op) >= 0 &&
-				    jit_self_loop_page_cache_enabled() &&
-				    ns_xl_fast_tight_enabled() && s_xl_msr_hoisted &&
-				    s_xl_fast_tight_mutant == 0 && s_xl_cold_flush_mutant == XL_COLD_FLUSH_MUT_NONE &&
-				    !s_arena_pin_active && ns_edp_redirect_armed == 0 && ns_s1_jit_mode == 0 &&
-				    !(s_jit_compile_policy && s_jit_compile_policy->canonical) &&
-				    !wp4_native_requested()) {
-					lazy_flush_cr0();
-					if (!lazy_cr0_valid && s_live_ca == JIT_CA_MEM) {
-						s_live_nzcv_kind = JIT_NZCV_NONE;
-						s_live_nzcv_code_ptr = NULL;
-						s_sl_cur_pc_slot = (int8_t)sl_pc_slot_for_op(op);
-					}
-				}
 			} else {
 				uint32_t *fc0 = jit_code_ptr;
 				ns_xl_flush_and_clean();
@@ -34665,7 +34420,6 @@ bool ppc_jit_aarch64_compile_body(
 			    (sl_plan.aux_slot < 0 || ra_host_to_ppc[sl_plan.aux_slot] < 0) &&
 			    ((uint8_t *)jit_code_ptr - (uint8_t *)sl_loop_top) < 262144;
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
-			s_sl_pc_active_n = 0;
 			s_sl_cur_ctr_host = -1;
 #endif
 			if (ra_invariant_ok) {

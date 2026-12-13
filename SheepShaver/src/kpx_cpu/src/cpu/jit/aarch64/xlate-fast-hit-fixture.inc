@@ -1825,19 +1825,16 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				        (unsigned long long)(s_sl_mem_loops - sl_mem_before));
 			}
 
-			/* (d) Speedometer-shape diamond + same-page XLATE cache + dual_rw RO fault:
+			/* (d) Speedometer-shape diamond + DR=1 XLATE + ctr_cold_flush fault parity:
 			 * lhau r5,2(r3); lhau r6,2(r4); cmpw cr0,r5,r6; ble cr0,+16;
 			 * addi r7,r5,0; sthu r6,0(r3); sthu r7,0(r4); bdnz -28.
-			 * Tests: both fast-skip & swap arms across P -> P2 page crossing, backward
-			 * stride back into P, ctr_cold flush on RO sthu fault, and =0 rollback parity. */
+			 * Tests: both fast-skip & swap arms across P -> P2 page crossing,
+			 * ctr_cold flush on RO sthu fault, and NS_JIT_SELF_LOOP_DIAMOND=0 parity. */
 			{
 				const int saved_sl2 = s_jit_self_loop_persist;
 				const int saved_dia = s_jit_self_loop_diamond;
-				const int saved_pc2 = s_jit_self_loop_page_cache;
 				const int saved_cf2 = s_xl_cold_flush;
 				const uint64_t dia_b0 = s_sl_diamond_blocks;
-				const uint64_t pg_b0 = s_sl_page_cache_blocks;
-				const uint64_t pg_s0 = s_sl_page_cache_sites;
 				const uint64_t ctr_c0 = s_sl_ctr_cold_flush_blocks;
 				const uint32_t sl_diamond[] = {
 					D(43, 5, 3, 2),                                         /* lhau r5, 2(r3) */
@@ -1851,13 +1848,12 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				};
 				auto run_diamond_xlate = [&](const uint32_t *insns, unsigned n_insns,
 				                             uint32_t r3_i, uint32_t r4_i, uint32_t ctr_i,
-				                             bool ro_mode, int sl_on, int pc_on,
+				                             bool ro_mode, int sl_on,
 				                             uint32_t regs_out[PPCR_MSR / 4 + 1],
 				                             uint8_t f_out[4096], uint8_t f2_out[4096],
 				                             uint64_t &slow_delta) -> bool {
 					s_jit_self_loop_persist = sl_on;
 					s_jit_self_loop_diamond = sl_on;
-					s_jit_self_loop_page_cache = pc_on;
 					s_xl_cold_flush = 1;
 					seed_mem();
 					/* Put alternating sorted/unsorted big-endian s16 pairs straddling P -> P2. */
@@ -1923,57 +1919,45 @@ bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size, powerpc_regi
 				uint64_t dsl_off = 0, dsl_on = 0;
 				/* 1) RW cross-page P+0xff6..P2+0x006 (8 iterations crossing page boundary). */
 				const bool d1_ok =
-				    run_diamond_xlate(sl_diamond, 8, P + 0xff4u, P + 0xfd4u, 8u, false, 0, 0, dr_off, df_off, df2_off, dsl_off) &&
-				    run_diamond_xlate(sl_diamond, 8, P + 0xff4u, P + 0xfd4u, 8u, false, 1, 1, dr_on,  df_on,  df2_on,  dsl_on) &&
+				    run_diamond_xlate(sl_diamond, 8, P + 0xff4u, P + 0xfd4u, 8u, false, 0, dr_off, df_off, df2_off, dsl_off) &&
+				    run_diamond_xlate(sl_diamond, 8, P + 0xff4u, P + 0xfd4u, 8u, false, 1, dr_on,  df_on,  df2_on,  dsl_on) &&
 				    memcmp(dr_on, dr_off, sizeof dr_on) == 0 &&
 				    memcmp(df_on, df_off, 4096) == 0 &&
 				    memcmp(df2_on, df2_off, 4096) == 0 &&
 				    dr_on[PPCR_CTR / 4] == 0u && dsl_on == 0u;
-				/* 2) RO miss on dual_rw store: iter 0 skips (10<=20, lhau caches P with bit 63 load-only),
-				 * iter 1 swaps (50>12) -> sthu must miss cold_miss -> slow_exit (dsl==1), matching off arm. */
+				/* 2) RO fault with ctr_cold_flush: iter 0 skips (10<=20), iter 1 swaps (50>12) ->
+				 * sthu cold_miss -> slow_exit (dsl==1) must flush CTR matching =0 arm. */
 				uint32_t d2r_off[PPCR_MSR / 4 + 1], d2r_on[PPCR_MSR / 4 + 1];
 				uint64_t d2sl_off = 0, d2sl_on = 0;
 				const bool d2_ok =
-				    run_diamond_xlate(sl_diamond, 8, P + 0x100u, P + 0x200u, 8u, true, 0, 0, d2r_off, df_off, df2_off, d2sl_off) &&
-				    run_diamond_xlate(sl_diamond, 8, P + 0x100u, P + 0x200u, 8u, true, 1, 1, d2r_on,  df_on,  df2_on,  d2sl_on) &&
+				    run_diamond_xlate(sl_diamond, 8, P + 0x100u, P + 0x200u, 8u, true, 0, d2r_off, df_off, df2_off, d2sl_off) &&
+				    run_diamond_xlate(sl_diamond, 8, P + 0x100u, P + 0x200u, 8u, true, 1, d2r_on,  df_on,  df2_on,  d2sl_on) &&
 				    memcmp(d2r_on, d2r_off, sizeof d2r_on) == 0 &&
 				    memcmp(df_on, df_off, 4096) == 0 &&
 				    d2sl_on == 1u;
-				/* 3) NS_JIT_SELF_LOOP_PAGE_CACHE=0 rollback parity on cross-page diamond. */
-				const bool d3_ok =
-				    run_diamond_xlate(sl_diamond, 8, P + 0xff4u, P + 0xfd4u, 8u, false, 1, 0, dr_on, df_on, df2_on, dsl_on) &&
-				    run_diamond_xlate(sl_diamond, 8, P + 0xff4u, P + 0xfd4u, 8u, false, 0, 0, dr_off, df_off, df2_off, dsl_off) &&
-				    memcmp(dr_on, dr_off, sizeof dr_on) == 0 &&
-				    memcmp(df_on, df_off, 4096) == 0 &&
-				    memcmp(df2_on, df2_off, 4096) == 0;
 				const bool d_cnt_ok = (s_sl_diamond_blocks > dia_b0) &&
-				                      (s_sl_page_cache_blocks > pg_b0) &&
-				                      (s_sl_page_cache_sites > pg_s0) &&
 				                      (s_sl_ctr_cold_flush_blocks > ctr_c0);
 				s_jit_self_loop_persist = saved_sl2;
 				s_jit_self_loop_diamond = saved_dia;
-				s_jit_self_loop_page_cache = saved_pc2;
 				s_xl_cold_flush = saved_cf2;
-				if (!d1_ok || !d2_ok || !d3_ok || !d_cnt_ok) {
+				if (!d1_ok || !d2_ok || !d_cnt_ok) {
 					mh_ok = false;
 					int d2_diff_idx = -1;
 					for (int ri = 0; ri <= (int)(PPCR_MSR / 4); ++ri) {
 						if (d2r_on[ri] != d2r_off[ri]) { d2_diff_idx = ri; break; }
 					}
-					fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=self-loop/diamond-and-page-cache "
-					        "d1=%d d2=%d d3=%d cnt=%d d2ctr=%u/%u d2sl=%llu/%llu d2diff=%d(%x/%x) d2f=%d\n",
-					        d1_ok ? 1 : 0, d2_ok ? 1 : 0, d3_ok ? 1 : 0, d_cnt_ok ? 1 : 0,
+					fprintf(stderr, "[JIT-XLFH-SELFTEST] FAIL case=self-loop/diamond-and-ctr-cold "
+					        "d1=%d d2=%d cnt=%d d2ctr=%u/%u d2sl=%llu/%llu d2diff=%d(%x/%x) d2f=%d\n",
+					        d1_ok ? 1 : 0, d2_ok ? 1 : 0, d_cnt_ok ? 1 : 0,
 					        d2r_on[PPCR_CTR / 4], d2r_off[PPCR_CTR / 4],
 					        (unsigned long long)d2sl_on, (unsigned long long)d2sl_off,
 					        d2_diff_idx, d2_diff_idx >= 0 ? d2r_on[d2_diff_idx] : 0u,
 					        d2_diff_idx >= 0 ? d2r_off[d2_diff_idx] : 0u,
 					        memcmp(df_on, df_off, 4096) == 0 ? 1 : 0);
 				} else {
-					fprintf(stderr, "[JIT-XLFH-SELFTEST] case=self-loop/diamond-and-page-cache PASS "
-					        "dia=%llu pg_blk=%llu pg_sites=%llu ctr_cold=%llu\n",
+					fprintf(stderr, "[JIT-XLFH-SELFTEST] case=self-loop/diamond-and-ctr-cold PASS "
+					        "dia=%llu ctr_cold=%llu\n",
 					        (unsigned long long)(s_sl_diamond_blocks - dia_b0),
-					        (unsigned long long)(s_sl_page_cache_blocks - pg_b0),
-					        (unsigned long long)(s_sl_page_cache_sites - pg_s0),
 					        (unsigned long long)(s_sl_ctr_cold_flush_blocks - ctr_c0));
 				}
 			}
