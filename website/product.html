@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>Features · SheepStation</title>
-<meta name="description" content="Explore SheepStation’s nine breakthroughs for Mac OS 9.2.2 on Apple silicon, live application screenshots, everyday workflow details, and frequently asked questions.">
+<meta name="description" content="Explore SheepStation’s nine features for Mac OS 9.2.2 on Apple silicon, live application screenshots, everyday workflow details, and frequently asked questions.">
 <meta property="og:title" content="Features · SheepStation">
-<meta property="og:description" content="Nine breakthroughs no other classic Mac emulator brings together for Mac OS 9.2.2 on Apple silicon, with a 22-slide live screenshot gallery and FAQ.">
+<meta property="og:description" content="See Mac OS 9.2.2 running on Apple silicon, from browsing the web in Internet Explorer 5 to printing a PDF from SimpleText.">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://media.allaboutken.com/n/sheepstation/website/rc2-box-lunar-launch.webp">
 <link rel="stylesheet" href="styles.css">
@@ -35,9 +35,9 @@
 </figure>
 <div class="ad-cover-intro">
 <p class="kicker">The SheepStation app · v1.0.0-rc.2</p>
-<h1 id="cover-title">Nine things no other classic Mac emulator puts in one box.</h1>
-<p class="lede">Bring a Mac OS 9.2.2 installer. SheepStation handles setup, your Library, whole-machine snapshots, and native macOS windows, with ATI graphics, sound, printing, file transfers, and classic web access built in.</p>
-<p class="ad-cover-meta">Other emulators make you choose between old 9.0.4 limits, slow general-purpose emulation, or bare hardware setups. SheepStation pairs a fast PowerPC-to-ARM64 JIT with native macOS conveniences, from two-second Hibernate to LaserWriter PDF printing and Virtual PC little-endian mode.</p>
+<h1 id="cover-title">Your old Mac has a new home.</h1>
+<p class="lede">Bring your Mac OS 9.2.2 installer disc image. SheepStation walks you through setup on your Apple silicon Mac.</p>
+<p class="ad-cover-meta">Open an old SimpleText document, copy a paragraph into macOS, or print the whole thing to PDF. Even the Control Strip knows how much battery your MacBook has left.</p>
 <div class="ad-cover-actions">
 <a class="button" href="#tear-sheet">Read the 9-feature sheet ↓</a>
 <a class="button" href="#gallery">Browse live gallery ↓</a>
@@ -50,8 +50,8 @@
 <article class="ad-sheet" id="tear-sheet" aria-labelledby="sheet-title">
 <header class="ad-sheet-head">
 <p class="ad-sheet-kicker">SheepStation. Your Classic Mac, with Rocket Boots.</p>
-<h2 class="ad-sheet-headline" id="sheet-title">With 9 breakthroughs no other classic Mac emulator brings together (and dozens of modern touches under the hood), Mac OS 9.2.2 feels right at home on Apple silicon.</h2>
-<p class="ad-sheet-hint">Click any illustration below to jump straight to its live Mac OS 9.2.2 screenshots in the <a href="#gallery">application gallery&nbsp;↓</a> beneath the sheet.</p>
+<h2 class="ad-sheet-headline" id="sheet-title">Nine things your old Mac can do on Apple silicon.</h2>
+<p class="ad-sheet-hint">Pick an illustration to see screenshots or benchmark results.</p>
 </header>
 
 <ol class="ad-grid" id="features">
@@ -60,7 +60,7 @@
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-tile-1-sheepssl.webp" alt="Chrome magnifying glass framing a simplified Mac OS 9 HTTPS web page" width="720" height="720">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>1. Modern Web, Simplified.</strong> Netscape 4.77 and Internet Explorer 5 only speak SSL 3.0 and choke on modern JS, CSS Grid, and WebP. <strong>SheepSSL</strong> bridges port-443 HTTPS using macOS system trust and automatically rewrites heavy pages into clean HTML 4 (converting WebP and AVIF images to JPEG or PNG) with a one-click <em>View original</em> toggle. <a class="ad-more" href="#secure-web">Setup ↓</a></p>
+<p class="ad-copy"><strong>1. Browse today’s web in yesterday’s browser.</strong> Open Hacker News in Internet Explorer 5. SheepSSL handles HTTPS and simplifies pages for classic browsers. Choose <em>View original</em> to switch back. <a class="ad-more" href="#secure-web">Setup ↓</a></p>
 </li>
 
 <li class="ad-item">
@@ -68,7 +68,7 @@
 <img src="https://media.allaboutken.com/219c33852f24.png" alt="SheepStation Settings running as a native Mac OS 9 Platinum control panel app with General, Hardware, and Sharing &amp; Network tabs and a 4-step Mac Memory slider" width="640" height="480">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>2. Deep Host Integration &amp; In-Guest Settings.</strong> Every running Mac opens in its own SDL3/Metal window with Follow Window Size and two-way Unicode clipboard. Inside Mac OS 9, the zero-extension <strong>SheepStation Settings</strong> Platinum app and <strong>Guest Tools</strong> wizard let you rename your Mac, slide RAM up to 512 MB, toggle mute or resolution lock, and jump to host settings without leaving full screen. <a class="ad-more" href="#settings-cp">Details ↓</a></p>
+<p class="ad-copy"><strong>2. Stay in Mac OS 9.</strong> Rename your Mac, adjust its memory or mute the sound in <strong>SheepStation Settings</strong>. Install it in the Apple menu for easy access in full screen. <a class="ad-more" href="#settings-cp">Details ↓</a></p>
 </li>
 
 <li class="ad-item">
@@ -76,15 +76,15 @@
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-tile-3-virtual-pc.webp" alt="Classic Mac OS 9 Platinum Virtual PC 6.1 window running a dark FreeDOS 1.2 terminal" width="720" height="720">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>3. Virtual PC &amp; Little-Endian Mode.</strong> <span class="ad-badge-soon">New in rc.2</span> While QEMU’s <code>mac99</code> G4 faults on the first little-endian instruction, SheepStation’s automatic G4 little-endian execution and foreign-supervisor routing let <strong>Virtual PC 6.1</strong> boot <strong>FreeDOS 1.2</strong> inside Mac OS 9.2.2: an x86 PC inside a PowerPC Mac on Apple silicon, with zero flags. <a class="ad-more" href="#virtual-pc">FAQ ↓</a></p>
+<p class="ad-copy"><strong>3. Boot a PC inside your Mac.</strong> <span class="ad-badge-soon">New in rc.2</span> Start Virtual PC 6.1 in Mac OS 9.2.2 and boot <strong>FreeDOS 1.2</strong>. SheepStation switches the G4 into little-endian mode automatically. <a class="ad-more" href="#virtual-pc">FAQ ↓</a></p>
 </li>
 
 <li class="ad-item">
-<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="8" aria-label="View Faster Than a Dual G4 in the screenshot gallery">
+<a class="ad-art" href="compare.html#fractal-carbon" aria-label="Compare AltiVec Fractal Carbon scores for SheepStation and the dual G4">
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-g4-sheep.webp" alt="Purple PowerPC G4 processor illustration bearing the gold rocket-boot sheep emblem" width="960" height="960" loading="lazy">
-<span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
+<span class="ad-art-cue" aria-hidden="true">See benchmarks →</span>
 </a>
-<p class="ad-copy"><strong>4. Faster Than a Dual G4.</strong> Leave Classic SheepShaver’s Apple silicon interpreter and slow general-purpose emulation behind. SheepStation’s ARM64 JIT and NEON AltiVec outpace real dual-CPU Power Mac G4 towers, beating QEMU 11.0.2 by <strong>2.4×</strong> in Photoshop, <strong>6.25×</strong> in CINEBENCH 2003 score (~6.1× wall time), and <strong>~35×</strong> in AltiVec Fractal Carbon, while booting in ~14 seconds. <a class="ad-more" href="compare.html#performance">Benchmarks →</a></p>
+<p class="ad-copy"><strong>4. 25% ahead of a dual G4 in AltiVec Fractal Carbon.</strong> On an Apple M5, one emulated G4 scored <strong>13,499 MFLOPS</strong>. A Power Mac G4 with two 1.42 GHz processors scored 10,800. <a class="ad-more" href="compare.html#fractal-carbon">Benchmarks →</a></p>
 </li>
 
 <li class="ad-item">
@@ -92,7 +92,7 @@
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-flux.webp" alt="Retro time-machine flux unit illustration representing whole-machine snapshots and Finder Hibernate" width="960" height="960" loading="lazy">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>5. Instant Snapshots &amp; Finder Hibernate.</strong> Freeze an entire running Mac (RAM, graphics, devices, and disks) from the Machine menu or directly from <strong>Special → Hibernate</strong> inside Mac OS 9’s Finder. APFS copy-on-write cloning and hardware SHA-256 restore a 2 GB hibernated Mac in <strong>~2 seconds</strong>, and saved states keep working across SheepStation updates. <a class="ad-more" href="#snapshots">Details ↓</a></p>
+<p class="ad-copy"><strong>5. Pick up where you left off.</strong> Take a snapshot before trying a new extension, or choose <strong>Special → Hibernate</strong> in the Finder. In our test, the Finder was back in about two seconds. <a class="ad-more" href="#snapshots">Details ↓</a></p>
 </li>
 
 <li class="ad-item">
@@ -100,7 +100,7 @@
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-disc.webp" alt="Glossy optical installer disc cutout representing zero-ROM-hunt Mac OS 9.2.2 setup" width="960" height="640" loading="lazy">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>6. Authentic 9.2.2 &amp; Virtual Memory.</strong> Classic SheepShaver stops at Mac OS 9.0.4 with Virtual Memory disabled. Point SheepStation at your own Mac OS 9.2.2 installer ISO: it reads the matching <code>v02.28</code> ROM automatically with zero ROM hunting, lets Mac OS’s own Memory control panel turn Virtual Memory on or off, persists PRAM, and resets in place on <strong>Special → Restart</strong>. <a class="ad-more" href="setup.html">Setup guide →</a></p>
+<p class="ad-copy"><strong>6. One installer disc does it.</strong> SheepStation reads the matching ROM from your universal Mac OS 9.2.2 installer image. Turn Virtual Memory on or off in the same Memory control panel you remember. <a class="ad-more" href="setup.html">Setup guide →</a></p>
 </li>
 
 <li class="ad-item">
@@ -108,15 +108,15 @@
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-cd-stack.webp" alt="Stack of classic CD-ROM jewel cases representing SheepStation’s built-in Software Library and drag-and-drop disc mounting" width="960" height="960" loading="lazy">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>7. Built-In Software Library &amp; Fork-Safe Files.</strong> Assemble a shelf of classic software right inside SheepStation: browse freeware and demos in the attached <strong>Software Library</strong> (launched as writable copies by default), or drag any disc image, archive, or even a lone classic file straight onto your Mac window with resource forks intact, alongside <strong>Work Disks</strong> and an opt-in <strong>Shared Folder</strong>. <a class="ad-more" href="#software">Details ↓</a></p>
+<p class="ad-copy"><strong>7. Build a shelf of classic software.</strong> Browse freeware and demos in the <strong>Software Library</strong>, or drag a disc image onto your Mac. Drop in a single classic file and its resource fork comes along too. <a class="ad-more" href="#software">Details ↓</a></p>
 </li>
 
 <li class="ad-item">
-<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="15" aria-label="View Print Straight to macOS PDF in the screenshot gallery">
+<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="15" aria-label="See the SimpleText print dialog in the screenshot gallery">
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-tile-8-pdf-printer.webp" alt="Curled glossy printed Portable Document Format page emerging with a crimson PDF badge" width="720" height="720" loading="lazy">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>8. Print Straight to macOS PDF.</strong> Classic Mac OS 9 no longer has to keep documents trapped inside old file formats. Print from SimpleText, AppleWorks, or QuarkXPress using stock <strong>LaserWriter 8</strong> and receive a named PDF directly in a host folder, ready to open automatically in <strong>macOS Preview</strong> with zero Homebrew setup. <a class="ad-more" href="#pdf-printer">Details ↓</a></p>
+<p class="ad-copy"><strong>8. Print in SimpleText. Read in Preview.</strong> Print to <strong>SheepStation PDF</strong> in Mac OS 9 to save a PDF on your modern Mac. You can have Preview open it automatically. <a class="ad-more" href="#pdf-printer">Details ↓</a></p>
 </li>
 
 <li class="ad-item">
@@ -124,7 +124,7 @@
 <img src="https://media.allaboutken.com/n/sheepstation/website/rc2-tile-9-powerbook-sleep.webp" alt="Late-1990s matte-charcoal classic laptop showing Mac OS 9 Battery Monitor at 87 percent and a sleep indicator light" width="720" height="720" loading="lazy">
 <span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<p class="ad-copy"><strong>9. PowerBook Mode &amp; Native Sleep.</strong> Running on a MacBook? SheepStation automatically presents a <code>PowerBook3,2</code> with <code>via-pmu</code>: Mac OS 9’s Control Strip shows your real host battery charge, dims via backlight control, and throttles when unplugged. Put Macs to sleep on demand, or automatically when macOS sleeps, dropping host CPU to ~1.5%. <a class="ad-more" href="#powerbook">Details ↓</a></p>
+<p class="ad-copy"><strong>9. Turn your MacBook into a PowerBook.</strong> Check your MacBook’s actual battery charge in the Mac OS 9 Control Strip. When your MacBook goes to sleep, your PowerBook can sleep too. <a class="ad-more" href="#powerbook">Details ↓</a></p>
 </li>
 </ol>
 
@@ -175,14 +175,14 @@
 </div>
 </footer>
 
-<p class="ad-fineprint">Benchmarks measured on Apple M5 (256 MB RAM, Virtual Memory on, universal Mac OS 9.2.2) against QEMU 11.0.2; see <a href="compare.html#fine-print">full methodology and sources</a>. Virtual PC 6.1 FreeDOS 1.2 boot via G4 little-endian mode is verified on <code>main</code> for <code>v1.0.0-rc.2</code> (<a href="compare.html#virtual-pc">QEMU comparison</a>). Classic Mac OS and Apple ROMs are not included; supply your own legally obtained Mac OS 9.2.2 installer disc. SheepStation is an independent GPL-2.0-or-later project, not affiliated with or endorsed by Apple Inc. Feature-sheet layout inspired by Apple’s 1999 Mac OS 9 print ad (<a href="https://www.apfelwiki.de/Main/MacOS9">ApfelWiki archive ↗</a>).</p>
+<p class="ad-fineprint">We ran AltiVec Fractal Carbon 1.3 on an Apple M5 with 256 MB of guest RAM and Virtual Memory on in Mac OS 9.2.2. <a href="compare.html#src-fractal">Bare Feats</a> published the dual 1.42 GHz G4 score. Virtual PC 6.1 FreeDOS 1.2 boot via G4 little-endian mode is verified on <code>main</code> for <code>v1.0.0-rc.2</code> (<a href="compare.html#virtual-pc">QEMU comparison</a>). Classic Mac OS and Apple ROMs are not included; supply your own legally obtained Mac OS 9.2.2 installer disc. SheepStation is an independent GPL-2.0-or-later project, not affiliated with or endorsed by Apple Inc. Feature-sheet layout inspired by Apple’s 1999 Mac OS 9 print ad (<a href="https://www.apfelwiki.de/Main/MacOS9">ApfelWiki archive ↗</a>).</p>
 </article>
 
 <section class="ad-gallery-band" id="gallery" aria-labelledby="gallery-title">
 <div class="ad-gallery-head">
 <div>
 <p class="kicker">Live application gallery · Mac OS 9.2.2</p>
-<h2 id="gallery-title">See all 9 features in action.</h2>
+<h2 id="gallery-title">See Mac OS 9.2.2 in action.</h2>
 </div>
 <a class="ad-gallery-back" href="#tear-sheet">Back to 9 features ↑</a>
 </div>
@@ -192,7 +192,7 @@
 <button type="button" class="is-active" data-deck-tab data-deck-chapter="1" data-deck-index="0" aria-pressed="true">1. SheepSSL</button>
 <button type="button" data-deck-tab data-deck-chapter="2" data-deck-index="1" aria-pressed="false">2. In-Guest Settings</button>
 <button type="button" data-deck-tab data-deck-chapter="3" data-deck-index="6" aria-pressed="false">3. Virtual PC</button>
-<button type="button" data-deck-tab data-deck-chapter="4" data-deck-index="8" aria-pressed="false">4. Dual G4 Speed</button>
+<button type="button" data-deck-tab data-deck-chapter="4" data-deck-index="8" aria-pressed="false">4. Startup speed</button>
 <button type="button" data-deck-tab data-deck-chapter="5" data-deck-index="9" aria-pressed="false">5. Hibernate</button>
 <button type="button" data-deck-tab data-deck-chapter="6" data-deck-index="12" aria-pressed="false">6. 9.2.2 Setup</button>
 <button type="button" data-deck-tab data-deck-chapter="7" data-deck-index="14" aria-pressed="false">7. Software Library</button>
@@ -228,7 +228,7 @@
   {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"assets/console-native-finder.webp","alt":"Mac OS 9.2.2 Finder desktop running inside a native SDL3 SheepStation macOS window","caption":"Real capture: Each running Mac opens in its own native SDL3/Metal macOS window in Command-Tab.","label":"Native SDL3 window","kind":"capture","w":640,"h":520},
   {"chapter":3,"feature":"3. Virtual PC & Little-Endian Mode","url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-vpc-freedos-ver.webp","alt":"Microsoft Virtual PC 6.1 inside Mac OS 9.2.2 running FreeDOS 1.2 at the A:\\> prompt after executing ver","caption":"Real capture: Microsoft Virtual PC 6.1 running FreeDOS 1.2 (ver command at A:\\>) inside Mac OS 9.2.2 via automatic G4 little-endian mode.","label":"Virtual PC: DOS prompt","kind":"capture","w":640,"h":480},
   {"chapter":3,"feature":"3. Virtual PC & Little-Endian Mode","url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-vpc-freedos-install.webp","alt":"Microsoft Virtual PC 6.1 inside Mac OS 9.2.2 displaying the FreeDOS 1.2 installation screen","caption":"Real capture: Virtual PC 6.1 booting the FreeDOS 1.2 installer floppy inside Mac OS 9.2.2 with no environment flags.","label":"Virtual PC: FreeDOS setup","kind":"capture","w":640,"h":480},
-  {"chapter":4,"feature":"4. Faster Than a Dual G4","url":"assets/console-native-about.webp","alt":"About This Computer showing Mac OS 9.2.2 with 256 MB RAM and Virtual Memory active","caption":"Real capture: Mac OS 9.2.2 desktop and About This Computer (256 MB RAM, Virtual Memory on) booting in ~14 seconds on Apple M5.","label":"About 9.2.2 (~14 s boot)","kind":"capture","w":640,"h":520},
+  {"chapter":4,"feature":"4. From startup to Finder","url":"assets/console-native-about.webp","alt":"About This Computer showing Mac OS 9.2.2 with 256 MB RAM and Virtual Memory active","caption":"Real capture: Mac OS 9.2.2 desktop and About This Computer (256 MB RAM, Virtual Memory on) booting in ~14 seconds on Apple M5.","label":"About 9.2.2 (~14 s boot)","kind":"capture","w":640,"h":520},
   {"chapter":5,"feature":"5. Instant Snapshots & Finder Hibernate","url":"https://media.allaboutken.com/85e23548f6f1.png","alt":"Mac OS 9 Finder Special menu showing the Hibernate command at the bottom","caption":"Real capture: Finder’s Special → Hibernate menu item added by the SheepStation Hibernate extension.","label":"Special → Hibernate","kind":"capture","w":640,"h":480},
   {"chapter":5,"feature":"5. Instant Snapshots & Finder Hibernate","url":"https://media.allaboutken.com/39c13217fb5d.png","alt":"Setup Hibernate installation confirmation dialog inside Mac OS 9.2.2","caption":"Real capture: One-click Setup Hibernate installer on the Guest Tools disc.","label":"Setup Hibernate","kind":"capture","w":640,"h":480},
   {"chapter":5,"feature":"5. Instant Snapshots & Finder Hibernate","url":"https://media.allaboutken.com/f5545e6082dc.png","alt":"SheepStation Hibernate installed inside System Folder Extensions","caption":"Real capture: Reversible SheepStation Hibernate extension in System Folder: Extensions.","label":"Hibernate extension","kind":"capture","w":640,"h":480},
@@ -276,7 +276,7 @@
 <h3>Mac Library, Snapshots &amp; Backups</h3>
 <ul>
 <li>Create fresh 2–32 GB Macs, duplicate existing ones, or import a bootable partitioned Mac OS 9 disk image (such as a QEMU/UTM or real-Mac ATA/APM image) as a managed copy.</li>
-<li id="snapshots"><strong>Whole-machine snapshots &amp; Finder Hibernate:</strong> save immutable snapshots, use <strong>Suspend &amp; Close</strong>, or install <strong>Setup Hibernate</strong> for <strong>Finder → Special → Hibernate</strong>. APFS <code>clonefile</code> and SHA-256 restore a 2.0 GiB hibernated Mac in ~2.1 s and keep working across SheepStation updates.</li>
+<li id="snapshots"><strong>Whole-machine snapshots &amp; Finder Hibernate:</strong> save immutable snapshots, use <strong>Suspend &amp; Close</strong>, or install <strong>Setup Hibernate</strong> for <strong>Finder → Special → Hibernate</strong>. In our Hibernate test on APFS, the Finder was ready in 2.1 seconds.</li>
 <li><strong>Storage &amp; Recovery</strong> keeps the newest five shut-down system-disk backups and creates a rollback copy before restoring.</li>
 </ul>
 </div>
