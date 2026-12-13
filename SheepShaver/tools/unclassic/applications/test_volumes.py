@@ -7,7 +7,7 @@ import volumes
 
 
 class Relay(unittest.TestCase):
-    def exercise(self, attach):
+    def exercise(self, partial):
         stop = threading.Event()
         with (
             tempfile.TemporaryDirectory() as root,
@@ -25,16 +25,20 @@ class Relay(unittest.TestCase):
                 )
                 team.start()
                 try:
-                    if attach:
+                    if partial is not None:
                         mac.connect(path)
                         mac.sendall(b"+")
                         self.assertEqual(linux.recv(1), b"+")
-                        for tx, rx in [(linux, mac), (mac, linux)]:
-                            data = bytes(range(256)) * 75
-                            tx.sendall(data)
-                            self.assertEqual(
-                                rx.recv(len(data), socket.MSG_WAITALL), data
-                            )
+                        data = bytes(range(256)) * 16
+                        linux.sendall(data)
+                        self.assertEqual(mac.recv(len(data), socket.MSG_WAITALL), data)
+                        full = b"\x00\x01\x10\x00\x00\x00\x10\x00" + data
+                        for i in range(0, len(full), 31):
+                            mac.sendall(full[i : i + 31])
+                        self.assertEqual(
+                            linux.recv(len(full), socket.MSG_WAITALL), full
+                        )
+                        mac.sendall(partial)
                         mac.close()
                     else:
                         stop.set()
@@ -46,7 +50,13 @@ class Relay(unittest.TestCase):
                     self.assertFalse(team.is_alive())
 
     def test_disconnect(self):
-        self.exercise(True)
+        self.exercise(b"")
+
+    def test_stop_with_incomplete_header(self):
+        self.exercise(bytes(7))
+
+    def test_stop_with_one_byte_missing(self):
+        self.exercise(b"\x00\x01\x0f\xf5\x00\x00\x0f\xf5" + bytes(4084))
 
     def test_cancel_before_share(self):
-        self.exercise(False)
+        self.exercise(None)
