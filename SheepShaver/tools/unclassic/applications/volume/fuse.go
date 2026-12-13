@@ -21,6 +21,7 @@ type server struct {
 	call   func(request) (result, int)
 	saves  map[uint64]*scratch
 	serial uint64
+	listOp byte
 }
 
 func newServer(call func(request) (result, int)) *server {
@@ -129,8 +130,14 @@ func dirent(ino, next uint64, name string, dir bool) []byte {
 func (s *server) list(id uint64, path string, off uint64, size uint32) ([]byte, int) {
 	var out []byte
 	// Reserve 0 and 1 for the directory and its parent. Classic catalog indexes start at 1.
-	// Yield to pending requests after each small batch of visible entries.
-	for count := 0; count < 16 && off <= 32768; off++ {
+	var page []result
+	var done bool
+	scanned := 0
+	for count := 0; count < batchSize && off <= 32768; off++ {
+		// Even a one-byte name needs an aligned 32-byte dirent.
+		if len(out) > 0 && len(out)+32 > int(size) {
+			break
+		}
 		var item []byte
 		switch off {
 		case 0:
@@ -142,15 +149,35 @@ func (s *server) list(id uint64, path string, off uint64, size uint32) ([]byte, 
 			}
 			item = dirent(s.nodes[pathKey(parent)], 2, "..", true)
 		default:
-			r, e := s.call(request{op: 'L', path: path, offset: uint32(off - 1)})
-			if e == endDirectory {
-				return out, 0
+			if len(page) == 0 {
+				// Return a nonempty batch before fetching another one. The
+				// kernel resumes from the last visible item's actual index.
+				if done || (s.listOp == 'B' && scanned > 0 && len(out) > 0) {
+					return out, 0
+				}
+				// Unsupported names count against the scan budget too.
+				// Never report false EOF when there was no usable cookie.
+				if scanned == maxScan {
+					if len(out) == 0 {
+						return nil, ioError
+					}
+					return out, 0
+				}
+				n := min(batchSize-count, maxScan-scanned, 32769-int(off))
+				var e int
+				page, done, e = s.readPage(path, uint32(off-1), uint32(n))
+				if e != 0 {
+					return nil, e
+				}
+				if len(page) == 0 {
+					return out, 0
+				}
 			}
-			if e == denied {
+			r := page[0]
+			page = page[1:]
+			scanned++
+			if r.kind == 0 {
 				continue
-			} // unsupported Classic entry
-			if e != 0 {
-				return nil, e
 			}
 			name := string(r.data)
 			joined, ok := child(path, name)

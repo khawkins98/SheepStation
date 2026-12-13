@@ -177,6 +177,34 @@ static OSErr finishPublish(void)
     return ref > 0 ? FSClose(ref) : noErr;
 }
 
+// Each record consumes one real catalog index, even when the name
+// cannot be shared. No identifiers, metadata snapshots or unsupported
+// names leave the Mac. Later requests still resolve the path afresh.
+static int listBatch(const Request *r, long parent, uint8_t *out, size_t *length)
+{
+    _Static_assert(vBatch * (2 + 31) <= vChunk, "directory batch exceeds reply");
+    size_t n = 0;
+    for (uint32_t i = 0; i < r->length; i++) {
+        Entry child;
+        Str255 name = {0};
+        int err = lookup(parent, r->offset + i, name, &child);
+        if (err == vEnd) {
+            out[n++] = vDone;
+            break;
+        }
+        if (err == vDenied) {
+            out[n++] = vSkip;
+            continue;
+        }
+        if (err) return err;
+        out[n++] = child.kind;
+        memcpy(out + n, name, 1 + name[0]);
+        n += 1 + name[0];
+    }
+    *length = n;
+    return vOK;
+}
+
 static int operate(const Request *r, const uint8_t *path, Entry *entry,
                    uint8_t *out, size_t *length)
 {
@@ -213,9 +241,15 @@ static int operate(const Request *r, const uint8_t *path, Entry *entry,
         return vOK;
     }
     if (err || r->op == 'S' || r->op == 'C') return err;
-    if (r->op != 'L')
+    if (r->op != 'L' && r->op != 'B')
         return dataFork(r, entry, path + r->path, out, length);
     if (entry->kind != vFolder) return vNotDir;
+    if (r->op == 'B') return listBatch(r, entry->id, out, length);
+    if (!r->path && r->offset == vProbe) {
+        *length = sizeof VOLUME_BATCH_TOKEN - 1;
+        memcpy(out, VOLUME_BATCH_TOKEN, *length);
+        return vOK;
+    }
     if (r->offset > INT16_MAX) return vEnd;
     Str255 name = {0};
     err = lookup(entry->id, r->offset, name, entry);

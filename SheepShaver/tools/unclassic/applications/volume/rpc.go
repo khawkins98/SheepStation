@@ -105,6 +105,10 @@ func (q request) decode(b []byte) (result, int) {
 		if r.kind != directory || r.size != 0 || len(r.data) != 0 {
 			return result{}, ioError
 		}
+	case 'B':
+		if r.kind != directory || r.size != 0 || len(r.data) == 0 || len(r.data) > batchSize*33 {
+			return result{}, ioError
+		}
 	case 'L':
 		if !validName(string(r.data)) {
 			return result{}, ioError

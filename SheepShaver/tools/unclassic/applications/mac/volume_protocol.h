@@ -8,6 +8,11 @@ enum { vHeader = 12, vReply = 8, vPath = 512, vChunk = 4096 };
 enum { vOK, vMissing, vDenied, vIO, vExists, vEnd, vOffline, vNotDir, vIsDir };
 enum { vFile = 1, vFolder = 2 };
 
+// Legacy L treats every index above INT16_MAX as end-of-directory.
+// Probe only at the root and never send B unless the peer opts in.
+enum { vProbe = 0x55434231, vBatch = 16, vSkip = 0, vDone = 255 };
+#define VOLUME_BATCH_TOKEN "UC-B1"
+
 typedef struct {
     uint8_t op;
     uint16_t path;
@@ -43,6 +48,10 @@ static size_t requestSize(const uint8_t *p, Request *r)
         break;
     case 'L':
         if (r->length || r->offset == 0) return 0;
+        break;
+    case 'B':
+        if (!r->offset || r->offset > INT16_MAX || !r->length || r->length > vBatch ||
+            r->offset + r->length - 1 > INT16_MAX) return 0;
         break;
     case 'R': case 'W':
         break;

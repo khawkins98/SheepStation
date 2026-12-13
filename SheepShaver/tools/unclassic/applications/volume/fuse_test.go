@@ -122,6 +122,8 @@ func TestListResume(t *testing.T) {
 			t.Fatal(q)
 		}
 		switch q.offset {
+		case listProbe:
+			return result{}, endDirectory
 		case 1:
 			return result{}, denied
 		case 2:
