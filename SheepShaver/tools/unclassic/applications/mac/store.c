@@ -38,7 +38,7 @@ static int available(int row)
 }
 
 static Library *library;
-static int view, category, trial = -1;
+static int view, categoryItem = 1, trial = -1;
 static ControlHandle tabs[4], previous, next, clear, filter, action, cancelTrial;
 static TEHandle search;
 static const Rect searchRect = {53, 78, 70, 288};
@@ -197,6 +197,9 @@ static void pollStore(void)
     return;
 failed:
     busy = 0;
+    // A lost cancellation acknowledgement leaves the queue unknown.
+    // Hide both the stale badge and the Cancel Trial control.
+    trial = -1;
     offline = 1;
     refresh();
 }
@@ -211,7 +214,7 @@ static void text(short x, short y, const char *s)
 // this application. The selected row supplies only a fixed action number.
 static void findRows(void)
 {
-    filterLibrary(library, view == browseView ? category : -1,
+    filterLibrary(library, view == browseView ? categoryItems[categoryItem] : -1,
         (const uint8_t *)*(*search)->hText, (*search)->teLength);
     refresh();
 }
@@ -258,13 +261,15 @@ static void selectGroup(void)
     LocalToGlobal(&p);
     UInt32 regs[4];
     int tracked = transfer(regs, "<", 1) == 1;
-    long cmd = PopUpMenuSelect(categories, p.v, p.h, category + 1);
+    CheckItem(categories, categoryItem, true);
+    long cmd = PopUpMenuSelect(categories, p.v, p.h, categoryItem);
+    CheckItem(categories, categoryItem, false);
     if (tracked) transfer(regs, ">", 1);
-    int which = (cmd & 65535) - 1;
-    if (which < 0 || which > 7) return;
-    category = which;
+    unsigned item = cmd & 65535;
+    if ((cmd >> 16) != 131 || !item || item >= sizeof categoryItems / sizeof *categoryItems) return;
+    categoryItem = item;
     Str255 title;
-    GetMenuItemText(categories, which + 1, title);
+    GetMenuItemText(categories, categoryItem, title);
     SetControlTitle(filter, title);
     findRows();
 }
@@ -278,7 +283,6 @@ static void libraryClick(ControlHandle button)
     if (button == clear) searchKey(27);
     if (button == previous) moveRows(-pageRows);
     if (button == next) moveRows(pageRows);
-    if (button == filter) selectGroup();
     if (button == action) {
         int id = selectionAction();
         if (id == 1 || id == 2) setView(featuredView);
@@ -405,6 +409,12 @@ static void draw(void)
     if (library) paintLibrary();
     if (browsing()) {
         DrawControls(window);
+        if (view == browseView) {
+            for (int i = 0; i < 5; i++) {
+                MoveTo(491 + i, 58 + i);
+                LineTo(499 - i, 58 + i);
+            }
+        }
         EndUpdate(window);
         return;
     }
@@ -529,7 +539,14 @@ static void mouse(EventRecord *event)
         SetPort(hit);
         GlobalToLocal(&p);
         if (libraryHit(p, event->modifiers & shiftKey)) break;
-        if (!FindControl(p, hit, &control) || !TrackControl(control, p, NULL)) break;
+        if (!FindControl(p, hit, &control)) break;
+        // PopUpMenuSelect tracks the drag and mouse-up itself. Tracking a
+        // push button first would consume the click that opens this menu.
+        if (view == browseView && control == filter) {
+            selectGroup();
+            break;
+        }
+        if (!TrackControl(control, p, NULL)) break;
         if (library) libraryClick(control);
         for (int i = 0; i < 3; i++)
             if (control == launch[i] && available(i)) openApp(i);
@@ -564,6 +581,7 @@ static int setupLibrary(void)
     action = button(397, 281, 115, (ConstStringPtr)"\pTry Next Boot");
     cancelTrial = button(390, 358, 122, (ConstStringPtr)"\pCancel Trial");
     categories = GetMenu(131);
+    if (categories) InsertMenu(categories, -1); // Hierarchical, off the menu bar.
     TextFont(4);
     TextSize(9);
     search = TENew(&searchRect, &searchRect);

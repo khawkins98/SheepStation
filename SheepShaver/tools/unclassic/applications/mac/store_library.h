@@ -8,6 +8,10 @@
 // name, description, shell text or path crosses the selection channel.
 enum { libraryLimit = 60000, libraryBytes = 6 * 1024 * 1024, pageRows = 8 };
 enum { featuredView, browseView, installedView, packagesView };
+// Keep the ready filter next to All in MENU 131. Its value is outside
+// the range of category IDs encoded in the repository catalogue.
+enum { preparedOnly = 8 };
+static const int categoryItems[] = { -1, 0, preparedOnly, 1, 2, 3, 4, 5, 6, 7 };
 typedef struct {
     const uint8_t *rows[libraryLimit];
     uint16_t matches[libraryLimit];
@@ -76,7 +80,9 @@ static void filterLibrary(Library *lib, int category, const uint8_t *query, int 
     int exact = -1;
     for (int i = 0; i < lib->count; i++) {
         const uint8_t *row = lib->rows[i];
-        if (category >= 0 && (!row[3] || (category && row[3] != category))) continue;
+        if (category == preparedOnly) {
+            if (row[5] < 3) continue;
+        } else if (category >= 0 && (!row[3] || (category && row[3] != category))) continue;
         if (!containsName(row, query, length)) continue;
         if (length == row[0]) exact = lib->results;
         lib->matches[lib->results++] = i;

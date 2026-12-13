@@ -35,6 +35,12 @@ int main(void)
     assert(parseLibrary(&lib, fixture, sizeof fixture));
     filterLibrary(&lib, -1, NULL, 0);
     assert(lib.results == 3 && !lib.selection);
+    assert(categoryItems[1] == 0 && categoryItems[2] == preparedOnly);
+    for (int i = 1; i <= 7; i++) assert(categoryItems[i+2] == i);
+    filterLibrary(&lib, preparedOnly, NULL, 0);
+    assert(lib.results == 1 && lib.matches[0] == 0);
+    filterLibrary(&lib, preparedOnly, (const uint8_t*)"dev", 3);
+    assert(!lib.results);
     filterLibrary(&lib, 0, NULL, 0);
     assert(lib.results == 2 && lib.matches[1] == 2);
     filterLibrary(&lib, 1, (const uint8_t*)"Abi", 3);

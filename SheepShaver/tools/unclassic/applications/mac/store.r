@@ -20,6 +20,7 @@ resource 'MENU' (130) {
 resource 'MENU' (131) {
     131, textMenuProc, allEnabled, enabled, "Category",
     { "All categories", noIcon, noKey, noMark, plain;
+      "Ready to try", noIcon, noKey, noMark, plain;
       "Office", noIcon, noKey, noMark, plain;
       "Internet", noIcon, noKey, noMark, plain;
       "Graphics", noIcon, noKey, noMark, plain;
