@@ -773,7 +773,7 @@ EMULOP_FORBIDDEN = (
 def audio_enum_values():
     vals = {}
     text = (SHARED / 'include/audio_defs.h').read_text(encoding='latin-1')
-    for m in re.finditer(r'\b(scd_\w+|sil_\w+|SIZEOF_scd)\s*=\s*(\d+)', text):
+    for m in re.finditer(r'\b(scd_\w+|sil_\w+|ci_\w+|SIZEOF_scd|SIZEOF_ci)\s*=\s*(\d+)', text):
         vals[m.group(1)] = int(m.group(2))
     return vals
 
@@ -1013,6 +1013,7 @@ class RemainingSitesContractTest(unittest.TestCase):
         self.assertEqual(stack_extent(case_body(emul, 'OP_PUT_SCRAP')), (4, 12))
         d = audio_derived_extents(strip_comments(self.files['audio.cpp']), audio_enum_values())
         self.assertEqual(d['siHardwareFormat'], 28)
+        self.assertEqual(d['siCompressionFactor'], 20)
         self.assertEqual(d['siSampleRateAvailable'], 6)
         self.assertEqual(d['siSampleSize'], 2)
         self.assertEqual(d['siHardwareVolume'], 4)

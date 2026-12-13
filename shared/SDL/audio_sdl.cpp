@@ -357,6 +357,20 @@ void audio_exit_stream()
 {
 }
 
+void audio_start_native_stream(void)
+{
+}
+
+void audio_stop_native_stream(void)
+{
+	if (!ring_buffer)
+		return;
+	SDL_LockAudio();
+	ring_read_pos = 0;
+	ring_write_pos = 0;
+	SDL_UnlockAudio();
+}
+
 // SDL2 has no SDL3-style converting stream between the guest producer and our
 // callback ring. Convert the complete SoundComponentData first, then publish it
 // atomically through ring_write; partial publication would turn capacity pressure

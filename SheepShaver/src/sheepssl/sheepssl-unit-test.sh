@@ -286,7 +286,7 @@ html-macroman-currency-missing|s/    case 0xA4: return "(currency)";//
 html-macroman-thorn-missing|s/    case 0xFE: return "th";//
 html-fraction-no-space|s/if (cp >= 0xBC \&\& cp <= 0xBE \&\& !out_.empty() \&\& is_digit(out_.back())) out_ += ' ';//
 html-fraction-space-always|s/ \&\& !out_.empty() \&\& is_digit(out_.back())) out_ += ' ';/) out_ += ' ';/
-html-macroman-named-ref-kept|s/if (latin1_fallback(0xA0 + i) \&\& name == kLatin1Names\[i\]) {/if (false) {/
+html-macroman-named-ref-kept|s/if ((ctx == URL_ATTR || latin1_fallback(0xA0 + i)) \&\& name == kLatin1Names\[i\]) {/if (false) {/
 html-soft-hyphen-kept|s/if (cp == 0xAD) return; \/\/ soft hyphen: invisible//
 html-smart-quote-unmapped|s/case 0x02BC: return "'";/case 0x02BC: return nullptr;/
 html-unknown-not-collapsed|s/if (!unknown_run_) out_ += "\[?\]";/out_ += "[?]";/
@@ -296,7 +296,7 @@ html-numeric-c1-not-cp1252|s/if (v >= 0x80 \&\& v <= 0x9F) v = kCp1252\[v - 0x80
 html-named-refs-ignored|s/if (name == r.name) {/if (false) {/
 html-apos-kept|s/if (r.cp == 0x27) raw("\&#39;");/if (r.cp == 0x27) raw("\&apos;");/
 html-bare-amp-kept|s/^                out_ += "\&amp;";$/                out_ += '\&';/
-html-attr-quote-unescaped|s/if (ctx == ATTR \&\& c == '"') out_ += "\&quot;";/if (false) out_ += "\&quot;";/
+html-attr-quote-unescaped|s/if (is_attr_ctx(ctx) \&\& c == '"') out_ += "\&quot;";/if (false) out_ += "\&quot;";/
 html-attr-nul-dropped|s/if (ctx == ATTR \&\& !unknown_run_) out_ += "\[?\]";//
 html-lone-lt-raw|s/raw("\&lt;");/raw("<");/
 html-duplicate-attr-kept|s/\&\& !t.find(a.name.c_str())) t.attrs.push_back(a);/) t.attrs.push_back(a);/
@@ -349,6 +349,15 @@ html-convertible-source-type-ignored|s/if (!typed \&\& !type.empty()) continue;/
 html-convertible-any-format-ignored|s/!(any_format \&\& html_image_rank(c.url) > 0)/!(any_format \&\& false)/
 html-convertible-width-cap-ignored|s/if (w <= max_width \&\& (!best || w > best_w))/if (!best || w > best_w)/
 html-convertible-widest|s/if (!narrow || w < narrow_w)/if (!narrow || w > narrow_w)/
+html-url-attrs-use-text-writer|s/if (ctx == URL_ATTR) {/if (ctx == URL_ATTR \&\& false) {/
+html-url-latin1-entity-kept|s/if ((ctx == URL_ATTR [|][|] latin1_fallback(0xA0 + i))/if (latin1_fallback(0xA0 + i)/
+html-url-action-ignored|s/"action", /"x-action", /
+html-url-background-ignored|s/"background", /"x-background", /
+html-url-longdesc-ignored|s/"longdesc", /"x-longdesc", /
+html-url-usemap-ignored|s/"usemap", /"x-usemap", /
+html-url-img-src-uses-attr|s/        put_url_attr_value(url);/        put_attr_value(url);/
+html-url-media-href-uses-attr|s/        put_url_attr_value(media_src_);/        put_attr_value(media_src_);/
+html-url-attrs-uses-attr|s/if (in_list(a.name, kUrlAttrs)) put_url_attr_value(a.value);/if (false \&\& in_list(a.name, kUrlAttrs)) put_url_attr_value(a.value);/g
 EOF
 
 # The simplifier as a bridge transform (#47 slice 3). Its own test binary and

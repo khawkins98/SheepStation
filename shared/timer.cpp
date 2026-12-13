@@ -32,6 +32,7 @@
 #endif
 
 #ifdef PRECISE_TIMING_MACH
+#include <pthread.h>
 #include <mach/mach.h>
 #endif
 
@@ -120,12 +121,12 @@ static pthread_mutex_t wakeup_time_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *timer_func(void *arg);
 #endif
 #ifdef PRECISE_TIMING_MACH
-static clock_serv_t system_clock;
-static thread_act_t timer_thread;
+static pthread_t timer_thread;
 static bool timer_thread_active = false;
 static tm_time_t wakeup_time_max = { 0x7fffffff, 999999999 };
 static tm_time_t wakeup_time = wakeup_time_max;
-static semaphore_t wakeup_time_sem;
+static pthread_mutex_t wakeup_time_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wakeup_time_cond = PTHREAD_COND_INITIALIZER;
 static void *timer_func(void *arg);
 #endif
 #endif
@@ -323,12 +324,16 @@ void TimerInit(void)
 	timer_thread = spawn_thread(timer_func, "Time Manager", B_REAL_TIME_PRIORITY, NULL);
 	resume_thread(timer_thread);
 #elif PRECISE_TIMING_MACH
-	pthread_t pthread;
-	
-	host_get_clock_service(mach_host_self(), REALTIME_CLOCK, &system_clock);
-	semaphore_create(mach_task_self(), &wakeup_time_sem, SYNC_POLICY_FIFO, 1);
-
-	pthread_create(&pthread, NULL, &timer_func, NULL);
+	/* Wake-up race fix: invariablyafk c338b1edab / kanjitalk755 2d6e326e9e
+	 * (pthread_cond_timedwait + mutex); thread join & Mach port cleanup:
+	 * Alexei Svitkine (asvitkine) 92f6dd6a75 (using pthread_t + condvar
+	 * avoids host_get_clock_service / mach_thread_self / semaphore_t). */
+	pthread_mutex_lock(&wakeup_time_lock);
+	wakeup_time = wakeup_time_max;
+	timer_thread_active = true;
+	if (pthread_create(&timer_thread, NULL, &timer_func, NULL) != 0)
+		timer_thread_active = false;
+	pthread_mutex_unlock(&wakeup_time_lock);
 #endif
 #ifdef PRECISE_TIMING_POSIX
 	timer_thread_active = timer_thread_init();
@@ -355,8 +360,11 @@ void TimerExit(void)
 		delete_sem(wakeup_time_sem);
 #endif
 #ifdef PRECISE_TIMING_MACH
+		pthread_mutex_lock(&wakeup_time_lock);
 		timer_thread_active = false;
-		semaphore_destroy(mach_task_self(), wakeup_time_sem);
+		pthread_cond_signal(&wakeup_time_cond);
+		pthread_mutex_unlock(&wakeup_time_lock);
+		pthread_join(timer_thread, NULL);
 #endif
 #ifdef PRECISE_TIMING_POSIX
 		timer_thread_kill();
@@ -431,8 +439,7 @@ int16 RmvTime(uint32 tm)
 	suspend_thread(timer_thread);
 #endif
 #ifdef PRECISE_TIMING_MACH
-	semaphore_wait(wakeup_time_sem);
-	thread_suspend(timer_thread);
+	pthread_mutex_lock(&wakeup_time_lock);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
@@ -469,9 +476,8 @@ int16 RmvTime(uint32 tm)
 	} while (info.state == B_THREAD_SUSPENDED);	// Sometimes, resume_thread() doesn't work (BeOS bug?)
 #endif
 #ifdef PRECISE_TIMING_MACH
-	semaphore_signal(wakeup_time_sem);
-	thread_abort(timer_thread);
-	thread_resume(timer_thread);
+	pthread_cond_signal(&wakeup_time_cond);
+	pthread_mutex_unlock(&wakeup_time_lock);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_unlock(&wakeup_time_lock);
@@ -555,8 +561,7 @@ int16 PrimeTime(uint32 tm, int32 time)
 	suspend_thread(timer_thread);
 #endif
 #ifdef PRECISE_TIMING_MACH
-	semaphore_wait(wakeup_time_sem);
-	thread_suspend(timer_thread);
+	pthread_mutex_lock(&wakeup_time_lock);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
@@ -580,9 +585,8 @@ int16 PrimeTime(uint32 tm, int32 time)
 	} while (info.state == B_THREAD_SUSPENDED);	// Sometimes, resume_thread() doesn't work (BeOS bug?)
 #endif
 #ifdef PRECISE_TIMING_MACH
-	semaphore_signal(wakeup_time_sem);
-	thread_abort(timer_thread);
-	thread_resume(timer_thread);
+	pthread_cond_signal(&wakeup_time_cond);
+	pthread_mutex_unlock(&wakeup_time_lock);
 #endif
 #ifdef PRECISE_TIMING_POSIX
 	pthread_mutex_unlock(&wakeup_time_lock);
@@ -642,45 +646,49 @@ static int32 timer_func(void *arg)
 #ifdef PRECISE_TIMING_MACH
 static void *timer_func(void *arg)
 {
-	timer_thread = mach_thread_self();
-	timer_thread_active = true;
-	
+	/* Hold wakeup_time_lock from reading wakeup_time until entering the
+	 * condition wait so PrimeTime/RmvTime/TimerExit cannot miss a wake-up
+	 * (invariablyafk c338b1edab / kanjitalk755 2d6e326e9e; thread join &
+	 * port cleanup: Alexei Svitkine (asvitkine) 92f6dd6a75). */
+	pthread_mutex_lock(&wakeup_time_lock);
 	while (timer_thread_active) {
-		if (TimerPacedClockActive()) {
-			/* #1981 NS_GUEST_CLOCK=cpu: wakeup_time is in the paced guest domain, which runs
-			 * at or behind host time, so an absolute host-clock sleep would return early and
-			 * then spin.  Sleep the remaining GUEST time as wall time, bounded to 10 ms, and
-			 * re-check: a paced clock never advances faster than wall, so this cannot fire
-			 * early, only up to one re-check late.  PrimeTime/RmvTime's thread_abort still
-			 * cuts the sleep short on a reprime.  Unset: the original absolute sleep. */
-			tm_time_t now, rem;
-			timer_current_time(now);
-			mach_timespec_t rel = { 0, 10000000 };
-			if (timer_cmp_time(wakeup_time, now) > 0) {
-				timer_sub_time(rem, wakeup_time, now);
-				if (rem.tv_sec == 0 && rem.tv_nsec < 10000000)
-					rel.tv_nsec = (clock_res_t)rem.tv_nsec;
-			} else {
-				rel.tv_nsec = 0;
-			}
-			if (rel.tv_nsec)
-				clock_sleep(system_clock, TIME_RELATIVE, rel, NULL);
-		} else
-		clock_sleep(system_clock, TIME_ABSOLUTE, wakeup_time, NULL);
-		semaphore_wait(wakeup_time_sem);
-	   
 		tm_time_t system_time;
-		
 		timer_current_time(system_time);
-		if (timer_cmp_time(wakeup_time, system_time) < 0) {
+		if (timer_cmp_time(wakeup_time, system_time) <= 0) {
 			wakeup_time = wakeup_time_max;
+			pthread_mutex_unlock(&wakeup_time_lock);
 			uint32 flags_before = InterruptFlags;
 			SetInterruptFlag(INTFLAG_TIMER);
 			tm_trace_expired(flags_before);
 			TriggerInterrupt();
+			pthread_mutex_lock(&wakeup_time_lock);
+			continue;
 		}
-		semaphore_signal(wakeup_time_sem);
+		if (wakeup_time.tv_sec == wakeup_time_max.tv_sec &&
+		    wakeup_time.tv_nsec == wakeup_time_max.tv_nsec) {
+			pthread_cond_wait(&wakeup_time_cond, &wakeup_time_lock);
+		} else {
+			tm_time_t rem;
+			timer_sub_time(rem, wakeup_time, system_time);
+			struct timespec rel;
+			rel.tv_sec = rem.tv_sec;
+			rel.tv_nsec = rem.tv_nsec;
+			if (TimerPacedClockActive()) {
+				/* #1981 NS_GUEST_CLOCK=cpu: wakeup_time is in the paced guest
+				 * domain, which runs at or behind host time, so bound the wait
+				 * to 10 ms and re-check on the same condition wait.  A paced
+				 * clock never advances faster than wall, so this cannot fire
+				 * early, only up to one re-check late; PrimeTime/RmvTime/TimerExit
+				 * wake the condition variable immediately. */
+				if (rel.tv_sec > 0 || rel.tv_nsec > 10000000) {
+					rel.tv_sec = 0;
+					rel.tv_nsec = 10000000;
+				}
+			}
+			pthread_cond_timedwait_relative_np(&wakeup_time_cond, &wakeup_time_lock, &rel);
+		}
 	}
+	pthread_mutex_unlock(&wakeup_time_lock);
 	return NULL;
 }
 #endif
@@ -798,8 +806,7 @@ void TimerInterrupt(void)
 	suspend_thread(timer_thread);
 #endif
 #if PRECISE_TIMING_MACH
-	semaphore_wait(wakeup_time_sem);
-	thread_suspend(timer_thread);
+	pthread_mutex_lock(&wakeup_time_lock);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_lock(&wakeup_time_lock);
@@ -819,9 +826,8 @@ void TimerInterrupt(void)
 	} while (info.state == B_THREAD_SUSPENDED);	// Sometimes, resume_thread() doesn't work (BeOS bug?)
 #endif
 #if PRECISE_TIMING_MACH
-	semaphore_signal(wakeup_time_sem);
-	thread_abort(timer_thread);
-	thread_resume(timer_thread);
+	pthread_cond_signal(&wakeup_time_cond);
+	pthread_mutex_unlock(&wakeup_time_lock);
 #endif
 #if PRECISE_TIMING_POSIX
 	pthread_mutex_unlock(&wakeup_time_lock);

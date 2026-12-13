@@ -81,6 +81,8 @@ static uint32 audio_info_extent(uint32 selector)
 			return sil_infoHandle + 4;
 		case siHardwareFormat:
 			return scd_reserved + 4;
+		case siCompressionFactor:
+			return SIZEOF_ci;
 		default:
 			return 0;
 	}
@@ -242,6 +244,24 @@ static int32 AudioGetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
 			WriteMacInt32(infoPtr + scd_buffer, 0);
 			WriteMacInt32(infoPtr + scd_reserved, 0);
 			break;
+
+		case siCompressionFactor: {
+			// Answer siCompressionFactor ('cmfa') directly instead of delegating to
+			// the Apple Mixer, which returns badComponentSelector (0x80008002) when
+			// AudioStatus.mixer == 0. Precedent: Sierra Burkhart (sierra760),
+			// PocketShaver 89e8932167; reimplemented from Inside Macintosh: Sound.
+			const uint16 bytes_per_sample = (AudioStatus.sample_size == 8) ? 1 : 2;
+			const uint16 channels = AudioStatus.channels ? (uint16)AudioStatus.channels : 2;
+			WriteMacInt32(infoPtr + ci_recordSize, SIZEOF_ci);
+			WriteMacInt32(infoPtr + ci_format, AudioStatus.sample_size == 16 ? FOURCC('t','w','o','s') : FOURCC('r','a','w',' '));
+			WriteMacInt16(infoPtr + ci_compressionID, 0);	// notCompressed
+			WriteMacInt16(infoPtr + ci_samplesPerPacket, 1);
+			WriteMacInt16(infoPtr + ci_bytesPerPacket, bytes_per_sample);
+			WriteMacInt16(infoPtr + ci_bytesPerFrame, bytes_per_sample * channels);
+			WriteMacInt16(infoPtr + ci_bytesPerSample, bytes_per_sample);
+			WriteMacInt16(infoPtr + ci_futureUse1, 0);
+			break;
+		}
 
 		default:	// Delegate to Apple Mixer
 			if (AudioStatus.mixer == 0)
@@ -612,6 +632,7 @@ adat_error:	printf("FATAL: audio component data block initialization error\n");
 		case kSoundComponentStartSourceSelect:
 			D(bug(" StartSource count %d\n", ReadMacInt16(p + 4)));
 			D(bug(" starting Apple Mixer\n"));
+			audio_start_native_stream();
 			r.d[0] = ReadMacInt16(p + 4);
 			r.a[0] = ReadMacInt32(p);
 			r.a[1] = AudioStatus.mixer;
@@ -621,10 +642,12 @@ adat_error:	printf("FATAL: audio component data block initialization error\n");
 
 		case kSoundComponentStopSourceSelect:
 			D(bug(" StopSource\n"));
+			audio_stop_native_stream();
 			goto delegate;
 
 		case kSoundComponentPauseSourceSelect:
 			D(bug(" PauseSource\n"));
+			audio_stop_native_stream();
 delegate:	// Delegate call to Apple Mixer
 			D(bug(" delegating call to Apple Mixer\n"));
 			r.a[0] = AudioStatus.mixer;
@@ -635,6 +658,7 @@ delegate:	// Delegate call to Apple Mixer
 
 		case kSoundComponentPlaySourceBufferSelect:
 			D(bug(" PlaySourceBuffer flags %08lx\n", ReadMacInt32(p)));
+			audio_start_native_stream();
 			r.d[0] = ReadMacInt32(p);
 			r.a[0] = ReadMacInt32(p + 4);
 			r.a[1] = ReadMacInt32(p + 8);

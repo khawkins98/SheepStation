@@ -1,0 +1,126 @@
+/*
+ * Shared HFS volume log writer for Retro68 guest testbench apps.
+ * Opens <TestOut>:<filename> if a writable "TestOut" volume is mounted,
+ * otherwise writes :<filename> beside the application.
+ */
+#ifndef TESTBENCH_IO_H
+#define TESTBENCH_IO_H
+
+#include "testbench_report.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct TbLog {
+    short refnum;
+    short vrefnum;
+    Boolean open;
+    unsigned flush_interval;
+    unsigned pending_lines;
+} TbLog;
+
+static inline Boolean tb_find_named_volume(const char *target_name, short *out_vref)
+{
+    HParamBlockRec pb;
+    Str63 vname;
+    short idx;
+    size_t tlen = strlen(target_name);
+
+    for (idx = 1; idx <= 32; ++idx) {
+        memset(&pb, 0, sizeof pb);
+        memset(vname, 0, sizeof vname);
+        pb.volumeParam.ioNamePtr = vname;
+        pb.volumeParam.ioVolIndex = idx;
+        if (PBHGetVInfoSync(&pb) != noErr) {
+            break;
+        }
+        if ((size_t)vname[0] == tlen && memcmp(vname + 1, target_name, tlen) == 0) {
+            *out_vref = pb.volumeParam.ioVRefNum;
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline Boolean tb_log_open(TbLog *log, const char *filename, unsigned flush_interval)
+{
+    FSSpec spec;
+    Str255 pname;
+    short vref = 0;
+    OSErr err;
+
+    memset(log, 0, sizeof *log);
+    log->flush_interval = flush_interval ? flush_interval : 1u;
+    gt_cstr_to_pstr(filename, pname);
+
+    if (tb_find_named_volume("TestOut", &vref)) {
+        err = FSMakeFSSpec(vref, 2L /* fsRtDirID */, pname, &spec);
+    } else {
+        err = gt_document_beside_me(pname, &spec);
+    }
+    if (err != noErr && err != fnfErr) {
+        return false;
+    }
+    err = FSpCreate(&spec, 'NSTB', 'TEXT', smSystemScript);
+    if (err != noErr && err != dupFNErr) {
+        return false;
+    }
+    err = FSpOpenDF(&spec, fsRdWrPerm, &log->refnum);
+    if (err != noErr) {
+        return false;
+    }
+    (void)SetEOF(log->refnum, 0);
+    log->vrefnum = spec.vRefNum;
+    log->open = true;
+    return true;
+}
+
+static inline void tb_log_flush(TbLog *log)
+{
+    if (!log->open) {
+        return;
+    }
+    (void)FlushVol(NULL, log->vrefnum);
+    log->pending_lines = 0u;
+}
+
+static inline void tb_log_line(TbLog *log, const char *fmt, ...)
+{
+    char buf[512];
+    va_list ap;
+    int n;
+    LONGINT cnt;
+
+    if (!log->open) {
+        return;
+    }
+    va_start(ap, fmt);
+    n = vsnprintf(buf, sizeof buf - 2, fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        return;
+    }
+    if ((size_t)n > sizeof buf - 2) {
+        n = (int)(sizeof buf - 2);
+    }
+    buf[n++] = '\n';
+    buf[n] = '\0';
+    cnt = (LONGINT)n;
+    (void)FSWrite(log->refnum, &cnt, buf);
+    if (++log->pending_lines >= log->flush_interval) {
+        tb_log_flush(log);
+    }
+}
+
+static inline void tb_log_close(TbLog *log)
+{
+    if (!log->open) {
+        return;
+    }
+    tb_log_flush(log);
+    (void)FSClose(log->refnum);
+    log->open = false;
+}
+
+#endif /* TESTBENCH_IO_H */

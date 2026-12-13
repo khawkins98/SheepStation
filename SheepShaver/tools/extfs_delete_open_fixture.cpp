@@ -61,8 +61,9 @@ static char full_path[MAX_PATH_LENGTH];
 static std::string path;
 static bool renamed, replaced, item_absent;
 static int16 path_result;
-static int16 get_item_and_path(uint32, uint32, FSItem *&out) { out = &item; std::strcpy(full_path, path.c_str()); return path_result; }
+static int16 get_item_and_path(uint32, uint32, FSItem *&out, bool = false, bool = true) { out = &item; std::strcpy(full_path, path.c_str()); return path_result; }
 static FSItem *find_fsitem_by_id(uint32 id) { return !item_absent && id == item.id ? &item : nullptr; }
+static void retire_fsitem(FSItem *) {}
 static void get_path_for_fsitem(FSItem *) { std::strcpy(full_path, renamed ? "/other" : path.c_str()); }
 static int16 errno2oserr() { return errno == ENOENT ? fnfErr : paramErr; }
 static bool extfs_remove(const char *p) { ++removes; return unlink(p) == 0; }

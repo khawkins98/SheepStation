@@ -487,15 +487,17 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     std::string stats1 = recv_string_reply(ctrl_fd);
     assert(stats1.find("no-jit") != std::string::npos);
     assert(stats1.find("present_frames=42") != std::string::npos);
+    assert(stats1.find("ready=false") != std::string::npos);
     assert(stats1.find("cpu_pct=") != std::string::npos);
 
-    // Emit all 5 events and verify exact JSON payloads & monotonic seq 1..5.
+    // Emit all 6 events (including guest_ready) and verify exact JSON payloads & monotonic seq 1..6.
     ns_rpc_emit_close_requested();
     ns_rpc_emit_resize_requested(1280, 800);
     const char *paths[] = {"/tmp/a\"b.dsk", "/tmp/c.iso"};
     ns_rpc_emit_files_dropped(paths, 2);
     ns_rpc_emit_focus_changed(true);
     ns_rpc_emit_menu_action("toggle_fullscreen");
+    ns_rpc_emit_guest_ready(2400);
 
     assert(recv_string_reply(ev_fd) == "{\"event\":\"close_requested\",\"seq\":1}");
     assert(recv_string_reply(ev_fd) ==
@@ -505,6 +507,8 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     assert(recv_string_reply(ev_fd) == "{\"event\":\"focus_changed\",\"seq\":4,\"focused\":true}");
     assert(recv_string_reply(ev_fd) ==
            "{\"event\":\"menu_action\",\"seq\":5,\"action\":\"toggle_fullscreen\"}");
+    assert(recv_string_reply(ev_fd) ==
+           "{\"event\":\"guest_ready\",\"seq\":6,\"ticks\":2400}");
 
     // Subscriber stream must refuse further method dispatch cleanly (closes subscriber).
     const uint32_t bad_req[3] = {
@@ -532,6 +536,15 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     send_i32(ctrl_fd, WIRE_END);
     std::string stats2 = recv_string_reply(ctrl_fd);
     assert(stats2.find("no-jit") != std::string::npos);
+    assert(stats2.find("ready=true") != std::string::npos);
+
+    // Resetting ready (e.g., on guest Restart) flips stats ready=false again.
+    ns_rpc_set_guest_ready(false);
+    send_i32(ctrl_fd, WIRE_START);
+    send_i32(ctrl_fd, RPC_METHOD_GET_STATS);
+    send_i32(ctrl_fd, WIRE_END);
+    std::string stats3 = recv_string_reply(ctrl_fd);
+    assert(stats3.find("ready=false") != std::string::npos);
 
     // #3814 Track 2A RPC methods: SET_WINDOW_TITLE, HOST_AUDIO_QUIET,
     // GET_WINDOW_FRAME, SET_WINDOW_FRAME, SET_FULLSCREEN.

@@ -105,6 +105,7 @@ static int16 ExtFSHFS(uint32,uint16,uint32,uint32,int16) { return handler(); }
 enum { OP_EXTFS_HFS=1 };
 struct FSItem {};
 static FSItem item;
+static void retire_fsitem(FSItem *) {}
 static char full_path[8]="PRIVATE";
 static int path_result=0, create_result=3, create_errno=0, created=0, closed=0;
 static int16 get_item_and_path(uint32,uint32,FSItem *&out) { out=&item; return path_result; }

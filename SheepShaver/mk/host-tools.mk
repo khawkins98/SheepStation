@@ -1,7 +1,7 @@
 # Host tool build, unit tests, and guest tooling disc targets.
 # Included from SheepShaver/Makefile so changes stay out of the main emulator Makefile.
 
-.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-tools-disc guest-tools-launcher \
+.PHONY: sheepssl-unit-test printer-unit-test guest-settings-unit-test guest-tools-disc guest-tools-launcher guest-testbench \
 	vde-reconnect-policy-test build-vde-guest-peer test-vde-reconnect test-vde-guest-recovery
 
 # #3725: SheepSSL's pure parts (slirp hand-off decision, switch, CA route,
@@ -46,6 +46,18 @@ guest-tools-launcher:
 	     && /Retro68-build/toolchain/bin/MakePEF /out/hibernate_patch.xcoff -o /out/hibernate_patch.pef \
 	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/hibernate-init/hibernate_init.r -o /out/HibernateExtension.bin -t INIT -c NSGT)'
 	shasum -a 256 "$(GUEST_TOOLS_LAUNCHER_DIR)"/*.bin
+GUEST_TESTBENCH_DIR ?= build/guest-testbench
+guest-testbench:
+	mkdir -p "$(GUEST_TESTBENCH_DIR)"
+	docker run --rm --platform linux/amd64 \
+	    -v "$(CURDIR)/tools/guest-testbench:/src:ro" \
+	    -v "$(CURDIR)/tools/guest-tools-launcher:/guest-tools-launcher:ro" \
+	    -v "$(abspath $(GUEST_TESTBENCH_DIR)):/out" $(RETRO68_IMAGE) sh -lc \
+	    'set -e; rm -rf /out/* && cmake -S /src -B /out -DCMAKE_BUILD_TYPE=Release \
+	     -DCMAKE_TOOLCHAIN_FILE=/Retro68-build/toolchain/powerpc-apple-macos/cmake/retroppc.toolchain.cmake \
+	     && cmake --build /out'
+	shasum -a 256 "$(GUEST_TESTBENCH_DIR)"/*.bin
+
 guest-tools-disc:
 	python3 tools/make-guest-tools-disc.py --out "$(GUEST_TOOLS_IMG)" \
 	    $(if $(wildcard $(GUEST_TOOLS_LAUNCHER_DIR)/*.bin),--artifact-dir "$(GUEST_TOOLS_LAUNCHER_DIR)",--without-launcher) \

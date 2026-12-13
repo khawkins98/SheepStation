@@ -381,8 +381,11 @@ static bool get_finfo_from_xattr(const char *path, uint8 *finfo, uint8 *fxinfo)
 {
 	if (!get_xattr(path, XATTR_FINFO, finfo, SIZEOF_FInfo))
 		return false;
+	// Survive a missing ExtendedFinderInfo xattr when basic FinderInfo exists
+	// (Tier 3 port of Alexei Svitkine's kanjitalk755/macemu#330 9107beb254,
+	// cebix/macemu#298, GPL-2.0-or-later).
 	if (fxinfo && !get_xattr(path, XATTR_FXINFO, fxinfo, SIZEOF_FXInfo))
-		return false;
+		memset(fxinfo, 0, SIZEOF_FXInfo);
 	return true;
 }
 
@@ -525,6 +528,59 @@ static bool set_finfo_to_native(const char *path, const uint8 *finfo, const uint
 	return true;
 }
 
+/*
+ *  Tier 3 port from upstream cat7/macemu-cat7, file BasiliskII/src/MacOSX/extfs_macosx.cpp,
+ *  revision e4af3fa079 (GPL-2.0-or-later). Local adaptation: split into explicit
+ *  extfs_set_dates(path, cr_date, mod_date) called from shared/extfs.cpp after
+ *  #1958/#2871 PB extent validation instead of offsetting backward from finfo inside
+ *  set_finfo() (which metadata fixtures call with only 32 bytes of FinderInfo).
+ *
+ *  Set the creation and modification dates, but only those the guest changed:
+ *  the guest writes back the dates it read, and a local time in the hour
+ *  repeated at the end of daylight saving time does not convert back exactly.
+ */
+struct FileDatesAttrBuf {
+	u_int32_t length;
+	struct timespec crtime;
+	struct timespec modtime;
+} __attribute__((aligned(4), packed));
+
+void extfs_set_dates(const char *path, uint32_t cr_date, uint32_t mod_date)
+{
+	struct attrlist attrList;
+	memset(&attrList, 0, sizeof(attrList));
+	attrList.bitmapcount = ATTR_BIT_MAP_COUNT;
+	attrList.commonattr  = ATTR_CMN_CRTIME | ATTR_CMN_MODTIME;
+
+	FileDatesAttrBuf cur;
+	if (getattrlist(path, &attrList, &cur, sizeof(cur), FSOPT_NOFOLLOW) < 0)
+		return;
+
+	// Attribute values are packed in bit order: creation before modification
+	struct timespec buf[2];
+	int n = 0;
+	attrList.commonattr = 0;
+	if (cr_date != 0 && TimeToMacTime(cur.crtime.tv_sec) != cr_date) {
+		time_t t = MacTimeToTime(cr_date);
+		if (t != -1) {
+			attrList.commonattr |= ATTR_CMN_CRTIME;
+			buf[n].tv_sec = t;
+			buf[n++].tv_nsec = 0;
+		}
+	}
+	if (mod_date != 0 && TimeToMacTime(cur.modtime.tv_sec) != mod_date) {
+		time_t t = MacTimeToTime(mod_date);
+		if (t != -1) {
+			attrList.commonattr |= ATTR_CMN_MODTIME;
+			buf[n].tv_sec = t;
+			buf[n++].tv_nsec = 0;
+		}
+	}
+	if (n && setattrlist(path, &attrList, buf, n * sizeof(buf[0]), FSOPT_NOFOLLOW) < 0) {
+		D(bug("setattrlist(dates) failed on %s\n", path));
+	}
+}
+
 void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 {
 	finfo_require_extent(finfo);
@@ -557,7 +613,7 @@ void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
  *  Resource fork emulation functions
  */
 
-uint32 get_rfork_size(const char *path)
+int64_t get_rfork_size(const char *path)
 {
 	// Open resource file
 	int fd = open_rsrc(path, O_RDONLY);
@@ -569,7 +625,7 @@ uint32 get_rfork_size(const char *path)
 	
 	// Close file and return size
 	close(fd);
-	return size < 0 ? 0 : size;
+	return size < 0 ? 0 : (int64_t)size;
 }
 
 int open_rfork(const char *path, int flag)
@@ -612,24 +668,40 @@ ssize_t extfs_write(int fd, void *buffer, size_t length)
 
 bool extfs_remove(const char *path)
 {
-	// Remove helpers first, don't complain if this fails
+	// Remove target first so failed removals (e.g. non-empty dirs or permission
+	// errors) never destroy FinderInfo/resource-fork metadata.
 	char helper_path[MAX_PATH_LENGTH];
+	if (remove(path) < 0) {
+		if (errno == EISDIR || errno == ENOTEMPTY) {
+			DIR *d = opendir(path);
+			if (d != NULL) {
+				struct dirent *de;
+				while ((de = readdir(d)) != NULL) {
+					if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0 &&
+					    strcmp(de->d_name, ".finf") != 0) {
+						closedir(d);
+						errno = ENOTEMPTY;
+						return false;
+					}
+				}
+				closedir(d);
+			}
+			helper_path[0] = 0;
+			strncpy(helper_path, path, MAX_PATH_LENGTH - 1);
+			helper_path[MAX_PATH_LENGTH - 1] = 0;
+			add_path_component(helper_path, ".finf");
+			rmdir(helper_path);
+			if (rmdir(path) < 0)
+				return false;
+		} else {
+			return false;
+		}
+	}
+
 	make_finf_path(path, helper_path, false);
 	remove(helper_path);
 	make_rsrc_path(path, helper_path);
 	remove(helper_path);
-
-	// Now remove file or directory (and helper directories in the directory)
-	if (remove(path) < 0) {
-		if (errno == EISDIR || errno == ENOTEMPTY) {
-			helper_path[0] = 0;
-			strncpy(helper_path, path, MAX_PATH_LENGTH-1);
-			add_path_component(helper_path, ".finf");
-			rmdir(helper_path);
-			return rmdir(path) == 0;
-		} else
-			return false;
-	}
 	return true;
 }
 
@@ -641,18 +713,18 @@ bool extfs_remove(const char *path)
 
 bool extfs_rename(const char *old_path, const char *new_path)
 {
-	// Rename helpers first, don't complain if this fails
+	// Rename file/directory first so failed renames never orphan/clobber helpers.
+	if (rename(old_path, new_path) < 0)
+		return false;
+
 	char old_helper_path[MAX_PATH_LENGTH], new_helper_path[MAX_PATH_LENGTH];
 	make_finf_path(old_path, old_helper_path, false);
-	make_finf_path(new_path, new_helper_path, false);
-	create_finf_dir(new_path);
-	rename(old_helper_path, new_helper_path);
-	make_rsrc_path(old_path, old_helper_path);
-	make_rsrc_path(new_path, new_helper_path);
-	rename(old_helper_path, new_helper_path);
-
-	// Now rename file
-	return rename(old_path, new_path) == 0;
+	if (access(old_helper_path, F_OK) == 0) {
+		make_finf_path(new_path, new_helper_path, false);
+		create_finf_dir(new_path);
+		rename(old_helper_path, new_helper_path);
+	}
+	return true;
 }
 
 

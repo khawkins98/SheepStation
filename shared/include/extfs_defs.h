@@ -258,8 +258,9 @@ enum {
 	ffsGetIconInfoMessage		= 7
 };
 
-// Error codes from FSM functions
+// Error codes from FSM and HFS functions
 enum {
+	badMovErr					= -122,
 	fsmFFSNotFoundErr			= -431,
 	fsmBusyFFSErr				= -432,
 	fsmBadFFSNameErr			= -433,
@@ -313,7 +314,15 @@ enum {
 	kNameLocked					= 0x1000,
 	kHasBundle					= 0x2000,
 	kIsInvisible				= 0x4000,
-	kIsAlias					= 0x8000
+	kIsAlias					= 0x8000,
+	kFolderValidFlagsMask		= (kIsOnDesk | kColor | kHasCustomIcon | kNameLocked | kHasBundle | kIsInvisible)
+};
+
+enum {	// FSSpec struct
+	fsSpecVRefNum = 0,
+	fsSpecParID = 2,
+	fsSpecName = 6,
+	SIZEOF_FSSpec = 70
 };
 
 enum {	// FInfo struct
@@ -394,7 +403,8 @@ enum {	// WDParam struct
 	SIZEOF_WDParam = 52
 };
 
-enum {	// HVolumeParam struct
+enum {	// HVolumeParam/XVolumeParam struct
+	ioXVersion = 24,
 	ioVolIndex = 28,
 	ioVCrDate = 30,
 	ioVLsMod = 34,
@@ -417,7 +427,11 @@ enum {	// HVolumeParam struct
 	ioVWrCnt = 78,
 	ioVFilCnt = 82,
 	ioVDirCnt = 86,
-	ioVFndrInfo = 90
+	ioVFndrInfo = 90,
+	ioVTotalBytes = 122,
+	ioVTotalBytesLo = 126,
+	ioVFreeBytes = 130,
+	ioVFreeBytesLo = 134
 };
 
 enum {	// CMovePBRec struct

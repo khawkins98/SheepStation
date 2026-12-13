@@ -25575,6 +25575,12 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 				pc() = lr() - 4;
 				break;
 			}
+			if (selector == kSoundComponentStopSourceSelect ||
+			    selector == kSoundComponentPauseSourceSelect) {
+				audio_stop_native_stream();
+			} else if (selector == kSoundComponentStartSourceSelect) {
+				audio_start_native_stream();
+			}
 			if (selector == kSoundComponentPlaySourceBufferSelect) {
 				const uint32 p = params + cp_params;
 				uint32 candidate = 0;
@@ -25678,6 +25684,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 					break;
 				}
 				if (plan.decision == AudioAwacsPlayDecision::WrapAndResumeNative) {
+					audio_start_native_stream();
 					// Resolve and validate wrappers/writability before mirroring
 					// any initial PCM so a dropped wrapper never leaves half-applied
 					// state or queues audio for a rejected PlaySourceBuffer call.
@@ -25736,6 +25743,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 					gpr(0) = lr();
 					break;
 				}
+				audio_start_native_stream();
 				const uint32 sound_data = candidate ? candidate + 4 : 0;
 				const bool accepted = audio_enqueue_native_buffer(sound_data);
 				if (audio_awacs_census_enabled()) {

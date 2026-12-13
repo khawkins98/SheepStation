@@ -43,6 +43,8 @@ struct MetalTriangleParams {
 	uint32_t mip_heights[ATI_RAGE128_TEXTURE_PAIR_MIPS];
 	float dsdx, dsdy, dtdx, dtdy, drdx, drdy, lod_bias;
 	uint32_t mip_base, texture_filter;
+	float f0, f1, f2;
+	uint32_t fog_color;
 };
 
 static id<MTLDevice> g_device = nil;
@@ -562,6 +564,8 @@ struct TriangleParams {
     uint mip_heights[11];
     float dsdx, dsdy, dtdx, dtdy, drdx, drdy, lod_bias;
     uint mip_base, texture_filter;
+    float f0, f1, f2;
+    uint fog_color;
 };
 
 static uint channel(uint color, uint shift) { return (color >> shift) & 255u; }
@@ -655,6 +659,23 @@ static bool depth_compare(uint function, ushort source, ushort stored)
     case 7u: return true;
     default: return false;
     }
+}
+
+/* Rage 128 per-vertex fog (TEX_CNTL bit 7 = 0x80, FOG_COLOR_C = 0x00RRGGBB).
+ * Scenario leads: Cronocide (3402b69947), RandoOnSteam, Alexei Svitkine (asvitkine),
+ * and Sierra Burkhart (sierra760, PocketShaver); clean-room implementation verified
+ * against Mac OS 9.2.2 QuickDraw 3D RAVE Apple Software Rasterizer pixel captures. */
+static uint apply_fog(uint color, uint fog_color, float fog_factor)
+{
+    const float f = clamp(fog_factor, 0.0f, 1.0f);
+    uint out = color & 0xff000000u;
+    for (uint shift = 0u; shift < 24u; shift += 8u) {
+        const float cv = float((color >> shift) & 0xffu);
+        const float fv = float((fog_color >> shift) & 0xffu);
+        const uint mixed = uint(clamp(fv + (cv - fv) * f, 0.0f, 255.0f) + 0.5f);
+        out |= mixed << shift;
+    }
+    return out;
 }
 
 kernel void rage128_untextured_triangle(
@@ -773,6 +794,12 @@ kernel void rage128_untextured_triangle(
             texture_color |= 0xff000000u;
         color = combine_texture(p.texture_combine, texture_color, color);
     }
+    if ((p.flags & 32u) != 0u) {
+        const float fog_factor = l0 * p.f0 + l1 * p.f1 + l2 * p.f2;
+        if (!isfinite(fog_factor))
+            return;
+        color = apply_fog(color, p.fog_color, fog_factor);
+    }
     const uint byte_offset = linear_pixel * p.pixel_bytes;
     if ((p.flags & 16u) != 0u) {
         uint destination = 0u;
@@ -886,7 +913,7 @@ struct MetalResourcePreflight {
 
 struct MetalRenderPreflight {
 	uint32_t vc_format, dwords_per_vertex, vertex_count;
-	bool full_texture_state;
+	bool full_texture_state, tex_enabled;
 	uint32_t pixel_bytes, dst_pitch_pixels;
 	size_t dst_byte_offset, destination_surface_size;
 	uint32_t sc_top_left, sc_bottom_right;
@@ -951,23 +978,52 @@ static bool preflight_vertices(const AtiPM4HostRenderRequest *request,
 			x[j] = word_float(words[0]);
 			y[j] = word_float(words[1]);
 			const float z = word_float(words[2]);
-			rhw[j] = word_float(words[3]);
+			float f_val = 1.0f;
 			float components[4];
 			const float *component_ptr = NULL;
 			uint32_t component_count = 0u;
 			if (vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST) {
+				rhw[j] = word_float(words[3]);
 				for (unsigned component = 0u; component < 4u; ++component)
 					components[component] = word_float(words[4u + component]);
 				u[j] = word_float(words[8]);
 				v[j] = word_float(words[9]);
 				component_ptr = components;
 				component_count = 4u;
+			} else if (vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG_ST) {
+				rhw[j] = word_float(words[3]);
+				for (unsigned component = 0u; component < 4u; ++component)
+					components[component] = word_float(words[4u + component]);
+				f_val = word_float(words[8]);
+				u[j] = word_float(words[9]);
+				v[j] = word_float(words[10]);
+				component_ptr = components;
+				component_count = 4u;
+			} else if (vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG) {
+				rhw[j] = 1.0f;
+				for (unsigned component = 0u; component < 4u; ++component)
+					components[component] = word_float(words[3u + component]);
+				f_val = word_float(words[7]);
+				u[j] = 0.0f;
+				v[j] = 0.0f;
+				component_ptr = components;
+				component_count = 4u;
+			} else if (vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA) {
+				rhw[j] = 1.0f;
+				for (unsigned component = 0u; component < 4u; ++component)
+					components[component] = word_float(words[3u + component]);
+				u[j] = 0.0f;
+				v[j] = 0.0f;
+				component_ptr = components;
+				component_count = 4u;
 			} else {
+				rhw[j] = word_float(words[3]);
 				u[j] = word_float(words[5]);
 				v[j] = word_float(words[6]);
 			}
 			if (AtiRage128Vertex3DRejectMask(x[j], y[j], z, rhw[j],
-			        u[j], v[j], component_ptr, component_count) != 0u)
+			        u[j], v[j], component_ptr, component_count) != 0u ||
+			    !AtiRage128FloatFinite(f_val))
 				return false;
 			if (full_texture_state &&
 			    (!(rhw[j] > 0.0f) || !(rhw[j] < 1048576.0f) ||
@@ -1020,33 +1076,15 @@ static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
 	preflight->misc_3d_state = request->context[ATI_RAGE128_CTX_MISC_3D_STATE];
 	preflight->z_test_enabled = (preflight->texture_cntl & 1u) != 0u;
 	preflight->z_write_enabled = (preflight->texture_cntl & 2u) != 0u;
+	const bool tex_enabled =
+	    (preflight->texture_cntl & ATI_RAGE128_TEX_CNTL_TEXTURE_EN) != 0u;
 	const uint32_t z_pitch_reg = request->context[ATI_RAGE128_CTX_Z_PITCH];
 	const uint32_t z_sten_cntl = request->context[ATI_RAGE128_CTX_Z_STEN_CNTL];
 	preflight->z_offset = request->context[ATI_RAGE128_CTX_Z_OFFSET];
 	preflight->z_pitch_pixels = (z_pitch_reg & 0xffffu) * 8u;
 	preflight->z_func = (z_sten_cntl >> 4u) & 7u;
-	const uint32_t min_filter = (request->prim_tex_cntl >> 1u) & 7u;
-	const uint32_t mag_filter = (request->prim_tex_cntl >> 4u) & 7u;
-	const uint32_t address_modes = request->prim_tex_cntl &
-	    ((3u << 8u) | (1u << 10u) | (3u << 11u) | (1u << 13u));
-	preflight->tex_format = (request->prim_tex_cntl >> 16u) & 0xfu;
-	preflight->texel_bytes =
-	    preflight->tex_format == 3u || preflight->tex_format == 4u ? 2u :
-	    preflight->tex_format == 6u ? 4u : 0u;
-	preflight->texture_trilinear = min_filter == 5u && mag_filter == 5u;
-	const bool texture_nearest = min_filter == 0u && mag_filter == 0u;
-	AtiRage128LargestMipSelection largest_mip = {};
-	if (request->tex_offsets == NULL ||
-	    (!texture_nearest && !preflight->texture_trilinear) ||
-	    address_modes != 0u || preflight->texel_bytes == 0u ||
-	    (request->prim_tex_cntl & (1u << 14u)) != 0u ||
-	    (request->prim_tex_combine != 0x0418d040u &&
-	     request->prim_tex_combine != 0x0418d043u) ||
-	    !AtiRage128BlendStateSupported(preflight->texture_cntl,
+	if (!AtiRage128BlendStateSupported(preflight->texture_cntl,
 	        preflight->misc_3d_state) ||
-	    !AtiRage128SelectLargestMip(request->tex_size_pitch,
-	        request->tex_offset_valid, &largest_mip) ||
-	    (request->tex_offsets[largest_mip.index] >> 30u) == 1u ||
 	    (!preflight->z_test_enabled && !preflight->z_write_enabled) ||
 	    (z_pitch_reg & 0x00010000u) == 0u ||
 	    (z_sten_cntl & 0x00000006u) != 0u ||
@@ -1054,51 +1092,75 @@ static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
 	    preflight->z_pitch_pixels < request->framebuffer_width)
 		return false;
 
-	preflight->texture_width = largest_mip.width;
-	preflight->texture_height = largest_mip.height;
-	const uint32_t pitch_exp = request->tex_size_pitch & 0x0fu;
-	const uint32_t largest_exp = (request->tex_size_pitch >> 4u) & 0x0fu;
-	const uint32_t height_exp = (request->tex_size_pitch >> 8u) & 0x0fu;
-	const uint32_t min_exp = (request->tex_size_pitch >> 12u) & 0x0fu;
-	preflight->mip_base = largest_exp - min_exp;
 	uint64_t texture_min = UINT64_MAX, texture_max = 0u;
-	const uint32_t last_level = preflight->texture_trilinear
-	    ? preflight->mip_base : 0u;
-	for (uint32_t level = 0u; level <= last_level; ++level) {
-		const uint32_t index = preflight->mip_base - level;
-		if ((request->tex_offset_valid & (1u << index)) == 0u ||
-		    (request->tex_offsets[index] >> 30u) == 1u)
+	if (tex_enabled) {
+		const uint32_t min_filter = (request->prim_tex_cntl >> 1u) & 7u;
+		const uint32_t mag_filter = (request->prim_tex_cntl >> 4u) & 7u;
+		const uint32_t address_modes = request->prim_tex_cntl &
+		    ((3u << 8u) | (1u << 10u) | (3u << 11u) | (1u << 13u));
+		preflight->tex_format = (request->prim_tex_cntl >> 16u) & 0xfu;
+		preflight->texel_bytes =
+		    preflight->tex_format == 3u || preflight->tex_format == 4u ? 2u :
+		    preflight->tex_format == 6u ? 4u : 0u;
+		preflight->texture_trilinear = min_filter == 5u && mag_filter == 5u;
+		const bool texture_nearest = min_filter == 0u && mag_filter == 0u;
+		AtiRage128LargestMipSelection largest_mip = {};
+		if (request->tex_offsets == NULL ||
+		    (!texture_nearest && !preflight->texture_trilinear) ||
+		    address_modes != 0u || preflight->texel_bytes == 0u ||
+		    (request->prim_tex_cntl & (1u << 14u)) != 0u ||
+		    (request->prim_tex_combine != 0x0418d040u &&
+		     request->prim_tex_combine != 0x0418d043u) ||
+		    !AtiRage128SelectLargestMip(request->tex_size_pitch,
+		        request->tex_offset_valid, &largest_mip) ||
+		    (request->tex_offsets[largest_mip.index] >> 30u) == 1u)
 			return false;
-		const uint32_t width = 1u << (pitch_exp > level
-		    ? pitch_exp - level : 0u);
-		const uint32_t height = 1u << (height_exp > level
-		    ? height_exp - level : 0u);
-		preflight->mip_offsets[index] =
-		    (uint32_t)(preflight->raw_texture_size / preflight->texel_bytes);
-		preflight->mip_widths[index] = width;
-		preflight->mip_heights[index] = height;
-		preflight->raw_texture_size +=
-		    (size_t)width * height * preflight->texel_bytes;
-		const uint32_t encoded_offset = request->tex_offsets[index];
-		const uint32_t mode = encoded_offset >> 30u;
-		const uint64_t base = encoded_offset & 0x03ffffffu;
-		const uint32_t row_bytes = width * preflight->texel_bytes;
-		for (uint32_t y = 0u; y < height; ++y) {
-			for (uint32_t x_bytes = 0u; x_bytes < row_bytes;) {
-				const uint32_t chunk = mode == 0u ? row_bytes :
-				    std::min(64u - (x_bytes % 64u), row_bytes - x_bytes);
-				const uint64_t relative = mode == 0u
-				    ? (uint64_t)y * row_bytes + x_bytes
-				    : AtiRage128TiledByteOffset(row_bytes, x_bytes, y);
-				if (UINT64_MAX - base < relative)
-					return false;
-				const uint64_t address = base + relative;
-				if (address > request->vram_size ||
-				    chunk > request->vram_size - address)
-					return false;
-				if (address < texture_min) texture_min = address;
-				if (address + chunk > texture_max) texture_max = address + chunk;
-				x_bytes += chunk;
+
+		preflight->texture_width = largest_mip.width;
+		preflight->texture_height = largest_mip.height;
+		const uint32_t pitch_exp = request->tex_size_pitch & 0x0fu;
+		const uint32_t largest_exp = (request->tex_size_pitch >> 4u) & 0x0fu;
+		const uint32_t height_exp = (request->tex_size_pitch >> 8u) & 0x0fu;
+		const uint32_t min_exp = (request->tex_size_pitch >> 12u) & 0x0fu;
+		preflight->mip_base = largest_exp - min_exp;
+		const uint32_t last_level = preflight->texture_trilinear
+		    ? preflight->mip_base : 0u;
+		for (uint32_t level = 0u; level <= last_level; ++level) {
+			const uint32_t index = preflight->mip_base - level;
+			if ((request->tex_offset_valid & (1u << index)) == 0u ||
+			    (request->tex_offsets[index] >> 30u) == 1u)
+				return false;
+			const uint32_t width = 1u << (pitch_exp > level
+			    ? pitch_exp - level : 0u);
+			const uint32_t height = 1u << (height_exp > level
+			    ? height_exp - level : 0u);
+			preflight->mip_offsets[index] =
+			    (uint32_t)(preflight->raw_texture_size / preflight->texel_bytes);
+			preflight->mip_widths[index] = width;
+			preflight->mip_heights[index] = height;
+			preflight->raw_texture_size +=
+			    (size_t)width * height * preflight->texel_bytes;
+			const uint32_t encoded_offset = request->tex_offsets[index];
+			const uint32_t mode = encoded_offset >> 30u;
+			const uint64_t base = encoded_offset & 0x03ffffffu;
+			const uint32_t row_bytes = width * preflight->texel_bytes;
+			for (uint32_t y = 0u; y < height; ++y) {
+				for (uint32_t x_bytes = 0u; x_bytes < row_bytes;) {
+					const uint32_t chunk = mode == 0u ? row_bytes :
+					    std::min(64u - (x_bytes % 64u), row_bytes - x_bytes);
+					const uint64_t relative = mode == 0u
+					    ? (uint64_t)y * row_bytes + x_bytes
+					    : AtiRage128TiledByteOffset(row_bytes, x_bytes, y);
+					if (UINT64_MAX - base < relative)
+						return false;
+					const uint64_t address = base + relative;
+					if (address > request->vram_size ||
+					    chunk > request->vram_size - address)
+						return false;
+					if (address < texture_min) texture_min = address;
+					if (address + chunk > texture_max) texture_max = address + chunk;
+					x_bytes += chunk;
+				}
 			}
 		}
 	}
@@ -1130,9 +1192,10 @@ static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
 	/* Separate staging gives atomic fallback, but aliased guest surfaces require
 	 * ordered read-after-write visibility. Reject that unmeasured family before
 	 * scratch changes rather than silently changing triangle ordering. */
-	return !overlaps(texture_min, texture_max, color_begin, color_end) &&
-	       !overlaps(depth_min, depth_max, color_begin, color_end) &&
-	       !overlaps(texture_min, texture_max, depth_min, depth_max);
+	return (!tex_enabled ||
+	        (!overlaps(texture_min, texture_max, color_begin, color_end) &&
+	         !overlaps(texture_min, texture_max, depth_min, depth_max))) &&
+	       !overlaps(depth_min, depth_max, color_begin, color_end);
 }
 
 static AtiPM4HostFallbackReason preflight_render(
@@ -1179,16 +1242,19 @@ static AtiPM4HostFallbackReason preflight_render(
 	preflight->vc_format = request->format & 0xffu;
 	preflight->dwords_per_vertex =
 	    preflight->vc_format == ATI_RAGE128_681_VC_FORMAT_ALPHA_ST ? 7u :
-	    preflight->vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST ? 10u : 0u;
+	    preflight->vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST ? 10u :
+	    AtiRage128VCFormatDwords(preflight->vc_format);
 	if (preflight->dwords_per_vertex == 0u)
 		return ATI_PM4_HOST_FALLBACK_FORMAT;
 	if (request->vertex_word_count < preflight->dwords_per_vertex * 3u ||
 	    request->vertex_word_count % preflight->dwords_per_vertex != 0u)
 		return ATI_PM4_HOST_FALLBACK_VERTEX_SHAPE;
 	const uint32_t state_mask = AtiPM4HostUnsupportedStateMask(request);
-	preflight->full_texture_state = state_mask ==
-	    (ATI_PM4_HOST_STATE_DEPTH | ATI_PM4_HOST_STATE_TEXTURE |
-	     ATI_PM4_HOST_STATE_BLEND | ATI_PM4_HOST_STATE_PERSPECTIVE);
+	const bool has_depth = (state_mask & ATI_PM4_HOST_STATE_DEPTH) != 0u;
+	const bool has_texture = (state_mask & ATI_PM4_HOST_STATE_TEXTURE) != 0u;
+	const bool has_perspective = (state_mask & ATI_PM4_HOST_STATE_PERSPECTIVE) != 0u;
+	preflight->tex_enabled = has_texture;
+	preflight->full_texture_state = has_depth && has_perspective;
 	if (state_mask != 0u && !preflight->full_texture_state)
 		return ATI_PM4_HOST_FALLBACK_STATE;
 
@@ -1694,10 +1760,12 @@ static AtiPM4HostRenderOutcome render_requests(
 			    ATI_PM4_HOST_FALLBACK_STATE);
 		const bool request_mixed_format =
 		    request->format == ATI_RAGE128_681_VC_FORMAT_ALPHA_ST ||
-		    request->format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST;
+		    request->format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST ||
+		    AtiRage128VCFormatDwords(request->format) != 0u;
 		const bool candidate_mixed_format =
 		    candidate->format == ATI_RAGE128_681_VC_FORMAT_ALPHA_ST ||
-		    candidate->format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST;
+		    candidate->format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST ||
+		    AtiRage128VCFormatDwords(candidate->format) != 0u;
 		/* Both exact layouts are independently preflighted and differ only in
 		 * their owned vertex encoding. Keep all shared raster state identical,
 		 * but decode each draw's stride so a clear need not split this run. */
@@ -1792,7 +1860,7 @@ static AtiPM4HostRenderOutcome render_requests(
 		    candidate->prim_tex_combine != request->prim_tex_combine ||
 		    candidate->tex_size_pitch != request->tex_size_pitch ||
 		    candidate->tex_offset_valid != request->tex_offset_valid ||
-		    (preflight.full_texture_state &&
+		    (preflight.tex_enabled &&
 		     (candidate->tex_offsets == NULL || request->tex_offsets == NULL ||
 		      memcmp(candidate->tex_offsets, request->tex_offsets,
 		          ATI_PM4_HOST_TEXTURE_MIPS * sizeof(uint32_t)) != 0))) {
@@ -1990,13 +2058,17 @@ static AtiPM4HostRenderOutcome render_requests(
 	}
 	if (commands != NULL) {
 		/* A mixed run may switch between independently admitted primary
-		 * textures. Own every descriptor before allocation; the exact selected
-		 * guest bytes are decoded into distinct retained buffers below, before
-		 * any command is encoded. */
+		 * textures or untextured draws. Own every textured descriptor before
+		 * allocation; the exact selected guest bytes are decoded into distinct
+		 * retained buffers below, before any command is encoded. */
 		for (size_t draw = 0u; draw < request_count; ++draw) {
+			if (!mixed_preflights[draw].tex_enabled)
+				continue;
 			const AtiPM4HostRenderRequest *draw_request = requests[draw];
 			++g_mixed_texture_descriptors;
 			for (size_t earlier = 0u; earlier < draw; ++earlier) {
+				if (!mixed_preflights[earlier].tex_enabled)
+					continue;
 				const AtiPM4HostRenderRequest *prior = requests[earlier];
 				if (draw_request->prim_tex_cntl == prior->prim_tex_cntl &&
 				    draw_request->prim_tex_combine == prior->prim_tex_combine &&
@@ -2083,17 +2155,26 @@ static AtiPM4HostRenderOutcome render_requests(
 		} else if (!append_only && depth != nil) {
 			memset([depth contents], 0, depth_bytes);
 		}
-		id<MTLBuffer> texture = commands != NULL ? nil : full_texture_state
+		id<MTLBuffer> dummy_texture = (!preflight.tex_enabled || commands != NULL)
+		    ? acquire_staging_buffer(g_dummy_texture_buffer,
+		          g_dummy_texture_capacity, sizeof(uint32_t))
+		    : nil;
+		if (dummy_texture != nil)
+			memset([dummy_texture contents], 0, sizeof(uint32_t));
+		id<MTLBuffer> texture = commands != NULL ? nil : preflight.tex_enabled
 		    ? acquire_texture_buffer(request, resource_preflight, texture_key)
-		    : acquire_staging_buffer(g_dummy_texture_buffer,
-		          g_dummy_texture_capacity, sizeof(uint32_t));
-		if (!full_texture_state && texture != nil)
-			memset([texture contents], 0, sizeof(uint32_t));
+		    : dummy_texture;
 		if (depth == nil || (commands == NULL && texture == nil))
 			return fallback(reason, ATI_PM4_HOST_FALLBACK_RESOURCE);
 		if (commands != NULL) {
 			size_t pool_slot = mixed_pool_slots_used;
 			for (size_t draw = 0u; draw < request_count; ++draw) {
+				if (!mixed_preflights[draw].tex_enabled) {
+					if (dummy_texture == nil)
+						return fallback(reason, ATI_PM4_HOST_FALLBACK_RESOURCE);
+					mixed_texture_buffers[draw] = dummy_texture;
+					continue;
+				}
 				if (mixed_texture_owner[draw] != draw) {
 					mixed_texture_buffers[draw] =
 					    mixed_texture_buffers[mixed_texture_owner[draw]];
@@ -2143,7 +2224,7 @@ static AtiPM4HostRenderOutcome render_requests(
 			    ? mixed_texture_buffers[draw_index++] : texture;
 			const uint32_t draw_vc_format = draw_request->format & 0xffu;
 			const uint32_t draw_dwords_per_vertex =
-			    draw_vc_format == ATI_RAGE128_681_VC_FORMAT_ALPHA_ST ? 7u : 10u;
+			    AtiRage128VCFormatDwords(draw_vc_format);
 			const uint32_t draw_vertex_count =
 			    draw_request->vertex_word_count / draw_dwords_per_vertex;
 			id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
@@ -2155,7 +2236,7 @@ static AtiPM4HostRenderOutcome render_requests(
 			[encoder setBuffer:draw_texture offset:0 atIndex:3];
 			for (uint32_t i = 0u; i + 2u < draw_vertex_count; i += 3u) {
 				MetalTriangleParams params = {};
-				float x[3], y[3], z[3], rhw[3], u[3], v[3];
+				float x[3], y[3], z[3], rhw[3], u[3], v[3], f[3];
 				uint32_t color[3];
 				for (uint32_t j = 0u; j < 3u; ++j) {
 					const uint32_t *words = draw_request->vertex_words +
@@ -2163,10 +2244,11 @@ static AtiPM4HostRenderOutcome render_requests(
 					x[j] = word_float(words[0]);
 					y[j] = word_float(words[1]);
 					z[j] = word_float(words[2]);
-					rhw[j] = word_float(words[3]);
+					f[j] = 1.0f;
 					float components[4];
 					if (draw_vc_format ==
 					    ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST) {
+						rhw[j] = word_float(words[3]);
 						for (unsigned component = 0u; component < 4u; ++component)
 							components[component] = word_float(words[4u + component]);
 						u[j] = word_float(words[8]);
@@ -2177,7 +2259,49 @@ static AtiPM4HostRenderOutcome render_requests(
 						const uint8_t a = color_component(components[3]);
 						color[j] = ((uint32_t)a << 24u) | ((uint32_t)r << 16u) |
 						           ((uint32_t)g << 8u) | b;
+					} else if (draw_vc_format ==
+					    ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG_ST) {
+						rhw[j] = word_float(words[3]);
+						for (unsigned component = 0u; component < 4u; ++component)
+							components[component] = word_float(words[4u + component]);
+						f[j] = word_float(words[8]);
+						u[j] = word_float(words[9]);
+						v[j] = word_float(words[10]);
+						const uint8_t b = color_component(components[0]);
+						const uint8_t g = color_component(components[1]);
+						const uint8_t r = color_component(components[2]);
+						const uint8_t a = color_component(components[3]);
+						color[j] = ((uint32_t)a << 24u) | ((uint32_t)r << 16u) |
+						           ((uint32_t)g << 8u) | b;
+					} else if (draw_vc_format ==
+					    ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG) {
+						rhw[j] = 1.0f;
+						for (unsigned component = 0u; component < 4u; ++component)
+							components[component] = word_float(words[3u + component]);
+						f[j] = word_float(words[7]);
+						u[j] = 0.0f;
+						v[j] = 0.0f;
+						const uint8_t b = color_component(components[0]);
+						const uint8_t g = color_component(components[1]);
+						const uint8_t r = color_component(components[2]);
+						const uint8_t a = color_component(components[3]);
+						color[j] = ((uint32_t)a << 24u) | ((uint32_t)r << 16u) |
+						           ((uint32_t)g << 8u) | b;
+					} else if (draw_vc_format ==
+					    ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA) {
+						rhw[j] = 1.0f;
+						for (unsigned component = 0u; component < 4u; ++component)
+							components[component] = word_float(words[3u + component]);
+						u[j] = 0.0f;
+						v[j] = 0.0f;
+						const uint8_t b = color_component(components[0]);
+						const uint8_t g = color_component(components[1]);
+						const uint8_t r = color_component(components[2]);
+						const uint8_t a = color_component(components[3]);
+						color[j] = ((uint32_t)a << 24u) | ((uint32_t)r << 16u) |
+						           ((uint32_t)g << 8u) | b;
 					} else {
+						rhw[j] = word_float(words[3]);
 						color[j] = words[4];
 						u[j] = word_float(words[5]);
 						v[j] = word_float(words[6]);
@@ -2230,10 +2354,19 @@ static AtiPM4HostRenderOutcome render_requests(
 				params.texture_combine = draw_request->prim_tex_combine;
 				params.scale_3d_cntl = draw_request->scale_3d_cntl;
 				params.z_func = z_func;
-				params.flags = full_texture_state
-				    ? 1u | 2u | (draw_resource.z_test_enabled ? 4u : 0u) |
-				          (draw_resource.z_write_enabled ? 8u : 0u) | 16u
-				    : 0u;
+				const bool draw_tex_enabled =
+				    (params.texture_cntl & ATI_RAGE128_TEX_CNTL_TEXTURE_EN) != 0u;
+				const bool draw_alpha_enabled =
+				    (params.texture_cntl & 0x00000200u) != 0u;
+				const bool draw_fog_enabled =
+				    (params.texture_cntl & ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u;
+				params.flags =
+				    (draw_tex_enabled ? 1u : 0u) |
+				    (full_texture_state ? 2u : 0u) |
+				    (full_texture_state && draw_resource.z_test_enabled ? 4u : 0u) |
+				    (full_texture_state && draw_resource.z_write_enabled ? 8u : 0u) |
+				    (draw_alpha_enabled ? 16u : 0u) |
+				    (draw_fog_enabled ? 32u : 0u);
 				params.pixel_bytes = pixel_bytes;
 				memcpy(params.mip_offsets, draw_resource.mip_offsets,
 				    sizeof(params.mip_offsets));
@@ -2250,6 +2383,9 @@ static AtiPM4HostRenderOutcome render_requests(
 				params.lod_bias = (float)(int8_t)(params.texture_cntl >> 24u) / 16.0f;
 				params.mip_base = draw_resource.mip_base;
 				params.texture_filter = draw_resource.texture_trilinear ? 5u : 0u;
+				params.f0 = f[0]; params.f1 = f[1]; params.f2 = f[2];
+				params.fog_color =
+				    draw_request->context[ATI_RAGE128_CTX_FOG_COLOR];
 				[encoder setBytes:&params length:sizeof(params) atIndex:1];
 				const MTLSize threads = MTLSizeMake(8u, 8u, 1u);
 				const MTLSize groups = MTLSizeMake(
