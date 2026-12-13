@@ -54,6 +54,28 @@ done
 test -c /run/uc-frames || { echo "NO FRAME PORT"; exit 1; }
 chmod 600 /run/uc-frames
 chown gallery /run/uc-frames
+if [ -x /tmp/volume ]; then
+    # Port 2 belongs only to the privilege-dropping FUSE helper. The
+    # gallery user can access /mac only after the Classic Share action.
+    test -f /tmp/profile
+    adduser -D -s /bin/sh volumeapp
+    test "$(id -u volumeapp)" != "$(id -u gallery)"
+    for i in 1 2 3 4 5; do
+        for port in /sys/class/virtio-ports/vport*p2; do
+            if [ -f "$port/name" ] && [ "$(cat "$port/name")" = uc.D ] && [ -c "/dev/${port##*/}" ]; then
+                ln -s "/dev/${port##*/}" /run/uc-D
+                break 2
+            fi
+        done
+        sleep 1
+    done
+    test -c /run/uc-D || { echo "NO FRAME PORT"; exit 1; }
+    chown root /run/uc-D
+    chmod 600 /run/uc-D
+    modprobe fuse || test -c /dev/fuse
+    mkdir -m 000 /mac
+    /tmp/volume "$(id -u volumeapp)" "$(id -g volumeapp)" </dev/null >/dev/null 2>&1 &
+fi
 stty raw -echo
 printf '\nUC SHARED READY\n'
 su -s /bin/sh gallery -c '
@@ -61,6 +83,9 @@ su -s /bin/sh gallery -c '
     if [ -f /tmp/profile ]; then
         mkdir -p "$HOME/.config/gtk-3.0"
         cp /tmp/platinum.css "$HOME/.config/gtk-3.0/gtk.css"
+        if [ -x /tmp/volume ]; then
+            echo "file:///mac Mac OS 9" > "$HOME/.config/gtk-3.0/bookmarks"
+        fi
     fi
     export XDG_RUNTIME_DIR=/run/unclassic
     export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1

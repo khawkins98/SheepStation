@@ -13,12 +13,14 @@ import subprocess as sp
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import zlib
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import shared
+import volumes
 from shared import run, wayland_bridge
 from mousepad.profiles import PROFILES, executable
 
@@ -117,14 +119,12 @@ def prepare(args, work):
     app = getattr(args, "app", None)
     if app is not None:
         executable(app)  # Reject unapproved callers of the Python entry point.
+    volume = getattr(args, "volume_build", None)
+    if volume is not None and not app:
+        raise ValueError("volume sharing requires an approved library app")
     helper = "library-helper" if app else "helper"
     template = "build/Library.bin" if app else "build/Mousepad.bin"
-    pins = {
-        name: digest
-        for digest, name in (
-            line.split() for line in (args.build / "pins").read_text().splitlines()
-        )
-    }
+    pins = shared.build_pins(args.build)
     for name in (helper, template):
         if shared.digest(args.build / name) != pins.get(name):
             raise ValueError("unapproved build input: " + name)
@@ -137,6 +137,17 @@ def prepare(args, work):
     disk = layer_disk(app, prepared) if prepared else repo
     (assets / "repo.tar").symlink_to(disk)
     extra = [shared.PLATINUM] if app else []
+    if volume is not None:
+        from icons.terminal import volume_shortcut
+
+        # A separate, host-approved build supplies both halves of sharing.
+        # Nothing in the application package can opt a trial into D.
+        pins = shared.build_pins(volume)
+        if shared.digest(volume / "volume") != pins.get("volume"):
+            raise ValueError("unapproved volume helper")
+        template_name = "build/VolumeShare.bin"
+        share = volume_shortcut(work, volume / template_name, pins.get(template_name))
+        extra.append(("volume", volume / "volume"))
     if prepared:
         extra.append(("restore.sh", HERE.parent / "prepared/restore.sh"))
         print("Verified read-only AbiWord installation", flush=True)
@@ -149,7 +160,7 @@ def prepare(args, work):
             with path.open("rb") as src:
                 entry = tarfile.TarInfo(name)
                 entry.size = os.fstat(src.fileno()).st_size
-                entry.mode = 0o755 if name == "helper" else 0o644
+                entry.mode = 0o755 if name in ("helper", "volume") else 0o644
                 tar.addfile(entry, src)
         if app:
             data = app.encode("ascii")
@@ -158,8 +169,10 @@ def prepare(args, work):
             entry.mode = 0o444
             tar.addfile(entry, io.BytesIO(data))
     if app:
-        item = shortcut(work, args.build / template, repo, args.repo[1], app)
-        return run.media(work, [item], args.system, folder=True)
+        items = [shortcut(work, args.build / template, repo, args.repo[1], app)]
+        if volume is not None:
+            items.append(share)
+        return run.media(work, items, args.system, folder=True)
     return run.media(work, args.build / template, args.system)
 
 
@@ -196,21 +209,23 @@ def serve(work, args, cancel):
         listener = stack.enter_context(socket.socket(socket.AF_UNIX))
         listener.bind(str(work / "W"))
         listener.listen(1)
-        port, end = socket.socketpair()
-        stack.enter_context(port)
-        stack.enter_context(end)
-        command += [
-            "-device",
-            "virtio-serial-device,id=ucport",
-            "-chardev",
-            f"socket,id=frames,fd={end.fileno()}",
-            "-device",
-            "virtserialport,bus=ucport.0,nr=1,chardev=frames,name=uc.frames",
-        ]
+        sharing = getattr(args, "volume_build", None) is not None
+        command += ["-device", "virtio-serial-device,id=ucport"]
+        ports, ends = {}, []
+        for index, name in enumerate(("frames", "D") if sharing else ("frames",), 1):
+            port, end = socket.socketpair()
+            ports[name] = stack.enter_context(port)
+            ends.append(stack.enter_context(end))
+            command += [
+                "-chardev",
+                f"socket,id={name},fd={end.fileno()}",
+                "-device",
+                f"virtserialport,bus=ucport.0,nr={index},chardev={name},name=uc.{name}",
+            ]
         linux = stack.enter_context(
             sp.Popen(
                 command,
-                pass_fds=(end.fileno(),),
+                pass_fds=tuple(end.fileno() for end in ends),
                 stdin=sp.PIPE,
                 stdout=sp.PIPE,
                 bufsize=0,
@@ -218,7 +233,8 @@ def serve(work, args, cancel):
             )
         )
         stack.callback(run.stop_linux, linux)
-        end.close()
+        for end in ends:
+            end.close()
         print("COMPANION", linux.pid, flush=True)
         if getattr(args, "prepared", None):
             shared.bootstrap(linux, cancel, prepared=True)
@@ -230,12 +246,25 @@ def serve(work, args, cancel):
             return cancel.signum or companion.poll() is not None
 
         try:
-            hello = shared.line_from(port, 30, stopped)
+            hello = shared.line_from(ports["frames"], 30, stopped)
+            views = Views(identity(hello, getattr(args, "app", None)))
+            if sharing:
+                # The root bootstrap enforces separate users. Check the
+                # dedicated service before offering either socket to the Mac.
+                greeting = shared.line_from(ports["D"], 10, stopped)
+                service = re.fullmatch(
+                    rb"HELLO D [1-9][0-9]{0,4} ([1-9][0-9]{0,9}) [a-f0-9-]{36}",
+                    greeting,
+                )
+                if not service or int(service[1]) == views.pid:
+                    raise ValueError("unexpected volume service")
+                volume = stack.enter_context(socket.socket(socket.AF_UNIX))
+                volume.bind(str(work / "D"))
+                volume.listen(1)
         except InterruptedError:
             if cancel.signum:
                 return 128 + cancel.signum
             raise RuntimeError("application startup failed") from None
-        views = Views(identity(hello, getattr(args, "app", None)))
         print("MAPPED", hello.decode(), flush=True)
         cmd = [
             run.TOOLS / "sheep",
@@ -262,6 +291,12 @@ def serve(work, args, cancel):
             return 128 + cancel.signum
         mac = sp.Popen(cmd, start_new_session=True)
         stack.callback(run.drain_mac, mac)
+        if sharing:
+            stop = threading.Event()
+            worker = threading.Thread(
+                target=volumes.relay, args=(volume, ports["D"], stop)
+            )
+            worker.start()
         try:
             while not stopped() and mac.poll() is None:
                 if select.select([listener], [], [], 0.2)[0]:
@@ -273,7 +308,7 @@ def serve(work, args, cancel):
                         shared.relay(
                             mac,
                             companion,
-                            port,
+                            ports["frames"],
                             peer,
                             cancel,
                             False,
@@ -289,6 +324,12 @@ def serve(work, args, cancel):
             print("Application disconnected", type(exc).__name__, flush=True)
         finally:
             listener.close()
+            # D must retire with the isolated VM, even if Finder stays open
+            # after an editor crash or the user never opened Volume Sharing.
+            if sharing:
+                stop.set()
+                worker.join()
+                volume.close()
             run.stop_linux(linux)
         # Preserve native Mac work if the Linux helper exits or disconnects.
         while mac.poll() is None and not cancel.signum:

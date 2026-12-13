@@ -89,6 +89,7 @@ class Mousepad(unittest.TestCase):
                     bytes([len(label)]) + label.encode(),
                 )
                 with tarfile.open(root / "assets/helper.tar") as tar:
+                    self.assertNotIn("volume", tar.getnames())
                     self.assertEqual(tar.extractfile("profile").read(), app.encode())
                     self.assertEqual(tar.extractfile("helper").read(), b"fixture")
                     self.assertEqual(
@@ -109,6 +110,45 @@ class Mousepad(unittest.TestCase):
                             tar.extractfile("platinum.css").read(),
                             (launch.HERE.parent / "platinum.css").read_bytes(),
                         )
+                volume = root / "volume-build"
+                (volume / "build").mkdir(parents=True)
+                helper = volume / "volume"
+                client = volume / "build/VolumeShare.bin"
+                helper.write_bytes(b"service")
+                client.write_bytes(template(b"UcVs"))
+                (volume / "pins").write_text(
+                    "\n".join(
+                        launch.shared.digest(volume / n) + "  " + n
+                        for n in ("volume", "build/VolumeShare.bin")
+                    )
+                )
+                args.volume_build = volume
+                trial = root / "sharing"
+                trial.mkdir()
+                if app == "abiword":
+                    with patch("prepared.cache.SIZE", layer.stat().st_size):
+                        launch.prepare(args, trial)
+                else:
+                    launch.prepare(args, trial)
+                args.prepared = None
+                media.assert_called_with(
+                    trial,
+                    [trial / item.name, trial / "Volume Sharing.bin"],
+                    args.system,
+                    folder=True,
+                )
+                with tarfile.open(trial / "assets/helper.tar") as tar:
+                    self.assertEqual("restore.sh" in tar.getnames(), app == "abiword")
+                    self.assertEqual(tar.extractfile("volume").read(), b"service")
+                    self.assertEqual(tar.getmember("volume").mode, 0o755)
+                for component in (helper, client):
+                    bad = root / ("bad-" + component.name)
+                    bad.mkdir()
+                    original = component.read_bytes()
+                    component.write_bytes(original + b"changed")
+                    with self.assertRaises(ValueError):
+                        launch.prepare(args, bad)
+                    component.write_bytes(original)
                 wrong = repo(archive, "other", members)
                 with self.assertRaises(ValueError):
                     launch.shortcut(
@@ -326,11 +366,15 @@ class Mousepad(unittest.TestCase):
             )
             with tarfile.open(root / "assets/helper.tar") as tar:
                 self.assertEqual(tar.getnames(), ["helper", "start.sh", "sway.conf"])
+            args.volume_build = root
+            with self.assertRaisesRegex(ValueError, "requires an approved library app"):
+                launch.prepare(args, root)
+            del args.volume_build
             (root / "repo").write_bytes(b"wrong")
             with self.assertRaises(ValueError):
                 launch.prepare(args, root)
 
-    def _startup(self, hello):
+    def _startup(self, hello, volume=None):
         # Exercise the real identity read, view record parser, socket
         # listener, relay and teardown without launching either machine.
         with ExitStack() as stack:
@@ -362,12 +406,43 @@ class Mousepad(unittest.TestCase):
                 actions.append("finder")
                 mac.stopped = True
 
+            def check_share(*args, **kwargs):
+                # Before the native client presses Share the only bytes on
+                # the volume port have been the HELLO in the other direction.
+                disk.setblocking(False)
+                with self.assertRaises(BlockingIOError):
+                    disk.recv(1)
+                disk.settimeout(2)
+                sharing.sendall(b"+")
+                self.assertEqual(disk.recv(1), b"+")
+                disk.sendall(b"test")
+                self.assertEqual(sharing.recv(4, socket.MSG_WAITALL), b"test")
+                actions.append("shared")
+
             def spawn(command, **options):
+                nonlocal disk, sharing
                 if "pass_fds" in options:
+                    self.assertEqual(
+                        len(options["pass_fds"]), 1 if volume is None else 2
+                    )
+                    if volume is not None:
+                        self.assertIn(
+                            "virtserialport,bus=ucport.0,nr=2,chardev=D,name=uc.D",
+                            command,
+                        )
+                        disk = stack.enter_context(
+                            socket.socket(fileno=os.dup(options["pass_fds"][1]))
+                        )
+                        disk.sendall(volume + b"\n")
                     fd = options["pass_fds"][0]
                     guest = stack.enter_context(socket.socket(fileno=os.dup(fd)))
                     guest.sendall(hello + b"\nUT 1 4 7 1 0\nUR 1 YmFk\n")
                     return nullcontext(linux)
+                self.assertEqual((work / "D").exists(), volume is not None)
+                if volume is not None:
+                    sharing = stack.enter_context(socket.socket(socket.AF_UNIX))
+                    sharing.settimeout(2)
+                    sharing.connect(str(work / "D"))
                 actions.append("start")
                 client = stack.enter_context(socket.socket(socket.AF_UNIX))
                 client.connect(str(work / "W"))
@@ -378,8 +453,25 @@ class Mousepad(unittest.TestCase):
             stack.enter_context(patch.object(launch.sp, "Popen", spawn))
             stack.enter_context(patch.object(launch.time, "sleep", after_fault))
             args = SimpleNamespace(boot=work, live=work, timeout=10, vnc=True)
+            disk = sharing = None
+            if volume is not None:
+                args.app = "mousepad"
+                args.volume_build = work
+                stack.enter_context(patch.object(launch.shared, "relay", check_share))
             launch.serve(work, args, SimpleNamespace(signum=0))
+            if volume is not None:
+                self.assertEqual(disk.recv(1), b"-")
+                self.assertEqual(disk.recv(1), b"")
             return actions
+
+    def test_volume_is_a_separate_one_shot_port(self):
+        hello = b"LIBRARY 4 /usr/bin/mousepad"
+        service = b"HELLO D 1001 8 47fa29e8-38a1-40a2-be88-968868d22d60"
+        for bad in (service.replace(b"D", b"T"), service.replace(b" 8 ", b" 4 "), b"+"):
+            with self.assertRaisesRegex(ValueError, "unexpected volume service"):
+                self._startup(hello, bad)
+        actions = self._startup(hello, service)
+        self.assertEqual(actions[:5], ["start", "shared", "linux", "finder", "mac"])
 
     def test_wrong_identity_refused_before_mac_start(self):
         with self.assertRaisesRegex(ValueError, "unexpected application"):
