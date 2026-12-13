@@ -1,0 +1,54 @@
+.pitch,.dispatch {
+  display:grid;
+  grid-template-columns:1.15fr 1fr;
+  gap:clamp(36px,6vw,80px);
+}
+.pitch {align-items:center;padding:64px 0;border-bottom:1px solid #bbb}
+.pitch h1 {font:normal clamp(48px,6vw,82px)/.98 Georgia,serif;letter-spacing:-.05em;margin:20px 0}
+.pitch figure {margin:0;padding:5% 2% 0}
+.pitch figcaption {margin-top:14%;font:italic 14px Georgia,serif;text-align:center}
+.dispatch {font-size:17px;line-height:1.65}
+.dispatch .kicker,.pitch .kicker {color:var(--site-accent)}
+.dispatch blockquote {margin:24px 0;padding:2px 24px;background:#faf6eb;font:17px/1.5 Courier,monospace}
+.dispatch details {margin-top:30px;border-block:1px solid #bbb;padding:15px 0}
+.dispatch summary {cursor:pointer;color:var(--site-accent)}
+.dispatch small {display:block;font-weight:bold}
+#prototype {border-top:3px solid var(--site-accent);margin-top:-1px}
+
+/* The catalog illustration scales with the width of the column. */
+.board {
+  position:relative;
+  aspect-ratio:1.92;
+  transform:rotate(-7deg);
+  border-radius:5px;
+  background:repeating-linear-gradient(45deg,transparent 0 7px,#ffffff20 7px 9px),#16645c;
+  box-shadow:inset 0 0 0 4px #154e48,0 4px #103d3b,0 18px 22px #19212633;
+}
+.board::before,.board::after,.board i,.board span,.board img {position:absolute}
+.board::before {
+  content:"";
+  left:-2%;top:-4%;width:4%;height:114%;
+  background:linear-gradient(90deg,#89999d,#fff,#89999d);
+}
+.board::after {
+  content:"";
+  left:15%;bottom:-10%;width:68%;height:10%;
+  background:repeating-linear-gradient(90deg,#efc971 0 2%,#174739 2% 2.6%);
+  border-radius:0 0 4px 4px;
+}
+.board span {top:8%;left:10%;color:white;font:bold clamp(12px,1.3vw,18px) monospace;letter-spacing:.08em}
+.board img {
+  width:33%;height:auto;left:11%;bottom:11%;padding:4%;background:#242730;
+  box-shadow:0 0 0 3px #aaa,0 0 0 6px #323636;
+  image-rendering:pixelated;
+}
+.board i {
+  right:8%;width:39%;height:15%;top:16%;background:#22262b;
+  border-block:3px dotted #b6beba;box-shadow:2px 4px #133c39;
+}
+.board i+i {top:43%}
+.board i+i+i {top:70%}
+@media(max-width:800px) {
+  .pitch,.dispatch {grid-template-columns:1fr;gap:26px;padding:32px 0}
+  .pitch figure {width:min(94%,440px);margin:auto}
+}
