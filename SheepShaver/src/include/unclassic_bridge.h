@@ -20,6 +20,15 @@ class UnclassicBridge {
 #ifdef __APPLE__
     int fd = -1;
     bool retired = false;
+    // Sharing can outlive Terminal. Closing either must leave the other
+    // service alone, and no new client may inherit an unfinished transfer.
+    int volumeFD = -1;
+    bool volumeUsed = false;
+
+    void closeVolume() {
+        if (volumeFD >= 0) close(volumeFD);
+        volumeFD = -1;
+    }
 
     // One byte stream per pilot. The host provisions either Notes (N)
     // or a disposable, unprivileged terminal (T), never both. A different
@@ -45,7 +54,13 @@ class UnclassicBridge {
         addr.sun_family = AF_UNIX;
         addr.sun_len = sizeof addr;
         strcpy(addr.sun_path, path);
-        if (paired) strcat(addr.sun_path, requested == 'T' ? "/T" : requested == 'S' ? "/S" : "/N");
+        if (paired) {
+            if (requested != 'T' && requested != 'S' && requested != 'N' && requested != 'D')
+                return -1;
+            const size_t n = strlen(path);
+            addr.sun_path[n] = '/';
+            addr.sun_path[n+1] = requested;
+        }
         int fd = socket(AF_UNIX, SOCK_STREAM, 0);
         int one = 1;
         if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
@@ -122,7 +137,8 @@ public:
         // for an endpoint the previous Mac boot never opened.
 #ifdef __APPLE__
         closeStore();
-        if (storeUsed || sessions.used() || (channel != '1' && (fd >= 0 || retired))) pair_sealed = true;
+        closeVolume();
+        if (volumeUsed || storeUsed || sessions.used() || (channel != '1' && (fd >= 0 || retired))) pair_sealed = true;
 #endif
         sessions.reset();
 #ifdef __APPLE__
@@ -150,21 +166,38 @@ public:
         constexpr size_t n = sizeof prefix - 1;
         const bool notes = len >= n && !memcmp(msg, "[UNCLASSICN]", n);
         const bool shell = len >= n && !memcmp(msg, "[UNCLASSICT]", n);
-        if (!notes && !shell && (len < n || memcmp(msg, prefix, n))) return false;
+        const bool volume = len >= n && !memcmp(msg, "[UNCLASSICD]", n);
+        if (!volume && !notes && !shell && (len < n || memcmp(msg, prefix, n))) return false;
         // Never send malformed requests or terminal data to WarningAlert.
         memset(d, 0, 4 * sizeof *d);
 #ifdef __APPLE__
         const char requested = notes ? 'N' : shell ? 'T' : '1';
-        if (notes || shell) {
+        if (notes || shell || volume) {
             if (pair_sealed || !getenv("NS_UNCLASSIC_PAIR") || getenv("NS_UNCLASSIC_SOCKET")) return true;
         } else if (getenv("NS_UNCLASSIC_PAIR")) return true;
+        if (volume) {
+            if (len == n + 1 && msg[n] == 'T' && !volumeUsed) {
+                volumeFD = openStream('D');
+                if (volumeFD >= 0) {
+                    volumeUsed = true;
+                    d[0] = 0x55430000u;
+                }
+                return true;
+            }
+            if (volumeFD < 0) return true;
+            if (len == n + 1 && msg[n] == 'X') {
+                closeVolume();
+                d[0] = 0x55430000u;
+                return true;
+            }
+        }
         // A terminal must never inherit an invisible partial command
         // after Quit, a crash or a second launch.
-        if (!notes && len == n + 1 && msg[n] == 'T') {
+        if (!volume && !notes && len == n + 1 && msg[n] == 'T') {
             if (fd < 0 && attach(requested)) d[0] = 0x55430000u;
             return true;
         }
-        if (!notes && len == n + 1 && msg[n] == 'X') {
+        if (!volume && !notes && len == n + 1 && msg[n] == 'X') {
             if (channel == requested) retireStream();
             return true;
         }
@@ -172,15 +205,17 @@ public:
         // Never reopen a lost shell or auto-start it on arbitrary bytes.
         if (shell && fd < 0) return true;
         const bool read_op = len == n + 1 && msg[n] == 'R';
-        const bool write_op = len > n + 1 && len <= n + 129 && msg[n] == 'W';
-        if ((!read_op && !write_op) || !attach(requested)) return true;
+        const bool write_op = len > n + 1 && len <= n + (volume ? 32 : 129) && msg[n] == 'W';
+        if ((!read_op && !write_op) || (!volume && !attach(requested))) return true;
         uint8_t bytes[12];
-        ssize_t count = read_op ? recv(fd, bytes, sizeof bytes, 0)
-                                : send(fd, msg + n + 1, len - n - 1, 0);
+        int stream = volume ? volumeFD : fd;
+        ssize_t count = read_op ? recv(stream, bytes, sizeof bytes, 0)
+                                : send(stream, msg + n + 1, len - n - 1, 0);
         if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
             count = 0;
         else if (count <= 0) {
-            retireStream();
+            if (volume) closeVolume();
+            else retireStream();
             return true;
         }
         if (read_op)

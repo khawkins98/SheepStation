@@ -151,6 +151,7 @@ int main() {
     assert(!query(onlyStore, "[UNCLASSICS]W?"));
     assert(onlyStore.dispatch(launch, sizeof launch, regs) && !regs[0]);
     int terminal = listener('T');
+    int volume = listener('D');
     for (bool reset : {true, false}) {
         UnclassicBridge term;
         auto raw = [&](const char *packet) {
@@ -161,6 +162,17 @@ int main() {
         assert(raw("[UNCLASSICT]T") == 0x55430000);
         int conn = accept(terminal, nullptr, nullptr);
         assert(conn >= 0);
+        assert(!raw("[UNCLASSICD]W+") && !raw("[UNCLASSICD]R"));
+        assert(raw("[UNCLASSICD]T") == 0x55430000);
+        int disk = accept(volume, nullptr, nullptr);
+        assert(disk >= 0 && !raw("[UNCLASSICD]T"));
+        assert(!raw("[UNCLASSICD]W12345678901234567890123456789012"));
+        assert(raw("[UNCLASSICD]W+") == 0x55430001);
+        assert(recv(disk, buf, 1, 0) == 1 && buf[0] == '+');
+        assert(send(disk, "S", 1, 0) == 1);
+        assert(raw("[UNCLASSICT]R") == 0x55430000);
+        assert(raw("[UNCLASSICD]R") == 0x55430001 && regs[1] == 0x53000000);
+        if (!reset) assert(raw("[UNCLASSICD]X") == 0x55430000);
         assert(raw("[UNCLASSICS]W0") == 0x55430001);
         int request = accept(store, nullptr, nullptr);
         assert(request >= 0 && recv(request, buf, 1, 0) == 1 && buf[0] == '0');
@@ -175,10 +187,14 @@ int main() {
         else assert(!raw("[UNCLASSICT]X"));
         assert(!recv(conn, buf, 1, 0));
         close(conn);
+        assert(!recv(disk, buf, 1, 0));
+        close(disk);
+        assert(!raw("[UNCLASSICD]T") && !raw("[UNCLASSICD]R"));
         assert(!raw("[UNCLASSICT]T") && !raw("[UNCLASSICT]R"));
         if (reset) assert(term.dispatch(launch, sizeof launch, regs) && !regs[0]);
     }
     close(store);
+    close(volume);
     close(terminal);
     close(note);
     assert(call('C','W',c,third,key));
@@ -186,7 +202,7 @@ int main() {
     b.reset();
     assert(!call('W','T') && !call('C','T'));
     close(cp); close(wp); close(fresh); close(web); close(calc);
-    for (char slot : "WCNTS") if (slot) {
+    for (char slot : "WCNTSD") if (slot) {
         char file[128];
         snprintf(file, sizeof file, "%s/%c", path, slot);
         assert(!unlink(file));
