@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
-<title>Get started — SheepStation</title>
+<title>Get started · SheepStation</title>
 <meta name="description" content="Step-by-step setup guide for installing Mac OS 9.2.2 in SheepStation on Apple silicon, from gathering your installer ISO to launching Guest Tools.">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="setup-booklet.css">
@@ -18,8 +18,8 @@
 <nav aria-label="Main navigation">
 <a href="product.html">Features</a>
 <a href="setup.html" aria-current="page">Get started</a>
-<a href="architecture.html">How it works</a>
 <a href="compare.html">Compare</a>
+<a href="architecture.html">How it works</a>
 <a href="download.html">Download</a>
 </nav>
 </header>
@@ -70,29 +70,27 @@
 <img src="assets/library-current.webp" alt="The SheepStation Library on macOS" width="560" height="440" loading="lazy">
 <figcaption>
 <h3>Your modern Mac</h3>
-<p>An Apple silicon Mac running macOS Tahoe 26.2 or later for packaged builds (building from source may work on earlier releases).</p>
-<a href="https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.1">Download v1.0.0-rc.1 from GitHub Releases ↗</a>
-<p>Free and open source (GPL-2.0-or-later)—or <a href="https://github.com/khawkins98/sheepstation#build">build from source today ↗</a>.</p>
+<p>Apple silicon Mac (macOS Tahoe 26.2+ for packaged builds) and SheepStation <code>v1.0.0-rc.2</code>.</p>
+<a href="download.html#download-access">Download or build from source →</a>
 </figcaption>
 </figure>
  <figure>
-<img src="assets/editorial-cd-stack.webp" alt="A stack of CD jewel cases" width="1229" height="1280" loading="lazy">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-cd-stack.webp" alt="A stack of CD jewel cases" width="960" height="960" loading="lazy">
 <figcaption>
 <h3>Your Mac OS installer</h3>
-<p>A legally obtained universal Mac OS 9.2.2 installer ISO (avoid the 2013 “MacOS9Lives” edition). The matching ROM is inside—no separate ROM file needed. <a href="download.html#installer">Finding the installer →</a></p>
+<p>A legally obtained universal Mac OS 9.2.2 installer ISO (extracted from any archive). No separate ROM file needed. <a href="download.html#installer">Supported discs &amp; where to look →</a></p>
 </figcaption>
 </figure>
  <figure>
-<img src="assets/editorial-floppies.webp" alt="A small collection of floppy disks" width="1536" height="1024" loading="lazy">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-floppies.webp" alt="A small collection of floppy disks" width="960" height="640" loading="lazy">
 <figcaption>
 <h3>A little room to grow</h3>
-<p>Space for your system disk and apps. Fresh disks range from 2 to 32 GB (4 GB by default).</p>
+<p>2 to 32 GB of free space for your system disk and classic apps (4 GB by default).</p>
 </figcaption>
 </figure>
  </div>
  <aside class="booklet-footnote">
-<strong>First launch.</strong> The release candidate isn’t notarized by Apple yet. If macOS warns on first launch, click <strong>Done</strong>, then open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>. <a href="download.html">Read the pre-release notes →</a>
-<br>Mac OS and Apple ROMs are never included. Packaged builds are self-contained and need no Homebrew, source checkout, or Python.</aside>
+<strong>First launch:</strong> pre-release bundles are ad-hoc signed; see <a href="download.html#first-launch">opening the app for the first time →</a>. Packaged builds are self-contained (no Homebrew or Python needed), and Mac OS / Apple ROMs are never included.</aside>
 </section>
 <section class="booklet-spread" id="create-your-mac">
  <header>
@@ -176,16 +174,16 @@
  <div class="booklet-explore-notes">
 <article>
 <h3>Open the toolbox.</h3>
-<p>Insert <strong>Guest Tools</strong> from <strong>Mac Settings → CD/DVD</strong> and run <strong>Setup Guest Tools</strong> to sync your time zone, check networking, or <a href="product.html#secure-web">enable HTTPS in classic browsers</a>.</p>
+<p>Insert <strong>Guest Tools</strong> from <strong>Mac Settings → CD/DVD</strong> and run <strong>Setup Guest Tools</strong> to sync your time zone, <a href="product.html#secure-web">enable HTTPS &amp; simplified web pages</a>, install the <strong>SheepStation PDF Printer</strong>, add <strong>Finder → Special → Hibernate</strong>, or install the in-guest <strong>SheepStation Settings</strong> control panel.</p>
 </article>
 <article>
 <h3>Bring something along.</h3>
-<p>Move Classic apps with a Work Disk so resource forks stay intact, or browse the Software Library for freeware and demos.</p>
+<p>Move Classic apps with a Work Disk (or drop a single classic file straight onto the window) so resource forks stay intact, opt into a Shared Folder in Mac Settings, or browse the Software Library for freeware and demos.</p>
 <a href="product.html#files">Moving files →</a>
 </article>
 <article>
 <h3>Make yourself at home.</h3>
-<p>Keep multiple Macs in your Library—each running Mac gets its own native window in Command-Tab.</p>
+<p>Keep multiple Macs in your Library, suspend and resume sessions in ~2 seconds, and on MacBooks enjoy live PowerBook battery telemetry right in the Control Strip.</p>
 <a href="product.html">Explore all features →</a>
 </article>
 </div>
@@ -200,12 +198,12 @@
 <p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple Inc. or the original SheepShaver authors and maintainers. “SheepStation” and its logo are trademarks of Ken Hawkins; Mac OS and Macintosh are trademarks of Apple Inc. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
 <span class="footer-links">
 <a href="product.html">Features</a>
-<a href="setup.html">Get started</a>
-<a href="architecture.html">How it works</a>
+<a href="setup.html" aria-current="page">Get started</a>
 <a href="compare.html">Compare</a>
-<a href="story.html">Project story</a>
+<a href="architecture.html">How it works</a>
 <a href="download.html">Download</a>
-<a href="credits.html">Sources &amp; credits</a>
+<a href="story.html">Story &amp; credits</a>
+<a href="sitemap.html">Site map</a>
 <a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
 </span>
 </footer>

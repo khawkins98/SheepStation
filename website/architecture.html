@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
-<title>How it works — SheepStation</title>
-<meta name="description" content="Inside SheepStation’s architecture: PowerPC-to-ARM64 JIT, NEON-accelerated AltiVec, mutation-tested instruction audits, Coherent Memory, SheepSSL, and the SDL3 Console.">
+<title>How it works · SheepStation</title>
+<meta name="description" content="Inside SheepStation’s architecture: PowerPC-to-ARM64 JIT, NEON-accelerated AltiVec, G4 little-endian mode, PowerBook via-pmu, APFS copy-on-write snapshots, SheepSSL page simplification, PDF printing, and the SDL3 Console.">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body data-page="architecture">
@@ -17,8 +17,8 @@
 <nav aria-label="Main navigation">
 <a href="product.html">Features</a>
 <a href="setup.html">Get started</a>
-<a href="architecture.html" aria-current="page">How it works</a>
 <a href="compare.html">Compare</a>
+<a href="architecture.html" aria-current="page">How it works</a>
 <a href="download.html">Download</a>
 </nav>
 </header>
@@ -30,7 +30,7 @@
 <p class="lede">A hard fork of SheepShaver with a PowerPC-to-ARM64 JIT, a New World boot path, and a sharp focus on Mac OS 9.2.2.</p>
 </div>
 <figure>
-<img src="assets/processor-g4-sheep.webp" width="1254" height="1254" alt="Purple G4-style processor concept with a gold rocket-sheep mark" fetchpriority="high">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-g4-sheep.webp" width="960" height="960" alt="Purple G4-style processor concept with a gold rocket-sheep mark" fetchpriority="high">
 <figcaption>A familiar idea, with a new engine underneath.</figcaption>
 </figure>
 </section>
@@ -38,52 +38,53 @@
 <p class="kicker">The architectural choice</p>
 <h2>Keep the thin design. Move the engine forward.</h2>
 <p>SheepShaver was built to cooperate closely with its host. SheepStation keeps that model: guest memory, threads, minimal ROM hooks, and host services work together while the JIT translates PowerPC instructions to ARM64.</p>
-<p>Retiring BasiliskII and the legacy Routed memory model (~6,700 lines removed) let this hard fork focus on authentic New World <code>v02.28</code> Trampoline/NanoKernel boot and Coherent Memory—a deliberate tradeoff compared to a full-machine emulator like QEMU.</p>
+<p>Retiring BasiliskII and the legacy Routed memory model (~6,700 lines removed) let this hard fork focus on authentic New World <code>v02.28</code> Trampoline/NanoKernel boot and Coherent Memory, a deliberate tradeoff compared to a full-machine emulator like QEMU.</p>
 </section>
 <section class="section architecture-notes">
 <article>
 <span class="story-number">01</span>
 <h2>Translate the instructions.</h2>
-<p>Mac OS and its applications still run as guest PowerPC software. SheepStation’s just-in-time compiler translates their instructions to ARM64 on the fly, pairing ARM NEON translations for hot AltiVec operations with interpreter fallbacks for the rest.</p>
-<p id="virtual-pc"><strong>A PC inside the Mac.</strong> Microsoft Virtual PC 6.1 switches the G4 into little-endian mode to emulate an x86 PC. In development builds, SheepStation automatically hands that code to the PowerPC interpreter. For each instruction, the interpreter reads the other 32-bit word in the same eight-byte block, just as a G4 does. <a href="product.html#virtual-pc">See the FreeDOS boot test →</a></p>
+<p>Mac OS and its applications still run as guest PowerPC software. SheepStation’s just-in-time compiler translates their instructions to ARM64 on the fly, pairing ARM NEON translations for hot AltiVec operations with interpreter fallbacks for the rest. Core <code>carry-chain</code>, <code>rc1</code>, <code>alu</code>, <code>fp-add</code>, <code>fp-fma</code>, and <code>shift</code> lowering paths reach <code>1.00 a64/op</code> while keeping idle Finder host CPU at 4.0–5.1% (-76% wakeups).</p>
+<p id="virtual-pc"><strong>A PC inside the Mac (G4 little-endian mode).</strong> Microsoft Virtual PC 6.1 switches the G4 into little-endian mode to emulate an x86 PC. On the default G4 model, SheepStation automatically hands little-endian code to the PowerPC interpreter (reading the opposite 32-bit word in each eight-byte block just as a G4 does) while preserving NanoKernel identity across foreign-supervisor and <code>SDR1</code> switches with no environment flags. <a href="product.html#virtual-pc">See the FreeDOS boot test →</a></p>
 </article>
 <article id="accuracy">
 <span class="story-number">02</span>
 <h2>Check the arithmetic.</h2>
 <p>A translated instruction only counts if it produces the answer a G4 would. The instruction set is audited family by family against the PowerPC manuals, with deliberately wrong answers planted in every suite to prove the harness catches bugs.</p>
 <ul class="requirements">
-<li><strong>AltiVec.</strong> All 172 implemented vector forms are mapped: 115 compile directly to ARM NEON (including hot saturating, pack, and multiply-sum forms with sticky <code>VSCR[SAT]</code> preservation), 2 run natively with a pinned fallback, 52 use the interpreter, and 3 are no-op hints. An 8-slot intra-block vector register allocator keeps hot AltiVec registers in ARM64 <code>V24–V31</code>. The instruction audit ran 24,602 comparisons across 10,980 test programs and fixed 21 vector bugs, 16 of them when a destination register was also a source.</li>
+<li><strong>AltiVec.</strong> All 172 implemented vector forms are mapped: over 115 compile directly to ARM NEON (including hot saturating, pack, multiply-sum, and 128-bit shift forms with sticky <code>VSCR[SAT]</code> preservation), with interpreter fallback for the rest and 3 no-op hints. A unified 24-register <code>V8–V31</code> FP/VR register allocator keeps hot floating-point and AltiVec values resident in ARM64 vector registers. The instruction audit ran 24,602 comparisons across 10,980 test programs and fixed 21 vector bugs, 16 of them when a destination register was also a source.</li>
 <li><strong>Scalar floating point.</strong> 82 forms audited across 71,657 comparisons, with 24 defects fixed (for example, <code>fctiw</code> rounding 2.5 to 2 ties-to-even as specified); 21 common non-record arithmetic and fused multiply-add forms lower directly to ARM64 floating-point instructions with a cold slow-path trampoline for NaN/subnormal edge cases. QEMU serves as a cross-check rather than an oracle; on one tiny-result <code>frsp</code> case SheepStation follows the PowerPC manual over QEMU’s 750 model.</li>
 <li><strong>Integer.</strong> 1,000 of 1,000 randomized integer, condition-register, and XER programs match an independent Unicorn reference.</li>
-<li><strong>Jump cache.</strong> Cuts host instructions to reach the 9.2.2 desktop by ~28% compared to running SheepStation with the jump cache off (three runs per arm, single setup—an internal comparison, not a cross-emulator benchmark).</li>
+<li><strong>Jump cache.</strong> Cuts host instructions to reach the 9.2.2 desktop by ~28% compared to running SheepStation with the jump cache off (three runs per arm, single setup; an internal comparison, not a cross-emulator benchmark).</li>
 <li><strong>Coherent Memory.</strong> With ROM <code>v02.28</code>, the emulator and Mac OS share one view of every page. Retiring the older Routed memory model and its relaunch workaround for Restart removed ~6,700 lines of engine code. Coherent Memory also enables guest-controlled Virtual Memory at 128, 256, and 512 MB (~11% more host instructions when VM is active). Modernizing the CPU core into thin contracts is ongoing.</li>
 </ul>
-<p>These tests cover bounded input sets—not a guarantee that every app behaves—and exception delivery is still being refined. Read the <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/ARCHITECTURE.md">architecture overview ↗</a> and <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/TESTING.md">test suite guide ↗</a> in the repository.</p>
+<p>These tests cover bounded input sets (not a guarantee that every app behaves), and exception delivery is still being refined. Read the <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/ARCHITECTURE.md">architecture overview ↗</a> and <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/TESTING.md">test suite guide ↗</a> in the repository.</p>
 </article>
 <article>
 <span class="story-number">03</span>
 <h2>Give Mac OS the machine it needs.</h2>
-<p>New World Mac OS expects more than a CPU. SheepStation provides a bounded PowerMac3,1/Core99 machine layer for authentic ROM startup, Trampoline/NanoKernel boot stages, interrupts, timers, ATI Rage 128 Pro graphics, and KeyLargo ATA/ATAPI storage with Multiword DMA, without attempting cycle-accurate motherboard emulation. <a href="compare.html#performance">See how performance compares to QEMU &amp; UTM →</a></p>
+<p>New World Mac OS expects more than a CPU. SheepStation provides a bounded PowerMac3,1/Core99 machine layer (plus a <code>PowerBook3,2</code> <code>via-pmu</code> laptop profile on MacBooks) for authentic ROM startup, Trampoline/NanoKernel boot stages, interrupts, timers, ATI Rage 128 Pro graphics, KeyLargo ATA/ATAPI storage with Multiword DMA, and live host battery/sleep telemetry, without attempting cycle-accurate motherboard emulation. <a href="compare.html#performance">See how performance compares to QEMU &amp; UTM →</a></p>
 </article>
 <article id="host">
 <span class="story-number">04</span>
 <h2>Let the new Mac lend a hand.</h2>
 <p>Where macOS already does a job well, a thin layer hands it off instead of rebuilding a whole Power Mac in software.</p>
 <ul class="requirements">
-<li><strong>Networking.</strong> Mac OS sees an Ethernet card while your Mac carries the traffic—or use the experimental SheepStation paravirtual driver to skip the emulated card altogether.</li>
+<li><strong>Networking &amp; PDF printing.</strong> Mac OS sees an Ethernet card while your Mac carries the traffic, or you can use the experimental SheepStation paravirtual driver to skip the emulated card altogether. Stock <strong>LaserWriter 8</strong> prints over Internet (NAT) to an in-process print route converted on demand by a SHA-256-verified Ghostscript 10.08.0 binary (no Homebrew required), saving PDFs straight into a host folder and optionally opening them in Preview.</li>
+<li><strong>Whole-machine snapshots &amp; host sleep.</strong> Immutable snapshots, <strong>Suspend &amp; Close</strong>, and in-guest <strong>Finder → Special → Hibernate</strong> pair live RAM and device state with APFS copy-on-write (<code>clonefile</code>) disk clones and hardware-accelerated SHA-256 verification. In our Hibernate test, the engine restored state in 1.49 seconds and the Finder was ready in 2.1 seconds. Host-side Mac Sleep &amp; Wake pauses execution, timers, audio, and video refresh (dropping idle host CPU from ~15% to ~1.5%) while keeping RAM intact.</li>
 <li><strong>Sound.</strong> Guest audio plays straight through macOS, startup chime included.</li>
 <li><strong>Persistent PRAM.</strong> Your Mac stores PRAM across restarts using Mac OS 9.2.2’s own ROM.</li>
 <li><strong>Software unpacking.</strong> Library downloads are unpacked before Mac OS ever sees them.</li>
-<li><strong>Modern extras.</strong> Shared Folders, two-way text clipboard, and Follow Window Size resolution tracking—clearly labeled as host conveniences no Power Mac shipped with.</li>
+<li><strong>Modern extras.</strong> Opt-in Shared Folders (nothing shared until you pick a folder; uses a free-unit single-owner driver with classic fallback), two-way text clipboard, Follow Window Size resolution tracking, and the zero-extension in-guest <strong>SheepStation Settings</strong> control panel: clearly labeled as host conveniences no Power Mac shipped with.</li>
 </ul>
-<p id="sheepssl"><strong>SheepSSL.</strong> The classic browser connects over legacy SSL 3.0 locally to SheepStation’s statically linked GnuTLS bridge (keeping the emulator engine GPL-2.0-or-later compatible with zero OpenSSL); SheepStation opens a separate modern TLS connection upstream via macOS <code>Network.framework</code> and validates the server’s certificate against macOS system trust. If validation fails, SheepStation returns an error page. Because the browser’s padlock reflects its local hop to SheepStation, read any error page directly. <a href="product.html#secure-web">Set up HTTPS with Guest Tools →</a></p>
+<p id="sheepssl"><strong>SheepSSL &amp; page simplification.</strong> The classic browser connects over legacy SSL 3.0 locally to SheepStation’s statically linked GnuTLS bridge (keeping the emulator engine GPL-2.0-or-later compatible with zero OpenSSL); SheepStation opens a separate modern TLS connection upstream via macOS <code>Network.framework</code> and validates the server’s certificate against macOS system trust. If validation fails, SheepStation returns an error page. Because the browser’s padlock reflects its local hop to SheepStation, read any error page directly. On by default alongside HTTPS, SheepSSL’s HTML simplifier rewrites modern pages into period-friendly HTML 4 (stripping scripts, simplifying layout CSS, converting WebP/AVIF images to JPEG or PNG up to 800 px wide, and fixing text encoding) with a “Simplified by SheepStation · View original” bar at the top of each page. <a href="product.html#secure-web">Set up HTTPS with Guest Tools →</a></p>
 </article>
 <article>
 <span class="story-number">05</span>
 <h2>Put a Mac around the engine.</h2>
-<p>The SheepStation Tauri app wraps the engine in a single macOS experience: guided setup, the Library, media, settings, and backups.</p>
+<p>The SheepStation Tauri app wraps the engine in a single macOS experience: guided setup, the Library, whole-machine snapshots, media, PDF printing, settings, and backups. It even links straight back to host <strong>Mac Settings</strong> from the in-guest <strong>SheepStation Settings</strong> control panel.</p>
 <img class="arch-sdl-logo" src="assets/sdl-logo.png" width="457" height="266" alt="Simple DirectMedia Layer (SDL) logo" loading="lazy">
-<p id="native-console"><strong>Native SDL3 Console.</strong> Each running Mac opens in an isolated SDL3/Metal helper window (<code>SheepStation Machine.app</code>) with a compact native toolbar and menus—removing the legacy browser frontend, <code>libvncserver</code>, and OpenSSL from the emulator engine. Command-Tab switches directly to running Macs while the Library manages your collection, and SDL3 lays a shared display foundation for future ports.</p>
+<p id="native-console"><strong>Native SDL3 Console.</strong> Each running Mac opens in an isolated SDL3/Metal helper window (<code>SheepStation Machine.app</code>) with a compact native toolbar and menus, removing the legacy browser frontend, <code>libvncserver</code>, and OpenSSL from the emulator engine. Command-Tab switches directly to running Macs while the Library manages your collection, and SDL3 lays a shared display foundation for future ports.</p>
 <a href="product.html">Explore the app’s features →</a>
 </article>
 </section>
@@ -104,11 +105,11 @@
 <span class="footer-links">
 <a href="product.html">Features</a>
 <a href="setup.html">Get started</a>
-<a href="architecture.html">How it works</a>
 <a href="compare.html">Compare</a>
-<a href="story.html">Project story</a>
+<a href="architecture.html" aria-current="page">How it works</a>
 <a href="download.html">Download</a>
-<a href="credits.html">Sources &amp; credits</a>
+<a href="story.html">Story &amp; credits</a>
+<a href="sitemap.html">Site map</a>
 <a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
 </span>
 </footer>

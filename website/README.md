@@ -1,9 +1,10 @@
 # SheepStation website
 
 The selected site is ordinary HTML and CSS, with no package manager or framework. Text and
-navigation are available without JavaScript. `site.js` adds the landing-page gallery and download
-page scroll sequence; `cd-case.js` owns the interactive CD geometry. Relative URLs work at either a
-GitHub Pages project path or a custom-domain root.
+navigation are available without JavaScript. `site.js` adds the landing-page setup gallery,
+declarative `[data-deck]` slideshows and `<dialog>` lightbox, and download-page scroll sequence;
+`cd-case.js` owns the interactive CD geometry. Relative URLs work at either a GitHub Pages project
+path or a custom-domain root.
 
 From the repository root:
 
@@ -14,12 +15,17 @@ python3 -m http.server 8000 --directory website
 
 Open `http://localhost:8000/`. Edit the HTML directly for copy and navigation. `styles.css` owns
 shared page styles, `landing.css` the magazine-style landing page and closing moon illustration,
-`setup-booklet.css` the illustrated setup guide, and `brand.css` the brand lookbook. Keep shared
-navigation and footer links consistent across the pages.
+`magazine.css` the Features 9-feature spread and live gallery (`product.html`), `setup-booklet.css`
+the illustrated setup guide, and `brand.css` the brand lookbook. Keep shared navigation and footer
+links consistent across the pages.
 
-All pages describe the public `v1.0.0-rc.1` release candidate and current `main` builds.
+All pages describe the `v1.0.0-rc.2` release candidate and current `main` builds.
 Hero pages wrap live native SDL3 Console captures inside a reusable CSS `.macbook-frame` so
 screenshots can be refreshed without regenerating mockup artwork.
+
+**Copy style (standing rule):** Do not use em dashes (`—`, `&mdash;`, `&#8212;`) in website HTML
+pages or UI copy. Use colons, semicolons, periods, commas, or parentheses instead (and `·` or `:`
+in page titles). `website/tools/check_site.py` enforces this rule in CI.
 
 ## Artwork
 
@@ -57,15 +63,15 @@ Pages, change repository visibility, or publish automatically.
 
 After merge and configuration, run the **Website** workflow on `main` with **Deploy site**
 selected. The workflow uses GitHub's [custom Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
-artifact/deployment model. Download buttons point to the `v1.0.0-rc.1` release page
-(`https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.1`), with build-from-source
-pointers to the public README. Update them when a newer release replaces rc.1. The live hero captures show the native SDL3 Console from a development build.
+artifact/deployment model. Download buttons point to the `v1.0.0-rc.2` release page
+(`https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2`), with build-from-source
+pointers to the public README. Verify the tag exists on GitHub Releases before deploying, and update
+the links when a newer release replaces rc.2. The live hero captures show the native SDL3 Console from a development build.
 
-Still to do for the 1.0 release (the `v1.0.0-rc.1` download links are done):
+Still to do for the 1.0 release (the `v1.0.0-rc.2` download links are prepared):
 
 - Refresh the Finder and About This Computer captures from the packaged native SDL3 Console.
   Record the source and dimensions in ARTWORK.md.
 - Add showcase captures / animated GIF of Panic's Audion (MP3 encoding & playback) and Photoshop
   7.0.1, plus matched cross-emulator benchmark comparisons (classic SheepShaver vs. SheepStation
   vs. QEMU) once measured and published in `docs/BENCHMARKS.md`.
-- Link Ken's upcoming follow-up blog post on `story.html` and root `README.md` once published.

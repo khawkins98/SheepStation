@@ -4,9 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
-<title>Features — SheepStation</title>
-<meta name="description" content="Explore SheepStation’s macOS app features: Software Library, Work Disks, ATI graphics, native macOS windows, persistent PRAM, SheepSSL HTTPS, and Storage &amp; Recovery backups.">
+<title>Features · SheepStation</title>
+<meta name="description" content="Explore SheepStation’s nine features for Mac OS 9.2.2 on Apple silicon, live application screenshots, everyday workflow details, and frequently asked questions.">
+<meta property="og:title" content="Features · SheepStation">
+<meta property="og:description" content="See Mac OS 9.2.2 running on Apple silicon, from browsing the web in Internet Explorer 5 to printing a PDF from SimpleText.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://media.allaboutken.com/n/sheepstation/website/rc2-box-lunar-launch.webp">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="magazine.css">
+<script src="site.js" defer></script>
 </head>
 <body data-page="product">
 <a href="#main" class="skip">Skip to content</a>
@@ -17,169 +23,307 @@
 <nav aria-label="Main navigation">
 <a href="product.html" aria-current="page">Features</a>
 <a href="setup.html">Get started</a>
-<a href="architecture.html">How it works</a>
 <a href="compare.html">Compare</a>
+<a href="architecture.html">How it works</a>
 <a href="download.html">Download</a>
 </nav>
 </header>
 <main id="main">
-<div class="subhero" id="comforts">
-<p class="kicker">The SheepStation app</p>
-<h1>A classic Mac, with its affairs in order.</h1>
-<p class="lede">Bring a Mac OS 9.2.2 installer. SheepStation handles setup, your Library, and native macOS windows—with ATI graphics, sound, file transfers, and classic web access built in.</p>
-</div>
-<figure class="product-device">
-<img class="window-capture" src="assets/library-current.webp" alt="The SheepStation Library with one Mac OS 9.2.2 machine and the Start Up button" width="560" height="440" fetchpriority="high">
-<figcaption>Pick a Mac in the Library and start it up.</figcaption>
+<section class="ad-cover-band" id="comforts" aria-labelledby="cover-title">
+<figure class="box-stage">
+<img class="box-packshot" src="https://media.allaboutken.com/n/sheepstation/website/rc2-box-lunar-launch.webp" alt="SheepStation Lunar Launch Collector’s Box concept packaging showing the bubble-helmeted rocket sheep beside a checkered retro rocket" width="960" height="1280" fetchpriority="high">
 </figure>
-<nav class="product-jump" aria-label="Product features">
-<div class="product-jump-details">
-<a href="#software">
-<img src="assets/editorial-cd-stack.webp" alt="" width="1229" height="1280" loading="lazy">
-<span><strong>Software Library</strong><small>Browse freeware and demos, or bring your own discs.</small></span>
-</a>
-<a href="#files">
-<img src="assets/editorial-floppies.webp" alt="" width="1536" height="1024" loading="lazy">
-<span><strong>Work Disk</strong><small>Move Classic apps without losing resource forks.</small></span>
-</a>
-<a href="#network">
-<img src="assets/editorial-ethernet-period.webp" alt="" width="1536" height="1024" loading="lazy">
-<span><strong>Networking</strong><small>Take a classic Mac online.</small></span>
-</a>
+<div class="ad-cover-intro">
+<p class="kicker">The SheepStation app · v1.0.0-rc.2</p>
+<h1 id="cover-title">Your old Mac has a new home.</h1>
+<p class="lede">Bring your Mac OS 9.2.2 installer disc image. SheepStation walks you through setup on your Apple silicon Mac.</p>
+<p class="ad-cover-meta">Open an old SimpleText document, copy a paragraph into macOS, or print the whole thing to PDF. Even the Control Strip knows how much battery your MacBook has left.</p>
+<div class="ad-cover-actions">
+<a class="button" href="#tear-sheet">Read the 9-feature sheet ↓</a>
+<a class="button" href="#gallery">Browse live gallery ↓</a>
+<a href="#faq">FAQ ↓</a>
+<a href="compare.html">Full benchmarks →</a>
 </div>
-<div class="product-jump-more">
-<a href="#library">Library</a>
-<a href="#display">Display &amp; windows</a>
-<a href="#personal">Sound &amp; PRAM</a>
-<a href="#guest-tools">Guest Tools</a>
-<a href="#faq">FAQ</a>
 </div>
-</nav>
-<aside class="product-focus-note">
-<h2>One focus. Fewer loose ends.</h2>
-<p>SheepStation focuses on Mac OS 9.2.2 on Apple silicon. Guided setup reads the matching ROM straight from your installer, and the app keeps disks, media, settings, and recovery in one place. Looking for technical internals? See <a href="architecture.html">How it works</a> or the <a href="https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md">app handbook on GitHub ↗</a>.</p>
-</aside>
-<div id="features" class="product-groups">
-<section class="section product-group" id="software">
-<div>
-<p class="kicker">01 / software</p>
-<h2>Find something to run.</h2>
-<img class="product-feature-art" src="assets/editorial-cd-stack.webp" alt="" width="1229" height="1280" loading="lazy">
-<p>Explore freeware and demo classics in the Software Library, or mount your own discs and archives.</p>
-</div>
-<ul>
-<li>Open <strong>Devices → Optical Drive → Software Library</strong> in the Mac window’s menu bar. Some titles download directly in the app; source-only titles open their website.</li>
-<li>Insert a disc image or archive—or drag it straight onto the window—and SheepStation mounts it on the Mac OS desktop.</li>
-<li>Library titles run as writable copies by default so your saves and changes stay separate from the original download.</li>
-</ul>
 </section>
-<section class="section product-group" id="files">
-<div>
-<p class="kicker">02 / files</p>
-<h2>Bring your files along.</h2>
-<img class="product-feature-art" src="assets/editorial-floppies.webp" alt="" width="1536" height="1024" loading="lazy">
-<p>Copying Classic Mac apps through a regular macOS folder can strip their resource forks. Use a Work Disk to keep Classic files intact, Clipboard Sharing for text, or a Shared Folder for everyday data.</p>
-</div>
-<ul>
-<li>A <strong>Work Disk</strong> is a persistent second hard drive that stays mounted alongside CDs. Use <strong>Add Files</strong> to copy items onto it, or mount it in macOS Finder with <strong>Open on This Mac</strong> and hand it back to Mac OS 9 with <strong>Put Back on the Mac</strong>.</li>
-<li>Work Disk transfers preserve Classic resource forks and Finder type/creator metadata. Filenames use Mac Roman characters, and each disk belongs to one Mac at a time.</li>
-<li><strong>Attach Writable Disk Image…</strong> adds a copy of a supported HFS+ image alongside your Work Disk and CD—either kept for future launches or discarded when the session ends.</li>
-<li><strong>Clipboard Sharing</strong> is on by default for two-way plain text (accents, symbols, and emoji in Unicode-aware apps; Mac Roman in older apps; images and formatted text aren’t supported yet). <strong>Shared Folder</strong> is off by default for live host files without Classic metadata guarantees.</li>
-</ul>
-</section>
-<section class="section product-group" id="library">
-<div>
-<p class="kicker">03 / library</p>
-<h2>A Mac for each project.</h2>
-<img class="product-feature-art" src="assets/editorial-cardfile.webp" alt="" width="1312" height="1199" loading="lazy">
-<p>Keep separate Macs organized in one Library, each with its own disks and preferences.</p>
-</div>
-<ul>
-<li>Create a fresh 9.2.2 Mac with a 2–32 GB system disk, or import an existing bootable partitioned Mac OS 9 disk image (such as a QEMU/UTM or real-Mac ATA/APM image) into a managed copy without altering the original.</li>
-<li>Name, configure, and duplicate Macs from the Library. Each keeps its own settings, media, and window.</li>
-<li>Back up and restore shut-down Macs in <strong>Storage &amp; Recovery</strong>. SheepStation keeps your newest five backups and makes a rollback copy before restoring. Export copies you want stored outside the Mac’s folder.</li>
-</ul>
-</section>
-<section class="section product-group" id="display">
-<div>
-<p class="kicker">04 / display</p>
-<h2>A screen that feels at home.</h2>
-<img class="product-feature-art" src="assets/editorial-graphics-box-replica.webp" alt="" width="1447" height="1087" loading="lazy">
-<p>Run in a window or full screen, with per-Mac display and input settings.</p>
-</div>
-<ul>
-<li>Every running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a>—switch to it with Command-Tab, or choose <strong>Window → Show Library</strong> to return to your Mac collection.</li>
-<li>Each window remembers its size and full-screen state and displays the active Mac OS application in its title bar.</li>
-<li><strong>ATI Rage 128 Pro</strong> is the default graphics card for managed 9.2.2 Macs, including experimental 3D support (compatibility varies by title). <strong>Standard Display</strong> stays available as a 2D fallback.</li>
-<li>Turn on <strong>Follow Window Size</strong> to resize Mac OS automatically as you resize the window, using the modes offered by Mac OS’s ATI driver.</li>
-</ul>
-<figure class="product-live-capture">
-<a href="assets/console-native-about.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: About This Computer showing Mac OS 9.2.2 in a native SheepStation window">
-<img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 in a native SheepStation macOS window" width="640" height="520" loading="lazy">
+
+<article class="ad-sheet" id="tear-sheet" aria-labelledby="sheet-title">
+<header class="ad-sheet-head">
+<p class="ad-sheet-kicker">SheepStation. Your Classic Mac, with Rocket Boots.</p>
+<h2 class="ad-sheet-headline" id="sheet-title">Nine things your old Mac can do on Apple silicon.</h2>
+<p class="ad-sheet-hint">Pick an illustration to see screenshots or benchmark results.</p>
+</header>
+
+<ol class="ad-grid" id="features">
+<li class="ad-item">
+<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="0" aria-label="View Modern Web, Simplified (SheepSSL) in the screenshot gallery">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-tile-1-sheepssl.webp" alt="Chrome magnifying glass framing a simplified Mac OS 9 HTTPS web page" width="720" height="720">
+<span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
 </a>
-<figcaption>Power, devices, and display controls sit right above the Mac OS 9 desktop.</figcaption>
+<p class="ad-copy"><strong>1. Browse today’s web in yesterday’s browser.</strong> Open Hacker News in Internet Explorer 5. SheepSSL handles HTTPS and simplifies pages for classic browsers. Choose <em>View original</em> to switch back. <a class="ad-more" href="#secure-web">Setup ↓</a></p>
+</li>
+
+<li class="ad-item">
+<a class="ad-art ad-art-capture" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="1" aria-label="View SheepStation Settings and Guest Tools in the screenshot gallery">
+<img src="https://media.allaboutken.com/219c33852f24.png" alt="SheepStation Settings running as a native Mac OS 9 Platinum control panel app with General, Hardware, and Sharing &amp; Network tabs and a 4-step Mac Memory slider" width="640" height="480">
+<span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
+</a>
+<p class="ad-copy"><strong>2. Stay in Mac OS 9.</strong> Rename your Mac, adjust its memory or mute the sound in <strong>SheepStation Settings</strong>. Install it in the Apple menu for easy access in full screen. <a class="ad-more" href="#settings-cp">Details ↓</a></p>
+</li>
+
+<li class="ad-item">
+<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="6" aria-label="View Virtual PC 6.1 in the screenshot gallery">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-tile-3-virtual-pc.webp" alt="Classic Mac OS 9 Platinum Virtual PC 6.1 window running a dark FreeDOS 1.2 terminal" width="720" height="720">
+<span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
+</a>
+<p class="ad-copy"><strong>3. Boot a PC inside your Mac.</strong> <span class="ad-badge-soon">New in rc.2</span> Start Virtual PC 6.1 in Mac OS 9.2.2 and boot <strong>FreeDOS 1.2</strong>. SheepStation switches the G4 into little-endian mode automatically. <a class="ad-more" href="#virtual-pc">FAQ ↓</a></p>
+</li>
+
+<li class="ad-item">
+<a class="ad-art" href="compare.html#fractal-carbon" aria-label="Compare AltiVec Fractal Carbon scores for SheepStation and the dual G4">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-g4-sheep.webp" alt="Purple PowerPC G4 processor illustration bearing the gold rocket-boot sheep emblem" width="960" height="960" loading="lazy">
+<span class="ad-art-cue" aria-hidden="true">See benchmarks →</span>
+</a>
+<p class="ad-copy"><strong>4. 25% ahead of a dual G4 in AltiVec Fractal Carbon.</strong> On an Apple M5, one emulated G4 scored <strong>13,499 MFlops</strong>. A Power Mac G4 with two 1.42 GHz processors scored 10,800. <a class="ad-more" href="compare.html#fractal-carbon">Benchmarks →</a></p>
+</li>
+
+<li class="ad-item">
+<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="9" aria-label="View Instant Snapshots &amp; Finder Hibernate in the screenshot gallery">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-flux.webp" alt="Retro time-machine flux unit illustration representing whole-machine snapshots and Finder Hibernate" width="960" height="960" loading="lazy">
+<span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
+</a>
+<p class="ad-copy"><strong>5. Pick up where you left off.</strong> Take a snapshot before trying a new extension, or choose <strong>Special → Hibernate</strong> in the Finder. In our test, the Finder was back in about two seconds. <a class="ad-more" href="#snapshots">Details ↓</a></p>
+</li>
+
+<li class="ad-item">
+<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="12" aria-label="View Authentic 9.2.2 &amp; Virtual Memory setup in the screenshot gallery">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-disc.webp" alt="Glossy optical installer disc cutout representing zero-ROM-hunt Mac OS 9.2.2 setup" width="960" height="640" loading="lazy">
+<span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
+</a>
+<p class="ad-copy"><strong>6. One installer disc does it.</strong> SheepStation reads the matching ROM from your universal Mac OS 9.2.2 installer image. Turn Virtual Memory on or off in the same Memory control panel you remember. <a class="ad-more" href="setup.html">Setup guide →</a></p>
+</li>
+
+<li class="ad-item">
+<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="14" aria-label="View Built-In Software Library &amp; Fork-Safe Files in the screenshot gallery">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-cd-stack.webp" alt="Stack of classic CD-ROM jewel cases representing SheepStation’s built-in Software Library and drag-and-drop disc mounting" width="960" height="960" loading="lazy">
+<span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
+</a>
+<p class="ad-copy"><strong>7. Build a shelf of classic software.</strong> Browse freeware and demos in the <strong>Software Library</strong>, or drag a disc image onto your Mac. Drop in a single classic file and its resource fork comes along too. <a class="ad-more" href="#software">Details ↓</a></p>
+</li>
+
+<li class="ad-item">
+<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="15" aria-label="See the SimpleText print dialog in the screenshot gallery">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-tile-8-pdf-printer.webp" alt="Curled glossy printed Portable Document Format page emerging with a crimson PDF badge" width="720" height="720" loading="lazy">
+<span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
+</a>
+<p class="ad-copy"><strong>8. Print in SimpleText. Read in Preview.</strong> Print to <strong>SheepStation PDF</strong> in Mac OS 9 to save a PDF on your modern Mac. You can have Preview open it automatically. <a class="ad-more" href="#pdf-printer">Details ↓</a></p>
+</li>
+
+<li class="ad-item">
+<a class="ad-art" href="#gallery" data-deck-jump="mag-gallery" data-deck-index="19" aria-label="View PowerBook Mode &amp; Native Sleep in the screenshot gallery">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-tile-9-powerbook-sleep.webp" alt="Late-1990s matte-charcoal classic laptop showing Mac OS 9 Battery Monitor at 87 percent and a sleep indicator light" width="720" height="720" loading="lazy">
+<span class="ad-art-cue" aria-hidden="true">See in gallery ↓</span>
+</a>
+<p class="ad-copy"><strong>9. Turn your MacBook into a PowerBook.</strong> Check your MacBook’s actual battery charge in the Mac OS 9 Control Strip. When your MacBook goes to sleep, your PowerBook can sleep too. <a class="ad-more" href="#powerbook">Details ↓</a></p>
+</li>
+</ol>
+
+<footer class="ad-sheet-foot">
+<div class="ad-foot-signoff">
+<img src="assets/sheep.png" alt="" width="52" height="52">
+<div>
+<strong>SheepStation</strong>
+<span>Mac OS 9.2.2 for Apple silicon · v1.0.0-rc.2</span>
+</div>
+</div>
+<div class="ad-badges" aria-label="Key technologies">
+<a class="ad-tech-badge" href="architecture.html#accuracy">
+<svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+<rect x="5" y="5" width="30" height="30" rx="4" fill="#315c79"/>
+<rect x="10" y="10" width="20" height="20" rx="2" fill="#e6edf2"/>
+<text x="20" y="23" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="8.5" font-weight="800" fill="#26323d">JIT</text>
+</svg>
+<span>ARM64 + NEON</span>
+</a>
+<a class="ad-tech-badge" href="architecture.html#native-console">
+<img src="assets/sdl-logo.png" alt="Simple DirectMedia Layer logo" width="457" height="266" loading="lazy">
+<span>SDL3 / Metal</span>
+</a>
+<a class="ad-tech-badge" href="architecture.html#sheepssl">
+<svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+<circle cx="20" cy="20" r="17" fill="#e6edf2" stroke="#315c79" stroke-width="2"/>
+<path d="M14 19v-3a6 6 0 0 1 12 0v3" fill="none" stroke="#315c79" stroke-width="2.2"/>
+<rect x="12" y="18" width="16" height="12" rx="2" fill="#315c79"/>
+<circle cx="20" cy="24" r="2" fill="#ffffff"/>
+</svg>
+<span>SheepSSL</span>
+</a>
+<a class="ad-tech-badge" href="#snapshots">
+<svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+<circle cx="20" cy="20" r="17" fill="#fff1e5" stroke="#d45507" stroke-width="2"/>
+<path d="M20 11v9l6 4" fill="none" stroke="#b84908" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+<span>~2 s Hibernate</span>
+</a>
+<a class="ad-tech-badge" href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">
+<svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true">
+<rect x="4" y="6" width="32" height="28" rx="4" fill="#26323d"/>
+<text x="20" y="23" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="9" font-weight="800" fill="#ffffff">GPLv2</text>
+</svg>
+<span>Open Source</span>
+</a>
+</div>
+</footer>
+
+<p class="ad-fineprint">We ran AltiVec Fractal Carbon 1.3 on an Apple M5 with 256 MB of guest RAM and Virtual Memory on in Mac OS 9.2.2. <a href="compare.html#src-fractal">Bare Feats</a> published the dual 1.42 GHz G4 score. Virtual PC 6.1 FreeDOS 1.2 boot via G4 little-endian mode is verified on <code>main</code> for <code>v1.0.0-rc.2</code> (<a href="compare.html#virtual-pc">QEMU comparison</a>). Classic Mac OS and Apple ROMs are not included; supply your own legally obtained Mac OS 9.2.2 installer disc. SheepStation is an independent GPL-2.0-or-later project, not affiliated with or endorsed by Apple Inc. Feature-sheet layout inspired by Apple’s 1999 Mac OS 9 print ad (<a href="https://www.apfelwiki.de/Main/MacOS9">ApfelWiki archive ↗</a>).</p>
+</article>
+
+<section class="ad-gallery-band" id="gallery" aria-labelledby="gallery-title">
+<div class="ad-gallery-head">
+<div>
+<p class="kicker">Live application gallery · Mac OS 9.2.2</p>
+<h2 id="gallery-title">See Mac OS 9.2.2 in action.</h2>
+</div>
+<a class="ad-gallery-back" href="#tear-sheet">Back to 9 features ↑</a>
+</div>
+
+<div class="ad-gallery-deck" id="mag-gallery" data-deck data-deck-title="SheepStation: Mac OS 9.2.2 Live Gallery" data-frame-kind="capture">
+<div class="ad-gallery-chapters" role="group" aria-label="Jump to feature screenshots">
+<button type="button" class="is-active" data-deck-tab data-deck-chapter="1" data-deck-index="0" aria-pressed="true">SheepSSL</button>
+<button type="button" data-deck-tab data-deck-chapter="2" data-deck-index="1" aria-pressed="false">In-Guest Settings</button>
+<button type="button" data-deck-tab data-deck-chapter="3" data-deck-index="6" aria-pressed="false">Virtual PC</button>
+<button type="button" data-deck-tab data-deck-chapter="4" data-deck-index="8" aria-pressed="false">Startup &amp; About 9.2.2</button>
+<button type="button" data-deck-tab data-deck-chapter="5" data-deck-index="9" aria-pressed="false">Hibernate</button>
+<button type="button" data-deck-tab data-deck-chapter="6" data-deck-index="12" aria-pressed="false">9.2.2 Setup</button>
+<button type="button" data-deck-tab data-deck-chapter="7" data-deck-index="14" aria-pressed="false">Software Library</button>
+<button type="button" data-deck-tab data-deck-chapter="8" data-deck-index="15" aria-pressed="false">PDF Printer</button>
+<button type="button" data-deck-tab data-deck-chapter="9" data-deck-index="19" aria-pressed="false">PowerBook Mode</button>
+</div>
+
+<figure class="ad-gallery-frame">
+<div class="ad-gallery-stage" data-deck-stage tabindex="0" role="button" aria-label="Open full-size screenshot viewer">
+<img data-deck-img src="https://media.allaboutken.com/n/sheepstation/website/rc2-live-sheepssl-hn.webp" alt="Internet Explorer 5 in Mac OS 9.2.2 displaying Hacker News over HTTPS via SheepSSL with the Simplified by SheepStation bar" width="640" height="480">
+</div>
+<figcaption class="ad-gallery-bar">
+<div class="ad-gallery-meta">
+<strong class="ad-gallery-feature" data-deck-feature>1. Modern Web, Simplified (SheepSSL)</strong>
+<p class="ad-gallery-caption" data-deck-caption>Real capture: Internet Explorer 5 loading Hacker News over HTTPS inside Mac OS 9.2.2 via SheepSSL with page simplification active.</p>
+</div>
+<div class="ad-gallery-controls">
+<button type="button" class="deck-btn" data-deck-prev aria-label="Previous gallery screenshot">←</button>
+<span class="deck-status" data-deck-status aria-live="polite">1 / 22 · IE 5 Hacker News</span>
+<button type="button" class="deck-btn" data-deck-next aria-label="Next gallery screenshot">→</button>
+<button type="button" class="deck-btn" data-deck-zoom>Inspect ↗</button>
+</div>
+</figcaption>
 </figure>
-</section>
-<section class="section product-group" id="personal">
-<div>
-<p class="kicker">05 / personal</p>
-<h2>A few personal touches.</h2>
-<img class="product-feature-art" src="assets/editorial-pram-keys.webp" alt="" width="2170" height="725" loading="lazy">
-<p>Sound, startup chimes, remembered preferences, and a Restart that acts like real hardware.</p>
+
+<script type="application/json">
+[
+  {"chapter":1,"feature":"1. Modern Web, Simplified (SheepSSL)","url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-sheepssl-hn.webp","alt":"Internet Explorer 5 in Mac OS 9.2.2 displaying Hacker News over HTTPS via SheepSSL with the Simplified by SheepStation bar","caption":"Real capture: Internet Explorer 5 loading Hacker News over HTTPS inside Mac OS 9.2.2 via SheepSSL with page simplification active.","label":"IE 5 Hacker News","kind":"capture","w":640,"h":480},
+  {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"https://media.allaboutken.com/219c33852f24.png","alt":"SheepStation Settings Hardware tab with 4-step Platinum Mac Memory slider set to 512 MB","caption":"Real capture: SheepStation Settings (Hardware tab) with a native Platinum Mac Memory slider inside Mac OS 9.2.2.","label":"Settings: Hardware","kind":"capture","w":640,"h":480},
+  {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"https://media.allaboutken.com/73ebe8b89448.png","alt":"SheepStation Settings General tab showing live Mac rename and host toggles","caption":"Real capture: SheepStation Settings (General tab) to rename your Mac live and toggle host audio mute, resolution lock, or PDF Preview.","label":"Settings: General","kind":"capture","w":640,"h":480},
+  {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"https://media.allaboutken.com/b8d8b5ab396b.png","alt":"SheepStation Settings Sharing & Network tab","caption":"Real capture: Sharing & Network tab inspecting live NAT, SheepSSL, PDF Printer, and Shared Folder status.","label":"Settings: Network","kind":"capture","w":640,"h":480},
+  {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"assets/setup-guest-tools.webp","alt":"Setup Guest Tools wizard checklist on the Mac OS 9.2.2 desktop","caption":"Real capture: Setup Guest Tools guided checklist inside Mac OS 9.2.2.","label":"Guest Tools wizard","kind":"capture","w":640,"h":480},
+  {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"assets/console-native-finder.webp","alt":"Mac OS 9.2.2 Finder desktop running inside a native SDL3 SheepStation macOS window","caption":"Real capture: Each running Mac opens in its own native SDL3/Metal macOS window in Command-Tab.","label":"Native SDL3 window","kind":"capture","w":640,"h":520},
+  {"chapter":3,"feature":"3. Virtual PC & Little-Endian Mode","url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-vpc-freedos-ver.webp","alt":"Microsoft Virtual PC 6.1 inside Mac OS 9.2.2 running FreeDOS 1.2 at the A:\\> prompt after executing ver","caption":"Real capture: Microsoft Virtual PC 6.1 running FreeDOS 1.2 (ver command at A:\\>) inside Mac OS 9.2.2 via automatic G4 little-endian mode.","label":"Virtual PC: DOS prompt","kind":"capture","w":640,"h":480},
+  {"chapter":3,"feature":"3. Virtual PC & Little-Endian Mode","url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-vpc-freedos-install.webp","alt":"Microsoft Virtual PC 6.1 inside Mac OS 9.2.2 displaying the FreeDOS 1.2 installation screen","caption":"Real capture: Virtual PC 6.1 booting the FreeDOS 1.2 installer floppy inside Mac OS 9.2.2 with no environment flags.","label":"Virtual PC: FreeDOS setup","kind":"capture","w":640,"h":480},
+  {"chapter":4,"feature":"From startup to Finder","url":"assets/console-native-about.webp","alt":"About This Computer showing Mac OS 9.2.2 with 256 MB RAM and Virtual Memory active","caption":"Real capture: Mac OS 9.2.2 desktop and About This Computer (256 MB RAM, Virtual Memory on) booting in ~14 seconds on Apple M5.","label":"About 9.2.2 (~14 s boot)","kind":"capture","w":640,"h":520},
+  {"chapter":5,"feature":"5. Instant Snapshots & Finder Hibernate","url":"https://media.allaboutken.com/85e23548f6f1.png","alt":"Mac OS 9 Finder Special menu showing the Hibernate command at the bottom","caption":"Real capture: Finder’s Special → Hibernate menu item added by the SheepStation Hibernate extension.","label":"Special → Hibernate","kind":"capture","w":640,"h":480},
+  {"chapter":5,"feature":"5. Instant Snapshots & Finder Hibernate","url":"https://media.allaboutken.com/39c13217fb5d.png","alt":"Setup Hibernate installation confirmation dialog inside Mac OS 9.2.2","caption":"Real capture: One-click Setup Hibernate installer on the Guest Tools disc.","label":"Setup Hibernate","kind":"capture","w":640,"h":480},
+  {"chapter":5,"feature":"5. Instant Snapshots & Finder Hibernate","url":"https://media.allaboutken.com/f5545e6082dc.png","alt":"SheepStation Hibernate installed inside System Folder Extensions","caption":"Real capture: Reversible SheepStation Hibernate extension in System Folder: Extensions.","label":"Hibernate extension","kind":"capture","w":640,"h":480},
+  {"chapter":6,"feature":"6. Authentic 9.2.2 & Virtual Memory","url":"assets/setup-live-20261203/setup-disk-choices.webp","alt":"New Mac assistant verifying the universal Mac OS 9.2.2 installer and offering a 4 GB disk","caption":"Real capture: The New Mac assistant verifies the v02.28 ROM straight from your installer ISO.","label":"New Mac wizard","kind":"capture","w":600,"h":660},
+  {"chapter":6,"feature":"6. Authentic 9.2.2 & Virtual Memory","url":"assets/setup-live-20261103/macos-installer.webp","alt":"Live Mac OS 9.2.2 installer ready to install onto the newly created system disk","caption":"Real capture: Booting the authentic Mac OS 9.2.2 installer onto a pre-formatted system disk.","label":"9.2.2 Installer","kind":"capture","w":640,"h":480},
+  {"chapter":7,"feature":"7. Built-In Software Library & Fork-Safe Files","url":"assets/library-current.webp","alt":"The SheepStation Library window managing Mac OS 9.2.2 machines","caption":"Real capture: Keep named Macs and their attached Software Library media organized in SheepStation.","label":"Mac Library","kind":"capture","w":560,"h":440},
+  {"chapter":8,"feature":"8. Print Straight to macOS PDF","url":"https://media.allaboutken.com/90ac8bceab68.png","alt":"Mac OS 9 SimpleText LaserWriter 8 Print dialog targeting SheepStation PDF","caption":"Real capture: Stock LaserWriter 8 Print dialog in SimpleText targeting SheepStation PDF.","label":"LaserWriter 8","kind":"capture","w":640,"h":480},
+  {"chapter":8,"feature":"8. Print Straight to macOS PDF","url":"https://media.allaboutken.com/b2cf775959c3.png","alt":"SheepStation PDF default desktop printer icon on the Mac OS 9 Desktop","caption":"Real capture: SheepStation PDF set up as the default Mac OS 9 Desktop Printer.","label":"Desktop printer","kind":"capture","w":640,"h":480},
+  {"chapter":8,"feature":"8. Print Straight to macOS PDF","url":"https://media.allaboutken.com/f71c0ebd80ae.png","alt":"Rendered SheepStation PDF Printer Test Page PDF output opened on macOS","caption":"Real capture: The resulting named PDF file generated directly on macOS.","label":"PDF output","kind":"capture","w":640,"h":480},
+  {"chapter":8,"feature":"8. Print Straight to macOS PDF","url":"https://media.allaboutken.com/597e6ae56a3b.png","alt":"SheepStation Mac Settings Networking showing Ghostscript 10.08.0 PDF converter installed","caption":"Real capture: One-click SHA-256-verified PDF converter inside Mac Settings; no Homebrew required.","label":"Mac Settings","kind":"capture","w":640,"h":480},
+  {"chapter":9,"feature":"9. PowerBook Mode & Native Sleep","url":"https://media.allaboutken.com/8cc95e549c99.png","alt":"Apple System Profiler showing PowerBook G4 hardware identity and charging battery status","caption":"Real capture: Apple System Profiler reporting PowerBook G4 (Machine ID 406) and live battery status.","label":"System Profiler","kind":"capture","w":640,"h":480},
+  {"chapter":9,"feature":"9. PowerBook Mode & Native Sleep","url":"https://media.allaboutken.com/f7a75aa4cec7.png","alt":"Mac OS 9 Energy Saver showing Power Adapter and laptop battery tabs","caption":"Real capture: Energy Saver unlocking authentic laptop Power Adapter & Battery tabs.","label":"Energy Saver","kind":"capture","w":640,"h":480},
+  {"chapter":9,"feature":"9. PowerBook Mode & Native Sleep","url":"https://media.allaboutken.com/a1537a0e22eb.png","alt":"Mac OS 9 Control Strip and menu bar showing 25 percent battery discharging with time remaining","caption":"Real capture: Control Strip Battery Monitor tracking live host discharge percentage and remaining time.","label":"Battery Monitor","kind":"capture","w":640,"h":480}
+]
+</script>
 </div>
+</section>
+
+<section class="product-panel" aria-labelledby="everyday-title">
+<div class="product-panel-head">
+<p class="kicker">Everyday workflow &amp; controls</p>
+<h2 id="everyday-title">How the details work day to day.</h2>
+<p>Practical notes on files, disks, snapshots, networking, and Guest Tools. For technical internals, see <a href="architecture.html">How it works</a> or the <a href="https://github.com/khawkins98/sheepstation/blob/main/SheepStation/README.md">app handbook on GitHub ↗</a>.</p>
+</div>
+
+<div class="product-detail-grid">
+<div class="product-detail-card" id="software">
+<h3>Software Library &amp; disc mounting</h3>
 <ul>
-<li>Configure sound per Mac in <strong>Mac Settings → Sound</strong>. Choose the bundled startup chime, silence, or your own WAV or AIFF recording (no Apple sound is bundled).</li>
-<li>Managed 9.2.2 Macs remember PRAM preferences across restarts and shutdowns. Use <strong>Mac Settings → PRAM → Reset PRAM</strong> for a fresh start; old settings are archived.</li>
-<li><strong>Special → Restart</strong> resets the Mac in place—display, graphics card, and disks included—and honors your Startup Disk control panel choice.</li>
-<li><strong>Virtual Memory</strong> follows Mac OS’s own Memory control panel on Macs with 128, 256, or 512 MB RAM (overridable in <strong>Mac Settings → Mac Memory</strong>).</li>
+<li>Open <strong>Devices → Optical Drive → Software Library</strong> in the Mac window’s menu bar to keep a collection of freeware and demos attached to your Macs (writable copies by default so saves stay separate).</li>
+<li>Drag any disc image, archive, or even a single ordinary classic file straight onto a running window: SheepStation mounts it on the desktop with its resource fork and Finder type/creator metadata intact.</li>
 </ul>
-</section>
-<section class="section product-group" id="network">
-<div>
-<p class="kicker">06 / network</p>
-<h2>A connection to the outside.</h2>
-<img class="product-feature-art" src="assets/editorial-ethernet-period.webp" alt="" width="1536" height="1024" loading="lazy">
-<p>Online out of the box—Mac OS shares your Mac’s Wi-Fi or Ethernet automatically.</p>
 </div>
+
+<div class="product-detail-card" id="files">
+<h3>Work Disks, Shared Folder &amp; Clipboard</h3>
 <ul>
-<li>Set TCP/IP to <strong>Using DHCP Server</strong> and Mac OS gets an address automatically.</li>
-<li>Default internet sharing handles outbound web and downloads; it does not accept inbound connections or carry AppleTalk between Macs.</li>
-<li>For advanced setups, <strong>Mac Settings → Networking</strong> also offers an experimental direct host-call Ethernet driver (alongside the default Apple GMAC card) and optional VDE bridged networking. <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/FAQ.md#does-networking-work">Networking &amp; VDE FAQ ↗</a></li>
+<li>Use a <strong>Work Disk</strong> for Classic apps and documents so resource forks survive: drop files onto it, or use <strong>Open on This Mac</strong> and <strong>Put Back on the Mac</strong> to pass it cleanly between macOS Finder and Mac OS 9.</li>
+<li><strong>Attach Writable Disk Image…</strong> mounts a writable copy of a supported HFS+ image alongside your Work Disk and CD.</li>
+<li><strong>Clipboard Sharing</strong> (two-way plain text) is on by default. An opt-in <strong>Shared Folder</strong> (nothing on your host is shared until you choose a folder) uses the single-owner free-unit driver alongside your CD drive, with classic ExtFS fallback.</li>
 </ul>
-</section>
-<section class="section product-group" id="guest-tools">
-<div>
-<p class="kicker">07 / guest tools</p>
-<h2>A toolbox for the old Mac.</h2>
-<p>SheepStation bundles a virtual <strong>Guest Tools</strong> CD with a guided setup wizard and standalone utilities.</p>
-<p>Match your host’s time zone, test networking, create a Shared Folder shortcut, save a system report, or launch <strong>Classic Web Starter</strong> with local bookmarks.</p>
 </div>
-<div id="secure-web">
-<h3>Open HTTPS pages with SheepSSL.</h3>
-<p><strong>SheepSSL</strong> (experimental, on by default with internet sharing) bridges modern HTTPS for Netscape Navigator 4.77 and Internet Explorer 5. Install the SheepStation certificate once per browser:</p>
+
+<div class="product-detail-card" id="library">
+<h3>Mac Library, Snapshots &amp; Backups</h3>
+<ul>
+<li>Create fresh 2–32 GB Macs, duplicate existing ones, or import a bootable partitioned Mac OS 9 disk image (such as a QEMU/UTM or real-Mac ATA/APM image) as a managed copy.</li>
+<li id="snapshots"><strong>Whole-machine snapshots &amp; Finder Hibernate:</strong> save immutable snapshots, use <strong>Suspend &amp; Close</strong>, or install <strong>Setup Hibernate</strong> for <strong>Finder → Special → Hibernate</strong>. In our Hibernate test on APFS, the Finder was ready in 2.1 seconds.</li>
+<li><strong>Storage &amp; Recovery</strong> keeps the newest five shut-down system-disk backups and creates a rollback copy before restoring.</li>
+</ul>
+</div>
+
+<div class="product-detail-card" id="display">
+<h3>Native Windows, ATI Graphics &amp; Sound</h3>
+<ul>
+<li>Each running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a> in Command-Tab, remembering window size and full-screen state and showing the active Mac OS app in the title bar.</li>
+<li><strong>ATI Rage 128 Pro</strong> is the default graphics card (with experimental 3D and <strong>Follow Window Size</strong>); <strong>Standard Display</strong> remains available as a 2D fallback.</li>
+<li id="personal"><strong>Sound, PRAM &amp; Restart:</strong> pick the bundled chime, silence, or your own WAV/AIFF chime; PRAM persists across restarts; <strong>Special → Restart</strong> resets in place; guest <strong>Virtual Memory</strong> works at 128–512 MB RAM.</li>
+</ul>
+</div>
+
+<div class="product-detail-card" id="network">
+<h3>Networking, PDF Printer &amp; PowerBook Mode</h3>
+<ul>
+<li>Set TCP/IP to <strong>Using DHCP Server</strong> for automatic outbound internet sharing (no inbound connections or AppleTalk; optional paravirtual Ethernet and VDE bridging live in <strong>Mac Settings → Networking</strong>). <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/FAQ.md#does-networking-work">Networking &amp; VDE FAQ ↗</a></li>
+<li id="pdf-printer"><strong>SheepStation PDF Printer:</strong> print via stock <strong>LaserWriter 8</strong> over Internet (NAT) to a named PDF on macOS (optional auto-open in Preview) using an on-demand, SHA-256-verified Ghostscript 10.08.0 binary with no Homebrew required.</li>
+<li id="powerbook"><strong>PowerBook mode &amp; Sleep:</strong> on MacBooks (<code>Automatic</code> or <code>Laptop</code>), Mac OS 9 boots as a <code>PowerBook3,2</code> with live Control Strip battery charge, backlight dimming, and laptop Energy Saver. Host Sleep &amp; Wake drops idle CPU to ~1.5%.</li>
+</ul>
+</div>
+
+<div class="product-detail-card" id="guest-tools">
+<h3>Guest Tools &amp; SheepStation Settings</h3>
+<ul>
+<li>The bundled virtual <strong>Guest Tools</strong> CD includes <strong>Setup Guest Tools</strong>, <strong>Setup Hibernate</strong>, PDF Printer setup, time-zone sync, a Shared Folder shortcut, and <strong>Classic Web Starter</strong>.</li>
+<li id="settings-cp"><strong>SheepStation Settings control panel:</strong> zero-extension 3-tab PowerPC app installable into <code>Control Panels</code> or <code>Apple Menu Items</code> to rename your Mac live, drag a Platinum <strong>Mac Memory</strong> slider (<code>64–512 MB</code>), toggle host mute/resolution lock/PDF Preview, inspect status, and jump straight to host <strong>Mac Settings</strong> even from full screen.</li>
+</ul>
+</div>
+
+<div class="product-detail-card product-detail-wide" id="secure-web">
+<h3>Set up SheepSSL HTTPS &amp; simplified modern pages</h3>
+<p><strong>SheepSSL</strong> (experimental, on by default with internet sharing) bridges port-443 HTTPS for Netscape Navigator 4.77 and Internet Explorer 5 and rewrites modern pages into clean HTML 4 (stripping scripts, reducing modern CSS, converting WebP/AVIF to JPEG or PNG up to 800 px wide) with a “Simplified by SheepStation · View original” bar at the top of each page. Install the certificate once per browser:</p>
 <ol>
 <li>With the CD/DVD drive empty, open <strong>Mac Settings → CD/DVD</strong> and choose <strong>Insert Guest Tools</strong>.</li>
 <li>On the <strong>SheepStation Guest Tools</strong> disc, run <strong>Setup Guest Tools</strong>, select <strong>Secure Web Certificate</strong>, and follow the prompts for Netscape, Internet Explorer, or both.</li>
-<li>Visit any standard <code>https://</code> address. (Modern layouts and scripts can still break in 1999-era browsers.)</li>
+<li>Visit any standard <code>https://</code> address. Toggle <strong>SheepSSL secure web</strong> or <strong>Simplify modern web pages</strong> per Mac in <strong>Mac Settings → Networking</strong>. <a href="architecture.html#sheepssl">How SheepSSL works →</a></li>
 </ol>
-<p>To disable it, shut down the Mac and turn off <strong>SheepSSL secure web</strong> in <strong>Mac Settings → Networking</strong>. <a href="architecture.html#sheepssl">How SheepSSL works →</a></p>
 </div>
-<figure class="product-live-capture">
-<a href="assets/ie5-sheepssl.webp" target="_blank" rel="noopener" aria-label="Open full-size screenshot: Internet Explorer 5 displaying Example Domain over HTTPS via SheepSSL">
-<img src="assets/ie5-sheepssl.webp" alt="Internet Explorer 5 displaying Example Domain at an HTTPS address on the Mac OS 9 desktop" width="640" height="480" loading="lazy">
-</a>
-<figcaption>Internet Explorer 5 loading Example Domain over HTTPS via SheepSSL.</figcaption>
-</figure>
-</section>
 </div>
-<section class="section">
-<h2>Ready for your first Mac?</h2>
-<p>
-<a href="setup.html">Follow the setup guide →</a> · <a href="download.html">Pre-release info &amp; known limits →</a>
-</p>
 </section>
-<section class="section" id="faq">
-<h2>Frequently asked questions.</h2>
+
+<section class="product-panel" id="faq" aria-labelledby="faq-title">
+<div class="product-panel-head">
+<p class="kicker">Questions &amp; boundaries</p>
+<h2 id="faq-title">Frequently asked questions.</h2>
+</div>
 <details id="virtual-pc">
 <summary>Can I boot a PC inside Mac OS 9?</summary>
 <p>Yes. In our test of a SheepStation development build, Microsoft Virtual PC 6.1 for Mac booted a FreeDOS 1.2 floppy image inside Mac OS 9.2.2. We chose “No – Return to DOS” in the installer and ran <code>ver</code> at the prompt.</p>
@@ -187,37 +331,47 @@
 </details>
 <details>
 <summary>Does SheepStation include Mac OS?</summary>
-<p>No. Supply your own legally obtained universal Mac OS 9.2.2 installer ISO. SheepStation reads the matching ROM straight from that disc, so no separate ROM file is needed (avoid the 2013 “MacOS9Lives” edition, which carries a different ROM). <a href="download.html#installer">Where people find the installer →</a></p>
+<p>No. Supply your own legally obtained universal Mac OS 9.2.2 installer ISO: it remains the tested, recommended gold-standard disc, and SheepStation reads the matching ROM straight from it. MacOS9Lives “Unsupported G4s” discs (ROM <code>10.2.1</code>, sharing the <code>v02.28</code> NanoKernel; installed via Drive Setup and Apple Software Restore) are also accepted by the assistant; older 9.2.2 discs carrying ROM <code>8.8.1</code> (<code>v02.27</code>) require manual/CLI ROM selection and keep Virtual Memory off by default. Extract compressed archives (<code>.zip</code>, <code>.7z</code>) first. <a href="download.html#installer">Where people find the installer →</a></p>
 </details>
 <details>
 <summary>Will it run every Classic Mac app and game?</summary>
-<p>Not every title—SheepStation is pre-release software, and compatibility varies. Mac OS 9.2.2 is the supported target (older releases sit under Advanced with less testing). Guest Virtual Memory works on 9.2.2 Macs with 128 MB or more; 64 MB Macs and other ROMs keep it off. The Software Library is a great place to start. Spot a bug? Choose <strong>Help → Create Bug Report</strong> in SheepStation (review the ZIP before sharing).</p>
+<p>Not every title: SheepStation is pre-release software, and compatibility varies. Mac OS 9.2.2 is the supported target (older releases sit under Advanced with less testing). Guest Virtual Memory works on 9.2.2 Macs with 128 MB or more; 64 MB Macs and other ROMs keep it off. The Software Library is a great place to start. Spot a bug? Choose <strong>Help → Create Bug Report</strong> in SheepStation (review the ZIP before sharing).</p>
 </details>
 <details>
 <summary>How do I move files between macOS and Mac OS 9?</summary>
-<p>Use a <strong>Work Disk</strong> for Classic apps and documents so resource forks stay intact: drop files onto it, or use <strong>Open on This Mac</strong> to mount it in macOS Finder and <strong>Put Back on the Mac</strong> when done. A separate <strong>Shared Folder</strong> gives live access to ordinary files without guaranteeing Classic metadata.</p>
+<p>Use a <strong>Work Disk</strong> for Classic apps and documents so resource forks stay intact: drop files onto it, or use <strong>Open on This Mac</strong> to mount it in macOS Finder and <strong>Put Back on the Mac</strong> when done. Dropping a single classic file onto a running window without a Work Disk also stages it as a disc with its resource fork and type/creator preserved. An opt-in <strong>Shared Folder</strong> (off until you choose a host folder) gives live access to ordinary host files without guaranteeing Classic metadata.</p>
 </details>
 <details>
-<summary>Can my Mac OS 9 Mac go online?</summary>
-<p>Yes. Outbound internet sharing is on by default, and <a href="#secure-web">SheepSSL</a> bridges modern HTTPS for Netscape 4.77 and Internet Explorer 5. Default internet sharing does not accept inbound connections or carry AppleTalk between Macs.</p>
+<summary>Can my Mac OS 9 Mac go online or print?</summary>
+<p>Yes. Outbound internet sharing is on by default, and <a href="#secure-web">SheepSSL</a> bridges modern HTTPS and simplifies modern web pages for Netscape 4.77 and Internet Explorer 5 (with a one-click <em>View original</em> bar). You can also print from any classic app via stock <strong>LaserWriter 8</strong> straight to macOS PDFs. Default internet sharing does not accept inbound connections or carry AppleTalk between Macs.</p>
 </details>
 <details>
-<summary>Can I back up my Mac?</summary>
-<p>Yes. Shut it down and open <strong>Mac Settings → Storage &amp; Recovery</strong>. SheepStation retains the newest five managed system-disk backups and creates a rollback copy before restoring. Export backups you want to store outside the Mac’s folder. Backups capture shut-down disks, not live suspended sessions.</p>
+<summary>Can I back up or snapshot my Mac?</summary>
+<p>Yes: both shut-down and live. For shut-down Macs, open <strong>Mac Settings → Storage &amp; Recovery</strong> (SheepStation keeps the newest five managed system-disk backups, creates a rollback copy before restoring, and exports copies anywhere). For running sessions, use <strong>Save Snapshot…</strong>, <strong>Suspend &amp; Close</strong>, or <strong>Finder → Special → Hibernate</strong> to capture the entire live machine and restore it in ~2 seconds via APFS copy-on-write and SHA-256 verification.</p>
 </details>
+</section>
+
+<section class="ad-afterword" aria-label="Next steps">
+<p>Ready to try SheepStation, or want to see every benchmark behind the speed claims?</p>
+<div class="ad-afterword-links">
+<a href="download.html">Download v1.0.0-rc.2 →</a>
+<a href="setup.html">Follow the setup guide →</a>
+<a href="compare.html">Compare all emulators →</a>
+<a href="architecture.html">How it works →</a>
+</div>
 </section>
 </main>
 <footer class="footer">
 <span>SheepStation · <a href="https://github.com/khawkins98/sheepstation/blob/main/COPYING">GPL-2.0-or-later ↗</a><br>Classic Mac OS and Apple ROMs are not included.</span>
 <p class="independence">SheepStation is an independent project, not affiliated with or endorsed by Apple Inc. or the original SheepShaver authors and maintainers. “SheepStation” and its logo are trademarks of Ken Hawkins; Mac OS and Macintosh are trademarks of Apple Inc. A hard fork of SheepShaver (Christian Bauer, Gwenolé Beauchesne), via kanjitalk755/macemu and rcarmo/macemu-jit.</p>
 <span class="footer-links">
-<a href="product.html">Features</a>
+<a href="product.html" aria-current="page">Features</a>
 <a href="setup.html">Get started</a>
-<a href="architecture.html">How it works</a>
 <a href="compare.html">Compare</a>
-<a href="story.html">Project story</a>
+<a href="architecture.html">How it works</a>
 <a href="download.html">Download</a>
-<a href="credits.html">Sources &amp; credits</a>
+<a href="story.html">Story &amp; credits</a>
+<a href="sitemap.html">Site map</a>
 <a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
 </span>
 </footer>

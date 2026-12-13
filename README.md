@@ -60,7 +60,7 @@ under UTM):
 - **G5-class AltiVec on one core:** Fractal Carbon (`13,499 MFlops`, `40.36B` retired ARM64 instructions in Wave 3) outpaces every real dual-CPU Power Mac G4 and a Dual 2.0 GHz Power Mac G5 (`11,260 MFlops`).
 - **G5-class 3D rendering:** Single-CPU CINEBENCH 2003 averages `350 CB-CPU` (`78.8 s`, peak `353`, `6.25×` QEMU and `1.45×` Ptolemy 1.0b6), beating a 1-CPU 2.0 GHz Power Mac G5 (`219`) and a Dual 1.25 GHz Power Mac G4 MDD (`224` using both CPUs).
 - **Faster real apps & low idle power:** Bit-exact Photoshop 7.0.1 Unsharp Mask (`2.12 s`, `10.89 s` cold launch, `-11.6%` in Wave 3) and iTunes 2.0.4 MP3 encoding (`3.14 s`, `32.91B` insns); quiescent Finder idle drops to `4.0–5.1%` host CPU with `-76.3%` interrupt wakeups (`1,588/s`) and `-97–98%` package-idle wakeups (`65–99/s`).
-- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.71×` to `3.44×` QEMU: Disk `24,756` [`2.78×`], Graphics `28,499` [`1.83×`], CD-ROM `68,753` [`3.44×`], Processor `9,162` [`1.71×`]) plus Speedometer 4.02 FPU (`6.28×`), Math (`4.18×`), Mix (`2.71×`, `814.4`), and 16-bit QuickDraw (`178.2` vs. `176.3`); QEMU still leads Speedometer's short CPU micro-loop and 8-bit QuickDraw (`1.16×`).
+- **Classic Mac suites:** Leads all four MacBench 5.0 tests (`1.71×` to `3.44×` QEMU: Disk `24,756` [`2.78×`], Graphics `28,499` [`1.83×`], CD-ROM `68,753` [`3.44×`], Processor `9,162` [`1.71×`]) plus Speedometer 4.02 FPU (`6.28×`), Math (`4.18×`), Mix (`2.71×`, `814.4`), CPU (`234.0` vs. `202.0`, `1.16×` QEMU in Wave 5), and 16-bit QuickDraw (`178.2` vs. `176.3`), with 8-bit QuickDraw within `0.5 ms` of QEMU (`92.6` vs. `93.3`, `0.99×`).
 
 [Charts & full comparison →](https://khawkins98.github.io/SheepStation/compare.html#performance) · [Methodology & parity receipts (`docs/BENCHMARKS.md`)](docs/BENCHMARKS.md)
 
@@ -139,7 +139,7 @@ and the app's earlier name was *SiliconSheep*, which is why `NS_*` and `ns-*` na
 Thanks to Christian Bauer, Gwenolé Beauchesne, Marc Hellwig and the macemu contributors,
 kanjitalk755, Rui Carmo, and the Classic Mac researchers whose work made this possible, including
 QEMU, DingusPPC, Dolphin and Elliot Nunn. Full credits are in [`COPYRIGHT`](COPYRIGHT), on the
-[credits page](https://khawkins98.github.io/SheepStation/credits.html), and in
+[credits page](https://khawkins98.github.io/SheepStation/story.html#credits), and in
 [sources](docs/newworld-boot/glossary-and-sources.md). The project story is in the
 [August 2026 blog post](https://www.allaboutken.com/posts/20260810-newsheep-sheepshaver-mac-os-9-2-apple-silicon-jit/)
 and the [December 2026 release post](https://www.allaboutken.com/posts/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/).

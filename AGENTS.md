@@ -121,6 +121,10 @@ claim restatement (`tools/check_claim_references.py`, `#1572`). Standing limits:
 host, not into git: see [media host](CONTRIBUTING.md#media-host-for-images-and-clips). Uploading is
 publishing: get the maintainer's approval for the exact files before any upload.
 
+**Website and public copy punctuation:** Do not use em dashes (`—`, `&mdash;`, `&#8212;`) in
+website HTML pages or new public copy. Use colons, semicolons, periods, commas, or parentheses
+instead (`website/tools/check_site.py` enforces this on `website/*.html` and `website/*.js`).
+
 ## 6. Code comments
 
 Explain **why** for non-obvious behaviour (source/contract/invariant and failure prevented); do not

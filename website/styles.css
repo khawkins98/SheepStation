@@ -12,7 +12,7 @@ body{margin:0;background:var(--site-canvas);color:var(--site-ink);font:16px/1.55
 h1,h2,h3{text-wrap:balance}
 a{color:var(--site-accent);text-underline-offset:3px}
 a:hover{color:var(--site-ink)}
-a:focus-visible,summary:focus-visible,button:focus-visible,.compare-scroll:focus-visible{outline:3px solid var(--site-accent);outline-offset:4px}
+a:focus-visible,summary:focus-visible,button:focus-visible,.compare-scroll:focus-visible,[data-deck-stage]:focus-visible{outline:3px solid var(--site-accent);outline-offset:4px}
 img{max-width:100%;height:auto}
 .skip{position:absolute;left:-9999px}
 .skip:focus{left:12px;top:8px;padding:12px;background:#fff;z-index:9}
@@ -64,6 +64,15 @@ summary{font-weight:bold;cursor:pointer;padding:5px 0;min-height:40px}
 details p{margin-left:20px;color:#333}
 .footer{padding:24px 0 40px;font-size:12px;color:#555;display:flex;justify-content:space-between;align-items:flex-start;gap:14px 20px;flex-wrap:wrap}
 .footer-links{display:flex;flex-wrap:wrap;gap:6px 15px}
+.sitemap-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px 36px;align-items:start}
+.sitemap-col h2{font:normal 24px/1.15 Georgia,serif;letter-spacing:-.5px;margin:0 0 16px;padding-bottom:10px;border-bottom:2px solid var(--site-accent)}
+.sitemap-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:18px}
+.sitemap-list li{padding-bottom:16px;border-bottom:1px solid #d5dfe8}
+.sitemap-list li:last-child{border-bottom:0;padding-bottom:0}
+.sitemap-page{font:700 16px/1.3 Arial,Helvetica,sans-serif}
+.sitemap-list p{margin:5px 0 0;font-size:13.5px;line-height:1.45;color:#44515e}
+.sitemap-anchors{font-size:12px!important;line-height:1.55!important;color:#5c6b79!important}
+@media(max-width:860px){.sitemap-grid{grid-template-columns:1fr}}
 .independence{font-size:11px;line-height:1.6;color:#666;margin:4px 0 0;max-width:none}
 .footer .independence{order:3;flex-basis:100%}
 img[src$="/sheep.png"],.pixel-mascot{image-rendering:pixelated}
@@ -96,35 +105,6 @@ img[src$="/sheep.png"],.pixel-mascot{image-rendering:pixelated}
 .story-source{font-size:12px;color:#666;max-width:800px;padding-top:16px}
 .arch-sdl-logo{float:right;width:130px;height:auto;margin:4px 0 12px 22px}
 
-/* Product features page */
-.product-device{max-width:560px;margin:0 auto 35px}
-.product-device figcaption{font-size:12px;color:#666;text-align:center;margin-top:10px}
-.product-focus-note{max-width:850px;margin:0 0 35px;padding:25px 0;border-top:1px solid #bbb}
-.product-focus-note h2{font:normal 32px/1.15 Georgia,serif;letter-spacing:-.8px}
-.product-focus-note p{font-size:17px;line-height:1.65}
-.product-jump{border-top:3px solid var(--site-accent);margin:0 0 32px}
-.product-jump-details{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:#c4cdd5}
-.product-jump-details a{display:grid;grid-template-columns:minmax(56px,96px) minmax(0,1fr);gap:14px;align-items:center;padding:12px 16px;background:var(--site-panel);text-decoration:none}
-.product-jump-details a:focus-visible{outline-offset:-4px}
-.product-jump-details a:hover strong{text-decoration:underline}
-.product-jump-details img{width:100%;height:88px;object-fit:contain}
-.product-jump-details strong,.product-jump-details small{display:block}
-.product-jump-details small{color:#444;font:14px/1.4 Georgia,serif;margin-top:4px}
-.product-jump-more{display:flex;flex-wrap:wrap;gap:0 24px;padding:0 16px}
-.product-jump-more a{display:inline-flex;align-items:center;min-height:44px;font-size:14px}
-.product-group{display:grid;grid-template-columns:.85fr 1.2fr;gap:55px}
-.product-group>div{display:flow-root}
-.product-group ul{padding-left:20px;margin:0}
-.product-group li{margin-bottom:14px;line-height:1.65}
-.product-group p{font-size:17px}
-.product-live-capture{grid-column:1/-1;max-width:640px;margin:5px auto 0}
-.product-live-capture img{display:block;width:100%;height:auto;box-shadow:0 5px 20px #00000012;border-radius:10px}
-.product-live-capture figcaption{font:12px/1.6 Arial,Helvetica,sans-serif;color:#666;margin-top:12px;text-align:center}
-:where(.product-group) .product-feature-art{float:left;width:165px;height:130px;object-fit:contain;margin:3px 22px 12px 0}
-:where(.product-group:nth-child(even)) .product-feature-art{float:right;margin:3px 0 12px 22px}
-:where(#software) .product-feature-art{width:110px;height:160px}
-:where(#personal) .product-feature-art{float:none;display:block;width:280px;height:102px;margin:0 0 16px}
-
 /* Homepage setup gallery & ready band */
 .setup-gallery{display:grid;grid-template-columns:1fr 1.1fr;gap:42px;align-items:start}
 .gallery-copy>p{margin-bottom:25px}
@@ -147,15 +127,15 @@ img[src$="/sheep.png"],.pixel-mascot{image-rendering:pixelated}
 
 /* Download page scroll-driven CD story */
 html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
-.alpha-story{display:grid;grid-template-columns:.9fr 1.25fr;gap:24px;border-bottom:1px solid #bbb;position:relative}
-.alpha-story-copy{position:relative;z-index:1}
-.alpha-story-step{min-height:76svh;display:flex;flex-direction:column;justify-content:center;padding:60px 0;max-width:460px}
+.alpha-story{display:grid;grid-template-columns:.9fr 1.25fr;gap:36px;border-bottom:1px solid #bbb;position:relative}
+.alpha-story-copy{position:relative;z-index:1;min-width:0}
+.alpha-story-step{min-height:76svh;display:flex;flex-direction:column;justify-content:center;padding:60px 0;max-width:440px}
 .alpha-story .subhero{padding:60px 0}
 .alpha-story-step h2{font:normal clamp(36px,4vw,52px)/1.05 Georgia,serif;letter-spacing:-1.5px;margin:18px 0}
 .alpha-story-step .lede{font-size:19px}
 .alpha-preview-note{font:italic 20px/1.5 Georgia,serif;color:var(--site-accent);margin-top:25px}
 .alpha-scroll-cue{font-size:12px;margin-top:35px;color:#666}
-.alpha-story-art{position:sticky;top:18svh;align-self:start;margin:0;padding-top:35px;text-align:center;z-index:0;overflow:visible}
+.alpha-story-art{position:sticky;top:18svh;align-self:start;margin:0;padding-top:35px;text-align:center;z-index:0;overflow:visible;min-width:0}
 .alpha-story-art figcaption{font:11px/1.5 Arial,sans-serif;color:#666;margin:28px 0 24px}
 .alpha-art-credit{font:12px/1.65 Arial,Helvetica,sans-serif;color:#666;max-width:760px;margin:22px 0 30px}
 .alpha-art-credit cite{font-style:italic}
@@ -235,16 +215,12 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
 
 @media(max-width:800px){
   .bench-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .product-jump-details{grid-template-columns:1fr}
-  .product-jump-details a{grid-template-columns:76px minmax(0,1fr);gap:12px;padding:8px 12px}
-  .product-jump-details img{height:60px}
-  .product-jump-more{padding-inline:12px}
 }
 @media(max-width:740px){
   .wrap{padding:0 18px}
   .mast{align-items:flex-start;flex-direction:column;gap:3px}
   .mast nav{gap:20px}
-  .hybrid-hero,.columns,.setup-gallery,.ready-section,.product-group,.story-hero,.story-campaign-pair{grid-template-columns:1fr;gap:25px}
+  .hybrid-hero,.columns,.setup-gallery,.ready-section,.story-hero,.story-campaign-pair{grid-template-columns:1fr;gap:25px}
   .bench-row{grid-template-columns:1fr auto;gap:4px 10px}
   .bench-track{grid-column:1/-1;order:3}
   .bench-group-meta{display:block;margin:2px 0 0}
@@ -269,8 +245,6 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
   .legacy-hero img{height:260px}
   .story-opening p,.architecture-notes p,.story-focus p,.story-reading p{font-size:17px}
   .arch-sdl-logo{width:105px;margin:2px 0 10px 14px}
-  .product-group ul{font-size:15px}
-  .product-feature-art{width:145px;height:115px}
   .gallery-view{position:static}
   .gallery-stage{height:380px}
   .gallery-description{font-size:13px}
@@ -284,6 +258,7 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
   .alpha-story-step h1{font-size:42px}
   .alpha-story-step .lede{font-size:17px}
   .alpha-preview-note{font-size:18px}
+  .alpha-scroll-cue-text{display:none}
   .macbook-frame{padding:4px 4% 8px}
   .macbook-lid{border-radius:10px 10px 2px 2px;padding:7px 7px 9px}
   .macbook-notch{top:7px;height:8px}
@@ -297,9 +272,44 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
   /* Keep menu items clear of the camera notch on narrow phones. */
   .macbook-menubar-left span:nth-child(n+4){display:none}
 }
+
+/* Shared art-first screenshot slideshows ([data-deck]) and native <dialog> lightbox */
+.hero-deck-pills{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:10px auto 0;max-width:520px}
+.hero-deck-pills button{font:600 12px/1.1 Arial,Helvetica,sans-serif;color:var(--site-ink);background:var(--site-panel);border:1px solid #c5d1dc;border-radius:999px;padding:7px 11px;min-height:32px;cursor:pointer;transition:background-color .14s ease,color .14s ease,border-color .14s ease,transform .12s ease}
+.hero-deck-pills button:hover{border-color:var(--site-accent);color:var(--site-accent)}
+.hero-deck-pills button.is-active,.hero-deck-pills button[aria-pressed="true"]{background:var(--site-accent);border-color:var(--site-accent);color:#fff}
+.hero-deck-pills button:active{transform:scale(.96)}
+.hero-deck-meta{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px 14px;margin-top:6px;font-size:12px;color:#555}
+.hero-deck-meta a{font-weight:600}
+.macbook-desktop[data-deck-stage]{cursor:zoom-in;border-radius:6px}
+.macbook-desktop[data-deck-stage]:focus-visible{outline-offset:-3px}
+
+.deck-btn{font:600 12px/1 Arial,Helvetica,sans-serif;color:var(--site-ink);background:linear-gradient(#fff,#e6ecf1);border:1px solid #adb9c4;border-radius:6px;min-width:36px;min-height:36px;padding:0 10px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums;transition:transform .12s ease,border-color .14s ease}
+.deck-btn:hover{border-color:var(--site-accent);color:var(--site-accent)}
+.deck-btn:active{transform:scale(.96)}
+.deck-status{font:600 12px/1.2 Arial,Helvetica,sans-serif;color:#4f5c69;font-variant-numeric:tabular-nums;white-space:nowrap;padding:0 4px}
+
+dialog.ss-lightbox{border:0;padding:0;margin:auto;max-width:min(94vw,920px);width:100%;background:transparent;color:var(--site-ink);overflow:visible}
+dialog.ss-lightbox::backdrop{background:rgba(16,23,31,.72);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.ss-lb-shell{background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.35),0 0 0 1px rgba(0,0,0,.12);overflow:hidden}
+.ss-lb-bar{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--site-panel);border-bottom:1px solid #c9d3dc}
+.ss-lb-title{font:700 14px/1.2 Arial,Helvetica,sans-serif;color:var(--site-ink);margin-right:auto}
+.ss-lb-count{font:600 12px/1 Arial,Helvetica,sans-serif;color:var(--site-accent);font-variant-numeric:tabular-nums}
+.ss-lb-close{font:600 13px/1 Arial,Helvetica,sans-serif;background:#fff;color:var(--site-ink);border:1px solid #9eabba;border-radius:6px;padding:8px 12px;min-height:36px;cursor:pointer}
+.ss-lb-close:hover{border-color:var(--site-accent);color:var(--site-accent)}
+.ss-lb-figure{margin:0;padding:16px}
+.ss-lb-stage{display:flex;align-items:center;justify-content:center;min-height:240px;max-height:68vh;background:#f7f9fb;border-radius:8px;padding:10px}
+.ss-lb-img{display:block;max-width:100%;max-height:64vh;width:auto;height:auto;object-fit:contain;border-radius:4px}
+.ss-lb-img.is-capture{outline:1px solid rgba(0,0,0,.14);box-shadow:0 8px 24px rgba(0,0,0,.16)}
+.ss-lb-caption{margin:12px 0 0;font:14px/1.5 Arial,Helvetica,sans-serif;color:#3d4955;text-align:center}
+.ss-lb-nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-top:1px solid #dde4ea;background:#fafcfd}
+.ss-lb-prev,.ss-lb-next{font:600 13px/1 Arial,Helvetica,sans-serif;background:linear-gradient(#fff,#e4ebf0);color:var(--site-ink);border:1px solid #9eabba;border-radius:6px;padding:9px 14px;min-height:40px;cursor:pointer}
+.ss-lb-prev:hover,.ss-lb-next:hover{border-color:var(--site-accent);color:var(--site-accent)}
+.ss-lb-open{font-size:13px;font-weight:600;margin-inline:auto}
+
 @media(prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
-  .button:active{scale:1}
+  .button:active,.deck-btn:active,.hero-deck-pills button:active{scale:1;transform:none}
   .alpha-story-step{min-height:0;padding:40px 0}
   .alpha-story-art{position:relative;top:auto}
 }

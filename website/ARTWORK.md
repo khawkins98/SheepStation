@@ -15,6 +15,21 @@ packaging, and icon studies are not publication inputs.
 - Product page reference: maintainer-supplied photos of the Sonnet HARMONi G3 box and an Apple
   PowerBook G3 print spread. The detail strip takes its cue from the component cutouts and short
   feature captions, paired with SheepStation object illustrations.
+- Features spread & editorial iconography (`product.html`, `index.html`, `setup.html`,
+  `architecture.html`): Apple’s 1999 *Mac OS 9* 9-feature print sheet (archived on
+  [ApfelWiki](https://www.apfelwiki.de/Main/MacOS9)), paired with original SheepStation Lunar Launch
+  concept packaging (`rc2-box-lunar-launch.webp`), four feature cutouts (`rc2-tile-1-sheepssl.webp`,
+  `rc2-tile-3-virtual-pc.webp`, `rc2-tile-8-pdf-printer.webp`, `rc2-tile-9-powerbook-sleep.webp`),
+  and seven upgraded studio hardware/object cutouts (`rc2-icon-cockpit.webp`,
+  `rc2-icon-ethernet.webp`, `rc2-icon-flux.webp`, `rc2-icon-cd-stack.webp`, `rc2-icon-disc.webp`,
+  `rc2-icon-floppies.webp`, `rc2-icon-g4-sheep.webp`), all hosted on
+  `https://media.allaboutken.com/n/sheepstation/website/` rather than committed into git.
+  Original Apple packaging artwork is not redistributed here. Interactive slideshows and the
+  `product.html#gallery` application gallery also embed published live Mac OS 9.2.2 captures from the
+  maintainer’s media host (`rc2-live-sheepssl-hn.webp` showing Internet Explorer 5 loading Hacker
+  News via SheepSSL, `rc2-live-vpc-freedos-ver.webp` and `rc2-live-vpc-freedos-install.webp`
+  showing Virtual PC 6.1 booting FreeDOS 1.2 via G4 little-endian mode, `SheepStation Settings`,
+  `Finder → Special → Hibernate`, `LaserWriter 8` PDF printing, and `PowerBook3,2` battery telemetry).
 - SheepStation (formerly NewSheep and SiliconSheep) builds on SheepShaver and the cebix, kanjitalk755, and rcarmo branches.
 - `assets/sdl-logo.png` is Arne Claus’s [official SDL logo](https://www.libsdl.org/media/SDL_logo_b.png),
   kept as supplied. The [SDL project FAQ](https://wiki.libsdl.org/SDL3/FAQGeneral#is-there-an-official-logo)
