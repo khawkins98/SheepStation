@@ -193,8 +193,10 @@ text/css`, no `Content-Encoding` other than identity, no `Content-Range`, a body
 2 MiB in UTF-8 or windows-1252 (decided as CSS Syntax 3.2 does: BOM, then the `charset`
 parameter, then an exact `@charset`, then UTF-8). Invalid UTF-8 becomes `\00FFFD` when UTF-8
 was declared; with no declaration such a sheet is relayed unchanged (its real encoding is the
-referring page's, which the bridge cannot know). A sheet that is already ASCII is relayed byte
-for byte. The rewritten response gets a new `Content-Length` (Content-Length, chunked and
+referring page's, which the bridge cannot know). The escape step leaves ASCII sheets unchanged. With page simplification
+enabled, the bridge also reduces CSS declarations on both ASCII and escaped sheets.
+A `reduced=1` suffix records that change. Reduced sheets lose origin validators and
+use the simplified page cache policy below. The rewritten response gets a new `Content-Length` (Content-Length, chunked and
 close-delimited bodies are all re-framed); framing the bridge cannot follow switches that
 connection to a raw relay. For a request whose path ends in `.css` the bridge drops
 `Accept-Encoding`, because Navigator offers gzip and a compressed sheet cannot be rewritten.

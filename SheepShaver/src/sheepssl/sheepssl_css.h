@@ -23,8 +23,8 @@
 //   - only a body of at most kCssBodyMax bytes whose output is at most
 //     kCssOutMax bytes, in UTF-8 or windows-1252 (the WHATWG family that also
 //     covers iso-8859-1 and us-ascii labels);
-//   - a body with no non-ASCII byte (and no BOM) is relayed byte-for-byte,
-//     head and framing included;
+//   - the escape alone relays ASCII bodies without a BOM byte-for-byte.
+//     With page simplification on, css_reduce may still change them.
 //   - any framing the parser cannot follow exactly switches the connection to
 //     raw passthrough for good, so a parser gap degrades to today's relay,
 //     never to a corrupted stream.
@@ -58,6 +58,11 @@ constexpr size_t kCssBodyMax = 2u << 20;
 // hostile all-non-ASCII body could grow up to 8x; the output is capped at 2x
 // the body cap and an over-cap result is relayed unchanged instead.
 constexpr size_t kCssOutMax = 4u << 20;
+
+// Reduce a sheet or an inline declaration list after charset escaping.
+// Use distinct buffers. Only a true result supplies output. Unchanged,
+// structurally ambiguous, non-ASCII and over-cap input return false.
+bool css_reduce(const std::string &ascii, bool declarations_only, std::string &out);
 
 enum class CssCharset { utf8, windows1252, unsupported };
 
