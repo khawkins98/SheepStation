@@ -114,7 +114,13 @@ func (q request) decode(b []byte) (result, int) {
 			return result{}, ioError
 		}
 	case 'R':
-		if r.kind != file || len(r.data) > int(q.length) {
+		// Classic dataFork clips the request at EOF and rejects a
+		// short FSRead. Do not turn a truncated reply into early EOF.
+		var expected uint32
+		if q.offset < r.size {
+			expected = min(q.length, r.size-q.offset)
+		}
+		if r.kind != file || len(r.data) != int(expected) {
 			return result{}, ioError
 		}
 	case 'S':

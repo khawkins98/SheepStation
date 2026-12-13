@@ -350,3 +350,42 @@ func TestWriteAcknowledgement(t *testing.T) {
 		}
 	}
 }
+
+func TestReadAcknowledgement(t *testing.T) {
+	// All frames describe the same 500-byte fork. Linux must see a
+	// short successful read only when the requested range reaches EOF.
+	for _, tc := range []struct {
+		offset, length, returned int
+		want                     int
+	}{
+		{0, 500, 0, ioError},
+		{0, 500, 499, ioError},
+		{0, 500, 500, 0},
+		{10, 4, 4, 0},
+		{497, 10, 2, ioError},
+		{497, 10, 3, 0},
+		{497, 10, 4, ioError},
+		{500, 10, 0, 0},
+		{500, 10, 1, ioError},
+		{501, 10, 0, 0},
+		{501, 10, 1, ioError},
+		{5, 0, 0, 0},
+	} {
+		s := newServer(func(q request) (result, int) {
+			frame := make([]byte, 8+tc.returned)
+			frame[1] = file
+			be.PutUint16(frame[2:], uint16(tc.returned))
+			be.PutUint32(frame[4:], 500)
+			return q.decode(frame)
+		})
+		read := ioPayload(uint64(tc.offset), make([]byte, tc.length))[:40]
+		reply := s.dispatch(packet(15, s.intern("Doc"), read))
+		wantBytes := tc.returned
+		if tc.want != 0 {
+			wantBytes = 0
+		}
+		if len(reply) != 16+wantBytes || le.Uint32(reply[4:]) != uint32(-tc.want) {
+			t.Errorf("%+v: got FUSE reply %d bytes, errno %d", tc, len(reply), -int32(le.Uint32(reply[4:])))
+		}
+	}
+}
