@@ -130,3 +130,59 @@ Raw snapshots retain ATA v1. The v2 block binds the substituted sectors to
 their device slots. Restore requires the same view. For an older raw snapshot
 of an eligible disk, use the raw switch. Invalidating an overlay prevents
 snapshotting until a fresh boot because RAM can still contain the driver.
+
+### Driver lifecycle
+
+`ata-driver/atadisk.s` defines the current driver. `ata_driver.py` carries its
+reproducible payload and the padded hashes of previous releases. Old images
+supply their own historical bytes. The emulator ships no old implementations.
+`apm.py` defines the disk layout. `gen_ata_overlay.py` builds the Unix backend's
+read-only data from those sources. `sheeplib/media.py` owns inspection and
+copy upgrades. The app delegates to `sheep` and has no separate migration.
+
+| Stored driver | Normal launch | Permanent upgrade |
+| --- | --- | --- |
+| Current | Read as stored | None needed |
+| Known older, eligible | Serve current from memory | Optional refreshed copy |
+| Known older, copy-only or outside overlay bounds | `sheep` stops and shows recovery | Refresh a copy if validation succeeds |
+| Unknown generated | Warn and read as stored | Preserve until identified |
+| Apple, third-party or unrecognized | Read as stored | Outside this mechanism |
+
+### Upgrade an existing image
+
+Shut down the guest fully and disconnect the disk from other guests. If a
+saved session matters, resume it with its original build and disk first, then
+shut down. From the repository root, choose a new output path and run the
+copy step only for a recognized older driver.
+
+```sh
+SheepShaver/tools/sheep media inspect "Old Mac.dsk"
+SheepShaver/tools/sheep media refresh-driver "Old Mac.dsk" -o "Updated Mac.dsk"
+SheepShaver/tools/sheep media inspect "Updated Mac.dsk"
+```
+
+Confirm the copy reports `current`. Import it as a new Mac or reconnect it
+as the removable disk. Cold boot and check Finder and your files before
+switching over. Keep the original for rollback. New writes to the copy do
+not propagate back. Make new snapshots after switching. If validation fails,
+keep the original and investigate the layout before doing anything else.
+
+### Release and retirement
+
+1. For a new payload, reproduce it from assembly, append its padded digest to
+   `PADDED_IDENTITIES` and extend the history pin in `test_driver_history`.
+   Verify the previous release against copy upgrades and compare default and
+   raw boots in system, secondary and exchange roles. Refresh managed test
+   assets under new names and update their manifest hashes.
+2. Before withdrawing automatic support, verify a copy upgrade preserves the
+   volumes and boots or mounts, move managed assets off that identity, and
+   publish the upgrade and snapshot instructions. Old snapshots may require
+   the previous build. There is no time-based expiry.
+3. To retire one identity, add its full padded digest to `COPY_ONLY_IDENTITIES`
+   and rebuild. Keep it in the ledger. The backend stops substituting it and
+   normal launches offer the copy upgrade. Test both outcomes with
+   `test_file_overlay_matches_refresh` and `test_retired_driver_keeps_copy_upgrade`.
+4. Once no supported image needs a legacy layout, remove its recognition from
+   both the backend and launcher together. Keep the offline converter and its
+   fixtures. Remove snapshot readers only when the corresponding saved states
+   are outside support. Never reinterpret an old snapshot as a raw disk boot.

@@ -347,7 +347,9 @@ no Apple ROM bytes are included in the app or repository.
   OldWorld CD-ROM selection stays stopped-only. **Import** in Library imports SheepShaver prefs
   (import system disks via **New Mac**). When a disk has a recognized older SheepStation
   driver and a supported partition map, SheepStation supplies the current driver in memory
-  without replacing the file. Guest writes still go to the disk.
+  without replacing the file. Guest writes still go to the disk. For a permanent upgrade,
+  [make and verify an updated copy](../SheepShaver/docs/DEV-ATA.md#upgrade-an-existing-image)
+  while the Mac is shut down.
 - **Disk management:** APFS `clonefile` backup, duplicate, resize, add, and remove.
 - **Shared Folders and clipboard:** one stopped-only host directory exposed as `Unix` (off by
   default). **Clipboard Sharing** in **Shared Folders** (`noclipboard`) is bidirectional and

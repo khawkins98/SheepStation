@@ -35,6 +35,23 @@ class DriverArtifactCase(unittest.TestCase):
         self.assertEqual(hashlib.sha256(ata_driver.padded_driver_image()).hexdigest(),
                          ata_driver.PADDED_IDENTITIES[-1])
 
+    def test_only_historical_drivers_can_be_retired(self):
+        import contextlib
+        import io
+        from unittest import mock
+        import gen_ata_overlay
+
+        history = ata_driver.PADDED_IDENTITIES
+        for digest in (history[-1], "0" * 64):
+            with mock.patch.object(ata_driver, "COPY_ONLY_IDENTITIES", {digest}), \
+                    self.assertRaisesRegex(ValueError, "only historical"):
+                gen_ata_overlay.emit()
+        with mock.patch.object(ata_driver, "COPY_ONLY_IDENTITIES", set(history[:-1])), \
+                contextlib.redirect_stdout(io.StringIO()) as header:
+            gen_ata_overlay.emit()
+        for digest in history:
+            self.assertNotIn(digest, header.getvalue())
+
     def test_file_overlay_matches_refresh(self):
         import contextlib
         import os
@@ -58,8 +75,11 @@ class DriverArtifactCase(unittest.TestCase):
             src.write_bytes(disk)
             with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", {digest}):
                 media.refresh_generated_driver(src, dst)
-            ledger = (digest, *ata_driver.PADDED_IDENTITIES)
+            retired = old[:-1] + b"?"
+            retired_hash = hashlib.sha256(retired).hexdigest()
+            ledger = (digest, retired_hash, *ata_driver.PADDED_IDENTITIES)
             with mock.patch.object(ata_driver, "PADDED_IDENTITIES", ledger), \
+                    mock.patch.object(ata_driver, "COPY_ONLY_IDENTITIES", {retired_hash}), \
                     (root / "ata_overlay_data.h").open("w") as out, contextlib.redirect_stdout(out):
                 gen_ata_overlay.emit()
             subprocess.run(["c++", "-std=c++11", "-DMACHINE_PROFILE_STANDALONE_TEST",
@@ -89,7 +109,8 @@ class DriverArtifactCase(unittest.TestCase):
             check(disk, active=True)
             check(disk, enabled=True, active=True)
             check(dst.read_bytes())
-            check(apm.wrap_hfs_with_driver(bare_hfs(), old[:-1] + b"?"))
+            check(apm.wrap_hfs_with_driver(bare_hfs(), retired))
+            check(apm.wrap_hfs_with_driver(bare_hfs(), old[:-1] + b"~"))
             for offset in (16, 32, 1024 + 116, 6*512 + 8, 7*512 + 12, 70*512):
                 malformed = bytearray(disk)
                 malformed[offset] ^= 1

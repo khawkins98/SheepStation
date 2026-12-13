@@ -213,6 +213,10 @@ share that controller and DBDMA engine (`dev_dbdma.cpp`), matching real Power Ma
   `sheep media create --preformat-from`) carry Apple's `Apple_Driver_ATA`, which negotiates MWDMA2
   automatically; synthetic disks carrying SheepShaver's `atadisk.s` remain on PIO (`0x20`/`0x30`)
   until `atadisk.s` is taught DMA.
+- **Generated ATA drivers** use one current payload and an append-only identity ledger.
+  The Unix ATA file backend owns the guest view for both PIO and DMA. Launchers report
+  eligibility and offer a copy upgrade. They never install a driver on the original image.
+  See [driver ownership, upgrades and retirement](../SheepShaver/docs/DEV-ATA.md#driver-lifecycle).
 - **Steady-state PIO path:** When PIO is active, multi-sector commands still batch into single host
   `pread`/`pwrite` syscalls (`#3242`), `AtaRead` mid-sector 16/32-bit FIFO hits run as a frameless
   leaf, and thread-local `MMIOAccessPC` tracking on the 16-bit direct path is refcount-gated behind

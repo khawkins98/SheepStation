@@ -596,6 +596,22 @@ class BootArgvCase(unittest.TestCase):
         self.assertEqual(system.read_bytes(), boot)
         self.assertEqual(exchange.read_bytes(), data)
 
+    def test_retired_driver_keeps_copy_upgrade(self):
+        payload, digest = stale_driver_disk()
+        original, copy = self.root / "old.dsk", self.root / "new.dsk"
+        original.write_bytes(payload)
+        media = sheep_cli.media_mod
+        with mock.patch.object(media, "REFRESHABLE_DRIVER_SHA256", {digest}), \
+                mock.patch.object(ata_driver, "COPY_ONLY_IDENTITIES", {digest}):
+            with self.assertRaises(sheep_cli.StaleDriverRefusal) as refusal:
+                sheep_cli.exchange_path(str(original))
+            self.assertIn("refresh-driver", str(refusal.exception))
+            media.refresh_generated_driver(original, copy)
+            self.assertEqual(media.generated_driver_state(copy), "current")
+            self.assertEqual(sheep_cli.exchange_path(str(copy))[0], copy.resolve())
+        self.assertEqual(original.read_bytes(), payload)
+        self.assertEqual(copy.read_bytes()[128*512:], payload[128*512:])
+
     def test_exchange_disk_with_stale_generated_driver_is_refused_with_recovery(self):
         # #58: this disk used to attach, boot, and silently never mount in the guest.
         payload, old_hash = noncanonical_stale_disk()

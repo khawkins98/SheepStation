@@ -61,6 +61,11 @@ PADDED_IDENTITIES = (
     "51051b20d60f240f6c5921ebcb1e54f8f91e58d4dd0c2de83f8de89735ea6f82",
 )
 
+# A retired digest stays in PADDED_IDENTITIES for inspection and copy upgrades.
+# Retire by exact digest so changing the order cannot retire another release.
+COPY_ONLY_IDENTITIES = frozenset()
+
+
 def driver_image():
     """Return the exact unpadded payload and verify its committed identity."""
     actual = hashlib.sha256(_DRIVER).hexdigest()

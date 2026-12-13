@@ -387,6 +387,8 @@ def overlay_eligible(source: Path, stale_hash: str) -> bool:
     change, but only the original free tail or a single graft can follow p6.
     test_file_overlay_matches_refresh exercises both sides on the same bytes.
     """
+    if stale_hash in ata_driver.COPY_ONLY_IDENTITIES:
+        return False
     with source.open("rb") as fp:
         prefix = fp.read(apm.SYNTH_HFS_START * BS)
         sectors, partial = divmod(os.fstat(fp.fileno()).st_size, BS)
