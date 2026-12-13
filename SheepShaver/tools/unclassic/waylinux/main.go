@@ -243,7 +243,7 @@ func serve(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) error {
 		return err
 	}
 	if rgb {
-		return colourServe(ptr, keyboard, pid, in, out)
+		return colourServe(ptr, keyboard, pid, in, out, &appExit{})
 	}
 	r := bufio.NewScanner(in)
 	r.Buffer(make([]byte, 64), 64)

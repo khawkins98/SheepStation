@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"io"
+	"os/exec"
+	"testing"
+)
 
 func TestOnlyOneOwnedFocus(t *testing.T) {
 	tile := node{PID: 7, Shell: "xdg_shell", ID: 5}
@@ -125,5 +130,85 @@ func TestManagedEditorTarget(t *testing.T) {
 		if got, err := editorTarget([]string{"--managed", app}); err != nil || got != want {
 			t.Fatal(app, got, err)
 		}
+	}
+}
+
+// Simulate the manager retiring its input after receiving the marker.
+type exitPipe struct {
+	bytes.Buffer
+	input chan string
+}
+
+func (p *exitPipe) Write(b []byte) (int, error) {
+	close(p.input)
+	return p.Buffer.Write(b)
+}
+
+func TestManagedExitCredit(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		out := &exitPipe{input: make(chan string, 2)}
+		g := gate{seq: 7, pending: pending}
+		if pending {
+			out.input <- "UW KEY quit 0"
+			out.input <- "UW ACK 7 0"
+		}
+		x := appExit{done: make(chan struct{})}
+		app := exec.Command("/usr/bin/true")
+		if err := app.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			x.err = app.Wait()
+			close(x.done)
+		}()
+		err := x.finish(lostView, 123, &g, out.input, nil, out)
+		if err != io.EOF || g.pending || out.String() != "UE CLOSED 123\n" {
+			t.Fatal(err, g.pending, out.String())
+		}
+	}
+}
+
+func TestManagedExitRejected(t *testing.T) {
+	for _, why := range []string{"standalone", "running", "failed", "disconnect", "output", "invalid", "uncredited", "premature", "capture"} {
+		t.Run(why, func(t *testing.T) {
+			x := appExit{done: make(chan struct{})}
+			g := gate{seq: 2}
+			input := make(chan string, 1)
+			failed := make(chan error, 1)
+			cause := lostView
+			switch why {
+			case "standalone":
+				x.done = nil
+			case "running":
+				// A user request to quit may still be waiting on a save dialog.
+				input <- "UW KEY quit 0"
+			case "failed":
+				x.err = exec.Command("/usr/bin/false").Run()
+				if _, ok := x.err.(*exec.ExitError); !ok {
+					t.Fatal(x.err)
+				}
+			case "disconnect":
+				close(input)
+			case "output":
+				failed <- io.ErrClosedPipe
+			case "invalid":
+				g.pending = true
+				input <- "UW ACK 1 0"
+			case "uncredited":
+				g.pending = true
+				close(input)
+			case "premature":
+				g.seq = 0
+			case "capture":
+				cause = io.ErrUnexpectedEOF
+			}
+			if x.done != nil && why != "running" {
+				close(x.done)
+			}
+			out := &exitPipe{input: input}
+			if err := x.finish(cause, 123, &g, input, failed, out); err == nil || out.Len() != 0 {
+				t.Fatal(err, out.String())
+			}
+		})
 	}
 }

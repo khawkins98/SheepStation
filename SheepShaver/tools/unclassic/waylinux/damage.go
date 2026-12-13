@@ -6,12 +6,14 @@ import (
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // Disposable, trusted single-output Sway. Use v2 copy_with_damage and one
@@ -70,6 +72,8 @@ type update struct {
 	rects int
 	err   error
 }
+
+var lostView = errors.New("unowned output")
 
 func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) error {
 	if err := bind(c, "zwlr_screencopy_manager_v1", "wl_output", "wl_shm"); err != nil {
@@ -133,7 +137,7 @@ func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) er
 				// immediate recapture after a transition, even if pixels stop changing.
 				before, ok = captureFocus(pid)
 				if !ok {
-					return fmt.Errorf("unowned output before capture")
+					return fmt.Errorf("%w before capture", lostView)
 				}
 				op := uint32(2)
 				if fresh {
@@ -153,7 +157,7 @@ func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) er
 				}
 				ev.focus, ok = captureFocus(pid)
 				if !ok {
-					return fmt.Errorf("unowned output after capture")
+					return fmt.Errorf("%w after capture", lostView)
 				}
 				fresh = ev.focus != before
 				if fresh {
@@ -192,10 +196,81 @@ func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) er
 
 }
 
+// A nil done channel disables exit reporting for the browser, calculator
+// and standalone editor. The managed editor publishes err by closing done.
+type appExit struct {
+	done chan struct{}
+	err  error
+}
+
+func (x *appExit) finish(cause error, pid int, g *gate, cmds <-chan string, failed <-chan error, out io.Writer) error {
+	if x.done == nil || !errors.Is(cause, lostView) {
+		return cause
+	}
+	// The compositor can remove the final view just before the process
+	// exits. Never infer success from a lost view, EOF or a Quit command.
+	select {
+	case <-x.done:
+		if x.err != nil {
+			return x.err
+		}
+	case <-time.After(2 * time.Second):
+		return cause
+	}
+
+	// The encoder writes asynchronously. Its final image must have
+	// reached Classic and been acknowledged before another record can
+	// share this pipe. Discard any late input without dispatching it.
+	for g.pending {
+		select {
+		case err := <-failed:
+			return err
+		case cmd, ok := <-cmds:
+			if !ok {
+				return io.ErrUnexpectedEOF
+			}
+			if !g.ack(cmd) {
+				if verb, _, _ := parse(cmd, true); verb == "" {
+					return errors.New("invalid command at exit")
+				}
+			}
+		}
+	}
+	// A queued disconnect or failed encoder takes precedence even if
+	// Wait was ready in the same dispatcher turn.
+drain:
+	for {
+		select {
+		case err := <-failed:
+			return err
+		case cmd, ok := <-cmds:
+			if !ok {
+				return io.ErrUnexpectedEOF
+			}
+			if verb, _, _ := parse(cmd, true); verb == "" {
+				return errors.New("unexpected command after credit")
+			}
+		default:
+			break drain
+		}
+	}
+	if g.seq == 0 {
+		return errors.New("exit without a frame")
+	}
+	if _, err := fmt.Fprintf(out, "UE CLOSED %d\n", pid); err != nil {
+		return err
+	}
+	// The host sends STOP to the manager, which retires the process group.
+	// Returning early would race that barrier and turn stdout EOF into FAILED.
+	for range cmds {
+	}
+	return io.EOF
+}
+
 // Do not put an image on the console during the login handoff. The first
 // explicit GET subscribes to damage events. Every subsequent GET sends the
 // most recently completed frame even when its pixels have not changed.
-func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) error {
+func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer, exit *appExit) error {
 	reader := bufio.NewScanner(in)
 	reader.Buffer(make([]byte, 64), 64)
 	if !reader.Scan() || reader.Text() != "UW GET 0 0" || !focused(pid) {
@@ -305,15 +380,20 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 			}
 		}
 	}()
+	finish := func(err error) error {
+		return exit.finish(err, pid, &g, cmds, failed, out)
+	}
 	for {
 		select {
+		case <-exit.done:
+			return finish(lostView)
 		case ev := <-events:
 			if ev.err != nil {
-				return ev.err
+				return finish(ev.err)
 			}
 			f, ok := active(pid)
 			if !ok {
-				return fmt.Errorf("unexpected focus")
+				return finish(fmt.Errorf("%w: unexpected focus", lostView))
 			}
 			// An image queued while the dispatcher was occupied must never
 			// be relabelled with the new focus or grant input to that target.
@@ -338,7 +418,7 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 				drawn = pending
 				cur, valid := active(pid)
 				if !valid {
-					return fmt.Errorf("target changed")
+					return finish(fmt.Errorf("%w: target changed", lostView))
 				}
 				if !latest.current(cur) {
 					drawn = focusInfo{}
@@ -353,9 +433,12 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 				continue
 			}
 			verb, args, key := parse(cmd, keyboard != nil)
+			if verb == "" {
+				return fmt.Errorf("bad command")
+			}
 			f, valid := active(pid)
 			if !valid {
-				return fmt.Errorf("unexpected target")
+				return finish(fmt.Errorf("%w: unexpected target", lostView))
 			}
 			switch verb {
 			case "GET":

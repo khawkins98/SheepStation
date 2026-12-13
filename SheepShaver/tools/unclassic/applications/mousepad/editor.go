@@ -220,7 +220,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer stop(app)
+	var exit appExit
+	defer func() {
+		if exit.done == nil {
+			stop(app)
+			return
+		}
+		// The watcher owns Wait even on a protocol error. Process.Kill
+		// cannot signal an already reaped or recycled process.
+		app.Process.Kill()
+		<-exit.done
+	}()
 	pid := app.Process.Pid
 	for i := 0; i < 120; i++ {
 		time.Sleep(100 * time.Millisecond)
@@ -249,7 +259,16 @@ func run() error {
 		if _, err = fmt.Fprintf(out, "%s %d %s\n", marker, pid, exe); err != nil {
 			return err
 		}
-		return colourServe(ptr, keyboard, pid, in, out)
+		if managed {
+			// Only the mapped, executable-checked child can prove normal
+			// exit. A Quit shortcut can instead open a save dialog.
+			exit.done = make(chan struct{})
+			go func() {
+				exit.err = app.Wait()
+				close(exit.done)
+			}()
+		}
+		return colourServe(ptr, keyboard, pid, in, out, &exit)
 	}
 	return errors.New("application did not map")
 }
