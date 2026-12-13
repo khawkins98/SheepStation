@@ -100,3 +100,107 @@ class ConsoleTest(unittest.TestCase):
                 for profile in ("WCT", "WCNT", "T", ""):
                     with self.assertRaises(ValueError):
                         shared.prepare(args, None, root, profile)
+
+
+class ManagedConsoleTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(tmp.cleanup)
+        self.path = str(Path(tmp.name) / "U")
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(self.path)
+        listener.listen(1)
+        port, self.guest = socket.socketpair()
+        self.guest.settimeout(2)
+        self.addCleanup(self.guest.close)
+        self.stop = threading.Event()
+        self.menu = MenuClock()
+        self.thread = threading.Thread(
+            target=console.managed, args=(listener, port, self.stop, self.menu)
+        )
+        self.thread.start()
+        self.addCleanup(self.thread.join, 3)
+        self.addCleanup(self.stop.set)
+
+    def connect(self):
+        mac = socket.socket(socket.AF_UNIX)
+        self.addCleanup(mac.close)
+        mac.settimeout(2)
+        mac.connect(self.path)
+        return mac
+
+    def expect(self, data):
+        self.assertEqual(self.guest.recv(len(data), socket.MSG_WAITALL), data)
+
+    def quiet(self):
+        import select
+
+        self.assertFalse(select.select([self.guest], [], [], 0.05)[0])
+
+    def retired(self):
+        self.thread.join(2)
+        self.assertFalse(self.thread.is_alive())
+        self.assertEqual(self.guest.recv(1), b"")
+
+    def test_partial_output_then_reopen(self):
+        first = self.connect()
+        self.expect(b"GO 1\n")
+        first.sendall(b"\xfeA")
+        self.expect(b"\x01A")
+        self.guest.sendall(b"\x08a")
+        self.assertEqual(first.recv(1), b"a")
+        first.sendall(console.DETACH)
+        first.close()
+        self.expect(b"\0")
+        second = self.connect()
+        # A fake marker inside the remaining seven output bytes cannot
+        # authorize a new GO. The real END can itself be fragmented.
+        self.guest.sendall(b"\0END 1\n\0EN")
+        self.quiet()
+        self.guest.sendall(b"D 1\n")
+        self.expect(b"GO 2\n")
+        self.assertFalse(self.menu.until)
+        self.guest.sendall(b"\x01B")
+        self.assertEqual(second.recv(1), b"B")
+        second.sendall(console.DETACH)
+        self.expect(b"\0")
+        self.guest.sendall(b"\0END 2\n")
+
+    def test_exit_requires_later_quit(self):
+        first = self.connect()
+        self.expect(b"GO 1\n")
+        self.guest.sendall(b"\x01a\0")
+        self.assertEqual(first.recv(1), b"a")
+        self.assertEqual(first.recv(1), b"")
+        self.expect(b"\0")
+        self.guest.sendall(b"END 1\n")
+        second = self.connect()
+        self.quiet()
+        first.sendall(b"ignored" + console.DETACH)
+        self.expect(b"GO 2\n")
+        second.sendall(console.DETACH)
+        self.expect(b"\0")
+        self.guest.sendall(b"\0END 2\n")
+
+    def test_missing_detach_retires(self):
+        mac = self.connect()
+        self.expect(b"GO 1\n")
+        mac.close()
+        self.expect(b"\0")
+        self.retired()
+
+    def test_wrong_generation_retires(self):
+        mac = self.connect()
+        self.expect(b"GO 1\n")
+        mac.sendall(console.DETACH)
+        self.expect(b"\0")
+        self.guest.sendall(b"\0END 2\n")
+        self.retired()
+
+    def test_trailing_output_retires(self):
+        mac = self.connect()
+        self.expect(b"GO 1\n")
+        mac.sendall(console.DETACH)
+        self.expect(b"\0")
+        self.guest.sendall(b"\0END 1\nextra")
+        self.retired()

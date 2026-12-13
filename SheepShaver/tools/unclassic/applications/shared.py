@@ -471,7 +471,10 @@ def shared(work, cmd, listeners, cancel, args, rec):
                 threads.append(t)
             if "T" in listeners:
                 t = threading.Thread(
-                    target=console.relay, args=(listeners["T"], ports["T"], stop, menu)
+                    target=console.managed
+                    if getattr(args, "editors", None)
+                    else console.relay,
+                    args=(listeners["T"], ports["T"], stop, menu),
                 )
                 t.start()
                 threads.append(t)
@@ -718,7 +721,10 @@ def launch(args, cancel, selected=None):
         listeners = {}
         for slot in channels(args, selected):
             s = stack.enter_context(socket.socket(socket.AF_UNIX))
-            s.bind(str(work / slot))
+            # Linux keeps its T port. A distinct private socket opts only
+            # this workspace into the explicit-detach bridge.
+            endpoint = "U" if slot == "T" and getattr(args, "editors", None) else slot
+            s.bind(str(work / endpoint))
             s.listen(1)
             listeners[slot] = s
         cmd = [

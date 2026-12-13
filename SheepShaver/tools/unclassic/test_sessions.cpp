@@ -213,6 +213,47 @@ int main() {
         assert(!raw("[UNCLASSICT]T") && !raw("[UNCLASSICT]R"));
         if (reset) assert(term.dispatch(launch, sizeof launch, regs) && !regs[0]);
     }
+    // Only the documents workspace binds U. Even a shell that has
+    // already exited needs an explicit Quit before a new launch.
+    int managed = listener('U');
+    for (bool reset : {true, false}) {
+        UnclassicBridge term;
+        auto raw = [&](const char *packet) {
+            assert(term.dispatch(packet, strlen(packet), regs));
+            return regs[0];
+        };
+        assert(!raw("[UNCLASSICT]R") && !raw("[UNCLASSICT]Wno"));
+        assert(raw("[UNCLASSICT]T") == 0x55430000);
+        int conn = accept(managed, nullptr, nullptr);
+        assert(conn >= 0);
+        assert(!raw("[UNCLASSICT]T") && !raw("[UNCLASSICT]W\xfd"));
+        assert(raw("[UNCLASSICT]Wok") == 0x55430002);
+        assert(recv(conn, buf, 2, MSG_WAITALL) == 2 && !memcmp(buf, "ok", 2));
+        if (reset) {
+            term.reset();
+            assert(!recv(conn, buf, 1, 0));
+            close(conn);
+            assert(!raw("[UNCLASSICT]T"));
+            continue;
+        }
+        assert(!shutdown(conn, SHUT_WR));
+        assert(!raw("[UNCLASSICT]R") && !raw("[UNCLASSICT]Wno"));
+        assert(!raw("[UNCLASSICT]T"));
+        assert(raw("[UNCLASSICT]X") == 0x55430000);
+        assert(recv(conn, buf, 1, 0) == 1 && (unsigned char)buf[0] == 0xfd);
+        assert(!recv(conn, buf, 1, 0));
+        close(conn);
+        assert(!raw("[UNCLASSICT]Wno") && !raw("[UNCLASSICN]R"));
+        assert(raw("[UNCLASSICT]T") == 0x55430000);
+        conn = accept(managed, nullptr, nullptr);
+        assert(conn >= 0 && raw("[UNCLASSICT]R") == 0x55430000);
+        assert(raw("[UNCLASSICT]X") == 0x55430000);
+        assert(recv(conn, buf, 1, 0) == 1 && (unsigned char)buf[0] == 0xfd);
+        close(conn);
+        term.reset();
+        assert(!raw("[UNCLASSICT]T") && !raw("[UNCLASSICD]T"));
+    }
+    close(managed);
     close(store);
     close(volume);
     close(terminal);
@@ -261,7 +302,7 @@ int main() {
         close(e.peer);
         close(e.listener);
     }
-    for (char slot : "WCMAGRNTSD") if (slot) {
+    for (char slot : "WCMAGRNTSDU") if (slot) {
         char file[128];
         snprintf(file, sizeof file, "%s/%c", path, slot);
         assert(!unlink(file));

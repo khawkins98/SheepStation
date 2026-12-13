@@ -1,5 +1,5 @@
 // Experimental Mac-only serial transport. Accessed on the emulation thread.
-// One host-provisioned connection per engine lifetime. The entire guest is
+// The workspace may provision a fresh shell after explicit Quit. The guest is
 // trusted with this disposable Linux console, never with a host command line.
 #pragma once
 #include <stdint.h>
@@ -20,6 +20,9 @@ class UnclassicBridge {
 #ifdef __APPLE__
     int fd = -1;
     bool retired = false;
+    // Only the documents workspace binds U instead of the legacy T socket.
+    // Once used it must seal a warm reset even between successful launches.
+    bool managedTerminal = false, terminalEOF = false;
     // Sharing can outlive Terminal. Closing either must leave the other
     // service alone, and no new client may inherit an unfinished transfer.
     int volumeFD = -1;
@@ -55,7 +58,7 @@ class UnclassicBridge {
         addr.sun_len = sizeof addr;
         strcpy(addr.sun_path, path);
         if (paired) {
-            if (requested != 'T' && requested != 'S' && requested != 'N' && requested != 'D')
+            if (requested != 'T' && requested != 'U' && requested != 'S' && requested != 'N' && requested != 'D')
                 return -1;
             const size_t n = strlen(path);
             addr.sun_path[n] = '/';
@@ -126,8 +129,13 @@ class UnclassicBridge {
 
     bool attach(char requested) {
         if (fd >= 0) return requested == channel;
-        if (retired) return false;
-        fd = openStream(requested);
+        if (retired || (managedTerminal && requested != 'T')) return false;
+        if (requested == 'T') {
+            fd = openStream('U');
+            if (fd >= 0) managedTerminal = true;
+        }
+        // Never fall back to another terminal after using the managed one.
+        if (fd < 0 && !managedTerminal) fd = openStream(requested);
         if (fd < 0) return false;
         channel = requested;
         return true;
@@ -141,7 +149,7 @@ public:
 #ifdef __APPLE__
         closeStore();
         closeVolume();
-        if (volumeUsed || storeUsed || sessions.used() || (channel != '1' && (fd >= 0 || retired))) pair_sealed = true;
+        if (managedTerminal || volumeUsed || storeUsed || sessions.used() || (channel != '1' && (fd >= 0 || retired))) pair_sealed = true;
 #endif
         sessions.reset();
 #ifdef __APPLE__
@@ -201,15 +209,32 @@ public:
             return true;
         }
         if (!volume && !notes && len == n + 1 && msg[n] == 'X') {
+            if (shell && managedTerminal) {
+                // Only X can send this control byte. An ordinary EOF (crash,
+                // reset or transport error) must never unlock another launch.
+                if (fd >= 0) {
+                    const uint8_t detach = 0xfd;
+                    bool sent = send(fd, &detach, 1, 0) == 1;
+                    retireStream();
+                    if (sent) {
+                        retired = false;
+                        terminalEOF = false;
+                        d[0] = 0x55430000u;
+                    }
+                }
+                return true;
+            }
             if (channel == requested) retireStream();
             return true;
         }
         // Unlike the legacy scene stream, T requires explicit attachment.
         // Never reopen a lost shell or auto-start it on arbitrary bytes.
-        if (shell && fd < 0) return true;
+        if (shell && (fd < 0 || terminalEOF)) return true;
         const bool read_op = len == n + 1 && msg[n] == 'R';
         const bool write_op = len > n + 1 && len <= n + (volume ? 32 : 129) && msg[n] == 'W';
         if ((!read_op && !write_op) || (!volume && !attach(requested))) return true;
+        if (shell && managedTerminal && write_op && memchr(msg+n+1, 0xfd, len-n-1))
+            return true;
         uint8_t bytes[12];
         int stream = volume ? volumeFD : fd;
         ssize_t count = read_op ? recv(stream, bytes, sizeof bytes, 0)
@@ -218,6 +243,9 @@ public:
             count = 0;
         else if (count <= 0) {
             if (volume) closeVolume();
+            // The Linux shell may exit before Command-Q. Retain the
+            // write half solely for the explicit X, never for keys.
+            else if (shell && managedTerminal && read_op && count == 0) terminalEOF = true;
             else retireStream();
             return true;
         }

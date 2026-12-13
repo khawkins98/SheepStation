@@ -38,3 +38,12 @@ func TestSession(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedHome(t *testing.T) {
+	for _, bash := range []bool{false, true} {
+		shell, greeting := homeSession(bash, true, "/tmp/terminal-example")
+		if shell.Dir != "/tmp/terminal-example" || shell.Env[0] != "HOME="+shell.Dir || !strings.Contains(greeting, "fresh home") || !strings.Contains(greeting, "Volume Sharing") {
+			t.Fatal("managed home or guidance missing")
+		}
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"testing"
 	"testing/iotest"
@@ -72,5 +73,56 @@ func TestBinaryOutput(t *testing.T) {
 	}
 	if encoded.Len() != 0 || !bytes.Equal(got.Bytes(), want.Bytes()) {
 		t.Fatal("output corrupted")
+	}
+}
+
+func TestManagedFrames(t *testing.T) {
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"GO 1\n\x00GO 2\n\x00", "END 1\nEND 2\n"},
+		{"GO 1\n\x00GO 1\n\x00", "END 1\n"},
+		{"GO 1\n\x00GO 3\n\x00", "END 1\n"},
+		{"GO 1\n\x02A", ""},
+		{"GO 1\n\x81", ""},
+		{"GO 1\n\x01z", ""},
+		{"GO 01\n\x00", ""},
+		{"GO\n\x00", ""},
+	} {
+		var out bytes.Buffer
+		stream := struct {
+			io.Reader
+			io.Writer
+		}{iotest.OneByteReader(bytes.NewBufferString(tc.in)), &out}
+		managed(stream, func() bool { return inputs(stream, make(chan []byte, 2)) })
+		if out.String() != tc.want {
+			t.Fatal("unexpected retirement fence")
+		}
+	}
+}
+
+func TestLaunchLimit(t *testing.T) {
+	var requests, replies bytes.Buffer
+	for i := 1; i <= maxLaunches+1; i++ {
+		fmt.Fprintf(&requests, "GO %d\n", i)
+	}
+	count := 0
+	managed(struct {
+		io.Reader
+		io.Writer
+	}{&requests, &replies}, func() bool { count++; return true })
+	if count != maxLaunches || requests.Len() == 0 {
+		t.Fatal("manager exceeded launch budget")
+	}
+}
+
+func TestNoBarrierOnIncompleteCleanup(t *testing.T) {
+	var out bytes.Buffer
+	managed(struct {
+		io.Reader
+		io.Writer
+	}{bytes.NewBufferString("GO 1\nGO 2\n"), &out}, func() bool { return false })
+	if out.Len() != 0 {
+		t.Fatal("sent a barrier after unsuccessful cleanup")
 	}
 }

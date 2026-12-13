@@ -5,9 +5,18 @@ import "os/exec"
 // A sharing profile changes the instructions only. Keep the executable,
 // working directory and configuration independent of the selected disk.
 func session(bash, sharing bool) (*exec.Cmd, string) {
+	return homeSession(bash, sharing, "")
+}
+
+func homeSession(bash, sharing bool, home string) (*exec.Cmd, string) {
 	cmd := exec.Command("/bin/ash", "-i")
-	greeting := "Unclassic Terminal  /  Linux ARM64  /  Offline\r\n" +
-		"Home resets at shutdown. Quit ends this terminal. Do not enter secrets.\r\n\r\n"
+	greeting := "Unclassic Terminal  /  Linux ARM64  /  Offline\r\n"
+	if home == "" {
+		home = "/home/termapp"
+		greeting += "Home resets at shutdown. Quit ends this terminal. Do not enter secrets.\r\n\r\n"
+	} else {
+		greeting += "Quit ends all jobs. Reopen for a fresh home. Do not enter secrets.\r\n\r\n"
+	}
 	if bash {
 		cmd = exec.Command("/bin/bash", "--noprofile", "--norc", "-i")
 		greeting += "Bash   Tab completes a name. Type a prefix and press Up for a match.\r\n" +
@@ -18,7 +27,7 @@ func session(bash, sharing bool) (*exec.Cmd, string) {
 			"       All Linux apps can change the entire disk. Writes can persist.\r\n" +
 			"       Leave Volume Sharing open until transfers finish.\r\n"
 	}
-	cmd.Dir = "/home/termapp"
+	cmd.Dir = home
 	cmd.Env = []string{"HOME=" + cmd.Dir, "USER=termapp", "LOGNAME=termapp",
 		"SHELL=" + cmd.Path, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TERM=vt100"}
 	if bash {

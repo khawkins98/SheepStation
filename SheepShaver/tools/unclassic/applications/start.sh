@@ -4,9 +4,11 @@ mkdir /repo
 tar -C /repo -xf /dev/vdb
 # Only these closed profiles can select packages and user accounts.
 profile=$(cat /tmp/profile)
+managed_terminal=no
 case "$profile" in
     MAGRTD|WMAGRTD|CMAGRTD|WCMAGRTD)
         slots="M A G R T D"; apps=dbus
+        managed_terminal=yes
         case "$profile" in *C*) slots="C $slots"; apps="galculator $apps";; esac
         case "$profile" in W*) slots="W $slots"; apps="firefox $apps";; esac
         # The host writes these four lines from its reviewed manifest,
@@ -69,7 +71,13 @@ for slot in $slots; do
     done
     test -c "/run/uc-$slot" || { echo "NO FRAME PORT"; exit 1; }
     chmod 600 "/run/uc-$slot"
-    if [ "$slot" != D ]; then chown "$user" "/run/uc-$slot"; fi
+    # Only the volume and reusable terminal helpers open a port as
+    # root. The interactive UID must never be able to reopen their ports.
+    if [ "$slot" = D ] || { [ "$slot" = T ] && [ "$managed_terminal" = yes ]; }; then
+        chown root "/run/uc-$slot"
+    else
+        chown "$user" "/run/uc-$slot"
+    fi
 done
 if test -c /run/uc-W; then
 echo '{"policies":{"DisableTelemetry":true}}' > /usr/lib/firefox/distribution/policies.json
@@ -144,7 +152,12 @@ if test -c /run/uc-T; then
     # In a background shell job ash ignores SIGINT across exec, so even
     # a real PTY cannot interrupt foreground commands. Keep su foreground.
     # A closed terminal must not take down the independent app managers.
-    su -s /bin/sh termapp -c 'ulimit -n 128 && ulimit -u 128 && exec /tmp/terminal' </dev/null >/dev/null 2>&1 || :
+    if [ "$managed_terminal" = yes ]; then
+        (ulimit -n 128 && ulimit -u 128 &&
+            exec /tmp/terminal --managed "$(id -u termapp)" "$(id -g termapp)") </dev/null >/dev/null 2>&1 || :
+    else
+        su -s /bin/sh termapp -c 'ulimit -n 128 && ulimit -u 128 && exec /tmp/terminal' </dev/null >/dev/null 2>&1 || :
+    fi
 fi
 # With no GUI packages selected there is no background manager to wait
 # for. Keep the offline companion alive after the one-shot terminal exits.
