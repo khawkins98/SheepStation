@@ -52,21 +52,31 @@ class Connection(unittest.TestCase):
         parent = self.kit / "installer"
         parent.mkdir(mode=0o700)
         (parent / "install.sha256").write_text("a" * 64)
+        # A regular package later on sys.path wins over a namespace
+        # directory, even when the checkout is searched first.
+        shadow = parent / "mousepad"
+        shadow.mkdir()
+        (shadow / "__init__.py").touch()
         check = """
 import sys
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
+sys.path[:0] = [sys.argv[1], sys.argv[3]]
 import provision
 assert 'connection' not in sys.modules
 import connection
+from mousepad import profiles
+assert Path(profiles.__file__).resolve() == connection.HERE / "mousepad/profiles.py"
 assert connection.manage(Path(sys.argv[2]), 'status')['ready']
 # Missing Media still exercises the setup probe.
 assert not connection.manage(Path(sys.argv[3]), 'status')['ready']
-unexpected = {'packages', 'shared', 'run', 'alpine.stage', 'wayland_bridge'} & sys.modules.keys()
+forbidden = {'packages', 'shared', 'run', 'alpine.stage', 'wayland_bridge', 'numpy'}
+unexpected = forbidden & sys.modules.keys()
 assert not unexpected, unexpected
 """
         subprocess.run(
-            [sys.executable, "-I", "-c", check, c.HERE, self.kit, parent], check=True
+            [sys.executable, "-I", "-c", check, c.HERE, self.kit, parent],
+            check=True,
+            timeout=10,
         )
 
     def test_candidate_identity_matches_published_without_changing_files(self):

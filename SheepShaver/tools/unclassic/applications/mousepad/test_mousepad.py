@@ -13,7 +13,10 @@ import unittest
 from unittest.mock import patch
 import zlib
 
-import launch
+if __package__:
+    from . import launch
+else:  # check.sh also runs this suite from the worker directory.
+    import launch
 
 
 class Mousepad(unittest.TestCase):
