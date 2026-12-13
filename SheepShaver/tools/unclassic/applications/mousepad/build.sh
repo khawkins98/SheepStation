@@ -1,5 +1,5 @@
 #!/bin/bash
-# Keep the W client and Wayland worker overlays outside the checkout.
+# Build both native templates against the shared frame client.
 set -euo pipefail
 umask 077
 out=${1:?fresh external output directory}
@@ -21,33 +21,8 @@ cd "$(dirname "$0")"
 case "$out/" in
     "$(git rev-parse --show-toplevel)/"*) echo 'Use a directory outside the checkout' >&2; exit 2 ;;
 esac
-mkdir "$out/source"
-cp ../../waylinux/{go.mod,pointer.go,keyboard.go,damage.go} editor{,_test}.go "$out/source/"
-# The zero-context overlay avoids whitespace churn from Go tabs in
-# context lines. Verify each complete base file before applying any hunk.
-patchfile=$PWD/editor.patch
-(
-    cd "$out/source"
-    cp "$(dirname "$patchfile")/../mac/calc.c" .
-    shasum -a256 -c "$(dirname "$patchfile")/inputs.sha256"
-    git apply --no-index --unidiff-zero --check "$patchfile"
-    git apply --no-index --unidiff-zero "$patchfile"
-    mv calc.c "$out/calc.c"
-    for helper in "${helpers[@]}"; do
-        if [[ $helper == helper ]]; then
-            printf 'package main\nvar approved map[string]string\n' >profiles.go
-        else
-            python3 "$(dirname "$patchfile")/profiles.py" >profiles.go
-        fi
-        go test ./...
-        (
-            export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
-            go vet ./...
-            go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/$helper" .
-        )
-    done
-)
-cmake -S . -B "$out/build" -DOVERLAY="$out" -DUNCLASSIC_LIBRARY="$library" -DCMAKE_TOOLCHAIN_FILE="$toolchain"
+bash worker.sh "$out" "${helpers[@]}"
+cmake -S . -B "$out/build" -DUNCLASSIC_LIBRARY="$library" -DCMAKE_TOOLCHAIN_FILE="$toolchain"
 cmake --build "$out/build"
 # Retro68 stamps both MacBinary dates with the build time. Normalise
 # only the wrapping header so independent builds have identical pins.

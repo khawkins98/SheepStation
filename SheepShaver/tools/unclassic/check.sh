@@ -33,3 +33,4 @@ python3 test_supervisor.py
 for module in linux waylinux applications/notes applications/terminal applications/volume; do
     (cd "$module" && go test ./... && GOOS=linux GOARCH=arm64 go vet ./...)
 done
+bash applications/mousepad/worker.sh "$work" helper library-helper

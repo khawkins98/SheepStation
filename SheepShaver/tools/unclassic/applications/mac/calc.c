@@ -25,6 +25,16 @@ static int readProfile(void)
 #define ABOUT_TEXT (SLOT=='W' ? "\pFirefox on ARM64 Linux. Offline pages only." : "\pUse Return for equals or Escape to clear.")
 #define STATUS_PREFIX (SLOT=='W' ? "Offline  /  QuickTime RGB" : "Wayland  /  ARM64")
 #define READY_TEXT (SLOT=='W' ? "Click a link or type in a field" : "Click buttons or type an expression")
+#elif defined(UNCLASSIC_EDITOR)
+#ifdef UNCLASSIC_LIBRARY
+#include "library.h"
+#else
+#define WINDOW_TITLE "\pMousepad - Unclassic"
+#define ABOUT_TITLE "\pUnclassic Mousepad"
+#define ABOUT_TEXT "\pMousepad on ARM64 Linux. Offline experiment. Files exist only in this temporary Linux session."
+#define STATUS_PREFIX "Linux  /  Mousepad"
+#define READY_TEXT "Temporary files only"
+#endif
 #else
 #define WINDOW_TITLE "\pFirefox - Unclassic"
 #define ABOUT_TITLE "\pUnclassic Web"
@@ -38,6 +48,12 @@ static int readProfile(void)
 #define ABOUT_TEXT "\pA Linux calculator in a Macintosh window. Use Return for equals or Escape to clear."
 #define STATUS_PREFIX "Wayland  /  ARM64"
 #define READY_TEXT "Click buttons or type an expression"
+#endif
+
+#ifdef UNCLASSIC_EDITOR
+#define END_MESSAGE "Session ended  /  Command-Q to close"
+#else
+#define END_MESSAGE "Disconnected"
 #endif
 
 static Calculator calc;
@@ -119,7 +135,7 @@ static int front(void) {
 
 static void revoke(void) {
     if (!attached || !grant) return;
-    if (!terminalSession('D')) {stop("Disconnected");return;}
+    if (!terminalSession('D')) {stop(END_MESSAGE);return;}
     // Only draw credits and the startup request may cross a focus switch.
     size_t kept=0;
     for (size_t i=0;i<calc.count;i++) {
@@ -147,13 +163,13 @@ static void pump(void) {
     if (!attached) return;
     if ((UInt32)(TickCount()-ping)>120) {
         int n=transfer(regs,"UW PING 0\n",10);
-        if(n<0){stop("Disconnected");return;}
+        if(n<0){stop(END_MESSAGE);return;}
         if(n)ping=TickCount();
     }
     for (unsigned i=0;calc.count && i<8;i++) {
         const char *out=calc.commands[calc.head];
         int n=transfer(regs,out,strlen(out));
-        if(n<0){stop("Disconnected");return;}
+        if(n<0){stop(END_MESSAGE);return;}
         if(!n)break;
         calc.head=(calc.head+1)%maxCommands;
         calc.count--;
@@ -165,7 +181,7 @@ static void pump(void) {
     for (unsigned i=0;i<2048;i++) {
         if (i && !(i%128) && TickCount()!=start) {busy=1;return;}
         int n=transfer(regs,NULL,0);
-        if(n<0){stop("Disconnected");return;}
+        if(n<0){stop(END_MESSAGE);return;}
         if (!n) return;
         int result=feed(&receiver,&callerPixels[0][0],(const unsigned char *)(regs+1),n);
         if(result<0){stop("Invalid frame");return;}
@@ -191,7 +207,25 @@ static void choose(long cmd)
             OpenDeskAcc(name);
         }
         break;
+#ifdef UNCLASSIC_EDITOR
+    case 129:
+        if (item == 1) enqueue("UW KEY new 0\n");
+        if (item == 2) enqueue("UW KEY window 0\n");
+        if (item == 3) enqueue("UW KEY open 0\n");
+        if (item == 5) enqueue("UW KEY save 0\n");
+        if (item == 6) enqueue("UW KEY saveas 0\n");
+        if (item == 8) enqueue("UW KEY close 0\n");
+        if (item == 9) {
+            if (attached) enqueue("UW KEY quit 0\n");
+            else quit=1;
+        }
+        if (item == 11 && gt_confirm((ConstStringPtr)"\pDiscard this temporary Linux session?",
+            (ConstStringPtr)"\pAll temporary documents, including saved files, will be lost.",
+            (ConstStringPtr)"\pDiscard", (ConstStringPtr)"\pCancel")) quit=1;
+        break;
+#else
     case 129: quit=1;break;
+#endif
 #ifdef UNCLASSIC_FIREFOX
     // Mousepad also uses W and the web keyboard, with a different menu.
     case 131:
@@ -210,7 +244,11 @@ static void choose(long cmd)
         break;
 #endif
     case 130:
-#ifdef UNCLASSIC_WEB
+#ifdef UNCLASSIC_EDITOR
+        if (item == 1) enqueue("UW KEY undo 0\n");
+        if (item == 2) enqueue("UW KEY all 0\n");
+        if (item == 4) enqueue("UW GET 0 0\n");
+#elif defined(UNCLASSIC_WEB)
         if (SLOT != 'W') break;
         if (item == 1) enqueue("UW KEY back 0\n");
         if (item == 2) enqueue("UW KEY forward 0\n");
@@ -245,13 +283,21 @@ static void mouse(EventRecord *e)
         int keptFocus=front();
         if (keptFocus) choose(choice);
         else HiliteMenu(0);
-        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop("Disconnected");
+        if(tracking && attached && grant && transfer(regs,"UW MENU 0\n",10)!=10)stop(END_MESSAGE);
         if (!keptFocus || !front()) revoke();
         break;
     }
     case inSysWindow: SystemClick(e, w); break;
     case inDrag: DragWindow(w, p, &qd.screenBits.bounds); break;
-    case inGoAway: if (TrackGoAway(w, p)) quit = 1; break;
+    case inGoAway:
+        if (TrackGoAway(w, p)) {
+#ifdef UNCLASSIC_EDITOR
+            /* Let Linux offer to save before retiring a document. */
+            if (attached) { enqueue("UW KEY close 0\n"); break; }
+#endif
+            quit = 1;
+        }
+        break;
     case inContent:
         if (FrontWindow() != w) SelectWindow(w);
         else if (w == window && calc.revision) {
@@ -277,6 +323,9 @@ int main(void)
     InitDialogs(NULL);
     InitCursor();
     MakeDataExecutable(stub, sizeof stub);
+#ifdef UNCLASSIC_LIBRARY
+    if (!loadTitle()) return 1;
+#endif
 #ifdef UNCLASSIC_MANAGED
     if (!readProfile()) return 1;
     Handle bar = GetNewMBar(SLOT == 'W' ? 128 : 132);
@@ -298,7 +347,7 @@ int main(void)
     wrapResult=tryWrapping();
     if(wrapResult){closeWrapping();return 2;}
     attached = terminalSession('T');
-    if (!attached) stop("Disconnected");
+    if (!attached) stop(END_MESSAGE);
     else addCommand(&calc, "UW GET 0 0\n");
     while (!quit) {
         EventRecord e;
@@ -324,7 +373,17 @@ int main(void)
 #endif
                         choose(MenuKey(e.message & charCodeMask));
                 } else {
-#ifdef UNCLASSIC_WEB
+#ifdef UNCLASSIC_EDITOR
+                    unsigned char ch=e.message & charCodeMask;
+                    const char *name = webKey(ch, e.modifiers);
+                    char shifted[2]={(char)ch,0};
+                    if (name && ch>='A' && ch<='Z') name=shifted;
+#ifdef UNCLASSIC_LIBRARY
+                    /* Keep webKey's control/option guard. Only printable US
+                     * punctuation is left after its named keys and letters. */
+                    if (!name && ch >= '!' && ch <= '~' && !(e.modifiers & 0xd900)) name=shifted;
+#endif
+#elif defined(UNCLASSIC_WEB)
                     const char *name = SLOT == 'W'
                         ? webKey(e.message & charCodeMask, e.modifiers)
                         : calcKey(e.message & charCodeMask);

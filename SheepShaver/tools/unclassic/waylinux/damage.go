@@ -47,19 +47,38 @@ func createBuffer(c *net.UnixConn, format uint32) (*os.File, error) {
 	return f, nil
 }
 
+// A dedicated output is valid only when all mapped views belong to the
+// approved process. Floating dialogs are part of that application. The
+// active node is captured per frame to invalidate queued stale input.
+type focusInfo struct {
+	ID              uint64
+	Tiled, Floating int
+}
+
+// Single-view workers validate their one process at dispatch. Trials
+// also bind every image to the focused view on both sides of capture.
+func captureFocus(pid int) (focusInfo, bool) {
+	if trackViews {
+		return active(pid)
+	}
+	return focusInfo{}, true
+}
+
 type update struct {
+	focus focusInfo
 	px    []byte
 	rects int
 	err   error
 }
 
-func damage(c *net.UnixConn, stop chan struct{}, events chan update) error {
+func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) error {
 	if err := bind(c, "zwlr_screencopy_manager_v1", "wl_output", "wl_shm"); err != nil {
 		return err
 	}
 	var f *os.File
 	var format uint32
 	raw := make([]byte, bytesPerFrame)
+	fresh := false
 	for id := uint32(6); id < 65536; id++ {
 		if id == 7 {
 			id = 9
@@ -69,6 +88,8 @@ func damage(c *net.UnixConn, stop chan struct{}, events chan update) error {
 		}
 		var ev update
 		var copied bool
+		var before focusInfo
+		var ok bool
 		for {
 			var hdr [8]byte
 			if _, err := io.ReadFull(c, hdr[:]); err != nil {
@@ -107,7 +128,18 @@ func damage(c *net.UnixConn, stop chan struct{}, events chan update) error {
 				if format != u(b) || copied {
 					return fmt.Errorf("invalid buffer state")
 				}
-				if err := request(c, id, 2, 8); err != nil {
+				// copy_with_damage can wait across a dialog opening. Compare the
+				// selected view on either side of the actual screencopy and force an
+				// immediate recapture after a transition, even if pixels stop changing.
+				before, ok = captureFocus(pid)
+				if !ok {
+					return fmt.Errorf("unowned output before capture")
+				}
+				op := uint32(2)
+				if fresh {
+					op = 0
+				}
+				if err := request(c, id, op, 8); err != nil {
 					return err
 				}
 				copied = true
@@ -118,6 +150,17 @@ func damage(c *net.UnixConn, stop chan struct{}, events chan update) error {
 			case 2:
 				if !copied {
 					return fmt.Errorf("premature ready")
+				}
+				ev.focus, ok = captureFocus(pid)
+				if !ok {
+					return fmt.Errorf("unowned output after capture")
+				}
+				fresh = ev.focus != before
+				if fresh {
+					if err := request(c, id, 1); err != nil {
+						return err
+					}
+					goto next
 				}
 				if _, err := f.ReadAt(raw, 0); err != nil {
 					return err
@@ -168,7 +211,7 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 	defer close(stop)
 	events := make(chan update, 1)
 	go func() {
-		if err := damage(c, stop, events); err != nil {
+		if err := damage(c, pid, stop, events); err != nil {
 			select {
 			case events <- update{err: err}:
 			case <-stop:
@@ -176,7 +219,7 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 		}
 	}()
 
-	encode := func(px []byte, rev uint32) error {
+	encode := func(px []byte, rev uint32, f focusInfo) error {
 		if rev == 0 || len(px) != width*height*3 {
 			return fmt.Errorf("bad RGB frame")
 		}
@@ -192,7 +235,11 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 			return err
 		}
 
-		_, err = fmt.Fprintf(out, "UR %d %s\n", rev, base64.StdEncoding.EncodeToString(buf.Bytes()))
+		prefix := ""
+		if trackViews {
+			prefix = fmt.Sprintf("UT %d %d %d %d %d\n", rev, pid, f.ID, f.Tiled, f.Floating)
+		}
+		_, err = fmt.Fprintf(out, "%sUR %d %s\n", prefix, rev, base64.StdEncoding.EncodeToString(buf.Bytes()))
 
 		return err
 	}
@@ -201,6 +248,7 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 	type job struct {
 		px  []byte
 		rev uint32
+		f   focusInfo
 	}
 	work := make(chan job, 1)
 	failed := make(chan error, 1)
@@ -210,7 +258,7 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 			case <-stop:
 				return
 			case j := <-work:
-				if err := encode(j.px, j.rev); err != nil {
+				if err := encode(j.px, j.rev, j.f); err != nil {
 					failed <- err
 					return
 				}
@@ -218,6 +266,7 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 		}
 	}()
 	var g gate
+	var latest, pending, drawn focusInfo
 	send := func() error {
 		px, seq, err := g.take()
 		if err != nil {
@@ -225,7 +274,8 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 		}
 		if px != nil {
 			select {
-			case work <- job{px, seq}:
+			case work <- job{px, seq, latest}:
+				pending = latest
 			default:
 				return fmt.Errorf("worker occupied")
 			}
@@ -236,7 +286,8 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 	if first.err != nil {
 		return first.err
 	}
-	if !focused(pid) {
+	latest, ok := active(pid)
+	if !ok || latest != first.focus {
 		return fmt.Errorf("unexpected focus")
 	}
 	g.latest = first.px
@@ -260,9 +311,19 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 			if ev.err != nil {
 				return ev.err
 			}
-			if !focused(pid) {
+			f, ok := active(pid)
+			if !ok {
 				return fmt.Errorf("unexpected focus")
 			}
+			// An image queued while the dispatcher was occupied must never
+			// be relabelled with the new focus or grant input to that target.
+			if ev.focus != f {
+				continue
+			}
+			if f != latest {
+				g.refresh = true
+			}
+			latest = f
 			g.latest = ev.px
 			if err := send(); err != nil {
 				return err
@@ -274,8 +335,17 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 				return reader.Err()
 			}
 			if g.ack(cmd) {
-				if !focused(pid) {
+				drawn = pending
+				cur, valid := active(pid)
+				if !valid {
 					return fmt.Errorf("target changed")
+				}
+				if !latest.current(cur) {
+					drawn = focusInfo{}
+					continue
+				}
+				if cur != drawn {
+					drawn = focusInfo{}
 				}
 				if err := send(); err != nil {
 					return err
@@ -283,14 +353,22 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer) e
 				continue
 			}
 			verb, args, key := parse(cmd, keyboard != nil)
-			if !focused(pid) {
+			f, valid := active(pid)
+			if !valid {
 				return fmt.Errorf("unexpected target")
 			}
 			switch verb {
 			case "GET":
+				if !latest.current(f) {
+					drawn = focusInfo{}
+					continue
+				}
 				g.refresh = true
 				err = send()
 			case "KEY", "CLICK":
+				if !drawn.current(f) {
+					continue
+				}
 				err = deliver(ptr, keyboard, verb, args, key)
 			default:
 				return fmt.Errorf("bad command")

@@ -86,6 +86,14 @@ func (n node) matches(pid int) bool {
 	}
 	return id == targetID
 }
+
+// Single-view clients retain their original UR-only wire format. Their
+// process check is authoritative and there is no separate dialog token.
+const trackViews = false
+
+func active(pid int) (focusInfo, bool)             { return focusInfo{}, focused(pid) }
+func (last focusInfo) current(view focusInfo) bool { return last == view }
+
 func focused(pid int) bool {
 	b, err := invoke("swaymsg", "-r", "-t", "get_tree")
 	var tree node

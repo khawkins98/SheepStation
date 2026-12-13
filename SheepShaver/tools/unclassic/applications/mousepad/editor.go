@@ -25,12 +25,21 @@ type node struct {
 	Floating []node `json:"floating_nodes"`
 }
 
-// A dedicated output is valid only when all mapped views belong to the
-// approved process. Floating dialogs are part of that application. The
-// active node is captured per frame to invalidate queued stale input.
-type focusInfo struct {
-	ID              uint64
-	Tiled, Floating int
+const trackViews = true
+
+func editorKey(name string) stroke {
+	if len(name) == 1 && name[0] >= 'A' && name[0] <= 'Z' {
+		key := commonKey(string(name[0] - 'A' + 'a'))
+		key.mods = 1
+		return key
+	}
+	if key := commonKey(name); key.code != 0 {
+		return key
+	}
+	return map[string]stroke{
+		"home": {102, 0}, "new": {49, 4}, "window": {49, 5}, "open": {24, 4},
+		"save": {31, 4}, "saveas": {31, 5}, "close": {17, 4}, "quit": {16, 4}, "undo": {44, 4}, "all": {30, 4},
+	}[name]
 }
 
 func (n node) collect(pid int, floating bool, f *focusInfo) bool {

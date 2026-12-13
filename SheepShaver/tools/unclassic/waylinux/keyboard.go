@@ -60,6 +60,16 @@ type stroke struct {
 }
 
 func browserKey(name string) stroke {
+	if k := commonKey(name); k.code != 0 {
+		return k
+	}
+	return map[string]stroke{
+		"back": {105, 8}, "forward": {106, 8}, "reload": {63, 0}, "home": {102, 8},
+	}[name]
+}
+
+// Only keys with identical semantics in the browser and editor belong here.
+func commonKey(name string) stroke {
 	for _, row := range []struct {
 		base    uint32
 		letters string
@@ -79,7 +89,6 @@ func browserKey(name string) stroke {
 		"space": {57, 0}, "backspace": {14, 0}, "enter": {28, 0}, "escape": {1, 0}, "tab": {15, 0},
 		"period": {52, 0}, "minus": {12, 0}, "up": {103, 0}, "down": {108, 0},
 		"left": {105, 0}, "right": {106, 0}, "pageup": {104, 0}, "pagedown": {109, 0},
-		"back": {105, 8}, "forward": {106, 8}, "reload": {63, 0}, "home": {102, 8},
 	}[name]
 }
 
