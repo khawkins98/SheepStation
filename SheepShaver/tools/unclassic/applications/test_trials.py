@@ -1,0 +1,72 @@
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+
+import trials
+from store import Selection
+
+
+class Trials(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.parent = "a" * 64
+        self.pin = hashlib.sha256(b"verified").hexdigest()
+        self.archive = self.root / f"trial-abiword-{self.pin}.tar"
+        self.archive.write_bytes(b"verified")
+        (self.root / f"approved-abiword-{self.parent}").write_text(self.pin)
+        self.catalog = trials.approved(self.root, self.parent)
+
+    def queue(self):
+        return trials.Queue(self.root, self.parent, self.catalog)
+
+    def test_trial_reopen_cancel_consume(self):
+        s = Selection(self.root, {"firefox": "1", "galculator": "2"}, self.parent)
+        with self.assertRaises(ValueError):
+            s.request(b"B")
+        s.queue = self.queue()
+        self.assertEqual(s.request(b"G"), b"FF")
+        self.assertEqual(s.request(b"B"), b"BB")
+        self.assertEqual(self.queue().request(b"G"), b"BB")
+        self.assertEqual(s.request(b"?"), b"33")
+        self.assertEqual(s.request(b"F"), b"FF")
+        self.assertIsNone(self.queue().take())
+        self.assertEqual(s.request(b"B"), b"BB")
+        self.assertEqual(self.queue().take(), ("abiword", self.archive, self.pin))
+        self.assertIsNone(self.queue().take())
+
+    def test_snapshot_and_limits(self):
+        q = self.queue()
+        for bad in (b"A", b"E", b"H", b"BB", b"", b"abiword"):
+            with self.assertRaises(ValueError):
+                q.request(bad)
+        for i in range(16):
+            q.request(b"B")
+            q.request(b"F")
+        with self.assertRaises(ValueError):
+            q.request(b"B")
+        self.queue().request(b"B")
+        with self.assertRaises(ValueError):
+            trials.Queue(self.root, self.parent, {})
+        self.assertEqual(trials.approved(self.root, "f" * 64), {})
+        self.archive.write_bytes(b"damaged")
+        with self.assertRaises(ValueError):
+            trials.approved(self.root, self.parent)
+
+    def test_closed_staging(self):
+        for bad in ("abiword; id", "-f", "../abiword", "libreoffice-writer", ""):
+            with self.assertRaises(ValueError):
+                trials.commands(bad)
+        path = "community/aarch64/abiword-3.0.8-r0.apk"
+        valid = f"/repo/{path}: OK\n/usr/bin/abiword is owned by abiword-3.0.8-r0\n".encode()
+        trials.validate("abiword", [path], valid)
+        for bad in (
+            b"",
+            valid + valid,
+            valid.replace(b"OK", b"BAD"),
+            valid.replace(b"owned by abiword", b"owned by other"),
+        ):
+            with self.assertRaises(ValueError):
+                trials.validate("abiword", [path], bad)

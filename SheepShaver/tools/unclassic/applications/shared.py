@@ -557,6 +557,7 @@ def prepare(args, rec, work, selected=None):
                     pins["build/SoftwareCenter.bin"],
                     args.repo,
                     center.versions,
+                    center.library,
                 ),
             )
         if sharing:

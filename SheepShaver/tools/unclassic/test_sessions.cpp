@@ -147,6 +147,18 @@ int main() {
     }
     assert(!recv(sc, buf, 1, 0));
     close(sc);
+    assert(!query(onlyStore, "[UNCLASSICS]WH"));
+    assert(!query(onlyStore, "[UNCLASSICS]WAA"));
+    for (char op : {'A', 'B', 'C', 'D', 'E', 'F', 'G'}) {
+        char packet[] = "[UNCLASSICS]WG";
+        packet[13] = op;
+        assert(query(onlyStore, packet) == 0x55430001);
+        int trial = accept(store, nullptr, nullptr);
+        assert(trial >= 0 && recv(trial, buf, 1, 0) == 1 && buf[0] == op);
+        assert(send(trial, "FF", 2, 0) == 2);
+        assert(query(onlyStore, "[UNCLASSICS]R") == 0x55430002 && regs[1] == 0x46460000);
+        close(trial);
+    }
     onlyStore.reset();
     assert(!query(onlyStore, "[UNCLASSICS]W?"));
     assert(onlyStore.dispatch(launch, sizeof launch, regs) && !regs[0]);

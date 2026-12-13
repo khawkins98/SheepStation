@@ -138,25 +138,45 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("install", "remove"):
         actions.add_parser(action).add_argument("names", nargs="+", choices=APPS)
-    for action in ("list", "open", "shell", "center", "volumes"):
+    from mousepad.profiles import PROFILES
+
+    launches = ("open", "shell", "center", "volumes", "library")
+    actions.add_parser("prepare").add_argument("names", nargs="+", choices=PROFILES)
+    for action in ("list", "cancel-trial", *launches):
         actions.add_parser(action)
     args = parser.parse_args()
-    if args.action in ("install", "open", "shell", "center", "volumes"):
+    if args.action in ("install", "prepare", *launches):
         if not args.boot or not args.live or not args.build:
             parser.error("--boot, --live and --build required")
-        if args.action in ("open", "shell", "center", "volumes") and not (
-            args.build and args.system and args.site
-        ):
+        if args.action in launches and not (args.build and args.system and args.site):
             parser.error("--build, --system and --site required")
-        cancel = run.admission(
-            gui=args.action in ("open", "shell", "center", "volumes") and not args.vnc
-        )
+        cancel = run.admission(gui=args.action in launches and not args.vnc)
     with catalog._locked(
         args.state,
         packages=True,
-        write=args.action in ("install", "remove", "center", "volumes"),
+        write=args.action
+        in (
+            "install",
+            "remove",
+            "center",
+            "volumes",
+            "prepare",
+            "library",
+            "cancel-trial",
+        ),
     ) as root:
         apps, digest = current(root)
+        if args.action in ("prepare", "cancel-trial"):
+            if set(apps) != set(APPS):
+                parser.error("install both featured apps first")
+            if args.action == "cancel-trial":
+                catalog._replace(root / ("next-" + digest), b"F", 0o600)
+                return
+            import trials
+
+            for name in dict.fromkeys(args.names):
+                trials.prepare(args, root, digest, name, cancel)
+            return
         if args.action == "install":
             # Reinstall is a local no-op only for an intact archive. A new
             # resolution still cannot upgrade any currently selected app.
@@ -170,16 +190,20 @@ def main():
         elif args.action == "remove" and apps:
             apps = {k: v for k, v in apps.items() if k not in args.names}
             publish(root, apps, digest)
-        elif args.action in ("open", "shell", "center", "volumes"):
+        elif args.action in launches:
             if not apps:
                 parser.error("install an application first")
             args.repo = [root / (digest + ".tar"), digest]
             args.site[0] = Path(args.site[0])
-            if args.action in ("center", "volumes"):
+            if args.action in ("center", "volumes", "library"):
                 args.volumes = args.action == "volumes"
                 from store import Selection
 
                 args.center = Selection(root, apps, digest)
+                if args.action == "library":
+                    import trials
+
+                    return trials.launch(args, root, digest, cancel)
                 return shared.launch(args, cancel, args.center.slots)
             return shared.launch(
                 args, cancel, selected(apps) + ("T" if args.action == "shell" else "")

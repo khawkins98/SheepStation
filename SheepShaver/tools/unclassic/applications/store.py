@@ -16,6 +16,7 @@ class Selection:
             raise ValueError("Software Center requires both approved packages")
         if not re.fullmatch("[a-f0-9]{64}", digest):
             raise ValueError("invalid archive pin")
+        self.queue = self.library = None
         self.path = root / ("center-" + digest)
         self.versions = apps
         try:
@@ -32,6 +33,16 @@ class Selection:
         return ("", "W", "C", "WC")[int(self.current)] + "T"
 
     def request(self, data):
+        if self.queue is not None and data in (
+            b"A",
+            b"B",
+            b"C",
+            b"D",
+            b"E",
+            b"F",
+            b"G",
+        ):
+            return self.queue.request(data)
         if data not in (b"?", b"0", b"1", b"2", b"3"):
             raise ValueError("bad selection")
         if data != b"?" and data != self.desired:

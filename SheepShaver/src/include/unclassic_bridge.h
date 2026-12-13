@@ -100,7 +100,10 @@ class UnclassicBridge {
             return;
         }
         if (len == 14 && msg[12] == 'W' &&
-            (msg[13] == '?' || (msg[13] >= '0' && msg[13] <= '3'))) {
+            (msg[13] == '?' || (msg[13] >= '0' && msg[13] <= '3') ||
+             // Single-byte trial selectors have meaning only in a host-
+             // provisioned catalogue. Never transport package or path text.
+             (msg[13] >= 'A' && msg[13] <= 'G'))) {
             closeStore();
             storeFD = openStream('S');
             if (storeFD < 0) return;

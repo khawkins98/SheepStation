@@ -23,9 +23,11 @@ clang -std=c11 "${flags[@]}" applications/mac/test_profile.c -o "$work/profile"
 "$work/profile"
 clang -std=c11 "${flags[@]}" applications/mac/test_volume.c -o "$work/volume"
 "$work/volume"
+clang -std=c11 "${flags[@]}" applications/mac/test_store_library.c -o "$work/library"
+"$work/library"
 python3 test_supervisor.py
 (cd alpine && python3 -m unittest test_stage)
-(cd applications && python3 -m unittest test_catalog test_notebook test_shared test_packages test_console test_volumes test_store icons.test_icons)
+(cd applications && python3 -m unittest test_catalog test_notebook test_shared test_packages test_console test_volumes test_store test_library_index test_trials icons.test_icons)
 (cd applications/mousepad && python3 -m unittest test_mousepad)
 for module in linux waylinux applications/notes applications/terminal applications/volume; do
     (cd "$module" && go test ./... && GOOS=linux GOARCH=arm64 go vet ./...)
