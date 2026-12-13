@@ -297,9 +297,50 @@ html:has(body[data-page="download"]),body[data-page="download"]{overflow-x:clip}
   /* Keep menu items clear of the camera notch on narrow phones. */
   .macbook-menubar-left span:nth-child(n+4){display:none}
 }
+
+/* Shared art-first screenshot slideshows ([data-deck]) and native <dialog> lightbox */
+.hero-deck-pills{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin:10px auto 0;max-width:520px}
+.hero-deck-pills button{font:600 12px/1.1 Arial,Helvetica,sans-serif;color:var(--site-ink);background:var(--site-panel);border:1px solid #c5d1dc;border-radius:999px;padding:7px 11px;min-height:32px;cursor:pointer;transition:background-color .14s ease,color .14s ease,border-color .14s ease,transform .12s ease}
+.hero-deck-pills button:hover{border-color:var(--site-accent);color:var(--site-accent)}
+.hero-deck-pills button.is-active,.hero-deck-pills button[aria-pressed="true"]{background:var(--site-accent);border-color:var(--site-accent);color:#fff}
+.hero-deck-pills button:active{transform:scale(.96)}
+.hero-deck-meta{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px 14px;margin-top:6px;font-size:12px;color:#555}
+.hero-deck-meta a{font-weight:600}
+.macbook-desktop[data-deck-stage]{cursor:zoom-in}
+
+.product-deck{grid-column:1/-1;max-width:660px;width:100%;margin:10px auto 0}
+.product-deck-stage{position:relative;display:flex;align-items:center;justify-content:center;background:#fff;border:1px solid #cdd6de;border-radius:10px;padding:12px;min-height:280px;cursor:zoom-in;box-shadow:0 6px 20px #00000010}
+.product-deck-stage img{display:block;max-width:100%;max-height:460px;width:auto;height:auto;object-fit:contain;border-radius:6px}
+.product-deck[data-frame-kind="capture"] .product-deck-stage img{outline:1px solid #0000001a;box-shadow:0 4px 14px #00000018}
+.product-deck-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;margin-top:10px}
+.product-deck-caption{margin:0;font-size:13px;line-height:1.45;color:#4f5c69;flex:1 1 240px}
+.product-deck-controls{display:inline-flex;align-items:center;gap:6px;flex:none}
+.deck-btn{font:600 12px/1 Arial,Helvetica,sans-serif;color:var(--site-ink);background:linear-gradient(#fff,#e6ecf1);border:1px solid #adb9c4;border-radius:6px;min-width:36px;min-height:36px;padding:0 10px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums;transition:transform .12s ease,border-color .14s ease}
+.deck-btn:hover{border-color:var(--site-accent);color:var(--site-accent)}
+.deck-btn:active{transform:scale(.96)}
+.deck-status{font:600 12px/1.2 Arial,Helvetica,sans-serif;color:#4f5c69;font-variant-numeric:tabular-nums;white-space:nowrap;padding:0 4px}
+
+dialog.ss-lightbox{border:0;padding:0;margin:auto;max-width:min(94vw,920px);width:100%;background:transparent;color:var(--site-ink);overflow:visible}
+dialog.ss-lightbox::backdrop{background:rgba(16,23,31,.72);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.ss-lb-shell{background:#fff;border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.35),0 0 0 1px rgba(0,0,0,.12);overflow:hidden}
+.ss-lb-bar{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--site-panel);border-bottom:1px solid #c9d3dc}
+.ss-lb-title{font:700 14px/1.2 Arial,Helvetica,sans-serif;color:var(--site-ink);margin-right:auto}
+.ss-lb-count{font:600 12px/1 Arial,Helvetica,sans-serif;color:var(--site-accent);font-variant-numeric:tabular-nums}
+.ss-lb-close{font:600 13px/1 Arial,Helvetica,sans-serif;background:#fff;color:var(--site-ink);border:1px solid #9eabba;border-radius:6px;padding:8px 12px;min-height:36px;cursor:pointer}
+.ss-lb-close:hover{border-color:var(--site-accent);color:var(--site-accent)}
+.ss-lb-figure{margin:0;padding:16px}
+.ss-lb-stage{display:flex;align-items:center;justify-content:center;min-height:240px;max-height:68vh;background:#f7f9fb;border-radius:8px;padding:10px}
+.ss-lb-img{display:block;max-width:100%;max-height:64vh;width:auto;height:auto;object-fit:contain;border-radius:4px}
+.ss-lb-img.is-capture{outline:1px solid rgba(0,0,0,.14);box-shadow:0 8px 24px rgba(0,0,0,.16)}
+.ss-lb-caption{margin:12px 0 0;font:14px/1.5 Arial,Helvetica,sans-serif;color:#3d4955;text-align:center}
+.ss-lb-nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;border-top:1px solid #dde4ea;background:#fafcfd}
+.ss-lb-prev,.ss-lb-next{font:600 13px/1 Arial,Helvetica,sans-serif;background:linear-gradient(#fff,#e4ebf0);color:var(--site-ink);border:1px solid #9eabba;border-radius:6px;padding:9px 14px;min-height:40px;cursor:pointer}
+.ss-lb-prev:hover,.ss-lb-next:hover{border-color:var(--site-accent);color:var(--site-accent)}
+.ss-lb-open{font-size:13px;font-weight:600;margin-inline:auto}
+
 @media(prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
-  .button:active{scale:1}
+  .button:active,.deck-btn:active,.hero-deck-pills button:active{scale:1;transform:none}
   .alpha-story-step{min-height:0;padding:40px 0}
   .alpha-story-art{position:relative;top:auto}
 }

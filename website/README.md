@@ -14,10 +14,11 @@ python3 -m http.server 8000 --directory website
 
 Open `http://localhost:8000/`. Edit the HTML directly for copy and navigation. `styles.css` owns
 shared page styles, `landing.css` the magazine-style landing page and closing moon illustration,
-`setup-booklet.css` the illustrated setup guide, and `brand.css` the brand lookbook. Keep shared
-navigation and footer links consistent across the pages.
+`magazine.css` the "9 ways it's different" feature spread (`magazine.html`), `setup-booklet.css`
+the illustrated setup guide, and `brand.css` the brand lookbook. Keep shared navigation and footer
+links consistent across the pages.
 
-All pages describe the public `v1.0.0-rc.1` release candidate and current `main` builds.
+All pages describe the `v1.0.0-rc.2` release candidate and current `main` builds.
 Hero pages wrap live native SDL3 Console captures inside a reusable CSS `.macbook-frame` so
 screenshots can be refreshed without regenerating mockup artwork.
 
@@ -57,11 +58,12 @@ Pages, change repository visibility, or publish automatically.
 
 After merge and configuration, run the **Website** workflow on `main` with **Deploy site**
 selected. The workflow uses GitHub's [custom Pages workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
-artifact/deployment model. Download buttons point to the `v1.0.0-rc.1` release page
-(`https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.1`), with build-from-source
-pointers to the public README. Update them when a newer release replaces rc.1. The live hero captures show the native SDL3 Console from a development build.
+artifact/deployment model. Download buttons point to the `v1.0.0-rc.2` release page
+(`https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2`), with build-from-source
+pointers to the public README. Verify the tag exists on GitHub Releases before deploying, and update
+the links when a newer release replaces rc.2. The live hero captures show the native SDL3 Console from a development build.
 
-Still to do for the 1.0 release (the `v1.0.0-rc.1` download links are done):
+Still to do for the 1.0 release (the `v1.0.0-rc.2` download links are prepared):
 
 - Refresh the Finder and About This Computer captures from the packaged native SDL3 Console.
   Record the source and dimensions in ARTWORK.md.
