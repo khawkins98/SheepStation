@@ -1,6 +1,7 @@
 """Tests for ns-host-lease front-door classes: shared, exclusive, gui, status (#39)."""
 from __future__ import annotations
 
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -93,6 +94,96 @@ class HostLeaseTests(unittest.TestCase):
     def test_retired_gate_hold_subcommand_is_rejected(self):
         r = self.run_lease("gate-hold")
         self.assertEqual(r.returncode, 2)
+
+
+# The child prints every descriptor open in it (an exact census, not a probe of chosen numbers),
+# then the (dev, inode) behind the expected lease number. fstat over the whole descriptor table
+# opens nothing itself, unlike listing /dev/fd. Run with -I -S so it imports nothing local.
+_FD_CENSUS = (
+    "import os, sys\n"
+    "limit = min(os.sysconf('SC_OPEN_MAX'), 1 << 16)\n"
+    "open_fds = []\n"
+    "for n in range(limit):\n"
+    "    try:\n"
+    "        os.fstat(n)\n"
+    "    except OSError:\n"
+    "        continue\n"
+    "    open_fds.append(n)\n"
+    "print(' '.join(map(str, open_fds)))\n"
+    "lease = int(sys.argv[1])\n"
+    "try:\n"
+    "    st = os.fstat(lease); print(lease, st.st_dev, st.st_ino)\n"
+    "except OSError:\n"
+    "    print(lease, 'closed')\n"
+)
+
+
+class LaunchFdRelayTests(unittest.TestCase):
+    """#81: the boot front door must carry the native NVRAM lease FD to the engine, and only it.
+
+    `sheep boot` hands the bundle's `.storage.lock` to the engine as `--nvram-transition-fd N`
+    (N >= 64) through Popen(pass_fds=...), then relays via ns-host-lease -> ns-boot-lock.sh ->
+    ns_flock.py run. Since #42 that last hop spawned with Python's default close_fds=True and
+    dropped N, so the engine's LaunchOwner refused (`make e2e` EXIT=70).
+    Positive control: the lease FD reaches the command, naming the same inode, on every route
+    (fresh shared admission, pass-through under an ancestor's NS_BOOT_ADMITTED, fresh exclusive,
+    and the `gui` lock that golden/WebView journeys run under).
+    Negative control: the command's whole descriptor table is exactly {0, 1, 2, lease}. The relay
+    now spawns with close_fds=False, so any pool lock, holder-metadata or directory descriptor
+    it left inheritable would appear here and fail the test.
+    Not established here: the engine's own admission checks (test_nvram_launch_owner).
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.env = {
+            **os.environ,
+            "NS_BOOT_FLOCK_ROOT": str(self.root / "boot-flock"),
+            "NS_BOOT_LOCK_ROOT": str(self.root / "legacy-lock"),
+            "NS_GUI_LOCK_ROOT": str(self.root / "gui-lock"),
+            "NS_BOOT_LOCK_POLL_S": "0.1",
+        }
+        self.env.pop("NS_BOOT_ADMITTED", None)
+        lock = self.root / ".storage.lock"
+        lock.write_bytes(b"")
+        opened = os.open(lock, os.O_RDWR | os.O_CLOEXEC)
+        # Dedicated FD >= 64, allocated like the creator's F_DUPFD_CLOEXEC (never clobbers one).
+        self.lease = fcntl.fcntl(opened, fcntl.F_DUPFD_CLOEXEC, 64)
+        os.close(opened)
+        self.addCleanup(os.close, self.lease)
+        st = os.fstat(self.lease)
+        self.expected = f"{self.lease} {st.st_dev} {st.st_ino}"
+
+    def relay(self, mode: str, env_extra: dict[str, str] | None = None) -> list[str]:
+        census = [sys.executable, "-I", "-S", "-c", _FD_CENSUS, str(self.lease)]
+        r = subprocess.run(
+            [str(TOOL), mode, "--purpose", "fd-relay", "--", *census],
+            env={**self.env, **(env_extra or {})}, text=True, capture_output=True,
+            stdin=subprocess.DEVNULL, timeout=30, pass_fds=(self.lease,),
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.splitlines()
+
+    def check(self, lines: list[str]) -> None:
+        self.assertEqual(lines[0].split(), ["0", "1", "2", str(self.lease)],
+                         "the command's descriptors are not exactly stdio plus the NVRAM lease")
+        self.assertEqual(lines[1], self.expected, "the NVRAM lease FD did not reach the command")
+
+    def test_fresh_shared_admission_forwards_lease_fd(self):
+        self.check(self.relay("shared"))
+
+    def test_passthrough_under_parent_admission_forwards_lease_fd(self):
+        # The `make e2e` route: NS_E2E_ADMIT already holds a shared boot token.
+        self.check(self.relay("shared", {"NS_BOOT_ADMITTED": "shared"}))
+
+    def test_fresh_exclusive_admission_forwards_lease_fd(self):
+        self.check(self.relay("exclusive"))
+
+    def test_gui_lock_forwards_lease_fd(self):
+        # The golden-path / WebView route (`ns-host-lease gui`, run_golden_path.py, mk/e2e.mk).
+        self.check(self.relay("gui"))
 
 
 if __name__ == "__main__":

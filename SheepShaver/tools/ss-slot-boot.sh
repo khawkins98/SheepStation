@@ -131,6 +131,12 @@
 #                      finish before escalation (EXIT=137). The
 #                      effective window is max(--grace, NS_SLOT_DUMP_GRACE); breaks
 #                      immediately on process exit so clean boots aren't slowed.
+#   --testbench        Enable [SHEEPSTATION-TESTBENCH] guest-reported verdicts (NS_TESTBENCH=1)
+#                      with a fresh per-run nonce. Maps emulator exit 200..249 + matching
+#                      '[TESTBENCH] rc=N nonce=X' receipt in boot.log to
+#                      'GUEST-VERDICT: PASS|FAIL rc=N' (exit 0/3). Any missing or mismatched
+#                      receipt maps to 'GUEST-VERDICT: UNMEASURED (REFUSE: ...)' (exit 4).
+#   --testbench-nonce NONCE  Implies --testbench with an explicit nonce ([A-Za-z0-9_-]{1,64}).
 #   --require-arming 'NAME;;NAME'  Require exact ARMED owner receipts in this run.
 #                      Missing/unusable receipts forbid success; not observation liveness.
 #   --expect 'P1;;P2'  Boot-log assertions: fixed-string patterns (';;'-separated)
@@ -300,6 +306,8 @@ CLONE_ATA=0
 ATA_CANONICAL_IDENTITY=""
 EXCLUSIVE=0               # --exclusive: acquire the machine-wide lease for this run
 TEST_BOOT=0               # --test-boot: harness launch; defaults host clipboard sharing off (#3741)
+TESTBENCH=0               # --testbench: [SHEEPSTATION-TESTBENCH] guest-reported verdict mode
+TESTBENCH_NONCE=""
 HOST_EXCLUSIVE_STATE="off"  # recorded in lease/launch: off|acquired|inherited|dry-run-not-acquired
 HOST_EXCLUSIVE_HOLDER_PID=""  # background ns_flock.py hold-for-parent pid when acquired
 
@@ -461,6 +469,8 @@ while [[ $# -gt 0 ]]; do
         --clone-ata) CLONE_ATA=1; shift ;;
         --exclusive) EXCLUSIVE=1; shift ;;
         --test-boot) TEST_BOOT=1; shift ;;
+        --testbench) TESTBENCH=1; shift ;;
+        --testbench-nonce) [[ -n "${2:-}" ]] || { echo "ss-slot-boot: --testbench-nonce needs a value" >&2; exit 2; }; TESTBENCH=1; TESTBENCH_NONCE="$2"; shift 2 ;;
         --ata-identity) ATA_CANONICAL_IDENTITY="$2"; shift 2 ;;
         --slot)    WANT_SLOT="$2"; shift 2 ;;
         --binary)  BINARY="$2"; shift 2 ;;
@@ -514,6 +524,26 @@ fi
 log() { [[ $QUIET -eq 1 ]] || echo "ss-slot-boot: $*" >&2; }
 die() { echo "ss-slot-boot: ERROR: $*" >&2; exit 2; }
 
+# #84: parse and validate any forwarded --nvram-transition-fd immediately after
+# CLI options so EVERY helper (including early host-lease holders, preflight scripts,
+# and post-launch followers) closes it instead of keeping .storage.lock held.
+NVRAM_TRANSITION_FD=""
+for ((_nv_i=0; _nv_i<${#EXTRA_ARGS[@]}; _nv_i++)); do
+    if [[ "${EXTRA_ARGS[$_nv_i]}" == --nvram-transition-fd ]]; then
+        [[ -z "$NVRAM_TRANSITION_FD" && $((_nv_i+1)) -lt ${#EXTRA_ARGS[@]} ]] || die "invalid duplicate NVRAM transition FD"
+        NVRAM_TRANSITION_FD="${EXTRA_ARGS[$((_nv_i+1))]}"
+        [[ "$NVRAM_TRANSITION_FD" =~ ^[1-9][0-9]{1,9}$ && "$NVRAM_TRANSITION_FD" -ge 64 && "$NVRAM_TRANSITION_FD" -le 2147483647 ]] || die "invalid dedicated NVRAM transition FD"
+    fi
+done
+close_nvram_helper_fd() {
+    # Bash 3.2 has no {var} descriptor close syntax. The ONLY interpolated token
+    # is the bounded decimal validated above; no caller shell text reaches eval.
+    if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
+        eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
+        NVRAM_TRANSITION_FD=""
+    fi
+}
+
 # External mkdir can report success to a losing non-recursive contender (uutils
 # 0.10.0, #2370). Only a successful mkdir syscall grants permission to publish
 # an owner. EEXIST is contention; interpreter/setup and other syscall failures
@@ -521,7 +551,11 @@ die() { echo "ss-slot-boot: ERROR: $*" >&2; exit 2; }
 # stale-reclaim or generation-aware release protocol.
 strict_mkdir() {
     local helper_rc
-    if python3 - "$1" <<'PY_CLAIM'
+    if (
+        if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
+            eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
+        fi
+        python3 - "$1" <<'PY_CLAIM'
 import os
 import sys
 
@@ -534,6 +568,7 @@ except OSError as error:
     print(f"ss-slot-boot: cannot create claim directory {sys.argv[1]}: {error}", file=sys.stderr)
     sys.exit(2)
 PY_CLAIM
+    )
     then
         return 0
     else
@@ -627,11 +662,10 @@ done
 # `--profile heavy-finder --env 'NS_M18_ATA_ACCEPT=1'` still re-enables a gate the profile drops.
 # ---------------------------------------------------------------------------
 ENV_EXTRA=()
-# These four observers already reach the engine through its inherited environment.
-# Record their effective values so authenticated UI readers need not guess unseen
-# launch authority. Keep unset distinct from empty; profiles and CLI still win.
+# Inherited UI observers and the raw-driver switch already reach the engine.
+# Include them in the launch record. Profiles and CLI still win.
 # UNSET filters profile tokens below, not inherited shell values (existing policy).
-for _observer in NS_UI_DUMP_DIR NS_UI_FOREGROUND_SNAPSHOT NS_UI_AUTH NS_INPUT_LOCKOUT; do
+for _observer in NS_UI_DUMP_DIR NS_UI_FOREGROUND_SNAPSHOT NS_UI_AUTH NS_INPUT_LOCKOUT NS_ATA_DRIVER_OVERLAY; do
     [[ ${!_observer+x} ]] && ENV_EXTRA+=("$_observer=${!_observer}")
 done
 for kv in "${ENV_PROFILE[@]:-}"; do
@@ -700,6 +734,22 @@ _resolve_ns_env_var() {  # $1 = VAR name -> ambient-env-seeded, ENV_EXTRA-last-w
 }
 
 ATA_CLONE_SOURCE="$(_resolve_ns_env_var NS_M18_ATA_IMAGE)"
+
+if [[ $TESTBENCH -eq 1 ]]; then
+    if [[ -z "$TESTBENCH_NONCE" ]]; then
+        TESTBENCH_NONCE="$(_resolve_ns_env_var NS_TESTBENCH_NONCE)"
+    fi
+    if [[ -z "$TESTBENCH_NONCE" ]]; then
+        TESTBENCH_NONCE="$( close_nvram_helper_fd; python3 -c 'import secrets; print(secrets.token_hex(6))' )"
+    fi
+    [[ "$TESTBENCH_NONCE" =~ ^[A-Za-z0-9_-]{1,64}$ ]] \
+        || die "--testbench-nonce must match [A-Za-z0-9_-]{1,64}: $TESTBENCH_NONCE"
+    ENV_EXTRA+=("NS_TESTBENCH=1" "NS_TESTBENCH_NONCE=$TESTBENCH_NONCE")
+    dedupe_env_last_wins ENV_EXTRA
+elif [[ "$(_resolve_ns_env_var NS_TESTBENCH)" == "1" ]]; then
+    TESTBENCH=1
+    TESTBENCH_NONCE="$(_resolve_ns_env_var NS_TESTBENCH_NONCE)"
+fi
 
 # Validate caller env tokens early (K=V form).
 # --env is SPACE-separated (parsed via `read -a` above). A ';'-joined string is a
@@ -979,7 +1029,7 @@ fi
 # The admission helper validates trusted ancestors and creates only a missing private root.
 # Secure existing roots are accepted; this does not authenticate previously imported contents.
 secure_slots_root() {
-    python3 "$SCRIPT_DIR/ns_flock.py" check-slots-root "$1" >/dev/null 2>&1
+    ( close_nvram_helper_fd; exec python3 "$SCRIPT_DIR/ns_flock.py" check-slots-root "$1" ) >/dev/null 2>&1
 }
 if [[ $DRY_RUN -ne 1 ]] && ! secure_slots_root "$SLOTS_ROOT"; then
     die "refusing slot root $SLOTS_ROOT: use a new private directory under trusted ancestors via NS_SLOTS_ROOT; existing state was not changed"
@@ -1017,8 +1067,38 @@ release_host_exclusive() {
         HOST_EXCLUSIVE_STFILE=""
     fi
     if [[ -n "${HOST_EXCLUSIVE_HOLDER_PID:-}" ]]; then
+        local _holder_children="" _holder_real_pid="" _pid _wait_i=0
+        _holder_children="$(pgrep -P "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || true)"
+        if [[ -n "${BOOT_FLOCK_ROOT:-}" ]]; then
+            _holder_real_pid="$(sed -n 's/^holder_pid=//p' "$BOOT_FLOCK_ROOT/holders/$$" 2>/dev/null | head -1 || true)"
+        fi
         kill -TERM "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || true
+        # If python3 was wrapped by a non-exec shim, signal its direct child(ren) too
+        # so ns_flock.py releases the flock immediately instead of waiting up to 0.5s.
+        for _pid in $_holder_children; do
+            [[ "$_pid" =~ ^[1-9][0-9]*$ ]] && kill -TERM "$_pid" 2>/dev/null || true
+        done
+        if [[ "$_holder_real_pid" =~ ^[1-9][0-9]*$ && "$_holder_real_pid" != "$HOST_EXCLUSIVE_HOLDER_PID" ]]; then
+            case " $_holder_children " in
+                *" $_holder_real_pid "*) ;;
+                *)
+                    local _ppid
+                    _ppid="$(ps -o ppid= -p "$_holder_real_pid" 2>/dev/null | tr -d '[:space:]' || true)"
+                    if [[ "$_ppid" == "$$" || "$_ppid" == "$HOST_EXCLUSIVE_HOLDER_PID" ]]; then
+                        kill -TERM "$_holder_real_pid" 2>/dev/null || true
+                        _holder_children="$_holder_children $_holder_real_pid"
+                    fi
+                    ;;
+            esac
+        fi
         wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || true
+        for _pid in $_holder_children; do
+            [[ "$_pid" =~ ^[1-9][0-9]*$ ]] || continue
+            while kill -0 "$_pid" 2>/dev/null && [[ $_wait_i -lt 50 ]]; do
+                sleep 0.01
+                _wait_i=$((_wait_i + 1))
+            done
+        done
         HOST_EXCLUSIVE_HOLDER_PID=""
         if [[ "$HOST_EXCLUSIVE_STATE" == "acquired" ]]; then
             HOST_EXCLUSIVE_STATE="released"
@@ -1032,7 +1112,7 @@ wait_for_host_exclusive() {
     [[ -n "${NS_BOOT_ADMITTED:-}" || "${NS_SHEEP_BOOT_NO_TOKEN:-0}" == "1" ]] && return 0
     # #3696: recognize a kernel-verified live ancestor holder even if NS_BOOT_ADMITTED was stripped.
     local anc
-    anc="$(python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true)"
+    anc="$( close_nvram_helper_fd; python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true )"
     if [[ "$anc" == "exclusive" || "$anc" == "shared" ]]; then
         export NS_BOOT_ADMITTED="$anc"
         return 0
@@ -1044,31 +1124,57 @@ wait_for_host_exclusive() {
     elif [[ "$BOOT_FLOCK_ROOT" == "/tmp/ns-boot-flock" ]]; then
         legacy_root="/tmp/ns-boot-lock"
     fi
-    local stfile
+    local stfile st="" holder_stat=""
     stfile="$(mktemp "${TMPDIR:-/tmp}/ss-boot-wait.XXXXXX")" || die "mktemp failed"
     HOST_EXCLUSIVE_STFILE="$stfile"
     trap 'release_host_exclusive' EXIT
     trap 'release_host_exclusive; exit 130' INT TERM
-    python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
-        --root "$BOOT_FLOCK_ROOT" --mode shared --cap "${NS_BOOT_SHARED_MAX:-6}" \
-        --parent-pid "$$" --status-file "$stfile" \
-        --legacy-boot-root "$legacy_root" \
-        --purpose "ss-slot-boot (${LABEL:-diag})" --wait "$wait_s" &
+    (
+        close_nvram_helper_fd
+        exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
+            --root "$BOOT_FLOCK_ROOT" --mode shared --cap "${NS_BOOT_SHARED_MAX:-6}" \
+            --parent-pid "$$" --status-file "$stfile" \
+            --legacy-boot-root "$legacy_root" \
+            --purpose "ss-slot-boot (${LABEL:-diag})" --wait "$wait_s"
+    ) &
     HOST_EXCLUSIVE_HOLDER_PID=$!
     while :; do
-        if [[ "$(cat "$stfile" 2>/dev/null)" == "acquired" ]]; then
+        if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+            local rc=0
+            wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || rc=$?
+            read -r st < "$stfile" 2>/dev/null || st=""
+            HOST_EXCLUSIVE_HOLDER_PID=""
             rm -f "$stfile"
             HOST_EXCLUSIVE_STFILE=""
-            export NS_BOOT_ADMITTED="shared"
-            return 0
+            [[ $rc -eq 3 ]] && die "timed out waiting for shared boot pool ($BOOT_FLOCK_ROOT)"
+            if [[ $rc -eq 0 ]]; then
+                if [[ "$st" == "acquired" ]]; then
+                    die "boot admission failed: lock holder exited prematurely after acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+                fi
+                die "boot admission failed: lock holder exited prematurely without acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+            fi
+            die "boot admission failed (rc=$rc) for $BOOT_FLOCK_ROOT"
         fi
-        if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+        read -r st < "$stfile" 2>/dev/null || st=""
+        if [[ "$st" == "acquired" ]]; then
+            # Confirm the holder is genuinely live (not an unreaped zombie: bash
+            # builtins read/kill do not reap SIGCHLD, and kill -0 returns 0 on Z).
+            holder_stat="$(ps -o stat= -p "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null | tr -d '[:space:]')" || holder_stat=""
+            if [[ -n "$holder_stat" && "$holder_stat" != Z* ]] && kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+                rm -f "$stfile"
+                HOST_EXCLUSIVE_STFILE=""
+                export NS_BOOT_ADMITTED="shared"
+                return 0
+            fi
             local rc=0
             wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || rc=$?
             HOST_EXCLUSIVE_HOLDER_PID=""
             rm -f "$stfile"
             HOST_EXCLUSIVE_STFILE=""
             [[ $rc -eq 3 ]] && die "timed out waiting for shared boot pool ($BOOT_FLOCK_ROOT)"
+            if [[ $rc -eq 0 ]]; then
+                die "boot admission failed: lock holder exited prematurely after acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+            fi
             die "boot admission failed (rc=$rc) for $BOOT_FLOCK_ROOT"
         fi
         sleep 0.05
@@ -1085,7 +1191,12 @@ acquire_host_exclusive() {
         die "--exclusive under a SHARED boot admission (NS_BOOT_ADMITTED=shared); run the parent under 'ns-host-lease exclusive' instead"
     if [[ -z "${NS_BOOT_ADMITTED:-}" ]]; then
         local anc
-        anc="$(python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true)"
+        anc="$(
+            if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
+                eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
+            fi
+            python3 -I -S "$SCRIPT_DIR/ns_flock.py" ancestor-mode --root "$BOOT_FLOCK_ROOT" 2>/dev/null || true
+        )"
         if [[ "$anc" == "exclusive" ]]; then
             export NS_BOOT_ADMITTED="exclusive"
             HOST_EXCLUSIVE_STATE="inherited"
@@ -1103,32 +1214,61 @@ acquire_host_exclusive() {
         legacy_root="/tmp/ns-boot-lock"
     fi
     local deadline=$(( $(date +%s) + wait_s ))
-    local stfile announced=0
+    local stfile announced=0 st="" holder_stat=""
     stfile="$(mktemp "${TMPDIR:-/tmp}/ss-boot-ex.XXXXXX")" || die "mktemp failed"
     HOST_EXCLUSIVE_STFILE="$stfile"
     trap 'release_host_exclusive' EXIT
     trap 'release_host_exclusive; exit 130' INT TERM
-    python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
-        --root "$BOOT_FLOCK_ROOT" --mode exclusive --cap 1 \
-        --parent-pid "$$" --status-file "$stfile" \
-        --legacy-boot-root "$legacy_root" \
-        --purpose "ss-slot-boot --exclusive (${LABEL:-diag})" --wait "$wait_s" &
+    (
+        if [[ -n "${NVRAM_TRANSITION_FD:-}" ]]; then
+            eval "exec ${NVRAM_TRANSITION_FD}>&-" 2>/dev/null || true
+        fi
+        command -v python3 >/dev/null 2>&1 || { echo "python3: command not found" >&2; exit 127; }
+        exec python3 -I -S "$SCRIPT_DIR/ns_flock.py" hold-for-parent \
+            --root "$BOOT_FLOCK_ROOT" --mode exclusive --cap 1 \
+            --parent-pid "$$" --status-file "$stfile" \
+            --legacy-boot-root "$legacy_root" \
+            --purpose "ss-slot-boot --exclusive (${LABEL:-diag})" --wait "$wait_s"
+    ) &
     HOST_EXCLUSIVE_HOLDER_PID=$!
     while :; do
-        if [[ "$(cat "$stfile" 2>/dev/null)" == "acquired" ]]; then
+        if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+            local rc=0
+            wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || rc=$?
+            read -r st < "$stfile" 2>/dev/null || st=""
+            HOST_EXCLUSIVE_HOLDER_PID=""
             rm -f "$stfile"
             HOST_EXCLUSIVE_STFILE=""
-            HOST_EXCLUSIVE_STATE="acquired"
-            export NS_BOOT_ADMITTED="exclusive"
-            break
+            [[ $rc -eq 3 ]] && die "--exclusive: timed out acquiring exclusive boot lock ($BOOT_FLOCK_ROOT)"
+            if [[ $rc -eq 0 ]]; then
+                if [[ "$st" == "acquired" ]]; then
+                    die "--exclusive: lock holder exited prematurely after acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+                fi
+                die "--exclusive: lock holder exited prematurely without acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+            fi
+            die "--exclusive: failed to acquire exclusive boot lock ($BOOT_FLOCK_ROOT, rc=$rc)"
         fi
-        if ! kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+        read -r st < "$stfile" 2>/dev/null || st=""
+        if [[ "$st" == "acquired" ]]; then
+            # Confirm the holder is genuinely live (not an unreaped zombie: bash
+            # builtins read/kill do not reap SIGCHLD, and kill -0 returns 0 on Z).
+            holder_stat="$(ps -o stat= -p "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null | tr -d '[:space:]')" || holder_stat=""
+            if [[ -n "$holder_stat" && "$holder_stat" != Z* ]] && kill -0 "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null; then
+                rm -f "$stfile"
+                HOST_EXCLUSIVE_STFILE=""
+                HOST_EXCLUSIVE_STATE="acquired"
+                export NS_BOOT_ADMITTED="exclusive"
+                break
+            fi
             local rc=0
             wait "$HOST_EXCLUSIVE_HOLDER_PID" 2>/dev/null || rc=$?
             HOST_EXCLUSIVE_HOLDER_PID=""
             rm -f "$stfile"
             HOST_EXCLUSIVE_STFILE=""
             [[ $rc -eq 3 ]] && die "--exclusive: timed out acquiring exclusive boot lock ($BOOT_FLOCK_ROOT)"
+            if [[ $rc -eq 0 ]]; then
+                die "--exclusive: lock holder exited prematurely after acquiring ($BOOT_FLOCK_ROOT, rc=0)"
+            fi
             die "--exclusive: failed to acquire exclusive boot lock ($BOOT_FLOCK_ROOT, rc=$rc)"
         fi
         sleep 0.05
@@ -1587,7 +1727,7 @@ if [[ -n "$TEMPLATE" ]]; then
         # expanding that would try to resolve an asset literally called "NAME" (it did, first try).
         while [[ "$line" != \#* && "$line" =~ @asset:([a-zA-Z0-9_-]+)@ ]]; do
             _an="${BASH_REMATCH[1]}"
-            _ap="$("$SCRIPT_DIR/sheep" resolve "$_an" 2>/dev/null || true)"
+            _ap="$( close_nvram_helper_fd; "$SCRIPT_DIR/sheep" resolve "$_an" 2>/dev/null || true )"
             [[ -n "$_ap" ]] || die "template '$TEMPLATE' needs asset '$_an', which does not resolve.
        Run 'SheepShaver/tools/sheep doctor' - it reports where it looked and how to get it."
             line="${line//@asset:$_an@/$_ap}"
@@ -1802,7 +1942,7 @@ if [[ "$PROFILE_EXPECT_RAW" == *"[SYSV] osVersion=0x0921"* && "${NS_ALLOW_STALE_
     _stale_hits=""
     if [[ ${#_stale_args[@]} -gt 0 ]]; then
         # Fail open on a helper failure (missing python, import error): see DELIBERATE LIMITS.
-        _stale_hits="$(python3 "$SCRIPT_DIR/ss-media-release.py" "${_stale_args[@]}" 2>/dev/null || true)"
+        _stale_hits="$( close_nvram_helper_fd; python3 "$SCRIPT_DIR/ss-media-release.py" "${_stale_args[@]}" 2>/dev/null || true )"
     fi
     if [[ -n "$_stale_hits" ]]; then
         die "profile '${PROFILE_NAME:-<none>}' is a Mac OS 9.2.1 recipe, but this launch boots Mac OS 9.2.2 media (#2642).
@@ -1905,6 +2045,7 @@ fi
     echo "binary=$BINARY"
     echo "prefs=$PREFS"
     echo "test_boot=$TEST_BOOT"
+    [[ $TESTBENCH -eq 0 ]] || echo "testbench_nonce=${TESTBENCH_NONCE:-}"
     echo "ata_clone_source=${ATA_CLONE_SOURCE:-}"
     echo "ata_clone_path=${ATA_CLONE_PATH:-}"
     echo "ata_clone_method=${ATA_CLONE_METHOD:-}"
@@ -1961,7 +2102,7 @@ if [[ -x "$SCRIPT_DIR/boot-signature.sh" ]]; then
     BOOT_SIG_ARGS=(--binary "$BINARY" --prefs "$PREFS" --run-dir "$RUNDIR")
     [[ -n "$ATA_CANONICAL_IDENTITY" ]] && BOOT_SIG_ARGS+=(--ata-identity "$ATA_CANONICAL_IDENTITY")
     for kv in "${ENV_ALL[@]}"; do BOOT_SIG_ARGS+=(--env-item "$kv"); done
-    BOOT_SIG_REPORT="$("$SCRIPT_DIR/boot-signature.sh" "${BOOT_SIG_ARGS[@]}" 2>/dev/null)"
+    BOOT_SIG_REPORT="$( close_nvram_helper_fd; "$SCRIPT_DIR/boot-signature.sh" "${BOOT_SIG_ARGS[@]}" 2>/dev/null )"
     BOOT_SIG="$(printf '%s\n' "$BOOT_SIG_REPORT" | awk -F= '/^\[BOOT-SIG\]=/{print $2}')"
     if [[ -n "$BOOT_SIG" ]]; then
         while IFS= read -r _component; do
@@ -2005,10 +2146,10 @@ if [[ -n "$CHRP_TRANSITION_PRE_IDENTITY" ]]; then
     CHRP_ROM_SCAN="$(awk '/^[[:space:]]*rom[[:space:]]+/ {sub(/^[[:space:]]*rom[[:space:]]+/, ""); if (++n == 1) first=$0} END {printf "%d:%s", n, first}' "$PREFS")"
     CHRP_ROM_COUNT="${CHRP_ROM_SCAN%%:*}"
     CHRP_ROM="${CHRP_ROM_SCAN#*:}"
-    if [[ "$CHRP_ROM_COUNT" != 1 || -z "$CHRP_ROM" ]] || ! python3 "$SCRIPT_DIR/chrp-transition-custody.py" \
+    if [[ "$CHRP_ROM_COUNT" != 1 || -z "$CHRP_ROM" ]] || ! ( close_nvram_helper_fd; exec python3 "$SCRIPT_DIR/chrp-transition-custody.py" \
         --run-dir "$RUNDIR" --emit-identity "$CHRP_TRANSITION_PRE_IDENTITY" --phase pre-launch \
         --source-root "$(cd "$SCRIPT_DIR/../.." && pwd)" --binary "$BINARY" --rom "$CHRP_ROM" \
-        --elf "$CHRP_TRANSITION_ELF" --prefs "$PREFS"; then
+        --elf "$CHRP_TRANSITION_ELF" --prefs "$PREFS" ); then
         echo "ss-slot-boot: CHRP pre-exec identity failed; emulator was not launched" >&2
         release_slot "preexec-identity-failed"
         exit 2
@@ -2025,22 +2166,8 @@ if [[ $FORCE_JIT_DIAG_LOG -eq 1 ]]; then
     log "tips:    NS_M18_PAGED_READ len is DECIMAL words. Docs: SheepShaver/docs/DIAGNOSTICS.md 'probe blindness'."
 fi
 
-# Only a complete explicit scalar handoff may carry this descriptor. The engine
-# independently validates canonical intent and shared lock ownership. Background
-# log/deadline helpers must never prolong the app/engine reservation after exit.
-NVRAM_TRANSITION_FD=""
-for ((_nv_i=0; _nv_i<${#EXTRA_ARGS[@]}; _nv_i++)); do
-    if [[ "${EXTRA_ARGS[$_nv_i]}" == --nvram-transition-fd ]]; then
-        [[ -z "$NVRAM_TRANSITION_FD" && $((_nv_i+1)) -lt ${#EXTRA_ARGS[@]} ]] || die "invalid duplicate NVRAM transition FD"
-        NVRAM_TRANSITION_FD="${EXTRA_ARGS[$((_nv_i+1))]}"
-        [[ "$NVRAM_TRANSITION_FD" =~ ^[1-9][0-9]{1,9}$ && "$NVRAM_TRANSITION_FD" -ge 64 && "$NVRAM_TRANSITION_FD" -le 2147483647 ]] || die "invalid dedicated NVRAM transition FD"
-    fi
-done
-close_nvram_helper_fd() {
-    # Bash 3.2 has no {var} descriptor close syntax. The ONLY interpolated token
-    # is the bounded decimal validated above; no caller shell text reaches eval.
-    [[ -z "$NVRAM_TRANSITION_FD" ]] || eval "exec ${NVRAM_TRANSITION_FD}>&-"
-}
+# NVRAM_TRANSITION_FD was validated and close_nvram_helper_fd defined immediately after
+# option parsing above so pre-launch helpers cannot inherit the lock descriptor.
 # NS_SLOT_STREAM_BOOTLOG follower (#2965, #3085). WHY (technical): the follower used to be
 # `tail -f`, killed the instant the emulator exited, which silently lost trailing bytes.
 # A later pure-Bash loop (`dd`/`wc`/`sleep` with `trap USR2` + `wait`) hit a native macOS
@@ -2271,6 +2398,10 @@ fi
     exec env "${ENV_ALL[@]}" "$BINARY" --config "$PREFS" ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 ) > "$BOOTLOG" 2>&1 &
 EMU_PID=$!
+# #84: only the engine subshell holds the inherited NVRAM transition FD across exec;
+# drop the wrapper's own copy right after fork so neither ss-slot-boot.sh nor any
+# post-launch helper/drain can retain .storage.lock after the engine exits.
+close_nvram_helper_fd
 echo "emu_pid=$EMU_PID" >> "$LEASE"
 # #2246: the emulator's OWN start time, recorded at the fork. A pid alone cannot name a
 # process: leases persist, and a stale lease's pid is eventually reused, possibly by
@@ -2651,7 +2782,7 @@ classify_crash_reports() {
 CRASH_WAIT=0
 CRASH_ABNORMAL=0
 CRASH_DIRS="${NS_SLOT_CRASH_REPORT_DIRS:-$HOME/Library/Logs/DiagnosticReports:/Library/Logs/DiagnosticReports}"
-if (( EXIT_STATUS > 128 )); then
+if (( EXIT_STATUS > 128 )) && ! { [[ "${TESTBENCH:-0}" -eq 1 && $TIMED_OUT -eq 0 && $EXIT_STATUS -ge 200 && $EXIT_STATUS -le 249 ]]; }; then
     # After a timeout our own signals are already 124 (TERM, remapped above) or 137 (the
     # KILL after the TERM grace): expected, not crashes. Any other status above 128 is the
     # emulator's own death, with or without a timeout (#2958). WITHOUT a timeout every status
@@ -2858,6 +2989,64 @@ if [[ -n "$REQUIRE_ARMING_RAW" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+# [SHEEPSTATION-TESTBENCH] guest-reported verdict adjudication.
+# Maps emulator exit 200..249 + matching '[TESTBENCH] rc=N nonce=X' receipt
+# in boot.log to GUEST-VERDICT: PASS|FAIL rc=N. Any missing, conflicting, or
+# mismatched receipt is UNMEASURED / REFUSE (exit 4), never PASS.
+# ---------------------------------------------------------------------------
+GUEST_TB_VERDICT=""
+GUEST_TB_EXIT=0
+if [[ $TESTBENCH -eq 1 ]] || (( EXIT_STATUS >= 200 && EXIT_STATUS <= 249 )); then
+    if [[ $TIMED_OUT -ne 0 ]] || (( EXIT_STATUS < 200 || EXIT_STATUS > 249 )); then
+        verdict_say "GUEST-VERDICT: UNMEASURED (REFUSE: exit=$EXIT_STATUS timed_out=$TIMED_OUT not in testbench range 200..249)"
+        GUEST_TB_VERDICT="UNMEASURED"
+        GUEST_TB_EXIT=4
+    elif [[ -z "$TESTBENCH_NONCE" ]]; then
+        verdict_say "GUEST-VERDICT: UNMEASURED (REFUSE: missing expected testbench nonce for exit=$EXIT_STATUS)"
+        GUEST_TB_VERDICT="UNMEASURED"
+        GUEST_TB_EXIT=4
+    else
+        tb_rc=$((EXIT_STATUS - 200))
+        tb_check="$(python3 - "$BOOTLOG" "$tb_rc" "$TESTBENCH_NONCE" <<'PY_TB'
+import re, sys
+log_path, exp_rc, exp_nonce = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+pat = re.compile(r"^\[TESTBENCH\] rc=(\d+) nonce=([A-Za-z0-9_-]+)$")
+matches = []
+try:
+    with open(log_path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            m = pat.match(line.rstrip("\r\n"))
+            if m:
+                matches.append((int(m.group(1)), m.group(2)))
+except OSError:
+    matches = []
+if not matches:
+    print("MISSING")
+elif any(rc != exp_rc or nonce != exp_nonce for rc, nonce in matches):
+    print("MISMATCH")
+else:
+    print("OK")
+PY_TB
+)"
+        if [[ "$tb_check" == "OK" ]]; then
+            if (( tb_rc == 0 )); then
+                verdict_say "GUEST-VERDICT: PASS rc=0"
+                GUEST_TB_VERDICT="PASS"
+                GUEST_TB_EXIT=0
+            else
+                verdict_say "GUEST-VERDICT: FAIL rc=$tb_rc"
+                GUEST_TB_VERDICT="FAIL"
+                GUEST_TB_EXIT=3
+            fi
+        else
+            verdict_say "GUEST-VERDICT: UNMEASURED (REFUSE: testbench receipt $tb_check for rc=$tb_rc nonce=$TESTBENCH_NONCE)"
+            GUEST_TB_VERDICT="UNMEASURED"
+            GUEST_TB_EXIT=4
+        fi
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Boot-log assertions (--expect / --absent). Fixed-string grep over the boot
 # log; ';;'-separated patterns. With assertions present, the VERDICT governs
 # the exit status (a timed-out diagnostic boot with the right markers PASSES).
@@ -2927,14 +3116,33 @@ if [[ -n "$EXPECT_RAW" || -n "$ABSENT_RAW" ]]; then
     fi
 
     if [[ $expect_hit -eq $expect_total && $absent_viol -eq 0 ]]; then
+        if [[ "$GUEST_TB_VERDICT" == "UNMEASURED" ]]; then
+            verdict_say "BOOT-VERDICT: INCONCLUSIVE"
+            write_verdict INCONCLUSIVE 4
+            exit 4
+        elif [[ "$GUEST_TB_VERDICT" == "FAIL" ]]; then
+            verdict_say "BOOT-VERDICT: FAIL"
+            write_verdict FAIL 3
+            exit 3
+        fi
         verdict_say "BOOT-VERDICT: PASS"
         write_verdict PASS 0
         exit 0
     else
+        if [[ "$GUEST_TB_VERDICT" == "UNMEASURED" ]]; then
+            verdict_say "BOOT-VERDICT: INCONCLUSIVE"
+            write_verdict INCONCLUSIVE 4
+            exit 4
+        fi
         verdict_say "BOOT-VERDICT: FAIL"
         write_verdict FAIL 3
         exit 3
     fi
+fi
+
+if [[ -n "$GUEST_TB_VERDICT" ]]; then
+    write_verdict "$GUEST_TB_VERDICT" "$GUEST_TB_EXIT"
+    exit "$GUEST_TB_EXIT"
 fi
 
 # No --expect/--absent was given, so the wrapper adjudicated nothing and the

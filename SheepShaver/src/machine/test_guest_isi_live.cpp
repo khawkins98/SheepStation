@@ -2,6 +2,7 @@
 #include "../kpx_cpu/guest_isi_live.h"
 #include "../kpx_cpu/guest_data_mmu_live_platform.h"
 #include "exc_core.h"
+#include "nk_kdp_identity.h"
 
 #include <assert.h>
 #include <map>
@@ -92,6 +93,7 @@ static unsigned g_cpu_drift_call;
 static CpuDrift g_cpu_drift;
 static uint64_t g_geometry_generation;
 static bool g_span_capture_ok;
+static bool g_truncated_kdp;
 static unsigned g_span_capture_calls;
 static unsigned g_span_current_calls;
 static unsigned g_span_current_fail_call;
@@ -211,7 +213,8 @@ bool guest_data_mmu_live_capture_writable_ram_span(
 	if (!out_receipt)
 		return false;
 	*out_receipt = GuestDataMmuWritableRamSpanReceipt();
-	if (!g_span_capture_ok || length == 0 ||
+	if ((g_truncated_kdp && pa == kKdp && length == 0x1000u) ||
+	    !g_span_capture_ok || length == 0 ||
 	    static_cast<uint64_t>(pa) + length > UINT64_C(0x100000000))
 		return false;
 	*out_receipt = GuestDataMmuWritableRamSpanReceipt(
@@ -541,7 +544,10 @@ static void test_system_alternate_cause_and_msr_matrix()
 				 * separate success-only bootstrap contract below. */
 				const uint32_t interrupted_msr = msrs[m] | 0x20u;
 				g_cpu.state.msr = interrupted_msr;
-				const InstructionFetchRequest r = request(g_cpu.pc);
+				/* G4 LE swaps word lanes for the fetch. Keep the saved PC
+				 * architectural for the SRR0 and rfi checks below. */
+				const uint32_t ea = g_cpu.pc ^ ((interrupted_msr & 1u) ? 4u : 0u);
+				const InstructionFetchRequest r = request(ea);
 				g_transaction_result = fault_result(r, causes[c]);
 				const GuestDataMmuCpuSnapshot before = g_cpu;
 				const GuestIsiLiveOutcome result = guest_isi_live_execute(r);
@@ -612,6 +618,18 @@ static void test_preflight_negatives()
 		expect_preflight_reject(GuestIsiLiveRejectCause::RouteInvalid);
 	}
 
+	/* SPRG0 caught up with SDR1, but only the exception workspace fits.
+	 * A failed relocation must leave the published host map unchanged. */
+	reset_fixture();
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	const uint32_t old_kdp = kKdp - 0x10000u;
+	ns_nk_identity_seed(id, old_kdp, kSdr1, old_kdp, NS_NK_ID_SRC_FIXTURE);
+	g_truncated_kdp = true;
+	expect_preflight_reject(GuestIsiLiveRejectCause::GeometryInvalid);
+	CHECK(id.kdp == old_kdp && ns_nk_read_kernel(id).kdp == old_kdp && !id.late_pending);
+	g_truncated_kdp = false;
+	ns_nk_identity_reset_boot(id);
+
 	reset_fixture();
 	g_span_capture_ok = false;
 	expect_preflight_reject(GuestIsiLiveRejectCause::GeometryInvalid);
@@ -668,8 +686,8 @@ static void test_preflight_negatives()
 static void test_request_mismatch()
 {
 	reset_fixture();
-	InstructionFetchRequest invalid[7];
-	for (unsigned i = 0; i < 7; ++i)
+	InstructionFetchRequest invalid[8];
+	for (unsigned i = 0; i < 8; ++i)
 		invalid[i] = request(g_cpu.pc);
 	invalid[0] = request(g_cpu.pc + 4u);
 	invalid[1].source = GuestAddress::claim_machine_physical(
@@ -680,8 +698,10 @@ static void test_request_mismatch()
 	invalid[4].width = 8;
 	invalid[5].byte_order = GuestByteOrder::LittleEndian;
 	invalid[6] = request(g_cpu.pc + 2u);
-	for (unsigned i = 0; i < 7; ++i) {
+	for (unsigned i = 0; i < 8; ++i) {
 		reset_fixture();
+		/* The unmodified PC in the last request must fail before PTE R. */
+		if (i == 7) g_cpu.state.msr |= 1u;
 		const GuestIsiLiveOutcome result = guest_isi_live_execute(invalid[i]);
 		CHECK(result.status() == GuestIsiLiveOutcomeStatus::PreflightRejected);
 		CHECK(result.reject_cause() == GuestIsiLiveRejectCause::RequestMismatch);

@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "SheepShaver" / "tools" / "ss-shortboot.py"
+BOOT_LOCK = SCRIPT.with_name("ns-boot-lock.sh")
 spec = importlib.util.spec_from_file_location("shortboot", SCRIPT)
 shortboot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shortboot)
@@ -126,12 +127,12 @@ class ShortBootAdmissionTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name).resolve()
+        self.flock_root = self.root / "flock"
+        self.legacy_root = self.root / "legacy"
         self.env = {**os.environ, "NS_BOOT_ADMITTED": "",
-                    "NS_BOOT_LOCK_ROOT": str(self.root / "lock"),
-                    "NS_BOOT_SHARED_ROOT": str(self.root / "shared"),
-                    "NS_HOST_EXCLUSIVE_ROOT": str(self.root / "hostx"),
-                    "NS_BOOT_LOCK_RECLAIMS": str(self.root / "reclaims"),
-                    "NS_BOOT_LOCK_GRACE_S": "0", "NS_BOOT_LOCK_POLL_S": "0.05",
+                    "NS_BOOT_FLOCK_ROOT": str(self.flock_root),
+                    "NS_BOOT_LOCK_ROOT": str(self.legacy_root),
+                    "NS_BOOT_SHARED_MAX": "6", "NS_BOOT_LOCK_POLL_S": "0.05",
                     "NS_SLOTS_ROOT": str(self.root / "slots")}
         self.procs = []
         self.wrapper = self.root / "wrapper.py"
@@ -139,11 +140,12 @@ class ShortBootAdmissionTest(unittest.TestCase):
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 (root / "started").write_text(str(os.getpid()))
-assert os.environ["NS_BOOT_ADMITTED"] == "exclusive"
 if any(a.startswith("--dry-run=") for a in sys.argv):
+    assert not os.environ["NS_BOOT_ADMITTED"]
     out = pathlib.Path(next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--dry-run=")))
     out.mkdir(); (out / "launch").write_text("dry_run=1\n")
     sys.exit(0)
+assert os.environ["NS_BOOT_ADMITTED"] == "exclusive"
 slot = root / "slots" / "slot0"
 run = slot / "runs" / "fixture"
 run.mkdir(parents=True); (slot / "lock").mkdir()
@@ -191,7 +193,10 @@ while not (root / "release").exists() and time.monotonic() < end:
     def tearDown(self):
         (self.root / "release").touch()
         for proc in self.procs:
-            if proc.poll() is None:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        for proc in self.procs:
+            if proc.stdin is None and proc.poll() is None:
                 proc.terminate()
             proc.wait(timeout=20)
             for stream in (proc.stdin, proc.stdout, proc.stderr):
@@ -217,28 +222,51 @@ while not (root / "release").exists() and time.monotonic() < end:
         self.procs.append(proc)
         return proc
 
-    def owner(self, directory, live=True):
-        directory.mkdir(parents=True)
+    def hold_flock(self, mode, purpose):
+        proc = subprocess.Popen(
+            [str(BOOT_LOCK), mode, "--wait", "0", "--purpose", purpose, "--",
+             sys.executable, "-c", "import sys; sys.stdin.buffer.read()"],
+            env=self.env, stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.procs.append(proc)
+        self.wait_for(lambda: (self.flock_root / "holders" / str(proc.pid)).is_file()
+                      or proc.poll() is not None)
+        if proc.poll() is not None:
+            self.fail(proc.stderr.read())
+        return proc
+
+    def release_flock(self, proc):
+        proc.stdin.close()
+        self.assertEqual(proc.wait(8), 0, proc.stderr.read())
+
+    def assert_exclusive_available(self, expected, wait=0):
+        result = subprocess.run(
+            [str(BOOT_LOCK), "exclusive", "--wait", str(wait), "--", "true"],
+            env={**self.env, "NS_BOOT_ADMITTED": ""}, capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0 if expected else 3, result.stderr)
+
+    def legacy_owner(self, live=True):
+        self.legacy_root.mkdir()
         # A sibling owner cannot be mistaken for inherited ancestor admission.
         proc = subprocess.Popen(["sleep", "30"])
         self.procs.append(proc)
         if not live:
             proc.terminate(); proc.wait(timeout=30)
         text = f"pid={proc.pid}\nmode=exclusive\npurpose=foreign\n"
-        (directory / "owner").write_text(text)
-        return proc, text
+        path = self.legacy_root / "owner"
+        path.write_text(text)
+        return path, text
 
     def result(self):
         return json.loads((self.root / "out" / "shortboot.json").read_text())
 
     def test_live_exclusive_queues_then_records_exact_run(self):
-        owner, text = self.owner(self.root / "lock")
+        owner = self.hold_flock("exclusive", "competing exclusive fixture")
         proc = self.start()
         log = self.root / "out" / "admission.log"
         self.wait_for(lambda: log.exists() and "waiting for" in log.read_text())
         self.assertFalse((self.root / "started").exists())
-        self.assertEqual((self.root / "lock" / "owner").read_text(), text)
-        owner.terminate(); owner.wait(timeout=30)
+        self.assertIsNone(owner.poll())
+        self.release_flock(owner)
         self.wait_for(lambda: (self.root / "started").exists())
         self.wait_for(lambda: (self.root / "observed").exists())
         (self.root / "release").touch()
@@ -250,79 +278,72 @@ while not (root / "release").exists() and time.monotonic() < end:
         self.assertEqual(result["arm"]["binary_sha256"], result["binary_sha256_end"])
         self.assertEqual(result["load_pre_rc"], 0)
         self.assertEqual(result["load_report_rc"], 0)
-        self.assertFalse((self.root / "lock").exists())
+        self.assert_exclusive_available(True)
 
-    def test_live_owner_timeout_never_launches_or_steals(self):
-        _, text = self.owner(self.root / "lock")
+    def test_live_legacy_owner_is_respected_read_only(self):
+        path, text = self.legacy_owner()
         proc = self.start(wait=0)
         self.assertEqual(proc.wait(8), 3)
         self.assertFalse((self.root / "started").exists())
-        self.assertEqual((self.root / "lock" / "owner").read_text(), text)
+        self.assertEqual(path.read_text(), text)
         self.assertIn("helper rc=3", self.result()["error"])
 
-    def test_shared_token_drains_before_wrapper_start(self):
-        owner, text = self.owner(self.root / "shared" / "token0")
+    def test_shared_flock_drains_before_wrapper_start(self):
+        owner = self.hold_flock("shared", "competing shared fixture")
         proc = self.start()
         log = self.root / "out" / "admission.log"
-        self.wait_for(lambda: log.exists() and "draining" in log.read_text())
+        self.wait_for(lambda: log.exists() and "waiting for" in log.read_text())
         self.assertFalse((self.root / "started").exists())
-        self.assertEqual((self.root / "shared" / "token0" / "owner").read_text(), text)
-        owner.terminate(); owner.wait(timeout=30)
-        self.wait_for(lambda: (self.root / "started").exists())
+        self.assertIsNone(owner.poll())
+        self.release_flock(owner)
+        self.wait_for(lambda: (self.root / "observed").exists())
         (self.root / "release").touch()
-        proc.wait(10)
-        self.assertFalse((self.root / "lock").exists())
+        self.assertEqual(proc.wait(10), 0, proc.stderr.read())
+        self.assert_exclusive_available(True)
 
-    def test_dead_owner_reclaimed_by_helper(self):
-        self.owner(self.root / "lock", live=False)
+    def test_dead_legacy_owner_is_ignored_and_preserved(self):
+        path, text = self.legacy_owner(live=False)
         proc = self.start()
-        self.wait_for(lambda: (self.root / "started").exists())
-        self.assertIn("state=DEAD", (self.root / "reclaims").read_text())
-        (self.root / "release").touch(); proc.wait(10)
-        self.assertFalse((self.root / "lock").exists())
+        self.wait_for(lambda: (self.root / "observed").exists())
+        (self.root / "release").touch()
+        self.assertEqual(proc.wait(10), 0, proc.stderr.read())
+        self.assertEqual(path.read_text(), text)
+        self.assert_exclusive_available(True)
 
-    def test_fresh_ownerless_refused_and_old_ownerless_reclaimed(self):
-        lock = self.root / "lock"; lock.mkdir()
-        proc = self.start(wait=0)
-        self.assertEqual(proc.wait(8), 3)
-        self.assertTrue(lock.exists())
-        self.assertFalse((self.root / "started").exists())
-        import shutil
-        shutil.rmtree(self.root / "out")
-        os.utime(lock, (1, 1))
+    def test_ownerless_legacy_directory_is_ignored_and_preserved(self):
+        self.legacy_root.mkdir()
+        inode = self.legacy_root.stat().st_ino
         proc = self.start()
-        self.wait_for(lambda: (self.root / "started").exists())
-        self.assertIn("state=UNATTRIBUTED-OLD", (self.root / "reclaims").read_text())
-        (self.root / "release").touch(); proc.wait(10)
+        self.wait_for(lambda: (self.root / "observed").exists())
+        (self.root / "release").touch()
+        self.assertEqual(proc.wait(10), 0, proc.stderr.read())
+        self.assertEqual(self.legacy_root.stat().st_ino, inode)
+        self.assertEqual(list(self.legacy_root.iterdir()), [])
 
     def test_sigterm_retains_admission_until_wrapper_finishes(self):
         proc = self.start()
         self.wait_for(lambda: (self.root / "started").exists())
-        self.wait_for(lambda: (self.root / "lock" / "owner").exists())
-        owner = (self.root / "lock" / "owner").read_text()
         proc.send_signal(signal.SIGTERM)
         time.sleep(.3)
         proc.send_signal(signal.SIGTERM)
         self.assertIsNone(proc.poll())
-        self.assertEqual((self.root / "lock" / "owner").read_text(), owner)
+        self.assert_exclusive_available(False)
         self.assertFalse((self.root / "finished").exists())
         (self.root / "release").touch()
         self.assertEqual(proc.wait(10), 3)
         self.assertTrue((self.root / "finished").exists())
-        self.assertFalse((self.root / "lock").exists())
+        self.assert_exclusive_available(True)
         self.assertIn("interrupted", self.result()["error"])
 
     def test_controller_sigkill_does_not_unlock_live_wrapper(self):
         proc = self.start()
         self.wait_for(lambda: (self.root / "started").exists())
-        owner = shortboot.record(self.root / "lock" / "owner")
         proc.kill(); proc.wait(timeout=30)
-        os.kill(int(owner["pid"]), 0)
-        self.assertTrue((self.root / "lock").exists())
+        self.assert_exclusive_available(False)
         self.assertFalse((self.root / "finished").exists())
         (self.root / "release").touch()
         self.wait_for(lambda: (self.root / "finished").exists())
-        self.wait_for(lambda: not (self.root / "lock").exists())
+        self.assert_exclusive_available(True, wait=5)
         # SIGKILL cannot run controller finally or guarantee a JSON receipt.
         self.assertFalse((self.root / "out" / "shortboot.json").exists())
 
@@ -332,40 +353,41 @@ while not (root / "release").exists() and time.monotonic() < end:
         self.wait_for(lambda: (self.root / "started").exists())
         time.sleep(.3)
         self.assertIsNone(proc.poll())
-        self.assertTrue((self.root / "lock").exists())
+        self.assert_exclusive_available(False)
         (self.root / "release").touch()
         self.assertEqual(proc.wait(10), 3)
         self.assertIn("fixture observer failure", self.result()["error"])
         self.assertTrue((self.root / "finished").exists())
-        self.assertFalse((self.root / "lock").exists())
+        self.assert_exclusive_available(True)
 
     def test_interrupted_queue_preserves_foreign_owner(self):
-        _, text = self.owner(self.root / "lock")
+        owner = self.hold_flock("exclusive", "competing exclusive fixture")
         proc = self.start()
         log = self.root / "out" / "admission.log"
         self.wait_for(lambda: log.exists() and "waiting for" in log.read_text())
         proc.send_signal(signal.SIGINT)
         self.assertEqual(proc.wait(8), 3)
-        self.assertEqual((self.root / "lock" / "owner").read_text(), text)
+        self.assertIsNone(owner.poll())
+        self.assert_exclusive_available(False)
         self.assertFalse((self.root / "started").exists())
 
-    def test_live_benchmark_lease_blocks_without_child(self):
-        owner = subprocess.Popen(["sleep", "30"]); self.procs.append(owner)
-        lock = self.root / "hostx" / "lock"; lock.mkdir(parents=True)
-        (lock / "owner_pid").write_text(str(owner.pid))
+    def test_live_exclusive_holder_times_out_without_child(self):
+        owner = self.hold_flock("exclusive", "competing benchmark fixture")
         proc = self.start(wait=0)
         self.assertEqual(proc.wait(8), 3)
-        self.assertEqual((lock / "owner_pid").read_text(), str(owner.pid))
+        self.assertIsNone(owner.poll())
         self.assertFalse((self.root / "started").exists())
-        self.assertFalse((self.root / "lock").exists())
+        self.assert_exclusive_available(False)
 
-    def test_shared_drain_timeout_releases_only_own_claim(self):
-        _, text = self.owner(self.root / "shared" / "token0")
+    def test_shared_drain_timeout_preserves_live_holder(self):
+        owner = self.hold_flock("shared", "competing shared fixture")
         proc = self.start(wait=0)
         self.assertEqual(proc.wait(8), 3)
         self.assertFalse((self.root / "started").exists())
-        self.assertFalse((self.root / "lock").exists())
-        self.assertEqual((self.root / "shared" / "token0" / "owner").read_text(), text)
+        self.assertIsNone(owner.poll())
+        self.assert_exclusive_available(False)
+        self.release_flock(owner)
+        self.assert_exclusive_available(True)
 
     def test_launch_error_releases_admission(self):
         self.entry.write_text(self.entry.read_text().replace(
@@ -374,7 +396,7 @@ while not (root / "release").exists() and time.monotonic() < end:
         self.assertEqual(proc.wait(8), 3)
         self.assertIn("FileNotFoundError", self.result()["error"])
         self.assertFalse((self.root / "started").exists())
-        self.assertFalse((self.root / "lock").exists())
+        self.assert_exclusive_available(True)
 
     def test_shared_parent_refuses_exclusive_escalation(self):
         self.env["NS_BOOT_ADMITTED"] = "shared"
@@ -382,16 +404,14 @@ while not (root / "release").exists() and time.monotonic() < end:
         self.assertEqual(proc.wait(8), 3)
         self.assertIn("helper rc=2", self.result()["error"])
         self.assertFalse((self.root / "started").exists())
-        self.assertFalse((self.root / "lock").exists())
+        self.assertFalse(self.flock_root.exists())
 
     def test_dry_run_never_requests_admission(self):
-        _, text = self.owner(self.root / "lock")
-        # Dry-run intentionally does not carry an admission claim to the wrapper.
-        self.wrapper.write_text(self.wrapper.read_text().replace(
-            'assert os.environ["NS_BOOT_ADMITTED"] == "exclusive"', 'pass'))
+        owner = self.hold_flock("exclusive", "competing exclusive fixture")
         proc = self.start(wait=0, extra=("--dry-run",))
         self.assertEqual(proc.wait(8), 0, proc.stderr.read())
-        self.assertEqual((self.root / "lock" / "owner").read_text(), text)
+        self.assertIsNone(owner.poll())
+        self.assert_exclusive_available(False)
         self.assertFalse((self.root / "out" / "admission.log").exists())
         self.assertTrue((self.root / "out" / "dry-run" / "launch").exists())
 

@@ -84,6 +84,7 @@ int main()
 {
 	int failures = 0;
 
+	ns_interrupt_flag_atomics_stats_reset();
 	Worker ws[kThreads] = {};
 	for (int t = 0; t < kThreads; t++)
 		ws[t].bit = 1 << (t * 3);   /* disjoint, not adjacent */
@@ -93,23 +94,35 @@ int main()
 		lost += ws[t].lost_set;
 		revived += ws[t].revived;
 	}
-	if (lost || revived || g_word != 0) {
+	const NsInterruptFlagAtomicsStats bit_stats = ns_interrupt_flag_atomics_stats_snapshot();
+	if (lost || revived || g_word != 0 || (bit_stats.retries_or + bit_stats.retries_and) == 0) {
 		printf("FAIL: or/and on disjoint bits: lost_set=%ld revived=%ld final=0x%x "
-		       "(%d threads x %d pairs)\n", lost, revived, (unsigned)g_word, kThreads, kIters);
+		       "retries_or=%llu retries_and=%llu (%d threads x %d pairs)\n",
+		       lost, revived, (unsigned)g_word,
+		       (unsigned long long)bit_stats.retries_or,
+		       (unsigned long long)bit_stats.retries_and,
+		       kThreads, kIters);
 		failures++;
 	} else {
 		printf("PASS: or/and on disjoint bits: no lost or revived bit "
-		       "(%d threads x %d pairs)\n", kThreads, kIters);
+		       "retries_or=%llu retries_and=%llu (%d threads x %d pairs)\n",
+		       (unsigned long long)bit_stats.retries_or,
+		       (unsigned long long)bit_stats.retries_and,
+		       kThreads, kIters);
 	}
 
+	ns_interrupt_flag_atomics_stats_reset();
 	Worker as[kThreads] = {};
 	start_and_join(as, add_worker);
 	const long want = (long)kThreads * kIters;
-	if (g_counter != want) {
-		printf("FAIL: add: counter=%d want=%ld\n", g_counter, want);
+	const NsInterruptFlagAtomicsStats add_stats = ns_interrupt_flag_atomics_stats_snapshot();
+	if (g_counter != want || add_stats.retries_add == 0) {
+		printf("FAIL: add: counter=%d want=%ld retries_add=%llu\n",
+		       g_counter, want, (unsigned long long)add_stats.retries_add);
 		failures++;
 	} else {
-		printf("PASS: add: counter=%ld\n", want);
+		printf("PASS: add: counter=%ld retries_add=%llu\n",
+		       want, (unsigned long long)add_stats.retries_add);
 	}
 
 	return failures ? 1 : 0;

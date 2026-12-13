@@ -88,6 +88,11 @@
 #define ATI_RAGE128_SEC_TEX_DWORDS 13u
 #define ATI_RAGE128_681_VC_FORMAT_ALPHA_ST 0x00000085u
 #define ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST 0x00000087u
+#define ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA 0x00000006u
+#define ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG 0x00000026u
+#define ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG_ST 0x000000a7u
+#define ATI_RAGE128_TEX_CNTL_TEXTURE_EN 0x00000010u
+#define ATI_RAGE128_TEX_CNTL_FOG_EN 0x00000080u
 #define ATI_RAGE128_681_VC_CNTL_TRI_LIST3_RING 0x00030034u
 #define ATI_RAGE128_PM4_TRI_SHAPE_SLOTS 16u
 #define ATI_RAGE128_PM4_SAMPLE_SLOTS 5u
@@ -654,7 +659,22 @@ static inline bool AtiRage128ContextReady(const uint32_t *context,
 	    (context_valid & ATI_RAGE128_CONTEXT_Z_REQUIRED_MASK) !=
 	        ATI_RAGE128_CONTEXT_Z_REQUIRED_MASK)
 		return false;
+	if ((context[ATI_RAGE128_CTX_TEX_CNTL] & ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u &&
+	    (context_valid & (1u << ATI_RAGE128_CTX_FOG_COLOR)) == 0u)
+		return false;
 	return true;
+}
+
+static inline uint32_t AtiRage128VCFormatDwords(uint32_t vc_format)
+{
+	switch (vc_format) {
+	case ATI_RAGE128_681_VC_FORMAT_ALPHA_ST: return 7u;
+	case ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST: return 10u;
+	case ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA: return 7u;
+	case ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG: return 8u;
+	case ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG_ST: return 11u;
+	default: return 0u;
+	}
 }
 
 static inline bool AtiRage128Scale3DStateSupported(uint32_t scale_3d_cntl)
@@ -1009,6 +1029,29 @@ static inline uint32_t AtiRage128ModulateRGBA(uint32_t texture,
 		const uint32_t product = ((texture >> shift) & 0xffu) *
 		                         ((fragment >> shift) & 0xffu);
 		out |= ((product + 127u) / 255u) << shift;
+	}
+	return out;
+}
+
+/* Rage 128 per-vertex fog (TEX_CNTL bit 7 = 0x80 FOG_ENABLE, FOG_COLOR_C = 0x00RRGGBB,
+ * vertex specular/fog factor f in [0..1] where 1.0 is un-fogged and 0.0 is full fog).
+ * Scenario leads: Cronocide (3402b69947), RandoOnSteam, Alexei Svitkine (asvitkine),
+ * and Sierra Burkhart (sierra760, PocketShaver); clean-room implementation verified
+ * against Mac OS 9.2.2 QuickDraw 3D RAVE Apple Software Rasterizer pixel captures. */
+static inline uint32_t AtiRage128ApplyFogRGBA(uint32_t color,
+                                              uint32_t fog_color,
+                                              float fog_factor)
+{
+	if (fog_factor < 0.0f) fog_factor = 0.0f;
+	if (fog_factor > 1.0f) fog_factor = 1.0f;
+	uint32_t out = color & 0xff000000u;
+	for (unsigned shift = 0u; shift < 24u; shift += 8u) {
+		const float cv = (float)((color >> shift) & 0xffu);
+		const float fv = (float)((fog_color >> shift) & 0xffu);
+		const float mixed = fv + (cv - fv) * fog_factor;
+		const int iv = (int)(mixed + 0.5f);
+		const uint32_t clamped = iv <= 0 ? 0u : iv >= 255 ? 255u : (uint32_t)iv;
+		out |= clamped << shift;
 	}
 	return out;
 }
@@ -2197,6 +2240,8 @@ struct AtiRage128TwoDReject {
 class DeviceStateWriter;
 class DeviceStateReader;
 
+struct Pm4GartLaunchCache;
+
 struct AtiRage128ProbeDevice {
 	uint32_t base;
 	bool initialized;
@@ -2877,6 +2922,11 @@ struct AtiRage128ProbeDevice {
 	uint64_t pm4_present_capture_armed_second;
 	uint64_t pm4_present_capture_armed_target_generation;
 	AtiRage128PresentationCapture pm4_present_capture;
+	uint32_t pm4_present_poll_skip;
+	uint32_t pm4_present_poll_stride;
+	uint32_t pm4_present_same_second_streak;
+	uint64_t pm4_present_last_target_generation;
+	Pm4GartLaunchCache *active_gart_cache;
 	uint64_t pm4_2d_hostdata_accepted;
 	uint64_t pm4_2d_hostdata_rejected;
 	uint64_t pm4_2d_hostdata_reject_sink;

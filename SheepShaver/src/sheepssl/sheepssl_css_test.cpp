@@ -1,10 +1,12 @@
 // Offline unit test for the SheepSSL CSS escape workaround (#3756):
 // sheepssl_css.cpp's escape transform, charset choice, request-side
-// Accept-Encoding rule and response re-framing. No TLS library, no network.
+// Accept-Encoding rule, and the response re-framing it gets as the CSS body
+// transform of sheepssl_http.cpp's ResponseStream. No TLS library, no network.
 //
 // Built and run by sheepssl-unit-test.sh (make -C SheepShaver
 // sheepssl-unit-test), which also builds it against deliberately broken
-// copies of sheepssl_css.cpp and requires each of those to FAIL.
+// copies of sheepssl_css.cpp and sheepssl_http.cpp and requires each of those
+// to FAIL.
 #include "sheepssl_css.h"
 
 #include <cstdio>
@@ -298,7 +300,7 @@ struct Run {
 static Run respond(const std::vector<std::string> &requests, const std::string &bytes, size_t step = 0,
                    bool eof = true)
 {
-    CssResponseStream rs;
+    ResponseStream rs({&css_escape_transform()});
     for (auto &r : requests) rs.on_request(r);
     Run run;
     if (!step) step = bytes.size() ? bytes.size() : 1;
@@ -441,7 +443,7 @@ static void test_passthrough()
     Run r = respond({}, css);
     CHECK(r.out == css);
     // So is everything once too many requests are pending.
-    std::vector<std::string> many(CssResponseStream::kPendingMax + 1, kGet);
+    std::vector<std::string> many(ResponseStream::kPendingMax + 1, kGet);
     r = respond(many, css);
     CHECK(r.out == css);
 }
@@ -485,8 +487,61 @@ static void test_size_cap()
     CHECK(!css_escape_body(grow, "text/css", out, st, why) && why == "output-too-large");
 }
 
+static void test_reduction()
+{
+    auto check = [](const std::string &in, const std::string &expected, bool attr = false) {
+        std::string out, again;
+        CHECK(css_reduce(in, attr, out) == (expected != in));
+        if (expected != in) CHECK(out == expected);
+        CHECK(!css_reduce(expected, attr, again));
+    };
+    const std::string classic =
+        "/*page*/ .a, #b:hover{COLOR:#3355ff;background:url('a;}.png') no-repeat #123;"
+        "font:italic 10pt/1.5 'A;B';width:75%;border:1px solid rgb(1,2,3);"
+        "margin:-.2em auto;padding:1px 2px;Display: BLOCK ! important;}"
+        ".q::after{content:\"\\002192\";font-family:\"A\\\";{}\",sans-serif}p{}";
+    check(classic, classic);
+    check("p{font-family:\\0030D2,Arial;font-family:var(--font)}", "p{font-family:\\0030D2,Arial;}");
+    check("@charset \"utf-8\";@import url(a.css);@media screen{p{display:block}"
+          "@supports(display:grid){.grid{color:red}}}" + classic +
+          "@keyframes t{0%{color:blue}100%{color:green}}", classic);
+    check(":root{--accent:#abc}.g{display:grid;grid-template-columns:repeat(2,1fr)}"
+          ".x{DISPLAY:InLiNe-FlEx!important;align-items:center;gap:1em;flex:1;animation:x;transform:none}", "");
+    check("p{display:grid;color:red;width:80%;width:CALC(100% - 1em);color:var(--red);"
+          "background:linear-gradient(red, blue);height:5vh;font-size:1rem;border-radius:4px;"
+          "color:#abcd;color:#11223344;@media screen{color:green}&:hover{color:pink}margin:0}",
+          "p{color:red;width:80%;margin:0}");
+    check("display: flex; padding: 1ex; width:min(3em,4vw); color:blue", " padding: 1ex; color:blue", true);
+    check("a{color:blue;/*;{}*/display:/**/grid;content:'var(;})';width:expression(1)}",
+          "a{color:blue;content:'var(;})';}");
+    check("a\\{b[data-x=';{}']{background:url(data:image/png;base64,abc);--foo:\"}\";display:none}",
+          "a\\{b[data-x=';{}']{background:url(data:image/png;base64,abc);display:none}");
+    check("a{--x:{}{}color:red;color:blue;--y:{}display:none}", "a{color:blue;}");
+    // A block in a property value cannot expose the tail of that value
+    // as a new declaration, even when the name uses an escaped hyphen.
+    for (const char *ambiguous : {"p{\\2d -x:{}color:red;background:green}",
+                                  "p{unknown:{}color:red;background:green}",
+                                  "p{--x:url(/a/*);color:red}q{background:url(/b*/);display:none}",
+                                  "@media screen{p{background:url(/a/*)}}q{background:url(/b*/);display:none}"})
+        check(ambiguous, ambiguous);
+    check("p{background:url('a/*');display:flex}", "p{background:url('a/*');}");
+    // An uncertain boundary anywhere invalidates even a completed edit.
+    for (const char *tail : {"p{", "}", "a{content:'bad}", "x/*", "@media{p{}", "a{color:rgb(1,2;}",
+                             "a{content:\"x\ny\"}", "a{color:red}\\", "a[){color:red}", "a{color:\xff}"}) {
+        const std::string bad = std::string("p{display:grid}") + tail;
+        check(bad, bad);
+    }
+    const std::string nul = std::string("display:grid;") + '\0';
+    check(nul, nul, true);
+    const std::string deep = "@media" + std::string(65, '{') + std::string(65, '}');
+    check(deep, deep);
+    const std::string huge = std::string(kCssOutMax, ' ') + "p{display:grid}";
+    check(huge, huge);
+}
+
 int main()
 {
+    test_reduction();
     test_escape_utf8();
     test_escape_c1_and_invalid();
     test_escape_contexts();

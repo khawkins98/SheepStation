@@ -2,14 +2,17 @@
 // (ether_unix.cpp). Only built --with-sheepssl.
 #pragma once
 #include "sheepssl_policy.h"
+#include "sheepssl_simplify.h"
 #include <string>
 
 namespace sheepssl {
 
 // After slirp_init(). Prints the boot.log witness line. When d.on, loads or
 // creates the per-host CA in state_dir and accepts hand-offs; on failure it
-// prints state=off reason=init-failed and stays off.
-void runtime_start(const SwitchDecision &d, const char *backend, const std::string &state_dir);
+// prints state=off reason=init-failed and stays off. simplify (#47) is the
+// HTML simplifier decision; its witness is printed only when the bridge runs.
+void runtime_start(const SwitchDecision &d, const SimplifyDecision &simplify, const char *backend,
+                   const std::string &state_dir);
 
 // Same-PID guest Restart (EtherResetHostTransport): closes every bridge
 // connection, forgets the DNS map and the session cache, and reopens the

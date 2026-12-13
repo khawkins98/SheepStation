@@ -59,6 +59,33 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["sheepstation"],
+        "name": "SheepStation Mac",
+        "description": "SheepStation Mac pointer",
+        "role": "Editor",
+        "rank": "Owner",
+        "mimeType": "application/x-sheepstation+json",
+        "exportedType": {
+          "identifier": "com.allaboutken.sheepstation.mac-pointer",
+          "conformsTo": ["public.json"]
+        }
+      },
+      {
+        "ext": ["sheepvm"],
+        "name": "SheepShaver Virtual Machine",
+        "description": "SheepShaver VM bundle",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": ["dsk", "img", "hfv", "iso", "toast", "cdr", "dmg"],
+        "name": "Classic Mac Disk Image",
+        "role": "Viewer",
+        "rank": "Alternate"
+      }
     ]
   },
   "plugins": {

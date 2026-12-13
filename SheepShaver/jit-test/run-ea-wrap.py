@@ -28,8 +28,18 @@ def _sig_label(rc: int) -> str:
     return f"signal={name}({sig})"
 
 
-def _run_fixture(binary: str, value: str, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ)
+def _run_fixture(binary: str, value: str, timeout: int = 30,
+                 *, g4_guard: bool = False) -> subprocess.CompletedProcess[str]:
+    # Competing fixtures can select a different RAM base.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NS_TEST_")}
+    # le1_stswx deliberately enters a compiled block with LE already set.
+    # This bypasses the dispatcher and fetch. Keep the original slow-exit,
+    # PC and untouched-frame assertions under the pre-fetch stop policy.
+    if g4_guard:
+        env.pop("NS_PPC_LE_MODEL", None)
+        env["NS_CPU_MODEL"] = "g4"
+    else:
+        env["NS_PPC_LE_MODEL"] = "stop"
     env["NS_TEST_HEX"] = "60000000"
     env["NS_TEST_JIT"] = "1"
     env["NS_TEST_JIT_EA_WRAP"] = value
@@ -54,7 +64,18 @@ def main() -> int:
     m_pass = re.search(r"\[JIT-EA-WRAP\]\s+PASS\s+passed=(\d+)\s+failed=0\s+total=(\d+)", combined)
     m_self = re.search(r"\[JIT-EA-WRAP-SELFTEST\]\s+PASS", combined)
 
-    if batch.returncode == 0 and m_pass and m_self and int(m_pass.group(1)) > 0:
+    if (batch.returncode == 0 and m_pass and m_self
+            and int(m_pass.group(1)) == int(m_pass.group(2)) >= 107):
+        # Under the G4 default that same synthetic entry must reach the
+        # unfetched-data guard. A generic signal is never sufficient proof.
+        guard = _run_fixture(args.binary, "lswx_xlate", g4_guard=True)
+        marker = ("[PPC-LE] STOP reason=le-data-access-without-le-fetch model=munge "
+                  "pc=10240000 op=00000000 msr=00000031 ea=10310020")
+        if guard.returncode != -signal.SIGABRT or marker not in guard.stderr.splitlines():
+            print(f"test-jit-ea-wrap: FAIL le1_stswx guard ({_sig_label(guard.returncode)})",
+                  file=sys.stderr)
+            return 1
+        print("test-jit-ea-wrap: G4 rejected unfetched le1_stswx as expected")
         print(f"test-jit-ea-wrap: PASS ({m_pass.group(1)}/{m_pass.group(2)} cases)")
         if args.census_on_pass:
             lst = _run_fixture(args.binary, "list")

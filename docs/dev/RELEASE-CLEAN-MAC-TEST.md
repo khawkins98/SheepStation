@@ -24,6 +24,7 @@ Mac OS 9.2.2 installer image
 | Q1 | A browser-quarantined engine selected as an override offers **Clear Quarantine** in Settings. | [#2597](https://github.com/khawkins98/NewSheep/issues/2597), UNMEASURED |
 | S1 | The bundled engine's SheepSSL works on that Mac: the setting offers **Automatic (default)**, **On**, and **Off**, `boot.log` shows `[SHEEPSSL] state=on`, and a classic browser loads an `https://` page through it, with no GnuTLS or other library from outside the app. | [#3757](https://github.com/khawkins98/NewSheep/issues/3757), UNMEASURED |
 | G1 | A running Mac that has seen an older Guest Tools disc shows an update cue and can insert the newer disc. | Optional if an older disc can be staged ([#2597](https://github.com/khawkins98/NewSheep/issues/2597), [#3769](https://github.com/khawkins98/NewSheep/issues/3769), [#3796](https://github.com/khawkins98/NewSheep/issues/3796)), UNMEASURED |
+| U1 | Upgrading an existing `v1.0.0-rc.1` install to `1.0` keeps the library (`vms.json`), native NVRAM (`nvram-state/`), and per-Mac `prefs` working without refusal. | Release compatibility check ([`PERSISTENT-FORMATS.md`](PERSISTENT-FORMATS.md)), UNMEASURED |
 
 A step that cannot be done is **UNMEASURED**. Report every row.
 
@@ -386,6 +387,25 @@ With the override selected and the guest stopped, expect **Clear Quarantine**. C
 the selected binary with `xattr -p com.apple.quarantine` again (expect an attribute-not-found
 error), verify the button disappears, then select
 **Use Built-in Engine**. Record Q1 as UNMEASURED if the downloaded override lacks quarantine.
+
+## 8a. Upgrade from v1.0.0-rc.1 to 1.0 (U1)
+
+Before resetting the test Mac for a fresh run, verify an in-place upgrade from the previous public
+release (`v1.0.0-rc.1`) to the `1.0` candidate:
+
+1. Start from a clean test Mac with `v1.0.0-rc.1` installed, create a Mac OS 9.2.2 Mac, boot it to
+   the Finder desktop (or use the Mac created in C2), then shut down the guest cleanly and quit
+   SheepStation. Confirm `~/Library/Application Support/SheepStation/VMs/vms.json`, the Mac's
+   `nvram-state/` directory, and its `prefs` file are present on disk.
+2. Replace `/Applications/SheepStation.app` with the `1.0` candidate (via Finder move from the
+   extracted release zip) and open the new app.
+3. Confirm the existing Mac appears in the library without damage warnings (`vms.json` loads, and if
+   upgraded from an older schema, exact original bytes are retained under `.manifest-originals/`),
+   start the Mac, and verify it boots to Finder cleanly with its native NVRAM (`nvram-state/`) and
+   saved `prefs` intact (including remembered PRAM settings and display/memory choices).
+
+PASS for U1 requires `vms.json`, `nvram-state/`, and `prefs` to load and boot cleanly on `1.0` with
+no data loss or format refusal. If no prior `v1.0.0-rc.1` build is staged, record U1 as UNMEASURED.
 
 ## 9. Reporting
 

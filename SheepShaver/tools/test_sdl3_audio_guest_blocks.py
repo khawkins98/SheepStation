@@ -33,6 +33,7 @@ def bodies(source):
              "static void wake_interrupt_thread()",
              "void audio_enter_stream()",
              "static SDL3InterruptBlock take_interrupt_audio_block(",
+             "static int native_stream_max_queue_bytes(",
              "bool audio_enqueue_native_buffer(", "static int time_to_stream_bytes(",
              "static SDL3InterruptBlock prepare_interrupt_audio_block(",
              "static int interrupt_thread_func(void *data)\n{", "void AudioInterrupt(",
@@ -71,17 +72,20 @@ using uint8=uint8_t; using uint16=uint16_t; using uint32=uint32_t; using uint64=
 #define MONITOR_INTERRUPT_STREAM 0
 #define INTERRUPT_STREAM_QUEUE_TARGET_MS 5
 #define INTERRUPT_RETRY_MS 5
+#define NATIVE_STREAM_MAX_QUEUE_MS 45
+#define NATIVE_STREAM_IDLE_DRAIN_MS 100
 static std::atomic<unsigned> checks{0};
 #define CHECK(x) do {++checks;if(!(x)){fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x);exit(2);}}while(0)
 using SDL_AudioFormat=int;
 enum {SDL_AUDIO_U8=1,SDL_AUDIO_S16BE=2,INTFLAG_AUDIO=1};
+#define SDL_AUDIO_BYTESIZE(fmt) ((fmt)==SDL_AUDIO_U8?1:2)
 struct SDL_AudioSpec {SDL_AudioFormat format;int channels;int freq;};
 struct SDL_AudioStream {};
 struct SDL_Thread {};
 static SDL_Thread *startup_thread=nullptr,*interrupt_thread=nullptr;
 static bool exit_startup=false;
-static SDL_AudioStream stream;
-static SDL_AudioStream *native_stream=&stream,*interrupt_stream=&stream;
+static SDL_AudioStream stream, native_stream_obj;
+static SDL_AudioStream *native_stream=&native_stream_obj,*interrupt_stream=&stream;
 static void *audio_irq_done_sem=nullptr;
 static SDL_AudioSpec audio_spec={SDL_AUDIO_S16BE,2,44100};
 static struct {uint32 sample_rate;int sample_size,channels,num_sources;uint32 mixer;} AudioStatus={22050u<<16,16,1,1,1};
@@ -99,8 +103,13 @@ static int queued;
 static uint32 denied=0xffffffffu;
 static std::vector<uint8> submitted;
 static std::atomic<bool> interrupt_thread_quit{false};
+static std::mutex native_queue_mutex;
+static std::condition_variable native_queue_cv;
+static std::atomic<bool> native_stream_stopped{false};
+static std::atomic<uint64> native_stream_epoch{0};
+static std::atomic<uint64> native_drain_seq{0};
 static std::atomic<uint64> audio_census_irq_requested{0},audio_census_irq_acked{0},audio_census_irq_serviced{0},audio_census_no_source_loops{0};
-static uint64 audio_native_calls,audio_native_accepted,audio_native_reject_boundary,audio_native_reject_format,audio_native_reject_descriptor,audio_native_reject_stream_format,audio_native_reject_put;
+static uint64 audio_native_calls,audio_native_accepted,audio_native_reject_boundary,audio_native_reject_format,audio_native_reject_descriptor,audio_native_reject_stream_format,audio_native_reject_put,audio_native_reject_full;
 static uint32 audio_native_last_sound_data,audio_native_last_format,audio_native_last_frames,audio_native_last_buffer,audio_native_last_rate;
 static uint16 audio_native_last_channels;
 static uint8 *storage(uint32 a,uint32 n) {
@@ -154,9 +163,9 @@ static void audio_buf_region_count(uint32,uint32){CHECK(cpu);++copies;}
 static uint8 SDL_GetSilenceValueForFormat(SDL_AudioFormat f){return f==SDL_AUDIO_U8?0x80:0;}
 static bool SDL_ConvertAudioSamples(const SDL_AudioSpec*,const uint8 *p,int n,const SDL_AudioSpec*,uint8 **out,int *size){*out=(uint8*)malloc(n);memcpy(*out,p,n);*size=n;return true;}
 static void SDL_free(void*p){free(p);}
-static bool SDL_PutAudioStreamData(SDL_AudioStream*,const void*p,int n){submitted.assign((const uint8*)p,(const uint8*)p+n);queued=100000;return true;}
+static bool SDL_PutAudioStreamData(SDL_AudioStream*s,const void*p,int n){submitted.assign((const uint8*)p,(const uint8*)p+n);if(s!=&native_stream_obj)queued=100000;return true;}
 static bool SDL_SetAudioStreamFormat(SDL_AudioStream*,const SDL_AudioSpec*,const SDL_AudioSpec*){return true;}
-static int SDL_GetAudioStreamQueued(SDL_AudioStream*){return queued;}
+static int SDL_GetAudioStreamQueued(SDL_AudioStream*s){return s==&native_stream_obj?0:queued;}
 static bool SDL_ClearAudioStream(SDL_AudioStream*){++clears;queued=0;return true;}
 static void SDL_Delay(int){interrupt_thread_quit.store(true);}
 static void SDL_SignalSemaphore(void*){CHECK(cpu);++signals;}

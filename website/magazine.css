@@ -1,0 +1,690 @@
+/* Magazine ad tear-sheet & Option H Lunar Launch box hero.
+   Uses CSS Grid + subgrid so every row's artwork stage, switcher, and run-in copy align cleanly. */
+
+:root {
+  --ad-paper: #ffffff;
+  --ad-mat: #edf2f6;
+  --ad-orange: #e26c16;
+  --ad-orange-deep: #b84908;
+  --ad-ink: #171c22;
+  --ad-body: #2c3540;
+}
+
+body[data-page="product"] {
+  background: var(--ad-mat);
+}
+
+/* Header sits flush on a full-bleed white paper bar above the studio mat. */
+body[data-page="product"] .mast {
+  background: var(--ad-paper);
+  box-shadow: 0 0 0 100vmax var(--ad-paper);
+  clip-path: inset(0 -100vmax 0 -100vmax);
+}
+
+body[data-page="product"] .footer {
+  margin-block-start: 2.5rem;
+  border-top: 1px solid #c4ced8;
+}
+
+/* Hero cover band starring Option H (Lunar Launch Collector's Box) */
+.ad-cover-band {
+  display: grid;
+  grid-template-columns: minmax(250px, 340px) minmax(0, 1fr);
+  gap: clamp(1.5rem, 4vw, 3.5rem);
+  align-items: center;
+  padding: clamp(2rem, 4vw, 3.25rem) 0 clamp(1.75rem, 3.5vw, 2.75rem);
+}
+
+.box-stage {
+  margin: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.box-packshot {
+  display: block;
+  inline-size: min(100%, 326px);
+  block-size: auto;
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 6px;
+  box-shadow:
+    0 18px 36px -14px rgba(15, 25, 38, 0.24),
+    0 2px 6px rgba(15, 25, 38, 0.08),
+    0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.ad-cover-intro h1 {
+  font: normal clamp(2.15rem, 1.5rem + 2.5vw, 3.25rem)/1.05 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.03em;
+  margin: 0.6rem 0 1rem;
+  color: var(--ad-ink);
+  text-wrap: balance;
+}
+
+.ad-cover-intro .lede {
+  font-size: 1.125rem;
+  line-height: 1.55;
+  color: var(--ad-body);
+  text-wrap: pretty;
+  margin: 0 0 1.25rem;
+}
+
+.ad-cover-meta {
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: #4f5c69;
+  max-width: 56ch;
+  margin: 0 0 1.35rem;
+  text-wrap: pretty;
+}
+
+.ad-cover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.15rem;
+}
+
+.ad-cover-actions .button {
+  transition: transform 0.14s ease, background-color 0.14s ease;
+}
+
+/* The 3x3 Glossy Print Ad Tear-Sheet */
+.ad-sheet {
+  background: var(--ad-paper);
+  padding: clamp(1.75rem, 4.5vw, 3.5rem) clamp(1.35rem, 4.2vw, 3.25rem) clamp(1.5rem, 3.5vw, 2.5rem);
+  box-shadow:
+    0 1px 2px rgba(15, 25, 38, 0.08),
+    0 14px 38px -12px rgba(15, 25, 38, 0.16),
+    0 0 0 1px rgba(0, 0, 0, 0.08);
+  color: var(--ad-ink);
+}
+
+.ad-sheet-head {
+  margin-block-end: clamp(1.75rem, 3.5vw, 2.75rem);
+  max-inline-size: 68ch;
+}
+
+.ad-sheet-kicker {
+  margin: 0 0 0.45rem;
+  font: 700 clamp(1.125rem, 0.95rem + 0.65vw, 1.45rem)/1.2 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  letter-spacing: -0.02em;
+  color: #0f1419;
+  text-wrap: balance;
+}
+
+.ad-sheet-headline {
+  margin: 0;
+  font: normal clamp(1.45rem, 1.1rem + 1.55vw, 2.35rem)/1.14 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.025em;
+  color: #151b22;
+  text-wrap: balance;
+}
+
+.ad-sheet-hint {
+  margin: 0.75rem 0 0;
+  font: 400 0.8125rem/1.45 Arial, Helvetica, sans-serif;
+  color: #556371;
+}
+
+/* 3x3 grid using subgrid: Row 1 = clickable artwork icon, Row 2 = run-in copy */
+.ad-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: clamp(1.35rem, 3vw, 2.5rem);
+  row-gap: clamp(1.85rem, 3.2vw, 2.6rem);
+}
+
+.ad-item {
+  grid-row: span 2;
+  display: grid;
+  grid-template-rows: 164px 1fr;
+  grid-template-rows: subgrid;
+  row-gap: 0.75rem;
+  min-inline-size: 0;
+}
+
+.ad-art {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 156px;
+  padding: 0.25rem;
+  background: #ffffff;
+  border-radius: 8px;
+  text-decoration: none;
+  color: inherit;
+  transition: background-color 0.16s ease;
+}
+
+.ad-art:hover,
+.ad-art:focus-visible {
+  background: #f5f8fb;
+}
+
+.ad-art > img {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: 154px;
+  inline-size: auto;
+  block-size: auto;
+  object-fit: contain;
+  transition: transform 0.18s ease;
+}
+
+.ad-art:hover > img,
+.ad-art:focus-visible > img {
+  transform: scale(1.03);
+}
+
+.ad-art-capture > img {
+  border-radius: 5px;
+  outline: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.22);
+}
+
+/* Quiet jump cue appears only on hover/focus so the print sheet stays uncluttered at rest */
+.ad-art-cue {
+  position: absolute;
+  inset-block-end: 0.35rem;
+  inset-inline-end: 0.45rem;
+  font: 600 0.68rem/1 Arial, Helvetica, sans-serif;
+  color: var(--site-accent);
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #cdd8e2;
+  border-radius: 999px;
+  padding: 0.26rem 0.55rem;
+  box-shadow: 0 2px 6px rgba(15, 25, 38, 0.08);
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+  pointer-events: none;
+}
+
+.ad-art:hover .ad-art-cue,
+.ad-art:focus-visible .ad-art-cue {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ad-copy {
+  margin: 0;
+  font: 400 0.875rem/1.46 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  color: var(--ad-body);
+  text-wrap: pretty;
+}
+
+.ad-copy strong {
+  color: #0f1419;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.ad-badge-soon {
+  display: inline-block;
+  font: 700 0.65rem/1 Arial, Helvetica, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ad-orange-deep);
+  background: #fff1e5;
+  border: 1px solid #f0b98c;
+  border-radius: 3px;
+  padding: 0.16rem 0.34rem;
+  vertical-align: 0.08em;
+  margin-inline-start: 0.25rem;
+}
+
+.ad-more {
+  display: inline-block;
+  margin-inline-start: 0.25rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Bottom technology badge strip (mirrors QuickTime / IE / Netscape / Java row) */
+.ad-sheet-foot {
+  margin-block-start: clamp(2rem, 3.8vw, 3rem);
+  padding-block-start: 1.35rem;
+  border-top: 1px solid #d5dee6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem 2rem;
+}
+
+.ad-foot-signoff {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.ad-foot-signoff img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  flex: none;
+}
+
+.ad-foot-signoff strong {
+  display: block;
+  font: normal 1.2rem/1.1 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.02em;
+  color: var(--ad-ink);
+}
+
+.ad-foot-signoff span {
+  display: block;
+  font-size: 0.75rem;
+  color: #52606e;
+}
+
+.ad-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.85rem 1.35rem;
+}
+
+.ad-tech-badge {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.22rem;
+  text-decoration: none;
+  color: var(--ad-ink);
+  min-inline-size: 62px;
+}
+
+.ad-tech-badge img {
+  display: block;
+  block-size: 36px;
+  inline-size: auto;
+  object-fit: contain;
+}
+
+.ad-tech-badge svg {
+  display: block;
+  inline-size: 38px;
+  block-size: 38px;
+}
+
+.ad-tech-badge span {
+  font: 700 0.65rem/1.15 Arial, Helvetica, sans-serif;
+  letter-spacing: 0.02em;
+  color: #364350;
+  text-align: center;
+}
+
+/* Tiny authentic magazine footnote fine print */
+.ad-fineprint {
+  margin: 1.35rem 0 0;
+  padding-block-start: 0.85rem;
+  border-top: 1px solid #e6ecf1;
+  font: 400 0.6875rem/1.5 Arial, Helvetica, sans-serif;
+  color: #606e7c;
+  max-inline-size: none;
+}
+
+/* Dedicated live screenshot gallery beneath the 3x3 print sheet */
+.ad-gallery-band {
+  margin-block-start: clamp(2rem, 4vw, 3rem);
+  padding: clamp(1.5rem, 3.5vw, 2.5rem);
+  background: var(--ad-paper);
+  box-shadow:
+    0 1px 2px rgba(15, 25, 38, 0.08),
+    0 14px 36px -14px rgba(15, 25, 38, 0.14),
+    0 0 0 1px rgba(0, 0, 0, 0.08);
+  scroll-margin-top: 20px;
+}
+
+.ad-gallery-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  margin-block-end: 1.25rem;
+}
+
+.ad-gallery-head .kicker {
+  margin: 0 0 0.35rem;
+}
+
+.ad-gallery-head h2 {
+  margin: 0;
+  font: normal clamp(1.5rem, 1.15rem + 1.4vw, 2.15rem)/1.12 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.025em;
+  color: var(--ad-ink);
+}
+
+.ad-gallery-back {
+  font: 600 0.875rem/1.2 Arial, Helvetica, sans-serif;
+  white-space: nowrap;
+}
+
+.ad-gallery-chapters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-block-end: 1.15rem;
+}
+
+.ad-gallery-chapters button {
+  font: 600 0.78rem/1.15 Arial, Helvetica, sans-serif;
+  color: var(--ad-body);
+  background: #f2f6f9;
+  border: 1px solid #cdd7e1;
+  border-radius: 999px;
+  padding: 0.48rem 0.82rem;
+  min-block-size: 36px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+.ad-gallery-chapters button:hover {
+  border-color: var(--site-accent);
+  color: var(--site-accent);
+}
+
+.ad-gallery-chapters button.is-active,
+.ad-gallery-chapters button[aria-pressed="true"] {
+  background: var(--site-accent);
+  border-color: var(--site-accent);
+  color: #ffffff;
+}
+
+.ad-gallery-chapters button:active {
+  transform: scale(0.97);
+}
+
+.ad-gallery-frame {
+  margin: 0;
+}
+
+.ad-gallery-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: clamp(280px, 44vw, 480px);
+  padding: clamp(0.85rem, 2vw, 1.5rem);
+  background: #f5f8fb;
+  border: 1px solid #d4dde6;
+  border-radius: 10px;
+  cursor: zoom-in;
+}
+
+.ad-gallery-stage img {
+  display: block;
+  max-inline-size: 100%;
+  max-block-size: min(62vh, 520px);
+  inline-size: auto;
+  block-size: auto;
+  object-fit: contain;
+  border-radius: 6px;
+}
+
+.ad-gallery-deck[data-frame-kind="capture"] .ad-gallery-stage img {
+  outline: 1px solid rgba(0, 0, 0, 0.14);
+  box-shadow: 0 10px 28px -8px rgba(15, 25, 38, 0.25);
+}
+
+.ad-gallery-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem 1.5rem;
+  margin-block-start: 1rem;
+}
+
+.ad-gallery-meta {
+  flex: 1 1 320px;
+  min-inline-size: 0;
+}
+
+.ad-gallery-feature {
+  display: block;
+  font: 700 0.9375rem/1.3 Arial, Helvetica, sans-serif;
+  color: var(--ad-ink);
+  margin-block-end: 0.2rem;
+}
+
+.ad-gallery-caption {
+  margin: 0;
+  font: 400 0.875rem/1.45 Arial, Helvetica, sans-serif;
+  color: #4b5865;
+}
+
+.ad-gallery-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: none;
+}
+
+/* Concise operational details & FAQ cards beneath the gallery on product.html */
+.product-panel {
+  margin-block-start: clamp(1.75rem, 3.5vw, 2.5rem);
+  padding: clamp(1.5rem, 3.5vw, 2.5rem);
+  background: var(--ad-paper);
+  box-shadow:
+    0 1px 2px rgba(15, 25, 38, 0.08),
+    0 14px 36px -14px rgba(15, 25, 38, 0.14),
+    0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.product-panel-head {
+  margin-block-end: 1.5rem;
+  max-inline-size: 64ch;
+}
+
+.product-panel-head .kicker {
+  margin: 0 0 0.35rem;
+}
+
+.product-panel-head h2 {
+  margin: 0 0 0.5rem;
+  font: normal clamp(1.55rem, 1.15rem + 1.4vw, 2.2rem)/1.12 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.025em;
+  color: var(--ad-ink);
+}
+
+.product-panel-head p {
+  margin: 0;
+  color: #4b5865;
+  font-size: 0.9375rem;
+}
+
+.product-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.5rem 2.25rem;
+}
+
+.product-detail-card {
+  padding-block-start: 1.1rem;
+  border-top: 1px solid #d5dfe8;
+  scroll-margin-top: 20px;
+}
+
+.product-detail-card h3 {
+  margin: 0 0 0.55rem;
+  font: 700 1.05rem/1.3 Arial, Helvetica, sans-serif;
+  color: var(--ad-ink);
+}
+
+.product-detail-card p,
+.product-detail-card li {
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--ad-body);
+}
+
+.product-detail-card ul,
+.product-detail-card ol {
+  margin: 0.4rem 0 0.5rem;
+  padding-inline-start: 1.2rem;
+}
+
+.product-detail-card li {
+  margin-block-end: 0.45rem;
+}
+
+.product-detail-card li:last-child {
+  margin-block-end: 0;
+}
+
+.product-detail-wide {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 780px) {
+  .product-detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Closing action band below the tear-sheet */
+.ad-afterword {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  padding: 1.5rem 0 0.5rem;
+  font-size: 0.875rem;
+  color: #4b5865;
+}
+
+.ad-afterword p {
+  margin: 0;
+  max-inline-size: 64ch;
+  text-wrap: pretty;
+}
+
+.ad-afterword-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+}
+
+.ad-afterword-links a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 40px;
+  font-weight: 600;
+}
+
+@media (max-width: 900px) {
+  .ad-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ad-cover-band {
+    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 740px) {
+  .ad-cover-band {
+    grid-template-columns: 1fr;
+    text-align: start;
+  }
+  .ad-sheet-foot {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .ad-badges {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 580px) {
+  .ad-grid {
+    grid-template-columns: 1fr;
+    row-gap: 2rem;
+  }
+  .ad-item {
+    grid-row: auto;
+    grid-template-rows: auto auto;
+  }
+  .ad-art {
+    min-block-size: 132px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ad-art,
+  .ad-art > img,
+  .ad-art-cue,
+  .ad-cover-actions .button,
+  .ad-gallery-chapters button {
+    transition: none;
+  }
+  .ad-art:hover > img,
+  .ad-art:focus-visible > img {
+    transform: none;
+  }
+}
+
+/* Print as a single clean magazine tear-sheet (artwork only, zero UI controls) */
+@media print {
+  body[data-page="product"] {
+    background: #ffffff;
+  }
+  .mast,
+  .ad-cover-band,
+  .ad-sheet-hint,
+  .ad-art-cue,
+  .ad-gallery-band,
+  .product-panel,
+  .ad-afterword,
+  dialog.ss-lightbox,
+  .footer,
+  .skip {
+    display: none !important;
+  }
+  .wrap {
+    max-inline-size: none;
+    padding: 0;
+  }
+  .ad-sheet {
+    box-shadow: none;
+    padding: 0.25in 0.3in;
+  }
+  .ad-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 0.28in;
+    row-gap: 0.22in;
+  }
+  .ad-item {
+    grid-row: auto;
+    grid-template-rows: 112px 1fr;
+    break-inside: avoid;
+  }
+  .ad-sheet-foot {
+    break-inside: avoid;
+  }
+  .ad-art {
+    min-block-size: 112px;
+  }
+  .ad-art > img {
+    max-block-size: 108px;
+  }
+  .ad-copy {
+    font-size: 8.5pt;
+    line-height: 1.38;
+  }
+  .ad-more {
+    display: none;
+  }
+}

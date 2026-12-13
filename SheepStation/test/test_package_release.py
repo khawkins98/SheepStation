@@ -378,6 +378,8 @@ class Licences(unittest.TestCase):
 
 
 MACHO_BYTES = b"\xcf\xfa\xed\xfe" + b"\0" * 28
+# #47: a release engine also carries the HTML simplifier pair (capability + one Auto marker).
+SIMPLIFY_MARKERS = pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[0]
 
 
 def make_tar(path: Path, entries: dict[str, bytes | str]) -> Path:
@@ -1302,7 +1304,7 @@ class CellarOverride(unittest.TestCase):
                                licence_name="COPYING", spdx="GPL-2.0-or-later AND LGPL-2.1-or-later")
         emu = self.tmp / "SheepShaver"
         emu.write_bytes(pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0"
-                        + pr.SHEEPSSL_AUTO_MARKERS[1])
+                        + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS)
         emu.chmod(0o755)
         unar = self.tmp / "unar"
         unar.write_bytes(MACHO_BYTES)
@@ -1382,6 +1384,12 @@ class SheepSSL(unittest.TestCase):
         self.assertIn(f'"{pr.SHEEPSSL_CAPABILITY.decode()}"', engine)
         self.assertIn('"NewSheep-Engine-SheepSSL-Auto/on"', engine)
         self.assertIn('"NewSheep-Engine-SheepSSL-Auto/off"', engine)
+        # #47: the simplifier pair is spelled the same in all three places.
+        self.assertIn(f'b"{pr.SHEEPSSL_SIMPLIFY_CAPABILITY.decode()}\\0"', rust)
+        self.assertIn('b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\\0"', rust)
+        self.assertIn(f'"{pr.SHEEPSSL_SIMPLIFY_CAPABILITY.decode()}"', engine)
+        for marker in pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS:
+            self.assertIn(f'"{marker[:-1].decode()}"', engine)
 
     def test_capability_detection(self):
         marked, plain = self.tmp / "marked", self.tmp / "plain"
@@ -1408,6 +1416,11 @@ class SheepSSL(unittest.TestCase):
             (pr.ENGINE_MARKER + b"1\0", "lacks the SheepSSL capability marker"),
             (pr.ENGINE_MARKER + b"1\0NewSheep-Engine-Capability/sheepssl/1\0", "lacks the SheepSSL capability marker"),
             (pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0", "SheepSSL Automatic-default marker"),
+            (pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0],
+             "lacks the HTML simplifier markers"),
+            (pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0]
+             + pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[1],
+             "Simplify-Auto/off; release builds ship the simplifier"),
         ]:
             emu.write_bytes(payload)
             err = []
@@ -1419,7 +1432,8 @@ class SheepSSL(unittest.TestCase):
                 rc = pr.main(["--emulator", str(emu), "--release-tag", f"{MAIN_TAG}"])
             self.assertEqual(rc, 2)
             self.assertIn(needle, "\n".join(err))
-            self.assertIn("build-release.sh" if "Automatic-default" in needle else "--with-sheepssl", "\n".join(err))
+            self.assertIn("build-release.sh" if "Automatic-default" in needle or "simplifier" in needle or "Simplify" in needle
+                          else "--with-sheepssl", "\n".join(err))
 
     def test_pins_are_read_from_the_build_script(self):
         sources = pr.sheepssl_sources()
@@ -1559,7 +1573,7 @@ class SheepSSL(unittest.TestCase):
         (app / "Contents" / "Frameworks").mkdir()
         engine = app / "Contents" / pr.HELPER_BINARY_REL
         engine.write_bytes(MACHO_BYTES + pr.ENGINE_MARKER + b"1\0"
-                           + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1])
+                           + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS)
         stage = self.tmp / "stage"
         self.staged_index()
         for bundle_path, source in pr.stage_sheepssl_licences(sources, tarballs, stage).items():
@@ -1599,10 +1613,24 @@ class SheepSSL(unittest.TestCase):
         self.assertIn("SheepSSL Automatic-default marker", problems())
         engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0")
         self.assertIn("SheepSSL Automatic-default marker", problems())
-        engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0])
+        engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0] + SIMPLIFY_MARKERS)
         self.assertEqual(problems(), "")
-        engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1])
+        engine_path.write_bytes(MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS)
         self.assertEqual(problems(), "")
+        # #47: the simplifier pair is required too (capability plus exactly one Auto marker).
+        ssl = MACHO_BYTES + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[0]
+        for extra in (b"", pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[0],
+                      pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0",
+                      pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + b"".join(pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS)):
+            engine_path.write_bytes(ssl + extra)
+            self.assertIn("lacks the HTML simplifier markers", problems(), extra)
+        engine_path.write_bytes(ssl + pr.SHEEPSSL_SIMPLIFY_CAPABILITY + b"\0" + pr.SHEEPSSL_SIMPLIFY_AUTO_MARKERS[1])
+        self.assertEqual(pr.sheepssl_simplify_state(engine_path), "off")
+        # Release builds ship the simplifier on by default: an Auto/off engine is refused.
+        self.assertIn("Simplify-Auto/off; release builds ship", problems())
+        self.assertNotIn("lacks the HTML simplifier markers", problems())
+        engine_path.write_bytes(ssl + SIMPLIFY_MARKERS)
+        self.assertEqual(pr.sheepssl_simplify_state(engine_path), "on")
         dynamic = pr.MachO(["/opt/homebrew/opt/gnutls/lib/libgnutls.30.dylib"], None, [], "26.2")
         self.assertIn("libgnutls.30.dylib: SheepSSL's GnuTLS stack must be static",
                       problems(inspector=lambda p: dynamic))
@@ -1723,7 +1751,7 @@ class SourceOffer(unittest.TestCase):
         """Run main() up to the source-offer gate; staging is stubbed to stop right after it."""
         emu = Path(tempfile.mkdtemp()) / "SheepShaver"
         emu.write_bytes(pr.ENGINE_MARKER + b"1\0" + pr.SHEEPSSL_CAPABILITY + b"\0"
-                        + pr.SHEEPSSL_AUTO_MARKERS[1])
+                        + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS)
         out, err = [], []
         stop = pr.PackagingError("stopped after the source-offer gate")
         with patch.object(pr.sys, "platform", "darwin"), \
@@ -2087,8 +2115,16 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
             self.assertNotIn("--timestamp=none", argv)
 
     def test_entitlement_problems_enforces_jit_isolation(self):
+        self.assertEqual(pr.JIT_ENTITLEMENT_KEY, "com.apple.security.cs.allow-jit")
+        helper_ents = plistlib.loads(pr.HELPER_ENTITLEMENTS.read_bytes())
+        self.assertEqual(helper_ents, {"com.apple.security.cs.allow-jit": True})
+
         app = self._build_fake_app()
         jit_xml = plistlib.dumps({pr.JIT_ENTITLEMENT_KEY: True}, fmt=plistlib.FMT_XML).decode()
+        broad_xml = plistlib.dumps({
+            pr.JIT_ENTITLEMENT_KEY: True,
+            pr.DISALLOWED_JIT_ENTITLEMENT_KEY: True,
+        }, fmt=plistlib.FMT_XML).decode()
         empty_xml = plistlib.dumps({}, fmt=plistlib.FMT_XML).decode()
 
         def make_runner(mapping):
@@ -2103,6 +2139,14 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
             f"Contents/{pr.HELPER_BUNDLE_REL}": jit_xml,
         }
         self.assertEqual(pr.entitlement_problems(app, runner=make_runner(ok_map)), [])
+
+        # Helper carrying broadened allow-unsigned-executable-memory must be rejected.
+        broad_helper = {
+            f"Contents/{pr.HELPER_BINARY_REL}": broad_xml,
+            f"Contents/{pr.HELPER_BUNDLE_REL}": jit_xml,
+        }
+        problems_broad = pr.entitlement_problems(app, runner=make_runner(broad_helper))
+        self.assertTrue(any("allow-unsigned-executable-memory" in p for p in problems_broad), problems_broad)
 
         # Outer app carrying JIT entitlement must be rejected.
         bad_outer = dict(ok_map, **{"Contents/MacOS/SheepStation": jit_xml})
@@ -2270,6 +2314,27 @@ class Gplv2LicenceGuard(unittest.TestCase):
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": "SheepStation",
             "LSMinimumSystemVersion": pr.RELEASE_MACOS_TARGET,
+            "CFBundleDocumentTypes": [
+                {
+                    "CFBundleTypeExtensions": ["sheepstation"],
+                    "CFBundleTypeName": "SheepStation Mac",
+                    "CFBundleTypeRole": "Editor",
+                    "LSHandlerRank": "Owner",
+                },
+                {
+                    "CFBundleTypeExtensions": ["sheepvm"],
+                    "CFBundleTypeName": "SheepShaver Virtual Machine",
+                    "CFBundleTypeRole": "Editor",
+                    "LSHandlerRank": "Alternate",
+                    "LSTypeIsPackage": True,
+                },
+                {
+                    "CFBundleTypeExtensions": list(pr.DISK_IMAGE_ASSOCIATION_EXTS),
+                    "CFBundleTypeName": "Classic Mac Disk Image",
+                    "CFBundleTypeRole": "Viewer",
+                    "LSHandlerRank": "Alternate",
+                },
+            ],
         }))
         outer_bin = contents / "MacOS" / "SheepStation"
         outer_bin.write_bytes(MACHO_BYTES)
@@ -2283,7 +2348,7 @@ class Gplv2LicenceGuard(unittest.TestCase):
         helper_bin = contents / pr.HELPER_BINARY_REL
         helper_bin.write_bytes(
             MACHO_BYTES + pr.ENGINE_MARKER + b"1\0"
-            + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1]
+            + pr.SHEEPSSL_CAPABILITY + b"\0" + pr.SHEEPSSL_AUTO_MARKERS[1] + SIMPLIFY_MARKERS
         )
         helper_bin.chmod(0o755)
 
@@ -2483,6 +2548,73 @@ class Gplv2LicenceGuard(unittest.TestCase):
         problems = pr.gplv2_licence_problems(app, sources=ssl_sources)
         self.assertTrue(any("libssl.4.dylib" in p and "#3740" in p for p in problems), problems)
         self.assertTrue(any("SheepShaver" in p and "libssl.4.dylib" in p for p in problems), problems)
+
+
+class DocumentTypesAndHelperBanTests(unittest.TestCase):
+    """Verify outer Info.plist / tauri.conf.json file associations and helper plist ban."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ss-doctypes-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_checked_in_tauri_conf_and_info_plist_match_contract(self):
+        tauri_conf = json.loads((HERE.parent / "src-tauri" / "tauri.conf.json").read_text())
+        assocs = tauri_conf["bundle"]["fileAssociations"]
+        by_ext = {}
+        for assoc in assocs:
+            for ext in assoc["ext"]:
+                by_ext[ext.lower()] = assoc
+
+        self.assertEqual(by_ext["sheepstation"]["rank"], "Owner")
+        self.assertEqual(by_ext["sheepvm"]["role"], "Editor")
+        self.assertIn(by_ext["sheepvm"]["rank"], ("Default", "Alternate"))
+        for ext in pr.DISK_IMAGE_ASSOCIATION_EXTS:
+            self.assertEqual(by_ext[ext]["rank"], "Alternate", ext)
+
+        outer_app = self.tmp / "CheckedIn.app"
+        (outer_app / "Contents").mkdir(parents=True)
+        shutil.copy2(HERE.parent / "src-tauri" / "Info.plist", outer_app / "Contents" / "Info.plist")
+        self.assertEqual(pr.document_type_problems(outer_app), [])
+
+    def test_document_type_problems_enforces_ranks_package_and_helper_ban(self):
+        app = self.tmp / "SheepStation.app"
+        contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / pr.HELPER_CONTENTS_REL / "MacOS").mkdir(parents=True)
+        (contents / pr.HELPER_RESOURCES_REL).mkdir(parents=True)
+        (contents / pr.HELPER_BINARY_REL).write_bytes(MACHO_BYTES)
+        (contents / pr.HELPER_BINARY_REL).chmod(0o755)
+        (contents / pr.HELPER_RESOURCES_REL / "icon.icns").write_bytes(b"icns")
+        (contents / pr.HELPER_PLIST_REL).write_bytes(pr.helper_info_plist(version="1.0.0"))
+
+        valid_plist = plistlib.loads((HERE.parent / "src-tauri" / "Info.plist").read_bytes())
+        (contents / "Info.plist").write_bytes(plistlib.dumps(valid_plist))
+        self.assertEqual(pr.document_type_problems(app), [])
+        self.assertEqual(pr.helper_bundle_problems(app), [])
+
+        # Missing LSTypeIsPackage on .sheepvm fails.
+        no_pkg = json.loads(json.dumps(valid_plist))
+        no_pkg["CFBundleDocumentTypes"][1].pop("LSTypeIsPackage", None)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(no_pkg))
+        self.assertTrue(any("LSTypeIsPackage" in p for p in pr.document_type_problems(app)))
+
+        # Non-Owner rank on .sheepstation fails.
+        non_owner = json.loads(json.dumps(valid_plist))
+        non_owner["CFBundleDocumentTypes"][0]["LSHandlerRank"] = "Alternate"
+        (contents / "Info.plist").write_bytes(plistlib.dumps(non_owner))
+        self.assertTrue(any(".sheepstation" in p and "Owner" in p for p in pr.document_type_problems(app)))
+
+        # Non-Alternate rank on disk images fails.
+        bad_disk_rank = json.loads(json.dumps(valid_plist))
+        bad_disk_rank["CFBundleDocumentTypes"][2]["LSHandlerRank"] = "Owner"
+        (contents / "Info.plist").write_bytes(plistlib.dumps(bad_disk_rank))
+        self.assertTrue(any("Alternate" in p for p in pr.document_type_problems(app)))
+
+        # Helper plist must NEVER carry CFBundleDocumentTypes.
+        bad_helper = plistlib.loads((contents / pr.HELPER_PLIST_REL).read_bytes())
+        bad_helper["CFBundleDocumentTypes"] = valid_plist["CFBundleDocumentTypes"]
+        (contents / pr.HELPER_PLIST_REL).write_bytes(plistlib.dumps(bad_helper))
+        self.assertTrue(any("CFBundleDocumentTypes" in p for p in pr.helper_bundle_problems(app)))
 
 
 if __name__ == "__main__":

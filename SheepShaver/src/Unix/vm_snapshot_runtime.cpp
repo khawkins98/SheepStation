@@ -1834,6 +1834,10 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 		if (!br.AtEnd())
 			return fail_restore("trailing bytes in kMmuState");
 
+		/* The NanoKernel KDP identity must exist before translation is re-armed:
+		 * the restored SDR1 may be a foreign context's (nk_kdp_identity.h). */
+		ss_snapshot_glue_seed_nk_identity(glue_bytes.empty() ? NULL : glue_bytes.data(),
+		                                  glue_bytes.size());
 		if (!ss_mmu_load(mmu_bytes.data(), mmu_bytes.size()))
 			return fail_restore("ss_mmu_load failed");
 		if (!ss_vm_shadow_load(vmsh_bytes.data(), vmsh_bytes.size()))

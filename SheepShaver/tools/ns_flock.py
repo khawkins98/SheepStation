@@ -839,6 +839,7 @@ class FlockPool:
         poll_s: float = 0.25,
         notice_s: float = 300.0,
         parent_pid: int | None = None,
+        parent_alive: Callable[[], bool] | None = None,
         on_wait=None,
     ) -> bool:
         """Acquire the lock within `wait_s` seconds. Returns True if acquired."""
@@ -861,7 +862,12 @@ class FlockPool:
                     self._publish_holder()
                     self._history("acquire")
                     return True
-            if parent_pid is not None and os.getppid() != parent_pid:
+            if parent_alive is not None:
+                if not parent_alive():
+                    self._drop_ticket()
+                    self._history("abandon")
+                    return False
+            elif parent_pid is not None and os.getppid() != parent_pid:
                 self._drop_ticket()
                 self._history("abandon")
                 return False
@@ -987,6 +993,31 @@ def probe_status(root: Path, cap: int, legacy_boot_root: Path | None = None) -> 
     return 0
 
 
+# #81: the wrapped command is spawned with close_fds=False, on BOTH routes below.
+# WHY (plain): before #42 this wrapper exec'd the command, so every descriptor the caller handed
+# down reached it. Python's subprocess default (close_fds=True) instead closes every inherited
+# descriptor >= 3, so `sheep boot`'s native NVRAM lease (`--nvram-transition-fd 64`, passed with
+# Popen(pass_fds=...)) and the install-claim FDs never reached the emulator, and `make e2e`
+# refused at launch owner admission. WHY this is safe: Python (PEP 446) and this module open
+# every descriptor O_CLOEXEC/non-inheritable, including the pool lock fds, so only descriptors a
+# caller explicitly made inheritable cross, exactly the set the old exec carried.
+# NOT established: that any forwarded descriptor is valid; the receiver (e.g. the engine's
+# LaunchOwner) still checks what it is handed.
+FORWARD_INHERITED_FDS = False  # subprocess close_fds value; must stay False (see above)
+
+
+def _nvram_transition_fds_in_command(command: list[str]) -> list[int]:
+    """Return bounded NVRAM transition FDs named in `command` so parents drop them after Popen."""
+    fds: list[int] = []
+    for i, token in enumerate(command[:-1]):
+        if token != "--nvram-transition-fd":
+            continue
+        raw = command[i + 1]
+        if raw.isdigit() and 64 <= int(raw) <= 2147483647:
+            fds.append(int(raw))
+    return fds
+
+
 def _run_wrapped(
     pool: FlockPool,
     command: list[str],
@@ -1009,7 +1040,12 @@ def _run_wrapped(
         prev[sig] = signal.getsignal(sig)
         signal.signal(sig, forward)
     try:
-        child = subprocess.Popen(command, env=child_env)
+        child = subprocess.Popen(command, env=child_env, close_fds=FORWARD_INHERITED_FDS)
+        for fd in _nvram_transition_fds_in_command(command):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         while True:
             try:
                 rc = child.wait()
@@ -1233,11 +1269,36 @@ def _exec_passthrough(
     if env_updates:
         child_env.update(env_updates)
     try:
-        proc = subprocess.run(command, env=child_env)
-        return proc.returncode
+        proc = subprocess.Popen(command, env=child_env, close_fds=FORWARD_INHERITED_FDS)
     except FileNotFoundError:
         print(f"ns_flock: ERROR: command not found: {command[0]}", file=sys.stderr)
         return 127
+    for fd in _nvram_transition_fds_in_command(command):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    while True:
+        try:
+            rc = proc.wait()
+            return (128 + (-rc)) if rc < 0 else rc
+        except InterruptedError:
+            continue
+
+
+def _parent_holder_live(parent_pid: int, *, direct_parent: bool) -> bool:
+    """True while `parent_pid` remains a live ancestor of this holder process.
+
+    Direct children use getppid() (zero subprocess overhead, immune to PID reuse
+    because parent exit reparents the child). When launched through a non-exec
+    shim/wrapper (where `parent_pid` is a higher ancestor), inspect the process
+    ancestry instead so the holder stays alive until `parent_pid` actually exits.
+    """
+    if parent_pid <= 0:
+        return False
+    if direct_parent:
+        return os.getppid() == parent_pid
+    return pid_is_ancestor(parent_pid)
 
 
 def cmd_hold_for_parent(args: argparse.Namespace) -> int:
@@ -1246,6 +1307,17 @@ def cmd_hold_for_parent(args: argparse.Namespace) -> int:
     Acquires the lock, writes 'acquired\\n' to --status-file, then stays alive
     until --parent-pid exits or SIGTERM/SIGINT/SIGHUP arrives.
     """
+    direct_parent = os.getppid() == args.parent_pid
+    parent_alive = lambda: _parent_holder_live(
+        args.parent_pid, direct_parent=direct_parent
+    )
+    if not parent_alive():
+        print(
+            f"ns_flock: ERROR: --parent-pid {args.parent_pid} is not a live ancestor",
+            file=sys.stderr,
+        )
+        return 2
+
     legacy_root = Path(args.legacy_boot_root) if args.legacy_boot_root else None
     try:
         pool = FlockPool(
@@ -1274,8 +1346,15 @@ def cmd_hold_for_parent(args: argparse.Namespace) -> int:
         wait_s=args.wait,
         poll_s=args.poll,
         parent_pid=args.parent_pid,
+        parent_alive=parent_alive,
     ):
         pool.release()
+        if not parent_alive():
+            print(
+                f"ns_flock: ERROR: --parent-pid {args.parent_pid} exited before lock acquisition",
+                file=sys.stderr,
+            )
+            return 2
         return 3
 
     status_path = Path(args.status_file)
@@ -1285,7 +1364,7 @@ def cmd_hold_for_parent(args: argparse.Namespace) -> int:
         pool.release()
         return 2
 
-    while os.getppid() == args.parent_pid:
+    while parent_alive():
         time.sleep(0.5)
     pool.release()
     return 0

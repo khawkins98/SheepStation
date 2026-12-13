@@ -8,13 +8,14 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 
 from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402,F401
-from sse2e import fast_path, newworld, runner, uidump
+from sse2e import fast_path, finder, menus, newworld, runner, uidump
 from sse2e.vnc import Vnc
 import restart_contract
 
@@ -33,7 +34,8 @@ def _wait_for_run_dir(proc: runner.Runner, timeout: float = 20.0) -> Path | None
 
 
 def _finder_restart(vnc: Vnc, dump_dir: Path, *, confirm=None,
-                    timeout: float = 90.0, settle: float = 12.0) -> None:
+                    timeout: float = 90.0, settle: float = 12.0,
+                    acknowledge_alert=None, review_menu: bool = False) -> None:
     """Drive Finder's real Special -> Restart command over VNC/ADB.
 
     With `confirm`, the selection CONVERGES instead of being fired once and hoped for. The menu
@@ -60,6 +62,11 @@ def _finder_restart(vnc: Vnc, dump_dir: Path, *, confirm=None,
         except TimeoutError as exc:
             last_error = exc
             time.sleep(0.3)
+            continue
+        if time.monotonic() >= deadline:
+            continue
+        if acknowledge_alert is not None and acknowledge_alert(snap):
+            time.sleep(0.13)
             continue
         try:
             restart = uidump.find_menu_item(snap, "Restart", menu="Special")
@@ -92,42 +99,73 @@ def _finder_restart(vnc: Vnc, dump_dir: Path, *, confirm=None,
     # First require those coordinates to be on this measured screen, then use a held-button drag,
     # matching a human Finder menu selection rather than the host Power-key/SIGHUP shortcut.
     def requalify(remaining):
-        fresh = uidump.snapshot(dump_dir, timeout=min(3.0, remaining))
-        uidump.sync_guest_geometry(vnc, fresh)
-        owner = fresh.foreground_process
-        if (owner is None or not owner.named("Finder") or
-                owner.type_hex != "464e4452" or owner.signature_hex != "4d414353" or
-                fresh.modal_active or fresh.front_window_is_dialog_record or
-                not uidump.find_menu_item(fresh, "Restart", menu="Special").enabled):
-            raise AssertionError("Finder Restart refused: foreground authority changed")
+        # A PowerBook's Control Strip can briefly own a snapshot between Finder turns.
+        # Re-read ownership on that turn only, and still require Finder before sending input.
+        deadline = time.monotonic() + min(remaining, 10.0)
+        while (budget := deadline - time.monotonic()) > 0:
+            fresh = uidump.snapshot(dump_dir, timeout=min(3.0, budget))
+            if time.monotonic() >= deadline:
+                break
+            if (finder.is_control_strip_owner(fresh) or
+                    (acknowledge_alert is not None and acknowledge_alert(fresh))):
+                time.sleep(min(0.13, max(0.0, deadline - time.monotonic())))
+                continue
+            owner = fresh.foreground_process
+            if (owner is None or not owner.named("Finder") or
+                    owner.type_hex != finder.FINDER_TYPE_HEX or owner.signature_hex != finder.FINDER_SIG_HEX or
+                    fresh.modal_active or fresh.front_window_is_dialog_record or
+                    not uidump.find_menu_item(fresh, "Restart", menu="Special").enabled):
+                raise AssertionError(f"Finder Restart refused: foreground authority changed\n{fresh.render()}")
+            if time.monotonic() < deadline:
+                uidump.sync_guest_geometry(vnc, fresh)
+                return fresh
+        raise TimeoutError("Finder Restart could not requalify foreground Finder")
+
+    def select_reviewed_restart(fresh):
+        # The PowerBook menu includes Sleep. Find the visible Restart row on the
+        # opened menu rather than trusting the desktop's measured row coordinate.
+        driver = SimpleNamespace(artifacts_dir=dump_dir / "restart-menu", vnc=vnc)
+        menus.select_menu(driver, "Special", "Restart", snapshot=fresh,
+                          allow_shortcut=False)
+
     _finder_restart_select(vnc, confirm=confirm, timeout=timeout, settle=settle,
-                           authorize=requalify if uidump._foreground_requests.get() else None)
+                           authorize=requalify if review_menu or uidump._foreground_requests.get() else None,
+                           select=select_reviewed_restart if review_menu else None)
 
 
 def _finder_restart_select(vnc, *, confirm=None, timeout: float = 90.0,
-                           settle: float = 12.0, authorize=None) -> None:
+                           settle: float = 12.0, authorize=None, select=None) -> None:
     """Issue the Special -> Restart drag, converging on `confirm` when one is given.
 
     Split from the semantic lookup above so the convergence is testable without a live guest.
     """
+    if select is None:
+        def select(_snap):
+            vnc.menu_select(230, 270, 120)
+
     if confirm is None:
-        if authorize is not None:
-            authorize(timeout)
-        vnc.menu_select(230, 270, 120)
+        select(authorize(timeout) if authorize is not None else None)
         return
 
     attempts = 0
+    last_review_error = None
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        snap = None
         if authorize is not None:
             if confirm():
                 return
-            authorize(max(0.0, deadline - time.monotonic()))
+            snap = authorize(max(0.0, deadline - time.monotonic()))
             if confirm():
                 return
             if time.monotonic() >= deadline:
                 break
-        vnc.menu_select(230, 270, 120)
+        try:
+            select(snap)
+        except menus.MenuReviewError as exc:
+            # The held-menu helper releases the mouse without selecting a row.
+            last_review_error = exc
+            continue
         attempts += 1
         # Each selection gets its OWN settle window rather than one shared budget: that is what
         # makes "nothing happened" recoverable instead of merely slow.
@@ -144,6 +182,7 @@ def _finder_restart_select(vnc, *, confirm=None, timeout: float = 90.0,
     raise TimeoutError(
         f"Finder Special -> Restart never took effect after {attempts} selection(s) in "
         f"{timeout:.0f}s; the guest never began restarting"
+        + (f". Last menu review: {last_review_error}" if last_review_error else "")
     )
 
 

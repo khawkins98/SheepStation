@@ -177,7 +177,7 @@ Counts are from r4 unless a range is given; ranges are over r1-r4 to READY and r
 |---|---|---|---|---|---|
 | D1 | G `deliver_ext_injection_nk` | External; `[SPRG3+0x14]` | K9 | 42,330 | VERIFIED |
 | D2 | G `deliver_pending_dec_exception` | Decrementer; `[SPRG3+0x24]` | K5, K9, K10 | 36,521 | VERIFIED |
-| D3 | X `execute_syscall` (NanoKernel route and legacy), plus a shim in G | `sc`; live `KDP+0x390` | none | 1,513,999 | VERIFIED |
+| D3 | X `execute_syscall` (NanoKernel route and legacy), plus a shim in G | `sc`; live `KDP+0x390` at the time of this table. Since 2026-12-12 the NanoKernel route enters current `[SPRG3+0x30]` with the stub's r1/LR (`NS_EXC_SC_VIA_SPRG3=0` restores `KDP+0x390`) | none; r1 and LR on the SPRG3 route | 1,513,999 | VERIFIED (count measured on the `KDP+0x390` route) |
 | D4 | X `execute_illegal` trap branch (three register writers), plus a shim in G | Program trap; `KDP+0x37c` | K10 | 2,371,683 | VERIFIED |
 | D5 | X (macro and scalar forms), plan from `guest_dsi_live.cpp` | DSI; `[SPRG3+0x0c]` with a prologue check | DAR, DSISR | not in the tripwire table | VERIFIED (code) |
 | D6 | C `guest_isi_apply_plan`, plan from `guest_isi_live.cpp` | ISI; per-ROM recipe | none | not in the table | VERIFIED (code) |

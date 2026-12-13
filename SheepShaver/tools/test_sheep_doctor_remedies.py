@@ -357,6 +357,24 @@ class SheepSslCheckTests(unittest.TestCase):
             self.assertIn("default=off", c_off.detail)
             self.assertIn(str(ca_dir / "sheepssl-ca.der"), c_off.detail)
 
+            # #47: the simplifier's Automatic default, or absent on an older engine.
+            self.assertIn("simplify=absent", c_on.detail)
+            cap = b"NewSheep-Engine-Capability/sheepssl-simplify/1\0"
+            ssl = b"NewSheep-Engine-Capability/sheepssl/2\0NewSheep-Engine-SheepSSL-Auto/on\0"
+            for extra, want in [
+                (cap + b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\0", "simplify=on"),
+                (cap + b"NewSheep-Engine-SheepSSL-Simplify-Auto/off\0", "simplify=off"),
+                (cap, "simplify=unknown"),
+                (b"NewSheep-Engine-SheepSSL-Simplify-Auto/on\0", "simplify=absent"),
+                (b"NewSheep-Engine-Capability/sheepssl-simplify/10\0", "simplify=absent"),
+            ]:
+                s_bin = root / "simplify"
+                s_bin.write_bytes(ssl + extra)
+                c_s = sheep_cli.readiness_mod.check_sheepssl(s_bin, state_dir=ca_dir)
+                self.assertEqual(c_s.status, sheep_cli.preflight_mod.OK)
+                self.assertIn(want, c_s.detail, extra)
+                self.assertIn("default=on", c_s.detail)
+
     def test_default_ca_dir_uses_pw_dir_not_home(self):
         import os
         import pwd

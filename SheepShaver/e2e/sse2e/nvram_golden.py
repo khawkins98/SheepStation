@@ -10,6 +10,7 @@ from pathlib import Path
 
 from sse2e.library_manifest import read_manifest
 from sse2e import nvram_storage as storage
+from sse2e.session import reset_ack_count
 
 
 class WitnessUnmeasured(RuntimeError):
@@ -37,7 +38,6 @@ def read_json(path: Path) -> dict:
 
 _MAX_BOOT_LOG_BYTES = 64 * 1024 * 1024
 _SAME_PID_RESET_REBIND = "[RESTART] machine reset/rebind complete"
-_SAME_PID_CUDA_RESET = "[CUDA] authentic guest RESET acknowledged"
 _SAME_PID_NVRAM_RETAIN = "[NVRAM-NATIVE-WIRE] RESTART reset to firmware phase; owner lock retained"
 
 
@@ -124,8 +124,8 @@ def verify(library: Path, artifacts: Path, *, nonce: str, expected_on: bool) -> 
     post = raw[b0:b1].decode("utf-8", errors="replace")
     if _SAME_PID_RESET_REBIND in pre or _SAME_PID_RESET_REBIND not in post:
         raise WitnessUnmeasured("same-pid boot log lacks in-process reset/rebind between samples")
-    if _SAME_PID_CUDA_RESET not in post:
-        raise WitnessUnmeasured("same-pid boot log lacks authentic CUDA guest RESET between samples")
+    if not reset_ack_count(post):
+        raise WitnessUnmeasured("same-pid boot log lacks authentic guest RESET between samples")
     same_pid_full_text = raw.decode("utf-8", errors="replace")
     same_pid_post_text = post
     result = {"schema": 1, "nonce": nonce, "vmId": vm_id,

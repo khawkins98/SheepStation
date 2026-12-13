@@ -26,6 +26,16 @@ bool refuse(const char *why) {
     bad=true;std::fprintf(stderr,"[NVRAM-NATIVE-WIRE] REFUSED %s\n",why);
     NSSetFatalExitCode(70);if(context) RequestHostForceQuit();return false;
 }
+// #81: name the LaunchOwner check and error in the refusal, so an admission failure is
+// diagnosable from the boot log ("launch owner admission check=<name> error=<code>").
+bool admit_owner(const char *what) {
+    const Error e=owner.open(options);
+    if(e==Error::ok) return true;
+    char why[160];
+    std::snprintf(why,sizeof why,"%s check=%s error=%s",what,
+        owner.refused_check()?owner.refused_check():"unnamed",launch_error_name(e));
+    return refuse(why);
+}
 void execute(void *,void (*job)(void *),void *arg) {
     // OF invocation is serialized and waits for this safe executor to finish.
     std::thread worker(job,arg);worker.join();
@@ -157,7 +167,7 @@ of_ci_context *native_wire_create(bool exact,const TrampOfciFlatRam &flat) try {
         refuse("exact v02.28/one launch/actual allocations required");return nullptr;
     }
     if(!owner_admitted) {
-        if(owner.open(options)!=Error::ok) {refuse("launch owner admission");return nullptr;}
+        if(!admit_owner("launch owner admission")) return nullptr;
         owner_admitted=true;
         // The authentic raw-hardware carrier is a matcher hypothesis. Only the
         // guest may import its ROM parcel and publish the native service.
@@ -210,7 +220,7 @@ bool native_wire_restore_active_bank(const uint8_t *banks, size_t banks_len) try
         return refuse("missing/invalid Core99 native NVRAM snapshot banks");
     }
     if(!owner_admitted) {
-        if(owner.open(options)!=Error::ok) return refuse("launch owner admission on restore");
+        if(!admit_owner("launch owner admission on restore")) return false;
         owner_admitted=true;
     }
     if(owner.borrow()->phase()==DurableFlash::Phase::firmware) {

@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Icon toolbar</title></head>
+<body>
+<ul class="toolbar">
+<li><a href="/home"><svg width="16" height="16"><title>Home</title><path d="M0 8L8 0l8 8"/></svg></a></li>
+<li><a href="/search"><svg aria-label="Search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="5"/></svg></a></li>
+<li><a href="/menu"><svg aria-hidden="true"><rect width="16" height="2"/><rect y="6" width="16" height="2"/></svg>Menu</a></li>
+<li><svg viewBox="0 0 10 10"><style>.a { fill: red; } p { color: blue }</style><script>alert("in svg")</script><text>SVG-TEXT-HIDDEN</text><![CDATA[ a > b && </svg> fake ]]></svg>After CDATA icon</li>
+<li><svg><foreignObject width="100" height="20"><div>FOREIGN-DIV-HIDDEN</div></foreignObject><desc>A description</desc></svg>After foreignObject</li>
+<li><svg><title>Outer</title><svg><title>Inner</title></svg></svg> nested</li>
+<li><svg/>Self-closing svg</li>
+</ul>
+<p>Unclosed icon: <svg><path d="M1 1"/>
+<p>Breakout paragraph survives.</p>
+<p>Math: <math><mi>x</mi><mo>+</mo><mn>1</mn></math> end of math.</p>
+</body>
+</html>

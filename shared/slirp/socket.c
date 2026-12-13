@@ -647,14 +647,14 @@ struct R_DATA
 #define POP_STR(varname, data, len) \
 	const char * varname; \
 	{ \
-	int pop_str_len = strnlen(data, len); \
-	if (pop_str_len == len) { \
+	int pop_str_len = (len > 0) ? (int)strnlen(data, (size_t)len) : len; \
+	if (len <= 0 || pop_str_len == len) { \
 		varname = NULL; \
 	} else { \
 		varname = data; \
+		data += pop_str_len + 1; \
+		len -= pop_str_len + 1; \
 	} \
-	data += pop_str_len + 1; \
-	len -= pop_str_len + 1; \
 	}
 
 
@@ -685,29 +685,34 @@ static void inject_udp_packet_to_guest(struct socket * so, struct sockaddr_in ad
 
 /* Decode hostname from the format used in DNS
  e.g. "\009something\004else\003com" for "something.else.com." */
-static char * decode_dns_name(const char * data) {
+static char * decode_dns_name(const char * data, int max_len) {
 
-	int query_str_len = strlen(data);
-	char * decoded_name_str = malloc(query_str_len + 1);
+	if (!data || max_len <= 0)
+		return NULL;
+	int query_str_len = (int)strnlen(data, (size_t)max_len);
+	if (query_str_len == max_len)
+		return NULL;
+	char * decoded_name_str = malloc((size_t)query_str_len + 1);
 	if (decoded_name_str == NULL) { 
 		D("decode_dns_name(): out of memory\n");
 		return NULL; // oom
 	}
 
+	const unsigned char * p = (const unsigned char *)data;
 	char * decoded_name_str_pos = decoded_name_str;
-	while (*data != '\0') {
-		int part_len = *data++;
+	while (*p != 0) {
+		int part_len = *p++;
 		query_str_len--;
-		if (query_str_len < part_len) {
+		if (part_len <= 0 || query_str_len < part_len) {
 			D("decode_dns_name(): part went off the end of the string\n");
 			free(decoded_name_str);
 			return NULL;
 		}
-		memcpy(decoded_name_str_pos, data, part_len);
+		memcpy(decoded_name_str_pos, p, (size_t)part_len);
 		decoded_name_str_pos[part_len] = '.';
 		decoded_name_str_pos += part_len + 1;
 		query_str_len -= part_len;
-		data += part_len;
+		p += part_len;
 	}
 	*decoded_name_str_pos = '\0';
 	return decoded_name_str;
@@ -722,7 +727,7 @@ static bool resolve_dns_request(struct socket * so, struct sockaddr_in addr, cad
 
 	D("Checking outgoing DNS UDP packet\n");
 
-	if (len < sizeof(struct DNS_HEADER)) {
+	if (len < (int)sizeof(struct DNS_HEADER)) {
 		D("Packet too short for DNS header\n");
 		return false;
 	}
@@ -747,16 +752,17 @@ static bool resolve_dns_request(struct socket * so, struct sockaddr_in addr, cad
 		return false;
 	}
 		
-	if (ntohs(h.ans_count != 0) || ntohs(h.auth_count != 0) || ntohs(h.add_count != 0)) {
+	if (h.ans_count != 0 || h.auth_count != 0 || h.add_count != 0) {
 		D("DNS request has unsupported extra contents\n");
 		return false;
 	}
 
-	if (len == 0) {
+	if (len <= 0) {
 		D("Packet too short for DNS query string\n");
 		return false;
 	}
 
+	const int name_max_len = len;
 	POP_STR(original_query_str, data, len);
 	if (original_query_str == NULL) {
 		// went off end of packet
@@ -764,7 +770,7 @@ static bool resolve_dns_request(struct socket * so, struct sockaddr_in addr, cad
 		return false;
 	}
 
-	char * decoded_name_str = decode_dns_name(original_query_str);
+	char * decoded_name_str = decode_dns_name(original_query_str, name_max_len);
 	if (decoded_name_str == NULL) {
 		D("Error while decoding DNS query string");
 		return false;
@@ -772,6 +778,11 @@ static bool resolve_dns_request(struct socket * so, struct sockaddr_in addr, cad
 
 	D("DNS host query for %s\n", decoded_name_str);
 
+	if (len < (int)sizeof(struct QUESTION)) {
+		D("Packet too short for DNS question\n");
+		free(decoded_name_str);
+		return false;
+	}
 	POP_DATA(struct QUESTION, qinfo, data, len);
 
 	if (ntohs(qinfo.qtype) != 1 /* type A */ || ntohs(qinfo.qclass) != 1 /* class IN */ ) {
@@ -914,7 +925,7 @@ sosendto(so, m)
 	  /* It's an alias */
 	  switch(ntohl(so->so_faddr.s_addr) & 0xff) {
 	  case CTL_DNS:
-	    addr.sin_addr = dns_addr;
+	    addr.sin_addr = slirp_get_dns_addr();
 		if (host_resolved_domain_suffixes != NULL) {
 			if (resolve_dns_request(so, addr, m->m_data, m->m_len))
 			return 0;

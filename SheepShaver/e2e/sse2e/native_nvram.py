@@ -262,6 +262,11 @@ def launch_inputs(mode: str) -> LaunchInputs:
         raise Unavailable("the creator handed over a legacy (no-device) launch")
     args = list(record["engine_args"])
     fd = int(args[args.index("--nvram-transition-fd") + 1])
+    # #84: parent runner keeps FD_CLOEXEC set; only explicit pass_fds= forwards it.
+    try:
+        os.set_inheritable(fd, False)
+    except OSError:
+        pass
     return LaunchInputs("on", ["NS_NVRAM_NATIVE_WIRE=1"], args, (fd,),
                         record["device"], Path(record["bundle"]))
 

@@ -130,8 +130,8 @@ counters that will say which actually fire:
 
 | Contract | What it does today | Why it is a candidate |
 |---|---|---|
-| Forged kernel data (KDP/EDP) and the PC-keyed IRP view | The 68k arena sees the live NanoKernel interrupt block while NanoKernel, ROM and host code see a forged copy; `rfi` and DEC delivery copy fields between them | Routed-era residue; an architectural MMU cannot express a PC-dependent view. Highest value (WP3; [design](planning/2026-11-13-CPU-CONTRACT-UNIFICATION.md)) |
-| Host-resolved exception vectors | Every exception class jumps to a host-resolved NanoKernel handler instead of running the real vector stubs | Running the real stubs, checked by an in-band shadow and the QEMU exception census (WP4) |
+| Forged kernel data (KDP/EDP) and the PC-keyed IRP view | The 68k arena sees the live NanoKernel interrupt block while NanoKernel, ROM and host code see a forged copy; `rfi` and DEC delivery copy fields between them. "Live" is the per-boot NanoKernel identity, not the current SDR1 (see Coherent Memory below) | Routed-era residue; an architectural MMU cannot express a PC-dependent view. Highest value (WP3; [design](planning/2026-11-13-CPU-CONTRACT-UNIFICATION.md)) |
+| Host-resolved exception vectors | Kernel exceptions use host-resolved handlers. Foreign supervisors run checked physical vector stubs | Running the real stubs, checked by an in-band shadow and the QEMU exception census (WP4) |
 | No interrupt delivery inside the 68k arena | Polls are suppressed in the DR emulator and arena ranges; delivery happens at C dispatches, and since [#2927](https://github.com/khawkins98/NewSheep/issues/2927) C4 stages 3b and 3c the arena jump-cache probe at each taken `bclr` and even-CTR `bcctr` (the end of a 68k instruction) tests every pending flag and returns to C for it, so the delivery points are the same instruction boundaries | Real hardware interrupts there (QEMU's first DEC arrives from the arena); trial after WP4 |
 | Lenient illegal and privilege handling | Unknown opcodes are skipped as no-ops, no privilege checks, unknown SPRs read 0 and drop writes | Count hits first; fail-stop if zero through boot and lifecycle |
 | Host-BAT remap under `NATMEM` | `mtspr` BAT remaps host memory so `NATMEM`+EA aliases the BAT's PA | Likely redundant once XLATE serves by PA; still load-bearing for arena fetch, so last |
@@ -213,6 +213,22 @@ share that controller and DBDMA engine (`dev_dbdma.cpp`), matching real Power Ma
   `sheep media create --preformat-from`) carry Apple's `Apple_Driver_ATA`, which negotiates MWDMA2
   automatically; synthetic disks carrying SheepShaver's `atadisk.s` remain on PIO (`0x20`/`0x30`)
   until `atadisk.s` is taught DMA.
+- **Generated ATA drivers** follow the same path for system, fixed secondary and exchange
+  disks. The ROM reads a driver from disk before Mac OS starts. Previously that made
+  startup depend on which SheepStation build created the image. Today the Unix ATA file
+  backend serves the current driver for eligible images on both PIO and DMA reads.
+  The ATA controller and guest filesystem continue to handle normal I/O. Apple drivers,
+  unknown drivers and ATAPI optical media receive no substitution.
+
+  | Owner | Responsibility |
+  | --- | --- |
+  | `ata_driver.py` and `apm.py` | Define the current payload, historical hashes, retirement list and disk layout. |
+  | `gen_ata_overlay.py` and `dev_ata.cpp` | Build and validate the guest view. Keep the original driver on disk and bind snapshots to the view. |
+  | `sheeplib/media.py` and `sheep` | Inspect images, check launch eligibility and perform explicit copy upgrades. The app delegates to these tools. |
+
+  Removing automatic support keeps the digest available for recovery. Removing a layout
+  or a snapshot reader requires a separate compatibility decision. See the
+  [upgrade path and retirement criteria](../SheepShaver/docs/DEV-ATA.md#driver-lifecycle).
 - **Steady-state PIO path:** When PIO is active, multi-sector commands still batch into single host
   `pread`/`pwrite` syscalls (`#3242`), `AtaRead` mid-sector 16/32-bit FIFO hits run as a frameless
   leaf, and thread-local `MMIOAccessPC` tracking on the 16-bit direct path is refcount-gated behind
@@ -552,6 +568,54 @@ updates [#3375](https://github.com/khawkins98/NewSheep/pull/3375),
 PA-indexed `icbi`/swap invalidation; 64 MiB and producer-only stay VM off, and non-`v02.28` NewWorld
 ROMs (such as `v02.27`) run Coherent Memory with VM off on a best-effort basis (`[best-effort outside exact v02.28]`).
 Mechanics and receipts: the `NS_ARCHITECTURE`, `NS_M18_XLATE` and `NS_M18_GUEST_VM_OFF` rows in
+[`DIAGNOSTIC-INDEX.md`](../SheepShaver/docs/DIAGNOSTIC-INDEX.md).
+
+**NanoKernel identity vs. the current SDR1** (`SheepShaver/src/include/nk_kdp_identity.h`). The
+NanoKernel places its kernel-data page at `(SDR1 & 0xFFFF0000) - 0x2000` when it first installs
+SDR1, then finds it through SPRG0; it never re-derives KDP from SDR1. Every kernel-data consumer
+(`ns_nk_live_kdp_base`, the KDP/InfoRecord alias, the Stage 6 EDP frame, the canonical ISI/DSI
+exception realm) therefore reads a per-boot identity established at that first install, while
+translation (PML, TLB/JIT mirrors, decode cache) follows every SDR1 write. A later SDR1 write is
+*foreign* when SPRG0 still names the identity KDP (the identity is kept; Virtual PC 6.1 installs its
+own HTAB this way), a *relocation* when SPRG0 already names the new derived KDP (the identity moves
+and the old relocation fail-stops still apply), and otherwise follows SDR1 exactly as before.
+An install in `Init.s` order (SDR1 first, SPRG0 after) is first seen as foreign and promoted
+(*relocated-late*) once SPRG0 follows, checked at the next SDR1 write, the canonical ISI/DSI
+preflights and DEC delivery; consumers read the old KDP in between (named risk: S4's disk
+`krnl 0` was recorded as relocating KDP again). FlatPageList HLE and the WP3 trap/RFI seals act
+only in the kernel's own translation context, while host-side reads of the S1a alias tail
+`[0x3000, 0x00c00000)` (through `vm.hpp`) and the direct host readers (RPC, ui_introspect,
+disk-repair) resolve through the kernel identity's page list when they run on a non-CPU thread or
+are those identified readers (CPU-thread accesses with no DR=1 scope keep the live map; host reads
+at or above `0x00c00000` still use the live map through `pml_live_consult_ea`); the eager `forge-kdp-edp` aperture, the upper-RAM
+fallback and the `fmc` census are not yet scoped to it. Restart clears the identity; snapshot
+restore re-establishes it from the published live KDP, letting the restored SPRG0 decide when that
+and the restored SDR1 disagree. `NS_NK_KDP_FROM_SDR1=1` restores the old per-read derivation for
+A/B. "The kernel writes SDR1 once per boot" rests on one traced run (`v02.28` universal 9.2.2,
+256 MiB, VM on, product medium). On that configuration, `19cebf4b` reached Finder from cold
+boot, Restart and snapshot restore with zero foreign routes. Other RAM sizes, New Classic,
+other ROMs and restoring a snapshot taken inside a foreign context remain unmeasured.
+Receipts and limits:
+[`DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md#nanokernel-kdp-identity-nk-kdp).
+
+**Foreign supervisor realm: physical vector entry** (`SheepShaver/src/include/guest_vec_route.h`,
+`NS_EXC_GUEST_VECTORS`, default on). Every exception route above enters a handler resolved from
+NanoKernel structures. When another supervisor owns the CPU (Virtual PC 6.1: its own SDR1, SPRG0
+and SPRG3 vector table), SPRG0 differs from the established kernel identity. The
+realm is foreign even if SDR1 has already returned to its kernel value. A matching nonzero
+SDR1-derived KDP and SPRG0 still identify a kernel relocation. Classification precedes route
+validation. For ISI and DSI only previously refused contexts change. Foreign `sc` enters
+physical 0xC00 and the guest stub selects `[SPRG3+0x30]`. ISI, DSI, EXT, program,
+FP/AltiVec unavailable and DEC enter the physical vector with the architectural frame only, after
+checking that the page holds the measured NanoKernel stub (under Coherent Memory the stubs are
+resident in guest physical memory); the guest's stub then indexes its own `[SPRG3+slot]`. No SPRG,
+r1/LR or kernel-data write is made for the foreign context, a refused stub is a fail-stop and
+never a NanoKernel fallback, and lazy-FP/AltiVec gating cannot be disarmed by a foreign handler.
+Stock boots must report `routed=0`. The LE model's
+alignment interrupt (0x600) plugs in through `powerpc_cpu::guest_vector_route`. On `ea8e1934`, Virtual PC 6.1
+reached the FreeDOS 1.2 prompt under `NS_PPC_LE_MODEL=munge` on the same product profile
+with a VPC-equipped disk. See [measurements](../SheepShaver/docs/PPC-LE-MODE.md#guest-measurement).
+Receipts and limits:
 [`DIAGNOSTIC-INDEX.md`](../SheepShaver/docs/DIAGNOSTIC-INDEX.md).
 
 **Guest Virtual Memory policy** ([#3451](https://github.com/khawkins98/NewSheep/issues/3451),
@@ -957,10 +1021,26 @@ Guest Tools also call two 68k interfaces directly.
   [`OP_DEBUG_STR` (`0xfe67`)](../SheepShaver/src/emul_op.cpp). The Settings handler validates its
   allowlisted requests, rate-limits actions before queueing them, and returns status in
   `D0`–`D3`. [Settings PR #43](https://github.com/khawkins98/SheepStation/pull/43)
+- **Testbench Verdict Channel (`[SHEEPSTATION-TESTBENCH]`)** also reuses
+  [`OP_DEBUG_STR` (`0xfe67`)](../SheepShaver/src/emul_op.cpp) rather than adding an EmulOp
+  selector, gated on `NS_TESTBENCH=1` (design precedent: Frodo 4.5, Christian Bauer / cebix).
+  A guest tool queries the per-run nonce (`[SHEEPSTATION-TESTBENCH]nonce`, packed in `D0`–`D3`
+  with zero guest RAM writes) or sends `[SHEEPSTATION-TESTBENCH]rc=<0-49> nonce=<X>`; the host
+  prints `[TESTBENCH] rc=<N> nonce=<X>`, sets process exit code `200+N` via
+  `NSSetFatalExitCode()`, and requests unwind via `RequestHostForceQuit()`. Without
+  `NS_TESTBENCH=1`, `[SHEEPSTATION-TESTBENCH]` payloads are ignored without quitting.
 - **Finder Hibernate** uses [`0xfe7f`](../SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp)
   on NewWorld. The guest extension probes support and requests Hibernate through registers.
   The engine handles it before regular EmulOp dispatch and defers the `hibernate_requested`
   event to the host app. [Hibernate PR #50](https://github.com/khawkins98/SheepStation/pull/50)
+- **Host-presence guard:** Before executing `0xfe67` or `0xfe7f`, Guest Tools and
+  `TestbenchReport` verify SheepStation's 8-byte signature in guest logical low memory:
+  `'SHST'` at `0x2860` (`XLM_SHEEPSTATION_SIG`) and `'Baah'` at `0x2864`
+  (`XLM_SHEEPSTATION_SIG2`, published through `vm_guest_buffer_host_access_ex` once
+  `SysVersion` is initialized, leaving `0x2800` untouched for NewWorld's NanoKernel branch;
+  design precedent: Bill Cavalieri, `sheepforce` `2df196c6c3`, design only) so real Macs,
+  QEMU, DingusPPC, and unpatched SheepShaver builds never receive an F-line trap
+  (`dsLineFErr`) or unhandled `DebugStr`.
 
 Installed guest tools can outlive their installer disc. Preserve both calling conventions
 if their implementations are consolidated. The guest-generated code test runs in the offline

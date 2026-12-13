@@ -644,13 +644,23 @@ SEAM
         self.assertLess(a64_bypass, bypass)
         self.assertLess(bypass, cached_dispatch)
         self.assertIn("guest_isi_live_execute(request)", body)
-        self.assertEqual(body.count("guest_isi_live_execute(request)"), 1)
+        self.assertEqual(body.count("guest_isi_live_execute("), 1)
+        self.assertIn("const uint32 le_fetch_xor = le_insn ? 4u : 0u;", body)
+        self.assertIn("const uint32 fetch_ea = fetch_pc ^ le_fetch_xor;", body)
+        self.assertIn("guest_isi_completed_opcode(outcome, fetch_ea, &opcode)", body)
+        self.assertIn("guest_isi_fault_plan_valid(outcome, fetch_pc, fetch_ea)", body)
 
         # The legacy fetch remains solely in the explicit gate-off branch. All
         # non-Completed/non-FaultPrepared canonical outcomes terminate loudly.
+        # (Foreign-SDR1 host-tail fix: an S1a-armed low PC reads only through
+        # ns_s1_fetch_word; every other PC keeps the single legacy read.)
         self.assertRegex(
             body,
-            re.compile(r"\}\s*else\s*\n#endif\n\s*\{\s*\n\s*opcode\s*=\s*vm_read_memory_4\(pc\(\)\);"),
+            re.compile(r"\}\s*else\s*\n#endif\n\s*\{\s*\n#ifdef SHEEPSHAVER\n(?:\s*/\*(?:(?!\*/).)*\*/\n)*"
+                       r"\s*const uint32 raw_fetch_ea = \(uint32\)pc\(\) \^ le_fetch_xor;\n"
+                       r"\s*if \(__builtin_expect\(ns_s1_low_armed != 0, 0\) && raw_fetch_ea < s1::LOW_END\)\n"
+                       r"\s*opcode = ns_s1_fetch_word\(raw_fetch_ea, \(uint32\)regs\(\)\.msr\);\n"
+                       r"\s*else\n\s*opcode\s*=\s*vm_read_memory_4\(raw_fetch_ea\);", re.S),
         )
         failure = body.index("[GUEST-ISI] canonical fetch failed")
         self.assertLess(failure, body.index("abort();", failure))
@@ -900,7 +910,7 @@ SEAM
         start = cpu.index("GuestInstructionJitLiveEntryStatus::FaultAtEntry",
                           cpu.index("do_instruction_jit:"))
         block = cpu[start:cpu.index("continue;", start)]
-        validate = block.index("guest_isi_fault_plan_valid(outcome, fetch_pc)")
+        validate = block.index("guest_isi_fault_plan_valid(outcome, fetch_pc, fetch_pc)")
         report = block.index("guest_instruction_jit_live_report_entry_fault(")
         apply = block.index("guest_isi_apply_plan(this, outcome.delivery_plan())")
         self.assertLess(validate, report)
@@ -976,7 +986,11 @@ SEAM
         bootstrap_if = execute.index(
             "if ((first.state.msr & 0x20u) == 0) {"
         )
-        bootstrap_end = execute.index("GuestIsiLivePreflight preflight;", bootstrap_if)
+        # The foreign branch reads SPRG0 only after a real architectural fault.
+        bootstrap_end = execute.index("guest_instruction_mmu_execute_live(request)", bootstrap_if)
+        fault = execute.index("case InstructionTransactionStatus::ArchitecturalFault:", bootstrap_end)
+        realm = execute.index("ns_guest_vec::foreign_route(", fault)
+        self.assertLess(realm, execute.index("capture_preflight(first,", fault))
         selector = execute[bootstrap_if:bootstrap_end]
         self.assertIn("if (bootstrap_v27 || bootstrap_v28)", selector)
         self.assertNotIn(TEST_SCOPE, selector)

@@ -53,6 +53,11 @@ class DecFrame(unittest.TestCase):
         cls.parts=dict(PROGRAM_IDENTITY=program_identity,PROGRAM_OBSERVATION_IDENTITY=program_observation_identity,SCOPE=scope,IDENTITY=identity,APPLY=apply,DELIVERY=delivery,RESOLUTION=resolution,BEGIN=begin,FAST=fast,SLOW=math+'\n'+slow)
         cls.template=r'''
 #define SHEEPSHAVER 1
+// NS_EXC_RING is observation-only and default off; the extracted applier and DEC
+// slices name its hooks, which compile to nothing here (as in the wp3-stage3 fixture).
+#define NS_EXC_RING_APPLY(regs, plan, kind, site) do { } while (0)
+#define NS_EXC_RING_HINT(v) do { } while (0)
+#define NS_EXC_RING_DIRECT(regs, plan, vec, site) do { } while (0)
 #include "wp4_dec_frame.h"
 #include "wp4_program_witness.h"
 #include "ns_architecture.h"
@@ -126,6 +131,10 @@ bool powerpc_cpu::deliver(){
  /* DELIVERY */
  return true;
 }
+static unsigned le_edges;
+static void ppc_le_edge_note(uint32 before,uint32 after,const char *,uint32){
+ assert(((before^after)&1u)!=0); ++le_edges;
+}
 void powerpc_cpu::rfi(bool fast){
  const uint32 opcode=0x4c000064,cur_pc=pc(),rfi_srr0=r.srr0,rfi_srr1=r.srr1,old_msr=r.msr;
  auto &rfi_latch=ns_wp3_rfi_latch_state();rfi_latch.notify_pml_msr=false;
@@ -196,6 +205,12 @@ int main(int argc,char **argv){
  }
  if(mode=="wrong-return")cpu.r.srr0+=4;
  cpu.rfi(mode!="slow" && mode.find("-slow")==std::string::npos);core().stop("fixture-end");
+ if(mode=="off"){
+  // A fast RFI bypasses the setter. Count both changes and exclude a steady LE return.
+  assert(le_edges==0);cpu.r.srr1|=1u;cpu.rfi(true);assert(le_edges==1);
+  cpu.rfi(true);assert(le_edges==1);
+  cpu.r.srr1&=~1u;cpu.rfi(true);assert(le_edges==2);
+ }
 }
 '''
         cls.source_paths=['SheepShaver/src/Unix/main_unix.cpp','SheepShaver/src/include/wp4_dec_frame.h','SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-wp4-dec-frame.inc','SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-cpu.cpp','SheepShaver/src/kpx_cpu/src/cpu/ppc/ppc-execute.cpp','SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp','SheepShaver/src/machine/exc_core.cpp','SheepShaver/src/machine/exc_inject.cpp','SheepShaver/tools/test_wp4_dec_frame.py']

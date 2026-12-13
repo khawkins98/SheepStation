@@ -70,6 +70,9 @@ static Boolean trigger_host_classic_software(void)
 {
     static Boolean cache_synced = false;
     static ConstStr255Param const msg = "\p[SHEEPSTATION-ACTION]devices.classicsoftware";
+    if (!gt_host_present()) {
+        return false;
+    }
     if (!cache_synced) {
         MakeDataExecutable(kHostActionStub, sizeof kHostActionStub);
         cache_synced = true;

@@ -111,6 +111,8 @@ void InitializeLowMemory()
 	D(bug("Initializing Low Memory...\n"));
 	Mac_memset(0, 0, 0x3000);
 	WriteMacInt32(XLM_SIGNATURE, FOURCC('B','a','a','h'));			// Signature to detect SheepShaver
+	WriteMacInt32(XLM_SHEEPSTATION_SIG, FOURCC('S','H','S','T'));	// Signature to detect SheepStation host bridges
+	WriteMacInt32(XLM_SHEEPSTATION_SIG2, FOURCC('B','a','a','h'));	// Secondary SheepStation signature (safe under NewWorld NK)
 	WriteMacInt32(XLM_KERNEL_DATA, KernelDataAddr);					// For trap replacement routines
 	WriteMacInt32(XLM_PVR, PVR);									// Theoretical PVR
 	WriteMacInt32(XLM_BUS_CLOCK, BusClockSpeed);					// For DriverServicesLib patch

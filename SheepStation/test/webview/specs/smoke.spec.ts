@@ -931,13 +931,9 @@ describe("SheepStation packaged WebView", () => {
 
   // A separate test from the wizard one above: library-manifest.test.ts executes that test's
   // manifest assertions synchronously, so UI steps cannot follow them in the same body.
-  (phase === "create" ? it : it.skip)("pins the golden Mac to Desktop through Mac Settings", async () => {
-    // Golden pins Desktop through Mac Settings. Since #37 a new Mac is Automatic, which is a
-    // PowerBook on a battery-powered host, and the PowerBook's Control Strip briefly takes the
-    // front while the shared-folder stage selects Finder Special -> Restart, which that stage's
-    // foreground check refuses. Pinning keeps golden on one machine on every host; it does NOT
-    // cover the laptop default, which needs its own golden variant (#54); until then the [PMU]
-    // matches below (POWERDOWN_ACK, resetMarker) are unit-tested only, never booted end to end.
+  (phase === "create" ? it : it.skip)("sets the golden machine type through Mac Settings", async () => {
+    // Pin the profile so a host's power source cannot change which machine this run exercises.
+    const machineType = process.env.NS_SILICONSHEEP_UI_TEST_MACHINE_TYPE ?? "desktop";
     const library = path.resolve(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!);
     const manifest = readManifest(library);
     expect(manifest).toHaveLength(1);
@@ -946,14 +942,14 @@ describe("SheepStation packaged WebView", () => {
     await freshClick(`button[data-action="settings"][data-id="${createdId}"]`, { what: "Library Mac Settings button" });
     await focusMacSettings(createdId);
     await freshClick('button[data-action="switch-section"][data-section="general"]', { what: "Mac Settings General" });
-    await browser.execute(() => {
+    await browser.execute((value: string) => {
       const select = document.querySelector<HTMLSelectElement>("#setting-machine-type");
       if (!select || select.disabled) throw new Error("Machine type is unavailable");
-      select.value = "desktop";
+      select.value = value;
       select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await browser.waitUntil(() => readManifest(library)[0].machine_type === "desktop", {
-      timeout: 10_000, timeoutMsg: "Machine type Desktop was not saved",
+    }, machineType);
+    await browser.waitUntil(() => readManifest(library)[0].machine_type === machineType, {
+      timeout: 10_000, timeoutMsg: `Machine type ${machineType} was not saved`,
     });
     await freshClick('[data-action="back-to-library"]');
     await browser.tauri.switchWindow("main");
@@ -1575,7 +1571,17 @@ describe("SheepStation packaged WebView", () => {
       '.cc-toolbar .btn, .detail-header__actions .btn')).map(button => button.dataset.action)))
       .toEqual(["wizard", "settings", "console-power", "show-vm"]);
     expect(await $('.library-recovery').isExisting()).toBe(false);
-    expect(await browser.execute(() => { const detail = document.querySelector('.cc-detail')!; return detail.scrollHeight - detail.clientHeight; })).toBeLessThanOrEqual(1);
+    // The Library preserves its scroll position, and Snapshots can extend below the fold.
+    // The primary controls must all fit when scrolled into view.
+    expect(await browser.execute(() => {
+      const detail = document.querySelector(".cc-detail");
+      const actions = detail?.querySelector(".detail-header__actions");
+      if (!detail || !actions) return false;
+      actions.scrollIntoView({ block: "nearest" });
+      const pane = detail.getBoundingClientRect();
+      const header = actions.getBoundingClientRect();
+      return header.height > 0 && header.top >= pane.top - 1 && header.bottom <= pane.bottom + 1;
+    })).toBe(true);
     await browser.saveScreenshot(path.join(artifacts, `webview-${phase}-chooser.png`));
     await freshClick('button[data-action="vm-actions"]');
     await expect($('#context-menu button[data-action="stop"]')).toHaveText("Shut Down");

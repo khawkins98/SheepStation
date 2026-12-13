@@ -172,7 +172,9 @@ void AtiRage128ProbeReset(AtiRage128ProbeDevice *d)
 	const uint32_t pm4_overrun_window_hi = d->pm4_overrun_window_hi;
 	AtiRage128ProbeDepthClear16Fn pm4_depth_clear16 = d->pm4_depth_clear16;
 	void *pm4_depth_clear16_opaque = d->pm4_depth_clear16_opaque;
+	Pm4GartLaunchCache *active_gart_cache = d->active_gart_cache;
 	AtiRage128ProbeInit(d);
+	d->active_gart_cache = active_gart_cache;
 	d->generation = next_generation;
 	/* A guest reset starts a new hardware generation. Init deliberately clears
 	 * register and one-shot mechanism state; preserve only process-level
@@ -367,6 +369,7 @@ void AtiRage128ProbeBindPM4Raster(AtiRage128ProbeDevice *d,
 {
 	if (d == NULL)
 		return;
+	pm4_gart_cache_invalidate(d);
 	d->raster_vram = vram_fn;
 	d->raster_vram_opaque = vram_fn != NULL ? vram_opaque : NULL;
 }
@@ -507,6 +510,10 @@ void AtiRage128ProbeBindPM4Presentation(
 	d->pm4_present_surface_opaque = census_opaque;
 	d->pm4_present_capture_fn = capture_fn;
 	d->pm4_present_capture_opaque = capture_opaque;
+	d->pm4_present_poll_skip = 0u;
+	d->pm4_present_poll_stride = 0u;
+	d->pm4_present_same_second_streak = 0u;
+	d->pm4_present_last_target_generation = 0u;
 }
 
 void AtiRage128ProbeBindPM4FrameLifecycle(
@@ -846,7 +853,9 @@ struct Pm4GartCacheSlot {
 /* Strictly launch-scoped GART page cache. Guest Mac OS can rewrite GART PTEs
  * in RAM between PM4 launches without touching PCI_GART_PAGE, so entries MUST
  * NOT persist across separate guest-execution intervals. RAII scopes each cache
- * to one synchronous IB execution and pops it on every exit path. */
+ * to one synchronous IB execution and pops it on every exit path.
+ * Stored per-device (d->active_gart_cache) instead of thread_local to avoid
+ * _tlv_get_addr calls on every dword read. */
 struct Pm4GartLaunchCache {
 	AtiRage128ProbeDevice *dev;
 	bool gart_base_resolved;
@@ -854,20 +863,26 @@ struct Pm4GartLaunchCache {
 	uint32_t gart_base;
 	bool from_pci;
 	uint32_t pci_gart_page;
+	bool last_valid;
+	uint32_t last_raw_gpu_page;
+	uint32_t last_phys_page;
+	bool raster_vram_valid;
+	uint8_t *raster_vram_ptr;
+	size_t raster_vram_size;
 	Pm4GartCacheSlot slots[4];
 	Pm4GartLaunchCache *prev;
 };
 
-static thread_local Pm4GartLaunchCache *g_pm4_gart_cache = NULL;
-
 static void pm4_gart_cache_invalidate(AtiRage128ProbeDevice *d)
 {
-	for (Pm4GartLaunchCache *c = g_pm4_gart_cache; c != NULL; c = c->prev) {
-		if (c->dev != d)
-			continue;
+	if (d == NULL)
+		return;
+	for (Pm4GartLaunchCache *c = d->active_gart_cache; c != NULL; c = c->prev) {
 		c->gart_base_resolved = false;
 		c->gart_base_valid = false;
 		c->gart_base = 0u;
+		c->last_valid = false;
+		c->raster_vram_valid = false;
 		for (unsigned i = 0u; i < 4u; ++i)
 			c->slots[i].valid = false;
 	}
@@ -876,24 +891,35 @@ static void pm4_gart_cache_invalidate(AtiRage128ProbeDevice *d)
 struct Pm4GartLaunchCacheScope {
 	Pm4GartLaunchCache cache;
 	explicit Pm4GartLaunchCacheScope(AtiRage128ProbeDevice *d)
-	    : cache{}
 	{
 		cache.dev = d;
-		cache.prev = g_pm4_gart_cache;
-		g_pm4_gart_cache = &cache;
+		cache.gart_base_resolved = false;
+		cache.gart_base_valid = false;
+		cache.gart_base = 0u;
+		cache.from_pci = false;
+		cache.pci_gart_page = 0u;
+		cache.last_valid = false;
+		cache.last_raw_gpu_page = 0u;
+		cache.last_phys_page = 0u;
+		cache.raster_vram_valid = false;
+		cache.raster_vram_ptr = NULL;
+		cache.raster_vram_size = 0u;
+		cache.prev = d->active_gart_cache;
+		d->active_gart_cache = &cache;
 	}
 	~Pm4GartLaunchCacheScope()
 	{
-		g_pm4_gart_cache = cache.prev;
+		cache.dev->active_gart_cache = cache.prev;
 	}
 };
 
 /* Resolve a GART (GPU) offset to the guest PHYSICAL address the card reads.
  * Split out of pm4_read_word unchanged so the #2509 overrun map reports the
  * exact address the executor consumed, not a re-derivation that could drift. */
-static bool pm4_gart_translate(AtiRage128ProbeDevice *d, uint32_t gpu_offset,
-                               uint32_t *phys_out)
+static __attribute__((noinline)) bool pm4_gart_translate_slow(
+    AtiRage128ProbeDevice *d, uint32_t gpu_offset, uint32_t *phys_out)
 {
+	const uint32_t raw_gpu_page = gpu_offset >> 12;
 	/* Rage6ag's ARMQS path submits an absolute AGP address. UniNorth's table is
 	 * indexed relative to the window start held in MC_AGP_LOCATION. The old
 	 * executor treated the absolute address as an index; before this register
@@ -906,7 +932,7 @@ static bool pm4_gart_translate(AtiRage128ProbeDevice *d, uint32_t gpu_offset,
 	    gpu_offset - PCI_ATI_R100_AGP_BASE < 0x02000000u)
 		gpu_offset -= PCI_ATI_R100_AGP_BASE;
 
-	Pm4GartLaunchCache *cache = g_pm4_gart_cache;
+	Pm4GartLaunchCache *cache = d->active_gart_cache;
 	if (cache != NULL && cache->dev != d)
 		cache = NULL;
 	if (cache != NULL && cache->gart_base_resolved &&
@@ -914,6 +940,7 @@ static bool pm4_gart_translate(AtiRage128ProbeDevice *d, uint32_t gpu_offset,
 	     (d->pci_gart_page_valid && cache->pci_gart_page != d->pci_gart_page))) {
 		cache->gart_base_resolved = false;
 		cache->gart_base_valid = false;
+		cache->last_valid = false;
 		for (unsigned i = 0u; i < 4u; ++i)
 			cache->slots[i].valid = false;
 	}
@@ -925,6 +952,9 @@ static bool pm4_gart_translate(AtiRage128ProbeDevice *d, uint32_t gpu_offset,
 			return false;
 		const Pm4GartCacheSlot &slot = cache->slots[gpu_page & 3u];
 		if (slot.valid && slot.gpu_page == gpu_page) {
+			cache->last_valid = true;
+			cache->last_raw_gpu_page = raw_gpu_page;
+			cache->last_phys_page = slot.phys_page;
 			*phys_out = slot.phys_page | (gpu_offset & 0xfffu);
 			return true;
 		}
@@ -950,6 +980,8 @@ static bool pm4_gart_translate(AtiRage128ProbeDevice *d, uint32_t gpu_offset,
 			cache->gart_base = gart_valid ? gart_page : 0u;
 			cache->from_pci = d->pci_gart_page_valid;
 			cache->pci_gart_page = d->pci_gart_page;
+			for (unsigned i = 0u; i < 4u; ++i)
+				cache->slots[i].valid = false;
 		}
 	}
 	if (!gart_valid || d->read_guest_le32 == NULL || gpu_offset >= 0x02000000u)
@@ -965,18 +997,68 @@ static bool pm4_gart_translate(AtiRage128ProbeDevice *d, uint32_t gpu_offset,
 		slot.valid = true;
 		slot.gpu_page = gpu_page;
 		slot.phys_page = phys_page;
+		cache->last_valid = true;
+		cache->last_raw_gpu_page = raw_gpu_page;
+		cache->last_phys_page = phys_page;
 	}
 	*phys_out = phys_page | (gpu_offset & 0xfffu);
 	return true;
 }
 
-static bool pm4_read_word(AtiRage128ProbeDevice *d, uint32_t gpu_offset,
-                          uint32_t *value)
+static inline bool pm4_gart_translate(AtiRage128ProbeDevice *d,
+                                      uint32_t gpu_offset, uint32_t *phys_out)
+{
+	Pm4GartLaunchCache *cache = d->active_gart_cache;
+	const uint32_t raw_gpu_page = gpu_offset >> 12;
+	if (__builtin_expect(cache != NULL && cache->last_valid &&
+	                     cache->last_raw_gpu_page == raw_gpu_page, 1)) {
+		*phys_out = cache->last_phys_page | (gpu_offset & 0xfffu);
+		return true;
+	}
+	return pm4_gart_translate_slow(d, gpu_offset, phys_out);
+}
+
+static __attribute__((noinline)) bool pm4_read_word_slow(
+    AtiRage128ProbeDevice *d, uint32_t gpu_offset, uint32_t *value)
 {
 	uint32_t phys = 0;
-	if (!pm4_gart_translate(d, gpu_offset, &phys))
+	if (!pm4_gart_translate_slow(d, gpu_offset, &phys))
 		return false;
 	return d->read_guest_le32(d->read_guest_opaque, phys, value);
+}
+
+static inline bool pm4_read_word(AtiRage128ProbeDevice *d,
+                                 uint32_t gpu_offset, uint32_t *value)
+{
+	Pm4GartLaunchCache *cache = d->active_gart_cache;
+	const uint32_t raw_gpu_page = gpu_offset >> 12;
+	if (__builtin_expect(cache != NULL && cache->last_valid &&
+	                     cache->last_raw_gpu_page == raw_gpu_page, 1)) {
+		const uint32_t phys = cache->last_phys_page | (gpu_offset & 0xfffu);
+		return d->read_guest_le32(d->read_guest_opaque, phys, value);
+	}
+	return pm4_read_word_slow(d, gpu_offset, value);
+}
+
+static inline bool pm4_get_raster_vram(AtiRage128ProbeDevice *d,
+                                       uint8_t **base_out, size_t *size_out)
+{
+	Pm4GartLaunchCache *cache = d->active_gart_cache;
+	if (__builtin_expect(cache != NULL && cache->raster_vram_valid, 1)) {
+		*base_out = cache->raster_vram_ptr;
+		*size_out = cache->raster_vram_size;
+		return true;
+	}
+	if (d->raster_vram == NULL ||
+	    !d->raster_vram(d->raster_vram_opaque, base_out, size_out) ||
+	    *base_out == NULL)
+		return false;
+	if (cache != NULL) {
+		cache->raster_vram_valid = true;
+		cache->raster_vram_ptr = *base_out;
+		cache->raster_vram_size = *size_out;
+	}
+	return true;
 }
 
 static bool r100_write_scratch_logical(AtiRage128ProbeDevice *d,
@@ -3411,8 +3493,8 @@ static int r2d_execute_rect(AtiRage128ProbeDevice *d, uint32_t gui,
 		if (d->raster_vram != NULL) {
 			uint8_t *vram = NULL;
 			size_t size = 0u;
-			if (!d->raster_vram(d->raster_vram_opaque, &vram, &size) ||
-			    vram == NULL || !ati_r128_raster_extent_ok(size,
+			if (!pm4_get_raster_vram(d, &vram, &size) ||
+			    !ati_r128_raster_extent_ok(size,
 			        d->pm4_default_offset, pitch, bpp, left, top, clipped_width, clipped_height))
 				return ATI_RAGE128_2D_REJECT_SINK;
 			/* Scanout ignores the high byte, but the drawing engine must keep
@@ -3631,8 +3713,8 @@ static bool pm4_execute_2d_paint_general(AtiRage128ProbeDevice *d,
 	    !pm4_default_clip(d, general_pitch, &clip_right, &clip_bottom))
 		reasons |= ATI_RAGE128_PAINT_REASON_STATE_VALUE;
 	const uint32_t rects = layout_valid ? (packet_words - rect_word) / 2u : 0u;
-	uint32_t rect_tl[ATI_RAGE128_PM4_PAINT_MAX_RECTS] = {};
-	uint32_t rect_br[ATI_RAGE128_PM4_PAINT_MAX_RECTS] = {};
+	uint32_t rect_tl[ATI_RAGE128_PM4_PAINT_MAX_RECTS];
+	uint32_t rect_br[ATI_RAGE128_PM4_PAINT_MAX_RECTS];
 	event->rect_count = (uint16_t)rects;
 	for (uint32_t i = 0; i < rects && !read_failed; ++i) {
 		const uint32_t word = cursor + rect_word + i * 2u;
@@ -3654,8 +3736,7 @@ static bool pm4_execute_2d_paint_general(AtiRage128ProbeDevice *d,
 	uint8_t *vram = NULL;
 	size_t vram_size = 0u;
 	if (reasons == 0u &&
-	    (d->raster_vram == NULL ||
-	     !d->raster_vram(d->raster_vram_opaque, &vram, &vram_size) || vram == NULL))
+	    !pm4_get_raster_vram(d, &vram, &vram_size))
 		reasons |= ATI_RAGE128_PAINT_REASON_SINK;
 	/* Validate every clipped rectangle against the buffer before drawing. */
 	for (uint32_t i = 0; reasons == 0u && i < rects; ++i) {
@@ -3724,12 +3805,21 @@ static bool pm4_execute_2d_paint_general(AtiRage128ProbeDevice *d,
  * refused the packet. Everything else is a named op=9a ledger reject, so a
  * future missing fill is attributable instead of silent. Returns false only
  * on a GART read failure. */
-static bool pm4_execute_2d_paint_multi(AtiRage128ProbeDevice *d,
-                                       uint32_t cursor, uint32_t packet_words)
+static bool pm4_execute_2d_paint_multi(
+    AtiRage128ProbeDevice *d, uint32_t cursor, uint32_t packet_words,
+    bool have_gui, uint32_t prefetched_gui,
+    const AtiRage128PM4PaintMultiSample *predecoded)
 {
+	const bool predecoded_default = predecoded != NULL &&
+	    predecoded->family == ATI_RAGE128_PAINT_MULTI_DEFAULT_DST &&
+	    (predecoded->raw_valid & 0x0fu) == 0x0fu;
 	uint32_t gui = 0u, color = 0u;
-	if (packet_words < 3u ||
-	    !pm4_read_word(d, d->pm4_indoff + (cursor + 1u) * 4u, &gui) ||
+	if (predecoded_default) {
+		gui = predecoded->gui;
+		color = predecoded->color;
+	} else if (packet_words < 3u ||
+	    (!have_gui &&
+	     !pm4_read_word(d, d->pm4_indoff + (cursor + 1u) * 4u, &gui)) ||
 	    !pm4_read_word(d, d->pm4_indoff + (cursor + 2u) * 4u, &color)) {
 		if (packet_words >= 3u) {
 			d->pm4_gart_failures++;
@@ -3739,6 +3829,8 @@ static bool pm4_execute_2d_paint_multi(AtiRage128ProbeDevice *d,
 		pm4_note_2d_reject(d, 0x9au, ATI_RAGE128_2D_REJECT_LAYOUT, 0u, 0u,
 		                   packet_words);
 		return true;
+	} else if (have_gui) {
+		gui = prefetched_gui;
 	}
 	const uint32_t pitch = ati_r128_default_pitch_pixels(
 	    d->pm4_default_offset_valid, d->pm4_default_offset,
@@ -3761,18 +3853,19 @@ static bool pm4_execute_2d_paint_multi(AtiRage128ProbeDevice *d,
 		reason = ATI_RAGE128_2D_REJECT_STATE;
 	else if (!ati_r128_brush_color(bpp, color, &brush.fg))
 		reason = ATI_RAGE128_2D_REJECT_COLOR;
-	uint32_t xy[ATI_RAGE128_PM4_PAINT_MAX_RECTS] = {};
-	uint32_t wh[ATI_RAGE128_PM4_PAINT_MAX_RECTS] = {};
+	uint32_t xy[ATI_RAGE128_PM4_PAINT_MAX_RECTS];
+	uint32_t wh[ATI_RAGE128_PM4_PAINT_MAX_RECTS];
 	uint8_t *vram = NULL;
 	size_t vram_size = 0u;
-	if (reason < 0 &&
-	    (d->raster_vram == NULL ||
-	     !d->raster_vram(d->raster_vram_opaque, &vram, &vram_size) || vram == NULL))
+	if (reason < 0 && !pm4_get_raster_vram(d, &vram, &vram_size))
 		reason = ATI_RAGE128_2D_REJECT_SINK;
 	/* Validate the whole batch before the first pixel write. */
 	for (uint32_t i = 0; reason < 0 && i < rects; ++i) {
-		if (!pm4_read_word(d, d->pm4_indoff + (cursor + 3u + 2u * i) * 4u, &xy[i]) ||
-		    !pm4_read_word(d, d->pm4_indoff + (cursor + 4u + 2u * i) * 4u, &wh[i])) {
+		if (predecoded_default && i == 0u) {
+			xy[0] = predecoded->xy;
+			wh[0] = predecoded->wh;
+		} else if (!pm4_read_word(d, d->pm4_indoff + (cursor + 3u + 2u * i) * 4u, &xy[i]) ||
+		           !pm4_read_word(d, d->pm4_indoff + (cursor + 4u + 2u * i) * 4u, &wh[i])) {
 			d->pm4_gart_failures++;
 			return false;
 		}
@@ -3809,7 +3902,8 @@ static bool pm4_execute_2d_paint_multi(AtiRage128ProbeDevice *d,
 
 static bool pm4_execute_2d_paint(AtiRage128ProbeDevice *d, uint32_t cursor,
                                  uint32_t packet_words, uint64_t packet_seq,
-                                 uint32_t header)
+                                 uint32_t header, bool have_gui,
+                                 uint32_t prefetched_gui)
 {
 	if (!d->pm4_2d_enabled)
 		return true;
@@ -3852,12 +3946,15 @@ static bool pm4_execute_2d_paint(AtiRage128ProbeDevice *d, uint32_t cursor,
 	else if (!state_640 && !state_800 && general_pitch == 0u)
 		reasons |= ATI_RAGE128_PAINT_REASON_STATE_VALUE;
 
-	uint32_t rect_tl[ATI_RAGE128_PM4_PAINT_MAX_RECTS] = {};
-	uint32_t rect_br[ATI_RAGE128_PM4_PAINT_MAX_RECTS] = {};
+	uint32_t rect_tl[ATI_RAGE128_PM4_PAINT_MAX_RECTS];
+	uint32_t rect_br[ATI_RAGE128_PM4_PAINT_MAX_RECTS];
 	bool read_failed = false;
 	if (packet_words >= 3u) {
-		if (pm4_read_word(d, d->pm4_indoff + (cursor + 1u) * 4u,
-		                  &event.gui))
+		if (have_gui) {
+			event.gui = prefetched_gui;
+			event.raw_valid |= 1u;
+		} else if (pm4_read_word(d, d->pm4_indoff + (cursor + 1u) * 4u,
+		                         &event.gui))
 			event.raw_valid |= 1u;
 		else
 			read_failed = true;
@@ -4143,21 +4240,40 @@ static uint8_t pm4_present_destination_relation(
 	    : ATI_RAGE128_PRESENT_DST_PARTIAL;
 }
 
-static void pm4_present_tick(AtiRage128ProbeDevice *d, uint64_t packet_seq)
+static __attribute__((noinline)) void pm4_present_tick_slow(
+    AtiRage128ProbeDevice *d, uint64_t packet_seq)
 {
-	if (d->pm4_present_now == NULL)
-		return;
 	const uint64_t second = d->pm4_present_now(d->pm4_present_now_opaque);
+	d->pm4_present_last_target_generation = d->pm4_present_target.generation;
 	if (!d->pm4_present_clock_initialized) {
 		d->pm4_present_clock_initialized = true;
 		d->pm4_present_last_second = second;
 		d->pm4_present_last_launches = d->pm4_launches;
 		d->pm4_present_last_op25 = d->pm4_type3_opcodes[0x25u];
 		d->pm4_present_last_accepted = d->pm4_3d_prim_accepted;
+		d->pm4_present_poll_skip = 0u;
+		d->pm4_present_poll_stride = 0u;
+		d->pm4_present_same_second_streak = 0u;
 		return;
 	}
-	if (second <= d->pm4_present_last_second)
+	if (second <= d->pm4_present_last_second) {
+		/* Real clocks have 1-second resolution (~380K packets/sec in QD8).
+		 * Keep per-packet polling for deterministic short mock clocks that
+		 * advance within 16 packets, then back off exponentially up to 512
+		 * packets (~1.3 ms) so steady-state 2D loops skip >99.8% of syscalls. */
+		if (d->pm4_present_same_second_streak < 16u) {
+			d->pm4_present_same_second_streak++;
+		} else {
+			uint32_t stride = d->pm4_present_poll_stride;
+			stride = stride == 0u ? 1u : (stride < 512u ? stride * 2u : 512u);
+			d->pm4_present_poll_stride = stride;
+			d->pm4_present_poll_skip = stride;
+		}
 		return;
+	}
+	d->pm4_present_poll_skip = 0u;
+	d->pm4_present_poll_stride = 0u;
+	d->pm4_present_same_second_streak = 0u;
 	AtiRage128PresentationInterval interval = {};
 	interval.second = second;
 	interval.packet_seq = packet_seq;
@@ -4198,6 +4314,19 @@ static void pm4_present_tick(AtiRage128ProbeDevice *d, uint64_t packet_seq)
 	d->pm4_present_last_launches = d->pm4_launches;
 	d->pm4_present_last_op25 = d->pm4_type3_opcodes[0x25u];
 	d->pm4_present_last_accepted = d->pm4_3d_prim_accepted;
+}
+
+static inline void pm4_present_tick(AtiRage128ProbeDevice *d, uint64_t packet_seq)
+{
+	if (d->pm4_present_now == NULL)
+		return;
+	if (__builtin_expect(d->pm4_present_poll_skip != 0u &&
+	                     d->pm4_present_target.generation ==
+	                         d->pm4_present_last_target_generation, 1)) {
+		d->pm4_present_poll_skip--;
+		return;
+	}
+	pm4_present_tick_slow(d, packet_seq);
 }
 
 /* --- Bounded precursor window (issue #681) --------------------------------
@@ -4306,6 +4435,20 @@ static void pm4_precursor_record(AtiRage128ProbeDevice *d,
 	d->pm4_precursor_total++;
 }
 
+static __attribute__((noinline)) void pm4_precursor_finish(
+    AtiRage128ProbeDevice *d, const AtiRage128PrecursorCounters *before,
+    AtiRage128PrecursorDecision *decision)
+{
+	if (!pm4_precursor_enabled(d))
+		return;
+	AtiRage128PrecursorCounters after = {};
+	pm4_precursor_sample(d, &after);
+	pm4_precursor_classify(before, &after, &decision->disposition,
+	    &decision->reject);
+	decision->target_generation_after = d->pm4_present_target.generation;
+	pm4_precursor_record(d, decision);
+}
+
 /* Snapshot the window ending at the copy. Contiguity and the presence of the
  * named target primitive are measured here; a window failing either is handed
  * over as-is with its flags clear so the consumer marks that generation
@@ -4343,7 +4486,8 @@ static void pm4_precursor_snapshot(const AtiRage128ProbeDevice *d,
 }
 
 static bool pm4_execute_2d_copy(AtiRage128ProbeDevice *d, uint32_t cursor,
-	                            uint32_t packet_words, uint64_t packet_seq)
+	                            uint32_t packet_words, uint64_t packet_seq,
+	                            bool have_gui, uint32_t prefetched_gui)
 {
 	if (!d->pm4_2d_enabled)
 		return true;
@@ -4355,7 +4499,9 @@ static bool pm4_execute_2d_copy(AtiRage128ProbeDevice *d, uint32_t cursor,
 	if (packet_words != 10u || d->copy32 == NULL) {
 		d->pm4_2d_copy_rejected++;
 		uint32_t gui = 0u;
-		if (packet_words >= 2u)
+		if (have_gui)
+			gui = prefetched_gui;
+		else if (packet_words >= 2u)
 			(void)pm4_read_word(d, d->pm4_indoff + (cursor + 1u) * 4u, &gui);
 		pm4_note_2d_reject(d, 0x9bu, d->copy32 == NULL
 		    ? ATI_RAGE128_2D_REJECT_SINK : ATI_RAGE128_2D_REJECT_LAYOUT,
@@ -4363,8 +4509,13 @@ static bool pm4_execute_2d_copy(AtiRage128ProbeDevice *d, uint32_t cursor,
 		    packet_words);
 		return true;
 	}
-	uint32_t words[9] = {};
-	for (uint32_t i = 0; i < 9u; ++i) {
+	uint32_t words[9];
+	uint32_t start_word = 0u;
+	if (have_gui) {
+		words[0] = prefetched_gui;
+		start_word = 1u;
+	}
+	for (uint32_t i = start_word; i < 9u; ++i) {
 		if (!pm4_read_word(d,
 		        d->pm4_indoff + (cursor + i + 1u) * 4u, &words[i])) {
 			d->pm4_gart_failures++;
@@ -6156,9 +6307,7 @@ static bool pm4_execute_3d_prim(AtiRage128ProbeDevice *d, uint32_t cursor,
 			d->pm4_3d_topology_considered++;
 			d->pm4_3d_topology_by_type[control & 0x0fu]++;
 			const uint32_t vc_format = format & 0xffu;
-			expand_dwords_per_vertex =
-			    vc_format == ATI_RAGE128_681_VC_FORMAT_ALPHA_ST ? 7u :
-			    vc_format == ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST ? 10u : 0u;
+			expand_dwords_per_vertex = AtiRage128VCFormatDwords(vc_format);
 			expand_topology = expand_dwords_per_vertex != 0u &&
 			    (control & 0x0000fff0u) == 0x00000030u;
 		}
@@ -6794,9 +6943,12 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 		const uint32_t packet_words = payload + 1u;
 		const uint64_t packet_seq = ++d->pm4_packet_seq;
 		pm4_present_tick(d, packet_seq);
-		AtiRage128PrecursorCounters precursor_before = {};
-		AtiRage128PrecursorDecision precursor_decision = {};
-		if (pm4_precursor_enabled(d)) {
+		AtiRage128PrecursorCounters precursor_before;
+		AtiRage128PrecursorDecision precursor_decision;
+		const bool precursor_active = __builtin_expect(pm4_precursor_enabled(d), 0);
+		if (precursor_active) {
+			precursor_before = {};
+			precursor_decision = {};
 			pm4_precursor_sample(d, &precursor_before);
 			precursor_decision.packet_seq = packet_seq;
 			precursor_decision.launch = d->pm4_launches;
@@ -6815,19 +6967,14 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 			AtiRage128ProbeDevice *d;
 			const AtiRage128PrecursorCounters *before;
 			AtiRage128PrecursorDecision *decision;
-			~AtiRage128PrecursorGuard()
+			bool active;
+			inline ~AtiRage128PrecursorGuard()
 			{
-				if (!pm4_precursor_enabled(d))
-					return;
-				AtiRage128PrecursorCounters after = {};
-				pm4_precursor_sample(d, &after);
-				pm4_precursor_classify(before, &after, &decision->disposition,
-				    &decision->reject);
-				decision->target_generation_after =
-				    d->pm4_present_target.generation;
-				pm4_precursor_record(d, decision);
+				if (__builtin_expect(active, 0))
+					pm4_precursor_finish(d, before, decision);
 			}
-		} precursor_guard = {d, &precursor_before, &precursor_decision};
+		} precursor_guard = {d, &precursor_before, &precursor_decision,
+		                     precursor_active};
 		(void)precursor_guard;
 		if (packet_words > d->pm4_indsize - cursor) {
 			d->pm4_malformed++;
@@ -7412,15 +7559,23 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 			/* These Type-3 packets start with SETTINGS.GUI_CONTROL, whose
 			 * write-time resets must also clear a preceding Type-0 selection
 			 * mask. Otherwise the next ordinary fill inherits that mask. */
+			bool have_gui = false;
+			uint32_t prefetched_gui = 0u;
 			if (d->pm4_2d_general && packet_words >= 2u &&
 			    (opcode == 0x91u || opcode == 0x92u || opcode == 0x94u ||
 			     opcode == 0x9au || opcode == 0x9bu)) {
-				uint32_t gui = 0u;
-				if (!pm4_read_word(d, d->pm4_indoff + (cursor + 1u) * 4u, &gui)) {
-					d->pm4_gart_failures++;
-					return;
+				if (opcode == 0x9au && (paint_multi.raw_valid & 1u) != 0u) {
+					prefetched_gui = paint_multi.gui;
+					have_gui = true;
+				} else {
+					if (!pm4_read_word(d, d->pm4_indoff + (cursor + 1u) * 4u,
+					                   &prefetched_gui)) {
+						d->pm4_gart_failures++;
+						return;
+					}
+					have_gui = true;
 				}
-				r2d_gui_write(d, gui);
+				r2d_gui_write(d, prefetched_gui);
 			}
 			/* #2660: name the 2D opcodes this model never executes, so a
 			 * missing draw is attributable without the trace ring. */
@@ -7432,7 +7587,12 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 				 * optional words are present. DP_CNTL comes from Type-0. */
 				uint32_t w[4] = {};
 				bool read_ok = packet_words == 5u;
-				for (uint32_t i = 0; read_ok && i < 4u; ++i)
+				uint32_t start_i = 0u;
+				if (read_ok && have_gui) {
+					w[0] = prefetched_gui;
+					start_i = 1u;
+				}
+				for (uint32_t i = start_i; read_ok && i < 4u; ++i)
 					read_ok = pm4_read_word(d, d->pm4_indoff + (cursor + 1u + i) * 4u, &w[i]);
 				uint32_t pitch = 0u;
 				int reason = ATI_RAGE128_2D_REJECT_LAYOUT;
@@ -7479,7 +7639,9 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 			    (opcode == 0x92u || opcode == 0x93u || opcode == 0x95u ||
 			     opcode == 0x98u || opcode == 0x9cu)) {
 				uint32_t gui = 0u;
-				if (packet_words >= 2u)
+				if (have_gui)
+					gui = prefetched_gui;
+				else if (packet_words >= 2u)
 					(void)pm4_read_word(d, d->pm4_indoff + (cursor + 1u) * 4u, &gui);
 				pm4_note_2d_reject(d, (uint8_t)opcode,
 				    ATI_RAGE128_2D_REJECT_UNIMPLEMENTED, gui,
@@ -7488,15 +7650,18 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 			}
 			if (opcode == 0x91u &&
 			    !pm4_execute_2d_paint(
-			        d, cursor, packet_words, packet_seq, header))
+			        d, cursor, packet_words, packet_seq, header,
+			        have_gui, prefetched_gui))
 				return;
 			/* #2660: a PAINT_MULTI the depth-clear path did not take is 2D. */
 			if (opcode == 0x9au && d->pm4_2d_enabled && d->pm4_2d_general &&
 			    depth_clear_disposition == ATI_RAGE128_DEPTH_CLEAR_REJECTED &&
-			    !pm4_execute_2d_paint_multi(d, cursor, packet_words))
+			    !pm4_execute_2d_paint_multi(d, cursor, packet_words,
+			        have_gui, prefetched_gui, &paint_multi))
 				return;
 			if (opcode == 0x9bu &&
-			    !pm4_execute_2d_copy(d, cursor, packet_words, packet_seq))
+			    !pm4_execute_2d_copy(d, cursor, packet_words, packet_seq,
+			        have_gui, prefetched_gui))
 				return;
 			if (opcode == 0x94u &&
 			    !pm4_execute_2d_hostdata(d, cursor, packet_words, packet_seq))

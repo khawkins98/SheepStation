@@ -27,6 +27,8 @@ mod software_update;
 mod bug_report;
 mod guest_tools;
 mod guest_settings;
+mod mac_pointer;
+mod sheepvm_import;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -158,6 +160,15 @@ const SHEEPSSL_ENV: &str = "NS_SHEEPSSL";
 const SHEEPSSL_NEEDS_NAT: &str = "SheepSSL works only with Internet (NAT) networking.";
 const SHEEPSSL_NOT_BUILT: &str =
     "This SheepShaver engine was built without SheepSSL, so the setting would do nothing.";
+/// "Simplify modern web pages" (#47): the per-Mac `sheepssl_simplify` pref, stored like
+/// `sheepssl` (`vm::apply_sheepssl_simplify_choice`: Automatic = no key). The engine reads it at
+/// start-up only while SheepSSL runs.
+const SHEEPSSL_SIMPLIFY_PREF: &str = vm::SHEEPSSL_SIMPLIFY_PREF;
+/// Its environment override, scrubbed from every app launch for the reason `SHEEPSSL_ENV` is:
+/// the Mac's own setting must be the only switch an app-launched Mac obeys.
+const SHEEPSSL_SIMPLIFY_ENV: &str = "NS_SHEEPSSL_SIMPLIFY";
+const SHEEPSSL_SIMPLIFY_NOT_BUILT: &str =
+    "This SheepShaver engine cannot simplify web pages, so the setting would do nothing.";
 
 /// Whether these prefs give the emulator the slirp backend SheepSSL lives in. Mirrors the
 /// engine's own decision (`sheepssl::decide_switch`: `nonet` or a non-slirp backend => off), so
@@ -207,6 +218,33 @@ fn check_sheepssl_enable(
         return Err(SHEEPSSL_NOT_BUILT.into());
     }
     Ok(())
+}
+
+/// The simplifier's counterpart of `check_sheepssl_enable` (#47). An explicit On is refused
+/// where it would do nothing: without Internet (NAT), SheepSSL cannot run, and an engine without
+/// the `sheepssl-simplify` capability ignores the pref. It does NOT look at the `sheepssl` choice:
+/// a Mac with SheepSSL Off keeps its saved simplifier choice for when SheepSSL is turned back on,
+/// exactly as a saved SheepSSL choice survives leaving NAT. Automatic and Off are always accepted.
+fn check_sheepssl_simplify_enable(
+    value: &str,
+    prefs: &prefs::PrefsFile,
+    engine_has_simplifier: impl FnOnce() -> bool,
+) -> Result<(), String> {
+    if value != "on" {
+        return Ok(());
+    }
+    if !sheepssl_network_allowed(prefs) {
+        return Err(SHEEPSSL_NEEDS_NAT.into());
+    }
+    if !engine_has_simplifier() {
+        return Err(SHEEPSSL_SIMPLIFY_NOT_BUILT.into());
+    }
+    Ok(())
+}
+
+/// Whether the engine this app would launch reads the `sheepssl_simplify` pref.
+fn sheepssl_simplify_engine_built() -> bool {
+    sheepssl_engine_support().simplify
 }
 const ETHERNET_PCI_SHA256: &str =
     "a51e61133ccd21340e2c5bdfe4e487d3b9a4ed31599f790bbda374979be9788d";
@@ -355,7 +393,7 @@ fn publish_rom_environment(command: &mut Command, vars: Option<&HashMap<String, 
     }
 }
 
-/// sheep's deliberate opt-in to attach a known-stale ATA driver (#70 stage 3). It is read only
+/// sheep's override for a stale driver outside the automatic overlay (#70). It is read only
 /// from sheep's process environment and is meant for e2e measurements, so every app launch and
 /// preflight strips it: a shell export (or a per-Mac env entry relayed as process env to a
 /// preflight) must never weaken a user's Mac.
@@ -867,86 +905,6 @@ fn build_installed_native_newworld_command_with_transport(
 
 fn ofci_bootpath(partition: u32) -> String {
     format!("/pci/mac-io/ata-3/ata-disk@0:{}", partition)
-}
-
-fn legacy_generated_driver_refresh_media(profile: &VmProfile) -> Option<&str> {
-    // TODO(after 2027-02-10): remove this predicate, refresh_legacy_generated_driver(), its call
-    // in spawn_vm(), and their tests. The stale driver existed only in pre-release development
-    // VMs, so six months of dogfood migration is enough; PR #867 records the exact identities,
-    // safety boundary, and evidence (NewSheep PR #867, in the private pre-cutover history).
-    // Keep the current ATA driver and ordinary boot path -- only this launch-time cleanup expires.
-    // Only the historical graft workflow embedded NewSheep's generated ATA driver in a
-    // VM-owned disk. Plain-media VMs own no writable disk, and native-separate VMs may carry a
-    // user-supplied driver; widening this predicate would turn an exact migration into a guess.
-    (profile.machine_target == "newworld"
-        && !profile.is_native_separate_newworld()
-        && profile.active_boot_partition.is_some())
-    .then(|| profile.disk_paths.first().map(String::as_str))
-    .flatten()
-}
-
-fn refresh_legacy_generated_driver(profile: &VmProfile, sheep: &str) -> Result<(), String> {
-    let Some(media) = legacy_generated_driver_refresh_media(profile) else {
-        return Ok(());
-    };
-    let media_path = Path::new(media);
-    let parent = media_path.parent().ok_or_else(|| {
-        format!(
-            "Legacy combined disk has no parent: {}",
-            media_path.display()
-        )
-    })?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let staged = parent.join(format!(
-        ".{}.driver-refresh-{}-{}",
-        media_path.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id(),
-        nonce
-    ));
-    let output = Command::new(sheep)
-        .args(["media", "refresh-driver", media, "--output"])
-        .arg(&staged)
-        .args(["--if-needed", "--json"])
-        .output()
-        .map_err(|e| format!("Could not inspect the legacy ATA boot driver: {}", e))?;
-
-    // Exit 3 is an explicit "not a managed NewSheep driver" result. Preserve such media exactly
-    // and boot it as before; proprietary or locally modified drivers are not ours to rewrite.
-    if output.status.code() == Some(3) {
-        let _ = std::fs::remove_file(&staged);
-        return Ok(());
-    }
-    if !output.status.success() {
-        let _ = std::fs::remove_file(&staged);
-        let detail = if output.stderr.is_empty() {
-            String::from_utf8_lossy(&output.stdout)
-        } else {
-            String::from_utf8_lossy(&output.stderr)
-        };
-        return Err(format!(
-            "Could not safely refresh the legacy ATA boot driver: {}",
-            detail.trim()
-        ));
-    }
-    let facts: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|e| {
-        let _ = std::fs::remove_file(&staged);
-        format!("Could not read the ATA driver refresh result: {}", e)
-    })?;
-    if facts.get("changed").and_then(|value| value.as_bool()) != Some(true) {
-        let _ = std::fs::remove_file(&staged);
-        return Ok(());
-    }
-    // The media tool has already verified and fsynced the staged image. A same-directory rename
-    // publishes it atomically, so a crash cannot expose a half-written driver or HFS partition.
-    std::fs::rename(&staged, media_path).map_err(|e| {
-        let _ = std::fs::remove_file(&staged);
-        format!("Could not publish the refreshed ATA boot driver: {}", e)
-    })?;
-    let _ = std::fs::File::open(parent).and_then(|dir| dir.sync_all());
-    Ok(())
 }
 
 /// Boot command for a VM created with an installer + target disk (#446/#457): points
@@ -1858,18 +1816,8 @@ fn parse_stale_driver_refusal(detail: &str) -> Option<StaleDriverRefusal> {
         })
 }
 
-/// GUI wording for #58's stale-driver refusal. Native-separate Macs and Removable Disks have
-/// no in-app driver refresh. Legacy combined Macs do: `refresh_legacy_generated_driver` runs
-/// before a cold boot, so their launch never meets the refusal. A snapshot restore skips that
-/// refresh, and sheep downgrades the refusal to a warning for every role on a requested restore
-/// (the restored RAM already holds the driver), so restores do not reach this either.
-/// Plain-media Macs reach the `media` arm through `sheep preflight --media` when their image is a
-/// locked profile-ready ATA disk, which sheep copies verbatim. `manual-ata`, `asset` and `target`
-/// are CLI roles the app does not produce; they take the generic `_` wording (pinned by tests).
-/// Until native-separate Macs get an in-app refresh, the Terminal command sheep printed is a
-/// stopgap recovery, then reconnecting or importing the copy.
-/// Claims stay within what was measured (driver identity bdc8c141..., native product profile):
-/// an exchange disk did not mount (#58) and a system disk stopped at the blinking ? (2026-12-11).
+/// Eligible disks get the current driver in memory at ATA attach (#70). Keep the
+/// copy-only recovery command from sheep for disks it cannot safely attach (#58).
 fn stale_driver_gui_message(refusal: &StaleDriverRefusal) -> String {
     let name = Path::new(&refusal.path)
         .file_name()
@@ -2206,7 +2154,7 @@ fn run_system_import_preflight(source: &str, env_vars: &HashMap<String, String>)
             String::from_utf8_lossy(&check.stdout),
             String::from_utf8_lossy(&check.stderr)
         ).trim().to_string();
-        // #58: sheep refuses an import source with a stale generated driver; say so in app
+        // #58: sheep can refuse an import source with a stale generated driver; say so in app
         // words instead of relaying the CLI prose.
         return Err(match parse_stale_driver_refusal(&detail) {
             Some(refusal) => stale_driver_gui_message(&refusal),
@@ -5164,6 +5112,9 @@ fn update_vm_setting_for_state(
         if key == SHEEPSSL_PREF {
             check_sheepssl_enable(value, &pf, sheepssl_engine_built)?;
         }
+        if key == SHEEPSSL_SIMPLIFY_PREF {
+            check_sheepssl_simplify_enable(value, &pf, sheepssl_simplify_engine_built)?;
+        }
         if key == "ramsize" && profile.machine_target == "newworld" {
             let mut proposed = prefs::PrefsFile::parse("");
             proposed.set("ramsize", value);
@@ -5221,6 +5172,21 @@ fn set_sheepssl_stopped(id: &str, choice: &str) -> Result<VmProfile, String> {
     vm::get_profile(id)
 }
 
+/// Store a "Simplify modern web pages" choice for a shut-down Mac: the acceptance seam's writer
+/// (#47), with the same validation, enable check and prefs policy as Mac Settings.
+fn set_sheepssl_simplify_stopped(id: &str, choice: &str) -> Result<VmProfile, String> {
+    validate_vm_setting_value(SHEEPSSL_SIMPLIFY_PREF, choice)?;
+    let _storage = vm::lock_storage(id)?;
+    let profile = vm::get_profile(id)?;
+    let prefs_path = vm::vm_dir_for(id).join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    check_sheepssl_simplify_enable(choice, &pf, sheepssl_simplify_engine_built)?;
+    apply_vm_setting_policy(&mut pf, &profile.machine_target, SHEEPSSL_SIMPLIFY_PREF, choice);
+    prefs::save_prefs(&prefs_path, &pf)?;
+    vm::sync_profile_from_prefs(id)?;
+    vm::get_profile(id)
+}
+
 fn apply_vm_setting_policy(
     pf: &mut prefs::PrefsFile,
     machine_target: &str,
@@ -5229,6 +5195,10 @@ fn apply_vm_setting_policy(
 ) {
     if key == SHEEPSSL_PREF {
         vm::apply_sheepssl_choice(pf, value);
+        return;
+    }
+    if key == SHEEPSSL_SIMPLIFY_PREF {
+        vm::apply_sheepssl_simplify_choice(pf, value);
         return;
     }
     if key == printer::PRINTER_PREF {
@@ -5401,6 +5371,7 @@ fn set_shared_folder(
 fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
     match key {
         SHEEPSSL_PREF => vm::parse_sheepssl_choice(value).map(|_| ()),
+        SHEEPSSL_SIMPLIFY_PREF => vm::parse_sheepssl_simplify_choice(value).map(|_| ()),
         printer::PRINTER_PREF => printer::parse_printer_choice(value).map(|_| ()),
         printer::PRINTER_DIR_PREF => printer::validate_printer_dir(value).map(|_| ()),
         "ethernet_adapter" => match value {
@@ -5809,6 +5780,7 @@ fn spawn_vm(
     let mut resolved_env_vars = env_vars.unwrap_or_default();
     // SheepSSL and PDF printer are controlled by per-Mac prefs (and host converter state) only.
     resolved_env_vars.remove(SHEEPSSL_ENV);
+    resolved_env_vars.remove(SHEEPSSL_SIMPLIFY_ENV);
     resolved_env_vars.remove(printer::PRINTER_ENV);
     resolved_env_vars.remove(printer::PRINTER_DIR_ENV);
     resolved_env_vars.remove(printer::PRINTER_GS_DIR_ENV);
@@ -5946,16 +5918,6 @@ fn spawn_vm(
         let sheep = find_sheep_cli()
             .ok_or("SheepStation launcher not found. Run SheepStation from a SheepStation checkout.")?;
         let emulator = find_emulator_binary()?;
-        // Same predicate as sheep's requested_snapshot_restore: a non-empty value naming an
-        // existing bundle. Otherwise this is a cold boot, which must migrate first, or sheep
-        // would refuse the stale disk at spawn with no GUI wording.
-        let restoring_snapshot = env_vars
-            .as_ref()
-            .and_then(|m| m.get("NS_RESTORE_SNAPSHOT"))
-            .is_some_and(|v| !v.is_empty() && Path::new(v).exists());
-        if !restoring_snapshot {
-            refresh_legacy_generated_driver(&profile, &sheep)?;
-        }
         vm::enforce_newworld_prefs_file_for_transport(id, console_transport)?;
         if let Some((binding, _)) = &rom_selection {
             let path = vm_dir.join("prefs");
@@ -6124,7 +6086,6 @@ fn spawn_vm(
     if let Some(native) = &native_nvram {
         append_native_nvram_handoff(&mut cmd, native, &storage_lock)?;
     }
-    let launch_notes: Vec<String> = Vec::new();
     cmd.stderr(Stdio::piped());
 
     // Managed launches pass the selected adapter via --setenv. Drop inherited
@@ -6133,7 +6094,10 @@ fn spawn_vm(
         cmd.env_remove(key);
     }
     cmd.env_remove(SHEEPSSL_ENV);
+    cmd.env_remove(SHEEPSSL_SIMPLIFY_ENV);
     cmd.env_remove(STALE_DRIVER_ALLOW_ENV);
+    // Raw-driver comparisons must be explicit, never inherited from the shell.
+    cmd.env_remove("NS_ATA_DRIVER_OVERLAY");
     cmd.env_remove("NS_MACHINE_FORM_FACTOR");
     cmd.env_remove(printer::PRINTER_ENV);
     cmd.env_remove(printer::PRINTER_DIR_ENV);
@@ -6154,6 +6118,9 @@ fn spawn_vm(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch SheepShaver: {}", e))?;
+    // #84: drop the Command (and its F_DUPFD_CLOEXEC duplicate descriptor) immediately
+    // after spawning sheep so the app retains only its own RunningVm::_storage_lock.
+    drop(cmd);
     // A fresh run owns both notices. Clear them before its stderr reader starts.
     if let Ok(mut states) = inspector.lock() {
         let state = states.entry(id.to_string()).or_default();
@@ -6212,13 +6179,6 @@ fn spawn_vm(
             let log_name = format!("{}.log", ts);
             let log_path = logs_dir.join(&log_name);
             let mut log_file = std::fs::File::create(&log_path).ok();
-            // Launch-admission notes (#2766 port change) lead this run's own log.
-            if let Some(ref mut f) = log_file {
-                use std::io::Write;
-                for note in &launch_notes {
-                    writeln!(f, "{}", note).ok();
-                }
-            }
 
             // Direct OldWorld launches own this convenience link. NewWorld's slot wrapper
             // owns `last_run.log` and points it at the authoritative slot boot.log.
@@ -8433,7 +8393,7 @@ fn acceptance_emit(payload: serde_json::Value) {
 /// and SHM frames when a ui-test `launch` names the harness as console owner (#29).
 fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
     let command = args.first().ok_or(
-        "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
+        "usage: silicon-sheep --acceptance <create|profile|set-system-architecture|revert-newclassic-snapshot|delete-newclassic-snapshot|set-graphics-adapter|set-sheepssl|set-sheepssl-simplify|mark-installed|set-shared-folder|disconnect-shared-folder|plan-import|plan-backup|backup|list-backups|restore|create-work-disk|create-exchange|plan-removable-import|import-removable|reconnect-removable|disconnect-exchange|import-exchange|export-exchange|insert-optical|insert-guest-tools|eject-optical|volume-probe|launch> ...".to_string(),
     )?;
     let library =
         vm::set_acceptance_vm_library(Path::new(&acceptance_arg(args, "--library")?).into())?;
@@ -8536,6 +8496,21 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
                 "event": "sheepsslSet",
                 "choice": choice,
                 "pref": prefs.get(SHEEPSSL_PREF),
+                "profile": profile,
+            }));
+            Ok(0)
+        }
+        // #47: the same seam for "Simplify modern web pages" (NS_SHEEPSSL_SIMPLIFY is scrubbed
+        // from app launches too).
+        "set-sheepssl-simplify" => {
+            let id = acceptance_arg(args, "--id")?;
+            let choice = acceptance_arg(args, "--choice")?;
+            let profile = set_sheepssl_simplify_stopped(&id, &choice)?;
+            let prefs = prefs::load_prefs(&vm::vm_dir_for(&id).join("prefs"))?;
+            acceptance_emit(serde_json::json!({
+                "event": "sheepsslSimplifySet",
+                "choice": choice,
+                "pref": prefs.get(SHEEPSSL_SIMPLIFY_PREF),
                 "profile": profile,
             }));
             Ok(0)
@@ -8852,6 +8827,185 @@ fn import_from_prefs(prefs_path: String, name: String) -> Result<vm::VmProfile, 
     vm::import_from_prefs_file(&prefs_path, &name)
 }
 
+fn running_vm_disk_paths(state: &AppState) -> Vec<(String, Vec<String>)> {
+    let running_ids: Vec<String> = {
+        let running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.keys().cloned().collect()
+    };
+    let mut out = Vec::new();
+    for vm_id in running_ids {
+        if let Ok(profile) = vm::get_profile(&vm_id) {
+            let mut paths = profile.disk_paths.clone();
+            if let Some(sys) = profile.system_disk {
+                paths.push(sys);
+            }
+            if let Some(ex) = profile.exchange_disk {
+                paths.push(ex);
+            }
+            if let Some(cd) = profile.runtime_optical_media {
+                paths.push(cd);
+            }
+            for vol in profile.writable_volumes {
+                paths.push(vol.path);
+            }
+            out.push((profile.name, paths));
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn export_mac_pointer(id: String, path: String) -> Result<String, String> {
+    mac_pointer::export_mac_pointer(&id, Path::new(&path))
+        .map(|written| written.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn open_mac_pointer(path: String) -> Result<mac_pointer::MacPointerOpenResult, String> {
+    mac_pointer::open_mac_pointer(Path::new(&path))
+}
+
+#[tauri::command]
+fn inspect_sheepvm_bundle(
+    path: String,
+    state: State<AppState>,
+) -> Result<sheepvm_import::SheepvmInspectResult, String> {
+    let running = running_vm_disk_paths(&state);
+    sheepvm_import::inspect_sheepvm_bundle(Path::new(&path), &running)
+}
+
+#[tauri::command]
+fn import_sheepvm_bundle(
+    path: String,
+    name: Option<String>,
+    allow_quarantined: Option<bool>,
+    state: State<AppState>,
+) -> Result<sheepvm_import::SheepvmImportResult, String> {
+    let running = running_vm_disk_paths(&state);
+    sheepvm_import::import_sheepvm_bundle(
+        Path::new(&path),
+        name.as_deref(),
+        allow_quarantined == Some(true),
+        &running,
+    )
+}
+
+#[tauri::command]
+fn check_file_quarantine(path: String) -> Result<bool, String> {
+    mac_pointer::has_quarantine_xattr(Path::new(&path))
+}
+
+/// Thread-safe queue of file/bundle paths opened via `--open` or macOS `RunEvent::Opened`.
+///
+/// Cold-start AppleEvents (`RunEvent::Opened`) and CLI `--open PATH` arrive before the
+/// WebView mounts its JS event listeners. Queuing here and letting the Library window drain
+/// via `take_pending_open_paths` once ready guarantees zero dropped opens without
+/// auto-booting. Credits: Em Adespoton (`adespoton`, `dadanobel/ptolemy#14`) and
+/// Christian Bauer (Frodo 4.5).
+#[derive(Default)]
+struct PendingOpenQueue(Mutex<Vec<String>>);
+
+impl PendingOpenQueue {
+    fn new(initial: Vec<String>) -> Self {
+        Self(Mutex::new(initial))
+    }
+
+    fn enqueue(&self, paths: Vec<String>) {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for path in paths {
+            if !path.is_empty() {
+                guard.push(path);
+            }
+        }
+    }
+
+    fn drain(&self) -> Vec<String> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+}
+
+#[tauri::command]
+fn take_pending_open_paths(queue: State<PendingOpenQueue>) -> Vec<String> {
+    queue.drain()
+}
+
+fn strip_trailing_slash(raw: String) -> String {
+    if raw.len() > 1 {
+        raw.trim_end_matches('/').to_string()
+    } else {
+        raw
+    }
+}
+
+fn normalize_open_arg(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("--open requires a non-empty file or bundle path.".into());
+    }
+    if trimmed.starts_with("file://") {
+        let url = tauri::Url::parse(trimmed)
+            .map_err(|e| format!("Invalid --open file URL {trimmed:?}: {e}"))?;
+        let path = url
+            .to_file_path()
+            .map_err(|()| format!("Invalid --open file URL {trimmed:?}: not a local path"))?;
+        return Ok(strip_trailing_slash(path.to_string_lossy().into_owned()));
+    }
+    Ok(strip_trailing_slash(trimmed.to_string()))
+}
+
+fn parse_open_paths_from_args(args: &[String]) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--open" {
+            let next = args
+                .get(i + 1)
+                .ok_or_else(|| "usage: SheepStation --open <path>".to_string())?;
+            if next.starts_with("--") {
+                return Err("usage: SheepStation --open <path>".to_string());
+            }
+            paths.push(normalize_open_arg(next)?);
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = arg.strip_prefix("--open=") {
+            paths.push(normalize_open_arg(rest)?);
+        }
+        i += 1;
+    }
+    Ok(paths)
+}
+
+#[cfg(target_os = "macos")]
+fn opened_urls_to_paths(urls: &[tauri::Url]) -> Vec<String> {
+    urls.iter()
+        .filter_map(|url| {
+            if url.scheme() == "file" {
+                url.to_file_path()
+                    .ok()
+                    .map(|p| strip_trailing_slash(p.to_string_lossy().into_owned()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn handle_run_event_opened(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
+    let paths = opened_urls_to_paths(&urls);
+    if paths.is_empty() {
+        return;
+    }
+    app.state::<PendingOpenQueue>().enqueue(paths);
+    show_library_window(app);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.emit("open-paths-available", ());
+    }
+}
+
 fn find_emulator_binary() -> Result<String, String> {
     emulator_locator::locate().map(|path| path.to_string_lossy().to_string())
 }
@@ -8955,6 +9109,8 @@ fn emulator_status_for(located: emulator_locator::Located, bundled_available: bo
         warning: engine_identity::warning_for(&identity, offer_back),
         sheepssl: sheepssl_support.contract.is_some(),
         sheepssl_automatic_on: sheepssl_support.automatic_on,
+        sheepssl_simplify: sheepssl_support.simplify,
+        sheepssl_simplify_automatic_on: sheepssl_support.simplify_automatic_on,
         printer: printer_contract.is_some(),
         ghostscript_available: gs.available,
         ghostscript_source: gs.source.to_string(),
@@ -8984,6 +9140,8 @@ fn current_emulator_status() -> EmulatorStatus {
                 warning: None,
                 sheepssl: false,
                 sheepssl_automatic_on: false,
+                sheepssl_simplify: false,
+                sheepssl_simplify_automatic_on: false,
                 printer: false,
                 ghostscript_available: gs.available,
                 ghostscript_source: gs.source.to_string(),
@@ -9045,6 +9203,13 @@ struct EmulatorStatus {
     /// `NewSheep-Engine-SheepSSL-Auto/on` marker, #3757). Mac Settings says "Automatic:
     /// currently on/off" from it.
     sheepssl_automatic_on: bool,
+    /// Whether the engine reads the per-Mac `sheepssl_simplify` pref (#47, the
+    /// `NewSheep-Engine-Capability/sheepssl-simplify/1` marker). Mac Settings greys "Simplify
+    /// modern web pages" when false.
+    sheepssl_simplify: bool,
+    /// Whether that engine simplifies pages for a Mac left on Automatic
+    /// (`NewSheep-Engine-SheepSSL-Simplify-Auto/on`).
+    sheepssl_simplify_automatic_on: bool,
     /// Whether the engine carries the in-process PDF printer capability marker (Issue #13).
     printer: bool,
     /// Whether Ghostscript (`gs`) is available to convert guest PostScript to PDF.
@@ -10350,9 +10515,9 @@ mod main_tests {
         checkout_sheep_cli_candidate, find_sheep_cli_in, emulator_processes_from_lease, ensure_shared_folder_change_allowed, force_stop_vm_for_state, get_writable_volumes_for_state, guest_vm_requested, parse_guest_virtual_memory,
         observe_samepid_restart, observe_vm_shadow_publication, observe_vm_state, vm_shadow_publication_receipt,
         AppState, GuestVmRuntimeStatus,
-        legacy_generated_driver_refresh_media, parse_last_json_line,
+        parse_last_json_line,
         parse_ui_acceptance_library, preflight_shared_folder, prepare_explicit_volume_attach,
-        refresh_legacy_generated_driver, require_native_nvram_launch_shape, route_pending_volume_poll,
+        require_native_nvram_launch_shape, route_pending_volume_poll,
         run_native_volume_command_phase, refresh_running_vms, spawn_vm, update_vm_setting_for_state,
         validate_display_setting_combination, validate_vm_setting_value,
         HostStartupSound, LaunchQueueState, NativeVolumeFlow,
@@ -11910,54 +12075,6 @@ sys.exit(cli.main(sys.argv[1:]))
     }
 
     #[test]
-    fn only_legacy_persistent_media_is_eligible_for_generated_driver_refresh() {
-        let legacy = profile_from_json(serde_json::json!({"active_boot_partition": 6}));
-        assert_eq!(
-            legacy_generated_driver_refresh_media(&legacy),
-            Some("/tmp/test.sheepvm/combined.dsk")
-        );
-
-        let plain = profile_from_json(serde_json::json!({}));
-        assert_eq!(legacy_generated_driver_refresh_media(&plain), None);
-
-        let native = profile_from_json(serde_json::json!({
-            "active_boot_partition": 6,
-            "storage_topology": crate::vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1
-        }));
-        assert_eq!(legacy_generated_driver_refresh_media(&native), None);
-    }
-
-    #[test]
-    fn legacy_driver_refresh_publishes_the_verified_stage_at_the_same_path() {
-        let root = std::env::temp_dir().join(format!(
-            "siliconsheep-driver-refresh-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
-        let disk = root.join("combined.dsk");
-        fs::write(&disk, b"old-media").unwrap();
-        let sheep = root.join("sheep");
-        crate::vm::write_test_script(
-            &sheep,
-            "cp \"$3\" \"$5\"\nprintf '\\nrefreshed' >> \"$5\"\nprintf '{\"changed\":true}\\n'",
-        );
-        let profile = profile_from_json(serde_json::json!({
-            "disk_paths": [disk.to_string_lossy()],
-            "active_boot_partition": 6
-        }));
-
-        refresh_legacy_generated_driver(&profile, sheep.to_str().unwrap()).unwrap();
-
-        assert_eq!(fs::read(&disk).unwrap(), b"old-media\nrefreshed");
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn supported_rom_contract_is_independent_of_storage_topology() {
         for (key, family) in [("NS_SHEEP_ROM_NEWWORLD_921", "v0224"),
                               ("NS_SHEEP_ROM_NEWWORLD", "v0227"),
@@ -12368,6 +12485,37 @@ sys.exit(cli.main(sys.argv[1:]))
             assert_eq!(saved.get("ether"), Some("slirp"));
             assert_eq!(saved.get("ethernet_adapter"), Some("host-call"));
         }
+    }
+
+    #[test]
+    fn sheepssl_simplify_setting_is_its_own_tri_state_and_needs_nat_and_a_simplifier_engine() {
+        // #47: stored like `sheepssl` (Automatic = no key) and independent of it.
+        for value in ["auto", "on", "off"] {
+            assert!(super::validate_vm_setting_value("sheepssl_simplify", value).is_ok(), "{value}");
+        }
+        for value in ["", "true", "false", "ON", "on\nnonet true", "simplified"] {
+            assert!(super::validate_vm_setting_value("sheepssl_simplify", value).is_err(), "{value:?}");
+        }
+        let mut prefs = crate::prefs::PrefsFile::parse("ether slirp\nsheepssl off\nsheepssl_simplify on\n");
+        for (value, stored) in [("off", Some("off")), ("auto", None), ("on", Some("on"))] {
+            apply_vm_setting_policy(&mut prefs, "newworld", "sheepssl_simplify", value);
+            let saved = crate::prefs::PrefsFile::parse(&prefs.serialize());
+            assert_eq!(saved.get_all("sheepssl_simplify"), stored.into_iter().collect::<Vec<_>>(), "{value}");
+            assert_eq!(saved.get_all("sheepssl"), vec!["off"], "the SheepSSL choice is untouched");
+        }
+        let check = |text: &str, value: &str, built: bool| {
+            super::check_sheepssl_simplify_enable(value, &crate::prefs::PrefsFile::parse(text), || built)
+        };
+        assert!(check("ether slirp\n", "on", true).is_ok());
+        // A saved SheepSSL Off does not block it: the choice waits for SheepSSL to return.
+        assert!(check("ether slirp\nsheepssl off\n", "on", true).is_ok());
+        for text in ["ether vde\n", "", "ether slirp\nnonet true\n"] {
+            assert_eq!(check(text, "on", true), Err(super::SHEEPSSL_NEEDS_NAT.into()), "{text:?}");
+            assert!(check(text, "off", false).is_ok(), "{text:?}");
+            assert!(check(text, "auto", false).is_ok(), "{text:?}");
+        }
+        assert_eq!(check("ether slirp\n", "on", false), Err(super::SHEEPSSL_SIMPLIFY_NOT_BUILT.into()));
+        assert_eq!(super::SHEEPSSL_SIMPLIFY_ENV, "NS_SHEEPSSL_SIMPLIFY");
     }
 
     #[test]
@@ -13597,6 +13745,276 @@ sys.exit(cli.main(sys.argv[1:]))
         drop(cmd);
         drop(lease);
         let _ = std::fs::remove_dir_all(&bundle);
+        crate::manifest_store::test_fork_control_complete();
+    }
+
+    #[test]
+    fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit() {
+        crate::manifest_store::test_run_isolated_fork_control(
+            "main_tests::app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit_isolated_worker",
+        );
+    }
+
+    #[test]
+    #[ignore = "isolated real-spawn app launch FD custody check; invoked by its owning wrapper"]
+    fn app_nvram_launch_chain_closes_helpers_and_frees_lock_on_engine_exit_isolated_worker() {
+        use std::os::unix::fs::MetadataExt;
+        use std::process::Stdio;
+        let root = std::env::temp_dir().join(format!("ss-app-fd-custody-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bundle = root.join("Mac.sheepvm");
+        let ctrl = root.join("ctrl");
+        let slots = root.join("slots");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(&ctrl).unwrap();
+        let system = bundle.join("system.dsk");
+        let rom = root.join("Mac OS ROM");
+        let elf = root.join("MacOS.elf");
+        std::fs::write(&system, vec![0u8; 4096]).unwrap();
+        std::fs::write(&rom, b"synthetic rom").unwrap();
+        std::fs::write(&elf, b"synthetic elf").unwrap();
+        std::fs::write(bundle.join("prefs"), "machine newworld\n").unwrap();
+
+        let lease = crate::vm::StorageLock::acquire(&bundle).unwrap();
+        let pending = lease
+            .begin_new_device(&bundle, crate::nvram_ownership::CONTEXT_DIGEST)
+            .unwrap();
+        let native = crate::nvram_ownership::admit_launch(&bundle, Some(pending.identity.id.as_str()))
+            .unwrap()
+            .unwrap();
+
+        let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SheepShaver/tools");
+        let stub_engine = root.join("stub_engine.py");
+        let python = crate::python_runtime::interpreter();
+        let engine_script = format!(
+            "#!{}\n\
+import fcntl, os, pathlib, sys, time\n\
+ctrl = pathlib.Path(os.environ['NS_APP_FD_TEST_CTRL'])\n\
+fd = int(sys.argv[sys.argv.index('--nvram-transition-fd') + 1])\n\
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n\
+print('PowerPC CPU emulator by app-fd-custody-stub', flush=True)\n\
+tmp = ctrl / 'engine.pid.tmp'\n\
+tmp.write_text(str(os.getpid()))\n\
+tmp.replace(ctrl / 'engine.pid')\n\
+while not (ctrl / 'release').exists():\n    time.sleep(0.02)\n",
+            python.display()
+        );
+        std::fs::write(&stub_engine, engine_script).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&stub_engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Delegate to the real `sheep` CLI while stubbing only asset/driver preflight
+        // so the test runs offline without proprietary ROMs or host disks.
+        let sheep_wrapper = root.join("sheep");
+        let wrapper_script = format!(
+            "#!{}\n\
+import importlib.machinery, importlib.util, pathlib, sys, types\n\
+from unittest import mock\n\
+tools = pathlib.Path({tools})\n\
+sys.path.insert(0, str(tools))\n\
+spec = importlib.util.spec_from_loader('sheep_app_fd_cli', importlib.machinery.SourceFileLoader('sheep_app_fd_cli', str(tools / 'sheep')))\n\
+cli = importlib.util.module_from_spec(spec)\n\
+spec.loader.exec_module(cli)\n\
+rom = pathlib.Path({rom})\n\
+elf = pathlib.Path({elf})\n\
+pf = types.SimpleNamespace(resolved={{'rom-newworld': rom, 'trampoline-elf': elf}})\n\
+with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}), None)), \\\n\
+     mock.patch.object(cli, 'select_boot_profile', side_effect=lambda _a, p, *_r: p), \\\n\
+     mock.patch.object(cli, 'preflight_boot', return_value=pf), \\\n\
+     mock.patch.object(cli, 'judge_launch_disks', return_value=None):\n    \
+    sys.exit(cli.main(sys.argv[1:]))\n",
+            python.display(),
+            tools = serde_json::to_string(&tools).unwrap(),
+            rom = serde_json::to_string(&rom).unwrap(),
+            elf = serde_json::to_string(&elf).unwrap(),
+            system = serde_json::to_string(&system).unwrap(),
+        );
+        std::fs::write(&sheep_wrapper, wrapper_script).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&sheep_wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut cmd = build_native_newworld_command_with_transport(
+            "boot",
+            sheep_wrapper.to_str().unwrap(),
+            stub_engine.to_str().unwrap(),
+            None,
+            None,
+            Some(system.to_str().unwrap()),
+            None,
+            Some(&bundle),
+            None,
+            crate::vm::ConsoleTransport::Sdl3,
+            "App FD Custody Test",
+        )
+        .unwrap();
+        append_native_nvram_handoff(&mut cmd, &native, &lease).unwrap();
+        cmd.env("NS_SLOTS_ROOT", &slots)
+            .env("NS_BOOT_FLOCK_ROOT", root.join("boot-flock"))
+            .env("NS_HOST_EXCLUSIVE_ROOT", root.join("host-ex"))
+            .env("NS_SLOT_ALLOW_NO_DISK", "1")
+            .env("NS_SLOT_CRASH_REPORT_WAIT", "0")
+            .env("NS_APP_FD_TEST_CTRL", &ctrl)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let expected_fd: i32 = cmd
+            .get_args()
+            .last()
+            .unwrap()
+            .to_string_lossy()
+            .parse()
+            .unwrap();
+
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        drop(lease);
+
+        let root_pid = child.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline && !ctrl.join("engine.pid").exists() {
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !ctrl.join("engine.pid").exists() {
+            let _ = child.kill();
+            let out = child.wait_with_output().unwrap();
+            panic!(
+                "app stub engine did not start: status={:?}\nstdout:\n{}\nstderr:\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let engine_pid: u32 = std::fs::read_to_string(ctrl.join("engine.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        // Collect all descendant PIDs of `root_pid` via `ps` + find `follow_bootlog`.
+        let collect_tree = |root: u32| -> Vec<(u32, String)> {
+            let out = std::process::Command::new("ps")
+                .args(["-axo", "pid=,ppid=,stat="])
+                .output()
+                .unwrap();
+            let mut by_ppid: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+            let mut live: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                let (Some(p), Some(pp), Some(st)) = (parts.next(), parts.next(), parts.next()) else {
+                    continue;
+                };
+                if let (Ok(pid), Ok(ppid)) = (p.parse::<u32>(), pp.parse::<u32>()) {
+                    if !st.starts_with('Z') {
+                        live.insert(pid);
+                        by_ppid.entry(ppid).or_default().push(pid);
+                    }
+                }
+            }
+            let mut pids = Vec::new();
+            let mut queue = std::collections::VecDeque::from([root]);
+            while let Some(cur) = queue.pop_front() {
+                if live.contains(&cur) && !pids.contains(&cur) {
+                    pids.push(cur);
+                    if let Some(children) = by_ppid.get(&cur) {
+                        queue.extend(children);
+                    }
+                }
+            }
+            pids.into_iter()
+                .filter_map(|pid| {
+                    let c = std::process::Command::new("ps")
+                        .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
+                        .output()
+                        .ok()?;
+                    c.status
+                        .success()
+                        .then(|| (pid, String::from_utf8_lossy(&c.stdout).trim().to_string()))
+                })
+                .collect()
+        };
+
+        let mut follower_pid = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            let tree = collect_tree(root_pid);
+            if let Some((pid, _)) = tree
+                .iter()
+                .find(|(_, cmdline)| cmdline.contains(".follow-until") && cmdline.to_lowercase().contains("python"))
+            {
+                follower_pid = Some(*pid);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let follower_pid = follower_pid.expect("app launch did not start follow_bootlog helper");
+
+        // Positive & negative FD probe on every live PID in the app's launch tree.
+        let tree = collect_tree(root_pid);
+        let lock_meta = std::fs::metadata(bundle.join(".storage.lock")).unwrap();
+        let mut holders: std::collections::BTreeMap<u32, Vec<i32>> = std::collections::BTreeMap::new();
+        let pid_arg = tree
+            .iter()
+            .map(|(p, _)| p.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let lsof_out = std::process::Command::new("lsof")
+            .args(["-nP", "-p", &pid_arg, "-F", "pfn"])
+            .output()
+            .unwrap();
+        let mut cur_pid = None;
+        let mut cur_fd = None;
+        for line in String::from_utf8_lossy(&lsof_out.stdout).lines() {
+            if let Some(rest) = line.strip_prefix('p') {
+                cur_pid = rest.parse::<u32>().ok();
+                cur_fd = None;
+            } else if let Some(rest) = line.strip_prefix('f') {
+                cur_fd = rest.parse::<i32>().ok();
+            } else if let Some(path) = line.strip_prefix('n') {
+                if let (Some(pid), Some(fd)) = (cur_pid, cur_fd) {
+                    if let Ok(m) = std::fs::metadata(path) {
+                        if (m.dev(), m.ino()) == (lock_meta.dev(), lock_meta.ino()) {
+                            holders.entry(pid).or_default().push(fd);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(holders.get(&engine_pid), Some(&vec![expected_fd]), "holders={holders:?} tree={tree:?}");
+        assert_eq!(holders.len(), 1, "helpers/wrappers inherited .storage.lock FD: holders={holders:?} tree={tree:?}");
+        assert!(crate::vm::StorageLock::acquire(&bundle).is_err(), "lock must be busy while engine runs");
+
+        // Freeze follow_bootlog, let engine exit, prove lock is FREE while helper + wrappers stay alive.
+        unsafe { libc::kill(follower_pid as libc::pid_t, libc::SIGSTOP) };
+        std::fs::write(ctrl.join("release"), b"").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < deadline {
+            let st = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &engine_pid.to_string()])
+                .output()
+                .unwrap();
+            let s = String::from_utf8_lossy(&st.stdout).trim().to_string();
+            if s.is_empty() || s.starts_with('Z') {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let live_after = collect_tree(root_pid);
+        let follower_alive = live_after.iter().any(|(p, _)| *p == follower_pid);
+        let lock_after_exit = crate::vm::StorageLock::acquire(&bundle);
+        unsafe { libc::kill(follower_pid as libc::pid_t, libc::SIGCONT) };
+        assert!(follower_alive, "paused follower exited prematurely: {live_after:?}");
+        assert!(
+            lock_after_exit.is_ok(),
+            ".storage.lock stayed held after engine exit while helpers alive: {:?}; tree={live_after:?}",
+            lock_after_exit.err()
+        );
+        drop(lock_after_exit);
+
+        let status = child.wait().unwrap();
+        assert!(status.success(), "app sheep wrapper failed with {status:?}");
+        let _ = std::fs::remove_dir_all(&root);
         crate::manifest_store::test_fork_control_complete();
     }
 
@@ -16170,7 +16588,13 @@ macro_rules! silicon_sheep_invoke_handler {
             revert_newclassic_snapshot,
             delete_newclassic_snapshot,
             clear_quarantine,
-            check_quarantine
+            check_quarantine,
+            export_mac_pointer,
+            open_mac_pointer,
+            inspect_sheepvm_bundle,
+            import_sheepvm_bundle,
+            check_file_quarantine,
+            take_pending_open_paths
             $(, $extra)*
         ]
     };
@@ -16197,6 +16621,14 @@ fn main() {
         };
         std::process::exit(code);
     }
+
+    let initial_open_paths = match parse_open_paths_from_args(&args) {
+        Ok(paths) => paths,
+        Err(detail) => {
+            eprintln!("{}", detail);
+            std::process::exit(2);
+        }
+    };
 
     let ui_acceptance = match parse_ui_acceptance_library(&args) {
         Err(detail) => {
@@ -16250,6 +16682,7 @@ fn main() {
 
     let builder = builder
         .manage(StageOperations::default())
+        .manage(PendingOpenQueue::new(initial_open_paths))
         .manage(AppState {
             running: Mutex::new(HashMap::new()),
             inspector: Arc::new(Mutex::new(HashMap::new())),
@@ -16677,6 +17110,7 @@ fn main() {
                 // Clicking the Dock icon is the first thing a Mac user tries after closing a
                 // window, and until now it did nothing.
                 tauri::RunEvent::Reopen { .. } => show_library_window(app),
+                tauri::RunEvent::Opened { urls } => handle_run_event_opened(app, urls),
                 // Closing the last window must not end the session. tao exits when the window
                 // count reaches zero, which on macOS is wrong twice over: the app vanishes from
                 // the Dock, and with it the menu bar that is the only remaining way back.
@@ -17107,6 +17541,53 @@ mod tests {
         assert_eq!(
             parse_snapshot_restore_refusal("[SNAPSHOT-RESTORE] status=ok path=/tmp/bundle ms=758"),
             None
+        );
+    }
+
+    #[test]
+    fn parse_open_paths_handles_flags_urls_and_refuses_missing_values() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_open_paths_from_args(&s(&["SheepStation"])).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_open_paths_from_args(&s(&[
+                "SheepStation",
+                "--open",
+                "/Users/test/My Mac.sheepstation",
+                "--open=/Users/test/Old.sheepvm",
+                "--open",
+                "file:///Users/test/Disk%201.dsk",
+            ]))
+            .unwrap(),
+            vec![
+                "/Users/test/My Mac.sheepstation",
+                "/Users/test/Old.sheepvm",
+                "/Users/test/Disk 1.dsk",
+            ]
+        );
+        assert!(parse_open_paths_from_args(&s(&["SheepStation", "--open"])).is_err());
+        assert!(parse_open_paths_from_args(&s(&["SheepStation", "--open="])).is_err());
+        assert!(parse_open_paths_from_args(&s(&["SheepStation", "--open", "--other"])).is_err());
+    }
+
+    #[test]
+    fn pending_open_queue_preserves_cold_start_and_drains_atomically() {
+        let queue = PendingOpenQueue::new(vec!["/a.sheepstation".into()]);
+        queue.enqueue(vec!["".into(), "/b.sheepvm".into()]);
+        assert_eq!(queue.drain(), vec!["/a.sheepstation", "/b.sheepvm"]);
+        assert!(queue.drain().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opened_urls_to_paths_decodes_file_urls_and_skips_non_file_schemes() {
+        let urls = vec![
+            tauri::Url::parse("file:///Users/test/My%20Mac.sheepstation").unwrap(),
+            tauri::Url::parse("file:///Users/test/Legacy.sheepvm/").unwrap(),
+            tauri::Url::parse("https://example.com/ignored").unwrap(),
+        ];
+        assert_eq!(
+            opened_urls_to_paths(&urls),
+            vec!["/Users/test/My Mac.sheepstation", "/Users/test/Legacy.sheepvm"]
         );
     }
 }

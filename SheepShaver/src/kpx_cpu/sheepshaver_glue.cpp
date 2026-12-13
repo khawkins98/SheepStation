@@ -59,6 +59,7 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "virt_clock.h"
 #include "event_sched.h"
 #include "exc_core.h"
+#include "ppc_encode.h"
 #include "exc_entry_plan.h"
 #include "wp4_ext_trial.h"
 #include "wp4_dec_frame.h"
@@ -84,6 +85,7 @@ extern "C" void ns_m18_s90_stack_dump_now(uint32 a6, uint32 a7, uint32 a1, uint3
 #include "guest_data_mmu_live_platform.h"
 #include "guest_data_mmu.hpp"
 #include "guest_isi_live.h"
+#include "guest_vec_route.h"	// foreign-realm physical vector entry (NS_EXC_GUEST_VECTORS)
 #include "opcode_test_authority.h"
 #include "guest_instruction_jit_live.h"
 #include "rom_identity_digest.hpp"
@@ -117,6 +119,10 @@ extern "C" void ns_ofci_ata_epoch_reset(void);
 #include "cpu/jit/aarch64/ppc-jit.h"
 #endif
 #include "cpu/ppc/ppc-cpu.hpp"
+#include "cpu/ppc/ns_exc_ring.h"        /* NS_EXC_RING core (default off) */
+#include "cpu/ppc/ns_exc_ring_hook.h"   /* NS_EXC_RING call-site hooks */
+#include "sc_sprg3_route.h"   /* NK sc entry via [SPRG3+0x30] (default on; NS_EXC_SC_VIA_SPRG3=0 escapes) */
+#include <new>
 #include "cpu/ppc/ppc-operations.hpp"
 #include "cpu/ppc/ppc-instructions.hpp"
 #include "cpu/jit/jit_sfx_queue_capsule_state.h"
@@ -816,6 +822,234 @@ static uint64_t exc_log_window(void)
 	return window;
 }
 
+/* Placed before the #2927 census/SAVEREC block on purpose: tools/test_saverec_return.py
+ * and tools/test_qemu_ladder922.py compile that block's text verbatim, and the ring
+ * must not land inside either extracted range. */
+/* NS_EXC_RING (default off): the production half of ns_exc_ring.h; contract, bound and
+ * coverage are in that header and ns_exc_ring_hook.h. Armed lazily at the first delivery
+ * because the NS_TEST_HEX harness never runs init_emul_ppc. Observation only: the word
+ * and walk below use paged_mmu_walk_instruction (pure; never fills a TLB or sets R/C) and
+ * a reader that refuses MMIO and unmapped host pages, so a diagnostic cannot poke a
+ * device or fault the host. walk=/word= report what the architectural instruction-side
+ * walk of SRR0 under the interrupted MSR gives NOW (at delivery); they do not establish
+ * which translation the emulator itself used for the faulting access. */
+extern "C" int ns_exc_ring_state = -1;
+extern "C" uint32_t ns_exc_ring_vector_hint = 0;
+static ns_exc_ring::Ring *s_exc_ring = nullptr;
+/* Defined with NS_EXC_SC_VIA_SPRG3 below: main RAM or the kernel-data window, else false. */
+static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *);
+
+/* t_ns= epoch. CLOCK_UPTIME_RAW is the clock [EXC-RATE] and the guest-clock reports use, so
+ * rows line up with them; it is captured at this TU's static initialisation (process start,
+ * before main) so t_ns means "since emulator start" whether or not the ring is armed later.
+ * The ARMED line prints this epoch together with CLOCK_REALTIME read at the same moment,
+ * which is what aligning rows to a wall-clock log (a click epoch) needs. */
+static uint64_t exc_ring_mono_ns(void)
+{
+#if defined(__APPLE__)
+	return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+#endif
+}
+static const uint64_t s_exc_ring_t0_ns = exc_ring_mono_ns();
+static const struct timespec s_exc_ring_t0_wall = [] {
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	return ts;
+}();
+
+static void exc_ring_report(void)
+{
+	if (s_exc_ring) s_exc_ring->dump(stderr);
+}
+
+static bool exc_ring_arm(void)
+{
+	ns_exc_ring::Config cfg;
+	char err[192];
+	if (!ns_exc_ring::parse(getenv("NS_EXC_RING"), getenv("NS_EXC_RING_PC"),
+	                        getenv("NS_EXC_RING_VEC"), &cfg, err, sizeof err) ||
+	    !ns_exc_ring::parse_freeze(getenv("NS_EXC_RING_FREEZE_AFTER_PC"),
+	                               getenv("NS_EXC_RING_FREEZE_AFTER_NS"), &cfg, err, sizeof err)) {
+		if (err[0]) fprintf(stderr, "[EXC-RING] REFUSED: %s; nothing will be recorded\n", err);
+		ns_exc_ring_state = 0;
+		return false;
+	}
+	/* Static storage, never destroyed: the exit dump may run from atexit after other
+	 * static destructors, or from the NS_TERM_DUMP drain thread while the CPU still runs. */
+	alignas(ns_exc_ring::Ring) static unsigned char storage[sizeof(ns_exc_ring::Ring)];
+	s_exc_ring = new (storage) ns_exc_ring::Ring;
+	s_exc_ring->configure(cfg);
+	char pc[40] = "all", vec[16 * 6 + 8] = "all";
+	if (cfg.pc_filter) snprintf(pc, sizeof pc, "%08x-%08x", cfg.pc_lo, cfg.pc_hi);
+	if (cfg.nvec) {
+		size_t o = 0;
+		for (unsigned i = 0; i < cfg.nvec; i++)
+			o += snprintf(vec + o, sizeof vec - o, "%s%04x", i ? "," : "", cfg.vectors[i]);
+	}
+	char freeze[96] = "off";
+	if (cfg.freeze_pc_set && cfg.freeze_ns_set)
+		snprintf(freeze, sizeof freeze, "pc:%08x+%u,ns:%llu", cfg.freeze_pc, cfg.freeze_after,
+		         (unsigned long long)cfg.freeze_ns);
+	else if (cfg.freeze_pc_set)
+		snprintf(freeze, sizeof freeze, "pc:%08x+%u", cfg.freeze_pc, cfg.freeze_after);
+	else if (cfg.freeze_ns_set)
+		snprintf(freeze, sizeof freeze, "ns:%llu", (unsigned long long)cfg.freeze_ns);
+	/* Fields before report=exit are unchanged; the M1 fields are appended. */
+	fprintf(stderr, "[EXC-RING] ARMED n=%u pc=%s vec=%s keeps=first-n+last-n "
+	        "observation-only report=exit freeze=%s t0_mono_ns=%llu t0_realtime=%lld.%09ld "
+	        "icount=%s\n", cfg.n, pc, vec, freeze, (unsigned long long)s_exc_ring_t0_ns,
+	        (long long)s_exc_ring_t0_wall.tv_sec, (long)s_exc_ring_t0_wall.tv_nsec,
+	        ns_icount_armed() ? "NS_ICOUNT_EXACT" : "off");
+	if (!MachineEnvFlag("NS_TERM_DUMP") && !ns_nvram::native_wire_enabled())
+		fprintf(stderr, "[EXC-RING] NOTE: NS_TERM_DUMP=1 is required to emit the exit report "
+		        "on SIGTERM (#2958)\n");
+	NSExitDumpRegisterNamed("exc_ring_report", exc_ring_report);
+	ns_exc_ring_state = 1;
+	return true;
+}
+
+/* The kinds come from the applier call sites (ppc-execute.cpp, ppc-cpu.cpp). */
+static uint32_t exc_ring_vector_for(const char *kind, uint32_t hint)
+{
+	if (kind) {
+		if (!strcmp(kind, "HOST_ISI")) return 0x400;
+		if (!strncmp(kind, "HOST_DSI", 8)) return 0x300;
+		if (!strcmp(kind, "HOST_PROGRAM")) return 0x700;
+		if (!strcmp(kind, "HOST_SC")) return 0xc00;
+		if (!strcmp(kind, "HOST_ALIGN")) return 0x600;   /* MSR[LE] model */
+	}
+	return hint;   /* 0 = unknown: an uncovered caller, visible as vec=0000 */
+}
+
+static const char *exc_ring_walk_name(const paged_mmu_instruction_walk_t &w)
+{
+	switch (w.status) {
+	case PAGED_MMU_INSTRUCTION_RESOLVED_REAL: return "real";
+	case PAGED_MMU_INSTRUCTION_RESOLVED_BAT: return "ibat";
+	case PAGED_MMU_INSTRUCTION_RESOLVED_PTE: return "pte";
+	case PAGED_MMU_INSTRUCTION_DIRECT_STORE: return "direct-store";
+	case PAGED_MMU_INSTRUCTION_NO_EXECUTE: return "no-execute";
+	case PAGED_MMU_INSTRUCTION_TRANSLATION_MISS: return "miss";
+	case PAGED_MMU_INSTRUCTION_PROTECTION: return w.guarded ? "protection+guarded" : "protection";
+	case PAGED_MMU_INSTRUCTION_GUARDED: return "guarded";
+	case PAGED_MMU_INSTRUCTION_BACKEND_FAILURE: return "pteg-unreadable";   /* the reader refused a PTEG word */
+	default: return "invalid";
+	}
+}
+
+/* Physical word for the walk (PTEGs) and the SRR0 word. Refuses MMIO by address (a device
+ * read can change device state) and any host page that is not mapped readable (the read
+ * must not be able to fault the host). One mach_vm_region per read: acceptable only
+ * because this runs when NS_EXC_RING is armed. */
+static bool exc_ring_read_phys_be32(void *, uint32_t pa, uint32_t *out)
+{
+	if (!out || (pa & 3u) || vm_is_mmio(pa) || vm_is_mmio(pa + 3u))
+		return false;
+	if (!ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(pa)), 4))
+		return false;
+	*out = vm_phys_read_memory_4(pa);
+	return true;
+}
+
+void ns_exc_ring_note_entry(const powerpc_registers &r, const ExcEntryPlan &plan,
+                            uint32_t vector, const char *kind, const char *site)
+{
+	const uint32_t hint = ns_exc_ring_vector_hint;
+	ns_exc_ring_vector_hint = 0;
+	if (ns_exc_ring_state < 0 && !exc_ring_arm())
+		return;
+	if (ns_exc_ring_state != 1)
+		return;
+	if (!vector) vector = exc_ring_vector_for(kind, hint);
+	const uint64_t now = exc_ring_mono_ns();
+	const uint64_t t_ns = now > s_exc_ring_t0_ns ? now - s_exc_ring_t0_ns : 0;
+	s_exc_ring->note_seen();
+	if (!s_exc_ring->pre_admit(plan.entry.srr0, t_ns))
+		return;   /* frozen: no walk, no record */
+	if (!s_exc_ring->admits(vector, plan.entry.srr0)) {
+		s_exc_ring->not_admitted(t_ns);
+		return;
+	}
+	ns_exc_ring::Event ev;
+	ev.vector = vector;
+	ev.t_ns = t_ns;
+	/* NS_ICOUNT_EXACT total at the hook, APPROXIMATE per row on every lane: the counter is
+	 * charged per handler call only on do_interpret, and at block end/exit on the cached
+	 * lane and the JIT, so a delivery raised inside a block reads that block's earlier
+	 * instructions (and itself) not yet charged. Measured on the opcode harness (three sc,
+	 * run-exc-ring.sh multi-icount): 2/11/19 on both engines where an instruction-exact
+	 * count before each sc is 5/15/21. It never decreases: use it as an ordering and
+	 * coarse-distance aid, not a per-row retirement count. */
+	if (ns_icount_armed()) {
+		ev.has_icount = true;
+		ev.icount = ns_icount_state()->total;
+	}
+	if (vector == 0xc00u) {
+		/* The applier runs before any register write, so these are the caller's values. */
+		ev.has_sc_args = true;
+		ev.r0 = r.gpr[0];
+		ev.r3 = r.gpr[3];
+		ev.r4 = r.gpr[4];
+		ev.r5 = r.gpr[5];
+		ev.r6 = r.gpr[6];
+		/* Which handler the real 0xC00 stub would enter ([SPRG3+0x30]) beside the one the
+		 * NK-supervisor route reads ([KDP+0x390], live KDP from the kernel identity or its configured fallback).
+		 * handler= above is what this delivery actually entered. Read-only, refused off
+		 * main RAM and the kernel-data window (sc_sprg3_route.h, NS_EXC_SC_VIA_SPRG3). */
+		ev.has_sc_route = true;
+		ev.sprg3 = r.sprg[3];
+		ev.kdp = ns_nk_live_kdp_base(r.sdr1);
+		ev.slot30_ok = ev.sprg3 <= 0xffffffffu - 0x30u &&
+		               ns_sc_route_read32(ev.sprg3 + 0x30u, &ev.slot30, nullptr);
+		ev.kdp390_ok = ns_sc_route_read32(ev.kdp + 0x390u, &ev.kdp390, nullptr);
+	}
+	ev.kind = kind;
+	ev.site = site;
+	ev.srr0 = plan.entry.srr0;
+	ev.srr1 = plan.entry.srr1;
+	ev.msr_before = r.msr;
+	ev.msr_after = plan.entry.msr;
+	ev.handler = plan.entry.pc;
+	if (plan.writes & ExcEntryPlan::WriteDarDsisr) {
+		ev.has_dar = true;
+		ev.dar = plan.dar;
+		ev.dsisr = plan.dsisr;
+	}
+	const uint32_t h = plan.entry.pc;
+	ev.target = h == EXC_PC_UNRESOLVED ? ns_exc_ring::TargetUnresolved
+	          : (h >= ROMBase && h - ROMBase < ROM_AREA_SIZE) ? ns_exc_ring::TargetRom
+	          : h < 0x3000u ? ns_exc_ring::TargetLow : ns_exc_ring::TargetRam;
+	paged_mmu_arch_state_t st;
+	memcpy(st.sr, r.sr, sizeof st.sr);
+	memcpy(st.bat, r.bat, sizeof st.bat);
+	st.sdr1 = r.sdr1;
+	st.msr = r.msr;   /* IR/PR for a literal SRR0 walk, without LE lane selection */
+	st.mapping_generation = 0;
+	paged_mmu_instruction_walk_t w;
+	memset(&w, 0, sizeof w);
+	w.pte_slot = 0xffu;
+	paged_mmu_walk_instruction(&st, ev.srr0 & ~3u, exc_ring_read_phys_be32, nullptr, &w);
+	ev.walk = exc_ring_walk_name(w);
+	if (w.pte_slot != 0xffu) {
+		ev.has_pte1 = true;
+		ev.pte1 = w.pte1;
+	}
+	if (w.status == PAGED_MMU_INSTRUCTION_RESOLVED_REAL ||
+	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_BAT ||
+	    w.status == PAGED_MMU_INSTRUCTION_RESOLVED_PTE) {
+		ev.pa = w.pa;
+		ev.word_state = exc_ring_read_phys_be32(nullptr, w.pa & ~3u, &ev.word)
+			? ns_exc_ring::WordRead : ns_exc_ring::WordUnreadable;
+	} else {
+		ev.word_state = ns_exc_ring::WordNoRoute;
+	}
+	s_exc_ring->record(ev);
+}
+
 /* #2927 WP1: [EXC-CENSUS] and [SAVEREC-DEPTH], both DEFAULT-OFF.
  * Technical: the QEMU 9.2.2 ladder (qemu-ladder922-plugin.c) counts every
  * exception per vector and the 68k emulator's save-record depth (popcount of the
@@ -1291,6 +1525,10 @@ extern "C" void SheepResetNewWorldBootLatches(void)
 		ns_rtbg_disarm("newworld-boot-latch-reset");
 	g_nk_ext_vector_live = 0;
 	g_nw_live_kdp = 0;
+	/* Restart re-runs the NanoKernel's cold init, which installs SDR1 (and so
+	 * the KDP identity) afresh; RAM size or geometry may differ, so the next
+	 * generation must establish its own identity rather than inherit this one. */
+	ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());
 	g_nw_ecb_republish_done = false;
 	g_nw_hwinfo_publish_done = false;
 	g_nw_dtbase_done = false;
@@ -2133,6 +2371,9 @@ public:
 		set_msr_architectural(0xf072);
 		dsisr_reg() = 0;
 		dar_reg() = 0;
+		/* SDR1 returns to 0: so must the NanoKernel identity, or a batch vector
+		 * would classify its SDR1 writes against a previous vector's kernel. */
+		ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());
 	}
 
 	// Wave-2 W2-1 opcode-test helper (NS_TEST_MSR): set the initial MSR for a
@@ -2604,6 +2845,7 @@ extern "C" void ns_fl_hle_scope_leave(uint32_t token);
 
 void sheepshaver_cpu::execute_emul_op(uint32 emul_op, bool preserve_entry_cr)
 {
+	ScopedHostFpRoundingGuard fp_round_guard(*this);
 	if (emul_op == OP_FIX_MEMTOP &&
 	    ns_nw_vm_provider_page_consume(gpr(24))) {
 		/* Exact ptch420 provider seam replacing `move.l d7,-(sp)`.  Apple's
@@ -5226,6 +5468,31 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		break;
 	}
 
+	/* Foreign supervisor realm (guest_vec_route.h): DEC enters physical 0x900 and EXT
+	 * physical 0x500, the foreign system's own stubs, with the architectural frame only.
+	 * Ahead of every NanoKernel step below: the SPRG3/KDP vector resolution, the KDP
+	 * register-save shim, the EXT-vector publication, the IPL mirror and the late
+	 * reconciliation all read or write kernel data that is not this context's. Source
+	 * order (DEC before EXT) and the latch/level contract are the ones below. */
+	if (guest_vector_foreign()) {
+		ExcEntryTable none = {};
+		const uint32 restart = pc();
+		if (dec_pending) {
+			guest_vector_enter(ns_guest_vec::kDec,
+			                   ExcEnter(restart, msr_reg(), EXC_DECREMENTER, &none), "dec");
+			VirtClockClearDECPending(&g_virt_clock);
+			exc_stat_delivered_dec++;
+		} else {
+			guest_vector_enter(ns_guest_vec::kExt,
+			                   ExcEnter(restart, msr_reg(), EXC_EXTERNAL, &none), "ext");
+			exc_stat_delivered_ext++;
+			// LEVEL-HELD PIC source stays set (the guest retires it); the host edge
+			// latch is consumed by this delivery, as on the kernel path.
+			exc_host_irq_consume(host_input, pic_pending);
+		}
+		return true;
+	}
+
 	// --- Source selection: DEC before EXT (M3b rev 2 m11/C1, justified
 	// locally as required): OEA ranks External ABOVE Decrementer, but our DEC
 	// latch is ONE-SHOT-clear-on-delivery while PIC pending is LEVEL-HELD —
@@ -5275,6 +5542,10 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		// state. The DEC KDP save shim does NOT transfer (same verdict as sc
 		// Q-S2) — deliberately absent here. Unconditional like the sc/program
 		// shims (no NS_EXC_BARE gate: two register writes, no guest memory).
+		// NS_EXC_RING: this branch publishes SRR0/SRR1/MSR itself rather than through
+		// apply_exception_entry, so it records here, before any write (observation only).
+		NS_EXC_RING_DIRECT(*static_cast<const powerpc_registers *>(regs_for_jit()),
+		                   ExcEntryPlan(te), 0x500u, "ext_static");
 		sprg_reg(1) = gpr(1);
 		sprg_reg(2) = lr();
 		// SRR1.EE=1 mandatory (the NK EXT body's punch-through guard PANICS on
@@ -5354,6 +5625,20 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 				        dec_vec_base, (unsigned)NK_VECTOR_DEC_SLOT_OFFSET);
 			spcflags().set(SPCFLAG_CPU_HANDLE_INTERRUPT);   // re-poll
 			return false;
+		}
+		/* Late-reconciliation seam (nk_kdp_identity.h): every DEC delivery checks,
+		 * in O(1) when no foreign SDR1 is active, whether SPRG0 has followed an
+		 * Init.s-order kernel install that was first classified foreign. Apply
+		 * before publication or IPL mirroring can write through the old EDP. */
+		{
+			NsNkKdpIdentity &nk_id = ns_nk_kdp_identity_state();
+			if (ns_nk_identity_reconcile(nk_id, sdr1_reg(), sprg_reg(0), (uint32_t)RAMBase,
+			                             (uint32_t)RAMSize) &&
+			    ns_nk_identity_receipt(stderr, nk_id, NS_NK_SDR1_RELOCATED_LATE, pc(),
+			                           sdr1_reg(), sdr1_reg(), sprg_reg(0), (uint32_t)RAMSize,
+			                           ns_nk_live_kdp_base(sdr1_reg())))
+				fflush(stderr);
+			ns_nk_identity_apply_late_relocation();   /* this seam or an ISI/DSI seam */
 		}
 		dec_tbl.interrupt_entry = live_dec;
 		dec_tbl_p = &dec_tbl;
@@ -5786,6 +6071,7 @@ bool sheepshaver_cpu::deliver_pending_dec_exception()
 		? ExcEntryPlan::with_sprg_save(t, gpr(1), lr()) : ExcEntryPlan(t);
 	if (wp4_dec_frame::active.load())
 		wp4_dec_frame::core().permit(dec_plan, wp4_dec_frame::identity(static_cast<const powerpc_registers *>(regs_for_jit())), dec_published);
+	NS_EXC_RING_HINT(0x900u);   /* this applier call passes no srr_kind */
 	apply_exception_entry(dec_plan);
 	if (wp4_dec_frame::active.load()) wp4_dec_frame::applied(static_cast<const powerpc_registers *>(regs_for_jit()));
 	exc_stat_delivered_dec++;
@@ -7668,6 +7954,18 @@ bool sheepshaver_cpu::deliver_ext_injection_nk()
 		return false;	// deferred: leave the level-held / latched source set
 	}
 
+	/* Foreign supervisor realm (guest_vec_route.h): physical 0x500, the foreign system's
+	 * own stub, before the NanoKernel table resolution and the HWInfo/VIA publication,
+	 * the KDP+0xEF4 guard and the IRP capture below, which write or read kernel data. */
+	if (guest_vector_foreign()) {
+		ExcEntryTable none = {};
+		guest_vector_enter(ns_guest_vec::kExt,
+		                   ExcEnter(pc(), msr_reg(), EXC_EXTERNAL, &none), "ext_nk");
+		exc_stat_delivered_ext++;
+		exc_host_irq_consume(host_input, pic_pending);
+		return true;
+	}
+
 	// The physical 0x500 exception stub indexes the CURRENT table selected by
 	// SPRG3. System/68k points at live KDP+0x360; native Alternate at +0x420.
 	const uint32 vec_base = sprg_reg(3);
@@ -7889,6 +8187,7 @@ bool sheepshaver_cpu::deliver_ext_injection_nk()
 	ns_ext_origin_cr = (uint32)cr().get();
 	ns_ext_gen_active = 1;
 
+	NS_EXC_RING_HINT(0x500u);   /* this applier call passes no srr_kind */
 	if (physical) {
 		ExcTransition vector = te;
 		vector.pc = 0x500u;
@@ -14808,6 +15107,13 @@ static void ns_wp3_trap_latch_after_slow(uint32 sdr1, uint32 resolved_entry)
 	s.slow_calls++;
 	if (s.blocked)
 		return;
+	/* The trap arm's completion bits describe Mac OS publications (ECB, IRP,
+	 * ConfigInfo, MMCB...) keyed to the KERNEL's translation context.  While a
+	 * foreign SDR1 is current (nk_kdp_identity.h) those bits say nothing about
+	 * the active HTAB, so never seal under it; the slow path keeps running and
+	 * the next kernel-context trap seals as before. */
+	if (!ns_nk_identity_kernel_context(sdr1))
+		return;
 	static bool s_interlock_checked = false;
 	if (__builtin_expect(!s_interlock_checked, false)) {
 		s_interlock_checked = true;
@@ -15005,6 +15311,248 @@ extern "C" ExcTransition SheepExcProgramVectorNk(uint32_t restart_pc, uint32_t c
 	uint32_t vec = 0;
 	return ExcInjectProgram(restart_pc, cur_msr, kdp_base,
 	                        nk_kdp_read32, NULL, &vec);
+}
+
+/* NK-supervisor sc entry through [SPRG3+0x30] (DEFAULT ON; NS_EXC_SC_VIA_SPRG3=0 escapes
+ * to [KDP+0x390]). Contract, bounds and what it does not establish: sc_sprg3_route.h.
+ * Reader: guest main RAM (where the live KDP and its vector tables sit on NewWorld) or the
+ * kernel-data window (the forge KDP), the same two regions ns_vec_gate_diag_read32 admits,
+ * and only when the host page is mapped readable and not a device; anything else is
+ * refused so a bad SPRG3 can neither fault the host nor read a device. The value is the
+ * raw physical (NATMEM) word, NOT ReadMacInt32's view: the KDP route this replaces read
+ * through ReadMacInt32 and so saw its EDP / inforec-alias / IRP redirects; the stub's
+ * untranslated lwz does not (sc_sprg3_route.h, BEHAVIOUR CHANGES). */
+
+/* Host pages already probed readable by ns_sc_route_read32, so a default boot pays one
+ * mach_vm_region per new page rather than one per sc (host_mapping_probe.h asks hot-path
+ * callers to cache). Two entries: the SPRG3 table page and the KDP page. Sound because
+ * both regions are mapped at emulator start and never unmapped for the process lifetime
+ * (a snapshot restore rewrites their contents, not their mappings). CPU thread only. */
+static uintptr_t s_sc_route_ok_page[2] = { ~(uintptr_t)0, ~(uintptr_t)0 };
+static unsigned s_sc_route_ok_next = 0;
+static bool sc_route_host_readable(uintptr_t host)
+{
+	const uintptr_t page = host & ~(uintptr_t)0xfff;   /* a 4-byte aligned read never crosses 4 KiB */
+	if (page == s_sc_route_ok_page[0] || page == s_sc_route_ok_page[1])
+		return true;
+	if (!ns_host_span_readable(host, 4))
+		return false;
+	s_sc_route_ok_page[s_sc_route_ok_next] = page;
+	s_sc_route_ok_next ^= 1u;
+	return true;
+}
+
+static bool ns_sc_route_read32(uint32_t a, uint32_t *out, void *)
+{
+	/* Alignment, then bounds written without overflow (a - base, never a + 4). */
+	if (a & 3u)
+		return false;
+	const uint32_t kd = 0x68ffe000u, kd_size = 0x2000u;   /* KERNEL_DATA_BASE/AREA_SIZE */
+	const bool in_ram = RAMSize >= 4u && a >= RAMBase && a - RAMBase <= RAMSize - 4u;
+	const bool in_kd = a >= kd && a - kd <= kd_size - 4u;
+	if (!in_ram && !in_kd)
+		return false;
+	/* PHYSICAL, as the stub's lwz runs with translation off: the NATMEM view at that
+	 * address, never the paged-MMU consult ReadMacInt32 may apply. The host page is probed
+	 * because the kernel-data window is not mapped on every arm (the NS_TEST_HEX harness
+	 * maps only test RAM; measured: an unprobed read of KDP+0x390 at the forge base was
+	 * SIGSEGV). The probe result is cached per host page (sc_route_host_readable). */
+	if (vm_is_mmio(a) || vm_is_mmio(a + 3u) ||
+	    !sc_route_host_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a))))
+		return false;
+	*out = vm_phys_read_memory_4(a);
+	return true;
+}
+
+/* The ROM image (the stub template), host-probed; never device space. */
+static bool ns_sc_rom_read32(uint32_t a, uint32_t *out, void *)
+{
+	if ((a & 3u) || a < ROMBase || a - ROMBase > ROM_AREA_SIZE - 4u)
+		return false;
+	if (vm_is_mmio(a) || !ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(a)), 4))
+		return false;
+	*out = vm_phys_read_memory_4(a);
+	return true;
+}
+
+static int s_sc_sprg3_gate = -1;   /* -1 unread, 0 escaped (KDP+0x390), 1 on (default) */
+static uint64_t s_sc_sprg3_routed = 0, s_sc_sprg3_routed_differs = 0;
+static uint64_t s_sc_sprg3_fallback[ns_sc_sprg3::kOutcomes] = {};   /* by Outcome */
+/* -1 unchecked; else ns_sc_sprg3::StubCheck. Checked once, at the first NK-supervisor sc. */
+static int s_sc_sprg3_stub = -1;
+static const char *s_sc_sprg3_lr_source = "unchecked";   /* receipt token, set with it */
+
+static void sc_sprg3_report(void)
+{
+	fprintf(stderr, "[EXC-SC-SPRG3] summary routed=%llu routed_differs=%llu "
+	        "fallback_unsupported_msr=%llu fallback_no_table=%llu fallback_no_handler=%llu "
+	        "fallback_stub_mismatch=%llu lr_source=%s\n",
+	        (unsigned long long)s_sc_sprg3_routed,
+	        (unsigned long long)s_sc_sprg3_routed_differs,
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::UnsupportedMsr],
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoTable],
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::NoHandler],
+	        (unsigned long long)s_sc_sprg3_fallback[(int)ns_sc_sprg3::Outcome::StubMismatch],
+	        s_sc_sprg3_lr_source);
+}
+
+static bool sc_sprg3_gate(void)
+{
+	if (__builtin_expect(s_sc_sprg3_gate >= 0, 1))
+		return s_sc_sprg3_gate != 0;
+	/* Read at the first NK-supervisor sc, so only boots that take one print anything.
+	 * Exactly "0" escapes and "1"/unset is the default; any other spelling is REFUSED
+	 * loudly and keeps the default, so a typo cannot silently select either route. */
+	const char *v = getenv("NS_EXC_SC_VIA_SPRG3");
+	const bool escaped = v && !strcmp(v, "0");
+	if (v && *v && !escaped && strcmp(v, "1") != 0)
+		fprintf(stderr, "[EXC-SC-SPRG3] REFUSED: NS_EXC_SC_VIA_SPRG3=%s is not 0 or 1; "
+		        "keeping the default [SPRG3+0x30] route\n", v);
+	s_sc_sprg3_gate = escaped ? 0 : 1;
+	if (escaped) {
+		fprintf(stderr, "[EXC-SC-SPRG3] ESCAPED: NS_EXC_SC_VIA_SPRG3=0, NK-supervisor sc "
+		        "enters [KDP+0x390] with the caller's r1/LR (the pre-default route)\n");
+		return false;
+	}
+	/* Check the stub's LR against the ROM template the NK installs from (see
+	 * sc_sprg3_route.h). Mismatch refuses the route for every call (counted below). */
+	unsigned bad_word = 0;
+	uint32_t bad_value = 0;
+	const ns_sc_sprg3::StubCheck sc = ns_sc_sprg3::verify_stub(
+		ROMBase + ns_sc_sprg3::kStubTemplateRomOffset, ns_sc_rom_read32, NULL,
+		&bad_word, &bad_value);
+	if (sc == ns_sc_sprg3::StubCheck::Mismatch)
+		fprintf(stderr, "[EXC-SC-SPRG3] stub template mismatch at word %u (vector offset "
+		        "%03x): read %08x; every NK sc falls back to KDP+0x390 (stub-mismatch)\n",
+		        bad_word, 0xc00u + 4u * bad_word, bad_value);
+	s_sc_sprg3_stub = (int)sc;
+	/* lr_source: rom-template is the only stock-boot pass. An unreadable template is
+	 * expected only on the opcode harness (no ROM mapped) and says derived-harness there;
+	 * anywhere else it is DERIVED-UNVERIFIED in capitals, so a stock-boot check can treat
+	 * it as a failure. The route still runs (fail-open) with the derived LR. */
+	const bool harness = ns_vec_gate::opcode_harness();
+	const char *lr_source = sc == ns_sc_sprg3::StubCheck::Verified ? "rom-template"
+	                      : sc == ns_sc_sprg3::StubCheck::Mismatch ? "REFUSED-MISMATCH"
+	                      : harness ? "derived-harness" : "DERIVED-UNVERIFIED";
+	s_sc_sprg3_lr_source = lr_source;
+	fprintf(stderr, "[EXC-SC-SPRG3] route=sprg3+0x%x r1=handler lr=%08x lr_source=%s "
+	        "template=%08x (default; NS_EXC_SC_VIA_SPRG3=0 restores KDP+0x390); "
+	        "fallback=KDP+0x390 on unsupported-msr|no-table|no-handler|stub-mismatch; "
+	        "summary at exit\n",
+	        (unsigned)ns_sc_sprg3::kSlotOffset, (unsigned)ns_sc_sprg3::kStubReturn, lr_source,
+	        (unsigned)(ROMBase + ns_sc_sprg3::kStubTemplateRomOffset));
+	NSExitDumpRegisterNamed("sc_sprg3_report", sc_sprg3_report);
+	return true;
+}
+
+extern "C" ExcTransition SheepExcSyscallRouteSprg3(uint32_t restart_pc, uint32_t cur_msr,
+                                                   uint32_t sprg3, uint32_t r0,
+                                                   ExcTransition kdp_route, bool *via_sprg3)
+{
+	*via_sprg3 = false;
+	if (!sc_sprg3_gate())
+		return kdp_route;
+	ns_sc_sprg3::Result res = ns_sc_sprg3::resolve(cur_msr, sprg3, ns_sc_route_read32, NULL);
+	if (res.outcome == ns_sc_sprg3::Outcome::Resolved &&
+	    s_sc_sprg3_stub == (int)ns_sc_sprg3::StubCheck::Mismatch)
+		res.outcome = ns_sc_sprg3::Outcome::StubMismatch;
+	const ns_sc_sprg3::Outcome o = res.outcome;
+	const uint32_t handler = res.handler;
+	const char *kdp_txt = kdp_route.pc == EXC_PC_UNRESOLVED ? "unresolved" : "resolved";
+	if (o != ns_sc_sprg3::Outcome::Resolved) {
+		/* Falling back to the System table's slot silently is the shape of the original
+		 * bug, so every fallback is counted, and the first 16 of each reason print with
+		 * the table, the slot as read, and the KDP target used instead. */
+		const uint64_t n = ++s_sc_sprg3_fallback[(int)o];
+		if (n <= 16) {
+			char slot[24];
+			if (res.read_ok) snprintf(slot, sizeof slot, "%08x", res.slot);
+			else strcpy(slot, o == ns_sc_sprg3::Outcome::NoHandler ? "refused" : "-");
+			fprintf(stderr, "[EXC-SC-SPRG3] FALLBACK #%llu reason=%s sc_pc=%08x r0=%08x "
+			        "msr=%08x sprg3=%08x slot=%s kdp_route=%s kdp_handler=%08x%s\n",
+			        (unsigned long long)n, ns_sc_sprg3::outcome_name(o), restart_pc, r0,
+			        cur_msr, sprg3, slot, kdp_txt, kdp_route.pc,
+			        n == 16 ? " (later ones of this reason counted only)" : "");
+		}
+		return kdp_route;
+	}
+	ExcEntryTable tbl = {};
+	tbl.syscall_entry = handler;
+	const ExcTransition t = ExcEnter(restart_pc, cur_msr, EXC_SC, &tbl);
+	const bool differs = kdp_route.pc != handler;
+	++s_sc_sprg3_routed;
+	if (differs) ++s_sc_sprg3_routed_differs;
+	/* Default-on verbosity: an agreeing route is only counted (a normal boot takes
+	 * thousands); the first 16 routes whose target differs from [KDP+0x390] -- the case
+	 * this route exists for -- print one line each. */
+	if (differs && s_sc_sprg3_routed_differs <= 16)
+		fprintf(stderr, "[EXC-SC-SPRG3] ROUTED-DIFFERS #%llu sc_pc=%08x r0=%08x sprg3=%08x "
+		        "handler=%08x kdp_route=%s kdp_handler=%08x\n",
+		        (unsigned long long)s_sc_sprg3_routed_differs, restart_pc,
+		        r0, sprg3, handler, kdp_txt, kdp_route.pc);
+	*via_sprg3 = true;
+	return t;
+}
+
+/* ---- Foreign-realm physical vector entry (guest_vec_route.h; NS_EXC_GUEST_VECTORS) ----
+ * The DEC, EXT, program, FP-unavailable and AltiVec-unavailable sites call
+ * SheepExcGuestVectorRoute only after ns_guest_vec::foreign_route() said Foreign; ISI and
+ * DSI do the same check inside guest_isi_live / guest_dsi_live with RAM-word receipts.
+ *
+ * Reader: guest main RAM only (on NewWorld RAMBase is 0, so the vector page, the 0x180
+ * dispatcher and a foreign table all sit there), aligned, never a device, host page probed;
+ * PHYSICAL (NATMEM) words, the view the vpc15 RAM dump measured. The opcode harness has no
+ * RAM at physical 0; its NS_TEST_GUEST_VECTORS fixture maps a low page and admits it here
+ * through s_guest_vec_test_low_size, which nothing else sets. */
+static uint32 s_guest_vec_test_low_size = 0;
+static bool ns_guest_vec_phys_read32(uint32_t pa, uint32_t *out, void *)
+{
+	if (pa & 3u)
+		return false;
+	const bool in_ram = RAMSize >= 4u && pa >= RAMBase && pa - RAMBase <= RAMSize - 4u;
+	const bool in_fixture = s_guest_vec_test_low_size >= 4u &&
+	                        pa <= s_guest_vec_test_low_size - 4u;
+	if (!in_ram && !in_fixture)
+		return false;
+	if (vm_is_mmio(pa) || vm_is_mmio(pa + 3u) ||
+	    !ns_host_span_readable((uintptr_t)(VMBaseDiff + vm_wrap_address(pa)), 4))
+		return false;
+	*out = vm_phys_read_memory_4(pa);
+	return true;
+}
+
+static void ns_guest_vec_summary_dump(void) { ns_guest_vec::summary(stderr); }
+static void ns_guest_vec_register_summary(void)
+{
+	NSExitDumpRegisterNamed("guest_vec_summary", ns_guest_vec_summary_dump);
+}
+/* The header prints its ARMED line at the first realm check of any lane; the summary then
+ * rides the exit-dump registry (it also runs on the fatal paths) instead of atexit. */
+__attribute__((constructor)) static void ns_guest_vec_install_registrar(void)
+{
+	ns_guest_vec::state().register_summary = ns_guest_vec_register_summary;
+}
+
+/* arch is the architectural transition the caller computed with ExcEnter for this class
+ * (SRR0, SRR1 with any cause bits, handler MSR); its pc is ignored. Returns it re-pointed
+ * at the physical vector after the stub check. A refusal is a fail-stop with a receipt:
+ * a foreign context is never handed to a NanoKernel route. */
+extern "C" ExcTransition SheepExcGuestVectorRoute(uint32_t vec, ExcTransition arch,
+                                                  uint32_t pc, uint32_t msr, uint32_t sprg0,
+                                                  uint32_t sprg3, const char *lane)
+{
+	NS_ASSERT_CPU_THREAD();
+	const ns_guest_vec::Check c =
+		ns_guest_vec::check(vec, msr, sprg3, ns_guest_vec_phys_read32, NULL);
+	if (c.refusal != ns_guest_vec::Refusal::None) {
+		ns_guest_vec::note_refused(vec, pc, msr, sprg0, sprg3, c, lane);
+		NSExitDumpRunFatalRegistered("guest-vector-refused");   /* incl. the summary */
+		fflush(stderr);
+		abort();
+	}
+	ns_guest_vec::note_routed(vec, pc, arch.srr0, msr, sprg0, sprg3, c);
+	arch.pc = c.vector_pa;
+	return arch;
 }
 
 // M3a Task 4 telemetry export (heartbeat + crash-path dump).
@@ -16677,6 +17225,78 @@ static const uint32 NS_TEST_DATA_MMU_KDP = 0x00efe000u;
 static const uint32 NS_TEST_DATA_MMU_TABLE = NS_TEST_DATA_MMU_KDP + 0x360u;
 static const uint32 NS_TEST_DATA_MMU_HANDLER = 0x00f132c0u;
 static const uint32 NS_TEST_DATA_MMU_STORE = 0xa1b2c3d4u;
+/* NS_TEST_MMU_FOREIGN_SDR1=1 (both MMU fixtures): the declared NanoKernel
+ * installed SDR1=0x00f00000 (KDP 0x00efe000 == SPRG0), but the CURRENT SDR1 is
+ * a foreign context's HTAB at 0x00e00000 holding the tested PTEs -- the shape
+ * Virtual PC 6.1 creates (nk_kdp_identity.h).  The fault must still be
+ * delivered to the kernel's authenticated handler and its rfi must retry
+ * through the FOREIGN HTAB. */
+static const uint32 NS_TEST_MMU_FOREIGN_SDR1_VALUE = 0x00e00000u;
+static bool ns_test_mmu_foreign_sdr1_requested(void)
+{
+	const char *v = getenv("NS_TEST_MMU_FOREIGN_SDR1");
+	return v && strcmp(v, "1") == 0;
+}
+static bool ns_test_mmu_foreign_sdr1_value_ok(void)
+{
+	const char *v = getenv("NS_TEST_MMU_FOREIGN_SDR1");
+	return !v || !*v || strcmp(v, "0") == 0 || strcmp(v, "1") == 0;
+}
+/* Declare the kernel identity the foreign context runs beside.  Called after
+ * configure_*_for_test (whose supervisor reset clears the identity). */
+static void ns_test_mmu_seed_foreign_identity(uint32 kernel_sdr1, uint32 kdp,
+                                              uint32 current_sdr1, const char *who)
+{
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	ns_nk_identity_seed(id, kdp, current_sdr1, kdp, NS_NK_ID_SRC_FIXTURE);
+	id.kernel_sdr1 = kernel_sdr1;
+	ns_nk_publish_kernel(id);
+	fprintf(stderr, "[NK-KDP] FIXTURE %s foreign-sdr1 current_sdr1=%08x kernel_sdr1=%08x "
+	        "identity_kdp=%08x sprg0=%08x kernel_context=%u mode=%s\n", who, current_sdr1,
+	        kernel_sdr1, kdp, kdp, ns_nk_identity_kernel_context(current_sdr1) ? 1u : 0u,
+	        ns_nk_kdp_mode(id) == NS_NK_KDP_MODE_FROM_SDR1 ? "from-sdr1" : "identity");
+}
+
+/* NS_TEST_MMU_FOREIGN_VECTORS=1 (with NS_TEST_MMU_FOREIGN_SDR1=1 and the *-rfi scenario
+ * of either MMU fixture; jit-test/run-guest-vectors.sh): the foreign context ALSO owns
+ * SPRG0/SPRG3, as Virtual PC 6.1 does (vpc14 B4: SPRG0=00bdc000, SPRG3=00bdcd50). The
+ * fault must then enter physical `vec` (the measured full stub, planted here from
+ * mnemonics), which dispatches through [SPRG3+slot] to a foreign handler at 0x00d01000
+ * that repairs the faulting PTE, records r1/LR at entry (r16/r17), SRR0/SRR1 (r18/r19)
+ * and a count (r15), restores LR/r1 from SPRG2/SPRG1 and rfi's: the retry must complete
+ * through the foreign HTAB. No NanoKernel table, handler prefix or EWA is consulted. */
+static void ns_test_data_mmu_store_be32(uint8 *p, uint32 value);   /* below */
+static bool ns_test_mmu_foreign_vectors_requested(void)
+{
+	const char *v = getenv("NS_TEST_MMU_FOREIGN_VECTORS");
+	return v && strcmp(v, "1") == 0;
+}
+static void ns_test_mmu_plant_foreign_vectors(uint8 *low, sheepshaver_cpu *cpu, uint32 vec,
+                                              uint32 pte1_pa, const char *who)
+{
+	using namespace ns_guest_vec;
+	const uint32 table = 0x00d00000u, handler = 0x00d01000u, sprg0 = 0x00d02000u;
+	for (unsigned i = 0; i < kFullWords; ++i)
+		ns_test_data_mmu_store_be32(low + vec + 4u * i, i == 1 ? ppc_encode::b(0x20)
+		                                                       : full_word(vec, i));
+	ns_test_data_mmu_store_be32(low + table + slot_offset(vec), handler);
+	const uint32 words[] = {
+		ppc_encode::lis(12, pte1_pa >> 16), ppc_encode::ori(12, 12, pte1_pa & 0xffffu),
+		ppc_encode::lwz(13, 0, 12), ppc_encode::ori(13, 13, 2), ppc_encode::stw(13, 0, 12),
+		ppc_encode::addi(15, 15, 1), ppc_encode::mr(16, 1), ppc_encode::mflr(17),
+		ppc_encode::mfspr(18, ppc_encode::SPR_SRR0), ppc_encode::mfspr(19, ppc_encode::SPR_SRR1),
+		ppc_encode::mfsprg(14, 2), ppc_encode::mtlr(14), ppc_encode::mfsprg(1, 1),
+		ppc_encode::rfi()
+	};
+	for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i)
+		ns_test_data_mmu_store_be32(low + handler + 4u * i, words[i]);
+	cpu->sprg_reg(0) = sprg0;
+	cpu->sprg_reg(3) = table;
+	ns_s1_low_armed = 1u;   /* the vector page runs uncached, physically (see the fixture above) */
+	fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE %s foreign-vectors vec=%04x sprg0=%08x sprg3=%08x "
+	        "handler=%08x pte1=%08x realm=%s\n", who, vec, sprg0, table, handler, pte1_pa,
+	        classify(cpu->sdr1_reg(), sprg0) == Realm::Foreign ? "foreign" : "kernel");
+}
 
 struct NsTestDataMmuFixture {
 	NsTestDataMmuFixture()
@@ -16707,7 +17327,8 @@ public:
 	explicit NsOpcodeTestV0227DataMmuScope(
 		const NsTestDataMmuFixture &fixture)
 		: armed_(fixture.validated &&
-		         !s_opcode_test_v0227_data_mmu_scope)
+		         !s_opcode_test_v0227_data_mmu_scope),
+		  instr_armed_(false)
 	{
 		if (armed_) {
 			s_opcode_test_v0227_data_mmu_scope = true;
@@ -16715,9 +17336,15 @@ public:
 			/* Publication activates canonical instruction fetch as well. This
 			 * one fully initialized fixture has registered its synthetic ROM
 			 * and current IR=0 CPU/PML state before either lexical lease opens. */
-			if (s_opcode_test_native_vector_scope &&
-			    strcmp(fixture.vector_case, "store-authority") == 0)
+			if (((s_opcode_test_native_vector_scope &&
+			      fixture.vector_case &&
+			      strcmp(fixture.vector_case, "store-authority") == 0) ||
+			     (fixture.vector_case &&
+			      strcmp(fixture.vector_case, "xlate-stwcx") == 0)) &&
+			    !s_opcode_test_v0227_instruction_mmu_scope) {
 				s_opcode_test_v0227_instruction_mmu_scope = true;
+				instr_armed_ = true;
+			}
 		}
 	}
 
@@ -16725,7 +17352,7 @@ public:
 	{
 		if (armed_) {
 			s_opcode_test_v0227_data_mmu_scope = false;
-			if (s_opcode_test_native_vector_scope)
+			if (instr_armed_)
 				s_opcode_test_v0227_instruction_mmu_scope = false;
 			s_opcode_test_native_vector_scope = false;
 		}
@@ -16735,6 +17362,7 @@ public:
 
 private:
 	bool armed_;
+	bool instr_armed_;
 };
 
 /* Quoted-hex receipt helper for the native-vector fixture sidecar. The name
@@ -16842,6 +17470,13 @@ static bool ns_test_data_mmu_parse_request(NsTestDataMmuFixture *fixture,
 		return false;
 	}
 
+	if (!ns_test_mmu_foreign_sdr1_value_ok() ||
+	    (ns_test_mmu_foreign_sdr1_requested() &&
+	     fixture->scenario != NS_TEST_DATA_MMU_STW_PROTECTION_RFI)) {
+		fprintf(stderr, "[DATA-MMU-TEST] REJECT scenario=%s NS_TEST_MMU_FOREIGN_SDR1 "
+		        "(only =1 with stw-protection-rfi)\n", fixture->name);
+		return false;
+	}
 	const bool fault_scenario =
 		fixture->scenario == NS_TEST_DATA_MMU_LWZ_MISS_DSI ||
 		fixture->scenario == NS_TEST_DATA_MMU_STW_PROTECTION_DSI;
@@ -16886,7 +17521,8 @@ static bool ns_test_data_mmu_parse_request(NsTestDataMmuFixture *fixture,
 	static const char *const forbidden[] = {
 		"NS_TEST_INIT", "NS_TEST_MSR", "NS_TEST_DSISR", "NS_TEST_DAR",
 		"NS_TEST_DEC_PENDING", "NS_TEST_EXT_PENDING", "NS_TEST_HOST_IRQ",
-		"NS_TEST_EXC_STUB", "NS_TEST_JIT_CHAIN_INVALIDATION", "NS_SEED_MEM"
+		"NS_TEST_EXC_STUB", "NS_TEST_JIT_CHAIN_INVALIDATION", "NS_SEED_MEM",
+		"NS_TEST_ALIGN_STUB"
 	};
 	for (unsigned i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); ++i) {
 		if (ns_test_data_mmu_env_present(forbidden[i])) {
@@ -16999,9 +17635,12 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 	}
 	fixture->geometry_registered = true;
 
+	const bool foreign_sdr1 = ns_test_mmu_foreign_sdr1_requested();
+	const uint32 fixture_sdr1 = foreign_sdr1 ? NS_TEST_MMU_FOREIGN_SDR1_VALUE
+	                                         : NS_TEST_DATA_MMU_SDR1;
 	const uint32 page_index = (NS_TEST_DATA_MMU_EA >> 12) & 0xffffu;
 	fixture->pte0_pa = ns_test_data_mmu_pteg(
-		NS_TEST_DATA_MMU_VSID, page_index, NS_TEST_DATA_MMU_SDR1);
+		NS_TEST_DATA_MMU_VSID, page_index, fixture_sdr1);
 	fixture->pte1_pa = fixture->pte0_pa + 4u;
 	const uint32 pte0 = 0x80000000u | (NS_TEST_DATA_MMU_VSID << 7) |
 	                    ((page_index >> 10) & 0x3fu);
@@ -17040,7 +17679,9 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 	 *   mfspr r1,SPRG1; rfi.                (retry exact SRR0)
 	 * Keeping the decode beside the words prevents an uncertain literal from
 	 * turning a host-written PTE into a counterfeit retry test. */
-	static const uint32 rfi_handler[] = {
+	/* Words 4/5 name pte1_pa (0x00f01104 for the stock HTAB); the foreign-SDR1
+	 * arm repairs the PTE in the foreign HTAB it actually faulted through. */
+	uint32 rfi_handler[] = {
 		0x7c3042a6u, /* mfspr r1,SPRG0 */
 		0xbc410008u, /* stmw  r2,8(r1) */
 		0x7d7142a6u, /* mfspr r11,SPRG1 */
@@ -17056,6 +17697,8 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 		0x7c3142a6u, /* mfspr r1,SPRG1 */
 		0x4c000064u  /* rfi */
 	};
+	rfi_handler[4] = ppc_encode::lis(12, fixture->pte1_pa >> 16);
+	rfi_handler[5] = ppc_encode::ori(12, 12, fixture->pte1_pa & 0xffffu);
 	const uint32 *handler =
 		fixture->scenario == NS_TEST_DATA_MMU_STW_PROTECTION_RFI
 			? rfi_handler : stop_handler;
@@ -17077,9 +17720,15 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 	    fixture->scenario == NS_TEST_DATA_MMU_STW_PROTECTION_RFI)
 		sr |= 0x40000000u; /* supervisor key 1 + PP0 => protection */
 	cpu->configure_data_mmu_for_test(
-		0x00000010u, NS_TEST_DATA_MMU_SDR1,
+		0x00000010u, fixture_sdr1,
 		NS_TEST_DATA_MMU_EA >> 28, sr,
 		NS_TEST_DATA_MMU_KDP, NS_TEST_DATA_MMU_TABLE);
+	if (foreign_sdr1)
+		ns_test_mmu_seed_foreign_identity(NS_TEST_DATA_MMU_SDR1, NS_TEST_DATA_MMU_KDP,
+		                                  fixture_sdr1, "data");
+	if (foreign_sdr1 && ns_test_mmu_foreign_vectors_requested())
+		ns_test_mmu_plant_foreign_vectors(fixture->low_ram, cpu, ns_guest_vec::kDsi,
+		                                  fixture->pte1_pa, "data");
 	cpu->set_register(powerpc_registers::GPR(3),
 	                  any_register(NS_TEST_DATA_MMU_EA));
 	cpu->set_register(powerpc_registers::GPR(4),
@@ -17087,7 +17736,7 @@ static bool ns_test_data_mmu_setup(NsTestDataMmuFixture *fixture,
 
 	pml_live_reset();
 	pml_live_notify_sr(NS_TEST_DATA_MMU_EA >> 28, sr);
-	pml_live_notify_sdr1(NS_TEST_DATA_MMU_SDR1);
+	pml_live_notify_sdr1(fixture_sdr1);
 	pml_live_notify_msr(0x00000010u);
 	pml_set_phys_reader_flat(1);
 	paged_mmu_set_phys_reader(ns_test_data_mmu_phys_read32, fixture);
@@ -17296,6 +17945,133 @@ static void ns_test_native_vector_write_sidecar(
 	ns_vector_restart_hex(out, fixture.low_ram + 0x2000u, 16);
 	fputs("\n", out);
 	fclose(out);
+}
+
+/* NS_TEST_FOREIGN_LOWFETCH=fetch|host-read|handler|cpu-scope0|nonresident (opcode
+ * harness only, single
+ * mode; jit-test/run-host-tail-foreign.sh).  Reproduces the Virtual PC 6.1 state
+ * behind host-access-to-alias-tail without a guest: S1a armed, XLATE armed with
+ * the static low end at 0x3000 (Coherent VM-on), the NanoKernel identity at
+ * kernel SDR1 RAMBase+0x00e0001f / KDP RAMBase+0x00dfe000 == SPRG0, and the LIVE
+ * SDR1 a foreign 0x00be0000.  A Mac OS FlatPageList in test RAM maps logical page
+ * 0x00800000 to frame RAMBase+0x00b00000; physical 0x00800000 holds IR=0 code
+ * (`addi r5,r5,1; blr`) and physical 0x00800abc a different word than the logical
+ * frame, so the two answers are distinguishable.
+ *   fetch      the vector bctrl's to physical 0x00800000 with IR=0: the raw
+ *              interpreter fetch must read physical memory without touching the
+ *              host alias tail (the pre-fix discarded read fail-stopped).
+ *   host-read  then ReadMacInt32(0x00800abc) on a separate (non-CPU) pthread must
+ *              resolve through the kernel identity's page list (logical frame).
+ *   handler    the identified-reader entry inside a DR=1 HLE scope must keep the
+ *              live (foreign) behaviour and refuse; outside it, resolve.
+ *   cpu-scope0 ReadMacInt32 on a thread classified as the CPU thread with no DR=1
+ *              scope (ns_xlate_test_cpu_thread_override) must keep the live map,
+ *              i.e. still fail-stop host-access-to-alias-tail.
+ *   nonresident a host-thread read of a page the kernel list marks non-resident
+ *              must resolve -1 and fail-stop as before.
+ * Restores every global it sets.  Not a boot and not Virtual PC's own code. */
+extern "C" int ns_xlate_host_thread_pa(uint32_t ea, uint32_t *pa);
+extern "C" thread_local int ns_xlate_test_cpu_thread_override;
+/* Host-thread reader for the fixture below: no CPU state, only ReadMacInt32. */
+struct NsTestForeignHostRead { uint32 ea, word; };
+static void *ns_test_foreign_host_read_thread(void *arg)
+{
+	NsTestForeignHostRead *h = static_cast<NsTestForeignHostRead *>(arg);
+	h->word = ReadMacInt32(h->ea);
+	return NULL;
+}
+static bool ns_test_foreign_lowfetch_run(sheepshaver_cpu *cpu, uint8 *test_ram,
+                                         size_t test_ram_size, uint32 test_addr)
+{
+	const char *mode = getenv("NS_TEST_FOREIGN_LOWFETCH");
+	const bool m_fetch = !strcmp(mode, "fetch"), m_host = !strcmp(mode, "host-read"),
+	           m_handler = !strcmp(mode, "handler"), m_cpu0 = !strcmp(mode, "cpu-scope0"),
+	           m_nonres = !strcmp(mode, "nonresident");
+	if (s_in_batch || !(m_fetch || m_host || m_handler || m_cpu0 || m_nonres) || test_ram_size != NS_TEST_RAM_SIZE ||
+	    RAMBase != 0x10000000u) {
+		fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT mode=%s (single mode; fetch|host-read|"
+		        "handler|cpu-scope0|nonresident; harness RAM at 0x10000000)\n", mode);
+		return false;
+	}
+#if REAL_ADDRESSING
+	fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT requires disjoint low/direct mappings\n");
+	return false;
+#else
+	uint8 *low = static_cast<uint8 *>(mmap(Mac2HostAddr(0), NS_TEST_DATA_MMU_LOW_SIZE,
+		PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+	if (low == MAP_FAILED || low != Mac2HostAddr(0)) {
+		fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT low-map errno=%s\n", strerror(errno));
+		return false;
+	}
+	memset(low, 0, NS_TEST_DATA_MMU_LOW_SIZE);
+	const uint32 kernel_sdr1 = RAMBase + 0x00e0001fu, kdp = RAMBase + 0x00dfe000u;
+	const uint32 foreign_sdr1 = 0x00be0000u, flat = RAMBase + 0x00a00000u;
+	const uint32 frame = RAMBase + 0x00b00000u, ea = 0x00800abcu;
+	ns_test_data_mmu_store_be32(test_ram + (kdp + 0x6a8u - RAMBase), 0x1000u);
+	ns_test_data_mmu_store_be32(test_ram + (kdp + 0x6b0u - RAMBase), flat);
+	ns_test_data_mmu_store_be32(test_ram + (flat - RAMBase) + (ea >> 12) * 4u, frame | 1u);
+	ns_test_data_mmu_store_be32(test_ram + (frame - RAMBase) + (ea & 0xfffu), 0xc0defaceu);
+	ns_test_data_mmu_store_be32(low + ea, 0xbadbadbau);
+	ns_test_data_mmu_store_be32(low + 0x00800000u, ppc_encode::addi(5, 5, 1));
+	ns_test_data_mmu_store_be32(low + 0x00800004u, ppc_encode::blr());
+
+	cpu->configure_data_mmu_for_test(0u, foreign_sdr1, 16u, 0u, kdp, kdp + 0x360u);
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	ns_nk_identity_seed(id, kdp, foreign_sdr1, kdp, NS_NK_ID_SRC_FIXTURE);
+	id.kernel_sdr1 = kernel_sdr1;
+	ns_nk_publish_kernel(id);
+	pml_live_reset();
+	pml_live_notify_sdr1(foreign_sdr1);
+	pml_live_notify_msr(0u);
+	const uint32 saved_s1 = ns_s1_low_armed, saved_xl = ns_xlate_armed,
+	             saved_low_end = ns_xlate_static_low_end;
+	ns_s1_low_armed = 1u;
+	ns_xlate_armed = 1u;
+	ns_xlate_static_low_end = 0x00003000u;
+	fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH mode=%s live_sdr1=%08x kernel_sdr1=%08x "
+	        "identity_kdp=%08x kernel_context=%u s1=1 xlate=1 static_low_end=00003000\n", mode,
+	        foreign_sdr1, kernel_sdr1, kdp, ns_nk_identity_kernel_context(foreign_sdr1) ? 1u : 0u);
+	fflush(stderr);
+
+	cpu->execute(test_addr);
+	int handler_r = 2, outside_r = 2;
+	uint32 handler_pa = 0, outside_pa = 0, host_word = 0;
+	if (m_host || m_nonres) {
+		/* A genuine non-CPU thread, as the Ticks/[APP] pollers are. */
+		NsTestForeignHostRead h = { m_nonres ? 0x00801abcu : ea, 0 };
+		pthread_t t;
+		if (pthread_create(&t, NULL, ns_test_foreign_host_read_thread, &h) != 0 ||
+		    pthread_join(t, NULL) != 0) {
+			fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH REJECT pthread\n");
+			return false;
+		}
+		host_word = h.word;
+	}
+	if (m_cpu0) {
+		ns_xlate_test_cpu_thread_override = 1;
+		host_word = ReadMacInt32(ea);   /* expected: live map -> fail-stop */
+		ns_xlate_test_cpu_thread_override = 0;
+	}
+	if (m_handler) {
+		const uint32 token = ns_xlate_hle_scope_enter(0x00000010u);   /* DR=1 trap */
+		handler_r = ns_xlate_host_thread_pa(ea, &handler_pa);
+		ns_xlate_hle_scope_leave(token);
+		outside_r = ns_xlate_host_thread_pa(ea, &outside_pa);
+	}
+	fprintf(stderr, "[NK-KDP] FIXTURE-LOWFETCH RESULT mode=%s gpr5=%08x pc=%08x host_word=%08x "
+	        "handler_resolve=%d handler_pa=%08x outside_resolve=%d outside_pa=%08x\n", mode,
+	        (unsigned)cpu->get_register(powerpc_registers::GPR(5)).i, cpu->ns_guest_pc_ppc(),
+	        host_word, handler_r, handler_pa, outside_r, outside_pa);
+	fflush(stderr);
+
+	ns_xlate_static_low_end = saved_low_end;
+	ns_xlate_armed = saved_xl;
+	ns_s1_low_armed = saved_s1;
+	ns_nk_identity_reset_boot(id);
+	pml_live_reset();
+	munmap(low, NS_TEST_DATA_MMU_LOW_SIZE);
+	return true;
+#endif
 }
 
 /* #1070: process-isolated instruction-MMU adoption fixture. It deliberately
@@ -17527,6 +18303,9 @@ static bool ns_test_instruction_mmu_parse_request(
 	} else if (strcmp(value, "guarded-isi") == 0) {
 		fixture->scenario = NS_TEST_INSTRUCTION_MMU_GUARDED;
 		fixture->name = "guarded-isi";
+	} else if (strcmp(value, "le-protection-rfi") == 0) {
+		fixture->scenario = NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI;
+		fixture->name = "le-protection-rfi";
 	} else if (strcmp(value, "protection-rfi") == 0) {
 		fixture->scenario = NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI;
 		fixture->name = "protection-rfi";
@@ -17571,6 +18350,13 @@ static bool ns_test_instruction_mmu_parse_request(
 	} else {
 		fprintf(stderr, "[INSTRUCTION-MMU-TEST] REJECT unknown scenario '%s'\n",
 		        value);
+		return false;
+	}
+	if (!ns_test_mmu_foreign_sdr1_value_ok() ||
+	    (ns_test_mmu_foreign_sdr1_requested() &&
+	     fixture->scenario != NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI)) {
+		fprintf(stderr, "[INSTRUCTION-MMU-TEST] REJECT scenario=%s NS_TEST_MMU_FOREIGN_SDR1 "
+		        "(only =1 with protection-rfi or le-protection-rfi)\n", fixture->name);
 		return false;
 	}
 
@@ -17720,7 +18506,7 @@ static bool ns_test_instruction_mmu_parse_request(
 		"NS_TEST_MSR", "NS_TEST_DSISR", "NS_TEST_DAR",
 		"NS_TEST_DEC_PENDING", "NS_TEST_EXT_PENDING", "NS_TEST_HOST_IRQ",
 		"NS_TEST_EXC_STUB", "NS_TEST_JIT_CHAIN_INVALIDATION", "NS_SEED_MEM",
-		"NS_JIT_INTERP_RANGE", "NS_JIT_SKIP_OPC", "NS_JIT_SKIP_XO",
+		"NS_TEST_ALIGN_STUB", "NS_JIT_INTERP_RANGE", "NS_JIT_SKIP_OPC", "NS_JIT_SKIP_XO",
 		"NS_JIT_SKIP_XO31", "NS_M18_INTERP_WINDOW"
 	};
 	for (unsigned i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); ++i) {
@@ -18055,7 +18841,12 @@ static bool ns_test_instruction_mmu_setup(
 		poison_words, sizeof(poison_words) / sizeof(poison_words[0]));
 
 	uint32 msr = 0x00000020u;
-	uint32 sdr1 = NS_TEST_INSTRUCTION_MMU_SDR1_A;
+	/* NS_TEST_MMU_FOREIGN_SDR1=1 (protection-rfi only): the tested PTE lives in a
+	 * foreign HTAB while the kernel identity stays at SDR1_A (see the data
+	 * fixture's NS_TEST_MMU_FOREIGN_SDR1_VALUE). */
+	const bool foreign_sdr1 = ns_test_mmu_foreign_sdr1_requested();
+	uint32 sdr1 = foreign_sdr1 ? NS_TEST_MMU_FOREIGN_SDR1_VALUE
+	                           : NS_TEST_INSTRUCTION_MMU_SDR1_A;
 	uint32 sr = NS_TEST_INSTRUCTION_MMU_VSID_A;
 	uint32 ibat0u = 0;
 	uint32 ibat0l = 0;
@@ -18175,10 +18966,29 @@ static bool ns_test_instruction_mmu_setup(
 			fixture, NS_TEST_INSTRUCTION_MMU_VSID_A, sdr1,
 			NS_TEST_INSTRUCTION_MMU_PA_A_BASE, 0u,
 			&fixture->pte_a0, &fixture->pte_a1);
-		if (fixture->scenario == NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI)
+		if (strcmp(fixture->name, "le-protection-rfi") == 0) {
+			/* Same logical step program and BE repair handler. Reversing
+			 * the pair makes an unmunged retry exit before incrementing r5. */
+			msr |= 1u;
+			const uint32 le_step[] = { POWERPC_EXEC_RETURN, NS_TEST_INSTRUCTION_MMU_STEP_MARKER };
+			ns_test_instruction_mmu_write_words(
+				fixture->low_ram, NS_TEST_INSTRUCTION_MMU_PA_A, le_step, 2);
+		} else if (fixture->scenario == NS_TEST_INSTRUCTION_MMU_PROTECTION_RFI)
 			ns_test_instruction_mmu_write_words(
 				fixture->low_ram, NS_TEST_INSTRUCTION_MMU_PA_A,
 				step_program, sizeof(step_program) / sizeof(step_program[0]));
+		if (foreign_sdr1) {
+			/* repair_tail words 3/4 (lis/ori r12) name the stock PTE1 at
+			 * 0x00f01104; repair the PTE the fault really went through. */
+			const uint32 repair_pte[] = {
+				ppc_encode::lis(12, fixture->pte_a1 >> 16),
+				ppc_encode::ori(12, 12, fixture->pte_a1 & 0xffffu)
+			};
+			ns_test_instruction_mmu_write_words(
+				fixture->low_ram,
+				NS_TEST_INSTRUCTION_MMU_HANDLER + sizeof(handler_prefix) + 12u,
+				repair_pte, 2);
+		}
 		break;
 	case NS_TEST_INSTRUCTION_MMU_NO_EXECUTE:
 		sr |= 0x10000000u;
@@ -18424,6 +19234,12 @@ static bool ns_test_instruction_mmu_setup(
 		msr, sdr1, fixture->ea >> 28, sr,
 		NS_TEST_INSTRUCTION_MMU_KDP, NS_TEST_INSTRUCTION_MMU_TABLE,
 		ibat0u, ibat0l);
+	if (foreign_sdr1)
+		ns_test_mmu_seed_foreign_identity(NS_TEST_INSTRUCTION_MMU_SDR1_A,
+		                                  NS_TEST_INSTRUCTION_MMU_KDP, sdr1, "instruction");
+	if (foreign_sdr1 && ns_test_mmu_foreign_vectors_requested())
+		ns_test_mmu_plant_foreign_vectors(fixture->low_ram, cpu, ns_guest_vec::kIsi,
+		                                  fixture->pte_a1, "instruction");
 	cpu->set_register(powerpc_registers::GPR(3), any_register(gpr3));
 	cpu->set_register(powerpc_registers::GPR(4), any_register(gpr4));
     if(fixture->scenario==NS_TEST_INSTRUCTION_MMU_AUTHORITY_DISPATCH && getenv("NS_TEST_COPY_CALL_HOOK") && !strcmp(getenv("NS_TEST_COPY_CALL_HOOK"),"1"))
@@ -18743,6 +19559,121 @@ static bool ns_test_instruction_mmu_write_sidecar(
  * keeps the legacy HandleInterrupt fall-through (deferral case) read-safe
  * (XLM_IRQ_NEST=0, run_mode=MODE_68K). REAL_ADDRESSING cannot map guest page
  * 0 (it is the host NULL page) — the knob refuses loudly there. */
+/* ---- NS_TEST_GUEST_VECTORS=foreign|kernel|badstub|noslot (opcode harness, single mode;
+ * jit-test/run-guest-vectors.sh): the foreign-realm physical vector lanes of
+ * guest_vec_route.h without a guest.
+ *   Low page: harness RAM starts at 0x10000000, so physical [0, 0x10000) is mapped here and
+ *   admitted to the guest-vector reader (s_guest_vec_test_low_size). It holds the measured
+ *   stub shapes (vpc15 M-A), assembled from mnemonics with the same ppc_encode words the
+ *   checker expects: the full stub at 0x300/0x400/0x500/0x700/0x800/0x900/0xC00, the short
+ *   stub at 0xF00/0xF20, and a 0x180 dispatcher whose first four words are the measured
+ *   prefix and whose tail (fixture-only, F00/F20 slot 0x3c) leaves the vec_unavailable_nk.h
+ *   contract: SPRG2 = interrupted LR, LR = handler, r1 = 0xf20, r2 restored.
+ *   Foreign table at RAMBase+0x100000 (RAM, so the sc [SPRG3+0x30] reader admits it), one
+ *   handler per vector at RAMBase+0x101000+0x80*i. Each handler records r1/LR at entry
+ *   (r29/r28), SPRG1/SPRG2 (r27/r26), SRR0/SRR1 (r21/r22), its MSR (r23), DAR (r24), its
+ *   vector (r25) and a delivery count (r20); restores LR and r1 from SPRG2/SPRG1 and rfi's
+ *   to r30 (the program's continuation).
+ *   Identity: kernel KDP RAMBase+0xdfe000, kernel SDR1 RAMBase+0xe0001f. foreign: SDR1
+ *   0x00be0000 and SPRG0 RAMBase+0x102000 (both off the identity: Foreign realm). kernel:
+ *   SDR1/SPRG0 the kernel's (Kernel realm). badstub: foreign, with the DEC and sc stubs' lwz
+ *   word altered. noslot: foreign, with [SPRG3+0x24] and [SPRG3+0x30] = 0.
+ * Not a boot, not Virtual PC's code, and not evidence about real G4 timing. */
+static bool ns_test_guest_vectors_setup(sheepshaver_cpu *cpu, uint8 *test_ram,
+                                        size_t test_ram_size)
+{
+	using namespace ns_guest_vec;
+	const char *mode = getenv("NS_TEST_GUEST_VECTORS");
+	const bool m_foreign = !strcmp(mode, "foreign"), m_kernel = !strcmp(mode, "kernel"),
+	           m_bad = !strcmp(mode, "badstub"), m_noslot = !strcmp(mode, "noslot");
+	if (s_in_batch || !(m_foreign || m_kernel || m_bad || m_noslot) ||
+	    test_ram_size != NS_TEST_RAM_SIZE || RAMBase != 0x10000000u) {
+		fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE REJECT mode=%s (single mode; "
+		        "foreign|kernel|badstub|noslot; harness RAM at 0x10000000)\n", mode);
+		return false;
+	}
+#if REAL_ADDRESSING
+	fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE REJECT requires disjoint low/direct mappings\n");
+	return false;
+#else
+	const uint32 low_size = 0x10000u;
+	uint8 *low = static_cast<uint8 *>(mmap(Mac2HostAddr(0), low_size, PROT_READ | PROT_WRITE,
+		MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+	if (low == MAP_FAILED || low != Mac2HostAddr(0)) {
+		fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE REJECT low-map errno=%s\n", strerror(errno));
+		return false;
+	}
+	memset(low, 0, low_size);
+	s_guest_vec_test_low_size = low_size;
+	auto put = [](uint8 *at, uint32 w) { ns_test_data_mmu_store_be32(at, w); };
+	static const uint32 full_vecs[] = { kDsi, kIsi, kExt, kAlign, kProgram, kFpUnavail, kDec, kSc };
+	for (uint32 v : full_vecs)
+		for (unsigned i = 0; i < kFullWords; ++i)
+			put(low + v + 4u * i, i == 1 ? ppc_encode::b(0x20) : full_word(v, i));
+	static const uint32 dispatch_vecs[] = { kPerfMon, kVecUnavail };
+	for (uint32 v : dispatch_vecs)
+		for (unsigned i = 0; i < kDispatchWords; ++i)
+			put(low + v + 4u * i, dispatch_word(v, i));
+	const uint32 dispatcher[] = {
+		dispatcher_word(0), dispatcher_word(1), dispatcher_word(2), dispatcher_word(3),
+		ppc_encode::lwz(1, 0x3c, 1),        /* fixture tail: r1 = [table+0x3c] */
+		ppc_encode::mflr(2), ppc_encode::mtsprg(2, 2),   /* SPRG2 = interrupted LR */
+		ppc_encode::mtlr(1),                /* LR = handler */
+		ppc_encode::mfsprg(1, 3), ppc_encode::lwz(2, 0, 1),   /* restore r2 */
+		ppc_encode::addi(1, 0, (int32_t)kVecUnavail),   /* r1 = vector offset */
+		ppc_encode::blr()
+	};
+	for (unsigned i = 0; i < sizeof dispatcher / sizeof dispatcher[0]; ++i)
+		put(low + kDispatcher + 4u * i, dispatcher[i]);
+	if (m_bad)   /* Either stub loading the next slot must be refused before dispatch. */
+		for (uint32 v : full_vecs)
+			if (v == kDec || v == kSc)
+				put(low + v + 24u, ppc_encode::lwz(1, (int32_t)slot_offset(v) + 4, 1));
+
+
+	const uint32 table = RAMBase + 0x00100000u, handlers = RAMBase + 0x00101000u;
+	static const uint32 all_vecs[] = { kDsi, kIsi, kExt, kAlign, kProgram, kFpUnavail, kDec, kSc,
+	                                   kPerfMon, kVecUnavail };
+	for (uint32 v : all_vecs) {
+		const uint32 h = handlers + 0x80u * vec_index(v);
+		if (!(v == kPerfMon))   /* F00 and F20 share slot 0x3c: F20's handler owns it */
+			put(test_ram + (table - RAMBase) + slot_offset(v), (m_noslot && (v == kDec || v == kSc)) ? 0u : h);
+		const uint32 words[] = {
+			ppc_encode::mr(29, 1), ppc_encode::mflr(28),
+			ppc_encode::mfsprg(27, 1), ppc_encode::mfsprg(26, 2),
+			ppc_encode::mfspr(21, ppc_encode::SPR_SRR0), ppc_encode::mfspr(22, ppc_encode::SPR_SRR1),
+			ppc_encode::mfmsr(23), ppc_encode::mfspr(24, ppc_encode::SPR_DAR),
+			ppc_encode::addi(20, 20, 1), ppc_encode::addi(25, 0, (int32_t)v),
+			ppc_encode::mtlr(26), ppc_encode::mr(1, 27),
+			ppc_encode::mtspr(ppc_encode::SPR_SRR0, 30), ppc_encode::rfi()
+		};
+		for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i)
+			put(test_ram + (h - RAMBase) + 4u * i, words[i]);
+	}
+
+	const uint32 kdp = RAMBase + 0x00dfe000u, kernel_sdr1 = RAMBase + 0x00e0001fu;
+	const bool foreign = !m_kernel;
+	const uint32 sdr1 = foreign ? 0x00be0000u : kernel_sdr1;
+	const uint32 sprg0 = foreign ? RAMBase + 0x00102000u : kdp;
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	ns_nk_identity_seed(id, kdp, sdr1, sprg0, NS_NK_ID_SRC_FIXTURE);
+	id.kernel_sdr1 = kernel_sdr1;
+	ns_nk_publish_kernel(id);
+	cpu->sdr1_reg() = sdr1;
+	cpu->sprg_reg(0) = sprg0;
+	cpu->sprg_reg(3) = table;
+	/* S1a armed, as on the Coherent VM-on arm Virtual PC runs on: IR=0 code below
+	 * 0x00c00000 (the vector page) runs uncached with a PHYSICAL fetch and never enters
+	 * a PC-keyed cache or the JIT (whose harness ROM range would cover physical 0). */
+	ns_s1_low_armed = 1u;
+	fprintf(stderr, "[EXC-GUEST-VEC] FIXTURE mode=%s realm=%s sdr1=%08x sprg0=%08x sprg3=%08x "
+	        "identity_kdp=%08x low=%08x\n", mode,
+	        classify(sdr1, sprg0) == Realm::Foreign ? "foreign" : "kernel", sdr1, sprg0, table,
+	        kdp, low_size);
+	return true;
+#endif
+}
+
 static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 {
 	static int parsed = 0;
@@ -18754,9 +19685,33 @@ static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 	static uint32 knob_dsisr = 0;
 	static uint32 knob_dar = 0;
 	static int knob_stub = 0;
+	static int knob_align_stub = 0;
 	if (!parsed) {
 		parsed = 1;
 		const char *e;
+		/* PPC-LE (docs/PPC-LE-MODE.md): NS_TEST_ALIGN_STUB=1 maps the zero lowmem page
+		 * and plants a big-endian capture handler at the physical alignment vector
+		 * 0x600 (IP=0): DAR->r20, DSISR->r21, SRR0->r22, SRR1->r23, MSR->r24, then
+		 * SRR0+=4 and rfi, so the interrupted (little-endian) code resumes after the
+		 * trapping instruction. Harness only. */
+		e = getenv("NS_TEST_ALIGN_STUB");
+		knob_align_stub = (e && e[0] && e[0] != '0') ? 1 : 0;
+		if (knob_align_stub) {
+#if REAL_ADDRESSING
+			fprintf(stderr, "NS_TEST_ALIGN_STUB: unsupported under REAL_ADDRESSING\n");
+			knob_align_stub = 0;
+#else
+			uint8 *lm_host = Mac2HostAddr(0);
+			void *lm = mmap((void *)lm_host, 0x4000, PROT_READ | PROT_WRITE,
+			                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+			if (lm == MAP_FAILED || lm != (void *)lm_host) {
+				fprintf(stderr, "NS_TEST_ALIGN_STUB: cannot map guest lowmem: %s\n",
+				        strerror(errno));
+				exit(1);
+			}
+			fprintf(stderr, "[EXC-TEST] alignment capture stub at physical 0x600\n");
+#endif
+		}
 		e = getenv("NS_TEST_DEC_PENDING");
 		knob_dec_pending = (e && e[0] && e[0] != '0') ? 1 : 0;
 		/* W2-3: NS_TEST_EXT_PENDING=1 — assert the level-held EXT source (the
@@ -18873,6 +19828,27 @@ static void ns_test_exc_knobs_apply(sheepshaver_cpu *cpu, uint8 *test_ram)
 		 * observable (edges=1 consumed=1 pending=0 after one delivery). */
 		SheepExcHostIrqConfigure();
 		SheepExcHostIrqAssert();
+	}
+	if (knob_align_stub) {
+		using namespace ppc_encode;
+		static const uint32 align_stub[] = {
+			mfspr(20, 19), /* DAR */
+			mfspr(21, 18), /* DSISR */
+			mfspr(22, SPR_SRR0),
+			mfsrr1(23),
+			mfmsr(24),
+			addi(25, 22, 4),
+			mtspr(SPR_SRR0, 25),
+			rfi()
+		};
+		uint8 *p = Mac2HostAddr(0x600);
+		for (size_t i = 0; i < sizeof(align_stub) / sizeof(align_stub[0]); i++) {
+			const uint32 w = align_stub[i];
+			p[4*i + 0] = (w >> 24) & 0xFF;
+			p[4*i + 1] = (w >> 16) & 0xFF;
+			p[4*i + 2] = (w >> 8)  & 0xFF;
+			p[4*i + 3] =  w        & 0xFF;
+		}
 	}
 	if (knob_msr_set)
 		cpu->set_msr_for_test(knob_msr);
@@ -20484,6 +21460,19 @@ static bool ns_run_one_vector(const char *hex)
 	ns_test_copy_call_ring_init();
 	const uint64_t icount_vector_start = ns_icount_state()->total;
 	bool icount_sentinel_skipped = false;
+	/* NS_TEST_MACHINE_CONFIG=1 (single mode only): ordinary vectors skip boot-time
+	 * machine config capture, so every graduated gate (MachineFrontierGate) reads OFF here
+	 * regardless of env.  The KDP identity lanes (jit-test/run-nk-kdp-identity.sh)
+	 * need an explicit NS_M18_NK_KDP_LIVE=1 honoured to assert what consumers read,
+	 * so they ask for the boot's own config capture, resolved through MachineConfig
+	 * like every other fixture capture in this function.  Unset: byte-identical. */
+	if (const char *mc = getenv("NS_TEST_MACHINE_CONFIG")) {
+		if (s_in_batch || strcmp(mc, "1") != 0) {
+			fprintf(stderr, "[HARNESS] REJECT NS_TEST_MACHINE_CONFIG=%s (single mode, exactly 1)\n", mc);
+			return false;
+		}
+		MachineConfigInit();
+	}
 
 	uint32 words[1024];
 	size_t n_words = 0;
@@ -20686,6 +21675,9 @@ have_ram:
 	}
 #endif
 
+	if (getenv("NS_TEST_JIT_XLATE_STWCX") && strcmp(getenv("NS_TEST_JIT_XLATE_STWCX"), "1") == 0)
+		MachineConfigInit();
+
 	/* Create CPU (batch: reuse the session CPU, resetting its caches + spcflags so
 	   the same guest PC recompiles fresh and no execute-return flag bleeds over). */
 	sheepshaver_cpu *cpu;
@@ -20883,9 +21875,17 @@ have_ram:
 	/* Wave-2 W2-1: deliverability knobs (default-off; see ns_test_exc_knobs_apply).
 	 * AFTER all register setup (so NS_TEST_MSR overrides the reset value) and
 	 * AFTER the RAM memset above (so the capture stub survives into this vector). */
-	if (!data_mmu_fixture.requested && !instruction_mmu_fixture.requested)
+	if (!data_mmu_fixture.requested && !instruction_mmu_fixture.requested) {
 		ns_test_exc_knobs_apply(cpu, test_ram);
-	else if (data_mmu_fixture.requested) {
+		/* After the knobs (NS_TEST_MSR, the F2 low page): the foreign-realm fixture. */
+		if (ns_test_data_mmu_env_present("NS_TEST_GUEST_VECTORS") &&
+		    !ns_test_guest_vectors_setup(cpu, test_ram, test_ram_size)) {
+			ns_cpu_retire_and_delete(cpu);
+			ppc_cpu = NULL;
+			munmap(test_ram, test_ram_size);
+			return true;
+		}
+	} else if (data_mmu_fixture.requested) {
 		if (!ns_test_data_mmu_setup(
 		        &data_mmu_fixture, cpu, test_ram, test_ram_size)) {
 			ns_test_data_mmu_teardown(&data_mmu_fixture);
@@ -20904,6 +21904,27 @@ have_ram:
 			return true;
 		}
 	}
+
+#if !REAL_ADDRESSING
+	{
+		const char *fp_round = getenv("NS_TEST_EMULOP_FP_ROUND");
+		if (fp_round && *fp_round && strcmp(fp_round, "0") != 0) {
+			static bool lowmem_mapped = false;
+			uint8 *lm_host = Mac2HostAddr(0);
+			if (!lowmem_mapped) {
+				void *lm = mmap((void *)lm_host, 0x4000, PROT_READ | PROT_WRITE,
+				                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+				if (lm == MAP_FAILED || lm != (void *)lm_host) {
+					fprintf(stderr, "NS_TEST_EMULOP_FP_ROUND: cannot map guest lowmem at %p: %s\n",
+					        (void *)lm_host, strerror(errno));
+					exit(1);
+				}
+				lowmem_mapped = true;
+			}
+			memset(lm_host, 0, 0x4000);
+		}
+	}
+#endif
 
 	/* Compile-only capacity fixture: declared source, no generated execution. */
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
@@ -21149,7 +22170,176 @@ have_ram:
 			pte0, pte1, handler_save, handler_count);
 		goto regdump;
 	}
+	if (ns_test_data_mmu_env_present("NS_TEST_FOREIGN_LOWFETCH")) {
+		if (!ns_test_foreign_lowfetch_run(cpu, test_ram, test_ram_size, test_addr))
+			return true;
+		goto regdump;
+	}
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)
+	{
+		const char *xlstwcx = getenv("NS_TEST_JIT_XLATE_STWCX");
+		if (xlstwcx && strcmp(xlstwcx, "1") == 0) {
+			if (s_in_batch || test_ram_size != NS_TEST_RAM_SIZE) {
+				fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT requires single mode\n");
+				return true;
+			}
+#if REAL_ADDRESSING
+			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT requires disjoint low/direct mappings\n");
+			return true;
+#else
+			uint8 *low_host = Mac2HostAddr(0);
+			uint8 *low_ram = static_cast<uint8 *>(mmap(
+				low_host, NS_TEST_DATA_MMU_LOW_SIZE, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+			if (low_ram == MAP_FAILED || low_ram != low_host) {
+				fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT low-map errno=%s\n", strerror(errno));
+				return true;
+			}
+			const size_t rom_sz = 0x00400000u;
+			uint8 *rom_ram = static_cast<uint8 *>(mmap(
+				Mac2HostAddr(NS_TEST_DATA_MMU_ROM_BASE), rom_sz, PROT_READ | PROT_WRITE,
+				MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
+			if (rom_ram == MAP_FAILED) {
+				munmap(low_ram, NS_TEST_DATA_MMU_LOW_SIZE);
+				fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT rom-map errno=%s\n", strerror(errno));
+				return true;
+			}
+			memset(low_ram, 0, NS_TEST_DATA_MMU_LOW_SIZE);
+			memset(rom_ram, 0, rom_sz);
+
+			struct XlStwcxCtx {
+				sheepshaver_cpu *cpu;
+				uint8 *low_ram;
+				uint32 pte0_pa, pte1_pa, pte0_base, sr;
+			} stwcx_ctx = {
+				cpu, low_ram, 0u, 0u, 0u, NS_TEST_DATA_MMU_VSID | 0x40000000u
+			};
+			const uint32 page_idx = (NS_TEST_DATA_MMU_EA >> 12) & 0xffffu;
+			stwcx_ctx.pte0_pa = ns_test_data_mmu_pteg(
+				NS_TEST_DATA_MMU_VSID, page_idx, NS_TEST_DATA_MMU_SDR1);
+			stwcx_ctx.pte1_pa = stwcx_ctx.pte0_pa + 4u;
+			stwcx_ctx.pte0_base = 0x80000000u | (NS_TEST_DATA_MMU_VSID << 7) |
+			                      ((page_idx >> 10) & 0x3fu);
+
+			const uint32 saved_rom_base = ROMBase;
+			uint8 *const saved_rom_host = ROMBaseHost;
+			const uint32 saved_pvr = PVR;
+			ROMBase = NS_TEST_DATA_MMU_ROM_BASE;
+			ROMBaseHost = rom_ram;
+			PVR = 0x000c0209u;
+
+			using namespace newsheep::nkdr::internal;
+			guest_data_mmu_live_reset_geometry();
+			GuestDataMmuPhysicalGeometry geometry;
+			geometry.ram[geometry.ram_count++] = GuestDataMmuPhysicalExtent(
+				0u, NS_TEST_DATA_MMU_LOW_SIZE, reinterpret_cast<uintptr_t>(low_ram));
+			geometry.ram[geometry.ram_count++] = GuestDataMmuPhysicalExtent(
+				RAMBase, (uint32)test_ram_size, reinterpret_cast<uintptr_t>(test_ram));
+			geometry.rom = GuestDataMmuPhysicalExtent(
+				NS_TEST_DATA_MMU_ROM_BASE, (uint32)rom_sz, reinterpret_cast<uintptr_t>(rom_ram));
+
+			bool ok = false;
+			if (guest_data_mmu_live_register_geometry(geometry)) {
+				ns_test_data_mmu_store_be32(
+					low_ram + NS_TEST_DATA_MMU_TABLE + 0x0cu,
+					NS_TEST_DATA_MMU_HANDLER);
+				static const uint32 stop_handler[] = {
+					0x7c3042a6u, 0xbc410008u, 0x7d7142a6u, 0x90010000u,
+					POWERPC_EXEC_RETURN
+				};
+				for (size_t i = 0; i < sizeof(stop_handler) / sizeof(stop_handler[0]); ++i)
+					ns_test_data_mmu_store_be32(
+						low_ram + NS_TEST_DATA_MMU_HANDLER + i * 4u,
+						stop_handler[i]);
+
+				NsTestDataMmuFixture xl_scope_fixture;
+				xl_scope_fixture.validated = true;
+				xl_scope_fixture.vector_case = "xlate-stwcx";
+				NsOpcodeTestV0227DataMmuScope scope_guard(xl_scope_fixture);
+
+				auto phys_rd32 = [](uint32 pa, void *opaque) -> uint32 {
+					const XlStwcxCtx *c = static_cast<const XlStwcxCtx *>(opaque);
+					if (!c || !c->low_ram || pa > NS_TEST_DATA_MMU_LOW_SIZE - 4u)
+						return 0u;
+					return ns_test_data_mmu_load_be32(c->low_ram + pa);
+				};
+				auto set_pte_rw = [](void *opaque, bool rw) {
+					const XlStwcxCtx *c = static_cast<const XlStwcxCtx *>(opaque);
+					ns_test_data_mmu_store_be32(c->low_ram + c->pte0_pa, c->pte0_base);
+					ns_test_data_mmu_store_be32(
+						c->low_ram + c->pte1_pa,
+						((NS_TEST_DATA_MMU_PA >> 12) << 12) | (rw ? 2u : 3u));
+				};
+				auto clear_fault_regs = [](void *opaque) {
+					const XlStwcxCtx *c = static_cast<const XlStwcxCtx *>(opaque);
+					c->cpu->configure_data_mmu_for_test(
+						0x00000010u, NS_TEST_DATA_MMU_SDR1,
+						NS_TEST_DATA_MMU_EA >> 28, c->sr,
+						NS_TEST_DATA_MMU_KDP, NS_TEST_DATA_MMU_TABLE);
+					pml_live_notify_sr(NS_TEST_DATA_MMU_EA >> 28, c->sr);
+					pml_live_notify_sdr1(NS_TEST_DATA_MMU_SDR1);
+					pml_live_notify_msr(0x00000010u);
+				};
+				auto exec_fn = [](void *opaque, uint32_t pc) {
+					static_cast<XlStwcxCtx *>(opaque)->cpu->execute(pc);
+				};
+				auto inv_cache_fn = [](void *opaque) {
+					static_cast<XlStwcxCtx *>(opaque)->cpu->invalidate_cache();
+				};
+				auto read_fault_regs = [](void *opaque, uint32_t *dsisr, uint32_t *dar,
+				                          uint32_t *srr0, uint32_t *srr1) {
+					sheepshaver_cpu *sc = static_cast<XlStwcxCtx *>(opaque)->cpu;
+					*dsisr = sc->test_dsisr();
+					*dar = sc->test_dar();
+					*srr0 = sc->test_srr0();
+					*srr1 = sc->test_srr1();
+				};
+
+				set_pte_rw(&stwcx_ctx, false);
+				pml_live_reset();
+				pml_set_phys_reader_flat(1);
+				paged_mmu_set_phys_reader(phys_rd32, &stwcx_ctx);
+				clear_fault_regs(&stwcx_ctx);
+
+				/* Warm up lazy JIT init via a trivial blr at RAMBase+0x8004 before arming XLATE. */
+				ns_test_data_mmu_store_be32(test_ram + 0x8004u, 0x4e800020u);
+				cpu->set_register(powerpc_registers::LR, any_register(RAMBase + 0x8000u));
+				cpu->execute(RAMBase + 0x8004u);
+
+				ns_xlate_requested = 1u;
+				if (!RomCompatIsV0227() &&
+				    ns_xlate_try_arm(0x00000010u, test_addr, "xlate-stwcx-fixture") &&
+				    ns_xlate_armed != 0u) {
+					ppc_jit_xlate_stwcx_host host_cb = {
+						&stwcx_ctx, low_ram, NS_TEST_DATA_MMU_LOW_SIZE,
+						NS_TEST_DATA_MMU_EA, NS_TEST_DATA_MMU_PA,
+						NS_TEST_DATA_MMU_KDP, stwcx_ctx.pte0_pa, stwcx_ctx.pte1_pa,
+						stwcx_ctx.pte0_base, exec_fn, inv_cache_fn, set_pte_rw,
+						clear_fault_regs, read_fault_regs
+					};
+					auto *xl_regs = static_cast<powerpc_registers *>(cpu->regs_for_jit());
+					ok = ppc_jit_aarch64_test_xlate_stwcx(test_ram, test_ram_size, xl_regs, &host_cb);
+				} else {
+					fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] REJECT xlate arm failed\n");
+				}
+				paged_mmu_set_phys_reader(NULL, NULL);
+				pml_set_phys_reader_flat(0);
+				pml_live_reset();
+			}
+
+			guest_data_mmu_live_reset_geometry();
+			ROMBase = saved_rom_base;
+			ROMBaseHost = saved_rom_host;
+			PVR = saved_pvr;
+			munmap(rom_ram, rom_sz);
+			munmap(low_ram, NS_TEST_DATA_MMU_LOW_SIZE);
+			fprintf(stderr, "[JIT-XLSTWCX-SELFTEST] %s\n", ok ? "PASS" : "FAIL");
+			cpu->set_register(powerpc_registers::GPR(3), any_register((uint32)(ok ? 1 : 0)));
+			ppc_jit_aarch64_exit();
+			goto regdump;
+#endif
+		}
+	}
 	{
 		/* Guest-generated-code fixture (see ns_test_jit_guest_codegen).  It
 		 * must run before the NS_TEST_JIT block below, which initialises the
@@ -21535,26 +22725,43 @@ have_ram:
 					int guard = 0;
 					unsigned native_blocks = 0;
 					bool jit_ok = true;
-					for (;;) {
-						uint32 cur = (uint32)cpu->get_register(powerpc_registers::PC).i;
-						if (cur == sentinel) {
-							icount_sentinel_skipped = true;   /* #1951, see vector start */
-							break;
+					{
+						powerpc_cpu::ScopedHostFpRoundingGuard fp_round_guard(
+							*cpu, powerpc_cpu::ScopedHostFpRoundingGuard::GuestEntry{});
+						for (;;) {
+							uint32 cur = (uint32)cpu->get_register(powerpc_registers::PC).i;
+							if (cur == sentinel) {
+								icount_sentinel_skipped = true;   /* #1951, see vector start */
+								break;
+							}
+							/* PPC-LE: like every production dispatch edge, this direct
+							 * driver never runs MSR[LE]=1 code natively; the interpreter
+							 * finishes the vector (docs/PPC-LE-MODE.md). */
+							if (static_cast<powerpc_registers *>(cpu->regs_for_jit())->msr & 1u) {
+								jit_ok = false;
+								break;
+							}
+							if (++guard > 100000) { jit_ok = false; break; }
+							/* NS_TEST_GUEST_VECTORS: the planted physical vector page is outside
+							 * test RAM; execute() runs it (S1a: uncached, physical fetch). */
+							if (s_guest_vec_test_low_size && cur < s_guest_vec_test_low_size) {
+								jit_ok = false;
+								break;
+							}
+							if (!ppc_jit_aarch64_compile(cur, test_ram, test_ram_size, &jblk)
+							    || !jblk.complete) {
+								/* Can't JIT this point — let the interpreter finish. */
+								jit_ok = false;
+								break;
+							}
+							/* NS_SEED_MEM (PC-triggered): mirror the execute()-loop JIT
+							 * block-entry hook here, since the harness drives the JIT
+							 * directly (bypassing execute()). Fires seeds at this block PC. */
+							ns_seed_mem_check_pc(cur);
+							ppc_jit_entry_fn fn = (ppc_jit_entry_fn)(void *)jblk.code;
+							ppc_jit_invoke(fn, cpu->regs_for_jit());
+							++native_blocks;
 						}
-						if (++guard > 100000) { jit_ok = false; break; }
-						if (!ppc_jit_aarch64_compile(cur, test_ram, test_ram_size, &jblk)
-						    || !jblk.complete) {
-							/* Can't JIT this point — let the interpreter finish. */
-							jit_ok = false;
-							break;
-						}
-						/* NS_SEED_MEM (PC-triggered): mirror the execute()-loop JIT
-						 * block-entry hook here, since the harness drives the JIT
-						 * directly (bypassing execute()). Fires seeds at this block PC. */
-						ns_seed_mem_check_pc(cur);
-						ppc_jit_entry_fn fn = (ppc_jit_entry_fn)(void *)jblk.code;
-						ppc_jit_invoke(fn, cpu->regs_for_jit());
-						++native_blocks;
 					}
 					/* #1279: the historical completion line is also emitted on
 					 * fallback, even before any native call. Count actual returns
@@ -21578,6 +22785,15 @@ have_ram:
 	cpu->execute(test_addr);
 
 regdump:
+
+	{
+		const char *fp_round = getenv("NS_TEST_EMULOP_FP_ROUND");
+		if (fp_round && *fp_round && strcmp(fp_round, "0") != 0) {
+			const int rmode = fegetround();
+			fprintf(stderr, "[HOST-FP-ROUND] round=%d nearest=%d match=%d\n",
+			        rmode, FE_TONEAREST, rmode == FE_TONEAREST ? 1 : 0);
+		}
+	}
 
 	/* Dump registers */
 	if (ns_test_dump_enabled()) {
@@ -24146,6 +25362,7 @@ static void ns_native_op_census_dump(void)
 // Execute NATIVE_OP routine
 void sheepshaver_cpu::execute_native_op(uint32 selector)
 {
+	ScopedHostFpRoundingGuard fp_round_guard(*this);
 	const NksNativeOpScope nks_scope;
 	if (selector < (uint32)NATIVE_OP_MAX) {
 		static bool census_registered = false;
@@ -24358,6 +25575,12 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 				pc() = lr() - 4;
 				break;
 			}
+			if (selector == kSoundComponentStopSourceSelect ||
+			    selector == kSoundComponentPauseSourceSelect) {
+				audio_stop_native_stream();
+			} else if (selector == kSoundComponentStartSourceSelect) {
+				audio_start_native_stream();
+			}
 			if (selector == kSoundComponentPlaySourceBufferSelect) {
 				const uint32 p = params + cp_params;
 				uint32 candidate = 0;
@@ -24461,6 +25684,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 					break;
 				}
 				if (plan.decision == AudioAwacsPlayDecision::WrapAndResumeNative) {
+					audio_start_native_stream();
 					// Resolve and validate wrappers/writability before mirroring
 					// any initial PCM so a dropped wrapper never leaves half-applied
 					// state or queues audio for a rejected PlaySourceBuffer call.
@@ -24519,6 +25743,7 @@ void sheepshaver_cpu::execute_native_op(uint32 selector)
 					gpr(0) = lr();
 					break;
 				}
+				audio_start_native_stream();
 				const uint32 sound_data = candidate ? candidate + 4 : 0;
 				const bool accepted = audio_enqueue_native_buffer(sound_data);
 				if (audio_awacs_census_enabled()) {
@@ -25059,6 +26284,72 @@ extern "C" bool ss_snapshot_glue_apertures_save(uint8_t *buf, size_t cap, size_t
 
 extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val);
 
+/* Snapshot restore of the NanoKernel identity (nk_kdp_identity.h).  The
+ * snapshot does not carry the identity as such; it carries g_nw_live_kdp, which
+ * the EXT-vector publication seam set from ns_nk_live_kdp_base() -- i.e. from
+ * the identity -- once the kernel published its vectors.  That is the
+ * authoritative source: the restored SDR1 may belong to a foreign context (a
+ * snapshot taken while Virtual PC had its HTAB installed) and cannot name
+ * Mac OS's KDP.  A snapshot taken before that publication (live_kdp == 0) falls
+ * back to the restored SDR1, i.e. the pre-identity derivation; such a snapshot
+ * taken inside a foreign context is UNMEASURED.  g_nw_live_kdp is a one-shot
+ * (set once at the EXT publication) and does not follow a later relocation, so
+ * when it disagrees with the restored SDR1's derived KDP the restored SPRG0 --
+ * the kernel's own pointer -- picks between them.  Runs once per restore: the
+ * runtime calls it before ss_mmu_load, and the aperture loader skips its own
+ * call when that already happened. */
+static bool g_ss_nk_identity_seeded = false;
+extern "C" void ss_snapshot_seed_nk_identity(uint32_t live_kdp)
+{
+	NsCpuRef cpu;
+	if (!cpu)
+		return;
+	g_ss_nk_identity_seeded = true;
+	NsNkKdpIdentity &id = ns_nk_kdp_identity_state();
+	ns_nk_identity_reset_boot(id);
+	const uint32_t sdr1 = cpu->sdr1_reg();
+	const uint32_t sprg0 = cpu->test_sprg(0);
+	const uint32_t published = (live_kdp != 0 && live_kdp != (uint32_t)KernelDataAddr)
+		? live_kdp : 0u;
+	const uint32_t derived = ns_nk_kdp_derive(sdr1);
+	uint32_t kdp = 0;
+	const char *from = "restored-sdr1";
+	if (published && derived && published != derived) {
+		if (sprg0 == derived) {
+			kdp = derived; from = "restored-sdr1(sprg0-names-it;published-stale)";
+		} else if (sprg0 == published) {
+			kdp = published; from = "published-live-kdp(sprg0-names-it)";
+		} else {
+			kdp = published; from = "published-live-kdp(sprg0-names-neither)";
+		}
+	} else if (published) {
+		kdp = published; from = "published-live-kdp";
+	} else {
+		kdp = derived;
+		from = live_kdp ? "restored-sdr1(published-was-forge)" : "restored-sdr1";
+	}
+	if (!ns_nk_kdp_geometry_ok(kdp, (uint32_t)RAMBase, (uint32_t)RAMSize)) {
+		fprintf(stderr, "[NK-KDP] SNAPSHOT identity=none live_kdp=%08x sdr1=%08x sprg0=%08x "
+		        "-- pre-identity derivation\n", live_kdp, sdr1, sprg0);
+		return;
+	}
+	ns_nk_identity_seed(id, kdp, sdr1, sprg0, NS_NK_ID_SRC_SNAPSHOT);
+	fprintf(stderr, "[NK-KDP] SNAPSHOT identity_kdp=%08x from=%s published=%08x sdr1=%08x "
+	        "sprg0=%08x kernel_context=%u corroborated=%u gen=%u\n", kdp, from, live_kdp,
+	        sdr1, sprg0, id.foreign_active ? 0u : 1u, id.corroborated, id.generation);
+}
+
+extern "C" void ss_snapshot_glue_seed_nk_identity(const uint8_t *buf, size_t len)
+{
+	size_t pos = 0;
+	uint32 ver = 0, flags = 0, live_kdp = 0;
+	if (!buf || !ss_snap_get_u32(buf, len, &pos, &ver) || ver != 2u ||
+	    !ss_snap_get_u32(buf, len, &pos, &flags) ||
+	    !ss_snap_get_u32(buf, len, &pos, &live_kdp))
+		live_kdp = 0;
+	ss_snapshot_seed_nk_identity(live_kdp);
+}
+
 extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 {
 	static const size_t kHdrBytes = 52u;
@@ -25096,6 +26387,8 @@ extern "C" bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len)
 
 	g_nw_live_kdp = live_kdp;
 	g_nk_ext_vector_live = ext_vec;
+	if (!g_ss_nk_identity_seeded)   /* the runtime seeds before ss_mmu_load */
+		ss_snapshot_seed_nk_identity(live_kdp);
 	ns_coherent_vmon_active = (flags & (1u << 0)) != 0;
 	g_nw_ecb_republish_done = (flags & (1u << 1)) != 0;
 	g_nw_hwinfo_publish_done = (flags & (1u << 2)) != 0;

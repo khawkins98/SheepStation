@@ -1,0 +1,18 @@
+<html><head><title>Hostile <b>title</b> text</title>
+<SCRIPT type="text/javascript">var t = "<!-- <script> </script> -->"; var u = 'x</SCRIPT-not-end';</SCRIPT >
+<scrIpt>document.write("<script>inner()<\/script>");</ScRiPt>
+<script><!-- <script> still script </script> also script --></script>
+<script><!--x--></script>
+</head><body><p>AFTER-SCRIPTS
+<div><div><span>unclosed spans <b>bold <i>italic
+<p>Lone < less-than and 1 < 2 and a > b.
+<p>Empty end tag </> and bogus </ 3> and </#> and <?php echo 1 ?> processing.
+<p>Weird <a href=unquoted"quote title='single "dq"' href="dup">link</a> text.
+<p>Attrs: <div =odd x"y=1 title=a<b OnClick="x()" ONMOUSEOVER=y>attrs</div>
+<p>Comments: <!----> <!--> <!---> <!-- a -- b --> <!-- spaced --!> after comments.
+<p>CDATA in HTML: <![CDATA[ x ]]> after cdata.
+<p>Template with script: <template><script>evil()</script><p>TPL-HIDDEN</p></template> after template.
+<textarea></div><script>not-a-script</script></textarea>
+<p>Non-ASCII tag name: <Ü>umlaut</Ü> and <café-x>custom</café-x>.
+<xmp><b>xmp keeps tags</b></xmp>
+<p>Unterminated attribute at the end: <a href="never-closed

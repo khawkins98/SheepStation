@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Quillwork - notes that sync</title>
+<style>
+:root { --accent: #3355ff; }
+.hero { display: flex; gap: 2rem; align-items: center; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+.cta::after { content: "→"; }
+.quote::before { content: "“"; font-family: "ヒラギノ角ゴ Pro", sans-serif; }
+</style>
+<link rel="prefetch" href="/pricing">
+</head>
+<body>
+<header class="top"><nav><a href="/">Quillwork</a> <a href="/pricing">Pricing</a> <a href="/login">Sign in</a></nav></header>
+<main>
+<section class="hero" style="background: linear-gradient(90deg, #fff, #eef)">
+  <div><h1>Notes that sync everywhere</h1><p>Write once, read on any device.</p>
+  <a class="cta" href="/signup">Start free</a></div>
+  <img src="/img/hero.webp" alt="Screenshot of the Quillwork editor" width="600">
+</section>
+<section class="grid">
+  <div class="card"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/></svg><h3>Offline first</h3><p>Edits queue while you are away.</p></div>
+  <div class="card"><svg role="img" aria-label="Lock icon" viewBox="0 0 24 24"><path d="M6 10V8a6 6 0 1112 0v2"/></svg><h3>Encrypted</h3><p>Only you hold the key.</p></div>
+  <div class="card"><qw-badge tone="green">New</qw-badge><h3>Shared folders</h3><p>Invite a team in two clicks.</p></div>
+</section>
+<section class="pricing" hidden><p>Pricing tables load here.</p></section>
+<footer><p>Quillwork Ltd. <a href="/privacy">Privacy</a></p></footer>
+</main>
+<script type="module">import("/app.js")</script>
+</body>
+</html>

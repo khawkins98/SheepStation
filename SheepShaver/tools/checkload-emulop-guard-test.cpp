@@ -146,6 +146,7 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size, uint32 declared_si
 
 static void VideoServiceDynamicModeFromCheckLoad(uint32) {}
 static void ns_m18_nr_create_smoke(void) {}
+static inline void ns_publish_guest_host_signatures(void) {}
 
 /* ---- the production code under test ----------------------------------- */
 /* #2847 B-prime: the funnel stages a discontiguous payload only with NS_M18_XLATE armed;

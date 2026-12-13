@@ -11647,6 +11647,231 @@ CHECK(strstr(ring_stats,
 		CHECK(samp.pm4_sample[2][1] == 0x33333333u);
 	}
 
+	/* Fog format / context / blend helpers (TEX_CNTL bit 7 = 0x80). */
+	{
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_ALPHA_ST) == 7u);
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_ST) == 10u);
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA) == 7u);
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG) == 8u);
+		CHECK(AtiRage128VCFormatDwords(ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG_ST) == 11u);
+		CHECK(AtiRage128VCFormatDwords(0xffu) == 0u);
+
+		uint32_t fog_ctx[ATI_RAGE128_3D_CONTEXT_DWORDS] = {};
+		fog_ctx[ATI_RAGE128_CTX_TEX_CNTL] = ATI_RAGE128_TEX_CNTL_FOG_EN;
+		CHECK(!AtiRage128ContextReady(fog_ctx, ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK));
+		CHECK(AtiRage128ContextReady(fog_ctx,
+		    ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK | (1u << ATI_RAGE128_CTX_FOG_COLOR)));
+
+		CHECK(AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, 1.0f) == 0x80e63319u);
+		CHECK(AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, 0.0f) == 0x803f7fbfu);
+		const uint32_t half_fog = AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, 0.5f);
+		CHECK(((half_fog >> 24u) & 0xffu) == 0x80u);
+		CHECK(((half_fog >> 16u) & 0xffu) == 147u);
+		CHECK(((half_fog >> 8u) & 0xffu) == 89u);
+		CHECK((half_fog & 0xffu) == 108u);
+		CHECK(AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, 1.5f) == 0x80e63319u);
+		CHECK(AtiRage128ApplyFogRGBA(0x80e63319u, 0x003f7fbfu, -0.5f) == 0x803f7fbfu);
+	}
+
+	/* Wave 5 Phase 5B: contiguous GART page MRU cache, page boundary crossing
+	 * (0xffc -> 0x1000), unmapped GART page fallback, launch-scoped PTE rewrite,
+	 * launch-scoped raster_vram caching, and adaptive pm4_present_tick polling. */
+	{
+		static AtiRage128ProbeDevice gart_dev = {};
+		static MockGuestMemory gmem = {};
+		gmem.base = 0x18000000u;
+		raster_device(&gart_dev, &gmem, true);
+
+		/* Map GPU page 0x10 -> phys +0x3000, GPU page 0x11 -> phys +0x1000
+		 * (deliberately non-contiguous physical pages), leave GPU page 0x12 unmapped. */
+		const uint32_t gpu_page0 = 0x00010000u;
+		const uint32_t gpu_page1 = 0x00011000u;
+		const uint32_t gpu_page2 = 0x00012000u;
+		const uint32_t phys_page0 = gmem.base + 0x3000u;
+		const uint32_t phys_page1 = gmem.base + 0x1000u;
+		mock_write_le32(&gmem, gmem.base + (gpu_page0 >> 12) * 4u, phys_page0 | 1u);
+		mock_write_le32(&gmem, gmem.base + (gpu_page1 >> 12) * 4u, phys_page1 | 1u);
+		mock_write_le32(&gmem, gmem.base + (gpu_page2 >> 12) * 4u, 0u);
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PCI_GART_PAGE, 4,
+		                     pci_bus32(gmem.base));
+
+		/* Start IB near the end of GPU page 0x10 so packets cross 0x10ffc -> 0x11000:
+		 *  - 0xfe4: Type-0 DEFAULT_OFFSET/PITCH (3 dwords)
+		 *  - 0xff0: Type-0 DEFAULT_SC_BOTTOM_RIGHT (2 dwords)
+		 *  - 0xff8: Type-2 NOP (1 dword)
+		 *  - 0xffc: 0x91 PAINT header (c0039100), payload at 0x1000..0x100c */
+		mock_write_le32(&gmem, phys_page0 + 0xfe4u, 0x000105b8u);
+		mock_write_le32(&gmem, phys_page0 + 0xfe8u, 0x00008000u);
+		mock_write_le32(&gmem, phys_page0 + 0xfecu, 0x00000060u); /* 768 px */
+		mock_write_le32(&gmem, phys_page0 + 0xff0u, 0x000005bau);
+		mock_write_le32(&gmem, phys_page0 + 0xff4u, 0x01e00300u);
+		mock_write_le32(&gmem, phys_page0 + 0xff8u, 0x80000000u); /* Type-2 NOP */
+		/* 0x91 PAINT (ROP 0x5a PATINVERT via raster_vram) straddling 0xffc -> 0x1000
+		 * (header on page0, payload on page1). */
+		mock_write_le32(&gmem, phys_page0 + 0xffcu, 0xc0039100u);
+		mock_write_le32(&gmem, phys_page1 + 0x000u, 0x725a32d0u); /* 8bpp PATINVERT */
+		mock_write_le32(&gmem, phys_page1 + 0x004u, 0x42424242u); /* color 0x42 */
+		mock_write_le32(&gmem, phys_page1 + 0x008u, 0x00020003u); /* tl=(3,2) */
+		mock_write_le32(&gmem, phys_page1 + 0x00cu, 0x00040005u); /* br=(5,4) */
+		/* Followed by two 0x9a PAINT_MULTI packets on page1 (c0039a00, 5 dwords each)
+		 * and one Type-2 NOP so total dwords = 22 (even). */
+		mock_write_le32(&gmem, phys_page1 + 0x010u, 0xc0039a00u);
+		mock_write_le32(&gmem, phys_page1 + 0x014u, 0x72f032d0u);
+		mock_write_le32(&gmem, phys_page1 + 0x018u, 0x77777777u);
+		mock_write_le32(&gmem, phys_page1 + 0x01cu, (10u << 16) | 12u); /* x=10,y=12 */
+		mock_write_le32(&gmem, phys_page1 + 0x020u, (2u << 16) | 2u);   /* w=2,h=2 */
+		mock_write_le32(&gmem, phys_page1 + 0x024u, 0xc0039a00u);
+		mock_write_le32(&gmem, phys_page1 + 0x028u, 0x72f032d0u);
+		mock_write_le32(&gmem, phys_page1 + 0x02cu, 0x88888888u);
+		mock_write_le32(&gmem, phys_page1 + 0x030u, (20u << 16) | 22u); /* x=20,y=22 */
+		mock_write_le32(&gmem, phys_page1 + 0x034u, (2u << 16) | 2u);   /* w=2,h=2 */
+		mock_write_le32(&gmem, phys_page1 + 0x038u, 0x80000000u);
+
+		const uint64_t reads_before_scan = gmem.read_calls;
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(gpu_page0 + 0xfe4u));
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(22u));
+		CHECK(gart_dev.pm4_gart_failures == 0u);
+		CHECK(gart_dev.pm4_2d_paint_accepted == 1u);
+		CHECK(gart_dev.pm4_2d_paint_multi_accepted == 2u);
+		CHECK(px8(3u, 2u) == (0x11u ^ 0x42u) &&
+		      px8(4u, 3u) == (0x11u ^ 0x42u) && px8(5u, 4u) == 0x11u);
+		CHECK(px8(10u, 12u) == 0x77u && px8(11u, 13u) == 0x77u);
+		CHECK(px8(20u, 22u) == 0x88u && px8(21u, 23u) == 0x88u);
+		/* raster_vram_fn is cached within the single IB launch (1 call across 3 ops). */
+		CHECK(raster_vram_calls == 1u);
+		/* Only 2 GART PTE reads (page 0x10 and page 0x11) plus single-pass packet
+		 * reads (and first-seen pm4_sample captures for 0x91 and 0x9a). */
+		const uint64_t reads_used = gmem.read_calls - reads_before_scan;
+		CHECK(reads_used <= 40u);
+
+		/* Second launch: rewrite PTE for GPU page 0x10 to phys +0x4000 and verify
+		 * launch-scoped cache picks up the new physical page and refreshes raster_vram. */
+		const uint32_t phys_page0_new = gmem.base + 0x4000u;
+		mock_write_le32(&gmem, gmem.base + (gpu_page0 >> 12) * 4u, phys_page0_new | 1u);
+		mock_write_le32(&gmem, phys_page0_new + 0x000u, 0xc0039a00u);
+		mock_write_le32(&gmem, phys_page0_new + 0x004u, 0x72f032d0u);
+		mock_write_le32(&gmem, phys_page0_new + 0x008u, 0x99999999u);
+		mock_write_le32(&gmem, phys_page0_new + 0x00cu, (30u << 16) | 32u);
+		mock_write_le32(&gmem, phys_page0_new + 0x010u, (2u << 16) | 2u);
+		mock_write_le32(&gmem, phys_page0_new + 0x014u, 0x80000000u);
+		const uint64_t reads_before_launch2 = gmem.read_calls;
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(gpu_page0));
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(6u));
+		CHECK(gart_dev.pm4_gart_failures == 0u);
+		CHECK(gart_dev.pm4_2d_paint_multi_accepted == 3u);
+		CHECK(px8(30u, 32u) == 0x99u && px8(31u, 33u) == 0x99u);
+		CHECK(raster_vram_calls == 2u);
+		/* Steady-state 6-dword launch: 1 PTE + 5 (0x9a single-pass) + 1 (NOP) = 7. */
+		CHECK(gmem.read_calls - reads_before_launch2 == 7u);
+
+		/* Page crossing from valid GPU page 0x11 into unmapped GPU page 0x12
+		 * must fail cleanly without reusing the stale MRU physical page. */
+		mock_write_le32(&gmem, phys_page1 + 0xffcu, 0x80000000u); /* valid NOP on page 0x11 */
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(gpu_page1 + 0xffcu));
+		AtiRage128ProbeWrite(&gart_dev, gart_dev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(2u));
+		CHECK(gart_dev.pm4_gart_failures == 1u);
+		CHECK(gart_dev.pm4_precursor_total == 0u);
+	}
+
+	/* pm4_present_tick adaptive polling: steady seconds back off without missing
+	 * interval transitions, and a 3D target generation change polls immediately. */
+	{
+		struct AdaptiveClockState {
+			uint64_t current_second;
+			uint64_t calls;
+		} clk = {10u, 0u};
+		auto clock_fn = [](void *opaque) -> uint64_t {
+			AdaptiveClockState *s = (AdaptiveClockState *)opaque;
+			s->calls++;
+			return s->current_second;
+		};
+		static AtiRage128ProbeDevice pdev = {};
+		static MockGuestMemory pmem = {};
+		MockPrim pprim = {};
+		MockPresentation pprobe = {};
+		pprobe.census_ok = true;
+		pmem.base = 0x19000000u;
+		AtiRage128ProbeInit(&pdev);
+		AtiRage128ProbeBindPM4Observer(&pdev, true, mock_read_le32, &pmem,
+		                              NULL, NULL);
+		AtiRage128ProbeBindPM43D(&pdev, true, mock_prim32, &pprim);
+		pdev.pm4_vc_fpu_setup = ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD;
+		pdev.pm4_vc_fpu_setup_valid = true;
+		AtiRage128ProbeBindPM4Presentation(
+		    &pdev, clock_fn, &clk, mock_present_census, &pprobe,
+		    mock_present_capture, &pprobe);
+		const uint32_t pgpu = 0x00020000u;
+		const uint32_t pphys = pmem.base + 0x2000u;
+		mock_write_le32(&pmem, pmem.base + (pgpu >> 12) * 4u, pphys | 1u);
+		AtiRage128ProbeWrite(&pdev, pdev.base + ATI_RAGE128_PCI_GART_PAGE, 4,
+		                     pci_bus32(pmem.base));
+		for (uint32_t i = 0u; i < 200u; ++i)
+			mock_write_le32(&pmem, pphys + i * 4u, 0x80000000u);
+		auto submit_nops = [&](uint32_t words) {
+			AtiRage128ProbeWrite(&pdev, pdev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+			                     pci_bus32(0x000101ceu));
+			AtiRage128ProbeWrite(&pdev, pdev.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+			                     pci_bus32(pgpu));
+			AtiRage128ProbeWrite(&pdev, pdev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+			                     pci_bus32(words));
+		};
+		/* 200 steady-second packets: first ~17 poll every packet, then exponential
+		 * backoff skips most calls while keeping interval count 0. */
+		submit_nops(200u);
+		CHECK(clk.calls >= 17u && clk.calls < 40u);
+		CHECK(pdev.pm4_present_interval_total == 0u);
+		CHECK(pdev.pm4_present_poll_skip > 0u);
+
+		/* Advance clock to 11 while poll_skip is nonzero: within <= 512 packets,
+		 * poll_skip drains, detects second=11, records interval, and resets backoff. */
+		clk.current_second = 11u;
+		const uint64_t calls_before_11 = clk.calls;
+		for (int round = 0; round < 3 && pdev.pm4_present_interval_total == 0u; ++round)
+			submit_nops(200u);
+		CHECK(pdev.pm4_present_interval_total == 1u);
+		CHECK(pdev.pm4_present_intervals[0].second == 11u);
+		CHECK(clk.calls > calls_before_11);
+
+		/* Re-arm backoff at second=11, then verify a 3D target generation commit
+		 * (0x25 prim) forces the very next packet to poll immediately. */
+		for (int round = 0; round < 2; ++round)
+			submit_nops(200u);
+		CHECK(pdev.pm4_present_poll_skip > 0u);
+		uint32_t idx = 0u;
+		mock_write_le32(&pmem, pphys + idx++ * 4u, 0x000b0720u);
+		const uint32_t ctx[ATI_RAGE128_3D_CONTEXT_DWORDS] = {
+		    0x0a036600u, 0x52cc33ffu, 0u, 0x01df027fu,
+		    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
+		};
+		for (unsigned i = 0u; i < ATI_RAGE128_3D_CONTEXT_DWORDS; ++i)
+			mock_write_le32(&pmem, pphys + idx++ * 4u, ctx[i]);
+		mock_write_le32(&pmem, pphys + idx++ * 4u, 0xc0022500u);
+		mock_write_le32(&pmem, pphys + idx++ * 4u, ATI_RAGE128_681_VC_FORMAT_ALPHA_ST);
+		mock_write_le32(&pmem, pphys + idx++ * 4u, ATI_RAGE128_681_VC_CNTL_TRI_LIST3_RING);
+		mock_write_le32(&pmem, pphys + idx++ * 4u, 0u);
+		mock_write_le32(&pmem, pphys + idx++ * 4u, 0x80000000u); /* NOP right after 0x25 */
+		if ((idx & 1u) != 0u)
+			mock_write_le32(&pmem, pphys + idx++ * 4u, 0x80000000u);
+		clk.current_second = 99u;
+		submit_nops(idx);
+		CHECK(pdev.pm4_present_target.valid && pdev.pm4_present_target.generation == 1u);
+		CHECK(pdev.pm4_present_interval_total >= 2u);
+		CHECK(pdev.pm4_present_intervals[pdev.pm4_present_interval_total - 1u].second == 99u);
+		CHECK(pdev.pm4_present_capture_armed);
+	}
+
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);
 	return 0;
 }

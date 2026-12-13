@@ -344,6 +344,13 @@ $(OBJ_DIR)/%.o : %.c
 	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 $(OBJ_DIR)/DiskType.o : DiskType.m
 	$(CC) $(CPPFLAGS) $(DEFS) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
+# Only the production file backend needs the embedded driver. Standalone
+# machine fixtures build a raw transport unless they request the same header.
+$(OBJ_DIR)/ata_overlay_data.h: ../../tools/gen_ata_overlay.py ../../tools/ata_driver.py ../../tools/apm.py | $(OBJ_DIR)
+	python3 $< > $@.tmp && mv $@.tmp $@
+$(OBJ_DIR)/dev_ata.o: $(OBJ_DIR)/ata_overlay_data.h ../include/rom_identity_digest.hpp
+$(OBJ_DIR)/dev_ata.o: CPPFLAGS += -DSS_ATA_OVERLAY -I$(OBJ_DIR)
+
 $(OBJ_DIR)/%.o : %.cpp
 	$(CXX) $(CPPFLAGS) $(DEFS) $(CXXFLAGS) $(DEPFLAGS) -c $< -o $@
 $(OBJ_DIR)/%.o : %.mm
@@ -431,23 +438,21 @@ ppc-execute-impl.cpp: $(kpxsrcdir)/cpu/ppc/ppc-decode.cpp $(GENEXECPL) $(DYNGEND
 	$(CXX) -E $(CPPFLAGS) -DGENEXEC $< | $(PERL) $(GENEXECPL) > $@
 
 # PowerPC CPU tester
-TESTSRCS_ = mathlib/ieeefp.cpp mathlib/mathlib.cpp cpu/ppc/ppc-cpu.cpp cpu/ppc/ppc-decode.cpp cpu/ppc/ppc-execute.cpp cpu/ppc/ppc-translate.cpp test/test-powerpc.cpp vm_alloc.cpp utils/utils-cpuinfo.cpp
-ifeq ($(USE_DYNGEN),yes)
-TESTSRCS_ += cpu/jit/jit-cache.cpp cpu/jit/basic-dyngen.cpp cpu/ppc/ppc-dyngen.cpp cpu/ppc/ppc-jit.cpp
-endif
-TESTSRCS  = $(TESTSRCS_:%.cpp=$(kpxsrcdir)/%.cpp)
+# Links the production SheepShaver CPU/JIT object set (compiling main_unix.cpp
+# with -Dmain=sheepshaver_main, matching Christian Bauer's Frodo 4.5 test harness
+# precedent) so Stage A tests the live interpreter and Stage B tests the live
+# AArch64 JIT against the real G4 hardware oracle.
+TESTOBJS = $(filter-out $(OBJ_DIR)/main_unix.o,$(OBJS)) $(OBJ_DIR)/main_unix_nomain.o $(OBJ_DIR)/test-powerpc.o
 
-define TESTSRCS_LIST_TO_OBJS
-	$(addprefix $(OBJ_DIR)/, $(addsuffix .o, $(foreach file, $(TESTSRCS), \
-	$(basename $(notdir $(file))))))
-endef
-TESTOBJS  = $(TESTSRCS_LIST_TO_OBJS)
+$(OBJ_DIR)/main_unix_nomain.o: main_unix.cpp
+	$(CXX) $(CPPFLAGS) $(DEFS) $(CXXFLAGS) -Dmain=sheepshaver_main -c $< -o $@
 
 $(OBJ_DIR)/test-powerpc.o: $(kpxsrcdir)/test/test-powerpc.cpp
 	$(CXX) $(CPPFLAGS) $(DEFS) $(CXXFLAGS) -DEMU_KHEPERIX -c $< -o $@
 
-test-powerpc$(EXEEXT): $(TESTOBJS)
+test-powerpc$(EXEEXT): $(OBJ_DIR) $(TESTOBJS)
 	$(REPRO_LINK_ENV) $(CXX) -o $@ $(LDFLAGS) $(TESTOBJS) $(LIBS)
+	$(BLESS) $@
 
 g_resource.cpp: $(GRESOURCE_SRCS) $(GRESOURCE_XML)
 	$(GCR) --generate-source $(GRESOURCE_XML) --target $@

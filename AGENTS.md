@@ -103,7 +103,10 @@ bomb matching (hid `dsLineFErr` in `#1451`/`#1570`; returned `NOT-AUTHENTICATED`
 `DSErrCode [$AF0]` (transitions only; `0000 → ffff` is init; `0002` dsAddressErr, `0003`
 dsIllInstErr, `000a` dsLineFErr (10), `000b` dsMiscErr (11); `[$C70]` may be a `_SysError` patch
 return address). Since `#1969` `ss-screen-verdict.py` reads `NS_UI_AUTH=1` samples directly and
-prints `SCREEN-VERDICT-DSERR:` — if that says `unmeasured`, this warning still applies.
+prints `SCREEN-VERDICT-DSERR:` — if that says `unmeasured`, this warning still applies. A recovered
+app quit ("unexpectedly quit... type n") also raises `$AF0` and may return to `0000` (VERIFIED on
+`v02.27`, `#2426`/PR `#2436`; `v02.28` confirmation in Wave 0), so `ss-screen-verdict.py` vetoes
+transient codes as `BOMB`.
 
 ## 5. Measuring and claiming
 
@@ -117,6 +120,10 @@ claim restatement (`tools/check_claim_references.py`, `#1572`). Standing limits:
 **Images and clips** for READMEs, docs, the website, issues and PRs go on the maintainer's media
 host, not into git: see [media host](CONTRIBUTING.md#media-host-for-images-and-clips). Uploading is
 publishing: get the maintainer's approval for the exact files before any upload.
+
+**Website and public copy punctuation:** Do not use em dashes (`—`, `&mdash;`, `&#8212;`) in
+website HTML pages or new public copy. Use colons, semicolons, periods, commas, or parentheses
+instead (`website/tools/check_site.py` enforces this on `website/*.html` and `website/*.js`).
 
 ## 6. Code comments
 

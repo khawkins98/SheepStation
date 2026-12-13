@@ -193,8 +193,10 @@ text/css`, no `Content-Encoding` other than identity, no `Content-Range`, a body
 2 MiB in UTF-8 or windows-1252 (decided as CSS Syntax 3.2 does: BOM, then the `charset`
 parameter, then an exact `@charset`, then UTF-8). Invalid UTF-8 becomes `\00FFFD` when UTF-8
 was declared; with no declaration such a sheet is relayed unchanged (its real encoding is the
-referring page's, which the bridge cannot know). A sheet that is already ASCII is relayed byte
-for byte. The rewritten response gets a new `Content-Length` (Content-Length, chunked and
+referring page's, which the bridge cannot know). The escape step leaves ASCII sheets unchanged. With page simplification
+enabled, the bridge also reduces CSS declarations on both ASCII and escaped sheets.
+A `reduced=1` suffix records that change. Reduced sheets lose origin validators and
+use the simplified page cache policy below. The rewritten response gets a new `Content-Length` (Content-Length, chunked and
 close-delimited bodies are all re-framed); framing the bridge cannot follow switches that
 connection to a raw relay. For a request whose path ends in `.css` the bridge drops
 `Accept-Encoding`, because Navigator offers gzip and a compressed sheet cannot be rewritten.
@@ -205,6 +207,72 @@ bytes_out= escaped= replaced=`; a sheet left alone for a reason logs
 One lifecycle line at start: `[SHEEPSSL] css_escape=on source=default`.
 `NS_SHEEPSSL_CSS_ESCAPE=0|off|false|no` turns it off (`css_escape=off source=env`): stylesheets
 then reach the browser exactly as the site sent them.
+
+**HTML simplifier (`sheepssl_simplify` pref, `NS_SHEEPSSL_SIMPLIFY`, [#47](https://github.com/khawkins98/SheepStation/issues/47)).** On by
+default since #47 slice 4 (`SHEEPSSL_SIMPLIFY_PRODUCT_DEFAULT_ON 1` in `sheepssl.h`). Resolved
+once per start like the bridge switch: a valid `NS_SHEEPSSL_SIMPLIFY` (`1|on|true|yes`,
+`0|off|false|no`) wins, and `NS_SHEEPSSL_SIMPLIFY=auto` forces the product default; else the
+per-Mac string pref `sheepssl_simplify` (`on|off|auto`, same spellings; no registered default, so
+unset is `auto`; Mac Settings → Networking → **Simplify modern web pages** writes it, Automatic
+being no key); else the product default. An unrecognised value in either input is ignored and
+flagged. SheepStation scrubs `NS_SHEEPSSL_SIMPLIFY` from app launches. When on, the bridge rewrites a 200 `text/html` response (exactly one `Content-Type`, non-HEAD,
+identity encoding, at most 4 MiB in and out, UTF-8 or windows-1252) with `simplify_html()`
+(`sheepssl_html.h` lists the rules): scripts gone, HTML5 tags as HTML 4, one classic image per
+`<picture>`/`srcset`, pure-ASCII text, and a one-line "Simplified by SheepStation · View original"
+banner. Pure ASCII means U+00A0-U+00FF become named entities except the fifteen MacRoman has no
+glyph for (`¤ ¦ ² ³ ¹ ¼ ½ ¾ Ð × Ý Þ ð ý þ`, which the browsers draw as `?`): those, in any spelling
+(UTF-8, windows-1252 byte, numeric or named reference), become ASCII (`(currency) | ^2 ^3 ^1 1/4
+1/2 3/4 D x Y Th d y th`; a fraction right after a digit gets a space, `3 1/2`) and count as
+`fallbacks=`. The rewritten head says `Content-Type: text/html; charset=iso-8859-1` and
+`Expires: Thu, 01 Jan 1970 00:00:00 GMT`, loses `ETag`, `Last-Modified`, `Content-MD5`, `Digest`
+and `Content-Location`, so a cached simplified copy cannot revalidate as `304` once the
+simplifier is off, and keeps every `Cache-Control` directive the site sent with an unqualified
+`no-cache` added unless one is already there (a field-qualified `no-cache="Set-Cookie"` does not
+count; plus `no-store` when only a `Pragma` line asked for it): a `no-store, private` bank page
+stays `no-cache, no-store, private`. Whether adding only `no-cache` (not `no-store`) keeps Back
+and POST result pages working in these browsers is UNMEASURED; IE over HTTPS historically treats
+`no-cache` like `no-store`. The reverse case is not covered: a page cached while the simplifier
+was off keeps its validators, so after switching it on the browser may revalidate it, get `304`,
+and show the original until it refetches (the user handbook says so). While on, every request loses `Accept-Encoding` (not only `.css`), so pages
+arrive uncompressed; a server that compresses anyway is relayed unchanged
+(`html_simplify=skipped reason=compressed`). **View original** links to the same URL with
+`sheepstation-original=1` appended as the last query component; the bridge removes exactly that
+trailing component before the request goes upstream (the site never sees it) and relays that
+response unsimplified, logging `conn=N html_simplify=original`. Only the page itself is
+unsimplified: links followed from it are simplified again. The marker is site-controllable (a
+site can link to its own pages with it), so the simplifier is never a safety filter. All bridged
+connections share one 64 MiB budget (`kHoldBudgetMax`) for bodies held for rewriting, CSS and
+HTML alike; a response that would pass it is relayed unchanged as it stands and logs
+`<name>=skipped reason=budget`. One line per rewritten page, counts
+only: `conn=N html_simplify=rewritten framing= bytes_in= bytes_out= scripts= renamed= images=
+images_to_alt= entities= fallbacks= unknown= link=0|1`; a page left alone logs
+`html_simplify=skipped reason=compressed|too-large|budget|output-too-large|charset|meta-charset|utf-16-bom|nesting|range|transfer-coding|header-form|incomplete|style:<why>`.
+One lifecycle line at start, only while the bridge runs: `[SHEEPSSL] html_simplify=on|off
+source=default|default(auto)|pref|env` (`default(auto)` only when `NS_SHEEPSSL_SIMPLIFY=auto` forced the default over the pref), with ` env=refused` / ` pref=refused` appended when that input held an
+unrecognised value (ignored). The CSS escape and the simplifier are independent:
+either may run alone. With both off the bridge relays HTTPS bytes exactly as before #3756; with
+the simplifier off the bytes are exactly those of the CSS escape alone, and a
+`sheepstation-original=1` marker is then forwarded to the site as written. Plain HTTP is not
+simplified yet.
+
+**WebP/AVIF conversion (#47 slice 5).** On the simplifier's switch (no switch of its own), and
+only where ImageIO decodes both WebP (macOS 11+) and AVIF (macOS 13+): every supported Mac, since
+the app needs macOS 15. The bridge then converts each `200` non-HEAD response with exactly one
+`Content-Type: image/webp` or `image/avif` (identity encoding, at most 8 MiB, not marked View
+original) to JPEG, or PNG when the frame has real transparency (colour channels matted onto white, because
+Navigator 4.77 ignores PNG alpha and would draw transparent pixels black), at most 800 px wide and 2,000,000
+pixels, EXIF orientation applied, frame 0 of an animated WebP. An animated AVIF (ImageIO type `public.avis`) is relayed unchanged
+(`reason=type-mismatch`), and so is a frame that decodes with no visible pixel (`reason=decode`;
+an AVIF whose `ispe` box understates the coded size does this). The head gets the new `Content-Type`
+and loses `ETag`, `Last-Modified`, `Content-MD5`, `Digest`, `Content-Location` and
+`Accept-Ranges`; `Cache-Control` is kept. Before any decode the body must be a complete RIFF/WebP
+or ISOBMFF/AVIF container, ImageIO's sniffed type must match the declared one, and the header's
+size must be at most 16384 px a side and 2^24 pixels; decodes share a 128 MiB memory gate
+(waiting up to 10 s). HEIC and JPEG XL are not converted. The simplifier keeps a WebP/AVIF-only
+`<img>` instead of its alt text whenever the converter is registered. One line per image:
+`conn=N image_convert=rewritten framing= bytes_in= bytes_out= from=webp|avif to=jpeg|png in=WxH
+out=WxH frames=N`, or `image_convert=skipped reason=not-webp|not-avif|truncated|bad-chunk|bad-box|no-image-box|type-mismatch|incomplete|no-frames|no-size|too-large-side|too-many-pixels|decode-busy|decode|encode|output-too-large|budget|compressed|too-large|...`
+with the original relayed exactly as received.
 
 **Reading it.** A positive render needs the `request=` line for the fresh URL (a test that must
 match its own token runs with `NS_SHEEPSSL_LOG_URLS=1`, or times the request) **and** a
@@ -872,7 +940,8 @@ The census and query-return receipts retain their exact-binary scope.
 | Inject / trace DBAT mappings | `NS_M18_DBAT_INJECT=…` | `[DBAT-INJECT]` |
 | JIT honors the MMU: re-alias DBAT EA windows onto PA backing (shadow-arena; zero codegen; [#142](https://github.com/khawkins98/NewSheep/issues/142)). **Default ON** on the paged-MMU path since [#146](https://github.com/khawkins98/NewSheep/issues/146) (2026-06-28): `ns_m18_bat_arena_notify_bat()` returns early only for `=0` or an active native aperture, and its caller runs only under `PagedMmuEnabled()` or a live guest DSI/ISI route, so paravirtual never reaches it | `NS_M18_BAT_ARENA=0` opts out | `[BAT-ARENA]` |
 | /mmu=S1 shadow-verify: cross-check OF `/mmu` against the `pml` (non-behavioral, default-OFF; [#138](https://github.com/khawkins98/NewSheep/issues/138)) | `NS_M18_MMU_S1=1` | `[S2B-MMU-S1]` AGREE/DIVERGE/SHADOW |
-| Trace NK MMU activity | `NS_M18_NK_TRACE=1` | NK MMU trace |
+| Trace NK MMU activity (every interpreted `mtsdr1` as `MTSDR1 pc= val=`, plus BAT writes) | `NS_M18_NK_TRACE=<file path>` — the value is the output path; `=1` writes a file named `1` | NK MMU trace file (line-buffered, survives `abort()`) |
+| Which KDP do kernel-data consumers read, and was an SDR1 write foreign? | always on; `NS_NK_KDP_FROM_SDR1=1` restores the pre-identity per-read derivation for A/B | `[NK-KDP] SDR1 class=established\|foreign\|kernel-return\|relocated\|provisional-follow\|ambiguous-follow` (bounded), `[NK-KDP] HLE-REFUSED`, `[NK-KDP] SNAPSHOT`; see [NanoKernel KDP identity](#nanokernel-kdp-identity-nk-kdp) |
 | Benchmark vm-access under S1 | `NS_S1_BENCH_VMACCESS=1` | bench line |
 | Select NewWorld memory architecture (`coherent` default, `newclassic` [#2851](https://github.com/khawkins98/NewSheep/issues/2851); `routed` retired) | `NS_ARCHITECTURE=coherent\|newclassic` (`coherent` default) | `[ARCHITECTURE] SELECTING ...`, final `[ARCHITECTURE] architecture=...` (refuses retired `routed`) |
 | Coherent Memory live translation (`guest_tlb` + HLE accessor) | `NS_M18_XLATE=1` (set by `coherent`) | `[XLATE] REQUESTED / ARMED / LOW-ALIAS ACTIVE / VM-SHADOW DECLINED / REPORT` |
@@ -887,6 +956,10 @@ The census and query-return receipts retain their exact-binary scope.
 | Bare-exception path detail | `NS_EXC_BARE=1` | `[EXC]` |
 | Which address does the host fault handler trust for every fault in this run? ([#2042](https://github.com/khawkins98/NewSheep/issues/2042)) | always on, no env var needed; `SIGSEGV_MACH_FAULT=slow` is accepted, `=fast` is refused on this build | one `[MACH-FAULT-LATCH] path=slow first_far=… code1=… codes=<bits> env=… reason=…` line at the first host fault, plus a `REFUSED env=fast` line when `=fast` was asked for. With 32-bit Mach exception codes (no `HAVE_MACH64_VM`, today's macOS build) the path is always `slow`, the full FAR from `thread_get_state`; `code1` is the truncated, sign-extended code value. The tag avoids the word `SIGSEGV` on purpose, because several log parsers read that word as a crash. It names the first fault only, not later ones, and says nothing about code that reads `SIP->addr` without calling `sigsegv_get_fault_address()` |
 | NK interrupt-delivery debug | `NS_NK_DELIVER_DEBUG=1` | `[A1-DELIVER #n]`; first eight post-NK-vector deliveries only, not a complete delivery trace |
+| Exactly what frame did the guest's exception handler receive (vector, SRR0/SRR1, MSR before/after, DAR/DSISR, handler, walk class and word at aligned SRR0, which is the adjacent word for G4 LE), when, and with which `sc` arguments? | `NS_EXC_RING=N` (1..4096; first N + last N kept), optional `NS_EXC_RING_PC=lo-hi`, `NS_EXC_RING_VEC=0x400,0x300`; freeze at the moment of interest with `NS_EXC_RING_FREEZE_AFTER_PC=<hex>[,N]` (N more admitted rows after the first delivery with that SRR0, default 64) and/or `NS_EXC_RING_FREEZE_AFTER_NS=<ns since start>`; add `NS_ICOUNT_EXACT=1` for `icount=`; add `NS_TERM_DUMP=1` when the run ends by SIGTERM | `[EXC-RING] ARMED ... freeze= t0_mono_ns= t0_realtime= icount=`, then at exit `[EXC-RING] summary seen= admitted= ... by_vec:`, a `[EXC-RING] freeze trigger= state=armed\|fired\|frozen ...` line when a trigger is set, and one row per kept delivery, e.g. `[EXC-RING] #1 part=first vec=0400 site=HOST_ISI/guest_isi_apply_plan srr0=10012120 srr1=10000020 msr_before=00000020 msr_after=00000000 handler=00f13940 tgt=ram dar=- dsisr=- walk=guarded pa=- pte1=0020010a word=noroute t_ns=4145083 icount=-`; a `vec=0c00` row adds `r0= r3= r4= r5= r6= sprg3= slot30= kdp= kdp390= slot_differs= r5s='AltR'` (r5 as an OSType when printable, else `-`; `slot30` is `[SPRG3+0x30]`, the slot the real 0xC00 stub enters, `kdp390` is `[KDP+0x390]`, the NK-supervisor route's target, `unread` when the safe read refused). `t_ns` is host `CLOCK_UPTIME_RAW` since process start (align to wall clock with `t0_realtime`); `icount` is block-granular, so it lags within the delivering block and orders rows rather than counting exactly. Observation only. Covers every `apply_exception_entry` call (interpreter and JIT) plus the legacy direct EXT branch (`site=DIRECT/ext_static`); blind to traps that never reach an architectural entry and to NK software dispatch after the vector. `sc` reaches the applier on both engines (the JIT hands sc to the interpreter); host-served `sc` (newclassic, `NS_EXC_SC=legacy` illegal path) and EmulOp KCalls are not rows. No on-demand dump exists; use a freeze trigger. `walk=`/`word=` are the architectural walk of SRR0 at delivery, not the translation the emulator used ([catalogue](DIAGNOSTIC-INDEX.md)) |
+| Which handler does `sc` enter, and can I go back to the old route? | default: NK-supervisor `sc` enters current `[SPRG3+0x30]` (read physically) with r1 = handler and LR = `0x00000c24`, as the real 0xC00 stub leaves them, after SPRG1/SPRG2 take the original r1/LR; LR is checked against the ROM's 0xC00 template at the first call; `NS_EXC_SC_VIA_SPRG3=0` restores `[KDP+0x390]` with the caller's r1/LR | at the first NK-supervisor `sc`: `[EXC-SC-SPRG3] route=sprg3+0x30 r1=handler lr=00000c24 lr_source=rom-template\|derived-harness\|DERIVED-UNVERIFIED\|REFUSED-MISMATCH ...` (a stock boot passes only with `rom-template`) or `[EXC-SC-SPRG3] ESCAPED`; `ROUTED-DIFFERS #n ... handler= kdp_handler=` for the first 16 calls whose target differs from `[KDP+0x390]` (agreeing calls are only counted); `FALLBACK #n reason=unsupported-msr\|no-table\|no-handler\|stub-mismatch ... sprg3= slot=` for the first 16 of each reason (that call then uses `[KDP+0x390]` and the caller's r1/LR; every fallback is counted); `summary routed= routed_differs= fallback_*= lr_source=` at exit. A bad value prints `REFUSED` and keeps the default. Differences from the old route, each closer to hardware and measured by `routed_differs=`/`fallback_*=` on the stock 19cebf4b boot (zero differences and fallbacks): `NS_M18_NK_KDP_LIVE=0` no longer steers `sc`; the slot is read as the raw physical word, without `ReadMacInt32`'s EDP/inforec-alias/IRP redirects; an unresolved `[KDP+0x390]` with a resolved slot now enters the slot's handler instead of aborting. Pair with `NS_EXC_RING` to see `handler=` and `slot_differs=` per call. Harness-verified; see the [guest measurement](PPC-LE-MODE.md#guest-measurement) ([catalogue](DIAGNOSTIC-INDEX.md)) |
+| Run guest code with `MSR[LE]=1` (Virtual PC 6.1's x86 engine) as a G4 does, or stop at it? | `NS_PPC_LE_MODEL=stop` (default outside G4) or `munge` (G4 default) (interpreter only; see [PPC-LE-MODE.md](PPC-LE-MODE.md)) | `[PPC-LE] ARMED model=` when set; `[PPC-LE] STOP reason=le-fetch-under-stop-model` at the first LE fetch under `stop`; under `munge`: `EDGE #n be->le\|le->be ... site=` (first 16 MSR[LE] changes), `FETCH #n` (first 4), `ALIGN #n ... dar= dsisr= vector=` (alignment interrupts, first 16), `DSI #n ... dar= munged=`, `MMIO #n`, and at exit `SUMMARY ... diverts=`. A data access with LE set that did not come through the LE model stops (`le-data-access-outside-le-executor` / `-without-le-fetch`). No line at all means no LE event happened, not that LE was handled. See the [guest measurement](PPC-LE-MODE.md#guest-measurement) ([catalogue](DIAGNOSTIC-INDEX.md)) |
+| When another supervisor owns the CPU (Virtual PC 6.1: its own SDR1, SPRG0, SPRG3), where do its exceptions go, and can I go back? | default: when SPRG0 differs from the established NanoKernel identity outside a kernel relocation (foreign realm), ISI/DSI/EXT/LE alignment/program/FP-unavailable/DEC/sc/AltiVec-unavailable enter the PHYSICAL vector with the architectural frame only, after the vector page is checked against the measured stub shape; `NS_EXC_GUEST_VECTORS=0` restores the NanoKernel routes | `[EXC-GUEST-VEC] ARMED gate=` at the first realm check of any run; `vec=0400 realm=foreign pc= srr0= msr= sprg0= sprg3= stub=ok shape=full\|dispatch entry= slot= handler= #n` (first 16 per vector); `stub=refused reason=unsupported-msr\|no-shape\|stub-unreadable\|stub-mismatch\|no-table\|slot-invalid at= got= want= lane= ... STOP` (a fail-stop, never a NanoKernel fallback); `summary gate= routed= <vec>=n refused= foreign_escaped=` at exit and on those stops. A stock boot must read `routed=0`. Harness-verified (`make test-jit-guest-vectors`); see the [guest measurement](PPC-LE-MODE.md#guest-measurement) ([catalogue](DIAGNOSTIC-INDEX.md)) |
 | Probe NK deliver / handler / skip | `NS_NK_PROBE_DELIVER` / `NS_NK_PROBE_HANDLER` / `NS_NK_PROBE_SKIP` | `[NK-PROBE] DIAGNOSTIC deliver` or `SKIP twi`; DELIVER/SKIP use environment presence (including `=0`), DELIVER takes precedence, HANDLER has no independent marker and is not live-handler proof, and these are interventions |
 | Did PROGRAM#4 IRQ get consumed? | `NS_NW_IRQ_CONSUME=1` | `[IRQ-CONSUME]` |
 | Trace host IRQ assertion calls and fresh-edge outcomes | `NS_NW_HOSTIRQ_EDGE_TRACE=1` | power-of-two sampled `[EDGE-TRACE]` summaries; this observes the producer, not consumption or guest delivery |
@@ -944,6 +1017,7 @@ The census and query-return receipts retain their exact-binary scope.
 | Classify both operands at one authenticated native-copy entry, without observing the later copy | `NS_M18_NK_COPY_ENTRY_TYPED=1`, with admitted entry audit and chaining disabled; [entry-only limits](#nk-copy-typed-entry-disposition) | `[NK-COPY-TYPED]` selection/capture/walk/closure; no live qualification claimed |
 | Run one opcode vector | `NS_TEST_HEX=…` (+ `NS_TEST_JIT=1`) | REGDUMP |
 | Run a vector file | `NS_TEST_HEX_FILE=/path` | REGDUMP |
+| Capture an alignment interrupt from an LE vector (DAR/DSISR/SRR0/SRR1/MSR into r20-r24, resume at SRR0+4) | `NS_TEST_ALIGN_STUB=1` with `NS_TEST_MSR` (IP=0) and `NS_PPC_LE_MODEL=munge`; lane `jit-test/run-le-mode.py` | `[EXC-TEST] alignment capture stub at physical 0x600`, then REGDUMP |
 | Force interpreter (⚠ gates only the `skip_jit` decode-block lane, not `do_interpret`; aborts with `[GUEST-IJIT] FATAL route requested while NS_USE_JIT=0` on VM-on post-publish, [#1938](https://github.com/khawkins98/NewSheep/issues/1938)) | `NS_USE_JIT=0` | — |
 | Differential interp-vs-JIT verify | `NS_JIT_VERIFY=1` (+ `NS_JIT_VERIFY_PC=LO:HI`) | `[VERIFY]` (EXTREMELY slow) |
 | Disable block chaining / ROM JIT (bug isolation) | `NS_JIT_NO_CHAIN=1` / `NS_JIT_NO_ROM=1` | — |
@@ -3450,7 +3524,7 @@ r1=A7, r24=68k PC.
 
 NK-published System exception entries (the `[KDP+0x360]` vector table): DEC 0x50313200
 (`[KDP+0x384]`; injection resolves current `SPRG3+0x24`, including VecBaseIdle) · EXT 0x50314880 (`[KDP+0x374]`) ·
-SC 0x50314ac0 (`[KDP+0x390]`) · PROGRAM
+SC 0x50314ac0 (`[KDP+0x390]`; `sc` enters current `SPRG3+0x30` like the real 0xC00 stub, `NS_EXC_SC_VIA_SPRG3=0` restores this cell) · PROGRAM
 0x50314700 (`[KDP+0x37c]`). Trampoline-staged globals: `[KDP+0xf2c]` = NK scheduler
 TimebaseSpeed (tb-freq; the DEC-cadence fix, `f31d475e`) · `[KDP+0x1074]`=0x50480000 /
 `[KDP+0x1078]`=0x50460000 = the Execute68k emulator pair (dispatch-table/emulator-code;
@@ -4224,6 +4298,90 @@ detector with phase attribution explicitly disabled and returns immediately.
 This path performs no repair-state or repair-phase transition and cannot reach
 ADB input; enabling either confirmation feature preserves the existing detector
 and confirmation behavior.
+
+## NanoKernel KDP identity (`[NK-KDP]`)
+
+`SheepShaver/src/include/nk_kdp_identity.h`. The NanoKernel finds its kernel-data page through
+SPRG0, not SDR1, so SheepStation keeps a per-boot identity (KDP, kernel SDR1, generation)
+established at the kernel's first SDR1 install, separate from the current translation context.
+Each SDR1 write is classified by the kernel's own SPRG0. A same-KDP rewrite (`class=kernel`) and a
+write before any identity print nothing; every other class prints one bounded line (rare classes
+share 32 lines per boot; `foreign`, `kernel-return` and `escape` print their first 8 events, then
+powers of two, with the count in `#n`):
+
+| `class=` | Condition | Effect |
+|---|---|---|
+| `established` | first SDR1 whose derived KDP lies in RAM | identity = derived KDP (`source=first-sdr1`) |
+| `foreign` | derived KDP differs, SPRG0 == identity KDP | identity kept; translation still follows the new HTAB |
+| `kernel-return` | derived KDP == identity after a foreign write | back in the kernel's context |
+| `relocated` | SPRG0 == the new derived KDP at the write | identity moves (`gen` +1); the EDP-frame fail-stop and alias re-point act as before |
+| `relocated-late` | while a foreign SDR1 is current, SPRG0 later names *its* derived KDP (checked at the next SDR1 write, every canonical ISI/DSI preflight and every DEC delivery) | an `Init.s`-order install (SDR1 first, SPRG0 after) first seen as foreign is promoted; the same EDP-frame stop and alias re-point then apply |
+| `provisional-follow` / `ambiguous-follow` | SPRG0 names neither (before / after SPRG0 corroboration) | identity follows SDR1 exactly as the pre-identity code did |
+
+Read `identity_kdp=` for the identity and `live_kdp=` for what `ns_nk_live_kdp_base()` returned to
+the consumers after the event (it also folds in `NS_M18_NK_KDP_LIVE` and the forge fallback). Virtual
+PC 6.1 on `ea8e1934` showed foreign SDR1 `00be0000` and `class=kernel-return`.
+A FlatPageList HLE consult under a foreign SDR1 prints
+`[NK-KDP] HLE-REFUSED` and is refused (counted as `hle_refused`), and the WP3 trap/RFI arms do not
+seal until the kernel context returns. Restart clears the identity. Snapshot restore prints
+`[NK-KDP] SNAPSHOT identity_kdp= from=... published= sdr1= sprg0=` once: the snapshot's published
+live KDP (`g_nw_live_kdp`, set once at the EXT publication) normally wins; when it and the restored
+SDR1's derived KDP disagree, the restored SPRG0 picks (`from=` names which and why).
+
+`NS_NK_KDP_FROM_SDR1=1` (A/B only) prints `[NK-KDP] ESCAPE` once and `class=escape ... (derived)`
+rows, and restores the old rule: a foreign SDR1 again moves the KDP, trips
+`wp3-edp-live-frame-changed` when the Stage 6 EDP redirect is armed, and makes the canonical
+ISI/DSI routes reject (`reject=4`). Any value other than unset, `0` or `1` is refused with exit 2.
+`NS_TEST_EDP_LIVE=<8 hex>` is opcode-harness only: it publishes a Stage 6 EDP frame so the
+lane can reach that stop without a NanoKernel.
+
+**Host-side reads under a foreign SDR1.** Scope: the S1a alias tail `[0x3000, 0x00c00000)` reached
+through `vm.hpp` (`ns_xlate_host_tail`) and the direct callers of `ns_xlate_host_thread_pa` (RPC,
+ui_introspect, disk-repair); host reads at or above `0x00c00000` still use the live map
+(`pml_live_consult_ea`). With a known kernel map, even an initially kernel lookup pins
+the pair and checks the captured SDR1 before architectural fallback. SRs and BATs
+are sampled separately. If a snapshot supplies the kernel identity without a known
+kernel SDR1, Mac host lookups fail closed until the kernel map returns. A late ISI
+or DSI relocation requires a validated writable KDP page before publication. DEC
+applies a pending relocation before publishing kernel state or mirroring IPL.
+Under a foreign SDR1 each lookup is classified by thread:
+`host-thread` (not inside `powerpc_cpu::execute`: the tick/60 Hz, RPC, disk-repair and redraw
+threads) and `cpu-identified-reader` (a direct `ns_xlate_host_thread_pa` caller on the CPU thread
+outside a DR=1 scope) decode Mac OS's FlatPageList against the identity's kernel SDR1 and KDP,
+loaded as one atomic pair per lookup, and print a bounded `[NK-KDP] HOST-KERNEL-RESOLVE thread=<class> #n ea=
+resolve= pa= kernel_sdr1= live_sdr1=` (counted per class). `cpu-dr1-handler` and `cpu-scope0` (the
+generic accessor on the CPU thread with no DR=1 scope: DR=0 handlers, nested-execute suspension,
+exception/delivery code) keep the live behaviour; `cpu-scope0` prints `[NK-KDP] HOST-LIVE-KEPT` and
+still fail-stops `host-access-to-alias-tail` when the live map cannot resolve the address. The
+kernel route skips the SR-based architectural walk (the kernel's segment registers are not saved
+anywhere SheepStation can read, and the live ones are the foreign context's), so a BAT- or
+HTAB-only Mac range stays unresolved (`-1`). The live need for this route is SUSPECTED: vpc12's
+stop #2 (`000688d0`) came during the fatal dumps after stop #1. Separately, the interpreter's raw
+fetch of an S1a-armed low PC no longer makes a discarded host read before the IR-keyed re-read: an
+IR=0 fetch in the alias tail used to resolve its PHYSICAL address as a Mac logical one and
+fail-stopped `host-access-to-alias-tail` under Virtual PC's SDR1 (vpc12, `00bdd514`).
+`[XLATE] REPORT ... host_tail` therefore no longer counts those fetches. Lane:
+`jit-test/run-host-tail-foreign.sh` (`make test-jit-host-tail-foreign`).
+
+**Mac OS-specific surfaces not yet scoped to the kernel context** (follow-up; observation only):
+the eagerly registered `forge-kdp-edp` aperture at `[0x68ff0000, +64 KiB)` and
+`ns_xlate_upper_ram_fallback_admit` (flat-serves misses using Mac OS `VMLogicalPages`) print a
+bounded `[NK-KDP] FOREIGN-FLAT what=forge-kdp-edp|upper-ram-fallback` when they serve under a
+foreign SDR1 (blind to JIT accesses that hit an already-cached host page). The `fmc` flatmap census
+(`ns_fmc_*`) pairs the Mac OS FlatPageList with the CURRENT HTAB and misclassifies pages under a
+foreign SDR1, with no receipt. Two diagnostic readers that take SDR1 from the PML shadow
+(`ppc-execute.cpp` forge-access contract check, `ppc-cpu.cpp` `NS_M18_BLUE_CTX=auto`) now get the
+identity KDP where they previously got the forge base when the PML had not been notified.
+
+**Limits.** Named risk (S4 disk `krnl 0`, recorded as relocating the KDP again): an `Init.s`-order
+relocation is `foreign` until a checked seam sees SPRG0 follow; consumers in between read the old
+KDP. "The kernel writes SDR1 once per boot" rests on ONE traced run (vpc11-sdr1: `v02.28` universal
+9.2.2, 256 MiB, VM on, product medium; seq 56, `00f10604`, SDR1=`0fe0001f`). Stock boot, Restart
+and snapshot restore on `19cebf4b` had no foreign routes. See the [Virtual PC
+run](PPC-LE-MODE.md#guest-measurement). Restoring from a foreign context, other RAM sizes,
+New Classic and other ROMs remain unmeasured. Lanes: `jit-test/run-nk-kdp-identity.sh`
+(`make test-jit-nk-kdp-identity`), `src/machine/test_nk_kdp_identity.cpp`, and the source contract
+`tools/test_nk_kdp_identity_wiring.py`.
 
 ## `NS_VM_PAGE_CENSUS` — walk the guest's own page tables at exit ([#1151](https://github.com/khawkins98/NewSheep/issues/1151), 2026-09-03)
 

@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
-<title>SheepStation — A classic Mac. With rocket boots.</title>
+<title>SheepStation: A classic Mac. With rocket boots.</title>
 <meta name="description" content="Mac OS 9.2.2, at home on Apple silicon. A hard fork of SheepShaver with an ARM64 JIT, working Virtual Memory, ATI graphics, and native macOS windows.">
-<meta property="og:title" content="SheepStation — A classic Mac. With rocket boots.">
+<meta property="og:title" content="SheepStation: A classic Mac. With rocket boots.">
 <meta property="og:description" content="Mac OS 9.2.2, at home on Apple silicon. A hard fork of SheepShaver with an ARM64 JIT, working Virtual Memory, ATI graphics, and native macOS windows.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://khawkins98.github.io/SheepStation/">
@@ -24,8 +24,8 @@
 <nav aria-label="Main navigation">
 <a href="product.html">Features</a>
 <a href="setup.html">Get started</a>
-<a href="architecture.html">How it works</a>
 <a href="compare.html">Compare</a>
+<a href="architecture.html">How it works</a>
 <a href="download.html">Download</a>
 </nav>
 </header>
@@ -37,13 +37,13 @@
 With rocket boots.</h1>
 <p class="hero-subheading">Mac OS 9.2.2. On Apple silicon.</p>
 <p class="name-key">A hard fork of SheepShaver, rebuilt for Apple silicon.</p>
-<p class="lede">Mac OS 9.2.2 with the lightweight, Mac-integrated spirit of SheepShaver—without the 9.0.4 ceiling or a heavy QEMU setup. ARM64 JIT, working Virtual Memory, ATI graphics, sound, and zero ROM hunting in one app.</p>
+<p class="lede">Mac OS 9.2.2 with the lightweight, Mac-integrated spirit of SheepShaver, without the 9.0.4 ceiling or a heavy QEMU setup. ARM64 JIT, working Virtual Memory, ATI graphics, sound, and zero ROM hunting in one app.</p>
 <div class="actions">
 <a class="button" href="product.html">Meet SheepStation</a>
 <a href="download.html">Pre-release &amp; build info</a>
 </div>
 </div>
-<figure class="art device-art">
+<figure class="art device-art" data-deck data-deck-title="SheepStation: Mac OS 9.2.2 live captures" data-frame-kind="capture">
 <div class="macbook-frame">
 <div class="macbook-lid">
 <div class="macbook-notch" aria-hidden="true"></div>
@@ -52,25 +52,46 @@ With rocket boots.</h1>
 <span class="macbook-menubar-left"><span>SheepStation</span><span>File</span><span>Edit</span><span>View</span><span>Window</span><span>Help</span></span>
 <span class="macbook-menubar-right">5:49 PM</span>
 </div>
-<div class="macbook-desktop">
-<img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 running inside a native SheepStation window on a MacBook" width="640" height="520" fetchpriority="high">
+<div class="macbook-desktop" data-deck-stage tabindex="0" role="button" aria-label="Expand current Mac OS 9.2.2 screenshot">
+<img data-deck-img class="window-capture" src="assets/console-native-about.webp" alt="About This Computer shows Mac OS 9.2.2 running inside a native SheepStation window on a MacBook" width="640" height="520" fetchpriority="high">
 </div>
 </div>
 </div>
 <div class="macbook-base" aria-hidden="true"></div>
 </div>
-<figcaption>Mac OS 9.2.2 running in a native SheepStation macOS window.</figcaption>
+<figcaption data-deck-caption>Mac OS 9.2.2 running in a native SheepStation macOS window (256 MB RAM, Virtual Memory on).</figcaption>
+<div class="hero-deck-pills" role="group" aria-label="Switch live Mac OS 9.2.2 screenshots">
+<button type="button" data-deck-tab aria-pressed="true" class="is-active">About 9.2.2</button>
+<button type="button" data-deck-tab aria-pressed="false">Settings</button>
+<button type="button" data-deck-tab aria-pressed="false">Hibernate</button>
+<button type="button" data-deck-tab aria-pressed="false">PDF Print</button>
+<button type="button" data-deck-tab aria-pressed="false">PowerBook</button>
+<button type="button" data-deck-tab aria-pressed="false">HTTPS</button>
+</div>
+<div class="hero-deck-meta">
+<span>Click screen to zoom</span> · <a href="https://media.allaboutken.com/n/blog/20261210-sheepstation-mac-os-9-2-2-apple-silicon-release-candidate/sheepstation-tour.mp4">Watch 70s real-time tour (MP4) ↗</a>
+</div>
+<script type="application/json">
+[
+  {"url":"assets/console-native-about.webp","alt":"About This Computer shows Mac OS 9.2.2 running inside a native SheepStation window on a MacBook","caption":"Mac OS 9.2.2 running in a native SheepStation macOS window (256 MB RAM, Virtual Memory on).","kind":"capture","w":640,"h":520},
+  {"url":"https://media.allaboutken.com/219c33852f24.png","alt":"SheepStation Settings running as a native Mac OS 9 Platinum control panel with a 4-step Mac Memory slider","caption":"In-guest SheepStation Settings control panel: adjust RAM, rename your Mac, or toggle host audio from inside Mac OS 9.","kind":"capture","w":640,"h":480},
+  {"url":"https://media.allaboutken.com/85e23548f6f1.png","alt":"Mac OS 9 Finder Special menu showing Hibernate at the bottom","caption":"Finder → Special → Hibernate freezes the whole Mac and restores via APFS copy-on-write in ~2 seconds.","kind":"capture","w":640,"h":480},
+  {"url":"https://media.allaboutken.com/90ac8bceab68.png","alt":"Mac OS 9 SimpleText LaserWriter 8 Print dialog targeting SheepStation PDF","caption":"Print from SimpleText using LaserWriter 8 and open the PDF in macOS Preview.","kind":"capture","w":640,"h":480},
+  {"url":"https://media.allaboutken.com/8cc95e549c99.png","alt":"Apple System Profiler showing PowerBook G4 hardware identity and charging battery status","caption":"PowerBook3,2 (via-pmu) profile exposes real MacBook battery telemetry and laptop Energy Saver tabs.","kind":"capture","w":640,"h":480},
+  {"url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-sheepssl-hn.webp","alt":"Internet Explorer 5 in Mac OS 9.2.2 displaying Hacker News over HTTPS via SheepSSL with the Simplified by SheepStation bar","caption":"SheepSSL bridges modern port-443 HTTPS and simplifies real pages like Hacker News for Netscape 4.77 and Internet Explorer 5.","kind":"capture","w":640,"h":480}
+]
+</script>
 </figure>
 </section>
 <div class="news">
 <strong>Project news</strong>
-<span>v1.0.0-rc.1 is out · Source is public on GitHub (GPL-2.0-or-later). Native macOS windows, Virtual Memory, SheepSSL HTTPS, and NEON-accelerated AltiVec. <a href="download.html">Download &amp; release info →</a></span>
+<span>v1.0.0-rc.2 · Whole-machine snapshots &amp; Finder Hibernate, simplified modern web pages, PDF printing, PowerBook battery support, host sleep/wake, and G4 little-endian mode for Virtual PC 6.1 (FreeDOS). <a href="download.html">Download &amp; release notes →</a> · <a href="product.html#tear-sheet">See 9 ways it’s different →</a></span>
 </div>
 <section class="promos" aria-label="Explore SheepStation">
 <article class="promo">
 <h2>PowerPC roots. ARM64 engine.</h2>
-<img src="assets/processor-g4-sheep.webp" width="1254" height="1254" alt="">
-<p>SheepShaver’s lightweight, host-cooperative design—rebuilt with an Apple silicon JIT, Coherent Memory, and the machine layer Mac OS 9.2.2 expects.</p>
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-g4-sheep.webp" width="960" height="960" alt="">
+<p>SheepShaver’s lightweight, host-cooperative design, rebuilt with an Apple silicon JIT, Coherent Memory, and the machine layer Mac OS 9.2.2 expects.</p>
 <a href="architecture.html">See how it works →</a>
 </article>
 <article class="promo" id="story-promo">
@@ -81,7 +102,7 @@ With rocket boots.</h1>
 </article>
 <article class="promo">
 <h2>Ready for takeoff.</h2>
-<img src="assets/editorial-cockpit.webp" width="1367" height="1151" alt="">
+<img src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-cockpit.webp" width="960" height="720" alt="">
 <p>Guided setup and native macOS windows, with ATI graphics, sound, file sharing, and classic web access brought together in one app.</p>
 <a href="product.html">Explore the app →</a>
 </article>
@@ -90,70 +111,47 @@ With rocket boots.</h1>
 <p class="kicker">The engineering, out of the way.</p>
 <h2>A lot under the hood.
 Less on your to-do list.</h2>
-<p class="under-hood-intro">An Apple silicon engine inside; guided setup, software, files, and everyday controls around it. See <a href="download.html#whats-new">what’s in v1.0.0-rc.1</a>, <a href="architecture.html#host">how your Mac helps</a>, or the <a href="https://github.com/khawkins98/sheepstation#readme">GitHub README ↗</a>.</p>
+<p class="under-hood-intro">An Apple silicon engine inside; guided setup, snapshots, software, files, printing, and everyday controls around it. Explore <a href="product.html">all 9 breakthroughs &amp; the live gallery</a>, <a href="download.html#whats-new">what’s new in v1.0.0-rc.2</a>, or <a href="architecture.html">how it works</a>.</p>
 <div class="engineering-flow">
 <article class="engineering-entry entry-jit image-left" id="feature-jit">
-<img class="entry-art" src="assets/processor-g4-sheep.webp" width="1254" height="1254" alt="" loading="lazy">
-<h3>PowerPC, meet Apple silicon.</h3> <p>Translates PowerPC instructions to ARM64 on the fly, leaving classic SheepShaver’s Apple silicon interpreter behind and running Mac OS 9.2.2 media workloads roughly 1.7–2.7× faster than QEMU (the engine behind UTM). <a href="compare.html#performance">See benchmarks →</a></p>
-</article>
-<article class="engineering-entry entry-altivec image-right" id="feature-altivec">
-<img class="entry-art" src="assets/editorial-ignition.webp" width="1166" height="1349" alt="" loading="lazy">
-<h3>G4 AltiVec on Apple silicon.</h3> <p>AltiVec-aware apps can use vector instructions: hot vector math and loads compile directly to ARM NEON (running AltiVec Fractal Carbon ~15.8× faster than QEMU), with interpreter fallback for the rest. <a href="compare.html#performance">See benchmarks →</a> · <a href="architecture.html#accuracy">How it’s tested →</a></p>
-</article>
-<article class="engineering-entry entry-graphics image-left" id="feature-graphics">
-<img class="entry-art" src="assets/editorial-graphics-box-replica.webp" width="1447" height="1087" alt="" loading="lazy">
-<h3>ATI graphics. A proper picture.</h3> <p>Managed 9.2.2 Macs default to ATI Rage 128 Pro graphics. Turn on Follow Window Size to resize Mac OS right along with your window.</p>
+<img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-g4-sheep.webp" width="960" height="960" alt="" loading="lazy">
+<h3>PowerPC, meet Apple silicon.</h3> <p>Compiles PowerPC and hot G4 AltiVec instructions to ARM64 and NEON on the fly: 1.7–6.1× faster in wall time than QEMU across Photoshop, iTunes, Finder, and CINEBENCH 2003 (6.25× CINEBENCH score; ~35× in AltiVec Fractal Carbon), while even letting <a href="product.html#virtual-pc">Virtual PC 6.1 boot FreeDOS</a> inside Mac OS 9.2.2. <a href="compare.html#performance">See benchmarks →</a></p>
 </article>
 <article class="engineering-entry entry-window image-right" id="feature-window">
 <img class="entry-art" src="assets/console-native-finder.webp" width="640" height="520" alt="" loading="lazy">
-<h3>Every Mac in its own window.</h3> <p>Each running Mac opens as a <a href="architecture.html#native-console">native macOS window</a> with a compact toolbar, Command-Tab switching, full screen, and drag-and-drop mounting—no VNC viewer needed.</p>
+<h3>Every Mac in its own window.</h3> <p>Each running Mac opens in a <a href="architecture.html#native-console">native SDL3/Metal window</a> with ATI Rage 128 Pro graphics, Follow Window Size, host Sleep &amp; Wake (~1.5% idle CPU), and the in-guest <strong>SheepStation Settings</strong> control panel. No VNC viewer needed.</p>
 </article>
-<article class="engineering-entry entry-sound image-left" id="feature-sound">
-<img class="entry-art" src="assets/editorial-speakers-pair.webp" width="1536" height="1024" alt="" loading="lazy">
-<h3>Sound, back in the room.</h3> <p>Mac OS audio plays straight through your Mac, with per-Mac controls and your choice of the bundled startup chime, silence, or your own WAV or AIFF recording.</p>
-</article>
-<article class="engineering-entry entry-setup image-right" id="feature-setup">
-<img class="entry-art" src="assets/editorial-disc.webp" width="1536" height="1024" alt="" loading="lazy">
-<h3>One installer. No ROM hunt.</h3> <p>Point SheepStation at your universal Mac OS 9.2.2 installer ISO. It verifies the disc, reads the matching ROM automatically, and prepares a fresh system disk.</p>
-</article>
-<article class="engineering-entry entry-software image-left" id="feature-software">
-<img class="entry-art" src="assets/editorial-cd-stack.webp" width="1229" height="1280" alt="" loading="lazy">
-<h3>A software shelf, built in.</h3> <p>Browse freeware and demos in the Software Library, or drop your own disc images and archives onto the window. Titles run on writable copies by default.</p>
-</article>
-<article class="engineering-entry entry-files image-right" id="feature-files">
-<img class="entry-art" src="assets/editorial-floppies.webp" width="1536" height="1024" alt="" loading="lazy">
-<h3>Files and clipboard across eras.</h3> <p>Keep Classic resource forks and Finder metadata intact with a Work Disk, copy text both ways over Clipboard Sharing, or connect an optional Shared Folder.</p>
-</article>
-<article class="engineering-entry entry-library image-left" id="feature-library">
-<img class="entry-art" src="assets/editorial-cardfile.webp" width="1312" height="1199" alt="" loading="lazy">
-<h3>A Mac for every project.</h3> <p>Keep named Macs side by side in one Library—fresh installs, imported bootable disks, or duplicates—each with its own settings and window.</p>
+<article class="engineering-entry entry-setup image-left" id="feature-setup">
+<img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-disc.webp" width="960" height="640" alt="" loading="lazy">
+<h3>One installer. No ROM hunt.</h3> <p>Point SheepStation at your universal Mac OS 9.2.2 installer ISO: it reads the matching ROM automatically, supports guest-controlled Virtual Memory and persistent PRAM, and resets cleanly in place on <strong>Special → Restart</strong>.</p>
 </article>
 <article class="engineering-entry entry-backup image-right" id="feature-backup">
-<img class="entry-art" src="assets/editorial-flux-capacitor.webp" width="1254" height="1254" alt="" loading="lazy">
-<h3>A way back before you tinker.</h3> <p>Back up a shut-down Mac’s system disk in Storage &amp; Recovery. SheepStation keeps your newest five backups, snapshots before every restore, and exports copies anywhere.</p>
+<img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-flux.webp" width="960" height="960" alt="" loading="lazy">
+<h3>Hibernate, snapshot, or roll back.</h3> <p>Freeze a running Mac from the Machine menu or <strong>Finder → Special → Hibernate</strong> and restore a 2 GB session in ~2 seconds via APFS copy-on-write and SHA-256 verification, with shut-down system-disk backups right beside them. <a href="product.html#snapshots">Details →</a></p>
 </article>
-<article class="engineering-entry entry-network image-left" id="feature-network">
-<img class="entry-art" src="assets/editorial-ethernet-period.webp" width="1536" height="1024" alt="" loading="lazy">
-<h3>Classic browsers, back online.</h3> <p>Outbound internet sharing works out of the box, and the Guest Tools wizard sets up HTTPS in Netscape 4.77 and Internet Explorer 5. <a href="product.html#guest-tools">Explore Guest Tools →</a></p>
+<article class="engineering-entry entry-software image-left" id="feature-software">
+<img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-cd-stack.webp" width="960" height="960" alt="" loading="lazy">
+<h3>Software Library &amp; fork-safe files.</h3> <p>Browse freeware and demos in the built-in Software Library, drag disc images or lone classic files straight onto your window with resource forks intact, or share files via Work Disks, Clipboard Sharing, and Shared Folder. <a href="product.html#software">Details →</a></p>
 </article>
-<article class="engineering-entry entry-pram image-right" id="feature-pram">
-<img class="entry-art" src="assets/editorial-pram-keys.webp" width="2170" height="725" alt="" loading="lazy">
-<h3>Acts like a real Mac.</h3> <p>Turn Virtual Memory on or off in Mac OS’s own Memory control panel, Special → Restart resets in place, Startup Disk choices stick, and PRAM preferences survive restarts.</p>
+<article class="engineering-entry entry-network image-right" id="feature-network">
+<img class="entry-art" src="https://media.allaboutken.com/n/sheepstation/website/rc2-icon-ethernet.webp" width="960" height="640" alt="" loading="lazy">
+<h3>Online, printable, and laptop-aware.</h3> <p>SheepSSL bridges HTTPS and simplifies modern pages for Netscape 4.77 and IE 5, stock LaserWriter 8 prints straight to macOS PDFs, and MacBooks boot as <code>PowerBook3,2</code> with live Control Strip battery telemetry. <a href="product.html#gallery">See live gallery →</a></p>
 </article>
 </div>
 <div class="engineering-tail">
 <p>A hard fork of SheepShaver. Rebuilt for Apple silicon. Brought together in one app.</p>
 <nav aria-label="Engineering details">
+<a href="product.html#tear-sheet">See 9 ways it’s different →</a>
+<a href="product.html#gallery">Browse the 22-slide live gallery →</a>
 <a href="architecture.html">Meet the engine →</a>
-<a href="product.html">Explore the app’s features →</a>
-<a href="https://github.com/khawkins98/sheepstation#readme">Read the GitHub README ↗</a>
+<a href="compare.html">Compare emulators →</a>
 </nav>
 </div>
 </section>
 <section class="section setup-gallery" id="setup">
 <div class="gallery-copy">
 <h2>Bring a disc. Make a Mac.</h2>
-<p>Supply your own universal Mac OS 9.2.2 installer ISO. The New Mac assistant reads its ROM automatically—no separate ROM file to track down.</p>
+<p>Supply your own universal Mac OS 9.2.2 installer ISO. The New Mac assistant reads its ROM automatically, with no separate ROM file to track down.</p>
 <div class="gallery-tabs" role="tablist" aria-label="Setup screenshots" aria-orientation="vertical">
 <button type="button" role="tab" id="setup-tab-0" aria-controls="setup-panel" aria-selected="true" tabindex="0" data-slide="0">
 <span class="gallery-number">01</span>
@@ -202,9 +200,9 @@ Less on your to-do list.</h2>
 <a href="setup.html">Check the setup requirements →</a>
 </div>
 <div>
-<p class="kicker">v1.0.0-rc.1 release candidate</p>
+<p class="kicker">v1.0.0-rc.2 release candidate</p>
 <h2>Try the release candidate.</h2>
-<p>Free and open source (GPL-2.0-or-later). Download the first public bundle from GitHub Releases, or build from source.</p>
+<p>Free and open source (GPL-2.0-or-later). Download the latest release candidate bundle from GitHub Releases, or build from source.</p>
 <a href="download.html">Download &amp; release notes →</a>
 </div>
 </section>
@@ -222,11 +220,11 @@ Less on your to-do list.</h2>
 <span class="footer-links">
 <a href="product.html">Features</a>
 <a href="setup.html">Get started</a>
-<a href="architecture.html">How it works</a>
 <a href="compare.html">Compare</a>
-<a href="story.html">Project story</a>
+<a href="architecture.html">How it works</a>
 <a href="download.html">Download</a>
-<a href="credits.html">Sources &amp; credits</a>
+<a href="story.html">Story &amp; credits</a>
+<a href="sitemap.html">Site map</a>
 <a href="https://github.com/khawkins98/sheepstation#readme">GitHub ↗</a>
 </span>
 </footer>

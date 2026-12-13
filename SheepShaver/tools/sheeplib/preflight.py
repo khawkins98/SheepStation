@@ -126,9 +126,8 @@ def check_binary(binary: Path | None = None, *, require_fresh: bool = True) -> l
                 lines[0] if lines else "sources are newer than the binary",
                 (rest + "\n\n" if rest else "")
                 + "run `make build` -- booting a stale binary produces false results.\n"
-                  "Only emulator sources (.c/.cpp/.h/.hpp under SheepShaver/src and shared/) "
-                  "are measured here;\nedits to tools/*.py, shell wrappers or docs are not "
-                  "compiled in and never cause this refusal."))
+                  "This includes the ATA header inputs apm.py, ata_driver.py and "
+                  "gen_ata_overlay.py. Other tooling and docs do not cause this refusal."))
         elif proc.returncode == 0:
             checks.append(Check("build-fresh", OK, "binary is newer than every source file"))
         elif proc.returncode == 3:

@@ -125,6 +125,24 @@ bool ppc_jit_aarch64_test_wp4_context_native(uint8_t *ram, size_t size,
     powerpc_registers *regs);
 bool ppc_jit_aarch64_test_xlate_fast_hit(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #3174 WP6, NS_TEST_JIT_XLATE_FAST_HIT=1 */
+struct ppc_jit_xlate_stwcx_host {
+    void *ctx;
+    uint8_t *low_ram;
+    uint32_t low_size;
+    uint32_t ea;
+    uint32_t pa;
+    uint32_t kdp;
+    uint32_t pte0_pa;
+    uint32_t pte1_pa;
+    uint32_t pte0_base;
+    void (*exec)(void *ctx, uint32_t pc);
+    void (*inv_cache)(void *ctx);
+    void (*set_pte_rw)(void *ctx, bool rw);
+    void (*clear_fault_regs)(void *ctx);
+    void (*read_fault_regs)(void *ctx, uint32_t *dsisr, uint32_t *dar, uint32_t *srr0, uint32_t *srr1);
+};
+bool ppc_jit_aarch64_test_xlate_stwcx(uint8_t *ram, size_t size,
+    powerpc_registers *regs, const ppc_jit_xlate_stwcx_host *host);
 bool ppc_jit_aarch64_test_indirect_fallthrough(uint8_t *ram, size_t size,
     powerpc_registers *regs);   /* #2927 C4 stage 1, NS_TEST_JIT_INDIRECT_FALLTHROUGH=1 */
 bool ppc_jit_aarch64_test_indirect_lookup(uint8_t *ram, size_t size,
@@ -270,6 +288,20 @@ unsigned long long ppc_jit_aarch64_thrash_warnings(void);
 extern "C" bool ppc_jit_aarch64_native_owner(
 	const void *host_pc, uint32_t *out_guest_pc, uint32_t *out_guest_insns,
 	size_t *out_native_offset, size_t *out_native_size);
+/* Snapshot/lookup helpers for PT_PROF (NS_M18_PC_PROF): check whether a host PC
+ * lies inside the JIT code cache and resolve chained-block host PCs to their
+ * owning guest PPC block PC in O(log N). */
+extern "C" bool ppc_jit_aarch64_host_in_code_cache(uint64_t host_pc);
+extern "C" void ppc_jit_aarch64_host_pc_map_capture(void);
+extern "C" bool ppc_jit_aarch64_host_pc_lookup(uint64_t host_pc, uint32_t *out_guest_pc);
+/* #15 CPU census (NS_JIT_EXIT_CENSUS, default off): why_before tags & exit counters. */
+extern "C" volatile uint8_t ns_jit_exit_why_tag;
+extern "C" volatile uint32_t ns_jit_exit_why_pc;
+extern "C" int ns_jit_exit_census_armed(void);
+extern "C" void ns_jit_exit_census_note_exit(
+	uint8_t cause, const char *mnemo, uint32_t opcode, uint32_t pc_val, uint32_t why_sig);
+extern "C" void ns_jit_exit_census_note_block_fallback(uint8_t reason);
+extern "C" void ns_jit_exit_census_dump(void);
 /* Default-off compile-time source/native interval receipt for a fatal JIT PC. */
 extern "C" void ppc_jit_aarch64_fatal_map_dump(const void *host_pc, FILE *stream);
 extern "C" void ppc_jit_aarch64_target_entry_fatal_dump(FILE *stream);

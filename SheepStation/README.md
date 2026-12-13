@@ -345,9 +345,11 @@ no Apple ROM bytes are included in the app or repository.
   installer VMs own a writable `system.dsk` separate from the read-only optical ISO, legacy
   combined-disk VMs keep `combined.dsk` as ATA device 0 (plus runtime optical device 1), and
   OldWorld CD-ROM selection stays stopped-only. **Import** in Library imports SheepShaver prefs
-  (import system disks via **New Mac**). On first launch, older combined-disk Macs that
-  carry an outdated SheepStation-generated disk driver get the current driver through a verified
-  copy, so they no longer stall at startup; other and Apple disks are left untouched.
+  (import system disks via **New Mac**). When a disk has a recognized older SheepStation
+  driver and a supported partition map, SheepStation supplies the current driver in memory
+  without replacing the file. Guest writes still go to the disk. For a permanent upgrade,
+  [make and verify an updated copy](../SheepShaver/docs/DEV-ATA.md#upgrade-an-existing-image)
+  while the Mac is shut down.
 - **Disk management:** APFS `clonefile` backup, duplicate, resize, add, and remove.
 - **Shared Folders and clipboard:** one stopped-only host directory exposed as `Unix` (off by
   default). **Clipboard Sharing** in **Shared Folders** (`noclipboard`) is bidirectional and
@@ -464,6 +466,13 @@ unavailable. Each browser needs the SheepStation certificate installed once, fro
 Tools** (see [Guest Tools](#guest-tools)). Setup, limits and troubleshooting are in the handbook's
 [Secure websites (SheepSSL)](../SheepShaver/docs/USER-HANDBOOK.md#secure-websites-sheepssl).
 
+**Simplify modern web pages**, just under it ([#47](https://github.com/khawkins98/SheepStation/issues/47)),
+rewrites secure pages into plain HTML those browsers can show, with a "Simplified by SheepStation ·
+View original" line at the top of each. It is per Mac: **Automatic** (on, the default), **On** or
+**Off**, takes effect at the next start, and is greyed out while SheepSSL is off for that Mac. It is
+best effort and not a safety filter; see
+[Simplified pages](../SheepShaver/docs/USER-HANDBOOK.md#simplified-pages).
+
 ### Graphics adapters and input
 
 - **NewWorld Display adapters (`Mac Settings → Display`):** Three mutually exclusive options:
@@ -507,7 +516,7 @@ Tools** (see [Guest Tools](#guest-tools)). Setup, limits and troubleshooting are
 | **Not a recognisable SheepStation build** | The engine lacks the SheepStation engine marker. Rebuild it (`make build-ss`), choose a current build, or use **Use Built-in Engine** in a release app |
 | **NewWorld setup is incomplete** | Check the emulator/launcher remedy. Check the selected boot media or explicit ROM override; see [ROM selection](#automatic-newworld-rom-selection). |
 | Media is rejected | Choose bootable HFS/APM/ISO media, not an empty image; use `SheepShaver/tools/sheep media inspect IMAGE` for details |
-| **…has an out-of-date built-in disk driver from an earlier SheepStation build** | A Removable Disk or system disk made by an older development build ([#58](https://github.com/khawkins98/SheepStation/issues/58)). With such a driver a Removable Disk was never mounted (#58) and a system disk stopped at the blinking ? instead of starting (measured 2026-12-11 on the Mac OS 9.2.2 product profile; other old driver versions are refused by the same rule, unmeasured). SheepStation left it unchanged. Run the Terminal command shown to make a refreshed copy, then disconnect the old Removable Disk and reconnect the copy, or import the refreshed system disk as a new Mac |
+| **…has an out-of-date built-in disk driver from an earlier SheepStation build** | A Removable Disk or system disk made by an older development build ([#58](https://github.com/khawkins98/SheepStation/issues/58)). SheepStation could not safely supply the current driver in memory and left the disk unchanged. Run the Terminal command shown to make a refreshed copy, then disconnect the old Removable Disk and reconnect the copy, or import the refreshed system disk as a new Mac |
 | VM was created but did not start | Use **Retry Start**, or **Review Media** if preflight identifies the source image |
 | Gatekeeper quarantine warning | Use SheepStation's **Clear Quarantine** button for the detected SheepShaver binary |
 | A launch still fails | Open the VM's Inspector/Log or use **Show VM Files** and inspect `last_run.log`; create a bug-report bundle from the VM actions |

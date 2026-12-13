@@ -58,6 +58,7 @@ CLASSIFIED = {
                                     "live-IRP and ATA queue follows RAM-bounded; Quit() runs it before release"),
     "ns_m18_cursor_lowmem_report": ("P", "ns_m18_bootstate_read32 (probed, gone-sentinel); Quit() runs it before release"),
     "ns_s1_report": ("P", "guest-memory-gone skip + RAM bound; Quit() runs it before release"),
+    "ns_m18_prof_dump": ("P", "guest-memory-gone refusal + ns_m18_diag_host_ok/ns_host_span_readable bounds in ns_pt_prof_snapshot_owners (#15)"),
     # --- F: fixed or run-latched addresses only ---
     "VideoNativeDriverDumpStats": ("F", "table captured at bind; Quit() runs it before release"),
     "ns_ptch420_size_watch_atexit": ("F", "latched master; guest-memory-gone refusal (#2588)"),

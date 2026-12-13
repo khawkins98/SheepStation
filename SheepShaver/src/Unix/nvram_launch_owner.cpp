@@ -95,6 +95,16 @@ Error parse_launch_options(const std::vector<std::string> &args, LaunchOptions &
        candidate.directory.empty() || candidate.directory[0]!='/') return Error::identity;
     out=std::move(candidate);remaining.swap(rest);return Error::ok;
 }
+const char *launch_error_name(Error e) {
+    switch (e) {
+    case Error::ok: return "ok"; case Error::missing: return "missing";
+    case Error::invalid: return "invalid"; case Error::version: return "version";
+    case Error::layout: return "layout"; case Error::identity: return "identity";
+    case Error::conflict: return "conflict"; case Error::busy: return "busy";
+    case Error::io: return "io"; case Error::indeterminate: return "indeterminate";
+    }
+    return "unknown";
+}
 void LaunchOwner::close() {
     admitted_ = false; snapshot_.reset(); flash_.close();
     if (directory_ >= 0) ::close(directory_);
@@ -102,25 +112,38 @@ void LaunchOwner::close() {
     directory_ = transition_ = -1;
 }
 Error LaunchOwner::adopt_transition(const std::string &path) {
-    if (path.empty() || path[0] != '/' || path.find('\0') != std::string::npos || path.size() < 12 || path.substr(path.size()-12) != "/nvram-state") return Error::invalid;
+    if (path.empty() || path[0] != '/' || path.find('\0') != std::string::npos || path.size() < 12 || path.substr(path.size()-12) != "/nvram-state") {
+        refused_check_ = "store-dir-shape"; return Error::invalid;
+    }
     const std::string parent = path.substr(0, path.size()-12);
     int bundle = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (bundle < 0) return Error::io;
+    if (bundle < 0) { refused_check_ = "bundle-open"; return Error::io; }
     int probe = openat(bundle, ".storage.lock", O_RDWR | O_NOFOLLOW | O_CLOEXEC);
     struct stat held{}, named{};
-    bool same = probe >= 0 && !fstat(probe, &named) && !fstat(transition_, &held) &&
+    // #81: a launcher that closes inherited descriptors (Python's default close_fds=True)
+    // reaches here with the named number not open at all. Report that separately from an
+    // open descriptor that names some other file, so the log says which relay broke.
+    const bool held_open = !fstat(transition_, &held);
+    bool same = probe >= 0 && !fstat(probe, &named) && held_open &&
         S_ISREG(held.st_mode) && held.st_nlink == 1 && named.st_nlink == 1 &&
         held.st_dev == named.st_dev && held.st_ino == named.st_ino;
-    if (!same) { if (probe >= 0) ::close(probe); ::close(bundle); return Error::identity; }
+    if (!same) {
+        refused_check_ = probe < 0 ? "storage-lock-open" :
+            !held_open ? "transition-fd-not-open" : "transition-fd-not-storage-lock";
+        if (probe >= 0) ::close(probe); ::close(bundle); return Error::identity;
+    }
     // A new unlocked descriptor must refuse, not acquire authority by assertion.
     // An independent opener must be busy while the inherited description itself
     // accepts EX|NB. Never explicitly unlock either inherited description.
     bool busy = flock(probe, LOCK_EX | LOCK_NB) != 0 && (errno == EWOULDBLOCK || errno == EAGAIN);
     ::close(probe);
-    if (!busy || flock(transition_, LOCK_EX | LOCK_NB) != 0) { ::close(bundle); return Error::busy; }
+    if (!busy) { refused_check_ = "storage-lock-not-held"; ::close(bundle); return Error::busy; }
+    if (flock(transition_, LOCK_EX | LOCK_NB) != 0) {
+        refused_check_ = "transition-fd-lock"; ::close(bundle); return Error::busy;
+    }
     int flags = fcntl(transition_, F_GETFD);
     if (flags < 0 || fcntl(transition_, F_SETFD, flags | FD_CLOEXEC) < 0) {
-        ::close(bundle); return Error::io;
+        refused_check_ = "transition-fd-cloexec"; ::close(bundle); return Error::io;
     }
     // Any recovery marker, even partial or dangling, represents an unsettled
     // transition. Missing markers alone never settle recovery; only its explicit
@@ -128,17 +151,18 @@ Error LaunchOwner::adopt_transition(const std::string &path) {
     for (const char *name : {".nvram-recovery.pending", ".nvram-recovery.archive-id", ".nvram-reset.pending", ".profile-migration.pending", ".storage-transition.pending"}) {
         struct stat marker{};
         if (!fstatat(bundle, name, &marker, AT_SYMLINK_NOFOLLOW) || errno != ENOENT) {
-            ::close(bundle); return Error::conflict;
+            refused_check_ = "bundle-transition-marker"; ::close(bundle); return Error::conflict;
         }
     }
     int library = openat(bundle, "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     struct stat library_marker{};
     bool unsettled = library < 0 || !fstatat(library, ".library-commit.pending", &library_marker, AT_SYMLINK_NOFOLLOW) || errno != ENOENT;
     if (library >= 0) ::close(library);
-    if (unsettled) { ::close(bundle); return Error::conflict; }
+    if (unsettled) { refused_check_ = "library-commit-marker"; ::close(bundle); return Error::conflict; }
     directory_ = openat(bundle, "nvram-state", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     ::close(bundle);
-    return directory_ < 0 ? Error::io : Error::ok;
+    if (directory_ < 0) { refused_check_ = "store-dir-open"; return Error::io; }
+    return Error::ok;
 }
 Error LaunchOwner::census() const {
     // Fresh directory stream, not dup(directory_) sharing a consumed seek offset.
@@ -222,46 +246,53 @@ static std::string genesis_receipt(const CreationIntent &intent, const Bytes &pa
         intent.context_sha256+"\",\"store_generation\":1,\"store_payload_sha256\":\""+launch_sha256(payload)+"\"}\n";
 }
 Error LaunchOwner::open(const LaunchOptions &options, Fault f, void *arg) {
-    close(); fault_ = f; arg_ = arg;
-    if (options.transition_fd < 64) return Error::invalid;
+    close(); fault_ = f; arg_ = arg; refused_check_ = nullptr;
+    if (options.transition_fd < 64) { refused_check_ = "transition-fd-range"; return Error::invalid; }
     transition_ = options.transition_fd; // Explicit consume-on-call contract.
-    auto refuse = [this](Error error) { close(); return error; };
+    // #81: every refusal names its check. adopt_transition() names its own; a check named
+    // here only fills in when a callee left none, so the most specific name wins.
+    auto refuse = [this](Error error, const char *check = "unnamed") {
+        if (!refused_check_) refused_check_ = check;
+        close(); return error;
+    };
     if (!lower_hex(options.id, 32) || options.context_sha256 != launch_context_digest ||
         (!options.create_transaction.empty() && !lower_hex(options.create_transaction, 32)))
-        return refuse(Error::identity);
+        return refuse(Error::identity, "option-identity");
     Error e = adopt_transition(options.directory);
-    if (e != Error::ok) return refuse(e);
+    if (e != Error::ok) return refuse(e, "adopt-transition");
     Bytes raw;
     e = read_record("creation.intent.v1", raw);
     CreationIntent intent;
-    if (e != Error::ok || (e = decode_creation_intent(raw, intent)) != Error::ok) return refuse(e);
+    if (e != Error::ok) return refuse(e, "creation-intent-read");
+    if ((e = decode_creation_intent(raw, intent)) != Error::ok) return refuse(e, "creation-intent-decode");
     if (intent.id != options.id || intent.context_sha256 != options.context_sha256 ||
-        (!options.create_transaction.empty() && intent.transaction != options.create_transaction)) return refuse(Error::identity);
+        (!options.create_transaction.empty() && intent.transaction != options.create_transaction))
+        return refuse(Error::identity, "creation-intent-mismatch");
     // Fixed canonical serialization is an independent correspondence check,
     // not a permissive JSON parser. App serde must also check strict schemas;
     // even semantically equivalent noncanonical bytes are refused by this path.
     e = read_record("identity.json", raw);
     auto identity_json = creation_identity_json(intent);
-    if (e != Error::ok) return refuse(e);
-    if (raw != Bytes(identity_json.begin(), identity_json.end())) return refuse(Error::identity);
+    if (e != Error::ok) return refuse(e, "identity-json-read");
+    if (raw != Bytes(identity_json.begin(), identity_json.end())) return refuse(Error::identity, "identity-json-mismatch");
     e = read_record("creation.json", raw);
     auto journal_json = creation_journal_json(intent);
-    if (e != Error::ok) return refuse(e);
-    if (raw != Bytes(journal_json.begin(), journal_json.end())) return refuse(Error::identity);
+    if (e != Error::ok) return refuse(e, "creation-json-read");
+    if (raw != Bytes(journal_json.begin(), journal_json.end())) return refuse(Error::identity, "creation-json-mismatch");
     auto context = launch_context();
     auto unexposed = context;
     std::fill(unexposed.begin()+0x4000, unexposed.begin()+0x8000, 0);
-    if (launch_sha256(unexposed) != intent.context_sha256) return refuse(Error::identity);
+    if (launch_sha256(unexposed) != intent.context_sha256) return refuse(Error::identity, "context-digest");
     Error loaded = flash_.open_firmware_owned(options.directory, options.id, context, f, arg, options.erased_genesis);
-    if (loaded != Error::ok && loaded != Error::missing) return refuse(loaded);
+    if (loaded != Error::ok && loaded != Error::missing) return refuse(loaded, "store-open");
     // Store missing deliberately retains orphan .pending-* files. Explicitly
     // refuse every unknown artifact under held Store ownership before formatting.
-    e = census(); if (e != Error::ok) return refuse(e);
+    e = census(); if (e != Error::ok) return refuse(e, "store-dir-census");
     Bytes receipt;
     Error receipt_state = read_record("creation-committed.json", receipt);
-    if (receipt_state != Error::ok && receipt_state != Error::missing) return refuse(receipt_state);
+    if (receipt_state != Error::ok && receipt_state != Error::missing) return refuse(receipt_state, "receipt-read");
     if (loaded == Error::missing && (options.create_transaction.empty() || receipt_state != Error::missing))
-        return refuse(Error::conflict);
+        return refuse(Error::conflict, "store-missing-without-create-authority");
     // On loaded valid state this pure producer constructs ONLY an independent
     // synthetic expected genesis for receipt comparison. It grants no creation
     // authority and never replaces loaded banks or infers newness from them.
@@ -270,27 +301,27 @@ Error LaunchOwner::open(const LaunchOptions &options, Fault f, void *arg) {
     // defaults. Existing receipts bind this genesis too, preventing mode changes.
     if(options.erased_genesis) genesis.assign(parameter_bytes,0xff);
     else if (ns_nvram_firmware::format_new_device(ns_nvram_firmware::CreationContext::new_device,
-        1, Bytes(parameter_bytes, 0xff), genesis) != ns_nvram_firmware::FormatResult::ok) return refuse(Error::invalid);
+        1, Bytes(parameter_bytes, 0xff), genesis) != ns_nvram_firmware::FormatResult::ok) return refuse(Error::invalid, "genesis-format");
     Bytes bound(intent.context_sha256.begin(), intent.context_sha256.end());
     bound.insert(bound.end(), genesis.begin(), genesis.end());
     const std::string expected = genesis_receipt(intent, bound);
-    if (receipt_state == Error::ok && receipt != Bytes(expected.begin(), expected.end())) return refuse(Error::identity);
+    if (receipt_state == Error::ok && receipt != Bytes(expected.begin(), expected.end())) return refuse(Error::identity, "receipt-mismatch");
     if (loaded == Error::missing) {
-        e = flash_.initialize(genesis); if (e != Error::ok) return refuse(e);
+        e = flash_.initialize(genesis); if (e != Error::ok) return refuse(e, "store-initialize");
     }
     std::shared_ptr<const Snapshot> verified;
     e = flash_.verify_launch_snapshot(verified);
     // A verification failure, even missing, is never creation authority.
-    if (e != Error::ok) return refuse(e);
+    if (e != Error::ok) return refuse(e, "snapshot-verify");
     if (!verified || verified->identity != intent.id || !verified->generation || verified->payload.size() != parameter_payload_bytes)
-        return refuse(Error::invalid);
+        return refuse(Error::invalid, "snapshot-shape");
     // At generation one the actual Store must still be the attested genesis.
     // A matching receipt cannot legitimize different generation-one bytes; only
     // later committed generations may contain guest changes (including zeros).
-    if (verified->generation == 1 && verified->payload != bound) return refuse(Error::identity);
+    if (verified->generation == 1 && verified->payload != bound) return refuse(Error::identity, "generation-one-not-genesis");
     if (receipt_state == Error::missing) {
-        if (verified->generation != 1 || verified->payload != bound) return refuse(Error::conflict);
-        e = publish_receipt(expected); if (e != Error::ok) return refuse(e);
+        if (verified->generation != 1 || verified->payload != bound) return refuse(Error::conflict, "receipt-missing-after-genesis");
+        e = publish_receipt(expected); if (e != Error::ok) return refuse(e, "receipt-publish");
     }
     snapshot_ = verified; admitted_ = true; return Error::ok;
 }
