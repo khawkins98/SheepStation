@@ -1,0 +1,155 @@
+"""Generate private Finder icon resources from verified offline app packages."""
+
+import binascii
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import re
+import struct
+import tarfile
+
+from .resources import bundle, extend
+
+# The names and package locations are host policy. Neither .desktop Exec
+# strings nor paths from the Mac are interpreted here. Firefox's hicolor
+# entries are symlinks, so select its regular files directly.
+APPS = {
+    b"UcWb": (
+        "Firefox",
+        "firefox",
+        {
+            n: f"usr/lib/firefox/browser/chrome/icons/default/default{n}.png"
+            for n in (16, 32)
+        },
+    ),
+    b"UcCa": (
+        "Calculator",
+        "galculator",
+        {
+            48: "usr/share/icons/hicolor/48x48/apps/galculator.png",
+        },
+    ),
+    b"UcMp": (
+        "Mousepad",
+        "mousepad",
+        {
+            n: f"usr/share/icons/hicolor/{n}x{n}/apps/org.xfce.mousepad.png"
+            for n in (16, 32)
+        },
+    ),
+}
+MIB = 1 << 20
+
+
+class _Bounded:
+    """Limit total expansion, including tar headers and unrelated members."""
+
+    def __init__(self, stream, limit):
+        self.stream = stream
+        self.left = limit
+
+    def read(self, size):
+        data = self.stream.read(min(size, self.left + 1))
+        self.left -= len(data)
+        if self.left < 0:
+            raise ValueError("oversized Alpine payload")
+        return data
+
+
+def package_pngs(repo, digest, package, paths):
+    pattern = re.compile(
+        r"community/aarch64/"
+        + re.escape(package)
+        + r"-[0-9][A-Za-z0-9+._~-]{1,140}\.apk"
+    )
+    sizes = {path: size for size, path in paths.items()}
+    pngs = {}
+    with Path(repo).open("rb") as stream:
+        if (
+            os.fstat(stream.fileno()).st_size > 300 * MIB
+            or hashlib.file_digest(stream, "sha256").hexdigest() != digest
+        ):
+            raise ValueError("unapproved Alpine archive")
+        stream.seek(0)
+        with tarfile.open(fileobj=stream, mode="r:") as outer:
+            matches = [m for m in outer if pattern.fullmatch(m.name)]
+            if (
+                len(matches) != 1
+                or not matches[0].isreg()
+                or not 0 < matches[0].size <= 256 * MIB
+            ):
+                raise ValueError("expected one approved app package")
+            # APK v2 stores concatenated gzip/tar streams. Read regular files
+            # in memory only. Never unpack a path or follow an archive link.
+            with outer.extractfile(matches[0]) as apk, gzip.GzipFile(fileobj=apk) as gz:
+                with tarfile.open(
+                    fileobj=_Bounded(gz, 512 * MIB), mode="r|", ignore_zeros=True
+                ) as files:
+                    for m in files:
+                        if m.name not in sizes:
+                            continue
+                        n = sizes[m.name]
+                        if n in pngs or not m.isreg() or not 0 < m.size <= 65536:
+                            raise ValueError("unexpected icon member")
+                        with files.extractfile(m) as src:
+                            pngs[n] = src.read()
+    if pngs.keys() != paths.keys():
+        raise ValueError("incomplete icon set")
+    return pngs
+
+
+def padded(n):
+    return (n + 127) & ~127
+
+
+def macbinary(data, name, pngs):
+    header = bytearray(data[:128])
+    if (
+        len(header) != 128
+        or header[0]
+        or not 1 <= header[1] <= 63
+        or header[65:69] != b"APPL"
+        or header[120:122] != bytes(2)
+        or binascii.crc_hqx(header[:124], 0) != int.from_bytes(header[124:126], "big")
+    ):
+        raise ValueError("expected Retro68 application")
+    size, length = struct.unpack_from(">II", header, 83)
+    start = 128 + padded(size)
+    if size == 0 or len(data) != start + padded(length):
+        raise ValueError("unexpected MacBinary fork lengths")
+    fork = extend(
+        data[start : start + length], bundle(bytes(header[69:73]), name, pngs)
+    )
+    header[1:65] = struct.pack(">64p", name.encode("ascii"))
+    # Request bundle registration and custom icon lookup on a fresh Gallery.
+    # Clearing kHasBeenInited lets Finder choose the initial placement.
+    header[73] = (header[73] & ~0x01) | 0x24
+    struct.pack_into(">I", header, 87, len(fork))
+    struct.pack_into(">H", header, 124, binascii.crc_hqx(header[:124], 0))
+    return bytes(header) + data[128:start] + fork.ljust(padded(len(fork)), b"\0")
+
+
+def decorate(work, app, repo, digest, *, creator=None, app_digest=None):
+    """Return a new MacBinary Path in a fresh private work directory.
+
+    Supply the staging digest from the verified repository. Pass the
+    expected creator and app_digest for an independent per-slot check
+    against the exact template bytes, or prevalidate trusted templates
+    before calling. No host files are replaced and no images are cached.
+    """
+    with Path(app).open("rb") as src:
+        data = src.read(4 * MIB + 1)
+    if len(data) > 4 * MIB or data[69:73] not in APPS:
+        raise ValueError("unrecognized Gallery application")
+    if creator is not None and data[69:73] != creator:
+        raise ValueError("unexpected Gallery creator")
+    if app_digest is not None and hashlib.sha256(data).hexdigest() != app_digest:
+        raise ValueError("unexpected Gallery template digest")
+    name, package, paths = APPS[data[69:73]]
+    pngs = package_pngs(repo, digest, package, paths)
+    result = macbinary(data, name, pngs)
+    target = Path(work) / (name + ".bin")
+    with target.open("xb") as out:
+        out.write(result)
+    return target
