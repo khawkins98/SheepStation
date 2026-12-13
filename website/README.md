@@ -22,6 +22,10 @@ All pages describe the `v1.0.0-rc.2` release candidate and current `main` builds
 Hero pages wrap live native SDL3 Console captures inside a reusable CSS `.macbook-frame` so
 screenshots can be refreshed without regenerating mockup artwork.
 
+**Copy style (standing rule):** Do not use em dashes (`—`, `&mdash;`, `&#8212;`) in website HTML
+pages or UI copy. Use colons, semicolons, periods, commas, or parentheses instead (and `·` or `:`
+in page titles). `website/tools/check_site.py` enforces this rule in CI.
+
 ## Artwork
 
 See [ARTWORK.md](ARTWORK.md) for sources, credits, and screenshot limits. Only selected publication

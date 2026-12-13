@@ -103,6 +103,10 @@ def check():
             r'file://|/Users/|output/concepts/|khawkins98/NewSheep', text, re.IGNORECASE
         ):
             errors.append(f'{path.name}: local workstation, study, or private-repo URL in published source')
+        # Standing website style rule: avoid em dashes in HTML pages and JS UI copy;
+        # use colons, semicolons, periods, commas, or parentheses instead.
+        if path.suffix in {'.html', '.js'} and re.search(r'\u2014|&mdash;|&#8212;|&#x2014;', text, re.IGNORECASE):
+            errors.append(f'{path.name}: em dash found (use colons, semicolons, periods, or parentheses instead)')
     if errors:
         raise SystemExit('\n'.join(errors))
     total = sum(path.stat().st_size for path in published)

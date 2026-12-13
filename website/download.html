@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
-<title>Download — SheepStation</title>
+<title>Download · SheepStation</title>
 <meta name="description" content="Get SheepStation v1.0.0-rc.2 or build from source on GitHub: requirements, finding a universal Mac OS 9.2.2 installer, what’s new, first-launch steps, and known limits.">
 <link rel="stylesheet" href="styles.css">
 <script src="site.js" defer></script>
@@ -30,7 +30,7 @@
 <div class="alpha-story-step subhero">
 <p class="kicker">Pre-release · 01</p>
 <h1>Ready to roll. <br>Boots on.</h1>
-<p class="lede">An early public release for curious testers who don’t mind rough edges—and are happy to report what they find.</p>
+<p class="lede">An early public release for curious testers who don’t mind rough edges and are happy to report what they find.</p>
 <p class="alpha-scroll-cue">Scroll to unpack ↓</p>
 </div>
 <div class="alpha-story-step">
@@ -64,7 +64,7 @@
 <p class="kicker">Release candidate · v1.0.0-rc.2</p>
 <h2>Get the app, or build it today.</h2>
 <p>Download <code>SheepStation-v1.0.0-rc.2-macos-arm64.zip</code> from <a href="https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2">GitHub Releases ↗</a>, unzip it, and move SheepStation to Applications. Developers can also build the full app and engine from source with no proprietary files needed for compilation or offline tests.</p>
-<p>SheepStation is a release candidate—keep separate backups of any disks you care about.</p>
+<p>SheepStation is a release candidate; keep separate backups of any disks you care about.</p>
 <p>
 <a class="button" href="https://github.com/khawkins98/sheepstation/releases/tag/v1.0.0-rc.2">Download v1.0.0-rc.2 ↗</a> <a class="button" href="https://github.com/khawkins98/sheepstation#build">Build from source ↗</a>
 </p>
@@ -79,11 +79,11 @@
 <li>An Apple silicon Mac running <strong>macOS Tahoe 26.2 or later</strong> for packaged builds (Intel Macs aren’t supported; building from source may work on earlier Apple silicon macOS releases).</li>
 <li>A legally obtained universal Mac OS 9.2.2 installer ISO. Apple ROMs and Mac OS media are never included.</li>
 <li>Disk space for your system disk and software (2–32 GB; 4 GB default).</li>
-<li>Packaged releases are self-contained (engine, runtime, and archive tools bundled)—no Homebrew, source checkout, or Python needed.</li>
+<li>Packaged releases are self-contained (engine, runtime, and archive tools bundled): no Homebrew, source checkout, or Python needed.</li>
 </ul>
 <div id="installer" class="installer-note">
 <h3>Finding the installer</h3>
-<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer hosts installers. Images labeled “Mac OS 9.2.2 Universal” are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. We do not endorse external sites or link to downloads. The universal Mac OS 9.2.2 installer remains the tested, recommended gold-standard disc; other admitted 9.2.2 discs—including MacOS9Lives “Unsupported G4s” (ROM <code>10.2.1</code>, sharing the <code>v02.28</code> NanoKernel) and 9.2.2 discs carrying ROM <code>8.8.1</code>—are accepted too. Extract compressed archives (<code>.zip</code>, <code>.7z</code>) first and select the disc image inside. Licensing for any copy is your responsibility.</p>
+<p>Apple released Mac OS 9.2.2 in December 2001 as a free update and no longer hosts installers. Images labeled “Mac OS 9.2.2 Universal” are commonly found on preservation archives such as the <a href="https://archive.org">Internet Archive ↗</a> and <a href="https://www.macintoshrepository.org">Macintosh Repository ↗</a>. We do not endorse external sites or link to downloads. The universal Mac OS 9.2.2 installer remains the tested, recommended gold-standard disc; other admitted 9.2.2 discs (including MacOS9Lives “Unsupported G4s” with ROM <code>10.2.1</code>, sharing the <code>v02.28</code> NanoKernel, and 9.2.2 discs carrying ROM <code>8.8.1</code>) are accepted too. Extract compressed archives (<code>.zip</code>, <code>.7z</code>) first and select the disc image inside. Licensing for any copy is your responsibility.</p>
 </div>
 <h3>First launch</h3>
 <p>Pre-release bundles aren’t notarized by Apple yet (they are ad-hoc signed). If macOS blocks the first launch, click <strong>Done</strong>, then open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>.</p>
@@ -93,10 +93,10 @@
 <h2 id="whats-new">What’s in v1.0.0-rc.2.</h2>
 <ul>
 <li><strong>Whole-machine snapshots, Suspend &amp; Close, and Finder Hibernate.</strong> Save immutable live snapshots (<strong>Save Snapshot…</strong>), choose <strong>Suspend &amp; Close</strong>, or pick <strong>Finder → Special → Hibernate</strong> inside Mac OS 9.2.2 (installed via <strong>Setup Hibernate</strong> on Guest Tools). Restores use APFS copy-on-write (<code>clonefile</code>) and hardware-accelerated SHA-256 verification (~2.1 s to Finder for a 2.0 GiB hibernated Mac; ~1.4 s for a 16 MiB disk), survive SheepStation updates when wire formats, ROM, hardware profile, RAM layout, and disk digests match, and show a <strong>Resume</strong> button for <code>Suspended</code> Macs in the Library.</li>
-<li><strong>SheepSSL simplified modern web pages &amp; CSS reduction.</strong> On by default alongside SheepSSL HTTPS: rewrites modern pages into period-friendly HTML 4 for Netscape Navigator 4.77 and Internet Explorer 5—stripping scripts, reducing modern CSS (keeping simple fallbacks while removing unsupported rules), converting WebP/AVIF images to JPEG or PNG (up to 800 px wide), and fixing text encoding—with a “Simplified by SheepStation · View original” bar at the top of each page (toggleable per Mac in <strong>Mac Settings → Networking → Simplify modern web pages</strong>).</li>
-<li><strong>Built-in SheepStation PDF Printer.</strong> Print from any classic Mac OS 9 app via stock <strong>LaserWriter 8</strong> over Internet (NAT) networking and receive a named PDF in a host folder, with optional automatic opening in <strong>macOS Preview</strong>—powered by an on-demand, SHA-256-verified Ghostscript 10.08.0 converter with no Homebrew required.</li>
+<li><strong>SheepSSL simplified modern web pages &amp; CSS reduction.</strong> On by default alongside SheepSSL HTTPS: rewrites modern pages into period-friendly HTML 4 for Netscape Navigator 4.77 and Internet Explorer 5 (stripping scripts, reducing modern CSS by keeping simple fallbacks while removing unsupported rules, converting WebP/AVIF images to JPEG or PNG up to 800 px wide, and fixing text encoding), with a “Simplified by SheepStation · View original” bar at the top of each page (toggleable per Mac in <strong>Mac Settings → Networking → Simplify modern web pages</strong>).</li>
+<li><strong>Built-in SheepStation PDF Printer.</strong> Print from any classic Mac OS 9 app via stock <strong>LaserWriter 8</strong> over Internet (NAT) networking and receive a named PDF in a host folder, with optional automatic opening in <strong>macOS Preview</strong>. Powered by an on-demand, SHA-256-verified Ghostscript 10.08.0 converter with no Homebrew required.</li>
 <li><strong>PowerBook profile (<code>PowerBook3,2</code>) &amp; host battery telemetry.</strong> Per-Mac <strong>Machine type</strong> (<code>Automatic</code>, <code>Laptop</code>, <code>Desktop</code>) boots Mac OS 9.2.2 as a <code>PowerBook3,2</code> (<code>via-pmu</code>) on MacBooks: native Control Strip <strong>Battery Monitor</strong> (live host charge &amp; time remaining), laptop <strong>Energy Saver</strong> tabs, <strong>Apple System Profiler</strong> PowerBook/battery reporting, backlight dimming, unplugged idle throttling, and sleep/wake clock resync.</li>
-<li><strong>Host-side Mac Sleep &amp; Wake.</strong> Put a running Mac to sleep on demand or automatically when your host Mac sleeps—pausing PowerPC execution, timers, audio, and video refresh (dropping idle host CPU from ~15% to ~1.5%) while keeping RAM intact; any click or keypress wakes it cleanly.</li>
+<li><strong>Host-side Mac Sleep &amp; Wake.</strong> Put a running Mac to sleep on demand or automatically when your host Mac sleeps. Sleep pauses PowerPC execution, timers, audio, and video refresh (dropping idle host CPU from ~15% to ~1.5%) while keeping RAM intact; any click or keypress wakes it cleanly.</li>
 <li><strong>In-guest SheepStation Settings control panel.</strong> A zero-extension, 3-tab PowerPC control panel on Guest Tools (installable into <code>Control Panels</code> or <code>Apple Menu Items</code>) to rename your Mac live, toggle host audio mute, display resolution lock, or PDF <strong>Open in Preview</strong>, drag a native Platinum <strong>Mac Memory</strong> slider (<code>64 / 128 / 256 / 512 MB</code> for next start), inspect live status, and jump straight to host <strong>Mac Settings</strong> even from full screen.</li>
 <li><strong>Shared Folder fixed &amp; lone dropped files.</strong> The single-owner Shared Folder driver now claims a free unit (no longer colliding with <code>.AppleCD</code> on unit 62), falls back to classic ExtFS if needed, and is back on by default for eligible Macs. Dropping even a single classic file onto a running window without a Work Disk stages it as a disc with its resource fork and Finder type/creator metadata intact.</li>
 <li><strong>Faster ARM64 JIT &amp; lower idle CPU.</strong> Wave 2 and Wave 3 JIT improvements bring AltiVec Fractal Carbon to 13,499 MFlops (~35× QEMU), CINEBENCH 2003 to 350 CB-CPU (6.25× QEMU / 1.45× Ptolemy), cold boot to ~14 s, and Finder idle CPU to 4.0–5.1% (-76% wakeups). <a href="compare.html#performance">See benchmarks →</a></li>
@@ -106,11 +106,11 @@
 </ul>
 <h3 id="limits">Known limits</h3>
 <ul class="requirements">
-<li><strong>Pre-release stability.</strong> Installer edge cases and app compatibility issues remain possible—keep backups of disks you care about.</li>
+<li><strong>Pre-release stability.</strong> Installer edge cases and app compatibility issues remain possible; keep backups of disks you care about.</li>
 <li><strong>Virtual Memory.</strong> Requires 128 MB RAM or more; 64 MB Macs and non-9.2.2 ROMs keep Virtual Memory off.</li>
 <li><strong>AltiVec &amp; 3D compatibility.</strong> NEON-accelerated AltiVec and ATI Rage 128 Pro 3D support are both experimental; compatibility varies by title.</li>
 <li><strong>Virtual PC 6.1 scope.</strong> G4 little-endian mode is verified booting FreeDOS to the DOS prompt in Virtual PC 6.1; Windows 98/XP is not verified yet.</li>
-<li><strong>Networking.</strong> Default internet sharing is outbound-only (no inbound connections or AppleTalk). SheepSSL page simplification is best effort—complex modern web apps can still fail in Netscape 4.77 and IE 5.</li>
+<li><strong>Networking.</strong> Default internet sharing is outbound-only (no inbound connections or AppleTalk). SheepSSL page simplification is best effort: complex modern web apps can still fail in Netscape 4.77 and IE 5.</li>
 <li><strong>Audio.</strong> Some older compressed QuickTime audio (<code>QDM2</code>) currently plays silently, and sound recording isn’t implemented yet.</li>
 <li><strong>Platform.</strong> macOS on Apple silicon is the supported desktop platform; Linux desktop isn’t supported yet.</li>
 </ul>
