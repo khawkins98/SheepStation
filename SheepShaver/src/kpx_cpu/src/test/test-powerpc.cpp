@@ -825,6 +825,7 @@ private:
 	void test_vector_load(void);
 	void test_vector_load_for_shift(void);
 	void test_vector_arith(void);
+	void test_altivec_fp_rounding(void);
 };
 
 powerpc_test_cpu::powerpc_test_cpu()
@@ -2215,6 +2216,229 @@ void powerpc_test_cpu::test_vector_arith(void)
 #endif
 }
 
+void powerpc_test_cpu::test_altivec_fp_rounding(void)
+{
+#if EMU_KHEPERIX && defined(SHEEPSHAVER)
+	printf("Testing AltiVec FP round-to-nearest-even independence from FPSCR[RN]\n");
+	struct Case {
+		const char *name;
+		uint32 op;
+		uint32 a[4];
+		uint32 b[4];
+		uint32 c[4];
+		uint32 expected[4];
+	};
+	static const uint32 ONE = 0x3f800000u;
+	static const uint32 NEG_ONE = 0xbf800000u;
+	static const uint32 ONE_P1 = 0x3f800001u;
+	static const uint32 NEG_ONE_M1 = 0xbf800001u;
+	static const uint32 HALF_ULP = 0x33800000u;
+	static const uint32 NEG_HALF_ULP = 0xb3800000u;
+
+	const Case cases[] = {
+		{
+			"vaddfp",
+			_VX(4, RD, RA, RB, 10),
+			{ ONE, NEG_ONE, ONE_P1, NEG_ONE_M1 },
+			{ HALF_ULP, NEG_HALF_ULP, HALF_ULP, NEG_HALF_ULP },
+			{ 0, 0, 0, 0 },
+			{ ONE, NEG_ONE, 0x3f800002u, 0xbf800002u },
+		},
+		{
+			"vsubfp",
+			_VX(4, RD, RA, RB, 74),
+			{ ONE, NEG_ONE, ONE_P1, NEG_ONE_M1 },
+			{ NEG_HALF_ULP, HALF_ULP, NEG_HALF_ULP, HALF_ULP },
+			{ 0, 0, 0, 0 },
+			{ ONE, NEG_ONE, 0x3f800002u, 0xbf800002u },
+		},
+		{
+			"vmaddfp",
+			_VA(4, RD, RA, RB, RC, 46),
+			{ ONE, NEG_ONE, ONE_P1, NEG_ONE_M1 },
+			{ HALF_ULP, NEG_HALF_ULP, HALF_ULP, NEG_HALF_ULP },
+			{ ONE, ONE, ONE, ONE },
+			{ ONE, NEG_ONE, 0x3f800002u, 0xbf800002u },
+		},
+		{
+			"vnmsubfp",
+			_VA(4, RD, RA, RB, RC, 47),
+			{ ONE, NEG_ONE, ONE_P1, NEG_ONE_M1 },
+			{ NEG_HALF_ULP, HALF_ULP, NEG_HALF_ULP, HALF_ULP },
+			{ ONE, ONE, ONE, ONE },
+			{ NEG_ONE, ONE, 0xbf800002u, 0x3f800002u },
+		},
+		{
+			"vrefp",
+			_VX(4, RD, 0, RB, 266),
+			{ 0, 0, 0, 0 },
+			{ 0x40400000u, 0xc0400000u, 0x40a00000u, 0xc0a00000u },
+			{ 0, 0, 0, 0 },
+			{ 0x3eaaaaabu, 0xbeaaaaabu, 0x3e4ccccdu, 0xbe4ccccdu },
+		},
+		{
+			"vrsqrtefp",
+			_VX(4, RD, 0, RB, 330),
+			{ 0, 0, 0, 0 },
+			{ 0x3f803100u, 0x40000000u, 0x40400000u, 0x00800000u },
+			{ 0, 0, 0, 0 },
+			{ 0x3f7fcf0du, 0x3f3504f3u, 0x3f13cd3au, 0x5f000000u },
+		},
+		{
+			"vlogefp",
+			_VX(4, RD, 0, RB, 458),
+			{ 0, 0, 0, 0 },
+			{ 0x40200000u, 0x40400000u, 0x3e99999au, 0x3e4ccccdu },
+			{ 0, 0, 0, 0 },
+			{ 0x3fa934f1u, 0x3fcae00du, 0xbfde54e3u, 0xc0149a78u },
+		},
+		{
+			"vexptefp",
+			_VX(4, RD, 0, RB, 394),
+			{ 0, 0, 0, 0 },
+			{ 0x3f000000u, 0xbf000000u, 0x3fa66666u, 0xbfa66666u },
+			{ 0, 0, 0, 0 },
+			{ 0x3fb504f3u, 0x3f3504f3u, 0x401d9624u, 0x3ecfefc6u },
+		},
+		{
+			"vcfsx",
+			_VX(4, RD, 0, RB, 842),
+			{ 0, 0, 0, 0 },
+			{ 0x01000001u, 0x01000003u, 0xfeffffffu, 0xfefffffdu },
+			{ 0, 0, 0, 0 },
+			{ 0x4b800000u, 0x4b800002u, 0xcb800000u, 0xcb800002u },
+		},
+		{
+			"vcfux",
+			_VX(4, RD, 0, RB, 778),
+			{ 0, 0, 0, 0 },
+			{ 0x01000001u, 0x01000003u, 0x80000001u, 0xffffffffu },
+			{ 0, 0, 0, 0 },
+			{ 0x4b800000u, 0x4b800002u, 0x4f000000u, 0x4f800000u },
+		},
+	};
+
+	struct ScalarCase {
+		double f1, f2;
+		uint64 expected_dw;
+	};
+	const ScalarCase scalar_by_rn[4] = {
+		{ 1.0, ldexp(1.0, -24), 0x3ff0000000000000ULL },
+		{ 1.0 + ldexp(1.0, -23), ldexp(1.0, -24), 0x3ff0000020000000ULL },
+		{ 1.0, ldexp(1.0, -24), 0x3ff0000020000000ULL },
+		{ -1.0, -ldexp(1.0, -24), 0xbff0000020000000ULL },
+	};
+
+	const uint32 guest_vD = RAMBase + TEST_VMX_VD_OFF;
+	const uint32 guest_rA = RAMBase + TEST_VMX_RA_OFF;
+	const uint32 guest_rB = RAMBase + TEST_VMX_RB_OFF;
+	const uint32 guest_rC = RAMBase + TEST_VMX_RC_OFF;
+	const uint32 fadds_f3_f1_f2 = (59u << 26) | (3u << 21) | (1u << 16) | (2u << 11) | (21u << 1);
+	const uint32 mtfsfi_7_0 = (63u << 26) | (7u << 23) | (0u << 12) | (134u << 1);
+
+	for (uint32 rn = 0; rn < 4; ++rn) {
+		const uint32 mtfsfi_7_rn = (63u << 26) | (7u << 23) | (rn << 12) | (134u << 1);
+		for (size_t ci = 0; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
+			const Case &c = cases[ci];
+			uint32 beA[4], beB[4], beC[4], out_words[4];
+			for (int k = 0; k < 4; ++k) {
+				beA[k] = htonl(c.a[k]);
+				beB[k] = htonl(c.b[k]);
+				beC[k] = htonl(c.c[k]);
+			}
+			memset(Mac2HostAddr(guest_vD), 0, 16);
+			memcpy(Mac2HostAddr(guest_rA), beA, 16);
+			memcpy(Mac2HostAddr(guest_rB), beB, 16);
+			memcpy(Mac2HostAddr(guest_rC), beC, 16);
+
+			// Single-block sequence: set FPSCR[RN], run AltiVec op, then scalar fadds
+			// immediately after in the same block to confirm FPSCR[RN] survives.
+			uint32 code[] = {
+				POWERPC_LVX(RA, 0, RA),
+				POWERPC_LVX(RB, 0, RB),
+				POWERPC_LVX(RC, 0, RC),
+				mtfsfi_7_rn,
+				c.op,
+				fadds_f3_f1_f2,
+				POWERPC_STVX(RD, 0, RD),
+				mtfsfi_7_0,
+				POWERPC_BLR
+			};
+			set_gpr(RD, guest_vD);
+			set_gpr(RA, guest_rA);
+			set_gpr(RB, guest_rB);
+			set_gpr(RC, guest_rC);
+			fpr(1) = scalar_by_rn[rn].f1;
+			fpr(2) = scalar_by_rn[rn].f2;
+			fpr_dw(3) = 0;
+			execute(code);
+			memcpy(out_words, Mac2HostAddr(guest_vD), 16);
+			++tests;
+			bool ok = true;
+			for (int k = 0; k < 4; ++k) {
+				if (ntohl(out_words[k]) != c.expected[k])
+					ok = false;
+			}
+			if (fpr_dw(3) != scalar_by_rn[rn].expected_dw)
+				ok = false;
+			if (!ok) {
+				printf("FAIL: %s rn=%u got={%08x,%08x,%08x,%08x} exp={%08x,%08x,%08x,%08x} fadds=%016llx exp_fadds=%016llx\n",
+				       c.name, rn,
+				       ntohl(out_words[0]), ntohl(out_words[1]), ntohl(out_words[2]), ntohl(out_words[3]),
+				       c.expected[0], c.expected[1], c.expected[2], c.expected[3],
+				       (unsigned long long)fpr_dw(3), (unsigned long long)scalar_by_rn[rn].expected_dw);
+				++errors;
+			}
+		}
+
+		// Hot s_vfp_nj0_spec-eligible self-loop (>=2 VFP ops + bdnz) entered with RN=rn,
+		// followed by scalar fadds verifying FPSCR[RN] restoration.
+		uint32 beA[4] = { htonl(ONE), htonl(NEG_ONE), htonl(ONE_P1), htonl(NEG_ONE_M1) };
+		uint32 beB[4] = { htonl(HALF_ULP), htonl(NEG_HALF_ULP), htonl(HALF_ULP), htonl(NEG_HALF_ULP) };
+		uint32 beC[4] = { htonl(0), htonl(0), htonl(0), htonl(0) };
+		uint32 out_words[4];
+		memset(Mac2HostAddr(guest_vD), 0, 16);
+		memcpy(Mac2HostAddr(guest_rA), beA, 16);
+		memcpy(Mac2HostAddr(guest_rB), beB, 16);
+		memcpy(Mac2HostAddr(guest_rC), beC, 16);
+		uint32 loop_code[] = {
+			POWERPC_LVX(RA, 0, RA),
+			POWERPC_LVX(RB, 0, RB),
+			POWERPC_LVX(RC, 0, RC),
+			POWERPC_LI(8, 4),
+			POWERPC_MTSPR(8, 9),                // mtctr r8
+			mtfsfi_7_rn,
+			_VX(4, RD, RA, RB, 10),             // loop: vaddfp v3, v4, v5
+			_VX(4, 8, RD, RC, 74),              // vsubfp v8, v3, v6
+			0x4200fff8u,                        // bdnz -8
+			fadds_f3_f1_f2,
+			POWERPC_STVX(8, 0, RD),
+			mtfsfi_7_0,
+			POWERPC_BLR
+		};
+		set_gpr(RD, guest_vD);
+		set_gpr(RA, guest_rA);
+		set_gpr(RB, guest_rB);
+		set_gpr(RC, guest_rC);
+		fpr(1) = scalar_by_rn[rn].f1;
+		fpr(2) = scalar_by_rn[rn].f2;
+		fpr_dw(3) = 0;
+		execute(loop_code);
+		memcpy(out_words, Mac2HostAddr(guest_vD), 16);
+		++tests;
+		const uint32 loop_exp[4] = { ONE, NEG_ONE, 0x3f800002u, 0xbf800002u };
+		if (ntohl(out_words[0]) != loop_exp[0] || ntohl(out_words[1]) != loop_exp[1] ||
+		    ntohl(out_words[2]) != loop_exp[2] || ntohl(out_words[3]) != loop_exp[3] ||
+		    fpr_dw(3) != scalar_by_rn[rn].expected_dw) {
+			printf("FAIL: vfp_spec_loop rn=%u got={%08x,%08x,%08x,%08x} fadds=%016llx\n",
+			       rn, ntohl(out_words[0]), ntohl(out_words[1]), ntohl(out_words[2]), ntohl(out_words[3]),
+			       (unsigned long long)fpr_dw(3));
+			++errors;
+		}
+	}
+#endif
+}
+
 // Illegal handler to catch out AltiVec instruction
 #ifdef NATIVE_POWERPC
 static sigjmp_buf env;
@@ -2251,6 +2475,7 @@ bool powerpc_test_cpu::test(void)
 		test_vector_load_for_shift();
 		test_vector_load();
 		test_vector_arith();
+		test_altivec_fp_rounding();
 	}
 #endif
 

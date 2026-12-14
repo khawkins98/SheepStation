@@ -17079,6 +17079,7 @@ static inline float vscr_nj_flush_denormal(float value)
 template< class OP >
 void powerpc_cpu::execute_vector_explog(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
 	const bool nj = vscr().get_nj() != 0;
@@ -17094,6 +17095,7 @@ void powerpc_cpu::execute_vector_explog(uint32 opcode)
 
 void powerpc_cpu::execute_vlogefp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
 	const bool nj = vscr().get_nj() != 0;
@@ -17165,6 +17167,7 @@ void powerpc_cpu::execute_vector_directional_round(uint32 opcode)
 
 void powerpc_cpu::execute_vaddfp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vA = operand_vA_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
@@ -17194,6 +17197,7 @@ void powerpc_cpu::execute_vaddfp(uint32 opcode)
 
 void powerpc_cpu::execute_vsubfp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vA = operand_vA_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
@@ -17223,6 +17227,7 @@ void powerpc_cpu::execute_vsubfp(uint32 opcode)
 
 void powerpc_cpu::execute_vmaddfp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vA = operand_vA_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vC = operand_vC_V4SF::const_ref(this, opcode);
@@ -17256,6 +17261,7 @@ void powerpc_cpu::execute_vmaddfp(uint32 opcode)
 
 void powerpc_cpu::execute_vnmsubfp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vA = operand_vA_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vC = operand_vC_V4SF::const_ref(this, opcode);
@@ -17293,6 +17299,7 @@ void powerpc_cpu::execute_vnmsubfp(uint32 opcode)
  * apply NJ at the operand and result boundaries. */
 void powerpc_cpu::execute_vrefp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
 	const bool nj = vscr().get_nj() != 0;
@@ -17309,6 +17316,7 @@ void powerpc_cpu::execute_vrefp(uint32 opcode)
 
 void powerpc_cpu::execute_vrsqrtefp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
 	const bool nj = vscr().get_nj() != 0;
@@ -17321,6 +17329,18 @@ void powerpc_cpu::execute_vrsqrtefp(uint32 opcode)
 			nj ? vscr_nj_flush_denormal(d) : d);
 	}
 	increment_pc(4);
+}
+
+void powerpc_cpu::execute_vcfsx(uint32 opcode)
+{
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
+	execute_vector_arith<op_cvt_si2fp<int32>, operand_vD_V4SF, operand_vA_UIMM, operand_vB_V4SIs, operand_vC_NONE, fake_bit_field< bool, false >, 0>(opcode);
+}
+
+void powerpc_cpu::execute_vcfux(uint32 opcode)
+{
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
+	execute_vector_arith<op_cvt_si2fp<uint32>, operand_vD_V4SF, operand_vA_UIMM, operand_vB_V4SI, operand_vC_NONE, fake_bit_field< bool, false >, 0>(opcode);
 }
 
 // ALTIVECPEM Rev. 3 vmaxfp §6-72 and vminfp §6-81 require VSCR[NJ] to

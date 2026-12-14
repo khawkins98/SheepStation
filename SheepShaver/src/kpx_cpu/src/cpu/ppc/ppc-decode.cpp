@@ -1242,12 +1242,12 @@ const powerpc_cpu::instr_info_t powerpc_cpu::powerpc_ii_table[] = {
 	  VX_form, 4, 1154, CFLOW_NORMAL
 	},
 	{ "vcfsx",
-	  EXECUTE_VECTOR_ARITH(cvt_si2fp<int32>, V4SF, UIMM, V4SIs, NONE),
+	  &powerpc_cpu::execute_vcfsx,
 	  PPC_I(VCFSX),
 	  VX_form, 4, 842, CFLOW_NORMAL
 	},
 	{ "vcfux",
-	  EXECUTE_VECTOR_ARITH(cvt_si2fp<uint32>, V4SF, UIMM, V4SI, NONE),
+	  &powerpc_cpu::execute_vcfux,
 	  PPC_I(VCFUX),
 	  VX_form, 4, 778, CFLOW_NORMAL
 	},
