@@ -91,14 +91,14 @@ static int choose_single_browser(void)
  * (enabled by canBackground in install_certificate.r) lets Netscape switch to the front
  * before our Continue alert appears in the background layer.
  */
-static void install_both_browsers(void)
+static Boolean install_both_browsers(void)
 {
     FSSpec nav_doc, ie_doc;
     AlertStdAlertParamRec p;
     SInt16 item = 0;
 
     if (!resolve_install_doc(kNavigator, &nav_doc) || !resolve_install_doc(kExplorer, &ie_doc)) {
-        return;
+        return false;
     }
 
     if (gt_open_document_in_app(gBrowsers[kNavigator].creator,
@@ -108,10 +108,9 @@ static void install_both_browsers(void)
                                          "continue to open Internet Explorer 5.",
                         (ConstStringPtr) "\pContinue to IE",
                         (ConstStringPtr) "\pCancel")) {
-            return;
+            return false;
         }
-        open_browser_doc(kExplorer, &ie_doc);
-        return;
+        return open_browser_doc(kExplorer, &ie_doc);
     }
 
     gt_yield_ticks(45);
@@ -129,16 +128,19 @@ static void install_both_browsers(void)
                                        "Continue to open Internet Explorer 5.",
                       &p, &item) != noErr ||
         item != kAlertStdAlertOKButton) {
-        return;
+        /* Netscape was already opened with the certificate install page. */
+        return true;
     }
 
     open_browser_doc(kExplorer, &ie_doc);
+    return true;
 }
 
 int main(void)
 {
     FSSpec doc;
     short i;
+    Boolean opened = false;
 
     gt_init_toolbox();
 
@@ -165,25 +167,31 @@ int main(void)
             return 0;
         }
         if (item == kAlertStdAlertOKButton) {
-            install_both_browsers();
+            opened = install_both_browsers();
         } else if (item == kAlertStdAlertOtherButton) {
             int choice = choose_single_browser();
             if (choice >= 0 && resolve_install_doc(choice, &doc)) {
-                open_browser_doc(choice, &doc);
+                opened = open_browser_doc(choice, &doc);
             }
+        }
+        if (opened) {
+            gt_emit_guest_tools_installed(0UL, true, false);
         }
         return 0;
     }
 
     if (gBrowsers[kNavigator].found) {
-        if (resolve_install_doc(kNavigator, &doc)) open_browser_doc(kNavigator, &doc);
+        if (resolve_install_doc(kNavigator, &doc)) opened = open_browser_doc(kNavigator, &doc);
     } else if (gBrowsers[kExplorer].found) {
-        if (resolve_install_doc(kExplorer, &doc)) open_browser_doc(kExplorer, &doc);
+        if (resolve_install_doc(kExplorer, &doc)) opened = open_browser_doc(kExplorer, &doc);
     } else {
         gt_alert(kAlertStopAlert,
                  "\pThis Mac has neither Netscape Navigator nor Internet Explorer, so there is no "
                  "browser to install the SheepStation certificate in.",
                  NULL);
+    }
+    if (opened) {
+        gt_emit_guest_tools_installed(0UL, true, false);
     }
     return 0;
 }

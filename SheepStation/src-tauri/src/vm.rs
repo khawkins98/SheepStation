@@ -358,6 +358,10 @@ pub struct VmProfile {
     /// surface a non-intrusive update cue when a newer Guest Tools bundle ships.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_tools_seen: Option<crate::guest_tools::SeenGuestTools>,
+    /// Guest-reported Guest Tools installation state from the in-guest handshake,
+    /// distinct from `guest_tools_seen` (which only records disc insertion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_tools_installed: Option<crate::guest_tools::InstalledGuestTools>,
     /// User chose "Don't ask again for this Mac" on the first-run Guest Tools setup prompt.
     /// Written as absence when false so older manifests remain untouched.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3008,6 +3012,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         native_nvram_device,
         native_nvram_disabled: false,
         guest_tools_seen: None,
+        guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
         console_transport: None,
     };
@@ -3245,6 +3250,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         native_nvram_device: None,
         native_nvram_disabled: false,
         guest_tools_seen: None,
+        guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
         console_transport: None,
     };
@@ -3952,6 +3958,25 @@ pub fn set_guest_tools_seen(
     Ok(updated)
 }
 
+pub fn record_guest_tools_installed(
+    id: &str,
+    disc: u32,
+    cert: bool,
+    tz: bool,
+) -> Result<VmProfile, String> {
+    let mut vms = load_manifest();
+    let vm = vms
+        .iter_mut()
+        .find(|v| v.id == id)
+        .ok_or_else(|| format!("Mac '{}' not found", id))?;
+    let entry = vm.guest_tools_installed.get_or_insert_with(Default::default);
+    entry.merge_report(disc, cert, tz);
+    vm.last_modified = Some(now_timestamp());
+    let updated = vm.clone();
+    save_manifest_checked(&vms)?;
+    Ok(updated)
+}
+
 pub fn set_guest_tools_prompt_dismissed(id: &str, dismissed: bool) -> Result<VmProfile, String> {
     let mut vms = load_manifest();
     let vm = vms
@@ -4142,6 +4167,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         native_nvram_device: copy_device,
         native_nvram_disabled: false,
         guest_tools_seen: source.guest_tools_seen,
+        guest_tools_installed: source.guest_tools_installed,
         guest_tools_prompt_dismissed: source.guest_tools_prompt_dismissed,
         console_transport: source.console_transport,
     };
@@ -6136,6 +6162,7 @@ mod tests {
             native_nvram_device: None,
             native_nvram_disabled: false,
             guest_tools_seen: None,
+            guest_tools_installed: None,
             guest_tools_prompt_dismissed: false,
             console_transport: None,
         };
@@ -8082,6 +8109,37 @@ mod tests {
             assert_eq!(updated.guest_tools_seen.as_ref(), Some(&seen));
             assert_eq!(get_profile(&profile.id).unwrap().guest_tools_seen, Some(seen.clone()));
             assert!(set_guest_tools_seen("missing.sheepvm", seen).is_err());
+        });
+    }
+
+    #[test]
+    fn guest_tools_installed_persists_backward_compatibly_on_profile() {
+        with_temp_dir(|_| {
+            let profile = small_native_profile();
+            assert_eq!(profile.guest_tools_installed, None);
+            let json = serde_json::to_value(&profile).unwrap();
+            assert!(json.get("guest_tools_installed").is_none());
+
+            let after_cert = record_guest_tools_installed(&profile.id, 0, true, false).unwrap();
+            let expected_cert = crate::guest_tools::InstalledGuestTools {
+                disc_version: None,
+                cert_installed: true,
+                tz_installed: false,
+            };
+            assert_eq!(after_cert.guest_tools_installed.as_ref(), Some(&expected_cert));
+
+            let after_wizard = record_guest_tools_installed(&profile.id, 7, false, true).unwrap();
+            let expected_full = crate::guest_tools::InstalledGuestTools {
+                disc_version: Some(7),
+                cert_installed: true,
+                tz_installed: true,
+            };
+            assert_eq!(after_wizard.guest_tools_installed.as_ref(), Some(&expected_full));
+            assert_eq!(
+                get_profile(&profile.id).unwrap().guest_tools_installed,
+                Some(expected_full)
+            );
+            assert!(record_guest_tools_installed("missing.sheepvm", 7, true, true).is_err());
         });
     }
 

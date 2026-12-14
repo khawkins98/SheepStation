@@ -47,6 +47,9 @@ export interface GuestToolsStatus {
   seenDiscVersion: number | null;
   updatedComponents: string[];
   holdingOlderDisc: boolean;
+  installedDiscVersion?: number | null;
+  certInstalled?: boolean;
+  tzInstalled?: boolean;
 }
 
 export const GUEST_TOOLS_LABEL = "Insert Guest Tools";
@@ -149,4 +152,46 @@ export function guestToolsUpdateCue(status: GuestToolsStatus | null | undefined)
   return showHoldingOlderDisc
     ? `${base} An older Guest Tools disc is in the drive — eject it, then insert Guest Tools to update.`
     : base;
+}
+
+export interface GuestToolsInstallSummary {
+  kind: "installed" | "disc-seen" | "unseen";
+  text: string;
+}
+
+/**
+ * Distinguish guest-reported Guest Tools installation (from the in-guest handshake) from
+ * disc-seen-only (disc inserted into the drive without a setup completion report).
+ * Design precedent: `utmapp/UTM` (`SPICE vdagent`), `insidegui/VirtualBuddy`
+ * (`GuestAdditionsDiskImage.swift`), `mihaip/infinite-mac`.
+ */
+export function guestToolsInstallSummary(
+  status: GuestToolsStatus | null | undefined,
+): GuestToolsInstallSummary | null {
+  if (!status || !status.available) return null;
+  const installedDisc = status.installedDiscVersion ?? null;
+  const certInstalled = Boolean(status.certInstalled);
+  const tzInstalled = Boolean(status.tzInstalled);
+
+  if (installedDisc != null || certInstalled || tzInstalled) {
+    const versionPart = installedDisc != null ? ` (v${installedDisc})` : "";
+    const certPart = certInstalled ? "CA cert: installed" : "CA cert: not reported";
+    const tzPart = tzInstalled ? "Time zone: synced" : "Time zone: not reported";
+    return {
+      kind: "installed",
+      text: `Reported installed in Mac OS${versionPart} — ${certPart}; ${tzPart}.`,
+    };
+  }
+
+  if (status.seenDiscVersion != null) {
+    return {
+      kind: "disc-seen",
+      text: `Disc v${status.seenDiscVersion} inserted only (in-guest setup not reported yet).`,
+    };
+  }
+
+  return {
+    kind: "unseen",
+    text: "Not installed yet (disc not inserted).",
+  };
 }

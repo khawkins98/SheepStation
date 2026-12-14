@@ -132,6 +132,16 @@ int main(void) {
     assert(strcmp(g_last_msg, "[SHEEPSTATION-TESTBENCH]rc=7 nonce=abc123") == 0);
     assert(g_call_universal_proc_calls == 2u);
 
+    /* 5. Guest Tools installed-version formatter clamps bounds and formats canonical key=val pairs. */
+    char gt_buf[96];
+    assert(gt_format_guest_tools_installed(gt_buf, sizeof(gt_buf), 7UL, 1u, 0u) > 0);
+    assert(strcmp(gt_buf, "[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=1 tz=0") == 0);
+    assert(gt_format_guest_tools_installed(gt_buf, sizeof(gt_buf), 0UL, 0u, 1u) > 0);
+    assert(strcmp(gt_buf, "[SHEEPSTATION-SETTINGS]guest-tools-installed disc=0 cert=0 tz=1") == 0);
+    assert(gt_format_guest_tools_installed(gt_buf, sizeof(gt_buf), 99999UL, 1u, 1u) > 0);
+    assert(strcmp(gt_buf, "[SHEEPSTATION-SETTINGS]guest-tools-installed disc=65535 cert=1 tz=1") == 0);
+    assert(gt_format_guest_tools_installed(gt_buf, 16, 7UL, 1u, 1u) == 0);
+
     printf("PASS guest_tools_host_guard\n");
     return 0;
 }
@@ -208,6 +218,10 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             ("get_classic_software.c", "gt_host_present()"),
             ("setup_hibernate.c", "gt_host_present()"),
             ("testbench_report.h", "gt_host_present()"),
+            ("guest_tools_common.h", "gt_host_present()"),
+            ("setup_guest_tools.c", "gt_emit_guest_tools_installed"),
+            ("install_certificate.c", "gt_emit_guest_tools_installed"),
+            ("set_time_zone.c", "gt_emit_guest_tools_installed"),
             ("hibernate-init/hibernate_init.c", "0x53485354"),
         ):
             text = (LAUNCHER / rel).read_text(encoding="utf-8")

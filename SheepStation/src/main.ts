@@ -4193,6 +4193,9 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
     case "guest_settings_action":
       await handleGuestSettingsAction(id, event);
       break;
+    case "guest_tools_installed":
+      void reloadGuestToolsStatus(id);
+      break;
     case "hibernate_requested":
       if (!snapshotBusyByVm.has(id)) {
         snapshotRaiseLibraryOnError.add(id);

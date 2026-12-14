@@ -833,6 +833,25 @@ int main(void)
         }
     }
 
+    {
+        Boolean ran_any = false;
+        Boolean cert_ran = false;
+        Boolean tz_ran = false;
+        for (i = 0; i < manifest.count; i++) {
+            if (manifest.items[i].outcome == kOutcomeRan) {
+                ran_any = true;
+                if (strcmp(manifest.items[i].id, "secure-web-certificate") == 0) {
+                    cert_ran = true;
+                } else if (strcmp(manifest.items[i].id, "set-time-zone") == 0) {
+                    tz_ran = true;
+                }
+            }
+        }
+        if (ran_any && manifest.disc_version > 0) {
+            gt_emit_guest_tools_installed((unsigned long)manifest.disc_version, cert_ran, tz_ran);
+        }
+    }
+
     show_summary_alert(&manifest, stopped_early);
     return 0;
 }

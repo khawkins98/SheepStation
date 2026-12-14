@@ -5,6 +5,7 @@ import {
   GUEST_TOOLS_NOT_RUNNING,
   GUEST_TOOLS_TRAY_FULL,
   GUEST_TOOLS_UPDATE_LABEL,
+  guestToolsInstallSummary,
   guestToolsInsertedMessage,
   guestToolsNotes,
   guestToolsReadiness,
@@ -267,5 +268,41 @@ describe("Guest Tools surfaces", () => {
       mainTs.indexOf('registerSettingsUnlisten(listen("vm-samepid-restarted"', settingsVmUpdatedStart),
     );
     expect(settingsVmUpdated).toContain("reloadGuestToolsStatus(settingsVmId");
+  });
+
+  it("distinguishes reported Guest Tools installation (disc/cert/tz) from disc-seen-only", () => {
+    expect(guestToolsInstallSummary(null)).toBeNull();
+    expect(guestToolsInstallSummary(status(true, { available: false }))).toBeNull();
+
+    const unseen = guestToolsInstallSummary(status());
+    expect(unseen?.kind).toBe("unseen");
+    expect(unseen?.text).toContain("Not installed yet");
+
+    const seenOnly = guestToolsInstallSummary(status(true, { seenDiscVersion: 7 }));
+    expect(seenOnly?.kind).toBe("disc-seen");
+    expect(seenOnly?.text).toContain("Disc v7 inserted only");
+
+    const installed = guestToolsInstallSummary(status(true, {
+      discVersion: 7,
+      seenDiscVersion: 7,
+      installedDiscVersion: 7,
+      certInstalled: true,
+      tzInstalled: false,
+    }));
+    expect(installed?.kind).toBe("installed");
+    expect(installed?.text).toContain("v7");
+    expect(installed?.text).toContain("CA cert: installed");
+    expect(installed?.text).toContain("Time zone: not reported");
+
+    const html = renderGuestToolsGroup(mac(), true, status(true, {
+      discVersion: 7,
+      seenDiscVersion: 7,
+      installedDiscVersion: 7,
+      certInstalled: true,
+      tzInstalled: true,
+    }));
+    expect(html).toContain('id="guest-tools-install-status"');
+    expect(html).toContain('data-guest-tools-install-status="installed"');
+    expect(html).toContain("Time zone: synced");
   });
 });
