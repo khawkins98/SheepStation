@@ -16200,13 +16200,74 @@ struct MacMenuItems {
     edit_menu: tauri::menu::Submenu<tauri::Wry>,
 }
 
+const WEBVIEW_ZOOM_MIN: f64 = 0.75;
+const WEBVIEW_ZOOM_MAX: f64 = 2.0;
+const WEBVIEW_ZOOM_DEFAULT: f64 = 1.0;
+const WEBVIEW_ZOOM_STEP: f64 = 0.125;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebviewZoomAction {
+    In,
+    Out,
+    Reset,
+}
+
+#[derive(Default)]
+struct WebviewZoomState(Mutex<HashMap<String, f64>>);
+
+impl WebviewZoomState {
+    fn apply(&self, label: &str, action: WebviewZoomAction) -> f64 {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let current = guard.get(label).copied().unwrap_or(WEBVIEW_ZOOM_DEFAULT);
+        let next = next_webview_zoom(current, action);
+        if (next - WEBVIEW_ZOOM_DEFAULT).abs() < f64::EPSILON {
+            guard.remove(label);
+        } else {
+            guard.insert(label.to_string(), next);
+        }
+        next
+    }
+
+    fn remove(&self, label: &str) {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.remove(label);
+        }
+    }
+}
+
+// Clamp WebView zoom to safe bounds so repeated CmdOrCtrl+Shift+= / CmdOrCtrl+Shift+-
+// steps remain legible and recoverable via Actual Size (CmdOrCtrl+Shift+0).
+// Two-modifier shortcuts preserve IA spec 3.9.1 (the guest owns bare Command keys).
+// Design reference: utmapp/UTM (VMWizardView.swift, Apache-2.0) and
+// insidegui/VirtualBuddy (VirtualBuddyGuest/GuestAppDelegate.swift, BSD-2-Clause),
+// with original Rust implementation in SheepStation.
+fn next_webview_zoom(current: f64, action: WebviewZoomAction) -> f64 {
+    let raw = match action {
+        WebviewZoomAction::In => current + WEBVIEW_ZOOM_STEP,
+        WebviewZoomAction::Out => current - WEBVIEW_ZOOM_STEP,
+        WebviewZoomAction::Reset => WEBVIEW_ZOOM_DEFAULT,
+    };
+    raw.clamp(WEBVIEW_ZOOM_MIN, WEBVIEW_ZOOM_MAX)
+}
+
+fn webview_zoom_action_for_menu_id(id: &str) -> Option<WebviewZoomAction> {
+    match id {
+        "view.zoom_in" => Some(WebviewZoomAction::In),
+        "view.zoom_out" => Some(WebviewZoomAction::Out),
+        "view.zoom_reset" => Some(WebviewZoomAction::Reset),
+        _ => None,
+    }
+}
+
 // The frontend's closed command table remains authoritative for individual ids.
 // Admit each routed namespace here: a mac-only filter silently drops View and
 // Devices before their existing JavaScript actions can run.
 const FRONTEND_MENU_NAMESPACES: &[&str] = &["file.", "mac.", "view.", "devices.", "help."];
 
 fn frontend_menu_command(id: &str) -> bool {
-    !id.ends_with(".reason") && FRONTEND_MENU_NAMESPACES.iter().any(|prefix| id.starts_with(prefix))
+    !id.ends_with(".reason")
+        && webview_zoom_action_for_menu_id(id).is_none()
+        && FRONTEND_MENU_NAMESPACES.iter().any(|prefix| id.starts_with(prefix))
 }
 
 /// What the front window can currently do, as the frontend sees it.
@@ -16683,6 +16744,7 @@ fn main() {
     let builder = builder
         .manage(StageOperations::default())
         .manage(PendingOpenQueue::new(initial_open_paths))
+        .manage(WebviewZoomState::default())
         .manage(AppState {
             running: Mutex::new(HashMap::new()),
             inspector: Arc::new(Mutex::new(HashMap::new())),
@@ -16746,6 +16808,15 @@ fn main() {
                 MenuItemBuilder::with_id("devices.release", "Release Input").build(app)?;
             let full_screen = MenuItemBuilder::with_id("view.fullscreen", "Full Screen")
                 .accelerator("CmdOrCtrl+Ctrl+F")
+                .build(app)?;
+            let zoom_in = MenuItemBuilder::with_id("view.zoom_in", "Zoom In")
+                .accelerator("CmdOrCtrl+Shift+=")
+                .build(app)?;
+            let zoom_out = MenuItemBuilder::with_id("view.zoom_out", "Zoom Out")
+                .accelerator("CmdOrCtrl+Shift+-")
+                .build(app)?;
+            let zoom_reset = MenuItemBuilder::with_id("view.zoom_reset", "Actual Size")
+                .accelerator("CmdOrCtrl+Shift+0")
                 .build(app)?;
 
             // Additional per-Mac and library verbs that previously existed only as buttons.
@@ -16819,6 +16890,10 @@ fn main() {
 
             let view_menu = SubmenuBuilder::new(app, "View")
                 .item(&full_screen)
+                .separator()
+                .item(&zoom_in)
+                .item(&zoom_out)
+                .item(&zoom_reset)
                 .separator()
                 .item(&emulator_window)
                 .item(&hide_emulator_window)
@@ -17027,6 +17102,17 @@ fn main() {
                     app.exit(0);
                     return;
                 }
+                if let Some(action) = webview_zoom_action_for_menu_id(&id) {
+                    if let Some((_, window)) = app
+                        .webview_windows()
+                        .into_iter()
+                        .find(|(_, window)| window.is_focused().unwrap_or(false))
+                    {
+                        let zoom = app.state::<WebviewZoomState>().apply(window.label(), action);
+                        let _ = window.set_zoom(zoom);
+                    }
+                    return;
+                }
                 if !frontend_menu_command(&id) {
                     return;
                 }
@@ -17105,6 +17191,14 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building SheepStation")
         .run(|app, event| {
+            if let tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } = &event
+            {
+                app.state::<WebviewZoomState>().remove(label);
+            }
             #[cfg(target_os = "macos")]
             match event {
                 // Clicking the Dock icon is the first thing a Mac user tries after closing a
@@ -17589,5 +17683,45 @@ mod tests {
             opened_urls_to_paths(&urls),
             vec!["/Users/test/My Mac.sheepstation", "/Users/test/Legacy.sheepvm"]
         );
+    }
+
+    #[test]
+    fn view_menu_declares_zoom_items_with_accelerators_and_clamped_bounds() {
+        assert!((WEBVIEW_ZOOM_MIN - 0.75).abs() < f64::EPSILON);
+        assert!((WEBVIEW_ZOOM_MAX - 2.0).abs() < f64::EPSILON);
+        assert!((WEBVIEW_ZOOM_DEFAULT - 1.0).abs() < f64::EPSILON);
+
+        assert_eq!(webview_zoom_action_for_menu_id("view.zoom_in"), Some(WebviewZoomAction::In));
+        assert_eq!(webview_zoom_action_for_menu_id("view.zoom_out"), Some(WebviewZoomAction::Out));
+        assert_eq!(webview_zoom_action_for_menu_id("view.zoom_reset"), Some(WebviewZoomAction::Reset));
+        assert_eq!(webview_zoom_action_for_menu_id("view.fullscreen"), None);
+
+        assert!(!frontend_menu_command("view.zoom_in"));
+        assert!(!frontend_menu_command("view.zoom_out"));
+        assert!(!frontend_menu_command("view.zoom_reset"));
+
+        let up = next_webview_zoom(WEBVIEW_ZOOM_DEFAULT, WebviewZoomAction::In);
+        assert!(up > WEBVIEW_ZOOM_DEFAULT && up <= WEBVIEW_ZOOM_MAX);
+        assert!((next_webview_zoom(WEBVIEW_ZOOM_MAX, WebviewZoomAction::In) - WEBVIEW_ZOOM_MAX).abs() < f64::EPSILON);
+
+        let down = next_webview_zoom(WEBVIEW_ZOOM_DEFAULT, WebviewZoomAction::Out);
+        assert!(down < WEBVIEW_ZOOM_DEFAULT && down >= WEBVIEW_ZOOM_MIN);
+        assert!((next_webview_zoom(WEBVIEW_ZOOM_MIN, WebviewZoomAction::Out) - WEBVIEW_ZOOM_MIN).abs() < f64::EPSILON);
+        assert!((next_webview_zoom(1.5, WebviewZoomAction::Reset) - WEBVIEW_ZOOM_DEFAULT).abs() < f64::EPSILON);
+
+        let state = WebviewZoomState::default();
+        let z1 = state.apply("main", WebviewZoomAction::In);
+        assert!(z1 > 1.0);
+        assert!((state.apply("help", WebviewZoomAction::Reset) - 1.0).abs() < f64::EPSILON);
+        assert!((state.apply("main", WebviewZoomAction::Reset) - 1.0).abs() < f64::EPSILON);
+        state.remove("main");
+
+        let src = include_str!("main.rs");
+        assert!(src.contains("MenuItemBuilder::with_id(\"view.zoom_in\", \"Zoom In\")"));
+        assert!(src.contains("MenuItemBuilder::with_id(\"view.zoom_out\", \"Zoom Out\")"));
+        assert!(src.contains("MenuItemBuilder::with_id(\"view.zoom_reset\", \"Actual Size\")"));
+        assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+=\")"));
+        assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+-\")"));
+        assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+0\")"));
     }
 }

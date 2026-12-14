@@ -72,10 +72,27 @@ let inspectorStatsSnapshots: { ts: number; stats: any }[] = [];
 let inspectorGuestSnapshots: { ts: number; state: any }[] = [];
 let inspectorRecordStartTime = 0;
 
+const INSPECTOR_TABS: readonly { id: string; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "timeline", label: "Timeline" },
+  { id: "log", label: "Log" },
+  { id: "registers", label: "Registers" },
+  { id: "memory", label: "Memory" },
+  { id: "hotblocks", label: "Hot Blocks" },
+  { id: "analysis", label: "Analysis" },
+  { id: "compare", label: "Compare" },
+  { id: "debug", label: "Debug" },
+];
+
 export function renderInspectorWindow(vmId: string, vmName: string): () => void {
   const app = document.getElementById("app")!;
   const initialJitProfile = readDebugEnvVars(vmId).NS_JIT_PROFILE === "1";
 
+  // Keep section navigation in a WAI-ARIA tablist with roving tabindex so keyboard and
+  // VoiceOver users can move directly between inspector sections.
+  // Design reference: utmapp/UTM (VMWizardView.swift, Apache-2.0) and
+  // insidegui/VirtualBuddy (VirtualBuddyGuest/GuestAppDelegate.swift, BSD-2-Clause),
+  // with original TypeScript implementation in SheepStation.
   app.innerHTML = `
     <div class="inspector-window">
       <div class="inspector-toolbar">
@@ -85,19 +102,21 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
         <button class="btn btn-secondary btn-sm" id="inspector-load-session">Load…</button>
         <button class="btn btn-secondary btn-sm" id="inspector-record-btn">Record</button>
       </div>
-        <nav class="inspector-toolbar__tabs" aria-label="Inspector sections">
-          <button class="inspector-toolbar__tab inspector-toolbar__tab--active" data-panel="overview">Overview</button>
-          <button class="inspector-toolbar__tab" data-panel="timeline">Timeline</button>
-          <button class="inspector-toolbar__tab" data-panel="log">Log</button>
-          <button class="inspector-toolbar__tab" data-panel="registers">Registers</button>
-          <button class="inspector-toolbar__tab" data-panel="memory">Memory</button>
-          <button class="inspector-toolbar__tab" data-panel="hotblocks">Hot Blocks</button>
-          <button class="inspector-toolbar__tab" data-panel="analysis">Analysis</button>
-          <button class="inspector-toolbar__tab" data-panel="compare">Compare</button>
-          <button class="inspector-toolbar__tab" data-panel="debug">Debug</button>
-        </nav>
+        <div class="inspector-toolbar__tabs" role="tablist" aria-label="Inspector sections" aria-orientation="vertical">
+          ${INSPECTOR_TABS.map((t, index) => `
+          <button
+            type="button"
+            class="inspector-toolbar__tab${index === 0 ? " inspector-toolbar__tab--active" : ""}"
+            id="inspector-tab-${t.id}"
+            role="tab"
+            aria-selected="${index === 0 ? "true" : "false"}"
+            aria-controls="panel-${t.id}"
+            tabindex="${index === 0 ? "0" : "-1"}"
+            data-panel="${t.id}"
+          >${t.label}</button>`).join("")}
+        </div>
       <div class="inspector-panels">
-        <div class="inspector-panel" id="panel-overview">
+        <div class="inspector-panel" id="panel-overview" role="tabpanel" aria-labelledby="inspector-tab-overview" tabindex="0">
           <div class="inspector-section">
             <h3 class="inspector-heading">Guest State</h3>
             <div id="insp-guest-state" class="inspector-guest-state">
@@ -109,7 +128,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             <div id="insp-stats" class="inspector-stats"><p class="ss-text-muted">Waiting for data...</p></div>
           </div>
         </div>
-        <div class="inspector-panel" id="panel-timeline" style="display:none">
+        <div class="inspector-panel" id="panel-timeline" role="tabpanel" aria-labelledby="inspector-tab-timeline" tabindex="0" style="display:none">
           <div class="inspector-section">
             <h3 class="inspector-heading">Session Timeline</h3>
             <div id="insp-session-info" class="ss-text-muted" style="margin-bottom: 8px;"></div>
@@ -124,13 +143,13 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             <div id="insp-session-stats" class="inspector-log"></div>
           </div>
         </div>
-        <div class="inspector-panel" id="panel-log" style="display:none">
+        <div class="inspector-panel" id="panel-log" role="tabpanel" aria-labelledby="inspector-tab-log" tabindex="0" style="display:none">
           <div class="inspector-section">
             <h3 class="inspector-heading">Emulator Log</h3>
             <div id="insp-log" class="inspector-log"><p class="ss-text-muted">No log output yet.</p></div>
           </div>
         </div>
-        <div class="inspector-panel" id="panel-registers" style="display:none">
+        <div class="inspector-panel" id="panel-registers" role="tabpanel" aria-labelledby="inspector-tab-registers" tabindex="0" style="display:none">
           <div class="inspector-section">
             <h3 class="inspector-heading">PowerPC Registers</h3>
             <button class="btn btn-secondary btn-sm" id="insp-refresh-regs">↻ Snapshot</button>
@@ -139,7 +158,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             </div>
           </div>
         </div>
-        <div class="inspector-panel" id="panel-memory" style="display:none">
+        <div class="inspector-panel" id="panel-memory" role="tabpanel" aria-labelledby="inspector-tab-memory" tabindex="0" style="display:none">
           <div class="inspector-section">
             <h3 class="inspector-heading">Guest Memory</h3>
             <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
@@ -169,7 +188,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             </div>
           </div>
         </div>
-        <div class="inspector-panel" id="panel-hotblocks" style="display:none">
+        <div class="inspector-panel" id="panel-hotblocks" role="tabpanel" aria-labelledby="inspector-tab-hotblocks" tabindex="0" style="display:none">
           <div class="inspector-section">
             <h3 class="inspector-heading">Hot Blocks (B1 Profiler)</h3>
             <p class="ss-text-muted" style="margin-bottom: 8px;">Requires <code>NS_JIT_PROFILE=1</code> — enable Execution Profiler in the Debug tab or Settings → Diagnostics before starting this Mac.</p>
@@ -196,7 +215,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             </div>
           </div>
         </div>
-        <div class="inspector-panel" id="panel-analysis" style="display:none">
+        <div class="inspector-panel" id="panel-analysis" role="tabpanel" aria-labelledby="inspector-tab-analysis" tabindex="0" style="display:none">
           <div class="inspector-section">
             <h3 class="inspector-heading">Instruction Mix</h3>
             <p class="ss-text-muted" style="margin-bottom: 8px;">Which PPC opcodes execute most — identifies optimization targets.</p>
@@ -210,7 +229,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             <div id="insp-heatmap" style="margin-top: 8px;"><p class="ss-text-muted">Click "Refresh" after a profiled run.</p></div>
           </div>
         </div>
-        <div class="inspector-panel" id="panel-compare" style="display:none">
+        <div class="inspector-panel" id="panel-compare" role="tabpanel" aria-labelledby="inspector-tab-compare" tabindex="0" style="display:none">
           <div class="inspector-section">
             <h3 class="inspector-heading">Session Comparison</h3>
             <p class="ss-text-muted" style="margin-bottom: 8px;">Load two .sheepshaver-profile files to compare before/after a change.</p>
@@ -225,7 +244,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             <div id="insp-compare-result"></div>
           </div>
         </div>
-        <div class="inspector-panel" id="panel-debug" style="display:none">
+        <div class="inspector-panel" id="panel-debug" role="tabpanel" aria-labelledby="inspector-tab-debug" tabindex="0" style="display:none">
           <div class="inspector-section">
             <h3 class="inspector-heading">Runtime Controls</h3>
             <div class="form-group">
@@ -260,15 +279,45 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
     </div>
   `;
 
-  // Tab switching
-  app.querySelectorAll(".inspector-toolbar__tab").forEach(tab => {
+  // Synchronize active class, aria-selected, roving tabindex, and visible panel in one place
+  // so clicks, arrow-key navigation, and programmatic tab jumps never drift apart.
+  const activateInspectorTab = (panelName: string, moveFocus = false): void => {
+    const tabButtons = [...app.querySelectorAll(".inspector-toolbar__tab")] as HTMLElement[];
+    for (const tab of tabButtons) {
+      const isSelected = tab.dataset.panel === panelName;
+      tab.classList.toggle("inspector-toolbar__tab--active", isSelected);
+      tab.setAttribute("aria-selected", isSelected ? "true" : "false");
+      tab.setAttribute("tabindex", isSelected ? "0" : "-1");
+      if (isSelected && moveFocus) tab.focus();
+    }
+    app.querySelectorAll(".inspector-panel").forEach((p) => {
+      (p as HTMLElement).style.display = p.id === `panel-${panelName}` ? "" : "none";
+    });
+  };
+
+  // Tab switching (click + WAI-ARIA arrow/Home/End keyboard navigation)
+  const tabButtons = [...app.querySelectorAll(".inspector-toolbar__tab")] as HTMLElement[];
+  tabButtons.forEach((tab, index) => {
     tab.addEventListener("click", () => {
-      app.querySelectorAll(".inspector-toolbar__tab").forEach(t => t.classList.remove("inspector-toolbar__tab--active"));
-      tab.classList.add("inspector-toolbar__tab--active");
-      app.querySelectorAll(".inspector-panel").forEach(p => (p as HTMLElement).style.display = "none");
-      const panelId = `panel-${(tab as HTMLElement).dataset.panel}`;
-      const panel = document.getElementById(panelId);
-      if (panel) panel.style.display = "";
+      const panelName = tab.dataset.panel;
+      if (panelName) activateInspectorTab(panelName);
+    });
+    tab.addEventListener("keydown", (event) => {
+      const key = (event as KeyboardEvent).key;
+      let nextIndex: number | null = null;
+      if (key === "ArrowRight" || key === "ArrowDown") {
+        nextIndex = (index + 1) % tabButtons.length;
+      } else if (key === "ArrowLeft" || key === "ArrowUp") {
+        nextIndex = (index - 1 + tabButtons.length) % tabButtons.length;
+      } else if (key === "Home") {
+        nextIndex = 0;
+      } else if (key === "End") {
+        nextIndex = tabButtons.length - 1;
+      }
+      if (nextIndex === null) return;
+      event.preventDefault();
+      const nextPanel = tabButtons[nextIndex]?.dataset.panel;
+      if (nextPanel) activateInspectorTab(nextPanel, true);
     });
   });
 
@@ -498,10 +547,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
     }
 
     // Switch to Timeline tab
-    document.querySelectorAll(".inspector-toolbar__tab").forEach(t => t.classList.remove("inspector-toolbar__tab--active"));
-    document.querySelector('[data-panel="timeline"]')?.classList.add("inspector-toolbar__tab--active");
-    document.querySelectorAll(".inspector-panel").forEach(p => (p as HTMLElement).style.display = "none");
-    document.getElementById("panel-timeline")!.style.display = "";
+    activateInspectorTab("timeline");
   }
 
   // Hot Blocks profiler (B1)
@@ -556,10 +602,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             const addrInput = document.getElementById("insp-mem-addr") as HTMLInputElement;
             if (addrInput) addrInput.value = addr;
             // Switch to memory tab
-            document.querySelectorAll(".inspector-toolbar__tab").forEach(t => t.classList.remove("inspector-toolbar__tab--active"));
-            document.querySelector('[data-panel="memory"]')?.classList.add("inspector-toolbar__tab--active");
-            document.querySelectorAll(".inspector-panel").forEach(p => (p as HTMLElement).style.display = "none");
-            document.getElementById("panel-memory")!.style.display = "";
+            activateInspectorTab("memory");
             readMemory();
           }
         });
@@ -744,10 +787,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
           if (addr) {
             const addrInput = document.getElementById("insp-mem-addr") as HTMLInputElement;
             if (addrInput) addrInput.value = addr;
-            document.querySelectorAll(".inspector-toolbar__tab").forEach(t => t.classList.remove("inspector-toolbar__tab--active"));
-            document.querySelector('[data-panel="memory"]')?.classList.add("inspector-toolbar__tab--active");
-            document.querySelectorAll(".inspector-panel").forEach(p => (p as HTMLElement).style.display = "none");
-            document.getElementById("panel-memory")!.style.display = "";
+            activateInspectorTab("memory");
             readMemory();
           }
         });
@@ -812,10 +852,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
           if (addr) {
             const addrInput = document.getElementById("insp-mem-addr") as HTMLInputElement;
             if (addrInput) addrInput.value = addr;
-            document.querySelectorAll(".inspector-toolbar__tab").forEach(t => t.classList.remove("inspector-toolbar__tab--active"));
-            document.querySelector('[data-panel="memory"]')?.classList.add("inspector-toolbar__tab--active");
-            document.querySelectorAll(".inspector-panel").forEach(p => (p as HTMLElement).style.display = "none");
-            document.getElementById("panel-memory")!.style.display = "";
+            activateInspectorTab("memory");
             readMemory();
           }
         });
@@ -910,10 +947,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
           if (addr) {
             const addrInput = document.getElementById("insp-mem-addr") as HTMLInputElement;
             if (addrInput) addrInput.value = addr;
-            document.querySelectorAll(".inspector-toolbar__tab").forEach(t => t.classList.remove("inspector-toolbar__tab--active"));
-            document.querySelector('[data-panel="memory"]')?.classList.add("inspector-toolbar__tab--active");
-            document.querySelectorAll(".inspector-panel").forEach(p => (p as HTMLElement).style.display = "none");
-            document.getElementById("panel-memory")!.style.display = "";
+            activateInspectorTab("memory");
             readMemory();
           }
         });
