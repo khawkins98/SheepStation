@@ -238,7 +238,7 @@ uint32_t frame_skip = 1;
 
 static std::string g_last_managed_title;
 static int g_frame_x = 100, g_frame_y = 200, g_frame_w = 800, g_frame_h = 600;
-static bool g_frame_pos_valid = true, g_frame_fs = false;
+static bool g_frame_pos_valid = true, g_frame_fs = false, g_seamless = false;
 static bool g_last_set_pos = false;
 static int g_last_fullscreen_want = -99;
 static std::string g_last_chrome_json;
@@ -289,6 +289,14 @@ bool SDLVideoSetFullscreen(int want) {
     g_last_fullscreen_want = want;
     g_frame_fs = (want == -1) ? !g_frame_fs : (want != 0);
     return true;
+}
+bool SDLVideoSetSeamless(int want) {
+    if (want < -1 || want > 1) return false;
+    g_seamless = (want == -1) ? !g_seamless : (want != 0);
+    return true;
+}
+bool SDLVideoGetSeamless(void) {
+    return g_seamless;
 }
 bool SDLVideoSyncChrome(const char *json) {
     g_last_chrome_json = json ? json : "";
