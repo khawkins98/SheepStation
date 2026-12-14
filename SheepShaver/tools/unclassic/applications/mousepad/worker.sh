@@ -7,7 +7,7 @@ shift
 cd "$(dirname "$0")"
 profiles=$PWD/profiles.py
 mkdir "$out/source"
-cp ../../waylinux/{go.mod,pointer.go,keyboard.go,damage.go} editor{,_test}.go "$out/source/"
+cp ../../waylinux/{go.mod,pointer.go,keyboard.go,damage.go,sway.go,sway_test.go} editor{,_test}.go "$out/source/"
 cd "$out/source"
 for helper in "$@"; do
     case "$helper" in

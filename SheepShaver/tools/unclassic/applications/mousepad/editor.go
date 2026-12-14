@@ -2,8 +2,6 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -72,19 +70,10 @@ func (n node) collect(pid int, floating bool, f *focusInfo) bool {
 	return true
 }
 
-func fetchTree() ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "swaymsg", "-r", "-t", "get_tree")
-
-	return cmd.Output()
-}
-
 func active(pid int) (focusInfo, bool) {
-	b, err := fetchTree()
-	var tree node
+	tree, err := fetchTree()
 	var f focusInfo
-	ok := err == nil && json.Unmarshal(b, &tree) == nil && tree.collect(pid, false, &f) && f.ID != 0
+	ok := err == nil && tree.collect(pid, false, &f) && f.ID != 0
 	return f, ok
 }
 func focused(pid int) bool { _, ok := active(pid); return ok }

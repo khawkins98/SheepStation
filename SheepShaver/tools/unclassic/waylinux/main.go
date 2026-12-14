@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -95,9 +94,8 @@ func active(pid int) (focusInfo, bool)             { return focusInfo{}, focused
 func (last focusInfo) current(view focusInfo) bool { return last == view }
 
 func focused(pid int) bool {
-	b, err := invoke("swaymsg", "-r", "-t", "get_tree")
-	var tree node
-	if err != nil || json.Unmarshal(b, &tree) != nil {
+	tree, err := fetchTree()
+	if err != nil {
 		return false
 	}
 	if !rgb {
