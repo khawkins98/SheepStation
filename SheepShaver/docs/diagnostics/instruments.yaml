@@ -12340,6 +12340,19 @@ records:
     added: "2026-09-12"
     superseded_by: null
     receipt: "Four candidate windows,1024 pairs each; first AF0 change,64 predecessor samples with overwrite count; checked CPU snapshot or UNAVAILABLE."
+  - name: "NS_UNCLASSIC_DIR"
+    source_anchor: "SheepShaver/src/include/unclassic_bridge.h:pairDir"
+    purpose: "Deterministic per-VM runtime control directory passed by SheepStation at Mac launch for FE67 v3 (`uc3`) and companion sockets (`NS_UNCLASSIC_PAIR` takes precedence when set)."
+    default: "off"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Managed SheepStation launches and developer pair runs. Missing socket file fails closed cleanly without disturbing Mac boot."
+    blind_to: "A configured directory alone cannot establish a running Linux VM or connected application."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: null
   - name: "NS_UNCLASSIC_PAIR"
     source_anchor: "SheepShaver/src/include/unclassic_bridge.h:openStream"
     purpose: "Base path for per-application Unix sockets in a developer workspace. Enables the corresponding Unclassic bridge mode on an explicit guest request."
