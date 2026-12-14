@@ -644,7 +644,10 @@ static bool SerializeHleDriversSection(std::vector<uint8_t> *out, std::string *e
 		bw.WriteU8(mac_gamma[i].green);
 		bw.WriteU8(mac_gamma[i].blue);
 	}
-	bw.WriteBytes(MacCursor, sizeof(MacCursor));
+	VideoCursorImage cursor_image_snap = {};
+	uint8 mac_cursor_snap[sizeof(MacCursor)] = {};
+	VideoSnapshotCursorState(&cursor_image_snap, mac_cursor_snap);
+	bw.WriteBytes(mac_cursor_snap, sizeof(mac_cursor_snap));
 	bw.WriteU8(private_data != nullptr ? 1u : 0u);
 	if (private_data != nullptr) {
 		bw.WriteU16LE(private_data->saveMode);
@@ -752,29 +755,29 @@ static bool SerializeHleDriversSection(std::vector<uint8_t> *out, std::string *e
 		if (err) *err = "failed starting VIDC cursor sub-block";
 		return false;
 	}
-	const bool ext_cursor_valid = MacCursorImage.valid &&
-	                              MacCursorImage.width > 0 &&
-	                              MacCursorImage.width <= NS_HW_CURSOR_MAX_DIM &&
-	                              MacCursorImage.height > 0 &&
-	                              MacCursorImage.height <= NS_HW_CURSOR_MAX_DIM;
+	const bool ext_cursor_valid = cursor_image_snap.valid &&
+	                              cursor_image_snap.width > 0 &&
+	                              cursor_image_snap.width <= NS_HW_CURSOR_MAX_DIM &&
+	                              cursor_image_snap.height > 0 &&
+	                              cursor_image_snap.height <= NS_HW_CURSOR_MAX_DIM;
 	cw.WriteBool(ext_cursor_valid);
 	if (ext_cursor_valid) {
-		const uint32_t hx = MacCursorImage.hot_x < MacCursorImage.width
-		                        ? MacCursorImage.hot_x
-		                        : MacCursorImage.width - 1u;
-		const uint32_t hy = MacCursorImage.hot_y < MacCursorImage.height
-		                        ? MacCursorImage.hot_y
-		                        : MacCursorImage.height - 1u;
-		cw.WriteU32(MacCursorImage.width);
-		cw.WriteU32(MacCursorImage.height);
+		const uint32_t hx = cursor_image_snap.hot_x < cursor_image_snap.width
+		                        ? cursor_image_snap.hot_x
+		                        : cursor_image_snap.width - 1u;
+		const uint32_t hy = cursor_image_snap.hot_y < cursor_image_snap.height
+		                        ? cursor_image_snap.hot_y
+		                        : cursor_image_snap.height - 1u;
+		cw.WriteU32(cursor_image_snap.width);
+		cw.WriteU32(cursor_image_snap.height);
 		cw.WriteU32(hx);
 		cw.WriteU32(hy);
-		cw.WriteBool(MacCursorImage.has_invert);
-		const uint32_t npix = MacCursorImage.width * MacCursorImage.height;
+		cw.WriteBool(cursor_image_snap.has_invert);
+		const uint32_t npix = cursor_image_snap.width * cursor_image_snap.height;
 		for (uint32_t i = 0; i < npix; ++i)
-			cw.WriteU32(MacCursorImage.pixels[i]);
-		if (MacCursorImage.has_invert)
-			cw.WriteBytes(MacCursorImage.invert_mask, MacCursorImage.height * 4u);
+			cw.WriteU32(cursor_image_snap.pixels[i]);
+		if (cursor_image_snap.has_invert)
+			cw.WriteBytes(cursor_image_snap.invert_mask, cursor_image_snap.height * 4u);
 	}
 	if (!cw.EndBlock() || !cw.Finalized()) {
 		if (err) *err = "failed finalizing VIDC cursor sub-block";
@@ -1011,8 +1014,7 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 	display_type = (int32_t)dtype_u;
 	memcpy(mac_pal, pal, sizeof(mac_pal));
 	memcpy(mac_gamma, gamma, sizeof(mac_gamma));
-	memcpy(MacCursor, cursor_buf, sizeof(MacCursor));
-	MacCursorImage = ext_cursor;
+	VideoCommitCursorState(ext_cursor, cursor_buf);
 	if (has_priv) {
 		if (!private_data)
 			private_data = new VidLocals;

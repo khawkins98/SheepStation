@@ -56,6 +56,7 @@ static int NsDisplayResizeOuterDepth() { return 0; }
 #include "hle_guest_guard.h"		// #1695: resolve-or-refuse for guest pointers below
 
 #include <atomic>
+#include <mutex>
 #include <stdlib.h>
 
 #define DEBUG 0
@@ -75,6 +76,26 @@ uint8 MacCursor[68] = {16, 1};	// Mac cursor image
 // (inspired by ibraud/SheepRazor SheepRazor/src/video.cpp, Isaac Braud, 74d93b1250 / HEAD,
 // Tier 3 GPL-2.0-or-later). MacCursor[68] remains populated for 16x16 1-bit cursors.
 VideoCursorImage MacCursorImage = {};
+// Leaf lock guarding concurrent CPU/EmulOp cursor writes vs SDL/snapshot reads;
+// never held across video_set_cursor() or SDL calls.
+static std::mutex s_cursor_state_mutex;
+
+void VideoSnapshotCursorState(VideoCursorImage *out_image, uint8 *out_mac_cursor68)
+{
+	std::lock_guard<std::mutex> lock(s_cursor_state_mutex);
+	if (out_image)
+		*out_image = MacCursorImage;
+	if (out_mac_cursor68)
+		memcpy(out_mac_cursor68, MacCursor, sizeof(MacCursor));
+}
+
+void VideoCommitCursorState(const VideoCursorImage &image, const uint8 *mac_cursor68)
+{
+	std::lock_guard<std::mutex> lock(s_cursor_state_mutex);
+	if (mac_cursor68)
+		memcpy(MacCursor, mac_cursor68, sizeof(MacCursor));
+	MacCursorImage = image;
+}
 
 
 bool keyfile_valid;		// Flag: Keyfile is valid, enable full-screen modes
@@ -1551,25 +1572,33 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			// Get cursor data even on a screen, to set the right cursor image when switching back to a window.
 			// Hotspot is stale, but will be fixed by the next call to DrawHardwareCursor, which is likely to
 			// occur immediately hereafter.
-			if (!MacCursorImage.valid ||
-			    MacCursorImage.width != decoded.width ||
-			    MacCursorImage.height != decoded.height ||
-			    MacCursorImage.has_invert != decoded.has_invert ||
-			    memcmp(MacCursorImage.pixels, decoded.pixels, (size_t)w * (size_t)h * sizeof(uint32)) != 0 ||
-			    memcmp(MacCursorImage.invert_mask, decoded.invert_mask, (size_t)h * 4u) != 0) {
-				changed = true;
-			}
-			MacCursorImage = decoded;
+			VideoCursorImage recorded_image = {};
+			uint8 recorded_bw[64] = {};
+			{
+				std::lock_guard<std::mutex> lock(s_cursor_state_mutex);
+				if (!MacCursorImage.valid ||
+				    MacCursorImage.width != decoded.width ||
+				    MacCursorImage.height != decoded.height ||
+				    MacCursorImage.has_invert != decoded.has_invert ||
+				    memcmp(MacCursorImage.pixels, decoded.pixels, (size_t)w * (size_t)h * sizeof(uint32)) != 0 ||
+				    memcmp(MacCursorImage.invert_mask, decoded.invert_mask, (size_t)h * 4u) != 0) {
+					changed = true;
+				}
+				MacCursorImage = decoded;
 
-			if (is_bw) {
-				if (memcmp(MacCursor + 4, cursor_image, 32)) {
-					memcpy(MacCursor + 4, cursor_image, 32);
-					changed = true;
+				if (is_bw) {
+					if (memcmp(MacCursor + 4, cursor_image, 32)) {
+						memcpy(MacCursor + 4, cursor_image, 32);
+						changed = true;
+					}
+					if (memcmp(MacCursor + 4 + 32, cursor_mask, 32)) {
+						memcpy(MacCursor + 4 + 32, cursor_mask, 32);
+						changed = true;
+					}
 				}
-				if (memcmp(MacCursor + 4 + 32, cursor_mask, 32)) {
-					memcpy(MacCursor + 4 + 32, cursor_mask, 32);
-					changed = true;
-				}
+				recorded_image = MacCursorImage;
+				if (is_bw)
+					memcpy(recorded_bw, MacCursor + 4, 64);
 			}
 
 			// Set new cursor image
@@ -1583,7 +1612,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			csSave->cursorSet = true;
 			csSave->cursorHotFlag = true;
 			hwc_set_ok++;
-			hwc_record_shape(MacCursorImage, is_bw ? (const uint8 *)MacCursor + 4 : NULL, changed);
+			hwc_record_shape(recorded_image, is_bw ? recorded_bw : NULL, changed);
 			return noErr;
 		}
 
@@ -1652,6 +1681,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				csSave->cursorHotFlag = false;
 				D(bug("old hotspot (%d, %d)\n", csSave->cursorHotX, csSave->cursorHotY));
 
+				std::lock_guard<std::mutex> lock(s_cursor_state_mutex);
 				const int32 maxHotX = (MacCursorImage.valid && MacCursorImage.width > 0)
 					? (int32)MacCursorImage.width - 1 : 15;
 				const int32 maxHotY = (MacCursorImage.valid && MacCursorImage.height > 0)

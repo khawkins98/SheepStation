@@ -245,6 +245,8 @@ struct VideoCursorImage {
 	uint8 invert_mask[NS_HW_CURSOR_MAX_DIM * 4];			// 1-bit MSB-first per pixel, 4 bytes/row
 };
 extern VideoCursorImage MacCursorImage;
+extern void VideoSnapshotCursorState(VideoCursorImage *out_image, uint8 *out_mac_cursor68);
+extern void VideoCommitCursorState(const VideoCursorImage &image, const uint8 *mac_cursor68);
 
 struct VidLocals{
 	uint16	saveMode;

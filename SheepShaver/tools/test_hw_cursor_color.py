@@ -127,6 +127,11 @@ struct VideoCursorImage {
 """)
     parts.append("uint8 MacCursor[68] = {16, 1};")
     parts.append("VideoCursorImage MacCursorImage = {};")
+    parts.append("static std::mutex s_cursor_state_mutex;")
+    if "void VideoSnapshotCursorState(" in video_cpp:
+        parts.append(extract_brace_block(video_cpp, "void VideoSnapshotCursorState("))
+    if "void VideoCommitCursorState(" in video_cpp:
+        parts.append(extract_brace_block(video_cpp, "void VideoCommitCursorState("))
 
     hwc_start = video_cpp.index("static uint64 hwc_set_calls = 0;")
     hwc_end = video_cpp.index("static int16 VideoControl(", hwc_start)
@@ -159,8 +164,8 @@ VIDEO_HARNESS_PRE = r'''
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <algorithm>
 
 typedef uint8_t uint8;
@@ -565,6 +570,21 @@ struct VideoCursorImage {
 """)
     parts.append("uint8 MacCursor[68] = {16, 1};")
     parts.append("VideoCursorImage MacCursorImage = {};")
+    parts.append("""
+static void VideoSnapshotCursorState(VideoCursorImage *out_image, uint8 *out_mac_cursor68) {
+    if (out_image)
+        *out_image = MacCursorImage;
+    if (out_mac_cursor68)
+        std::memcpy(out_mac_cursor68, MacCursor, sizeof(MacCursor));
+}
+""")
+    for helper_sig in (
+        "static bool cursor_image_is_blank(",
+        "static void cursor_image_hotspot(",
+        "static void cursor_image_dimensions(",
+    ):
+        if helper_sig in video_sdl3_cpp:
+            parts.append(extract_brace_block(video_sdl3_cpp, helper_sig))
     parts.append(extract_brace_block(video_sdl3_cpp, "static bool mac_cursor_is_blank("))
     parts.append(extract_brace_block(video_sdl3_cpp, "static void mac_cursor_hotspot("))
     if "static void mac_cursor_dimensions(" in video_sdl3_cpp:
@@ -587,6 +607,7 @@ SDL3_HARNESS_PRE = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 typedef uint8_t uint8;
 typedef uint16_t uint16;
@@ -757,9 +778,23 @@ struct VideoCursorImage {
     uint8 invert_mask[NS_HW_CURSOR_MAX_DIM * 4];
 };
 """)
+    parts.append("""
+static VideoCursorImage MacCursorImage = {};
+static uint8 MacCursor[68] = {16, 1};
+static void VideoSnapshotCursorState(VideoCursorImage *out_image, uint8 *out_mac_cursor68) {
+    if (out_image)
+        *out_image = MacCursorImage;
+    if (out_mac_cursor68)
+        std::memcpy(out_mac_cursor68, MacCursor, sizeof(MacCursor));
+}
+static void VideoCommitCursorState(const VideoCursorImage &image, const uint8 *mac_cursor68) {
+    if (mac_cursor68)
+        std::memcpy(MacCursor, mac_cursor68, sizeof(MacCursor));
+    MacCursorImage = image;
+}
+""")
     parts.append(extract_brace_block(snapshot_rt_cpp, "static bool SerializeHleDriversSection("))
     parts.append(extract_brace_block(snapshot_rt_cpp, "static bool RestoreHleDriversSection("))
-    parts.insert(len(parts) - 2, "static VideoCursorImage MacCursorImage = {};")
     return "\n".join(parts)
 
 
@@ -803,7 +838,6 @@ static bool video_activated = true;
 static int display_type = DIS_WINDOW;
 static rgb_color mac_pal[256] = {};
 static rgb_color mac_gamma[256] = {};
-static uint8 MacCursor[68] = {16, 1};
 static VidLocals *private_data = nullptr;
 static AudioStatusT AudioStatus = {44100, 16, 2, 0, 0};
 static uint32 audio_data = 0;
@@ -982,6 +1016,11 @@ class HwCursorColorTests(unittest.TestCase):
                       "video_sdl3.cpp lacks SDL_CreateColorCursor for 32x32/color cursors")
         self.assertIn("ati_compose_cursor_overlay", sdl3_cpp,
                       "video_sdl3.cpp lacks ati_compose_cursor_overlay for 32x32 ATI cursor plane")
+        self.assertIn("VideoSnapshotCursorState", sdl3_cpp,
+                      "video_sdl3.cpp must snapshot MacCursorImage under mutex")
+        vsc_body = extract_brace_block(sdl3_cpp, "void video_set_cursor(")
+        self.assertIn("run_sdl_main_sync", vsc_body,
+                      "video_set_cursor must hop sdl_cursor updates to the SDL main thread")
         core = extract_sdl3_cursor_core(video_h, sdl3_cpp)
         self._compile_and_run(
             "sdl3_cursor",
@@ -998,6 +1037,156 @@ class HwCursorColorTests(unittest.TestCase):
             SNAPSHOT_HARNESS_PRE + core + SNAPSHOT_HARNESS_MAIN,
             extra_sources=[SNAPSHOT_CPP],
         )
+
+    def test_concurrent_cursor_snapshot_tsan_race_free(self):
+        sdl3_cflags = _sdl3_cflags(self)
+        video_h = VIDEO_H.read_text(encoding="utf-8")
+        video_cpp = VIDEO_CPP.read_text(encoding="utf-8")
+        sdl3_cpp = VIDEO_SDL3_CPP.read_text(encoding="utf-8")
+
+        sdl3_helpers = "\n".join([
+            extract_brace_block(sdl3_cpp, "static bool cursor_image_is_blank("),
+            extract_brace_block(sdl3_cpp, "static void cursor_image_hotspot("),
+            extract_brace_block(sdl3_cpp, "static void cursor_image_dimensions("),
+            extract_brace_block(sdl3_cpp, "static void ati_compose_cursor_overlay("),
+        ])
+        tsan_pre = r'''
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <thread>
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef uint32_t uint32;
+static inline uint32_t ati_surface_rgba8888_to_argb8888(uint32_t rgba) {
+    return (rgba >> 8) | (rgba << 24);
+}
+'''
+        tsan_main = r'''
+int main() {
+    std::memset(MacCursor, 0, sizeof(MacCursor));
+    MacCursor[0] = 16; MacCursor[1] = 1;
+    std::memset(&MacCursorImage, 0, sizeof(MacCursorImage));
+
+    std::atomic<bool> stop{false};
+    auto make_color = [](int dim, uint32_t color, uint32_t hx, uint32_t hy) {
+        VideoCursorImage img = {};
+        img.valid = true;
+        img.width = (uint32_t)dim;
+        img.height = (uint32_t)dim;
+        img.hot_x = hx;
+        img.hot_y = hy;
+        img.has_invert = (dim == 32);
+        for (int i = 0; i < dim * dim; ++i)
+            img.pixels[i] = color;
+        if (img.has_invert) {
+            img.pixels[0] = 0u;
+            img.invert_mask[0] = 0x80u;
+        }
+        return img;
+    };
+    const VideoCursorImage img16 = make_color(16, 0xffaa1122u, 3u, 4u);
+    const VideoCursorImage img32 = make_color(32, 0xff33cc44u, 27u, 29u);
+
+    std::thread writer([&]() {
+        uint8_t bw[68] = {16, 1, 2, 2};
+        for (int iter = 0; iter < 5000; ++iter) {
+            const bool odd = (iter & 1) != 0;
+            std::memset(bw + 4, odd ? 0xff : 0x55, 64);
+            bw[2] = odd ? 2 : 12;
+            bw[3] = odd ? 2 : 11;
+            VideoCommitCursorState(odd ? img32 : img16, bw);
+        }
+        stop.store(true, std::memory_order_release);
+    });
+
+    auto reader_fn = [&]() {
+        uint32_t overlay[NS_HW_CURSOR_MAX_DIM * NS_HW_CURSOR_MAX_DIM];
+        uint32_t fb[NS_HW_CURSOR_MAX_DIM * NS_HW_CURSOR_MAX_DIM];
+        for (int i = 0; i < NS_HW_CURSOR_MAX_DIM * NS_HW_CURSOR_MAX_DIM; ++i)
+            fb[i] = 0x102030ffu;
+        SDL_Surface surf = {};
+        surf.w = NS_HW_CURSOR_MAX_DIM;
+        surf.h = NS_HW_CURSOR_MAX_DIM;
+        surf.pitch = NS_HW_CURSOR_MAX_DIM * (int)sizeof(uint32_t);
+        surf.pixels = fb;
+
+        while (!stop.load(std::memory_order_acquire)) {
+            VideoCursorImage snap = {};
+            uint8_t bw[68] = {};
+            VideoSnapshotCursorState(&snap, bw);
+            const bool blank = cursor_image_is_blank(snap, bw);
+            int hx = -1, hy = -1, dw = 0, dh = 0;
+            cursor_image_hotspot(snap, bw, blank, hx, hy);
+            cursor_image_dimensions(snap, blank, dw, dh);
+            assert(dw == dh && (dw == 16 || dw == 32));
+            if (snap.valid) {
+                assert(snap.width == snap.height);
+                assert(snap.width == 16u || snap.width == 32u);
+                if (snap.width == 16u) {
+                    assert(snap.hot_x == 3u && snap.hot_y == 4u && !snap.has_invert);
+                    assert(hx == 3 && hy == 4 && snap.pixels[15] == 0xffaa1122u);
+                } else {
+                    assert(snap.hot_x == 27u && snap.hot_y == 29u && snap.has_invert);
+                    assert(hx == 27 && hy == 29 && snap.pixels[32 * 32 - 1] == 0xff33cc44u);
+                }
+            }
+            int ow = 0, oh = 0, dx = 0, dy = 0;
+            ati_compose_cursor_overlay(&surf, 20, 20, overlay, &ow, &oh, &dx, &dy);
+            assert(ow == oh && (ow == 16 || ow == 32));
+        }
+    };
+    std::thread reader1(reader_fn);
+    std::thread reader2(reader_fn);
+    writer.join();
+    reader1.join();
+    reader2.join();
+    std::printf("PASS concurrent_cursor_tsan\n");
+    return 0;
+}
+'''
+        tsan_src = "\n".join([
+            tsan_pre,
+            "enum { NS_HW_CURSOR_MAX_DIM = 32 };",
+            extract_brace_block(video_h, "struct VideoCursorImage") + ";",
+            "static std::mutex s_cursor_state_mutex;",
+            "uint8 MacCursor[68] = {16, 1};",
+            "VideoCursorImage MacCursorImage = {};",
+            extract_brace_block(video_cpp, "void VideoSnapshotCursorState("),
+            extract_brace_block(video_cpp, "void VideoCommitCursorState("),
+            sdl3_helpers,
+            tsan_main,
+        ])
+        with tempfile.TemporaryDirectory(prefix="cursor_tsan-") as td:
+            tmpdir = Path(td)
+            cpp = tmpdir / "cursor_tsan.cpp"
+            exe = tmpdir / "cursor_tsan"
+            cpp.write_text(tsan_src, encoding="utf-8")
+            cmd = [
+                *_cxx(),
+                "-std=c++17",
+                "-O1",
+                "-g",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-fsanitize=thread",
+                "-pthread",
+                *sdl3_cflags,
+                "-I", str(SRC_INCLUDE),
+                "-I", str(SHARED_INCLUDE),
+                "-o", str(exe),
+                str(cpp),
+            ]
+            cc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            self.assertEqual(cc.returncode, 0, f"cursor_tsan compile failed:\n{cc.stdout}\n{cc.stderr}")
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, f"cursor_tsan failed:\n{run.stdout}\n{run.stderr}")
 
 
 if __name__ == "__main__":
