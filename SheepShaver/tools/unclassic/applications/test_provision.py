@@ -88,7 +88,9 @@ class Provision(unittest.TestCase):
 
     def fake_gui(self):
         gui = self.base / "developer's GUI"
-        gui.write_text("#!/bin/sh\n/usr/bin/env\n")
+        gui.write_text(
+            f"#!/bin/sh\n# NS_UNCLASSIC_KIT {Path(connection.__file__).resolve()}\n/usr/bin/env\n"
+        )
         gui.chmod(0o755)
         (self.base / "cargo-link").hardlink_to(gui)
         engine = self.base / "Mac's $(false)"
@@ -185,6 +187,23 @@ class Provision(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("choose --use-kit-json", result.stderr)
                 self.assertFalse(self.fresh.exists())
+
+    def test_prepare_requires_development_gui_from_this_checkout(self):
+        gui = self.fake_gui()
+        controller = Path(connection.__file__).resolve()
+        for destination, markers in (
+            (self.fresh, str(controller)),
+            (self.bundle, f"NS_UNCLASSIC_KIT {self.base}/other/connection.py"),
+        ):
+            with self.subTest(markers=markers):
+                gui.write_text(markers)
+                with self.assertRaisesRegex(ValueError, "unclassic-dev"):
+                    prepare_kit.prepare(self.kit, destination, gui, pin(b"fresh Mac"))
+                self.assertEqual(
+                    (destination / "SheepStation").stat().st_mode & 0o777, 0o600
+                )
+                self.assertFalse((destination / "Unclassic Settings.command").exists())
+                self.assertFalse((destination / "Media").exists())
 
     def test_prepare_requires_executable_gui(self):
         gui = self.fake_gui()

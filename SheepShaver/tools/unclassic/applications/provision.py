@@ -11,6 +11,7 @@ from contextlib import contextmanager, ExitStack
 import ctypes
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import stat
@@ -166,7 +167,21 @@ def _clone(source, target, size, *, cargo_binary=False):
             os.close(directory)
     with _payload(target, size) as stream:
         os.fchmod(stream.fileno(), 0o600)
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if cargo_binary:
+            # Catch ordinary builds and builds from another checkout on the
+            # private copy. These markers cannot establish provenance.
+            controller = Path(__file__).with_name("connection.py").resolve(strict=True)
+            with mmap.mmap(stream.fileno(), size, access=mmap.ACCESS_READ) as image:
+                if (
+                    image.find(b"NS_UNCLASSIC_KIT") < 0
+                    or image.find(os.fsencode(controller)) < 0
+                ):
+                    raise ValueError(
+                        "build the GUI with unclassic-dev in this checkout"
+                    )
+            os.fchmod(stream.fileno(), 0o700)
+        return digest
 
 
 def stage_gui(source, destination):
@@ -177,7 +192,6 @@ def stage_gui(source, destination):
         raise ValueError("unexpected GUI size")
     binary = destination / "SheepStation"
     _clone(source, binary, size, cargo_binary=True)
-    binary.chmod(0o700)
 
 
 def _publish(path, data):
