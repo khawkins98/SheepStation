@@ -12386,7 +12386,13 @@ static void emit_vfp_unary_est(int vb, int vd, bool is_rsqrte)
 
 /* Inline trampoline for vexptefp (VX 4/394) and vlogefp (VX 4/458): avoids
  * breaking the JIT block and flushing GPR/FPR/VR RA while calling exact host
- * exp2f()/log2f() with VSCR[NJ] input/result denormal flush and SNaN quieting. */
+ * exp2f()/log2f() with VSCR[NJ] input/result denormal flush and SNaN quieting.
+ *
+ * G4 7447A hardware delta (clean-room Tier 1/2 reference: alollini/ShapeShiftShaver
+ * ShapeShift Probe 1.3, G4-7447A-1.5GHz-Classic-9.2.2-probe1.3.txt; no code copied):
+ * host libm log2f()/exp2f() satisfies ALTIVECPEM error bounds, whereas real
+ * MPC7447A silicon uses 32-segment linear interpolation tables with slopes 1 or
+ * 1/2 and a 12-bit fraction; per-bit deltas remain within PEM spec bounds. */
 extern "C" void ns_jit_vfp_explog_c(uint32_t *lanes, uint32_t vscr, uint32_t is_log)
 {
 	/* ALTIVECPEM Rev. 3 s3.2.3: exp2f/log2f estimates must round to nearest-even
@@ -12478,6 +12484,9 @@ __asm__(
 	"	ret\n");
 #undef NS_JIT_VFP_SYM
 
+/* Emit inline trampoline call to ns_jit_vfp_explog_c (libm exp2f/log2f;
+ * matches ALTIVECPEM error bounds; see ns_jit_vfp_explog_c for G4 7447A
+ * 32-segment linear table hardware delta). */
 static void emit_vfp_explog(int vb, int vd, bool is_log)
 {
 	int hB = ra_vr_load_or(vb, 0);

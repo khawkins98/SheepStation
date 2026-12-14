@@ -360,7 +360,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_s1_lowmem_core test_pic_vwin_physical_shadow test_xlate_s3_pr1_wiring test_contract_tripwire test_wp3_arena_census test_wp3_stage1 test_wp3_rfi_notify_parity test_nk_kdp_identity_wiring \
 	    test_boot_signature_provenance test_build_identity \
 	    test_ns_loadgate test_ss_measurement_lease test_ns_flock test_ns_boot_lock test_host_subprocess_timeouts test_ns_host_lease test_siliconsheep_bundle_resources test_software_stage_unar test_ns_nvram_creator_cache \
-	    test_slot_stale_profile_guard \
+	    test_slot_stale_profile_guard test_isa_fp_oracles \
 	    test_slot_boot_dry_run test_rpc_optional_arg test_ati_metadata_read test_rpc_server_mem test_app_exception_trail test_sysinfo_physical_source test_rpc_multipeer_events test_sdl3_managed_controls test_clip_utxt test_clip_sdl3 test_jit_conformance_pool test_check_jit_codegen test_format_versions test_audio_pause_bleed test_audio_cmfa test_mach_timer test_timer_rmvtime_uaf test_slirp_egress_and_dns test_slirp_reass_asan test_slot_testbench_verdict test_guest_tools_host_guard test_extfs_catalog test_extfs_dates test_pef_traceback_scan
 
 # The two suites that hold QMP sockets and open frame files, run with
