@@ -56,6 +56,7 @@ static int NsDisplayResizeOuterDepth() { return 0; }
 #include "hle_guest_guard.h"		// #1695: resolve-or-refuse for guest pointers below
 
 #include <atomic>
+#include <mutex>
 #include <stdlib.h>
 
 #define DEBUG 0
@@ -71,6 +72,30 @@ rgb_color mac_pal[256];
 rgb_color mac_gamma[256];
 uint8 remap_mac_be[256];
 uint8 MacCursor[68] = {16, 1};	// Mac cursor image
+// Provenance (L4): extended ARGB32 cursor buffer for 16x16 & 32x32 1-8-bit cursors
+// (inspired by ibraud/SheepRazor SheepRazor/src/video.cpp, Isaac Braud, 74d93b1250 / HEAD,
+// Tier 3 GPL-2.0-or-later). MacCursor[68] remains populated for 16x16 1-bit cursors.
+VideoCursorImage MacCursorImage = {};
+// Leaf lock guarding concurrent CPU/EmulOp cursor writes vs SDL/snapshot reads;
+// never held across video_set_cursor() or SDL calls.
+static std::mutex s_cursor_state_mutex;
+
+void VideoSnapshotCursorState(VideoCursorImage *out_image, uint8 *out_mac_cursor68)
+{
+	std::lock_guard<std::mutex> lock(s_cursor_state_mutex);
+	if (out_image)
+		*out_image = MacCursorImage;
+	if (out_mac_cursor68)
+		memcpy(out_mac_cursor68, MacCursor, sizeof(MacCursor));
+}
+
+void VideoCommitCursorState(const VideoCursorImage &image, const uint8 *mac_cursor68)
+{
+	std::lock_guard<std::mutex> lock(s_cursor_state_mutex);
+	if (mac_cursor68)
+		memcpy(MacCursor, mac_cursor68, sizeof(MacCursor));
+	MacCursorImage = image;
+}
 
 
 bool keyfile_valid;		// Flag: Keyfile is valid, enable full-screen modes
@@ -971,6 +996,9 @@ static uint64 hwc_rej_no_mask = 0;      /*   ...rejected: null mask bitmap */
 static uint64 hwc_rej_cant_change = 0;  /*   ...rejected: video_can_change_cursor() false */
 static uint64 hwc_rej_unresolved = 0;   /*   ...rejected: a guest pointer in the chain did not
                                          *      resolve (#1695; site witness in [HLE-GUEST-SPAN]) */
+static uint64 hwc_rej_dims = 0;         /*   ...rejected: dimensions outside [1..32] */
+static uint64 hwc_rej_depth = 0;        /*   ...rejected: unsupported pixelType or pixelSize */
+static uint64 hwc_rej_ctab = 0;         /*   ...rejected: missing/invalid ColorTable or index */
 static uint64 hwc_set_ok = 0;           /*   ...accepted */
 static uint64 hwc_draw_calls = 0;       /* cscDrawHardwareCursor entered */
 static uint64 hwc_draw_rej_disabled = 0;
@@ -999,26 +1027,40 @@ static uint64 hwc_shape_seen[HWC_SHAPE_SLOTS];
  * criterion. Rendering them at exit answers that by reading a log instead of by
  * watching a live window -- which no unattended run can do. */
 static uint8 hwc_shape_bits[HWC_SHAPE_SLOTS][64];
+static uint16 hwc_shape_dims[HWC_SHAPE_SLOTS][2];
+static bool hwc_shape_is_bw[HWC_SHAPE_SLOTS];
 static unsigned hwc_shape_used = 0;
 static uint64 hwc_shape_changes = 0;   /* accepted sets whose bits differed from the last */
 static uint64 hwc_shape_dropped = 0;   /* distinct shapes past the slot table */
 
-/* FNV-1a over the accepted 16x16 image + mask (32 + 32 bytes). */
-static uint64 hwc_shape_digest(const uint8 *bits)
+/* FNV-1a over the accepted cursor pixels and invert mask. */
+static uint64 hwc_shape_digest_image(const VideoCursorImage &img)
 {
 	uint64 hash = 0xcbf29ce484222325ULL;
-	for (unsigned i = 0; i < 64; ++i) {
-		hash ^= (uint64)bits[i];
+	const uint32 words[2] = {img.width, img.height};
+	const uint8 *hdr = (const uint8 *)words;
+	for (unsigned i = 0; i < sizeof(words); ++i) {
+		hash ^= (uint64)hdr[i];
+		hash *= 0x100000001b3ULL;
+	}
+	const uint32 npix = img.width * img.height;
+	const uint8 *px = (const uint8 *)img.pixels;
+	for (uint32 i = 0; i < npix * 4u; ++i) {
+		hash ^= (uint64)px[i];
+		hash *= 0x100000001b3ULL;
+	}
+	for (uint32 i = 0; i < img.height * 4u; ++i) {
+		hash ^= (uint64)img.invert_mask[i];
 		hash *= 0x100000001b3ULL;
 	}
 	return hash;
 }
 
-static void hwc_record_shape(const uint8 *bits, bool changed)
+static void hwc_record_shape(const VideoCursorImage &img, const uint8 *bw_bits, bool changed)
 {
 	if (changed)
 		hwc_shape_changes++;
-	const uint64 hash = hwc_shape_digest(bits);
+	const uint64 hash = hwc_shape_digest_image(img);
 	for (unsigned i = 0; i < hwc_shape_used; ++i) {
 		if (hwc_shape_hash[i] == hash) {
 			hwc_shape_seen[i]++;
@@ -1031,7 +1073,11 @@ static void hwc_record_shape(const uint8 *bits, bool changed)
 	}
 	hwc_shape_hash[hwc_shape_used] = hash;
 	hwc_shape_seen[hwc_shape_used] = 1;
-	memcpy(hwc_shape_bits[hwc_shape_used], bits, 64);
+	hwc_shape_dims[hwc_shape_used][0] = (uint16)img.width;
+	hwc_shape_dims[hwc_shape_used][1] = (uint16)img.height;
+	hwc_shape_is_bw[hwc_shape_used] = (bw_bits != NULL);
+	if (bw_bits != NULL)
+		memcpy(hwc_shape_bits[hwc_shape_used], bw_bits, 64);
 	hwc_shape_used++;
 }
 
@@ -1069,11 +1115,14 @@ static void hwc_report(void)
 		return;
 	}
 	fprintf(stderr, "[HWCURSOR] set: calls=%llu ok=%llu rejected={disabled=%llu "
-	        "no-pixmap=%llu rowBytes!=2=%llu no-mask=%llu cant-change=%llu unresolved=%llu}\n",
+	        "no-pixmap=%llu rowBytes!=2=%llu no-mask=%llu cant-change=%llu unresolved=%llu "
+	        "dims=%llu depth=%llu ctab=%llu}\n",
 	        (unsigned long long)hwc_set_calls, (unsigned long long)hwc_set_ok,
 	        (unsigned long long)hwc_rej_disabled, (unsigned long long)hwc_rej_no_pixmap,
 	        (unsigned long long)hwc_rej_rowbytes, (unsigned long long)hwc_rej_no_mask,
-	        (unsigned long long)hwc_rej_cant_change, (unsigned long long)hwc_rej_unresolved);
+	        (unsigned long long)hwc_rej_cant_change, (unsigned long long)hwc_rej_unresolved,
+	        (unsigned long long)hwc_rej_dims, (unsigned long long)hwc_rej_depth,
+	        (unsigned long long)hwc_rej_ctab);
 	if (hwc_set_ok) {
 		fprintf(stderr, "[HWCURSOR] shapes: distinct=%u changes=%llu dropped=%llu%s\n",
 		        hwc_shape_used, (unsigned long long)hwc_shape_changes,
@@ -1082,10 +1131,12 @@ static void hwc_report(void)
 		            ? "  <-- one shape all session; shape switching was NOT exercised"
 		            : "");
 		for (unsigned i = 0; i < hwc_shape_used; ++i) {
-			fprintf(stderr, "[HWCURSOR]   shape[%u] fnv=%016llx accepted=%llu\n", i,
+			fprintf(stderr, "[HWCURSOR]   shape[%u] %ux%u fnv=%016llx accepted=%llu\n", i,
+			        (unsigned)hwc_shape_dims[i][0], (unsigned)hwc_shape_dims[i][1],
 			        (unsigned long long)hwc_shape_hash[i],
 			        (unsigned long long)hwc_shape_seen[i]);
-			hwc_render_shape(i);
+			if (hwc_shape_is_bw[i])
+				hwc_render_shape(i);
 		}
 	}
 	if (hwc_draw_calls)
@@ -1324,16 +1375,14 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			csSave->cursorSet = false;
 			bool changed = false;
 
-			/* #1695: every pointer in this chain is read OUT of guest memory
-			 * (#1759 Class A): the CursorImage, its two handles, their master
-			 * pointers, and the PixMap/BitMap baseAddr.  Each is admitted just
-			 * before its first access; the 32-byte image and mask are memcmp'd
-			 * and memcpy'd through one host pointer each, so they must resolve
-			 * contiguously.  A refusal is controlErr, as every rejection here
-			 * already is, and is counted as hwc_rej_unresolved.  Reach: the
-			 * chain runs only when cursorHardware is set; #1967's inventory
-			 * found `ok=0 rejected={disabled=N ...}` in 494 of 494 retained
-			 * [HWCURSOR] set: lines, so on those runs it never ran. */
+			/* #1695 + L4 (provenance: ibraud/SheepRazor SheepRazor/src/video.cpp,
+			 * Isaac Braud, 74d93b1250 / HEAD, Tier 3 GPL-2.0-or-later): every pointer
+			 * in this chain is read OUT of guest memory (#1759 Class A): the
+			 * CursorImage, its two handles, their master pointers, the PixMap/BitMap
+			 * headers, optional CTabHandle + ColorTable, and the image/mask spans.
+			 * Each is admitted via hle_guest_fields_ok / hle_guest_span BEFORE its
+			 * first access. Refusals return controlErr and increment [HWCURSOR]
+			 * counters without mutating MacCursor or MacCursorImage. */
 			uint32 cursor = ReadMacInt32(param);	// Pointer to CursorImage
 			if (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), cursor, ciCursorBitMask + 4)) {
 				hwc_rej_unresolved++;
@@ -1351,17 +1400,78 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				return controlErr;
 			}
 			uint32 pixmap = ReadMacInt32(pmhandle);
-			/* PixMap baseAddr (+0) and rowBytes (+4) are all this reads. */
+			/* Admit PixMap baseAddr (+0) and rowBytes (+4) first; B&W cursors may
+			 * reside in a compact 14-byte BitMap record. */
 			if (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), pixmap, 6)) {
 				hwc_rej_unresolved++;
 				return controlErr;
 			}
 
-			// XXX: only certain image formats are handled properly at the moment
-			uint16 rowBytes = ReadMacInt16(pixmap + 4) & 0x7FFF;
-			if (rowBytes != 2) {
-				hwc_rej_rowbytes++;
-				return controlErr;
+			uint16 rb = ReadMacInt16(pixmap + 4);
+			bool is_bw = (rb & 0x8000) == 0;
+			uint16 rowBytes = rb & 0x3FFF;
+			int w = 16, h = 16, depth = 1;
+			uint16 ct_flags = 0;
+			int ct_entries = 0;
+			const uint8 *ctab_bytes = NULL;
+
+			if (is_bw) {
+				if ((rb & 0x7FFF) != 2) {
+					hwc_rej_rowbytes++;
+					return controlErr;
+				}
+			} else {
+				/* Color PixMap reads bounds (+6..+13), pixelType (+30), pixelSize (+32),
+				 * and pmTable (+42..+45). Admit 46 bytes before reading any of them. */
+				if (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), pixmap, 46)) {
+					hwc_rej_unresolved++;
+					return controlErr;
+				}
+				int top = (int16)ReadMacInt16(pixmap + 6);
+				int left = (int16)ReadMacInt16(pixmap + 8);
+				int bottom = (int16)ReadMacInt16(pixmap + 10);
+				int right = (int16)ReadMacInt16(pixmap + 12);
+				w = right - left;
+				h = bottom - top;
+				if (w < 1 || h < 1 || w > NS_HW_CURSOR_MAX_DIM || h > NS_HW_CURSOR_MAX_DIM) {
+					hwc_rej_dims++;
+					return controlErr;
+				}
+				int pixelType = ReadMacInt16(pixmap + 30);
+				depth = ReadMacInt16(pixmap + 32);
+				if (pixelType != 0 || (depth != 1 && depth != 2 && depth != 4 && depth != 8)) {
+					hwc_rej_depth++;
+					return controlErr;
+				}
+				if (rowBytes < (w * depth + 7) / 8) {
+					hwc_rej_rowbytes++;
+					return controlErr;
+				}
+				uint32 cth = ReadMacInt32(pixmap + 42);
+				if (cth != 0 && !hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), cth, 4)) {
+					hwc_rej_unresolved++;
+					return controlErr;
+				}
+				uint32 ctab = cth ? ReadMacInt32(cth) : 0;
+				if (ctab == 0) {
+					hwc_rej_ctab++;
+					return controlErr;
+				}
+				if (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), ctab, 8)) {
+					hwc_rej_unresolved++;
+					return controlErr;
+				}
+				ct_flags = ReadMacInt16(ctab + 4);
+				ct_entries = (int)(int16)ReadMacInt16(ctab + 6) + 1;
+				if (ct_entries < 1 || ct_entries > 256) {
+					hwc_rej_ctab++;
+					return controlErr;
+				}
+				ctab_bytes = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), ctab, 8u + (uint32)ct_entries * 8u);
+				if (ctab_bytes == NULL) {
+					hwc_rej_unresolved++;
+					return controlErr;
+				}
 			}
 
 			// Mask
@@ -1375,30 +1485,120 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				return controlErr;
 			}
 			uint32 bitmap = ReadMacInt32(bmhandle);
-			/* BitMap baseAddr (+0) is all this reads. */
 			if (!hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), bitmap, 4)) {
 				hwc_rej_unresolved++;
 				return controlErr;
 			}
+			if (!is_bw && !hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), bitmap, 6)) {
+				hwc_rej_unresolved++;
+				return controlErr;
+			}
+			uint16 maskRowBytes = is_bw ? 2 : (ReadMacInt16(bitmap + 4) & 0x3FFF);
+			if (maskRowBytes < (w + 7) / 8) {
+				hwc_rej_rowbytes++;
+				return controlErr;
+			}
 
-			const uint8 *const cursor_image = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), ReadMacInt32(pixmap), 32);
-			const uint8 *const cursor_mask = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), ReadMacInt32(bitmap), 32);
+			uint32 image_addr = ReadMacInt32(pixmap);
+			uint32 mask_addr = ReadMacInt32(bitmap);
+			if (image_addr == 0) {
+				hwc_rej_no_pixmap++;
+				return controlErr;
+			}
+			if (mask_addr == 0) {
+				hwc_rej_no_mask++;
+				return controlErr;
+			}
+			uint32 image_bytes = (uint32)rowBytes * (uint32)h;
+			uint32 mask_bytes = (uint32)maskRowBytes * (uint32)h;
+			const uint8 *const cursor_image = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), image_addr, image_bytes);
+			const uint8 *const cursor_mask = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), mask_addr, mask_bytes);
 			if (cursor_image == NULL || cursor_mask == NULL) {
 				hwc_rej_unresolved++;
 				return controlErr;
 			}
 
+			VideoCursorImage decoded = {};
+			decoded.width = (uint32)w;
+			decoded.height = (uint32)h;
+			decoded.hot_x = csSave->cursorHotX < (uint32)w ? csSave->cursorHotX : (uint32)(w - 1);
+			decoded.hot_y = csSave->cursorHotY < (uint32)h ? csSave->cursorHotY : (uint32)(h - 1);
+			decoded.valid = true;
+			decoded.has_invert = false;
+
+			for (int y = 0; y < h; ++y) {
+				for (int x = 0; x < w; ++x) {
+					const bool opaque = ((cursor_mask[y * maskRowBytes + (x >> 3)] >> (7 - (x & 7))) & 1) != 0;
+					uint32 rgb = 0;
+					if (is_bw) {
+						const bool ink = ((cursor_image[y * rowBytes + (x >> 3)] >> (7 - (x & 7))) & 1) != 0;
+						rgb = ink ? 0x000000u : 0xFFFFFFu;
+					} else {
+						const int bit = x * depth;
+						const uint8 raw_byte = cursor_image[y * rowBytes + (bit >> 3)];
+						const int v = (raw_byte >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+						int idx = -1;
+						if (ct_flags & 0x8000u) {
+							idx = (v < ct_entries) ? v : -1;
+						} else {
+							for (int j = 0; j < ct_entries; ++j) {
+								const uint16 val = (uint16)((ctab_bytes[8 + j * 8] << 8) | ctab_bytes[8 + j * 8 + 1]);
+								if (val == v) {
+									idx = j;
+									break;
+								}
+							}
+						}
+						if (idx < 0) {
+							hwc_rej_ctab++;
+							return controlErr;
+						}
+						const uint8 *const e = ctab_bytes + 8 + idx * 8;
+						rgb = ((uint32)e[2] << 16) | ((uint32)e[4] << 8) | (uint32)e[6];
+					}
+					uint32 &dst = decoded.pixels[y * w + x];
+					if (opaque) {
+						dst = 0xFF000000u | rgb;
+					} else if (rgb == 0xFFFFFFu) {
+						dst = 0x00000000u;
+					} else {
+						dst = 0xFF000000u;
+						decoded.has_invert = true;
+						decoded.invert_mask[y * 4 + (x >> 3)] |= (uint8)(0x80u >> (x & 7));
+					}
+				}
+			}
+
 			// Get cursor data even on a screen, to set the right cursor image when switching back to a window.
 			// Hotspot is stale, but will be fixed by the next call to DrawHardwareCursor, which is likely to
 			// occur immediately hereafter.
+			VideoCursorImage recorded_image = {};
+			uint8 recorded_bw[64] = {};
+			{
+				std::lock_guard<std::mutex> lock(s_cursor_state_mutex);
+				if (!MacCursorImage.valid ||
+				    MacCursorImage.width != decoded.width ||
+				    MacCursorImage.height != decoded.height ||
+				    MacCursorImage.has_invert != decoded.has_invert ||
+				    memcmp(MacCursorImage.pixels, decoded.pixels, (size_t)w * (size_t)h * sizeof(uint32)) != 0 ||
+				    memcmp(MacCursorImage.invert_mask, decoded.invert_mask, (size_t)h * 4u) != 0) {
+					changed = true;
+				}
+				MacCursorImage = decoded;
 
-			if (memcmp(MacCursor + 4, cursor_image, 32)) {
-				memcpy(MacCursor + 4, cursor_image, 32);
-				changed = true;
-			}
-			if (memcmp(MacCursor + 4 + 32, cursor_mask, 32)) {
-				memcpy(MacCursor + 4 + 32, cursor_mask, 32);
-				changed = true;
+				if (is_bw) {
+					if (memcmp(MacCursor + 4, cursor_image, 32)) {
+						memcpy(MacCursor + 4, cursor_image, 32);
+						changed = true;
+					}
+					if (memcmp(MacCursor + 4 + 32, cursor_mask, 32)) {
+						memcpy(MacCursor + 4 + 32, cursor_mask, 32);
+						changed = true;
+					}
+				}
+				recorded_image = MacCursorImage;
+				if (is_bw)
+					memcpy(recorded_bw, MacCursor + 4, 64);
 			}
 
 			// Set new cursor image
@@ -1412,7 +1612,7 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 			csSave->cursorSet = true;
 			csSave->cursorHotFlag = true;
 			hwc_set_ok++;
-			hwc_record_shape((const uint8 *)MacCursor + 4, changed);
+			hwc_record_shape(recorded_image, is_bw ? recorded_bw : NULL, changed);
 			return noErr;
 		}
 
@@ -1481,25 +1681,46 @@ static int16 VideoControl(uint32 pb, VidLocals *csSave)
 				csSave->cursorHotFlag = false;
 				D(bug("old hotspot (%d, %d)\n", csSave->cursorHotX, csSave->cursorHotY));
 
+				std::lock_guard<std::mutex> lock(s_cursor_state_mutex);
+				const int32 maxHotX = (MacCursorImage.valid && MacCursorImage.width > 0)
+					? (int32)MacCursorImage.width - 1 : 15;
+				const int32 maxHotY = (MacCursorImage.valid && MacCursorImage.height > 0)
+					? (int32)MacCursorImage.height - 1 : 15;
+				const bool is_16x16_bw = !MacCursorImage.valid ||
+					(MacCursorImage.width == 16 && MacCursorImage.height == 16);
+
 				static uint8 arrow[] = {
 					0x00, 0x00, 0x40, 0x00, 0x60, 0x00, 0x70, 0x00, 0x78, 0x00, 0x7C, 0x00, 0x7E, 0x00, 0x7F, 0x00,
 					0x7F, 0x80, 0x7C, 0x00, 0x6C, 0x00, 0x46, 0x00, 0x06, 0x00, 0x03, 0x00, 0x03, 0x00, 0x00, 0x00,
 				};
-				if (memcmp(MacCursor + 4, arrow, 32) == 0) {
+				if (is_16x16_bw && memcmp(MacCursor + 4, arrow, 32) == 0) {
 					csSave->cursorHotX = 1;
 					csSave->cursorHotY = 1;
 				} else if (csSave->cursorX != oldX || csSave->cursorY != oldY) {
 					int32 hotX = csSave->cursorHotX + (oldX - csSave->cursorX);
 					int32 hotY = csSave->cursorHotY + (oldY - csSave->cursorY);
 
-					if (0 <= hotX && hotX <= 15 && 0 <= hotY && hotY <= 15) {
+					if (0 <= hotX && hotX <= maxHotX && 0 <= hotY && hotY <= maxHotY) {
 						csSave->cursorHotX = hotX;
 						csSave->cursorHotY = hotY;
 					}
 				}
-				if (MacCursor[2] != csSave->cursorHotX || MacCursor[3] != csSave->cursorHotY) {
-					MacCursor[2] = csSave->cursorHotX;
-					MacCursor[3] = csSave->cursorHotY;
+				if (csSave->cursorHotX > maxHotX)
+					csSave->cursorHotX = (uint8)maxHotX;
+				if (csSave->cursorHotY > maxHotY)
+					csSave->cursorHotY = (uint8)maxHotY;
+				if (MacCursorImage.valid &&
+				    (MacCursorImage.hot_x != csSave->cursorHotX ||
+				     MacCursorImage.hot_y != csSave->cursorHotY)) {
+					MacCursorImage.hot_x = csSave->cursorHotX;
+					MacCursorImage.hot_y = csSave->cursorHotY;
+					changed = true;
+				}
+				const uint8 mc_hot_x = csSave->cursorHotX <= 15 ? csSave->cursorHotX : 15;
+				const uint8 mc_hot_y = csSave->cursorHotY <= 15 ? csSave->cursorHotY : 15;
+				if (MacCursor[2] != mc_hot_x || MacCursor[3] != mc_hot_y) {
+					MacCursor[2] = mc_hot_x;
+					MacCursor[3] = mc_hot_y;
 					changed = true;
 				}
 				D(bug("new hotspot (%d, %d)\n", csSave->cursorHotX, csSave->cursorHotY));

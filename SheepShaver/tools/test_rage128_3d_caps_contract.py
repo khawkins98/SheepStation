@@ -322,20 +322,21 @@ for token in (
     assert token in MAIN, token
 assert "count != 0u && (count & (count - 1u)) == 0u" in MAIN
 assert "if (stored == 0u)" in MAIN
-assert "else if (stored == 0xffffu)" in MAIN
+assert "else if (stored == z_mask)" in MAIN
 finite_z = prim.index("if (!AtiRage128FloatFinite(z))")
 covered = prim.index("ati_depth_covered.fetch_add", finite_z)
-read_stored = prim.index("const uint16_t z_buf", covered)
+read_stored = prim.index("const uint32_t z_buf = AtiRage128ReadZ(", covered)
 compare = prim.index("AtiRage128DepthCompare(", read_stored)
 observe = prim.index("ati_depth_observe_test(", compare)
 texture = prim.index("const float interpolated_rhw", observe)
-write_low = prim.index("vram[z_address] = (uint8_t)z16", texture)
-write_high = prim.index("vram[z_address + 1u]", write_low)
-write_count = prim.index("ati_depth_written.fetch_add", write_high)
+write_z = prim.index("AtiRage128WriteZ(vram + z_address", texture)
+write_count = prim.index("ati_depth_written.fetch_add", write_z)
 assert finite_z < covered < read_stored < compare < observe < texture
-assert texture < write_low < write_high < write_count
+assert texture < write_z < write_count
 assert prim.count("AtiRage128DepthCompare(") == 1
 assert "atexit(ati_depth_report)" in prim
+assert "AtiRage128DecodeZState" in prim
+assert "AtiRage128ZSurfaceFits" in prim
 
 depth_clear_start = DEVICE.index(
     "static AtiRage128ProbeDepthClearDisposition pm4_execute_depth_clear(")
@@ -345,14 +346,11 @@ for token in (
     "ATI_RAGE128_PAINT_MULTI_CLIPPED_DST",
     "sample->header != 0xc0069a00u",
     "sample->packet_words != 8u",
-    "sample->gui != 0x12f033dau",
-    "sample->pitch_offset != 0x8a016000u",
-    "sample->clip_br != 0x01df027fu",
-    "sample->color != 0xffffffffu",
-    "sample->wh != 0x028001e0u",
-    "sample->z_base != 0x002c0000u",
-    "sample->z_pitch != 640u",
+    "sample->gui != 0x12f033dau && sample->gui != 0x12f036dau",
+    "clip_left > clip_right || clip_top > clip_bottom",
+    "clip_right >= sample->z_pitch",
     "sample->z_exact",
+    "pm4_depth_clear",
     "pm4_depth_clear16",
 ):
     assert token in depth_clear, token
@@ -372,7 +370,7 @@ assert "!tiled" in clear_helper
 assert "memset(vram + byte_offset + relative" in clear_helper
 assert clear_helper.index("1024u > aperture_size") < clear_helper.index("memset(")
 
-bind_start = MAIN.index("AtiRage128ProbeBindPM4DepthClear16(")
+bind_start = MAIN.index("AtiRage128ProbeBindPM4DepthClear(")
 bind = MAIN[bind_start:bind_start + 500]
 assert "ati_rage128ps_execution" in bind
 identity_start = MAIN.index("const bool ati_rage128ps_execution")
@@ -411,7 +409,11 @@ for token in (
     "METAL_BATCH_BOUNDS",
     "mixed=",
     "id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder]",
-    "[blit fillBuffer:depth range:NSMakeRange(0u, depth_bytes) value:0xffu]",
+    "[blit fillBuffer:depth range:NSMakeRange(0u, depth_bytes)",
+    "value:fill_byte]",
+    "rage128_depth_clear",
+    "AtiRage128DecodeZState",
+    "AtiRage128ZSurfaceFits",
     "clear.byte_offset != preflight.resource.z_offset",
     "clear.pitch_pixels != preflight.resource.z_pitch_pixels",
     "z_write_enabled || mixed_depth_clear",

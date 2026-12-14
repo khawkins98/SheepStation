@@ -37,6 +37,7 @@ struct MetalTriangleParams {
 	uint32_t framebuffer_width, texture_width, texture_height;
 	uint32_t staging_origin_x, staging_origin_y;
 	uint32_t texture_cntl, misc_3d_state, texture_combine, scale_3d_cntl, z_func;
+	uint32_t z_bytes, z_mask;
 	uint32_t flags, pixel_bytes;
 	uint32_t mip_offsets[ATI_RAGE128_TEXTURE_PAIR_MIPS];
 	uint32_t mip_widths[ATI_RAGE128_TEXTURE_PAIR_MIPS];
@@ -48,9 +49,16 @@ struct MetalTriangleParams {
 	uint8_t fog_table[ATI_RAGE128_FOG_TABLE_ENTRIES];
 };
 
+struct MetalDepthClearParams {
+	uint32_t x, y, width, height;
+	uint32_t staging_origin_x, staging_origin_y, pitch_pixels, z_bytes;
+	uint32_t value;
+};
+
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
 static id<MTLComputePipelineState> g_pipeline = nil;
+static id<MTLComputePipelineState> g_depth_clear_pipeline = nil;
 static bool g_initialized = false;
 static bool g_available = false;
 
@@ -66,7 +74,8 @@ struct MetalPendingCommit {
 	uint32_t pixel_bytes;
 	int32_t staging_left, staging_top, staging_right, staging_bottom;
 	bool commit_depth;
-	uint32_t z_offset, z_pitch_pixels;
+	uint32_t z_offset, z_pitch_pixels, z_bytes;
+	bool z_tiled;
 	size_t texture_slots;
 };
 
@@ -559,6 +568,7 @@ struct TriangleParams {
     uint framebuffer_width, texture_width, texture_height;
     uint staging_origin_x, staging_origin_y;
     uint texture_cntl, misc_3d_state, texture_combine, scale_3d_cntl, z_func;
+    uint z_bytes, z_mask;
     uint flags, pixel_bytes;
     uint mip_offsets[11];
     uint mip_widths[11];
@@ -568,6 +578,12 @@ struct TriangleParams {
     float f0, f1, f2;
     uint fog_color;
     uchar fog_table[256];
+};
+
+struct DepthClearParams {
+    uint x, y, width, height;
+    uint staging_origin_x, staging_origin_y, pitch_pixels, z_bytes;
+    uint value;
 };
 
 static uint channel(uint color, uint shift) { return (color >> shift) & 255u; }
@@ -687,7 +703,7 @@ static uint blend_pixel(uint state, uint source, uint destination)
     return out;
 }
 
-static bool depth_compare(uint function, ushort source, ushort stored)
+static bool depth_compare(uint function, uint source, uint stored)
 {
     switch (function) {
     case 1u: return source < stored;
@@ -733,7 +749,7 @@ static uint apply_fog(uint color, uint fog_color, float fog_factor)
 kernel void rage128_untextured_triangle(
     device uchar *surface [[buffer(0)]],
     constant TriangleParams &p [[buffer(1)]],
-    device ushort *depth [[buffer(2)]],
+    device uchar *depth [[buffer(2)]],
     device const uint *texture [[buffer(3)]],
     uint2 gid [[thread_position_in_grid]])
 {
@@ -763,7 +779,7 @@ kernel void rage128_untextured_triangle(
         (uint(py) - p.staging_origin_y) * p.framebuffer_width +
         (uint(px) - p.staging_origin_x);
     float z = 0.0f;
-    ushort fragment_z = 0u;
+    uint fragment_z = 0u;
     bool write_depth = false;
     if ((p.flags & (2u | 256u)) != 0u) {
         z = l0 * p.z0 + l1 * p.z1 + l2 * p.z2;
@@ -771,11 +787,23 @@ kernel void rage128_untextured_triangle(
             return;
     }
     if ((p.flags & 2u) != 0u) {
-        fragment_z = ushort(z <= 0.0f ? 0u :
-            (z >= 1.0f ? 65535u : uint(z * 65535.0f)));
-        if ((p.flags & 4u) != 0u &&
-            !depth_compare(p.z_func, fragment_z, depth[linear_pixel]))
-            return;
+        fragment_z = z <= 0.0f ? 0u :
+            (z >= 1.0f ? p.z_mask : uint(z * float(p.z_mask)));
+        if ((p.flags & 4u) != 0u) {
+            const uint zb = linear_pixel * p.z_bytes;
+            uint stored_z = 0u;
+            if (p.z_bytes == 4u) {
+                stored_z = ((uint(depth[zb + 0u]) << 24u) |
+                            (uint(depth[zb + 1u]) << 16u) |
+                            (uint(depth[zb + 2u]) << 8u) |
+                            uint(depth[zb + 3u])) & p.z_mask;
+            } else {
+                stored_z = (uint(depth[zb + 0u]) |
+                            (uint(depth[zb + 1u]) << 8u)) & p.z_mask;
+            }
+            if (!depth_compare(p.z_func, fragment_z, stored_z))
+                return;
+        }
         write_depth = (p.flags & 8u) != 0u;
     }
     const uint r = uint(clamp(l0 * float(channel(p.color0, 16u)) +
@@ -882,8 +910,18 @@ kernel void rage128_untextured_triangle(
         color = blend_pixel(p.misc_3d_state & 0x00ff3000u,
                             color, destination);
     }
-    if (write_depth)
-        depth[linear_pixel] = fragment_z;
+    if (write_depth) {
+        const uint zb = linear_pixel * p.z_bytes;
+        if (p.z_bytes == 4u) {
+            depth[zb + 0u] = uchar(fragment_z >> 24u);
+            depth[zb + 1u] = uchar(fragment_z >> 16u);
+            depth[zb + 2u] = uchar(fragment_z >> 8u);
+            depth[zb + 3u] = uchar(fragment_z);
+        } else {
+            depth[zb + 0u] = uchar(fragment_z);
+            depth[zb + 1u] = uchar(fragment_z >> 8u);
+        }
+    }
     if (p.pixel_bytes == 4u) {
         surface[byte_offset + 0u] = 0u;
         surface[byte_offset + 1u] = uchar(color >> 16u);
@@ -895,6 +933,30 @@ kernel void rage128_untextured_triangle(
             (channel(color, 0u) >> 3u);
         surface[byte_offset + 0u] = uchar(packed >> 8u);
         surface[byte_offset + 1u] = uchar(packed);
+    }
+}
+
+kernel void rage128_depth_clear(
+    device uchar *depth [[buffer(0)]],
+    constant DepthClearParams &p [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= p.width || gid.y >= p.height)
+        return;
+    const uint px = p.x + gid.x;
+    const uint py = p.y + gid.y;
+    const uint linear_pixel =
+        (py - p.staging_origin_y) * p.pitch_pixels +
+        (px - p.staging_origin_x);
+    const uint zb = linear_pixel * p.z_bytes;
+    if (p.z_bytes == 4u) {
+        depth[zb + 0u] = uchar(p.value >> 24u);
+        depth[zb + 1u] = uchar(p.value >> 16u);
+        depth[zb + 2u] = uchar(p.value >> 8u);
+        depth[zb + 3u] = uchar(p.value);
+    } else {
+        depth[zb + 0u] = uchar(p.value);
+        depth[zb + 1u] = uchar(p.value >> 8u);
     }
 }
 )METAL";
@@ -946,6 +1008,17 @@ static void initialize_metal(void)
 			        error != nil ? [[error localizedDescription] UTF8String] : "unknown error");
 			return;
 		}
+		id<MTLFunction> clear_function = ATI_PM4_AUTORELEASE(
+		    [library newFunctionWithName:@"rage128_depth_clear"]);
+		if (clear_function == nil)
+			return;
+		g_depth_clear_pipeline = [g_device
+		    newComputePipelineStateWithFunction:clear_function error:&error];
+		if (g_depth_clear_pipeline == nil) {
+			fprintf(stderr, "[ATI-HOST-3D] Metal clear pipeline unavailable: %s\n",
+			        error != nil ? [[error localizedDescription] UTF8String] : "unknown error");
+			return;
+		}
 		g_available = true;
 	}
 }
@@ -964,8 +1037,8 @@ struct MetalVertexPreflight {
 struct MetalResourcePreflight {
 	uint32_t texture_width, texture_height;
 	uint32_t texture_cntl, misc_3d_state, z_func;
-	uint32_t z_offset, z_pitch_pixels;
-	bool z_test_enabled, z_write_enabled, texture_trilinear;
+	uint32_t z_offset, z_pitch_pixels, z_bytes, z_mask;
+	bool z_test_enabled, z_write_enabled, z_tiled, texture_trilinear;
 	uint32_t mip_base;
 	uint32_t mip_offsets[ATI_RAGE128_TEXTURE_PAIR_MIPS];
 	uint32_t mip_widths[ATI_RAGE128_TEXTURE_PAIR_MIPS];
@@ -1157,30 +1230,13 @@ static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
 	const uint32_t z_sten_cntl = request->context[ATI_RAGE128_CTX_Z_STEN_CNTL];
 	preflight->z_offset = request->context[ATI_RAGE128_CTX_Z_OFFSET];
 	preflight->z_pitch_pixels = (z_pitch_reg & 0xffffu) * 8u;
-	preflight->z_func = (z_sten_cntl >> 4u) & 7u;
+	preflight->z_tiled = (z_pitch_reg & 0x00010000u) != 0u;
 	if ((!preflight->z_test_enabled && !preflight->z_write_enabled) ||
-	    (z_pitch_reg & 0x00010000u) == 0u ||
-	    (z_sten_cntl & 0x00000006u) != 0u ||
-	    (z_sten_cntl & ~0x00000070u) != 0u || preflight->z_func == 0u ||
-	    render_width == 0u || render_height == 0u ||
-	    preflight->z_pitch_pixels < render_width)
-		return false;
-	/* Offscreen targets bound Z by the active scissor rectangle rather than
-	 * the display framebuffer; verify the tiled Z footprint fits inside VRAM. */
-	const uint32_t z_pitch_bytes = preflight->z_pitch_pixels * 2u;
-	const uint32_t max_z_x_bytes = (render_width - 1u) * 2u;
-	const uint32_t max_z_y = render_height - 1u;
-	uint64_t max_z_rel = AtiRage128TiledByteOffset(
-	    z_pitch_bytes, max_z_x_bytes, max_z_y);
-	if (max_z_y >= 16u) {
-		const uint64_t prev_tile_bottom = AtiRage128TiledByteOffset(
-		    z_pitch_bytes, max_z_x_bytes, (max_z_y / 16u) * 16u - 1u);
-		if (prev_tile_bottom > max_z_rel)
-			max_z_rel = prev_tile_bottom;
-	}
-	if ((uint64_t)preflight->z_offset > request->vram_size ||
-	    max_z_rel > request->vram_size - preflight->z_offset ||
-	    2u > request->vram_size - preflight->z_offset - max_z_rel)
+	    !AtiRage128DecodeZState(z_sten_cntl, &preflight->z_func, NULL,
+	        &preflight->z_bytes, &preflight->z_mask) ||
+	    !AtiRage128ZSurfaceFits(preflight->z_offset, preflight->z_pitch_pixels,
+	        preflight->z_bytes, preflight->z_tiled, render_width, render_height,
+	        request->vram_size))
 		return false;
 
 	uint64_t texture_min = UINT64_MAX, texture_max = 0u;
@@ -1257,18 +1313,34 @@ static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
 	}
 
 	uint64_t depth_min = UINT64_MAX, depth_max = 0u;
+	const uint32_t z_bytes = preflight->z_bytes;
+	const uint32_t z_pitch_bytes = preflight->z_pitch_pixels * z_bytes;
+	const uint32_t row_begin = (uint32_t)staging_left * z_bytes;
+	const uint32_t row_end = ((uint32_t)staging_right + 1u) * z_bytes;
+	const uint32_t row_bytes = row_end - row_begin;
 	for (int32_t y = staging_top; y <= staging_bottom; ++y) {
-		const uint32_t row_begin = (uint32_t)staging_left * 2u;
-		const uint32_t row_end = ((uint32_t)staging_right + 1u) * 2u;
+		if (!preflight->z_tiled) {
+			const uint64_t relative =
+			    (uint64_t)(uint32_t)y * z_pitch_bytes + row_begin;
+			if ((uint64_t)preflight->z_offset > request->vram_size ||
+			    relative > request->vram_size - preflight->z_offset ||
+			    row_bytes > request->vram_size - preflight->z_offset - relative)
+				return false;
+			const uint64_t address = (uint64_t)preflight->z_offset + relative;
+			if (address < depth_min) depth_min = address;
+			if (address + row_bytes > depth_max) depth_max = address + row_bytes;
+			continue;
+		}
 		for (uint32_t x_bytes = row_begin; x_bytes < row_end;) {
 			const uint32_t chunk =
 			    std::min(64u - (x_bytes % 64u), row_end - x_bytes);
 			const uint64_t relative = AtiRage128TiledByteOffset(
-			    preflight->z_pitch_pixels * 2u, x_bytes, (uint32_t)y);
-			const uint64_t address = (uint64_t)preflight->z_offset + relative;
-			if (address > request->vram_size ||
-			    chunk > request->vram_size - address)
+			    z_pitch_bytes, x_bytes, (uint32_t)y);
+			if ((uint64_t)preflight->z_offset > request->vram_size ||
+			    relative > request->vram_size - preflight->z_offset ||
+			    chunk > request->vram_size - preflight->z_offset - relative)
 				return false;
+			const uint64_t address = (uint64_t)preflight->z_offset + relative;
 			if (address < depth_min) depth_min = address;
 			if (address + chunk > depth_max) depth_max = address + chunk;
 			x_bytes += chunk;
@@ -1760,6 +1832,81 @@ static AtiPM4HostRenderOutcome batch_incompatible(
 	return fallback(reported, reason);
 }
 
+static bool normalize_depth_clear_command(const AtiPM4HostCommand &cmd,
+	AtiPM4HostDepthClearRequest *out)
+{
+	if (cmd.kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR) {
+		*out = cmd.depth_clear;
+		return true;
+	}
+	if (cmd.kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16) {
+		out->vram = cmd.depth_clear16.vram;
+		out->vram_size = cmd.depth_clear16.vram_size;
+		out->byte_offset = cmd.depth_clear16.byte_offset;
+		out->pitch_pixels = cmd.depth_clear16.pitch_pixels;
+		out->bytes_per_pixel = 2u;
+		out->tiled = cmd.depth_clear16.tiled;
+		out->x = cmd.depth_clear16.x;
+		out->y = cmd.depth_clear16.y;
+		out->width = cmd.depth_clear16.width;
+		out->height = cmd.depth_clear16.height;
+		out->depth = cmd.depth_clear16.depth;
+		return true;
+	}
+	return false;
+}
+
+static uint64_t transfer_depth_staging(uint8_t *vram, uint8_t *staging,
+	uint32_t z_offset, uint32_t z_pitch_pixels, uint32_t z_bytes,
+	bool z_tiled, int32_t staging_left, int32_t staging_top,
+	int32_t staging_right, int32_t staging_bottom, bool to_staging)
+{
+	const uint32_t staging_width = (uint32_t)(staging_right - staging_left + 1);
+	const uint32_t z_pitch_bytes = z_pitch_pixels * z_bytes;
+	const uint32_t row_begin = (uint32_t)staging_left * z_bytes;
+	const uint32_t row_end = ((uint32_t)staging_right + 1u) * z_bytes;
+	const uint32_t row_bytes = row_end - row_begin;
+	uint64_t transferred = 0u;
+	for (int32_t y = staging_top; y <= staging_bottom; ++y) {
+		uint8_t *staging_row = staging +
+		    (size_t)(y - staging_top) * staging_width * z_bytes;
+		if (!z_tiled) {
+			const uint64_t address = (uint64_t)z_offset +
+			    (uint64_t)(uint32_t)y * z_pitch_bytes + row_begin;
+			if (to_staging) {
+				memcpy(staging_row, vram + address, row_bytes);
+				g_depth_snapshot_bytes += row_bytes;
+			} else {
+				memcpy(vram + address, staging_row, row_bytes);
+				++g_depth_commit_chunks;
+				g_depth_commit_bytes += row_bytes;
+			}
+			transferred += row_bytes;
+			continue;
+		}
+		for (uint32_t x_bytes = row_begin; x_bytes < row_end;) {
+			const uint32_t chunk = std::min(
+			    64u - (x_bytes % 64u), row_end - x_bytes);
+			const uint64_t relative = AtiRage128TiledByteOffset(
+			    z_pitch_bytes, x_bytes, (uint32_t)y);
+			const uint64_t address = (uint64_t)z_offset + relative;
+			uint8_t *staging_chunk = staging_row + (x_bytes - row_begin);
+			if (to_staging) {
+				memcpy(staging_chunk, vram + address, chunk);
+				++g_depth_tiled_chunks;
+				g_depth_snapshot_bytes += chunk;
+			} else {
+				memcpy(vram + address, staging_chunk, chunk);
+				++g_depth_commit_chunks;
+				g_depth_commit_bytes += chunk;
+			}
+			transferred += chunk;
+			x_bytes += chunk;
+		}
+	}
+	return transferred;
+}
+
 } // namespace
 
 const char *AtiPM4MetalRendererName(void)
@@ -2019,25 +2166,27 @@ static AtiPM4HostRenderOutcome render_requests(
 		for (size_t operation = 0u; operation < command_count; ++operation) {
 			if (commands[operation].kind == ATI_PM4_HOST_COMMAND_DRAW)
 				continue;
-			if (commands[operation].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16)
+			AtiPM4HostDepthClearRequest clear = {};
+			if (!normalize_depth_clear_command(commands[operation], &clear))
 				return batch_incompatible(false, METAL_BATCH_CONTEXT, reason,
 				    ATI_PM4_HOST_FALLBACK_INPUT);
-			const AtiPM4HostDepthClear16Request &clear =
-			    commands[operation].depth_clear16;
-			/* The encoder owns only the exact parser-qualified full Z clear.
-			 * Rechecking its shared storage and independently decoded draw Z
-			 * descriptor prevents a caller from redirecting the blit fill. */
+			/* Recheck shared storage and independently decoded draw Z state
+			 * so a caller cannot redirect a depth clear across surfaces. */
 			const bool bad_storage = clear.vram != request->vram ||
 			    clear.vram_size != request->vram_size;
-			const bool bad_tiled = !clear.tiled;
+			const bool bad_tiled = clear.tiled != preflight.resource.z_tiled ||
+			    clear.bytes_per_pixel != preflight.resource.z_bytes;
 			const bool bad_offset =
 			    clear.byte_offset != preflight.resource.z_offset;
 			const bool bad_pitch =
 			    clear.pitch_pixels != preflight.resource.z_pitch_pixels;
-			const bool bad_rect = clear.x != 0u || clear.y != 0u ||
-			    clear.width != preflight.render_width ||
-			    clear.height != preflight.render_height;
-			const bool bad_depth = clear.depth != 0xffffu;
+			const bool bad_rect = clear.width == 0u || clear.height == 0u ||
+			    (uint32_t)clear.x + clear.width > preflight.render_width ||
+			    (uint32_t)clear.y + clear.height > preflight.render_height;
+			const bool bad_depth = clear.bytes_per_pixel == 2u
+			    ? (clear.depth != 0xffffu && clear.depth != 0x0000u)
+			    : (clear.depth != 0xffffffffu && clear.depth != 0x00ffffffu &&
+			       clear.depth != 0x00000000u);
 			if (bad_storage || bad_tiled || bad_offset || bad_pitch || bad_rect ||
 			    bad_depth) {
 				g_mixed_clear_mismatch[METAL_MIXED_CLEAR_STORAGE] += bad_storage;
@@ -2120,8 +2269,12 @@ static AtiPM4HostRenderOutcome render_requests(
 	const uint32_t z_func = resource_preflight.z_func;
 	const uint32_t z_offset = resource_preflight.z_offset;
 	const uint32_t z_pitch_pixels = resource_preflight.z_pitch_pixels;
+	const uint32_t z_bytes = resource_preflight.z_bytes;
+	const uint32_t z_mask = resource_preflight.z_mask;
+	const bool z_tiled = resource_preflight.z_tiled;
 	if (append_only && (z_offset != g_pending.z_offset ||
-	    z_pitch_pixels != g_pending.z_pitch_pixels))
+	    z_pitch_pixels != g_pending.z_pitch_pixels ||
+	    z_bytes != g_pending.z_bytes || z_tiled != g_pending.z_tiled))
 		return batch_incompatible(commands == NULL, METAL_BATCH_STORAGE, reason,
 		    ATI_PM4_HOST_FALLBACK_STATE);
 	const bool z_write_enabled = resource_preflight.z_write_enabled;
@@ -2223,35 +2376,16 @@ static AtiPM4HostRenderOutcome render_requests(
 			       (size_t)staging_width * pixel_bytes);
 		}
 		const size_t depth_bytes = full_texture_state
-		    ? (size_t)staging_width * staging_height * sizeof(uint16_t)
-		    : sizeof(uint16_t);
+		    ? (size_t)staging_width * staging_height * z_bytes
+		    : sizeof(uint32_t);
 		id<MTLBuffer> depth = append_only ? g_pending.depth :
 		    acquire_staging_buffer(g_depth_buffer, g_depth_capacity, depth_bytes);
 		if (!append_only && depth != nil && full_texture_state) {
 			uint8_t *linear_depth = (uint8_t *)[depth contents];
-			uint64_t uploaded = 0u;
-			for (int32_t y = staging_top; y <= staging_bottom; ++y) {
-				const uint32_t row_begin = (uint32_t)staging_left * 2u;
-				const uint32_t row_end = ((uint32_t)staging_right + 1u) * 2u;
-				for (uint32_t x_bytes = row_begin; x_bytes < row_end;) {
-					const uint32_t chunk = std::min(
-					    64u - (x_bytes % 64u), row_end - x_bytes);
-					const uint64_t relative = AtiRage128TiledByteOffset(
-					    z_pitch_pixels * 2u, x_bytes, (uint32_t)y);
-					const uint64_t address = (uint64_t)z_offset + relative;
-					/* Preflight proved this exact tiled range. Decode it directly
-					 * into shared storage so synchronous fallback remains atomic
-					 * without a second CPU depth image or copy. */
-					memcpy(linear_depth +
-					           ((size_t)(y - staging_top) * staging_width * 2u) +
-					           (x_bytes - row_begin),
-					       request->vram + address, chunk);
-					++g_depth_tiled_chunks;
-					g_depth_snapshot_bytes += chunk;
-					uploaded += chunk;
-					x_bytes += chunk;
-				}
-			}
+			const uint64_t uploaded = transfer_depth_staging(
+			    request->vram, linear_depth, z_offset, z_pitch_pixels, z_bytes,
+			    z_tiled, staging_left, staging_top, staging_right,
+			    staging_bottom, true);
 			++g_depth_direct_upload_calls;
 			g_depth_direct_upload_bytes += uploaded;
 			if (uploaded != depth_bytes)
@@ -2308,16 +2442,52 @@ static AtiPM4HostRenderOutcome render_requests(
 		    ? command_count : request_count;
 		size_t draw_index = 0u;
 		for (size_t operation = 0u; operation < operation_count; ++operation) {
-			if (commands != NULL && commands[operation].kind ==
-			    ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16) {
-				id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
-				if (blit == nil)
-					return fallback(reason, ATI_PM4_HOST_FALLBACK_RESOURCE);
-				/* The admitted depth is 0xffff, so byte fill is exactly the
-				 * little-endian uint16 clear. Encoder boundaries preserve order
-				 * with draws before and after it in this command buffer. */
-				[blit fillBuffer:depth range:NSMakeRange(0u, depth_bytes) value:0xffu];
-				[blit endEncoding];
+			if (commands != NULL &&
+			    (commands[operation].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16 ||
+			     commands[operation].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR)) {
+				AtiPM4HostDepthClearRequest clear = {};
+				(void)normalize_depth_clear_command(commands[operation], &clear);
+				const uint8_t fill_byte = (uint8_t)clear.depth;
+				const bool uniform_bytes = clear.bytes_per_pixel == 2u
+				    ? ((uint16_t)clear.depth == (uint16_t)(fill_byte * 0x0101u))
+				    : (clear.depth == fill_byte * 0x01010101u);
+				const bool full_staging = clear.x == 0u && clear.y == 0u &&
+				    clear.width == preflight.render_width &&
+				    clear.height == preflight.render_height;
+				if (full_staging && uniform_bytes) {
+					id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+					if (blit == nil)
+						return fallback(reason, ATI_PM4_HOST_FALLBACK_RESOURCE);
+					[blit fillBuffer:depth range:NSMakeRange(0u, depth_bytes)
+					           value:fill_byte];
+					[blit endEncoding];
+				} else {
+					id<MTLComputeCommandEncoder> clear_enc =
+					    [command computeCommandEncoder];
+					if (clear_enc == nil)
+						return fallback(reason, ATI_PM4_HOST_FALLBACK_RESOURCE);
+					MetalDepthClearParams clear_params = {};
+					clear_params.x = clear.x;
+					clear_params.y = clear.y;
+					clear_params.width = clear.width;
+					clear_params.height = clear.height;
+					clear_params.staging_origin_x = (uint32_t)staging_left;
+					clear_params.staging_origin_y = (uint32_t)staging_top;
+					clear_params.pitch_pixels = staging_width;
+					clear_params.z_bytes = clear.bytes_per_pixel;
+					clear_params.value = clear.depth;
+					[clear_enc setComputePipelineState:g_depth_clear_pipeline];
+					[clear_enc setBuffer:depth offset:0 atIndex:0];
+					[clear_enc setBytes:&clear_params length:sizeof(clear_params)
+					            atIndex:1];
+					const MTLSize threads = MTLSizeMake(8u, 8u, 1u);
+					const MTLSize groups = MTLSizeMake(
+					    (clear.width + 7u) / 8u,
+					    (clear.height + 7u) / 8u, 1u);
+					[clear_enc dispatchThreadgroups:groups
+					          threadsPerThreadgroup:threads];
+					[clear_enc endEncoding];
+				}
 				continue;
 			}
 			const AtiPM4HostRenderRequest *draw_request = commands != NULL
@@ -2463,6 +2633,8 @@ static AtiPM4HostRenderOutcome render_requests(
 				params.texture_combine = draw_request->prim_tex_combine;
 				params.scale_3d_cntl = draw_request->scale_3d_cntl;
 				params.z_func = z_func;
+				params.z_bytes = z_bytes;
+				params.z_mask = z_mask;
 				const bool draw_tex_enabled =
 				    (params.texture_cntl & ATI_RAGE128_TEX_CNTL_TEXTURE_EN) != 0u;
 				const bool draw_alpha_enabled =
@@ -2553,6 +2725,8 @@ static AtiPM4HostRenderOutcome render_requests(
 			    full_texture_state && (z_write_enabled || mixed_depth_clear);
 			g_pending.z_offset = z_offset;
 			g_pending.z_pitch_pixels = z_pitch_pixels;
+			g_pending.z_bytes = z_bytes;
+			g_pending.z_tiled = z_tiled;
 			g_pending.texture_slots = mixed_pool_slots_used;
 			}
 			if (reason != NULL)
@@ -2574,30 +2748,10 @@ static AtiPM4HostRenderOutcome render_requests(
 			       (size_t)staging_width * pixel_bytes);
 		}
 		if (full_texture_state && (z_write_enabled || mixed_depth_clear)) {
-			const uint16_t *completed_depth =
-			    (const uint16_t *)[depth contents];
-			for (int32_t y = staging_top; y <= staging_bottom; ++y) {
-				const uint32_t row_begin = (uint32_t)staging_left * 2u;
-				const uint32_t row_end = ((uint32_t)staging_right + 1u) * 2u;
-				for (uint32_t x_bytes = row_begin; x_bytes < row_end;) {
-					const uint32_t chunk = std::min(
-					    64u - (x_bytes % 64u), row_end - x_bytes);
-					const uint64_t relative = AtiRage128TiledByteOffset(
-					    z_pitch_pixels * 2u, x_bytes, (uint32_t)y);
-					const uint64_t address = (uint64_t)z_offset + relative;
-					/* The input pass validated these exact destination chunks
-					 * before submission. Commit only after successful completion,
-					 * preserving the existing atomic fallback contract. */
-					memcpy(request->vram + address,
-					       (const uint8_t *)completed_depth +
-					           ((size_t)(y - staging_top) * staging_width * 2u) +
-					           (x_bytes - row_begin),
-					       chunk);
-					++g_depth_commit_chunks;
-					g_depth_commit_bytes += chunk;
-					x_bytes += chunk;
-				}
-			}
+			transfer_depth_staging(
+			    request->vram, (uint8_t *)[depth contents], z_offset,
+			    z_pitch_pixels, z_bytes, z_tiled, staging_left, staging_top,
+			    staging_right, staging_bottom, false);
 		}
 		timing.mark(METAL_TIMING_COMMIT);
 	}
@@ -2648,7 +2802,8 @@ AtiPM4HostRenderOutcome AtiPM4MetalRenderCommands(
 			if (first_draw == NULL)
 				first_draw = commands[i].draw;
 			draws[draw_count++] = commands[i].draw;
-		} else if (commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16) {
+		} else if (commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16 ||
+		           commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR) {
 			++clear_count;
 		}
 	}
@@ -2726,7 +2881,8 @@ AtiPM4HostSubmitOutcome AtiPM4MetalSubmitCommands(
 		g_mixed_commands += command_count;
 		for (size_t i = 0u; i < command_count; ++i)
 			g_mixed_clears +=
-			    commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16;
+			    commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16 ||
+			    commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR;
 	}
 	return ATI_PM4_HOST_SUBMIT_PENDING;
 }
@@ -2786,7 +2942,8 @@ AtiPM4HostSubmitOutcome AtiPM4MetalAppendCommands(
 		g_mixed_commands += command_count;
 		for (size_t i = 0u; i < command_count; ++i)
 			g_mixed_clears +=
-			    commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16;
+			    commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16 ||
+			    commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR;
 	}
 	return ATI_PM4_HOST_SUBMIT_PENDING;
 }
@@ -2816,28 +2973,12 @@ AtiPM4HostRenderOutcome AtiPM4MetalRetireCommands(
 			       (size_t)width * g_pending.pixel_bytes);
 		}
 		if (g_pending.commit_depth) {
-			const uint8_t *completed_depth =
-			    (const uint8_t *)[g_pending.depth contents];
-			for (int32_t y = g_pending.staging_top;
-			     y <= g_pending.staging_bottom; ++y) {
-				const uint32_t row_begin =
-				    (uint32_t)g_pending.staging_left * 2u;
-				const uint32_t row_end =
-				    ((uint32_t)g_pending.staging_right + 1u) * 2u;
-				for (uint32_t x_bytes = row_begin; x_bytes < row_end;) {
-					const uint32_t chunk = std::min(
-					    64u - (x_bytes % 64u), row_end - x_bytes);
-					const uint64_t relative = AtiRage128TiledByteOffset(
-					    g_pending.z_pitch_pixels * 2u, x_bytes, (uint32_t)y);
-					memcpy(g_pending.vram + g_pending.z_offset + relative,
-					       completed_depth +
-					           ((size_t)(y - g_pending.staging_top) * width * 2u) +
-					           (x_bytes - row_begin), chunk);
-					++g_depth_commit_chunks;
-					g_depth_commit_bytes += chunk;
-					x_bytes += chunk;
-				}
-			}
+			transfer_depth_staging(
+			    g_pending.vram, (uint8_t *)[g_pending.depth contents],
+			    g_pending.z_offset, g_pending.z_pitch_pixels,
+			    g_pending.z_bytes, g_pending.z_tiled, g_pending.staging_left,
+			    g_pending.staging_top, g_pending.staging_right,
+			    g_pending.staging_bottom, false);
 		}
 	}
 	for (size_t i = 0u; i < g_pending.command_count; ++i)
@@ -2888,9 +3029,11 @@ void AtiPM4MetalShutdown(void)
 {
 	if (!AtiPM4MetalReset())
 		return;
+	ATI_PM4_RELEASE(g_depth_clear_pipeline);
 	ATI_PM4_RELEASE(g_pipeline);
 	ATI_PM4_RELEASE(g_queue);
 	ATI_PM4_RELEASE(g_device);
+	g_depth_clear_pipeline = nil;
 	g_pipeline = nil;
 	g_queue = nil;
 	g_device = nil;

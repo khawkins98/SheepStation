@@ -210,6 +210,10 @@ static SDL_Rect sdl_update_video_rect = {0,0,0,0};  // Union of all rects to upd
 static SDL_Mutex * sdl_update_video_mutex = NULL;   // Mutex to protect sdl_update_video_rect
 static int last_cursor_x = 0;
 static int last_cursor_y = 0;
+static int last_cursor_w = 16;
+static int last_cursor_h = 16;
+static int last_cursor_hot_x = 1;
+static int last_cursor_hot_y = 1;
 static bool last_cursor_visible = false;
 
 /*
@@ -274,23 +278,87 @@ static void ati_host_to_guest_point(int &x, int &y, int host_width, int host_hei
 	}
 }
 
-static bool mac_cursor_is_blank()
+// Provenance (L4): color & 32x32 cursor helpers (inspired by ibraud/SheepRazor
+// SheepRazor/src/video.cpp & BasiliskII/src/SDL/video_sdl3.cpp, Isaac Braud,
+// 74d93b1250 / HEAD, Tier 3 GPL-2.0-or-later). All helpers operate on a single
+// stack-local snapshot taken via VideoSnapshotCursorState() so concurrent writes on
+// the CPU/EmulOp thread can never tear across blankness/dimensions/pixels/hotspot.
+static bool cursor_image_is_blank(const VideoCursorImage &img, const uint8 *mac_cursor)
 {
+	if (img.valid && img.width > 0 && img.height > 0 &&
+	    img.width <= NS_HW_CURSOR_MAX_DIM && img.height <= NS_HW_CURSOR_MAX_DIM) {
+		const uint32 count = img.width * img.height;
+		for (uint32 i = 0; i < count; ++i) {
+			if (img.pixels[i] != 0)
+				return false;
+		}
+		if (img.has_invert) {
+			for (uint32 y = 0; y < img.height; ++y) {
+				for (int b = 0; b < 4; ++b) {
+					if (img.invert_mask[y * 4 + b] != 0)
+						return false;
+				}
+			}
+		}
+		return true;
+	}
 	for (int i = 0; i < 32; ++i)
-		if (MacCursor[4 + i] != 0 || MacCursor[36 + i] != 0)
+		if (mac_cursor[4 + i] != 0 || mac_cursor[36 + i] != 0)
 			return false;
 	return true;
 }
 
-static void mac_cursor_hotspot(int &x, int &y)
+static void cursor_image_hotspot(const VideoCursorImage &img, const uint8 *mac_cursor,
+                                 bool blank, int &x, int &y)
 {
-	if (mac_cursor_is_blank()) {
+	if (blank) {
 		x = 1;
 		y = 1;
+	} else if (img.valid && img.width > 0 && img.height > 0 &&
+	           img.width <= NS_HW_CURSOR_MAX_DIM && img.height <= NS_HW_CURSOR_MAX_DIM) {
+		x = (int)std::min(img.hot_x, img.width - 1);
+		y = (int)std::min(img.hot_y, img.height - 1);
 	} else {
-		x = MacCursor[2];
-		y = MacCursor[3];
+		x = std::min((int)mac_cursor[2], 15);
+		y = std::min((int)mac_cursor[3], 15);
 	}
+}
+
+static void cursor_image_dimensions(const VideoCursorImage &img, bool blank, int &w, int &h)
+{
+	if (!blank && img.valid &&
+	    img.width > 0 && img.height > 0 &&
+	    img.width <= NS_HW_CURSOR_MAX_DIM && img.height <= NS_HW_CURSOR_MAX_DIM) {
+		w = (int)img.width;
+		h = (int)img.height;
+	} else {
+		w = 16;
+		h = 16;
+	}
+}
+
+static bool mac_cursor_is_blank()
+{
+	VideoCursorImage img = {};
+	uint8 bw_cur[68] = {};
+	VideoSnapshotCursorState(&img, bw_cur);
+	return cursor_image_is_blank(img, bw_cur);
+}
+
+static void mac_cursor_hotspot(int &x, int &y)
+{
+	VideoCursorImage img = {};
+	uint8 bw_cur[68] = {};
+	VideoSnapshotCursorState(&img, bw_cur);
+	cursor_image_hotspot(img, bw_cur, cursor_image_is_blank(img, bw_cur), x, y);
+}
+
+static void mac_cursor_dimensions(int &w, int &h)
+{
+	VideoCursorImage img = {};
+	uint8 bw_cur[68] = {};
+	VideoSnapshotCursorState(&img, bw_cur);
+	cursor_image_dimensions(img, cursor_image_is_blank(img, bw_cur), w, h);
 }
 // The legacy SheepShaver NDRV calls VideoVBL() on the renderer-owning thread.
 // A ROM-native framebuffer driver does not know that host-only native op, so
@@ -1766,7 +1834,8 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			return;
 		SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
 		sdl_cursor_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888,
-		                                      SDL_TEXTUREACCESS_STREAMING, 16, 16);
+		                                      SDL_TEXTUREACCESS_STREAMING,
+		                                      NS_HW_CURSOR_MAX_DIM, NS_HW_CURSOR_MAX_DIM);
 		if (!sdl_cursor_texture)
 			return;
 		SDL_SetTextureBlendMode(sdl_cursor_texture, SDL_BLENDMODE_BLEND);
@@ -1951,6 +2020,109 @@ static bool ati_follow_staging_on_renderer_locked(void)
 	return true;
 }
 
+static void ati_compose_cursor_overlay(const SDL_Surface *host_surface,
+                                       int cursor_x, int cursor_y,
+                                       uint32_t *cursor_pixels,
+                                       int *out_w, int *out_h,
+                                       int *out_draw_x, int *out_draw_y)
+{
+	static const uint8 default_arrow[32] = {
+		0x00, 0x00, 0x40, 0x00, 0x60, 0x00, 0x70, 0x00, 0x78, 0x00, 0x7C, 0x00, 0x7E, 0x00, 0x7F, 0x00,
+		0x7F, 0x80, 0x7C, 0x00, 0x6C, 0x00, 0x46, 0x00, 0x06, 0x00, 0x03, 0x00, 0x03, 0x00, 0x00, 0x00,
+	};
+	static const uint8 default_arrow_mask[32] = {
+		0xC0, 0x00, 0xE0, 0x00, 0xF0, 0x00, 0xF8, 0x00, 0xFC, 0x00, 0xFE, 0x00, 0xFF, 0x00, 0xFF, 0x80,
+		0xFF, 0xC0, 0xFE, 0x00, 0xFE, 0x00, 0xCF, 0x00, 0x07, 0x80, 0x03, 0x80, 0x03, 0x80, 0x00, 0x00,
+	};
+
+	VideoCursorImage img = {};
+	uint8 bw_cur[68] = {};
+	VideoSnapshotCursorState(&img, bw_cur);
+	const bool mac_cursor_blank = cursor_image_is_blank(img, bw_cur);
+	std::memset(cursor_pixels, 0,
+	            NS_HW_CURSOR_MAX_DIM * NS_HW_CURSOR_MAX_DIM * sizeof(uint32_t));
+
+	if (!mac_cursor_blank && img.valid &&
+	    img.width > 0 && img.height > 0 &&
+	    img.width <= NS_HW_CURSOR_MAX_DIM && img.height <= NS_HW_CURSOR_MAX_DIM) {
+		const int cw = (int)img.width;
+		const int ch = (int)img.height;
+		const int hot_x = (int)std::min(img.hot_x, (uint32)(cw - 1));
+		const int hot_y = (int)std::min(img.hot_y, (uint32)(ch - 1));
+		const int draw_x = cursor_x - hot_x;
+		const int draw_y = cursor_y - hot_y;
+
+		for (int cy = 0; cy < ch; ++cy) {
+			for (int cx = 0; cx < cw; ++cx) {
+				const bool is_invert = img.has_invert &&
+				    ((img.invert_mask[cy * 4 + (cx >> 3)] & (0x80u >> (cx & 7))) != 0);
+				if (is_invert) {
+					const int px = draw_x + cx;
+					const int py = draw_y + cy;
+					if (host_surface && host_surface->pixels &&
+					    px >= 0 && px < host_surface->w &&
+					    py >= 0 && py < host_surface->h) {
+						const uint32_t *row = (const uint32_t *)(
+						    (const uint8_t *)host_surface->pixels +
+						    py * host_surface->pitch);
+						cursor_pixels[cy * NS_HW_CURSOR_MAX_DIM + cx] =
+						    (~ati_surface_rgba8888_to_argb8888(row[px])) |
+						    0xff000000u;
+					} else {
+						cursor_pixels[cy * NS_HW_CURSOR_MAX_DIM + cx] = 0xff000000u;
+					}
+				} else {
+					cursor_pixels[cy * NS_HW_CURSOR_MAX_DIM + cx] =
+					    img.pixels[cy * cw + cx];
+				}
+			}
+		}
+		*out_w = cw;
+		*out_h = ch;
+		*out_draw_x = draw_x;
+		*out_draw_y = draw_y;
+		return;
+	}
+
+	const uint8 *image = mac_cursor_blank ? default_arrow : &bw_cur[4];
+	const uint8 *mask = mac_cursor_blank ? default_arrow_mask : &bw_cur[36];
+	const int hot_x = mac_cursor_blank ? 1 : std::min((int)bw_cur[2], 15);
+	const int hot_y = mac_cursor_blank ? 1 : std::min((int)bw_cur[3], 15);
+	const int draw_x = cursor_x - hot_x;
+	const int draw_y = cursor_y - hot_y;
+
+	for (int cy = 0; cy < 16; ++cy) {
+		for (int cx = 0; cx < 16; ++cx) {
+			const unsigned byte_idx = cy * 2u + (cx >> 3);
+			const uint8 bit_mask = 0x80u >> (cx & 7u);
+			const bool is_solid = (mask[byte_idx] & bit_mask) != 0;
+			const bool is_ink = (image[byte_idx] & bit_mask) != 0;
+
+			if (is_solid) {
+				cursor_pixels[cy * NS_HW_CURSOR_MAX_DIM + cx] =
+				    is_ink ? 0xff000000u : 0xffffffffu;
+			} else if (is_ink) {
+				const int px = draw_x + cx;
+				const int py = draw_y + cy;
+				if (host_surface && host_surface->pixels &&
+				    px >= 0 && px < host_surface->w &&
+				    py >= 0 && py < host_surface->h) {
+					const uint32_t *row = (const uint32_t *)(
+					    (const uint8_t *)host_surface->pixels +
+					    py * host_surface->pitch);
+					cursor_pixels[cy * NS_HW_CURSOR_MAX_DIM + cx] =
+					    (~ati_surface_rgba8888_to_argb8888(row[px])) |
+					    0xff000000u;
+				}
+			}
+		}
+	}
+	*out_w = 16;
+	*out_h = 16;
+	*out_draw_x = draw_x;
+	*out_draw_y = draw_y;
+}
+
 static int present_sdl_video()
 {
 	++s_present_sdl_video_calls;
@@ -2076,69 +2248,32 @@ static int present_sdl_video()
 	SDL_UnlockTexture(sdl_texture);
 
 	bool cursor_overlay_ready = false;
+	SDL_FRect cursor_src = {0, 0, 16, 16};
 	SDL_FRect cursor_dest = {0, 0, 16, 16};
 	/* ATI exposes the pointer as a hardware plane, so QuickDraw never burns it
 	 * into BAR2. Keep the persistent base texture a pure scanout mirror and draw
-	 * a separate 16x16 texture after it. Writing the pointer into a locked region
-	 * of the base texture made correctness depend on every later partial update
-	 * restoring the old position; coalesced or missed damage left white trails
-	 * and stale texture pixels. In plain terms, moving the arrow must not edit the
-	 * picture underneath it. VNC retains its independent cursor pseudo-encoding.
+	 * a separate cursor-plane texture (up to 32x32) after it. Writing the pointer
+	 * into a locked region of the base texture made correctness depend on every
+	 * later partial update restoring the old position; coalesced or missed damage
+	 * left white trails and stale texture pixels. In plain terms, moving the arrow
+	 * must not edit the picture underneath it. VNC retains its independent cursor
+	 * pseudo-encoding.
 	 *
-	 * Solid cursor pixels need no framebuffer read. Mac's mask=0/image=1 form is
+	 * Solid cursor pixels need no framebuffer read. Mac's mask=0/non-white form is
 	 * XOR/invert, so sample the staging surface while its mutex is held and make
 	 * that one overlay pixel opaque. This preserves the classic cursor contract
 	 * without reading back the renderer or broadening the guest-visible model. */
 	if (s_ati_native_scanout_active && last_cursor_visible &&
 	    sdl_cursor_texture && host_surface) {
-		static const uint8 default_arrow[32] = {
-			0x00, 0x00, 0x40, 0x00, 0x60, 0x00, 0x70, 0x00, 0x78, 0x00, 0x7C, 0x00, 0x7E, 0x00, 0x7F, 0x00,
-			0x7F, 0x80, 0x7C, 0x00, 0x6C, 0x00, 0x46, 0x00, 0x06, 0x00, 0x03, 0x00, 0x03, 0x00, 0x00, 0x00,
-		};
-		static const uint8 default_arrow_mask[32] = {
-			0xC0, 0x00, 0xE0, 0x00, 0xF0, 0x00, 0xF8, 0x00, 0xFC, 0x00, 0xFE, 0x00, 0xFF, 0x00, 0xFF, 0x80,
-			0xFF, 0xC0, 0xFE, 0x00, 0xFE, 0x00, 0xCF, 0x00, 0x07, 0x80, 0x03, 0x80, 0x03, 0x80, 0x00, 0x00,
-		};
-
-		const bool mac_cursor_blank = mac_cursor_is_blank();
-
-		const uint8 *image = mac_cursor_blank ? default_arrow : &MacCursor[4];
-		const uint8 *mask = mac_cursor_blank ? default_arrow_mask : &MacCursor[36];
-		const int hot_x = mac_cursor_blank ? 1 : MacCursor[2];
-		const int hot_y = mac_cursor_blank ? 1 : MacCursor[3];
-		const int draw_x = last_cursor_x - hot_x;
-		const int draw_y = last_cursor_y - hot_y;
-		uint32_t cursor_pixels[16 * 16] = {};
-
-		for (int cy = 0; cy < 16; ++cy) {
-			for (int cx = 0; cx < 16; ++cx) {
-				const unsigned byte_idx = cy * 2u + (cx >> 3);
-				const uint8 bit_mask = 0x80u >> (cx & 7u);
-				const bool is_solid = (mask[byte_idx] & bit_mask) != 0;
-				const bool is_ink = (image[byte_idx] & bit_mask) != 0;
-
-				if (is_solid) {
-					cursor_pixels[cy * 16 + cx] =
-					    is_ink ? 0xff000000u : 0xffffffffu;
-				} else if (is_ink) {
-					const int px = draw_x + cx;
-					const int py = draw_y + cy;
-					if (px >= 0 && px < host_surface->w &&
-					    py >= 0 && py < host_surface->h) {
-						const uint32_t *row = (const uint32_t *)(
-						    (const uint8_t *)host_surface->pixels +
-						    py * host_surface->pitch);
-						cursor_pixels[cy * 16 + cx] =
-						    (~ati_surface_rgba8888_to_argb8888(row[px])) |
-						    0xff000000u;
-					}
-				}
-			}
-		}
-		cursor_dest.x = (float)draw_x;
-		cursor_dest.y = (float)draw_y;
+		uint32_t cursor_pixels[NS_HW_CURSOR_MAX_DIM * NS_HW_CURSOR_MAX_DIM] = {};
+		int cw = 16, ch = 16, draw_x = 0, draw_y = 0;
+		ati_compose_cursor_overlay(host_surface, last_cursor_x, last_cursor_y,
+		                           cursor_pixels, &cw, &ch, &draw_x, &draw_y);
+		cursor_src = {0.0f, 0.0f, (float)cw, (float)ch};
+		cursor_dest = {(float)draw_x, (float)draw_y, (float)cw, (float)ch};
 		cursor_overlay_ready = SDL_UpdateTexture(
-		    sdl_cursor_texture, NULL, cursor_pixels, 16 * sizeof(uint32_t));
+		    sdl_cursor_texture, NULL, cursor_pixels,
+		    NS_HW_CURSOR_MAX_DIM * sizeof(uint32_t));
 	}
 
 	// Mirror the freshly-updated region to any connected VNC clients. host_surface holds the
@@ -2196,7 +2331,7 @@ static int present_sdl_video()
 		return -1;
 	}
 	if (cursor_overlay_ready &&
-	    !SDL_RenderTexture(sdl_renderer, sdl_cursor_texture, NULL, &cursor_dest)) {
+	    !SDL_RenderTexture(sdl_renderer, sdl_cursor_texture, &cursor_src, &cursor_dest)) {
 		return -1;
 	}
 	
@@ -2316,9 +2451,57 @@ static uint64 mag_calls = 0, mag_empty_bits = 0, mag_create_failed = 0;
 static int mag_min_size = 0x7fffffff, mag_max_size = -1;
 
 static SDL_Cursor *MagCursor(bool hot) {
-	int w, h;
+	int w = 0, h = 0;
 	SDL_GetWindowSize(sdl_window, &w, &h);
-	float mag = std::min((float)w / drv->VIDEO_MODE_X, (float)h / drv->VIDEO_MODE_Y);
+	float mag = (w > 0 && h > 0 && drv->VIDEO_MODE_X > 0 && drv->VIDEO_MODE_Y > 0)
+	    ? std::min((float)w / drv->VIDEO_MODE_X, (float)h / drv->VIDEO_MODE_Y)
+	    : 1.0f;
+	if (mag <= 0.0f)
+		mag = 1.0f;
+
+	VideoCursorImage img = {};
+	uint8 bw_cur[68] = {};
+	VideoSnapshotCursorState(&img, bw_cur);
+
+	if (img.valid && img.width > 0 && img.height > 0 &&
+	    img.width <= NS_HW_CURSOR_MAX_DIM && img.height <= NS_HW_CURSOR_MAX_DIM) {
+		const int cw = (int)img.width;
+		const int ch = (int)img.height;
+		const int dst_w = std::max(1, (int)ceilf(cw * mag));
+		const int dst_h = std::max(1, (int)ceilf(ch * mag));
+		SDL_Surface *surf = SDL_CreateSurface(dst_w, dst_h, SDL_PIXELFORMAT_ARGB8888);
+		if (!surf) {
+			mag_calls++;
+			mag_create_failed++;
+			return NULL;
+		}
+		bool any_bits = false;
+		for (int y = 0; y < dst_h; ++y) {
+			Uint32 *row = (Uint32 *)((Uint8 *)surf->pixels + y * surf->pitch);
+			const int sy = std::min(ch - 1, (y * ch) / dst_h);
+			for (int x = 0; x < dst_w; ++x) {
+				const int sx = std::min(cw - 1, (x * cw) / dst_w);
+				const uint32 px = img.pixels[sy * cw + sx];
+				if (px != 0)
+					any_bits = true;
+				row[x] = px;
+			}
+		}
+		const int hx = hot ? (int)std::min(img.hot_x, (uint32)(cw - 1)) : 0;
+		const int hy = hot ? (int)std::min(img.hot_y, (uint32)(ch - 1)) : 0;
+		const int scaled_hx = std::max(0, std::min(dst_w - 1, (int)lroundf(hx * mag)));
+		const int scaled_hy = std::max(0, std::min(dst_h - 1, (int)lroundf(hy * mag)));
+		SDL_Cursor *cursor = SDL_CreateColorCursor(surf, scaled_hx, scaled_hy);
+		SDL_DestroySurface(surf);
+		const int max_dim = std::max(dst_w, dst_h);
+		if (max_dim < mag_min_size) mag_min_size = max_dim;
+		if (max_dim > mag_max_size) mag_max_size = max_dim;
+		mag_calls++;
+		if (!any_bits) mag_empty_bits++;
+		if (cursor == NULL) mag_create_failed++;
+		return cursor;
+	}
+
 	int size = (int)ceilf(16 * mag);
 	if (size < 1)
 		size = 1;
@@ -2330,9 +2513,11 @@ static SDL_Cursor *MagCursor(bool hot) {
 		SDL_free(mask);
 		return NULL;
 	}
-	MagBits(data, &MacCursor[4], size);
-	MagBits(mask, &MacCursor[36], size);
-	SDL_Cursor *cursor = SDL_CreateCursor(data, mask, size, size, hot ? MacCursor[2] * mag : 0, hot ? MacCursor[3] * mag : 0);
+	MagBits(data, &bw_cur[4], size);
+	MagBits(mask, &bw_cur[36], size);
+	const int hx = hot ? std::min(size - 1, (int)(std::min((int)bw_cur[2], 15) * mag)) : 0;
+	const int hy = hot ? std::min(size - 1, (int)(std::min((int)bw_cur[3], 15) * mag)) : 0;
+	SDL_Cursor *cursor = SDL_CreateCursor(data, mask, size, size, hx, hy);
 	/* #431: `size` is derived from the window-to-guest ratio, so a window smaller
 	 * than the guest screen shrinks the cursor -- and the floor at 1 means a
 	 * degenerate ratio yields a 1x1 cursor, which is indistinguishable from "no
@@ -2343,7 +2528,7 @@ static SDL_Cursor *MagCursor(bool hot) {
 	{
 		bool any_bits = false;
 		for (int i = 0; i < 32 && !any_bits; i++)
-			if (MacCursor[4 + i] | MacCursor[36 + i]) any_bits = true;
+			if (bw_cur[4 + i] | bw_cur[36 + i]) any_bits = true;
 		if (size < mag_min_size) mag_min_size = size;
 		if (size > mag_max_size) mag_max_size = size;
 		mag_calls++;
@@ -4845,15 +5030,26 @@ void video_set_cursor_position(int x, int y, bool visible)
 
 	const int old_x = last_cursor_x;
 	const int old_y = last_cursor_y;
+	const int old_w = last_cursor_w;
+	const int old_h = last_cursor_h;
+	const int old_hot_x = last_cursor_hot_x;
+	const int old_hot_y = last_cursor_hot_y;
 	const bool old_visible = last_cursor_visible;
-	int hot_x, hot_y;
-	mac_cursor_hotspot(hot_x, hot_y);
+	int hot_x = 1, hot_y = 1, cw = 16, ch = 16;
+	{
+		VideoCursorImage img = {};
+		uint8 bw_cur[68] = {};
+		VideoSnapshotCursorState(&img, bw_cur);
+		const bool blank = cursor_image_is_blank(img, bw_cur);
+		cursor_image_hotspot(img, bw_cur, blank, hot_x, hot_y);
+		cursor_image_dimensions(img, blank, cw, ch);
+	}
 	if (!visible) {
 		/* This shared API also serves the generic video driver, where false is a
 		 * real hide request. ATI transient parks are filtered at nw_ati_cursor_edge,
 		 * so honoring false here cannot reintroduce the park flicker. */
 		if (sdl_update_video_mutex && guest_surface && old_visible) {
-			const SDL_Rect cursor = {old_x - hot_x, old_y - hot_y, 16, 16};
+			const SDL_Rect cursor = {old_x - old_hot_x, old_y - old_hot_y, old_w, old_h};
 			SDL_LockMutex(sdl_update_video_mutex);
 			/* Read the extent under the mutex: the ATI tick may replace the
 			 * staging surface when the guest changes mode (#2660). */
@@ -4883,24 +5079,31 @@ void video_set_cursor_position(int x, int y, bool visible)
 	 * queue another host present for unchanged state: that gives evenly spaced
 	 * guest motion an alternating amount of compositor work. Keep this after
 	 * the trace so a no-op callback remains observable to diagnostics. */
-	if (x == old_x && y == old_y)
+	if (x == old_x && y == old_y &&
+	    cw == old_w && ch == old_h &&
+	    hot_x == old_hot_x && hot_y == old_hot_y &&
+	    old_visible)
 		return;
 	/* Native ATI does not dirty VRAM for a host-composited cursor. Publish the
-	 * old and new 16x16 regions ourselves, then queue the normal main-thread
-	 * present. Without this, cursor-only moves wait for unrelated guest drawing.
-	 * The position and dirty rectangle are one mutex transaction because the
-	 * compositor reads both under this mutex; publishing the coordinate first
-	 * can pair a new sprite position with an old dirty rectangle and leave a
-	 * transient stale cursor. The compositor receives a sub-rectangle, so it
-	 * must use its local origin. */
+	 * old and new cursor regions (up to 32x32) ourselves, then queue the normal
+	 * main-thread present. Without this, cursor-only moves wait for unrelated
+	 * guest drawing. The position and dirty rectangle are one mutex transaction
+	 * because the compositor reads both under this mutex; publishing the coordinate
+	 * first can pair a new sprite position with an old dirty rectangle and leave a
+	 * transient stale cursor. The compositor receives a sub-rectangle, so it must
+	 * use its local origin. */
 	if (sdl_update_video_mutex && guest_surface) {
-		const SDL_Rect old_cursor = {old_x - hot_x, old_y - hot_y, 16, 16};
-		const SDL_Rect new_cursor = {x - hot_x, y - hot_y, 16, 16};
+		const SDL_Rect old_cursor = {old_x - old_hot_x, old_y - old_hot_y, old_w, old_h};
+		const SDL_Rect new_cursor = {x - hot_x, y - hot_y, cw, ch};
 		SDL_LockMutex(sdl_update_video_mutex);
 		/* Under the mutex for the same reason as the hide path above. */
 		const SDL_Rect bounds = {0, 0, guest_surface->w, guest_surface->h};
 		last_cursor_x = x;
 		last_cursor_y = y;
+		last_cursor_w = cw;
+		last_cursor_h = ch;
+		last_cursor_hot_x = hot_x;
+		last_cursor_hot_y = hot_y;
 		last_cursor_visible = true;
 		const SDL_Rect cursors[] = {old_cursor, new_cursor};
 		for (int i = old_visible ? 0 : 1; i < 2; ++i) {
@@ -4916,6 +5119,10 @@ void video_set_cursor_position(int x, int y, bool visible)
 		 * but retain the last real position for the first available surface. */
 		last_cursor_x = x;
 		last_cursor_y = y;
+		last_cursor_w = cw;
+		last_cursor_h = ch;
+		last_cursor_hot_x = hot_x;
+		last_cursor_hot_y = hot_y;
 		last_cursor_visible = true;
 	}
 	VNCServerSetCursorPosition(x + hot_x, y + hot_y, true);
@@ -4937,47 +5144,77 @@ void video_set_cursor(void)
 	 * MacCursor layout: [2],[3] = hotspot; [4..35] = 16x16 1-bit image; [36..67] =
 	 * mask. VNCServerSetCursorImage copies, so the guest rewriting this static in
 	 * place afterwards is safe. */
-	VNCServerSetCursorImage(&MacCursor[4], &MacCursor[36], 16, 16,
-	                        MacCursor[2], MacCursor[3]);
+	VideoCursorImage cur_img = {};
+	uint8 bw_cur[68] = {};
+	VideoSnapshotCursorState(&cur_img, bw_cur);
+	VNCServerSetCursorImage(&bw_cur[4], &bw_cur[36], 16, 16,
+	                        std::min((int)bw_cur[2], 15), std::min((int)bw_cur[3], 15));
 
-	// Set new cursor image if it was changed
-	if (!sdl_cursor)
-		vsc_no_sdl_cursor++;
-	if (sdl_cursor) {
+	if (s_ati_native_scanout_active && sdl_update_video_mutex && guest_surface &&
+	    last_cursor_visible) {
+		int hot_x = 1, hot_y = 1, cw = 16, ch = 16;
+		const bool blank = cursor_image_is_blank(cur_img, bw_cur);
+		cursor_image_hotspot(cur_img, bw_cur, blank, hot_x, hot_y);
+		cursor_image_dimensions(cur_img, blank, cw, ch);
+		const SDL_Rect old_cursor = {last_cursor_x - last_cursor_hot_x,
+		                             last_cursor_y - last_cursor_hot_y,
+		                             last_cursor_w, last_cursor_h};
+		const SDL_Rect new_cursor = {last_cursor_x - hot_x,
+		                             last_cursor_y - hot_y, cw, ch};
+		SDL_LockMutex(sdl_update_video_mutex);
+		const SDL_Rect bounds = {0, 0, guest_surface->w, guest_surface->h};
+		last_cursor_w = cw;
+		last_cursor_h = ch;
+		last_cursor_hot_x = hot_x;
+		last_cursor_hot_y = hot_y;
+		const SDL_Rect cursors[] = {old_cursor, new_cursor};
+		for (int i = 0; i < 2; ++i) {
+			SDL_Rect clipped;
+			if (SDL_GetRectIntersection(&cursors[i], &bounds, &clipped))
+				SDL_GetRectUnion(&sdl_update_video_rect, &clipped,
+				                 &sdl_update_video_rect);
+		}
+		SDL_UnlockMutex(sdl_update_video_mutex);
+		schedule_refresh_present();
+	}
+
+	// Set new cursor image on the SDL main thread (keeps Cocoa cursor ops and
+	// sdl_cursor ownership on thread 0, matching adapt_to_video_mode()).
+	const bool want_visible = (private_data == NULL || private_data->cursorVisible);
+	run_sdl_main_sync([want_visible]() {
+		if (!sdl_cursor) {
+			vsc_no_sdl_cursor++;
+			return;
+		}
 		SDL_DestroyCursor(sdl_cursor);
 		sdl_cursor = MagCursor(true);
-		if (!sdl_cursor)
+		if (!sdl_cursor) {
 			vsc_mag_failed++;
-		if (sdl_cursor) {
-			const bool want_visible = (private_data == NULL || private_data->cursorVisible);
-			if (want_visible) vsc_shown++; else vsc_hidden++;
-			want_visible ? SDL_ShowCursor() : SDL_HideCursor();
-			SDL_SetCursor(sdl_cursor);
+			return;
+		}
+		if (want_visible) vsc_shown++; else vsc_hidden++;
+		want_visible ? SDL_ShowCursor() : SDL_HideCursor();
+		SDL_SetCursor(sdl_cursor);
 
-			// XXX Windows apparently needs an extra mouse event to
-			// make the new cursor image visible.
-			// On Mac, if mouse is grabbed, SDL_ShowCursor() recenters the
-			// mouse, we have to put it back.
-			bool move = false;
+		// XXX Windows apparently needs an extra mouse event to
+		// make the new cursor image visible.
+		// On Mac, if mouse is grabbed, SDL_ShowCursor() recenters the
+		// mouse, we have to put it back.
+		bool move = false;
 #ifdef WIN32
-			move = true;
+		move = true;
 #elif defined(__APPLE__)
-			move = mouse_grabbed;
+		move = mouse_grabbed;
 #endif
-			if (move) {
-				if (SDL_CursorVisible()) {
-					bool cursor_in_window = is_cursor_in_mac_screen();
-
-					if (cursor_in_window) {
-						float x, y;
-						SDL_GetMouseState(&x, &y);
-						D(bug("WarpMouse to {%d,%d} via video_set_cursor\n", x, y));
-						SDL_WarpMouseInWindow(sdl_window, x, y);
-					}
-				}
+		if (move && SDL_CursorVisible()) {
+			if (is_cursor_in_mac_screen()) {
+				float x, y;
+				SDL_GetMouseState(&x, &y);
+				D(bug("WarpMouse to {%d,%d} via video_set_cursor\n", x, y));
+				SDL_WarpMouseInWindow(sdl_window, x, y);
 			}
 		}
-	}
+	});
 }
 #endif
 

@@ -121,15 +121,28 @@ struct AtiPM4HostDepthClear16Request {
 	uint16_t depth;
 };
 
+struct AtiPM4HostDepthClearRequest {
+	uint8_t *vram;
+	size_t vram_size;
+	uint32_t byte_offset;
+	uint32_t pitch_pixels;
+	uint32_t bytes_per_pixel;
+	bool tiled;
+	uint16_t x, y, width, height;
+	uint32_t depth;
+};
+
 enum AtiPM4HostCommandKind {
 	ATI_PM4_HOST_COMMAND_DRAW = 0,
-	ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16
+	ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16,
+	ATI_PM4_HOST_COMMAND_DEPTH_CLEAR
 };
 
 struct AtiPM4HostCommand {
 	AtiPM4HostCommandKind kind;
 	const AtiPM4HostRenderRequest *draw;
 	AtiPM4HostDepthClear16Request depth_clear16;
+	AtiPM4HostDepthClearRequest depth_clear;
 };
 
 /* Parser callbacks lend vertex/state arrays only for the duration of one
