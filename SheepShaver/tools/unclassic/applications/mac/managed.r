@@ -24,7 +24,9 @@ resource 'MENU' (133) {
       "Close Document", noIcon, "W", noMark, plain;
       "Quit", noIcon, "Q", noMark, plain;
       "-", noIcon, noKey, noMark, plain;
-      "Disconnect...", noIcon, noKey, noMark, plain; }
+      "Disconnect...", noIcon, noKey, noMark, plain;
+      "-", noIcon, noKey, noMark, plain;
+      "Open Volume Sharing...", noIcon, noKey, noMark, plain; }
 };
 resource 'MENU' (134) {
     134, textMenuProc, allEnabled, enabled, "Edit",

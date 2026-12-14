@@ -1,6 +1,7 @@
 #define UNCLASSIC_STORE 1
 #include "../../mac/bridge.h"
 #include "store_library.h"
+#include "shortcut.h"
 #include <stdio.h>
 
 static WindowPtr window;
@@ -140,7 +141,9 @@ static void libraryControls(void)
         (ConstStringPtr)(documents() ? "\pManage" : list ? "\pTry Next Boot" : "\pInstall"));
     for (int i = 0; i < 4; i++) CheckItem(channels, 1 + i, view == i);
     enable(channels, 6, library->prepared > 0);
-    visible(ready, !list && library->prepared);
+    if (documents() && !list)
+        SetControlTitle(ready, (ConstStringPtr)(compact() ? "\pVolume Sharing..." : "\pDocument Apps"));
+    visible(ready, !list && (compact() || library->prepared));
     for (int i = 0; i < shortcuts(); i++) {
         int position = rowPosition(i);
         if (position >= 0) {
@@ -184,7 +187,9 @@ static void refresh(void)
         HiliteControl(launch[i], available(i) ? 0 : 255);
     }
     HiliteControl(undo, canUndo() ? 0 : 255);
-    if (canUndo()) EnableItem(GetMenuHandle(130), 1);
+    // While TextEdit owns the search field, Command-Z must never
+    // discard unrelated install or removal choices.
+    if (!browsing() && canUndo()) EnableItem(GetMenuHandle(130), 1);
     else DisableItem(GetMenuHandle(130), 1);
     if (library) libraryControls();
     InvalRect(&window->portRect);
@@ -361,7 +366,11 @@ static void libraryClick(ControlHandle button)
 {
     for (int i = 0; i < 4; i++)
         if (button == tabs[i]) { setView(i); return; }
-    if (button == ready) { showReady(); return; }
+    if (button == ready) {
+        if (compact()) openVolumeSharing();
+        else showReady();
+        return;
+    }
     if (button == cancelTrial && trial > 0) begin('F');
     if (!browsing()) return;
     if (button == clear) searchKey(27);
@@ -637,7 +646,8 @@ static void draw(void)
         statusLine = canUndo() ? "Saved for next library session." : "Changes apply next library session.";
     text(18, 276 + offset, statusLine);
     if (documents()) text(18, 294 + offset, canUndo() ?
-        "Remove keeps Mac documents." : "Use File > Open Volume Sharing...");
+        "Remove keeps Mac documents." : compact() ?
+        "Share a disk to save files." : "Use File > Open Volume Sharing...");
     else if (library && library->prepared) {
         char status[48];
         sprintf(status, "%d ready for an isolated trial.", library->prepared);
@@ -645,33 +655,6 @@ static void draw(void)
     } else text(18, 294 + offset, "Open runs an installed app now.");
     DrawControls(window);
     EndUpdate(window);
-}
-
-static void openShortcut(ConstStringPtr name, OSType creator)
-{
-    ProcessSerialNumber psn;
-    OSErr err;
-    if (gt_running_process(creator, &psn)) {
-        err = SetFrontProcess(&psn);
-    } else {
-        FSSpec app;
-        FInfo info;
-        err = gt_document_beside_me(name, &app);
-        if (!err) err = FSpGetFInfo(&app, &info);
-        if (!err && (info.fdType != 'APPL' || info.fdCreator != creator))
-            err = fnfErr;
-        if (!err) {
-            LaunchParamBlockRec lp;
-            memset(&lp, 0, sizeof lp);
-            lp.launchBlockID = extendedBlock;
-            lp.launchEPBLength = extendedBlockLen;
-            lp.launchControlFlags = launchContinue | launchNoFileFlags;
-            lp.launchAppSpec = &app;
-            err = LaunchApplication(&lp);
-        }
-    }
-    if (err) gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pCould not open this application.",
-        (ConstStringPtr)"\pKeep the installed applications together in Linux Applications.");
 }
 
 static void openApp(int row)
@@ -709,7 +692,7 @@ static void choose(long cmd)
         // This only brings up the Classic chooser. No disk selection
         // or sharing request crosses the application boundary.
         if (item == 5 && documents())
-            openShortcut((ConstStringPtr)"\pVolume Sharing", 'UcVs');
+            openVolumeSharing();
         else if (item == 5 && trial > 0) begin('F');
         break;
     case 132:
@@ -717,7 +700,7 @@ static void choose(long cmd)
         if (item == 6) showReady();
         break;
     case 130:
-        if (item == 1 && canUndo()) begin('0' + installed);
+        if (item == 1 && !browsing() && canUndo()) begin('0' + installed);
         if (item == 3 && library) setView(packagesView);
         if (item == 4 && browsing()) TESetSelect(0, (*search)->teLength, search);
         break;
@@ -802,7 +785,6 @@ static int setupLibrary(void)
     if (documents() && ready && categories) {
         ConstStringPtr label = (ConstStringPtr)"\pDocument Apps";
         SetMenuItemText(GetMenuHandle(130), 1, (ConstStringPtr)"\pUndo All");
-        SetControlTitle(ready, label);
         SetMenuItemText(categories, 2, label);
         SetMenuItemText(GetMenuHandle(132), 6, label);
         SetMenuItemText(GetMenuHandle(129), 5, (ConstStringPtr)"\pOpen Volume Sharing...");

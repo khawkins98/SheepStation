@@ -6,6 +6,7 @@
 #include "web_keys.h"
 #ifdef UNCLASSIC_MANAGED
 #include "profile.h"
+#include "shortcut.h"
 static Str31 appTitle;
 // The isolated editor reuses the W transport. Only the managed
 // template determines document behavior from the validated slot.
@@ -41,7 +42,7 @@ static int readProfile(void)
     "\pShared offline Linux session. File and Edit send standard shortcuts. Linux home is temporary. Shared disk changes may persist.")
 #define STATUS_PREFIX (SLOT=='W' ? "Offline  /  QuickTime RGB" : "Wayland  /  ARM64")
 #define READY_TEXT (SLOT=='W' ? "Click a link or type in a field" : \
-    SLOT=='C' ? "Click buttons or type an expression" : "Temporary Linux home")
+    SLOT=='C' ? "Click buttons or type an expression" : "Home clears on quit. Use File > Open Volume Sharing...")
 #elif defined(UNCLASSIC_EDITOR)
 #ifdef UNCLASSIC_LIBRARY
 #include "library.h"
@@ -101,7 +102,7 @@ static void refresh(void)
 
 static void draw(void)
 {
-    char status[96];
+    char status[128];
 
     SetPort(window);
     BeginUpdate(window);
@@ -142,7 +143,7 @@ static void stop(const char *reason)
 #ifdef UNCLASSIC_MANAGED
     if (DOCUMENT_CLIENT) {
         MenuHandle file = GetMenuHandle(editorFile);
-        for (int i = 1; i <= 11; i++) if (i != 9) DisableItem(file, i);
+        for (int i = 1; i <= 13; i++) if (i != 9) DisableItem(file, i);
         DisableItem(GetMenuHandle(editorEdit), 0);
     } else if (SLOT == 'C') DisableItem(GetMenuHandle(132), 0);
     else
@@ -254,6 +255,7 @@ static void choose(long cmd)
             else quit=1;
         }
 #ifdef UNCLASSIC_MANAGED
+        if (item == 13) openVolumeSharing();
         if (item == 11 && gt_confirm((ConstStringPtr)"\pDisconnect this Linux application?",
             (ConstStringPtr)"\pUnsaved changes may be lost. Use Quit to let the application offer to save.",
             (ConstStringPtr)"\pDisconnect", (ConstStringPtr)"\pCancel")) quit=1;
