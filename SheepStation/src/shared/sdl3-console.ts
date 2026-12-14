@@ -129,6 +129,7 @@ export interface Sdl3ChromeState {
   host_muted: boolean;
   mouse_grabbed: boolean;
   fullscreen: boolean;
+  seamless: boolean;
   can_restart: boolean;
   snapshot_busy: boolean;
   can_use_optical: boolean;

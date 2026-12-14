@@ -38,6 +38,8 @@ export interface VmProfile {
   r100_graphics?: boolean;
   /** One-time exact-Ps product-default migration marker. */
   graphics_policy_version?: number;
+  /** Per-Mac opt-in to start in Seamless windowing mode (macOS); default false. */
+  seamless?: boolean;
   /** Absent means capability-detected Automatic; "cpu" is the compatibility override. */
   host_3d_backend?: "cpu" | null;
   /** Per-Mac NewWorld KeyLargo ATA/ATAPI transfer mode; absent means Automatic (emulator default). */

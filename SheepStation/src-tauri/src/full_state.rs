@@ -2449,6 +2449,7 @@ const RESTORE_CONFIG_FIELDS: &[&str] = &[
     "ati_graphics",
     "r100_graphics",
     "graphics_policy_version",
+    "seamless",
     "host_3d_backend",
     "disk_transfer_mode",
     "auto_confirm_repair",

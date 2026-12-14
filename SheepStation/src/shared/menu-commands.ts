@@ -37,6 +37,7 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
 
   // View — host presentation of the guest surface.
   "view.fullscreen": "toggle-sdl3-fullscreen",
+  "view.seamless": "toggle-sdl3-seamless",
   "view.emulatorwindow": "show-guest-window",
   "view.hideemulatorwindow": "hide-guest-window",
   "view.inspector": "open-inspector",
@@ -72,6 +73,7 @@ export const SDL3_RUNNING_PANEL_ACTIONS: readonly string[] = [
   "dismiss-vde-launch-error",
   "toggle-sdl3-resolution-lock",
   "toggle-sdl3-fullscreen",
+  "toggle-sdl3-seamless",
   "toggle-sdl3-audio",
   "open-display-settings",
   "eject-runtime-optical",

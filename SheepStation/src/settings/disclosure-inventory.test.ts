@@ -167,6 +167,7 @@ describe("disclosure inventory", () => {
         "display:setting-screen-h",
         "display:setting-screen-preset",
         "display:setting-screen-w",
+        "display:setting-seamless",
         "display:setting-video_mode_list",
         "general:setting-description",
         "general:setting-machine-type",

@@ -212,6 +212,9 @@ pub struct VmProfile {
     /// booleans again represent an explicit, stable user choice.
     #[serde(default)]
     pub graphics_policy_version: u8,
+    /// Per-Mac opt-in to start in Seamless windowing mode (macOS); default off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub seamless: bool,
     // None is Automatic: SheepShaver selects Metal only when a usable device exists and retains
     // its CPU oracle for every unsupported draw. "cpu" is the durable compatibility override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2979,6 +2982,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         graphics_choice_remembered: false,
         r100_graphics: false,
         graphics_policy_version: 1,
+        seamless: false,
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -3217,6 +3221,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         graphics_choice_remembered: false,
         r100_graphics: false,
         graphics_policy_version: 1,
+        seamless: false,
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -4141,6 +4146,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         graphics_choice_remembered: source.graphics_choice_remembered,
         r100_graphics: source.r100_graphics,
         graphics_policy_version: source.graphics_policy_version,
+        seamless: source.seamless,
         host_3d_backend: source.host_3d_backend.clone(),
         disk_transfer_mode: source.disk_transfer_mode.clone(),
         auto_confirm_repair: source.auto_confirm_repair,
@@ -4215,6 +4221,7 @@ pub fn sync_profile_from_prefs(id: &str) -> Result<(), String> {
         if let Some(v) = pf.get("screen") {
             vm.screen = v.to_string();
         }
+        vm.seamless = pf.get_bool("seamless").unwrap_or(false);
         if !is_newworld {
             vm.disk_paths = pf.get_all("disk").iter().map(|s| s.to_string()).collect();
             vm.cd_path = pf.get("cdrom").unwrap_or("").to_string();
@@ -6148,6 +6155,7 @@ mod tests {
         graphics_choice_remembered: false,
             r100_graphics: false,
             graphics_policy_version: 1,
+            seamless: false,
             host_3d_backend: None,
             disk_transfer_mode: None,
             auto_confirm_repair: None,
