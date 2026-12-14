@@ -41,12 +41,8 @@ def prepare(
     source, destination, gui, system_sha256, *, boot=None, live=None, system=None
 ):
     provision._canonical(source)
-    provision._canonical(gui)
     if not ENGINE.is_file() or not os.access(ENGINE, os.X_OK):
         raise ValueError("build the checkout's emulator first")
-    size = gui.stat().st_size
-    if not 0 < size <= 256 * provision.MIB:
-        raise ValueError("unexpected GUI size")
     # Pass a candidate to export without editing kit.json or changing the
     # identity of a workspace that Settings may already have registered.
     raw = None
@@ -69,9 +65,7 @@ def prepare(
         )
 
     provision._fresh(source, destination)
-    binary = destination / "SheepStation"
-    provision._clone(gui, binary, size, cargo_binary=True)
-    binary.chmod(0o700)
+    provision.stage_gui(gui, destination)
     (destination / "gui-home").mkdir(mode=0o700)
     pin = provision.export(source, destination / "Media", system_sha256, raw=raw)
     provision._publish(destination / "install.sha256", (pin + "\n").encode())

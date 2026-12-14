@@ -163,11 +163,53 @@ class Provision(unittest.TestCase):
             prepare_kit.prepare(self.kit, self.fresh, gui, pin(b"fresh Mac"))
         self.assertFalse((self.fresh / "install.sha256").exists())
 
+    def test_prepare_cli_requires_one_media_source(self):
+        command = [
+            sys.executable,
+            "-I",
+            prepare_kit.__file__,
+            "--source",
+            self.kit,
+            "--destination",
+            self.fresh,
+            "--gui",
+            self.fake_gui(),
+            "--system-sha256",
+            pin(b"fresh Mac"),
+        ]
+        for flags in ([], ["--live", "live.iso"], ["--use-kit-json", "--boot", "boot"]):
+            with self.subTest(flags=flags):
+                result = subprocess.run(
+                    command + flags, capture_output=True, text=True, timeout=5
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("choose --use-kit-json", result.stderr)
+                self.assertFalse(self.fresh.exists())
+
+    def test_prepare_requires_executable_gui(self):
+        gui = self.fake_gui()
+        gui.chmod(0o600)
+        with self.assertRaises(ValueError):
+            prepare_kit.prepare(self.kit, self.fresh, gui, pin(b"fresh Mac"))
+        self.assertFalse((self.fresh / "SheepStation").exists())
+
+    def test_prepare_link_exception_only_for_gui(self):
+        gui = self.fake_gui()
+        self.assertEqual(gui.stat().st_nlink, 2)
+        helper = self.kit / "helper"
+        helper.chmod(0o700)
+        (self.base / "helper-link").hardlink_to(helper)
+        with self.assertRaises(ValueError):
+            prepare_kit.prepare(self.kit, self.fresh, gui, pin(b"fresh Mac"))
+        self.assertEqual((self.fresh / "SheepStation").stat().st_nlink, 1)
+        self.assertFalse((self.fresh / "install.sha256").exists())
+
     def test_prepare_preserves_gui_metadata_boundary(self):
         gui = self.fake_gui()
         subprocess.run(
             ["/usr/bin/xattr", "-w", "org.example.private", "synthetic", gui],
             check=True,
+            timeout=5,
         )
         with self.assertRaisesRegex(ValueError, "metadata"):
             prepare_kit.prepare(self.kit, self.fresh, gui, pin(b"fresh Mac"))
@@ -237,7 +279,7 @@ class Provision(unittest.TestCase):
 
         def mark(file, name):
             subprocess.run(
-                ["/usr/bin/xattr", "-w", name, "synthetic", file], check=True
+                ["/usr/bin/xattr", "-w", name, "synthetic", file], check=True, timeout=5
             )
 
         mark(self.system, "com.apple.ResourceFork")

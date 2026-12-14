@@ -169,6 +169,17 @@ def _clone(source, target, size, *, cargo_binary=False):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def stage_gui(source, destination):
+    """Preserve a trusted Cargo release binary separately from the pinned media."""
+    _canonical(source)
+    size = source.stat().st_size
+    if not 0 < size <= 256 * MIB:
+        raise ValueError("unexpected GUI size")
+    binary = destination / "SheepStation"
+    _clone(source, binary, size, cargo_binary=True)
+    binary.chmod(0o700)
+
+
 def _publish(path, data):
     # The completion record must appear whole and must not replace a file.
     with tempfile.NamedTemporaryFile(dir=path.parent) as staged:
