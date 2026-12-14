@@ -108,9 +108,29 @@ static void testOpening(void)
     memset(&lib, 0, sizeof lib);
 }
 
+static void testChangeClicks(void)
+{
+    AppClick none = { .row = -1 };
+    AppClick first = {featuredView, 0, 360, 132, 100};
+    AppClick second = {featuredView, 0, 361, 131, 112};
+    assert(acceptChangeClick(none, first, 20, 0, 0));
+    // Fast acknowledgement (now Undo) and slow acknowledgement (busy).
+    assert(!acceptChangeClick(first, second, 20, 0, 0));
+    assert(!acceptChangeClick(first, second, 20, 1, 0));
+    assert(acceptChangeClick(none, second, 20, 0, 0)); // intervening gesture
+    second.row = 1;
+    assert(acceptChangeClick(first, second, 20, 0, 0));
+    second.row = 0;
+    second.when = 121;
+    assert(acceptChangeClick(first, second, 20, 0, 0)); // deliberate Undo
+    assert(!acceptChangeClick(first, second, 20, 1, 0));
+    assert(!acceptChangeClick(first, second, 20, 0, 1));
+}
+
 int main(int argc, char **argv)
 {
     testOpening();
+    testChangeClicks();
     static const uint8_t fixture[] = {
         'U','C','L','1',0,0,0,3,
         7,1,1,1,1,4, 'a','b','i','w','o','r','d','1','X',

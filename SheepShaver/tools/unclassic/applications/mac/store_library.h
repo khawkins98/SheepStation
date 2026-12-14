@@ -148,6 +148,14 @@ static int clickPair(AppClick first, AppClick next, uint32_t interval)
         next.when - first.when <= interval && dx >= -4 && dx <= 4 && dy >= -4 && dy <= 4;
 }
 
+// A double-click on a reversible button is one action regardless of
+// whether the host acknowledged the first click before the second.
+static int acceptChangeClick(AppClick first, AppClick next, uint32_t interval,
+                             int busy, int offline)
+{
+    return !busy && !offline && !clickPair(first, next, interval);
+}
+
 static int resultAt(const Library *lib, int line)
 {
     if (lib->selection < 0 || line < 0 || line >= pageRows) return -1;

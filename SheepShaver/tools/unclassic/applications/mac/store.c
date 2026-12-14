@@ -48,6 +48,7 @@ static int available(int row)
 static int view, categoryItem = 1, trial = -1;
 static int focus;
 static AppClick lastClick = { .row = -1 };
+static AppClick lastChange = { .row = -1 };
 enum { gestureModifiers = cmdKey | shiftKey | ControlKey | optionKey |
                           rightShiftKey | rightControlKey | rightOptionKey };
 static int compact(void) { return documents() && view == installedView; }
@@ -252,6 +253,8 @@ static void pollStore(void)
     installed = reply[0] - '0';
     desired = reply[1] - '0';
     busy = 0;
+    // The reply may move shortcut rows. Keep lastChange intact: the
+    // same button can now say Undo before a second mouseDown arrives.
     lastClick.row = -1;
     if (library && !documents() && request == '?') begin('G');
     else refresh();
@@ -714,8 +717,8 @@ static void choose(long cmd)
 
 static void mouse(EventRecord *event)
 {
-    AppClick previousClick = lastClick;
-    lastClick.row = -1;
+    AppClick previousClick = lastClick, previousChange = lastChange;
+    lastClick.row = lastChange.row = -1;
     int row = -1;
     Point p = event->where;
     WindowPtr hit;
@@ -764,6 +767,9 @@ static void mouse(EventRecord *event)
         if (control == undo && canUndo()) begin('0' + installed);
         for (int i = 0; i < 2; i++)
             if (control == change[i] && installed >= 0) {
+                AppClick current = {view, i, p.h, p.v, event->when};
+                if (!acceptChangeClick(previousChange, current, GetDblTime(), busy, offline)) break;
+                lastChange = current;
                 focus = i;
                 begin('0' + (desired ^ (1 << i)));
             }
@@ -853,7 +859,7 @@ int main(void)
         EventRecord e;
         if (WaitNextEvent(everyEvent, &e, busy ? 1 : 8, NULL)) {
             if (e.what == keyDown || e.what == autoKey || e.what == activateEvt || e.what == osEvt)
-                lastClick.row = -1;
+                lastClick.row = lastChange.row = -1;
             if (e.what == mouseDown) mouse(&e);
             int key = e.message & charCodeMask;
             // Do not invoke the generic row action: in other modes it
