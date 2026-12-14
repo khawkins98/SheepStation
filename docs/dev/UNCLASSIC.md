@@ -385,6 +385,14 @@ approved process. Within `applications/`, check these boundaries together.
    launch, focus changes, keyboard and menu actions, dialogs and quit
    on `newworld-native-product-v0228` before claiming support.
 
+### Standalone Writer and 2048
+
+The [isolated trial launcher](../../SheepShaver/tools/unclassic/applications/mousepad/README.md#standalone-writer-and-2048-trials)
+can stage LibreOffice Writer or GNOME 2048 into a separate offline guest.
+These host-selected trials have no Software Center action or shared volume.
+Files in their temporary home disappear at shutdown. The standalone
+process checks do not authorize a shared desktop slot.
+
 ## Share a Mac OS 9 volume with Linux
 
 Use disposable test files. In `volumes` mode all Mac and Linux filesystem
@@ -714,6 +722,20 @@ Toolbox events. A complete frame, loss of focus, three guest ticks or 128
 passes end the burst. Compare both idle and active CPU use before choosing
 this option. Keep the original kit and its pinned clients together.
 
+The independent `--group-firefox` option on `applications/build.sh`
+requests buffered register transfers in the managed Firefox client.
+Both flags default off and may be combined. Before GET, Q probes the
+current W generation with a zero token. A UCW1 reply enables B reads
+of up to 24 bytes via D1 through D6. An older host rejects Q and the
+client retains 12-byte R reads. Never retry B as R after a failed transfer.
+
+A single Mixed Mode call now performs up to four B reads. Short reads,
+empty polls and errors end a group. The guest still checks the clock
+after at most 1,536 bytes and yields after at most 24,576 bytes per
+pass. The host drains the same per-generation queue for R and B. Only
+bytes returned count toward first-frame credit. These changes reduce
+the number of crossings for full groups. They establish no latency bound.
+
 For repeatable measurements use a fresh product-profile Mac, private
 startup disk and the offline Firefox **Type test**. Alternate A and Backspace
 after warm-up, first alone and then with six other apps and Software Center
@@ -789,8 +811,8 @@ changes, crashes and relaunches. Keep Mac clipping and redraw in QuickDraw.
 
 Test transport changes independently on the same workload.
 
-- Try bounded read-ahead per [session](../../SheepShaver/src/include/unclassic_sessions.h).
-  Preserve the 12-byte read limit. Count only bytes returned to the Mac
+- Measure the negotiated read-ahead per [session](../../SheepShaver/src/include/unclassic_sessions.h).
+  Preserve the 12-byte legacy limit. Count only bytes returned to the Mac
   toward the first frame and discard buffered data on retirement. Compare
   socket calls and key-to-paint times separately.
 - If the client often sleeps through available data, test one cooperative
