@@ -679,6 +679,48 @@ The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer
 
 The original drawing, terminal and monochrome demos each get one guest executable, a distinct Linux boot and a separate protocol. Never feed an interactive shell into the graphics decoder. The scene experiment runs a custom Go application as Linux init. It owns the image, revision, undo and invert state, and a small list of named actions. Mac OS 9 owns native windows, menu tracking, keyboard shortcuts and selection. A bounded parser rejects unknown action IDs, invalid label characters, duplicate actions and inconsistent revisions before replacing a backing image. Linux and Mac both retain one drawing per window. While a frame is in flight, further edits wait for completion or are ignored. The raw protocol prioritizes inspectability over streaming performance.
 
+## Measuring response time
+
+The managed Firefox worker requests a 120 Hz **headless Linux output** once
+at startup. The compositor can decline it. Calculator, document apps and
+Mac display settings keep their existing modes. Each ownership check still
+reads a fresh Sway tree. The worker uses a bounded IPC reply instead of
+launching a process for each check. Capture alternates two Wayland frame
+IDs and requires the compositor’s deletion acknowledgement before reuse.
+
+The encoder reuses buffers within one worker and finishes a separate
+compressed stream per frame. Only one revision can be in flight. The Mac
+publishes validated changes by row into its retained QuickDraw image.
+Invalidation covers the changed area and status strip. QuickDraw can still
+redraw any exposed region after another window moves. A draw credit follows
+`EndUpdate`. It lets the sender advance and says nothing about host display
+timing.
+
+For a scheduling experiment append `--poll-firefox` to the
+`applications/build.sh` command before preparing a new kit. Omit it for
+the control build. The managed Firefox client briefly requests zero sleep
+from `WaitNextEvent` after sending foreground input. It still processes
+Toolbox events. A complete frame, loss of focus, three guest ticks or 128
+passes end the burst. Compare both idle and active CPU use before choosing
+this option. Keep the original kit and its pinned clients together.
+
+For repeatable measurements use a fresh product-profile Mac, private
+startup disk and the offline Firefox **Type test**. Alternate A and Backspace
+after warm-up, first alone and then with six other apps and Software Center
+open. Verify the reflected uppercase output outside the blinking caret.
+Measure isolated keys separately from sustained typing. Record missed
+responses and tail latency as well as the median.
+
+- Use the same host monotonic clock for emulator key delivery, transfer
+  boundaries and successful SDL submission of the matching pixels. Track
+  actual texture updates through partial damage. Reset after a mode change.
+- Pair `COLOUR` and `DRAW` by slot, launch and revision. They mark
+  completion of host conversion and receipt of the Mac credit. Their
+  difference excludes conversion time. Treat ambiguous matches separately
+  from the end-to-end series.
+- Record VNC polling separately. Neither VNC nor SDL establishes physical
+  key-to-display latency. Repeat across boots and track host contention.
+
 ## Architecture and next decisions
 
 The shared frame client compiles directly for each Mac target. The two

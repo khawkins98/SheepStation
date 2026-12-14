@@ -231,7 +231,8 @@ static void pump(void) {
         if(n<0){stop(END_MESSAGE);return;}
         if(!n)break;
 #ifdef UNCLASSIC_INPUT_POLL
-        if (grant) startInputPoll(&inputPoll, out, TickCount());
+        // Firefox is the only worker timed with the shorter Sway interval.
+        if (SLOT == 'W' && grant) startInputPoll(&inputPoll, out, TickCount());
 #endif
         calc.head=(calc.head+1)%maxCommands;
         calc.count--;
