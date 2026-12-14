@@ -350,6 +350,15 @@ class TestAltiVecAndScalarOracleNegativeControls(unittest.TestCase):
         )
         self.assertTrue(bad_bound)
 
+        # +Inf must be rejected on ordinary finite inputs (such as 3.0) under RNE.
+        bad_inf = oracle.check_scalar_estimate_case(
+            "fres", _enc_fres(1, 2, rc=0),
+            frb_in=frb, fpscr_in=0, cr_in=0,
+            frd_out=0x7FF0000000000000, fpscr_out=0x00005000, cr_out=0,
+            check_exceptions=False,
+        )
+        self.assertTrue(bad_inf)
+
     def test_rejects_frsqrte_out_of_bound(self):
         # frsqrte(4.0): true value 0.5, allowed interval [0.5 * 31/32, 0.5 * 33/32].
         # 0.52 = 0.5 * 1.04 > 0.5 * 33/32 (0.515625) -> 0x3FE0A3D70A3D70A4 must fail.

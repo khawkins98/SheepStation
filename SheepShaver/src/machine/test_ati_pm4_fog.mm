@@ -902,14 +902,6 @@ int main(void)
 	    ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK | ATI_RAGE128_CONTEXT_Z_REQUIRED_MASK |
 	    (1u << ATI_RAGE128_CTX_FOG_COLOR)));
 
-	/* 4. Context readiness requires FOG_COLOR when TEX_CNTL bit 7 (0x80) is set. */
-	context[ATI_RAGE128_CTX_TEX_CNTL] = 0x00a00083u;
-	CHECK(!AtiRage128ContextReady(context,
-	    ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK | ATI_RAGE128_CONTEXT_Z_REQUIRED_MASK));
-	CHECK(AtiRage128ContextReady(context,
-	    ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK | ATI_RAGE128_CONTEXT_Z_REQUIRED_MASK |
-	    (1u << ATI_RAGE128_CTX_FOG_COLOR)));
-
 	/* 5. Red test (L7-1): Offscreen DST_PITCH_OFFSET with dst_pitch_pixels < framebuffer_width
 	 *    and high dst_byte_offset bounded by scissor rect (sc_right + 1, sc_bottom + 1). */
 	{
@@ -1129,6 +1121,38 @@ int main(void)
 		CHECK(bvram[px + 1u] == 0x30u &&
 		      bvram[px + 2u] == 0x60u &&
 		      bvram[px + 3u] == 0x90u);
+
+		/* SRC_ALPHA_SATURATE (10) / ZERO matches AtiRage128BlendRGBA on Metal. */
+		for (uint32_t p = 0u; p < w * h; ++p) {
+			bvram[p * 4u + 0u] = 0x80u;
+			bvram[p * 4u + 1u] = 0x20u;
+			bvram[p * 4u + 2u] = 0x40u;
+			bvram[p * 4u + 3u] = 0x60u;
+		}
+		memset(bvram + z_off, 0xff, w * h * 2u);
+		bctx[ATI_RAGE128_CTX_MISC_3D_STATE] = 0x000a0200u; /* src=10 SATURATE, dst=0 ZERO */
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &breq, &reason) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		uint32_t expected_sat = 0u;
+		CHECK(AtiRage128BlendRGBA(
+		    bctx[ATI_RAGE128_CTX_TEX_CNTL],
+		    bctx[ATI_RAGE128_CTX_MISC_3D_STATE],
+		    0x80102030u, 0x80204060u, &expected_sat));
+		CHECK(bvram[px + 0u] == 0u &&
+		      bvram[px + 1u] == ((expected_sat >> 16) & 0xffu) &&
+		      bvram[px + 2u] == ((expected_sat >> 8) & 0xffu) &&
+		      bvram[px + 3u] == (expected_sat & 0xffu));
+
+		/* Blend equation != 0 and unsupported factor (> 10) fail closed on Metal. */
+		bctx[ATI_RAGE128_CTX_MISC_3D_STATE] = 0x00113200u; /* blend eq 3 */
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &breq, &reason) ==
+		      ATI_PM4_HOST_RENDER_FALLBACK);
+		CHECK(reason == ATI_PM4_HOST_FALLBACK_STATE);
+
+		bctx[ATI_RAGE128_CTX_MISC_3D_STATE] = 0x00b10200u; /* dst factor 11 */
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &breq, &reason) ==
+		      ATI_PM4_HOST_RENDER_FALLBACK);
+		CHECK(reason == ATI_PM4_HOST_FALLBACK_STATE);
 	}
 
 	/* 9. Red test (L7-3c): FOG_TABLE (0x4000) without valid LUT fails closed, and

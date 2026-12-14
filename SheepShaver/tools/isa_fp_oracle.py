@@ -544,8 +544,10 @@ def scalar_estimate_expect(name, frb_in, fpscr_in, check_exceptions=False):
     def ok_fres(u):
         if f64_isnan(u) or bool(u & F64_SIGN) != neg or not f64_is_single(u):
             return False
-        if ox_must or f64_isinf(u):
+        if ox_must:
             return u == over
+        if f64_isinf(u):
+            return ox_may and u == over
         return abs(f64_value(u) - r) <= (ar / 256) + slack
 
     out["result"] = (ok_fres, True)

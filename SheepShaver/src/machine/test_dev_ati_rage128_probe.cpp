@@ -11975,6 +11975,7 @@ CHECK(strstr(ring_stats,
 		                     pci_bus32(0x9au));
 		CHECK(fdev.pm4_fog_table[255] == 0x9au && fdev.pm4_fog_table_index == 0u);
 
+		fdev.r2d_gui = 0x12345678u;
 		DeviceStateWriter writer;
 		CHECK(fdev.SaveState(writer));
 		CHECK(writer.Finalized());
@@ -11983,7 +11984,34 @@ CHECK(strstr(ring_stats,
 		DeviceStateReader reader(writer.Data());
 		CHECK(fdev.LoadState(reader));
 		CHECK(fdev.pm4_fog_table_valid && fdev.pm4_fog_table[2] == 0x12u &&
-		      fdev.pm4_fog_table[255] == 0x9au);
+		      fdev.pm4_fog_table[255] == 0x9au && fdev.r2d_gui == 0x12345678u);
+
+		/* Backward-compatibility fixture: pre-L7 v1 blob omits the 261-byte fog tail. */
+		const size_t v2_tail = 4u + 1u + ATI_RAGE128_FOG_TABLE_ENTRIES;
+		CHECK(writer.Data().size() > DEVICE_STATE_BLOCK_HEADER_SIZE + v2_tail);
+		std::vector<uint8_t> v1_blob(writer.Data().begin(),
+		                             writer.Data().end() - v2_tail);
+		const uint32_t v1_payload = (uint32_t)(v1_blob.size() - DEVICE_STATE_BLOCK_HEADER_SIZE);
+		v1_blob[4] = 1u;
+		v1_blob[5] = 0u;
+		v1_blob[8] = (uint8_t)(v1_payload & 0xffu);
+		v1_blob[9] = (uint8_t)((v1_payload >> 8) & 0xffu);
+		v1_blob[10] = (uint8_t)((v1_payload >> 16) & 0xffu);
+		v1_blob[11] = (uint8_t)((v1_payload >> 24) & 0xffu);
+		fdev.pm4_fog_table_index = 77u;
+		fdev.pm4_fog_table_valid = true;
+		fdev.pm4_fog_table[2] = 0xeeu;
+		fdev.r2d_gui = 0u;
+		DeviceStateReader v1_reader(v1_blob);
+		CHECK(fdev.LoadState(v1_reader));
+		CHECK(fdev.r2d_gui == 0x12345678u);
+		CHECK(fdev.pm4_fog_table_index == 0u && !fdev.pm4_fog_table_valid &&
+		      fdev.pm4_fog_table[2] == 0u);
+
+		/* Unknown future version (v3) fails closed. */
+		v1_blob[4] = 3u;
+		DeviceStateReader bad_reader(v1_blob);
+		CHECK(!fdev.LoadState(bad_reader));
 	}
 
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);

@@ -10970,7 +10970,8 @@ bool AtiRage128ProbeFormatR100Size20Timeline(
 }
 
 static const uint32_t kAtiRage128StateTag = 0x38323152u; /* "R128" */
-static const uint16_t kAtiRage128StateVersion = 1u;
+/* v1: pre-L7 state layout; v2: appends PM4 FOG_TABLE index/valid/256-entry LUT at block tail. */
+static const uint16_t kAtiRage128StateVersion = 2u;
 
 /* Exact BAR2 dword offsets whose guest-authored last_write is read back in
  * AtiRage128ProbeRead (issue #681). */
@@ -11086,14 +11087,7 @@ bool AtiRage128ProbeDevice::SaveState(DeviceStateWriter &w) const
 	    !w.WriteBool(this->pm4_vc_fpu_setup_valid) ||
 	    !w.WriteU32(this->pm4_constant_color) ||
 	    !w.WriteBool(this->pm4_constant_color_valid) ||
-	    !w.WriteU32(this->pm4_fog_table_index) ||
-	    !w.WriteBool(this->pm4_fog_table_valid))
-		return false;
-	for (size_t i = 0; i < ATI_RAGE128_FOG_TABLE_ENTRIES; ++i) {
-		if (!w.WriteU8(this->pm4_fog_table[i]))
-			return false;
-	}
-	if (!w.WriteU32(this->r2d_gui) ||
+	    !w.WriteU32(this->r2d_gui) ||
 	    !w.WriteU32(this->r2d_dst_y_x) ||
 	    !w.WriteU32(this->r2d_src_y_x) ||
 	    !w.WriteU32(this->r2d_brush_frgd) ||
@@ -11136,13 +11130,25 @@ bool AtiRage128ProbeDevice::SaveState(DeviceStateWriter &w) const
 		    !w.WriteU32(this->last_write[idx]))
 			return false;
 	}
+	if (!w.WriteU32(this->pm4_fog_table_index) ||
+	    !w.WriteBool(this->pm4_fog_table_valid))
+		return false;
+	for (size_t i = 0; i < ATI_RAGE128_FOG_TABLE_ENTRIES; ++i) {
+		if (!w.WriteU8(this->pm4_fog_table[i]))
+			return false;
+	}
 	return w.EndBlock();
 }
 
 bool AtiRage128ProbeDevice::LoadState(DeviceStateReader &r)
 {
 	DeviceStateReader sub;
-	if (!r.ReadBlock(kAtiRage128StateTag, kAtiRage128StateVersion, &sub))
+	uint32_t block_tag = 0;
+	uint16_t block_version = 0;
+	if (!r.ReadAnyBlock(&block_tag, &block_version, NULL, &sub))
+		return false;
+	if (block_tag != kAtiRage128StateTag ||
+	    (block_version != 1u && block_version != kAtiRage128StateVersion))
 		return false;
 
 	uint32_t base_v = 0;
@@ -11309,14 +11315,7 @@ bool AtiRage128ProbeDevice::LoadState(DeviceStateReader &r)
 	    !sub.ReadBool(&vcfpu_ok_v) ||
 	    !sub.ReadU32(&ccolor_v) ||
 	    !sub.ReadBool(&ccolor_ok_v) ||
-	    !sub.ReadU32(&fog_idx_v) ||
-	    !sub.ReadBool(&fog_valid_v))
-		return false;
-	for (size_t i = 0; i < ATI_RAGE128_FOG_TABLE_ENTRIES; ++i) {
-		if (!sub.ReadU8(&fog_tbl_v[i]))
-			return false;
-	}
-	if (!sub.ReadU32(&r2d_gui_v) ||
+	    !sub.ReadU32(&r2d_gui_v) ||
 	    !sub.ReadU32(&r2d_dyx_v) ||
 	    !sub.ReadU32(&r2d_syx_v) ||
 	    !sub.ReadU32(&r2d_bfg_v) ||
@@ -11356,6 +11355,15 @@ bool AtiRage128ProbeDevice::LoadState(DeviceStateReader &r)
 	for (size_t i = 0; i < 6; ++i) {
 		if (!sub.ReadU32(&rb_wc[i]) || !sub.ReadU32(&rb_lw[i]))
 			return false;
+	}
+	if (block_version >= 2u) {
+		if (!sub.ReadU32(&fog_idx_v) ||
+		    !sub.ReadBool(&fog_valid_v))
+			return false;
+		for (size_t i = 0; i < ATI_RAGE128_FOG_TABLE_ENTRIES; ++i) {
+			if (!sub.ReadU8(&fog_tbl_v[i]))
+				return false;
+		}
 	}
 	if (!sub.ExpectEOF())
 		return false;
