@@ -9570,6 +9570,48 @@ async fn reveal_printed_file(path: String) -> Result<(), String> {
         .map_err(|e| format!("Could not reveal printed file in Finder: {e}"))?
 }
 
+fn resolve_allowed_printer_dir(vm_id: Option<&str>) -> Result<std::path::PathBuf, String> {
+    if let Some(id) = vm_id.map(str::trim).filter(|s| !s.is_empty()) {
+        if id.contains('/') || id.contains('\\') || id.contains("..") {
+            return Err("Invalid Mac identifier.".into());
+        }
+        vm::get_profile(id)?;
+        let pf = prefs::load_prefs(&vm::vm_dir_for(id).join("prefs")).ok();
+        return printer::effective_printer_dir(
+            pf.as_ref().and_then(|p| p.get(printer::PRINTER_DIR_PREF)),
+        )
+        .ok_or_else(|| "Could not determine the active prints folder.".to_string());
+    }
+    printer::default_printer_dir()
+        .ok_or_else(|| "Could not determine the active prints folder.".to_string())
+}
+
+#[tauri::command]
+async fn list_host_printers() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(printer::list_cups_printers)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn print_printed_file(
+    path: String,
+    printer_name: Option<String>,
+    vm_id: Option<String>,
+) -> Result<(), String> {
+    let allowed_dir = resolve_allowed_printer_dir(vm_id.as_deref())?;
+    let trimmed_printer = printer_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    tauri::async_runtime::spawn_blocking(move || {
+        printer::print_recent_pdf_to_cups(&path, trimmed_printer.as_deref(), &allowed_dir)
+    })
+    .await
+    .map_err(|e| format!("Could not print PDF: {e}"))?
+}
+
 #[tauri::command]
 async fn install_pdf_converter(app: tauri::AppHandle) -> Result<EmulatorStatus, String> {
     let status = tauri::async_runtime::spawn_blocking(|| {
@@ -11448,6 +11490,40 @@ mod main_tests {
             Some(v) => std::env::set_var("NS_GUEST_TOOLS_BUNDLE", v),
             None => std::env::remove_var("NS_GUEST_TOOLS_BUNDLE"),
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_allowed_printer_dir_enforces_valid_mac_id_and_reads_custom_pref() {
+        let root = std::env::temp_dir().join(format!("ss-printer-dir-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mac1.sheepvm")).unwrap();
+        let custom_dir = root.join("custom-prints");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+
+        crate::vm::test_with_library_root(&root, || {
+            let mut profile = profile_from_json(serde_json::json!({ "id": "mac1.sheepvm" }));
+            profile.id = "mac1.sheepvm".into();
+            crate::vm::save_test_manifest(&[profile]).unwrap();
+
+            assert!(super::resolve_allowed_printer_dir(Some("../escape")).is_err());
+            assert!(super::resolve_allowed_printer_dir(Some("unknown.sheepvm")).is_err());
+
+            std::fs::write(
+                root.join("mac1.sheepvm/prefs"),
+                format!("printer_dir {}\n", custom_dir.display()),
+            )
+            .unwrap();
+            assert_eq!(
+                super::resolve_allowed_printer_dir(Some("mac1.sheepvm")).unwrap(),
+                custom_dir
+            );
+            assert_eq!(
+                super::resolve_allowed_printer_dir(None).unwrap(),
+                crate::printer::default_printer_dir().unwrap()
+            );
+        });
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -16556,6 +16632,8 @@ macro_rules! silicon_sheep_invoke_handler {
             library_load_error,
             open_printed_file,
             reveal_printed_file,
+            list_host_printers,
+            print_printed_file,
             install_pdf_converter,
             remove_pdf_converter,
             reveal_vm_library,
