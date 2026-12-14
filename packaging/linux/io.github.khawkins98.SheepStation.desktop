@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=SheepStation
+GenericName=PowerPC Mac Emulator
+Comment=Run Classic Mac OS 9.2.2 on PowerPC with SheepShaver
+Exec=SheepStation %F
+Icon=io.github.khawkins98.SheepStation
+Terminal=false
+Categories=System;Emulator;
+MimeType=application/x-sheepstation+json;application/x-sheepvm;
+Keywords=mac;macos;powerpc;sheepshaver;emulator;classic;
+StartupNotify=true

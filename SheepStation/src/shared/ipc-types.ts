@@ -340,3 +340,29 @@ export interface SnapshotSummary {
   diskCount: number;
   writableDiskCount: number;
 }
+
+export interface AffectedVmSnapshots {
+  vmId: string;
+  vmName: string;
+  snapshotCount: number;
+  hasSuspendedState: boolean;
+  mismatchedBuildIds: string[];
+  unreadableCount: number;
+}
+
+export interface UpdateSnapshotImpact {
+  blockingWarningRequired: boolean;
+  affectedVms: AffectedVmSnapshots[];
+  totalSnapshots: number;
+  unreadableManifests: number;
+}
+
+export interface ReleaseManifest {
+  schema: number;
+  version: string;
+  url: string;
+  sha256: string;
+  buildId?: string | null;
+  notes?: string | null;
+  sizeBytes?: number | null;
+}

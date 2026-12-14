@@ -1,0 +1,127 @@
+# Flatpak manifest for SheepStation (Linux).
+#
+# Design inspiration: SegHaxx/macemu-flatpak (GPL-2.0-or-later),
+# dolphin-emu/dolphin Flatpak/ (GPL-2.0-or-later). Original recipe for SheepStation.
+#
+# Notes:
+#   - Uses org.gnome.Platform / org.gnome.Sdk 47 because Tauri on Linux requires
+#     WebKitGTK 4.1 (webkit2gtk-4.1) and GTK 3, which are provided by the GNOME
+#     runtime rather than bare org.freedesktop.Platform.
+#   - SDK extensions supply rust-stable and Node.js for building the Tauri shell
+#     and Vite frontend offline inside flatpak-builder. Keep the Node extension
+#     aligned with SheepStation/package.json engines.node (>= 26) as newer
+#     freedesktop SDK Node extensions ship.
+#   - SheepSSL (--with-sheepssl) in SheepShaver/src/Unix/configure.ac is currently
+#     macOS-only because sheepssl_upstream.cpp calls Apple Network.framework. Linux
+#     Flatpak builds therefore configure SheepShaver with --without-sheepssl while
+#     optionally staging GnuTLS/Nettle/GMP/libtasn1 dependencies for future Linux
+#     upstream TLS parity.
+id: io.github.khawkins98.SheepStation
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node22
+command: SheepStation
+
+finish-args:
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --device=dri
+  - --socket=pulseaudio
+  - --share=network
+  # Allow user-selected Classic Mac disk images, installers, and ROMs via XDG portals;
+  # explicit prints folder access covers ~/Documents/SheepStation Prints.
+  - --filesystem=xdg-documents/SheepStation Prints:create
+  # USB passthrough (optional): uncomment --device=all only if raw USB host access
+  # is required outside portal-mediated storage.
+  # - --device=all
+
+modules:
+  - name: sdl3
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DSDL_SHARED=ON
+      - -DSDL_STATIC=OFF
+      - -DSDL_TESTS=OFF
+    sources:
+      - type: archive
+        # Replace with pinned SDL3 release tarball and SHA-256 when publishing Flathub PR.
+        url: https://github.com/libsdl-org/SDL/releases/download/release-3.2.8/SDL3-3.2.8.tar.gz
+        sha256: PLACEHOLDER_SDL3_SHA256
+
+  - name: vde2
+    buildsystem: autotools
+    config-opts:
+      - --disable-static
+      - --disable-python
+    sources:
+      - type: archive
+        url: https://github.com/virtualsquare/vde-2/archive/refs/tags/v2.3.3.tar.gz
+        sha256: PLACEHOLDER_VDE2_SHA256
+
+  - name: libvncserver
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DWITH_EXAMPLES=OFF
+      - -DWITH_TESTS=OFF
+    sources:
+      - type: archive
+        url: https://github.com/LibVNC/libvncserver/archive/refs/tags/LibVNCServer-0.9.15.tar.gz
+        sha256: PLACEHOLDER_LIBVNCSERVER_SHA256
+
+  # GnuTLS/Nettle/GMP stack: staged for parity notes and future Linux SheepSSL upstream
+  # support; current Linux builds pass --without-sheepssl to SheepShaver/src/Unix/configure.ac.
+  - name: gmp-nettle-gnutls-notes
+    buildsystem: simple
+    build-commands:
+      - echo "SheepShaver Linux Flatpak uses --without-sheepssl until Linux TLS upstream replaces Network.framework"
+
+  - name: sheepshaver
+    buildsystem: simple
+    build-commands:
+      - |
+        cd SheepShaver/src/Unix
+        NO_CONFIGURE=1 ./autogen.sh
+        ./configure \
+          --prefix=/app \
+          --enable-sdl-video \
+          --enable-sdl-audio \
+          --enable-jit \
+          --with-sdl3 \
+          --with-vdeplug \
+          --with-vnc \
+          --without-gtk \
+          --without-x \
+          --without-esd \
+          --without-sheepssl
+        make -j"$(nproc)"
+        install -Dm755 SheepShaver /app/bin/SheepShaver
+    sources:
+      - type: dir
+        path: ../..
+
+  - name: sheepstation
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node22/bin
+      env:
+        CARGO_HOME: /run/build/sheepstation/cargo
+    build-commands:
+      - |
+        cd SheepStation
+        pnpm install --frozen-lockfile --offline
+        pnpm vite:build
+        cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --features custom-protocol
+        install -Dm755 src-tauri/target/release/SheepStation /app/bin/SheepStation
+        install -Dm644 ../packaging/linux/io.github.khawkins98.SheepStation.desktop /app/share/applications/io.github.khawkins98.SheepStation.desktop
+        install -Dm644 ../packaging/linux/io.github.khawkins98.SheepStation.metainfo.xml /app/share/metainfo/io.github.khawkins98.SheepStation.metainfo.xml
+        install -Dm644 src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/io.github.khawkins98.SheepStation.png
+        install -Dm644 src-tauri/icons/32x32.png /app/share/icons/hicolor/32x32/apps/io.github.khawkins98.SheepStation.png
+    sources:
+      - type: dir
+        path: ../..

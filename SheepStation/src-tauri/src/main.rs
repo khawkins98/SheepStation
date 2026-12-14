@@ -24,6 +24,7 @@ mod shutdown_watch;
 mod newclassic_snapshot;
 mod snapshots;
 mod software_update;
+mod app_updater;
 mod bug_report;
 mod guest_tools;
 mod guest_settings;
@@ -10232,6 +10233,12 @@ fn delete_vm_snapshot(
     Ok(())
 }
 
+#[tauri::command]
+fn assess_update_snapshot_impact() -> Result<app_updater::UpdateSnapshotImpact, String> {
+    let library_root = vm::vm_library_path();
+    app_updater::assess_snapshot_update_risk(&library_root, Some(env!("CARGO_PKG_VERSION")))
+}
+
 #[cfg(test)]
 mod main_tests {
 
@@ -16769,6 +16776,7 @@ macro_rules! silicon_sheep_invoke_handler {
             list_vm_snapshots,
             restore_vm_snapshot,
             delete_vm_snapshot,
+            assess_update_snapshot_impact,
             get_vm_window_frame,
             set_vm_window_frame,
             set_vm_fullscreen,
