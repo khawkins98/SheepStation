@@ -67,7 +67,7 @@ function workspaceGuide({ status, pending, error }: UnclassicView): string {
   if (pending === "open") return "Opening workspace…";
   if (error || !status?.ready) {
     return status?.busy
-      ? "Workspace in use. In Finder, choose Special → Shut Down before recovery. Then choose Check Again."
+      ? "The workspace may be opening or in use. If the Mac is running, choose Special → Shut Down in Finder before recovery. Then choose Check Again."
       : "After resolving the problem, choose Check Again.";
   }
   const finder = "Look for Software Center and Terminal in the Linux Applications window. To reopen it, choose Gallery → Linux Applications in Finder.";
@@ -133,7 +133,7 @@ export function renderUnclassic(view: UnclassicView): string {
         <p>Expected location</p>
         <code>${escapeHtml(status.path)}</code>
         <p>Keep the installation folder intact, including any disk and setup records.
-          If setup stopped partway through, check the files before trying again.</p>
+          If setup stopped partway through, it cannot resume in an existing Workspace folder.</p>
       </details>` : ""}
       <div class="file-input">
         ${status ? button(primary, label, true, available) : ""}

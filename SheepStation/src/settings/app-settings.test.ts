@@ -308,7 +308,8 @@ describe("Unclassic workspace", () => {
 
   it("explains how to stop a busy workspace before recovering missing components", () => {
     const html = workspace("enabled", true, "Missing components");
-    expect(html).toContain("Special → Shut Down before recovery");
+    expect(html).toContain("may be opening or in use");
+    expect(html).toContain("Special → Shut Down in Finder before recovery");
     expect(html).toContain("Workspace location and recovery");
     expect(html).toContain("<code>/shared/&lt;disk&gt;</code>");
     expect(html).toContain("Keep the installation folder intact");
@@ -342,6 +343,13 @@ describe("Unclassic workspace", () => {
     expect(html).toContain("Check Again");
     expect(html).not.toContain("Gallery → Linux Applications");
     expect(html).not.toContain("existing startup disk");
+    expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
+  });
+
+  it("keeps a partial workspace intact without offering to reinstall", () => {
+    const html = workspace("absent", false, "Existing workspace");
+    expect(html).toContain("cannot resume in an existing Workspace folder");
+    expect(html).not.toContain("Install Unclassic");
     expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
   });
 
