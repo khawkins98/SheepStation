@@ -83,8 +83,8 @@ volume to identify the startup disk. A distinct disk named Gallery holding
 the chooser gets a temporary storage warning. These hints do not authorize
 a grant. The user must select a writable volume and explicitly start sharing.
 
-In this workspace, Return and double-click act only on a running session’s
-installed shortcuts. They cannot queue an installation or a trial. The two
+In this workspace, pressing Return or double-clicking an application row
+can only open a shortcut installed for the running session. They cannot queue an installation or a trial. The two
 featured packages have separate running and next-launch selections. The
 private Settings panel displays the saved selection for an installed kit
 by reading the same one-byte record as Software Center. It accepts only the
@@ -335,8 +335,10 @@ a transactional rollback or guarantee power-loss recovery.
 
 ### Workspace recovery
 
-The launcher holds the exclusive catalogue lock until the Mac has drained.
-A hard-killed supervisor may leave `.uc-packages/workspace.in-use` behind.
+Normal shutdown holds the exclusive catalogue lock until the Mac process
+group exits. A hard-killed supervisor or an uncertain launch or shutdown
+can leave `.uc-packages/workspace.in-use` behind after the lock is released.
+Both shared and isolated workspaces refuse a second launch with this marker.
 Its PID identifies the supervisor, which can disappear before the Mac.
 Check the owned boot slot and its process group, and verify no process
 has `workspace.dsk` open with `lsof`. If a guest is still running, shut
