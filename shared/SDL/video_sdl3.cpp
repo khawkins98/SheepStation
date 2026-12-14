@@ -4103,6 +4103,162 @@ void SDLVideoRunMainLoopUntil(bool (*is_done)(void *), void *ctx)
 	g_sdl_main_loop_cv.notify_all();
 }
 
+// Provenance (L11a): SDL3 SDL_Gamepad -> Mac OS 9 InputSprocket USB HID
+// axis/trigger/button/hat normalization inspired by ibraud/SheepRazor
+// (Isaac Braud, GPL-2.0-or-later, gamepad.cpp); reimplemented cleanly
+// for SheepStation's USB HID Gamepad transport on OHCI port 2.
+static SDL_Gamepad *s_active_gamepad = nullptr;
+static SDL_JoystickID s_active_gamepad_id = 0;
+static int8_t s_gamepad_axes[4] = { 0, 0, 0, 0 };
+static uint8_t s_gamepad_triggers[2] = { 0, 0 };
+static bool s_gamepad_dpad[4] = { false, false, false, false }; /* up, down, left, right */
+static uint16_t s_gamepad_buttons = 0;
+
+static int8_t normalize_gamepad_axis(Sint16 raw)
+{
+	const int deadzone = 2000;
+	if (raw > -deadzone && raw < deadzone)
+		return 0;
+	int32_t v = raw;
+	if (v < -32767)
+		v = -32767;
+	int32_t scaled = (v * 127) / 32767;
+	if (scaled > 127) scaled = 127;
+	if (scaled < -127) scaled = -127;
+	return (int8_t)scaled;
+}
+
+static uint8_t normalize_gamepad_trigger(Sint16 raw)
+{
+	if (raw < 1000)
+		return 0;
+	int32_t scaled = ((int32_t)raw * 255) / 32767;
+	if (scaled > 255) scaled = 255;
+	return (uint8_t)scaled;
+}
+
+static uint8_t compute_gamepad_hat(void)
+{
+	const bool up = s_gamepad_dpad[0] && !s_gamepad_dpad[1];
+	const bool down = s_gamepad_dpad[1] && !s_gamepad_dpad[0];
+	const bool left = s_gamepad_dpad[2] && !s_gamepad_dpad[3];
+	const bool right = s_gamepad_dpad[3] && !s_gamepad_dpad[2];
+	if (up && right) return 1;
+	if (down && right) return 3;
+	if (down && left) return 5;
+	if (up && left) return 7;
+	if (up) return 0;
+	if (right) return 2;
+	if (down) return 4;
+	if (left) return 6;
+	return 8;
+}
+
+static int gamepad_button_to_hid_bit(Uint8 btn)
+{
+	switch (btn) {
+	case SDL_GAMEPAD_BUTTON_SOUTH:          return 0;
+	case SDL_GAMEPAD_BUTTON_EAST:           return 1;
+	case SDL_GAMEPAD_BUTTON_WEST:           return 2;
+	case SDL_GAMEPAD_BUTTON_NORTH:          return 3;
+	case SDL_GAMEPAD_BUTTON_BACK:           return 4;
+	case SDL_GAMEPAD_BUTTON_GUIDE:          return 5;
+	case SDL_GAMEPAD_BUTTON_START:          return 6;
+	case SDL_GAMEPAD_BUTTON_LEFT_STICK:     return 7;
+	case SDL_GAMEPAD_BUTTON_RIGHT_STICK:    return 8;
+	case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:  return 9;
+	case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return 10;
+	case SDL_GAMEPAD_BUTTON_MISC1:          return 11;
+	case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1:  return 12;
+	case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1:   return 13;
+	case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2:  return 14;
+	case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2:   return 15;
+	default:                                return -1;
+	}
+}
+
+static void reset_cached_gamepad_state(void)
+{
+	memset(s_gamepad_axes, 0, sizeof(s_gamepad_axes));
+	memset(s_gamepad_triggers, 0, sizeof(s_gamepad_triggers));
+	memset(s_gamepad_dpad, 0, sizeof(s_gamepad_dpad));
+	s_gamepad_buttons = 0;
+}
+
+static void push_gamepad_state(void)
+{
+	HostGamepadState(s_gamepad_axes, s_gamepad_triggers,
+	                 compute_gamepad_hat(), s_gamepad_buttons);
+}
+
+static void apply_gamepad_button_state(Uint8 btn, bool down)
+{
+	switch (btn) {
+	case SDL_GAMEPAD_BUTTON_DPAD_UP:    s_gamepad_dpad[0] = down; return;
+	case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  s_gamepad_dpad[1] = down; return;
+	case SDL_GAMEPAD_BUTTON_DPAD_LEFT:  s_gamepad_dpad[2] = down; return;
+	case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: s_gamepad_dpad[3] = down; return;
+	default: break;
+	}
+	const int bit = gamepad_button_to_hid_bit(btn);
+	if (bit >= 0) {
+		if (down) s_gamepad_buttons |= (uint16_t)(1u << bit);
+		else      s_gamepad_buttons &= (uint16_t)~(1u << bit);
+	}
+}
+
+static void open_sdl_gamepad(SDL_JoystickID id)
+{
+	if (!PrefsFindBool("gamepad") || s_active_gamepad != nullptr)
+		return;
+	SDL_Gamepad *gp = SDL_OpenGamepad(id);
+	if (!gp)
+		return;
+	s_active_gamepad = gp;
+	s_active_gamepad_id = SDL_GetGamepadID(gp);
+	reset_cached_gamepad_state();
+	s_gamepad_axes[0] = normalize_gamepad_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX));
+	s_gamepad_axes[1] = normalize_gamepad_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTY));
+	s_gamepad_axes[2] = normalize_gamepad_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTX));
+	s_gamepad_axes[3] = normalize_gamepad_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTY));
+	s_gamepad_triggers[0] = normalize_gamepad_trigger(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+	s_gamepad_triggers[1] = normalize_gamepad_trigger(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+	for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b)
+		apply_gamepad_button_state((Uint8)b, SDL_GetGamepadButton(gp, (SDL_GamepadButton)b));
+	HostGamepadConnect(true, SDL_GetGamepadName(gp));
+	push_gamepad_state();
+}
+
+static void scan_and_open_first_gamepad(void)
+{
+	if (!PrefsFindBool("gamepad") || s_active_gamepad != nullptr ||
+	    !SDL_WasInit(SDL_INIT_GAMEPAD))
+		return;
+	int count = 0;
+	SDL_JoystickID *ids = SDL_GetGamepads(&count);
+	if (!ids)
+		return;
+	for (int i = 0; i < count && s_active_gamepad == nullptr; ++i)
+		open_sdl_gamepad(ids[i]);
+	SDL_free(ids);
+}
+
+static void close_active_gamepad(bool rescan)
+{
+	if (s_active_gamepad) {
+		SDL_CloseGamepad(s_active_gamepad);
+		s_active_gamepad = nullptr;
+		s_active_gamepad_id = 0;
+	}
+	reset_cached_gamepad_state();
+	if (rescan)
+		scan_and_open_first_gamepad();
+	if (s_active_gamepad == nullptr) {
+		push_gamepad_state();
+		HostGamepadConnect(false, nullptr);
+	}
+}
+
 #ifdef SHEEPSHAVER
 bool VideoInit(void)
 {
@@ -4210,6 +4366,7 @@ bool VideoInit(bool classic)
 #if defined(SHEEPSHAVER) && !defined(WIN32)
 	{ const char *e = getenv("NS_NATIVE_POINTER_TRACE"); native_pointer_trace = ns_native_pointer_trace_enabled(e); }
 #endif
+	scan_and_open_first_gamepad();
 
 	// Get screen mode from preferences
 	migrate_screen_prefs();
@@ -4511,6 +4668,7 @@ void SDL_monitor_desc::video_close(void)
 
 void VideoExit(void)
 {
+	close_active_gamepad(false);
 	VNCServerShutdown();	// stop the VNC server + its thread first (idempotent; safe on the 2nd call)
 
 	// Close displays
@@ -6415,6 +6573,56 @@ static void handle_events(void)
 					break;
 #endif
 				request_quit_dialog_on_main();
+				break;
+			}
+
+			case SDL_EVENT_GAMEPAD_ADDED:
+				open_sdl_gamepad(event.gdevice.which);
+				break;
+
+			case SDL_EVENT_GAMEPAD_REMOVED:
+				if (s_active_gamepad != nullptr &&
+				    event.gdevice.which == s_active_gamepad_id)
+					close_active_gamepad(true);
+				break;
+
+			case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+				if (!emul_suspended && s_active_gamepad != nullptr &&
+				    event.gaxis.which == s_active_gamepad_id) {
+					switch (event.gaxis.axis) {
+					case SDL_GAMEPAD_AXIS_LEFTX:
+						s_gamepad_axes[0] = normalize_gamepad_axis(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_LEFTY:
+						s_gamepad_axes[1] = normalize_gamepad_axis(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_RIGHTX:
+						s_gamepad_axes[2] = normalize_gamepad_axis(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_RIGHTY:
+						s_gamepad_axes[3] = normalize_gamepad_axis(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+						s_gamepad_triggers[0] = normalize_gamepad_trigger(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+						s_gamepad_triggers[1] = normalize_gamepad_trigger(event.gaxis.value);
+						break;
+					default:
+						break;
+					}
+					push_gamepad_state();
+				}
+				break;
+
+			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+			case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+				const bool down = (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+				if ((!emul_suspended || !down) && s_active_gamepad != nullptr &&
+				    event.gbutton.which == s_active_gamepad_id) {
+					apply_gamepad_button_state(event.gbutton.button, down);
+					push_gamepad_state();
+				}
 				break;
 			}
 			}

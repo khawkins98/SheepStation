@@ -73,6 +73,7 @@ prefs_desc common_prefs_items[] = {
 	{"mousegrabscale", TYPE_INT32, false, "captured relative mouse speed percentage (25-400, default 150) -- a FLAT multiplier: same gain at every speed"},
 	{"mousegrabramp", TYPE_BOOLEAN, false, "apply the host's mouse acceleration RAMP to captured motion (default false; gain rises with speed, on top of mousegrabscale)"},
 	{"mousebus", TYPE_STRING, false, "mouse transport: auto (default), usb, or adb"},
+	{"gamepad", TYPE_BOOLEAN, false, "enable SDL3 game controller -> USB HID gamepad on OHCI port 2 (default true)"},
 	{"mouseedgerelease", TYPE_BOOLEAN, false, "release captured input by pushing the pointer off a screen edge (default true; Ctrl-F5 always works too)"},
 	{"mouseedgedwell", TYPE_INT32, false, "how long the edge feels sticky before a push counts, in ms (default 250) -- this is what makes ARRIVING at an edge never release"},
 	{"mouseedgepush", TYPE_INT32, false, "how hard you must then shove, in guest pixels (default 80; deliberately scales with the window). Pressure drains as you push, so this sets a SPEED to sustain, not a distance to accumulate -- which is why resting at an edge never adds up"},
@@ -165,6 +166,7 @@ void AddPrefsDefaults(void)
 	// users tune it.
 	PrefsAddInt32("mousegrabscale", 150);
 	PrefsAddString("mousebus", "auto");
+	PrefsAddBool("gamepad", true);
 	// The host acceleration RAMP, distinct from the flat multiplier above. Default OFF:
 	// hand-judged A/B at 150% found no perceptible difference with the hint confirmed
 	// armed, so it does not earn being on by default. Exposed because it is the other

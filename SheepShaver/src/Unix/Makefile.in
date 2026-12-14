@@ -554,8 +554,9 @@ $(OBJ_DIR)/video.o: ../include/video_ndrv_abi.h
 $(OBJ_DIR)/gfxaccel.o: ../include/nqd_geometry.h
 $(OBJ_DIR)/adb.o: ../../../shared/include/adb_button_queue.h \
 	../../../shared/include/mouse_button_queue.h
-$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_usb_ohci.o: \
-	../../../shared/include/mouse_button_queue.h
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_usb_ohci.o $(OBJ_DIR)/newworld_machine.o: \
+	../../../shared/include/mouse_button_queue.h \
+	../../../shared/include/usb_hid_gamepad.h
 
 # Pulled in last so the generated rules extend the ones above rather than
 # replacing them. Missing on a fresh tree, which is why this is -include.

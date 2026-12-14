@@ -11944,6 +11944,18 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_M18_USB_HID_GAMEPAD"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    purpose: "Force virtual USB HID gamepad attach on OHCI port 2 without a physical SDL3 controller, or disable gamepad support with 0"
+    default: "unset (port 2 attaches only when a physical SDL3 gamepad is open; 0 opts out; 1 forces virtual attach)"
+    output_marker: "[OHCI-GAMEPAD]"
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: "NewWorld OHCI port 2 HID gamepad attachment and report delivery"
+    blind_to: "Guest InputSprocket / HID Library binding inside Mac OS when Mac OS fails to load USBHID or when port 2 is owned by mass storage"
+    issue: null
+    added: null
+    superseded_by: null
+    receipt: null
   - name: "NS_M18_USB_HID_MOUSE"
     source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
     purpose: null

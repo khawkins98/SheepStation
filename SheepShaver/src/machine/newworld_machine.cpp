@@ -31,6 +31,8 @@ NewWorldMachine::NewWorldMachine()
 	memset(&openpic_, 0, sizeof(openpic_));
 	memset(&usb_ohci_, 0, sizeof(usb_ohci_));
 	memset(&usb_hid_mouse_, 0, sizeof(usb_hid_mouse_));
+	memset(&usb_hid_gamepad_, 0, sizeof(usb_hid_gamepad_));
+	usb_hid_gamepad_init(&usb_hid_gamepad_);
 	memset(&usb_mass_storage_, 0, sizeof(usb_mass_storage_));
 	memset(&usb_mass_storage_backend_, 0, sizeof(usb_mass_storage_backend_));
 	memset(&display_, 0, sizeof(display_));
@@ -55,6 +57,9 @@ NewWorldMachine::NewWorldMachine()
 	usb_mmio_registration_attempted_ = false;
 	usb_hid_ready_ticks_ = 0;
 	usb_hid_mouse_connected_ = false;
+	usb_hid_gamepad_ready_ticks_ = 0;
+	usb_hid_gamepad_connected_ = false;
+	usb_hid_gamepad_host_present_ = false;
 	usb_mass_storage_ready_ticks_ = 0;
 	usb_mass_storage_connected_ = false;
 	display_configured_ = false;
@@ -288,7 +293,8 @@ bool NewWorldMachine::StartProducers()
 					DisplayProducerLocked, &context);
 			}, true);
 	}
-	if (usb_config_.enabled && usb_config_.hid_mouse_enabled) {
+	if (usb_config_.enabled &&
+	    (usb_config_.hid_mouse_enabled || usb_config_.hid_gamepad_enabled)) {
 		usb_hid_deadline_ns_ = now + kUsbHidCadenceNs;
 		usb_hid_timer_ = scheduler->schedule_at(
 			usb_hid_deadline_ns_, kUsbHidCadenceNs, [this, generation]() {
@@ -419,6 +425,7 @@ bool NewWorldMachine::ConfigureUSB(const NewWorldUSBConfig &config)
 		return false;
 	usb_config_ = config;
 	usb_configured_ = true;
+	usb_hid_gamepad_host_present_ = config.hid_gamepad_virtual_attach;
 	// Cold construction precedes HostMouseBind and SDL service. No observer or
 	// host mouse producer can enter this device until publication finishes.
 	ResetUSBState();
@@ -472,12 +479,18 @@ void NewWorldMachine::ResetUSBState(bool trace_unavailable)
 		UsbOhciBindHidMouse(&usb_ohci_, &usb_hid_mouse_, 0);
 		usb_hid_mouse_.pointer_trace = usb_config_.pointer_trace;
 	}
+	if (usb_config_.hid_gamepad_enabled &&
+	    !(usb_config_.mass_storage_enabled && usb_mass_storage_backend_open_)) {
+		UsbOhciBindHidGamepad(&usb_ohci_, &usb_hid_gamepad_, 1);
+	}
 	if (usb_config_.mass_storage_enabled && usb_mass_storage_backend_open_) {
 		UsbMassStorageReset(&usb_mass_storage_, &usb_mass_storage_backend_);
 		UsbOhciBindMassStorage(&usb_ohci_, &usb_mass_storage_, 1);
 	}
 	usb_hid_ready_ticks_ = 0;
 	usb_hid_mouse_connected_ = false;
+	usb_hid_gamepad_ready_ticks_ = 0;
+	usb_hid_gamepad_connected_ = false;
 	usb_mass_storage_ready_ticks_ = 0;
 	usb_mass_storage_connected_ = false;
 }
@@ -518,6 +531,7 @@ bool NewWorldMachine::USBHotplugTick()
 	        (OHCI_INT_MIE | OHCI_INT_RHSC);
 	if (!ready) {
 		usb_hid_ready_ticks_ = 0;
+		usb_hid_gamepad_ready_ticks_ = 0;
 		usb_mass_storage_ready_ticks_ = 0;
 		return false;
 	}
@@ -546,7 +560,58 @@ bool NewWorldMachine::USBHotplugTick()
 		usb_mass_storage_connected_ = true;
 		changed = true;
 	}
+	const bool gamepad_wanted = usb_config_.hid_gamepad_enabled &&
+	    !(usb_config_.mass_storage_enabled && usb_mass_storage_backend_open_) &&
+	    (usb_config_.hid_gamepad_virtual_attach || usb_hid_gamepad_host_present_);
+	if (gamepad_wanted && !usb_hid_gamepad_connected_ && address_zero_available &&
+	    ++usb_hid_gamepad_ready_ticks_ >= 10u) {
+		UsbOhciAttachPortDevice(&usb_ohci_, 1, true);
+		usb_hid_gamepad_connected_ = true;
+		changed = true;
+	}
 	return changed;
+}
+
+void NewWorldMachine::SetUSBGamepadHostPresentLocked(bool present)
+{
+	usb_hid_gamepad_host_present_ = present;
+	if (!usb_configured_ || !usb_config_.enabled || !usb_config_.hid_gamepad_enabled)
+		return;
+	if (usb_config_.mass_storage_enabled && usb_mass_storage_backend_open_)
+		return;
+	const bool want_connected = usb_config_.hid_gamepad_virtual_attach || present;
+	if (!want_connected) {
+		usb_hid_gamepad_ready_ticks_ = 0;
+		if (usb_hid_gamepad_connected_) {
+			UsbOhciAttachPortDevice(&usb_ohci_, 1, false);
+			usb_hid_gamepad_reset(&usb_hid_gamepad_);
+			usb_hid_gamepad_connected_ = false;
+			WakeUSBFrameTimerLocked();
+		}
+		return;
+	}
+	const bool ready =
+	    (usb_ohci_.control & OHCI_HCFS_MASK) == OHCI_HCFS_OPERATIONAL &&
+	    (usb_ohci_.intenable & (OHCI_INT_MIE | OHCI_INT_RHSC)) ==
+	        (OHCI_INT_MIE | OHCI_INT_RHSC);
+	const bool address_zero_available = !usb_config_.hid_mouse_enabled ||
+	                                   usb_hid_mouse_.address != 0;
+	if (ready && address_zero_available && !usb_hid_gamepad_connected_ &&
+	    (usb_hid_timer_retired_ || usb_hid_timer_ == 0)) {
+		UsbOhciAttachPortDevice(&usb_ohci_, 1, true);
+		usb_hid_gamepad_connected_ = true;
+		WakeUSBFrameTimerLocked();
+	}
+}
+
+void NewWorldMachine::SetUSBGamepadStateLocked(const int8_t axes[4],
+                                               const uint8_t triggers[2],
+                                               uint8_t hat, uint16_t buttons)
+{
+	if (!usb_configured_ || !usb_config_.enabled || !usb_config_.hid_gamepad_enabled)
+		return;
+	if (usb_hid_gamepad_set_state(&usb_hid_gamepad_, axes, triggers, hat, buttons))
+		WakeUSBFrameTimerLocked();
 }
 
 bool NewWorldMachine::USBFrameTick()
@@ -564,7 +629,11 @@ bool NewWorldMachine::AllConfiguredUSBPortsAttached() const
 	const bool msd_done = !usb_config_.mass_storage_enabled ||
 	                      !usb_mass_storage_backend_open_ ||
 	                      usb_mass_storage_connected_;
-	return hid_done && msd_done;
+	const bool gamepad_wanted = usb_config_.hid_gamepad_enabled &&
+	    !(usb_config_.mass_storage_enabled && usb_mass_storage_backend_open_) &&
+	    (usb_config_.hid_gamepad_virtual_attach || usb_hid_gamepad_host_present_);
+	const bool gamepad_done = !gamepad_wanted || usb_hid_gamepad_connected_;
+	return hid_done && msd_done && gamepad_done;
 }
 
 void NewWorldMachine::WakeUSBFrameTimerLocked()
@@ -1510,6 +1579,12 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 
 	usb_hid_ready_ticks_ = hid_ready_ticks_v;
 	usb_hid_mouse_connected_ = hid_connected_v;
+	usb_hid_gamepad_ready_ticks_ = 0;
+	usb_hid_gamepad_connected_ =
+	    usb_config_.hid_gamepad_enabled &&
+	    !(usb_config_.mass_storage_enabled && usb_mass_storage_backend_open_) &&
+	    ((usb_ohci_.connected_mask & 2u) != 0);
+	usb_hid_gamepad_reset(&usb_hid_gamepad_);
 	usb_mass_storage_ready_ticks_ = msd_ready_ticks_v;
 	usb_mass_storage_connected_ = msd_connected_v;
 
@@ -1528,7 +1603,8 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 						DisplayProducerLocked, &context);
 				}, true);
 		}
-		if (usb_hid_active && usb_config_.enabled && usb_config_.hid_mouse_enabled) {
+		if (usb_hid_active && usb_config_.enabled &&
+		    (usb_config_.hid_mouse_enabled || usb_config_.hid_gamepad_enabled)) {
 			usb_hid_deadline_ns_ = fresh_now_ns + usb_hid_rem;
 			usb_hid_timer_ = scheduler->schedule_at(
 				usb_hid_deadline_ns_, kUsbHidCadenceNs,

@@ -177,6 +177,7 @@
 #endif
 #include "dev_usb_ohci.h"  // #281/#480: PCI OHCI host controller (NS_M18_DEV_USB)
 #include "../../../shared/include/usb_hid_mouse.h" // #416/#480: OHCI HID mouse
+#include "../../../shared/include/usb_hid_gamepad.h" // L11a: OHCI HID gamepad on port 2
 #include "dev_pci_config.h" // #328: UniNorth PCI config-mechanism stub (NS_M18_PCI_SCAN)
 #include "dev_gmac.h"       // #2670: Apple UniNorth GMAC Ethernet (NS_NW_GMAC, default off)
 #include "dev_display.h"   // #336: display-owned VBL control BAR + INTA
@@ -2882,6 +2883,18 @@ static bool init_sdl()
 		ErrorAlert(str);
 		return false;
 	}
+#if SDL_VERSION_ATLEAST(3, 0, 0)
+	{
+		const char *gp_env = getenv("NS_M18_USB_HID_GAMEPAD");
+		const bool gp_opt_out = gp_env && strcmp(gp_env, "0") == 0;
+		if (PrefsFindBool("gamepad") && !gp_opt_out) {
+			if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+				fprintf(stderr, "[OHCI-GAMEPAD] warning: SDL_InitSubSystem(SDL_INIT_GAMEPAD) failed (non-fatal): %s\n",
+				        SDL_GetError());
+			}
+		}
+	}
+#endif
 	// SDL_Quit is CENSUSED but never RESCUED. Its Cocoa window teardown is
 	// main-thread-only and TRAPS from the NS_TERM_DUMP drain thread or the Mach
 	// exception thread (#481) -- skipping it is the entire reason [DUMP-DONE]
@@ -5233,9 +5246,13 @@ int ns_runtime_optical_eject(char *status, size_t status_size)
  * Restart cannot accidentally address different controller state. */
 static UsbOhci &usb_ohci = newworld_machine.usb_ohci();
 static UsbHidMouse &usb_hid_mouse = newworld_machine.usb_hid_mouse();
+static UsbHidGamepad &usb_hid_gamepad = newworld_machine.usb_hid_gamepad();
 static UsbMassStorage &usb_mass_storage = newworld_machine.usb_mass_storage();
 static bool usb_on = false;           // resolved once at bus bring-up
 static bool usb_hid_mouse_on = false; // delayed physical attach + real ED/TD transport
+static bool usb_hid_gamepad_on = false; // port 2 HID gamepad (physical SDL3 or NS_M18_USB_HID_GAMEPAD=1)
+static bool usb_hid_gamepad_virtual_on = false;
+static bool usb_hid_gamepad_configured_logged = false;
 static bool usb_mass_storage_on = false; // #456 default-off Bulk-Only removable disk
 
 /* #2670 B2: the Apple GMAC function at 00:0d.0, default OFF (NS_NW_GMAC=1 opts in).
@@ -6712,6 +6729,53 @@ static void usb_host_mouse_mode(void *opaque, bool relative)
 		c.route->lock_failures++;
 }
 
+struct UsbHostGamepadConnectCall {
+	bool connected;
+};
+
+static void usb_host_gamepad_connect_locked(void *opaque)
+{
+	UsbHostGamepadConnectCall *c = (UsbHostGamepadConnectCall *)opaque;
+	newworld_machine.SetUSBGamepadHostPresentLocked(c->connected);
+}
+
+static void usb_host_gamepad_connect(void *opaque, bool connected, const char *name)
+{
+	(void)opaque;
+	UsbHostGamepadConnectCall c = { connected };
+	MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_gamepad_connect_locked, &c);
+	fprintf(stderr, "[OHCI-GAMEPAD] host %s%s%s\n",
+	        connected ? "connected" : "disconnected",
+	        (connected && name && name[0]) ? ": " : "",
+	        (connected && name && name[0]) ? name : "");
+}
+
+struct UsbHostGamepadStateCall {
+	int8_t axes[4];
+	uint8_t triggers[2];
+	uint8_t hat;
+	uint16_t buttons;
+};
+
+static void usb_host_gamepad_state_locked(void *opaque)
+{
+	UsbHostGamepadStateCall *c = (UsbHostGamepadStateCall *)opaque;
+	newworld_machine.SetUSBGamepadStateLocked(c->axes, c->triggers, c->hat, c->buttons);
+}
+
+static void usb_host_gamepad_state(void *opaque, const int8_t axes[4],
+                                   const uint8_t triggers[2], uint8_t hat,
+                                   uint16_t buttons)
+{
+	(void)opaque;
+	UsbHostGamepadStateCall c = {};
+	if (axes) memcpy(c.axes, axes, sizeof(c.axes));
+	if (triggers) memcpy(c.triggers, triggers, sizeof(c.triggers));
+	c.hat = hat;
+	c.buttons = buttons;
+	MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_gamepad_state_locked, &c);
+}
+
 /* PCI OHCI registers are little-endian. The device model stores natural OHCI
  * values, while MMIOBus callbacks exchange architectural values with the
  * big-endian PPC guest. The first bound-UIM run measured the unswapped failure:
@@ -7019,6 +7083,16 @@ static void ns_usb_ohci_report(void)
 		        (unsigned long long)usb_host_mouse_route.motion_events,
 		        (unsigned long long)usb_host_mouse_route.button_events,
 		        (unsigned long long)usb_host_mouse_route.lock_failures);
+	if (usb_hid_gamepad_on)
+		fprintf(stderr, "[OHCI-GAMEPAD] address=%u configured=%u protocol=%s "
+		        "reports=%llu state-updates=%llu virtual=%u port2=%08x\n",
+		        (unsigned)usb_hid_gamepad.address,
+		        (unsigned)usb_hid_gamepad.configured,
+		        usb_hid_gamepad.protocol ? "report" : "boot",
+		        (unsigned long long)usb_hid_gamepad.reports_sent,
+		        (unsigned long long)usb_hid_gamepad.state_updates,
+		        usb_hid_gamepad_virtual_on ? 1u : 0u,
+		        usb_ohci.portstatus[1]);
 	if (usb_mass_storage_on)
 		fprintf(stderr, "[USB-MSD] address=%u configured=%u phase=%u "
 		        "wrappers={cbw=%llu csw=%llu malformed=%llu failed=%llu} "
@@ -16781,6 +16855,16 @@ static void usb_frame_prepare(void *opaque)
 {
 	const uint32_t elapsed_ms = newworld_machine.usb_frame_elapsed_ms();
 	usb_hid_claim_watchdog_locked(elapsed_ms);	/* #574 one-shot notice */
+	if (usb_hid_gamepad_on) {
+		if (usb_hid_gamepad.configured && !usb_hid_gamepad_configured_logged) {
+			usb_hid_gamepad_configured_logged = true;
+			fprintf(stderr, "[OHCI-GAMEPAD] configured=1 address=%u reports=%llu\n",
+			        (unsigned)usb_hid_gamepad.address,
+			        (unsigned long long)usb_hid_gamepad.reports_sent);
+		} else if (!usb_hid_gamepad.configured) {
+			usb_hid_gamepad_configured_logged = false;
+		}
+	}
 	/* Absolute input is closed-loop. Queue at most one correction for each new
 	 * guest cursor observation, emit one authentic HID report, then retire any
 	 * clamped tail and wait for RawMouse to show what Mac OS actually did. */
@@ -21212,6 +21296,15 @@ int main(int argc, char **argv)
 		const char *usb_storage_image = getenv("NS_M18_USB_MASS_STORAGE_IMAGE");
 		usb_mass_storage_on = usb_on && MachineEnvFlag("NS_M18_USB_MASS_STORAGE") &&
 		                      usb_storage_image && *usb_storage_image;
+		const bool gamepad_opt_out =
+		    getenv("NS_M18_USB_HID_GAMEPAD") != NULL &&
+		    strcmp(getenv("NS_M18_USB_HID_GAMEPAD"), "0") == 0;
+		usb_hid_gamepad_virtual_on =
+		    usb_on && !usb_mass_storage_on &&
+		    MachineEnvFlag("NS_M18_USB_HID_GAMEPAD");
+		usb_hid_gamepad_on =
+		    usb_on && !usb_mass_storage_on && !gamepad_opt_out &&
+		    (PrefsFindBool("gamepad") || usb_hid_gamepad_virtual_on);
 		if (usb_on && usb_hid_mouse_on)
 			usb_hid_apply_diagnostic_identity();
 		{
@@ -21219,6 +21312,8 @@ int main(int argc, char **argv)
 			NewWorldUSBConfig usb = {};
 			usb.enabled = usb_on;
 			usb.hid_mouse_enabled = usb_hid_mouse_on;
+			usb.hid_gamepad_enabled = usb_hid_gamepad_on;
+			usb.hid_gamepad_virtual_attach = usb_hid_gamepad_virtual_on;
 			usb.mass_storage_enabled = usb_mass_storage_on;
 			usb.mass_storage_writable =
 				MachineEnvFlag("NS_M18_USB_MASS_STORAGE_WRITABLE");
@@ -21297,6 +21392,11 @@ int main(int argc, char **argv)
 				        usb_storage_image,
 				        MachineEnvFlag("NS_M18_USB_MASS_STORAGE_WRITABLE")
 				          ? "writable" : "read-only");
+			if (usb_hid_gamepad_on)
+				fprintf(stderr, "[OHCI-GAMEPAD] port 2 HID gamepad enabled (%s)\n",
+				        usb_hid_gamepad_virtual_on
+				          ? "virtual attach forced by NS_M18_USB_HID_GAMEPAD=1"
+				          : "awaiting physical SDL3 gamepad");
 				/* #416 Route 3 gate: does the guest's USB stack actually DRIVE this
 				 * controller? The device has counted reads/writes/resets/doorbells since
 				 * #281 and nobody ever printed them, so the question was never answered.
@@ -21814,6 +21914,8 @@ int main(int argc, char **argv)
 		if (usb_mouse_selected)
 			HostMouseBind(usb_host_mouse_motion, usb_host_mouse_button,
 			              usb_host_mouse_mode, &usb_host_mouse_route);
+		if (usb_hid_gamepad_on)
+			HostGamepadBind(usb_host_gamepad_connect, usb_host_gamepad_state, NULL);
 		fprintf(stderr, "[input] mouse transport: %s (mousebus=%s%s)\n",
 		        usb_mouse_selected ? "usb" : "adb", requested,
 		        (strcmp(requested, "auto") == 0)
