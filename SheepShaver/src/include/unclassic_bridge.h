@@ -21,7 +21,6 @@ class UnclassicBridge {
     int fd = -1;
     bool retired = false;
     // Only the documents workspace binds U instead of the legacy T socket.
-    // Once used it must seal a warm reset even between successful launches.
     bool managedTerminal = false, terminalEOF = false;
     // Sharing can outlive Terminal. Closing either must leave the other
     // service alone, and no new client may inherit an unfinished transfer.
@@ -33,11 +32,16 @@ class UnclassicBridge {
         volumeFD = -1;
     }
 
-    // One byte stream per pilot. The host provisions either Notes (N)
+    // One byte stream per channel. The host provisions either Notes (N)
     // or a disposable, unprivileged terminal (T), never both. A different
     // request prefix must not inherit the open descriptor.
     char channel = 0;
-    bool pair_sealed = false;
+
+    static const char *pairDir() {
+        const char *p = getenv("NS_UNCLASSIC_PAIR");
+        if (!p || !*p) p = getenv("NS_UNCLASSIC_DIR");
+        return (p && *p) ? p : nullptr;
+    }
 
     void retireStream() {
         if (fd >= 0) {
@@ -51,7 +55,7 @@ class UnclassicBridge {
         const char *path = getenv("NS_UNCLASSIC_SOCKET");
         sockaddr_un addr{};
         const bool paired = requested != '1';
-        if (paired) path = getenv("NS_UNCLASSIC_PAIR");
+        if (paired) path = pairDir();
         if (!path || path[0] != '/' || strlen(path) + (paired ? 2 : 0) >= sizeof addr.sun_path)
             return -1;
         addr.sun_family = AF_UNIX;
@@ -91,7 +95,7 @@ class UnclassicBridge {
     }
 
     void storeRequest(const char *msg, size_t len, uint32_t *d) {
-        if (pair_sealed || !getenv("NS_UNCLASSIC_PAIR") || getenv("NS_UNCLASSIC_SOCKET")) return;
+        if (!pairDir() || getenv("NS_UNCLASSIC_SOCKET")) return;
         // A native menu may open while the regular reply is fragmented.
         // Its one-way notifications must never replace that transaction.
         if (len == 14 && msg[12] == 'W' && (msg[13] == '<' || msg[13] == '>')) {
@@ -142,30 +146,45 @@ class UnclassicBridge {
     }
 #endif
 public:
+    void set_mem_ops(const Uc3GuestMemOps &ops) {
+        sessions.set_mem_ops(ops);
+    }
+
+    uint64_t session_traps() const { return sessions.total_traps(); }
+    uint64_t session_frames() const { return sessions.total_frames(); }
+    uint32_t active_sessions() const { return sessions.active_sessions(); }
+
     void reset() {
-        // The first reset precedes the supervisor handshake. After any
-        // successful pair connection a reset ends the whole pilot, even
-        // for an endpoint the previous Mac boot never opened.
 #ifdef __APPLE__
         closeStore();
         closeVolume();
-        if (managedTerminal || volumeUsed || storeUsed || sessions.used() || (channel != '1' && (fd >= 0 || retired))) pair_sealed = true;
-#endif
         sessions.reset();
-#ifdef __APPLE__
-        // OP_RESET also runs at cold boot, before the first connection.
         retireStream();
+        // Cold boot and Special -> Restart re-arm NS_UNCLASSIC_DIR / NS_UNCLASSIC_PAIR
+        // services cleanly. Legacy NS_UNCLASSIC_SOCKET keeps retired=true when an open
+        // stream was retired across reset().
+        if (!getenv("NS_UNCLASSIC_SOCKET")) {
+            retired = false;
+        }
+        managedTerminal = false;
+        terminalEOF = false;
+        volumeUsed = false;
+        storeUsed = false;
+        channel = 0;
+#else
+        sessions.reset();
 #endif
     }
 
     template<size_t N>
     bool dispatch(const char *msg, size_t len, uint32_t (&d)[N]) {
         static_assert(N >= 4, "legacy reply needs D0..D3");
-        if (len >= 12 && !memcmp(msg, "[UNCLASSIC2]", 12)) {
-#ifdef __APPLE__
-            if (pair_sealed) { memset(d, 0, 4 * sizeof *d); return true; }
-#endif
+        if (len >= UC3_MAGIC_LEN && !memcmp(msg, UC3_MAGIC, UC3_MAGIC_LEN)) {
             sessions.dispatch(msg, len, d);
+            return true;
+        }
+        if (len >= 12 && !memcmp(msg, "[UNCLASSIC2]", 12)) {
+            memset(d, 0, 4 * sizeof *d);
             return true;
         }
         if (len >= 12 && !memcmp(msg, "[UNCLASSICS]", 12)) {
@@ -186,8 +205,8 @@ public:
 #ifdef __APPLE__
         const char requested = notes ? 'N' : shell ? 'T' : '1';
         if (notes || shell || volume) {
-            if (pair_sealed || !getenv("NS_UNCLASSIC_PAIR") || getenv("NS_UNCLASSIC_SOCKET")) return true;
-        } else if (getenv("NS_UNCLASSIC_PAIR")) return true;
+            if (!pairDir() || getenv("NS_UNCLASSIC_SOCKET")) return true;
+        } else if (pairDir()) return true;
         if (volume) {
             if (len == n + 1 && msg[n] == 'T' && !volumeUsed) {
                 volumeFD = openStream('D');

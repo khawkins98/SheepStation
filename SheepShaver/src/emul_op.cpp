@@ -356,10 +356,49 @@ enum ExtfsIdleState {
 static int g_newworld_extfs_state = EXTFS_IDLE_DISABLED;
 static bool g_force_altivec_done = false;
 
+extern "C" uint32 ns_sheepmem_data_base __attribute__((weak));
+extern "C" uint32 ns_sheepmem_data_size __attribute__((weak));
+
+static bool uc3_is_mmio(uint32_t addr)
+{
+#if EMULATED_PPC
+	return vm_is_mmio(addr);
+#else
+	(void)addr;
+	return false;
+#endif
+}
+
+static uint32_t uc3_rom_base(void) { return ROMBase; }
+static uint32_t uc3_sheepmem_base(void) { return &ns_sheepmem_data_base ? ns_sheepmem_data_base : 0u; }
+static uint32_t uc3_sheepmem_size(void) { return &ns_sheepmem_data_size ? ns_sheepmem_data_size : 0u; }
+static uint32_t uc3_kernel_data_addr(void) { return KernelDataAddr; }
+
+static Uc3GuestMemOps uc3_make_mem_ops(void)
+{
+	Uc3GuestMemOps ops{};
+	ops.access_ex = vm_guest_buffer_host_access_ex;
+	ops.is_mmio = uc3_is_mmio;
+	ops.rom_base = uc3_rom_base;
+	ops.rom_size = ROM_AREA_SIZE;
+	ops.sheepmem_base = uc3_sheepmem_base;
+	ops.sheepmem_size = uc3_sheepmem_size;
+	ops.kernel_data_addr = uc3_kernel_data_addr;
+	ops.kernel_data_base = (uint32_t)KERNEL_DATA_BASE;
+	ops.kernel_data2_base = (uint32_t)KERNEL_DATA2_BASE;
+	ops.kernel_area_size = KERNEL_AREA_SIZE;
+	ops.access_read = VMGB_ACCESS_READ;
+	ops.access_write = VMGB_ACCESS_WRITE;
+	return ops;
+}
+
 static UnclassicBridge unclassic;
+static bool uc3_mem_ops_wired = false;
 
 extern "C" void EmulOpResetGuestServices(void)
 {
+	unclassic.set_mem_ops(uc3_make_mem_ops());
+	uc3_mem_ops_wired = true;
 	unclassic.reset();
  NsVMHybridInstallReset();
 	ns_nw_vm_range_adapter_continuation = 0;
@@ -3420,6 +3459,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			for (uint32 i = 0; i < pstr_len; ++i)
 				str[i] = (char)ReadMacInt8(pstr_addr + 1 + i);
 			str[pstr_len] = 0;
+			if (!uc3_mem_ops_wired) {
+				unclassic.set_mem_ops(uc3_make_mem_ops());
+				uc3_mem_ops_wired = true;
+			}
 			if (unclassic.dispatch(str, pstr_len, r->d))
 				break;
 			if (pstr_len >= 10 && memcmp(str, "[VM-STATE]", 10) == 0) {

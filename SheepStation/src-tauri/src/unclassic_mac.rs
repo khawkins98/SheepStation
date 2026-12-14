@@ -75,13 +75,63 @@ pub(crate) fn selected(profile: &vm::VmProfile) -> Option<&str> {
         && profile.is_native_separate_newworld()
         && profile.os_target.as_deref() == Some("macos922")
         && profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_INSTALLED)
-        && profile
-            .runtime_optical_media
-            .as_deref()
-            .is_none_or(|path| crate::is_guest_tools_disc(std::path::Path::new(path)))
-        && profile.exchange_disk.is_none()
         && crate::system_architecture::effective(profile) != crate::system_architecture::NEWCLASSIC)
         .then_some(&installation.token)
+}
+
+pub(crate) fn runtime_dir(vm_dir: &std::path::Path) -> std::path::PathBuf {
+    vm_dir.join("unclassic")
+}
+
+pub(crate) fn ensure_runtime_dir(vm_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let dir = runtime_dir(vm_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        format!(
+            "Failed to create UnClassic runtime directory '{}': {e}",
+            dir.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| {
+            format!(
+                "Failed to set permissions on UnClassic runtime directory '{}': {e}",
+                dir.display()
+            )
+        })?;
+    }
+    Ok(dir)
+}
+
+pub(crate) fn attach_managed_runtime(
+    command: &mut std::process::Command,
+    vm_dir: &std::path::Path,
+    companion: Option<&Session>,
+) -> Result<std::path::PathBuf, String> {
+    let dir = ensure_runtime_dir(vm_dir)?;
+    let dir_str = dir.to_str().ok_or_else(|| {
+        format!(
+            "UnClassic runtime directory path is not valid UTF-8: {}",
+            dir.display()
+        )
+    })?;
+    command
+        .arg("--setenv")
+        .arg(format!("NS_UNCLASSIC_DIR={dir_str}"));
+    if let Some(session) = companion {
+        session.attach(command);
+    }
+    Ok(dir)
+}
+
+pub(crate) fn attach_direct_runtime(
+    command: &mut std::process::Command,
+    vm_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let dir = ensure_runtime_dir(vm_dir)?;
+    command.env("NS_UNCLASSIC_DIR", &dir);
+    Ok(dir)
 }
 
 pub(crate) fn prepare(profile: &vm::VmProfile) -> Result<Option<Session>, String> {
@@ -250,11 +300,12 @@ mod tests {
             other.newworld_boot_role = Some(role.into());
             assert!(selected(&other).is_none());
         }
+        // Optical media and exchange disks must NOT block UnClassic selection.
         mac.runtime_optical_media = Some("/tmp/example.iso".into());
-        assert!(selected(&mac).is_none());
-        mac.runtime_optical_media = None;
+        assert_eq!(selected(&mac), Some(token.as_str()));
         mac.exchange_disk = Some("/tmp/exchange.dsk".into());
-        assert!(selected(&mac).is_none());
+        assert_eq!(selected(&mac), Some(token.as_str()));
+        mac.runtime_optical_media = None;
         mac.exchange_disk = None;
         mac.unclassic.as_mut().unwrap().enabled = false;
         assert!(selected(&mac).is_none());
@@ -270,9 +321,54 @@ mod tests {
 
     #[test]
     fn caller_environment_cannot_redirect_a_companion() {
-        for key in ["NS_UNCLASSIC_PAIR", "NS_UNCLASSIC_SOCKET"] {
+        for key in ["NS_UNCLASSIC_DIR", "NS_UNCLASSIC_PAIR", "NS_UNCLASSIC_SOCKET"] {
             let env = std::collections::HashMap::from([(key.to_owned(), "/tmp/wrong".to_owned())]);
             assert!(crate::validate_newworld_env_vars(Some(&env)).is_err());
         }
+    }
+
+    #[test]
+    fn deterministic_runtime_dir_is_attached_with_and_without_companion() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let vm_dir = std::env::temp_dir().join(format!("uc-mac-dir-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&vm_dir);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+
+        let mut cmd_no_companion = std::process::Command::new("/bin/echo");
+        let dir = attach_managed_runtime(&mut cmd_no_companion, &vm_dir, None).unwrap();
+        assert_eq!(dir, vm_dir.join("unclassic"));
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let args: Vec<String> = cmd_no_companion
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let expected_dir_arg = format!("NS_UNCLASSIC_DIR={}", dir.display());
+        assert_eq!(args, vec!["--setenv", expected_dir_arg.as_str()]);
+
+        let session = Session {
+            child: None,
+            token: "a".repeat(32),
+            directory: "/tmp/uc-apps-test123".into(),
+            gallery: "/tmp/uc-apps-test123/gallery.dsk".into(),
+        };
+        let mut cmd_with_companion = std::process::Command::new("/bin/echo");
+        attach_managed_runtime(&mut cmd_with_companion, &vm_dir, Some(&session)).unwrap();
+        let args_both: Vec<String> = cmd_with_companion
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args_both,
+            vec![
+                "--setenv",
+                expected_dir_arg.as_str(),
+                "--setenv",
+                "NS_UNCLASSIC_PAIR=/tmp/uc-apps-test123",
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&vm_dir);
     }
 }

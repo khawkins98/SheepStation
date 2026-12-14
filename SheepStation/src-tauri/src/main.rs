@@ -406,6 +406,7 @@ const STALE_DRIVER_ALLOW_ENV: &str = "NS_E2E_ALLOW_STALE_ATA_DRIVER";
 fn validate_newworld_env_vars(env_vars: Option<&HashMap<String, String>>) -> Result<(), String> {
     const LAUNCHER_OWNED: &[&str] = &[
         "HOME",
+        "NS_UNCLASSIC_DIR",
         "NS_UNCLASSIC_PAIR",
         "NS_UNCLASSIC_SOCKET",
         "NS_SLOT_BINARY",
@@ -6147,7 +6148,9 @@ fn spawn_vm_with_companion(
         scrub_console_transport_env(&mut cmd);
     }
     // Slot options must precede the final -- that starts emulator arguments.
-    if let Some(session) = &companion {
+    if managed_by_sheep {
+        unclassic_mac::attach_managed_runtime(&mut cmd, &vm_dir, companion.as_ref())?;
+    } else if let Some(session) = &companion {
         session.attach(&mut cmd);
     }
     if let Some(native) = &native_nvram {
@@ -6179,7 +6182,12 @@ fn spawn_vm_with_companion(
         cmd.env("NS_CONSOLE_OWNER_PID", std::process::id().to_string());
     }
 
-    cmd.env_remove("NS_UNCLASSIC_PAIR").env_remove("NS_UNCLASSIC_SOCKET");
+    cmd.env_remove("NS_UNCLASSIC_DIR")
+        .env_remove("NS_UNCLASSIC_PAIR")
+        .env_remove("NS_UNCLASSIC_SOCKET");
+    if !managed_by_sheep {
+        unclassic_mac::attach_direct_runtime(&mut cmd, &vm_dir)?;
+    }
 
     // All fallible validation precedes spawn. After success this function must
     // return a supervised RunningVm; any future post-spawn error path must first
