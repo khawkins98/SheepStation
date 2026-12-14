@@ -53,6 +53,41 @@ class StageTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage.commands(False, trial="gnome-2048 --help")
 
+    def test_wayvnc_profile_and_versions(self):
+        resolve, install, verify = stage.commands(False, wayvnc=True)
+        self.assertEqual(resolve.replace(" --simulate", ""), install)
+        for pkg in ("sway", "wayvnc", "neatvnc", "aml", "firefox", "geany", "dbus"):
+            self.assertIn(pkg, install)
+        self.assertIn("apk verify", verify)
+        self.assertIn("wayvnc --version", verify)
+        with self.assertRaises(ValueError):
+            stage.commands(True, wayvnc=True)
+
+        path = self.root / stage.INDEXES[1]
+        for wayvnc_ver, neatvnc_ver, ok in (
+            (b"0.10.2-r0", b"1.0.4-r0", True),
+            (b"0.9.0-r0", b"0.9.1-r0", True),
+            (b"0.8.0-r0", b"1.0.4-r0", False),
+            (b"0.10.2-r0", b"0.8.0-r0", False),
+        ):
+            data = (
+                f"\nP:wayvnc\nV:{wayvnc_ver.decode()}\nA:aarch64\nS:100\n"
+                f"\nP:neatvnc\nV:{neatvnc_ver.decode()}\nA:aarch64\nS:100\n"
+                f"\nP:aml\nV:1.0.0-r0\nA:aarch64\nS:100\n"
+            ).encode()
+            path.write_bytes(gzip.compress(data))
+            reply = (
+                b"(1/3) Installing wayvnc (" + wayvnc_ver + b")\n"
+                b"(2/3) Installing neatvnc (" + neatvnc_ver + b")\n"
+                b"(3/3) Installing aml (1.0.0-r0)\n"
+            )
+            if ok:
+                plan = stage.select_packages(self.root, reply, wayvnc=True)
+                self.assertEqual(len(plan), 3)
+            else:
+                with self.assertRaises(ValueError):
+                    stage.select_packages(self.root, reply, wayvnc=True)
+
     def test_writer_limit_is_separate(self):
         path = self.root / stage.INDEXES[0]
         path.write_bytes(gzip.compress(

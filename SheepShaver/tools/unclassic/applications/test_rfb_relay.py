@@ -1,0 +1,352 @@
+"""Unit and integration tests for rfb_relay.py (RFB 003.008 terminator + uc3/uc.mux)."""
+
+import socket
+import struct
+import threading
+import unittest
+
+import numpy as np
+
+import rfb_relay as rr
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("unexpected EOF")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _recv_host_msg(sock: socket.socket) -> tuple[int, int, bytes]:
+    hdr = _recv_exact(sock, rr.UC3_HOST_HDR_LEN)
+    msg_type, flags, length = struct.unpack(">HHI", hdr)
+    payload = _recv_exact(sock, length) if length else b""
+    return msg_type, flags, payload
+
+
+def _recv_mux_frame(sock: socket.socket) -> tuple[int, int, int, bytes]:
+    hdr = _recv_exact(sock, rr.UC3_MUX_HDR_LEN)
+    ch, epoch, flags, length = struct.unpack(">HIHI", hdr)
+    payload = _recv_exact(sock, length) if length else b""
+    return ch, epoch, flags, payload
+
+
+def _make_server_init(w: int, h: int, name: bytes = b"WayVNC") -> bytes:
+    pf = struct.pack(">BBBBHHHBBBBBB", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0, 0, 0, 0)
+    return struct.pack(">HH", w, h) + pf + struct.pack(">I", len(name)) + name
+
+
+def _parse_rfb_client_msgs(data: bytes) -> list[tuple]:
+    out = []
+    pos = 0
+    while pos < len(data):
+        t = data[pos]
+        if t == rr.RFB_C2S_SET_PIXEL_FORMAT:
+            out.append(("SetPixelFormat", data[pos : pos + 20]))
+            pos += 20
+        elif t == rr.RFB_C2S_SET_ENCODINGS:
+            count = struct.unpack_from(">H", data, pos + 2)[0]
+            encs = struct.unpack_from(f">{count}i", data, pos + 4)
+            out.append(("SetEncodings", encs))
+            pos += 4 + 4 * count
+        elif t == rr.RFB_C2S_FB_UPDATE_REQ:
+            inc, x, y, w, h = struct.unpack_from(">BHHHH", data, pos + 1)
+            out.append(("FramebufferUpdateRequest", inc, x, y, w, h))
+            pos += 10
+        elif t == rr.RFB_C2S_KEY_EVENT:
+            down, ks = struct.unpack_from(">BxxI", data, pos + 1)
+            out.append(("KeyEvent", bool(down), ks))
+            pos += 8
+        elif t == rr.RFB_C2S_POINTER_EVENT:
+            btns, x, y = struct.unpack_from(">BHH", data, pos + 1)
+            out.append(("PointerEvent", btns, x, y))
+            pos += 6
+        elif t == rr.RFB_C2S_CLIENT_CUT_TEXT:
+            length = struct.unpack_from(">I", data, pos + 4)[0]
+            out.append(("ClientCutText", data[pos + 8 : pos + 8 + length]))
+            pos += 8 + length
+        elif t == rr.RFB_C2S_SET_DESKTOP_SIZE:
+            w, h, n = struct.unpack_from(">HHBx", data, pos + 2)
+            screens = []
+            off = pos + 8
+            for _ in range(n):
+                screens.append(struct.unpack_from(">IHHHHI", data, off))
+                off += 16
+            out.append(("SetDesktopSize", w, h, screens))
+            pos = off
+        else:
+            raise AssertionError(f"unknown C2S RFB msg {t} at {pos}")
+    return out
+
+
+class RfbSessionUnitTests(unittest.TestCase):
+    def _setup_session(self, w=64, h=64, depth=32):
+        mux_out = bytearray()
+        uc3_out = []
+        closed = []
+
+        def send_mux(ch, epoch, flags, payload=b""):
+            if flags & rr.UC3_MUX_DATA:
+                mux_out.extend(payload)
+
+        def send_uc3(pkt):
+            msg_type, flags, length = struct.unpack_from(">HHI", pkt, 0)
+            uc3_out.append((msg_type, flags, pkt[8 : 8 + length]))
+
+        sess = rr.RfbSession(
+            channel_id=1,
+            epoch=1,
+            session_id=1,
+            generation=1,
+            app_id="geany",
+            width=w,
+            height=h,
+            pixel_depth=depth,
+            send_mux=send_mux,
+            send_uc3=send_uc3,
+            close_uc3=lambda: closed.append(True),
+        )
+        # Complete RFB 3.8 handshake
+        sess.on_mux_data(b"RFB 003.008\n")
+        self.assertEqual(bytes(mux_out), b"RFB 003.008\n")
+        mux_out.clear()
+
+        sess.on_mux_data(b"\x01\x01")  # 1 security type: None (1)
+        self.assertEqual(bytes(mux_out), b"\x01")
+        mux_out.clear()
+
+        sess.on_mux_data(b"\x00\x00\x00\x00")  # SecurityResult OK
+        self.assertEqual(bytes(mux_out), b"\x01")  # ClientInit shared=1
+        mux_out.clear()
+
+        sess.on_mux_data(_make_server_init(w, h))
+        msgs = _parse_rfb_client_msgs(bytes(mux_out))
+        mux_out.clear()
+        self.assertEqual(msgs[0][0], "SetPixelFormat")
+        self.assertEqual(msgs[1][0], "SetEncodings")
+        self.assertIn(rr.RFB_ENC_EXTENDED_DESKTOP_SIZE, msgs[1][1])
+        self.assertEqual(msgs[2], ("FramebufferUpdateRequest", 0, 0, 0, w, h))
+        return sess, mux_out, uc3_out
+
+    def test_pixel_normalization_32bpp_and_16bpp(self):
+        # XRGB8888 LE bytes: B=0x11, G=0x22, R=0x33, X=0x00
+        patch = np.array([[[0x11, 0x22, 0x33, 0x00]]], dtype=np.uint8)
+        self.assertEqual(rr.normalize_pixels(patch, 32), b"\xFF\x33\x22\x11")
+        # RGB555 BE: R5=(0x33>>3)=6, G5=(0x22>>3)=4, B5=(0x11>>3)=2 -> (6<<10)|(4<<5)|2 = 0x1882
+        self.assertEqual(rr.normalize_pixels(patch, 16), struct.pack(">H", (6 << 10) | (4 << 5) | 2))
+
+    def test_dirty_rect_coalescing_credit_and_pause(self):
+        sess, mux_out, uc3_out = self._setup_session(64, 64, 32)
+        # First full Raw update
+        raw_full = bytes([0x10, 0x20, 0x30, 0x00]) * (64 * 64)
+        update1 = (
+            struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1)
+            + struct.pack(">HHHHi", 0, 0, 64, 64, rr.RFB_ENC_RAW)
+            + raw_full
+        )
+        # Split across two chunks to test partial buffering
+        sess.on_mux_data(update1[:50])
+        self.assertEqual(len(uc3_out), 0)
+        sess.on_mux_data(update1[50:])
+        self.assertEqual(len(uc3_out), 1)
+        msg_type, _, payload = uc3_out.pop(0)
+        self.assertEqual(msg_type, rr.UC3H_FRAME)
+        rev, fbw, fbh, fflags, rcount = struct.unpack_from(">IHHHH", payload, 0)
+        self.assertEqual((rev, fbw, fbh, fflags, rcount), (1, 64, 64, rr.UC3H_FRAME_FULL, 1))
+
+        # Now credit is held (rev 1 not yet presented). Send two updates:
+        # they must coalesce and NOT emit UC3H_FRAME until UC3H_PRESENT(1).
+        rect_a = bytes([0x01, 0x02, 0x03, 0x00]) * (4 * 4)
+        rect_b = bytes([0x04, 0x05, 0x06, 0x00]) * (4 * 4)
+        upd_a = (
+            struct.pack(">BBH", 0, 0, 1)
+            + struct.pack(">HHHHi", 2, 2, 4, 4, rr.RFB_ENC_RAW)
+            + rect_a
+        )
+        upd_b = (
+            struct.pack(">BBH", 0, 0, 1)
+            + struct.pack(">HHHHi", 10, 10, 4, 4, rr.RFB_ENC_RAW)
+            + rect_b
+        )
+        sess.on_mux_data(upd_a)
+        self.assertEqual(len(uc3_out), 0)
+        # Pause BEFORE upd_b arrives -> upd_b answers the in-flight request while paused,
+        # coalesces with upd_a, emits ZERO UC3H_FRAMEs, and sends ZERO new FramebufferUpdateRequests!
+        sess.on_uc3_message(rr.UC3H_PAUSE, 0, b"\x01")
+        mux_out.clear()
+        sess.on_mux_data(upd_b)
+        self.assertEqual(len(uc3_out), 0)
+        self.assertEqual(len(mux_out), 0)
+
+        # Present(1) while still paused -> still holds frame and sends no RFB request
+        sess.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", 1))
+        self.assertEqual(len(uc3_out), 0)
+        self.assertEqual(len(mux_out), 0)
+
+        # Unpause -> emits coalesced frame rev 2 with 2 dirty rects + sends FramebufferUpdateRequest
+        sess.on_uc3_message(rr.UC3H_PAUSE, 0, b"\x00")
+        self.assertEqual(len(uc3_out), 1)
+        msg_type, _, payload = uc3_out.pop(0)
+        self.assertEqual(msg_type, rr.UC3H_FRAME)
+        rev, _, _, fflags, rcount = struct.unpack_from(">IHHHH", payload, 0)
+        self.assertEqual((rev, fflags, rcount), (2, 0, 2))
+        msgs = _parse_rfb_client_msgs(bytes(mux_out))
+        self.assertEqual(msgs[-1][0], "FramebufferUpdateRequest")
+
+    def test_extended_desktop_size_and_resize(self):
+        sess, mux_out, uc3_out = self._setup_session(64, 64, 32)
+        ext_payload = struct.pack(">Bxxx", 1) + struct.pack(">IHHHHI", 0xCAFEBABE, 0, 0, 80, 72, 0x00000007)
+        upd = (
+            struct.pack(">BBH", 0, 0, 1)
+            + struct.pack(">HHHHi", 0, 0, 80, 72, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+            + ext_payload
+        )
+        sess.on_mux_data(upd)
+        self.assertTrue(any(m[0] == rr.UC3H_RESIZED for m in uc3_out))
+        mux_out.clear()
+        sess.on_uc3_message(rr.UC3H_RESIZE, 0, struct.pack(">HHBB", 120, 96, 16, 0))
+        msgs = _parse_rfb_client_msgs(bytes(mux_out))
+        self.assertEqual(
+            msgs[-1],
+            ("SetDesktopSize", 120, 96, [(0xCAFEBABE, 0, 0, 120, 96, 0x00000007)]),
+        )
+
+    def test_clipboard_quarantine(self):
+        sess, mux_out, uc3_out = self._setup_session(64, 64, 32)
+        # Unsolicited ServerCutText must be dropped
+        cut = struct.pack(">BxxxI", rr.RFB_S2C_SERVER_CUT_TEXT, 6) + b"secret"
+        sess.on_mux_data(cut)
+        self.assertEqual(len(uc3_out), 0)
+        self.assertEqual(sess.dropped_server_cut_count, 1)
+
+        # Arm Copy -> ServerCutText emitted once, second one dropped
+        sess.on_uc3_message(rr.UC3H_CLIP_ARM_COPY, 0, b"")
+        sess.on_mux_data(cut)
+        self.assertEqual(len(uc3_out), 1)
+        self.assertEqual(uc3_out[0][0], rr.UC3H_CLIP_DATA)
+        self.assertEqual(uc3_out[0][2], b"secret")
+        uc3_out.clear()
+        sess.on_mux_data(cut)
+        self.assertEqual(len(uc3_out), 0)
+
+        # Explicit Paste -> ClientCutText
+        mux_out.clear()
+        sess.on_uc3_message(rr.UC3H_CLIP_PUT, 0, b"hello")
+        self.assertEqual(_parse_rfb_client_msgs(bytes(mux_out)), [("ClientCutText", b"hello")])
+
+    def test_adb_keysym_and_release_all(self):
+        sess, mux_out, _ = self._setup_session(64, 64, 32)
+        # Option + 'a' with MacRoman Option-mutated char 0x8C -> Alt_L down + 'a' (0x61), NOT 0x8C!
+        pkt = struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0x00, 0, rr.UC3_MOD_OPTION, 0x8C, 0)
+        sess.on_uc3_message(rr.UC3H_INPUT, 0, pkt)
+        msgs = _parse_rfb_client_msgs(bytes(mux_out))
+        self.assertEqual(msgs, [("KeyEvent", True, rr.XK_ALT_L), ("KeyEvent", True, ord("a"))])
+        mux_out.clear()
+
+        # Cmd + Shift + '1' -> Control_L + Shift_L + '!'
+        pkt2 = struct.pack(
+            ">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0x12, 0, rr.UC3_MOD_CMD | rr.UC3_MOD_SHIFT, ord("!"), 0
+        )
+        sess.on_uc3_message(rr.UC3H_INPUT, 0, pkt2)
+        msgs2 = _parse_rfb_client_msgs(bytes(mux_out))
+        self.assertIn(("KeyEvent", True, rr.XK_CONTROL_L), msgs2)
+        self.assertIn(("KeyEvent", True, rr.XK_SHIFT_L), msgs2)
+        self.assertIn(("KeyEvent", False, rr.XK_ALT_L), msgs2)
+        self.assertIn(("KeyEvent", True, ord("!")), msgs2)
+        mux_out.clear()
+
+        # Right mouse button press -> RFB bit 2 (4)
+        ptr = struct.pack(">BBHHBB", rr.UC3_INPUT_POINTER_BUTTON, 0, 10, 20, rr.UC3_BTN_RIGHT, 0)
+        sess.on_uc3_message(rr.UC3H_INPUT, 0, ptr)
+        self.assertEqual(_parse_rfb_client_msgs(bytes(mux_out)), [("PointerEvent", 4, 10, 20)])
+        mux_out.clear()
+
+        # UC3H_FOCUS(0) releases held keys, modifiers, and pointer buttons
+        sess.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x00")
+        msgs3 = _parse_rfb_client_msgs(bytes(mux_out))
+        self.assertIn(("KeyEvent", False, ord("a")), msgs3)
+        self.assertIn(("KeyEvent", False, ord("!")), msgs3)
+        self.assertIn(("KeyEvent", False, rr.XK_CONTROL_L), msgs3)
+        self.assertIn(("KeyEvent", False, rr.XK_SHIFT_L), msgs3)
+        self.assertIn(("PointerEvent", 0, 10, 20), msgs3)
+
+
+class MuxRelayIntegrationTests(unittest.TestCase):
+    def test_concurrent_apps_crash_isolation_and_unapproved_rejection(self):
+        host_mux, linux_mux = socket.socketpair()
+        ln = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock_path = f"/tmp/uc3-test-{id(self)}.sock"
+        self.addCleanup(lambda: ln.close())
+        self.addCleanup(host_mux.close)
+        self.addCleanup(linux_mux.close)
+        import os
+
+        if os.path.exists(sock_path):
+            os.unlink(sock_path)
+        ln.bind(sock_path)
+        ln.listen(8)
+        self.addCleanup(lambda: os.path.exists(sock_path) and os.unlink(sock_path))
+
+        relay = rr.MuxRelay(host_mux, [ln])
+        linux_mux.sendall(
+            rr.pack_mux_frame(0, 0, rr.UC3_MUX_HELLO, b"0 123 11111111-2222-3333-4444-555555555555")
+        )
+        info = relay.wait_hello(timeout=2)
+        self.assertEqual(info[1], 123)
+
+        stop = threading.Event()
+        t = threading.Thread(target=relay.serve, args=(stop,))
+        t.start()
+        self.addCleanup(lambda: (stop.set(), t.join(timeout=2)))
+
+        # Unapproved app_id must fail closed and never emit UC3_MUX_OPEN
+        bad = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(bad.close)
+        bad.connect(sock_path)
+        bad_open = struct.pack(">IIHHBB", 1, 1, 512, 384, 32, 4) + b"bash"
+        bad.sendall(rr.pack_host_msg(rr.UC3H_OPEN, bad_open))
+        mtype, _, _ = _recv_host_msg(bad)
+        self.assertEqual(mtype, rr.UC3H_CLOSED)
+
+        # Open Firefox and Geany concurrently
+        c1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        c2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(c1.close)
+        self.addCleanup(c2.close)
+        c1.connect(sock_path)
+        c2.connect(sock_path)
+        c1.sendall(rr.pack_host_msg(rr.UC3H_OPEN, struct.pack(">IIHHBB", 1, 1, 64, 64, 32, 7) + b"firefox"))
+        ch1, ep1, fl1, p1 = _recv_mux_frame(linux_mux)
+        self.assertEqual((ch1, ep1, fl1, p1), (1, 1, rr.UC3_MUX_OPEN, b"firefox\x0064x64"))
+
+        c2.sendall(rr.pack_host_msg(rr.UC3H_OPEN, struct.pack(">IIHHBB", 2, 1, 64, 64, 32, 5) + b"geany"))
+        ch2, ep2, fl2, p2 = _recv_mux_frame(linux_mux)
+        self.assertEqual((ch2, ep2, fl2, p2), (2, 2, rr.UC3_MUX_OPEN, b"geany\x0064x64"))
+
+        # Crash ch1 mid-stream + inject stale pre-epoch bytes after RESET_ACK
+        linux_mux.sendall(rr.pack_mux_frame(ch1, ep1, rr.UC3_MUX_READY, b"999"))
+        linux_mux.sendall(rr.pack_mux_frame(ch1, ep1, rr.UC3_MUX_CLOSE))
+        linux_mux.sendall(rr.pack_mux_frame(ch1, ep1, rr.UC3_MUX_RESET_ACK))
+        linux_mux.sendall(rr.pack_mux_frame(ch1, ep1, rr.UC3_MUX_DATA, b"GARBAGE"))
+        self.assertEqual(_recv_host_msg(c1)[0], rr.UC3H_CLOSED)
+
+        # Re-open ch1 with epoch=3 while ch2 stays alive
+        c1b = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(c1b.close)
+        c1b.connect(sock_path)
+        c1b.sendall(rr.pack_host_msg(rr.UC3H_OPEN, struct.pack(">IIHHBB", 3, 1, 64, 64, 32, 7) + b"firefox"))
+        ch1b, ep1b, fl1b, _ = _recv_mux_frame(linux_mux)
+        self.assertEqual((ch1b, ep1b, fl1b), (1, 3, rr.UC3_MUX_OPEN))
+
+        # Verify ch2 still works cleanly
+        linux_mux.sendall(rr.pack_mux_frame(ch2, ep2, rr.UC3_MUX_READY, b"1000"))
+        linux_mux.sendall(rr.pack_mux_frame(ch2, ep2, rr.UC3_MUX_DATA, b"RFB 003.008\n"))
+        r_ch, r_ep, r_fl, r_pay = _recv_mux_frame(linux_mux)
+        self.assertEqual((r_ch, r_ep, r_fl, r_pay), (2, 2, rr.UC3_MUX_DATA, b"RFB 003.008\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

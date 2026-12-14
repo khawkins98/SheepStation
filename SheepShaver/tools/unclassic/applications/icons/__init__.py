@@ -112,7 +112,36 @@ PROFILES = {
 }
 
 
-def macbinary(data, name, pngs, *, slot=None, extra=None):
+def encode_uprf_v2(app_id, title, caps=0):
+    """Encode an 'UPrf' v2 resource record for generic UnclassicApp.bin.
+
+    Byte 0: b'2' (0x32)
+    Byte 1: caps bitmask (bit0=1 browser, bit1=2 document app, bit2=4 volume sharing)
+    Byte 2: app_id_len (1..64)
+    Bytes 3..3+app_id_len-1: ASCII app_id
+    Byte 3+app_id_len: title_len (1..31)
+    Next title_len bytes: ASCII title
+    """
+    app_bytes = app_id.encode("ascii")
+    title_bytes = title.encode("ascii")
+    if not 1 <= len(app_bytes) <= 64 or not re.fullmatch(
+        rb"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", app_bytes
+    ):
+        raise ValueError("invalid app_id for UPrf v2")
+    if not 1 <= len(title_bytes) <= 31:
+        raise ValueError("invalid title for UPrf v2")
+    if not isinstance(caps, int) or isinstance(caps, bool) or not 0 <= caps <= 0x07:
+        raise ValueError("invalid caps for UPrf v2")
+    return (
+        b"2"
+        + bytes([caps, len(app_bytes)])
+        + app_bytes
+        + bytes([len(title_bytes)])
+        + title_bytes
+    )
+
+
+def macbinary(data, name, pngs, *, slot=None, extra=None, uprf=None, creator=None):
     header = bytearray(data[:128])
     if (
         len(header) != 128
@@ -127,15 +156,26 @@ def macbinary(data, name, pngs, *, slot=None, extra=None):
     start = 128 + padded(size)
     if size == 0 or len(data) != start + padded(length):
         raise ValueError("unexpected MacBinary fork lengths")
+    if slot is not None and uprf is not None:
+        raise ValueError("cannot combine slot UPrf v1 with UPrf v2")
     if slot is not None:
-        if header[69:73] != b"UcAp" or slot not in PROFILES:
+        if header[69:73] != b"UcAp" or slot not in PROFILES or creator is not None:
             raise ValueError("unexpected managed template or slot")
         header[69:73] = PROFILES[slot]
+    elif uprf is not None:
+        if header[69:73] != b"UcAp" or not uprf.startswith(b"2"):
+            raise ValueError("UPrf v2 requires UnclassicApp template")
+        if creator is not None:
+            if not isinstance(creator, (bytes, bytearray)) or len(creator) != 4:
+                raise ValueError("unexpected creator code")
+            header[69:73] = creator
     additions = bundle(bytes(header[69:73]), name, pngs)
     if slot is not None:
         additions[b"UPrf"] = [(128, b"1" + slot.encode("ascii") + PROFILES[slot])]
+    elif uprf is not None:
+        additions[b"UPrf"] = [(128, bytes(uprf))]
     if extra:
-        if header[69:73] != b"UcSc" or slot is not None:
+        if header[69:73] != b"UcSc" or slot is not None or uprf is not None:
             raise ValueError("unexpected catalogue resources")
         for kind, entries in extra.items():
             additions.setdefault(kind, []).extend(entries)
@@ -147,6 +187,38 @@ def macbinary(data, name, pngs, *, slot=None, extra=None):
     struct.pack_into(">I", header, 87, len(fork))
     struct.pack_into(">H", header, 124, binascii.crc_hqx(header[:124], 0))
     return bytes(header) + data[128:start] + fork.ljust(padded(len(fork)), b"\0")
+
+
+def decorate_v2(
+    work,
+    app,
+    repo,
+    digest,
+    *,
+    app_id,
+    title,
+    package,
+    icon_paths,
+    caps=0,
+    creator=None,
+    app_digest=None,
+    pngs=None,
+):
+    """Build a MacBinary shortcut with 'UPrf' v2 from UnclassicApp.bin."""
+    with Path(app).open("rb") as src:
+        data = src.read(4 * MIB + 1)
+    if len(data) > 4 * MIB or data[69:73] != b"UcAp":
+        raise ValueError("expected UnclassicApp template")
+    if app_digest is not None and hashlib.sha256(data).hexdigest() != app_digest:
+        raise ValueError("unexpected UnclassicApp template digest")
+    uprf = encode_uprf_v2(app_id, title, caps)
+    if pngs is None:
+        pngs = package_pngs(repo, digest, package, icon_paths)
+    result = macbinary(data, title, pngs, uprf=uprf, creator=creator)
+    target = Path(work) / (title + ".bin")
+    with target.open("xb") as out:
+        out.write(result)
+    return target
 
 
 def decorate(work, app, repo, digest, *, creator=None, app_digest=None, slot=None):

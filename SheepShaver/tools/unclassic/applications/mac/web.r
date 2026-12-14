@@ -43,6 +43,6 @@ resource 'SIZE' (-1) {
     ignoreChildDiedEvents, is32BitCompatible, isHighLevelEventAware,
     onlyLocalHLEvents, notStationeryAware, dontUseTextEditServices,
     reserved, reserved, reserved,
-    6144 * 1024,
-    6144 * 1024
+    20480 * 1024,
+    20480 * 1024
 };

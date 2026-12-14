@@ -40,11 +40,26 @@ TRIALS = {
 }
 
 
-def commands(browser, *, applications=False, mousepad=False, trial=None):
+def commands(browser, *, applications=False, mousepad=False, trial=None, wayvnc=False):
     # These are complete host-selected profiles. Do not interpolate a
     # package name or a desktop entry into the root shell.
-    if sum(map(bool, (browser, applications, mousepad, trial is not None))) > 1:
+    if sum(map(bool, (browser, applications, mousepad, trial is not None, wayvnc))) > 1:
         raise ValueError("conflicting package profiles")
+    if wayvnc:
+        packages = (
+            "sway wayvnc neatvnc aml firefox geany dbus "
+            "font-dejavu xkeyboard-config"
+        )
+        resolve = f"{UNPACK} && {APK} add --simulate {packages}"
+        install = f"{UNPACK} && {APK} add {packages}"
+        verify = (
+            f"{install} && apk verify /repo/*/aarch64/*.apk && "
+            f"which sway wayvnc dbus-run-session && "
+            f"test -x /usr/lib/firefox/firefox && test -x /usr/bin/geany && "
+            f"apk info -e wayvnc neatvnc aml sway firefox geany && "
+            f"wayvnc --version"
+        )
+        return resolve, install, verify
     if trial is not None:
         if trial not in TRIALS:
             raise ValueError("unknown standalone trial")
@@ -82,10 +97,28 @@ def fetch(root, name, limit):
             MIRROR + name], check=True)
 
 
-def select_packages(root, resolution, *, writer=False):
+def _version_at_least(version_bytes, minimum):
+    text = version_bytes.decode("ascii", "strict").split("-", 1)[0]
+    parts = []
+    for piece in text.split("."):
+        if not piece.isdigit():
+            return False
+        parts.append(int(piece))
+    while len(parts) < len(minimum):
+        parts.append(0)
+    return tuple(parts[: len(minimum)]) >= minimum
+
+
+def select_packages(root, resolution, *, writer=False, wayvnc=False):
     # The Writer + GTK closure on Alpine 3.25 needs 309 packages and
-    # 383 MiB. Keep the existing catalogue and all other profiles capped.
-    max_count, max_mib = (384, 448) if writer else (256, 256)
+    # 383 MiB. The wayvnc + Firefox + Geany closure needs slightly more than
+    # 256 MiB/packages because of neatvnc/ffmpeg. Keep normal profiles capped.
+    if writer:
+        max_count, max_mib = 384, 448
+    elif wayvnc:
+        max_count, max_mib = 320, 384
+    else:
+        max_count, max_mib = 256, 256
     # The guest can only select name/version pairs in the indexes it just
     # authenticated. Neither file names nor URLs come from serial output.
     catalog = {}
@@ -109,6 +142,13 @@ def select_packages(root, resolution, *, writer=False):
         raise ValueError("Unexpected apk transaction")
     if not pairs <= catalog.keys():
         raise ValueError("Package missing from authenticated indexes")
+    if wayvnc:
+        versions = {pkg: ver for pkg, ver in pairs}
+        for required in (b"wayvnc", b"neatvnc"):
+            if required not in versions or not _version_at_least(versions[required], (0, 9)):
+                raise ValueError(f"Expected {required.decode()} >= 0.9")
+        if b"aml" not in versions:
+            raise ValueError("Missing required aml package")
     plan = dict(catalog[pair] for pair in pairs)
     if len(plan) != count or sum(plan.values()) > max_mib * MIB:
         raise ValueError("Unexpected package set")
@@ -133,7 +173,14 @@ def session(args, disk, command, cancel):
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-apk-") as tmp:
         folder = Path(tmp)
         cmd = run.linux_args(args.boot, folder, True, args.live)
-        cmd[cmd.index("-m") + 1] = "4096M" if args.browser or args.applications or getattr(args, "trial", None) else "2048M"
+        cmd[cmd.index("-m") + 1] = (
+            "4096M"
+            if args.browser
+            or args.applications
+            or getattr(args, "trial", None)
+            or getattr(args, "wayvnc", False)
+            else "2048M"
+        )
         link = folder / "repo.tar"
         link.symlink_to(disk.resolve(strict=True))
         cmd += ["-drive", f"file={link},format=raw,if=none,id=repo,readonly=on",
@@ -176,12 +223,13 @@ def stage(args, root, cancel, *, desktop_receipt=False):
     indexes = root / "index.tar"
     archive(root, INDEXES, indexes)
     trial = getattr(args, "trial", None)
-    if desktop_receipt and trial is not None:
+    wayvnc = getattr(args, "wayvnc", False)
+    if desktop_receipt and (trial is not None or wayvnc):
         raise ValueError("standalone profile cannot populate a catalogue")
     resolve, install, verify = commands(args.browser, applications=args.applications,
-                                        mousepad=args.mousepad, trial=trial)
+                                        mousepad=args.mousepad, trial=trial, wayvnc=wayvnc)
     plan = select_packages(root, session(args, indexes, resolve, cancel),
-                           writer=trial == "libreoffice-writer")
+                           writer=trial == "libreoffice-writer", wayvnc=wayvnc)
     print(f"Fetching {len(plan)} signed Alpine packages", flush=True)
 
     def download(name):
@@ -230,6 +278,7 @@ def main():
     profiles.add_argument("--applications", action="store_true", help="Stage Firefox and Galculator together")
     profiles.add_argument("--mousepad", action="store_true", help="Stage Mousepad only")
     profiles.add_argument("--trial", choices=TRIALS, help="Standalone application trial only")
+    profiles.add_argument("--wayvnc", action="store_true", help="Stage Sway + wayvnc (>=0.9) + Firefox + Geany")
     profiles.add_argument("--browser", action="store_true", help="Stage Firefox instead of Galculator")
     args = parser.parse_args()
     if args.out.exists() or args.out.is_symlink():
