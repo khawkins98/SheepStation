@@ -5020,6 +5020,23 @@ static int modify_opt_cmd(int code) {
 
 static int event2keycode(SDL_KeyboardEvent const &key, bool key_down)
 {
+	// Physical JIS and ISO keys: match USB HID scancodes before SDLK_* keysyms
+	// so host layouts (and SDL3 Cocoa/IME reporting SDLK_UNKNOWN or colliding
+	// keysyms such as SDLK_GRAVE / SDLK_BACKSLASH / SDLK_LESS / SDLK_UNDERSCORE /
+	// SDLK_COMMA) land on the exact Apple Extended Keyboard II / JIS / ISO raw
+	// ADB keycodes instead of returning CODE_INVALID or colliding with ANSI keys.
+	// Original fix verified against SDL3 SDL_scancode.h / SDL_keycode.h and
+	// kanjitalk755/macemu 78c5a920df (absent upstream too).
+	switch (key.scancode) {
+	case SDL_SCANCODE_NONUSBACKSLASH: return 0x0a; // ISO section/tilde/backslash key between Left Shift and Z
+	case SDL_SCANCODE_KP_COMMA:       return 0x5f; // JIS keypad comma
+	case SDL_SCANCODE_INTERNATIONAL1: return 0x5e; // JIS underscore / ro
+	case SDL_SCANCODE_INTERNATIONAL3: return 0x5d; // JIS yen / pipe
+	case SDL_SCANCODE_LANG1:          return 0x68; // JIS kana
+	case SDL_SCANCODE_LANG2:          return 0x66; // JIS eisu
+	default: break;
+	}
+
 	switch (key.key) {
 	case SDLK_A: return 0x00;
 	case SDLK_B: return 0x0b;

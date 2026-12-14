@@ -1116,13 +1116,13 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">The modifier key(s) used with F5 (release mouse), Return (fullscreen), and Esc (force quit). Opt+Cmd is a good Mac-native choice.</p>
       </div>
-      <div class="form-group">
-        <label for="setting-keycodes">Use Raw Keycodes</label>
-        <select class="input" id="setting-keycodes">
-          <option value="false" ${getPref("keycodes") !== "true" ? "selected" : ""}>No (use keysyms)</option>
-          <option value="true" ${getPref("keycodes") === "true" ? "selected" : ""}>Yes (use keycodes)</option>
-        </select>
-      </div>
+      ${/* "Use Raw Keycodes" (setting-keycodes) is intentionally hidden on SDL3 macOS:
+           SDL3 reports USB HID scancodes while shared/SDL/keycodes holds legacy
+           X11/Quartz/SDL2 Cocoa codes and is unbundled, so enabling it triggers a
+           missing-file warning or scrambles keys. Backend prefs ("keycodes" /
+           "keycodefile") remain preserved for existing config compatibility.
+           Original fix verified against SDL3 SDL_scancode.h / SDL_keycode.h and
+           kanjitalk755/macemu 78c5a920df (absent upstream too). */""}
       </fieldset>
     `,
     sound: `
