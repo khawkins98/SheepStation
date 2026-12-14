@@ -1,6 +1,7 @@
 #ifndef UC_SHORTCUT_H
 #define UC_SHORTCUT_H
-#include "bridge.h"
+#include "../../../guest-tools-launcher/guest_tools_common.h"
+#include <string.h>
 
 // Reuse a running application so its session and any volume grant stay
 // intact. Otherwise look beside this application, never by global name.

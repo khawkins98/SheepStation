@@ -1,5 +1,5 @@
-#ifndef UNCLASSIC_BRIDGE_H
-#define UNCLASSIC_BRIDGE_H
+#ifndef UNCLASSIC_APPLICATIONS_BRIDGE_H
+#define UNCLASSIC_APPLICATIONS_BRIDGE_H
 #include "../../../guest-tools-launcher/guest_tools_common.h"
 
 /* Guest Tools Settings ABI. The stub saves D2/D3, pushes the Pascal
