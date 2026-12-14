@@ -361,6 +361,7 @@ const snapshotRaiseLibraryOnError = new Set<string>();
 const snapshotResyncRtcByVm = new Map<string, boolean>();
 const sdl3HostAudioQuietByVm = new Map<string, boolean>();
 const sdl3FullscreenByVm = new Map<string, boolean>();
+const sdl3SeamlessByVm = new Map<string, boolean>();
 const sdl3ResolutionLocked = new Set<string>();
 const sdl3MouseGrabbedByVm = new Map<string, boolean>();
 const sdl3CpuPctByVm = new Map<string, number>();
@@ -785,6 +786,7 @@ async function startMac(id: string): Promise<void> {
       // this fresh guest waits for its own supervisor state.
       guestVmRuntimeStatusByVm.clear(id);
       runningVmIds.add(id);
+      sdl3SeamlessByVm.set(id, Boolean(vms.find((vm) => vm.id === id)?.seamless));
       await emit("vm-running-state", { id, running: true });
       emulatorUnavailable = false;
       errorBanner = null;
@@ -2942,6 +2944,7 @@ function renderDetailPane(): string {
   const frontApp = formatFrontAppDisplay(consoleFrontAppByVm.get(vm.id));
   const quiet = sdl3HostAudioQuietByVm.get(vm.id) ?? false;
   const fullscreen = sdl3FullscreenByVm.get(vm.id) ?? false;
+  const seamless = sdl3SeamlessByVm.get(vm.id) ?? false;
   const resLocked = sdl3ResolutionLocked.has(vm.id);
   const cpuLabel = formatSdl3CpuLabel(sdl3CpuPctByVm.get(vm.id));
   const hotkeyPref = prefsLoadedFor() === vm.id ? getPref("hotkey") : "";
@@ -2981,6 +2984,7 @@ function renderDetailPane(): string {
         ${snapshotButtons}
         <button class="btn btn-secondary" data-action="toggle-sdl3-resolution-lock" data-id="${id}" aria-pressed="${resLocked ? "true" : "false"}">${resLocked ? "Unlock Resolution" : "Lock Resolution"}</button>
         <button class="btn btn-secondary" data-action="toggle-sdl3-fullscreen" data-id="${id}">${fullscreen ? "Exit Full Screen" : "Full Screen"}</button>
+        <button class="btn btn-secondary" data-action="toggle-sdl3-seamless" data-id="${id}" aria-pressed="${seamless ? "true" : "false"}">${seamless ? "Exit Seamless" : "Seamless Mode"}</button>
         <button class="btn btn-secondary" data-action="toggle-sdl3-audio" data-id="${id}">${quiet ? "Unmute Sound" : "Mute Sound"}</button>
         <button class="btn btn-secondary" data-action="open-display-settings" data-id="${id}">Display &amp; Color…</button>
         ${opticalReady
@@ -3684,6 +3688,16 @@ async function captureSdl3WindowFrame(vmId: string): Promise<void> {
           fullscreen: false,
         };
     saveConsoleWindowState(vmId, next);
+    try {
+      const seamless = await invoke<boolean>("get_vm_seamless", { id: vmId });
+      if ((sdl3SeamlessByVm.get(vmId) ?? false) !== seamless) {
+        sdl3SeamlessByVm.set(vmId, seamless);
+        void syncSdl3ChromeForVm(vmId);
+        render();
+      }
+    } catch {
+      // Seamless state stays unchanged if RPC is not ready yet.
+    }
   } catch {
     // Window may already be closing or RPC not ready yet.
   }
@@ -3812,6 +3826,7 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
     host_muted: sdl3HostAudioQuietByVm.get(vm.id) ?? false,
     mouse_grabbed: sdl3MouseGrabbedByVm.get(vm.id) ?? false,
     fullscreen: sdl3FullscreenByVm.get(vm.id) ?? false,
+    seamless: sdl3SeamlessByVm.get(vm.id) ?? false,
     can_restart: canRestartMac(vm),
     snapshot_busy: snapshotBusyByVm.has(vm.id),
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk,
@@ -3984,6 +3999,19 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     case "view.fullscreen":
     case "toggle_fullscreen":
       triggerVmAction("toggle-sdl3-fullscreen", vmId);
+      return;
+    case "view.seamless":
+      triggerVmAction("toggle-sdl3-seamless", vmId);
+      return;
+    case "view.seamless_entered":
+      sdl3SeamlessByVm.set(vmId, true);
+      void syncSdl3ChromeForVm(vmId);
+      render();
+      return;
+    case "view.seamless_exited":
+      sdl3SeamlessByVm.set(vmId, false);
+      void syncSdl3ChromeForVm(vmId);
+      render();
       return;
     case "mac.mute":
       triggerVmAction("toggle-sdl3-audio", vmId);
@@ -4814,6 +4842,7 @@ function bindEvents() {
         "setting-keycodes": ["keycodes", (v) => v],
         "setting-scale_nearest": ["scale_nearest", (v) => v],
         "setting-scale_integer": ["scale_integer", (v) => v],
+        "setting-seamless": ["seamless", (v) => (v === "true" ? "true" : "false")],
         "setting-dynamic_resize": ["dynamic_resize", (v) => v],
         "setting-video_mode_list": ["video_mode_list", (v) => v === "full" || v === "authentic" ? v : "legacy"],
         "setting-nosound": ["nosound", (v) => v],
@@ -4874,7 +4903,11 @@ function bindEvents() {
           if (appliedLive) {
             showToast("Applied live", "success", 1600);
           } else if (isRunning && !isMetadata) {
-            const label = key === "ramsize" ? "Mac Memory" : key;
+            const label = key === "ramsize"
+              ? "Mac Memory"
+              : key === "seamless"
+              ? "Start in Seamless Mode"
+              : key;
             showToast(`${label} updated — takes effect on next restart`, "info", 3000);
           } else {
             showToast("Saved", "success", 1600);
@@ -6019,6 +6052,25 @@ async function handleAction(e: Event) {
           render();
         } catch (err) {
           showToast(`Could not change full screen: ${err}`, "error", 8000);
+        }
+      }
+      break;
+
+    case "toggle-sdl3-seamless":
+      if (id) {
+        try {
+          let current = sdl3SeamlessByVm.get(id);
+          if (current === undefined) {
+            current = await invoke<boolean>("get_vm_seamless", { id }).catch(() => false);
+          }
+          const nextWant = !current;
+          const active = await invoke<boolean>("set_vm_seamless", { id, want: nextWant });
+          sdl3SeamlessByVm.set(id, active);
+          if (active) sdl3FullscreenByVm.set(id, false);
+          void syncSdl3ChromeForVm(id);
+          render();
+        } catch (err) {
+          showToast(`Could not change seamless mode: ${err}`, "error", 8000);
         }
       }
       break;
@@ -7806,6 +7858,7 @@ const runningPoller = new RunningPoller({
       consoleFrontAppByVm.delete(id);
       sdl3HostAudioQuietByVm.delete(id);
       sdl3FullscreenByVm.delete(id);
+      sdl3SeamlessByVm.delete(id);
       sdl3ResolutionLocked.delete(id);
       sdl3MouseGrabbedByVm.delete(id);
       sdl3CpuPctByVm.delete(id);

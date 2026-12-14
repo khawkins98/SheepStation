@@ -604,6 +604,7 @@ pub(crate) fn import_sheepvm_bundle(
             graphics_choice_remembered: false,
             r100_graphics: false,
             graphics_policy_version: 1,
+            seamless: false,
             host_3d_backend: None,
             disk_transfer_mode: None,
             auto_confirm_repair: None,

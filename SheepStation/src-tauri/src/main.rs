@@ -5236,6 +5236,15 @@ fn apply_vm_setting_policy(
         }
         return;
     }
+    if key == "seamless" {
+        // Persist `seamless true` only when explicitly enabled; keep default-off
+        // prefs unchanged otherwise so legacy snapshots/profiles stay untouched.
+        pf.remove_all("seamless");
+        if value == "true" {
+            pf.set("seamless", "true");
+        }
+        return;
+    }
     pf.set(key, value);
     if machine_target == "newworld"
         && key == "ether"
@@ -5401,6 +5410,10 @@ fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
         "altivec" => match value {
             "true" | "false" => Ok(()),
             _ => Err("AltiVec setting must be 'true' or 'false'.".to_string()),
+        },
+        "seamless" => match value {
+            "true" | "false" => Ok(()),
+            _ => Err("Seamless mode setting must be 'true' or 'false'.".to_string()),
         },
         "cpuclock" => {
             if value.is_empty() || value == "0" {
@@ -7565,6 +7578,37 @@ fn set_vm_fullscreen(
             }
             Ok(())
         }
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn set_vm_seamless(
+    id: String,
+    want: Option<bool>,
+    state: State<AppState>,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    match with_borrowed_rpc(&state, &id, |client| client.set_seamless(want))? {
+        Some(active) => {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
+            } else {
+                let _ = app.emit("sdl3-window-frame-changed", serde_json::json!({ "id": id }));
+            }
+            Ok(active)
+        }
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn get_vm_seamless(
+    id: String,
+    state: State<AppState>,
+) -> Result<bool, String> {
+    match with_borrowed_rpc(&state, &id, |client| client.get_seamless())? {
+        Some(active) => Ok(active),
         None => Err("That Mac is not running".to_string()),
     }
 }
@@ -10312,7 +10356,7 @@ mod main_tests {
 
     #[test]
     fn frontend_menu_routes_include_view_and_devices_but_exclude_backend_and_explanations() {
-        for id in ["file.newmac", "mac.start", "mac.savesnapshot", "mac.suspend", "view.emulatorwindow", "view.hideemulatorwindow", "view.fullscreen", "devices.release", "help.faq"] {
+        for id in ["file.newmac", "mac.start", "mac.savesnapshot", "mac.suspend", "view.emulatorwindow", "view.hideemulatorwindow", "view.fullscreen", "view.seamless", "devices.release", "help.faq"] {
             assert!(super::frontend_menu_command(id), "dropped frontend command: {id}");
         }
         for id in ["app.quit", "app.settings", "window.library", "window.focus.console-x", "devices.optical.reason", "unknown.action"] {
@@ -16319,6 +16363,7 @@ struct MacMenuItems {
     lock_input: tauri::menu::MenuItem<tauri::Wry>,
     release_input: tauri::menu::MenuItem<tauri::Wry>,
     full_screen: tauri::menu::MenuItem<tauri::Wry>,
+    seamless: tauri::menu::MenuItem<tauri::Wry>,
     open_mac: tauri::menu::MenuItem<tauri::Wry>,
     rename: tauri::menu::MenuItem<tauri::Wry>,
     duplicate: tauri::menu::MenuItem<tauri::Wry>,
@@ -16569,6 +16614,7 @@ fn sync_mac_menu(
     let _ = items.lock_input.set_text(if state.pointer_locked { "Release Input" } else { "Lock Input to Window" });
     set(&items.release_input, state.running && state.is_console);
     set(&items.full_screen, state.is_console);
+    set(&items.seamless, state.running && state.is_console);
     set(&items.emulator_window, state.running && state.is_console);
     set(&items.hide_emulator_window, state.running && state.is_console);
     set(&items.open_mac, has_vm && state.running);
@@ -16780,6 +16826,8 @@ macro_rules! silicon_sheep_invoke_handler {
             get_vm_window_frame,
             set_vm_window_frame,
             set_vm_fullscreen,
+            set_vm_seamless,
+            get_vm_seamless,
             sync_vm_sdl3_chrome,
             activate_host_app_macos,
             raise_vm_window,
@@ -16969,6 +17017,8 @@ fn main() {
             let full_screen = MenuItemBuilder::with_id("view.fullscreen", "Full Screen")
                 .accelerator("CmdOrCtrl+Ctrl+F")
                 .build(app)?;
+            let seamless = MenuItemBuilder::with_id("view.seamless", "Seamless Mode")
+                .build(app)?;
             let zoom_in = MenuItemBuilder::with_id("view.zoom_in", "Zoom In")
                 .accelerator("CmdOrCtrl+Shift+=")
                 .build(app)?;
@@ -17050,6 +17100,7 @@ fn main() {
 
             let view_menu = SubmenuBuilder::new(app, "View")
                 .item(&full_screen)
+                .item(&seamless)
                 .separator()
                 .item(&zoom_in)
                 .item(&zoom_out)
@@ -17183,6 +17234,7 @@ fn main() {
                 lock_input,
                 release_input,
                 full_screen,
+                seamless,
                 edit_menu,
                 open_mac,
                 rename,

@@ -211,6 +211,8 @@ enum {
   RPC_METHOD_SYNC_GUEST_NAME     = 64, // (string vm_name_utf8) -> ACK
   RPC_METHOD_SAVE_SNAPSHOT       = 65, // (string output_dir, int32 clock_policy_mode) -> JSON {"ok":bool,...}
   RPC_METHOD_GET_SNAPSHOT_STATUS = 66, // () -> JSON {"restoring":bool,"restore_completed":bool}
+  RPC_METHOD_SET_SEAMLESS        = 67, // (int32 want: 1=enter, 0=exit, -1=toggle) -> JSON {"ok":bool,"seamless":bool}
+  RPC_METHOD_GET_SEAMLESS        = 68, // () -> JSON {"seamless":bool}
 };
 
 // C2.0: server-side connection for receiving launcher commands

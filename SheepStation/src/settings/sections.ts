@@ -775,6 +775,14 @@ export function renderSettingsSectionContent(
           <option value="true" ${getPref("scale_integer") === "true" ? "selected" : ""}>On — whole-pixel multiples</option>
         </select>
         <p class="ss-text-muted">Whole-pixel scaling may leave unused space around the Mac display.</p>
+      </div>
+      <div class="form-group">
+        <label for="setting-seamless">Start in Seamless Mode</label>
+        <select class="input" id="setting-seamless" ${isRunning ? "disabled" : ""}>
+          <option value="false" ${getPref("seamless") !== "true" && !vm.seamless ? "selected" : ""}>Off — show full Mac desktop window</option>
+          <option value="true" ${getPref("seamless") === "true" || vm.seamless ? "selected" : ""}>On — show Classic windows without a window frame</option>
+        </select>
+        <p class="ss-text-muted">Displays Classic Mac windows directly on your Mac desktop. You can also toggle Seamless Mode while this Mac is running.</p>
       </div>`;
       return `<p class="settings-editor-purpose">Choose how this Mac displays and scales its desktop.</p>
         ${isRunning ? '<p class="configuration-lock-note" id="display-lock-note">Refresh rate applies live. Shut down this Mac to change the other display settings.</p>' : ""}

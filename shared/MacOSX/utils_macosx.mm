@@ -32,6 +32,7 @@
 #include <Metal/Metal.h>
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 #include <CoreVideo/CoreVideo.h>
+#include <QuartzCore/QuartzCore.h>
 #endif
 
 #if SDL_VERSION_ATLEAST(2, 0, 0)
@@ -99,6 +100,33 @@ static void remove_transparent_observers(NSWindow *cocoaWindow, bool force)
 	s_transparent_observed_window = nil;
 }
 
+static void ssSetLayerTreeOpaque(CALayer *layer, BOOL opaque)
+{
+	if (!layer) {
+		return;
+	}
+	[layer setOpaque:opaque];
+	for (CALayer *sub in [layer sublayers]) {
+		ssSetLayerTreeOpaque(sub, opaque);
+	}
+}
+
+static void ssSetViewTreeLayersOpaque(NSView *view, BOOL opaque)
+{
+	if (!view) {
+		return;
+	}
+	ssSetLayerTreeOpaque([view layer], opaque);
+	for (NSView *subview in [view subviews]) {
+		ssSetViewTreeLayersOpaque(subview, opaque);
+	}
+}
+
+static void ssSetContentLayersOpaque(NSWindow *cocoaWindow, BOOL opaque)
+{
+	ssSetViewTreeLayersOpaque([cocoaWindow contentView], opaque);
+}
+
 // Adapted from https://github.com/zydeco/macemu/tree/rootless/ for opt-in
 // seamless / chromakey borderless transparent window overlays.
 void make_window_transparent(SDL_Window *window)
@@ -114,6 +142,7 @@ void make_window_transparent(SDL_Window *window)
 	[cocoaWindow setOpaque:NO];
 	[cocoaWindow setBackgroundColor:[NSColor clearColor]];
 	[cocoaWindow setHasShadow:NO];
+	ssSetContentLayersOpaque(cocoaWindow, NO);
 	cocoaWindow.level = NSMainMenuWindowLevel + 1;
 
 	if (s_transparent_observed_window != cocoaWindow) {
@@ -156,6 +185,7 @@ void ns_restore_window_opaque(SDL_Window *window)
 	[cocoaWindow setBackgroundColor:[NSColor blackColor]];
 	[cocoaWindow setHasShadow:YES];
 	[cocoaWindow setIgnoresMouseEvents:NO];
+	ssSetContentLayersOpaque(cocoaWindow, YES);
 	cocoaWindow.level = NSNormalWindowLevel;
 }
 
@@ -204,6 +234,7 @@ static NSToolbarItemIdentifier const SSToolbarPowerId = @"SSToolbarPower";
 static NSToolbarItemIdentifier const SSToolbarDevicesId = @"SSToolbarDevices";
 static NSToolbarItemIdentifier const SSToolbarLockResId = @"SSToolbarLockResolution";
 static NSToolbarItemIdentifier const SSToolbarResolutionId = @"SSToolbarResolution";
+static NSToolbarItemIdentifier const SSToolbarSeamlessId = @"SSToolbarSeamless";
 static NSToolbarItemIdentifier const SSToolbarMuteId = @"SSToolbarMute";
 static NSToolbarItemIdentifier const SSToolbarPointerId = @"SSToolbarPointer";
 static NSToolbarItemIdentifier const SSToolbarCpuId = @"SSToolbarCpu";
@@ -272,6 +303,7 @@ static void ssTraceToolbarView(const char *role, NSView *view) {
 	NSMenuItem *_muteMenuItem;
 	NSMenuItem *_pointerMenuItem;
 	NSMenuItem *_lockResolutionMenuItem;
+	NSMenuItem *_seamlessMenuItem;
 	NSMenuItem *_fullscreenMenuItem;
 	NSMenuItem *_opticalParentItem;
 	NSMenu *_opticalMenu;
@@ -289,6 +321,7 @@ static void ssTraceToolbarView(const char *role, NSView *view) {
 	NSMenu *_toolbarDevicesMenu;
 	NSButton *_lockResolutionButton;
 	NSButton *_resolutionButton;
+	NSButton *_seamlessButton;
 	NSButton *_muteButton;
 	NSButton *_pointerButton;
 	NSButton *_libraryButton;
@@ -297,6 +330,7 @@ static void ssTraceToolbarView(const char *role, NSView *view) {
 	// Current state.
 	NSManagedChromeCallbacks _callbacks;
 	BOOL _resolutionLocked;
+	BOOL _seamless;
 	BOOL _hostMuted;
 	BOOL _mouseGrabbed;
 	BOOL _fullscreen;
@@ -318,10 +352,13 @@ static void ssTraceToolbarView(const char *role, NSView *view) {
 - (void)setCpuPercent:(int)cpuPct;
 - (void)setFullscreenHidden:(BOOL)fullscreen;
 - (void)setResolutionLocked:(BOOL)locked;
+- (void)setSeamlessHidden:(BOOL)seamless;
 - (void)traceToolbarState:(const char *)phase;
 @end
 
 static SSManagedChromeController *g_managedChrome = nil;
+static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *macName,
+                                      const NSManagedChromeCallbacks *callbacks);
 
 @implementation SSManagedChromeController
 
@@ -458,6 +495,24 @@ static SSManagedChromeController *g_managedChrome = nil;
 	[self emitAction:@"view.lock_resolution"];
 }
 
+- (void)handleToggleSeamless:(id)sender {
+	(void)sender;
+	const BOOL prev = _seamless;
+	const BOOL next = !prev;
+	if (_callbacks.set_seamless) {
+		if (!_callbacks.set_seamless(next ? true : false)) {
+			[self syncInteractiveControls];
+			return;
+		}
+	} else {
+		[self setSeamlessHidden:next];
+	}
+	[self syncInteractiveControls];
+	if (_seamless != prev) {
+		[self emitAction:(_seamless ? @"view.seamless_entered" : @"view.seamless_exited")];
+	}
+}
+
 - (void)handleToolbarResolution:(id)sender {
 	(void)sender;
 	[self emitAction:@"view.resolution"];
@@ -547,6 +602,11 @@ static SSManagedChromeController *g_managedChrome = nil;
 	                                              enabled:YES] retain];
 	[viewMenu addItem:_lockResolutionMenuItem];
 	[viewMenu addItem:[self makeActionItem:@"Display & Resolution…" actionId:@"view.resolution" enabled:YES]];
+	_seamlessMenuItem = [[self makeMenuItemWithTitle:@"Seamless Mode"
+	                                         action:@selector(handleToggleSeamless:)
+	                                 representedObj:@"view.seamless"
+	                                        enabled:YES] retain];
+	[viewMenu addItem:_seamlessMenuItem];
 	_fullscreenMenuItem = [[self makeActionItem:@"Enter Full Screen" actionId:@"view.fullscreen" enabled:YES] retain];
 	[viewMenu addItem:_fullscreenMenuItem];
 	[viewBarItem setSubmenu:viewMenu];
@@ -635,6 +695,12 @@ static SSManagedChromeController *g_managedChrome = nil;
 	[_resolutionButton setTitle:@"Display"];
 	[_resolutionButton sizeToFit];
 
+	_seamlessButton = [[self makeToolbarButtonWithSymbol:@"macwindow.on.rectangle"
+	                                       fallbackTitle:@"Seamless"
+	                                             tooltip:@"Seamless Mode"
+	                                              action:@selector(handleToggleSeamless:)
+	                                          toggleMode:YES] retain];
+
 	_muteButton = [[self makeToolbarButtonWithSymbol:@"speaker.wave.2.fill"
 	                                   fallbackTitle:@"Mute"
 	                                         tooltip:@"Mute Audio"
@@ -718,6 +784,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 
 - (void)teardown {
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
+	ssUpdateSeamlessStatusBar(nil, NO, nil, NULL);
 	if (_window) {
 		if ([_window toolbar] == _toolbar) {
 			[_window setToolbar:nil];
@@ -732,6 +799,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 	}
 	[_lockResolutionButton setTarget:nil];
 	[_resolutionButton setTarget:nil];
+	[_seamlessButton setTarget:nil];
 	[_muteButton setTarget:nil];
 	[_pointerButton setTarget:nil];
 	[_libraryButton setTarget:nil];
@@ -747,6 +815,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 	[_muteMenuItem release]; _muteMenuItem = nil;
 	[_pointerMenuItem release]; _pointerMenuItem = nil;
 	[_lockResolutionMenuItem release]; _lockResolutionMenuItem = nil;
+	[_seamlessMenuItem release]; _seamlessMenuItem = nil;
 	[_fullscreenMenuItem release]; _fullscreenMenuItem = nil;
 	[_opticalParentItem release]; _opticalParentItem = nil;
 	[_opticalMenu release]; _opticalMenu = nil;
@@ -763,6 +832,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 	[_toolbarDevicesMenu release]; _toolbarDevicesMenu = nil;
 	[_lockResolutionButton release]; _lockResolutionButton = nil;
 	[_resolutionButton release]; _resolutionButton = nil;
+	[_seamlessButton release]; _seamlessButton = nil;
 	[_muteButton release]; _muteButton = nil;
 	[_pointerButton release]; _pointerButton = nil;
 	[_libraryButton release]; _libraryButton = nil;
@@ -824,6 +894,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 		NSView *retained = nil;
 		if ([identifier isEqualToString:SSToolbarLockResId]) retained = _lockResolutionButton;
 		else if ([identifier isEqualToString:SSToolbarResolutionId]) retained = _resolutionButton;
+		else if ([identifier isEqualToString:SSToolbarSeamlessId]) retained = _seamlessButton;
 		else if ([identifier isEqualToString:SSToolbarMuteId]) retained = _muteButton;
 		else if ([identifier isEqualToString:SSToolbarPointerId]) retained = _pointerButton;
 		else if ([identifier isEqualToString:SSToolbarCpuId]) retained = _cpuLabel;
@@ -864,6 +935,29 @@ static SSManagedChromeController *g_managedChrome = nil;
 
 - (void)setResolutionLocked:(BOOL)locked {
 	_resolutionLocked = locked;
+	[self syncInteractiveControls];
+}
+
+- (void)setSeamlessHidden:(BOOL)seamless {
+	_seamless = seamless;
+	// Borderless seamless windows cannot host an NSToolbar, and macOS 26/27 AppKit
+	// leaves toolbar button images blank if toggled via -[NSToolbar setVisible:].
+	// Detach before borderless entry and re-attach only once titled style is restored.
+	if (seamless) {
+		if (_window && _toolbar && [_window toolbar] == _toolbar) {
+			[_window setToolbar:nil];
+		}
+	} else {
+		ssUpdateSeamlessStatusBar(nil, NO, nil, NULL);
+		if (_window && _toolbar && [_window toolbar] != _toolbar &&
+		    (([_window styleMask] & NSWindowStyleMaskTitled) != 0)) {
+			[_window setToolbar:_toolbar];
+			if (@available(macOS 11.0, *)) {
+				[_window setToolbarStyle:NSWindowToolbarStyleUnifiedCompact];
+			}
+			[_toolbar setVisible:!_fullscreen];
+		}
+	}
 	[self syncInteractiveControls];
 }
 
@@ -908,6 +1002,10 @@ static SSManagedChromeController *g_managedChrome = nil;
 	if (_lockResolutionMenuItem) {
 		[_lockResolutionMenuItem setState:(_resolutionLocked ? NSControlStateValueOn : NSControlStateValueOff)];
 	}
+	if (_seamlessMenuItem) {
+		[_seamlessMenuItem setState:(_seamless ? NSControlStateValueOn : NSControlStateValueOff)];
+		[_seamlessMenuItem setTitle:(_seamless ? @"Exit Seamless Mode" : @"Seamless Mode")];
+	}
 	if (_fullscreenMenuItem) {
 		[_fullscreenMenuItem setTitle:(_fullscreen ? @"Exit Full Screen" : @"Enter Full Screen")];
 	}
@@ -926,6 +1024,10 @@ static SSManagedChromeController *g_managedChrome = nil;
 		[_resolutionButton setTitle:label];
 		[_resolutionButton setToolTip:[NSString stringWithFormat:@"Display & Resolution (%@)", label]];
 		[_resolutionButton sizeToFit];
+	}
+	if (_seamlessButton) {
+		[_seamlessButton setState:(_seamless ? NSControlStateValueOn : NSControlStateValueOff)];
+		[_seamlessButton setToolTip:(_seamless ? @"Exit Seamless Mode" : @"Seamless Mode")];
 	}
 	if (_muteButton) {
 		[_muteButton setState:(_hostMuted ? NSControlStateValueOn : NSControlStateValueOff)];
@@ -1139,6 +1241,15 @@ static SSManagedChromeController *g_managedChrome = nil;
 	if (nextFullscreen != _fullscreen) {
 		[self setFullscreenHidden:nextFullscreen];
 	}
+	BOOL nextSeamless = ssJsonBool(dict, @"seamless", _seamless);
+	if (nextSeamless != _seamless) {
+		[self setSeamlessHidden:nextSeamless];
+	}
+	if (_seamless) {
+		ssUpdateSeamlessStatusBar(_window, YES, _macName, &_callbacks);
+	} else {
+		ssUpdateSeamlessStatusBar(nil, NO, nil, NULL);
+	}
 	[self rebuildSubmenusWithState:dict];
 	[self syncInteractiveControls];
 }
@@ -1152,6 +1263,7 @@ static SSManagedChromeController *g_managedChrome = nil;
 		SSToolbarDevicesId,
 		SSToolbarLockResId,
 		SSToolbarResolutionId,
+		SSToolbarSeamlessId,
 		SSToolbarMuteId,
 		SSToolbarPointerId,
 		NSToolbarFlexibleSpaceItemIdentifier,
@@ -1229,6 +1341,14 @@ static SSManagedChromeController *g_managedChrome = nil;
 		[item setView:_resolutionButton];
 		return item;
 	}
+	if ([itemIdentifier isEqualToString:SSToolbarSeamlessId]) {
+		NSToolbarItem *item = [[[NSToolbarItem alloc] initWithItemIdentifier:itemIdentifier] autorelease];
+		[item setLabel:@"Seamless"];
+		[item setPaletteLabel:@"Seamless Mode"];
+		[item setToolTip:@"Seamless Mode"];
+		[item setView:_seamlessButton];
+		return item;
+	}
 	if ([itemIdentifier isEqualToString:SSToolbarMuteId]) {
 		NSToolbarItem *item = [[[NSToolbarItem alloc] initWithItemIdentifier:itemIdentifier] autorelease];
 		[item setLabel:@"Mute"];
@@ -1265,6 +1385,219 @@ static SSManagedChromeController *g_managedChrome = nil;
 }
 
 @end
+
+@interface SSSeamlessDotView : NSView
+@end
+
+@implementation SSSeamlessDotView
+- (NSView *)hitTest:(NSPoint)point {
+	(void)point;
+	return nil;
+}
+@end
+
+// Parallels Coherence-style status bar indicator shown only while Seamless mode is active.
+@interface SSSeamlessStatusBarController : NSObject {
+	NSStatusItem *_statusItem;
+	NSWindow *_window;
+	NSString *_macName;
+	NSManagedChromeCallbacks _callbacks;
+	NSMenu *_menu;
+	NSMenuItem *_headerItem;
+	NSMenuItem *_settingsItem;
+	NSMenuItem *_shutdownItem;
+	NSMenuItem *_actionSepItem;
+}
+- (void)updateWithWindow:(NSWindow *)window macName:(NSString *)macName callbacks:(const NSManagedChromeCallbacks *)callbacks;
+- (void)teardown;
+@end
+
+static SSSeamlessStatusBarController *g_seamlessStatusBar = nil;
+
+@implementation SSSeamlessStatusBarController
+
+- (instancetype)init {
+	self = [super init];
+	if (self) {
+		_macName = [@"SheepStation Machine" retain];
+		_statusItem = [[[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength] retain];
+		NSStatusBarButton *button = [_statusItem button];
+		if (button) {
+			NSImage *img = ssSymbolImage(@"macwindow.on.rectangle", @"SheepStation Seamless Mode");
+			if (img) {
+				[button setImage:img];
+			} else {
+				[button setTitle:@"Mac"];
+			}
+			// Render a small accent dot at bottom-right to signal active Seamless mode.
+			const NSRect b = [button bounds];
+			const CGFloat bw = (b.size.width >= 20.0 ? b.size.width : 26.0);
+			const CGFloat bh = (b.size.height >= 16.0 ? b.size.height : 22.0);
+			const BOOL flipped = [button isFlipped];
+			const CGFloat dotY = flipped ? (bh - 8.0) : 2.0;
+			SSSeamlessDotView *dot = [[[SSSeamlessDotView alloc] initWithFrame:NSMakeRect(bw - 7.0, dotY, 6.0, 6.0)] autorelease];
+			[dot setWantsLayer:YES];
+			[[dot layer] setCornerRadius:3.0];
+			[[dot layer] setBackgroundColor:[[NSColor systemBlueColor] CGColor]];
+			[[dot layer] setBorderWidth:0.75];
+			[[dot layer] setBorderColor:[[NSColor windowBackgroundColor] CGColor]];
+			[dot setAutoresizingMask:(NSViewMinXMargin | (flipped ? NSViewMinYMargin : NSViewMaxYMargin))];
+			[button addSubview:dot];
+		}
+
+		_menu = [[NSMenu alloc] initWithTitle:@"Seamless Mode"];
+		[_menu setAutoenablesItems:NO];
+
+		_headerItem = [[NSMenuItem alloc] initWithTitle:@"SheepStation — Seamless Mode" action:nil keyEquivalent:@""];
+		[_headerItem setEnabled:NO];
+		[_menu addItem:_headerItem];
+		[_menu addItem:[NSMenuItem separatorItem]];
+
+		NSMenuItem *exitItem = [[[NSMenuItem alloc] initWithTitle:@"Exit Seamless Mode"
+		                                                    action:@selector(handleExitSeamless:)
+		                                             keyEquivalent:@""] autorelease];
+		[exitItem setTarget:self];
+		[exitItem setEnabled:YES];
+		[_menu addItem:exitItem];
+
+		NSMenuItem *frontItem = [[[NSMenuItem alloc] initWithTitle:@"Bring Classic Windows to Front"
+		                                                     action:@selector(handleBringToFront:)
+		                                              keyEquivalent:@""] autorelease];
+		[frontItem setTarget:self];
+		[frontItem setEnabled:YES];
+		[_menu addItem:frontItem];
+
+		_actionSepItem = [[NSMenuItem separatorItem] retain];
+		[_menu addItem:_actionSepItem];
+
+		_settingsItem = [[NSMenuItem alloc] initWithTitle:@"Mac Settings…"
+		                                           action:@selector(handleMacSettings:)
+		                                    keyEquivalent:@""];
+		[_settingsItem setTarget:self];
+		[_menu addItem:_settingsItem];
+
+		_shutdownItem = [[NSMenuItem alloc] initWithTitle:@"Shut Down…"
+		                                           action:@selector(handleShutDown:)
+		                                    keyEquivalent:@""];
+		[_shutdownItem setTarget:self];
+		[_menu addItem:_shutdownItem];
+
+		[_statusItem setMenu:_menu];
+	}
+	return self;
+}
+
+- (void)dealloc {
+	[self teardown];
+	[_macName release];
+	[super dealloc];
+}
+
+- (void)updateWithWindow:(NSWindow *)window macName:(NSString *)macName callbacks:(const NSManagedChromeCallbacks *)callbacks {
+	if (window != _window) {
+		[_window release];
+		_window = [window retain];
+	}
+	if (macName && [macName length] > 0 && ![macName isEqualToString:_macName]) {
+		[_macName release];
+		_macName = [macName copy];
+	}
+	if (callbacks) {
+		_callbacks = *callbacks;
+	}
+	NSString *header = [NSString stringWithFormat:@"%@ — Seamless Mode", _macName];
+	[_headerItem setTitle:header];
+	[[_statusItem button] setToolTip:header];
+
+	const BOOL hasManagedActions = (_callbacks.emit_menu_action != NULL);
+	[_actionSepItem setHidden:!hasManagedActions];
+	[_settingsItem setHidden:!hasManagedActions];
+	[_settingsItem setEnabled:hasManagedActions];
+	[_shutdownItem setHidden:!hasManagedActions];
+	[_shutdownItem setEnabled:hasManagedActions];
+}
+
+- (void)handleExitSeamless:(id)sender {
+	(void)sender;
+	// Defer teardown/transition until NSMenu tracking finishes unwinding.
+	[self retain];
+	dispatch_async(dispatch_get_main_queue(), ^{
+		if (g_seamlessStatusBar == self) {
+			BOOL exited = YES;
+			if (_callbacks.set_seamless) {
+				exited = _callbacks.set_seamless(false) ? YES : NO;
+			} else if (g_managedChrome) {
+				[g_managedChrome setSeamlessHidden:NO];
+			}
+			if (exited && _callbacks.emit_menu_action) {
+				_callbacks.emit_menu_action("view.seamless_exited");
+			}
+		}
+		[self release];
+	});
+}
+
+- (void)handleBringToFront:(id)sender {
+	(void)sender;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	[NSApp activateIgnoringOtherApps:YES];
+#pragma clang diagnostic pop
+	if (_window) {
+		[_window makeKeyAndOrderFront:nil];
+	}
+}
+
+- (void)handleMacSettings:(id)sender {
+	(void)sender;
+	if (_callbacks.emit_menu_action) {
+		_callbacks.emit_menu_action("mac.settings");
+	}
+}
+
+- (void)handleShutDown:(id)sender {
+	(void)sender;
+	if (_callbacks.emit_menu_action) {
+		_callbacks.emit_menu_action("mac.shutdown");
+	}
+}
+
+- (void)teardown {
+	if (_menu) {
+		for (NSMenuItem *item in [_menu itemArray]) {
+			[item setTarget:nil];
+		}
+	}
+	if (_statusItem) {
+		[[NSStatusBar systemStatusBar] removeStatusItem:_statusItem];
+		[_statusItem release];
+		_statusItem = nil;
+	}
+	[_window release]; _window = nil;
+	[_headerItem release]; _headerItem = nil;
+	[_settingsItem release]; _settingsItem = nil;
+	[_shutdownItem release]; _shutdownItem = nil;
+	[_actionSepItem release]; _actionSepItem = nil;
+	[_menu release]; _menu = nil;
+}
+
+@end
+
+static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *macName,
+                                      const NSManagedChromeCallbacks *callbacks) {
+	if (!visible) {
+		if (g_seamlessStatusBar) {
+			[g_seamlessStatusBar teardown];
+			[g_seamlessStatusBar release];
+			g_seamlessStatusBar = nil;
+		}
+		return;
+	}
+	if (!g_seamlessStatusBar) {
+		g_seamlessStatusBar = [[SSSeamlessStatusBarController alloc] init];
+	}
+	[g_seamlessStatusBar updateWithWindow:window macName:macName callbacks:callbacks];
+}
 
 void ns_macosx_install_managed_chrome(SDL_Window *window, const NSManagedChromeCallbacks *callbacks) {
 	if (!window || ![NSThread isMainThread]) {
@@ -1345,6 +1678,27 @@ void ns_macosx_chrome_set_resolution_locked(bool locked) {
 	}
 	@autoreleasepool {
 		[g_managedChrome setResolutionLocked:(locked ? YES : NO)];
+	}
+}
+
+void ns_macosx_chrome_set_seamless(bool seamless) {
+	if (![NSThread isMainThread] || !g_managedChrome) {
+		return;
+	}
+	@autoreleasepool {
+		[g_managedChrome setSeamlessHidden:(seamless ? YES : NO)];
+	}
+}
+
+void ns_macosx_seamless_status_item_set(SDL_Window *window, bool visible, const char *mac_name,
+                                        const NSManagedChromeCallbacks *callbacks) {
+	if (![NSThread isMainThread]) {
+		return;
+	}
+	@autoreleasepool {
+		NSWindow *nswindow = window ? get_nswindow(window) : nil;
+		NSString *nameStr = (mac_name && mac_name[0]) ? [NSString stringWithUTF8String:mac_name] : nil;
+		ssUpdateSeamlessStatusBar(nswindow, visible ? YES : NO, nameStr, callbacks);
 	}
 }
 

@@ -155,6 +155,8 @@ extern bool SDLVideoSetManagedTitle(const char *title);
 extern bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen);
 extern bool SDLVideoSetWindowFrame(int x, int y, int w, int h, bool set_pos);
 extern bool SDLVideoSetFullscreen(int want);
+extern bool SDLVideoSetSeamless(int want);
+extern bool SDLVideoGetSeamless(void);
 extern bool SDLVideoSyncChrome(const char *json);
 extern bool SDLVideoRaiseWindow(const char *activation_token);
 extern bool SDLVideoYieldActivationToPid(int32_t target_pid);
@@ -653,6 +655,28 @@ static int ns_rpc_handle_set_fullscreen(rpc_connection_t *conn) {
 	if (!SDLVideoSetFullscreen(want))
 		return RPC_ERROR_GENERIC;
 	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_set_seamless(rpc_connection_t *conn) {
+	int32_t want = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &want, RPC_TYPE_INVALID) < 0 ||
+	    want < -1 || want > 1)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	const bool ok = SDLVideoSetSeamless(want);
+	char reply[64];
+	snprintf(reply, sizeof(reply), "{\"ok\":%s,\"seamless\":%s}",
+	         ok ? "true" : "false",
+	         SDLVideoGetSeamless() ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_seamless(rpc_connection_t *conn) {
+	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	char reply[48];
+	snprintf(reply, sizeof(reply), "{\"seamless\":%s}",
+	         SDLVideoGetSeamless() ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
 }
 
 static int ns_rpc_handle_sync_chrome(rpc_connection_t *conn) {
@@ -1997,6 +2021,8 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_GET_WINDOW_FRAME, ns_rpc_handle_get_window_frame },
 	{ RPC_METHOD_SET_WINDOW_FRAME, ns_rpc_handle_set_window_frame },
 	{ RPC_METHOD_SET_FULLSCREEN, ns_rpc_handle_set_fullscreen },
+	{ RPC_METHOD_SET_SEAMLESS,   ns_rpc_handle_set_seamless },
+	{ RPC_METHOD_GET_SEAMLESS,   ns_rpc_handle_get_seamless },
 	{ RPC_METHOD_SYNC_CHROME,    ns_rpc_handle_sync_chrome },
 	{ RPC_METHOD_RAISE_WINDOW,   ns_rpc_handle_raise_window },
 	{ RPC_METHOD_INPUT_POINTER,  ns_rpc_handle_input_pointer },

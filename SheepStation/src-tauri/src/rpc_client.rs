@@ -69,6 +69,10 @@ pub const METHOD_YIELD_ACTIVATION: i32 = 63;
 pub const METHOD_SYNC_GUEST_NAME: i32 = 64;
 pub const METHOD_SAVE_SNAPSHOT: i32 = 65;
 pub const METHOD_GET_SNAPSHOT_STATUS: i32 = 66;
+#[allow(dead_code)]
+pub const METHOD_SET_SEAMLESS: i32 = 67;
+#[allow(dead_code)]
+pub const METHOD_GET_SEAMLESS: i32 = 68;
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
@@ -508,6 +512,42 @@ impl RpcClient {
             None => -1,
         };
         self.invoke_int32(METHOD_SET_FULLSCREEN, arg)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_seamless(&mut self, want: Option<bool>) -> Result<bool, String> {
+        let arg = match want {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        };
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_SET_SEAMLESS)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(arg)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let v: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid set_seamless JSON: {}", e))?;
+        let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+        let actual = v.get("seamless").and_then(|x| x.as_bool()).unwrap_or(false);
+        if !ok {
+            return Err(format!("Seamless mode transition failed (seamless={actual})"));
+        }
+        Ok(actual)
+    }
+
+    #[allow(dead_code)]
+    pub fn get_seamless(&mut self) -> Result<bool, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_GET_SEAMLESS)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let v: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid get_seamless JSON: {}", e))?;
+        v.get("seamless")
+            .and_then(|x| x.as_bool())
+            .ok_or_else(|| format!("Invalid get_seamless payload (missing 'seamless' bool): {raw}"))
     }
 
     #[allow(dead_code)]
@@ -1537,6 +1577,83 @@ mod tests {
         assert_eq!(client.set_vm_sleep(true, Some("ui-sleep")).unwrap(), true);
         assert_eq!(client.get_vm_sleep().unwrap(), false);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn set_and_get_seamless_encode_methods_67_and_68() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let send_str_reply = |s: &mut UnixStream, reply: &[u8]| {
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+                s.write_all(reply).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+            };
+
+            let mut set_req = [0u8; 20];
+            server_stream.read_exact(&mut set_req).unwrap();
+            let set_words: Vec<i32> = set_req
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(
+                set_words,
+                [RPC_MESSAGE_START, METHOD_SET_SEAMLESS, RPC_TYPE_INT32, 1, RPC_MESSAGE_END]
+            );
+            send_str_reply(&mut server_stream, br#"{"ok":true,"seamless":true}"#);
+
+            let mut get_req = [0u8; 12];
+            server_stream.read_exact(&mut get_req).unwrap();
+            let get_words: Vec<i32> = get_req
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(get_words, [RPC_MESSAGE_START, METHOD_GET_SEAMLESS, RPC_MESSAGE_END]);
+            send_str_reply(&mut server_stream, br#"{"seamless":true}"#);
+
+            let mut fail_req = [0u8; 20];
+            server_stream.read_exact(&mut fail_req).unwrap();
+            let fail_words: Vec<i32> = fail_req
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(
+                fail_words,
+                [RPC_MESSAGE_START, METHOD_SET_SEAMLESS, RPC_TYPE_INT32, 0, RPC_MESSAGE_END]
+            );
+            send_str_reply(&mut server_stream, br#"{"ok":false,"seamless":true}"#);
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        assert_eq!(client.set_seamless(Some(true)).unwrap(), true);
+        assert_eq!(client.get_seamless().unwrap(), true);
+        let err = client.set_seamless(Some(false)).unwrap_err();
+        assert!(err.contains("Seamless mode transition failed"), "got: {err}");
+        server.join().unwrap();
+
+        let (client_stream2, mut server_stream2) = UnixStream::pair().unwrap();
+        let server2 = thread::spawn(move || {
+            let mut get_req = [0u8; 12];
+            server_stream2.read_exact(&mut get_req).unwrap();
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, 2] {
+                server_stream2.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream2.write_all(b"{}").unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream2.write_all(&w.to_be_bytes()).unwrap();
+            }
+        });
+        let mut client2 = RpcClient {
+            stream: client_stream2,
+        };
+        let schema_err = client2.get_seamless().unwrap_err();
+        assert!(schema_err.contains("missing 'seamless' bool"), "got: {schema_err}");
+        server2.join().unwrap();
     }
 
     #[test]
