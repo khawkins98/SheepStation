@@ -422,8 +422,9 @@ static bool do_get_finfo(const char *path, bool has_fxinfo, bool is_dir,
 		memset(emu_fxinfo, 0, SIZEOF_FXInfo);
 	// Default file flags/location belong only to FInfo (files), not DInfo (folders).
 	if (!is_dir) {
-		*((uint16 *)(emu_finfo + fdFlags)) = htons(DEFAULT_FINDER_FLAGS);
-		*((uint32 *)(emu_finfo + fdLocation)) = htonl((uint32)-1);
+		emu_finfo[fdFlags] = uint8(DEFAULT_FINDER_FLAGS >> 8);
+		emu_finfo[fdFlags + 1] = uint8(DEFAULT_FINDER_FLAGS);
+		finfo_put32(emu_finfo, fdLocation, uint32(-1));
 	}
 
 	if (!get_finfo_from_xattr(path, emu_finfo, has_fxinfo ? emu_fxinfo : NULL) &&

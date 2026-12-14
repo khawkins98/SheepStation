@@ -114,7 +114,6 @@ static bool do_get_finfo(const char*,bool fx,bool,uint8*e,uint8*x,uint8*n,uint8*
 static bool set_finfo_to_xattr(const char*,const uint8*e,const uint8*x){++metadata_writes;memcpy(saved_emu,e,16);saved_has_fx=x!=nullptr;if(x)memcpy(saved_fx,x,16);return true;}
 static bool set_finfo_to_helper(const char*p,const uint8*e,const uint8*x){return set_finfo_to_xattr(p,e,x);}
 static bool set_finfo_to_native(const char*,const uint8*n,const uint8*x,bool){++metadata_writes;memcpy(saved_native,n,16);CHECK(saved_has_fx==(x!=nullptr));if(x)memcpy(saved_native_fx,x,16);return true;}
-#define USE_XATTRS true
 #define abort() throw std::runtime_error("extent")
 /* FINFO */
 #undef abort

@@ -657,7 +657,23 @@ def _write_stubs(inc_dir: Path) -> None:
 
 class EtherTeardownAndUbTest(unittest.TestCase):
     def _cxx(self) -> str:
-        return os.environ.get("CXX", "clang++")
+        env = os.environ.get("CXX")
+        if env:
+            return env
+        for cand in ("c++", "g++", "clang++"):
+            found = shutil.which(cand)
+            if found:
+                return found
+        self.skipTest("no C++ compiler found")
+
+    def _is_clang(self, cxx: str) -> bool:
+        try:
+            ver = subprocess.run(
+                [cxx, "--version"], capture_output=True, text=True, timeout=15
+            )
+            return "clang" in (ver.stdout + ver.stderr).lower()
+        except Exception:
+            return False
 
     def _compile_ether_harness(self, tmp: Path, extra_flags=()) -> Path:
         inc = tmp / "inc"
@@ -715,18 +731,24 @@ class EtherTeardownAndUbTest(unittest.TestCase):
             harness = tmp / "macos_util_harness.cpp"
             harness.write_text(MACOS_UTIL_HARNESS_CPP, encoding="utf-8")
 
+            cxx = self._cxx()
+            ptr_cmp_flag = (
+                "-Werror=tautological-pointer-compare"
+                if self._is_clang(cxx)
+                else "-Werror=address"
+            )
             for emul_ppc in (1, 0):
                 exe = tmp / f"macos_util_harness_{emul_ppc}"
                 res = subprocess.run(
                     [
-                        self._cxx(),
+                        cxx,
                         "-std=c++11",
                         "-g",
                         "-O1",
                         "-fsanitize=address,undefined",
                         "-fno-omit-frame-pointer",
                         f"-DEMULATED_PPC={emul_ppc}",
-                        "-Werror=tautological-pointer-compare",
+                        ptr_cmp_flag,
                         f"-I{inc}",
                         str(MACOS_UTIL_CPP),
                         str(harness),
