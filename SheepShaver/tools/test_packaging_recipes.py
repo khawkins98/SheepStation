@@ -70,6 +70,7 @@ class HomebrewCaskTests(unittest.TestCase):
                 [ruby, "-c", str(HOMEBREW_CASK)],
                 capture_output=True,
                 text=True,
+                timeout=30,
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -221,7 +222,13 @@ class LinuxPackagingRecipeTests(unittest.TestCase):
             self.assertIn(flag, text)
         bash = shutil.which("bash")
         self.assertIsNotNone(bash, "bash must be available to syntax-check build-appimage.sh")
-        proc = subprocess.run([bash, "-n", str(APPIMAGE_SCRIPT)], capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            [bash, "-n", str(APPIMAGE_SCRIPT)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_cargo_binary_name_matches_flatpak_and_appimage(self) -> None:
