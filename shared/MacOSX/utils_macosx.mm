@@ -71,45 +71,82 @@ bool is_fullscreen_osx(SDL_Window * window)
 
 #endif // SDL_VERSION_ATLEAST(2, 0, 0)
 
-#if SDL_VERSION_ATLEAST(3, 0, 0) && defined(VIDEO_CHROMAKEY)
+#if SDL_VERSION_ATLEAST(3, 0, 0)
 
-// from https://github.com/zydeco/macemu/tree/rootless/
-
+// Adapted from https://github.com/zydeco/macemu/tree/rootless/ for opt-in
+// seamless / chromakey borderless transparent window overlays.
 void make_window_transparent(SDL_Window *window)
 {
 	if (!window) {
 		return;
 	}
 	NSWindow *cocoaWindow = get_nswindow(window);
-	static bool observing;
-    if (!observing) {
-		cocoaWindow.level = NSMainMenuWindowLevel + 1;
-        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-        [nc addObserverForName:NSWindowDidBecomeKeyNotification object:cocoaWindow queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification * _Nonnull note) {
-            NSWindow *window = (NSWindow *)note.object;
-            window.level = NSMainMenuWindowLevel + 1;
-        }];
-        [nc addObserverForName:NSWindowDidResignKeyNotification object:cocoaWindow queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification * _Nonnull note) {
-            NSWindow *window = (NSWindow *)note.object;
-            // hack for window to be sent behind new key window
-            [window setIsVisible:NO];
-            [window setLevel:NSNormalWindowLevel];
-            [window setIsVisible:YES];
-        }];
-        observing = true;
-    }
+	if (!cocoaWindow) {
+		return;
+	}
+
+	[cocoaWindow setOpaque:NO];
+	[cocoaWindow setBackgroundColor:[NSColor clearColor]];
+	[cocoaWindow setHasShadow:NO];
+	cocoaWindow.level = NSMainMenuWindowLevel + 1;
+
+	static NSWindow *observedWindow = nil;
+	static id becomeKeyObserver = nil;
+	static id resignKeyObserver = nil;
+	if (observedWindow != cocoaWindow) {
+		NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+		if (becomeKeyObserver) {
+			[nc removeObserver:becomeKeyObserver];
+			[becomeKeyObserver release];
+			becomeKeyObserver = nil;
+		}
+		if (resignKeyObserver) {
+			[nc removeObserver:resignKeyObserver];
+			[resignKeyObserver release];
+			resignKeyObserver = nil;
+		}
+		observedWindow = cocoaWindow;
+		becomeKeyObserver = [[nc addObserverForName:NSWindowDidBecomeKeyNotification
+		                                     object:cocoaWindow
+		                                      queue:[NSOperationQueue mainQueue]
+		                                 usingBlock:^(NSNotification * _Nonnull note) {
+			NSWindow *w = (NSWindow *)note.object;
+			w.level = NSMainMenuWindowLevel + 1;
+		}] retain];
+		resignKeyObserver = [[nc addObserverForName:NSWindowDidResignKeyNotification
+		                                     object:cocoaWindow
+		                                      queue:[NSOperationQueue mainQueue]
+		                                 usingBlock:^(NSNotification * _Nonnull note) {
+			NSWindow *w = (NSWindow *)note.object;
+			// Lower behind newly activated macOS windows while preserving visibility.
+			[w setIsVisible:NO];
+			[w setLevel:NSNormalWindowLevel];
+			[w setIsVisible:YES];
+		}] retain];
+	}
 }
 
 void set_mouse_ignore(SDL_Window *window, int flag) {
 	if (!window) {
 		return;
 	}
+	const BOOL ignore = flag ? YES : NO;
+	if ([NSThread isMainThread]) {
+		NSWindow *cocoaWindow = get_nswindow(window);
+		if (cocoaWindow) {
+			cocoaWindow.ignoresMouseEvents = ignore;
+		}
+		return;
+	}
 	dispatch_async(dispatch_get_main_queue(), ^{
-		get_nswindow(window).ignoresMouseEvents = flag;
+		NSWindow *cocoaWindow = get_nswindow(window);
+		if (cocoaWindow) {
+			cocoaWindow.ignoresMouseEvents = ignore;
+		}
 	});
 }
 
-#endif // SDL_VERSION_ATLEAST(3, 0, 0) && defined(VIDEO_CHROMAKEY)
+#endif // SDL_VERSION_ATLEAST(3, 0, 0)
 
 void set_menu_bar_visible_osx(bool visible)
 {

@@ -82,6 +82,7 @@ prefs_desc common_prefs_items[] = {
 	{"scale_nearest",TYPE_BOOLEAN,false,"nearest neighbor scaling"},
 	{"scale_integer",TYPE_BOOLEAN,false,"integer scaling"},
 	{"dynamic_resize",TYPE_BOOLEAN,false,"ask the guest to follow settled host window resizes"},
+	{"seamless",TYPE_BOOLEAN,false,"opt-in transparent desktop cutout over guest Mac OS 9 windows (default false)"},
 	{"video_mode_list",TYPE_STRING,false,"available resolution policy: legacy (default) or full"},
 	{"cpuclock", TYPE_INT32, 0,			"CPU clock [MHz] of system info"},
 	{"timescale", TYPE_INT32, 0,			"diagnostic guest time scale [1-16]"},
@@ -199,6 +200,7 @@ void AddPrefsDefaults(void)
 	// boot-size-capped contract. A frontend may opt a newly created VM into the
 	// independent resize and full-mode-list policies (#632/#634).
 	PrefsAddBool("dynamic_resize", false);
+	PrefsAddBool("seamless", false);
 	PrefsAddString("video_mode_list", "legacy");
 
 #ifdef __APPLE__

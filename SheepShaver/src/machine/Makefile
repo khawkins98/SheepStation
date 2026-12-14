@@ -105,6 +105,7 @@ TESTS += test_host_battery test_dev_pmu
 TESTS += test_vm_snapshot test_ram_cow_alias
 TESTS += test_newworld_device_save_restore
 TESTS += test_cpu_mmu_snapshot
+TESTS += test_seamless_regions
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
 test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
@@ -250,6 +251,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_adb_hle_key_ring
 	./test_host_page_prot
 	./test_nqd_geometry
+	./test_seamless_regions
 	./test_ns_time_mode
 	./test_ns_cpu_model
 	./test_ns_architecture
@@ -444,6 +446,9 @@ test_mouse_button_queue: test_mouse_button_queue.cpp ../../../shared/include/adb
 # bounds, positive/negative traversal, and same-surface overlap. #890.
 test_nqd_geometry: test_nqd_geometry.cpp ../include/nqd_geometry.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_nqd_geometry.cpp
+
+test_seamless_regions: test_seamless_regions.cpp ../seamless_regions.cpp ../include/seamless_regions.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DSEAMLESS_NO_GUEST -Wall -Wextra -Werror -o $@ test_seamless_regions.cpp ../seamless_regions.cpp
 
 test_ns_time_mode: test_ns_time_mode.cpp ../include/ns_time_mode.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_time_mode.cpp
