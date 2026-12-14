@@ -331,6 +331,13 @@ func run() error {
 	var keyboard net.Conn
 	name, args, delay := "galculator", []string{}, 300*time.Millisecond
 	if len(os.Args) == 2 && os.Args[1] == "--browser" {
+		if rgb {
+			// Only the credited Firefox helper has been measured at 120 Hz.
+			// Request the shorter interval once before launching the client.
+			// Unsupported modes keep the existing headless output. Neither the
+			// Mac scanout nor the one-frame credit changes.
+			_, _ = invoke("swaymsg", "output * mode 512x384@120Hz")
+		}
 		keyboard, err = device(path, bindKeyboard)
 		if err != nil {
 			return err
