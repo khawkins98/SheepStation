@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"math/rand"
@@ -98,5 +99,62 @@ func TestShortFrameWrite(t *testing.T) {
 	var enc frameEncoder
 	if err := enc.encode(shortFrameWriter{}, 7, browserPixels(false), 1, focusInfo{5, 1, 0}); err != io.ErrShortWrite {
 		t.Fatal("expected failure on truncated frame", err)
+	}
+}
+
+func TestFrameIDRecycling(t *testing.T) {
+	var ids frameIDs
+	var previous uint32
+	for i := 0; i < 100000; i++ {
+		id, err := ids.next()
+		if err != nil || id != [2]uint32{6, 9}[i%2] {
+			t.Fatalf("capture %d: id %d, %v", i, id, err)
+		}
+		if current, err := ids.frameEvent(8, 0, nil); current || err != nil {
+			t.Fatal("buffer release routed to frame")
+		}
+		if previous != 0 {
+			if current, err := ids.frameEvent(1, 1, binary.NativeEndian.AppendUint32(nil, previous)); current || err != nil {
+				t.Fatal("delete_id", i, err)
+			}
+		}
+		if current, err := ids.frameEvent(id, 2, make([]byte, 12)); !current || err != nil {
+			t.Fatal("ready", i, err)
+		}
+		previous = id
+	}
+}
+
+func TestFrameIDRequiresDeletion(t *testing.T) {
+	var ids frameIDs
+	first, _ := ids.next()
+	second, _ := ids.next()
+	if _, err := ids.next(); err == nil {
+		t.Fatal("recycled an unacknowledged ID")
+	}
+	ack := binary.NativeEndian.AppendUint32(nil, first)
+	for _, bad := range []struct {
+		obj  uint32
+		op   uint16
+		body []byte
+	}{
+		{first, 2, make([]byte, 12)}, // late ready
+		{1, 0, ack},                  // display error
+		{1, 1, ack[:3]},
+		{1, 1, binary.NativeEndian.AppendUint32(nil, second)},
+		{1, 1, binary.NativeEndian.AppendUint32(nil, 8)},
+	} {
+		if current, err := ids.frameEvent(bad.obj, bad.op, bad.body); current || err == nil {
+			t.Fatal("accepted invalid reply", bad)
+		}
+		if _, err := ids.next(); err == nil {
+			t.Fatal("invalid reply released an ID")
+		}
+	}
+	if _, err := ids.frameEvent(1, 1, ack); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ids.frameEvent(1, 1, ack); err == nil {
+		t.Fatal("duplicate delete_id")
 	}
 }

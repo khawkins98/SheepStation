@@ -75,6 +75,48 @@ type update struct {
 
 var lostView = errors.New("unowned output")
 
+// IDs 1–5 are permanent bindings, 7 and 8 the shm pool and buffer.
+// Alternate two frame IDs so destroy and the next capture can be sent
+// together. Only wl_display.delete_id permits reuse, never frame.ready.
+// This private connection destroys no other objects during capture.
+type frameIDs struct {
+	current, retiring uint32
+}
+
+// Called initially and only after sending destroy for the current frame.
+func (ids *frameIDs) next() (uint32, error) {
+	if ids.retiring != 0 {
+		return 0, fmt.Errorf("missing delete_id for frame %d", ids.retiring)
+	}
+	ids.retiring = ids.current
+	if ids.current == 6 {
+		ids.current = 9
+	} else {
+		ids.current = 6
+	}
+	return ids.current, nil
+}
+
+func (ids *frameIDs) frameEvent(obj uint32, op uint16, b []byte) (bool, error) {
+	switch obj {
+	case 1: // wl_display
+		if op == 0 {
+			return false, fmt.Errorf("Wayland error %q", b)
+		}
+		if op != 1 || len(b) != 4 || ids.retiring == 0 || binary.NativeEndian.Uint32(b) != ids.retiring {
+			return false, fmt.Errorf("unexpected Wayland delete_id")
+		}
+		ids.retiring = 0
+		return false, nil
+	case 2, 3, 4, 5, 7, 8:
+		return false, nil // e.g. wl_buffer.release
+	}
+	if obj != ids.current {
+		return false, fmt.Errorf("unexpected screencopy object %d", obj)
+	}
+	return true, nil
+}
+
 func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) error {
 	if err := bind(c, "zwlr_screencopy_manager_v1", "wl_output", "wl_shm"); err != nil {
 		return err
@@ -83,9 +125,11 @@ func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) er
 	var format uint32
 	raw := make([]byte, bytesPerFrame)
 	fresh := false
-	for id := uint32(6); id < 65536; id++ {
-		if id == 7 {
-			id = 9
+	var ids frameIDs
+	for {
+		id, err := ids.next()
+		if err != nil {
+			return err
 		}
 		if err := request(c, 3, 0, id, 0, 4); err != nil {
 			return err
@@ -109,10 +153,11 @@ func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) er
 			if _, err := io.ReadFull(c, b); err != nil {
 				return err
 			}
-			if obj == 1 && uint16(tag) == 0 {
-				return fmt.Errorf("Wayland error %q", b)
+			current, err := ids.frameEvent(obj, uint16(tag), b)
+			if err != nil {
+				return err
 			}
-			if obj != id {
+			if !current {
 				continue
 			}
 			switch uint16(tag) {
@@ -192,8 +237,6 @@ func damage(c *net.UnixConn, pid int, stop chan struct{}, events chan update) er
 		}
 	next:
 	}
-	return fmt.Errorf("frame bound reached")
-
 }
 
 // A nil done channel disables exit reporting for the browser, calculator
