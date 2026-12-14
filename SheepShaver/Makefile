@@ -1268,8 +1268,8 @@ test-vnmsubfp-fused: build-ss
 		"$$tmpdir/test-vnmsubfp-fused"
 	@python3 jit-test/run-vector-fp-native.py vnmsubfp
 
-.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-self-loop-persist test-altivec-sat-qc test-vmx-fft-parity bench-vmx-fft
-test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-self-loop-persist test-altivec-sat-qc test-vmx-fft-parity
+.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-altivec-fp-rounding test-self-loop-persist test-altivec-sat-qc test-vmx-fft-parity bench-vmx-fft
+test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-altivec-fp-rounding test-self-loop-persist test-altivec-sat-qc test-vmx-fft-parity
 test-vcmpgtfp-native: build-ss
 	@python3 jit-test/run-vector-fp-native.py vcmpgtfp
 test-vrsqrtefp-native: build-ss
@@ -1278,6 +1278,8 @@ test-vr-ra: build-ss
 	@python3 jit-test/run-vr-ra.py
 test-altivec-fp-fast: build-ss
 	@python3 jit-test/run-altivec-fp-fast.py
+test-altivec-fp-rounding: build-ss
+	@python3 jit-test/run-altivec-fp-rounding.py
 test-self-loop-persist: build-ss
 	@python3 jit-test/run-self-loop-persist.py
 test-altivec-sat-qc: build-ss
