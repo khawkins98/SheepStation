@@ -38,7 +38,10 @@ def admitted(kit, generation):
             try:
                 if identity != installed_identity(kit):
                     return False
-            except (ValueError, OSError):
+                import provision
+
+                provision.check_installed(kit)
+            except (ValueError, OSError, ImportError):
                 return False
         return record == f"enabled {identity} {generation}\n".encode()
 
@@ -172,6 +175,16 @@ def transition(kit, action, *, original=None):
         identity, args = prepared(kit, state)
         if (bound and bound != identity) or (original and original != identity):
             raise ValueError("workspace changed")
+        if original:
+            try:
+                import provision
+
+                provision.check_installed(kit)
+            except (OSError, ValueError, ImportError):
+                status["problem"] = (
+                    "The installed launchers or application packages are missing or invalid. Restore them from a backup of this installation."
+                )
+                return status
         with directory(state) as fd:
             root = state / ".uc-packages"
             status["busy"] = fd is None

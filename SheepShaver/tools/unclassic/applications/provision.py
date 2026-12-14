@@ -230,6 +230,12 @@ def _inputs(kit, root, system_sha256, raw):
     }
     for name in ("vmlinuz-virt", "initramfs-virt"):
         inputs["boot/" + name] = (Path(config["boot"]) / name, ALPINE["boot/" + name])
+    inputs.update(_launch_inputs(kit, root))
+    return inputs
+
+
+def _launch_inputs(kit, root):
+    inputs = {}
     for prefix, names in BUILDS.items():
         pins = {}
         for line in _read(kit / prefix / "pins", 4096).decode("ascii").splitlines():
@@ -254,6 +260,15 @@ def _inputs(kit, root, system_sha256, raw):
         catalog._hex(pin, HEX)
         inputs[f"packages/{name}.tar"] = (root / f"trial-{name}-{pin}.tar", pin)
     return inputs
+
+
+def check_installed(kit):
+    """Check the installed inventory without hashing large files on every poll."""
+    # Read only bounded pins and pointers. Launch still verifies actual
+    # content under the package lock, independent of this readiness check.
+    inputs = _launch_inputs(kit, kit / "state/.uc-packages")
+    for name, (path, _) in inputs.items():
+        _file(path, LIMITS.get(name, 300 * MIB))
 
 
 def export(source: Path, destination: Path, system_sha256: str, *, raw=None) -> str:
@@ -340,6 +355,15 @@ def install(source: Path, destination: Path, sha256: str) -> Path:
     """Install offline into a new private directory. Never register or launch."""
     with _locked(source):
         files = _manifest(source, sha256)
+        # A partial destination blocks retries to protect an existing disk.
+        # Reject bad media before reserving that path. Still verify each
+        # private clone below in case an input changes after this check.
+        for name, item in files.items():
+            with _payload(source / name, item["size"]) as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != item["sha256"]:
+                    raise ValueError("setup content changed")
+        if _active(source / "packages")[0] != files["packages/base.tar"]["sha256"]:
+            raise ValueError("invalid package catalogue")
         _fresh(source, destination)
         state = destination / "state"
         root = state / ".uc-packages"

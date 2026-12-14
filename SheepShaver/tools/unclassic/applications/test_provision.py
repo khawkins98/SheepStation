@@ -288,7 +288,7 @@ class Provision(unittest.TestCase):
         mark(self.bundle / "helper", "org.example.private")
         with self.assertRaisesRegex(ValueError, "metadata"):
             p.install(self.bundle, self.fresh, digest)
-        self.assertFalse((self.fresh / "kit.json").exists())
+        self.assertFalse(self.fresh.exists())
 
     def test_bundle_nested_symlink(self):
         digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
@@ -417,14 +417,62 @@ class Provision(unittest.TestCase):
         self.assertTrue(p.probe(self.bundle, digest))
         with self.assertRaises(ValueError):
             p.install(self.bundle, self.fresh, digest)
-        self.assertFalse((self.fresh / "kit.json").exists())
+        self.assertFalse(self.fresh.exists())
         target.write_bytes(b"helper")
-        with self.assertRaises(FileExistsError):
-            p.install(self.bundle, self.fresh, digest)
+        self.assertEqual(p.install(self.bundle, self.fresh, digest), self.fresh)
         target.unlink()
         target.symlink_to(self.kit / "helper")
         with self.assertRaises(ValueError):
             p.probe(self.bundle, digest)
+
+    def test_private_clone_still_checked_after_input_preflight(self):
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        clone = p._clone
+
+        def changed(path, target, size):
+            if path == self.bundle / "helper":
+                path.write_bytes(b"forged")
+            return clone(path, target, size)
+
+        with patch.object(p, "_clone", changed), self.assertRaises(ValueError):
+            p.install(self.bundle, self.fresh, digest)
+        self.assertTrue(self.fresh.is_dir())
+        self.assertFalse((self.fresh / "kit.json").exists())
+
+    def test_settings_checks_installed_files_before_submission_and_admission(self):
+        parent = self.base / "installer"
+        parent.mkdir(mode=0o700)
+        digest = p.export(self.kit, parent / "Media", pin(b"fresh Mac"))
+        (parent / "install.sha256").write_text(digest + "\n")
+        target = parent / "Workspace"
+        root = target / "state/.uc-packages"
+        self.assertEqual(connection.manage(parent, "setup")["connection"], "enabled")
+        record = target / "sheepstation.connection"
+        generation = record.read_text().split()[-1]
+        self.assertTrue(connection.admitted(target, generation))
+        disk = root / "workspace.dsk"
+        disk.write_bytes(b"edited!!!")
+        with patch.object(connection, "submit") as submit:
+            for path in (
+                target / "helper",
+                target / "build/SoftwareCenter.bin",
+                target / "trials/library-helper",
+                root / f"{self.digest}.tar",
+                root / f"approved-mousepad-{self.digest}",
+                root / f"trial-mousepad-{pin(b'mousepad')}.tar",
+            ):
+                with self.subTest(path=path):
+                    saved = path.rename(self.base / "saved")
+                    self.assertFalse(connection.manage(parent, "status")["ready"])
+                    self.assertIn(
+                        "launchers", connection.manage(parent, "open")["problem"]
+                    )
+                    self.assertFalse(connection.admitted(target, generation))
+                    saved.rename(path)
+                    self.assertTrue(connection.manage(parent, "status")["ready"])
+            submit.assert_not_called()
+            self.assertTrue(connection.admitted(target, generation))
+            self.assertEqual(disk.read_bytes(), b"edited!!!")
 
     def test_missing_disk_blocks_publication(self):
         digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
