@@ -2,6 +2,7 @@
 #include <stdio.h>
 
 #ifdef UNCLASSIC_MANAGED
+#include <AppleEvents.h>
 #include "profile.h"
 #include "shortcut.h"
 
@@ -538,13 +539,18 @@ static void mouse(EventRecord *e)
             SetPort(window);
             GlobalToLocal(&p);
             if (PtInRect(p, &image) && ensureFocus()) {
-                syncModifiers((uint16_t)(e->modifiers & 0xFF00u));
+                uint16_t rawMods = (uint16_t)(e->modifiers & 0xFF00u);
+                int rightClick = ((rawMods & (UC3_MOD_CONTROL | UC3_MOD_RIGHT_CONTROL)) != 0u) &&
+                                 ((rawMods & UC3_MOD_CMD) == 0u);
+                syncModifiers(rightClick
+                                  ? (uint16_t)(rawMods & ~(UC3_MOD_CONTROL | UC3_MOD_RIGHT_CONTROL))
+                                  : rawMods);
                 if (p.h != lastMousePt.h || p.v != lastMousePt.v) {
                     lastMousePt = p;
                     uc3_input_pointer(&session, UC3_INPUT_POINTER_MOVE,
                                       (uint16_t)p.h, (uint16_t)p.v, mouseButtons);
                 }
-                mouseButtons = UC3_BTN_LEFT;
+                mouseButtons = rightClick ? UC3_BTN_RIGHT : UC3_BTN_LEFT;
                 mouseDownInImage = 1;
                 if (!uc3_input_pointer(&session, UC3_INPUT_POINTER_BUTTON,
                                        (uint16_t)p.h, (uint16_t)p.v, mouseButtons)) {
@@ -559,6 +565,23 @@ static void mouse(EventRecord *e)
     }
 }
 
+static pascal OSErr onOpenAppAE(const AppleEvent *ev, AppleEvent *reply, int32_t refcon)
+{
+    (void)ev;
+    (void)reply;
+    (void)refcon;
+    return noErr;
+}
+
+static pascal OSErr onQuitAE(const AppleEvent *ev, AppleEvent *reply, int32_t refcon)
+{
+    (void)ev;
+    (void)reply;
+    (void)refcon;
+    quit = 1;
+    return noErr;
+}
+
 int main(void)
 {
     InitGraf(&qd.thePort);
@@ -570,6 +593,10 @@ int main(void)
     InitCursor();
     SetEventMask(everyEvent);
     MakeDataExecutable(stub, sizeof stub);
+    AEInstallEventHandler(kCoreEventClass, kAEOpenApplication,
+                          NewAEEventHandlerUPP(onOpenAppAE), 0, false);
+    AEInstallEventHandler(kCoreEventClass, kAEQuitApplication,
+                          NewAEEventHandlerUPP(onQuitAE), 0, false);
 
     if (!readProfile()) return 1;
 
@@ -741,6 +768,9 @@ int main(void)
             }
             case updateEvt:
                 if ((WindowPtr)e.message == window) draw();
+                break;
+            case kHighLevelEvent:
+                AEProcessAppleEvent(&e);
                 break;
             }
         }
@@ -1089,6 +1119,9 @@ int main(void)
                 break;
             case updateEvt:
                 if ((WindowPtr)e.message == window) draw();
+                break;
+            case kHighLevelEvent:
+                AEProcessAppleEvent(&e);
                 break;
             }
         }

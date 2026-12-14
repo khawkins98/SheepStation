@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
@@ -65,6 +66,8 @@ class UnclassicSessions {
         std::vector<uint8_t> clip_data;
         uint64_t traps = 0;
         uint64_t frames = 0;
+        uint64_t rx_bytes = 0;
+        uint64_t frame_bytes = 0;
     };
 
     Slot slots[UC3_MAX_SESSIONS];
@@ -74,11 +77,22 @@ class UnclassicSessions {
     uint32_t owner_grant = 0;
     uint64_t total_traps_ = 0;
     uint64_t total_frames_ = 0;
+    uint64_t total_rx_bytes_ = 0;
+    uint64_t total_frame_bytes_ = 0;
 
     // Never wrap a session generation or focus grant back to a previously issued ID.
     uint32_t issue() { return serial == UINT32_MAX ? 0 : ++serial; }
 
     void retire(Slot &s) {
+        if (s.active && s.traps > 0) {
+            fprintf(stderr,
+                    "[UC3-STATS] session=%u frames=%llu traps=%llu rx_bytes=%llu frame_bytes=%llu\n",
+                    s.id,
+                    (unsigned long long)s.frames,
+                    (unsigned long long)s.traps,
+                    (unsigned long long)s.rx_bytes,
+                    (unsigned long long)s.frame_bytes);
+        }
         if (s.active && owner_session == s.id && owner_gen == s.generation) {
             owner_session = 0;
             owner_gen = 0;
@@ -485,6 +499,8 @@ class UnclassicSessions {
                 if (!writeGuestBytes(dst_addr, pp + off, line_bytes))
                     return UC3_ERR_INVALID_BUFFER;
                 off += line_bytes;
+                s.frame_bytes += line_bytes;
+                total_frame_bytes_ += line_bytes;
             }
             if (x < min_x) min_x = x;
             if (y < min_y) min_y = y;
@@ -523,6 +539,8 @@ class UnclassicSessions {
                 const ssize_t n = recv(s.fd, tmp, want, 0);
                 if (n > 0) {
                     s.rx_buf.insert(s.rx_buf.end(), tmp, tmp + n);
+                    s.rx_bytes += uint64_t(n);
+                    total_rx_bytes_ += uint64_t(n);
                 } else if (n == 0) {
                     close(s.fd);
                     s.fd = -1;
@@ -728,6 +746,22 @@ public:
     uint64_t total_frames() const {
 #ifdef __APPLE__
         return total_frames_;
+#else
+        return 0;
+#endif
+    }
+
+    uint64_t total_rx_bytes() const {
+#ifdef __APPLE__
+        return total_rx_bytes_;
+#else
+        return 0;
+#endif
+    }
+
+    uint64_t total_frame_bytes() const {
+#ifdef __APPLE__
+        return total_frame_bytes_;
 #else
         return 0;
 #endif

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import selectors
 import socket
@@ -251,7 +252,7 @@ def coalesce_rects(
     fb_h: int,
     max_rects: int = 32,
 ) -> list[tuple[int, int, int, int]]:
-    """Clip dirty rectangles to framebuffer bounds and bound rect count."""
+    """Clip dirty rectangles to framebuffer bounds, deduplicate, and bound area/count."""
     clipped: list[tuple[int, int, int, int]] = []
     for x, y, w, h in rects:
         x0 = max(0, x)
@@ -262,14 +263,15 @@ def coalesce_rects(
             clipped.append((x0, y0, x1 - x0, y1 - y0))
     if not clipped:
         return []
-    # Deduplicate exact duplicates and merge contained rects quickly.
-    if len(clipped) > max_rects:
-        min_x = min(r[0] for r in clipped)
-        min_y = min(r[1] for r in clipped)
-        max_x = max(r[0] + r[2] for r in clipped)
-        max_y = max(r[1] + r[3] for r in clipped)
+    deduped = list(dict.fromkeys(clipped))
+    total_area = sum(w * h for _, _, w, h in deduped)
+    if len(deduped) > max_rects or (len(deduped) > 1 and total_area > (fb_w * fb_h * 3) // 4):
+        min_x = min(r[0] for r in deduped)
+        min_y = min(r[1] for r in deduped)
+        max_x = max(r[0] + r[2] for r in deduped)
+        max_y = max(r[1] + r[3] for r in deduped)
         return [(min_x, min_y, max_x - min_x, max_y - min_y)]
-    return clipped
+    return deduped
 
 
 def _rfb_set_pixel_format_32le() -> bytes:
@@ -349,6 +351,7 @@ class RfbSession:
     revision: int = 0
     dirty_rects: list[tuple[int, int, int, int]] = field(default_factory=list)
     dirty_full: bool = False
+    has_pixels: bool = False
 
     # Input tracking
     held_mods: set[int] = field(default_factory=set)
@@ -364,7 +367,12 @@ class RfbSession:
     # Metrics (useful for tests & diagnostics)
     fb_requests_sent: int = 0
     dropped_server_cut_count: int = 0
+    frames_emitted: int = 0
+    frame_bytes_emitted: int = 0
+    release_all_count: int = 0
+    pause_transitions: int = 0
     closed: bool = False
+    trace: bool = field(default_factory=lambda: os.environ.get("UC3_TRACE") == "1")
 
     def _emit_mux(self, flags: int, payload: bytes = b"") -> None:
         if not self.closed:
@@ -451,6 +459,8 @@ class RfbSession:
             self.dirty_rects.clear()
             self.dirty_full = True
             self.need_full_frame = True
+            self.has_pixels = False
+            self.pending_credit_rev = None
 
     def _parse_server_msg(self) -> bool:
         buf = self.rfb_buf
@@ -559,11 +569,13 @@ class RfbSession:
                     arr = np.frombuffer(buf, dtype=np.uint8, count=nbytes, offset=off).reshape(h, w, 4)
                     fb[y : y + h, x : x + w] = arr
                     del arr
+                    self.has_pixels = True
                     new_rects.append((x, y, w, h))
             elif enc == RFB_ENC_COPYRECT:
                 _, x, y, w, h, sx, sy = item
                 if w > 0 and h > 0:
                     fb[y : y + h, x : x + w] = fb[sy : sy + h, sx : sx + w].copy()
+                    self.has_pixels = True
                     new_rects.append((x, y, w, h))
             elif enc == RFB_ENC_DESKTOP_SIZE:
                 _, _, _, w, h = item
@@ -585,6 +597,8 @@ class RfbSession:
         if resized is not None:
             rw, rh = resized
             self.width, self.height = rw, rh
+            if self.trace:
+                print("TRACE_RESIZED", self.channel_id, f"{rw}x{rh}", flush=True)
             self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", rw, rh, 0)))
         self.dirty_rects.extend(new_rects)
         self._maybe_emit_frame()
@@ -612,6 +626,7 @@ class RfbSession:
             or self.paused
             or self.pending_credit_rev is not None
             or self.fb is None
+            or not self.has_pixels
         ):
             return
         if self.dirty_full:
@@ -639,6 +654,10 @@ class RfbSession:
             pixels = normalize_pixels(patch, self.pixel_depth)
             payload.extend(struct.pack(">HHHH", x, y, w, h))
             payload.extend(pixels)
+        self.frames_emitted += 1
+        self.frame_bytes_emitted += len(payload)
+        if self.trace:
+            print("TRACE_FRAME", self.channel_id, rev, f"{self.fb_w}x{self.fb_h}", len(rects), len(payload), flush=True)
         self.send_uc3(pack_host_msg(UC3H_FRAME, bytes(payload)))
 
     def _handle_server_cut_text(self, text: bytes) -> None:
@@ -646,6 +665,7 @@ class RfbSession:
         if now > self.clip_copy_armed_until:
             self.clip_copy_armed_until = 0.0
             self.dropped_server_cut_count += 1
+            print("UC3_CLIP_DROPPED", self.channel_id, self.epoch, self.dropped_server_cut_count, flush=True)
             return
         self.clip_copy_armed_until = 0.0
         clipped = text[:UC3_CLIP_MAX_BYTES]
@@ -685,6 +705,8 @@ class RfbSession:
             out.extend(_rfb_pointer_event(0, self.pointer_x, self.pointer_y))
         self.clip_copy_armed_until = 0.0
         if out and self.rfb_stage == "running":
+            self.release_all_count += 1
+            print("UC3_RELEASE_ALL", self.channel_id, self.epoch, self.release_all_count, flush=True)
             self._emit_rfb(bytes(out))
 
     def on_uc3_message(self, msg_type: int, flags: int, payload: bytes) -> None:
@@ -694,6 +716,8 @@ class RfbSession:
             if len(payload) != 4:
                 raise ValueError("invalid UC3H_PRESENT")
             rev = struct.unpack_from(">I", payload, 0)[0]
+            if self.trace:
+                print("TRACE_PRESENT", self.channel_id, rev, "pending=", self.pending_credit_rev, flush=True)
             if self.pending_credit_rev is not None and rev == self.pending_credit_rev:
                 self.pending_credit_rev = None
                 self._maybe_emit_frame()
@@ -706,6 +730,8 @@ class RfbSession:
             paused = payload[0] != 0
             if paused != self.paused:
                 self.paused = paused
+                self.pause_transitions += 1
+                print("UC3_PAUSE", self.channel_id, self.epoch, int(paused), self.fb_requests_sent, flush=True)
                 if not paused:
                     self._maybe_emit_frame()
                     self._maybe_request_update()
@@ -738,6 +764,9 @@ class RfbSession:
                 self.pixel_depth = depth
                 self.dirty_full = True
             self.width, self.height = w, h
+            self.pending_credit_rev = None
+            if self.trace:
+                print("TRACE_RESIZE", self.channel_id, f"{w}x{h}", flush=True)
             if self.rfb_stage == "running":
                 self._emit_rfb(_rfb_set_desktop_size(w, h, self.screens))
             return
@@ -904,6 +933,19 @@ class MuxRelay:
                 self._queue_mux(conn.channel_id, conn.epoch, UC3_MUX_CLOSE)
         if conn.rfb is not None:
             conn.rfb.closed = True
+            print(
+                "UC3_STATS",
+                conn.rfb.channel_id,
+                conn.rfb.epoch,
+                conn.rfb.app_id,
+                conn.rfb.frames_emitted,
+                conn.rfb.frame_bytes_emitted,
+                conn.rfb.fb_requests_sent,
+                conn.rfb.dropped_server_cut_count,
+                conn.rfb.release_all_count,
+                conn.rfb.pause_transitions,
+                flush=True,
+            )
         if self.menu is not None and conn.channel_id is not None:
             self.menu.finish(("uc3", conn.channel_id), time.monotonic())
         if closed_reason is not None and fd >= 0:
@@ -1122,6 +1164,11 @@ class MuxRelay:
                         except BlockingIOError:
                             continue
                         peer.setblocking(False)
+                        for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+                            try:
+                                peer.setsockopt(socket.SOL_SOCKET, opt, 4 * 1024 * 1024)
+                            except OSError:
+                                pass
                         conn = _ClientConn(sock=peer)
                         self.clients[peer.fileno()] = conn
                         self.sel.register(peer, selectors.EVENT_READ, data=conn)
