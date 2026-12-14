@@ -197,7 +197,7 @@ def main():
                     if args.action == "workspace":
                         from workspace import in_use
 
-                        with in_use(root):
+                        with in_use(root) as args.workspace_guard:
                             if args.connection is not None:
                                 from connection import admitted
 

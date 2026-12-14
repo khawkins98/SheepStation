@@ -2,13 +2,86 @@ import base64
 import os
 import select
 import socket
+import tempfile
 import unittest
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import shared as duo
+import workspace
+
+
+class WorkspaceDrain(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.marker = self.root / "workspace.in-use"
+        self.args = SimpleNamespace(boot="", live="", workspace_disk=self.root / "disk")
+        self.mac = Mock(returncode=0)
+        self.mac.poll.return_value = 0
+        self.spawn = stack.enter_context(patch.object(duo.sp, "Popen"))
+        self.drain = stack.enter_context(patch.object(duo.run, "drain_mac"))
+
+    def test_refused_spawn_frees_marker(self):
+        self.spawn.side_effect = FileNotFoundError()
+        with self.assertRaises(FileNotFoundError), workspace.in_use(self.root) as guard:
+            self.args.workspace_guard = guard
+            with duo.mac_session(self.args, []):
+                self.fail("unexpected launch")
+        self.drain.assert_not_called()
+        self.assertFalse(self.marker.exists())
+
+    def test_unguarded_disk(self):
+        with self.assertRaises(ValueError), duo.mac_session(self.args, []):
+            self.fail("unexpected launch")
+        self.spawn.assert_not_called()
+
+    def run_shared(self, listener):
+        self.spawn.side_effect = [nullcontext(Mock(pid=1)), self.mac]
+        hello = b"HELLO W 1 2 47fa29e8-38a1-40a2-be88-968868d22d60"
+        with (
+            workspace.in_use(self.root) as guard,
+            patch.object(duo.run, "linux_args", return_value=[]),
+            patch.object(duo.run, "stop_linux"),
+            patch.object(duo, "bootstrap"),
+            patch.object(duo, "line_from", return_value=hello),
+            patch.object(duo.threading, "Thread"),
+        ):
+            self.args.workspace_guard = guard
+            return duo.shared(
+                self.root,
+                [],
+                {"W": listener},
+                SimpleNamespace(signum=0),
+                self.args,
+                None,
+            )
+
+    def test_clean_drain(self):
+        self.assertEqual(self.run_shared(Mock()), 0)
+        self.drain.assert_called_once_with(self.mac)
+        self.assertFalse(self.marker.exists())
+
+    def test_disconnect_failure_still_drains(self):
+        listener = Mock()
+        listener.close.side_effect = OSError("disconnect")
+        with self.assertRaisesRegex(OSError, "disconnect"):
+            self.run_shared(listener)
+        self.drain.assert_called_once_with(self.mac)
+        self.assertFalse(self.marker.exists())
+
+    def test_missing_drain_blocks_retry(self):
+        self.drain.side_effect = PermissionError("group")
+        with self.assertRaisesRegex(PermissionError, "group"):
+            self.run_shared(Mock())
+        self.assertTrue(self.marker.exists())
+        with self.assertRaises(SystemExit), workspace.in_use(self.root):
+            self.fail("uncertain writer")
 
 
 class Pair(unittest.TestCase):
@@ -196,8 +269,6 @@ class Pair(unittest.TestCase):
             b"\nEND 2\n",
             b"\nEND 1\n",
         ):
-            from unittest.mock import Mock, patch
-
             port = Mock()
             port.recv.side_effect = [b"UR 6 incomplete" + tail[:3], tail[3:], b""]
             with patch.object(duo.select, "select", return_value=([port], [], [])):

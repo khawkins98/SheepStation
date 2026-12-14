@@ -65,6 +65,18 @@ class SupervisorTest(unittest.TestCase):
         self.listener.listen(1)
         self.client.connect(path)
 
+    def test_drain_outlives_closed_stderr(self):
+        mac = Mock(pid=123)
+        mac.poll.return_value = 0
+        with patch.object(run.os, "killpg", side_effect=[None, ProcessLookupError]) as probe, \
+                patch.object(run.time, "monotonic", side_effect=[0, 11]), \
+                patch.object(run.time, "sleep"), \
+                patch.object(run.sys, "stderr") as err:
+            err.write.side_effect = BrokenPipeError()
+            run.drain_mac(mac)
+            err.write.assert_called()
+            self.assertEqual(probe.call_count, 2)
+
     def test_wayland_identity(self):
         for browser in (True, False):
             for web_helper in (True, False):

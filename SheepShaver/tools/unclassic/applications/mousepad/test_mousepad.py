@@ -385,7 +385,7 @@ class Mousepad(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launch.prepare(args, root)
 
-    def _startup(self, hello, volume=None):
+    def _startup(self, hello, volume=None, *, guard=None):
         # Exercise the real identity read, view record parser, socket
         # listener, relay and teardown without launching either machine.
         with ExitStack() as stack:
@@ -411,6 +411,8 @@ class Mousepad(unittest.TestCase):
             def drain(proc):
                 self.assertTrue(proc.stopped, "terminated Mac on companion error")
                 actions.append("mac")
+                if guard:
+                    raise PermissionError("trial drain")
 
             def after_fault(seconds):
                 self.assertIn("linux", actions)
@@ -464,6 +466,9 @@ class Mousepad(unittest.TestCase):
             stack.enter_context(patch.object(launch.sp, "Popen", spawn))
             stack.enter_context(patch.object(launch.time, "sleep", after_fault))
             args = SimpleNamespace(boot=work, live=work, timeout=10, vnc=True)
+            if guard:
+                args.workspace_guard = guard
+                args.workspace_disk = work / "disk"
             disk = sharing = None
             if volume is not None:
                 args.app = "mousepad"
@@ -474,6 +479,22 @@ class Mousepad(unittest.TestCase):
                 self.assertEqual(disk.recv(1), b"-")
                 self.assertEqual(disk.recv(1), b"")
             return actions
+
+    def test_workspace_trial_retains_marker_on_uncertain_drain(self):
+        import workspace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (
+                self.assertRaisesRegex(PermissionError, "trial drain"),
+                workspace.in_use(root) as guard,
+            ):
+                self._startup(
+                    b"LIBRARY 4 /usr/bin/mousepad",
+                    b"HELLO D 1001 8 47fa29e8-38a1-40a2-be88-968868d22d60",
+                    guard=guard,
+                )
+            self.assertTrue((root / "workspace.in-use").exists())
 
     def test_volume_is_a_separate_one_shot_port(self):
         hello = b"LIBRARY 4 /usr/bin/mousepad"

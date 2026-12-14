@@ -124,6 +124,13 @@ def disk_identity(disk: Path, source: Path) -> str:
     return f"{info.st_dev}.{info.st_ino}"
 
 
+class WorkspaceUse:
+    """One launch. A failed drain must survive unrelated cleanup exceptions."""
+
+    def __init__(self):
+        self.mac_active = False
+
+
 @contextmanager
 def in_use(root):
     # The catalog flock dies with this process. A hard-killed supervisor
@@ -136,9 +143,11 @@ def in_use(root):
         raise SystemExit(
             "Previous workspace may still be running. See workspace recovery in docs/dev/UNCLASSIC.md."
         ) from None
-    with stream:
-        stream.write(str(os.getpid()) + "\n")
+    guard = WorkspaceUse()
     try:
-        yield
+        with stream:
+            stream.write(str(os.getpid()) + "\n")
+        yield guard
     finally:
-        marker.unlink()
+        if not guard.mac_active:
+            marker.unlink()

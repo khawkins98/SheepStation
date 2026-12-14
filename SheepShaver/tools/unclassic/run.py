@@ -226,7 +226,11 @@ def drain_mac(mac):
         except ProcessLookupError:
             return
         if time.monotonic() >= next_notice:
-            print(f"Waiting for Mac session {mac.pid} to drain", file=sys.stderr)
+            try:
+                print(f"Waiting for Mac session {mac.pid} to drain", file=sys.stderr)
+            except (OSError, ValueError):
+                # The CLI output pipe can disappear before the Mac exits.
+                pass
             next_notice += 30
         time.sleep(0.1)
 

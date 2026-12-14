@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 import catalog
@@ -391,6 +391,26 @@ def same_boot(ids, count=3):
     )
 
 
+@contextmanager
+def mac_session(args, cmd):
+    # Both the shared desktop and an isolated trial may use the working
+    # disk. Require the workspace guard before starting either writer.
+    guard = getattr(args, "workspace_guard", None)
+    if getattr(args, "workspace_disk", None) is not None and guard is None:
+        raise ValueError("unguarded workspace disk")
+    mac = sp.Popen(cmd, start_new_session=True)
+    if guard is not None:
+        guard.mac_active = True
+    try:
+        yield mac
+    finally:
+        # The launcher may exit before its emulator. Only a successful
+        # process-group drain permits another writer to use the disk.
+        run.drain_mac(mac)
+        if guard is not None:
+            guard.mac_active = False
+
+
 def shared(work, cmd, listeners, cancel, args, rec):
     launch = run.linux_args(args.boot, work, False, args.live, work / "assets", True)
     launch += ["-device", "virtio-serial-device,id=ucport"]
@@ -453,7 +473,7 @@ def shared(work, cmd, listeners, cancel, args, rec):
             service.bind(str(work / "S"))
             service.listen(2)
         stop = threading.Event()
-        mac = sp.Popen(cmd, start_new_session=True)
+        mac = stack.enter_context(mac_session(args, cmd))
         threads = []
 
         def disconnect():
@@ -510,7 +530,6 @@ def shared(work, cmd, listeners, cancel, args, rec):
         finally:
             cancel.signum = signal.SIGTERM
             disconnect()
-            run.drain_mac(mac)
 
 
 def digest(path):

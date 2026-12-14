@@ -282,8 +282,7 @@ def serve(work, args, cancel):
         cmd = run.application_command(args, work, clone, exchange)
         if cancel.signum:
             return 128 + cancel.signum
-        mac = sp.Popen(cmd, start_new_session=True)
-        stack.callback(run.drain_mac, mac)
+        mac = stack.enter_context(shared.mac_session(args, cmd))
         if sharing:
             stop = threading.Event()
             worker = threading.Thread(
