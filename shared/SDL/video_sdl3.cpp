@@ -56,6 +56,9 @@
 
 #ifdef SDL_PLATFORM_MACOS
 #include "utils_macosx.h"
+#ifdef SHEEPSHAVER
+#include "seamless_regions.h"
+#endif
 #endif
 
 #ifdef WIN32
@@ -239,6 +242,55 @@ static std::atomic<int> s_ati_host_height{0};
  * In plain terms: never free a surface another thread may be looking at.
  * Guarded by sdl_update_video_mutex. */
 static std::vector<SDL_Surface *> s_ati_retired_surfaces;
+
+#if defined(SHEEPSHAVER) && defined(SDL_PLATFORM_MACOS)
+static bool s_seamless_enabled = false;
+static std::vector<uint8_t> s_seamless_mask;
+static uint64_t s_seamless_last_version = 0;
+static bool s_seamless_last_ok = false;
+static int s_seamless_mask_w = 0;
+static int s_seamless_mask_h = 0;
+static int s_seamless_last_mouse_ignore = -1;
+
+static bool resolve_seamless_enabled(void)
+{
+	const char *env = getenv("NS_SEAMLESS");
+	if (env && *env)
+		return strcmp(env, "1") == 0;
+	return PrefsFindBool("seamless");
+}
+
+static void seamless_update_mouse_ignore_on_main(void)
+{
+	if (!s_seamless_enabled || !sdl_window || !sdl_renderer)
+		return;
+	if (!s_seamless_last_ok || s_seamless_mask_w <= 0 || s_seamless_mask_h <= 0 ||
+	    s_seamless_mask.size() != (size_t)s_seamless_mask_w * (size_t)s_seamless_mask_h) {
+		if (s_seamless_last_mouse_ignore != 0) {
+			s_seamless_last_mouse_ignore = 0;
+			set_mouse_ignore(sdl_window, 0);
+		}
+		return;
+	}
+	float gx = 0.0f, gy = 0.0f;
+	int wx = 0, wy = 0;
+	SDL_GetGlobalMouseState(&gx, &gy);
+	SDL_GetWindowPosition(sdl_window, &wx, &wy);
+	float lx = 0.0f, ly = 0.0f;
+	if (!SDL_RenderCoordinatesFromWindow(sdl_renderer, gx - (float)wx, gy - (float)wy, &lx, &ly))
+		return;
+	const int mx = (int)lx;
+	const int my = (int)ly;
+	int ignore = 0;
+	if (mx >= 0 && mx < s_seamless_mask_w && my >= 0 && my < s_seamless_mask_h) {
+		ignore = (s_seamless_mask[(size_t)my * (size_t)s_seamless_mask_w + (size_t)mx] == 0) ? 1 : 0;
+	}
+	if (ignore != s_seamless_last_mouse_ignore) {
+		s_seamless_last_mouse_ignore = ignore;
+		set_mouse_ignore(sdl_window, ignore);
+	}
+}
+#endif
 
 static int map_display_axis(int value, int from_extent, int to_extent)
 {
@@ -1566,6 +1618,10 @@ static void delete_sdl_video_window()
 	SDL_Window   *orphan_window   = sdl_window;
 	sdl_renderer = NULL;
 	sdl_window   = NULL;
+#if defined(SHEEPSHAVER) && defined(SDL_PLATFORM_MACOS)
+	s_seamless_last_mouse_ignore = -1;
+	s_seamless_last_ok = false;
+#endif
 
 	// Renderer first: it holds resources belonging to the window.
 	if (orphan_renderer &&
@@ -1725,6 +1781,13 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			effective_flags |= SDL_WINDOW_METAL;
 
 		if (!sdl_window) {
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+			if (s_seamless_enabled && !(effective_flags & SDL_WINDOW_FULLSCREEN)) {
+				effective_flags &= ~SDL_WINDOW_RESIZABLE;
+				effective_flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
+				SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+			}
+#endif
 #ifdef VIDEO_CHROMAKEY
 			if (display_type == DISPLAY_CHROMAKEY) {
 				// A chroma-key window is a borderless overlay, not an ordinary
@@ -1744,7 +1807,11 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			SDL_SyncWindow(sdl_window); // needed for fullscreen
 			set_window_name();
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
-			ensure_managed_chrome_installed_on_main(sdl_window);
+			if (s_seamless_enabled && !(effective_flags & SDL_WINDOW_FULLSCREEN)) {
+				make_window_transparent(sdl_window);
+			} else {
+				ensure_managed_chrome_installed_on_main(sdl_window);
+			}
 #endif
 			{
 				// #1849: SDL's view of the window just created (bounded: mode changes
@@ -1832,7 +1899,11 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		sdl_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
 		if (!sdl_texture)
 			return;
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+		SDL_SetTextureBlendMode(sdl_texture, s_seamless_enabled ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+#else
 		SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
+#endif
 		sdl_cursor_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888,
 		                                      SDL_TEXTUREACCESS_STREAMING,
 		                                      NS_HW_CURSOR_MAX_DIM, NS_HW_CURSOR_MAX_DIM);
@@ -2007,7 +2078,13 @@ static bool ati_follow_staging_on_renderer_locked(void)
 		        host_surface->w, host_surface->h, SDL_GetError());
 		return false;
 	}
-	SDL_SetTextureBlendMode(replacement, SDL_BLENDMODE_NONE);
+	SDL_SetTextureBlendMode(replacement,
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+		s_seamless_enabled ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE
+#else
+		SDL_BLENDMODE_NONE
+#endif
+	);
 	if (PrefsFindBool("scale_nearest"))
 		SDL_SetTextureScaleMode(replacement, SDL_SCALEMODE_NEAREST);
 	SDL_DestroyTexture(sdl_texture);
@@ -2177,6 +2254,33 @@ static int present_sdl_video()
 		sdl_update_video_rect.h = host_surface->h;
 	}
 #endif
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+	bool seamless_mask_ok = false;
+	if (s_seamless_enabled && host_surface != NULL &&
+	    host_surface->w > 0 && host_surface->h > 0) {
+		uint64_t mask_ver = 0;
+		SeamlessMaskStats mask_stats = {};
+		seamless_mask_ok = ns_seamless_collect_mask(
+		    host_surface->w, host_surface->h,
+		    &s_seamless_mask, &mask_ver, &mask_stats);
+		const bool state_changed =
+		    (seamless_mask_ok != s_seamless_last_ok) ||
+		    (seamless_mask_ok && (mask_ver != s_seamless_last_version ||
+		                          host_surface->w != s_seamless_mask_w ||
+		                          host_surface->h != s_seamless_mask_h));
+		s_seamless_last_ok = seamless_mask_ok;
+		s_seamless_last_version = mask_ver;
+		s_seamless_mask_w = host_surface->w;
+		s_seamless_mask_h = host_surface->h;
+		seamless_update_mouse_ignore_on_main();
+		if (state_changed) {
+			sdl_update_video_rect.x = 0;
+			sdl_update_video_rect.y = 0;
+			sdl_update_video_rect.w = host_surface->w;
+			sdl_update_video_rect.h = host_surface->h;
+		}
+	}
+#endif
 	if (SDL_RectEmpty(&sdl_update_video_rect)) {
 		SDL_UnlockMutex(sdl_update_video_mutex);
 		UNLOCK_PALETTE;
@@ -2209,6 +2313,7 @@ static int present_sdl_video()
 		SDL_UnlockMutex(sdl_update_video_mutex);
 		return -1;
 	}
+	uint32_t *const tex_pixels = dstPixels;
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY && host_surface == guest_surface)
 		for (int y = 0; y < sdl_update_video_rect.h; y++) {
@@ -2244,6 +2349,25 @@ static int present_sdl_video()
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
+
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+	if (s_seamless_enabled) {
+		if (seamless_mask_ok &&
+		    s_seamless_mask.size() == (size_t)host_surface->w * (size_t)host_surface->h) {
+			seamless::ApplyMaskRectToARGB32(
+			    tex_pixels, dstPitch, s_seamless_mask.data(), host_surface->w,
+			    sdl_update_video_rect.x, sdl_update_video_rect.y,
+			    sdl_update_video_rect.w, sdl_update_video_rect.h);
+		} else {
+			// Boot/teardown fallback: force alpha=0xff so SDL_BLENDMODE_BLEND stays opaque.
+			for (int y = 0; y < sdl_update_video_rect.h; ++y) {
+				uint32_t *row = (uint32_t *)((uint8_t *)tex_pixels + (size_t)y * (size_t)dstPitch);
+				for (int x = 0; x < sdl_update_video_rect.w; ++x)
+					row[x] |= 0xff000000u;
+			}
+		}
+	}
+#endif
 
 	SDL_UnlockTexture(sdl_texture);
 
@@ -4213,6 +4337,15 @@ bool VideoInit(bool classic)
 
 	// Get screen mode from preferences
 	migrate_screen_prefs();
+#if defined(SHEEPSHAVER) && defined(SDL_PLATFORM_MACOS)
+	s_seamless_enabled = resolve_seamless_enabled();
+	s_seamless_mask.clear();
+	s_seamless_last_version = 0;
+	s_seamless_last_ok = false;
+	s_seamless_mask_w = 0;
+	s_seamless_mask_h = 0;
+	s_seamless_last_mouse_ignore = -1;
+#endif
 	const char *mode_str = NULL;
 	if (classic_mode)
 		mode_str = "win/512/342";
@@ -6214,6 +6347,12 @@ static void handle_events(void)
 						if (xl >= OFS) p += (xl - OFS) * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel;
 						if (yl >= OFS) p += (yl - OFS) * host_surface->pitch;
 						set_mouse_ignore(sdl_window, *(uint32 *)p == VIDEO_CHROMAKEY);
+					}
+#endif
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+					if (s_seamless_enabled && sdl_window &&
+					    event.motion.which != VNC_SYNTHETIC_INPUT_ID) {
+						seamless_update_mouse_ignore_on_main();
 					}
 #endif
 					/* SDL has converted window coordinates to the renderer, but
