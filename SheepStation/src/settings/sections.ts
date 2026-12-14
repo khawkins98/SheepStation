@@ -31,6 +31,7 @@ import { renderCpuClockControls } from "./cpu-clock.ts";
 import { renderDiskTransferModeControls } from "./disk-transfer-mode.ts";
 import { renderSystemArchitectureGroup } from "./system-architecture.ts";
 import {
+  guestToolsInstallSummary,
   guestToolsNotes,
   guestToolsReadiness,
   guestToolsUpdateCue,
@@ -155,6 +156,7 @@ export function printerEnabled(saved: string | null | undefined): boolean {
 export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status: GuestToolsStatus | null | undefined): string {
   const readiness = guestToolsReadiness(vm, isRunning, status);
   const updateCue = guestToolsUpdateCue(status);
+  const installSummary = guestToolsInstallSummary(status);
   const notes = guestToolsNotes(status).map((note) => `<p class="ss-text-muted" data-guest-tools-component>
       <strong>${escapeHtml(note.component)}:</strong> ${escapeHtml(note.text)}${note.guideUrl
         ? ` Or, inside the Mac, open <code>${escapeHtml(note.guideUrl)}</code> in its web browser.`
@@ -164,6 +166,7 @@ export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status:
       <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
         <button class="btn btn-secondary btn-sm" data-action="insert-guest-tools" data-id="${escapeAttr(vm.id)}" ${readiness.enabled ? "" : 'disabled aria-describedby="guest-tools-reason"'}>Insert Guest Tools</button>
       </div>
+      ${installSummary ? `<p class="ss-text-muted" id="guest-tools-install-status" data-guest-tools-install-status="${escapeAttr(installSummary.kind)}"><strong>Guest status:</strong> ${escapeHtml(installSummary.text)}</p>` : ""}
       ${updateCue ? `<p class="ss-text-muted" id="guest-tools-update" data-guest-tools-update><strong>Update available:</strong> ${escapeHtml(updateCue)}</p>` : ""}
       ${readiness.reason ? `<p class="ss-text-muted" id="guest-tools-reason"><strong>${escapeHtml(readiness.reason)}</strong></p>` : ""}
       <p class="ss-text-muted">Guest Tools is a SheepStation disc of extras for Mac OS. It goes in while this Mac is running and appears on its desktop. Double-click "Setup Guest Tools" on the disc for guided setup, or open any tool’s folder and its Read Me directly.</p>

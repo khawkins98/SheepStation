@@ -394,4 +394,71 @@ static inline OSErr gt_open_document_in_app(OSType creator, const FSSpec *app_sp
     return err;
 }
 
+enum {
+    kGtHandshakeProcInfo =
+        kCStackBased
+        | (kFourByteCode << 4)
+        | (kFourByteCode << 6)
+        | (kFourByteCode << 8)
+};
+
+#if defined(TARGET_CPU_PPC) && TARGET_CPU_PPC && !defined(GT_DISABLE_STATIC_ASSERTS)
+_Static_assert(sizeof(void *) == 4 && sizeof(UInt32) == 4,
+               "Mixed Mode 68k stub requires PPC32 CFM");
+_Static_assert(kGtHandshakeProcInfo == 0x000003f1,
+               "kCStackBased | 4B D0 result | 4B pstr | 4B out_regs");
+#endif
+
+/*
+ * Report Guest Tools installation progress to SheepStation over OP_DEBUG_STR (0xfe67)
+ * using zero guest RAM writes. Guarded by gt_host_present() so real Macs, QEMU,
+ * DingusPPC, and stock SheepShaver never execute 0xfe67.
+ */
+static inline Boolean gt_emit_guest_tools_installed(unsigned long disc_version,
+                                                    Boolean cert_installed,
+                                                    Boolean tz_installed)
+{
+    static UInt16 stub[] = {
+        0x2f02,         /* move.l d2,-(sp) */
+        0x2f03,         /* move.l d3,-(sp) */
+        0x2f2f, 0x000c, /* move.l 12(sp),-(sp)  -> pstr */
+        0x42a7,         /* clr.l  -(sp)         -> dummy return slot */
+        0x7000,         /* moveq  #0,d0 */
+        0x7200,         /* moveq  #0,d1 */
+        0x7400,         /* moveq  #0,d2 */
+        0x7600,         /* moveq  #0,d3 */
+        0xfe67,         /* M68K_EMUL_OP_DEBUG_STR */
+        0x508f,         /* addq.l #8,sp */
+        0x226f, 0x0010, /* movea.l 16(sp),a1    -> out_regs */
+        0x22c0,         /* move.l d0,(a1)+ */
+        0x22c1,         /* move.l d1,(a1)+ */
+        0x22c2,         /* move.l d2,(a1)+ */
+        0x22c3,         /* move.l d3,(a1)+ */
+        0x261f,         /* move.l (sp)+,d3 */
+        0x241f,         /* move.l (sp)+,d2 */
+        0x4e75          /* rts */
+    };
+    static Boolean cache_synced = false;
+    char msg[96];
+    Str255 pstr;
+    UInt32 out_regs[4];
+
+    out_regs[0] = out_regs[1] = out_regs[2] = out_regs[3] = 0u;
+    if (!gt_host_present()) {
+        return false;
+    }
+    if (gt_format_guest_tools_installed(msg, sizeof msg, disc_version,
+                                        cert_installed ? 1u : 0u,
+                                        tz_installed ? 1u : 0u) == 0) {
+        return false;
+    }
+    gt_cstr_to_pstr(msg, pstr);
+    if (!cache_synced) {
+        MakeDataExecutable(stub, sizeof stub);
+        cache_synced = true;
+    }
+    CallUniversalProc((UniversalProcPtr)(void *)stub, kGtHandshakeProcInfo, pstr, out_regs);
+    return out_regs[0] == 1u;
+}
+
 #endif /* GUEST_TOOLS_COMMON_H */

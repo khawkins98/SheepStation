@@ -142,6 +142,15 @@ pub enum ConsoleEvent {
         #[serde(default)]
         ticks: u32,
     },
+    GuestToolsInstalled {
+        seq: u64,
+        #[serde(default)]
+        disc: u32,
+        #[serde(default)]
+        cert: bool,
+        #[serde(default)]
+        tz: bool,
+    },
 }
 
 impl RpcClient {
@@ -1451,6 +1460,19 @@ mod tests {
         let parsed_ready: ConsoleEvent =
             serde_json::from_str(r#"{"event":"guest_ready","seq":9,"ticks":2400}"#).unwrap();
         assert_eq!(parsed_ready, ConsoleEvent::GuestReady { seq: 9, ticks: 2400 });
+        let parsed_gt: ConsoleEvent = serde_json::from_str(
+            r#"{"event":"guest_tools_installed","seq":10,"disc":7,"cert":true,"tz":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed_gt,
+            ConsoleEvent::GuestToolsInstalled {
+                seq: 10,
+                disc: 7,
+                cert: true,
+                tz: false,
+            }
+        );
 
         let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
         let server = thread::spawn(move || {

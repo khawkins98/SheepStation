@@ -2890,6 +2890,7 @@ fn guest_tools_status(id: String) -> guest_tools::GuestToolsStatus {
     let bundle = load_guest_tools_bundle();
     let profile = vm::get_profile(&id).ok();
     let seen = profile.as_ref().and_then(|p| p.guest_tools_seen.as_ref());
+    let installed = profile.as_ref().and_then(|p| p.guest_tools_installed.as_ref());
     let holding_older = guest_tools::holding_older_disc(
         profile.as_ref().and_then(|p| p.runtime_optical_media.as_deref()),
         &guest_tools_disc_dir(),
@@ -2899,6 +2900,7 @@ fn guest_tools_status(id: String) -> guest_tools::GuestToolsStatus {
         bundle.as_ref().map_err(String::clone),
         guest_tools_mac_facts(&id),
         seen,
+        installed,
         holding_older,
     )
 }
@@ -7224,6 +7226,25 @@ fn spawn_sdl3_event_thread(
                                 }
                             }
                         }
+                        rpc_client::ConsoleEvent::GuestToolsInstalled { disc, cert, tz, .. } => {
+                            if let Some(validated) =
+                                guest_tools::validate_installed_report(*disc, *cert, *tz)
+                            {
+                                if vm::record_guest_tools_installed(
+                                    &vm_id,
+                                    validated.disc_version.unwrap_or(0),
+                                    validated.cert_installed,
+                                    validated.tz_installed,
+                                )
+                                .is_ok()
+                                {
+                                    let _ = app
+                                        .emit("vm-updated", serde_json::json!({ "id": &vm_id }));
+                                }
+                            } else {
+                                continue;
+                            }
+                        }
                         _ => {}
                     }
                     let payload = serde_json::json!({ "id": &vm_id, "event": &event });
@@ -11483,6 +11504,15 @@ mod main_tests {
             assert!(st.update_available);
             assert_eq!(st.seen_disc_version, Some(1));
             assert!(st.holding_older_disc);
+            assert_eq!(st.installed_disc_version, None);
+            assert!(!st.cert_installed);
+            assert!(!st.tz_installed);
+
+            crate::vm::record_guest_tools_installed("vm1.sheepvm", 7, true, true).unwrap();
+            let st_after = super::guest_tools_status("vm1.sheepvm".into());
+            assert_eq!(st_after.installed_disc_version, Some(7));
+            assert!(st_after.cert_installed);
+            assert!(st_after.tz_installed);
             // Must not create or rebuild any disc during status check.
             assert!(!gt_dir.exists());
         });

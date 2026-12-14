@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <stdio.h>
 #include <string>
 #include <string.h>
 
@@ -195,6 +196,94 @@ size_t utf8_to_macroman(const char *utf8, char *dst, size_t dst_cap) {
 	return out_len;
 }
 
+bool parse_strict_uint_range(const char *val, size_t len, unsigned long max_val, unsigned long *out) {
+	if (!val || len == 0 || len > 5)
+		return false;
+	if (len > 1 && val[0] == '0')
+		return false;
+	unsigned long acc = 0;
+	for (size_t i = 0; i < len; ++i) {
+		if (val[i] < '0' || val[i] > '9')
+			return false;
+		acc = acc * 10ul + static_cast<unsigned long>(val[i] - '0');
+		if (acc > max_val)
+			return false;
+	}
+	*out = acc;
+	return true;
+}
+
+/*
+ * Parse "disc=<ver> cert=<0|1> tz=<0|1>" in bounded space without allocations.
+ * Design precedent: `utmapp/UTM` (SPICE vdagent capability/version handshake),
+ * `insidegui/VirtualBuddy` (`GuestAdditionsDiskImage.swift`), `mihaip/infinite-mac`.
+ * Rejects unknown keys, duplicate keys, missing keys, leading zeros, or bad ranges
+ * so malformed guest strings are consumed cleanly without touching guest RAM.
+ */
+bool parse_guest_tools_installed_args(const char *args, size_t args_len, char *canonical_out, size_t canonical_cap) {
+	if (!args || args_len == 0 || !canonical_out || canonical_cap == 0)
+		return false;
+	if (args[0] == ' ' || args[args_len - 1] == ' ')
+		return false;
+
+	bool seen_disc = false, seen_cert = false, seen_tz = false;
+	unsigned long disc = 0;
+	int cert = 0, tz = 0;
+
+	size_t i = 0;
+	while (i < args_len) {
+		size_t tok_start = i;
+		while (i < args_len && args[i] != ' ') {
+			const unsigned char ch = static_cast<unsigned char>(args[i]);
+			if (ch < 0x20u || ch == 0x7fu)
+				return false;
+			++i;
+		}
+		const size_t tok_len = i - tok_start;
+		if (tok_len == 0)
+			return false;
+
+		const char *tok = args + tok_start;
+		const char *eq = static_cast<const char *>(memchr(tok, '=', tok_len));
+		if (!eq)
+			return false;
+		const size_t key_len = static_cast<size_t>(eq - tok);
+		const char *val = eq + 1;
+		const size_t val_len = tok_len - key_len - 1;
+		if (key_len == 0 || val_len == 0)
+			return false;
+
+		if (key_len == 4 && memcmp(tok, "disc", 4) == 0) {
+			if (seen_disc || !parse_strict_uint_range(val, val_len, NS_GS_GUEST_TOOLS_MAX_DISC_VER, &disc))
+				return false;
+			seen_disc = true;
+		} else if (key_len == 4 && memcmp(tok, "cert", 4) == 0) {
+			if (seen_cert || val_len != 1 || (val[0] != '0' && val[0] != '1'))
+				return false;
+			cert = (val[0] == '1') ? 1 : 0;
+			seen_cert = true;
+		} else if (key_len == 2 && memcmp(tok, "tz", 2) == 0) {
+			if (seen_tz || val_len != 1 || (val[0] != '0' && val[0] != '1'))
+				return false;
+			tz = (val[0] == '1') ? 1 : 0;
+			seen_tz = true;
+		} else {
+			return false;
+		}
+
+		if (i < args_len) {
+			/* Single space separator only; consecutive spaces would leave empty tok_len above. */
+			++i;
+		}
+	}
+
+	if (!seen_disc || !seen_cert || !seen_tz)
+		return false;
+
+	const int written = snprintf(canonical_out, canonical_cap, "disc=%lu cert=%d tz=%d", disc, cert, tz);
+	return written > 0 && static_cast<size_t>(written) < canonical_cap;
+}
+
 } // namespace
 
 int ns_guest_settings_parse_request(const char *str, size_t len, NsGuestSettingsRequest *out) {
@@ -316,6 +405,17 @@ int ns_guest_settings_parse_request(const char *str, size_t len, NsGuestSettings
 		memcpy(out->text, utf8.data(), utf8.size() + 1);
 		out->kind = NS_GS_REQ_SET_VM_NAME;
 		out->target = "name";
+		return 1;
+	}
+
+	if (body_len >= 22 && memcmp(body, "guest-tools-installed ", 22) == 0) {
+		if (len <= NS_GS_GUEST_TOOLS_MAX_PAYLOAD_LEN &&
+		    parse_guest_tools_installed_args(body + 22, body_len - 22, out->text, sizeof(out->text))) {
+			out->kind = NS_GS_REQ_GUEST_TOOLS_INSTALLED;
+			out->target = "guest_tools";
+			return 1;
+		}
+		out->kind = NS_GS_REQ_REJECTED;
 		return 1;
 	}
 
@@ -499,7 +599,8 @@ int ns_guest_settings_rate_limit_allow(NsGuestSettingsReqKind kind, int64_t now_
 
 	if (kind == NS_GS_REQ_SET_TOGGLE ||
 	    kind == NS_GS_REQ_SET_VM_NAME ||
-	    kind == NS_GS_REQ_SET_RAM_MB) {
+	    kind == NS_GS_REQ_SET_RAM_MB ||
+	    kind == NS_GS_REQ_GUEST_TOOLS_INSTALLED) {
 		if (!s_rate_state.has_toggle_clock) {
 			s_rate_state.has_toggle_clock = true;
 			s_rate_state.last_toggle_refill_ms = now_ms;
@@ -639,6 +740,18 @@ int ns_guest_settings_dispatch(const char *str,
 		}
 		break;
 	}
+
+	case NS_GS_REQ_GUEST_TOOLS_INSTALLED:
+		if (!subscriber_connected || !emit_fn) {
+			regs[0] = NS_GS_RESULT_REJECTED;
+		} else if (!ns_guest_settings_rate_limit_allow(NS_GS_REQ_GUEST_TOOLS_INSTALLED, now_ms)) {
+			regs[0] = NS_GS_RESULT_RATE_LIMITED;
+		} else {
+			regs[0] = emit_fn("guest_tools_installed", "guest_tools", -1, req.text)
+				? NS_GS_RESULT_ACCEPTED
+				: NS_GS_RESULT_REJECTED;
+		}
+		break;
 
 	case NS_GS_REQ_REJECTED:
 	case NS_GS_REQ_NOT_OURS:

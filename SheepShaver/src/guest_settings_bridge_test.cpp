@@ -196,6 +196,46 @@ static void test_parser_allowlists(void) {
 	}
 	assert(ns_guest_settings_parse_request(too_long.c_str(), too_long.size(), &req) == 1);
 	assert(req.kind == NS_GS_REQ_REJECTED);
+
+	/* Valid guest-tools-installed status reports */
+	const char *gt_full = "[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=1 tz=1";
+	assert(ns_guest_settings_parse_request(gt_full, strlen(gt_full), &req) == 1);
+	assert(req.kind == NS_GS_REQ_GUEST_TOOLS_INSTALLED);
+	assert(strcmp(req.target, "guest_tools") == 0);
+	assert(req.value == -1);
+	assert(strcmp(req.text, "disc=7 cert=1 tz=1") == 0);
+
+	const char *gt_reordered = "[SHEEPSTATION-SETTINGS]guest-tools-installed tz=0 cert=1 disc=0";
+	assert(ns_guest_settings_parse_request(gt_reordered, strlen(gt_reordered), &req) == 1);
+	assert(req.kind == NS_GS_REQ_GUEST_TOOLS_INSTALLED);
+	assert(strcmp(req.text, "disc=0 cert=1 tz=0") == 0);
+
+	/* Rejected guest-tools-installed payloads (unknown keys, malformed versions/bools, oversized) */
+	std::string gt_oversized = std::string("[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=1 tz=1 ") +
+	                           std::string(80, 'x');
+	const char *bad_gt[] = {
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed ",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=1 tz=1 extra=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 disc=8 cert=1 tz=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc= cert=1 tz=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=-1 cert=1 tz=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=07 cert=1 tz=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=abc cert=1 tz=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=65536 cert=1 tz=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=1.2 cert=1 tz=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=2 tz=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=1 tz=true",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7  cert=1 tz=1",
+		"[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=1 tz=1 ",
+	};
+	for (const char *m : bad_gt) {
+		assert(ns_guest_settings_parse_request(m, strlen(m), &req) == 1);
+		assert(req.kind == NS_GS_REQ_REJECTED);
+	}
+	assert(ns_guest_settings_parse_request(gt_oversized.c_str(), gt_oversized.size(), &req) == 1);
+	assert(req.kind == NS_GS_REQ_REJECTED);
 }
 
 static void test_pre_queue_rate_limits(void) {
@@ -269,6 +309,26 @@ static void test_pre_queue_rate_limits(void) {
 	assert(ns_guest_settings_dispatch(ok_ren, strlen(ok_ren), 1, nullptr, 3500, mock_emit, &d0, &d1, &d2, &d3) == 1);
 	assert(d0 == NS_GS_RESULT_ACCEPTED);
 	assert(g_emitted.back().kind == "set_vm_name" && g_emitted.back().value_str == "My Classic Mac");
+
+	/* Guest tools installed handshake: rejected without subscriber, rate-limited on flood, accepted with subscriber. */
+	const char *gt_msg = "[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=1 tz=1";
+	assert(ns_guest_settings_dispatch(gt_msg, strlen(gt_msg), 0, nullptr, 6000, mock_emit, &d0, &d1, &d2, &d3) == 1);
+	assert(d0 == NS_GS_RESULT_REJECTED);
+
+	size_t before_gt = g_emitted.size();
+	for (int i = 0; i < NS_GS_TOGGLE_BUCKET_CAP; ++i) {
+		assert(ns_guest_settings_dispatch(gt_msg, strlen(gt_msg), 1, nullptr, 6000, mock_emit, &d0, &d1, &d2, &d3) == 1);
+		assert(d0 == NS_GS_RESULT_ACCEPTED);
+	}
+	assert(g_emitted.size() == before_gt + NS_GS_TOGGLE_BUCKET_CAP);
+	assert(g_emitted.back().kind == "guest_tools_installed");
+	assert(g_emitted.back().target == "guest_tools");
+	assert(g_emitted.back().value == -1);
+	assert(g_emitted.back().value_str == "disc=7 cert=1 tz=1");
+
+	assert(ns_guest_settings_dispatch(gt_msg, strlen(gt_msg), 1, nullptr, 6000, mock_emit, &d0, &d1, &d2, &d3) == 1);
+	assert(d0 == NS_GS_RESULT_RATE_LIMITED);
+	assert(g_emitted.size() == before_gt + NS_GS_TOGGLE_BUCKET_CAP);
 }
 
 static void test_status_snapshot_name_and_live_overlays(void) {
