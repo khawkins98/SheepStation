@@ -29,6 +29,8 @@ mod guest_tools;
 mod guest_settings;
 mod mac_pointer;
 mod sheepvm_import;
+mod dock_emblem;
+mod media_health;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -1439,6 +1441,12 @@ fn list_vms() -> Vec<VmProfile> {
 #[tauri::command]
 fn library_load_error() -> Option<String> {
     vm::manifest_unreadable_reason()
+}
+
+#[tauri::command]
+fn get_vm_media_health(id: String) -> Result<media_health::MediaHealthSummary, String> {
+    let profile = vm::get_profile(&id)?;
+    Ok(media_health::check_profile_media_health(&profile))
 }
 
 #[tauri::command]
@@ -6212,6 +6220,9 @@ fn spawn_vm(
                             if !ver.is_empty() {
                                 let os_name = format!("Mac OS {}", ver);
                                 record_background_manifest_result(&vm_id, "record OS version", vm::update_os_version(&vm_id, &os_name), &inspector, log_file.as_mut());
+                                if let Some(app) = app_handle.as_ref() {
+                                    sync_dock_emblem_from_app(app);
+                                }
                             }
                         }
                     }
@@ -6539,7 +6550,7 @@ fn launch_vm(
         env_vars,
         &state.inspector,
         &running,
-        Some(app),
+        Some(app.clone()),
         &state.next_run_id,
     ) {
         Ok(rv) => rv,
@@ -6559,6 +6570,8 @@ fn launch_vm(
         }
     }
     running.insert(id, rv);
+    drop(running);
+    sync_dock_emblem_from_app(&app);
     Ok(())
 }
 
@@ -6855,6 +6868,33 @@ fn hide_vm_window(id: String, state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
+fn sync_dock_emblem_from_app(app: &tauri::AppHandle) {
+    let app_state = app.state::<AppState>();
+    let running_ids: Vec<String> = {
+        let running = app_state.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.keys().cloned().collect()
+    };
+    let active_id = app_state
+        .last_focused_sdl3_vm_id
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let profiles: Vec<VmProfile> = running_ids
+        .iter()
+        .filter_map(|id| vm::get_profile(id).ok())
+        .collect();
+    let descriptors: Vec<dock_emblem::RunningMacDescriptor<'_>> = profiles
+        .iter()
+        .map(|profile| dock_emblem::RunningMacDescriptor {
+            id: &profile.id,
+            machine_target: &profile.machine_target,
+            os_version: profile.os_version.as_deref(),
+        })
+        .collect();
+    let emblem = dock_emblem::select_dock_emblem(&descriptors, active_id.as_deref());
+    dock_emblem::apply_dock_emblem(app, emblem);
+}
+
 fn activate_macos_process_pid(pid: u32) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -7074,6 +7114,7 @@ fn spawn_sdl3_event_thread(
                                     if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock() {
                                         *guard = Some(vm_id.clone());
                                     }
+                                    sync_dock_emblem_from_app(&app);
                                 }
                                 if let Ok(mut gs) = app_state.guest_settings_state.lock() {
                                     gs.focus_gate.record_focus(
@@ -8058,7 +8099,7 @@ fn force_stop_vm(id: String, state: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_running_vms(state: State<AppState>) -> Vec<String> {
+fn get_running_vms(app: tauri::AppHandle, state: State<AppState>) -> Vec<String> {
     let (candidates, reaped_threads): (Vec<(String, u64)>, Vec<std::thread::JoinHandle<()>>) = {
         let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
         let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
@@ -8079,6 +8120,7 @@ fn get_running_vms(state: State<AppState>) -> Vec<String> {
         paused.retain(|id| active_ids.contains(id.as_str()));
     }
     converge_pending_volumes_if_needed(&candidates, &state);
+    sync_dock_emblem_from_app(&app);
     candidates.into_iter().map(|(id, _)| id).collect()
 }
 
@@ -10002,7 +10044,7 @@ fn restore_vm_snapshot(
         Some(restore_env),
         &state.inspector,
         &running,
-        Some(app),
+        Some(app.clone()),
         &state.next_run_id,
     ) {
         Ok(rv) => rv,
@@ -10021,6 +10063,7 @@ fn restore_vm_snapshot(
     }
     running.insert(id.clone(), rv);
     drop(running);
+    sync_dock_emblem_from_app(&app);
 
     if has_swap_guard {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
@@ -16499,6 +16542,7 @@ macro_rules! silicon_sheep_invoke_handler {
     ($($extra:path),* $(,)?) => {
         tauri::generate_handler![
             list_vms,
+            get_vm_media_health,
             software_update_offers,
             apply_software_update_offer,
             defer_software_update_offer,
@@ -17215,6 +17259,9 @@ fn main() {
                 tauri::RunEvent::ExitRequested {
                     code: None, api, ..
                 } => api.prevent_exit(),
+                tauri::RunEvent::ExitRequested {
+                    code: Some(_), ..
+                } => dock_emblem::apply_dock_emblem(app, None),
                 _ => {}
             }
             #[cfg(not(target_os = "macos"))]

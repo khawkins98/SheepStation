@@ -72,6 +72,24 @@ describe("Help topics", () => {
     expect(allText).toContain("Remember PRAM settings");
     expect(allText).toContain("Reset PRAM…");
   });
+
+  it("documents VoiceOver and outSPOKEN 9.0 accessibility workflow notes", () => {
+    const topics = parseHelpTopics(faq);
+    expect(topics).toHaveLength(4);
+    const allText = topics.flatMap((t) => [t.introduction, ...t.answers.map((a) => `${a.question}\n${a.markdown}`)]).join("\n");
+    expect(allText).toContain("VoiceOver");
+    expect(allText).toContain("outSPOKEN 9.0");
+    expect(allText).toContain("SheepStation Machine.app");
+    expect(allText).toContain("Cmd+Tab");
+    expect(allText).toContain("Ctrl+F5");
+    expect(allText).toContain("Opt+Cmd");
+    expect(allText).toContain("Edward Mendelson");
+    expect(allText).toContain("macos9osx.html");
+    const matches = filterHelpTopics(topics, "VoiceOver outSPOKEN");
+    expect(matches).toHaveLength(1);
+    expect(matches[0].title).toBe("Running and managing Macs");
+    expect(matches[0].answers.length).toBeGreaterThanOrEqual(1);
+  });
 });
 
 interface HelpDomNode {
