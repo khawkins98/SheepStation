@@ -507,6 +507,52 @@ bool test_callback_op_dispatch()
 	return true;
 }
 
+bool test_awacs_macrisc_register_constants()
+{
+	// Cross-checked against mamedev/mame src/mame/apple/awacs_macrisc.cpp (BSD-3-Clause).
+	CHECK(AUDIO_AWACS_REGISTER_1_MUTE == 0x100u);
+	CHECK(AUDIO_AWACS_STATUS_CODEC_READY == (1u << 22));
+	CHECK(AUDIO_AWACS_STATUS_REVISION_SHIFT == 12u);
+	CHECK(AUDIO_AWACS_REVISION_AWACS == 2u);
+	CHECK(AUDIO_AWACS_REVISION_SCREAMER == 3u);
+	CHECK(AUDIO_AWACS_STATUS_MFG_SHIFT == 8u);
+	CHECK(AUDIO_AWACS_REGISTER_6_DOZE == (1u << 0));
+	CHECK(AUDIO_AWACS_REGISTER_6_IDLE == (1u << 1));
+	CHECK(AUDIO_AWACS_REGISTER_7_READBACK == (1u << 0));
+	CHECK(AUDIO_AWACS_REGISTER_7_ADDRESS_SHIFT == 1u);
+	CHECK(AUDIO_AWACS_STATUS_READBACK_SHIFT == 4u);
+
+	const uint32_t screamer_status = audio_awacs_encode_codec_status(
+		true, AUDIO_AWACS_REVISION_SCREAMER, 0x1u, 0xau);
+	CHECK(screamer_status == ((1u << 22) | (3u << 12) | (0x1u << 8) | (0xau << 4)));
+	const AudioAwacsCodecStatus decoded = audio_awacs_decode_codec_status(screamer_status);
+	CHECK(decoded.codec_ready);
+	CHECK(decoded.revision == AUDIO_AWACS_REVISION_SCREAMER);
+	CHECK(decoded.manufacturer == 0x1u);
+	CHECK(decoded.readback_data == 0xau);
+
+	const uint32_t awacs_masked = audio_awacs_encode_codec_status(
+		false, AUDIO_AWACS_REVISION_AWACS, 0xffu, 0x15u);
+	const AudioAwacsCodecStatus decoded_masked = audio_awacs_decode_codec_status(awacs_masked);
+	CHECK(!decoded_masked.codec_ready);
+	CHECK(decoded_masked.revision == AUDIO_AWACS_REVISION_AWACS);
+	CHECK(decoded_masked.manufacturer == 0x0fu);
+	CHECK(decoded_masked.readback_data == 0x05u);
+
+	const uint32_t reg7_read = audio_awacs_encode_reg7_readback(5u, true);
+	CHECK(reg7_read == ((5u << 1) | 1u));
+	CHECK((reg7_read & AUDIO_AWACS_REGISTER_7_READBACK) != 0);
+	CHECK(audio_awacs_decode_reg7_address(reg7_read) == 5u);
+	CHECK(audio_awacs_encode_reg7_readback(0x13u, false) == (3u << 1));
+
+	CHECK(audio_awacs_reg1_is_muted(AUDIO_AWACS_REGISTER_1_MUTE));
+	CHECK(!audio_awacs_reg1_is_muted(0x0ffu));
+	CHECK(!audio_awacs_reg6_is_low_power(0u));
+	CHECK(audio_awacs_reg6_is_low_power(AUDIO_AWACS_REGISTER_6_DOZE));
+	CHECK(audio_awacs_reg6_is_low_power(AUDIO_AWACS_REGISTER_6_IDLE));
+	return true;
+}
+
 } // namespace
 
 int main()
@@ -517,6 +563,7 @@ int main()
 	ok &= test_wrapper_encoders();
 	ok &= test_play_source_buffer_planning();
 	ok &= test_callback_op_dispatch();
+	ok &= test_awacs_macrisc_register_constants();
 	if (!ok)
 		return 1;
 	std::puts("audio awacs dispatch: PASS");
