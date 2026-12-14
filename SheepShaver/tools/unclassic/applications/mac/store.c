@@ -135,7 +135,7 @@ static void libraryControls(void)
     enable(file, 3, list ? (opens || id == 1 || id == 2) : available(focus));
     SetMenuItemText(file, 3, (ConstStringPtr)(list && !opens ? "\pManage" : "\pOpen"));
     enable(file, 4, actionable && (!list || (!documents() && id > 2)));
-    enable(file, 5, documents() ? view != installedView : trial > 0 && !busy && !offline);
+    enable(file, 5, documents() || (trial > 0 && !busy && !offline));
     SetMenuItemText(file, 4, !list && focus < 2 ? changeTitle(focus) :
         (ConstStringPtr)(documents() ? "\pManage" : list ? "\pTry Next Boot" : "\pInstall"));
     for (int i = 0; i < 4; i++) CheckItem(channels, 1 + i, view == i);
@@ -636,7 +636,8 @@ static void draw(void)
     else
         statusLine = canUndo() ? "Saved for next library session." : "Changes apply next library session.";
     text(18, 276 + offset, statusLine);
-    if (documents()) text(18, 294 + offset, "Remove keeps Mac documents.");
+    if (documents()) text(18, 294 + offset, canUndo() ?
+        "Remove keeps Mac documents." : "Use File > Open Volume Sharing...");
     else if (library && library->prepared) {
         char status[48];
         sprintf(status, "%d ready for an isolated trial.", library->prepared);
@@ -646,19 +647,18 @@ static void draw(void)
     EndUpdate(window);
 }
 
-static void openApp(int row)
+static void openShortcut(ConstStringPtr name, OSType creator)
 {
-    if (!available(row)) return;
     ProcessSerialNumber psn;
     OSErr err;
-    if (gt_running_process(creators[row], &psn)) {
+    if (gt_running_process(creator, &psn)) {
         err = SetFrontProcess(&psn);
     } else {
         FSSpec app;
         FInfo info;
-        err = gt_document_beside_me(names[row], &app);
+        err = gt_document_beside_me(name, &app);
         if (!err) err = FSpGetFInfo(&app, &info);
-        if (!err && (info.fdType != 'APPL' || info.fdCreator != creators[row]))
+        if (!err && (info.fdType != 'APPL' || info.fdCreator != creator))
             err = fnfErr;
         if (!err) {
             LaunchParamBlockRec lp;
@@ -672,6 +672,11 @@ static void openApp(int row)
     }
     if (err) gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pCould not open this application.",
         (ConstStringPtr)"\pKeep the installed applications together in Linux Applications.");
+}
+
+static void openApp(int row)
+{
+    if (available(row)) openShortcut(names[row], creators[row]);
 }
 
 static void choose(long cmd)
@@ -701,7 +706,10 @@ static void choose(long cmd)
                 if (!documents() && selectionAction() > 2) libraryClick(action);
             } else if (focus < 2 && installed >= 0) begin('0' + (desired ^ (1 << focus)));
         }
-        if (item == 5 && documents()) setView(installedView);
+        // This only brings up the Classic chooser. No disk selection
+        // or sharing request crosses the application boundary.
+        if (item == 5 && documents())
+            openShortcut((ConstStringPtr)"\pVolume Sharing", 'UcVs');
         else if (item == 5 && trial > 0) begin('F');
         break;
     case 132:
@@ -797,7 +805,7 @@ static int setupLibrary(void)
         SetControlTitle(ready, label);
         SetMenuItemText(categories, 2, label);
         SetMenuItemText(GetMenuHandle(132), 6, label);
-        SetMenuItemText(GetMenuHandle(129), 5, (ConstStringPtr)"\pShow Installed");
+        SetMenuItemText(GetMenuHandle(129), 5, (ConstStringPtr)"\pOpen Volume Sharing...");
     }
     TextFont(4);
     TextSize(9);
