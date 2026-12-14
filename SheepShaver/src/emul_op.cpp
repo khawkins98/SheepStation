@@ -18,6 +18,7 @@
  *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
+#include <atomic>
 #include <fenv.h>
 #include <stdio.h>
 #include <string.h>	// E2E harness frontmost-app change tracking (strcmp/strncpy)
@@ -1022,6 +1023,7 @@ static void force_altivec_idle_service(void)
 static volatile bool g_boot_idle_emitted = false;
 static uint16 g_detected_sysv = 0;
 static bool g_boot_emitted = false, g_ready_emitted = false, g_finder_seen = false;
+static std::atomic<bool> g_guest_desktop_ready{false};
 static uint32 g_settled_since = 0, g_last_app_emit = 0;
 static char g_last_app[32] = {0}, g_last_title[64] = {0};
 static int g_last_modal = -1;
@@ -1158,7 +1160,7 @@ static void ns_publish_guest_host_signatures(void)
 
 bool EmulOpGuestDesktopReady(void)
 {
-	return g_ready_emitted;
+	return g_guest_desktop_ready.load(std::memory_order_acquire);
 }
 
 static void e2e_reset_shutdown_state(void);
@@ -1168,6 +1170,7 @@ void ns_reset_boot_observers(void) {
 #endif
 	g_boot_idle_emitted = false; g_detected_sysv = 0;
 	g_boot_emitted = g_ready_emitted = g_finder_seen = false;
+	g_guest_desktop_ready.store(false, std::memory_order_release);
 	g_host_sigs_published = false;
 	g_settled_since = g_last_app_emit = 0; g_last_app[0] = g_last_title[0] = '\0';
 	g_last_modal = -1;
@@ -1263,6 +1266,7 @@ static void e2e_emit_idle_signals(void)
 		g_settled_since = ticks;
 	if (!g_ready_emitted && settled && g_settled_since != 0 && (ticks - g_settled_since) >= 120) {
 		g_ready_emitted = true;
+		g_guest_desktop_ready.store(true, std::memory_order_release);
 		fprintf(stderr, "[READY] desktop settled frontApp='%s' menubar=%u modal=%d ticks=%u (%.1fs)\n",
 		        app, mbar, modal, ticks, ticks / 60.0);
 		/* Wall-clock twin of the line above, on every profile. The text must not
@@ -2771,7 +2775,8 @@ static void ns_idle_time_service(uint32 caller_a5)
 	const bool owner_allows_extfs = owner_status == NS_SHARED_OWNER_OFF ||
                                 owner_status == NS_SHARED_OWNER_VERIFIED ||
                                 owner_status == NS_SHARED_OWNER_FAILED;
-	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && g_boot_emitted &&
+	const bool boot_emitted = g_boot_emitted;
+	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && boot_emitted &&
 	    (g_newworld_extfs_state == EXTFS_IDLE_DISABLED ||
 	     g_newworld_extfs_state == EXTFS_IDLE_ARMED)) {
 		bool utable_readable = false;
@@ -2788,7 +2793,7 @@ static void ns_idle_time_service(uint32 caller_a5)
 				unit62_handle = ReadMacInt32(utable + 62 * 4);
 		}
 		if (!ns_extfs_idle_install_admit(is_newworld, is_newclassic, extfs_configured,
-		                                 g_boot_emitted, utable_readable,
+		                                 boot_emitted, utable_readable,
 		                                 unit_count, unit62_handle)) {
 			g_newworld_extfs_state = EXTFS_IDLE_FAILED;
 			fprintf(stderr, "[EXTFS-NEWWORLD] [EXTFS-NEWCLASSIC] refused: unit 62 empty/unreadable "
@@ -2837,7 +2842,8 @@ static void ns_idle_time_service(uint32 caller_a5)
 	VideoServiceDynamicMode(caller_a5);	// #632: apply a settled host window resize at task time
 	ns_m18_disk_newworld_mount_tick();	// #332: selector-reviewed event-loop seam
 	ns_disk_classic_nw_install_tick();	// #1010: NewWorld native-display .Disk install (default OFF)
-	NsIiBootDiskReceiptTick(g_ready_emitted);	// #2847 (ii) D0 boot-volume receipt (default OFF)
+	const bool ready_emitted = g_ready_emitted;
+	NsIiBootDiskReceiptTick(ready_emitted);	// #2847 (ii) D0 boot-volume receipt (default OFF)
 	ns_disk_volume_probe_tick();	// #1012: guest-side volume probe (gate instrument, default OFF)
 	e2e_check_host_shutdown();	// inject Power key (with dwell) if host asked (A5)
 	/* #2851 PK-8: newclassic posts no 68k interrupt level, so OP_IRQ's
@@ -2859,12 +2865,12 @@ static void ns_idle_time_service(uint32 caller_a5)
 	}
 	// Process Manager queries are prospective and request-gated. Do not make
 	// them available before the existing guest-authored Finder READY witness.
-	ui_introspect_service(g_ready_emitted ? ns_process_census::guest_census : nullptr,
-	                      g_ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
-                             g_ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
-	ns_ui_snapshot_mailbox_service_idle(g_ready_emitted ? ns_process_census::guest_census : nullptr,
-	                                    g_ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
-	                                    g_ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
+	ui_introspect_service(ready_emitted ? ns_process_census::guest_census : nullptr,
+	                      ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
+                             ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
+	ns_ui_snapshot_mailbox_service_idle(ready_emitted ? ns_process_census::guest_census : nullptr,
+	                                    ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
+	                                    ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
 
 	// Sleep if no events pending
 	const bool pref_on = PrefsFindBool("idlewait");

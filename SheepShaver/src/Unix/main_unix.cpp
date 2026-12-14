@@ -2883,18 +2883,6 @@ static bool init_sdl()
 		ErrorAlert(str);
 		return false;
 	}
-#if SDL_VERSION_ATLEAST(3, 0, 0)
-	{
-		const char *gp_env = getenv("NS_M18_USB_HID_GAMEPAD");
-		const bool gp_opt_out = gp_env && strcmp(gp_env, "0") == 0;
-		if (PrefsFindBool("gamepad") && !gp_opt_out) {
-			if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
-				fprintf(stderr, "[OHCI-GAMEPAD] warning: SDL_InitSubSystem(SDL_INIT_GAMEPAD) failed (non-fatal): %s\n",
-				        SDL_GetError());
-			}
-		}
-	}
-#endif
 	// SDL_Quit is CENSUSED but never RESCUED. Its Cocoa window teardown is
 	// main-thread-only and TRAPS from the NS_TERM_DUMP drain thread or the Mach
 	// exception thread (#481) -- skipping it is the entire reason [DUMP-DONE]

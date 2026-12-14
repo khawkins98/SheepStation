@@ -429,11 +429,21 @@ static void test_apply_mask_to_argb32() {
 	// Sub-rect at (1, 0) of size 2x2 from 4x2 mask:
 	// row 0: mask[1]=0x00, mask[2]=0xFF -> (0, 0xFF705060)
 	// row 1: mask[5]=0xFF, mask[6]=0x00 -> (0xFF708090, 0)
-	seamless::ApplyMaskRectToARGB32(sub, 2 * 4, mask, 4, 1, 0, 2, 2);
+	seamless::ApplyMaskRectToARGB32(sub, 2 * 4, mask, 4, 2, 1, 0, 2, 2);
 	assert(sub[0] == 0x00000000u);
 	assert(sub[1] == 0xFF405060u);
 	assert(sub[2] == 0xFF708090u);
 	assert(sub[3] == 0x00000000u);
+
+	// Out-of-bounds sub-rects (X or Y) must refuse cleanly without touching dst.
+	uint32_t oob[2 * 2] = { 0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF00u };
+	seamless::ApplyMaskRectToARGB32(oob, 2 * 4, mask, 4, 2, 3, 0, 2, 1);
+	seamless::ApplyMaskRectToARGB32(oob, 2 * 4, mask, 4, 2, 0, 1, 2, 2);
+	seamless::ApplyMaskRectToARGB32(oob, 2 * 4, mask, 4, 2, -1, 0, 2, 1);
+	assert(oob[0] == 0x11223344u);
+	assert(oob[1] == 0x55667788u);
+	assert(oob[2] == 0x99AABBCCu);
+	assert(oob[3] == 0xDDEEFF00u);
 }
 
 } // namespace

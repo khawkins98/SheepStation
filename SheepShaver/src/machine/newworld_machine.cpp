@@ -619,8 +619,10 @@ bool NewWorldMachine::USBFrameTick()
 	if (!usb_configured_ || !usb_config_.enabled)
 		return false;
 	const uint64_t reports_before = usb_hid_mouse_.reports_sent;
+	const uint64_t gp_reports_before = usb_hid_gamepad_.reports_sent;
 	UsbOhciFrameTick(&usb_ohci_);
-	return usb_hid_mouse_.reports_sent != reports_before;
+	return usb_hid_mouse_.reports_sent != reports_before ||
+	       usb_hid_gamepad_.reports_sent != gp_reports_before;
 }
 
 bool NewWorldMachine::AllConfiguredUSBPortsAttached() const
@@ -1351,6 +1353,73 @@ static bool LoadUsbHidMouse(UsbHidMouse &m, DeviceStateReader &r)
 	return true;
 }
 
+static const uint32_t kUsbHidGamepadStateTag = 0x44415047u; /* "GPAD" */
+static const uint16_t kUsbHidGamepadStateVersion = 1u;
+
+static bool SaveUsbHidGamepad(const UsbHidGamepad &g, DeviceStateWriter &w)
+{
+	if (g.protocol > 1u || g.hat > UHG_HAT_CENTERED)
+		return false;
+	if (!w.BeginBlock(kUsbHidGamepadStateTag, kUsbHidGamepadStateVersion))
+		return false;
+	if (!w.WriteU8(g.address) ||
+	    !w.WriteU8(g.configured) ||
+	    !w.WriteU8(g.protocol) ||
+	    !w.WriteU8(g.idle_rate) ||
+	    !w.WriteBool(g.remote_wakeup))
+		return false;
+	for (int i = 0; i < 4; ++i) {
+		if (!w.WriteU8((uint8_t)g.axes[i]))
+			return false;
+	}
+	if (!w.WriteU8(g.triggers[0]) ||
+	    !w.WriteU8(g.triggers[1]) ||
+	    !w.WriteU8(g.hat) ||
+	    !w.WriteU16(g.buttons) ||
+	    !w.WriteBool(g.dirty) ||
+	    !w.WriteU64(g.reports_sent) ||
+	    !w.WriteU64(g.state_updates))
+		return false;
+	return w.EndBlock();
+}
+
+static bool LoadUsbHidGamepad(UsbHidGamepad &g, DeviceStateReader &r)
+{
+	DeviceStateReader sub;
+	if (!r.ReadBlock(kUsbHidGamepadStateTag, kUsbHidGamepadStateVersion, &sub))
+		return false;
+
+	UsbHidGamepad tmp;
+	memset(&tmp, 0, sizeof(tmp));
+	uint8_t axes_u8[4] = { 0, 0, 0, 0 };
+	if (!sub.ReadU8(&tmp.address) ||
+	    !sub.ReadU8(&tmp.configured) ||
+	    !sub.ReadU8(&tmp.protocol) ||
+	    !sub.ReadU8(&tmp.idle_rate) ||
+	    !sub.ReadBool(&tmp.remote_wakeup))
+		return false;
+	for (int i = 0; i < 4; ++i) {
+		if (!sub.ReadU8(&axes_u8[i]))
+			return false;
+		tmp.axes[i] = (int8_t)axes_u8[i];
+	}
+	if (!sub.ReadU8(&tmp.triggers[0]) ||
+	    !sub.ReadU8(&tmp.triggers[1]) ||
+	    !sub.ReadU8(&tmp.hat) ||
+	    !sub.ReadU16(&tmp.buttons) ||
+	    !sub.ReadBool(&tmp.dirty) ||
+	    !sub.ReadU64(&tmp.reports_sent) ||
+	    !sub.ReadU64(&tmp.state_updates) ||
+	    !sub.ExpectEOF())
+		return false;
+
+	if (tmp.protocol > 1u || tmp.hat > UHG_HAT_CENTERED)
+		return false;
+
+	g = tmp;
+	return true;
+}
+
 static const uint32_t kUsbMassStorageStateTag = 0x44534D55u; /* "UMSD" */
 static const uint16_t kUsbMassStorageStateVersion = 1u;
 
@@ -1458,7 +1527,7 @@ bool NewWorldMachine::HasInFlightDMA() const
 }
 
 static const uint32_t kNewWorldMachineStateTag = 0x434D574Eu; /* "NWMC" */
-static const uint16_t kNewWorldMachineStateVersion = 1u;
+static const uint16_t kNewWorldMachineStateVersion = 2u;
 
 bool NewWorldMachine::SaveState(DeviceStateWriter &w) const
 {
@@ -1505,7 +1574,9 @@ bool NewWorldMachine::SaveState(DeviceStateWriter &w) const
 	    !display_.SaveState(w) ||
 	    !ata_.SaveState(w) ||
 	    !atapi_.SaveState(w) ||
-	    !ata_dbdma_.SaveState(w))
+	    !ata_dbdma_.SaveState(w) ||
+	    !SaveUsbHidGamepad(usb_hid_gamepad_, w) ||
+	    !w.WriteU32(usb_hid_gamepad_ready_ticks_))
 		return false;
 
 	return w.EndBlock();
@@ -1514,7 +1585,13 @@ bool NewWorldMachine::SaveState(DeviceStateWriter &w) const
 bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 {
 	DeviceStateReader sub;
-	if (!r.ReadBlock(kNewWorldMachineStateTag, kNewWorldMachineStateVersion, &sub))
+	uint32_t tag = 0;
+	uint16_t version = 0;
+	uint16_t flags = 0;
+	if (!r.ReadAnyBlock(&tag, &version, &flags, &sub))
+		return false;
+	if (tag != kNewWorldMachineStateTag ||
+	    (version != 1u && version != kNewWorldMachineStateVersion))
 		return false;
 
 	uint32_t hid_ready_ticks_v = 0, msd_ready_ticks_v = 0;
@@ -1536,12 +1613,19 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 	    !sub.ReadU64(&usb_frame_rem))
 		return false;
 
-	/* Pre-validate framing of all 14 nested sub-blocks before clearing timers. */
+	/* Pre-validate framing of all nested sub-blocks (14 in v1, 15 +
+	 * usb_hid_gamepad_ready_ticks_ in v2) before clearing timers. */
+	const int expected_blocks = (version == 1u) ? 14 : 15;
 	{
 		DeviceStateReader probe = sub;
-		for (int i = 0; i < 14; ++i) {
+		for (int i = 0; i < expected_blocks; ++i) {
 			DeviceStateReader dummy;
 			if (!probe.ReadAnyBlock(NULL, NULL, NULL, &dummy))
+				return false;
+		}
+		if (version >= 2u) {
+			uint32_t gp_ready_tmp = 0;
+			if (!probe.ReadU32(&gp_ready_tmp))
 				return false;
 		}
 		if (!probe.ExpectEOF())
@@ -1573,18 +1657,28 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 	    !display_.LoadState(sub) ||
 	    !ata_.LoadState(sub) ||
 	    !atapi_.LoadState(sub) ||
-	    !ata_dbdma_.LoadState(sub) ||
-	    !sub.ExpectEOF())
+	    !ata_dbdma_.LoadState(sub))
+		return false;
+
+	UsbHidGamepad restored_gamepad;
+	usb_hid_gamepad_reset(&restored_gamepad);
+	uint32_t gp_ready_ticks_v = 0;
+	if (version >= 2u) {
+		if (!LoadUsbHidGamepad(restored_gamepad, sub) ||
+		    !sub.ReadU32(&gp_ready_ticks_v))
+			return false;
+	}
+	if (!sub.ExpectEOF())
 		return false;
 
 	usb_hid_ready_ticks_ = hid_ready_ticks_v;
 	usb_hid_mouse_connected_ = hid_connected_v;
-	usb_hid_gamepad_ready_ticks_ = 0;
+	usb_hid_gamepad_ = restored_gamepad;
+	usb_hid_gamepad_ready_ticks_ = gp_ready_ticks_v;
 	usb_hid_gamepad_connected_ =
 	    usb_config_.hid_gamepad_enabled &&
 	    !(usb_config_.mass_storage_enabled && usb_mass_storage_backend_open_) &&
 	    ((usb_ohci_.connected_mask & 2u) != 0);
-	usb_hid_gamepad_reset(&usb_hid_gamepad_);
 	usb_mass_storage_ready_ticks_ = msd_ready_ticks_v;
 	usb_mass_storage_connected_ = msd_connected_v;
 

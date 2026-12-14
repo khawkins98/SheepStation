@@ -386,10 +386,13 @@ bool RasteriseRegion(const uint8_t *rgn, size_t size, int width, int height,
 }
 
 void ApplyMaskRectToARGB32(uint32_t *dst, int dst_pitch_bytes,
-                           const uint8_t *mask, int mask_stride,
+                           const uint8_t *mask, int mask_stride, int mask_height,
                            int rect_x, int rect_y, int rect_w, int rect_h) {
 	if (!dst || !mask || rect_w <= 0 || rect_h <= 0 ||
-	    mask_stride <= 0 || rect_x < 0 || rect_y < 0 ||
+	    mask_stride <= 0 || mask_height <= 0 ||
+	    rect_x < 0 || rect_y < 0 ||
+	    static_cast<int64_t>(rect_x) + rect_w > mask_stride ||
+	    static_cast<int64_t>(rect_y) + rect_h > mask_height ||
 	    dst_pitch_bytes < rect_w * 4) {
 		return;
 	}
@@ -408,7 +411,7 @@ void ApplyMaskRectToARGB32(uint32_t *dst, int dst_pitch_bytes,
 
 void ApplyMaskToARGB32(uint32_t *argb, int pitch_bytes, int width, int height,
                        const uint8_t *mask) {
-	ApplyMaskRectToARGB32(argb, pitch_bytes, mask, width, 0, 0, width, height);
+	ApplyMaskRectToARGB32(argb, pitch_bytes, mask, width, height, 0, 0, width, height);
 }
 
 bool CollectMask(int width, int height, SeamlessReadFn read_fn, void *opaque,

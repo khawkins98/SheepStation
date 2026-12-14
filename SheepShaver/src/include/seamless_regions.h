@@ -56,7 +56,7 @@ void ApplyMaskToARGB32(uint32_t *argb, int pitch_bytes, int width, int height,
 
 // Apply a sub-rectangle of a full-screen mask to a locked ARGB8888 texture rect.
 void ApplyMaskRectToARGB32(uint32_t *dst, int dst_pitch_bytes,
-                           const uint8_t *mask, int mask_stride,
+                           const uint8_t *mask, int mask_stride, int mask_height,
                            int rect_x, int rect_y, int rect_w, int rect_h);
 
 // Walk Classic Mac OS Layer Manager (0x0A90), MenuBar (0x0BAA), and MBSaveLoc

@@ -18,6 +18,11 @@
 #include <mutex>
 #include "include/seamless_regions.h"
 extern bool EmulOpGuestDesktopReady(void) __attribute__((weak));
+#if defined(EMULATED_PPC) && EMULATED_PPC
+extern "C" bool ns_cpu_execution_tls_active(void) __attribute__((weak));
+extern "C" volatile uint32_t ns_s1_low_armed __attribute__((weak));
+extern "C" uint64 ns_m18_natmem_emu_base __attribute__((weak));
+#endif
 #endif
 
 // Optional snapshots must refuse unreadable guest bytes rather than borrow an
@@ -1831,49 +1836,102 @@ ns_ui_snapshot::Mailbox &ns_ui_snapshot_mailbox_for_test(void) {
 #ifndef NS_UI_INTROSPECT_OFFLINE_HARNESS
 static bool seamless_guest_read(void *, uint32_t ea, void *dst, size_t len) {
     if (len == 0) return true;
-    if (uint64_t(ea) + len > 0x100000000ULL || len > 1048576u) return false;
+    if (!dst || uint64_t(ea) + len > 0x100000000ULL || len > 1048576u) return false;
     uint8_t *out = static_cast<uint8_t *>(dst);
 #if defined(EMULATED_PPC) && EMULATED_PPC
     const bool xlate_on = (&ns_xlate_armed != nullptr && ns_xlate_armed != 0);
-    const bool in_hle_scope = (&ns_xlate_hle_scope != nullptr && ns_xlate_hle_scope != 0);
-    if (xlate_on && !in_hle_scope) {
-        // Off-CPU-thread callers (e.g. SDL3 main thread present under refresh-driven scanout)
-        // cannot use ns_xlate_hle_scope; resolve >= 0x3000 via FlatPageList PA safely.
+    const bool on_cpu_thread = (&ns_cpu_execution_tls_active != nullptr &&
+                                ns_cpu_execution_tls_active != nullptr &&
+                                ns_cpu_execution_tls_active());
+    const bool s1_low = (&ns_s1_low_armed != nullptr &&
+                         __atomic_load_n(&ns_s1_low_armed, __ATOMIC_ACQUIRE) != 0 &&
+                         &ns_m18_natmem_emu_base != nullptr &&
+                         ns_m18_natmem_emu_base != 0);
+    // Never inspect ns_xlate_hle_scope or touch ui_read_span() / ns_xlate_hle_host /
+    // pml_live off the CPU thread. Under Coherent XLATE, resolve low-mem [0, 0x3000)
+    // via S1a / physical [0, 0x3000) and >= 0x3000 via ns_xlate_host_thread_pa().
+    if (xlate_on) {
         for (size_t done = 0; done < len;) {
             const uint32_t cur = ea + static_cast<uint32_t>(done);
             const uint32_t page_left = 4096u - (cur & 4095u);
-            const uint32_t chunk = (len - done) < page_left ? static_cast<uint32_t>(len - done) : page_left;
-            if (cur >= 0x3000u && ns_xlate_host_thread_pa != nullptr) {
-                uint32_t pa = 0;
-                const int r = ns_xlate_host_thread_pa(cur, &pa);
-                if (r < 0) return false;
-                if (r > 0) {
-                    if (pa < RAMBase || uint64_t(pa) + chunk > uint64_t(RAMBase) + RAMSize)
+            uint32_t chunk = (len - done) < page_left ? static_cast<uint32_t>(len - done) : page_left;
+            if (cur < 0x3000u) {
+                const uint32_t low_left = 0x3000u - cur;
+                if (chunk > low_left)
+                    chunk = low_left;
+                if (s1_low) {
+                    const uint8_t *low = reinterpret_cast<const uint8_t *>(
+                        static_cast<uintptr_t>(ns_m18_natmem_emu_base) + cur);
+                    memcpy(out + done, low, chunk);
+                } else {
+                    if (cur < RAMBase || uint64_t(cur) + chunk > uint64_t(RAMBase) + RAMSize)
                         return false;
                     for (uint32_t i = 0; i < chunk; ++i)
-                        out[done + i] = static_cast<uint8_t>(vm_phys_read_memory_1(pa + i));
-                    done += chunk;
-                    continue;
+                        out[done + i] = static_cast<uint8_t>(vm_phys_read_memory_1(cur + i));
                 }
+                done += chunk;
+                continue;
             }
-            try {
-                const uint8 *src = ui_read_span(cur, chunk);
-                memcpy(out + done, src, chunk);
-            } catch (const UIReadRefused &) {
+            if (ns_xlate_host_thread_pa == nullptr)
                 return false;
-            }
+            uint32_t pa = 0;
+            const int r = ns_xlate_host_thread_pa(cur, &pa);
+            if (r <= 0)
+                return false;
+            if (pa < RAMBase || uint64_t(pa) + chunk > uint64_t(RAMBase) + RAMSize)
+                return false;
+            for (uint32_t i = 0; i < chunk; ++i)
+                out[done + i] = static_cast<uint8_t>(vm_phys_read_memory_1(pa + i));
             done += chunk;
         }
         return true;
     }
-#endif
-    try {
-        const uint8 *src = ui_read_span(ea, static_cast<uint32>(len));
-        memcpy(out, src, len);
+    if (!on_cpu_thread) {
+        // Off-CPU-thread with ns_xlate_armed == 0 (VM-off / OldWorld / pre-MMU):
+        // stay off ui_read_span() / pml_live and read bounded physical/S1a RAM.
+        for (size_t done = 0; done < len;) {
+            const uint32_t cur = ea + static_cast<uint32_t>(done);
+            const uint32_t page_left = 4096u - (cur & 4095u);
+            uint32_t chunk = (len - done) < page_left ? static_cast<uint32_t>(len - done) : page_left;
+            if (cur < 0x3000u && s1_low) {
+                const uint32_t low_left = 0x3000u - cur;
+                if (chunk > low_left)
+                    chunk = low_left;
+                const uint8_t *low = reinterpret_cast<const uint8_t *>(
+                    static_cast<uintptr_t>(ns_m18_natmem_emu_base) + cur);
+                memcpy(out + done, low, chunk);
+                done += chunk;
+                continue;
+            }
+            if (cur < RAMBase || uint64_t(cur) + chunk > uint64_t(RAMBase) + RAMSize)
+                return false;
+            for (uint32_t i = 0; i < chunk; ++i)
+                out[done + i] = static_cast<uint8_t>(vm_phys_read_memory_1(cur + i));
+            done += chunk;
+        }
         return true;
-    } catch (const UIReadRefused &) {
-        return false;
     }
+    for (size_t done = 0; done < len;) {
+        const uint32_t cur = ea + static_cast<uint32_t>(done);
+        const uint32_t page_left = 4096u - (cur & 4095u);
+        const uint32_t chunk = (len - done) < page_left ? static_cast<uint32_t>(len - done) : page_left;
+        const uint8 *guest = ns_hle_guest_span_access(
+            NS_HLE_SITE_UI_SNAPSHOT, cur, chunk, VMGB_ACCESS_READ);
+        if (!guest)
+            return false;
+        memcpy(out + done, guest, chunk);
+        done += chunk;
+    }
+    return true;
+#else
+    if (ea < RAMBase || uint64_t(ea) + len > uint64_t(RAMBase) + RAMSize)
+        return false;
+    const uint8_t *host = reinterpret_cast<const uint8_t *>(Mac2HostAddr(ea));
+    if (!host)
+        return false;
+    memcpy(out, host, len);
+    return true;
+#endif
 }
 
 bool ns_seamless_collect_mask(int width, int height,
@@ -1887,7 +1945,6 @@ bool ns_seamless_collect_mask(int width, int height,
     if (&EmulOpGuestDesktopReady != nullptr && !EmulOpGuestDesktopReady())
         return false;
 
-    UIReadScope scope;
     SeamlessMaskStats stats = {};
     const bool ok = seamless::CollectMask(width, height, seamless_guest_read, nullptr, out_mask, &stats);
     if (out_stats)

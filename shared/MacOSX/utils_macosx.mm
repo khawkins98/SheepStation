@@ -73,15 +73,38 @@ bool is_fullscreen_osx(SDL_Window * window)
 
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 
+static NSWindow *s_transparent_observed_window = nil;
+static id s_transparent_become_key_observer = nil;
+static id s_transparent_resign_key_observer = nil;
+
+static void remove_transparent_observers(NSWindow *cocoaWindow, bool force)
+{
+	if (!force && s_transparent_observed_window && s_transparent_observed_window != cocoaWindow) {
+		return;
+	}
+	NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+	if (s_transparent_become_key_observer) {
+		[nc removeObserver:s_transparent_become_key_observer];
+		[s_transparent_become_key_observer release];
+		s_transparent_become_key_observer = nil;
+	}
+	if (s_transparent_resign_key_observer) {
+		[nc removeObserver:s_transparent_resign_key_observer];
+		[s_transparent_resign_key_observer release];
+		s_transparent_resign_key_observer = nil;
+	}
+	s_transparent_observed_window = nil;
+}
+
 // Adapted from https://github.com/zydeco/macemu/tree/rootless/ for opt-in
 // seamless / chromakey borderless transparent window overlays.
 void make_window_transparent(SDL_Window *window)
 {
-	if (!window) {
+	if (!window || ![NSThread isMainThread]) {
 		return;
 	}
 	NSWindow *cocoaWindow = get_nswindow(window);
-	if (!cocoaWindow) {
+	if (!cocoaWindow || ![cocoaWindow isKindOfClass:[NSWindow class]]) {
 		return;
 	}
 
@@ -90,60 +113,78 @@ void make_window_transparent(SDL_Window *window)
 	[cocoaWindow setHasShadow:NO];
 	cocoaWindow.level = NSMainMenuWindowLevel + 1;
 
-	static NSWindow *observedWindow = nil;
-	static id becomeKeyObserver = nil;
-	static id resignKeyObserver = nil;
-	if (observedWindow != cocoaWindow) {
+	if (s_transparent_observed_window != cocoaWindow) {
+		remove_transparent_observers(nil, true);
 		NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
-		if (becomeKeyObserver) {
-			[nc removeObserver:becomeKeyObserver];
-			[becomeKeyObserver release];
-			becomeKeyObserver = nil;
-		}
-		if (resignKeyObserver) {
-			[nc removeObserver:resignKeyObserver];
-			[resignKeyObserver release];
-			resignKeyObserver = nil;
-		}
-		observedWindow = cocoaWindow;
-		becomeKeyObserver = [[nc addObserverForName:NSWindowDidBecomeKeyNotification
-		                                     object:cocoaWindow
-		                                      queue:[NSOperationQueue mainQueue]
-		                                 usingBlock:^(NSNotification * _Nonnull note) {
+		s_transparent_observed_window = cocoaWindow;
+		s_transparent_become_key_observer = [[nc addObserverForName:NSWindowDidBecomeKeyNotification
+		                                                     object:cocoaWindow
+		                                                      queue:[NSOperationQueue mainQueue]
+		                                                 usingBlock:^(NSNotification * _Nonnull note) {
 			NSWindow *w = (NSWindow *)note.object;
 			w.level = NSMainMenuWindowLevel + 1;
 		}] retain];
-		resignKeyObserver = [[nc addObserverForName:NSWindowDidResignKeyNotification
-		                                     object:cocoaWindow
-		                                      queue:[NSOperationQueue mainQueue]
-		                                 usingBlock:^(NSNotification * _Nonnull note) {
+		s_transparent_resign_key_observer = [[nc addObserverForName:NSWindowDidResignKeyNotification
+		                                                     object:cocoaWindow
+		                                                      queue:[NSOperationQueue mainQueue]
+		                                                 usingBlock:^(NSNotification * _Nonnull note) {
 			NSWindow *w = (NSWindow *)note.object;
-			// Lower behind newly activated macOS windows while preserving visibility.
-			[w setIsVisible:NO];
-			[w setLevel:NSNormalWindowLevel];
-			[w setIsVisible:YES];
+			// Lower behind newly activated macOS windows without hiding the guest window.
+			w.level = NSNormalWindowLevel;
 		}] retain];
 	}
 }
 
-void set_mouse_ignore(SDL_Window *window, int flag) {
+void ns_restore_window_opaque(SDL_Window *window)
+{
+	if (![NSThread isMainThread]) {
+		return;
+	}
 	if (!window) {
+		remove_transparent_observers(nil, true);
 		return;
 	}
-	const BOOL ignore = flag ? YES : NO;
-	if ([NSThread isMainThread]) {
-		NSWindow *cocoaWindow = get_nswindow(window);
-		if (cocoaWindow) {
-			cocoaWindow.ignoresMouseEvents = ignore;
-		}
+	NSWindow *cocoaWindow = get_nswindow(window);
+	remove_transparent_observers(cocoaWindow, cocoaWindow == nil);
+	if (!cocoaWindow || ![cocoaWindow isKindOfClass:[NSWindow class]]) {
 		return;
 	}
-	dispatch_async(dispatch_get_main_queue(), ^{
-		NSWindow *cocoaWindow = get_nswindow(window);
-		if (cocoaWindow) {
-			cocoaWindow.ignoresMouseEvents = ignore;
-		}
-	});
+	[cocoaWindow setOpaque:YES];
+	[cocoaWindow setBackgroundColor:[NSColor blackColor]];
+	[cocoaWindow setHasShadow:YES];
+	[cocoaWindow setIgnoresMouseEvents:NO];
+	cocoaWindow.level = NSNormalWindowLevel;
+}
+
+bool ns_macosx_seamless_mouse_local_point(SDL_Window *window, float *out_x, float *out_y)
+{
+	if (!window || !out_x || !out_y || ![NSThread isMainThread]) {
+		return false;
+	}
+	NSWindow *cocoaWindow = get_nswindow(window);
+	if (!cocoaWindow || ![cocoaWindow isKindOfClass:[NSWindow class]]) {
+		return false;
+	}
+	NSView *cv = [cocoaWindow contentView];
+	if (!cv) {
+		return false;
+	}
+	const NSPoint screenPt = [NSEvent mouseLocation];
+	const NSRect winRect = [cocoaWindow convertRectFromScreen:NSMakeRect(screenPt.x, screenPt.y, 0.0, 0.0)];
+	const NSPoint local = [cv convertPoint:winRect.origin fromView:nil];
+	*out_x = (float)local.x;
+	*out_y = (float)([cv isFlipped] ? local.y : (cv.bounds.size.height - local.y));
+	return true;
+}
+
+void set_mouse_ignore(SDL_Window *window, int flag) {
+	if (!window || ![NSThread isMainThread]) {
+		return;
+	}
+	NSWindow *cocoaWindow = get_nswindow(window);
+	if (cocoaWindow && [cocoaWindow isKindOfClass:[NSWindow class]]) {
+		cocoaWindow.ignoresMouseEvents = flag ? YES : NO;
+	}
 }
 
 #endif // SDL_VERSION_ATLEAST(3, 0, 0)
@@ -1228,6 +1269,10 @@ void ns_macosx_install_managed_chrome(SDL_Window *window, const NSManagedChromeC
 	}
 	NSWindow *nswindow = get_nswindow(window);
 	if (!nswindow) {
+		return;
+	}
+	if (([nswindow styleMask] & NSWindowStyleMaskTitled) == 0 &&
+	    ([nswindow styleMask] & NSWindowStyleMaskFullScreen) == 0) {
 		return;
 	}
 	@autoreleasepool {
