@@ -52,14 +52,30 @@ int main() {
         assert(call(slot,'W',gen,0,"UW GET 0 0\n"));
         char get[11];
         assert(recv(peer,get,11,MSG_WAITALL)==11 && !memcmp(get,"UW GET 0 0\n",11));
-        char image[8+8*772] = {0,0,0,1,0,0,3,4};
-        assert(send(peer,image,5,0)==5 && call(slot,'R',gen)==0x55430005);
-        assert(!call(slot,'W',gen,0,ack));
-        assert(send(peer,image+5,sizeof image-5,0)==sizeof image-5);
-        for (size_t i=5; i<sizeof image;) {
-            assert(call(slot,'R',gen));
-            i+=regs[0]&255;
-        }
+        // A complete socket write may still span many 12-byte Mac reads.
+        // Only bytes delivered to the guest count toward first-frame credit.
+        unsigned char image[8+8*772] = {0,0,0,1,0,0,3,4};
+        for (size_t i=8; i<sizeof image; ++i) image[i] = i % 251;
+        auto deliver = [&](size_t begin, size_t end) {
+            assert(send(peer,image+begin,end-begin,0)==ssize_t(end-begin));
+            while (begin < end) {
+                assert(!call(slot,'W',gen,0,ack));
+                assert(!call(slot,'A',gen));
+                uint32_t result = call(slot,'R',gen);
+                size_t count = result & 255;
+                assert((result & 0xffffff00u)==0x55430000u);
+                assert(count && count<=12 && count<=end-begin);
+                for (size_t j=0; j<count; ++j) {
+                    unsigned shift = 24 - 8*(j%4);
+                    assert(((regs[1+j/4] >> shift) & 255)==image[begin+j]);
+                }
+                begin += count;
+            }
+        };
+        deliver(0,5); // Split the big-endian run count across reads.
+        assert(call(slot,'R',gen)==0x55430000);
+        deliver(5,sizeof image);
+        assert(!call(slot,'A',gen));
         assert(!call(slot,'W',gen,0,"UW ACK x x\n"));
         assert(call(slot,'W',gen,0,ack));
     };
