@@ -398,9 +398,22 @@ def mac_session(args, cmd):
     guard = getattr(args, "workspace_guard", None)
     if getattr(args, "workspace_disk", None) is not None and guard is None:
         raise ValueError("unguarded workspace disk")
-    mac = sp.Popen(cmd, start_new_session=True)
+    # Popen can fail in the parent after creating a child. Without a
+    # handle we cannot drain it. Only an exec refusal naming our launcher
+    # proves that no writer started.
     if guard is not None:
         guard.mac_active = True
+    try:
+        mac = sp.Popen(cmd, start_new_session=True)
+    except (FileNotFoundError, PermissionError) as exc:
+        if (
+            guard is not None
+            and exc.filename is not None
+            and cmd
+            and (os.fsdecode(exc.filename) == os.fsdecode(cmd[0]))
+        ):
+            guard.mac_active = False
+        raise
     try:
         yield mac
     finally:

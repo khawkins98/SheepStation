@@ -1,4 +1,5 @@
 import base64
+import errno
 import os
 import select
 import socket
@@ -28,13 +29,33 @@ class WorkspaceDrain(unittest.TestCase):
         self.drain = stack.enter_context(patch.object(duo.run, "drain_mac"))
 
     def test_refused_spawn_frees_marker(self):
-        self.spawn.side_effect = FileNotFoundError()
-        with self.assertRaises(FileNotFoundError), workspace.in_use(self.root) as guard:
-            self.args.workspace_guard = guard
-            with duo.mac_session(self.args, []):
-                self.fail("unexpected launch")
+        launcher = self.root / "sheep"
+        for code in (errno.ENOENT, errno.EACCES):
+            self.spawn.side_effect = OSError(code, "exec", str(launcher))
+            with self.assertRaises(OSError), workspace.in_use(self.root) as guard:
+                self.args.workspace_guard = guard
+                with duo.mac_session(self.args, [launcher]):
+                    self.fail("unexpected launch")
+            self.assertFalse(self.marker.exists())
         self.drain.assert_not_called()
-        self.assertFalse(self.marker.exists())
+
+    def test_ambiguous_spawn_failure_keeps_marker(self):
+        def fail(*args, **kwargs):
+            self.assertTrue(self.args.workspace_guard.mac_active)
+            raise error
+
+        self.spawn.side_effect = fail
+        for error in (
+            OSError(errno.EIO, "pipe"),
+            PermissionError(errno.EACCES, "other", "/other"),
+        ):
+            with self.assertRaises(OSError), workspace.in_use(self.root) as guard:
+                self.args.workspace_guard = guard
+                with duo.mac_session(self.args, [self.root / "sheep"]):
+                    self.fail("unexpected launch")
+            self.assertTrue(self.marker.exists())
+            self.marker.unlink()
+        self.drain.assert_not_called()
 
     def test_unguarded_disk(self):
         with self.assertRaises(ValueError), duo.mac_session(self.args, []):
