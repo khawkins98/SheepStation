@@ -91,3 +91,14 @@ entry:focus, button:focus {
 scrollbar trough {
     background: #cccccc;
 }
+
+/* GTK 3 reserves 45 characters for the Name field. Let file chooser
+ * controls fit alongside Save at 640 logical pixels without scaling
+ * the document, changing the pointer transform or shrinking buttons. */
+dialog headerbar entry, filechooser entry, filechooser combobox {
+    font: 11px "DejaVu Sans";
+}
+
+dialog headerbar entry {
+    padding: 0 2px;
+}
