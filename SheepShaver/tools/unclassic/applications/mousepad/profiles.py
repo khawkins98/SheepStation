@@ -1,6 +1,8 @@
 """Reviewed single-process applications. No desktop entry is executable policy."""
 
 from dataclasses import dataclass
+import hashlib
+import json
 import re
 from types import MappingProxyType
 
@@ -122,6 +124,192 @@ def managed_executable(package):
     if package not in ALL_MANAGED:
         raise ValueError("unapproved desktop application")
     return ALL_MANAGED[package].executable
+
+
+# 'UPrf' v2 capability flags (shared with Classic client & host RFB relay).
+CAP_BROWSER = 1 << 0
+CAP_DOCUMENT = 1 << 1
+CAP_VOLUMES = 1 << 2
+
+
+@dataclass(frozen=True)
+class MuxApp:
+    app_id: str
+    title: str
+    package: str
+    executable: str
+    args: tuple[str, ...] = ()
+    caps: int = 0
+    icon_paths: MappingProxyType[int, str] = MappingProxyType({})
+    dependencies: tuple[str, ...] = ()
+    creator: bytes | None = None
+
+
+def _mux_entry(
+    app_id: str,
+    title: str,
+    package: str,
+    executable: str,
+    *,
+    args: tuple[str, ...] = (),
+    caps: int = 0,
+    icon_paths: dict[int, str] | None = None,
+    dependencies: tuple[str, ...] = (),
+    creator: bytes | None = None,
+) -> MuxApp:
+    return MuxApp(
+        app_id=app_id,
+        title=title,
+        package=package,
+        executable=executable,
+        args=args,
+        caps=caps,
+        icon_paths=MappingProxyType(dict(icon_paths or {})),
+        dependencies=dependencies,
+        creator=creator,
+    )
+
+
+# Host-approved Milestone 1+ application manifest for framed virtio-serial
+# `uc.mux` + wayvnc. Adding a new unmodified ARM64 app requires only one entry
+# here (no new Classic binary or FE67 slot constant).
+MUX_MANIFEST = MappingProxyType(
+    {
+        "firefox": _mux_entry(
+            "firefox",
+            "Firefox",
+            "firefox",
+            "/usr/lib/firefox/firefox",
+            args=("-no-remote", "-profile", "{HOME}/profile", "file:///tmp/www/index.html"),
+            caps=CAP_BROWSER,
+            icon_paths={
+                16: "usr/lib/firefox/browser/chrome/icons/default/default16.png",
+                32: "usr/lib/firefox/browser/chrome/icons/default/default32.png",
+            },
+            creator=b"UcWb",
+        ),
+        "geany": _mux_entry(
+            "geany",
+            "Geany",
+            "geany",
+            "/usr/bin/geany",
+            args=("--new-instance",),
+            caps=CAP_DOCUMENT,
+            icon_paths={
+                16: "usr/share/icons/hicolor/16x16/apps/geany.png",
+                32: "usr/share/icons/hicolor/32x32/apps/geany.png",
+            },
+            creator=b"UcGy",
+        ),
+        "galculator": _mux_entry(
+            "galculator",
+            "Calculator",
+            "galculator",
+            "/usr/bin/galculator",
+            caps=0,
+            icon_paths={48: "usr/share/icons/hicolor/48x48/apps/galculator.png"},
+            creator=b"UcCa",
+        ),
+        "mousepad": _mux_entry(
+            "mousepad",
+            "Mousepad",
+            "mousepad",
+            "/usr/bin/mousepad",
+            caps=CAP_DOCUMENT,
+            icon_paths={
+                16: "usr/share/icons/hicolor/16x16/apps/org.xfce.mousepad.png",
+                32: "usr/share/icons/hicolor/32x32/apps/org.xfce.mousepad.png",
+            },
+            creator=b"UcMp",
+        ),
+        "abiword": _mux_entry(
+            "abiword",
+            "AbiWord",
+            "abiword",
+            "/usr/bin/abiword",
+            caps=CAP_DOCUMENT,
+            creator=b"UcAw",
+        ),
+        "gnumeric": _mux_entry(
+            "gnumeric",
+            "Gnumeric",
+            "gnumeric",
+            "/usr/bin/gnumeric-1.12.60",
+            caps=CAP_DOCUMENT,
+            creator=b"UcGn",
+        ),
+        "ristretto": _mux_entry(
+            "ristretto",
+            "Ristretto",
+            "ristretto",
+            "/usr/bin/ristretto",
+            caps=CAP_DOCUMENT,
+            dependencies=("tumbler",),
+            creator=b"UcRi",
+        ),
+        "libreoffice-writer": _mux_entry(
+            "libreoffice-writer",
+            "Writer",
+            "libreoffice-writer",
+            "/usr/lib/libreoffice/program/soffice.bin",
+            caps=CAP_DOCUMENT,
+            dependencies=("libreoffice-gtk",),
+            creator=b"UcWr",
+        ),
+        "gnome-2048": _mux_entry(
+            "gnome-2048",
+            "2048",
+            "gnome-2048",
+            "/usr/bin/gnome-2048",
+            caps=0,
+            creator=b"Uc20",
+        ),
+    }
+)
+
+
+def _validate_mux_manifest():
+    creators = set()
+    for app_id, spec in MUX_MANIFEST.items():
+        if spec.app_id != app_id:
+            raise ValueError("mismatched manifest key")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", app_id):
+            raise ValueError("invalid manifest app_id")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 .-]{0,30}", spec.title):
+            raise ValueError("invalid manifest title")
+        if not re.fullmatch(r"/usr/(?:bin|lib/[A-Za-z0-9._-]+(?:/program)?)/[A-Za-z0-9._-]+", spec.executable):
+            raise ValueError("invalid manifest executable")
+        if spec.creator is not None:
+            if len(spec.creator) != 4 or spec.creator in creators:
+                raise ValueError("invalid or duplicate manifest creator")
+            creators.add(spec.creator)
+
+
+_validate_mux_manifest()
+
+
+def creator_for_app(app_id: str) -> bytes:
+    spec = MUX_MANIFEST[app_id]
+    if spec.creator is not None:
+        return spec.creator
+    digest = hashlib.sha256(app_id.encode("ascii")).digest()
+    alphabet = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    return b"U" + bytes(alphabet[b % len(alphabet)] for b in digest[:3])
+
+
+def render_mux_manifest(app_ids=None) -> bytes:
+    selected = tuple(MUX_MANIFEST) if app_ids is None else tuple(app_ids)
+    apps = {}
+    for app_id in selected:
+        if app_id not in MUX_MANIFEST:
+            raise ValueError(f"unapproved manifest app: {app_id}")
+        spec = MUX_MANIFEST[app_id]
+        apps[app_id] = {
+            "executable": spec.executable,
+            "args": list(spec.args),
+            "package": spec.package,
+        }
+    return json.dumps({"apps": apps}, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 if __name__ == "__main__":

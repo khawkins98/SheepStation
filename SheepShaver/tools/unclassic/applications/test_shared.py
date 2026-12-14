@@ -543,6 +543,135 @@ class Pair(unittest.TestCase):
         start_sh = (Path(__file__).resolve().parent / "start.sh").read_text()
         self.assertIn('*LP*) slots="M A G R L P T D"; extra_apk="!qt6-qtmultimedia-ffmpeg";;', start_sh)
         self.assertIn("add sway grim $apps font-dejavu xkeyboard-config $extra_apk", start_sh)
+        self.assertIn("add sway wayvnc neatvnc aml $apps font-dejavu xkeyboard-config", start_sh)
+        self.assertIn("/tmp/uc-mux --port /run/uc-mux --manifest /tmp/manifest", start_sh)
+
+    def test_mux_prepare_uprf_v2_and_uc3_binding(self):
+        import hashlib
+        import json
+        import tarfile
+        import icons
+        from icons.test_icons import archive, png, read_resources, template
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = root / "build_out"
+            (build / "build").mkdir(parents=True)
+            uc_mux = build / "uc-mux"
+            uc_mux.write_bytes(b"muxbin")
+            app_tmpl = build / "build/UnclassicApp.bin"
+            app_tmpl.write_bytes(template(b"UcAp"))
+            pins = {
+                "uc-mux": duo.digest(uc_mux),
+                "build/UnclassicApp.bin": duo.digest(app_tmpl),
+            }
+            (build / "pins").write_text(
+                "".join(f"{h}  {name}\n" for name, h in pins.items())
+            )
+            repo_tar = root / "repo.tar"
+            # Build a synthetic repo containing both firefox and geany PNGs
+            import gzip
+
+            def make_apk(files):
+                return gzip.compress(archive([(".PKGINFO", b"x")])) + gzip.compress(archive(files))
+
+            blob = archive([
+                ("community/aarch64/firefox-161.0.1-r0.apk", make_apk([
+                    ("usr/lib/firefox/browser/chrome/icons/default/default16.png", png(16)),
+                    ("usr/lib/firefox/browser/chrome/icons/default/default32.png", png(32)),
+                ])),
+                ("community/aarch64/geany-2.1-r0.apk", make_apk([
+                    ("usr/share/icons/hicolor/16x16/apps/geany.png", png(16)),
+                    ("usr/share/icons/hicolor/32x32/apps/geany.png", png(32)),
+                ])),
+            ])
+            repo_tar.write_bytes(blob)
+            repo_pin = hashlib.sha256(blob).hexdigest()
+            site_tar = root / "site.tar"
+            site_tar.write_bytes(b"site")
+            site_pin = duo.digest(site_tar)
+
+            work = root / "work"
+            work.mkdir()
+            args = SimpleNamespace(
+                build=build,
+                repo=[repo_tar, repo_pin],
+                site=[site_tar, site_pin],
+            )
+            apps = duo.prepare_mux(args, work, ("firefox", "geany"))
+            self.assertEqual([p.name for p in apps], ["Firefox.bin", "Geany.bin"])
+
+            # Verify 'UPrf' v2 exact byte layout
+            fx_uprf = read_resources(apps[0].read_bytes())[b"UPrf", 128]
+            self.assertEqual(fx_uprf, b"2\x01\x07firefox\x07Firefox")
+            ge_uprf = read_resources(apps[1].read_bytes())[b"UPrf", 128]
+            self.assertEqual(ge_uprf, b"2\x02\x05geany\x05Geany")
+            self.assertEqual(apps[1].read_bytes()[69:73], b"UcGy")
+
+            # Verify helper.tar has manifest + uc-mux + profile=MUX
+            with tarfile.open(work / "assets/helper.tar") as tar:
+                self.assertEqual(tar.extractfile("profile").read(), b"MUX")
+                manifest = json.loads(tar.extractfile("manifest").read())
+                self.assertEqual(set(manifest["apps"]), {"firefox", "geany"})
+                self.assertEqual(manifest["apps"]["geany"]["executable"], "/usr/bin/geany")
+                self.assertIn("uc-mux", tar.getnames())
+
+            # Verify bind_uc3 binds both work/uc3 and $NS_UNCLASSIC_DIR/uc3
+            ns_dir = root / "ns_dir"
+            ns_dir.mkdir()
+            with patch.dict(os.environ, {"NS_UNCLASSIC_DIR": str(ns_dir)}), ExitStack() as st:
+                listeners = duo.bind_uc3(st, work)
+                self.assertEqual(len(listeners), 2)
+                self.assertTrue((work / "uc3").exists())
+                self.assertTrue((ns_dir / "uc3").exists())
+
+            # Verify shared() attaches uc.mux and handles UC3_MUX_HELLO
+            hello_pkt = duo.rfb_relay.pack_mux_frame(
+                0, 0, duo.rfb_relay.UC3_MUX_HELLO, b"0 77 47fa29e8-38a1-40a2-be88-968868d22d60"
+            )
+            linux_mock = Mock(pid=1)
+            linux_mock.poll.return_value = None
+            mac_mock = Mock(returncode=0)
+            mac_mock.poll.side_effect = [None, 0]
+            with (
+                patch.object(duo.run, "linux_args", return_value=[]),
+                patch.object(duo.run, "stop_linux"),
+                patch.object(duo, "bootstrap"),
+                patch.object(duo, "mac_session", return_value=nullcontext(mac_mock)),
+                patch.object(duo.sp, "Popen", return_value=nullcontext(linux_mock)) as popen,
+                patch.object(duo.select, "select", return_value=([], [], [])),
+            ):
+                # Inject hello_pkt into the mux socketpair created by shared()
+                orig_pair = socket.socketpair
+                keep_alive = []
+
+                def fake_pair():
+                    a, b = orig_pair()
+                    b.sendall(hello_pkt)
+                    keep_alive.append(b)
+                    return a, b
+
+                try:
+                    with patch.object(duo.socket, "socketpair", side_effect=fake_pair):
+                        ln = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                        ln.bind(str(root / "uc3-test.sock"))
+                        ln.listen(2)
+                        code = duo.shared(
+                            work,
+                            [],
+                            {"uc3": ln},
+                            SimpleNamespace(signum=0),
+                            SimpleNamespace(boot="", live=""),
+                            None,
+                        )
+                        self.assertEqual(code, 0)
+                finally:
+                    for s in keep_alive:
+                        s.close()
+            linux_cmd = popen.call_args.args[0]
+            self.assertTrue(any("name=uc.mux" in arg for arg in linux_cmd))
+            # Keep icons import exercised
+            self.assertEqual(icons.encode_uprf_v2("geany", "Geany", 2), b"2\x02\x05geany\x05Geany")
 
 
 if __name__ == "__main__":

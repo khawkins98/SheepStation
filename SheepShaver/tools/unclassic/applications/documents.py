@@ -2,7 +2,7 @@
 
 import hashlib
 from pathlib import Path
-from mousepad.profiles import ALL_MANAGED, EXPANDED, MANIFEST
+from mousepad.profiles import ALL_MANAGED, EXPANDED, MANIFEST, MUX_MANIFEST, creator_for_app
 
 # Match the slots in the Classic profile and Linux manager. These are
 # session channels, independent of Software Center trial request bytes.
@@ -106,3 +106,34 @@ def relay_options(slot, hello):
     if not match:
         raise ValueError("unexpected application")
     return dict(allowed=library_allowed, telemetry=Views(int(match[1])))
+
+
+def mux_shortcuts(work, build, repo, pin, app_ids):
+    """Build generic UnclassicApp.bin shortcuts with 'UPrf' v2 records."""
+    from icons import decorate_v2
+
+    template = build / "build/UnclassicApp.bin"
+    repo_path, repo_digest = repo
+    apps = []
+    for app_id in app_ids:
+        if app_id not in MUX_MANIFEST:
+            raise ValueError(f"unapproved manifest app: {app_id}")
+        spec = MUX_MANIFEST[app_id]
+        if not spec.icon_paths:
+            raise ValueError(f"manifest app missing icon_paths: {app_id}")
+        apps.append(
+            decorate_v2(
+                work,
+                template,
+                repo_path,
+                repo_digest,
+                app_id=spec.app_id,
+                title=spec.title,
+                package=spec.package,
+                icon_paths=dict(spec.icon_paths),
+                caps=spec.caps,
+                creator=creator_for_app(app_id),
+                app_digest=pin,
+            )
+        )
+    return apps

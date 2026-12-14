@@ -1,0 +1,1139 @@
+"""Host RFB 003.008 terminator and framed virtio-serial MUX relay for UnClassic v3."""
+
+from __future__ import annotations
+
+import re
+import selectors
+import socket
+import struct
+import threading
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from mousepad.profiles import MUX_MANIFEST
+from records import record as print
+
+# Constants frozen in SheepShaver/src/include/unclassic_abi_v3.h
+UC3_MAX_SESSIONS = 32
+UC3_MIN_WIDTH = 64
+UC3_MAX_WIDTH = 4095
+UC3_MIN_HEIGHT = 64
+UC3_MAX_HEIGHT = 4095
+UC3_MAX_APP_ID_LEN = 64
+UC3_CLIP_MAX_BYTES = 65536
+UC3_HOST_MAX_FRAME = 64 * 1024 * 1024
+UC3_HOST_HDR_LEN = 8
+UC3_MUX_HDR_LEN = 12
+UC3_MUX_MAX_PAYLOAD = 1024 * 1024
+
+# Uc3HostMsgType
+UC3H_OPEN = 1
+UC3H_FRAME = 2
+UC3H_RESIZED = 3
+UC3H_CLOSED = 4
+UC3H_PRESENT = 5
+UC3H_FOCUS = 6
+UC3H_INPUT = 7
+UC3H_RESIZE = 8
+UC3H_CLIP_PUT = 9
+UC3H_CLIP_ARM_COPY = 10
+UC3H_CLIP_DATA = 11
+UC3H_PAUSE = 12
+UC3H_CLOSE = 13
+UC3H_MENU = 14
+
+UC3H_FRAME_FULL = 1 << 0
+UC3H_FRAME_DEPTH16 = 1 << 1
+
+# Uc3InputKind
+UC3_INPUT_KEY_DOWN = 1
+UC3_INPUT_KEY_UP = 2
+UC3_INPUT_MODIFIERS = 3
+UC3_INPUT_POINTER_MOVE = 4
+UC3_INPUT_POINTER_BUTTON = 5
+UC3_INPUT_POINTER_WHEEL = 6
+UC3_INPUT_RELEASE_ALL = 7
+UC3_INPUT_MENU = 8
+
+# Classic EventRecord.modifiers bitmasks
+UC3_MOD_CMD = 0x0100
+UC3_MOD_SHIFT = 0x0200
+UC3_MOD_ALPHA_LOCK = 0x0400
+UC3_MOD_OPTION = 0x0800
+UC3_MOD_CONTROL = 0x1000
+UC3_MOD_RIGHT_SHIFT = 0x2000
+UC3_MOD_RIGHT_OPTION = 0x4000
+UC3_MOD_RIGHT_CONTROL = 0x8000
+
+# Classic Uc3ButtonMask
+UC3_BTN_LEFT = 1 << 0
+UC3_BTN_RIGHT = 1 << 1
+UC3_BTN_MIDDLE = 1 << 2
+
+# Uc3MuxFlags
+UC3_MUX_DATA = 0x0001
+UC3_MUX_OPEN = 0x0002
+UC3_MUX_READY = 0x0004
+UC3_MUX_CLOSE = 0x0008
+UC3_MUX_ERROR = 0x0010
+UC3_MUX_RESET_ACK = 0x0020
+UC3_MUX_HELLO = 0x0040
+
+# RFB encoding / message constants (RFC 6143)
+RFB_VERSION_38 = b"RFB 003.008\n"
+RFB_SEC_NONE = 1
+
+RFB_C2S_SET_PIXEL_FORMAT = 0
+RFB_C2S_SET_ENCODINGS = 2
+RFB_C2S_FB_UPDATE_REQ = 3
+RFB_C2S_KEY_EVENT = 4
+RFB_C2S_POINTER_EVENT = 5
+RFB_C2S_CLIENT_CUT_TEXT = 6
+RFB_C2S_SET_DESKTOP_SIZE = 251
+
+RFB_S2C_FB_UPDATE = 0
+RFB_S2C_SET_CMAP = 1
+RFB_S2C_BELL = 2
+RFB_S2C_SERVER_CUT_TEXT = 3
+
+RFB_ENC_RAW = 0
+RFB_ENC_COPYRECT = 1
+RFB_ENC_DESKTOP_SIZE = -223
+RFB_ENC_LAST_RECT = -224
+RFB_ENC_EXTENDED_DESKTOP_SIZE = -308
+
+# X11 KeySyms for modifiers & special keys
+XK_SHIFT_L = 0xFFE1
+XK_CONTROL_L = 0xFFE3
+XK_ALT_L = 0xFFE9
+
+_ADB_LETTERS = {
+    0x00: "a", 0x01: "s", 0x02: "d", 0x03: "f", 0x04: "h", 0x05: "g",
+    0x06: "z", 0x07: "x", 0x08: "c", 0x09: "v", 0x0B: "b", 0x0C: "q",
+    0x0D: "w", 0x0E: "e", 0x0F: "r", 0x10: "y", 0x11: "t", 0x1F: "o",
+    0x20: "u", 0x22: "i", 0x23: "p", 0x25: "l", 0x26: "j", 0x28: "k",
+    0x2D: "n", 0x2E: "m",
+}
+
+_ADB_SHIFTED_PAIRS = {
+    0x0A: ("`", "~"),
+    0x12: ("1", "!"), 0x13: ("2", "@"), 0x14: ("3", "#"), 0x15: ("4", "$"),
+    0x17: ("5", "%"), 0x16: ("6", "^"), 0x1A: ("7", "&"), 0x1C: ("8", "*"),
+    0x19: ("9", "("), 0x1D: ("0", ")"), 0x1B: ("-", "_"), 0x18: ("=", "+"),
+    0x21: ("[", "{"), 0x1E: ("]", "}"), 0x2A: ("\\", "|"), 0x29: (";", ":"),
+    0x27: ("'", '"'), 0x2B: (",", "<"), 0x2F: (".", ">"), 0x2C: ("/", "?"),
+    0x32: ("`", "~"),
+}
+
+_ADB_SPECIAL = {
+    0x24: 0xFF0D,  # Return
+    0x30: 0xFF09,  # Tab
+    0x31: 0x0020,  # Space
+    0x33: 0xFF08,  # BackSpace
+    0x35: 0xFF1B,  # Escape
+    0x3B: 0xFF51,  # Left (SheepShaver Quartz mapping)
+    0x3C: 0xFF53,  # Right
+    0x3D: 0xFF54,  # Down
+    0x3E: 0xFF52,  # Up
+    0x41: 0xFFAE,  # KP_Decimal
+    0x43: 0xFFAA,  # KP_Multiply
+    0x45: 0xFFAB,  # KP_Add
+    0x47: 0xFF7F,  # Num_Lock
+    0x4B: 0xFFAF,  # KP_Divide
+    0x4C: 0xFF8D,  # KP_Enter
+    0x4E: 0xFFAD,  # KP_Subtract
+    0x51: 0xFFBD,  # KP_Equal
+    0x52: 0xFFB0,  # KP_0
+    0x53: 0xFFB1,  # KP_1
+    0x54: 0xFFB2,  # KP_2
+    0x55: 0xFFB3,  # KP_3
+    0x56: 0xFFB4,  # KP_4
+    0x57: 0xFFB5,  # KP_5
+    0x58: 0xFFB6,  # KP_6
+    0x59: 0xFFB7,  # KP_7
+    0x5B: 0xFFB8,  # KP_8
+    0x5C: 0xFFB9,  # KP_9
+    0x60: 0xFFC2,  # F5
+    0x61: 0xFFC3,  # F6
+    0x62: 0xFFC4,  # F7
+    0x63: 0xFFC0,  # F3
+    0x64: 0xFFC5,  # F8
+    0x65: 0xFFC6,  # F9
+    0x67: 0xFFC8,  # F11
+    0x6D: 0xFFC7,  # F10
+    0x6F: 0xFFC9,  # F12
+    0x72: 0xFF63,  # Insert / Help
+    0x73: 0xFF50,  # Home
+    0x74: 0xFF55,  # Page_Up
+    0x75: 0xFFFF,  # Delete
+    0x76: 0xFFC1,  # F4
+    0x77: 0xFF57,  # End
+    0x78: 0xFFBF,  # F2
+    0x79: 0xFF56,  # Page_Down
+    0x7A: 0xFFBE,  # F1
+    0x7B: 0xFF51,  # Left (ADB standard)
+    0x7C: 0xFF53,  # Right
+    0x7D: 0xFF54,  # Down
+    0x7E: 0xFF52,  # Up
+}
+
+
+def adb_to_keysym(mac_vkey: int, modifiers: int) -> int | None:
+    """Translate an ADB virtual keycode + raw modifiers to an X11 KeySym.
+
+    Never uses Option-mutated MacRoman characters from EventRecord.
+    """
+    shift = bool(modifiers & (UC3_MOD_SHIFT | UC3_MOD_RIGHT_SHIFT))
+    alpha_lock = bool(modifiers & UC3_MOD_ALPHA_LOCK)
+    if mac_vkey in _ADB_LETTERS:
+        ch = _ADB_LETTERS[mac_vkey]
+        return ord(ch.upper() if (shift ^ alpha_lock) else ch)
+    if mac_vkey in _ADB_SHIFTED_PAIRS:
+        unshifted, shifted = _ADB_SHIFTED_PAIRS[mac_vkey]
+        return ord(shifted if shift else unshifted)
+    return _ADB_SPECIAL.get(mac_vkey)
+
+
+def mac_buttons_to_rfb(buttons: int) -> int:
+    """Map Classic Uc3ButtonMask (L=1, R=2, M=4) to RFC 6143 button mask (L=1, M=2, R=4)."""
+    rfb = 0
+    if buttons & UC3_BTN_LEFT:
+        rfb |= 1 << 0
+    if buttons & UC3_BTN_MIDDLE:
+        rfb |= 1 << 1
+    if buttons & UC3_BTN_RIGHT:
+        rfb |= 1 << 2
+    return rfb
+
+
+def normalize_pixels(patch: np.ndarray, pixel_depth: int) -> bytes:
+    """Convert XRGB8888 LE ([B, G, R, X]) patch (H, W, 4) to Classic QuickDraw format."""
+    if pixel_depth == 32:
+        out = np.empty(patch.shape, dtype=np.uint8)
+        out[..., 0] = 0xFF
+        out[..., 1:] = patch[..., 2::-1]
+        return out.tobytes()
+    if pixel_depth == 16:
+        r5 = (patch[..., 2].astype(np.uint16) >> 3) << 10
+        g5 = (patch[..., 1].astype(np.uint16) >> 3) << 5
+        b5 = patch[..., 0].astype(np.uint16) >> 3
+        return (r5 | g5 | b5).astype(">u2").tobytes()
+    raise ValueError(f"unsupported pixel depth {pixel_depth}")
+
+
+def pack_host_msg(msg_type: int, payload: bytes = b"", flags: int = 0) -> bytes:
+    if len(payload) > UC3_HOST_MAX_FRAME:
+        raise ValueError("host frame exceeds limit")
+    return struct.pack(">HHI", msg_type, flags, len(payload)) + payload
+
+
+def pack_mux_frame(channel_id: int, epoch: int, flags: int, payload: bytes = b"") -> bytes:
+    if len(payload) > UC3_MUX_MAX_PAYLOAD:
+        raise ValueError("mux payload exceeds limit")
+    return struct.pack(">HIHI", channel_id, epoch, flags, len(payload)) + payload
+
+
+@dataclass
+class ScreenInfo:
+    screen_id: int
+    x: int
+    y: int
+    width: int
+    height: int
+    flags: int
+
+
+def coalesce_rects(
+    rects: list[tuple[int, int, int, int]],
+    fb_w: int,
+    fb_h: int,
+    max_rects: int = 32,
+) -> list[tuple[int, int, int, int]]:
+    """Clip dirty rectangles to framebuffer bounds and bound rect count."""
+    clipped: list[tuple[int, int, int, int]] = []
+    for x, y, w, h in rects:
+        x0 = max(0, x)
+        y0 = max(0, y)
+        x1 = min(fb_w, x + w)
+        y1 = min(fb_h, y + h)
+        if x1 > x0 and y1 > y0:
+            clipped.append((x0, y0, x1 - x0, y1 - y0))
+    if not clipped:
+        return []
+    # Deduplicate exact duplicates and merge contained rects quickly.
+    if len(clipped) > max_rects:
+        min_x = min(r[0] for r in clipped)
+        min_y = min(r[1] for r in clipped)
+        max_x = max(r[0] + r[2] for r in clipped)
+        max_y = max(r[1] + r[3] for r in clipped)
+        return [(min_x, min_y, max_x - min_x, max_y - min_y)]
+    return clipped
+
+
+def _rfb_set_pixel_format_32le() -> bytes:
+    # 32bpp, depth=24, big_endian=0, true_color=1, RGB888 at shifts 16, 8, 0 -> [B, G, R, X].
+    return struct.pack(">BBBBBBBBHHHBBBBBB", RFB_C2S_SET_PIXEL_FORMAT, 0, 0, 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0, 0, 0, 0)
+
+
+def _rfb_set_encodings() -> bytes:
+    encodings = (
+        RFB_ENC_RAW,
+        RFB_ENC_COPYRECT,
+        RFB_ENC_EXTENDED_DESKTOP_SIZE,
+        RFB_ENC_DESKTOP_SIZE,
+        RFB_ENC_LAST_RECT,
+    )
+    return struct.pack(">BBH", RFB_C2S_SET_ENCODINGS, 0, len(encodings)) + struct.pack(
+        f">{len(encodings)}i", *encodings
+    )
+
+
+def _rfb_fb_update_req(incremental: int, x: int, y: int, w: int, h: int) -> bytes:
+    return struct.pack(">BBHHHH", RFB_C2S_FB_UPDATE_REQ, incremental, x, y, w, h)
+
+
+def _rfb_key_event(down: bool, keysym: int) -> bytes:
+    return struct.pack(">BBHI", RFB_C2S_KEY_EVENT, 1 if down else 0, 0, keysym)
+
+
+def _rfb_pointer_event(buttons: int, x: int, y: int) -> bytes:
+    return struct.pack(">BBHH", RFB_C2S_POINTER_EVENT, buttons, x, y)
+
+
+def _rfb_client_cut_text(data: bytes) -> bytes:
+    return struct.pack(">BBHI", RFB_C2S_CLIENT_CUT_TEXT, 0, 0, len(data)) + data
+
+
+def _rfb_set_desktop_size(width: int, height: int, screens: list[ScreenInfo]) -> bytes:
+    if not screens:
+        screens = [ScreenInfo(0, 0, 0, width, height, 0)]
+    buf = bytearray(struct.pack(">BBHHBB", RFB_C2S_SET_DESKTOP_SIZE, 0, width, height, len(screens), 0))
+    for i, scr in enumerate(screens):
+        sw = width if i == 0 else scr.width
+        sh = height if i == 0 else scr.height
+        buf.extend(struct.pack(">IHHHHI", scr.screen_id, scr.x, scr.y, sw, sh, scr.flags))
+    return bytes(buf)
+
+
+@dataclass
+class RfbSession:
+    """Terminates RFB 003.008 for one UnClassic v3 channel and bridges to uc3."""
+
+    channel_id: int
+    epoch: int
+    session_id: int
+    generation: int
+    app_id: str
+    width: int
+    height: int
+    pixel_depth: int
+    send_mux: callable
+    send_uc3: callable
+    close_uc3: callable
+
+    # Protocol & framebuffer state
+    rfb_buf: bytearray = field(default_factory=bytearray)
+    rfb_stage: str = "version"  # version -> sec_types -> sec_result -> server_init -> running
+    fb: np.ndarray | None = None
+    fb_w: int = 0
+    fb_h: int = 0
+    screens: list[ScreenInfo] = field(default_factory=list)
+
+    # Credit & pause / dirty-rect coalescing
+    paused: bool = False
+    rfb_update_in_flight: bool = False
+    need_full_frame: bool = True
+    pending_credit_rev: int | None = None
+    revision: int = 0
+    dirty_rects: list[tuple[int, int, int, int]] = field(default_factory=list)
+    dirty_full: bool = False
+
+    # Input tracking
+    held_mods: set[int] = field(default_factory=set)
+    pressed_keys: dict[int, int] = field(default_factory=dict)
+    pointer_x: int = 0
+    pointer_y: int = 0
+    pointer_buttons: int = 0
+    focused: bool = True
+
+    # Clipboard quarantine (explicit Copy/Paste only)
+    clip_copy_armed_until: float = 0.0
+
+    # Metrics (useful for tests & diagnostics)
+    fb_requests_sent: int = 0
+    dropped_server_cut_count: int = 0
+    closed: bool = False
+
+    def _emit_mux(self, flags: int, payload: bytes = b"") -> None:
+        if not self.closed:
+            self.send_mux(self.channel_id, self.epoch, flags, payload)
+
+    def _emit_rfb(self, data: bytes) -> None:
+        self._emit_mux(UC3_MUX_DATA, data)
+
+    def on_mux_ready(self) -> None:
+        """Called when Linux emits UC3_MUX_READY; RFB stream begins."""
+        pass
+
+    def on_mux_data(self, chunk: bytes) -> None:
+        if self.closed or not chunk:
+            return
+        self.rfb_buf.extend(chunk)
+        self._pump_rfb()
+
+    def _pump_rfb(self) -> None:
+        buf = self.rfb_buf
+        while not self.closed:
+            if self.rfb_stage == "version":
+                if len(buf) < 12:
+                    return
+                ver = bytes(buf[:12])
+                del buf[:12]
+                if not ver.startswith(b"RFB 003.") or not ver.endswith(b"\n"):
+                    raise ValueError(f"unexpected RFB banner: {ver!r}")
+                self._emit_rfb(RFB_VERSION_38)
+                self.rfb_stage = "sec_types"
+            elif self.rfb_stage == "sec_types":
+                if len(buf) < 1:
+                    return
+                n = buf[0]
+                if n == 0:
+                    if len(buf) < 5:
+                        return
+                    rlen = struct.unpack_from(">I", buf, 1)[0]
+                    if rlen > 4096 or len(buf) < 5 + rlen:
+                        return
+                    reason = bytes(buf[5 : 5 + rlen]).decode("utf-8", "replace")
+                    raise ValueError(f"RFB security refused: {reason}")
+                if len(buf) < 1 + n:
+                    return
+                types = bytes(buf[1 : 1 + n])
+                del buf[: 1 + n]
+                if RFB_SEC_NONE not in types:
+                    raise ValueError(f"RFB None auth unavailable: {list(types)}")
+                self._emit_rfb(bytes([RFB_SEC_NONE]))
+                self.rfb_stage = "sec_result"
+            elif self.rfb_stage == "sec_result":
+                if len(buf) < 4:
+                    return
+                res = struct.unpack_from(">I", buf, 0)[0]
+                del buf[:4]
+                if res != 0:
+                    raise ValueError(f"RFB security failed: {res}")
+                self._emit_rfb(b"\x01")  # ClientInit(shared=1)
+                self.rfb_stage = "server_init"
+            elif self.rfb_stage == "server_init":
+                if len(buf) < 24:
+                    return
+                w, h = struct.unpack_from(">HH", buf, 0)
+                name_len = struct.unpack_from(">I", buf, 20)[0]
+                if name_len > 65536:
+                    raise ValueError("oversized RFB desktop name")
+                if len(buf) < 24 + name_len:
+                    return
+                del buf[: 24 + name_len]
+                self._init_fb(w, h)
+                self.rfb_stage = "running"
+                self._emit_rfb(_rfb_set_pixel_format_32le() + _rfb_set_encodings())
+                self._maybe_request_update()
+            elif self.rfb_stage == "running":
+                if not self._parse_server_msg():
+                    return
+
+    def _init_fb(self, w: int, h: int) -> None:
+        if not (UC3_MIN_WIDTH <= w <= UC3_MAX_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_HEIGHT):
+            raise ValueError(f"invalid RFB framebuffer geometry {w}x{h}")
+        if w != self.fb_w or h != self.fb_h or self.fb is None:
+            self.fb_w, self.fb_h = w, h
+            self.fb = np.zeros((h, w, 4), dtype=np.uint8)
+            self.dirty_rects.clear()
+            self.dirty_full = True
+            self.need_full_frame = True
+
+    def _parse_server_msg(self) -> bool:
+        buf = self.rfb_buf
+        if len(buf) < 1:
+            return False
+        msg_type = buf[0]
+        if msg_type == RFB_S2C_FB_UPDATE:
+            return self._parse_fb_update()
+        if msg_type == RFB_S2C_SET_CMAP:
+            if len(buf) < 6:
+                return False
+            _, _, count = struct.unpack_from(">BBH", buf, 0)
+            total = 6 + count * 6
+            if len(buf) < total:
+                return False
+            del buf[:total]
+            return True
+        if msg_type == RFB_S2C_BELL:
+            del buf[:1]
+            return True
+        if msg_type == RFB_S2C_SERVER_CUT_TEXT:
+            if len(buf) < 8:
+                return False
+            length = struct.unpack_from(">I", buf, 4)[0]
+            if length > 16 * 1024 * 1024:
+                raise ValueError("oversized RFB ServerCutText")
+            if len(buf) < 8 + length:
+                return False
+            text = bytes(buf[8 : 8 + length])
+            del buf[: 8 + length]
+            self._handle_server_cut_text(text)
+            return True
+        raise ValueError(f"unknown RFB server message type {msg_type}")
+
+    def _parse_fb_update(self) -> bool:
+        buf = self.rfb_buf
+        if len(buf) < 4:
+            return False
+        num_rects = struct.unpack_from(">H", buf, 2)[0]
+        pos = 4
+        fb_w, fb_h = self.fb_w, self.fb_h
+        if self.fb is None:
+            raise ValueError("RFB update before ServerInit")
+
+        # First pass: verify all rects are completely buffered before mutating fb.
+        parsed: list[tuple] = []
+        rect_idx = 0
+        while rect_idx < num_rects:
+            if len(buf) < pos + 12:
+                return False
+            x, y, w, h, enc = struct.unpack_from(">HHHHi", buf, pos)
+            pos += 12
+            if enc == RFB_ENC_LAST_RECT:
+                break
+            if enc == RFB_ENC_RAW:
+                if x + w > fb_w or y + h > fb_h:
+                    raise ValueError("RFB Raw rect out of bounds")
+                nbytes = w * h * 4
+                if len(buf) < pos + nbytes:
+                    return False
+                parsed.append((enc, x, y, w, h, pos, nbytes))
+                pos += nbytes
+            elif enc == RFB_ENC_COPYRECT:
+                if len(buf) < pos + 4:
+                    return False
+                sx, sy = struct.unpack_from(">HH", buf, pos)
+                pos += 4
+                if sx + w > fb_w or sy + h > fb_h or x + w > fb_w or y + h > fb_h:
+                    raise ValueError("RFB CopyRect out of bounds")
+                parsed.append((enc, x, y, w, h, sx, sy))
+            elif enc == RFB_ENC_DESKTOP_SIZE:
+                if not (UC3_MIN_WIDTH <= w <= UC3_MAX_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_HEIGHT):
+                    raise ValueError(f"invalid DesktopSize {w}x{h}")
+                fb_w, fb_h = w, h
+                parsed.append((enc, x, y, w, h))
+            elif enc == RFB_ENC_EXTENDED_DESKTOP_SIZE:
+                if len(buf) < pos + 4:
+                    return False
+                n_screens = buf[pos]
+                pos += 4
+                if len(buf) < pos + n_screens * 16:
+                    return False
+                screens = []
+                for _ in range(n_screens):
+                    sid, sx, sy, sw, sh, sflags = struct.unpack_from(">IHHHHI", buf, pos)
+                    pos += 16
+                    screens.append(ScreenInfo(sid, sx, sy, sw, sh, sflags))
+                if x == 0:
+                    if not (UC3_MIN_WIDTH <= w <= UC3_MAX_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_HEIGHT):
+                        raise ValueError(f"invalid ExtendedDesktopSize {w}x{h}")
+                    fb_w, fb_h = w, h
+                parsed.append((enc, x, y, w, h, screens))
+            else:
+                raise ValueError(f"unsupported RFB encoding {enc}")
+            rect_idx += 1
+
+        # Second pass: apply all rects atomically now that the full update is here.
+        new_rects: list[tuple[int, int, int, int]] = []
+        resized: tuple[int, int] | None = None
+        fb = self.fb
+        for item in parsed:
+            enc = item[0]
+            if enc == RFB_ENC_RAW:
+                _, x, y, w, h, off, nbytes = item
+                if w > 0 and h > 0:
+                    arr = np.frombuffer(buf, dtype=np.uint8, count=nbytes, offset=off).reshape(h, w, 4)
+                    fb[y : y + h, x : x + w] = arr
+                    del arr
+                    new_rects.append((x, y, w, h))
+            elif enc == RFB_ENC_COPYRECT:
+                _, x, y, w, h, sx, sy = item
+                if w > 0 and h > 0:
+                    fb[y : y + h, x : x + w] = fb[sy : sy + h, sx : sx + w].copy()
+                    new_rects.append((x, y, w, h))
+            elif enc == RFB_ENC_DESKTOP_SIZE:
+                _, _, _, w, h = item
+                if w != self.fb_w or h != self.fb_h:
+                    self._init_fb(w, h)
+                    fb = self.fb
+                    resized = (w, h)
+            elif enc == RFB_ENC_EXTENDED_DESKTOP_SIZE:
+                _, x, _, w, h, screens = item
+                if screens:
+                    self.screens = screens
+                if x == 0 and (w != self.fb_w or h != self.fb_h):
+                    self._init_fb(w, h)
+                    fb = self.fb
+                    resized = (w, h)
+
+        del buf[:pos]
+        self.rfb_update_in_flight = False
+        if resized is not None:
+            rw, rh = resized
+            self.width, self.height = rw, rh
+            self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", rw, rh, 0)))
+        self.dirty_rects.extend(new_rects)
+        self._maybe_emit_frame()
+        self._maybe_request_update()
+        return True
+
+    def _maybe_request_update(self) -> None:
+        if (
+            self.closed
+            or self.rfb_stage != "running"
+            or self.paused
+            or self.rfb_update_in_flight
+            or self.fb is None
+        ):
+            return
+        incremental = 0 if self.need_full_frame else 1
+        self.need_full_frame = False
+        self.rfb_update_in_flight = True
+        self.fb_requests_sent += 1
+        self._emit_rfb(_rfb_fb_update_req(incremental, 0, 0, self.fb_w, self.fb_h))
+
+    def _maybe_emit_frame(self) -> None:
+        if (
+            self.closed
+            or self.paused
+            or self.pending_credit_rev is not None
+            or self.fb is None
+        ):
+            return
+        if self.dirty_full:
+            rects = [(0, 0, self.fb_w, self.fb_h)]
+            flags = UC3H_FRAME_FULL
+        else:
+            rects = coalesce_rects(self.dirty_rects, self.fb_w, self.fb_h)
+            flags = 0
+        if not rects:
+            return
+        if self.pixel_depth == 16:
+            flags |= UC3H_FRAME_DEPTH16
+
+        self.dirty_rects.clear()
+        self.dirty_full = False
+        self.revision += 1
+        rev = self.revision
+        self.pending_credit_rev = rev
+
+        payload = bytearray(
+            struct.pack(">IHHHH", rev, self.fb_w, self.fb_h, flags, len(rects))
+        )
+        for x, y, w, h in rects:
+            patch = self.fb[y : y + h, x : x + w]
+            pixels = normalize_pixels(patch, self.pixel_depth)
+            payload.extend(struct.pack(">HHHH", x, y, w, h))
+            payload.extend(pixels)
+        self.send_uc3(pack_host_msg(UC3H_FRAME, bytes(payload)))
+
+    def _handle_server_cut_text(self, text: bytes) -> None:
+        now = time.monotonic()
+        if now > self.clip_copy_armed_until:
+            self.clip_copy_armed_until = 0.0
+            self.dropped_server_cut_count += 1
+            return
+        self.clip_copy_armed_until = 0.0
+        clipped = text[:UC3_CLIP_MAX_BYTES]
+        # Ensure valid UTF-8 for Classic Scrap Manager bridge.
+        safe = clipped.decode("utf-8", "replace").encode("utf-8")[:UC3_CLIP_MAX_BYTES]
+        self.send_uc3(pack_host_msg(UC3H_CLIP_DATA, safe))
+
+    def _sync_modifiers(self, modifiers: int) -> None:
+        desired: set[int] = set()
+        if modifiers & (UC3_MOD_SHIFT | UC3_MOD_RIGHT_SHIFT):
+            desired.add(XK_SHIFT_L)
+        if modifiers & (UC3_MOD_CMD | UC3_MOD_CONTROL | UC3_MOD_RIGHT_CONTROL):
+            desired.add(XK_CONTROL_L)
+        if modifiers & (UC3_MOD_OPTION | UC3_MOD_RIGHT_OPTION):
+            desired.add(XK_ALT_L)
+
+        out = bytearray()
+        for ks in sorted(self.held_mods - desired):
+            out.extend(_rfb_key_event(False, ks))
+        for ks in sorted(desired - self.held_mods):
+            out.extend(_rfb_key_event(True, ks))
+        self.held_mods = desired
+        if out and self.rfb_stage == "running":
+            self._emit_rfb(bytes(out))
+
+    def release_all(self) -> None:
+        """Emit RFB KeyUp for all held keys/modifiers and PointerUp for held buttons."""
+        out = bytearray()
+        for vkey in list(self.pressed_keys):
+            ks = self.pressed_keys.pop(vkey)
+            out.extend(_rfb_key_event(False, ks))
+        for ks in sorted(self.held_mods):
+            out.extend(_rfb_key_event(False, ks))
+        self.held_mods.clear()
+        if self.pointer_buttons:
+            self.pointer_buttons = 0
+            out.extend(_rfb_pointer_event(0, self.pointer_x, self.pointer_y))
+        self.clip_copy_armed_until = 0.0
+        if out and self.rfb_stage == "running":
+            self._emit_rfb(bytes(out))
+
+    def on_uc3_message(self, msg_type: int, flags: int, payload: bytes) -> None:
+        if self.closed:
+            return
+        if msg_type == UC3H_PRESENT:
+            if len(payload) != 4:
+                raise ValueError("invalid UC3H_PRESENT")
+            rev = struct.unpack_from(">I", payload, 0)[0]
+            if self.pending_credit_rev is not None and rev == self.pending_credit_rev:
+                self.pending_credit_rev = None
+                self._maybe_emit_frame()
+                self._maybe_request_update()
+            return
+
+        if msg_type == UC3H_PAUSE:
+            if len(payload) != 1:
+                raise ValueError("invalid UC3H_PAUSE")
+            paused = payload[0] != 0
+            if paused != self.paused:
+                self.paused = paused
+                if not paused:
+                    self._maybe_emit_frame()
+                    self._maybe_request_update()
+            return
+
+        if msg_type == UC3H_FOCUS:
+            if len(payload) != 1:
+                raise ValueError("invalid UC3H_FOCUS")
+            self.focused = payload[0] != 0
+            if not self.focused:
+                self.release_all()
+            return
+
+        if msg_type == UC3H_MENU:
+            if len(payload) != 1:
+                raise ValueError("invalid UC3H_MENU")
+            if payload[0] != 0:
+                self.release_all()
+            return
+
+        if msg_type == UC3H_RESIZE:
+            if len(payload) != 6:
+                raise ValueError("invalid UC3H_RESIZE")
+            w, h, depth, _ = struct.unpack_from(">HHBB", payload, 0)
+            if not (UC3_MIN_WIDTH <= w <= UC3_MAX_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_HEIGHT):
+                raise ValueError("resize out of bounds")
+            if depth not in (16, 32):
+                raise ValueError("invalid resize pixel_depth")
+            if depth != self.pixel_depth:
+                self.pixel_depth = depth
+                self.dirty_full = True
+            self.width, self.height = w, h
+            if self.rfb_stage == "running":
+                self._emit_rfb(_rfb_set_desktop_size(w, h, self.screens))
+            return
+
+        if msg_type == UC3H_CLIP_ARM_COPY:
+            self.clip_copy_armed_until = time.monotonic() + 3.0
+            return
+
+        if msg_type == UC3H_CLIP_PUT:
+            if len(payload) > UC3_CLIP_MAX_BYTES:
+                raise ValueError("oversized UC3H_CLIP_PUT")
+            if self.rfb_stage == "running":
+                self._emit_rfb(_rfb_client_cut_text(payload))
+            return
+
+        if msg_type == UC3H_INPUT:
+            self._handle_input(payload)
+            return
+
+        if msg_type == UC3H_CLOSE:
+            self.release_all()
+            return
+
+    def _handle_input(self, payload: bytes) -> None:
+        if len(payload) < 2 or self.rfb_stage != "running":
+            return
+        kind, _ = payload[0], payload[1]
+        if kind in (UC3_INPUT_KEY_DOWN, UC3_INPUT_KEY_UP):
+            if len(payload) < 8:
+                raise ValueError("truncated key input")
+            vkey, _kflags, mods, _char, _rsv = struct.unpack_from(">BBHBB", payload, 2)
+            self._sync_modifiers(mods)
+            if kind == UC3_INPUT_KEY_DOWN:
+                ks = adb_to_keysym(vkey, mods)
+                if ks is not None:
+                    self.pressed_keys[vkey] = ks
+                    self._emit_rfb(_rfb_key_event(True, ks))
+            else:
+                ks = self.pressed_keys.pop(vkey, None)
+                if ks is None:
+                    ks = adb_to_keysym(vkey, mods)
+                if ks is not None:
+                    self._emit_rfb(_rfb_key_event(False, ks))
+        elif kind == UC3_INPUT_MODIFIERS:
+            if len(payload) < 4:
+                raise ValueError("truncated modifiers input")
+            (mods,) = struct.unpack_from(">H", payload, 2)
+            self._sync_modifiers(mods)
+        elif kind in (UC3_INPUT_POINTER_MOVE, UC3_INPUT_POINTER_BUTTON):
+            if len(payload) < 8:
+                raise ValueError("truncated pointer input")
+            x, y, btns, _ = struct.unpack_from(">HHBB", payload, 2)
+            self.pointer_x = min(max(0, x), max(0, self.fb_w - 1))
+            self.pointer_y = min(max(0, y), max(0, self.fb_h - 1))
+            self.pointer_buttons = mac_buttons_to_rfb(btns)
+            self._emit_rfb(_rfb_pointer_event(self.pointer_buttons, self.pointer_x, self.pointer_y))
+        elif kind == UC3_INPUT_POINTER_WHEEL:
+            if len(payload) < 10:
+                raise ValueError("truncated wheel input")
+            x, y, dx, dy = struct.unpack_from(">HHhh", payload, 2)
+            self.pointer_x = min(max(0, x), max(0, self.fb_w - 1))
+            self.pointer_y = min(max(0, y), max(0, self.fb_h - 1))
+            out = bytearray()
+            for delta, pos_bit, neg_bit in ((dy, 1 << 3, 1 << 4), (dx, 1 << 6, 1 << 5)):
+                if delta:
+                    bit = pos_bit if delta > 0 else neg_bit
+                    steps = min(abs(delta), 16)
+                    for _ in range(steps):
+                        out.extend(_rfb_pointer_event(self.pointer_buttons | bit, self.pointer_x, self.pointer_y))
+                        out.extend(_rfb_pointer_event(self.pointer_buttons, self.pointer_x, self.pointer_y))
+            if out:
+                self._emit_rfb(bytes(out))
+        elif kind == UC3_INPUT_RELEASE_ALL:
+            self.release_all()
+        elif kind == UC3_INPUT_MENU:
+            if len(payload) >= 3 and payload[2] != 0:
+                self.release_all()
+
+
+@dataclass
+class _ClientConn:
+    sock: socket.socket
+    in_buf: bytearray = field(default_factory=bytearray)
+    out_buf: bytearray = field(default_factory=bytearray)
+    channel_id: int | None = None
+    epoch: int = 0
+    rfb: RfbSession | None = None
+    closing_on_flush: bool = False
+
+
+class MuxRelay:
+    """Multiplexes multiple `uc3` Unix clients over one framed `uc.mux` port."""
+
+    def __init__(
+        self,
+        mux_port: socket.socket,
+        listeners: list[socket.socket],
+        manifest=MUX_MANIFEST,
+        *,
+        menu=None,
+        cancel=None,
+        mac=None,
+        linux=None,
+    ):
+        self.mux_port = mux_port
+        self.listeners = listeners
+        self.manifest = manifest
+        self.menu = menu
+        self.cancel = cancel
+        self.mac = mac
+        self.linux = linux
+
+        self.sel = None
+        self.mux_in = bytearray()
+        self.mux_out = bytearray()
+        self.next_epoch = 0
+        self.active_channels: dict[int, _ClientConn] = {}
+        self.closing_channels: dict[int, int] = {}  # channel_id -> retiring epoch
+        self.clients: dict[int, _ClientConn] = {}  # fd -> _ClientConn
+        self.hello_info: tuple[int, int, str] | None = None
+        self.last_activity = time.monotonic()
+
+    def wait_hello(self, timeout: float = 10.0) -> tuple[int, int, str]:
+        self.mux_port.setblocking(False)
+        sel = selectors.DefaultSelector()
+        sel.register(self.mux_port, selectors.EVENT_READ, data="mux")
+        deadline = time.monotonic() + timeout
+        try:
+            while self.hello_info is None:
+                if self.cancel is not None and self.cancel.signum:
+                    raise InterruptedError("cancelled waiting for UC3_MUX_HELLO")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("timed out waiting for UC3_MUX_HELLO")
+                for _key, _mask in sel.select(timeout=min(0.2, remaining)):
+                    self._on_mux_read()
+            return self.hello_info
+        finally:
+            sel.close()
+
+    def _alloc_channel(self) -> int | None:
+        for ch in range(1, UC3_MAX_SESSIONS + 1):
+            if ch not in self.active_channels and ch not in self.closing_channels:
+                return ch
+        return None
+
+    def _bump_epoch(self) -> int:
+        self.next_epoch += 1
+        return self.next_epoch
+
+    def _queue_mux(self, ch: int, epoch: int, flags: int, payload: bytes = b"") -> None:
+        self.mux_out.extend(pack_mux_frame(ch, epoch, flags, payload))
+
+    def _queue_uc3(self, conn: _ClientConn, data: bytes) -> None:
+        if not conn.closing_on_flush:
+            conn.out_buf.extend(data)
+
+    def _retire_client(self, conn: _ClientConn, *, send_mux_close: bool, closed_reason: int | None = None) -> None:
+        fd = conn.sock.fileno()
+        if conn.channel_id is not None and self.active_channels.get(conn.channel_id) is conn:
+            del self.active_channels[conn.channel_id]
+            if send_mux_close:
+                self.closing_channels[conn.channel_id] = conn.epoch
+                self._queue_mux(conn.channel_id, conn.epoch, UC3_MUX_CLOSE)
+        if conn.rfb is not None:
+            conn.rfb.closed = True
+        if self.menu is not None and conn.channel_id is not None:
+            self.menu.finish(("uc3", conn.channel_id), time.monotonic())
+        if closed_reason is not None and fd >= 0:
+            conn.out_buf.extend(pack_host_msg(UC3H_CLOSED, struct.pack(">I", closed_reason)))
+            conn.closing_on_flush = True
+            return
+        self._drop_client(conn)
+
+    def _drop_client(self, conn: _ClientConn) -> None:
+        fd = conn.sock.fileno()
+        self.clients.pop(fd, None)
+        try:
+            self.sel.unregister(conn.sock)
+        except (KeyError, ValueError):
+            pass
+        try:
+            conn.sock.close()
+        except OSError:
+            pass
+
+    def _on_uc3_read(self, conn: _ClientConn) -> None:
+        try:
+            chunk = conn.sock.recv(65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            self._retire_client(conn, send_mux_close=True)
+            return
+        if not chunk:
+            self._retire_client(conn, send_mux_close=True)
+            return
+        self.last_activity = time.monotonic()
+        conn.in_buf.extend(chunk)
+        try:
+            while len(conn.in_buf) >= UC3_HOST_HDR_LEN:
+                msg_type, flags, length = struct.unpack_from(">HHI", conn.in_buf, 0)
+                if length > UC3_HOST_MAX_FRAME:
+                    raise ValueError("oversized uc3 host frame")
+                if len(conn.in_buf) < UC3_HOST_HDR_LEN + length:
+                    return
+                payload = bytes(conn.in_buf[UC3_HOST_HDR_LEN : UC3_HOST_HDR_LEN + length])
+                del conn.in_buf[: UC3_HOST_HDR_LEN + length]
+                self._handle_uc3_frame(conn, msg_type, flags, payload)
+        except Exception:
+            self._retire_client(conn, send_mux_close=True, closed_reason=1)
+
+    def _handle_uc3_frame(self, conn: _ClientConn, msg_type: int, flags: int, payload: bytes) -> None:
+        if conn.channel_id is None:
+            if msg_type != UC3H_OPEN or len(payload) < 14:
+                raise ValueError("expected UC3H_OPEN")
+            session_id, generation, width, height, depth, app_len = struct.unpack_from(">IIHHBB", payload, 0)
+            if (
+                not 1 <= app_len <= UC3_MAX_APP_ID_LEN
+                or len(payload) != 14 + app_len
+                or not (UC3_MIN_WIDTH <= width <= UC3_MAX_WIDTH)
+                or not (UC3_MIN_HEIGHT <= height <= UC3_MAX_HEIGHT)
+                or depth not in (16, 32)
+            ):
+                raise ValueError("invalid UC3H_OPEN arguments")
+            app_id = payload[14:].decode("ascii")
+            if app_id not in self.manifest:
+                raise ValueError(f"unapproved app_id {app_id!r}")
+            ch = self._alloc_channel()
+            if ch is None:
+                raise ValueError("no free mux channels")
+            epoch = self._bump_epoch()
+            conn.channel_id = ch
+            conn.epoch = epoch
+            conn.rfb = RfbSession(
+                channel_id=ch,
+                epoch=epoch,
+                session_id=session_id,
+                generation=generation,
+                app_id=app_id,
+                width=width,
+                height=height,
+                pixel_depth=depth,
+                send_mux=self._queue_mux,
+                send_uc3=lambda data, c=conn: self._queue_uc3(c, data),
+                close_uc3=lambda c=conn: self._retire_client(c, send_mux_close=True),
+            )
+            self.active_channels[ch] = conn
+            open_payload = app_id.encode("ascii") + b"\x00" + f"{width}x{height}".encode("ascii")
+            self._queue_mux(ch, epoch, UC3_MUX_OPEN, open_payload)
+            print("UC3_OPEN", ch, epoch, app_id, f"{width}x{height}", flush=True)
+            return
+
+        if msg_type == UC3H_MENU and len(payload) == 1 and self.menu is not None:
+            now = time.monotonic()
+            if payload[0]:
+                self.menu.begin(("uc3", conn.channel_id), now)
+            else:
+                self.menu.finish(("uc3", conn.channel_id), now)
+
+        if conn.rfb is not None:
+            conn.rfb.on_uc3_message(msg_type, flags, payload)
+        if msg_type == UC3H_CLOSE:
+            self._retire_client(conn, send_mux_close=True)
+
+    def _on_mux_read(self) -> None:
+        try:
+            chunk = self.mux_port.recv(65536)
+        except BlockingIOError:
+            return
+        if not chunk:
+            raise EOFError("uc.mux port closed")
+        self.mux_in.extend(chunk)
+        while len(self.mux_in) >= UC3_MUX_HDR_LEN:
+            ch, epoch, flags, length = struct.unpack_from(">HIHI", self.mux_in, 0)
+            if length > UC3_MUX_MAX_PAYLOAD:
+                raise ValueError("oversized uc.mux payload")
+            if len(self.mux_in) < UC3_MUX_HDR_LEN + length:
+                return
+            payload = bytes(self.mux_in[UC3_MUX_HDR_LEN : UC3_MUX_HDR_LEN + length])
+            del self.mux_in[: UC3_MUX_HDR_LEN + length]
+            self._handle_mux_frame(ch, epoch, flags, payload)
+
+    def _handle_mux_frame(self, ch: int, epoch: int, flags: int, payload: bytes) -> None:
+        if ch == 0:
+            if flags & UC3_MUX_HELLO:
+                m = re.fullmatch(rb"([0-9]+) ([1-9][0-9]*) ([a-f0-9-]{36})", payload)
+                if not m:
+                    raise ValueError(f"bad UC3_MUX_HELLO: {payload!r}")
+                self.hello_info = (int(m[1]), int(m[2]), m[3].decode("ascii"))
+                print("MUX_HELLO", *self.hello_info, flush=True)
+            return
+
+        if flags & UC3_MUX_RESET_ACK:
+            if self.closing_channels.get(ch) == epoch:
+                del self.closing_channels[ch]
+            conn = self.active_channels.get(ch)
+            if conn is not None and conn.epoch == epoch:
+                self._retire_client(conn, send_mux_close=False, closed_reason=0)
+            return
+
+        conn = self.active_channels.get(ch)
+        if conn is None or conn.epoch != epoch:
+            # Drop stale pre-epoch bytes cleanly!
+            return
+
+        if flags & UC3_MUX_READY:
+            print("UC3_READY", ch, epoch, payload.decode("ascii", "replace"), flush=True)
+            conn.rfb.on_mux_ready()
+        if flags & UC3_MUX_DATA:
+            try:
+                conn.rfb.on_mux_data(payload)
+            except Exception as exc:
+                print("UC3_RFB_ERR", ch, epoch, type(exc).__name__, str(exc)[:100], flush=True)
+                self._retire_client(conn, send_mux_close=True, closed_reason=2)
+                return
+        if flags & (UC3_MUX_CLOSE | UC3_MUX_ERROR):
+            if flags & UC3_MUX_ERROR:
+                print("UC3_ERROR", ch, epoch, payload.decode("utf-8", "replace"), flush=True)
+            self.closing_channels[ch] = epoch
+            self._retire_client(conn, send_mux_close=False, closed_reason=1 if (flags & UC3_MUX_ERROR) else 0)
+
+    def _flush_writes(self) -> None:
+        if self.mux_out:
+            try:
+                sent = self.mux_port.send(self.mux_out)
+                del self.mux_out[:sent]
+            except BlockingIOError:
+                pass
+        for conn in list(self.clients.values()):
+            if conn.out_buf:
+                try:
+                    sent = conn.sock.send(conn.out_buf)
+                    del conn.out_buf[:sent]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    self._retire_client(conn, send_mux_close=True)
+                    continue
+            if conn.closing_on_flush and not conn.out_buf:
+                self._drop_client(conn)
+
+    def serve(self, stop: threading.Event) -> None:
+        self.sel = selectors.DefaultSelector()
+        self.mux_port.setblocking(False)
+        self.sel.register(self.mux_port, selectors.EVENT_READ, data="mux")
+        for idx, ln in enumerate(self.listeners):
+            ln.setblocking(False)
+            self.sel.register(ln, selectors.EVENT_READ, data=("accept", idx))
+        try:
+            while not stop.is_set():
+                if self.cancel is not None and self.cancel.signum:
+                    break
+                if self.mac is not None and self.mac.poll() is not None:
+                    break
+                if self.linux is not None and self.linux.poll() is not None:
+                    break
+                # Refresh select write interest cleanly
+                mux_events = selectors.EVENT_READ | (selectors.EVENT_WRITE if self.mux_out else 0)
+                self.sel.modify(self.mux_port, mux_events, data="mux")
+                for conn in list(self.clients.values()):
+                    ev = selectors.EVENT_READ | (selectors.EVENT_WRITE if conn.out_buf else 0)
+                    try:
+                        self.sel.modify(conn.sock, ev, data=conn)
+                    except (KeyError, ValueError):
+                        pass
+                for key, mask in self.sel.select(timeout=0.1):
+                    if key.data == "mux":
+                        if mask & selectors.EVENT_READ:
+                            try:
+                                self._on_mux_read()
+                            except EOFError:
+                                for conn in list(self.active_channels.values()):
+                                    self._retire_client(conn, send_mux_close=False, closed_reason=1)
+                                self._flush_writes()
+                                return
+                        if mask & selectors.EVENT_WRITE:
+                            self._flush_writes()
+                    elif isinstance(key.data, tuple) and key.data[0] == "accept":
+                        try:
+                            peer, _ = key.fileobj.accept()
+                        except BlockingIOError:
+                            continue
+                        peer.setblocking(False)
+                        conn = _ClientConn(sock=peer)
+                        self.clients[peer.fileno()] = conn
+                        self.sel.register(peer, selectors.EVENT_READ, data=conn)
+                    elif isinstance(key.data, _ClientConn):
+                        conn = key.data
+                        if mask & selectors.EVENT_READ:
+                            self._on_uc3_read(conn)
+                        if mask & selectors.EVENT_WRITE and conn.sock.fileno() >= 0:
+                            self._flush_writes()
+                self._flush_writes()
+        finally:
+            for conn in list(self.clients.values()):
+                self._drop_client(conn)
+            self.sel.close()
+            self.sel = None

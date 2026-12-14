@@ -5,8 +5,26 @@ tar -C /repo -xf /dev/vdb
 # Only these closed profiles can select packages and user accounts.
 profile=$(cat /tmp/profile)
 managed_terminal=no
+mux_mode=no
 extra_apk=""
 case "$profile" in
+    MUX|MUXT|MUXD|MUXTD)
+        mux_mode=yes
+        case "$profile" in
+            MUX) slots="";;
+            MUXT) slots="T"; managed_terminal=yes;;
+            MUXD) slots="D";;
+            MUXTD) slots="T D"; managed_terminal=yes;;
+        esac
+        apps=dbus
+        set -f
+        if [ -f /tmp/manifest-packages ]; then
+            while read -r pkg; do
+                [ -n "$pkg" ] && apps="$apps $pkg"
+            done </tmp/manifest-packages
+        fi
+        set +f
+        ;;
     MAGRTD|WMAGRTD|CMAGRTD|WCMAGRTD|MAGRLPTD|WMAGRLPTD|CMAGRLPTD|WCMAGRLPTD)
         case "$profile" in
             # libreoffice-common (qt6-qtmultimedia) + ristretto/tumbler
@@ -42,7 +60,11 @@ case "$profile" in
     C) slots=C; apps=galculator;;
     *) exit 1;;
 esac
-apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway grim $apps font-dejavu xkeyboard-config $extra_apk
+if [ "$mux_mode" = yes ]; then
+    apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway wayvnc neatvnc aml $apps font-dejavu xkeyboard-config
+else
+    apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway grim $apps font-dejavu xkeyboard-config $extra_apk
+fi
 if test -f /tmp/editors; then
     while read -r slot package binary deps; do
         apk --no-network --repositories-file /dev/null verify /repo/community/aarch64/"$package"-[0-9]*.apk
@@ -91,6 +113,40 @@ for slot in $slots; do
         chown "$user" "/run/uc-$slot"
     fi
 done
+if [ "$mux_mode" = yes ]; then
+    i=1
+    while [ "$i" -le 32 ]; do
+        adduser -D -H -s /bin/sh -u $((2000 + i)) "ucsess$i"
+        i=$((i + 1))
+    done
+    for i in 1 2 3 4 5; do
+        for port in /sys/class/virtio-ports/vport*p*; do
+            if [ -f "$port/name" ] && [ "$(cat "$port/name")" = "uc.mux" ] && [ -c "/dev/${port##*/}" ]; then
+                ln -s "/dev/${port##*/}" /run/uc-mux
+                break 2
+            fi
+        done
+        sleep 1
+    done
+    test -c /run/uc-mux || { echo "NO FRAME PORT"; exit 1; }
+    chmod 600 /run/uc-mux
+    chown root /run/uc-mux
+    test -f /tmp/manifest && chmod 600 /tmp/manifest && chown root /tmp/manifest
+    case " $apps " in
+        *" firefox "*)
+            mkdir -m 755 /tmp/www
+            tar -C /tmp/www -xf /dev/vdd
+            if test -c /run/uc-D; then
+                sed -i "s|<nav>|<nav><a href=\"file:///mac/\">Mac files</a>|" /tmp/www/index.html
+            fi
+            chmod -R a+rX,go-w /tmp/www
+            test -f /tmp/www/index.html
+            if [ -d /usr/lib/firefox/distribution ]; then
+                echo '{"policies":{"DisableTelemetry":true}}' > /usr/lib/firefox/distribution/policies.json
+            fi
+            ;;
+    esac
+fi
 if test -c /run/uc-W; then
 echo '{"policies":{"DisableTelemetry":true}}' > /usr/lib/firefox/distribution/policies.json
 mkdir -m 700 /tmp/www
@@ -136,6 +192,9 @@ chmod 644 /tmp/user.js /tmp/gtk.css
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 export GDK_BACKEND=wayland NO_AT_BRIDGE=1 GTK_THEME=Adwaita MOZ_ENABLE_WAYLAND=1
 stty raw -echo
+if [ "$mux_mode" = yes ]; then
+    /tmp/uc-mux --port /run/uc-mux --manifest /tmp/manifest </dev/null >/tmp/uc-mux.log 2>&1 &
+fi
 if test -c /run/uc-W; then
     su -s /bin/sh webapp -c 'exec /tmp/helper --manager W' </dev/null >/tmp/web.log 2>&1 &
 fi

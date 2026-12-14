@@ -22,8 +22,10 @@ import catalog
 import documents
 import console
 import notebook
+import rfb_relay
 import volumes
 from codec import Colour
+from mousepad.profiles import MUX_MANIFEST, render_mux_manifest
 from records import record as print
 from tracking import MenuClock
 
@@ -435,18 +437,31 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
     launch += ["-device", "virtio-serial-device,id=ucport"]
     from contextlib import ExitStack
 
+    uc3_entry = listeners.get("uc3")
+    if uc3_entry is None:
+        uc3_listeners = []
+    elif isinstance(uc3_entry, (list, tuple)):
+        uc3_listeners = list(uc3_entry)
+    else:
+        uc3_listeners = [uc3_entry]
+    use_mux = bool(uc3_listeners or getattr(args, "mux", False))
+    port_specs = [("mux", "uc.mux")] if use_mux else []
+    legacy_slots = [k for k in listeners if k != "uc3"]
+    for slot in legacy_slots:
+        port_specs.append((slot, f"uc.{slot}"))
+
     with ExitStack() as stack:
         ports = {}
         ends = []
-        for i, slot in enumerate(listeners, 1):
+        for i, (key, port_name) in enumerate(port_specs, 1):
             port, end = socket.socketpair()
-            ports[slot] = stack.enter_context(port)
+            ports[key] = stack.enter_context(port)
             ends.append(stack.enter_context(end))
             launch += [
                 "-chardev",
-                f"socket,id=app{slot},fd={end.fileno()}",
+                f"socket,id=app{key},fd={end.fileno()}",
                 "-device",
-                f"virtserialport,bus=ucport.0,nr={i},chardev=app{slot},name=uc.{slot}",
+                f"virtserialport,bus=ucport.0,nr={i},chardev=app{key},name={port_name}",
             ]
         linux = stack.enter_context(
             sp.Popen(
@@ -465,9 +480,19 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
         bootstrap(linux, cancel)
         if cancel.signum:
             return 130
+        mux_relay = None
+        if use_mux:
+            mux_relay = rfb_relay.MuxRelay(
+                ports["mux"],
+                uc3_listeners,
+                manifest=MUX_MANIFEST,
+                menu=menu,
+                cancel=cancel,
+            )
+            mux_relay.wait_hello(timeout=10)
         ids = []
-        for slot, port in ports.items():
-            hello = line_from(port, dead=lambda: bool(cancel.signum))
+        for slot in legacy_slots:
+            hello = line_from(ports[slot], dead=lambda: bool(cancel.signum))
             match = re.fullmatch(
                 rb"HELLO "
                 + slot.encode()
@@ -478,8 +503,10 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
                 raise ValueError("bad companion identity")
             ids.append(match.groups())
             print(hello.decode(), flush=True)
-        if not same_boot(ids, len(listeners)):
+        if legacy_slots and not same_boot(ids, len(legacy_slots)):
             raise RuntimeError("expected separate users and managers on one boot")
+        if mux_relay and ids and mux_relay.hello_info[2] != ids[0][2].decode("ascii"):
+            raise RuntimeError("uc.mux boot_id does not match legacy slots")
         if cancel.signum:
             return 130
         if "N" in listeners:
@@ -495,16 +522,27 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
         # In library Macs the GUI owns the actual disk and emulator. Only
         # its pipe lifetime is exposed here. Never spawn or signal that Mac.
         mac = owner if owner is not None else stack.enter_context(mac_session(args, cmd))
+        if mux_relay is not None:
+            mux_relay.mac = mac
+            mux_relay.linux = linux
         threads = []
 
         def disconnect():
             stop.set()
             for worker in threads:
                 worker.join()
-            for listener in listeners.values():
-                listener.close()
+            for k, listener in listeners.items():
+                if k == "uc3":
+                    for s in uc3_listeners:
+                        s.close()
+                else:
+                    listener.close()
 
         try:
+            if mux_relay is not None:
+                t = threading.Thread(target=mux_relay.serve, args=(stop,))
+                t.start()
+                threads.append(t)
             if center:
                 t = threading.Thread(target=center.serve, args=(service, stop, menu))
                 t.start()
@@ -528,7 +566,7 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
                 )
                 t.start()
                 threads.append(t)
-            for slot in listeners.keys() - {"N", "T", "D"}:
+            for slot in set(legacy_slots) - {"N", "T", "D"}:
                 s = listeners[slot]
                 worker = threading.Thread(
                     target=slot_worker, args=(slot, s, mac, cancel, linux, ports[slot])
@@ -770,11 +808,136 @@ def main():
             "--" + name, required=True, nargs=2, metavar=("TAR", "SHA256")
         )
     parser.add_argument("--vnc", action="store_true")
+    parser.add_argument("--mux", nargs="+", help="Launch manifest app IDs over uc.mux + uc3")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
     args.repo[0] = Path(args.repo[0])
     args.site[0] = Path(args.site[0])
-    return launch(args, run.admission(gui=not args.vnc))
+    cancel = run.admission(gui=not args.vnc)
+    if args.mux:
+        return mux_launch(args, cancel, tuple(args.mux))
+    return launch(args, cancel)
+
+
+def bind_uc3(stack, work: Path) -> list[socket.socket]:
+    """Bind $NS_UNCLASSIC_DIR/uc3 (if set) and work / 'uc3' for FE67 v3 clients."""
+    dirs = [work]
+    env_dir = os.environ.get("NS_UNCLASSIC_DIR")
+    if env_dir:
+        p = Path(env_dir)
+        if p.is_dir() and p.resolve() != work.resolve():
+            dirs.append(p)
+    listeners = []
+    for d in dirs:
+        sock_path = d / "uc3"
+        if sock_path.exists():
+            sock_path.unlink()
+        s = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        s.bind(str(sock_path))
+        s.listen(16)
+        listeners.append(s)
+    return listeners
+
+
+def prepare_mux(args, work: Path, app_ids=("firefox", "geany"), *, shells=False, volumes=False):
+    """Stage uc-mux, host-approved manifest, and generic UPrf v2 MacBinary shortcuts."""
+    pins = build_pins(args.build)
+    required = ["uc-mux", "build/UnclassicApp.bin"]
+    if shells:
+        required += ["terminal", "build/Terminal.bin"]
+    if volumes:
+        required += ["volume", "build/VolumeShare.bin"]
+    for name in required:
+        if name not in pins:
+            raise SystemExit("Missing build pin. Rebuild with applications/build.sh")
+        if digest(args.build / name) != pins[name]:
+            raise ValueError(name)
+    for path in (args.repo, args.site):
+        if digest(path[0]) != path[1]:
+            raise ValueError("media digest mismatch")
+    for app_id in app_ids:
+        if app_id not in MUX_MANIFEST:
+            raise ValueError(f"unapproved manifest app: {app_id}")
+
+    assets = work / "assets"
+    assets.mkdir()
+    (assets / "repo.tar").symlink_to(args.repo[0].resolve())
+    (assets / "site.tar").symlink_to(args.site[0].resolve())
+
+    suffix = ("T" if shells else "") + ("D" if volumes else "")
+    profile = work / "profile"
+    profile.write_text("MUX" + suffix)
+    manifest_file = work / "manifest"
+    manifest_file.write_bytes(render_mux_manifest(app_ids))
+    pkgs = []
+    for app_id in app_ids:
+        spec = MUX_MANIFEST[app_id]
+        pkgs.append(spec.package)
+        pkgs.extend(spec.dependencies)
+    pkg_file = work / "manifest-packages"
+    pkg_file.write_text("\n".join(dict.fromkeys(pkgs)) + "\n")
+
+    extra = [PLATINUM]
+    if shells:
+        extra.append(("terminal", args.build / "terminal"))
+    if volumes:
+        extra.append(("volume", args.build / "volume"))
+
+    with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
+        for name, path in [
+            ("uc-mux", args.build / "uc-mux"),
+            ("profile", profile),
+            ("manifest", manifest_file),
+            ("manifest-packages", pkg_file),
+            ("start.sh", HERE / "start.sh"),
+        ] + extra:
+            with path.open("rb") as src:
+                entry = tarfile.TarInfo(name)
+                entry.size = os.fstat(src.fileno()).st_size
+                entry.mode = (
+                    0o755
+                    if name in ("uc-mux", "terminal", "volume")
+                    else 0o600
+                    if name == "manifest"
+                    else 0o644
+                )
+                tar.addfile(entry, src)
+
+    apps = documents.mux_shortcuts(
+        work, args.build, args.repo, pins["build/UnclassicApp.bin"], app_ids
+    )
+    if shells:
+        from icons.terminal import shortcut
+
+        apps.append(shortcut(work, args.build / "build/Terminal.bin", pins["build/Terminal.bin"]))
+    if volumes:
+        from icons.terminal import volume_shortcut
+
+        apps.append(volume_shortcut(work, args.build / "build/VolumeShare.bin", pins["build/VolumeShare.bin"]))
+    return apps
+
+
+def mux_launch(args, cancel, app_ids=("firefox", "geany"), *, owner=None):
+    with ExitStack() as stack:
+        if owner is None:
+            lock = stack.enter_context((args.state / "lease").open("a"))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        work = Path(
+            stack.enter_context(
+                tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-mux-")
+            )
+        )
+        apps = prepare_mux(args, work, app_ids)
+        if owner is None:
+            clone, exchange = session_media(work, apps, args, folder=True)
+            cmd = run.application_command(args, work, clone, exchange)
+        else:
+            run.gallery(work, apps, folder=True, show_apps=True)
+            cmd = None
+        listeners = {"uc3": bind_uc3(stack, work)}
+        if cancel.signum:
+            return 130
+        return shared(work, cmd, listeners, cancel, args, None, owner=owner)
 
 
 def launch(args, cancel, selected=None, *, owner=None):
