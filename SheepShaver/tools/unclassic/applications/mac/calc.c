@@ -214,6 +214,43 @@ static void enqueue(const char *request) {
     if (calc.count>=maxCommands-1 || !addCommand(&calc,request))SysBeep(1);
 }
 
+#ifdef UNCLASSIC_GROUP_FIREFOX
+#include "group_read.h"
+static int grouped, getSent;
+
+// Private Mixed Mode routine for managed Firefox only. Save D2..D7,
+// push the Pascal string from 28(sp) and a dummy return slot. Each
+// FE67 result goes to the guest buffer at 40(sp), stride 28. D7 tags
+// the part. Stop unless D0 says exactly 24 bytes. No host pointer ABI.
+static UInt16 groupStub[] = {
+    0x48e7, 0x3f00, 0x2f2f, 0x001c, 0x42a7, 0x7e00, 0x7000, 0xfe67,
+    0x226f, 0x0028, 0x48d1, 0x007f, 0x0c80, 0x5543, 0x0018, 0x6640,
+    0x7e01, 0x7000, 0xfe67, 0x226f, 0x0028, 0x48e9, 0x007f, 0x001c,
+    0x0c80, 0x5543, 0x0018, 0x6628, 0x7e02, 0x7000, 0xfe67, 0x226f,
+    0x0028, 0x48e9, 0x007f, 0x0038, 0x0c80, 0x5543, 0x0018, 0x6610,
+    0x7e03, 0x7000, 0xfe67, 0x226f, 0x0028, 0x48e9, 0x007f, 0x0054,
+    0x508f, 0x4cdf, 0x00fc, 0x4e75,
+};
+
+static int readGroup(unsigned char out[groupBytes])
+{
+    if (!gt_host_present()) return -1;
+    Str255 msg;
+    msg[0] = 22;
+    memcpy(msg+1, "[UNCLASSIC2]WB", 14);
+    memcpy(msg+15, &generation, 4);
+    memcpy(msg+19, &grant, 4);
+    // A Mixed Mode failure can leave the destination untouched.
+    struct { UInt32 before; ReadPart parts[groupParts]; UInt32 after; } result =
+        {0x11223344, {{0}}, 0xdeadbeef};
+    CallUniversalProc((UniversalProcPtr)(void *)groupStub,0x3f1,msg,result.parts);
+    if (result.before!=0x11223344 || result.after!=0xdeadbeef) return -1;
+    return unpackGroup(out,result.parts);
+}
+#else
+enum { grouped = 0 };
+#endif
+
 static void pump(void) {
     if (!attached) return;
     static UInt32 ping;
@@ -234,6 +271,9 @@ static void pump(void) {
         // Firefox is the only worker timed with the shorter Sway interval.
         if (SLOT == 'W' && grant) startInputPoll(&inputPoll, out, TickCount());
 #endif
+#ifdef UNCLASSIC_GROUP_FIREFOX
+        if (grouped && !strcmp(out,"UW GET 0 0\n")) getSent = 1;
+#endif
         calc.head=(calc.head+1)%maxCommands;
         calc.count--;
     }
@@ -241,16 +281,30 @@ static void pump(void) {
     UInt32 start=TickCount();
     // Bound a burst even if guest ticks stop. Yield to Toolbox events
     // between bursts without sleeping a full tick while data is ready.
-    for (unsigned i=0;i<2048;i++) {
+    // Keep the 1536-byte tick check and 24576-byte maximum even when
+    // a single Mixed Mode call returns eight legacy payloads.
+#ifdef UNCLASSIC_GROUP_FIREFOX
+    if (grouped && !getSent) return;
+    unsigned char group[groupBytes];
+#endif
+    for (unsigned i=0;i<2048;i+=grouped?8:1) {
         if (i && !(i%128) && TickCount()!=start) {busy=1;return;}
-        int n=transfer(regs,NULL,0);
+        const unsigned char *data = (const unsigned char *)(regs+1);
+        int n;
+#ifdef UNCLASSIC_GROUP_FIREFOX
+        if (grouped) {
+            n = readGroup(group);
+            data = group;
+        } else
+#endif
+            n = transfer(regs,NULL,0);
         if(n<0){stop(END_MESSAGE);return;}
         if (!n) return;
         int editor=0;
 #ifdef UNCLASSIC_MANAGED
         editor=DOCUMENT_CLIENT;
 #endif
-        int result=feed(&receiver,&callerPixels[0][0],(const unsigned char *)(regs+1),n,editor);
+        int result=feed(&receiver,&callerPixels[0][0],data,n,editor);
         if(result==editorClosed){quit=1;return;}
         if(result<0){stop("Invalid frame");return;}
         if(result) {
@@ -467,6 +521,14 @@ int main(void)
     wrapResult=tryWrapping();
     if(wrapResult){closeWrapping();return 2;}
     attached = terminalSession('T');
+#ifdef UNCLASSIC_GROUP_FIREFOX
+    if (attached && SLOT=='W') {
+        UInt32 reply[4];
+        // An older host rejects Q before consuming any stream data.
+        grouped = transact(reply,'Q',NULL,0)==0 && reply[1]==0x55435731;
+        if (grouped) MakeDataExecutable(groupStub,sizeof groupStub);
+    }
+#endif
     if (!attached) stop(END_MESSAGE);
     else addCommand(&calc, "UW GET 0 0\n");
     while (!quit) {

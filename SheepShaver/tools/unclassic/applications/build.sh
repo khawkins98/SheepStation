@@ -5,17 +5,20 @@ umask 077
 out=${1:?output directory}
 toolchain=${2:?absolute Retro68 PPC toolchain file}
 poll=OFF
-case "${3-}" in
-    "") ;;
-    --poll-firefox) poll=ON ;;
-    *) echo "Expected optional --poll-firefox" >&2; exit 2 ;;
-esac
-if (( $# > 3 )); then echo "Too many arguments" >&2; exit 2; fi
+group=OFF
+shift 2
+for flag in "$@"; do
+    case "$flag" in
+        --poll-firefox) [[ $poll == OFF ]] || exit 2; poll=ON ;;
+        --group-firefox) [[ $group == OFF ]] || exit 2; group=ON ;;
+        *) echo "Expected --poll-firefox or --group-firefox" >&2; exit 2 ;;
+    esac
+done
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd "$(dirname "$0")"
 # Override the cache on both arms so a repeat build cannot inherit a trial.
-cmake -S mac -B "$out/build" -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DUNCLASSIC_INPUT_POLL="$poll"
+cmake -S mac -B "$out/build" -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DUNCLASSIC_INPUT_POLL="$poll" -DUNCLASSIC_GROUP_FIREFOX="$group"
 cmake --build "$out/build"
 export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 (cd ../waylinux && go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/helper" .)
