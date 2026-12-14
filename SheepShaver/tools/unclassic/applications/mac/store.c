@@ -54,6 +54,9 @@ static ControlHandle tabs[4], previous, next, clear, filter, action, cancelTrial
 static TEHandle search;
 static const Rect searchRect = {73, 78, 90, 288};
 static MenuHandle categories;
+// Reserve space on both sides of the centered title so the disclosure
+// arrow never touches the final letter of Document Apps.
+enum { filterLeft = 368, filterRight = 512 };
 static const char *const groups[] = {
     "Package", "Office", "Internet", "Graphics", "Multimedia",
     "Development", "Utilities", "Games"
@@ -340,7 +343,7 @@ static void searchKey(int key)
 
 static void selectGroup(void)
 {
-    Point p = {71, 384};
+    Point p = {71, filterLeft + 2};
     LocalToGlobal(&p);
     UInt32 regs[4];
     int tracked = transfer(regs, "<", 1) == 1;
@@ -570,8 +573,8 @@ static void draw(void)
         DrawControls(window);
         if (view == browseView) {
             for (int i = 0; i < 5; i++) {
-                MoveTo(491 + i, 78 + i);
-                LineTo(499 - i, 78 + i);
+                MoveTo(filterRight - 17 + i, 78 + i);
+                LineTo(filterRight - 9 - i, 78 + i);
             }
         }
         EndUpdate(window);
@@ -781,8 +784,8 @@ static int setupLibrary(void)
     }
     previous = button(328, 272, 90, (ConstStringPtr)"\pPrevious");
     next = button(428, 272, 84, (ConstStringPtr)"\pNext");
-    clear = button(304, 70, 66, (ConstStringPtr)"\pClear");
-    filter = button(382, 70, 130, (ConstStringPtr)"\pAll categories");
+    clear = button(302, 70, 56, (ConstStringPtr)"\pClear");
+    filter = button(filterLeft, 70, filterRight - filterLeft, (ConstStringPtr)"\pAll categories");
     action = button(397, 301, 115, (ConstStringPtr)"\pTry Next Boot");
     cancelTrial = button(390, 378, 122, (ConstStringPtr)"\pCancel Trial");
     ready = button(212, 324, 152, (ConstStringPtr)"\pReady to Try");
