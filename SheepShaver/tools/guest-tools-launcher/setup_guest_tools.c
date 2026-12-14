@@ -798,12 +798,12 @@ int main(void)
                 if (wr == kWaitFinished) {
                     item->outcome = kOutcomeRan;
                     bring_self_to_front();
-                } else if (wr == kWaitSkipped) {
-                    item->outcome = kOutcomeRan;
                 } else {
                     item->outcome = kOutcomeSkipped;
-                    stopped_early = true;
-                    break;
+                    if (wr != kWaitSkipped) {
+                        stopped_early = true;
+                        break;
+                    }
                 }
             } else {
                 gt_yield_ticks(30);
@@ -830,6 +830,22 @@ int main(void)
             if (manifest.items[i].outcome == kOutcomePending) {
                 manifest.items[i].outcome = kOutcomeSkipped;
             }
+        }
+    }
+
+    {
+        /* Only emit disc_version from the wizard; Install Certificate and Set Time Zone
+         * emit cert=1 / tz=1 themselves only after confirmed completion, so cancelling or
+         * skipping inside child dialogs cannot forge cert/tz completion in vms.json. */
+        Boolean ran_any = false;
+        for (i = 0; i < manifest.count; i++) {
+            if (manifest.items[i].outcome == kOutcomeRan) {
+                ran_any = true;
+                break;
+            }
+        }
+        if (ran_any && manifest.disc_version > 0) {
+            gt_emit_guest_tools_installed((unsigned long)manifest.disc_version, false, false);
         }
     }
 

@@ -67,6 +67,11 @@ import {
 } from "./shared/format.ts";
 import { showToast } from "./shared/toast.ts";
 import {
+  buildPrintSavedToastActions,
+  renderPrintToHostModalBody,
+  selectedCupsPrinterFromSelect,
+} from "./shared/print-actions.ts";
+import {
   guestToolsInsertedMessage,
   guestToolsReadiness,
   shouldPromptGuestTools,
@@ -4193,6 +4198,9 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
     case "guest_settings_action":
       await handleGuestSettingsAction(id, event);
       break;
+    case "guest_tools_installed":
+      void reloadGuestToolsStatus(id);
+      break;
     case "hibernate_requested":
       if (!snapshotBusyByVm.has(id)) {
         snapshotRaiseLibraryOnError.add(id);
@@ -7592,6 +7600,43 @@ async function runInstallPdfConverter(): Promise<void> {
     render();
   }
 }
+
+async function promptPrintToHostPrinter(
+  filePath: string,
+  filename: string,
+  vmId: string | null,
+): Promise<void> {
+  const printers = await invoke<string[]>("list_host_printers").catch(() => [] as string[]);
+  const submit = (shell: ModalShell<string | null | undefined>) => {
+    if (shell.isBlocked()) return;
+    const select = shell.query<HTMLSelectElement>("#cups-printer-select");
+    shell.resolveWith(selectedCupsPrinterFromSelect(select?.value ?? ""));
+  };
+  const chosenPrinter = await openModal<string | null | undefined>({
+    id: "print-to-host-modal",
+    title: "Print to macOS Printer",
+    cancelValue: undefined,
+    busy: () => storageBusy,
+    body: renderPrintToHostModalBody({ filename, printers }),
+    onSubmit: submit,
+    wire: (shell) => {
+      shell.query<HTMLElement>('[data-modal="print"]')?.addEventListener("click", () => submit(shell));
+      return shell.query<HTMLSelectElement>("#cups-printer-select");
+    },
+  });
+  if (chosenPrinter === undefined) return;
+  try {
+    await invoke("print_printed_file", {
+      path: filePath,
+      printerName: chosenPrinter,
+      vmId,
+    });
+    const destLabel = chosenPrinter ?? "System Default Printer";
+    showToast(`Sent "${filename}" to ${destLabel}`, "success", 5000);
+  } catch (err) {
+    showToast(`Could not print ${filename}: ${err}`, "error");
+  }
+}
 /**
  * Whether developer-facing surfaces are shown: Diagnostics, the JIT controls, and the Inspector.
  *
@@ -8779,6 +8824,7 @@ async function init() {
   listen("printer-job-saved", (event) => {
     if (currentView !== "library") return;
     const payload = event.payload as {
+      vmId?: string;
       path?: string;
       filename?: string;
       format?: string;
@@ -8789,54 +8835,37 @@ async function init() {
     const fmt = isPdf ? "PDF" : "PostScript";
     const suffix = payload.openedInPreview ? " (opened in Preview)" : "";
     const filePath = payload.path;
-    const actions = filePath
-      ? [
-          ...(isPdf
-            ? [
-                {
-                  label: "Open PDF",
-                  primary: true,
-                  onClick: () => {
-                    void invoke("open_printed_file", { path: filePath }).catch((err) =>
-                      showToast(`Could not open ${payload.filename}: ${err}`, "error"),
-                    );
-                  },
-                },
-                {
-                  label: "Show in Finder",
-                  onClick: () => {
-                    void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
-                      showToast(`Could not reveal ${payload.filename} in Finder: ${err}`, "error"),
-                    );
-                  },
-                },
-              ]
-            : [
-                {
-                  label: "Show in Finder",
-                  primary: true,
-                  onClick: () => {
-                    void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
-                      showToast(`Could not reveal ${payload.filename} in Finder: ${err}`, "error"),
-                    );
-                  },
-                },
-                ...(engineStatus?.ghostscriptInstallerAvailable &&
-                !engineStatus?.ghostscriptAvailable &&
-                !pdfConverterBusy
-                  ? [
-                      {
-                        label: "Install PDF Converter",
-                        onClick: () => {
-                          void runInstallPdfConverter();
-                        },
-                      },
-                    ]
-                  : []),
-              ]),
-        ]
-      : undefined;
-    showToast(`Saved ${fmt}: ${payload.filename}${suffix}`, "success", 12000, {
+    const filename = payload.filename;
+    const vmId = payload.vmId ?? null;
+    const actions = buildPrintSavedToastActions({
+      format: payload.format ?? "ps",
+      filePath,
+      canInstallConverter: Boolean(
+        engineStatus?.ghostscriptInstallerAvailable &&
+          !engineStatus?.ghostscriptAvailable &&
+          !pdfConverterBusy,
+      ),
+      onOpen: () => {
+        if (!filePath) return;
+        void invoke("open_printed_file", { path: filePath }).catch((err) =>
+          showToast(`Could not open ${filename}: ${err}`, "error"),
+        );
+      },
+      onReveal: () => {
+        if (!filePath) return;
+        void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
+          showToast(`Could not reveal ${filename} in Finder: ${err}`, "error"),
+        );
+      },
+      onPrint: () => {
+        if (!filePath) return;
+        void promptPrintToHostPrinter(filePath, filename, vmId);
+      },
+      onInstallConverter: () => {
+        void runInstallPdfConverter();
+      },
+    });
+    showToast(`Saved ${fmt}: ${filename}${suffix}`, "success", 12000, {
       actions,
       dismissible: Boolean(actions),
     });

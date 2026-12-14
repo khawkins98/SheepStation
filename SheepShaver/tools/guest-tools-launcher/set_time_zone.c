@@ -282,6 +282,7 @@ int main(void)
     loc.u.gmtDelta = (SInt32)((host_tz.dst ? 0x80000000UL : 0x00000000UL) |
                               (((UInt32)host_tz.gmt_offset_seconds) & 0x00FFFFFFUL));
     WriteLocation(&loc);
+    gt_emit_guest_tools_installed(0UL, false, true);
 
     sb_init(&sb, expl_cstr, sizeof expl_cstr);
     sb_append_cstr(&sb, "This Mac is now set to ");

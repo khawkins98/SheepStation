@@ -89,7 +89,11 @@ enum {
 	/* Pre-queue rate-limit policy (milliseconds / tokens) */
 	NS_GS_OPEN_COOLDOWN_MS      = 1500,
 	NS_GS_TOGGLE_BUCKET_CAP     = 4,
-	NS_GS_TOGGLE_REFILL_MS      = 500
+	NS_GS_TOGGLE_REFILL_MS      = 500,
+
+	/* Guest Tools installed-version handshake bounds */
+	NS_GS_GUEST_TOOLS_MAX_PAYLOAD_LEN = 128u,
+	NS_GS_GUEST_TOOLS_MAX_DISC_VER    = 65535u
 };
 
 typedef enum {
@@ -100,7 +104,8 @@ typedef enum {
 	NS_GS_REQ_REJECTED = 4,
 	NS_GS_REQ_READ_NAME = 5,
 	NS_GS_REQ_SET_VM_NAME = 6,
-	NS_GS_REQ_SET_RAM_MB = 7
+	NS_GS_REQ_SET_RAM_MB = 7,
+	NS_GS_REQ_GUEST_TOOLS_INSTALLED = 8
 } NsGuestSettingsReqKind;
 
 typedef struct {

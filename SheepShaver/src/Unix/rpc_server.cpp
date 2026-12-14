@@ -1883,12 +1883,48 @@ bool ns_rpc_has_event_subscriber(void) {
 	       ns_rpc_subscriber_count.load(std::memory_order_acquire) > 0;
 }
 
+static bool ns_parse_guest_tools_installed_summary(const char *s,
+                                                   unsigned *out_disc,
+                                                   int *out_cert,
+                                                   int *out_tz) {
+	if (!s || !out_disc || !out_cert || !out_tz)
+		return false;
+	unsigned long disc = 0;
+	int cert = -1;
+	int tz = -1;
+	int consumed = 0;
+	if (sscanf(s, "disc=%lu cert=%d tz=%d%n", &disc, &cert, &tz, &consumed) != 3)
+		return false;
+	if (consumed <= 0 || s[consumed] != '\0')
+		return false;
+	if (disc > 65535ul || (cert != 0 && cert != 1) || (tz != 0 && tz != 1))
+		return false;
+	*out_disc = static_cast<unsigned>(disc);
+	*out_cert = cert;
+	*out_tz = tz;
+	return true;
+}
+
 bool ns_rpc_emit_guest_settings_action(const char *kind,
                                        const char *target,
                                        int value_tristate,
                                        const char *value_str) {
 	if (!ns_rpc_has_event_subscriber())
 		return false;
+	if (kind && strcmp(kind, "guest_tools_installed") == 0) {
+		unsigned disc = 0;
+		int cert = 0;
+		int tz = 0;
+		if (!ns_parse_guest_tools_installed_summary(value_str, &disc, &cert, &tz))
+			return false;
+		return ns_rpc_enqueue_event([disc, cert, tz](uint64_t seq) {
+			return std::string("{\"event\":\"guest_tools_installed\",\"seq\":") +
+			       std::to_string(seq) +
+			       ",\"disc\":" + std::to_string(disc) +
+			       ",\"cert\":" + (cert ? "true" : "false") +
+			       ",\"tz\":" + (tz ? "true" : "false") + "}";
+		});
+	}
 	const std::string kind_esc = ns_json_escape_str(kind ? kind : "");
 	const std::string target_esc = ns_json_escape_str(target ? target : "");
 	const bool has_str = value_str != nullptr;

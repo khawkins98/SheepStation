@@ -109,6 +109,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | **Diagnostics** | [`../SheepShaver/docs/DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md): log formats, env vars (including the developer quick reference), anomaly matrix, RPC guest memory inspection, research observers. |
 | **UI introspection** | [`../SheepShaver/docs/UI-INTROSPECTION.md`](../SheepShaver/docs/UI-INTROSPECTION.md): `RPC_METHOD_UI_SNAPSHOT` and Mac OS 9 UI inspection contracts. |
 | **E2E harness** | [`../SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md): what each gate proves and how to run it. |
+| **L8 external guest corpus** | [TESTING, L8 corpus](TESTING.md#l8-modern-and-preservation-guest-workload-corpus) and [`../SheepShaver/e2e/l8_workloads.py`](../SheepShaver/e2e/l8_workloads.py): external-only modern & preservation guest test targets, compatibility preflight, and fail-closed `UNMEASURED` rules. |
 
 ## Where each kind of fact belongs
 

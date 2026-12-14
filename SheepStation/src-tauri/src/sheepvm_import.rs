@@ -637,6 +637,7 @@ pub(crate) fn import_sheepvm_bundle(
             native_nvram_device: None,
             native_nvram_disabled: false,
             guest_tools_seen: None,
+            guest_tools_installed: None,
             guest_tools_prompt_dismissed: false,
             console_transport: None,
         };

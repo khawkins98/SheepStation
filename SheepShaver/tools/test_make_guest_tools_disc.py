@@ -675,6 +675,10 @@ class Build(unittest.TestCase):
         self.assertIn(("SheepStation Printer", "Setup Printer"), files)
         self.assertIn(("SheepStation Printer", "SheepStation PDF"), files)
         self.assertIn(b"*ColorDevice: True", files[("SheepStation Printer", "SheepStation PDF")])
+        self.assertIn(("SheepStation Printer", "SheepStation Architectural"), files)
+        arch_ppd = files[("SheepStation Printer", "SheepStation Architectural")]
+        self.assertIn(b"*PageSize ArchD/", arch_ppd)
+        self.assertIn(b"*PageSize ArchE/", arch_ppd)
         self.assertIn(("SheepStation Printer", "Read Me"), files)
         self.assertNotIn(b"\n", files[("SheepStation Printer", "Read Me")])
         self.assertIn(b"ITEM|28|1|interactive|hibernate|", files[("Guest Tools Index",)])
