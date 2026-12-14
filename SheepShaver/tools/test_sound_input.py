@@ -57,6 +57,7 @@ static uint8 g_guest[65536];
 static bool g_refuse_buf = false;
 static bool g_refuse_info_buf = false;
 static bool g_refuse_info_list = false;
+static bool g_fail_master_ptr_zero = false;
 static bool g_pref_soundin = false;
 static int g_new_handles = 0;
 static int g_disposed_handles = 0;
@@ -106,7 +107,7 @@ static void Execute68kTrap(uint16 trap, M68kRegisters *r) {
         uint32 h = g_next_alloc;
         uint32 blk = g_next_alloc + 0x20;
         g_next_alloc += 0x200;
-        WriteMacInt32(h, blk);
+        WriteMacInt32(h, g_fail_master_ptr_zero ? 0 : blk);
         r->a[0] = h;
     } else if (trap == 0xa023) { // DisposeHandle
         g_disposed_handles++;
@@ -140,6 +141,7 @@ static inline uint8 *hle_guest_span_access(int site, uint32 addr, uint32 len, in
 struct audio_in_backend {
     bool (*start)(int rate, int bits, int channels, bool is_signed);
     void (*stop)(void);
+    bool (*is_running)(void);
     uint32 (*available)(void);
     uint32 (*read)(uint8 *buf, uint32 len);
     void (*clear)(void);
@@ -169,6 +171,7 @@ static bool test_start(int rate, int bits, int ch, bool) {
     return true;
 }
 static void test_stop(void) { g_tone_running = false; }
+static bool test_is_running(void) { return g_runtime_mic_enabled && g_tone_running; }
 static uint32 test_available(void) { return g_tone_running ? 4096 : 0; }
 static uint32 test_read(uint8 *buf, uint32 len) {
     if (!g_runtime_mic_enabled || !g_tone_running) return 0;
@@ -196,7 +199,7 @@ static uint32 test_read(uint8 *buf, uint32 len) {
 static void test_clear(void) { g_tone_phase = 0.0; }
 static void test_set_gain(float) {}
 static const audio_in_backend g_tone_backend = {
-    test_start, test_stop, test_available, test_read, test_clear, test_set_gain
+    test_start, test_stop, test_is_running, test_available, test_read, test_clear, test_set_gain
 };
 
 /* ACTUAL_SOUNDIN_IMPL */
@@ -274,6 +277,82 @@ int main() {
     SoundInInterrupt();
     CHECK((int32)ReadMacInt32(g_last_dt + sidtResult) == paramErr);
     g_refuse_buf = false;
+
+    // Blocking #1: siDeviceName with null bufferptr (0) must return paramErr
+    // and never overwrite low-memory 0x0000..0x0008.
+    memset(g_guest, 0xaa, 16);
+    WriteMacInt16(pb + csCode, 2);
+    WriteMacInt32(pb + csParam, siDeviceName);
+    WriteMacInt32(pb + csParam + 4, 0);
+    CHECK(SoundInStatus(pb, 0x200) == paramErr);
+    CHECK(g_guest[0] == 0xaa && g_guest[8] == 0xaa);
+
+    // Blocking #2: null Handle master pointer (sp == 0) must dispose handle and
+    // return paramErr without writing low-memory 0x0000.
+    handles_before = g_new_handles;
+    disposed_before = g_disposed_handles;
+    g_fail_master_ptr_zero = true;
+    WriteMacInt16(pb + csCode, 2);
+    WriteMacInt32(pb + csParam, siSampleRateAvailable);
+    CHECK(SoundInStatus(pb, 0x200) == paramErr);
+    CHECK(g_guest[0] == 0xaa);
+    CHECK(g_new_handles == handles_before + 1);
+    CHECK(g_disposed_handles == disposed_before + 1);
+    g_fail_master_ptr_zero = false;
+
+    // Blocking #3: unaligned ioReqCount (e.g. 5 bytes on 16-bit mono frame=2)
+    // must complete cleanly rather than wedging read_pending forever.
+    memset(g_guest + rec_buf, 0, rec_bytes);
+    WriteMacInt32(pb + ioBuffer, rec_buf);
+    WriteMacInt32(pb + ioReqCount, 5);
+    int dt_before = g_dt_install_count;
+    CHECK(SoundInPrime(pb, 0x200) == 1);
+    SoundInInterrupt();
+    CHECK(g_dt_install_count == dt_before + 1);
+    CHECK(ReadMacInt32(pb + ioActCount) == 4);
+
+    // Blocking #4: paused recording must drain bounded host slice and exit cleanly
+    // (must not spin forever under synchronous test tone).
+    WriteMacInt16(pb + csCode, 2);
+    WriteMacInt32(pb + csParam, siPauseRecording);
+    WriteMacInt16(pb + csParam + 4, 1);
+    CHECK(SoundInControl(pb, 0x200) == noErr);
+    WriteMacInt32(pb + ioBuffer, rec_buf);
+    WriteMacInt32(pb + ioReqCount, 128);
+    dt_before = g_dt_install_count;
+    CHECK(SoundInPrime(pb, 0x200) == 1);
+    SoundInInterrupt();
+    CHECK(g_dt_install_count == dt_before); // stays cleanly paused without hanging
+    WriteMacInt16(pb + csCode, 1); // KillIO
+    CHECK(SoundInControl(pb, 0x200) == noErr);
+    WriteMacInt16(pb + csCode, 2);
+    WriteMacInt32(pb + csParam, siPauseRecording);
+    WriteMacInt16(pb + csParam + 4, 0);
+    CHECK(SoundInControl(pb, 0x200) == noErr);
+
+    // Blocking #5: wanted == 0 completes without leaving device running.
+    WriteMacInt32(pb + ioReqCount, 0);
+    CHECK(SoundInPrime(pb, 0x200) == 1);
+    CHECK(!test_is_running());
+
+    // Blocking #6: meter on -> external RPC disable stops backend -> re-enable restarts
+    // on SoundInPrime; siInitializeDriver clears meter and stops active capture.
+    WriteMacInt16(pb + csCode, 2);
+    WriteMacInt32(pb + csParam, siLevelMeterOnOff);
+    WriteMacInt16(pb + csParam + 4, 1);
+    CHECK(SoundInControl(pb, 0x200) == noErr);
+    CHECK(test_is_running());
+    test_stop(); // simulate RPC disable stopping stream while meter_on == true
+    CHECK(!test_is_running());
+    WriteMacInt32(pb + ioBuffer, rec_buf);
+    WriteMacInt32(pb + ioReqCount, 64);
+    CHECK(SoundInPrime(pb, 0x200) == 1);
+    CHECK(test_is_running()); // reconciled against backend->is_running() and restarted!
+    SoundInInterrupt();
+    WriteMacInt16(pb + csCode, 2);
+    WriteMacInt32(pb + csParam, siInitializeDriver);
+    CHECK(SoundInControl(pb, 0x200) == noErr);
+    CHECK(!test_is_running());
 
     CHECK(SoundInClose(pb, 0x200) == noErr);
     SoundInReset();

@@ -3697,6 +3697,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					PkTicksRefresh();	/* #2851: stamp input with a current Ticks (double-click) */
 					ADBInterrupt();
 				}
+				if (InterruptFlags & INTFLAG_SOUNDIN) {
+					ClearInterruptFlag(INTFLAG_SOUNDIN);
+					SoundInInterrupt();
+				}
 				/* #2851: after the ADB drain, so a move staged this tick is
 				 * drawn this tick. Only on a due tick (60 Hz), the cadence a
 				 * display VBL interrupt would have; see PkVblCursorService. */

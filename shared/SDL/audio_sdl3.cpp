@@ -773,9 +773,8 @@ static void SDLCALL in_stream_func(void *, SDL_AudioStream *, int, int)
 	SoundInDataArrived();
 }
 
-static bool in_start(int rate, int bits, int channels, bool is_signed)
+static bool in_start_locked(int rate, int bits, int channels, bool is_signed)
 {
-	std::lock_guard<std::mutex> lock(in_mutex);
 	if (!in_runtime_mic_enabled)
 		return false;
 
@@ -801,6 +800,10 @@ static bool in_start(int rate, int bits, int channels, bool is_signed)
 	spec.freq = rate;
 
 	if (in_stream) {
+		in_tone_rate = rate;
+		in_tone_bits = bits;
+		in_tone_channels = channels;
+		in_tone_signed = is_signed;
 		if (!SDL_SetAudioStreamFormat(in_stream, NULL, &spec)) {
 			D(bug("SDL_SetAudioStreamFormat (recording) failed: %s\n", SDL_GetError()));
 			return false;
@@ -819,8 +822,18 @@ static bool in_start(int rate, int bits, int channels, bool is_signed)
 		fprintf(stderr, "WARNING: Cannot open audio recording device: %s\n", SDL_GetError());
 		return false;
 	}
+	in_tone_rate = rate;
+	in_tone_bits = bits;
+	in_tone_channels = channels;
+	in_tone_signed = is_signed;
 	SDL_ResumeAudioStreamDevice(in_stream);
 	return true;
+}
+
+static bool in_start(int rate, int bits, int channels, bool is_signed)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	return in_start_locked(rate, bits, channels, is_signed);
 }
 
 static void in_stop_locked(void)
@@ -836,6 +849,12 @@ static void in_stop(void)
 {
 	std::lock_guard<std::mutex> lock(in_mutex);
 	in_stop_locked();
+}
+
+static bool in_is_running(void)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	return in_runtime_mic_enabled && (in_stream != NULL || in_tone_active);
 }
 
 static uint32 in_available(void)
@@ -909,32 +928,41 @@ static void in_set_gain(float gain)
 }
 
 static const audio_in_backend sdl3_audio_in = {
-	in_start, in_stop, in_available, in_read, in_clear, in_set_gain
+	in_start, in_stop, in_is_running, in_available, in_read, in_clear, in_set_gain
 };
 
 bool audio_in_set_runtime_capture(bool mic_enabled, const char *mic_device,
                                   bool camera_enabled, const char *camera_device)
 {
 	bool need_notify = false;
+	bool reopened = true;
 	{
 		std::lock_guard<std::mutex> lock(in_mutex);
 		const std::string next_mic_dev = mic_device ? mic_device : "";
 		const std::string next_cam_dev = camera_device ? camera_device : "";
 		const bool device_changed = (next_mic_dev != in_runtime_mic_device);
+		const bool was_active = (in_stream != NULL || in_tone_active);
+		const int prev_rate = in_tone_rate;
+		const int prev_bits = in_tone_bits;
+		const int prev_ch = in_tone_channels;
+		const bool prev_signed = in_tone_signed;
 		in_runtime_mic_enabled = mic_enabled;
 		in_runtime_mic_device = next_mic_dev;
 		in_runtime_cam_enabled = camera_enabled;
 		in_runtime_cam_device = next_cam_dev;
 		if (!mic_enabled || device_changed) {
-			if (in_stream || in_tone_active) {
+			if (was_active) {
 				in_stop_locked();
+				if (mic_enabled && device_changed) {
+					reopened = in_start_locked(prev_rate, prev_bits, prev_ch, prev_signed);
+				}
 				need_notify = true;
 			}
 		}
 	}
 	if (need_notify)
 		SoundInDataArrived();
-	return true;
+	return reopened;
 }
 
 void audio_in_get_runtime_capture(bool *mic_enabled, bool *mic_active,
@@ -966,7 +994,7 @@ void AudioInit(void)
 		in_runtime_cam_device.clear();
 	}
 	// Sound input is independent of output (and of "nosound")
-	AudioInBackend = &sdl3_audio_in;
+	__atomic_store_n(&AudioInBackend, &sdl3_audio_in, __ATOMIC_RELEASE);
 
 	/* Real games may wait on work performed by the Apple Mixer callback. This
 	 * default-off census distinguishes a lost interrupt from the last source
@@ -1029,8 +1057,12 @@ static void close_audio(void)
 
 void AudioExit(void)
 {
-	in_stop();
-	AudioInBackend = NULL;
+	{
+		std::lock_guard<std::mutex> lock(in_mutex);
+		in_runtime_mic_enabled = false;
+		in_stop_locked();
+	}
+	__atomic_store_n(&AudioInBackend, (const audio_in_backend *)NULL, __ATOMIC_RELEASE);
 	// Close audio device
 	close_audio();
 #ifdef BINCUE

@@ -809,32 +809,48 @@ static float soundin_host_gain(void)
 	return (si.gain / 65536.0f) * (boost / 100.0f);
 }
 
-static bool soundin_start_device(void)
+static bool soundin_device_running(void)
 {
-	if (AudioInBackend == NULL || !soundin_runtime_enabled()) {
+	const audio_in_backend *backend = __atomic_load_n(&AudioInBackend, __ATOMIC_ACQUIRE);
+	if (!si.device_running || backend == NULL || !soundin_runtime_enabled()) {
 		si.device_running = false;
 		return false;
 	}
-	if (!AudioInBackend->start(soundin_rate_hz(), si.sample_size, si.channels, si.sample_size == 16 || si.twos_complement)) {
+	if (!backend->is_running()) {
+		si.device_running = false;
+		return false;
+	}
+	return true;
+}
+
+static bool soundin_start_device(void)
+{
+	const audio_in_backend *backend = __atomic_load_n(&AudioInBackend, __ATOMIC_ACQUIRE);
+	if (backend == NULL || !soundin_runtime_enabled()) {
+		si.device_running = false;
+		return false;
+	}
+	if (!backend->start(soundin_rate_hz(), si.sample_size, si.channels, si.sample_size == 16 || si.twos_complement)) {
 		D(bug(" sound input: host capture failed to start\n"));
 		si.device_running = false;
 		return false;
 	}
-	AudioInBackend->set_gain(soundin_host_gain());
+	backend->set_gain(soundin_host_gain());
 	si.device_running = true;
 	return true;
 }
 
 static void soundin_stop_device(void)
 {
-	if (si.device_running && AudioInBackend)
-		AudioInBackend->stop();
+	const audio_in_backend *backend = __atomic_load_n(&AudioInBackend, __ATOMIC_ACQUIRE);
+	if (si.device_running && backend)
+		backend->stop();
 	si.device_running = false;
 }
 
 static void soundin_format_changed(void)
 {
-	if (si.device_running)
+	if (soundin_device_running())
 		soundin_start_device();
 }
 
@@ -861,7 +877,8 @@ static uint8 soundin_peak(const uint8 *p, uint32 len)
 
 static uint32 soundin_host_read(uint8 *buf, uint32 len)
 {
-	if (AudioInBackend == NULL)
+	const audio_in_backend *backend = __atomic_load_n(&AudioInBackend, __ATOMIC_ACQUIRE);
+	if (backend == NULL)
 		return 0;
 	uint32 frame = soundin_frame_size();
 	if (frame == 0)
@@ -869,7 +886,7 @@ static uint32 soundin_host_read(uint8 *buf, uint32 len)
 	len -= len % frame;
 	if (len == 0)
 		return 0;
-	uint32 n = AudioInBackend->read(buf, len);
+	uint32 n = backend->read(buf, len);
 	if (n)
 		si.level = soundin_peak(buf, n);
 	return n;
@@ -881,7 +898,7 @@ static bool soundin_write_guest_bytes(uint32 guest_ea, const uint8 *src, uint32 
 {
 	if (len == 0)
 		return true;
-	if ((uint64)guest_ea + len > 0x100000000ULL)
+	if (guest_ea == 0 || (uint64)guest_ea + len > 0x100000000ULL)
 		return false;
 	uint32 done = 0;
 	while (done < len) {
@@ -906,15 +923,18 @@ static uint32 new_handle(uint32 size)
 }
 
 // Allocate a guest Handle, validate master pointer & payload under VM-on, and
-// write `data`; dispose and return paramErr if the guest buffer cannot resolve.
-static int16 soundin_alloc_write_handle(uint32 bytes, const void *data, uint32 *out_handle)
+// re-validate `pb` after Execute68kTrap(NewHandle); dispose and return paramErr
+// if any check fails so no handle leaks and no write touches unmapped memory.
+static int16 soundin_alloc_write_handle(uint32 pb, uint32 bytes, const void *data, uint32 *out_handle)
 {
 	uint32 h = new_handle(bytes);
 	if (h == 0)
 		return memFullErr;
 	if (hle_guest_fields_ok_access(NS_HLE_SITE(SOUNDIN_INFO_LIST), h, 4, VMGB_ACCESS_READ)) {
 		uint32 sp = ReadMacInt32(h);
-		if (soundin_write_guest_bytes(sp, (const uint8 *)data, bytes, NS_HLE_SITE(SOUNDIN_INFO_LIST))) {
+		if (sp != 0 &&
+		    soundin_write_guest_bytes(sp, (const uint8 *)data, bytes, NS_HLE_SITE(SOUNDIN_INFO_LIST)) &&
+		    hle_guest_fields_ok_access(NS_HLE_SITE(SOUNDIN_PB), pb, SIZEOF_IOParam, VMGB_ACCESS_READWRITE)) {
 			*out_handle = h;
 			return noErr;
 		}
@@ -954,7 +974,7 @@ void SoundInInterrupt(void)
 {
 	if (!si.read_pending.load(std::memory_order_acquire))
 		return;
-	if (!si.device_running || !soundin_runtime_enabled() || AudioInBackend == NULL) {
+	if (!soundin_device_running()) {
 		soundin_complete_read(noHardwareErr);
 		si.recording = false;
 		soundin_stop_device();
@@ -969,17 +989,32 @@ void SoundInInterrupt(void)
 
 	uint32 buffer = ReadMacInt32(si.read_pb + ioBuffer);
 	uint32 wanted = ReadMacInt32(si.read_pb + ioReqCount);
+	uint32 frame = (uint32)soundin_frame_size();
 	uint8 tmp[4096];
 
 	while (si.read_done < wanted) {
+		if (si.paused) {
+			// Discard at most one bounded host buffer slice per interrupt so a
+			// synchronous test tone or high-rate stream cannot spin the CPU thread.
+			const audio_in_backend *backend = __atomic_load_n(&AudioInBackend, __ATOMIC_ACQUIRE);
+			uint32 to_drop = backend ? std::min<uint32>(backend->available(), sizeof(tmp) * 4) : 0u;
+			while (to_drop > 0) {
+				uint32 chunk = std::min<uint32>(to_drop, sizeof(tmp));
+				uint32 got = soundin_host_read(tmp, chunk);
+				if (got == 0)
+					break;
+				to_drop -= got;
+			}
+			break;
+		}
 		uint32 n = wanted - si.read_done;
+		if (frame > 0 && n < frame)
+			break;
 		if (n > sizeof(tmp))
 			n = sizeof(tmp);
 		n = soundin_host_read(tmp, n);
 		if (n == 0)
 			break;
-		if (si.paused)
-			continue;			// recording continues but is not stored
 		if (buffer) {
 			if (!soundin_write_guest_bytes(buffer + si.read_done, tmp, n, NS_HLE_SITE(SOUNDIN_BUF))) {
 				WriteMacInt32(si.read_pb + ioActCount, si.read_done);
@@ -994,7 +1029,8 @@ void SoundInInterrupt(void)
 	}
 	WriteMacInt32(si.read_pb + ioActCount, si.read_done);
 
-	if (si.read_done >= wanted) {
+	const bool sub_frame_tail = (frame > 0 && wanted > si.read_done && (wanted - si.read_done) < frame);
+	if (si.read_done >= wanted || sub_frame_tail) {
 		soundin_complete_read(noErr);
 		if (!si.continuous) {
 			// Next Read starts a new recording; stop capturing until then
@@ -1035,6 +1071,9 @@ void SoundInReset(void)
 int16 SoundInOpen(uint32 pb, uint32 dce)
 {
 	D(bug("SoundInOpen\n"));
+	si.meter_on = false;
+	soundin_stop_recording();
+	soundin_stop_device();
 
 	if (si.dt == 0) {
 		M68kRegisters r = {};
@@ -1077,18 +1116,32 @@ int16 SoundInPrime(uint32 pb, uint32 dce)
 	uint32 wanted = ReadMacInt32(pb + ioReqCount);
 	D(bug("SoundInPrime %u bytes\n", wanted));
 
-	if (AudioInBackend == NULL || !soundin_runtime_enabled())
+	const audio_in_backend *backend = __atomic_load_n(&AudioInBackend, __ATOMIC_ACQUIRE);
+	if (backend == NULL || !soundin_runtime_enabled())
 		return noHardwareErr;
 	if (si.read_pending.load(std::memory_order_acquire))
 		return siDeviceBusyErrIn;
-
-	if (!si.device_running && !soundin_start_device())
-		return noHardwareErr;
 	if (si.dt == 0 || !hle_guest_fields_ok_access(NS_HLE_SITE(SOUNDIN_PB), si.dt, SIZEOF_sidt, VMGB_ACCESS_WRITE))
 		return paramErr;
 
+	if (wanted == 0) {
+		si.read_pb = pb;
+		si.read_dce = dce;
+		si.read_done = 0;
+		WriteMacInt32(pb + ioActCount, 0);
+		si.read_pending.store(true, std::memory_order_release);
+		soundin_complete_read(noErr);
+		si.recording = false;
+		if (!si.continuous && !si.meter_on)
+			soundin_stop_device();
+		return 1;
+	}
+
+	if (!soundin_device_running() && !soundin_start_device())
+		return noHardwareErr;
+
 	if (!si.recording) {
-		AudioInBackend->clear();
+		backend->clear();
 		si.recording = true;
 	}
 
@@ -1096,11 +1149,6 @@ int16 SoundInPrime(uint32 pb, uint32 dce)
 	si.read_dce = dce;
 	si.read_done = 0;
 	WriteMacInt32(pb + ioActCount, 0);
-	if (wanted == 0) {
-		si.read_pending.store(true, std::memory_order_release);
-		soundin_complete_read(noErr);
-		return 1;
-	}
 	si.read_pending.store(true, std::memory_order_release);
 
 	// Data may already be waiting (continuous recording or queued test tone)
@@ -1137,7 +1185,9 @@ int16 SoundInControl(uint32 pb, uint32 dce)
 
 	switch (selector) {
 		case siInitializeDriver:
+			si.meter_on = false;
 			soundin_stop_recording();
+			soundin_stop_device();
 			soundin_set_defaults();
 			return noErr;
 
@@ -1206,19 +1256,21 @@ int16 SoundInControl(uint32 pb, uint32 dce)
 		case siLevelMeterOnOff:
 			si.meter_on = ReadMacInt16(data) != 0;
 			if (si.meter_on) {
-				if (!si.device_running)
+				if (!soundin_device_running())
 					soundin_start_device();
 			} else if (!si.recording)
 				soundin_stop_device();
 			return noErr;
 
-		case siInputGain:
+		case siInputGain: {
 			si.gain = ReadMacInt32(data);
 			if (si.gain < 0x8000) si.gain = 0x8000;
 			if (si.gain > 0x18000) si.gain = 0x18000;
-			if (si.device_running && AudioInBackend)
-				AudioInBackend->set_gain(soundin_host_gain());
+			const audio_in_backend *backend = __atomic_load_n(&AudioInBackend, __ATOMIC_ACQUIRE);
+			if (soundin_device_running() && backend)
+				backend->set_gain(soundin_host_gain());
 			return noErr;
+		}
 
 		case siInputSource: {
 			int16 s = ReadMacInt16(data);
@@ -1295,7 +1347,8 @@ int16 SoundInStatus(uint32 pb, uint32 dce)
 		case siDeviceName: {	// Str255, longer than 18 bytes: copy to caller's buffer
 			uint32 bufferptr = ReadMacInt32(pb + csParam + 4);
 			static const uint8 str[] = { 8, 'B', 'u', 'i', 'l', 't', '-', 'i', 'n' };
-			if (!soundin_write_guest_bytes(bufferptr, str, sizeof(str), NS_HLE_SITE(SOUNDIN_INFO_BUF)))
+			if (bufferptr == 0 ||
+			    !soundin_write_guest_bytes(bufferptr, str, sizeof(str), NS_HLE_SITE(SOUNDIN_INFO_BUF)))
 				return paramErr;
 			WriteMacInt32(pb + csParam, 0);
 			return noErr;
@@ -1303,16 +1356,18 @@ int16 SoundInStatus(uint32 pb, uint32 dce)
 
 		case siDeviceIcon: {
 			uint32 h = 0;
-			int16 err = soundin_alloc_write_handle(sizeof(CDROMIcon), CDROMIcon, &h);
+			int16 err = soundin_alloc_write_handle(pb, sizeof(CDROMIcon), CDROMIcon, &h);
 			if (err != noErr)
 				return err;
 			status_int32(pb, h);
 			return noErr;
 		}
 
-		case siDeviceConnected:
-			status_int16(pb, (AudioInBackend != NULL && soundin_runtime_enabled()) ? 1 : 0);
+		case siDeviceConnected: {
+			const audio_in_backend *backend = __atomic_load_n(&AudioInBackend, __ATOMIC_ACQUIRE);
+			status_int16(pb, (backend != NULL && soundin_runtime_enabled()) ? 1 : 0);
 			return noErr;
+		}
 
 		case siAsync:
 			status_int16(pb, 1);
@@ -1357,7 +1412,7 @@ int16 SoundInStatus(uint32 pb, uint32 dce)
 		case siSampleSizeAvailable: {
 			const uint8 sizes_be[] = { 0x00, 0x08, 0x00, 0x10 };
 			uint32 h = 0;
-			int16 err = soundin_alloc_write_handle(sizeof(sizes_be), sizes_be, &h);
+			int16 err = soundin_alloc_write_handle(pb, sizeof(sizes_be), sizes_be, &h);
 			if (err != noErr)
 				return err;
 			status_count_handle(pb, 2, h);
@@ -1378,7 +1433,7 @@ int16 SoundInStatus(uint32 pb, uint32 dce)
 				rates_be[i * 4 + 3] = (uint8)(v & 0xff);
 			}
 			uint32 h = 0;
-			int16 err = soundin_alloc_write_handle(sizeof(rates_be), rates_be, &h);
+			int16 err = soundin_alloc_write_handle(pb, sizeof(rates_be), rates_be, &h);
 			if (err != noErr)
 				return err;
 			status_count_handle(pb, NUM_SOUNDIN_RATES, h);
@@ -1402,7 +1457,7 @@ int16 SoundInStatus(uint32 pb, uint32 dce)
 				(uint8)(none_fourcc & 0xff)
 			};
 			uint32 h = 0;
-			int16 err = soundin_alloc_write_handle(sizeof(none_be), none_be, &h);
+			int16 err = soundin_alloc_write_handle(pb, sizeof(none_be), none_be, &h);
 			if (err != noErr)
 				return err;
 			status_count_handle(pb, 1, h);
@@ -1414,7 +1469,7 @@ int16 SoundInStatus(uint32 pb, uint32 dce)
 			return noErr;
 
 		case siLevelMeterOnOff: {
-			if (si.meter_on && si.device_running && !si.read_pending.load(std::memory_order_acquire)) {
+			if (si.meter_on && soundin_device_running() && !si.read_pending.load(std::memory_order_acquire)) {
 				uint8 tmp[4096];
 				for (int i = 0; i < 64 && soundin_host_read(tmp, sizeof(tmp)); i++)
 					;
@@ -1439,7 +1494,7 @@ int16 SoundInStatus(uint32 pb, uint32 dce)
 				types_be[i * 4 + 3] = (uint8)(v & 0xff);
 			}
 			uint32 h = 0;
-			int16 err = soundin_alloc_write_handle(sizeof(types_be), types_be, &h);
+			int16 err = soundin_alloc_write_handle(pb, sizeof(types_be), types_be, &h);
 			if (err != noErr)
 				return err;
 			status_count_handle(pb, NUM_SOUNDIN_SOURCES, h);
@@ -1461,7 +1516,7 @@ int16 SoundInStatus(uint32 pb, uint32 dce)
 				11, 'I', 'n', 't', 'e', 'r', 'n', 'a', 'l', ' ', 'C', 'D'
 			};
 			uint32 h = 0;
-			int16 err = soundin_alloc_write_handle(sizeof(str), str, &h);
+			int16 err = soundin_alloc_write_handle(pb, sizeof(str), str, &h);
 			if (err != noErr)
 				return err;
 			status_int32(pb, h);

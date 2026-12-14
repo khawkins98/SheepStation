@@ -367,6 +367,7 @@ const sdl3SeamlessByVm = new Map<string, boolean>();
 const mediaCaptureByVm = new Map<string, MediaCaptureStatus>();
 let hostMediaDevicesSnapshot: HostMediaDevicesSnapshot | null = null;
 let hostMediaDevicesLoading = false;
+let hostMediaDevicesLastFetchedAt = 0;
 const sdl3ResolutionLocked = new Set<string>();
 const sdl3MouseGrabbedByVm = new Map<string, boolean>();
 const sdl3CpuPctByVm = new Map<string, number>();
@@ -737,10 +738,19 @@ async function restoreSnapshotAndMarkRunning(
     errorBanner = null;
     errorBannerVmId = null;
     await refreshSnapshotsForVm(id, false);
+    const restoredVm = vms.find((vm) => vm.id === id);
+    mediaCaptureByVm.set(id, {
+      mic_enabled: Boolean(restoredVm?.microphone_enabled),
+      mic_active: false,
+      mic_device: restoredVm?.microphone_device ?? "",
+      camera_enabled: Boolean(restoredVm?.camera_enabled),
+      camera_device: restoredVm?.camera_device ?? "",
+    });
     void refreshGuestToolsStatus(id, false);
     void syncSdl3ChromeForVm(id, true);
     void restoreSdl3WindowFrame(id);
     void refreshWritableVolumes(id);
+    void refreshMediaCaptureStatus(id);
     void pollConsoleDeviceActivity(id);
     showToast(successToast, "success", 4000);
   } finally {
@@ -1145,6 +1155,7 @@ async function refreshMachineTypeStatus(vmId: string, rerender = true): Promise<
 async function refreshHostMediaDevices(rerender = true): Promise<HostMediaDevicesSnapshot | null> {
   if (hostMediaDevicesLoading) return hostMediaDevicesSnapshot;
   hostMediaDevicesLoading = true;
+  hostMediaDevicesLastFetchedAt = Date.now();
   try {
     const next = await invoke<HostMediaDevicesSnapshot>("list_host_media_devices");
     const changed = JSON.stringify(hostMediaDevicesSnapshot) !== JSON.stringify(next);
@@ -4326,7 +4337,12 @@ function renderSettings(): string {
   // Fetched once per Mac; the answer re-renders. Refreshed after a start or stop (vm-updated).
   if (vm && !guestToolsStatusByVm.has(vm.id)) void refreshGuestToolsStatus(vm.id);
   if (vm && !machineTypeStatusByVm.has(vm.id)) void refreshMachineTypeStatus(vm.id);
-  if (hostMediaDevicesSnapshot === null && !hostMediaDevicesLoading) void refreshHostMediaDevices();
+  if (
+    !hostMediaDevicesLoading &&
+    (hostMediaDevicesSnapshot === null || (settingsSection === "sound" && Date.now() - hostMediaDevicesLastFetchedAt > 5000))
+  ) {
+    void refreshHostMediaDevices();
+  }
   if (!vm) return `<main class="console-unavailable"><h1>Mac unavailable</h1><p>This Mac is no longer in your library.</p><button class="btn btn-secondary" data-action="back-to-library">Close</button></main>`;
   return `<main class="configuration-window">
     ${renderMacSettingsPanel(runningVmIds.has(vm.id), {
@@ -8002,7 +8018,10 @@ const runningPoller = new RunningPoller({
     changed: async (next) => {
       const startedIds = [...next].filter((id) => !runningVmIds.has(id));
       runningVmIds = next;
-      for (const id of startedIds) invalidateMachineTypeStatus(id);
+      for (const id of startedIds) {
+        invalidateMachineTypeStatus(id);
+        void refreshMediaCaptureStatus(id);
+      }
       if (runningVmIds.size === 0) {
         vms = await loadVms();
         await loadScreenshots();
@@ -8028,6 +8047,7 @@ async function pollRunningStatus() {
         render();
       }
     }
+    void refreshMediaCaptureStatus(statusVmId);
   }
 
   // Keep the front Mac's writable volumes fresh enough for the Mac menu to be honest

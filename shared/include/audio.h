@@ -50,6 +50,7 @@ extern bool SoundInFeatureEnabled(void);
 struct audio_in_backend {
 	bool (*start)(int rate, int bits, int channels, bool is_signed);
 	void (*stop)(void);
+	bool (*is_running)(void);
 	uint32 (*available)(void);
 	uint32 (*read)(uint8 *buf, uint32 len);
 	void (*clear)(void);
