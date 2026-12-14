@@ -1230,6 +1230,64 @@ int main(void)
 		      vram[px_noz + 3u] == (expected_noz & 0xffu));
 	}
 
+	/* 7. Wave 2B L7b (Red test): Linear 32-bit Z (Z_PITCH bit 16 == 0,
+	 *    Z_STEN_CNTL=0x14) and 24-bit Z (0x12) with Gouraud Linear Fog vs Guest SW RAVE,
+	 *    plus fail-closed rejection of Z_PIX_WIDTH==3 (0x16) and stencil (0x11). */
+	{
+		static const uint32_t lin_z_bytes = width * height * 4u;
+		uint8_t lin_vram[color_bytes + lin_z_bytes] = {};
+		memset(lin_vram + depth_offset, 0xff, lin_z_bytes);
+		uint32_t lin_ctx[ATI_RAGE128_3D_CONTEXT_DWORDS] = {};
+		memcpy(lin_ctx, context, sizeof(lin_ctx));
+		lin_ctx[ATI_RAGE128_CTX_Z_OFFSET] = depth_offset;
+		lin_ctx[ATI_RAGE128_CTX_Z_PITCH] = width / 8u; /* linear */
+		lin_ctx[ATI_RAGE128_CTX_Z_STEN_CNTL] = 0x00000014u; /* LESS | Z_PIX_WIDTH_32 */
+		lin_ctx[ATI_RAGE128_CTX_TEX_CNTL] = 0x00a00083u;
+		lin_ctx[ATI_RAGE128_CTX_MISC_3D_STATE] = 0x00510200u;
+		lin_ctx[ATI_RAGE128_CTX_FOG_COLOR] = 0x003f7fbfu;
+		AtiPM4HostRenderRequest lin_req = req;
+		lin_req.format = 0x00000026u;
+		lin_req.vertex_words = verts_26;
+		lin_req.vertex_word_count = 24u;
+		lin_req.context = lin_ctx;
+		lin_req.context_valid = ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK |
+		    ATI_RAGE128_CONTEXT_Z_REQUIRED_MASK | (1u << ATI_RAGE128_CTX_FOG_COLOR);
+		lin_req.prim_tex_cntl = 0x01030080u;
+		lin_req.tex_offset_valid = 0u;
+		lin_req.fog_table = NULL;
+		lin_req.fog_table_valid = false;
+		lin_req.vram = lin_vram;
+		lin_req.vram_size = sizeof(lin_vram);
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &lin_req, &reason) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(reason == ATI_PM4_HOST_FALLBACK_NONE);
+		compare_vram_against_guest_sw(lin_vram, width, kGuestSwScene1BBox, 2, false,
+		    "Metal Linear 32-bit Z VC_FORMAT=0x26 Gouraud Linear Fog vs Guest SW RAVE");
+		const size_t lin_z_mid = depth_offset + (16u * width + 32u) * 4u;
+		const uint32_t stored_z32 =
+		    ((uint32_t)lin_vram[lin_z_mid + 0u] << 24u) |
+		    ((uint32_t)lin_vram[lin_z_mid + 1u] << 16u) |
+		    ((uint32_t)lin_vram[lin_z_mid + 2u] << 8u) |
+		    (uint32_t)lin_vram[lin_z_mid + 3u];
+		CHECK(stored_z32 > 0x20000000u && stored_z32 < 0xa0000000u);
+
+		/* 24-bit Z (0x12) + fail-closed 0x16 / 0x11. */
+		memset(lin_vram, 0, color_bytes);
+		memset(lin_vram + depth_offset, 0xff, lin_z_bytes);
+		lin_ctx[ATI_RAGE128_CTX_Z_STEN_CNTL] = 0x00000012u;
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &lin_req, &reason) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(lin_vram[lin_z_mid + 0u] == 0x00u &&
+		      lin_vram[lin_z_mid + 1u] > 0x20u &&
+		      lin_vram[lin_z_mid + 1u] < 0xa0u);
+		lin_ctx[ATI_RAGE128_CTX_Z_STEN_CNTL] = 0x00000016u;
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &lin_req, &reason) ==
+		      ATI_PM4_HOST_RENDER_FALLBACK);
+		lin_ctx[ATI_RAGE128_CTX_Z_STEN_CNTL] = 0x00000011u;
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &lin_req, &reason) ==
+		      ATI_PM4_HOST_RENDER_FALLBACK);
+	}
+
 	printf("test_ati_pm4_fog: %u checks passed\n", n_pass);
 	return 0;
 }

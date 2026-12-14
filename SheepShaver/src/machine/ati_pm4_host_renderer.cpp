@@ -307,7 +307,8 @@ AtiPM4HostRenderOutcome AtiPM4HostRenderCommands(
 		if ((commands[i].kind == ATI_PM4_HOST_COMMAND_DRAW &&
 		     commands[i].draw == NULL) ||
 		    (commands[i].kind != ATI_PM4_HOST_COMMAND_DRAW &&
-		     commands[i].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16)) {
+		     commands[i].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16 &&
+		     commands[i].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR)) {
 			if (reason != NULL)
 				*reason = ATI_PM4_HOST_FALLBACK_INPUT;
 			return ATI_PM4_HOST_RENDER_FALLBACK;
@@ -337,7 +338,8 @@ AtiPM4HostSubmitOutcome AtiPM4HostSubmitCommands(
 		if ((commands[i].kind == ATI_PM4_HOST_COMMAND_DRAW &&
 		     commands[i].draw == NULL) ||
 		    (commands[i].kind != ATI_PM4_HOST_COMMAND_DRAW &&
-		     commands[i].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16)) {
+		     commands[i].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16 &&
+		     commands[i].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR)) {
 			if (reason != NULL)
 				*reason = ATI_PM4_HOST_FALLBACK_INPUT;
 			return ATI_PM4_HOST_SUBMIT_FALLBACK;
@@ -367,7 +369,8 @@ AtiPM4HostSubmitOutcome AtiPM4HostAppendCommands(
 		if ((commands[i].kind == ATI_PM4_HOST_COMMAND_DRAW &&
 		     commands[i].draw == NULL) ||
 		    (commands[i].kind != ATI_PM4_HOST_COMMAND_DRAW &&
-		     commands[i].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16)) {
+		     commands[i].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16 &&
+		     commands[i].kind != ATI_PM4_HOST_COMMAND_DEPTH_CLEAR)) {
 			if (reason != NULL)
 				*reason = ATI_PM4_HOST_FALLBACK_INPUT;
 			return ATI_PM4_HOST_SUBMIT_FALLBACK;

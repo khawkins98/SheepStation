@@ -172,6 +172,8 @@ void AtiRage128ProbeReset(AtiRage128ProbeDevice *d)
 	const uint32_t pm4_overrun_window_hi = d->pm4_overrun_window_hi;
 	AtiRage128ProbeDepthClear16Fn pm4_depth_clear16 = d->pm4_depth_clear16;
 	void *pm4_depth_clear16_opaque = d->pm4_depth_clear16_opaque;
+	AtiRage128ProbeDepthClearFn pm4_depth_clear = d->pm4_depth_clear;
+	void *pm4_depth_clear_opaque = d->pm4_depth_clear_opaque;
 	Pm4GartLaunchCache *active_gart_cache = d->active_gart_cache;
 	AtiRage128ProbeInit(d);
 	d->active_gart_cache = active_gart_cache;
@@ -285,6 +287,8 @@ void AtiRage128ProbeReset(AtiRage128ProbeDevice *d)
 	d->pm4_overrun_window_hi = pm4_overrun_window_hi;
 	d->pm4_depth_clear16 = pm4_depth_clear16;
 	d->pm4_depth_clear16_opaque = pm4_depth_clear16_opaque;
+	d->pm4_depth_clear = pm4_depth_clear;
+	d->pm4_depth_clear_opaque = pm4_depth_clear_opaque;
 	/* Reset clears the hardware latch. Tell the physical shared wire about the
 	 * transition only after the new generation is fully initialized. */
 	if (irq_was_asserted && irq_fn != NULL)
@@ -470,9 +474,20 @@ void AtiRage128ProbeBindPM4DepthClear16(
 {
 	if (d == NULL)
 		return;
-	d->pm4_depth_clear_enabled = enabled;
 	d->pm4_depth_clear16 = enabled ? fn : NULL;
 	d->pm4_depth_clear16_opaque = enabled ? opaque : NULL;
+	d->pm4_depth_clear_enabled = enabled || d->pm4_depth_clear != NULL;
+}
+
+void AtiRage128ProbeBindPM4DepthClear(
+    AtiRage128ProbeDevice *d, bool enabled,
+    AtiRage128ProbeDepthClearFn fn, void *opaque)
+{
+	if (d == NULL)
+		return;
+	d->pm4_depth_clear = enabled ? fn : NULL;
+	d->pm4_depth_clear_opaque = enabled ? opaque : NULL;
+	d->pm4_depth_clear_enabled = enabled || d->pm4_depth_clear16 != NULL;
 }
 
 void AtiRage128ProbeBindPM43D(AtiRage128ProbeDevice *d, bool enabled,
@@ -3218,10 +3233,10 @@ static bool pm4_observe_paint_multi(AtiRage128ProbeDevice *d,
 				    ((uint64_t)(sample.y + sample.height - 1u) * sample.dst_pitch +
 				     sample.x + sample.width) * dst_bpp - 1u;
 				const uint64_t z_first = (uint64_t)sample.z_base +
-				    ((uint64_t)sample.y * sample.z_pitch + sample.x) * 2u;
+				    ((uint64_t)sample.y * sample.z_pitch + sample.x) * dst_bpp;
 				const uint64_t z_last = (uint64_t)sample.z_base +
 				    ((uint64_t)(sample.y + sample.height - 1u) * sample.z_pitch +
-				     sample.x + sample.width) * 2u - 1u;
+				     sample.x + sample.width) * dst_bpp - 1u;
 				sample.z_overlap = pm4_ranges_overlap(
 				    dst_first, dst_last, z_first, z_last);
 				d->pm4_paint_multi_z_overlap += sample.z_overlap;
@@ -3245,51 +3260,89 @@ static AtiRage128ProbeDepthClearDisposition pm4_execute_depth_clear(
 		d->pm4_depth_clear_rejected++;
 		d->pm4_depth_clear_reject_reason[reason]++;
 	};
-	/* This is one measured Apple Ps command, not general PAINT_MULTI support.
-	 * Requiring every dword plus the independently authored Z descriptor keeps
-	 * c003/c004 color paints and nearby c006 families as census-only no-ops. */
+	/* Clean-room generalized op=9a PAINT_MULTI_CLIPPED_DST depth clear per
+	 * ATI Rage 128 Pro register contract and live Mac OS 9.2.2 captures
+	 * (Photoshop 640x480 16-bpp tiled 0x12f033da & Graphing Calculator
+	 * 576px linear 32-bpp 0x12f036da). Non-Z paints (!z_exact), c003/c004
+	 * packets, invalid GUI/ROP/datatype/color, or OOB clip/rect fail closed. */
 	if (sample == NULL ||
 	    sample->family != ATI_RAGE128_PAINT_MULTI_CLIPPED_DST ||
-	    sample->header != 0xc0069a00u || sample->packet_words != 8u) {
+	    sample->header != 0xc0069a00u || sample->packet_words != 8u ||
+	    (sample->raw_valid & 0x7fu) != 0x7fu) {
 		reject(ATI_RAGE128_DEPTH_CLEAR_REJECT_LAYOUT);
 		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 	}
-	if (!sample->dst_valid || !sample->z_valid ||
-	    sample->z_base != 0x002c0000u || sample->z_pitch != 640u ||
-	    sample->z_tiled != 1u) {
+	if (!sample->dst_valid || !sample->z_valid || sample->z_pitch == 0u) {
 		reject(ATI_RAGE128_DEPTH_CLEAR_REJECT_STATE);
 		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 	}
-	if (sample->gui != 0x12f033dau) {
+	if (sample->gui != 0x12f033dau && sample->gui != 0x12f036dau) {
 		reject(ATI_RAGE128_DEPTH_CLEAR_REJECT_GUI);
 		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 	}
-	if (sample->pitch_offset != 0x8a016000u ||
-	    sample->dst_base != 0x002c0000u || sample->dst_pitch != 640u ||
-	    sample->dst_tiled != 1u || !sample->z_exact) {
+	if (!sample->z_exact) {
 		reject(ATI_RAGE128_DEPTH_CLEAR_REJECT_DESCRIPTOR);
 		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 	}
-	if (sample->clip_tl != 0x00000000u ||
-	    sample->clip_br != 0x01df027fu) {
+	const uint32_t clip_left = sample->clip_tl & 0xffffu;
+	const uint32_t clip_top = sample->clip_tl >> 16u;
+	const uint32_t clip_right = sample->clip_br & 0xffffu;
+	const uint32_t clip_bottom = sample->clip_br >> 16u;
+	if ((sample->clip_tl & 0xc000c000u) != 0u ||
+	    (sample->clip_br & 0xc000c000u) != 0u ||
+	    clip_left > clip_right || clip_top > clip_bottom ||
+	    clip_right >= sample->z_pitch) {
 		reject(ATI_RAGE128_DEPTH_CLEAR_REJECT_CLIP);
 		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 	}
-	if (sample->color != 0xffffffffu) {
+	const uint32_t clear_bytes = sample->gui == 0x12f036dau ? 4u : 2u;
+	const bool valid_color = clear_bytes == 2u
+	    ? (sample->color == 0xffffffffu || sample->color == 0x0000ffffu ||
+	       sample->color == 0x00000000u)
+	    : (sample->color == 0xffffffffu || sample->color == 0x00ffffffu ||
+	       sample->color == 0x00000000u);
+	if (!valid_color) {
 		reject(ATI_RAGE128_DEPTH_CLEAR_REJECT_COLOR);
 		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 	}
-	if (sample->xy != 0x00000000u || sample->wh != 0x028001e0u ||
-	    sample->x != 0u || sample->y != 0u || sample->width != 640u ||
-	    sample->height != 480u) {
+	const uint32_t clear_depth = clear_bytes == 2u
+	    ? (sample->color & 0xffffu) : sample->color;
+	if (sample->width == 0u || sample->height == 0u ||
+	    sample->x > 0x3fffu || sample->y > 0x3fffu ||
+	    sample->width > 0x3fffu || sample->height > 0x3fffu ||
+	    (uint32_t)sample->x + sample->width > sample->z_pitch) {
 		reject(ATI_RAGE128_DEPTH_CLEAR_REJECT_RECT);
 		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 	}
-	const AtiRage128ProbeDepthClearDisposition disposition =
-	    d->pm4_depth_clear16 == NULL ? ATI_RAGE128_DEPTH_CLEAR_REJECTED :
-	    d->pm4_depth_clear16(d->pm4_depth_clear16_opaque,
-	        sample->dst_base, sample->dst_pitch, sample->dst_tiled != 0u,
-	        sample->x, sample->y, sample->width, sample->height, 0xffffu);
+	const uint32_t eff_left = sample->x > clip_left ? sample->x : clip_left;
+	const uint32_t eff_top = sample->y > clip_top ? sample->y : clip_top;
+	const uint32_t rect_right = (uint32_t)sample->x + sample->width;
+	const uint32_t rect_bottom = (uint32_t)sample->y + sample->height;
+	const uint32_t eff_right = rect_right < clip_right + 1u
+	    ? rect_right : clip_right + 1u;
+	const uint32_t eff_bottom = rect_bottom < clip_bottom + 1u
+	    ? rect_bottom : clip_bottom + 1u;
+	if (eff_left >= eff_right || eff_top >= eff_bottom) {
+		reject(ATI_RAGE128_DEPTH_CLEAR_REJECT_RECT);
+		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
+	}
+	const uint16_t eff_x = (uint16_t)eff_left;
+	const uint16_t eff_y = (uint16_t)eff_top;
+	const uint16_t eff_w = (uint16_t)(eff_right - eff_left);
+	const uint16_t eff_h = (uint16_t)(eff_bottom - eff_top);
+	AtiRage128ProbeDepthClearDisposition disposition =
+	    ATI_RAGE128_DEPTH_CLEAR_REJECTED;
+	if (d->pm4_depth_clear != NULL) {
+		disposition = d->pm4_depth_clear(d->pm4_depth_clear_opaque,
+		    sample->dst_base, sample->dst_pitch, clear_bytes,
+		    sample->dst_tiled != 0u, eff_x, eff_y, eff_w, eff_h,
+		    clear_depth);
+	} else if (clear_bytes == 2u && d->pm4_depth_clear16 != NULL) {
+		disposition = d->pm4_depth_clear16(d->pm4_depth_clear16_opaque,
+		    sample->dst_base, sample->dst_pitch,
+		    sample->dst_tiled != 0u, eff_x, eff_y, eff_w, eff_h,
+		    (uint16_t)clear_depth);
+	}
 	if (disposition == ATI_RAGE128_DEPTH_CLEAR_REJECTED) {
 		reject(ATI_RAGE128_DEPTH_CLEAR_REJECT_SINK);
 		return disposition;
