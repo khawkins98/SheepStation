@@ -158,7 +158,9 @@ public:
 #endif
     }
 
-    bool dispatch(const char *msg, size_t len, uint32_t *d) {
+    template<size_t N>
+    bool dispatch(const char *msg, size_t len, uint32_t (&d)[N]) {
+        static_assert(N >= 4, "legacy reply needs D0..D3");
         if (len >= 12 && !memcmp(msg, "[UNCLASSIC2]", 12)) {
 #ifdef __APPLE__
             if (pair_sealed) { memset(d, 0, 4 * sizeof *d); return true; }

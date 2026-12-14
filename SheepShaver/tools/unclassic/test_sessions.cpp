@@ -45,6 +45,8 @@ int main() {
     assert(w && c && c != w);
     int wp = accept(web, nullptr, nullptr), cp = accept(calc, nullptr, nullptr);
     assert(wp >= 0 && cp >= 0);
+    // A legacy register array must never negotiate or consume a wide reply.
+    assert(!call('W','Q',w) && !call('W','B',w));
     assert(!call('C','X',w) && !call('C','R',w) && !call('W','A',w));
     const char ack[] = "UW ACK 1 0\n", key[] = "UW KEY 7 0\n";
     auto ready = [&](int peer, char slot, uint32_t gen) {
@@ -100,6 +102,58 @@ int main() {
     int fresh = accept(web, nullptr, nullptr);
     assert(fresh >= 0 && send(fresh, "RGB", 3, 0) == 3);
     assert(call('W','R',replacement) == 0x55430003 && regs[1] == 0x52474200);
+    // Q must neither consume data nor carry capability across generations.
+    uint32_t wide[8] = {};
+    auto request = [&](char slot, char op, uint32_t gen, uint32_t token=0, size_t len=22) {
+        char packet[23] = "[UNCLASSIC2]";
+        packet[12] = slot;
+        packet[13] = op;
+        for (int i=0; i<4; ++i) {
+            packet[14+i] = char(gen >> (24-8*i));
+            packet[18+i] = char(token >> (24-8*i));
+        }
+        wide[7] = 12345;
+        assert(b.dispatch(packet,len,wide) && wide[7]==12345);
+        return wide[0];
+    };
+    assert(!request('W','Q',replacement)); // reading has already begun
+    assert(!request('C','Q',c));
+    assert(call('W','T'));
+    uint32_t session = regs[1];
+    close(fresh);
+    fresh = accept(web,nullptr,nullptr);
+    assert(fresh>=0);
+    assert(!request('W','Q',replacement) && !request('W','Q',session,1));
+    assert(!request('W','Q',session,0,23) && !request('W','B',session));
+    unsigned char frame[8+8*772] = {0,0,0,1,0,0,3,4};
+    for (size_t i=8; i<sizeof frame; ++i) frame[i]=i%251;
+    assert(send(fresh,frame,sizeof frame,0)==sizeof frame);
+    assert(request('W','Q',session)==0x55430000 && wide[1]==0x55435731);
+    assert(!request('W','Q',session) && !request('W','B',session));
+    assert(call('W','W',session,0,"UW GET 0 0\n"));
+    assert(!call('W','B',session));
+    size_t position = 0;
+    while (position<sizeof frame) {
+        assert(!call('W','W',session,0,ack) && !call('W','A',session));
+        char op = position==24 ? 'R' : 'B';
+        unsigned n = request('W',op,session) & 255;
+        assert(n && n<=(op=='R'?12:24) && n<=sizeof frame-position);
+        if (!position) assert(n==24);
+        for (unsigned j=0; j<n; ++j)
+            assert(((wide[1+j/4] >> (24-8*(j%4)))&255)==frame[position+j]);
+        position+=n;
+    }
+    assert(request('W','B',session)==0x55430000);
+    assert(call('W','W',session,0,ack));
+    assert(shutdown(fresh,SHUT_WR)==0);
+    assert(!request('W','B',session));
+    assert(call('W','T'));
+    replacement = regs[1];
+    close(fresh);
+    fresh = accept(web,nullptr,nullptr);
+    assert(fresh>=0 && !request('W','B',replacement));
+    assert(call('W','W',replacement,0,"UW GET 0 0\n"));
+    assert(!request('W','Q',replacement));
     // A Notes connection has no console controls. Its EOF must not
     // revoke the calculator's foreground grant or seal the pair.
     int note = listener('N');

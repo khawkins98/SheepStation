@@ -15,6 +15,11 @@
 class UnclassicSessions {
 #ifdef __APPLE__
     struct Slot {
+        // Retiring a generation must discard all unread socket data.
+        // 4080 is divisible by both transfer widths, including short tails.
+        unsigned char pending[4080]{};
+        size_t next = 0, end = 0;
+        bool buffered = false;
         int fd = -1;
         uint32_t generation = 0;
         bool started = false, ready = false;
@@ -95,7 +100,9 @@ public:
     }
 
     // [UNCLASSIC2] + slot + op + generation BE32 + focus BE32 + optional line.
-    void dispatch(const char *m, size_t len, uint32_t *d) {
+    template<size_t N>
+    void dispatch(const char *m, size_t len, uint32_t (&d)[N]) {
+        static_assert(N >= 4, "legacy reply needs D0..D3");
         memset(d, 0, 4 * sizeof *d);
 #ifdef __APPLE__
         if (len < 22 || len > 53) return;
@@ -126,11 +133,48 @@ public:
             d[0] = ok;
             return;
         }
-        unsigned char bytes[12];
-        ssize_t count;
+        // Q is a one-shot, non-consuming capability probe before GET.
+        // Old hosts reject it, so callers may still select the legacy R path.
+        if (op == 'Q') {
+            if (N == 8 && m[12] == 'W' && !token && !s.started &&
+                !s.received && !s.buffered) {
+                s.buffered = true;
+                d[0] = ok;
+                d[1] = 0x55435731; // UCW1
+            }
+            return;
+        }
+        const bool wide = op == 'B';
+        if (wide) {
+            if (N != 8 || !s.buffered || !s.started) return;
+            // D7 belongs to the caller. Never follow a guest output pointer.
+            memset(d + 4, 0, 3 * sizeof *d);
+            op = 'R';
+        }
+        unsigned char bytes[24];
+        ssize_t count = 0;
         bool ack = false, start = false;
         if (op == 'R') {
-            count = recv(s.fd, bytes, sizeof bytes, 0);
+            if (!s.buffered) {
+                count = recv(s.fd, bytes, 12, 0);
+            } else {
+                // Both read operations drain the same queue. Only the bytes
+                // returned below advance first-frame credit, never a refill.
+                if (s.next == s.end) {
+                    count = recv(s.fd, s.pending, sizeof s.pending, 0);
+                    if (count > 0) {
+                        s.next = 0;
+                        s.end = size_t(count);
+                    }
+                }
+                if (s.next < s.end) {
+                    size_t limit = wide ? 24 : 12;
+                    size_t left = s.end - s.next;
+                    count = left < limit ? left : limit;
+                    memcpy(bytes, s.pending + s.next, count);
+                    s.next += count;
+                }
+            }
         } else if (op == 'W') {
             const char *p = m + 22;
             size_t n = len - 22;
@@ -149,9 +193,6 @@ public:
         if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
             count = 0;
         else if (count <= 0) { retire(s); return; }
-        if (op == 'R')
-            for (int i = 0; i < count; ++i)
-                d[1+i/4] |= uint32_t(bytes[i]) << (24 - 8*(i%4));
         if (start && count) s.started = true;
         if (op == 'R' && count && !s.ready) {
             for (int i = 0; i < count && s.received + i < 8; ++i)
@@ -169,6 +210,9 @@ public:
                 s.expected = 8 + 8 * runs;
             }
         }
+        if (op == 'R')
+            for (int i = 0; i < count; ++i)
+                d[1+i/4] |= uint32_t(bytes[i]) << (24 - 8*(i%4));
         if (ack && count) s.ready = true;
         d[0] = ok | uint32_t(count);
 #else
