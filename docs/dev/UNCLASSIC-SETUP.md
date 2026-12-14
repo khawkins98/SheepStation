@@ -24,11 +24,14 @@ emulator chosen for other Macs.
    package index. A listing by itself cannot install or run code.
    **Install** and **Remove** queue changes to Firefox and Calculator.
    Check the names at the bottom of the window. **Undo** cancels one
-   change and **Undo All** restores both choices. To apply the changes,
+   change and **Undo All** restores both choices. Command-Z leaves
+   package changes alone while you search. To apply the changes,
    shut down from Finder and use **Open Workspace** again.
 4. Save documents on the Mac startup disk to keep them between launches.
-   Choose **File → Open Volume Sharing…** in Software Center or open the
-   **Volume Sharing** icon. Choose the startup volume and click **Share**.
+   Choose **File → Open Volume Sharing…** in a document app or Software
+   Center, even with a Linux Save dialog open. The **Installed** tab and
+   the **Volume Sharing** icon also open the chooser. Select the volume
+   marked **Startup disk** and click **Share**.
    This grants **every Linux app read and write access to the whole selected
    volume**, including system files. Use only a disposable test system
    without secrets. GTK file choosers have a **Mac OS 9** bookmark.
@@ -36,9 +39,11 @@ emulator chosen for other Macs.
    The Gallery disk is rebuilt every boot.
 5. For Gnumeric and AbiWord use **Save As** and a fresh name each time.
    Use simple printable ASCII names. Review [file limits and recovery](UNCLASSIC.md)
-   before trying any existing document. Linux home files are temporary.
+   before trying any existing document. Files in Linux **Home** disappear when you quit the app.
    Avoid concurrent edits, moves or renames in Finder while a file is open
-   in Linux. After an interrupted save, check the file and retry with a new
+   in Linux. Use the default document format. Gnumeric’s file-type popup
+   can be clipped at the bottom of the screen. Escape cancels the popup.
+   After an interrupted save, check the file and retry with a new
    name. Reopen the Finder folder if the listing has not updated.
 6. Quit the Linux apps, wait for saves to finish, then choose **Stop Sharing**.
    Stopping cannot revoke data already read. In Finder use **Special →
@@ -64,8 +69,12 @@ For backup, shut down first. Keep the installation directory intact.
 The working disk lives at `Workspace/state/.uc-packages/workspace.dsk`.
 Its installation record binds the original directory, configuration and
 disk identity. Moving the folder, substituting a backup disk or deleting
-a receipt can require manual recovery. A partial installation must be
-investigated before retrying. Never replace a missing disk automatically.
+a receipt can require manual recovery. If Settings reports a problem,
+expand **Workspace location and recovery** to copy the expected path.
+A failed media check before disk creation allows a retry after you
+correct the source. If Setup already created a Workspace folder it cannot
+resume in that folder. Preserve the entire installation for recovery.
+Never replace a missing disk automatically.
 See [workspace recovery](UNCLASSIC.md#workspace-recovery) for a stale
 in-use marker. There is deliberately no erase button.
 
@@ -92,8 +101,10 @@ system image and `SYSTEM_SHA256` to its independently verified digest.
 From the repository root, build the Settings executable in a dedicated
 Cargo target directory. Use a fresh `unclassic-dev` build from this exact
 checkout. The binary embeds the path to its original workspace controller.
-The helper checks the file and preserves a copy without running it, so it
-cannot detect a GUI built in a different checkout or with the wrong features.
+The helper checks the staged copy for the development feature marker
+and this checkout’s absolute controller path without running the GUI.
+These strings catch common build mix-ups. They cannot establish provenance
+or distinguish stale builds of the same checkout.
 Dependency installation and builds may need network access. The preparation
 helper and installer use local inputs only.
 
@@ -130,7 +141,10 @@ The installer pins a private manifest separately from its payload.
 Export reads a stopped, locked library and copies only approved archives,
 selected helpers, boot media, offline site and clean system seed. It excludes
 the writable workspace disk, pending trial, cached installations and logs.
-The installer uses APFS clones and checks each clone against its digest.
+The installer verifies the payload before creating the destination, uses
+APFS clones and checks each clone against its digest. After installation,
+Settings checks required files and approval records before opening the
+workspace. Launch still performs full validation.
 Quarantined files and unexpected extra metadata are refused. Keep the
 original media and launcher available. Keep extra files, including Finder
 metadata, out of `Media`. A prepared `kit.json` root can also

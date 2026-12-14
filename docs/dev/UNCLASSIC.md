@@ -76,10 +76,17 @@ HFS master directory blocks before wrapping the disk. See the traditional
 open-window chain in [Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html).
 If the hint cannot be set or Finder ignores it, open the folder manually.
 The startup disk is never a target of this preparation. Software Center
-can open **Volume Sharing** from its File menu. The chooser still requires
-the user to select a volume and explicitly start sharing.
+and the four document apps can open **Volume Sharing** from their File
+menus. They activate an existing chooser or launch the adjacent application.
+They never forward a disk selection. The chooser uses the System Folder’s
+volume to identify the startup disk. A distinct disk named Gallery holding
+the chooser gets a temporary storage warning. These hints do not authorize
+a grant. The user must select a writable volume and explicitly start sharing.
 
-Each document manager runs as its own Linux user. Each app launch checks
+Each document manager runs as its own Linux user. Every launch gets
+private sibling directories for Home, compositor sockets and scratch files.
+The manager anchors XDG application storage inside Home and removes the
+whole launch directory on clean exit. Each app launch checks
 the mapped executable and starts a fresh view history. Every credited
 image has a matching process and compositor observation. Quit can open
 a save dialog. A clean close requires a successful app exit and credit
@@ -437,7 +444,9 @@ or line endings.
 The library stages [one GTK 3 stylesheet](../../SheepShaver/tools/unclassic/applications/platinum.css)
 over Adwaita in the disposable homes of Galculator and both shared and isolated GTK
 document apps. This includes restored AbiWord sessions. The stylesheet controls
-bevels, menu selection, spacing and colours. The Mac draws the outer
+bevels, menu selection, spacing and colours. Compact header fields keep
+the Save button visible at 640 logical pixels without scaling documents
+or changing the pointer transform. The Mac draws the outer
 window. Sway decorations, application-specific drawing, Firefox chrome
 and website content remain independent. Other toolkits need their own
 provider-side styling. No theme files are installed on the host.
