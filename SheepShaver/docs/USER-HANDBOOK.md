@@ -581,6 +581,39 @@ Example — remote TAP over ssh:
   slirp. Under VDE (`ether vde` / `vde:<dest>`) or Networking Off, the PDF printer is inactive;
   print to a network printer on your bridged LAN or switch to Internet (NAT) to save PDFs.
 
+#### AppleTalk and #GlobalTalk over VDE (`tashrouter`)
+
+SheepStation already speaks standard VDE (`--with-vdeplug`, `ether vde` / `ether vde:<dest>`), so
+connecting to an external AppleTalk router or `#GlobalTalk` (LocalTalk-over-UDP) bridge such as
+`lampmerchant/tashrouter` (`GPL-3.0`, run as an external host process) needs no custom emulator
+protocol:
+
+1. **Start a VDE switch on your Mac** (`brew install vde`):
+
+   ```bash
+   vde_switch -s /tmp/vde.ctl --nostdin
+   ```
+
+2. **Connect your external router/bridge to the same VDE switch.** Run `tashrouter` (and any
+   host TAP / `vde_plug` Ethernet interface it uses for EtherTalk) against `/tmp/vde.ctl` per your
+   `tashrouter` zone/UDP configuration.
+3. **Point SheepStation at VDE and disable `fastappletalk`.** Because `fastappletalk true`
+   shortens `GetMyZone` discovery to a ~300 ms window that can miss external AppleTalk routers,
+   keep `fastappletalk false` for bridged AppleTalk:
+   - **SheepStation app:** shut down the Mac, open **Mac Settings → Networking**, select **VDE
+     Bridge** (`/tmp/vde.ctl` or your switch path), and switch **AppleTalk startup** off fast
+     discovery (`fastappletalk false`).
+   - **Standalone prefs / CLI:** add to your prefs (or pass `--ether` / `--fastappletalk`):
+
+     ```text
+     ether vde:/tmp/vde.ctl
+     fastappletalk false
+     ```
+
+4. **Configure Mac OS 9.2.2:** boot the guest, open **Apple menu → Control Panels → AppleTalk**,
+   set **Connect via** to **Ethernet**, save if prompted, then open **Chooser** to browse zones
+   and AppleShare servers.
+
 ## Guest Tools & Setup Wizard
 
 **SheepStation Guest Tools** is a virtual CD packaged inside SheepStation that helps Classic Mac OS
