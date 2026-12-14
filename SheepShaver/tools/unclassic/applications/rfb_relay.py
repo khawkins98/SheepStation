@@ -1074,11 +1074,17 @@ class MuxRelay:
             return
 
         if flags & UC3_MUX_RESET_ACK:
+            if flags & UC3_MUX_ERROR:
+                print("UC3_ERROR", ch, epoch, payload.decode("utf-8", "replace"), flush=True)
             if self.closing_channels.get(ch) == epoch:
                 del self.closing_channels[ch]
             conn = self.active_channels.get(ch)
             if conn is not None and conn.epoch == epoch:
-                self._retire_client(conn, send_mux_close=False, closed_reason=0)
+                self._retire_client(
+                    conn,
+                    send_mux_close=False,
+                    closed_reason=1 if (flags & UC3_MUX_ERROR) else 0,
+                )
             return
 
         conn = self.active_channels.get(ch)

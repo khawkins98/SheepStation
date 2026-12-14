@@ -641,6 +641,12 @@ class UnclassicSessions {
             }
         }
 
+        if (!have_d1 && fatal_err == UC3_ERR_NONE && s.eof && s.rx_off < s.rx_buf.size()) {
+            // Peer closed or errored mid-packet; discard the truncated tail so
+            // UC3_ACQ_CLOSED is still delivered instead of wedging Acquire at 0.
+            s.rx_buf.clear();
+            s.rx_off = 0;
+        }
         if (s.rx_off == s.rx_buf.size()) {
             s.rx_buf.clear();
             s.rx_off = 0;
@@ -703,13 +709,21 @@ class UnclassicSessions {
                 d[2] = total;
                 return;
             }
-            const uint16_t verr = validateGuestRange(buf_addr, cap_len, true);
+            const uint32_t written = total < cap_len ? total : cap_len;
+            const uint32_t check_len = (written > 0) ? written : 1u;
+            const uint16_t verr = validateGuestRange(buf_addr, check_len, true);
             if (verr != UC3_ERR_NONE) {
                 d[0] = uc3_make_err(verr);
                 return;
             }
-            const uint32_t written = total < cap_len ? total : cap_len;
-            if (written > 0 && !writeGuestBytes(buf_addr, s.clip_data.data(), written)) {
+            if (written == 0) {
+                s.clip_data.clear();
+                d[0] = uc3_make_ok(0);
+                d[1] = 0;
+                d[2] = total;
+                return;
+            }
+            if (!writeGuestBytes(buf_addr, s.clip_data.data(), written)) {
                 d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
                 return;
             }

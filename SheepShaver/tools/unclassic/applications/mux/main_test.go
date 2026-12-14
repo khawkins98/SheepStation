@@ -190,6 +190,10 @@ func TestSupervisorLifecycleAndEpochIsolation(t *testing.T) {
 	if errFrame.ChannelID != 1 || errFrame.Epoch != 1 || errFrame.Flags != FlagError {
 		t.Fatalf("expected error frame, got %+v", errFrame)
 	}
+	ackErrFrame, err := ReadMuxFrame(hostConn)
+	if err != nil || ackErrFrame.ChannelID != 1 || ackErrFrame.Epoch != 1 || ackErrFrame.Flags != FlagResetAck {
+		t.Fatalf("expected FlagResetAck after error frame, got %+v err=%v", ackErrFrame, err)
+	}
 
 	// Open firefox (ch=1, epoch=2) and geany (ch=2, epoch=3) concurrently.
 	if err := WriteMuxFrame(hostConn, MuxFrame{
@@ -314,5 +318,98 @@ func TestVerifyProcExeAndQuietUID(t *testing.T) {
 	// Zombie processes do not block quietUID.
 	if err := killAndQuietUID(2001, tmp); err != nil {
 		t.Fatalf("expected quietUID to ignore zombie: %v", err)
+	}
+}
+
+func TestLateCloseAfterCrashDoesNotBrickChannel(t *testing.T) {
+	hostConn, muxConn := net.Pipe()
+	defer hostConn.Close()
+	defer muxConn.Close()
+
+	starter := &fakeStarter{}
+	manifest, err := ParseManifest([]byte(`{
+		"apps": {
+			"firefox": {"executable": "/usr/bin/firefox"}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(muxConn, manifest, starter)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		if err := sup.SendHello(0, 7, "11111111-2222-3333-4444-555555555555"); err != nil {
+			done <- err
+			return
+		}
+		done <- sup.Run(ctx)
+	}()
+
+	hello, err := ReadMuxFrame(hostConn)
+	if err != nil || hello.Flags != FlagHello {
+		t.Fatalf("expected HELLO, got %+v err=%v", hello, err)
+	}
+
+	// 1. Unknown app rejection must emit FlagError + FlagResetAck and keep ch=1 openable.
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("missing\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	errF, err := ReadMuxFrame(hostConn)
+	if err != nil || errF.ChannelID != 1 || errF.Epoch != 1 || errF.Flags != FlagError {
+		t.Fatalf("expected FlagError on unknown app, got %+v err=%v", errF, err)
+	}
+	ackF, err := ReadMuxFrame(hostConn)
+	if err != nil || ackF.ChannelID != 1 || ackF.Epoch != 1 || ackF.Flags != FlagResetAck {
+		t.Fatalf("expected FlagResetAck after open error, got %+v err=%v", ackF, err)
+	}
+
+	// 2. Open ch=1 epoch=2, crash session, then deliver stale in-flight FlagClose for epoch=2.
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 2, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := ReadMuxFrame(hostConn)
+	if err != nil || r2.Flags != FlagReady {
+		t.Fatalf("expected READY on epoch 2, got %+v err=%v", r2, err)
+	}
+	starter.mu.Lock()
+	s2 := starter.sessions[2]
+	starter.mu.Unlock()
+	s2.doneCh <- errors.New("crash")
+	c2, err := ReadMuxFrame(hostConn)
+	if err != nil || c2.Flags != FlagClose || c2.Epoch != 2 {
+		t.Fatalf("expected FlagClose on crash, got %+v err=%v", c2, err)
+	}
+	ack2, err := ReadMuxFrame(hostConn)
+	if err != nil || ack2.Flags != FlagResetAck || ack2.Epoch != 2 {
+		t.Fatalf("expected FlagResetAck on crash, got %+v err=%v", ack2, err)
+	}
+
+	// Late close for already-retired epoch=2 must be a no-op (not set st.closing).
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 2, Flags: FlagClose,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 3, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r3, err := ReadMuxFrame(hostConn)
+	if err != nil || r3.ChannelID != 1 || r3.Epoch != 3 || r3.Flags != FlagReady {
+		t.Fatalf("expected ch1 epoch 3 READY after late close, got %+v err=%v", r3, err)
+	}
+
+	cancel()
+	hostConn.Close()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("supervisor exited with error: %v", err)
 	}
 }

@@ -177,6 +177,11 @@ func (s *Supervisor) handleOpen(ctx context.Context, f MuxFrame) {
 			Flags:     FlagError,
 			Payload:   []byte(err.Error()),
 		})
+		_ = s.sendFrame(MuxFrame{
+			ChannelID: ch,
+			Epoch:     epoch,
+			Flags:     FlagResetAck,
+		})
 		return
 	}
 	spec, ok := s.manifest.Apps[appID]
@@ -188,6 +193,11 @@ func (s *Supervisor) handleOpen(ctx context.Context, f MuxFrame) {
 			Epoch:     epoch,
 			Flags:     FlagError,
 			Payload:   []byte("unknown manifest application"),
+		})
+		_ = s.sendFrame(MuxFrame{
+			ChannelID: ch,
+			Epoch:     epoch,
+			Flags:     FlagResetAck,
 		})
 		return
 	}
@@ -265,7 +275,7 @@ func (s *Supervisor) runSession(
 func (s *Supervisor) handleClose(ch uint16, epoch uint32) {
 	s.mu.Lock()
 	st := s.channels[ch]
-	if st == nil || st.activeEpoch != epoch {
+	if st == nil || st.activeEpoch != epoch || st.retiredEpoch >= epoch || st.closing {
 		s.mu.Unlock()
 		return
 	}

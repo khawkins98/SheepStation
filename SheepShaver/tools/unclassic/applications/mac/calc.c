@@ -314,14 +314,14 @@ static int applyResize(uint16_t imgW, uint16_t imgH, int notify_host)
     if (notify_host && session.attached) {
         if (!uc3_resize(&session, (uint32_t)(uintptr_t)nextSurface.pixels, nextSurface.bufLen,
                         imgW, imgH, nextSurface.rowBytes, depth)) {
+            disposeWrappedSurface(&nextSurface);
             if (session.last_error == uc3_make_err(UC3_ERR_DISCONNECTED) ||
                 session.last_error == 0u) {
                 stop(endMessage);
             } else {
-                disposeWrappedSurface(&nextSurface);
                 SysBeep(1);
-                return 0;
             }
+            return 0;
         }
     }
 
@@ -494,12 +494,18 @@ static void mouse(EventRecord *e)
         SystemClick(e, w);
         break;
     case inDrag:
-        if (session.grant) uc3_input_release_all(&session, UC3_RELEASE_FOCUS_LOSS);
+        if (session.grant) {
+            lastModifiers = 0u;
+            uc3_input_release_all(&session, UC3_RELEASE_FOCUS_LOSS);
+        }
         DragWindow(w, p, &qd.screenBits.bounds);
         break;
     case inGrow:
         if (w == window) {
-            if (session.grant) uc3_input_release_all(&session, UC3_RELEASE_FOCUS_LOSS);
+            if (session.grant) {
+                lastModifiers = 0u;
+                uc3_input_release_all(&session, UC3_RELEASE_FOCUS_LOSS);
+            }
             uint8_t depth = detectScreenDepth();
             short maxW = (short)uc3_max_width_for_depth(depth);
             short scrW = (short)(qd.screenBits.bounds.right - qd.screenBits.bounds.left - 16);

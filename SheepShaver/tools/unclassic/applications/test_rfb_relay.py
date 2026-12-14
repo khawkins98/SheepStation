@@ -347,6 +347,16 @@ class MuxRelayIntegrationTests(unittest.TestCase):
         r_ch, r_ep, r_fl, r_pay = _recv_mux_frame(linux_mux)
         self.assertEqual((r_ch, r_ep, r_fl, r_pay), (2, 2, rr.UC3_MUX_DATA, b"RFB 003.008\n"))
 
+        # Combined ERROR|RESET_ACK must retire c1b cleanly and clear closing_channels for reuse
+        linux_mux.sendall(rr.pack_mux_frame(1, 3, rr.UC3_MUX_ERROR | rr.UC3_MUX_RESET_ACK, b"boom"))
+        mtype, _, pay = _recv_host_msg(c1b)
+        self.assertEqual((mtype, struct.unpack(">I", pay)[0]), (rr.UC3H_CLOSED, 1))
+        c1c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(c1c.close)
+        c1c.connect(sock_path)
+        c1c.sendall(rr.pack_host_msg(rr.UC3H_OPEN, struct.pack(">IIHHBB", 4, 1, 64, 64, 32, 7) + b"firefox"))
+        self.assertEqual(_recv_mux_frame(linux_mux)[:3], (1, 4, rr.UC3_MUX_OPEN))
+
 
 if __name__ == "__main__":
     unittest.main()

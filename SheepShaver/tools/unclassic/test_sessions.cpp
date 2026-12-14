@@ -713,6 +713,52 @@ int main() {
     assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, post_id, post_gen, 0, {}), regs) ==
            uc3_make_ok(0));
     close(post_peer);
+
+    // Regression: truncated mid-packet EOF on uc3 must deliver UC3_ACQ_CLOSED
+    // (not wedge UC3_OP_ACQUIRE returning UC3_OK(0) forever), and UC3_CLIP_GET
+    // must only validate written bytes rather than full cap_len.
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kFbAddr, kFbLen, kW, kH, kRb, 32, "eof-tail")),
+                      regs) == uc3_make_ok(0));
+    const uint32_t eof_id = regs[1], eof_gen = regs[2];
+    int eof_peer = accept(uc3_listener, nullptr, nullptr);
+    assert(eof_peer >= 0);
+    assert(recvHostPacket(eof_peer).type == UC3H_OPEN);
+
+    // 1) Deliver small clip within the mapped page while cap_len spills into unmapped space.
+    std::vector<uint8_t> small_clip = {'h', 'e', 'l', 'l', 'o'};
+    std::vector<uint8_t> clip_pkt = buildHostPacket(UC3H_CLIP_DATA, 0, small_clip);
+    assert(send(eof_peer, clip_pkt.data(), clip_pkt.size(), 0) == ssize_t(clip_pkt.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, eof_id, eof_gen, 0, {}), regs) ==
+           uc3_make_ok(UC3_ACQ_CLIP_READY));
+
+    // Clip get whose 64 KiB cap_len ends past the mapped 4 KiB page still succeeds for 5 bytes.
+    const uint32_t kIsolatedPage = 0x14000000u;
+    mem.mapRange(kIsolatedPage, MockGuestMemory::kPageSize);
+    const uint32_t kNearEndAddr = kIsolatedPage + 0xF00u;
+    std::vector<uint8_t> clip_get_req(8);
+    uc3_put_be32(clip_get_req.data() + 0, kNearEndAddr);
+    uc3_put_be32(clip_get_req.data() + 4, 65536u);
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, eof_id, eof_gen, 0, clip_get_req), regs) ==
+           uc3_make_ok(0));
+    assert(regs[1] == 5u && regs[2] == 5u);
+    assert(memcmp(mem.pages[kIsolatedPage].data() + 0xF00u, "hello", 5) == 0);
+
+    // 2) Send 5-byte truncated header (no body) and close peer immediately:
+    // Acquire must deliver UC3_ACQ_CLOSED instead of wedging UC3_OK(0).
+    const uint8_t trunc_hdr[5] = {0x00, 0x01, 0x00, 0x00, 0x00};
+    assert(send(eof_peer, trunc_hdr, sizeof trunc_hdr, 0) == 5);
+    close(eof_peer);
+
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, eof_id, eof_gen, 0, {}), regs) ==
+           uc3_make_ok(UC3_ACQ_CLOSED));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, eof_id, eof_gen, 0, {}), regs) ==
+           uc3_make_err(UC3_ERR_DISCONNECTED));
+
+    assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, eof_id, eof_gen, 0, {}), regs) ==
+           uc3_make_ok(0));
+
     close(term_peer2);
     close(vol_peer2);
     close(store_peer2);
