@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import connection
 import packages
+import prepare_kit
 import provision as p
 import trials
 import workspace
@@ -84,6 +85,93 @@ class Provision(unittest.TestCase):
         archive = self.root / f"trial-{name}-{key}.tar"
         archive.write_bytes(name.encode())
         return archive
+
+    def fake_gui(self):
+        gui = self.base / "developer's GUI"
+        gui.write_text("#!/bin/sh\n/usr/bin/env\n")
+        gui.chmod(0o755)
+        (self.base / "cargo-link").hardlink_to(gui)
+        engine = self.base / "Mac's $(false)"
+        engine.write_text("test")
+        engine.chmod(0o700)
+        fake = patch.object(prepare_kit, "ENGINE", engine)
+        fake.start()
+        self.addCleanup(fake.stop)
+        return gui
+
+    def test_prepare_launcher(self):
+        gui = self.fake_gui()
+        dest = self.base / "developer's kit"
+        source = self.kit / "kit.json"
+        original = source.read_bytes()
+        launcher = prepare_kit.prepare(self.kit, dest, gui, pin(b"fresh Mac"))
+        self.assertEqual(source.read_bytes(), original)
+        self.assertTrue(connection.manage(dest, "status")["ready"])
+        self.assertFalse((dest / "Workspace").exists())
+        self.assertEqual(gui.stat().st_mode & 0o777, 0o755)
+        gui.write_text("standard rebuild")
+        result = subprocess.run(
+            [launcher],
+            env={"NS_HOST_WAIT": "bad", "HOME": "/wrong", "NS_SLOT_BINARY": "/wrong"},
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
+        env = dict(
+            row.split("=", 1) for row in result.stdout.splitlines() if "=" in row
+        )
+        self.assertNotIn("NS_HOST_WAIT", env)
+        self.assertEqual(env["NS_SLOT_BINARY"], str(prepare_kit.ENGINE))
+        self.assertEqual(env["NS_UNCLASSIC_KIT"], str(dest))
+        self.assertEqual(env["HOME"], str(dest / "gui-home"))
+        self.assertEqual(env["CFFIXED_USER_HOME"], env["HOME"])
+        self.assertEqual(env["NS_SHEEPSSL_DIR"], str(dest / "gui-home/sheepssl"))
+        with self.assertRaises(FileExistsError):
+            prepare_kit.prepare(self.kit, dest, gui, pin(b"fresh Mac"))
+
+    def test_prepare_without_source_registration(self):
+        gui = self.fake_gui()
+        record = self.kit / "kit.json"
+        record.unlink()
+        site = self.kit / "site.tar"
+        site.write_bytes(b"site")
+        site_pin = self.kit / "site.pin"
+        site_pin.write_text(f"{pin(b'site')}  {site}\n")
+        media = dict(
+            boot=self.base / "boot", live=self.base / "live.iso", system=self.system
+        )
+        prepare_kit.prepare(self.kit, self.fresh, gui, pin(b"fresh Mac"), **media)
+        self.assertFalse(record.exists())
+        self.assertTrue(connection.manage(self.fresh, "status")["ready"])
+        site_pin.write_text(site_pin.read_text() * 2)
+        with self.assertRaises(ValueError):
+            prepare_kit.prepare(self.kit, self.bundle, gui, pin(b"fresh Mac"), **media)
+        self.assertFalse(self.bundle.exists())
+
+    def test_prepare_refuses_partial_or_unsafe_destination(self):
+        gui = self.fake_gui()
+        with self.assertRaises(ValueError):
+            prepare_kit.prepare(self.kit, self.state / "output", gui, pin(b"fresh Mac"))
+        self.assertFalse((self.state / "output").exists())
+        with self.assertRaises(ValueError):
+            prepare_kit.prepare(self.kit, self.bundle, gui, pin(b"wrong"))
+        self.assertFalse((self.bundle / "Unclassic Settings.command").exists())
+        with self.assertRaises(FileExistsError):
+            prepare_kit.prepare(self.kit, self.bundle, gui, pin(b"fresh Mac"))
+        with workspace.directory(self.kit), self.assertRaises(ValueError):
+            prepare_kit.prepare(self.kit, self.fresh, gui, pin(b"fresh Mac"))
+        self.assertFalse((self.fresh / "install.sha256").exists())
+
+    def test_prepare_preserves_gui_metadata_boundary(self):
+        gui = self.fake_gui()
+        subprocess.run(
+            ["/usr/bin/xattr", "-w", "org.example.private", "synthetic", gui],
+            check=True,
+        )
+        with self.assertRaisesRegex(ValueError, "metadata"):
+            prepare_kit.prepare(self.kit, self.fresh, gui, pin(b"fresh Mac"))
+        self.assertFalse((self.fresh / "SheepStation").exists())
 
     def test_roundtrip(self):
         self.approve("bash")

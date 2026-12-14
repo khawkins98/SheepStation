@@ -119,7 +119,7 @@ NO_LINKS = getattr(os, "O_NOFOLLOW_ANY", 0x20000000)
 
 
 @contextmanager
-def _payload(path, size):
+def _payload(path, size, *, cargo_binary=False):
     if sys.platform != "darwin":
         raise ValueError("APFS cloning on macOS required")
     with os.fdopen(
@@ -130,7 +130,10 @@ def _payload(path, size):
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_size != size
-            or info.st_nlink != 1
+            # Cargo can hardlink release binaries to deps/. This exception
+            # never applies to media, or even to the GUI snapshot.
+            or (not cargo_binary and info.st_nlink != 1)
+            or (cargo_binary and not info.st_mode & stat.S_IXUSR)
             or info.st_uid != os.geteuid()
         ):
             raise ValueError("input changed")
@@ -147,11 +150,11 @@ def _payload(path, size):
         yield stream
 
 
-def _clone(source, target, size):
+def _clone(source, target, size, *, cargo_binary=False):
     # fclonefileat is exclusive and has no cross-volume byte-copy fallback.
     # Verify the private snapshot, so a change to the original after cloning
     # cannot substitute bytes between verification and publication.
-    with _payload(source, size) as stream:
+    with _payload(source, size, cargo_binary=cargo_binary) as stream:
         clone = ctypes.CDLL(None, use_errno=True).fclonefileat
         clone.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
         directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | NO_LINKS)
@@ -192,8 +195,9 @@ def _active(root):
     return base, hashlib.sha256(raw).hexdigest()
 
 
-def _inputs(kit, root, system_sha256):
-    raw = _read(kit / "kit.json", 8192)
+def _inputs(kit, root, system_sha256, raw):
+    if raw is None:
+        raw = _read(kit / "kit.json", 8192)
     config = json.loads(raw)
     if not isinstance(config, dict):
         raise ValueError("invalid kit")
@@ -207,7 +211,7 @@ def _inputs(kit, root, system_sha256):
             or path.name.casefold() == "workspace.dsk"
         ):
             raise ValueError("workspace media cannot be exported")
-    workspace.prepared(kit, kit / "state")
+    workspace.prepared(kit, kit / "state", raw=raw)
     inputs = {
         "system.dsk": (Path(config["system"]), system_sha256),
         "site.tar": (Path(config["site"]), config["sha256"]),
@@ -241,7 +245,7 @@ def _inputs(kit, root, system_sha256):
     return inputs
 
 
-def export(source: Path, destination: Path, system_sha256: str) -> str:
+def export(source: Path, destination: Path, system_sha256: str, *, raw=None) -> str:
     """Return the manifest SHA-256 to supply separately at install time."""
     catalog._hex(system_sha256, HEX)
     state = source / "state"
@@ -249,7 +253,7 @@ def export(source: Path, destination: Path, system_sha256: str) -> str:
     with _locked(source, state, root):
         if os.path.lexists(root / "workspace.in-use"):
             raise ValueError("check the workspace before exporting")
-        inputs = _inputs(source, root, system_sha256)
+        inputs = _inputs(source, root, system_sha256, raw)
         sizes = {
             name: _file(path, LIMITS.get(name, 300 * MIB))
             for name, (path, _) in inputs.items()

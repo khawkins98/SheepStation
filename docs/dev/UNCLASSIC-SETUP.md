@@ -82,41 +82,39 @@ The export source uses `$work/state` for the package library. Set the
 `--state` argument of the example function accordingly **before** preparing
 packages. Prepare Firefox, Calculator and all four document apps. Bash is
 optional. Run `linux_apps --documents workspace` once and shut down from
-Finder. Use the same build and private media for export. The source root
-must have a private `kit.json` containing the absolute `boot`, `live`,
-`system` and `site` paths, the site's lowercase `sha256`, and the boolean
-`documents` set to true. Use the original clean, stopped system image as
-`system`. Supply its separately verified digest as `SYSTEM_SHA256`.
+Finder. Rebuild the emulator and helpers together, including Terminal.
+Older helpers cannot start the managed shell. Use the same build and
+private media for export. Set `SYSTEM` to the original clean, stopped
+system image and `SYSTEM_SHA256` to its independently verified digest.
 
-With `work` and a new `installer` on the same APFS volume, run these
-commands from the repository root. The installer path must be canonical.
-Rebuild the emulator and helpers together, including Terminal, and export
-fresh media for a new installation. Older helpers cannot start the managed
-shell. Preserve existing workspace directories.
+From the repository root, build the Settings executable in a dedicated
+Cargo target directory. Use canonical absolute paths on the same APFS
+volume. Choose a new installation directory under a private parent
+you own (mode 0700). Keep the checkout in place after preparation.
 
 ```bash
 umask 077
 apps="$PWD/SheepShaver/tools/unclassic/applications"
-python3 - "$work" "$LAB/boot" "$ISO" "$SYSTEM" <<'PYKIT' || exit 1
-import json, sys
-from pathlib import Path
-work, boot, live, system = map(Path, sys.argv[1:])
-site = work / "site.tar"
-with (work / "kit.json").open("x") as out:
-    json.dump(dict(boot=str(boot.resolve()), live=str(live.resolve()),
-                   system=str(system.resolve()), site=str(site.resolve()),
-                   sha256=(work / "site.pin").read_text().split()[0],
-                   documents=True), out)
-PYKIT
-mkdir "$installer" || exit 1
-pin=$(/opt/homebrew/bin/python3 -I "$apps/provision.py" export \
-    --source "$work" --system-sha256 "$SYSTEM_SHA256" \
-    --destination "$installer/Media") || exit 1
-printf '%s\n' "$pin" > "$installer/install.sha256"
+target="$LAB/unclassic-gui-build"
+installer="$LAB/Unclassic"
 (cd SheepStation && pnpm install --frozen-lockfile && pnpm vite:build && cd src-tauri &&
-    cargo build --release --features unclassic-dev) || exit 1
-NS_UNCLASSIC_KIT="$installer" SheepStation/src-tauri/target/release/silicon-sheep
+    cargo build --locked --release --features unclassic-dev --target-dir "$target") || exit 1
+/opt/homebrew/bin/python3 -I "$apps/prepare_kit.py" \
+    --source "$work" --destination "$installer" --gui "$target/release/silicon-sheep" \
+    --boot "$LAB/boot" --live "$ISO" --system "$SYSTEM" --system-sha256 "$SYSTEM_SHA256"
 ```
+
+The helper reads `site.tar` and its `site.pin` from the build. To use
+an existing source `kit.json`, replace `--boot`, `--live` and `--system`
+and their values with `--use-kit-json`. Keep `--system-sha256` in both cases.
+Preparation leaves the source untouched and refuses existing destinations,
+including interrupted attempts. Investigate failures and choose a fresh
+destination before retrying.
+
+Open **Unclassic Settings.command** at the printed path. It runs the
+preserved feature build with a separate preferences home in `gui-home`.
+The helper never launches the app or creates a working disk. Installation
+happens when you choose **Install Unclassic** in Settings.
 
 The installer pins a private manifest separately from its payload.
 Export reads a stopped, locked library and copies only approved archives,
