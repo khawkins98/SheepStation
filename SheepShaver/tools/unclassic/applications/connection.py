@@ -77,11 +77,33 @@ def manage(kit, action):
     if not kit.is_absolute() or kit.resolve(strict=True) != kit:
         raise ValueError("canonical kit path required")
     with directory(kit, wait=True):
-        if os.path.lexists(kit / "install.sha256") or os.path.lexists(
-            kit / "installed"
+        # A partial installer may have lost both markers. Never mistake
+        # its outer directory for an independent raw kit.
+        if (
+            os.path.lexists(kit / "install.sha256")
+            or os.path.lexists(kit / "installed")
+            or (
+                os.path.lexists(kit / "Workspace")
+                and not os.path.lexists(kit / "kit.json")
+            )
         ):
             return installer(kit, action)
         return transition(kit, action)
+
+
+def unidentified(kit, reason):
+    # Without a matching receipt, do not inspect or modify another
+    # directory's locks or registration, even on Disconnect.
+    return dict(
+        path=str(kit / "state"),
+        ready=False,
+        connection="unknown",
+        busy=None,
+        install=False,
+        problem=reason + " Connection and activity are unknown. "
+        "If the Mac is running, choose Special > Shut Down in Finder. "
+        "Confirm no Mac is using the disk before recovery. Keep the entire folder intact.",
+    )
 
 
 def installer(parent, action):
@@ -97,29 +119,18 @@ def installer(parent, action):
         install=True,
     )
 
-    def unidentified(reason):
-        # Without a matching receipt, do not inspect or modify another
-        # directory's locks or registration, even on Disconnect.
-        return dict(
-            status,
-            connection="unknown",
-            busy=None,
-            install=False,
-            problem=reason + " Connection and activity are unknown. "
-            "If the Mac is running, choose Special > Shut Down in Finder. "
-            "Confirm no Mac is using the disk before recovery. Keep the entire folder intact.",
-        )
-
     if os.path.lexists(receipt):
         # This marker outlives Disconnect. Losing an installation must not
         # silently trigger a fresh, empty replacement at the same path.
         try:
             original = installed_identity(kit)
         except (ValueError, OSError):
-            return unidentified("The original workspace could not be verified.")
+            return unidentified(kit, "The original workspace could not be verified.")
     else:
         if os.path.lexists(kit):
-            return unidentified("Setup found a workspace without its installation record.")
+            return unidentified(
+                kit, "Setup found a workspace without its installation record."
+            )
         try:
             import provision
 
@@ -161,6 +172,10 @@ def transition(kit, action, *, original=None):
         if not match:
             raise ValueError("invalid connection")
         connection, bound, generation = (part.decode() for part in match.groups())
+        # Consent to disconnect an installed workspace does not extend
+        # to a different registration found under the same name.
+        if original and original != bound:
+            return unidentified(kit, "The installation record and connection disagree.")
     status = dict(
         path=str(state), connection=connection, busy=False, ready=False, problem=None
     )

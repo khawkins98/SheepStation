@@ -473,14 +473,19 @@ class Provision(unittest.TestCase):
         record = target / "sheepstation.connection"
         original = record.read_bytes()
         receipt = target.parent / "installed"
+        prefix = workspace.receipt_prefix(target)
+        stale = prefix + b"0" * 64
+        self.assertNotEqual(receipt.read_bytes(), stale)
         receipt.unlink()
+        (target.parent / "install.sha256").unlink()
         with workspace.directory(target / "state"):
-            for damaged in (False, True):
-                if damaged:
-                    receipt.write_bytes(b"damaged")
+            for data in (None, b"damaged", stale):
+                if data:
+                    receipt.write_bytes(data)
                 for action in ("status", "setup", "open", "disable", "uninstall"):
                     status = connection.manage(target.parent, action)
                     self.assertFalse(status["ready"])
+                    self.assertEqual(status["path"], str(target / "state"))
                     self.assertIsNone(status["busy"])
                     self.assertEqual(status["connection"], "unknown")
                     self.assertIn("Shut Down", status["problem"])
