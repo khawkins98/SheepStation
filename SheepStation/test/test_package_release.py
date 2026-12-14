@@ -856,7 +856,8 @@ class AppDependencyNotices(unittest.TestCase):
         self.assertEqual(verify(), [])
 
         gui = app / "Contents" / "MacOS" / "SheepStation"
-        for marker in (b"NS_UNCLASSIC_KIT", b"/unclassic/applications/connection.py"):
+        for marker in (b"NS_UNCLASSIC_KIT", b"/unclassic/applications/connection.py",
+                       b"/unclassic/applications/companion.py"):
             gui.write_bytes(binary + marker)
             self.assertEqual(verify(), ["Contents/MacOS/SheepStation contains the Unclassic development bridge"])
         gui.write_bytes(binary)

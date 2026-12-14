@@ -52,19 +52,28 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=IOKit");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
     }
-    // This controller belongs to a developer checkout. Resolve it only
-    // for the opt-in build, and fail that build if its source is missing.
-    // The release verifier also rejects a GUI with this dependency.
+    // Both controllers belong to the developer checkout. Bind them together
+    // at build time so an incomplete kit fails before either launch path runs.
+    // The release verifier rejects a GUI with these dependencies.
     #[cfg(feature = "unclassic-dev")]
     {
-        let controller =
-            std::path::Path::new("../../SheepShaver/tools/unclassic/applications/connection.py")
-                .canonicalize()
-                .expect("Unclassic needs a complete developer checkout");
-        let path = controller.to_str().expect("UTF-8 checkout path");
-        assert!(controller.is_file() && !path.contains(['\n', '\r']));
-        println!("cargo:rerun-if-changed={path}");
-        println!("cargo:rustc-env=UNCLASSIC_DEV_CONTROLLER={path}");
+        let apps = std::path::Path::new("../../SheepShaver/tools/unclassic/applications")
+            .canonicalize()
+            .expect("UnClassic needs a complete developer checkout");
+        for (key, script) in [
+            ("UNCLASSIC_DEV_CONTROLLER", "connection.py"),
+            ("UNCLASSIC_DEV_COMPANION", "companion.py"),
+        ] {
+            let controller = apps.join(script);
+            let path = controller.to_str().expect("UTF-8 checkout path");
+            assert!(
+                !controller.is_symlink(),
+                "UnClassic requires a checkout file for {script}"
+            );
+            assert!(controller.is_file() && !path.contains(['\n', '\r']));
+            println!("cargo:rerun-if-changed={path}");
+            println!("cargo:rustc-env={key}={path}");
+        }
     }
     tauri_build::build()
 }

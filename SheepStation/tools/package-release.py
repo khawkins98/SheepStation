@@ -2869,7 +2869,10 @@ def app_dependency_problems(app: Path,
         data = executable.read_bytes()
         # A local feature build can share the release profile. Its controller
         # depends on a build-host checkout and must never ship in the app.
-        if b"NS_UNCLASSIC_KIT" in data or b"/unclassic/applications/connection.py" in data:
+        if any(marker in data for marker in (
+            b"NS_UNCLASSIC_KIT", b"/unclassic/applications/connection.py",
+            b"/unclassic/applications/companion.py",
+        )):
             problems.append(f"Contents/MacOS/{executable.name} contains the Unclassic development bridge")
         witnessed = crates_in_binary(data)
     except (OSError, KeyError, ValueError) as error:

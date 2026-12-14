@@ -133,7 +133,7 @@ mod dev {
         if !Path::new(&kit).is_absolute() {
             return Err(FAILURE.into());
         }
-        let controller = Path::new(env!("UNCLASSIC_DEV_CONTROLLER")).with_file_name("companion.py");
+        let controller = Path::new(env!("UNCLASSIC_DEV_COMPANION"));
         let python = "/opt/homebrew/bin/python3";
         let mut cmd = if verb == "serve" {
             let tools = controller.ancestors().nth(3).ok_or(FAILURE)?;
