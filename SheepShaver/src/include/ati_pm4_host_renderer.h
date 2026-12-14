@@ -82,6 +82,7 @@ enum AtiPM4HostStateFlag {
 
 #define ATI_PM4_HOST_CONTEXT_DWORDS 12u
 #define ATI_PM4_HOST_TEXTURE_MIPS 11u
+#define ATI_PM4_HOST_FOG_TABLE_ENTRIES 256u
 
 struct AtiPM4HostRenderRequest {
 	uint32_t format;
@@ -102,6 +103,8 @@ struct AtiPM4HostRenderRequest {
 	uint32_t tex_size_pitch;
 	const uint32_t *tex_offsets;
 	uint16_t tex_offset_valid;
+	const uint8_t *fog_table;
+	bool fog_table_valid;
 	uint8_t *vram;
 	size_t vram_size;
 	uint32_t framebuffer_width;
@@ -151,6 +154,8 @@ struct AtiPM4HostOwnedRenderRequest {
 	uint32_t tex_size_pitch;
 	uint32_t tex_offsets[ATI_PM4_HOST_TEXTURE_MIPS];
 	uint16_t tex_offset_valid;
+	uint8_t fog_table[ATI_PM4_HOST_FOG_TABLE_ENTRIES];
+	bool fog_table_valid;
 	uint8_t *vram;
 	size_t vram_size;
 	uint32_t framebuffer_width;
