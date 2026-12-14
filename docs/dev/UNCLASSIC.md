@@ -211,6 +211,12 @@ Use the build directory, function and pinned Alpine media above. Keep the
 host library private. Build the emulator and both client sets from one
 checkout. Choose a fresh trials output directory.
 
+These instructions use a separate command-line build and its own state.
+The [Settings kit](UNCLASSIC-SETUP.md) includes the shared document
+worker but omits the standalone Mac trial launcher. In that kit, press
+Command-T in Software Center and choose **Open** to start a document
+app immediately. Leave the installed kit and its state intact.
+
 ```bash
 bash "$apps/mousepad/build.sh" "$work/trials" \
   "$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake" --library
@@ -241,16 +247,20 @@ prefers main and the first listed version on duplicates. The actual
 featured versions are shown on Featured. Compatibility depends on the
 package release, desktop services, dialogs and application process model.
 
-For an **Experimental** row, click **Try Next Boot**. The pending trial
-can be cancelled in Software Center. Quit the clients, choose **Special →
+In this mode, choose **Manage** on a Firefox or Calculator search result
+to open its controls in **Featured**. For a row marked **Ready to try**,
+click **Try Next Boot** and wait for **Trial queued**. Use **Cancel Trial**
+before choosing a different trial. Quit the clients, choose **Special →
 Shut Down** in Finder and run `linux_apps library` again. Open the selected
 app in **Gallery → Linux Applications**. Its isolated Linux guest takes
 the place of the shared desktop for that boot. Terminal and Software
 Center are absent. Only workspace trials offer Volume Sharing. A second Command-Q
 closes the Classic window after the Linux app exits. Shut down and launch
-the library again to return to the catalogue. The trial is consumed before
-launch, including on a startup failure. Some GTK dialogs exceed the fixed
-512 × 384 display. Linux home directories are temporary.
+the library again to return to the catalogue. A failure during archive
+discovery or workspace disk validation can leave the trial pending. Once
+those checks pass, the host consumes the choice before starting the guest.
+A later launch failure does not restore it. Some GTK dialogs exceed the
+fixed 512 × 384 display. Linux home directories are temporary.
 
 Only the host can run `prepare`. It reuses the parent indexes and matching
 APKs, downloads missing dependencies from the fixed Alpine mirror, and
@@ -280,6 +290,9 @@ fail closed. The catalogue still needs a reviewed profile for each action.
 
 ### Persist installed software
 
+Only isolated trials use this cache. Shared document sessions load
+their approved archives independently.
+
 `linux_apps cache` builds an installation per selected profile. It verifies
 the complete signed archive, checks the installed executable and owner,
 then requires two independent cold restores with a mapped window before
@@ -302,8 +315,11 @@ are supplied at boot.
 
 ## Persistent Mac workspace
 
-Run `linux_apps workspace` after the setup above. Use a separate private
-state directory for independent workspaces. This opt-in mode keeps a
+For this walkthrough, use the command-line build above without
+`--documents`. Start with no pending trial so Terminal is available.
+Use `linux_apps cancel-trial` if you want to clear an earlier choice,
+then run `linux_apps workspace`. Use a separate private state directory
+for independent workspaces. This opt-in mode keeps a
 **writable copy of the complete startup disk**, including system changes,
 in `.uc-packages/workspace.dsk` under that state directory. The copy starts
 from the supplied stopped system image once. Later launches reuse it,
@@ -315,7 +331,7 @@ Use test data only. Do not mount the image on the host.
    read and change that whole volume, including system files. Gallery
    remains a disposable alternative. The guest has no host folder.
 2. Keep Volume Sharing open. In Terminal use a fresh name, for example
-   `echo hello > /mac/Example.txt`. The [optional Bash shell](#library-appearance-and-shell)
+   `(set -C && echo hello > /mac/Example.txt)`. The [optional Bash shell](#library-appearance-and-shell)
    uses the same sharing approval as ash. Stopping sharing cannot erase
    contents already read into an application or recalled by the shell.
 3. In Software Center choose Mousepad and **Try Next Boot**. Quit the
@@ -381,7 +397,7 @@ as above. Rebuild both the emulator and the clients before the first run.
    running. Every app in the Linux VM can read and change files across that
    volume, including files outside any Documents folder. Selecting a system
    volume exposes system files too. Use no secrets.
-3. In Terminal try `ls /mac`, then `echo hello > /mac/hello.txt`.
+3. In Terminal try `ls /mac`, then `(set -C && echo hello > /mac/hello.txt)`.
    Look for the file at the top level of the selected disk in Finder.
    In Firefox, click **Mac files** on the offline home page and select
    **hello.txt**. The link opens `file:///mac/` inside the Linux VM.
