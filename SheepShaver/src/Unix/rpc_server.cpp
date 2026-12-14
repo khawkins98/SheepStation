@@ -124,6 +124,11 @@ static bool ns_rpc_authorize_console_peer(rpc_connection_t *conn)
 	return rpc_peer_is_local_process(conn, static_cast<int>(owner)) > 0;
 }
 
+static int ns_rpc_authorize_peer_callback(rpc_connection_t *conn)
+{
+	return ns_rpc_authorize_console_peer(conn) ? 1 : 0;
+}
+
 extern "C" uint32 ns_sheepmem_data_base;
 extern "C" uint32 ns_sheepmem_data_size;
 extern uint32 ROMEnd;
@@ -2174,6 +2179,14 @@ static void *ns_rpc_poll_main(void *) {
 				rpc_connection_t *peer_conn = rpc_accept_peer_nb(ns_rpc_server);
 				if (!peer_conn)
 					break;
+				// Fail closed at accept() before consuming a peer slot if the
+				// kernel peer credentials do not match our EUID (adapted from
+				// `insidegui/VirtualBuddy` `ServiceTunnelSecurity.swift`, Tier 2
+				// BSD-2-Clause; verified against `console_frame.rs` parity).
+				if (rpc_peer_is_same_uid(peer_conn) <= 0) {
+					rpc_close_peer(peer_conn);
+					continue;
+				}
 				ns_rpc_set_peer_timeouts(rpc_connection_fd(peer_conn));
 				peers.push_back(NsRpcPeer{peer_conn, NsRpcPeerRole::Control});
 			}
@@ -2223,6 +2236,16 @@ void ns_rpc_init_server(void) {
 #endif
 	if (!ns_rpc_server) {
 		fprintf(stderr, "[RPC] Failed to init server at %s\n", ns_rpc_socket_path);
+		return;
+	}
+	// Gate every method in `ns_rpc_methods` centrally via rpc_dispatch() so
+	// mismatched `NS_CONSOLE_OWNER_PID` peers fail closed before any handler
+	// executes (preserving handler-specific stricter checks like CONSOLE_FRAME).
+	if (rpc_set_peer_authorize_callback(ns_rpc_server,
+	                                    ns_rpc_authorize_peer_callback) != RPC_ERROR_NO_ERROR) {
+		fprintf(stderr, "[RPC] Failed to register peer authorization callback\n");
+		rpc_exit(ns_rpc_server);
+		ns_rpc_server = NULL;
 		return;
 	}
 	rpc_method_add_callbacks(ns_rpc_server, ns_rpc_methods,
