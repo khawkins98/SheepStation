@@ -29,8 +29,9 @@ emulator chosen for other Macs.
    shut down from Finder and use **Open Workspace** again.
 4. Save documents on the Mac startup disk to keep them between launches.
    Choose **File → Open Volume Sharing…** in a document app or Software
-   Center, even with a Linux Save dialog open. The **Installed** tab and
-   the **Volume Sharing** icon also open the chooser. Select the volume
+   Center, even with a Linux Save dialog open. You can also click **Volume
+   Sharing…** on the **Installed** tab or open the **Volume Sharing** icon
+   in Finder. Select the volume
    marked **Startup disk** and click **Share**.
    This grants **every Linux app read and write access to the whole selected
    volume**, including system files. Use only a disposable test system
@@ -69,10 +70,9 @@ For backup, shut down first. Keep the installation directory intact.
 The working disk lives at `Workspace/state/.uc-packages/workspace.dsk`.
 Its installation record binds the original directory, configuration and
 disk identity. Moving the folder, substituting a backup disk or deleting
-a receipt can require manual recovery. If Settings reports a problem,
-expand **Workspace location and recovery** to copy the expected path.
-A failed media check before disk creation allows a retry after you
-correct the source. If Setup already created a Workspace folder it cannot
+a receipt can require manual recovery. When available, expand **Workspace
+location and recovery** to copy the expected path. If media verification
+fails before Setup creates the Workspace folder, correct the source and retry. If Setup already created a Workspace folder it cannot
 resume in that folder. Preserve the entire installation for recovery.
 Never replace a missing disk automatically.
 See [workspace recovery](UNCLASSIC.md#workspace-recovery) for a stale
