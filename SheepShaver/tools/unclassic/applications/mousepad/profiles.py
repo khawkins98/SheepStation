@@ -73,6 +73,7 @@ class Experiment:
 
 
 EXPERIMENTS = MappingProxyType({
+    "kcalc": Experiment("KCalc", "/usr/bin/kcalc"),
     "gnome-2048": Experiment("2048", "/usr/bin/gnome-2048"),
     "libreoffice-writer": Experiment(
         "Writer", "/usr/lib/libreoffice/program/soffice.bin", ("libreoffice-gtk",)

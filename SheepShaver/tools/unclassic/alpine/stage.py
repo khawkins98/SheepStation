@@ -33,6 +33,7 @@ MIB = 1 << 20
 # Separate from the normal catalogue. These archives can only be used
 # by the standalone, offline launcher, never by a guest package request.
 TRIALS = {
+    "kcalc": ("kcalc", "/usr/bin/kcalc"),
     "gnome-2048": ("gnome-2048", "/usr/bin/gnome-2048"),
     "libreoffice-writer": ("libreoffice-writer libreoffice-gtk",
                            "/usr/lib/libreoffice/program/soffice.bin"),

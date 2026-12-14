@@ -25,6 +25,25 @@ def artwork(package):
             "#gggggggggggggg#",
             ".##############.",
         )
+    elif package == "kcalc":
+        glyph = (
+            "..############..",
+            ".#gggggggggggg#.",
+            ".#g##########g#.",
+            ".#g#wwwwwwbw#g#.",
+            ".#g#wwwwwwbw#g#.",
+            ".#g##########g#.",
+            ".#gggggggggggg#.",
+            ".#gwwgwwgwwgbb#.",
+            ".#gwwgwwgwwgbb#.",
+            ".#gggggggggggg#.",
+            ".#gwwgwwgwwgoo#.",
+            ".#gwwgwwgwwgoo#.",
+            ".#gggggggggggg#.",
+            ".#gwwwwwgwwgoo#.",
+            ".#gggggggggggg#.",
+            "..############..",
+        )
     elif package == "libreoffice-writer":
         glyph = (
             "..#########.....",

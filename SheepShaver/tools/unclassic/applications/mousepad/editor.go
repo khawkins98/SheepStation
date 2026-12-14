@@ -162,6 +162,12 @@ func editorTarget(args []string) (string, error) {
 	// These profiles are private to the disposable bootstrap. Never
 	// expand the shared desktop's managed selection table.
 	switch string(key) {
+	case "kcalc":
+		// Native Wayland only. A missing platform plugin must fail
+		// instead of attempting an X11 or desktop service fallback.
+		os.Setenv("QT_QPA_PLATFORM", "wayland")
+		os.Setenv("QT_STYLE_OVERRIDE", "Fusion")
+		return "/usr/bin/kcalc", nil
 	case "gnome-2048":
 		return "/usr/bin/gnome-2048", nil
 	case "libreoffice-writer":
