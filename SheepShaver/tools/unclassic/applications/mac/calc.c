@@ -103,6 +103,26 @@ static void refresh(void)
     InvalRect(&window->portRect);
 }
 
+static void refreshFrame(void)
+{
+    // At 1:1, frame coordinates are local window coordinates. Never
+    // restrict CopyBits itself: updateEvt may also expose older pixels.
+    _Static_assert((int)FrameWidth == calcWidth && (int)FrameHeight == calcHeight, "1:1 image required");
+    SetPort(window);
+    Rect footer = {image.bottom, 0, window->portRect.bottom, image.right};
+    FrameDamage d = receiver.damage;
+    Rect changed = {d.top, d.left, d.bottom, d.right};
+    // Even an empty frame needs a draw credit. If both rectangles are
+    // obscured, preserve the old full-window update for visible slivers.
+    if (!RectInRgn(&footer, window->visRgn) &&
+        (!d.right || !RectInRgn(&changed, window->visRgn))) {
+        refresh();
+        return;
+    }
+    if (d.right) InvalRect(&changed);
+    InvalRect(&footer);
+}
+
 static void draw(void)
 {
     char status[128];
@@ -224,7 +244,7 @@ static void pump(void) {
         if(result<0){stop("Invalid frame");return;}
         if(result) {
             calc.revision=receiver.seq;
-            refresh();
+            refreshFrame();
             return;
         }
     }
