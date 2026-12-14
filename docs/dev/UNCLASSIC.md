@@ -760,14 +760,45 @@ timestamps, counters and the test region match, never command payloads.
    isolated key. Retain late samples, report timeouts and clear the field
    before testing bursts. The offline field holds only 16 characters.
 
-In the Firefox trials a diagnostic request for 240 Hz reduced the typical
-time from keyboard write to capture. End-to-end results varied, and
-batching the packets for each stroke gave no consistent benefit. Some long
-stalls occurred before the Mac sent the key or after the relay already had the frame.
-Changing compositor timing alone cannot remove those delays. Keep the
-120 Hz request as the comparison point for future experiments.
+The shared-lease Firefox traces locate individual stalls before the Mac
+sent the key, between Linux keyboard write and capture, and after the
+relay received a frame. They cannot establish a speedup for a 240 Hz
+request or batched keyboard packets. Keep the 120 Hz request as the
+control. For timing comparisons follow the [whole-host admission and
+interference rules](HOW-WE-WORK.md). A slot lease and matching pixels
+alone qualify only the functional result.
+
+To test scheduling, change one setting per boot. Compare
+`NS_THREAD_QOS=observe` with `interactive` at fixed VM size, then vary
+the Linux vCPU count at fixed QoS. Check QoS readbacks for the CPU
+and tick threads and the scheduler pump when present. Count the
+companion's HVF CPU threads. A requested class
+does not guarantee CPU time. Process totals combine multiple threads
+and cannot identify which one delayed a particular key.
 
 ## Architecture and next decisions
+
+Keep one offline VM with a private user and Sway session for each
+graphical worker. [Capture](../../SheepShaver/tools/unclassic/waylinux/damage.go)
+reads an output and [input](../../SheepShaver/tools/unclassic/waylinux/keyboard.go)
+targets a seat. Combining workers in one compositor could expose pixels
+from another application or send a key to the wrong window. Revisit
+this if per-worker memory, CPU or launch costs dominate. First require a
+broker that enforces surface and input ownership across popups, focus
+changes, crashes and relaunches. Keep Mac clipping and redraw in QuickDraw.
+
+Test transport changes independently on the same workload.
+
+- Try bounded read-ahead per [session](../../SheepShaver/src/include/unclassic_sessions.h).
+  Preserve the 12-byte read limit. Count only bytes returned to the Mac
+  toward the first frame and discard buffered data on retirement. Compare
+  socket calls and key-to-paint times separately.
+- If the client often sleeps through available data, test one cooperative
+  wake when a queue becomes readable. Cancel stale wakes on revocation
+  or reset and keep the Toolbox fallback.
+- For scrolling and video, compare changed tiles against full revisions
+  before adding shared memory. Exercise occlusion, delayed credit and
+  full redraw after resynchronization.
 
 The shared frame client compiles directly for each Mac target. The two
 editor workers compile the same Go capture and keyboard sources as the
@@ -778,6 +809,10 @@ channels before launch. The provider adapters still use Python namespaces.
 
 - Move the remaining provider options into typed adapters before adding a
   second OS. Keep Alpine and Sway checks inside the Linux implementation.
+  Resolve a reviewed application ID to a launch profile. Keep the channel
+  slot, launch generation and window ID distinct. Never accept a guest-supplied
+  executable, shell command or host path. Keep package and volume grants
+  separate.
 - Derive per-app menu capabilities from the reviewed profile. Generic
   editor actions still depend on each app's shortcut support.
 - Keep application identity, window lifetime, focus and menus separate from the VM provider. The drawing demo and Notes each have two windows in one Mac process. The shared launcher gives each application its own process. A future adapter needs explicit generation IDs, popup ownership, modal state and cancelable close.
