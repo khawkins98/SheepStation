@@ -83,6 +83,14 @@ volume to identify the startup disk. A distinct disk named Gallery holding
 the chooser gets a temporary storage warning. These hints do not authorize
 a grant. The user must select a writable volume and explicitly start sharing.
 
+In this workspace, Return and double-click act only on a running session’s
+installed shortcuts. They cannot queue an installation or a trial. The two
+featured packages have separate running and next-launch selections. The
+private Settings panel displays the saved selection for an installed kit
+by reading the same one-byte record as Software Center. It accepts only the
+four combinations and supplies the names locally. A status refresh neither
+changes the selection nor consumes a trial.
+
 Each document manager runs as its own Linux user. Every launch gets
 private sibling directories for Home, compositor sockets and scratch files.
 The manager anchors XDG application storage inside Home and removes the

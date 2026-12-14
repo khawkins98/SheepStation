@@ -18,15 +18,18 @@ emulator chosen for other Macs.
    The Mac window appears after the workers are ready.
 3. In Finder, open **Software Center** in the **Linux Applications**
    window. If the window is closed, open **Gallery → Linux Applications**.
-   **Installed** shows the shortcuts available now. Type to search, use
-   the arrow keys to select a result and press Command-O to open it.
+   **Installed** shows the shortcuts available now. Double-click an app
+   to open it. Or type to search, use the arrow keys to select a result
+   and press Return or Command-O to open an installed app.
    Command-T shows the four document apps. Command-F searches the approved
    package index. A listing by itself cannot install or run code.
    **Install** and **Remove** queue changes to Firefox and Calculator.
    Check the names at the bottom of the window. **Undo** cancels one
    change and **Undo All** restores both choices. Command-Z leaves
-   package changes alone while you search. To apply the changes,
-   shut down from Finder and use **Open Workspace** again.
+   package changes alone while you search. **Next launch** in SheepStation
+   Settings shows the saved choices for an installed document workspace.
+   To apply the changes, shut down from Finder and use **Open Workspace**
+   again. Terminal, Mousepad, AbiWord, Gnumeric and Ristretto stay installed.
 4. Save documents on the Mac startup disk to keep them between launches.
    Choose **File → Open Volume Sharing…** in a document app or Software
    Center, even with a Linux Save dialog open. You can also click **Volume
