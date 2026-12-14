@@ -9,12 +9,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
 #include <vector>
 
 #ifdef __APPLE__
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #endif
@@ -25,6 +28,9 @@ struct Uc3GuestMemOps {
     uint8_t *(*access_ex)(uint32_t addr, uint32_t len, int access,
                           int *out_reason, uint32_t *out_pa, int *out_arch) = nullptr;
     bool (*is_mmio)(uint32_t addr) = nullptr;
+    bool (*mmio_intersects)(uint32_t addr, uint32_t len) = nullptr;
+    uint32_t (*ram_base)() = nullptr;
+    uint32_t (*ram_size)() = nullptr;
     uint32_t (*rom_base)() = nullptr;
     uint32_t rom_size = 0;
     uint32_t (*sheepmem_base)() = nullptr;
@@ -35,6 +41,9 @@ struct Uc3GuestMemOps {
     uint32_t kernel_area_size = 0;
     int access_read = 1;
     int access_write = 2;
+    int reason_served_host_region = 0;
+    int reason_served_translated = 1;
+    int reason_served_flat_no_mmu = 10;
 };
 
 class UnclassicSessions {
@@ -43,6 +52,9 @@ class UnclassicSessions {
 #ifdef __APPLE__
     static constexpr size_t kMaxTxQueue = 2u * 1024u * 1024u;
     static constexpr size_t kMaxRxBuffer = UC3_HOST_MAX_FRAME + UC3_HOST_HDR_LEN;
+    static constexpr size_t kMaxTotalRxBytes = 64u * 1024u * 1024u;
+    static constexpr size_t kMaxAcquireReadPerCall = 4u * 1024u * 1024u;
+    static constexpr unsigned kMaxControlPktsPerAcquire = 64u;
     static constexpr size_t kPageSize = 0x1000u;
 
     struct Slot {
@@ -52,13 +64,17 @@ class UnclassicSessions {
         uint32_t generation = 0;
         uint32_t buf_addr = 0;
         uint32_t buf_len = 0;
+        uint32_t max_buf_len = 0;
         uint16_t width = 0;
         uint16_t height = 0;
         uint16_t row_bytes = 0;
         uint8_t pixel_depth = 0;
+        uint16_t resize_seq = 0;
+        bool refresh_pending = false;
         bool eof = false;
         bool closed_delivered = false;
         uint32_t close_reason = 0;
+        uint32_t clip_grant = 0;
         std::vector<uint8_t> tx_buf;
         size_t tx_off = 0;
         std::vector<uint8_t> rx_buf;
@@ -75,6 +91,7 @@ class UnclassicSessions {
     uint32_t owner_session = 0;
     uint32_t owner_gen = 0;
     uint32_t owner_grant = 0;
+    size_t total_rx_buffered_ = 0;
     uint64_t total_traps_ = 0;
     uint64_t total_frames_ = 0;
     uint64_t total_rx_bytes_ = 0;
@@ -82,6 +99,76 @@ class UnclassicSessions {
 
     // Never wrap a session generation or focus grant back to a previously issued ID.
     uint32_t issue() { return serial == UINT32_MAX ? 0 : ++serial; }
+
+    void rxAppend(Slot &s, const uint8_t *data, size_t n) {
+        s.rx_buf.insert(s.rx_buf.end(), data, data + n);
+        total_rx_buffered_ += n;
+    }
+
+    void rxConsume(Slot &s, size_t n) {
+        s.rx_off += n;
+        if (total_rx_buffered_ >= n) total_rx_buffered_ -= n;
+        else total_rx_buffered_ = 0;
+    }
+
+    void rxCompact(Slot &s) {
+        if (s.rx_off == s.rx_buf.size()) {
+            const size_t cap = s.rx_buf.capacity();
+            s.rx_buf.clear();
+            if (cap > 4u * 1024u * 1024u) {
+                std::vector<uint8_t>().swap(s.rx_buf);
+            }
+            s.rx_off = 0;
+        } else if (s.rx_off >= 65536) {
+            s.rx_buf.erase(s.rx_buf.begin(), s.rx_buf.begin() + ptrdiff_t(s.rx_off));
+            s.rx_off = 0;
+        }
+    }
+
+    void rxClear(Slot &s) {
+        const size_t rem = s.rx_buf.size() - s.rx_off;
+        if (total_rx_buffered_ >= rem) total_rx_buffered_ -= rem;
+        else total_rx_buffered_ = 0;
+        const size_t cap = s.rx_buf.capacity();
+        s.rx_buf.clear();
+        if (cap > 4u * 1024u * 1024u) {
+            std::vector<uint8_t>().swap(s.rx_buf);
+        }
+        s.rx_off = 0;
+    }
+
+    static size_t slotMaxRx(const Slot &s) {
+        const size_t base = std::max<size_t>(256u * 1024u, size_t(s.max_buf_len) + 65536u);
+        return std::min<size_t>(kMaxRxBuffer, base);
+    }
+
+    static size_t maxHostPayload(const Slot &s, uint16_t ptype, bool *known) {
+        *known = true;
+        switch (ptype) {
+        case UC3H_FRAME:
+            return std::min<size_t>(UC3_HOST_MAX_FRAME, size_t(s.max_buf_len) + 65536u);
+        case UC3H_RESIZED:
+            return 6u;
+        case UC3H_CLOSED:
+            return 4u;
+        case UC3H_CLIP_DATA:
+            return UC3_CLIP_MAX_BYTES;
+        default:
+            *known = false;
+            return 0;
+        }
+    }
+
+    void clearClip(Slot &s) {
+        s.clip_grant = 0;
+        if (!s.clip_data.empty()) {
+            std::vector<uint8_t>().swap(s.clip_data);
+        }
+    }
+
+    bool hasValidGrant(const Slot &s, uint32_t grant) const {
+        return grant != 0 && owner_session == s.id && owner_gen == s.generation && grant == owner_grant;
+    }
 
     void retire(Slot &s) {
         if (s.active && s.traps > 0) {
@@ -98,6 +185,8 @@ class UnclassicSessions {
             owner_gen = 0;
             owner_grant = 0;
         }
+        rxClear(s);
+        clearClip(s);
         if (s.fd >= 0) {
             close(s.fd);
             s.fd = -1;
@@ -136,6 +225,11 @@ class UnclassicSessions {
         addr.sun_path[n] = '/';
         memcpy(addr.sun_path + n + 1, UC3_SOCKET_NAME, sname_len + 1);
 
+        struct stat st{};
+        if (lstat(addr.sun_path, &st) != 0 || !S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) {
+            return -1;
+        }
+
         int fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd < 0) return -1;
         int one = 1;
@@ -148,10 +242,24 @@ class UnclassicSessions {
         int buf_sz = 4 * 1024 * 1024;
         (void)setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof buf_sz);
         (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof buf_sz);
-        if (connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0 &&
-            errno != EINPROGRESS) {
-            close(fd);
-            return -1;
+        if (connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof addr) != 0) {
+            if (errno != EINPROGRESS) {
+                close(fd);
+                return -1;
+            }
+            pollfd pfd{};
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            int pr = 0;
+            do {
+                pr = poll(&pfd, 1, 50);
+            } while (pr < 0 && errno == EINTR);
+            int so_err = 0;
+            socklen_t so_len = sizeof so_err;
+            if (pr <= 0 || getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &so_len) != 0 || so_err != 0) {
+                close(fd);
+                return -1;
+            }
         }
         return fd;
     }
@@ -197,24 +305,86 @@ class UnclassicSessions {
         return UC3_ERR_NONE;
     }
 
+    bool isMmioSpan(uint32_t addr, uint32_t len) const {
+        if (len == 0) return false;
+        if (mem_ops.mmio_intersects && mem_ops.mmio_intersects(addr, len))
+            return true;
+        if (mem_ops.is_mmio &&
+            (mem_ops.is_mmio(addr) || mem_ops.is_mmio(addr + len - 1u)))
+            return true;
+        return false;
+    }
+
+    bool inRamSpan(uint32_t addr, uint32_t len) const {
+        if (!mem_ops.ram_base || !mem_ops.ram_size) return true;
+        const uint32_t rb = mem_ops.ram_base();
+        const uint32_t rs = mem_ops.ram_size();
+        if (rs == 0) return false;
+        const uint64_t lo = rb;
+        const uint64_t hi = lo + rs;
+        const uint64_t a = addr;
+        return a >= lo && a + len <= hi;
+    }
+
+    uint8_t *resolveGuestChunk(uint32_t cur, uint32_t chunk, bool write, uint16_t *out_err) const {
+        if (isMmioSpan(cur, chunk)) {
+            if (out_err) *out_err = UC3_ERR_FORBIDDEN_RANGE;
+            return nullptr;
+        }
+        int reason = mem_ops.reason_served_host_region;
+        uint32_t pa = 0;
+        const int access = write ? mem_ops.access_write : mem_ops.access_read;
+        uint8_t *ptr = mem_ops.access_ex(cur, chunk, access, &reason, &pa, nullptr);
+        if (!ptr) {
+            if (out_err) *out_err = UC3_ERR_INVALID_BUFFER;
+            return nullptr;
+        }
+        if (reason == mem_ops.reason_served_flat_no_mmu) {
+            if (out_err) *out_err = UC3_ERR_INVALID_BUFFER;
+            return nullptr;
+        }
+        if (reason == mem_ops.reason_served_host_region) {
+            if (!inRamSpan(cur, chunk)) {
+                if (out_err) *out_err = UC3_ERR_INVALID_BUFFER;
+                return nullptr;
+            }
+            if (out_err) *out_err = UC3_ERR_NONE;
+            return ptr;
+        }
+        if (reason == mem_ops.reason_served_translated) {
+            const uint16_t pa_err = checkForbiddenRange(pa, chunk);
+            if (pa_err != UC3_ERR_NONE) {
+                if (out_err) *out_err = pa_err;
+                return nullptr;
+            }
+            if (isMmioSpan(pa, chunk)) {
+                if (out_err) *out_err = UC3_ERR_FORBIDDEN_RANGE;
+                return nullptr;
+            }
+            if (!inRamSpan(pa, chunk)) {
+                if (out_err) *out_err = UC3_ERR_INVALID_BUFFER;
+                return nullptr;
+            }
+            if (out_err) *out_err = UC3_ERR_NONE;
+            return ptr;
+        }
+        if (out_err) *out_err = UC3_ERR_INVALID_BUFFER;
+        return nullptr;
+    }
+
     uint16_t validateGuestRange(uint32_t addr, uint32_t len, bool write) const {
         const uint16_t range_err = checkForbiddenRange(addr, len);
         if (range_err != UC3_ERR_NONE) return range_err;
         if (!mem_ops.access_ex) return UC3_ERR_INVALID_BUFFER;
 
-        const int access = write ? mem_ops.access_write : mem_ops.access_read;
         uint32_t cur = addr;
         uint32_t rem = len;
         while (rem > 0) {
             const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
             const uint32_t chunk = rem < page_rem ? rem : page_rem;
-            if (mem_ops.is_mmio &&
-                (mem_ops.is_mmio(cur) || mem_ops.is_mmio(cur + chunk - 1u))) {
-                return UC3_ERR_FORBIDDEN_RANGE;
-            }
-            int reason = 0;
-            if (!mem_ops.access_ex(cur, chunk, access, &reason, nullptr, nullptr)) {
-                return UC3_ERR_INVALID_BUFFER;
+            uint16_t err = UC3_ERR_NONE;
+            if (!resolveGuestChunk(cur, chunk, write, &err)) {
+                return err;
             }
             cur += chunk;
             rem -= chunk;
@@ -224,16 +394,14 @@ class UnclassicSessions {
 
     bool writeGuestBytes(uint32_t addr, const uint8_t *src, uint32_t len) const {
         if (!mem_ops.access_ex) return false;
+        if (checkForbiddenRange(addr, len) != UC3_ERR_NONE) return false;
         uint32_t cur = addr;
         uint32_t rem = len;
         while (rem > 0) {
             const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
             const uint32_t chunk = rem < page_rem ? rem : page_rem;
-            if (mem_ops.is_mmio &&
-                (mem_ops.is_mmio(cur) || mem_ops.is_mmio(cur + chunk - 1u))) {
-                return false;
-            }
-            uint8_t *dst = mem_ops.access_ex(cur, chunk, mem_ops.access_write, nullptr, nullptr, nullptr);
+            uint16_t err = UC3_ERR_NONE;
+            uint8_t *dst = resolveGuestChunk(cur, chunk, true, &err);
             if (!dst) return false;
             memcpy(dst, src, chunk);
             cur += chunk;
@@ -245,16 +413,14 @@ class UnclassicSessions {
 
     bool readGuestBytes(uint32_t addr, uint8_t *dst, uint32_t len) const {
         if (!mem_ops.access_ex) return false;
+        if (checkForbiddenRange(addr, len) != UC3_ERR_NONE) return false;
         uint32_t cur = addr;
         uint32_t rem = len;
         while (rem > 0) {
             const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
             const uint32_t chunk = rem < page_rem ? rem : page_rem;
-            if (mem_ops.is_mmio &&
-                (mem_ops.is_mmio(cur) || mem_ops.is_mmio(cur + chunk - 1u))) {
-                return false;
-            }
-            const uint8_t *src = mem_ops.access_ex(cur, chunk, mem_ops.access_read, nullptr, nullptr, nullptr);
+            uint16_t err = UC3_ERR_NONE;
+            const uint8_t *src = resolveGuestChunk(cur, chunk, false, &err);
             if (!src) return false;
             memcpy(dst, src, chunk);
             cur += chunk;
@@ -328,14 +494,16 @@ class UnclassicSessions {
         return UC3_ERR_NONE;
     }
 
-    static bool validAppId(const uint8_t *app_id, size_t len) {
-        if (len < 1 || len > UC3_MAX_APP_ID_LEN) return false;
-        for (size_t i = 0; i < len; ++i) {
-            const uint8_t c = app_id[i];
-            if (c == 0 || c == '/' || c == '\\' || c < 0x20 || c == 0x7f)
-                return false;
+    bool bufferOverlapsOtherSession(uint32_t self_id, uint32_t addr, uint32_t len) const {
+        for (const auto &s : slots) {
+            if (!s.active || s.id == self_id) continue;
+            if (spansOverlap(addr, len, s.buf_addr, s.buf_len)) return true;
         }
-        return true;
+        return false;
+    }
+
+    static bool validAppId(const uint8_t *app_id, size_t len) {
+        return uc3_valid_app_id(app_id, len) != 0;
     }
 
     bool handleOpen(const uint8_t *payload, size_t plen,
@@ -359,6 +527,10 @@ class UnclassicSessions {
             buf_addr, buf_len, width, height, row_bytes, pixel_depth);
         if (buf_err != UC3_ERR_NONE) {
             d[0] = uc3_make_err(buf_err);
+            return true;
+        }
+        if (bufferOverlapsOtherSession(0, buf_addr, buf_len)) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
             return true;
         }
         if (getenv("NS_UNCLASSIC_SOCKET")) {
@@ -397,6 +569,7 @@ class UnclassicSessions {
         s.generation = gen;
         s.buf_addr = buf_addr;
         s.buf_len = buf_len;
+        s.max_buf_len = buf_len;
         s.width = width;
         s.height = height;
         s.row_bytes = row_bytes;
@@ -425,7 +598,7 @@ class UnclassicSessions {
         return true;
     }
 
-    uint16_t applyFramePacket(Slot &s, const uint8_t *pp, uint32_t plen_pkt,
+    uint16_t applyFramePacket(Slot &s, uint16_t hdr_flags, const uint8_t *pp, uint32_t plen_pkt,
                               uint16_t *out_flags, uint32_t *out_rev,
                               uint32_t *out_d2, uint32_t *out_d3,
                               bool *consumed_frame) {
@@ -436,13 +609,21 @@ class UnclassicSessions {
         const uint16_t fb_h = uc3_get_be16(pp + 6);
         const uint16_t frame_flags = uc3_get_be16(pp + 8);
         const uint16_t rect_count = uc3_get_be16(pp + 10);
+        const uint8_t frame_depth = (frame_flags & UC3H_FRAME_DEPTH16) ? 16u : 32u;
 
-        if (fb_w != s.width || fb_h != s.height) {
-            // Stale frame for previous geometry: drop safely without writing.
+        if (hdr_flags != s.resize_seq || fb_w != s.width || fb_h != s.height ||
+            frame_depth != s.pixel_depth) {
+            // Stale frame for previous resize generation/geometry/depth: drop safely
+            // and release host relay frame credit immediately so it never stalls.
+            if (s.fd >= 0) {
+                uint8_t ack[4];
+                uc3_put_be32(ack, rev);
+                (void)sendPacket(s, UC3H_PRESENT, UC3H_PRESENT_DROPPED, ack, sizeof ack);
+            }
             return UC3_ERR_NONE;
         }
-        const uint8_t frame_depth = (frame_flags & UC3H_FRAME_DEPTH16) ? 16u : 32u;
-        if (frame_depth != s.pixel_depth) return UC3_ERR_INVALID_ARG;
+        s.max_buf_len = s.buf_len;
+        s.refresh_pending = false;
         const uint32_t bpp = s.pixel_depth / 8u;
 
         // Pass 1: parse all dirty rectangles and validate every guest page touched.
@@ -520,20 +701,48 @@ class UnclassicSessions {
         return UC3_ERR_NONE;
     }
 
-    void handleAcquire(Slot &s, size_t plen, uint32_t *d) {
-        if (plen != 0) {
+    void handleAcquire(Slot &s, uint16_t flags, size_t plen, uint32_t *d) {
+        if (plen != 0 || (flags & ~1u) != 0) {
             d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
             return;
         }
+        if ((flags & 1u) != 0 && s.fd >= 0 && !s.refresh_pending) {
+            const uint16_t serr = sendPacket(s, UC3H_REFRESH, 0, nullptr, 0);
+            if (serr == UC3_ERR_NONE) s.refresh_pending = true;
+        }
+        uint16_t early_fatal = UC3_ERR_NONE;
         if (s.fd >= 0) {
             (void)flushTx(s);
             uint8_t tmp[65536];
-            while (s.fd >= 0 && (s.rx_buf.size() - s.rx_off) < kMaxRxBuffer) {
-                const size_t avail = kMaxRxBuffer - (s.rx_buf.size() - s.rx_off);
-                const size_t want = avail < sizeof tmp ? avail : sizeof tmp;
+            size_t read_this_call = 0;
+            const size_t slot_cap = slotMaxRx(s);
+            while (s.fd >= 0 && read_this_call < kMaxAcquireReadPerCall &&
+                   total_rx_buffered_ < kMaxTotalRxBytes &&
+                   (s.rx_buf.size() - s.rx_off) < slot_cap) {
+                if (s.rx_buf.size() - s.rx_off >= UC3_HOST_HDR_LEN) {
+                    const uint8_t *hdr = s.rx_buf.data() + s.rx_off;
+                    const uint16_t ptype = uc3_get_be16(hdr + 0);
+                    const uint32_t plen_pkt = uc3_get_be32(hdr + 4);
+                    bool known = false;
+                    const size_t max_p = maxHostPayload(s, ptype, &known);
+                    if (!known || plen_pkt > max_p) {
+                        close(s.fd);
+                        s.fd = -1;
+                        s.eof = true;
+                        rxClear(s);
+                        early_fatal = UC3_ERR_OVERFLOW;
+                        break;
+                    }
+                }
+                const size_t slot_avail = slot_cap - (s.rx_buf.size() - s.rx_off);
+                const size_t global_avail = kMaxTotalRxBytes - total_rx_buffered_;
+                const size_t call_avail = kMaxAcquireReadPerCall - read_this_call;
+                const size_t want = std::min({slot_avail, global_avail, call_avail, sizeof tmp});
+                if (want == 0) break;
                 const ssize_t n = recv(s.fd, tmp, want, 0);
                 if (n > 0) {
-                    s.rx_buf.insert(s.rx_buf.end(), tmp, tmp + n);
+                    rxAppend(s, tmp, size_t(n));
+                    read_this_call += size_t(n);
                     s.rx_bytes += uint64_t(n);
                     total_rx_bytes_ += uint64_t(n);
                 } else if (n == 0) {
@@ -552,7 +761,12 @@ class UnclassicSessions {
                     break;
                 }
             }
-        } else if (s.rx_buf.size() == s.rx_off) {
+        }
+        if (early_fatal != UC3_ERR_NONE) {
+            d[0] = uc3_make_err(early_fatal);
+            return;
+        }
+        if (s.fd < 0 && s.rx_buf.size() == s.rx_off) {
             if (s.eof && !s.closed_delivered) {
                 s.closed_delivered = true;
                 d[0] = uc3_make_ok(UC3_ACQ_CLOSED);
@@ -568,16 +782,19 @@ class UnclassicSessions {
         uint32_t out_d1 = 0, out_d2 = 0, out_d3 = 0;
         uint16_t fatal_err = UC3_ERR_NONE;
 
-        while (s.rx_buf.size() - s.rx_off >= UC3_HOST_HDR_LEN) {
+        unsigned pkts = 0;
+        while (pkts < kMaxControlPktsPerAcquire &&
+               s.rx_buf.size() - s.rx_off >= UC3_HOST_HDR_LEN) {
             const uint8_t *hdr = s.rx_buf.data() + s.rx_off;
             const uint16_t ptype = uc3_get_be16(hdr + 0);
-            (void)uc3_get_be16(hdr + 2);
+            const uint16_t hflags = uc3_get_be16(hdr + 2);
             const uint32_t plen_pkt = uc3_get_be32(hdr + 4);
-            if (plen_pkt > UC3_HOST_MAX_FRAME) {
+            bool known = false;
+            const size_t max_p = maxHostPayload(s, ptype, &known);
+            if (!known || plen_pkt > max_p) {
                 if (s.fd >= 0) { close(s.fd); s.fd = -1; }
                 s.eof = true;
-                s.rx_buf.clear();
-                s.rx_off = 0;
+                rxClear(s);
                 fatal_err = UC3_ERR_OVERFLOW;
                 break;
             }
@@ -588,10 +805,13 @@ class UnclassicSessions {
                 break;
 
             const uint8_t *pp = hdr + UC3_HOST_HDR_LEN;
-            s.rx_off += UC3_HOST_HDR_LEN + size_t(plen_pkt);
+            rxConsume(s, UC3_HOST_HDR_LEN + size_t(plen_pkt));
+            ++pkts;
 
             if (ptype == UC3H_CLIP_DATA) {
-                if (plen_pkt <= UC3_CLIP_MAX_BYTES) {
+                if (s.clip_grant != 0 &&
+                    owner_session == s.id && owner_gen == s.generation &&
+                    s.clip_grant == owner_grant && plen_pkt <= UC3_CLIP_MAX_BYTES) {
                     s.clip_data.assign(pp, pp + plen_pkt);
                     acq_flags |= UC3_ACQ_CLIP_READY;
                 }
@@ -600,7 +820,7 @@ class UnclassicSessions {
                 uint32_t f_rev = 0, f_d2 = 0, f_d3 = 0;
                 bool consumed = false;
                 const uint16_t err = applyFramePacket(
-                    s, pp, plen_pkt, &f_flags, &f_rev, &f_d2, &f_d3, &consumed);
+                    s, hflags, pp, plen_pkt, &f_flags, &f_rev, &f_d2, &f_d3, &consumed);
                 if (err != UC3_ERR_NONE) {
                     fatal_err = err;
                     break;
@@ -639,16 +859,9 @@ class UnclassicSessions {
         if (!have_d1 && fatal_err == UC3_ERR_NONE && s.eof && s.rx_off < s.rx_buf.size()) {
             // Peer closed or errored mid-packet; discard the truncated tail so
             // UC3_ACQ_CLOSED is still delivered instead of wedging Acquire at 0.
-            s.rx_buf.clear();
-            s.rx_off = 0;
+            rxClear(s);
         }
-        if (s.rx_off == s.rx_buf.size()) {
-            s.rx_buf.clear();
-            s.rx_off = 0;
-        } else if (s.rx_off >= 65536) {
-            s.rx_buf.erase(s.rx_buf.begin(), s.rx_buf.begin() + ptrdiff_t(s.rx_off));
-            s.rx_off = 0;
-        }
+        rxCompact(s);
 
         if (fatal_err != UC3_ERR_NONE) {
             d[0] = uc3_make_err(fatal_err);
@@ -697,6 +910,9 @@ class UnclassicSessions {
         } else if (flags == UC3_CLIP_GET) {
             const uint32_t buf_addr = uc3_get_be32(payload + 0);
             const uint32_t cap_len = uc3_get_be32(payload + 4);
+            if (s.clip_grant != owner_grant) {
+                clearClip(s);
+            }
             const uint32_t total = uint32_t(s.clip_data.size());
             if (cap_len == 0) {
                 d[0] = uc3_make_ok(0);
@@ -712,7 +928,7 @@ class UnclassicSessions {
                 return;
             }
             if (written == 0) {
-                s.clip_data.clear();
+                clearClip(s);
                 d[0] = uc3_make_ok(0);
                 d[1] = 0;
                 d[2] = total;
@@ -722,7 +938,11 @@ class UnclassicSessions {
                 d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
                 return;
             }
-            s.clip_data.clear();
+            if (written == total) {
+                clearClip(s);
+            } else {
+                s.clip_data.erase(s.clip_data.begin(), s.clip_data.begin() + ptrdiff_t(written));
+            }
             d[0] = uc3_make_ok(0);
             d[1] = written;
             d[2] = total;
@@ -731,8 +951,14 @@ class UnclassicSessions {
                 d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
                 return;
             }
+            clearClip(s);
             const uint16_t serr = sendPacket(s, UC3H_CLIP_ARM_COPY, 0, nullptr, 0);
-            d[0] = serr == UC3_ERR_NONE ? uc3_make_ok(0) : uc3_make_err(serr);
+            if (serr == UC3_ERR_NONE) {
+                s.clip_grant = owner_grant;
+                d[0] = uc3_make_ok(0);
+            } else {
+                d[0] = uc3_make_err(serr);
+            }
         } else {
             d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
         }
@@ -776,6 +1002,7 @@ public:
         owner_session = 0;
         owner_gen = 0;
         owner_grant = 0;
+        total_rx_buffered_ = 0;
 #endif
     }
 
@@ -836,7 +1063,7 @@ public:
         }
 
         if (op == UC3_OP_ACQUIRE) {
-            handleAcquire(s, plen, d);
+            handleAcquire(s, flags, plen, d);
             return;
         }
 
@@ -868,6 +1095,22 @@ public:
                     d[0] = uc3_make_err(UC3_ERR_OVERFLOW);
                     return;
                 }
+                if (owner_session >= 1 && owner_session <= UC3_MAX_SESSIONS) {
+                    Slot &prev = slots[owner_session - 1];
+                    if (prev.active && (prev.id != s.id || prev.generation != s.generation)) {
+                        clearClip(prev);
+                        if (prev.fd >= 0) {
+                            uint8_t rel[4];
+                            rel[0] = uint8_t(UC3_INPUT_RELEASE_ALL);
+                            rel[1] = 0;
+                            uc3_put_be16(rel + 2, UC3_RELEASE_FOCUS_LOSS);
+                            (void)sendPacket(prev, UC3H_INPUT, 0, rel, sizeof rel);
+                            const uint8_t unfocus = 0;
+                            (void)sendPacket(prev, UC3H_FOCUS, 0, &unfocus, 1);
+                        }
+                    }
+                }
+                clearClip(s);
                 const uint8_t focused = 1;
                 const uint16_t serr = sendPacket(s, UC3H_FOCUS, 0, &focused, 1);
                 if (serr != UC3_ERR_NONE) {
@@ -889,6 +1132,7 @@ public:
                     owner_gen = 0;
                     owner_grant = 0;
                 }
+                clearClip(s);
                 const uint8_t focused = 0;
                 const uint16_t serr = sendPacket(s, UC3H_FOCUS, 0, &focused, 1);
                 if (serr != UC3_ERR_NONE) {
@@ -927,8 +1171,7 @@ public:
                 d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
                 return;
             }
-            const bool grant_matches =
-                grant != 0 && owner_session == s.id && owner_gen == s.generation && grant == owner_grant;
+            const bool grant_matches = hasValidGrant(s, grant);
             if ((requires_grant && !grant_matches) || (!requires_grant && grant != 0 && !grant_matches)) {
                 d[0] = uc3_make_err(UC3_ERR_BAD_GRANT);
                 return;
@@ -936,6 +1179,7 @@ public:
             uint16_t serr = UC3_ERR_NONE;
             if (flags == UC3_INPUT_MENU) {
                 const uint8_t active = payload[0] ? 1u : 0u;
+                if (active) clearClip(s);
                 serr = sendPacket(s, UC3H_MENU, 0, &active, 1);
             } else {
                 uint8_t msg[2 + 8];
@@ -962,17 +1206,22 @@ public:
                 d[0] = uc3_make_err(buf_err);
                 return;
             }
+            if (bufferOverlapsOtherSession(s.id, buf_addr, buf_len)) {
+                d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
+                return;
+            }
             const uint32_t new_gen = issue();
             if (!new_gen) {
                 d[0] = uc3_make_err(UC3_ERR_OVERFLOW);
                 return;
             }
+            const uint16_t next_seq = uint16_t(s.resize_seq + 1u);
             uint8_t msg[6];
             uc3_put_be16(msg + 0, width);
             uc3_put_be16(msg + 2, height);
             msg[4] = pixel_depth;
             msg[5] = 0;
-            const uint16_t serr = sendPacket(s, UC3H_RESIZE, 0, msg, sizeof msg);
+            const uint16_t serr = sendPacket(s, UC3H_RESIZE, next_seq, msg, sizeof msg);
             if (serr != UC3_ERR_NONE) {
                 d[0] = uc3_make_err(serr);
                 return;
@@ -980,15 +1229,22 @@ public:
             if (owner_session == s.id && owner_gen == s.generation)
                 owner_gen = new_gen;
             s.generation = new_gen;
+            s.resize_seq = next_seq;
             s.buf_addr = buf_addr;
             s.buf_len = buf_len;
+            if (buf_len > s.max_buf_len) s.max_buf_len = buf_len;
             s.width = width;
             s.height = height;
             s.row_bytes = row_bytes;
             s.pixel_depth = pixel_depth;
+            s.refresh_pending = false;
             d[0] = uc3_make_ok(0);
             d[1] = s.generation;
         } else if (op == UC3_OP_CLIPBOARD) {
+            if (!hasValidGrant(s, grant)) {
+                d[0] = uc3_make_err(UC3_ERR_BAD_GRANT);
+                return;
+            }
             handleClipboard(s, flags, payload, plen, d);
         } else if (op == UC3_OP_PAUSE) {
             if (plen != 0 || (flags != 0 && flags != 1)) {
@@ -996,6 +1252,7 @@ public:
                 return;
             }
             const uint8_t paused = uint8_t(flags);
+            if (paused) clearClip(s);
             const uint16_t serr = sendPacket(s, UC3H_PAUSE, 0, &paused, 1);
             if (serr != UC3_ERR_NONE) {
                 d[0] = uc3_make_err(serr);

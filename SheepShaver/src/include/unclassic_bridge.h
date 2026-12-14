@@ -38,8 +38,8 @@ class UnclassicBridge {
     char channel = 0;
 
     static const char *pairDir() {
-        const char *p = getenv("NS_UNCLASSIC_PAIR");
-        if (!p || !*p) p = getenv("NS_UNCLASSIC_DIR");
+        const char *p = getenv("NS_UNCLASSIC_DIR");
+        if (!p || !*p) p = getenv("NS_UNCLASSIC_PAIR");
         return (p && *p) ? p : nullptr;
     }
 
@@ -86,7 +86,6 @@ class UnclassicBridge {
     // of Terminal, and discard a stale reply if the Classic app restarts.
     int storeFD = -1;
     unsigned storePending = 0;
-    bool storeUsed = false;
 
     void closeStore() {
         if (storeFD >= 0) close(storeFD);
@@ -101,7 +100,6 @@ class UnclassicBridge {
         if (len == 14 && msg[12] == 'W' && (msg[13] == '<' || msg[13] == '>')) {
             int marker = openStream('S');
             if (marker < 0) return;
-            storeUsed = true;
             if (send(marker, msg+13, 1, 0) == 1) d[0] = 0x55430001u;
             close(marker);
             return;
@@ -114,7 +112,6 @@ class UnclassicBridge {
             closeStore();
             storeFD = openStream('S');
             if (storeFD < 0) return;
-            storeUsed = true;
             if (send(storeFD, msg+13, 1, 0) != 1) { closeStore(); return; }
             storePending = 2;
             d[0] = 0x55430001u;
@@ -169,7 +166,6 @@ public:
         managedTerminal = false;
         terminalEOF = false;
         volumeUsed = false;
-        storeUsed = false;
         channel = 0;
 #else
         sessions.reset();

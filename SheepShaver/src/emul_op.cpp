@@ -77,6 +77,7 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "ns_cpu_model.h"
 #include "extfs_unit62_state.h"	// #3737: idle-time ExtFS admission (unit-tested)
 #include "unclassic_bridge.h"
+#include "mmio_bus.h"
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 #include "testbench_bridge.h"	// In-guest [SHEEPSTATION-TESTBENCH] verdict channel
 
@@ -369,6 +370,18 @@ static bool uc3_is_mmio(uint32_t addr)
 #endif
 }
 
+static bool uc3_mmio_intersects(uint32_t addr, uint32_t len)
+{
+	if (len == 0)
+		return false;
+	if (mmio_bus_active &&
+	    (MMIOBusSpanIntersects(addr, len) || MMIOApertureSpanInRange(addr, len)))
+		return true;
+	return uc3_is_mmio(addr) || uc3_is_mmio(addr + len - 1u);
+}
+
+static uint32_t uc3_ram_base(void) { return (uint32_t)RAMBase; }
+static uint32_t uc3_ram_size(void) { return (uint32_t)RAMSize; }
 static uint32_t uc3_rom_base(void) { return ROMBase; }
 static uint32_t uc3_sheepmem_base(void) { return &ns_sheepmem_data_base ? ns_sheepmem_data_base : 0u; }
 static uint32_t uc3_sheepmem_size(void) { return &ns_sheepmem_data_size ? ns_sheepmem_data_size : 0u; }
@@ -379,6 +392,9 @@ static Uc3GuestMemOps uc3_make_mem_ops(void)
 	Uc3GuestMemOps ops{};
 	ops.access_ex = vm_guest_buffer_host_access_ex;
 	ops.is_mmio = uc3_is_mmio;
+	ops.mmio_intersects = uc3_mmio_intersects;
+	ops.ram_base = uc3_ram_base;
+	ops.ram_size = uc3_ram_size;
 	ops.rom_base = uc3_rom_base;
 	ops.rom_size = ROM_AREA_SIZE;
 	ops.sheepmem_base = uc3_sheepmem_base;
@@ -389,6 +405,9 @@ static Uc3GuestMemOps uc3_make_mem_ops(void)
 	ops.kernel_area_size = KERNEL_AREA_SIZE;
 	ops.access_read = VMGB_ACCESS_READ;
 	ops.access_write = VMGB_ACCESS_WRITE;
+	ops.reason_served_host_region = VMGB_SERVED_HOST_REGION;
+	ops.reason_served_translated = VMGB_SERVED_TRANSLATED;
+	ops.reason_served_flat_no_mmu = VMGB_SERVED_FLAT_NO_MMU;
 	return ops;
 }
 

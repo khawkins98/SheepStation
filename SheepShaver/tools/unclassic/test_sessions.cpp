@@ -14,6 +14,8 @@ namespace {
 
 struct MockGuestMemory {
     static constexpr uint32_t kPageSize = 0x1000u;
+    static constexpr uint32_t kRamBase = 0x00000000u;
+    static constexpr uint32_t kRamSize = 0x10000000u;
     static constexpr uint32_t kRomBase = 0x50000000u;
     static constexpr uint32_t kRomSize = 0x00500000u;
     static constexpr uint32_t kSheepMemBase = 0x51000000u;
@@ -22,35 +24,64 @@ struct MockGuestMemory {
     static constexpr uint32_t kKernelDataBase = 0x68ffe000u;
     static constexpr uint32_t kKernelData2Base = 0x5fffe000u;
     static constexpr uint32_t kKernelAreaSize = 0x2000u;
+    static constexpr uint32_t kMmioInteriorBase = 0x02000400u;
+    static constexpr uint32_t kMmioInteriorSize = 0x00000100u;
 
-    std::map<uint32_t, std::vector<uint8_t>> pages;
+    std::map<uint32_t, std::vector<uint8_t>> phys_pages;
+    std::map<uint32_t, uint32_t> va_to_pa;
     std::vector<uint32_t> mmio_pages;
-    std::vector<uint8_t> lowmem_canary;
-    std::vector<uint8_t> rom_canary;
-    std::vector<uint8_t> sheep_canary;
-    std::vector<uint8_t> kda_canary;
-    std::vector<uint8_t> mmio_canary;
+    uint32_t next_phys_alloc = 0x04000000u;
+    bool inject_flat_no_mmu = false;
+    bool flip_second_resolution = false;
+    int resolution_calls = 0;
+    int last_access_seen = 0;
 
-    MockGuestMemory()
-        : lowmem_canary(kPageSize, 0xA5u),
-          rom_canary(kPageSize, 0xB5u),
-          sheep_canary(kPageSize, 0xC5u),
-          kda_canary(kPageSize, 0xD5u),
-          mmio_canary(kPageSize, 0xE5u) {}
-
-    void mapRange(uint32_t base, uint32_t len, uint8_t fill = 0x5Au) {
-        uint32_t p = base & ~(kPageSize - 1u);
-        uint64_t end = uint64_t(base) + len;
+    void mapDirectPhys(uint32_t pa, uint32_t len, uint8_t fill = 0x5Au) {
+        uint32_t p = pa & ~(kPageSize - 1u);
+        const uint64_t end = uint64_t(pa) + len;
         while (p < end) {
-            if (pages.find(p) == pages.end())
-                pages[p] = std::vector<uint8_t>(kPageSize, fill);
+            if (phys_pages.find(p) == phys_pages.end())
+                phys_pages[p] = std::vector<uint8_t>(kPageSize, fill);
             if (uint64_t(p) + kPageSize > 0xffffffffULL) break;
             p += kPageSize;
         }
     }
 
+    void mapRange(uint32_t base, uint32_t len, uint8_t fill = 0x5Au) {
+        uint32_t p = base & ~(kPageSize - 1u);
+        const uint64_t end = uint64_t(base) + len;
+        while (p < end) {
+            if (p < kRamSize) {
+                if (phys_pages.find(p) == phys_pages.end())
+                    phys_pages[p] = std::vector<uint8_t>(kPageSize, fill);
+            } else if (va_to_pa.find(p) == va_to_pa.end()) {
+                // Deliberately skip physical pages (+0x3000) so consecutive VA pages
+                // sit on physically discontiguous RAM frames!
+                const uint32_t pa = next_phys_alloc;
+                next_phys_alloc += kPageSize * 3u;
+                assert(pa + kPageSize <= kRamSize);
+                phys_pages[pa] = std::vector<uint8_t>(kPageSize, fill);
+                va_to_pa[p] = pa;
+            }
+            if (uint64_t(p) + kPageSize > 0xffffffffULL) break;
+            p += kPageSize;
+        }
+    }
+
+    void mapAlias(uint32_t va_page, uint32_t pa_page) {
+        va_to_pa[va_page & ~(kPageSize - 1u)] = pa_page & ~(kPageSize - 1u);
+    }
+
     void unmapPage(uint32_t page_addr) {
-        pages.erase(page_addr & ~(kPageSize - 1u));
+        const uint32_t p = page_addr & ~(kPageSize - 1u);
+        va_to_pa.erase(p);
+        phys_pages.erase(p);
+    }
+
+    uint32_t resolvePa(uint32_t va_page) const {
+        auto it = va_to_pa.find(va_page);
+        if (it != va_to_pa.end()) return it->second;
+        return va_page;
     }
 
     void writeGuest(uint32_t addr, const void *src, uint32_t len) {
@@ -60,8 +91,8 @@ struct MockGuestMemory {
             const uint32_t page = cur & ~(kPageSize - 1u);
             const uint32_t off = cur & (kPageSize - 1u);
             const uint32_t chunk = std::min(rem, kPageSize - off);
-            auto it = pages.find(page);
-            assert(it != pages.end());
+            auto it = phys_pages.find(resolvePa(page));
+            assert(it != phys_pages.end());
             memcpy(it->second.data() + off, p, chunk);
             cur += chunk;
             p += chunk;
@@ -76,8 +107,8 @@ struct MockGuestMemory {
             const uint32_t page = cur & ~(kPageSize - 1u);
             const uint32_t off = cur & (kPageSize - 1u);
             const uint32_t chunk = std::min(rem, kPageSize - off);
-            auto it = pages.find(page);
-            assert(it != pages.end());
+            auto it = phys_pages.find(resolvePa(page));
+            assert(it != phys_pages.end());
             memcpy(out.data() + dst_off, it->second.data() + off, chunk);
             cur += chunk;
             dst_off += chunk;
@@ -86,39 +117,90 @@ struct MockGuestMemory {
         return out;
     }
 
+    void assertFill(uint32_t pa_page, uint8_t expected) const {
+        auto it = phys_pages.find(pa_page);
+        assert(it != phys_pages.end());
+        for (uint8_t b : it->second) assert(b == expected);
+    }
+
     void assertCanariesIntact() const {
-        for (uint8_t b : lowmem_canary) assert(b == 0xA5u);
-        for (uint8_t b : rom_canary) assert(b == 0xB5u);
-        for (uint8_t b : sheep_canary) assert(b == 0xC5u);
-        for (uint8_t b : kda_canary) assert(b == 0xD5u);
-        for (uint8_t b : mmio_canary) assert(b == 0xE5u);
+        assertFill(0x00000000u, 0xA5u);
+        assertFill(0x00001000u, 0xA6u);
+        assertFill(kRomBase, 0xB5u);
+        assertFill(kSheepMemBase, 0xC5u);
+        assertFill(kKernelDataAddr, 0xD5u);
+        assertFill(kKernelDataBase, 0xD6u);
+        assertFill(kKernelData2Base, 0xD7u);
+        assertFill(0x20000000u, 0xE5u);
+        assertFill(0x02000000u, 0xE6u);
     }
 };
 
 static MockGuestMemory *g_mem = nullptr;
 
-static uint8_t *mockAccessEx(uint32_t addr, uint32_t len, int /*access*/,
+static uint8_t *mockAccessEx(uint32_t addr, uint32_t len, int access,
                              int *out_reason, uint32_t *out_pa, int *out_arch) {
     if (out_reason) *out_reason = 0;
     if (out_pa) *out_pa = 0;
     if (out_arch) *out_arch = -1;
     if (!g_mem || len == 0 || uint64_t(addr) + len > 0x100000000ULL) return nullptr;
+    g_mem->last_access_seen = access;
+    ++g_mem->resolution_calls;
+    if (g_mem->inject_flat_no_mmu) {
+        if (out_reason) *out_reason = 10;
+        return reinterpret_cast<uint8_t *>(uintptr_t(1));
+    }
+    if (g_mem->flip_second_resolution && g_mem->resolution_calls >= 2) {
+        if (out_reason) *out_reason = 10;
+        return reinterpret_cast<uint8_t *>(uintptr_t(1));
+    }
     const uint32_t page = addr & ~(MockGuestMemory::kPageSize - 1u);
     const uint32_t off = addr & (MockGuestMemory::kPageSize - 1u);
     if (off + len > MockGuestMemory::kPageSize) return nullptr;
-    auto it = g_mem->pages.find(page);
-    if (it == g_mem->pages.end()) return nullptr;
-    if (out_pa) *out_pa = addr;
-    return it->second.data() + off;
+    if (page < MockGuestMemory::kRamSize) {
+        auto it = g_mem->phys_pages.find(page);
+        if (it == g_mem->phys_pages.end()) return nullptr;
+        if (out_reason) *out_reason = 0;
+        return it->second.data() + off;
+    }
+    auto vt = g_mem->va_to_pa.find(page);
+    if (vt == g_mem->va_to_pa.end()) return nullptr;
+    auto pt = g_mem->phys_pages.find(vt->second);
+    if (pt == g_mem->phys_pages.end()) return nullptr;
+    if (out_reason) *out_reason = 1;
+    if (out_pa) *out_pa = vt->second + off;
+    return pt->second.data() + off;
 }
 
 static bool mockIsMmio(uint32_t addr) {
     if (!g_mem) return false;
     const uint32_t page = addr & ~(MockGuestMemory::kPageSize - 1u);
-    return std::find(g_mem->mmio_pages.begin(), g_mem->mmio_pages.end(), page) !=
-           g_mem->mmio_pages.end();
+    if (std::find(g_mem->mmio_pages.begin(), g_mem->mmio_pages.end(), page) !=
+        g_mem->mmio_pages.end()) {
+        return true;
+    }
+    return addr >= MockGuestMemory::kMmioInteriorBase &&
+           addr < MockGuestMemory::kMmioInteriorBase + MockGuestMemory::kMmioInteriorSize;
 }
 
+static bool mockMmioIntersects(uint32_t addr, uint32_t len) {
+    if (!g_mem || len == 0) return false;
+    const uint64_t s0 = addr;
+    const uint64_t s1 = s0 + len;
+    if (s0 < uint64_t(MockGuestMemory::kMmioInteriorBase) + MockGuestMemory::kMmioInteriorSize &&
+        uint64_t(MockGuestMemory::kMmioInteriorBase) < s1) {
+        return true;
+    }
+    for (uint32_t mp : g_mem->mmio_pages) {
+        if (s0 < uint64_t(mp) + MockGuestMemory::kPageSize && uint64_t(mp) < s1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static uint32_t mockRamBase() { return MockGuestMemory::kRamBase; }
+static uint32_t mockRamSize() { return MockGuestMemory::kRamSize; }
 static uint32_t mockRomBase() { return MockGuestMemory::kRomBase; }
 static uint32_t mockSheepMemBase() { return MockGuestMemory::kSheepMemBase; }
 static uint32_t mockSheepMemSize() { return MockGuestMemory::kSheepMemSize; }
@@ -128,6 +210,9 @@ static Uc3GuestMemOps mockMemOps() {
     Uc3GuestMemOps ops{};
     ops.access_ex = mockAccessEx;
     ops.is_mmio = mockIsMmio;
+    ops.mmio_intersects = mockMmioIntersects;
+    ops.ram_base = mockRamBase;
+    ops.ram_size = mockRamSize;
     ops.rom_base = mockRomBase;
     ops.rom_size = MockGuestMemory::kRomSize;
     ops.sheepmem_base = mockSheepMemBase;
@@ -138,6 +223,9 @@ static Uc3GuestMemOps mockMemOps() {
     ops.kernel_area_size = MockGuestMemory::kKernelAreaSize;
     ops.access_read = 1;
     ops.access_write = 2;
+    ops.reason_served_host_region = 0;
+    ops.reason_served_translated = 1;
+    ops.reason_served_flat_no_mmu = 10;
     return ops;
 }
 
@@ -405,13 +493,27 @@ int main() {
     std::vector<uint8_t> clip_put_p(8);
     uc3_put_be32(clip_put_p.data() + 0, kClipAddr);
     uc3_put_be32(clip_put_p.data() + 4, uint32_t(sizeof clip_msg - 1));
+    // Clipboard ops without valid focus grant must fail closed with UC3_ERR_BAD_GRANT.
     assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, s1_id, s1_gen, 0, clip_put_p), regs) ==
+           uc3_make_err(UC3_ERR_BAD_GRANT));
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_ARM_COPY, s1_id, s1_gen, 0, {}), regs) ==
+           uc3_make_err(UC3_ERR_BAD_GRANT));
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, s1_id, s1_gen, grant1, clip_put_p), regs) ==
            uc3_make_ok(0));
+    assert(g_mem->last_access_seen == 1);
     HostPkt cput = recvHostPacket(peer1);
     assert(cput.type == UC3H_CLIP_PUT && cput.payload.size() == sizeof clip_msg - 1 &&
            memcmp(cput.payload.data(), clip_msg, sizeof clip_msg - 1) == 0);
 
-    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_ARM_COPY, s1_id, s1_gen, 0, {}), regs) ==
+    // Unarmed UC3H_CLIP_DATA must be discarded without raising UC3_ACQ_CLIP_READY.
+    const char stray_clip[] = "unsolicited-cut-text";
+    auto stray_pkt = buildHostPacket(
+        UC3H_CLIP_DATA, 0, std::vector<uint8_t>(stray_clip, stray_clip + sizeof stray_clip - 1));
+    assert(send(peer1, stray_pkt.data(), stray_pkt.size(), 0) == ssize_t(stray_pkt.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, s1_id, s1_gen, 0, {}), regs) ==
+           uc3_make_ok(0));
+
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_ARM_COPY, s1_id, s1_gen, grant1, {}), regs) ==
            uc3_make_ok(0));
     assert(recvHostPacket(peer1).type == UC3H_CLIP_ARM_COPY);
 
@@ -429,7 +531,10 @@ int main() {
     uc3_put_be32(clip_get_p.data() + 0, kClipGetAddr);
     uc3_put_be32(clip_get_p.data() + 4, 128);
     assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, s1_id, s1_gen, 0, clip_get_p), regs) ==
+           uc3_make_err(UC3_ERR_BAD_GRANT));
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, s1_id, s1_gen, grant1, clip_get_p), regs) ==
            uc3_make_ok(0));
+    assert(g_mem->last_access_seen == 2);
     assert(regs[1] == sizeof host_clip - 1 && regs[2] == sizeof host_clip - 1);
     auto got_clip = mem.readGuest(kClipGetAddr, sizeof host_clip - 1);
     assert(memcmp(got_clip.data(), host_clip, sizeof host_clip - 1) == 0);
@@ -470,7 +575,7 @@ int main() {
            uc3_make_ok(0));
     assert(recvHostPacket(peer1).type == UC3H_INPUT);
 
-    // 16-bit depth frame delivery.
+    // 16-bit depth frame delivery (must carry resize_seq=1 in header flags).
     std::vector<uint8_t> frame16(12 + 8 + 4 * 2 * 2, 0x3C);
     uc3_put_be32(frame16.data() + 0, 77u);
     uc3_put_be16(frame16.data() + 4, kW2);
@@ -481,7 +586,18 @@ int main() {
     uc3_put_be16(frame16.data() + 14, 5);
     uc3_put_be16(frame16.data() + 16, 4);
     uc3_put_be16(frame16.data() + 18, 2);
-    auto wf16 = buildHostPacket(UC3H_FRAME, 0, frame16);
+
+    // Stale resize_seq (flags=0 != 1) must be dropped AND emit UC3H_PRESENT_DROPPED.
+    auto wf16_stale = buildHostPacket(UC3H_FRAME, 0, frame16);
+    assert(send(peer1, wf16_stale.data(), wf16_stale.size(), 0) == ssize_t(wf16_stale.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, s1_id, s1_gen2, 0, {}), regs) ==
+           uc3_make_ok(0));
+    HostPkt dropped_ack = recvHostPacket(peer1);
+    assert(dropped_ack.type == UC3H_PRESENT && dropped_ack.flags == UC3H_PRESENT_DROPPED &&
+           dropped_ack.payload.size() == 4 && uc3_get_be32(dropped_ack.payload.data()) == 77u);
+
+    // Matching resize_seq=1 delivers frame.
+    auto wf16 = buildHostPacket(UC3H_FRAME, 1, frame16);
     assert(send(peer1, wf16.data(), wf16.size(), 0) == ssize_t(wf16.size()));
     assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, s1_id, s1_gen2, 0, {}), regs) ==
            uc3_make_ok(UC3_ACQ_FRAME));
@@ -489,17 +605,36 @@ int main() {
     auto got16 = mem.readGuest(kFb16Addr + 5u * kRb2 + 4u * 2u, 8);
     for (uint8_t byte : got16) assert(byte == 0x3C);
 
+    // Acquire refresh flag (flags=1) sends UC3H_REFRESH once until frame arrives;
+    // invalid flags return UC3_ERR_INVALID_ARG.
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 2, s1_id, s1_gen2, 0, {}), regs) ==
+           uc3_make_err(UC3_ERR_INVALID_ARG));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 1, s1_id, s1_gen2, 0, {}), regs) ==
+           uc3_make_ok(0));
+    assert(recvHostPacket(peer1).type == UC3H_REFRESH);
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 1, s1_id, s1_gen2, 0, {}), regs) ==
+           uc3_make_ok(0));
+    // Sending another frame clears refresh_pending so a subsequent refresh request fires.
+    assert(send(peer1, wf16.data(), wf16.size(), 0) == ssize_t(wf16.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, s1_id, s1_gen2, 0, {}), regs) ==
+           uc3_make_ok(UC3_ACQ_FRAME));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 1, s1_id, s1_gen2, 0, {}), regs) ==
+           uc3_make_ok(0));
+    assert(recvHostPacket(peer1).type == UC3H_REFRESH);
+
     // Forbidden range enforcement (LowMem, ROM, SheepMem, KernelDataAddr, KERNEL_DATA_BASE,
-    // KERNEL_DATA2_BASE, MMIO) -> MUST return UC3_ERR_FORBIDDEN_RANGE and write ZERO bytes!
-    mem.pages[0x00000000u] = mem.lowmem_canary;
-    mem.pages[MockGuestMemory::kRomBase] = mem.rom_canary;
-    mem.pages[MockGuestMemory::kSheepMemBase] = mem.sheep_canary;
-    mem.pages[MockGuestMemory::kKernelDataAddr] = mem.kda_canary;
-    mem.pages[MockGuestMemory::kKernelDataBase] = mem.kda_canary;
-    mem.pages[MockGuestMemory::kKernelData2Base] = mem.kda_canary;
+    // KERNEL_DATA2_BASE, MMIO, interior MMIO, physical alias) -> MUST refuse and write ZERO bytes!
+    mem.mapDirectPhys(0x00000000u, 0x1000u, 0xA5u);
+    mem.mapDirectPhys(0x00001000u, 0x1000u, 0xA6u);
+    mem.mapDirectPhys(MockGuestMemory::kRomBase, 0x1000u, 0xB5u);
+    mem.mapDirectPhys(MockGuestMemory::kSheepMemBase, 0x1000u, 0xC5u);
+    mem.mapDirectPhys(MockGuestMemory::kKernelDataAddr, 0x1000u, 0xD5u);
+    mem.mapDirectPhys(MockGuestMemory::kKernelDataBase, 0x1000u, 0xD6u);
+    mem.mapDirectPhys(MockGuestMemory::kKernelData2Base, 0x1000u, 0xD7u);
     constexpr uint32_t kMmioAddr = 0x20000000u;
-    mem.pages[kMmioAddr] = mem.mmio_canary;
+    mem.mapDirectPhys(kMmioAddr, 0x1000u, 0xE5u);
     mem.mmio_pages.push_back(kMmioAddr);
+    mem.mapDirectPhys(0x02000000u, 0x1000u, 0xE6u);
 
     const uint32_t forbidden_addrs[] = {
         0x00001000u,                         // LowMem < 0x2000
@@ -529,16 +664,137 @@ int main() {
         std::vector<uint8_t> bad_clip(8);
         uc3_put_be32(bad_clip.data() + 0, bad);
         uc3_put_be32(bad_clip.data() + 4, 64);
-        assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, s1_id, s1_gen2, 0, bad_clip), regs) ==
+        assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, s1_id, s1_gen2, grant1, bad_clip), regs) ==
                uc3_make_err(UC3_ERR_FORBIDDEN_RANGE));
-        assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, s1_id, s1_gen2, 0, bad_clip), regs) ==
+        assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, s1_id, s1_gen2, grant1, bad_clip), regs) ==
                uc3_make_err(UC3_ERR_FORBIDDEN_RANGE));
     }
+
+    // Interior-only MMIO subrange (endpoints 0x02000000 and 0x020005ff are non-MMIO,
+    // interior [0x02000400, 0x02000500) is MMIO) must be refused on every path.
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(0x02000000u, 64 * 64 * 4, 64, 64, 64 * 4, 32, "mmio-in")),
+                      regs) == uc3_make_err(UC3_ERR_FORBIDDEN_RANGE));
+    {
+        assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_ARM_COPY, s1_id, s1_gen2, grant1, {}), regs) ==
+               uc3_make_ok(0));
+        assert(recvHostPacket(peer1).type == UC3H_CLIP_ARM_COPY);
+        std::vector<uint8_t> big_clip(0x600u, 'X');
+        auto big_clip_pkt = buildHostPacket(UC3H_CLIP_DATA, 0, big_clip);
+        assert(send(peer1, big_clip_pkt.data(), big_clip_pkt.size(), 0) == ssize_t(big_clip_pkt.size()));
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, s1_id, s1_gen2, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_CLIP_READY));
+
+        std::vector<uint8_t> mmio_clip(8);
+        uc3_put_be32(mmio_clip.data() + 0, 0x02000000u);
+        uc3_put_be32(mmio_clip.data() + 4, 0x600u);
+        assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, s1_id, s1_gen2, grant1, mmio_clip), regs) ==
+               uc3_make_err(UC3_ERR_FORBIDDEN_RANGE));
+        assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, s1_id, s1_gen2, grant1, mmio_clip), regs) ==
+               uc3_make_err(UC3_ERR_FORBIDDEN_RANGE));
+        // Clear pending clip on valid buffer before continuing.
+        std::vector<uint8_t> valid_drain(8);
+        const uint32_t kDrainPage = 0x14200000u;
+        mem.mapRange(kDrainPage, MockGuestMemory::kPageSize);
+        uc3_put_be32(valid_drain.data() + 0, kDrainPage);
+        uc3_put_be32(valid_drain.data() + 4, 0x600u);
+        assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, s1_id, s1_gen2, grant1, valid_drain), regs) ==
+               uc3_make_ok(0));
+    }
+
+    // Physical alias test: above-RAM VA mapped to physical LowMem page 0 (PA=0x0000) or
+    // interior MMIO PA (0x02000000) must fail closed without touching physical backing!
+    constexpr uint32_t kAliasVaLowMem = 0x18000000u;
+    constexpr uint32_t kAliasVaMmio = 0x18010000u;
+    mem.mapAlias(kAliasVaLowMem, 0x00000000u);
+    mem.mapAlias(kAliasVaMmio, 0x02000000u);
+    for (uint32_t alias_va : {kAliasVaLowMem, kAliasVaMmio}) {
+        assert(callBridge(b,
+                          buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                                   buildOpenPayload(alias_va, 64 * 64 * 4, 64, 64, 64 * 4, 32, "alias")),
+                          regs) == uc3_make_err(UC3_ERR_FORBIDDEN_RANGE));
+    }
+
+    // Unbacked VMGB_SERVED_FLAT_NO_MMU pointer (non-null sentinel 0x1) must be refused
+    // without dereferencing!
+    mem.inject_flat_no_mmu = true;
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(0x03000000u, 64 * 64 * 4, 64, 64, 64 * 4, 32, "flat")),
+                      regs) == uc3_make_err(UC3_ERR_INVALID_BUFFER));
+    mem.inject_flat_no_mmu = false;
+
     // Unmapped guest buffer -> UC3_ERR_INVALID_BUFFER.
     assert(callBridge(b,
                       buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
                                buildOpenPayload(0x30000000u, 64 * 64 * 4, 64, 64, 64 * 4, 32, "unmapped")),
                       regs) == uc3_make_err(UC3_ERR_INVALID_BUFFER));
+
+    // Single scanline straddling two physically discontiguous 4 KiB pages above RAMSize:
+    // verify exact destination bytes and adjacent guard bytes.
+    constexpr uint32_t kSplitFb = 0x12000ff0u; // starts 16 bytes before page boundary!
+    constexpr uint16_t kSw = 64, kSh = 64, kSrb = 64 * 4;
+    constexpr uint32_t kSlen = uint32_t(kSrb) * kSh;
+    mem.mapRange(kSplitFb, kSlen, 0x22u);
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kSplitFb, kSlen, kSw, kSh, kSrb, 32, "split-line")),
+                      regs) == uc3_make_ok(0));
+    const uint32_t split_id = regs[1], split_gen = regs[2];
+    int split_peer = accept(uc3_listener, nullptr, nullptr);
+    assert(split_peer >= 0);
+    assert(recvHostPacket(split_peer).type == UC3H_OPEN);
+
+    std::vector<uint8_t> split_frame(12 + 8 + 16 * 4, 0x77u);
+    uc3_put_be32(split_frame.data() + 0, 5u);
+    uc3_put_be16(split_frame.data() + 4, kSw);
+    uc3_put_be16(split_frame.data() + 6, kSh);
+    uc3_put_be16(split_frame.data() + 8, 0);
+    uc3_put_be16(split_frame.data() + 10, 1);
+    uc3_put_be16(split_frame.data() + 12, 0);
+    uc3_put_be16(split_frame.data() + 14, 0);
+    uc3_put_be16(split_frame.data() + 16, 16); // 64 bytes -> 16 in page 0, 48 in page 1!
+    uc3_put_be16(split_frame.data() + 18, 1);
+    for (uint32_t px = 0; px < 16; ++px) {
+        split_frame[20 + px * 4 + 0] = 0xFF;
+        split_frame[20 + px * 4 + 1] = uint8_t(px);
+        split_frame[20 + px * 4 + 2] = uint8_t(px ^ 0x55);
+        split_frame[20 + px * 4 + 3] = 0x99;
+    }
+    auto w_split = buildHostPacket(UC3H_FRAME, 0, split_frame);
+    assert(send(split_peer, w_split.data(), w_split.size(), 0) == ssize_t(w_split.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, split_id, split_gen, 0, {}), regs) ==
+           uc3_make_ok(UC3_ACQ_FRAME));
+    // Check adjacent guard byte before start (0xFFEF) and after end (0x12001030) stayed 0x22.
+    assert(mem.readGuest(kSplitFb - 1u, 1)[0] == 0x22u);
+    assert(mem.readGuest(kSplitFb + 64u, 1)[0] == 0x22u);
+    auto split_got = mem.readGuest(kSplitFb, 64);
+    assert(memcmp(split_got.data(), split_frame.data() + 20, 64) == 0);
+
+    // Changed second resolution (Pass 1 succeeds, Pass 2 flips to FLAT_NO_MMU) fails closed!
+    mem.resolution_calls = 0;
+    mem.flip_second_resolution = true;
+    uc3_put_be32(split_frame.data() + 0, 6u);
+    memset(split_frame.data() + 20, 0xAA, 64);
+    auto w_flip = buildHostPacket(UC3H_FRAME, 0, split_frame);
+    assert(send(split_peer, w_flip.data(), w_flip.size(), 0) == ssize_t(w_flip.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, split_id, split_gen, 0, {}), regs) ==
+           uc3_make_err(UC3_ERR_INVALID_BUFFER));
+    mem.flip_second_resolution = false;
+    assert(mem.readGuest(kSplitFb, 64) == split_got);
+
+    // Oversized / unknown host packet fails fast with UC3_ERR_OVERFLOW.
+    std::vector<uint8_t> bad_hdr(UC3_HOST_HDR_LEN + 16, 0);
+    uc3_put_be16(bad_hdr.data() + 0, 999);
+    uc3_put_be32(bad_hdr.data() + 4, 16);
+    assert(send(split_peer, bad_hdr.data(), bad_hdr.size(), 0) == ssize_t(bad_hdr.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, split_id, split_gen, 0, {}), regs) ==
+           uc3_make_err(UC3_ERR_OVERFLOW));
+
+    assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, split_id, split_gen, 0, {}), regs) ==
+           uc3_make_ok(0));
+    close(split_peer);
 
     // Atomic Acquire refusal when a later page of the framebuffer becomes unmapped/MMIO:
     // neither rect 0 nor rect 1 may write ANY bytes!
@@ -558,13 +814,23 @@ int main() {
     uc3_put_be16(atomic_frame.data() + 30, 20);
     uc3_put_be16(atomic_frame.data() + 32, 2);
     uc3_put_be16(atomic_frame.data() + 34, 2);
-    auto wf_bad = buildHostPacket(UC3H_FRAME, 0, atomic_frame);
+    auto wf_bad = buildHostPacket(UC3H_FRAME, 1, atomic_frame);
     assert(send(peer1, wf_bad.data(), wf_bad.size(), 0) == ssize_t(wf_bad.size()));
     assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, s1_id, s1_gen2, 0, {}), regs) ==
            uc3_make_err(UC3_ERR_INVALID_BUFFER));
     // Page 0 of kFb16Addr MUST still be 0x11 (zero bytes written from rect 0!).
     assert(mem.readGuest(kFb16Addr, 4) == std::vector<uint8_t>({0x11, 0x11, 0x11, 0x11}));
     mem.assertCanariesIntact();
+
+    // Canonical app_id grammar: reject uppercase, leading punctuation, empty, >64.
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kFbAddr, kFbLen, 64, 64, 256, 32, "UpperCase")),
+                      regs) == uc3_make_err(UC3_ERR_INVALID_ARG));
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kFbAddr, kFbLen, 64, 64, 256, 32, ".leadingdot")),
+                      regs) == uc3_make_err(UC3_ERR_INVALID_ARG));
 
     // Geometry validation failures -> fail closed without opening a socket.
     assert(callBridge(b,
@@ -603,17 +869,21 @@ int main() {
         uint32_t id = 0;
         uint32_t gen = 0;
         int peer = -1;
+        uint32_t fb_addr = 0;
     };
     std::vector<LiveSession> live(UC3_MAX_SESSIONS);
     for (uint32_t i = 0; i < UC3_MAX_SESSIONS; ++i) {
         char app[32];
         snprintf(app, sizeof app, "app-%u", i + 1);
+        const uint32_t va = 0x15000000u + i * 0x00020000u;
+        mem.mapRange(va, kFbLen);
         assert(callBridge(b,
                           buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
-                                   buildOpenPayload(kFbAddr, kFbLen, kW, kH, kRb, 32, app)),
+                                   buildOpenPayload(va, kFbLen, kW, kH, kRb, 32, app)),
                           regs) == uc3_make_ok(0));
         live[i].id = regs[1];
         live[i].gen = regs[2];
+        live[i].fb_addr = va;
         live[i].peer = accept(uc3_listener, nullptr, nullptr);
         assert(live[i].peer >= 0);
         assert(recvHostPacket(live[i].peer).type == UC3H_OPEN);
@@ -626,7 +896,7 @@ int main() {
                                buildOpenPayload(kFbAddr, kFbLen, kW, kH, kRb, 32, "app-33")),
                       regs) == uc3_make_err(UC3_ERR_BUSY));
 
-    // Focus isolation between 9th and 12th concurrent sessions.
+    // Focus isolation + handoff sweep between 9th and 12th concurrent sessions.
     assert(callBridge(b, buildReq(UC3_OP_FOCUS, 1, live[8].id, live[8].gen, 0, {}), regs) ==
            uc3_make_ok(0));
     const uint32_t g9 = regs[1];
@@ -634,12 +904,41 @@ int main() {
     assert(callBridge(b, buildReq(UC3_OP_FOCUS, 1, live[11].id, live[11].gen, 0, {}), regs) ==
            uc3_make_ok(0));
     const uint32_t g12 = regs[1];
+    // Session 9 must receive RELEASE_ALL (FOCUS_LOSS) + FOCUS(0) on handoff.
+    HostPkt prev_rel = recvHostPacket(live[8].peer);
+    assert(prev_rel.type == UC3H_INPUT && prev_rel.payload.size() == 4 &&
+           prev_rel.payload[0] == UC3_INPUT_RELEASE_ALL &&
+           uc3_get_be16(prev_rel.payload.data() + 2) == UC3_RELEASE_FOCUS_LOSS);
+    HostPkt prev_unfocus = recvHostPacket(live[8].peer);
+    assert(prev_unfocus.type == UC3H_FOCUS && prev_unfocus.payload.size() == 1 &&
+           prev_unfocus.payload[0] == 0);
     assert(recvHostPacket(live[11].peer).type == UC3H_FOCUS);
     assert(callBridge(b, buildReq(UC3_OP_INPUT, UC3_INPUT_KEY_DOWN, live[8].id, live[8].gen, g9, key_p), regs) ==
            uc3_make_err(UC3_ERR_BAD_GRANT));
     assert(callBridge(b, buildReq(UC3_OP_INPUT, UC3_INPUT_KEY_DOWN, live[11].id, live[11].gen, g12, key_p), regs) ==
            uc3_make_ok(0));
     assert(recvHostPacket(live[11].peer).type == UC3H_INPUT);
+
+    // Overlapping framebuffer registration against active session 12 must fail closed.
+    assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, live[0].id, live[0].gen, 0, {}), regs) ==
+           uc3_make_ok(0));
+    close(live[0].peer);
+    live[0].peer = -1;
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(live[11].fb_addr, kFbLen, kW, kH, kRb, 32, "overlap")),
+                      regs) == uc3_make_err(UC3_ERR_INVALID_BUFFER));
+
+    // Re-open live[0] so host close test below exercises all 32 slots.
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(live[0].fb_addr, kFbLen, kW, kH, kRb, 32, "app-1-reopen")),
+                      regs) == uc3_make_ok(0));
+    live[0].id = regs[1];
+    live[0].gen = regs[2];
+    live[0].peer = accept(uc3_listener, nullptr, nullptr);
+    assert(live[0].peer >= 0);
+    assert(recvHostPacket(live[0].peer).type == UC3H_OPEN);
 
     // Host UC3H_CLOSED delivery via Acquire, then guest Close.
     std::vector<uint8_t> closed_p(4);
@@ -727,6 +1026,13 @@ int main() {
     assert(recvHostPacket(eof_peer).type == UC3H_OPEN);
 
     // 1) Deliver small clip within the mapped page while cap_len spills into unmapped space.
+    assert(callBridge(b, buildReq(UC3_OP_FOCUS, 1, eof_id, eof_gen, 0, {}), regs) ==
+           uc3_make_ok(0));
+    const uint32_t eof_grant = regs[1];
+    assert(recvHostPacket(eof_peer).type == UC3H_FOCUS);
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_ARM_COPY, eof_id, eof_gen, eof_grant, {}), regs) ==
+           uc3_make_ok(0));
+    assert(recvHostPacket(eof_peer).type == UC3H_CLIP_ARM_COPY);
     std::vector<uint8_t> small_clip = {'h', 'e', 'l', 'l', 'o'};
     std::vector<uint8_t> clip_pkt = buildHostPacket(UC3H_CLIP_DATA, 0, small_clip);
     assert(send(eof_peer, clip_pkt.data(), clip_pkt.size(), 0) == ssize_t(clip_pkt.size()));
@@ -740,10 +1046,10 @@ int main() {
     std::vector<uint8_t> clip_get_req(8);
     uc3_put_be32(clip_get_req.data() + 0, kNearEndAddr);
     uc3_put_be32(clip_get_req.data() + 4, 65536u);
-    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, eof_id, eof_gen, 0, clip_get_req), regs) ==
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, eof_id, eof_gen, eof_grant, clip_get_req), regs) ==
            uc3_make_ok(0));
     assert(regs[1] == 5u && regs[2] == 5u);
-    assert(memcmp(mem.pages[kIsolatedPage].data() + 0xF00u, "hello", 5) == 0);
+    assert(memcmp(mem.phys_pages[mem.resolvePa(kIsolatedPage)].data() + 0xF00u, "hello", 5) == 0);
 
     // 2) Send 5-byte truncated header (no body) and close peer immediately:
     // Acquire must deliver UC3_ACQ_CLOSED instead of wedging UC3_OK(0).
@@ -759,13 +1065,43 @@ int main() {
     assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, eof_id, eof_gen, 0, {}), regs) ==
            uc3_make_ok(0));
 
+    // Repeated open -> peer EOF -> close > 40 times must never leak a slot.
+    for (int iter = 0; iter < 40; ++iter) {
+        assert(callBridge(b,
+                          buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                                   buildOpenPayload(kFbAddr, kFbLen, kW, kH, kRb, 32, "cycle-close")),
+                          regs) == uc3_make_ok(0));
+        const uint32_t cid = regs[1], cgen = regs[2];
+        int cpeer = accept(uc3_listener, nullptr, nullptr);
+        assert(cpeer >= 0);
+        assert(recvHostPacket(cpeer).type == UC3H_OPEN);
+        close(cpeer);
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, cid, cgen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_CLOSED));
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, cid, cgen, 0, {}), regs) ==
+               uc3_make_ok(0));
+        assert(b.active_sessions() == 0);
+    }
+
+    // Symlink at $dir/uc3 must be refused by connectUc3.
+    close(uc3_listener);
+    char uc3_path[256], symlink_target[256];
+    snprintf(uc3_path, sizeof uc3_path, "%s/%s", dir, UC3_SOCKET_NAME);
+    snprintf(symlink_target, sizeof symlink_target, "%s/U", dir);
+    unlink(uc3_path);
+    assert(symlink(symlink_target, uc3_path) == 0);
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kFbAddr, kFbLen, kW, kH, kRb, 32, "symlink-test")),
+                      regs) == 0);
+    unlink(uc3_path);
+
     close(term_peer2);
     close(vol_peer2);
     close(store_peer2);
     close(term_listener);
     close(vol_listener);
     close(store_listener);
-    close(uc3_listener);
 
     for (const char *name : {UC3_SOCKET_NAME, "U", "D", "S"}) {
         char sock[256];

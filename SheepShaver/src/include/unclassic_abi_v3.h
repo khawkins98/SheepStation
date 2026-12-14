@@ -142,7 +142,12 @@ enum Uc3HostMsgType {
 	UC3H_CLIP_DATA = 11,
 	UC3H_PAUSE = 12,
 	UC3H_CLOSE = 13,
-	UC3H_MENU = 14
+	UC3H_MENU = 14,
+	UC3H_REFRESH = 15
+};
+
+enum Uc3HostPresentFlags {
+	UC3H_PRESENT_DROPPED = 1u << 0
 };
 
 enum Uc3HostFrameFlags {
@@ -204,6 +209,21 @@ static inline uint32_t uc3_make_err(uint16_t err)
 static inline uint16_t uc3_err_code(uint32_t d0)
 {
 	return (uint16_t)(d0 & 0x7FFFu);
+}
+
+static inline int uc3_valid_app_id(const uint8_t *id, size_t len)
+{
+	if (!id || len < 1u || len > UC3_MAX_APP_ID_LEN) return 0;
+	uint8_t c0 = id[0];
+	if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9'))) return 0;
+	for (size_t i = 1u; i < len; ++i) {
+		uint8_t c = id[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		      c == '.' || c == '_' || c == '-')) {
+			return 0;
+		}
+	}
+	return 1;
 }
 
 #ifdef __cplusplus

@@ -48,15 +48,17 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 
 ### 1.4 Guest Memory & Coherent VM-ON Invariants
 
-1. `UnclassicSessions` registers no static `"WCMAGRLP"` slots; `Open` allocates a dynamic slot (`1..UC3_MAX_SESSIONS`) and opens an `O_NONBLOCK` `AF_UNIX` stream to `$NS_UNCLASSIC_DIR/uc3` (fallback `$NS_UNCLASSIC_PAIR/uc3`).
-2. `row_bytes < 0x4000`, `width` in `64..4095`, `height` in `64..4095`, `row_bytes >= width * (pixel_depth / 8)`, and `row_bytes * height <= buf_len <= 64 MiB`.
-3. Every guest buffer write (`Acquire` dirty rects, `ClipboardOp` `GET`) and read (`ClipboardOp` `PUT`) validates every 4 KiB page via `vm_guest_buffer_host_access_ex(..., VMGB_ACCESS_WRITE / VMGB_ACCESS_READ, ...)`, explicitly refusing:
+1. `UnclassicSessions` registers no static `"WCMAGRLP"` slots; `Open` allocates a dynamic slot (`1..UC3_MAX_SESSIONS`) and opens an `O_NONBLOCK` `AF_UNIX` stream to `$NS_UNCLASSIC_DIR/uc3` (fallback `$NS_UNCLASSIC_PAIR/uc3`), verifying socket ownership and non-symlink status via `lstat()`. `UnclassicBridge::pairDir()` uses the same `$NS_UNCLASSIC_DIR` -> `$NS_UNCLASSIC_PAIR` precedence.
+2. Canonical `app_id` grammar across all admission boundaries: `^[a-z0-9][a-z0-9._-]{0,63}$` (`uc3_valid_app_id()`).
+3. Wire minimum `row_bytes` alignment is 4 bytes (`(row_bytes & 3) == 0`) with `row_bytes <= 0x3FFF`; the Classic Mac client aligns `PixMap.rowBytes` to 16 bytes (`uc3_calc_rowbytes()`). `width` in `64..4095`, `height` in `64..4095`, `row_bytes >= width * (pixel_depth / 8)`, and `row_bytes * height <= buf_len <= 64 MiB`. Active sessions must register non-overlapping guest buffers.
+4. Every guest buffer write (`Acquire` dirty rects, `ClipboardOp` `GET`) and read (`ClipboardOp` `PUT`) validates every 4 KiB page via `vm_guest_buffer_host_access_ex(..., VMGB_ACCESS_WRITE / VMGB_ACCESS_READ, ...)`, explicitly refusing `VMGB_SERVED_FLAT_NO_MMU` (unbacked flat pointers), unbacked physical spans, physical aliases to forbidden ranges, and:
    - LowMem (`addr < 0x2000`)
    - `ROM` (`[ROMBase, ROMBase + ROM_AREA_SIZE)`)
-   - `MMIO` (`vm_is_mmio()`)
+   - `MMIO` (interval check via `MMIOBusSpanIntersects()` / `MMIOApertureSpanInRange()` and `vm_is_mmio()`)
    - `SheepMem` (`[ns_sheepmem_data_base, ns_sheepmem_data_base + ns_sheepmem_data_size)`)
    - `KernelDataAddr` (`[KernelDataAddr, +KERNEL_AREA_SIZE)`, `[KERNEL_DATA_BASE, +KERNEL_AREA_SIZE)`, `[KERNEL_DATA2_BASE, +KERNEL_AREA_SIZE)`)
-4. `EmulOpResetGuestServices()` retires all open sessions and re-arms both `UnclassicSessions` and `UnclassicBridge` cleanly across `Special -> Restart` (no `pair_sealed`).
+5. Focus handoff (`UC3_OP_FOCUS` `flags=1`) revokes clipboard grants and sends `UC3H_INPUT(RELEASE_ALL)` + `UC3H_FOCUS(0)` to the previous focus owner before granting focus to the new session. All `UC3_OP_CLIPBOARD` operations require the active focus grant, and `UC3H_CLIP_DATA` is accepted only when `UC3_CLIP_ARM_COPY` is armed under the active grant.
+6. `EmulOpResetGuestServices()` retires all open sessions and re-arms both `UnclassicSessions` and `UnclassicBridge` cleanly across `Special -> Restart` (no `pair_sealed`).
 
 ---
 
@@ -66,17 +68,18 @@ Each `Open` creates one `AF_UNIX` `SOCK_STREAM` connection framed as `[type: u16
 
 - **Emulator -> Host**:
   - `UC3H_OPEN (1)`: `session_id(u32), generation(u32), width(u16), height(u16), pixel_depth(u8), app_id_len(u8), app_id`
-  - `UC3H_PRESENT (5)`: `revision(u32)`
+  - `UC3H_PRESENT (5)`: `revision(u32)` (`flags` bit 0 = `UC3H_PRESENT_DROPPED` when the engine dropped a stale pre-resize frame and releases credit)
   - `UC3H_FOCUS (6)`: `focused(u8)`
   - `UC3H_INPUT (7)`: `kind(u8), flags(u8), payload(...)`
-  - `UC3H_RESIZE (8)`: `width(u16), height(u16), pixel_depth(u8), rsv(u8)`
+  - `UC3H_RESIZE (8)`: `width(u16), height(u16), pixel_depth(u8), rsv(u8)` (`flags` = monotonic `resize_seq`)
   - `UC3H_CLIP_PUT (9)`: UTF-8 bytes
   - `UC3H_CLIP_ARM_COPY (10)`: empty
   - `UC3H_PAUSE (12)`: `paused(u8)`
   - `UC3H_CLOSE (13)`: empty
   - `UC3H_MENU (14)`: `active(u8)`
+  - `UC3H_REFRESH (15)`: empty (bounded full-frame refresh request on `Acquire` `flags=1`)
 - **Host -> Emulator**:
-  - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by `rect_count` rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` in `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`).
+  - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by `rect_count` rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` in `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`). Header `flags` echoes the active `resize_seq`; mismatched frames are dropped and acknowledged with `UC3H_PRESENT_DROPPED`.
   - `UC3H_RESIZED (3)`: `width(u16), height(u16), flags(u16)`
   - `UC3H_CLOSED (4)`: `reason(u32)`
   - `UC3H_CLIP_DATA (11)`: UTF-8 bytes (emitted ONLY after `UC3H_CLIP_ARM_COPY` + `ServerCutText`).
