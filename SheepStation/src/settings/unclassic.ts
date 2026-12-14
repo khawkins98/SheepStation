@@ -65,7 +65,11 @@ function workspaceGuide({ status, pending, error }: UnclassicView): string {
     return status?.install ? "Checking the installation files and preparing your disk…" : "Connecting workspace…";
   }
   if (pending === "open") return "Opening workspace…";
-  if (error || !status?.ready) return "After resolving the problem, choose Check Again.";
+  if (error || !status?.ready) {
+    return status?.busy
+      ? "Workspace in use. In Finder, choose Special → Shut Down before recovery. Then choose Check Again."
+      : "After resolving the problem, choose Check Again.";
+  }
   const finder = "Look for Software Center and Terminal in the Linux Applications window. To reopen it, choose Gallery → Linux Applications in Finder.";
   if (status.busy) return `Workspace opening or in use. ${finder} Choose Special → Shut Down when finished.`;
   if (status.connection === "disabled") return "Enable Unclassic to open this workspace again.";
@@ -124,6 +128,13 @@ export function renderUnclassic(view: UnclassicView): string {
         <span class="file-path" title="${escapeAttr(status.path)}">${escapeHtml(workspaceLocation(status.path))}</span>
       </div>` : ""}
       ${problem ? `<div class="setup-callout error" role="alert">${escapeHtml(problem)}</div>` : ""}
+      ${blocked && status?.path ? `<details class="ss-text-muted">
+        <summary>Workspace location and recovery</summary>
+        <p>Expected location</p>
+        <code>${escapeHtml(status.path)}</code>
+        <p>Keep the installation folder intact, including any disk and setup records.
+          If setup stopped partway through, check the files before trying again.</p>
+      </details>` : ""}
       <div class="file-input">
         ${status ? button(primary, label, true, available) : ""}
         ${enabled ? button("disable", "Disable") : ""}
@@ -135,7 +146,7 @@ export function renderUnclassic(view: UnclassicView): string {
         To keep files, use <strong>Volume Sharing</strong> to share the startup disk and save there.
         All Linux apps can read and change
         the entire disk you share, including system files.</p>
-      ${connected ? `<p class="ss-text-muted">Disable blocks new launches here. Disconnect also removes the connection.
-        Both keep your workspace, documents and any running session.</p>` : ""}
+      ${connected ? `<p class="ss-text-muted">Disable blocks new launches here. Disconnect removes the connection.
+        Both keep your workspace, documents and any running session. Neither frees disk space.</p>` : ""}
     </section>`;
 }

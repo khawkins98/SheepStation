@@ -253,6 +253,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ss-accent-soli
 .app-settings-shell .unclassic .overview-section__heading { flex-wrap: nowrap; }
 .app-settings-shell .unclassic .overview-section__heading p { display: block; }
 .app-settings-shell .unclassic .file-path { white-space: normal; }
+.app-settings-shell .unclassic details code {
+  display: block;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
 .app-settings-shell .unclassic [aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 
 /* Menus scroll within their owning window. A compact chooser must not make

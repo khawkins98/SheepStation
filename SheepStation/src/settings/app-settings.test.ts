@@ -302,6 +302,17 @@ describe("Unclassic workspace", () => {
     expect(html).toContain("Linux home and Gallery are temporary");
     expect(html).toContain("including system files");
     expect(html).toContain("keep your workspace");
+    expect(html).toContain("Neither frees disk space");
+    expect(html).not.toContain("Workspace location and recovery");
+  });
+
+  it("explains how to stop a busy workspace before recovering missing components", () => {
+    const html = workspace("enabled", true, "Missing components");
+    expect(html).toContain("Special → Shut Down before recovery");
+    expect(html).toContain("Workspace location and recovery");
+    expect(html).toContain("<code>/shared/&lt;disk&gt;</code>");
+    expect(html).toContain("Keep the installation folder intact");
+    expect(html).toContain("Check Again");
   });
 
   it("keeps the distinguishing path suffix visible with the full escaped location on hover", () => {
