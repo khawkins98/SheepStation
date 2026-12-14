@@ -4,9 +4,9 @@
   border-bottom: 1px solid #bbb;
 }
 .ad-hero {
-  max-width: 780px;
+  max-width: 860px;
   margin: 0 auto;
-  padding: clamp(36px, 6vw, 60px) 0 40px;
+  padding: clamp(36px, 6vw, 60px) 0 38px;
   text-align: center;
   border-bottom: 3px double #bbb;
 }
@@ -26,14 +26,14 @@
   text-wrap: balance;
 }
 .ad-hero .lede {
-  margin: 0 auto 30px;
+  margin: 0 auto 28px;
   max-width: 580px;
   color: #3d4b58;
   text-wrap: pretty;
 }
 .hero-art {
-  margin: 0 auto 14px;
-  max-width: 660px;
+  margin: 0 auto 12px;
+  max-width: 820px;
 }
 .hero-art img {
   display: block;
@@ -42,18 +42,23 @@
   margin: 0 auto;
 }
 .hero-art figcaption {
-  margin-top: 10px;
+  margin-top: 8px;
   font: italic 14px/1.45 Georgia, 'Times New Roman', serif;
   color: #5b6976;
 }
 .ad-actions {
-  display: flex;
+  display: inline-flex;
   justify-content: center;
-  gap: 8px 24px;
+  align-items: center;
+  gap: 8px 16px;
   flex-wrap: wrap;
   margin: 24px 0 0;
-  font-size: 15px;
-  font-weight: 700;
+  padding-top: 14px;
+  border-top: 1px solid #dce4eb;
+  font: 700 12.5px/1.2 Arial, Helvetica, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.9px;
+  color: #7c8b99;
 }
 .ad-actions a {
   display: inline-flex;
@@ -62,7 +67,7 @@
 }
 
 .narrative {
-  max-width: 660px;
+  max-width: 620px;
   margin: 0 auto;
 }
 .chapter {
@@ -85,34 +90,44 @@
   margin-bottom: 0;
 }
 
+/* Archival mailroom letter clipping in Graphite & Ice tones. */
 .letter {
-  margin: 28px 0;
-  padding: 20px 24px;
-  background: #faf6eb;
-  border: 1px solid #e4dcc6;
-  border-left: 3px solid var(--site-accent);
+  margin: 30px 0;
+  padding: 20px 26px 22px;
+  background: #f8f9fa;
+  border: 1px solid #c5d1dc;
+  box-shadow: 4px 4px 0 var(--site-panel);
 }
 .letter p {
-  font: 16.5px/1.6 'Courier New', Courier, monospace;
-  color: #2c2a24;
+  font: 16px/1.62 'Courier New', Courier, monospace;
+  color: #24303a;
   margin: 0 0 12px;
 }
 .letter p:last-child {
   margin-bottom: 0;
 }
+.letter p.letter-stamp {
+  font: 700 10.5px/1.2 Arial, Helvetica, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 1.3px;
+  color: #5b6976;
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid #d5dfe8;
+}
 
-/* Mid-page editorial pull-quote focal point: breaks wider than the prose measure. */
+/* Mid-page hairline magazine pull-quote spread (no SaaS boxes). */
 .reviews-spotlight {
-  max-width: 860px;
+  max-width: 840px;
   margin: 6px auto 8px;
-  padding: clamp(28px, 4.2vw, 44px) clamp(20px, 4vw, 42px);
+  padding: clamp(30px, 4.4vw, 46px) clamp(20px, 4vw, 44px);
   background: #f4f7fa;
   border-top: 3px solid #1c2630;
   border-bottom: 3px solid #1c2630;
 }
 .reviews-head {
   text-align: center;
-  margin-bottom: 28px;
+  margin-bottom: 30px;
 }
 .reviews-head h2 {
   font: normal clamp(26px, 3.6vw, 38px)/1.12 Georgia, 'Times New Roman', serif;
@@ -127,59 +142,63 @@
   padding: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
+  border-top: 1px solid #c2cfd9;
 }
-.review-card {
-  background: #fff;
-  border: 1px solid #d2dce5;
-  border-top: 3px solid var(--site-accent);
-  padding: 20px 22px 18px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 14px;
+.review-item {
+  padding: 22px 24px 20px;
+  border-bottom: 1px solid #c2cfd9;
 }
-.review-card blockquote {
+.review-item:nth-child(odd) {
+  padding-left: 4px;
+  border-right: 1px solid #c2cfd9;
+}
+.review-item:nth-child(even) {
+  padding-right: 4px;
+}
+.review-item blockquote {
   margin: 0;
-  font: normal 20px/1.38 Georgia, 'Times New Roman', serif;
+  font: normal 21px/1.36 Georgia, 'Times New Roman', serif;
   color: #1c2630;
   text-wrap: pretty;
 }
 .review-source {
-  margin: 0;
-  font: 700 12px/1.3 Arial, Helvetica, sans-serif;
+  margin: 10px 0 0;
+  font: 700 11.5px/1.3 Arial, Helvetica, sans-serif;
   text-transform: uppercase;
-  letter-spacing: 0.9px;
+  letter-spacing: 1px;
   color: #556473;
 }
 .review-punchline {
-  margin: 20px 0 0;
-  padding: 24px 28px;
-  background: #1c2630;
-  color: #fff;
+  margin: 28px auto 0;
+  padding-top: 26px;
+  border-top: 3px double #c2cfd9;
   text-align: center;
 }
 .review-punchline blockquote {
   margin: 0 0 8px;
-  font: normal clamp(28px, 4vw, 38px)/1.1 Georgia, 'Times New Roman', serif;
-  letter-spacing: -0.02em;
-  color: #fff;
+  font: normal clamp(34px, 4.8vw, 46px)/1.08 Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.025em;
+  color: #1c2630;
 }
 .review-punchline figcaption {
-  font: 700 12.5px/1.3 Arial, Helvetica, sans-serif;
+  font: 700 12px/1.3 Arial, Helvetica, sans-serif;
   text-transform: uppercase;
-  letter-spacing: 1.3px;
-  color: #b7d2e4;
+  letter-spacing: 1.4px;
+  color: var(--site-accent);
 }
 
-.catalog-flow {
-  display: flow-root;
-  padding-bottom: 34px;
+/* Vertically balanced 2027 catalog spread with larger readable box art. */
+.catalog-spread {
+  max-width: 760px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(240px, 290px);
+  gap: 16px 38px;
+  align-items: center;
+  padding: 48px 0 42px;
 }
 .catalog-box {
-  float: right;
-  width: 225px;
-  margin: 4px 0 18px 28px;
+  margin: 0;
   text-align: center;
 }
 .catalog-box img {
@@ -193,11 +212,17 @@
   color: #5b6976;
 }
 
+/* Outdented Graphite & Ice reality panel: inner copy aligns to the 620px grid. */
 .prototype-panel {
-  margin-top: 12px;
+  max-width: 740px;
+  margin: 10px auto 0;
   background: var(--site-panel);
   border-top: 4px solid var(--site-accent);
-  padding: 36px 34px;
+  padding: 40px 60px;
+}
+.prototype-inner {
+  max-width: 620px;
+  margin: 0 auto;
 }
 .prototype-panel h2 {
   font: normal clamp(26px, 3.4vw, 34px)/1.14 Georgia, 'Times New Roman', serif;
@@ -215,9 +240,9 @@
 .prototype-panel code {
   background: #fff;
   border: 1px solid #c5d1dc;
-  border-radius: 3px;
-  padding: 1px 6px;
-  font: 14.5px/1 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  border-radius: 1px;
+  padding: 1px 5px;
+  font: 14.5px/1 'Courier New', Courier, monospace;
 }
 .prototype-divider {
   border: 0;
@@ -273,20 +298,30 @@
   }
   .review-grid {
     grid-template-columns: 1fr;
-    gap: 14px;
   }
-  .review-card blockquote {
-    font-size: 18.5px;
+  .review-item,
+  .review-item:nth-child(odd),
+  .review-item:nth-child(even) {
+    padding: 18px 4px;
+    border-right: 0;
+  }
+  .review-item blockquote {
+    font-size: 19px;
   }
   .review-punchline {
-    padding: 20px 18px;
+    margin-top: 20px;
+    padding-top: 20px;
+  }
+  .catalog-spread {
+    grid-template-columns: 1fr;
+    gap: 24px;
+    padding: 34px 0;
   }
   .catalog-box {
-    float: none;
-    width: min(240px, 78%);
-    margin: 0 auto 22px;
+    width: min(250px, 78%);
+    margin: 0 auto;
   }
   .prototype-panel {
-    padding: 26px 20px;
+    padding: 28px 20px;
   }
 }
