@@ -21,9 +21,10 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/attr.h>
-#include <sys/syscall.h>
+#include <sys/xattr.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
@@ -54,44 +55,32 @@ const uint16 DEFAULT_FINDER_FLAGS = kHasBeenInited;
 
 /*
  *  Extended attributes (Tiger+)
+ *
+ *  Tier 3 port of Alexei Svitkine (asvitkine), asvitkine/macemu 01c0f9ba3e,
+ *  `asvitkine/macemu#16` (GPL-2.0-or-later): use <sys/xattr.h> directly and
+ *  detect unsupported filesystems per call (ENOTSUP/EOPNOTSUPP) instead of
+ *  writing a startup probe xattr in extfs_init(). Local #89 adaptations
+ *  (extfs_set_dates, finfo_read_guest/finfo_write_guest, int64_t get_rfork_size,
+ *  target-first extfs_remove/extfs_rename) are preserved.
  */
 
-#define USE_XATTRS g_use_xattrs
-static bool g_use_xattrs = false;
-
-#define XATTR_TEST   "org.BasiliskII.TestAttr"
 #define XATTR_FINFO  "org.BasiliskII.FinderInfo"
 #define XATTR_FXINFO "org.BasiliskII.ExtendedFinderInfo"
 
 static bool get_xattr(const char *path, const char *name, void *value, uint32 size)
 {
-	return syscall(SYS_getxattr, path, name, value, size, 0, 0) == size;
+	ssize_t n = getxattr(path, name, value, size, 0, 0);
+	if (n == (ssize_t)size)
+		return true;
+	// Avoid leaving a stale errno if the attribute existed with a mismatched size.
+	if (n >= 0)
+		errno = ERANGE;
+	return false;
 }
 
 static bool set_xattr(const char *path, const char *name, const void *value, uint32 size)
 {
-	return syscall(SYS_setxattr, path, name, value, size, 0, 0) == 0;
-}
-
-static bool remove_xattr(const char *path, const char *name)
-{
-	return syscall(SYS_removexattr, path, name, 0) == 0;
-}
-
-static bool check_xattr(void)
-{
-	const char *path = PrefsFindString("extfs");
-	if (path == NULL)
-		return false;
-	const uint32 sentinel = 0xdeadbeef;
-	if (!set_xattr(path, XATTR_TEST, &sentinel, sizeof(sentinel)))
-		return false;
-	uint32 v;
-	if (!get_xattr(path, XATTR_TEST, &v, sizeof(v)))
-		return false;
-	if (!remove_xattr(path, XATTR_TEST))
-		return false;
-	return v == sentinel;
+	return setxattr(path, name, value, size, 0, 0) == 0;
 }
 
 
@@ -101,7 +90,6 @@ static bool check_xattr(void)
 
 void extfs_init(void)
 {
-	g_use_xattrs = check_xattr();
 }
 
 
@@ -141,10 +129,14 @@ struct FinderInfoAttrBuf {
 	FinderInfo extendedFinderInfo;
 };
 
+// Do not merge extendedFinderInfo bytes 8..9 (APFS extended_flags) with native
+// metadata: Classic Mac OS and APFS assign conflicting meanings to those bytes.
+// Tier 3 port of Alexei Svitkine (asvitkine), asvitkine/macemu 01c0f9ba3e,
+// `asvitkine/macemu#16` (GPL-2.0-or-later).
 static const FinderInfo kNativeFInfoMask  = {0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0x00,0x00,0x00,0x00,0x00,0x00};
-static const FinderInfo kNativeFXInfoMask = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xff,0xff,0x00,0x00,0x00,0x00,0x00,0x00};
+static const FinderInfo kNativeFXInfoMask = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
 static const FinderInfo kNativeDInfoMask  = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xff,0xff,0x00,0x00,0x00,0x00,0x00,0x00};
-static const FinderInfo kNativeDXInfoMask = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xff,0xff,0x00,0x00,0x00,0x00,0x00,0x00}; /* XXX: keep frScroll? */
+static const FinderInfo kNativeDXInfoMask = {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}; /* XXX: keep frScroll? */
 
 static void finfo_merge(FinderInfo dst, const FinderInfo emu, const FinderInfo nat, const FinderInfo mask)
 {
@@ -421,20 +413,23 @@ static bool get_finfo_from_native(const char *path, uint8 *finfo, uint8 *fxinfo)
 	return true;
 }
 
-static bool do_get_finfo(const char *path, bool has_fxinfo,
+static bool do_get_finfo(const char *path, bool has_fxinfo, bool is_dir,
 						 FinderInfo emu_finfo, FinderInfo emu_fxinfo,
 						 FinderInfo nat_finfo, FinderInfo nat_fxinfo)
 {
 	memset(emu_finfo, 0, SIZEOF_FInfo);
 	if (has_fxinfo)
 		memset(emu_fxinfo, 0, SIZEOF_FXInfo);
-	*((uint16 *)(emu_finfo + fdFlags)) = htons(DEFAULT_FINDER_FLAGS);
-	*((uint32 *)(emu_finfo + fdLocation)) = htonl((uint32)-1);
+	// Default file flags/location belong only to FInfo (files), not DInfo (folders).
+	if (!is_dir) {
+		*((uint16 *)(emu_finfo + fdFlags)) = htons(DEFAULT_FINDER_FLAGS);
+		*((uint32 *)(emu_finfo + fdLocation)) = htonl((uint32)-1);
+	}
 
-	if (USE_XATTRS)
-		get_finfo_from_xattr(path, emu_finfo, has_fxinfo ? emu_fxinfo : NULL);
-	else
+	if (!get_finfo_from_xattr(path, emu_finfo, has_fxinfo ? emu_fxinfo : NULL) &&
+	    (errno == ENOTSUP || errno == EOPNOTSUPP)) {
 		get_finfo_from_helper(path, emu_finfo, has_fxinfo ? emu_fxinfo : NULL);
+	}
 
 	if (!get_finfo_from_native(path, nat_finfo, has_fxinfo ? nat_fxinfo : NULL))
 		return false;
@@ -448,14 +443,16 @@ void get_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 	// Build the entire output on the host. A getter must not read its guest
 	// destination merely to inspect type/creator it has just authored.
 	FinderInfo result = {}, extended = {};
-	result[fdFlags] = uint8(DEFAULT_FINDER_FLAGS >> 8);
-	result[fdFlags + 1] = uint8(DEFAULT_FINDER_FLAGS);
-	finfo_put32(result, fdLocation, uint32(-1));
+	if (!is_dir) {
+		result[fdFlags] = uint8(DEFAULT_FINDER_FLAGS >> 8);
+		result[fdFlags + 1] = uint8(DEFAULT_FINDER_FLAGS);
+		finfo_put32(result, fdLocation, uint32(-1));
+	}
 
 	FinderInfo emu_finfo, emu_fxinfo;
 	FinderInfo nat_finfo, nat_fxinfo;
 	bool translate_extension = !is_dir;
-	if (do_get_finfo(path, fxinfo != 0, emu_finfo, emu_fxinfo, nat_finfo, nat_fxinfo)) {
+	if (do_get_finfo(path, fxinfo != 0, is_dir, emu_finfo, emu_fxinfo, nat_finfo, nat_fxinfo)) {
 		finfo_merge(result, emu_finfo, nat_finfo, is_dir ? kNativeDInfoMask : kNativeFInfoMask);
 		if (fxinfo)
 			finfo_merge(extended, emu_fxinfo, nat_fxinfo, is_dir ? kNativeDXInfoMask : kNativeFXInfoMask);
@@ -470,13 +467,19 @@ void get_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 			size_t ext_len = strlen(e2t_translation[i].ext);
 			if (path_len < ext_len)
 				continue;
-			if (!strcmp(path + path_len - ext_len, e2t_translation[i].ext)) {
+			if (!strcasecmp(path + path_len - ext_len, e2t_translation[i].ext)) {
 				finfo_put32(result, fdType, e2t_translation[i].type);
 				finfo_put32(result, fdCreator, e2t_translation[i].creator);
 				break;
 			}
 		}
 	}
+
+	// Classic Mac OS aliases require a resource fork ('alis'); macOS Finder
+	// aliases or files lacking a resource fork cause broken-alias errors if kIsAlias stays set.
+	if (!is_dir && (result[fdFlags] & (kIsAlias >> 8)) && get_rfork_size(path) == 0)
+		result[fdFlags] &= ~(kIsAlias >> 8);
+
 	finfo_write_guest(finfo, result);
 	if (fxinfo)
 		finfo_write_guest(fxinfo, extended);
@@ -596,11 +599,11 @@ void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 	if (fxinfo)
 		finfo_split(nat_fxinfo, emu_fxinfo, is_dir ? kNativeDXInfoMask : kNativeFXInfoMask);
 
-	// Update Finder info file (all flags)
-	if (USE_XATTRS)
-		set_finfo_to_xattr(path, emu_finfo, emu_fxinfo);
-	else
+	// Update Finder info file (all flags), falling back to .finf only when xattrs are unsupported.
+	if (!set_finfo_to_xattr(path, emu_finfo, emu_fxinfo) &&
+	    (errno == ENOTSUP || errno == EOPNOTSUPP)) {
 		set_finfo_to_helper(path, emu_finfo, emu_fxinfo);
+	}
 
 	// Update native Finder info flags
 	// No extended guest record means preserve the native extended metadata.
@@ -732,16 +735,30 @@ bool extfs_rename(const char *old_path, const char *new_path)
  *  Strings (filenames) conversion
  */
 
-// Convert string in the specified source and target encodings
+// Convert string in the specified source and target encodings.
+// Tier 3 port of Alexei Svitkine (asvitkine), asvitkine/macemu 01c0f9ba3e,
+// `asvitkine/macemu#16` (GPL-2.0-or-later): guard NULL input and fall back to
+// CFStringGetBytes with '?' loss-byte substitution rather than leaking raw UTF-8.
 const char *convert_string(const char *str, CFStringEncoding from, CFStringEncoding to)
 {
+	if (!str)
+		return NULL;
 	const char *ostr = str;
 	CFStringRef cfstr = CFStringCreateWithCString(NULL, str, from);
 	if (cfstr) {
 		static char buffer[MAX_PATH_LENGTH];
 		memset(buffer, 0, sizeof(buffer));
-		if (CFStringGetCString(cfstr, buffer, sizeof(buffer), to))
+		if (CFStringGetCString(cfstr, buffer, sizeof(buffer), to)) {
 			ostr = buffer;
+		} else {
+			CFIndex used = 0;
+			if (CFStringGetBytes(cfstr, CFRangeMake(0, CFStringGetLength(cfstr)),
+			                     to, '?', false, (UInt8 *)buffer,
+			                     sizeof(buffer) - 1, &used) > 0) {
+				buffer[used] = '\0';
+				ostr = buffer;
+			}
+		}
 		CFRelease(cfstr);
 	}
 	return ostr;
