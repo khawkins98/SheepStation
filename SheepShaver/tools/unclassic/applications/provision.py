@@ -217,7 +217,7 @@ def _active(root):
     # fields may hitch a ride on a valid application digest.
     if set(apps) != set(featured.APPS) or raw != featured.encode(apps, base):
         raise ValueError("expected the two approved base applications")
-    return base, hashlib.sha256(raw).hexdigest()
+    return base, hashlib.sha256(raw).hexdigest(), apps
 
 
 def _inputs(kit, root, system_sha256, raw):
@@ -244,11 +244,11 @@ def _inputs(kit, root, system_sha256, raw):
     }
     for name in ("vmlinuz-virt", "initramfs-virt"):
         inputs["boot/" + name] = (Path(config["boot"]) / name, ALPINE["boot/" + name])
-    inputs.update(_launch_inputs(kit, root))
+    inputs.update(_launch_inputs(kit, root, _active(root)))
     return inputs
 
 
-def _launch_inputs(kit, root):
+def _launch_inputs(kit, root, active):
     inputs = {}
     for prefix, names in BUILDS.items():
         pins = {}
@@ -263,7 +263,7 @@ def _launch_inputs(kit, root):
                 raise ValueError("missing build pin")
             inputs[prefix + name] = (kit / prefix / name, pins[name])
 
-    base, active_pin = _active(root)
+    base, active_pin, _ = active
     inputs["packages/active.json"] = (root / "active.json", active_pin)
     inputs["packages/base.tar"] = (root / f"{base}.tar", base)
     for name in (*MANIFEST, "bash"):
@@ -280,9 +280,12 @@ def check_installed(kit):
     """Check the installed inventory without hashing large files on every poll."""
     # Read only bounded pins and pointers. Launch still verifies actual
     # content under the package lock, independent of this readiness check.
-    inputs = _launch_inputs(kit, kit / "state/.uc-packages")
+    root = kit / "state/.uc-packages"
+    active = _active(root)
+    inputs = _launch_inputs(kit, root, active)
     for name, (path, _) in inputs.items():
         _file(path, LIMITS.get(name, 300 * MIB))
+    return active
 
 
 def export(source: Path, destination: Path, system_sha256: str, *, raw=None) -> str:

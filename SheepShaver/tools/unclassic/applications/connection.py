@@ -192,7 +192,7 @@ def transition(kit, action, *, original=None):
                 try:
                     import provision
 
-                    provision.check_installed(kit)
+                    active = provision.check_installed(kit)
                 except (OSError, ValueError, ImportError):
                     status["problem"] = (
                         "Installed launchers or application packages are missing or invalid. "
@@ -201,6 +201,28 @@ def transition(kit, action, *, original=None):
                         "Keep workspace.dsk intact."
                     )
                     return status
+                # Document workspaces ignore isolated trial requests. A
+                # freshly read selection describes the next launch only,
+                # including while the running Mac publishes new choices.
+                if "--documents" in args:
+                    base, _, apps = active
+                    try:
+                        from store import Selection
+
+                        choice = Selection(root, apps, base).desired
+                    except (OSError, ValueError, ImportError):
+                        status["problem"] = (
+                            "Cannot read the Software Center selection for the next launch. "
+                            "Shut down the workspace before checking its saved selection."
+                        )
+                        return status
+                    # Never pair an old choice with a newly published catalogue.
+                    if provision._active(root) != active:
+                        status["problem"] = (
+                            "The application catalogue changed. Check again."
+                        )
+                        return status
+                    status["featured"] = int(choice)
             status["ready"] = True
             if action == "open" and connection == "enabled" and not status["busy"]:
                 submit(

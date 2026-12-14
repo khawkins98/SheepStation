@@ -339,7 +339,9 @@ class Provision(unittest.TestCase):
         digest = p.export(self.kit, parent / "Media", pin(b"fresh Mac"))
         (parent / "install.sha256").write_text(digest + "\n")
         target = parent / "Workspace"
-        self.assertTrue(connection.manage(parent, "status")["ready"])
+        status = connection.manage(parent, "status")
+        self.assertTrue(status["ready"])
+        self.assertNotIn("featured", status)
         self.assertFalse(target.exists())
         self.assertEqual(connection.manage(parent, "setup")["connection"], "enabled")
         disk = target / "state/.uc-packages/workspace.dsk"
@@ -465,6 +467,73 @@ class Provision(unittest.TestCase):
         (parent / "install.sha256").write_text(digest + "\n")
         self.assertEqual(connection.manage(parent, "setup")["connection"], "enabled")
         return parent / "Workspace"
+
+    def test_featured_next_launch_snapshot(self):
+        target = self.install_workspace()
+        root = target / "state/.uc-packages"
+        path = root / f"center-{self.digest}"
+        self.assertNotIn("featured", connection.manage(target, "status"))
+        self.assertEqual(connection.manage(target.parent, "status")["featured"], 3)
+        self.assertFalse(path.exists())
+        pending = root / f"next-{self.digest}"
+        pending.write_bytes(b"A")
+        with workspace.directory(target / "state"), workspace.directory(root):
+            for mask in range(4):
+                path.write_bytes(str(mask).encode())
+                status = connection.manage(target.parent, "status")
+                self.assertTrue(status["busy"])
+                self.assertIs(type(status["featured"]), int)
+                self.assertEqual(status["featured"], mask)
+                self.assertEqual(pending.read_bytes(), b"A")
+                self.assertEqual(path.read_bytes(), str(mask).encode())
+
+    def test_bad_featured_selection_blocks_launch(self):
+        target = self.install_workspace()
+        path = target / "state/.uc-packages" / f"center-{self.digest}"
+        with patch.object(connection, "submit") as submit:
+            for data in (b"", b"4", b"private"):
+                path.write_bytes(data)
+                status = connection.manage(target.parent, "open")
+                self.assertFalse(status["ready"])
+                self.assertNotIn("featured", status)
+                self.assertIn("Software Center selection", status["problem"])
+                self.assertNotIn("private", status["problem"])
+                self.assertEqual(path.read_bytes(), data)
+            submit.assert_not_called()
+
+    def test_featured_catalogue_replaced_during_read(self):
+        import store
+
+        target = self.install_workspace()
+        original = store.Selection
+
+        def change(root, apps, digest):
+            selection = original(root, apps, digest)
+            packages.publish(root, apps, pin(b"replacement"))
+            return selection
+
+        with patch.object(store, "Selection", change):
+            status = connection.manage(target.parent, "status")
+        self.assertFalse(status["ready"])
+        self.assertNotIn("featured", status)
+        self.assertIn("catalogue changed", status["problem"])
+
+    def test_installed_status_dependencies(self):
+        target = self.install_workspace()
+        check = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import connection
+assert connection.manage(Path(sys.argv[2]), "status")["featured"] == 3
+forbidden = {"packages", "shared", "run", "trials", "alpine.stage", "wayland_bridge", "numpy"}
+assert not forbidden & sys.modules.keys()
+"""
+        subprocess.run(
+            [sys.executable, "-I", "-c", check, connection.HERE, target.parent],
+            check=True,
+            timeout=10,
+        )
 
     def test_missing_launcher_preserves_busy_and_recovery_warning(self):
         target = self.install_workspace()
