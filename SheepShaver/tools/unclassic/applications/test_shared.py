@@ -1,5 +1,6 @@
 import base64
 import errno
+import io
 import os
 import select
 import socket
@@ -12,8 +13,73 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import companion
 import shared as duo
 import workspace
+
+
+class MacOwnerTests(unittest.TestCase):
+    def setUp(self):
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        self.writer = os.fdopen(write, "wb")
+        self.addCleanup(self.writer.close)
+        self.reply = io.StringIO()
+        self.owner = companion.MacOwner(read, self.reply)
+
+    def test_abandoned_startup(self):
+        self.writer.close()
+        self.assertTrue(self.owner.signum)
+        with self.assertRaises(InterruptedError):
+            self.owner.ready("/tmp/work")
+        self.assertEqual(self.reply.getvalue(), "")
+
+    def test_no_mac_spawn_or_signal(self):
+        hello = b"HELLO W 1 2 47fa29e8-38a1-40a2-be88-968868d22d60"
+        linux = Mock(pid=1)
+        owner = self.owner
+        self.assertIsNone(owner.poll())
+        with (
+            patch.object(duo.run, "linux_args", return_value=[]),
+            patch.object(duo.run, "stop_linux") as stop,
+            patch.object(duo, "bootstrap"),
+            patch.object(duo, "line_from", return_value=hello),
+            patch.object(duo.threading, "Thread"),
+            patch.object(duo, "mac_session", side_effect=AssertionError),
+            patch.object(duo.sp, "Popen", return_value=nullcontext(linux)) as spawn,
+        ):
+            # Close only once the owner publishes readiness.
+            original = owner.ready
+
+            def ready(work):
+                original(work)
+                self.writer.close()
+
+            owner.ready = ready
+            code = duo.shared(
+                Path("/tmp/work"),
+                None,
+                {"W": Mock()},
+                owner,
+                SimpleNamespace(boot="", live=""),
+                None,
+                owner=owner,
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(self.reply.getvalue(), "/tmp/work\n")
+            self.assertEqual(owner.poll(), 0)
+            stop.assert_called_once_with(linux)
+            spawn.assert_called_once()
+
+    def test_refuse_unadmitted_launch_and_untrusted_token(self):
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError):
+            companion.serve(Path("/missing"), "a" * 32, self.owner)
+        with (
+            patch.dict(os.environ, {"NS_BOOT_ADMITTED": "shared"}),
+            patch.object(companion.provision, "_locked", side_effect=AssertionError),
+            self.assertRaises(ValueError),
+        ):
+            companion.serve(Path("/missing"), "../outside", self.owner)
 
 
 class WorkspaceDrain(unittest.TestCase):

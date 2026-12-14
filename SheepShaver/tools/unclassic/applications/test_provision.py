@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import companion
 import connection
 import packages
 import prepare_kit
@@ -467,6 +468,50 @@ class Provision(unittest.TestCase):
         (parent / "install.sha256").write_text(digest + "\n")
         self.assertEqual(connection.manage(parent, "setup")["connection"], "enabled")
         return parent / "Workspace"
+
+    def test_companion_keeps_per_mac_choices_without_workspace_disks(self):
+        target = self.install_workspace()
+        parent = target.parent
+        registration = (target / "sheepstation.connection").read_bytes()
+        with patch.object(workspace, "system_copy", side_effect=AssertionError):
+            first = companion.install(parent)
+            second = companion.install(parent)
+        self.assertRegex(first, r"^[0-9a-f]{32}$")
+        self.assertNotEqual(first, second)
+        self.assertEqual(
+            (target / "sheepstation.connection").read_bytes(), registration
+        )
+        self.assertFalse(any((parent / "Macs").rglob("*.dsk")))
+
+        def args(token):
+            build = parent / "Macs" / token
+            return companion.runtime(parent, build, build / "state/.uc-packages")
+
+        first_args = args(first)
+        self.assertFalse(hasattr(first_args, "system"))
+        self.assertEqual(first_args.center.slots, "WCT")
+        first_args.center.path.write_bytes(b"0")
+        self.assertEqual(args(first).center.slots, "T")
+        self.assertEqual(args(second).center.slots, "WCT")
+        # A local pins file must never authorize its own modified helper.
+        build = first_args.build
+        pins = build / "pins"
+        (build / "helper").write_bytes(b"damage")
+        pins.write_text(pins.read_text().replace(pin(b"helper"), pin(b"damage")))
+        with self.assertRaises(ValueError):
+            args(first)
+
+    def test_companion_refuses_alias_and_corrupt_media(self):
+        parent = self.install_workspace().parent
+        alias = parent / "Macs"
+        alias.symlink_to(self.kit)
+        with self.assertRaises(ValueError):
+            companion.install(parent)
+        alias.unlink()
+        (parent / "Media/helper").write_bytes(b"damage")
+        with self.assertRaises(ValueError):
+            companion.install(parent)
+        self.assertFalse(list(alias.iterdir()))
 
     def test_unidentified_installation_cannot_claim_idle_or_detach(self):
         target = self.install_workspace()

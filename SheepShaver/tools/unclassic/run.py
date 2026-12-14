@@ -50,7 +50,7 @@ def gallery_window(data):
     return bytes(out)
 
 
-def media(work, app, system, *, folder=False, workspace_disk=None, show_apps=False):
+def gallery(work, app, *, folder=False, show_apps=False):
     # hfsutils edits an ordinary flat file. Its global .hcwd must be private.
     env = dict(os.environ, HOME=str(work))
     raw = work / "exchange.hfs"
@@ -72,6 +72,11 @@ def media(work, app, system, *, folder=False, workspace_disk=None, show_apps=Fal
         data = gallery_window(data)
     exchange.write_bytes(apm.wrap_hfs_with_driver(
         data, ata_driver.driver_image(), writable=True, name="Gallery"))
+    return exchange
+
+
+def media(work, app, system, *, folder=False, workspace_disk=None, show_apps=False):
+    exchange = gallery(work, app, folder=folder, show_apps=show_apps)
     if workspace_disk is not None:
         return workspace_disk, exchange
     clone = work / "mac.dsk"

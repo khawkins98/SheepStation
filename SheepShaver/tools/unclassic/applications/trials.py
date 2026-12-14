@@ -282,12 +282,14 @@ class SessionPlan:
         return self.slots + ("D" if self.workspace else "")
 
 
-def launch(args, root, digest, cancel):
+def launch(args, root, digest, cancel, *, owner=None):
     from mousepad import launch as editor
 
     archives = approved(root, digest)
     found = discoveries(archives)
     desktop = getattr(args, "documents", False)
+    if owner is not None and (not desktop or args.action != "companion"):
+        raise ValueError("companion requires a complete shared desktop")
     if desktop and set(found) != set(MANIFEST):
         raise ValueError("prepare every approved document application first")
     # A separately requested desktop must neither depend on nor consume
@@ -333,10 +335,10 @@ def launch(args, root, digest, cancel):
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-trial-") as tmp:
             return editor.serve(Path(tmp), argparse.Namespace(**options), cancel)
     options.update(
-        volumes=plan.workspace,
+        volumes=plan.workspace or owner is not None,
         shell_archive=approval(root, digest, "bash"),
         editors=archives if desktop else None,
     )
     args.center.queue = queue
     args.center.library = library_index.resources(*args.repo, frozenset(found))
-    return shared.launch(argparse.Namespace(**options), cancel, plan.slots)
+    return shared.launch(argparse.Namespace(**options), cancel, plan.slots, owner=owner)

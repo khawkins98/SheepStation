@@ -424,7 +424,7 @@ def mac_session(args, cmd):
             guard.mac_active = False
 
 
-def shared(work, cmd, listeners, cancel, args, rec):
+def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
     launch = run.linux_args(args.boot, work, False, args.live, work / "assets", True)
     launch += ["-device", "virtio-serial-device,id=ucport"]
     from contextlib import ExitStack
@@ -461,7 +461,7 @@ def shared(work, cmd, listeners, cancel, args, rec):
             return 130
         ids = []
         for slot, port in ports.items():
-            hello = line_from(port)
+            hello = line_from(port, dead=lambda: bool(cancel.signum))
             match = re.fullmatch(
                 rb"HELLO "
                 + slot.encode()
@@ -486,7 +486,9 @@ def shared(work, cmd, listeners, cancel, args, rec):
             service.bind(str(work / "S"))
             service.listen(2)
         stop = threading.Event()
-        mac = stack.enter_context(mac_session(args, cmd))
+        # In library Macs the GUI owns the actual disk and emulator. Only
+        # its pipe lifetime is exposed here. Never spawn or signal that Mac.
+        mac = owner if owner is not None else stack.enter_context(mac_session(args, cmd))
         threads = []
 
         def disconnect():
@@ -527,6 +529,8 @@ def shared(work, cmd, listeners, cancel, args, rec):
                 )
                 worker.start()
                 threads.append(worker)
+            if owner is not None:
+                owner.ready(work)
             while mac.poll() is None and not cancel.signum:
                 if (
                     linux.poll() is not None
@@ -577,7 +581,7 @@ def channels(args, selected):
     return slots + ("D" if getattr(args, "volumes", False) else "")
 
 
-def prepare(args, rec, work, selected=None):
+def prepare(args, rec, work, selected=None, *, companion=False):
     # All local build inputs and the approved package are chosen by the host.
     files = [
         "helper",
@@ -622,8 +626,13 @@ def prepare(args, rec, work, selected=None):
             raise ValueError("media digest mismatch")
     workspace = (
         sharing
-        and getattr(args, "action", None) == "workspace"
-        and getattr(args, "workspace_disk", None) is not None
+        and (
+            companion
+            or (
+                getattr(args, "action", None) == "workspace"
+                and getattr(args, "workspace_disk", None) is not None
+            )
+        )
         and center
         and center.library is not None
     )
@@ -734,7 +743,7 @@ def main():
     return launch(args, run.admission(gui=not args.vnc))
 
 
-def launch(args, cancel, selected=None):
+def launch(args, cancel, selected=None, *, owner=None):
     with ExitStack() as stack:
         rec = None
         if selected is None:
@@ -744,15 +753,23 @@ def launch(args, cancel, selected=None):
             rec = stack.enter_context(catalog.pin(args.state, rec["token"]))
             if not rec["visible"]:
                 raise SystemExit("Notes is hidden")
-        lock = stack.enter_context((args.state / "lease").open("a"))
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Companion installations hold their own exclusive runtime and
+        # package directory locks from verification through teardown.
+        if owner is None:
+            lock = stack.enter_context((args.state / "lease").open("a"))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         work = Path(
             stack.enter_context(
                 tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-apps-")
             )
         )
-        apps = prepare(args, rec, work, selected)
-        clone, exchange = session_media(work, apps, args, folder=bool(selected))
+        apps = prepare(args, rec, work, selected, companion=owner is not None)
+        if owner is None:
+            clone, exchange = session_media(work, apps, args, folder=bool(selected))
+            cmd = run.application_command(args, work, clone, exchange)
+        else:
+            run.gallery(work, apps, folder=True, show_apps=True)
+            cmd = None
         listeners = {}
         for slot in channels(args, selected):
             s = stack.enter_context(socket.socket(socket.AF_UNIX))
@@ -762,10 +779,9 @@ def launch(args, cancel, selected=None):
             s.bind(str(work / endpoint))
             s.listen(1)
             listeners[slot] = s
-        cmd = run.application_command(args, work, clone, exchange)
         if cancel.signum:
             return 130
-        return shared(work, cmd, listeners, cancel, args, rec)
+        return shared(work, cmd, listeners, cancel, args, rec, owner=owner)
 
 
 if __name__ == "__main__":

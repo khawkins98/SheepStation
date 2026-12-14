@@ -382,10 +382,14 @@ def probe(source: Path, sha256: str) -> bool:
     return True
 
 
-def install(source: Path, destination: Path, sha256: str) -> Path:
+def install(source: Path, destination: Path, sha256: str, *, companion=False) -> Path:
     """Install offline into a new private directory. Never register or launch."""
     with _locked(source):
         files = _manifest(source, sha256)
+        # SheepStation supplies and exclusively owns its Mac. Never copy or
+        # hash even the standalone installer’s clean Mac seed for a companion.
+        if companion:
+            del files["system.dsk"]
         # A partial destination blocks retries to protect an existing disk.
         # Reject bad media before reserving that path. Still verify each
         # private clone below in case an input changes after this check.
@@ -422,6 +426,9 @@ def install(source: Path, destination: Path, sha256: str) -> Path:
                     f"{files[prefix + name]['sha256']}  {name}\n" for name in names
                 )
                 _publish(destination / prefix / "pins", pins.encode())
+            if companion:
+                _publish(destination / "runtime.sha256", sha256.encode("ascii"))
+                return destination
             system = destination / "system.dsk"
             if os.path.lexists(root / "workspace.dsk"):
                 raise ValueError("workspace disk already present")
