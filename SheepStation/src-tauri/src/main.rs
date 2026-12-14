@@ -29,6 +29,8 @@ mod guest_tools;
 mod guest_settings;
 mod mac_pointer;
 mod sheepvm_import;
+mod dock_emblem;
+mod media_health;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -1439,6 +1441,12 @@ fn list_vms() -> Vec<VmProfile> {
 #[tauri::command]
 fn library_load_error() -> Option<String> {
     vm::manifest_unreadable_reason()
+}
+
+#[tauri::command]
+fn get_vm_media_health(id: String) -> Result<media_health::MediaHealthSummary, String> {
+    let profile = vm::get_profile(&id)?;
+    Ok(media_health::check_profile_media_health(&profile))
 }
 
 #[tauri::command]
@@ -6212,6 +6220,9 @@ fn spawn_vm(
                             if !ver.is_empty() {
                                 let os_name = format!("Mac OS {}", ver);
                                 record_background_manifest_result(&vm_id, "record OS version", vm::update_os_version(&vm_id, &os_name), &inspector, log_file.as_mut());
+                                if let Some(app) = app_handle.as_ref() {
+                                    sync_dock_emblem_from_app(app);
+                                }
                             }
                         }
                     }
@@ -6539,7 +6550,7 @@ fn launch_vm(
         env_vars,
         &state.inspector,
         &running,
-        Some(app),
+        Some(app.clone()),
         &state.next_run_id,
     ) {
         Ok(rv) => rv,
@@ -6559,6 +6570,8 @@ fn launch_vm(
         }
     }
     running.insert(id, rv);
+    drop(running);
+    sync_dock_emblem_from_app(&app);
     Ok(())
 }
 
@@ -6855,6 +6868,33 @@ fn hide_vm_window(id: String, state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
+fn sync_dock_emblem_from_app(app: &tauri::AppHandle) {
+    let app_state = app.state::<AppState>();
+    let running_ids: Vec<String> = {
+        let running = app_state.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.keys().cloned().collect()
+    };
+    let active_id = app_state
+        .last_focused_sdl3_vm_id
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let profiles: Vec<VmProfile> = running_ids
+        .iter()
+        .filter_map(|id| vm::get_profile(id).ok())
+        .collect();
+    let descriptors: Vec<dock_emblem::RunningMacDescriptor<'_>> = profiles
+        .iter()
+        .map(|profile| dock_emblem::RunningMacDescriptor {
+            id: &profile.id,
+            machine_target: &profile.machine_target,
+            os_version: profile.os_version.as_deref(),
+        })
+        .collect();
+    let emblem = dock_emblem::select_dock_emblem(&descriptors, active_id.as_deref());
+    dock_emblem::apply_dock_emblem(app, emblem);
+}
+
 fn activate_macos_process_pid(pid: u32) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -7074,6 +7114,7 @@ fn spawn_sdl3_event_thread(
                                     if let Ok(mut guard) = app_state.last_focused_sdl3_vm_id.lock() {
                                         *guard = Some(vm_id.clone());
                                     }
+                                    sync_dock_emblem_from_app(&app);
                                 }
                                 if let Ok(mut gs) = app_state.guest_settings_state.lock() {
                                     gs.focus_gate.record_focus(
@@ -8058,7 +8099,7 @@ fn force_stop_vm(id: String, state: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_running_vms(state: State<AppState>) -> Vec<String> {
+fn get_running_vms(app: tauri::AppHandle, state: State<AppState>) -> Vec<String> {
     let (candidates, reaped_threads): (Vec<(String, u64)>, Vec<std::thread::JoinHandle<()>>) = {
         let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
         let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
@@ -8079,6 +8120,7 @@ fn get_running_vms(state: State<AppState>) -> Vec<String> {
         paused.retain(|id| active_ids.contains(id.as_str()));
     }
     converge_pending_volumes_if_needed(&candidates, &state);
+    sync_dock_emblem_from_app(&app);
     candidates.into_iter().map(|(id, _)| id).collect()
 }
 
@@ -10002,7 +10044,7 @@ fn restore_vm_snapshot(
         Some(restore_env),
         &state.inspector,
         &running,
-        Some(app),
+        Some(app.clone()),
         &state.next_run_id,
     ) {
         Ok(rv) => rv,
@@ -10021,6 +10063,7 @@ fn restore_vm_snapshot(
     }
     running.insert(id.clone(), rv);
     drop(running);
+    sync_dock_emblem_from_app(&app);
 
     if has_swap_guard {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
@@ -16200,13 +16243,74 @@ struct MacMenuItems {
     edit_menu: tauri::menu::Submenu<tauri::Wry>,
 }
 
+const WEBVIEW_ZOOM_MIN: f64 = 0.75;
+const WEBVIEW_ZOOM_MAX: f64 = 2.0;
+const WEBVIEW_ZOOM_DEFAULT: f64 = 1.0;
+const WEBVIEW_ZOOM_STEP: f64 = 0.125;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebviewZoomAction {
+    In,
+    Out,
+    Reset,
+}
+
+#[derive(Default)]
+struct WebviewZoomState(Mutex<HashMap<String, f64>>);
+
+impl WebviewZoomState {
+    fn apply(&self, label: &str, action: WebviewZoomAction) -> f64 {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let current = guard.get(label).copied().unwrap_or(WEBVIEW_ZOOM_DEFAULT);
+        let next = next_webview_zoom(current, action);
+        if (next - WEBVIEW_ZOOM_DEFAULT).abs() < f64::EPSILON {
+            guard.remove(label);
+        } else {
+            guard.insert(label.to_string(), next);
+        }
+        next
+    }
+
+    fn remove(&self, label: &str) {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.remove(label);
+        }
+    }
+}
+
+// Clamp WebView zoom to safe bounds so repeated CmdOrCtrl+Shift+= / CmdOrCtrl+Shift+-
+// steps remain legible and recoverable via Actual Size (CmdOrCtrl+Shift+0).
+// Two-modifier shortcuts preserve IA spec 3.9.1 (the guest owns bare Command keys).
+// Design reference: utmapp/UTM (VMWizardView.swift, Apache-2.0) and
+// insidegui/VirtualBuddy (VirtualBuddyGuest/GuestAppDelegate.swift, BSD-2-Clause),
+// with original Rust implementation in SheepStation.
+fn next_webview_zoom(current: f64, action: WebviewZoomAction) -> f64 {
+    let raw = match action {
+        WebviewZoomAction::In => current + WEBVIEW_ZOOM_STEP,
+        WebviewZoomAction::Out => current - WEBVIEW_ZOOM_STEP,
+        WebviewZoomAction::Reset => WEBVIEW_ZOOM_DEFAULT,
+    };
+    raw.clamp(WEBVIEW_ZOOM_MIN, WEBVIEW_ZOOM_MAX)
+}
+
+fn webview_zoom_action_for_menu_id(id: &str) -> Option<WebviewZoomAction> {
+    match id {
+        "view.zoom_in" => Some(WebviewZoomAction::In),
+        "view.zoom_out" => Some(WebviewZoomAction::Out),
+        "view.zoom_reset" => Some(WebviewZoomAction::Reset),
+        _ => None,
+    }
+}
+
 // The frontend's closed command table remains authoritative for individual ids.
 // Admit each routed namespace here: a mac-only filter silently drops View and
 // Devices before their existing JavaScript actions can run.
 const FRONTEND_MENU_NAMESPACES: &[&str] = &["file.", "mac.", "view.", "devices.", "help."];
 
 fn frontend_menu_command(id: &str) -> bool {
-    !id.ends_with(".reason") && FRONTEND_MENU_NAMESPACES.iter().any(|prefix| id.starts_with(prefix))
+    !id.ends_with(".reason")
+        && webview_zoom_action_for_menu_id(id).is_none()
+        && FRONTEND_MENU_NAMESPACES.iter().any(|prefix| id.starts_with(prefix))
 }
 
 /// What the front window can currently do, as the frontend sees it.
@@ -16438,6 +16542,7 @@ macro_rules! silicon_sheep_invoke_handler {
     ($($extra:path),* $(,)?) => {
         tauri::generate_handler![
             list_vms,
+            get_vm_media_health,
             software_update_offers,
             apply_software_update_offer,
             defer_software_update_offer,
@@ -16683,6 +16788,7 @@ fn main() {
     let builder = builder
         .manage(StageOperations::default())
         .manage(PendingOpenQueue::new(initial_open_paths))
+        .manage(WebviewZoomState::default())
         .manage(AppState {
             running: Mutex::new(HashMap::new()),
             inspector: Arc::new(Mutex::new(HashMap::new())),
@@ -16746,6 +16852,15 @@ fn main() {
                 MenuItemBuilder::with_id("devices.release", "Release Input").build(app)?;
             let full_screen = MenuItemBuilder::with_id("view.fullscreen", "Full Screen")
                 .accelerator("CmdOrCtrl+Ctrl+F")
+                .build(app)?;
+            let zoom_in = MenuItemBuilder::with_id("view.zoom_in", "Zoom In")
+                .accelerator("CmdOrCtrl+Shift+=")
+                .build(app)?;
+            let zoom_out = MenuItemBuilder::with_id("view.zoom_out", "Zoom Out")
+                .accelerator("CmdOrCtrl+Shift+-")
+                .build(app)?;
+            let zoom_reset = MenuItemBuilder::with_id("view.zoom_reset", "Actual Size")
+                .accelerator("CmdOrCtrl+Shift+0")
                 .build(app)?;
 
             // Additional per-Mac and library verbs that previously existed only as buttons.
@@ -16819,6 +16934,10 @@ fn main() {
 
             let view_menu = SubmenuBuilder::new(app, "View")
                 .item(&full_screen)
+                .separator()
+                .item(&zoom_in)
+                .item(&zoom_out)
+                .item(&zoom_reset)
                 .separator()
                 .item(&emulator_window)
                 .item(&hide_emulator_window)
@@ -17027,6 +17146,17 @@ fn main() {
                     app.exit(0);
                     return;
                 }
+                if let Some(action) = webview_zoom_action_for_menu_id(&id) {
+                    if let Some((_, window)) = app
+                        .webview_windows()
+                        .into_iter()
+                        .find(|(_, window)| window.is_focused().unwrap_or(false))
+                    {
+                        let zoom = app.state::<WebviewZoomState>().apply(window.label(), action);
+                        let _ = window.set_zoom(zoom);
+                    }
+                    return;
+                }
                 if !frontend_menu_command(&id) {
                     return;
                 }
@@ -17105,6 +17235,14 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building SheepStation")
         .run(|app, event| {
+            if let tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } = &event
+            {
+                app.state::<WebviewZoomState>().remove(label);
+            }
             #[cfg(target_os = "macos")]
             match event {
                 // Clicking the Dock icon is the first thing a Mac user tries after closing a
@@ -17121,6 +17259,9 @@ fn main() {
                 tauri::RunEvent::ExitRequested {
                     code: None, api, ..
                 } => api.prevent_exit(),
+                tauri::RunEvent::ExitRequested {
+                    code: Some(_), ..
+                } => dock_emblem::apply_dock_emblem(app, None),
                 _ => {}
             }
             #[cfg(not(target_os = "macos"))]
@@ -17589,5 +17730,45 @@ mod tests {
             opened_urls_to_paths(&urls),
             vec!["/Users/test/My Mac.sheepstation", "/Users/test/Legacy.sheepvm"]
         );
+    }
+
+    #[test]
+    fn view_menu_declares_zoom_items_with_accelerators_and_clamped_bounds() {
+        assert!((WEBVIEW_ZOOM_MIN - 0.75).abs() < f64::EPSILON);
+        assert!((WEBVIEW_ZOOM_MAX - 2.0).abs() < f64::EPSILON);
+        assert!((WEBVIEW_ZOOM_DEFAULT - 1.0).abs() < f64::EPSILON);
+
+        assert_eq!(webview_zoom_action_for_menu_id("view.zoom_in"), Some(WebviewZoomAction::In));
+        assert_eq!(webview_zoom_action_for_menu_id("view.zoom_out"), Some(WebviewZoomAction::Out));
+        assert_eq!(webview_zoom_action_for_menu_id("view.zoom_reset"), Some(WebviewZoomAction::Reset));
+        assert_eq!(webview_zoom_action_for_menu_id("view.fullscreen"), None);
+
+        assert!(!frontend_menu_command("view.zoom_in"));
+        assert!(!frontend_menu_command("view.zoom_out"));
+        assert!(!frontend_menu_command("view.zoom_reset"));
+
+        let up = next_webview_zoom(WEBVIEW_ZOOM_DEFAULT, WebviewZoomAction::In);
+        assert!(up > WEBVIEW_ZOOM_DEFAULT && up <= WEBVIEW_ZOOM_MAX);
+        assert!((next_webview_zoom(WEBVIEW_ZOOM_MAX, WebviewZoomAction::In) - WEBVIEW_ZOOM_MAX).abs() < f64::EPSILON);
+
+        let down = next_webview_zoom(WEBVIEW_ZOOM_DEFAULT, WebviewZoomAction::Out);
+        assert!(down < WEBVIEW_ZOOM_DEFAULT && down >= WEBVIEW_ZOOM_MIN);
+        assert!((next_webview_zoom(WEBVIEW_ZOOM_MIN, WebviewZoomAction::Out) - WEBVIEW_ZOOM_MIN).abs() < f64::EPSILON);
+        assert!((next_webview_zoom(1.5, WebviewZoomAction::Reset) - WEBVIEW_ZOOM_DEFAULT).abs() < f64::EPSILON);
+
+        let state = WebviewZoomState::default();
+        let z1 = state.apply("main", WebviewZoomAction::In);
+        assert!(z1 > 1.0);
+        assert!((state.apply("help", WebviewZoomAction::Reset) - 1.0).abs() < f64::EPSILON);
+        assert!((state.apply("main", WebviewZoomAction::Reset) - 1.0).abs() < f64::EPSILON);
+        state.remove("main");
+
+        let src = include_str!("main.rs");
+        assert!(src.contains("MenuItemBuilder::with_id(\"view.zoom_in\", \"Zoom In\")"));
+        assert!(src.contains("MenuItemBuilder::with_id(\"view.zoom_out\", \"Zoom Out\")"));
+        assert!(src.contains("MenuItemBuilder::with_id(\"view.zoom_reset\", \"Actual Size\")"));
+        assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+=\")"));
+        assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+-\")"));
+        assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+0\")"));
     }
 }

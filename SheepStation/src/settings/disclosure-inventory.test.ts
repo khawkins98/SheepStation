@@ -173,7 +173,6 @@ describe("disclosure inventory", () => {
         "general:setting-name",
         "input:setting-hotkey",
         "input:setting-init_grab",
-        "input:setting-keycodes",
         "input:setting-mousegrabramp",
         "input:setting-mousegrabscale",
         "input:setting-mousewheellines",
