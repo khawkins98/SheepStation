@@ -94,6 +94,32 @@ body .cc-sidebar__header {
 }
 body .cc-sidebar__header strong { font-size: 12px; font-weight: 600; }
 body .library-count { padding: 0; background: none; color: var(--ss-text-muted); }
+body .library-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ss-border);
+  background: var(--ss-surface-alt);
+}
+body .library-controls__search {
+  flex: 1 1 130px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+body .library-controls__select {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+body .library-filter-empty {
+  gap: 8px;
+  padding: 20px 12px;
+}
 body .cc-list { padding: 5px; }
 body .vm-row { border: 0; border-radius: 6px; padding: 10px 8px; gap: 10px; }
 body .vm-row + .vm-row { margin-top: 3px; }
@@ -117,6 +143,38 @@ body .cc-detail--running { flex-basis: clamp(200px, 36vw, 360px); }
 body .cc-toolbar { padding: 1px 2px 8px; }
 body .detail-header { padding: 0 2px; }
 body .detail-header__actions { gap: 8px; }
+body .media-health {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 2px 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--ss-surface);
+  box-shadow: inset 0 0 0 1px var(--ss-border);
+  font-size: 11px;
+  line-height: 1.4;
+}
+body .media-health__badge {
+  font-size: 11px;
+  font-weight: 600;
+}
+body .media-health--healthy .media-health__badge { color: var(--ss-success); }
+body .media-health--warning {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ss-warning) 55%, var(--ss-border));
+  background: color-mix(in srgb, var(--ss-warning) 10%, var(--ss-surface));
+}
+body .media-health--error {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ss-danger) 55%, var(--ss-border));
+  background: color-mix(in srgb, var(--ss-danger) 10%, var(--ss-surface));
+}
+body .media-health__detail {
+  margin: 0;
+  color: var(--ss-text-muted);
+  overflow-wrap: anywhere;
+}
+body .media-health .btn { width: 100%; min-height: 32px; font-size: 11px; }
+body .error-banner__actions { flex-wrap: wrap; }
 body .library-utilities { gap: 8px; padding-top: 12px; }
 body .library-utilities__row { gap: 8px; }
 body .library-utilities__row .btn { flex: 1 0 auto; width: auto; padding-inline: 12px; }
