@@ -293,7 +293,7 @@ static void share(void)
 {
     if (ended || sharing || selected < 0) return;
     if (!mounted()) { revoke("Volume unavailable. Quit and reopen to try again."); return; }
-    if (!terminalSession('T')) { revoke("Sharing unavailable for this session."); return; }
+    if (!terminalSession('T')) { revoke("Sharing unavailable. Shut down and relaunch to retry."); return; }
     sharing = 1;
     output[0] = '+';
     ready = 1;
@@ -435,7 +435,7 @@ static void mouse(EventRecord *event)
         GlobalToLocal(&p);
         if (!FindControl(p, hit, &control) || !TrackControl(control, p, NULL)) break;
         if (control == action) {
-            if (sharing) revoke("Sharing stopped. Restart to share again.");
+            if (sharing) revoke("Sharing stopped. Shut down and relaunch to share again.");
             else share();
         } else if (!sharing) {
             for (int i = 0; i < count; i++)
@@ -478,7 +478,7 @@ int main(void)
     Rect button = {237, 380, 259, 510};
     action = NewControl(window, &button, (ConstStringPtr)"\pShare", true, 0, 0, 1, pushButProc, 0);
     if (!action) return 2;
-    status = "Sharing is off. You can share once per session.";
+    status = "Sharing is off. One share per Mac boot.";
     refresh();
     int busy = 0;
     while (!quit) {

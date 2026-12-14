@@ -69,6 +69,16 @@ resolves one signed offline desktop transaction. A separately approved
 shell can follow before users start. Per-app cached installation layers
 have independent package databases and cannot be overlaid here.
 
+For this profile only, the freshly generated Gallery requests a Finder
+window for **Linux Applications**. The host resolves the root-level folder
+by catalogue ID and sets the third Finder information word in both classic
+HFS master directory blocks before wrapping the disk. See the traditional
+open-window chain in [Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html).
+If the hint cannot be set or Finder ignores it, open the folder manually.
+The startup disk is never a target of this preparation. Software Center
+can open **Volume Sharing** from its File menu. The chooser still requires
+the user to select a volume and explicitly start sharing.
+
 Each document manager runs as its own Linux user. Each app launch checks
 the mapped executable and starts a fresh view history. Every credited
 image has a matching process and compositor observation. Quit can open

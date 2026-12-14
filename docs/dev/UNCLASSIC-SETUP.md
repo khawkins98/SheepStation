@@ -15,13 +15,19 @@ emulator chosen for other Macs.
 2. Choose **Open Workspace**. The host needs a free boot slot and the GUI
    lease. The Linux VM starts first. Its user accounts, homes and installed
    filesystem live in RAM. Linux runs offline. Mac OS 9 keeps product NAT. The Mac window appears after the workers are ready.
-3. In Finder open **Gallery → Linux Applications → Software Center**.
+3. In Finder, open **Software Center** in the **Linux Applications**
+   window. If the window is closed, open **Gallery → Linux Applications**.
    **Installed** shows the shortcuts available now. Type to search, use
    the arrow keys to select a result and press Command-O to open it.
    Command-T shows the four document apps. Command-F searches the approved
    package index. A listing by itself cannot install or run code.
+   **Install** and **Remove** queue changes to Firefox and Calculator.
+   Check the names at the bottom of the window. **Undo** cancels one
+   change and **Undo All** restores both choices. To apply the changes,
+   shut down from Finder and use **Open Workspace** again.
 4. Save documents on the Mac startup disk if they should survive restart.
-   Open **Volume Sharing**, choose the startup volume and click **Share**.
+   Choose **File → Open Volume Sharing…** in Software Center or open the
+   **Volume Sharing** icon. Choose the startup volume and click **Share**.
    This grants **every Linux app read and write access to the whole selected
    volume**, including system files. Use only a disposable test system
    without secrets. GTK file choosers have a **Mac OS 9** bookmark.
