@@ -124,6 +124,9 @@ export const APP_GLOBAL_MENU_IDS: readonly string[] = [
   "file.import",
   "file.newmac",
   "help.faq",
+  "view.zoom_in",
+  "view.zoom_out",
+  "view.zoom_reset",
 ];
 
 /** Library commands that require no selected Mac, including a cold-window handoff. */
