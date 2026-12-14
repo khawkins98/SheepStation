@@ -167,7 +167,14 @@ func worker(slot, dir string) (*exec.Cmd, error) {
 		// into a stale compositor and leave thumbnail services behind.
 		cmd = exec.Command("/usr/bin/dbus-run-session", "--", "/tmp/library-helper", "--managed", name)
 		cmd.Dir = home
-		env = append(env, "PWD="+home, "TMPDIR="+tmp, "GSETTINGS_BACKEND=memory", "XDG_CURRENT_DESKTOP=XFCE")
+		// Inherited XDG overrides must not redirect private app state
+		// outside this launch, especially onto a shared Mac volume.
+		env = append(env, "PWD="+home, "TMPDIR="+tmp,
+			"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+			"XDG_DATA_HOME="+filepath.Join(home, ".local/share"),
+			"XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
+			"XDG_STATE_HOME="+filepath.Join(home, ".local/state"),
+			"GSETTINGS_BACKEND=memory", "XDG_CURRENT_DESKTOP=XFCE")
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = append(env, "HOME="+home, "XDG_RUNTIME_DIR="+runtime)

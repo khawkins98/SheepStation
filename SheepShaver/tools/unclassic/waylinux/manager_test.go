@@ -9,6 +9,15 @@ import (
 )
 
 func TestManagedCommands(t *testing.T) {
+	storage := map[string]string{
+		"XDG_CONFIG_HOME": ".config",
+		"XDG_DATA_HOME":   ".local/share",
+		"XDG_CACHE_HOME":  ".cache",
+		"XDG_STATE_HOME":  ".local/state",
+	}
+	for key := range storage {
+		t.Setenv(key, "/mac/unsafe")
+	}
 	t.Setenv("HOME", "/home/original")
 	t.Setenv("XDG_RUNTIME_DIR", "/run/original")
 	tmp := t.TempDir()
@@ -32,7 +41,17 @@ func TestManagedCommands(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if name == "firefox" || name == "galculator" {
+		legacy := name == "firefox" || name == "galculator"
+		for key, leaf := range storage {
+			want := filepath.Join(dir, "Home", leaf)
+			if legacy {
+				want = "/mac/unsafe"
+			}
+			if !slices.Contains(cmd.Environ(), key+"="+want) {
+				t.Fatalf("slot %s needs %s=%s", slot, key, want)
+			}
+		}
+		if legacy {
 			want := []string{"/tmp/helper", "--rgb"}
 			if name == "firefox" {
 				want = append(want, "--browser")
