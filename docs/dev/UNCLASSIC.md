@@ -696,6 +696,16 @@ redraw any exposed region after another window moves. A draw credit follows
 `EndUpdate`. It lets the sender advance and says nothing about host display
 timing.
 
+On macOS, the native SDL window can wait another main-loop interval
+after the redraw thread has staged a changed frame. For a paired launch,
+a successful off-thread refresh enqueue also posts an empty main-queue
+callback. It gives Cocoa a reason to return to the SDL event pump. The
+existing generation-checked SDL callback still owns presentation. The
+wake holds no surface, window or driver state and may arrive late.
+It applies to all queued refreshes in that session, including cursor
+damage. Hidden windows, headless drivers and inactive main loops keep
+their existing scheduling. Guest VBL and scanout cadence are unchanged.
+
 For a scheduling experiment append `--poll-firefox` to the
 `applications/build.sh` command before preparing a new kit. Omit it for
 the control build. The managed Firefox client briefly requests zero sleep

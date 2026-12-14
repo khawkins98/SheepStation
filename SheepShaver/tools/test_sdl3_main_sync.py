@@ -23,10 +23,10 @@ class SDL3MainSyncTest(unittest.TestCase):
         cls.binary = cls.compile_body(cls.body, 'production')
 
     @classmethod
-    def compile_body(cls, body, name):
+    def compile_body(cls, body, name, fixture=FIXTURE):
         cpp = Path(cls.directory.name) / f'{name}.cpp'
         binary = Path(cls.directory.name) / name
-        cpp.write_text(FIXTURE.read_text().replace('@PRODUCTION@', body))
+        cpp.write_text(fixture.read_text().replace('@PRODUCTION@', body))
         result = subprocess.run(
             ['c++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-pthread',
              '-fsanitize=address', '-fno-omit-frame-pointer', str(cpp), '-o', str(binary)],
@@ -119,6 +119,24 @@ int main() {
             result.stderr,
         )
         self.assertIn('19 additional inactive worker call(s) refused', result.stderr)
+
+
+    def test_paired_refresh_wake_preserves_queue_ownership(self):
+        source = SOURCE.read_text()
+        start = source.index('static void enable_refresh_driven_present()\n{')
+        end = source.index('\nvoid update_sdl_video(', start)
+        binary = self.compile_body(source[start:end], 'refresh',
+                                   FIXTURE.with_name('sdl3_refresh_present_fixture.cpp'))
+        # Each process latches its launch configuration once.
+        for pair, socket, expected in ((None, None, 0), ('relative', None, 0),
+                                       ('/paired', '/conflict', 0), ('/paired', None, 1)):
+            with self.subTest(pair=pair, socket=socket):
+                env = os.environ.copy()
+                for key, value in (('NS_UNCLASSIC_PAIR', pair), ('NS_UNCLASSIC_SOCKET', socket)):
+                    env.pop(key, None)
+                    if value is not None:
+                        env[key] = value
+                subprocess.run([binary, str(expected)], env=env, check=True, timeout=15)
 
 
 if __name__ == '__main__':
