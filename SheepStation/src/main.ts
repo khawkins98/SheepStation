@@ -786,6 +786,7 @@ async function startMac(id: string): Promise<void> {
       // this fresh guest waits for its own supervisor state.
       guestVmRuntimeStatusByVm.clear(id);
       runningVmIds.add(id);
+      sdl3SeamlessByVm.set(id, Boolean(vms.find((vm) => vm.id === id)?.seamless));
       await emit("vm-running-state", { id, running: true });
       emulatorUnavailable = false;
       errorBanner = null;
@@ -4902,7 +4903,11 @@ function bindEvents() {
           if (appliedLive) {
             showToast("Applied live", "success", 1600);
           } else if (isRunning && !isMetadata) {
-            const label = key === "ramsize" ? "Mac Memory" : key;
+            const label = key === "ramsize"
+              ? "Mac Memory"
+              : key === "seamless"
+              ? "Start in Seamless Mode"
+              : key;
             showToast(`${label} updated — takes effect on next restart`, "info", 3000);
           } else {
             showToast("Saved", "success", 1600);
@@ -6053,8 +6058,12 @@ async function handleAction(e: Event) {
 
     case "toggle-sdl3-seamless":
       if (id) {
-        const nextWant = !(sdl3SeamlessByVm.get(id) ?? false);
         try {
+          let current = sdl3SeamlessByVm.get(id);
+          if (current === undefined) {
+            current = await invoke<boolean>("get_vm_seamless", { id }).catch(() => false);
+          }
+          const nextWant = !current;
           const active = await invoke<boolean>("set_vm_seamless", { id, want: nextWant });
           sdl3SeamlessByVm.set(id, active);
           if (active) sdl3FullscreenByVm.set(id, false);

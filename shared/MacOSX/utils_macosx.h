@@ -31,7 +31,7 @@ struct NSManagedChromeCallbacks {
 	void (*emit_menu_action)(const char *action);
 	bool (*emit_close_requested)(void);
 	void (*set_resolution_locked)(bool locked);
-	void (*set_seamless)(bool enabled);
+	bool (*set_seamless)(bool enabled);
 };
 
 void ns_macosx_install_managed_chrome(SDL_Window *window, const NSManagedChromeCallbacks *callbacks);

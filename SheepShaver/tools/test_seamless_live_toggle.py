@@ -33,7 +33,7 @@ class TestSeamlessLiveToggleContracts(unittest.TestCase):
         utils_h = UTILS_H.read_text()
         utils_mm = UTILS_MM.read_text()
 
-        self.assertIn('void (*set_seamless)(bool enabled);', utils_h)
+        self.assertIn('bool (*set_seamless)(bool enabled);', utils_h)
         self.assertIn('void ns_macosx_chrome_set_seamless(bool seamless);', utils_h)
         self.assertIn('void ns_macosx_seamless_status_item_set(', utils_h)
 

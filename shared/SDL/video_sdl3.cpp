@@ -1053,9 +1053,9 @@ static void sdl3_chrome_set_resolution_locked(bool locked)
 		resize_pending_wh.store(0, std::memory_order_relaxed);
 }
 
-static void sdl3_chrome_set_seamless(bool enabled)
+static bool sdl3_chrome_set_seamless(bool enabled)
 {
-	(void)SDLVideoSetSeamless(enabled ? 1 : 0);
+	return SDLVideoSetSeamless(enabled ? 1 : 0);
 }
 
 static const NSManagedChromeCallbacks s_managed_chrome_callbacks = {
@@ -2020,6 +2020,8 @@ static void ensure_managed_chrome_installed_on_main(SDL_Window *window)
 	ns_macosx_chrome_set_resolution_locked(s_resolution_locked.load(std::memory_order_relaxed));
 	ns_macosx_chrome_set_cpu_percent(ns_process_cpu_percent());
 	ns_macosx_chrome_set_fullscreen(is_fullscreen(window));
+	// Authoritative engine seamless state always overrides stale cached chrome JSON.
+	ns_macosx_chrome_set_seamless(s_seamless_enabled.load(std::memory_order_acquire));
 }
 #endif
 
@@ -4258,6 +4260,7 @@ bool SDLVideoSetFullscreen(int want)
 				if (enter) {
 					s_seamless_last_mouse_ignore = 0;
 					s_seamless_mouse_ignored.store(false, std::memory_order_release);
+					ns_macosx_seamless_status_item_set(NULL, false, NULL, NULL);
 					ns_restore_window_opaque(sdl_window);
 					if (sdl_texture)
 						SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
@@ -4276,9 +4279,15 @@ bool SDLVideoSetFullscreen(int want)
 			SDL_SyncWindow(sdl_window);
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
 			if (s_seamless_enabled && !enter) {
+				if (native_sdl3_chrome_enabled())
+					ns_macosx_chrome_set_seamless(true);
+				SDL_SetWindowResizable(sdl_window, false);
+				SDL_SetWindowBordered(sdl_window, false);
+				SDL_SyncWindow(sdl_window);
 				make_window_transparent(sdl_window);
 				if (sdl_texture)
 					SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_BLEND);
+				seamless_status_item_sync_on_main(true);
 			}
 			if (native_sdl3_chrome_enabled())
 				ns_macosx_chrome_set_fullscreen(enter);
@@ -4406,6 +4415,17 @@ bool SDLVideoSetSeamless(int want)
 			ok = true;
 		} else {
 			ns_macosx_seamless_status_item_set(NULL, false, NULL, NULL);
+			if (is_fullscreen(sdl_window)) {
+				suppress_programmatic_resize_echoes();
+				if (!SDL_SetWindowFullscreen(sdl_window, false))
+					return;
+				SDL_SyncWindow(sdl_window);
+				display_type = DISPLAY_WINDOW;
+				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 0);
+				if (native_sdl3_chrome_enabled())
+					ns_macosx_chrome_set_fullscreen(false);
+			}
+			s_seamless_in_fullscreen.store(false, std::memory_order_release);
 			suppress_programmatic_resize_echoes();
 			ns_restore_window_opaque(sdl_window);
 			SDL_SetWindowBordered(sdl_window, true);
@@ -4494,6 +4514,8 @@ bool SDLVideoSyncChrome(const char *json)
 			if (!SDL_RunOnMainThread([](void *userdata) {
 				std::string *str = static_cast<std::string *>(userdata);
 				ns_macosx_update_managed_chrome(str->c_str());
+				// Engine s_seamless_enabled owns seamless transitions rather than stale chrome JSON.
+				ns_macosx_chrome_set_seamless(s_seamless_enabled.load(std::memory_order_acquire));
 				delete str;
 			}, copy, false)) {
 				delete copy;
@@ -5590,9 +5612,15 @@ static void do_toggle_fullscreen(void)
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
 			if (s_seamless_enabled) {
 				s_seamless_in_fullscreen.store(false, std::memory_order_release);
+				if (native_sdl3_chrome_enabled())
+					ns_macosx_chrome_set_seamless(true);
+				SDL_SetWindowResizable(sdl_window, false);
+				SDL_SetWindowBordered(sdl_window, false);
+				SDL_SyncWindow(sdl_window);
 				make_window_transparent(sdl_window);
 				if (sdl_texture)
 					SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_BLEND);
+				seamless_status_item_sync_on_main(true);
 			}
 			if (native_sdl3_chrome_enabled())
 				ns_macosx_chrome_set_fullscreen(false);
@@ -5609,6 +5637,7 @@ static void do_toggle_fullscreen(void)
 				s_seamless_in_fullscreen.store(true, std::memory_order_release);
 				s_seamless_last_mouse_ignore = 0;
 				s_seamless_mouse_ignored.store(false, std::memory_order_release);
+				ns_macosx_seamless_status_item_set(NULL, false, NULL, NULL);
 				ns_restore_window_opaque(sdl_window);
 				if (sdl_texture)
 					SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
@@ -9734,6 +9763,14 @@ extern "C" void VideoPlatformResetForRestart(void)
 
 	if (sdl_update_video_mutex)
 		SDL_LockMutex(sdl_update_video_mutex);
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+	s_seamless_mask.clear();
+	s_seamless_collect_buf.clear();
+	s_seamless_last_version = 0;
+	s_seamless_last_ok = false;
+	s_seamless_mask_w = 0;
+	s_seamless_mask_h = 0;
+#endif
 	s_ati_native_scanout_reset_requested.store(true, std::memory_order_release);
 	s_ati_native_scanout_active = false;
 	if (console_frame_enabled())

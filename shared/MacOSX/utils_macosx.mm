@@ -100,28 +100,31 @@ static void remove_transparent_observers(NSWindow *cocoaWindow, bool force)
 	s_transparent_observed_window = nil;
 }
 
-static void ssSetContentLayersOpaque(NSWindow *cocoaWindow, BOOL opaque)
+static void ssSetLayerTreeOpaque(CALayer *layer, BOOL opaque)
 {
-	NSView *cv = [cocoaWindow contentView];
-	if (!cv) {
+	if (!layer) {
 		return;
 	}
-	CALayer *root = [cv layer];
-	if (root) {
-		[root setOpaque:opaque];
-		for (CALayer *sub in [root sublayers]) {
-			[sub setOpaque:opaque];
-		}
+	[layer setOpaque:opaque];
+	for (CALayer *sub in [layer sublayers]) {
+		ssSetLayerTreeOpaque(sub, opaque);
 	}
-	for (NSView *subview in [cv subviews]) {
-		CALayer *sl = [subview layer];
-		if (sl) {
-			[sl setOpaque:opaque];
-			for (CALayer *ssub in [sl sublayers]) {
-				[ssub setOpaque:opaque];
-			}
-		}
+}
+
+static void ssSetViewTreeLayersOpaque(NSView *view, BOOL opaque)
+{
+	if (!view) {
+		return;
 	}
+	ssSetLayerTreeOpaque([view layer], opaque);
+	for (NSView *subview in [view subviews]) {
+		ssSetViewTreeLayersOpaque(subview, opaque);
+	}
+}
+
+static void ssSetContentLayersOpaque(NSWindow *cocoaWindow, BOOL opaque)
+{
+	ssSetViewTreeLayersOpaque([cocoaWindow contentView], opaque);
 }
 
 // Adapted from https://github.com/zydeco/macemu/tree/rootless/ for opt-in
@@ -494,14 +497,20 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 
 - (void)handleToggleSeamless:(id)sender {
 	(void)sender;
-	const BOOL next = !_seamless;
+	const BOOL prev = _seamless;
+	const BOOL next = !prev;
 	if (_callbacks.set_seamless) {
-		_callbacks.set_seamless(next ? true : false);
+		if (!_callbacks.set_seamless(next ? true : false)) {
+			[self syncInteractiveControls];
+			return;
+		}
 	} else {
 		[self setSeamlessHidden:next];
 	}
 	[self syncInteractiveControls];
-	[self emitAction:(_seamless ? @"view.seamless_entered" : @"view.seamless_exited")];
+	if (_seamless != prev) {
+		[self emitAction:(_seamless ? @"view.seamless_entered" : @"view.seamless_exited")];
+	}
 }
 
 - (void)handleToolbarResolution:(id)sender {
@@ -938,13 +947,16 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 		if (_window && _toolbar && [_window toolbar] == _toolbar) {
 			[_window setToolbar:nil];
 		}
-	} else if (_window && _toolbar && [_window toolbar] != _toolbar &&
-	           (([_window styleMask] & NSWindowStyleMaskTitled) != 0)) {
-		[_window setToolbar:_toolbar];
-		if (@available(macOS 11.0, *)) {
-			[_window setToolbarStyle:NSWindowToolbarStyleUnifiedCompact];
+	} else {
+		ssUpdateSeamlessStatusBar(nil, NO, nil, NULL);
+		if (_window && _toolbar && [_window toolbar] != _toolbar &&
+		    (([_window styleMask] & NSWindowStyleMaskTitled) != 0)) {
+			[_window setToolbar:_toolbar];
+			if (@available(macOS 11.0, *)) {
+				[_window setToolbarStyle:NSWindowToolbarStyleUnifiedCompact];
+			}
+			[_toolbar setVisible:!_fullscreen];
 		}
-		[_toolbar setVisible:!_fullscreen];
 	}
 	[self syncInteractiveControls];
 }
@@ -1235,6 +1247,8 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	}
 	if (_seamless) {
 		ssUpdateSeamlessStatusBar(_window, YES, _macName, &_callbacks);
+	} else {
+		ssUpdateSeamlessStatusBar(nil, NO, nil, NULL);
 	}
 	[self rebuildSubmenusWithState:dict];
 	[self syncInteractiveControls];
@@ -1509,12 +1523,13 @@ static SSSeamlessStatusBarController *g_seamlessStatusBar = nil;
 	[self retain];
 	dispatch_async(dispatch_get_main_queue(), ^{
 		if (g_seamlessStatusBar == self) {
+			BOOL exited = YES;
 			if (_callbacks.set_seamless) {
-				_callbacks.set_seamless(false);
+				exited = _callbacks.set_seamless(false) ? YES : NO;
 			} else if (g_managedChrome) {
 				[g_managedChrome setSeamlessHidden:NO];
 			}
-			if (_callbacks.emit_menu_action) {
+			if (exited && _callbacks.emit_menu_action) {
 				_callbacks.emit_menu_action("view.seamless_exited");
 			}
 		}

@@ -539,10 +539,15 @@ impl RpcClient {
 
     #[allow(dead_code)]
     pub fn get_seamless(&mut self) -> Result<bool, String> {
-        let raw = self.invoke_get_string(METHOD_GET_SEAMLESS)?;
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_GET_SEAMLESS)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
         let v: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|e| format!("Invalid get_seamless JSON: {}", e))?;
-        Ok(v.get("seamless").and_then(|x| x.as_bool()).unwrap_or(false))
+        v.get("seamless")
+            .and_then(|x| x.as_bool())
+            .ok_or_else(|| format!("Invalid get_seamless payload (missing 'seamless' bool): {raw}"))
     }
 
     #[allow(dead_code)]
@@ -1630,6 +1635,25 @@ mod tests {
         let err = client.set_seamless(Some(false)).unwrap_err();
         assert!(err.contains("Seamless mode transition failed"), "got: {err}");
         server.join().unwrap();
+
+        let (client_stream2, mut server_stream2) = UnixStream::pair().unwrap();
+        let server2 = thread::spawn(move || {
+            let mut get_req = [0u8; 12];
+            server_stream2.read_exact(&mut get_req).unwrap();
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, 2] {
+                server_stream2.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream2.write_all(b"{}").unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream2.write_all(&w.to_be_bytes()).unwrap();
+            }
+        });
+        let mut client2 = RpcClient {
+            stream: client_stream2,
+        };
+        let schema_err = client2.get_seamless().unwrap_err();
+        assert!(schema_err.contains("missing 'seamless' bool"), "got: {schema_err}");
+        server2.join().unwrap();
     }
 
     #[test]
