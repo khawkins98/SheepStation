@@ -56,6 +56,9 @@
 #define ATI_RAGE128_SCALE_3D_CNTL 0x1a00u
 #define ATI_RAGE128_SCALE_TEX_MAP_AEN 0x40000000u
 #define ATI_RAGE128_SCALE_SRC_3D_SEL 0x80000000u
+#define ATI_RAGE128_FOG_TABLE_INDEX 0x1a14u
+#define ATI_RAGE128_FOG_TABLE_DATA 0x1a18u
+#define ATI_RAGE128_FOG_TABLE_ENTRIES 256u
 #define ATI_RAGE128_DP_WRITE_MSK 0x16ccu
 #define ATI_RAGE128_DP_WRITE_MSK_ALL 0xffffffffu
 #define ATI_RAGE128_MC_SRC1_CNTL 0x19d8u
@@ -93,6 +96,10 @@
 #define ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG_ST 0x000000a7u
 #define ATI_RAGE128_TEX_CNTL_TEXTURE_EN 0x00000010u
 #define ATI_RAGE128_TEX_CNTL_FOG_EN 0x00000080u
+#define ATI_RAGE128_TEX_CNTL_ALPHA_EN 0x00000200u
+#define ATI_RAGE128_TEX_CNTL_ALPHA_TEST_EN 0x00000400u
+#define ATI_RAGE128_TEX_CNTL_TEX_ALPHA_CUTOUT 0x00002000u
+#define ATI_RAGE128_MISC_FOG_TABLE 0x00004000u
 #define ATI_RAGE128_681_VC_CNTL_TRI_LIST3_RING 0x00030034u
 #define ATI_RAGE128_PM4_TRI_SHAPE_SLOTS 16u
 #define ATI_RAGE128_PM4_SAMPLE_SLOTS 5u
@@ -620,7 +627,9 @@ typedef bool (*AtiRage128ProbePrim32Fn)(void *opaque,
                                         uint32_t prim_tex_combine,
                                         uint32_t tex_size_pitch,
                                         const uint32_t *tex_offsets,
-                                        uint16_t tex_offset_valid);
+                                        uint16_t tex_offset_valid,
+                                        const uint8_t *fog_table,
+                                        bool fog_table_valid);
 
 enum AtiRage128ProbePrimFlushReason {
 	ATI_RAGE128_PRIM_FLUSH_PACKET = 0,
@@ -781,22 +790,62 @@ static inline uint32_t AtiRage128ApplyTextureAlphaState(
 	    ? texture : texture | 0xff000000u;
 }
 
+/* ATI Rage 128 Pro alpha test, alpha blend, and 1-bit ARGB1555 cutout helpers.
+ * Clean-room implementation against ATI Rage 128 register semantics (RRG / r128_reg.h);
+ * scenario leads: codingncaffeine/OpenPowerMac, amcchord/ClassicMac d5ca30c534. */
+static inline bool AtiRage128AlphaCompare(uint32_t function,
+                                          uint8_t alpha, uint8_t ref)
+{
+	switch (function) {
+	case 1u: return alpha < ref;
+	case 2u: return alpha <= ref;
+	case 3u: return alpha == ref;
+	case 4u: return alpha >= ref;
+	case 5u: return alpha > ref;
+	case 6u: return alpha != ref;
+	case 7u: return true;
+	default: return false;
+	}
+}
+
+static inline uint32_t AtiRage128BlendFactorValue(
+	uint32_t factor, uint32_t s, uint32_t d, uint32_t sa, uint32_t da,
+	bool is_alpha)
+{
+	switch (factor) {
+	case 0u: return 0u;                           /* ZERO */
+	case 1u: return 255u;                         /* ONE */
+	case 2u: return s;                            /* SRC_COLOR */
+	case 3u: return 255u - s;                     /* INV_SRC_COLOR */
+	case 4u: return sa;                           /* SRC_ALPHA */
+	case 5u: return 255u - sa;                    /* INV_SRC_ALPHA */
+	case 6u: return da;                           /* DST_ALPHA */
+	case 7u: return 255u - da;                    /* INV_DST_ALPHA */
+	case 8u: return d;                            /* DST_COLOR */
+	case 9u: return 255u - d;                     /* INV_DST_COLOR */
+	case 10u:                                     /* SRC_ALPHA_SATURATE */
+		if (is_alpha)
+			return 255u;
+		return sa < (255u - da) ? sa : (255u - da);
+	default: return 0u;
+	}
+}
+
 static inline bool AtiRage128BlendStateSupported(uint32_t texture_cntl,
                                                  uint32_t misc_3d_state)
 {
-	const bool alpha_enabled = (texture_cntl & 0x00000200u) != 0u;
-	if ((texture_cntl & 0x00000400u) != 0u)
-		return false;
-	if (!alpha_enabled)
+	/* TEX_CNTL bit 10 (0x0400) enables alpha test using MISC_3D_STATE bits 26:24
+	 * (ALPHA_TEST 0..7) and 7:0 (REF_ALPHA), all of which are implemented. */
+	if ((texture_cntl & ATI_RAGE128_TEX_CNTL_ALPHA_EN) == 0u)
 		return true;
-	/* SDK 6.6.3/RRG MISC_3D_STATE defines equation, source factor, then
-	 * destination factor. Admit only the three exact Ps tuples measured in
-	 * Deus Ex; accepting factors independently would silently license their
-	 * many unimplemented combinations. */
-	const uint32_t blend = misc_3d_state & 0x00ff3000u;
-	return blend == 0x00540000u || /* SRC_ALPHA, INV_SRC_ALPHA */
-	       blend == 0x00280000u || /* DST_COLOR, SRC_COLOR */
-	       blend == 0x00310000u;   /* ONE, INV_SRC_COLOR */
+	/* Bits 13:12 select the blend equation (0 = ADD); bits 19:16 and 23:20 select
+	 * hardware source and destination blend factors 0..10. Keep equation != 0 and
+	 * reserved factor codes 11..15 fail-closed. */
+	if ((misc_3d_state & 0x00003000u) != 0u)
+		return false;
+	const uint32_t src_factor = (misc_3d_state >> 16u) & 0x0fu;
+	const uint32_t dst_factor = (misc_3d_state >> 20u) & 0x0fu;
+	return src_factor <= 10u && dst_factor <= 10u;
 }
 
 static inline bool AtiRage128BlendRGBA(uint32_t texture_cntl,
@@ -807,30 +856,26 @@ static inline bool AtiRage128BlendRGBA(uint32_t texture_cntl,
 	if (result == NULL ||
 	    !AtiRage128BlendStateSupported(texture_cntl, misc_3d_state))
 		return false;
-	if ((texture_cntl & 0x00000200u) == 0u) {
+	if ((texture_cntl & ATI_RAGE128_TEX_CNTL_ALPHA_EN) == 0u) {
 		*result = source;
 		return true;
 	}
-	const uint32_t blend = misc_3d_state & 0x00ff3000u;
+	const uint32_t src_factor = (misc_3d_state >> 16u) & 0x0fu;
+	const uint32_t dst_factor = (misc_3d_state >> 20u) & 0x0fu;
+	const uint32_t sa = (source >> 24u) & 0xffu;
+	const uint32_t da = (destination >> 24u) & 0xffu;
 	uint32_t out = 0u;
 	for (unsigned shift = 0u; shift <= 24u; shift += 8u) {
 		const uint32_t s = (source >> shift) & 0xffu;
 		const uint32_t d = (destination >> shift) & 0xffu;
-		uint32_t value = 0u;
-		if (blend == 0x00540000u) {
-			const uint32_t sa = source >> 24u;
-			value = (s * sa + d * (255u - sa)) / 255u;
-		} else if (blend == 0x00280000u) {
-			/* SRC=DST_COLOR and DST=SRC_COLOR: S*D + D*S. */
-			value = (2u * s * d) / 255u;
-			if (value > 255u) value = 255u;
-		} else if (blend == 0x00310000u) {
-			/* SRC=ONE and DST=INV_SRC_COLOR: S + D*(1-S). */
-			value = s + (d * (255u - s)) / 255u;
-			if (value > 255u) value = 255u;
-		} else {
-			return false;
-		}
+		const bool is_alpha = shift == 24u;
+		const uint32_t sf = AtiRage128BlendFactorValue(
+		    src_factor, s, d, sa, da, is_alpha);
+		const uint32_t df = AtiRage128BlendFactorValue(
+		    dst_factor, s, d, sa, da, is_alpha);
+		uint32_t value = (s * sf + d * df) / 255u;
+		if (value > 255u)
+			value = 255u;
 		out |= value << shift;
 	}
 	*result = out;
@@ -1054,6 +1099,25 @@ static inline uint32_t AtiRage128ApplyFogRGBA(uint32_t color,
 		out |= clamped << shift;
 	}
 	return out;
+}
+
+/* ATI Rage 128 Pro 256-entry FOG_TABLE lookup (MISC_3D_STATE bit 14 = 0x4000,
+ * FOG_TABLE_INDEX 0x1a14, FOG_TABLE_DATA 0x1a18). Clean-room implementation
+ * against ATI Rage 128 register semantics; scenario lead: codingncaffeine/OpenPowerMac. */
+static inline float AtiRage128LookupFogTable(const uint8_t *fog_table, float z)
+{
+	if (fog_table == NULL || !(z > -1048576.0f) || !(z < 1048576.0f))
+		return 1.0f;
+	float clamped = z;
+	if (clamped < 0.0f) clamped = 0.0f;
+	if (clamped > 1.0f) clamped = 1.0f;
+	const float pos = clamped * 255.0f;
+	const uint32_t idx0 = (uint32_t)pos;
+	const uint32_t idx1 = idx0 < 255u ? idx0 + 1u : 255u;
+	const float frac = pos - (float)idx0;
+	const float v0 = (float)fog_table[idx0];
+	const float v1 = (float)fog_table[idx1];
+	return (v0 + (v1 - v0) * frac) / 255.0f;
 }
 
 struct AtiRage128ProbeAccess {
@@ -3111,6 +3175,9 @@ struct AtiRage128ProbeDevice {
 	bool pm4_vc_fpu_setup_valid;
 	uint32_t pm4_constant_color;
 	bool pm4_constant_color_valid;
+	uint8_t pm4_fog_table[ATI_RAGE128_FOG_TABLE_ENTRIES];
+	uint32_t pm4_fog_table_index;
+	bool pm4_fog_table_valid;
 	/* Accepted primitives are only batch-adjacent while no PM4 packet or
 	 * rejected sink separates them. This is an upper bound on host batching,
 	 * not permission to defer guest-visible writes across the named breaks. */

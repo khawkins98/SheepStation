@@ -43,8 +43,12 @@ assert "max_v" not in prim
 assert "i + 2u < vertex_count" in prim
 assert "ati_live_framebuffer_width.load" in prim
 assert "ati_live_framebuffer_height.load" in prim
-assert "framebuffer_width > dst_pitch_pixels" in prim
-assert "z_pitch_pixels < framebuffer_width" in prim
+assert "sc_right >= dst_pitch_pixels" in prim
+assert "z_pitch_pixels < render_width" in prim
+assert "ATI_RAGE128_TEX_CNTL_TEX_ALPHA_CUTOUT" in prim
+assert "AtiRage128AlphaCompare" in prim
+assert "AtiRage128LookupFogTable" in prim
+assert "ATI_RAGE128_FOG_TABLE_INDEX" in HEADER and "ATI_RAGE128_FOG_TABLE_DATA" in DEVICE
 assert "480u" not in prim and ">= 480" not in prim
 assert "copy_words % dwords_per_vertex != 0u" in prim
 assert "ATI_RAGE128_681_VC_FORMAT_ALPHA_ST" in prim
@@ -424,7 +428,8 @@ for token in (
     "const MetalResourcePreflight &draw_resource",
     "draw_resource.z_test_enabled ? 4u : 0u",
     "draw_resource.z_write_enabled ? 8u : 0u",
-    "mixed_preflights[draw].full_texture_state, staging_left",
+    "mixed_preflights[draw].render_width",
+    "mixed_preflights[draw].render_height",
     "&mixed_preflights[draw].resource",
     "mixed_texture_snapshots=",
     "g_mixed_texture_unique + g_mixed_texture_reused !=",

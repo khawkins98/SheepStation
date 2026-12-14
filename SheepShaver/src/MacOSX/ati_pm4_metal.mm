@@ -45,6 +45,7 @@ struct MetalTriangleParams {
 	uint32_t mip_base, texture_filter;
 	float f0, f1, f2;
 	uint32_t fog_color;
+	uint8_t fog_table[ATI_RAGE128_FOG_TABLE_ENTRIES];
 };
 
 static id<MTLDevice> g_device = nil;
@@ -566,6 +567,7 @@ struct TriangleParams {
     uint mip_base, texture_filter;
     float f0, f1, f2;
     uint fog_color;
+    uchar fog_table[256];
 };
 
 static uint channel(uint color, uint shift) { return (color >> shift) & 255u; }
@@ -627,21 +629,59 @@ static uint sample_bilinear(device const uint *texture,
                      lerp_rgba(samples[1][0], samples[1][1], fx), fy);
 }
 
+/* Clean-room Rage 128 alpha test, unified blend, 1-bit ARGB1555 cutout, and
+ * 256-entry fog LUT shaders; scenario leads: codingncaffeine/OpenPowerMac,
+ * amcchord/ClassicMac d5ca30c534. */
+static bool alpha_compare(uint function, uint alpha, uint ref)
+{
+    switch (function) {
+    case 1u: return alpha < ref;
+    case 2u: return alpha <= ref;
+    case 3u: return alpha == ref;
+    case 4u: return alpha >= ref;
+    case 5u: return alpha > ref;
+    case 6u: return alpha != ref;
+    case 7u: return true;
+    default: return false;
+    }
+}
+
+static uint blend_factor_value(uint factor, uint s, uint d, uint sa, uint da,
+                               bool is_alpha)
+{
+    switch (factor) {
+    case 0u: return 0u;
+    case 1u: return 255u;
+    case 2u: return s;
+    case 3u: return 255u - s;
+    case 4u: return sa;
+    case 5u: return 255u - sa;
+    case 6u: return da;
+    case 7u: return 255u - da;
+    case 8u: return d;
+    case 9u: return 255u - d;
+    case 10u:
+        if (is_alpha)
+            return 255u;
+        return sa < (255u - da) ? sa : (255u - da);
+    default: return 0u;
+    }
+}
+
 static uint blend_pixel(uint state, uint source, uint destination)
 {
+    const uint src_factor = (state >> 16u) & 0x0fu;
+    const uint dst_factor = (state >> 20u) & 0x0fu;
+    const uint sa = channel(source, 24u);
+    const uint da = channel(destination, 24u);
     uint out = 0u;
     for (uint shift = 0u; shift < 32u; shift += 8u) {
         const uint s = channel(source, shift);
         const uint d = channel(destination, shift);
-        uint value = 0u;
-        if (state == 0x00540000u) {
-            const uint sa = channel(source, 24u);
-            value = (s * sa + d * (255u - sa)) / 255u;
-        } else if (state == 0x00280000u) {
-            value = min(255u, (2u * s * d) / 255u);
-        } else {
-            value = min(255u, s + (d * (255u - s)) / 255u);
-        }
+        const bool is_alpha = shift == 24u;
+        const uint sf = blend_factor_value(src_factor, s, d, sa, da, is_alpha);
+        const uint df = blend_factor_value(dst_factor, s, d, sa, da, is_alpha);
+        const uint value = min(255u, (s * sf + d * df) / 255u);
         out |= value << shift;
     }
     return out;
@@ -659,6 +699,18 @@ static bool depth_compare(uint function, ushort source, ushort stored)
     case 7u: return true;
     default: return false;
     }
+}
+
+static float lookup_fog_table(constant TriangleParams &p, float z)
+{
+    const float clamped = clamp(z, 0.0f, 1.0f);
+    const float pos = clamped * 255.0f;
+    const uint idx0 = uint(pos);
+    const uint idx1 = idx0 < 255u ? idx0 + 1u : 255u;
+    const float frac = pos - float(idx0);
+    const float v0 = float(p.fog_table[idx0]);
+    const float v1 = float(p.fog_table[idx1]);
+    return (v0 + (v1 - v0) * frac) / 255.0f;
 }
 
 /* Rage 128 per-vertex fog (TEX_CNTL bit 7 = 0x80, FOG_COLOR_C = 0x00RRGGBB).
@@ -710,12 +762,15 @@ kernel void rage128_untextured_triangle(
     const uint linear_pixel =
         (uint(py) - p.staging_origin_y) * p.framebuffer_width +
         (uint(px) - p.staging_origin_x);
+    float z = 0.0f;
     ushort fragment_z = 0u;
     bool write_depth = false;
-    if ((p.flags & 2u) != 0u) {
-        const float z = l0 * p.z0 + l1 * p.z1 + l2 * p.z2;
+    if ((p.flags & (2u | 256u)) != 0u) {
+        z = l0 * p.z0 + l1 * p.z1 + l2 * p.z2;
         if (!isfinite(z))
             return;
+    }
+    if ((p.flags & 2u) != 0u) {
         fragment_z = ushort(z <= 0.0f ? 0u :
             (z >= 1.0f ? 65535u : uint(z * 65535.0f)));
         if ((p.flags & 4u) != 0u &&
@@ -790,16 +845,24 @@ kernel void rage128_untextured_triangle(
             texture_color = lambda <= 0.0f ? first :
                 lerp_rgba(first, second, clamped - float(first_level));
         }
+        if ((p.flags & 64u) != 0u && channel(texture_color, 24u) == 0u)
+            return;
         if ((p.scale_3d_cntl & 0x40000000u) == 0u)
             texture_color |= 0xff000000u;
         color = combine_texture(p.texture_combine, texture_color, color);
     }
     if ((p.flags & 32u) != 0u) {
-        const float fog_factor = l0 * p.f0 + l1 * p.f1 + l2 * p.f2;
+        const float fog_factor = (p.flags & 256u) != 0u
+            ? lookup_fog_table(p, z)
+            : (l0 * p.f0 + l1 * p.f1 + l2 * p.f2);
         if (!isfinite(fog_factor))
             return;
         color = apply_fog(color, p.fog_color, fog_factor);
     }
+    if ((p.flags & 128u) != 0u &&
+        !alpha_compare((p.misc_3d_state >> 24u) & 7u,
+                       channel(color, 24u), p.misc_3d_state & 0xffu))
+        return;
     const uint byte_offset = linear_pixel * p.pixel_bytes;
     if ((p.flags & 16u) != 0u) {
         uint destination = 0u;
@@ -915,6 +978,7 @@ struct MetalRenderPreflight {
 	uint32_t vc_format, dwords_per_vertex, vertex_count;
 	bool full_texture_state, tex_enabled;
 	uint32_t pixel_bytes, dst_pitch_pixels;
+	uint32_t render_width, render_height;
 	size_t dst_byte_offset, destination_surface_size;
 	uint32_t sc_top_left, sc_bottom_right;
 	MetalVertexPreflight vertex;
@@ -925,6 +989,7 @@ struct MetalRenderPreflight {
 
 static bool preflight_vertices(const AtiPM4HostRenderRequest *request,
 	uint32_t vc_format, uint32_t dwords_per_vertex, bool full_texture_state,
+	uint32_t render_width, uint32_t render_height,
 	uint32_t sc_top_left, uint32_t sc_bottom_right,
 	MetalVertexPreflight *preflight)
 {
@@ -958,7 +1023,7 @@ static bool preflight_vertices(const AtiPM4HostRenderRequest *request,
 		        fmaxf(x[0], fmaxf(x[1], x[2])),
 		        fminf(y[0], fminf(y[1], y[2])),
 		        fmaxf(y[0], fmaxf(y[1], y[2])),
-		        request->framebuffer_width, request->framebuffer_height,
+		        render_width, render_height,
 		        sc_top_left, sc_bottom_right, &left, &right, &top, &bottom))
 			continue;
 		if (left < preflight->staging_left) preflight->staging_left = left;
@@ -1059,7 +1124,8 @@ static bool preflight_vertices(const AtiPM4HostRenderRequest *request,
 }
 
 static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
-	bool full_texture_state, int32_t staging_left, int32_t staging_top,
+	bool full_texture_state, uint32_t render_width, uint32_t render_height,
+	int32_t staging_left, int32_t staging_top,
 	int32_t staging_right, int32_t staging_bottom, size_t dst_byte_offset,
 	size_t destination_surface_size, MetalResourcePreflight *preflight)
 {
@@ -1069,11 +1135,20 @@ static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
 	preflight->texture_height = 1u;
 	if (!AtiRage128Scale3DStateSupported(request->scale_3d_cntl))
 		return false;
+	preflight->texture_cntl = request->context[ATI_RAGE128_CTX_TEX_CNTL];
+	preflight->misc_3d_state = request->context[ATI_RAGE128_CTX_MISC_3D_STATE];
+	if (!AtiRage128BlendStateSupported(preflight->texture_cntl,
+	        preflight->misc_3d_state))
+		return false;
+	/* Fail closed when hardware fog LUT is active without a valid 256-entry
+	 * FOG_TABLE snapshot instead of falling back to linear fog vertex values. */
+	if ((preflight->texture_cntl & ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u &&
+	    (preflight->misc_3d_state & ATI_RAGE128_MISC_FOG_TABLE) != 0u &&
+	    (!request->fog_table_valid || request->fog_table == NULL))
+		return false;
 	if (!full_texture_state)
 		return true;
 
-	preflight->texture_cntl = request->context[ATI_RAGE128_CTX_TEX_CNTL];
-	preflight->misc_3d_state = request->context[ATI_RAGE128_CTX_MISC_3D_STATE];
 	preflight->z_test_enabled = (preflight->texture_cntl & 1u) != 0u;
 	preflight->z_write_enabled = (preflight->texture_cntl & 2u) != 0u;
 	const bool tex_enabled =
@@ -1083,13 +1158,29 @@ static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
 	preflight->z_offset = request->context[ATI_RAGE128_CTX_Z_OFFSET];
 	preflight->z_pitch_pixels = (z_pitch_reg & 0xffffu) * 8u;
 	preflight->z_func = (z_sten_cntl >> 4u) & 7u;
-	if (!AtiRage128BlendStateSupported(preflight->texture_cntl,
-	        preflight->misc_3d_state) ||
-	    (!preflight->z_test_enabled && !preflight->z_write_enabled) ||
+	if ((!preflight->z_test_enabled && !preflight->z_write_enabled) ||
 	    (z_pitch_reg & 0x00010000u) == 0u ||
 	    (z_sten_cntl & 0x00000006u) != 0u ||
 	    (z_sten_cntl & ~0x00000070u) != 0u || preflight->z_func == 0u ||
-	    preflight->z_pitch_pixels < request->framebuffer_width)
+	    render_width == 0u || render_height == 0u ||
+	    preflight->z_pitch_pixels < render_width)
+		return false;
+	/* Offscreen targets bound Z by the active scissor rectangle rather than
+	 * the display framebuffer; verify the tiled Z footprint fits inside VRAM. */
+	const uint32_t z_pitch_bytes = preflight->z_pitch_pixels * 2u;
+	const uint32_t max_z_x_bytes = (render_width - 1u) * 2u;
+	const uint32_t max_z_y = render_height - 1u;
+	uint64_t max_z_rel = AtiRage128TiledByteOffset(
+	    z_pitch_bytes, max_z_x_bytes, max_z_y);
+	if (max_z_y >= 16u) {
+		const uint64_t prev_tile_bottom = AtiRage128TiledByteOffset(
+		    z_pitch_bytes, max_z_x_bytes, (max_z_y / 16u) * 16u - 1u);
+		if (prev_tile_bottom > max_z_rel)
+			max_z_rel = prev_tile_bottom;
+	}
+	if ((uint64_t)preflight->z_offset > request->vram_size ||
+	    max_z_rel > request->vram_size - preflight->z_offset ||
+	    2u > request->vram_size - preflight->z_offset - max_z_rel)
 		return false;
 
 	uint64_t texture_min = UINT64_MAX, texture_max = 0u;
@@ -1267,21 +1358,6 @@ static AtiPM4HostFallbackReason preflight_render(
 	    dst_datatype == 3u ? 2u : dst_datatype == 6u ? 4u : 0u;
 	if (preflight->pixel_bytes == 0u)
 		return ATI_PM4_HOST_FALLBACK_DST_FORMAT;
-	preflight->dst_byte_offset =
-	    (size_t)(dst_pitch_offset & 0x001fffffu) * 32u;
-	preflight->dst_pitch_pixels =
-	    ((dst_pitch_offset >> 21u) & 0x03ffu) * 8u;
-	preflight->destination_surface_size =
-	    (size_t)preflight->dst_pitch_pixels * preflight->pixel_bytes *
-	    request->framebuffer_height;
-	if (preflight->dst_pitch_pixels == 0u || request->framebuffer_width == 0u ||
-	    request->framebuffer_height == 0u ||
-	    request->framebuffer_width > preflight->dst_pitch_pixels ||
-	    preflight->dst_byte_offset > request->vram_size ||
-	    preflight->destination_surface_size >
-	        request->vram_size - preflight->dst_byte_offset)
-		return ATI_PM4_HOST_FALLBACK_DST_SURFACE;
-
 	preflight->sc_top_left = request->context[ATI_RAGE128_CTX_SC_TOP_LEFT];
 	preflight->sc_bottom_right = request->context[ATI_RAGE128_CTX_SC_BOTTOM_RIGHT];
 	const uint32_t sc_left = preflight->sc_top_left & 0x3fffu;
@@ -1290,11 +1366,32 @@ static AtiPM4HostFallbackReason preflight_render(
 	const uint32_t sc_bottom = (preflight->sc_bottom_right >> 16u) & 0x3fffu;
 	if (sc_left > sc_right || sc_top > sc_bottom)
 		return ATI_PM4_HOST_FALLBACK_SCISSOR;
+	preflight->render_width = sc_right + 1u;
+	preflight->render_height = sc_bottom + 1u;
+
+	/* Clean-room Rage 128 Pro offscreen render target support (per hardware
+	 * DST_PITCH_OFFSET + SC_* contract; scenario lead codingncaffeine/OpenPowerMac):
+	 * offscreen VRAM targets size their pitch/bounds by the scissor extent,
+	 * which can be narrower than the display framebuffer or lie high in VRAM. */
+	preflight->dst_byte_offset =
+	    (size_t)(dst_pitch_offset & 0x001fffffu) * 32u;
+	preflight->dst_pitch_pixels =
+	    ((dst_pitch_offset >> 21u) & 0x03ffu) * 8u;
+	const uint64_t dst_surface_bytes =
+	    (uint64_t)preflight->dst_pitch_pixels * preflight->pixel_bytes *
+	    preflight->render_height;
+	preflight->destination_surface_size = (size_t)dst_surface_bytes;
+	if (preflight->dst_pitch_pixels == 0u ||
+	    sc_right >= preflight->dst_pitch_pixels ||
+	    preflight->dst_byte_offset > request->vram_size ||
+	    dst_surface_bytes > request->vram_size - preflight->dst_byte_offset)
+		return ATI_PM4_HOST_FALLBACK_DST_SURFACE;
 
 	preflight->vertex_count =
 	    request->vertex_word_count / preflight->dwords_per_vertex;
 	if (!preflight_vertices(request, preflight->vc_format,
 	        preflight->dwords_per_vertex, preflight->full_texture_state,
+	        preflight->render_width, preflight->render_height,
 	        preflight->sc_top_left, preflight->sc_bottom_right,
 	        &preflight->vertex))
 		return ATI_PM4_HOST_FALLBACK_VERTEX;
@@ -1309,6 +1406,7 @@ static AtiPM4HostFallbackReason preflight_render(
 	    (size_t)preflight->staging_width * preflight->staging_height *
 	    preflight->pixel_bytes;
 	if (!preflight_resource_ranges(request, preflight->full_texture_state,
+	        preflight->render_width, preflight->render_height,
 	        preflight->vertex.staging_left, preflight->vertex.staging_top,
 	        preflight->vertex.staging_right, preflight->vertex.staging_bottom,
 	        preflight->dst_byte_offset, preflight->destination_surface_size,
@@ -1819,6 +1917,8 @@ static AtiPM4HostRenderOutcome render_requests(
 				if (compatible_mixed_shader_state &&
 				    !preflight_resource_ranges(candidate,
 				        candidate_preflight.full_texture_state,
+				        candidate_preflight.render_width,
+				        candidate_preflight.render_height,
 				        candidate_preflight.vertex.staging_left,
 				        candidate_preflight.vertex.staging_top,
 				        candidate_preflight.vertex.staging_right,
@@ -1935,8 +2035,8 @@ static AtiPM4HostRenderOutcome render_requests(
 			const bool bad_pitch =
 			    clear.pitch_pixels != preflight.resource.z_pitch_pixels;
 			const bool bad_rect = clear.x != 0u || clear.y != 0u ||
-			    clear.width != request->framebuffer_width ||
-			    clear.height != request->framebuffer_height;
+			    clear.width != preflight.render_width ||
+			    clear.height != preflight.render_height;
 			const bool bad_depth = clear.depth != 0xffffu;
 			if (bad_storage || bad_tiled || bad_offset || bad_pitch || bad_rect ||
 			    bad_depth) {
@@ -1953,12 +2053,12 @@ static AtiPM4HostRenderOutcome render_requests(
 		}
 		if (mixed_depth_clear) {
 			union_bounds = staging_left != 0 || staging_top != 0 ||
-			    staging_right != (int32_t)request->framebuffer_width - 1 ||
-			    staging_bottom != (int32_t)request->framebuffer_height - 1;
+			    staging_right != (int32_t)preflight.render_width - 1 ||
+			    staging_bottom != (int32_t)preflight.render_height - 1;
 			staging_left = 0;
 			staging_top = 0;
-			staging_right = (int32_t)request->framebuffer_width - 1;
-			staging_bottom = (int32_t)request->framebuffer_height - 1;
+			staging_right = (int32_t)preflight.render_width - 1;
+			staging_bottom = (int32_t)preflight.render_height - 1;
 		}
 	}
 	if (append_only) {
@@ -1978,20 +2078,22 @@ static AtiPM4HostRenderOutcome render_requests(
 		union_bounds = true;
 	} else if (submit_only) {
 		/* A bounded continuation may touch a disjoint rectangle. The first
-		 * submission therefore owns the complete admitted framebuffer/Z image;
+		 * submission therefore owns the complete admitted target/Z image;
 		 * retaining only its first crop would force an append to reload stale
 		 * guest pixels or silently exclude later work. */
 		union_bounds = staging_left != 0 || staging_top != 0 ||
-		    staging_right != (int32_t)request->framebuffer_width - 1 ||
-		    staging_bottom != (int32_t)request->framebuffer_height - 1;
+		    staging_right != (int32_t)preflight.render_width - 1 ||
+		    staging_bottom != (int32_t)preflight.render_height - 1;
 		staging_left = 0;
 		staging_top = 0;
-		staging_right = (int32_t)request->framebuffer_width - 1;
-		staging_bottom = (int32_t)request->framebuffer_height - 1;
+		staging_right = (int32_t)preflight.render_width - 1;
+		staging_bottom = (int32_t)preflight.render_height - 1;
 	}
 	MetalResourcePreflight batch_resource_preflight = preflight.resource;
 	if (union_bounds && !preflight_resource_ranges(request,
-	        preflight.full_texture_state, staging_left, staging_top,
+	        preflight.full_texture_state,
+	        preflight.render_width, preflight.render_height,
+	        staging_left, staging_top,
 	        staging_right, staging_bottom, preflight.dst_byte_offset,
 	        preflight.destination_surface_size, &batch_resource_preflight))
 		return batch_incompatible(commands == NULL, METAL_BATCH_BOUNDS, reason,
@@ -2047,8 +2149,10 @@ static AtiPM4HostRenderOutcome render_requests(
 				return batch_incompatible(false, METAL_BATCH_TEXTURE, reason,
 				    ATI_PM4_HOST_FALLBACK_STATE);
 			if (!preflight_resource_ranges(requests[draw],
-			        mixed_preflights[draw].full_texture_state, staging_left,
-			        staging_top, staging_right, staging_bottom,
+			        mixed_preflights[draw].full_texture_state,
+			        mixed_preflights[draw].render_width,
+			        mixed_preflights[draw].render_height,
+			        staging_left, staging_top, staging_right, staging_bottom,
 			        mixed_preflights[draw].dst_byte_offset,
 			        mixed_preflights[draw].destination_surface_size,
 			        &mixed_preflights[draw].resource))
@@ -2323,9 +2427,14 @@ static AtiPM4HostRenderOutcome render_requests(
 				float min_y = fminf(y[0], fminf(y[1], y[2]));
 				float max_y = fmaxf(y[0], fmaxf(y[1], y[2]));
 				int32_t clipped_min_x, clipped_max_x, clipped_min_y, clipped_max_y;
+				const uint32_t draw_sc_bottom_right =
+				    draw_request->context[ATI_RAGE128_CTX_SC_BOTTOM_RIGHT];
+				const uint32_t draw_render_width =
+				    (draw_sc_bottom_right & 0x3fffu) + 1u;
+				const uint32_t draw_render_height =
+				    ((draw_sc_bottom_right >> 16u) & 0x3fffu) + 1u;
 				if (!AtiRage128ClipTriangleScissor(min_x, max_x, min_y, max_y,
-				        draw_request->framebuffer_width,
-				        draw_request->framebuffer_height,
+				        draw_render_width, draw_render_height,
 				        sc_top_left, sc_bottom_right, &clipped_min_x, &clipped_max_x,
 				        &clipped_min_y, &clipped_max_y))
 					continue;
@@ -2357,16 +2466,27 @@ static AtiPM4HostRenderOutcome render_requests(
 				const bool draw_tex_enabled =
 				    (params.texture_cntl & ATI_RAGE128_TEX_CNTL_TEXTURE_EN) != 0u;
 				const bool draw_alpha_enabled =
-				    (params.texture_cntl & 0x00000200u) != 0u;
+				    (params.texture_cntl & ATI_RAGE128_TEX_CNTL_ALPHA_EN) != 0u;
 				const bool draw_fog_enabled =
 				    (params.texture_cntl & ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u;
+				const bool draw_cutout_enabled =
+				    draw_resource.tex_format == 3u &&
+				    (params.texture_cntl &
+				     ATI_RAGE128_TEX_CNTL_TEX_ALPHA_CUTOUT) != 0u;
+				const bool draw_alpha_test_enabled =
+				    (params.texture_cntl & ATI_RAGE128_TEX_CNTL_ALPHA_TEST_EN) != 0u;
+				const bool draw_fog_table_enabled = draw_fog_enabled &&
+				    (params.misc_3d_state & ATI_RAGE128_MISC_FOG_TABLE) != 0u;
 				params.flags =
 				    (draw_tex_enabled ? 1u : 0u) |
 				    (full_texture_state ? 2u : 0u) |
 				    (full_texture_state && draw_resource.z_test_enabled ? 4u : 0u) |
 				    (full_texture_state && draw_resource.z_write_enabled ? 8u : 0u) |
 				    (draw_alpha_enabled ? 16u : 0u) |
-				    (draw_fog_enabled ? 32u : 0u);
+				    (draw_fog_enabled ? 32u : 0u) |
+				    (draw_cutout_enabled ? 64u : 0u) |
+				    (draw_alpha_test_enabled ? 128u : 0u) |
+				    (draw_fog_table_enabled ? 256u : 0u);
 				params.pixel_bytes = pixel_bytes;
 				memcpy(params.mip_offsets, draw_resource.mip_offsets,
 				    sizeof(params.mip_offsets));
@@ -2386,6 +2506,11 @@ static AtiPM4HostRenderOutcome render_requests(
 				params.f0 = f[0]; params.f1 = f[1]; params.f2 = f[2];
 				params.fog_color =
 				    draw_request->context[ATI_RAGE128_CTX_FOG_COLOR];
+				if (draw_fog_table_enabled && draw_request->fog_table != NULL)
+					memcpy(params.fog_table, draw_request->fog_table,
+					    sizeof(params.fog_table));
+				else
+					memset(params.fog_table, 0, sizeof(params.fog_table));
 				[encoder setBytes:&params length:sizeof(params) atIndex:1];
 				const MTLSize threads = MTLSizeMake(8u, 8u, 1u);
 				const MTLSize groups = MTLSizeMake(

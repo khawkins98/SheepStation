@@ -4,6 +4,7 @@
 
 #include "../Unix/sysdeps.h"
 #include "dev_ati_rage128_probe.h"
+#include "device_state_codec.h"
 #include "ati_r128_2d.h"
 #include "ati_r128_raster.h"
 #include "dev_pci_config.h"
@@ -578,6 +579,8 @@ struct MockPrim {
 	uint32_t tex_size_pitch;
 	uint32_t tex_offset[ATI_RAGE128_TEXTURE_PAIR_MIPS];
 	uint16_t tex_offset_valid;
+	uint8_t fog_table[ATI_RAGE128_FOG_TABLE_ENTRIES];
+	bool fog_table_valid;
 };
 
 struct MockPrimFlush {
@@ -740,7 +743,9 @@ static bool mock_prim32(void *opaque, uint32_t format, uint32_t control,
 	                      uint32_t prim_tex_combine,
 	                      uint32_t tex_size_pitch,
 	                      const uint32_t *tex_offsets,
-	                      uint16_t tex_offset_valid)
+	                      uint16_t tex_offset_valid,
+	                      const uint8_t *fog_table,
+	                      bool fog_table_valid)
 {
 	(void)vertex_words;
 	MockPrim *prim = (MockPrim *)opaque;
@@ -762,6 +767,9 @@ static bool mock_prim32(void *opaque, uint32_t format, uint32_t control,
 	prim->tex_size_pitch = tex_size_pitch;
 	memcpy(prim->tex_offset, tex_offsets, sizeof(prim->tex_offset));
 	prim->tex_offset_valid = tex_offset_valid;
+	prim->fog_table_valid = fog_table_valid;
+	if (fog_table != NULL)
+		memcpy(prim->fog_table, fog_table, sizeof(prim->fog_table));
 	return prim->reject_call == 0u || prim->calls != prim->reject_call;
 }
 
@@ -8282,9 +8290,17 @@ CHECK(strstr(ring_stats,
 	CHECK(AtiRage128BlendStateSupported(0x00202313u, 0x00540200u) &&
 	      AtiRage128BlendStateSupported(0x00200313u, 0x00280200u) &&
 	      AtiRage128BlendStateSupported(0x00200311u, 0x00310200u) &&
-	      !AtiRage128BlendStateSupported(0x00202313u, 0x00110200u) &&
+	      AtiRage128BlendStateSupported(0x00202313u, 0x00110200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00010200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00140200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00200200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00300200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00670200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x005a0200u) &&
 	      AtiRage128BlendStateSupported(0x00202113u, 0x00110200u) &&
-	      !AtiRage128BlendStateSupported(0x00202513u, 0x00540200u));
+	      AtiRage128BlendStateSupported(0x00202513u, 0x00540200u) &&
+	      !AtiRage128BlendStateSupported(0x00200313u, 0x00ff0200u) &&
+	      !AtiRage128BlendStateSupported(0x00200313u, 0x00541200u));
 	uint32_t blended = 0u;
 	CHECK(AtiRage128BlendRGBA(0x00200313u, 0x00280200u,
 	          0x204080ffu, 0x80402040u, &blended) &&
@@ -8295,10 +8311,16 @@ CHECK(strstr(ring_stats,
 	      AtiRage128BlendRGBA(0x00200313u, 0x00540200u,
 	          0x804080ffu, 0x4080ff80u, &blended) &&
 	      blended == 0x605fbfbfu &&
+	      AtiRage128BlendRGBA(0x00200313u, 0x00110200u,
+	          0x80402010u, 0x40201080u, &blended) &&
+	      blended == 0xc0603090u &&
+	      AtiRage128BlendRGBA(0x00200313u, 0x00010200u,
+	          0x80402010u, 0x40201080u, &blended) &&
+	      blended == 0x80402010u &&
 	      AtiRage128BlendRGBA(0x00200113u, 0x00110200u,
 	          0x11223344u, 0xaabbccddu, &blended) &&
 	      blended == 0x11223344u &&
-	      !AtiRage128BlendRGBA(0x00200313u, 0x00110200u,
+	      !AtiRage128BlendRGBA(0x00200313u, 0x00ff0200u,
 	          0u, 0u, &blended));
 	uint32_t combined = 0u;
 	CHECK(AtiRage128CombineTexture(0x0418d040u, 0x80402010u,
@@ -11870,6 +11892,98 @@ CHECK(strstr(ring_stats,
 		CHECK(pdev.pm4_present_interval_total >= 2u);
 		CHECK(pdev.pm4_present_intervals[pdev.pm4_present_interval_total - 1u].second == 99u);
 		CHECK(pdev.pm4_present_capture_armed);
+	}
+
+	/* Clean-room Rage 128 Pro alpha compare, fog LUT, and FOG_TABLE PM4/MMIO/SaveState parity. */
+	{
+		CHECK(!AtiRage128AlphaCompare(0u, 255u, 0u));
+		CHECK(AtiRage128AlphaCompare(1u, 10u, 11u) && !AtiRage128AlphaCompare(1u, 11u, 11u));
+		CHECK(AtiRage128AlphaCompare(2u, 11u, 11u) && !AtiRage128AlphaCompare(2u, 12u, 11u));
+		CHECK(AtiRage128AlphaCompare(3u, 42u, 42u) && !AtiRage128AlphaCompare(3u, 41u, 42u));
+		CHECK(AtiRage128AlphaCompare(4u, 42u, 42u) && !AtiRage128AlphaCompare(4u, 41u, 42u));
+		CHECK(AtiRage128AlphaCompare(5u, 43u, 42u) && !AtiRage128AlphaCompare(5u, 42u, 42u));
+		CHECK(AtiRage128AlphaCompare(6u, 41u, 42u) && !AtiRage128AlphaCompare(6u, 42u, 42u));
+		CHECK(AtiRage128AlphaCompare(7u, 0u, 255u));
+
+		uint8_t lut[ATI_RAGE128_FOG_TABLE_ENTRIES] = {};
+		for (uint32_t i = 0u; i < ATI_RAGE128_FOG_TABLE_ENTRIES; ++i)
+			lut[i] = (uint8_t)(255u - i);
+		CHECK(fabsf(AtiRage128LookupFogTable(lut, -0.25f) - 1.0f) < 1e-6f);
+		CHECK(fabsf(AtiRage128LookupFogTable(lut, 1.5f) - 0.0f) < 1e-6f);
+		CHECK(fabsf(AtiRage128LookupFogTable(lut, 128.0f / 255.0f) - (127.0f / 255.0f)) < 1e-5f);
+		CHECK(fabsf(AtiRage128LookupFogTable(lut, 0.5f / 255.0f) - (254.5f / 255.0f)) < 1e-5f);
+
+		static AtiRage128ProbeDevice fdev = {};
+		static MockGuestMemory fmem = {};
+		MockPrim fprim = {};
+		fmem.base = 0x1a000000u;
+		AtiRage128ProbeInit(&fdev);
+		AtiRage128ProbeBindPM4Observer(&fdev, true, mock_read_le32, &fmem,
+		                              NULL, NULL);
+		AtiRage128ProbeBindPM43D(&fdev, true, mock_prim32, &fprim);
+		fdev.pm4_vc_fpu_setup = ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD;
+		fdev.pm4_vc_fpu_setup_valid = true;
+		CHECK(!fdev.pm4_fog_table_valid);
+
+		const uint32_t fgpu = 0x00030000u;
+		const uint32_t fphys = fmem.base + 0x4000u;
+		mock_write_le32(&fmem, fmem.base + (fgpu >> 12) * 4u, fphys | 1u);
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_PCI_GART_PAGE, 4,
+		                     pci_bus32(fmem.base));
+
+		uint32_t idx = 0u;
+		/* FOG_TABLE_INDEX = 2 (sequential Type-0 header count=0, reg = 0x1a14>>2) */
+		mock_write_le32(&fmem, fphys + idx++ * 4u, (ATI_RAGE128_FOG_TABLE_INDEX >> 2u));
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 2u);
+		/* ONE_REG_WR (bit 15) 3 dwords into FOG_TABLE_DATA (reg = 0x1a18>>2), indices 2,3,4 */
+		mock_write_le32(&fmem, fphys + idx++ * 4u,
+		                (2u << 16u) | (1u << 15u) | (ATI_RAGE128_FOG_TABLE_DATA >> 2u));
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0x12u);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0x34u);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0x56u);
+		/* 3D context + prim32 to observe fog_table callback payload. */
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0x000b0720u);
+		const uint32_t ctx[ATI_RAGE128_3D_CONTEXT_DWORDS] = {
+		    0x0a036600u, 0x52cc33ffu, 0u, 0x01df027fu,
+		    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
+		};
+		for (unsigned i = 0u; i < ATI_RAGE128_3D_CONTEXT_DWORDS; ++i)
+			mock_write_le32(&fmem, fphys + idx++ * 4u, ctx[i]);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0xc0022500u);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, ATI_RAGE128_681_VC_FORMAT_ALPHA_ST);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, ATI_RAGE128_681_VC_CNTL_TRI_LIST3_RING);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0u);
+		if ((idx & 1u) != 0u)
+			mock_write_le32(&fmem, fphys + idx++ * 4u, 0x80000000u);
+
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(fgpu));
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(idx));
+		CHECK(fdev.pm4_fog_table_valid);
+		CHECK(fdev.pm4_fog_table_index == 5u);
+		CHECK(fprim.calls == 1u && fprim.fog_table_valid);
+		CHECK(fprim.fog_table[2] == 0x12u && fprim.fog_table[3] == 0x34u &&
+		      fprim.fog_table[4] == 0x56u);
+
+		/* MMIO wraparound check: index 255 -> write wraps to 0. */
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_FOG_TABLE_INDEX, 4,
+		                     pci_bus32(255u));
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_FOG_TABLE_DATA, 4,
+		                     pci_bus32(0x9au));
+		CHECK(fdev.pm4_fog_table[255] == 0x9au && fdev.pm4_fog_table_index == 0u);
+
+		DeviceStateWriter writer;
+		CHECK(fdev.SaveState(writer));
+		CHECK(writer.Finalized());
+		AtiRage128ProbeInit(&fdev);
+		CHECK(!fdev.pm4_fog_table_valid && fdev.pm4_fog_table[2] == 0u);
+		DeviceStateReader reader(writer.Data());
+		CHECK(fdev.LoadState(reader));
+		CHECK(fdev.pm4_fog_table_valid && fdev.pm4_fog_table[2] == 0x12u &&
+		      fdev.pm4_fog_table[255] == 0x9au);
 	}
 
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);

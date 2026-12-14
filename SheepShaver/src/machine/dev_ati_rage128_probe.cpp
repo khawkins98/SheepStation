@@ -6449,7 +6449,8 @@ static bool pm4_execute_3d_prim(AtiRage128ProbeDevice *d, uint32_t cursor,
 	               d->pm4_mc_src1_cntl, d->pm4_mc_src1_cntl_valid,
 	               prim_tex_cntl,
 	               prim_tex_combine, tex_size_pitch,
-	               tex_offsets, tex_offset_valid)) {
+	               tex_offsets, tex_offset_valid,
+	               d->pm4_fog_table, d->pm4_fog_table_valid)) {
 		d->pm4_3d_prim_rejected++;
 		d->pm4_3d_prim_reject_sink++;
 		if (pm4_precursor_enabled(d) && d->pm4_precursor_prim_fn != NULL)
@@ -6750,6 +6751,21 @@ static void pm4_record_indsize(AtiRage128ProbeDevice *d)
 		}
 	}
 	d->pm4_indsize_hist_dropped++;
+}
+
+static void pm4_write_fog_table_reg(AtiRage128ProbeDevice *d, uint32_t reg,
+                                    uint32_t value)
+{
+	/* Clean-room Rage 128 FOG_TABLE_INDEX (0x1a14) / FOG_TABLE_DATA (0x1a18)
+	 * 256-entry LUT; writing DATA stores low 8 bits and auto-increments index. */
+	if (reg == ATI_RAGE128_FOG_TABLE_INDEX) {
+		d->pm4_fog_table_index = value & 0xffu;
+	} else if (reg == ATI_RAGE128_FOG_TABLE_DATA) {
+		d->pm4_fog_table[d->pm4_fog_table_index & 0xffu] =
+		    (uint8_t)(value & 0xffu);
+		d->pm4_fog_table_index = (d->pm4_fog_table_index + 1u) & 0xffu;
+		d->pm4_fog_table_valid = true;
+	}
 }
 
 static bool pm4_type0_owned_3d_state(uint32_t header, uint32_t payload)
@@ -7253,6 +7269,29 @@ static void pm4_observe_indirect_scan(AtiRage128ProbeDevice *d)
 						d->pm4_mc_src1_cntl = authored;
 						d->pm4_mc_src1_cntl_valid = true;
 					}
+				}
+			}
+			/* Sequential FOG_TABLE_INDEX / FOG_TABLE_DATA handling supports both
+			 * paired writes and ONE_REG_WR bulk LUT uploads. */
+			if (one_reg_wr
+			        ? (base_reg == ATI_RAGE128_FOG_TABLE_INDEX ||
+			           base_reg == ATI_RAGE128_FOG_TABLE_DATA)
+			        : (end_reg >= ATI_RAGE128_FOG_TABLE_INDEX &&
+			           base_reg <= ATI_RAGE128_FOG_TABLE_DATA)) {
+				for (uint32_t k = 0u; k < payload; ++k) {
+					const uint32_t reg = one_reg_wr ? base_reg
+					                                : base_reg + k * 4u;
+					if (reg != ATI_RAGE128_FOG_TABLE_INDEX &&
+					    reg != ATI_RAGE128_FOG_TABLE_DATA)
+						continue;
+					uint32_t fog_val = 0u;
+					if (!pm4_read_word(d,
+					        d->pm4_indoff + (cursor + 1u + k) * 4u,
+					        &fog_val)) {
+						d->pm4_gart_failures++;
+						return;
+					}
+					pm4_write_fog_table_reg(d, reg, fog_val);
 				}
 			}
 			/* #2660 census of Type-0 authored 2D-block registers. */
@@ -8678,6 +8717,8 @@ void AtiRage128ProbeWrite(void *opaque, uint32_t addr, unsigned size,
 	if (size == 4 &&
 	    (offset == ATI_RAGE128_DP_DATATYPE ||
 	     offset == ATI_RAGE128_MC_SRC1_CNTL ||
+	     offset == ATI_RAGE128_FOG_TABLE_INDEX ||
+	     offset == ATI_RAGE128_FOG_TABLE_DATA ||
 	     (d->pm4_trace_enabled &&
 	      (offset == ATI_RAGE128_DEFAULT_OFFSET ||
 	       offset == ATI_RAGE128_DEFAULT_PITCH ||
@@ -8697,6 +8738,9 @@ void AtiRage128ProbeWrite(void *opaque, uint32_t addr, unsigned size,
 			d->pm4_dp_datatype = logical;
 			d->pm4_dp_datatype_valid = true;
 			d->pm4_dp_datatype_provenance = ATI_RAGE128_DP_DATATYPE_MMIO;
+		} else if (offset == ATI_RAGE128_FOG_TABLE_INDEX ||
+		           offset == ATI_RAGE128_FOG_TABLE_DATA) {
+			pm4_write_fog_table_reg(d, offset, logical);
 		} else {
 			d->pm4_mc_src1_cntl = logical;
 			d->pm4_mc_src1_cntl_valid = true;
@@ -11042,7 +11086,14 @@ bool AtiRage128ProbeDevice::SaveState(DeviceStateWriter &w) const
 	    !w.WriteBool(this->pm4_vc_fpu_setup_valid) ||
 	    !w.WriteU32(this->pm4_constant_color) ||
 	    !w.WriteBool(this->pm4_constant_color_valid) ||
-	    !w.WriteU32(this->r2d_gui) ||
+	    !w.WriteU32(this->pm4_fog_table_index) ||
+	    !w.WriteBool(this->pm4_fog_table_valid))
+		return false;
+	for (size_t i = 0; i < ATI_RAGE128_FOG_TABLE_ENTRIES; ++i) {
+		if (!w.WriteU8(this->pm4_fog_table[i]))
+			return false;
+	}
+	if (!w.WriteU32(this->r2d_gui) ||
 	    !w.WriteU32(this->r2d_dst_y_x) ||
 	    !w.WriteU32(this->r2d_src_y_x) ||
 	    !w.WriteU32(this->r2d_brush_frgd) ||
@@ -11143,6 +11194,9 @@ bool AtiRage128ProbeDevice::LoadState(DeviceStateReader &r)
 	uint32_t stex_v[ATI_RAGE128_SEC_TEX_DWORDS];
 	uint32_t mc_src1_v = 0, scale3d_v = 0, vcfpu_v = 0, ccolor_v = 0;
 	bool mc_src1_ok_v = false, scale3d_ok_v = false, vcfpu_ok_v = false, ccolor_ok_v = false;
+	uint32_t fog_idx_v = 0;
+	bool fog_valid_v = false;
+	uint8_t fog_tbl_v[ATI_RAGE128_FOG_TABLE_ENTRIES] = {};
 	uint32_t r2d_gui_v = 0, r2d_dyx_v = 0, r2d_syx_v = 0, r2d_bfg_v = 0, r2d_dpc_v = 0, r2d_val_v = 0;
 	uint32_t r2d_cc_v = 0, r2d_cs_v = 0, r2d_cd_v = 0, r2d_cm_v = 0, r2d_wm_v = 0;
 	bool en_2d_v = false, en_2dg_v = false, en_defhd_v = false, en_3d_v = false;
@@ -11255,7 +11309,14 @@ bool AtiRage128ProbeDevice::LoadState(DeviceStateReader &r)
 	    !sub.ReadBool(&vcfpu_ok_v) ||
 	    !sub.ReadU32(&ccolor_v) ||
 	    !sub.ReadBool(&ccolor_ok_v) ||
-	    !sub.ReadU32(&r2d_gui_v) ||
+	    !sub.ReadU32(&fog_idx_v) ||
+	    !sub.ReadBool(&fog_valid_v))
+		return false;
+	for (size_t i = 0; i < ATI_RAGE128_FOG_TABLE_ENTRIES; ++i) {
+		if (!sub.ReadU8(&fog_tbl_v[i]))
+			return false;
+	}
+	if (!sub.ReadU32(&r2d_gui_v) ||
 	    !sub.ReadU32(&r2d_dyx_v) ||
 	    !sub.ReadU32(&r2d_syx_v) ||
 	    !sub.ReadU32(&r2d_bfg_v) ||
@@ -11393,6 +11454,9 @@ bool AtiRage128ProbeDevice::LoadState(DeviceStateReader &r)
 	this->pm4_vc_fpu_setup_valid = vcfpu_ok_v;
 	this->pm4_constant_color = ccolor_v;
 	this->pm4_constant_color_valid = ccolor_ok_v;
+	this->pm4_fog_table_index = fog_idx_v;
+	this->pm4_fog_table_valid = fog_valid_v;
+	memcpy(this->pm4_fog_table, fog_tbl_v, sizeof(this->pm4_fog_table));
 	this->r2d_gui = r2d_gui_v;
 	this->r2d_dst_y_x = r2d_dyx_v;
 	this->r2d_src_y_x = r2d_syx_v;
