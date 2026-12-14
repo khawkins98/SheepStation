@@ -125,6 +125,36 @@ static int shortcutRow(int id)
     return id >= 3 && id <= 6 ? id : -1;
 }
 
+// Opening uses the running set only. A queued install cannot launch,
+// and a queued removal keeps its shortcut until the next session.
+static int runningShortcut(int row, int installed, int documents)
+{
+    if (row < 0 || row >= (documents ? appCount : 3)) return 0;
+    return row >= 2 || (installed >= 0 && (installed & (1 << row)));
+}
+
+typedef struct {
+    int view, row, x, y;
+    uint32_t when;
+} AppClick;
+
+// Both clicks must be on the same live shortcut. A preselected row,
+// a click in the blank tail of a results page or a stale coordinate
+// after a view change cannot stand in for the first click.
+static int clickPair(AppClick first, AppClick next, uint32_t interval)
+{
+    int dx = first.x - next.x, dy = first.y - next.y;
+    return first.row >= 0 && first.row == next.row && first.view == next.view &&
+        next.when - first.when <= interval && dx >= -4 && dx <= 4 && dy >= -4 && dy <= 4;
+}
+
+static int resultAt(const Library *lib, int line)
+{
+    if (lib->selection < 0 || line < 0 || line >= pageRows) return -1;
+    int pos = lib->selection / pageRows * pageRows + line;
+    return pos < lib->results ? pos : -1;
+}
+
 static uint8_t lowerASCII(uint8_t c)
 {
     return c >= 'A' && c <= 'Z' ? c + 32 : c;

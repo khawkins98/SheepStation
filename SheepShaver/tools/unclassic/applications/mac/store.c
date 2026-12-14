@@ -42,12 +42,14 @@ static void openApp(int row);
 
 static int available(int row)
 {
-    if (row < 0 || row >= shortcuts()) return 0;
-    return row >= 2 || (installed >= 0 && (installed & (1 << row)));
+    return runningShortcut(row, installed, documents());
 }
 
 static int view, categoryItem = 1, trial = -1;
 static int focus;
+static AppClick lastClick = { .row = -1 };
+enum { gestureModifiers = cmdKey | shiftKey | ControlKey | optionKey |
+                          rightShiftKey | rightControlKey | rightOptionKey };
 static int compact(void) { return documents() && view == installedView; }
 enum { compactTop = 90, compactPitch = 31 };
 static ControlHandle ready;
@@ -123,7 +125,9 @@ static ConstStringPtr changeTitle(int row)
 static void libraryControls(void)
 {
     int list = browsing();
-    if (!list && rowPosition(focus) < 0)
+    // Until the first response, keep the default at Firefox. A user
+    // who explicitly selects Terminal in the meantime keeps that choice.
+    if (!list && (!compact() || installed >= 0 || offline) && rowPosition(focus) < 0)
         focus = view == featuredView || available(0) ? 0 : available(1) ? 1 : 2;
     int id = list ? selectionAction() : 0;
     int opens = documents() && available(shortcutRow(id));
@@ -248,8 +252,7 @@ static void pollStore(void)
     installed = reply[0] - '0';
     desired = reply[1] - '0';
     busy = 0;
-    if (request == '?' && compact() && focus == 2)
-        focus = available(0) ? 0 : available(1) ? 1 : 2;
+    lastClick.row = -1;
     if (library && !documents() && request == '?') begin('G');
     else refresh();
     return;
@@ -385,7 +388,7 @@ static void libraryClick(ControlHandle button)
     }
 }
 
-static int libraryHit(Point p, int extend)
+static int libraryHit(Point p, int extend, int *row)
 {
     if (!library) return 0;
     if (p.v < 29) {
@@ -400,7 +403,7 @@ static int libraryHit(Point p, int extend)
         int pitch = compact() ? compactPitch : 70;
         if (p.h >= 16 && p.h < 330 && p.v >= top && p.v < 308) {
             for (int i = 0; i < shortcuts(); i++)
-                if (rowPosition(i) == (p.v - top) / pitch) focus = i;
+                if (rowPosition(i) == (p.v - top) / pitch) *row = focus = i;
             refresh();
             return 1;
         }
@@ -411,9 +414,10 @@ static int libraryHit(Point p, int extend)
         return 1;
     }
     if (p.h <= 16 || p.h >= 510 || p.v < 121 || p.v >= 121 + pageRows * 18) return 0;
-    int selected = library->selection / pageRows * pageRows + (p.v - 121) / 18;
-    if (selected < library->results) {
+    int selected = resultAt(library, (p.v - 121) / 18);
+    if (selected >= 0) {
         library->selection = selected;
+        *row = shortcutRow(selectionAction());
         refresh();
     }
     return 1;
@@ -466,10 +470,10 @@ static void paintLibrary(void)
         int id = selectionAction();
         if (browsing()) {
             text(18, 392, available(shortcutRow(id)) ?
-                "Press Command-O to open this app in the current Linux session." :
+                "Double-click this app or press Return to open it." :
                 id ? "Choose Manage to install this app for the next workspace start." :
                 "Listings are for reference. See Installed for apps you can open now.");
-        } else text(18, 392, "Type to search. Use the arrow keys to select an app and Command-O to open it.");
+        } else text(18, 392, "Type to search. Double-click an installed app or press Return to open it.");
     } else if (trial > 0) {
         sprintf(info, "Isolated trial queued for %s", actionNames[trial]);
         text(18, 385, info);
@@ -710,6 +714,9 @@ static void choose(long cmd)
 
 static void mouse(EventRecord *event)
 {
+    AppClick previousClick = lastClick;
+    lastClick.row = -1;
+    int row = -1;
     Point p = event->where;
     WindowPtr hit;
     ControlHandle control;
@@ -731,7 +738,14 @@ static void mouse(EventRecord *event)
         if (FrontWindow() != hit) { SelectWindow(hit); break; }
         SetPort(hit);
         GlobalToLocal(&p);
-        if (libraryHit(p, event->modifiers & shiftKey)) break;
+        if (libraryHit(p, event->modifiers & shiftKey, &row)) {
+            if (documents() && available(row) && !(event->modifiers & gestureModifiers)) {
+                AppClick current = {view, row, p.h, p.v, event->when};
+                if (clickPair(previousClick, current, GetDblTime())) openApp(row);
+                else lastClick = current;
+            }
+            break;
+        }
         if (!FindControl(p, hit, &control)) break;
         // PopUpMenuSelect tracks the drag and mouse-up itself. Tracking a
         // push button first would consume the click that opens this menu.
@@ -838,8 +852,16 @@ int main(void)
     while (!quit) {
         EventRecord e;
         if (WaitNextEvent(everyEvent, &e, busy ? 1 : 8, NULL)) {
+            if (e.what == keyDown || e.what == autoKey || e.what == activateEvt || e.what == osEvt)
+                lastClick.row = -1;
             if (e.what == mouseDown) mouse(&e);
-            if (e.what == keyDown && (e.modifiers & cmdKey))
+            int key = e.message & charCodeMask;
+            // Do not invoke the generic row action: in other modes it
+            // can queue a trial. Return only opens an existing shortcut.
+            if (documents() && e.what == keyDown && !(e.modifiers & gestureModifiers) &&
+                (key == 13 || key == 3) && FrontWindow() == window)
+                openApp(browsing() ? shortcutRow(selectionAction()) : focus);
+            else if (e.what == keyDown && (e.modifiers & cmdKey))
                 choose(MenuKey(e.message & charCodeMask));
             else if ((e.what == keyDown || e.what == autoKey) && !(e.modifiers & cmdKey))
                 searchKey(e.message & charCodeMask);

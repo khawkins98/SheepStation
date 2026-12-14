@@ -72,8 +72,45 @@ static void testDocuments(FILE *slots)
     assert(!lib.results);
 }
 
+static void testOpening(void)
+{
+    for (int mask = -1; mask <= 3; mask++) {
+        assert(!runningShortcut(-1, mask, 1));
+        assert(!runningShortcut(appCount, mask, 1));
+        for (int row = 0; row < appCount; row++) {
+            int active = row >= 2 || (mask >= 0 && (mask & (1 << row)));
+            assert(!!runningShortcut(row, mask, 1) == active);
+            assert(!!runningShortcut(row, mask, 0) == (row < 3 && active));
+        }
+    }
+    AppClick a = {installedView, 2, 26, 98, UINT32_MAX - 2};
+    AppClick b = {installedView, 2, 30, 94, 1};
+    assert(clickPair(a, b, 4));
+    assert(!clickPair(a, b, 3));
+    b.x++;
+    assert(!clickPair(a, b, 4));
+    b = a;
+    b.view = browseView;
+    assert(!clickPair(a, b, 4));
+    b = a;
+    b.row = 0;
+    assert(!clickPair(a, b, 4));
+    a.row = b.row = -1;
+    assert(!clickPair(a, b, 4));
+    lib.selection = -1;
+    assert(resultAt(&lib, 0) < 0);
+    lib.results = pageRows + 2;
+    lib.selection = pageRows;
+    assert(resultAt(&lib, 1) == pageRows + 1);
+    assert(resultAt(&lib, 2) < 0);
+    assert(resultAt(&lib, -1) < 0);
+    assert(resultAt(&lib, pageRows) < 0);
+    memset(&lib, 0, sizeof lib);
+}
+
 int main(int argc, char **argv)
 {
+    testOpening();
     static const uint8_t fixture[] = {
         'U','C','L','1',0,0,0,3,
         7,1,1,1,1,4, 'a','b','i','w','o','r','d','1','X',
