@@ -112,7 +112,7 @@ static void enable(MenuHandle menu, int item, int enabled)
 
 static ConstStringPtr changeTitle(int row)
 {
-    int pending = !offline && installed >= 0 && ((installed ^ desired) & (1 << row));
+    int pending = pendingChange(row, installed, desired, offline);
     return (ConstStringPtr)(pending ? "\pUndo" : available(row) ? "\pRemove" : "\pInstall");
 }
 
@@ -439,14 +439,23 @@ static void paintLibrary(void)
     TextFont(3);
     TextSize(10);
     char info[112];
+    const char *changes = documents() ? nextStart(installed, desired) : NULL;
     if (offline) text(18, 392, "Library offline. Reopen Software Center to check your choices.");
     else if (busy) text(18, 392, "Checking with the library...");
-    else if (documents()) {
+    else if (changes) {
+        // Use the full footer on every tab. Only legacy trials need
+        // space for Cancel Trial, and those keep their own instructions.
+        static char guide[] = "In Finder choose Special > Shut Down, then reopen the workspace.";
+        TextSize(12);
+        text(18, 385, changes);
+        if (TextWidth(guide, 0, strlen(guide)) > 490) TextSize(10);
+        text(18, 400, guide);
+    } else if (documents()) {
         int id = selectionAction();
         if (browsing()) {
             text(18, 392, available(shortcutRow(id)) ?
                 "Press Command-O to open this app in the current Linux session." :
-                id ? "Choose Manage to install this app for the next library session." :
+                id ? "Choose Manage to install this app for the next workspace start." :
                 "Listings are for reference. See Installed for apps you can open now.");
         } else text(18, 392, "Type to search. Use the arrow keys to select an app and Command-O to open it.");
     } else if (trial > 0) {
@@ -496,7 +505,7 @@ static void paintLibrary(void)
         TextSize(10);
         text(242, top + 13, groups[row[3]]);
         text(360, top + 13, id == 0 ? (row[3] ? "Untested" : "Listing only") :
-            id <= 2 ? appState(id-1, installed, desired, offline) :
+            id <= 2 ? appState(id-1, installed, desired, offline, documents()) :
             documents() ? "Installed" : id == trial ? "Trial queued" : "Ready to try");
         ForeColor(blackColor);
         BackColor(whiteColor);
@@ -547,8 +556,8 @@ static void drawInstalled(int i, int position)
     MoveTo(50, y + 20);
     DrawString(names[i]);
     TextFont(3);
-    TextSize(10);
-    text(162, y + 20, i < 2 ? appState(i, installed, desired, offline) : detail[i]);
+    TextSize(i < 2 && pendingChange(i, installed, desired, offline) ? 12 : 10);
+    text(162, y + 20, i < 2 ? appState(i, installed, desired, offline, 1) : detail[i]);
 }
 
 static void draw(void)
@@ -604,17 +613,27 @@ static void draw(void)
             text(68, y + 47, documents() ? "Quit clears your home and stops jobs." :
                                           "Single-use shell. Keep secrets out.");
         } else {
-            text(68, y + 47, appState(i, installed, desired, offline));
-            if (versions[i][0] && TextWidth(versions[i], 0, strlen(versions[i])) < 120)
+            // The version column starts only 120 pixels from the state.
+            // Give the larger pending label the whole line until restart.
+            int pending = documents() && pendingChange(i, installed, desired, offline);
+            if (pending) TextSize(12);
+            text(68, y + 47, appState(i, installed, desired, offline, documents()));
+            if (!pending && versions[i][0] && TextWidth(versions[i], 0, strlen(versions[i])) < 120)
                 text(188, y + 47, versions[i]);
         }
     }
     MoveTo(16, 252 + offset);
     LineTo(510, 252 + offset);
-    text(18, 276 + offset, offline ? "Library offline. Check choices later." :
-        busy ? "Checking with the library..." : canUndo() ?
-        "Saved for next library session." : "Changes apply next library session.");
-    if (documents()) text(18, 294 + offset, "Four document apps ready now.");
+    TextSize(10);
+    const char *statusLine;
+    if (offline) statusLine = "Library offline. Check choices later.";
+    else if (busy) statusLine = "Checking with the library...";
+    else if (documents())
+        statusLine = canUndo() ? "Changes saved for next start." : "Open launches an app now.";
+    else
+        statusLine = canUndo() ? "Saved for next library session." : "Changes apply next library session.";
+    text(18, 276 + offset, statusLine);
+    if (documents()) text(18, 294 + offset, "Remove keeps Mac documents.");
     else if (library && library->prepared) {
         char status[48];
         sprintf(status, "%d ready for an isolated trial.", library->prepared);
@@ -659,7 +678,9 @@ static void choose(long cmd)
     switch (cmd >> 16) {
     case 128:
         if (item == 1) gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pSoftware Center",
-            (ConstStringPtr)"\pUnclassic runs approved Linux apps offline. Remove hides the shortcut next library session and keeps the package and documents.");
+            (ConstStringPtr)(documents() ?
+                "\pUnclassic runs approved Linux apps offline. Remove hides the shortcut next start and keeps the package and Mac documents." :
+                "\pUnclassic runs approved Linux apps offline. Remove hides the shortcut next library session and keeps the package and documents."));
         else {
             GetMenuItemText(GetMenuHandle(128), item, name);
             OpenDeskAcc(name);
@@ -768,7 +789,8 @@ static int setupLibrary(void)
     categories = GetMenu(131);
     if (categories) InsertMenu(categories, -1); // Hierarchical, off the menu bar.
     if (documents() && ready && categories) {
-        ConstStringPtr label = (ConstStringPtr)"\pDocuments";
+        ConstStringPtr label = (ConstStringPtr)"\pDocument Apps";
+        SetMenuItemText(GetMenuHandle(130), 1, (ConstStringPtr)"\pUndo All");
         SetControlTitle(ready, label);
         SetMenuItemText(categories, 2, label);
         SetMenuItemText(GetMenuHandle(132), 6, label);
@@ -816,7 +838,8 @@ int main(void)
             if (!change[i]) return 2;
         }
     }
-    undo = button(382, library ? 324 : 268, 128, (ConstStringPtr)"\pUndo Changes");
+    undo = button(382, library ? 324 : 268, 128,
+                  (ConstStringPtr)(documents() ? "\pUndo All" : "\pUndo Changes"));
     if (!undo || (library && !setupLibrary())) return 2;
     begin('?');
     while (!quit) {

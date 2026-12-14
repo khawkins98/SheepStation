@@ -99,12 +99,30 @@ int main(int argc, char **argv)
     assert(!lib.count);
     assert(parseLibrary(&lib, fixture, sizeof fixture));
     assert(lib.prepared == 1);
-    assert(!strcmp(appState(0, -1, 0, 0), "Checking..."));
-    assert(!strcmp(appState(0, -1, 0, 1), "Unavailable"));
-    assert(!strcmp(appState(0, 1, 2, 0), "Remove next session"));
-    assert(!strcmp(appState(1, 1, 2, 0), "Install next session"));
-    assert(!strcmp(appState(0, 1, 2, 1), "Installed"));
-    assert(!strcmp(appState(1, 1, 2, 1), "Available"));
+    assert(!strcmp(appState(0, -1, 0, 0, 0), "Checking..."));
+    assert(!strcmp(appState(0, -1, 0, 1, 0), "Unavailable"));
+    assert(!strcmp(appState(0, 1, 2, 0, 0), "Remove next session"));
+    assert(!strcmp(appState(1, 1, 2, 0, 0), "Install next session"));
+    assert(!strcmp(appState(0, 1, 2, 1, 0), "Installed"));
+    assert(!strcmp(appState(1, 1, 2, 1, 0), "Available"));
+    assert(!strcmp(appState(0, 1, 2, 0, 1), "Remove next start"));
+    assert(!strcmp(appState(1, 1, 2, 0, 1), "Install next start"));
+    assert(!strcmp(appState(0, 1, 2, 1, 1), "Installed"));
+    assert(!strcmp(appState(1, 1, 2, 1, 1), "Available"));
+    assert(!nextStart(-1, 2) && !nextStart(1, 4));
+    for (int current = 0; current < 4; ++current) {
+        for (int saved = 0; saved < 4; ++saved) {
+            const char *summary = nextStart(current, saved);
+            assert((summary != NULL) == (current != saved));
+            if (!summary) continue;
+            assert((strstr(summary, "Firefox") != NULL) == pendingChange(0, current, saved, 0));
+            assert((strstr(summary, "Calculator") != NULL) == pendingChange(1, current, saved, 0));
+            assert((strstr(summary, "adds") != NULL) == !!(saved & ~current));
+            assert((strstr(summary, "removes") != NULL) == !!(current & ~saved));
+        }
+    }
+    assert(!strcmp(nextStart(1, 2), "Next start adds Calculator and removes Firefox."));
+    assert(!strcmp(nextStart(2, 1), "Next start adds Firefox and removes Calculator."));
     filterLibrary(&lib, -1, NULL, 0);
     assert(lib.results == 3 && !lib.selection);
     assert(categoryItems[1] == 0 && categoryItems[2] == preparedOnly);

@@ -27,13 +27,36 @@ static const char *const actionNames[] = {
 
 // Only describe changes confirmed by the host. A disconnect can leave
 // the future state unknown even though this session's apps still open.
-static const char *appState(int row, int installed, int desired, int offline)
+static int pendingChange(int row, int installed, int desired, int offline)
+{
+    return !offline && installed >= 0 && ((installed ^ desired) & (1 << row));
+}
+
+static const char *appState(int row, int installed, int desired, int offline, int desktop)
 {
     if (installed < 0) return offline ? "Unavailable" : "Checking...";
-    int bit = 1 << row;
-    if (!offline && ((installed ^ desired) & bit))
-        return installed & bit ? "Remove next session" : "Install next session";
-    return installed & bit ? "Installed" : "Available";
+    int present = installed & (1 << row);
+    if (!pendingChange(row, installed, desired, offline))
+        return present ? "Installed" : "Available";
+    if (desktop) return present ? "Remove next start" : "Install next start";
+    return present ? "Remove next session" : "Install next session";
+}
+
+// Only the two host-approved shortcuts can change. Keep the summary
+// independent of the visible tab: a pending install has no Installed row.
+static const char *nextStart(int installed, int desired)
+{
+    if (installed < 0 || installed > 3 || desired < 0 || desired > 3) return NULL;
+    switch (installed ^ desired) {
+    case 1: return desired & 1 ? "Next start adds Firefox." : "Next start removes Firefox.";
+    case 2: return desired & 2 ? "Next start adds Calculator." : "Next start removes Calculator.";
+    case 3:
+        if (!desired) return "Next start removes Firefox and Calculator.";
+        if (desired == 3) return "Next start adds Firefox and Calculator.";
+        return desired == 1 ? "Next start adds Firefox and removes Calculator." :
+                              "Next start adds Calculator and removes Firefox.";
+    }
+    return NULL;
 }
 
 static int parseLibrary(Library *lib, const uint8_t *data, size_t size)
