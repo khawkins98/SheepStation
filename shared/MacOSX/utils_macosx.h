@@ -43,6 +43,8 @@ void ns_macosx_raise_window(SDL_Window *window);
 bool ns_macosx_yield_activation_to_pid(int target_pid);
 bool ns_macosx_has_managed_chrome(SDL_Window *window);
 bool ns_macosx_set_window_content_size(SDL_Window *window, int width, int height);
+void ns_restore_window_opaque(SDL_Window *window);
+bool ns_macosx_seamless_mouse_local_point(SDL_Window *window, float *out_x, float *out_y);
 #endif
 #endif
 

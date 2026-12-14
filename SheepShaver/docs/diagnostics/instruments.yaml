@@ -1,6 +1,34 @@
 # W2.2 source-name records. Reviewed semantic fields are evidence-backed; null fields are deferred.
 # Edit this file, then run env_inventory.py emit for the generated view.
 records:
+  - name: "NS_SEAMLESS"
+    source_anchor: "shared/SDL/video_sdl3.cpp:resolve_seamless_enabled"
+    purpose: "Opt-in transparent desktop cutout over guest Mac OS 9 windows (overrides seamless pref when set to 1; default off)."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "macOS SDL3 window creation and presentation (shared/SDL/video_sdl3.cpp); zero overhead when off."
+    blind_to: "Non-macOS targets, SDL2, and fullscreen mode; falls back to full opaque if guest desktop is not ready."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: "Borderless transparent SDL3 overlay with desktop pixels masked via ns_seamless_collect_mask."
+  - name: "NS_SEAMLESS_PROBE"
+    source_anchor: "SheepShaver/src/ui_introspect.cpp:ns_seamless_collect_mask"
+    purpose: "Literal 1 enables bounded diagnostic logging of Layer-1 (0x0A90) window/menu mask stats once guest desktop is ready."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[SEAMLESS-PROBE]"
+    output_marker_source_file: "SheepShaver/src/ui_introspect.cpp"
+    lane_visibility: "Idle hook (ui_introspect_service) and seamless mask collection after EmulOpGuestDesktopReady(); capped at 32 change lines."
+    blind_to: "Pre-READY boot states and per-pixel alpha presentation unless NS_SEAMLESS=1 is also active."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: "[SEAMLESS-PROBE] layers= windows= drawn= mbar_h= open_menu= mask_pixels= refused=."
   - name: "NS_ATA_DRIVER_OVERLAY"
     source_anchor: "SheepShaver/src/machine/dev_ata.cpp"
     purpose: "Serve the current clean-room ATA driver for exact known stale identities in canonical generated disks. Literal 0 requests raw sectors. Guest writes to substituted sectors invalidate the view."
@@ -11940,6 +11968,18 @@ records:
     output_marker_source_file: null
     lane_visibility: null
     blind_to: null
+    issue: null
+    added: null
+    superseded_by: null
+    receipt: null
+  - name: "NS_M18_USB_HID_GAMEPAD"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    purpose: "Force virtual USB HID gamepad attach on OHCI port 2 without a physical SDL3 controller, or disable gamepad support with 0"
+    default: "unset (port 2 attaches only when a physical SDL3 gamepad is open; 0 opts out; 1 forces virtual attach)"
+    output_marker: "[OHCI-GAMEPAD]"
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: "NewWorld OHCI port 2 HID gamepad attachment and report delivery"
+    blind_to: "Guest InputSprocket / HID Library binding inside Mac OS when Mac OS fails to load USBHID or when port 2 is owned by mass storage"
     issue: null
     added: null
     superseded_by: null

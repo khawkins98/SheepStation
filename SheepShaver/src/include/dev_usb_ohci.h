@@ -94,6 +94,7 @@
  * explicit `0` remains the diagnostic/product opt-out. Paravirtual profiles stay off. */
 #define USB_OHCI_ENV_GATE     "NS_M18_DEV_USB"
 #define USB_HID_MOUSE_ENV_GATE "NS_M18_USB_HID_MOUSE"
+#define USB_HID_GAMEPAD_ENV_GATE "NS_M18_USB_HID_GAMEPAD"
 
 /* Root-hub port count. 2 = the KeyLargo OHCI's downstream port count on this machine
  * class. Both report CCS=0 unless an input device is explicitly attached. */
@@ -205,6 +206,8 @@ struct UsbOhci {
 	void *memory_opaque;
 	void *hid_mouse;              /* bound UsbHidMouse; opaque here to keep layering */
 	unsigned hid_mouse_port;
+	void *hid_gamepad;            /* bound UsbHidGamepad; opaque here to keep layering */
+	unsigned hid_gamepad_port;
 	void *mass_storage;           /* bound UsbMassStorage; opaque device contract */
 	unsigned mass_storage_port;
 
@@ -304,7 +307,9 @@ extern void UsbOhciSetProducerTrace(UsbOhci *u, bool enabled);
  * changing physical connection state. Call UsbOhciSetPortConnected separately at the
  * measured-safe hotplug time. A NULL binding detaches a currently bound device. */
 extern void UsbOhciBindHidMouse(UsbOhci *u, void *hid_mouse, unsigned port);
+extern void UsbOhciBindHidGamepad(UsbOhci *u, void *hid_gamepad, unsigned port);
 extern void UsbOhciBindMassStorage(UsbOhci *u, void *mass_storage, unsigned port);
+extern void UsbOhciAttachPortDevice(UsbOhci *u, unsigned port, bool connected);
 extern void UsbOhciSetPortConnected(UsbOhci *u, unsigned port,
                                     bool connected, bool low_speed);
 

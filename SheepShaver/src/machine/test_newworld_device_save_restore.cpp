@@ -660,6 +660,14 @@ static void test_newworld_machine_roundtrip_and_timers()
 	m1.usb_hid_mouse().configured = 1;
 	usb_hid_mouse_motion(&m1.usb_hid_mouse(), 15, -7);
 	usb_hid_mouse_buttons(&m1.usb_hid_mouse(), 1);
+	m1.usb_hid_gamepad().address = 40;
+	m1.usb_hid_gamepad().configured = 1;
+	m1.usb_hid_gamepad().protocol = 0;
+	m1.usb_hid_gamepad().idle_rate = 5;
+	m1.usb_hid_gamepad().remote_wakeup = true;
+	const int8_t gp_axes[4] = { 12, -34, 56, -78 };
+	const uint8_t gp_trigs[2] = { 100, 200 };
+	assert(usb_hid_gamepad_set_state(&m1.usb_hid_gamepad(), gp_axes, gp_trigs, 3, 0x05A3u));
 	m1.usb_mass_storage().address = 3;
 	m1.usb_mass_storage().configured = 1;
 	m1.usb_mass_storage().sense_key = 0x06;
@@ -711,6 +719,54 @@ static void test_newworld_machine_roundtrip_and_timers()
 	assert(m2.SaveState(w_resave) && w_resave.Finalized());
 	assert(w_blackout_off.Data() == w_resave.Data());
 
+	/* Verify v1 "NWMC" backward compatibility (14 sub-blocks, no GPAD). */
+	{
+		std::vector<uint8_t> v1_stream = w_blackout_off.Data();
+		/* Walk outer NWMC header(12) + 11 scalar fields(38) + 14 sub-blocks. */
+		size_t pos = 50u;
+		for (int i = 0; i < 14; ++i) {
+			assert(pos + 12u <= v1_stream.size());
+			const uint32_t sub_sz =
+			    (uint32_t)v1_stream[pos + 8u] |
+			    ((uint32_t)v1_stream[pos + 9u] << 8) |
+			    ((uint32_t)v1_stream[pos + 10u] << 16) |
+			    ((uint32_t)v1_stream[pos + 11u] << 24);
+			pos += 12u + sub_sz;
+		}
+		assert(pos + 12u <= v1_stream.size());
+		assert(v1_stream[pos] == 'G' && v1_stream[pos + 1u] == 'P' &&
+		       v1_stream[pos + 2u] == 'A' && v1_stream[pos + 3u] == 'D');
+		v1_stream.resize(pos);
+		v1_stream[4] = 1u;
+		v1_stream[5] = 0u;
+		const uint32_t new_sz = (uint32_t)(v1_stream.size() - 12u);
+		v1_stream[8] = (uint8_t)(new_sz & 0xFFu);
+		v1_stream[9] = (uint8_t)((new_sz >> 8) & 0xFFu);
+		v1_stream[10] = (uint8_t)((new_sz >> 16) & 0xFFu);
+		v1_stream[11] = (uint8_t)((new_sz >> 24) & 0xFFu);
+
+		FakeClock clk_v1 = { 90000000000ull, 3800000000u };
+		EventScheduler sched_v1;
+		DummyCallbacks cb_v1 = {};
+		SrLatchCtx sr_ctx_v1 = {};
+		HostBatteryStore bat_v1;
+		NewWorldMachine m_v1;
+		configure_full_machine(m_v1, clk_v1, sched_v1, cb_v1, sr_ctx_v1, false, &bat_v1);
+		m_v1.usb_hid_gamepad().address = 77;
+		m_v1.usb_hid_gamepad().configured = 1;
+		m_v1.usb_hid_gamepad().protocol = 0;
+
+		DeviceStateReader rv1(v1_stream);
+		assert(m_v1.LoadState(rv1, clk_v1.now_ns) && rv1.AtEnd());
+		assert(m_v1.usb_hid_gamepad().address == 0);
+		assert(m_v1.usb_hid_gamepad().configured == 0);
+		assert(m_v1.usb_hid_gamepad().protocol == 1);
+		assert(m_v1.usb_hid_gamepad().hat == UHG_HAT_CENTERED);
+		assert(m_v1.usb_hid_gamepad().buttons == 0);
+		assert(m_v1.usb_hid_gamepad().reports_sent == 0);
+		assert(m_v1.usb_hid_gamepad().state_updates == 0);
+	}
+
 	/* Verify host callbacks were preserved and NOT overwritten with m1's pointers. */
 	assert(m2.openpic().out_opaque == &cb2);
 	assert(m2.via().irq_opaque == &cb2);
@@ -720,6 +776,19 @@ static void test_newworld_machine_roundtrip_and_timers()
 	assert(m2.cuda().sr_via_opaque == &sr_ctx2);
 	assert(m2.display().irq_opaque == &cb2);
 	assert(m2.usb_ohci().irq_opaque == &cb2);
+
+	/* Verify Port 2 HID gamepad configuration & input state survived LoadState. */
+	assert(m2.usb_hid_gamepad().address == 40);
+	assert(m2.usb_hid_gamepad().configured == 1);
+	assert(m2.usb_hid_gamepad().protocol == 0);
+	assert(m2.usb_hid_gamepad().idle_rate == 5);
+	assert(m2.usb_hid_gamepad().remote_wakeup == true);
+	assert(m2.usb_hid_gamepad().axes[0] == 12 && m2.usb_hid_gamepad().axes[1] == -34);
+	assert(m2.usb_hid_gamepad().axes[2] == 56 && m2.usb_hid_gamepad().axes[3] == -78);
+	assert(m2.usb_hid_gamepad().triggers[0] == 100 && m2.usb_hid_gamepad().triggers[1] == 200);
+	assert(m2.usb_hid_gamepad().hat == 3);
+	assert(m2.usb_hid_gamepad().buttons == 0x05A3u);
+	assert(m2.usb_hid_gamepad().dirty == true);
 
 	/* Verify restored pending OpenPIC interrupt asserted fresh output wire ONCE
 	 * and delivers vector 0x55 EXACTLY ONCE on IACK. */

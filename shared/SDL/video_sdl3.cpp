@@ -56,6 +56,9 @@
 
 #ifdef SDL_PLATFORM_MACOS
 #include "utils_macosx.h"
+#ifdef SHEEPSHAVER
+#include "seamless_regions.h"
+#endif
 #endif
 
 #ifdef WIN32
@@ -239,6 +242,95 @@ static std::atomic<int> s_ati_host_height{0};
  * In plain terms: never free a surface another thread may be looking at.
  * Guarded by sdl_update_video_mutex. */
 static std::vector<SDL_Surface *> s_ati_retired_surfaces;
+
+#if defined(SHEEPSHAVER) && defined(SDL_PLATFORM_MACOS)
+static bool s_seamless_enabled = false;
+static std::vector<uint8_t> s_seamless_mask;
+static std::vector<uint8_t> s_seamless_collect_buf;
+static uint64_t s_seamless_last_version = 0;
+static bool s_seamless_last_ok = false;
+static int s_seamless_mask_w = 0;
+static int s_seamless_mask_h = 0;
+static int s_seamless_last_mouse_ignore = -1;
+static std::atomic<bool> s_seamless_mouse_ignored{false};
+static std::atomic<bool> s_seamless_in_fullscreen{false};
+static std::atomic<bool> s_seamless_hover_poll_pending{false};
+
+static bool resolve_seamless_enabled(void)
+{
+	const char *env = getenv("NS_SEAMLESS");
+	if (env && *env)
+		return strcmp(env, "1") == 0;
+	return PrefsFindBool("seamless");
+}
+
+static void seamless_update_mouse_ignore_on_main(void)
+{
+	if (!SDL_IsMainThread() || !s_seamless_enabled || !sdl_window || !sdl_renderer)
+		return;
+	if (is_fullscreen_osx(sdl_window) ||
+	    (SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN) != 0) {
+		if (s_seamless_last_mouse_ignore != 0) {
+			s_seamless_last_mouse_ignore = 0;
+			s_seamless_mouse_ignored.store(false, std::memory_order_release);
+			set_mouse_ignore(sdl_window, 0);
+		}
+		return;
+	}
+	if (!s_seamless_last_ok || s_seamless_mask_w <= 0 || s_seamless_mask_h <= 0 ||
+	    s_seamless_mask.size() != (size_t)s_seamless_mask_w * (size_t)s_seamless_mask_h) {
+		if (s_seamless_last_mouse_ignore != 0) {
+			s_seamless_last_mouse_ignore = 0;
+			s_seamless_mouse_ignored.store(false, std::memory_order_release);
+			set_mouse_ignore(sdl_window, 0);
+		}
+		return;
+	}
+	float win_x = 0.0f, win_y = 0.0f;
+	if (!ns_macosx_seamless_mouse_local_point(sdl_window, &win_x, &win_y)) {
+		float gx = 0.0f, gy = 0.0f;
+		int wx = 0, wy = 0;
+		SDL_GetGlobalMouseState(&gx, &gy);
+		SDL_GetWindowPosition(sdl_window, &wx, &wy);
+		win_x = gx - (float)wx;
+		win_y = gy - (float)wy;
+	}
+	float lx = 0.0f, ly = 0.0f;
+	if (!SDL_RenderCoordinatesFromWindow(sdl_renderer, win_x, win_y, &lx, &ly))
+		return;
+	const int mx = (int)lx;
+	const int my = (int)ly;
+	int ignore = 0;
+	if (mx >= 0 && mx < s_seamless_mask_w && my >= 0 && my < s_seamless_mask_h) {
+		ignore = (s_seamless_mask[(size_t)my * (size_t)s_seamless_mask_w + (size_t)mx] == 0) ? 1 : 0;
+	}
+	if (ignore != s_seamless_last_mouse_ignore) {
+		s_seamless_last_mouse_ignore = ignore;
+		s_seamless_mouse_ignored.store(ignore != 0, std::memory_order_release);
+		set_mouse_ignore(sdl_window, ignore);
+	}
+}
+
+static void seamless_schedule_mouse_ignore_poll_on_main(void)
+{
+	if (!s_seamless_enabled || s_seamless_in_fullscreen.load(std::memory_order_acquire))
+		return;
+	if (SDL_IsMainThread()) {
+		seamless_update_mouse_ignore_on_main();
+		return;
+	}
+	bool expected = false;
+	if (!s_seamless_hover_poll_pending.compare_exchange_strong(
+	        expected, true, std::memory_order_acq_rel))
+		return;
+	if (!SDL_RunOnMainThread([](void *) {
+		s_seamless_hover_poll_pending.store(false, std::memory_order_release);
+		seamless_update_mouse_ignore_on_main();
+	}, NULL, false)) {
+		s_seamless_hover_poll_pending.store(false, std::memory_order_release);
+	}
+}
+#endif
 
 static int map_display_axis(int value, int from_extent, int to_extent)
 {
@@ -1544,6 +1636,7 @@ static void destroy_window_on_main(void *window)
 {
 	if (window) {
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+		ns_restore_window_opaque((SDL_Window *)window);
 		if (native_sdl3_chrome_enabled())
 			ns_macosx_remove_managed_chrome((SDL_Window *)window);
 #endif
@@ -1566,6 +1659,13 @@ static void delete_sdl_video_window()
 	SDL_Window   *orphan_window   = sdl_window;
 	sdl_renderer = NULL;
 	sdl_window   = NULL;
+#if defined(SHEEPSHAVER) && defined(SDL_PLATFORM_MACOS)
+	s_seamless_last_mouse_ignore = -1;
+	s_seamless_mouse_ignored.store(false, std::memory_order_release);
+	s_seamless_last_ok = false;
+	s_seamless_in_fullscreen.store(false, std::memory_order_release);
+	s_seamless_hover_poll_pending.store(false, std::memory_order_release);
+#endif
 
 	// Renderer first: it holds resources belonging to the window.
 	if (orphan_renderer &&
@@ -1623,6 +1723,8 @@ static void ensure_managed_chrome_installed_on_main(SDL_Window *window)
 {
 	if (!window || !native_sdl3_chrome_enabled() ||
 	    !s_native_window_visible.load(std::memory_order_acquire))
+		return;
+	if (s_seamless_enabled && !is_fullscreen(window))
 		return;
 	int cw = 0, ch = 0;
 	SDL_GetWindowSize(window, &cw, &ch);
@@ -1725,6 +1827,13 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			effective_flags |= SDL_WINDOW_METAL;
 
 		if (!sdl_window) {
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+			if (s_seamless_enabled && !(effective_flags & SDL_WINDOW_FULLSCREEN)) {
+				effective_flags &= ~SDL_WINDOW_RESIZABLE;
+				effective_flags |= SDL_WINDOW_BORDERLESS | SDL_WINDOW_TRANSPARENT;
+				SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+			}
+#endif
 #ifdef VIDEO_CHROMAKEY
 			if (display_type == DISPLAY_CHROMAKEY) {
 				// A chroma-key window is a borderless overlay, not an ordinary
@@ -1744,7 +1853,13 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			SDL_SyncWindow(sdl_window); // needed for fullscreen
 			set_window_name();
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
-			ensure_managed_chrome_installed_on_main(sdl_window);
+			const bool created_fs = (effective_flags & SDL_WINDOW_FULLSCREEN) != 0;
+			s_seamless_in_fullscreen.store(created_fs, std::memory_order_release);
+			if (s_seamless_enabled && !created_fs) {
+				make_window_transparent(sdl_window);
+			} else {
+				ensure_managed_chrome_installed_on_main(sdl_window);
+			}
 #endif
 			{
 				// #1849: SDL's view of the window just created (bounded: mode changes
@@ -1832,7 +1947,12 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 		sdl_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
 		if (!sdl_texture)
 			return;
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+		const bool seamless_windowed = s_seamless_enabled && !is_fullscreen(sdl_window);
+		SDL_SetTextureBlendMode(sdl_texture, seamless_windowed ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+#else
 		SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
+#endif
 		sdl_cursor_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888,
 		                                      SDL_TEXTUREACCESS_STREAMING,
 		                                      NS_HW_CURSOR_MAX_DIM, NS_HW_CURSOR_MAX_DIM);
@@ -2007,7 +2127,13 @@ static bool ati_follow_staging_on_renderer_locked(void)
 		        host_surface->w, host_surface->h, SDL_GetError());
 		return false;
 	}
-	SDL_SetTextureBlendMode(replacement, SDL_BLENDMODE_NONE);
+	SDL_SetTextureBlendMode(replacement,
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+		(s_seamless_enabled && !is_fullscreen(sdl_window)) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE
+#else
+		SDL_BLENDMODE_NONE
+#endif
+	);
 	if (PrefsFindBool("scale_nearest"))
 		SDL_SetTextureScaleMode(replacement, SDL_SCALEMODE_NEAREST);
 	SDL_DestroyTexture(sdl_texture);
@@ -2147,7 +2273,59 @@ static int present_sdl_video()
 	// correction), the colored bars can be an unknown color.
 	SDL_SetRenderDrawColor(sdl_renderer, 0, 0, 0, 0);	// Use black
 	SDL_RenderClear(sdl_renderer);						// Clear the display
-	
+
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+	const bool seamless_in_fullscreen =
+	    !sdl_window ||
+	    ((SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN) != 0) ||
+	    is_fullscreen(sdl_window);
+	s_seamless_in_fullscreen.store(seamless_in_fullscreen, std::memory_order_release);
+	int seamless_target_w = 0, seamless_target_h = 0;
+	bool seamless_mask_ok = false;
+	bool seamless_state_changed = false;
+	if (s_seamless_enabled && seamless_in_fullscreen) {
+		if (s_seamless_last_mouse_ignore != 0) {
+			s_seamless_last_mouse_ignore = 0;
+			s_seamless_mouse_ignored.store(false, std::memory_order_release);
+			set_mouse_ignore(sdl_window, 0);
+		}
+	} else if (s_seamless_enabled) {
+		SDL_LockMutex(sdl_update_video_mutex);
+		if (host_surface != NULL && host_surface->w > 0 && host_surface->h > 0) {
+			seamless_target_w = host_surface->w;
+			seamless_target_h = host_surface->h;
+		}
+		SDL_UnlockMutex(sdl_update_video_mutex);
+		if (seamless_target_w > 0 && seamless_target_h > 0) {
+			// Collect Layer-1 mask outside LOCK_PALETTE and sdl_update_video_mutex
+			// so guest page translation never executes under video locks.
+			uint64_t mask_ver = 0;
+			SeamlessMaskStats mask_stats = {};
+			seamless_mask_ok = ns_seamless_collect_mask(
+			    seamless_target_w, seamless_target_h,
+			    &s_seamless_collect_buf, &mask_ver, &mask_stats);
+			seamless_state_changed =
+			    (seamless_mask_ok != s_seamless_last_ok) ||
+			    (seamless_mask_ok && (mask_ver != s_seamless_last_version ||
+			                          seamless_target_w != s_seamless_mask_w ||
+			                          seamless_target_h != s_seamless_mask_h));
+			if (seamless_mask_ok) {
+				s_seamless_mask.swap(s_seamless_collect_buf);
+				s_seamless_mask_w = seamless_target_w;
+				s_seamless_mask_h = seamless_target_h;
+				s_seamless_last_version = mask_ver;
+			} else {
+				s_seamless_mask.clear();
+				s_seamless_mask_w = 0;
+				s_seamless_mask_h = 0;
+				s_seamless_last_version = 0;
+			}
+			s_seamless_last_ok = seamless_mask_ok;
+			seamless_update_mouse_ignore_on_main();
+		}
+	}
+#endif
+
 	// We're about to work with sdl_update_video_rect, so stop other threads from
 	// modifying it!
 	LOCK_PALETTE;
@@ -2171,6 +2349,16 @@ static int present_sdl_video()
 	    SDL_RectEmpty(&sdl_update_video_rect) &&
 	    host_surface != NULL && host_surface->w > 0 && host_surface->h > 0) {
 		/* Force an SDL present when PMU backlight changed on an idle desktop. */
+		sdl_update_video_rect.x = 0;
+		sdl_update_video_rect.y = 0;
+		sdl_update_video_rect.w = host_surface->w;
+		sdl_update_video_rect.h = host_surface->h;
+	}
+#endif
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+	if (s_seamless_enabled && !seamless_in_fullscreen &&
+	    seamless_state_changed && host_surface != NULL &&
+	    host_surface->w == seamless_target_w && host_surface->h == seamless_target_h) {
 		sdl_update_video_rect.x = 0;
 		sdl_update_video_rect.y = 0;
 		sdl_update_video_rect.w = host_surface->w;
@@ -2209,6 +2397,7 @@ static int present_sdl_video()
 		SDL_UnlockMutex(sdl_update_video_mutex);
 		return -1;
 	}
+	uint32_t *const tex_pixels = dstPixels;
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY && host_surface == guest_surface)
 		for (int y = 0; y < sdl_update_video_rect.h; y++) {
@@ -2244,6 +2433,28 @@ static int present_sdl_video()
 				srcPixels += host_surface->pitch >> 2;
 				dstPixels += dstPitch >> 2;
 			}
+
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+	if (s_seamless_enabled && !seamless_in_fullscreen) {
+		if (seamless_mask_ok &&
+		    s_seamless_mask_w == host_surface->w &&
+		    s_seamless_mask_h == host_surface->h &&
+		    s_seamless_mask.size() == (size_t)s_seamless_mask_w * (size_t)s_seamless_mask_h) {
+			seamless::ApplyMaskRectToARGB32(
+			    tex_pixels, dstPitch, s_seamless_mask.data(),
+			    s_seamless_mask_w, s_seamless_mask_h,
+			    sdl_update_video_rect.x, sdl_update_video_rect.y,
+			    sdl_update_video_rect.w, sdl_update_video_rect.h);
+		} else {
+			// Boot/teardown fallback: force alpha=0xff so SDL_BLENDMODE_BLEND stays opaque.
+			for (int y = 0; y < sdl_update_video_rect.h; ++y) {
+				uint32_t *row = (uint32_t *)((uint8_t *)tex_pixels + (size_t)y * (size_t)dstPitch);
+				for (int x = 0; x < sdl_update_video_rect.w; ++x)
+					row[x] |= 0xff000000u;
+			}
+		}
+	}
+#endif
 
 	SDL_UnlockTexture(sdl_texture);
 
@@ -3643,14 +3854,34 @@ bool SDLVideoSetFullscreen(int want)
 		}
 		suppress_programmatic_resize_echoes();
 		if (SDL_SetWindowFullscreen(sdl_window, enter)) {
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+			if (s_seamless_enabled) {
+				s_seamless_in_fullscreen.store(enter, std::memory_order_release);
+				if (enter) {
+					s_seamless_last_mouse_ignore = 0;
+					s_seamless_mouse_ignored.store(false, std::memory_order_release);
+					ns_restore_window_opaque(sdl_window);
+					if (sdl_texture)
+						SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
+				}
+			}
+			if (!enter && !s_seamless_enabled)
+				SDL_SetWindowResizable(sdl_window, true);
+#else
 			if (!enter)
 				SDL_SetWindowResizable(sdl_window, true);
+#endif
 			display_type = enter ? DISPLAY_SCREEN : DISPLAY_WINDOW;
 			// Flush SDL's asynchronous Cocoa Spaces transition before updating
 			// toolbar chrome or restoring pre-fullscreen content size; otherwise
 			// NSWindowStyleMaskFullScreen is still set and SDL overwrites the size.
 			SDL_SyncWindow(sdl_window);
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+			if (s_seamless_enabled && !enter) {
+				make_window_transparent(sdl_window);
+				if (sdl_texture)
+					SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_BLEND);
+			}
 			if (native_sdl3_chrome_enabled())
 				ns_macosx_chrome_set_fullscreen(enter);
 #endif
@@ -4103,6 +4334,185 @@ void SDLVideoRunMainLoopUntil(bool (*is_done)(void *), void *ctx)
 	g_sdl_main_loop_cv.notify_all();
 }
 
+// Provenance (L11a): SDL3 SDL_Gamepad -> Mac OS 9 InputSprocket USB HID
+// axis/trigger/button/hat normalization inspired by ibraud/SheepRazor
+// (Isaac Braud, GPL-2.0-or-later, gamepad.cpp); reimplemented cleanly
+// for SheepStation's USB HID Gamepad transport on OHCI port 2.
+static SDL_Gamepad *s_active_gamepad = nullptr;
+static SDL_JoystickID s_active_gamepad_id = 0;
+static int8_t s_gamepad_axes[4] = { 0, 0, 0, 0 };
+static uint8_t s_gamepad_triggers[2] = { 0, 0 };
+static bool s_gamepad_dpad[4] = { false, false, false, false }; /* up, down, left, right */
+static uint16_t s_gamepad_buttons = 0;
+
+static int8_t normalize_gamepad_axis(Sint16 raw)
+{
+	const int deadzone = 2000;
+	if (raw > -deadzone && raw < deadzone)
+		return 0;
+	int32_t v = raw;
+	if (v < -32767)
+		v = -32767;
+	int32_t scaled = (v * 127) / 32767;
+	if (scaled > 127) scaled = 127;
+	if (scaled < -127) scaled = -127;
+	return (int8_t)scaled;
+}
+
+static uint8_t normalize_gamepad_trigger(Sint16 raw)
+{
+	if (raw < 1000)
+		return 0;
+	int32_t scaled = ((int32_t)raw * 255) / 32767;
+	if (scaled > 255) scaled = 255;
+	return (uint8_t)scaled;
+}
+
+static uint8_t compute_gamepad_hat(void)
+{
+	const bool up = s_gamepad_dpad[0] && !s_gamepad_dpad[1];
+	const bool down = s_gamepad_dpad[1] && !s_gamepad_dpad[0];
+	const bool left = s_gamepad_dpad[2] && !s_gamepad_dpad[3];
+	const bool right = s_gamepad_dpad[3] && !s_gamepad_dpad[2];
+	if (up && right) return 1;
+	if (down && right) return 3;
+	if (down && left) return 5;
+	if (up && left) return 7;
+	if (up) return 0;
+	if (right) return 2;
+	if (down) return 4;
+	if (left) return 6;
+	return 8;
+}
+
+static int gamepad_button_to_hid_bit(Uint8 btn)
+{
+	switch (btn) {
+	case SDL_GAMEPAD_BUTTON_SOUTH:          return 0;
+	case SDL_GAMEPAD_BUTTON_EAST:           return 1;
+	case SDL_GAMEPAD_BUTTON_WEST:           return 2;
+	case SDL_GAMEPAD_BUTTON_NORTH:          return 3;
+	case SDL_GAMEPAD_BUTTON_BACK:           return 4;
+	case SDL_GAMEPAD_BUTTON_GUIDE:          return 5;
+	case SDL_GAMEPAD_BUTTON_START:          return 6;
+	case SDL_GAMEPAD_BUTTON_LEFT_STICK:     return 7;
+	case SDL_GAMEPAD_BUTTON_RIGHT_STICK:    return 8;
+	case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:  return 9;
+	case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return 10;
+	case SDL_GAMEPAD_BUTTON_MISC1:          return 11;
+	case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1:  return 12;
+	case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1:   return 13;
+	case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2:  return 14;
+	case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2:   return 15;
+	default:                                return -1;
+	}
+}
+
+static void reset_cached_gamepad_state(void)
+{
+	memset(s_gamepad_axes, 0, sizeof(s_gamepad_axes));
+	memset(s_gamepad_triggers, 0, sizeof(s_gamepad_triggers));
+	memset(s_gamepad_dpad, 0, sizeof(s_gamepad_dpad));
+	s_gamepad_buttons = 0;
+}
+
+static void push_gamepad_state(void)
+{
+	HostGamepadState(s_gamepad_axes, s_gamepad_triggers,
+	                 compute_gamepad_hat(), s_gamepad_buttons);
+}
+
+static void apply_gamepad_button_state(Uint8 btn, bool down)
+{
+	switch (btn) {
+	case SDL_GAMEPAD_BUTTON_DPAD_UP:    s_gamepad_dpad[0] = down; return;
+	case SDL_GAMEPAD_BUTTON_DPAD_DOWN:  s_gamepad_dpad[1] = down; return;
+	case SDL_GAMEPAD_BUTTON_DPAD_LEFT:  s_gamepad_dpad[2] = down; return;
+	case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: s_gamepad_dpad[3] = down; return;
+	default: break;
+	}
+	const int bit = gamepad_button_to_hid_bit(btn);
+	if (bit >= 0) {
+		if (down) s_gamepad_buttons |= (uint16_t)(1u << bit);
+		else      s_gamepad_buttons &= (uint16_t)~(1u << bit);
+	}
+}
+
+static bool s_gamepad_subsystem_initialized_here = false;
+
+static bool gamepad_opt_out_env(void)
+{
+	const char *gp_env = getenv("NS_M18_USB_HID_GAMEPAD");
+	return gp_env && strcmp(gp_env, "0") == 0;
+}
+
+static void open_sdl_gamepad(SDL_JoystickID id)
+{
+	if (!PrefsFindBool("gamepad") || gamepad_opt_out_env() || s_active_gamepad != nullptr)
+		return;
+	SDL_Gamepad *gp = SDL_OpenGamepad(id);
+	if (!gp)
+		return;
+	s_active_gamepad = gp;
+	s_active_gamepad_id = SDL_GetGamepadID(gp);
+	reset_cached_gamepad_state();
+	s_gamepad_axes[0] = normalize_gamepad_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTX));
+	s_gamepad_axes[1] = normalize_gamepad_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFTY));
+	s_gamepad_axes[2] = normalize_gamepad_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTX));
+	s_gamepad_axes[3] = normalize_gamepad_axis(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHTY));
+	s_gamepad_triggers[0] = normalize_gamepad_trigger(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_LEFT_TRIGGER));
+	s_gamepad_triggers[1] = normalize_gamepad_trigger(SDL_GetGamepadAxis(gp, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
+	for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; ++b)
+		apply_gamepad_button_state((Uint8)b, SDL_GetGamepadButton(gp, (SDL_GamepadButton)b));
+	HostGamepadConnect(true, SDL_GetGamepadName(gp));
+	push_gamepad_state();
+}
+
+static void scan_and_open_first_gamepad(void)
+{
+	if (!PrefsFindBool("gamepad") || gamepad_opt_out_env() ||
+	    s_active_gamepad != nullptr || !SDL_WasInit(SDL_INIT_GAMEPAD))
+		return;
+	int count = 0;
+	SDL_JoystickID *ids = SDL_GetGamepads(&count);
+	if (!ids)
+		return;
+	for (int i = 0; i < count && s_active_gamepad == nullptr; ++i)
+		open_sdl_gamepad(ids[i]);
+	SDL_free(ids);
+}
+
+static void gamepad_init_from_video(void)
+{
+	if (!PrefsFindBool("gamepad") || gamepad_opt_out_env())
+		return;
+	if (!SDL_WasInit(SDL_INIT_GAMEPAD)) {
+		if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+			fprintf(stderr, "[OHCI-GAMEPAD] warning: SDL_InitSubSystem(SDL_INIT_GAMEPAD) failed (non-fatal): %s\n",
+			        SDL_GetError());
+			return;
+		}
+		s_gamepad_subsystem_initialized_here = true;
+	}
+	scan_and_open_first_gamepad();
+}
+
+static void close_active_gamepad(bool rescan)
+{
+	if (s_active_gamepad) {
+		SDL_CloseGamepad(s_active_gamepad);
+		s_active_gamepad = nullptr;
+		s_active_gamepad_id = 0;
+	}
+	reset_cached_gamepad_state();
+	if (rescan)
+		scan_and_open_first_gamepad();
+	if (s_active_gamepad == nullptr) {
+		push_gamepad_state();
+		HostGamepadConnect(false, nullptr);
+	}
+}
+
 #ifdef SHEEPSHAVER
 bool VideoInit(void)
 {
@@ -4210,9 +4620,23 @@ bool VideoInit(bool classic)
 #if defined(SHEEPSHAVER) && !defined(WIN32)
 	{ const char *e = getenv("NS_NATIVE_POINTER_TRACE"); native_pointer_trace = ns_native_pointer_trace_enabled(e); }
 #endif
+	gamepad_init_from_video();
 
 	// Get screen mode from preferences
 	migrate_screen_prefs();
+#if defined(SHEEPSHAVER) && defined(SDL_PLATFORM_MACOS)
+	s_seamless_enabled = resolve_seamless_enabled();
+	s_seamless_mask.clear();
+	s_seamless_collect_buf.clear();
+	s_seamless_last_version = 0;
+	s_seamless_last_ok = false;
+	s_seamless_mask_w = 0;
+	s_seamless_mask_h = 0;
+	s_seamless_last_mouse_ignore = -1;
+	s_seamless_mouse_ignored.store(false, std::memory_order_release);
+	s_seamless_in_fullscreen.store(false, std::memory_order_release);
+	s_seamless_hover_poll_pending.store(false, std::memory_order_release);
+#endif
 	const char *mode_str = NULL;
 	if (classic_mode)
 		mode_str = "win/512/342";
@@ -4511,6 +4935,12 @@ void SDL_monitor_desc::video_close(void)
 
 void VideoExit(void)
 {
+	close_active_gamepad(false);
+	if (s_gamepad_subsystem_initialized_here) {
+		if (SDL_WasInit(SDL_INIT_GAMEPAD))
+			SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+		s_gamepad_subsystem_initialized_here = false;
+	}
 	VNCServerShutdown();	// stop the VNC server + its thread first (idempotent; safe on the 2nd call)
 
 	// Close displays
@@ -4576,9 +5006,20 @@ static void do_toggle_fullscreen(void)
 		suppress_programmatic_resize_echoes();
 		if (!enter_fullscreen) {
 			SDL_SetWindowFullscreen(sdl_window, false);
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+			if (!s_seamless_enabled)
+				SDL_SetWindowResizable(sdl_window, true);
+#else
 			SDL_SetWindowResizable(sdl_window, true);
+#endif
 			SDL_SyncWindow(sdl_window);
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+			if (s_seamless_enabled) {
+				s_seamless_in_fullscreen.store(false, std::memory_order_release);
+				make_window_transparent(sdl_window);
+				if (sdl_texture)
+					SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_BLEND);
+			}
 			if (native_sdl3_chrome_enabled())
 				ns_macosx_chrome_set_fullscreen(false);
 #endif
@@ -4589,6 +5030,16 @@ static void do_toggle_fullscreen(void)
 #endif
 		} else {
 			SDL_SetWindowFullscreen(sdl_window, true);
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+			if (s_seamless_enabled) {
+				s_seamless_in_fullscreen.store(true, std::memory_order_release);
+				s_seamless_last_mouse_ignore = 0;
+				s_seamless_mouse_ignored.store(false, std::memory_order_release);
+				ns_restore_window_opaque(sdl_window);
+				if (sdl_texture)
+					SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
+			}
+#endif
 			SDL_SyncWindow(sdl_window);
 #ifdef SDL_PLATFORM_MACOS
 			set_menu_bar_visible_osx(false);
@@ -6216,6 +6667,13 @@ static void handle_events(void)
 						set_mouse_ignore(sdl_window, *(uint32 *)p == VIDEO_CHROMAKEY);
 					}
 #endif
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+					if (s_seamless_enabled && sdl_window &&
+					    !s_seamless_in_fullscreen.load(std::memory_order_acquire) &&
+					    event.motion.which != VNC_SYNTHETIC_INPUT_ID) {
+						seamless_schedule_mouse_ignore_poll_on_main();
+					}
+#endif
 					/* SDL has converted window coordinates to the renderer, but
 					 * native ATI can scale an 800x600 guest PixMap into the legacy
 					 * 640x480 surface. Convert that absolute host point back to guest
@@ -6324,6 +6782,9 @@ static void handle_events(void)
 			
 			case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
 				suppress_programmatic_resize_echoes();
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+				s_seamless_in_fullscreen.store(true, std::memory_order_release);
+#endif
 #ifdef SHEEPSHAVER
 				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 1);
 #endif
@@ -6331,6 +6792,9 @@ static void handle_events(void)
 
 			case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
 				suppress_programmatic_resize_echoes();
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+				s_seamless_in_fullscreen.store(false, std::memory_order_release);
+#endif
 #ifdef SHEEPSHAVER
 				ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, 0);
 #endif
@@ -6415,6 +6879,56 @@ static void handle_events(void)
 					break;
 #endif
 				request_quit_dialog_on_main();
+				break;
+			}
+
+			case SDL_EVENT_GAMEPAD_ADDED:
+				open_sdl_gamepad(event.gdevice.which);
+				break;
+
+			case SDL_EVENT_GAMEPAD_REMOVED:
+				if (s_active_gamepad != nullptr &&
+				    event.gdevice.which == s_active_gamepad_id)
+					close_active_gamepad(true);
+				break;
+
+			case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+				if (!emul_suspended && s_active_gamepad != nullptr &&
+				    event.gaxis.which == s_active_gamepad_id) {
+					switch (event.gaxis.axis) {
+					case SDL_GAMEPAD_AXIS_LEFTX:
+						s_gamepad_axes[0] = normalize_gamepad_axis(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_LEFTY:
+						s_gamepad_axes[1] = normalize_gamepad_axis(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_RIGHTX:
+						s_gamepad_axes[2] = normalize_gamepad_axis(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_RIGHTY:
+						s_gamepad_axes[3] = normalize_gamepad_axis(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+						s_gamepad_triggers[0] = normalize_gamepad_trigger(event.gaxis.value);
+						break;
+					case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+						s_gamepad_triggers[1] = normalize_gamepad_trigger(event.gaxis.value);
+						break;
+					default:
+						break;
+					}
+					push_gamepad_state();
+				}
+				break;
+
+			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+			case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+				const bool down = (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+				if ((!emul_suspended || !down) && s_active_gamepad != nullptr &&
+				    event.gbutton.which == s_active_gamepad_id) {
+					apply_gamepad_button_state(event.gbutton.button, down);
+					push_gamepad_state();
+				}
 				break;
 			}
 			}
@@ -8317,6 +8831,22 @@ static inline void do_video_refresh(void)
 	// Periodically update window title with JIT stats (~every 2s at 60 Hz).
 	// SDL_SetWindowTitle must run on the main thread (Cocoa NSWindow constraint);
 	// SDL_RunOnMainThread dispatches it safely from this redraw thread.
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+	// When ignoresMouseEvents is YES on an idle guest, AppKit suppresses
+	// SDL_EVENT_MOUSE_MOTION and present_sdl_video() is skipped; poll cursor
+	// hit-testing on the main thread (~32 ms) so re-entering opaque guest UI
+	// restores clickability immediately.
+	if (s_seamless_enabled &&
+	    !s_seamless_in_fullscreen.load(std::memory_order_acquire) &&
+	    s_seamless_mouse_ignored.load(std::memory_order_acquire)) {
+		static uint64_t s_last_seamless_hover_ms = 0;
+		const uint64_t now_ms = SDL_GetTicks();
+		if (now_ms - s_last_seamless_hover_ms >= 32) {
+			s_last_seamless_hover_ms = now_ms;
+			seamless_schedule_mouse_ignore_poll_on_main();
+		}
+	}
+#endif
 #ifdef SHEEPSHAVER
 	{
 		static uint64_t s_last_cpu_sample_ms = 0;

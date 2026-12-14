@@ -51,6 +51,17 @@ extern void HostMouseDown(int button);
 extern void HostMouseUp(int button);
 extern void HostMouseSetRelMode(bool relative);
 
+/* Host-facing gamepad transport (wired to NewWorld OHCI HID gamepad on port 2). */
+typedef void (*HostGamepadConnectProc)(void *opaque, bool connected, const char *name);
+typedef void (*HostGamepadStateProc)(void *opaque, const int8_t axes[4],
+                                     const uint8_t triggers[2], uint8_t hat,
+                                     uint16_t buttons);
+extern void HostGamepadBind(HostGamepadConnectProc connect, HostGamepadStateProc state,
+                            void *opaque);
+extern void HostGamepadConnect(bool connected, const char *name);
+extern void HostGamepadState(const int8_t axes[4], const uint8_t triggers[2],
+                             uint8_t hat, uint16_t buttons);
+
 /*
  * Machine-layer ADB input bridge. Disabled by default so the historical HLE
  * ADBInterrupt path remains unchanged. When enabled, host events are queued

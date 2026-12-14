@@ -14,6 +14,16 @@
 #include "include/ns_ui_snapshot_mailbox.h"
 #include "include/ns_wp3_phase.h"
 #include <unistd.h>
+#ifndef NS_UI_INTROSPECT_OFFLINE_HARNESS
+#include <mutex>
+#include "include/seamless_regions.h"
+extern bool EmulOpGuestDesktopReady(void) __attribute__((weak));
+#if defined(EMULATED_PPC) && EMULATED_PPC
+extern "C" bool ns_cpu_execution_tls_active(void) __attribute__((weak));
+extern "C" volatile uint32_t ns_s1_low_armed __attribute__((weak));
+extern "C" uint64 ns_m18_natmem_emu_base __attribute__((weak));
+#endif
+#endif
 
 // Optional snapshots must refuse unreadable guest bytes rather than borrow an
 // unsized pointer or terminate the guest. Copies live only in this host-owned
@@ -1591,6 +1601,44 @@ static std::string build_foreground_payload(const std::string &nonce,
 }
 
 void ui_introspect_service(UIProcessCensus census, UIForegroundSnapshot foreground, UIDialogText dialog_text) {
+#ifndef NS_UI_INTROSPECT_OFFLINE_HARNESS
+    // Allow NS_SEAMLESS_PROBE=1 to sample Layer-1 window state at idle once desktop is ready,
+    // even when NS_UI_DUMP_DIR and NS_SEAMLESS overlay mode are off.
+    if (getenv("NS_SEAMLESS_PROBE") != nullptr) {
+        static int probe_gate = -1;
+        if (probe_gate < 0) {
+            const char *p = getenv("NS_SEAMLESS_PROBE");
+            probe_gate = (p && strcmp(p, "1") == 0) ? 1 : 0;
+        }
+        if (probe_gate == 1 && &EmulOpGuestDesktopReady != nullptr && EmulOpGuestDesktopReady()) {
+            static unsigned idle_div = 0;
+            if ((idle_div++ % 30u) == 0u) {
+                int sw = 0, sh = 0;
+                {
+                    UIReadScope pin_scope;
+                    try {
+                        if (guest_range_ok(kCrsrPin + 7)) {
+                            int16 t = (int16)ui_read_2(kCrsrPin + 0);
+                            int16 l = (int16)ui_read_2(kCrsrPin + 2);
+                            int16 b = (int16)ui_read_2(kCrsrPin + 4);
+                            int16 r = (int16)ui_read_2(kCrsrPin + 6);
+                            sw = r - l;
+                            sh = b - t;
+                        }
+                    } catch (const UIReadRefused &) {
+                        sw = 0; sh = 0;
+                    }
+                }
+                if (sw > 0 && sh > 0 && sw <= 8192 && sh <= 8192) {
+                    std::vector<uint8_t> probe_mask;
+                    uint64_t probe_ver = 0;
+                    SeamlessMaskStats probe_stats = {};
+                    (void)ns_seamless_collect_mask(sw, sh, &probe_mask, &probe_ver, &probe_stats);
+                }
+            }
+        }
+    }
+#endif
     // A nested guest query can revisit idle. It must not consume another request
     // or replace the outer request's payload/sentinel while the query is active.
     static bool active = false;
@@ -1784,3 +1832,162 @@ std::string ns_ui_snapshot_rpc(const std::string &caller_arg, uint32_t timeout_m
 ns_ui_snapshot::Mailbox &ns_ui_snapshot_mailbox_for_test(void) {
     return g_rpc_mailbox;
 }
+
+#ifndef NS_UI_INTROSPECT_OFFLINE_HARNESS
+static bool seamless_guest_read(void *, uint32_t ea, void *dst, size_t len) {
+    if (len == 0) return true;
+    if (!dst || uint64_t(ea) + len > 0x100000000ULL || len > 1048576u) return false;
+    uint8_t *out = static_cast<uint8_t *>(dst);
+#if defined(EMULATED_PPC) && EMULATED_PPC
+    const bool xlate_on = (&ns_xlate_armed != nullptr && ns_xlate_armed != 0);
+    const bool on_cpu_thread = (&ns_cpu_execution_tls_active != nullptr &&
+                                ns_cpu_execution_tls_active != nullptr &&
+                                ns_cpu_execution_tls_active());
+    const bool s1_low = (&ns_s1_low_armed != nullptr &&
+                         __atomic_load_n(&ns_s1_low_armed, __ATOMIC_ACQUIRE) != 0 &&
+                         &ns_m18_natmem_emu_base != nullptr &&
+                         ns_m18_natmem_emu_base != 0);
+    // Never inspect ns_xlate_hle_scope or touch ui_read_span() / ns_xlate_hle_host /
+    // pml_live off the CPU thread. Under Coherent XLATE, resolve low-mem [0, 0x3000)
+    // via S1a / physical [0, 0x3000) and >= 0x3000 via ns_xlate_host_thread_pa().
+    if (xlate_on) {
+        for (size_t done = 0; done < len;) {
+            const uint32_t cur = ea + static_cast<uint32_t>(done);
+            const uint32_t page_left = 4096u - (cur & 4095u);
+            uint32_t chunk = (len - done) < page_left ? static_cast<uint32_t>(len - done) : page_left;
+            if (cur < 0x3000u) {
+                const uint32_t low_left = 0x3000u - cur;
+                if (chunk > low_left)
+                    chunk = low_left;
+                if (s1_low) {
+                    const uint8_t *low = reinterpret_cast<const uint8_t *>(
+                        static_cast<uintptr_t>(ns_m18_natmem_emu_base) + cur);
+                    memcpy(out + done, low, chunk);
+                } else {
+                    if (cur < RAMBase || uint64_t(cur) + chunk > uint64_t(RAMBase) + RAMSize)
+                        return false;
+                    for (uint32_t i = 0; i < chunk; ++i)
+                        out[done + i] = static_cast<uint8_t>(vm_phys_read_memory_1(cur + i));
+                }
+                done += chunk;
+                continue;
+            }
+            if (ns_xlate_host_thread_pa == nullptr)
+                return false;
+            uint32_t pa = 0;
+            const int r = ns_xlate_host_thread_pa(cur, &pa);
+            if (r <= 0)
+                return false;
+            if (pa < RAMBase || uint64_t(pa) + chunk > uint64_t(RAMBase) + RAMSize)
+                return false;
+            for (uint32_t i = 0; i < chunk; ++i)
+                out[done + i] = static_cast<uint8_t>(vm_phys_read_memory_1(pa + i));
+            done += chunk;
+        }
+        return true;
+    }
+    if (!on_cpu_thread) {
+        // Off-CPU-thread with ns_xlate_armed == 0 (VM-off / OldWorld / pre-MMU):
+        // stay off ui_read_span() / pml_live and read bounded physical/S1a RAM.
+        for (size_t done = 0; done < len;) {
+            const uint32_t cur = ea + static_cast<uint32_t>(done);
+            const uint32_t page_left = 4096u - (cur & 4095u);
+            uint32_t chunk = (len - done) < page_left ? static_cast<uint32_t>(len - done) : page_left;
+            if (cur < 0x3000u && s1_low) {
+                const uint32_t low_left = 0x3000u - cur;
+                if (chunk > low_left)
+                    chunk = low_left;
+                const uint8_t *low = reinterpret_cast<const uint8_t *>(
+                    static_cast<uintptr_t>(ns_m18_natmem_emu_base) + cur);
+                memcpy(out + done, low, chunk);
+                done += chunk;
+                continue;
+            }
+            if (cur < RAMBase || uint64_t(cur) + chunk > uint64_t(RAMBase) + RAMSize)
+                return false;
+            for (uint32_t i = 0; i < chunk; ++i)
+                out[done + i] = static_cast<uint8_t>(vm_phys_read_memory_1(cur + i));
+            done += chunk;
+        }
+        return true;
+    }
+    for (size_t done = 0; done < len;) {
+        const uint32_t cur = ea + static_cast<uint32_t>(done);
+        const uint32_t page_left = 4096u - (cur & 4095u);
+        const uint32_t chunk = (len - done) < page_left ? static_cast<uint32_t>(len - done) : page_left;
+        const uint8 *guest = ns_hle_guest_span_access(
+            NS_HLE_SITE_UI_SNAPSHOT, cur, chunk, VMGB_ACCESS_READ);
+        if (!guest)
+            return false;
+        memcpy(out + done, guest, chunk);
+        done += chunk;
+    }
+    return true;
+#else
+    if (ea < RAMBase || uint64_t(ea) + len > uint64_t(RAMBase) + RAMSize)
+        return false;
+    const uint8_t *host = reinterpret_cast<const uint8_t *>(Mac2HostAddr(ea));
+    if (!host)
+        return false;
+    memcpy(out, host, len);
+    return true;
+#endif
+}
+
+bool ns_seamless_collect_mask(int width, int height,
+                              std::vector<uint8_t> *out_mask,
+                              uint64_t *out_version,
+                              SeamlessMaskStats *out_stats) {
+    if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || !out_mask)
+        return false;
+    if (RAMSize == 0)
+        return false;
+    if (&EmulOpGuestDesktopReady != nullptr && !EmulOpGuestDesktopReady())
+        return false;
+
+    SeamlessMaskStats stats = {};
+    const bool ok = seamless::CollectMask(width, height, seamless_guest_read, nullptr, out_mask, &stats);
+    if (out_stats)
+        *out_stats = stats;
+    if (!ok)
+        return false;
+
+    if (out_version)
+        *out_version = seamless::HashMask(*out_mask);
+
+    static int probe_enabled = -1;
+    if (probe_enabled < 0) {
+        const char *env = getenv("NS_SEAMLESS_PROBE");
+        probe_enabled = (env && strcmp(env, "1") == 0) ? 1 : 0;
+    }
+    if (probe_enabled == 1) {
+        static std::mutex probe_mu;
+        static bool has_logged = false;
+        static SeamlessMaskStats last_stats = {};
+        static unsigned log_count = 0;
+        std::lock_guard<std::mutex> lock(probe_mu);
+        const bool changed = !has_logged ||
+            stats.layers_visited != last_stats.layers_visited ||
+            stats.windows_visited != last_stats.windows_visited ||
+            stats.windows_drawn != last_stats.windows_drawn ||
+            stats.mbar_h != last_stats.mbar_h ||
+            stats.open_menu_active != last_stats.open_menu_active ||
+            stats.mask_pixels != last_stats.mask_pixels ||
+            stats.refused != last_stats.refused;
+        if (changed && log_count < 32u) {
+            has_logged = true;
+            last_stats = stats;
+            ++log_count;
+            fprintf(stderr,
+                    "[SEAMLESS-PROBE] layers=%u windows=%u drawn=%u mbar_h=%u "
+                    "open_menu=%u mask_pixels=%llu refused=%u\n",
+                    stats.layers_visited, stats.windows_visited, stats.windows_drawn,
+                    stats.mbar_h, stats.open_menu_active,
+                    static_cast<unsigned long long>(stats.mask_pixels),
+                    stats.refused);
+            fflush(stderr);
+        }
+    }
+    return true;
+}
+#endif

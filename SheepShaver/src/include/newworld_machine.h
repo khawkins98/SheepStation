@@ -25,6 +25,7 @@
 #include "usb_mass_storage.h"
 #include "mmio_bus.h"
 #include "../../../shared/include/usb_hid_mouse.h"
+#include "../../../shared/include/usb_hid_gamepad.h"
 
 typedef bool (*NewWorldMMIORegisterFn)(uint32_t base, uint32_t size,
 	MMIORegionKind kind, const MMIODevice *device);
@@ -68,6 +69,8 @@ struct NewWorldStorageProfileSnapshot {
 struct NewWorldUSBConfig {
 	bool enabled;
 	bool hid_mouse_enabled;
+	bool hid_gamepad_enabled;
+	bool hid_gamepad_virtual_attach;
 	bool mass_storage_enabled;
 	bool mass_storage_writable;
 	bool producer_trace_enabled;
@@ -256,6 +259,9 @@ public:
 	/* Called under the OHCI region lock on host mouse motion/button/mode or
 	 * OHCI MMIO activity: exits quiet batching immediately and kicks the pump. */
 	void WakeUSBFrameTimerLocked();
+	void SetUSBGamepadHostPresentLocked(bool present);
+	void SetUSBGamepadStateLocked(const int8_t axes[4], const uint8_t triggers[2],
+	                              uint8_t hat, uint16_t buttons);
 	uint64_t usb_frame_period_ns() const { return usb_frame_period_ns_; }
 	uint32_t usb_frame_elapsed_ms() const {
 		return usb_frame_period_ns_ >= 1000000ull
@@ -318,6 +324,7 @@ public:
 	OpenPICDevice &openpic() { return openpic_; }
 	UsbOhci &usb_ohci() { return usb_ohci_; }
 	UsbHidMouse &usb_hid_mouse() { return usb_hid_mouse_; }
+	UsbHidGamepad &usb_hid_gamepad() { return usb_hid_gamepad_; }
 	UsbMassStorage &usb_mass_storage() { return usb_mass_storage_; }
 	NSDisplayDevice &display() { return display_; }
 	AtaDevice &ata() { return ata_; }
@@ -372,6 +379,7 @@ private:
 	OpenPICDevice openpic_;
 	UsbOhci usb_ohci_;
 	UsbHidMouse usb_hid_mouse_;
+	UsbHidGamepad usb_hid_gamepad_;
 	UsbMassStorage usb_mass_storage_;
 	UsbMassStorageBackend usb_mass_storage_backend_;
 	NSDisplayDevice display_;
@@ -399,6 +407,9 @@ private:
 	bool usb_mmio_registration_attempted_;
 	uint32_t usb_hid_ready_ticks_;
 	bool usb_hid_mouse_connected_;
+	uint32_t usb_hid_gamepad_ready_ticks_;
+	bool usb_hid_gamepad_connected_;
+	bool usb_hid_gamepad_host_present_;
 	uint32_t usb_mass_storage_ready_ticks_;
 	bool usb_mass_storage_connected_;
 	bool display_configured_;

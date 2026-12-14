@@ -16,6 +16,7 @@
 #include "device_state_codec.h"
 #include "usb_mass_storage.h"
 #include "../../../shared/include/usb_hid_mouse.h"
+#include "../../../shared/include/usb_hid_gamepad.h"
 #include "../../../shared/include/native_pointer_trace.h"
 #include <string.h>
 
@@ -188,6 +189,7 @@ static TdResult transact_td(UsbOhci *u, uint32_t ed_control, uint32_t td_control
 {
 	*actual = 0;
 	UsbHidMouse *m = (UsbHidMouse *)u->hid_mouse;
+	UsbHidGamepad *g = (UsbHidGamepad *)u->hid_gamepad;
 	UsbMassStorage *s = (UsbMassStorage *)u->mass_storage;
 	const unsigned address = ed_control & 0x7fu;
 	const unsigned endpoint = (ed_control >> 7) & 15u;
@@ -199,19 +201,25 @@ static TdResult transact_td(UsbOhci *u, uint32_t ed_control, uint32_t td_control
 	const bool storage_live = s != NULL && u->mass_storage_port < USB_OHCI_NDP &&
 	    (u->portstatus[u->mass_storage_port] & (OHCI_PORT_CCS | OHCI_PORT_PES)) ==
 	      (OHCI_PORT_CCS | OHCI_PORT_PES);
-	if (!mouse_live && !storage_live)
+	const bool gamepad_live = g != NULL && u->hid_gamepad_port < USB_OHCI_NDP &&
+	    (u->portstatus[u->hid_gamepad_port] & (OHCI_PORT_CCS | OHCI_PORT_PES)) ==
+	      (OHCI_PORT_CCS | OHCI_PORT_PES) &&
+	    !(storage_live && u->mass_storage_port == u->hid_gamepad_port);
+	if (!mouse_live && !storage_live && !gamepad_live)
 		return TD_NAK;
-	/* Address zero is shared only during enumeration. Storage is attached after
+	/* Address zero is shared only during enumeration. Port 2 devices attach after
 	 * the mouse has a nonzero address; prefer the still-unaddressed device then.
-	 * For established addresses the ED's function address is unambiguous. */
+	 * Mass storage takes precedence over gamepad on Port 2 when live. */
 	const bool storage_target = storage_live && address == s->address &&
 	    (!mouse_live || address != m->address || (address == 0 && m->address != 0));
 	const bool mouse_target = mouse_live && address == m->address && !storage_target;
+	const bool gamepad_target = gamepad_live && address == g->address &&
+	    !mouse_target && !storage_target;
 
 	/* EP0 SETUP (DP=SETUP). Address zero remains valid through the status phase of
 	 * SET_ADDRESS even though the dependency-free device applies it at SETUP time. */
 	if (endpoint == 0 && dir == 0) {
-		if (!mouse_target && !storage_target) return TD_NAK;
+		if (!mouse_target && !storage_target && !gamepad_target) return TD_NAK;
 		if (len != 8) return TD_STALL;
 		if (!td_buffer_access(u, cbp, be, buf, len, 0)) return TD_BAD;
 		/* Frame-stamp the real setup requests. #574 showed why reset counts cannot
@@ -235,8 +243,12 @@ static TdResult transact_td(UsbOhci *u, uint32_t ed_control, uint32_t td_control
 			const uint16_t value = (uint16_t)(buf[2] | (buf[3] << 8));
 			const uint16_t index = (uint16_t)(buf[4] | (buf[5] << 8));
 			const uint16_t length = (uint16_t)(buf[6] | (buf[7] << 8));
-			n = usb_hid_mouse_control(m, buf[0], buf[1], value, index, length,
-			                          u->control_reply, sizeof u->control_reply);
+			if (gamepad_target)
+				n = usb_hid_gamepad_control(g, buf[0], buf[1], value, index, length,
+				                            u->control_reply, sizeof u->control_reply);
+			else
+				n = usb_hid_mouse_control(m, buf[0], buf[1], value, index, length,
+				                          u->control_reply, sizeof u->control_reply);
 		}
 		if (n < 0) { u->control_active = 0; return TD_STALL; }
 		u->control_reply_len = (uint16_t)n;
@@ -265,6 +277,8 @@ static TdResult transact_td(UsbOhci *u, uint32_t ed_control, uint32_t td_control
 		return TD_ACK;
 	}
 
+	if (!mouse_target && !storage_target && !gamepad_target)
+		return TD_NAK;
 	if (mouse_target && endpoint == 1 && dir == 2 && m->configured) {
 		// Report generation consumes motion and button edges. Failed report-buffer
 		// DMA must leave both retryable, including reports_sent, which the frontend
@@ -285,6 +299,16 @@ static TdResult transact_td(UsbOhci *u, uint32_t ed_control, uint32_t td_control
 		if (m->pointer_trace)
 			ns_pointer_trace_commit(m->pointer_trace, buf, (unsigned)n, m->reports_sent,
 				pending_x, pending_y, m->dx, m->dy, (uint16_t)UsbOhciFrameNumber(u));
+		*actual = (size_t)n;
+		return TD_ACK;
+	}
+	if (gamepad_target && endpoint == 1 && dir == 2 && g->configured) {
+		UsbHidGamepad staged = *g;
+		int n = usb_hid_gamepad_poll_report(&staged, buf, (int)len);
+		if (n == 0)
+			return TD_NAK;
+		if (!td_buffer_access(u, cbp, be, buf, (size_t)n, 1)) return TD_BAD;
+		*g = staged;
 		*actual = (size_t)n;
 		return TD_ACK;
 	}
@@ -615,6 +639,9 @@ bool UsbOhciIsQuiet(const UsbOhci *u)
 	if (u->hid_mouse != NULL &&
 	    usb_hid_mouse_has_pending((const UsbHidMouse *)u->hid_mouse))
 		return false;
+	if (u->hid_gamepad != NULL &&
+	    usb_hid_gamepad_has_pending((const UsbHidGamepad *)u->hid_gamepad))
+		return false;
 	if (u->mass_storage != NULL) {
 		const UsbMassStorage *s = (const UsbMassStorage *)u->mass_storage;
 		if (s->phase != 0 || s->cbw_pos != 0 || s->csw_pos != 0)
@@ -763,6 +790,19 @@ void UsbOhciBindHidMouse(UsbOhci *u, void *hid_mouse, unsigned port)
 		usb_hid_mouse_reset((UsbHidMouse *)hid_mouse);
 }
 
+void UsbOhciBindHidGamepad(UsbOhci *u, void *hid_gamepad, unsigned port)
+{
+	const unsigned old_port = u->hid_gamepad_port;
+	if (u->hid_gamepad != NULL && old_port < USB_OHCI_NDP &&
+	    (hid_gamepad == NULL || old_port != port))
+		UsbOhciSetPortConnected(u, old_port, false, false);
+	u->hid_gamepad = hid_gamepad;
+	u->hid_gamepad_port = port;
+	u->control_active = 0;
+	if (hid_gamepad != NULL && port < USB_OHCI_NDP)
+		usb_hid_gamepad_init((UsbHidGamepad *)hid_gamepad);
+}
+
 void UsbOhciBindMassStorage(UsbOhci *u, void *mass_storage, unsigned port)
 {
 	const unsigned old_port = u->mass_storage_port;
@@ -772,6 +812,11 @@ void UsbOhciBindMassStorage(UsbOhci *u, void *mass_storage, unsigned port)
 	u->mass_storage = mass_storage;
 	u->mass_storage_port = port;
 	u->control_active = 0;
+}
+
+void UsbOhciAttachPortDevice(UsbOhci *u, unsigned port, bool connected)
+{
+	UsbOhciSetPortConnected(u, port, connected, false);
 }
 
 void UsbOhciSetPortConnected(UsbOhci *u, unsigned port,
@@ -964,6 +1009,8 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			if (hid_mouse && ((UsbHidMouse *)hid_mouse)->pointer_trace)
 				ns_pointer_trace_invalidate(((UsbHidMouse *)hid_mouse)->pointer_trace,
 					NS_PTR_RESET, (uint16_t)UsbOhciFrameNumber(u));
+			void *hid_gamepad = u->hid_gamepad;
+			const unsigned hid_gamepad_port = u->hid_gamepad_port;
 			void *mass_storage = u->mass_storage;
 			const unsigned mass_storage_port = u->mass_storage_port;
 			const bool producer_trace_enabled = u->producer_trace_enabled;
@@ -985,6 +1032,7 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			u->wake_fn = wake_fn; u->wake_opaque = wake_opaque;
 			u->memory = memory; u->memory_opaque = memory_opaque;
 			u->hid_mouse = hid_mouse; u->hid_mouse_port = hid_mouse_port;
+			u->hid_gamepad = hid_gamepad; u->hid_gamepad_port = hid_gamepad_port;
 			u->mass_storage = mass_storage;
 			u->mass_storage_port = mass_storage_port;
 			u->producer_trace_enabled = producer_trace_enabled;
@@ -1174,6 +1222,9 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 						(uint16_t)UsbOhciFrameNumber(u));
 					usb_hid_mouse_reset(mouse);
 					mouse->pointer_trace = trace;
+				}
+				if (u->hid_gamepad != NULL && u->hid_gamepad_port == port) {
+					usb_hid_gamepad_reset((UsbHidGamepad *)u->hid_gamepad);
 				}
 				if (u->mass_storage != NULL && u->mass_storage_port == port) {
 					UsbMassStorage *s = (UsbMassStorage *)u->mass_storage;
