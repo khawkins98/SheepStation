@@ -3,6 +3,8 @@
 import importlib.util
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -160,6 +162,18 @@ class L5IOSurfaceFrameTest(unittest.TestCase):
     def test_corevideo_double_buffer_metal_roundtrip(self):
         mm_text = UTILS_MM.read_text(encoding='utf8')
         body = _extract_frame_buffer_helpers(mm_text)
+        sdl_flags = ['-I/opt/homebrew/include', '-L/opt/homebrew/lib', '-Wl,-rpath,/opt/homebrew/lib', '-lSDL3']
+        pkg_config = shutil.which('pkg-config')
+        if pkg_config:
+            pc = subprocess.run(
+                [pkg_config, '--cflags', '--libs', 'sdl3'],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            if pc.returncode == 0 and pc.stdout.strip():
+                sdl_flags = shlex.split(pc.stdout)
+                for tok in list(sdl_flags):
+                    if tok.startswith('-L'):
+                        sdl_flags.append(f'-Wl,-rpath,{tok[2:]}')
         with tempfile.TemporaryDirectory(prefix='l5-pb-test-') as tmpdir:
             src_mm = Path(tmpdir) / 'l5_test.mm'
             binary = Path(tmpdir) / 'l5_test'
@@ -167,9 +181,8 @@ class L5IOSurfaceFrameTest(unittest.TestCase):
             build = subprocess.run(
                 [
                     'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
-                    '-I/opt/homebrew/include', '-L/opt/homebrew/lib',
-                    '-Wl,-rpath,/opt/homebrew/lib',
-                    '-lSDL3', '-framework', 'CoreVideo', '-framework', 'Foundation',
+                    *sdl_flags,
+                    '-framework', 'CoreVideo', '-framework', 'Foundation',
                     str(src_mm), '-o', str(binary),
                 ],
                 capture_output=True, text=True, timeout=60,

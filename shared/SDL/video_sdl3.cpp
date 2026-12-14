@@ -219,6 +219,11 @@ static SDL_Mutex * sdl_update_video_mutex = NULL;   // Mutex to protect sdl_upda
 
 // Stage 1A L5: opt-in double-buffered CVPixelBufferRef / IOSurface Metal texture path
 // and A/B frame-upload metrics (gated by NS_SDL3_IOSURFACE_FRAME / NS_L5_FRAME_METRICS).
+// Adapted from ibraud/SheepRazor (Isaac Braud, GPL-2.0-or-later) CVPixelBufferRef Metal frame upload.
+#ifdef SHEEPSHAVER
+static SDL_Texture *s_last_backlight_texture = NULL;
+static SDL_Texture *s_last_backlight_cursor_texture = NULL;
+#endif
 struct L5FrameSlot {
 	void *pixel_buffer = NULL;
 	SDL_Texture *texture = NULL;
@@ -1790,6 +1795,10 @@ static void delete_sdl_video_surfaces()
 	s_l5_active_slot = 0;
 	s_l5_slots[0] = {};
 	s_l5_slots[1] = {};
+#ifdef SHEEPSHAVER
+	s_last_backlight_texture = NULL;
+	s_last_backlight_cursor_texture = NULL;
+#endif
 	if (bundle.cursor_tex || bundle.plain_tex || bundle.was_l5 ||
 	    bundle.slots[0].pixel_buffer || bundle.slots[1].pixel_buffer) {
 		if (!run_sdl_main_sync([&bundle]() {
@@ -1797,10 +1806,9 @@ static void delete_sdl_video_surfaces()
 		})) {
 			L5TeardownBundle *async_bundle = new L5TeardownBundle(bundle);
 			if (!SDL_RunOnMainThread(l5_destroy_bundle_on_main, async_bundle, false)) {
-#if defined(__APPLE__) && defined(SDL_PLATFORM_MACOS)
-				ns_frame_buffer_release_osx(async_bundle->slots[0].pixel_buffer);
-				ns_frame_buffer_release_osx(async_bundle->slots[1].pixel_buffer);
-#endif
+				// Main-thread dispatch is unavailable only when SDL is tearing down or already
+				// exited; keep SDL_DestroyTexture strictly before CVPixelBufferRelease.
+				l5_destroy_bundle_inline(async_bundle);
 				delete async_bundle;
 			}
 		}
@@ -2651,8 +2659,6 @@ static int present_sdl_video()
 	}
 #ifdef SHEEPSHAVER
 	static uint8_t s_last_presented_backlight_mod = 255u;
-	static SDL_Texture *s_last_backlight_texture = NULL;
-	static SDL_Texture *s_last_backlight_cursor_texture = NULL;
 	const uint8_t backlight_mod = PmuBacklightHostColorMod();
 	const bool backlight_sync_needed =
 	    (backlight_mod != s_last_presented_backlight_mod ||
@@ -2709,22 +2715,29 @@ static int present_sdl_video()
 
 #if defined(__APPLE__) && defined(SDL_PLATFORM_MACOS)
 	if (s_l5_iosurface_active) {
-		for (int i = 0; i < 2; ++i) {
-			SDL_GetRectUnion(&s_l5_slots[i].pending_rect, &sdl_update_video_rect,
-			                 &s_l5_slots[i].pending_rect);
-		}
 		const int slot_idx = s_l5_active_slot;
 		L5FrameSlot &slot = s_l5_slots[slot_idx];
 		const SDL_Rect bounds = {0, 0, std::min(host_surface->w, slot.width),
 		                         std::min(host_surface->h, slot.height)};
+		SDL_Rect clipped_update = {0, 0, 0, 0};
+		if (SDL_GetRectIntersection(&sdl_update_video_rect, &bounds, &clipped_update) &&
+		    clipped_update.w > 0 && clipped_update.h > 0) {
+			for (int i = 0; i < 2; ++i) {
+				SDL_GetRectUnion(&s_l5_slots[i].pending_rect, &clipped_update,
+				                 &s_l5_slots[i].pending_rect);
+			}
+		}
 		if (!SDL_GetRectIntersection(&slot.pending_rect, &bounds, &copy_rect) ||
 		    copy_rect.w <= 0 || copy_rect.h <= 0) {
+			slot.pending_rect = {0, 0, 0, 0};
+			sdl_update_video_rect = {0, 0, 0, 0};
 			SDL_UnlockMutex(sdl_update_video_mutex);
 			return 0;
 		}
 		int dstPitch = 0;
 		void *pb_base = ns_frame_buffer_lock_osx(slot.pixel_buffer, &dstPitch);
-		if (!pb_base || dstPitch <= 0) {
+		if (!pb_base || dstPitch <= 0 || (dstPitch & 3) != 0 ||
+		    dstPitch < (copy_rect.x + copy_rect.w) * 4) {
 			if (pb_base)
 				ns_frame_buffer_unlock_osx(slot.pixel_buffer);
 			SDL_UnlockMutex(sdl_update_video_mutex);
