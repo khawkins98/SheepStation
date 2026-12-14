@@ -31,7 +31,12 @@ class GalleryTest(unittest.TestCase):
                 altered = image.copy()
                 altered[offset] = 1
                 self.assertEqual(run.gallery_window(bytes(altered)), altered)
-            for folders in ([], [apps, apps], [run.hfs.FolderRec(3, apps.name, 513)]):
+            volume.volname = "Other"
+            self.assertEqual(run.gallery_window(raw), raw)
+            volume.volname = "Gallery"
+            for folders in ([], [apps, apps], [run.hfs.FolderRec(3, apps.name, 513)],
+                            [run.hfs.FolderRec(2, apps.name, 15)],
+                            [run.hfs.FolderRec(2, apps.name, volume.next_cnid)]):
                 volume.catalog_records.return_value = ([], folders)
                 self.assertEqual(run.gallery_window(raw), raw)
             volume.catalog_records.side_effect = run.hfs.HfsError("bad tree")
