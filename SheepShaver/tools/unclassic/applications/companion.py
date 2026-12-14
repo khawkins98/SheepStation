@@ -6,6 +6,7 @@ directory, after all Linux managers have acknowledged the same boot.
 """
 
 import argparse
+from contextlib import contextmanager, ExitStack
 import os
 from pathlib import Path
 import secrets
@@ -14,6 +15,7 @@ import signal
 import shutil
 import stat
 import sys
+import time
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -135,6 +137,27 @@ def runtime(kit, build, root):
     )
 
 
+@contextmanager
+def runtime_locks(owner, *paths):
+    # A quick restart can overtake teardown of the last session. Give
+    # stop_linux its four-second TERM grace plus a little time to drain.
+    # Retry only acquisition. Never replay a launch or hold a partial set.
+    deadline = time.monotonic() + 6
+    with ExitStack() as stack:
+        while True:
+            if owner.signum:
+                raise InterruptedError("Mac closed before runtime admission")
+            try:
+                stack.enter_context(provision._locked(*paths))
+                break
+            except provision.InUse:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                select.select([owner.pipe], [], [], min(0.1, remaining))
+        yield
+
+
 def serve(kit, token, owner):
     if os.environ.get("NS_BOOT_ADMITTED") not in ("shared", "exclusive"):
         raise ValueError("a host boot lease is required")
@@ -142,7 +165,7 @@ def serve(kit, token, owner):
     build = kit / "Macs" / token
     state = build / "state"
     root = state / ".uc-packages"
-    with provision._locked(build, state, root):
+    with runtime_locks(owner, build, state, root):
         args = runtime(kit, build, root)
         if owner.signum:
             return 130

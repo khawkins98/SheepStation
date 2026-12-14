@@ -27,6 +27,54 @@ class MacOwnerTests(unittest.TestCase):
         self.reply = io.StringIO()
         self.owner = companion.MacOwner(read, self.reply)
 
+    def test_restart_retries_only_busy_locks(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as previous:
+            folder = Path(tmp).resolve()
+            state = folder / "state"
+            state.mkdir(mode=0o700)
+            previous.enter_context(companion.provision._locked(state))
+            poll = select.select
+
+            def wait(read, write, errors, timeout):
+                if timeout:
+                    # No partial lock set is held between attempts.
+                    with companion.provision._locked(folder):
+                        previous.close()
+                return poll(read, write, errors, 0)
+
+            with patch.object(select, "select", side_effect=wait):
+                with companion.runtime_locks(self.owner, folder, state):
+                    with self.assertRaises(companion.provision.InUse):
+                        with companion.provision._locked(state):
+                            self.fail("missing runtime lock")
+            with self.assertRaises(FileNotFoundError):
+                with companion.runtime_locks(self.owner, folder / "missing"):
+                    self.fail("invalid paths cannot be admitted")
+
+    def test_restart_timeout_and_pipe_cancellation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            with companion.provision._locked(folder):
+                with (
+                    patch.object(companion.time, "monotonic", side_effect=[0, 6]),
+                    self.assertRaises(companion.provision.InUse),
+                    companion.runtime_locks(self.owner, folder),
+                ):
+                    self.fail("restart deadline not enforced")
+                poll = select.select
+
+                def abandon(read, write, errors, timeout):
+                    if timeout:
+                        self.writer.close()
+                    return poll(read, write, errors, 0)
+
+                with (
+                    patch.object(select, "select", side_effect=abandon),
+                    self.assertRaises(InterruptedError),
+                    companion.runtime_locks(self.owner, folder),
+                ):
+                    self.fail("abandoned restart was admitted")
+
     def test_abandoned_startup(self):
         self.writer.close()
         self.assertTrue(self.owner.signum)

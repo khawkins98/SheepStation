@@ -69,13 +69,17 @@ def _canonical(path):
         raise ValueError("canonical absolute path required")
 
 
+class InUse(ValueError):
+    """A competing holder, distinct from invalid paths or permissions."""
+
+
 @contextmanager
 def _locked(*paths):
     with ExitStack() as stack:
         for path in paths:
             _canonical(path)
             if stack.enter_context(workspace.directory(path)) is None:
-                raise ValueError("workspace in use")
+                raise InUse("workspace in use")
         yield
 
 
