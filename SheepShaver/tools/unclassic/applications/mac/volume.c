@@ -4,8 +4,11 @@
 
 // Only the Classic guest has access to the disk. Linux can submit a
 // relative path, never a vRefNum, a directory ID or an open file number.
+typedef enum { unknownDisk, startupDisk, temporaryGallery } DiskRole;
+
 typedef struct {
     short ref, drive, driver;
+    DiskRole role;
     UInt32 created;
     Str255 name;
 } Volume;
@@ -37,6 +40,39 @@ static int localDisk(Volume *disk, short index, short ref)
     disk->driver = v->ioVDRefNum;
     disk->created = v->ioVCrDate;
     return 1;
+}
+
+// A startup volume may itself be a disposable clone. The System Folder
+// identifies the boot disk, not whether the host will save its changes.
+static short startupRef(void)
+{
+    enum { onSystemDisk = -32768 };
+    short ref;
+    int32_t folder;
+    if (FindFolder(onSystemDisk, kSystemFolderType, false, &ref, &folder)) return 0;
+    return ref < 0 ? ref : 0;
+}
+
+static short applicationRef(void)
+{
+    ProcessSerialNumber me = {0, kCurrentProcess};
+    FSSpec self = {0};
+    ProcessInfoRec info = {0};
+    info.processInfoLength = sizeof info;
+    info.processAppSpec = &self;
+    if (GetProcessInformation(&me, &info)) return 0;
+    return self.vRefNum;
+}
+
+static DiskRole diskRole(const Volume *disk, short startup, short application)
+{
+    // run.py builds Gallery anew with this app on it. Use its location
+    // and name only as a warning hint, never as authority to grant access.
+    if (!startup) return unknownDisk;
+    if (disk->ref == startup) return startupDisk;
+    if (disk->ref == application && disk->name[0] == 7 &&
+        !memcmp(disk->name + 1, "Gallery", 7)) return temporaryGallery;
+    return unknownDisk;
 }
 
 // Do not follow a volume rename, eject or reference reassignment.
@@ -368,6 +404,16 @@ static void text(short x, short y, const char *s)
     DrawText((Ptr)s, 0, strlen(s));
 }
 
+static const char *retention(void)
+{
+    if (selected < 0) return "Gallery is temporary. Other disks may also reset.";
+    switch (volumes[selected].role) {
+    case startupDisk: return "Only a workspace keeps startup disk changes. Trials reset.";
+    case temporaryGallery: return "Gallery is temporary. Its files are lost at shutdown.";
+    default: return "This disk may lose its files at shutdown. Keep a backup.";
+    }
+}
+
 static void draw(void)
 {
     SetPort(window);
@@ -378,24 +424,32 @@ static void draw(void)
     text(18, 26, "Choose a volume to share with Linux");
     TextFont(3);
     TextSize(12);
+    text(18, 45, "To switch disks, shut down in Finder and reopen the workspace.");
     if (!count) text(18, 70, "No writable local volumes available.");
     for (int i = 0; i < count; i++) {
         Str255 drive;
         NumToString(volumes[i].drive, drive);
-        text(398, 70 + 28 * i, "Drive ");
+        text(370, 70 + 28 * i, volumes[i].role == startupDisk ? "Startup disk" :
+             volumes[i].role == temporaryGallery ? "Temporary" : "May reset");
+        TextSize(10);
+        text(454, 70 + 28 * i, "Drive ");
         DrawString(drive);
+        TextSize(12);
     }
     MoveTo(18, 178);
     LineTo(510, 178);
-    text(18, 202, "Linux apps and Terminal can read and change files on the whole disk.");
-    text(18, 220, "Only Workspace keeps startup disk changes. Gallery resets.");
+    text(18, 202, "All Linux apps and Terminal can read and change the entire disk,");
+    text(18, 220, "including system files. Use a test disk without secrets.");
+    TextFace(bold);
+    text(18, 244, retention());
+    TextFace(0);
     TextSize(10);
     if (checkSave) {
         TextFace(bold);
-        text(18, 239, "A save may be incomplete. Check your files.");
+        text(18, 263, "A save may be incomplete. Check your files.");
         TextFace(0);
     }
-    text(18, 252, status);
+    text(18, 291, status);
     DrawControls(window);
     EndUpdate(window);
 }
@@ -459,23 +513,25 @@ int main(void)
     SetMenuBar(GetNewMBar(128));
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();
-    Rect r = {82, 56, 355, 584};
+    Rect r = {82, 56, 394, 584};
     window = NewCWindow(NULL, &r, (ConstStringPtr)"\pVolume Sharing", true,
                         noGrowDocProc, (WindowPtr)-1, true, 0);
     if (!window) return 1;
     SetPort(window);
+    short startup = startupRef(), application = applicationRef();
     for (short i = 1; i <= 32 && count < maxChoices; i++) {
         Volume *disk = &volumes[count];
         int ok = localDisk(disk, i, 0);
         if (ok < 0) break;
         if (!ok) continue;
+        disk->role = diskRole(disk, startup, application);
         short y = 55 + count * 28;
-        Rect bounds = {y, 18, y + 22, 380};
+        Rect bounds = {y, 18, y + 22, 364};
         choices[count] = NewControl(window, &bounds, disk->name, true, 0, 0, 1, radCtrl, 0);
         if (!choices[count]) return 2;
         count++;
     }
-    Rect button = {237, 380, 259, 510};
+    Rect button = {276, 380, 298, 510};
     action = NewControl(window, &button, (ConstStringPtr)"\pShare", true, 0, 0, 1, pushButProc, 0);
     if (!action) return 2;
     status = "Sharing is off. You may share once this session.";
