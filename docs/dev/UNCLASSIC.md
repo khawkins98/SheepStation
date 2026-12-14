@@ -393,7 +393,11 @@ up to eight pending files in all. A file must match
 RAM. No hidden name reaches the Mac. This reserved name is for a
 single libgsf writer. The first owner close seals the temporary file,
 so shell redirection or a program that duplicates and closes a descriptor
-can fail even on a small write. Use an ordinary name for Terminal files. A clean temporary file left behind
+can fail even on a small write. Finish all writes before closing any descriptor.
+A late write before rename fails and blocks publication. If the rename
+already succeeded, a stale descriptor cannot change the published file.
+It may contain only part of the intended data. Use ordinary names for
+Terminal files. A clean temporary file left behind
 by an interrupted app may need to be unlinked by its owner or cleared
 by shutting down the Linux VM. After close, the helper can publish
 to a new name in the same directory. The Mac creates the file exclusively,
@@ -402,9 +406,9 @@ This is non-atomic. An interruption can leave a partial new file.
 Overwriting via rename and syncing the temporary RAM file are unsupported.
 Other applications may use incompatible save strategies.
 
-Volume Sharing keeps a warning visible after a failed write or flush,
+Volume Sharing warns about a write or flush failure reported by the Mac,
 or if sharing stops with an unfinished new file open for publication.
-A refusal can leave the file unchanged. Conversely, closing the window,
+Linux-only errors do not reach this window. A refusal can leave the file unchanged. Conversely, closing the window,
 a crash or stopping between independent writes can leave incomplete data
 without a visible warning. Check the contents before trusting a save.
 Retry with a fresh name. Do not edit, rename or replace files in Finder

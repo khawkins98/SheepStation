@@ -263,6 +263,9 @@ func TestInterleavedSaves(t *testing.T) {
 	// The kernel can deliver RELEASE after a successful FLUSH and
 	// rename, even after the same application starts saving again.
 	next := createSave(t, s, dir)
+	if _, e := s.operation(16, a, ioPayload(0, []byte("late")), creator); e != noEntry {
+		t.Fatal("retired WRITE addressed an active file", e)
+	}
 	if _, e := s.operation(18, a, nil, creator); e != noEntry {
 		t.Fatal("retired RELEASE addressed an active file", e)
 	}
