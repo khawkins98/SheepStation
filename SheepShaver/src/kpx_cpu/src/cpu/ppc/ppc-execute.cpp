@@ -17075,7 +17075,13 @@ static inline float vscr_nj_flush_denormal(float value)
 
 /* ALTIVECPEM Rev. 3 §3.2.1.2 and vexptefp/vlogefp require NJ to flush
  * denormal inputs and results. This is deliberately only those two operations:
- * it preserves the existing host exp2f/log2f estimate behavior otherwise. */
+ * it preserves the existing host exp2f/log2f estimate behavior otherwise.
+ *
+ * G4 7447A hardware delta (clean-room Tier 1/2 reference: alollini/ShapeShiftShaver
+ * ShapeShift Probe 1.3, G4-7447A-1.5GHz-Classic-9.2.2-probe1.3.txt; no code copied):
+ * host libm exp2f()/log2f() meets ALTIVECPEM error bounds (2^-4 / 2^-5), whereas
+ * real MPC7447A hardware uses 32-segment linear interpolation tables with slopes
+ * 1 or 1/2 and a 12-bit fraction; bit-level differences stay within PEM spec bounds. */
 template< class OP >
 void powerpc_cpu::execute_vector_explog(uint32 opcode)
 {
@@ -17093,6 +17099,9 @@ void powerpc_cpu::execute_vector_explog(uint32 opcode)
 	increment_pc(4);
 }
 
+/* See execute_vector_explog for the G4 7447A 32-segment linear table hardware
+ * delta (slopes 1 or 1/2, 12-bit fraction; alollini/ShapeShiftShaver ShapeShift
+ * Probe 1.3, Tier 1/2 reference only): host libm log2f() stays within PEM bounds. */
 void powerpc_cpu::execute_vlogefp(uint32 opcode)
 {
 	ScopedAltiVecRoundingGuard altivec_round_guard(*this);

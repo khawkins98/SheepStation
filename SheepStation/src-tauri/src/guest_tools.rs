@@ -49,6 +49,7 @@ const WIZARD_INDEX: &str = "Guest Tools Index";
 /// would disagree about the disc), and adding one is the only Guest Tools change needing code.
 pub const HOST_GENERATORS: [&str; 3] =
     ["sheepssl-ca-der", "sheepssl-ca-fingerprints", "host-timezone"];
+pub const MAX_INSTALLED_DISC_VERSION: u32 = 65535;
 pub const CHECK_SHEEPSSL_ON: &str = "sheepssl-on";
 pub const CHECK_PRINTER_ON: &str = "printer-on";
 
@@ -947,6 +948,45 @@ impl SeenGuestTools {
     }
 }
 
+/// Guest-reported installation state from the in-guest Guest Tools handshake
+/// (`[SHEEPSTATION-SETTINGS]guest-tools-installed`), distinct from `SeenGuestTools`
+/// which only records disc insertion. Optional on `VmProfile` for backward compatibility.
+///
+/// Design precedent: `utmapp/UTM` (`SPICE vdagent`), `insidegui/VirtualBuddy`
+/// (`GuestAdditionsDiskImage.swift`), `mihaip/infinite-mac`.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct InstalledGuestTools {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_version: Option<u32>,
+    #[serde(default)]
+    pub cert_installed: bool,
+    #[serde(default)]
+    pub tz_installed: bool,
+}
+
+impl InstalledGuestTools {
+    pub fn merge_report(&mut self, disc: u32, cert: bool, tz: bool) {
+        if disc > 0 {
+            self.disc_version = Some(self.disc_version.map_or(disc, |prev| prev.max(disc)));
+        }
+        self.cert_installed |= cert;
+        self.tz_installed |= tz;
+    }
+}
+
+/// Validate a reverse-pushed `guest_tools_installed` event before persisting it.
+/// Rejects out-of-range disc versions and empty no-op reports (`disc == 0 && !cert && !tz`).
+pub fn validate_installed_report(disc: u32, cert: bool, tz: bool) -> Option<InstalledGuestTools> {
+    if disc > MAX_INSTALLED_DISC_VERSION || (disc == 0 && !cert && !tz) {
+        return None;
+    }
+    Some(InstalledGuestTools {
+        disc_version: (disc > 0).then_some(disc),
+        cert_installed: cert,
+        tz_installed: tz,
+    })
+}
+
 pub fn is_guest_tools_disc_in(path: &Path, disc_dir: &Path) -> bool {
     path.parent() == Some(disc_dir)
         && path
@@ -1031,6 +1071,9 @@ pub struct GuestToolsStatus {
     pub seen_disc_version: Option<u32>,
     pub updated_components: Vec<String>,
     pub holding_older_disc: bool,
+    pub installed_disc_version: Option<u32>,
+    pub cert_installed: bool,
+    pub tz_installed: bool,
 }
 
 /// What the per-Mac applicability checks need to know.
@@ -1044,9 +1087,13 @@ pub fn status(
     bundle: Result<&Bundle, String>,
     facts: MacFacts,
     seen: Option<&SeenGuestTools>,
+    installed: Option<&InstalledGuestTools>,
     holding_older_disc: bool,
 ) -> GuestToolsStatus {
     let seen_disc_version = seen.map(|s| s.disc_version);
+    let installed_disc_version = installed.and_then(|i| i.disc_version);
+    let cert_installed = installed.is_some_and(|i| i.cert_installed);
+    let tz_installed = installed.is_some_and(|i| i.tz_installed);
     match bundle {
         Err(reason) => GuestToolsStatus {
             available: false,
@@ -1058,6 +1105,9 @@ pub fn status(
             seen_disc_version,
             updated_components: Vec::new(),
             holding_older_disc,
+            installed_disc_version,
+            cert_installed,
+            tz_installed,
         },
         Ok(bundle) => {
             let updated_components: Vec<String> = match seen {
@@ -1073,11 +1123,14 @@ pub fn status(
                     .map(|c| c.id.clone())
                     .collect(),
             };
-            let update_available = match seen {
-                None => false,
-                Some(s) => {
-                    bundle.manifest.disc_version > s.disc_version || !updated_components.is_empty()
+            let update_available = match (seen, installed_disc_version) {
+                (Some(s), inst_opt) => {
+                    (bundle.manifest.disc_version > s.disc_version
+                        || !updated_components.is_empty())
+                        && inst_opt.is_none_or(|v| bundle.manifest.disc_version > v)
                 }
+                (None, Some(inst_ver)) => bundle.manifest.disc_version > inst_ver,
+                (None, None) => false,
             };
             GuestToolsStatus {
                 available: true,
@@ -1119,6 +1172,9 @@ pub fn status(
                 seen_disc_version,
                 updated_components,
                 holding_older_disc,
+                installed_disc_version,
+                cert_installed,
+                tz_installed,
             }
         }
     }
@@ -1320,7 +1376,7 @@ mod tests {
         m["components"][1]["applies_when"] = "future-check".into();
         let manifest = parse(&m).unwrap();
         let bundle = fake_bundle_from(&manifest);
-        let st = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, false);
+        let st = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, None, false);
         assert_eq!(st.components[1].applies, None);
     }
 
@@ -1690,7 +1746,7 @@ mod tests {
     fn applicability_and_effective_sheepssl() {
         let manifest = parse(&manifest_json()).unwrap();
         let bundle = fake_bundle_from(&manifest);
-        let off = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, false);
+        let off = status(Ok(&bundle), MacFacts { sheepssl_on: false, printer_on: false }, None, None, false);
         assert!(off.available);
         assert!(!off.update_available);
         assert_eq!(off.seen_disc_version, None);
@@ -1699,10 +1755,10 @@ mod tests {
         assert_eq!(off.components[0].applies, None);
         assert_eq!(off.components[1].applies, Some(false));
         assert_eq!(off.components[1].note.as_deref(), Some("Off."));
-        let on = status(Ok(&bundle), MacFacts { sheepssl_on: true, printer_on: true }, None, false);
+        let on = status(Ok(&bundle), MacFacts { sheepssl_on: true, printer_on: true }, None, None, false);
         assert_eq!(on.components[1].applies, Some(true));
         assert_eq!(on.components[1].note, None);
-        let missing = status(Err("no bundle".into()), MacFacts::default(), None, false);
+        let missing = status(Err("no bundle".into()), MacFacts::default(), None, None, false);
         assert!(!missing.available);
 
         assert!(sheepssl_effective(Some("true"), true, true, false));
@@ -1725,7 +1781,7 @@ mod tests {
         let bundle = fake_bundle_from(&manifest);
 
         // Unseen Mac never reports update_available.
-        let unseen = status(Ok(&bundle), MacFacts::default(), None, false);
+        let unseen = status(Ok(&bundle), MacFacts::default(), None, None, false);
         assert!(!unseen.update_available);
         assert_eq!(unseen.seen_disc_version, None);
 
@@ -1734,7 +1790,7 @@ mod tests {
             disc_version: 2,
             components: BTreeMap::from([("alpha".into(), 1), ("beta".into(), 4)]),
         };
-        let up_to_date = status(Ok(&bundle), MacFacts::default(), Some(&same), false);
+        let up_to_date = status(Ok(&bundle), MacFacts::default(), Some(&same), None, false);
         assert!(!up_to_date.update_available);
         assert_eq!(up_to_date.seen_disc_version, Some(2));
         assert!(up_to_date.updated_components.is_empty());
@@ -1744,7 +1800,7 @@ mod tests {
             disc_version: 1,
             components: BTreeMap::from([("alpha".into(), 1), ("beta".into(), 4)]),
         };
-        let disc_bump = status(Ok(&bundle), MacFacts::default(), Some(&older_disc), true);
+        let disc_bump = status(Ok(&bundle), MacFacts::default(), Some(&older_disc), None, true);
         assert!(disc_bump.update_available);
         assert_eq!(disc_bump.seen_disc_version, Some(1));
         assert!(disc_bump.updated_components.is_empty());
@@ -1755,7 +1811,7 @@ mod tests {
             disc_version: 2,
             components: BTreeMap::from([("alpha".into(), 1)]), // beta missing; or lower version
         };
-        let comp_bump = status(Ok(&bundle), MacFacts::default(), Some(&older_comp), false);
+        let comp_bump = status(Ok(&bundle), MacFacts::default(), Some(&older_comp), None, false);
         assert!(comp_bump.update_available);
         assert_eq!(comp_bump.updated_components, vec!["beta".to_string()]);
 
@@ -1847,5 +1903,97 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn installed_handshake_merges_and_surfaces_in_status() {
+        assert_eq!(validate_installed_report(0, false, false), None);
+        assert_eq!(validate_installed_report(65536, true, true), None);
+        assert_eq!(
+            validate_installed_report(7, true, false),
+            Some(InstalledGuestTools {
+                disc_version: Some(7),
+                cert_installed: true,
+                tz_installed: false,
+            })
+        );
+
+        let mut acc = InstalledGuestTools::default();
+        acc.merge_report(0, true, false);
+        assert_eq!(acc.disc_version, None);
+        assert!(acc.cert_installed);
+        assert!(!acc.tz_installed);
+
+        // Standalone tz report must preserve cert_installed and keep disc_version None.
+        acc.merge_report(0, false, true);
+        assert_eq!(acc.disc_version, None);
+        assert!(acc.cert_installed);
+        assert!(acc.tz_installed);
+
+        // Wizard run with disc=7 but cert/tz skipped preserves prior cert/tz flags.
+        acc.merge_report(7, false, false);
+        assert_eq!(acc.disc_version, Some(7));
+        assert!(acc.cert_installed);
+        assert!(acc.tz_installed);
+
+        // Older disc report does not regress installed disc_version.
+        acc.merge_report(5, false, false);
+        assert_eq!(acc.disc_version, Some(7));
+
+        let manifest = parse(&manifest_json()).unwrap(); // disc_version=2
+        let bundle = fake_bundle_from(&manifest);
+        let seen = SeenGuestTools {
+            disc_version: 2,
+            components: BTreeMap::from([("alpha".into(), 1), ("beta".into(), 4)]),
+        };
+        let only_seen = status(Ok(&bundle), MacFacts::default(), Some(&seen), None, false);
+        assert_eq!(only_seen.seen_disc_version, Some(2));
+        assert_eq!(only_seen.installed_disc_version, None);
+        assert!(!only_seen.cert_installed);
+        assert!(!only_seen.tz_installed);
+
+        let inst = InstalledGuestTools {
+            disc_version: Some(1),
+            cert_installed: true,
+            tz_installed: false,
+        };
+        let with_inst = status(Ok(&bundle), MacFacts::default(), Some(&seen), Some(&inst), false);
+        assert_eq!(with_inst.installed_disc_version, Some(1));
+        assert!(with_inst.cert_installed);
+        assert!(!with_inst.tz_installed);
+        assert!(!with_inst.update_available);
+
+        // Seen v1 & installed v1 against bundle v2 surfaces update_available.
+        let older_seen = SeenGuestTools {
+            disc_version: 1,
+            components: BTreeMap::from([("alpha".into(), 1), ("beta".into(), 2)]),
+        };
+        let older_both = status(
+            Ok(&bundle),
+            MacFacts::default(),
+            Some(&older_seen),
+            Some(&inst),
+            false,
+        );
+        assert!(older_both.update_available);
+
+        // Seen v1 but already installed v2 against bundle v2 suppresses update_available.
+        let inst_current = InstalledGuestTools {
+            disc_version: Some(2),
+            cert_installed: true,
+            tz_installed: false,
+        };
+        let already_at_bundle = status(
+            Ok(&bundle),
+            MacFacts::default(),
+            Some(&older_seen),
+            Some(&inst_current),
+            false,
+        );
+        assert!(!already_at_bundle.update_available);
+
+        // Never seen on disc but installed v1 via standalone report still flags v2 update.
+        let inst_only = status(Ok(&bundle), MacFacts::default(), None, Some(&inst), false);
+        assert!(inst_only.update_available);
     }
 }

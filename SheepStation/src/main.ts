@@ -50,6 +50,15 @@ import {
 } from "./shared/escape.ts";
 import { engineWarning, renderEngineWarningBanner, renderQuarantineBanner } from "./shared/engine-warning.ts";
 import {
+  filterAndSortMacs,
+  mergeProfileMediaHealth,
+  renderLaunchRecoveryBanner,
+  renderMediaHealthBadge,
+  type LibrarySortOrder,
+  type LibraryTargetFilter,
+  type MediaHealthSummary,
+} from "./shared/library-ux.ts";
+import {
   displayResolution,
   fileName,
   formatElapsed,
@@ -57,6 +66,11 @@ import {
   formatMb,
 } from "./shared/format.ts";
 import { showToast } from "./shared/toast.ts";
+import {
+  buildPrintSavedToastActions,
+  renderPrintToHostModalBody,
+  selectedCupsPrinterFromSelect,
+} from "./shared/print-actions.ts";
 import {
   guestToolsInsertedMessage,
   guestToolsReadiness,
@@ -335,6 +349,11 @@ type View = "library" | "wizard" | "settings" | "app-settings";
 let currentView: View = "library";
 let vms: VmProfile[] = [];
 let selectedVmId: string | null = null;
+let libraryQuery = "";
+let libraryTargetFilter: LibraryTargetFilter = "all";
+let librarySortOrder: LibrarySortOrder = "default";
+const vmMediaHealth = new Map<string, MediaHealthSummary>();
+const vmMediaHealthInFlight = new Set<string>();
 let runningVmIds: Set<string> = new Set();
 const sleepingVmIds: Set<string> = new Set();
 const snapshotsByVm = new Map<string, SnapshotSummary[]>();
@@ -808,6 +827,7 @@ async function startMac(id: string): Promise<void> {
         explained,
       );
       errorBannerVmId = id;
+      vmMediaHealth.delete(id);
       pendingFocusSelector = "#launch-recovery";
       // The banner holds the backend's words in the Library; the Console has no banner, so
       // there the dialog carries them.
@@ -2769,20 +2789,39 @@ function launchRecoveryRendered(): boolean {
   return !(vms.length === 0 && !libraryLoadError && emulatorUnavailable);
 }
 
+function refreshMediaHealthForVm(macId: string, force = false): void {
+  if (runningVmIds.has(macId)) return;
+  if (!force && vmMediaHealth.has(macId)) return;
+  if (vmMediaHealthInFlight.has(macId)) return;
+  vmMediaHealthInFlight.add(macId);
+  void invoke<MediaHealthSummary>("get_vm_media_health", { id: macId })
+    .then((summary) => {
+      const prev = vmMediaHealth.get(macId);
+      vmMediaHealth.set(macId, summary);
+      if (
+        currentView === "library"
+        && selectedVmId === macId
+        && JSON.stringify(prev) !== JSON.stringify(summary)
+      ) {
+        render();
+      }
+    })
+    .catch(() => {
+      // Transient metadata check failure; leave existing badge state alone.
+    })
+    .finally(() => {
+      vmMediaHealthInFlight.delete(macId);
+    });
+}
+
 function renderErrorBanner(): string {
-  let html = "";
-  if (errorBanner) {
-    html += `<div class="error-banner" id="launch-recovery" role="region" aria-label="Launch recovery" tabindex="-1">
-      <span>${escapeHtml(errorBanner)}</span>
-      ${errorBannerVmId || emulatorUnavailable ? `<span class="error-banner__actions">
-        ${emulatorUnavailable ? `<button class="btn btn-primary btn-sm" data-action="choose-emulator">Choose SheepShaver…</button>
-        <a class="btn btn-secondary btn-sm" href="${EMULATOR_BUILD_GUIDE_URL}" target="_blank" rel="noopener noreferrer">How to Build SheepShaver</a>
-        <button class="btn btn-secondary btn-sm" data-action="show-help">Help</button>` : ""}
-        ${errorBannerVmId ? `<button class="btn btn-secondary btn-sm" data-action="launch" data-id="${escapeAttr(errorBannerVmId)}">Retry Start</button>
-        <button class="btn btn-secondary btn-sm" data-action="open-storage-recovery" data-id="${escapeAttr(errorBannerVmId)}">Review Media</button>` : ""}
-      </span>` : ""}
-    </div>`;
-  }
+  let html = renderLaunchRecoveryBanner({
+    errorBanner,
+    errorBannerVmId,
+    selectedVmId,
+    emulatorUnavailable,
+    buildGuideUrl: EMULATOR_BUILD_GUIDE_URL,
+  });
   html += renderEngineWarningBanner(engineStatus);
   if (quarantineDetected) {
     html += renderQuarantineBanner();
@@ -2796,6 +2835,14 @@ function renderLibrary(): string {
   if (libraryLoadError) return `${previewNotice}${renderErrorBanner()}${renderLibraryLoadError(libraryLoadError)}`;
   if (vms.length && (!selectedVmId || !vms.some((vm) => vm.id === selectedVmId))) selectedVmId = vms[0].id;
   if (vms.length) ensurePrefsLoaded();
+  const visibleVms = filterAndSortMacs(vms, {
+    query: libraryQuery,
+    targetFilter: libraryTargetFilter,
+    sortOrder: librarySortOrder,
+    runningVmIds,
+  });
+  const countLabel = visibleVms.length === vms.length ? `${vms.length}` : `${visibleVms.length} of ${vms.length}`;
+  const hasActiveFilter = Boolean(libraryQuery.trim()) || libraryTargetFilter !== "all";
   const selected = vms.find((vm) => vm.id === selectedVmId);
   // The chooser surfaces unfinished installation and recovery, not a permanent
   // success report. Installed-disk details and repair actions live in Settings.
@@ -2810,9 +2857,30 @@ function renderLibrary(): string {
     ${selected ? shutdownStallNoticeFor(selected.id, selected.name, "library") : ""}
     <div class="cc-master-detail">
       <div class="cc-sidebar">
-        <div class="cc-sidebar__header"><strong>Macs</strong><span class="library-count">${vms.length}<span class="ss-sr-only"> Macs</span></span></div>
-        <div class="cc-list" ${vms.length ? 'role="listbox" aria-label="Macs"' : 'aria-label="Empty Mac List"'}>
-          ${vms.length ? vms.map(renderVmRow).join("") : emulatorUnavailable ? renderFirstRunSetup() : renderEmptyState()}
+        <div class="cc-sidebar__header"><strong>Macs</strong><span class="library-count">${countLabel}<span class="ss-sr-only"> Macs</span></span></div>
+        ${vms.length ? `<div class="library-controls" role="search" aria-label="Filter and sort Macs">
+          <label class="ss-sr-only" for="library-search">Search Macs</label>
+          <input class="input library-controls__search" id="library-search" type="search" placeholder="Search Macs" value="${escapeAttr(libraryQuery)}" />
+          <select class="input library-controls__select" id="library-filter" aria-label="Filter Macs">
+            <option value="all" ${libraryTargetFilter === "all" ? "selected" : ""}>All</option>
+            <option value="newworld" ${libraryTargetFilter === "newworld" ? "selected" : ""}>Mac OS 9.2.2</option>
+            <option value="oldworld" ${libraryTargetFilter === "oldworld" ? "selected" : ""}>System 7–9.0.4</option>
+            <option value="running" ${libraryTargetFilter === "running" ? "selected" : ""}>Running</option>
+          </select>
+          <select class="input library-controls__select" id="library-sort" aria-label="Sort Macs">
+            <option value="default" ${librarySortOrder === "default" ? "selected" : ""}>Default Order</option>
+            <option value="name-asc" ${librarySortOrder === "name-asc" ? "selected" : ""}>Name (A–Z)</option>
+            <option value="name-desc" ${librarySortOrder === "name-desc" ? "selected" : ""}>Name (Z–A)</option>
+            <option value="recent" ${librarySortOrder === "recent" ? "selected" : ""}>Last Started</option>
+            <option value="running" ${librarySortOrder === "running" ? "selected" : ""}>Running First</option>
+          </select>
+        </div>` : ""}
+        <div class="cc-list" ${visibleVms.length ? 'role="listbox" aria-label="Macs"' : 'aria-label="Empty Mac List"'}>
+          ${visibleVms.length
+            ? visibleVms.map(renderVmRow).join("")
+            : hasActiveFilter
+              ? `<div class="empty-state library-filter-empty" role="status"><p>No matching Macs.</p><button class="btn btn-secondary btn-sm" data-action="clear-library-filter">Clear Filter</button></div>`
+              : emulatorUnavailable ? renderFirstRunSetup() : renderEmptyState()}
         </div>
         ${recovery.trim() ? `<div class="library-recovery">${recovery}</div>` : ""}
       </div>
@@ -2870,13 +2938,18 @@ function renderDetailPane(): string {
     loaded: snapshotsLoadedForVm.has(vm.id),
   });
   if (!running) {
+    refreshMediaHealthForVm(vm.id);
+    const mediaHealthHtml = renderMediaHealthBadge(
+      mergeProfileMediaHealth(vm, vmMediaHealth.get(vm.id) ?? null),
+      vm.id,
+    );
     const hasSuspended = Boolean(findActiveSuspendedSnapshot(snapshotsByVm.get(vm.id) ?? []));
     const launchLabel = escapeHtml(primaryLaunchButtonLabel(hasSuspended));
     const launchDisabled = snapshotBusy ? " disabled" : blockedWhenNoEngine();
     return `<div class="detail-header"><div class="detail-header__actions">
       <button class="btn btn-secondary detail-header__configure" data-action="settings" data-id="${id}">Mac Settings…</button>
       <button class="btn btn-primary" data-action="launch" data-id="${id}"${launchDisabled}>${launchLabel}</button>
-    </div></div>${snapshotsHtml}`;
+    </div></div>${mediaHealthHtml}${snapshotsHtml}`;
   }
   const frontApp = formatFrontAppDisplay(consoleFrontAppByVm.get(vm.id));
   const quiet = sdl3HostAudioQuietByVm.get(vm.id) ?? false;
@@ -4145,6 +4218,9 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
     case "guest_settings_action":
       await handleGuestSettingsAction(id, event);
       break;
+    case "guest_tools_installed":
+      void reloadGuestToolsStatus(id);
+      break;
     case "hibernate_requested":
       if (!snapshotBusyByVm.has(id)) {
         snapshotRaiseLibraryOnError.add(id);
@@ -4499,6 +4575,9 @@ function render() {
   const app = document.getElementById("app")!;
   const active = document.activeElement as HTMLElement | null;
   const activeId = active?.id || "";
+  const activeSelection = activeId === "library-search" && active instanceof HTMLInputElement
+    ? { start: active.selectionStart, end: active.selectionEnd }
+    : null;
   const activeAction = active?.dataset.action || "";
   const activeTarget = active?.dataset.target || "";
   const activeMode = active?.dataset.mode || "";
@@ -4557,10 +4636,27 @@ function render() {
     restore = document.querySelector(`[data-action="${activeAction}"]${targetPart}${modePart}${sectionPart}`);
   }
   restore?.focus({ preventScroll: true });
+  if (activeSelection && restore instanceof HTMLInputElement) {
+    try {
+      restore.setSelectionRange(activeSelection.start, activeSelection.end);
+    } catch { /* input type may disallow selection ranges on some engines */ }
+  }
   if (activeSection) restore?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 function bindEvents() {
+  document.getElementById("library-search")?.addEventListener("input", (event) => {
+    libraryQuery = (event.currentTarget as HTMLInputElement).value;
+    render();
+  });
+  document.getElementById("library-filter")?.addEventListener("change", (event) => {
+    libraryTargetFilter = (event.currentTarget as HTMLSelectElement).value as LibraryTargetFilter;
+    render();
+  });
+  document.getElementById("library-sort")?.addEventListener("change", (event) => {
+    librarySortOrder = (event.currentTarget as HTMLSelectElement).value as LibrarySortOrder;
+    render();
+  });
   document.getElementById("vm-name")?.addEventListener("input", (event) => {
     wizardState.vmName = (event.target as HTMLInputElement).value;
     const next = document.querySelector<HTMLButtonElement>('[data-action="wizard-next"]');
@@ -5276,7 +5372,17 @@ async function handleAction(e: Event) {
       }
       break;
 
+    case "clear-library-filter":
+      libraryQuery = "";
+      libraryTargetFilter = "all";
+      render();
+      break;
+
     case "bug-report":
+      if (!id) {
+        showToast("Select a Mac first to create a bug report.", "info", 4000);
+        break;
+      }
       if (id) {
         showToast("Generating bug report...", "info", 3000);
         try {
@@ -7531,6 +7637,43 @@ async function runInstallPdfConverter(): Promise<void> {
     render();
   }
 }
+
+async function promptPrintToHostPrinter(
+  filePath: string,
+  filename: string,
+  vmId: string | null,
+): Promise<void> {
+  const printers = await invoke<string[]>("list_host_printers").catch(() => [] as string[]);
+  const submit = (shell: ModalShell<string | null | undefined>) => {
+    if (shell.isBlocked()) return;
+    const select = shell.query<HTMLSelectElement>("#cups-printer-select");
+    shell.resolveWith(selectedCupsPrinterFromSelect(select?.value ?? ""));
+  };
+  const chosenPrinter = await openModal<string | null | undefined>({
+    id: "print-to-host-modal",
+    title: "Print to macOS Printer",
+    cancelValue: undefined,
+    busy: () => storageBusy,
+    body: renderPrintToHostModalBody({ filename, printers }),
+    onSubmit: submit,
+    wire: (shell) => {
+      shell.query<HTMLElement>('[data-modal="print"]')?.addEventListener("click", () => submit(shell));
+      return shell.query<HTMLSelectElement>("#cups-printer-select");
+    },
+  });
+  if (chosenPrinter === undefined) return;
+  try {
+    await invoke("print_printed_file", {
+      path: filePath,
+      printerName: chosenPrinter,
+      vmId,
+    });
+    const destLabel = chosenPrinter ?? "System Default Printer";
+    showToast(`Sent "${filename}" to ${destLabel}`, "success", 5000);
+  } catch (err) {
+    showToast(`Could not print ${filename}: ${err}`, "error");
+  }
+}
 /**
  * Whether developer-facing surfaces are shown: Diagnostics, the JIT controls, and the Inspector.
  *
@@ -7719,6 +7862,7 @@ const runningPoller = new RunningPoller({
       }
       vdeLaunchNoticesByVm.delete(id);
       invalidateMachineTypeStatus(id);
+      vmMediaHealth.delete(id);
       if (selectedVmId === id) {
         syncAdmissionCountdown();
       }
@@ -8726,6 +8870,7 @@ async function init() {
   listen("printer-job-saved", (event) => {
     if (currentView !== "library") return;
     const payload = event.payload as {
+      vmId?: string;
       path?: string;
       filename?: string;
       format?: string;
@@ -8736,54 +8881,37 @@ async function init() {
     const fmt = isPdf ? "PDF" : "PostScript";
     const suffix = payload.openedInPreview ? " (opened in Preview)" : "";
     const filePath = payload.path;
-    const actions = filePath
-      ? [
-          ...(isPdf
-            ? [
-                {
-                  label: "Open PDF",
-                  primary: true,
-                  onClick: () => {
-                    void invoke("open_printed_file", { path: filePath }).catch((err) =>
-                      showToast(`Could not open ${payload.filename}: ${err}`, "error"),
-                    );
-                  },
-                },
-                {
-                  label: "Show in Finder",
-                  onClick: () => {
-                    void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
-                      showToast(`Could not reveal ${payload.filename} in Finder: ${err}`, "error"),
-                    );
-                  },
-                },
-              ]
-            : [
-                {
-                  label: "Show in Finder",
-                  primary: true,
-                  onClick: () => {
-                    void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
-                      showToast(`Could not reveal ${payload.filename} in Finder: ${err}`, "error"),
-                    );
-                  },
-                },
-                ...(engineStatus?.ghostscriptInstallerAvailable &&
-                !engineStatus?.ghostscriptAvailable &&
-                !pdfConverterBusy
-                  ? [
-                      {
-                        label: "Install PDF Converter",
-                        onClick: () => {
-                          void runInstallPdfConverter();
-                        },
-                      },
-                    ]
-                  : []),
-              ]),
-        ]
-      : undefined;
-    showToast(`Saved ${fmt}: ${payload.filename}${suffix}`, "success", 12000, {
+    const filename = payload.filename;
+    const vmId = payload.vmId ?? null;
+    const actions = buildPrintSavedToastActions({
+      format: payload.format ?? "ps",
+      filePath,
+      canInstallConverter: Boolean(
+        engineStatus?.ghostscriptInstallerAvailable &&
+          !engineStatus?.ghostscriptAvailable &&
+          !pdfConverterBusy,
+      ),
+      onOpen: () => {
+        if (!filePath) return;
+        void invoke("open_printed_file", { path: filePath }).catch((err) =>
+          showToast(`Could not open ${filename}: ${err}`, "error"),
+        );
+      },
+      onReveal: () => {
+        if (!filePath) return;
+        void invoke("reveal_printed_file", { path: filePath }).catch((err) =>
+          showToast(`Could not reveal ${filename} in Finder: ${err}`, "error"),
+        );
+      },
+      onPrint: () => {
+        if (!filePath) return;
+        void promptPrintToHostPrinter(filePath, filename, vmId);
+      },
+      onInstallConverter: () => {
+        void runInstallPdfConverter();
+      },
+    });
+    showToast(`Saved ${fmt}: ${filename}${suffix}`, "success", 12000, {
       actions,
       dismissible: Boolean(actions),
     });
@@ -8827,6 +8955,8 @@ async function init() {
     const setup = event.payload as { created?: boolean; setupError?: string };
     if (setup.created && updatedId) selectedVmId = updatedId;
     if (setup.setupError) { errorBanner = setup.setupError; errorBannerVmId = updatedId || null; }
+    if (updatedId) vmMediaHealth.delete(updatedId);
+    else vmMediaHealth.clear();
     vms = await loadVms();
     if (selectedVmId && (!updatedId || updatedId === selectedVmId)) {
       await loadVmPrefs(selectedVmId);

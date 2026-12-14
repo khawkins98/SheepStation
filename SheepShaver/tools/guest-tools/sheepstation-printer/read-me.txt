@@ -27,6 +27,11 @@ are saved as PostScript (.ps) files instead.
 
 Manual setup fallback (Desktop Printer Utility)
 -----------------------------------------------
+For large-format architectural sheets (Arch A through Arch E1 and Tabloid),
+copy "SheepStation Architectural" alongside "SheepStation PDF" into:
+      System Folder : Extensions : Printer Descriptions
+and select it in Desktop Printer Utility or LaserWriter 8 -> Change PPD.
+
 If automatic setup cannot run on your System Folder:
 1. Copy the "SheepStation PDF" file from this folder into:
       System Folder : Extensions : Printer Descriptions

@@ -45,4 +45,54 @@ static inline void gt_cstr_to_pstr(const char *cstr, unsigned char pstr[256])
     pstr[0] = (unsigned char)len;
 }
 
+/*
+ * Format "[SHEEPSTATION-SETTINGS]guest-tools-installed disc=<ver> cert=<0|1> tz=<0|1>"
+ * into a bounded ASCII C string. Design precedent: `utmapp/UTM` (`SPICE vdagent`),
+ * `insidegui/VirtualBuddy` (`GuestAdditionsDiskImage.swift`), `mihaip/infinite-mac`.
+ */
+static inline size_t gt_format_guest_tools_installed(char *buf,
+                                                     size_t cap,
+                                                     unsigned long disc_version,
+                                                     unsigned char cert_installed,
+                                                     unsigned char tz_installed)
+{
+    static const char kPrefix[] = "[SHEEPSTATION-SETTINGS]guest-tools-installed disc=";
+    char digits[16];
+    size_t nd = 0;
+    size_t pos = 0;
+    unsigned long ver = (disc_version > 65535UL) ? 65535UL : disc_version;
+    size_t prefix_len = sizeof(kPrefix) - 1;
+
+    if (buf == NULL || cap == 0) return 0;
+    buf[0] = '\0';
+    if (cap < prefix_len + 24) return 0;
+
+    memcpy(buf, kPrefix, prefix_len);
+    pos = prefix_len;
+
+    if (ver == 0) {
+        digits[nd++] = '0';
+    } else {
+        while (ver > 0 && nd < sizeof(digits)) {
+            digits[nd++] = (char)('0' + (ver % 10UL));
+            ver /= 10UL;
+        }
+    }
+    while (nd > 0 && pos + 1 < cap) {
+        buf[pos++] = digits[--nd];
+    }
+    if (pos + 13 >= cap) {
+        buf[0] = '\0';
+        return 0;
+    }
+    memcpy(buf + pos, " cert=", 6);
+    pos += 6;
+    buf[pos++] = cert_installed ? '1' : '0';
+    memcpy(buf + pos, " tz=", 4);
+    pos += 4;
+    buf[pos++] = tz_installed ? '1' : '0';
+    buf[pos] = '\0';
+    return pos;
+}
+
 #endif /* GT_HOST_GUARD_H */

@@ -166,6 +166,13 @@
           "creator": "????"
         },
         {
+          "name": "SheepStation Architectural",
+          "source": "sheepstation-printer/SheepStation Architectural",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "????"
+        },
+        {
           "name": "Read Me",
           "source": "sheepstation-printer/read-me.txt",
           "line_endings": "cr",

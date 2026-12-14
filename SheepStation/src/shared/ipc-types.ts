@@ -129,6 +129,12 @@ export interface VmProfile {
     disc_version: number;
     components: Record<string, number>;
   } | null;
+  /** Guest-reported Guest Tools installation state from the in-guest handshake. */
+  guest_tools_installed?: {
+    disc_version?: number | null;
+    cert_installed: boolean;
+    tz_installed: boolean;
+  } | null;
   /** User chose "Don't ask again for this Mac" on the first-run Guest Tools setup prompt. */
   guest_tools_prompt_dismissed?: boolean;
   /** #3814/#3815: per-profile console transport field (legacy `"novnc"` migrates to `"sdl3"` on backend load). */
@@ -162,7 +168,8 @@ export type Sdl3ConsoleEvent =
   | { event: "menu_action"; seq: number; action: string }
   | { event: "guest_settings_action"; seq: number; kind: string; target: string; value?: boolean }
   | { event: "hibernate_requested"; seq: number }
-  | { event: "guest_ready"; seq: number; ticks?: number };
+  | { event: "guest_ready"; seq: number; ticks?: number }
+  | { event: "guest_tools_installed"; seq: number; disc: number; cert: boolean; tz: boolean };
 
 export interface Sdl3ConsoleEventEnvelope {
   id: string;

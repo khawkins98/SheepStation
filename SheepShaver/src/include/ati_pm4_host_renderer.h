@@ -82,6 +82,7 @@ enum AtiPM4HostStateFlag {
 
 #define ATI_PM4_HOST_CONTEXT_DWORDS 12u
 #define ATI_PM4_HOST_TEXTURE_MIPS 11u
+#define ATI_PM4_HOST_FOG_TABLE_ENTRIES 256u
 
 struct AtiPM4HostRenderRequest {
 	uint32_t format;
@@ -102,6 +103,8 @@ struct AtiPM4HostRenderRequest {
 	uint32_t tex_size_pitch;
 	const uint32_t *tex_offsets;
 	uint16_t tex_offset_valid;
+	const uint8_t *fog_table;
+	bool fog_table_valid;
 	uint8_t *vram;
 	size_t vram_size;
 	uint32_t framebuffer_width;
@@ -118,15 +121,28 @@ struct AtiPM4HostDepthClear16Request {
 	uint16_t depth;
 };
 
+struct AtiPM4HostDepthClearRequest {
+	uint8_t *vram;
+	size_t vram_size;
+	uint32_t byte_offset;
+	uint32_t pitch_pixels;
+	uint32_t bytes_per_pixel;
+	bool tiled;
+	uint16_t x, y, width, height;
+	uint32_t depth;
+};
+
 enum AtiPM4HostCommandKind {
 	ATI_PM4_HOST_COMMAND_DRAW = 0,
-	ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16
+	ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16,
+	ATI_PM4_HOST_COMMAND_DEPTH_CLEAR
 };
 
 struct AtiPM4HostCommand {
 	AtiPM4HostCommandKind kind;
 	const AtiPM4HostRenderRequest *draw;
 	AtiPM4HostDepthClear16Request depth_clear16;
+	AtiPM4HostDepthClearRequest depth_clear;
 };
 
 /* Parser callbacks lend vertex/state arrays only for the duration of one
@@ -151,6 +167,8 @@ struct AtiPM4HostOwnedRenderRequest {
 	uint32_t tex_size_pitch;
 	uint32_t tex_offsets[ATI_PM4_HOST_TEXTURE_MIPS];
 	uint16_t tex_offset_valid;
+	uint8_t fog_table[ATI_PM4_HOST_FOG_TABLE_ENTRIES];
+	bool fog_table_valid;
 	uint8_t *vram;
 	size_t vram_size;
 	uint32_t framebuffer_width;

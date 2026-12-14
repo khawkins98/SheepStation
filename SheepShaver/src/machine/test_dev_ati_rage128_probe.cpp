@@ -4,6 +4,7 @@
 
 #include "../Unix/sysdeps.h"
 #include "dev_ati_rage128_probe.h"
+#include "device_state_codec.h"
 #include "ati_r128_2d.h"
 #include "ati_r128_raster.h"
 #include "dev_pci_config.h"
@@ -135,6 +136,14 @@ struct MockDepthClear16 {
 	uint32_t offset, pitch;
 	bool tiled;
 	uint16_t x, y, width, height, depth;
+};
+
+struct MockDepthClear {
+	unsigned calls;
+	bool accept;
+	uint32_t offset, pitch, bytes_per_pixel, depth;
+	bool tiled;
+	uint16_t x, y, width, height;
 };
 
 struct MockR100Hostdata {
@@ -578,6 +587,8 @@ struct MockPrim {
 	uint32_t tex_size_pitch;
 	uint32_t tex_offset[ATI_RAGE128_TEXTURE_PAIR_MIPS];
 	uint16_t tex_offset_valid;
+	uint8_t fog_table[ATI_RAGE128_FOG_TABLE_ENTRIES];
+	bool fog_table_valid;
 };
 
 struct MockPrimFlush {
@@ -625,6 +636,26 @@ static AtiRage128ProbeDepthClearDisposition mock_depth_clear16(
 	clear->calls++;
 	clear->offset = offset;
 	clear->pitch = pitch;
+	clear->tiled = tiled;
+	clear->x = x;
+	clear->y = y;
+	clear->width = width;
+	clear->height = height;
+	clear->depth = depth;
+	return clear->accept ? ATI_RAGE128_DEPTH_CLEAR_EXECUTED
+	                     : ATI_RAGE128_DEPTH_CLEAR_REJECTED;
+}
+
+static AtiRage128ProbeDepthClearDisposition mock_depth_clear(
+    void *opaque, uint32_t offset, uint32_t pitch, uint32_t bytes_per_pixel,
+    bool tiled, uint16_t x, uint16_t y, uint16_t width, uint16_t height,
+    uint32_t depth)
+{
+	MockDepthClear *clear = (MockDepthClear *)opaque;
+	clear->calls++;
+	clear->offset = offset;
+	clear->pitch = pitch;
+	clear->bytes_per_pixel = bytes_per_pixel;
 	clear->tiled = tiled;
 	clear->x = x;
 	clear->y = y;
@@ -740,7 +771,9 @@ static bool mock_prim32(void *opaque, uint32_t format, uint32_t control,
 	                      uint32_t prim_tex_combine,
 	                      uint32_t tex_size_pitch,
 	                      const uint32_t *tex_offsets,
-	                      uint16_t tex_offset_valid)
+	                      uint16_t tex_offset_valid,
+	                      const uint8_t *fog_table,
+	                      bool fog_table_valid)
 {
 	(void)vertex_words;
 	MockPrim *prim = (MockPrim *)opaque;
@@ -762,6 +795,9 @@ static bool mock_prim32(void *opaque, uint32_t format, uint32_t control,
 	prim->tex_size_pitch = tex_size_pitch;
 	memcpy(prim->tex_offset, tex_offsets, sizeof(prim->tex_offset));
 	prim->tex_offset_valid = tex_offset_valid;
+	prim->fog_table_valid = fog_table_valid;
+	if (fog_table != NULL)
+		memcpy(prim->fog_table, fog_table, sizeof(prim->fog_table));
 	return prim->reject_call == 0u || prim->calls != prim->reject_call;
 }
 
@@ -5781,7 +5817,7 @@ CHECK(strstr(ring_stats,
 	submit_depth_clear();
 	mock_write_le32(&depth_clear_memory, depth_clear_phys + 8u,
 	                ps_depth_clear[2]);
-	mock_write_le32(&depth_clear_memory, depth_clear_phys + 12u, 1u);
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 12u, 0x00000280u);
 	submit_depth_clear();
 	mock_write_le32(&depth_clear_memory, depth_clear_phys + 12u,
 	                ps_depth_clear[3]);
@@ -5789,7 +5825,7 @@ CHECK(strstr(ring_stats,
 	submit_depth_clear();
 	mock_write_le32(&depth_clear_memory, depth_clear_phys + 20u,
 	                ps_depth_clear[5]);
-	mock_write_le32(&depth_clear_memory, depth_clear_phys + 28u, 0x027f01e0u);
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 28u, 0x028101e0u);
 	submit_depth_clear();
 	mock_write_le32(&depth_clear_memory, depth_clear_phys + 28u,
 	                ps_depth_clear[7]);
@@ -5838,6 +5874,95 @@ CHECK(strstr(ring_stats,
 	      depth_clear.pm4_depth_clear16_opaque == &depth_clear_sink &&
 	      depth_clear.pm4_depth_clear_accepted == 0u &&
 	      depth_clear.pm4_depth_clear_rejected == 0u);
+
+	/* Wave 2B L7b: Generalized op=9a depth clear on 16bpp linear
+	 * and sub-rect tiled Z (exact GC/sub-rect shapes). */
+	depth_clear_sink.calls = 0u;
+	AtiRage128ProbeWrite(&depth_clear,
+	                     depth_clear.base + ATI_RAGE128_PCI_GART_PAGE,
+	                     4, pci_bus32(depth_clear_memory.base));
+	depth_clear.pm4_3d_context_valid = (uint16_t)(
+	    (1u << ATI_RAGE128_CTX_Z_OFFSET) |
+	    (1u << ATI_RAGE128_CTX_Z_PITCH));
+	depth_clear.pm4_3d_context[ATI_RAGE128_CTX_Z_OFFSET] = 0x003c8000u;
+	depth_clear.pm4_3d_context[ATI_RAGE128_CTX_Z_PITCH] = 0x00000048u; /* 576px linear */
+	static const uint32_t linear16_sub_clear[8] = {
+	    0xc0069a00u, 0x12f033dau, 0x0901e400u, 0x00000000u,
+	    0x0014022du, 0xffffffffu, 0x00000000u, 0x022e0015u
+	};
+	for (unsigned i = 0; i < 8u; ++i)
+		mock_write_le32(&depth_clear_memory,
+		                depth_clear_phys + i * 4u, linear16_sub_clear[i]);
+	submit_depth_clear();
+	CHECK(depth_clear_sink.calls == 1u &&
+	      depth_clear_sink.offset == 0x003c8000u &&
+	      depth_clear_sink.pitch == 576u && !depth_clear_sink.tiled &&
+	      depth_clear_sink.x == 0u && depth_clear_sink.y == 0u &&
+	      depth_clear_sink.width == 558u && depth_clear_sink.height == 21u &&
+	      depth_clear_sink.depth == 0xffffu &&
+	      depth_clear.pm4_depth_clear_accepted == 1u &&
+	      depth_clear.pm4_depth_clear_rejected == 0u);
+	/* Generalized 32bpp/16bpp op=9a clears (live GC capture, sub-rect,
+	 * scissor-clipped rect, 0x00ffffff/0x00000000, and fail-closed rejects). */
+	MockDepthClear gen_sink = {};
+	gen_sink.accept = true;
+	AtiRage128ProbeBindPM4DepthClear(
+	    &depth_clear, true, mock_depth_clear, &gen_sink);
+	static const uint32_t gc_live_clear32[8] = {
+	    0xc0069a00u, 0x12f036dau, 0x0901e400u, 0x00000000u,
+	    0x0014022du, 0xffffffffu, 0x00000000u, 0x022e0015u
+	};
+	for (unsigned i = 0; i < 8u; ++i)
+		mock_write_le32(&depth_clear_memory,
+		                depth_clear_phys + i * 4u, gc_live_clear32[i]);
+	submit_depth_clear();
+	CHECK(gen_sink.calls == 1u &&
+	      gen_sink.offset == 0x003c8000u && gen_sink.pitch == 576u &&
+	      gen_sink.bytes_per_pixel == 4u && !gen_sink.tiled &&
+	      gen_sink.x == 0u && gen_sink.y == 0u &&
+	      gen_sink.width == 558u && gen_sink.height == 21u &&
+	      gen_sink.depth == 0xffffffffu &&
+	      depth_clear.pm4_depth_clear_accepted == 2u);
+	/* Tiled 32bpp sub-rect with clip-intersection and 0x00ffffffu depth. */
+	depth_clear.pm4_3d_context[ATI_RAGE128_CTX_Z_OFFSET] = 0x00400000u;
+	depth_clear.pm4_3d_context[ATI_RAGE128_CTX_Z_PITCH] = 0x00010020u; /* 256px tiled */
+	static const uint32_t tiled_sub_clear32[8] = {
+	    0xc0069a00u, 0x12f036dau, 0x84020000u, 0x00080010u,
+	    0x0027004fu, 0x00ffffffu, 0x00000000u, 0x01000100u
+	};
+	for (unsigned i = 0; i < 8u; ++i)
+		mock_write_le32(&depth_clear_memory,
+		                depth_clear_phys + i * 4u, tiled_sub_clear32[i]);
+	submit_depth_clear();
+	CHECK(gen_sink.calls == 2u &&
+	      gen_sink.offset == 0x00400000u && gen_sink.pitch == 256u &&
+	      gen_sink.bytes_per_pixel == 4u && gen_sink.tiled &&
+	      gen_sink.x == 16u && gen_sink.y == 8u &&
+	      gen_sink.width == 64u && gen_sink.height == 32u &&
+	      gen_sink.depth == 0x00ffffffu);
+	/* Fail-closed checks: invalid ROP (0x12cc36da), 24bpp datatype (0x12f035da),
+	 * non-Z (!z_exact), invalid 32bpp color (0x12345678), OOB clip_right >= z_pitch. */
+	const uint64_t accepted_before_fail = depth_clear.pm4_depth_clear_accepted;
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 4u, 0x12cc36dau);
+	submit_depth_clear();
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 4u, 0x12f035dau);
+	submit_depth_clear();
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 4u, 0x12f036dau);
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 8u, 0x84020001u); /* !z_exact */
+	submit_depth_clear();
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 8u, 0x84020000u);
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 20u, 0x12345678u);
+	submit_depth_clear();
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 20u, 0x00000000u);
+	mock_write_le32(&depth_clear_memory, depth_clear_phys + 16u, 0x00270100u); /* clip_right=256 == z_pitch */
+	submit_depth_clear();
+	CHECK(gen_sink.calls == 2u &&
+	      depth_clear.pm4_depth_clear_accepted == accepted_before_fail &&
+	      depth_clear.pm4_depth_clear_rejected == 5u);
+	AtiRage128ProbeReset(&depth_clear);
+	CHECK(depth_clear.pm4_depth_clear_enabled &&
+	      depth_clear.pm4_depth_clear == mock_depth_clear &&
+	      depth_clear.pm4_depth_clear_opaque == &gen_sink);
 
 	/* The shared tiled sink preflights all addresses. One-byte-short aperture
 	 * failure must preserve every sentinel, including pixels visited early. */
@@ -5891,6 +6016,58 @@ CHECK(strstr(ring_stats,
 	      depth_fallback[2] == 0x34u && depth_fallback[3] == 0x12u &&
 	      depth_fallback[64] == 0x34u && depth_fallback[65] == 0x12u &&
 	      depth_fallback[66] == 0x34u && depth_fallback[67] == 0x12u);
+
+	/* Wave 2B L7b: AtiRage128ClearDepth linear 16/32bpp and tiled 32bpp
+	 * (big-endian 32-bit word layout + atomic OOB), plus Z_STEN_CNTL decode. */
+	{
+		uint8_t lin_buf[32u * 4u * 4u];
+		uint8_t lin_before[sizeof(lin_buf)];
+		memset(lin_buf, 0xa5, sizeof(lin_buf));
+		CHECK(AtiRage128ClearDepth(lin_buf, sizeof(lin_buf), 16u, 8u, 4u, false,
+		      2u, 1u, 3u, 2u, 0x00ffffffu));
+		const size_t p0 = 16u + (1u * 8u + 2u) * 4u;
+		CHECK(lin_buf[p0 - 1u] == 0xa5u &&
+		      lin_buf[p0 + 0u] == 0x00u && lin_buf[p0 + 1u] == 0xffu &&
+		      lin_buf[p0 + 2u] == 0xffu && lin_buf[p0 + 3u] == 0xffu);
+		const size_t p_last = 16u + (2u * 8u + 4u) * 4u;
+		CHECK(lin_buf[p_last + 0u] == 0x00u && lin_buf[p_last + 3u] == 0xffu &&
+		      lin_buf[p_last + 4u] == 0xa5u);
+		/* Atomic OOB failure on linear 32bpp. */
+		memset(lin_buf, 0x5au, sizeof(lin_buf));
+		memcpy(lin_before, lin_buf, sizeof(lin_buf));
+		CHECK(!AtiRage128ClearDepth(lin_buf, 16u + 8u * 4u * 4u - 1u, 16u, 8u, 4u,
+		          false, 0u, 0u, 8u, 4u, 0xffffffffu) &&
+		      memcmp(lin_buf, lin_before, sizeof(lin_buf)) == 0);
+		/* Tiled 32bpp: fast full-tile clear + partial non-uniform clear. */
+		uint8_t tiled32[2048];
+		memset(tiled32, 0x5au, sizeof(tiled32));
+		CHECK(AtiRage128ClearDepth(tiled32, sizeof(tiled32), 0u, 16u, 4u, true,
+		      0u, 0u, 16u, 16u, 0xffffffffu));
+		CHECK(tiled32[0] == 0xffu && tiled32[1023] == 0xffu &&
+		      tiled32[1024] == 0x5au);
+		memset(tiled32, 0x5au, sizeof(tiled32));
+		CHECK(AtiRage128ClearDepth(tiled32, sizeof(tiled32), 0u, 16u, 4u, true,
+		      1u, 0u, 2u, 1u, 0x00ffffffu));
+		CHECK(tiled32[0] == 0x5au && tiled32[4] == 0x00u &&
+		      tiled32[5] == 0xffu && tiled32[7] == 0xffu &&
+		      tiled32[8] == 0x00u && tiled32[12] == 0x5au);
+		/* Z_STEN_CNTL decode and Z surface bounds. */
+		uint32_t df = 0u, dw = 0u, db = 0u, dm = 0u;
+		CHECK(AtiRage128DecodeZState(0x00000010u, &df, &dw, &db, &dm) &&
+		      df == 1u && dw == 0u && db == 2u && dm == 0x0000ffffu);
+		CHECK(AtiRage128DecodeZState(0x00000012u, &df, &dw, &db, &dm) &&
+		      df == 1u && dw == 1u && db == 4u && dm == 0x00ffffffu);
+		CHECK(AtiRage128DecodeZState(0x00000014u, &df, &dw, &db, &dm) &&
+		      df == 1u && dw == 2u && db == 4u && dm == 0xffffffffu);
+		CHECK(!AtiRage128DecodeZState(0x00000016u, &df, &dw, &db, &dm));
+		CHECK(!AtiRage128DecodeZState(0x00000011u, &df, &dw, &db, &dm));
+		CHECK(!AtiRage128DecodeZState(0x00000004u, &df, &dw, &db, &dm));
+		CHECK(!AtiRage128DecodeZState(0x00000094u, &df, &dw, &db, &dm));
+		CHECK(AtiRage128ZSurfaceFits(0x003c8000u, 576u, 4u, false, 558u, 21u,
+		      0x003c8000u + (20u * 576u + 558u) * 4u));
+		CHECK(!AtiRage128ZSurfaceFits(0x003c8000u, 576u, 4u, false, 558u, 21u,
+		      0x003c8000u + (20u * 576u + 558u) * 4u - 1u));
+	}
 	/* Validity is part of the callback ABI, not optional telemetry. Remove only
 	 * MISC_3D_STATE and prove the same well-framed draw never reaches the sink. */
 	prim_exec.pm4_3d_context_valid &=
@@ -8282,9 +8459,17 @@ CHECK(strstr(ring_stats,
 	CHECK(AtiRage128BlendStateSupported(0x00202313u, 0x00540200u) &&
 	      AtiRage128BlendStateSupported(0x00200313u, 0x00280200u) &&
 	      AtiRage128BlendStateSupported(0x00200311u, 0x00310200u) &&
-	      !AtiRage128BlendStateSupported(0x00202313u, 0x00110200u) &&
+	      AtiRage128BlendStateSupported(0x00202313u, 0x00110200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00010200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00140200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00200200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00300200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x00670200u) &&
+	      AtiRage128BlendStateSupported(0x00200313u, 0x005a0200u) &&
 	      AtiRage128BlendStateSupported(0x00202113u, 0x00110200u) &&
-	      !AtiRage128BlendStateSupported(0x00202513u, 0x00540200u));
+	      AtiRage128BlendStateSupported(0x00202513u, 0x00540200u) &&
+	      !AtiRage128BlendStateSupported(0x00200313u, 0x00ff0200u) &&
+	      !AtiRage128BlendStateSupported(0x00200313u, 0x00541200u));
 	uint32_t blended = 0u;
 	CHECK(AtiRage128BlendRGBA(0x00200313u, 0x00280200u,
 	          0x204080ffu, 0x80402040u, &blended) &&
@@ -8295,10 +8480,16 @@ CHECK(strstr(ring_stats,
 	      AtiRage128BlendRGBA(0x00200313u, 0x00540200u,
 	          0x804080ffu, 0x4080ff80u, &blended) &&
 	      blended == 0x605fbfbfu &&
+	      AtiRage128BlendRGBA(0x00200313u, 0x00110200u,
+	          0x80402010u, 0x40201080u, &blended) &&
+	      blended == 0xc0603090u &&
+	      AtiRage128BlendRGBA(0x00200313u, 0x00010200u,
+	          0x80402010u, 0x40201080u, &blended) &&
+	      blended == 0x80402010u &&
 	      AtiRage128BlendRGBA(0x00200113u, 0x00110200u,
 	          0x11223344u, 0xaabbccddu, &blended) &&
 	      blended == 0x11223344u &&
-	      !AtiRage128BlendRGBA(0x00200313u, 0x00110200u,
+	      !AtiRage128BlendRGBA(0x00200313u, 0x00ff0200u,
 	          0u, 0u, &blended));
 	uint32_t combined = 0u;
 	CHECK(AtiRage128CombineTexture(0x0418d040u, 0x80402010u,
@@ -11420,6 +11611,7 @@ CHECK(strstr(ring_stats,
 		auto fn_frame = reinterpret_cast<AtiRage128ProbeFrameLifecycleFn>(uintptr_t(0x1008));
 		auto fn_prec = reinterpret_cast<AtiRage128ProbePrecursorPrimFn>(uintptr_t(0x1009));
 		auto fn_depth = reinterpret_cast<AtiRage128ProbeDepthClear16Fn>(uintptr_t(0x100a));
+		auto fn_depth_gen = reinterpret_cast<AtiRage128ProbeDepthClearFn>(uintptr_t(0x1024));
 		auto fn_irq = reinterpret_cast<AtiRage128ProbeIRQFn>(uintptr_t(0x100b));
 		auto fn_cur = reinterpret_cast<AtiRage128ProbeCursorFn>(uintptr_t(0x100c));
 		auto fn_r32 = reinterpret_cast<AtiRage128ProbeReadLE32Fn>(uintptr_t(0x100d));
@@ -11463,6 +11655,7 @@ CHECK(strstr(ring_stats,
 		AtiRage128ProbeSetPM4OverrunMap(&rd, true, 0x100u, 0x200u);
 		AtiRage128ProbeBindPM4PaintDecision(&rd, fn_paint_dec, &tok_paint_dec);
 		AtiRage128ProbeBindPM4DepthClear16(&rd, true, fn_depth, &tok_depth);
+		AtiRage128ProbeBindPM4DepthClear(&rd, true, fn_depth_gen, &tok_depth);
 		AtiRage128ProbeBindPM43D(&rd, true, fn_prim32, &tok_3d);
 		AtiRage128ProbeBindPM43DFlush(&rd, fn_flush, &tok_3d_flush);
 		AtiRage128ProbeBindPM4Presentation(&rd, fn_now, &tok_now, fn_census, &tok_census, fn_cap, &tok_cap);
@@ -11538,6 +11731,8 @@ CHECK(strstr(ring_stats,
 		      rd.pm4_frame_lifecycle_fn == fn_frame &&
 		      rd.pm4_precursor_prim_fn == fn_prec &&
 		      rd.pm4_depth_clear16 == fn_depth &&
+		      rd.pm4_depth_clear == fn_depth_gen &&
+		      rd.pm4_depth_clear_opaque == &tok_depth &&
 		      rd.r100_mono32 == fn_r100_mono32 &&
 		      rd.r100_hostdata32 == fn_r100_hd32 &&
 		      rd.r100_trans_blt15 == fn_r100_tb15 &&
@@ -11870,6 +12065,126 @@ CHECK(strstr(ring_stats,
 		CHECK(pdev.pm4_present_interval_total >= 2u);
 		CHECK(pdev.pm4_present_intervals[pdev.pm4_present_interval_total - 1u].second == 99u);
 		CHECK(pdev.pm4_present_capture_armed);
+	}
+
+	/* Clean-room Rage 128 Pro alpha compare, fog LUT, and FOG_TABLE PM4/MMIO/SaveState parity. */
+	{
+		CHECK(!AtiRage128AlphaCompare(0u, 255u, 0u));
+		CHECK(AtiRage128AlphaCompare(1u, 10u, 11u) && !AtiRage128AlphaCompare(1u, 11u, 11u));
+		CHECK(AtiRage128AlphaCompare(2u, 11u, 11u) && !AtiRage128AlphaCompare(2u, 12u, 11u));
+		CHECK(AtiRage128AlphaCompare(3u, 42u, 42u) && !AtiRage128AlphaCompare(3u, 41u, 42u));
+		CHECK(AtiRage128AlphaCompare(4u, 42u, 42u) && !AtiRage128AlphaCompare(4u, 41u, 42u));
+		CHECK(AtiRage128AlphaCompare(5u, 43u, 42u) && !AtiRage128AlphaCompare(5u, 42u, 42u));
+		CHECK(AtiRage128AlphaCompare(6u, 41u, 42u) && !AtiRage128AlphaCompare(6u, 42u, 42u));
+		CHECK(AtiRage128AlphaCompare(7u, 0u, 255u));
+
+		uint8_t lut[ATI_RAGE128_FOG_TABLE_ENTRIES] = {};
+		for (uint32_t i = 0u; i < ATI_RAGE128_FOG_TABLE_ENTRIES; ++i)
+			lut[i] = (uint8_t)(255u - i);
+		CHECK(fabsf(AtiRage128LookupFogTable(lut, -0.25f) - 1.0f) < 1e-6f);
+		CHECK(fabsf(AtiRage128LookupFogTable(lut, 1.5f) - 0.0f) < 1e-6f);
+		CHECK(fabsf(AtiRage128LookupFogTable(lut, 128.0f / 255.0f) - (127.0f / 255.0f)) < 1e-5f);
+		CHECK(fabsf(AtiRage128LookupFogTable(lut, 0.5f / 255.0f) - (254.5f / 255.0f)) < 1e-5f);
+
+		static AtiRage128ProbeDevice fdev = {};
+		static MockGuestMemory fmem = {};
+		MockPrim fprim = {};
+		fmem.base = 0x1a000000u;
+		AtiRage128ProbeInit(&fdev);
+		AtiRage128ProbeBindPM4Observer(&fdev, true, mock_read_le32, &fmem,
+		                              NULL, NULL);
+		AtiRage128ProbeBindPM43D(&fdev, true, mock_prim32, &fprim);
+		fdev.pm4_vc_fpu_setup = ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD;
+		fdev.pm4_vc_fpu_setup_valid = true;
+		CHECK(!fdev.pm4_fog_table_valid);
+
+		const uint32_t fgpu = 0x00030000u;
+		const uint32_t fphys = fmem.base + 0x4000u;
+		mock_write_le32(&fmem, fmem.base + (fgpu >> 12) * 4u, fphys | 1u);
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_PCI_GART_PAGE, 4,
+		                     pci_bus32(fmem.base));
+
+		uint32_t idx = 0u;
+		/* FOG_TABLE_INDEX = 2 (sequential Type-0 header count=0, reg = 0x1a14>>2) */
+		mock_write_le32(&fmem, fphys + idx++ * 4u, (ATI_RAGE128_FOG_TABLE_INDEX >> 2u));
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 2u);
+		/* ONE_REG_WR (bit 15) 3 dwords into FOG_TABLE_DATA (reg = 0x1a18>>2), indices 2,3,4 */
+		mock_write_le32(&fmem, fphys + idx++ * 4u,
+		                (2u << 16u) | (1u << 15u) | (ATI_RAGE128_FOG_TABLE_DATA >> 2u));
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0x12u);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0x34u);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0x56u);
+		/* 3D context + prim32 to observe fog_table callback payload. */
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0x000b0720u);
+		const uint32_t ctx[ATI_RAGE128_3D_CONTEXT_DWORDS] = {
+		    0x0a036600u, 0x52cc33ffu, 0u, 0x01df027fu,
+		    0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
+		};
+		for (unsigned i = 0u; i < ATI_RAGE128_3D_CONTEXT_DWORDS; ++i)
+			mock_write_le32(&fmem, fphys + idx++ * 4u, ctx[i]);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0xc0022500u);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, ATI_RAGE128_681_VC_FORMAT_ALPHA_ST);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, ATI_RAGE128_681_VC_CNTL_TRI_LIST3_RING);
+		mock_write_le32(&fmem, fphys + idx++ * 4u, 0u);
+		if ((idx & 1u) != 0u)
+			mock_write_le32(&fmem, fphys + idx++ * 4u, 0x80000000u);
+
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_PM4_FIFO_HI, 4,
+		                     pci_bus32(fgpu));
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_PM4_FIFO_LO, 4,
+		                     pci_bus32(idx));
+		CHECK(fdev.pm4_fog_table_valid);
+		CHECK(fdev.pm4_fog_table_index == 5u);
+		CHECK(fprim.calls == 1u && fprim.fog_table_valid);
+		CHECK(fprim.fog_table[2] == 0x12u && fprim.fog_table[3] == 0x34u &&
+		      fprim.fog_table[4] == 0x56u);
+
+		/* MMIO wraparound check: index 255 -> write wraps to 0. */
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_FOG_TABLE_INDEX, 4,
+		                     pci_bus32(255u));
+		AtiRage128ProbeWrite(&fdev, fdev.base + ATI_RAGE128_FOG_TABLE_DATA, 4,
+		                     pci_bus32(0x9au));
+		CHECK(fdev.pm4_fog_table[255] == 0x9au && fdev.pm4_fog_table_index == 0u);
+
+		fdev.r2d_gui = 0x12345678u;
+		DeviceStateWriter writer;
+		CHECK(fdev.SaveState(writer));
+		CHECK(writer.Finalized());
+		AtiRage128ProbeInit(&fdev);
+		CHECK(!fdev.pm4_fog_table_valid && fdev.pm4_fog_table[2] == 0u);
+		DeviceStateReader reader(writer.Data());
+		CHECK(fdev.LoadState(reader));
+		CHECK(fdev.pm4_fog_table_valid && fdev.pm4_fog_table[2] == 0x12u &&
+		      fdev.pm4_fog_table[255] == 0x9au && fdev.r2d_gui == 0x12345678u);
+
+		/* Backward-compatibility fixture: pre-L7 v1 blob omits the 261-byte fog tail. */
+		const size_t v2_tail = 4u + 1u + ATI_RAGE128_FOG_TABLE_ENTRIES;
+		CHECK(writer.Data().size() > DEVICE_STATE_BLOCK_HEADER_SIZE + v2_tail);
+		std::vector<uint8_t> v1_blob(writer.Data().begin(),
+		                             writer.Data().end() - v2_tail);
+		const uint32_t v1_payload = (uint32_t)(v1_blob.size() - DEVICE_STATE_BLOCK_HEADER_SIZE);
+		v1_blob[4] = 1u;
+		v1_blob[5] = 0u;
+		v1_blob[8] = (uint8_t)(v1_payload & 0xffu);
+		v1_blob[9] = (uint8_t)((v1_payload >> 8) & 0xffu);
+		v1_blob[10] = (uint8_t)((v1_payload >> 16) & 0xffu);
+		v1_blob[11] = (uint8_t)((v1_payload >> 24) & 0xffu);
+		fdev.pm4_fog_table_index = 77u;
+		fdev.pm4_fog_table_valid = true;
+		fdev.pm4_fog_table[2] = 0xeeu;
+		fdev.r2d_gui = 0u;
+		DeviceStateReader v1_reader(v1_blob);
+		CHECK(fdev.LoadState(v1_reader));
+		CHECK(fdev.r2d_gui == 0x12345678u);
+		CHECK(fdev.pm4_fog_table_index == 0u && !fdev.pm4_fog_table_valid &&
+		      fdev.pm4_fog_table[2] == 0u);
+
+		/* Unknown future version (v3) fails closed. */
+		v1_blob[4] = 3u;
+		DeviceStateReader bad_reader(v1_blob);
+		CHECK(!fdev.LoadState(bad_reader));
 	}
 
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);

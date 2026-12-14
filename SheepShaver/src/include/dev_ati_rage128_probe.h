@@ -56,6 +56,9 @@
 #define ATI_RAGE128_SCALE_3D_CNTL 0x1a00u
 #define ATI_RAGE128_SCALE_TEX_MAP_AEN 0x40000000u
 #define ATI_RAGE128_SCALE_SRC_3D_SEL 0x80000000u
+#define ATI_RAGE128_FOG_TABLE_INDEX 0x1a14u
+#define ATI_RAGE128_FOG_TABLE_DATA 0x1a18u
+#define ATI_RAGE128_FOG_TABLE_ENTRIES 256u
 #define ATI_RAGE128_DP_WRITE_MSK 0x16ccu
 #define ATI_RAGE128_DP_WRITE_MSK_ALL 0xffffffffu
 #define ATI_RAGE128_MC_SRC1_CNTL 0x19d8u
@@ -93,6 +96,10 @@
 #define ATI_RAGE128_681_VC_FORMAT_BGR_ALPHA_FOG_ST 0x000000a7u
 #define ATI_RAGE128_TEX_CNTL_TEXTURE_EN 0x00000010u
 #define ATI_RAGE128_TEX_CNTL_FOG_EN 0x00000080u
+#define ATI_RAGE128_TEX_CNTL_ALPHA_EN 0x00000200u
+#define ATI_RAGE128_TEX_CNTL_ALPHA_TEST_EN 0x00000400u
+#define ATI_RAGE128_TEX_CNTL_TEX_ALPHA_CUTOUT 0x00002000u
+#define ATI_RAGE128_MISC_FOG_TABLE 0x00004000u
 #define ATI_RAGE128_681_VC_CNTL_TRI_LIST3_RING 0x00030034u
 #define ATI_RAGE128_PM4_TRI_SHAPE_SLOTS 16u
 #define ATI_RAGE128_PM4_SAMPLE_SLOTS 5u
@@ -378,6 +385,11 @@ typedef AtiRage128ProbeDepthClearDisposition (*AtiRage128ProbeDepthClear16Fn)(
     void *opaque, uint32_t byte_offset, uint32_t pitch_pixels, bool tiled,
     uint16_t x, uint16_t y, uint16_t width, uint16_t height,
     uint16_t depth);
+typedef AtiRage128ProbeDepthClearDisposition (*AtiRage128ProbeDepthClearFn)(
+    void *opaque, uint32_t byte_offset, uint32_t pitch_pixels,
+    uint32_t bytes_per_pixel, bool tiled,
+    uint16_t x, uint16_t y, uint16_t width, uint16_t height,
+    uint32_t depth);
 typedef bool (*AtiRage128ProbeCopy32Fn)(void *opaque, uint32_t src_offset,
                                         uint32_t src_pitch_pixels,
                                         uint32_t dst_offset,
@@ -620,7 +632,9 @@ typedef bool (*AtiRage128ProbePrim32Fn)(void *opaque,
                                         uint32_t prim_tex_combine,
                                         uint32_t tex_size_pitch,
                                         const uint32_t *tex_offsets,
-                                        uint16_t tex_offset_valid);
+                                        uint16_t tex_offset_valid,
+                                        const uint8_t *fog_table,
+                                        bool fog_table_valid);
 
 enum AtiRage128ProbePrimFlushReason {
 	ATI_RAGE128_PRIM_FLUSH_PACKET = 0,
@@ -781,22 +795,62 @@ static inline uint32_t AtiRage128ApplyTextureAlphaState(
 	    ? texture : texture | 0xff000000u;
 }
 
+/* ATI Rage 128 Pro alpha test, alpha blend, and 1-bit ARGB1555 cutout helpers.
+ * Clean-room implementation against ATI Rage 128 register semantics (RRG / r128_reg.h);
+ * scenario leads: codingncaffeine/OpenPowerMac, amcchord/ClassicMac d5ca30c534. */
+static inline bool AtiRage128AlphaCompare(uint32_t function,
+                                          uint8_t alpha, uint8_t ref)
+{
+	switch (function) {
+	case 1u: return alpha < ref;
+	case 2u: return alpha <= ref;
+	case 3u: return alpha == ref;
+	case 4u: return alpha >= ref;
+	case 5u: return alpha > ref;
+	case 6u: return alpha != ref;
+	case 7u: return true;
+	default: return false;
+	}
+}
+
+static inline uint32_t AtiRage128BlendFactorValue(
+	uint32_t factor, uint32_t s, uint32_t d, uint32_t sa, uint32_t da,
+	bool is_alpha)
+{
+	switch (factor) {
+	case 0u: return 0u;                           /* ZERO */
+	case 1u: return 255u;                         /* ONE */
+	case 2u: return s;                            /* SRC_COLOR */
+	case 3u: return 255u - s;                     /* INV_SRC_COLOR */
+	case 4u: return sa;                           /* SRC_ALPHA */
+	case 5u: return 255u - sa;                    /* INV_SRC_ALPHA */
+	case 6u: return da;                           /* DST_ALPHA */
+	case 7u: return 255u - da;                    /* INV_DST_ALPHA */
+	case 8u: return d;                            /* DST_COLOR */
+	case 9u: return 255u - d;                     /* INV_DST_COLOR */
+	case 10u:                                     /* SRC_ALPHA_SATURATE */
+		if (is_alpha)
+			return 255u;
+		return sa < (255u - da) ? sa : (255u - da);
+	default: return 0u;
+	}
+}
+
 static inline bool AtiRage128BlendStateSupported(uint32_t texture_cntl,
                                                  uint32_t misc_3d_state)
 {
-	const bool alpha_enabled = (texture_cntl & 0x00000200u) != 0u;
-	if ((texture_cntl & 0x00000400u) != 0u)
-		return false;
-	if (!alpha_enabled)
+	/* TEX_CNTL bit 10 (0x0400) enables alpha test using MISC_3D_STATE bits 26:24
+	 * (ALPHA_TEST 0..7) and 7:0 (REF_ALPHA), all of which are implemented. */
+	if ((texture_cntl & ATI_RAGE128_TEX_CNTL_ALPHA_EN) == 0u)
 		return true;
-	/* SDK 6.6.3/RRG MISC_3D_STATE defines equation, source factor, then
-	 * destination factor. Admit only the three exact Ps tuples measured in
-	 * Deus Ex; accepting factors independently would silently license their
-	 * many unimplemented combinations. */
-	const uint32_t blend = misc_3d_state & 0x00ff3000u;
-	return blend == 0x00540000u || /* SRC_ALPHA, INV_SRC_ALPHA */
-	       blend == 0x00280000u || /* DST_COLOR, SRC_COLOR */
-	       blend == 0x00310000u;   /* ONE, INV_SRC_COLOR */
+	/* Bits 13:12 select the blend equation (0 = ADD); bits 19:16 and 23:20 select
+	 * hardware source and destination blend factors 0..10. Keep equation != 0 and
+	 * reserved factor codes 11..15 fail-closed. */
+	if ((misc_3d_state & 0x00003000u) != 0u)
+		return false;
+	const uint32_t src_factor = (misc_3d_state >> 16u) & 0x0fu;
+	const uint32_t dst_factor = (misc_3d_state >> 20u) & 0x0fu;
+	return src_factor <= 10u && dst_factor <= 10u;
 }
 
 static inline bool AtiRage128BlendRGBA(uint32_t texture_cntl,
@@ -807,30 +861,26 @@ static inline bool AtiRage128BlendRGBA(uint32_t texture_cntl,
 	if (result == NULL ||
 	    !AtiRage128BlendStateSupported(texture_cntl, misc_3d_state))
 		return false;
-	if ((texture_cntl & 0x00000200u) == 0u) {
+	if ((texture_cntl & ATI_RAGE128_TEX_CNTL_ALPHA_EN) == 0u) {
 		*result = source;
 		return true;
 	}
-	const uint32_t blend = misc_3d_state & 0x00ff3000u;
+	const uint32_t src_factor = (misc_3d_state >> 16u) & 0x0fu;
+	const uint32_t dst_factor = (misc_3d_state >> 20u) & 0x0fu;
+	const uint32_t sa = (source >> 24u) & 0xffu;
+	const uint32_t da = (destination >> 24u) & 0xffu;
 	uint32_t out = 0u;
 	for (unsigned shift = 0u; shift <= 24u; shift += 8u) {
 		const uint32_t s = (source >> shift) & 0xffu;
 		const uint32_t d = (destination >> shift) & 0xffu;
-		uint32_t value = 0u;
-		if (blend == 0x00540000u) {
-			const uint32_t sa = source >> 24u;
-			value = (s * sa + d * (255u - sa)) / 255u;
-		} else if (blend == 0x00280000u) {
-			/* SRC=DST_COLOR and DST=SRC_COLOR: S*D + D*S. */
-			value = (2u * s * d) / 255u;
-			if (value > 255u) value = 255u;
-		} else if (blend == 0x00310000u) {
-			/* SRC=ONE and DST=INV_SRC_COLOR: S + D*(1-S). */
-			value = s + (d * (255u - s)) / 255u;
-			if (value > 255u) value = 255u;
-		} else {
-			return false;
-		}
+		const bool is_alpha = shift == 24u;
+		const uint32_t sf = AtiRage128BlendFactorValue(
+		    src_factor, s, d, sa, da, is_alpha);
+		const uint32_t df = AtiRage128BlendFactorValue(
+		    dst_factor, s, d, sa, da, is_alpha);
+		uint32_t value = (s * sf + d * df) / 255u;
+		if (value > 255u)
+			value = 255u;
 		out |= value << shift;
 	}
 	*result = out;
@@ -838,7 +888,7 @@ static inline bool AtiRage128BlendRGBA(uint32_t texture_cntl,
 }
 
 static inline bool AtiRage128DepthCompare(uint32_t function,
-                                          uint16_t source, uint16_t stored)
+                                          uint32_t source, uint32_t stored)
 {
 	switch (function) {
 	case 1u: return source < stored;
@@ -850,6 +900,110 @@ static inline bool AtiRage128DepthCompare(uint32_t function,
 	case 7u: return true;
 	default: return false;
 	}
+}
+
+/* Clean-room ATI Rage 128 Pro Z_STEN_CNTL (0x1c98) decoder per R128 register
+ * spec and live Mac OS 9.2.2 Graphing Calculator capture (Z_STEN_CNTL=0x14):
+ *   bits 2:1 = Z_PIX_WIDTH (0=16b, 1=24b, 2=32b; 3=reserved/rejected)
+ *   bits 6:4 = Z_FUNC (1..7; 0=never/rejected)
+ * Stencil enable (bit 0) and all unknown bits (~0x76u) remain fail-closed. */
+static inline bool AtiRage128DecodeZState(uint32_t z_sten_cntl,
+                                          uint32_t *z_func,
+                                          uint32_t *z_pix_width,
+                                          uint32_t *z_bytes,
+                                          uint32_t *z_mask)
+{
+	if ((z_sten_cntl & ~0x00000076u) != 0u)
+		return false;
+	const uint32_t func = (z_sten_cntl >> 4u) & 0x07u;
+	const uint32_t pix_width = (z_sten_cntl >> 1u) & 0x03u;
+	if (func == 0u || pix_width == 3u)
+		return false;
+	if (z_func != NULL)
+		*z_func = func;
+	if (z_pix_width != NULL)
+		*z_pix_width = pix_width;
+	if (z_bytes != NULL)
+		*z_bytes = pix_width == 0u ? 2u : 4u;
+	if (z_mask != NULL)
+		*z_mask = pix_width == 0u ? 0x0000ffffu
+		    : (pix_width == 1u ? 0x00ffffffu : 0xffffffffu);
+	return true;
+}
+
+static inline uint64_t AtiRage128ZByteOffset(uint32_t pitch_pixels,
+                                           uint32_t z_bytes, bool tiled,
+                                           uint32_t x, uint32_t y)
+{
+	const uint32_t pitch_bytes = pitch_pixels * z_bytes;
+	const uint32_t x_bytes = x * z_bytes;
+	return tiled
+	    ? AtiRage128TiledByteOffset(pitch_bytes, x_bytes, y)
+	    : (uint64_t)y * pitch_bytes + x_bytes;
+}
+
+static inline bool AtiRage128ZSurfaceFits(uint32_t z_offset,
+                                          uint32_t z_pitch_pixels,
+                                          uint32_t z_bytes, bool z_tiled,
+                                          uint32_t render_width,
+                                          uint32_t render_height,
+                                          uint64_t vram_size)
+{
+	if (render_width == 0u || render_height == 0u ||
+	    (z_bytes != 2u && z_bytes != 4u) ||
+	    z_pitch_pixels < render_width ||
+	    z_pitch_pixels > UINT32_MAX / z_bytes ||
+	    (uint64_t)z_offset > vram_size)
+		return false;
+	const uint32_t z_pitch_bytes = z_pitch_pixels * z_bytes;
+	const uint32_t max_z_x_bytes = (render_width - 1u) * z_bytes;
+	const uint32_t max_z_y = render_height - 1u;
+	uint64_t max_z_rel = z_tiled
+	    ? AtiRage128TiledByteOffset(z_pitch_bytes, max_z_x_bytes, max_z_y)
+	    : (uint64_t)max_z_y * z_pitch_bytes + max_z_x_bytes;
+	if (z_tiled && max_z_y >= 16u) {
+		const uint64_t prev_tile_bottom = AtiRage128TiledByteOffset(
+		    z_pitch_bytes, max_z_x_bytes, (max_z_y / 16u) * 16u - 1u);
+		if (prev_tile_bottom > max_z_rel)
+			max_z_rel = prev_tile_bottom;
+	}
+	return max_z_rel <= vram_size - z_offset &&
+	       z_bytes <= vram_size - z_offset - max_z_rel;
+}
+
+static inline uint32_t AtiRage128QuantizeZ(float z, uint32_t z_mask)
+{
+	if (z <= 0.0f)
+		return 0u;
+	if (z >= 1.0f)
+		return z_mask;
+	return (uint32_t)(z * (float)z_mask);
+}
+
+/* 16-bit Z keeps the existing little-endian VRAM byte contract; 24/32-bit Z
+ * stores big-endian 32-bit words matching guest PPC VRAM and 32-bpp op=9a
+ * depth clears. */
+static inline uint32_t AtiRage128ReadZ(const uint8_t *p, uint32_t z_bytes,
+                                       uint32_t z_mask)
+{
+	if (z_bytes == 4u)
+		return (((uint32_t)p[0] << 24u) | ((uint32_t)p[1] << 16u) |
+		        ((uint32_t)p[2] << 8u) | (uint32_t)p[3]) & z_mask;
+	return ((uint32_t)p[0] | ((uint32_t)p[1] << 8u)) & z_mask;
+}
+
+static inline void AtiRage128WriteZ(uint8_t *p, uint32_t z_bytes,
+                                    uint32_t value)
+{
+	if (z_bytes == 4u) {
+		p[0] = (uint8_t)(value >> 24u);
+		p[1] = (uint8_t)(value >> 16u);
+		p[2] = (uint8_t)(value >> 8u);
+		p[3] = (uint8_t)value;
+		return;
+	}
+	p[0] = (uint8_t)value;
+	p[1] = (uint8_t)(value >> 8u);
 }
 
 static inline bool AtiRage128CombineTexture(uint32_t combine,
@@ -1054,6 +1208,25 @@ static inline uint32_t AtiRage128ApplyFogRGBA(uint32_t color,
 		out |= clamped << shift;
 	}
 	return out;
+}
+
+/* ATI Rage 128 Pro 256-entry FOG_TABLE lookup (MISC_3D_STATE bit 14 = 0x4000,
+ * FOG_TABLE_INDEX 0x1a14, FOG_TABLE_DATA 0x1a18). Clean-room implementation
+ * against ATI Rage 128 register semantics; scenario lead: codingncaffeine/OpenPowerMac. */
+static inline float AtiRage128LookupFogTable(const uint8_t *fog_table, float z)
+{
+	if (fog_table == NULL || !(z > -1048576.0f) || !(z < 1048576.0f))
+		return 1.0f;
+	float clamped = z;
+	if (clamped < 0.0f) clamped = 0.0f;
+	if (clamped > 1.0f) clamped = 1.0f;
+	const float pos = clamped * 255.0f;
+	const uint32_t idx0 = (uint32_t)pos;
+	const uint32_t idx1 = idx0 < 255u ? idx0 + 1u : 255u;
+	const float frac = pos - (float)idx0;
+	const float v0 = (float)fog_table[idx0];
+	const float v1 = (float)fog_table[idx1];
+	return (v0 + (v1 - v0) * frac) / 255.0f;
 }
 
 struct AtiRage128ProbeAccess {
@@ -1551,6 +1724,105 @@ static inline bool AtiRage128ClearDepth16(
 			const uint64_t address = (uint64_t)byte_offset + relative;
 			vram[address] = (uint8_t)depth;
 			vram[address + 1u] = (uint8_t)(depth >> 8u);
+		}
+	}
+	return true;
+}
+
+/* Generalized 16/32-bpp, tiled/linear atomic depth clear for op=9a
+ * PAINT_MULTI_CLIPPED_DST (both 0x12f033da 16-bpp and 0x12f036da 32-bpp).
+ * Preflights the full destination extent before mutating a single byte. */
+static inline bool AtiRage128ClearDepth(
+    uint8_t *vram, uint64_t aperture_size, uint32_t byte_offset,
+    uint32_t pitch_pixels, uint32_t bytes_per_pixel, bool tiled,
+    uint16_t x, uint16_t y, uint16_t width, uint16_t height, uint32_t depth)
+{
+	if (vram == NULL ||
+	    (bytes_per_pixel != 2u && bytes_per_pixel != 4u) ||
+	    pitch_pixels == 0u ||
+	    pitch_pixels > UINT32_MAX / bytes_per_pixel ||
+	    width == 0u || height == 0u ||
+	    (uint32_t)x + width > pitch_pixels)
+		return false;
+	if (bytes_per_pixel == 2u && tiled)
+		return AtiRage128ClearDepth16(vram, aperture_size, byte_offset,
+		    pitch_pixels, true, x, y, width, height, (uint16_t)depth);
+	const uint32_t pitch_bytes = pitch_pixels * bytes_per_pixel;
+	if (!tiled) {
+		const uint64_t first = (uint64_t)byte_offset +
+		    (uint64_t)y * pitch_bytes + (uint64_t)x * bytes_per_pixel;
+		const uint64_t last_end = (uint64_t)byte_offset +
+		    (uint64_t)(y + height - 1u) * pitch_bytes +
+		    ((uint64_t)x + width) * bytes_per_pixel;
+		if (first > aperture_size || last_end > aperture_size)
+			return false;
+		const bool byte_uniform = bytes_per_pixel == 2u
+		    ? ((uint8_t)depth == (uint8_t)(depth >> 8u))
+		    : (((uint8_t)depth * 0x01010101u) == depth);
+		for (uint32_t row = 0u; row < height; ++row) {
+			uint8_t *dst = vram + byte_offset +
+			    (uint64_t)(y + row) * pitch_bytes +
+			    (uint64_t)x * bytes_per_pixel;
+			if (byte_uniform) {
+				memset(dst, (uint8_t)depth, (size_t)width * bytes_per_pixel);
+				continue;
+			}
+			for (uint32_t column = 0u; column < width; ++column)
+				AtiRage128WriteZ(dst + (size_t)column * bytes_per_pixel,
+				                 bytes_per_pixel, depth);
+		}
+		return true;
+	}
+	/* 32-bpp tiled: 64 bytes/tile row == 16 pixels wide x 16 rows high (1 KiB). */
+	const bool complete_tiles = (pitch_pixels % 16u) == 0u &&
+	    (x % 16u) == 0u && (y % 16u) == 0u &&
+	    (width % 16u) == 0u && (height % 16u) == 0u &&
+	    (((uint8_t)depth * 0x01010101u) == depth);
+	if (complete_tiles) {
+		const uint32_t tile_columns = width / 16u;
+		const uint32_t tile_rows = height / 16u;
+		for (uint32_t tile_row = 0u; tile_row < tile_rows; ++tile_row) {
+			for (uint32_t tile_column = 0u;
+			     tile_column < tile_columns; ++tile_column) {
+				const uint64_t relative = AtiRage128TiledByteOffset(
+				    pitch_bytes,
+				    ((uint32_t)x + tile_column * 16u) * 4u,
+				    (uint32_t)y + tile_row * 16u);
+				if (byte_offset > aperture_size ||
+				    relative > aperture_size - byte_offset ||
+				    1024u > aperture_size - byte_offset - relative)
+					return false;
+			}
+		}
+		for (uint32_t tile_row = 0u; tile_row < tile_rows; ++tile_row) {
+			for (uint32_t tile_column = 0u;
+			     tile_column < tile_columns; ++tile_column) {
+				const uint64_t relative = AtiRage128TiledByteOffset(
+				    pitch_bytes,
+				    ((uint32_t)x + tile_column * 16u) * 4u,
+				    (uint32_t)y + tile_row * 16u);
+				memset(vram + byte_offset + relative, (uint8_t)depth, 1024u);
+			}
+		}
+		return true;
+	}
+	for (uint32_t row = 0u; row < height; ++row) {
+		for (uint32_t column = 0u; column < width; ++column) {
+			const uint64_t relative = AtiRage128TiledByteOffset(
+			    pitch_bytes, ((uint32_t)x + column) * 4u,
+			    (uint32_t)y + row);
+			if (byte_offset > aperture_size ||
+			    relative > aperture_size - byte_offset ||
+			    4u > aperture_size - byte_offset - relative)
+				return false;
+		}
+	}
+	for (uint32_t row = 0u; row < height; ++row) {
+		for (uint32_t column = 0u; column < width; ++column) {
+			const uint64_t relative = AtiRage128TiledByteOffset(
+			    pitch_bytes, ((uint32_t)x + column) * 4u,
+			    (uint32_t)y + row);
+			AtiRage128WriteZ(vram + byte_offset + relative, 4u, depth);
 		}
 	}
 	return true;
@@ -2765,6 +3037,8 @@ struct AtiRage128ProbeDevice {
 	bool pm4_depth_clear_enabled;
 	AtiRage128ProbeDepthClear16Fn pm4_depth_clear16;
 	void *pm4_depth_clear16_opaque;
+	AtiRage128ProbeDepthClearFn pm4_depth_clear;
+	void *pm4_depth_clear_opaque;
 	uint64_t pm4_depth_clear_accepted;
 	/* Counts one excluded PAINT_MULTI packet, never rasterized fragments. The
 	 * packet need not have been guest-intended as a depth clear; [ATI-DEPTH]
@@ -3111,6 +3385,9 @@ struct AtiRage128ProbeDevice {
 	bool pm4_vc_fpu_setup_valid;
 	uint32_t pm4_constant_color;
 	bool pm4_constant_color_valid;
+	uint8_t pm4_fog_table[ATI_RAGE128_FOG_TABLE_ENTRIES];
+	uint32_t pm4_fog_table_index;
+	bool pm4_fog_table_valid;
 	/* Accepted primitives are only batch-adjacent while no PM4 packet or
 	 * rejected sink separates them. This is an upper bound on host batching,
 	 * not permission to defer guest-visible writes across the named breaks. */
@@ -3288,6 +3565,9 @@ extern void AtiRage128ProbeBindPM4PaintDecision(
 extern void AtiRage128ProbeBindPM4DepthClear16(
     AtiRage128ProbeDevice *d, bool enabled,
     AtiRage128ProbeDepthClear16Fn fn, void *opaque);
+extern void AtiRage128ProbeBindPM4DepthClear(
+    AtiRage128ProbeDevice *d, bool enabled,
+    AtiRage128ProbeDepthClearFn fn, void *opaque);
 extern void AtiRage128ProbeBindPM43D(AtiRage128ProbeDevice *d,
                                      bool enabled,
                                      AtiRage128ProbePrim32Fn prim_fn,

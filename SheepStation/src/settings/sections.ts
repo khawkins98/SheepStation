@@ -31,6 +31,7 @@ import { renderCpuClockControls } from "./cpu-clock.ts";
 import { renderDiskTransferModeControls } from "./disk-transfer-mode.ts";
 import { renderSystemArchitectureGroup } from "./system-architecture.ts";
 import {
+  guestToolsInstallSummary,
   guestToolsNotes,
   guestToolsReadiness,
   guestToolsUpdateCue,
@@ -155,6 +156,7 @@ export function printerEnabled(saved: string | null | undefined): boolean {
 export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status: GuestToolsStatus | null | undefined): string {
   const readiness = guestToolsReadiness(vm, isRunning, status);
   const updateCue = guestToolsUpdateCue(status);
+  const installSummary = guestToolsInstallSummary(status);
   const notes = guestToolsNotes(status).map((note) => `<p class="ss-text-muted" data-guest-tools-component>
       <strong>${escapeHtml(note.component)}:</strong> ${escapeHtml(note.text)}${note.guideUrl
         ? ` Or, inside the Mac, open <code>${escapeHtml(note.guideUrl)}</code> in its web browser.`
@@ -164,6 +166,7 @@ export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status:
       <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
         <button class="btn btn-secondary btn-sm" data-action="insert-guest-tools" data-id="${escapeAttr(vm.id)}" ${readiness.enabled ? "" : 'disabled aria-describedby="guest-tools-reason"'}>Insert Guest Tools</button>
       </div>
+      ${installSummary ? `<p class="ss-text-muted" id="guest-tools-install-status" data-guest-tools-install-status="${escapeAttr(installSummary.kind)}"><strong>Guest status:</strong> ${escapeHtml(installSummary.text)}</p>` : ""}
       ${updateCue ? `<p class="ss-text-muted" id="guest-tools-update" data-guest-tools-update><strong>Update available:</strong> ${escapeHtml(updateCue)}</p>` : ""}
       ${readiness.reason ? `<p class="ss-text-muted" id="guest-tools-reason"><strong>${escapeHtml(readiness.reason)}</strong></p>` : ""}
       <p class="ss-text-muted">Guest Tools is a SheepStation disc of extras for Mac OS. It goes in while this Mac is running and appears on its desktop. Double-click "Setup Guest Tools" on the disc for guided setup, or open any tool’s folder and its Read Me directly.</p>
@@ -1116,13 +1119,13 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">The modifier key(s) used with F5 (release mouse), Return (fullscreen), and Esc (force quit). Opt+Cmd is a good Mac-native choice.</p>
       </div>
-      <div class="form-group">
-        <label for="setting-keycodes">Use Raw Keycodes</label>
-        <select class="input" id="setting-keycodes">
-          <option value="false" ${getPref("keycodes") !== "true" ? "selected" : ""}>No (use keysyms)</option>
-          <option value="true" ${getPref("keycodes") === "true" ? "selected" : ""}>Yes (use keycodes)</option>
-        </select>
-      </div>
+      ${/* "Use Raw Keycodes" (setting-keycodes) is intentionally hidden on SDL3 macOS:
+           SDL3 reports USB HID scancodes while shared/SDL/keycodes holds legacy
+           X11/Quartz/SDL2 Cocoa codes and is unbundled, so enabling it triggers a
+           missing-file warning or scrambles keys. Backend prefs ("keycodes" /
+           "keycodefile") remain preserved for existing config compatibility.
+           Original fix verified against SDL3 SDL_scancode.h / SDL_keycode.h and
+           kanjitalk755/macemu 78c5a920df (absent upstream too). */""}
       </fieldset>
     `,
     sound: `

@@ -328,9 +328,10 @@ void SysAddDiskPrefs(void)
 				continue;
 			line[len-1] = 0;
 
-			// Parse line
+			// Parse line (POSIX %ms instead of deprecated GNU %as;
+			// provenance: Alexei Svitkine, asvitkine/macemu 202f4b49be, Tier 3 GPL-2.0-or-later).
 			char *dev = NULL, *mnt_point = NULL, *fstype = NULL;
-			if (sscanf(line, "%as %as %as", &dev, &mnt_point, &fstype) == 3) {
+			if (sscanf(line, "%ms %ms %ms", &dev, &mnt_point, &fstype) == 3) {
 				if (strcmp(fstype, "hfs") == 0)
 					PrefsAddString("disk", dev);
 			}
@@ -506,14 +507,17 @@ static bool is_drive_mounted(const char *dev_name, char *mount_name)
 				continue;
 			line[len-1] = 0;
 
-			// Parse line
+			// Parse line (POSIX %ms, initialized pointer, and checked return value;
+			// provenance: Alexei Svitkine, asvitkine/macemu 202f4b49be, Tier 3 GPL-2.0-or-later).
 			if (strncmp(line, dev_name, strlen(dev_name)) == 0) {
 				mount_name[0] = 0;
-				char *dummy;
-				sscanf(line, "%as %s", &dummy, mount_name);
+				char *dummy = NULL;
+				if (sscanf(line, "%ms %255s", &dummy, mount_name) == 2) {
+					free(dummy);
+					fclose(f);
+					return true;
+				}
 				free(dummy);
-				fclose(f);
-				return true;
 			}
 		}
 		fclose(f);

@@ -308,13 +308,24 @@ static void test_close_requested_return_value(const char *disc_path) {
     fclose(f);
     sock_path[strcspn(sock_path, "\r\n")] = '\0';
 
-    // Rejected subscriptions must never publish event eligibility.
+    // Rejected subscriptions must never publish event eligibility. Queue the
+    // whole request in one send() so an immediate peer close after reading the
+    // method/argument cannot EPIPE a subsequent per-word send_i32() call.
+#ifdef MSG_NOSIGNAL
+    const int rejected_send_flags = MSG_NOSIGNAL;
+#else
+    const int rejected_send_flags = 0;
+#endif
     int bad_fd = connect_uds(sock_path);
-    send_i32(bad_fd, -3000);
-    send_i32(bad_fd, RPC_METHOD_SUBSCRIBE_EVENTS);
-    send_i32(bad_fd, RPC_TYPE_INT32);
-    send_i32(bad_fd, 1);
-    send_i32(bad_fd, -3001);
+    const uint32_t bad_arg_frame[5] = {
+        htonl((uint32_t)-3000),
+        htonl((uint32_t)RPC_METHOD_SUBSCRIBE_EVENTS),
+        htonl((uint32_t)RPC_TYPE_INT32),
+        htonl(1u),
+        htonl((uint32_t)-3001),
+    };
+    const ssize_t bad_arg_sent = send(bad_fd, bad_arg_frame, sizeof(bad_arg_frame), rejected_send_flags);
+    assert(bad_arg_sent > 0 || errno == EPIPE || errno == ECONNRESET);
     assert(recv_i32(bad_fd) == -3004);
     close(bad_fd);
     assert(!ns_rpc_emit_close_requested());
@@ -323,9 +334,13 @@ static void test_close_requested_return_value(const char *disc_path) {
     snprintf(foreign_owner, sizeof(foreign_owner), "%ld", (long)getpid() + 1);
     setenv("NS_CONSOLE_OWNER_PID", foreign_owner, 1);
     bad_fd = connect_uds(sock_path);
-    send_i32(bad_fd, -3000);
-    send_i32(bad_fd, RPC_METHOD_SUBSCRIBE_EVENTS);
-    send_i32(bad_fd, -3001);
+    const uint32_t foreign_frame[3] = {
+        htonl((uint32_t)-3000),
+        htonl((uint32_t)RPC_METHOD_SUBSCRIBE_EVENTS),
+        htonl((uint32_t)-3001),
+    };
+    const ssize_t foreign_sent = send(bad_fd, foreign_frame, sizeof(foreign_frame), rejected_send_flags);
+    assert(foreign_sent > 0 || errno == EPIPE || errno == ECONNRESET);
     assert(recv_i32(bad_fd) == -3004);
     close(bad_fd);
     assert(!ns_rpc_emit_close_requested());
