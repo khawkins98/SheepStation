@@ -1,4 +1,6 @@
-"""Host-only Gallery metadata and Mac drain checks. No guest media required."""
+"""Host-only Gallery metadata, virtio-blk staging, and Mac drain checks."""
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -48,6 +50,28 @@ class SupervisorTest(unittest.TestCase):
             run.drain_mac(mac)
             err.write.assert_called()
             self.assertEqual(probe.call_count, 2)
+
+    def test_linux_args_attaches_block_aligned_tar_disks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            boot = root / "boot"
+            assets = root / "assets"
+            work = root / "work"
+            boot.mkdir()
+            assets.mkdir()
+            work.mkdir()
+            (boot / "vmlinuz-virt").write_bytes(b"k")
+            (boot / "initramfs-virt").write_bytes(b"i")
+            for name in ("repo.tar", "helper.tar", "site.tar"):
+                (assets / name).write_bytes(b"\x00" * 512)
+            with (
+                patch.object(run, "KERNEL", run.hashlib.sha256(b"k").hexdigest()),
+                patch.object(run, "INITRD", run.hashlib.sha256(b"i").hexdigest()),
+            ):
+                cmd = run.linux_args(boot, work, False, None, assets, True)
+            joined = " ".join(str(x) for x in cmd)
+            for name in ("repo", "helper", "site"):
+                self.assertIn(f"virtio-blk-pci,drive={name}", joined)
 
 
 if __name__ == "__main__":

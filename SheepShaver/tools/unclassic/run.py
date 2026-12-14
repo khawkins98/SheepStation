@@ -101,6 +101,15 @@ def linux_args(boot, work, terminal, live, wayland=None, browser=False):
         disk.symlink_to(iso)
         devices = ["-drive", f"file={disk},format=raw,if=none,id=live,readonly=on",
                    "-device", "virtio-blk-pci,drive=live"]
+    if wayland:
+        for name in ("repo", "helper", "site") if browser else ("repo", "helper"):
+            path = (Path(wayland) / (name + ".tar")).resolve(strict=True)
+            if not path.is_file() or path.stat().st_size % 512:
+                raise ValueError(f"Expected block-aligned tar file {path}")
+            tar_disk = work / (name + ".tar")
+            tar_disk.symlink_to(path)
+            devices += ["-drive", f"file={tar_disk},format=raw,if=none,id={name},readonly=on",
+                        "-device", f"virtio-blk-pci,drive={name}"]
     return ["qemu-system-aarch64", "-name", "Unclassic", "-nodefaults",
             "-no-user-config", "-M", "virt", "-accel", "hvf", "-cpu", "host",
             "-smp", "2" if wayland else "1", "-m", "4096M" if browser else "2048M" if wayland else "512M", "-display", "none", "-monitor", "none",
