@@ -4,9 +4,37 @@
 #include "profile.h"
 #include "editor_keys.h"
 #include <assert.h>
+#include "input_poll.h"
+
+static void testInputPoll(void)
+{
+    InputPoll poll = {0};
+    assert(!pollForInput(&poll, 0));
+    startInputPoll(&poll, "UW ACK 1 0\n", 0);
+    startInputPoll(&poll, "UW GET 0 0\n", 0);
+    assert(!pollForInput(&poll, 0));
+
+    startInputPoll(&poll, "UW KEY z 0\n", UINT32_MAX);
+    assert(pollForInput(&poll, UINT32_MAX));
+    assert(pollForInput(&poll, 1));
+    startInputPoll(&poll, "UW KEY z 0\n", 1);
+    assert(!pollForInput(&poll, 2));
+    assert(!pollForInput(&poll, 3));
+
+    // Even a frozen tick counter cannot keep an idle client polling.
+    startInputPoll(&poll, "UW CLICK 42 13\n", 9);
+    for (unsigned i = 0; i < inputPollPasses; ++i) {
+        startInputPoll(&poll, "UW KEY z 0\n", 9);
+        assert(pollForInput(&poll, 9));
+    }
+    startInputPoll(&poll, "UW KEY z 0\n", 9);
+    assert(!pollForInput(&poll, 9));
+    assert(!pollForInput(&poll, 9));
+}
 
 int main(void)
 {
+    testInputPoll();
     const uint32_t signatures[] = {
         0x55635762, 0x55634361, 0x55634d70, 0x55634177, 0x5563476e, 0x55635269
     };

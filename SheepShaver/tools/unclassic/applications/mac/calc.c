@@ -91,6 +91,10 @@ static Rect bounds={0,0,H,W};
 static Receiver receiver;
 static UInt32 drawn;
 static int busy;
+#ifdef UNCLASSIC_INPUT_POLL
+#include "input_poll.h"
+static InputPoll inputPoll;
+#endif
 static const char *failure;
 // QuickDraw and hit testing share the same 1:1 surface. The Window
 // Manager draws the Platinum frame outside the content port.
@@ -186,6 +190,9 @@ static int front(void) {
 }
 
 static void revoke(void) {
+#ifdef UNCLASSIC_INPUT_POLL
+    inputPoll.remaining = 0;
+#endif
     if (!attached || !grant) return;
     if (!terminalSession('D')) {stop(END_MESSAGE);return;}
     // Only draw credits and the startup request may cross a focus switch.
@@ -223,6 +230,9 @@ static void pump(void) {
         int n=transfer(regs,out,strlen(out));
         if(n<0){stop(END_MESSAGE);return;}
         if(!n)break;
+#ifdef UNCLASSIC_INPUT_POLL
+        if (grant) startInputPoll(&inputPoll, out, TickCount());
+#endif
         calc.head=(calc.head+1)%maxCommands;
         calc.count--;
     }
@@ -243,6 +253,11 @@ static void pump(void) {
         if(result==editorClosed){quit=1;return;}
         if(result<0){stop("Invalid frame");return;}
         if(result) {
+#ifdef UNCLASSIC_INPUT_POLL
+            // Any complete frame ends the burst. It need not be a reply
+            // to this input. Only draw() grants another frame credit.
+            inputPoll.remaining = 0;
+#endif
             calc.revision=receiver.seq;
             refreshFrame();
             return;
@@ -455,7 +470,12 @@ int main(void)
     else addCommand(&calc, "UW GET 0 0\n");
     while (!quit) {
         EventRecord e;
-        if (WaitNextEvent(everyEvent, &e, attached ? (busy ? 0 : 1) : 12, NULL)) {
+        UInt32 sleepTicks = attached ? (busy ? 0 : 1) : 12;
+#ifdef UNCLASSIC_INPUT_POLL
+        if (sleepTicks == 1 && grant && inputPoll.remaining &&
+            pollForInput(&inputPoll, TickCount())) sleepTicks = 0;
+#endif
+        if (WaitNextEvent(everyEvent, &e, sleepTicks, NULL)) {
             switch (e.what) {
             case activateEvt:
                 if ((WindowPtr)e.message==window && !(e.modifiers & activeFlag) && attached)
