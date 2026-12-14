@@ -306,6 +306,21 @@ describe("Unclassic workspace", () => {
     expect(html).not.toContain("Workspace location and recovery");
   });
 
+  it.each([
+    [0, "5 built-in apps only"],
+    [1, "Firefox and 5 built-in apps"],
+    [2, "Calculator and 5 built-in apps"],
+    [3, "Firefox, Calculator and 5 built-in apps"],
+  ] as const)("shows Software Center selection %i for the next launch only", (featured, summary) => {
+    const status = { connection: "enabled" as const, ready: true, busy: true, problem: null, path: "/demo", featured };
+    const render = (error: string | null) => renderAppSettings(context({ unclassic: {
+      status, pending: null, error,
+    } }));
+    expect(render(null)).toContain(`<strong>Next launch</strong> · ${summary}`);
+    expect(render("Cannot refresh")).not.toContain("Next launch");
+    expect(workspace("enabled")).not.toContain("Next launch");
+  });
+
   it("explains how to stop a busy workspace before recovering missing components", () => {
     const html = workspace("enabled", true, "Missing components");
     expect(html).toContain("may be opening or in use");

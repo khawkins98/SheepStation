@@ -4,6 +4,8 @@ export interface UnclassicStatus {
   connection: "absent" | "disabled" | "enabled";
   /** True only when the host has staged an offline installer for a new workspace. */
   install?: boolean;
+  /** Software Center preference for the next launch of an installed kit. */
+  featured?: 0 | 1 | 2 | 3;
   ready: boolean;
   busy: boolean;
   path: string;
@@ -87,6 +89,18 @@ function workspaceLocation(path: string): string {
   return "…/" + parts.slice(-3).join("/");
 }
 
+// Keep names local. The preferences are a bounded choice, never package
+// text or an inventory of processes running in the current Mac.
+function nextLaunch(selection: UnclassicStatus["featured"]): string {
+  switch (selection) {
+    case 0: return "5 built-in apps only";
+    case 1: return "Firefox and 5 built-in apps";
+    case 2: return "Calculator and 5 built-in apps";
+    case 3: return "Firefox, Calculator and 5 built-in apps";
+    default: return "";
+  }
+}
+
 export function renderUnclassic(view: UnclassicView): string {
   const { status, pending, error } = view;
   if (!status && !error) return "";
@@ -95,6 +109,7 @@ export function renderUnclassic(view: UnclassicView): string {
   const problem = error || status?.problem || (status && !status.ready ? "The workspace is unavailable." : null);
   const install = status?.install;
   const blocked = !!error || !status?.ready;
+  const apps = blocked || install ? "" : nextLaunch(status?.featured);
   const disconnectedBadge = install ? "Not installed" : "Not connected";
   const badge = blocked ? "Unavailable" : enabled ? "On" : connected ? "Off" : disconnectedBadge;
   // A previous launch warning persists until the next open. Readiness is authoritative.
@@ -141,6 +156,7 @@ export function renderUnclassic(view: UnclassicView): string {
         ${connected ? button("uninstall", "Disconnect") : ""}
         ${blocked ? button("status", "Check Again") : ""}
       </div>
+      ${apps ? `<p class="ss-text-muted"><strong>Next launch</strong> · ${apps}</p>` : ""}
       <p class="ss-text-muted" role="status">${workspaceGuide(view)}</p>
       <p class="ss-text-muted">Linux home and Gallery are temporary. Each boot starts with sharing off.
         To keep files, use <strong>Volume Sharing</strong> to share the startup disk and save there.
