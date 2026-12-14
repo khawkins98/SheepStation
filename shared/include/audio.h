@@ -21,6 +21,7 @@
 #ifndef AUDIO_H
 #define AUDIO_H
 
+#include <stddef.h>
 #include <vector>
 
 #ifndef NO_STD_NAMESPACE
@@ -36,6 +37,33 @@ extern int16 SoundInPrime(uint32 pb, uint32 dce);
 extern int16 SoundInControl(uint32 pb, uint32 dce);
 extern int16 SoundInStatus(uint32 pb, uint32 dce);
 extern int16 SoundInClose(uint32 pb, uint32 dce);
+
+// Sound input interrupt, reset, and host recording backend (#11, #78;
+// ported from cat7/macemu-cat7 GPL-2.0-or-later with VM-on HLE safety).
+extern void SoundInInterrupt(void);
+extern void SoundInDataArrived(void);
+extern void SoundInReset(void);
+extern bool SoundInFeatureEnabled(void);
+
+// Samples are delivered in Mac format: 8-bit unsigned (offset binary) or
+// signed, 16-bit signed big-endian, interleaved when stereo.
+struct audio_in_backend {
+	bool (*start)(int rate, int bits, int channels, bool is_signed);
+	void (*stop)(void);
+	uint32 (*available)(void);
+	uint32 (*read)(uint8 *buf, uint32 len);
+	void (*clear)(void);
+	void (*set_gain)(float gain);
+};
+extern const audio_in_backend *AudioInBackend;
+
+// Runtime capture control exposed to the control-plane RPC thread.
+extern bool audio_in_set_runtime_capture(bool mic_enabled, const char *mic_device,
+                                         bool camera_enabled, const char *camera_device);
+extern void audio_in_get_runtime_capture(bool *mic_enabled, bool *mic_active,
+                                         char *mic_device, size_t mic_device_cap,
+                                         bool *camera_enabled,
+                                         char *camera_device, size_t camera_device_cap);
 
 // System specific and internal functions/data
 extern void AudioInit(void);

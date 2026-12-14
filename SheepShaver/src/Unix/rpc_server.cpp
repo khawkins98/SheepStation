@@ -690,6 +690,90 @@ static int ns_rpc_handle_sync_chrome(rpc_connection_t *conn) {
 	return ok ? RPC_ERROR_NO_ERROR : RPC_ERROR_GENERIC;
 }
 
+static void append_json_escaped(std::string &out, const char *s) {
+	if (!s)
+		return;
+	for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+		switch (*p) {
+			case '\\': out += "\\\\"; break;
+			case '"':  out += "\\\""; break;
+			case '\b': out += "\\b"; break;
+			case '\f': out += "\\f"; break;
+			case '\n': out += "\\n"; break;
+			case '\r': out += "\\r"; break;
+			case '\t': out += "\\t"; break;
+			default:
+				if (*p < 0x20) {
+					char hex[8];
+					snprintf(hex, sizeof(hex), "\\u%04x", (unsigned)*p);
+					out += hex;
+				} else {
+					out.push_back((char)*p);
+				}
+		}
+	}
+}
+
+static std::string ns_rpc_build_media_capture_json(bool include_ok, bool ok) {
+	bool mic_enabled = false;
+	bool mic_active = false;
+	bool camera_enabled = false;
+	char mic_device[256] = "";
+	char camera_device[256] = "";
+	audio_in_get_runtime_capture(&mic_enabled, &mic_active, mic_device, sizeof(mic_device),
+	                             &camera_enabled, camera_device, sizeof(camera_device));
+	const bool restart_required = mic_enabled && !SoundInFeatureEnabled();
+	std::string reply = "{";
+	if (include_ok) {
+		reply += "\"ok\":";
+		reply += ok ? "true," : "false,";
+	}
+	reply += "\"mic_enabled\":";
+	reply += mic_enabled ? "true" : "false";
+	reply += ",\"mic_active\":";
+	reply += mic_active ? "true" : "false";
+	reply += ",\"mic_device\":\"";
+	append_json_escaped(reply, mic_device);
+	reply += "\",\"camera_enabled\":";
+	reply += camera_enabled ? "true" : "false";
+	reply += ",\"camera_device\":\"";
+	append_json_escaped(reply, camera_device);
+	reply += "\",\"restart_required\":";
+	reply += restart_required ? "true}" : "false}";
+	return reply;
+}
+
+static int ns_rpc_handle_set_media_capture(rpc_connection_t *conn) {
+	int32_t mic_enabled = 0;
+	char *mic_device = nullptr;
+	int32_t camera_enabled = 0;
+	char *camera_device = nullptr;
+	if (rpc_method_get_args(conn,
+	                        RPC_TYPE_INT32, &mic_enabled,
+	                        RPC_TYPE_STRING, &mic_device,
+	                        RPC_TYPE_INT32, &camera_enabled,
+	                        RPC_TYPE_STRING, &camera_device,
+	                        RPC_TYPE_INVALID) < 0) {
+		free(mic_device);
+		free(camera_device);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	const bool ok = audio_in_set_runtime_capture(
+	    mic_enabled != 0, mic_device ? mic_device : "",
+	    camera_enabled != 0, camera_device ? camera_device : "");
+	free(mic_device);
+	free(camera_device);
+	std::string reply = ns_rpc_build_media_capture_json(true, ok);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_media_capture(rpc_connection_t *conn) {
+	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	std::string reply = ns_rpc_build_media_capture_json(false, true);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+}
+
 static int ns_rpc_handle_raise_window(rpc_connection_t *conn) {
 	char *token = nullptr;
 	if (rpc_method_get_optional_string_arg(conn, &token) < 0) {
@@ -2057,6 +2141,8 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	// audio journey needs this on the SDL2 build too.
 	{ RPC_METHOD_AUDIO_MUTE, ns_rpc_handle_audio_mute },
 	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
+	{ RPC_METHOD_SET_MEDIA_CAPTURE, ns_rpc_handle_set_media_capture },
+	{ RPC_METHOD_GET_MEDIA_CAPTURE, ns_rpc_handle_get_media_capture },
 	{ RPC_METHOD_SET_VM_SLEEP,   ns_rpc_handle_set_vm_sleep },
 	{ RPC_METHOD_GET_VM_SLEEP,   ns_rpc_handle_get_vm_sleep },
 	{ RPC_METHOD_SAVE_SNAPSHOT,  ns_rpc_handle_save_snapshot },

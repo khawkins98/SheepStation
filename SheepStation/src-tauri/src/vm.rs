@@ -215,6 +215,16 @@ pub struct VmProfile {
     /// Per-Mac opt-in to start in Seamless windowing mode (macOS); default off.
     #[serde(default, skip_serializing_if = "is_false")]
     pub seamless: bool,
+    /// Per-Mac opt-in for microphone capture (.AppleSoundInput) and preferred host device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub microphone_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone_device: Option<String>,
+    /// Per-Mac opt-in for camera capture (follow-up vdig) and preferred host device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub camera_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_device: Option<String>,
     // None is Automatic: SheepShaver selects Metal only when a usable device exists and retains
     // its CPU oracle for every unsupported draw. "cpu" is the durable compatibility override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2983,6 +2993,10 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         r100_graphics: false,
         graphics_policy_version: 1,
         seamless: false,
+        microphone_enabled: false,
+        microphone_device: None,
+        camera_enabled: false,
+        camera_device: None,
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -3222,6 +3236,10 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         r100_graphics: false,
         graphics_policy_version: 1,
         seamless: pf.get_bool("seamless").unwrap_or(false),
+        microphone_enabled: pf.get_bool("soundin").unwrap_or(false),
+        microphone_device: pf.get("soundindevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
+        camera_enabled: false,
+        camera_device: None,
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -4147,6 +4165,10 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         r100_graphics: source.r100_graphics,
         graphics_policy_version: source.graphics_policy_version,
         seamless: source.seamless,
+        microphone_enabled: source.microphone_enabled,
+        microphone_device: source.microphone_device.clone(),
+        camera_enabled: source.camera_enabled,
+        camera_device: source.camera_device.clone(),
         host_3d_backend: source.host_3d_backend.clone(),
         disk_transfer_mode: source.disk_transfer_mode.clone(),
         auto_confirm_repair: source.auto_confirm_repair,
@@ -4222,6 +4244,8 @@ pub fn sync_profile_from_prefs(id: &str) -> Result<(), String> {
             vm.screen = v.to_string();
         }
         vm.seamless = pf.get_bool("seamless").unwrap_or(false);
+        vm.microphone_enabled = pf.get_bool("soundin").unwrap_or(false);
+        vm.microphone_device = pf.get("soundindevice").map(|s| s.to_string()).filter(|s| !s.is_empty());
         if !is_newworld {
             vm.disk_paths = pf.get_all("disk").iter().map(|s| s.to_string()).collect();
             vm.cd_path = pf.get("cdrom").unwrap_or("").to_string();
@@ -6156,6 +6180,10 @@ mod tests {
             r100_graphics: false,
             graphics_policy_version: 1,
             seamless: false,
+            microphone_enabled: false,
+            microphone_device: None,
+            camera_enabled: false,
+            camera_device: None,
             host_3d_backend: None,
             disk_transfer_mode: None,
             auto_confirm_repair: None,

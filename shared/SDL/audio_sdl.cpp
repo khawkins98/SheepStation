@@ -339,6 +339,23 @@ void AudioExit(void)
 #endif
 }
 
+bool audio_in_set_runtime_capture(bool, const char *, bool, const char *)
+{
+	return false;
+}
+
+void audio_in_get_runtime_capture(bool *mic_enabled, bool *mic_active,
+                                  char *mic_device, size_t mic_device_cap,
+                                  bool *camera_enabled,
+                                  char *camera_device, size_t camera_device_cap)
+{
+	if (mic_enabled) *mic_enabled = false;
+	if (mic_active) *mic_active = false;
+	if (mic_device && mic_device_cap > 0) mic_device[0] = '\0';
+	if (camera_enabled) *camera_enabled = false;
+	if (camera_device && camera_device_cap > 0) camera_device[0] = '\0';
+}
+
 
 /*
  *  First source added, start audio stream

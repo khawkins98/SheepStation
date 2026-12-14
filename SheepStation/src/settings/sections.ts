@@ -16,7 +16,13 @@ import { settingsEditorGroup, settingsHelpButton } from "./context-help.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { refusalText } from "../shared/refusals.ts";
 import { formatGiB } from "../shared/format.ts";
-import type { DiskBackup, GuestVmRuntimeStatus, MachineTypeStatus, VmProfile } from "../shared/ipc-types.ts";
+import type {
+  DiskBackup,
+  GuestVmRuntimeStatus,
+  HostMediaDevicesSnapshot,
+  MachineTypeStatus,
+  VmProfile,
+} from "../shared/ipc-types.ts";
 import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
 import {
   followWindowSizeOn,
@@ -93,6 +99,8 @@ export interface SettingsRenderContext {
   printerEngine?: boolean | null;
   /** Whether Ghostscript (`gs`) is available on this host for PDF conversion. */
   ghostscriptAvailable?: boolean | null;
+  /** Host microphone/camera permissions & devices (read-only AVFoundation query). */
+  hostMediaDevices?: HostMediaDevicesSnapshot | null;
   /** Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`. */
   ghostscriptSource?: string | null;
   /** Whether SheepStation's managed Ghostscript converter is installed on disk. */
@@ -1136,7 +1144,34 @@ export function renderSettingsSectionContent(
            kanjitalk755/macemu 78c5a920df (absent upstream too). */""}
       </fieldset>
     `,
-    sound: `
+    sound: (() => {
+      const micEnabled = getPref("soundin") === "true" || Boolean(vm.microphone_enabled);
+      const micDevice = getPref("soundindevice") || vm.microphone_device || "";
+      const camEnabled = Boolean(vm.camera_enabled);
+      const camDevice = vm.camera_device || "";
+      const media = context.hostMediaDevices ?? null;
+      const micPerm = media?.mic_permission ?? "unknown";
+      const camPerm = media?.camera_permission ?? "unknown";
+      const formatPerm = (p: string): string =>
+        p === "authorized" ? "Allowed in System Settings"
+          : p === "denied" ? "Denied in System Settings"
+          : p === "restricted" ? "Restricted"
+          : p === "not_determined" ? "Permission not requested yet"
+          : p === "unsupported" ? "Unavailable on this host"
+          : "Checking permission…";
+      const micOptions = (media?.microphones ?? []).map((d) =>
+        `<option value="${escapeAttr(d.name)}" ${micDevice === d.name ? "selected" : ""}>${escapeHtml(d.name)}${d.is_default ? " (Default)" : ""}</option>`
+      );
+      if (micDevice && !(media?.microphones ?? []).some((d) => d.name === micDevice)) {
+        micOptions.push(`<option value="${escapeAttr(micDevice)}" selected>${escapeHtml(micDevice)} (Disconnected)</option>`);
+      }
+      const camOptions = (media?.cameras ?? []).map((d) =>
+        `<option value="${escapeAttr(d.name)}" ${camDevice === d.name ? "selected" : ""}>${escapeHtml(d.name)}${d.is_default ? " (Default)" : ""}</option>`
+      );
+      if (camDevice && !(media?.cameras ?? []).some((d) => d.name === camDevice)) {
+        camOptions.push(`<option value="${escapeAttr(camDevice)}" selected>${escapeHtml(camDevice)} (Disconnected)</option>`);
+      }
+      return `
       <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="sound-lock-note"' : ""}>
       ${isRunning ? '<p class="configuration-lock-note" id="sound-lock-note">Shut down this Mac to change its sound configuration.</p>' : ""}
       <div class="form-group">
@@ -1147,6 +1182,38 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">Classic Mac OS system sounds, and audio from anything you run.
            Takes effect on the next start.</p>
+      </div>
+      <div class="form-group">
+        <label for="setting-soundin">Microphone Input</label>
+        <select class="input" id="setting-soundin">
+          <option value="false" ${!micEnabled ? "selected" : ""}>Disabled</option>
+          <option value="true" ${micEnabled ? "selected" : ""}>Enabled (.AppleSoundInput)</option>
+        </select>
+        <p class="ss-text-muted">Exposes your host microphone to Classic Mac OS Sound Input Manager and apps like SimpleSound. Permission: <strong>${escapeHtml(formatPerm(micPerm))}</strong>.
+          ${micPerm !== "authorized" && micPerm !== "unsupported" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="request-mic-permission" data-id="${escapeAttr(vm.id)}">Allow Microphone Access…</button>` : ""}</p>
+      </div>
+      <div class="form-group">
+        <label for="setting-soundindevice">Microphone Device</label>
+        <select class="input" id="setting-soundindevice">
+          <option value="" ${!micDevice ? "selected" : ""}>System Default Microphone</option>
+          ${micOptions.join("")}
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="setting-camera_enabled">Camera Input (Preview Config)</label>
+        <select class="input" id="setting-camera_enabled">
+          <option value="false" ${!camEnabled ? "selected" : ""}>Disabled</option>
+          <option value="true" ${camEnabled ? "selected" : ""}>Enabled when QuickTime driver arrives</option>
+        </select>
+        <p class="ss-text-muted">Saves per-Mac camera preference and requests macOS permission (Permission: <strong>${escapeHtml(formatPerm(camPerm))}</strong>). Classic Mac QuickTime video digitizer arrives in a follow-up update.
+          ${camPerm !== "authorized" && camPerm !== "unsupported" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="request-camera-permission" data-id="${escapeAttr(vm.id)}">Allow Camera Access…</button>` : ""}</p>
+      </div>
+      <div class="form-group">
+        <label for="setting-camera_device">Camera Device</label>
+        <select class="input" id="setting-camera_device">
+          <option value="" ${!camDevice ? "selected" : ""}>System Default Camera</option>
+          ${camOptions.join("")}
+        </select>
       </div>
       <div class="form-group">
         <span class="form-label">Startup Chime</span>
@@ -1160,7 +1227,8 @@ export function renderSettingsSectionContent(
         <p class="ss-text-muted">Explore an <button class="btn-link" data-action="browse-startup-chimes">independent sound archive</button>, <button class="btn-link" data-action="watch-startup-chime-history">hear how Mac startup sounds changed over time</button>, or <button class="btn-link" data-action="read-startup-chime-history">read the original sound designer's account</button>. Only use recordings you have the right to use; SheepStation neither supplies nor licenses archive files.</p>
       </div>
       </fieldset>
-    `,
+    `;
+    })(),
     advanced: `
       <p class="settings-editor-purpose">Startup and compatibility controls for this Mac.</p>
       ${isRunning ? '<p class="configuration-lock-note" id="advanced-lock-note">Shut down this Mac to change its emulator configuration.</p>' : ""}

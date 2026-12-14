@@ -75,5 +75,9 @@
 			</dict>
 		</dict>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>SheepStation uses your microphone when you enable microphone capture for a classic Mac.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>SheepStation uses your camera when you enable camera capture for a classic Mac.</string>
 </dict>
 </plist>

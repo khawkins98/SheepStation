@@ -75,6 +75,7 @@ export const SDL3_RUNNING_PANEL_ACTIONS: readonly string[] = [
   "toggle-sdl3-fullscreen",
   "toggle-sdl3-seamless",
   "toggle-sdl3-audio",
+  "disconnect-sdl3-mic",
   "open-display-settings",
   "eject-runtime-optical",
   "insert-runtime-optical",
@@ -86,14 +87,16 @@ export const SDL3_RUNNING_PANEL_ACTIONS: readonly string[] = [
 /**
  * Running-panel verbs without a one-to-one Tauri Library menu equivalent, and why:
  * - `cancel-queued-start` and `dismiss-vde-launch-error` belong to transient inline callouts.
- * - `toggle-sdl3-resolution-lock`, `toggle-sdl3-audio`, `open-display-settings`, and
- *   `capture-sdl3-screenshot` belong to the running-Mac panel and the SDL3 window's own menu.
+ * - `toggle-sdl3-resolution-lock`, `toggle-sdl3-audio`, `disconnect-sdl3-mic`,
+ *   `open-display-settings`, and `capture-sdl3-screenshot` belong to the
+ *   running-Mac panel and the SDL3 window's own menu.
  */
 export const PANEL_ONLY_BY_DESIGN: readonly string[] = [
   "cancel-queued-start",
   "dismiss-vde-launch-error",
   "toggle-sdl3-resolution-lock",
   "toggle-sdl3-audio",
+  "disconnect-sdl3-mic",
   "open-display-settings",
   "capture-sdl3-screenshot",
 ];

@@ -32,6 +32,7 @@ mod mac_pointer;
 mod sheepvm_import;
 mod dock_emblem;
 mod media_health;
+mod media_devices;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -5078,6 +5079,25 @@ fn update_vm_setting_for_state(
         }
         return Ok(());
     }
+    if key == "camera_enabled" || key == "camera_device" {
+        validate_vm_setting_value(key, value)?;
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err(format!("Shut down this Mac before changing {}.", key));
+        }
+        let _storage = vm::lock_storage(id)?;
+        let bundle = vm::vm_dir_for(id);
+        crate::manifest_store::require_settled(bundle.parent().ok_or("Missing library parent")?)?;
+        vm::require_no_policy_marker(&bundle)?;
+        if key == "camera_enabled" {
+            let enabled = value == "true";
+            vm::update_metadata(id, |vm| vm.camera_enabled = enabled)?;
+        } else {
+            let device = (!value.is_empty()).then(|| value.to_string());
+            vm::update_metadata(id, |vm| vm.camera_device = device.clone())?;
+        }
+        return Ok(());
+    }
     validate_vm_setting_value(key, value)?;
     let is_running = {
         let running = state.running.lock().map_err(|e| e.to_string())?;
@@ -5242,6 +5262,20 @@ fn apply_vm_setting_policy(
         pf.remove_all("seamless");
         if value == "true" {
             pf.set("seamless", "true");
+        }
+        return;
+    }
+    if key == "soundin" {
+        pf.remove_all("soundin");
+        if value == "true" {
+            pf.set("soundin", "true");
+        }
+        return;
+    }
+    if key == "soundindevice" {
+        pf.remove_all("soundindevice");
+        if !value.is_empty() {
+            pf.set("soundindevice", value);
         }
         return;
     }
@@ -5415,6 +5449,20 @@ fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
             "true" | "false" => Ok(()),
             _ => Err("Seamless mode setting must be 'true' or 'false'.".to_string()),
         },
+        "soundin" => match value {
+            "true" | "false" => Ok(()),
+            _ => Err("Microphone setting must be 'true' or 'false'.".to_string()),
+        },
+        "camera_enabled" => match value {
+            "true" | "false" => Ok(()),
+            _ => Err("Camera setting must be 'true' or 'false'.".to_string()),
+        },
+        "soundindevice" | "camera_device" => {
+            if value.contains('\n') || value.contains('\r') {
+                return Err("Media device name cannot contain line breaks.".to_string());
+            }
+            Ok(())
+        }
         "cpuclock" => {
             if value.is_empty() || value == "0" {
                 return Ok(());
@@ -7609,6 +7657,48 @@ fn get_vm_seamless(
 ) -> Result<bool, String> {
     match with_borrowed_rpc(&state, &id, |client| client.get_seamless())? {
         Some(active) => Ok(active),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn list_host_media_devices() -> Result<media_devices::HostMediaDevicesSnapshot, String> {
+    media_devices::list_host_media_devices()
+}
+
+#[tauri::command]
+async fn request_media_permission(kind: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || media_devices::request_media_permission(&kind))
+        .await
+        .map_err(|e| format!("Failed to wait on media permission prompt: {}", e))?
+}
+
+#[tauri::command]
+fn set_vm_media_capture(
+    id: String,
+    mic_enabled: bool,
+    mic_device: Option<String>,
+    camera_enabled: bool,
+    camera_device: Option<String>,
+    state: State<AppState>,
+) -> Result<rpc_client::MediaCaptureStatus, String> {
+    let mic_dev = mic_device.unwrap_or_default();
+    let cam_dev = camera_device.unwrap_or_default();
+    match with_borrowed_rpc(&state, &id, |client| {
+        client.set_media_capture(mic_enabled, &mic_dev, camera_enabled, &cam_dev)
+    })? {
+        Some(status) => Ok(status),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
+#[tauri::command]
+fn get_vm_media_capture(
+    id: String,
+    state: State<AppState>,
+) -> Result<rpc_client::MediaCaptureStatus, String> {
+    match with_borrowed_rpc(&state, &id, |client| client.get_media_capture())? {
+        Some(status) => Ok(status),
         None => Err("That Mac is not running".to_string()),
     }
 }
@@ -16828,6 +16918,10 @@ macro_rules! silicon_sheep_invoke_handler {
             set_vm_fullscreen,
             set_vm_seamless,
             get_vm_seamless,
+            list_host_media_devices,
+            request_media_permission,
+            set_vm_media_capture,
+            get_vm_media_capture,
             sync_vm_sdl3_chrome,
             activate_host_app_macos,
             raise_vm_window,

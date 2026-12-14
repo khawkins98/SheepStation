@@ -36,10 +36,13 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <atomic>
 #include <condition_variable>
 #include <queue>
+#include <string>
 #include <vector>
 #include <mutex>
 #include <utility>
@@ -706,8 +709,265 @@ static bool open_audio(void)
 	return true;
 }
 
+/*
+ *  Sound input: SDL3 recording backend + deterministic test-tone path (#11, #78)
+ *
+ *  Ported from cat7/macemu-cat7 (fba7fde7e2, GPL-2.0-or-later, Claude Opus 5.5)
+ *  with SheepStation runtime enable/disable, named host device selection,
+ *  and NS_SOUNDIN_TEST_TONE=1 synthetic 440 Hz capture.
+ */
+
+static std::mutex in_mutex;
+static SDL_AudioStream *in_stream = NULL;
+static bool in_runtime_mic_enabled = false;
+static bool in_runtime_cam_enabled = false;
+static std::string in_runtime_mic_device;
+static std::string in_runtime_cam_device;
+static bool in_tone_active = false;
+static int in_tone_rate = 22254;
+static int in_tone_bits = 8;
+static int in_tone_channels = 1;
+static bool in_tone_signed = false;
+static double in_tone_phase = 0.0;
+static float in_tone_gain = 1.0f;
+
+static bool in_test_tone_enabled(void)
+{
+	static int cached = -1;
+	if (cached < 0) {
+		const char *env = getenv("NS_SOUNDIN_TEST_TONE");
+		cached = (env != NULL && strcmp(env, "1") == 0) ? 1 : 0;
+	}
+	return cached == 1;
+}
+
+static SDL_AudioDeviceID resolve_recording_device_id(const std::string &requested)
+{
+	if (requested.empty() || requested == "default" || requested == "Default")
+		return SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+	int count = 0;
+	SDL_AudioDeviceID *devs = SDL_GetAudioRecordingDevices(&count);
+	if (!devs || count <= 0) {
+		SDL_free(devs);
+		return 0;
+	}
+	SDL_AudioDeviceID exact = 0;
+	SDL_AudioDeviceID prefix_or_sub = 0;
+	for (int i = 0; i < count; i++) {
+		const char *name = SDL_GetAudioDeviceName(devs[i]);
+		if (!name)
+			continue;
+		if (requested == name) {
+			exact = devs[i];
+			break;
+		}
+		if (!prefix_or_sub && strstr(name, requested.c_str()) != NULL)
+			prefix_or_sub = devs[i];
+	}
+	SDL_free(devs);
+	return exact ? exact : prefix_or_sub;
+}
+
+static void SDLCALL in_stream_func(void *, SDL_AudioStream *, int, int)
+{
+	SoundInDataArrived();
+}
+
+static bool in_start(int rate, int bits, int channels, bool is_signed)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	if (!in_runtime_mic_enabled)
+		return false;
+
+	if (in_test_tone_enabled()) {
+		in_tone_rate = rate > 0 ? rate : 22254;
+		in_tone_bits = bits == 16 ? 16 : 8;
+		in_tone_channels = channels == 2 ? 2 : 1;
+		in_tone_signed = is_signed;
+		in_tone_phase = 0.0;
+		in_tone_active = true;
+		SoundInDataArrived();
+		return true;
+	}
+
+	if ((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) == 0 && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+		fprintf(stderr, "WARNING: Cannot init SDL audio subsystem for recording: %s\n", SDL_GetError());
+		return false;
+	}
+
+	SDL_AudioSpec spec = {};
+	spec.format = bits == 16 ? SDL_AUDIO_S16BE : (is_signed ? SDL_AUDIO_S8 : SDL_AUDIO_U8);
+	spec.channels = channels;
+	spec.freq = rate;
+
+	if (in_stream) {
+		if (!SDL_SetAudioStreamFormat(in_stream, NULL, &spec)) {
+			D(bug("SDL_SetAudioStreamFormat (recording) failed: %s\n", SDL_GetError()));
+			return false;
+		}
+		return true;
+	}
+
+	SDL_AudioDeviceID dev_id = resolve_recording_device_id(in_runtime_mic_device);
+	if (dev_id == 0) {
+		fprintf(stderr, "WARNING: Requested audio recording device not found: %s\n",
+		        in_runtime_mic_device.c_str());
+		return false;
+	}
+	in_stream = SDL_OpenAudioDeviceStream(dev_id, &spec, in_stream_func, NULL);
+	if (in_stream == NULL) {
+		fprintf(stderr, "WARNING: Cannot open audio recording device: %s\n", SDL_GetError());
+		return false;
+	}
+	SDL_ResumeAudioStreamDevice(in_stream);
+	return true;
+}
+
+static void in_stop_locked(void)
+{
+	in_tone_active = false;
+	if (in_stream) {
+		SDL_DestroyAudioStream(in_stream);
+		in_stream = NULL;
+	}
+}
+
+static void in_stop(void)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	in_stop_locked();
+}
+
+static uint32 in_available(void)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	if (!in_runtime_mic_enabled)
+		return 0;
+	if (in_tone_active)
+		return 4096;
+	int n = in_stream ? SDL_GetAudioStreamAvailable(in_stream) : 0;
+	return n > 0 ? (uint32)n : 0;
+}
+
+static uint32 in_read(uint8 *buf, uint32 len)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	if (!in_runtime_mic_enabled || len == 0)
+		return 0;
+	if (in_tone_active) {
+		const uint32 frame_bytes = (uint32)((in_tone_bits / 8) * in_tone_channels);
+		if (frame_bytes == 0)
+			return 0;
+		const uint32 frames = len / frame_bytes;
+		if (frames == 0)
+			return 0;
+		const double step = 440.0 / (double)in_tone_rate;
+		const float amp = std::min(1.0f, std::max(0.05f, 0.45f * in_tone_gain));
+		uint32 out_ofs = 0;
+		for (uint32 f = 0; f < frames; f++) {
+			const double s = std::sin(in_tone_phase * 2.0 * M_PI) * amp;
+			in_tone_phase += step;
+			if (in_tone_phase >= 1.0)
+				in_tone_phase -= 1.0;
+			if (in_tone_bits == 16) {
+				int16 v = (int16)std::lround(s * 32767.0);
+				for (int ch = 0; ch < in_tone_channels; ch++) {
+					buf[out_ofs++] = (uint8)((v >> 8) & 0xff);
+					buf[out_ofs++] = (uint8)(v & 0xff);
+				}
+			} else if (in_tone_signed) {
+				int8 v = (int8)std::lround(s * 127.0);
+				for (int ch = 0; ch < in_tone_channels; ch++)
+					buf[out_ofs++] = (uint8)v;
+			} else {
+				uint8 v = (uint8)std::lround((s * 127.0) + 128.0);
+				for (int ch = 0; ch < in_tone_channels; ch++)
+					buf[out_ofs++] = v;
+			}
+		}
+		return out_ofs;
+	}
+	int n = in_stream ? SDL_GetAudioStreamData(in_stream, buf, len) : 0;
+	return n > 0 ? (uint32)n : 0;
+}
+
+static void in_clear(void)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	if (in_tone_active)
+		in_tone_phase = 0.0;
+	if (in_stream)
+		SDL_ClearAudioStream(in_stream);
+}
+
+static void in_set_gain(float gain)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	in_tone_gain = gain;
+	if (in_stream)
+		SDL_SetAudioStreamGain(in_stream, gain);
+}
+
+static const audio_in_backend sdl3_audio_in = {
+	in_start, in_stop, in_available, in_read, in_clear, in_set_gain
+};
+
+bool audio_in_set_runtime_capture(bool mic_enabled, const char *mic_device,
+                                  bool camera_enabled, const char *camera_device)
+{
+	bool need_notify = false;
+	{
+		std::lock_guard<std::mutex> lock(in_mutex);
+		const std::string next_mic_dev = mic_device ? mic_device : "";
+		const std::string next_cam_dev = camera_device ? camera_device : "";
+		const bool device_changed = (next_mic_dev != in_runtime_mic_device);
+		in_runtime_mic_enabled = mic_enabled;
+		in_runtime_mic_device = next_mic_dev;
+		in_runtime_cam_enabled = camera_enabled;
+		in_runtime_cam_device = next_cam_dev;
+		if (!mic_enabled || device_changed) {
+			if (in_stream || in_tone_active) {
+				in_stop_locked();
+				need_notify = true;
+			}
+		}
+	}
+	if (need_notify)
+		SoundInDataArrived();
+	return true;
+}
+
+void audio_in_get_runtime_capture(bool *mic_enabled, bool *mic_active,
+                                  char *mic_device, size_t mic_device_cap,
+                                  bool *camera_enabled,
+                                  char *camera_device, size_t camera_device_cap)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	if (mic_enabled)
+		*mic_enabled = in_runtime_mic_enabled;
+	if (mic_active)
+		*mic_active = in_runtime_mic_enabled && (in_stream != NULL || in_tone_active);
+	if (mic_device && mic_device_cap > 0)
+		snprintf(mic_device, mic_device_cap, "%s", in_runtime_mic_device.c_str());
+	if (camera_enabled)
+		*camera_enabled = in_runtime_cam_enabled;
+	if (camera_device && camera_device_cap > 0)
+		snprintf(camera_device, camera_device_cap, "%s", in_runtime_cam_device.c_str());
+}
+
 void AudioInit(void)
 {
+	{
+		std::lock_guard<std::mutex> lock(in_mutex);
+		in_runtime_mic_enabled = SoundInFeatureEnabled();
+		const char *dev = PrefsFindString("soundindevice");
+		in_runtime_mic_device = dev ? dev : "";
+		in_runtime_cam_enabled = false;
+		in_runtime_cam_device.clear();
+	}
+	// Sound input is independent of output (and of "nosound")
+	AudioInBackend = &sdl3_audio_in;
+
 	/* Real games may wait on work performed by the Apple Mixer callback. This
 	 * default-off census distinguishes a lost interrupt from the last source
 	 * being removed; either can otherwise look like an unrelated render hang. */
@@ -769,6 +1029,8 @@ static void close_audio(void)
 
 void AudioExit(void)
 {
+	in_stop();
+	AudioInBackend = NULL;
 	// Close audio device
 	close_audio();
 #ifdef BINCUE

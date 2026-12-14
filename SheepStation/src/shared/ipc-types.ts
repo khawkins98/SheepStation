@@ -40,6 +40,12 @@ export interface VmProfile {
   graphics_policy_version?: number;
   /** Per-Mac opt-in to start in Seamless windowing mode (macOS); default false. */
   seamless?: boolean;
+  /** Per-Mac opt-in for microphone capture (.AppleSoundInput) and preferred host device. */
+  microphone_enabled?: boolean;
+  microphone_device?: string | null;
+  /** Per-Mac opt-in for camera capture (follow-up vdig) and preferred host device. */
+  camera_enabled?: boolean;
+  camera_device?: string | null;
   /** Absent means capability-detected Automatic; "cpu" is the compatibility override. */
   host_3d_backend?: "cpu" | null;
   /** Per-Mac NewWorld KeyLargo ATA/ATAPI transfer mode; absent means Automatic (emulator default). */
@@ -367,4 +373,26 @@ export interface ReleaseManifest {
   buildId?: string | null;
   notes?: string | null;
   sizeBytes?: number | null;
+}
+
+export interface HostMediaDevice {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
+
+export interface HostMediaDevicesSnapshot {
+  mic_permission: string;
+  camera_permission: string;
+  microphones: HostMediaDevice[];
+  cameras: HostMediaDevice[];
+}
+
+export interface MediaCaptureStatus {
+  mic_enabled: boolean;
+  mic_active: boolean;
+  mic_device: string;
+  camera_enabled: boolean;
+  camera_device: string;
+  restart_required?: boolean;
 }

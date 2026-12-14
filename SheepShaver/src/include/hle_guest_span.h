@@ -138,6 +138,10 @@ enum {
 	NS_HLE_SITE_AUDIO_INTERRUPT_DESCRIPTOR, /* CPU-thread mixer descriptor */
 	NS_HLE_SITE_AUDIO_INTERRUPT_SAMPLES, /* CPU-owned copy before SDL handoff */
 	NS_HLE_SITE_SCRAP_IMPORT_FILL,  /* #3741 GetScrap stub FILL: host bytes into the guest block (write) */
+	NS_HLE_SITE_SOUNDIN_PB,         /* .AppleSoundInput Device Manager ParamBlockRec */
+	NS_HLE_SITE_SOUNDIN_BUF,        /* .AppleSoundInput ioBuffer sample write */
+	NS_HLE_SITE_SOUNDIN_INFO_BUF,   /* .AppleSoundInput siDeviceName bufferptr write */
+	NS_HLE_SITE_SOUNDIN_INFO_LIST,  /* .AppleSoundInput NewHandle master-ptr/block write */
 	NS_HLE_SITE_COUNT
 };
 
