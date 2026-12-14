@@ -192,8 +192,11 @@ chmod 644 /tmp/user.js /tmp/gtk.css
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 export GDK_BACKEND=wayland NO_AT_BRIDGE=1 GTK_THEME=Adwaita MOZ_ENABLE_WAYLAND=1
 stty raw -echo
+mux_pid=""
 if [ "$mux_mode" = yes ]; then
     /tmp/uc-mux --port /run/uc-mux --manifest /tmp/manifest </dev/null >/tmp/uc-mux.log 2>&1 &
+    mux_pid=$!
+    trap '[ -n "$mux_pid" ] && kill "$mux_pid" 2>/dev/null || :; [ -n "$mux_pid" ] && wait "$mux_pid" 2>/dev/null || :' TERM INT EXIT
 fi
 if test -c /run/uc-W; then
     su -s /bin/sh webapp -c 'exec /tmp/helper --manager W' </dev/null >/tmp/web.log 2>&1 &

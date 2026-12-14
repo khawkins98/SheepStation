@@ -11,10 +11,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -45,7 +47,12 @@ type channelState struct {
 	retiredEpoch uint32
 	session      Session
 	cancel       context.CancelFunc
+	starting     bool
 	closing      bool
+	quarantined  bool
+	sendCh       chan []byte
+	sendStop     chan struct{}
+	stopSendOnce *sync.Once
 }
 
 type Supervisor struct {
@@ -53,11 +60,13 @@ type Supervisor struct {
 	manifest Manifest
 	starter  SessionStarter
 
-	writeMu sync.Mutex
+	writeMu    sync.Mutex
+	portBroken atomic.Bool
 
-	mu       sync.Mutex
-	channels map[uint16]*channelState
-	wg       sync.WaitGroup
+	mu        sync.Mutex
+	cancelRun context.CancelFunc
+	channels  map[uint16]*channelState
+	wg        sync.WaitGroup
 }
 
 func NewSupervisor(port io.ReadWriteCloser, manifest Manifest, starter SessionStarter) *Supervisor {
@@ -70,9 +79,23 @@ func NewSupervisor(port io.ReadWriteCloser, manifest Manifest, starter SessionSt
 }
 
 func (s *Supervisor) sendFrame(f MuxFrame) error {
+	if s.portBroken.Load() {
+		return io.ErrClosedPipe
+	}
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	return WriteMuxFrame(s.port, f)
+	err := WriteMuxFrame(s.port, f)
+	s.writeMu.Unlock()
+	if err != nil {
+		s.portBroken.Store(true)
+		_ = s.port.Close()
+		s.mu.Lock()
+		cancel := s.cancelRun
+		s.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+	return err
 }
 
 func (s *Supervisor) SendHello(euid, pid int, bootID string) error {
@@ -86,20 +109,37 @@ func (s *Supervisor) SendHello(euid, pid int, bootID string) error {
 }
 
 func (s *Supervisor) Run(ctx context.Context) error {
+	runCtx, cancelRun := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.cancelRun = cancelRun
+	s.mu.Unlock()
+	defer func() {
+		cancelRun()
+		s.mu.Lock()
+		s.cancelRun = nil
+		s.mu.Unlock()
+	}()
+
 	for {
-		if ctx.Err() != nil {
+		if runCtx.Err() != nil {
 			s.shutdownAll()
-			return ctx.Err()
+			return runCtx.Err()
 		}
 		frame, err := ReadMuxFrame(s.port)
 		if err != nil {
 			s.shutdownAll()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if s.portBroken.Load() {
+				return errors.New("uc-mux port write failed")
+			}
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
 			return err
 		}
-		if err := s.handleFrame(ctx, frame); err != nil {
+		if err := s.handleFrame(runCtx, frame); err != nil {
 			s.shutdownAll()
 			return err
 		}
@@ -112,6 +152,9 @@ func (s *Supervisor) shutdownAll() {
 	for _, st := range s.channels {
 		if st.cancel != nil {
 			st.cancel()
+		}
+		if st.stopSendOnce != nil && st.sendStop != nil {
+			st.stopSendOnce.Do(func() { close(st.sendStop) })
 		}
 		if st.session != nil && !st.closing {
 			st.closing = true
@@ -137,13 +180,23 @@ func (s *Supervisor) handleFrame(ctx context.Context, f MuxFrame) error {
 	case f.Flags&FlagData != 0:
 		s.mu.Lock()
 		st := s.channels[f.ChannelID]
-		var sess Session
-		if st != nil && !st.closing && st.activeEpoch == f.Epoch {
-			sess = st.session
+		var sendCh chan []byte
+		var sendStop chan struct{}
+		valid := st != nil && !st.closing && !st.starting && st.session != nil && st.activeEpoch == f.Epoch
+		if valid {
+			sendCh = st.sendCh
+			sendStop = st.sendStop
 		}
 		s.mu.Unlock()
-		if sess != nil && len(f.Payload) > 0 {
-			_ = sess.SendRFB(f.Payload)
+		if valid && len(f.Payload) > 0 && sendCh != nil {
+			cp := make([]byte, len(f.Payload))
+			copy(cp, f.Payload)
+			select {
+			case <-sendStop:
+			case sendCh <- cp:
+			default:
+				go s.handleClose(f.ChannelID, f.Epoch)
+			}
 		}
 	}
 	return nil
@@ -157,13 +210,18 @@ func (s *Supervisor) handleOpen(ctx context.Context, f MuxFrame) {
 		st = &channelState{}
 		s.channels[ch] = st
 	}
-	if epoch == 0 || epoch <= st.activeEpoch || epoch <= st.retiredEpoch || st.session != nil || st.closing {
+	if epoch == 0 || epoch <= st.activeEpoch || epoch <= st.retiredEpoch ||
+		st.starting || st.session != nil || st.closing || st.quarantined {
+		reason := "invalid or busy channel epoch"
+		if st.quarantined {
+			reason = "channel quarantined after failed process reap"
+		}
 		s.mu.Unlock()
 		_ = s.sendFrame(MuxFrame{
 			ChannelID: ch,
 			Epoch:     epoch,
-			Flags:     FlagError,
-			Payload:   []byte("invalid or busy channel epoch"),
+			Flags:     FlagError | FlagResetAck,
+			Payload:   []byte(reason),
 		})
 		return
 	}
@@ -203,7 +261,12 @@ func (s *Supervisor) handleOpen(ctx context.Context, f MuxFrame) {
 	}
 	sessCtx, cancel := context.WithCancel(ctx)
 	st.activeEpoch = epoch
+	st.starting = true
+	st.closing = false
 	st.cancel = cancel
+	st.sendCh = make(chan []byte, 64)
+	st.sendStop = make(chan struct{})
+	st.stopSendOnce = &sync.Once{}
 	s.mu.Unlock()
 
 	s.wg.Add(1)
@@ -219,6 +282,13 @@ func (s *Supervisor) runSession(
 	w, h uint16,
 ) {
 	defer s.wg.Done()
+
+	var readyMu sync.Mutex
+	ready := false
+	var preReady [][]byte
+	preReadyBytes := 0
+	const maxPreReadyBytes = 256 * 1024
+
 	emitRFB := func(chunk []byte) error {
 		s.mu.Lock()
 		st := s.channels[ch]
@@ -229,6 +299,17 @@ func (s *Supervisor) runSession(
 		}
 		cp := make([]byte, len(chunk))
 		copy(cp, chunk)
+
+		readyMu.Lock()
+		defer readyMu.Unlock()
+		if !ready {
+			if preReadyBytes+len(cp) > maxPreReadyBytes {
+				return errors.New("pre-ready RFB buffer overflow")
+			}
+			preReady = append(preReady, cp)
+			preReadyBytes += len(cp)
+			return nil
+		}
 		return s.sendFrame(MuxFrame{
 			ChannelID: ch,
 			Epoch:     epoch,
@@ -239,22 +320,45 @@ func (s *Supervisor) runSession(
 
 	pid, sess, err := s.starter.Start(ctx, ch, epoch, appID, spec, w, h, emitRFB)
 	if err != nil {
-		s.retireSession(ch, epoch, nil, true, err.Error())
+		s.retireSession(ch, epoch, nil, nil, true, err.Error())
 		return
 	}
 
 	s.mu.Lock()
 	st := s.channels[ch]
 	alreadyClosing := st == nil || st.activeEpoch != epoch || st.closing
+	var sendCh chan []byte
+	var sendStop chan struct{}
 	if !alreadyClosing {
+		st.starting = false
 		st.session = sess
+		sendCh = st.sendCh
+		sendStop = st.sendStop
+	} else if st != nil && st.activeEpoch == epoch {
+		st.starting = false
 	}
 	s.mu.Unlock()
 	if alreadyClosing {
-		_ = sess.Close()
-		s.retireSession(ch, epoch, sess, false, "")
+		s.retireSession(ch, epoch, sess, nil, false, "")
 		return
 	}
+
+	var writerWG sync.WaitGroup
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for {
+			select {
+			case <-sendStop:
+				return
+			case payload := <-sendCh:
+				if err := sess.SendRFB(payload); err != nil {
+					go s.handleClose(ch, epoch)
+					return
+				}
+			}
+		}
+	}()
 
 	if err := s.sendFrame(MuxFrame{
 		ChannelID: ch,
@@ -262,14 +366,34 @@ func (s *Supervisor) runSession(
 		Flags:     FlagReady,
 		Payload:   []byte(strconv.Itoa(pid)),
 	}); err != nil {
-		_ = sess.Close()
-		s.retireSession(ch, epoch, sess, false, "")
+		s.retireSession(ch, epoch, sess, &writerWG, false, "")
+		return
+	}
+
+	readyMu.Lock()
+	ready = true
+	var flushErr error
+	for _, chunk := range preReady {
+		if err := s.sendFrame(MuxFrame{
+			ChannelID: ch,
+			Epoch:     epoch,
+			Flags:     FlagData,
+			Payload:   chunk,
+		}); err != nil {
+			flushErr = err
+			break
+		}
+	}
+	preReady = nil
+	readyMu.Unlock()
+	if flushErr != nil {
+		s.retireSession(ch, epoch, sess, &writerWG, false, "")
 		return
 	}
 
 	// Wait for either the session to exit/crash or host Close() via handleClose.
 	<-sess.Done()
-	s.retireSession(ch, epoch, sess, false, "")
+	s.retireSession(ch, epoch, sess, &writerWG, false, "")
 }
 
 func (s *Supervisor) handleClose(ch uint16, epoch uint32) {
@@ -279,42 +403,75 @@ func (s *Supervisor) handleClose(ch uint16, epoch uint32) {
 		s.mu.Unlock()
 		return
 	}
+	st.closing = true
 	if st.cancel != nil {
 		st.cancel()
 	}
-	sess := st.session
-	if !st.closing {
-		st.closing = true
+	if st.stopSendOnce != nil && st.sendStop != nil {
+		st.stopSendOnce.Do(func() { close(st.sendStop) })
 	}
+	sess := st.session
 	s.mu.Unlock()
 	if sess != nil {
-		_ = sess.Close()
+		go func() { _ = sess.Close() }()
 	}
 }
 
-func (s *Supervisor) retireSession(ch uint16, epoch uint32, sess Session, failedStart bool, errMsg string) {
+func (s *Supervisor) retireSession(ch uint16, epoch uint32, sess Session, writerWG *sync.WaitGroup, failedStart bool, errMsg string) {
 	s.mu.Lock()
 	st := s.channels[ch]
 	if st == nil || st.activeEpoch != epoch || st.retiredEpoch >= epoch {
 		s.mu.Unlock()
+		if writerWG != nil {
+			writerWG.Wait()
+		}
 		return
 	}
 	hostClosed := st.closing
 	st.closing = true
-	if sess != nil {
-		s.mu.Unlock()
-		_ = sess.Close()
-		s.mu.Lock()
-	}
+	st.starting = false
 	if st.cancel != nil {
 		st.cancel()
 	}
-	st.session = nil
-	st.cancel = nil
-	st.closing = false
-	st.retiredEpoch = epoch
+	if st.stopSendOnce != nil && st.sendStop != nil {
+		st.stopSendOnce.Do(func() { close(st.sendStop) })
+	}
 	s.mu.Unlock()
 
+	var closeErr error
+	if sess != nil {
+		closeErr = sess.Close()
+	}
+	if writerWG != nil {
+		writerWG.Wait()
+	}
+
+	s.mu.Lock()
+	st = s.channels[ch]
+	if st != nil && st.activeEpoch == epoch {
+		if closeErr != nil {
+			st.quarantined = true
+		}
+		st.session = nil
+		st.cancel = nil
+		st.closing = false
+		st.starting = false
+		st.sendCh = nil
+		st.sendStop = nil
+		st.stopSendOnce = nil
+		st.retiredEpoch = epoch
+	}
+	s.mu.Unlock()
+
+	if closeErr != nil {
+		_ = s.sendFrame(MuxFrame{
+			ChannelID: ch,
+			Epoch:     epoch,
+			Flags:     FlagError | FlagResetAck,
+			Payload:   []byte(closeErr.Error()),
+		})
+		return
+	}
 	if failedStart && !hostClosed {
 		_ = s.sendFrame(MuxFrame{
 			ChannelID: ch,
@@ -349,7 +506,6 @@ type linuxSession struct {
 	sessDir  string
 	procRoot string
 	rfbConn  net.Conn
-	cmds     []*exec.Cmd
 	cmdDone  []chan struct{}
 
 	closeOnce sync.Once
@@ -359,9 +515,18 @@ type linuxSession struct {
 }
 
 func (ls *linuxSession) SendRFB(data []byte) error {
-	_ = ls.rfbConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, err := ls.rfbConn.Write(data)
-	return err
+	_ = ls.rfbConn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	for len(data) > 0 {
+		n, err := ls.rfbConn.Write(data)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
 }
 
 func (ls *linuxSession) Done() <-chan error {
@@ -381,6 +546,9 @@ func (ls *linuxSession) Close() error {
 			select {
 			case <-ch:
 			case <-time.After(3 * time.Second):
+				if ls.closeErr == nil {
+					ls.closeErr = errors.New("timed out waiting for session process exit")
+				}
 			}
 		}
 		if err := killAndQuietUID(ls.uid, ls.procRoot); err != nil {
@@ -615,7 +783,6 @@ func (ls *linuxStarter) Start(
 			_ = cmd.Wait()
 			close(done)
 		}()
-		sess.cmds = append(sess.cmds, cmd)
 		sess.cmdDone = append(sess.cmdDone, done)
 		return cmd, done, nil
 	}
@@ -820,6 +987,13 @@ func main() {
 	}
 	defer port.Close()
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		_ = port.Close()
+	}()
+
 	sup := NewSupervisor(port, manifest, &linuxStarter{
 		sessRoot: *sessRoot,
 		procRoot: "/proc",
@@ -828,7 +1002,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "uc-mux hello error: %v\n", err)
 		os.Exit(1)
 	}
-	if err := sup.Run(context.Background()); err != nil {
+	if err := sup.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(os.Stderr, "uc-mux exited: %v\n", err)
 		os.Exit(1)
 	}

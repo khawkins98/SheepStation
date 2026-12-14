@@ -14,12 +14,15 @@ import (
 )
 
 type fakeSession struct {
-	mu       sync.Mutex
-	received [][]byte
-	closed   bool
-	doneCh   chan error
-	emitRFB  func([]byte) error
-	onClose  func()
+	mu          sync.Mutex
+	received    [][]byte
+	closed      bool
+	doneCh      chan error
+	emitRFB     func([]byte) error
+	onClose     func()
+	closeErr    error
+	sendErr     error
+	blockSendCh chan struct{}
 }
 
 func newFakeSession(emit func([]byte) error) *fakeSession {
@@ -31,9 +34,20 @@ func newFakeSession(emit func([]byte) error) *fakeSession {
 
 func (f *fakeSession) SendRFB(data []byte) error {
 	f.mu.Lock()
+	block := f.blockSendCh
+	sendErr := f.sendErr
+	closed := f.closed
+	f.mu.Unlock()
+	if block != nil {
+		<-block
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.closed {
+	if f.closed || closed {
 		return io.ErrClosedPipe
+	}
+	if sendErr != nil {
+		return sendErr
 	}
 	cp := make([]byte, len(data))
 	copy(cp, data)
@@ -46,17 +60,23 @@ func (f *fakeSession) Close() error {
 	already := f.closed
 	f.closed = true
 	cb := f.onClose
+	cerr := f.closeErr
+	block := f.blockSendCh
+	f.blockSendCh = nil
 	f.mu.Unlock()
 	if !already {
+		if block != nil {
+			close(block)
+		}
 		if cb != nil {
 			cb()
 		}
 		select {
-		case f.doneCh <- nil:
+		case f.doneCh <- cerr:
 		default:
 		}
 	}
-	return nil
+	return cerr
 }
 
 func (f *fakeSession) Done() <-chan error {
@@ -411,5 +431,218 @@ func TestLateCloseAfterCrashDoesNotBrickChannel(t *testing.T) {
 	hostConn.Close()
 	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("supervisor exited with error: %v", err)
+	}
+}
+
+type hookStarter struct {
+	mu       sync.Mutex
+	onStart  func(ctx context.Context, ch uint16, epoch uint32, emit func([]byte) error) (int, Session, error)
+	nextPID  int
+	sessions map[uint32]*fakeSession
+}
+
+func (h *hookStarter) Start(
+	ctx context.Context,
+	ch uint16,
+	epoch uint32,
+	appID string,
+	spec ManifestApp,
+	w, hgt uint16,
+	emitRFB func([]byte) error,
+) (int, Session, error) {
+	if h.onStart != nil {
+		return h.onStart(ctx, ch, epoch, emitRFB)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.nextPID++
+	sess := newFakeSession(emitRFB)
+	if h.sessions == nil {
+		h.sessions = make(map[uint32]*fakeSession)
+	}
+	h.sessions[epoch] = sess
+	return 2000 + h.nextPID, sess, nil
+}
+
+func TestStartupOrderingQuarantineAndSlowSessionIsolation(t *testing.T) {
+	hostConn, muxConn := net.Pipe()
+	defer hostConn.Close()
+	defer muxConn.Close()
+
+	manifest, err := ParseManifest([]byte(`{
+		"apps": {
+			"firefox": {"executable": "/usr/bin/firefox"},
+			"geany": {"executable": "/usr/bin/geany"}
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	startGate := make(chan struct{})
+	startedCh1 := make(chan struct{})
+	starter := &hookStarter{sessions: make(map[uint32]*fakeSession)}
+	starter.onStart = func(ctx context.Context, ch uint16, epoch uint32, emit func([]byte) error) (int, Session, error) {
+		if epoch == 1 {
+			_ = emit([]byte("RFB 003.008\n"))
+			close(startedCh1)
+			<-startGate
+			if ctx.Err() != nil {
+				return 0, nil, ctx.Err()
+			}
+		}
+		sess := newFakeSession(emit)
+		if epoch == 1 {
+			sess.blockSendCh = make(chan struct{})
+			sess.closeErr = errors.New("lingering processes for uid 2001")
+		}
+		starter.mu.Lock()
+		starter.sessions[epoch] = sess
+		starter.mu.Unlock()
+		return int(3000 + epoch), sess, nil
+	}
+
+	sup := NewSupervisor(muxConn, manifest, starter)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- sup.Run(ctx)
+	}()
+
+	_ = hostConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-startedCh1
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 2, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	busyFrame, err := ReadMuxFrame(hostConn)
+	if err != nil || busyFrame.ChannelID != 1 || busyFrame.Epoch != 2 || busyFrame.Flags != (FlagError|FlagResetAck) {
+		t.Fatalf("expected FlagError|FlagResetAck for busy epoch 2, got %+v err=%v", busyFrame, err)
+	}
+
+	close(startGate)
+	r1, err := ReadMuxFrame(hostConn)
+	if err != nil || r1.ChannelID != 1 || r1.Epoch != 1 || r1.Flags != FlagReady {
+		t.Fatalf("expected READY first, got %+v err=%v", r1, err)
+	}
+	d1, err := ReadMuxFrame(hostConn)
+	if err != nil || d1.ChannelID != 1 || d1.Epoch != 1 || d1.Flags != FlagData || string(d1.Payload) != "RFB 003.008\n" {
+		t.Fatalf("expected buffered banner second, got %+v err=%v", d1, err)
+	}
+
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagData, Payload: []byte("blocked"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 2, Epoch: 3, Flags: FlagOpen, Payload: []byte("geany\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r2, err := ReadMuxFrame(hostConn)
+	if err != nil || r2.ChannelID != 2 || r2.Epoch != 3 || r2.Flags != FlagReady {
+		t.Fatalf("expected ch2 READY without stall, got %+v err=%v", r2, err)
+	}
+
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagClose,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q1, err := ReadMuxFrame(hostConn)
+	if err != nil || q1.ChannelID != 1 || q1.Epoch != 1 || q1.Flags != (FlagError|FlagResetAck) {
+		t.Fatalf("expected FlagError|FlagResetAck on reap failure, got %+v err=%v", q1, err)
+	}
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 4, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q2, err := ReadMuxFrame(hostConn)
+	if err != nil || q2.ChannelID != 1 || q2.Epoch != 4 || q2.Flags != (FlagError|FlagResetAck) {
+		t.Fatalf("expected quarantined ch1 rejection, got %+v err=%v", q2, err)
+	}
+
+	cancel()
+	hostConn.Close()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("supervisor exited with error: %v", err)
+	}
+}
+
+type failingWriteConn struct {
+	net.Conn
+}
+
+func (f failingWriteConn) Write(p []byte) (int, error) {
+	return 0, errors.New("broken pipe")
+}
+
+func TestCloseDuringStartAndBrokenPortWrite(t *testing.T) {
+	hostConn, muxConn := net.Pipe()
+	defer hostConn.Close()
+	defer muxConn.Close()
+
+	manifest, err := ParseManifest([]byte(`{"apps":{"firefox":{"executable":"/usr/bin/firefox"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inStart := make(chan struct{})
+	starter := &hookStarter{}
+	starter.onStart = func(ctx context.Context, ch uint16, epoch uint32, emit func([]byte) error) (int, Session, error) {
+		close(inStart)
+		<-ctx.Done()
+		return 0, nil, ctx.Err()
+	}
+
+	sup := NewSupervisor(muxConn, manifest, starter)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- sup.Run(ctx) }()
+
+	_ = hostConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-inStart
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagClose,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ack, err := ReadMuxFrame(hostConn)
+	if err != nil || ack.ChannelID != 1 || ack.Epoch != 1 || ack.Flags != FlagResetAck {
+		t.Fatalf("expected FlagResetAck after Close during Start, got %+v err=%v", ack, err)
+	}
+	cancel()
+	hostConn.Close()
+	_ = <-done
+
+	hc2, mc2 := net.Pipe()
+	defer hc2.Close()
+	sup2 := NewSupervisor(failingWriteConn{mc2}, manifest, &fakeStarter{})
+	done2 := make(chan error, 1)
+	go func() { done2 <- sup2.Run(context.Background()) }()
+	_ = WriteMuxFrame(hc2, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("unknown\x0064x64"),
+	})
+	select {
+	case err := <-done2:
+		if err == nil {
+			t.Fatal("expected supervisor error on broken port write")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("supervisor hung after broken port write")
 	}
 }

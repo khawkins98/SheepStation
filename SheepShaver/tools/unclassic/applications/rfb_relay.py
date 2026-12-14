@@ -44,9 +44,38 @@ UC3H_CLIP_DATA = 11
 UC3H_PAUSE = 12
 UC3H_CLOSE = 13
 UC3H_MENU = 14
+UC3H_REFRESH = 15
 
 UC3H_FRAME_FULL = 1 << 0
 UC3H_FRAME_DEPTH16 = 1 << 1
+UC3H_PRESENT_DROPPED = 1 << 0
+
+APP_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+UC3H_MSG_MAX_LEN = {
+    UC3H_OPEN: 14 + UC3_MAX_APP_ID_LEN,
+    UC3H_PRESENT: 4,
+    UC3H_FOCUS: 1,
+    UC3H_INPUT: 10,
+    UC3H_RESIZE: 6,
+    UC3H_CLIP_PUT: UC3_CLIP_MAX_BYTES,
+    UC3H_CLIP_ARM_COPY: 0,
+    UC3H_PAUSE: 1,
+    UC3H_CLOSE: 0,
+    UC3H_MENU: 1,
+    UC3H_REFRESH: 0,
+}
+
+MAX_RFB_BUF_BYTES = 16 * 1024 * 1024
+MAX_RFB_RECTS_PER_UPDATE = 4096
+MAX_DIRTY_RECTS = 64
+MAX_CLIENTS = UC3_MAX_SESSIONS + 8
+MAX_CLIENT_OUT_BYTES = 16 * 1024 * 1024
+MAX_TOTAL_OUT_BYTES = 48 * 1024 * 1024
+MAX_MUX_OUT_BYTES = 8 * 1024 * 1024
+PRE_OPEN_TIMEOUT_S = 5.0
+CLOSE_DRAIN_TIMEOUT_S = 2.0
+RESIZE_TIMEOUT_S = 3.0
 
 # Uc3InputKind
 UC3_INPUT_KEY_DOWN = 1
@@ -236,6 +265,15 @@ def pack_mux_frame(channel_id: int, epoch: int, flags: int, payload: bytes = b""
     return struct.pack(">HIHI", channel_id, epoch, flags, len(payload)) + payload
 
 
+def _truncate_utf8(text: bytes, max_bytes: int) -> bytes:
+    """Ensure valid UTF-8 and bound byte length on codepoint boundaries."""
+    decoded = text[: max_bytes + 4].decode("utf-8", "replace")
+    encoded = decoded.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return encoded
+    return encoded[:max_bytes].decode("utf-8", "ignore").encode("utf-8")
+
+
 @dataclass
 class ScreenInfo:
     screen_id: int
@@ -335,18 +373,27 @@ class RfbSession:
     send_uc3: callable
 
     # Protocol & framebuffer state
+    mux_ready: bool = False
     rfb_buf: bytearray = field(default_factory=bytearray)
     rfb_stage: str = "version"  # version -> sec_types -> sec_result -> server_init -> running
     fb: np.ndarray | None = None
     fb_w: int = 0
     fb_h: int = 0
     screens: list[ScreenInfo] = field(default_factory=list)
+    has_server_screens: bool = False
+    _fbu_remaining: int | None = None
+    _fbu_pixels_seen: int = 0
+    _fbu_resized: tuple[int, int] | None = None
 
-    # Credit & pause / dirty-rect coalescing
+    # Credit, resize & pause / dirty-rect coalescing
     paused: bool = False
     rfb_update_in_flight: bool = False
     need_full_frame: bool = True
     pending_credit_rev: int | None = None
+    pending_credit_seq: int = 0
+    resize_seq: int = 0
+    pending_resize: tuple[int, int, int] | None = None
+    inflight_resize: tuple[int, int, int, float] | None = None
     revision: int = 0
     dirty_rects: list[tuple[int, int, int, int]] = field(default_factory=list)
     dirty_full: bool = False
@@ -358,7 +405,7 @@ class RfbSession:
     pointer_x: int = 0
     pointer_y: int = 0
     pointer_buttons: int = 0
-    focused: bool = True
+    focused: bool = False
 
     # Clipboard quarantine (explicit Copy/Paste only)
     clip_copy_armed_until: float = 0.0
@@ -382,11 +429,15 @@ class RfbSession:
 
     def on_mux_ready(self) -> None:
         """Called when Linux emits UC3_MUX_READY; RFB stream begins."""
-        pass
+        self.mux_ready = True
 
     def on_mux_data(self, chunk: bytes) -> None:
         if self.closed or not chunk:
             return
+        if not self.mux_ready:
+            raise ValueError("RFB data received before UC3_MUX_READY")
+        if len(self.rfb_buf) + len(chunk) > MAX_RFB_BUF_BYTES:
+            raise ValueError("RFB receive buffer overflow")
         self.rfb_buf.extend(chunk)
         self._pump_rfb()
 
@@ -398,8 +449,8 @@ class RfbSession:
                     return
                 ver = bytes(buf[:12])
                 del buf[:12]
-                if not ver.startswith(b"RFB 003.") or not ver.endswith(b"\n"):
-                    raise ValueError(f"unexpected RFB banner: {ver!r}")
+                if ver != RFB_VERSION_38:
+                    raise ValueError(f"unsupported RFB version: {ver!r}")
                 self._emit_rfb(RFB_VERSION_38)
                 self.rfb_stage = "sec_types"
             elif self.rfb_stage == "sec_types":
@@ -410,7 +461,9 @@ class RfbSession:
                     if len(buf) < 5:
                         return
                     rlen = struct.unpack_from(">I", buf, 1)[0]
-                    if rlen > 4096 or len(buf) < 5 + rlen:
+                    if rlen > 4096:
+                        raise ValueError(f"oversized RFB security reason: {rlen}")
+                    if len(buf) < 5 + rlen:
                         return
                     reason = bytes(buf[5 : 5 + rlen]).decode("utf-8", "replace")
                     raise ValueError(f"RFB security refused: {reason}")
@@ -444,6 +497,7 @@ class RfbSession:
                 self._init_fb(w, h)
                 self.rfb_stage = "running"
                 self._emit_rfb(_rfb_set_pixel_format_32le() + _rfb_set_encodings())
+                self._maybe_send_resize()
                 self._maybe_request_update()
             elif self.rfb_stage == "running":
                 if not self._parse_server_msg():
@@ -461,7 +515,17 @@ class RfbSession:
             self.has_pixels = False
             self.pending_credit_rev = None
 
+    def _record_dirty(self, x: int, y: int, w: int, h: int) -> None:
+        if self.dirty_full or w <= 0 or h <= 0:
+            return
+        self.dirty_rects.append((x, y, w, h))
+        if len(self.dirty_rects) >= MAX_DIRTY_RECTS:
+            self.dirty_full = True
+            self.dirty_rects.clear()
+
     def _parse_server_msg(self) -> bool:
+        if self._fbu_remaining is not None:
+            return self._parse_fb_update()
         buf = self.rfb_buf
         if len(buf) < 1:
             return False
@@ -471,7 +535,9 @@ class RfbSession:
         if msg_type == RFB_S2C_SET_CMAP:
             if len(buf) < 6:
                 return False
-            _, _, count = struct.unpack_from(">BBH", buf, 0)
+            _, _, _first_colour, count = struct.unpack_from(">BBHH", buf, 0)
+            if count > 4096:
+                raise ValueError(f"oversized RFB SetColourMapEntries count {count}")
             total = 6 + count * 6
             if len(buf) < total:
                 return False
@@ -496,113 +562,163 @@ class RfbSession:
 
     def _parse_fb_update(self) -> bool:
         buf = self.rfb_buf
-        if len(buf) < 4:
-            return False
-        num_rects = struct.unpack_from(">H", buf, 2)[0]
-        pos = 4
-        fb_w, fb_h = self.fb_w, self.fb_h
         if self.fb is None:
             raise ValueError("RFB update before ServerInit")
-
-        # First pass: verify all rects are completely buffered before mutating fb.
-        parsed: list[tuple] = []
-        rect_idx = 0
-        while rect_idx < num_rects:
-            if len(buf) < pos + 12:
+        if self._fbu_remaining is None:
+            if len(buf) < 4:
                 return False
-            x, y, w, h, enc = struct.unpack_from(">HHHHi", buf, pos)
-            pos += 12
+            num_rects = struct.unpack_from(">H", buf, 2)[0]
+            if num_rects > MAX_RFB_RECTS_PER_UPDATE:
+                raise ValueError(f"excessive RFB rect count {num_rects}")
+            del buf[:4]
+            self._fbu_remaining = num_rects
+            self._fbu_pixels_seen = 0
+            self._fbu_resized = None
+
+        while self._fbu_remaining > 0:
+            if len(buf) < 12:
+                return False
+            x, y, w, h, enc = struct.unpack_from(">HHHHi", buf, 0)
             if enc == RFB_ENC_LAST_RECT:
+                del buf[:12]
+                self._fbu_remaining = 0
                 break
             if enc == RFB_ENC_RAW:
-                if x + w > fb_w or y + h > fb_h:
+                if x + w > self.fb_w or y + h > self.fb_h:
                     raise ValueError("RFB Raw rect out of bounds")
-                nbytes = w * h * 4
-                if len(buf) < pos + nbytes:
+                pixels_in_rect = w * h
+                if self._fbu_pixels_seen + pixels_in_rect > 4 * self.fb_w * self.fb_h:
+                    raise ValueError("RFB Raw pixel area exceeds update limit")
+                nbytes = pixels_in_rect * 4
+                if len(buf) < 12 + nbytes:
                     return False
-                parsed.append((enc, x, y, w, h, pos, nbytes))
-                pos += nbytes
+                if w > 0 and h > 0:
+                    arr = np.frombuffer(buf, dtype=np.uint8, count=nbytes, offset=12).reshape(h, w, 4)
+                    self.fb[y : y + h, x : x + w] = arr
+                    del arr
+                    self.has_pixels = True
+                    self._record_dirty(x, y, w, h)
+                    self._fbu_pixels_seen += pixels_in_rect
+                del buf[: 12 + nbytes]
+                self._fbu_remaining -= 1
             elif enc == RFB_ENC_COPYRECT:
-                if len(buf) < pos + 4:
+                if len(buf) < 16:
                     return False
-                sx, sy = struct.unpack_from(">HH", buf, pos)
-                pos += 4
-                if sx + w > fb_w or sy + h > fb_h or x + w > fb_w or y + h > fb_h:
+                sx, sy = struct.unpack_from(">HH", buf, 12)
+                if sx + w > self.fb_w or sy + h > self.fb_h or x + w > self.fb_w or y + h > self.fb_h:
                     raise ValueError("RFB CopyRect out of bounds")
-                parsed.append((enc, x, y, w, h, sx, sy))
+                pixels_in_rect = w * h
+                if self._fbu_pixels_seen + pixels_in_rect > 4 * self.fb_w * self.fb_h:
+                    raise ValueError("RFB CopyRect pixel area exceeds update limit")
+                if w > 0 and h > 0:
+                    src = self.fb[sy : sy + h, sx : sx + w]
+                    if not (x + w <= sx or sx + w <= x or y + h <= sy or sy + h <= y):
+                        src = src.copy()
+                    self.fb[y : y + h, x : x + w] = src
+                    self.has_pixels = True
+                    self._record_dirty(x, y, w, h)
+                    self._fbu_pixels_seen += pixels_in_rect
+                del buf[:16]
+                self._fbu_remaining -= 1
             elif enc == RFB_ENC_DESKTOP_SIZE:
                 if not (UC3_MIN_WIDTH <= w <= UC3_MAX_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_HEIGHT):
                     raise ValueError(f"invalid DesktopSize {w}x{h}")
-                fb_w, fb_h = w, h
-                parsed.append((enc, x, y, w, h))
+                del buf[:12]
+                if w != self.fb_w or h != self.fb_h:
+                    self._init_fb(w, h)
+                    self._fbu_resized = (w, h)
+                self._fbu_remaining -= 1
             elif enc == RFB_ENC_EXTENDED_DESKTOP_SIZE:
-                if len(buf) < pos + 4:
+                if len(buf) < 16:
                     return False
-                n_screens = buf[pos]
-                pos += 4
-                if len(buf) < pos + n_screens * 16:
+                n_screens = buf[12]
+                total_len = 16 + n_screens * 16
+                if len(buf) < total_len:
                     return False
                 screens = []
+                pos = 16
                 for _ in range(n_screens):
                     sid, sx, sy, sw, sh, sflags = struct.unpack_from(">IHHHHI", buf, pos)
                     pos += 16
                     screens.append(ScreenInfo(sid, sx, sy, sw, sh, sflags))
-                if x == 0:
-                    if not (UC3_MIN_WIDTH <= w <= UC3_MAX_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_HEIGHT):
-                        raise ValueError(f"invalid ExtendedDesktopSize {w}x{h}")
-                    fb_w, fb_h = w, h
-                parsed.append((enc, x, y, w, h, screens))
-            else:
-                raise ValueError(f"unsupported RFB encoding {enc}")
-            rect_idx += 1
-
-        # Second pass: apply all rects atomically now that the full update is here.
-        new_rects: list[tuple[int, int, int, int]] = []
-        resized: tuple[int, int] | None = None
-        fb = self.fb
-        for item in parsed:
-            enc = item[0]
-            if enc == RFB_ENC_RAW:
-                _, x, y, w, h, off, nbytes = item
-                if w > 0 and h > 0:
-                    arr = np.frombuffer(buf, dtype=np.uint8, count=nbytes, offset=off).reshape(h, w, 4)
-                    fb[y : y + h, x : x + w] = arr
-                    del arr
-                    self.has_pixels = True
-                    new_rects.append((x, y, w, h))
-            elif enc == RFB_ENC_COPYRECT:
-                _, x, y, w, h, sx, sy = item
-                if w > 0 and h > 0:
-                    fb[y : y + h, x : x + w] = fb[sy : sy + h, sx : sx + w].copy()
-                    self.has_pixels = True
-                    new_rects.append((x, y, w, h))
-            elif enc == RFB_ENC_DESKTOP_SIZE:
-                _, _, _, w, h = item
-                if w != self.fb_w or h != self.fb_h:
-                    self._init_fb(w, h)
-                    fb = self.fb
-                    resized = (w, h)
-            elif enc == RFB_ENC_EXTENDED_DESKTOP_SIZE:
-                _, x, _, w, h, screens = item
+                del buf[:total_len]
                 if screens:
                     self.screens = screens
-                if x == 0 and (w != self.fb_w or h != self.fb_h):
-                    self._init_fb(w, h)
-                    fb = self.fb
-                    resized = (w, h)
+                    self.has_server_screens = True
+                if x == 1:
+                    self.inflight_resize = None
+                    if y == 0:
+                        if not (UC3_MIN_WIDTH <= w <= UC3_MAX_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_HEIGHT):
+                            raise ValueError(f"invalid ExtendedDesktopSize {w}x{h}")
+                        if w != self.fb_w or h != self.fb_h:
+                            self._init_fb(w, h)
+                        if (w, h) != (self.width, self.height):
+                            self._fbu_resized = (w, h)
+                    else:
+                        print("UC3_RESIZE_REFUSED", self.channel_id, self.epoch, x, y, f"{w}x{h}", flush=True)
+                        self.dirty_full = True
+                        self.need_full_frame = True
+                        if (self.fb_w, self.fb_h) != (self.width, self.height):
+                            self._fbu_resized = (self.fb_w, self.fb_h)
+                else:
+                    if x == 0:
+                        if not (UC3_MIN_WIDTH <= w <= UC3_MAX_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_HEIGHT):
+                            raise ValueError(f"invalid ExtendedDesktopSize {w}x{h}")
+                        if w != self.fb_w or h != self.fb_h:
+                            self._init_fb(w, h)
+                            self._fbu_resized = (w, h)
+                    elif x == 2:
+                        if (
+                            UC3_MIN_WIDTH <= w <= UC3_MAX_WIDTH
+                            and UC3_MIN_HEIGHT <= h <= UC3_MAX_HEIGHT
+                            and (w != self.fb_w or h != self.fb_h)
+                        ):
+                            self._init_fb(w, h)
+                            self._fbu_resized = (w, h)
+                self._fbu_remaining -= 1
+            else:
+                raise ValueError(f"unsupported RFB encoding {enc}")
 
-        del buf[:pos]
+        self._fbu_remaining = None
         self.rfb_update_in_flight = False
+        resized = self._fbu_resized
+        self._fbu_resized = None
         if resized is not None:
             rw, rh = resized
             self.width, self.height = rw, rh
             if self.trace:
                 print("TRACE_RESIZED", self.channel_id, f"{rw}x{rh}", flush=True)
             self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", rw, rh, 0)))
-        self.dirty_rects.extend(new_rects)
+        self._maybe_send_resize()
         self._maybe_emit_frame()
         self._maybe_request_update()
         return True
+
+    def _maybe_send_resize(self) -> None:
+        if (
+            self.closed
+            or self.rfb_stage != "running"
+            or not self.has_server_screens
+            or self.inflight_resize is not None
+            or self.pending_resize is None
+        ):
+            return
+        w, h, seq = self.pending_resize
+        self.pending_resize = None
+        self.inflight_resize = (w, h, seq, time.monotonic() + RESIZE_TIMEOUT_S)
+        self._emit_rfb(_rfb_set_desktop_size(w, h, self.screens))
+
+    def check_timeouts(self, now: float) -> None:
+        if self.closed or self.inflight_resize is None:
+            return
+        if now >= self.inflight_resize[3]:
+            self.inflight_resize = None
+            if (self.fb_w, self.fb_h) != (self.width, self.height) and self.fb_w > 0 and self.fb_h > 0:
+                self.width, self.height = self.fb_w, self.fb_h
+                self.dirty_full = True
+                self.need_full_frame = True
+                self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", self.fb_w, self.fb_h, 0)))
+            self._maybe_send_resize()
 
     def _maybe_request_update(self) -> None:
         if (
@@ -611,6 +727,7 @@ class RfbSession:
             or self.paused
             or self.rfb_update_in_flight
             or self.fb is None
+            or (self.pending_credit_rev is not None and self.dirty_full)
         ):
             return
         incremental = 0 if self.need_full_frame else 1
@@ -626,6 +743,7 @@ class RfbSession:
             or self.pending_credit_rev is not None
             or self.fb is None
             or not self.has_pixels
+            or (self.fb_w, self.fb_h) != (self.width, self.height)
         ):
             return
         if self.dirty_full:
@@ -644,6 +762,7 @@ class RfbSession:
         self.revision += 1
         rev = self.revision
         self.pending_credit_rev = rev
+        self.pending_credit_seq = self.resize_seq
 
         payload = bytearray(
             struct.pack(">IHHHH", rev, self.fb_w, self.fb_h, flags, len(rects))
@@ -657,19 +776,17 @@ class RfbSession:
         self.frame_bytes_emitted += len(payload)
         if self.trace:
             print("TRACE_FRAME", self.channel_id, rev, f"{self.fb_w}x{self.fb_h}", len(rects), len(payload), flush=True)
-        self.send_uc3(pack_host_msg(UC3H_FRAME, bytes(payload)))
+        self.send_uc3(pack_host_msg(UC3H_FRAME, bytes(payload), flags=self.resize_seq))
 
     def _handle_server_cut_text(self, text: bytes) -> None:
         now = time.monotonic()
-        if now > self.clip_copy_armed_until:
+        if not self.focused or now > self.clip_copy_armed_until:
             self.clip_copy_armed_until = 0.0
             self.dropped_server_cut_count += 1
             print("UC3_CLIP_DROPPED", self.channel_id, self.epoch, self.dropped_server_cut_count, flush=True)
             return
         self.clip_copy_armed_until = 0.0
-        clipped = text[:UC3_CLIP_MAX_BYTES]
-        # Ensure valid UTF-8 for Classic Scrap Manager bridge.
-        safe = clipped.decode("utf-8", "replace").encode("utf-8")[:UC3_CLIP_MAX_BYTES]
+        safe = _truncate_utf8(text, UC3_CLIP_MAX_BYTES)
         self.send_uc3(pack_host_msg(UC3H_CLIP_DATA, safe))
 
     def _sync_modifiers(self, modifiers: int) -> None:
@@ -717,16 +834,29 @@ class RfbSession:
             rev = struct.unpack_from(">I", payload, 0)[0]
             if self.trace:
                 print("TRACE_PRESENT", self.channel_id, rev, "pending=", self.pending_credit_rev, flush=True)
-            if self.pending_credit_rev is not None and rev == self.pending_credit_rev:
+            if (flags & UC3H_PRESENT_DROPPED) or (
+                self.pending_credit_rev is not None and rev == self.pending_credit_rev
+            ):
                 self.pending_credit_rev = None
                 self._maybe_emit_frame()
                 self._maybe_request_update()
+            return
+
+        if msg_type == UC3H_REFRESH:
+            if len(payload) != 0:
+                raise ValueError("invalid UC3H_REFRESH")
+            self.dirty_full = True
+            self.need_full_frame = True
+            self._maybe_emit_frame()
+            self._maybe_request_update()
             return
 
         if msg_type == UC3H_PAUSE:
             if len(payload) != 1:
                 raise ValueError("invalid UC3H_PAUSE")
             paused = payload[0] != 0
+            if paused:
+                self.clip_copy_armed_until = 0.0
             if paused != self.paused:
                 self.paused = paused
                 self.pause_transitions += 1
@@ -759,25 +889,37 @@ class RfbSession:
                 raise ValueError("resize out of bounds")
             if depth not in (16, 32):
                 raise ValueError("invalid resize pixel_depth")
+            self.resize_seq = flags
             if depth != self.pixel_depth:
                 self.pixel_depth = depth
                 self.dirty_full = True
             self.width, self.height = w, h
-            self.pending_credit_rev = None
+            if self.pending_credit_rev is not None and self.pending_credit_seq != self.resize_seq:
+                self.pending_credit_rev = None
             if self.trace:
-                print("TRACE_RESIZE", self.channel_id, f"{w}x{h}", flush=True)
-            if self.rfb_stage == "running":
-                self._emit_rfb(_rfb_set_desktop_size(w, h, self.screens))
+                print("TRACE_RESIZE", self.channel_id, f"{w}x{h}", self.resize_seq, flush=True)
+            if (w, h) == (self.fb_w, self.fb_h):
+                self.dirty_full = True
+                self._maybe_emit_frame()
+                self._maybe_request_update()
+            else:
+                self.pending_resize = (w, h, self.resize_seq)
+                self._maybe_send_resize()
             return
 
         if msg_type == UC3H_CLIP_ARM_COPY:
+            if len(payload) != 0:
+                raise ValueError("invalid UC3H_CLIP_ARM_COPY")
+            if not self.focused:
+                self.clip_copy_armed_until = 0.0
+                return
             self.clip_copy_armed_until = time.monotonic() + 3.0
             return
 
         if msg_type == UC3H_CLIP_PUT:
             if len(payload) > UC3_CLIP_MAX_BYTES:
                 raise ValueError("oversized UC3H_CLIP_PUT")
-            if self.rfb_stage == "running":
+            if self.focused and self.rfb_stage == "running":
                 self._emit_rfb(_rfb_client_cut_text(payload))
             return
 
@@ -793,13 +935,24 @@ class RfbSession:
         if len(payload) < 2 or self.rfb_stage != "running":
             return
         kind, _ = payload[0], payload[1]
+        if kind == UC3_INPUT_RELEASE_ALL:
+            self.release_all()
+            return
+        if kind == UC3_INPUT_MENU:
+            if len(payload) >= 3 and payload[2] != 0:
+                self.release_all()
+            return
+        if not self.focused:
+            return
         if kind in (UC3_INPUT_KEY_DOWN, UC3_INPUT_KEY_UP):
             if len(payload) < 8:
                 raise ValueError("truncated key input")
             vkey, _kflags, mods, _char, _rsv = struct.unpack_from(">BBHBB", payload, 2)
             self._sync_modifiers(mods)
             if kind == UC3_INPUT_KEY_DOWN:
-                ks = adb_to_keysym(vkey, mods)
+                ks = self.pressed_keys.get(vkey)
+                if ks is None:
+                    ks = adb_to_keysym(vkey, mods)
                 if ks is not None:
                     self.pressed_keys[vkey] = ks
                     self._emit_rfb(_rfb_key_event(True, ks))
@@ -838,22 +991,19 @@ class RfbSession:
                         out.extend(_rfb_pointer_event(self.pointer_buttons, self.pointer_x, self.pointer_y))
             if out:
                 self._emit_rfb(bytes(out))
-        elif kind == UC3_INPUT_RELEASE_ALL:
-            self.release_all()
-        elif kind == UC3_INPUT_MENU:
-            if len(payload) >= 3 and payload[2] != 0:
-                self.release_all()
 
 
 @dataclass
 class _ClientConn:
     sock: socket.socket
+    created_at: float = field(default_factory=time.monotonic)
     in_buf: bytearray = field(default_factory=bytearray)
     out_buf: bytearray = field(default_factory=bytearray)
     channel_id: int | None = None
     epoch: int = 0
     rfb: RfbSession | None = None
     closing_on_flush: bool = False
+    closing_since: float = 0.0
 
 
 class MuxRelay:
@@ -885,6 +1035,8 @@ class MuxRelay:
         self.active_channels: dict[int, _ClientConn] = {}
         self.closing_channels: dict[int, int] = {}  # channel_id -> retiring epoch
         self.clients: dict[int, _ClientConn] = {}  # fd -> _ClientConn
+        self.total_out_bytes: int = 0
+        self.fatal_error: BaseException | None = None
         self.hello_info: tuple[int, int, str] | None = None
         self.last_activity = time.monotonic()
 
@@ -917,11 +1069,28 @@ class MuxRelay:
         return self.next_epoch
 
     def _queue_mux(self, ch: int, epoch: int, flags: int, payload: bytes = b"") -> None:
-        self.mux_out.extend(pack_mux_frame(ch, epoch, flags, payload))
+        frame = pack_mux_frame(ch, epoch, flags, payload)
+        if len(self.mux_out) + len(frame) > MAX_MUX_OUT_BYTES:
+            raise ValueError("uc.mux outbound buffer overflow")
+        self.mux_out.extend(frame)
+
+    def _clear_client_out(self, conn: _ClientConn) -> None:
+        if conn.out_buf:
+            self.total_out_bytes = max(0, self.total_out_bytes - len(conn.out_buf))
+            conn.out_buf.clear()
 
     def _queue_uc3(self, conn: _ClientConn, data: bytes) -> None:
-        if not conn.closing_on_flush:
-            conn.out_buf.extend(data)
+        if conn.closing_on_flush or not data:
+            return
+        if (
+            len(conn.out_buf) + len(data) > MAX_CLIENT_OUT_BYTES
+            or self.total_out_bytes + len(data) > MAX_TOTAL_OUT_BYTES
+        ):
+            self._clear_client_out(conn)
+            self._retire_client(conn, send_mux_close=True, closed_reason=3)
+            return
+        conn.out_buf.extend(data)
+        self.total_out_bytes += len(data)
 
     def _retire_client(self, conn: _ClientConn, *, send_mux_close: bool, closed_reason: int | None = None) -> None:
         fd = conn.sock.fileno()
@@ -946,26 +1115,38 @@ class MuxRelay:
                 flush=True,
             )
         if self.menu is not None and conn.channel_id is not None:
-            self.menu.finish(("uc3", conn.channel_id), time.monotonic())
-        if closed_reason is not None and fd >= 0:
-            conn.out_buf.extend(pack_host_msg(UC3H_CLOSED, struct.pack(">I", closed_reason)))
-            conn.closing_on_flush = True
-            return
+            self.menu.finish(("uc3", conn.channel_id, conn.epoch), time.monotonic())
+        if closed_reason is not None and fd >= 0 and not conn.closing_on_flush:
+            pkt = pack_host_msg(UC3H_CLOSED, struct.pack(">I", closed_reason))
+            if (
+                len(conn.out_buf) + len(pkt) <= MAX_CLIENT_OUT_BYTES + len(pkt)
+                and self.total_out_bytes + len(pkt) <= MAX_TOTAL_OUT_BYTES + len(pkt)
+            ):
+                conn.out_buf.extend(pkt)
+                self.total_out_bytes += len(pkt)
+                conn.closing_on_flush = True
+                conn.closing_since = time.monotonic()
+                return
         self._drop_client(conn)
 
     def _drop_client(self, conn: _ClientConn) -> None:
         fd = conn.sock.fileno()
         self.clients.pop(fd, None)
-        try:
-            self.sel.unregister(conn.sock)
-        except (KeyError, ValueError):
-            pass
+        self._clear_client_out(conn)
+        conn.in_buf.clear()
+        if self.sel is not None:
+            try:
+                self.sel.unregister(conn.sock)
+            except (KeyError, ValueError):
+                pass
         try:
             conn.sock.close()
         except OSError:
             pass
 
     def _on_uc3_read(self, conn: _ClientConn) -> None:
+        if conn.closing_on_flush:
+            return
         try:
             chunk = conn.sock.recv(65536)
         except BlockingIOError:
@@ -977,23 +1158,33 @@ class MuxRelay:
             self._retire_client(conn, send_mux_close=True)
             return
         self.last_activity = time.monotonic()
+        if len(conn.in_buf) + len(chunk) > UC3_HOST_HDR_LEN + UC3_CLIP_MAX_BYTES + 4096:
+            self._retire_client(conn, send_mux_close=True, closed_reason=1)
+            return
         conn.in_buf.extend(chunk)
         try:
             while len(conn.in_buf) >= UC3_HOST_HDR_LEN:
                 msg_type, flags, length = struct.unpack_from(">HHI", conn.in_buf, 0)
-                if length > UC3_HOST_MAX_FRAME:
-                    raise ValueError("oversized uc3 host frame")
+                if conn.channel_id is None:
+                    if msg_type != UC3H_OPEN or length > 14 + UC3_MAX_APP_ID_LEN:
+                        raise ValueError("expected bounded UC3H_OPEN before Open")
+                else:
+                    max_len = UC3H_MSG_MAX_LEN.get(msg_type)
+                    if max_len is None or length > max_len:
+                        raise ValueError(f"invalid or oversized uc3 msg {msg_type}: {length}")
                 if len(conn.in_buf) < UC3_HOST_HDR_LEN + length:
                     return
                 payload = bytes(conn.in_buf[UC3_HOST_HDR_LEN : UC3_HOST_HDR_LEN + length])
                 del conn.in_buf[: UC3_HOST_HDR_LEN + length]
                 self._handle_uc3_frame(conn, msg_type, flags, payload)
+                if conn.closing_on_flush:
+                    return
         except Exception:
             self._retire_client(conn, send_mux_close=True, closed_reason=1)
 
     def _handle_uc3_frame(self, conn: _ClientConn, msg_type: int, flags: int, payload: bytes) -> None:
         if conn.channel_id is None:
-            if msg_type != UC3H_OPEN or len(payload) < 14:
+            if msg_type != UC3H_OPEN or len(payload) < 15:
                 raise ValueError("expected UC3H_OPEN")
             session_id, generation, width, height, depth, app_len = struct.unpack_from(">IIHHBB", payload, 0)
             if (
@@ -1005,7 +1196,7 @@ class MuxRelay:
             ):
                 raise ValueError("invalid UC3H_OPEN arguments")
             app_id = payload[14:].decode("ascii")
-            if app_id not in self.manifest:
+            if not APP_ID_RE.fullmatch(app_id) or app_id not in self.manifest:
                 raise ValueError(f"unapproved app_id {app_id!r}")
             ch = self._alloc_channel()
             if ch is None:
@@ -1034,9 +1225,9 @@ class MuxRelay:
         if msg_type == UC3H_MENU and len(payload) == 1 and self.menu is not None:
             now = time.monotonic()
             if payload[0]:
-                self.menu.begin(("uc3", conn.channel_id), now)
+                self.menu.begin(("uc3", conn.channel_id, conn.epoch), now)
             else:
-                self.menu.finish(("uc3", conn.channel_id), now)
+                self.menu.finish(("uc3", conn.channel_id, conn.epoch), now)
 
         if conn.rfb is not None:
             conn.rfb.on_uc3_message(msg_type, flags, payload)
@@ -1118,6 +1309,7 @@ class MuxRelay:
                 try:
                     sent = conn.sock.send(conn.out_buf)
                     del conn.out_buf[:sent]
+                    self.total_out_bytes = max(0, self.total_out_bytes - sent)
                 except BlockingIOError:
                     pass
                 except OSError:
@@ -1125,6 +1317,29 @@ class MuxRelay:
                     continue
             if conn.closing_on_flush and not conn.out_buf:
                 self._drop_client(conn)
+
+    def _check_deadlines(self, now: float) -> None:
+        for conn in list(self.clients.values()):
+            if conn.closing_on_flush:
+                if now - conn.closing_since >= CLOSE_DRAIN_TIMEOUT_S:
+                    self._drop_client(conn)
+            elif conn.channel_id is None:
+                if now - conn.created_at >= PRE_OPEN_TIMEOUT_S:
+                    self._drop_client(conn)
+            elif conn.rfb is not None:
+                conn.rfb.check_timeouts(now)
+
+    def _close_listeners(self) -> None:
+        for ln in self.listeners:
+            if self.sel is not None:
+                try:
+                    self.sel.unregister(ln)
+                except (KeyError, ValueError):
+                    pass
+            try:
+                ln.close()
+            except OSError:
+                pass
 
     def serve(self, stop: threading.Event) -> None:
         self.sel = selectors.DefaultSelector()
@@ -1141,31 +1356,53 @@ class MuxRelay:
                     break
                 if self.linux is not None and self.linux.poll() is not None:
                     break
-                # Refresh select write interest cleanly
                 mux_events = selectors.EVENT_READ | (selectors.EVENT_WRITE if self.mux_out else 0)
                 self.sel.modify(self.mux_port, mux_events, data="mux")
                 for conn in list(self.clients.values()):
-                    ev = selectors.EVENT_READ | (selectors.EVENT_WRITE if conn.out_buf else 0)
+                    if conn.closing_on_flush:
+                        ev = selectors.EVENT_WRITE if conn.out_buf else 0
+                    else:
+                        ev = selectors.EVENT_READ | (selectors.EVENT_WRITE if conn.out_buf else 0)
                     try:
-                        self.sel.modify(conn.sock, ev, data=conn)
+                        if ev:
+                            self.sel.modify(conn.sock, ev, data=conn)
+                        else:
+                            self._drop_client(conn)
                     except (KeyError, ValueError):
                         pass
                 for key, mask in self.sel.select(timeout=0.1):
                     if key.data == "mux":
-                        if mask & selectors.EVENT_READ:
-                            try:
+                        try:
+                            if mask & selectors.EVENT_READ:
                                 self._on_mux_read()
-                            except EOFError:
-                                for conn in list(self.active_channels.values()):
-                                    self._retire_client(conn, send_mux_close=False, closed_reason=1)
+                            if mask & selectors.EVENT_WRITE:
                                 self._flush_writes()
-                                return
-                        if mask & selectors.EVENT_WRITE:
-                            self._flush_writes()
+                        except Exception as exc:
+                            self.fatal_error = exc
+                            print("UC3_MUX_FATAL", type(exc).__name__, str(exc)[:120], flush=True)
+                            self._close_listeners()
+                            for conn in list(self.active_channels.values()):
+                                self._retire_client(conn, send_mux_close=False, closed_reason=1)
+                            deadline = time.monotonic() + 0.5
+                            while self.clients and time.monotonic() < deadline:
+                                try:
+                                    self._flush_writes()
+                                except OSError:
+                                    break
+                                if not self.clients:
+                                    break
+                                time.sleep(0.01)
+                            return
                     elif isinstance(key.data, tuple) and key.data[0] == "accept":
                         try:
                             peer, _ = key.fileobj.accept()
                         except BlockingIOError:
+                            continue
+                        if len(self.clients) >= MAX_CLIENTS:
+                            try:
+                                peer.close()
+                            except OSError:
+                                pass
                             continue
                         peer.setblocking(False)
                         for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
@@ -1178,12 +1415,22 @@ class MuxRelay:
                         self.sel.register(peer, selectors.EVENT_READ, data=conn)
                     elif isinstance(key.data, _ClientConn):
                         conn = key.data
-                        if mask & selectors.EVENT_READ:
+                        if (mask & selectors.EVENT_READ) and not conn.closing_on_flush:
                             self._on_uc3_read(conn)
-                        if mask & selectors.EVENT_WRITE and conn.sock.fileno() >= 0:
+                        if (mask & selectors.EVENT_WRITE) and conn.sock.fileno() >= 0:
                             self._flush_writes()
-                self._flush_writes()
+                self._check_deadlines(time.monotonic())
+                try:
+                    self._flush_writes()
+                except Exception as exc:
+                    self.fatal_error = exc
+                    print("UC3_MUX_FATAL", type(exc).__name__, str(exc)[:120], flush=True)
+                    self._close_listeners()
+                    for conn in list(self.active_channels.values()):
+                        self._retire_client(conn, send_mux_close=False, closed_reason=1)
+                    return
         finally:
+            self._close_listeners()
             for conn in list(self.clients.values()):
                 self._drop_client(conn)
             self.sel.close()

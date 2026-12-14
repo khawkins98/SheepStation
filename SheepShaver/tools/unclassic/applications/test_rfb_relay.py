@@ -107,6 +107,7 @@ class RfbSessionUnitTests(unittest.TestCase):
             send_mux=send_mux,
             send_uc3=send_uc3,
         )
+        sess.on_mux_ready()
         # Complete RFB 3.8 handshake
         sess.on_mux_data(b"RFB 003.008\n")
         self.assertEqual(bytes(mux_out), b"RFB 003.008\n")
@@ -127,6 +128,7 @@ class RfbSessionUnitTests(unittest.TestCase):
         self.assertEqual(msgs[1][0], "SetEncodings")
         self.assertIn(rr.RFB_ENC_EXTENDED_DESKTOP_SIZE, msgs[1][1])
         self.assertEqual(msgs[2], ("FramebufferUpdateRequest", 0, 0, 0, w, h))
+        sess.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
         return sess, mux_out, uc3_out
 
     def test_pixel_normalization_32bpp_and_16bpp(self):
@@ -271,6 +273,131 @@ class RfbSessionUnitTests(unittest.TestCase):
         self.assertIn(("KeyEvent", False, rr.XK_SHIFT_L), msgs3)
         self.assertIn(("PointerEvent", 0, 10, 20), msgs3)
 
+    def test_handshake_bounds_and_colourmap_framing(self):
+        # Data before UC3_MUX_READY fails closed.
+        sess0 = rr.RfbSession(1, 1, 1, 1, "geany", 64, 64, 32, lambda *_: None, lambda *_: None)
+        with self.assertRaises(ValueError):
+            sess0.on_mux_data(b"RFB 003.008\n")
+
+        # Non-3.8 banner rejected.
+        sess0.on_mux_ready()
+        with self.assertRaises(ValueError):
+            sess0.on_mux_data(b"RFB 003.007\n")
+
+        # Oversized security failure reason fails immediately instead of stalling.
+        sess1 = rr.RfbSession(1, 1, 1, 1, "geany", 64, 64, 32, lambda *_: None, lambda *_: None)
+        sess1.on_mux_ready()
+        sess1.on_mux_data(b"RFB 003.008\n")
+        with self.assertRaises(ValueError):
+            sess1.on_mux_data(b"\x00" + struct.pack(">I", 999999) + b"x" * 37)
+
+        # SetColourMapEntries decodes full 6-byte header (>BBHH) across fragmented chunks,
+        # leaving Bell and subsequent Raw update cleanly aligned.
+        sess, _, uc3_out = self._setup_session(64, 64, 32)
+        cmap = struct.pack(">BBHH", rr.RFB_S2C_SET_CMAP, 0, 0, 1) + struct.pack(">HHH", 1, 2, 3)
+        bell = bytes([rr.RFB_S2C_BELL])
+        raw = (
+            struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1)
+            + struct.pack(">HHHHi", 0, 0, 2, 2, rr.RFB_ENC_RAW)
+            + b"\x01\x02\x03\x00" * 4
+        )
+        blob = cmap + bell + raw
+        for i in range(len(blob)):
+            sess.on_mux_data(blob[i : i + 1])
+        self.assertEqual(len(uc3_out), 1)
+        self.assertEqual(uc3_out[0][0], rr.UC3H_FRAME)
+
+    def test_focus_clipboard_gate_utf8_and_key_repeat(self):
+        sess, mux_out, uc3_out = self._setup_session(64, 64, 32)
+        # Unfocused session must reject ARM_COPY, ServerCutText, PUT, and key input.
+        sess.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x00")
+        mux_out.clear()
+        sess.on_uc3_message(rr.UC3H_CLIP_ARM_COPY, 0, b"")
+        sess.on_mux_data(struct.pack(">BxxxI", rr.RFB_S2C_SERVER_CUT_TEXT, 4) + b"leak")
+        self.assertEqual(len(uc3_out), 0)
+        sess.on_uc3_message(rr.UC3H_CLIP_PUT, 0, b"nope")
+        sess.on_uc3_message(
+            rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0x00, 0, 0, ord("a"), 0)
+        )
+        self.assertEqual(len(mux_out), 0)
+
+        # Focused key repeat preserves original keysym even if Shift lifts mid-repeat.
+        sess.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
+        sess.on_uc3_message(
+            rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0x00, 0, rr.UC3_MOD_SHIFT, ord("A"), 0)
+        )
+        sess.on_uc3_message(
+            rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0x00, 0, 0, ord("a"), 0)
+        )
+        sess.on_uc3_message(
+            rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_UP, 0, 0x00, 0, 0, ord("a"), 0)
+        )
+        msgs = _parse_rfb_client_msgs(bytes(mux_out))
+        key_ups = [m for m in msgs if m[0] == "KeyEvent" and not m[1] and m[2] in (ord("A"), ord("a"))]
+        self.assertEqual(key_ups, [("KeyEvent", False, ord("A"))])
+
+        # UTF-8 truncation preserves codepoint boundary.
+        emoji_bytes = ("\U0001F600" * 20000).encode("utf-8")
+        trimmed = rr._truncate_utf8(emoji_bytes, rr.UC3_CLIP_MAX_BYTES)
+        self.assertLessEqual(len(trimmed), rr.UC3_CLIP_MAX_BYTES)
+        trimmed.decode("utf-8")
+
+    def test_resize_state_machine_refusal_depth_and_refresh(self):
+        sess, mux_out, uc3_out = self._setup_session(64, 64, 32)
+        # Resize before ExtendedDesktopSize screen IDs arrive queues without inventing screen 0.
+        sess.on_uc3_message(rr.UC3H_RESIZE, 1, struct.pack(">HHBB", 100, 80, 32, 0))
+        self.assertEqual(_parse_rfb_client_msgs(bytes(mux_out)), [])
+
+        # Server advertises screen ID 0x12345678 at 64x64 -> queued resize fires immediately!
+        ext0 = struct.pack(">Bxxx", 1) + struct.pack(">IHHHHI", 0x12345678, 0, 0, 64, 64, 0)
+        sess.on_mux_data(
+            struct.pack(">BBH", 0, 0, 1)
+            + struct.pack(">HHHHi", 0, 0, 64, 64, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+            + ext0
+        )
+        msgs = _parse_rfb_client_msgs(bytes(mux_out))
+        self.assertEqual(
+            msgs[-2],
+            ("SetDesktopSize", 100, 80, [(0x12345678, 0, 0, 100, 80, 0)]),
+        )
+        mux_out.clear()
+
+        # Server accepts client resize (x=1, y=0) and sends raw pixels -> UC3H_FRAME carries resize_seq=1.
+        ext1 = struct.pack(">Bxxx", 1) + struct.pack(">IHHHHI", 0x12345678, 0, 0, 100, 80, 0)
+        raw = b"\x11\x22\x33\x00" * (100 * 80)
+        sess.on_mux_data(
+            struct.pack(">BBH", 0, 0, 2)
+            + struct.pack(">HHHHi", 1, 0, 100, 80, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+            + ext1
+            + struct.pack(">HHHHi", 0, 0, 100, 80, rr.RFB_ENC_RAW)
+            + raw
+        )
+        frames = [m for m in uc3_out if m[0] == rr.UC3H_FRAME]
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][1], 1)  # flags == resize_seq == 1
+        uc3_out.clear()
+
+        # Server refuses resize (x=1, y=2) -> reconciles back to 100x80 via UC3H_RESIZED.
+        sess.on_uc3_message(rr.UC3H_RESIZE, 2, struct.pack(">HHBB", 200, 160, 32, 0))
+        ext_refuse = struct.pack(">Bxxx", 1) + struct.pack(">IHHHHI", 0x12345678, 0, 0, 100, 80, 0)
+        sess.on_mux_data(
+            struct.pack(">BBH", 0, 0, 1)
+            + struct.pack(">HHHHi", 1, 2, 100, 80, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+            + ext_refuse
+        )
+        self.assertTrue(any(m[0] == rr.UC3H_RESIZED and struct.unpack(">HHH", m[2])[:2] == (100, 80) for m in uc3_out))
+
+        # UC3H_PRESENT_DROPPED releases credit and UC3H_REFRESH triggers full-frame emission.
+        sess.on_uc3_message(rr.UC3H_PRESENT, rr.UC3H_PRESENT_DROPPED, struct.pack(">I", 999))
+        uc3_out.clear()
+        sess.on_uc3_message(rr.UC3H_RESIZE, 3, struct.pack(">HHBB", 100, 80, 16, 0))
+        self.assertTrue(any(m[0] == rr.UC3H_FRAME and m[1] == 3 for m in uc3_out))
+        uc3_out.clear()
+        sess.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", sess.pending_credit_rev))
+        uc3_out.clear()
+        sess.on_uc3_message(rr.UC3H_REFRESH, 0, b"")
+        self.assertTrue(any(m[0] == rr.UC3H_FRAME for m in uc3_out))
+
 
 class MuxRelayIntegrationTests(unittest.TestCase):
     def test_concurrent_apps_crash_isolation_and_unapproved_rejection(self):
@@ -354,6 +481,19 @@ class MuxRelayIntegrationTests(unittest.TestCase):
         c1c.connect(sock_path)
         c1c.sendall(rr.pack_host_msg(rr.UC3H_OPEN, struct.pack(">IIHHBB", 4, 1, 64, 64, 32, 7) + b"firefox"))
         self.assertEqual(_recv_mux_frame(linux_mux)[:3], (1, 4, rr.UC3_MUX_OPEN))
+
+        # Pre-Open non-OPEN or oversized message fails immediately without waiting for payload.
+        bogus = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(bogus.close)
+        bogus.connect(sock_path)
+        bogus.sendall(struct.pack(">HHI", rr.UC3H_OPEN, 0, 999999))
+        self.assertEqual(_recv_host_msg(bogus)[0], rr.UC3H_CLOSED)
+
+        # Broken mux_port records fatal_error, closes listeners, and retires active sessions.
+        linux_mux.close()
+        t.join(timeout=2)
+        self.assertIsNotNone(relay.fatal_error)
+        self.assertEqual(_recv_host_msg(c2)[0], rr.UC3H_CLOSED)
 
 
 if __name__ == "__main__":

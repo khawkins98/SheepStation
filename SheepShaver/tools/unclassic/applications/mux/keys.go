@@ -71,18 +71,21 @@ func WriteMuxFrame(w io.Writer, f MuxFrame) error {
 	if len(f.Payload) > MuxMaxPayload {
 		return fmt.Errorf("mux payload too large: %d", len(f.Payload))
 	}
-	var hdr [MuxHeaderLen]byte
-	binary.BigEndian.PutUint16(hdr[0:2], f.ChannelID)
-	binary.BigEndian.PutUint32(hdr[2:6], f.Epoch)
-	binary.BigEndian.PutUint16(hdr[6:8], f.Flags)
-	binary.BigEndian.PutUint32(hdr[8:12], uint32(len(f.Payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	if len(f.Payload) > 0 {
-		if _, err := w.Write(f.Payload); err != nil {
+	pkt := make([]byte, MuxHeaderLen+len(f.Payload))
+	binary.BigEndian.PutUint16(pkt[0:2], f.ChannelID)
+	binary.BigEndian.PutUint32(pkt[2:6], f.Epoch)
+	binary.BigEndian.PutUint16(pkt[6:8], f.Flags)
+	binary.BigEndian.PutUint32(pkt[8:12], uint32(len(f.Payload)))
+	copy(pkt[MuxHeaderLen:], f.Payload)
+	for len(pkt) > 0 {
+		n, err := w.Write(pkt)
+		if err != nil {
 			return err
 		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		pkt = pkt[n:]
 	}
 	return nil
 }
