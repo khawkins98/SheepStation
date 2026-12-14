@@ -50,6 +50,8 @@ static_assert(ATI_PM4_HOST_CONTEXT_DWORDS == ATI_RAGE128_3D_CONTEXT_DWORDS,
 	"owned host context must copy the complete parser context");
 static_assert(ATI_PM4_HOST_TEXTURE_MIPS == ATI_RAGE128_TEXTURE_PAIR_MIPS,
 	"owned host texture offsets must copy every parser mip");
+static_assert(ATI_PM4_HOST_FOG_TABLE_ENTRIES == ATI_RAGE128_FOG_TABLE_ENTRIES,
+	"owned host fog table must copy every hardware LUT entry");
 
 bool AtiPM4HostOwnedRenderRequest::Assign(
 	const AtiPM4HostRenderRequest *source)
@@ -88,6 +90,11 @@ bool AtiPM4HostOwnedRenderRequest::Assign(
 	tex_size_pitch = source->tex_size_pitch;
 	memcpy(tex_offsets, source->tex_offsets, sizeof(tex_offsets));
 	tex_offset_valid = source->tex_offset_valid;
+	fog_table_valid = source->fog_table_valid && source->fog_table != NULL;
+	if (fog_table_valid)
+		memcpy(fog_table, source->fog_table, sizeof(fog_table));
+	else
+		memset(fog_table, 0, sizeof(fog_table));
 	vram = source->vram;
 	vram_size = source->vram_size;
 	framebuffer_width = source->framebuffer_width;
@@ -116,6 +123,8 @@ AtiPM4HostRenderRequest AtiPM4HostOwnedRenderRequest::View(void) const
 	view.tex_size_pitch = tex_size_pitch;
 	view.tex_offsets = tex_offsets;
 	view.tex_offset_valid = tex_offset_valid;
+	view.fog_table = fog_table_valid ? fog_table : NULL;
+	view.fog_table_valid = fog_table_valid;
 	view.vram = vram;
 	view.vram_size = vram_size;
 	view.framebuffer_width = framebuffer_width;

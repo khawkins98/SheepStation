@@ -12772,7 +12772,9 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	                           uint32_t prim_tex_combine,
 	                           uint32_t tex_size_pitch,
 	                           const uint32_t *tex_offsets,
-	                           uint16_t tex_offset_valid)
+	                           uint16_t tex_offset_valid,
+	                           const uint8_t *fog_table,
+	                           bool fog_table_valid)
 {
 	/* The CPU renderer remains the complete fallback for setup modes the bounded
 	 * host lane declines. Retain the authored value in this ABI even though the
@@ -12876,6 +12878,12 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	 * offset and bits 30:21 are pitch in groups of eight pixels. Using
 	 * 64-byte/64-pixel units put valid Ps triangles on the wrong offscreen
 	 * surface with a pitch four times wider than the guest requested. */
+	/* Clean-room Rage 128 Pro offscreen render target support (per hardware
+	 * DST_PITCH_OFFSET + SC_* contract; scenario lead codingncaffeine/OpenPowerMac):
+	 * offscreen VRAM targets size their pitch/bounds by the scissor extent,
+	 * which can be narrower than the display framebuffer or lie high in VRAM. */
+	const uint32_t render_width = sc_right + 1u;
+	const uint32_t render_height = sc_bottom + 1u;
 	const uint64_t dst_byte_offset =
 	    (uint64_t)(dst_pitch_offset & 0x001fffffu) * 32u;
 	const uint32_t dst_pitch_pixels =
@@ -12884,20 +12892,22 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	    std::memory_order_acquire);
 	const uint32_t framebuffer_height = ati_live_framebuffer_height.load(
 	    std::memory_order_acquire);
+	(void)framebuffer_width;
+	(void)framebuffer_height;
 	const uint64_t dst_pitch_bytes =
 	    (uint64_t)dst_pitch_pixels * pixel_bytes;
-	if (dst_pitch_pixels == 0u || framebuffer_width == 0u ||
-	    framebuffer_height == 0u || framebuffer_width > dst_pitch_pixels ||
-	    dst_byte_offset + dst_pitch_bytes * framebuffer_height >
-	        PCI_ATI_DISPLAY_APER_SIZE)
+	if (dst_pitch_pixels == 0u || sc_right >= dst_pitch_pixels ||
+	    dst_byte_offset > PCI_ATI_DISPLAY_APER_SIZE ||
+	    dst_pitch_bytes * render_height >
+	        PCI_ATI_DISPLAY_APER_SIZE - dst_byte_offset)
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_DST_SURFACE,
 		                            reject_tuple, dst_pitch_pixels,
-		                            framebuffer_width, framebuffer_height,
+		                            render_width, render_height,
 		                            (uint32_t)dst_byte_offset);
 	AtiR100VisibleWriterProbe writer_probe(
 	    "pm4-3d-prim32", (uint32_t)dst_byte_offset,
-	    (uint32_t)dst_pitch_bytes, pixel_bytes, 0u, 0u, framebuffer_width,
-	    framebuffer_height,
+	    (uint32_t)dst_pitch_bytes, pixel_bytes, 0u, 0u, render_width,
+	    render_height,
 	    vertex_count / 3u);
 
 	uint8_t *vram = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
@@ -12905,7 +12915,7 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	 * still useful, but source remains UNKNOWN so this cannot license causality. */
 	AtiPixelLedgerWriter pixel_ledger("prim32", ATI_PIXEL_SOURCE_UNKNOWN,
 	    (uint32_t)dst_byte_offset, (uint32_t)dst_pitch_bytes,
-	    0u, 0u, framebuffer_width, framebuffer_height,
+	    0u, 0u, render_width, render_height,
 	    0u, 0u, 0u, 0u, 0u, pixel_bytes);
 
 	const bool z_test_enabled = (texture_cntl & 0x00000001u) != 0u;
@@ -12920,20 +12930,45 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	const uint32_t z_pitch_pixels = (z_pitch_reg & 0x0000ffffu) * 8u;
 	const bool z_tiled = (z_pitch_reg & 0x00010000u) != 0u;
 	const uint32_t z_func = (z_sten_cntl >> 4u) & 0x07u;
+	bool z_bounds_valid = true;
+	if (z_active) {
+		const uint32_t z_pitch_bytes = z_pitch_pixels * 2u;
+		const uint32_t max_z_x_bytes = sc_right * 2u;
+		uint64_t max_z_rel = AtiRage128TiledByteOffset(
+		    z_pitch_bytes, max_z_x_bytes, sc_bottom);
+		if (sc_bottom >= 16u) {
+			const uint64_t prev_tile_bottom = AtiRage128TiledByteOffset(
+			    z_pitch_bytes, max_z_x_bytes, (sc_bottom / 16u) * 16u - 1u);
+			if (prev_tile_bottom > max_z_rel)
+				max_z_rel = prev_tile_bottom;
+		}
+		if ((uint64_t)z_offset >= PCI_ATI_DISPLAY_APER_SIZE ||
+		    max_z_rel > PCI_ATI_DISPLAY_APER_SIZE - z_offset ||
+		    2u > PCI_ATI_DISPLAY_APER_SIZE - z_offset - max_z_rel)
+			z_bounds_valid = false;
+	}
 	/* The active Ps oracle is 16-bit, tiled, with no stencil state. Reject all
 	 * other depth layouts before a color or Z write rather than reading them as
 	 * a plausible linear uint16 array. */
 	if (z_active && (((z_sten_cntl & 0x00000006u) != 0u) ||
 	                 (z_sten_cntl & ~0x00000070u) != 0u || !z_tiled ||
-	                 z_func == 0u || z_pitch_pixels < framebuffer_width ||
-	                 z_offset >= PCI_ATI_DISPLAY_APER_SIZE))
+	                 z_func == 0u || z_pitch_pixels < render_width ||
+	                 !z_bounds_valid))
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_Z_STATE, reject_tuple,
 		                            z_pitch_pixels, z_func, z_active, z_tiled);
 
-	const bool alpha_enabled = (texture_cntl & 0x00000200u) != 0u;
+	const bool alpha_enabled =
+	    (texture_cntl & ATI_RAGE128_TEX_CNTL_ALPHA_EN) != 0u;
 	if (!AtiRage128BlendStateSupported(texture_cntl, misc_3d_state))
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_BLEND_STATE,
 		                            reject_tuple);
+	const bool fog_enabled =
+	    (texture_cntl & ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u;
+	const bool fog_table_enabled = fog_enabled &&
+	    (misc_3d_state & ATI_RAGE128_MISC_FOG_TABLE) != 0u;
+	if (fog_table_enabled && (!fog_table_valid || fog_table == NULL))
+		return ati_pm4_prim_reject(ATI_PRIM_REJECT_CONTEXT, reject_tuple,
+		                            texture_cntl, misc_3d_state);
 
 	/* SDK 6.6.3 separates global TEX_EN from the primary stage's datatype
 	 * and size fields. The old low-nibble/bit-31 decode read filter bits and
@@ -13332,7 +13367,7 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 		int32_t min_x = 0, max_x = 0, min_y = 0, max_y = 0;
 		if (!AtiRage128ClipTriangleScissor(
 		        min_x_f, max_x_f, min_y_f, max_y_f,
-		        framebuffer_width, framebuffer_height,
+		        render_width, render_height,
 		        sc_top_left, sc_bottom_right,
 		        &min_x, &max_x, &min_y, &max_y)) {
 			if (stats_on) ++call_stats.triangles_clipped;
@@ -13541,6 +13576,14 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 						if (mip.second_index < 32u)
 							call_stats.mip_mask |= 1u << mip.second_index;
 						}
+						/* Clean-room Rage 128 Pro TEX_CNTL_C bit 13 (0x2000) cutout:
+						 * ARGB1555 alpha=0 discards fragment before AEN override,
+						 * alpha test, blend, or Z write (scenario leads:
+						 * codingncaffeine/OpenPowerMac, amcchord/ClassicMac d5ca30c534). */
+						if ((texture_cntl &
+						     ATI_RAGE128_TEX_CNTL_TEX_ALPHA_CUTOUT) != 0u &&
+						    tex_fmt == 3u && ((texture_color >> 24u) & 0xffu) == 0u)
+							continue;
 						texture_color = AtiRage128ApplyTextureAlphaState(
 						    scale_3d_cntl, texture_color);
 						if (!AtiRage128CombineTexture(prim_tex_combine,
@@ -13734,15 +13777,29 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 						}
 					}
 
-					if ((texture_cntl & ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u) {
-						const float fog_factor =
+					if (fog_enabled) {
+						float fog_factor =
 						    l0 * v0.f + l1 * v1.f + l2 * v2.f;
+						if (fog_table_enabled) {
+							fog_factor = AtiRage128LookupFogTable(fog_table, z);
+						}
 						if (!AtiRage128FloatFinite(fog_factor))
 							continue;
 						pixel_color = AtiRage128ApplyFogRGBA(
 						    pixel_color,
 						    context[ATI_RAGE128_CTX_FOG_COLOR],
 						    fog_factor);
+					}
+					if ((texture_cntl &
+					     ATI_RAGE128_TEX_CNTL_ALPHA_TEST_EN) != 0u) {
+						const uint32_t alpha_func = (misc_3d_state >> 24u) & 7u;
+						const uint8_t alpha_ref =
+						    (uint8_t)(misc_3d_state & 0xffu);
+						const uint8_t frag_alpha =
+						    (uint8_t)(pixel_color >> 24u);
+						if (!AtiRage128AlphaCompare(
+						        alpha_func, frag_alpha, alpha_ref))
+							continue;
 					}
 					const uint32_t combined_color = pixel_color;
 					uint32_t destination_color = 0u;
@@ -13945,7 +14002,8 @@ static bool ati_pm4_host_execute_deferred(
 	    request.constant_color_valid, request.mc_src1_cntl,
 	    request.mc_src1_cntl_valid, request.prim_tex_cntl,
 	    request.prim_tex_combine,
-	    request.tex_size_pitch, request.tex_offsets, request.tex_offset_valid);
+	    request.tex_size_pitch, request.tex_offsets, request.tex_offset_valid,
+	    request.fog_table, request.fog_table_valid);
 }
 
 static unsigned ati_pm4_host_async_close_index(
@@ -14682,7 +14740,9 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 	                           uint32_t prim_tex_combine,
 	                           uint32_t tex_size_pitch,
 	                           const uint32_t *tex_offsets,
-	                           uint16_t tex_offset_valid)
+	                           uint16_t tex_offset_valid,
+	                           const uint8_t *fog_table,
+	                           bool fog_table_valid)
 {
 	/* Normalize once at the device seam so the CPU oracle, the Metal request
 	 * and any deferred copy all see the same value. Without this, Metal
@@ -14725,6 +14785,8 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 		request.tex_size_pitch = tex_size_pitch;
 		request.tex_offsets = tex_offsets;
 		request.tex_offset_valid = tex_offset_valid;
+		request.fog_table = fog_table;
+		request.fog_table_valid = fog_table_valid;
 		request.vram = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
 		request.vram_size = PCI_ATI_DISPLAY_APER_SIZE;
 		request.framebuffer_width = ati_live_framebuffer_width.load(
@@ -14797,7 +14859,8 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 				    constant_color, constant_color_valid,
 				    mc_src1_cntl, mc_src1_cntl_valid,
 				    prim_tex_cntl, prim_tex_combine,
-				    tex_size_pitch, tex_offsets, tex_offset_valid);
+				    tex_size_pitch, tex_offsets, tex_offset_valid,
+				    fog_table, fog_table_valid);
 				size_t first_diff = request.vram_size;
 				uint64_t diff_bytes = 0u;
 				for (size_t address = 0u; address < request.vram_size; ++address) {
@@ -14871,7 +14934,7 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 	                         constant_color, constant_color_valid,
 	                         mc_src1_cntl, mc_src1_cntl_valid, prim_tex_cntl,
 	                         prim_tex_combine, tex_size_pitch, tex_offsets,
-	                         tex_offset_valid);
+	                         tex_offset_valid, fog_table, fog_table_valid);
 }
 
 // The EXT pending flag + configure seam live in sheepshaver_glue.cpp (declared
