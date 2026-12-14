@@ -70,7 +70,7 @@ Upstream merge: kanjitalk755/macemu@e2a210ef
 | [`5ac6396c`](https://github.com/khawkins98/NewSheep/commit/5ac6396c11d70efaf5dc85ea4c16da9a95dc29e9) — VDE bridge networking exposed as UI option | [quentinmit VDE work](https://github.com/quentinmit/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db) | [kanjitalk755@06d8bc02 (PR #298, merged 2026-04-19)](https://github.com/kanjitalk755/macemu/commit/06d8bc02631b14a023ca29b1bd85bb1c129755db) |
 | [`396a7d36`](https://github.com/khawkins98/NewSheep/commit/396a7d36d363084439457e4189ffff39af2491dd) — SDL3 default backend + `UnlockTexture` blit-removal | [amcchord SDL3 fix](https://github.com/amcchord/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) | [kanjitalk755@e596e215](https://github.com/kanjitalk755/macemu/commit/e596e21583e488d8997f71e3b8509eb51792977e) |
 
-*For the December 2026 landings (`#48`, `#51`, `#52`, `#86`, `#87`, `#89`, `#91`, `#94`, `#99`, `#100`, `#101`, `#102`, `#103`, `#104`), exact credits, and the 2026-12-13 delta refresh, see [December 2026 findings](UPSTREAM-LINEAGE-SYNC.md#december-2026-findings) and [2026-12-13 Delta & Mac OS 9 Renaissance Refresh](UPSTREAM-LINEAGE-SYNC.md#2026-12-13-delta--mac-os-9-renaissance-refresh).*
+*For the December 2026 landings (`#48`, `#51`, `#52`, `#86`, `#87`, `#89`, `#91`, `#94`, `#99`, `#100`, `#101`, `#102`, `#103`, `#104`, `#105`, `#106`), exact credits, and the 2026-12-13 delta refresh, see [December 2026 findings](UPSTREAM-LINEAGE-SYNC.md#december-2026-findings) and [2026-12-13 Delta & Mac OS 9 Renaissance Refresh](UPSTREAM-LINEAGE-SYNC.md#2026-12-13-delta--mac-os-9-renaissance-refresh).*
 
 ---
 
