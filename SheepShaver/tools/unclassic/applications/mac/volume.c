@@ -478,7 +478,7 @@ int main(void)
     Rect button = {237, 380, 259, 510};
     action = NewControl(window, &button, (ConstStringPtr)"\pShare", true, 0, 0, 1, pushButProc, 0);
     if (!action) return 2;
-    status = "Sharing is off. One share per Mac boot.";
+    status = "Sharing is off. You may share once this session.";
     refresh();
     int busy = 0;
     while (!quit) {

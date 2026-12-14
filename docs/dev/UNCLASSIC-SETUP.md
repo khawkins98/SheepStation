@@ -14,7 +14,8 @@ emulator chosen for other Macs.
    An existing installation instead offers **Connect Workspace** to reconnect.
 2. Choose **Open Workspace**. The host needs a free boot slot and the GUI
    lease. The Linux VM starts first. Its user accounts, homes and installed
-   filesystem live in RAM. Linux runs offline. Mac OS 9 keeps product NAT. The Mac window appears after the workers are ready.
+   filesystem live in RAM. Linux runs offline. Mac OS 9 keeps product NAT.
+   The Mac window appears after the workers are ready.
 3. In Finder, open **Software Center** in the **Linux Applications**
    window. If the window is closed, open **Gallery → Linux Applications**.
    **Installed** shows the shortcuts available now. Type to search, use
@@ -25,7 +26,7 @@ emulator chosen for other Macs.
    Check the names at the bottom of the window. **Undo** cancels one
    change and **Undo All** restores both choices. To apply the changes,
    shut down from Finder and use **Open Workspace** again.
-4. Save documents on the Mac startup disk if they should survive restart.
+4. Save documents on the Mac startup disk to keep them between launches.
    Choose **File → Open Volume Sharing…** in Software Center or open the
    **Volume Sharing** icon. Choose the startup volume and click **Share**.
    This grants **every Linux app read and write access to the whole selected
@@ -40,9 +41,10 @@ emulator chosen for other Macs.
    in Linux. After an interrupted save, check the file and retry with a new
    name. Reopen the Finder folder if the listing has not updated.
 6. Quit the Linux apps, wait for saves to finish, then choose **Stop Sharing**.
-   Sharing cannot resume until the next boot. It cannot revoke data already
-   read. In Finder use **Special → Shut Down** and wait for the Mac to close.
-   The next boot starts with no shared volume.
+   Stopping cannot revoke data already read. In Finder use **Special →
+   Shut Down** and wait for the Mac to close. Use **Open Workspace** in
+   SheepStation to start another session with sharing off. **Special →
+   Restart** does not renew sharing.
 
 **Terminal** can open up to 12 times per documents workspace boot.
 Command-Q ends jobs and deletes the temporary home. If you type `exit`,
