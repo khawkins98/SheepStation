@@ -855,6 +855,12 @@ class AppDependencyNotices(unittest.TestCase):
         (licences / pr.DEP_MANIFEST).write_text(json.dumps(manifest))
         self.assertEqual(verify(), [])
 
+        gui = app / "Contents" / "MacOS" / "SheepStation"
+        for marker in (b"NS_UNCLASSIC_KIT", b"/unclassic/applications/connection.py"):
+            gui.write_bytes(binary + marker)
+            self.assertEqual(verify(), ["Contents/MacOS/SheepStation contains the Unclassic development bridge"])
+        gui.write_bytes(binary)
+
         # A crate the binary carries but the notices do not.
         (app / "Contents" / "MacOS" / "SheepStation").write_bytes(
             binary + b"/registry/src/index.crates.io-1/objc2-app-kit-0.3.2/src/x.rs")

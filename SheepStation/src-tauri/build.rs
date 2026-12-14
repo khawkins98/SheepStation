@@ -52,5 +52,19 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=IOKit");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
     }
+    // This controller belongs to a developer checkout. Resolve it only
+    // for the opt-in build, and fail that build if its source is missing.
+    // The release verifier also rejects a GUI with this dependency.
+    #[cfg(feature = "unclassic-dev")]
+    {
+        let controller =
+            std::path::Path::new("../../SheepShaver/tools/unclassic/applications/connection.py")
+                .canonicalize()
+                .expect("Unclassic needs a complete developer checkout");
+        let path = controller.to_str().expect("UTF-8 checkout path");
+        assert!(controller.is_file() && !path.contains(['\n', '\r']));
+        println!("cargo:rerun-if-changed={path}");
+        println!("cargo:rustc-env=UNCLASSIC_DEV_CONTROLLER={path}");
+    }
     tauri_build::build()
 }

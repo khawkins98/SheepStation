@@ -38,8 +38,7 @@ pub(crate) async fn unclassic(window: tauri::WebviewWindow, action: Action) -> R
 #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
 fn run(kit: std::ffi::OsString, action: Action) -> Response {
     use std::{path::Path, process::Command};
-    let controller = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../SheepShaver/tools/unclassic/applications/connection.py");
+    let controller = env!("UNCLASSIC_DEV_CONTROLLER");
     let verb = match action {
         Action::Status => "status",
         Action::Setup => "setup",

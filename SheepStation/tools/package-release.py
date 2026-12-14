@@ -2836,7 +2836,7 @@ def app_executable(app: Path) -> Path:
 def app_dependency_problems(app: Path,
                             metadata_loader: Callable[[], dict] = lambda: cargo_metadata(offline=True),
                             prod_loader: Callable[[], list] = pnpm_prod_tree) -> list[str]:
-    """Shipped crates/packages without a notice in `app`.
+    """Developer-only launch dependencies and shipped crates/packages without a notice in `app`.
 
     Three checks, in falling order of independence from the packaging step itself:
       1. every crate whose source path rustc embedded in the executable (panic locations) has a
@@ -2866,7 +2866,12 @@ def app_dependency_problems(app: Path,
 
     try:
         executable = app_executable(app)
-        witnessed = crates_in_binary(executable.read_bytes())
+        data = executable.read_bytes()
+        # A local feature build can share the release profile. Its controller
+        # depends on a build-host checkout and must never ship in the app.
+        if b"NS_UNCLASSIC_KIT" in data or b"/unclassic/applications/connection.py" in data:
+            problems.append(f"Contents/MacOS/{executable.name} contains the Unclassic development bridge")
+        witnessed = crates_in_binary(data)
     except (OSError, KeyError, ValueError) as error:
         problems.append(f"cannot read the app executable to check its crates: {error}")
     else:
