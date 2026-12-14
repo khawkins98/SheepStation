@@ -124,9 +124,26 @@ func profile(slot, home string) error {
 	return os.WriteFile(filepath.Join(home, ".config/galculator/galculator.conf"), []byte("[general]\nshow_menu_bar=FALSE\n"), 0600)
 }
 
+// start.sh creates a private parent for each fixed document user. Never
+// derive a launch root from the selected volume or a file chooser path.
+func launchParent(slot string) string {
+	if libraryApp(slot) != "" {
+		return "/home/editor" + slot
+	}
+	return os.Getenv("HOME")
+}
+
+func launchHome(slot, dir string) string {
+	if libraryApp(slot) != "" {
+		return filepath.Join(dir, "Home")
+	}
+	return dir
+}
+
 func worker(slot, dir string) (*exec.Cmd, error) {
 	var cmd *exec.Cmd
-	env := append(os.Environ(), "HOME="+dir, "XDG_RUNTIME_DIR="+dir)
+	home, runtime := launchHome(slot, dir), dir
+	env := os.Environ()
 	switch slot {
 	case "W":
 		cmd = exec.Command("/tmp/helper", "--rgb", "--browser")
@@ -137,29 +154,38 @@ func worker(slot, dir string) (*exec.Cmd, error) {
 		if name == "" {
 			return nil, errors.New("unknown worker")
 		}
+		// Keep compositor sockets and scratch files out of the Home
+		// folder shown by GTK, but inside the same disposable launch.
+		runtime = filepath.Join(dir, "run")
+		tmp := filepath.Join(dir, "tmp")
+		for _, path := range []string{home, runtime, tmp} {
+			if err := os.Mkdir(path, 0700); err != nil {
+				return nil, err
+			}
+		}
 		// A bus shared across launches can redirect a single-instance app
 		// into a stale compositor and leave thumbnail services behind.
 		cmd = exec.Command("/usr/bin/dbus-run-session", "--", "/tmp/library-helper", "--managed", name)
-		cmd.Dir = dir
-		env = append(env, "TMPDIR="+dir, "GSETTINGS_BACKEND=memory", "XDG_CURRENT_DESKTOP=XFCE")
+		cmd.Dir = home
+		env = append(env, "PWD="+home, "TMPDIR="+tmp, "GSETTINGS_BACKEND=memory", "XDG_CURRENT_DESKTOP=XFCE")
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = env
+	cmd.Env = append(env, "HOME="+home, "XDG_RUNTIME_DIR="+runtime)
 	cmd.Stderr = os.Stderr
 	return cmd, nil
 }
 
 func session(slot string, n int, input <-chan string, port io.Writer) error {
-	dir, e := os.MkdirTemp(os.Getenv("HOME"), "launch-")
+	dir, e := os.MkdirTemp(launchParent(slot), "launch-")
 	if e != nil {
 		return e
 	}
 	defer os.RemoveAll(dir) // best effort on error, verified on successful close
-	if e = profile(slot, dir); e != nil {
-		return e
-	}
 	cmd, e := worker(slot, dir)
 	if e != nil {
+		return e
+	}
+	if e = profile(slot, launchHome(slot, dir)); e != nil {
 		return e
 	}
 	stdin, e := cmd.StdinPipe()
