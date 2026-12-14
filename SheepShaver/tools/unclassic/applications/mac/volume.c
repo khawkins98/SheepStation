@@ -424,7 +424,7 @@ static void draw(void)
     text(18, 26, "Choose a volume to share with Linux");
     TextFont(3);
     TextSize(12);
-    text(18, 45, "To switch disks, shut down in Finder and reopen the workspace.");
+    text(18, 45, "After sharing, shut down in Finder and relaunch to switch disks.");
     if (!count) text(18, 70, "No writable local volumes available.");
     for (int i = 0; i < count; i++) {
         Str255 drive;
