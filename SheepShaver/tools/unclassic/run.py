@@ -1,6 +1,7 @@
 """One disposable Mac and one diskless Linux VM. Acquires a shared boot lease."""
 import argparse
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -16,11 +17,40 @@ import time
 sys.path.insert(0, str(TOOLS := Path(__file__).resolve().parents[1]))
 import apm
 import ata_driver
+from sheeplib import hfs
 import wayland_bridge
 from alpine.images import INITRD, KERNEL, LIVE
 
 
-def media(work, app, system, *, folder=False, workspace_disk=None):
+def gallery_window(data):
+    """Suggest one Finder window on the newly generated classic HFS disk."""
+    # Apple TN1150, finderInfo[2], documents the traditional open-window
+    # chain. Classic HFS stores drFndrInfo at MDB + 92. Touch only its
+    # third word in the fresh primary and alternate MDBs, never the boot
+    # blessing. Missing or unfamiliar metadata leaves manual navigation.
+    blocks = (hfs.MDB_OFFSET, len(data) - 2 * hfs.HFS_BLOCK_SIZE)
+    if blocks[1] <= blocks[0] or any(
+        data[b:b + 2] != b"BD" or data[b + 92:b + 116] != bytes(24)
+        for b in blocks
+    ):
+        return data
+    try:
+        volume = hfs.HfsVolume(io.BytesIO(data), size=len(data))
+        if volume.volname != "Gallery":
+            return data
+        _, folders = volume.catalog_records()
+    except hfs.HfsError:
+        return data
+    ids = [f.dirid for f in folders if f.parent == 2 and f.name == "Linux Applications"]
+    if len(ids) != 1 or not 16 <= ids[0] < volume.next_cnid:
+        return data
+    out = bytearray(data)
+    for b in blocks:
+        out[b + 100:b + 104] = ids[0].to_bytes(4, "big")
+    return bytes(out)
+
+
+def media(work, app, system, *, folder=False, workspace_disk=None, show_apps=False):
     # hfsutils edits an ordinary flat file. Its global .hcwd must be private.
     env = dict(os.environ, HOME=str(work))
     raw = work / "exchange.hfs"
@@ -38,6 +68,8 @@ def media(work, app, system, *, folder=False, workspace_disk=None):
         sp.run(["humount"], env=env, check=True)
     exchange = work / "gallery.dsk"
     data = b"LK" + raw.read_bytes()[2:]
+    if folder and show_apps:
+        data = gallery_window(data)
     exchange.write_bytes(apm.wrap_hfs_with_driver(
         data, ata_driver.driver_image(), writable=True, name="Gallery"))
     if workspace_disk is not None:

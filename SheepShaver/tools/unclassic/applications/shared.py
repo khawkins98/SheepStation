@@ -41,7 +41,10 @@ def session_media(work, apps, args, *, folder):
         return run.media(work, apps, args.system, folder=folder)
     if args.action != "workspace":
         raise ValueError("persistent disk outside workspace")
-    return run.media(work, apps, args.system, folder=folder, workspace_disk=disk)
+    return run.media(
+        work, apps, args.system, folder=folder, workspace_disk=disk,
+        show_apps=bool(getattr(args, "editors", None)),
+    )
 
 
 def bootstrap(linux, cancel, *, prepared=None):

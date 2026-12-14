@@ -23,6 +23,18 @@ class StoreTest(unittest.TestCase):
     def selection(self):
         return Selection(self.root, self.approved, "a" * 64)
 
+    def test_only_the_documents_workspace_requests_a_finder_window(self):
+        args = SimpleNamespace(action="workspace", system="seed", workspace_disk="disk")
+        with patch.object(shared.run, "media") as media:
+            shared.session_media(self.root, [], args, folder=True)
+            self.assertFalse(media.call_args.kwargs["show_apps"])
+            args.editors = {"mousepad": "fixture"}
+            shared.session_media(self.root, [], args, folder=True)
+            self.assertTrue(media.call_args.kwargs["show_apps"])
+            args.workspace_disk = None
+            shared.session_media(self.root, [], args, folder=True)
+            self.assertNotIn("show_apps", media.call_args.kwargs)
+
     def test_workspace_shell_and_desktop_are_independent(self):
         (self.root / "build").mkdir()
         pins = {}
