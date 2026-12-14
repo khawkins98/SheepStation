@@ -17,6 +17,7 @@ import time
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
+import app_prefs
 import catalog
 import documents
 import console
@@ -77,6 +78,8 @@ def bootstrap(linux, cancel, *, prepared=None):
             pending.extend(data)
             if b"NO FRAME PORT" in pending:
                 raise RuntimeError("no virtio port")
+            if token == ready and b"localhost login: " in pending:
+                raise RuntimeError("Linux startup failed")
             if token == ready and other in pending:
                 raise RuntimeError(
                     "Wayland helper does not match the selected application"
@@ -103,7 +106,8 @@ menu = MenuClock()
 # Shared Firefox has a larger menu than the standalone browser. Keep the
 # extra chords local to this transport and out of the Calculator slot.
 FIREFOX_ACTIONS = frozenset(
-    b"UW KEY " + name + b" 0" for name in b"location find next all undo".split()
+    b"UW KEY " + name + b" 0"
+    for name in b"location find next all undo cut copy paste".split()
 )
 
 
@@ -198,7 +202,7 @@ def relay(
                     line.extend(chunk)
                     while b"\n" in line:
                         record, _, line = line.partition(b"\n")
-                        if record.startswith(b"UE ") and slot in documents.EDITORS:
+                        if record.startswith(b"UE ") and slot in documents.ALL_EDITORS:
                             if (
                                 not frames.revision
                                 or line
@@ -351,9 +355,9 @@ def _serve_slot(slot, listener, mac, cancel, linux, port):
                 ):
                     raise ValueError("wrong generation")
                 print("WORKER", slot, attempt, started.split()[-1].decode(), flush=True)
-                app = line_from(port, 25, dead)
+                app = line_from(port, 35 if slot == "L" else 25, dead)
                 options = {}
-                if slot in documents.EDITORS:
+                if slot in documents.ALL_EDITORS:
                     options = documents.relay_options(slot, app)
                 else:
                     want = (
@@ -426,6 +430,8 @@ def mac_session(args, cmd):
 
 def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
     launch = run.linux_args(args.boot, work, False, args.live, work / "assets", True)
+    if "L" in listeners:
+        launch[launch.index("-m") + 1] = "6144M"
     launch += ["-device", "virtio-serial-device,id=ucport"]
     from contextlib import ExitStack
 
@@ -577,7 +583,11 @@ def channels(args, selected):
     # The helper profile, listener order and virtio ports must agree.
     slots = selected or "WCN"
     if getattr(args, "editors", None):
-        slots = slots.removesuffix("T") + documents.CHANNELS + "T"
+        slots = (
+            slots.removesuffix("T")
+            + "".join(documents.selected_editors(args.editors))
+            + "T"
+        )
     return slots + ("D" if getattr(args, "volumes", False) else "")
 
 
@@ -640,7 +650,8 @@ def prepare(args, rec, work, selected=None, *, companion=False):
     additions = []
     repo = args.repo[0]
     if editors is not None:
-        if not workspace or set(editors) != set(documents.EDITORS.values()):
+        documents.selected_editors(editors)
+        if not workspace:
             raise ValueError("documents require an approved workspace")
         repo, additions = documents.media(work, args)
     (assets / "repo.tar").symlink_to(repo.resolve())
@@ -664,8 +675,31 @@ def prepare(args, rec, work, selected=None, *, companion=False):
             raise ValueError("shell archive changed")
         extra.append(("shell.tar", archive))
         extra.append(("inputrc", HERE / "terminal/inputrc"))
-    if center and center.library is not None and ("C" in selected or editors):
-        extra.append(PLATINUM)
+    if center and center.library is not None:
+        state_root = getattr(args, "state", None)
+        prefs = (
+            app_prefs.load(state_root / ".uc-packages")
+            if state_root is not None and (state_root / ".uc-packages").is_dir()
+            else app_prefs.defaults()
+        )
+        if "C" in selected or editors:
+            rendered = app_prefs.render_platinum_css(PLATINUM[1].read_bytes(), prefs)
+            if rendered == PLATINUM[1].read_bytes():
+                extra.append(PLATINUM)
+            else:
+                css_path = work / "platinum.css"
+                css_path.write_bytes(rendered)
+                extra.append(("platinum.css", css_path))
+        if "C" in selected:
+            calc_conf = work / "galculator.conf"
+            calc_conf.write_bytes(app_prefs.render_galculator_conf(prefs))
+            extra.append(("galculator.conf", calc_conf))
+        if "W" in selected:
+            fx_js = app_prefs.render_firefox_user_js(prefs)
+            if fx_js:
+                fx_path = work / "firefox-prefs.js"
+                fx_path.write_bytes(fx_js)
+                extra.append(("firefox-prefs.js", fx_path))
     if sharing:
         extra.append(("volume", args.build / "volume"))
     if rec:

@@ -330,10 +330,15 @@ class Mousepad(unittest.TestCase):
             b"KEY saveas 0",
             b"KEY A 0",
             b"KEY window 0",
+            b"KEY cut 0",
+            b"KEY copy 0",
+            b"KEY paste 0",
+            b"KEY find 0",
             b"CLICK 511 383",
             b"GET 0 0",
         ]:
             self.assertTrue(launch.allowed(bytearray(b"UW " + command), False))
+            self.assertTrue(launch.library_allowed(bytearray(b"UW " + command), False))
             self.assertFalse(launch.allowed(b"UW " + command, True))
         for command in [
             b"KEY reload 0",

@@ -127,6 +127,7 @@ def runtime(kit, build, root):
     return argparse.Namespace(
         action="companion",
         documents=True,
+        expanded=all(name in files for name in provision.EXPANDED_PACKAGES),
         center=Selection(root, apps, base),
         build=build,
         state=build / "state",

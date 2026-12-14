@@ -5,9 +5,18 @@ tar -C /repo -xf /dev/vdb
 # Only these closed profiles can select packages and user accounts.
 profile=$(cat /tmp/profile)
 managed_terminal=no
+extra_apk=""
 case "$profile" in
-    MAGRTD|WMAGRTD|CMAGRTD|WCMAGRTD)
-        slots="M A G R T D"; apps=dbus
+    MAGRTD|WMAGRTD|CMAGRTD|WCMAGRTD|MAGRLPTD|WMAGRLPTD|CMAGRLPTD|WCMAGRLPTD)
+        case "$profile" in
+            # libreoffice-common (qt6-qtmultimedia) + ristretto/tumbler
+            # (ffmpeg-libavcodec) jointly trigger optional qt6-qtmultimedia-ffmpeg
+            # via install_if even though neither staged archive contains it.
+            # Exclude it strictly on *LP* so offline apk add stays deterministic.
+            *LP*) slots="M A G R L P T D"; extra_apk="!qt6-qtmultimedia-ffmpeg";;
+            *) slots="M A G R T D";;
+        esac
+        apps=dbus
         managed_terminal=yes
         case "$profile" in *C*) slots="C $slots"; apps="galculator $apps";; esac
         case "$profile" in W*) slots="W $slots"; apps="firefox $apps";; esac
@@ -33,17 +42,20 @@ case "$profile" in
     C) slots=C; apps=galculator;;
     *) exit 1;;
 esac
-apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway grim $apps font-dejavu xkeyboard-config
+apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway grim $apps font-dejavu xkeyboard-config $extra_apk
 if test -f /tmp/editors; then
     while read -r slot package binary deps; do
         apk --no-network --repositories-file /dev/null verify /repo/community/aarch64/"$package"-[0-9]*.apk
         owner=$(apk --no-network --repositories-file /dev/null info --who-owns "$binary")
+        provider=$package
+        if [ "$package" = libreoffice-writer ]; then provider=libreoffice-common; fi
         case "$owner" in
-            "$binary is owned by $package-"[0-9]*) ;;
+            "$binary is owned by $provider-"[0-9]*) ;;
             *) exit 1 ;;
         esac
     done </tmp/editors
 fi
+rm -rf /repo
 # Only library or workspace sessions with an independently approved shell archive get
 # Readline. Install before starting any unprivileged user processes.
 if test -f /tmp/shell.tar; then
@@ -56,7 +68,7 @@ fi
 modprobe virtio_console || true
 for slot in $slots; do
     case "$slot" in
-        M|A|G|R) user="editor$slot";;
+        M|A|G|R|L|P) user="editor$slot";;
         W) user=webapp;; C) user=calcapp;; N) user=notesapp;; T) user=termapp;; D) user=volumeapp;; esac
     adduser -D -s /bin/sh "$user"
     chmod 700 "/home/$user"
@@ -99,6 +111,9 @@ user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("browser.startup.homepage", "file:///tmp/www/index.html");
 user_pref("browser.toolbars.bookmarks.visibility", "never");
 PREFS
+if [ -f /tmp/firefox-prefs.js ]; then
+    cat /tmp/firefox-prefs.js >>/tmp/user.js
+fi
 # The calculator manager copies this file into each fresh launch home.
 # Keep the original keypad label size and leave the browser profile alone.
 if [ -f /tmp/platinum.css ]; then
@@ -129,7 +144,7 @@ if test -c /run/uc-C; then
 fi
 # Separate users keep an editor's D-Bus helpers and process cleanup
 # independent of its siblings. Only the volume service can mount /mac.
-for slot in M A G R; do
+for slot in M A G R L P; do
     if test -c "/run/uc-$slot"; then
         su -s /bin/sh "editor$slot" -c "exec /tmp/helper --manager $slot" </dev/null >/dev/null 2>&1 &
     fi

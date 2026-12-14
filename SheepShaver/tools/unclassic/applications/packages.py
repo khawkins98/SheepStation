@@ -3,6 +3,7 @@
 import argparse
 import base64
 import configparser
+import json
 import os
 from pathlib import Path
 import re
@@ -108,6 +109,11 @@ def main():
         action="store_true",
         help="run all four approved editors in a shared workspace",
     )
+    parser.add_argument(
+        "--expanded",
+        action="store_true",
+        help="add Writer and 2048 to a --documents workspace",
+    )
     parser.add_argument("--vnc", action="store_true")
     parser.add_argument("--connection", help=argparse.SUPPRESS)
     parser.add_argument("--workspace-id", help="require the registered workspace disk")
@@ -115,18 +121,29 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     for action in ("install", "remove"):
         actions.add_parser(action).add_argument("names", nargs="+", choices=APPS)
-    from mousepad.profiles import PROFILES
+    from mousepad.profiles import EXPANDED_PROFILES, PROFILES
 
     launches = ("open", "shell", "center", "volumes", "library", "workspace")
     actions.add_parser("prepare").add_argument(
-        "names", nargs="+", choices=(*PROFILES, "bash")
+        "names", nargs="+", choices=(*PROFILES, *EXPANDED_PROFILES, "bash")
     )
     actions.add_parser("cache").add_argument("names", nargs="+", choices=PROFILES)
     for action in ("list", "discover", "cancel-trial", "cache-abiword", *launches):
         actions.add_parser(action)
+    prefs_parser = actions.add_parser("prefs")
+    prefs_actions = prefs_parser.add_subparsers(dest="prefs_action", required=True)
+    prefs_actions.add_parser("show")
+    prefs_set = prefs_actions.add_parser("set")
+    prefs_set.add_argument("app")
+    prefs_set.add_argument("key")
+    prefs_set.add_argument("value")
+    prefs_reset = prefs_actions.add_parser("reset")
+    prefs_reset.add_argument("--app")
     args = parser.parse_args()
     if args.documents and args.action != "workspace":
         parser.error("--documents requires workspace")
+    if args.expanded and not args.documents:
+        parser.error("--expanded requires --documents")
     # Killing an interactive workspace at the demonstration time limit
     # risks leaving a persistent HFS volume mid-write.
     if args.timeout is None:
@@ -140,8 +157,25 @@ def main():
     with catalog._locked(
         args.state,
         packages=True,
-        write=args.action not in ("list", "discover", "open", "shell"),
+        write=args.action not in ("list", "discover", "open", "shell", "prefs")
+        or (args.action == "prefs" and args.prefs_action != "show"),
     ) as root:
+        if args.action == "prefs":
+            import app_prefs
+
+            if args.prefs_action == "show":
+                print(json.dumps(app_prefs.load(root), sort_keys=True))
+            elif args.prefs_action == "set":
+                value = app_prefs.parse_value(args.app, args.key, args.value)
+                print(
+                    json.dumps(
+                        app_prefs.update(root, args.app, args.key, value),
+                        sort_keys=True,
+                    )
+                )
+            elif args.prefs_action == "reset":
+                print(json.dumps(app_prefs.reset(root, args.app), sort_keys=True))
+            return
         apps, digest = current(root)
         if args.action == "discover":
             import trials

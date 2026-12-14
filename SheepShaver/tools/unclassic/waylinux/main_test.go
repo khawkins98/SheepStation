@@ -167,6 +167,9 @@ func TestBrowserKeys(t *testing.T) {
 func TestBrowserShortcutRelease(t *testing.T) {
 	t.Run("history", func(t *testing.T) { checkShortcut(t, browserKey("back"), 8, 105) })
 	t.Run("location", func(t *testing.T) { checkShortcut(t, firefoxActions["location"], 4, 38) })
+	t.Run("cut", func(t *testing.T) { checkShortcut(t, firefoxActions["cut"], 4, 45) })
+	t.Run("copy", func(t *testing.T) { checkShortcut(t, firefoxActions["copy"], 4, 46) })
+	t.Run("paste", func(t *testing.T) { checkShortcut(t, firefoxActions["paste"], 4, 47) })
 }
 
 func checkShortcut(t *testing.T, key stroke, modifier, code uint32) {

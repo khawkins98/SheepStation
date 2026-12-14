@@ -30,7 +30,7 @@ class UnclassicSessions {
     };
     // Graphical endpoints only. Never accept arbitrary filenames or
     // collide with the stream and store protocols in the same directory.
-    static constexpr size_t slotCount = 6;
+    static constexpr size_t slotCount = 8;
     Slot slots[slotCount];
     uint32_t serial = 0, owner = 0, grant = 0;
     bool sealed = false;
@@ -106,7 +106,7 @@ public:
         memset(d, 0, 4 * sizeof *d);
 #ifdef __APPLE__
         if (len < 22 || len > 53) return;
-        static constexpr char endpoints[] = "WCMAGR";
+        static constexpr char endpoints[] = "WCMAGRLP";
         static_assert(sizeof endpoints - 1 == slotCount, "Each endpoint needs a private slot");
         auto name = static_cast<const char *>(memchr(endpoints, m[12], sizeof endpoints - 1));
         if (!name) return;

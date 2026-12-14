@@ -108,6 +108,7 @@ def padded(n):
 PROFILES = {
     "W": b"UcWb", "C": b"UcCa",
     "M": b"UcMp", "A": b"UcAw", "G": b"UcGn", "R": b"UcRi",
+    "L": b"UcWr", "P": b"Uc20",
 }
 
 

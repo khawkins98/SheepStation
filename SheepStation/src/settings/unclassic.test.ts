@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { unclassicSettings, type UnclassicStatus } from "./unclassic.ts";
+import { nextLaunch, unclassicSettings, type UnclassicStatus } from "./unclassic.ts";
 
 const ready: UnclassicStatus = {
   connection: "enabled", ready: true, busy: false, problem: null, path: "/library",
@@ -72,4 +72,10 @@ it("never opens automatically during setup or re-enabling", async () => {
   vi.advanceTimersByTime(600);
   await ui.run("open");
   expect(request.mock.calls.slice(-2)).toEqual([["open"], ["status"]]);
+});
+
+it("renders expanded workspace app counts when expanded is true", () => {
+  expect(nextLaunch(3)).toBe("Firefox, Calculator and 5 built-in apps");
+  expect(nextLaunch(3, true)).toBe("Firefox, Calculator and 7 built-in apps");
+  expect(nextLaunch(0, true)).toBe("7 built-in apps only");
 });

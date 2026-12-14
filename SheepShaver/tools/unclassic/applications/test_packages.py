@@ -166,3 +166,14 @@ class Packages(unittest.TestCase):
             p.publish(root, {"firefox": "161.0-r0"}, digest)
             p.main()
             repair.assert_not_called()
+
+    def test_prefs_cli(self):
+        import app_prefs
+
+        cmd = ["packages.py", "--state", str(self.root), "prefs"]
+        with patch("sys.argv", cmd + ["set", "galculator", "show_menu_bar", "true"]):
+            p.main()
+        self.assertTrue(app_prefs.load(self.root / ".uc-packages")["galculator"]["show_menu_bar"])
+        with patch("sys.argv", cmd + ["reset", "--app", "galculator"]):
+            p.main()
+        self.assertFalse(app_prefs.load(self.root / ".uc-packages")["galculator"]["show_menu_bar"])

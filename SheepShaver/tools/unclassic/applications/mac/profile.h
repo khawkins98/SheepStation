@@ -17,7 +17,8 @@ static const AppProfile *matchProfile(uint32_t creator, const void *record, size
     static const AppProfile profiles[] = {
         {"1WUcWb", "Firefox"}, {"1CUcCa", "Calculator"},
         {"1MUcMp", "Mousepad"}, {"1AUcAw", "AbiWord"},
-        {"1GUcGn", "Gnumeric"}, {"1RUcRi", "Ristretto"}
+        {"1GUcGn", "Gnumeric"}, {"1RUcRi", "Ristretto"},
+        {"1LUcWr", "Writer"}, {"1PUc20", "2048"}
     };
     if (!record || length != 6) return NULL;
     const unsigned char signature[] = {creator >> 24, creator >> 16, creator >> 8, creator};

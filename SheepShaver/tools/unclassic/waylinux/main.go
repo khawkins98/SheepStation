@@ -149,7 +149,8 @@ var keys = map[string]point{
 // Fixed Ctrl chords for the shared Firefox Edit and Navigate menus.
 var firefoxActions = map[string]stroke{
 	"location": {38, 4}, "find": {33, 4}, "next": {34, 4},
-	"all": {30, 4}, "undo": {44, 4},
+	"all": {30, 4}, "undo": {44, 4}, "cut": {45, 4},
+	"copy": {46, 4}, "paste": {47, 4},
 }
 
 // Key interpretation is exclusive to the application that owns the seat.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,6 +68,10 @@ func libraryApp(slot string) string {
 		return "gnumeric"
 	case "R":
 		return "ristretto"
+	case "L":
+		return "libreoffice-writer"
+	case "P":
+		return "gnome-2048"
 	}
 	return ""
 }
@@ -121,7 +126,13 @@ func profile(slot, home string) error {
 	if e = os.WriteFile(filepath.Join(home, ".config/gtk-3.0/gtk.css"), css, 0600); e != nil {
 		return e
 	}
-	return os.WriteFile(filepath.Join(home, ".config/galculator/galculator.conf"), []byte("[general]\nshow_menu_bar=FALSE\n"), 0600)
+	conf := []byte("[general]\nshow_menu_bar=FALSE\n")
+	if custom, err := os.ReadFile("/tmp/galculator.conf"); err == nil {
+		conf = custom
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.WriteFile(filepath.Join(home, ".config/galculator/galculator.conf"), conf, 0600)
 }
 
 // start.sh creates a private parent for each fixed document user. Never
@@ -182,6 +193,53 @@ func worker(slot, dir string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
+func bridgeSocket(ln net.Listener, requests <-chan string, port io.Writer) error {
+	conn, err := ln.Accept()
+	ln.Close()
+	if err != nil {
+		// Listener closed cleanly before the worker connected (early exit or STOP).
+		return nil
+	}
+	defer conn.Close()
+	stopWrite := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case msg, ok := <-requests:
+				if !ok {
+					return
+				}
+				if _, err := io.WriteString(conn, msg+"\n"); err != nil {
+					return
+				}
+			case <-stopWrite:
+				return
+			}
+		}
+	}()
+	_, err = func() (int64, error) {
+		buf := make([]byte, 32*1024)
+		for {
+			n, rerr := conn.Read(buf)
+			if n > 0 {
+				if _, werr := port.Write(buf[:n]); werr != nil {
+					return 0, werr
+				}
+			}
+			if rerr != nil {
+				// A peer killed before reading a queued request delivers
+				// ECONNRESET on SOCK_STREAM rather than EOF; treat as clean close.
+				if errors.Is(rerr, io.EOF) || errors.Is(rerr, syscall.ECONNRESET) {
+					return 0, nil
+				}
+				return 0, rerr
+			}
+		}
+	}()
+	close(stopWrite)
+	return err
+}
+
 func session(slot string, n int, input <-chan string, port io.Writer) error {
 	dir, e := os.MkdirTemp(launchParent(slot), "launch-")
 	if e != nil {
@@ -195,32 +253,78 @@ func session(slot string, n int, input <-chan string, port io.Writer) error {
 	if e = profile(slot, launchHome(slot, dir)); e != nil {
 		return e
 	}
-	stdin, e := cmd.StdinPipe()
-	if e != nil {
-		return e
+	requests := make(chan string, 32)
+	defer close(requests)
+	drained := make(chan error, 1)
+	var stopBridge func()
+	if libraryApp(slot) != "" {
+		// Isolate library workers on a private socket so dbus-run-session and
+		// activated D-Bus services (e.g. SpiRegistry) cannot corrupt stdout.
+		sockPath := filepath.Join(dir, "run", "uc.sock")
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			return err
+		}
+		defer ln.Close()
+		if err = os.Chmod(sockPath, 0600); err != nil {
+			return err
+		}
+		exitR, exitW, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		defer exitR.Close()
+		defer exitW.Close()
+		cmd.Stdout = exitW
+		if err = cmd.Start(); err != nil {
+			return err
+		}
+		exitW.Close()
+		go func() {
+			_, _ = io.Copy(io.Discard, exitR)
+			exitR.Close()
+			ln.Close()
+		}()
+		stopBridge = func() { ln.Close() }
+		go func() { drained <- bridgeSocket(ln, requests, port) }()
+	} else {
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			return err
+		}
+		defer stdin.Close()
+		r, w, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		defer w.Close()
+		cmd.Stdout = w
+		if err = cmd.Start(); err != nil {
+			return err
+		}
+		w.Close()
+		go func() {
+			for msg := range requests {
+				if _, err := io.WriteString(stdin, msg+"\n"); err != nil {
+					return
+				}
+			}
+		}()
+		go func() { _, err := io.Copy(port, r); drained <- err }()
 	}
-	defer stdin.Close()
-	r, w, e := os.Pipe()
-	if e != nil {
-		return e
-	}
-	defer r.Close()
-	defer w.Close()
-	cmd.Stdout = w
-	if e = cmd.Start(); e != nil {
-		return e
-	}
-	w.Close()
 	pid := cmd.Process.Pid
 	// Keep the leader unreaped until signalling its group. Even if it
 	// exited early its numeric PID cannot have been reassigned.
-	drained := make(chan error, 1)
 	stopped := false
 	cleanup := func() error {
 		if stopped {
 			return nil
 		}
 		stopped = true
+		if stopBridge != nil {
+			stopBridge()
+		}
 		if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
 			return err
 		}
@@ -237,18 +341,7 @@ func session(slot string, n int, input <-chan string, port io.Writer) error {
 	if _, e = fmt.Fprintf(port, "START %d %d\n", n, pid); e != nil {
 		return e
 	}
-	go func() { _, err := io.Copy(port, r); drained <- err }()
 	stop := fmt.Sprintf("STOP %d", n)
-	// A capped queue allows teardown even when an app stops reading.
-	requests := make(chan string, 32)
-	defer close(requests)
-	go func() {
-		for msg := range requests {
-			if _, err := io.WriteString(stdin, msg+"\n"); err != nil {
-				return
-			}
-		}
-	}()
 	for {
 		select {
 		case msg, ok := <-input:

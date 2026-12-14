@@ -110,3 +110,17 @@ class Combined(unittest.TestCase):
             self.assertFalse(self.target.exists())
         with patch.object(combined, "MAX_APKS", 2):
             self.prepare("mousepad")
+
+    def test_expanded_set_uses_expanded_bounds_without_widening_core(self):
+        names = tuple(combined.ALL_MANAGED)
+        expected = dict([*INDEXES, SHARED])
+        for name in names:
+            apk = (f"community/aarch64/{name}-1-r0.apk", name.encode())
+            expected.update([apk])
+            self.archive(name, [*INDEXES, SHARED, apk])
+        with patch.object(combined, "MAX_APKS", 2):
+            with self.assertRaisesRegex(ValueError, "limit"):
+                self.prepare(*combined.MANIFEST)
+            path, _ = self.prepare(*names)
+            with tarfile.open(path) as tar:
+                self.assertEqual(len(tar.getmembers()), len(expected))

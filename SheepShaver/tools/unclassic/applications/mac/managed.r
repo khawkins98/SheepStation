@@ -31,7 +31,13 @@ resource 'MENU' (133) {
 resource 'MENU' (134) {
     134, textMenuProc, allEnabled, enabled, "Edit",
     { "Undo", noIcon, "Z", noMark, plain;
+      "-", noIcon, noKey, noMark, plain;
+      "Cut", noIcon, "X", noMark, plain;
+      "Copy", noIcon, "C", noMark, plain;
+      "Paste", noIcon, "V", noMark, plain;
       "Select All", noIcon, "A", noMark, plain;
+      "-", noIcon, noKey, noMark, plain;
+      "Find...", noIcon, "F", noMark, plain;
       "-", noIcon, noKey, noMark, plain;
       "Refresh Image", noIcon, "R", noMark, plain; }
 };

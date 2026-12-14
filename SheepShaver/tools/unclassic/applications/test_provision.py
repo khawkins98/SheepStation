@@ -727,6 +727,41 @@ assert not forbidden & sys.modules.keys()
         with self.assertRaises(FileExistsError):
             p.install(self.bundle, self.fresh, digest)
 
+    def test_expanded_roundtrip_and_partial_refusal(self):
+        self.approve("libreoffice-writer")
+        with self.assertRaisesRegex(ValueError, "incomplete expanded"):
+            p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        self.approve("gnome-2048")
+        digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        self.assertEqual(
+            set(json.loads((self.bundle / "manifest.json").read_bytes())["files"]),
+            set(p.LIMITS) | set(p.EXPANDED_PACKAGES),
+        )
+        self.assertEqual(p.install(self.bundle, self.fresh, digest), self.fresh)
+        _, args = workspace.prepared(self.fresh, self.fresh / "state")
+        self.assertIn("--documents", args)
+        self.assertIn("--expanded", args)
+        status = connection.manage(self.fresh, "status")
+        self.assertTrue(status["expanded"])
+
+        # Partial expanded bundle must be rejected before installation.
+        (self.bundle / "packages/gnome-2048.tar").unlink()
+        manifest = self.bundle / "manifest.json"
+        data = json.loads(manifest.read_bytes())
+        del data["files"]["packages/gnome-2048.tar"]
+        raw = p._json(data)
+        manifest.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "incomplete expanded"):
+            p.install(self.bundle, self.base / "partial", pin(raw))
+
+        # Removing both expanded approval pointers on an expanded kit must fail check_installed.
+        for pointer in (self.fresh / "state/.uc-packages").glob("approved-libreoffice-writer-*"):
+            pointer.unlink()
+        for pointer in (self.fresh / "state/.uc-packages").glob("approved-gnome-2048-*"):
+            pointer.unlink()
+        with self.assertRaisesRegex(ValueError, "incomplete expanded"):
+            p.check_installed(self.fresh)
+
 
 if __name__ == "__main__":
     unittest.main()

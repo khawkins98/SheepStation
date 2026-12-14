@@ -28,7 +28,7 @@ import catalog
 import featured
 import workspace
 from alpine.images import INITRD, KERNEL, LIVE
-from mousepad.profiles import MANIFEST
+from mousepad.profiles import EXPANDED, MANIFEST
 
 # Desktop mode needs only the shared launchers and the document worker.
 # Regenerate their pins instead of redistributing unrelated build products.
@@ -59,6 +59,10 @@ LIMITS = {
     "packages/active.json": 4096,
     "packages/base.tar": 300 * MIB,
     **{f"packages/{name}.tar": 300 * MIB for name in MANIFEST},
+}
+EXPANDED_PACKAGES = {
+    "packages/libreoffice-writer.tar": 448 * MIB,
+    "packages/gnome-2048.tar": 300 * MIB,
 }
 BASH = "packages/bash.tar"
 HEX = r"[0-9a-f]{64}"
@@ -252,7 +256,7 @@ def _inputs(kit, root, system_sha256, raw):
     return inputs
 
 
-def _launch_inputs(kit, root, active):
+def _launch_inputs(kit, root, active, *, expanded_required=False):
     inputs = {}
     for prefix, names in BUILDS.items():
         pins = {}
@@ -277,7 +281,22 @@ def _launch_inputs(kit, root, active):
         pin = _read(pointer, 64).decode("ascii")
         catalog._hex(pin, HEX)
         inputs[f"packages/{name}.tar"] = (root / f"trial-{name}-{pin}.tar", pin)
+    expanded = {}
+    for name in EXPANDED:
+        pointer = root / f"approved-{name}-{base}"
+        if not os.path.lexists(pointer):
+            continue
+        pin = _read(pointer, 64).decode("ascii")
+        catalog._hex(pin, HEX)
+        expanded[f"packages/{name}.tar"] = (root / f"trial-{name}-{pin}.tar", pin)
+    if (expanded or expanded_required) and len(expanded) != len(EXPANDED):
+        raise ValueError("incomplete expanded workspace packages")
+    inputs.update(expanded)
     return inputs
+
+
+def _limit(name):
+    return EXPANDED_PACKAGES.get(name, LIMITS.get(name, 300 * MIB))
 
 
 def check_installed(kit):
@@ -286,9 +305,11 @@ def check_installed(kit):
     # content under the package lock, independent of this readiness check.
     root = kit / "state/.uc-packages"
     active = _active(root)
-    inputs = _launch_inputs(kit, root, active)
+    config = json.loads(_read(kit / "kit.json", 8192))
+    expanded_required = isinstance(config, dict) and config.get("expanded") is True
+    inputs = _launch_inputs(kit, root, active, expanded_required=expanded_required)
     for name, (path, _) in inputs.items():
-        _file(path, LIMITS.get(name, 300 * MIB))
+        _file(path, _limit(name))
     return active
 
 
@@ -316,7 +337,7 @@ def export(source: Path, destination: Path, system_sha256: str, *, raw=None) -> 
             raise ValueError("check the workspace before exporting")
         inputs = _inputs(source, root, system_sha256, raw)
         sizes = {
-            name: _file(path, LIMITS.get(name, 300 * MIB))
+            name: _file(path, _limit(name))
             for name, (path, _) in inputs.items()
         }
         # A misconfigured system path could point at a different person's
@@ -353,6 +374,11 @@ def _manifest(source, sha256):
     limits = LIMITS.copy()
     if BASH in files:
         limits[BASH] = 300 * MIB
+    has_expanded = [name for name in EXPANDED_PACKAGES if name in files]
+    if has_expanded:
+        if len(has_expanded) != len(EXPANDED_PACKAGES):
+            raise ValueError("incomplete expanded setup inventory")
+        limits.update(EXPANDED_PACKAGES)
     if files.keys() != limits.keys():
         raise ValueError("unexpected setup inventory")
     for name, limit in limits.items():
@@ -448,6 +474,8 @@ def install(source: Path, destination: Path, sha256: str, *, companion=False) ->
                 site=str(destination / "site.tar"),
                 sha256=files["site.tar"]["sha256"],
             )
+            if all(name in files for name in EXPANDED_PACKAGES):
+                config["expanded"] = True
             raw = _json(config)
             if len(raw) > 8192:
                 raise ValueError("workspace paths too long")

@@ -6,11 +6,14 @@
 
 static WindowPtr window;
 static ControlHandle launch[appCount], change[2], undo;
-static const OSType creators[] = {'UcWb', 'UcCa', 'UcSh', 'UcMp', 'UcAw', 'UcGn', 'UcRi'};
+static const OSType creators[] = {
+    'UcWb', 'UcCa', 'UcSh', 'UcMp', 'UcAw', 'UcGn', 'UcRi', 'UcWr', 'Uc20'
+};
 static const unsigned char *const names[] = {
     (ConstStringPtr)"\pFirefox", (ConstStringPtr)"\pCalculator", (ConstStringPtr)"\pTerminal",
     (ConstStringPtr)"\pMousepad", (ConstStringPtr)"\pAbiWord",
-    (ConstStringPtr)"\pGnumeric", (ConstStringPtr)"\pRistretto"
+    (ConstStringPtr)"\pGnumeric", (ConstStringPtr)"\pRistretto",
+    (ConstStringPtr)"\pWriter", (ConstStringPtr)"\p2048"
 };
 static char versions[2][32];
 static int installed = -1, desired, offline, busy, quit;
@@ -36,8 +39,8 @@ static void readVersions(void)
 }
 
 static Library *library;
-static int documents(void) { return library && library->documents; }
-static int shortcuts(void) { return documents() ? appCount : 3; }
+static int documents(void) { return library ? library->documents : 0; }
+static int shortcuts(void) { return !documents() ? 3 : documents() == 2 ? appCount : 7; }
 static void openApp(int row);
 
 static int available(int row)
@@ -52,7 +55,9 @@ static AppClick lastChange = { .row = -1 };
 enum { gestureModifiers = cmdKey | shiftKey | ControlKey | optionKey |
                           rightShiftKey | rightControlKey | rightOptionKey };
 static int compact(void) { return documents() && view == installedView; }
-enum { compactTop = 90, compactPitch = 31 };
+static short compactTop(void) { return shortcuts() > 7 ? 86 : 90; }
+static short compactPitch(void) { return shortcuts() > 7 ? 24 : 31; }
+static short compactButtonOffset(void) { return shortcuts() > 7 ? 1 : 5; }
 static ControlHandle ready;
 static ControlHandle tabs[4], previous, next, clear, filter, action, cancelTrial;
 static TEHandle search;
@@ -152,7 +157,7 @@ static void libraryControls(void)
     for (int i = 0; i < shortcuts(); i++) {
         int position = rowPosition(i);
         if (position >= 0) {
-            short y = compact() ? compactTop + position * compactPitch + 5 :
+            short y = compact() ? compactTop() + position * compactPitch() + compactButtonOffset() :
                 121 + 70 * position;
             MoveControl(launch[i], 436, y);
             if (i < 2) MoveControl(change[i], 336, y);
@@ -402,9 +407,10 @@ static int libraryHit(Point p, int extend, int *row)
         return 1;
     }
     if (!browsing()) {
-        int top = compact() ? compactTop : 98;
-        int pitch = compact() ? compactPitch : 70;
-        if (p.h >= 16 && p.h < 330 && p.v >= top && p.v < 308) {
+        int top = compact() ? compactTop() : 98;
+        int pitch = compact() ? compactPitch() : 70;
+        int bottom = compact() ? top + shortcuts() * pitch : 308;
+        if (p.h >= 16 && p.h < 330 && p.v >= top && p.v < bottom) {
             for (int i = 0; i < shortcuts(); i++)
                 if (rowPosition(i) == (p.v - top) / pitch) *row = focus = i;
             refresh();
@@ -554,29 +560,33 @@ static void paintLibrary(void)
     if (n < row[2]) textPart(18, 354, desc + n, row[2] - n, 490);
 }
 
-// Fit all seven shortcuts and the normal Featured controls on a
+// Fit up to nine shortcuts and the normal Featured controls on a
 // 640x480 desktop without paging or shrinking the native buttons.
 static void drawInstalled(int i, int position)
 {
     static const char *const detail[] = {
         "", "", "Quit clears home and jobs", "Text editor",
-        "Word processor", "Spreadsheet", "Image viewer"
+        "Word processor", "Spreadsheet", "Image viewer",
+        "Office document", "Sliding tile game"
     };
-    short y = compactTop + compactPitch * position;
-    Rect icon = {y + 7, 24, y + 23, 40};
+    short pitch = compactPitch();
+    short y = compactTop() + pitch * position;
+    short iconTop = y + (pitch < 28 ? 4 : 7);
+    Rect icon = {iconTop, 24, iconTop + 16, 40};
     shade(16, y, 510, y + 1, (RGBColor){0xcccc, 0xcccc, 0xcccc});
     if (focus == i) {
-        shade(16, y + 1, 328, y + compactPitch, (RGBColor){0xeeee, 0xf333, 0xffff});
-        shade(16, y + 1, 19, y + compactPitch, (RGBColor){0x2222, 0x4444, 0x8888});
+        shade(16, y + 1, 328, y + pitch, (RGBColor){0xeeee, 0xf333, 0xffff});
+        shade(16, y + 1, 19, y + pitch, (RGBColor){0x2222, 0x4444, 0x8888});
     }
     PlotIconID(&icon, atNone, ttNone, 201 + i);
     TextFont(0);
     TextSize(12);
-    MoveTo(50, y + 20);
+    short baseline = y + (pitch < 28 ? 16 : 20);
+    MoveTo(50, baseline);
     DrawString(names[i]);
     TextFont(3);
     TextSize(i < 2 && pendingChange(i, installed, desired, offline) ? 12 : 10);
-    text(162, y + 20, i < 2 ? appState(i, installed, desired, offline, 1) : detail[i]);
+    text(162, baseline, i < 2 ? appState(i, installed, desired, offline, 1) : detail[i]);
 }
 
 static void draw(void)
@@ -843,7 +853,7 @@ int main(void)
     SetPort(window);
     readVersions();
     for (int i = 0; i < shortcuts(); i++) {
-        short y = compact() ? compactTop + i * compactPitch + 5 : 65 + 70 * i;
+        short y = compact() ? compactTop() + i * compactPitch() + compactButtonOffset() : 65 + 70 * i;
         launch[i] = button(436, y, 74, (ConstStringPtr)"\pOpen");
         if (!launch[i]) return 2;
         if (i < 2) {

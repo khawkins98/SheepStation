@@ -39,10 +39,13 @@ static int readProfile(void)
     SLOT=='C' ? (ConstStringPtr)"\pUnClassic Calculator" : appTitle)
 #define ABOUT_TEXT (SLOT=='W' ? "\pFirefox on ARM64 Linux. Offline pages only." : \
     SLOT=='C' ? "\pUse Return for equals or Escape to clear." : \
+    SLOT=='P' ? "\p2048 on ARM64 Linux. Use arrow keys to play, Command-N for New Game, Command-Z to Undo." : \
     "\pShared offline Linux session. File and Edit send standard shortcuts. Linux home is temporary. Shared disk changes may persist.")
 #define STATUS_PREFIX (SLOT=='W' ? "Offline  /  QuickTime RGB" : "Wayland  /  ARM64")
 #define READY_TEXT (SLOT=='W' ? "Click a link or type in a field" : \
-    SLOT=='C' ? "Click buttons or type an expression" : "Home clears on quit. Use File > Open Volume Sharing...")
+    SLOT=='C' ? "Click buttons or type an expression" : \
+    SLOT=='P' ? "Arrow keys move tiles  /  Command-N for New Game" : \
+    "Home clears on quit. Use File > Open Volume Sharing...")
 #elif defined(UNCLASSIC_EDITOR)
 #ifdef UNCLASSIC_LIBRARY
 #include "library.h"
@@ -361,8 +364,12 @@ static void choose(long cmd)
     case editorEdit:
         if (!DOCUMENT_CLIENT) break;
         if (item == 1) enqueue("UW KEY undo 0\n");
-        if (item == 2) enqueue("UW KEY all 0\n");
-        if (item == 4) enqueue("UW GET 0 0\n");
+        if (item == 3) enqueue("UW KEY cut 0\n");
+        if (item == 4) enqueue("UW KEY copy 0\n");
+        if (item == 5) enqueue("UW KEY paste 0\n");
+        if (item == 6) enqueue("UW KEY all 0\n");
+        if (item == 8) enqueue("UW KEY find 0\n");
+        if (item == 10) enqueue("UW GET 0 0\n");
         break;
 #endif
 #ifndef UNCLASSIC_EDITOR
@@ -371,9 +378,12 @@ static void choose(long cmd)
     case 131:
         if (SLOT != 'W') break;
         if (item == 1) enqueue("UW KEY undo 0\n");
-        if (item == 2) enqueue("UW KEY all 0\n");
-        if (item == 4) enqueue("UW KEY find 0\n");
-        if (item == 5) enqueue("UW KEY next 0\n");
+        if (item == 3) enqueue("UW KEY cut 0\n");
+        if (item == 4) enqueue("UW KEY copy 0\n");
+        if (item == 5) enqueue("UW KEY paste 0\n");
+        if (item == 6) enqueue("UW KEY all 0\n");
+        if (item == 8) enqueue("UW KEY find 0\n");
+        if (item == 9) enqueue("UW KEY next 0\n");
         break;
 #endif
 #ifdef UNCLASSIC_MANAGED
@@ -429,8 +439,11 @@ static void mouse(EventRecord *e)
     case inGoAway:
         if (TrackGoAway(w, p)) {
 #ifdef DOCUMENT_CLIENT
-            /* Let Linux offer to save before retiring a document. */
-            if (DOCUMENT_CLIENT && attached) { enqueue("UW KEY close 0\n"); break; }
+            /* Let Linux offer to save before retiring a document, or quit 2048. */
+            if (DOCUMENT_CLIENT && attached) {
+                enqueue(SLOT == 'P' ? "UW KEY quit 0\n" : "UW KEY close 0\n");
+                break;
+            }
 #endif
             quit = 1;
         }
@@ -490,12 +503,34 @@ int main(void)
     // Ristretto is a viewer. Do not promise document creation or editing.
     if (SLOT == 'R') {
         MenuHandle file = GetMenuHandle(editorFile);
+        MenuHandle edit = GetMenuHandle(editorEdit);
         DisableItem(file, 1);
         DisableItem(file, 2);
         DisableItem(file, 5);
         DisableItem(file, 6);
-        DisableItem(GetMenuHandle(editorEdit), 1);
-        DisableItem(GetMenuHandle(editorEdit), 2);
+        DisableItem(edit, 1);
+        DisableItem(edit, 3);
+        DisableItem(edit, 4);
+        DisableItem(edit, 5);
+        DisableItem(edit, 6);
+        DisableItem(edit, 8);
+    }
+    // 2048 is a game: keep New Game, Quit, Undo, and Refresh Image active.
+    if (SLOT == 'P') {
+        MenuHandle file = GetMenuHandle(editorFile);
+        MenuHandle edit = GetMenuHandle(editorEdit);
+        SetMenuItemText(file, 1, (ConstStringPtr)"\pNew Game");
+        DisableItem(file, 2);
+        DisableItem(file, 3);
+        DisableItem(file, 5);
+        DisableItem(file, 6);
+        DisableItem(file, 8);
+        DisableItem(file, 13);
+        DisableItem(edit, 3);
+        DisableItem(edit, 4);
+        DisableItem(edit, 5);
+        DisableItem(edit, 6);
+        DisableItem(edit, 8);
     }
 #else
     SetMenuBar(GetNewMBar(128));
@@ -510,8 +545,9 @@ int main(void)
     // Keep an exposed edge to click when switching between adjacent
     // documents, even on the minimum 640 by 480 desktop.
     if (DOCUMENT_CLIENT) {
-        short column = SLOT == 'M' ? 1 : SLOT == 'A' ? 2 : SLOT == 'G' ? 3 : 4;
-        left = 8 + column * (left - 8) / 5;
+        short column = SLOT == 'M' ? 1 : SLOT == 'A' ? 2 : SLOT == 'G' ? 3 :
+                       SLOT == 'R' ? 4 : SLOT == 'L' ? 5 : 6;
+        left = 8 + column * (left - 8) / 7;
     }
 #endif
     OffsetRect(&r, left, 7 + (qd.screenBits.bounds.bottom - r.bottom) / 2);

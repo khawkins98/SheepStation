@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -29,7 +33,7 @@ func TestManagedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fixture.Close()
-	for _, letter := range "WCMAGR" {
+	for _, letter := range "WCMAGRLP" {
 		var profile, label, name string
 		var action int
 		if _, err := fmt.Fscan(fixture, &profile, &action, &label, &name); err != nil || len(profile) != 6 || profile[1] != byte(letter) {
@@ -100,7 +104,7 @@ func TestManagedCommands(t *testing.T) {
 
 func TestDocumentSocketPaths(t *testing.T) {
 	t.Setenv("HOME", "/mac")
-	for _, slot := range []string{"M", "A", "G", "R"} {
+	for _, slot := range []string{"M", "A", "G", "R", "L", "P"} {
 		parent := launchParent(slot)
 		if parent != "/home/editor"+slot {
 			t.Fatal(parent)
@@ -108,7 +112,7 @@ func TestDocumentSocketPaths(t *testing.T) {
 		// Linux sockaddr_un.sun_path includes the trailing NUL. Budget
 		// ten digits for MkdirTemp and both numeric sway socket fields.
 		root := filepath.Join(parent, "launch-4294967295")
-		for _, socket := range []string{"run/wayland-1", "run/sway-ipc.4294967295.4294967295.sock", "tmp/dbus-0123456789"} {
+		for _, socket := range []string{"run/wayland-1", "run/sway-ipc.4294967295.4294967295.sock", "run/uc.sock", "tmp/dbus-0123456789"} {
 			if path := filepath.Join(root, socket); len(path) >= 108 {
 				t.Fatal("socket path too long", path)
 			}
@@ -134,5 +138,79 @@ func TestLibraryBookmark(t *testing.T) {
 		} else if !os.IsNotExist(err) {
 			t.Fatal("bookmark without volume service")
 		}
+	}
+}
+
+func TestBridgeSocketIsolationAndClose(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "uc.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make(chan string, 1)
+	var port bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- bridgeSocket(ln, requests, &port) }()
+
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "LIBRARY 42 /usr/bin/gnome-2048\n"); err != nil {
+		t.Fatal(err)
+	}
+	requests <- "UW GET 0 0"
+	buf := make([]byte, 32)
+	n, err := conn.Read(buf)
+	if err != nil || string(buf[:n]) != "UW GET 0 0\n" {
+		t.Fatal(n, err, string(buf[:n]))
+	}
+	conn.Close()
+	close(requests)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if port.String() != "LIBRARY 42 /usr/bin/gnome-2048\n" {
+		t.Fatal(port.String())
+	}
+
+	// Listener closing before worker dials unblocks cleanly with nil error.
+	ln2, err := net.Listen("unix", filepath.Join(dir, "uc2.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln2.Close()
+	req2 := make(chan string)
+	close(req2)
+	if err := bridgeSocket(ln2, req2, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Peer reset after an unread request (ECONNRESET on SIGKILL) must return nil.
+	ln3, err := net.Listen("unix", filepath.Join(dir, "uc3.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req3 := make(chan string, 1)
+	var port3 bytes.Buffer
+	done3 := make(chan error, 1)
+	go func() { done3 <- bridgeSocket(ln3, req3, &port3) }()
+	conn3, err := net.Dial("unix", filepath.Join(dir, "uc3.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := conn3.(*net.UnixConn).SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Control(func(fd uintptr) {
+		_ = syscall.SetsockoptLinger(int(fd), syscall.SOL_SOCKET, syscall.SO_LINGER, &syscall.Linger{Onoff: 1, Linger: 0})
+	})
+	req3 <- "UW GET 0 0"
+	conn3.Close()
+	close(req3)
+	if err := <-done3; err != nil {
+		t.Fatal(err)
 	}
 }

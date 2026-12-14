@@ -36,14 +36,18 @@ int main(void)
 {
     testInputPoll();
     const uint32_t signatures[] = {
-        0x55635762, 0x55634361, 0x55634d70, 0x55634177, 0x5563476e, 0x55635269
+        0x55635762, 0x55634361, 0x55634d70, 0x55634177,
+        0x5563476e, 0x55635269, 0x55635772, 0x55633230
     };
-    const char *records[] = {"1WUcWb", "1CUcCa", "1MUcMp", "1AUcAw", "1GUcGn", "1RUcRi"};
-    for (unsigned i = 0; i < 6; i++) {
+    const char *records[] = {
+        "1WUcWb", "1CUcCa", "1MUcMp", "1AUcAw",
+        "1GUcGn", "1RUcRi", "1LUcWr", "1PUc20"
+    };
+    for (unsigned i = 0; i < 8; i++) {
         const AppProfile *p = matchProfile(signatures[i], records[i], 6);
-        assert(p && p->record[1] == "WCMAGR"[i]);
+        assert(p && p->record[1] == "WCMAGRLP"[i]);
         assert(strlen(p->name) + strlen(" - UnClassic") <= 31);
-        for (unsigned j = 0; j < 6; j++) {
+        for (unsigned j = 0; j < 8; j++) {
             if (i == j) continue;
             assert(!matchProfile(signatures[j], records[i], 6));
             char mixed[6];

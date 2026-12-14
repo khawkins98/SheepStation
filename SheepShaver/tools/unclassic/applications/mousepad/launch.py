@@ -27,7 +27,8 @@ from mousepad.profiles import EXPERIMENTS, MANIFEST, PROFILES, executable
 # Never enable these actions for a browser or forward arbitrary keysyms.
 KEYS = frozenset(
     b"space backspace enter escape tab period minus up down left right "
-    b"pageup pagedown home new window open save saveas close quit undo all".split()
+    b"pageup pagedown home new window open save saveas close quit undo all "
+    b"cut copy paste find".split()
 )
 
 

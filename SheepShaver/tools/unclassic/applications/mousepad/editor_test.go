@@ -8,7 +8,7 @@ import (
 )
 
 func TestTrialIsNotManaged(t *testing.T) {
-	for _, name := range []string{"gnome-2048", "libreoffice-writer"} {
+	for _, name := range []string{"kcalc"} {
 		if _, err := editorTarget([]string{"--managed", name}); err == nil {
 			t.Fatal("trial entered managed session", name)
 		}
@@ -132,8 +132,12 @@ func TestManagedEditorTarget(t *testing.T) {
 		return
 	}
 	for app, want := range map[string]string{
-		"mousepad": "/usr/bin/mousepad", "abiword": "/usr/bin/abiword",
-		"gnumeric": "/usr/bin/gnumeric-1.12.60", "ristretto": "/usr/bin/ristretto",
+		"mousepad":           "/usr/bin/mousepad",
+		"abiword":            "/usr/bin/abiword",
+		"gnumeric":           "/usr/bin/gnumeric-1.12.60",
+		"ristretto":          "/usr/bin/ristretto",
+		"libreoffice-writer": "/usr/lib/libreoffice/program/soffice.bin",
+		"gnome-2048":         "/usr/bin/gnome-2048",
 	} {
 		if got, err := editorTarget([]string{"--managed", app}); err != nil || got != want {
 			t.Fatal(app, got, err)

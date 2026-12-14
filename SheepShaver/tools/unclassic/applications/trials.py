@@ -14,19 +14,19 @@ import catalog
 import library_index
 import shared
 from alpine import stage
-from mousepad.profiles import MANIFEST, PROFILES, executable
+from mousepad.profiles import ALL_MANAGED, EXPANDED, EXPANDED_PROFILES, MANIFEST, PROFILES, managed_executable
 
 
 def program(name):
     # Bash is an optional dependency of the native terminal. It never
     # becomes a Finder trial or a selectable desktop executable.
-    return "/bin/bash" if name == "bash" else executable(name)
+    return "/bin/bash" if name == "bash" else managed_executable(name)
 
 
 def commands(name):
     # Only the host's static, independently reviewed short names can ever
     # reach the Alpine installer. The Classic client has no install command.
-    if name not in (*PROFILES, "bash") or not re.fullmatch(
+    if name not in (*PROFILES, *EXPANDED_PROFILES, "bash") or not re.fullmatch(
         r"[a-z][a-z0-9-]{0,30}", name
     ):
         raise ValueError("unsupported application")
@@ -41,7 +41,7 @@ def commands(name):
                 "font-dejavu",
                 "xkeyboard-config",
                 name,
-                *MANIFEST[name].dependencies,
+                *ALL_MANAGED[name].dependencies,
             )
         )
     )
@@ -96,9 +96,17 @@ def prepare(args, root, digest, name, cancel):
         disk = work / "indexes.tar"
         stage.archive(work, stage.INDEXES, disk)
         vm = argparse.Namespace(
-            boot=args.boot, live=args.live, browser=False, applications=False
+            boot=args.boot,
+            live=args.live,
+            browser=False,
+            applications=False,
+            trial=name if name == "libreoffice-writer" else None,
         )
-        plan = stage.select_packages(work, stage.session(vm, disk, resolve, cancel))
+        plan = stage.select_packages(
+            work,
+            stage.session(vm, disk, resolve, cancel),
+            writer=name == "libreoffice-writer",
+        )
         fill(work, base, plan, cancel)
         candidate = work / "trial.tar"
         stage.archive(work, [*stage.INDEXES, *plan], candidate)
@@ -107,10 +115,15 @@ def prepare(args, root, digest, name, cancel):
         if cancel.signum:
             raise SystemExit(128 + cancel.signum)
         pin = shared.digest(candidate)
-        if name != "bash":
+        if name in MANIFEST:
             from mousepad.desktop import discover
 
             discover(candidate, pin, name)
+        elif name in EXPANDED:
+            from icons.experiment import artwork
+            from icons.resources import suite
+
+            suite(artwork(name))
         candidate.chmod(0o400)
         with candidate.open("rb") as stream:
             os.fsync(stream.fileno())
@@ -131,10 +144,23 @@ def validate(name, plan, reply):
             path,
         )
     ]
+    provider = ALL_MANAGED[name].provider if name in ALL_MANAGED else None
+    if provider:
+        owner_versions = [
+            Path(path).name[:-4]
+            for path in plan
+            if re.fullmatch(
+                rf"(?:main|community)/aarch64/{provider}-[0-9][A-Za-z0-9._+~-]*-r[0-9]+\.apk",
+                path,
+            )
+        ]
+    else:
+        owner_versions = versions
     if (
         len(versions) != 1
+        or len(owner_versions) != 1
         or reply.splitlines().count(
-            f"{program(name)} is owned by {versions[0]}".encode()
+            f"{program(name)} is owned by {owner_versions[0]}".encode()
         )
         != 1
     ):
@@ -142,7 +168,7 @@ def validate(name, plan, reply):
 
 
 def approval(root, digest, name):
-    if name not in (*PROFILES, "bash"):
+    if name not in (*PROFILES, *EXPANDED_PROFILES, "bash"):
         raise ValueError("unsupported approval")
     try:
         pin = catalog._read(root / f"approved-{name}-{digest}", 64).decode("ascii")
@@ -151,10 +177,11 @@ def approval(root, digest, name):
     if not re.fullmatch("[a-f0-9]{64}", pin):
         raise ValueError("bad trial approval")
     archive = root / f"trial-{name}-{pin}.tar"
+    limit = (448 if name == "libreoffice-writer" else 300) * 1024 * 1024
     if (
         not archive.is_file()
         or archive.is_symlink()
-        or archive.stat().st_size > 300 * 1024 * 1024
+        or archive.stat().st_size > limit
         or shared.digest(archive) != pin
     ):
         raise ValueError("unapproved trial archive")
@@ -163,6 +190,14 @@ def approval(root, digest, name):
 
 def approved(root, digest):
     return {name: item for name in PROFILES if (item := approval(root, digest, name))}
+
+
+def approved_expanded(root, digest):
+    return {
+        name: item
+        for name in EXPANDED_PROFILES
+        if (item := approval(root, digest, name))
+    }
 
 
 class Queue:
@@ -288,10 +323,16 @@ def launch(args, root, digest, cancel, *, owner=None):
     archives = approved(root, digest)
     found = discoveries(archives)
     desktop = getattr(args, "documents", False)
+    expanded = getattr(args, "expanded", False)
+    if expanded and not desktop:
+        raise ValueError("--expanded requires --documents")
     if owner is not None and (not desktop or args.action != "companion"):
         raise ValueError("companion requires a complete shared desktop")
     if desktop and set(found) != set(MANIFEST):
         raise ValueError("prepare every approved document application first")
+    extra = approved_expanded(root, digest) if expanded else {}
+    if expanded and set(extra) != set(EXPANDED):
+        raise ValueError("prepare every approved expanded application first")
     # A separately requested desktop must neither depend on nor consume
     # a legacy trial scheduled for a future isolated session.
     queue = None if desktop else Queue(root, digest, archives)
@@ -337,8 +378,9 @@ def launch(args, root, digest, cancel, *, owner=None):
     options.update(
         volumes=plan.workspace or owner is not None,
         shell_archive=approval(root, digest, "bash"),
-        editors=archives if desktop else None,
+        editors={**archives, **extra} if desktop else None,
     )
     args.center.queue = queue
-    args.center.library = library_index.resources(*args.repo, frozenset(found))
+    available = frozenset(found) | (frozenset(extra) if expanded else frozenset())
+    args.center.library = library_index.resources(*args.repo, available)
     return shared.launch(argparse.Namespace(**options), cancel, plan.slots, owner=owner)

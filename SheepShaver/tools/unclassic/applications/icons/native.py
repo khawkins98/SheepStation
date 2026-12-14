@@ -24,9 +24,9 @@ def shortcut(work, build, pin, repo, versions, library=None, documents=None):
     if library is not None:
         resources[b"ULib"] = library[b"ULib"]
     if documents is not None:
-        if library is None or len(documents) != 4:
+        if library is None or len(documents) not in (4, 6):
             raise ValueError("missing document profiles")
-        resources[b"UDsk"] = [(128, b"MAGR")]
+        resources[b"UDsk"] = [(128, b"MAGR" if len(documents) == 4 else b"MAGRLP")]
         icons.extend(documents)
     for rid, images in enumerate(icons, 201):
         for kind, payload in suite(images).items():

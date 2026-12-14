@@ -22,7 +22,7 @@ typedef struct {
 
 static const char *const actionNames[] = {
     "", "firefox", "galculator", "mousepad", "abiword", "gnumeric",
-    "ristretto", "libreoffice-writer"
+    "ristretto", "libreoffice-writer", "gnome-2048"
 };
 
 // Only describe changes confirmed by the host. A disconnect can leave
@@ -74,7 +74,7 @@ static int parseLibrary(Library *lib, const uint8_t *data, size_t size)
         const uint8_t *row = data + off;
         unsigned n = row[0], v = row[1], d = row[2], action = row[5];
         if (!n || n > 127 || !v || v > 63 || d > 160 || row[3] > 7 ||
-            row[4] > 1 || action > 7 || 6 + n + v + d > size - off) return 0;
+            row[4] > 1 || action > 8 || 6 + n + v + d > size - off) return 0;
         for (unsigned j = 0; j < n + v + d; j++)
             if (row[6+j] < 32 || row[6+j] > 126) return 0;
         if (action && (strlen(actionNames[action]) != n ||
@@ -93,43 +93,48 @@ static int parseLibrary(Library *lib, const uint8_t *data, size_t size)
     return 1;
 }
 
-enum { terminalAction = 8, appCount = 7 };
+enum { terminalAction = 9, appCount = 9 };
 
 // The catalogue alone does not grant immediate launch. Require the exact
-// shared image contract and all six approved packages, never a partial
-// set, a future trial ID or a display name supplied by the catalogue.
+// shared image contract and all approved packages for the workspace mode,
+// never a partial set or a display name supplied by the catalogue.
 static int enableDocuments(Library *lib, const void *record, size_t length)
 {
-    if (!record || length != 4 || memcmp(record, "MAGR", 4)) return 0;
+    int mode = 0;
+    if (record && length == 4 && !memcmp(record, "MAGR", 4)) mode = 1;
+    else if (record && length == 6 && !memcmp(record, "MAGRLP", 6)) mode = 2;
+    else return 0;
     unsigned actions = 0;
     for (int i = 0; i < lib->count; i++) {
         unsigned id = lib->rows[i][5];
         if (id) actions |= 1u << id;
     }
-    if (actions != 0x7e) return 0; // UCL1 ids 1 through 6.
+    unsigned expected = mode == 2 ? 0x1feu : 0x7eu;
+    if (actions != expected) return 0;
     static const uint8_t shell[] = {
         8, 8, 0, 6, 0, terminalAction,
         'T','e','r','m','i','n','a','l','B','u','i','l','t',' ','i','n'
     };
     lib->rows[lib->count] = shell;
-    lib->documents = 1;
+    lib->documents = mode;
     return 1;
 }
 
 // Finder order starts with the three original shortcuts. In shared mode
-// the four document action IDs already match their Finder row indices.
+// the document action IDs already match their Finder row indices.
 static int shortcutRow(int id)
 {
     if (id == 1 || id == 2) return id - 1;
     if (id == terminalAction) return 2;
-    return id >= 3 && id <= 6 ? id : -1;
+    return id >= 3 && id <= 8 ? id : -1;
 }
 
 // Opening uses the running set only. A queued install cannot launch,
 // and a queued removal keeps its shortcut until the next session.
 static int runningShortcut(int row, int installed, int documents)
 {
-    if (row < 0 || row >= (documents ? appCount : 3)) return 0;
+    int limit = documents == 2 ? appCount : documents == 1 ? 7 : 3;
+    if (row < 0 || row >= limit) return 0;
     return row >= 2 || (installed >= 0 && (installed & (1 << row)));
 }
 
@@ -185,17 +190,20 @@ static void filterLibrary(Library *lib, int category, const uint8_t *query, int 
     // candidates. Keep the successful result set valid during paging.
     lib->results = 0;
     int exact = -1;
-    for (int i = 0; i < lib->count + lib->documents; i++) {
+    for (int i = 0; i < lib->count + !!lib->documents; i++) {
         const uint8_t *row = lib->rows[i];
         if (category == preparedOnly) {
             if (row[5] < 3 || row[5] == terminalAction) continue;
         } else if (category >= 0 && (!row[3] || (category && row[3] != category))) continue;
-        // Calculator is the only package whose Finder name differs by
-        // more than letter case. Retain the package spelling for searches.
+        // Calculator and Writer are the packages whose Finder names differ
+        // by more than letter case. Retain package spellings for searches.
         static const uint8_t calculator[] = "Calculator";
+        static const uint8_t writer[] = "Writer";
         if (!containsName(row + 6, row[0], query, length) &&
             !(lib->documents && row[5] == 2 &&
-              containsName(calculator, sizeof calculator - 1, query, length))) continue;
+              containsName(calculator, sizeof calculator - 1, query, length)) &&
+            !(lib->documents == 2 && row[5] == 7 &&
+              containsName(writer, sizeof writer - 1, query, length))) continue;
         if (length == row[0]) exact = lib->results;
         lib->matches[lib->results++] = i;
     }

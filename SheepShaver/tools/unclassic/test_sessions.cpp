@@ -329,15 +329,15 @@ int main() {
     close(terminal);
     close(note);
     assert(call('C','W',c,third,key));
-    // Hold six live sessions at once. The endpoint must select both the
+    // Hold eight live sessions at once. The endpoint must select both the
     // right socket and the right generation, including after focus changes.
     struct Editor { char slot; int listener, peer; uint32_t generation; };
-    Editor editors[4]{};
+    Editor editors[6]{};
     char previous = 'C';
     uint32_t generation = c, token = third;
-    for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned i = 0; i < 6; ++i) {
         auto &e = editors[i];
-        e.slot = "MAGR"[i];
+        e.slot = "MAGRLP"[i];
         e.listener = listener(e.slot);
         assert(call(e.slot,'T'));
         e.generation = regs[1];
@@ -357,7 +357,7 @@ int main() {
         token = next;
     }
     for (auto &e : editors) {
-        for (char other : "WCMAGR") {
+        for (char other : "WCMAGRLP") {
             if (other != e.slot) assert(!call(other,'X',e.generation));
         }
         assert(call(e.slot,'R',e.generation) == 0x55430000);
@@ -372,7 +372,7 @@ int main() {
         close(e.peer);
         close(e.listener);
     }
-    for (char slot : "WCMAGRNTSDU") if (slot) {
+    for (char slot : "WCMAGRLPNTSDU") if (slot) {
         char file[128];
         snprintf(file, sizeof file, "%s/%c", path, slot);
         assert(!unlink(file));

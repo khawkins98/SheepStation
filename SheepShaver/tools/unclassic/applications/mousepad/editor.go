@@ -4,6 +4,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +38,9 @@ func editorKey(name string) stroke {
 	}
 	return map[string]stroke{
 		"home": {102, 0}, "new": {49, 4}, "window": {49, 5}, "open": {24, 4},
-		"save": {31, 4}, "saveas": {31, 5}, "close": {17, 4}, "quit": {16, 4}, "undo": {44, 4}, "all": {30, 4},
+		"save": {31, 4}, "saveas": {31, 5}, "close": {17, 4}, "quit": {16, 4},
+		"undo": {44, 4}, "cut": {45, 4}, "copy": {46, 4}, "paste": {47, 4},
+		"all": {30, 4}, "find": {33, 4},
 	}[name]
 }
 
@@ -185,6 +189,18 @@ func run() error {
 		return err
 	}
 	managed := len(os.Args) > 1
+	var conn net.Conn
+	if managed {
+		// Connect to the manager's private stream socket instead of stdin/stdout
+		// so D-Bus activated helpers (e.g. AT-SPI SpiRegistry) cannot inject
+		// stdout noise into the framed protocol stream.
+		c, err := net.Dial("unix", filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "uc.sock"))
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		conn = c
+	}
 	config := "/tmp/sway.conf"
 	if managed {
 		config = "/tmp/editor-sway.conf"
@@ -222,7 +238,7 @@ func run() error {
 	// Start Writer directly so the mapped PID must be the exact child.
 	// The usual shell launcher forks and cannot satisfy this invariant.
 	var flags []string
-	writer := !managed && editor == "/usr/lib/libreoffice/program/soffice.bin"
+	writer := editor == "/usr/lib/libreoffice/program/soffice.bin"
 	if writer {
 		os.Setenv("SAL_USE_VCLPLUGIN", "gtk3")
 		flags = []string{"--writer", "--norestore", "--nologo", "--nofirststartwizard"}
@@ -258,7 +274,11 @@ func run() error {
 		<-exit.done
 	}()
 	pid := app.Process.Pid
-	for i := 0; i < 120; i++ {
+	limit := 120
+	if writer {
+		limit = 240
+	}
+	for i := 0; i < limit; i++ {
 		time.Sleep(100 * time.Millisecond)
 		select {
 		case cause := <-firstExit:
@@ -284,10 +304,11 @@ func run() error {
 		if err != nil || exe != editor {
 			return errors.New("unexpected application executable")
 		}
-		in, out := os.Stdin, os.Stdout
+		var in io.Reader = conn
+		var out io.Writer = conn
 		if !managed {
 			// Standalone launch opens the port only after starting the
-			// app. Managed launches use pipes owned by one generation.
+			// app. Managed launches use the private socket opened above.
 			port, err := os.OpenFile("/run/uc-frames", os.O_RDWR, 0)
 			if err != nil {
 				return err
@@ -306,10 +327,19 @@ func run() error {
 			// Only the mapped, executable-checked child can prove normal
 			// exit. A Quit shortcut can instead open a save dialog.
 			exit.done = make(chan struct{})
-			go func() {
-				exit.err = app.Wait()
-				close(exit.done)
-			}()
+			if firstExit != nil {
+				ch := firstExit
+				firstExit = nil
+				go func() {
+					exit.err = <-ch
+					close(exit.done)
+				}()
+			} else {
+				go func() {
+					exit.err = app.Wait()
+					close(exit.done)
+				}()
+			}
 		}
 		return colourServe(ptr, keyboard, pid, in, out, &exit)
 	}

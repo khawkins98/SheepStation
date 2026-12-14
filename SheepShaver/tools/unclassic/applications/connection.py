@@ -240,6 +240,8 @@ def transition(kit, action, *, original=None):
                         )
                         return status
                     status["featured"] = choice
+            if "--expanded" in args:
+                status["expanded"] = True
             status["ready"] = True
             if action == "open" and connection == "enabled" and not status["busy"]:
                 submit(

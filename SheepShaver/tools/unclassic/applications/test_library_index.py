@@ -79,14 +79,14 @@ class Catalogue(unittest.TestCase):
         from icons.test_icons import png, read_resources, template
 
         slots = {slot: name for name, (slot, *_) in featured.APPS.items()}
-        slots.update(documents.EDITORS)
-        self.assertEqual("".join(slots), "WCMAGR")
+        slots.update(documents.ALL_EDITORS)
+        self.assertEqual("".join(slots), "WCMAGRLP")
         self.assertEqual(slots.keys(), icons.PROFILES.keys())
         repo = self.pair(
             b"".join(entry(name.encode()) for name in featured.APPS),
-            b"".join(entry(name.encode()) for name in documents.EDITORS.values()),
+            b"".join(entry(name.encode()) for name in documents.ALL_EDITORS.values()),
         )
-        [(rid, payload)] = lib.resources(*repo, frozenset(documents.EDITORS.values()))[
+        [(rid, payload)] = lib.resources(*repo, frozenset(documents.ALL_EDITORS.values()))[
             b"ULib"
         ]
         self.assertEqual(rid, 128)
@@ -95,8 +95,8 @@ class Catalogue(unittest.TestCase):
         for slot, line in zip(slots, fixture.read_text().splitlines(), strict=True):
             record, action, label, name = line.split()
             self.assertEqual((slots[slot], actions[name]), (name, int(action)))
-            if slot in documents.EDITORS:
-                self.assertEqual(lib.MANIFEST[name].label, label)
+            if slot in documents.ALL_EDITORS:
+                self.assertEqual(lib.ALL_MANAGED[name].label, label)
             else:
                 self.assertEqual(icons.APPS[icons.PROFILES[slot]][:2], (label, name))
             app = icons.macbinary(template(b"UcAp"), label, {48: png(48)}, slot=slot)
@@ -134,7 +134,7 @@ class Catalogue(unittest.TestCase):
 
     def test_classic_dispatch_matches_manifest(self):
         import re
-        from mousepad.profiles import MANIFEST
+        from mousepad.profiles import ALL_MANAGED, EXPANDED, MANIFEST
 
         # The Classic parser refuses even an otherwise valid row if its
         # wire action points at the wrong package. Detect drift before boot.
@@ -151,25 +151,47 @@ class Catalogue(unittest.TestCase):
                 "gnumeric",
                 "ristretto",
                 "libreoffice-writer",
+                "gnome-2048",
             ],
         )
         self.assertEqual(
             {key: value.action for key, value in MANIFEST.items()},
             {"mousepad": 3, "abiword": 4, "gnumeric": 5, "ristretto": 6},
         )
+        self.assertEqual(
+            {key: value.action for key, value in ALL_MANAGED.items()},
+            {
+                "mousepad": 3,
+                "abiword": 4,
+                "gnumeric": 5,
+                "ristretto": 6,
+                "libreoffice-writer": 7,
+                "gnome-2048": 8,
+            },
+        )
         self.assertEqual(MANIFEST["ristretto"].dependencies, ("tumbler",))
+        self.assertEqual(EXPANDED["libreoffice-writer"].provider, "libreoffice-common")
         self.assertEqual(lib.OPTIONAL["libreoffice-writer"], 7)
         self.assertNotIn("libreoffice-writer", MANIFEST)
 
     def test_optional_actions_only_when_available(self):
-        names = ["mousepad", "abiword", "gnumeric", "ristretto", "libreoffice-writer"]
+        names = [
+            "mousepad",
+            "abiword",
+            "gnumeric",
+            "ristretto",
+            "libreoffice-writer",
+            "gnome-2048",
+        ]
         repo = self.pair(entry(b"cli"), b"".join(entry(x.encode()) for x in names))
-        for approved in (frozenset(), frozenset(names)):
+        for approved, expected in (
+            (frozenset(), [0] * 6),
+            (frozenset(names[:4]), [3, 4, 5, 6, 0, 0]),
+            (frozenset(names), [3, 4, 5, 6, 7, 8]),
+        ):
             payload = lib.resources(*repo, approved)[b"ULib"][0][1]
             actions = {r[0].decode(): r[-1] for r in unpack(payload)[2]}
-            self.assertEqual(
-                [actions[n] for n in names], [3, 4, 5, 6, 0] if approved else [0] * 5
-            )
+            self.assertEqual([actions[n] for n in names], expected)
 
     def test_limits(self):
         args = self.pair(

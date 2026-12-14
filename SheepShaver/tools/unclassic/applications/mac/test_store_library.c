@@ -19,25 +19,44 @@ static void testDocuments(FILE *slots)
         8,1,0,6,1,3, 'm','o','u','s','e','p','a','d','1',
         9,1,0,3,1,6, 'r','i','s','t','r','e','t','t','o','1'
     };
+    static const uint8_t expanded[] = {
+        'U','C','L','1',0,0,0,8,
+        7,1,0,1,1,4, 'a','b','i','w','o','r','d','1',
+        7,1,0,2,1,1, 'f','i','r','e','f','o','x','1',
+        10,1,0,6,1,2, 'g','a','l','c','u','l','a','t','o','r','1',
+        10,1,0,7,1,8, 'g','n','o','m','e','-','2','0','4','8','1',
+        8,1,0,1,1,5, 'g','n','u','m','e','r','i','c','1',
+        18,1,0,1,1,7, 'l','i','b','r','e','o','f','f','i','c','e','-','w','r','i','t','e','r','1',
+        8,1,0,6,1,3, 'm','o','u','s','e','p','a','d','1',
+        9,1,0,3,1,6, 'r','i','s','t','r','e','t','t','o','1'
+    };
     assert(!enableDocuments(&lib, "MAGR", 4)); // Only abiword in the previous fixture.
     assert(parseLibrary(&lib, fixture, sizeof fixture));
     assert(!enableDocuments(&lib, "MAG", 3));
     assert(!enableDocuments(&lib, "MAGR", 5));
+    assert(!enableDocuments(&lib, "MAGRLP", 6));
     assert(!enableDocuments(&lib, "MAGG", 4));
     assert(!enableDocuments(&lib, "AMGR", 4));
     assert(!enableDocuments(&lib, NULL, 4));
     assert(!lib.documents);
     filterLibrary(&lib, -1, NULL, 0);
     assert(lib.results == 6);
-    assert(enableDocuments(&lib, "MAGR", 4) && lib.documents);
+    assert(enableDocuments(&lib, "MAGR", 4) && lib.documents == 1);
     assert(lib.count == 6 && lib.prepared == 4);
-    assert(shortcutRow(0) == -1 && shortcutRow(7) == -1);
+    assert(shortcutRow(0) == -1 && shortcutRow(10) == -1);
+    assert(!runningShortcut(7, 3, lib.documents) && !runningShortcut(8, 3, lib.documents));
     assert(shortcutRow(1) == 0 && shortcutRow(2) == 1 && shortcutRow(terminalAction) == 2);
     for (int id = 3; id <= 6; id++) assert(shortcutRow(id) == id);
-    // The host and worker tests use the same six pinned identities.
-    // Terminal occupies a Finder row but has no graphical slot.
+
+    // Check expanded MAGRLP contract and all 8 entries in slots.txt.
+    assert(parseLibrary(&lib, expanded, sizeof expanded));
+    assert(!enableDocuments(&lib, "MAGR", 4));
+    assert(!enableDocuments(&lib, "MAGRL", 5));
+    assert(enableDocuments(&lib, "MAGRLP", 6) && lib.documents == 2);
+    assert(lib.count == 8 && lib.prepared == 6);
+    for (int id = 3; id <= 8; id++) assert(shortcutRow(id) == id);
     char names[appCount][32] = { [2] = "Terminal" };
-    for (unsigned i = 0; i < 6; i++) {
+    for (unsigned i = 0; i < 8; i++) {
         char record[7] = {0}, package[32];
         unsigned action;
         int row = i < 2 ? i : i + 1;
@@ -60,12 +79,14 @@ static void testDocuments(FILE *slots)
         }
         filterLibrary(&lib, category, (const uint8_t *)"galculator", 10);
         assert(lib.results == 1 && shortcutRow(lib.rows[lib.matches[0]][5]) == 1);
+        filterLibrary(&lib, category, (const uint8_t *)"Writer", 6);
+        assert(lib.results == 1 && shortcutRow(lib.rows[lib.matches[0]][5]) == 7);
     }
     filterLibrary(&lib, preparedOnly, NULL, 0);
-    assert(lib.results == 4);
-    for (int i=0; i < lib.results; i++) {
+    assert(lib.results == 6);
+    for (int i = 0; i < lib.results; i++) {
         int row = shortcutRow(lib.rows[lib.matches[i]][5]);
-        assert(row >= 3 && row <= 6);
+        assert(row >= 3 && row <= 8);
     }
     assert(parseLibrary(&lib, fixture, sizeof fixture) && !lib.documents);
     filterLibrary(&lib, -1, (const uint8_t *)"terminal", 8);
@@ -75,11 +96,12 @@ static void testDocuments(FILE *slots)
 static void testOpening(void)
 {
     for (int mask = -1; mask <= 3; mask++) {
-        assert(!runningShortcut(-1, mask, 1));
-        assert(!runningShortcut(appCount, mask, 1));
+        assert(!runningShortcut(-1, mask, 2));
+        assert(!runningShortcut(appCount, mask, 2));
         for (int row = 0; row < appCount; row++) {
             int active = row >= 2 || (mask >= 0 && (mask & (1 << row)));
-            assert(!!runningShortcut(row, mask, 1) == active);
+            assert(!!runningShortcut(row, mask, 2) == active);
+            assert(!!runningShortcut(row, mask, 1) == (row < 7 && active));
             assert(!!runningShortcut(row, mask, 0) == (row < 3 && active));
         }
     }

@@ -41,18 +41,27 @@ def prepared(kit, state, *, raw=None):
         raw = catalog._read(kit / "kit.json", 8192)
     config = json.loads(raw)
     desktop = config.pop("documents", False) if isinstance(config, dict) else None
-    if type(desktop) is not bool or set(config) != {
-        "boot",
-        "live",
-        "system",
-        "site",
-        "sha256",
-    }:
+    expanded = config.pop("expanded", False) if isinstance(config, dict) else None
+    if (
+        type(desktop) is not bool
+        or type(expanded) is not bool
+        or (expanded and not desktop)
+        or set(config)
+        != {
+            "boot",
+            "live",
+            "system",
+            "site",
+            "sha256",
+        }
+    ):
         raise ValueError("invalid kit")
     catalog._hex(config["sha256"], r"[a-f0-9]{64}")
     args = ["--build", str(kit), "--state", str(state)]
     if desktop:
         args.append("--documents")
+    if expanded:
+        args.append("--expanded")
     files = [kit / "pins", kit / "trials/pins", state / ".uc-packages/active.json"]
     for key in ("boot", "live", "system", "site"):
         path = Path(config[key])

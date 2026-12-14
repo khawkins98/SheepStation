@@ -54,6 +54,48 @@ class Trials(unittest.TestCase):
         ):
             trials.launch(args, self.root, self.parent, None)
 
+    def test_expanded_documents_require_both_extra_approvals(self):
+        center = Selection(self.root, {"firefox": "1", "galculator": "2"}, self.parent)
+        args = SimpleNamespace(
+            action="workspace",
+            system=self.root / "system",
+            documents=True,
+            expanded=True,
+            center=center,
+            repo=(self.archive, self.pin),
+        )
+        writer_pin = hashlib.sha256(b"writer").hexdigest()
+        writer_arc = self.root / f"trial-libreoffice-writer-{writer_pin}.tar"
+        writer_arc.write_bytes(b"writer")
+        (self.root / f"approved-libreoffice-writer-{self.parent}").write_text(writer_pin)
+        with (
+            patch("workspace.system_copy", return_value=self.root / "disk"),
+            patch.object(trials, "discoveries", return_value=trials.MANIFEST),
+            patch.object(trials, "approved", return_value=self.catalog),
+        ):
+            with self.assertRaisesRegex(ValueError, "expanded application"):
+                trials.launch(args, self.root, self.parent, None)
+            game_pin = hashlib.sha256(b"2048").hexdigest()
+            game_arc = self.root / f"trial-gnome-2048-{game_pin}.tar"
+            game_arc.write_bytes(b"2048")
+            (self.root / f"approved-gnome-2048-{self.parent}").write_text(game_pin)
+            with (
+                patch.object(trials.library_index, "resources", return_value={}) as res,
+                patch.object(trials.shared, "launch") as launch,
+            ):
+                trials.launch(args, self.root, self.parent, None)
+                self.assertEqual(
+                    set(launch.call_args.args[0].editors),
+                    {"abiword", "libreoffice-writer", "gnome-2048"},
+                )
+                self.assertEqual(
+                    res.call_args.args[2],
+                    frozenset(trials.MANIFEST) | frozenset(trials.EXPANDED),
+                )
+            args.documents = False
+            with self.assertRaisesRegex(ValueError, "--documents"):
+                trials.launch(args, self.root, self.parent, None)
+
     def test_trial_reopen_cancel_consume(self):
         s = Selection(self.root, {"firefox": "1", "galculator": "2"}, self.parent)
         with self.assertRaises(ValueError):
@@ -146,12 +188,22 @@ class Trials(unittest.TestCase):
             trials.approval(self.root, self.parent, "bash")
 
     def test_closed_staging(self):
-        for bad in ("abiword; id", "-f", "../abiword", "libreoffice-writer", ""):
+        for bad in ("abiword; id", "-f", "../abiword", "kcalc", ""):
             with self.assertRaises(ValueError):
                 trials.commands(bad)
         path = "community/aarch64/abiword-3.0.8-r0.apk"
         valid = f"/repo/{path}: OK\n/usr/bin/abiword is owned by abiword-3.0.8-r0\n".encode()
         trials.validate("abiword", [path], valid)
+        writer_plan = [
+            "community/aarch64/libreoffice-writer-25.8.7.3-r5.apk",
+            "community/aarch64/libreoffice-common-25.8.7.3-r5.apk",
+        ]
+        writer_reply = (
+            f"/repo/{writer_plan[0]}: OK\n"
+            f"/repo/{writer_plan[1]}: OK\n"
+            "/usr/lib/libreoffice/program/soffice.bin is owned by libreoffice-common-25.8.7.3-r5\n"
+        ).encode()
+        trials.validate("libreoffice-writer", writer_plan, writer_reply)
         for bad in (
             b"",
             valid + valid,
@@ -160,6 +212,8 @@ class Trials(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 trials.validate("abiword", [path], bad)
+        with self.assertRaises(ValueError):
+            trials.validate("libreoffice-writer", writer_plan[1:], writer_reply)
 
 
 class Sessions(unittest.TestCase):

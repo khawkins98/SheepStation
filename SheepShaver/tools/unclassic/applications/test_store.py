@@ -35,6 +35,69 @@ class StoreTest(unittest.TestCase):
             shared.session_media(self.root, [], args, folder=True)
             self.assertNotIn("show_apps", media.call_args.kwargs)
 
+    def test_expanded_workspace_and_app_prefs_staging(self):
+        import app_prefs
+
+        (self.root / "build").mkdir()
+        (self.root / "state/.uc-packages").mkdir(parents=True)
+        app_prefs.update(self.root / "state/.uc-packages", "desktop", "ui_scale", "large")
+        app_prefs.update(self.root / "state/.uc-packages", "galculator", "show_menu_bar", True)
+        app_prefs.update(self.root / "state/.uc-packages", "firefox", "text_scale", "large")
+        pins = {}
+        for name in (
+            "helper",
+            "volume",
+            "terminal",
+            "build/Terminal.bin",
+            "build/VolumeShare.bin",
+            "build/UnclassicApp.bin",
+            "build/SoftwareCenter.bin",
+        ):
+            path = self.root / name
+            path.write_bytes(b"fixture")
+            pins[name] = shared.digest(path)
+        media = [self.root / "helper", pins["helper"]]
+        args = SimpleNamespace(
+            build=self.root,
+            state=self.root / "state",
+            repo=media,
+            site=media,
+            volumes=True,
+            action="workspace",
+            workspace_disk=self.root / "disk",
+            editors=dict.fromkeys(shared.documents.ALL_EDITORS.values()),
+        )
+        with (
+            patch.object(shared, "build_pins", return_value=pins),
+            patch.object(shared, "shortcuts", return_value=[]),
+            patch("icons.native.shortcut") as native_sc,
+            patch("icons.terminal.shortcut"),
+            patch("icons.terminal.volume_shortcut"),
+            patch("documents.media", return_value=(media[0], [])),
+            patch("documents.shortcuts", return_value=([], [{} for _ in range(6)])),
+        ):
+            self.selection().request(b"3")
+            args.center = self.selection()
+            args.center.library = object()
+            work = self.root / "expanded"
+            work.mkdir()
+            shared.prepare(args, None, work, args.center.slots)
+            self.assertEqual((work / "profile").read_text(), "WCMAGRLPTD")
+            self.assertEqual(len(native_sc.call_args.args[6]), 6)
+            with tarfile.open(work / "assets/helper.tar") as tar:
+                self.assertIn(b"14px", tar.extractfile("platinum.css").read())
+                self.assertEqual(
+                    tar.extractfile("galculator.conf").read(),
+                    b"[general]\nshow_menu_bar=TRUE\n",
+                )
+                self.assertIn(
+                    b"font.minimum-size.x-western",
+                    tar.extractfile("firefox-prefs.js").read(),
+                )
+        for cmd in (b"UW KEY cut 0", b"UW KEY copy 0", b"UW KEY paste 0"):
+            self.assertTrue(shared.shared_allowed(cmd, True))
+            self.assertFalse(shared.shared_allowed(cmd, False))
+
     def test_workspace_shell_and_desktop_are_independent(self):
         (self.root / "build").mkdir()
         pins = {}
@@ -194,3 +257,47 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(s.request(b"3"), b"33")
         with self.assertRaises(ValueError):
             s.request(b"0")
+
+    def test_documents_shortcuts_expanded_and_verify(self):
+        import documents
+        import icons
+
+        work = self.root / "shortcuts"
+        (work / "build").mkdir(parents=True)
+        tmpl = work / "build/UnclassicApp.bin"
+        tmpl.write_bytes(b"template-bytes")
+        pin = shared.digest(tmpl)
+        archives = {}
+        for name in documents.ALL_EDITORS.values():
+            p = work / f"{name}.tar"
+            p.write_bytes(name.encode())
+            archives[name] = (p, shared.digest(p))
+
+        # Direct _verify_expanded_archive checks digest, missing, symlink, and bound.
+        documents._verify_expanded_archive("libreoffice-writer", archives["libreoffice-writer"])
+        with self.assertRaisesRegex(ValueError, "unapproved expanded"):
+            documents._verify_expanded_archive(
+                "libreoffice-writer", (archives["libreoffice-writer"][0], "0" * 64)
+            )
+        link = work / "link.tar"
+        link.symlink_to(archives["gnome-2048"][0])
+        with self.assertRaisesRegex(ValueError, "unapproved expanded"):
+            documents._verify_expanded_archive("gnome-2048", (link, archives["gnome-2048"][1]))
+        with patch.object(documents, "MIB", 1), self.assertRaisesRegex(ValueError, "unapproved expanded"):
+            p2 = work / "big.tar"
+            p2.write_bytes(b"x" * 500)
+            documents._verify_expanded_archive("libreoffice-writer", (p2, shared.digest(p2)))
+
+        fake_png = {16: b"16", 32: b"32"}
+        with (
+            patch("mousepad.desktop.artwork", return_value=fake_png) as core_art,
+            patch.object(icons, "macbinary", side_effect=lambda tpl, lbl, pngs, slot: f"{slot}:{lbl}:{sorted(pngs)}".encode()) as mb,
+        ):
+            apps, images = documents.shortcuts(work, work, pin, archives)
+            self.assertEqual(core_art.call_count, 4)
+            self.assertEqual(len(apps), 6)
+            self.assertEqual(len(images), 6)
+            self.assertEqual([c.kwargs["slot"] for c in mb.call_args_list], ["M", "A", "G", "R", "L", "P"])
+            for pngs in images[4:]:
+                self.assertIn(16, pngs)
+                self.assertIn(32, pngs)

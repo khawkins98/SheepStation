@@ -476,6 +476,74 @@ class Pair(unittest.TestCase):
         f.result(2)
         self.assertEqual(manager.recv(32), b"")
 
+    def test_expanded_slots_relay_and_memory(self):
+        for slot, hello in (
+            ("L", b"LIBRARY 51 /usr/lib/libreoffice/program/soffice.bin"),
+            ("P", b"LIBRARY 52 /usr/bin/gnome-2048"),
+        ):
+            pid = int(hello.split()[1])
+            opts = duo.documents.relay_options(slot, hello)
+            job, worker, mac, _ = self.launch(slot, 1, **opts)
+            worker.sendall(
+                f"UT 1 {pid} 5 1 0\nUR 1 ".encode()
+                + base64.b64encode(zlib.compress(bytes(589824)))
+                + b"\n"
+            )
+            left = 8 + 772 * 8
+            while left:
+                data = mac.recv(left)
+                self.assertTrue(data)
+                left -= len(data)
+            mac.sendall(b"UW ACK 1 0\n")
+            self.assertEqual(worker.recv(64), b"UW ACK 1 0\n")
+            worker.sendall(f"UE CLOSED {pid}\n".encode())
+            self.assertEqual(mac.recv(8), bytes(4) + b"DONE")
+            mac.close()
+            job.result(2)
+
+        with (
+            patch.object(duo.run, "linux_args", return_value=["-m", "4096M"]),
+            patch.object(duo.sp, "Popen", side_effect=OSError) as spawn,
+            patch.object(duo.run, "stop_linux"),
+            self.assertRaises(OSError),
+        ):
+            duo.shared(
+                Path("/tmp/work"),
+                None,
+                {"W": Mock(), "L": Mock()},
+                self.cancel,
+                SimpleNamespace(boot="", live=""),
+                None,
+            )
+        cmd = spawn.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("-m") + 1], "6144M")
+
+    def test_bootstrap_fails_fast_on_login_respawn_and_lp_excludes_qt_ffmpeg(self):
+        out_r, out_w = os.pipe()
+        self.addCleanup(os.close, out_w)
+        out_reader = os.fdopen(out_r, "rb", buffering=0)
+        self.addCleanup(out_reader.close)
+
+        class Written:
+            def __init__(self):
+                self.chunks = []
+
+            def write(self, data):
+                self.chunks.append(data)
+                if data == b"root\r":
+                    os.write(out_w, b"localhost:~# ")
+                elif b"start.sh" in data:
+                    os.write(out_w, b"1 error\nlocalhost login: ")
+
+        os.write(out_w, b"localhost login: ")
+        linux = SimpleNamespace(stdout=out_reader, stdin=Written())
+        with self.assertRaisesRegex(RuntimeError, "Linux startup failed"):
+            duo.bootstrap(linux, self.cancel)
+
+        start_sh = (Path(__file__).resolve().parent / "start.sh").read_text()
+        self.assertIn('*LP*) slots="M A G R L P T D"; extra_apk="!qt6-qtmultimedia-ffmpeg";;', start_sh)
+        self.assertIn("add sway grim $apps font-dejavu xkeyboard-config $extra_apk", start_sh)
+
 
 if __name__ == "__main__":
     unittest.main()

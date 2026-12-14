@@ -6,6 +6,8 @@ export interface UnclassicStatus {
   install?: boolean;
   /** Software Center preference for the next launch of an installed kit. */
   featured?: 0 | 1 | 2 | 3;
+  /** True when the installed workspace includes the expanded Writer + 2048 set. */
+  expanded?: boolean;
   ready: boolean;
   busy: boolean | null;
   path: string;
@@ -91,12 +93,13 @@ function workspaceLocation(path: string): string {
 
 // Keep names local. The preferences are a bounded choice, never package
 // text or an inventory of processes running in the current Mac.
-function nextLaunch(selection: UnclassicStatus["featured"]): string {
+export function nextLaunch(selection: UnclassicStatus["featured"], expanded?: boolean): string {
+  const count = expanded ? 7 : 5;
   switch (selection) {
-    case 0: return "5 built-in apps only";
-    case 1: return "Firefox and 5 built-in apps";
-    case 2: return "Calculator and 5 built-in apps";
-    case 3: return "Firefox, Calculator and 5 built-in apps";
+    case 0: return `${count} built-in apps only`;
+    case 1: return `Firefox and ${count} built-in apps`;
+    case 2: return `Calculator and ${count} built-in apps`;
+    case 3: return `Firefox, Calculator and ${count} built-in apps`;
     default: return "";
   }
 }
@@ -109,7 +112,7 @@ export function renderUnclassic(view: UnclassicView): string {
   const problem = error || status?.problem || (status && !status.ready ? "The workspace is unavailable." : null);
   const install = status?.install;
   const blocked = !!error || !status?.ready;
-  const apps = blocked || install ? "" : nextLaunch(status?.featured);
+  const apps = blocked || install ? "" : nextLaunch(status?.featured, status?.expanded);
   const disconnectedBadge = install ? "Not installed" : "Not connected";
   const badge = blocked ? "Unavailable" : enabled ? "On" : connected ? "Off" : disconnectedBadge;
   // A previous launch warning persists until the next open. Readiness is authoritative.

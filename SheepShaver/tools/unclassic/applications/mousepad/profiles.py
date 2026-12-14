@@ -14,11 +14,12 @@ class Profile:
     # Compare these opaque fields, never parse them into a launch command.
     desktop_args: str = "%U"
     alternate_name: str | None = None
+    provider: str | None = None
 
 
 # UCL1 action numbers are persistent identities shared with Classic code.
-# IDs 1 and 2 are featured, 7 is reserved for Writer pending process support.
-# Trial request bytes A..E derive from 3..7. F and G already mean cancel/status.
+# IDs 1 and 2 are featured. Trial request bytes A..E derive from 3..7.
+# F and G already mean cancel/status. Action 8 is workspace-only.
 MANIFEST = MappingProxyType(
     {
         "mousepad": Profile(3, "Mousepad", "/usr/bin/mousepad"),
@@ -41,26 +42,56 @@ MANIFEST = MappingProxyType(
     }
 )
 
+# Optional expanded workspace applications. Kept separate from MANIFEST so
+# standard 4-document workspaces and prepared layers stay unchanged.
+EXPANDED = MappingProxyType(
+    {
+        "libreoffice-writer": Profile(
+            7,
+            "Writer",
+            "/usr/lib/libreoffice/program/soffice.bin",
+            dependencies=("libreoffice-gtk",),
+            provider="libreoffice-common",
+        ),
+        "gnome-2048": Profile(8, "2048", "/usr/bin/gnome-2048"),
+    }
+)
 
-def _validate():
+ALL_MANAGED = MappingProxyType({**MANIFEST, **EXPANDED})
+
+
+def _validate_group(group, allowed_actions, path_pattern):
     actions = set()
-    for package, profile in MANIFEST.items():
-        if profile.action not in range(3, 7) or profile.action in actions:
+    for package, profile in group.items():
+        if profile.action not in allowed_actions or profile.action in actions:
             raise ValueError("reserved or duplicate trial action")
         actions.add(profile.action)
         # These tokens are used in a fixed Alpine install command and Go
         # source generation. Reject typos that would introduce syntax.
-        for key in (package, *profile.dependencies):
+        for key in (package, *profile.dependencies, *((profile.provider,) if profile.provider else ())):
             if not re.fullmatch("[a-z][a-z0-9-]{0,30}", key):
                 raise ValueError("unexpected package key")
-        if not re.fullmatch(r"/usr/bin/[a-z][a-z0-9.-]{0,62}", profile.executable):
+        if not re.fullmatch(path_pattern, profile.executable):
             raise ValueError("unexpected program path")
-        if not re.fullmatch("[A-Za-z][A-Za-z0-9 -]{0,26}", profile.label):
+        if not re.fullmatch("[A-Za-z0-9][A-Za-z0-9 -]{0,26}", profile.label):
             raise ValueError("unexpected Finder label")
+    return actions
+
+
+def _validate():
+    base = _validate_group(MANIFEST, range(3, 7), r"/usr/bin/[a-z][a-z0-9.-]{0,62}")
+    extra = _validate_group(
+        EXPANDED,
+        range(7, 9),
+        r"/usr/(?:bin|lib/libreoffice/program)/[a-z][a-z0-9.-]{0,62}",
+    )
+    if base & extra:
+        raise ValueError("overlapping action IDs")
 
 
 _validate()
 PROFILES = {name: profile.label for name, profile in MANIFEST.items()}
+EXPANDED_PROFILES = {name: profile.label for name, profile in EXPANDED.items()}
 
 
 # Only the standalone host launcher can request these disposable trials.
@@ -87,10 +118,16 @@ def executable(package):
     return MANIFEST[package].executable
 
 
+def managed_executable(package):
+    if package not in ALL_MANAGED:
+        raise ValueError("unapproved desktop application")
+    return ALL_MANAGED[package].executable
+
+
 if __name__ == "__main__":
     # Compile a closed table into the Linux worker. It receives only a key
     # via the private bootstrap archive, never a path or command from Mac OS.
     print("package main\nvar approved = map[string]string{")
-    for package in MANIFEST:
-        print(f'"{package}": "{executable(package)}",')
+    for package in ALL_MANAGED:
+        print(f'"{package}": "{managed_executable(package)}",')
     print("}")

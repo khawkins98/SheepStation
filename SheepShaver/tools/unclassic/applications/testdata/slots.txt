@@ -4,3 +4,5 @@
 1AUcAw 4 AbiWord abiword
 1GUcGn 5 Gnumeric gnumeric
 1RUcRi 6 Ristretto ristretto
+1LUcWr 7 Writer libreoffice-writer
+1PUc20 8 2048 gnome-2048

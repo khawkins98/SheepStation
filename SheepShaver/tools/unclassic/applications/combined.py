@@ -11,21 +11,34 @@ import tarfile
 
 import trials
 from alpine.stage import INDEXES, MIB
-from mousepad.profiles import MANIFEST
+from mousepad.profiles import ALL_MANAGED, EXPANDED, MANIFEST
 from shared import digest
 
-# Each stage transaction is still limited to 256 APKs and 256 MiB. The
-# four reviewed trials plus the featured pair share most packages but
-# together currently need 282 APKs and 347 MiB on the RAM-backed guest.
+# Each stage transaction is still limited to 256 APKs and 256 MiB (except
+# standalone Writer at 384/448). The four base trials plus the featured pair
+# need <= 320 APKs / 384 MiB; expanded workspaces adding Writer + 2048 need
+# <= 512 APKs / 640 MiB on the RAM-backed guest.
 MAX_APKS = 320
 MAX_BYTES = 384 * MIB
+EXPANDED_MAX_APKS = 512
+EXPANDED_MAX_BYTES = 640 * MIB
 _APK = re.compile(r"(?:main|community)/aarch64/[A-Za-z0-9][A-Za-z0-9+._~-]{1,140}\.apk")
 
 
-def _append(out, path, seen, size):
+def _append(
+    out,
+    path,
+    seen,
+    size,
+    *,
+    max_apks=MAX_APKS,
+    max_bytes=MAX_BYTES,
+    source_apks=256,
+    source_bytes=300 * MIB,
+):
     # Bound input separately from the union. Duplicated members still
     # consume host work even when their bytes are omitted from the output.
-    if path.stat().st_size > 300 * MIB:
+    if path.stat().st_size > source_bytes:
         raise ValueError("oversized source repository")
     local = set()
     with tarfile.open(path, "r:") as source:
@@ -33,10 +46,10 @@ def _append(out, path, seen, size):
             name = member.name
             if (
                 name in local
-                or len(local) >= 256 + len(INDEXES)
+                or len(local) >= source_apks + len(INDEXES)
                 or not member.isfile()
                 or member.issparse()
-                or not 0 < member.size <= 256 * MIB
+                or not 0 < member.size <= source_bytes
                 or (name not in INDEXES and not _APK.fullmatch(name))
             ):
                 raise ValueError("unexpected repository member")
@@ -51,7 +64,7 @@ def _append(out, path, seen, size):
                     continue
                 seen[name] = fingerprint
                 size += member.size
-                if size > MAX_BYTES or len(seen) > MAX_APKS + len(INDEXES):
+                if size > max_bytes or len(seen) > max_apks + len(INDEXES):
                     raise ValueError("combined repository exceeds limit")
                 stream.seek(0)
                 info = tarfile.TarInfo(name)
@@ -70,8 +83,11 @@ def prepare(work, base, names):
     """
     path, pin = base
     names = tuple(names)
-    if not names or len(set(names)) != len(names) or not set(names) <= MANIFEST.keys():
+    if not names or len(set(names)) != len(names) or not set(names) <= ALL_MANAGED.keys():
         raise ValueError("invalid trial selection")
+    expanded = bool(set(names) & EXPANDED.keys())
+    max_apks = EXPANDED_MAX_APKS if expanded else MAX_APKS
+    max_bytes = EXPANDED_MAX_BYTES if expanded else MAX_BYTES
     if (
         not re.fullmatch(r"[a-f0-9]{64}", pin)
         or path.name != pin + ".tar"
@@ -81,12 +97,13 @@ def prepare(work, base, names):
         or digest(path) != pin
     ):
         raise ValueError("unapproved base archive")
-    sources = [path]
+    sources = [("base", path, 256, 300 * MIB)]
     for name in sorted(names):
         approved = trials.approval(path.parent, pin, name)
         if approved is None:
             raise ValueError("missing trial approval")
-        sources.append(approved[0])
+        is_writer = name == "libreoffice-writer"
+        sources.append((name, approved[0], 384 if is_writer else 256, (448 if is_writer else 300) * MIB))
 
     target = work / "combined.tar"
     with target.open("xb") as file:
@@ -95,8 +112,17 @@ def prepare(work, base, names):
             with tarfile.open(
                 fileobj=file, mode="w", format=tarfile.USTAR_FORMAT
             ) as out:
-                for source in sources:
-                    size = _append(out, source, seen, size)
+                for _, source, source_apks, source_bytes in sources:
+                    size = _append(
+                        out,
+                        source,
+                        seen,
+                        size,
+                        max_apks=max_apks,
+                        max_bytes=max_bytes,
+                        source_apks=source_apks,
+                        source_bytes=source_bytes,
+                    )
             file.flush()
             target.chmod(0o400)
             return target, digest(target)
