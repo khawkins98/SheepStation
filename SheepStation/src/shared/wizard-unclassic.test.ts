@@ -19,6 +19,17 @@ describe("New Mac Linux apps", () => {
     expect(setupStepOrder(true, true)).toEqual([0, 1, 2, 4, 3]);
   });
 
+  it("explains the name and temporary storage offline even without a usable kit", () => {
+    for (const kit of ["ready", "unavailable"] as const) {
+      const html = unclassicStep({ ...fresh, kit });
+      expect(html).toContain("Apple’s Classic");
+      expect(html).toContain("<summary>Learn more about UnClassic</summary>");
+      expect(html).toContain("shared Mac startup disk");
+      expect(html).toContain("Linux Home resets when you quit the app");
+      expect(html).toContain("Gallery resets when you restart");
+    }
+  });
+
   it("shows a real checked checkbox and honors opting out", () => {
     expect(wantsUnclassic(fresh)).toBe(true);
     expect(unclassicStep(fresh)).toMatch(/id="wizard-unclassic"[^>]+checked/);

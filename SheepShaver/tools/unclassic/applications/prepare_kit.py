@@ -42,8 +42,8 @@ def write_launchers(destination):
     # Both entry points use the private library. Only the New Mac
     # assistant creates a normal Mac with a separate Linux runtime.
     for title, arguments, message in (
-        ("New Mac", " --new-mac", "Choose your Mac OS 9.2.2 installer. Unclassic is selected on the next page after naming your Mac."),
-        ("Unclassic Settings", "", "In SheepStation Settings, install or connect Unclassic, then open the separate workspace."),
+        ("New Mac", " --new-mac", "Choose your Mac OS 9.2.2 installer. UnClassic is selected on the next page after naming your Mac."),
+        ("UnClassic Settings", "", "In SheepStation Settings, install or connect UnClassic, then open the separate workspace."),
     ):
         script = (
             LAUNCHER.replace("@ARGS@", arguments)
@@ -89,7 +89,7 @@ def prepare(
     pin = provision.export(source, destination / "Media", system_sha256, raw=raw)
     provision._publish(destination / "install.sha256", (pin + "\n").encode())
     write_launchers(destination)
-    return destination / "Unclassic Settings.command"
+    return destination / "UnClassic Settings.command"
 
 
 def main():

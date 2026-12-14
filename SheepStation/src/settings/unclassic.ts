@@ -50,7 +50,7 @@ export function unclassicSettings(
       view.error = null;
     } catch (error) {
       if (current !== revision) return;
-      view.error = typeof error === "string" ? error : "Could not reach Unclassic. Try again.";
+      view.error = typeof error === "string" ? error : "Could not reach UnClassic. Try again.";
     }
     view.pending = null;
     // Leave the user's other controls alone during steady-state polling.
@@ -74,7 +74,7 @@ function workspaceGuide({ status, pending, error }: UnclassicView): string {
   }
   const finder = "Look for Software Center and Terminal in the Linux Applications window. To reopen it, choose Gallery → Linux Applications in Finder.";
   if (status.busy) return `Workspace opening or in use. ${finder} Choose Special → Shut Down when finished.`;
-  if (status.connection === "disabled") return "Enable Unclassic to open this workspace again.";
+  if (status.connection === "disabled") return "Enable UnClassic to open this workspace again.";
   if (status.connection === "enabled" && status.problem) return "Choose Open Workspace to try again.";
   const next = status.install ? "After installation, choose Open Workspace." :
     status.connection === "absent" ? "After connecting, choose Open Workspace." : "Choose Open Workspace.";
@@ -115,7 +115,7 @@ export function renderUnclassic(view: UnclassicView): string {
   // A previous launch warning persists until the next open. Readiness is authoritative.
   const available = !blocked && !(enabled && status.busy);
   const primary = !connected ? "setup" : enabled ? "open" : "enable";
-  const connectLabel = install ? "Install Unclassic" : "Connect Workspace";
+  const connectLabel = install ? "Install UnClassic" : "Connect Workspace";
   const label = !connected ? connectLabel : enabled ? "Open Workspace" : "Enable";
   const setupDetail = install
     ? "Setup verifies local files and creates a private Mac startup disk. No download is needed."
@@ -133,7 +133,7 @@ export function renderUnclassic(view: UnclassicView): string {
     <section class="overview-section unclassic" aria-labelledby="app-settings-unclassic">
       <div class="overview-section__heading">
         <div>
-          <h3 id="app-settings-unclassic">Unclassic</h3>
+          <h3 id="app-settings-unclassic">UnClassic</h3>
           <p>Run offline Linux apps in a separate Mac OS 9 workspace. ${detail}</p>
         </div>
         <span class="managed-badge">${badge}</span>

@@ -1,4 +1,4 @@
-#define ABOUT_LABEL "About Unclassic..."
+#define ABOUT_LABEL "About UnClassic..."
 #include "web.r"
 
 // Share Apple and File with the browser. The menu IDs are distinct so

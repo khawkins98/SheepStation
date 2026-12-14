@@ -171,7 +171,7 @@ static void choose(long cmd)
     switch (cmd >> 16) {
     case 128:
         if (item == 1)
-            gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pUnclassic",
+            gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pUnClassic",
                 (ConstStringPtr)"\pThe images are drawn by a companion Linux program. Click a scene to stamp it, or use the Scene menu.");
         else {
             GetMenuItemText(GetMenuHandle(128), item, name);
@@ -250,7 +250,7 @@ int main(void)
         Rect r = content;
         OffsetRect(&r, i ? width-r.right-36 : 36, i ? height-r.bottom-24 : 56);
         scenes[i].window = NewWindow(NULL, &r,
-            (ConstStringPtr)(i ? "\pOrbit - Unclassic" : "\pSunrise - Unclassic"),
+            (ConstStringPtr)(i ? "\pOrbit - UnClassic" : "\pSunrise - UnClassic"),
             true, noGrowDocProc, (WindowPtr)-1, true, 0);
         if (!scenes[i].window) return 1;
     }

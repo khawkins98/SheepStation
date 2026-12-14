@@ -4,14 +4,14 @@
 
 #ifdef UNCLASSIC_WEB
 #include "web_keys.h"
-#define WINDOW_TITLE "\pFirefox - Unclassic"
-#define ABOUT_TITLE "\pUnclassic Web"
+#define WINDOW_TITLE "\pFirefox - UnClassic"
+#define ABOUT_TITLE "\pUnClassic Web"
 #define ABOUT_TEXT "\pFirefox on ARM64 Linux. Offline pages only. Use Navigate to reload a page or refresh the displayed image."
 #define STATUS_PREFIX "Offline  /  ARM64"
 #define READY_TEXT "Click a link or type in a field"
 #else
-#define WINDOW_TITLE "\pCalculator - Unclassic"
-#define ABOUT_TITLE "\pUnclassic Calculator"
+#define WINDOW_TITLE "\pCalculator - UnClassic"
+#define ABOUT_TITLE "\pUnClassic Calculator"
 #define ABOUT_TEXT "\pA Linux calculator in a Macintosh window. Use Return for equals or Escape to clear."
 #define STATUS_PREFIX "Wayland  /  ARM64"
 #define READY_TEXT "Click buttons or type an expression"
@@ -22,7 +22,9 @@ static WindowPtr window;
 static int quit, attached;
 static unsigned stalls;
 static const char *failure;
-static Rect image = {4, 4, 4 + calcHeight, 4 + calcWidth};
+// Match the colour client. Only the status strip lies outside the surface.
+enum { footerHeight = 20 };
+static Rect image = {0, 0, calcHeight, calcWidth};
 
 static void refresh(void)
 {
@@ -165,7 +167,7 @@ int main(void)
     SetMenuBar(GetNewMBar(128));
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();
-    Rect r = {0, 0, calcHeight + 24, calcWidth + 8};
+    Rect r = {0, 0, calcHeight + footerHeight, calcWidth};
     /* Leave room for both the title bar and the open Control Strip on
      * the 640 by 480 product desktop. */
     OffsetRect(&r, (qd.screenBits.bounds.right - r.right) / 2,

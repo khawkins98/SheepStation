@@ -1,4 +1,4 @@
-//! Optional development bridge to a prepared, independent Unclassic workspace.
+//! Optional development bridge to a prepared, independent UnClassic workspace.
 //! A normal build has no process-launch implementation or workspace discovery.
 
 #[derive(serde::Deserialize)]
@@ -17,7 +17,7 @@ type Response = Result<Option<serde_json::Value>, String>;
 #[tauri::command]
 pub(crate) async fn unclassic(window: tauri::WebviewWindow, action: Action) -> Response {
     if window.label() != "app-settings" {
-        return Err("Open SheepStation Settings to manage Unclassic.".into());
+        return Err("Open SheepStation Settings to manage UnClassic.".into());
     }
     #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
     {
@@ -26,7 +26,7 @@ pub(crate) async fn unclassic(window: tauri::WebviewWindow, action: Action) -> R
         };
         tauri::async_runtime::spawn_blocking(move || run(kit, action))
             .await
-            .map_err(|_| "Could not read Unclassic settings.")?
+            .map_err(|_| "Could not read UnClassic settings.")?
     }
     #[cfg(not(all(feature = "unclassic-dev", target_os = "macos")))]
     {
@@ -48,7 +48,7 @@ fn run(kit: std::ffi::OsString, action: Action) -> Response {
         Action::Uninstall => "uninstall",
     };
     if !Path::new(&kit).is_absolute() {
-        return Err("Choose an absolute Unclassic kit path in the development launcher.".into());
+        return Err("Choose an absolute UnClassic kit path in the development launcher.".into());
     }
     // Never inherit diagnostic flags, slot overrides, or another process's
     // claimed boot admission. The workspace must acquire its own host leases.
@@ -67,13 +67,13 @@ fn run(kit: std::ffi::OsString, action: Action) -> Response {
         .arg(kit)
         .arg(verb)
         .output()
-        .map_err(|_| "Check the Homebrew Python installation for Unclassic.")?;
+        .map_err(|_| "Check the Homebrew Python installation for UnClassic.")?;
     if !output.status.success() {
         return Err(
-            "Could not update Unclassic. Check the private workspace and refresh Settings.".into(),
+            "Could not update UnClassic. Check the private workspace and refresh Settings.".into(),
         );
     }
     serde_json::from_slice(&output.stdout)
         .map(Some)
-        .map_err(|_| "Unexpected Unclassic status.".into())
+        .map_err(|_| "Unexpected UnClassic status.".into())
 }

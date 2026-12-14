@@ -2,7 +2,7 @@
 
 resource 'MENU' (128) {
     128, textMenuProc, allEnabled, enabled, apple,
-    { "About Unclassic Calculator...", noIcon, noKey, noMark, plain;
+    { "About UnClassic Calculator...", noIcon, noKey, noMark, plain;
       "-", noIcon, noKey, noMark, plain; }
 };
 resource 'MENU' (129) {

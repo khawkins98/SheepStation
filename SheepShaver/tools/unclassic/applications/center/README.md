@@ -1,4 +1,4 @@
-# Unclassic Software Center
+# UnClassic Software Center
 
 Run this optional host utility on the Mac that owns the private application
 library. Use the same signed Alpine package workflow as the

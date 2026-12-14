@@ -329,6 +329,13 @@ body .help-search__clear { position: absolute; right: 4px; top: 4px; min-height:
   .assistant-method, .disclosure > summary::before, .context-menu__item { transition: none; }
 }
 
+.assistant-unclassic-guide summary {
+  color: var(--ss-accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.assistant-unclassic-guide p { margin-block: 0.6em; }
 .assistant-unclassic {
   display: flex;
   align-items: center;

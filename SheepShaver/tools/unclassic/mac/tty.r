@@ -2,7 +2,7 @@
 
 resource 'MENU' (128) {
     128, textMenuProc, allEnabled, enabled, apple,
-    { "About Unclassic TTY...", noIcon, noKey, noMark, plain;
+    { "About UnClassic TTY...", noIcon, noKey, noMark, plain;
       "-", noIcon, noKey, noMark, plain; }
 };
 resource 'MENU' (129) {

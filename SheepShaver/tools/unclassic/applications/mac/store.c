@@ -677,8 +677,8 @@ static void choose(long cmd)
     case 128:
         if (item == 1) gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pSoftware Center",
             (ConstStringPtr)(documents() ?
-                "\pUnclassic runs approved Linux apps offline. Remove hides the shortcut next start and keeps the package and Mac documents." :
-                "\pUnclassic runs approved Linux apps offline. Remove hides the shortcut next library session and keeps the package and documents."));
+                "\pUnClassic runs approved Linux apps offline. Remove hides the shortcut next start and keeps the package and Mac documents." :
+                "\pUnClassic runs approved Linux apps offline. Remove hides the shortcut next library session and keeps the package and documents."));
         else {
             GetMenuItemText(GetMenuHandle(128), item, name);
             OpenDeskAcc(name);

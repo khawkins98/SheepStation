@@ -762,9 +762,9 @@ async function startMac(id: string): Promise<void> {
       const selected = vms.find((vm) => vm.id === id);
       if (selected?.unclassic?.enabled && selected.newworld_boot_role === "installed") {
         if (selected.exchange_disk || selected.runtime_optical_media) {
-          showToast("Attached media takes priority over Linux apps. To use Unclassic, start without a CD or Exchange disk.", "info", 9000);
+          showToast("Attached media takes priority over Linux apps. To use UnClassic, start without a CD or Exchange disk.", "info", 9000);
         } else {
-          showToast("Starting Unclassic and your Mac. This can take about a minute.", "info", 10000);
+          showToast("Starting UnClassic and your Mac. This can take about a minute.", "info", 10000);
         }
       }
       await invoke("launch_vm", { id, envVars });
@@ -3307,7 +3307,7 @@ function renderWizardStep(): string {
                 <span class="review-value">Follow Mac OS (default) · change later in Settings → Mac Memory</span>
               </div>
               ` : ""}
-              ${offersUnclassic(wizardState) ? `<div class="review-item"><span class="review-label">Unclassic</span><span class="review-value">${wantsUnclassic(wizardState) ? "Install Linux apps" : "Skip installation"}</span></div>` : ""}
+              ${offersUnclassic(wizardState) ? `<div class="review-item"><span class="review-label">UnClassic</span><span class="review-value">${wantsUnclassic(wizardState) ? "Install Linux apps" : "Skip installation"}</span></div>` : ""}
               ${wizardState.machineTarget === "newworld" ? `<div class="review-item" data-native-nvram-row><span class="review-label">PRAM</span><span class="review-value">${nativeNvramUnavailableReason(wizardState) ? "Unavailable for this Mac" : wizardState.nativeNvram ? "Remember settings" : "Off"}</span></div>` : ""}
             </div>
           </div>

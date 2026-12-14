@@ -1,8 +1,8 @@
-# Unclassic
+# UnClassic
 
-Unclassic is a local Reverse Classic experiment. An application running inside Mac OS 9 presents interactive windows backed by a second, diskless ARM64 Linux VM. Both VMs run on the same Apple silicon Mac. All software in the classic guest shares access to the experimental bridge. Use disposable media and no secrets.
+UnClassic is a local Reverse Classic experiment. An application running inside Mac OS 9 presents interactive windows backed by a second, diskless ARM64 Linux VM. Both VMs run on the same Apple silicon Mac. All software in the classic guest shares access to the experimental bridge. Use disposable media and no secrets.
 
-The [New Mac Setup Assistant](UNCLASSIC-SETUP.md) selects Unclassic by
+The [New Mac Setup Assistant](UNCLASSIC-SETUP.md) selects UnClassic by
 default for fresh Mac OS 9.2.2 installations in the prepared development
 kit. Existing Macs and ordinary builds without that kit stay unchanged.
 The [standalone library](#browse-the-alpine-catalogue) and isolated trial

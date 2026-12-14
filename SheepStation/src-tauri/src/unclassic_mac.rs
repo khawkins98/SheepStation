@@ -36,7 +36,7 @@ pub(crate) fn install() -> Result<Installation, String> {
             });
         }
     }
-    Err("Unclassic could not verify or install its offline files. Check available space or go back and clear Install Unclassic.".into())
+    Err("UnClassic could not verify or install its offline files. Check available space or go back and clear Install UnClassic.".into())
 }
 
 fn valid_token(token: &str) -> bool {
@@ -93,7 +93,7 @@ pub(crate) fn prepare(profile: &vm::VmProfile) -> Result<Option<Session>, String
         return dev::start(token).map(Some);
     }
     let _ = token;
-    Err("Unclassic is unavailable. Turn it off in Mac Settings → General to start without Linux apps.".into())
+    Err("UnClassic is unavailable. Turn it off in Mac Settings → General to start without Linux apps.".into())
 }
 
 impl Session {
@@ -127,7 +127,7 @@ mod dev {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    const FAILURE: &str = "Unclassic could not start. Check the offline kit or turn off Unclassic in Mac Settings → General.";
+    const FAILURE: &str = "UnClassic could not start. Check the offline kit or turn off UnClassic in Mac Settings → General.";
     fn command(verb: &str) -> Result<Command, String> {
         let kit = std::env::var_os("NS_UNCLASSIC_KIT").ok_or(FAILURE)?;
         if !Path::new(&kit).is_absolute() {
@@ -143,7 +143,7 @@ mod dev {
                 "--wait",
                 "5",
                 "--purpose",
-                "Unclassic apps",
+                "UnClassic apps",
                 "--",
                 python,
             ]);

@@ -10,7 +10,7 @@ func session(bash, sharing bool) (*exec.Cmd, string) {
 
 func homeSession(bash, sharing bool, home string) (*exec.Cmd, string) {
 	cmd := exec.Command("/bin/ash", "-i")
-	greeting := "Unclassic Terminal  /  Linux ARM64  /  Offline\r\n"
+	greeting := "UnClassic Terminal  /  Linux ARM64  /  Offline\r\n"
 	if home == "" {
 		home = "/home/termapp"
 		greeting += "Home resets at shutdown. Quit ends this terminal. Do not enter secrets.\r\n\r\n"

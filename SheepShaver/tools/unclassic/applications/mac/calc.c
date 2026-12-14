@@ -26,7 +26,7 @@ static int readProfile(void)
     const AppProfile *app = matchProfile(info.processSignature, *profile, length);
     if (!app) return 0;
     managedSlot = app->record[1];
-    static const char suffix[] = " - Unclassic";
+    static const char suffix[] = " - UnClassic";
     size_t n = strlen(app->name);
     if (n + sizeof suffix > sizeof appTitle) return 0;
     appTitle[0] = n + sizeof suffix - 1;
@@ -35,8 +35,8 @@ static int readProfile(void)
     return 1;
 }
 #define WINDOW_TITLE appTitle
-#define ABOUT_TITLE (SLOT=='W' ? (ConstStringPtr)"\pUnclassic Web" : \
-    SLOT=='C' ? (ConstStringPtr)"\pUnclassic Calculator" : appTitle)
+#define ABOUT_TITLE (SLOT=='W' ? (ConstStringPtr)"\pUnClassic Web" : \
+    SLOT=='C' ? (ConstStringPtr)"\pUnClassic Calculator" : appTitle)
 #define ABOUT_TEXT (SLOT=='W' ? "\pFirefox on ARM64 Linux. Offline pages only." : \
     SLOT=='C' ? "\pUse Return for equals or Escape to clear." : \
     "\pShared offline Linux session. File and Edit send standard shortcuts. Linux home is temporary. Shared disk changes may persist.")
@@ -47,22 +47,22 @@ static int readProfile(void)
 #ifdef UNCLASSIC_LIBRARY
 #include "library.h"
 #else
-#define WINDOW_TITLE "\pMousepad - Unclassic"
-#define ABOUT_TITLE "\pUnclassic Mousepad"
+#define WINDOW_TITLE "\pMousepad - UnClassic"
+#define ABOUT_TITLE "\pUnClassic Mousepad"
 #define ABOUT_TEXT "\pMousepad on ARM64 Linux. Offline experiment. Files exist only in this temporary Linux session."
 #define STATUS_PREFIX "Linux  /  Mousepad"
 #define READY_TEXT "Temporary files only"
 #endif
 #else
-#define WINDOW_TITLE "\pFirefox - Unclassic"
-#define ABOUT_TITLE "\pUnclassic Web"
+#define WINDOW_TITLE "\pFirefox - UnClassic"
+#define ABOUT_TITLE "\pUnClassic Web"
 #define ABOUT_TEXT "\pFirefox on ARM64 Linux. Offline pages only. Use Navigate to reload a page or refresh the displayed image."
 #define STATUS_PREFIX "Offline  /  QuickTime RGB"
 #define READY_TEXT "Click a link or type in a field"
 #endif
 #else
-#define WINDOW_TITLE "\pCalculator - Unclassic"
-#define ABOUT_TITLE "\pUnclassic Calculator"
+#define WINDOW_TITLE "\pCalculator - UnClassic"
+#define ABOUT_TITLE "\pUnClassic Calculator"
 #define ABOUT_TEXT "\pA Linux calculator in a Macintosh window. Use Return for equals or Escape to clear."
 #define STATUS_PREFIX "Wayland  /  ARM64"
 #define READY_TEXT "Click buttons or type an expression"
@@ -92,7 +92,10 @@ static Receiver receiver;
 static UInt32 drawn;
 static int busy;
 static const char *failure;
-static Rect image = {4, 4, 4 + calcHeight, 4 + calcWidth};
+// QuickDraw and hit testing share the same 1:1 surface. The Window
+// Manager draws the Platinum frame outside the content port.
+enum { footerHeight = 20 };
+static Rect image = {0, 0, calcHeight, calcWidth};
 
 static void refresh(void)
 {
@@ -106,7 +109,7 @@ static void draw(void)
 
     SetPort(window);
     BeginUpdate(window);
-    Rect footer={389,0,408,520};
+    Rect footer = {image.bottom, 0, window->portRect.bottom, image.right};
     EraseRect(&footer);
     if (calc.revision)
         CopyBits((BitMap *)*wrapMap, &window->portBits, &bounds, &image, srcCopy, NULL);
@@ -409,7 +412,7 @@ int main(void)
 #endif
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();
-    Rect r = {0, 0, calcHeight + 24, calcWidth + 8};
+    Rect r = {0, 0, calcHeight + footerHeight, calcWidth};
     /* Leave room for both the title bar and the open Control Strip on
      * the 640 by 480 product desktop. */
     short left = SLOT=='W' ? 8 : qd.screenBits.bounds.right-r.right-8;

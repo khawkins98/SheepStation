@@ -135,7 +135,7 @@ def relay(
         frames = Colour()
         frames.slot, frames.attempt = slot, attempt
         pending = None
-        print("Unclassic attached", flush=True)
+        print("UnClassic attached", flush=True)
         while not cancel.signum and mac.poll() is None and linux.poll() is None:
             if menu.expired(last, time.monotonic()):
                 raise TimeoutError("orphaned application")

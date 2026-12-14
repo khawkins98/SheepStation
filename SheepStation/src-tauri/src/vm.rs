@@ -2725,7 +2725,7 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         req.media_rom.as_ref().map(|rom| rom.family.as_str()),
     );
     if req.install_unclassic && (unavailable.is_some() || req.target_disk_mode != "create" || req.os_target != "macos922") {
-        return Err("Unclassic requires a fresh Mac OS 9.2.2 installation with its original ROM.".into());
+        return Err("UnClassic requires a fresh Mac OS 9.2.2 installation with its original ROM.".into());
     }
     let wants_native_nvram = match (req.native_nvram, unavailable) {
         (Some(true), Some(reason)) => {

@@ -250,7 +250,7 @@ describe("cache sizes", () => {
   });
 });
 
-describe("Unclassic workspace", () => {
+describe("UnClassic workspace", () => {
   function workspace(connection: "absent" | "disabled" | "enabled", busy = false, problem: string | null = null, ready = !problem) {
     return renderAppSettings(context({ unclassic: {
       status: { connection, ready, busy, problem, path: "/shared/<disk>" },
@@ -267,7 +267,7 @@ describe("Unclassic workspace", () => {
     const html = workspace("absent");
     expect(html).toContain("Connect Workspace");
     expect(html).toContain("reuse the existing startup disk");
-    expect(html).not.toContain("Install Unclassic");
+    expect(html).not.toContain("Install UnClassic");
     expect(html.indexOf("Connect Workspace")).toBeLessThan(html.indexOf("Emulator engine"));
     expect(html).toContain('data-unclassic="setup"');
     expect(html).not.toContain('data-unclassic="open"');
@@ -281,7 +281,7 @@ describe("Unclassic workspace", () => {
       status: { connection: "absent", install: true, ready: true, busy: false, problem: null, path: "/demo" },
       pending: "setup", error: null,
     } }));
-    expect(html).toContain("Install Unclassic");
+    expect(html).toContain("Install UnClassic");
     expect(html).toContain("private Mac startup disk");
     expect(html).toContain("preparing your disk");
     expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
@@ -375,7 +375,7 @@ describe("Unclassic workspace", () => {
   it("keeps a partial workspace intact without offering to reinstall", () => {
     const html = workspace("absent", false, "Existing workspace");
     expect(html).toContain("cannot resume in an existing Workspace folder");
-    expect(html).not.toContain("Install Unclassic");
+    expect(html).not.toContain("Install UnClassic");
     expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
   });
 

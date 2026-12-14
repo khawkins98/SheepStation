@@ -14,7 +14,7 @@ The slot does not authenticate the Mac application.
 
 ## Stage, build and launch
 
-Follow the [Unclassic prerequisites](../../../../../docs/dev/UNCLASSIC.md)
+Follow the [UnClassic prerequisites](../../../../../docs/dev/UNCLASSIC.md)
 for Apple silicon, the product emulator, Python with NumPy, QEMU, Go,
 Retro68 PPC, hfsutils and the pinned Alpine boot files. Run below from
 `SheepShaver/tools/unclassic/applications/mousepad`. Set these absolute paths

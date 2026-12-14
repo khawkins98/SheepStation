@@ -1,7 +1,7 @@
 #include "Menus.r"
 
 #ifndef ABOUT_LABEL
-#define ABOUT_LABEL "About Unclassic Web..."
+#define ABOUT_LABEL "About UnClassic Web..."
 #endif
 resource 'MENU' (128) {
     128, textMenuProc, allEnabled, enabled, apple,

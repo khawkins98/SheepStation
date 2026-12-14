@@ -52,7 +52,7 @@ def prerequisites():
             "qemu-system-aarch64",
         )
     ):
-        raise ValueError("missing Unclassic launch tools")
+        raise ValueError("missing UnClassic launch tools")
 
 
 def install(kit):

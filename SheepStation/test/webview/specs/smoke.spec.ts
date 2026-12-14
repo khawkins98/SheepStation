@@ -883,9 +883,15 @@ describe("SheepStation packaged WebView", () => {
     await freshClick('button[data-action="wizard-next"]', { what: "wizard Next (Mac Name)" });
     const apps = process.env.NS_SILICONSHEEP_UI_TEST_UNCLASSIC;
     if (apps && guest.release === "922") {
-      await expect($("#wizard-step-title")).toHaveText("Unclassic");
+      await expect($("#wizard-step-title")).toHaveText("UnClassic");
       await expect($("#wizard-unclassic")).toBeSelected();
       await browser.saveScreenshot(path.join(artifacts, "webview-unclassic.png"));
+      const guide = ".assistant-unclassic-guide";
+      await freshClick(guide + " summary");
+      await expect($(guide + " p")).toBeDisplayed();
+      await browser.saveScreenshot(path.join(artifacts, "webview-unclassic-guide.png"));
+      await freshClick(guide + " summary");
+      await expect($("#wizard-unclassic")).toBeSelected();
       if (apps === "off") await freshClick("#wizard-unclassic");
       await freshClick('[data-action="wizard-next"]');
       await expect($(".review-card")).toHaveText(expect.stringContaining(apps === "off" ? "Skip installation" : "Install Linux apps"));
@@ -970,14 +976,14 @@ describe("SheepStation packaged WebView", () => {
       for (const setting of ["off", "on"]) {
         await browser.execute((value: string) => {
           const select = document.querySelector<HTMLSelectElement>("#setting-unclassic");
-          if (!select || select.disabled) throw new Error("Unclassic setting unavailable");
+          if (!select || select.disabled) throw new Error("UnClassic setting unavailable");
           select.value = value;
           select.dispatchEvent(new Event("change", { bubbles: true }));
         }, setting);
         await browser.waitUntil(() => {
           const saved = readManifest(library)[0].unclassic;
           return saved?.enabled === (setting === "on") && saved.token === original;
-        }, { timeout: 10_000, timeoutMsg: `Unclassic switch to ${setting} did not preserve this Mac’s runtime` });
+        }, { timeout: 10_000, timeoutMsg: `UnClassic switch to ${setting} did not preserve this Mac’s runtime` });
         // Saving replaces the panel. Wait for the new control, not a stale handle.
         await browser.waitUntil(() => browser.execute((value: string) => {
           const field = document.querySelector<HTMLSelectElement>("#setting-unclassic");
@@ -4374,7 +4380,7 @@ describe("SheepStation packaged WebView", () => {
     }, null, 2)}\n`);
   });
 
-  (phase === "unclassic" ? it : it.skip)("opens Linux Calculator from the new Mac's own Finder", async () => {
+  (phase === "unclassic" ? it : it.skip)("opens flush Linux Calculator and Mousepad windows from the new Mac's own Finder", async () => {
     const library = path.resolve(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!);
     const artifacts = phaseArtifactRoot(library);
     const dump = path.join(artifacts, "unclassic-ui");
@@ -4400,7 +4406,7 @@ describe("SheepStation packaged WebView", () => {
     expect(managedEmulatorProcesses(vmDir)).toContain(identity.emulatorPid);
     const log = () => fs.readFileSync(identity.log, "utf8");
     await browser.waitUntil(() => log().includes("[READY] desktop settled"), {
-      timeout: 180_000, interval: 500, timeoutMsg: "Unclassic Mac did not reach Finder",
+      timeout: 180_000, interval: 500, timeoutMsg: "UnClassic Mac did not reach Finder",
     });
     expect(log()).toContain("rom=v02.28");
     expect(log()).toContain("[SYSV] osVersion=0x0922");
@@ -4412,21 +4418,24 @@ describe("SheepStation packaged WebView", () => {
     expect(launch).toContain(`NS_M18_ATA_SLAVE_IMAGE=${fs.realpathSync(pair)}/gallery.dsk`);
 
     await settleFirstBootSetupAssistant(vmId, dump);
-    const front = async (calculator: boolean) => {
+    const front = async (app?: "Calculator" | "Mousepad") => {
       const snapshot = await requestGuestUiSnapshot(dump, 30_000, true);
       const window = snapshot.windows?.find((w) => w.index === snapshot.frontWindowIndex);
       if (!window?.visible || window.suspect) return undefined;
       // Process Manager must agree with the window before driving either app.
-      if (calculator) {
-        if (window.title !== "Calculator - Unclassic" ||
-            !qualifiedOwner(snapshot, "Calculator", "4150504c", "55634361")) return undefined;
+      if (app) {
+        if (window.title !== `${app} - UnClassic` ||
+            !qualifiedOwner(snapshot, app, "4150504c", app === "Calculator" ? "55634361" : "55634d70")) return undefined;
       } else if (window.title !== "Linux Applications" || !qualifiedFinderOwnsGuest(snapshot)) return undefined;
       return window.contentBounds;
     };
-    await browser.waitUntil(async () => !!await front(false), { timeout: 45_000, timeoutMsg: "Linux Applications did not open" });
+    await browser.waitUntil(async () => !!await front(), { timeout: 45_000, timeoutMsg: "Linux Applications did not open" });
     await typeSdl3Text(vmId, "c", 200);
     await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
-    const bounds = await browser.waitUntil(() => front(true), { timeout: 45_000, timeoutMsg: "Calculator did not open" });
+    const bounds = await browser.waitUntil(() => front("Calculator"), { timeout: 45_000, timeoutMsg: "Calculator did not open" });
+    // A native 512 x 384 surface plus the Mac status strip, with no inset.
+    expect(bounds.right - bounds.left).toBe(512);
+    expect(bounds.bottom - bounds.top).toBe(404);
     const frame = await captureSdl3FramePixels(vmId, { targetWidth: 8, targetHeight: 8 });
     const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
       [left * 640 / frame.width, top * 480 / frame.height, right * 640 / frame.width, bottom * 480 / frame.height];
@@ -4440,15 +4449,32 @@ describe("SheepStation packaged WebView", () => {
     await typeSdl3Text(vmId, "7");
     await browser.waitUntil(async () => guestRegionRms(before, await sampleGuestRegion(vmId, readout)) > 5,
       { timeout: 15_000, timeoutMsg: "Calculator readout did not change after typing 7" });
-    expect(await front(true)).toEqual(bounds);
+    expect(await front("Calculator")).toEqual(bounds);
     const cropBox640 = box(bounds.left, bounds.top - 20, bounds.right, bounds.bottom);
     const capture = await captureSdl3FramePixels(vmId, { cropBox640, includePng: true });
     if (!capture.pngBase64) throw new Error("Missing Calculator evidence");
     fs.writeFileSync(path.join(artifacts, "unclassic-calculator.png"), Buffer.from(capture.pngBase64, "base64"));
 
     await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
-    await browser.waitUntil(async () => !!await front(false), { timeout: 30_000, timeoutMsg: "Calculator did not return to Finder" });
-    await shutDownFromLibrary("Shut down the Unclassic Mac");
+    await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Calculator did not return to Finder" });
+
+    await typeSdl3Text(vmId, "m", 200);
+    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+    const editor = await browser.waitUntil(() => front("Mousepad"), { timeout: 45_000, timeoutMsg: "Mousepad did not open" });
+    expect(editor.right - editor.left).toBe(512);
+    expect(editor.bottom - editor.top).toBe(404);
+    // Only the Linux menu occupies this strip. Exclude the Mac title and footer.
+    const menu = box(editor.left, editor.top, editor.right, editor.top + 22);
+    await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, menu)).hasPixels,
+      { timeout: 30_000, timeoutMsg: "Mousepad did not draw its menu" });
+    const mousepad = await captureSdl3FramePixels(vmId, {
+      cropBox640: box(editor.left - 4, editor.top - 20, editor.right + 4, editor.bottom + 4), includePng: true,
+    });
+    if (!mousepad.pngBase64) throw new Error("Missing Mousepad evidence");
+    fs.writeFileSync(path.join(artifacts, "unclassic-mousepad.png"), Buffer.from(mousepad.pngBase64, "base64"));
+    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
+    await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Mousepad did not return to Finder" });
+    await shutDownFromLibrary("Shut down the UnClassic Mac");
     await browser.waitUntil(async () => (await (await libraryVmState()).getText()) === "Stopped", { timeout: 90_000 });
     await browser.waitUntil(() => managedExitEvidence(identity.log, 0) !== null, { timeout: 10_000 });
     expect(log()).toMatch(POWERDOWN_ACK);

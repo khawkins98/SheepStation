@@ -154,7 +154,7 @@ private struct Center: View {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Linux applications").font(.title.bold())
-                    Text("Unclassic  ·  Alpine Linux on ARM64").foregroundStyle(.secondary)
+                    Text("UnClassic  ·  Alpine Linux on ARM64").foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { store.start(.list) } label: {

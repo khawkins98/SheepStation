@@ -4966,15 +4966,15 @@ fn update_vm_setting_for_state(
     }
     if key == "unclassic" {
         let enabled = match value {
-            "on" => true, "off" => false, _ => return Err("Choose On or Off for Unclassic.".into()),
+            "on" => true, "off" => false, _ => return Err("Choose On or Off for UnClassic.".into()),
         };
         let running = state.running.lock().map_err(|e| e.to_string())?;
         if running.contains_key(id) {
-            return Err("Shut down this Mac before changing Unclassic.".into());
+            return Err("Shut down this Mac before changing UnClassic.".into());
         }
         let _storage = vm::lock_storage(id)?;
         if vm::get_profile(id)?.unclassic.is_none() {
-            return Err("Unclassic is not installed on this Mac.".into());
+            return Err("UnClassic is not installed on this Mac.".into());
         }
         return vm::update_metadata(id, |p| {
             if let Some(installation) = &mut p.unclassic { installation.enabled = enabled; }
@@ -6597,7 +6597,7 @@ async fn launch_vm(
     let profile = vm::get_profile(&id)?;
     let companion = if profile.unclassic.is_some() {
         tauri::async_runtime::spawn_blocking(move || unclassic_mac::prepare(&profile))
-            .await.map_err(|_| "Could not prepare Unclassic.")??
+            .await.map_err(|_| "Could not prepare UnClassic.")??
     } else { None };
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
@@ -6605,7 +6605,7 @@ async fn launch_vm(
     }
     let current = vm::get_profile(&id)?;
     if companion.is_none() && unclassic_mac::selected(&current).is_some() {
-        return Err("The Mac’s Unclassic setting changed. Start the Mac again.".into());
+        return Err("The Mac’s UnClassic setting changed. Start the Mac again.".into());
     }
     if current.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
         vm::retry_native_target_boot(&id)?;
@@ -9905,7 +9905,7 @@ fn save_vm_snapshot_impl_with_flags(
     // and Gallery cannot be captured or restored with the Mac's RAM.
     let reply = match with_checked_rpc(state, id, |rv| {
         if rv._companion.is_some() {
-            return Err("Shut down this Mac and turn off Unclassic before saving or suspending a session.".into());
+            return Err("Shut down this Mac and turn off UnClassic before saving or suspending a session.".into());
         }
         Ok(())
     }, |client| {

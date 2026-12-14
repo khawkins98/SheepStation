@@ -164,7 +164,7 @@ class Provision(unittest.TestCase):
         self.assertFalse((self.state / "output").exists())
         with self.assertRaises(ValueError):
             prepare_kit.prepare(self.kit, self.bundle, gui, pin(b"wrong"))
-        self.assertFalse((self.bundle / "Unclassic Settings.command").exists())
+        self.assertFalse((self.bundle / "UnClassic Settings.command").exists())
         with self.assertRaises(FileExistsError):
             prepare_kit.prepare(self.kit, self.bundle, gui, pin(b"fresh Mac"))
         with workspace.directory(self.kit), self.assertRaises(ValueError):
@@ -208,7 +208,7 @@ class Provision(unittest.TestCase):
                 self.assertEqual(
                     (destination / "SheepStation").stat().st_mode & 0o777, 0o600
                 )
-                self.assertFalse((destination / "Unclassic Settings.command").exists())
+                self.assertFalse((destination / "UnClassic Settings.command").exists())
                 self.assertFalse((destination / "Media").exists())
 
     def test_prepare_requires_executable_gui(self):

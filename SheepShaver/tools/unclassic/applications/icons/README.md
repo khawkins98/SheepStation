@@ -2,7 +2,7 @@
 
 The host can decorate pinned Retro68 MacBinary applications immediately
 before Gallery creation. Use Python 3.11+ with Pillow and the verified
-offline APK archive produced by the Unclassic staging command. No vendor
+offline APK archive produced by the UnClassic staging command. No vendor
 artwork is stored here.
 
 The package launcher uses one pinned `UcAp` template for both managed

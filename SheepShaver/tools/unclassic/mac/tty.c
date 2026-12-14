@@ -57,7 +57,7 @@ static void disconnect(void)
 #ifdef UNCLASSIC_SHELL
     SetWTitle(terminal, (ConstStringPtr)"\pTerminal - Session ended (Command-Q to close)");
 #else
-    SetWTitle(terminal, (ConstStringPtr)"\pUnclassic TTY - Disconnected");
+    SetWTitle(terminal, (ConstStringPtr)"\pUnClassic TTY - Disconnected");
 #endif
     refresh();
 }
@@ -132,7 +132,7 @@ static void choose(long cmd)
     switch (cmd >> 16) {
     case 128:
         if (item == 1)
-            gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pUnclassic TTY",
+            gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pUnClassic TTY",
                 (ConstStringPtr)"\pAn 80 by 24 ASCII console for a disposable ARM64 Linux guest. Do not enter secrets.");
         else {
             GetMenuItemText(GetMenuHandle(128), item, name);
@@ -197,7 +197,7 @@ int main(void)
 #ifdef UNCLASSIC_SHELL
     ConstStringPtr title = (ConstStringPtr)"\pTerminal - Alpine Linux (offline)";
 #else
-    ConstStringPtr title = (ConstStringPtr)"\pUnclassic TTY - Linux ARM64";
+    ConstStringPtr title = (ConstStringPtr)"\pUnClassic TTY - Linux ARM64";
 #endif
 #ifdef UNCLASSIC_SHELL
     terminal = NewCWindow(NULL, &r, title,

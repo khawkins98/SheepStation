@@ -14,7 +14,7 @@ int main(void)
     for (unsigned i = 0; i < 6; i++) {
         const AppProfile *p = matchProfile(signatures[i], records[i], 6);
         assert(p && p->record[1] == "WCMAGR"[i]);
-        assert(strlen(p->name) + strlen(" - Unclassic") <= 31);
+        assert(strlen(p->name) + strlen(" - UnClassic") <= 31);
         for (unsigned j = 0; j < 6; j++) {
             if (i == j) continue;
             assert(!matchProfile(signatures[j], records[i], 6));
