@@ -11677,22 +11677,21 @@ static bool ati_pm4_hostdata32(void *, uint32_t dst_pitch_offset,
 	return record.equal;
 }
 
-static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear16_cpu(
-    void *, uint32_t byte_offset, uint32_t pitch_pixels, bool tiled,
+static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear_cpu(
+    void *, uint32_t byte_offset, uint32_t pitch_pixels,
+    uint32_t bytes_per_pixel, bool tiled,
     uint16_t x, uint16_t y, uint16_t width, uint16_t height,
-    uint16_t depth)
+    uint32_t depth)
 {
 	if (!ati_apertures_on || !fb_aperture_mapped)
 		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
-	/* The probe admits only the exact Ps c006/Z-context join. Keep the memory
-	 * sink independently bounded and atomic so a late aperture failure cannot
-	 * turn that valid command into a partially cleared depth surface. Execute
-	 * every admitted clear: intervening primitives modify Z, so a repeated
-	 * packet is not redundant merely because its fields match the prior one. */
-	const bool accepted = AtiRage128ClearDepth16(
+	/* Generalized op=9a depth clear for 16/32-bpp tiled and linear Z. Keep the
+	 * memory sink independently bounded and atomic so a late aperture failure
+	 * cannot leave a partial Z clear. */
+	const bool accepted = AtiRage128ClearDepth(
 	    (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE),
-	    PCI_ATI_DISPLAY_APER_SIZE, byte_offset, pitch_pixels, tiled,
-	    x, y, width, height, depth);
+	    PCI_ATI_DISPLAY_APER_SIZE, byte_offset, pitch_pixels, bytes_per_pixel,
+	    tiled, x, y, width, height, depth);
 	return accepted ? ATI_RAGE128_DEPTH_CLEAR_EXECUTED
 	                : ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 }
@@ -11978,17 +11977,18 @@ static void ati_depth_report(void)
 }
 
 static bool ati_depth_observe_test(uint64_t address, int32_t x, int32_t y,
-                                   uint16_t incoming, uint16_t stored,
+                                   uint32_t incoming, uint32_t stored,
 	                               uint32_t func, bool passed,
 	                               uint32_t z_offset, uint32_t z_pitch,
 	                               uint32_t z_sten_cntl,
-	                               uint32_t texture_cntl)
+	                               uint32_t texture_cntl,
+	                               uint32_t z_mask)
 {
 	const uint64_t tested = ati_depth_tested.fetch_add(
 	    1u, std::memory_order_relaxed) + 1u;
 	if (stored == 0u)
 		ati_depth_stored_zero.fetch_add(1u, std::memory_order_relaxed);
-	else if (stored == 0xffffu)
+	else if (stored == z_mask)
 		ati_depth_stored_ffff.fetch_add(1u, std::memory_order_relaxed);
 	else
 		ati_depth_stored_other.fetch_add(1u, std::memory_order_relaxed);
@@ -12077,6 +12077,7 @@ struct AtiPM4HostOwnedCommand {
 	AtiPM4HostCommandKind kind;
 	AtiPM4HostOwnedRenderRequest draw;
 	AtiPM4HostDepthClear16Request depth_clear16;
+	AtiPM4HostDepthClearRequest depth_clear;
 };
 static std::vector<AtiPM4HostOwnedCommand> ati_pm4_host_defer_queue;
 static std::vector<AtiPM4HostOwnedCommand> ati_pm4_host_async_pending;
@@ -12929,30 +12930,17 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	    ? context[ATI_RAGE128_CTX_Z_STEN_CNTL] : 0u;
 	const uint32_t z_pitch_pixels = (z_pitch_reg & 0x0000ffffu) * 8u;
 	const bool z_tiled = (z_pitch_reg & 0x00010000u) != 0u;
-	const uint32_t z_func = (z_sten_cntl >> 4u) & 0x07u;
-	bool z_bounds_valid = true;
-	if (z_active) {
-		const uint32_t z_pitch_bytes = z_pitch_pixels * 2u;
-		const uint32_t max_z_x_bytes = sc_right * 2u;
-		uint64_t max_z_rel = AtiRage128TiledByteOffset(
-		    z_pitch_bytes, max_z_x_bytes, sc_bottom);
-		if (sc_bottom >= 16u) {
-			const uint64_t prev_tile_bottom = AtiRage128TiledByteOffset(
-			    z_pitch_bytes, max_z_x_bytes, (sc_bottom / 16u) * 16u - 1u);
-			if (prev_tile_bottom > max_z_rel)
-				max_z_rel = prev_tile_bottom;
-		}
-		if ((uint64_t)z_offset >= PCI_ATI_DISPLAY_APER_SIZE ||
-		    max_z_rel > PCI_ATI_DISPLAY_APER_SIZE - z_offset ||
-		    2u > PCI_ATI_DISPLAY_APER_SIZE - z_offset - max_z_rel)
-			z_bounds_valid = false;
-	}
-	/* The active Ps oracle is 16-bit, tiled, with no stencil state. Reject all
-	 * other depth layouts before a color or Z write rather than reading them as
-	 * a plausible linear uint16 array. */
-	if (z_active && (((z_sten_cntl & 0x00000006u) != 0u) ||
-	                 (z_sten_cntl & ~0x00000070u) != 0u || !z_tiled ||
-	                 z_func == 0u || z_pitch_pixels < render_width ||
+	uint32_t z_func = 0u, z_bytes = 2u, z_mask = 0x0000ffffu;
+	const bool z_format_valid = !z_active ||
+	    AtiRage128DecodeZState(z_sten_cntl, &z_func, NULL, &z_bytes, &z_mask);
+	const bool z_bounds_valid = !z_active || (z_format_valid &&
+	    AtiRage128ZSurfaceFits(z_offset, z_pitch_pixels, z_bytes, z_tiled,
+	                           render_width, render_height,
+	                           PCI_ATI_DISPLAY_APER_SIZE));
+	/* Admit Rage 128 16/24/32-bit Z (linear and tiled) with stencil disabled.
+	 * Reject reserved Z_PIX_WIDTH==3, stencil/unknown bits, and OOB Z before
+	 * any color or depth write. */
+	if (z_active && (!z_format_valid || z_pitch_pixels < render_width ||
 	                 !z_bounds_valid))
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_Z_STATE, reject_tuple,
 		                            z_pitch_pixels, z_func, z_active, z_tiled);
@@ -13420,26 +13408,26 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 					float z = l0 * v0.z + l1 * v1.z + l2 * v2.z;
 					if (!AtiRage128FloatFinite(z))
 						continue;
-					uint16_t z16 = (uint16_t)(z <= 0.0f ? 0 : (z >= 1.0f ? 65535 : (int)(z * 65535.0f)));
+					const uint32_t fragment_z = AtiRage128QuantizeZ(z, z_mask);
 					ati_depth_covered.fetch_add(1u, std::memory_order_relaxed);
 					if (stats_on) ++call_stats.fragments_covered;
 
 					uint64_t z_address = 0u;
 					if (z_active) {
-						const uint64_t z_relative = AtiRage128TiledByteOffset(
-						    z_pitch_pixels * 2u, (uint32_t)px * 2u,
-						    (uint32_t)py);
+						const uint64_t z_relative = AtiRage128ZByteOffset(
+						    z_pitch_pixels, z_bytes, z_tiled,
+						    (uint32_t)px, (uint32_t)py);
 						z_address = (uint64_t)z_offset + z_relative;
-						if (z_address + 2u > PCI_ATI_DISPLAY_APER_SIZE)
+						if (z_address + z_bytes > PCI_ATI_DISPLAY_APER_SIZE)
 							continue;
-						const uint16_t z_buf = (uint16_t)(vram[z_address] |
-						    ((uint16_t)vram[z_address + 1u] << 8u));
+						const uint32_t z_buf = AtiRage128ReadZ(
+						    vram + z_address, z_bytes, z_mask);
 						if (z_test_enabled) {
 							const bool depth_passed = AtiRage128DepthCompare(
-							    z_func, z16, z_buf);
-							if (!ati_depth_observe_test(z_address, px, py, z16,
+							    z_func, fragment_z, z_buf);
+							if (!ati_depth_observe_test(z_address, px, py, fragment_z,
 							        z_buf, z_func, depth_passed, z_offset,
-							        z_pitch_reg, z_sten_cntl, texture_cntl))
+							        z_pitch_reg, z_sten_cntl, texture_cntl, z_mask))
 								continue;
 						}
 					}
@@ -13833,8 +13821,7 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 						/* Commit depth only after every texture/combine check has
 						 * succeeded, so a rejected fragment cannot occlude later work. */
 						if (z_active && z_write_enabled) {
-							vram[z_address] = (uint8_t)z16;
-							vram[z_address + 1u] = (uint8_t)(z16 >> 8u);
+							AtiRage128WriteZ(vram + z_address, z_bytes, fragment_z);
 							ati_depth_written.fetch_add(
 							    1u, std::memory_order_relaxed);
 							if (stats_on) ++call_stats.fragments_depth_written;
@@ -13979,6 +13966,13 @@ static void ati_pm4_host_record_handled(void)
 static bool ati_pm4_host_execute_deferred(
 	const AtiPM4HostOwnedCommand &owned)
 {
+	if (owned.kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR) {
+		const AtiPM4HostDepthClearRequest &clear = owned.depth_clear;
+		return AtiRage128ClearDepth(clear.vram, clear.vram_size,
+		    clear.byte_offset, clear.pitch_pixels, clear.bytes_per_pixel,
+		    clear.tiled, clear.x, clear.y, clear.width, clear.height,
+		    clear.depth);
+	}
 	if (owned.kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16) {
 		const AtiPM4HostDepthClear16Request &clear = owned.depth_clear16;
 		return AtiRage128ClearDepth16(clear.vram, clear.vram_size,
@@ -14093,11 +14087,17 @@ static bool ati_pm4_host_async_compare_prepare(void)
 		uint8_t *candidate = ati_pm4_host_defer_queue[i].kind ==
 		        ATI_PM4_HOST_COMMAND_DRAW
 		    ? ati_pm4_host_defer_queue[i].draw.vram
-		    : ati_pm4_host_defer_queue[i].depth_clear16.vram;
+		    : ati_pm4_host_defer_queue[i].kind ==
+		            ATI_PM4_HOST_COMMAND_DEPTH_CLEAR
+		        ? ati_pm4_host_defer_queue[i].depth_clear.vram
+		        : ati_pm4_host_defer_queue[i].depth_clear16.vram;
 		const size_t candidate_size = ati_pm4_host_defer_queue[i].kind ==
 		        ATI_PM4_HOST_COMMAND_DRAW
 		    ? ati_pm4_host_defer_queue[i].draw.vram_size
-		    : ati_pm4_host_defer_queue[i].depth_clear16.vram_size;
+		    : ati_pm4_host_defer_queue[i].kind ==
+		            ATI_PM4_HOST_COMMAND_DEPTH_CLEAR
+		        ? ati_pm4_host_defer_queue[i].depth_clear.vram_size
+		        : ati_pm4_host_defer_queue[i].depth_clear16.vram_size;
 		if (vram == NULL) {
 			vram = candidate;
 			vram_size = candidate_size;
@@ -14173,6 +14173,13 @@ static void ati_pm4_host_async_compare_retired(bool retired)
 				views[i].vram_size = ati_pm4_host_async_compare_clone.size();
 				commands[i].draw = &views[i];
 				requests[draw_count++] = &views[i];
+			} else if (owned.kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR) {
+				has_clear = true;
+				commands[i].depth_clear = owned.depth_clear;
+				commands[i].depth_clear.vram =
+				    ati_pm4_host_async_compare_clone.data();
+				commands[i].depth_clear.vram_size =
+				    ati_pm4_host_async_compare_clone.size();
 			} else {
 				has_clear = true;
 				commands[i].depth_clear16 = owned.depth_clear16;
@@ -14406,6 +14413,11 @@ static void ati_pm4_host_defer_flush(
 				requests[i] = &views[i];
 				commands[i].draw = &views[i];
 				++draw_count;
+			} else if (commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR) {
+				has_clear = true;
+				++clear_count;
+				commands[i].depth_clear =
+				    ati_pm4_host_defer_queue[i].depth_clear;
 			} else {
 				has_clear = true;
 				++clear_count;
@@ -14665,10 +14677,11 @@ static bool ati_pm4_host_defer_enqueue(
 	return true;
 }
 
-static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear16(
-    void *opaque, uint32_t byte_offset, uint32_t pitch_pixels, bool tiled,
+static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear(
+    void *opaque, uint32_t byte_offset, uint32_t pitch_pixels,
+    uint32_t bytes_per_pixel, bool tiled,
     uint16_t x, uint16_t y, uint16_t width, uint16_t height,
-    uint16_t depth)
+    uint32_t depth)
 {
 	if (ati_pm4_host_defer && !ati_pm4_host_defer_flushing &&
 	    !ati_pm4_host_defer_queue.empty() &&
@@ -14686,18 +14699,19 @@ static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear16(
 		}
 		if (ati_pm4_host_defer_queue.size() == prior_size + 1u) {
 			AtiPM4HostOwnedCommand &owned = ati_pm4_host_defer_queue.back();
-			owned.kind = ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16;
-			owned.depth_clear16.vram =
+			owned.kind = ATI_PM4_HOST_COMMAND_DEPTH_CLEAR;
+			owned.depth_clear.vram =
 			    (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
-			owned.depth_clear16.vram_size = PCI_ATI_DISPLAY_APER_SIZE;
-			owned.depth_clear16.byte_offset = byte_offset;
-			owned.depth_clear16.pitch_pixels = pitch_pixels;
-			owned.depth_clear16.tiled = tiled;
-			owned.depth_clear16.x = x;
-			owned.depth_clear16.y = y;
-			owned.depth_clear16.width = width;
-			owned.depth_clear16.height = height;
-			owned.depth_clear16.depth = depth;
+			owned.depth_clear.vram_size = PCI_ATI_DISPLAY_APER_SIZE;
+			owned.depth_clear.byte_offset = byte_offset;
+			owned.depth_clear.pitch_pixels = pitch_pixels;
+			owned.depth_clear.bytes_per_pixel = bytes_per_pixel;
+			owned.depth_clear.tiled = tiled;
+			owned.depth_clear.x = x;
+			owned.depth_clear.y = y;
+			owned.depth_clear.width = width;
+			owned.depth_clear.height = height;
+			owned.depth_clear.depth = depth;
 			const uint64_t queue_depth = ati_pm4_host_defer_queue.size();
 			const uint64_t owned_total =
 			    queue_depth + ati_pm4_host_async_pending.size();
@@ -14713,8 +14727,8 @@ static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear16(
 		ati_pm4_host_defer_flush(NULL,
 		    (AtiRage128ProbePrimFlushReason)(ATI_RAGE128_PRIM_FLUSH_REASONS + 1u),
 		    NULL);
-	return ati_pm4_depth_clear16_cpu(opaque, byte_offset, pitch_pixels, tiled,
-	    x, y, width, height, depth);
+	return ati_pm4_depth_clear_cpu(opaque, byte_offset, pitch_pixels,
+	    bytes_per_pixel, tiled, x, y, width, height, depth);
 }
 
 /* #2852 G3D-E2 default-off TEX_CACHE_SPLIT admission
@@ -20750,10 +20764,10 @@ int main(int argc, char **argv)
 			/* Depth clear is a distinct, Ps-only execution seam. R100 and Pd keep
 			 * opcode 0x9a observation but can never reach the measured c006 sink.
 			 * Reject contradictory raw flags even though Silicon Sheep scrubs them. */
-			AtiRage128ProbeBindPM4DepthClear16(
+			AtiRage128ProbeBindPM4DepthClear(
 			    &ns_ati_rage128_probe,
 			    ati_rage128ps_execution,
-			    ati_pm4_depth_clear16, NULL);
+			    ati_pm4_depth_clear, NULL);
 			AtiRage128ProbeBindPM43D(&ns_ati_rage128_probe,
 			                           ati_rage128ps_execution,
 			                           ati_pm4_prim32, NULL);
