@@ -36,6 +36,7 @@ can use a provisioned slot.
 | W | Firefox manager, new generation per launch | Focus gates input. The browser profile lives in guest RAM. |
 | C | Galculator manager, new generation per launch | Focus gates input. Calculator state is temporary. |
 | M, A, G, R | Mousepad, AbiWord, Gnumeric and Ristretto in the combined desktop | Each launch owns a private temporary home, compositor and D-Bus session. |
+| L, P | LibreOffice Writer and GNOME 2048 in the optional `--expanded` desktop | Enabled together when both are approved and `--expanded` is selected; same per-launch isolation. |
 | N | Notes service in the three-app demo, one connection with logical reconnect | Only the active tag edits. The host checkpoints drafts and notes in plaintext. |
 | T | Unprivileged shell, one attachment per boot outside the combined documents workspace | Temporary home. The host relays terminal bytes without logging commands. |
 | D | Volume Sharing and Linux FUSE, one attachment in volumes or workspace mode | The Classic File Manager serves one selected volume to all Linux apps until sharing stops. |
@@ -58,17 +59,31 @@ changes future launches through `store.py`. It cannot add a port to a
 running session.
 
 **Combined desktop.** After approving all four document apps, use
-`linux_apps --documents workspace`. This selects a persistent Mac startup
-disk and one offline Linux VM. It leaves the isolated trial queue untouched.
+`linux_apps --documents workspace` (classic HFS volume `UDsk` tag `MAGR`,
+profile `*MAGRTD`). Passing `--expanded` additionally enables LibreOffice
+Writer (`L`) and GNOME 2048 (`P`, `UDsk` tag `MAGRLP`, profile `*MAGRLPTD`)
+when both optional packages have been prepared and approved together
+(`prepare libreoffice-writer gnome-2048`). Both modes select a persistent
+Mac startup disk and one offline Linux VM while leaving the isolated trial
+queue untouched.
 [documents.py](../../SheepShaver/tools/unclassic/applications/documents.py)
 maps fixed slots to the reviewed manifest. The same channel order drives
 the boot profile and virtio endpoints. [combined.py](../../SheepShaver/tools/unclassic/applications/combined.py)
 checks archive hashes and identical signed indexes, rejects conflicting
-members, and caps the temporary union at 320 APKs and 384 MiB of member
-data. Original archives supply icons and application identities. Alpine
-resolves one signed offline desktop transaction. A separately approved
-shell can follow before users start. Per-app cached installation layers
-have independent package databases and cannot be overlaid here.
+members, and caps the standard union at 320 APKs and 384 MiB of member
+data (`512` APKs and `640 MiB` for `--expanded`, with a `384` APK / `448 MiB`
+staging bound for Writer). Original archives supply icons and application
+identities (`EXPANDED` uses built-in 6-color RGBA and monochrome icon
+suites). Alpine resolves one signed offline desktop transaction (excluding
+`!qt6-qtmultimedia-ffmpeg` strictly on `*LP*` where Writer and Ristretto/Tumbler
+would otherwise cross-trigger that unstaged optional `install_if`, allocating
+`6144M` QEMU RAM when `L` is present, and running `rm -rf /repo` once
+verification finishes). Library managers (`M`, `A`, `G`, `R`, `L`, `P`)
+isolate each worker's framed protocol on a private `$XDG_RUNTIME_DIR/uc.sock`
+Unix stream socket so D-Bus activated services (such as AT-SPI `SpiRegistry`)
+cannot inject stdout lines ahead of `LIBRARY <pid> <exe>`. A separately
+approved shell can follow before users start. Per-app cached installation
+layers have independent package databases and cannot be overlaid here.
 
 For this profile only, the freshly generated Gallery requests a Finder
 window for **Linux Applications**. The host resolves the root-level folder
@@ -77,8 +92,9 @@ HFS master directory blocks before wrapping the disk. See the traditional
 open-window chain in [Apple TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html).
 If the hint cannot be set or Finder ignores it, open the folder manually.
 The startup disk is never a target of this preparation. Software Center
-and the four document apps can open **Volume Sharing** from their File
-menus. They activate an existing chooser or launch the adjacent application.
+and the managed document editors (plus Writer in `--expanded`; 2048 omits
+File sharing) can open **Volume Sharing** from their File menus. They activate
+an existing chooser or launch the adjacent application.
 They never forward a disk selection. The chooser uses the System Folder’s
 volume to identify the startup disk. A distinct disk named Gallery holding
 the chooser gets a temporary storage warning. These hints do not authorize
@@ -164,8 +180,12 @@ Managed Firefox, Calculator and the combined document apps share the PowerPC dat
 before opening an existing library. The library survives the rebuild.
 The host puts a six-byte `UPrf` resource at ID 128 in each application.
 Its ASCII version, slot and creator must match a supported combination
-(`1WUcWb`, `1CUcCa`, `1MUcMp`, `1AUcAw`, `1GUcGn` or `1RUcRi`) and the running process signature. The client
-chooses the matching Mac menus and keyboard mapping before attaching.
+(`1WUcWb`, `1CUcCa`, `1MUcMp`, `1AUcAw`, `1GUcGn`, `1RUcRi`, `1LUcWr` or `1PUc20`)
+and the running process signature. The client
+chooses the matching Mac menus and keyboard mapping before attaching (including
+native Edit items `Undo`, `Cut`, `Copy`, `Paste`, `Select All`, and `Find...` in
+Firefox, Mousepad, and managed editors; `New Game` / `Undo` / `Quit` in 2048;
+and slot-appropriate disabled editing items in Ristretto and 2048).
 This check catches packaging errors. It cannot authenticate Classic callers.
 The host still enforces the selected ports and fixed command sets.
 Standalone Mousepad and the three-app demonstration retain their separate builds.
@@ -486,6 +506,20 @@ window. Sway decorations, application-specific drawing, Firefox chrome
 and website content remain independent. Other toolkits need their own
 provider-side styling. No theme files are installed on the host.
 
+**Host-owned application preferences.** Because Linux guest homes and profiles
+stay disposable across launches, persistent desktop and application options live
+on the host in `.uc-packages/app-prefs-v1.json`, managed by
+`app_prefs.py` (`linux_apps prefs show`, `linux_apps prefs set <app> <key> <value>`,
+`linux_apps prefs reset [--app <app>]`). The host validates files with `O_NOFOLLOW`,
+a `4096`-byte size limit, duplicate-key rejection, and a closed schema
+(`desktop.ui_scale` in `compact`/`normal`/`large`, `galculator.show_menu_bar`
+boolean, `firefox.text_scale` in `normal`/`large`/`xlarge`), and stages only
+static lookup-rendered snippets (`platinum.css`, `galculator.conf`,
+`firefox-prefs.js`) into each fresh guest boot without persisting writable
+guest config directories. Note that enabling `galculator.show_menu_bar` or
+changing `desktop.ui_scale` shifts Galculator's fixed mouse keypad targets
+relative to the default layout (keyboard entry continues to work normally).
+
 To add Bash to an existing two-app library, shut down and run
 `linux_apps prepare bash` on the host, then `linux_apps library` or
 `linux_apps workspace`. The host stages a separate signed package set
@@ -594,7 +628,8 @@ A logical reconnect uses Command-R. Physical loss requires a new boot.
 
 In shared Firefox, Command-L selects the location bar and Command-R
 reloads the page. Command-F opens Find, Command-G finds the next match,
-Command-A selects all and Command-Z undoes an edit. Choose Navigate →
+Command-A selects all and Command-Z undoes an edit, and Edit offers native
+Undo, Cut, Copy, Paste, Select All, Find and Find Next. Choose Navigate →
 Refresh Image to request a repaint. The standalone monochrome demo below
 keeps its original shortcuts.
 
@@ -683,7 +718,9 @@ The browser shares the calculator's dedicated monochrome output and focus checks
 
 The host starts an approved QEMU argument vector independently of the Mac. The engine receives a private Unix socket path from the launcher. Only the host chooses executables and storage. The path is not a secret and the private directory is not authentication against other processes under the same account. Do not expose this setup to untrusted clients.
 
-The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer bytes with a status and count in D0 and up to 12 reply bytes in D1–D3. In the original single-application protocol T requests a fresh single-use session and X retires it. The shared launcher uses version 2 with generation and focus checks for W, C and the four managed document apps, plus a separate R/W-only Notes endpoint. A disconnect retires the affected stream. A warm reset seals the shared session. Nonblocking I/O keeps the emulation thread out of the supervisor's wait loop. The guest handles partial writes and does its own QuickDraw repaint. Reset invalidates an open connection. There is no coordinated snapshot support. Avoid suspend, restore and live media changes.
+The existing FE67 dispatcher consumes versioned Pascal strings. R and W transfer bytes with a status and count in D0 and up to 12 reply bytes in D1–D3. In the original single-application protocol T requests a fresh single-use session and X retires it. The shared launcher uses version 2 with generation and focus checks for W, C
+and the managed document slots (four in `MAGR`, six in `MAGRLP`), plus a
+separate R/W-only Notes endpoint. A disconnect retires the affected stream. A warm reset seals the shared session. Nonblocking I/O keeps the emulation thread out of the supervisor's wait loop. The guest handles partial writes and does its own QuickDraw repaint. Reset invalidates an open connection. There is no coordinated snapshot support. Avoid suspend, restore and live media changes.
 
 The original drawing, terminal and monochrome demos each get one guest executable, a distinct Linux boot and a separate protocol. Never feed an interactive shell into the graphics decoder. The scene experiment runs a custom Go application as Linux init. It owns the image, revision, undo and invert state, and a small list of named actions. Mac OS 9 owns native windows, menu tracking, keyboard shortcuts and selection. A bounded parser rejects unknown action IDs, invalid label characters, duplicate actions and inconsistent revisions before replacing a backing image. Linux and Mac both retain one drawing per window. While a frame is in flight, further edits wait for completion or are ignored. The raw protocol prioritizes inspectability over streaming performance.
 
