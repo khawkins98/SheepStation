@@ -3,14 +3,21 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
+import stat
 import subprocess
+import tomllib
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+CARGO_TOML = REPO_ROOT / "SheepStation/src-tauri/Cargo.toml"
+PACKAGE_JSON = REPO_ROOT / "SheepStation/package.json"
+TAURI_CONF = REPO_ROOT / "SheepStation/src-tauri/tauri.conf.json"
+TOOL_TESTS_WORKFLOW = REPO_ROOT / ".github/workflows/tool-tests.yml"
 HOMEBREW_CASK = REPO_ROOT / "packaging/homebrew/sheepstation.rb"
 LINUX_DIR = REPO_ROOT / "packaging/linux"
 FLATPAK_MANIFEST = LINUX_DIR / "io.github.khawkins98.SheepStation.yml"
@@ -71,7 +78,11 @@ class HomebrewCaskTests(unittest.TestCase):
         text = HOMEBREW_CASK.read_text(encoding="utf8")
         self.assertIn('cask "sheepstation" do', text)
         self.assertIn('arch arm: "arm64"', text)
-        self.assertIn('depends_on macos: ">= :sonoma"', text)
+        self.assertIn('#{arch}', text)
+        self.assertIn('SheepStation-v#{version}-macos-#{arch}.dmg', text)
+        self.assertIn('depends_on macos: ">= :tahoe"', text)
+        self.assertNotIn(':sonoma', text)
+        self.assertIn('26.2', text)
         self.assertIn('app "SheepStation.app"', text)
         self.assertIn("zap trash:", text)
         self.assertIn("M3-4", text)
@@ -130,8 +141,30 @@ class LinuxPackagingRecipeTests(unittest.TestCase):
             self.assertIn(arg, finish_args)
 
         modules_text = "\n".join(sections["modules"]).lower()
-        for mod in ("sdl3", "vde", "libvncserver", "sheepshaver", "sheepstation"):
+        for mod in ("sdl3", "vde", "sheepshaver", "sheepstation"):
             self.assertIn(mod, modules_text)
+        self.assertNotIn("libvncserver", text.lower())
+        self.assertNotIn("PLACEHOLDER_", text)
+        self.assertIn(
+            "13388fabb361de768ecdf2b65e52bb27d1054cae6ccb6942ba926e378e00db03",
+            text,
+        )
+        self.assertIn(
+            "a7d2cc4c3d0c0ffe6aff7eb0029212f2b098313029126dcd12dc542723972379",
+            text,
+        )
+        self.assertIn("--without-vnc", text)
+        self.assertIn("--with-vdeplug", text)
+        self.assertNotIn("--with-vnc", text)
+
+        pkg = json.loads(PACKAGE_JSON.read_text(encoding="utf8"))
+        self.assertIn("26", pkg["engines"]["node"])
+        self.assertNotIn("node22", text)
+        self.assertIn("generated-sources.json", text)
+        self.assertIn("flatpak-cargo-generator.py", text)
+        self.assertIn("flatpak-node-generator", text)
+        self.assertIn("flatpak-builder", text)
+        self.assertIn("un-built", text.lower())
 
     def test_desktop_entry_keys(self) -> None:
         self.assertTrue(DESKTOP_ENTRY.is_file(), f"Missing {DESKTOP_ENTRY}")
@@ -172,21 +205,94 @@ class LinuxPackagingRecipeTests(unittest.TestCase):
 
     def test_appimage_script_bash_syntax_and_flags(self) -> None:
         self.assertTrue(APPIMAGE_SCRIPT.is_file(), f"Missing {APPIMAGE_SCRIPT}")
+        mode = stat.S_IMODE(APPIMAGE_SCRIPT.stat().st_mode)
+        self.assertEqual(mode & 0o111, 0o111, f"build-appimage.sh must be executable, got {oct(mode)}")
         text = APPIMAGE_SCRIPT.read_text(encoding="utf8")
         self.assertTrue(text.startswith("#!/usr/bin/env bash\n"))
         self.assertIn("set -euo pipefail", text)
-        for flag in ("--enable-sdl-video", "--enable-sdl-audio", "--enable-jit", "AppDir"):
+        for flag in (
+            "--enable-sdl-video",
+            "--enable-sdl-audio",
+            "--enable-jit",
+            "--with-vdeplug",
+            "--without-vnc",
+            "AppDir",
+        ):
             self.assertIn(flag, text)
         bash = shutil.which("bash")
         self.assertIsNotNone(bash, "bash must be available to syntax-check build-appimage.sh")
         proc = subprocess.run([bash, "-n", str(APPIMAGE_SCRIPT)], capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_cargo_binary_name_matches_flatpak_and_appimage(self) -> None:
+        cargo = tomllib.loads(CARGO_TOML.read_text(encoding="utf8"))
+        cargo_bin = cargo["package"]["name"]
+        self.assertEqual(cargo_bin, "silicon-sheep")
+
+        flatpak_text = FLATPAK_MANIFEST.read_text(encoding="utf8")
+        self.assertIn(f"src-tauri/target/release/{cargo_bin} /app/bin/SheepStation", flatpak_text)
+        self.assertNotIn("src-tauri/target/release/SheepStation", flatpak_text)
+
+        appimage_text = APPIMAGE_SCRIPT.read_text(encoding="utf8")
+        self.assertIn(
+            f'src-tauri/target/release/{cargo_bin}" "$APPDIR/usr/bin/SheepStation"',
+            appimage_text,
+        )
+        self.assertNotIn("target/release/SheepStation", appimage_text)
+
+    def test_tauri_bundle_resources_staged_in_flatpak_and_appimage(self) -> None:
+        conf = json.loads(TAURI_CONF.read_text(encoding="utf8"))
+        resources: dict[str, str] = conf["bundle"]["resources"]
+        self.assertTrue(resources, "tauri.conf.json bundle.resources must not be empty")
+
+        flatpak_text = FLATPAK_MANIFEST.read_text(encoding="utf8")
+        appimage_text = APPIMAGE_SCRIPT.read_text(encoding="utf8")
+        tauri_src_dir = TAURI_CONF.parent
+
+        for raw_src, raw_dst in resources.items():
+            # Both Linux recipes stage resources beside ../Resources/ relative to
+            # bin/SheepStation (/app/Resources and $APPDIR/usr/Resources).
+            self.assertTrue(raw_src.startswith("../../"), f"Unexpected resource prefix: {raw_src}")
+            repo_rel = raw_src.removeprefix("../../")
+            flatpak_dst = f"/app/Resources/{raw_dst}"
+            appimage_dst = f"$RES_DIR/{raw_dst}"
+
+            if "*" in raw_src:
+                matches = list(tauri_src_dir.glob(raw_src))
+                self.assertTrue(matches, f"Glob resource matched nothing on disk: {raw_src}")
+                self.assertIn(repo_rel, flatpak_text, f"Flatpak missing glob {repo_rel}")
+                self.assertIn(flatpak_dst, flatpak_text, f"Flatpak missing glob dest {flatpak_dst}")
+                src_dir_part, glob_part = repo_rel.rsplit("/", 1)
+                self.assertIn(
+                    f'"$REPO_ROOT/{src_dir_part}"/{glob_part}',
+                    appimage_text,
+                    f"AppImage missing glob {repo_rel}",
+                )
+                self.assertIn(appimage_dst, appimage_text, f"AppImage missing glob dest {appimage_dst}")
+            else:
+                src_file = (tauri_src_dir / raw_src).resolve()
+                self.assertTrue(src_file.is_file(), f"Missing resource file on disk: {src_file}")
+                is_exec = bool(src_file.stat().st_mode & 0o111)
+                flatpak_mode = "-Dm755" if is_exec else "-Dm644"
+                appimage_mode = "-m755" if is_exec else "-m644"
+
+                self.assertIn(
+                    f"install {flatpak_mode} ../{repo_rel} {flatpak_dst}",
+                    flatpak_text,
+                    f"Flatpak missing staged resource {repo_rel} -> {flatpak_dst} ({flatpak_mode})",
+                )
+                self.assertIn(
+                    f'install {appimage_mode} "$REPO_ROOT/{repo_rel}" "{appimage_dst}"',
+                    appimage_text,
+                    f"AppImage missing staged resource {repo_rel} -> {appimage_dst} ({appimage_mode})",
+                )
+
 
 class MigrationBlueprintDocTests(unittest.TestCase):
     def test_libslirp_passt_migration_doc_cites_verified_paths_and_links(self) -> None:
         self.assertTrue(MIGRATION_DOC.is_file(), f"Missing {MIGRATION_DOC}")
         text = MIGRATION_DOC.read_text(encoding="utf8")
+        self.assertNotIn("slirp_add_guest_service", text)
         required_tokens = [
             "shared/slirp/libslirp.h",
             "shared/slirp/slirp.c",
@@ -197,6 +303,9 @@ class MigrationBlueprintDocTests(unittest.TestCase):
             "host_service_attach",
             "sheepssl_attach",
             "slirp_get_dns_addr",
+            "slirp_add_guestfwd",
+            "SlirpWriteCb",
+            "slirp_add_unix",
             "libslirp",
             "passt",
         ]
@@ -208,6 +317,24 @@ class MigrationBlueprintDocTests(unittest.TestCase):
                 continue
             resolved = (MIGRATION_DOC.parent / target).resolve()
             self.assertTrue(resolved.exists(), f"Broken relative link in migration doc: {target} -> {resolved}")
+
+
+class WorkflowPathsTests(unittest.TestCase):
+    def test_tool_tests_workflow_covers_packaging_and_migration_doc(self) -> None:
+        text = TOOL_TESTS_WORKFLOW.read_text(encoding="utf8")
+        for event in ("push:", "pull_request:"):
+            block = text.split("  " + event, 1)[1].split("\n  pull_request:", 1)[0].split("\n\njobs:", 1)[0]
+            self.assertIn('"packaging/**"', block, f"{event} paths missing packaging/**")
+            self.assertIn(
+                '"docs/dev/LIBSLIRP-PASST-MIGRATION.md"',
+                block,
+                f"{event} paths missing docs/dev/LIBSLIRP-PASST-MIGRATION.md",
+            )
+            self.assertGreater(
+                block.index('"docs/dev/LIBSLIRP-PASST-MIGRATION.md"'),
+                block.index('"!**/*.md"'),
+                f"{event} LIBSLIRP-PASST-MIGRATION.md must appear after !**/*.md",
+            )
 
 
 if __name__ == "__main__":

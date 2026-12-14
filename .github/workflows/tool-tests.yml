@@ -73,6 +73,7 @@ on:
       # test_siliconsheep_bundle_resources checks the app's launcher bundle list against the
       # launcher's run-time file references; a change to the list alone must re-run it.
       - "SheepStation/src-tauri/tauri.conf.json"
+      - "packaging/**"
       - "SheepShaver/jit-test/pragmatic*.py"
       - "SheepShaver/jit-test/test_pragmatic_controls.py"
       - "SheepShaver/jit-test/run-cpu-lifetime.py"
@@ -89,6 +90,7 @@ on:
       - "!**/*.md"
       # This Markdown file is executable lint input, including retired rows.
       - "docs/planning/newsheep/POKE-LEDGER.md"
+      - "docs/dev/LIBSLIRP-PASST-MIGRATION.md"
       # Active address checker consumes both data and generated manual blocks.
       - "tools/check_addresses_tsv.py"
       - "tools/test_check_addresses_tsv.py"
@@ -122,6 +124,7 @@ on:
       # test_siliconsheep_bundle_resources checks the app's launcher bundle list against the
       # launcher's run-time file references; a change to the list alone must re-run it.
       - "SheepStation/src-tauri/tauri.conf.json"
+      - "packaging/**"
       - "SheepShaver/jit-test/pragmatic*.py"
       - "SheepShaver/jit-test/test_pragmatic_controls.py"
       - "SheepShaver/jit-test/run-cpu-lifetime.py"
@@ -138,6 +141,7 @@ on:
       - "!**/*.md"
       # This Markdown file is executable lint input, including retired rows.
       - "docs/planning/newsheep/POKE-LEDGER.md"
+      - "docs/dev/LIBSLIRP-PASST-MIGRATION.md"
       # Active address checker consumes both data and generated manual blocks.
       - "tools/check_addresses_tsv.py"
       - "tools/test_check_addresses_tsv.py"

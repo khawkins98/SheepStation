@@ -677,6 +677,12 @@ fn decode_base64_64(input: &str) -> Option<[u8; 64]> {
         return None;
     }
     let body = &raw[..86];
+    let uses_std = body.iter().any(|&b| b == b'+' || b == b'/');
+    let uses_url = body.iter().any(|&b| b == b'-' || b == b'_');
+    // Reject mixed standard (+/) and URL-safe (-_) Base64 alphabets in one signature.
+    if uses_std && uses_url {
+        return None;
+    }
     let mut out = [0u8; 64];
     let mut idx = 0usize;
     for chunk in body[..84].chunks_exact(4) {
@@ -842,15 +848,41 @@ fn is_lower_hex_sha256(s: &str) -> bool {
 
 fn validate_https_url(url: &str) -> Result<(), UpdaterError> {
     if url.is_empty()
-        || url.bytes().any(|b| b <= 0x20 || b == 0x7f)
+        || !url.is_ascii()
+        || url.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\')
         || !url.starts_with("https://")
     {
         return Err(UpdaterError::InsecureUrl(url.to_string()));
     }
     let rest = &url["https://".len()..];
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if host.is_empty() || host.starts_with('.') || host.starts_with(':') {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.starts_with('.')
+        || authority.starts_with(':')
+        || authority.ends_with(':')
+    {
         return Err(UpdaterError::InsecureUrl(url.to_string()));
+    }
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let Some((host, port_part)) = after_bracket.split_once(']') else {
+            return Err(UpdaterError::InsecureUrl(url.to_string()));
+        };
+        if host.is_empty() {
+            return Err(UpdaterError::InsecureUrl(url.to_string()));
+        }
+        if !port_part.is_empty() {
+            let Some(port) = port_part.strip_prefix(':') else {
+                return Err(UpdaterError::InsecureUrl(url.to_string()));
+            };
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(UpdaterError::InsecureUrl(url.to_string()));
+            }
+        }
+    } else if let Some((host, port)) = authority.split_once(':') {
+        if host.is_empty() || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(UpdaterError::InsecureUrl(url.to_string()));
+        }
     }
     Ok(())
 }
@@ -935,6 +967,18 @@ fn load_snapshot_labels(snapshots_dir: &Path) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+fn unreadable_vm_entry(vm_id: String, vm_names: &HashMap<String, String>) -> AffectedVmSnapshots {
+    let vm_name = vm_names.get(&vm_id).cloned().unwrap_or_else(|| vm_id.clone());
+    AffectedVmSnapshots {
+        vm_id,
+        vm_name,
+        snapshot_count: 0,
+        has_suspended_state: false,
+        mismatched_build_ids: Vec::new(),
+        unreadable_count: 1,
+    }
+}
+
 /// Scans `library_root` for Mac bundles containing `snapshots/*/manifest.json`
 /// and fails safe on saved snapshots, hibernation state, or unreadable manifests.
 pub fn assess_snapshot_update_risk(
@@ -952,6 +996,10 @@ pub fn assess_snapshot_update_risk(
 
     let vm_names = load_vm_names(library_root);
     let mut vm_entries: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let mut affected_vms = Vec::new();
+    let mut total_snapshots = 0usize;
+    let mut unreadable_manifests = 0usize;
+
     let dir_iter = fs::read_dir(library_root).map_err(|e| {
         format!(
             "Could not scan Mac library '{}': {}",
@@ -969,18 +1017,17 @@ pub fn assess_snapshot_update_risk(
             continue;
         }
         let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.is_dir() {
-            vm_entries.push((id.to_string(), path));
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => vm_entries.push((id.to_string(), path)),
+            Ok(meta) if !meta.file_type().is_symlink() => {}
+            Ok(_) | Err(_) => {
+                // Fail safe on symlinked or un-stat-able VM bundles instead of skipping.
+                unreadable_manifests += 1;
+                affected_vms.push(unreadable_vm_entry(id.to_string(), &vm_names));
+            }
         }
     }
     vm_entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let mut affected_vms = Vec::new();
-    let mut total_snapshots = 0usize;
-    let mut unreadable_manifests = 0usize;
 
     for (vm_id, vm_dir) in vm_entries {
         let snaps_dir = vm_dir.join(crate::snapshots::SNAPSHOTS_DIR_NAME);
@@ -989,48 +1036,26 @@ pub fn assess_snapshot_update_risk(
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
                 unreadable_manifests += 1;
-                let vm_name = vm_names.get(&vm_id).cloned().unwrap_or_else(|| vm_id.clone());
-                affected_vms.push(AffectedVmSnapshots {
-                    vm_id,
-                    vm_name,
-                    snapshot_count: 0,
-                    has_suspended_state: false,
-                    mismatched_build_ids: Vec::new(),
-                    unreadable_count: 1,
-                });
+                affected_vms.push(unreadable_vm_entry(vm_id, &vm_names));
                 continue;
             }
         };
         if !snaps_meta.is_dir() {
             unreadable_manifests += 1;
-            let vm_name = vm_names.get(&vm_id).cloned().unwrap_or_else(|| vm_id.clone());
-            affected_vms.push(AffectedVmSnapshots {
-                vm_id,
-                vm_name,
-                snapshot_count: 0,
-                has_suspended_state: false,
-                mismatched_build_ids: Vec::new(),
-                unreadable_count: 1,
-            });
+            affected_vms.push(unreadable_vm_entry(vm_id, &vm_names));
             continue;
         }
 
         let labels = load_snapshot_labels(&snaps_dir);
         let Ok(snap_iter) = fs::read_dir(&snaps_dir) else {
             unreadable_manifests += 1;
-            let vm_name = vm_names.get(&vm_id).cloned().unwrap_or_else(|| vm_id.clone());
-            affected_vms.push(AffectedVmSnapshots {
-                vm_id,
-                vm_name,
-                snapshot_count: 0,
-                has_suspended_state: false,
-                mismatched_build_ids: Vec::new(),
-                unreadable_count: 1,
-            });
+            affected_vms.push(unreadable_vm_entry(vm_id, &vm_names));
             continue;
         };
 
         let mut snap_entries: Vec<(String, std::path::PathBuf)> = Vec::new();
+        let mut snapshot_count = 0usize;
+        let mut unreadable_count = 0usize;
         for entry in snap_iter {
             let Ok(entry) = entry else { continue };
             let file_name = entry.file_name();
@@ -1041,23 +1066,22 @@ pub fn assess_snapshot_update_risk(
                 continue;
             }
             let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                snap_entries.push((snap_id.to_string(), path));
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => snap_entries.push((snap_id.to_string(), path)),
+                Ok(meta) if !meta.file_type().is_symlink() => {}
+                Ok(_) | Err(_) => {
+                    // Fail safe on symlinked or un-stat-able snapshot entries.
+                    unreadable_count += 1;
+                    unreadable_manifests += 1;
+                }
             }
         }
         snap_entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let mut snapshot_count = 0usize;
-        let mut unreadable_count = 0usize;
         let mut has_suspended_state = false;
         let mut mismatched_build_ids: Vec<String> = Vec::new();
 
         for (snap_id, snap_dir) in snap_entries {
-            let manifest_path = snap_dir.join(crate::snapshots::MANIFEST_FILENAME);
-            let _ = manifest_path;
             match crate::snapshots::load_manifest(&snap_dir) {
                 Ok(manifest) => {
                     snapshot_count += 1;
@@ -1065,7 +1089,6 @@ pub fn assess_snapshot_update_risk(
                     if labels
                         .get(&snap_id)
                         .is_some_and(|l| l.trim() == crate::snapshots::SUSPENDED_SNAPSHOT_NAME)
-                        || snap_id.to_ascii_lowercase().contains("suspended")
                     {
                         has_suspended_state = true;
                     }
@@ -1095,6 +1118,7 @@ pub fn assess_snapshot_update_risk(
         }
     }
 
+    affected_vms.sort_by(|a, b| a.vm_id.cmp(&b.vm_id));
     let blocking_warning_required =
         total_snapshots > 0 || unreadable_manifests > 0 || !affected_vms.is_empty();
 
@@ -1685,5 +1709,114 @@ mod tests {
         assert_eq!(corrupt_impact.unreadable_manifests, 1);
         let gamma = corrupt_impact.affected_vms.iter().find(|v| v.vm_id == "mac-corrupt").unwrap();
         assert_eq!(gamma.unreadable_count, 1);
+    }
+
+    #[test]
+    fn decode_base64_64_rejects_mixed_std_and_url_alphabets() {
+        let seed: [u8; 32] =
+            decode_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        let sig = test_sign_rfc8032_seed(&seed, b"mixed-alphabet-check");
+        let std_b64 = encode_b64(&sig);
+        assert!(decode_base64_64(&std_b64).is_some());
+
+        // Construct an 88-char base64 string mixing '+' (standard) and '_' (URL-safe).
+        let mixed = format!("+_{}", &std_b64[2..]);
+        assert_eq!(mixed.len(), 88);
+        assert!(decode_base64_64(&mixed).is_none());
+
+        // Also reject '-' paired with '/'.
+        let mixed_alt = format!("-/{}", &std_b64[2..]);
+        assert!(decode_base64_64(&mixed_alt).is_none());
+    }
+
+    #[test]
+    fn validate_https_url_rejects_userinfo_empty_port_backslash_and_non_ascii() {
+        assert!(validate_https_url(
+            "https://github.com/khawkins98/sheepstation/releases/download/v1.2.0/app.dmg"
+        )
+        .is_ok());
+        assert!(validate_https_url("https://example.com:8443/app.dmg").is_ok());
+
+        for bad in [
+            "https://good.example@evil.example/app.dmg",
+            "https://example.com:/app.dmg",
+            "https://example.com:",
+            "https://example.com\\app.dmg",
+            "https://exámple.com/app.dmg",
+            "https://example.com/café.dmg",
+        ] {
+            assert!(
+                matches!(validate_https_url(bad), Err(UpdaterError::InsecureUrl(_))),
+                "expected InsecureUrl for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn assess_snapshot_update_risk_uses_label_not_snap_id_and_counts_symlinks() {
+        let tmp = TempDir::new("updater-n3");
+        let lib = tmp.path.join("VMs");
+        let vm_a = lib.join("mac-a");
+        let snaps_a = vm_a.join(SNAPSHOTS_DIR_NAME);
+        fs::create_dir_all(snaps_a.join("test-suspended-check")).unwrap();
+        fs::write(
+            snaps_a.join("test-suspended-check").join(MANIFEST_FILENAME),
+            serde_json::to_vec(&sample_snapshot_manifest("uuid-a", "1.0.0")).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            snaps_a.join(".labels.json"),
+            serde_json::json!({ "test-suspended-check": "Checkpoint" }).to_string(),
+        )
+        .unwrap();
+
+        let no_susp = assess_snapshot_update_risk(&lib, Some("1.0.0")).unwrap();
+        assert_eq!(no_susp.total_snapshots, 1);
+        assert!(!no_susp.affected_vms[0].has_suspended_state);
+
+        // A snapshot without "suspended" in its ID DOES set has_suspended_state when labelled Suspended.
+        fs::create_dir_all(snaps_a.join("snap-opaque-id")).unwrap();
+        fs::write(
+            snaps_a.join("snap-opaque-id").join(MANIFEST_FILENAME),
+            serde_json::to_vec(&sample_snapshot_manifest("uuid-b", "1.0.0")).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            snaps_a.join(".labels.json"),
+            serde_json::json!({
+                "test-suspended-check": "Checkpoint",
+                "snap-opaque-id": SUSPENDED_SNAPSHOT_NAME
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let with_susp = assess_snapshot_update_risk(&lib, Some("1.0.0")).unwrap();
+        assert_eq!(with_susp.total_snapshots, 2);
+        assert!(with_susp.affected_vms[0].has_suspended_state);
+
+        #[cfg(unix)]
+        {
+            let target_dir = tmp.path.join("outside-target");
+            fs::create_dir_all(&target_dir).unwrap();
+            std::os::unix::fs::symlink(&target_dir, snaps_a.join("snap-symlink")).unwrap();
+            std::os::unix::fs::symlink(&target_dir, lib.join("mac-symlink")).unwrap();
+
+            let sym_impact = assess_snapshot_update_risk(&lib, Some("1.0.0")).unwrap();
+            assert!(sym_impact.blocking_warning_required);
+            assert_eq!(sym_impact.unreadable_manifests, 2);
+            let vm_a_entry = sym_impact
+                .affected_vms
+                .iter()
+                .find(|v| v.vm_id == "mac-a")
+                .unwrap();
+            assert_eq!(vm_a_entry.unreadable_count, 1);
+            let vm_sym_entry = sym_impact
+                .affected_vms
+                .iter()
+                .find(|v| v.vm_id == "mac-symlink")
+                .unwrap();
+            assert_eq!(vm_sym_entry.unreadable_count, 1);
+        }
     }
 }

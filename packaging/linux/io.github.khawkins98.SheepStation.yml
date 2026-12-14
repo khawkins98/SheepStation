@@ -1,4 +1,6 @@
-# Flatpak manifest for SheepStation (Linux).
+# Un-built Linux Flatpak/Flathub recipe for SheepStation (Linux).
+# Requires a Linux host running `flatpak-builder` and generated offline lockfile
+# sources (`generated-sources.json`). Not built or executed on macOS.
 #
 # Design inspiration: SegHaxx/macemu-flatpak (GPL-2.0-or-later),
 # dolphin-emu/dolphin Flatpak/ (GPL-2.0-or-later). Original recipe for SheepStation.
@@ -7,10 +9,14 @@
 #   - Uses org.gnome.Platform / org.gnome.Sdk 47 because Tauri on Linux requires
 #     WebKitGTK 4.1 (webkit2gtk-4.1) and GTK 3, which are provided by the GNOME
 #     runtime rather than bare org.freedesktop.Platform.
-#   - SDK extensions supply rust-stable and Node.js for building the Tauri shell
-#     and Vite frontend offline inside flatpak-builder. Keep the Node extension
-#     aligned with SheepStation/package.json engines.node (>= 26) as newer
-#     freedesktop SDK Node extensions ship.
+#   - Offline Flathub / `flatpak-builder` runs require:
+#       1) A Node.js >= 26 toolchain + `pnpm` matching `SheepStation/package.json`
+#          (`engines.node` `>=26`, `packageManager` `pnpm@10.12.1`), supplied via a
+#          pinned Node >= 26 module or freedesktop SDK Node 26+ extension on PATH.
+#       2) A generated `generated-sources.json` added to the `sheepstation` module
+#          `sources:` list, produced from `SheepStation/src-tauri/Cargo.lock` via
+#          `flatpak-cargo-generator.py` and from `SheepStation/pnpm-lock.yaml` via
+#          `flatpak-node-generator`.
 #   - SheepSSL (--with-sheepssl) in SheepShaver/src/Unix/configure.ac is currently
 #     macOS-only because sheepssl_upstream.cpp calls Apple Network.framework. Linux
 #     Flatpak builds therefore configure SheepShaver with --without-sheepssl while
@@ -22,7 +28,6 @@ runtime-version: '47'
 sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
-  - org.freedesktop.Sdk.Extension.node22
 command: SheepStation
 
 finish-args:
@@ -49,9 +54,8 @@ modules:
       - -DSDL_TESTS=OFF
     sources:
       - type: archive
-        # Replace with pinned SDL3 release tarball and SHA-256 when publishing Flathub PR.
         url: https://github.com/libsdl-org/SDL/releases/download/release-3.2.8/SDL3-3.2.8.tar.gz
-        sha256: PLACEHOLDER_SDL3_SHA256
+        sha256: 13388fabb361de768ecdf2b65e52bb27d1054cae6ccb6942ba926e378e00db03
 
   - name: vde2
     buildsystem: autotools
@@ -61,18 +65,7 @@ modules:
     sources:
       - type: archive
         url: https://github.com/virtualsquare/vde-2/archive/refs/tags/v2.3.3.tar.gz
-        sha256: PLACEHOLDER_VDE2_SHA256
-
-  - name: libvncserver
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DWITH_EXAMPLES=OFF
-      - -DWITH_TESTS=OFF
-    sources:
-      - type: archive
-        url: https://github.com/LibVNC/libvncserver/archive/refs/tags/LibVNCServer-0.9.15.tar.gz
-        sha256: PLACEHOLDER_LIBVNCSERVER_SHA256
+        sha256: a7d2cc4c3d0c0ffe6aff7eb0029212f2b098313029126dcd12dc542723972379
 
   # GnuTLS/Nettle/GMP stack: staged for parity notes and future Linux SheepSSL upstream
   # support; current Linux builds pass --without-sheepssl to SheepShaver/src/Unix/configure.ac.
@@ -94,7 +87,7 @@ modules:
           --enable-jit \
           --with-sdl3 \
           --with-vdeplug \
-          --with-vnc \
+          --without-vnc \
           --without-gtk \
           --without-x \
           --without-esd \
@@ -108,7 +101,8 @@ modules:
   - name: sheepstation
     buildsystem: simple
     build-options:
-      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node22/bin
+      # Requires Node >= 26 + pnpm on PATH alongside rust-stable (see header note).
+      append-path: /usr/lib/sdk/rust-stable/bin
       env:
         CARGO_HOME: /run/build/sheepstation/cargo
     build-commands:
@@ -117,7 +111,36 @@ modules:
         pnpm install --frozen-lockfile --offline
         pnpm vite:build
         cargo build --release --manifest-path src-tauri/Cargo.toml --no-default-features --features custom-protocol
-        install -Dm755 src-tauri/target/release/SheepStation /app/bin/SheepStation
+        install -Dm755 src-tauri/target/release/silicon-sheep /app/bin/SheepStation
+        # Stage all Tauri bundle.resources beside /app/bin/SheepStation so
+        # ../Resources/{docs/FAQ.md,launcher/...} resolves at runtime.
+        install -Dm644 ../docs/FAQ.md /app/Resources/docs/FAQ.md
+        install -Dm644 ../SheepShaver/tools/ether-ndrv/ethernet-pci.pef /app/Resources/launcher/SheepShaver/tools/ether-ndrv/ethernet-pci.pef
+        install -Dm755 ../SheepShaver/tools/sheep /app/Resources/launcher/SheepShaver/tools/sheep
+        install -Dm755 ../SheepShaver/tools/ss-screen-verdict.py /app/Resources/launcher/SheepShaver/tools/ss-screen-verdict.py
+        install -Dm755 ../SheepShaver/tools/ss-slot-boot.sh /app/Resources/launcher/SheepShaver/tools/ss-slot-boot.sh
+        install -Dm755 ../SheepShaver/tools/ss-reap.sh /app/Resources/launcher/SheepShaver/tools/ss-reap.sh
+        install -Dm755 ../SheepShaver/tools/boot-signature.sh /app/Resources/launcher/SheepShaver/tools/boot-signature.sh
+        install -Dm755 ../SheepShaver/tools/build-identity /app/Resources/launcher/SheepShaver/tools/build-identity
+        install -Dm755 ../SheepShaver/tools/ns_flock.py /app/Resources/launcher/SheepShaver/tools/ns_flock.py
+        install -Dm755 ../SheepShaver/tools/ss-media-release.py /app/Resources/launcher/SheepShaver/tools/ss-media-release.py
+        install -Dm644 ../SheepShaver/tools/ss-arming-receipts.py /app/Resources/launcher/SheepShaver/tools/ss-arming-receipts.py
+        install -Dm755 ../SheepShaver/tools/chrp-transition-custody.py /app/Resources/launcher/SheepShaver/tools/chrp-transition-custody.py
+        install -Dm644 ../SheepShaver/tools/assets.toml /app/Resources/launcher/SheepShaver/tools/assets.toml
+        install -Dm644 ../SheepShaver/tools/apm.py /app/Resources/launcher/SheepShaver/tools/apm.py
+        install -Dm755 ../SheepShaver/tools/apm-tool /app/Resources/launcher/SheepShaver/tools/apm-tool
+        install -Dm644 ../SheepShaver/tools/ata_driver.py /app/Resources/launcher/SheepShaver/tools/ata_driver.py
+        install -Dm644 ../SheepShaver/tools/ns_hfs_disk_receipt.py /app/Resources/launcher/SheepShaver/tools/ns_hfs_disk_receipt.py
+        install -Dm644 ../SheepShaver/tools/native-hfsplus.py /app/Resources/launcher/SheepShaver/tools/native-hfsplus.py
+        install -Dm644 ../SheepShaver/e2e/sse2e/shutdown_wait.py /app/Resources/launcher/SheepShaver/e2e/sse2e/shutdown_wait.py
+        install -Dm644 ../SheepShaver/e2e/sse2e/guest_software_update.py /app/Resources/launcher/SheepShaver/e2e/sse2e/guest_software_update.py
+        install -d \
+          /app/Resources/launcher/SheepShaver/tools/sheeplib \
+          /app/Resources/launcher/SheepShaver/tools/boot-profiles \
+          /app/Resources/launcher/SheepShaver/tools/prefs-templates
+        install -m644 ../SheepShaver/tools/sheeplib/*.py ../SheepShaver/tools/sheeplib/*.json /app/Resources/launcher/SheepShaver/tools/sheeplib/
+        install -m644 ../SheepShaver/tools/boot-profiles/*.profile /app/Resources/launcher/SheepShaver/tools/boot-profiles/
+        install -m644 ../SheepShaver/tools/prefs-templates/*.prefs /app/Resources/launcher/SheepShaver/tools/prefs-templates/
         install -Dm644 ../packaging/linux/io.github.khawkins98.SheepStation.desktop /app/share/applications/io.github.khawkins98.SheepStation.desktop
         install -Dm644 ../packaging/linux/io.github.khawkins98.SheepStation.metainfo.xml /app/share/metainfo/io.github.khawkins98.SheepStation.metainfo.xml
         install -Dm644 src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/io.github.khawkins98.SheepStation.png
@@ -125,3 +148,5 @@ modules:
     sources:
       - type: dir
         path: ../..
+      # Add generated-sources.json here for Flathub / offline flatpak-builder builds:
+      # - generated-sources.json  (via flatpak-cargo-generator.py + flatpak-node-generator)
