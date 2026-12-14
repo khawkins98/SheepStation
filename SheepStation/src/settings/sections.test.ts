@@ -1163,4 +1163,15 @@ describe("release chord and same-PID restart copy in sections", () => {
     expect(html).toContain("New Classic saves and restores AltiVec vector registers across context switches, though complex apps remain experimental.");
     expect(html).not.toContain("does not save vector registers");
   });
+
+  it("hides the broken SDL3 Use Raw Keycodes control in Mouse & Keyboard settings", () => {
+    for (const dev of [false, true]) {
+      const html = renderSettingsSectionContent(profile(), false, "input", {
+        ...context,
+        developerTools: dev,
+      });
+      expect(html).not.toContain('id="setting-keycodes"');
+      expect(html).not.toContain("Use Raw Keycodes");
+    }
+  });
 });

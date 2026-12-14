@@ -13,6 +13,6 @@ export default defineConfig({
     include: ["src/**/*.test.ts", "test/webview/*.test.ts"],
     // Vitest replaces CSS imports with "" unless told otherwise, which made `styles.css?raw`
     // empty. The layout tests (console notice stack, the shared disclosure) read the real file.
-    css: { include: [/styles\.css/] },
+    css: { include: [/styles\.css/, /workspace\.css/] },
   },
 });

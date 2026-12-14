@@ -508,6 +508,18 @@ best effort and not a safety filter; see
   packaged-test verified (scope/limits in
   [`../SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md)).
 
+### Accessibility (VoiceOver and outSPOKEN 9.0)
+
+Host macOS VoiceOver navigates the `SheepStation` Library and Settings windows natively, while a
+running Mac's framebuffer lives in `SheepStation Machine.app` (`Cmd+Tab` switches between them).
+Choosing `Opt+Cmd` or `Cmd` as **Hotkey Modifier** (**Mac Settings → Mouse & Keyboard**, paired with
+`F5` to release the mouse, `Return` for fullscreen, and `Esc` to exit fullscreen) avoids
+collisions with VoiceOver's `Ctrl+Opt` chords. Inside Mac OS 9, `outSPOKEN 9.0` speaks Classic
+controls directly: on MacBooks without a numeric keypad, use its keypad-free **Laptop** /
+**PowerBook** layout, and use **Mute Sound** when needed so guest speech and VoiceOver do not talk
+over each other (workflow notes from Edward Mendelson's `macos9osx.html`; full details in
+[VoiceOver and outSPOKEN 9.0 in the FAQ](../docs/FAQ.md#how-do-voiceover-and-outspoken-90-work-with-sheepstation)).
+
 ## Common remedies
 
 | Message or symptom | What to do |
