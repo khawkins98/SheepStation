@@ -65,9 +65,41 @@ static void testDamage(void)
     assert(receiver.seq == 5 && display[caret] == 0xff00);
 }
 
+// A read can contain the header and several runs. Transport boundaries
+// must not expose staged pixels or change the final damage rectangle.
+static void testReadBoundaries(void)
+{
+    const unsigned char delta[] = {
+        0,0,0,2, 0,0,0,2,
+        0,0,1,255, 2,0,1,2,
+        0,0,2,4, 1,0,3,4
+    };
+    for (size_t width = 1; width <= sizeof delta; ++width) {
+        memset(&receiver, 0, sizeof receiver);
+        receiver.seq = 1;
+        memset(display, 0, sizeof display);
+        for (size_t offset = 0; offset < sizeof delta;) {
+            size_t count = sizeof delta - offset;
+            if (count > width) count = width;
+            int result = feed(&receiver, display, delta + offset, count, 0);
+            offset += count;
+            assert(result == (offset == sizeof delta));
+            if (!result) {
+                assert(receiver.seq == 1);
+                assert(!display[511] && !display[512] && !display[516]);
+            }
+        }
+        assert(receiver.seq == 2 && !receiver.used && !receiver.remaining);
+        assert(display[511] == 0x102 && display[512] == 0x102);
+        assert(!display[513] && display[516] == 0x304);
+        checkDamage(0, 0, FrameWidth, 2);
+    }
+}
+
 int main(void)
 {
     testDamage();
+    testReadBoundaries();
     memset(&receiver, 0, sizeof receiver);
     const unsigned char marker[8] = {0,0,0,0,'D','O','N','E'};
     assert(feed(&receiver,display,marker,8,1) == -1);
