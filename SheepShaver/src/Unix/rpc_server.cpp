@@ -2181,8 +2181,9 @@ static void *ns_rpc_poll_main(void *) {
 					break;
 				// Fail closed at accept() before consuming a peer slot if the
 				// kernel peer credentials do not match our EUID (adapted from
-				// `insidegui/VirtualBuddy` `ServiceTunnelSecurity.swift`, Tier 2
-				// BSD-2-Clause; verified against `console_frame.rs` parity).
+				// `insidegui/VirtualBuddy` `VirtualCore/Source/Security/ServiceTunnelSecurity.swift`,
+				// Guilherme Rambo, `8534c995fe`, Tier 2 BSD-2-Clause; verified
+				// against `console_frame.rs` parity).
 				if (rpc_peer_is_same_uid(peer_conn) <= 0) {
 					rpc_close_peer(peer_conn);
 					continue;

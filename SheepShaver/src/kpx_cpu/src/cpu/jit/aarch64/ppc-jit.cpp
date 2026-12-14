@@ -11316,12 +11316,13 @@ static void emit_vsumsws(int va, int vb, int vd)
 	ra_vr_commit_or(hD, vd);
 }
 
-	/* ALTIVECPEM Rev. 3 s3.2.3 requires AltiVec FP arithmetic/casts to use
-	 * round-to-nearest-even regardless of FPSCR[RN] (informed by ibraud/SheepRazor
-	 * by Isaac Braud, c6634928 / 0d9adb67, Tier 3 GPL-2.0-or-later, and
-	 * alollini/ShapeShiftShaver vec_round Tier 1/2 oracle confirmation).
-	 * Local adaptation: branch past MRS/MSR FPCR when (FPSCR[RN] & 3) == 0,
-	 * using AND+CBZ so live lazy CR0 (NZCV) and caller GPRs remain untouched. */
+/* ALTIVECPEM Rev. 3 s3.2.3 requires AltiVec FP arithmetic/casts to use
+ * round-to-nearest-even regardless of FPSCR[RN] (informed by ibraud/SheepRazor
+ * by Isaac Braud, c6634928 / 0d9adb67, Tier 3 GPL-2.0-or-later, and
+ * alollini/ShapeShiftShaver tools/probe/gen_cases.py vec_round Tier 1/2
+ * oracle confirmation). Local adaptation: branch past MRS/MSR FPCR when
+ * (FPSCR[RN] & 3) == 0, using AND+CBZ so live lazy CR0 (NZCV) and caller
+ * GPRs remain untouched. */
 static void emit_vfp_rne_enter(void)
 {
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_FPSCR);

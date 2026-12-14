@@ -256,10 +256,12 @@ rpc_connection_t *rpc_init_server(const char *ident)
 
   // Restrict filesystem sockets to owner-only access before listen() so
   // non-owner local UIDs cannot connect during startup.
-  // Design reference: `insidegui/VirtualBuddy` `ServiceTunnelSecurity.swift`
-  // (Tier 2 BSD-2-Clause), verified against local `console_frame.rs` parity;
-  // locally adapted to chmod the retained `/tmp/sheepshaver-<pid>` UDS path
-  // directly while leaving Linux abstract-namespace sockets untouched.
+  // Design reference: `insidegui/VirtualBuddy`
+  // `VirtualCore/Source/Security/ServiceTunnelSecurity.swift`
+  // (Guilherme Rambo, `8534c995fe`, Tier 2 BSD-2-Clause), verified against
+  // local `console_frame.rs` parity; locally adapted to chmod the retained
+  // `/tmp/sheepshaver-<pid>` UDS path directly while leaving Linux abstract-
+  // namespace sockets untouched.
   if (connection->socket_path && connection->socket_path[0] != '\0') {
 	if (chmod(connection->socket_path, 0600) < 0) {
 	  perror("server chmod");
