@@ -205,24 +205,20 @@ def transition(kit, action, *, original=None):
                 # freshly read selection describes the next launch only,
                 # including while the running Mac publishes new choices.
                 if "--documents" in args:
-                    base, _, apps = active
                     try:
-                        from store import Selection
-
-                        choice = Selection(root, apps, base).desired
+                        choice = provision.next_featured(root, active)
                     except (OSError, ValueError, ImportError):
                         status["problem"] = (
                             "Cannot read the Software Center selection for the next launch. "
                             "Shut down the workspace before checking its saved selection."
                         )
                         return status
-                    # Never pair an old choice with a newly published catalogue.
-                    if provision._active(root) != active:
+                    if choice is None:
                         status["problem"] = (
                             "The application catalogue changed. Check again."
                         )
                         return status
-                    status["featured"] = int(choice)
+                    status["featured"] = choice
             status["ready"] = True
             if action == "open" and connection == "enabled" and not status["busy"]:
                 submit(

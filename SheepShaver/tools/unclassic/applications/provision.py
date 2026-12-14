@@ -288,6 +288,20 @@ def check_installed(kit):
     return active
 
 
+def next_featured(root: Path, active) -> int | None:
+    """Read Software Center choices for check_installed's catalogue snapshot.
+
+    None means the catalogue changed. Zero is a valid selection. Status
+    reads run during a live session, so rely on the atomic selection
+    record without taking a second exclusive package lock.
+    """
+    from store import Selection
+
+    base, _, apps = active
+    choice = Selection(root, apps, base).desired
+    return int(choice) if _active(root) == active else None
+
+
 def export(source: Path, destination: Path, system_sha256: str, *, raw=None) -> str:
     """Return the manifest SHA-256 to supply separately at install time."""
     catalog._hex(system_sha256, HEX)

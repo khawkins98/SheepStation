@@ -501,6 +501,24 @@ class Provision(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), data)
             submit.assert_not_called()
 
+    def test_linked_selection_cannot_block_disconnect_during_session(self):
+        target = self.install_workspace()
+        record = target / "state/.uc-packages" / f"center-{self.digest}"
+        other = self.base / "other"
+        other.write_bytes(b"2")
+        record.symlink_to(other)
+        with workspace.directory(target / "state"):
+            for action, expected in (("disable", "disabled"), ("uninstall", "absent")):
+                status = connection.manage(target.parent, action)
+                self.assertEqual(status["connection"], expected)
+                self.assertTrue(status["busy"])
+                self.assertFalse(status["ready"])
+                self.assertNotIn("featured", status)
+                self.assertIn("Software Center selection", status["problem"])
+        self.assertTrue(record.is_symlink())
+        self.assertEqual(other.read_bytes(), b"2")
+        self.assertFalse((target / "sheepstation.connection").exists())
+
     def test_featured_catalogue_replaced_during_read(self):
         import store
 
