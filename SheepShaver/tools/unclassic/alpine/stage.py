@@ -30,11 +30,28 @@ UNPACK = "mkdir /repo && tar -C /repo -xf /dev/vdb"
 MIB = 1 << 20
 
 
-def commands(browser, *, applications=False, mousepad=False):
+# Separate from the normal catalogue. These archives can only be used
+# by the standalone, offline launcher, never by a guest package request.
+TRIALS = {
+    "gnome-2048": ("gnome-2048", "/usr/bin/gnome-2048"),
+    "libreoffice-writer": ("libreoffice-writer libreoffice-gtk",
+                           "/usr/lib/libreoffice/program/soffice.bin"),
+}
+
+
+def commands(browser, *, applications=False, mousepad=False, trial=None):
     # These are complete host-selected profiles. Do not interpolate a
     # package name or a desktop entry into the root shell.
-    if sum(map(bool, (browser, applications, mousepad))) > 1:
+    if sum(map(bool, (browser, applications, mousepad, trial is not None))) > 1:
         raise ValueError("conflicting package profiles")
+    if trial is not None:
+        if trial not in TRIALS:
+            raise ValueError("unknown standalone trial")
+        fixed, binary = TRIALS[trial]
+        packages = "sway grim dbus font-dejavu xkeyboard-config " + fixed
+        install = f"{UNPACK} && {APK} add {packages}"
+        return (f"{UNPACK} && {APK} add --simulate {packages}", install,
+                f"{install} && apk verify /repo/*/aarch64/*.apk && test -x {binary}")
     if applications:
         app = "firefox galculator"
     elif mousepad:
@@ -64,7 +81,10 @@ def fetch(root, name, limit):
             MIRROR + name], check=True)
 
 
-def select_packages(root, resolution):
+def select_packages(root, resolution, *, writer=False):
+    # The Writer + GTK closure on Alpine 3.25 needs 309 packages and
+    # 383 MiB. Keep the existing catalogue and all other profiles capped.
+    max_count, max_mib = (384, 448) if writer else (256, 256)
     # The guest can only select name/version pairs in the indexes it just
     # authenticated. Neither file names nor URLs come from serial output.
     catalog = {}
@@ -82,14 +102,14 @@ def select_packages(root, resolution):
     requested = re.findall(rb"\( *([0-9]+)/([0-9]+)\) Installing (\S+) \((\S+)\)", resolution)
     pairs = {(pkg, ver) for _, _, pkg, ver in requested}
     count = len(pairs)
-    if not 1 <= count <= 256 or len(requested) != count or any(
+    if not 1 <= count <= max_count or len(requested) != count or any(
         int(n) != i or int(total) != count for i, (n, total, _, _) in enumerate(requested, 1)
     ):
         raise ValueError("Unexpected apk transaction")
     if not pairs <= catalog.keys():
         raise ValueError("Package missing from authenticated indexes")
     plan = dict(catalog[pair] for pair in pairs)
-    if len(plan) != count or sum(plan.values()) > 256 * MIB:
+    if len(plan) != count or sum(plan.values()) > max_mib * MIB:
         raise ValueError("Unexpected package set")
     return plan
 
@@ -112,7 +132,7 @@ def session(args, disk, command, cancel):
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-apk-") as tmp:
         folder = Path(tmp)
         cmd = run.linux_args(args.boot, folder, True, args.live)
-        cmd[cmd.index("-m") + 1] = "4096M" if args.browser or args.applications else "2048M"
+        cmd[cmd.index("-m") + 1] = "4096M" if args.browser or args.applications or getattr(args, "trial", None) else "2048M"
         link = folder / "repo.tar"
         link.symlink_to(disk.resolve(strict=True))
         cmd += ["-drive", f"file={link},format=raw,if=none,id=repo,readonly=on",
@@ -154,8 +174,13 @@ def stage(args, root, cancel, *, desktop_receipt=False):
         fetch(root, index, 8 * MIB)
     indexes = root / "index.tar"
     archive(root, INDEXES, indexes)
-    resolve, install, verify = commands(args.browser, applications=args.applications, mousepad=args.mousepad)
-    plan = select_packages(root, session(args, indexes, resolve, cancel))
+    trial = getattr(args, "trial", None)
+    if desktop_receipt and trial is not None:
+        raise ValueError("standalone profile cannot populate a catalogue")
+    resolve, install, verify = commands(args.browser, applications=args.applications,
+                                        mousepad=args.mousepad, trial=trial)
+    plan = select_packages(root, session(args, indexes, resolve, cancel),
+                           writer=trial == "libreoffice-writer")
     print(f"Fetching {len(plan)} signed Alpine packages", flush=True)
 
     def download(name):
@@ -203,6 +228,7 @@ def main():
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument("--applications", action="store_true", help="Stage Firefox and Galculator together")
     profiles.add_argument("--mousepad", action="store_true", help="Stage Mousepad only")
+    profiles.add_argument("--trial", choices=TRIALS, help="Standalone application trial only")
     profiles.add_argument("--browser", action="store_true", help="Stage Firefox instead of Galculator")
     args = parser.parse_args()
     if args.out.exists() or args.out.is_symlink():

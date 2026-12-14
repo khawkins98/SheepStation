@@ -108,3 +108,35 @@ the mapped executable against the selected profile before the Mac starts.
 All top-level windows and dialogs must belong to that same PID. A package
 version that changes the Gnumeric executable target needs a profile update.
 Packages that delegate to subprocesses need separate process verification.
+
+## Standalone Writer and 2048 trials
+
+Use the same prerequisites and a fresh output directory. Set `APP` to
+`libreoffice-writer` or `gnome-2048`. Stage one archive per application.
+The Writer trial includes the GTK plug-in and allows up to 384 packages
+and 448 MiB of compressed packages in its standalone resolver. Both
+trials use a 4 GiB diskless guest. Keep the staging digest.
+
+```sh
+umask 077
+APP=libreoffice-writer
+python3 ../../alpine/stage.py --boot "$BOOT" --live "$LIVE" \
+    --trial "$APP" --out "$WORK/$APP.tar"
+bash build.sh "$WORK/products" "$PPC_TOOLCHAIN" --library
+# Set SHA256 to the digest printed by the successful staging run.
+python3 launch.py --app "$APP" --boot "$BOOT" --live "$LIVE" \
+    --system "$SYSTEM" --build "$WORK/products" --repo "$WORK/$APP.tar" "$SHA256"
+```
+
+Open **Gallery → Linux Applications**, then open **Writer** or **2048**.
+Try Command-S in Writer with a disposable document or use the arrow keys
+in 2048. The game inherits the editor template's menus. Some menu items
+have no useful equivalent in the game. Use Command-Q to leave the app,
+close the Mac wrapper if needed and shut down from Finder.
+
+**Everything saved in these trials is discarded on exit.** The trials
+have no shared volume, prepared installation layer, Software Center
+action or managed launch slot. Each gets its own offline guest and
+private output. The worker starts Writer directly. A fresh profile can
+request one restart with exit code 81 before the first window maps.
+Only the new direct child can pass the executable and focus checks.

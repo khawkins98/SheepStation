@@ -20,6 +20,25 @@ else:  # check.sh also runs this suite from the worker directory.
 
 
 class Mousepad(unittest.TestCase):
+    def test_disposable_trials(self):
+        from alpine.stage import TRIALS
+        from icons.experiment import artwork
+        from icons.resources import suite
+
+        self.assertEqual(TRIALS.keys(), launch.EXPERIMENTS.keys())
+        for app, profile in launch.EXPERIMENTS.items():
+            self.assertNotIn(app, launch.PROFILES)
+            self.assertEqual(TRIALS[app], (" ".join((app, *profile.dependencies)),
+                                           profile.executable))
+            self.assertTrue(suite(artwork(app)))
+            packet = f"LIBRARY 31 {profile.executable}".encode()
+            self.assertEqual(launch.identity(packet, app), 31)
+            with self.assertRaises(ValueError):
+                launch.identity(packet + b" --open", app)
+            for option in ("prepared", "volume_build", "workspace_disk"):
+                with self.assertRaises(ValueError):
+                    launch.prepare(SimpleNamespace(app=app, **{option: ""}), None)
+
     def test_single_process_profiles(self):
         for app in launch.PROFILES:
             packet = f"LIBRARY 31 {launch.executable(app)}".encode()

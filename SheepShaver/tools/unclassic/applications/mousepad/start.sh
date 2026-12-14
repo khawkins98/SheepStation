@@ -28,8 +28,12 @@ else
     if [ -f /tmp/profile ]; then
         apk --no-network --repositories-file /dev/null verify /repo/community/aarch64/"$app"-[0-9]*.apk
         owner=$(apk --no-network --repositories-file /dev/null info --who-owns "$binary")
+        # Writer lives in the common package. The writer component
+        # adds its document filter and the GTK plug-in supplies Wayland.
+        provider=$app
+        if [ "$app" = libreoffice-writer ]; then provider=libreoffice-common; fi
         case "$owner" in
-            "$binary is owned by $app-"[0-9]*) ;;
+            "$binary is owned by $provider-"[0-9]*) ;;
             *) exit 1 ;;
         esac
     fi

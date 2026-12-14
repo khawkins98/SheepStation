@@ -41,6 +41,32 @@ class StageTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 stage.commands(True, **options)
 
+    def test_fixed_trials(self):
+        for name, (packages, path) in stage.TRIALS.items():
+            resolve, install, verify = stage.commands(False, trial=name)
+            self.assertEqual(resolve.replace(" --simulate", ""), install)
+            self.assertTrue(install.endswith(" " + packages))
+            self.assertIn("apk verify", verify)
+            self.assertTrue(verify.endswith("test -x " + path))
+            with self.assertRaises(ValueError):
+                stage.commands(True, trial=name)
+        with self.assertRaises(ValueError):
+            stage.commands(False, trial="gnome-2048 --help")
+
+    def test_writer_limit_is_separate(self):
+        path = self.root / stage.INDEXES[0]
+        path.write_bytes(gzip.compress(
+            b"\nP:app\nV:1-r1\nA:aarch64\nS:160000000\n"
+            b"\nP:bin\nV:1-r1\nA:aarch64\nS:160000000\n"))
+        reply = b"(1/2) Installing app (1-r1)\n(2/2) Installing bin (1-r1)\n"
+        with self.assertRaises(ValueError):
+            stage.select_packages(self.root, reply)
+        self.assertEqual(len(stage.select_packages(self.root, reply, writer=True)), 2)
+        path.write_bytes(gzip.compress(gzip.decompress(path.read_bytes()).replace(
+            b"160000000", b"250000000")))
+        with self.assertRaises(ValueError):
+            stage.select_packages(self.root, reply, writer=True)
+
     def test_browser_memory_is_opt_in(self):
         for browser, memory in ((False, "2048M"), (True, "4096M")):
             args = SimpleNamespace(boot=None, live=None, browser=browser, applications=False)

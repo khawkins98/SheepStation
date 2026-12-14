@@ -159,6 +159,14 @@ func editorTarget(args []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// These profiles are private to the disposable bootstrap. Never
+	// expand the shared desktop's managed selection table.
+	switch string(key) {
+	case "gnome-2048":
+		return "/usr/bin/gnome-2048", nil
+	case "libreoffice-writer":
+		return "/usr/lib/libreoffice/program/soffice.bin", nil
+	}
 	return selection(string(key))
 }
 
@@ -205,12 +213,35 @@ func run() error {
 		return err
 	}
 	defer keyboard.Close()
-	app, err := start(editor)
+	// Start Writer directly so the mapped PID must be the exact child.
+	// The usual shell launcher forks and cannot satisfy this invariant.
+	var flags []string
+	writer := !managed && editor == "/usr/lib/libreoffice/program/soffice.bin"
+	if writer {
+		os.Setenv("SAL_USE_VCLPLUGIN", "gtk3")
+		flags = []string{"--writer", "--norestore", "--nologo", "--nofirststartwizard"}
+	}
+	app, err := start(editor, flags...)
 	if err != nil {
 		return err
 	}
 	var exit appExit
+	// A new Writer home can request a restart (exit 81). Only the
+	// pre-map child can do this, once. Never adopt another process.
+	var firstExit chan error
+	if writer {
+		firstExit = make(chan error, 1)
+		go func(first *exec.Cmd, done chan error) { done <- first.Wait() }(app, firstExit)
+	}
 	defer func() {
+		if app == nil {
+			return
+		}
+		if firstExit != nil {
+			app.Process.Kill()
+			<-firstExit
+			return
+		}
 		if exit.done == nil {
 			stop(app)
 			return
@@ -223,6 +254,23 @@ func run() error {
 	pid := app.Process.Pid
 	for i := 0; i < 120; i++ {
 		time.Sleep(100 * time.Millisecond)
+		select {
+		case cause := <-firstExit:
+			firstExit = nil
+			app = nil
+			var ended *exec.ExitError
+			if !errors.As(cause, &ended) || ended.ExitCode() != 81 {
+				return errors.New("Writer exited before mapping")
+			}
+			next, err := start(editor, flags...)
+			if err != nil {
+				return err
+			}
+			app = next
+			pid = app.Process.Pid
+			continue
+		default:
+		}
 		if !focused(pid) {
 			continue
 		}

@@ -63,6 +63,23 @@ _validate()
 PROFILES = {name: profile.label for name, profile in MANIFEST.items()}
 
 
+# Only the standalone host launcher can request these disposable trials.
+# They have no action ID, managed channel, volume grant or queued identity.
+@dataclass(frozen=True)
+class Experiment:
+    label: str
+    executable: str
+    dependencies: tuple[str, ...] = ()
+
+
+EXPERIMENTS = MappingProxyType({
+    "gnome-2048": Experiment("2048", "/usr/bin/gnome-2048"),
+    "libreoffice-writer": Experiment(
+        "Writer", "/usr/lib/libreoffice/program/soffice.bin", ("libreoffice-gtk",)
+    ),
+})
+
+
 def executable(package):
     if package not in MANIFEST:
         raise ValueError("unapproved desktop application")

@@ -7,6 +7,14 @@ import (
 	"testing"
 )
 
+func TestTrialIsNotManaged(t *testing.T) {
+	for _, name := range []string{"gnome-2048", "libreoffice-writer"} {
+		if _, err := editorTarget([]string{"--managed", name}); err == nil {
+			t.Fatal("trial entered managed session", name)
+		}
+	}
+}
+
 func TestOnlyOneOwnedFocus(t *testing.T) {
 	tile := node{PID: 7, Shell: "xdg_shell", ID: 5}
 	front := node{PID: 7, Shell: "xdg_shell", ID: 8, Focused: true}
