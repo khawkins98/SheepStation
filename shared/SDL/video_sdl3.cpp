@@ -2368,6 +2368,7 @@ static bool ati_follow_staging_on_renderer_locked(void)
 		return false;
 	}
 	const bool scale_nearest = PrefsFindBool("scale_nearest");
+#if defined(__APPLE__) && defined(SDL_PLATFORM_MACOS)
 	if (s_l5_iosurface_active) {
 		L5FrameSlot next_slots[2] = {};
 		if (!l5_create_double_buffer_slots(sdl_renderer, host_surface->w, host_surface->h,
@@ -2382,7 +2383,9 @@ static bool ati_follow_staging_on_renderer_locked(void)
 		s_l5_slots[1] = next_slots[1];
 		s_l5_active_slot = 0;
 		sdl_texture = s_l5_slots[0].texture;
-	} else {
+	} else
+#endif
+	{
 		SDL_Texture *replacement = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888,
 			SDL_TEXTUREACCESS_STREAMING, host_surface->w, host_surface->h);
 		if (!replacement) {
