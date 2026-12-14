@@ -267,6 +267,49 @@ drain:
 	return io.EOF
 }
 
+// Owned by one encoder goroutine. Reuse scratch space across writes, but
+// finish each zlib stream: the receiver decodes every credited frame alone.
+type frameEncoder struct {
+	compressed bytes.Buffer
+	z          *zlib.Writer
+	record     []byte
+}
+
+func (e *frameEncoder) encode(out io.Writer, pid int, px []byte, rev uint32, f focusInfo) error {
+	if rev == 0 || len(px) != width*height*3 {
+		return fmt.Errorf("bad RGB frame")
+	}
+	e.compressed.Reset()
+	if e.z == nil {
+		z, err := zlib.NewWriterLevel(&e.compressed, zlib.BestSpeed)
+		if err != nil {
+			return err
+		}
+		e.z = z
+	} else {
+		e.z.Reset(&e.compressed)
+	}
+	if _, err := e.z.Write(px); err != nil {
+		return err
+	}
+	if err := e.z.Close(); err != nil {
+		return err
+	}
+
+	line := e.record[:0]
+	if trackViews {
+		line = fmt.Appendf(line, "UT %d %d %d %d %d\n", rev, pid, f.ID, f.Tiled, f.Floating)
+	}
+	line = fmt.Appendf(line, "UR %d ", rev)
+	line = base64.StdEncoding.AppendEncode(line, e.compressed.Bytes())
+	e.record = append(line, '\n')
+	n, err := out.Write(e.record)
+	if err == nil && n != len(e.record) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
 // Do not put an image on the console during the login handoff. The first
 // explicit GET subscribes to damage events. Every subsequent GET sends the
 // most recently completed frame even when its pixels have not changed.
@@ -294,30 +337,6 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer, e
 		}
 	}()
 
-	encode := func(px []byte, rev uint32, f focusInfo) error {
-		if rev == 0 || len(px) != width*height*3 {
-			return fmt.Errorf("bad RGB frame")
-		}
-		var buf bytes.Buffer
-		z, err := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
-		if err != nil {
-			return err
-		}
-		if _, err = z.Write(px); err != nil {
-			return err
-		}
-		if err = z.Close(); err != nil {
-			return err
-		}
-
-		prefix := ""
-		if trackViews {
-			prefix = fmt.Sprintf("UT %d %d %d %d %d\n", rev, pid, f.ID, f.Tiled, f.Floating)
-		}
-		_, err = fmt.Fprintf(out, "%sUR %d %s\n", prefix, rev, base64.StdEncoding.EncodeToString(buf.Bytes()))
-
-		return err
-	}
 	// Exactly one frame may be outstanding. The worker may block on
 	// VirtIO, but Linux still accepts keyboard and pointer commands.
 	type job struct {
@@ -328,12 +347,13 @@ func colourServe(ptr, keyboard net.Conn, pid int, in io.Reader, out io.Writer, e
 	work := make(chan job, 1)
 	failed := make(chan error, 1)
 	go func() {
+		var encoder frameEncoder
 		for {
 			select {
 			case <-stop:
 				return
 			case j := <-work:
-				if err := encode(j.px, j.rev, j.f); err != nil {
+				if err := encoder.encode(out, pid, j.px, j.rev, j.f); err != nil {
 					failed <- err
 					return
 				}
