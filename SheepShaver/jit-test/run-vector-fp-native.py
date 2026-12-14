@@ -123,15 +123,13 @@ def check_vnmsubfp():
                 + load(3, (0,) * 4) + load(4, (0x40000000, 0x40000000, 0x3e800000, 0x3e800000)))
     opcode = GEN["va"](2, 1, 3, 4, 47)
     for nj in (0, 1):
+        # ALTIVECPEM Rev. 3 §3.2.3: AltiVec FP always uses round-to-nearest-even
+        # regardless of FPSCR[RN].
         for rn in range(4):
-            expected = (0xbf800001 if rn == 2 else 0xbf800000,
-                        0x3f800001 if rn == 3 else ONE,
-                        0 if rn == 3 else NEGZERO, 0xbf7fffff)
+            expected = (0xbf800000, ONE, NEGZERO, 0xbf7fffff)
             check("vnmsubfp", "directed half-ULP", nj, 2, setup, opcode, expected, rn)
-            underflow = (0 if rn == 3 else NEGZERO, 0) if nj else (
-                0x80000001 if rn == 2 else NEGZERO, 1 if rn == 3 else 0)
-            expected = (0xff800000 if rn in (0, 2) else 0xff7fffff,
-                        INF if rn in (0, 3) else 0x7f7fffff, *underflow)
+            underflow = (NEGZERO, 0) if nj else (NEGZERO, 0)
+            expected = (0xff800000, INF, *underflow)
             check("vnmsubfp", "directed range", nj, 2, extremes, opcode, expected, rn)
     return 40
 
@@ -192,10 +190,10 @@ def check_vrsqrtefp():
             for words, java, nonjava in cases:
                 modes = [check("vrsqrtefp", "sqrt/divide", nj, vd, load(vb, words),
                                GEN["vx"](vd, 0, vb, 330),
-                               (java, nonjava)[nj] if rn == 0 else None, rn)
+                               (java, nonjava)[nj], rn)
                          for rn in range(4)]
-                if words[0] == 0x3f803100 and len(set(modes)) < 2:
-                    raise SystemExit("vrsqrtefp directed rounding control did not change the result")
+                if words[0] == 0x3f803100 and len(set(modes)) != 1:
+                    raise SystemExit("vrsqrtefp rounding depended on FPSCR[RN]")
     exponents = (0, 1, 2, 31, 63, 64, 126, 127, 128, 129, 190, 253, 254)
     for exponent in exponents:
         words = tuple((exponent << 23) | fraction for fraction in (1, 0x13b515, 0x400000, 0x7ffffe))

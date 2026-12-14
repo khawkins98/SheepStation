@@ -97,6 +97,10 @@ typedef struct {
 extern int rpc_method_add_callbacks(rpc_connection_t *connection, const rpc_method_descriptor_t *descs, int n_descs);
 extern int rpc_method_remove_callback_id(rpc_connection_t *connection, int id);
 extern int rpc_method_remove_callbacks(rpc_connection_t *connection, const rpc_method_descriptor_t *descs, int n_descs);
+// Per-dispatch peer authorization hook; returning <= 0 sends RPC_MESSAGE_FAILURE
+// and aborts dispatch with RPC_ERROR_GENERIC before any method callback runs.
+typedef int (*rpc_peer_authorize_callback_t)(rpc_connection_t *connection);
+extern int rpc_set_peer_authorize_callback(rpc_connection_t *connection, rpc_peer_authorize_callback_t callback);
 
 // Remote Procedure Call (method invocation)
 extern int rpc_method_invoke(rpc_connection_t *connection, int method, ...);

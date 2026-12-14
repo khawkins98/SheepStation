@@ -11316,6 +11316,40 @@ static void emit_vsumsws(int va, int vb, int vd)
 	ra_vr_commit_or(hD, vd);
 }
 
+/* ALTIVECPEM Rev. 3 s3.2.3 requires AltiVec FP arithmetic/casts to use
+ * round-to-nearest-even regardless of FPSCR[RN] (informed by ibraud/SheepRazor
+ * by Isaac Braud, c6634928 / 0d9adb67, Tier 3 GPL-2.0-or-later, and
+ * alollini/ShapeShiftShaver tools/probe/gen_cases.py vec_round Tier 1/2
+ * oracle confirmation). Local adaptation: branch past MRS/MSR FPCR when
+ * (FPSCR[RN] & 3) == 0, using AND+CBZ so live lazy CR0 (NZCV) and caller
+ * GPRs remain untouched. */
+static void emit_vfp_rne_enter(void)
+{
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_FPSCR);
+	emit32(0x12000400u | (RTMP0 << 5) | RTMP0);                    /* AND W0, W0, #3 */
+	uint32_t *skip = jit_code_ptr;
+	emit32(0);                                                     /* CBZ W0, skip */
+	emit32(0xD53B4400u | RTMP1);                                   /* MRS X1, FPCR */
+	emit32(0x9268F400u | (RTMP1 << 5) | RTMP1);                    /* AND X1, X1, #0xffffffffff3fffff (RMode=0) */
+	emit32(0xD51B4400u | RTMP1);                                   /* MSR FPCR, X1 */
+	*skip = 0x34000000u | (((uint32_t)(jit_code_ptr - skip) & 0x7FFFFu) << 5) | RTMP0;
+}
+
+static void emit_vfp_rne_leave(void)
+{
+	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_FPSCR);
+	emit32(0x12000400u | (RTMP0 << 5) | RTMP2);                    /* AND W2, W0, #3 */
+	uint32_t *skip = jit_code_ptr;
+	emit32(0);                                                     /* CBZ W2, skip */
+	emit32(0x0B000000u | (RTMP2 << 16) | (RTMP2 << 5) | RTMP2);    /* ADD W2, W2, W2 */
+	a64_movz(RTMP1, 0x009Cu, 0);                                   /* MOVZ W1, #0x9C */
+	emit32(0x1AC02400u | (RTMP2 << 16) | (RTMP1 << 5) | RTMP2);    /* LSRV W2, W1, W2 */
+	emit32(0xD53B4400u | RTMP1);                                   /* MRS X1, FPCR */
+	emit32(0xB36A0400u | (RTMP2 << 5) | RTMP1);                    /* BFI X1, X2, #22, #2 */
+	emit32(0xD51B4400u | RTMP1);                                   /* MSR FPCR, X1 */
+	*skip = 0x34000000u | (((uint32_t)(jit_code_ptr - skip) & 0x7FFFFu) << 5) | RTMP2;
+}
+
 /* #3239 Phase 2C: vcfsx/vcfux vD, vB, UIMM (VX 4/842 and 4/778, ALTIVECPEM
  * Rev. 3 pp. 6-49..6-50).
  *
@@ -11333,12 +11367,14 @@ static void emit_vcvt_fixed_to_fp(uint32_t uimm, int vb, int vd, bool is_signed)
 {
 	int hB = ra_vr_load_or(vb, 0);
 	int hD = ra_vr_store_or(vd, 0, ra_vec_pin_bit(hB));
+	emit_vfp_rne_enter();
 	if (uimm == 0u) {
 		emit32((is_signed ? 0x4E21D800u : 0x6E21D800u) | ((uint32_t)hB << 5) | (uint32_t)hD); /* [SU]CVTF hD.4S, hB.4S */
 	} else {
 		const uint32_t imm = (64u - uimm) << 16;
 		emit32((is_signed ? 0x4F00E400u : 0x6F00E400u) | imm | ((uint32_t)hB << 5) | (uint32_t)hD); /* [SU]CVTF hD.4S, hB.4S, #uimm */
 	}
+	emit_vfp_rne_leave();
 	if (jit_vr_ra_enabled())
 		ra_vr_nj_clean_mask |= ra_vec_pin_bit(hD);
 	ra_vr_commit_or(hD, vd);
@@ -11521,6 +11557,17 @@ static inline bool vfp_spec_compile_vscr_nj1(void)
 	return false;
 }
 
+static inline bool vfp_spec_compile_fpscr_rn_nonzero(void)
+{
+#if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
+	if (void *cur_regs = __atomic_load_n(&gs_regs_ptr, __ATOMIC_ACQUIRE)) {
+		const uint32_t fpscr = *(const uint32_t *)((const uint8_t *)cur_regs + PPCR_FPSCR);
+		return (fpscr & 3u) != 0u;
+	}
+#endif
+	return false;
+}
+
 static bool vfp_spec_pc_is_deopted(uint32_t pc)
 {
 	if (s_vfp_spec_deopt_overflow)
@@ -11588,6 +11635,7 @@ struct VfpNj1ColdState {
 	uint32_t word0;
 	uint8_t r24_state;
 	uint32_t *nj_tbnz;
+	uint32_t *rn_cbnz;
 };
 static VfpNj1ColdState s_vfp_nj1_cold = {};
 static inline size_t vfp_nj1_cold_pending_bytes(void) {
@@ -12079,7 +12127,7 @@ static void emit_vfp_cold_tails(void)
 }
 
 static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
-                            bool flush_result, bool apply_nan_fixup)
+                            bool flush_result, bool apply_nan_fixup, bool force_rne = false)
 {
 	if (s_vfp_nj0_spec && jit_vr_ra_enabled()) {
 		const uint32_t op_base = op_v2_v0_v1 & 0xFFE0FC00u;
@@ -12157,7 +12205,10 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 		const bool need_nj = !s_vfp_nj0_spec && (flush_result || (clean_mask != 3u));
 		const bool aliased = apply_nan_fixup && (hD == hA || hD == hB);
 		const int res_reg = aliased ? 3 : hD;
+		const bool need_rne = force_rne && !s_vfp_nj0_spec;
 
+		if (need_rne)
+			emit_vfp_rne_enter();
 		uint32_t *nj_br = NULL;
 		if (need_nj) {
 			nj_br = jit_code_ptr;
@@ -12195,11 +12246,16 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 			ce.resume_pc = jit_code_ptr;
 			s_vfp_cold_est_bytes += 144u;
 		}
+		if (need_rne)
+			emit_vfp_rne_leave();
 		return;
 	}
 
+	const bool need_rne = force_rne && !s_vfp_nj0_spec;
 	emit_load_vr(0, va);
 	emit_load_vr(1, vb);
+	if (need_rne)
+		emit_vfp_rne_enter();
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VSCR);
 	uint32_t *skip_nj_in = jit_code_ptr;
 	emit32(0x36800000u | RTMP0); /* TBZ w0, #16, skip_nj_in (preserves NZCV) */
@@ -12216,6 +12272,8 @@ static void emit_vfp_binary(int va, int vb, int vd, uint32_t op_v2_v0_v1,
 		emit_vfp_nj_flush(2, 5, 4);
 		*skip_nj_out = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj_out) << 5) | RTMP0;
 	}
+	if (need_rne)
+		emit_vfp_rne_leave();
 
 	if (apply_nan_fixup) {
 		emit32(0x4F024405u); /* MOVI  v5.4S, #0x40, LSL #16 (0x00400000 quiet bit) */
@@ -12259,6 +12317,8 @@ static void emit_vfp_unary_est(int vb, int vd, bool is_rsqrte)
 		ra_vr_nj_clean_mask |= ra_vec_pin_bit(hD);
 		uint32_t *nj_br = NULL;
 		const bool need_nj = !is_rsqrte || !clean_mask;
+		if (!s_vfp_nj0_spec)
+			emit_vfp_rne_enter();
 		if (need_nj) {
 			nj_br = jit_code_ptr;
 			if (!s_vfp_cold_first_tbz)
@@ -12292,10 +12352,14 @@ static void emit_vfp_unary_est(int vb, int vd, bool is_rsqrte)
 			ce.resume_pc = jit_code_ptr;
 			s_vfp_cold_est_bytes += cold_est;
 		}
+		if (!s_vfp_nj0_spec)
+			emit_vfp_rne_leave();
 		return;
 	}
 
 	emit_load_vr(0, vb);
+	if (!s_vfp_nj0_spec)
+		emit_vfp_rne_enter();
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VSCR);
 	uint32_t *skip_nj = jit_code_ptr;
 	emit32(0x36800000u | RTMP0); /* TBZ w0, #16, skip_nj (preserves NZCV) */
@@ -12315,6 +12379,8 @@ static void emit_vfp_unary_est(int vb, int vd, bool is_rsqrte)
 		emit_vfp_nj_flush(1, 5, 4);
 		*skip_nj_out = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj_out) << 5) | RTMP0;
 	}
+	if (!s_vfp_nj0_spec)
+		emit_vfp_rne_leave();
 	emit_store_vr(1, vd);
 }
 
@@ -12323,6 +12389,11 @@ static void emit_vfp_unary_est(int vb, int vd, bool is_rsqrte)
  * exp2f()/log2f() with VSCR[NJ] input/result denormal flush and SNaN quieting. */
 extern "C" void ns_jit_vfp_explog_c(uint32_t *lanes, uint32_t vscr, uint32_t is_log)
 {
+	/* ALTIVECPEM Rev. 3 s3.2.3: exp2f/log2f estimates must round to nearest-even
+	 * regardless of guest FPSCR[RN]; skip fesetround when already FE_TONEAREST. */
+	const int saved_round = fegetround();
+	if (saved_round != FE_TONEAREST)
+		fesetround(FE_TONEAREST);
 	const bool nj = (vscr & 0x00010000u) != 0u;
 	for (int i = 0; i < 4; ++i) {
 		uint32_t bits = lanes[i];
@@ -12341,6 +12412,8 @@ extern "C" void ns_jit_vfp_explog_c(uint32_t *lanes, uint32_t vscr, uint32_t is_
 			out_bits &= 0x80000000u;
 		lanes[i] = out_bits;
 	}
+	if (saved_round != FE_TONEAREST)
+		fesetround(saved_round);
 }
 
 extern "C" void ns_jit_vfp_explog_tramp(void);
@@ -12519,6 +12592,8 @@ static void emit_vfp_fused(int va, int vb, int vc, int vd, bool negative_subtrac
 		const bool aliased = (hD == hA || hD == hB || hD == hC);
 		const int res_reg = aliased ? 3 : hD;
 
+		if (!s_vfp_nj0_spec)
+			emit_vfp_rne_enter();
 		uint32_t *nj_br = NULL;
 		if (!s_vfp_nj0_spec) {
 			nj_br = jit_code_ptr;
@@ -12563,12 +12638,16 @@ static void emit_vfp_fused(int va, int vb, int vc, int vd, bool negative_subtrac
 		ce.nan_branch = nan_br;
 		ce.resume_pc = jit_code_ptr;
 		s_vfp_cold_est_bytes += 192u;
+		if (!s_vfp_nj0_spec)
+			emit_vfp_rne_leave();
 		return;
 	}
 
 	emit_load_vr(0, va);
 	emit_load_vr(1, vb);
 	emit_load_vr(2, vc);
+	if (!s_vfp_nj0_spec)
+		emit_vfp_rne_enter();
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_VSCR);
 	uint32_t *skip_nj_in = jit_code_ptr;
 	emit32(0x36800000u | RTMP0); /* TBZ w0, #16, skip_nj_in */
@@ -12599,6 +12678,8 @@ static void emit_vfp_fused(int va, int vb, int vc, int vd, bool negative_subtrac
 	emit32(0x36800000u | RTMP0); /* TBZ w0, #16, skip_nj_out (v5 still holds 0x01000000 if NJ=1) */
 	emit_vfp_nj_flush(3, 5, 4);
 	*skip_nj_out = 0x36800000u | ((uint32_t)(jit_code_ptr - skip_nj_out) << 5) | RTMP0;
+	if (!s_vfp_nj0_spec)
+		emit_vfp_rne_leave();
 
 	emit32(0x4F024405u); /* MOVI  v5.4S, #0x40, LSL #16 (0x00400000 quiet bit) */
 	emit32(0x4E22E444u); /* FCMEQ v4.4S, v2.4S, v2.4S (~isnan(c)) */
@@ -17793,6 +17874,12 @@ static void emit_vfp_nj1_cold_tail(void)
 	if (diff < -8192 || diff >= 8192)
 		abort();
 	*s_vfp_nj1_cold.nj_tbnz = 0x37800000u | (((uint32_t)diff & 0x3fffu) << 5) | RSHADOW_VSCR; /* TBNZ W15, #16, cold_nj1 */
+	if (s_vfp_nj1_cold.rn_cbnz) {
+		const intptr_t rn_diff = cold_nj1 - s_vfp_nj1_cold.rn_cbnz;
+		if (rn_diff < -262144 || rn_diff >= 262144)
+			abort();
+		*s_vfp_nj1_cold.rn_cbnz = 0x35000000u | (((uint32_t)rn_diff & 0x7ffffu) << 5) | 16u; /* CBNZ W16, cold_nj1 */
+	}
 	const uint8_t saved_r24 = gs_r24_save();
 	const int saved_icount = jit_icount_pos;
 	const JitLiveCaState saved_live_ca = s_live_ca;
@@ -22752,11 +22839,11 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 		case 0: emit_vr_binop(va, vb, vd, 0x4E208400u); return true; /* vaddubm ADD.16B */
 		case 64: emit_vr_binop(va, vb, vd, 0x4E608400u); return true; /* vadduhm ADD.8H */
 		case 128: emit_vr_binop(va, vb, vd, 0x4EA08400u); return true; /* vadduwm ADD.4S */
-		case 10: emit_vfp_binary(va, vb, vd, 0x4E21D402u, true, true); return true; /* vaddfp FADD.4S + NJ + NaN A->B */
+		case 10: emit_vfp_binary(va, vb, vd, 0x4E21D402u, true, true, true); return true; /* vaddfp FADD.4S + NJ + NaN A->B + RNE */
 		case 1024: emit_vr_binop(va, vb, vd, 0x6E208400u); return true; /* vsububm SUB.16B */
 		case 1088: emit_vr_binop(va, vb, vd, 0x6E608400u); return true; /* vsubuhm SUB.8H */
 		case 1152: emit_vr_binop(va, vb, vd, 0x6EA08400u); return true; /* vsubuwm SUB.4S */
-		case 74: emit_vfp_binary(va, vb, vd, 0x4EA1D402u, true, true); return true; /* vsubfp FSUB.4S + NJ + NaN A->B */
+		case 74: emit_vfp_binary(va, vb, vd, 0x4EA1D402u, true, true, true); return true; /* vsubfp FSUB.4S + NJ + NaN A->B + RNE */
 		case 1028: emit_vr_binop(va, vb, vd, 0x4E201C00u); return true; /* vand AND.16B */
 		case 1092: emit_vr_binop(va, vb, vd, 0x4E601C00u); return true; /* vandc BIC.16B */
 		case 1156: emit_vr_binop(va, vb, vd, 0x4EA01C00u); return true; /* vor ORR.16B */
@@ -33555,7 +33642,8 @@ bool ppc_jit_aarch64_compile_body(
 	const bool want_vscr_hoist = jit_altivec_fp_fast_enabled() && jit_vr_ra_enabled();
 	const bool want_vfp_spec =
 		want_vscr_hoist && jit_altivec_fp_spec_enabled() &&
-		!vfp_spec_compile_vscr_nj1() && !vfp_spec_pc_is_deopted(pc) &&
+		!vfp_spec_compile_vscr_nj1() && !vfp_spec_compile_fpscr_rn_nonzero() &&
+		!vfp_spec_pc_is_deopted(pc) &&
 		!in_arena_emulator && !in_dr_emulator && !s_arena_pin_active &&
 		!s_jit_skip_any_armed && s_max_insns <= 0 &&
 		!jit_chain_break_target(pc) &&
@@ -33573,6 +33661,7 @@ bool ppc_jit_aarch64_compile_body(
 		uint32_t vfp_word0 = 0;
 		bool vfp_word0_has_obs = false;
 		bool has_sat_qc = false;
+		bool has_fpscr_write = false;
 		uint32_t scan_pc = pc;
 		for (int s = 0; s < compile_insn_limit; ++s, scan_pc += 4u) {
 			if (s > 0 && jit_chain_break_target(scan_pc)) break;
@@ -33597,13 +33686,20 @@ bool ppc_jit_aarch64_compile_body(
 				const uint32_t svxo = sop & 0x7FFu;
 				if (svxo == 1604u || svxo == 1540u)
 					break; /* mtvscr/mfvscr terminate block via interpreter bridge */
+			} else if (sopc == 63u) {
+				const uint32_t sxo = (sop >> 1) & 0x3FFu;
+				if (sxo == 38u || sxo == 64u || sxo == 70u || sxo == 134u || sxo == 711u)
+					has_fpscr_write = true; /* mtfsb1/mcrfs/mtfsb0/mtfsfi/mtfsf can mutate FPSCR[RN] */
 			}
 			if (want_vscr_hoist && ppc_op_uses_vscr_nj(sop))
 				++vfp_nj_ops;
 			if (want_sat_qc && !has_sat_qc && ppc_op_uses_vscr_sat_qc(sop))
 				has_sat_qc = true;
+			/* When want_vfp_spec is active and no FPSCR write has been seen yet, scan the
+			 * full block so a mid-block mtfsf/mtfsfi/mtfsb0/mtfsb1 after >=2 VFP ops still
+			 * disables speculative RN==0 specialization. */
 			const bool vfp_done = !want_vscr_hoist ||
-				(want_vfp_spec ? (vfp_nj_ops >= vfp_spec_min_ops) : (vfp_nj_ops >= 1));
+				((want_vfp_spec && !has_fpscr_write) ? false : (vfp_nj_ops >= 1));
 			if (vfp_done && (!want_sat_qc || has_sat_qc))
 				break;
 			if (sopc == 16 || sopc == 17 || sopc == 18 || sopc == 19 || sopc == 3) break;
@@ -33615,7 +33711,7 @@ bool ppc_jit_aarch64_compile_body(
 		if (vfp_nj_ops >= 1) {
 			a64_ldr_w_imm(RSHADOW_VSCR, RSTATE, PPCR_VSCR);
 			s_vscr_hoisted = true;
-			if (want_vfp_spec && vfp_nj_ops >= vfp_spec_min_ops &&
+			if (want_vfp_spec && !has_fpscr_write && vfp_nj_ops >= vfp_spec_min_ops &&
 			    vfp_word0 != 0 && !vfp_word0_has_obs) {
 				s_vfp_nj1_cold.active = true;
 				s_vfp_nj1_cold.block_start_pc = pc;
@@ -33625,6 +33721,10 @@ bool ppc_jit_aarch64_compile_body(
 				if (!s_vfp_cold_first_tbz)
 					s_vfp_cold_first_tbz = jit_code_ptr;
 				emit32(0x37800000u | RSHADOW_VSCR); /* TBNZ W15, #16, cold_nj1 */
+				a64_ldr_w_imm(16, RSTATE, PPCR_FPSCR);
+				emit32(0x12000400u | (16u << 5) | 16u); /* AND W16, W16, #3 */
+				s_vfp_nj1_cold.rn_cbnz = jit_code_ptr;
+				emit32(0x35000000u | 16u); /* CBNZ W16, cold_nj1 */
 				s_vfp_nj0_spec = true;
 			}
 		}

@@ -37,6 +37,7 @@
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
@@ -103,6 +104,7 @@ struct rpc_connection_t {
   pthread_t server_thread;
   rpc_method_descriptor_t *callbacks;
   int n_callbacks;
+  rpc_peer_authorize_callback_t authorize_callback;
   int consumed_end;
   int send_offset;
   char send_buffer[BUFSIZ];
@@ -228,6 +230,7 @@ rpc_connection_t *rpc_init_server(const char *ident)
   connection->server_thread_active = 0;
   connection->callbacks = NULL;
   connection->n_callbacks = 0;
+  connection->authorize_callback = NULL;
   connection->consumed_end = 0;
 
   if ((connection->server_socket = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
@@ -251,8 +254,29 @@ rpc_connection_t *rpc_init_server(const char *ident)
 	return NULL;
   }
 
+  // Restrict filesystem sockets to owner-only access before listen() so
+  // non-owner local UIDs cannot connect during startup.
+  // Design reference: `insidegui/VirtualBuddy`
+  // `VirtualCore/Source/Security/ServiceTunnelSecurity.swift`
+  // (Guilherme Rambo, `8534c995fe`, Tier 2 BSD-2-Clause), verified against
+  // local `console_frame.rs` parity; locally adapted to chmod the retained
+  // `/tmp/sheepshaver-<pid>` UDS path directly while leaving Linux abstract-
+  // namespace sockets untouched.
+  if (connection->socket_path && connection->socket_path[0] != '\0') {
+	if (chmod(connection->socket_path, 0600) < 0) {
+	  perror("server chmod");
+	  unlink(connection->socket_path);
+	  close(connection->server_socket);
+	  free(connection->socket_path);
+	  free(connection);
+	  return NULL;
+	}
+  }
+
   if (listen(connection->server_socket, 16) < 0) {
 	perror("server listen");
+	if (connection->socket_path && connection->socket_path[0] != '\0')
+	  unlink(connection->socket_path);
 	close(connection->server_socket);
 	free(connection->socket_path);
 	free(connection);
@@ -282,6 +306,7 @@ rpc_connection_t *rpc_init_client(const char *ident)
   connection->server_socket = -1;
   connection->callbacks = NULL;
   connection->n_callbacks = 0;
+  connection->authorize_callback = NULL;
   connection->consumed_end = 0;
 
   if ((connection->socket = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
@@ -526,6 +551,7 @@ rpc_connection_t *rpc_accept_peer_nb(rpc_connection_t *server)
   peer->socket_path = NULL;
   peer->server_socket = -1;
   peer->server_thread_active = 0;
+  peer->authorize_callback = server->authorize_callback;
   if (server->callbacks && server->n_callbacks > 0) {
     peer->callbacks = (rpc_method_descriptor_t *)malloc(
         (size_t)server->n_callbacks * sizeof(peer->callbacks[0]));
@@ -1228,30 +1254,42 @@ int rpc_dispatch(rpc_connection_t *connection)
 	return ret;
 
   D(bug("receiving message\n"));
-  if (rpc_message_recv_int32(&message, &method) == RPC_ERROR_NO_ERROR &&
-	  connection->callbacks != NULL) {
-	int i;
-	for (i = 0; i < connection->n_callbacks; i++) {
-	  if (connection->callbacks[i].id == method) {
-		connection->consumed_end = 0;
-		if (connection->callbacks[i].callback &&
-			connection->callbacks[i].callback(connection) == RPC_ERROR_NO_ERROR) {
-		  if (connection->consumed_end ||
-			  (rpc_message_recv_int32(&message, &value) == RPC_ERROR_NO_ERROR && value == RPC_MESSAGE_END))
-			ret = RPC_MESSAGE_ACK;
-		  else {
-			fprintf(stderr, "corrupted message handler %d\n", method);
-			for (;;) {
-			  if (rpc_message_skip_arg(&message, value) != RPC_ERROR_NO_ERROR)
-				break;
-			  if (rpc_message_recv_int32(&message, &value) != RPC_ERROR_NO_ERROR)
-				break;
-			  if (value == RPC_MESSAGE_END)
-				break;
+  if (rpc_message_recv_int32(&message, &method) == RPC_ERROR_NO_ERROR) {
+	// Central per-dispatch peer gate (adapted from `insidegui/VirtualBuddy`
+	// `ServiceTunnelSecurity.swift`, Tier 2 BSD-2-Clause design reference;
+	// verified against `console_frame.rs` parity): enforce peer credentials
+	// before any handler reads arguments or mutates emulator state.
+	if (connection->authorize_callback &&
+		connection->authorize_callback(connection) <= 0) {
+	  connection->consumed_end = 0;
+	  rpc_message_send_int32(&message, RPC_MESSAGE_FAILURE);
+	  rpc_message_flush(&message);
+	  return RPC_ERROR_GENERIC;
+	}
+	if (connection->callbacks != NULL) {
+	  int i;
+	  for (i = 0; i < connection->n_callbacks; i++) {
+		if (connection->callbacks[i].id == method) {
+		  connection->consumed_end = 0;
+		  if (connection->callbacks[i].callback &&
+			  connection->callbacks[i].callback(connection) == RPC_ERROR_NO_ERROR) {
+			if (connection->consumed_end ||
+				(rpc_message_recv_int32(&message, &value) == RPC_ERROR_NO_ERROR && value == RPC_MESSAGE_END))
+			  ret = RPC_MESSAGE_ACK;
+			else {
+			  fprintf(stderr, "corrupted message handler %d\n", method);
+			  for (;;) {
+				if (rpc_message_skip_arg(&message, value) != RPC_ERROR_NO_ERROR)
+				  break;
+				if (rpc_message_recv_int32(&message, &value) != RPC_ERROR_NO_ERROR)
+				  break;
+				if (value == RPC_MESSAGE_END)
+				  break;
+			  }
 			}
 		  }
+		  break;
 		}
-		break;
 	  }
 	}
   }
@@ -1266,6 +1304,16 @@ int rpc_dispatch(rpc_connection_t *connection)
 /* ====================================================================== */
 /* === Method Callbacks Handling                                      === */
 /* ====================================================================== */
+
+int rpc_set_peer_authorize_callback(rpc_connection_t *connection, rpc_peer_authorize_callback_t callback)
+{
+  if (connection == NULL)
+	return RPC_ERROR_CONNECTION_NULL;
+  if (connection->type != RPC_CONNECTION_SERVER)
+	return RPC_ERROR_CONNECTION_TYPE_MISMATCH;
+  connection->authorize_callback = callback;
+  return RPC_ERROR_NO_ERROR;
+}
 
 // Add a user-defined method callback (server side)
 static int rpc_method_add_callback(rpc_connection_t *connection, const rpc_method_descriptor_t *desc)

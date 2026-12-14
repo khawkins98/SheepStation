@@ -220,8 +220,10 @@ TEST_DRIVER_CPP = r"""#include <arpa/inet.h>
 #include <cstring>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <vector>
 
 #include "adb.h"
 #include "audio.h"
@@ -470,6 +472,13 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     assert(fgets(sock_path, sizeof(sock_path), f) != nullptr);
     fclose(f);
     sock_path[strcspn(sock_path, "\r\n")] = '\0';
+
+#if !defined(__linux__)
+    struct stat st = {};
+    assert(stat(sock_path, &st) == 0);
+    assert(S_ISSOCK(st.st_mode));
+    assert((st.st_mode & 077) == 0);
+#endif
 
     int ctrl_fd = connect_uds(sock_path);
     int ev_fd = connect_uds(sock_path);
@@ -789,6 +798,97 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
         assert(n == 0 || (n < 0 && (errno == ECONNRESET || errno == EPIPE)));
         close(unauth_fd);
     }
+
+    // Central per-dispatch authorization must also fail closed on previously
+    // unguarded RPC handlers when NS_CONSOLE_OWNER_PID mismatches the peer PID.
+    auto append_i32 = [](std::vector<uint8_t> &buf, int32_t v) {
+        const uint32_t net = htonl((uint32_t)v);
+        const uint8_t *p = (const uint8_t *)&net;
+        buf.insert(buf.end(), p, p + sizeof(net));
+    };
+    auto append_str = [&](std::vector<uint8_t> &buf, const char *s) {
+        append_i32(buf, RPC_TYPE_STRING);
+        const int32_t len = (int32_t)strlen(s);
+        append_i32(buf, len);
+        buf.insert(buf.end(), (const uint8_t *)s, (const uint8_t *)s + len);
+    };
+    auto expect_unauth_rejected = [&](const std::vector<uint8_t> &frame) {
+        int unauth_fd = connect_uds(sock_path);
+#ifdef MSG_NOSIGNAL
+        const int send_flags = MSG_NOSIGNAL;
+#else
+        const int send_flags = 0;
+#endif
+        ssize_t sent = send(unauth_fd, frame.data(), frame.size(), send_flags);
+        assert(sent == (ssize_t)frame.size());
+        assert(recv_i32(unauth_fd) == WIRE_FAILURE);
+        int eof_probe = 0;
+        ssize_t n = recv(unauth_fd, &eof_probe, sizeof(eof_probe), 0);
+        assert(n == 0 || (n < 0 && (errno == ECONNRESET || errno == EPIPE)));
+        close(unauth_fd);
+    };
+
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_READ_MEMORY);
+        append_i32(frame, RPC_TYPE_UINT32);
+        append_i32(frame, 0);
+        append_i32(frame, RPC_TYPE_UINT32);
+        append_i32(frame, 4);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_SAVE_SNAPSHOT);
+        append_str(frame, "/tmp/unauth-snap");
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 0);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_VOLUME_ATTACH);
+        append_str(frame, "/tmp/unauth.dsk");
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 1);
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 1);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_MOUSE_MOTION_REL);
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 5);
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, -3);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_AUDIO_MUTE);
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 1);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_GET_STATS);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    assert(g_test_main_mute == false);
     unsetenv("NS_CONSOLE_OWNER_PID");
     assert(g_test_mouse_moved.size() == moved_count);
     assert(g_test_mouse_buttons.size() == btn_count);
