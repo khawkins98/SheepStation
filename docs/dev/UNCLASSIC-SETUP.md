@@ -209,3 +209,21 @@ be connected directly, skipping installation.
 
 See [the session architecture](UNCLASSIC.md#how-a-session-fits-together)
 for ownership and protocol boundaries.
+
+## Verify an installed test Mac
+
+Use a disposable golden-path library with one installed Mac created with
+UnClassic enabled. Keep its original kit and an app built with both
+`ui-test` and `unclassic-dev` available.
+From `SheepShaver/e2e`, with the desktop unlocked, run
+
+```sh
+NS_UNCLASSIC_KIT="$kit" .venv/bin/python run_golden_path.py \
+  --stage unclassic --package-binary "$binary" --library "$golden_work/VMs" --work "$golden_work"
+```
+
+Use absolute paths. This optional stage opens Calculator and Mousepad
+through Finder. It checks the window geometry and guest pixels, shuts down
+the Mac and waits for Gallery cleanup. Each attempt gets its own directory
+under `artifacts` for the cropped images and completion record. The standard
+`--all` chain does not require the private kit.

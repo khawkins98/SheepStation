@@ -112,7 +112,7 @@ class Stage:
 # `console-live` is deliberately absent: `console-interaction` runs the same assertions and then
 # more, so including both would buy nothing and cost a boot. It stays available as a phase for
 # anyone debugging the transport alone.
-STAGES: tuple[Stage, ...] = (
+DEFAULT_STAGES: tuple[Stage, ...] = (
     Stage("create", "create a 9.2.2 Mac through the real wizard", "webview"),
     # Not resumable in place: Mark as Installed rewrites the explicit native storage roles that
     # this stage checks on entry, so a second run against the same library fails its precondition.
@@ -126,6 +126,11 @@ STAGES: tuple[Stage, ...] = (
           phase="console-lifecycle"),
 )
 
+# Only an explicitly provisioned test Mac has the private Linux runtime.
+# Keep the ordinary --all chain independent of optional installation media.
+STAGES = DEFAULT_STAGES + (
+    Stage("unclassic", "opt-in only, verify Calculator and Mousepad on an installed UnClassic Mac", "webview"),
+)
 STAGE_NAMES = tuple(stage.name for stage in STAGES)
 
 
@@ -319,6 +324,13 @@ def run_stage(stage: Stage, *, base_env: dict[str, str], library: Path, work: Pa
         env[REFUSAL_NONCE_ENV] = nonce
         env.setdefault("NS_SHEEP_TOOLS_DIR", str(REPO / "SheepShaver" / "tools"))
         native_artifacts = work / "artifacts"
+        if stage.phase == "unclassic":
+            # WDIO exits successfully even if the selected test was skipped.
+            # Bind the post-shutdown witness to this attempt in a fresh directory.
+            evidence = native_artifacts / f"unclassic-{nonce}"
+            evidence.mkdir(parents=True)
+            env["NS_PHASE_ARTIFACT_ROOT"] = str(evidence)
+            env["NS_SILICONSHEEP_UI_TEST_UNCLASSIC"] = "on"
         if stage.phase == "console-lifecycle":
             # The UI's stored diagnostic allowlist drops unknown keys. Arm this
             # passive producer in the phase's actual app environment so Off can
@@ -359,6 +371,8 @@ def run_stage(stage: Stage, *, base_env: dict[str, str], library: Path, work: Pa
                 raise
             raise StageUnmeasured(f"host desktop locked (current-user console) during stage "
                                   f"`{stage.name}`: {detail}") from error
+        if stage.phase == "unclassic" and not (evidence / "unclassic-complete.json").is_file():
+            raise GoldenPathError("missing UnClassic post-shutdown evidence")
         if stage.phase == "console-lifecycle":
             from sse2e.nvram_golden import verify, WitnessUnmeasured
             try:
@@ -600,6 +614,10 @@ def resume_hint(stage: Stage, library: Path, work: Path, machine_type: str = "de
     setter did not persist one canonical ExtFS path" -- which reads as a broken setter and is
     only the resumed run looking at the previous run's folder.
     """
+    if stage.name == "unclassic":
+        return ("Retry the same --stage unclassic invocation with the original NS_UNCLASSIC_KIT, "
+                "--package-binary built with ui-test and unclassic-dev, --library and --work. "
+                "The standard make target rebuilds without the private integration.")
     make = f"make -C {Path(__file__).resolve().parent.parent} e2e-golden-path"
     machine_arg = " --machine-type laptop" if machine_type == "laptop" else ""
     if not stage.resumable_in_place:
@@ -615,7 +633,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="print the stages and exit")
     parser.add_argument("--stage", action="append", default=[], metavar="NAME",
                         help="run one stage (repeatable); needs --library unless it is `create`")
-    parser.add_argument("--all", action="store_true", help="run every stage in order")
+    parser.add_argument("--all", action="store_true", help="run the standard stages in order")
     parser.add_argument("--library", type=Path, help="an existing VM library to work against")
     parser.add_argument("--work", type=Path)
     parser.add_argument("--iso", type=Path)
@@ -633,7 +651,7 @@ def main(argv: list[str] | None = None) -> int:
         print("golden path stages, in order:\n")
         for stage in STAGES:
             print(f"  {stage.name:<20} {stage.summary}")
-        print("\nrun one:  --stage NAME --library PATH        run all:  --all")
+        print("\nrun one:  --stage NAME --library PATH        standard chain:  --all")
         return 0
 
     unknown = [name for name in args.stage if name not in STAGE_NAMES]
@@ -642,7 +660,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.all and not args.stage:
         parser.error("choose --all, or --stage NAME (see --list)")
 
-    selected = STAGES if args.all else tuple(s for s in STAGES if s.name in args.stage)
+    if "unclassic" in args.stage and (args.all or len(args.stage) != 1 or not os.environ.get("NS_UNCLASSIC_KIT")):
+        parser.error("--stage unclassic needs NS_UNCLASSIC_KIT and must run alone on a provisioned library")
+    selected = DEFAULT_STAGES if args.all else tuple(s for s in STAGES if s.name in args.stage)
     if selected[0].name != "create" and args.library is None:
         parser.error(f"--stage {selected[0].name} needs --library: it runs against the Mac an "
                      f"earlier stage created")

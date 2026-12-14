@@ -4480,6 +4480,7 @@ describe("SheepStation packaged WebView", () => {
     expect(log()).toMatch(POWERDOWN_ACK);
     expect(managedEmulatorProcesses(vmDir)).toHaveLength(0);
     await browser.waitUntil(() => !fs.existsSync(pair), { timeout: 15_000, timeoutMsg: "Gallery still attached after shutdown" });
+    fs.writeFileSync(path.join(artifacts, "unclassic-complete.json"), JSON.stringify({ vmId, started }));
   });
 
   (phase === "launch-recovery" ? it : it.skip)("keeps an asynchronous launch failure actionable through Retry", async () => {

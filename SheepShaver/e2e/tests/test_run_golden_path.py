@@ -1,3 +1,4 @@
+from pathlib import Path
 import json
 import sys
 import types
@@ -122,7 +123,7 @@ def _stage(name):
 
 def test_only_webview_stages_need_the_host_desktop():
     assert [s.name for s in golden.STAGES if s.needs_host_desktop] == [
-        "create", "return", "console-interaction", "console-lifecycle"]
+        "create", "return", "console-interaction", "console-lifecycle", "unclassic"]
 
 
 def test_precheck_refuses_only_a_measured_lock(monkeypatch, capsys):
@@ -377,3 +378,30 @@ def test_console_phase_arms_passive_service_in_actual_app_environment(monkeypatc
     assert seen["NS_NVRAM_SERVICE_WITNESS"] == "1"
     assert "NS_NVRAM_NATIVE_WIRE" not in seen
     assert "NS_NVRAM_SERVICE_WITNESS" not in base
+
+
+def test_unclassic_requires_a_fresh_completed_webview(tmp_path, monkeypatch):
+    stage = _stage("unclassic")
+    assert stage not in golden.DEFAULT_STAGES
+    assert "unclassic-dev" in golden.resume_hint(stage, tmp_path, tmp_path)
+    monkeypatch.delenv("NS_UNCLASSIC_KIT", raising=False)
+    with pytest.raises(SystemExit):
+        golden.main(["--stage", "unclassic", "--library", str(tmp_path)])
+    monkeypatch.setenv("NS_UNCLASSIC_KIT", str(tmp_path))
+    with pytest.raises(SystemExit):
+        golden.main(["--all", "--stage", "unclassic"])
+    with pytest.raises(SystemExit):
+        golden.main(["--stage", "create", "--stage", "unclassic"])
+    monkeypatch.setattr(golden, "webview_env", lambda base, phase: dict(base))
+
+    def complete(command, *, cwd, env):
+        assert env["NS_SILICONSHEEP_UI_TEST_UNCLASSIC"] == "on"
+        (Path(env["NS_PHASE_ARTIFACT_ROOT"]) / "unclassic-complete.json").write_text("{}")
+
+    args = dict(base_env={}, library=tmp_path, work=tmp_path, iso=tmp_path,
+                package_binary=tmp_path, emulator=tmp_path)
+    monkeypatch.setattr(golden, "run", complete)
+    golden.run_stage(stage, **args)
+    monkeypatch.setattr(golden, "run", lambda *a, **kw: None)
+    with pytest.raises(golden.GoldenPathError, match="post-shutdown"):
+        golden.run_stage(stage, **args)
