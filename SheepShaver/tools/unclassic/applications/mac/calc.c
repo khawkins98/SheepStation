@@ -14,6 +14,9 @@ static Uc3Session session;
 static WindowPtr window;
 static int quit, paused, mouseDownInImage;
 static int claimedCmdVkey = -1;
+static int clipCopyPending = 0;
+static int suppressControlForRightClick = 0;
+static UInt32 lastPausedDrainTick = 0;
 static uint8_t mouseButtons;
 static uint16_t lastModifiers;
 static Point lastMousePt = {-1, -1};
@@ -60,20 +63,22 @@ static int readProfile(void)
     sprintf(tmp, "%s - UnClassic", profile.title);
     setPstr(appTitle, tmp);
 
-    if (profile.legacy_slot == 'W') {
-        setPstr(aboutTitle, "UnClassic Web");
-        setPstr(aboutText, "Firefox on ARM64 Linux. Offline pages only.");
+    if (profile.caps & UC_PROF_CAP_BROWSER) {
+        sprintf(tmp, "UnClassic %s", profile.title);
+        setPstr(aboutTitle, tmp);
+        setPstr(aboutText, "Web browser on ARM64 Linux. Offline pages only.");
         strcpy(statusPrefix, "Offline  /  QuickTime RGB");
         strcpy(readyText, "Click a link or type in a field");
-    } else if (profile.legacy_slot == 'C') {
-        setPstr(aboutTitle, "UnClassic Calculator");
+    } else if (profile.caps & UC_PROF_CAP_CALC) {
+        sprintf(tmp, "UnClassic %s", profile.title);
+        setPstr(aboutTitle, tmp);
         setPstr(aboutText, "Use Return for equals or Escape to clear.");
         strcpy(statusPrefix, "Wayland  /  ARM64");
         strcpy(readyText, "Click buttons or type an expression");
-    } else if (profile.legacy_slot == 'P') {
+    } else if (profile.caps & UC_PROF_CAP_GAME) {
         sprintf(tmp, "UnClassic %s", profile.title);
         setPstr(aboutTitle, tmp);
-        setPstr(aboutText, "2048 on ARM64 Linux. Use arrow keys to play, Command-N for New Game, Command-Z to Undo.");
+        setPstr(aboutText, "Game on ARM64 Linux. Use arrow keys to play, Command-N for New Game, Command-Z to Undo.");
         strcpy(statusPrefix, "Wayland  /  ARM64");
         strcpy(readyText, "Arrow keys move tiles  /  Command-N for New Game");
     } else {
@@ -130,6 +135,9 @@ static void drawGrowClipped(void)
     DisposeRgn(saved);
 }
 
+static void retire(void);
+static void stop(const char *reason);
+
 static void draw(void)
 {
     char status[160];
@@ -164,10 +172,15 @@ static void draw(void)
     EndUpdate(window);
 
     if (session.attached && revision && revision != drawn) {
-        if (uc3_present(&session, revision)) drawn = revision;
-        else {
-            failure = endMessage;
-            session.attached = 0u;
+        int presented = uc3_present(&session, revision);
+        for (int retry = 0; !presented && retry < 3 &&
+             session.last_error == uc3_make_err(UC3_ERR_BUSY); ++retry) {
+            presented = uc3_present(&session, revision);
+        }
+        if (presented) {
+            drawn = revision;
+        } else {
+            stop(endMessage);
             quit = 1;
         }
     }
@@ -175,23 +188,26 @@ static void draw(void)
 
 static void retire(void)
 {
-    if (session.attached) {
-        if (session.grant) {
+    if (session.attached || session.session_id != 0u) {
+        if (session.attached && session.grant) {
             uc3_input_release_all(&session, UC3_RELEASE_DETACH);
             uc3_focus(&session, 0);
         }
         uc3_close(&session);
     }
+    clipCopyPending = 0;
+    suppressControlForRightClick = 0;
     mouseDownInImage = 0;
     mouseButtons = 0u;
     lastModifiers = 0u;
+    claimedCmdVkey = -1;
 }
 
 static void stop(const char *reason)
 {
     retire();
     failure = reason;
-    if (profile.legacy_slot == 'C') {
+    if (profile.caps & UC_PROF_CAP_CALC) {
         DisableItem(GetMenuHandle(132), 0);
     } else if (profile.caps & UC_PROF_CAP_BROWSER) {
         DisableItem(GetMenuHandle(130), 0);
@@ -214,8 +230,30 @@ static int front(void)
            !GetFrontProcess(&active) && !SameProcess(&here, &active, &same) && same;
 }
 
+static uint16_t currentModifiers(void)
+{
+    uint8_t km[16];
+    memset(km, 0, sizeof km);
+    GetKeys(km);
+    uint16_t mods = 0u;
+    if (km[0x37 >> 3] & (1u << (0x37 & 7u))) mods |= UC3_MOD_CMD;
+    if (km[0x38 >> 3] & (1u << (0x38 & 7u))) mods |= UC3_MOD_SHIFT;
+    if (km[0x39 >> 3] & (1u << (0x39 & 7u))) mods |= UC3_MOD_ALPHA_LOCK;
+    if (km[0x3A >> 3] & (1u << (0x3A & 7u))) mods |= UC3_MOD_OPTION;
+    if (km[0x3B >> 3] & (1u << (0x3B & 7u))) mods |= UC3_MOD_CONTROL;
+    if (km[0x3C >> 3] & (1u << (0x3C & 7u))) mods |= UC3_MOD_RIGHT_SHIFT;
+    if (km[0x3D >> 3] & (1u << (0x3D & 7u))) mods |= UC3_MOD_RIGHT_OPTION;
+    if (km[0x3E >> 3] & (1u << (0x3E & 7u))) mods |= UC3_MOD_RIGHT_CONTROL;
+    if (suppressControlForRightClick) {
+        mods &= (uint16_t)~(UC3_MOD_CONTROL | UC3_MOD_RIGHT_CONTROL);
+    }
+    return mods;
+}
+
 static void revoke(uint16_t reason)
 {
+    clipCopyPending = 0;
+    suppressControlForRightClick = 0;
     mouseDownInImage = 0;
     mouseButtons = 0u;
     lastModifiers = 0u;
@@ -236,10 +274,14 @@ static int ensureFocus(void)
 
 static void syncModifiers(uint16_t mods)
 {
+    if (suppressControlForRightClick) {
+        mods &= (uint16_t)~(UC3_MOD_CONTROL | UC3_MOD_RIGHT_CONTROL);
+    }
     if (!session.attached || !session.grant) return;
     if (mods != lastModifiers) {
-        lastModifiers = mods;
-        uc3_input_modifiers(&session, mods);
+        if (uc3_input_modifiers(&session, mods)) {
+            lastModifiers = mods;
+        }
     }
 }
 
@@ -247,20 +289,23 @@ static void sendShortcutKey(uint8_t mac_vkey, uint16_t modifiers, uint8_t ch)
 {
     if (!ensureFocus()) return;
     if (!uc3_input_key(&session, UC3_INPUT_KEY_DOWN, mac_vkey, 0u, modifiers, ch)) return;
-    uc3_input_key(&session, UC3_INPUT_KEY_UP, mac_vkey, 0u, 0u, ch);
-    lastModifiers = 0u;
+    lastModifiers = modifiers;
+    if (uc3_input_key(&session, UC3_INPUT_KEY_UP, mac_vkey, 0u, 0u, ch)) {
+        lastModifiers = 0u;
+    }
 }
 
 static void handleCopyOrCut(int is_cut)
 {
     if (!ensureFocus()) return;
-    uc3_clipboard_arm_copy(&session);
+    clipCopyPending = uc3_clipboard_arm_copy(&session) ? 1 : 0;
     sendShortcutKey(is_cut ? 0x07u : 0x08u, UC3_MOD_CMD, is_cut ? 'x' : 'c');
 }
 
 static void handlePaste(void)
 {
     if (!ensureFocus()) return;
+    int put_ok = 0;
     Handle scrap = NewHandle(0);
     if (scrap) {
         long offset = 0;
@@ -270,15 +315,23 @@ static void handlePaste(void)
             size_t utf8Len = uc3_macroman_to_utf8((const uint8_t *)*scrap, (size_t)len,
                                                   clipIoBuf, sizeof clipIoBuf);
             HUnlock(scrap);
-            uc3_clipboard_put(&session, (uint32_t)(uintptr_t)clipIoBuf, (uint32_t)utf8Len);
+            if (utf8Len > 0u) {
+                put_ok = uc3_clipboard_put(&session, (uint32_t)(uintptr_t)clipIoBuf,
+                                           (uint32_t)utf8Len);
+            }
         }
         DisposeHandle(scrap);
     }
-    sendShortcutKey(0x09u, UC3_MOD_CMD, 'v');
+    if (put_ok) {
+        sendShortcutKey(0x09u, UC3_MOD_CMD, 'v');
+    }
 }
 
 static void handleClipReady(void)
 {
+    int armed = clipCopyPending;
+    clipCopyPending = 0;
+    if (!front() || !session.attached || !session.grant || !armed) return;
     uint32_t written = 0u, total = 0u;
     if (!uc3_clipboard_get(&session, (uint32_t)(uintptr_t)clipIoBuf,
                            (uint32_t)sizeof clipIoBuf, &written, &total)) {
@@ -342,18 +395,48 @@ static void pump(void)
 
     int shouldPause = IsWindowCollapsed(window) || EmptyRgn(window->visRgn);
     if (shouldPause != paused) {
-        if (shouldPause && session.grant) revoke(UC3_RELEASE_FOCUS_LOSS);
+        if (shouldPause) {
+            clipCopyPending = 0;
+            if (session.grant) revoke(UC3_RELEASE_FOCUS_LOSS);
+        }
         if (!uc3_pause(&session, shouldPause)) {
             stop(endMessage);
             return;
         }
         paused = shouldPause;
+        lastPausedDrainTick = TickCount();
         if (!paused) {
             forceRefresh = 1;
             refresh();
+            if (front() && !session.grant) ensureFocus();
         }
     }
-    if (paused) return;
+    if (paused) {
+        UInt32 nowTick = TickCount();
+        if (nowTick - lastPausedDrainTick >= 15u) {
+            lastPausedDrainTick = nowTick;
+            Uc3AcquireResult pacq;
+            if (!uc3_acquire(&session, 0, &pacq)) {
+                stop(endMessage);
+                return;
+            }
+            if (pacq.flags & UC3_ACQ_CLOSED) {
+                if (!revision) stop(endMessage);
+                else quit = 1;
+                return;
+            }
+            if (pacq.flags & UC3_ACQ_RESIZED) {
+                applyResize(pacq.resize_w, pacq.resize_h, 1);
+            }
+        }
+        return;
+    }
+
+    if (detectScreenDepth() != surface.depth) {
+        applyResize(surface.width, surface.height, 1);
+        forceRefresh = 1;
+        return;
+    }
 
     Uc3AcquireResult acq;
     if (!uc3_acquire(&session, forceRefresh, &acq)) {
@@ -367,13 +450,13 @@ static void pump(void)
         else quit = 1;
         return;
     }
+    if (acq.flags & UC3_ACQ_CLIP_READY) {
+        handleClipReady();
+    }
     if (acq.flags & UC3_ACQ_RESIZED) {
         applyResize(acq.resize_w, acq.resize_h, 1);
         forceRefresh = 1;
         return;
-    }
-    if (acq.flags & UC3_ACQ_CLIP_READY) {
-        handleClipReady();
     }
     if (acq.flags & UC3_ACQ_FRAME) {
         revision = acq.revision;
@@ -472,6 +555,8 @@ static void mouse(EventRecord *e)
     Point p = e->where;
     switch (FindWindow(p, &w)) {
     case inMenuBar: {
+        clipCopyPending = 0;
+        suppressControlForRightClick = 0;
         int tracking = session.attached && front() && ensureFocus();
         if (tracking) {
             uc3_input_release_all(&session, UC3_RELEASE_MENU);
@@ -530,8 +615,9 @@ static void mouse(EventRecord *e)
     case inGoAway:
         if (TrackGoAway(w, p)) {
             if (DOCUMENT_CLIENT && session.attached) {
-                sendShortcutKey(profile.legacy_slot == 'P' ? 0x0Cu : 0x0Du, UC3_MOD_CMD,
-                                profile.legacy_slot == 'P' ? 'q' : 'w');
+                int gameQuit = (profile.caps & UC_PROF_CAP_GAME) != 0;
+                sendShortcutKey(gameQuit ? 0x0Cu : 0x0Du, UC3_MOD_CMD,
+                                gameQuit ? 'q' : 'w');
                 break;
             }
             quit = 1;
@@ -547,9 +633,8 @@ static void mouse(EventRecord *e)
                 uint16_t rawMods = (uint16_t)(e->modifiers & 0xFF00u);
                 int rightClick = ((rawMods & (UC3_MOD_CONTROL | UC3_MOD_RIGHT_CONTROL)) != 0u) &&
                                  ((rawMods & UC3_MOD_CMD) == 0u);
-                syncModifiers(rightClick
-                                  ? (uint16_t)(rawMods & ~(UC3_MOD_CONTROL | UC3_MOD_RIGHT_CONTROL))
-                                  : rawMods);
+                suppressControlForRightClick = rightClick;
+                syncModifiers(rawMods);
                 if (p.h != lastMousePt.h || p.v != lastMousePt.v) {
                     lastMousePt = p;
                     uc3_input_pointer(&session, UC3_INPUT_POINTER_MOVE,
@@ -583,8 +668,34 @@ static pascal OSErr onQuitAE(const AppleEvent *ev, AppleEvent *reply, int32_t re
     (void)ev;
     (void)reply;
     (void)refcon;
-    quit = 1;
-    return noErr;
+    if (!DOCUMENT_CLIENT || !session.attached) {
+        quit = 1;
+        return noErr;
+    }
+    ProcessSerialNumber me = {0, kCurrentProcess};
+    SetFrontProcess(&me);
+    SelectWindow(window);
+    if (!uc3_focus(&session, 1)) {
+        quit = 1;
+        return noErr;
+    }
+    sendShortcutKey(0x0Cu, UC3_MOD_CMD, 'q');
+
+    UInt32 startTick = TickCount();
+    while (!quit && session.attached && (TickCount() - startTick) < 120u) {
+        EventRecord ev_upd;
+        if (WaitNextEvent(updateMask | activMask, &ev_upd, 2, NULL)) {
+            if (ev_upd.what == updateEvt && (WindowPtr)ev_upd.message == window) {
+                draw();
+            }
+        }
+        pump();
+    }
+    if (quit || !session.attached) {
+        quit = 1;
+        return noErr;
+    }
+    return userCanceledErr;
 }
 
 int main(void)
@@ -605,7 +716,7 @@ int main(void)
 
     if (!readProfile()) return 1;
 
-    short mbarID = (profile.legacy_slot == 'C') ? 132 :
+    short mbarID = (profile.caps & UC_PROF_CAP_CALC) ? 132 :
                    (profile.caps & UC_PROF_CAP_BROWSER) ? 128 : 133;
     Handle bar = GetNewMBar(mbarID);
     if (!bar) return 1;
@@ -615,7 +726,7 @@ int main(void)
         MenuHandle file = GetMenuHandle(editorFile);
         MenuHandle edit = GetMenuHandle(editorEdit);
         if (!(profile.caps & UC_PROF_CAP_VOLUME_SHARE)) DisableItem(file, 13);
-        if (profile.legacy_slot == 'R') {
+        if (profile.caps & UC_PROF_CAP_VIEWER) {
             DisableItem(file, 1);
             DisableItem(file, 2);
             DisableItem(file, 5);
@@ -626,7 +737,7 @@ int main(void)
             DisableItem(edit, 5);
             DisableItem(edit, 6);
             DisableItem(edit, 8);
-        } else if (profile.legacy_slot == 'P') {
+        } else if (profile.caps & UC_PROF_CAP_GAME) {
             SetMenuItemText(file, 1, (ConstStringPtr)"\pNew Game");
             DisableItem(file, 2);
             DisableItem(file, 3);
@@ -665,12 +776,6 @@ int main(void)
     short left = (profile.caps & UC_PROF_CAP_BROWSER)
                      ? 8
                      : (short)(qd.screenBits.bounds.right - r.right - 8);
-    if (profile.legacy_slot && profile.legacy_slot != 'W' && profile.legacy_slot != 'C') {
-        char s = profile.legacy_slot;
-        short column = s == 'M' ? 1 : s == 'A' ? 2 : s == 'G' ? 3 :
-                       s == 'R' ? 4 : s == 'L' ? 5 : 6;
-        left = (short)(8 + column * (left - 8) / 7);
-    }
     if (left < 8) left = 8;
     OffsetRect(&r, left, (short)(7 + (qd.screenBits.bounds.bottom - r.bottom) / 2));
     window = NewCWindow(NULL, &r, (ConstStringPtr)appTitle, true, documentProc,
@@ -721,6 +826,7 @@ int main(void)
                 if (mouseDownInImage) {
                     mouseDownInImage = 0;
                     mouseButtons = 0u;
+                    suppressControlForRightClick = 0;
                     if (session.attached && !paused && front() && session.grant) {
                         Point mp = e.where;
                         SetPort(window);
@@ -737,6 +843,9 @@ int main(void)
                 uint8_t vkey = (uint8_t)((e.message & keyCodeMask) >> 8);
                 uint8_t ch = (uint8_t)(e.message & charCodeMask);
                 uint16_t mods = (uint16_t)(e.modifiers & 0xFF00u);
+                if (e.what == autoKey && (int)vkey == claimedCmdVkey) {
+                    break;
+                }
                 if (mods & cmdKey) {
                     if (e.what == keyDown && !(mods & 0xFA00u) && front()) {
                         long choice = MenuKey(ch);
@@ -748,13 +857,17 @@ int main(void)
                     }
                 }
                 if (session.attached && !paused && front() && ensureFocus()) {
-                    syncModifiers(mods);
+                    if (suppressControlForRightClick) {
+                        mods &= (uint16_t)~(UC3_MOD_CONTROL | UC3_MOD_RIGHT_CONTROL);
+                    }
                     if (!uc3_input_key(&session, UC3_INPUT_KEY_DOWN, vkey,
                                        (e.what == autoKey) ? 1u : 0u, mods, ch)) {
                         if (session.last_error == uc3_make_err(UC3_ERR_DISCONNECTED) ||
                             session.last_error == 0u) {
                             stop(endMessage);
                         }
+                    } else {
+                        lastModifiers = mods;
                     }
                 }
                 break;
@@ -766,8 +879,12 @@ int main(void)
                 if ((int)vkey == claimedCmdVkey) {
                     claimedCmdVkey = -1;
                 } else if (session.attached && !paused && front() && session.grant) {
-                    syncModifiers(mods);
-                    uc3_input_key(&session, UC3_INPUT_KEY_UP, vkey, 0u, mods, ch);
+                    if (suppressControlForRightClick) {
+                        mods &= (uint16_t)~(UC3_MOD_CONTROL | UC3_MOD_RIGHT_CONTROL);
+                    }
+                    if (uc3_input_key(&session, UC3_INPUT_KEY_UP, vkey, 0u, mods, ch)) {
+                        lastModifiers = mods;
+                    }
                 }
                 break;
             }
@@ -780,7 +897,7 @@ int main(void)
             }
         }
         if (!quit && session.attached && !paused && front() && session.grant) {
-            syncModifiers((uint16_t)(e.modifiers & 0xFF00u));
+            syncModifiers(currentModifiers());
             Point mp;
             SetPort(window);
             GetMouse(&mp);
@@ -806,4 +923,3 @@ int main(void)
     closeQuickTime();
     return 0;
 }
-

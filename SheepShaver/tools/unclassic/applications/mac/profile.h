@@ -1,6 +1,7 @@
 #ifndef UNCLASSIC_APP_PROFILE_H
 #define UNCLASSIC_APP_PROFILE_H
 
+#include "../../../../src/include/unclassic_abi_v3.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -17,7 +18,7 @@
  *   byte 0:                  '2' (0x32)
  *   byte 1:                  caps bitmask (UC_PROF_CAP_*)
  *   byte 2:                  app_id_len (1..64)
- *   bytes 3..3+app_id_len-1: ASCII app_id ([A-Za-z0-9._-])
+ *   bytes 3..3+app_id_len-1: ASCII app_id (^[a-z0-9][a-z0-9._-]{0,63}$)
  *   byte 3+app_id_len:       title_len (1..31)
  *   next title_len bytes:    ASCII window/menu title (printable 0x20..0x7E)
  *   total length = 4 + app_id_len + title_len
@@ -25,7 +26,10 @@
 enum {
     UC_PROF_CAP_BROWSER      = 1u << 0,
     UC_PROF_CAP_DOCUMENT     = 1u << 1,
-    UC_PROF_CAP_VOLUME_SHARE = 1u << 2
+    UC_PROF_CAP_VOLUME_SHARE = 1u << 2,
+    UC_PROF_CAP_CALC         = 1u << 3,
+    UC_PROF_CAP_VIEWER       = 1u << 4,
+    UC_PROF_CAP_GAME         = 1u << 5
 };
 
 enum {
@@ -53,13 +57,13 @@ static inline const AppProfile *matchProfile(uint32_t creator, const void *recor
 {
     static const AppProfile profiles[] = {
         {"1WUcWb", "Firefox",    "firefox",            UC_PROF_CAP_BROWSER},
-        {"1CUcCa", "Calculator", "galculator",         0},
+        {"1CUcCa", "Calculator", "galculator",         UC_PROF_CAP_CALC},
         {"1MUcMp", "Mousepad",   "mousepad",           UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE},
         {"1AUcAw", "AbiWord",    "abiword",            UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE},
         {"1GUcGn", "Gnumeric",   "gnumeric",           UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE},
-        {"1RUcRi", "Ristretto",  "ristretto",          UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE},
+        {"1RUcRi", "Ristretto",  "ristretto",          UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE | UC_PROF_CAP_VIEWER},
         {"1LUcWr", "Writer",     "libreoffice-writer", UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE},
-        {"1PUc20", "2048",       "gnome-2048",         UC_PROF_CAP_DOCUMENT}
+        {"1PUc20", "2048",       "gnome-2048",         UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_GAME}
     };
     if (!record || length != 6) return NULL;
     const unsigned char signature[] = {
@@ -74,12 +78,6 @@ static inline const AppProfile *matchProfile(uint32_t creator, const void *recor
             return p;
     }
     return NULL;
-}
-
-static inline int uc_profile_valid_app_id_char(unsigned char c)
-{
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-           (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
 }
 
 static inline int uc_profile_valid_title_char(unsigned char c)
@@ -122,9 +120,7 @@ static inline int parseAppProfile(uint32_t creator, const void *record, size_t l
         uint8_t title_len = b[3u + id_len];
         if (title_len == 0 || title_len > UC_PROF_MAX_TITLE) return 0;
         if (length != (size_t)(4u + id_len + title_len)) return 0;
-        for (size_t i = 0; i < id_len; i++) {
-            if (!uc_profile_valid_app_id_char(b[3u + i])) return 0;
-        }
+        if (!uc3_valid_app_id(b + 3u, id_len)) return 0;
         for (size_t i = 0; i < title_len; i++) {
             if (!uc_profile_valid_title_char(b[4u + id_len + i])) return 0;
         }

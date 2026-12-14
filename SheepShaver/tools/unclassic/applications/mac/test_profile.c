@@ -95,6 +95,19 @@ static void testProfileV1AndV2(void)
 
     len = makeUprfV2(v2, 0, "bad/id", "Title");
     assert(!parseAppProfile(0x55634170u, v2, len, &parsed));
+    len = makeUprfV2(v2, 0, "BadId", "Title");
+    assert(!parseAppProfile(0x55634170u, v2, len, &parsed));
+    len = makeUprfV2(v2, 0, ".dot", "Title");
+    assert(!parseAppProfile(0x55634170u, v2, len, &parsed));
+    len = makeUprfV2(v2, 0, "-dash", "Title");
+    assert(!parseAppProfile(0x55634170u, v2, len, &parsed));
+    len = makeUprfV2(v2, 0, "_under", "Title");
+    assert(!parseAppProfile(0x55634170u, v2, len, &parsed));
+    len = makeUprfV2(v2, 0, "0app.1_2-3", "Valid");
+    assert(parseAppProfile(0x55634170u, v2, len, &parsed));
+    assert(parseAppProfile(signatures[1], records[1], 6, &parsed) && (parsed.caps & UC_PROF_CAP_CALC));
+    assert(parseAppProfile(signatures[5], records[5], 6, &parsed) && (parsed.caps & UC_PROF_CAP_VIEWER));
+    assert(parseAppProfile(signatures[7], records[7], 6, &parsed) && (parsed.caps & UC_PROF_CAP_GAME));
     len = makeUprfV2(v2, 0, "good_id.1-2", "Bad\nTitle");
     assert(!parseAppProfile(0x55634170u, v2, len, &parsed));
     v2[0] = '2'; v2[1] = 0; v2[2] = 0; v2[3] = 1; v2[4] = 'X';
@@ -175,6 +188,12 @@ static void testV3WireAndGeometry(void)
 
     /* Input calls require focus grant. */
     assert(!uc3_input_key(&s, UC3_INPUT_KEY_DOWN, 0x00u, 0u, UC3_MOD_CMD, 'a'));
+
+    /* Clipboard ops fail closed when s.grant == 0; UC3_ERR_BAD_GRANT clears grant. */
+    uint32_t pre_written = 0, pre_total = 0;
+    assert(!uc3_clipboard_arm_copy(&s));
+    assert(!uc3_clipboard_put(&s, 0x03000000u, 12u));
+    assert(!uc3_clipboard_get(&s, 0x03000000u, 64u, &pre_written, &pre_total));
 
     /* Focus acquire. */
     mock.next_regs[0] = uc3_make_ok(0);
@@ -262,7 +281,23 @@ static void testV3WireAndGeometry(void)
     assert(uc3_pause(&s, 0) && s.paused == 0u);
 
     assert(uc3_focus(&s, 0) && s.grant == 0u);
-    assert(uc3_close(&s) && s.attached == 0u);
+    assert(uc3_close(&s) && s.attached == 0u && s.session_id == 0u);
+
+    /* UC3_ERR_BAD_GRANT clears cached grant automatically. */
+    s.attached = 1u;
+    s.session_id = 9u;
+    s.generation = 2u;
+    s.grant = 0xDEADBEEFu;
+    mock.next_regs[0] = uc3_make_err(UC3_ERR_BAD_GRANT);
+    assert(!uc3_input_modifiers(&s, UC3_MOD_SHIFT));
+    assert(s.grant == 0u);
+
+    /* Idempotent uc3_close still sends UC3_OP_CLOSE even if attached cleared on error. */
+    s.attached = 0u;
+    mock.next_regs[0] = uc3_make_ok(0);
+    assert(uc3_close(&s) && s.session_id == 0u);
+    assert(mock.last_msg[1 + 13] == UC3_OP_CLOSE);
+    assert(!uc3_close(&s));
 }
 
 static void testClipboardTranscoding(void)

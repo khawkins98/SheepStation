@@ -87,6 +87,7 @@ static int createWrappedSurface(uint16_t width, uint16_t height, uint8_t depth, 
     uint16_t rowBytes = 0;
     uint32_t bufLen = 0;
     if (!uc3_valid_geometry(width, height, depth, &rowBytes, &bufLen)) return -9;
+    if (FreeMem() < (int32_t)(bufLen + 1024u * 1024u)) return -10;
 
     Ptr raw = NewPtrClear((Size)(bufLen + 15u));
     if (!raw) return -10;

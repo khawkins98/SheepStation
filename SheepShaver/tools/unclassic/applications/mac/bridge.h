@@ -137,6 +137,9 @@ static inline int uc3_call(Uc3Session *s, uint8_t op, uint16_t flags, uint32_t g
 #endif
     if (!uc3_is_ok(out_regs[0])) {
         s->last_error = out_regs[0];
+        if (uc3_err_code(out_regs[0]) == UC3_ERR_BAD_GRANT) {
+            s->grant = 0u;
+        }
         return 0;
     }
     s->last_error = 0;
@@ -149,7 +152,7 @@ static inline int uc3_open(Uc3Session *s, uint32_t buf_addr, uint32_t buf_len,
 {
     if (!s || !app_id) return 0;
     size_t id_len = strlen(app_id);
-    if (id_len == 0 || id_len > UC3_MAX_APP_ID_LEN) return 0;
+    if (!uc3_valid_app_id((const uint8_t *)app_id, id_len)) return 0;
     if (buf_addr < UC3_LOWMEM_GUARD || !uc3_valid_geometry(width, height, pixel_depth, NULL, NULL))
         return 0;
     if (row_bytes < (uint16_t)(width * (pixel_depth == 16u ? 2u : 4u)) ||
@@ -320,7 +323,7 @@ static inline int uc3_resize(Uc3Session *s, uint32_t buf_addr, uint32_t buf_len,
 
 static inline int uc3_clipboard_put(Uc3Session *s, uint32_t buf_addr, uint32_t byte_len)
 {
-    if (!s || !s->attached || buf_addr < UC3_LOWMEM_GUARD || byte_len > UC3_CLIP_MAX_BYTES)
+    if (!s || !s->attached || !s->grant || buf_addr < UC3_LOWMEM_GUARD || byte_len > UC3_CLIP_MAX_BYTES)
         return 0;
     uint8_t payload[8];
     uc3_put_be32(payload + 0u, buf_addr);
@@ -332,7 +335,7 @@ static inline int uc3_clipboard_put(Uc3Session *s, uint32_t buf_addr, uint32_t b
 static inline int uc3_clipboard_get(Uc3Session *s, uint32_t buf_addr, uint32_t cap_len,
                                     uint32_t *out_written, uint32_t *out_total)
 {
-    if (!s || !s->attached || buf_addr < UC3_LOWMEM_GUARD || cap_len == 0u ||
+    if (!s || !s->attached || !s->grant || buf_addr < UC3_LOWMEM_GUARD || cap_len == 0u ||
         cap_len > UC3_CLIP_MAX_BYTES) {
         return 0;
     }
@@ -351,7 +354,7 @@ static inline int uc3_clipboard_get(Uc3Session *s, uint32_t buf_addr, uint32_t c
 
 static inline int uc3_clipboard_arm_copy(Uc3Session *s)
 {
-    if (!s || !s->attached) return 0;
+    if (!s || !s->attached || !s->grant) return 0;
     uint32_t regs[4];
     return uc3_call(s, UC3_OP_CLIPBOARD, UC3_CLIP_ARM_COPY, s->grant, NULL, 0u, regs);
 }
@@ -367,12 +370,14 @@ static inline int uc3_pause(Uc3Session *s, int paused)
 
 static inline int uc3_close(Uc3Session *s)
 {
-    if (!s || !s->attached) return 0;
+    if (!s || (!s->attached && s->session_id == 0u)) return 0;
     uint32_t regs[4];
     int ok = uc3_call(s, UC3_OP_CLOSE, 0u, 0u, NULL, 0u, regs);
     s->attached = 0u;
-    s->grant = 0u;
     s->paused = 0u;
+    s->session_id = 0u;
+    s->generation = 0u;
+    s->grant = 0u;
     return ok;
 }
 
