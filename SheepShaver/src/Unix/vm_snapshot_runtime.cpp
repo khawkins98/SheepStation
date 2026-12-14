@@ -623,7 +623,11 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 static bool SerializeHleDriversSection(std::vector<uint8_t> *out, std::string *err)
 {
 	ByteWriter bw;
-	bw.WriteU32LE(2u); // version 2: adds Video NDRV, Ether DLPI, ExtFS CNIDs, and S1a 16K tail
+	// version 3: keeps MacCursor[68] verbatim in place and appends optional L4
+	// VideoCursorImage ("VIDC") trailing sub-block for 32x32 & 1-8-bit cursors
+	// (provenance: ibraud/SheepRazor SheepRazor/src/video.cpp, Isaac Braud,
+	// 74d93b1250 / HEAD, Tier 3 GPL-2.0-or-later).
+	bw.WriteU32LE(3u);
 
 	// Video state
 	bw.WriteU32LE((uint32_t)(int32_t)cur_mode);
@@ -742,6 +746,43 @@ static bool SerializeHleDriversSection(std::vector<uint8_t> *out, std::string *e
 		bw.WriteBytes(tail_src, s1a_tail_bytes);
 	}
 
+	// L4 extended cursor state ("VIDC" sub-block). Pre-L4 snapshots omit this tail.
+	DeviceStateWriter cw;
+	if (!cw.BeginBlock(DeviceStateTag('V', 'I', 'D', 'C'), 1u)) {
+		if (err) *err = "failed starting VIDC cursor sub-block";
+		return false;
+	}
+	const bool ext_cursor_valid = MacCursorImage.valid &&
+	                              MacCursorImage.width > 0 &&
+	                              MacCursorImage.width <= NS_HW_CURSOR_MAX_DIM &&
+	                              MacCursorImage.height > 0 &&
+	                              MacCursorImage.height <= NS_HW_CURSOR_MAX_DIM;
+	cw.WriteBool(ext_cursor_valid);
+	if (ext_cursor_valid) {
+		const uint32_t hx = MacCursorImage.hot_x < MacCursorImage.width
+		                        ? MacCursorImage.hot_x
+		                        : MacCursorImage.width - 1u;
+		const uint32_t hy = MacCursorImage.hot_y < MacCursorImage.height
+		                        ? MacCursorImage.hot_y
+		                        : MacCursorImage.height - 1u;
+		cw.WriteU32(MacCursorImage.width);
+		cw.WriteU32(MacCursorImage.height);
+		cw.WriteU32(hx);
+		cw.WriteU32(hy);
+		cw.WriteBool(MacCursorImage.has_invert);
+		const uint32_t npix = MacCursorImage.width * MacCursorImage.height;
+		for (uint32_t i = 0; i < npix; ++i)
+			cw.WriteU32(MacCursorImage.pixels[i]);
+		if (MacCursorImage.has_invert)
+			cw.WriteBytes(MacCursorImage.invert_mask, MacCursorImage.height * 4u);
+	}
+	if (!cw.EndBlock() || !cw.Finalized()) {
+		if (err) *err = "failed finalizing VIDC cursor sub-block";
+		return false;
+	}
+	bw.WriteU32LE((uint32_t)cw.Size());
+	bw.WriteBytes(cw.Bytes(), cw.Size());
+
 	*out = bw.TakeBytes();
 	return true;
 }
@@ -755,7 +796,7 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 	uint32_t ver = 0;
 	uint32_t mode_u = 0, sbase = 0, dtype_u = 0;
 	uint8_t vact = 0, has_priv = 0;
-	if (!br.ReadU32LE(&ver) || (ver != 1u && ver != 2u) ||
+	if (!br.ReadU32LE(&ver) || (ver < 1u || ver > 3u) ||
 	    !br.ReadU32LE(&mode_u) ||
 	    !br.ReadU32LE(&sbase) ||
 	    !br.ReadU8(&vact) ||
@@ -883,6 +924,66 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 			return false;
 		}
 	}
+	VideoCursorImage ext_cursor = {};
+	if (ver >= 3u) {
+		uint32_t ext_cursor_len = 0;
+		if (!br.ReadU32LE(&ext_cursor_len) || ext_cursor_len > 16384u) {
+			if (err) *err = "malformed VIDC cursor length in kHleDrivers";
+			return false;
+		}
+		std::vector<uint8_t> ext_cursor_buf(ext_cursor_len);
+		if (ext_cursor_len > 0 && !br.ReadBytes(ext_cursor_buf.data(), ext_cursor_len)) {
+			if (err) *err = "truncated VIDC cursor payload in kHleDrivers";
+			return false;
+		}
+		if (ext_cursor_len > 0) {
+			DeviceStateReader cr(ext_cursor_buf.data(), ext_cursor_buf.size());
+			DeviceStateReader sub;
+			if (!cr.ReadBlock(DeviceStateTag('V', 'I', 'D', 'C'), 1u, &sub) || !cr.ExpectEOF()) {
+				if (err) *err = "malformed VIDC cursor sub-block in kHleDrivers";
+				return false;
+			}
+			bool valid = false;
+			if (!sub.ReadBool(&valid)) {
+				if (err) *err = "truncated VIDC valid flag in kHleDrivers";
+				return false;
+			}
+			if (valid) {
+				uint32_t w = 0, h = 0, hx = 0, hy = 0;
+				bool has_inv = false;
+				if (!sub.ReadU32(&w) || !sub.ReadU32(&h) ||
+				    !sub.ReadU32(&hx) || !sub.ReadU32(&hy) ||
+				    !sub.ReadBool(&has_inv) ||
+				    w == 0 || w > NS_HW_CURSOR_MAX_DIM ||
+				    h == 0 || h > NS_HW_CURSOR_MAX_DIM ||
+				    hx >= w || hy >= h) {
+					if (err) *err = "invalid VIDC cursor dimensions/hotspot in kHleDrivers";
+					return false;
+				}
+				ext_cursor.valid = true;
+				ext_cursor.width = w;
+				ext_cursor.height = h;
+				ext_cursor.hot_x = hx;
+				ext_cursor.hot_y = hy;
+				ext_cursor.has_invert = has_inv;
+				const uint32_t npix = w * h;
+				for (uint32_t i = 0; i < npix; ++i) {
+					if (!sub.ReadU32(&ext_cursor.pixels[i])) {
+						if (err) *err = "truncated VIDC cursor pixels in kHleDrivers";
+						return false;
+					}
+				}
+				if (has_inv && !sub.ReadBytes(ext_cursor.invert_mask, h * 4u)) {
+					if (err) *err = "truncated VIDC invert mask in kHleDrivers";
+					return false;
+				}
+			}
+			if (!sub.ExpectEOF()) {
+				if (err) *err = "trailing bytes in VIDC cursor sub-block";
+				return false;
+			}
+		}
+	}
 	if (!br.AtEnd()) {
 		if (err) *err = "trailing bytes in kHleDrivers";
 		return false;
@@ -911,6 +1012,7 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 	memcpy(mac_pal, pal, sizeof(mac_pal));
 	memcpy(mac_gamma, gamma, sizeof(mac_gamma));
 	memcpy(MacCursor, cursor_buf, sizeof(MacCursor));
+	MacCursorImage = ext_cursor;
 	if (has_priv) {
 		if (!private_data)
 			private_data = new VidLocals;
@@ -925,6 +1027,8 @@ static bool RestoreHleDriversSection(const TlvSection &sec, bool *emu_split_out,
 	}
 	video_set_palette();
 	video_set_gamma(256);
+	if (video_can_change_cursor())
+		video_set_cursor();
 
 	// Commit audio state (honoring nosound and avoiding redundant SDL reopens).
 	const bool nosound = PrefsFindBool("nosound");
