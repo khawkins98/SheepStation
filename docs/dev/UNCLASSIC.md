@@ -731,6 +731,42 @@ responses and tail latency as well as the median.
 - Record VNC polling separately. Neither VNC nor SDL establishes physical
   key-to-display latency. Repeat across boots and track host contention.
 
+### Locating intermittent typing stalls
+
+Time these boundaries separately before attributing a slow key to the
+keyboard bridge, the browser or the renderer. Use an isolated diagnostic
+build with a fixed synthetic workload. Keep traces private. Record only
+timestamps, counters and the test region match, never command payloads.
+
+1. On the host, start at ADB injection. Record the successful Mac send,
+   start of relay forwarding, receipt of a complete compressed record, first and
+   last Mac reads, draw credit and matching SDL return. The interval
+   before the first read includes conversion and guest scheduling.
+2. Within the Linux worker, use one monotonic origin. Record input
+   dispatch, completion of the virtual keyboard write, screencopy ready,
+   RGB conversion, ownership validation, encoder start and completion
+   of compression before Base64 encoding and output.
+   Carry these stamps with the matching revision in the diagnostic build.
+   An unrelated redraw can arrive after a key. Only interpret worker
+   intervals for unambiguous frames with the expected reflected pixels.
+   The wait after the write includes application and compositor work.
+   Never subtract absolute guest timestamps from host timestamps.
+3. Alternate control and candidate boots. Record host load over each
+   timed block and repeat under comparable load. A separate timer can
+   reveal scheduling gaps, but timely execution of that timer does not
+   prove either VM received CPU time. Keep overloaded runs separate.
+4. Verify the foreground field and the background applications before
+   each block. Wait for the expected pixels before sending the next
+   isolated key. Retain late samples, report timeouts and clear the field
+   before testing bursts. The offline field holds only 16 characters.
+
+In the Firefox trials a diagnostic request for 240 Hz reduced the typical
+time from keyboard write to capture. End-to-end results varied, and
+batching the packets for each stroke gave no consistent benefit. Some long
+stalls occurred before the Mac sent the key or after the relay already had the frame.
+Changing compositor timing alone cannot remove those delays. Keep the
+120 Hz request as the comparison point for future experiments.
+
 ## Architecture and next decisions
 
 The shared frame client compiles directly for each Mac target. The two
