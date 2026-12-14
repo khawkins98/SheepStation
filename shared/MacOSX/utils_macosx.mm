@@ -30,6 +30,9 @@
 
 #include <sys/sysctl.h>
 #include <Metal/Metal.h>
+#if SDL_VERSION_ATLEAST(3, 0, 0)
+#include <CoreVideo/CoreVideo.h>
+#endif
 
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 
@@ -1405,6 +1408,71 @@ bool ns_macosx_set_window_content_size(SDL_Window *window, int width, int height
 		[nswindow setContentSize:NSMakeSize((CGFloat)width, (CGFloat)height)];
 		return true;
 	}
+}
+
+// Derived from ibraud/SheepRazor (Isaac Braud, SheepRazor/src/MacOSX/utils_macosx.mm, GPL-2.0-or-later).
+// Allocates an IOSurface-backed, Metal-compatible 32-bit BGRA CVPixelBufferRef
+// so SDL3 Metal textures can wrap host frame memory without staging copies.
+void *ns_frame_buffer_create_osx(int width, int height)
+{
+	if (width <= 0 || height <= 0) {
+		return NULL;
+	}
+	@autoreleasepool {
+		NSDictionary *attrs = @{
+			(id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+			(id)kCVPixelBufferMetalCompatibilityKey: @YES,
+		};
+		CVPixelBufferRef pb = NULL;
+		const CVReturn rc = CVPixelBufferCreate(
+			kCFAllocatorDefault,
+			(size_t)width,
+			(size_t)height,
+			kCVPixelFormatType_32BGRA,
+			(CFDictionaryRef)attrs,
+			&pb);
+		if (rc != kCVReturnSuccess || !pb) {
+			return NULL;
+		}
+		return (void *)pb;
+	}
+}
+
+void *ns_frame_buffer_lock_osx(void *buffer, int *pitch)
+{
+	if (!buffer) {
+		if (pitch) {
+			*pitch = 0;
+		}
+		return NULL;
+	}
+	CVPixelBufferRef pb = (CVPixelBufferRef)buffer;
+	if (CVPixelBufferLockBaseAddress(pb, 0) != kCVReturnSuccess) {
+		if (pitch) {
+			*pitch = 0;
+		}
+		return NULL;
+	}
+	if (pitch) {
+		*pitch = (int)CVPixelBufferGetBytesPerRow(pb);
+	}
+	return CVPixelBufferGetBaseAddress(pb);
+}
+
+void ns_frame_buffer_unlock_osx(void *buffer)
+{
+	if (!buffer) {
+		return;
+	}
+	CVPixelBufferUnlockBaseAddress((CVPixelBufferRef)buffer, 0);
+}
+
+void ns_frame_buffer_release_osx(void *buffer)
+{
+	if (!buffer) {
+		return;
+	}
+	CVPixelBufferRelease((CVPixelBufferRef)buffer);
 }
 
 #endif // SDL_VERSION_ATLEAST(3, 0, 0)

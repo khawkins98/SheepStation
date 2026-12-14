@@ -50,9 +50,14 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <mutex>
 #include <math.h>
 #include <unistd.h>
+
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 
 #ifdef SDL_PLATFORM_MACOS
 #include "utils_macosx.h"
@@ -211,6 +216,208 @@ static SDL_Texture * sdl_texture = NULL;			// Handle to a GPU texture, with whic
 static SDL_Texture * sdl_cursor_texture = NULL;		// Non-destructive ATI cursor-plane overlay
 static SDL_Rect sdl_update_video_rect = {0,0,0,0};  // Union of all rects to update, when updating sdl_texture
 static SDL_Mutex * sdl_update_video_mutex = NULL;   // Mutex to protect sdl_update_video_rect
+
+// Stage 1A L5: opt-in double-buffered CVPixelBufferRef / IOSurface Metal texture path
+// and A/B frame-upload metrics (gated by NS_SDL3_IOSURFACE_FRAME / NS_L5_FRAME_METRICS).
+struct L5FrameSlot {
+	void *pixel_buffer = NULL;
+	SDL_Texture *texture = NULL;
+	SDL_Rect pending_rect = {0, 0, 0, 0};
+	int width = 0;
+	int height = 0;
+};
+static L5FrameSlot s_l5_slots[2];
+static int s_l5_active_slot = 0;
+static bool s_l5_iosurface_active = false;
+static std::once_flag s_l5_env_once;
+static std::atomic<bool> s_l5_iosurface_requested{false};
+static std::atomic<bool> s_l5_metrics_enabled{false};
+static std::atomic<bool> s_l5_metrics_emitted{false};
+static std::atomic<bool> s_l5_mode_printed{false};
+static std::atomic<bool> s_l5_metrics_mode_iosurface{false};
+static std::atomic<uint64_t> s_l5_frames{0};
+static std::atomic<uint64_t> s_l5_dirty_pixels{0};
+static std::atomic<uint64_t> s_l5_lock_ns_total{0};
+static std::atomic<bool> s_l5_fault_baseline_taken{false};
+static std::atomic<uint64_t> s_l5_fault_start_page{0};
+static std::atomic<uint64_t> s_l5_fault_start_cow{0};
+
+static bool l5_sample_task_faults(uint64_t &page_faults, uint64_t &cow_faults)
+{
+#ifdef __APPLE__
+	task_events_info_data_t info = {};
+	mach_msg_type_number_t count = TASK_EVENTS_INFO_COUNT;
+	if (task_info(mach_task_self(), TASK_EVENTS_INFO,
+	              reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS) {
+		page_faults = static_cast<uint64_t>(static_cast<uint32_t>(info.faults));
+		cow_faults = static_cast<uint64_t>(static_cast<uint32_t>(info.cow_faults));
+		return true;
+	}
+#endif
+	page_faults = 0;
+	cow_faults = 0;
+	return false;
+}
+
+static void l5_emit_frame_metrics_once(void)
+{
+	if (!s_l5_metrics_enabled.load(std::memory_order_acquire)) {
+		return;
+	}
+	if (s_l5_metrics_emitted.exchange(true, std::memory_order_acq_rel)) {
+		return;
+	}
+	uint64_t cow_delta = 0;
+	uint64_t page_delta = 0;
+	if (s_l5_fault_baseline_taken.load(std::memory_order_acquire)) {
+		uint64_t end_page = 0;
+		uint64_t end_cow = 0;
+		if (l5_sample_task_faults(end_page, end_cow)) {
+			const uint64_t start_page = s_l5_fault_start_page.load(std::memory_order_acquire);
+			const uint64_t start_cow = s_l5_fault_start_cow.load(std::memory_order_acquire);
+			page_delta = (end_page >= start_page) ? (end_page - start_page) : 0;
+			cow_delta = (end_cow >= start_cow) ? (end_cow - start_cow) : 0;
+		}
+	}
+	const char *mode = s_l5_metrics_mode_iosurface.load(std::memory_order_acquire)
+	    ? "iosurface" : "sdl_lock";
+	const uint64_t frames = s_l5_frames.load(std::memory_order_acquire);
+	const uint64_t dirty_pixels = s_l5_dirty_pixels.load(std::memory_order_acquire);
+	const uint64_t lock_us_total = s_l5_lock_ns_total.load(std::memory_order_acquire) / 1000ULL;
+	fprintf(stderr,
+	        "[L5-FRAME-METRICS] mode=%s frames=%llu dirty_pixels=%llu lock_us_total=%llu cow_faults=%llu page_faults=%llu\n",
+	        mode,
+	        static_cast<unsigned long long>(frames),
+	        static_cast<unsigned long long>(dirty_pixels),
+	        static_cast<unsigned long long>(lock_us_total),
+	        static_cast<unsigned long long>(cow_delta),
+	        static_cast<unsigned long long>(page_delta));
+	fflush(stderr);
+}
+
+static void l5_init_from_env(void)
+{
+	std::call_once(s_l5_env_once, []() {
+		const char *iosurf_env = getenv("NS_SDL3_IOSURFACE_FRAME");
+		const bool req = (iosurf_env != NULL && strcmp(iosurf_env, "1") == 0);
+		s_l5_iosurface_requested.store(req, std::memory_order_release);
+
+		const char *metrics_env = getenv("NS_L5_FRAME_METRICS");
+		const bool metrics = (metrics_env != NULL && strcmp(metrics_env, "1") == 0);
+		s_l5_metrics_enabled.store(metrics, std::memory_order_release);
+		if (metrics) {
+			std::atexit(l5_emit_frame_metrics_once);
+		}
+	});
+}
+
+static void l5_destroy_slot_resources(L5FrameSlot &slot)
+{
+	// Destroy SDL_Texture before releasing the CVPixelBufferRef it wraps.
+	if (slot.texture) {
+		SDL_DestroyTexture(slot.texture);
+		slot.texture = NULL;
+	}
+	if (slot.pixel_buffer) {
+#if defined(__APPLE__) && defined(SDL_PLATFORM_MACOS)
+		ns_frame_buffer_release_osx(slot.pixel_buffer);
+#endif
+		slot.pixel_buffer = NULL;
+	}
+	slot.pending_rect = {0, 0, 0, 0};
+	slot.width = 0;
+	slot.height = 0;
+}
+
+static bool l5_create_double_buffer_slots(SDL_Renderer *renderer, int width, int height,
+                                          bool scale_nearest, L5FrameSlot out_slots[2])
+{
+#if defined(__APPLE__) && defined(SDL_PLATFORM_MACOS)
+	if (!s_l5_iosurface_requested.load(std::memory_order_acquire) ||
+	    !renderer || width <= 0 || height <= 0) {
+		return false;
+	}
+	// SDL_CreateTextureWithProperties ignores the Metal pixelbuffer property on
+	// non-Metal renderers (software/dummy/opengl); require Metal explicitly.
+	const char *rname = SDL_GetRendererName(renderer);
+	if (!rname || SDL_strcasecmp(rname, "metal") != 0) {
+		return false;
+	}
+	L5FrameSlot tmp[2] = {};
+	for (int i = 0; i < 2; ++i) {
+		void *pb = ns_frame_buffer_create_osx(width, height);
+		if (!pb) {
+			l5_destroy_slot_resources(tmp[0]);
+			return false;
+		}
+		SDL_PropertiesID props = SDL_CreateProperties();
+		if (!props) {
+			ns_frame_buffer_release_osx(pb);
+			l5_destroy_slot_resources(tmp[0]);
+			return false;
+		}
+		SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_ARGB8888);
+		SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+		SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width);
+		SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height);
+		SDL_SetPointerProperty(props, SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER, pb);
+		SDL_Texture *tex = SDL_CreateTextureWithProperties(renderer, props);
+		SDL_DestroyProperties(props);
+		if (!tex) {
+			ns_frame_buffer_release_osx(pb);
+			l5_destroy_slot_resources(tmp[0]);
+			return false;
+		}
+		SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
+		if (scale_nearest) {
+			SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+		}
+		tmp[i].pixel_buffer = pb;
+		tmp[i].texture = tex;
+		tmp[i].pending_rect = {0, 0, width, height};
+		tmp[i].width = width;
+		tmp[i].height = height;
+	}
+	out_slots[0] = tmp[0];
+	out_slots[1] = tmp[1];
+	return true;
+#else
+	(void)renderer;
+	(void)width;
+	(void)height;
+	(void)scale_nearest;
+	(void)out_slots;
+	return false;
+#endif
+}
+
+struct L5TeardownBundle {
+	SDL_Texture *cursor_tex;
+	SDL_Texture *plain_tex;
+	L5FrameSlot slots[2];
+	bool was_l5;
+};
+
+static void l5_destroy_bundle_inline(L5TeardownBundle *b)
+{
+	if (!b)
+		return;
+	if (b->cursor_tex)
+		SDL_DestroyTexture(b->cursor_tex);
+	if (b->was_l5) {
+		l5_destroy_slot_resources(b->slots[0]);
+		l5_destroy_slot_resources(b->slots[1]);
+	} else if (b->plain_tex) {
+		SDL_DestroyTexture(b->plain_tex);
+	}
+}
+
+static void SDLCALL l5_destroy_bundle_on_main(void *userdata)
+{
+	L5TeardownBundle *b = static_cast<L5TeardownBundle *>(userdata);
+	l5_destroy_bundle_inline(b);
+	delete b;
+}
 static int last_cursor_x = 0;
 static int last_cursor_y = 0;
 static int last_cursor_w = 16;
@@ -1571,17 +1778,32 @@ static void delete_sdl_video_surfaces()
 		SDL_DestroySurface(old);
 	s_ati_retired_surfaces.clear();
 
-	SDL_Texture *old_cursor_texture = sdl_cursor_texture;
-	SDL_Texture *old_texture = sdl_texture;
+	L5TeardownBundle bundle{};
+	bundle.cursor_tex = sdl_cursor_texture;
+	bundle.plain_tex = sdl_texture;
+	bundle.was_l5 = s_l5_iosurface_active;
+	bundle.slots[0] = s_l5_slots[0];
+	bundle.slots[1] = s_l5_slots[1];
 	sdl_cursor_texture = NULL;
 	sdl_texture = NULL;
-	if (old_cursor_texture || old_texture) {
-		run_sdl_main_sync([old_cursor_texture, old_texture]() {
-			if (old_cursor_texture)
-				SDL_DestroyTexture(old_cursor_texture);
-			if (old_texture)
-				SDL_DestroyTexture(old_texture);
-		});
+	s_l5_iosurface_active = false;
+	s_l5_active_slot = 0;
+	s_l5_slots[0] = {};
+	s_l5_slots[1] = {};
+	if (bundle.cursor_tex || bundle.plain_tex || bundle.was_l5 ||
+	    bundle.slots[0].pixel_buffer || bundle.slots[1].pixel_buffer) {
+		if (!run_sdl_main_sync([&bundle]() {
+			l5_destroy_bundle_inline(&bundle);
+		})) {
+			L5TeardownBundle *async_bundle = new L5TeardownBundle(bundle);
+			if (!SDL_RunOnMainThread(l5_destroy_bundle_on_main, async_bundle, false)) {
+#if defined(__APPLE__) && defined(SDL_PLATFORM_MACOS)
+				ns_frame_buffer_release_osx(async_bundle->slots[0].pixel_buffer);
+				ns_frame_buffer_release_osx(async_bundle->slots[1].pixel_buffer);
+#endif
+				delete async_bundle;
+			}
+		}
 	}
 	
 	if (host_surface) {
@@ -1943,16 +2165,36 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			sdl_update_video_mutex = SDL_CreateMutex();
 		}
 
+		l5_init_from_env();
 		SDL_assert(sdl_texture == NULL);
-		sdl_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
-		if (!sdl_texture)
-			return;
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
 		const bool seamless_windowed = s_seamless_enabled && !is_fullscreen(sdl_window);
-		SDL_SetTextureBlendMode(sdl_texture, seamless_windowed ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+		const bool allow_l5_iosurface = !s_seamless_enabled;
 #else
-		SDL_SetTextureBlendMode(sdl_texture, SDL_BLENDMODE_NONE);
+		const bool seamless_windowed = false;
+		const bool allow_l5_iosurface = true;
 #endif
+		if (allow_l5_iosurface &&
+		    l5_create_double_buffer_slots(sdl_renderer, width, height, scale_nearest, s_l5_slots)) {
+			s_l5_iosurface_active = true;
+			s_l5_active_slot = 0;
+			sdl_texture = s_l5_slots[0].texture;
+		} else {
+			s_l5_iosurface_active = false;
+			s_l5_active_slot = 0;
+			sdl_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
+			if (!sdl_texture)
+				return;
+			SDL_SetTextureBlendMode(sdl_texture, seamless_windowed ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+		}
+		s_l5_metrics_mode_iosurface.store(s_l5_iosurface_active, std::memory_order_release);
+		if ((s_l5_metrics_enabled.load(std::memory_order_acquire) ||
+		     s_l5_iosurface_requested.load(std::memory_order_acquire)) &&
+		    !s_l5_mode_printed.exchange(true, std::memory_order_acq_rel)) {
+			fprintf(stderr, "[L5-FRAME-MODE] mode=%s requested=%d\n",
+			        s_l5_iosurface_active ? "iosurface" : "sdl_lock",
+			        s_l5_iosurface_requested.load(std::memory_order_acquire) ? 1 : 0);
+		}
 		sdl_cursor_texture = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888,
 		                                      SDL_TEXTUREACCESS_STREAMING,
 		                                      NS_HW_CURSOR_MAX_DIM, NS_HW_CURSOR_MAX_DIM);
@@ -1965,7 +2207,7 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 
 		if (!apply_logical_presentation(width, height))
 			return;
-		if (scale_nearest)
+		if (scale_nearest && !s_l5_iosurface_active)
 			SDL_SetTextureScaleMode(sdl_texture, SDL_SCALEMODE_NEAREST);
 
 		setup_ok = true;
@@ -2117,27 +2359,44 @@ static bool ati_follow_staging_on_renderer_locked(void)
 		s_ati_texture_resync_needed = false;
 		return false;
 	}
-	SDL_Texture *replacement = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888,
-		SDL_TEXTUREACCESS_STREAMING, host_surface->w, host_surface->h);
-	if (!replacement) {
-		/* Keep the old texture. This frame's upload then fails and the next
-		 * present retries the resize, so a transient allocation failure costs
-		 * frames rather than leaving a renderer bound to a freed object. */
-		fprintf(stderr, "[ATI-MODE] texture resize to %dx%d failed: %s\n",
-		        host_surface->w, host_surface->h, SDL_GetError());
-		return false;
-	}
-	SDL_SetTextureBlendMode(replacement,
+	const bool scale_nearest = PrefsFindBool("scale_nearest");
+	if (s_l5_iosurface_active) {
+		L5FrameSlot next_slots[2] = {};
+		if (!l5_create_double_buffer_slots(sdl_renderer, host_surface->w, host_surface->h,
+		                                   scale_nearest, next_slots)) {
+			fprintf(stderr, "[ATI-MODE] texture resize to %dx%d failed: %s\n",
+			        host_surface->w, host_surface->h, SDL_GetError());
+			return false;
+		}
+		l5_destroy_slot_resources(s_l5_slots[0]);
+		l5_destroy_slot_resources(s_l5_slots[1]);
+		s_l5_slots[0] = next_slots[0];
+		s_l5_slots[1] = next_slots[1];
+		s_l5_active_slot = 0;
+		sdl_texture = s_l5_slots[0].texture;
+	} else {
+		SDL_Texture *replacement = SDL_CreateTexture(sdl_renderer, SDL_PIXELFORMAT_ARGB8888,
+			SDL_TEXTUREACCESS_STREAMING, host_surface->w, host_surface->h);
+		if (!replacement) {
+			/* Keep the old texture. This frame's upload then fails and the next
+			 * present retries the resize, so a transient allocation failure costs
+			 * frames rather than leaving a renderer bound to a freed object. */
+			fprintf(stderr, "[ATI-MODE] texture resize to %dx%d failed: %s\n",
+			        host_surface->w, host_surface->h, SDL_GetError());
+			return false;
+		}
+		SDL_SetTextureBlendMode(replacement,
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
-		(s_seamless_enabled && !is_fullscreen(sdl_window)) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE
+			(s_seamless_enabled && !is_fullscreen(sdl_window)) ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE
 #else
-		SDL_BLENDMODE_NONE
+			SDL_BLENDMODE_NONE
 #endif
-	);
-	if (PrefsFindBool("scale_nearest"))
-		SDL_SetTextureScaleMode(replacement, SDL_SCALEMODE_NEAREST);
-	SDL_DestroyTexture(sdl_texture);
-	sdl_texture = replacement;
+		);
+		if (scale_nearest)
+			SDL_SetTextureScaleMode(replacement, SDL_SCALEMODE_NEAREST);
+		SDL_DestroyTexture(sdl_texture);
+		sdl_texture = replacement;
+	}
 	s_ati_texture_resync_needed = false;
 	apply_logical_presentation(host_surface->w, host_surface->h);
 	SDL_RunOnMainThread(ati_fit_window_to_staging_on_main, NULL, false);
@@ -2247,6 +2506,60 @@ static void ati_compose_cursor_overlay(const SDL_Surface *host_surface,
 	*out_h = 16;
 	*out_draw_x = draw_x;
 	*out_draw_y = draw_y;
+}
+
+static void copy_host_surface_rect_to_argb8888(
+	const SDL_Surface *src_surface,
+	const SDL_Surface *guest_surface_ptr,
+	const SDL_Rect &rect,
+	uint32_t *dstPixels,
+	int dstPitch)
+{
+	const int bytes_per_pixel = SDL_GetPixelFormatDetails(src_surface->format)->bytes_per_pixel;
+	const uint32_t *srcPixels = (const uint32_t *)(
+		(const uint8_t *)src_surface->pixels +
+		rect.y * src_surface->pitch +
+		rect.x * bytes_per_pixel);
+	const int src_stride_words = src_surface->pitch >> 2;
+	const int dst_stride_words = dstPitch >> 2;
+#ifdef VIDEO_CHROMAKEY
+	if (display_type == DISPLAY_CHROMAKEY && src_surface == guest_surface_ptr) {
+		for (int y = 0; y < rect.h; y++) {
+			for (int x = 0; x < rect.w; x++) {
+				uint32 d = srcPixels[x];
+				dstPixels[x] = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
+			}
+			srcPixels += src_stride_words;
+			dstPixels += dst_stride_words;
+		}
+		return;
+	}
+#endif
+	if (src_surface == guest_surface_ptr && s_ati_native_scanout_active) {
+		const int w = rect.w;
+		for (int y = 0; y < rect.h; y++) {
+			ati_convert_surface_rgba8888_to_argb8888_row(srcPixels, dstPixels, w);
+			srcPixels += src_stride_words;
+			dstPixels += dst_stride_words;
+		}
+	} else if (src_surface == guest_surface_ptr) {
+		const int w = rect.w;
+		for (int y = 0; y < rect.h; y++) {
+			const uint32_t * __restrict row_src = srcPixels;
+			uint32_t * __restrict row_dst = dstPixels;
+			for (int x = 0; x < w; x++)
+				row_dst[x] = __builtin_bswap32(row_src[x]);
+			srcPixels += src_stride_words;
+			dstPixels += dst_stride_words;
+		}
+	} else {
+		const size_t row_bytes = (size_t)rect.w << 2;
+		for (int y = 0; y < rect.h; y++) {
+			memcpy(dstPixels, srcPixels, row_bytes);
+			srcPixels += src_stride_words;
+			dstPixels += dst_stride_words;
+		}
+	}
 }
 
 static int present_sdl_video()
@@ -2389,74 +2702,95 @@ static int present_sdl_video()
 	// texture is unified to ARGB8888 and the big-endian->host swap is done in software below,
 	// removing the SDL_GetMasksForPixelFormat round-trip / blit.
 	// PROSPECTIVE: the SDL3 backend is BUILD-VERIFIED ONLY on this fork — not yet boot-tested.
-	uint32_t *dstPixels, *srcPixels = (uint32_t *)((uint8_t *)host_surface->pixels +
-		sdl_update_video_rect.y * host_surface->pitch +
-		sdl_update_video_rect.x * SDL_GetPixelFormatDetails(host_surface->format)->bytes_per_pixel);
-	int dstPitch;
-	if (!SDL_LockTexture(sdl_texture, &sdl_update_video_rect, (void **)&dstPixels, &dstPitch)) {
-		SDL_UnlockMutex(sdl_update_video_mutex);
-		return -1;
-	}
-	uint32_t *const tex_pixels = dstPixels;
-#ifdef VIDEO_CHROMAKEY
-	if (display_type == DISPLAY_CHROMAKEY && host_surface == guest_surface)
-		for (int y = 0; y < sdl_update_video_rect.h; y++) {
-			for (int x = 0; x < sdl_update_video_rect.w; x++) {
-				uint32 d = srcPixels[x];
-				dstPixels[x] = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
-			}
-			srcPixels += host_surface->pitch >> 2;
-			dstPixels += dstPitch >> 2;
-		}
-	else
-#endif
-		if (host_surface == guest_surface && s_ati_native_scanout_active) {
-			const int w = sdl_update_video_rect.w;
-			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				ati_convert_surface_rgba8888_to_argb8888_row(srcPixels, dstPixels, w);
-				srcPixels += host_surface->pitch >> 2;
-				dstPixels += dstPitch >> 2;
-			}
-		} else if (host_surface == guest_surface) {
-			const int w = sdl_update_video_rect.w;
-			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				const uint32_t * __restrict row_src = srcPixels;
-				uint32_t * __restrict row_dst = dstPixels;
-				for (int x = 0; x < w; x++)
-					row_dst[x] = __builtin_bswap32(row_src[x]);
-				srcPixels += host_surface->pitch >> 2;
-				dstPixels += dstPitch >> 2;
-			}
-		} else
-			for (int y = 0; y < sdl_update_video_rect.h; y++) {
-				memcpy(dstPixels, srcPixels, sdl_update_video_rect.w << 2);
-				srcPixels += host_surface->pitch >> 2;
-				dstPixels += dstPitch >> 2;
-			}
+	SDL_Texture *present_texture = sdl_texture;
+	SDL_Rect copy_rect = sdl_update_video_rect;
+	const bool metrics_on = s_l5_metrics_enabled.load(std::memory_order_acquire);
+	const uint64_t lock_t0_ns = metrics_on ? SDL_GetTicksNS() : 0;
 
+#if defined(__APPLE__) && defined(SDL_PLATFORM_MACOS)
+	if (s_l5_iosurface_active) {
+		for (int i = 0; i < 2; ++i) {
+			SDL_GetRectUnion(&s_l5_slots[i].pending_rect, &sdl_update_video_rect,
+			                 &s_l5_slots[i].pending_rect);
+		}
+		const int slot_idx = s_l5_active_slot;
+		L5FrameSlot &slot = s_l5_slots[slot_idx];
+		const SDL_Rect bounds = {0, 0, std::min(host_surface->w, slot.width),
+		                         std::min(host_surface->h, slot.height)};
+		if (!SDL_GetRectIntersection(&slot.pending_rect, &bounds, &copy_rect) ||
+		    copy_rect.w <= 0 || copy_rect.h <= 0) {
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			return 0;
+		}
+		int dstPitch = 0;
+		void *pb_base = ns_frame_buffer_lock_osx(slot.pixel_buffer, &dstPitch);
+		if (!pb_base || dstPitch <= 0) {
+			if (pb_base)
+				ns_frame_buffer_unlock_osx(slot.pixel_buffer);
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			return -1;
+		}
+		uint32_t *dstPixels = (uint32_t *)((uint8_t *)pb_base +
+		    copy_rect.y * dstPitch + (copy_rect.x << 2));
+		copy_host_surface_rect_to_argb8888(host_surface, guest_surface, copy_rect,
+		                                   dstPixels, dstPitch);
+		ns_frame_buffer_unlock_osx(slot.pixel_buffer);
+		slot.pending_rect = {0, 0, 0, 0};
+		s_l5_active_slot = (slot_idx + 1) & 1;
+		present_texture = slot.texture;
+	} else
+#endif
+	{
+		uint32_t *dstPixels = NULL;
+		int dstPitch = 0;
+		if (!SDL_LockTexture(sdl_texture, &copy_rect, (void **)&dstPixels, &dstPitch)) {
+			SDL_UnlockMutex(sdl_update_video_mutex);
+			return -1;
+		}
+		copy_host_surface_rect_to_argb8888(host_surface, guest_surface, copy_rect,
+		                                   dstPixels, dstPitch);
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
-	if (s_seamless_enabled && !seamless_in_fullscreen) {
-		if (seamless_mask_ok &&
-		    s_seamless_mask_w == host_surface->w &&
-		    s_seamless_mask_h == host_surface->h &&
-		    s_seamless_mask.size() == (size_t)s_seamless_mask_w * (size_t)s_seamless_mask_h) {
-			seamless::ApplyMaskRectToARGB32(
-			    tex_pixels, dstPitch, s_seamless_mask.data(),
-			    s_seamless_mask_w, s_seamless_mask_h,
-			    sdl_update_video_rect.x, sdl_update_video_rect.y,
-			    sdl_update_video_rect.w, sdl_update_video_rect.h);
-		} else {
-			// Boot/teardown fallback: force alpha=0xff so SDL_BLENDMODE_BLEND stays opaque.
-			for (int y = 0; y < sdl_update_video_rect.h; ++y) {
-				uint32_t *row = (uint32_t *)((uint8_t *)tex_pixels + (size_t)y * (size_t)dstPitch);
-				for (int x = 0; x < sdl_update_video_rect.w; ++x)
-					row[x] |= 0xff000000u;
+		if (s_seamless_enabled && !seamless_in_fullscreen) {
+			if (seamless_mask_ok &&
+			    s_seamless_mask_w == host_surface->w &&
+			    s_seamless_mask_h == host_surface->h &&
+			    s_seamless_mask.size() == (size_t)s_seamless_mask_w * (size_t)s_seamless_mask_h) {
+				seamless::ApplyMaskRectToARGB32(
+				    dstPixels, dstPitch, s_seamless_mask.data(),
+				    s_seamless_mask_w, s_seamless_mask_h,
+				    copy_rect.x, copy_rect.y,
+				    copy_rect.w, copy_rect.h);
+			} else {
+				// Boot/teardown fallback: force alpha=0xff so SDL_BLENDMODE_BLEND stays opaque.
+				for (int y = 0; y < copy_rect.h; ++y) {
+					uint32_t *row = (uint32_t *)((uint8_t *)dstPixels + (size_t)y * (size_t)dstPitch);
+					for (int x = 0; x < copy_rect.w; ++x)
+						row[x] |= 0xff000000u;
+				}
 			}
 		}
-	}
 #endif
+		SDL_UnlockTexture(sdl_texture);
+	}
 
-	SDL_UnlockTexture(sdl_texture);
+	if (metrics_on) {
+		const uint64_t lock_t1_ns = SDL_GetTicksNS();
+		if (!s_l5_fault_baseline_taken.load(std::memory_order_acquire)) {
+			uint64_t p0 = 0, c0 = 0;
+			if (l5_sample_task_faults(p0, c0)) {
+				s_l5_fault_start_page.store(p0, std::memory_order_release);
+				s_l5_fault_start_cow.store(c0, std::memory_order_release);
+			}
+			s_l5_fault_baseline_taken.store(true, std::memory_order_release);
+		}
+		s_l5_frames.fetch_add(1, std::memory_order_relaxed);
+		s_l5_dirty_pixels.fetch_add(
+		    static_cast<uint64_t>(copy_rect.w) * static_cast<uint64_t>(copy_rect.h),
+		    std::memory_order_relaxed);
+		if (lock_t1_ns >= lock_t0_ns) {
+			s_l5_lock_ns_total.fetch_add(lock_t1_ns - lock_t0_ns, std::memory_order_relaxed);
+		}
+	}
 
 	bool cursor_overlay_ready = false;
 	SDL_FRect cursor_src = {0, 0, 16, 16};
@@ -2530,7 +2864,14 @@ static int present_sdl_video()
     // Copy the texture to the display
 #ifdef SHEEPSHAVER
 	if (backlight_sync_needed) {
-		SDL_SetTextureColorMod(sdl_texture, backlight_mod, backlight_mod, backlight_mod);
+		if (s_l5_iosurface_active) {
+			for (int i = 0; i < 2; ++i) {
+				if (s_l5_slots[i].texture)
+					SDL_SetTextureColorMod(s_l5_slots[i].texture, backlight_mod, backlight_mod, backlight_mod);
+			}
+		} else {
+			SDL_SetTextureColorMod(sdl_texture, backlight_mod, backlight_mod, backlight_mod);
+		}
 		if (sdl_cursor_texture)
 			SDL_SetTextureColorMod(sdl_cursor_texture, backlight_mod, backlight_mod, backlight_mod);
 		s_last_presented_backlight_mod = backlight_mod;
@@ -2538,7 +2879,7 @@ static int present_sdl_video()
 		s_last_backlight_cursor_texture = sdl_cursor_texture;
 	}
 #endif
-    if (!SDL_RenderTexture(sdl_renderer, sdl_texture, NULL, NULL)) {
+    if (!SDL_RenderTexture(sdl_renderer, present_texture, NULL, NULL)) {
 		return -1;
 	}
 	if (cursor_overlay_ready &&
@@ -4522,6 +4863,7 @@ bool VideoInit(bool classic)
 {
 #endif
 	classic_mode = classic;
+	l5_init_from_env();
 	const char *console_owner = getenv("NS_SILICONSHEEP_CONSOLE");
 	const char *show_native_window = getenv("NS_SILICONSHEEP_SHOW_SDL");
 	// Console normally owns the guest image. An explicit diagnostic request also shows
@@ -4963,6 +5305,7 @@ void VideoExit(void)
 		SDL_DestroyMutex(sdl_events_lock);
 		sdl_events_lock = NULL;
 	}
+	l5_emit_frame_metrics_once();
 }
 
 
