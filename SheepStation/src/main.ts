@@ -181,6 +181,7 @@ import { asksForGraphics, currentGraphicsAdapter, renderGraphicsStartChoice, typ
 import { setPopupExpanded } from "./shared/opener.ts";
 import { startBlockedAttributes } from "./shared/start-blocked.ts";
 import { renderDropZone } from "./shared/drop-zone.ts";
+import { offersUnclassic, wantsUnclassic, unclassicStep, type Kit } from "./shared/wizard-unclassic.ts";
 import { renderWizardNav, setupStepOrder, setupStepMove, setupCanRevisit } from "./shared/wizard-chrome.ts";
 import { askConfirm, askText } from "./shared/ask.ts";
 import { offerCopy, renderOfferActions, runSoftwareUpdateOffers, type OfferAnswer, type ScheduleOffer } from "./shared/software-update-offer.ts";
@@ -392,6 +393,8 @@ let focusWizardHeading = false;
 let pendingFocusSelector = "";
 let closeActiveVmActionsMenu: ((restoreFocus: boolean) => void) | null = null;
 let wizardState = {
+  kit: "absent" as Kit,
+  installUnclassic: true,
   machineTarget: "" as "" | "oldworld" | "newworld",
   targetReady: null as boolean | null,
   targetDetail: "",
@@ -755,6 +758,14 @@ async function startMac(id: string): Promise<void> {
         uiTestLaunchFailuresRemaining -= 1;
         await Promise.resolve();
         throw new Error("Injected asynchronous launch failure (UI acceptance)");
+      }
+      const selected = vms.find((vm) => vm.id === id);
+      if (selected?.unclassic?.enabled && selected.newworld_boot_role === "installed") {
+        if (selected.exchange_disk || selected.runtime_optical_media) {
+          showToast("Attached media takes priority over Linux apps. To use Unclassic, start without a CD or Exchange disk.", "info", 9000);
+        } else {
+          showToast("Starting Unclassic and your Mac. This can take about a minute.", "info", 10000);
+        }
       }
       await invoke("launch_vm", { id, envVars });
       // `spawn_vm` can mutate the persisted profile at launch (for example, forgetting a
@@ -2953,7 +2964,7 @@ function renderBootMediaStatus(): string {
 
 function renderWizardStep(): string {
   const oldWorldPath = wizardState.machineTarget === "oldworld";
-  const order = setupStepOrder(oldWorldPath);
+  const order = setupStepOrder(oldWorldPath, offersUnclassic(wizardState));
   const nav = (options: Parameters<typeof renderWizardNav>[0]) => renderWizardNav({ ...options,
     progress: { current: order.indexOf(wizardStep) + 1, total: order.length },
   });
@@ -3207,6 +3218,13 @@ function renderWizardStep(): string {
       </div>`;
       break;
 
+    case 5:
+      content = `<div class="wizard-section">
+        ${unclassicStep(wizardState)}
+        ${nav({ back: true, primary: `<button class="btn btn-primary" data-action="wizard-next">Continue</button>` })}
+      </div>`;
+      break;
+
     case 3:
       content = `
         <div class="wizard-section">
@@ -3289,10 +3307,11 @@ function renderWizardStep(): string {
                 <span class="review-value">Follow Mac OS (default) · change later in Settings → Mac Memory</span>
               </div>
               ` : ""}
+              ${offersUnclassic(wizardState) ? `<div class="review-item"><span class="review-label">Unclassic</span><span class="review-value">${wantsUnclassic(wizardState) ? "Install Linux apps" : "Skip installation"}</span></div>` : ""}
               ${wizardState.machineTarget === "newworld" ? `<div class="review-item" data-native-nvram-row><span class="review-label">PRAM</span><span class="review-value">${nativeNvramUnavailableReason(wizardState) ? "Unavailable for this Mac" : wizardState.nativeNvram ? "Remember settings" : "Off"}</span></div>` : ""}
             </div>
           </div>
-          ${wizardBusy ? `<div class="setup-callout" id="wizard-create-status" role="status" aria-live="polite" aria-busy="true" tabindex="-1">${wizardState.targetDiskMode === "existing" ? "Copying, hashing, and validating the managed system disk…" : "Creating this Mac…"}</div>` : ""}
+          ${wizardBusy ? `<div class="setup-callout" id="wizard-create-status" role="status" aria-live="polite" aria-busy="true" tabindex="-1">${wizardState.targetDiskMode === "existing" ? "Copying, hashing, and validating the managed system disk…" : wantsUnclassic(wizardState) ? "Creating this Mac and verifying Linux apps…" : "Creating this Mac…"}</div>` : ""}
           ${wizardError ? `<div class="setup-callout error" id="wizard-error" role="alert" tabindex="-1"><strong>Could not finish creating this Mac.</strong><pre>${escapeHtml(wizardError)}</pre></div>` : ""}
           ${nav({ back: true, busy: wizardBusy, primary: `
             <button class="btn btn-secondary" data-action="wizard-create-only" aria-describedby="wizard-create-hint" title="Add this Mac to the library without starting it" ${wizardBusy ? "disabled" : ""}>${wizardBusy ? "Creating…" : "Create"}</button>
@@ -4590,6 +4609,9 @@ function bindEvents() {
 
   // Recorded only, never re-rendered: a repaint would rebuild the Review step (and its
   // Memory select) from state, and this choice has no other dependent markup.
+  document.getElementById("wizard-unclassic")?.addEventListener("change", (event) => {
+    wizardState.installUnclassic = (event.currentTarget as HTMLInputElement).checked;
+  });
   document.getElementById("native-nvram")?.addEventListener("change", (event) => {
     wizardState.nativeNvram = (event.currentTarget as HTMLInputElement).checked;
   });
@@ -4684,6 +4706,7 @@ function bindEvents() {
 
       // Map DOM element IDs to pref keys + transform
       const mapping: Record<string, [string, (v: string) => string]> = {
+        "setting-unclassic": ["unclassic", (v) => v],
         "setting-name": ["name", (v) => v],
         "setting-description": ["description", (v) => v],
         "setting-ram": ["ramsize", (v) => v + "M"],
@@ -5500,6 +5523,8 @@ async function handleAction(e: Event) {
       wizardBusy = false;
       wizardError = "";
       wizardState = {
+        kit: await invoke<Kit>("unclassic_availability").catch(() => "absent" as const),
+        installUnclassic: true,
         machineTarget: "",
         targetReady: null,
         targetDetail: "",
@@ -5558,13 +5583,13 @@ async function handleAction(e: Event) {
       if (name) wizardState.vmName = name.value.trim();
       if (ram) wizardState.ramMb = Number(ram.value);
       if (wizardStep === 4 && !wizardState.vmName) break;
-      const next = setupStepMove(wizardState.machineTarget === "oldworld", wizardStep, 1);
+      const next = setupStepMove(wizardState.machineTarget === "oldworld", wizardStep, 1, offersUnclassic(wizardState));
       if (next !== null) { wizardStep = next; wizardError = ""; focusWizardHeading = true; render(); }
       break;
     }
     case "wizard-goto": {
       const step = Number(target.dataset.step);
-      if (!wizardBusy && setupCanRevisit(wizardState.machineTarget === "oldworld", wizardStep, step)) {
+      if (!wizardBusy && setupCanRevisit(wizardState.machineTarget === "oldworld", wizardStep, step, offersUnclassic(wizardState))) {
         wizardStep = step; wizardError = ""; focusWizardHeading = true; render();
       }
       break;
@@ -5573,7 +5598,7 @@ async function handleAction(e: Event) {
       if (wizardBusy) break;
       const name = document.getElementById("vm-name") as HTMLInputElement | null;
       if (name) wizardState.vmName = name.value;
-      const previous = setupStepMove(wizardState.machineTarget === "oldworld", wizardStep, -1);
+      const previous = setupStepMove(wizardState.machineTarget === "oldworld", wizardStep, -1, offersUnclassic(wizardState));
       if (previous !== null) { wizardStep = previous; wizardError = ""; focusWizardHeading = true; render(); }
       break;
     }
@@ -5736,6 +5761,7 @@ async function handleAction(e: Event) {
             storageTopology: wizardState.machineTarget === "newworld" ? "native-separate-v1" : "",
             confirmedFullCopy: wizardState.machineTarget === "newworld" && wizardState.targetDiskMode === "existing",
             systemDiskGib: wizardState.machineTarget === "newworld" && wizardState.targetDiskMode === "create" ? wizardState.systemDiskGiB : null,
+            installUnclassic: wantsUnclassic(wizardState),
             nativeNvram: nativeNvramRequestValue(wizardState, wizardState.nativeNvram),
           },
         });
@@ -5783,6 +5809,7 @@ async function handleAction(e: Event) {
             storageTopology: wizardState.machineTarget === "newworld" ? "native-separate-v1" : "",
             confirmedFullCopy: wizardState.machineTarget === "newworld" && wizardState.targetDiskMode === "existing",
             systemDiskGib: wizardState.machineTarget === "newworld" && wizardState.targetDiskMode === "create" ? wizardState.systemDiskGiB : null,
+            installUnclassic: wantsUnclassic(wizardState),
             nativeNvram: nativeNvramRequestValue(wizardState, wizardState.nativeNvram),
           },
         })) as VmProfile;

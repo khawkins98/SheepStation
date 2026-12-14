@@ -2,6 +2,7 @@
 
 mod emulator_locator;
 mod unclassic;
+mod unclassic_mac;
 mod engine_identity;
 mod prefs;
 mod rpc_client;
@@ -403,6 +404,8 @@ const STALE_DRIVER_ALLOW_ENV: &str = "NS_E2E_ALLOW_STALE_ATA_DRIVER";
 fn validate_newworld_env_vars(env_vars: Option<&HashMap<String, String>>) -> Result<(), String> {
     const LAUNCHER_OWNED: &[&str] = &[
         "HOME",
+        "NS_UNCLASSIC_PAIR",
+        "NS_UNCLASSIC_SOCKET",
         "NS_SLOT_BINARY",
         "NS_SLOT_PRESERVE_VNC_PORT",
         "NS_SLOT_BOOTLOG_LINK",
@@ -1104,6 +1107,7 @@ struct RunningVm {
     rom_selection: Option<vm::MediaRom>,
     // Cross-process fail-closed ownership for VM bundle storage. UI state alone cannot stop a
     // second SheepStation/acceptance process from trying host-side exchange or backup work.
+    _companion: Option<unclassic_mac::Session>,
     _storage_lock: vm::StorageLock,
     // Resolved launch environment passed to the child process, kept so `get_writable_volumes`
     // can report whether `.Disk` (`NS_M18_DISK_CLASSIC*`) was armed at launch.
@@ -1443,7 +1447,14 @@ fn library_load_error() -> Option<String> {
 }
 
 #[tauri::command]
-fn create_vm(mut request: CreateVmRequest) -> Result<VmProfile, String> {
+async fn create_vm(request: CreateVmRequest) -> Result<VmProfile, String> {
+    // Provisioning verifies the full offline archives. Keep the event loop
+    // responsive while the assistant holds the creation controls disabled.
+    tauri::async_runtime::spawn_blocking(move || create_vm_impl(request))
+        .await.map_err(|_| "Setup could not complete. Check the Mac List before retrying.")?
+}
+
+fn create_vm_impl(mut request: CreateVmRequest) -> Result<VmProfile, String> {
     if request.machine_target == "newworld" {
         let native = vm::resolved_newworld_storage_topology(&request)?
             == Some(vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1);
@@ -3020,11 +3031,19 @@ fn with_borrowed_rpc<T>(
     id: &str,
     call: impl FnOnce(&mut rpc_client::RpcClient) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
+    with_checked_rpc(state, id, |_| Ok(()), call)
+}
+
+fn with_checked_rpc<T>(
+    state: &AppState,
+    id: &str,
+    check: impl FnOnce(&RunningVm) -> Result<(), String>,
+    call: impl FnOnce(&mut rpc_client::RpcClient) -> Result<T, String>,
+) -> Result<Option<T>, String> {
     let mut client = {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
-        if !running.contains_key(id) {
-            return Ok(None);
-        }
+        let Some(current) = running.get(id) else { return Ok(None) };
+        check(current)?;
         ensure_rpc(&mut running, id)?;
         let vm = running.get_mut(id).unwrap();
         vm.rpc_borrowed = true;
@@ -4945,6 +4964,22 @@ fn update_vm_setting_for_state(
         drop(running);
         return result;
     }
+    if key == "unclassic" {
+        let enabled = match value {
+            "on" => true, "off" => false, _ => return Err("Choose On or Off for Unclassic.".into()),
+        };
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before changing Unclassic.".into());
+        }
+        let _storage = vm::lock_storage(id)?;
+        if vm::get_profile(id)?.unclassic.is_none() {
+            return Err("Unclassic is not installed on this Mac.".into());
+        }
+        return vm::update_metadata(id, |p| {
+            if let Some(installation) = &mut p.unclassic { installation.enabled = enabled; }
+        });
+    }
     if key == "guest_virtual_memory" {
         let running = state.running.lock().map_err(|e| e.to_string())?;
         if running.contains_key(id) {
@@ -5728,6 +5763,18 @@ fn spawn_vm(
     app: Option<tauri::AppHandle>,
     next_run_id: &Arc<AtomicU64>,
 ) -> Result<RunningVm, String> {
+    spawn_vm_with_companion(id, env_vars, inspector, other_running, app, next_run_id, None)
+}
+
+fn spawn_vm_with_companion(
+    id: &str,
+    env_vars: Option<std::collections::HashMap<String, String>>,
+    inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
+    other_running: &HashMap<String, RunningVm>,
+    app: Option<tauri::AppHandle>,
+    next_run_id: &Arc<AtomicU64>,
+    companion: Option<unclassic_mac::Session>,
+) -> Result<RunningVm, String> {
     let storage_lock = vm::lock_storage(id)?;
     storage_lock.owns_bundle(&vm::vm_dir_for(id)).map_err(|e| format!("Storage reservation cannot be reused: {e}"))?;
     // Resolve interrupted setting edits and scrub any stale session-only disks left by a
@@ -5915,6 +5962,9 @@ fn spawn_vm(
     };
 
     let managed_by_sheep = profile.machine_target == "newworld";
+    if let Some(session) = &companion {
+        session.check(&profile, rom_selection.as_ref())?;
+    }
     let mut cmd = if managed_by_sheep {
         let sheep = find_sheep_cli()
             .ok_or("SheepStation launcher not found. Run SheepStation from a SheepStation checkout.")?;
@@ -5988,6 +6038,8 @@ fn spawn_vm(
                 if let Some(exchange_path) = exchange {
                     require_exchange_disk_attachable_at_launch(&vm_dir, Path::new(exchange_path))?;
                 }
+                // Never replace an existing Exchange disk or persist Gallery in the manifest.
+                let exchange = exchange.or_else(|| companion.as_ref().map(|session| session.gallery.as_str()));
                 run_native_newworld_preflight(
                     optical,
                     None,
@@ -6084,6 +6136,10 @@ fn spawn_vm(
     if managed_by_sheep {
         scrub_console_transport_env(&mut cmd);
     }
+    // Slot options must precede the final -- that starts emulator arguments.
+    if let Some(session) = &companion {
+        session.attach(&mut cmd);
+    }
     if let Some(native) = &native_nvram {
         append_native_nvram_handoff(&mut cmd, native, &storage_lock)?;
     }
@@ -6112,6 +6168,8 @@ fn spawn_vm(
         }
         cmd.env("NS_CONSOLE_OWNER_PID", std::process::id().to_string());
     }
+
+    cmd.env_remove("NS_UNCLASSIC_PAIR").env_remove("NS_UNCLASSIC_SOCKET");
 
     // All fallible validation precedes spawn. After success this function must
     // return a supervised RunningVm; any future post-spawn error path must first
@@ -6488,6 +6546,7 @@ fn spawn_vm(
         rpc_borrowed: false,
         managed_by_sheep,
         rom_selection: rom_selection.map(|(binding, _)| binding),
+        _companion: companion,
         _storage_lock: storage_lock,
         env_vars,
         resolved_machine_type,
@@ -6521,27 +6580,44 @@ fn duplicate_launch_rejection<T>(
 }
 
 #[tauri::command]
-fn launch_vm(
+async fn launch_vm(
     id: String,
     env_vars: Option<std::collections::HashMap<String, String>>,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    // A cold Linux boot must not hold up the UI or the other running Macs.
+    // Recheck the selection under storage ownership before attaching it.
+    {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if let Some(reason) = duplicate_launch_rejection(&running, &id) {
+            return Err(reason);
+        }
+    }
+    let profile = vm::get_profile(&id)?;
+    let companion = if profile.unclassic.is_some() {
+        tauri::async_runtime::spawn_blocking(move || unclassic_mac::prepare(&profile))
+            .await.map_err(|_| "Could not prepare Unclassic.")??
+    } else { None };
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
         return Err(rejection);
     }
-    if vm::get_profile(&id)?.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED)
-    {
+    let current = vm::get_profile(&id)?;
+    if companion.is_none() && unclassic_mac::selected(&current).is_some() {
+        return Err("The Mac’s Unclassic setting changed. Start the Mac again.".into());
+    }
+    if current.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
         vm::retry_native_target_boot(&id)?;
     }
-    let rv = match spawn_vm(
+    let rv = match spawn_vm_with_companion(
         &id,
         env_vars,
         &state.inspector,
         &running,
         Some(app),
         &state.next_run_id,
+        companion,
     ) {
         Ok(rv) => rv,
         Err(detail) => {
@@ -8407,7 +8483,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
                     .map_err(|e| format!("Could not read create request: {}", e))?,
             )
             .map_err(|e| format!("Could not parse create request: {}", e))?;
-            let profile = create_vm(request)?;
+            let profile = create_vm_impl(request)?;
             acceptance_emit(serde_json::json!({
                 "event": "created",
                 "library": library,
@@ -9825,7 +9901,14 @@ fn save_vm_snapshot_impl_with_flags(
         clock_policy_mode |= 2i32;
     }
 
-    let reply = match with_borrowed_rpc(state, id, |client| {
+    // Check the exact process lending the socket. External Linux workers
+    // and Gallery cannot be captured or restored with the Mac's RAM.
+    let reply = match with_checked_rpc(state, id, |rv| {
+        if rv._companion.is_some() {
+            return Err("Shut down this Mac and turn off Unclassic before saving or suspending a session.".into());
+        }
+        Ok(())
+    }, |client| {
         client.save_snapshot(&output_dir_str, clock_policy_mode)
     })
     .map_err(sanitize_snapshot_error)?
@@ -11985,11 +12068,11 @@ sys.exit(cli.main(sys.argv[1:]))
                 "confirmedFullCopy": true, "nativeNvram": false
             })).unwrap();
             fs::write(root.join("refuse"), b"refuse before creation").unwrap();
-            assert!(super::create_vm(request()).is_err());
+            assert!(super::create_vm_impl(request()).is_err());
             assert!(crate::vm::list_profiles().is_empty());
             assert_eq!(fs::read_dir(&library).unwrap().count(), 0, "refused preflight must not allocate a bundle or manifest");
             fs::remove_file(root.join("refuse")).unwrap();
-            let profile = super::create_vm(request()).expect("actual Tauri create orchestration must accept the read-only original");
+            let profile = super::create_vm_impl(request()).expect("actual Tauri create orchestration must accept the read-only original");
             let managed = std::path::PathBuf::from(profile.system_disk.as_ref().unwrap());
             assert_ne!(managed, source);
             assert_eq!(fs::read(&managed).unwrap(), original);
@@ -12395,6 +12478,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 rpc_borrowed: false,
                 managed_by_sheep: false,
                 rom_selection: None,
+                _companion: None,
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
@@ -14541,6 +14625,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
                 rpc_borrowed: false,
                 managed_by_sheep,
                 rom_selection: None,
+                _companion: None,
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
@@ -15161,6 +15246,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
                 rpc_borrowed: false,
                 managed_by_sheep: false,
                 rom_selection: None,
+                _companion: None,
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
@@ -16459,6 +16545,7 @@ macro_rules! silicon_sheep_invoke_handler {
             native_system_disk_bytes,
             staged_cache_status,
             unclassic::unclassic,
+            unclassic_mac::unclassic_availability,
             clear_staged_cache,
             reveal_staged_cache,
             get_developer_tools,
@@ -17107,12 +17194,13 @@ fn main() {
     #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
     let context = {
         let mut context = context;
-        // The dedicated development launcher opens Settings via the same
-        // cold-window handoff as Command-comma. No installation or guest
+        // The dedicated launcher opens Settings or New Mac via the same
+        // cold-window handoff as the File menu. No installation or guest
         // launch happens until the user selects the corresponding button.
         if std::env::var_os("NS_UNCLASSIC_KIT").is_some() && !ui_acceptance {
             if let Some(main) = context.config_mut().app.windows.iter_mut().find(|w| w.label == "main") {
-                main.url = tauri::WebviewUrl::App(library_window_url(Some("app.settings")).into());
+                let command = if std::env::args_os().any(|arg| arg == "--new-mac") { "file.newmac" } else { "app.settings" };
+                main.url = tauri::WebviewUrl::App(library_window_url(Some(command)).into());
             }
         }
         context
@@ -17485,6 +17573,7 @@ mod tests {
                     rpc_borrowed: false,
                     managed_by_sheep: false,
                     rom_selection: None,
+                    _companion: None,
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,

@@ -126,6 +126,11 @@ class Provision(unittest.TestCase):
         )
         self.assertNotIn("NS_HOST_WAIT", env)
         self.assertEqual(env["NS_SLOT_BINARY"], str(prepare_kit.ENGINE))
+        self.assertEqual(env["NS_SHEEP_CLI"], str(prepare_kit.SHEEP))
+        new_mac = dest / "New Mac.command"
+        self.assertEqual(new_mac.stat().st_mode & 0o777, 0o700)
+        self.assertTrue(new_mac.read_text().rstrip().endswith("./SheepStation --new-mac"))
+        self.assertNotIn("--new-mac", launcher.read_text())
         self.assertEqual(env["NS_UNCLASSIC_KIT"], str(dest))
         self.assertEqual(env["HOME"], str(dest / "gui-home"))
         self.assertEqual(env["CFFIXED_USER_HOME"], env["HOME"])

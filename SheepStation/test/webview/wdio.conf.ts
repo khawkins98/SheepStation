@@ -36,6 +36,7 @@ const phaseSpecs: Record<string, string> = {
   "return": "./specs/smoke.spec.ts",
   "software-cancellation": "./specs/software-cancellation.spec.ts",
   "tour": "./specs/tour.spec.ts",
+  "unclassic": "./specs/smoke.spec.ts",
 };
 
 if (!binary || !library || !iso) {
@@ -133,7 +134,7 @@ export const config: Options.Testrunner = {
       // console-settings also waits up to 420 s for a fresh Finder boot before checking RX.
       : phase === "media-lifecycle"
         ? 900_000
-      : ["console-settings", "console-performance", "console-lifecycle", "console-optical", "console-exchange", "install-completion", "shutdown-stall"].includes(phase)
+      : ["unclassic", "console-settings", "console-performance", "console-lifecycle", "console-optical", "console-exchange", "install-completion", "shutdown-stall"].includes(phase)
         ? 540_000
         // The tour opens every Mac Settings section plus the wizard and Help in
         // one pass. It boots no guest, so it stays well inside the interaction

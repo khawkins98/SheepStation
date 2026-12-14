@@ -26,6 +26,14 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         <input class="input" id="setting-name" value="${escapeAttr(vm.name)}" /></div>
       <div class="form-group"><label for="setting-description">Notes</label>
         <textarea class="input" id="setting-description" rows="4">${escapeHtml(vm.description || "")}</textarea></div>
+      ${vm.unclassic ? `<div class="form-group">
+        <label for="setting-unclassic">Unclassic</label>
+        <select class="input" id="setting-unclassic" aria-describedby="unclassic-help" ${locked}>
+          <option value="on" ${vm.unclassic.enabled ? "selected" : ""}>On</option>
+          <option value="off" ${vm.unclassic.enabled ? "" : "selected"}>Off</option>
+        </select>
+        <p class="ss-text-muted" id="unclassic-help">${running ? "Shut down this Mac to change Unclassic." : "Turning off Linux apps keeps your files and app choices."} Gallery needs the second disk slot. Eject CDs and disconnect any Exchange disk before starting.</p>
+      </div>` : ""}
       ${renderMachineTypeControl(vm, running, context.machineType)}
       <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World PowerPC · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;
     case "memory": return `${running

@@ -12,6 +12,7 @@ if __name__ == "__main__":
 import provision
 
 ENGINE = Path(__file__).resolve().parents[3] / "src/Unix/SheepShaver"
+SHEEP = Path(__file__).resolve().parents[2] / "sheep"
 
 # Keep the normal app's preferences, WebKit and guest tools state separate.
 # The Rust bridge independently clears its environment for workspace launch.
@@ -24,17 +25,35 @@ if [[ ! -x "$engine" || ! -x ./SheepStation || -L ./SheepStation || ! -d gui-hom
     print -u2 'Check the original checkout and private installation folder.'
     exit 1
 fi
-print 'In SheepStation Settings, install or connect Unclassic, then open the workspace.'
+print @INSTRUCTION@
 print 'In Finder open Gallery > Linux Applications > Software Center.'
 print 'Use test data only. Sharing gives every Linux app full access to the selected disk.'
 print 'Save and quit apps, stop sharing, then choose Special > Shut Down in Finder.'
 print 'Keep this Terminal window open until you quit SheepStation.'
 exec /usr/bin/env -i HOME="$PWD/gui-home" CFFIXED_USER_HOME="$PWD/gui-home" \
     NS_SHEEPSSL_DIR="$PWD/gui-home/sheepssl" NS_UNCLASSIC_KIT="$PWD" \
-    NS_SLOT_BINARY="$engine" USER="$(/usr/bin/id -un)" LANG=en_US.UTF-8 \
+    NS_SHEEP_CLI=@SHEEP@ NS_SLOT_BINARY="$engine" USER="$(/usr/bin/id -un)" LANG=en_US.UTF-8 \
     TMPDIR="${TMPDIR:-/tmp/}" PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin \
-    ./SheepStation
+    ./SheepStation@ARGS@
 """
+
+
+def write_launchers(destination):
+    # Both entry points use the private library. Only the New Mac
+    # assistant creates a normal Mac with a separate Linux runtime.
+    for title, arguments, message in (
+        ("New Mac", " --new-mac", "Choose your Mac OS 9.2.2 installer. Unclassic is selected on the next page after naming your Mac."),
+        ("Unclassic Settings", "", "In SheepStation Settings, install or connect Unclassic, then open the separate workspace."),
+    ):
+        script = (
+            LAUNCHER.replace("@ARGS@", arguments)
+            .replace("@INSTRUCTION@", shlex.quote(message))
+            .replace("@SHEEP@", shlex.quote(str(SHEEP)))
+            .replace("@ENGINE@", shlex.quote(str(ENGINE)))
+        )
+        launcher = destination / (title + ".command")
+        provision._publish(launcher, script.encode())
+        launcher.chmod(0o700)
 
 
 def prepare(
@@ -69,12 +88,8 @@ def prepare(
     (destination / "gui-home").mkdir(mode=0o700)
     pin = provision.export(source, destination / "Media", system_sha256, raw=raw)
     provision._publish(destination / "install.sha256", (pin + "\n").encode())
-    launcher = destination / "Unclassic Settings.command"
-    provision._publish(
-        launcher, LAUNCHER.replace("@ENGINE@", shlex.quote(str(ENGINE))).encode()
-    )
-    launcher.chmod(0o700)
-    return launcher
+    write_launchers(destination)
+    return destination / "Unclassic Settings.command"
 
 
 def main():

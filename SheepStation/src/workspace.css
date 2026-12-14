@@ -328,3 +328,20 @@ body .help-search__clear { position: absolute; right: 4px; top: 4px; min-height:
 @media (prefers-reduced-motion: reduce) {
   .assistant-method, .disclosure > summary::before, .context-menu__item { transition: none; }
 }
+
+.assistant-unclassic {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0;
+  padding: 14px;
+  border-radius: 9px;
+  background: var(--ss-surface);
+  box-shadow: inset 0 0 0 1px var(--ss-border);
+  cursor: pointer;
+}
+.assistant-unclassic:has(:checked) {
+  background: var(--ss-accent-dim);
+  box-shadow: inset 0 0 0 2px var(--ss-accent-solid);
+}
+.assistant-unclassic:has(:disabled) { cursor: default; }

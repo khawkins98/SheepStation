@@ -477,18 +477,22 @@ async function requestGuestUiSnapshot(dumpDir: string, timeoutMs = 3_000, foregr
 // Reuse the fail-closed Python consumer rather than implementing a weaker
 // second Process Manager validator in this WebDriver client. Run it only before
 // the workload: synchronous guest observations must not charge the pacing clock.
-function qualifiedFinderOwnsGuest(snapshot: GuestUiSnapshot): boolean {
+function qualifiedOwner(snapshot: GuestUiSnapshot, name: string, type: string, signature: string): boolean {
   const e2e = path.resolve("../SheepShaver/e2e");
   const result = spawnSync(path.join(e2e, ".venv/bin/python"), ["-c", [
     "import json,sys",
     "from sse2e.uidump import validate_foreground",
     "d=json.load(sys.stdin)",
     "p=validate_foreground(d,d['nonce'])",
-    "print(json.dumps(p.named('Finder') and p.type_hex=='464e4452' and p.signature_hex=='4d414353'))",
-  ].join("\n")], { cwd: e2e, input: JSON.stringify(snapshot), encoding: "utf8", timeout: 5_000 });
+    "print(json.dumps(p.named(sys.argv[1]) and p.type_hex==sys.argv[2] and p.signature_hex==sys.argv[3]))",
+  ].join("\n"), name, type, signature], { cwd: e2e, input: JSON.stringify(snapshot), encoding: "utf8", timeout: 5_000 });
   if (result.status !== 0) throw new Error(`Foreground UI qualification refused: ${result.stderr || result.error}`);
   return JSON.parse(result.stdout) === true && snapshot.modalActive === false
-    && snapshot.frontWindowIsDialogRecord === false
+    && snapshot.frontWindowIsDialogRecord === false;
+}
+
+function qualifiedFinderOwnsGuest(snapshot: GuestUiSnapshot): boolean {
+  return qualifiedOwner(snapshot, "Finder", "464e4452", "4d414353")
     && ["File", "Special"].every((title) => snapshot.menuBar?.menus?.some((menu) => menu.title === title));
 }
 
@@ -741,7 +745,7 @@ describe("SheepStation packaged WebView", () => {
     // console-settings joined this list with #3685: once its lock assertion could pass, the
     // phase reached its end with the guest still running, and the app's teardown orphaned that
     // emulator (sheep boot reparented to launchd, slot lease held) on 2026-12-03.
-    if (!["console-lifecycle", "console-optical", "console-exchange", "install-completion", "launch-recovery", "host-3d-policy", "console-settings"].includes(phase)) return;
+    if (!["unclassic", "console-lifecycle", "console-optical", "console-exchange", "install-completion", "launch-recovery", "host-3d-policy", "console-settings"].includes(phase)) return;
     try {
       // WHY acceptance must stop explicitly: production intentionally allows a
       // supervised Mac to outlive a Library/Console view. If WebDriver tears
@@ -877,6 +881,18 @@ describe("SheepStation packaged WebView", () => {
       }
     }
     await freshClick('button[data-action="wizard-next"]', { what: "wizard Next (Mac Name)" });
+    const apps = process.env.NS_SILICONSHEEP_UI_TEST_UNCLASSIC;
+    if (apps && guest.release === "922") {
+      await expect($("#wizard-step-title")).toHaveText("Unclassic");
+      await expect($("#wizard-unclassic")).toBeSelected();
+      await browser.saveScreenshot(path.join(artifacts, "webview-unclassic.png"));
+      if (apps === "off") await freshClick("#wizard-unclassic");
+      await freshClick('[data-action="wizard-next"]');
+      await expect($(".review-card")).toHaveText(expect.stringContaining(apps === "off" ? "Skip installation" : "Install Linux apps"));
+      await freshClick('[data-action="wizard-back"]');
+      expect(await $("#wizard-unclassic").isSelected()).toBe(apps !== "off");
+      await freshClick('[data-action="wizard-next"]');
+    }
     await expect($("#wizard-step-title")).toHaveText("Review Your Mac");
     await expect($(".review-card")).toHaveText(expect.stringContaining(path.basename(iso)));
     // #2640: the universal 9.2.2 installer can pre-format the new disk; the 9.2.1 one cannot,
@@ -903,6 +919,12 @@ describe("SheepStation packaged WebView", () => {
     expect(manifest[0].ati_graphics).toBe(true);
     expect(manifest[0].r100_graphics).toBe(false);
     expect(manifest[0].graphics_policy_version).toBe(1);
+    if (apps === "on" && guest.release === "922") {
+      expect(manifest[0].unclassic.enabled).toBe(true);
+      expect(manifest[0].unclassic.token).toMatch(/^[a-f0-9]{32}$/);
+    } else {
+      expect(manifest[0].unclassic).toBeUndefined();
+    }
     expect(manifest[0].storage_topology).toBe("native-separate-v1");
     expect(manifest[0].installer_media).toBe(iso);
     expect(manifest[0].os_target).toBe(guest.id);
@@ -942,6 +964,29 @@ describe("SheepStation packaged WebView", () => {
     await freshClick(`button[data-action="settings"][data-id="${createdId}"]`, { what: "Library Mac Settings button" });
     await focusMacSettings(createdId);
     await freshClick('button[data-action="switch-section"][data-section="general"]', { what: "Mac Settings General" });
+    if (manifest[0].unclassic) {
+      const original = manifest[0].unclassic.token;
+      await expect($("#setting-unclassic")).toHaveValue("on");
+      for (const setting of ["off", "on"]) {
+        await browser.execute((value: string) => {
+          const select = document.querySelector<HTMLSelectElement>("#setting-unclassic");
+          if (!select || select.disabled) throw new Error("Unclassic setting unavailable");
+          select.value = value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }, setting);
+        await browser.waitUntil(() => {
+          const saved = readManifest(library)[0].unclassic;
+          return saved?.enabled === (setting === "on") && saved.token === original;
+        }, { timeout: 10_000, timeoutMsg: `Unclassic switch to ${setting} did not preserve this Mac’s runtime` });
+        // Saving replaces the panel. Wait for the new control, not a stale handle.
+        await browser.waitUntil(() => browser.execute((value: string) => {
+          const field = document.querySelector<HTMLSelectElement>("#setting-unclassic");
+          return field?.selectedOptions[0]?.defaultSelected && field.value === value;
+        }, setting), { timeout: 10_000 });
+      }
+    } else {
+      await expect($("#setting-unclassic")).not.toExist();
+    }
     await browser.execute((value: string) => {
       const select = document.querySelector<HTMLSelectElement>("#setting-machine-type");
       if (!select || select.disabled) throw new Error("Machine type is unavailable");
@@ -4327,6 +4372,88 @@ describe("SheepStation packaged WebView", () => {
       asynchronousFailureLeftRecoveryAvailable: true, automaticStart: run.identity,
       systemDiskQualified: true, installerDetached: true, shutdown: managedExitEvidence(run.identity.log, 0),
     }, null, 2)}\n`);
+  });
+
+  (phase === "unclassic" ? it : it.skip)("opens Linux Calculator from the new Mac's own Finder", async () => {
+    const library = path.resolve(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!);
+    const artifacts = phaseArtifactRoot(library);
+    const dump = path.join(artifacts, "unclassic-ui");
+    fs.mkdirSync(dump, { recursive: true });
+    const manifest = readManifest(library);
+    expect(manifest).toHaveLength(1);
+    const [mac] = manifest;
+    expect(mac.newworld_boot_role).toBe("installed");
+    expect(mac.unclassic?.enabled).toBe(true);
+    const vmId = mac.id;
+    const vmDir = path.join(library, vmId);
+    await focusMacList();
+    await configureVmInputTrace([vmId], dump);
+    const started = Math.floor(Date.now() / 1000);
+    await startFromLibrary(vmId);
+    await acceptStartupGraphics();
+    await waitForSdl3RunningPanel(vmId, 180_000);
+    await browser.waitUntil(async () => isRunningVmState(await (await libraryVmState()).getText()), { timeout: 15_000 });
+    await waitForGuestPixels(vmId, 60_000);
+
+    const { identity } = readExactManagedLog(vmDir, process.env.NS_SLOT_BINARY);
+    expect(identity.start).toBeGreaterThanOrEqual(started);
+    expect(managedEmulatorProcesses(vmDir)).toContain(identity.emulatorPid);
+    const log = () => fs.readFileSync(identity.log, "utf8");
+    await browser.waitUntil(() => log().includes("[READY] desktop settled"), {
+      timeout: 180_000, interval: 500, timeoutMsg: "Unclassic Mac did not reach Finder",
+    });
+    expect(log()).toContain("rom=v02.28");
+    expect(log()).toContain("[SYSV] osVersion=0x0922");
+    expect(defaultProductVmFailures(log())).toEqual([]);
+    const launch = fs.readFileSync(path.join(identity.run, "launch"), "utf8");
+    expect(launch).toContain(`NS_M18_ATA_IMAGE=${mac.system_disk}`);
+    const pair = launch.match(/NS_UNCLASSIC_PAIR=(\/tmp\/uc-apps-[\w-]+)/)?.[1];
+    if (!pair) throw new Error("Missing companion socket directory");
+    expect(launch).toContain(`NS_M18_ATA_SLAVE_IMAGE=${fs.realpathSync(pair)}/gallery.dsk`);
+
+    await settleFirstBootSetupAssistant(vmId, dump);
+    const front = async (calculator: boolean) => {
+      const snapshot = await requestGuestUiSnapshot(dump, 30_000, true);
+      const window = snapshot.windows?.find((w) => w.index === snapshot.frontWindowIndex);
+      if (!window?.visible || window.suspect) return undefined;
+      // Process Manager must agree with the window before driving either app.
+      if (calculator) {
+        if (window.title !== "Calculator - Unclassic" ||
+            !qualifiedOwner(snapshot, "Calculator", "4150504c", "55634361")) return undefined;
+      } else if (window.title !== "Linux Applications" || !qualifiedFinderOwnsGuest(snapshot)) return undefined;
+      return window.contentBounds;
+    };
+    await browser.waitUntil(async () => !!await front(false), { timeout: 45_000, timeoutMsg: "Linux Applications did not open" });
+    await typeSdl3Text(vmId, "c", 200);
+    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+    const bounds = await browser.waitUntil(() => front(true), { timeout: 45_000, timeoutMsg: "Calculator did not open" });
+    const frame = await captureSdl3FramePixels(vmId, { targetWidth: 8, targetHeight: 8 });
+    const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
+      [left * 640 / frame.width, top * 480 / frame.height, right * 640 / frame.width, bottom * 480 / frame.height];
+    // The Mac wrapper draws its footer even without Linux. Wait for the keypad,
+    // then compare only the right edge of the numeric readout, excluding that footer.
+    const keypad = box(bounds.left + 12, bounds.top + 110, bounds.right - 12, bounds.bottom - 30);
+    const readout = box(bounds.right - 125, bounds.top + 14, bounds.right - 15, bounds.top + 60);
+    await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, keypad)).hasPixels,
+      { timeout: 30_000, timeoutMsg: "Calculator wrapper did not receive Linux pixels" });
+    const before = await sampleGuestRegion(vmId, readout);
+    await typeSdl3Text(vmId, "7");
+    await browser.waitUntil(async () => guestRegionRms(before, await sampleGuestRegion(vmId, readout)) > 5,
+      { timeout: 15_000, timeoutMsg: "Calculator readout did not change after typing 7" });
+    expect(await front(true)).toEqual(bounds);
+    const cropBox640 = box(bounds.left, bounds.top - 20, bounds.right, bounds.bottom);
+    const capture = await captureSdl3FramePixels(vmId, { cropBox640, includePng: true });
+    if (!capture.pngBase64) throw new Error("Missing Calculator evidence");
+    fs.writeFileSync(path.join(artifacts, "unclassic-calculator.png"), Buffer.from(capture.pngBase64, "base64"));
+
+    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
+    await browser.waitUntil(async () => !!await front(false), { timeout: 30_000, timeoutMsg: "Calculator did not return to Finder" });
+    await shutDownFromLibrary("Shut down the Unclassic Mac");
+    await browser.waitUntil(async () => (await (await libraryVmState()).getText()) === "Stopped", { timeout: 90_000 });
+    await browser.waitUntil(() => managedExitEvidence(identity.log, 0) !== null, { timeout: 10_000 });
+    expect(log()).toMatch(POWERDOWN_ACK);
+    expect(managedEmulatorProcesses(vmDir)).toHaveLength(0);
+    await browser.waitUntil(() => !fs.existsSync(pair), { timeout: 15_000, timeoutMsg: "Gallery still attached after shutdown" });
   });
 
   (phase === "launch-recovery" ? it : it.skip)("keeps an asynchronous launch failure actionable through Retry", async () => {

@@ -1,14 +1,62 @@
-# Unclassic development workspace
+# Unclassic on a new Mac
 
-This is an opt-in Apple silicon experiment. A special SheepStation build
-starts a separate Mac OS 9.2.2 workspace with offline Alpine Linux
-applications. Normal Macs keep their existing configuration. The workspace
-uses the checkout's emulator and product profile, independently of the
-emulator chosen for other Macs.
+The private Apple silicon build offers Linux apps in the New Mac Setup
+Assistant. The local offline kit supplies the runtime. Ordinary packages
+without the development feature or kit omit the step. The kit also includes
+a separate demonstration workspace.
 
-## First use
+## New Mac Setup Assistant
 
-1. Open the dedicated launcher. In **SheepStation Settings** choose
+1. Open **New Mac.command** in the prepared kit, or choose **File → New Mac**
+   in that copy of SheepStation. Use a universal Mac OS 9.2.2 installer and
+   the ROM from the media. Choose a fresh disk and name your Mac.
+2. On the **Unclassic** page, **Install Unclassic on this Mac** starts
+   checked. Clear it to skip Linux apps. **Back** preserves your choice.
+   Review the selection and choose **Create** or **Create & Start**.
+   Cancelling the assistant before creation installs nothing. Imports,
+   duplicates, older systems and custom ROMs skip this option.
+3. Finish the normal Mac OS installation and startup check. The next
+   ordinary start opens **Gallery → Linux Applications** in Finder.
+   Open **Software Center** or double-click an app. Allow extra startup
+   time for an offline Linux VM configured with 4 GiB of RAM. Keep the
+   kit and checkout in place.
+4. Sharing starts off. **Volume Sharing** grants all Linux apps read and
+   write access to one entire selected Mac volume, including system files.
+   Use disposable files. Save and quit the apps before **Stop Sharing**.
+   Shut down from Finder and start again for a new session.
+5. On a stopped Mac with Unclassic installed, use **Mac Settings → General**
+   to turn it off or back on. Turning it off keeps documents and installed
+   app choices. This control is independent of the standalone workspace
+   controls in SheepStation Settings. A Mac created with the option cleared
+   has no runtime to switch on.
+
+An attached Exchange disk or optical image takes priority over Gallery.
+Start without those media to use Unclassic. New Classic and restored
+snapshots also run without the companion. Suspend and snapshot capture
+are unavailable while Linux is attached. If the kit is missing or damaged,
+turn Unclassic off in General to start the Mac alone.
+
+### Process and storage ownership
+
+SheepStation owns the new Mac, its startup disk, PRAM and console. During
+creation, the host verifies and clones only the Linux packages, helper
+programs and launch media into a private directory under `Macs` in the
+kit. The library stores an opaque installation ID and the on/off choice.
+The companion never receives the Mac disk path. The original installer
+inventory is required for verification. A failed installation or deletion
+of a Mac can leave runtime files under `Macs`. Preserve them until you
+verify which installations still reference them.
+
+On a normal installed boot, `unclassic_mac.rs` prepares the Linux workers
+outside the running Mac lock. `companion.py` returns the disposable Gallery
+directory only after checking worker identities. The launcher checks
+the selection again under storage ownership. A private pipe ties the
+workers to the Mac. Closing it retires Linux and releases the temporary
+disk. The existing standalone workflow below has a different owner.
+
+## Separate demonstration workspace
+
+1. Open **Unclassic Settings.command**. In **SheepStation Settings** choose
    **Install Unclassic**. Setup verifies the local files, makes a private
    startup disk and turns the integration on. It does not boot either VM.
    An existing installation instead offers **Connect Workspace** to reconnect.
@@ -139,10 +187,11 @@ Preparation leaves the source untouched and refuses existing destinations,
 including interrupted attempts. Investigate failures and choose a fresh
 destination before retrying.
 
-Open **Unclassic Settings.command** at the printed path. It runs the
-preserved feature build with a separate preferences home in `gui-home`.
-The helper never launches the app or creates a working disk. Installation
-happens when you choose **Install Unclassic** in Settings.
+The helper writes **New Mac.command** beside **Unclassic Settings.command**.
+Both launchers use the preserved feature build and a separate preferences
+home in `gui-home`. Preparing a kit creates no working Mac. Choose the
+New Mac assistant for your own installation or SheepStation Settings for
+the demonstration workspace.
 
 The installer pins a private manifest separately from its payload.
 Export reads a stopped, locked library and copies only approved archives,

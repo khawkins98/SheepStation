@@ -47,6 +47,7 @@ export interface VmProfile {
   auto_confirm_repair?: boolean | null;
   /** Issue #13: open finished guest PDFs in Preview automatically after printing. */
   printer_open_preview?: boolean | null;
+  unclassic?: { enabled: boolean } | null;
   /**
    * #2503/#3451: absent is Follow Mac OS (the default), true is On, false is Off. See
    * settings/guest-vm-choice.ts for what each one writes at launch.
