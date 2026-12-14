@@ -1,9 +1,5 @@
-"""Offline checks for the dedicated Mousepad launcher and view allowlist."""
+"""Offline checks for the Mousepad profile and view allowlist."""
 
-import base64
-import os
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, nullcontext
 from pathlib import Path
 import socket
 import tarfile
@@ -11,7 +7,6 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-import zlib
 
 if __package__:
     from . import launch
@@ -408,179 +403,6 @@ class Mousepad(unittest.TestCase):
             (root / "repo").write_bytes(b"wrong")
             with self.assertRaises(ValueError):
                 launch.prepare(args, root)
-
-    def _startup(self, hello, volume=None, *, guard=None):
-        # Exercise the real identity read, view record parser, socket
-        # listener, relay and teardown without launching either machine.
-        with ExitStack() as stack:
-            work = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp")))
-            serial, other = socket.socketpair()
-            stack.enter_context(serial)
-            stack.enter_context(other)
-            linux = SimpleNamespace(stdout=serial, pid=1, poll=lambda: None)
-            mac = SimpleNamespace(returncode=0, stopped=False)
-            mac.poll = lambda: 0 if mac.stopped else None
-            stack.enter_context(
-                patch.object(launch, "prepare", return_value=("clone", "gallery"))
-            )
-            stack.enter_context(
-                patch.object(launch.run, "linux_args", return_value=["-m", "2048M"])
-            )
-            stack.enter_context(patch.object(launch.shared, "bootstrap"))
-            actions = []
-
-            def stop(proc):
-                actions.append("linux")
-
-            def drain(proc):
-                self.assertTrue(proc.stopped, "terminated Mac on companion error")
-                actions.append("mac")
-                if guard:
-                    raise PermissionError("trial drain")
-
-            def after_fault(seconds):
-                self.assertIn("linux", actions)
-                actions.append("finder")
-                mac.stopped = True
-
-            def check_share(*args, **kwargs):
-                # Before the native client presses Share the only bytes on
-                # the volume port have been the HELLO in the other direction.
-                disk.setblocking(False)
-                with self.assertRaises(BlockingIOError):
-                    disk.recv(1)
-                disk.settimeout(2)
-                sharing.sendall(b"+")
-                self.assertEqual(disk.recv(1), b"+")
-                disk.sendall(b"test")
-                self.assertEqual(sharing.recv(4, socket.MSG_WAITALL), b"test")
-                actions.append("shared")
-
-            def spawn(command, **options):
-                nonlocal disk, sharing
-                if "pass_fds" in options:
-                    self.assertEqual(
-                        len(options["pass_fds"]), 1 if volume is None else 2
-                    )
-                    if volume is not None:
-                        self.assertIn(
-                            "virtserialport,bus=ucport.0,nr=2,chardev=D,name=uc.D",
-                            command,
-                        )
-                        disk = stack.enter_context(
-                            socket.socket(fileno=os.dup(options["pass_fds"][1]))
-                        )
-                        disk.sendall(volume + b"\n")
-                    fd = options["pass_fds"][0]
-                    guest = stack.enter_context(socket.socket(fileno=os.dup(fd)))
-                    guest.sendall(hello + b"\nUT 1 4 7 1 0\nUR 1 YmFk\n")
-                    return nullcontext(linux)
-                self.assertEqual((work / "D").exists(), volume is not None)
-                if volume is not None:
-                    sharing = stack.enter_context(socket.socket(socket.AF_UNIX))
-                    sharing.settimeout(2)
-                    sharing.connect(str(work / "D"))
-                actions.append("start")
-                client = stack.enter_context(socket.socket(socket.AF_UNIX))
-                client.connect(str(work / "W"))
-                return mac
-
-            stack.enter_context(patch.object(launch.run, "stop_linux", stop))
-            stack.enter_context(patch.object(launch.run, "drain_mac", drain))
-            stack.enter_context(patch.object(launch.sp, "Popen", spawn))
-            stack.enter_context(patch.object(launch.time, "sleep", after_fault))
-            args = SimpleNamespace(boot=work, live=work, timeout=10, vnc=True)
-            if guard:
-                args.workspace_guard = guard
-                args.workspace_disk = work / "disk"
-            disk = sharing = None
-            if volume is not None:
-                args.app = "mousepad"
-                args.volume_build = work
-                stack.enter_context(patch.object(launch.shared, "relay", check_share))
-            launch.serve(work, args, SimpleNamespace(signum=0))
-            if volume is not None:
-                self.assertEqual(disk.recv(1), b"-")
-                self.assertEqual(disk.recv(1), b"")
-            return actions
-
-    def test_workspace_trial_retains_marker_on_uncertain_drain(self):
-        import workspace
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            with (
-                self.assertRaisesRegex(PermissionError, "trial drain"),
-                workspace.in_use(root) as guard,
-            ):
-                self._startup(
-                    b"LIBRARY 4 /usr/bin/mousepad",
-                    b"HELLO D 1001 8 47fa29e8-38a1-40a2-be88-968868d22d60",
-                    guard=guard,
-                )
-            self.assertTrue((root / "workspace.in-use").exists())
-
-    def test_volume_is_a_separate_one_shot_port(self):
-        hello = b"LIBRARY 4 /usr/bin/mousepad"
-        service = b"HELLO D 1001 8 47fa29e8-38a1-40a2-be88-968868d22d60"
-        for bad in (service.replace(b"D", b"T"), service.replace(b" 8 ", b" 4 "), b"+"):
-            with self.assertRaisesRegex(ValueError, "unexpected volume service"):
-                self._startup(hello, bad)
-        actions = self._startup(hello, service)
-        self.assertEqual(actions[:5], ["start", "shared", "linux", "finder", "mac"])
-
-    def test_wrong_identity_refused_before_mac_start(self):
-        with self.assertRaisesRegex(ValueError, "unexpected application"):
-            self._startup(b"MOUSEPAD 4 /usr/bin/other")
-
-    def test_malformed_rgb_keeps_finder_alive(self):
-        actions = self._startup(b"MOUSEPAD 4 /usr/bin/mousepad")
-        self.assertEqual(actions[:4], ["start", "linux", "finder", "mac"])
-
-    def test_real_relay_on_socketpairs(self):
-        with ExitStack() as stack:
-            pool = stack.enter_context(ThreadPoolExecutor(1))
-            peer, mac = socket.socketpair()
-            port, guest = socket.socketpair()
-            for sock in (peer, mac, port, guest):
-                sock.settimeout(3)
-                stack.enter_context(sock)
-            live = SimpleNamespace(poll=lambda: None)
-            cancel = SimpleNamespace(signum=0)
-            stack.callback(setattr, cancel, "signum", 1)
-            worker = pool.submit(
-                launch.shared.relay,
-                live,
-                live,
-                port,
-                peer,
-                cancel,
-                False,
-                "W",
-                1,
-                allowed=launch.allowed,
-                telemetry=launch.Views(4),
-            )
-            mac.sendall(b"UW GET 0 0\n")
-            self.assertEqual(launch.shared.line_from(guest, 2), b"UW GET 0 0")
-            guest.sendall(
-                b"UT 1 4 7 2 1\nUR 1 "
-                + base64.b64encode(zlib.compress(bytes(512 * 384 * 3)))
-                + b"\n"
-            )
-            # A flat black frame needs one RLE entry per 255 pixels.
-            target = 8 + 8 * ((512 * 384 + 254) // 255)
-            reply = bytearray()
-            while len(reply) < target:
-                chunk = mac.recv(target - len(reply))
-                self.assertTrue(chunk)
-                reply.extend(chunk)
-            self.assertEqual(int.from_bytes(reply[:4], "big"), 1)
-            mac.sendall(b"UW ACK 1 0\nUW KEY saveas 0\n")
-            self.assertEqual(launch.shared.line_from(guest, 2), b"UW ACK 1 0")
-            self.assertEqual(launch.shared.line_from(guest, 2), b"UW KEY saveas 0")
-            mac.close()
-            worker.result(timeout=3)
 
 
 if __name__ == "__main__":

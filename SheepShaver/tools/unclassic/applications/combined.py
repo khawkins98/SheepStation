@@ -11,7 +11,7 @@ import tarfile
 
 import trials
 from alpine.stage import INDEXES, MIB
-from mousepad.profiles import ALL_MANAGED, EXPANDED, MANIFEST
+from mousepad.profiles import ALL_MANAGED, EXPANDED, MANIFEST as MANIFEST
 from shared import digest
 
 # Each stage transaction is still limited to 256 APKs and 256 MiB (except

@@ -105,8 +105,7 @@ class UnclassicSessions {
         s = Slot{};
     }
 
-    static int openUc3Socket(bool *has_valid_dir) {
-        *has_valid_dir = false;
+    static int openUc3Socket() {
         if (getenv("NS_UNCLASSIC_SOCKET")) return -1;
         auto valid_dir = [](const char *d) -> bool {
             sockaddr_un addr{};
@@ -116,12 +115,10 @@ class UnclassicSessions {
         const char *dir = getenv("NS_UNCLASSIC_DIR");
         const char *pair = getenv("NS_UNCLASSIC_PAIR");
         if (valid_dir(dir)) {
-            *has_valid_dir = true;
             const int fd = connectUc3(dir);
             if (fd >= 0) return fd;
         }
         if (valid_dir(pair) && (!dir || strcmp(dir, pair) != 0)) {
-            *has_valid_dir = true;
             const int fd = connectUc3(pair);
             if (fd >= 0) return fd;
         }
@@ -364,7 +361,6 @@ class UnclassicSessions {
             d[0] = uc3_make_err(buf_err);
             return true;
         }
-        bool has_dir = false;
         if (getenv("NS_UNCLASSIC_SOCKET")) {
             d[0] = 0;
             return true;
@@ -382,9 +378,8 @@ class UnclassicSessions {
             d[0] = uc3_make_err(UC3_ERR_BUSY);
             return true;
         }
-        const int fd = openUc3Socket(&has_dir);
+        const int fd = openUc3Socket();
         if (fd < 0) {
-            (void)has_dir;
             d[0] = 0;
             return true;
         }
@@ -760,22 +755,6 @@ public:
     uint64_t total_frames() const {
 #ifdef __APPLE__
         return total_frames_;
-#else
-        return 0;
-#endif
-    }
-
-    uint64_t total_rx_bytes() const {
-#ifdef __APPLE__
-        return total_rx_bytes_;
-#else
-        return 0;
-#endif
-    }
-
-    uint64_t total_frame_bytes() const {
-#ifdef __APPLE__
-        return total_frame_bytes_;
 #else
         return 0;
 #endif

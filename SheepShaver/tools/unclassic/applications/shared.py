@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 import threading
 import time
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import app_prefs
@@ -24,7 +24,6 @@ import console
 import notebook
 import rfb_relay
 import volumes
-from codec import Colour
 from mousepad.profiles import MUX_MANIFEST, render_mux_manifest
 from records import record as print
 from tracking import MenuClock
@@ -35,7 +34,6 @@ HERE = Path(__file__).resolve().parent
 PLATINUM = ("platinum.css", HERE / "platinum.css")
 sys.path.insert(0, str(HERE.parent))
 import run
-import wayland_bridge
 
 
 def session_media(work, apps, args, *, folder):
@@ -112,146 +110,35 @@ FIREFOX_ACTIONS = frozenset(
     for name in b"location find next all undo cut copy paste".split()
 )
 
+_CALC_KEYS = frozenset(
+    b"clear multiply divide subtract add decimal equals return".split()
+)
+_BROWSER_KEYS = frozenset(
+    b"back forward reload stop tab pagedown pageup space backspace enter escape".split()
+)
+
+
+def _legacy_allowed(request, browser):
+    if request == b"UW GET 0 0":
+        return True
+    m = re.fullmatch(rb"UW CLICK ([0-9]{1,3}) ([0-9]{1,3})", request)
+    if m:
+        return int(m[1]) < 512 and int(m[2]) < 384
+    if request.startswith(b"UW KEY ") and request.endswith(b" 0"):
+        key = bytes(request[7:-2])
+        if browser:
+            return (
+                key in _BROWSER_KEYS
+                or re.fullmatch(rb"[a-z0-9]", key) is not None
+            )
+        return key in _CALC_KEYS or re.fullmatch(rb"[0-9]", key) is not None
+    return False
+
 
 def shared_allowed(request, browser):
-    return (browser and bytes(request) in FIREFOX_ACTIONS) or wayland_bridge.allowed(
+    return (browser and bytes(request) in FIREFOX_ACTIONS) or _legacy_allowed(
         request, browser
     )
-
-
-def relay(
-    mac,
-    linux,
-    pipe,
-    peer,
-    cancel,
-    browser,
-    slot,
-    attempt,
-    *,
-    allowed=shared_allowed,
-    telemetry=None,
-):
-    last = time.monotonic()
-    with peer:
-        peer.setblocking(False)
-        pipe.setblocking(False)
-        to_mac, line = bytearray(), bytearray()
-        commands = bytearray()
-        frames = Colour()
-        frames.slot, frames.attempt = slot, attempt
-        pending = None
-        print("UnClassic attached", flush=True)
-        while not cancel.signum and mac.poll() is None and linux.poll() is None:
-            if menu.expired(last, time.monotonic()):
-                raise TimeoutError("orphaned application")
-            reads, writes = [pipe, peer], []
-            if to_mac:
-                writes.append(peer)
-            ready, writable, _ = select.select(reads, writes, [], 0.25)
-            for stream in ready:
-                chunk = os.read(stream.fileno(), 4096)
-                if stream is pipe and (not chunk or pending is not None):
-                    raise ValueError("frame stream closed or exceeded credit")
-                if not chunk:
-                    if commands:
-                        raise ValueError("partial command on detach")
-                    print("Mac peer closed", slot, flush=True)
-                    return
-                if stream is peer:
-                    commands.extend(chunk)
-                    while b"\n" in commands:
-                        request, _, commands = commands.partition(b"\n")
-                        last = time.monotonic()
-                        if request == b"UW PING 0":
-                            continue
-                        if request in (b"UW MENU 1", b"UW MENU 0"):
-                            if request.endswith(b"1"):
-                                menu.begin((slot, attempt), last)
-                            else:
-                                menu.finish((slot, attempt), last)
-                            print(
-                                "TRACK", slot, attempt, request[-1:], last, flush=True
-                            )
-                            continue
-                        if re.fullmatch(rb"UW ACK [1-9][0-9]{0,9} 0", request):
-                            if to_mac or pending != int(request.split()[2]):
-                                raise ValueError("unexpected credit")
-                            pending = None
-                            print(
-                                "DRAW",
-                                slot,
-                                attempt,
-                                int(request.split()[2]),
-                                time.monotonic(),
-                                flush=True,
-                            )
-                        elif not allowed(request, browser):
-                            print(
-                                "Invalid Wayland command. Disconnecting.",
-                                file=sys.stderr,
-                            )
-                            raise ValueError("invalid record")
-                        # Never concatenate a prefix with the next control record.
-                        send_record(pipe, request + b"\n")
-                    if len(commands) > 40:
-                        print(
-                            "Oversized Wayland command. Disconnecting.", file=sys.stderr
-                        )
-                        raise ValueError("oversized record")
-                else:
-                    # The dedicated port only carries complete, credited RGB records.
-                    line.extend(chunk)
-                    while b"\n" in line:
-                        record, _, line = line.partition(b"\n")
-                        if record.startswith(b"UE ") and slot in documents.ALL_EDITORS:
-                            if (
-                                not frames.revision
-                                or line
-                                or pending is not None
-                                or to_mac
-                                or telemetry is None
-                                or telemetry.pending
-                                or record != f"UE CLOSED {telemetry.pid}".encode()
-                            ):
-                                raise ValueError("unconfirmed editor exit")
-                            # Sequence zero is reserved. Keep the read side open
-                            # briefly so a concurrent Classic ping cannot mask
-                            # this final record with a broken-pipe error.
-                            peer.settimeout(1)
-                            peer.sendall(bytes(4) + b"DONE")
-                            print("CLOSED", slot, attempt, telemetry.pid, flush=True)
-                            # Readability may just be a late key or ping.
-                            # Only EOF confirms detach. The normal menu
-                            # allowance applies without extending on input.
-                            sent = time.monotonic()
-                            while (
-                                not cancel.signum
-                                and mac.poll() is None
-                                and linux.poll() is None
-                                and not menu.expired(sent, time.monotonic())
-                            ):
-                                if select.select([peer], [], [], 0.2)[
-                                    0
-                                ] and not peer.recv(4096):
-                                    break
-                            return
-                        if telemetry is not None and telemetry(
-                            record, frames.revision + 1
-                        ):
-                            continue
-                        if not record.startswith(b"UR "):
-                            print("Unexpected Linux output, detaching", flush=True)
-                            raise ValueError("invalid record")
-                        if pending is not None or line:
-                            raise ValueError("invalid record")
-                        to_mac.extend(frames.apply(record))
-                        pending = frames.revision
-                    if len(line) > 800000:
-                        raise ValueError("oversized record")
-            for stream in writable:
-                buf = to_mac
-                del buf[: os.write(stream.fileno(), buf)]
 
 
 def line_from(port, timeout=10, dead=lambda: False):
@@ -269,124 +156,6 @@ def line_from(port, timeout=10, dead=lambda: False):
             return bytes(out)
         out += chunk
     raise TimeoutError("port handshake")
-
-
-def send_record(port, record):
-    port.settimeout(2)
-    try:
-        port.sendall(record)
-    except OSError:
-        port.close()
-        raise
-    finally:
-        if port.fileno() >= 0:
-            port.setblocking(False)
-
-
-def end_slot(port, n):
-    # A worker may have died halfway through one compressed image. END
-    # follows a fresh newline after the sole output writer has drained.
-    port.settimeout(2)
-    port.sendall(f"STOP {n}\n".encode())
-    marker = f"\nEND {n}\n".encode()
-    deadline = time.monotonic() + 11
-    tail = b""
-    size = 0
-    while time.monotonic() < deadline and size < 810000:
-        if not select.select([port], [], [], 0.25)[0]:
-            continue
-        chunk = port.recv(16384)
-        if not chunk:
-            raise EOFError("no retirement barrier")
-        size += len(chunk)
-        data = tail + chunk
-        start = data.find(b"\nEND ")
-        if start >= 0:
-            control = data[start:]
-            if not marker.startswith(control):
-                raise ValueError("unexpected retirement record")
-            if control == marker:
-                return
-            tail = control
-        else:
-            tail = data[-5:]
-    raise TimeoutError("retirement barrier absent")
-
-
-def slot_worker(slot, listener, mac, cancel, linux, port):
-    # Close the backlog on every exit. A late Finder launch should get
-    # a failed connect, never wait on a worker that has already gone.
-    with listener:
-        _serve_slot(slot, listener, mac, cancel, linux, port)
-
-
-def _serve_slot(slot, listener, mac, cancel, linux, port):
-    browser = slot == "W"
-    for attempt in range(1, 13):
-        while not cancel.signum and mac.poll() is None and linux.poll() is None:
-            if select.select([listener], [], [], 0.2)[0]:
-                break
-        else:
-            return
-        peer, _ = listener.accept()
-        print("LAUNCH", slot, attempt, flush=True)
-        try:
-            with peer, closing(select.kqueue()) as queue:
-                event = select.kevent(
-                    peer.fileno(),
-                    filter=select.KQ_FILTER_READ,
-                    flags=select.KQ_EV_ADD | select.KQ_EV_ENABLE,
-                )
-                queue.control([event], 0, 0)
-
-                def dead():
-                    return (
-                        cancel.signum
-                        or mac.poll() is not None
-                        or any(
-                            e.flags & select.KQ_EV_EOF
-                            for e in queue.control(None, 1, 0)
-                        )
-                    )
-
-                port.settimeout(2)
-                send_record(port, f"GO {attempt}\n".encode())
-                started = line_from(port, 8, dead)
-                if not re.fullmatch(
-                    rb"START " + str(attempt).encode() + rb" [1-9][0-9]*", started
-                ):
-                    raise ValueError("wrong generation")
-                print("WORKER", slot, attempt, started.split()[-1].decode(), flush=True)
-                app = line_from(port, 35 if slot == "L" else 25, dead)
-                options = {}
-                if slot in documents.ALL_EDITORS:
-                    options = documents.relay_options(slot, app)
-                else:
-                    want = (
-                        b"/usr/lib/firefox/firefox"
-                        if browser
-                        else b"/usr/bin/galculator"
-                    )
-                    if not re.fullmatch(rb"APP [1-9][0-9]* " + want, app):
-                        raise ValueError("unexpected executable")
-                    ready = line_from(port, 3, dead)
-                    if ready != (b"UW READY WEB" if browser else b"UW READY"):
-                        raise ValueError("wrong application or startup error")
-                print("MAPPED", slot, attempt, app.decode(), flush=True)
-                relay(mac, linux, port, peer, cancel, browser, slot, attempt, **options)
-        except InterruptedError:
-            print("EARLY", slot, attempt, flush=True)
-        except Exception as e:
-            print("RETIRED", slot, attempt, type(e).__name__, str(e)[:100], flush=True)
-        finally:
-            menu.finish((slot, attempt), time.monotonic())
-        try:
-            end_slot(port, attempt)
-        except Exception as e:
-            port.close()
-            print("QUARANTINE", slot, attempt, type(e).__name__, flush=True)
-            break
-        print("STOP", slot, attempt, "active_same_uid=0", flush=True)
 
 
 def same_boot(ids, count=3):
@@ -435,7 +204,6 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
     if "L" in listeners:
         launch[launch.index("-m") + 1] = "6144M"
     launch += ["-device", "virtio-serial-device,id=ucport"]
-    from contextlib import ExitStack
 
     uc3_entry = listeners.get("uc3")
     if uc3_entry is None:
@@ -567,12 +335,8 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
                 t.start()
                 threads.append(t)
             for slot in set(legacy_slots) - {"N", "T", "D"}:
-                s = listeners[slot]
-                worker = threading.Thread(
-                    target=slot_worker, args=(slot, s, mac, cancel, linux, ports[slot])
-                )
-                worker.start()
-                threads.append(worker)
+                listeners[slot].close()
+                raise RuntimeError(f"retired legacy graphics slot {slot!r}; use mux_launch")
             if owner is not None:
                 owner.ready(work)
             while mac.poll() is None and not cancel.signum:
@@ -634,8 +398,7 @@ def prepare(args, rec, work, selected=None, *, companion=False):
     files = [
         "helper",
         "build/LinuxNotes.bin",
-        "build/UnclassicWeb.bin",
-        "build/UnclassicCalc.bin",
+        "build/UnclassicApp.bin",
     ]
     pins = build_pins(args.build)
     center = getattr(args, "center", None)
@@ -747,7 +510,7 @@ def prepare(args, rec, work, selected=None, *, companion=False):
             ("helper", args.build / "helper"),
             ("profile", profile),
             ("start.sh", HERE / "start.sh"),
-            ("sway.conf", HERE.parent / "waylinux/sway.conf"),
+            ("sway.conf", HERE / "mousepad/sway.conf"),
         ] + extra:
             with path.open("rb") as src:
                 entry = tarfile.TarInfo(name)

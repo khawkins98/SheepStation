@@ -333,7 +333,6 @@ class RfbSession:
     pixel_depth: int
     send_mux: callable
     send_uc3: callable
-    close_uc3: callable
 
     # Protocol & framebuffer state
     rfb_buf: bytearray = field(default_factory=bytearray)
@@ -1025,7 +1024,6 @@ class MuxRelay:
                 pixel_depth=depth,
                 send_mux=self._queue_mux,
                 send_uc3=lambda data, c=conn: self._queue_uc3(c, data),
-                close_uc3=lambda c=conn: self._retire_client(c, send_mux_close=True),
             )
             self.active_channels[ch] = conn
             open_payload = app_id.encode("ascii") + b"\x00" + f"{width}x{height}".encode("ascii")

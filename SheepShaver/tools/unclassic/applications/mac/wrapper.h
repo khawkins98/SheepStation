@@ -22,7 +22,6 @@ static Ptr findExport(const unsigned char *name)
     return p;
 }
 
-#ifdef UNCLASSIC_MANAGED
 typedef struct {
     GWorldPtr gworld;
     PixMapHandle pixMap;
@@ -127,41 +126,3 @@ static int createWrappedSurface(uint16_t width, uint16_t height, uint8_t depth, 
     out->locked = 1;
     return 0;
 }
-#else
-static int wrapResult = -1, wrapLocked;
-static GWorldPtr wrapped;
-static PixMapHandle wrapMap;
-static uint32_t callerPixels[H][W] __attribute__((aligned(16)));
-
-static int tryWrapping(void)
-{
-    Str255 errName;
-    Ptr mainEntry = NULL;
-    if (GetSharedLibrary((ConstStringPtr)"\pQuickTimeLib", kPowerPCArch, kReferenceCFrag,
-                         &connection, &mainEntry, errName) != noErr) {
-        return -2;
-    }
-    EnterFn enter = (EnterFn)findExport((ConstStringPtr)"\pEnterMovies");
-    exitMovies = (ExitFn)findExport((ConstStringPtr)"\pExitMovies");
-    wrapGWorld = (WrapFn)findExport((ConstStringPtr)"\pQTNewGWorldFromPtr");
-    if (!enter || !exitMovies || !wrapGWorld) return -3;
-    if (enter() != noErr) return -4;
-    entered = 1;
-    OSErr err = wrapGWorld(&wrapped, 32, &bounds, NULL, NULL, 0, callerPixels, W * 4);
-    if (err != noErr) return err;
-    if (!wrapped) return -5;
-    wrapMap = GetGWorldPixMap(wrapped);
-    if (!wrapMap || !LockPixels(wrapMap)) return -6;
-    wrapLocked = 1;
-    if ((*wrapMap)->pixelSize != 32 || ((*wrapMap)->rowBytes & 0x3fff) != W * 4) return -7;
-    if (GetPixBaseAddr(wrapMap) != (Ptr)callerPixels) return -8;
-    return 0;
-}
-static void closeWrapping(void)
-{
-    if (wrapLocked) UnlockPixels(wrapMap);
-    if (wrapped) DisposeGWorld(wrapped);
-    if (entered) exitMovies();
-    if (connection) CloseConnection(&connection);
-}
-#endif

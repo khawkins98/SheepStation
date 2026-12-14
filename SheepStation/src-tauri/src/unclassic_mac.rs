@@ -39,6 +39,7 @@ pub(crate) fn install() -> Result<Installation, String> {
     Err("UnClassic could not verify or install its offline files. Check available space or go back and clear Install UnClassic.".into())
 }
 
+#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
 fn valid_token(token: &str) -> bool {
     token.len() == 32
         && token

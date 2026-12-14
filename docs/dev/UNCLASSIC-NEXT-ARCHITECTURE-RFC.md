@@ -48,7 +48,7 @@ The problem is that application identity has leaked into almost every layer. Add
 
 The proposed sentinel-keyed compositor is clever, particularly for Retina rendering. But it would create another window composition system inside an emulator that already has one.
 
-In [video_sdl3.cpp](../../shared/SDL/video_sdl3.cpp#L2308), VNC receives the staging surface before SDL draws the final texture and cursor. Console snapshots are sampled separately in [sample_console_frame_locked](../../shared/SDL/video_sdl3.cpp#L813). The ATI Metal implementation is a guest graphics renderer with its own synchronization and readback responsibilities.
+In [video_sdl3.cpp](../../shared/SDL/video_sdl3.cpp), VNC receives the staging surface before SDL draws the final texture and cursor. Console snapshots are sampled separately in `sample_console_frame_locked`. The ATI Metal implementation is a guest graphics renderer with its own synchronization and readback responsibilities.
 
 An overlay introduces a second answer to what is currently visible on the Mac screen.
 
@@ -111,7 +111,7 @@ My concrete production candidate would be:
 
 Debian is my preference for a long-lived, uninteresting appliance. Fedora is perfectly defensible if newer graphics components prove necessary. Flatpak makes this a much less consequential choice than it was under the Alpine package model.
 
-Retain the existing QEMU machinery in [run.py](../../SheepShaver/tools/unclassic/run.py#L112) and [shared.py](../../SheepShaver/tools/unclassic/applications/shared.py#L431). It already understands HVF, direct kernel boot, private inherited sockets and independent process lifetimes. Switching to `libkrun-efi` buys insufficient immediate value to justify replacing this working foundation, though keeping the guest/Mac protocol transport-agnostic preserves it as a future option.
+Retain the existing QEMU machinery in [run.py](../../SheepShaver/tools/unclassic/run.py) and [shared.py](../../SheepShaver/tools/unclassic/applications/shared.py). It already understands HVF, direct kernel boot, private inherited sockets and independent process lifetimes. Switching to `libkrun-efi` buys insufficient immediate value to justify replacing this working foundation, though keeping the guest/Mac protocol transport-agnostic preserves it as a future option.
 
 #### Storage, memory, and warm-restart lifecycle
 
@@ -214,7 +214,7 @@ Instead, reuse **SheepShaver's proven safe bulk-write mechanism** already used b
 
 - **Guest-registered buffer + host page-wise validation:** `UnclassicApp.bin` allocates its own per-app `GWorld` pixel buffer (`NewPtrClear`, backed in guest virtual memory) and registers `(guest_base, byte_len)` with its session once at `Open`.
 - **Single-trap dirty-rect direct write:** During `Acquire`, the host validates that every destination scanline lies strictly within that session's registered buffer, **explicitly refuses** `ROM`, `MMIO`, `SheepMem`, `KernelDataAddr`, and LowMem (`< 0x2000`), and writes **only changed dirty rectangles** directly into the guest `GWorld` page-by-page across discontiguous 4 KiB pages via `vm_guest_buffer_host_access_ex(..., VMGB_ACCESS_WRITE, ...)`.
-- **No `Receiver.staging` double-copy:** Writing dirty rects straight into the retained `GWorld` during synchronous `FE67` execution eliminates [receive.h](../../SheepShaver/tools/unclassic/applications/mac/receive.h)'s second 4 MB framebuffer (`Receiver.staging`) and halves client RAM.
+- **No `Receiver.staging` double-copy:** Writing dirty rects straight into the retained `GWorld` during synchronous `FE67` execution eliminates the retired `receive.h` second 4 MB framebuffer (`Receiver.staging`) and halves client RAM.
 - **Result:** **1 `FE67` trap per frame** instead of 192–768, zero cross-app aliasing, and native Coherent VM-ON safety.
 
 Introduce a **transport-agnostic, versioned `FE67` session ABI** (keeping RFB, `wayvnc`, and QEMU invisible to Classic code so VM backends remain swappable):
@@ -233,7 +233,7 @@ Introduce a **transport-agnostic, versioned `FE67` session ABI** (keeping RFB, `
 | `Pause` | Suspend/resume capture on WindowShade collapse or empty `visRgn` |
 | `Close` | Request graceful shutdown / retire session |
 
-On the Classic side ([wrapper.h](../../SheepShaver/tools/unclassic/applications/mac/wrapper.h), [calc.c](../../SheepShaver/tools/unclassic/applications/mac/calc.c#L109), [web.r](../../SheepShaver/tools/unclassic/applications/mac/web.r)):
+On the Classic side ([wrapper.h](../../SheepShaver/tools/unclassic/applications/mac/wrapper.h), [calc.c](../../SheepShaver/tools/unclassic/applications/mac/calc.c), [web.r](../../SheepShaver/tools/unclassic/applications/mac/web.r)):
 
 - Increase `UnclassicApp.bin`'s `SIZE` partition in `web.r` from `6 MiB` to **`16–24 MiB`** so larger windows (`1024×768`, `1280×800`) never hit `memFullErr` even if Classic allocates a resizable `GWorld`.
 - Enforce QuickDraw's `< 0x4000` `rowBytes` ceiling (max 4,095 px wide at 32bpp).
@@ -270,7 +270,7 @@ Provide a native common shell:
 
 Leave application-specific controls inside the application. A reviewed Firefox profile can add Command-L and Command-R; a Writer profile can add Save and Print. These should be optional declarative mappings.
 
-Menu tracking must temporarily suspend input forwarding, flush synthetic key/button releases so modifiers don't stick, and tolerate stalled drawing. The current [Classic event handler](../../SheepShaver/tools/unclassic/applications/mac/calc.c#L415) already handles the suspension core.
+Menu tracking must temporarily suspend input forwarding, flush synthetic key/button releases so modifiers don't stick, and tolerate stalled drawing. The current [Classic event handler](../../SheepShaver/tools/unclassic/applications/mac/calc.c) already handles the suspension core.
 
 ### H. Audio, clipboard, files, and Milestone 2 Classic polish
 

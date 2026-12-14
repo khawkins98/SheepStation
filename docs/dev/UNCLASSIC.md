@@ -295,7 +295,7 @@ to clear it. All Classic code can make a choice among the prepared trials.
 The host accepts only fixed selectors and at most 32 trial changes per boot.
 No package name, path or executable comes from a Classic request.
 
-The [generic client](../../SheepShaver/tools/unclassic/applications/mousepad/README.md)
+The [generic client](../../SheepShaver/tools/unclassic/applications/mousepad/desktop.py)
 checks the approved package's desktop metadata and converts its icons to
 Finder resources. It runs a reviewed executable with fixed arguments. New
 packages still need a launch profile and product testing. A launcher that
@@ -407,7 +407,7 @@ approved process. Within `applications/`, check these boundaries together.
 
 ### Standalone Writer and 2048
 
-The [isolated trial launcher](../../SheepShaver/tools/unclassic/applications/mousepad/README.md#standalone-writer-and-2048-trials)
+The [isolated trial launcher](../../SheepShaver/tools/unclassic/applications/mousepad/launch.py)
 can stage LibreOffice Writer or GNOME 2048 into a separate offline guest.
 These host-selected trials have no Software Center action or shared volume.
 Files in their temporary home disappear at shutdown. The standalone
@@ -645,7 +645,7 @@ The shared VM is one failure domain. A Linux failure disconnects its clients
 while Finder can continue. The graphics clients use fixed W and C endpoints,
 bounded menu grace and one outstanding frame each. Their temporary profiles
 are discarded. Do not mix the separate
-[Mousepad experiment](../../SheepShaver/tools/unclassic/applications/mousepad/README.md)
+[Mousepad experiment](../../SheepShaver/tools/unclassic/applications/mousepad/profiles.py)
 with the Firefox Gallery. Mousepad uses W exclusively and shows multiple GTK
 windows within one Mac window. Saved Mousepad files disappear at exit.
 
@@ -838,8 +838,8 @@ and cannot identify which one delayed a particular key.
 ## Architecture and next decisions
 
 Keep one offline VM with a private user and Sway session for each
-graphical worker. [Capture](../../SheepShaver/tools/unclassic/waylinux/damage.go)
-reads an output and [input](../../SheepShaver/tools/unclassic/waylinux/keyboard.go)
+graphical worker. [Capture](../../SheepShaver/tools/unclassic/applications/mux/main.go)
+reads an output and [input](../../SheepShaver/tools/unclassic/applications/mux/keys.go)
 targets a seat. Combining workers in one compositor could expose pixels
 from another application or send a key to the wrong window. Revisit
 this if per-worker memory, CPU or launch costs dominate. First require a

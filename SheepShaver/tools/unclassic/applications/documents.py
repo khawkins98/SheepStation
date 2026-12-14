@@ -94,20 +94,6 @@ def shortcuts(work, build, pin, archives):
     return apps, images
 
 
-def relay_options(slot, hello):
-    from mousepad.launch import Views, library_allowed
-    from mousepad.profiles import managed_executable
-    import re
-
-    # A new worker PID and view history belong to one launch generation.
-    app = ALL_EDITORS[slot]
-    path = managed_executable(app).encode("ascii")
-    match = re.fullmatch(rb"LIBRARY ([1-9][0-9]{0,9}) " + re.escape(path), hello)
-    if not match:
-        raise ValueError("unexpected application")
-    return dict(allowed=library_allowed, telemetry=Views(int(match[1])))
-
-
 def mux_shortcuts(work, build, repo, pin, app_ids):
     """Build generic UnclassicApp.bin shortcuts with 'UPrf' v2 records."""
     from icons import decorate_v2

@@ -318,8 +318,6 @@ class SessionPlan:
 
 
 def launch(args, root, digest, cancel, *, owner=None):
-    from mousepad import launch as editor
-
     archives = approved(root, digest)
     found = discoveries(archives)
     desktop = getattr(args, "documents", False)
@@ -361,20 +359,7 @@ def launch(args, root, digest, cancel, *, owner=None):
     if plan.workspace:
         options["workspace_disk"] = disk
     if trial:
-        name, archive, pin = trial
-        options.update(
-            app=name,
-            repo=(archive, pin),
-            prepared=prepared_image(root, name, pin),
-            volume_build=args.build if "D" in plan.channels else None,
-            build=args.build / "trials",
-        )
-        print(
-            f"Isolated trial. Open Gallery > Linux Applications > {found[name].label}",
-            flush=True,
-        )
-        with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-trial-") as tmp:
-            return editor.serve(Path(tmp), argparse.Namespace(**options), cancel)
+        raise NotImplementedError("isolated M0 trial launcher retired in Milestone 1")
     options.update(
         volumes=plan.workspace or owner is not None,
         shell_archive=approval(root, digest, "bash"),

@@ -86,7 +86,6 @@ class RfbSessionUnitTests(unittest.TestCase):
     def _setup_session(self, w=64, h=64, depth=32):
         mux_out = bytearray()
         uc3_out = []
-        closed = []
 
         def send_mux(ch, epoch, flags, payload=b""):
             if flags & rr.UC3_MUX_DATA:
@@ -107,7 +106,6 @@ class RfbSessionUnitTests(unittest.TestCase):
             pixel_depth=depth,
             send_mux=send_mux,
             send_uc3=send_uc3,
-            close_uc3=lambda: closed.append(True),
         )
         # Complete RFB 3.8 handshake
         sess.on_mux_data(b"RFB 003.008\n")

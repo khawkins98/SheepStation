@@ -4,36 +4,8 @@
 #define UNCLASSIC_V3_HOST_TEST 1
 #include "bridge.h"
 #include "profile.h"
-#include "editor_keys.h"
-#include "input_poll.h"
 #include <assert.h>
 #include <stdio.h>
-
-static void testInputPoll(void)
-{
-    InputPoll poll = {0};
-    assert(!pollForInput(&poll, 0));
-    startInputPoll(&poll, "UW ACK 1 0\n", 0);
-    startInputPoll(&poll, "UW GET 0 0\n", 0);
-    assert(!pollForInput(&poll, 0));
-
-    startInputPoll(&poll, "UW KEY z 0\n", UINT32_MAX);
-    assert(pollForInput(&poll, UINT32_MAX));
-    assert(pollForInput(&poll, 1));
-    startInputPoll(&poll, "UW KEY z 0\n", 1);
-    assert(!pollForInput(&poll, 2));
-    assert(!pollForInput(&poll, 3));
-
-    // Even a frozen tick counter cannot keep an idle client polling.
-    startInputPoll(&poll, "UW CLICK 42 13\n", 9);
-    for (unsigned i = 0; i < inputPollPasses; ++i) {
-        startInputPoll(&poll, "UW KEY z 0\n", 9);
-        assert(pollForInput(&poll, 9));
-    }
-    startInputPoll(&poll, "UW KEY z 0\n", 9);
-    assert(!pollForInput(&poll, 9));
-    assert(!pollForInput(&poll, 9));
-}
 
 static size_t makeUprfV2(uint8_t *buf, uint8_t caps, const char *app_id, const char *title)
 {
@@ -328,24 +300,8 @@ static void testClipboardTranscoding(void)
 
 int main(void)
 {
-    testInputPoll();
     testProfileV1AndV2();
     testV3WireAndGeometry();
     testClipboardTranscoding();
-
-    char literal[2];
-    for (int c = '!'; c <= '~'; ++c) {
-        const char *s = editorKey(c, 0, 1, literal);
-        assert(s);
-        if (c == '.') assert(!strcmp(s, "period"));
-        else if (c == '-') assert(!strcmp(s, "minus"));
-        else assert(s[0] == c && !s[1]);
-        for (unsigned bit = 1; bit <= 0x8000; bit *= 2)
-            if (bit & 0xd900) assert(!editorKey(c, bit, 1, literal));
-    }
-    assert(!editorKey('+', 0, 0, literal));
-    assert(!strcmp(editorKey('Z', 0x200, 0, literal), "Z"));
-    assert(!strcmp(editorKey(3, 0, 1, literal), "enter"));
-    assert(!editorKey(3, 0x1000, 1, literal));
     return 0;
 }

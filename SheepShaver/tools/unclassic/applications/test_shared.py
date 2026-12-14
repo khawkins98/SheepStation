@@ -1,4 +1,3 @@
-import base64
 import errno
 import io
 import os
@@ -6,7 +5,6 @@ import select
 import socket
 import tempfile
 import unittest
-import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext
 from pathlib import Path
@@ -83,7 +81,7 @@ class MacOwnerTests(unittest.TestCase):
         self.assertEqual(self.reply.getvalue(), "")
 
     def test_no_mac_spawn_or_signal(self):
-        hello = b"HELLO W 1 2 47fa29e8-38a1-40a2-be88-968868d22d60"
+        hello = b"HELLO T 1 2 47fa29e8-38a1-40a2-be88-968868d22d60"
         linux = Mock(pid=1)
         owner = self.owner
         self.assertIsNone(owner.poll())
@@ -107,7 +105,7 @@ class MacOwnerTests(unittest.TestCase):
             code = duo.shared(
                 Path("/tmp/work"),
                 None,
-                {"W": Mock()},
+                {"T": Mock()},
                 owner,
                 SimpleNamespace(boot="", live=""),
                 None,
@@ -178,7 +176,7 @@ class WorkspaceDrain(unittest.TestCase):
 
     def run_shared(self, listener):
         self.spawn.side_effect = [nullcontext(Mock(pid=1)), self.mac]
-        hello = b"HELLO W 1 2 47fa29e8-38a1-40a2-be88-968868d22d60"
+        hello = b"HELLO T 1 2 47fa29e8-38a1-40a2-be88-968868d22d60"
         with (
             workspace.in_use(self.root) as guard,
             patch.object(duo.run, "linux_args", return_value=[]),
@@ -191,7 +189,7 @@ class WorkspaceDrain(unittest.TestCase):
             return duo.shared(
                 self.root,
                 [],
-                {"W": listener},
+                {"T": listener},
                 SimpleNamespace(signum=0),
                 self.args,
                 None,
@@ -235,27 +233,10 @@ class Pair(unittest.TestCase):
             line = bytearray(b"UW KEY " + name + b" 0")
             self.assertTrue(duo.shared_allowed(line, True))
             self.assertFalse(duo.shared_allowed(line, False))
-            self.assertFalse(duo.wayland_bridge.allowed(line, True))
         for name in b"save open window quit ctrl".split():
             self.assertFalse(duo.shared_allowed(b"UW KEY " + name + b" 0", True))
         self.assertFalse(duo.shared_allowed(b"UW KEY find 1", True))
         self.assertFalse(duo.shared_allowed(b"UW KEY next 0\n", True))
-
-    def test_bad_compression(self):
-        decoder = duo.Colour()
-        with self.assertRaisesRegex(ValueError, "compression"):
-            decoder.apply(b"UR 1 YmFk")
-        self.assertEqual(decoder.revision, 0)
-        self.assertIsNone(decoder.previous)
-
-    def test_idle_slot_after_companion_loss(self):
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        live = SimpleNamespace(poll=lambda: None)
-        gone = SimpleNamespace(poll=lambda: 1)
-        duo.slot_worker("W", listener, live, self.cancel, gone, None)
-        self.assertEqual(listener.fileno(), -1)
 
     def test_boot_identity(self):
         slots = [(1, 11, "boot"), (2, 12, "boot"), (3, 13, "boot")]
@@ -276,58 +257,6 @@ class Pair(unittest.TestCase):
             s.settimeout(3)
             self.stack.enter_context(s)
         return a, b
-
-    def launch(self, label, n, **options):
-        peer, mac = self.pair()
-        pipe, writer = self.pair()
-        serial, guest = self.pair()
-        alive = SimpleNamespace(poll=lambda: None, stdout=serial, stdin=serial)
-        f = self.pool.submit(
-            duo.relay,
-            alive,
-            alive,
-            pipe,
-            peer,
-            self.cancel,
-            label == "W",
-            label,
-            n,
-            **options,
-        )
-        mac.sendall(b"UW PING 0\nUW GET 0 0\n")
-        self.assertEqual(writer.recv(64), b"UW GET 0 0\n")
-        return f, writer, mac, writer
-
-    def test_managed_exit_requires_credited_frame_and_current_identity(self):
-        for pid in (42, 43, None):
-            opts = duo.documents.relay_options("M", b"LIBRARY 42 /usr/bin/mousepad")
-            job, worker, mac, _ = self.launch("M", 1, **opts)
-            if pid:
-                worker.sendall(
-                    b"UT 1 42 5 1 0\nUR 1 "
-                    + base64.b64encode(zlib.compress(bytes(589824)))
-                    + b"\n"
-                )
-                left = 8 + 772 * 8
-                while left:
-                    data = mac.recv(left)
-                    self.assertTrue(data)
-                    left -= len(data)
-                mac.sendall(b"UW ACK 1 0\n")
-                self.assertEqual(worker.recv(64), b"UW ACK 1 0\n")
-            worker.sendall(f"UE CLOSED {pid or 42}\n".encode())
-            if pid == 42:
-                self.assertTrue(select.select([mac], [], [], 1)[0])
-                mac.sendall(b"UW PING 0\n")
-                with self.assertRaises(TimeoutError):
-                    job.result(0.1)
-                mac.sendall(b"UW KEY a 0\n")
-                self.assertEqual(mac.recv(8), bytes(4) + b"DONE")
-                mac.close()
-                job.result(2)
-            else:
-                with self.assertRaisesRegex(ValueError, "unconfirmed"):
-                    job.result(2)
 
     def test_orphan(self):
         clock = duo.MenuClock()
@@ -353,35 +282,6 @@ class Pair(unittest.TestCase):
         clock.finish(("W", 1), 171)
         self.assertFalse(clock.expired(170, 225))
 
-    def test_relaunch(self):
-        w, output, web, app = self.launch("W", 1)
-        c, unused, calc, gal = self.launch("C", 1)
-        calc.sendall(b"UW KEY ")
-        calc.close()
-        with self.assertRaisesRegex(ValueError, "partial"):
-            c.result(2)
-        fresh, writer, new, other = self.launch("C", 2)
-        new.sendall(b"UW KEY 7 0\n")
-        self.assertEqual(other.recv(64), b"UW KEY 7 0\n")
-        writer.close()
-        with self.assertRaisesRegex(ValueError, "frame stream"):
-            fresh.result(2)
-        web.sendall(b"UW KEY a 0\n")
-        self.assertEqual(app.recv(64), b"UW KEY a 0\n")
-        output.sendall(
-            b"UR 1 " + base64.b64encode(zlib.compress(bytes(589824))) + b"\n"
-        )
-        self.assertEqual(web.recv(8), b"\0\0\0\1\0\0\3\4")
-        left = 772 * 8
-        while left:
-            data = web.recv(left)
-            self.assertTrue(data)
-            left -= len(data)
-        web.sendall(b"UW ACK 1 0\n")
-        self.assertEqual(app.recv(64), b"UW ACK 1 0\n")
-        web.close()
-        w.result(2)
-
     def test_bootstrap(self):
         peer, mac = self.pair()
         with closing(select.kqueue()) as queue:
@@ -396,111 +296,13 @@ class Pair(unittest.TestCase):
             mac.close()
             self.assertTrue(queue.control(None, 1, 1)[0].flags & select.KQ_EV_EOF)
 
-    def test_barriers(self):
-        for tail in (
-            b"\nEND 2\n\nEND 1\n",
-            b"\nEND 1\nEXTRA",
-            b"\nEND 1\n\nEND 1\n",
-            b"\nEND 2\n",
-            b"\nEND 1\n",
-        ):
-            port = Mock()
-            port.recv.side_effect = [b"UR 6 incomplete" + tail[:3], tail[3:], b""]
-            with patch.object(duo.select, "select", return_value=([port], [], [])):
-                if tail == b"\nEND 1\n":
-                    self.assertIsNone(duo.end_slot(port, 1))
-                else:
-                    with self.assertRaises((ValueError, EOFError)):
-                        duo.end_slot(port, 1)
-            port.sendall.assert_called_once_with(b"STOP 1\n")
-
     def test_early(self):
         a, b = self.pair()
         b.sendall(b"START 1 77\n")
         with self.assertRaises(InterruptedError):
             duo.line_from(a, 1, lambda: True)
 
-    def test_broken_write(self):
-        a, b = self.pair()
-        b.close()
-        with self.assertRaises(OSError):
-            duo.send_record(a, b"UW GET 0 0\n")
-        self.assertEqual(a.fileno(), -1)
-
-    def test_blocked_reader(self):
-        w, output, web, app = self.launch("W", 1)
-        c, unused, calc, gal = self.launch("C", 1)
-        output.sendall(
-            b"UR 1 " + base64.b64encode(zlib.compress(os.urandom(589824))) + b"\n"
-        )
-        if not select.select([web], [], [], 2)[0]:
-            w.result(0.1)
-            self.fail()
-        calc.sendall(b"UW KEY 6 0\n")
-        self.assertEqual(gal.recv(64), b"UW KEY 6 0\n")
-        self.assertFalse(w.done())
-        calc.close()
-        c.result(1)
-
-    def test_port_reuse(self):
-        listen = socket.socket()
-        self.stack.enter_context(listen)
-        listen.bind(("127.0.0.1", 0))
-        listen.listen()
-        port, manager = self.pair()
-        live = SimpleNamespace(poll=lambda: None)
-        f = self.pool.submit(
-            duo.slot_worker, "C", listen, live, self.cancel, live, port
-        )
-
-        def connect():
-            return self.stack.enter_context(
-                socket.create_connection(listen.getsockname(), timeout=2)
-            )
-
-        first = connect()
-        self.assertEqual(duo.line_from(manager), b"GO 1")
-        first.close()
-        self.assertEqual(duo.line_from(manager), b"STOP 1")
-        second = connect()
-        manager.sendall(b"START 1 11\nUR 1 partial\nEN")
-        self.assertFalse(select.select([manager], [], [], 0.1)[0])
-        manager.sendall(b"D 1\n")
-        self.assertEqual(duo.line_from(manager), b"GO 2")
-        manager.sendall(b"START 2 22\nAPP 44 /usr/bin/galculator\nUW READY\n")
-        second.sendall(b"UW GET 0 0\n")
-        self.assertEqual(duo.line_from(manager), b"UW GET 0 0")
-        second.close()
-        self.assertEqual(duo.line_from(manager), b"STOP 2")
-        manager.sendall(b"\nEND 1\n\nEND 2\n")
-        f.result(2)
-        self.assertEqual(manager.recv(32), b"")
-
-    def test_expanded_slots_relay_and_memory(self):
-        for slot, hello in (
-            ("L", b"LIBRARY 51 /usr/lib/libreoffice/program/soffice.bin"),
-            ("P", b"LIBRARY 52 /usr/bin/gnome-2048"),
-        ):
-            pid = int(hello.split()[1])
-            opts = duo.documents.relay_options(slot, hello)
-            job, worker, mac, _ = self.launch(slot, 1, **opts)
-            worker.sendall(
-                f"UT 1 {pid} 5 1 0\nUR 1 ".encode()
-                + base64.b64encode(zlib.compress(bytes(589824)))
-                + b"\n"
-            )
-            left = 8 + 772 * 8
-            while left:
-                data = mac.recv(left)
-                self.assertTrue(data)
-                left -= len(data)
-            mac.sendall(b"UW ACK 1 0\n")
-            self.assertEqual(worker.recv(64), b"UW ACK 1 0\n")
-            worker.sendall(f"UE CLOSED {pid}\n".encode())
-            self.assertEqual(mac.recv(8), bytes(4) + b"DONE")
-            mac.close()
-            job.result(2)
-
+    def test_libreoffice_memory_limit(self):
         with (
             patch.object(duo.run, "linux_args", return_value=["-m", "4096M"]),
             patch.object(duo.sp, "Popen", side_effect=OSError) as spawn,
@@ -510,7 +312,7 @@ class Pair(unittest.TestCase):
             duo.shared(
                 Path("/tmp/work"),
                 None,
-                {"W": Mock(), "L": Mock()},
+                {"T": Mock(), "L": Mock()},
                 self.cancel,
                 SimpleNamespace(boot="", live=""),
                 None,

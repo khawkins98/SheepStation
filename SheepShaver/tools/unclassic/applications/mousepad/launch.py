@@ -1,27 +1,19 @@
-"""One disposable application session on an isolated Mac Gallery and offline Linux VM."""
+"""Launch and media preparation helpers for unclassic desktop profiles."""
 
-import argparse
-from contextlib import ExitStack
 import io
 import os
 from pathlib import Path
 import re
 import select
-import socket
 import string
-import subprocess as sp
-import sys
-import tarfile
-import tempfile
-import threading
-import time
-import zlib
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+sys_path = str(HERE.parent)
+import sys
+if sys_path not in sys.path:
+    sys.path.insert(0, sys_path)
 import shared
-import volumes
-from shared import run, wayland_bridge
+from shared import run
 from mousepad.profiles import EXPERIMENTS, MANIFEST, PROFILES, executable
 
 # Never enable these actions for a browser or forward arbitrary keysyms.
@@ -32,15 +24,18 @@ KEYS = frozenset(
 )
 
 
+def _click_allowed(line):
+    m = re.fullmatch(rb"UW CLICK ([0-9]{1,3}) ([0-9]{1,3})", line)
+    return bool(m and int(m[1]) < 512 and int(m[2]) < 384)
+
+
 def allowed(line, browser):
     if browser:
         return False
     if line.startswith(b"UW KEY ") and line.endswith(b" 0"):
         key = bytes(line[7:-2])
         return key in KEYS or re.fullmatch(rb"[A-Za-z0-9]", key) is not None
-    return line == b"UW GET 0 0" or (
-        line.startswith(b"UW CLICK ") and wayland_bridge.allowed(line, False)
-    )
+    return line == b"UW GET 0 0" or _click_allowed(line)
 
 
 # Keep the named period and minus tokens in both modes. All other
@@ -161,10 +156,12 @@ def prepare(args, work):
     if prepared:
         extra.append(("restore.sh", HERE.parent / "prepared/restore.sh"))
         print("Verified read-only installation", app, flush=True)
+    import tarfile
+
     with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
         for name, path in [
             ("helper", args.build / helper),
-            ("start.sh", HERE / "start.sh"),
+            ("start.sh", HERE.parent / "start.sh"),
             ("sway.conf", HERE / "sway.conf"),
         ] + extra:
             with path.open("rb") as src:
@@ -223,145 +220,3 @@ class Companion:
         if select.select([self.linux.stdout], [], [], 0)[0]:
             return 1
         return self.linux.poll()
-
-
-def serve(work, args, cancel):
-    clone, exchange = prepare(args, work)
-    command = run.linux_args(args.boot, work, False, args.live, work / "assets")
-    command[command.index("-m") + 1] = "4096M"
-    with ExitStack() as stack:
-        listener = stack.enter_context(socket.socket(socket.AF_UNIX))
-        listener.bind(str(work / "W"))
-        listener.listen(1)
-        sharing = getattr(args, "volume_build", None) is not None
-        command += ["-device", "virtio-serial-device,id=ucport"]
-        ports, ends = {}, []
-        for index, name in enumerate(("frames", "D") if sharing else ("frames",), 1):
-            port, end = socket.socketpair()
-            ports[name] = stack.enter_context(port)
-            ends.append(stack.enter_context(end))
-            command += [
-                "-chardev",
-                f"socket,id={name},fd={end.fileno()}",
-                "-device",
-                f"virtserialport,bus=ucport.0,nr={index},chardev={name},name=uc.{name}",
-            ]
-        linux = stack.enter_context(
-            sp.Popen(
-                command,
-                pass_fds=tuple(end.fileno() for end in ends),
-                stdin=sp.PIPE,
-                stdout=sp.PIPE,
-                bufsize=0,
-                start_new_session=True,
-            )
-        )
-        stack.callback(run.stop_linux, linux)
-        for end in ends:
-            end.close()
-        print("COMPANION", linux.pid, flush=True)
-        if getattr(args, "prepared", None):
-            shared.bootstrap(linux, cancel, prepared=args.app)
-        else:
-            shared.bootstrap(linux, cancel)
-        companion = Companion(linux)
-
-        def stopped():
-            return cancel.signum or companion.poll() is not None
-
-        try:
-            hello = shared.line_from(ports["frames"], 30, stopped)
-            views = Views(identity(hello, getattr(args, "app", None)))
-            if sharing:
-                # The root bootstrap enforces separate users. Check the
-                # dedicated service before offering either socket to the Mac.
-                greeting = shared.line_from(ports["D"], 10, stopped)
-                service = re.fullmatch(
-                    rb"HELLO D [1-9][0-9]{0,4} ([1-9][0-9]{0,9}) [a-f0-9-]{36}",
-                    greeting,
-                )
-                if not service or int(service[1]) == views.pid:
-                    raise ValueError("unexpected volume service")
-                volume = stack.enter_context(socket.socket(socket.AF_UNIX))
-                volume.bind(str(work / "D"))
-                volume.listen(1)
-        except InterruptedError:
-            if cancel.signum:
-                return 128 + cancel.signum
-            raise RuntimeError("application startup failed") from None
-        print("MAPPED", hello.decode(), flush=True)
-        cmd = run.application_command(args, work, clone, exchange)
-        if cancel.signum:
-            return 128 + cancel.signum
-        mac = stack.enter_context(shared.mac_session(args, cmd))
-        if sharing:
-            stop = threading.Event()
-            worker = threading.Thread(
-                target=volumes.relay, args=(volume, ports["D"], stop)
-            )
-            worker.start()
-        try:
-            while not stopped() and mac.poll() is None:
-                if select.select([listener], [], [], 0.2)[0]:
-                    peer, _ = listener.accept()
-                    # One image, one connection. Close the backlog before
-                    # accepting any input. A restart needs a new launcher.
-                    listener.close()
-                    with peer:
-                        shared.relay(
-                            mac,
-                            companion,
-                            ports["frames"],
-                            peer,
-                            cancel,
-                            False,
-                            "W",
-                            1,
-                            allowed=library_allowed
-                            if getattr(args, "app", None)
-                            else allowed,
-                            telemetry=views,
-                        )
-                    break
-        except (ValueError, OSError, zlib.error) as exc:
-            print("Application disconnected", type(exc).__name__, flush=True)
-        finally:
-            listener.close()
-            # D must retire with the isolated VM, even if Finder stays open
-            # after an editor crash or the user never opened Volume Sharing.
-            if sharing:
-                stop.set()
-                worker.join()
-                volume.close()
-            run.stop_linux(linux)
-        # Preserve native Mac work if the Linux helper exits or disconnects.
-        while mac.poll() is None and not cancel.signum:
-            time.sleep(0.2)
-        return 128 + cancel.signum if cancel.signum else mac.returncode
-
-
-def main():
-    os.umask(0o077)
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["system", "boot", "live", "build"]:
-        parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--repo", required=True, nargs=2, metavar=("TAR", "SHA256"))
-    parser.add_argument(
-        "--app",
-        choices=(*PROFILES, *EXPERIMENTS),
-        help="use a --library build and one approved application",
-    )
-    parser.add_argument("--vnc", action="store_true")
-    parser.add_argument("--timeout", type=int, default=900)
-    args = parser.parse_args()
-    cancel = run.admission(gui=not args.vnc)
-    print(
-        "Use sample text only. All files disappear when the Linux session ends.",
-        flush=True,
-    )
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-editor-") as tmp:
-        return serve(Path(tmp), args, cancel)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

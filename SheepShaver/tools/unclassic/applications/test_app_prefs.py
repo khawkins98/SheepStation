@@ -1,7 +1,5 @@
 """Red-team and unit tests for host-owned validated application preferences."""
 
-import json
-import os
 from pathlib import Path
 import tempfile
 import unittest

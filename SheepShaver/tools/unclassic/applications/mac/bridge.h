@@ -39,49 +39,6 @@ extern pascal OSErr GetFrontProcess(ProcessSerialNumber *);
 enum { suspendResumeMessage = 1, resumeFlag = 1 };
 #endif /* !UNCLASSIC_V3_HOST_TEST */
 
-#if !defined(UNCLASSIC_MANAGED) && !defined(UNCLASSIC_V3_HOST_TEST)
-#ifdef UNCLASSIC_WEB
-#define SLOT 'W'
-#else
-#define SLOT 'C'
-#endif
-static UInt32 generation, grant;
-static int transact(UInt32 regs[4], char op, const char *line, size_t count)
-{
-    if (!gt_host_present() || count > 31) return -1;
-    Str255 msg;
-    msg[0] = (unsigned char)(22 + count);
-    memcpy(msg + 1, "[UNCLASSIC2]", 12);
-    msg[13] = SLOT;
-    msg[14] = op;
-    memcpy(msg + 15, &generation, 4);
-    memcpy(msg + 19, &grant, 4);
-    if (count) memcpy(msg + 23, line, count);
-    memset(regs, 0, sizeof(UInt32) * 4);
-    CallUniversalProc((UniversalProcPtr)(void *)stub, 0x3f1, msg, regs);
-    if ((regs[0] & 0xffffff00u) != 0x55430000u) return -1;
-    return (int)(regs[0] & 255u);
-}
-static int terminalSession(char op)
-{
-    UInt32 regs[4];
-    int result = transact(regs, op, NULL, 0);
-    if (result != 0) return 0;
-    if (op == 'T') generation = regs[1];
-    if (op == 'A') grant = regs[1];
-    if (op == 'D') grant = 0;
-    return 1;
-}
-static int transfer(UInt32 regs[4], const char *out, size_t count)
-{
-    int n = transact(regs, out ? 'W' : 'R', out, count);
-    if (n < 0 || (out ? (n && (size_t)n != count) : n > 12)) return -1;
-    return n;
-}
-#endif /* !UNCLASSIC_MANAGED && !UNCLASSIC_V3_HOST_TEST */
-
-#if defined(UNCLASSIC_MANAGED) || defined(UNCLASSIC_V3_HOST_TEST)
-
 typedef void (*Uc3TransportFn)(const uint8_t *pstr_msg, uint32_t out_regs[4], void *ctx);
 
 typedef struct {
@@ -535,5 +492,4 @@ static inline size_t uc3_utf8_to_macroman(const uint8_t *src, size_t src_len,
     }
     return out;
 }
-#endif /* UNCLASSIC_MANAGED || UNCLASSIC_V3_HOST_TEST */
 #endif
