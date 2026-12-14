@@ -96,24 +96,30 @@ def installer(parent, action):
         path=str(kit / "state"),
         install=True,
     )
+
+    def unidentified(reason):
+        # Without a matching receipt, do not inspect or modify another
+        # directory's locks or registration, even on Disconnect.
+        return dict(
+            status,
+            connection="unknown",
+            busy=None,
+            install=False,
+            problem=reason + " Connection and activity are unknown. "
+            "If the Mac is running, choose Special > Shut Down in Finder. "
+            "Confirm no Mac is using the disk before recovery. Keep the entire folder intact.",
+        )
+
     if os.path.lexists(receipt):
         # This marker outlives Disconnect. Losing an installation must not
         # silently trigger a fresh, empty replacement at the same path.
         try:
             original = installed_identity(kit)
         except (ValueError, OSError):
-            status.update(
-                install=False,
-                problem="Restore the original workspace folder to reconnect. Your documents may be on its disk.",
-            )
-            return status
+            return unidentified("The original workspace could not be verified.")
     else:
         if os.path.lexists(kit):
-            status.update(
-                install=False,
-                problem="Setup found an existing workspace. Keep it intact and check its installation record.",
-            )
-            return status
+            return unidentified("Setup found a workspace without its installation record.")
         try:
             import provision
 

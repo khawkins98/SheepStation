@@ -468,6 +468,25 @@ class Provision(unittest.TestCase):
         self.assertEqual(connection.manage(parent, "setup")["connection"], "enabled")
         return parent / "Workspace"
 
+    def test_unidentified_installation_cannot_claim_idle_or_detach(self):
+        target = self.install_workspace()
+        record = target / "sheepstation.connection"
+        original = record.read_bytes()
+        receipt = target.parent / "installed"
+        receipt.unlink()
+        with workspace.directory(target / "state"):
+            for damaged in (False, True):
+                if damaged:
+                    receipt.write_bytes(b"damaged")
+                for action in ("status", "setup", "open", "disable", "uninstall"):
+                    status = connection.manage(target.parent, action)
+                    self.assertFalse(status["ready"])
+                    self.assertIsNone(status["busy"])
+                    self.assertEqual(status["connection"], "unknown")
+                    self.assertIn("Shut Down", status["problem"])
+                    self.assertNotIn("featured", status)
+                    self.assertEqual(record.read_bytes(), original)
+
     def test_featured_next_launch_snapshot(self):
         target = self.install_workspace()
         root = target / "state/.uc-packages"

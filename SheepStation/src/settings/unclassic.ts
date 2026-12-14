@@ -1,13 +1,13 @@
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 
 export interface UnclassicStatus {
-  connection: "absent" | "disabled" | "enabled";
+  connection: "absent" | "disabled" | "enabled" | "unknown";
   /** True only when the host has staged an offline installer for a new workspace. */
   install?: boolean;
   /** Software Center preference for the next launch of an installed kit. */
   featured?: 0 | 1 | 2 | 3;
   ready: boolean;
-  busy: boolean;
+  busy: boolean | null;
   path: string;
   problem: string | null;
 }
@@ -104,7 +104,7 @@ function nextLaunch(selection: UnclassicStatus["featured"]): string {
 export function renderUnclassic(view: UnclassicView): string {
   const { status, pending, error } = view;
   if (!status && !error) return "";
-  const connected = status && status.connection !== "absent";
+  const connected = status?.connection === "enabled" || status?.connection === "disabled";
   const enabled = status?.connection === "enabled";
   const problem = error || status?.problem || (status && !status.ready ? "The workspace is unavailable." : null);
   const install = status?.install;
@@ -151,7 +151,7 @@ export function renderUnclassic(view: UnclassicView): string {
           If setup stopped partway through, it cannot resume in an existing Workspace folder.</p>
       </details>` : ""}
       <div class="file-input">
-        ${status ? button(primary, label, true, available) : ""}
+        ${status && status.connection !== "unknown" ? button(primary, label, true, available) : ""}
         ${enabled ? button("disable", "Disable") : ""}
         ${connected ? button("uninstall", "Disconnect") : ""}
         ${blocked ? button("status", "Check Again") : ""}

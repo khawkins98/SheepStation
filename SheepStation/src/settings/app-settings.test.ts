@@ -361,6 +361,17 @@ describe("Unclassic workspace", () => {
     expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
   });
 
+  it("offers only a status check for an unidentified workspace", () => {
+    const html = renderAppSettings(context({ unclassic: {
+      status: { connection: "unknown", ready: false, busy: null, problem: "Missing record", path: "/demo" },
+      pending: null, error: null,
+    } }));
+    expect(html).toContain("Missing record");
+    expect(html).toContain("Check Again");
+    expect(html).not.toContain("Not connected");
+    expect(html).not.toMatch(/data-unclassic="(setup|enable|disable|open|uninstall)"/);
+  });
+
   it("keeps a partial workspace intact without offering to reinstall", () => {
     const html = workspace("absent", false, "Existing workspace");
     expect(html).toContain("cannot resume in an existing Workspace folder");

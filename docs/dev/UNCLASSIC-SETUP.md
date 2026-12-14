@@ -19,7 +19,7 @@ emulator chosen for other Macs.
 3. In Finder, open **Software Center** in the **Linux Applications**
    window. If the window is closed, open **Gallery → Linux Applications**.
    **Installed** shows the shortcuts available now. Double-click an app
-   to open it. Or type to search, use the arrow keys to select a result
+   row to open it. Or type to search, use the arrow keys to select a result
    and press Return or Command-O to open an installed app.
    Command-T shows the four document apps. Command-F searches the approved
    package index. A listing by itself cannot install or run code.
@@ -69,7 +69,11 @@ session or deletes the workspace, its packages, the setup media or any
 documents. Independent command-line tools remain independent. Quitting
 SheepStation alone does not shut down the workspace.
 
-For backup, shut down first. Keep the installation directory intact.
+Never attach the workspace disk to a different Mac or launch it separately.
+For backup, shut down first and confirm no process is using the disk.
+Keep the installation directory intact. If Settings cannot verify the
+installation record, it cannot determine activity or remove a registration.
+Confirm shutdown before recovering the original folder and its record.
 The working disk lives at `Workspace/state/.uc-packages/workspace.dsk`.
 Its installation record binds the original directory, configuration and
 disk identity. Moving the folder, substituting a backup disk or deleting
