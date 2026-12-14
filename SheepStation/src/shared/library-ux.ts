@@ -95,7 +95,7 @@ export function renderLaunchRecoveryBanner(input: LaunchRecoveryBannerInput): st
         <button class="btn btn-secondary btn-sm" data-action="show-help">Help</button>` : ""}
         ${errorBannerVmId ? `<button class="btn btn-secondary btn-sm" data-action="launch" data-id="${escapeAttr(errorBannerVmId)}">Retry Start</button>
         <button class="btn btn-secondary btn-sm" data-action="open-storage-recovery" data-id="${escapeAttr(errorBannerVmId)}">Review Media</button>` : ""}
-        <button class="btn btn-secondary btn-sm" data-action="bug-report" data-id="${escapeAttr(reportVmId)}">Create Bug Report…</button>
+        ${reportVmId ? `<button class="btn btn-secondary btn-sm" data-action="bug-report" data-id="${escapeAttr(reportVmId)}">Create Bug Report…</button>` : ""}
       </span>
     </div>`;
 }

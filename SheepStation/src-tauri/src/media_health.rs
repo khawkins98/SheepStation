@@ -259,6 +259,7 @@ pub fn check_profile_media_health(profile: &VmProfile) -> MediaHealthSummary {
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn test_profile(system_disk: &str) -> VmProfile {
@@ -295,16 +296,19 @@ mod tests {
         assert_eq!(healthy.status, MediaHealthStatus::Healthy);
         assert!(healthy.issues.is_empty());
 
-        let mut perms = fs::metadata(&disk_path).unwrap().permissions();
-        perms.set_mode(0o444);
-        fs::set_permissions(&disk_path, perms).unwrap();
-        let ro_summary = check_profile_media_health(&test_profile(disk_path.to_str().unwrap()));
-        assert_eq!(ro_summary.status, MediaHealthStatus::Error);
-        assert_eq!(ro_summary.issues[0].kind, MediaHealthIssueKind::ReadOnly);
+        #[cfg(unix)]
+        {
+            let mut perms = fs::metadata(&disk_path).unwrap().permissions();
+            perms.set_mode(0o444);
+            fs::set_permissions(&disk_path, perms).unwrap();
+            let ro_summary = check_profile_media_health(&test_profile(disk_path.to_str().unwrap()));
+            assert_eq!(ro_summary.status, MediaHealthStatus::Error);
+            assert_eq!(ro_summary.issues[0].kind, MediaHealthIssueKind::ReadOnly);
 
-        let mut rw = fs::metadata(&disk_path).unwrap().permissions();
-        rw.set_mode(0o644);
-        fs::set_permissions(&disk_path, rw).unwrap();
+            let mut rw = fs::metadata(&disk_path).unwrap().permissions();
+            rw.set_mode(0o644);
+            fs::set_permissions(&disk_path, rw).unwrap();
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

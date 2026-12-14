@@ -149,6 +149,15 @@ describe("renderLaunchRecoveryBanner", () => {
     });
     expect(html).toContain('data-action="bug-report"');
     expect(html).toContain("Create Bug Report…");
+
+    const emptyHtml = renderLaunchRecoveryBanner({
+      errorBanner: "No Macs configured",
+      errorBannerVmId: null,
+      selectedVmId: null,
+      emulatorUnavailable: false,
+      buildGuideUrl: "https://example.test/build",
+    });
+    expect(emptyHtml).not.toContain('data-action="bug-report"');
   });
 });
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import stylesCss from "./styles.css?raw";
+import workspaceCss from "./workspace.css?raw";
 
 function rule(css: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -9,9 +10,17 @@ function rule(css: string, selector: string): string {
 }
 
 describe("styles accessibility and zoom scaling", () => {
-  it("defines prefers-contrast: more rules for borders, text contrast, and focus rings", () => {
+  it("defines prefers-contrast: more rules after workspace.css base/light body tokens", () => {
     expect(stylesCss).toMatch(/@media \(prefers-contrast: more\)/);
     expect(stylesCss).toMatch(/\.inspector-toolbar__tab:focus-visible/);
+    const lightIdx = workspaceCss.indexOf("@media (prefers-color-scheme: light)");
+    const contrastIdx = workspaceCss.indexOf("@media (prefers-contrast: more)");
+    const contrastLightIdx = workspaceCss.indexOf(
+      "@media (prefers-contrast: more) and (prefers-color-scheme: light)",
+    );
+    expect(lightIdx).toBeGreaterThan(-1);
+    expect(contrastIdx).toBeGreaterThan(lightIdx);
+    expect(contrastLightIdx).toBeGreaterThan(contrastIdx);
   });
 
   it("defines --ss-zoom with relative root font scaling and non-clipping viewport containers", () => {

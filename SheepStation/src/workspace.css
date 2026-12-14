@@ -43,6 +43,26 @@ body {
     --ss-success: #256b29;
   }
 }
+@media (prefers-contrast: more) {
+  :root,
+  body {
+    --ss-text: #ffffff;
+    --ss-text-muted: #d8d8d8;
+    --ss-text-dim: #d8d8d8;
+    --ss-border: rgba(255, 255, 255, 0.45);
+    --ss-accent: #9cc2ff;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: light) {
+  :root,
+  body {
+    --ss-text: #000000;
+    --ss-text-muted: #2d2d30;
+    --ss-text-dim: #2d2d30;
+    --ss-border: rgba(0, 0, 0, 0.45);
+    --ss-accent: #0f449c;
+  }
+}
 
 body .btn {
   border-radius: 7px;

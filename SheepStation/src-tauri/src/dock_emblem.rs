@@ -227,24 +227,26 @@ pub fn render_dock_icon_png(emblem: DockEmblem) -> Result<Vec<u8>, String> {
 /// Update the macOS Dock icon on the AppKit main thread when the desired emblem changes.
 pub fn apply_dock_emblem(app: &tauri::AppHandle, emblem: Option<DockEmblem>) {
     {
-        let mut guard = LAST_APPLIED_EMBLEM.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = LAST_APPLIED_EMBLEM.lock().unwrap_or_else(|e| e.into_inner());
         if *guard == Some(emblem) {
             return;
         }
-        *guard = Some(emblem);
     }
 
     #[cfg(target_os = "macos")]
     {
-        // Pre-render/cache PNG bytes before dispatching onto the AppKit main thread.
+        // Pre-render/cache PNG bytes before committing state or dispatching onto AppKit main thread.
         let pre_rendered = match emblem {
             Some(kind) => match render_dock_icon_png(kind) {
                 Ok(bytes) => Some(bytes),
-                Err(_) => return,
+                Err(err) => {
+                    eprintln!("[dock-emblem] PNG composite failed: {err}");
+                    return;
+                }
             },
             None => None,
         };
-        let _ = app.run_on_main_thread(move || {
+        if let Err(err) = app.run_on_main_thread(move || {
             let Some(mtm) = objc2::MainThreadMarker::new() else {
                 return;
             };
@@ -265,8 +267,14 @@ pub fn apply_dock_emblem(app: &tauri::AppHandle, emblem: Option<DockEmblem>) {
                     ns_app.setApplicationIconImage(None);
                 },
             }
-        });
+        }) {
+            eprintln!("[dock-emblem] run_on_main_thread failed: {err}");
+            return;
+        }
     }
+
+    let mut guard = LAST_APPLIED_EMBLEM.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(emblem);
 
     #[cfg(not(target_os = "macos"))]
     {
