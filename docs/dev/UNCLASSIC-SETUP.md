@@ -90,7 +90,14 @@ private media for export. Set `SYSTEM` to the original clean, stopped
 system image and `SYSTEM_SHA256` to its independently verified digest.
 
 From the repository root, build the Settings executable in a dedicated
-Cargo target directory. Use canonical absolute paths on the same APFS
+Cargo target directory. Use a fresh `unclassic-dev` build from this exact
+checkout. The binary embeds the path to its original workspace controller.
+The helper checks the file and preserves a copy without running it, so it
+cannot detect a GUI built in a different checkout or with the wrong features.
+Dependency installation and builds may need network access. The preparation
+helper and installer use local inputs only.
+
+Use canonical absolute paths on the same APFS
 volume. Choose a new installation directory under a private parent
 you own (mode 0700). Keep the checkout in place after preparation.
 
@@ -106,7 +113,8 @@ installer="$LAB/Unclassic"
     --boot "$LAB/boot" --live "$ISO" --system "$SYSTEM" --system-sha256 "$SYSTEM_SHA256"
 ```
 
-The helper reads `site.tar` and its `site.pin` from the build. To use
+The helper reads `site.tar` and its `site.pin` from the build. The pin must
+name the canonical absolute path to the archive. To use
 an existing source `kit.json`, replace `--boot`, `--live` and `--system`
 and their values with `--use-kit-json`. Keep `--system-sha256` in both cases.
 Preparation leaves the source untouched and refuses existing destinations,

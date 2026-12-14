@@ -66,7 +66,7 @@ function workspaceGuide({ status, pending, error }: UnclassicView): string {
   }
   if (pending === "open") return "Opening workspace…";
   if (error || !status?.ready) return "After resolving the problem, choose Check Again.";
-  const finder = "In Mac OS 9 Finder, open Gallery → Linux Applications for Software Center and Terminal.";
+  const finder = "Look for Software Center and Terminal in the Linux Applications window. To reopen it, choose Gallery → Linux Applications in Finder.";
   if (status.busy) return `Workspace opening or in use. ${finder} Choose Special → Shut Down when finished.`;
   if (status.connection === "disabled") return "Enable Unclassic to open this workspace again.";
   if (status.connection === "enabled" && status.problem) return "Choose Open Workspace to try again.";

@@ -297,6 +297,7 @@ describe("Unclassic workspace", () => {
     expect(html).toMatch(/data-unclassic="disable"\s*>/);
     expect(html).toMatch(/data-unclassic="uninstall"\s*>/);
     expect(html).toContain("Special → Shut Down");
+    expect(html).toContain("Linux Applications window");
     expect(html).toContain("Gallery → Linux Applications");
     expect(html).toContain("Linux home and Gallery are temporary");
     expect(html).toContain("including system files");
