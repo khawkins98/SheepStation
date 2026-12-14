@@ -1,0 +1,97 @@
+# UnClassic FE67 v3 + Framed virtio-serial MUX Contract (Milestone 1)
+
+This document freezes the Milestone 1 wire contract across the three implementation streams:
+1. Classic Mac client (`SheepShaver/tools/unclassic/applications/mac/`)
+2. SheepShaver C++ engine + Tauri launcher (`SheepShaver/src/include/unclassic_sessions.h`, `SheepStation/src-tauri/src/unclassic_mac.rs`)
+3. Host RFB relay + Alpine headless Sway / `wayvnc` supervisor (`SheepShaver/tools/unclassic/applications/shared.py`, Linux `mux`)
+
+Canonical C/C++ constants live in [`SheepShaver/src/include/unclassic_abi_v3.h`](../../SheepShaver/src/include/unclassic_abi_v3.h).
+
+---
+
+## 1. Guest <-> Emulator `FE67` v3 ABI (`[UNCLASSIC3]`)
+
+All multi-byte fields on the wire are big-endian. Requests are passed as a Pascal string (`len <= 255`) to `M68K_EMUL_OP_DEBUG_STR` (`0xfe67`). Replies return in `D0..D3`.
+
+### 1.1 Request Header (28 bytes)
+
+| Offset | Size | Field | Notes |
+|---|---:|---|---|
+| `0` | 12 | `magic` | `"[UNCLASSIC3]"` |
+| `12` | 1 | `version` | `3` (`UC3_ABI_VERSION`) |
+| `13` | 1 | `op` | `Uc3Op` ASCII tag (`O, Q, P, F, I, Z, C, U, X, L, N`) |
+| `14` | 2 | `flags` | Op-specific subop/flags (`be16`) |
+| `16` | 4 | `session_id` | Dynamic session ID (`be32`, `0` on `Open`/`List`/`InstallRequest`) |
+| `20` | 4 | `generation` | Monotonic session generation (`be32`, `0` on `Open`/`List`/`InstallRequest`) |
+| `24` | 4 | `grant` | Focus grant token (`be32`, `0` unless required) |
+
+### 1.2 Reply Status (`D0`)
+
+- `0`: uninitialized, bad magic, or transport absent.
+- `(D0 & 0xFFFF8000) == 0x55430000`: Success (`low 15 bits` = op-specific flags/count).
+- `(D0 & 0xFFFF8000) == 0x55438000`: Explicit refusal (`low 15 bits` = `Uc3Error`).
+
+### 1.3 Operations
+
+| Op | Code | Request Payload (after 28-byte header) | `D0..D3` Reply |
+|---|---|---|---|
+| `Open` | `'O'` | `buf_addr(be32)`, `buf_len(be32)`, `width(be16)`, `height(be16)`, `row_bytes(be16)`, `pixel_depth(u8: 32 or 16)`, `app_id_len(u8: 1..64)`, `app_id` | `D0=ok`, `D1=session_id`, `D2=generation`, `D3=3` |
+| `Acquire` | `'Q'` | empty (`flags` bit 0 = request refresh) | `D0=ok \| acq_flags`, `D1=rev` (or `(w<<16)\|h` on `RESIZED`), `D2=(top<<16)\|left`, `D3=(bottom<<16)\|right` |
+| `Present` | `'P'` | `revision(be32)` | `D0=ok`, `D1=revision` |
+| `Focus` | `'F'` | empty (`flags`: `1`=acquire, `0`=release) | `D0=ok`, `D1=grant` (acquire) or `0` (release) |
+| `Input` | `'I'` | `flags=Uc3InputKind`; `KEY_DOWN/UP`: `mac_vkey(u8), key_flags(u8), modifiers(be16), char(u8), rsv(u8)`; `MODIFIERS`: `modifiers(be16)`; `POINTER_MOVE/BTN`: `x(be16), y(be16), buttons(u8), rsv(u8)`; `WHEEL`: `x,y,dx,dy(be16)`; `RELEASE_ALL`: `reason(be16)`; `MENU`: `active(u8), rsv(u8)` | `D0=ok` |
+| `Resize` | `'Z'` | `buf_addr(be32)`, `buf_len(be32)`, `width(be16)`, `height(be16)`, `row_bytes(be16)`, `pixel_depth(u8)`, `rsv(u8)` | `D0=ok`, `D1=generation` |
+| `ClipboardOp` | `'C'` | `flags=Uc3ClipOp`; `PUT`: `buf_addr(be32), byte_len(be32)`; `GET`: `buf_addr(be32), cap_len(be32)`; `ARM_COPY`: empty | `PUT/ARM`: `D0=ok`; `GET`: `D0=ok`, `D1=written`, `D2=total` |
+| `Pause` | `'U'` | empty (`flags`: `1`=pause, `0`=resume) | `D0=ok`, `D1=paused` |
+| `Close` | `'X'` | empty | `D0=ok` |
+| `List` / `InstallRequest` | `'L'` / `'N'` | Reserved for Milestone 2 (`UC3_ERR_UNSUPPORTED` in M1) | `D0=err` |
+
+### 1.4 Guest Memory & Coherent VM-ON Invariants
+
+1. `UnclassicSessions` registers no static `"WCMAGRLP"` slots; `Open` allocates a dynamic slot (`1..UC3_MAX_SESSIONS`) and opens an `O_NONBLOCK` `AF_UNIX` stream to `$NS_UNCLASSIC_DIR/uc3` (fallback `$NS_UNCLASSIC_PAIR/uc3`).
+2. `row_bytes < 0x4000`, `width` in `64..4095`, `height` in `64..4095`, `row_bytes >= width * (pixel_depth / 8)`, and `row_bytes * height <= buf_len <= 64 MiB`.
+3. Every guest buffer write (`Acquire` dirty rects, `ClipboardOp` `GET`) and read (`ClipboardOp` `PUT`) validates every 4 KiB page via `vm_guest_buffer_host_access_ex(..., VMGB_ACCESS_WRITE / VMGB_ACCESS_READ, ...)`, explicitly refusing:
+   - LowMem (`addr < 0x2000`)
+   - `ROM` (`[ROMBase, ROMBase + ROM_AREA_SIZE)`)
+   - `MMIO` (`vm_is_mmio()`)
+   - `SheepMem` (`[ns_sheepmem_data_base, ns_sheepmem_data_base + ns_sheepmem_data_size)`)
+   - `KernelDataAddr` (`[KernelDataAddr, +KERNEL_AREA_SIZE)`, `[KERNEL_DATA_BASE, +KERNEL_AREA_SIZE)`, `[KERNEL_DATA2_BASE, +KERNEL_AREA_SIZE)`)
+4. `EmulOpResetGuestServices()` retires all open sessions and re-arms both `UnclassicSessions` and `UnclassicBridge` cleanly across `Special -> Restart` (no `pair_sealed`).
+
+---
+
+## 2. Host Unix Socket Wire (`$NS_UNCLASSIC_DIR/uc3`)
+
+Each `Open` creates one `AF_UNIX` `SOCK_STREAM` connection framed as `[type: u16 BE][flags: u16 BE][len: u32 BE][payload: len bytes]`:
+
+- **Emulator -> Host**:
+  - `UC3H_OPEN (1)`: `session_id(u32), generation(u32), width(u16), height(u16), pixel_depth(u8), app_id_len(u8), app_id`
+  - `UC3H_PRESENT (5)`: `revision(u32)`
+  - `UC3H_FOCUS (6)`: `focused(u8)`
+  - `UC3H_INPUT (7)`: `kind(u8), flags(u8), payload(...)`
+  - `UC3H_RESIZE (8)`: `width(u16), height(u16), pixel_depth(u8), rsv(u8)`
+  - `UC3H_CLIP_PUT (9)`: UTF-8 bytes
+  - `UC3H_CLIP_ARM_COPY (10)`: empty
+  - `UC3H_PAUSE (12)`: `paused(u8)`
+  - `UC3H_CLOSE (13)`: empty
+  - `UC3H_MENU (14)`: `active(u8)`
+- **Host -> Emulator**:
+  - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by `rect_count` rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` in `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`).
+  - `UC3H_RESIZED (3)`: `width(u16), height(u16), flags(u16)`
+  - `UC3H_CLOSED (4)`: `reason(u32)`
+  - `UC3H_CLIP_DATA (11)`: UTF-8 bytes (emitted ONLY after `UC3H_CLIP_ARM_COPY` + `ServerCutText`).
+
+---
+
+## 3. Framed `virtio-serial` MUX (`uc.mux`)
+
+All graphical sessions between the host RFB relay and the Linux session supervisor share a single `virtio-serial` port (`uc.mux`) using 12-byte big-endian headers:
+
+`[channel_id: u16 BE][epoch: u32 BE][flags: u16 BE][len: u32 BE][payload: len bytes]` (`len <= 1 MiB`)
+
+- `channel_id == 0`: VM-level control (`UC3_MUX_HELLO` with `<euid> <pid> <boot_id>`).
+- `channel_id >= 1`: Per-session channel. Every `OPEN` increments `epoch` monotonically; both sides drop any frame whose `epoch != active_epoch[channel_id]`, preventing mid-frame crash bytes from desynchronizing a reused channel's `RFB 003.008` stream.
+- `UC3_MUX_OPEN (0x0002)`: Host -> Linux, payload `<app_id>\0<width>x<height>`.
+- `UC3_MUX_READY (0x0004)`: Linux -> Host, payload `<pid>` (after private Sway `xwayland disable` + `wayvnc --unix-socket` + approved executable `/proc/<pid>/exe` check).
+- `UC3_MUX_DATA (0x0001)`: Bidirectional raw RFB byte stream chunks.
+- `UC3_MUX_CLOSE (0x0008)` / `UC3_MUX_ERROR (0x0010)` / `UC3_MUX_RESET_ACK (0x0020)`: Clean process-group reap and epoch retirement barrier.
