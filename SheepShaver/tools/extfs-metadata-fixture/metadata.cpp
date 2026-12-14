@@ -1,5 +1,6 @@
 #include "sysdeps.h"
 #include "extfs.h"
+#include "extfs_defs.h"
 #include "prefs.h"
 
 #include <algorithm>
@@ -7,9 +8,11 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <sys/attr.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
@@ -36,9 +39,11 @@ const char *PrefsFindString(const char *name, int index)
     return extfs_root;
 }
 
-int32 PrefsFindInt32(const char *)
+int32 PrefsFindInt32(const char *name)
 {
-    std::abort();  // Filename conversion is outside these metadata calls.
+    if (std::strcmp(name, "name_encoding") == 0)
+        return 0;  // kCFStringEncodingMacRoman
+    std::abort();
 }
 
 uint8 ReadMacInt8(uint32 addr)
@@ -62,23 +67,51 @@ static constexpr auto extended_attr = "org.BasiliskII.ExtendedFinderInfo";
 static constexpr auto fork_attr = "com.apple.ResourceFork";
 static constexpr char data[] = "synthetic data fork";
 
+#ifdef FORCE_XATTR_ENOTSUP
+static int forced_xattr_errno = ENOTSUP;
+extern "C" ssize_t getxattr(const char *, const char *, void *, size_t, u_int32_t, int)
+{
+    errno = forced_xattr_errno;
+    return -1;
+}
+extern "C" int setxattr(const char *, const char *, const void *, size_t, u_int32_t, int)
+{
+    errno = forced_xattr_errno;
+    return -1;
+}
+extern "C" int removexattr(const char *, const char *, int)
+{
+    errno = forced_xattr_errno;
+    return -1;
+}
+#endif
+
 template<typename T>
 static void put_attr(const char *path, const char *name, const T &value)
 {
-    CHECK(setxattr(path, name, &value, sizeof(value), 0, 0) == 0);
+    int fd = open(path, O_RDONLY);
+    CHECK(fd >= 0);
+    CHECK(fsetxattr(fd, name, &value, sizeof(value), 0, 0) == 0);
+    close(fd);
 }
 
 template<typename T>
 static T read_attr(const char *path, const char *name)
 {
     T value{};
-    CHECK(getxattr(path, name, &value, sizeof(value), 0, 0) == sizeof(value));
+    int fd = open(path, O_RDONLY);
+    CHECK(fd >= 0);
+    CHECK(fgetxattr(fd, name, &value, sizeof(value), 0, 0) == sizeof(value));
+    close(fd);
     return value;
 }
 
 static void check_missing_attr(const char *path, const char *name)
 {
-    CHECK(getxattr(path, name, nullptr, 0, 0, 0) == -1 && errno == ENOATTR);
+    int fd = open(path, O_RDONLY);
+    CHECK(fd >= 0);
+    CHECK(fgetxattr(fd, name, nullptr, 0, 0, 0) == -1 && errno == ENOATTR);
+    close(fd);
 }
 
 static void write_file(const char *path, const void *value, size_t size)
@@ -128,13 +161,15 @@ static void check_xattrs()
         get_finfo(path, basic, extended, is_dir);
         // APFS delegates only the masked fields to native metadata. Missing
         // Basilisk xattrs in this mode leave defaults even when .finf exists.
+        // Folders must not receive file defaults (kHasBeenInited / fdLocation = -1),
+        // and native extendedFinderInfo bytes 8..9 (APFS extended_flags) must
+        // neither leak into guest records nor be clobbered by set_finfo.
         Info expected{};
-        expected[0][10] = expected[0][11] = expected[0][12] = expected[0][13] = 0xff;
+        if (!is_dir)
+            expected[0][10] = expected[0][11] = expected[0][12] = expected[0][13] = 0xff;
         const unsigned native_start = is_dir ? 8 : 0;
         std::copy(native[0].begin() + native_start, native[0].begin() + 10,
                   expected[0].begin() + native_start);
-        expected[1][8] = native[1][8];
-        expected[1][9] = native[1][9];
         CHECK(guest == expected);
 
         put_attr(path, basic_attr, emulated[0]);
@@ -146,8 +181,6 @@ static void check_xattrs()
 
         put_attr(path, extended_attr, emulated[1]);
         expected[1] = emulated[1];
-        expected[1][8] = native[1][8];
-        expected[1][9] = native[1][9];
         get_finfo(path, basic, extended, is_dir);
         CHECK(guest == expected);
 
@@ -159,8 +192,6 @@ static void check_xattrs()
         Info native_after = native;
         std::copy(update[0].begin() + native_start, update[0].begin() + 10,
                   native_after[0].begin() + native_start);
-        native_after[1][8] = update[1][8];
-        native_after[1][9] = update[1][9];
         CHECK(read_attr<Info>(path, native_attr) == native_after);
         guest = {};
         get_finfo(path, basic, extended, is_dir);
@@ -189,30 +220,155 @@ static void check_xattrs()
 
 static void check_finf()
 {
-    const char *path = "legacy";
-    write_file(path, data, sizeof(data));
-    const Info emulated = records('E', {0x03, 0x44});
-    const Info legacy = records('L', {0x02, 0x43});
-    const Info update = records('W', {0x04, 0x45});
-    put_attr(path, basic_attr, emulated[0]);
-    put_attr(path, extended_attr, emulated[1]);
-    guest = legacy;
-    set_finfo(path, basic, extended, false);
-    check_file(".finf/legacy", &legacy, sizeof(legacy));
+#ifndef FORCE_XATTR_ENOTSUP
+    std::fprintf(stderr, "finf check requires -DFORCE_XATTR_ENOTSUP\n");
+    std::exit(1);
+#else
+    for (int err : {ENOTSUP, EOPNOTSUPP}) {
+        forced_xattr_errno = err;
+        const char *path = err == ENOTSUP ? "legacy_enotsup" : "legacy_eopnotsupp";
+        const std::string finf_path = std::string(".finf/") + path;
+        write_file(path, data, sizeof(data));
+        const Info emulated = records('E', {0x03, 0x44});
+        const Info legacy = records('L', {0x02, 0x43});
+        const Info update = records('W', {0x04, 0x45});
+        put_attr(path, basic_attr, emulated[0]);
+        put_attr(path, extended_attr, emulated[1]);
+        guest = legacy;
+        set_finfo(path, basic, extended, false);
+        check_file(finf_path.c_str(), &legacy, sizeof(legacy));
 
+        guest = {};
+        get_finfo(path, basic, extended, false);
+        CHECK(guest == legacy);
+        guest = update;
+        set_finfo(path, basic, 0, false);
+        const Info expected = {update[0], legacy[1]};
+        check_file(finf_path.c_str(), &expected, sizeof(expected));
+        guest = {};
+        get_finfo(path, basic, extended, false);
+        CHECK(guest == expected);
+        CHECK(read_attr<Record>(path, basic_attr) == emulated[0]);
+        CHECK(read_attr<Record>(path, extended_attr) == emulated[1]);
+        check_file(path, data, sizeof(data));
+    }
+#endif
+}
+
+struct FinderAttrBuf {
+    uint32 length;
+    Record finderInfo;
+    Record extendedFinderInfo;
+};
+
+static void check_extended_flags()
+{
+    for (bool is_dir : {false, true}) {
+        const char *path = is_dir ? "eflags_dir" : "eflags_file";
+        if (is_dir)
+            CHECK(mkdir(path, 0700) == 0);
+        else
+            write_file(path, data, sizeof(data));
+
+        struct attrlist al{};
+        al.bitmapcount = ATTR_BIT_MAP_COUNT;
+        al.commonattr = ATTR_CMN_FNDRINFO;
+        FinderAttrBuf ab{};
+        CHECK(getattrlist(path, &al, &ab, sizeof(ab), 0) == 0);
+        ab.extendedFinderInfo[8] = 0x5a;
+        ab.extendedFinderInfo[9] = 0xa5;
+        CHECK(setattrlist(path, &al, ab.finderInfo.data(), 2 * sizeof(Record), 0) == 0);
+
+        guest = records('X', {0x12, 0x34});
+        set_finfo(path, basic, extended, is_dir);
+
+        FinderAttrBuf after{};
+        CHECK(getattrlist(path, &al, &after, sizeof(after), 0) == 0);
+        CHECK(after.extendedFinderInfo[8] == 0x5a);
+        CHECK(after.extendedFinderInfo[9] == 0xa5);
+
+        guest = {};
+        get_finfo(path, basic, extended, is_dir);
+        CHECK(guest[1][8] == 0x12);
+        CHECK(guest[1][9] == 0x34);
+    }
+}
+
+static void check_folder_flags()
+{
+    CHECK(mkdir("plain_folder", 0700) == 0);
+    guest = records('Z', {0x99, 0x88});
+    get_finfo("plain_folder", basic, extended, true);
+    const uint16 flags = (uint16(guest[0][8]) << 8) | guest[0][9];
+    CHECK((flags & kHasBeenInited) == 0);
+    CHECK(guest[0][10] == 0 && guest[0][11] == 0 && guest[0][12] == 0 && guest[0][13] == 0);
+
+    guest = records('Z', {0x99, 0x88});
+    get_finfo("missing_folder", basic, 0, true);
+    const uint16 missing_flags = (uint16(guest[0][8]) << 8) | guest[0][9];
+    CHECK((missing_flags & kHasBeenInited) == 0);
+    CHECK(guest[0][10] == 0 && guest[0][11] == 0 && guest[0][12] == 0 && guest[0][13] == 0);
+}
+
+static void check_ext_and_alias()
+{
+    write_file("upper.TXT", data, sizeof(data));
     guest = {};
-    get_finfo(path, basic, extended, false);
-    CHECK(guest == legacy);
-    guest = update;
-    set_finfo(path, basic, 0, false);
-    const Info expected = {update[0], legacy[1]};
-    check_file(".finf/legacy", &expected, sizeof(expected));
+    get_finfo("upper.TXT", basic, 0, false);
+    const uint32 got_type = (uint32(guest[0][0]) << 24) | (uint32(guest[0][1]) << 16) |
+                            (uint32(guest[0][2]) << 8) | guest[0][3];
+    const uint32 got_creator = (uint32(guest[0][4]) << 24) | (uint32(guest[0][5]) << 16) |
+                               (uint32(guest[0][6]) << 8) | guest[0][7];
+    CHECK(got_type == FOURCC('T', 'E', 'X', 'T'));
+    CHECK(got_creator == FOURCC('t', 't', 'x', 't'));
+
+    write_file("alias_empty", data, sizeof(data));
+    Info alias_native{};
+    alias_native[0][8] = uint8(kIsAlias >> 8);
+    alias_native[0][9] = uint8(kIsAlias & 0xff);
+    put_attr("alias_empty", native_attr, alias_native);
+    CHECK(get_rfork_size("alias_empty") == 0);
     guest = {};
-    get_finfo(path, basic, extended, false);
+    get_finfo("alias_empty", basic, 0, false);
+    CHECK((guest[0][8] & uint8(kIsAlias >> 8)) == 0);
+
+    write_file("alias_with_rsrc", data, sizeof(data));
+    std::array<uint8, 4> rf = {0x01, 0x02, 0x03, 0x04};
+    put_attr("alias_with_rsrc", fork_attr, rf);
+    put_attr("alias_with_rsrc", native_attr, alias_native);
+    CHECK(get_rfork_size("alias_with_rsrc") == 4);
+    guest = {};
+    get_finfo("alias_with_rsrc", basic, 0, false);
+    CHECK((guest[0][8] & uint8(kIsAlias >> 8)) != 0);
+}
+
+static void check_filename_conv()
+{
+    CHECK(host_encoding_to_macroman(nullptr) == nullptr);
+    CHECK(macroman_to_host_encoding(nullptr) == nullptr);
+    const char *converted = host_encoding_to_macroman("test\xf0\x9f\x98\x80.txt");
+    CHECK(converted != nullptr);
+    const std::string out(converted);
+    CHECK(out.find("\xf0\x9f\x98\x80") == std::string::npos);
+    CHECK(out.rfind("test?", 0) == 0);
+    CHECK(out.size() >= 9 && out.substr(out.size() - 4) == ".txt");
+    for (size_t i = 4; i < out.size() - 4; ++i)
+        CHECK(out[i] == '?');
+}
+
+static void check_dynamic_xattrs()
+{
+    check_missing_attr(".", "org.BasiliskII.TestAttr");
+    write_file("dyn_file", data, sizeof(data));
+    guest = records('D', {0x11, 0x22});
+    set_finfo("dyn_file", basic, extended, false);
+    CHECK(read_attr<Record>("dyn_file", basic_attr) == guest[0]);
+    CHECK(read_attr<Record>("dyn_file", extended_attr) == guest[1]);
+    CHECK(access(".finf/dyn_file", F_OK) == -1 && errno == ENOENT);
+    const Info expected = guest;
+    guest = {};
+    get_finfo("dyn_file", basic, extended, false);
     CHECK(guest == expected);
-    CHECK(read_attr<Record>(path, basic_attr) == emulated[0]);
-    CHECK(read_attr<Record>(path, extended_attr) == emulated[1]);
-    check_file(path, data, sizeof(data));
 }
 
 template<size_t N>
@@ -278,14 +434,22 @@ int main(int argc, char **argv)
     }
     CHECK(chdir(argv[2]) == 0);
     const std::string mode = argv[1];
-    // An absent extfs preference exercises the shipped helper-mode selector
-    // on APFS without intercepting any xattr or Finder-info syscall.
-    extfs_root = mode == "finf" ? nullptr : ".";
+    extfs_root = (mode == "dynamic_xattrs") ? nullptr : ".";
     extfs_init();
     if (mode == "xattrs")
         check_xattrs();
     else if (mode == "finf")
         check_finf();
+    else if (mode == "extended_flags")
+        check_extended_flags();
+    else if (mode == "folder_flags")
+        check_folder_flags();
+    else if (mode == "ext_and_alias")
+        check_ext_and_alias();
+    else if (mode == "filename_conv")
+        check_filename_conv();
+    else if (mode == "dynamic_xattrs")
+        check_dynamic_xattrs();
     else {
         CHECK(mode == "rsrc");
         check_forks();

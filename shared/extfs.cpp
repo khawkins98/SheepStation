@@ -3661,16 +3661,17 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 	if (result != noErr)
 		return result;
 
-	// Does the file already exist?
-	if (access(full_path, F_OK) == 0)
-		return dupFNErr;
-
-	// Create file
-	int fd = creat(full_path, 0666);
+	// Create file atomically with O_EXCL to avoid the access()+creat() TOCTOU race
+	// and refuse dangling symlinks with EEXIST (dupFNErr).
+	// Tier 3 port of Alexei Svitkine (asvitkine), asvitkine/macemu 01c0f9ba3e,
+	// `asvitkine/macemu#16` (GPL-2.0-or-later); preserves #89 retire_fsitem/trace.
+	int fd = open(full_path, O_CREAT | O_EXCL | O_WRONLY, 0666);
 	const int create_errno = errno;
 	save_trace_field("host-creat", fd >= 0, fd < 0 ? create_errno : 0);
 	if (fd < 0) {
-		retire_fsitem(fs_item);
+		if (create_errno != EEXIST)
+			retire_fsitem(fs_item);
+		errno = create_errno;
 		return errno2oserr();
 	} else {
 		close(fd);
@@ -3832,11 +3833,12 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 	if (fs_item->id <= ROOT_ID || fs_item->parent == NULL)
 		return wPrErr;
 
-	// Save path of existing item and verify it still exists on host
+	// Save path of existing item and verify it still exists on host (using lstat
+	// so symlinks carry their own st_dev/st_ino rather than their target's).
 	char old_path[MAX_PATH_LENGTH];
 	strcpy(old_path, full_path);
 	struct stat src_st;
-	if (stat(old_path, &src_st) < 0) {
+	if (lstat(old_path, &src_st) < 0) {
 		if (errno == ENOENT || errno == ENOTDIR)
 			retire_fsitem(fs_item);
 		return errno2oserr();
@@ -3885,15 +3887,23 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 	}
 	const std::string new_host_str = host_cand;
 
-	// Check collision with a different item, vs same-item case-only rename
+	// Check collision with a different item, vs same-item case-only rename.
+	// Compare lstat (st_dev, st_ino) so case-only renames on case-insensitive APFS
+	// see self-identity without spurious dupFNErr while distinct files (including
+	// broken symlinks and symlinks to the same target) still return dupFNErr.
+	// Tier 3 port of Alexei Svitkine (asvitkine), asvitkine/macemu 01c0f9ba3e,
+	// `asvitkine/macemu#16` (GPL-2.0-or-later); preserves #89 in-place CNID preservation.
 	if (dst_item != fs_item) {
-		const bool exists = (access(full_path, F_OK) == 0);
+		struct stat dst_st;
+		const bool dst_present = (lstat(full_path, &dst_st) == 0);
+		const bool same_entry = dst_present &&
+			dst_st.st_dev == src_st.st_dev && dst_st.st_ino == src_st.st_ino;
 		if (dst_item->parent != fs_item->parent) {
-			if (!exists)
+			if (!dst_present)
 				retire_fsitem(dst_item);
-			return exists ? dupFNErr : badMovErr;
+			return dst_present ? dupFNErr : badMovErr;
 		}
-		if (exists)
+		if (dst_present && !same_entry)
 			return dupFNErr;
 		// Do not leave a transient destination FSItem in the catalog
 		retire_fsitem(dst_item);
@@ -3902,6 +3912,14 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 	// Build target host path under fs_item->parent using exact requested casing
 	get_path_for_fsitem(fs_item->parent);
 	add_path_comp(new_host_str.c_str());
+
+	// Also guard the final target path (even when dst_item == fs_item, e.g. a
+	// distinct case-differing entry or broken symlink on disk) using lstat identity.
+	struct stat target_st;
+	if (lstat(full_path, &target_st) == 0 &&
+	    (target_st.st_dev != src_st.st_dev || target_st.st_ino != src_st.st_ino)) {
+		return dupFNErr;
+	}
 
 	D(bug("  renaming %s -> %s\n", old_path, full_path));
 	bool renamed = true;
