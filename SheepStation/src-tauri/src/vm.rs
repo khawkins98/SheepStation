@@ -4096,6 +4096,25 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         crate::prefs::save_prefs(&prefs_path, &pf)?;
     }
 
+    // A duplicated Mac with its own fresh PRAM resets Mac OS time zone state, so do
+    // not carry over tz_installed when creating a fresh NVRAM device.
+    let duplicated_installed = if copy_device.is_some() {
+        source.guest_tools_installed.as_ref().and_then(|g| {
+            let trimmed = crate::guest_tools::InstalledGuestTools {
+                disc_version: g.disc_version,
+                cert_installed: g.cert_installed,
+                tz_installed: false,
+            };
+            if trimmed.disc_version.is_none() && !trimmed.cert_installed {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+    } else {
+        source.guest_tools_installed.clone()
+    };
+
     let new_profile = VmProfile {
         id: new_id,
         name: new_name.to_string(),
@@ -4167,7 +4186,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         native_nvram_device: copy_device,
         native_nvram_disabled: false,
         guest_tools_seen: source.guest_tools_seen,
-        guest_tools_installed: source.guest_tools_installed,
+        guest_tools_installed: duplicated_installed,
         guest_tools_prompt_dismissed: source.guest_tools_prompt_dismissed,
         console_transport: source.console_transport,
     };
@@ -6501,9 +6520,19 @@ mod tests {
     fn duplicate_gives_the_copy_a_fresh_device_and_never_copies_the_store_isolated_worker() {
         with_temp_dir(|_| with_sheep_cli(|| {
             let source = create_profile(&native_nvram_request()).unwrap();
+            let _ = record_guest_tools_installed(&source.id, 7, true, true).unwrap();
             let state = vm_dir_for(&source.id).join(crate::nvram_ownership::STATE_DIR);
             fs::write(state.join("state.v1"), b"source PRAM").unwrap();
             let copy = duplicate_profile(&source.id, "Copy").unwrap();
+            assert_eq!(
+                copy.guest_tools_installed,
+                Some(crate::guest_tools::InstalledGuestTools {
+                    disc_version: Some(7),
+                    cert_installed: true,
+                    tz_installed: false,
+                }),
+                "fresh-NVRAM duplicate resets tz_installed while preserving cert_installed"
+            );
             let fresh = copy.native_nvram_device.clone().expect("copy of an On Mac gets a device");
             assert_ne!(Some(fresh.as_str()), source.native_nvram_device.as_deref());
             assert!(!copy.native_nvram_disabled);

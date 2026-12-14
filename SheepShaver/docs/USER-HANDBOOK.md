@@ -645,11 +645,13 @@ setup steps read from `Guest Tools Index`:
 - If SheepSSL has not created `SheepStation CA.crt` yet, **Secure Web Certificate** starts
   unchecked with `(CA not ready)` so you are not stuck on an unavailable certificate.
 - Steps run in one of two modes:
-  - **Automatic-advance steps (`"run"`):** used for **Set Time Zone**, **Shared Folder Helper**,
-    and **Guest System Report**. The wizard launches the tool, waits cooperatively while you answer
-    its dialogs, and advances automatically as soon as that tool quits.
+  - **Automatic-advance steps (`"run"`):** used for **Set Time Zone**, **SheepStation Printer**,
+    **Shared Folder Helper**, and **Guest System Report**. The wizard launches the tool, waits
+    cooperatively while you answer its dialogs, and advances automatically as soon as that tool
+    quits.
   - **Interactive steps (`"interactive"`):** used for **Secure Web Certificate**, **Network
-    Check**, **Desktop Setup**, **System Preset**, and **Get Classic Software**. The wizard launches
+    Check**, **Desktop Setup**, **System Preset**, **Finder Hibernate Menu**, **Get Classic
+    Software**, and **SheepStation Settings**. The wizard launches
     the tool and waits at a prompt so you can complete browser certificate dialogs, adjust
     **TCP/IP**, personalize your Desktop, preview or apply extension presets, or choose and copy
     classic software before choosing **Next** (or stopping the wizard).
@@ -669,7 +671,7 @@ directly.
 | **Secure Web Certificate** | Installs this host's SheepStation CA certificate in Netscape Navigator 4.77 and/or Internet Explorer 5 via each browser's own certificate dialog (`Install Certificate` defaults to **Both** or **Choose One...**, alongside `Install in Netscape`, `Install in Internet Explorer`, `SheepStation CA.crt`, `Fingerprints`; fallback `http://10.0.2.2:4430/`). See [Secure websites (SheepSSL)](#secure-websites-sheepssl). | Checked (`interactive`; unchecked if CA not ready) |
 | **Classic Web Starter** | Provides `Open Start Page` (finder-safe launcher), `Start Page.html`, and `Bookmarks.html` (`SheepStation Classic Web` bookmark folder) in classic HTML for Navigator 4.77 and IE5, linking both plain `http://` classic sites and SheepSSL `https://` sites. | Standalone (open from its folder) |
 | **Set Time Zone** | Reads the host-generated `Host Time Zone` file (`SHEEPSTATION-TIMEZONE/1`), compares your Mac's current setting with the host's GMT offset and Daylight Saving Time, and updates `WriteLocation` (preserving latitude/longitude) on confirmation. | Checked (`run`) |
-| **SheepStation Printer** | Installs the `SheepStation PDF` PostScript Printer Description (PPD) into `System Folder:Extensions:Printer Descriptions`, creates and selects the `SheepStation PDF` LPR desktop printer (`10.0.2.2`, queue `sheepstation`), and offers **Print Test Page** to verify end-to-end PDF output. Includes `Read Me` with manual Desktop Printer Utility fallback steps. | Checked (`run`; applies when PDF Printer is on with Internet NAT) |
+| **SheepStation Printer** | Installs the `SheepStation PDF` PostScript Printer Description (PPD) into `System Folder:Extensions:Printer Descriptions` (also includes an optional `SheepStation Architectural` large-format PPD in its folder for manual install), creates and selects the `SheepStation PDF` LPR desktop printer (`10.0.2.2`, queue `sheepstation`), and offers **Print Test Page** to verify end-to-end PDF output. Includes `Read Me` with manual Desktop Printer Utility fallback steps. | Checked (`run`; applies when PDF Printer is on with Internet NAT) |
 | **Network Check** | Queries Open Transport (`OTInetGetInterfaceInfo`) for IP address, subnet mask, router, and DNS server, probes SheepSSL bridge reachability at `http://10.0.2.2:4430/`, and provides an **Open TCP/IP** button to open `System Folder:Control Panels:TCP/IP` directly. | Checked (`interactive`) |
 | **Shared Folder Helper** | Checks whether SheepStation's ExtFS `Unix` shared volume is mounted, offers **Open Unix** in Finder or **Make Alias…** to place a `Unix` alias on the Desktop or in `Apple Menu Items` (asking before replacing an existing item), or explains how to configure **Mac Settings → Shared Folders** while stopped. | Checked (`run`) |
 | **Desktop Setup** | Personalizes your Mac OS 9 Desktop: creates a `Classic Mac Links` Desktop folder of native Internet Location shortcuts (Macintosh Garden, Mac OS 9 Lives, FrogFind, 68k.news, SheepStation, and SheepStation Secure Web), reversibly moves stock Mac OS 9 Desktop aliases (`Register with Apple`, `Browse the Internet`, `Mail`, `QuickTime Player`) into `Unused Desktop Items`, and installs four SheepStation artworks into `System Folder:Appearance:Desktop Pictures:` while setting your chosen wallpaper via Appearance. | Unchecked (`interactive`) |
@@ -691,7 +693,7 @@ When a newer release ships an updated disc or component:
 
 ### Ejecting and reversing changes
 
-Guest Tools installs **zero extensions, zero INITs, and zero background software**. When you are
+Guest Tools installs **zero background daemons** and only adds files you opt into during setup (such as **Finder Hibernate Menu**'s optional `SheepStation Hibernate` INIT or **SheepStation Settings** if copied on disk). When you are
 done, select **SheepStation Guest Tools** in Finder and choose **Special → Eject** (Command-E),
 then click **Eject Disc** in SheepStation. Each component is individually reversible:
 

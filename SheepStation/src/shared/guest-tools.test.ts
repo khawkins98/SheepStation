@@ -304,5 +304,14 @@ describe("Guest Tools surfaces", () => {
     expect(html).toContain('id="guest-tools-install-status"');
     expect(html).toContain('data-guest-tools-install-status="installed"');
     expect(html).toContain("Time zone: synced");
+
+    expect(shouldPromptGuestTools(mac(), true, status(true, {
+      seenDiscVersion: null,
+      installedDiscVersion: 7,
+    }), false)).toBe(false);
+    expect(shouldPromptGuestTools(mac(), true, status(true, {
+      seenDiscVersion: null,
+      certInstalled: true,
+    }), false)).toBe(false);
   });
 });

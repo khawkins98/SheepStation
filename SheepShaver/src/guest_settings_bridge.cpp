@@ -277,7 +277,7 @@ bool parse_guest_tools_installed_args(const char *args, size_t args_len, char *c
 		}
 	}
 
-	if (!seen_disc || !seen_cert || !seen_tz)
+	if (!seen_disc || !seen_cert || !seen_tz || (disc == 0 && cert == 0 && tz == 0))
 		return false;
 
 	const int written = snprintf(canonical_out, canonical_cap, "disc=%lu cert=%d tz=%d", disc, cert, tz);

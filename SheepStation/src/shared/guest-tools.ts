@@ -98,6 +98,9 @@ export function shouldPromptGuestTools(
 ): boolean {
   if (!running || promptedThisSession || vm.guest_tools_prompt_dismissed) return false;
   if (!status || status.seenDiscVersion != null) return false;
+  if (status.installedDiscVersion != null || status.certInstalled || status.tzInstalled) {
+    return false;
+  }
   return guestToolsReadiness(vm, running, status).enabled;
 }
 

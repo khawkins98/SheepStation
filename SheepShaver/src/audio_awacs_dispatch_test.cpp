@@ -509,8 +509,10 @@ bool test_callback_op_dispatch()
 
 bool test_awacs_macrisc_register_constants()
 {
-	// Cross-checked against mamedev/mame src/mame/apple/awacs_macrisc.cpp (BSD-3-Clause).
-	CHECK(AUDIO_AWACS_REGISTER_1_MUTE == 0x100u);
+	// Cross-checked against linux/sound/ppc/awacs.h and mamedev/mame awacs_macrisc.cpp (BSD-3-Clause).
+	CHECK(AUDIO_AWACS_REGISTER_1_SPEAKER_MUTE == 0x080u);
+	CHECK(AUDIO_AWACS_REGISTER_1_HEADPHONE_MUTE == 0x200u);
+	CHECK(AUDIO_AWACS_REGISTER_1_MUTE_MASK == (0x080u | 0x200u));
 	CHECK(AUDIO_AWACS_STATUS_CODEC_READY == (1u << 22));
 	CHECK(AUDIO_AWACS_STATUS_REVISION_SHIFT == 12u);
 	CHECK(AUDIO_AWACS_REVISION_AWACS == 2u);
@@ -545,8 +547,10 @@ bool test_awacs_macrisc_register_constants()
 	CHECK(audio_awacs_decode_reg7_address(reg7_read) == 5u);
 	CHECK(audio_awacs_encode_reg7_readback(0x13u, false) == (3u << 1));
 
-	CHECK(audio_awacs_reg1_is_muted(AUDIO_AWACS_REGISTER_1_MUTE));
-	CHECK(!audio_awacs_reg1_is_muted(0x0ffu));
+	CHECK(audio_awacs_reg1_is_muted(AUDIO_AWACS_REGISTER_1_SPEAKER_MUTE));
+	CHECK(audio_awacs_reg1_is_muted(AUDIO_AWACS_REGISTER_1_HEADPHONE_MUTE));
+	CHECK(!audio_awacs_reg1_is_muted(0x100u)); // Reserved bit 8 is not mute in HW.
+	CHECK(!audio_awacs_reg1_is_muted(0x07fu));
 	CHECK(!audio_awacs_reg6_is_low_power(0u));
 	CHECK(audio_awacs_reg6_is_low_power(AUDIO_AWACS_REGISTER_6_DOZE));
 	CHECK(audio_awacs_reg6_is_low_power(AUDIO_AWACS_REGISTER_6_IDLE));

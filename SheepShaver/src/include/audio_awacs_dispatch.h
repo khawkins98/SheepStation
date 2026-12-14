@@ -528,11 +528,16 @@ static inline bool audio_awacs_dispatch_callback_op(
 }
 
 // AWACS / Screamer MacRISC codec control and status bitfield constants.
-// Provenance: cross-checked against mamedev/mame
+// Provenance: cross-checked against linux/sound/ppc/awacs.h (speaker mute bit 7 = 0x080,
+// headphone mute bit 9 = 0x200; bit 8 = 0x100 reserved) and mamedev/mame
 // src/mame/apple/awacs_macrisc.cpp (BSD-3-Clause, copyright R. Belmont,
-// e.g. commit 55d4cd5fd1). These pure constants and encode/decode helpers
-// provide offline bitfield verification without altering runtime MMIO dispatch.
-static constexpr uint32_t AUDIO_AWACS_REGISTER_1_MUTE = 0x100u;
+// commit 55d4cd5fd1, which used 0x100 for REGISTER_1_MUTE; status/reg6/reg7 shifts match).
+// These pure constants and encode/decode helpers provide offline bitfield verification
+// without altering runtime MMIO dispatch.
+static constexpr uint32_t AUDIO_AWACS_REGISTER_1_SPEAKER_MUTE = (1u << 7);
+static constexpr uint32_t AUDIO_AWACS_REGISTER_1_HEADPHONE_MUTE = (1u << 9);
+static constexpr uint32_t AUDIO_AWACS_REGISTER_1_MUTE_MASK =
+    (AUDIO_AWACS_REGISTER_1_SPEAKER_MUTE | AUDIO_AWACS_REGISTER_1_HEADPHONE_MUTE);
 static constexpr uint32_t AUDIO_AWACS_REGISTER_6_DOZE = (1u << 0);
 static constexpr uint32_t AUDIO_AWACS_REGISTER_6_IDLE = (1u << 1);
 static constexpr uint32_t AUDIO_AWACS_REGISTER_7_READBACK = (1u << 0);
@@ -587,7 +592,7 @@ static inline uint8_t audio_awacs_decode_reg7_address(uint32_t reg7)
 
 static inline bool audio_awacs_reg1_is_muted(uint32_t reg1)
 {
-	return (reg1 & AUDIO_AWACS_REGISTER_1_MUTE) != 0;
+	return (reg1 & AUDIO_AWACS_REGISTER_1_MUTE_MASK) != 0;
 }
 
 static inline bool audio_awacs_reg6_is_low_power(uint32_t reg6)

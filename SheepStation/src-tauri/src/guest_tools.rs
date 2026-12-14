@@ -1124,8 +1124,10 @@ pub fn status(
                     .collect(),
             };
             let update_available = match (seen, installed_disc_version) {
-                (Some(s), _) => {
-                    bundle.manifest.disc_version > s.disc_version || !updated_components.is_empty()
+                (Some(s), inst_opt) => {
+                    (bundle.manifest.disc_version > s.disc_version
+                        || !updated_components.is_empty())
+                        && inst_opt.is_none_or(|v| bundle.manifest.disc_version > v)
                 }
                 (None, Some(inst_ver)) => bundle.manifest.disc_version > inst_ver,
                 (None, None) => false,
@@ -1959,5 +1961,39 @@ mod tests {
         assert_eq!(with_inst.installed_disc_version, Some(1));
         assert!(with_inst.cert_installed);
         assert!(!with_inst.tz_installed);
+        assert!(!with_inst.update_available);
+
+        // Seen v1 & installed v1 against bundle v2 surfaces update_available.
+        let older_seen = SeenGuestTools {
+            disc_version: 1,
+            components: BTreeMap::from([("alpha".into(), 1), ("beta".into(), 2)]),
+        };
+        let older_both = status(
+            Ok(&bundle),
+            MacFacts::default(),
+            Some(&older_seen),
+            Some(&inst),
+            false,
+        );
+        assert!(older_both.update_available);
+
+        // Seen v1 but already installed v2 against bundle v2 suppresses update_available.
+        let inst_current = InstalledGuestTools {
+            disc_version: Some(2),
+            cert_installed: true,
+            tz_installed: false,
+        };
+        let already_at_bundle = status(
+            Ok(&bundle),
+            MacFacts::default(),
+            Some(&older_seen),
+            Some(&inst_current),
+            false,
+        );
+        assert!(!already_at_bundle.update_available);
+
+        // Never seen on disc but installed v1 via standalone report still flags v2 update.
+        let inst_only = status(Ok(&bundle), MacFacts::default(), None, Some(&inst), false);
+        assert!(inst_only.update_available);
     }
 }

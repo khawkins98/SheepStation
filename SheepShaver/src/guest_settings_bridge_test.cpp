@@ -310,7 +310,11 @@ static void test_pre_queue_rate_limits(void) {
 	assert(d0 == NS_GS_RESULT_ACCEPTED);
 	assert(g_emitted.back().kind == "set_vm_name" && g_emitted.back().value_str == "My Classic Mac");
 
-	/* Guest tools installed handshake: rejected without subscriber, rate-limited on flood, accepted with subscriber. */
+	/* Guest tools installed handshake: reject no-op all-zero report, reject without subscriber, rate-limit flood, accept with subscriber. */
+	const char *gt_noop = "[SHEEPSTATION-SETTINGS]guest-tools-installed disc=0 cert=0 tz=0";
+	assert(ns_guest_settings_dispatch(gt_noop, strlen(gt_noop), 1, nullptr, 6000, mock_emit, &d0, &d1, &d2, &d3) == 1);
+	assert(d0 == NS_GS_RESULT_REJECTED);
+
 	const char *gt_msg = "[SHEEPSTATION-SETTINGS]guest-tools-installed disc=7 cert=1 tz=1";
 	assert(ns_guest_settings_dispatch(gt_msg, strlen(gt_msg), 0, nullptr, 6000, mock_emit, &d0, &d1, &d2, &d3) == 1);
 	assert(d0 == NS_GS_RESULT_REJECTED);
