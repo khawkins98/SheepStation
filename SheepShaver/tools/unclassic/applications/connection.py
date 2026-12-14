@@ -172,19 +172,6 @@ def transition(kit, action, *, original=None):
     elif action not in ("status", "setup", "enable", "open"):
         raise ValueError("invalid action")
     try:
-        identity, args = prepared(kit, state)
-        if (bound and bound != identity) or (original and original != identity):
-            raise ValueError("workspace changed")
-        if original:
-            try:
-                import provision
-
-                provision.check_installed(kit)
-            except (OSError, ValueError, ImportError):
-                status["problem"] = (
-                    "The installed launchers or application packages are missing or invalid. Restore them from a backup of this installation."
-                )
-                return status
         with directory(state) as fd:
             root = state / ".uc-packages"
             status["busy"] = fd is None
@@ -194,6 +181,24 @@ def transition(kit, action, *, original=None):
                 if not status["busy"] and os.path.lexists(root / "workspace.in-use"):
                     status["problem"] = (
                         "Check for a running Mac before recovering this workspace. See workspace recovery in docs/dev/UNCLASSIC.md."
+                    )
+                    return status
+            # A missing launcher must not hide an active or interrupted
+            # workspace. Recovery advice is safe only after checking both.
+            identity, args = prepared(kit, state)
+            if (bound and bound != identity) or (original and original != identity):
+                raise ValueError("workspace changed")
+            if original:
+                try:
+                    import provision
+
+                    provision.check_installed(kit)
+                except (OSError, ValueError, ImportError):
+                    status["problem"] = (
+                        "Installed launchers or application packages are missing or invalid. "
+                        "Shut down the workspace and confirm no Mac is running before "
+                        "restoring only the affected files from this installation’s backup. "
+                        "Keep workspace.dsk intact."
                     )
                     return status
             status["ready"] = True

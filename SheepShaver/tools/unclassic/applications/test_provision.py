@@ -439,14 +439,54 @@ class Provision(unittest.TestCase):
         self.assertTrue(self.fresh.is_dir())
         self.assertFalse((self.fresh / "kit.json").exists())
 
-    def test_settings_checks_installed_files_before_submission_and_admission(self):
+    def install_workspace(self):
         parent = self.base / "installer"
         parent.mkdir(mode=0o700)
         digest = p.export(self.kit, parent / "Media", pin(b"fresh Mac"))
         (parent / "install.sha256").write_text(digest + "\n")
-        target = parent / "Workspace"
-        root = target / "state/.uc-packages"
         self.assertEqual(connection.manage(parent, "setup")["connection"], "enabled")
+        return parent / "Workspace"
+
+    def test_missing_launcher_preserves_busy_and_recovery_warning(self):
+        target = self.install_workspace()
+        state = target / "state"
+        (target / "helper").unlink()
+        with workspace.directory(state):
+            status = connection.manage(target.parent, "status")
+            self.assertTrue(status["busy"])
+            self.assertFalse(status["ready"])
+            self.assertIn("Shut down", status["problem"])
+            self.assertIn("workspace.dsk", status["problem"])
+        root = state / ".uc-packages"
+        (root / "workspace.in-use").touch()
+        with workspace.directory(root):
+            self.assertTrue(connection.manage(target.parent, "status")["busy"])
+        status = connection.manage(target.parent, "status")
+        self.assertFalse(status["ready"])
+        self.assertIn("running Mac", status["problem"])
+        self.assertNotIn("backup", status["problem"])
+
+    def test_installed_symlink_and_optional_bash(self):
+        self.approve("bash")
+        target = self.install_workspace()
+        root = target / "state/.uc-packages"
+        archive = root / f"trial-bash-{pin(b'bash')}.tar"
+        saved = archive.rename(self.base / "saved")
+        self.assertFalse(connection.manage(target.parent, "status")["ready"])
+        archive.symlink_to(saved)
+        self.assertFalse(connection.manage(target.parent, "status")["ready"])
+        archive.unlink()
+        (root / f"approved-bash-{self.digest}").unlink()
+        self.assertTrue(connection.manage(target.parent, "status")["ready"])
+        helper = target / "helper"
+        helper.unlink()
+        helper.symlink_to(self.kit / "helper")
+        self.assertFalse(connection.manage(target.parent, "status")["ready"])
+
+    def test_settings_checks_installed_files_before_submission_and_admission(self):
+        target = self.install_workspace()
+        parent = target.parent
+        root = target / "state/.uc-packages"
         record = target / "sheepstation.connection"
         generation = record.read_text().split()[-1]
         self.assertTrue(connection.admitted(target, generation))
