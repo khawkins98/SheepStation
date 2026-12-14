@@ -46,10 +46,12 @@ def bodies():
     }
 
 PRELUDE = r'''
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdexcept>
 #include <initializer_list>
 #include "vm_guest_buffer.h"
@@ -107,11 +109,11 @@ struct SheepVar {unsigned reserved;explicit SheepVar(unsigned n):reserved(n){}ui
 static uint8 metadata_emu[16],metadata_fx[16],metadata_native[16],metadata_native_fx[16];
 static uint8 saved_emu[16],saved_fx[16],saved_native[16],saved_native_fx[16];
 static bool metadata_present,metadata_wants_fx,saved_has_fx;static unsigned metadata_writes;
-static bool do_get_finfo(const char*,bool fx,uint8*e,uint8*x,uint8*n,uint8*nx){metadata_wants_fx=fx;memcpy(e,metadata_emu,16);memcpy(x,metadata_fx,16);memcpy(n,metadata_native,16);memcpy(nx,metadata_native_fx,16);return metadata_present;}
+static int64_t get_rfork_size(const char *) { return 0; }
+static bool do_get_finfo(const char*,bool fx,bool,uint8*e,uint8*x,uint8*n,uint8*nx){metadata_wants_fx=fx;memcpy(e,metadata_emu,16);memcpy(x,metadata_fx,16);memcpy(n,metadata_native,16);memcpy(nx,metadata_native_fx,16);return metadata_present;}
 static bool set_finfo_to_xattr(const char*,const uint8*e,const uint8*x){++metadata_writes;memcpy(saved_emu,e,16);saved_has_fx=x!=nullptr;if(x)memcpy(saved_fx,x,16);return true;}
 static bool set_finfo_to_helper(const char*p,const uint8*e,const uint8*x){return set_finfo_to_xattr(p,e,x);}
 static bool set_finfo_to_native(const char*,const uint8*n,const uint8*x,bool){++metadata_writes;memcpy(saved_native,n,16);CHECK(saved_has_fx==(x!=nullptr));if(x)memcpy(saved_native_fx,x,16);return true;}
-#define USE_XATTRS true
 #define abort() throw std::runtime_error("extent")
 /* FINFO */
 #undef abort
@@ -149,13 +151,13 @@ int main(){
  for(unsigned i=0;i<16;i++){metadata_emu[i]=0x20+i;metadata_fx[i]=0x40+i;metadata_native[i]=0x60+i;metadata_native_fx[i]=0x80+i;}
  for(bool dir:{false,true}){
   metadata_present=true;forbid_read=true;get_finfo("sample.pdf",f,x,dir);forbid_read=false;CHECK(metadata_wants_fx);
-  for(unsigned i=0;i<16;i++){CHECK(ReadMacInt8(f+i)==((dir?(i==8||i==9):i<10)?metadata_native[i]:metadata_emu[i]));CHECK(ReadMacInt8(x+i)==((i==8||i==9)?metadata_native_fx[i]:metadata_fx[i]));}
+  for(unsigned i=0;i<16;i++){CHECK(ReadMacInt8(f+i)==((dir?(i==8||i==9):i<10)?metadata_native[i]:metadata_emu[i]));CHECK(ReadMacInt8(x+i)==metadata_fx[i]);}
   forbid_write=true;metadata_writes=0;set_finfo("sample.pdf",f,x,dir);CHECK(metadata_writes==2&&saved_has_fx);
   for(unsigned i=0;i<16;i++){CHECK(saved_emu[i]==ReadMacInt8(f+i));CHECK(saved_native[i]==((dir?(i==8||i==9):i<10)?saved_emu[i]:0));}
   memset(saved_native_fx,0x99,16);set_finfo("sample.pdf",f,0,dir);CHECK(!saved_has_fx);for(unsigned i=0;i<16;i++)CHECK(saved_native_fx[i]==0x99);forbid_write=false;
  }
  metadata_present=false;get_finfo("sample.pdf",f,0,false);CHECK(ReadMacInt32(f)==FOURCC('P','D','F',' '));CHECK(ReadMacInt32(f+4)==FOURCC('C','A','R','O'));CHECK(ReadMacInt16(f+8)==kHasBeenInited&&ReadMacInt32(f+10)==0xffffffff);
- get_finfo("sample.PDF",f,0,false);CHECK(ReadMacInt32(f)==0);get_finfo("sample.pdf",f,0,true);CHECK(ReadMacInt32(f)==0);
+ get_finfo("sample.PDF",f,0,false);CHECK(ReadMacInt32(f)==FOURCC('P','D','F',' '));get_finfo("sample.pdf",f,0,true);CHECK(ReadMacInt32(f)==0&&ReadMacInt16(f+8)==0&&ReadMacInt32(f+10)==0);
  finfo_require_extent(0xfffffff0);bool caught=false;try{finfo_require_extent(0xfffffff1);}catch(...){caught=true;}CHECK(caught);
  printf("PRODUCT-HLE checks=%u PASS legacy_resolver=SEAM guest_PP=UNMEASURED\n",checks);
 }

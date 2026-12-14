@@ -109,9 +109,13 @@ static void retire_fsitem(FSItem *) {}
 static char full_path[8]="PRIVATE";
 static int path_result=0, create_result=3, create_errno=0, created=0, closed=0;
 static int16 get_item_and_path(uint32,uint32,FSItem *&out) { out=&item; return path_result; }
-#define F_OK 0
-static int access(const char*,int) { errno=2;return -1; }
-static int creat(const char*,int) { ++created;errno=create_errno;return create_result; }
+#define O_CREAT 0x0200
+#define O_EXCL 0x0800
+#define O_WRONLY 0x0001
+static int open(const char*,int flags,int) {
+    assert((flags & (O_CREAT | O_EXCL | O_WRONLY)) == (O_CREAT | O_EXCL | O_WRONLY));
+    ++created;errno=create_errno;return create_result;
+}
 static int close(int) { ++closed;return 0; }
 static int16 errno2oserr() { return -errno; }
 static uint32 find_fcb(uint16) {return 0x800;}

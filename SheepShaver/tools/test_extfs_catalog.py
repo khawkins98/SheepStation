@@ -825,6 +825,131 @@ int main(int argc, char **argv)
         return failures ? 1 : 0;
     }
 
+    if (argc >= 3 && std::string(argv[2]) == "--apfs-create-rename") {
+        auto get_cat_info = [&](uint32 dir_id, const char *name, uint32 &out_cnid, uint32 &out_parid) -> int16 {
+            std::memset(memory + PB, 0, 128);
+            put_pname(NAME, name);
+            WriteMacInt32(PB + ioNamePtr, NAME);
+            WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+            WriteMacInt32(PB + ioDirID, dir_id);
+            int16 e = ExtFSHFS(VCB_ADDR, kFSMGetCatInfo | kHFSMask, PB, 0, MY_FSID);
+            out_cnid = ReadMacInt32(PB + ioDirID);
+            out_parid = ReadMacInt32(PB + ioFlParID);
+            return e;
+        };
+
+        // (g1) fs_create on existing file returns dupFNErr without clobbering or retiring CNID.
+        make_file("excl_existing.txt", "keep");
+        uint32 ex_cnid = 0, ex_par = 0;
+        assert(get_cat_info(ROOT_ID, "excl_existing.txt", ex_cnid, ex_par) == noErr);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "excl_existing.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        int16 e_dup = ExtFSHFS(VCB_ADDR, kFSMCreate | kHFSMask, PB, 0, MY_FSID);
+        FILE *fchk = std::fopen((std::string(RootPath) + "/excl_existing.txt").c_str(), "rb");
+        char buf[16] = {};
+        size_t nread = fchk ? std::fread(buf, 1, sizeof(buf) - 1, fchk) : 0;
+        if (fchk) std::fclose(fchk);
+        report("create-excl-existing-file-dupfnerr",
+               e_dup == dupFNErr && nread == 4 && std::strcmp(buf, "keep") == 0 &&
+               find_fsitem_by_id(ex_cnid) != NULL,
+               "err=" + std::to_string(e_dup));
+
+        // (g2) fs_create with O_CREAT|O_EXCL refuses dangling symlinks instead of creating target.
+        const std::string broken_create_target = std::string(RootPath) + "/broken_create_target";
+        const std::string broken_create_link = std::string(RootPath) + "/broken_create_link.txt";
+        assert(symlink("broken_create_target", broken_create_link.c_str()) == 0);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "broken_create_link.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        int16 e_link = ExtFSHFS(VCB_ADDR, kFSMCreate | kHFSMask, PB, 0, MY_FSID);
+        const bool target_absent = (access(broken_create_target.c_str(), F_OK) != 0);
+        report("create-excl-broken-symlink-dupfnerr",
+               e_link == dupFNErr && target_absent,
+               "err=" + std::to_string(e_link) + " target_absent=" + std::to_string(target_absent));
+
+        // (h1) Case-only rename (foo.txt -> FOO.TXT) succeeds on case-insensitive APFS
+        //      and preserves CNID and contents without spurious dupFNErr.
+        make_file("foo.txt", "case-data");
+        uint32 foo_cnid = 0, foo_par = 0;
+        assert(get_cat_info(ROOT_ID, "foo.txt", foo_cnid, foo_par) == noErr);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "foo.txt");
+        put_pname(NAME + 128, "FOO.TXT");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt32(PB + ioMisc, NAME + 128);
+        int16 e_case = ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID);
+        uint32 after_cnid = 0, after_par = 0;
+        int16 e_get_upper = get_cat_info(ROOT_ID, "FOO.TXT", after_cnid, after_par);
+        bool saw_upper_entry = false;
+        if (DIR *d = opendir(RootPath)) {
+            while (struct dirent *de = readdir(d)) {
+                if (std::strcmp(de->d_name, "FOO.TXT") == 0)
+                    saw_upper_entry = true;
+            }
+            closedir(d);
+        }
+        report("rename-case-only-apfs-no-dupfnerr",
+               e_case == noErr && e_get_upper == noErr && after_cnid == foo_cnid && saw_upper_entry,
+               "err=" + std::to_string(e_case) + " saw_upper=" + std::to_string(saw_upper_entry));
+
+        // (h2) Rename onto a distinct existing file returns dupFNErr.
+        make_file("bar.txt", "bar");
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "FOO.TXT");
+        put_pname(NAME + 128, "bar.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt32(PB + ioMisc, NAME + 128);
+        int16 e_distinct = ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID);
+        report("rename-distinct-file-dupfnerr",
+               e_distinct == dupFNErr,
+               "err=" + std::to_string(e_distinct));
+
+        // (h3) Rename onto a broken symlink must return dupFNErr (lstat detects link entry).
+        const std::string broken_ren_link = std::string(RootPath) + "/broken_ren_link.txt";
+        assert(symlink("broken_ren_target", broken_ren_link.c_str()) == 0);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "FOO.TXT");
+        put_pname(NAME + 128, "broken_ren_link.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt32(PB + ioMisc, NAME + 128);
+        int16 e_ren_link = ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID);
+        struct stat lst{};
+        const bool link_still_symlink = (lstat(broken_ren_link.c_str(), &lst) == 0 && S_ISLNK(lst.st_mode));
+        report("rename-onto-broken-symlink-dupfnerr",
+               e_ren_link == dupFNErr && link_still_symlink,
+               "err=" + std::to_string(e_ren_link) + " still_link=" + std::to_string(link_still_symlink));
+
+        // (h4) Rename between two distinct symlinks sharing a target must return dupFNErr (lstat vs stat).
+        make_file("shared_target.txt", "shared");
+        assert(symlink("shared_target.txt", (std::string(RootPath) + "/sym_a.txt").c_str()) == 0);
+        assert(symlink("shared_target.txt", (std::string(RootPath) + "/sym_b.txt").c_str()) == 0);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "sym_a.txt");
+        put_pname(NAME + 128, "sym_b.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt32(PB + ioMisc, NAME + 128);
+        int16 e_sym_dup = ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID);
+        report("rename-distinct-symlinks-same-target-dupfnerr",
+               e_sym_dup == dupFNErr,
+               "err=" + std::to_string(e_sym_dup));
+
+        std::printf("SUMMARY failures=%d\n", failures);
+        return failures ? 1 : 0;
+    }
+
     // Create directory and file on host.
     std::string sub_path = std::string(RootPath) + "/sub";
     assert(mkdir(sub_path.c_str(), 0755) == 0);
@@ -1153,6 +1278,23 @@ class ExtFSCatalogTest(unittest.TestCase):
         failed = [l for l in res.stdout.splitlines() if ' FAIL' in l]
         self.assertEqual(res.returncode, 0, '\n'.join(failed) + res.stderr)
         self.assertEqual(cases.get('live-root-add-remove-preserves-cnids'), 'PASS')
+
+    def test_create_excl_and_case_rename(self):
+        root = Path(self.scratch.name) / 'root_create_rename'
+        root.mkdir(exist_ok=True)
+        res = subprocess.run([str(self.binary), str(root), '--apfs-create-rename'], capture_output=True, text=True, timeout=60)
+        cases = dict(re.findall(r'^CASE (\S+) (PASS|FAIL)', res.stdout, re.M))
+        failed = [l for l in res.stdout.splitlines() if ' FAIL' in l]
+        self.assertEqual(res.returncode, 0, '\n'.join(failed) + res.stderr)
+        for name in (
+            'create-excl-existing-file-dupfnerr',
+            'create-excl-broken-symlink-dupfnerr',
+            'rename-case-only-apfs-no-dupfnerr',
+            'rename-distinct-file-dupfnerr',
+            'rename-onto-broken-symlink-dupfnerr',
+            'rename-distinct-symlinks-same-target-dupfnerr',
+        ):
+            self.assertEqual(cases.get(name), 'PASS', name)
 
     def test_extfs_unix_target_first_helpers(self):
         cxx = shutil.which('c++') or shutil.which('g++') or shutil.which('clang++')
