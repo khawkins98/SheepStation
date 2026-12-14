@@ -1468,14 +1468,22 @@ def video_failures(files):
     if 'Mac2HostAddr(' in hc:
         fails.append('cscSetHardwareCursor: a flat Mac2HostAddr is back')
     for var, ext in (('cursor', 'ciCursorBitMask + 4'), ('pmhandle', '4'), ('pixmap', '6'),
+                     ('cth', '4'), ('ctab', '8'),
                      ('bmhandle', '4'), ('bitmap', '4')):
         g = hc.find(f'hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), {var}, {ext})')
         use = re.search(r'ReadMacInt(?:16|32)\(' + var + r'\b', hc)
         if g < 0 or (use and use.start() < g):
             fails.append(f'cscSetHardwareCursor: {var} is read before it is admitted')
-    for var, what in (('pixmap', 'cursor_image'), ('bitmap', 'cursor_mask')):
-        if f'{what} = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), ReadMacInt32({var}), 32)' not in hc:
-            fails.append(f'cscSetHardwareCursor: {what} is not one 32-byte span')
+    if 'hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), pixmap, 46)' not in hc:
+        fails.append('cscSetHardwareCursor: color pixmap 46-byte extent guard missing')
+    if 'hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), bitmap, 6)' not in hc:
+        fails.append('cscSetHardwareCursor: color bitmap 6-byte extent guard missing')
+    if 'ctab_bytes = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), ctab, 8u + (uint32)ct_entries * 8u)' not in hc:
+        fails.append('cscSetHardwareCursor: ctab_bytes is not one ColorTable span')
+    for addr_var, len_var, what in (('image_addr', 'image_bytes', 'cursor_image'),
+                                    ('mask_addr', 'mask_bytes', 'cursor_mask')):
+        if f'{what} = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), {addr_var}, {len_var})' not in hc:
+            fails.append(f'cscSetHardwareCursor: {what} is not one guarded span')
 
     # (5) VPBlock: the extent is re-derived from the arm's own writes
     vp = sts.get('cscGetVideoParameters', '')
@@ -1535,9 +1543,12 @@ VIDEO_MUTATIONS = {
     'cursor-pmhandle-unguarded': ('video.cpp',
         'if (pmhandle != 0 && !hle_guest_fields_ok(NS_HLE_SITE(VIDEO_CURSOR_REC), pmhandle, 4)) {',
         'if (0) {'),
+    'cursor-ctab-unguarded': ('video.cpp',
+        'ctab_bytes = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), ctab, 8u + (uint32)ct_entries * 8u);',
+        'ctab_bytes = Mac2HostAddr(ctab);'),
     'cursor-image-flat': ('video.cpp',
-        'const uint8 *const cursor_image = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), ReadMacInt32(pixmap), 32);',
-        'const uint8 *const cursor_image = Mac2HostAddr(ReadMacInt32(pixmap));'),
+        'const uint8 *const cursor_image = hle_guest_span(NS_HLE_SITE(VIDEO_CURSOR_DATA), image_addr, image_bytes);',
+        'const uint8 *const cursor_image = Mac2HostAddr(image_addr);'),
     'vpblock-short': ('video.cpp',
         'NS_HLE_SITE(VIDEO_VPBLOCK), vpb, vpPlaneBytes + 4)', 'NS_HLE_SITE(VIDEO_VPBLOCK), vpb, vpVRes + 4)'),
     'backend-new-field': ('backend:video_sdl3.cpp',
