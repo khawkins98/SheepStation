@@ -397,6 +397,13 @@ class RfbSession:
     over_budget_server_size: tuple[int, int] | None = None
     over_budget_retry_at: float = 0.0
     over_budget_retry_delay: float = 0.0
+    guest_size: tuple[int, int] = (0, 0)
+    recovery_active: bool = False
+    recovery_wait_guest_size: tuple[int, int] | None = None
+    recovery_guest_deadline: float = 0.0
+    recovery_guest_rejected_size: tuple[int, int] | None = None
+    recovery_fresh_mask: np.ndarray | None = None
+    recovery_present_rev: int | None = None
     ambiguous_resize_bytes: int = 0
     ambiguous_resize_until: float = 0.0
     screens: list[ScreenInfo] = field(default_factory=list)
@@ -437,6 +444,7 @@ class RfbSession:
 
     def __post_init__(self) -> None:
         self.desired_size = (self.width, self.height)
+        self.guest_size = (self.width, self.height)
 
     # Metrics (useful for tests & diagnostics)
     fb_requests_sent: int = 0
@@ -595,6 +603,12 @@ class RfbSession:
         self.over_budget_server_size = None
         self.over_budget_retry_at = 0.0
         self.over_budget_retry_delay = 0.0
+        self.recovery_active = False
+        self.recovery_wait_guest_size = None
+        self.recovery_guest_deadline = 0.0
+        self.recovery_guest_rejected_size = None
+        self.recovery_fresh_mask = None
+        self.recovery_present_rev = None
         self.ambiguous_resize_bytes = 0
         self.ambiguous_resize_until = 0.0
         self.dirty_rects.clear()
@@ -607,6 +621,16 @@ class RfbSession:
             self.reserve_fb(self.reserved_fb_bytes, 0)
         self.reserved_fb_bytes = 0
 
+    def _recovery_blocks_input(self) -> bool:
+        return self.over_budget_server_size is not None or self.recovery_active
+
+    def _begin_recovery_fresh_mask(self, w: int, h: int) -> None:
+        self.has_pixels = False
+        self.dirty_full = True
+        self.need_full_frame = True
+        self.recovery_present_rev = None
+        self.recovery_fresh_mask = np.zeros((h, w), dtype=bool)
+
     def _init_fb(self, w: int, h: int) -> bool:
         if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
             raise ValueError(f"invalid RFB framebuffer geometry {w}x{h}")
@@ -615,10 +639,15 @@ class RfbSession:
                 self.over_budget_server_size = None
                 self.over_budget_retry_at = 0.0
                 self.over_budget_retry_delay = 0.0
-                # Require fresh server pixels before presenting the restored surface.
-                self.has_pixels = False
-                self.dirty_full = True
-                self.need_full_frame = True
+                self.recovery_active = True
+                if (w, h) != self.guest_size:
+                    self.recovery_wait_guest_size = (w, h)
+                    self.recovery_guest_deadline = time.monotonic() + RESIZE_TIMEOUT_S
+                else:
+                    self.recovery_wait_guest_size = None
+                    self.recovery_guest_deadline = 0.0
+                self.recovery_guest_rejected_size = None
+                self._begin_recovery_fresh_mask(w, h)
             self.ambiguous_resize_bytes = 0
             self.ambiguous_resize_until = 0.0
             return True
@@ -630,6 +659,11 @@ class RfbSession:
             # affordable framebuffer, discard over-budget damage, and restore server size.
             print("UC3_RESIZE_OVER_BUDGET", self.channel_id, self.epoch, f"{w}x{h}", f"restore={self.fb_w}x{self.fb_h}", flush=True)
             self.over_budget_server_size = (w, h)
+            self.recovery_active = True
+            self.recovery_wait_guest_size = None
+            self.recovery_guest_deadline = 0.0
+            self.recovery_fresh_mask = None
+            self.recovery_present_rev = None
             self.over_budget_retry_delay = 1.0
             self.over_budget_retry_at = time.monotonic() + self.over_budget_retry_delay
             self.ambiguous_resize_bytes = 0
@@ -660,6 +694,11 @@ class RfbSession:
         self.need_full_frame = True
         self.has_pixels = False
         self.pending_credit_rev = None
+        self.recovery_present_rev = None
+        if self.recovery_active:
+            self.recovery_fresh_mask = np.zeros((h, w), dtype=bool)
+        else:
+            self.recovery_fresh_mask = None
         self._sync_fb_reservation()
         return True
 
@@ -750,8 +789,15 @@ class RfbSession:
                         arr = np.frombuffer(buf, dtype=np.uint8, count=nbytes, offset=12).reshape(h, w, 4)
                         self.fb[y : y + h, x : x + w] = arr
                         del arr
-                        self.has_pixels = True
-                        self._record_dirty(x, y, w, h)
+                        if self.recovery_fresh_mask is not None:
+                            self.recovery_fresh_mask[y : y + h, x : x + w] = True
+                            if bool(self.recovery_fresh_mask.all()):
+                                self.recovery_fresh_mask = None
+                                self.has_pixels = True
+                                self.dirty_full = True
+                        else:
+                            self.has_pixels = True
+                            self._record_dirty(x, y, w, h)
                     self._fbu_pixels_seen += pixels_in_rect
                 del buf[: 12 + nbytes]
                 self._fbu_remaining -= 1
@@ -771,8 +817,16 @@ class RfbSession:
                         if not (x + w <= sx or sx + w <= x or y + h <= sy or sy + h <= y):
                             src = src.copy()
                         self.fb[y : y + h, x : x + w] = src
-                        self.has_pixels = True
-                        self._record_dirty(x, y, w, h)
+                        if self.recovery_fresh_mask is not None:
+                            src_mask = self.recovery_fresh_mask[sy : sy + h, sx : sx + w].copy()
+                            self.recovery_fresh_mask[y : y + h, x : x + w] = src_mask
+                            if bool(self.recovery_fresh_mask.all()):
+                                self.recovery_fresh_mask = None
+                                self.has_pixels = True
+                                self.dirty_full = True
+                        else:
+                            self.has_pixels = True
+                            self._record_dirty(x, y, w, h)
                     self._fbu_pixels_seen += pixels_in_rect
                 del buf[:16]
                 self._fbu_remaining -= 1
@@ -856,11 +910,16 @@ class RfbSession:
         self._fbu_remaining = None
         self._fbu_pending_rect = None
         self.rfb_update_in_flight = False
+        if self.recovery_fresh_mask is not None and self.over_budget_server_size is None:
+            self.need_full_frame = True
         resized = self._fbu_resized
         self._fbu_resized = None
         if resized is not None and self.pending_resize is None and self.inflight_resize is None:
             rw, rh = resized
             self.desired_size = (rw, rh)
+            if self.recovery_active and (rw, rh) != self.guest_size:
+                self.recovery_wait_guest_size = (rw, rh)
+                self.recovery_guest_deadline = time.monotonic() + RESIZE_TIMEOUT_S
             if (rw, rh) != (self.width, self.height):
                 self.width, self.height = rw, rh
                 self.dirty_full = True
@@ -883,16 +942,28 @@ class RfbSession:
         if (
             self.closed
             or self.rfb_stage != "running"
+            or self._fbu_remaining is not None
             or self.over_budget_server_size is None
             or self.inflight_resize is not None
             or self.pending_resize is not None
         ):
             return
         sw, sh = self.over_budget_server_size
-        if self._sync_fb_reservation(extra_bytes=sw * sh * 4) and self._init_fb(sw, sh):
+        if (
+            (sw, sh) != self.recovery_guest_rejected_size
+            and self._sync_fb_reservation(extra_bytes=sw * sh * 4)
+            and self._init_fb(sw, sh)
+        ):
             self.desired_size = (sw, sh)
             self.desired_seq = self.resize_seq
             self.width, self.height = sw, sh
+            self.recovery_active = True
+            if (sw, sh) != self.guest_size:
+                self.recovery_wait_guest_size = (sw, sh)
+                self.recovery_guest_deadline = now + RESIZE_TIMEOUT_S
+            else:
+                self.recovery_wait_guest_size = None
+                self.recovery_guest_deadline = 0.0
             self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", sw, sh, 0)))
             if not self.paused:
                 self.need_full_frame = False
@@ -906,6 +977,36 @@ class RfbSession:
         self.pending_resize_deadline = now + RESIZE_TIMEOUT_S
         self._schedule_over_budget_retry(now)
         self._maybe_send_resize(now)
+
+    def _maybe_rollback_unconfirmed_recovery(self, now: float) -> None:
+        if (
+            self.closed
+            or self.rfb_stage != "running"
+            or self._fbu_remaining is not None
+            or self.recovery_wait_guest_size is None
+            or now < self.recovery_guest_deadline
+        ):
+            return
+        rejected = self.recovery_wait_guest_size
+        gw, gh = self.guest_size
+        self.recovery_wait_guest_size = None
+        self.recovery_guest_deadline = 0.0
+        self.recovery_guest_rejected_size = rejected
+        self.recovery_present_rev = None
+        if gw > 0 and gh > 0 and self._init_fb(gw, gh):
+            self.over_budget_server_size = rejected
+            self.recovery_active = True
+            self.recovery_fresh_mask = None
+            self.width, self.height = gw, gh
+            self.desired_size = (gw, gh)
+            self.desired_seq = self.resize_seq
+            self.over_budget_retry_delay = 1.0
+            self.over_budget_retry_at = now
+            self.pending_resize = (gw, gh, self.resize_seq)
+            self.pending_resize_deadline = now + RESIZE_TIMEOUT_S
+            self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", gw, gh, 0)))
+            self._sync_fb_reservation()
+            self._maybe_send_resize(now)
 
     def _maybe_send_resize(self, now: float | None = None) -> None:
         if (
@@ -926,6 +1027,7 @@ class RfbSession:
     def check_timeouts(self, now: float) -> None:
         if self.closed or self.rfb_stage != "running":
             return
+        self._maybe_rollback_unconfirmed_recovery(now)
         inflight_expired = self.inflight_resize is not None and now >= self.inflight_resize[3]
         pending_expired = (
             self.pending_resize is not None
@@ -990,6 +1092,9 @@ class RfbSession:
             or self.paused
             or self._fbu_remaining is not None
             or self.over_budget_server_size is not None
+            or self.recovery_wait_guest_size is not None
+            or self.recovery_fresh_mask is not None
+            or (self.recovery_active and (self.fb_w, self.fb_h) != self.guest_size)
             or self.pending_credit_rev is not None
             or self.fb is None
             or not self.has_pixels
@@ -1013,6 +1118,8 @@ class RfbSession:
         rev = self.revision
         self.pending_credit_rev = rev
         self.pending_credit_seq = self.resize_seq
+        if self.recovery_active:
+            self.recovery_present_rev = rev
 
         payload = bytearray(
             struct.pack(">IHHHH", rev, self.fb_w, self.fb_h, flags, len(rects))
@@ -1030,7 +1137,7 @@ class RfbSession:
 
     def _handle_server_cut_text(self, text: bytes) -> None:
         now = time.monotonic()
-        if not self.focused or now > self.clip_copy_armed_until:
+        if not self.focused or self._recovery_blocks_input() or now > self.clip_copy_armed_until:
             self.clip_copy_armed_until = 0.0
             self.clip_req_id = 0
             self.dropped_server_cut_count += 1
@@ -1091,8 +1198,20 @@ class RfbSession:
             if self.pending_credit_rev is not None and rev == self.pending_credit_rev:
                 self.pending_credit_rev = None
                 if flags & UC3H_PRESENT_DROPPED:
+                    self.recovery_present_rev = None
                     self.dirty_full = True
                     self.need_full_frame = True
+                elif (
+                    self.recovery_active
+                    and rev == self.recovery_present_rev
+                    and self.over_budget_server_size is None
+                    and self.recovery_wait_guest_size is None
+                    and self.recovery_fresh_mask is None
+                    and (self.fb_w, self.fb_h) == self.guest_size
+                ):
+                    self.recovery_active = False
+                    self.recovery_present_rev = None
+                    self.recovery_guest_rejected_size = None
                 self._maybe_emit_frame()
                 self._maybe_request_update()
             return
@@ -1150,11 +1269,18 @@ class RfbSession:
             if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
                 self._refuse_resize_recoverable("oob", w, h, flags, depth)
                 return
+            self.guest_size = (w, h)
+            if self.recovery_wait_guest_size is not None:
+                self.recovery_wait_guest_size = None
+                self.recovery_guest_deadline = 0.0
+                self.recovery_guest_rejected_size = None
+                self.recovery_present_rev = None
             if not self._sync_fb_reservation(extra_bytes=w * h * 4):
                 self._refuse_resize_recoverable("budget", w, h, flags, depth)
                 return
-            self.ambiguous_resize_bytes = 0
-            self.ambiguous_resize_until = 0.0
+            if (w, h) != (self.fb_w, self.fb_h) and (w * h * 4) >= self.ambiguous_resize_bytes:
+                self.ambiguous_resize_bytes = 0
+                self.ambiguous_resize_until = 0.0
             self.resize_seq = flags
             self.desired_size = (w, h)
             self.desired_seq = flags
@@ -1186,7 +1312,7 @@ class RfbSession:
         if msg_type == UC3H_CLIP_ARM_COPY:
             if len(payload) != 0:
                 raise ValueError("invalid UC3H_CLIP_ARM_COPY")
-            if not self.focused or self.over_budget_server_size is not None:
+            if not self.focused or self._recovery_blocks_input():
                 self.clip_copy_armed_until = 0.0
                 self.clip_req_id = 0
                 return
@@ -1197,7 +1323,7 @@ class RfbSession:
         if msg_type == UC3H_CLIP_PUT:
             if len(payload) > UC3_CLIP_MAX_BYTES:
                 raise ValueError("oversized UC3H_CLIP_PUT")
-            if self.focused and self.rfb_stage == "running" and self.over_budget_server_size is None:
+            if self.focused and self.rfb_stage == "running" and not self._recovery_blocks_input():
                 self._emit_rfb(_rfb_client_cut_text(payload))
             return
 
@@ -1220,8 +1346,8 @@ class RfbSession:
             if len(payload) >= 3 and payload[2] != 0:
                 self.release_all()
             return
-        # Guard against blind edits while the surface is frozen/mismatched over budget.
-        if not self.focused or self.over_budget_server_size is not None:
+        # Guard against blind edits while recovery has not displayed fresh confirmed pixels.
+        if not self.focused or self._recovery_blocks_input():
             return
         if kind in (UC3_INPUT_KEY_DOWN, UC3_INPUT_KEY_UP):
             if len(payload) < 8:

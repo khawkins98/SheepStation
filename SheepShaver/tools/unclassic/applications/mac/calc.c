@@ -20,6 +20,8 @@ static int suppressControlForRightClick = 0;
 static UInt32 lastPausedDrainTick = 0;
 static UInt32 lastDepthRetryTick = 0;
 static int pendingMenuEnd = 0;
+static int pendingResize = 0;
+static uint16_t pendingResizeW = 0u, pendingResizeH = 0u;
 static uint16_t pendingReleaseReason = 0u;
 static uint32_t pendingPresentRev = 0u;
 static int pendingPresentDropped = 0;
@@ -273,6 +275,9 @@ static void retire(void)
     clearPendingPresent();
     lastDepthRetryTick = 0u;
     pendingMenuEnd = 0;
+    pendingResize = 0;
+    pendingResizeW = 0u;
+    pendingResizeH = 0u;
     mouseDownInImage = 0;
     mouseButtons = 0u;
     lastModifiers = 0u;
@@ -509,6 +514,7 @@ static void handleClipReady(void)
 
 static int applyResize(uint16_t imgW, uint16_t imgH, int notify_host)
 {
+    pendingResize = 0;
     uint8_t depth = detectScreenDepth();
     uint16_t maxW = uc3_max_width_for_depth(depth);
     if (imgW < UC3_MIN_WIDTH) imgW = UC3_MIN_WIDTH;
@@ -528,13 +534,16 @@ static int applyResize(uint16_t imgW, uint16_t imgH, int notify_host)
     }
 
     if (notify_host && session.attached) {
-        if (!uc3_resize(&session, (uint32_t)(uintptr_t)nextSurface.pixels, nextSurface.bufLen,
-                        imgW, imgH, nextSurface.rowBytes, depth)) {
+        int retryBusy = 0, shouldBeep = 0;
+        if (!uc3_retry_resize(&session, (uint32_t)(uintptr_t)nextSurface.pixels,
+                              nextSurface.bufLen, imgW, imgH, nextSurface.rowBytes,
+                              depth, &retryBusy, &shouldBeep)) {
             disposeWrappedSurface(&nextSurface);
-            if (session.last_error == uc3_make_err(UC3_ERR_DISCONNECTED) ||
-                session.last_error == 0u) {
-                stop(endMessage);
-            } else {
+            if (retryBusy) {
+                pendingResize = 1;
+                pendingResizeW = imgW;
+                pendingResizeH = imgH;
+            } else if (shouldBeep) {
                 SysBeep(1);
             }
             return 0;
@@ -563,6 +572,11 @@ static void pump(void)
         if (stopMenu) {
             stop(endMessage);
             return;
+        }
+    }
+    if (pendingResize) {
+        if (applyResize(pendingResizeW, pendingResizeH, 1)) {
+            forceRefresh = 1;
         }
     }
     if (session.grant && !inQuitAE && !front()) revoke(UC3_RELEASE_FOCUS_LOSS);
@@ -656,8 +670,9 @@ static void pump(void)
         handleClipReady();
     }
     if (acq.flags & UC3_ACQ_RESIZED) {
-        applyResize(acq.resize_w, acq.resize_h, 1);
-        forceRefresh = 1;
+        if (applyResize(acq.resize_w, acq.resize_h, 1)) {
+            forceRefresh = 1;
+        }
         return;
     }
     if (acq.flags & UC3_ACQ_FRAME) {

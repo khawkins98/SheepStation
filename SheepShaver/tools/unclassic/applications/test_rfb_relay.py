@@ -911,6 +911,7 @@ class MuxRelayIntegrationTests(unittest.TestCase):
                 a.on_mux_data(_ext_eds(1, 4, 512, 384))
             else:
                 a.check_timeouts(a.inflight_resize[3] + 0.1)
+            a.on_uc3_message(rr.UC3H_RESIZE, 2, struct.pack(">HHBB", 512, 384, 32, 0))
             if a.pending_credit_rev is not None:
                 a.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", a.pending_credit_rev))
             self.assertGreater(a.ambiguous_resize_bytes, 0)
@@ -946,13 +947,22 @@ class MuxRelayIntegrationTests(unittest.TestCase):
             self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_CLOSED for d in uc3_a))
             self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_SET_DESKTOP_SIZE]) for _, _, f, p in mux_a))
 
-            # 5) Server echoes restored 512x384 + live damage; A resumes normal input & frames!
+            # 5) Server echoes restored 512x384 + full live damage; A presents and resumes input/frames!
             uc3_a.clear()
             mux_a.clear()
-            a.on_mux_data(_ext_eds(1, 0, 512, 384, raw_extra=True))
+            full_512 = (
+                struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 2)
+                + struct.pack(">HHHHi", 1, 0, 512, 384, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+                + struct.pack(">Bxxx", 1)
+                + struct.pack(">IHHHHI", 1, 0, 0, 512, 384, 0)
+                + struct.pack(">HHHHi", 0, 0, 512, 384, rr.RFB_ENC_RAW)
+                + (b"\x10\x20\x30\xff" * (512 * 384))
+            )
+            a.on_mux_data(full_512)
             self.assertIsNone(a.over_budget_server_size)
             self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
             a.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", a.revision))
+            self.assertFalse(a.recovery_active)
             a.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("z"), 0))
             self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_a))
             uc3_a.clear()
@@ -1005,9 +1015,10 @@ class MuxRelayIntegrationTests(unittest.TestCase):
             mux_a, uc3_a, mux_b, uc3_b = [], [], [], []
             a = make_client(1, 1, mux_a, uc3_a)
             b = make_client(2, 2, mux_b, uc3_b)
-            # Request growth -> initial refusal/timeout -> expiry -> B takes budget.
+            # Request growth -> initial refusal/timeout -> Mac acks 512x384 -> expiry -> B takes budget.
             a.on_uc3_message(rr.UC3H_RESIZE, 1, struct.pack(">HHBB", 1536, 1152, 32, 0))
             a.on_mux_data(_ext_eds(1, 4, 512, 384))
+            a.on_uc3_message(rr.UC3H_RESIZE, 2, struct.pack(">HHBB", 512, 384, 32, 0))
             a.check_timeouts(a.ambiguous_resize_until + 0.1)
             b.on_uc3_message(rr.UC3H_RESIZE, 2, struct.pack(">HHBB", 1536, 1152, 32, 0))
             self.assertEqual((b.width, b.height), (1536, 1152))
@@ -1070,9 +1081,12 @@ class MuxRelayIntegrationTests(unittest.TestCase):
             fbu_reqs = [p for _, _, f, p in mux_a if f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_FB_UPDATE_REQ])]
             self.assertTrue(any(req[1] == 0 and struct.unpack_from(">HH", req, 6) == (1536, 1152) for req in fbu_reqs))
 
-            # Fresh Raw pixels unblock FRAME + credit + edit input!
+            # Fresh full Raw pixels BEFORE guest confirmation must NOT emit oversized UC3H_FRAME!
             uc3_a.clear()
-            a.on_mux_data(struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1) + struct.pack(">HHHHi", 0, 0, 2, 2, rr.RFB_ENC_RAW) + (b"\x44\x55\x66\xff" * 4))
+            a.on_mux_data(struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1) + struct.pack(">HHHHi", 0, 0, 1536, 1152, rr.RFB_ENC_RAW) + (b"\x44\x55\x66\xff" * (1536 * 1152)))
+            self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
+            # After guest registers 1536x1152, full frame emits at seq=11, and Present reopens input.
+            a.on_uc3_message(rr.UC3H_RESIZE, 11, struct.pack(">HHBB", 1536, 1152, 32, 0))
             self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
             a.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", a.revision))
             mux_a.clear()
@@ -1081,7 +1095,7 @@ class MuxRelayIntegrationTests(unittest.TestCase):
             a.release_resources()
             self.assertEqual(reserved[0], 0)
 
-        # Also verify server EDS(1,0,512,384) restore WITHOUT Raw rects requires fresh full pixels first.
+        # Also verify server EDS(1,0,512,384) restore WITHOUT Raw rects requires fresh full pixels + Present.
         mux_s, uc3_s = [], []
         sess = rr.RfbSession(
             channel_id=3, epoch=1, session_id=3, generation=1, app_id="geany",
@@ -1095,19 +1109,229 @@ class MuxRelayIntegrationTests(unittest.TestCase):
         sess.on_mux_data(struct.pack(">HH16sI", 512, 384, b"\x00" * 16, 0))
         sess.on_mux_data(_ext_eds(0, 0, 512, 384, raw_extra=True))
         sess.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", sess.revision))
+        sess.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
         sess.on_mux_data(_ext_eds(0, 0, 1536, 1152, raw_extra=False))
         self.assertEqual(sess.over_budget_server_size, (1536, 1152))
         uc3_s.clear()
         mux_s.clear()
         sess.on_mux_data(_ext_eds(1, 0, 512, 384, raw_extra=False))
         self.assertIsNone(sess.over_budget_server_size)
+        self.assertTrue(sess.recovery_active)
         self.assertFalse(sess.has_pixels)
         self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_s))
         fbu_reqs = [p for _, _, f, p in mux_s if f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_FB_UPDATE_REQ])]
         self.assertTrue(any(req[1] == 0 and struct.unpack_from(">HH", req, 6) == (512, 384) for req in fbu_reqs))
+        # Partial 2x2 must not unblock frame or input.
         sess.on_mux_data(struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1) + struct.pack(">HHHHi", 0, 0, 2, 2, rr.RFB_ENC_RAW) + (b"\x77\x88\x99\xff" * 4))
+        self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_s))
+        mux_s.clear()
+        sess.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("b"), 0))
+        self.assertFalse(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_s))
+        # Full 512x384 Raw emits frame, then Present reopens input!
+        sess.on_mux_data(struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1) + struct.pack(">HHHHi", 0, 0, 512, 384, rr.RFB_ENC_RAW) + (b"\x77\x88\x99\xff" * (512 * 384)))
         self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_s))
+        sess.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("c"), 0))
+        self.assertFalse(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_s))
+        sess.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", sess.revision))
+        sess.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("c"), 0))
+        self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_s))
         sess.release_resources()
+
+    def test_wave_i_recovery_gates_guest_registration_full_pixels_and_present(self):
+        def _ext_eds(x_reason: int, y_status: int, w: int, h: int) -> bytes:
+            return (
+                struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1)
+                + struct.pack(">HHHHi", x_reason, y_status, w, h, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+                + struct.pack(">Bxxx", 1)
+                + struct.pack(">IHHHHI", 1, 0, 0, w, h, 0)
+            )
+
+        def _fbu_raw(rects: list[tuple[int, int, int, int, bytes]]) -> bytes:
+            out = bytearray(struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, len(rects)))
+            for x, y, w, h, px in rects:
+                out.extend(struct.pack(">HHHHi", x, y, w, h, rr.RFB_ENC_RAW))
+                out.extend(px * (w * h))
+            return bytes(out)
+
+        def _setup_pair():
+            cap = 10 * 1024 * 1024
+            reserved = [0]
+
+            def reserve(old_b: int, new_b: int) -> bool:
+                delta = new_b - old_b
+                if delta > 0 and reserved[0] + delta > cap:
+                    return False
+                reserved[0] = max(0, reserved[0] + delta)
+                return True
+
+            def make_client(ch: int, sid: int, mux_q: list, uc3_q: list):
+                s = rr.RfbSession(
+                    channel_id=ch, epoch=1, session_id=sid, generation=1, app_id="geany",
+                    width=512, height=384, pixel_depth=32,
+                    send_mux=lambda c, e, f, p=b"", q=mux_q: q.append((c, e, f, p)),
+                    send_uc3=lambda d, q=uc3_q: q.append(d),
+                    reserve_fb=reserve,
+                )
+                s.on_mux_ready()
+                s.on_mux_data(rr.RFB_VERSION_38 + b"\x01\x01\x00\x00\x00\x00")
+                s.on_mux_data(struct.pack(">HH16sI", 512, 384, b"\x00" * 16, 0))
+                s.on_mux_data(_ext_eds(0, 0, 512, 384))
+                s.on_mux_data(_fbu_raw([(0, 0, 512, 384, b"\x10\x20\x30\xff")]))
+                s.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", s.revision))
+                s.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
+                return s
+
+            mux_a, uc3_a, mux_b, uc3_b = [], [], [], []
+            a = make_client(1, 1, mux_a, uc3_a)
+            b = make_client(2, 2, mux_b, uc3_b)
+            # Trigger refusal -> Mac acknowledges 512x384 -> expiry -> B takes 1536x1152 -> A gets delayed 1536x1152 -> restore refused.
+            a.on_uc3_message(rr.UC3H_RESIZE, 1, struct.pack(">HHBB", 1536, 1152, 32, 0))
+            a.on_mux_data(_ext_eds(1, 4, 512, 384))
+            a.on_uc3_message(rr.UC3H_RESIZE, 2, struct.pack(">HHBB", 512, 384, 32, 0))
+            a.check_timeouts(a.ambiguous_resize_until + 0.1)
+            b.on_uc3_message(rr.UC3H_RESIZE, 2, struct.pack(">HHBB", 1536, 1152, 32, 0))
+            a.on_mux_data(_ext_eds(0, 0, 1536, 1152))
+            a.on_mux_data(_ext_eds(1, 4, 1536, 1152))
+            return a, b, mux_a, uc3_a, reserved
+
+        # 1) Mac fails to confirm 1536x1152 -> bounded rollback to 512x384, zero oversized frames.
+        a, b, mux_a, uc3_a, reserved = _setup_pair()
+        b.release_resources()
+        uc3_a.clear()
+        mux_a.clear()
+        a.check_timeouts(a.over_budget_retry_at + 0.1)
+        self.assertEqual((a.fb_w, a.fb_h), (1536, 1152))
+        self.assertEqual(a.recovery_wait_guest_size, (1536, 1152))
+        # Even full server pixels must NOT emit an oversized frame while guest_size is still 512x384.
+        a.on_mux_data(_fbu_raw([(0, 0, 1536, 1152, b"\x11\x22\x33\xff")]))
+        self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
+
+        # Rollback deadline expires without UC3H_RESIZE -> shrink back cleanly to 512x384.
+        uc3_a.clear()
+        mux_a.clear()
+        a.check_timeouts(a.recovery_guest_deadline + 0.1)
+        self.assertIsNone(a.recovery_wait_guest_size)
+        self.assertEqual((a.fb_w, a.fb_h), (512, 384))
+        self.assertEqual(a.over_budget_server_size, (1536, 1152))
+        self.assertEqual(a.recovery_guest_rejected_size, (1536, 1152))
+        self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_SET_DESKTOP_SIZE]) for _, _, f, p in mux_a))
+        self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_CLOSED for d in uc3_a))
+        # Subsequent timeout must NOT re-offer rejected 1536x1152.
+        uc3_a.clear()
+        a.on_mux_data(_ext_eds(1, 4, 1536, 1152))
+        a.check_timeouts(a.over_budget_retry_at + 0.1)
+        self.assertEqual((a.fb_w, a.fb_h), (512, 384))
+        # Server returns 512x384 -> full pixels -> Present -> edit succeeds.
+        uc3_a.clear()
+        a.on_mux_data(_ext_eds(1, 0, 512, 384))
+        a.on_mux_data(_fbu_raw([(0, 0, 512, 384, b"\x22\x33\x44\xff")]))
+        self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
+        a.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", a.revision))
+        mux_a.clear()
+        a.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("a"), 0))
+        self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_a))
+        a.release_resources()
+        self.assertEqual(reserved[0], 0)
+
+        # 2) Split old 512x384 update across peer exit + partial Raw + CopyRect + DROPPED Present + BUSY delay.
+        a, b, mux_a, uc3_a, reserved = _setup_pair()
+        old_split = _fbu_raw([(0, 0, 512, 384, b"\x55\x66\x77\xff")])
+        a.on_mux_data(old_split[:4096])
+        self.assertEqual(a._fbu_remaining, 1)
+        b.release_resources()
+        # Budget is now free, but old update is mid-stream -> must NOT switch fb mid-update!
+        a.check_timeouts(a.over_budget_retry_at + 0.1)
+        self.assertEqual((a.fb_w, a.fb_h), (512, 384))
+        self.assertEqual(a._fbu_remaining, 1)
+        # Finish old update (still over budget while discarding, zero frames emitted).
+        uc3_a.clear()
+        a.on_mux_data(old_split[4096:])
+        self.assertIsNone(a._fbu_remaining)
+        self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
+
+        # Next timeout check adopts 1536x1152 safely when _fbu_remaining is None.
+        uc3_a.clear()
+        mux_a.clear()
+        a.check_timeouts(a.over_budget_retry_at + 0.1)
+        self.assertEqual((a.fb_w, a.fb_h), (1536, 1152))
+        self.assertEqual(a.recovery_wait_guest_size, (1536, 1152))
+
+        # Server sends partial 512x384 Raw + CopyRect from uninitialized (512,0) BEFORE guest confirms.
+        a.on_mux_data(_fbu_raw([(0, 0, 512, 384, b"\x11\x22\x33\xff")]))
+        copy_uninit = (
+            struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1)
+            + struct.pack(">HHHHi", 512, 384, 512, 384, rr.RFB_ENC_COPYRECT)
+            + struct.pack(">HH", 512, 0)
+        )
+        a.on_mux_data(copy_uninit)
+        # Guest now registers 1536x1152 at seq=3 (simulating BUSY retry success).
+        uc3_a.clear()
+        a.on_uc3_message(rr.UC3H_RESIZE, 3, struct.pack(">HHBB", 1536, 1152, 32, 0))
+        # Must NOT emit a partially-black 1536x1152 FULL frame yet!
+        self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
+        self.assertIsNotNone(a.recovery_fresh_mask)
+        # Input/clipboard still blocked.
+        mux_a.clear()
+        a.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("x"), 0))
+        a.on_uc3_message(rr.UC3H_CLIP_PUT, 0, b"nope")
+        self.assertFalse(any(f == rr.UC3_MUX_DATA and p[:1] in (bytes([rr.RFB_C2S_KEY_EVENT]), bytes([rr.RFB_C2S_CLIENT_CUT_TEXT])) for _, _, f, p in mux_a))
+
+        # Supply remaining rectangles covering 1536x1152 with non-black b"\x11\x22\x33\xff".
+        rest_fbu = _fbu_raw([
+            (512, 0, 1024, 384, b"\x11\x22\x33\xff"),
+            (0, 384, 1536, 768, b"\x11\x22\x33\xff"),
+        ])
+        a.on_mux_data(rest_fbu)
+        frames = [d for d in uc3_a if struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME]
+        self.assertEqual(len(frames), 1)
+        _mt, fflags, plen = struct.unpack_from(">HHI", frames[0], 0)
+        self.assertEqual(fflags, 3)
+        fpay = frames[0][8 : 8 + plen]
+        pix_arr = np.frombuffer(fpay[20:], dtype=np.uint8).reshape(1536 * 1152, 4)
+        self.assertTrue(bool(np.all(pix_arr == np.array([0xFF, 0x33, 0x22, 0x11], dtype=np.uint8))))
+
+        # Before Present (and across Pause + DROPPED Present + Resume), input/clipboard remain blocked.
+        mux_a.clear()
+        a.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("y"), 0))
+        self.assertFalse(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_a))
+        a.on_uc3_message(rr.UC3H_PAUSE, 0, b"\x01")
+        a.on_uc3_message(rr.UC3H_PRESENT, rr.UC3H_PRESENT_DROPPED, struct.pack(">I", a.revision))
+        self.assertTrue(a.recovery_active)
+        uc3_a.clear()
+        a.on_uc3_message(rr.UC3H_PAUSE, 0, b"\x00")
+        self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
+        mux_a.clear()
+        a.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("y"), 0))
+        self.assertFalse(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_a))
+
+        # Matching non-dropped Present clears recovery and unlocks edit + clipboard!
+        a.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", a.revision))
+        self.assertFalse(a.recovery_active)
+        a.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("e"), 0))
+        a.on_uc3_message(rr.UC3H_CLIP_PUT, 0, b"ok")
+        self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_a))
+        self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_CLIENT_CUT_TEXT]) for _, _, f, p in mux_a))
+        a.release_resources()
+        self.assertEqual(reserved[0], 0)
+
+        # 3) Recovery offer superseded by a newer guest UC3H_RESIZE(800x600).
+        a, b, mux_a, uc3_a, reserved = _setup_pair()
+        b.release_resources()
+        a.check_timeouts(a.over_budget_retry_at + 0.1)
+        self.assertEqual(a.recovery_wait_guest_size, (1536, 1152))
+        mux_a.clear()
+        uc3_a.clear()
+        a.on_uc3_message(rr.UC3H_RESIZE, 4, struct.pack(">HHBB", 800, 600, 32, 0))
+        self.assertIsNone(a.recovery_wait_guest_size)
+        self.assertEqual(a.guest_size, (800, 600))
+        self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_SET_DESKTOP_SIZE]) for _, _, f, p in mux_a))
+        a.on_mux_data(_ext_eds(1, 0, 800, 600))
+        a.on_mux_data(_fbu_raw([(0, 0, 800, 600, b"\x99\x88\x77\xff")]))
+        self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
+        a.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", a.revision))
+        self.assertFalse(a.recovery_active)
+        a.release_resources()
+        self.assertEqual(reserved[0], 0)
 
     def test_wave_h_focus_loss_finishes_menu_clock_owner(self):
         menu = MenuClock()

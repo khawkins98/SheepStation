@@ -10,13 +10,16 @@ typedef struct {
     int busy_pause_left;
     int busy_resume_left;
     int busy_menu_end_left;
+    int busy_resize_left;
     int disconnect_pause;
     int disconnect_menu_end;
+    int disconnect_resize;
     int queue_closed_exit_ok;
     int close_calls;
     int pause_calls;
     int pause_ok;
     int menu_end_ok;
+    int resize_ok;
     int last_paused_arg;
 } MockState;
 
@@ -67,6 +70,22 @@ static void mock_transport(const uint8_t *pstr_msg, uint32_t out_regs[4], void *
             st->menu_end_ok++;
         }
         out_regs[0] = UC3_OK_TAG;
+        return;
+    }
+
+    if (op == UC3_OP_RESIZE) {
+        if (st->disconnect_resize) {
+            out_regs[0] = uc3_make_err(UC3_ERR_DISCONNECTED);
+            return;
+        }
+        if (st->busy_resize_left > 0) {
+            st->busy_resize_left--;
+            out_regs[0] = uc3_make_err(UC3_ERR_BUSY);
+            return;
+        }
+        st->resize_ok++;
+        out_regs[0] = UC3_OK_TAG;
+        out_regs[1] = 3u;
         return;
     }
 
@@ -194,12 +213,63 @@ static void test_disconnect_delivers_queued_closed_exit_ok(void)
     assert(st.close_calls == 0);
 }
 
+static void test_resize_two_encoded_busys_then_commit(void)
+{
+    MockState st;
+    memset(&st, 0, sizeof st);
+    st.busy_resize_left = 2;
+    Uc3Session s = make_session(&st);
+
+    uint16_t rb = 0;
+    uint32_t blen = 0;
+    assert(uc3_valid_geometry(1536u, 1152u, 32u, &rb, &blen));
+
+    int pendingResize = 0, shouldBeep = 0;
+    for (int i = 0; i < 2; i++) {
+        assert(uc3_retry_resize(&s, 0x05000000u, blen, 1536u, 1152u, rb, 32u,
+                                &pendingResize, &shouldBeep) == 0);
+        assert(pendingResize == 1 && shouldBeep == 0 && st.resize_ok == 0);
+        assert(uc3_last_err_is(&s, UC3_ERR_BUSY));
+    }
+    assert(uc3_retry_resize(&s, 0x05000000u, blen, 1536u, 1152u, rb, 32u,
+                            &pendingResize, &shouldBeep) == 1);
+    assert(pendingResize == 0 && shouldBeep == 0 && st.resize_ok == 1);
+    assert(s.generation == 3u && st.close_calls == 0);
+}
+
+static void test_resize_disconnect_defers_to_acquire_closed(void)
+{
+    MockState st;
+    memset(&st, 0, sizeof st);
+    st.disconnect_resize = 1;
+    st.queue_closed_exit_ok = 1;
+    Uc3Session s = make_session(&st);
+
+    uint16_t rb = 0;
+    uint32_t blen = 0;
+    assert(uc3_valid_geometry(1536u, 1152u, 32u, &rb, &blen));
+
+    int pendingResize = 1, shouldBeep = 1;
+    assert(uc3_retry_resize(&s, 0x05000000u, blen, 1536u, 1152u, rb, 32u,
+                            &pendingResize, &shouldBeep) == 0);
+    assert(pendingResize == 0 && shouldBeep == 0 && st.resize_ok == 0);
+    assert(uc3_last_err_is(&s, UC3_ERR_DISCONNECTED));
+
+    Uc3AcquireResult acq;
+    assert(uc3_acquire(&s, 0, &acq) == 1);
+    assert((acq.flags & UC3_ACQ_CLOSED) != 0);
+    assert(acq.close_reason == UC3_CLOSE_APP_EXIT_OK);
+    assert(st.close_calls == 0);
+}
+
 int main(void)
 {
     test_pause_resume_two_encoded_busys_each();
     test_menu_end_two_encoded_busys_and_depth_events();
     test_menu_end_focus_loss_sets_bad_grant_no_stop();
     test_disconnect_delivers_queued_closed_exit_ok();
+    test_resize_two_encoded_busys_then_commit();
+    test_resize_disconnect_defers_to_acquire_closed();
     printf("test_client_retry OK\n");
     return 0;
 }

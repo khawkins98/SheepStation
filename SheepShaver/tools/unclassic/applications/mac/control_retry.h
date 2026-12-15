@@ -60,4 +60,37 @@ static inline void uc3_retry_pause(Uc3Session *s, int shouldPause, int *paused,
     }
 }
 
+/*
+ * Classify a failed uc3_resize(): retain *pendingResize = 1 for retry on
+ * UC3_ERR_BUSY, let uc3_acquire() drain queued UC3H_CLOSED on DISCONNECTED,
+ * and beep only on other local/protocol failures.
+ */
+static inline void uc3_classify_resize_failure(const Uc3Session *s,
+                                               int *pendingResize,
+                                               int *shouldBeep)
+{
+    if (pendingResize) *pendingResize = 0;
+    if (shouldBeep) *shouldBeep = 0;
+    if (!s) return;
+    if (uc3_last_err_is(s, UC3_ERR_BUSY)) {
+        if (pendingResize) *pendingResize = 1;
+    } else if (!uc3_last_err_is(s, UC3_ERR_DISCONNECTED) && s->last_error != 0u) {
+        if (shouldBeep) *shouldBeep = 1;
+    }
+}
+
+static inline int uc3_retry_resize(Uc3Session *s, uint32_t buf_addr, uint32_t buf_len,
+                                   uint16_t width, uint16_t height, uint16_t row_bytes,
+                                   uint8_t pixel_depth, int *pendingResize,
+                                   int *shouldBeep)
+{
+    if (pendingResize) *pendingResize = 0;
+    if (shouldBeep) *shouldBeep = 0;
+    if (uc3_resize(s, buf_addr, buf_len, width, height, row_bytes, pixel_depth)) {
+        return 1;
+    }
+    uc3_classify_resize_failure(s, pendingResize, shouldBeep);
+    return 0;
+}
+
 #endif
