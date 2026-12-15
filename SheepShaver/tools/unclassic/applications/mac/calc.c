@@ -181,9 +181,12 @@ static void draw(void)
         }
         if (presented) {
             drawn = revision;
-        } else {
+        } else if (session.last_error == uc3_make_err(UC3_ERR_DISCONNECTED)) {
+            /* Peer may close right after queuing the final frame; let pump()
+             * drain UC3_ACQ_CLOSED so onQuitAE observes cleanClosed cleanly. */
+            drawn = revision;
+        } else if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) {
             stop(endMessage);
-            quit = 1;
         }
     }
 }
