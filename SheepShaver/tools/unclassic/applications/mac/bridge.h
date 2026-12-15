@@ -57,6 +57,7 @@ typedef struct {
 typedef struct {
     uint16_t flags;
     uint32_t revision;
+    uint32_t close_reason;
     uint16_t top;
     uint16_t left;
     uint16_t bottom;
@@ -72,14 +73,15 @@ static inline uint16_t uc3_calc_rowbytes(uint16_t width, uint8_t depth)
     uint32_t bpp = (depth == 16u) ? 2u : 4u;
     uint32_t rb = ((uint32_t)width * bpp + 15u) & ~15u;
     /* QuickDraw PixMap.rowBytes reserves bits 14..15 as flags, so bit 14
-     * must stay clear (< 0x4000). At 32bpp with 16B alignment, max width is 4092. */
+     * must stay clear (< 0x4000). Both 16bpp and 32bpp share the 2048px cap. */
     if (rb == 0 || rb > UC3_MAX_ROWBYTES) return 0;
     return (uint16_t)rb;
 }
 
 static inline uint16_t uc3_max_width_for_depth(uint8_t depth)
 {
-    return (depth == 16u) ? (uint16_t)UC3_MAX_WIDTH : 4092u;
+    (void)depth;
+    return (uint16_t)UC3_MAX_WIDTH;
 }
 
 static inline int uc3_valid_geometry(uint16_t width, uint16_t height, uint8_t depth,
@@ -190,7 +192,9 @@ static inline int uc3_acquire(Uc3Session *s, int request_refresh, Uc3AcquireResu
     if (!uc3_call(s, UC3_OP_ACQUIRE, request_refresh ? 1u : 0u, 0u, NULL, 0u, regs))
         return 0;
     out->flags = (uint16_t)(regs[0] & 0x7FFFu);
-    if (out->flags & UC3_ACQ_RESIZED) {
+    if (out->flags & UC3_ACQ_CLOSED) {
+        out->close_reason = regs[1];
+    } else if (out->flags & UC3_ACQ_RESIZED) {
         out->resize_w = (uint16_t)(regs[1] >> 16);
         out->resize_h = (uint16_t)(regs[1] & 0xFFFFu);
     } else if (out->flags & UC3_ACQ_FRAME) {

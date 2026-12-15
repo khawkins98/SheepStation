@@ -178,18 +178,18 @@ static void testV3WireAndGeometry(void)
     assert(uc3_calc_rowbytes(513, 32) == 2064);
     assert(uc3_calc_rowbytes(512, 16) == 1024);
     assert(uc3_calc_rowbytes(513, 16) == 1040);
-    assert(uc3_max_width_for_depth(32) == 4092);
-    assert(uc3_max_width_for_depth(16) == 4095);
-    assert(uc3_calc_rowbytes(4092, 32) == 0x3FF0u);
-    assert(uc3_calc_rowbytes(4093, 32) == 0);
-    assert(uc3_calc_rowbytes(4095, 32) == 0);
-    assert(uc3_calc_rowbytes(4095, 16) == 8192);
+    assert(uc3_max_width_for_depth(32) == 2048);
+    assert(uc3_max_width_for_depth(16) == 2048);
+    assert(uc3_calc_rowbytes(2048, 32) == 8192);
+    assert(uc3_calc_rowbytes(2049, 32) == 0);
+    assert(uc3_calc_rowbytes(2048, 16) == 4096);
+    assert(uc3_calc_rowbytes(2049, 16) == 0);
     assert(uc3_valid_geometry(1024, 768, 32, &rb, &blen) && rb == 4096 && blen == 4096u * 768u);
     assert(!uc3_valid_geometry(63, 64, 32, &rb, &blen));
     assert(!uc3_valid_geometry(64, 63, 16, &rb, &blen));
-    assert(uc3_valid_geometry(4092, 4095, 32, &rb, &blen) && rb == 0x3FF0u && blen < UC3_MAX_BUFFER_BYTES);
-    assert(!uc3_valid_geometry(4092, 4096, 32, &rb, &blen));
-    assert(!uc3_valid_geometry(4093, 128, 32, &rb, &blen));
+    assert(uc3_valid_geometry(2048, 2048, 32, &rb, &blen) && rb == 8192u && blen == 16u * 1024u * 1024u);
+    assert(!uc3_valid_geometry(2048, 2049, 32, &rb, &blen));
+    assert(!uc3_valid_geometry(2049, 600, 32, &rb, &blen));
 
     MockTransport mock = {0};
     Uc3Session s = {0};
@@ -281,6 +281,20 @@ static void testV3WireAndGeometry(void)
     mock.next_regs[1] = (1024u << 16) | 768u;
     assert(uc3_acquire(&s, 0, &acq));
     assert((acq.flags & UC3_ACQ_RESIZED) && acq.resize_w == 1024u && acq.resize_h == 768u);
+
+    /* Acquire closed propagates close_reason (0/1/2/3). */
+    const uint32_t close_reasons[4] = {
+        UC3_CLOSE_APP_EXIT_OK,
+        UC3_CLOSE_ERROR,
+        UC3_CLOSE_APP_FAILED,
+        UC3_CLOSE_TRANSPORT_EOF,
+    };
+    for (unsigned i = 0; i < 4; i++) {
+        mock.next_regs[0] = uc3_make_ok(UC3_ACQ_CLOSED);
+        mock.next_regs[1] = close_reasons[i];
+        assert(uc3_acquire(&s, 0, &acq));
+        assert((acq.flags & UC3_ACQ_CLOSED) && acq.close_reason == close_reasons[i]);
+    }
 
     /* Present & present-dropped & Resize (16bpp). */
     mock.next_regs[0] = uc3_make_ok(0);

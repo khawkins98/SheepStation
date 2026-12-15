@@ -19,6 +19,9 @@ static int suppressControlForRightClick = 0;
 static UInt32 lastPausedDrainTick = 0;
 static UInt32 lastDepthRetryTick = 0;
 static uint16_t pendingReleaseReason = 0u;
+static uint32_t pendingPresentRev = 0u;
+static int pendingPresentDropped = 0;
+static UInt32 pendingPresentStartTick = 0u;
 static uint8_t mouseButtons;
 static uint16_t lastModifiers;
 static Point lastMousePt = {-1, -1};
@@ -140,6 +143,81 @@ static void drawGrowClipped(void)
 static void retire(void);
 static void stop(const char *reason);
 
+static void clearPendingPresent(void)
+{
+    pendingPresentRev = 0u;
+    pendingPresentDropped = 0;
+    pendingPresentStartTick = 0u;
+}
+
+static int sendPresentOnce(uint32_t rev, int dropped)
+{
+    return dropped ? uc3_present_dropped(&session, rev) : uc3_present(&session, rev);
+}
+
+static void flushPendingPresent(void)
+{
+    if (!pendingPresentRev || !session.attached) {
+        clearPendingPresent();
+        return;
+    }
+    int ok = sendPresentOnce(pendingPresentRev, pendingPresentDropped);
+    if (ok) {
+        if (pendingPresentRev > drawn) drawn = pendingPresentRev;
+        clearPendingPresent();
+        return;
+    }
+    if (session.last_error == uc3_make_err(UC3_ERR_DISCONNECTED)) {
+        if (pendingPresentRev > drawn) drawn = pendingPresentRev;
+        clearPendingPresent();
+        return;
+    }
+    if (session.last_error == uc3_make_err(UC3_ERR_BUSY)) {
+        if ((TickCount() - pendingPresentStartTick) >= 300u) {
+            clearPendingPresent();
+            stop(endMessage);
+        }
+        return;
+    }
+    clearPendingPresent();
+    stop(endMessage);
+}
+
+static void submitPresent(uint32_t rev, int dropped)
+{
+    if (!session.attached || !rev) return;
+    if (pendingPresentRev == rev && pendingPresentDropped == dropped) {
+        flushPendingPresent();
+        return;
+    }
+    int presented = 0;
+    for (int retry = 0; retry < 4; ++retry) {
+        presented = sendPresentOnce(rev, dropped);
+        if (presented) break;
+        if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) break;
+    }
+    if (presented) {
+        if (rev > drawn) drawn = rev;
+        if (pendingPresentRev == rev) clearPendingPresent();
+        return;
+    }
+    if (session.last_error == uc3_make_err(UC3_ERR_DISCONNECTED)) {
+        /* Peer may close right after queuing the final frame; let pump()
+         * drain UC3_ACQ_CLOSED so onQuitAE observes cleanClosed cleanly. */
+        if (rev > drawn) drawn = rev;
+        clearPendingPresent();
+        return;
+    }
+    if (session.last_error == uc3_make_err(UC3_ERR_BUSY)) {
+        pendingPresentRev = rev;
+        pendingPresentDropped = dropped;
+        pendingPresentStartTick = TickCount();
+        return;
+    }
+    clearPendingPresent();
+    stop(endMessage);
+}
+
 static void draw(void)
 {
     char status[160];
@@ -174,20 +252,7 @@ static void draw(void)
     EndUpdate(window);
 
     if (session.attached && revision && revision != drawn) {
-        int presented = uc3_present(&session, revision);
-        for (int retry = 0; !presented && retry < 3 &&
-             session.last_error == uc3_make_err(UC3_ERR_BUSY); ++retry) {
-            presented = uc3_present(&session, revision);
-        }
-        if (presented) {
-            drawn = revision;
-        } else if (session.last_error == uc3_make_err(UC3_ERR_DISCONNECTED)) {
-            /* Peer may close right after queuing the final frame; let pump()
-             * drain UC3_ACQ_CLOSED so onQuitAE observes cleanClosed cleanly. */
-            drawn = revision;
-        } else if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) {
-            stop(endMessage);
-        }
+        submitPresent(revision, 0);
     }
 }
 
@@ -203,6 +268,7 @@ static void retire(void)
     clipCopyPending = 0;
     suppressControlForRightClick = 0;
     pendingReleaseReason = 0u;
+    clearPendingPresent();
     lastDepthRetryTick = 0u;
     mouseDownInImage = 0;
     mouseButtons = 0u;
@@ -481,6 +547,8 @@ static void pump(void)
 {
     if (!session.attached) return;
     flushPendingRelease();
+    flushPendingPresent();
+    if (!session.attached) return;
     if (session.grant && !inQuitAE && !front()) revoke(UC3_RELEASE_FOCUS_LOSS);
     if (!session.attached) return;
 
@@ -512,7 +580,7 @@ static void pump(void)
                 return;
             }
             if (pacq.flags & UC3_ACQ_CLOSED) {
-                if (revision) {
+                if (revision && pacq.close_reason == UC3_CLOSE_APP_EXIT_OK) {
                     cleanClosed = 1;
                     quit = 1;
                 } else {
@@ -525,11 +593,7 @@ static void pump(void)
             }
             if (pacq.flags & UC3_ACQ_FRAME) {
                 revision = pacq.revision;
-                drawn = pacq.revision;
-                for (int retry = 0; retry < 4; ++retry) {
-                    if (uc3_present_dropped(&session, pacq.revision)) break;
-                    if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) break;
-                }
+                submitPresent(pacq.revision, 1);
             }
             if (pacq.flags & UC3_ACQ_RESIZED) {
                 applyResize(pacq.resize_w, pacq.resize_h, 1);
@@ -560,7 +624,7 @@ static void pump(void)
     forceRefresh = 0;
 
     if (acq.flags & UC3_ACQ_CLOSED) {
-        if (revision) {
+        if (revision && acq.close_reason == UC3_CLOSE_APP_EXIT_OK) {
             cleanClosed = 1;
             quit = 1;
         } else {

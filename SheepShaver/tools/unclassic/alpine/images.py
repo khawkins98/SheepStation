@@ -26,7 +26,10 @@ def _version_at_least(version_bytes, minimum):
 
 
 def verify_wayvnc_repo(tar_path):
-    """Verify an offline Alpine repo tar provides signed-index-backed wayvnc >= 0.9, neatvnc >= 0.9, and aml."""
+    """Host-side archive prerequisite check ensuring the offline Alpine repo
+    tar indexes and carries wayvnc >= 0.9, neatvnc >= 0.9, and aml matching
+    their APKINDEX-listed member sizes. Installation authenticity and integrity
+    are enforced by guest apk signature verification against the pinned ISO."""
     path = Path(tar_path)
     if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
         raise ValueError("offline repository missing or unreadable")

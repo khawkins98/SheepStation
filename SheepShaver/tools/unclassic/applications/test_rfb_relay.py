@@ -636,6 +636,121 @@ class MuxRelayIntegrationTests(unittest.TestCase):
         self.assertIn(1, relay.quarantined_channels)
         self.assertEqual(relay._alloc_channel(), 2)
 
+    def test_wave_e_resize_refusal_stalls_reset_ack_epoch_and_close_reasons(self):
+        # 1) 2100x600 resize returns recoverable UC3H_RESIZED rollback without MUX_CLOSE or session teardown.
+        mux_out = []
+        uc3_out = []
+        sess = rr.RfbSession(
+            channel_id=1,
+            epoch=1,
+            session_id=1,
+            generation=1,
+            app_id="geany",
+            width=512,
+            height=384,
+            pixel_depth=32,
+            send_mux=lambda ch, ep, fl, pl=b"": mux_out.append((ch, ep, fl, pl)),
+            send_uc3=lambda data: uc3_out.append(data),
+        )
+        sess.on_mux_ready()
+        sess.on_mux_data(rr.RFB_VERSION_38)
+        sess.on_mux_data(b"\x01\x01")
+        sess.on_mux_data(b"\x00\x00\x00\x00")
+        sess.on_mux_data(struct.pack(">HH16sI", 512, 384, b"\x00" * 16, 0))
+        mux_out.clear()
+        sess.on_uc3_message(rr.UC3H_RESIZE, 7, struct.pack(">HHBB", 2100, 600, 32, 0))
+        self.assertFalse(sess.closed)
+        self.assertEqual(sess.desired_size, (512, 384))
+        self.assertFalse(any(fl & rr.UC3_MUX_CLOSE for _c, _e, fl, _p in mux_out))
+        self.assertEqual(len(uc3_out), 1)
+        mtype, _fl, mlen = struct.unpack_from(">HHI", uc3_out[0], 0)
+        self.assertEqual((mtype, mlen), (rr.UC3H_RESIZED, 6))
+        self.assertEqual(struct.unpack_from(">HHH", uc3_out[0], 8), (512, 384, 0))
+
+        # 2) Ordinary DesktopSize (512x384 -> 520x384) + CopyRect reconciles width/height, emits RESIZED + FRAME.
+        uc3_out.clear()
+        ds_msg = (
+            struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 2)
+            + struct.pack(">HHHHi", 0, 0, 520, 384, rr.RFB_ENC_DESKTOP_SIZE)
+            + struct.pack(">HHHHiHH", 0, 0, 520, 384, rr.RFB_ENC_COPYRECT, 0, 0)
+        )
+        sess.on_mux_data(ds_msg)
+        self.assertEqual((sess.fb_w, sess.fb_h, sess.width, sess.height), (520, 384, 520, 384))
+        msg_types = [struct.unpack_from(">HHI", pkt, 0)[0] for pkt in uc3_out]
+        self.assertIn(rr.UC3H_RESIZED, msg_types)
+        self.assertIn(rr.UC3H_FRAME, msg_types)
+
+        # 3) Early 560x400 resize before slow 512x384 ServerInit never stalls after handshake completes.
+        uc3_slow = []
+        mux_slow = []
+        sess_slow = rr.RfbSession(
+            channel_id=1,
+            epoch=1,
+            session_id=1,
+            generation=1,
+            app_id="firefox",
+            width=512,
+            height=384,
+            pixel_depth=32,
+            send_mux=lambda ch, ep, fl, pl=b"": mux_slow.append((ch, ep, fl, pl)),
+            send_uc3=lambda data: uc3_slow.append(data),
+        )
+        sess_slow.on_mux_ready()
+        sess_slow.on_uc3_message(rr.UC3H_RESIZE, 1, struct.pack(">HHBB", 560, 400, 32, 0))
+        # Must NOT expire pre-ServerInit!
+        sess_slow.check_timeouts(time.monotonic() + 100.0)
+        self.assertEqual(sess_slow.pending_resize, (560, 400, 1))
+        sess_slow.on_mux_data(rr.RFB_VERSION_38)
+        sess_slow.on_mux_data(b"\x01\x01")
+        sess_slow.on_mux_data(b"\x00\x00\x00\x00")
+        sess_slow.on_mux_data(struct.pack(">HH16sI", 512, 384, b"\x00" * 16, 0))
+        self.assertTrue(sess_slow.pending_resize_deadline > 0.0)
+        sess_slow.check_timeouts(sess_slow.pending_resize_deadline + 1.0)
+        self.assertIsNone(sess_slow.pending_resize)
+        self.assertEqual((sess_slow.width, sess_slow.height, sess_slow.desired_size), (512, 384, (512, 384)))
+        self.assertTrue(any(struct.unpack_from(">HHI", pkt, 0)[0] == rr.UC3H_RESIZED for pkt in uc3_slow))
+
+        # 4) Stale RESET_ACK | QUARANTINED for epoch 77 must NOT quarantine channel 1 while epoch 1 is active.
+        # 5) Close reason propagation: clean CLOSE(0)->0, empty CLOSE->2, CLOSE(2)->2, MUX_ERROR->1.
+        host_mux, linux_mux = socket.socketpair()
+        self.addCleanup(host_mux.close)
+        self.addCleanup(linux_mux.close)
+        relay = rr.MuxRelay(host_mux, [])
+        c1, p1 = socket.socketpair()
+        self.addCleanup(c1.close)
+        self.addCleanup(p1.close)
+        conn = rr._ClientConn(sock=c1)
+        relay.clients[c1.fileno()] = conn
+        conn.channel_id = 1
+        conn.epoch = 1
+        relay.active_channels[1] = conn
+
+        relay._handle_mux_frame(1, 77, rr.UC3_MUX_RESET_ACK | rr.UC3_MUX_QUARANTINED, b"stale")
+        self.assertNotIn(1, relay.quarantined_channels)
+        self.assertIn(1, relay.active_channels)
+
+        cases = [
+            (rr.UC3_MUX_CLOSE, b"", 2),
+            (rr.UC3_MUX_CLOSE, struct.pack(">I", 0), 0),
+            (rr.UC3_MUX_CLOSE, struct.pack(">I", 2), 2),
+            (rr.UC3_MUX_ERROR, b"err", 1),
+        ]
+        for flags, payload, exp_reason in cases:
+            cs, ps = socket.socketpair()
+            self.addCleanup(cs.close)
+            self.addCleanup(ps.close)
+            rc = rr._ClientConn(sock=cs)
+            relay.clients[cs.fileno()] = rc
+            rc.channel_id = 2
+            rc.epoch = 5
+            relay.active_channels[2] = rc
+            relay.closing_channels.pop(2, None)
+            relay.quarantined_channels.discard(2)
+            relay._handle_mux_frame(2, 5, flags, payload)
+            relay._flush_writes()
+            msg_type, _flags, got_pay = _recv_host_msg(ps)
+            self.assertEqual((msg_type, struct.unpack(">I", got_pay)[0]), (rr.UC3H_CLOSED, exp_reason))
+
 
 if __name__ == "__main__":
     unittest.main()

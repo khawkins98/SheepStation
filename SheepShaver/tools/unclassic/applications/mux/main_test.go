@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"io"
 	"net"
@@ -267,8 +268,9 @@ func TestSupervisorLifecycleAndEpochIsolation(t *testing.T) {
 	// Crash ch1: must emit FlagClose then FlagResetAck, and drop late emitRFB.
 	s1.doneCh <- errors.New("wayvnc crashed")
 	c1, err := ReadMuxFrame(hostConn)
-	if err != nil || c1.ChannelID != 1 || c1.Epoch != 2 || c1.Flags != FlagClose {
-		t.Fatalf("expected CLOSE on crash, got %+v err=%v", c1, err)
+	if err != nil || c1.ChannelID != 1 || c1.Epoch != 2 || c1.Flags != FlagClose ||
+		len(c1.Payload) != 4 || binary.BigEndian.Uint32(c1.Payload) != 2 {
+		t.Fatalf("expected CLOSE(reason=2) on crash, got %+v err=%v", c1, err)
 	}
 	ack1, err := ReadMuxFrame(hostConn)
 	if err != nil || ack1.ChannelID != 1 || ack1.Epoch != 2 || ack1.Flags != FlagResetAck {
@@ -673,4 +675,115 @@ func TestCloseDuringStartAndBrokenPortWrite(t *testing.T) {
 	cancel3()
 	hc3.Close()
 	_ = <-done3
+}
+
+func TestWaveECloseReasonRaceAndCleanEOF(t *testing.T) {
+	manifest := Manifest{
+		Apps: map[string]ManifestApp{
+			"firefox": {Executable: "/usr/bin/firefox"},
+		},
+	}
+
+	// 1) Clean app exit (ErrAppExitOK) emits FlagClose reason=0; clean port EOF returns nil.
+	hc, mc := net.Pipe()
+	defer hc.Close()
+	defer mc.Close()
+	starter := &fakeStarter{}
+	sup := NewSupervisor(mc, manifest, starter)
+	done := make(chan error, 1)
+	go func() { done <- sup.Run(context.Background()) }()
+	_ = hc.SetDeadline(time.Now().Add(3 * time.Second))
+
+	if err := WriteMuxFrame(hc, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rf, err := ReadMuxFrame(hc)
+	if err != nil || rf.Flags != FlagReady {
+		t.Fatalf("expected READY, got %+v err=%v", rf, err)
+	}
+	starter.mu.Lock()
+	s1 := starter.sessions[1]
+	starter.mu.Unlock()
+	s1.doneCh <- ErrAppExitOK
+
+	cf, err := ReadMuxFrame(hc)
+	if err != nil || cf.Flags != FlagClose || len(cf.Payload) != 4 ||
+		binary.BigEndian.Uint32(cf.Payload) != 0 {
+		t.Fatalf("expected CLOSE(reason=0) on ErrAppExitOK, got %+v err=%v", cf, err)
+	}
+	af, err := ReadMuxFrame(hc)
+	if err != nil || af.Flags != FlagResetAck {
+		t.Fatalf("expected RESET_ACK, got %+v err=%v", af, err)
+	}
+
+	// Close host port cleanly -> Run() must return nil (not "uc-mux port write failed").
+	_ = hc.Close()
+	select {
+	case runErr := <-done:
+		if runErr != nil {
+			t.Fatalf("expected nil on clean port EOF, got %v", runErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("supervisor hung on clean EOF")
+	}
+
+	// 2) Concurrent failed-reap quarantine vs busy handleOpen race (-race safe, consistent FlagQuarantined).
+	hc2, mc2 := net.Pipe()
+	defer hc2.Close()
+	defer mc2.Close()
+	qStarter := &hookStarter{
+		onStart: func(ctx context.Context, ch uint16, epoch uint32, emit func([]byte) error) (int, Session, error) {
+			fs := newFakeSession(emit)
+			fs.closeErr = errors.New("reap failed")
+			return 111, fs, nil
+		},
+	}
+	sup2 := NewSupervisor(mc2, manifest, qStarter)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	done2 := make(chan error, 1)
+	go func() { done2 <- sup2.Run(ctx2) }()
+	_ = hc2.SetDeadline(time.Now().Add(3 * time.Second))
+
+	if err := WriteMuxFrame(hc2, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadMuxFrame(hc2); err != nil {
+		t.Fatal(err)
+	}
+	// Hammer busy/quarantined Open concurrently while failing session closes under -race.
+	var sendWG sync.WaitGroup
+	sendWG.Add(1)
+	go func() {
+		defer sendWG.Done()
+		for ep := uint32(2); ep <= 10; ep++ {
+			_ = WriteMuxFrame(hc2, MuxFrame{
+				ChannelID: 1, Epoch: ep, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+			})
+		}
+	}()
+	_ = WriteMuxFrame(hc2, MuxFrame{ChannelID: 1, Epoch: 1, Flags: FlagClose})
+	sendWG.Wait()
+
+	sawQuarantineAck := false
+	for i := 0; i < 12; i++ {
+		_ = hc2.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+		f, rerr := ReadMuxFrame(hc2)
+		if rerr != nil {
+			break
+		}
+		if f.Flags&(FlagError|FlagResetAck|FlagQuarantined) == (FlagError | FlagResetAck | FlagQuarantined) {
+			sawQuarantineAck = true
+		}
+	}
+	if !sawQuarantineAck {
+		t.Fatal("expected FlagQuarantined on concurrent failed-reap")
+	}
+	cancel2()
+	_ = hc2.Close()
+	_ = <-done2
 }
