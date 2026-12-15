@@ -690,6 +690,86 @@ static int ns_rpc_handle_sync_chrome(rpc_connection_t *conn) {
 	return ok ? RPC_ERROR_NO_ERROR : RPC_ERROR_GENERIC;
 }
 
+static int ns_rpc_handle_raise_window(rpc_connection_t *conn) {
+	char *token = nullptr;
+	if (rpc_method_get_optional_string_arg(conn, &token) < 0) {
+		free(token);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	const bool ok = SDLVideoRaiseWindow(token ? token : "");
+	free(token);
+	return ok ? RPC_ERROR_NO_ERROR : RPC_ERROR_GENERIC;
+}
+#endif
+
+static std::atomic<int> s_process_cpu_pct{0};
+static std::mutex s_cpu_sample_mutex;
+static bool s_cpu_sample_init = false;
+static std::chrono::steady_clock::time_point s_cpu_last_wall;
+static uint64_t s_cpu_last_us = 0;
+
+int ns_process_cpu_percent(void) {
+	return s_process_cpu_pct.load(std::memory_order_relaxed);
+}
+
+int ns_sample_process_cpu_percent(void) {
+	std::lock_guard<std::mutex> lock(s_cpu_sample_mutex);
+	struct rusage ru = {};
+	if (getrusage(RUSAGE_SELF, &ru) != 0)
+		return s_process_cpu_pct.load(std::memory_order_relaxed);
+	const uint64_t cpu_us =
+	    static_cast<uint64_t>(ru.ru_utime.tv_sec) * 1000000ULL +
+	    static_cast<uint64_t>(ru.ru_utime.tv_usec) +
+	    static_cast<uint64_t>(ru.ru_stime.tv_sec) * 1000000ULL +
+	    static_cast<uint64_t>(ru.ru_stime.tv_usec);
+	const auto now = std::chrono::steady_clock::now();
+	if (!s_cpu_sample_init) {
+		s_cpu_sample_init = true;
+		s_cpu_last_wall = now;
+		s_cpu_last_us = cpu_us;
+		return 0;
+	}
+	const auto wall_us =
+	    std::chrono::duration_cast<std::chrono::microseconds>(now - s_cpu_last_wall).count();
+	if (wall_us < 500000)
+		return s_process_cpu_pct.load(std::memory_order_relaxed);
+	const uint64_t d_cpu = cpu_us >= s_cpu_last_us ? (cpu_us - s_cpu_last_us) : 0;
+	int pct = static_cast<int>((d_cpu * 100ULL) / static_cast<uint64_t>(wall_us));
+	if (pct < 0)
+		pct = 0;
+	if (pct > 999)
+		pct = 999;
+	s_cpu_last_wall = now;
+	s_cpu_last_us = cpu_us;
+	s_process_cpu_pct.store(pct, std::memory_order_relaxed);
+	return pct;
+}
+
+// #1041: SDL2/SDL3 audio journey harness support -- see RPC_METHOD_AUDIO_MUTE's
+// contract comment in rpc.h for why this is a host injection rather than a
+// guest-UI click, and what it does and does not certify.
+static int ns_rpc_handle_audio_mute(rpc_connection_t *conn) {
+	int32_t val;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	audio_set_main_mute(val != 0);
+	fprintf(stderr, "[RPC] audio_mute request → %s (mute_source=rpc-hle-seam)\n",
+	        val ? "ON" : "OFF");
+	// A void method is completed by rpc_dispatch()'s ACK. Do not send a
+	// separate empty reply frame: invoke_int32 clients correctly wait for ACK.
+	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_host_audio_quiet(rpc_connection_t *conn) {
+	int32_t val = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	audio_set_host_rpc_quiet(val != 0);
+	ns_guest_settings_set_live_flag(NS_GS_FLAG_HOST_AUDIO_MUTED, val != 0 ? 1 : 0);
+	fprintf(stderr, "[RPC] host_audio_quiet → %s\n", val ? "ON" : "OFF");
+	return RPC_ERROR_NO_ERROR;
+}
+
 static void append_json_escaped(std::string &out, const char *s) {
 	if (!s)
 		return;
@@ -772,86 +852,6 @@ static int ns_rpc_handle_get_media_capture(rpc_connection_t *conn) {
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
 	std::string reply = ns_rpc_build_media_capture_json(false, true);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
-}
-
-static int ns_rpc_handle_raise_window(rpc_connection_t *conn) {
-	char *token = nullptr;
-	if (rpc_method_get_optional_string_arg(conn, &token) < 0) {
-		free(token);
-		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
-	}
-	const bool ok = SDLVideoRaiseWindow(token ? token : "");
-	free(token);
-	return ok ? RPC_ERROR_NO_ERROR : RPC_ERROR_GENERIC;
-}
-#endif
-
-static std::atomic<int> s_process_cpu_pct{0};
-static std::mutex s_cpu_sample_mutex;
-static bool s_cpu_sample_init = false;
-static std::chrono::steady_clock::time_point s_cpu_last_wall;
-static uint64_t s_cpu_last_us = 0;
-
-int ns_process_cpu_percent(void) {
-	return s_process_cpu_pct.load(std::memory_order_relaxed);
-}
-
-int ns_sample_process_cpu_percent(void) {
-	std::lock_guard<std::mutex> lock(s_cpu_sample_mutex);
-	struct rusage ru = {};
-	if (getrusage(RUSAGE_SELF, &ru) != 0)
-		return s_process_cpu_pct.load(std::memory_order_relaxed);
-	const uint64_t cpu_us =
-	    static_cast<uint64_t>(ru.ru_utime.tv_sec) * 1000000ULL +
-	    static_cast<uint64_t>(ru.ru_utime.tv_usec) +
-	    static_cast<uint64_t>(ru.ru_stime.tv_sec) * 1000000ULL +
-	    static_cast<uint64_t>(ru.ru_stime.tv_usec);
-	const auto now = std::chrono::steady_clock::now();
-	if (!s_cpu_sample_init) {
-		s_cpu_sample_init = true;
-		s_cpu_last_wall = now;
-		s_cpu_last_us = cpu_us;
-		return 0;
-	}
-	const auto wall_us =
-	    std::chrono::duration_cast<std::chrono::microseconds>(now - s_cpu_last_wall).count();
-	if (wall_us < 500000)
-		return s_process_cpu_pct.load(std::memory_order_relaxed);
-	const uint64_t d_cpu = cpu_us >= s_cpu_last_us ? (cpu_us - s_cpu_last_us) : 0;
-	int pct = static_cast<int>((d_cpu * 100ULL) / static_cast<uint64_t>(wall_us));
-	if (pct < 0)
-		pct = 0;
-	if (pct > 999)
-		pct = 999;
-	s_cpu_last_wall = now;
-	s_cpu_last_us = cpu_us;
-	s_process_cpu_pct.store(pct, std::memory_order_relaxed);
-	return pct;
-}
-
-// #1041: SDL2/SDL3 audio journey harness support -- see RPC_METHOD_AUDIO_MUTE's
-// contract comment in rpc.h for why this is a host injection rather than a
-// guest-UI click, and what it does and does not certify.
-static int ns_rpc_handle_audio_mute(rpc_connection_t *conn) {
-	int32_t val;
-	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
-		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
-	audio_set_main_mute(val != 0);
-	fprintf(stderr, "[RPC] audio_mute request → %s (mute_source=rpc-hle-seam)\n",
-	        val ? "ON" : "OFF");
-	// A void method is completed by rpc_dispatch()'s ACK. Do not send a
-	// separate empty reply frame: invoke_int32 clients correctly wait for ACK.
-	return RPC_ERROR_NO_ERROR;
-}
-
-static int ns_rpc_handle_host_audio_quiet(rpc_connection_t *conn) {
-	int32_t val = 0;
-	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
-		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
-	audio_set_host_rpc_quiet(val != 0);
-	ns_guest_settings_set_live_flag(NS_GS_FLAG_HOST_AUDIO_MUTED, val != 0 ? 1 : 0);
-	fprintf(stderr, "[RPC] host_audio_quiet → %s\n", val ? "ON" : "OFF");
-	return RPC_ERROR_NO_ERROR;
 }
 
 static int ns_rpc_handle_set_vm_sleep(rpc_connection_t *conn) {
