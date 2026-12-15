@@ -401,8 +401,10 @@ class RfbSession:
     guest_depth: int = 32
     recovery_active: bool = False
     recovery_wait_guest_size: tuple[int, int] | None = None
+    recovery_offer_guest_size: tuple[int, int] | None = None
     recovery_guest_deadline: float = 0.0
     recovery_guest_rejected_size: tuple[int, int] | None = None
+    recovery_restore_target: tuple[int, int] | None = None
     recovery_fresh_mask: np.ndarray | None = None
     recovery_present_rev: int | None = None
     ambiguous_resize_bytes: int = 0
@@ -603,8 +605,10 @@ class RfbSession:
         self.over_budget_retry_delay = 0.0
         self.recovery_active = False
         self.recovery_wait_guest_size = None
+        self.recovery_offer_guest_size = None
         self.recovery_guest_deadline = 0.0
         self.recovery_guest_rejected_size = None
+        self.recovery_restore_target = None
         self.recovery_fresh_mask = None
         self.recovery_present_rev = None
         self.ambiguous_resize_bytes = 0
@@ -632,11 +636,6 @@ class RfbSession:
     def _offer_guest_geometry(self, rw: int, rh: int, now: float | None = None) -> None:
         """Offer a server geometry to Classic, gating frames and edits on confirmation."""
         t = time.monotonic() if now is None else now
-        self.desired_size = (rw, rh)
-        self.desired_seq = self.resize_seq
-        self.width, self.height = rw, rh
-        self.dirty_full = True
-        self.need_full_frame = True
         needs_confirm = (rw, rh) != self.guest_size and (
             self.recovery_active
             or rw > self.guest_size[0]
@@ -644,8 +643,29 @@ class RfbSession:
             or (rw * rh) > (self.guest_size[0] * self.guest_size[1])
         )
         if needs_confirm:
+            if (
+                self.recovery_wait_guest_size == (rw, rh)
+                and self.recovery_offer_guest_size == self.guest_size
+                and self.recovery_guest_deadline > 0.0
+                and (self.width, self.height) == (rw, rh)
+            ):
+                return
+        elif (
+            (self.width, self.height) == (rw, rh)
+            and self.desired_size == (rw, rh)
+            and self.recovery_wait_guest_size is None
+        ):
+            return
+        self.desired_size = (rw, rh)
+        self.desired_seq = self.resize_seq
+        self.width, self.height = rw, rh
+        self.dirty_full = True
+        if not self.has_pixels or self.recovery_fresh_mask is not None:
+            self.need_full_frame = True
+        if needs_confirm:
             self.recovery_active = True
             self.recovery_wait_guest_size = (rw, rh)
+            self.recovery_offer_guest_size = self.guest_size
             self.recovery_guest_deadline = t + RESIZE_TIMEOUT_S
             self.recovery_present_rev = None
             self.release_all()
@@ -653,6 +673,7 @@ class RfbSession:
             self.clip_req_id = 0
         else:
             self.recovery_wait_guest_size = None
+            self.recovery_offer_guest_size = None
             self.recovery_guest_deadline = 0.0
         if self.trace:
             print("TRACE_RESIZED", self.channel_id, f"{rw}x{rh}", flush=True)
@@ -666,18 +687,37 @@ class RfbSession:
                 self.over_budget_server_size = None
                 self.over_budget_retry_at = 0.0
                 self.over_budget_retry_delay = 0.0
-                self.recovery_active = True
-                if (w, h) != self.guest_size:
-                    self.recovery_wait_guest_size = (w, h)
-                    self.recovery_guest_deadline = time.monotonic() + RESIZE_TIMEOUT_S
-                else:
-                    self.recovery_wait_guest_size = None
-                    self.recovery_guest_deadline = 0.0
+                self.recovery_restore_target = None
                 self.recovery_guest_rejected_size = None
+                self.recovery_wait_guest_size = None
+                self.recovery_offer_guest_size = None
+                self.recovery_guest_deadline = 0.0
+                self.recovery_active = True
                 self._begin_recovery_fresh_mask(w, h)
             self.ambiguous_resize_bytes = 0
             self.ambiguous_resize_until = 0.0
             return True
+        if self.recovery_restore_target is not None and (w, h) != self.recovery_restore_target:
+            if self.fb is None:
+                raise ValueError(f"cannot reject initial RFB framebuffer geometry {w}x{h}")
+            # Reject late server reports for an unconfirmed/rolled-back geometry
+            # while a restore SetDesktopSize to recovery_restore_target is active.
+            self.over_budget_server_size = (w, h)
+            self.recovery_active = True
+            self.recovery_wait_guest_size = None
+            self.recovery_offer_guest_size = None
+            self.recovery_guest_deadline = 0.0
+            self.recovery_fresh_mask = None
+            self.recovery_present_rev = None
+            self.desired_size = self.recovery_restore_target
+            self.desired_seq = self.resize_seq
+            if (
+                self.inflight_resize is None
+                and self.pending_resize is None
+                and self.over_budget_retry_at <= 0.0
+            ):
+                self._schedule_over_budget_retry(time.monotonic())
+            return False
         new_bytes = w * h * 4
         if not self._sync_fb_reservation(extra_bytes=new_bytes):
             if self.fb is None:
@@ -688,6 +728,7 @@ class RfbSession:
             self.over_budget_server_size = (w, h)
             self.recovery_active = True
             self.recovery_wait_guest_size = None
+            self.recovery_offer_guest_size = None
             self.recovery_guest_deadline = 0.0
             self.recovery_fresh_mask = None
             self.recovery_present_rev = None
@@ -711,6 +752,7 @@ class RfbSession:
         self.over_budget_server_size = None
         self.over_budget_retry_at = 0.0
         self.over_budget_retry_delay = 0.0
+        self.recovery_restore_target = None
         self.ambiguous_resize_bytes = 0
         self.ambiguous_resize_until = 0.0
         self.fb_bytes = new_bytes
@@ -826,6 +868,7 @@ class RfbSession:
                                 self.recovery_fresh_mask = None
                                 self.has_pixels = True
                                 self.dirty_full = True
+                                self.need_full_frame = False
                         else:
                             self.has_pixels = True
                             self._record_dirty(x, y, w, h)
@@ -855,6 +898,7 @@ class RfbSession:
                                 self.recovery_fresh_mask = None
                                 self.has_pixels = True
                                 self.dirty_full = True
+                                self.need_full_frame = False
                         else:
                             self.has_pixels = True
                             self._record_dirty(x, y, w, h)
@@ -865,8 +909,13 @@ class RfbSession:
                 if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
                     raise ValueError(f"invalid DesktopSize {w}x{h}")
                 del buf[:12]
-                if w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None or (w, h) != self.guest_size:
-                    if self._init_fb(w, h) and self.pending_resize is None and ((w, h) != self.desired_size or (w, h) != self.guest_size):
+                geom_changed = w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None
+                if geom_changed or ((w, h) != self.guest_size and self.recovery_wait_guest_size != (w, h)):
+                    if (
+                        self._init_fb(w, h)
+                        and self.pending_resize is None
+                        and ((w, h) != self.desired_size or ((w, h) != self.guest_size and self.recovery_wait_guest_size != (w, h)))
+                    ):
                         self.desired_size = (w, h)
                         self._fbu_resized = (w, h)
                 self._fbu_remaining -= 1
@@ -902,7 +951,13 @@ class RfbSession:
                             if self.pending_resize is None and (w, h) != self.desired_size:
                                 self.pending_resize = (self.desired_size[0], self.desired_size[1], self.desired_seq)
                                 self.pending_resize_deadline = time.monotonic() + RESIZE_TIMEOUT_S
-                            elif self.pending_resize is None and ((w, h) != (self.width, self.height) or (w, h) != self.guest_size):
+                            elif (
+                                self.pending_resize is None
+                                and (
+                                    (w, h) != (self.width, self.height)
+                                    or ((w, h) != self.guest_size and self.recovery_wait_guest_size != (w, h))
+                                )
+                            ):
                                 self._fbu_resized = (w, h)
                     else:
                         print("UC3_RESIZE_REFUSED", self.channel_id, self.epoch, x, y, f"{w}x{h}", flush=True)
@@ -915,9 +970,18 @@ class RfbSession:
                             self._schedule_over_budget_retry(time.monotonic())
                         self.dirty_full = True
                         self.need_full_frame = True
-                        if self.pending_resize is None and (
-                            (self.fb_w, self.fb_h) != (self.width, self.height)
-                            or (self.recovery_active and (self.fb_w, self.fb_h) != self.guest_size)
+                        if (
+                            self.pending_resize is None
+                            and self.over_budget_server_size is None
+                            and self.recovery_restore_target is None
+                            and (
+                                (self.fb_w, self.fb_h) != (self.width, self.height)
+                                or (
+                                    self.recovery_active
+                                    and (self.fb_w, self.fb_h) != self.guest_size
+                                    and self.recovery_wait_guest_size != (self.fb_w, self.fb_h)
+                                )
+                            )
                         ):
                             self.desired_size = (self.fb_w, self.fb_h)
                             self._fbu_resized = (self.fb_w, self.fb_h)
@@ -925,19 +989,26 @@ class RfbSession:
                     if x == 0:
                         if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
                             raise ValueError(f"invalid ExtendedDesktopSize {w}x{h}")
-                        if w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None or (w, h) != self.guest_size:
-                            if self._init_fb(w, h) and self.pending_resize is None and ((w, h) != self.desired_size or (w, h) != self.guest_size):
+                        geom_changed = w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None
+                        if geom_changed or ((w, h) != self.guest_size and self.recovery_wait_guest_size != (w, h)):
+                            if (
+                                self._init_fb(w, h)
+                                and self.pending_resize is None
+                                and ((w, h) != self.desired_size or ((w, h) != self.guest_size and self.recovery_wait_guest_size != (w, h)))
+                            ):
                                 self.desired_size = (w, h)
                                 self._fbu_resized = (w, h)
                     elif x == 2:
-                        if (
-                            UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH
-                            and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT
-                            and (w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None or (w, h) != self.guest_size)
-                        ):
-                            if self._init_fb(w, h) and self.pending_resize is None and ((w, h) != self.desired_size or (w, h) != self.guest_size):
-                                self.desired_size = (w, h)
-                                self._fbu_resized = (w, h)
+                        if UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT:
+                            geom_changed = w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None
+                            if geom_changed or ((w, h) != self.guest_size and self.recovery_wait_guest_size != (w, h)):
+                                if (
+                                    self._init_fb(w, h)
+                                    and self.pending_resize is None
+                                    and ((w, h) != self.desired_size or ((w, h) != self.guest_size and self.recovery_wait_guest_size != (w, h)))
+                                ):
+                                    self.desired_size = (w, h)
+                                    self._fbu_resized = (w, h)
                 self._fbu_remaining -= 1
             else:
                 raise ValueError(f"unsupported RFB encoding {enc}")
@@ -1008,11 +1079,13 @@ class RfbSession:
         rejected = self.recovery_wait_guest_size
         gw, gh = self.guest_size
         self.recovery_wait_guest_size = None
+        self.recovery_offer_guest_size = None
         self.recovery_guest_deadline = 0.0
         self.recovery_guest_rejected_size = rejected
         self.recovery_present_rev = None
         if gw > 0 and gh > 0 and self._init_fb(gw, gh):
             self.over_budget_server_size = rejected
+            self.recovery_restore_target = (gw, gh)
             self.recovery_active = True
             self.recovery_fresh_mask = None
             self.width, self.height = gw, gh
@@ -1059,8 +1132,10 @@ class RfbSession:
                 self.ambiguous_resize_until = 0.0
                 self._sync_fb_reservation()
             if (
-                self.recovery_active
+                self._fbu_remaining is None
+                and self.recovery_active
                 and self.over_budget_server_size is None
+                and self.recovery_restore_target is None
                 and self.inflight_resize is None
                 and self.pending_resize is None
                 and self.recovery_wait_guest_size is None
@@ -1084,14 +1159,16 @@ class RfbSession:
             self.pending_resize = None
             self.pending_resize_deadline = 0.0
         if (
-            self.pending_resize is None
+            self._fbu_remaining is None
+            and self.pending_resize is None
+            and self.over_budget_server_size is None
+            and self.recovery_restore_target is None
             and self.fb_w > 0
             and self.fb_h > 0
             and (
                 (self.fb_w, self.fb_h) != (self.width, self.height)
                 or (
                     self.recovery_active
-                    and self.over_budget_server_size is None
                     and self.inflight_resize is None
                     and self.recovery_wait_guest_size is None
                     and (self.fb_w, self.fb_h) != self.guest_size
@@ -1314,9 +1391,13 @@ class RfbSession:
             self.guest_depth = depth
             if self.recovery_wait_guest_size is not None:
                 self.recovery_wait_guest_size = None
+                self.recovery_offer_guest_size = None
                 self.recovery_guest_deadline = 0.0
                 self.recovery_guest_rejected_size = None
                 self.recovery_present_rev = None
+            if (w, h) != self.recovery_restore_target:
+                self.recovery_restore_target = None
+                self.recovery_guest_rejected_size = None
             if not self._sync_fb_reservation(extra_bytes=w * h * 4):
                 self._refuse_resize_recoverable("budget", w, h, flags, depth)
                 return

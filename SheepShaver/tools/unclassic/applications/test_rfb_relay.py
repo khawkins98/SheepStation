@@ -1548,6 +1548,260 @@ class MuxRelayIntegrationTests(unittest.TestCase):
                 except OSError:
                     pass
 
+    def test_wave_k_duplicate_eds_coalescing_and_late_rollback_reply(self):
+        from unittest import mock
+
+        def _ext_eds(x_reason: int, y_status: int, w: int, h: int) -> bytes:
+            return (
+                struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1)
+                + struct.pack(">HHHHi", x_reason, y_status, w, h, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+                + struct.pack(">Bxxx", 1)
+                + struct.pack(">IHHHHI", 1, 0, 0, w, h, 0)
+            )
+
+        def _eds_plus_raw(x_reason: int, y_status: int, w: int, h: int, px: bytes) -> bytes:
+            return (
+                struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 2)
+                + struct.pack(">HHHHi", x_reason, y_status, w, h, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+                + struct.pack(">Bxxx", 1)
+                + struct.pack(">IHHHHI", 1, 0, 0, w, h, 0)
+                + struct.pack(">HHHHi", 0, 0, w, h, rr.RFB_ENC_RAW)
+                + (px * (w * h))
+            )
+
+        def _fbu_raw(w: int, h: int, px: bytes) -> bytes:
+            return (
+                struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1)
+                + struct.pack(">HHHHi", 0, 0, w, h, rr.RFB_ENC_RAW)
+                + (px * (w * h))
+            )
+
+        now = [1000.0]
+        with mock.patch.object(rr.time, "monotonic", side_effect=lambda: now[0]):
+            # Part 1: Duplicate neatvnc-style EDS replies + 64 KiB split FBU + 100ms
+            # check_timeouts must not renew recovery_guest_deadline or loop full updates.
+            for mode in ("combined_eds_raw", "layout_then_eds_raw"):
+                now[0] = 1000.0
+                mux_q, uc3_q = [], []
+                s = rr.RfbSession(
+                    channel_id=1, epoch=1, session_id=1, generation=1, app_id="firefox",
+                    width=512, height=384, pixel_depth=32,
+                    send_mux=lambda c, e, f, p=b"", q=mux_q: q.append((c, e, f, p)),
+                    send_uc3=lambda d, q=uc3_q: q.append(d),
+                )
+                s.on_mux_ready()
+                s.on_mux_data(rr.RFB_VERSION_38 + b"\x01\x01\x00\x00\x00\x00")
+                s.on_mux_data(struct.pack(">HH16sI", 512, 384, b"\x00" * 16, 0))
+                s.on_mux_data(_eds_plus_raw(0, 0, 512, 384, b"\x10\x20\x30\xff"))
+                s.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", s.revision))
+                s.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
+
+                uc3_q.clear()
+                mux_q.clear()
+                srv_geom = [844, 619]
+                if mode == "combined_eds_raw":
+                    payload = _eds_plus_raw(0, 0, 844, 619, b"\x11\x22\x33\xff")
+                else:
+                    payload = _ext_eds(0, 0, 844, 619)
+                for off in range(0, len(payload), 65536):
+                    s.on_mux_data(payload[off : off + 65536])
+                    now[0] += 0.05
+                    s.check_timeouts(now[0])
+
+                self.assertEqual(s.recovery_wait_guest_size, (844, 619))
+                first_deadline = s.recovery_guest_deadline
+                self.assertGreater(first_deadline, 0.0)
+                offers = [
+                    d for d in uc3_q
+                    if struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_RESIZED
+                ]
+                self.assertEqual(len(offers), 1)
+
+                # Simulate neatvnc answering every non-incremental FBUpdateReq with EDS+Raw
+                # across 3.0s while the Classic guest withholds 844x619 registration.
+                non_inc_reqs = 0
+                set_desktop_cmds = []
+                while now[0] < first_deadline + 0.2:
+                    msgs = _parse_rfb_client_msgs(
+                        b"".join(p for _, _, f, p in mux_q if f == rr.UC3_MUX_DATA)
+                    )
+                    mux_q.clear()
+                    responded = False
+                    for m in msgs:
+                        if m[0] == "SetDesktopSize":
+                            set_desktop_cmds.append((m[1], m[2], now[0]))
+                            srv_geom = [m[1], m[2]]
+                        elif m[0] == "FramebufferUpdateRequest" and m[1] == 0:
+                            non_inc_reqs += 1
+                            rep = _eds_plus_raw(0, 0, srv_geom[0], srv_geom[1], b"\x11\x22\x33\xff")
+                            for off in range(0, len(rep), 65536):
+                                s.on_mux_data(rep[off : off + 65536])
+                                s.check_timeouts(now[0])
+                            responded = True
+                    if s.recovery_wait_guest_size is not None:
+                        self.assertEqual(s.recovery_guest_deadline, first_deadline)
+                    if set_desktop_cmds:
+                        break
+                    if not responded:
+                        now[0] += 0.1
+                        s.check_timeouts(now[0])
+
+                # Prompt rollback at first_deadline with exactly 1 offer and zero non-inc loop.
+                offers = [
+                    d for d in uc3_q
+                    if struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_RESIZED
+                ]
+                resized_payloads = [struct.unpack_from(">HHH", d, 8)[:2] for d in offers]
+                self.assertEqual(resized_payloads.count((844, 619)), 1)
+                self.assertLessEqual(non_inc_reqs, 1)
+                self.assertEqual([(w, h) for w, h, _ in set_desktop_cmds], [(512, 384)])
+                self.assertLessEqual(set_desktop_cmds[0][2], first_deadline + 0.15)
+
+                uc3_q.clear()
+                s.on_mux_data(_eds_plus_raw(1, 0, 512, 384, b"\x44\x55\x66\xff"))
+                self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_q))
+                s.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", s.revision))
+                self.assertFalse(s.recovery_active)
+                mux_q.clear()
+                s.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("k"), 0))
+                self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_q))
+                s.release_resources()
+
+            # Part 2: Superseding 800x600 fails (timeout and refusal) while server repeats
+            # EDS(0, 0, 1536, 1152)+Raw -> single 1536x1152 offer, rollback to 800x600 at first deadline.
+            for sup_fail in ("timeout", "refusal"):
+                now[0] = 2000.0
+                mux_q, uc3_q = [], []
+                s = rr.RfbSession(
+                    channel_id=1, epoch=1, session_id=1, generation=1, app_id="geany",
+                    width=512, height=384, pixel_depth=32,
+                    send_mux=lambda c, e, f, p=b"", q=mux_q: q.append((c, e, f, p)),
+                    send_uc3=lambda d, q=uc3_q: q.append(d),
+                )
+                s.on_mux_ready()
+                s.on_mux_data(rr.RFB_VERSION_38 + b"\x01\x01\x00\x00\x00\x00")
+                s.on_mux_data(struct.pack(">HH16sI", 512, 384, b"\x00" * 16, 0))
+                s.on_mux_data(_eds_plus_raw(0, 0, 512, 384, b"\x10\x20\x30\xff"))
+                s.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", s.revision))
+                s.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
+                s.on_mux_data(_eds_plus_raw(0, 0, 1536, 1152, b"\x22\x33\x44\xff"))
+                s.on_uc3_message(rr.UC3H_RESIZE, 4, struct.pack(">HHBB", 800, 600, 32, 0))
+
+                uc3_q.clear()
+                mux_q.clear()
+                if sup_fail == "timeout":
+                    now[0] = s.inflight_resize[3] + 0.05
+                    s.check_timeouts(now[0])
+                else:
+                    s.on_mux_data(_eds_plus_raw(1, 4, 1536, 1152, b"\x22\x33\x44\xff"))
+                first_deadline = s.recovery_guest_deadline
+                self.assertEqual(s.recovery_wait_guest_size, (1536, 1152))
+
+                non_inc_reqs = 0
+                set_desktop_cmds = []
+                while now[0] < first_deadline + 0.2:
+                    msgs = _parse_rfb_client_msgs(
+                        b"".join(p for _, _, f, p in mux_q if f == rr.UC3_MUX_DATA)
+                    )
+                    mux_q.clear()
+                    responded = False
+                    for m in msgs:
+                        if m[0] == "SetDesktopSize":
+                            set_desktop_cmds.append((m[1], m[2], now[0]))
+                        elif m[0] == "FramebufferUpdateRequest" and m[1] == 0:
+                            non_inc_reqs += 1
+                            s.on_mux_data(_eds_plus_raw(0, 0, 1536, 1152, b"\x22\x33\x44\xff"))
+                            responded = True
+                    if s.recovery_wait_guest_size is not None:
+                        self.assertEqual(s.recovery_guest_deadline, first_deadline)
+                    if set_desktop_cmds:
+                        break
+                    if not responded:
+                        now[0] += 0.1
+                        s.check_timeouts(now[0])
+
+                offers_1536 = [
+                    d for d in uc3_q
+                    if struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_RESIZED
+                    and struct.unpack_from(">HHH", d, 8)[:2] == (1536, 1152)
+                ]
+                self.assertEqual(len(offers_1536), 1)
+                self.assertLessEqual(non_inc_reqs, 1)
+                self.assertEqual([(w, h) for w, h, _ in set_desktop_cmds], [(800, 600)])
+                uc3_q.clear()
+                s.on_mux_data(_eds_plus_raw(1, 0, 800, 600, b"\x55\x66\x77\xff"))
+                self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_q))
+                s.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", s.revision))
+                self.assertFalse(s.recovery_active)
+                s.release_resources()
+
+            # Part 3: Late old EDS(0, 0, 844, 619)+Raw arriving while rollback SetDesktopSize(512, 384)
+            # is in flight must not overwrite desired_size or trigger SetDesktopSize(844, 619) / re-offer.
+            for late_branch in ("restore_accept_after_late_eds", "refusal_then_restore"):
+                now[0] = 3000.0
+                mux_q, uc3_q = [], []
+                s = rr.RfbSession(
+                    channel_id=1, epoch=1, session_id=1, generation=1, app_id="firefox",
+                    width=512, height=384, pixel_depth=32,
+                    send_mux=lambda c, e, f, p=b"", q=mux_q: q.append((c, e, f, p)),
+                    send_uc3=lambda d, q=uc3_q: q.append(d),
+                )
+                s.on_mux_ready()
+                s.on_mux_data(rr.RFB_VERSION_38 + b"\x01\x01\x00\x00\x00\x00")
+                s.on_mux_data(struct.pack(">HH16sI", 512, 384, b"\x00" * 16, 0))
+                s.on_mux_data(_eds_plus_raw(0, 0, 512, 384, b"\x10\x20\x30\xff"))
+                s.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", s.revision))
+                s.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
+                s.on_mux_data(_eds_plus_raw(0, 0, 844, 619, b"\x11\x22\x33\xff"))
+                now[0] = s.recovery_guest_deadline + 0.05
+                mux_q.clear()
+                uc3_q.clear()
+                s.check_timeouts(now[0])
+                self.assertEqual(s.recovery_restore_target, (512, 384))
+                self.assertEqual(s.desired_size, (512, 384))
+
+                # Inject stale 844x619 EDS+Raw while SetDesktopSize(512, 384) is still in flight.
+                mux_q.clear()
+                uc3_q.clear()
+                s.on_mux_data(_eds_plus_raw(0, 0, 844, 619, b"\xaa\xbb\xcc\xff"))
+                self.assertEqual(s.desired_size, (512, 384))
+                self.assertEqual((s.fb_w, s.fb_h), (512, 384))
+                self.assertEqual(s.over_budget_server_size, (844, 619))
+                self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] in (rr.UC3H_RESIZED, rr.UC3H_FRAME) for d in uc3_q))
+
+                if late_branch == "restore_accept_after_late_eds":
+                    s.on_mux_data(_ext_eds(1, 0, 512, 384))
+                    s.on_mux_data(_fbu_raw(512, 384, b"\x44\x55\x66\xff"))
+                else:
+                    s.on_mux_data(_ext_eds(1, 4, 844, 619))
+                    self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_RESIZED for d in uc3_q))
+                    now[0] = s.over_budget_retry_at + 0.05
+                    s.check_timeouts(now[0])
+                    msgs = _parse_rfb_client_msgs(
+                        b"".join(p for _, _, f, p in mux_q if f == rr.UC3_MUX_DATA)
+                    )
+                    sds = [(m[1], m[2]) for m in msgs if m[0] == "SetDesktopSize"]
+                    self.assertEqual(sds, [(512, 384)])
+                    s.on_mux_data(_ext_eds(1, 0, 512, 384))
+                    s.on_mux_data(_fbu_raw(512, 384, b"\x44\x55\x66\xff"))
+
+                sent_sds = [
+                    (m[1], m[2])
+                    for m in _parse_rfb_client_msgs(
+                        b"".join(p for _, _, f, p in mux_q if f == rr.UC3_MUX_DATA)
+                    )
+                    if m[0] == "SetDesktopSize"
+                ]
+                self.assertFalse(any(sz == (844, 619) for sz in sent_sds))
+                self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_q))
+                s.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", s.revision))
+                self.assertFalse(s.recovery_active)
+                self.assertIsNone(s.recovery_restore_target)
+                mux_q.clear()
+                s.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("z"), 0))
+                self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_q))
+                s.release_resources()
+
 
 if __name__ == "__main__":
     unittest.main()
