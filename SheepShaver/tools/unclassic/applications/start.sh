@@ -67,6 +67,41 @@ if test -f /tmp/shell.tar; then
     test -x /bin/bash
 fi
 modprobe virtio_console || true
+modprobe virtio_net 2>/dev/null || true
+if [ -e /sys/class/net/eth0 ]; then
+    ip link set lo up 2>/dev/null || ifconfig lo up 2>/dev/null || true
+    ip link set eth0 up 2>/dev/null || ifconfig eth0 up 2>/dev/null || true
+    cat >/tmp/uc-dhcp.sh <<'DHCPEOF'
+#!/bin/sh
+case "$1" in
+    deconfig)
+        ip addr flush dev "$interface" 2>/dev/null || true
+        ;;
+    bound|renew)
+        pfx=24
+        case "${subnet:-255.255.255.0}" in
+            255.255.255.0) pfx=24;;
+            255.255.0.0) pfx=16;;
+            255.0.0.0) pfx=8;;
+        esac
+        ip addr flush dev "$interface" 2>/dev/null || true
+        ip addr add "$ip/$pfx" dev "$interface" 2>/dev/null || ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up
+        for r in ${router:-}; do
+            ip route replace default via "$r" dev "$interface" 2>/dev/null || route add default gw "$r" 2>/dev/null || true
+            break
+        done
+        if [ -n "${dns:-}" ]; then
+            : >/etc/resolv.conf
+            for d in $dns; do
+                echo "nameserver $d" >>/etc/resolv.conf
+            done
+        fi
+        ;;
+esac
+DHCPEOF
+    chmod 755 /tmp/uc-dhcp.sh
+    udhcpc -i eth0 -n -q -t 5 -T 1 -s /tmp/uc-dhcp.sh >/tmp/uc-dhcp.log 2>&1 || true
+fi
 for slot in $slots; do
     case "$slot" in
         N) user=notesapp;; T) user=termapp;; D) user=volumeapp;; esac

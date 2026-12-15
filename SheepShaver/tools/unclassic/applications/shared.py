@@ -168,11 +168,7 @@ def mac_session(args, cmd):
 
 
 def shared(work, cmd, listeners, cancel, args, rec, *, owner=None, app_ids=None, socket_dir=None):
-    launch = run.linux_args(args.boot, work, False, args.live, work / "assets", True)
-    if "libreoffice-writer" in (app_ids or ()):
-        launch[launch.index("-m") + 1] = "6144M"
-    launch += ["-device", "virtio-serial-device,id=ucport"]
-
+    online = bool(getattr(args, "online", False))
     uc3_entry = listeners.get("uc3")
     if uc3_entry is None:
         uc3_listeners = []
@@ -188,6 +184,38 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None, app_ids=None,
     effective_socket_dir = Path(socket_dir) if socket_dir is not None else work
 
     with ExitStack() as stack:
+        egress_proc = None
+        net_fd = None
+        if online:
+            egress_bin = Path(args.build) / "uc-egress"
+            if not egress_bin.is_file():
+                raise SystemExit("Missing uc-egress. Rebuild with applications/build.sh")
+            egress_sock, qemu_net_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            stack.enter_context(egress_sock)
+            stack.enter_context(qemu_net_sock)
+            egress_cmd = [str(egress_bin), "--fd", str(egress_sock.fileno())]
+            if os.environ.get("UC_EGRESS_VERBOSE") == "1" or os.environ.get("UC3_TRACE") == "1":
+                egress_cmd.append("--verbose")
+            egress_proc = stack.enter_context(
+                sp.Popen(
+                    egress_cmd,
+                    pass_fds=(egress_sock.fileno(),),
+                    stdin=sp.DEVNULL,
+                    start_new_session=True,
+                )
+            )
+            stack.callback(run.stop_linux, egress_proc)
+            egress_sock.close()
+            net_fd = qemu_net_sock.fileno()
+
+        if online:
+            launch = run.linux_args(args.boot, work, False, args.live, work / "assets", True, net_fd=net_fd)
+        else:
+            launch = run.linux_args(args.boot, work, False, args.live, work / "assets", True)
+        if "libreoffice-writer" in (app_ids or ()):
+            launch[launch.index("-m") + 1] = "6144M"
+        launch += ["-device", "virtio-serial-device,id=ucport"]
+
         ports = {}
         ends = []
         for i, (key, port_name) in enumerate(port_specs, 1):
@@ -200,10 +228,11 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None, app_ids=None,
                 "-device",
                 f"virtserialport,bus=ucport.0,nr={i},chardev=app{key},name={port_name}",
             ]
+        pass_fds = tuple(s.fileno() for s in ends) + ((net_fd,) if net_fd is not None else ())
         linux = stack.enter_context(
             sp.Popen(
                 launch,
-                pass_fds=tuple(s.fileno() for s in ends),
+                pass_fds=pass_fds,
                 stdin=sp.PIPE,
                 stdout=sp.PIPE,
                 bufsize=0,
@@ -213,6 +242,8 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None, app_ids=None,
         stack.callback(run.stop_linux, linux)
         for end in ends:
             end.close()
+        if online:
+            qemu_net_sock.close()
         print("COMPANION", linux.pid, flush=True)
         bootstrap(linux, cancel)
         if cancel.signum:
@@ -319,6 +350,7 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None, app_ids=None,
                 )
                 if (
                     relay_failed
+                    or (egress_proc is not None and egress_proc.poll() is not None)
                     or linux.poll() is not None
                     or select.select([linux.stdout], [], [], 0.15)[0]
                 ):
@@ -602,6 +634,7 @@ def main():
         )
     parser.add_argument("--vnc", action="store_true")
     parser.add_argument("--mux", nargs="+", help="Launch manifest app IDs over uc.mux + uc3")
+    parser.add_argument("--online", action="store_true", help="Enable host-enforced public egress proxy (uc-egress)")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
     args.repo[0] = Path(args.repo[0])

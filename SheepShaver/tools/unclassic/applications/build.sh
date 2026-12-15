@@ -13,6 +13,7 @@ out=$(cd "$out" && pwd)
 cd "$(dirname "$0")"
 cmake -S mac -B "$out/build" -DCMAKE_TOOLCHAIN_FILE="$toolchain"
 cmake --build "$out/build"
+(cd egress && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/uc-egress" .)
 export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 (cd mux && go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/uc-mux" .)
 (cd terminal && go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/terminal" .)
@@ -20,4 +21,4 @@ export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 for v in 1 2; do
     (cd notes && go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$v" -o "$out/Notes-$v" .)
 done
-(cd "$out" && shasum -a256 uc-mux terminal volume Notes-{1,2} build/{VolumeShare,SoftwareCenter,Terminal,LinuxNotes,UnclassicApp}.bin > pins)
+(cd "$out" && shasum -a256 uc-egress uc-mux terminal volume Notes-{1,2} build/{VolumeShare,SoftwareCenter,Terminal,LinuxNotes,UnclassicApp}.bin > pins)

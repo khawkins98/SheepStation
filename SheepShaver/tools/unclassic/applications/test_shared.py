@@ -695,6 +695,35 @@ class Pair(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(launch.call_args.args[0].runtime_dir, rt_dir)
 
+    def test_linux_args_online_stream_vs_offline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            boot = root / "boot"
+            boot.mkdir()
+            (boot / "vmlinuz-virt").write_bytes(b"k")
+            (boot / "initramfs-virt").write_bytes(b"i")
+            assets = root / "assets"
+            assets.mkdir()
+            for nm in ("repo", "helper", "site"):
+                (assets / f"{nm}.tar").write_bytes(b"\x00" * 512)
+            w1 = root / "w1"
+            w2 = root / "w2"
+            w1.mkdir()
+            w2.mkdir()
+            with (
+                patch.object(duo.run, "KERNEL", duo.hashlib.sha256(b"k").hexdigest()),
+                patch.object(duo.run, "INITRD", duo.hashlib.sha256(b"i").hexdigest()),
+            ):
+                off = duo.run.linux_args(boot, w1, False, None, assets, True)
+                self.assertIn("-nic", off)
+                self.assertIn("none", off)
+                self.assertNotIn("-netdev", off)
+                on = duo.run.linux_args(boot, w2, False, None, assets, True, net_fd=17)
+                self.assertNotIn("-nic", on)
+                self.assertIn("-netdev", on)
+                self.assertIn("stream,id=net0,addr.type=fd,addr.str=17", on)
+                self.assertIn("virtio-net-pci,netdev=net0,mac=5a:94:ef:e4:0c:ee", on)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -78,7 +78,7 @@ def media(work, app, system, *, folder=False, workspace_disk=None, show_apps=Fal
     return clone, exchange
 
 
-def linux_args(boot, work, terminal, live, wayland=None, browser=False):
+def linux_args(boot, work, terminal, live, wayland=None, browser=False, *, net_fd=None):
     kernel, base = boot / "vmlinuz-virt", boot / "initramfs-virt"
     for path, digest in [(kernel, KERNEL), (base, INITRD)]:
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
@@ -109,10 +109,17 @@ def linux_args(boot, work, terminal, live, wayland=None, browser=False):
             tar_disk.symlink_to(path)
             devices += ["-drive", f"file={tar_disk},format=raw,if=none,id={name},readonly=on",
                         "-device", f"virtio-blk-pci,drive={name}"]
+    if net_fd is None:
+        net_args = ["-nic", "none"]
+    else:
+        net_args = [
+            "-netdev", f"stream,id=net0,addr.type=fd,addr.str={int(net_fd)}",
+            "-device", "virtio-net-pci,netdev=net0,mac=5a:94:ef:e4:0c:ee",
+        ]
     return ["qemu-system-aarch64", "-name", "Unclassic", "-nodefaults",
             "-no-user-config", "-M", "virt", "-accel", "hvf", "-cpu", "host",
             "-smp", "2" if wayland else "1", "-m", "4096M" if browser else "2048M" if wayland else "512M", "-display", "none", "-monitor", "none",
-            "-nic", "none", "-no-reboot", "-chardev", "stdio,id=tty,signal=off,mux=off",
+            *net_args, "-no-reboot", "-chardev", "stdio,id=tty,signal=off,mux=off",
             "-serial", "chardev:tty", "-kernel", kernel, "-initrd", initrd,
             "-append", options, *devices]
 
