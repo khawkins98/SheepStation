@@ -3,6 +3,7 @@
 import socket
 import struct
 import threading
+import time
 import unittest
 
 import numpy as np
@@ -387,8 +388,17 @@ class RfbSessionUnitTests(unittest.TestCase):
         )
         self.assertTrue(any(m[0] == rr.UC3H_RESIZED and struct.unpack(">HHH", m[2])[:2] == (100, 80) for m in uc3_out))
 
-        # UC3H_PRESENT_DROPPED releases credit and UC3H_REFRESH triggers full-frame emission.
-        sess.on_uc3_message(rr.UC3H_PRESENT, rr.UC3H_PRESENT_DROPPED, struct.pack(">I", 999))
+        # Stale UC3H_PRESENT_DROPPED (rev != pending_credit_rev) must be ignored; matching rev releases credit.
+        rev_before = sess.pending_credit_rev
+        self.assertIsNotNone(rev_before)
+        sess.on_uc3_message(rr.UC3H_PRESENT, rr.UC3H_PRESENT_DROPPED, struct.pack(">I", rev_before + 100))
+        self.assertEqual(sess.pending_credit_rev, rev_before)
+        uc3_out.clear()
+        sess.on_uc3_message(rr.UC3H_PRESENT, rr.UC3H_PRESENT_DROPPED, struct.pack(">I", rev_before))
+        self.assertNotEqual(sess.pending_credit_rev, rev_before)
+        self.assertTrue(any(m[0] == rr.UC3H_FRAME for m in uc3_out))
+        if sess.pending_credit_rev is not None:
+            sess.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", sess.pending_credit_rev))
         uc3_out.clear()
         sess.on_uc3_message(rr.UC3H_RESIZE, 3, struct.pack(">HHBB", 100, 80, 16, 0))
         self.assertTrue(any(m[0] == rr.UC3H_FRAME and m[1] == 3 for m in uc3_out))
@@ -397,6 +407,91 @@ class RfbSessionUnitTests(unittest.TestCase):
         uc3_out.clear()
         sess.on_uc3_message(rr.UC3H_REFRESH, 0, b"")
         self.assertTrue(any(m[0] == rr.UC3H_FRAME for m in uc3_out))
+
+    def test_atomic_fbu_exact_and_pause_dropped_credit(self):
+        sess, mux_out, uc3_out = self._setup_session(64, 64, 32)
+        # Deliver initial 64x64 pixel update -> pending_credit_rev == 1.
+        init_raw = b"\x01\x02\x03\x00" * (64 * 64)
+        sess.on_mux_data(
+            struct.pack(">BBH", 0, 0, 1)
+            + struct.pack(">HHHHi", 0, 0, 64, 64, rr.RFB_ENC_RAW)
+            + init_raw
+        )
+        rev1 = sess.pending_credit_rev
+        self.assertIsNotNone(rev1)
+        # Send header + CopyRect + incomplete Raw rect -> incomplete FBU
+        rect2_raw = b"\x55\x66\x77\x00" * 16
+        fbu = (
+            struct.pack(">BBH", 0, 0, 2)
+            + struct.pack(">HHHHi", 0, 0, 4, 4, rr.RFB_ENC_COPYRECT)
+            + struct.pack(">HH", 8, 8)
+            + struct.pack(">HHHHi", 10, 10, 4, 4, rr.RFB_ENC_RAW)
+            + rect2_raw
+        )
+        sess.on_mux_data(fbu[:-8])
+        self.assertIsNotNone(sess._fbu_remaining)
+        uc3_out.clear()
+        sess.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", rev1))
+        sess.on_uc3_message(rr.UC3H_REFRESH, 0, b"")
+        self.assertEqual([m for m in uc3_out if m[0] == rr.UC3H_FRAME], [])
+        sess.on_mux_data(fbu[-8:])
+        frames = [m for m in uc3_out if m[0] == rr.UC3H_FRAME]
+        self.assertEqual(len(frames), 1)
+        rev2 = sess.pending_credit_rev
+
+        # Pause -> UC3H_PRESENT_DROPPED(rev2) -> Resume -> publishes without stalled credit!
+        uc3_out.clear()
+        sess.on_uc3_message(rr.UC3H_PAUSE, 0, b"\x01")
+        sess.on_uc3_message(rr.UC3H_PRESENT, rr.UC3H_PRESENT_DROPPED, struct.pack(">I", rev2))
+        self.assertEqual([m for m in uc3_out if m[0] == rr.UC3H_FRAME], [])
+        sess.on_uc3_message(rr.UC3H_PAUSE, 0, b"\x00")
+        self.assertTrue(any(m[0] == rr.UC3H_FRAME for m in uc3_out))
+
+        # Clip ARM_COPY echoes nonzero req_id in UC3H_CLIP_DATA flags.
+        uc3_out.clear()
+        sess.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
+        sess.on_uc3_message(rr.UC3H_CLIP_ARM_COPY, 42, b"")
+        sess.on_mux_data(struct.pack(">BBHI", 3, 0, 0, 5) + b"alpha")
+        self.assertEqual(uc3_out, [(rr.UC3H_CLIP_DATA, 42, b"alpha")])
+
+    def test_resize_fast_reversal_no_screen_timeout_and_no_late_rollback(self):
+        # 1) Fast reversal 64x64 -> 80x72 -> 64x64 before screens arrive cancels SetDesktopSize.
+        sess, mux_out, uc3_out = self._setup_session(64, 64, 32)
+        sess.on_uc3_message(rr.UC3H_RESIZE, 1, struct.pack(">HHBB", 80, 72, 32, 0))
+        sess.on_uc3_message(rr.UC3H_RESIZE, 2, struct.pack(">HHBB", 64, 64, 32, 0))
+        ext0 = struct.pack(">Bxxx", 1) + struct.pack(">IHHHHI", 0x1111, 0, 0, 64, 64, 0)
+        sess.on_mux_data(
+            struct.pack(">BBH", 0, 0, 1)
+            + struct.pack(">HHHHi", 0, 0, 64, 64, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+            + ext0
+        )
+        self.assertFalse(any(m[0] == "SetDesktopSize" for m in _parse_rfb_client_msgs(bytes(mux_out))))
+
+        # 2) Pending resize without initial screen IDs times out cleanly!
+        sess2, _m2, u2 = self._setup_session(64, 64, 32)
+        sess2.on_uc3_message(rr.UC3H_RESIZE, 1, struct.pack(">HHBB", 96, 80, 32, 0))
+        u2.clear()
+        sess2.check_timeouts(sess2.pending_resize_deadline + 0.1)
+        self.assertTrue(any(m[0] == rr.UC3H_RESIZED and struct.unpack(">HHH", m[2])[:2] == (64, 64) for m in u2))
+
+        # 3) Late ExtendedDesktopSize reply for older seq does not roll back newer desired size.
+        mux_out.clear()
+        sess.on_uc3_message(rr.UC3H_RESIZE, 3, struct.pack(">HHBB", 96, 80, 32, 0))
+        sess.on_uc3_message(rr.UC3H_RESIZE, 4, struct.pack(">HHBB", 128, 96, 32, 0))
+        u_before = len(uc3_out)
+        ext_old = struct.pack(">Bxxx", 1) + struct.pack(">IHHHHI", 0x1111, 0, 0, 96, 80, 0)
+        sess.on_mux_data(
+            struct.pack(">BBH", 0, 0, 1)
+            + struct.pack(">HHHHi", 1, 0, 96, 80, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+            + ext_old
+        )
+        # Must NOT emit UC3H_RESIZED back to 96x80, and MUST immediately send 128x96!
+        self.assertFalse(any(m[0] == rr.UC3H_RESIZED for m in uc3_out[u_before:]))
+        self.assertEqual((sess.width, sess.height), (128, 96))
+        self.assertIn(
+            ("SetDesktopSize", 128, 96),
+            [m[:3] for m in _parse_rfb_client_msgs(bytes(mux_out))],
+        )
 
 
 class MuxRelayIntegrationTests(unittest.TestCase):
@@ -472,15 +567,29 @@ class MuxRelayIntegrationTests(unittest.TestCase):
         r_ch, r_ep, r_fl, r_pay = _recv_mux_frame(linux_mux)
         self.assertEqual((r_ch, r_ep, r_fl, r_pay), (2, 2, rr.UC3_MUX_DATA, b"RFB 003.008\n"))
 
-        # Combined ERROR|RESET_ACK must retire c1b cleanly and clear closing_channels for reuse
-        linux_mux.sendall(rr.pack_mux_frame(1, 3, rr.UC3_MUX_ERROR | rr.UC3_MUX_RESET_ACK, b"boom"))
+        # Quarantined RESET_ACK retires c1b cleanly and prevents ch=1 reuse (allocates ch=3).
+        linux_mux.sendall(
+            rr.pack_mux_frame(1, 3, rr.UC3_MUX_ERROR | rr.UC3_MUX_RESET_ACK | rr.UC3_MUX_QUARANTINED, b"boom")
+        )
         mtype, _, pay = _recv_host_msg(c1b)
         self.assertEqual((mtype, struct.unpack(">I", pay)[0]), (rr.UC3H_CLOSED, 1))
         c1c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.addCleanup(c1c.close)
         c1c.connect(sock_path)
         c1c.sendall(rr.pack_host_msg(rr.UC3H_OPEN, struct.pack(">IIHHBB", 4, 1, 64, 64, 32, 7) + b"firefox"))
-        self.assertEqual(_recv_mux_frame(linux_mux)[:3], (1, 4, rr.UC3_MUX_OPEN))
+        self.assertEqual(_recv_mux_frame(linux_mux)[:3], (3, 4, rr.UC3_MUX_OPEN))
+
+        # Legal max 64 KiB CLIP_PUT + coalesced Focus + Pause must pass residual in_buf cleanly.
+        big_clip = b"A" * rr.UC3_CLIP_MAX_BYTES
+        c2.sendall(
+            rr.pack_host_msg(rr.UC3H_FOCUS, b"\x01")
+            + rr.pack_host_msg(rr.UC3H_CLIP_PUT, big_clip)
+            + rr.pack_host_msg(rr.UC3H_PAUSE, b"\x01")
+        )
+        deadline = time.monotonic() + 2.0
+        while not relay.active_channels[2].rfb.paused and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(relay.active_channels[2].rfb.paused)
 
         # Pre-Open non-OPEN or oversized message fails immediately without waiting for payload.
         bogus = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -494,6 +603,38 @@ class MuxRelayIntegrationTests(unittest.TestCase):
         t.join(timeout=2)
         self.assertIsNotNone(relay.fatal_error)
         self.assertEqual(_recv_host_msg(c2)[0], rr.UC3H_CLOSED)
+
+    def test_mid_packet_pressure_close_and_closing_timeout_quarantine(self):
+        host_mux, linux_mux = socket.socketpair()
+        self.addCleanup(host_mux.close)
+        self.addCleanup(linux_mux.close)
+        relay = rr.MuxRelay(host_mux, [])
+        client_sock, peer_sock = socket.socketpair()
+        self.addCleanup(client_sock.close)
+        self.addCleanup(peer_sock.close)
+        conn = rr._ClientConn(sock=client_sock)
+        relay.clients[client_sock.fileno()] = conn
+        conn.channel_id = 1
+        conn.epoch = 9
+        relay.active_channels[1] = conn
+
+        # Simulate half-sent outbound packet in out_buf -> mid_packet_tx = True
+        pkt = rr.pack_host_msg(rr.UC3H_RESIZED, struct.pack(">HHH", 80, 60, 0))
+        conn.out_buf.extend(pkt[3:])
+        conn.out_pkt_sizes.append([len(pkt) - 3, len(pkt)])
+        conn.mid_packet_tx = True
+        relay.total_out_bytes = len(conn.out_buf)
+        relay._queue_uc3(conn, b"X" * (rr.MAX_CLIENT_OUT_BYTES + 1))
+        # Socket closed without corrupting mid-packet bytes by appending UC3H_CLOSED!
+        self.assertNotIn(1, relay.active_channels)
+        self.assertIn(1, relay.closing_channels)
+
+        # Missing RESET_ACK past deadline quarantines channel 1!
+        ep, _dl = relay.closing_channels[1]
+        relay.closing_channels[1] = (ep, time.monotonic() - 1.0)
+        relay._check_deadlines(time.monotonic())
+        self.assertIn(1, relay.quarantined_channels)
+        self.assertEqual(relay._alloc_channel(), 2)
 
 
 if __name__ == "__main__":

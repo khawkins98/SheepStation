@@ -78,15 +78,20 @@ func NewSupervisor(port io.ReadWriteCloser, manifest Manifest, starter SessionSt
 	}
 }
 
+var ErrChannelQuarantined = errors.New("channel cleanup failed; quarantined")
+
 func (s *Supervisor) sendFrame(f MuxFrame) error {
+	s.writeMu.Lock()
 	if s.portBroken.Load() {
+		s.writeMu.Unlock()
 		return io.ErrClosedPipe
 	}
-	s.writeMu.Lock()
 	err := WriteMuxFrame(s.port, f)
-	s.writeMu.Unlock()
 	if err != nil {
 		s.portBroken.Store(true)
+	}
+	s.writeMu.Unlock()
+	if err != nil {
 		_ = s.port.Close()
 		s.mu.Lock()
 		cancel := s.cancelRun
@@ -147,6 +152,8 @@ func (s *Supervisor) Run(ctx context.Context) error {
 }
 
 func (s *Supervisor) shutdownAll() {
+	s.portBroken.Store(true)
+	_ = s.port.Close()
 	s.mu.Lock()
 	var toClose []Session
 	for _, st := range s.channels {
@@ -220,7 +227,7 @@ func (s *Supervisor) handleOpen(ctx context.Context, f MuxFrame) {
 		_ = s.sendFrame(MuxFrame{
 			ChannelID: ch,
 			Epoch:     epoch,
-			Flags:     FlagError | FlagResetAck,
+			Flags:     FlagError | FlagResetAck | func() uint16 { if st.quarantined { return FlagQuarantined }; return 0 }(),
 			Payload:   []byte(reason),
 		})
 		return
@@ -320,7 +327,7 @@ func (s *Supervisor) runSession(
 
 	pid, sess, err := s.starter.Start(ctx, ch, epoch, appID, spec, w, h, emitRFB)
 	if err != nil {
-		s.retireSession(ch, epoch, nil, nil, true, err.Error())
+		s.retireSession(ch, epoch, nil, nil, true, err.Error(), errors.Is(err, ErrChannelQuarantined))
 		return
 	}
 
@@ -339,7 +346,7 @@ func (s *Supervisor) runSession(
 	}
 	s.mu.Unlock()
 	if alreadyClosing {
-		s.retireSession(ch, epoch, sess, nil, false, "")
+		s.retireSession(ch, epoch, sess, nil, false, "", false)
 		return
 	}
 
@@ -366,7 +373,7 @@ func (s *Supervisor) runSession(
 		Flags:     FlagReady,
 		Payload:   []byte(strconv.Itoa(pid)),
 	}); err != nil {
-		s.retireSession(ch, epoch, sess, &writerWG, false, "")
+		s.retireSession(ch, epoch, sess, &writerWG, false, "", false)
 		return
 	}
 
@@ -387,13 +394,13 @@ func (s *Supervisor) runSession(
 	preReady = nil
 	readyMu.Unlock()
 	if flushErr != nil {
-		s.retireSession(ch, epoch, sess, &writerWG, false, "")
+		s.retireSession(ch, epoch, sess, &writerWG, false, "", false)
 		return
 	}
 
 	// Wait for either the session to exit/crash or host Close() via handleClose.
 	<-sess.Done()
-	s.retireSession(ch, epoch, sess, &writerWG, false, "")
+	s.retireSession(ch, epoch, sess, &writerWG, false, "", false)
 }
 
 func (s *Supervisor) handleClose(ch uint16, epoch uint32) {
@@ -417,7 +424,7 @@ func (s *Supervisor) handleClose(ch uint16, epoch uint32) {
 	}
 }
 
-func (s *Supervisor) retireSession(ch uint16, epoch uint32, sess Session, writerWG *sync.WaitGroup, failedStart bool, errMsg string) {
+func (s *Supervisor) retireSession(ch uint16, epoch uint32, sess Session, writerWG *sync.WaitGroup, failedStart bool, errMsg string, forceQuarantine bool) {
 	s.mu.Lock()
 	st := s.channels[ch]
 	if st == nil || st.activeEpoch != epoch || st.retiredEpoch >= epoch {
@@ -446,10 +453,11 @@ func (s *Supervisor) retireSession(ch uint16, epoch uint32, sess Session, writer
 		writerWG.Wait()
 	}
 
+	quarantine := closeErr != nil || forceQuarantine
 	s.mu.Lock()
 	st = s.channels[ch]
 	if st != nil && st.activeEpoch == epoch {
-		if closeErr != nil {
+		if quarantine {
 			st.quarantined = true
 		}
 		st.session = nil
@@ -463,12 +471,16 @@ func (s *Supervisor) retireSession(ch uint16, epoch uint32, sess Session, writer
 	}
 	s.mu.Unlock()
 
-	if closeErr != nil {
+	if quarantine {
+		reason := errMsg
+		if closeErr != nil {
+			reason = closeErr.Error()
+		}
 		_ = s.sendFrame(MuxFrame{
 			ChannelID: ch,
 			Epoch:     epoch,
-			Flags:     FlagError | FlagResetAck,
-			Payload:   []byte(closeErr.Error()),
+			Flags:     FlagError | FlagResetAck | FlagQuarantined,
+			Payload:   []byte(reason),
 		})
 		return
 	}
@@ -751,18 +763,33 @@ func (ls *linuxStarter) Start(
 		procRoot: ls.procRoot,
 		doneCh:   make(chan error, 1),
 	}
-	cleanupEarly := func() {
+	cleanupEarly := func() error {
 		if sess.pgid > 0 {
 			_ = syscall.Kill(-sess.pgid, syscall.SIGKILL)
 		}
+		var cleanErr error
 		for _, ch := range sess.cmdDone {
 			select {
 			case <-ch:
 			case <-time.After(2 * time.Second):
+				if cleanErr == nil {
+					cleanErr = errors.New("timed out waiting for early session process exit")
+				}
 			}
 		}
-		_ = killAndQuietUID(uid, ls.procRoot)
-		_ = os.RemoveAll(sessDir)
+		if qerr := killAndQuietUID(uid, ls.procRoot); qerr != nil {
+			cleanErr = qerr
+		}
+		if rerr := os.RemoveAll(sessDir); rerr != nil && cleanErr == nil {
+			cleanErr = rerr
+		}
+		return cleanErr
+	}
+	failStart := func(err error) error {
+		if cerr := cleanupEarly(); cerr != nil {
+			return fmt.Errorf("%w: %v (%v)", ErrChannelQuarantined, err, cerr)
+		}
+		return err
 	}
 
 	startCmd := func(pgid int, bin string, args ...string) (*exec.Cmd, chan struct{}, error) {
@@ -789,21 +816,18 @@ func (ls *linuxStarter) Start(
 
 	swayCmd, swayDone, err := startCmd(0, "sway", "-c", swayConf)
 	if err != nil {
-		cleanupEarly()
-		return 0, nil, err
+		return 0, nil, failStart(err)
 	}
 	sess.pgid = swayCmd.Process.Pid
 
 	var swaySock, waylandDisp string
 	for i := 0; i < 100; i++ {
 		if ctx.Err() != nil {
-			cleanupEarly()
-			return 0, nil, ctx.Err()
+			return 0, nil, failStart(ctx.Err())
 		}
 		select {
 		case <-swayDone:
-			cleanupEarly()
-			return 0, nil, errors.New("sway exited early")
+			return 0, nil, failStart(errors.New("sway exited early"))
 		default:
 		}
 		ipc, _ := filepath.Glob(filepath.Join(runDir, "sway-ipc.*.sock"))
@@ -816,8 +840,7 @@ func (ls *linuxStarter) Start(
 		time.Sleep(50 * time.Millisecond)
 	}
 	if swaySock == "" {
-		cleanupEarly()
-		return 0, nil, errors.New("timed out waiting for sway sockets")
+		return 0, nil, failStart(errors.New("timed out waiting for sway sockets"))
 	}
 	env = append(env, "SWAYSOCK="+swaySock, "WAYLAND_DISPLAY="+waylandDisp)
 
@@ -832,23 +855,19 @@ func (ls *linuxStarter) Start(
 		"unix:"+wayvncSock,
 	)
 	if err != nil {
-		cleanupEarly()
-		return 0, nil, err
+		return 0, nil, failStart(err)
 	}
 
 	var rfbConn net.Conn
 	for i := 0; i < 100; i++ {
 		if ctx.Err() != nil {
-			cleanupEarly()
-			return 0, nil, ctx.Err()
+			return 0, nil, failStart(ctx.Err())
 		}
 		select {
 		case <-swayDone:
-			cleanupEarly()
-			return 0, nil, errors.New("sway exited during wayvnc startup")
+			return 0, nil, failStart(errors.New("sway exited during wayvnc startup"))
 		case <-wayvncDone:
-			cleanupEarly()
-			return 0, nil, errors.New("wayvnc exited early")
+			return 0, nil, failStart(errors.New("wayvnc exited early"))
 		default:
 		}
 		if _, err := os.Stat(wayvncSock); err == nil {
@@ -861,8 +880,7 @@ func (ls *linuxStarter) Start(
 		time.Sleep(50 * time.Millisecond)
 	}
 	if rfbConn == nil {
-		cleanupEarly()
-		return 0, nil, errors.New("timed out waiting for wayvnc socket")
+		return 0, nil, failStart(errors.New("timed out waiting for wayvnc socket"))
 	}
 	sess.rfbConn = rfbConn
 
@@ -870,30 +888,25 @@ func (ls *linuxStarter) Start(
 	_, appDone, err := startCmd(sess.pgid, "/usr/bin/dbus-run-session", appArgs...)
 	if err != nil {
 		_ = rfbConn.Close()
-		cleanupEarly()
-		return 0, nil, err
+		return 0, nil, failStart(err)
 	}
 
 	var mappedPID int
 	for i := 0; i < 400; i++ {
 		if ctx.Err() != nil {
 			_ = rfbConn.Close()
-			cleanupEarly()
-			return 0, nil, ctx.Err()
+			return 0, nil, failStart(ctx.Err())
 		}
 		select {
 		case <-swayDone:
 			_ = rfbConn.Close()
-			cleanupEarly()
-			return 0, nil, errors.New("sway exited before app mapped")
+			return 0, nil, failStart(errors.New("sway exited before app mapped"))
 		case <-wayvncDone:
 			_ = rfbConn.Close()
-			cleanupEarly()
-			return 0, nil, errors.New("wayvnc exited before app mapped")
+			return 0, nil, failStart(errors.New("wayvnc exited before app mapped"))
 		case <-appDone:
 			_ = rfbConn.Close()
-			cleanupEarly()
-			return 0, nil, errors.New("app exited before mapping")
+			return 0, nil, failStart(errors.New("app exited before mapping"))
 		default:
 		}
 		if tree, err := fetchSwayTree(swaySock); err == nil {
@@ -906,13 +919,11 @@ func (ls *linuxStarter) Start(
 	}
 	if mappedPID <= 0 {
 		_ = rfbConn.Close()
-		cleanupEarly()
-		return 0, nil, errors.New("timed out waiting for application window")
+		return 0, nil, failStart(errors.New("timed out waiting for application window"))
 	}
 	if err := verifyProcExe(ls.procRoot, mappedPID, spec.Executable, uid); err != nil {
 		_ = rfbConn.Close()
-		cleanupEarly()
-		return 0, nil, err
+		return 0, nil, failStart(err)
 	}
 
 	sess.readerWG.Add(1)

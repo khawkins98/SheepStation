@@ -558,8 +558,8 @@ func TestStartupOrderingQuarantineAndSlowSessionIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	q1, err := ReadMuxFrame(hostConn)
-	if err != nil || q1.ChannelID != 1 || q1.Epoch != 1 || q1.Flags != (FlagError|FlagResetAck) {
-		t.Fatalf("expected FlagError|FlagResetAck on reap failure, got %+v err=%v", q1, err)
+	if err != nil || q1.ChannelID != 1 || q1.Epoch != 1 || q1.Flags != (FlagError|FlagResetAck|FlagQuarantined) {
+		t.Fatalf("expected FlagError|FlagResetAck|FlagQuarantined on reap failure, got %+v err=%v", q1, err)
 	}
 	if err := WriteMuxFrame(hostConn, MuxFrame{
 		ChannelID: 1, Epoch: 4, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
@@ -567,7 +567,7 @@ func TestStartupOrderingQuarantineAndSlowSessionIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	q2, err := ReadMuxFrame(hostConn)
-	if err != nil || q2.ChannelID != 1 || q2.Epoch != 4 || q2.Flags != (FlagError|FlagResetAck) {
+	if err != nil || q2.ChannelID != 1 || q2.Epoch != 4 || q2.Flags != (FlagError|FlagResetAck|FlagQuarantined) {
 		t.Fatalf("expected quarantined ch1 rejection, got %+v err=%v", q2, err)
 	}
 
@@ -645,4 +645,32 @@ func TestCloseDuringStartAndBrokenPortWrite(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("supervisor hung after broken port write")
 	}
+
+	// Early start failure carrying ErrChannelQuarantined must quarantine channel cleanly.
+	hc3, mc3 := net.Pipe()
+	defer hc3.Close()
+	defer mc3.Close()
+	qStarter := &hookStarter{
+		onStart: func(ctx context.Context, ch uint16, epoch uint32, emit func([]byte) error) (int, Session, error) {
+			return 0, nil, errors.Join(ErrChannelQuarantined, errors.New("early reap failed"))
+		},
+	}
+	sup3 := NewSupervisor(mc3, manifest, qStarter)
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	defer cancel3()
+	done3 := make(chan error, 1)
+	go func() { done3 <- sup3.Run(ctx3) }()
+	_ = hc3.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := WriteMuxFrame(hc3, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	qf, err := ReadMuxFrame(hc3)
+	if err != nil || qf.Flags != (FlagError|FlagResetAck|FlagQuarantined) {
+		t.Fatalf("expected FlagQuarantined on early cleanup error, got %+v err=%v", qf, err)
+	}
+	cancel3()
+	hc3.Close()
+	_ = <-done3
 }

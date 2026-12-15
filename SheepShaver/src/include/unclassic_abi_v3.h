@@ -167,7 +167,8 @@ enum Uc3MuxFlags {
 	UC3_MUX_CLOSE = 0x0008u,
 	UC3_MUX_ERROR = 0x0010u,
 	UC3_MUX_RESET_ACK = 0x0020u,
-	UC3_MUX_HELLO = 0x0040u
+	UC3_MUX_HELLO = 0x0040u,
+	UC3_MUX_QUARANTINED = 0x0080u
 };
 
 static inline void uc3_put_be16(uint8_t *p, uint16_t v)

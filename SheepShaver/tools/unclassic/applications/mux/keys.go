@@ -29,8 +29,9 @@ const (
 	FlagReady    uint16 = 0x0004
 	FlagClose    uint16 = 0x0008
 	FlagError    uint16 = 0x0010
-	FlagResetAck uint16 = 0x0020
-	FlagHello    uint16 = 0x0040
+	FlagResetAck    uint16 = 0x0020
+	FlagHello       uint16 = 0x0040
+	FlagQuarantined uint16 = 0x0080
 )
 
 type MuxFrame struct {
