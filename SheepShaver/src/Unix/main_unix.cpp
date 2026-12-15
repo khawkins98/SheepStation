@@ -385,6 +385,13 @@ static bool ram_area_mapped = false;		// Flag: Mac RAM mmap()ped
 static bool dr_cache_area_mapped = false;	// Flag: Mac DR Cache mmap()ped
 static bool dr_emulator_area_mapped = false;// Flag: Mac DR Emulator mmap()ped
 bool fb_aperture_mapped = false;			// Flag: M11 framebuffer aperture mmap()ped (quiet mode)
+static uint8_t *ati_display_bar0_host_base = NULL;
+static inline uint8_t *ati_display_bar0_host(void)
+{
+	return __builtin_expect(ati_display_bar0_host_base != NULL, 1)
+		? ati_display_bar0_host_base
+		: (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
+}
 bool ns_m11_fb = false;						// Gate: NS_M11_FB=1 framebuffer aperture active
 uint32_t fb_aperture_base = 0;				// Guest base of framebuffer aperture (0x81000000)
 uint32_t fb_aperture_size = 0;				// Complete PCI BAR span, not merely visible pixels
@@ -9953,14 +9960,31 @@ public:
 	                         uint32_t dst_pitch, uint8_t bytes_per_pixel,
 	                         uint32_t x, uint32_t y, uint32_t width,
 	                         uint32_t height, uint32_t item_count = 1u)
-	    : active(false), writer(writer), dst_offset(dst_offset),
-	      dst_pitch(dst_pitch), bytes_per_pixel(bytes_per_pixel), x(x), y(y),
-	      width(width), height(height), item_count(item_count), before_a(0),
-	      before_b(0), box_pitch(0), box_a_x(0), box_a_y(0), box_a_width(0),
-	      box_a_height(0), box_b_x(0), box_b_y(0), box_b_width(0),
-	      box_b_height(0)
+	    : active(false)
 	{
 		AtiR100VisibleWriterProbeState &s = ati_r100_visible_writer_state;
+		if (__builtin_expect(s.configured && !s.enabled, 1))
+			return;
+		this->writer = writer;
+		this->dst_offset = dst_offset;
+		this->dst_pitch = dst_pitch;
+		this->bytes_per_pixel = bytes_per_pixel;
+		this->x = x;
+		this->y = y;
+		this->width = width;
+		this->height = height;
+		this->item_count = item_count;
+		this->before_a = 0;
+		this->before_b = 0;
+		this->box_pitch = 0;
+		this->box_a_x = 0;
+		this->box_a_y = 0;
+		this->box_a_width = 0;
+		this->box_a_height = 0;
+		this->box_b_x = 0;
+		this->box_b_y = 0;
+		this->box_b_width = 0;
+		this->box_b_height = 0;
 		if (!s.configured) {
 			s.configured = true;
 			const char *r100_env = getenv("NS_R100_VISIBLE_WRITER_PROBE");
@@ -10889,7 +10913,7 @@ static bool ati_pm4_raster_vram(void *, uint8_t **base, size_t *size)
 {
 	if (!ati_apertures_on || !fb_aperture_mapped || base == NULL || size == NULL)
 		return false;
-	*base = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
+	*base = ati_display_bar0_host();
 	*size = PCI_ATI_DISPLAY_APER_SIZE;
 	return true;
 }
@@ -10917,7 +10941,7 @@ static bool ati_pm4_fill32(void *, uint32_t byte_offset,
 	 * The measured native PixMap contract is big-endian xRGB8888 (00/R/G/B),
 	 * while the PM4 parser supplies the logical 00RRGGBB brush value. In plain
 	 * terms, store the same four color bytes a guest CPU read would see. */
-	uint8_t *dst = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE) + first;
+	uint8_t *dst = ati_display_bar0_host() + first;
 	AtiPixelLedgerWriter pixel_ledger("paint32", ATI_PIXEL_SOURCE_CONSTANT,
 	    byte_offset, (uint32_t)pitch_bytes, x, y, width, height,
 	    0, 0, 0, 0, color);
@@ -10959,7 +10983,7 @@ static bool ati_pm4_fill_any(void *, uint32_t byte_offset, uint32_t pitch_pixels
 	AtiR100VisibleWriterProbe writer_probe(
 	    "pm4-2d-fill-any", byte_offset, (uint32_t)pitch_bytes, bytes_per_pixel,
 	    x, y, width, height);
-	uint8_t *dst = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE) + first;
+	uint8_t *dst = ati_display_bar0_host() + first;
 	const uint32_t fill_color = bytes_per_pixel == 1u ? (color & 0xffu) : (color & 0xffffu);
 	const uint64_t total_pixels = (uint64_t)width * height;
 	if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
@@ -20458,6 +20482,9 @@ int main(int argc, char **argv)
 					goto quit;
 				}
 				fb_aperture_mapped = true;
+				if (ati_apertures_on)
+					ati_display_bar0_host_base =
+					    (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
 #if defined(__APPLE__) && defined(__MACH__) && defined(__aarch64__)
 				// Only the Mach implementation can create and prove the two
 				// shared-backing aperture aliases; other hosts reject this arm above.
@@ -20846,6 +20873,8 @@ int main(int argc, char **argv)
 			                               ati_pm4_trace || ati_pm4_2d,
 			                               ati_pm4_read_guest_le32, NULL,
 			                               ati_pm4_get_agp_gart_base, NULL);
+			AtiRage128ProbeSetGuestRAMWindow(
+			    &ns_ati_rage128_probe, RAMBaseHost, RAMBase, RAMSize);
 			/* #2509: default-off map of malformed PM4 IBs against [01181000,01184000). */
 			if (MachineEnvFlag("NS_ATI_PM4_OVERRUN_MAP")) {
 				const bool observed = ati_pm4_trace || ati_pm4_2d;
@@ -22617,6 +22646,7 @@ static void Quit(void)
 		// prevents the atexit lambda from accessing freed memory (use-after-free fix).
 		report_framebuffer_dirty();
 		fb_aperture_mapped = false;   // prevent atexit re-scan of freed memory
+		ati_display_bar0_host_base = NULL;
 		if (fb_aperture_alias_views) {
 			/* BAR0 describes the complete 64 MiB family, but the host owns two
 			 * separate 32 MiB mappings of one object, so each VA must be removed. */

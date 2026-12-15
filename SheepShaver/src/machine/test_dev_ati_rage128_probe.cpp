@@ -12187,6 +12187,335 @@ CHECK(strstr(ring_stats,
 		CHECK(!fdev.LoadState(bad_reader));
 	}
 
+	/* Direct guest-RAM window + 0x9a / 0x91 steady-state 2D fast-path parity. */
+	{
+		static AtiRage128ProbeDevice d = {};
+		static MockGuestMemory m = {};
+		const uint32_t stream_0x9a[] = {
+		    0x000105b8u, 0x00008000u, 0x00000050u, /* DEFAULT_OFFSET/PITCH (640px) */
+		    0x000005b0u, 0x00000000u,              /* DP_DATATYPE */
+		    0x00000598u, 0x01df027fu,              /* DEFAULT_SC_BOTTOM_RIGHT */
+		    0xc0039a00u, 0x72f032d0u, 0x0000005au, 0x00040005u, 0x00080006u,
+		    0xc0039a00u, 0x72f032d0u, 0x0000003cu, 0x00100012u, 0x00040003u,
+		};
+		raster_device(&d, &m, true);
+		AtiRage128ProbeSetGuestRAMWindow(&d, m.bytes, m.base, sizeof(m.bytes));
+		g2d_launch(&d, &m, stream_0x9a, sizeof(stream_0x9a) / sizeof(stream_0x9a[0]));
+		CHECK(m.read_calls == 0u);
+		CHECK(d.pm4_2d_paint_multi_accepted == 2u);
+		CHECK(raster_vram[0x8000u + 5u * 640u + 4u] == 0x5au);
+		CHECK(raster_vram[0x8000u + 18u * 640u + 16u] == 0x3cu);
+
+		/* Partial RAM window covers GART page 0 but falls back cleanly to callback for +0x2000 IB. */
+		raster_device(&d, &m, true);
+		AtiRage128ProbeSetGuestRAMWindow(&d, m.bytes, m.base, 0x2000u);
+		g2d_launch(&d, &m, stream_0x9a, sizeof(stream_0x9a) / sizeof(stream_0x9a[0]));
+		CHECK(m.read_calls > 0u);
+		CHECK(d.pm4_2d_paint_multi_accepted == 2u);
+		CHECK(raster_vram[0x8000u + 18u * 640u + 16u] == 0x3cu);
+
+		/* Reset preserves guest RAM window binding. */
+		AtiRage128ProbeReset(&d);
+		CHECK(d.guest_ram_host == m.bytes && d.guest_ram_base == m.base &&
+		      d.guest_ram_size == 0x2000u);
+
+		/* Steady-state 0x9a fast-path after filling sample buffer + fallback cases
+		 * (multi-rect 0xc0059a00, OOB 0x4000, clipped rect, Z-context active). */
+		raster_device(&d, &m, true);
+		d.pm4_depth_clear_enabled = true;
+		AtiRage128ProbeSetGuestRAMWindow(&d, m.bytes, m.base, sizeof(m.bytes));
+		std::vector<uint32_t> batch9a = {
+		    0x000105b8u, 0x00008000u, 0x00000050u,
+		    0x00000598u, 0x01df027fu,
+		};
+		const uint32_t warm_total = ATI_RAGE128_PM4_PAINT_MULTI_SAMPLES + 4u;
+		for (uint32_t i = 0u; i < warm_total; ++i) {
+			batch9a.push_back(0xc0039a00u);
+			batch9a.push_back(0x72f032d0u);
+			batch9a.push_back(0x10u + i);
+			batch9a.push_back((20u << 16) | 20u);
+			batch9a.push_back((2u << 16) | 2u);
+		}
+		/* 32bpp 1-rect + clipped rect + 2-rect (7 words) + OOB reject (0x4000). */
+		batch9a.insert(batch9a.end(), {
+		    0xc0039a00u, 0x72f036d0u, 0x00112233u, (30u << 16) | 30u, (4u << 16) | 4u,
+		    0xc0039a00u, 0x72f032d0u, 0x0000007eu, (638u << 16) | 478u, (10u << 16) | 10u,
+		    0xc0059a00u, 0x72f032d0u, 0x00000042u, (1u << 16) | 1u, (2u << 16) | 2u,
+		        (5u << 16) | 1u, (2u << 16) | 2u,
+		    0xc0039a00u, 0x72f032d0u, 0x00000099u, (0x4000u << 16) | 0u, (1u << 16) | 1u,
+		});
+		/* Author Z_OFFSET + Z_PITCH to force fallback to sample Z tracking. */
+		batch9a.insert(batch9a.end(), {
+		    0x000b0720u,
+		    0x00008000u, 0u, 0u, 0x01df027fu, 0u, 0u, 0u, 0u,
+		    0x00100000u, 0x00000050u, 0u, 0u,
+		    0xc0039a00u, 0x72f032d0u, 0x00000055u, (40u << 16) | 40u, (2u << 16) | 2u,
+		});
+		g2d_launch(&d, &m, batch9a.data(), (uint32_t)batch9a.size());
+		CHECK(m.read_calls == 0u);
+		CHECK(d.pm4_paint_multi_total == warm_total + 5u);
+		CHECK(d.pm4_paint_multi_family[ATI_RAGE128_PAINT_MULTI_DEFAULT_DST] == warm_total + 4u);
+		CHECK(d.pm4_paint_multi_family[ATI_RAGE128_PAINT_MULTI_OTHER] == 1u);
+		CHECK(d.pm4_depth_clear_rejected == warm_total + 5u);
+		CHECK(d.pm4_2d_paint_multi_accepted == warm_total + 4u);
+		CHECK(d.pm4_2d_paint_multi_rejected == 1u);
+		CHECK(d.pm4_paint_multi_z_valid == 1u);
+		CHECK(d.pm4_type3_opcodes[0x9au] == warm_total + 5u);
+		CHECK(raster_vram[0x8000u + 20u * 640u + 20u] == 0x10u + (warm_total - 1u));
+		CHECK(raster_vram[0x8000u + 479u * 640u + 639u] == 0x7eu);
+		CHECK(raster_vram[0x8000u + 1u * 640u + 5u] == 0x42u);
+		CHECK(raster_vram[0x8000u + 40u * 640u + 40u] == 0x55u);
+		CHECK(raster_vram[0x8000u + 30u * 640u * 4u + 30u * 4u + 1u] == 0x11u);
+		CHECK(raster_vram[0x8000u + 30u * 640u * 4u + 30u * 4u + 2u] == 0x22u);
+		CHECK(raster_vram[0x8000u + 30u * 640u * 4u + 30u * 4u + 3u] == 0x33u);
+
+		/* 0x91 fast-path vs general-path byte-for-byte & counter parity. */
+		static AtiRage128ProbeDevice fast_d = {}, ref_d = {};
+		static MockGuestMemory m_fast = {}, m_ref = {};
+		struct FillLog {
+			std::vector<uint64_t> ops;
+			static bool f15(void *op, uint32_t off, uint32_t pitch,
+			                uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+			                uint16_t c) {
+				auto *l = (FillLog *)op;
+				l->ops.push_back(15u);
+				l->ops.push_back(off); l->ops.push_back(pitch);
+				l->ops.push_back(x); l->ops.push_back(y);
+				l->ops.push_back(w); l->ops.push_back(h); l->ops.push_back(c);
+				return true;
+			}
+			static bool f32(void *op, uint32_t off, uint32_t pitch,
+			                uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+			                uint32_t c) {
+				auto *l = (FillLog *)op;
+				l->ops.push_back(32u);
+				l->ops.push_back(off); l->ops.push_back(pitch);
+				l->ops.push_back(x); l->ops.push_back(y);
+				l->ops.push_back(w); l->ops.push_back(h); l->ops.push_back(c);
+				return true;
+			}
+			static bool fany(void *op, uint32_t off, uint32_t pitch, uint32_t bpp,
+			                 uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+			                 uint32_t c) {
+				auto *l = (FillLog *)op;
+				l->ops.push_back(100u + bpp);
+				l->ops.push_back(off); l->ops.push_back(pitch);
+				l->ops.push_back(x); l->ops.push_back(y);
+				l->ops.push_back(w); l->ops.push_back(h); l->ops.push_back(c);
+				return true;
+			}
+		} log_fast, log_ref;
+		auto noop_decision = [](void *, const AtiRage128PM4PaintDecision *) {};
+
+		auto setup_91 = [&](AtiRage128ProbeDevice *dev, MockGuestMemory *mem,
+		                    FillLog *fl, bool bypass_fast) {
+			memset(mem, 0, sizeof(*mem));
+			mem->base = 0x10000000u;
+			AtiRage128ProbeInit(dev);
+			AtiRage128ProbeBindPM4Observer(dev, true, mock_read_le32, mem, NULL, NULL);
+			AtiRage128ProbeSetGuestRAMWindow(dev, mem->bytes, mem->base, sizeof(mem->bytes));
+			AtiRage128ProbeBindPM42D(dev, true, FillLog::f32, fl, g2d_copy, NULL, NULL, NULL);
+			AtiRage128ProbeBindPM4Paint15(dev, true, FillLog::f15, fl);
+			AtiRage128ProbeBindPM4General(dev, true, FillLog::fany, fl, NULL, NULL);
+			if (bypass_fast)
+				AtiRage128ProbeBindPM4PaintDecision(dev, noop_decision, NULL);
+		};
+		setup_91(&fast_d, &m_fast, &log_fast, false);
+		setup_91(&ref_d, &m_ref, &log_ref, true);
+		const uint32_t batch91[] = {
+		    0x000105b8u, 0x00008000u, 0x00000050u,
+		    0x00000598u, 0x01df027fu,
+		    /* First 0x91 captures sample[1]; subsequent hits take fast path. */
+		    0xc0039100u, 0x72f032d0u, 0x0000002au, 0x00010002u, 0x00050006u,
+		    0xc0039100u, 0x72f032d0u, 0x2b2b2b2bu, 0x00020003u, 0x00080009u,
+		    0xc0039100u, 0x72f033d0u, 0x12341234u, 0x00030004u, 0x000a000bu,
+		    0xc0039100u, 0x72f036d0u, 0x00abcdefu, 0x00100020u, 0x00300040u,
+		    /* Switch pitch to 0x68 (800x600 / 832 stride): 15bpp routes via fill_any. */
+		    0x000105b8u, 0x00008000u, 0x00000068u,
+		    0xc0039100u, 0x72f033d0u, 0x23452345u, 0x00040005u, 0x000c000du,
+		    /* Invalid color fallback (rejects). */
+		    0xc0039100u, 0x72f036d0u, 0xff000001u, 0x00010001u, 0x00040004u,
+		    /* Out-of-bounds rect fallback (rejects). */
+		    0xc0039100u, 0x72f032d0u, 0x00000011u, 0x00000000u, 0x00100400u,
+		};
+		g2d_launch(&fast_d, &m_fast, batch91, sizeof(batch91) / sizeof(batch91[0]));
+		g2d_launch(&ref_d, &m_ref, batch91, sizeof(batch91) / sizeof(batch91[0]));
+		CHECK(m_fast.read_calls == 0u);
+		CHECK(log_fast.ops == log_ref.ops && log_fast.ops.size() == 5u * 8u);
+		CHECK(fast_d.pm4_type3_opcodes[0x91u] == ref_d.pm4_type3_opcodes[0x91u]);
+		CHECK(fast_d.pm4_type3_other == ref_d.pm4_type3_other);
+		CHECK(fast_d.pm4_2d_paint_accepted == ref_d.pm4_2d_paint_accepted &&
+		      fast_d.pm4_2d_paint_accepted == 5u);
+		CHECK(fast_d.pm4_2d_paint_rejected == ref_d.pm4_2d_paint_rejected &&
+		      fast_d.pm4_2d_paint_rejected == 2u);
+		CHECK(fast_d.pm4_paint_decision_seq == ref_d.pm4_paint_decision_seq);
+		CHECK(fast_d.pm4_paint_accept_total == ref_d.pm4_paint_accept_total);
+		CHECK(fast_d.pm4_paint_reject_total == ref_d.pm4_paint_reject_total);
+		CHECK(fast_d.pm4_words_scanned == ref_d.pm4_words_scanned);
+		CHECK(fast_d.r2d_write_mask == ref_d.r2d_write_mask);
+		CHECK(fast_d.r2d_cmp_control == ref_d.r2d_cmp_control);
+		for (uint64_t i = 0u; i < fast_d.pm4_paint_accept_total; ++i) {
+			CHECK(memcmp(&fast_d.pm4_paint_accepts[i],
+			             &ref_d.pm4_paint_accepts[i],
+			             sizeof(AtiRage128PM4PaintDecision)) == 0);
+		}
+		for (uint64_t i = 0u; i < fast_d.pm4_paint_reject_total; ++i) {
+			CHECK(memcmp(&fast_d.pm4_paint_rejects[i],
+			             &ref_d.pm4_paint_rejects[i],
+			             sizeof(AtiRage128PM4PaintDecision)) == 0);
+		}
+	}
+
+	/* Slice 3 unit tests: ati_r128_fill_span(bpp=1, count=0..33, off=1..8)
+	 * with guard canaries, plus 4 KiB page-crossing, straddling, and
+	 * unaligned last-page 0x9a/0x91 packet parity against generic path. */
+	{
+		for (uint32_t off = 1u; off <= 8u; ++off) {
+			for (uint32_t count = 0u; count <= 33u; ++count) {
+				uint8_t buf[64];
+				memset(buf, 0x5au, sizeof(buf));
+				const uint8_t val = (uint8_t)(0x80u + count + off);
+				ati_r128_fill_span(buf + off, count, 1u, val);
+				for (uint32_t i = 0u; i < off; ++i)
+					CHECK(buf[i] == 0x5au);
+				for (uint32_t i = 0u; i < count; ++i)
+					CHECK(buf[off + i] == val);
+				for (uint32_t i = off + count; i < sizeof(buf); ++i)
+					CHECK(buf[i] == 0x5au);
+			}
+		}
+	}
+	{
+		static AtiRage128ProbeDevice fast_d = {}, ref_d = {};
+		static MockGuestMemory m_fast = {}, m_ref = {};
+		static uint8_t vram_fast[0x80000u], vram_ref[0x80000u];
+		struct VramAndFillLog {
+			uint8_t *vram;
+			size_t vram_size;
+			std::vector<uint64_t> ops;
+			static bool get_vram(void *op, uint8_t **b, size_t *sz) {
+				auto *v = (VramAndFillLog *)op;
+				*b = v->vram;
+				*sz = v->vram_size;
+				return true;
+			}
+			static bool fany(void *op, uint32_t off, uint32_t pitch, uint32_t bpp,
+			                 uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+			                 uint32_t c) {
+				auto *v = (VramAndFillLog *)op;
+				v->ops.push_back(bpp);
+				v->ops.push_back(off); v->ops.push_back(pitch);
+				v->ops.push_back(x); v->ops.push_back(y);
+				v->ops.push_back(w); v->ops.push_back(h); v->ops.push_back(c);
+				return true;
+			}
+		};
+		memset(vram_fast, 0x11, sizeof(vram_fast));
+		memset(vram_ref, 0x11, sizeof(vram_ref));
+		VramAndFillLog log_fast = { vram_fast, sizeof(vram_fast), {} };
+		VramAndFillLog log_ref = { vram_ref, sizeof(vram_ref), {} };
+
+		auto setup_slice3 = [&](AtiRage128ProbeDevice *dev, MockGuestMemory *mem,
+		                        VramAndFillLog *vl, bool generic_ref) {
+			memset(mem, 0, sizeof(*mem));
+			mem->base = 0x10000000u;
+			AtiRage128ProbeInit(dev);
+			AtiRage128ProbeBindPM4Observer(dev, true, mock_read_le32, mem, NULL, NULL);
+			if (!generic_ref)
+				AtiRage128ProbeSetGuestRAMWindow(dev, mem->bytes, mem->base, sizeof(mem->bytes));
+			else
+				dev->access_ring_enabled = true; /* Forces true generic 2D path. */
+			AtiRage128ProbeBindPM42D(dev, true, g2d_fill32, NULL, g2d_copy, NULL, NULL, NULL);
+			AtiRage128ProbeBindPM4General(dev, true, VramAndFillLog::fany, vl, NULL, NULL);
+			AtiRage128ProbeBindPM4Raster(dev, VramAndFillLog::get_vram, vl);
+		};
+		setup_slice3(&fast_d, &m_fast, &log_fast, false);
+		setup_slice3(&ref_d, &m_ref, &log_ref, true);
+
+		/* Build indirect buffer spanning GART pages 0x000ca000 and 0x000cb000. */
+		const uint32_t warm_n = ATI_RAGE128_PM4_PAINT_MULTI_SAMPLES;
+		std::vector<uint32_t> ring(1036u, 0x80000000u);
+		ring[0] = 0x000105b8u; ring[1] = 0x00008000u; ring[2] = 0x00000050u;
+		ring[3] = 0x000005b0u; ring[4] = 0x00000000u;
+		ring[5] = 0x00000598u; ring[6] = 0x01df027fu;
+		uint32_t idx = 7u;
+		for (uint32_t k = 0u; k < warm_n; ++k) {
+			ring[idx++] = 0xc0039a00u;
+			ring[idx++] = 0x72f032d0u;
+			ring[idx++] = 0x00000020u + k;
+			ring[idx++] = (2u << 16) | 2u;
+			ring[idx++] = (4u << 16) | 2u;
+		}
+		ring[idx++] = 0xc0039100u; ring[idx++] = 0x72f032d0u;
+		ring[idx++] = 0x00000044u; ring[idx++] = 0x00010001u; ring[idx++] = 0x00030003u;
+		/* Packet A (page 0): 0x9a 8bpp solid PATCOPY narrow fill */
+		ring[1018] = 0xc0039a00u;
+		ring[1019] = 0x72f032d0u;
+		ring[1020] = 0x00000033u;
+		ring[1021] = (10u << 16) | 20u;
+		ring[1022] = (12u << 16) | 6u;
+		/* Packet B (straddles page 0 -> 1): 0x91 8bpp solid paint */
+		ring[1023] = 0xc0039100u;
+		ring[1024] = 0x72f032d0u;
+		ring[1025] = 0x00000077u;
+		ring[1026] = (4u << 16) | 8u;
+		ring[1027] = (14u << 16) | 24u;
+		/* Packet C (page 1): 0x9a 8bpp solid PATCOPY full-row contiguous span */
+		ring[1028] = 0xc0039a00u;
+		ring[1029] = 0x72f032d0u;
+		ring[1030] = 0x00000099u;
+		ring[1031] = (0u << 16) | 30u;
+		ring[1032] = (640u << 16) | 2u;
+		auto launch_two_pages = [&](AtiRage128ProbeDevice *dev, MockGuestMemory *mem) {
+			const uint32_t gpu_offset = 0x000ca000u;
+			const uint32_t command_phys = mem->base + 0x2000u;
+			mock_write_le32(mem, mem->base + (gpu_offset >> 12) * 4u, command_phys | 1u);
+			mock_write_le32(mem, mem->base + ((gpu_offset + 0x1000u) >> 12) * 4u,
+			                (command_phys + 0x1000u) | 1u);
+			for (uint32_t i = 0; i < (uint32_t)ring.size(); ++i)
+				mock_write_le32(mem, command_phys + i * 4u, ring[i]);
+			AtiRage128ProbeWrite(dev, dev->base + ATI_RAGE128_PCI_GART_PAGE, 4, pci_bus32(mem->base));
+			AtiRage128ProbeWrite(dev, dev->base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+			AtiRage128ProbeWrite(dev, dev->base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(gpu_offset));
+			AtiRage128ProbeWrite(dev, dev->base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32((uint32_t)ring.size()));
+		};
+		launch_two_pages(&fast_d, &m_fast);
+		launch_two_pages(&ref_d, &m_ref);
+		CHECK(m_fast.read_calls == 0u);
+		CHECK(m_ref.read_calls > 0u);
+		CHECK(memcmp(vram_fast, vram_ref, sizeof(vram_fast)) == 0);
+		CHECK(log_fast.ops == log_ref.ops && log_fast.ops.size() == 16u);
+		CHECK(fast_d.pm4_paint_multi_total == ref_d.pm4_paint_multi_total);
+		CHECK(fast_d.pm4_2d_paint_multi_accepted == ref_d.pm4_2d_paint_multi_accepted &&
+		      fast_d.pm4_2d_paint_multi_accepted == warm_n + 2u);
+		CHECK(fast_d.pm4_2d_paint_accepted == ref_d.pm4_2d_paint_accepted &&
+		      fast_d.pm4_2d_paint_accepted == 2u);
+		CHECK(fast_d.pm4_words_scanned == ref_d.pm4_words_scanned);
+		CHECK(fast_d.pm4_gart_failures == 0u && ref_d.pm4_gart_failures == 0u);
+
+		/* Unaligned pm4_indoff (page_off == 0xffd) on the final 4 KiB page
+		 * of guest_ram_size must fall back rather than read past guest_ram_host. */
+		static AtiRage128ProbeDevice edge_d = {};
+		static MockGuestMemory edge_m = {};
+		AtiRage128ProbeInit(&edge_d);
+		edge_m.base = 0x10000000u;
+		AtiRage128ProbeBindPM4Observer(&edge_d, true, mock_read_le32, &edge_m, NULL, NULL);
+		AtiRage128ProbeSetGuestRAMWindow(&edge_d, edge_m.bytes, edge_m.base, 0x3000u);
+		const uint32_t edge_gpu = 0x000ccffdu;
+		const uint32_t p0 = edge_m.base + 0x2000u;
+		const uint32_t p1 = edge_m.base + 0x3000u;
+		mock_write_le32(&edge_m, edge_m.base + (0x000cc000u >> 12) * 4u, p0 | 1u);
+		mock_write_le32(&edge_m, edge_m.base + (0x000cd000u >> 12) * 4u, p1 | 1u);
+		mock_write_le32(&edge_m, p0 + 0xffdu, 0x80000000u);
+		mock_write_le32(&edge_m, p1 + 0x001u, 0x80000000u);
+		AtiRage128ProbeWrite(&edge_d, edge_d.base + ATI_RAGE128_PCI_GART_PAGE, 4, pci_bus32(edge_m.base));
+		AtiRage128ProbeWrite(&edge_d, edge_d.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(0x000101ceu));
+		AtiRage128ProbeWrite(&edge_d, edge_d.base + ATI_RAGE128_PM4_FIFO_HI, 4, pci_bus32(edge_gpu));
+		AtiRage128ProbeWrite(&edge_d, edge_d.base + ATI_RAGE128_PM4_FIFO_LO, 4, pci_bus32(2u));
+		CHECK(edge_m.read_calls > 0u);
+		CHECK(edge_d.pm4_words_scanned == 2u && edge_d.pm4_gart_failures == 0u);
+	}
+
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);
 	return 0;
 }
