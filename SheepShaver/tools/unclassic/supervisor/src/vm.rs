@@ -69,7 +69,28 @@ fn make_socketpair() -> Result<(OwnedFd, OwnedFd), String> {
     if rc != 0 {
         return Err(format!("socketpair failed: {}", std::io::Error::last_os_error()));
     }
+    for fd in fds {
+        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    }
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
+}
+
+struct ChildBootGuard {
+    egress: Option<Child>,
+    qemu: Option<Child>,
+}
+
+impl Drop for ChildBootGuard {
+    fn drop(&mut self) {
+        if let Some(mut q) = self.qemu.take() {
+            let _ = q.kill();
+            let _ = q.wait();
+        }
+        if let Some(mut e) = self.egress.take() {
+            let _ = e.kill();
+            let _ = e.wait();
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -227,7 +248,10 @@ impl RunningAppliance {
         let mux_sock = sock_guard.path.join("uc.mux");
         let pkg_sock = sock_guard.path.join("uc.pkg");
 
-        let mut egress_child: Option<Child> = None;
+        let mut guard = ChildBootGuard {
+            egress: None,
+            qemu: None,
+        };
         let mut net_fds: Option<(OwnedFd, OwnedFd)> = None;
         if cfg.online {
             let egress_bin = cfg.build_dir.join("uc-egress");
@@ -248,7 +272,7 @@ impl RunningAppliance {
                 });
             }
             let child = cmd.spawn().map_err(|e| format!("spawn uc-egress: {e}"))?;
-            egress_child = Some(child);
+            guard.egress = Some(child);
             net_fds = Some((eg_fd, qm_fd));
         }
 
@@ -272,13 +296,15 @@ impl RunningAppliance {
                 });
             }
         }
-        let mut qemu_child = qcmd.spawn().map_err(|e| format!("spawn qemu: {e}"))?;
+        guard.qemu = Some(qcmd.spawn().map_err(|e| format!("spawn qemu: {e}"))?);
         drop(net_fds);
 
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut mux_stream = loop {
-            if let Ok(Some(st)) = qemu_child.try_wait() {
-                return Err(format!("QEMU exited early with {st}"));
+            if let Some(q) = guard.qemu.as_mut() {
+                if let Ok(Some(st)) = q.try_wait() {
+                    return Err(format!("QEMU exited early with {st}"));
+                }
             }
             if mux_sock.exists() {
                 if let Ok(s) = UnixStream::connect(&mux_sock) {
@@ -286,8 +312,6 @@ impl RunningAppliance {
                 }
             }
             if Instant::now() >= deadline {
-                let _ = qemu_child.kill();
-                let _ = qemu_child.wait();
                 return Err("timed out connecting to uc.mux socket".into());
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -303,16 +327,14 @@ impl RunningAppliance {
                 }
             }
             if Instant::now() >= deadline {
-                let _ = qemu_child.kill();
-                let _ = qemu_child.wait();
                 return Err("timed out waiting for uc-pkgd hello".into());
             }
             std::thread::sleep(Duration::from_millis(200));
         };
 
         Ok(Self {
-            qemu: qemu_child,
-            egress: egress_child,
+            qemu: guard.qemu.take().expect("qemu spawned"),
+            egress: guard.egress.take(),
             mux_stream,
             pkg_socket: pkg_sock,
             mux_hello,

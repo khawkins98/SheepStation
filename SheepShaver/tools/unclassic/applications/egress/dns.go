@@ -271,7 +271,12 @@ func buildErrorDNS(query []byte, rcode dnsmessage.RCode) []byte {
 	}
 	out, err := b.Finish()
 	if err != nil {
-		return query
+		out := make([]byte, 12)
+		if len(query) >= 2 {
+			copy(out[:2], query[:2])
+		}
+		binary.BigEndian.PutUint16(out[2:4], 0x8180|uint16(rcode))
+		return out
 	}
 	return out
 }
@@ -286,21 +291,25 @@ func FilterDNSResponse(raw []byte, policy *Policy) ([]byte, bool) {
 	var p dnsmessage.Parser
 	hdr, err := p.Start(raw)
 	if err != nil {
-		return raw, false
+		policy.BlockedDNSRebind.Add(1)
+		return buildErrorDNS(raw, dnsmessage.RCodeServerFailure), true
 	}
 	questions, err := p.AllQuestions()
 	if err != nil {
-		return raw, false
+		policy.BlockedDNSRebind.Add(1)
+		return buildErrorDNS(raw, dnsmessage.RCodeServerFailure), true
 	}
 
 	b := dnsmessage.NewBuilder(make([]byte, 0, len(raw)+64), hdr)
 	b.EnableCompression()
 	if err := b.StartQuestions(); err != nil {
-		return raw, false
+		policy.BlockedDNSRebind.Add(1)
+		return buildErrorDNS(raw, dnsmessage.RCodeServerFailure), true
 	}
 	for _, q := range questions {
 		if err := b.Question(q); err != nil {
-			return raw, false
+			policy.BlockedDNSRebind.Add(1)
+			return buildErrorDNS(raw, dnsmessage.RCodeServerFailure), true
 		}
 	}
 
@@ -447,13 +456,16 @@ func FilterDNSResponse(raw []byte, policy *Policy) ([]byte, bool) {
 	}
 
 	if err := processSection(b.StartAnswers, p.AnswerHeader, true); err != nil {
-		return raw, false
+		policy.BlockedDNSRebind.Add(1)
+		return buildErrorDNS(raw, dnsmessage.RCodeServerFailure), true
 	}
 	if err := processSection(b.StartAuthorities, p.AuthorityHeader, false); err != nil {
-		return raw, false
+		policy.BlockedDNSRebind.Add(1)
+		return buildErrorDNS(raw, dnsmessage.RCodeServerFailure), true
 	}
 	if err := processSection(b.StartAdditionals, p.AdditionalHeader, false); err != nil {
-		return raw, false
+		policy.BlockedDNSRebind.Add(1)
+		return buildErrorDNS(raw, dnsmessage.RCodeServerFailure), true
 	}
 
 	isAddrQuery := false
@@ -469,7 +481,8 @@ func FilterDNSResponse(raw []byte, policy *Policy) ([]byte, bool) {
 
 	out, err := b.Finish()
 	if err != nil {
-		return raw, false
+		policy.BlockedDNSRebind.Add(1)
+		return buildErrorDNS(raw, dnsmessage.RCodeServerFailure), true
 	}
 	if anyStripped {
 		policy.BlockedDNSRebind.Add(1)

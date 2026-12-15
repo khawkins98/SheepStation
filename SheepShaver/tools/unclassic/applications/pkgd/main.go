@@ -743,8 +743,8 @@ func findExportedIcon(roots []string, flatpakID string) (string, string) {
 }
 
 func readIconIfSmall(path string) (string, bool) {
-	info, err := os.Stat(path)
-	if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxIconBytes {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxIconBytes {
 		return "", false
 	}
 	data, err := os.ReadFile(path)

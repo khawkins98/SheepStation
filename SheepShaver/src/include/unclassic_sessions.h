@@ -1482,6 +1482,7 @@ public:
 #endif
     }
 
+#ifdef __APPLE__
     void resetControl() {
         if (ctrl_fd_ >= 0) {
             close(ctrl_fd_);
@@ -1536,7 +1537,13 @@ public:
             d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
             return;
         }
-        const uint16_t range_err = validateGuestRange(buf_addr, buf_cap, true);
+        if (bufferOverlapsOtherSession(0u, buf_addr, buf_cap)) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
+            return;
+        }
+        std::vector<uint32_t> peer_pages;
+        collectLivePeerPages(0u, peer_pages);
+        const uint16_t range_err = validateGuestRange(buf_addr, buf_cap, true, &peer_pages);
         if (range_err != UC3_ERR_NONE) {
             d[0] = uc3_make_err(range_err);
             return;
@@ -1623,7 +1630,7 @@ public:
             return;
         }
         const uint32_t written = buf_cap < rlen ? buf_cap : rlen;
-        const bool wok = writeGuestBytes(buf_addr, hdr + UC3_HOST_HDR_LEN, written);
+        const bool wok = writeGuestBytes(buf_addr, hdr + UC3_HOST_HDR_LEN, written, &peer_pages);
         ctrl_rx_off_ += UC3_HOST_HDR_LEN + size_t(rlen);
         if (ctrl_rx_off_ == ctrl_rx_.size()) {
             ctrl_rx_.clear();
@@ -1639,6 +1646,12 @@ public:
         d[1] = written;
         d[2] = rlen;
     }
+#else
+    void resetControl() {}
+    void handleControlOp(uint8_t, const uint8_t *, size_t, uint32_t, uint32_t, uint32_t *d) {
+        d[0] = uc3_make_err(UC3_ERR_UNSUPPORTED);
+    }
+#endif /* __APPLE__ */
 
     void reset() {
 #ifdef __APPLE__

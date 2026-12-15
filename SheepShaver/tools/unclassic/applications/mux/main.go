@@ -824,6 +824,13 @@ func (ls *linuxStarter) Start(
 		}
 		_ = os.Chmod(ls.homesRoot, 0755)
 		homeDir = filepath.Join(ls.homesRoot, appID)
+		if info, err := os.Lstat(homeDir); err == nil {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return 0, nil, errors.New("home directory cannot be a symlink or non-directory")
+			}
+		} else if !os.IsNotExist(err) {
+			return 0, nil, err
+		}
 		if err := os.MkdirAll(homeDir, 0700); err != nil {
 			return 0, nil, err
 		}
@@ -994,8 +1001,7 @@ func (ls *linuxStarter) Start(
 			return 0, nil, failStart(errors.New("wayvnc exited early"))
 		default:
 		}
-		if _, err := os.Stat(wayvncSock); err == nil {
-			_ = os.Chmod(wayvncSock, 0600)
+		if info, err := os.Lstat(wayvncSock); err == nil && (info.Mode()&os.ModeSymlink == 0) && (info.Mode()&os.ModeSocket != 0) {
 			if conn, err := net.DialTimeout("unix", wayvncSock, time.Second); err == nil {
 				rfbConn = conn
 				break

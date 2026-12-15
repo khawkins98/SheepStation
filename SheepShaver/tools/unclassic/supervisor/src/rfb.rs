@@ -1,6 +1,6 @@
 //! RFB 003.008 terminator, uc.mux multiplexer, and $NS_UNCLASSIC_DIR/uc3 host server.
 
-use crate::icons::{fallback_classic_suite, ICON_SUITE_BYTES};
+use crate::icons::fallback_classic_suite;
 use crate::keys::{adb_to_keysym, mac_buttons_to_rfb, InputState};
 use crate::pixel::{le_xrgb8888_to_mac_be_argb32, le_xrgb8888_to_mac_be_rgb555};
 use crate::protocol::{
@@ -51,6 +51,9 @@ const MAX_AGGREGATE_FB_BYTES: usize = 128 * 1024 * 1024;
 const MAX_CLIENT_IN_BYTES: usize = 256 * 1024;
 const MAX_CLIENT_OUT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_TOTAL_OUT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_MUX_IN_BYTES: usize = 32 * 1024 * 1024;
+const MAX_MUX_OUT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CONTROL_REPLY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CLIENTS: usize = UC3_MAX_SESSIONS + 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1087,6 +1090,7 @@ pub struct MuxSupervisor {
     mux_out: VecDeque<Vec<u8>>,
     mux_out_off: usize,
     mux_out_bytes: usize,
+    mux_overflow: bool,
 
     clients: BTreeMap<usize, ClientConn>,
     next_cid: usize,
@@ -1117,6 +1121,7 @@ impl MuxSupervisor {
             mux_out: VecDeque::new(),
             mux_out_off: 0,
             mux_out_bytes: 0,
+            mux_overflow: false,
             clients: BTreeMap::new(),
             next_cid: 1,
             chan_owner: HashMap::new(),
@@ -1129,8 +1134,27 @@ impl MuxSupervisor {
 
     fn queue_mux(&mut self, frame: MuxFrame) {
         let raw = pack_mux_frame(frame.channel_id, frame.epoch, frame.flags, &frame.payload);
+        if self.mux_out_bytes.saturating_add(raw.len()) > MAX_MUX_OUT_BYTES {
+            self.mux_overflow = true;
+            return;
+        }
         self.mux_out_bytes += raw.len();
         self.mux_out.push_back(raw);
+    }
+
+    fn queue_client_msg(&mut self, cid: usize, pkt: Vec<u8>) -> bool {
+        if self.total_out_bytes.saturating_add(pkt.len()) > MAX_TOTAL_OUT_BYTES {
+            return false;
+        }
+        let Some(c) = self.clients.get_mut(&cid) else {
+            return false;
+        };
+        if c.out_bytes.saturating_add(pkt.len()) > MAX_CLIENT_OUT_BYTES {
+            return false;
+        }
+        self.total_out_bytes += pkt.len();
+        c.queue_msg(pkt);
+        true
     }
 
     fn alloc_channel(&mut self) -> Option<(u16, u32)> {
@@ -1199,34 +1223,33 @@ impl MuxSupervisor {
         }
         let _ = self.creators.save_atomic(&self.cfg.state_dir.join("creators.json"));
 
-        let count = items.len().min(u16::MAX as usize) as u16;
-        let mut payload = Vec::with_capacity(2 + count as usize * (ICON_SUITE_BYTES + 128));
-        payload.extend_from_slice(&count.to_be_bytes());
-        for item in items.into_iter().take(count as usize) {
-            payload.extend_from_slice(&item.pack_wire());
+        let mut packed_count: u16 = 0;
+        let mut payload = vec![0u8, 0u8];
+        for item in items.into_iter().take(u16::MAX as usize) {
+            let wire = item.pack_wire();
+            if payload.len().saturating_add(wire.len()) > MAX_CONTROL_REPLY_BYTES {
+                break;
+            }
+            payload.extend_from_slice(&wire);
+            packed_count += 1;
         }
-        if let Some(c) = self.clients.get_mut(&cid) {
-            c.queue_msg(pack_host_msg(UC3H_LIST_REPLY, count, &payload));
-        }
+        payload[0..2].copy_from_slice(&packed_count.to_be_bytes());
+        self.queue_client_msg(cid, pack_host_msg(UC3H_LIST_REPLY, packed_count, &payload));
     }
 
     fn handle_install_req(&mut self, cid: usize, payload: &[u8]) {
         if payload.len() < 2 {
-            if let Some(c) = self.clients.get_mut(&cid) {
-                let mut err = vec![0u8, 0, 11];
-                err.extend_from_slice(b"bad install");
-                c.queue_msg(pack_host_msg(UC3H_INSTALL_REPLY, 2, &err));
-            }
+            let mut err = vec![0u8, 0, 11];
+            err.extend_from_slice(b"bad install");
+            self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, 2, &err));
             return;
         }
         let op_kind = payload[0]; // 1 = install, 0 = uninstall
         let flen = payload[1] as usize;
         if payload.len() != 2 + flen || flen == 0 {
-            if let Some(c) = self.clients.get_mut(&cid) {
-                let mut err = vec![0u8, 0, 14];
-                err.extend_from_slice(b"bad flatpak id");
-                c.queue_msg(pack_host_msg(UC3H_INSTALL_REPLY, 2, &err));
-            }
+            let mut err = vec![0u8, 0, 14];
+            err.extend_from_slice(b"bad flatpak id");
+            self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, 2, &err));
             return;
         }
         let flatpak_id = String::from_utf8_lossy(&payload[2..]).into_owned();
@@ -1235,9 +1258,7 @@ impl MuxSupervisor {
             let mut out = vec![0u8];
             out.extend_from_slice(&(msg.len() as u16).to_be_bytes());
             out.extend_from_slice(msg);
-            if let Some(c) = self.clients.get_mut(&cid) {
-                c.queue_msg(pack_host_msg(UC3H_INSTALL_REPLY, 1, &out));
-            }
+            self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, 1, &out));
             return;
         }
         let mut pkg = PkgdClient::new(&self.pkg_sock, Duration::from_secs(600));
@@ -1308,9 +1329,7 @@ impl MuxSupervisor {
                 }
             }
         };
-        if let Some(c) = self.clients.get_mut(&cid) {
-            c.queue_msg(reply);
-        }
+        self.queue_client_msg(cid, reply);
     }
 
     fn process_client_msgs(&mut self, cid: usize) {
@@ -1519,13 +1538,16 @@ impl MuxSupervisor {
             if let Some(rfb) = c.rfb.take() {
                 self.aggregate_fb_bytes = self.aggregate_fb_bytes.saturating_sub(rfb.total_fb_bytes);
             }
-            c.queue_msg(pack_host_msg(UC3H_CLOSED, 0, &reason.to_be_bytes()));
             c.close_after_flush = true;
         }
+        let _ = self.queue_client_msg(cid, pack_host_msg(UC3H_CLOSED, 0, &reason.to_be_bytes()));
     }
 
     /// Run one bounded poll tick; returns `Err` on fatal `uc.mux` EOF/protocol failure.
     pub fn step(&mut self, timeout_ms: i32) -> Result<(), String> {
+        if self.mux_overflow {
+            return Err("uc.mux tx queue overflow".into());
+        }
         let mut fds = Vec::with_capacity(2 + self.clients.len());
         fds.push(libc::pollfd {
             fd: self.listener.as_raw_fd(),
@@ -1579,14 +1601,21 @@ impl MuxSupervisor {
             loop {
                 match self.mux_stream.read(&mut buf) {
                     Ok(0) => return Err("uc.mux closed".into()),
-                    Ok(n) => self.mux_in.extend_from_slice(&buf[..n]),
+                    Ok(n) => {
+                        if self.mux_in.len().saturating_add(n) > MAX_MUX_IN_BYTES {
+                            return Err("uc.mux rx buffer overflow".into());
+                        }
+                        self.mux_in.extend_from_slice(&buf[..n]);
+                        while let Some(frame) =
+                            pop_mux_frame(&mut self.mux_in).map_err(|e| e.to_string())?
+                        {
+                            self.handle_mux_frame(frame);
+                        }
+                    }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(e) => return Err(format!("read uc.mux: {e}")),
                 }
-            }
-            while let Some(frame) = pop_mux_frame(&mut self.mux_in).map_err(|e| e.to_string())? {
-                self.handle_mux_frame(frame);
             }
         }
         if (fds[1].revents & libc::POLLOUT) != 0 {
@@ -1674,9 +1703,12 @@ impl MuxSupervisor {
                     }
                 }
                 if drop_done {
-                    self.clients.remove(&cid);
+                    self.drop_client(cid, UC3_CLOSE_TRANSPORT_EOF);
                 }
             }
+        }
+        if self.mux_overflow {
+            return Err("uc.mux tx queue overflow".into());
         }
         Ok(())
     }

@@ -6,7 +6,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -121,11 +121,15 @@ impl PkgdClient {
         let mut line = serde_json::to_vec(&req_obj).map_err(|e| e.to_string())?;
         line.push(b'\n');
         stream.write_all(&line).map_err(|e| format!("write uc.pkg: {e}"))?;
-        let mut reader = BufReader::new(stream);
+        const MAX_PKGD_REPLY_BYTES: u64 = 16 * 1024 * 1024;
+        let mut reader = BufReader::new(stream.take(MAX_PKGD_REPLY_BYTES + 1));
         let mut reply = String::new();
         let n = reader
             .read_line(&mut reply)
             .map_err(|e| format!("read uc.pkg: {e}"))?;
+        if reply.len() as u64 > MAX_PKGD_REPLY_BYTES {
+            return Err("uc-pkgd reply exceeds 16 MiB limit".into());
+        }
         if n == 0 {
             return Err("EOF waiting for uc-pkgd reply".into());
         }

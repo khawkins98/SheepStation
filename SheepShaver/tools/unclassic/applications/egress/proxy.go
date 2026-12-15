@@ -125,7 +125,7 @@ func (p *Proxy) handleTCP(r *tcp.ForwarderRequest) {
 	id := r.ID()
 	dstIP := id.Local.Addr().Unmap()
 	dstPort := id.Local.Port()
-	if !dstIP.IsValid() {
+	if !dstIP.IsValid() || dstPort == 0 {
 		p.policy.BlockedTCP.Add(1)
 		r.Complete(true)
 		return
@@ -191,13 +191,34 @@ func (p *Proxy) handleTCP(r *tcp.ForwarderRequest) {
 		p.policy.AllowedTCP.Add(1)
 		defer hostConn.Close()
 
+		const tcpIdleTimeout = 5 * time.Minute
 		var wg sync.WaitGroup
 		wg.Add(2)
-		relay := func(dst io.WriteCloser, src io.Reader, closeWrite func()) {
+		relay := func(dst io.Writer, src net.Conn, closeOther func()) {
 			defer wg.Done()
-			_, _ = io.Copy(dst, src)
-			if closeWrite != nil {
-				closeWrite()
+			buf := make([]byte, 32*1024)
+			for {
+				_ = src.SetReadDeadline(time.Now().Add(tcpIdleTimeout))
+				nr, rerr := src.Read(buf)
+				if nr > 0 {
+					nw, werr := dst.Write(buf[:nr])
+					if werr != nil || nw != nr {
+						_ = hostConn.Close()
+						_ = guestConn.Close()
+						return
+					}
+				}
+				if rerr != nil {
+					if ne, ok := rerr.(net.Error); ok && ne.Timeout() {
+						_ = hostConn.Close()
+						_ = guestConn.Close()
+						return
+					}
+					break
+				}
+			}
+			if closeOther != nil {
+				closeOther()
 			}
 		}
 		go relay(hostConn, guestConn, func() {
@@ -216,7 +237,7 @@ func (p *Proxy) handleUDP(r *udp.ForwarderRequest) bool {
 	id := r.ID()
 	dstIP := id.Local.Addr().Unmap()
 	dstPort := id.Local.Port()
-	if !dstIP.IsValid() {
+	if !dstIP.IsValid() || dstPort == 0 {
 		p.policy.BlockedUDP.Add(1)
 		return true
 	}

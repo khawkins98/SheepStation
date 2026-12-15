@@ -200,36 +200,86 @@ func ExpandAppArgs(args []string, home string) []string {
 	return out
 }
 
-func PrepareSessionProfile(appID, home string, uid, gid int) error {
-	chownDir := func(path string) error {
-		if err := os.MkdirAll(path, 0700); err != nil {
-			return err
-		}
-		if uid >= 0 && gid >= 0 {
-			return os.Chown(path, uid, gid)
-		}
-		return nil
+func readRootConfigFile(name string) ([]byte, error) {
+	root, err := os.OpenRoot("/etc/unclassic")
+	if err != nil {
+		return nil, err
 	}
-	writeOwned := func(path string, data []byte, mode os.FileMode) error {
-		if err := os.WriteFile(path, data, mode); err != nil {
-			return err
-		}
-		if uid >= 0 && gid >= 0 {
-			return os.Chown(path, uid, gid)
-		}
-		return nil
+	defer root.Close()
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
 	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 256*1024 {
+		return nil, os.ErrNotExist
+	}
+	return io.ReadAll(io.LimitReader(f, 256*1024))
+}
 
-	if err := chownDir(home); err != nil {
+func PrepareSessionProfile(appID, home string, uid, gid int) error {
+	if err := os.MkdirAll(home, 0700); err != nil {
 		return err
 	}
-	if appID == "firefox" {
-		profileDir := filepath.Join(home, "profile")
-		if err := chownDir(profileDir); err != nil {
+	if hinfo, err := os.Lstat(home); err != nil {
+		return err
+	} else if !hinfo.IsDir() || hinfo.Mode()&os.ModeSymlink != 0 {
+		return errors.New("session home must be a real directory")
+	}
+	if uid >= 0 && gid >= 0 {
+		if err := os.Lchown(home, uid, gid); err != nil {
 			return err
 		}
-		if js, err := os.ReadFile("/tmp/user.js"); err == nil {
-			if err := writeOwned(filepath.Join(profileDir, "user.js"), js, 0600); err != nil {
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	ensureDir := func(rel string) error {
+		if err := root.Mkdir(rel, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		d, err := root.Open(rel)
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		info, err := d.Stat()
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", rel)
+		}
+		if uid >= 0 && gid >= 0 {
+			return d.Chown(uid, gid)
+		}
+		return nil
+	}
+	writeOwned := func(rel string, data []byte, mode os.FileMode) error {
+		f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		if uid >= 0 && gid >= 0 {
+			if err := f.Chown(uid, gid); err != nil {
+				return err
+			}
+		}
+		_, err = f.Write(data)
+		return err
+	}
+
+	if appID == "firefox" {
+		if err := ensureDir("profile"); err != nil {
+			return err
+		}
+		if js, err := readRootConfigFile("user.js"); err == nil {
+			if err := writeOwned(filepath.Join("profile", "user.js"), js, 0600); err != nil {
 				return err
 			}
 		} else if !os.IsNotExist(err) {
@@ -238,18 +288,17 @@ func PrepareSessionProfile(appID, home string, uid, gid int) error {
 		return nil
 	}
 
-	cfgDir := filepath.Join(home, ".config")
-	gtk3 := filepath.Join(cfgDir, "gtk-3.0")
-	gtk4 := filepath.Join(cfgDir, "gtk-4.0")
-	for _, d := range []string{cfgDir, gtk3, gtk4} {
-		if err := chownDir(d); err != nil {
+	gtk3 := filepath.Join(".config", "gtk-3.0")
+	gtk4 := filepath.Join(".config", "gtk-4.0")
+	for _, d := range []string{".config", gtk3, gtk4} {
+		if err := ensureDir(d); err != nil {
 			return err
 		}
 	}
 	var css []byte
 	var cssErr error
-	if css, cssErr = os.ReadFile("/tmp/platinum.css"); cssErr != nil && os.IsNotExist(cssErr) {
-		css, cssErr = os.ReadFile("/tmp/gtk.css")
+	if css, cssErr = readRootConfigFile("platinum.css"); cssErr != nil && os.IsNotExist(cssErr) {
+		css, cssErr = readRootConfigFile("gtk.css")
 	}
 	if cssErr == nil {
 		if err := writeOwned(filepath.Join(gtk3, "gtk.css"), css, 0600); err != nil {
@@ -267,12 +316,12 @@ func PrepareSessionProfile(appID, home string, uid, gid int) error {
 		}
 	}
 	if appID == "galculator" {
-		gdir := filepath.Join(cfgDir, "galculator")
-		if err := chownDir(gdir); err != nil {
+		gdir := filepath.Join(".config", "galculator")
+		if err := ensureDir(gdir); err != nil {
 			return err
 		}
 		conf := []byte("[general]\nshow_menu_bar=FALSE\n")
-		if custom, err := os.ReadFile("/tmp/galculator.conf"); err == nil {
+		if custom, err := readRootConfigFile("galculator.conf"); err == nil {
 			conf = custom
 		} else if !os.IsNotExist(err) {
 			return err

@@ -68,12 +68,33 @@ static inline size_t uc_build_fref_resource(uint8_t *out, size_t out_cap)
     return 7u;
 }
 
+static inline int uc_valid_hfs_title(const char *t, size_t len)
+{
+    if (!t || len == 0u || len > UC_PROF_MAX_TITLE || t[0] == '.') return 0;
+    for (size_t i = 0u; i < len; ++i) {
+        unsigned char c = (unsigned char)t[i];
+        if (c < 0x20u || c > 0x7Eu || c == ':') return 0;
+    }
+    return 1;
+}
+
+static inline int uc_valid_creator(const uint8_t c[4])
+{
+    for (size_t i = 0u; i < 4u; ++i) {
+        if (!((c[i] >= '0' && c[i] <= '9') || (c[i] >= 'A' && c[i] <= 'Z') ||
+              (c[i] >= 'a' && c[i] <= 'z'))) {
+            return 0;
+        }
+    }
+    return c[0] == 'U' || c[0] == 'u';
+}
+
 static inline int uc_parse_catalog_item(const uint8_t *buf, size_t len,
                                         size_t *inout_off, UcCatalogItem *item)
 {
     if (!buf || !inout_off || !item) return 0;
     size_t off = *inout_off;
-    if (len - off < 9u) return 0;
+    if (len < off || len - off < 9u) return 0;
     uint8_t app_len = buf[off + 0u];
     uint8_t fp_len = buf[off + 1u];
     uint8_t title_len = buf[off + 2u];
@@ -106,6 +127,7 @@ static inline int uc_parse_catalog_item(const uint8_t *buf, size_t len,
     memcpy(item->icon_suite, buf + p, UC_CLONE_ICON_SUITE_BYTES);
     p += UC_CLONE_ICON_SUITE_BYTES;
     *inout_off = p;
+    if (title_len > 0u && !uc_valid_hfs_title(item->title, title_len)) return 0;
     return uc3_valid_app_id((const uint8_t *)item->app_id, app_len);
 }
 
@@ -184,7 +206,11 @@ static inline void uc_set_1res(ResType rtype, short rid, const void *data, size_
     memcpy(*h, data, len);
     HUnlock(h);
     AddResource(h, rtype, rid, (ConstStringPtr)"\p");
-    if (ResError() == noErr) WriteResource(h);
+    if (ResError() == noErr) {
+        WriteResource(h);
+    } else {
+        DisposeHandle(h);
+    }
 }
 
 static inline void uc_copy_res_type(short src_res, short dst_res, ResType rtype)
@@ -194,16 +220,23 @@ static inline void uc_copy_res_type(short src_res, short dst_res, ResType rtype)
     for (short i = 1; i <= count; i++) {
         Handle src_h = Get1IndResource(rtype, i);
         if (!src_h) continue;
+        if (!*src_h) LoadResource(src_h);
+        if (!*src_h) continue;
         short rid = 0;
         ResType found = 0;
         Str255 name;
         GetResInfo(src_h, &rid, &found, name);
         Size sz = GetHandleSize(src_h);
+        if (sz < 0) continue;
         Handle copy = NewHandle(sz);
         if (copy) {
+            HLock(src_h);
+            HLock(copy);
             memcpy(*copy, *src_h, (size_t)sz);
+            HUnlock(src_h);
             UseResFile(dst_res);
             uc_set_1res(rtype, rid, *copy, (size_t)sz);
+            HUnlock(copy);
             DisposeHandle(copy);
         }
         UseResFile(src_res);
@@ -225,17 +258,17 @@ static inline int uc_find_template_spec(FSSpec *out_spec)
 static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem *item,
                                     short dest_vref, long dest_dir)
 {
-    if (!tmpl_spec || !item || item->title[0] == '\0') return 0;
-    Str255 name_pstr;
+    if (!tmpl_spec || !item) return 0;
     size_t tlen = strlen(item->title);
-    if (tlen > 63u) tlen = 63u;
+    if (!uc_valid_hfs_title(item->title, tlen) || !uc_valid_creator(item->creator)) return 0;
+    Str255 name_pstr;
     name_pstr[0] = (unsigned char)tlen;
     memcpy(name_pstr + 1, item->title, tlen);
 
     FSSpec dest_spec;
     OSErr err = FSMakeFSSpec(dest_vref, dest_dir, name_pstr, &dest_spec);
     if (err != noErr && err != fnfErr) return 0;
-    if (err == noErr) FSpDelete(&dest_spec);
+    if (err == noErr && FSpDelete(&dest_spec) != noErr) return 0;
 
     OSType creator = ((OSType)item->creator[0] << 24) |
                      ((OSType)item->creator[1] << 16) |
@@ -246,16 +279,23 @@ static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem
 
     FSSpec tmpl = *tmpl_spec;
     short src_df = -1, dst_df = -1;
+    int fork_ok = 0;
     if (FSpOpenDF(&tmpl, fsRdPerm, &src_df) == noErr &&
         FSpOpenDF(&dest_spec, fsWrPerm, &dst_df) == noErr) {
-        (void)uc_copy_fork(src_df, dst_df);
+        fork_ok = uc_copy_fork(src_df, dst_df);
     }
     if (src_df >= 0) FSClose(src_df);
     if (dst_df >= 0) FSClose(dst_df);
+    if (!fork_ok) {
+        FSpDelete(&dest_spec);
+        return 0;
+    }
 
+    short saved_res = CurResFile();
     short src_rf = FSpOpenResFile(&tmpl, fsRdPerm);
     short dst_rf = FSpOpenResFile(&dest_spec, fsRdWrPerm);
-    if (src_rf != -1 && dst_rf != -1) {
+    int res_ok = (src_rf != -1 && dst_rf != -1);
+    if (res_ok) {
         uc_copy_res_type(src_rf, dst_rf, 'cfrg');
         uc_copy_res_type(src_rf, dst_rf, 'SIZE');
         uc_copy_res_type(src_rf, dst_rf, 'MBAR');
@@ -287,6 +327,11 @@ static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem
     }
     if (src_rf != -1) CloseResFile(src_rf);
     if (dst_rf != -1) CloseResFile(dst_rf);
+    UseResFile(saved_res);
+    if (!res_ok) {
+        FSpDelete(&dest_spec);
+        return 0;
+    }
 
     FInfo finfo;
     if (FSpGetFInfo(&dest_spec, &finfo) == noErr) {
@@ -330,6 +375,7 @@ static inline int uc_refresh_app_stub(const FSSpec *tmpl_spec, const FSSpec *tar
     }
     if (src_df >= 0) FSClose(src_df);
     if (dst_df >= 0) FSClose(dst_df);
+    short saved_res = CurResFile();
     short src_rf = FSpOpenResFile(&tmpl, fsRdPerm);
     short dst_rf = FSpOpenResFile(&dst, fsRdWrPerm);
     if (src_rf != -1 && dst_rf != -1) {
@@ -338,6 +384,7 @@ static inline int uc_refresh_app_stub(const FSSpec *tmpl_spec, const FSSpec *tar
     }
     if (src_rf != -1) CloseResFile(src_rf);
     if (dst_rf != -1) CloseResFile(dst_rf);
+    UseResFile(saved_res);
     return ok;
 }
 #endif /* !UNCLASSIC_HOST_TEST */

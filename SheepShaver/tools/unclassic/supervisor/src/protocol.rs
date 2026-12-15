@@ -274,11 +274,10 @@ pub fn parse_open_payload(payload: &[u8]) -> Result<OpenReq, ProtocolError> {
 
 /// Truncate UTF-8 cleanly on character boundary <= `max_bytes`.
 pub fn truncate_utf8(input: &[u8], max_bytes: usize) -> Vec<u8> {
-    if input.len() <= max_bytes {
-        return match std::str::from_utf8(input) {
-            Ok(_) => input.to_vec(),
-            Err(_) => String::from_utf8_lossy(input).as_bytes()[..max_bytes.min(input.len())].to_vec(),
-        };
+    if let Ok(s) = std::str::from_utf8(input) {
+        if s.len() <= max_bytes {
+            return input.to_vec();
+        }
     }
     let lossy = String::from_utf8_lossy(input);
     let mut end = max_bytes.min(lossy.len());
