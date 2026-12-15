@@ -1123,6 +1123,7 @@ int main() {
 
     assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, eof_id, eof_gen, 0, {}), regs) ==
            uc3_make_ok(UC3_ACQ_CLOSED));
+    assert(regs[1] == UC3_CLOSE_TRANSPORT_EOF);
     assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, eof_id, eof_gen, 0, {}), regs) ==
            uc3_make_err(UC3_ERR_DISCONNECTED));
 
@@ -1142,6 +1143,7 @@ int main() {
         close(cpeer);
         assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, cid, cgen, 0, {}), regs) ==
                uc3_make_ok(UC3_ACQ_CLOSED));
+        assert(regs[1] == UC3_CLOSE_TRANSPORT_EOF);
         assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, cid, cgen, 0, {}), regs) ==
                uc3_make_ok(0));
         assert(b.active_sessions() == 0);
@@ -1282,6 +1284,353 @@ int main() {
     }
     assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, ni_id, ni_gen, 0, {}), regs) == uc3_make_ok(0));
     close(ni_peer);
+
+    auto buildResizePayload = [](uint32_t buf_addr, uint32_t buf_len, uint16_t w, uint16_t h,
+                               uint16_t rb, uint8_t depth) {
+        std::vector<uint8_t> p(16, 0);
+        uc3_put_be32(p.data() + 0, buf_addr);
+        uc3_put_be32(p.data() + 4, buf_len);
+        uc3_put_be16(p.data() + 8, w);
+        uc3_put_be16(p.data() + 10, h);
+        uc3_put_be16(p.data() + 12, rb);
+        p[14] = depth;
+        return p;
+    };
+
+    // 7) Wave E P0 #1: Unified 2048x2048 limit (2048x600 accepted; 2049x600 / 2100x600 refused synchronously).
+    constexpr uint32_t kResVa = 0x05500000u;
+    constexpr uint32_t kRes2048Len = 2048u * 4u * 600u;
+    constexpr uint32_t kRes2100Len = 2100u * 4u * 600u;
+    mem.mapRange(kResVa, kRes2100Len, 0x10u);
+    // Open with 2049x600 must refuse immediately.
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kResVa, kRes2100Len, 2049u, 600u, 2049u * 4u, 32, "lim-over")),
+                      regs) == uc3_make_err(UC3_ERR_INVALID_ARG));
+    // Open valid 512x384 -> Resize 2049x600 & 2100x600 must fail without changing gen or emitting UC3H_RESIZE.
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kResVa, kRes2048Len, kW, kH, kRb, 32, "lim-ok")),
+                      regs) == uc3_make_ok(0));
+    const uint32_t lim_id = regs[1];
+    uint32_t lim_gen = regs[2];
+    int lim_peer = accept(uc3_listener, nullptr, nullptr);
+    assert(lim_peer >= 0 && recvHostPacket(lim_peer).type == UC3H_OPEN);
+    assert(callBridge(b,
+                      buildReq(UC3_OP_RESIZE, 0, lim_id, lim_gen, 0,
+                               buildResizePayload(kResVa, kRes2100Len, 2049u, 600u, 2049u * 4u, 32)),
+                      regs) == uc3_make_err(UC3_ERR_INVALID_ARG));
+    assert(callBridge(b,
+                      buildReq(UC3_OP_RESIZE, 0, lim_id, lim_gen, 0,
+                               buildResizePayload(kResVa, kRes2100Len, 2100u, 600u, 2100u * 4u, 32)),
+                      regs) == uc3_make_err(UC3_ERR_INVALID_ARG));
+    // Verify no spurious UC3H_RESIZE was queued (set nonblocking briefly or peek via poll).
+    uint8_t peek_b = 0;
+    assert(recv(lim_peer, &peek_b, 1, MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    // Valid 2048x600 resize must succeed and advance generation.
+    assert(callBridge(b,
+                      buildReq(UC3_OP_RESIZE, 0, lim_id, lim_gen, 0,
+                               buildResizePayload(kResVa, kRes2048Len, 2048u, 600u, 2048u * 4u, 32)),
+                      regs) == uc3_make_ok(0));
+    lim_gen = regs[1];
+    assert(recvHostPacket(lim_peer).type == UC3H_RESIZE);
+
+    // 8) Wave E P0 #2: Two-session Clipboard PUT/GET isolation (logical + physical alias + post-Open peer remap).
+    constexpr uint32_t kPeer2Va = 0x06200000u;
+    mem.mapRange(kPeer2Va, kFbLen, 0x22u);
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kPeer2Va, kFbLen, kW, kH, kRb, 32, "clip-peer")),
+                      regs) == uc3_make_ok(0));
+    const uint32_t p2_id = regs[1], p2_gen = regs[2];
+    int p2_peer = accept(uc3_listener, nullptr, nullptr);
+    assert(p2_peer >= 0 && recvHostPacket(p2_peer).type == UC3H_OPEN);
+
+    assert(callBridge(b, buildReq(UC3_OP_FOCUS, 1, lim_id, lim_gen, 0, {}), regs) == uc3_make_ok(0));
+    const uint32_t lim_grant = regs[1];
+    assert(recvHostPacket(lim_peer).type == UC3H_FOCUS);
+
+    // Clip PUT reading from p2's logical buffer -> refused; zero UC3H_CLIP_PUT sent.
+    std::vector<uint8_t> cput_bad(8);
+    uc3_put_be32(cput_bad.data() + 0, kPeer2Va);
+    uc3_put_be32(cput_bad.data() + 4, 16u);
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, lim_id, lim_gen, lim_grant, cput_bad), regs) ==
+           uc3_make_err(UC3_ERR_INVALID_BUFFER));
+    assert(recv(lim_peer, &peek_b, 1, MSG_DONTWAIT) < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+
+    // Arm + deliver clip_data to lim_id, then refuse GET targeting p2's buffer (or physical alias).
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_ARM_COPY, lim_id, lim_gen, lim_grant, {}), regs) ==
+           uc3_make_ok(0));
+    const uint16_t lim_clip_req = uint16_t(regs[1]);
+    assert(recvHostPacket(lim_peer).type == UC3H_CLIP_ARM_COPY);
+    std::vector<uint8_t> secret_clip = {'s', 'e', 'c', 'r', 'e', 't'};
+    auto w_clip = buildHostPacket(UC3H_CLIP_DATA, lim_clip_req, secret_clip);
+    assert(send(lim_peer, w_clip.data(), w_clip.size(), 0) == ssize_t(w_clip.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, lim_id, lim_gen, 0, {}), regs) ==
+           uc3_make_ok(UC3_ACQ_CLIP_READY));
+
+    std::vector<uint8_t> cget_bad(8);
+    uc3_put_be32(cget_bad.data() + 0, kPeer2Va);
+    uc3_put_be32(cget_bad.data() + 4, 64u);
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, lim_id, lim_gen, lim_grant, cget_bad), regs) ==
+           uc3_make_err(UC3_ERR_INVALID_BUFFER));
+    mem.assertFill(kPeer2Va, 0x22u);
+
+    constexpr uint32_t kPeer2Alias = 0x25000000u;
+    mem.mapRange(kPeer2Alias, MockGuestMemory::kPageSize, 0x55u);
+    mem.mapAlias(kPeer2Alias, kPeer2Va);
+    uc3_put_be32(cput_bad.data() + 0, kPeer2Alias);
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, lim_id, lim_gen, lim_grant, cput_bad), regs) ==
+           uc3_make_err(UC3_ERR_INVALID_BUFFER));
+    uc3_put_be32(cget_bad.data() + 0, kPeer2Alias);
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, lim_id, lim_gen, lim_grant, cget_bad), regs) ==
+           uc3_make_err(UC3_ERR_INVALID_BUFFER));
+
+    // Post-Open peer remap: move p2's page 0 onto kNewPeerPhysPa and verify live detection for Frame & Clip.
+    constexpr uint32_t kNewPeerPhysPa = 0x06400000u;
+    constexpr uint32_t kNewAliasVa = 0x26000000u;
+    mem.mapDirectPhys(kNewPeerPhysPa, MockGuestMemory::kPageSize, 0x99u);
+    mem.mapAlias(kPeer2Va, kNewPeerPhysPa);
+    mem.mapRange(kNewAliasVa, MockGuestMemory::kPageSize, 0x55u);
+    mem.mapAlias(kNewAliasVa, kNewPeerPhysPa);
+    uc3_put_be32(cput_bad.data() + 0, kNewAliasVa);
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, lim_id, lim_gen, lim_grant, cput_bad), regs) ==
+           uc3_make_err(UC3_ERR_INVALID_BUFFER));
+    uc3_put_be32(cget_bad.data() + 0, kNewAliasVa);
+    assert(callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_GET, lim_id, lim_gen, lim_grant, cget_bad), regs) ==
+           uc3_make_err(UC3_ERR_INVALID_BUFFER));
+    // Also verify lim's own frame write rejects if lim page 0 is aliased onto p2's new live backing page!
+    mem.mapAlias(kResVa, kNewPeerPhysPa);
+    std::vector<uint8_t> bad_frame(12 + 8 + 4, 0);
+    uc3_put_be32(bad_frame.data() + 0, 1u);
+    uc3_put_be16(bad_frame.data() + 4, 2048u);
+    uc3_put_be16(bad_frame.data() + 6, 600u);
+    uc3_put_be16(bad_frame.data() + 10, 1);
+    uc3_put_be16(bad_frame.data() + 16, 1);
+    uc3_put_be16(bad_frame.data() + 18, 1);
+    auto w_badf = buildHostPacket(UC3H_FRAME, 1u, bad_frame);
+    assert(send(lim_peer, w_badf.data(), w_badf.size(), 0) == ssize_t(w_badf.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, lim_id, lim_gen, 0, {}), regs) ==
+           uc3_make_err(UC3_ERR_INVALID_BUFFER));
+    mem.assertFill(kNewPeerPhysPa, 0x99u);
+    mem.va_to_pa.erase(kResVa);
+    mem.va_to_pa.erase(kPeer2Va);
+    mem.va_to_pa.erase(kPeer2Alias);
+    mem.va_to_pa.erase(kNewAliasVa);
+
+    // 9) Wave E P0 #3: UC3H_CLOSED reason propagation (0, 1, 2, 3) and malformed 2-byte CLOSED -> 1.
+    constexpr uint32_t kClsVa = 0x06500000u;
+    mem.mapRange(kClsVa, kFbLen, 0x10u);
+    const uint32_t reasons[4] = {
+        UC3_CLOSE_APP_EXIT_OK,
+        UC3_CLOSE_ERROR,
+        UC3_CLOSE_APP_FAILED,
+        UC3_CLOSE_TRANSPORT_EOF,
+    };
+    for (uint32_t r : reasons) {
+        assert(callBridge(b,
+                          buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                                   buildOpenPayload(kClsVa, kFbLen, kW, kH, kRb, 32, "cls-r")),
+                          regs) == uc3_make_ok(0));
+        const uint32_t cid = regs[1], cgen = regs[2];
+        int cpeer = accept(uc3_listener, nullptr, nullptr);
+        assert(cpeer >= 0 && recvHostPacket(cpeer).type == UC3H_OPEN);
+        std::vector<uint8_t> rp(4);
+        uc3_put_be32(rp.data(), r);
+        auto w_cls = buildHostPacket(UC3H_CLOSED, 0, rp);
+        assert(send(cpeer, w_cls.data(), w_cls.size(), 0) == ssize_t(w_cls.size()));
+        close(cpeer);
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, cid, cgen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_CLOSED));
+        assert(regs[1] == r);
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, cid, cgen, 0, {}), regs) == uc3_make_ok(0));
+    }
+    // Malformed 2-byte UC3H_CLOSED must map to UC3_CLOSE_ERROR (1), never 0.
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kClsVa, kFbLen, kW, kH, kRb, 32, "cls-bad")),
+                      regs) == uc3_make_ok(0));
+    {
+        const uint32_t cid = regs[1], cgen = regs[2];
+        int cpeer = accept(uc3_listener, nullptr, nullptr);
+        assert(cpeer >= 0 && recvHostPacket(cpeer).type == UC3H_OPEN);
+        std::vector<uint8_t> bad2 = {0x00, 0x00};
+        auto w_cls = buildHostPacket(UC3H_CLOSED, 0, bad2);
+        assert(send(cpeer, w_cls.data(), w_cls.size(), 0) == ssize_t(w_cls.size()));
+        close(cpeer);
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, cid, cgen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_CLOSED));
+        assert(regs[1] == UC3_CLOSE_ERROR);
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, cid, cgen, 0, {}), regs) == uc3_make_ok(0));
+    }
+
+    assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, p2_id, p2_gen, 0, {}), regs) == uc3_make_ok(0));
+    close(p2_peer);
+    assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, lim_id, lim_gen, 0, {}), regs) == uc3_make_ok(0));
+    close(lim_peer);
+
+    // 10) Wave E P1: Stale-frame UC3H_PRESENT_DROPPED BUSY retry recovers after TX drains.
+    assert(callBridge(b,
+                      buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                               buildOpenPayload(kResVa, kFbLen, kW, kH, kRb, 32, "stale-busy")),
+                      regs) == uc3_make_ok(0));
+    const uint32_t sb_id = regs[1];
+    uint32_t sb_gen = regs[2];
+    int sb_peer = accept(uc3_listener, nullptr, nullptr);
+    assert(sb_peer >= 0 && recvHostPacket(sb_peer).type == UC3H_OPEN);
+    int small_rcv = 4096;
+    setsockopt(sb_peer, SOL_SOCKET, SO_RCVBUF, &small_rcv, sizeof small_rcv);
+    assert(callBridge(b, buildReq(UC3_OP_RESIZE, 0, sb_id, sb_gen, 0,
+                                  buildResizePayload(kResVa, kFbLen, kW, kH, kRb, 32)),
+                      regs) == uc3_make_ok(0));
+    sb_gen = regs[1];
+    // Saturate 2 MiB TX queue via UC3_CLIP_PUT (64 KiB each) until UC3_ERR_BUSY.
+    assert(callBridge(b, buildReq(UC3_OP_FOCUS, 1, sb_id, sb_gen, 0, {}), regs) == uc3_make_ok(0));
+    const uint32_t sb_grant = regs[1];
+    constexpr uint32_t kBigClipVa = 0x06600000u;
+    mem.mapRange(kBigClipVa, UC3_CLIP_MAX_BYTES, 0x41u);
+    std::vector<uint8_t> cput64(8);
+    uc3_put_be32(cput64.data() + 0, kBigClipVa);
+    uc3_put_be32(cput64.data() + 4, UC3_CLIP_MAX_BYTES);
+    bool hit_tx_busy = false;
+    for (int i = 0; i < 256; ++i) {
+        if (callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, sb_id, sb_gen, sb_grant, cput64), regs) ==
+            uc3_make_err(UC3_ERR_BUSY)) {
+            hit_tx_busy = true;
+            break;
+        }
+    }
+    assert(hit_tx_busy);
+    // Force stale-frame DROP when even control reserve (2 MiB) is full via rapid PAUSE packets.
+    for (int i = 0; i < 512; ++i) {
+        if (callBridge(b, buildReq(UC3_OP_PAUSE, 0, sb_id, sb_gen, 0, {}), regs) ==
+            uc3_make_err(UC3_ERR_BUSY)) {
+            break;
+        }
+    }
+    std::vector<uint8_t> stale_f(12 + 8 + 4, 0);
+    uc3_put_be32(stale_f.data() + 0, 99u);
+    uc3_put_be16(stale_f.data() + 4, kW);
+    uc3_put_be16(stale_f.data() + 6, kH);
+    auto w_stale = buildHostPacket(UC3H_FRAME, 0u /* stale seq != 1 */, stale_f);
+    assert(send(sb_peer, w_stale.data(), w_stale.size(), 0) == ssize_t(w_stale.size()));
+    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sb_id, sb_gen, 0, {}), regs) == uc3_make_ok(0));
+    // Now drain sb_peer until we observe the retried UC3H_PRESENT_DROPPED rev=99!
+    bool saw_stale_drop_99 = false;
+    for (int i = 0; i < 2000; ++i) {
+        HostPkt hp = recvHostPacket(sb_peer);
+        if (hp.type == UC3H_PRESENT && (hp.flags & UC3H_PRESENT_DROPPED) &&
+            hp.payload.size() == 4 && uc3_get_be32(hp.payload.data()) == 99u) {
+            saw_stale_drop_99 = true;
+            break;
+        }
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sb_id, sb_gen, 0, {}), regs) == uc3_make_ok(0));
+    }
+    assert(saw_stale_drop_99);
+    assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, sb_id, sb_gen, 0, {}), regs) == uc3_make_ok(0));
+    close(sb_peer);
+
+    // 11) Wave E P1 #4: Exact 4-slot 2048x2048x32bpp (16 MiB + 28B each) 64 MiB round-robin saturation!
+    constexpr uint32_t kSatFbLen = 2048u * 4u * 2048u; // 16 MiB
+    constexpr uint32_t kSatPlen = 12u + 8u + kSatFbLen; // frame + rect + pixels = 16 MiB + 20
+    const uint32_t sat_addrs[4] = {0x0b800000u, 0x0c800000u, 0x0d800000u, 0x0e800000u};
+    for (int phase = 0; phase < 2; ++phase) {
+        struct SatSlot { uint32_t id, gen; int peer; };
+        SatSlot sat[4]{};
+        for (int i = 0; i < 4; ++i) {
+            mem.mapRange(sat_addrs[i], kSatFbLen, 0x11u);
+            assert(callBridge(b,
+                              buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                                       buildOpenPayload(sat_addrs[i], kSatFbLen, 2048u, 2048u, 2048u * 4u, 32, "sat4")),
+                              regs) == uc3_make_ok(0));
+            sat[i] = {regs[1], regs[2], accept(uc3_listener, nullptr, nullptr)};
+            assert(sat[i].peer >= 0 && recvHostPacket(sat[i].peer).type == UC3H_OPEN);
+            int pbuf = 4 * 1024 * 1024;
+            setsockopt(sat[i].peer, SOL_SOCKET, SO_SNDBUF, &pbuf, sizeof pbuf);
+        }
+        // Build exact 4 MiB chunks summing to 16 MiB per slot (= 64 MiB total, leaving every slot 28 bytes short).
+        std::vector<uint8_t> first_4m(4u * 1024u * 1024u, 0x33u);
+        uc3_put_be16(first_4m.data() + 0, UC3H_FRAME);
+        uc3_put_be16(first_4m.data() + 2, 0u);
+        uc3_put_be32(first_4m.data() + 4, kSatPlen);
+        uc3_put_be32(first_4m.data() + UC3_HOST_HDR_LEN + 0, uint32_t(phase + 1)); // rev
+        uc3_put_be16(first_4m.data() + UC3_HOST_HDR_LEN + 4, 2048u);
+        uc3_put_be16(first_4m.data() + UC3_HOST_HDR_LEN + 6, 2048u);
+        uc3_put_be16(first_4m.data() + UC3_HOST_HDR_LEN + 8, UC3H_FRAME_FULL);
+        uc3_put_be16(first_4m.data() + UC3_HOST_HDR_LEN + 10, 1u);
+        uc3_put_be16(first_4m.data() + UC3_HOST_HDR_LEN + 12, 0u);
+        uc3_put_be16(first_4m.data() + UC3_HOST_HDR_LEN + 14, 0u);
+        uc3_put_be16(first_4m.data() + UC3_HOST_HDR_LEN + 16, 2048u);
+        uc3_put_be16(first_4m.data() + UC3_HOST_HDR_LEN + 18, 2048u);
+        std::vector<uint8_t> mid_4m(4u * 1024u * 1024u, 0x33u);
+        auto send_exact = [](int fd, const uint8_t *buf, size_t n) {
+            size_t sent = 0;
+            while (sent < n) {
+                ssize_t w = send(fd, buf + sent, n - sent, 0);
+                assert(w > 0);
+                sent += size_t(w);
+            }
+        };
+        for (int round = 0; round < 4; ++round) {
+            for (int i = 0; i < 4; ++i) {
+                const auto &chunk = (round == 0) ? first_4m : mid_4m;
+                send_exact(sat[i].peer, chunk.data(), chunk.size());
+                assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[i].id, sat[i].gen, 0, {}), regs) ==
+                       uc3_make_ok(0));
+            }
+        }
+        // All 4 slots are now at 16 MiB (total = 64 MiB, each 28 bytes short)!
+        std::vector<uint8_t> tail28(28u, 0x7Cu);
+        if (phase == 0) {
+            // Phase 0: all peers send final 28B -> deterministic completer finishes and unblocks all 4!
+            for (int i = 0; i < 4; ++i) send_exact(sat[i].peer, tail28.data(), tail28.size());
+            for (int i = 0; i < 4; ++i) {
+                assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[i].id, sat[i].gen, 0, {}), regs) ==
+                       uc3_make_ok(UC3_ACQ_FRAME | UC3_ACQ_FULL));
+                assert(regs[1] == uint32_t(phase + 1));
+            }
+        } else {
+            // Phase 1: sat[0] stalls (never sends tail28) while sat[1..3] send tail28.
+            for (int i = 1; i < 4; ++i) send_exact(sat[i].peer, tail28.data(), tail28.size());
+            bool sat0_evicted = false;
+            for (int p = 0; p < 20; ++p) {
+                uint32_t r0 = callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[0].id, sat[0].gen, 0, {}), regs);
+                if (r0 == uc3_make_err(UC3_ERR_OVERFLOW)) {
+                    sat0_evicted = true;
+                    break;
+                }
+                assert(r0 == uc3_make_ok(0));
+            }
+            assert(sat0_evicted);
+            // Evicting sat[0] frees 16 MiB -> sat[1..3] all complete cleanly!
+            for (int i = 1; i < 4; ++i) {
+                assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[i].id, sat[i].gen, 0, {}), regs) ==
+                       uc3_make_ok(UC3_ACQ_FRAME | UC3_ACQ_FULL));
+            }
+            // Verify subsequent small packet on sat[1] still works cleanly!
+            std::vector<uint8_t> small2(12 + 8 + 4, 0x55u);
+            uc3_put_be32(small2.data() + 0, 9u);
+            uc3_put_be16(small2.data() + 4, 2048u);
+            uc3_put_be16(small2.data() + 6, 2048u);
+            uc3_put_be16(small2.data() + 8, 0u);
+            uc3_put_be16(small2.data() + 10, 1u);
+            uc3_put_be16(small2.data() + 12, 0u);
+            uc3_put_be16(small2.data() + 14, 0u);
+            uc3_put_be16(small2.data() + 16, 1u);
+            uc3_put_be16(small2.data() + 18, 1u);
+            auto w_sm = buildHostPacket(UC3H_FRAME, 0u, small2);
+            send_exact(sat[1].peer, w_sm.data(), w_sm.size());
+            assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[1].id, sat[1].gen, 0, {}), regs) ==
+                   uc3_make_ok(UC3_ACQ_FRAME));
+            assert(regs[1] == 9u);
+        }
+        for (int i = 0; i < 4; ++i) {
+            assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, sat[i].id, sat[i].gen, 0, {}), regs) ==
+                   uc3_make_ok(0));
+            close(sat[i].peer);
+        }
+    }
+
     close(uc3_listener);
     unlink(uc3_path);
 

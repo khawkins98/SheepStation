@@ -50,7 +50,7 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 
 1. `UnclassicSessions` registers no static `"WCMAGRLP"` slots; `Open` allocates a dynamic slot (`1..UC3_MAX_SESSIONS`) and opens an `O_NONBLOCK` `AF_UNIX` stream to `$NS_UNCLASSIC_DIR/uc3` (fallback `$NS_UNCLASSIC_PAIR/uc3`), verifying socket ownership and non-symlink status via `lstat()`. `UnclassicBridge::pairDir()` uses the same `$NS_UNCLASSIC_DIR` -> `$NS_UNCLASSIC_PAIR` precedence.
 2. Canonical `app_id` grammar across all admission boundaries: `^[a-z0-9][a-z0-9._-]{0,63}$` (`uc3_valid_app_id()`).
-3. Wire minimum `row_bytes` alignment is 4 bytes (`(row_bytes & 3) == 0`) with `row_bytes <= 0x3FFF`; the Classic Mac client aligns `PixMap.rowBytes` to 16 bytes (`uc3_calc_rowbytes()`). `width` in `64..4095`, `height` in `64..4095`, `row_bytes >= width * (pixel_depth / 8)`, and `row_bytes * height <= buf_len <= 64 MiB`. Active sessions must register logically AND physically non-overlapping guest buffers.
+3. Wire minimum `row_bytes` alignment is 4 bytes (`(row_bytes & 3) == 0`) with `row_bytes <= 0x3FFF`; the Classic Mac client aligns `PixMap.rowBytes` to 16 bytes (`uc3_calc_rowbytes()`). `width` in `64..2048`, `height` in `64..2048`, `row_bytes >= width * (pixel_depth / 8)`, and `row_bytes * height <= buf_len <= 64 MiB`. Active sessions must register logically AND live-physically non-overlapping guest buffers.
 4. Every guest buffer write (`Acquire` dirty rects, `ClipboardOp` `GET`) and read (`ClipboardOp` `PUT`) validates every 4 KiB page via `vm_guest_buffer_host_access_ex(..., VMGB_ACCESS_WRITE / VMGB_ACCESS_READ, ...)`, explicitly refusing `VMGB_SERVED_FLAT_NO_MMU` (unbacked flat pointers), unbacked physical spans, physical aliases to forbidden ranges or other sessions (computed from `RAMBaseHost` on both `host_region` and `translated` routes), and:
    - LowMem (`addr < 0x2000`)
    - `ROM` (`[ROMBase, ROMBase + ROM_AREA_SIZE)`)
@@ -81,7 +81,7 @@ Each `Open` creates one `AF_UNIX` `SOCK_STREAM` connection framed as `[type: u16
 - **Host -> Emulator**:
   - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by `rect_count` rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` in `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`). Header `flags` echoes the active `resize_seq`; mismatched frames are dropped and acknowledged with `UC3H_PRESENT_DROPPED`.
   - `UC3H_RESIZED (3)`: `width(u16), height(u16), flags(u16)`
-  - `UC3H_CLOSED (4)`: `reason(u32)`
+  - `UC3H_CLOSED (4)`: `reason(u32)` (`0` = graceful Linux app exit, `1` = protocol/mux error, `2` = Linux app/compositor crash or unconfirmed close, `3` = transport EOF / truncated frame)
   - `UC3H_CLIP_DATA (11)`: UTF-8 bytes (emitted ONLY after `UC3H_CLIP_ARM_COPY` + `ServerCutText`).
 
 ---
