@@ -364,7 +364,7 @@ static uint32_t callBridge(UnclassicBridge &b, const std::vector<uint8_t> &req, 
 } // namespace
 
 int main() {
-    alarm(45);
+    alarm(60);
     MockGuestMemory mem;
     g_mem = &mem;
 
@@ -1990,6 +1990,144 @@ int main() {
             assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, es[i].id, es[i].gen, 0, {}), regs) ==
                    uc3_make_ok(0));
             close(es[i].peer);
+        }
+    }
+
+    // 16) Wave H P0: Split host headers (1..7 B) and split trailing control packets
+    // (8..13 B of a 14 B UC3H_RESIZED before a 16 MiB+28 B UC3H_FRAME) must not steal
+    // the 68 MiB completion reserve or stall any of the 5 active slots.
+    {
+        auto make_nb = [](int fd) {
+            int flags = fcntl(fd, F_GETFL, 0);
+            assert(flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0);
+        };
+        auto pump_send_n = [](int fd, const std::vector<uint8_t> &buf, uint64_t &off, size_t max_chunk) {
+            const size_t limit = std::min(max_chunk, buf.size() - size_t(off));
+            size_t pushed = 0;
+            while (pushed < limit) {
+                ssize_t w = send(fd, buf.data() + off + pushed, limit - pushed, 0);
+                if (w > 0) pushed += size_t(w);
+                else if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                else assert(w > 0);
+            }
+            off += pushed;
+        };
+        auto make_big_frame = [&](uint32_t rev) {
+            std::vector<uint8_t> pkt(UC3_HOST_HDR_LEN + kSatPlen, 0x61u);
+            uc3_put_be16(pkt.data() + 0, UC3H_FRAME);
+            uc3_put_be16(pkt.data() + 2, 0u);
+            uc3_put_be32(pkt.data() + 4, kSatPlen);
+            uc3_put_be32(pkt.data() + UC3_HOST_HDR_LEN + 0, rev);
+            uc3_put_be16(pkt.data() + UC3_HOST_HDR_LEN + 4, 2048u);
+            uc3_put_be16(pkt.data() + UC3_HOST_HDR_LEN + 6, 2048u);
+            uc3_put_be16(pkt.data() + UC3_HOST_HDR_LEN + 8, UC3H_FRAME_FULL);
+            uc3_put_be16(pkt.data() + UC3_HOST_HDR_LEN + 10, 1u);
+            uc3_put_be16(pkt.data() + UC3_HOST_HDR_LEN + 12, 0u);
+            uc3_put_be16(pkt.data() + UC3_HOST_HDR_LEN + 14, 0u);
+            uc3_put_be16(pkt.data() + UC3_HOST_HDR_LEN + 16, 2048u);
+            uc3_put_be16(pkt.data() + UC3_HOST_HDR_LEN + 18, 2048u);
+            return pkt;
+        };
+
+        std::vector<uint8_t> resized_pay(6);
+        uc3_put_be16(resized_pay.data() + 0, 2048u);
+        uc3_put_be16(resized_pay.data() + 2, 2048u);
+        uc3_put_be16(resized_pay.data() + 4, 0u);
+        auto resized_pkt = buildHostPacket(UC3H_RESIZED, 0u, resized_pay);
+        assert(resized_pkt.size() == 14u);
+
+        for (int split = 1; split <= 13; ++split) {
+            const bool with_ctrl = split >= 8;
+            struct SplitSlot {
+                uint32_t id, gen;
+                int peer;
+                uint64_t off;
+                bool frame_done, ctrl_done;
+                std::vector<uint8_t> pkt;
+            };
+            SplitSlot ss[5]{};
+            for (int i = 0; i < 5; ++i) {
+                const uint32_t va = 0x05800000u + uint32_t(i) * 0x01000000u;
+                mem.mapRange(va, kSatFbLen, 0x11u);
+                assert(callBridge(b,
+                                  buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                                           buildOpenPayload(va, kSatFbLen, 2048u, 2048u, 2048u * 4u, 32, "split-hdr")),
+                                  regs) == uc3_make_ok(0));
+                ss[i].id = regs[1];
+                ss[i].gen = regs[2];
+                ss[i].peer = accept(uc3_listener, nullptr, nullptr);
+                assert(ss[i].peer >= 0 && recvHostPacket(ss[i].peer).type == UC3H_OPEN);
+                int pbuf = 4 * 1024 * 1024;
+                setsockopt(ss[i].peer, SOL_SOCKET, SO_SNDBUF, &pbuf, sizeof pbuf);
+                make_nb(ss[i].peer);
+                auto f = make_big_frame(uint32_t(400 + split * 10 + i));
+                if (i == 4 && with_ctrl) {
+                    ss[i].pkt = resized_pkt;
+                    ss[i].pkt.insert(ss[i].pkt.end(), f.begin(), f.end());
+                } else {
+                    ss[i].pkt = std::move(f);
+                    ss[i].ctrl_done = true;
+                }
+            }
+
+            // Fill slots 0..3 to 16 MiB each (missing 28 B), then EAGAIN-yield slot 0.
+            for (int round = 0; round < 4; ++round) {
+                for (int i = 0; i < 4; ++i) {
+                    pump_send_n(ss[i].peer, ss[i].pkt, ss[i].off, 4u * 1024u * 1024u);
+                    assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, ss[i].id, ss[i].gen, 0, {}), regs) ==
+                           uc3_make_ok(0));
+                }
+            }
+            assert(b.total_rx_buffered() == 64u * 1024u * 1024u);
+            assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, ss[0].id, ss[0].gen, 0, {}), regs) ==
+                   uc3_make_ok(0));
+
+            // Feed slot 4 exactly `split` bytes -> poll -> feed next 4 MiB -> poll.
+            pump_send_n(ss[4].peer, ss[4].pkt, ss[4].off, size_t(split));
+            assert(ss[4].off == size_t(split));
+            uint32_t r4 = callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, ss[4].id, ss[4].gen, 0, {}), regs);
+            assert(r4 == uc3_make_ok(0));
+            assert(b.total_rx_buffered() <= 68u * 1024u * 1024u);
+
+            pump_send_n(ss[4].peer, ss[4].pkt, ss[4].off, 4u * 1024u * 1024u);
+            r4 = callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, ss[4].id, ss[4].gen, 0, {}), regs);
+            if ((r4 & uc3_make_ok(0)) == uc3_make_ok(0) && (r4 & UC3_ACQ_RESIZED) != 0) {
+                assert(with_ctrl && !ss[4].ctrl_done);
+                ss[4].ctrl_done = true;
+            } else {
+                assert(r4 == uc3_make_ok(0));
+            }
+            assert(b.total_rx_buffered() <= 68u * 1024u * 1024u);
+
+            // Supply tails to slots 0..3 and continue feeding slot 4; all 5 frames must complete!
+            int done_frames = 0;
+            for (int r = 0; r < 64 && done_frames < 5; ++r) {
+                for (int i = 0; i < 5; ++i) {
+                    if (ss[i].frame_done) continue;
+                    pump_send_n(ss[i].peer, ss[i].pkt, ss[i].off, 4u * 1024u * 1024u + 64u);
+                    const uint32_t rv = callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, ss[i].id, ss[i].gen, 0, {}), regs);
+                    assert(b.total_rx_buffered() <= 68u * 1024u * 1024u);
+                    if (i == 4 && rv == uc3_make_ok(UC3_ACQ_RESIZED)) {
+                        assert(with_ctrl && !ss[4].ctrl_done);
+                        ss[4].ctrl_done = true;
+                    } else if (rv == uc3_make_ok(UC3_ACQ_FRAME | UC3_ACQ_FULL)) {
+                        assert(ss[i].ctrl_done);
+                        assert(regs[1] == uint32_t(400 + split * 10 + i));
+                        ss[i].frame_done = true;
+                        ++done_frames;
+                    } else {
+                        assert(rv == uc3_make_ok(0));
+                    }
+                }
+            }
+            assert(done_frames == 5);
+            assert(ss[4].ctrl_done);
+            assert(b.total_rx_buffered() == 0u);
+            for (int i = 0; i < 5; ++i) {
+                assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, ss[i].id, ss[i].gen, 0, {}), regs) ==
+                       uc3_make_ok(0));
+                close(ss[i].peer);
+            }
         }
     }
 

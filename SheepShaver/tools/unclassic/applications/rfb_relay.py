@@ -395,6 +395,8 @@ class RfbSession:
     reserved_fb_bytes: int = 0
     reserve_fb: callable = None
     over_budget_server_size: tuple[int, int] | None = None
+    over_budget_retry_at: float = 0.0
+    over_budget_retry_delay: float = 0.0
     ambiguous_resize_bytes: int = 0
     ambiguous_resize_until: float = 0.0
     screens: list[ScreenInfo] = field(default_factory=list)
@@ -591,6 +593,8 @@ class RfbSession:
         self.pending_resize = None
         self.inflight_resize = None
         self.over_budget_server_size = None
+        self.over_budget_retry_at = 0.0
+        self.over_budget_retry_delay = 0.0
         self.ambiguous_resize_bytes = 0
         self.ambiguous_resize_until = 0.0
         self.dirty_rects.clear()
@@ -609,6 +613,10 @@ class RfbSession:
         if w == self.fb_w and h == self.fb_h and self.fb is not None:
             if self.over_budget_server_size is not None:
                 self.over_budget_server_size = None
+                self.over_budget_retry_at = 0.0
+                self.over_budget_retry_delay = 0.0
+                # Require fresh server pixels before presenting the restored surface.
+                self.has_pixels = False
                 self.dirty_full = True
                 self.need_full_frame = True
             self.ambiguous_resize_bytes = 0
@@ -622,8 +630,13 @@ class RfbSession:
             # affordable framebuffer, discard over-budget damage, and restore server size.
             print("UC3_RESIZE_OVER_BUDGET", self.channel_id, self.epoch, f"{w}x{h}", f"restore={self.fb_w}x{self.fb_h}", flush=True)
             self.over_budget_server_size = (w, h)
+            self.over_budget_retry_delay = 1.0
+            self.over_budget_retry_at = time.monotonic() + self.over_budget_retry_delay
             self.ambiguous_resize_bytes = 0
             self.ambiguous_resize_until = 0.0
+            self.release_all()
+            self.clip_copy_armed_until = 0.0
+            self.clip_req_id = 0
             self.desired_size = (self.fb_w, self.fb_h)
             self.desired_seq = self.resize_seq
             self.pending_resize = (self.fb_w, self.fb_h, self.resize_seq)
@@ -635,6 +648,8 @@ class RfbSession:
                 self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", self.fb_w, self.fb_h, 0)))
             return False
         self.over_budget_server_size = None
+        self.over_budget_retry_at = 0.0
+        self.over_budget_retry_delay = 0.0
         self.ambiguous_resize_bytes = 0
         self.ambiguous_resize_until = 0.0
         self.fb_bytes = new_bytes
@@ -810,6 +825,8 @@ class RfbSession:
                             if amb_bytes > self.fb_bytes:
                                 self.ambiguous_resize_bytes = max(self.ambiguous_resize_bytes, amb_bytes)
                                 self.ambiguous_resize_until = time.monotonic() + RESIZE_TIMEOUT_S
+                        if self.over_budget_server_size is not None:
+                            self._schedule_over_budget_retry(time.monotonic())
                         self.dirty_full = True
                         self.need_full_frame = True
                         if self.pending_resize is None and (self.fb_w, self.fb_h) != (self.width, self.height):
@@ -857,7 +874,40 @@ class RfbSession:
         self._maybe_request_update()
         return True
 
-    def _maybe_send_resize(self) -> None:
+    def _schedule_over_budget_retry(self, now: float) -> None:
+        base = self.over_budget_retry_delay if self.over_budget_retry_delay > 0.0 else 0.5
+        self.over_budget_retry_delay = min(RESIZE_TIMEOUT_S * 2.0, max(1.0, base * 2.0))
+        self.over_budget_retry_at = now + self.over_budget_retry_delay
+
+    def _try_recover_over_budget(self, now: float) -> None:
+        if (
+            self.closed
+            or self.rfb_stage != "running"
+            or self.over_budget_server_size is None
+            or self.inflight_resize is not None
+            or self.pending_resize is not None
+        ):
+            return
+        sw, sh = self.over_budget_server_size
+        if self._sync_fb_reservation(extra_bytes=sw * sh * 4) and self._init_fb(sw, sh):
+            self.desired_size = (sw, sh)
+            self.desired_seq = self.resize_seq
+            self.width, self.height = sw, sh
+            self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", sw, sh, 0)))
+            if not self.paused:
+                self.need_full_frame = False
+                self.rfb_update_in_flight = True
+                self.fb_requests_sent += 1
+                self._emit_rfb(_rfb_fb_update_req(0, 0, 0, self.fb_w, self.fb_h))
+            return
+        if now < self.over_budget_retry_at:
+            return
+        self.pending_resize = (self.fb_w, self.fb_h, self.resize_seq)
+        self.pending_resize_deadline = now + RESIZE_TIMEOUT_S
+        self._schedule_over_budget_retry(now)
+        self._maybe_send_resize(now)
+
+    def _maybe_send_resize(self, now: float | None = None) -> None:
         if (
             self.closed
             or self.rfb_stage != "running"
@@ -866,10 +916,11 @@ class RfbSession:
             or self.pending_resize is None
         ):
             return
+        t = time.monotonic() if now is None else now
         w, h, seq = self.pending_resize
         self.pending_resize = None
         self.pending_resize_deadline = 0.0
-        self.inflight_resize = (w, h, seq, time.monotonic() + RESIZE_TIMEOUT_S)
+        self.inflight_resize = (w, h, seq, t + RESIZE_TIMEOUT_S)
         self._emit_rfb(_rfb_set_desktop_size(w, h, self.screens))
 
     def check_timeouts(self, now: float) -> None:
@@ -887,6 +938,7 @@ class RfbSession:
                 self.ambiguous_resize_bytes = 0
                 self.ambiguous_resize_until = 0.0
                 self._sync_fb_reservation()
+            self._try_recover_over_budget(now)
             return
         if inflight_expired:
             iw, ih, _iseq, _idl = self.inflight_resize
@@ -895,6 +947,8 @@ class RfbSession:
                 self.ambiguous_resize_bytes = max(self.ambiguous_resize_bytes, amb_bytes)
                 self.ambiguous_resize_until = now + RESIZE_TIMEOUT_S
             self.inflight_resize = None
+            if self.over_budget_server_size is not None:
+                self._schedule_over_budget_retry(now)
         if pending_expired:
             self.pending_resize = None
             self.pending_resize_deadline = 0.0
@@ -909,8 +963,9 @@ class RfbSession:
             self.dirty_full = True
             self.need_full_frame = True
             self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", self.fb_w, self.fb_h, 0)))
+        self._try_recover_over_budget(now)
         self._sync_fb_reservation()
-        self._maybe_send_resize()
+        self._maybe_send_resize(now)
         self._maybe_emit_frame()
 
     def _maybe_request_update(self) -> None:
@@ -1111,7 +1166,11 @@ class RfbSession:
                 self.pending_credit_rev = None
             if self.trace:
                 print("TRACE_RESIZE", self.channel_id, f"{w}x{h}", self.resize_seq, flush=True)
-            if (w, h) == (self.fb_w, self.fb_h) and self.inflight_resize is None:
+            if (
+                (w, h) == (self.fb_w, self.fb_h)
+                and self.inflight_resize is None
+                and self.over_budget_server_size is None
+            ):
                 self.pending_resize = None
                 self.pending_resize_deadline = 0.0
                 self.dirty_full = True
@@ -1127,7 +1186,7 @@ class RfbSession:
         if msg_type == UC3H_CLIP_ARM_COPY:
             if len(payload) != 0:
                 raise ValueError("invalid UC3H_CLIP_ARM_COPY")
-            if not self.focused:
+            if not self.focused or self.over_budget_server_size is not None:
                 self.clip_copy_armed_until = 0.0
                 self.clip_req_id = 0
                 return
@@ -1138,7 +1197,7 @@ class RfbSession:
         if msg_type == UC3H_CLIP_PUT:
             if len(payload) > UC3_CLIP_MAX_BYTES:
                 raise ValueError("oversized UC3H_CLIP_PUT")
-            if self.focused and self.rfb_stage == "running":
+            if self.focused and self.rfb_stage == "running" and self.over_budget_server_size is None:
                 self._emit_rfb(_rfb_client_cut_text(payload))
             return
 
@@ -1161,7 +1220,8 @@ class RfbSession:
             if len(payload) >= 3 and payload[2] != 0:
                 self.release_all()
             return
-        if not self.focused:
+        # Guard against blind edits while the surface is frozen/mismatched over budget.
+        if not self.focused or self.over_budget_server_size is not None:
             return
         if kind in (UC3_INPUT_KEY_DOWN, UC3_INPUT_KEY_UP):
             if len(payload) < 8:
@@ -1489,11 +1549,14 @@ class MuxRelay:
             print("UC3_OPEN", ch, epoch, app_id, f"{width}x{height}", flush=True)
             return
 
-        if msg_type == UC3H_MENU and len(payload) == 1 and self.menu is not None:
+        if self.menu is not None:
             now = time.monotonic()
-            if payload[0]:
-                self.menu.begin(("uc3", conn.channel_id, conn.epoch), now)
-            else:
+            if msg_type == UC3H_MENU and len(payload) == 1:
+                if payload[0]:
+                    self.menu.begin(("uc3", conn.channel_id, conn.epoch), now)
+                else:
+                    self.menu.finish(("uc3", conn.channel_id, conn.epoch), now)
+            elif msg_type == UC3H_FOCUS and len(payload) == 1 and payload[0] == 0:
                 self.menu.finish(("uc3", conn.channel_id, conn.epoch), now)
 
         if conn.rfb is not None:

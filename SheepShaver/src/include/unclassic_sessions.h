@@ -143,7 +143,6 @@ class UnclassicSessions {
         uint16_t clip_req_id = 0;
         uint16_t clip_req_seq = 0;
         unsigned stalled_partial_polls = 0;
-        uint64_t last_rx_progress_epoch = 0;
         uint64_t last_acquire_epoch = 0;
         std::vector<uint8_t> tx_buf;
         size_t tx_off = 0;
@@ -187,15 +186,15 @@ class UnclassicSessions {
         s.rx_buf.insert(s.rx_buf.end(), data, data + n);
         total_rx_buffered_ += n;
         if (total_rx_buffered_ > peak_rx_buffered_) peak_rx_buffered_ = total_rx_buffered_;
-        if (n > 0) s.last_rx_progress_epoch = rx_poll_epoch_;
     }
 
     void rxConsume(Slot &s, size_t n) {
         s.rx_off += n;
         if (total_rx_buffered_ >= n) total_rx_buffered_ -= n;
         else total_rx_buffered_ = 0;
-        s.last_rx_progress_epoch = rx_poll_epoch_;
-        if (rx_finisher_id_ == s.id && slotPacketRemaining(s) == 0u) {
+        // Clear any finisher reservation on packet completion so subsequent
+        // packets in rx_buf must qualify separately with their own headers.
+        if (rx_finisher_id_ == s.id) {
             rx_finisher_id_ = 0;
         }
     }
@@ -232,26 +231,27 @@ class UnclassicSessions {
         return std::min<size_t>(kMaxRxBuffer, base);
     }
 
-    size_t slotPacketRemaining(const Slot &s) const {
-        if (!s.active || s.fd < 0) return 0u;
+    bool slotValidatedPacket(const Slot &s, size_t *out_target) const {
+        if (!s.active || s.fd < 0) return false;
         const size_t cur = s.rx_buf.size() - s.rx_off;
-        if (cur == 0) return 0u;
-        const size_t slot_cap = slotMaxRx(s);
-        size_t target = 0u;
-        if (cur < UC3_HOST_HDR_LEN) {
-            target = UC3_HOST_HDR_LEN;
-        } else {
-            const uint8_t *hdr = s.rx_buf.data() + s.rx_off;
-            const uint16_t ptype = uc3_get_be16(hdr + 0);
-            const uint32_t plen_pkt = uc3_get_be32(hdr + 4);
-            bool known = false;
-            const size_t max_p = maxHostPayload(s, ptype, &known);
-            if (!known || plen_pkt > max_p ||
-                UC3_HOST_HDR_LEN + size_t(plen_pkt) > slot_cap) {
-                return 0u;
-            }
-            target = UC3_HOST_HDR_LEN + size_t(plen_pkt);
+        if (cur < UC3_HOST_HDR_LEN) return false;
+        const uint8_t *hdr = s.rx_buf.data() + s.rx_off;
+        const uint16_t ptype = uc3_get_be16(hdr + 0);
+        const uint32_t plen_pkt = uc3_get_be32(hdr + 4);
+        bool known = false;
+        const size_t max_p = maxHostPayload(s, ptype, &known);
+        if (!known || plen_pkt > max_p ||
+            UC3_HOST_HDR_LEN + size_t(plen_pkt) > slotMaxRx(s)) {
+            return false;
         }
+        *out_target = UC3_HOST_HDR_LEN + size_t(plen_pkt);
+        return true;
+    }
+
+    size_t slotPacketRemaining(const Slot &s) const {
+        size_t target = 0u;
+        if (!slotValidatedPacket(s, &target)) return 0u;
+        const size_t cur = s.rx_buf.size() - s.rx_off;
         return target > cur ? (target - cur) : 0u;
     }
 
@@ -259,7 +259,9 @@ class UnclassicSessions {
         if (rx_finisher_id_ == 0u) return;
         for (const auto &other : slots) {
             if (other.id == rx_finisher_id_) {
-                if (!other.active || other.fd < 0 || slotPacketRemaining(other) == 0u ||
+                const size_t rem = slotPacketRemaining(other);
+                if (!other.active || other.fd < 0 || rem == 0u ||
+                    total_rx_buffered_ + rem > kHardTotalRxCeiling ||
                     (rx_poll_epoch_ - other.last_acquire_epoch) >= kMaxStalledPartialPolls) {
                     rx_finisher_id_ = 0u;
                 }
@@ -281,13 +283,18 @@ class UnclassicSessions {
 
     size_t globalRxAvailForSlot(const Slot &s) const {
         const size_t cur = s.rx_buf.size() - s.rx_off;
+        size_t target = 0u;
+        const bool has_valid_hdr = slotValidatedPacket(s, &target);
+        if (has_valid_hdr && cur >= target) {
+            return 0u;
+        }
         const size_t hard_left =
             total_rx_buffered_ < kHardTotalRxCeiling
                 ? (kHardTotalRxCeiling - total_rx_buffered_)
                 : 0u;
-        const size_t rem_self = slotPacketRemaining(s);
+        const size_t rem_self = has_valid_hdr ? (target - cur) : 0u;
         if (rx_finisher_id_ != 0u && s.id == rx_finisher_id_) {
-            return (rem_self > 0u) ? std::min(rem_self, hard_left) : hard_left;
+            return std::min(rem_self, hard_left);
         }
         size_t finisher_need = 0u;
         if (rx_finisher_id_ != 0u) {
@@ -312,12 +319,18 @@ class UnclassicSessions {
         }
         const size_t non_finisher_hard =
             finisher_need < hard_left ? (hard_left - finisher_need) : 0u;
+        if (cur > 0u && cur < UC3_HOST_HDR_LEN) {
+            // Complete the split 8-byte header first so payload length is known
+            // before admitting payload bytes or evaluating completion reserve.
+            return std::min(UC3_HOST_HDR_LEN - cur, non_finisher_hard);
+        }
         if (rem_self > 0u && rem_self <= std::min(non_finisher_hard, kRxCompletionReserve) &&
             (cur + rem_self) <= slotMaxRx(s)) {
             return rem_self;
         }
         if (cur < kSlotPrivateRx) {
-            return std::min(kSlotPrivateRx - cur, non_finisher_hard);
+            const size_t avail = std::min(kSlotPrivateRx - cur, non_finisher_hard);
+            return has_valid_hdr ? std::min(avail, rem_self) : avail;
         }
         if (rx_finisher_id_ == 0u && rem_self > 0u &&
             total_rx_buffered_ + rem_self > kHardTotalRxCeiling) {
@@ -334,7 +347,8 @@ class UnclassicSessions {
         const size_t soft_needed = total_rx_buffered_ + finisher_need + reserved_for_others;
         const size_t soft_left =
             soft_needed < kMaxTotalRxBytes ? (kMaxTotalRxBytes - soft_needed) : 0u;
-        return std::min(soft_left, non_finisher_hard);
+        const size_t avail = std::min(soft_left, non_finisher_hard);
+        return has_valid_hdr ? std::min(avail, rem_self) : avail;
     }
 
     static size_t maxHostPayload(const Slot &s, uint16_t ptype, bool *known) {
@@ -903,7 +917,6 @@ class UnclassicSessions {
         s.height = height;
         s.row_bytes = row_bytes;
         s.pixel_depth = pixel_depth;
-        s.last_rx_progress_epoch = rx_poll_epoch_;
         s.traps = 1;
         ++total_traps_;
 
@@ -1121,6 +1134,10 @@ class UnclassicSessions {
                         s.eof = true;
                         rxClear(s);
                         early_fatal = UC3_ERR_OVERFLOW;
+                        break;
+                    }
+                    if (s.rx_buf.size() - s.rx_off >= UC3_HOST_HDR_LEN + size_t(plen_pkt)) {
+                        // Stop at the completed packet boundary so it is consumed before admitting more bytes.
                         break;
                     }
                 }
