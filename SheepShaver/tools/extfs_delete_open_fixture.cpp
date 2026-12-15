@@ -33,6 +33,7 @@ static struct stat root_stat;
 // Used only by fs_volume_mount()'s Apple creation-date branch.
 static const char *RootPath = "/unused";
 static uint32 get_creation_time(const char *) { return 0; }
+static const char *extfs_vol_stat_path(void) { return RootPath; }
 #endif
 static const char VOLUME_NAME[28] = {4, 'U', 'n', 'i', 'x'};
 static uint32 next_cnid = 16;
@@ -59,7 +60,6 @@ struct FSItem { uint32 id; char *mount_root_path; bool mount_read_only; };
 static FSItem item{42, nullptr, false};
 static time_t g_extfs_root_virtual_mtime = 0;
 static bool extfs_item_is_read_only(FSItem *) { return false; }
-static const char *extfs_vol_stat_path(void) { return RootPath; }
 static char full_path[MAX_PATH_LENGTH];
 static std::string path;
 static bool renamed, replaced, item_absent;

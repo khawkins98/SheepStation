@@ -123,6 +123,7 @@ def extract_catalog_sources(source):
         'static const char *extfs_vol_stat_path(',
         'static void extfs_bump_root_virtual_mtime(',
         'static int16 extfs_resolve_indexed_item(',
+        'static bool extfs_realpath_alloc(',
         'static void extfs_set_err(',
         'static std::string extfs_sanitize_mount_label(',
         'static void extfs_fill_root_info(',

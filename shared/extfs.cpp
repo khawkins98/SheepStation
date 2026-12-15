@@ -546,6 +546,23 @@ static void extfs_index_clear(bool keep_roots)
 	}
 }
 
+static bool extfs_realpath_alloc(const char *path, std::string &out)
+{
+#ifndef WIN32
+	if (!path || !*path)
+		return false;
+	char *rp = realpath(path, NULL);
+	if (!rp)
+		return false;
+	out = rp;
+	free(rp);
+	return true;
+#else
+	out = path ? path : "";
+	return !out.empty();
+#endif
+}
+
 static void extfs_dir_invalidate(FSItem *parent)
 {
 	if (parent) {
@@ -1206,12 +1223,10 @@ void ExtFSInit(void)
 	*RootPath = 0;
 	const char *path = PrefsFindString("extfs");
 	if (path != NULL && *path && strcmp(path, "false") != 0) {
-		char canon[MAX_PATH_LENGTH];
+		std::string canon;
 		const char *use_path = path;
-#ifndef WIN32
-		if (realpath(path, canon) != NULL)
-			use_path = canon;
-#endif
+		if (extfs_realpath_alloc(path, canon))
+			use_path = canon.c_str();
 		struct stat primary_st;
 		if (stat(use_path, &primary_st) == 0 && S_ISDIR(primary_st.st_mode)) {
 			strncpy(RootPath, use_path, MAX_PATH_LENGTH - 1);
@@ -1714,11 +1729,13 @@ bool ss_extfs_add_root(const char *host_path, const char *label, bool read_only,
 		extfs_set_err(err_buf, err_cap, "Invalid shared folder path.");
 		return false;
 	}
-	char canon[MAX_PATH_LENGTH];
-	if (realpath(host_path, canon) == NULL || strlen(canon) >= (size_t)MAX_PATH_LENGTH - 64) {
+	std::string canon_str;
+	if (!extfs_realpath_alloc(host_path, canon_str) ||
+	    canon_str.size() >= (size_t)MAX_PATH_LENGTH - 64) {
 		extfs_set_err(err_buf, err_cap, "Shared folder does not exist or cannot be resolved.");
 		return false;
 	}
+	const char *canon = canon_str.c_str();
 	struct stat st;
 	if (stat(canon, &st) != 0 || !S_ISDIR(st.st_mode)) {
 		extfs_set_err(err_buf, err_cap, "Shared folder path is not a directory.");
@@ -1739,8 +1756,8 @@ bool ss_extfs_add_root(const char *host_path, const char *label, bool read_only,
 		return false;
 	}
 	if (RootPath[0] != 0) {
-		char prim_canon[MAX_PATH_LENGTH];
-		const char *prim_target = (realpath(RootPath, prim_canon) != NULL) ? prim_canon : RootPath;
+		std::string prim_canon;
+		const char *prim_target = extfs_realpath_alloc(RootPath, prim_canon) ? prim_canon.c_str() : RootPath;
 		if (strcmp(RootPath, canon) == 0 || strcmp(prim_target, canon) == 0 || strcmp(RootPath, host_path) == 0) {
 			extfs_set_err(err_buf, err_cap, "Folder is already the primary shared folder.");
 			return false;
@@ -1800,13 +1817,11 @@ bool ss_extfs_remove_root(const char *host_path, uint32 *out_cnid,
 		extfs_set_err(err_buf, err_cap, "Missing shared folder path.");
 		return false;
 	}
-	char canon[MAX_PATH_LENGTH];
 	std::string trimmed(host_path);
 	while (trimmed.size() > 1 && trimmed.back() == '/')
 		trimmed.pop_back();
-	const char *target = trimmed.c_str();
-	if (realpath(host_path, canon) != NULL)
-		target = canon;
+	std::string canon_str;
+	const char *target = extfs_realpath_alloc(host_path, canon_str) ? canon_str.c_str() : trimmed.c_str();
 
 	std::lock_guard<std::recursive_mutex> extfs_lock(g_extfs_mutex);
 	FSItem *match = NULL;
@@ -3547,9 +3562,9 @@ static int16 fs_close(uint32 pb)
 	if (ReadMacInt32(fcb + fcbFlNm) == 0)
 		return fnOpnErr;
 	int fd = ReadMacInt32(fcb + fcbCatPos);
-	FSItem *item = find_fsitem_by_id(ReadMacInt32(fcb + fcbFlNm));
 
 	// Close file
+	FSItem *item = find_fsitem_by_id(ReadMacInt32(fcb + fcbFlNm));
 	if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) {
 		if (item) {
 			get_path_for_fsitem(item);
@@ -3697,9 +3712,10 @@ static int16 fs_set_eof(uint32 pb)
 	uint32 fcb = find_fcb(ReadMacInt16(pb + ioRefNum));
 	if (fcb == 0)
 		return rfNumErr;
-	if (ReadMacInt32(fcb + fcbFlNm) == 0)
+	const uint32 cnid = ReadMacInt32(fcb + fcbFlNm);
+	if (cnid == 0)
 		return fnOpnErr;
-	if (FSItem *item = find_fsitem_by_id(ReadMacInt32(fcb + fcbFlNm))) {
+	if (FSItem *item = find_fsitem_by_id(cnid)) {
 		if (extfs_item_is_read_only(item))
 			return wrPermErr;
 	}
@@ -4141,9 +4157,10 @@ static int16 fs_write(uint32 pb)
 	uint32 fcb = find_fcb(ReadMacInt16(pb + ioRefNum));
 	if (fcb == 0)
 		return rfNumErr;
-	if (ReadMacInt32(fcb + fcbFlNm) == 0)
+	const uint32 cnid = ReadMacInt32(fcb + fcbFlNm);
+	if (cnid == 0)
 		return fnOpnErr;
-	if (FSItem *item = find_fsitem_by_id(ReadMacInt32(fcb + fcbFlNm))) {
+	if (FSItem *item = find_fsitem_by_id(cnid)) {
 		if (extfs_item_is_read_only(item)) {
 			WriteMacInt32(pb + ioActCount, 0);
 			return wrPermErr;
@@ -4963,14 +4980,17 @@ int16 ExtFSHFS(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsP
 
 		case kFSMAllocate: {
 			D(bug(" allocate\n"));
+			const uint32 req_count = ReadMacInt32(paramBlock + ioReqCount);
 			uint32 fcb = find_fcb(ReadMacInt16(paramBlock + ioRefNum));
 			if (fcb != 0) {
 				if (FSItem *item = find_fsitem_by_id(ReadMacInt32(fcb + fcbFlNm))) {
-					if (extfs_item_is_read_only(item))
+					if (extfs_item_is_read_only(item)) {
+						WriteMacInt32(paramBlock + ioActCount, 0);
 						return wrPermErr;
+					}
 				}
 			}
-			WriteMacInt32(paramBlock + ioActCount, ReadMacInt32(paramBlock + ioReqCount));
+			WriteMacInt32(paramBlock + ioActCount, req_count);
 			return noErr;
 		}
 

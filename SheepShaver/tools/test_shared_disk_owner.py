@@ -207,7 +207,8 @@ static std::string mode;
 static bool MachineProfileIsNewWorld(){return newworld;}
 static bool RomCompatIsV0228(){return exact_rom;}
 static bool MachineFrontierGate(const char *s){assert(!strcmp(s,"NS_EXTFS_DISK_UNIT62"));return policy;}
-static const char *PrefsFindString(const char *s){assert(!strcmp(s,"extfs"));return configured?"owned-shared":"false";}
+[[maybe_unused]] static const char *PrefsFindString(const char *s){assert(!strcmp(s,"extfs"));return configured?"owned-shared":"false";}
+static bool ss_extfs_has_roots(void){return configured;}
 static bool DiskDriverIsOpen(){return driver_open;}
 static bool DiskBackendsAwaitFreshRegistration(){return backend_ready&&!driver_open;}
 static bool DiskRegisteredVolumesMatchRefNum(int16 r){assert(r==installed_ref&&r!=-63);return backend_registered;}
