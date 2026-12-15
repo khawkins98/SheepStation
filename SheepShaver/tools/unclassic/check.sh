@@ -22,10 +22,11 @@ clang -std=c11 "${flags[@]}" applications/mac/test_store_library.c -o "$work/lib
 "$work/library" applications/testdata/slots.txt
 python3 test_supervisor.py
 (cd alpine && python3 -m unittest test_stage)
+(cd debian && python3 -m unittest test_debian)
 (cd applications && python3 -m unittest test_catalog test_combined test_connection test_provision test_notebook test_rfb_relay test_shared test_packages test_console test_volumes test_store test_library_index test_trials test_app_prefs icons.test_icons)
 (cd applications/prepared && python3 -m unittest test_cache)
 (cd applications/mousepad && python3 -m unittest test_mousepad)
 (cd applications/egress && go test -count=1 -race ./... && go vet ./...)
-for module in applications/mux applications/notes applications/terminal applications/volume; do
+for module in applications/mux applications/pkgd applications/notes applications/terminal applications/volume; do
     (cd "$module" && go test -count=1 -race ./... && GOOS=linux GOARCH=arm64 go vet ./...)
 done

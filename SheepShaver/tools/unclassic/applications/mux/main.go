@@ -56,9 +56,10 @@ type channelState struct {
 }
 
 type Supervisor struct {
-	port     io.ReadWriteCloser
-	manifest Manifest
-	starter  SessionStarter
+	port         io.ReadWriteCloser
+	manifest     Manifest
+	manifestPath string
+	starter      SessionStarter
 
 	writeMu     sync.Mutex
 	portBroken  atomic.Bool
@@ -77,6 +78,12 @@ func NewSupervisor(port io.ReadWriteCloser, manifest Manifest, starter SessionSt
 		starter:  starter,
 		channels: make(map[uint16]*channelState),
 	}
+}
+
+func (s *Supervisor) SetManifestPath(path string) {
+	s.mu.Lock()
+	s.manifestPath = path
+	s.mu.Unlock()
 }
 
 var ErrChannelQuarantined = errors.New("channel cleanup failed; quarantined")
@@ -253,6 +260,11 @@ func (s *Supervisor) handleOpen(ctx context.Context, f MuxFrame) {
 			Flags:     FlagResetAck,
 		})
 		return
+	}
+	if s.manifestPath != "" {
+		if reloaded, rerr := LoadManifest(s.manifestPath); rerr == nil {
+			s.manifest = reloaded
+		}
 	}
 	spec, ok := s.manifest.Apps[appID]
 	if !ok {
@@ -523,8 +535,10 @@ func (s *Supervisor) retireSession(ch uint16, epoch uint32, sess Session, writer
 // --- Real Linux Sway + wayvnc + manifest executable session starter ---
 
 type linuxStarter struct {
-	sessRoot string
-	procRoot string
+	sessRoot  string
+	procRoot  string
+	homesRoot string
+	audioDir  string
 }
 
 type ReadyInfoSession interface {
@@ -713,6 +727,70 @@ func verifyProcExe(procRoot string, pid int, wantExe string, uid uint32) error {
 	return nil
 }
 
+func verifyFlatpakProc(procRoot string, pid int, flatpakID string, uid uint32) error {
+	status, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
+	if err != nil {
+		return err
+	}
+	if !strings.Contains("\n"+string(status), fmt.Sprintf("\nUid:\t%d\t", uid)) {
+		return fmt.Errorf("pid %d does not belong to uid %d", pid, uid)
+	}
+	exe, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(pid), "exe"))
+	if err != nil {
+		return err
+	}
+	if exe == "" {
+		return fmt.Errorf("empty exe link for pid %d", pid)
+	}
+	infoBytes, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "root", ".flatpak-info"))
+	if err != nil {
+		return fmt.Errorf("verify flatpak info: %w", err)
+	}
+	wantLine := "name=" + flatpakID
+	for _, line := range strings.Split(string(infoBytes), "\n") {
+		if strings.TrimSpace(line) == wantLine {
+			return nil
+		}
+	}
+	return fmt.Errorf("pid %d flatpak info does not match %q", pid, flatpakID)
+}
+
+func verifySessionProc(procRoot string, pid int, spec ManifestApp, uid uint32) error {
+	if spec.FlatpakID != "" {
+		return verifyFlatpakProc(procRoot, pid, spec.FlatpakID, uid)
+	}
+	return verifyProcExe(procRoot, pid, spec.Executable, uid)
+}
+
+func lchownTree(root string, uid, gid int) error {
+	return filepath.Walk(root, func(p string, _ os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(p, uid, gid)
+	})
+}
+
+func appendAudioEnv(env []string, audioDir string) []string {
+	if audioDir == "" {
+		return env
+	}
+	if info, err := os.Stat(filepath.Join(audioDir, "pulse-native")); err == nil && (info.Mode()&os.ModeSocket != 0) {
+		env = append(env, "PULSE_SERVER=unix:"+filepath.Join(audioDir, "pulse-native"))
+	}
+	if info, err := os.Stat(filepath.Join(audioDir, "pipewire-0")); err == nil && (info.Mode()&os.ModeSocket != 0) {
+		env = append(env, "PIPEWIRE_RUNTIME_DIR="+audioDir, "PIPEWIRE_REMOTE=pipewire-0")
+	}
+	return env
+}
+
+func buildSessionArgs(spec ManifestApp, homeDir string) []string {
+	if spec.FlatpakID != "" {
+		return []string{"--", "/usr/bin/flatpak", "run", "--branch=stable", "--", spec.FlatpakID}
+	}
+	return append([]string{"--", spec.Executable}, ExpandAppArgs(spec.Args, homeDir)...)
+}
+
 func (ls *linuxStarter) Start(
 	ctx context.Context,
 	channelID uint16,
@@ -735,10 +813,27 @@ func (ls *linuxStarter) Start(
 	}
 	_ = os.Chmod(ls.sessRoot, 0755)
 	sessDir := filepath.Join(ls.sessRoot, fmt.Sprintf("%d-%d", channelID, epoch))
-	homeDir := filepath.Join(sessDir, "home")
 	runDir := filepath.Join(sessDir, "run")
 	tmpDir := filepath.Join(sessDir, "tmp")
-	for _, d := range []string{sessDir, homeDir, runDir, tmpDir} {
+	ephemeralDirs := []string{sessDir, runDir, tmpDir}
+	var homeDir string
+	if ls.homesRoot != "" {
+		if err := os.MkdirAll(ls.homesRoot, 0755); err != nil {
+			return 0, nil, err
+		}
+		_ = os.Chmod(ls.homesRoot, 0755)
+		homeDir = filepath.Join(ls.homesRoot, appID)
+		if err := os.MkdirAll(homeDir, 0700); err != nil {
+			return 0, nil, err
+		}
+		if err := lchownTree(homeDir, int(uid), int(gid)); err != nil {
+			return 0, nil, err
+		}
+	} else {
+		homeDir = filepath.Join(sessDir, "home")
+		ephemeralDirs = append(ephemeralDirs, homeDir)
+	}
+	for _, d := range ephemeralDirs {
 		if err := os.MkdirAll(d, 0700); err != nil {
 			_ = os.RemoveAll(sessDir)
 			return 0, nil, err
@@ -780,6 +875,7 @@ func (ls *linuxStarter) Start(
 		"WLR_LIBINPUT_NO_DEVICES=1",
 		"FREETYPE_PROPERTIES=truetype:interpreter-version=35",
 	}
+	env = appendAudioEnv(env, ls.audioDir)
 
 	sess := &linuxSession{
 		uid:      uid,
@@ -910,7 +1006,7 @@ func (ls *linuxStarter) Start(
 	}
 	sess.rfbConn = rfbConn
 
-	appArgs := append([]string{"--", spec.Executable}, ExpandAppArgs(spec.Args, homeDir)...)
+	appArgs := buildSessionArgs(spec, homeDir)
 	_, appDone, appErr, err := startCmd(sess.pgid, "/usr/bin/dbus-run-session", appArgs...)
 	if err != nil {
 		_ = rfbConn.Close()
@@ -947,7 +1043,7 @@ func (ls *linuxStarter) Start(
 		_ = rfbConn.Close()
 		return 0, nil, failStart(errors.New("timed out waiting for application window"))
 	}
-	if err := verifyProcExe(ls.procRoot, mappedPID, spec.Executable, uid); err != nil {
+	if err := verifySessionProc(ls.procRoot, mappedPID, spec, uid); err != nil {
 		_ = rfbConn.Close()
 		return 0, nil, failStart(err)
 	}
@@ -1011,6 +1107,8 @@ func main() {
 	portPath := flag.String("port", "/run/uc-mux", "virtio-serial mux device path")
 	manifestPath := flag.String("manifest", "/tmp/manifest", "host-approved JSON manifest path")
 	sessRoot := flag.String("sess-root", "/run/uc-sess", "session runtime root directory")
+	homesRoot := flag.String("homes-root", "", "optional persistent per-app home directory root")
+	audioDir := flag.String("audio-dir", "/run/unclassic-audio", "shared PipeWire/PulseAudio socket directory")
 	flag.Parse()
 
 	manifest, err := LoadManifest(*manifestPath)
@@ -1038,9 +1136,12 @@ func main() {
 	}()
 
 	sup := NewSupervisor(port, manifest, &linuxStarter{
-		sessRoot: *sessRoot,
-		procRoot: "/proc",
+		sessRoot:  *sessRoot,
+		procRoot:  "/proc",
+		homesRoot: *homesRoot,
+		audioDir:  *audioDir,
 	})
+	sup.SetManifestPath(*manifestPath)
 	if err := sup.SendHello(os.Geteuid(), os.Getpid(), string(bootID)); err != nil {
 		fmt.Fprintf(os.Stderr, "uc-mux hello error: %v\n", err)
 		os.Exit(1)

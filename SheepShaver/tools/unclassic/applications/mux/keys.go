@@ -92,9 +92,10 @@ func WriteMuxFrame(w io.Writer, f MuxFrame) error {
 }
 
 type ManifestApp struct {
-	Executable string   `json:"executable"`
-	Args       []string `json:"args"`
-	Package    string   `json:"package"`
+	Executable string   `json:"executable,omitempty"`
+	Args       []string `json:"args,omitempty"`
+	Package    string   `json:"package,omitempty"`
+	FlatpakID  string   `json:"flatpak_id,omitempty"`
 }
 
 type Manifest struct {
@@ -102,9 +103,17 @@ type Manifest struct {
 }
 
 var (
-	validAppIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	validExecRe  = regexp.MustCompile(`^/usr/(?:bin|lib/[A-Za-z0-9._-]+(?:/program)?)/[A-Za-z0-9._-]+$`)
+	validAppIDRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	validExecRe      = regexp.MustCompile(`^/usr/(?:bin|lib/[A-Za-z0-9._-]+(?:/program)?)/[A-Za-z0-9._-]+$`)
+	validFlatpakIDRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*){2,}$`)
 )
+
+func ValidFlatpakID(id string) bool {
+	if len(id) == 0 || len(id) > 255 || strings.Contains(id, "..") {
+		return false
+	}
+	return validFlatpakIDRe.MatchString(id)
+}
 
 func LoadManifest(path string) (Manifest, error) {
 	data, err := os.ReadFile(path)
@@ -126,8 +135,21 @@ func ParseManifest(data []byte) (Manifest, error) {
 		if !validAppIDRe.MatchString(id) {
 			return Manifest{}, fmt.Errorf("invalid manifest app_id %q", id)
 		}
-		if !validExecRe.MatchString(app.Executable) {
+		hasExec := app.Executable != ""
+		hasFlatpak := app.FlatpakID != ""
+		if hasExec == hasFlatpak {
+			return Manifest{}, fmt.Errorf("manifest app %q must set exactly one of executable or flatpak_id", id)
+		}
+		if hasExec && !validExecRe.MatchString(app.Executable) {
 			return Manifest{}, fmt.Errorf("invalid manifest executable %q", app.Executable)
+		}
+		if hasFlatpak {
+			if !ValidFlatpakID(app.FlatpakID) {
+				return Manifest{}, fmt.Errorf("invalid manifest flatpak_id %q", app.FlatpakID)
+			}
+			if len(app.Args) > 0 {
+				return Manifest{}, fmt.Errorf("manifest flatpak app %q must not override args", id)
+			}
 		}
 	}
 	return m, nil

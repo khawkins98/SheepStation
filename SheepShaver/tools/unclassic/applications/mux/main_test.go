@@ -820,3 +820,130 @@ func TestWaveECloseReasonRaceAndCleanEOF(t *testing.T) {
 	<-readDone
 	_ = <-done2
 }
+
+func TestParseManifestFlatpakAndXorValidation(t *testing.T) {
+	good := []byte(`{
+		"apps": {
+			"firefox": {"executable": "/usr/bin/firefox-esr", "package": "firefox-esr"},
+			"org.gnome.calculator": {"flatpak_id": "org.gnome.Calculator"}
+		}
+	}`)
+	m, err := ParseManifest(good)
+	if err != nil {
+		t.Fatalf("ParseManifest good failed: %v", err)
+	}
+	if m.Apps["org.gnome.calculator"].FlatpakID != "org.gnome.Calculator" {
+		t.Fatalf("unexpected FlatpakID: %+v", m.Apps["org.gnome.calculator"])
+	}
+
+	bads := []string{
+		`{"apps":{"bad":{"executable":"/usr/bin/foo","flatpak_id":"org.gnome.Calculator"}}}`,
+		`{"apps":{"bad":{"package":"only-pkg"}}}`,
+		`{"apps":{"bad":{"flatpak_id":"--flag"}}}`,
+		`{"apps":{"bad":{"flatpak_id":"org.gnome.Calculator","args":["--help"]}}}`,
+	}
+	for _, raw := range bads {
+		if _, err := ParseManifest([]byte(raw)); err == nil {
+			t.Fatalf("expected ParseManifest failure for %s", raw)
+		}
+	}
+}
+
+func TestManifestReloadOnOpenAndFlatpakCmdVerification(t *testing.T) {
+	tmp := t.TempDir()
+	manifestPath := filepath.Join(tmp, "manifest.json")
+	_ = os.WriteFile(manifestPath, []byte(`{"apps":{"firefox":{"executable":"/usr/bin/firefox-esr"}}}`), 0o644)
+	initial, err := LoadManifest(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mc, hc := net.Pipe()
+	starter := &fakeStarter{sessions: map[uint32]*fakeSession{}}
+	sup := NewSupervisor(mc, initial, starter)
+	sup.SetManifestPath(manifestPath)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- sup.Run(ctx) }()
+	_ = hc.SetDeadline(time.Now().Add(3 * time.Second))
+
+	// Update manifest dynamically before sending FlagOpen for the Flatpak app.
+	_ = os.WriteFile(manifestPath, []byte(`{
+		"apps": {
+			"firefox": {"executable": "/usr/bin/firefox-esr"},
+			"org.gnome.calculator": {"flatpak_id": "org.gnome.Calculator"}
+		}
+	}`), 0o644)
+
+	if err := WriteMuxFrame(hc, MuxFrame{
+		ChannelID: 2,
+		Epoch:     1,
+		Flags:     FlagOpen,
+		Payload:   []byte("org.gnome.calculator\x00640x480"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := ReadMuxFrame(hc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Flags&FlagReady == 0 {
+		t.Fatalf("expected FlagReady after manifest reload, got flags=%#x payload=%q", rep.Flags, rep.Payload)
+	}
+
+	args := buildSessionArgs(ManifestApp{FlatpakID: "org.gnome.Calculator"}, "/tmp/h")
+	want := []string{"--", "/usr/bin/flatpak", "run", "--branch=stable", "--", "org.gnome.Calculator"}
+	if len(args) != len(want) {
+		t.Fatalf("unexpected args len: %v", args)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("arg[%d] = %q, want %q", i, args[i], want[i])
+		}
+	}
+
+	audioDir, err := os.MkdirTemp("", "ucaud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(audioDir)
+	ln1, err := net.Listen("unix", filepath.Join(audioDir, "pulse-native"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln1.Close()
+	ln2, err := net.Listen("unix", filepath.Join(audioDir, "pipewire-0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln2.Close()
+
+	env := appendAudioEnv([]string{"HOME=/tmp/h"}, audioDir)
+	var gotEnv string
+	for _, e := range env {
+		gotEnv += e + "\n"
+	}
+	if !bytes.Contains([]byte(gotEnv), []byte("PULSE_SERVER=unix:"+filepath.Join(audioDir, "pulse-native"))) ||
+		!bytes.Contains([]byte(gotEnv), []byte("PIPEWIRE_RUNTIME_DIR="+audioDir)) {
+		t.Fatalf("missing audio env vars in %q", gotEnv)
+	}
+
+	procRoot := filepath.Join(tmp, "proc")
+	pidRoot := filepath.Join(procRoot, "4242")
+	_ = os.MkdirAll(filepath.Join(pidRoot, "root"), 0o755)
+	_ = os.WriteFile(filepath.Join(pidRoot, "status"), []byte("Name:\tgnome-calc\nUid:\t2002\t2002\t2002\t2002\n"), 0o644)
+	_ = os.Symlink("/usr/bin/true", filepath.Join(pidRoot, "exe"))
+	_ = os.WriteFile(filepath.Join(pidRoot, "root", ".flatpak-info"), []byte("[Application]\nname=org.gnome.Calculator\n"), 0o644)
+	if err := verifySessionProc(procRoot, 4242, ManifestApp{FlatpakID: "org.gnome.Calculator"}, 2002); err != nil {
+		t.Fatalf("verifySessionProc failed: %v", err)
+	}
+	if err := verifySessionProc(procRoot, 4242, ManifestApp{FlatpakID: "org.other.App"}, 2002); err == nil {
+		t.Fatalf("expected verifySessionProc mismatch to fail")
+	}
+
+	cancel()
+	_ = hc.Close()
+	_ = <-done
+}
