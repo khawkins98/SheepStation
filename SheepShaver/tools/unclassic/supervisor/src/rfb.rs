@@ -1,6 +1,6 @@
 //! RFB 003.008 terminator, uc.mux multiplexer, and $NS_UNCLASSIC_DIR/uc3 host server.
 
-use crate::icons::fallback_classic_suite;
+use crate::icons::{fallback_classic_suite, ClassicIconSuite};
 use crate::keys::{adb_to_keysym, mac_buttons_to_rfb, InputState};
 use crate::pixel::{le_xrgb8888_to_mac_be_argb32, le_xrgb8888_to_mac_be_rgb555};
 use crate::protocol::{
@@ -16,13 +16,14 @@ use crate::protocol::{
     UC3_MAX_WIDTH, UC3_MIN_HEIGHT, UC3_MIN_WIDTH, UC3_MUX_CLOSE, UC3_MUX_DATA, UC3_MUX_ERROR,
     UC3_MUX_MAX_PAYLOAD, UC3_MUX_OPEN, UC3_MUX_QUARANTINED, UC3_MUX_READY, UC3_MUX_RESET_ACK,
 };
-use crate::pkgd::{CatalogItem, CreatorRegistry, GuestManifest, PkgdClient};
+use crate::pkgd::{CatalogItem, CreatorRegistry, GuestManifest, InstalledFlatpak, PkgdClient};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 const RFB_S2C_FB_UPDATE: u8 = 0;
@@ -1079,12 +1080,95 @@ pub struct SupervisorConfig {
     pub manifest: GuestManifest,
 }
 
+const CURATED_FLATHUB: &[(&str, &str)] = &[
+    ("org.gnome.Calculator", "Calculator"),
+    ("org.gnome.TextEditor", "Text Editor"),
+    ("org.gimp.GIMP", "GIMP"),
+    ("org.videolan.VLC", "VLC"),
+    ("org.libreoffice.LibreOffice", "LibreOffice"),
+];
+
+fn sanitize_hfs_title(raw: &str, fallback: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .map(|c| {
+            let b = c as u32;
+            if (0x20..=0x7E).contains(&b) && c != ':' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let trimmed = s.trim_start_matches(['.', ' ']).trim_end();
+    s = trimmed.to_string();
+    if s.is_empty() {
+        s = fallback.to_string();
+    }
+    s.chars().take(31).collect()
+}
+
+fn friendly_title_for(app_id: &str, flatpak_id: &str, explicit_name: &str) -> String {
+    for &(fp, label) in CURATED_FLATHUB {
+        if flatpak_id == fp || app_id == fp.to_ascii_lowercase() {
+            return label.to_string();
+        }
+    }
+    match app_id {
+        "firefox" => "Firefox".into(),
+        "geany" => "Geany".into(),
+        "terminal" => "Terminal".into(),
+        "volume" => "Volume".into(),
+        "notes-1" => "Notes 1".into(),
+        "notes-2" => "Notes 2".into(),
+        _ => {
+            if !explicit_name.is_empty() {
+                sanitize_hfs_title(explicit_name, app_id)
+            } else if let Some(last) = flatpak_id.rsplit('.').next() {
+                if !last.is_empty() {
+                    return sanitize_hfs_title(last, app_id);
+                }
+                sanitize_hfs_title(app_id, "App")
+            } else {
+                sanitize_hfs_title(app_id, "App")
+            }
+        }
+    }
+}
+
+enum PkgJob {
+    List {
+        cid: usize,
+    },
+    Install {
+        cid: usize,
+        op_kind: u8,
+        flatpak_id: String,
+    },
+}
+
+enum PkgResult {
+    List {
+        cid: usize,
+        installed: Vec<InstalledFlatpak>,
+    },
+    Install {
+        cid: usize,
+        op_kind: u8,
+        flatpak_id: String,
+        res: Result<Option<(String, Box<ClassicIconSuite>)>, String>,
+    },
+}
+
 pub struct MuxSupervisor {
     listener: UnixListener,
     mux_stream: UnixStream,
-    pkg_sock: PathBuf,
     cfg: SupervisorConfig,
     creators: CreatorRegistry,
+
+    pkg_tx: Sender<PkgJob>,
+    pkg_rx: Receiver<PkgResult>,
+    pkg_in_flight: usize,
 
     mux_in: Vec<u8>,
     mux_out: VecDeque<Vec<u8>>,
@@ -1111,12 +1195,56 @@ impl MuxSupervisor {
         let _ = listener.set_nonblocking(true);
         let _ = mux_stream.set_nonblocking(true);
         let creators = CreatorRegistry::load_or_default(&cfg.state_dir.join("creators.json"));
+        let (job_tx, job_rx) = mpsc::channel::<PkgJob>();
+        let (res_tx, res_rx) = mpsc::channel::<PkgResult>();
+        std::thread::Builder::new()
+            .name("uc-pkgd-worker".into())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    match job {
+                        PkgJob::List { cid } => {
+                            let mut pkg = PkgdClient::new(&pkg_sock, Duration::from_secs(10));
+                            let installed = pkg.list_installed().unwrap_or_default();
+                            if res_tx.send(PkgResult::List { cid, installed }).is_err() {
+                                break;
+                            }
+                        }
+                        PkgJob::Install {
+                            cid,
+                            op_kind,
+                            flatpak_id,
+                        } => {
+                            let mut pkg = PkgdClient::new(&pkg_sock, Duration::from_secs(600));
+                            let res = if op_kind == 1 {
+                                pkg.install(&flatpak_id)
+                                    .map(|(aid, ic)| Some((aid, Box::new(ic))))
+                            } else {
+                                pkg.uninstall(&flatpak_id).map(|()| None)
+                            };
+                            if res_tx
+                                .send(PkgResult::Install {
+                                    cid,
+                                    op_kind,
+                                    flatpak_id,
+                                    res,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .map_err(|e| format!("spawn uc-pkgd worker: {e}"))?;
         Ok(Self {
             listener,
             mux_stream,
-            pkg_sock,
             cfg,
             creators,
+            pkg_tx: job_tx,
+            pkg_rx: res_rx,
+            pkg_in_flight: 0,
             mux_in: Vec::new(),
             mux_out: VecDeque::new(),
             mux_out_off: 0,
@@ -1170,71 +1298,13 @@ impl MuxSupervisor {
     }
 
     fn handle_list(&mut self, cid: usize) {
-        let mut pkg = PkgdClient::new(&self.pkg_sock, Duration::from_secs(10));
-        let installed_apps = pkg.list_installed().unwrap_or_default();
-        let mut installed_map: HashMap<String, _> = HashMap::new();
-        for a in installed_apps {
-            let aid = if a.app_id.is_empty() {
-                a.flatpak_id.to_ascii_lowercase()
-            } else {
-                a.app_id.clone()
-            };
-            installed_map.insert(aid, a);
+        self.pkg_in_flight += 1;
+        if self.pkg_tx.send(PkgJob::List { cid }).is_err() {
+            self.pkg_in_flight = self.pkg_in_flight.saturating_sub(1);
+            let mut payload = vec![0u8, 0u8];
+            self.queue_client_msg(cid, pack_host_msg(UC3H_LIST_REPLY, 0, &payload));
+            payload.clear();
         }
-
-        let mut items = Vec::new();
-        for (app_id, entry) in &self.cfg.manifest.apps {
-            let creator = self.creators.allocate(app_id);
-            let fp = entry.flatpak_id.clone().unwrap_or_default();
-            let icon = fallback_classic_suite(app_id);
-            let title = if app_id.len() > 31 {
-                app_id[..31].to_string()
-            } else {
-                app_id.clone()
-            };
-            let caps = if app_id == "firefox" { 1 } else { 2 };
-            items.push(CatalogItem {
-                app_id: app_id.clone(),
-                flatpak_id: fp,
-                title,
-                caps,
-                creator,
-                installed: true,
-                icon,
-            });
-        }
-        for (aid, inst) in installed_map {
-            if items.iter().any(|x| x.app_id == aid) {
-                continue;
-            }
-            let creator = self.creators.allocate(&aid);
-            let icon = crate::pkgd::icon_suite_from_b64(&aid, &inst.icon_png_base64);
-            let title_src = if inst.name.is_empty() { &aid } else { &inst.name };
-            let title = title_src.chars().take(31).collect();
-            items.push(CatalogItem {
-                app_id: aid,
-                flatpak_id: inst.flatpak_id,
-                title,
-                caps: 2,
-                creator,
-                installed: inst.in_manifest,
-                icon,
-            });
-        }
-        let _ = self.creators.save_atomic(&self.cfg.state_dir.join("creators.json"));
-
-        let mut packed_count: u16 = 0;
-        let mut payload = vec![0u8, 0u8];
-        for item in items.into_iter().take(u16::MAX as usize) {
-            let wire = item.pack_wire();
-            if payload.len().saturating_add(wire.len()) > MAX_CONTROL_REPLY_BYTES {
-                break;
-            }
-            payload.extend_from_slice(&wire);
-            packed_count += 1;
-        }
-        payload[0..2].copy_from_slice(&packed_count.to_be_bytes());
-        self.queue_client_msg(cid, pack_host_msg(UC3H_LIST_REPLY, packed_count, &payload));
     }
 
     fn handle_install_req(&mut self, cid: usize, payload: &[u8]) {
@@ -1246,7 +1316,7 @@ impl MuxSupervisor {
         }
         let op_kind = payload[0]; // 1 = install, 0 = uninstall
         let flen = payload[1] as usize;
-        if payload.len() != 2 + flen || flen == 0 {
+        if (op_kind != 0 && op_kind != 1) || payload.len() != 2 + flen || flen == 0 {
             let mut err = vec![0u8, 0, 14];
             err.extend_from_slice(b"bad flatpak id");
             self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, 2, &err));
@@ -1261,75 +1331,209 @@ impl MuxSupervisor {
             self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, 1, &out));
             return;
         }
-        let mut pkg = PkgdClient::new(&self.pkg_sock, Duration::from_secs(600));
-        let reply = if op_kind == 1 {
-            match pkg.install(&flatpak_id) {
-                Ok((app_id, icon)) => {
-                    let creator = self.creators.allocate(&app_id);
-                    let _ = self
-                        .creators
-                        .save_atomic(&self.cfg.state_dir.join("creators.json"));
-                    let title = app_id.chars().take(31).collect();
-                    let item = CatalogItem {
+        self.pkg_in_flight += 1;
+        if self
+            .pkg_tx
+            .send(PkgJob::Install {
+                cid,
+                op_kind,
+                flatpak_id,
+            })
+            .is_err()
+        {
+            self.pkg_in_flight = self.pkg_in_flight.saturating_sub(1);
+            let msg = b"pkgd worker unavailable";
+            let mut err = vec![0u8];
+            err.extend_from_slice(&(msg.len() as u16).to_be_bytes());
+            err.extend_from_slice(msg);
+            self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, 2, &err));
+        }
+    }
+
+    fn apply_pkg_result(&mut self, res: PkgResult) {
+        match res {
+            PkgResult::List { cid, installed } => {
+                if !self.clients.contains_key(&cid) {
+                    return;
+                }
+                let mut installed_map: HashMap<String, InstalledFlatpak> = HashMap::new();
+                for a in installed {
+                    let aid = if a.app_id.is_empty() {
+                        a.flatpak_id.to_ascii_lowercase()
+                    } else {
+                        a.app_id.clone()
+                    };
+                    installed_map.insert(aid, a);
+                }
+
+                let mut items = Vec::new();
+                for (app_id, entry) in &self.cfg.manifest.apps {
+                    let creator = self.creators.allocate(app_id);
+                    let fp = entry.flatpak_id.clone().unwrap_or_default();
+                    let (icon, title) = if let Some(inst) = installed_map.remove(app_id) {
+                        let ic = if inst.icon_png_base64.is_empty() {
+                            fallback_classic_suite(app_id)
+                        } else {
+                            crate::pkgd::icon_suite_from_b64(app_id, &inst.icon_png_base64)
+                        };
+                        let t = friendly_title_for(app_id, &fp, &inst.name);
+                        (ic, t)
+                    } else {
+                        (
+                            fallback_classic_suite(app_id),
+                            friendly_title_for(app_id, &fp, ""),
+                        )
+                    };
+                    let caps = if app_id == "firefox" { 1 } else { 2 };
+                    items.push(CatalogItem {
                         app_id: app_id.clone(),
-                        flatpak_id: flatpak_id.clone(),
+                        flatpak_id: fp,
                         title,
-                        caps: 2,
+                        caps,
                         creator,
                         installed: true,
                         icon,
-                    };
-                    self.cfg.manifest.apps.insert(
-                        app_id,
-                        crate::pkgd::ManifestEntry {
-                            executable: None,
-                            args: None,
-                            package: None,
-                            flatpak_id: Some(flatpak_id),
-                        },
-                    );
-                    let mut p = vec![1u8];
-                    p.extend_from_slice(&item.pack_wire());
-                    pack_host_msg(UC3H_INSTALL_REPLY, 0, &p)
+                    });
                 }
-                Err(e) => {
-                    let eb = e.as_bytes();
-                    let take = eb.len().min(512);
-                    let mut p = vec![0u8];
-                    p.extend_from_slice(&(take as u16).to_be_bytes());
-                    p.extend_from_slice(&eb[..take]);
-                    pack_host_msg(UC3H_INSTALL_REPLY, 2, &p)
+                for (aid, inst) in installed_map {
+                    if items.iter().any(|x| x.app_id == aid || (!inst.flatpak_id.is_empty() && x.flatpak_id == inst.flatpak_id)) {
+                        continue;
+                    }
+                    let creator = self.creators.allocate(&aid);
+                    let icon = crate::pkgd::icon_suite_from_b64(&aid, &inst.icon_png_base64);
+                    let title = friendly_title_for(&aid, &inst.flatpak_id, &inst.name);
+                    items.push(CatalogItem {
+                        app_id: aid,
+                        flatpak_id: inst.flatpak_id,
+                        title,
+                        caps: 2,
+                        creator,
+                        installed: inst.in_manifest,
+                        icon,
+                    });
                 }
-            }
-        } else {
-            match pkg.uninstall(&flatpak_id) {
-                Ok(()) => {
-                    let app_id = flatpak_id.to_ascii_lowercase();
-                    self.cfg.manifest.apps.remove(&app_id);
-                    let item = CatalogItem {
-                        app_id,
-                        flatpak_id,
-                        title: String::new(),
-                        caps: 0,
-                        creator: *b"U000",
+                for &(fp, label) in CURATED_FLATHUB {
+                    let fp_low = fp.to_ascii_lowercase();
+                    if items.iter().any(|x| x.flatpak_id == fp || x.app_id == fp_low) {
+                        continue;
+                    }
+                    let creator = self.creators.allocate(&fp_low);
+                    items.push(CatalogItem {
+                        app_id: fp_low.clone(),
+                        flatpak_id: fp.to_string(),
+                        title: label.to_string(),
+                        caps: 2,
+                        creator,
                         installed: false,
-                        icon: fallback_classic_suite("uninstalled"),
-                    };
-                    let mut p = vec![1u8];
-                    p.extend_from_slice(&item.pack_wire());
-                    pack_host_msg(UC3H_INSTALL_REPLY, 0, &p)
+                        icon: fallback_classic_suite(&fp_low),
+                    });
                 }
-                Err(e) => {
-                    let eb = e.as_bytes();
-                    let take = eb.len().min(512);
-                    let mut p = vec![0u8];
-                    p.extend_from_slice(&(take as u16).to_be_bytes());
-                    p.extend_from_slice(&eb[..take]);
-                    pack_host_msg(UC3H_INSTALL_REPLY, 2, &p)
+                let _ = self
+                    .creators
+                    .save_atomic(&self.cfg.state_dir.join("creators.json"));
+
+                let mut packed_count: u16 = 0;
+                let mut payload = vec![0u8, 0u8];
+                for item in items.into_iter().take(u16::MAX as usize) {
+                    let wire = item.pack_wire();
+                    if payload.len().saturating_add(wire.len()) > MAX_CONTROL_REPLY_BYTES {
+                        break;
+                    }
+                    payload.extend_from_slice(&wire);
+                    packed_count += 1;
                 }
+                payload[0..2].copy_from_slice(&packed_count.to_be_bytes());
+                self.queue_client_msg(cid, pack_host_msg(UC3H_LIST_REPLY, packed_count, &payload));
             }
-        };
-        self.queue_client_msg(cid, reply);
+            PkgResult::Install {
+                cid,
+                op_kind,
+                flatpak_id,
+                res,
+            } => {
+                let reply = match res {
+                    Ok(Some((app_id, icon))) if op_kind == 1 => {
+                        let creator = self.creators.allocate(&app_id);
+                        let _ = self
+                            .creators
+                            .save_atomic(&self.cfg.state_dir.join("creators.json"));
+                        let title = friendly_title_for(&app_id, &flatpak_id, "");
+                        let item = CatalogItem {
+                            app_id: app_id.clone(),
+                            flatpak_id: flatpak_id.clone(),
+                            title,
+                            caps: 2,
+                            creator,
+                            installed: true,
+                            icon: *icon,
+                        };
+                        self.cfg.manifest.apps.insert(
+                            app_id,
+                            crate::pkgd::ManifestEntry {
+                                executable: None,
+                                args: None,
+                                package: None,
+                                flatpak_id: Some(flatpak_id),
+                            },
+                        );
+                        let mut p = vec![1u8];
+                        p.extend_from_slice(&item.pack_wire());
+                        pack_host_msg(UC3H_INSTALL_REPLY, 0, &p)
+                    }
+                    Ok(_) => {
+                        let low = flatpak_id.to_ascii_lowercase();
+                        let matched_keys: Vec<String> = self
+                            .cfg
+                            .manifest
+                            .apps
+                            .iter()
+                            .filter(|(k, e)| {
+                                e.flatpak_id.as_deref() == Some(flatpak_id.as_str()) || *k == &low
+                            })
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        let removed_aid = matched_keys.first().cloned().unwrap_or(low);
+                        for k in matched_keys {
+                            self.cfg.manifest.apps.remove(&k);
+                        }
+                        let title = friendly_title_for(&removed_aid, &flatpak_id, "");
+                        let creator = self.creators.allocate(&removed_aid);
+                        let item = CatalogItem {
+                            app_id: removed_aid,
+                            flatpak_id,
+                            title,
+                            caps: 2,
+                            creator,
+                            installed: false,
+                            icon: fallback_classic_suite("uninstalled"),
+                        };
+                        let mut p = vec![1u8];
+                        p.extend_from_slice(&item.pack_wire());
+                        pack_host_msg(UC3H_INSTALL_REPLY, 0, &p)
+                    }
+                    Err(e) => {
+                        let eb = e.as_bytes();
+                        let take = eb.len().min(512);
+                        let mut p = vec![0u8];
+                        p.extend_from_slice(&(take as u16).to_be_bytes());
+                        p.extend_from_slice(&eb[..take]);
+                        pack_host_msg(UC3H_INSTALL_REPLY, 2, &p)
+                    }
+                };
+                self.queue_client_msg(cid, reply);
+            }
+        }
+    }
+
+    fn drain_pkg_results(&mut self) {
+        let mut ready = Vec::new();
+        while let Ok(res) = self.pkg_rx.try_recv() {
+            self.pkg_in_flight = self.pkg_in_flight.saturating_sub(1);
+            ready.push(res);
+        }
+        for res in ready {
+            self.apply_pkg_result(res);
+        }
     }
 
     fn process_client_msgs(&mut self, cid: usize) {
@@ -1545,6 +1749,7 @@ impl MuxSupervisor {
 
     /// Run one bounded poll tick; returns `Err` on fatal `uc.mux` EOF/protocol failure.
     pub fn step(&mut self, timeout_ms: i32) -> Result<(), String> {
+        self.drain_pkg_results();
         if self.mux_overflow {
             return Err("uc.mux tx queue overflow".into());
         }
@@ -1571,7 +1776,12 @@ impl MuxSupervisor {
             });
         }
 
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        let eff_timeout = if self.pkg_in_flight > 0 {
+            timeout_ms.min(50)
+        } else {
+            timeout_ms
+        };
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, eff_timeout) };
         if rc < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() == ErrorKind::Interrupted {
@@ -1707,6 +1917,7 @@ impl MuxSupervisor {
                 }
             }
         }
+        self.drain_pkg_results();
         if self.mux_overflow {
             return Err("uc.mux tx queue overflow".into());
         }
@@ -1847,6 +2058,65 @@ mod tests {
             u32::from_be_bytes([set_size[8], set_size[9], set_size[10], set_size[11]]),
             0x12345678
         );
+
+        // 6. MuxSupervisor async PkgResult::List & Install/Uninstall handling.
+        let sock_path = state_dir.join("uc3");
+        let pkg_sock = state_dir.join("uc.pkg");
+        let ln = UnixListener::bind(&sock_path).unwrap();
+        let (mux_a, _mux_b) = UnixStream::pair().unwrap();
+        let mut apps = BTreeMap::new();
+        apps.insert(
+            "firefox".to_string(),
+            crate::pkgd::ManifestEntry {
+                executable: Some("/usr/bin/firefox-esr".into()),
+                args: None,
+                package: Some("firefox-esr".into()),
+                flatpak_id: None,
+            },
+        );
+        let mut sup = MuxSupervisor::new(
+            ln,
+            mux_a,
+            pkg_sock,
+            SupervisorConfig {
+                state_dir: state_dir.clone(),
+                auto_approve_install: true,
+                manifest: GuestManifest { apps },
+            },
+        )
+        .unwrap();
+        let client = UnixStream::connect(&sock_path).unwrap();
+        client.set_nonblocking(true).unwrap();
+        let _ = sup.step(10);
+        assert_eq!(sup.clients.len(), 1);
+        let cid = *sup.clients.keys().next().unwrap();
+
+        sup.apply_pkg_result(PkgResult::List {
+            cid,
+            installed: Vec::new(),
+        });
+        let list_pkt = sup.clients.get_mut(&cid).unwrap().out_buf.pop_front().unwrap();
+        assert_eq!(u16::from_be_bytes([list_pkt[0], list_pkt[1]]), UC3H_LIST_REPLY);
+        let list_count = u16::from_be_bytes([list_pkt[2], list_pkt[3]]);
+        assert!(list_count as usize > CURATED_FLATHUB.len());
+
+        sup.apply_pkg_result(PkgResult::Install {
+            cid,
+            op_kind: 1,
+            flatpak_id: "org.example.LongHashApp".into(),
+            res: Ok(Some((
+                "org.example.hashed_0123".into(),
+                Box::new(fallback_classic_suite("hashed")),
+            ))),
+        });
+        assert!(sup.cfg.manifest.apps.contains_key("org.example.hashed_0123"));
+        sup.apply_pkg_result(PkgResult::Install {
+            cid,
+            op_kind: 0,
+            flatpak_id: "org.example.LongHashApp".into(),
+            res: Ok(None),
+        });
+        assert!(!sup.cfg.manifest.apps.contains_key("org.example.hashed_0123"));
 
         let _ = fs::remove_dir_all(&state_dir);
     }
