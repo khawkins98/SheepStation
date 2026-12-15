@@ -1,8 +1,6 @@
 """One reviewed set of additional desktop applications on the shared VM."""
 
-import hashlib
 from mousepad.profiles import (
-    ALL_MANAGED,
     CAP_DOCUMENT,
     CAP_GAME,
     CAP_VOLUMES,
@@ -12,13 +10,10 @@ from mousepad.profiles import (
     creator_for_app,
 )
 
-# Match the slots in the Classic profile and Linux manager. These are
-# session channels, independent of Software Center trial request bytes.
+# Historical trial editor maps preserved for selection validation and test coverage.
 EDITORS = {"M": "mousepad", "A": "abiword", "G": "gnumeric", "R": "ristretto"}
 EXTRA_EDITORS = {"L": "libreoffice-writer", "P": "gnome-2048"}
 ALL_EDITORS = {**EDITORS, **EXTRA_EDITORS}
-CHANNELS = "".join(EDITORS)
-EXPANDED_CHANNELS = "".join(ALL_EDITORS)
 MIB = 1 << 20
 
 
@@ -55,33 +50,6 @@ def _verify_expanded_archive(name, archive):
         or digest(path) != expected
     ):
         raise ValueError("unapproved expanded application archive")
-
-
-def shortcuts(work, build, pin, archives):
-    from icons import macbinary
-    from icons.experiment import artwork as builtin_artwork
-    from mousepad.desktop import artwork
-
-    editors = selected_editors(archives)
-    template = (build / "build/UnclassicApp.bin").read_bytes()
-    if hashlib.sha256(template).hexdigest() != pin:
-        raise ValueError("unapproved document template")
-    apps, images = [], []
-    for slot, name in editors.items():
-        label = ALL_MANAGED[name].label
-        if name in MANIFEST:
-            pngs = artwork(*archives[name], name)
-        elif name in EXPANDED:
-            _verify_expanded_archive(name, archives[name])
-            pngs = builtin_artwork(name)
-        else:
-            raise ValueError("unapproved document application")
-        target = work / (label + ".bin")
-        with target.open("xb") as out:
-            out.write(macbinary(template, label, pngs, slot=slot))
-        apps.append(target)
-        images.append(pngs)
-    return apps, images
 
 
 def mux_shortcuts_with_images(

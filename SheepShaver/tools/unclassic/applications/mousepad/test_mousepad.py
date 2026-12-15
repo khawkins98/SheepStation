@@ -24,7 +24,7 @@ class Mousepad(unittest.TestCase):
             with self.assertRaises(ValueError):
                 profiles.mux_stage_packages(bad)
         self.assertEqual(profiles.WAYVNC_DEFAULT_APPS, ("firefox", "geany"))
-        self.assertEqual(profiles.MUX_MANIFEST["libreoffice-writer"].provider, "libreoffice-common")
+        self.assertEqual(profiles.MUX_MANIFEST["libreoffice-writer"].dependencies, ("libreoffice-gtk",))
         for app_id, spec in profiles.MUX_MANIFEST.items():
             self.assertRegex(app_id, r"^[a-z0-9][a-z0-9._-]{0,63}$")
             self.assertTrue(spec.executable.startswith("/usr/"))

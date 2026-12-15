@@ -78,8 +78,8 @@ queue untouched.
 maps fixed slots to the reviewed manifest. The same channel order drives
 the boot profile and virtio endpoints. [combined.py](../../SheepShaver/tools/unclassic/applications/combined.py)
 checks archive hashes and identical signed indexes, rejects conflicting
-members, and caps the standard union at 320 APKs and 384 MiB of member
-data (`512` APKs and `640 MiB` for `--expanded`, with a `384` APK / `448 MiB`
+members, and caps the standard union at 384 APKs and 448 MiB of member
+data (`576` APKs and `704 MiB` for `--expanded`, with a `384` APK / `448 MiB`
 staging bound for Writer). Original archives supply icons and application
 identities (`EXPANDED` uses built-in 6-color RGBA and monochrome icon
 suites). Alpine resolves one signed offline desktop transaction (excluding
@@ -246,12 +246,15 @@ worker but omits the standalone Mac trial launcher. In that kit, press
 Command-T in Software Center and choose **Open** to start a document
 app immediately. Leave the installed kit and its state intact.
 
+For a standalone `--mux` desktop session (directly opening Firefox and Geany in
+**Gallery → Linux Applications** without Software Center):
+
 ```bash
 umask 077
 tools=SheepShaver/tools/unclassic
 apps="$tools/applications"
 out="$LAB/m1-build"
-mkdir -p "$out"
+mkdir -p "$out/state"
 bash "$apps/build.sh" "$out" "$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake"
 python3 "$tools/alpine/stage.py" --wayvnc --boot "$LAB/boot" --live "$ISO" --out "$out/repo.tar"
 COPYFILE_DISABLE=1 tar -cf "$out/site.tar" -C "$tools/web" index.html page.css type.html
@@ -262,9 +265,10 @@ python3 "$apps/shared.py" --mux firefox geany --build "$out" --state "$out/state
   --site "$out/site.tar" "$(awk '$2=="site.tar"{print $1}' "$out/media.pins")"
 ```
 
-(To stage legacy `packages.py` + `catalog.py` demos without `--wayvnc` trials, replace the `mousepad/build.sh` flow below — `applications/build.sh` now builds the unified `uc-mux` + `UnclassicApp.bin` binaries directly.)
-
-Open **Gallery → Linux Applications → Software Center**. The four tabs
+To use the Software Center catalogue instead, install both featured applications with
+`python3 "$apps/packages.py" --state "$out/state" --boot "$LAB/boot" --live "$ISO" --build "$out" install firefox galculator`
+and launch via `python3 "$apps/packages.py" ... library` so **Gallery → Linux Applications → Software Center**
+is mounted:
 distinguish different kinds of availability.
 
 - **Featured** keeps the two managed applications and Terminal.

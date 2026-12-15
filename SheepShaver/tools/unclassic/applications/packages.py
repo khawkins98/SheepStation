@@ -71,6 +71,7 @@ def install(args, root, previous, cancel):
         work = Path(scratch)
         args.out = work / "verified.tar"
         digest, plan, reply = stage.stage(args, work, cancel, desktop_receipt=True)
+        stage.verify_wayvnc_repo(args.out)
         apps = {name: receipt(name, plan, reply) for name in names}
         if any(apps[name] != version for name, version in previous.items()):
             raise SystemExit(
@@ -203,14 +204,20 @@ def main():
                 trials.prepare(args, root, digest, name, cancel)
             return
         if args.action == "install":
-            # Reinstall is a local no-op only for an intact archive. A new
-            # resolution still cannot upgrade any currently selected app.
+            # Reinstall is a local no-op only for an intact wayvnc-capable archive.
+            # Legacy grim-only archives are invalidated and restaged.
             archive = root / (digest + ".tar") if digest else None
-            if (
-                not set(args.names) <= apps.keys()
-                or not archive.is_file()
-                or shared.digest(archive) != digest
-            ):
+            valid_archive = bool(
+                archive is not None
+                and archive.is_file()
+                and shared.digest(archive) == digest
+            )
+            if valid_archive:
+                try:
+                    stage.verify_wayvnc_repo(archive)
+                except ValueError:
+                    valid_archive = False
+            if not set(args.names) <= apps.keys() or not valid_archive:
                 apps = install(args, root, apps, cancel)
         elif args.action == "remove" and apps:
             apps = {k: v for k, v in apps.items() if k not in args.names}
@@ -219,6 +226,7 @@ def main():
             if not apps:
                 parser.error("install an application first")
             args.repo = [root / (digest + ".tar"), digest]
+            stage.verify_wayvnc_repo(args.repo[0])
             args.site[0] = Path(args.site[0])
             if args.action in ("center", "volumes", "library", "workspace"):
                 args.volumes = args.action == "volumes"

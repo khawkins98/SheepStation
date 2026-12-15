@@ -79,8 +79,13 @@ class ConsoleTest(unittest.TestCase):
                 n: shared.digest(root / n)
                 for n in ("uc-mux", "terminal", "build/Terminal.bin", "build/UnclassicApp.bin")
             }
-            media = [root / "uc-mux", pins["uc-mux"]]
-            args = SimpleNamespace(build=root, repo=media, site=media)
+            from test_store import _wayvnc_repo_bytes
+
+            repo_tar = root / "repo.tar"
+            repo_tar.write_bytes(_wayvnc_repo_bytes())
+            repo_media = [repo_tar, shared.digest(repo_tar)]
+            site_media = [root / "uc-mux", pins["uc-mux"]]
+            args = SimpleNamespace(build=root, repo=repo_media, site=site_media)
             with (
                 patch.object(shared, "build_pins", return_value=pins),
                 patch("documents.mux_shortcuts_with_images", side_effect=lambda *a, **kw: ([], [])) as apps,

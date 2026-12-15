@@ -21,6 +21,12 @@ import time
 
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent))
+from alpine.images import (
+    INDEXES as INDEXES,
+    MIB as MIB,
+    _version_at_least as _version_at_least,
+    verify_wayvnc_repo as verify_wayvnc_repo,
+)
 import run
 _APPS_DIR = str(_HERE.parent / "applications")
 if _APPS_DIR not in sys.path:
@@ -28,11 +34,9 @@ if _APPS_DIR not in sys.path:
 from mousepad.profiles import MUX_MANIFEST, WAYVNC_DEFAULT_APPS, mux_stage_packages
 
 MIRROR = "https://dl-cdn.alpinelinux.org/alpine/v3.25/"
-INDEXES = ("main/aarch64/APKINDEX.tar.gz", "community/aarch64/APKINDEX.tar.gz")
 PACKAGES = "sway grim wtype wlrctl {app} font-dejavu xkeyboard-config dbus seatd libinput jq"
 APK = "apk --no-network --repositories-file /dev/null -X /repo/main -X /repo/community --no-progress"
 UNPACK = "mkdir /repo && tar -C /repo -xf /dev/vdb"
-MIB = 1 << 20
 
 
 # Separate from the normal catalogue. These archives can only be used
@@ -50,10 +54,15 @@ def commands(browser, *, applications=False, mousepad=False, trial=None, wayvnc=
     # package name or a desktop entry into the root shell.
     if sum(map(bool, (browser, applications, mousepad, trial is not None, wayvnc))) > 1:
         raise ValueError("conflicting package profiles")
-    if wayvnc or applications:
-        selected = WAYVNC_DEFAULT_APPS if wayvnc and wayvnc_apps is None else (
-            ("firefox", "galculator") if applications else tuple(wayvnc_apps)
-        )
+    if wayvnc or applications or (trial is None and not mousepad):
+        if wayvnc:
+            selected = WAYVNC_DEFAULT_APPS if wayvnc_apps is None else tuple(wayvnc_apps)
+        elif applications:
+            selected = ("firefox", "galculator")
+        elif browser:
+            selected = ("firefox",)
+        else:
+            selected = ("galculator",)
         for app_id in selected:
             if app_id not in MUX_MANIFEST:
                 raise ValueError(f"unapproved manifest app: {app_id}")
@@ -106,18 +115,6 @@ def fetch(root, name, limit):
     sp.run(["curl", "-q", "--proto", "=https", "--globoff", "-fsS", "--retry", "2",
             "--max-time", "90", "--max-filesize", str(limit), "-o", dest,
             MIRROR + name], check=True)
-
-
-def _version_at_least(version_bytes, minimum):
-    text = version_bytes.decode("ascii", "strict").split("-", 1)[0]
-    parts = []
-    for piece in text.split("."):
-        if not piece.isdigit():
-            return False
-        parts.append(int(piece))
-    while len(parts) < len(minimum):
-        parts.append(0)
-    return tuple(parts[: len(minimum)]) >= minimum
 
 
 def select_packages(root, resolution, *, writer=False, wayvnc=False):
@@ -235,7 +232,7 @@ def stage(args, root, cancel, *, desktop_receipt=False):
     archive(root, INDEXES, indexes)
     trial = getattr(args, "trial", None)
     wayvnc = getattr(args, "wayvnc", False)
-    wayvnc_mux = bool(wayvnc or args.applications)
+    wayvnc_mux = bool(trial is None and not args.mousepad)
     if desktop_receipt and (trial is not None or wayvnc):
         raise ValueError("standalone profile cannot populate a catalogue")
     resolve, install, verify = commands(

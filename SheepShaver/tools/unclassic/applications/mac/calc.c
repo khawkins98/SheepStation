@@ -341,6 +341,9 @@ static int sendShortcutKeyRaw(uint8_t mac_vkey, uint16_t modifiers, uint8_t ch)
         }
         if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) break;
     }
+    if (session.last_error == uc3_make_err(UC3_ERR_BUSY)) {
+        pendingReleaseReason = UC3_RELEASE_FOCUS_LOSS;
+    }
     return 0;
 }
 
@@ -519,7 +522,11 @@ static void pump(void)
             }
             if (pacq.flags & UC3_ACQ_FRAME) {
                 revision = pacq.revision;
-                uc3_present_dropped(&session, pacq.revision);
+                drawn = pacq.revision;
+                for (int retry = 0; retry < 4; ++retry) {
+                    if (uc3_present_dropped(&session, pacq.revision)) break;
+                    if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) break;
+                }
             }
             if (pacq.flags & UC3_ACQ_RESIZED) {
                 applyResize(pacq.resize_w, pacq.resize_h, 1);
@@ -970,8 +977,11 @@ int main(void)
                         GlobalToLocal(&mp);
                         clampPointToImage(&mp);
                         lastMousePt = mp;
-                        uc3_input_pointer(&session, UC3_INPUT_POINTER_BUTTON,
-                                          (uint16_t)mp.h, (uint16_t)mp.v, 0u);
+                        if (!uc3_input_pointer(&session, UC3_INPUT_POINTER_BUTTON,
+                                               (uint16_t)mp.h, (uint16_t)mp.v, 0u) &&
+                            session.last_error == uc3_make_err(UC3_ERR_BUSY)) {
+                            pendingReleaseReason = UC3_RELEASE_FOCUS_LOSS;
+                        }
                     }
                 }
                 break;
@@ -1021,6 +1031,8 @@ int main(void)
                     }
                     if (uc3_input_key(&session, UC3_INPUT_KEY_UP, vkey, 0u, mods, ch)) {
                         lastModifiers = mods;
+                    } else if (session.last_error == uc3_make_err(UC3_ERR_BUSY)) {
+                        pendingReleaseReason = UC3_RELEASE_FOCUS_LOSS;
                     }
                 }
                 break;

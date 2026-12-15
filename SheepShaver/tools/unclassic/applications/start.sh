@@ -19,6 +19,7 @@ case "$profile" in
             *T*D*) slots="T D";;
             *N*) slots="N";;
             *T*) slots="T";;
+            *D*) slots="D";;
             *) slots="";;
         esac
         if [ -f /tmp/managed-terminal ]; then

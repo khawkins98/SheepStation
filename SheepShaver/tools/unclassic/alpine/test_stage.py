@@ -26,10 +26,12 @@ class StageTest(unittest.TestCase):
             resolve, install, verify = stage.commands(browser)
             self.assertEqual(resolve.replace(" --simulate", ""), install)
             self.assertIn("apk --no-network", install)
-            self.assertIn(f"sway grim wtype wlrctl {app} font-dejavu xkeyboard-config", install)
+            for pkg in ("sway", "wayvnc", "neatvnc", "aml", app, "font-dejavu", "xkeyboard-config", "dbus"):
+                self.assertIn(pkg, install)
             self.assertTrue(verify.startswith(install + " && apk verify "))
-            self.assertIn(app, verify.partition("which ")[2].split())
+            self.assertIn("wayvnc --version", verify)
             self.assertNotIn(other, verify)
+            self.assertNotIn("grim", install)
 
     def test_companion_profiles(self):
         resolve, install, verify = stage.commands(False, applications=True)
@@ -155,6 +157,84 @@ class StageTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             stage.archive(self.root, [], second)
         self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_verify_wayvnc_repo_rejects_grim_only_and_old_versions(self):
+        import io
+        import tarfile
+
+        def write_repo(name, idx_entries, files):
+            repo_path = self.root / name
+            with tarfile.open(repo_path, "w") as tar:
+                main_idx = gzip.compress(b"\nP:sway\nV:1.10-r0\nA:aarch64\nS:4\n")
+                comm_idx = gzip.compress("".join(idx_entries).encode())
+                for arcname, payload in (
+                    (stage.INDEXES[0], main_idx),
+                    (stage.INDEXES[1], comm_idx),
+                    *files,
+                ):
+                    info = tarfile.TarInfo(arcname)
+                    info.size = len(payload)
+                    tar.addfile(info, io.BytesIO(payload))
+            return repo_path
+
+        good = write_repo(
+            "good.tar",
+            [
+                "\nP:wayvnc\nV:0.10.2-r0\nA:aarch64\nS:3\n",
+                "\nP:neatvnc\nV:1.0.4-r0\nA:aarch64\nS:3\n",
+                "\nP:aml\nV:1.0.0-r0\nA:aarch64\nS:3\n",
+            ],
+            [
+                ("main/aarch64/sway-1.10-r0.apk", b"sway"),
+                ("community/aarch64/wayvnc-0.10.2-r0.apk", b"wvn"),
+                ("community/aarch64/neatvnc-1.0.4-r0.apk", b"nvn"),
+                ("community/aarch64/aml-1.0.0-r0.apk", b"aml"),
+            ],
+        )
+        self.assertEqual(
+            stage.verify_wayvnc_repo(good),
+            {"wayvnc": "0.10.2-r0", "neatvnc": "1.0.4-r0", "aml": "1.0.0-r0"},
+        )
+
+        grim_only = write_repo(
+            "grim.tar",
+            ["\nP:grim\nV:1.4.1-r0\nA:aarch64\nS:4\n"],
+            [("main/aarch64/sway-1.10-r0.apk", b"sway"), ("community/aarch64/grim-1.4.1-r0.apk", b"grim")],
+        )
+        with self.assertRaisesRegex(ValueError, "wayvnc >= 0.9"):
+            stage.verify_wayvnc_repo(grim_only)
+
+        old_ver = write_repo(
+            "old.tar",
+            [
+                "\nP:wayvnc\nV:0.8.0-r0\nA:aarch64\nS:3\n",
+                "\nP:neatvnc\nV:1.0.4-r0\nA:aarch64\nS:3\n",
+                "\nP:aml\nV:1.0.0-r0\nA:aarch64\nS:3\n",
+            ],
+            [
+                ("community/aarch64/wayvnc-0.8.0-r0.apk", b"wvn"),
+                ("community/aarch64/neatvnc-1.0.4-r0.apk", b"nvn"),
+                ("community/aarch64/aml-1.0.0-r0.apk", b"aml"),
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "wayvnc >= 0.9"):
+            stage.verify_wayvnc_repo(old_ver)
+
+        size_mismatch = write_repo(
+            "bad_size.tar",
+            [
+                "\nP:wayvnc\nV:0.10.2-r0\nA:aarch64\nS:99\n",
+                "\nP:neatvnc\nV:1.0.4-r0\nA:aarch64\nS:3\n",
+                "\nP:aml\nV:1.0.0-r0\nA:aarch64\nS:3\n",
+            ],
+            [
+                ("community/aarch64/wayvnc-0.10.2-r0.apk", b"wvn"),
+                ("community/aarch64/neatvnc-1.0.4-r0.apk", b"nvn"),
+                ("community/aarch64/aml-1.0.0-r0.apk", b"aml"),
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "wayvnc >= 0.9"):
+            stage.verify_wayvnc_repo(size_mismatch)
 
 
 if __name__ == "__main__":

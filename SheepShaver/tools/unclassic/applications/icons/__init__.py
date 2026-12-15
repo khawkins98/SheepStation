@@ -112,6 +112,21 @@ PROFILES = {
 }
 
 
+def _valid_uprf_caps(caps: int) -> bool:
+    if not isinstance(caps, int) or isinstance(caps, bool) or not 0 <= caps <= 0x3F:
+        return False
+    roles = sum(bool(caps & bit) for bit in (0x01, 0x08, 0x10, 0x20))
+    if roles > 1:
+        return False
+    if (caps & (0x01 | 0x08)) and (caps & (0x02 | 0x04)):
+        return False
+    if (caps & 0x04) and not (caps & 0x02):
+        return False
+    if (caps & 0x20) and (caps & 0x04):
+        return False
+    return True
+
+
 def encode_uprf_v2(app_id, title, caps=0):
     """Encode an 'UPrf' v2 resource record for generic UnclassicApp.bin.
 
@@ -131,7 +146,7 @@ def encode_uprf_v2(app_id, title, caps=0):
         raise ValueError("invalid app_id for UPrf v2")
     if not 1 <= len(title_bytes) <= 31:
         raise ValueError("invalid title for UPrf v2")
-    if not isinstance(caps, int) or isinstance(caps, bool) or not 0 <= caps <= 0x3F:
+    if not _valid_uprf_caps(caps):
         raise ValueError("invalid caps for UPrf v2")
     return (
         b"2"

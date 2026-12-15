@@ -1,5 +1,7 @@
 """Classic package selection must not alter host approval or grant new slots."""
 
+import gzip
+import io
 import tarfile
 import tempfile
 import unittest
@@ -11,6 +13,30 @@ import shared
 from store import Selection
 
 
+def _wayvnc_repo_bytes() -> bytes:
+    stream = io.BytesIO()
+    main_idx = gzip.compress(b"\nP:sway\nV:1.10-r0\nA:aarch64\nS:4\n")
+    comm_idx = gzip.compress(
+        b"\nP:wayvnc\nV:0.10.2-r0\nA:aarch64\nS:3\n"
+        b"\nP:neatvnc\nV:1.0.4-r0\nA:aarch64\nS:3\n"
+        b"\nP:aml\nV:1.0.0-r0\nA:aarch64\nS:3\n"
+    )
+    members = [
+        ("main/aarch64/APKINDEX.tar.gz", main_idx),
+        ("community/aarch64/APKINDEX.tar.gz", comm_idx),
+        ("main/aarch64/sway-1.10-r0.apk", b"sway"),
+        ("community/aarch64/wayvnc-0.10.2-r0.apk", b"wvn"),
+        ("community/aarch64/neatvnc-1.0.4-r0.apk", b"nvn"),
+        ("community/aarch64/aml-1.0.0-r0.apk", b"aml"),
+    ]
+    with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for arcname, payload in members:
+            info = tarfile.TarInfo(arcname)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    return stream.getvalue()
+
+
 class StoreTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -19,6 +45,9 @@ class StoreTest(unittest.TestCase):
         self.approved = {"firefox": "1-r0", "galculator": "2-r0"}
         self.active = self.root / "active.json"
         self.active.write_bytes(b"untouched")
+        self.repo_tar = self.root / "repo-wayvnc.tar"
+        self.repo_tar.write_bytes(_wayvnc_repo_bytes())
+        self.repo_media = [self.repo_tar, shared.digest(self.repo_tar)]
 
     def selection(self):
         return Selection(self.root, self.approved, "a" * 64)
@@ -60,7 +89,7 @@ class StoreTest(unittest.TestCase):
         args = SimpleNamespace(
             build=self.root,
             state=self.root / "state",
-            repo=media,
+            repo=self.repo_media,
             site=media,
             volumes=True,
             action="workspace",
@@ -118,7 +147,7 @@ class StoreTest(unittest.TestCase):
         media = [self.root / "uc-mux", pins["uc-mux"]]
         args = SimpleNamespace(
             build=self.root,
-            repo=media,
+            repo=self.repo_media,
             site=media,
             volumes=True,
             action="workspace",
@@ -180,7 +209,7 @@ class StoreTest(unittest.TestCase):
             path.write_bytes(b"fixture")
             pins[name] = shared.digest(path)
         media = [self.root / "uc-mux", pins["uc-mux"]]
-        args = SimpleNamespace(build=self.root, repo=media, site=media)
+        args = SimpleNamespace(build=self.root, repo=self.repo_media, site=media)
         with (
             patch.object(shared, "build_pins", return_value=pins),
             patch("documents.mux_shortcuts_with_images", side_effect=lambda *a, **kw: ([], [])),
@@ -298,13 +327,29 @@ class StoreTest(unittest.TestCase):
         fake_png = {16: b"16", 32: b"32"}
         with (
             patch("mousepad.desktop.artwork", return_value=fake_png) as core_art,
-            patch.object(icons, "macbinary", side_effect=lambda tpl, lbl, pngs, slot: f"{slot}:{lbl}:{sorted(pngs)}".encode()) as mb,
+            patch.object(
+                icons,
+                "decorate_v2",
+                side_effect=lambda work, tmpl, rp, rd, *, app_id, title, package, icon_paths, caps=0, creator=None, app_digest=None, pngs=None: work
+                / f"{app_id}.bin",
+            ) as dec,
         ):
-            apps, images = documents.shortcuts(work, work, pin, archives)
+            apps, images = documents.mux_shortcuts_with_images(
+                work,
+                work,
+                self.repo_media,
+                pin,
+                tuple(documents.ALL_EDITORS.values()),
+                editor_archives=archives,
+                volume_share=True,
+            )
             self.assertEqual(core_art.call_count, 4)
             self.assertEqual(len(apps), 6)
             self.assertEqual(len(images), 6)
-            self.assertEqual([c.kwargs["slot"] for c in mb.call_args_list], ["M", "A", "G", "R", "L", "P"])
+            self.assertEqual(
+                [c.kwargs["caps"] for c in dec.call_args_list],
+                [0x06, 0x06, 0x06, 0x16, 0x06, 0x22],
+            )
             for pngs in images[4:]:
                 self.assertIn(16, pngs)
                 self.assertIn(32, pngs)

@@ -131,6 +131,18 @@ static void testProfileV1AndV2(void)
         assert(!strcmp(parsed.app_id, v2_roles[i].id));
         assert(!strcmp(parsed.title, v2_roles[i].title));
     }
+    const uint8_t bad_caps[] = {
+        0x40u,
+        UC_PROF_CAP_BROWSER | UC_PROF_CAP_CALC,
+        UC_PROF_CAP_BROWSER | UC_PROF_CAP_DOCUMENT,
+        UC_PROF_CAP_CALC | UC_PROF_CAP_VOLUME_SHARE,
+        UC_PROF_CAP_GAME | UC_PROF_CAP_VOLUME_SHARE,
+        UC_PROF_CAP_VOLUME_SHARE,
+    };
+    for (unsigned i = 0; i < sizeof bad_caps / sizeof bad_caps[0]; i++) {
+        len = makeUprfV2(v2, bad_caps[i], "geany", "Geany");
+        assert(!parseAppProfile(0x55303039u, v2, len, &parsed));
+    }
     len = makeUprfV2(v2, 0, "good_id.1-2", "Bad\nTitle");
     assert(!parseAppProfile(0x55634170u, v2, len, &parsed));
     v2[0] = '2'; v2[1] = 0; v2[2] = 0; v2[3] = 1; v2[4] = 'X';

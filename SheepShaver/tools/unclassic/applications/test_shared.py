@@ -302,10 +302,11 @@ class Pair(unittest.TestCase):
             duo.shared(
                 Path("/tmp/work"),
                 None,
-                {"T": Mock(), "L": Mock()},
+                {"T": Mock()},
                 self.cancel,
                 SimpleNamespace(boot="", live=""),
                 None,
+                app_ids=("libreoffice-writer",),
             )
         cmd = spawn.call_args.args[0]
         self.assertEqual(cmd[cmd.index("-m") + 1], "6144M")
@@ -369,6 +370,19 @@ class Pair(unittest.TestCase):
                 return gzip.compress(archive([(".PKGINFO", b"x")])) + gzip.compress(archive(files))
 
             blob = archive([
+                ("main/aarch64/APKINDEX.tar.gz", gzip.compress(b"\nP:sway\nV:1.10-r0\nA:aarch64\nS:4\n")),
+                (
+                    "community/aarch64/APKINDEX.tar.gz",
+                    gzip.compress(
+                        b"\nP:wayvnc\nV:0.10.2-r0\nA:aarch64\nS:3\n"
+                        b"\nP:neatvnc\nV:1.0.4-r0\nA:aarch64\nS:3\n"
+                        b"\nP:aml\nV:1.0.0-r0\nA:aarch64\nS:3\n"
+                    ),
+                ),
+                ("main/aarch64/sway-1.10-r0.apk", b"sway"),
+                ("community/aarch64/wayvnc-0.10.2-r0.apk", b"wvn"),
+                ("community/aarch64/neatvnc-1.0.4-r0.apk", b"nvn"),
+                ("community/aarch64/aml-1.0.0-r0.apk", b"aml"),
                 ("community/aarch64/firefox-161.0.1-r0.apk", make_apk([
                     ("usr/lib/firefox/browser/chrome/icons/default/default16.png", png(16)),
                     ("usr/lib/firefox/browser/chrome/icons/default/default32.png", png(32)),
@@ -512,11 +526,28 @@ class Pair(unittest.TestCase):
                 sock_path.unlink()
                 sock_path.write_bytes(b"foreign")
             self.assertEqual(sock_path.read_bytes(), b"foreign")
+            sock_path.unlink()
+
+            # Competing binders in the same directory serialize cleanly; exactly one wins.
+            def race_bind():
+                try:
+                    with ExitStack() as st:
+                        duo._bind_unix_socket(st, priv, "race")
+                        select.select([], [], [], 0.05)
+                        return "ok"
+                except RuntimeError as exc:
+                    return str(exc)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = list(pool.map(lambda _: race_bind(), range(2)))
+            self.assertEqual(sorted(outcomes), ["live listener already active", "ok"])
 
     def test_tenth_app_metadata_only_uses_fallback_artwork(self):
+        import gzip
+        import io
         import json
         import tarfile
-        from icons.test_icons import archive, read_resources, template
+        from icons.test_icons import read_resources, template
         from mousepad import profiles as uc_profiles
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -533,7 +564,24 @@ class Pair(unittest.TestCase):
             }
             (build / "pins").write_text("".join(f"{h}  {n}\n" for n, h in pins.items()))
             repo_tar = root / "repo.tar"
-            repo_tar.write_bytes(archive([("community/aarch64/dummy-1.0-r0.apk", b"x")]))
+            main_idx = gzip.compress(b"\nP:sway\nV:1.10-r0\nA:aarch64\nS:4\n")
+            comm_idx = gzip.compress(
+                b"\nP:wayvnc\nV:0.10.2-r0\nA:aarch64\nS:3\n"
+                b"\nP:neatvnc\nV:1.0.4-r0\nA:aarch64\nS:3\n"
+                b"\nP:aml\nV:1.0.0-r0\nA:aarch64\nS:3\n"
+            )
+            with tarfile.open(repo_tar, "w", format=tarfile.USTAR_FORMAT) as tar:
+                for arcname, payload in (
+                    ("main/aarch64/APKINDEX.tar.gz", main_idx),
+                    ("community/aarch64/APKINDEX.tar.gz", comm_idx),
+                    ("main/aarch64/sway-1.10-r0.apk", b"sway"),
+                    ("community/aarch64/wayvnc-0.10.2-r0.apk", b"wvn"),
+                    ("community/aarch64/neatvnc-1.0.4-r0.apk", b"nvn"),
+                    ("community/aarch64/aml-1.0.0-r0.apk", b"aml"),
+                ):
+                    info = tarfile.TarInfo(arcname)
+                    info.size = len(payload)
+                    tar.addfile(info, io.BytesIO(payload))
             repo_pin = duo.digest(repo_tar)
             site_tar = root / "site.tar"
             site_tar.write_bytes(b"site")
@@ -544,6 +592,22 @@ class Pair(unittest.TestCase):
                 repo=[repo_tar, repo_pin],
                 site=[site_tar, duo.digest(site_tar)],
             )
+            # Also confirm prepare_mux rejects a grim-only repo without wayvnc/neatvnc/aml.
+            grim_tar = root / "grim.tar"
+            with tarfile.open(grim_tar, "w", format=tarfile.USTAR_FORMAT) as tar:
+                for arcname, payload in (
+                    ("main/aarch64/APKINDEX.tar.gz", main_idx),
+                    ("community/aarch64/APKINDEX.tar.gz", gzip.compress(b"\nP:grim\nV:1-r0\nA:aarch64\nS:4\n")),
+                    ("community/aarch64/grim-1-r0.apk", b"grim"),
+                ):
+                    info = tarfile.TarInfo(arcname)
+                    info.size = len(payload)
+                    tar.addfile(info, io.BytesIO(payload))
+            bad_work = root / "bad_work"
+            bad_work.mkdir(mode=0o700)
+            bad_args = SimpleNamespace(build=build, repo=[grim_tar, duo.digest(grim_tar)], site=args.site)
+            with self.assertRaisesRegex(ValueError, "wayvnc >= 0.9"):
+                duo.prepare_mux(bad_args, bad_work, ("firefox",))
             tenth = uc_profiles._mux_entry("xournalpp", "Xournal", "xournalpp", "/usr/bin/xournalpp", caps=2)
             expanded_manifest = {**duo.MUX_MANIFEST, "xournalpp": tenth}
             with (

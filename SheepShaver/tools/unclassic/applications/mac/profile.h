@@ -29,7 +29,8 @@ enum {
     UC_PROF_CAP_VOLUME_SHARE = 1u << 2,
     UC_PROF_CAP_CALC         = 1u << 3,
     UC_PROF_CAP_VIEWER       = 1u << 4,
-    UC_PROF_CAP_GAME         = 1u << 5
+    UC_PROF_CAP_GAME         = 1u << 5,
+    UC_PROF_CAP_MASK         = 0x3Fu
 };
 
 enum {
@@ -85,6 +86,23 @@ static inline int uc_profile_valid_title_char(unsigned char c)
     return c >= 0x20u && c <= 0x7Eu;
 }
 
+static inline int uc_profile_valid_caps(uint8_t caps)
+{
+    if (caps & (uint8_t)~UC_PROF_CAP_MASK) return 0;
+    unsigned roles = ((caps & UC_PROF_CAP_BROWSER) ? 1u : 0u) +
+                     ((caps & UC_PROF_CAP_CALC) ? 1u : 0u) +
+                     ((caps & UC_PROF_CAP_VIEWER) ? 1u : 0u) +
+                     ((caps & UC_PROF_CAP_GAME) ? 1u : 0u);
+    if (roles > 1u) return 0;
+    if ((caps & (UC_PROF_CAP_BROWSER | UC_PROF_CAP_CALC)) &&
+        (caps & (UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE))) {
+        return 0;
+    }
+    if ((caps & UC_PROF_CAP_VOLUME_SHARE) && !(caps & UC_PROF_CAP_DOCUMENT)) return 0;
+    if ((caps & UC_PROF_CAP_GAME) && (caps & UC_PROF_CAP_VOLUME_SHARE)) return 0;
+    return 1;
+}
+
 /*
  * Parse either a legacy v1 6-byte 'UPrf' record (requiring matching creator)
  * or a generic v2 'UPrf' record (accepting any creator for 9th+ apps).
@@ -114,6 +132,7 @@ static inline int parseAppProfile(uint32_t creator, const void *record, size_t l
     if (b[0] == '2') {
         if (length < 4) return 0;
         uint8_t caps = b[1];
+        if (!uc_profile_valid_caps(caps)) return 0;
         uint8_t id_len = b[2];
         if (id_len == 0 || id_len > UC_PROF_MAX_APP_ID) return 0;
         if (length < (size_t)(4u + id_len)) return 0;

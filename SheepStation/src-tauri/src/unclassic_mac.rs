@@ -83,12 +83,12 @@ pub(crate) fn selected(profile: &vm::VmProfile) -> Option<&str> {
 pub(crate) const MAX_UNIX_SOCKET_PATH: usize = 103;
 
 pub(crate) fn runtime_dir(vm_dir: &std::path::Path) -> std::path::PathBuf {
-    let direct = vm_dir.join("unclassic");
+    let canonical = std::fs::canonicalize(vm_dir).unwrap_or_else(|_| vm_dir.to_path_buf());
+    let direct = canonical.join("unclassic");
     if direct.join("uc3").as_os_str().as_encoded_bytes().len() <= MAX_UNIX_SOCKET_PATH {
         return direct;
     }
     use sha2::{Digest, Sha256};
-    let canonical = std::fs::canonicalize(vm_dir).unwrap_or_else(|_| vm_dir.to_path_buf());
     let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
     let mut hex = String::with_capacity(16);
     for b in &digest[..8] {
@@ -99,7 +99,17 @@ pub(crate) fn runtime_dir(vm_dir: &std::path::Path) -> std::path::PathBuf {
     let uid = unsafe { libc::geteuid() };
     #[cfg(not(unix))]
     let uid = 0u32;
-    std::path::PathBuf::from(format!("/tmp/uc-vm-{uid}-{hex}"))
+    let tmp_root = std::fs::canonicalize("/tmp").unwrap_or_else(|_| {
+        #[cfg(target_os = "macos")]
+        {
+            std::path::PathBuf::from("/private/tmp")
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            std::path::PathBuf::from("/tmp")
+        }
+    });
+    tmp_root.join(format!("uc-vm-{uid}-{hex}"))
 }
 
 pub(crate) fn ensure_runtime_dir(vm_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
@@ -218,7 +228,27 @@ pub(crate) fn ensure_runtime_dir(vm_dir: &std::path::Path) -> Result<std::path::
         unsafe { libc::close(fd) };
         result?;
     }
-    Ok(dir)
+    let canonical = std::fs::canonicalize(&dir).map_err(|err| {
+        format!(
+            "Failed to canonicalize UnClassic runtime directory '{}': {err}",
+            dir.display()
+        )
+    })?;
+    if canonical != dir {
+        return Err(format!(
+            "UnClassic runtime directory '{}' is not canonical (resolved to '{}')",
+            dir.display(),
+            canonical.display()
+        ));
+    }
+    let canonical_sock_len = canonical.join("uc3").as_os_str().as_encoded_bytes().len();
+    if canonical_sock_len > MAX_UNIX_SOCKET_PATH {
+        return Err(format!(
+            "Canonical UnClassic runtime directory socket path exceeds {MAX_UNIX_SOCKET_PATH} bytes: {}",
+            canonical.display()
+        ));
+    }
+    Ok(canonical)
 }
 
 pub(crate) fn effective_exchange_disk<'a>(
@@ -474,7 +504,7 @@ mod tests {
 
         let mut cmd_no_companion = std::process::Command::new("/bin/echo");
         let dir = attach_managed_runtime(&mut cmd_no_companion, &vm_dir, None).unwrap();
-        assert_eq!(dir, vm_dir.join("unclassic"));
+        assert_eq!(dir, std::fs::canonicalize(&vm_dir).unwrap().join("unclassic"));
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         let args: Vec<String> = cmd_no_companion
@@ -554,17 +584,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
 
         let long_vm_dir = std::env::temp_dir().join(format!(
-            "uc-mac-very-long-vm-directory-name-exceeding-sun-path-limit-{}-{}",
+            "uc-mac-very-long-vm-directory-name-exceeding-sun-path-limit-and-日本語-utf8-{}-{}",
             std::process::id(),
             "x".repeat(70)
         ));
         let _ = std::fs::remove_dir_all(&long_vm_dir);
         std::fs::create_dir_all(&long_vm_dir).unwrap();
         let resolved = ensure_runtime_dir(&long_vm_dir).unwrap();
-        assert!(resolved.to_string_lossy().starts_with("/tmp/uc-vm-"));
+        let expected_prefix = std::fs::canonicalize("/tmp")
+            .unwrap()
+            .join("uc-vm-")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            resolved.to_string_lossy().starts_with(&expected_prefix),
+            "unexpected fallback dir: {}",
+            resolved.display()
+        );
+        assert_eq!(std::fs::canonicalize(&resolved).unwrap(), resolved);
         assert!(resolved.join("uc3").as_os_str().as_encoded_bytes().len() <= MAX_UNIX_SOCKET_PATH);
         let mode = std::fs::metadata(&resolved).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
+        // Verify Python's canonical absolute path check accepts the exact fallback path.
+        let provision_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/unclassic/applications");
+        let py_status = std::process::Command::new("python3")
+            .arg("-c")
+            .arg("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import provision; provision._canonical(Path(sys.argv[2]))")
+            .arg(&provision_dir)
+            .arg(&resolved)
+            .status()
+            .unwrap();
+        assert!(py_status.success(), "provision._canonical rejected resolved path");
         let _ = std::fs::remove_dir_all(&resolved);
         let _ = std::fs::remove_dir_all(&long_vm_dir);
     }

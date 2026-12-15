@@ -147,7 +147,6 @@ class MuxApp:
     icon_paths: MappingProxyType[int, str] = MappingProxyType({})
     dependencies: tuple[str, ...] = ()
     creator: bytes | None = None
-    provider: str | None = None
 
 
 def _mux_entry(
@@ -161,7 +160,6 @@ def _mux_entry(
     icon_paths: dict[int, str] | None = None,
     dependencies: tuple[str, ...] = (),
     creator: bytes | None = None,
-    provider: str | None = None,
 ) -> MuxApp:
     return MuxApp(
         app_id=app_id,
@@ -173,7 +171,6 @@ def _mux_entry(
         icon_paths=MappingProxyType(dict(icon_paths or {})),
         dependencies=dependencies,
         creator=creator,
-        provider=provider,
     )
 
 
@@ -265,7 +262,6 @@ MUX_MANIFEST = MappingProxyType(
             caps=CAP_DOCUMENT,
             dependencies=("libreoffice-gtk",),
             creator=b"UcWr",
-            provider="libreoffice-common",
         ),
         "gnome-2048": _mux_entry(
             "gnome-2048",
@@ -291,7 +287,7 @@ def _validate_mux_manifest():
             raise ValueError("invalid manifest title")
         if not re.fullmatch(r"/usr/(?:bin|lib/[A-Za-z0-9._-]+(?:/program)?)/[A-Za-z0-9._-]+", spec.executable):
             raise ValueError("invalid manifest executable")
-        for key in (spec.package, *spec.dependencies, *((spec.provider,) if spec.provider else ())):
+        for key in (spec.package, *spec.dependencies):
             if not re.fullmatch(pkg_re, key):
                 raise ValueError("invalid manifest package key")
         if not isinstance(spec.caps, int) or isinstance(spec.caps, bool) or not 0 <= spec.caps <= CAP_MASK:

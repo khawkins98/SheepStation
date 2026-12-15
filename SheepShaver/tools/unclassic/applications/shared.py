@@ -19,6 +19,9 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from alpine import stage as alpine_stage  # noqa: E402
 import app_prefs
 import catalog
 import documents
@@ -166,7 +169,7 @@ def mac_session(args, cmd):
 
 def shared(work, cmd, listeners, cancel, args, rec, *, owner=None, app_ids=None, socket_dir=None):
     launch = run.linux_args(args.boot, work, False, args.live, work / "assets", True)
-    if "L" in listeners or "libreoffice-writer" in (app_ids or ()):
+    if "libreoffice-writer" in (app_ids or ()):
         launch[launch.index("-m") + 1] = "6144M"
     launch += ["-device", "virtio-serial-device,id=ucport"]
 
@@ -425,6 +428,8 @@ def prepare(args, rec, work, selected=None, *, companion=False):
     for path in [args.repo, args.site]:
         if digest(path[0]) != path[1]:
             raise ValueError("media digest mismatch")
+    if app_ids:
+        alpine_stage.verify_wayvnc_repo(args.repo[0])
     workspace = (
         sharing
         and (
@@ -607,14 +612,14 @@ def main():
     return launch(args, cancel)
 
 
-def _unlink_owned_socket(sock_path: Path, st_dev: int, st_ino: int) -> None:
+def _unlink_owned_socket(dir_fd: int, name: str, st_dev: int, st_ino: int) -> None:
     try:
-        cur = os.lstat(sock_path)
+        cur = os.lstat(name, dir_fd=dir_fd)
     except FileNotFoundError:
         return
     if cur.st_dev == st_dev and cur.st_ino == st_ino and stat.S_ISSOCK(cur.st_mode):
         try:
-            sock_path.unlink()
+            os.unlink(name, dir_fd=dir_fd)
         except FileNotFoundError:
             pass
 
@@ -622,55 +627,75 @@ def _unlink_owned_socket(sock_path: Path, st_dev: int, st_ino: int) -> None:
 def _bind_unix_socket(
     stack: ExitStack, directory: Path, name: str, *, backlog: int = 16
 ) -> socket.socket:
+    if "/" in name or name in ("", ".", ".."):
+        raise ValueError("socket name must be a single path component")
     no_follow = getattr(os, "O_NOFOLLOW", 0)
     dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | no_follow)
-    try:
-        dir_st = os.fstat(dir_fd)
-        if (
-            not stat.S_ISDIR(dir_st.st_mode)
-            or dir_st.st_uid != os.geteuid()
-            or (dir_st.st_mode & 0o077) != 0
-        ):
-            raise RuntimeError("socket directory must be a private directory owned by user")
-    finally:
-        os.close(dir_fd)
+    stack.callback(os.close, dir_fd)
+    dir_st = os.fstat(dir_fd)
+    if (
+        not stat.S_ISDIR(dir_st.st_mode)
+        or dir_st.st_uid != os.geteuid()
+        or (dir_st.st_mode & 0o077) != 0
+    ):
+        raise RuntimeError("socket directory must be a private directory owned by user")
 
     sock_path = directory / name
     if len(os.fsencode(str(sock_path))) >= 104:
         raise ValueError(f"Unix socket path exceeds 103 bytes: {sock_path}")
 
+    # Serialize competing binders in the same directory and verify socket
+    # identity via dir_fd immediately before any unlink.
+    lock_fd = os.open(
+        ".uc-bind.lock",
+        os.O_CREAT | os.O_RDWR | no_follow,
+        0o600,
+        dir_fd=dir_fd,
+    )
     try:
-        st = os.lstat(sock_path)
-    except FileNotFoundError:
-        st = None
-    if st is not None:
-        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid():
-            raise RuntimeError("refusing to replace non-socket or unowned path")
-        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        live = True
+        lock_st = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_st.st_mode) or lock_st.st_uid != os.geteuid():
+            raise RuntimeError("socket directory lock file must be a user-owned regular file")
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
         try:
-            probe.setblocking(False)
-            probe.connect(str(sock_path))
+            st = os.lstat(name, dir_fd=dir_fd)
         except FileNotFoundError:
-            live = False
-        except ConnectionRefusedError:
-            live = False
-        except OSError as exc:
-            if exc.errno in (errno.ECONNREFUSED, errno.ENOENT):
+            st = None
+        if st is not None:
+            if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid():
+                raise RuntimeError("refusing to replace non-socket or unowned path")
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            live = True
+            try:
+                probe.setblocking(False)
+                probe.connect(str(sock_path))
+            except FileNotFoundError:
                 live = False
-        finally:
-            probe.close()
-        if live:
-            raise RuntimeError("live listener already active")
-        sock_path.unlink(missing_ok=True)
+            except ConnectionRefusedError:
+                live = False
+            except OSError as exc:
+                if exc.errno in (errno.ECONNREFUSED, errno.ENOENT):
+                    live = False
+            finally:
+                probe.close()
+            if live:
+                raise RuntimeError("live listener already active")
+            cur = os.lstat(name, dir_fd=dir_fd)
+            if cur.st_dev != st.st_dev or cur.st_ino != st.st_ino or not stat.S_ISSOCK(cur.st_mode):
+                raise RuntimeError("socket path changed concurrently")
+            os.unlink(name, dir_fd=dir_fd)
 
-    s = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
-    s.bind(str(sock_path))
-    os.chmod(sock_path, 0o600)
-    s.listen(backlog)
-    bound_st = os.lstat(sock_path)
-    stack.callback(_unlink_owned_socket, sock_path, bound_st.st_dev, bound_st.st_ino)
-    return s
+        s = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        s.bind(str(sock_path))
+        os.chmod(sock_path, 0o600)
+        s.listen(backlog)
+        bound_st = os.lstat(name, dir_fd=dir_fd)
+        if not stat.S_ISSOCK(bound_st.st_mode) or bound_st.st_uid != os.geteuid():
+            raise RuntimeError("bound socket identity mismatch")
+        stack.callback(_unlink_owned_socket, dir_fd, name, bound_st.st_dev, bound_st.st_ino)
+        return s
+    finally:
+        os.close(lock_fd)
 
 
 def bind_uc3(
@@ -707,6 +732,7 @@ def prepare_mux(args, work: Path, app_ids=("firefox", "geany"), *, shells=False,
     for path in (args.repo, args.site):
         if digest(path[0]) != path[1]:
             raise ValueError("media digest mismatch")
+    alpine_stage.verify_wayvnc_repo(args.repo[0])
     for app_id in app_ids:
         if app_id not in MUX_MANIFEST:
             raise ValueError(f"unapproved manifest app: {app_id}")

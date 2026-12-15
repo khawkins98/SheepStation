@@ -10,14 +10,15 @@ import re
 import tarfile
 
 import trials
+from alpine import stage
 from alpine.stage import INDEXES, MIB
 from mousepad.profiles import ALL_MANAGED, EXPANDED, MANIFEST as MANIFEST
 from shared import digest
 
-# Each stage transaction is still limited to 256 APKs and 256 MiB (except
-# standalone Writer at 384/448). The four base trials plus the featured pair
-# need <= 320 APKs / 384 MiB; expanded workspaces adding Writer + 2048 need
-# <= 512 APKs / 640 MiB on the RAM-backed guest.
+# Each stage transaction is bounded to 256 APKs / 256 MiB (320 / 384 MiB
+# for wayvnc+apps and 384 / 448 MiB for standalone Writer). Standard combined
+# unions permit <= 384 APKs / 448 MiB; expanded workspaces adding Writer + 2048
+# permit <= 576 APKs / 704 MiB on the RAM-backed guest.
 MAX_APKS = 384
 MAX_BYTES = 448 * MIB
 EXPANDED_MAX_APKS = 576
@@ -97,6 +98,7 @@ def prepare(work, base, names):
         or digest(path) != pin
     ):
         raise ValueError("unapproved base archive")
+    stage.verify_wayvnc_repo(path)
     sources = [("base", path, 320, 384 * MIB)]
     for name in sorted(names):
         approved = trials.approval(path.parent, pin, name)

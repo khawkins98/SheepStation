@@ -27,7 +27,7 @@ if __name__ == "__main__":
 import catalog
 import featured
 import workspace
-from alpine.images import INITRD, KERNEL, LIVE
+from alpine.images import INITRD, KERNEL, LIVE, verify_wayvnc_repo
 from mousepad.profiles import EXPANDED, MANIFEST
 
 # Desktop mode needs only the shared launchers and the document worker.
@@ -343,6 +343,7 @@ def export(source: Path, destination: Path, system_sha256: str, *, raw=None) -> 
             name: _file(path, _limit(name))
             for name, (path, _) in inputs.items()
         }
+        verify_wayvnc_repo(inputs["packages/base.tar"][0])
         # A misconfigured system path could point at a different person's
         # same-sized working disk. Reject before creating even a partial kit.
         with _payload(inputs["system.dsk"][0], sizes["system.dsk"]) as clean:
@@ -409,6 +410,7 @@ def _manifest(source, sha256):
             raise ValueError("unexpected setup folder contents")
     if set(os.listdir(source)) != {name for name in expected if "/" not in name}:
         raise ValueError("unexpected setup contents")
+    verify_wayvnc_repo(source / "packages/base.tar")
     return files
 
 

@@ -226,10 +226,10 @@ class FinderIcons(unittest.TestCase):
             encode_uprf_v2("app.9_ok-id", "Title", 2),
             b"2\x02\x0bapp.9_ok-id\x05Title",
         )
-        for caps in (0x01, 0x06, 0x08, 0x12, 0x16, 0x22, 0x3F):
+        for caps in (0x00, 0x01, 0x02, 0x06, 0x08, 0x12, 0x16, 0x22):
             encoded = encode_uprf_v2("app", "Title", caps)
             self.assertEqual(encoded[1], caps)
-        for bad_caps in (-1, 0x40, True):
+        for bad_caps in (-1, 0x04, 0x09, 0x0A, 0x24, 0x3F, 0x40, True):
             with self.assertRaises(ValueError):
                 encode_uprf_v2("app", "Title", bad_caps)
         for bad in ("", "Firefox", ".hidden", "-dash", "a" * 65, "bad id"):

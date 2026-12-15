@@ -1,3 +1,4 @@
+import gzip
 import io
 from pathlib import Path
 import tarfile
@@ -7,8 +8,24 @@ from unittest.mock import patch
 
 import combined
 
-INDEXES = [(name, name.encode()) for name in combined.INDEXES]
+INDEXES = [
+    ("main/aarch64/APKINDEX.tar.gz", gzip.compress(b"\nP:sway\nV:1-r0\nA:aarch64\nS:6\n")),
+    (
+        "community/aarch64/APKINDEX.tar.gz",
+        gzip.compress(
+            b"\nP:wayvnc\nV:0.10.2-r0\nA:aarch64\nS:3\n"
+            b"\nP:neatvnc\nV:1.0.4-r0\nA:aarch64\nS:3\n"
+            b"\nP:aml\nV:1.0.0-r0\nA:aarch64\nS:3\n"
+        ),
+    ),
+]
 SHARED = ("main/aarch64/sway-1-r0.apk", b"shared")
+WAYVNC = [
+    ("community/aarch64/wayvnc-0.10.2-r0.apk", b"wvn"),
+    ("community/aarch64/neatvnc-1.0.4-r0.apk", b"nvn"),
+    ("community/aarch64/aml-1.0.0-r0.apk", b"aml"),
+]
+BASE_MEMBERS = [*INDEXES, SHARED, *WAYVNC]
 EDITOR = ("community/aarch64/mousepad-1-r0.apk", b"editor")
 
 
@@ -17,7 +34,7 @@ class Combined(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.base = self.archive(None, [*INDEXES, SHARED])
+        self.base = self.archive(None, BASE_MEMBERS)
         self.target = self.root / "combined.tar"
 
     def archive(self, name, members):
@@ -43,7 +60,7 @@ class Combined(unittest.TestCase):
 
     def test_all_profiles_reproducible_originals_intact(self):
         names = tuple(combined.MANIFEST)
-        expected = dict([*INDEXES, SHARED])
+        expected = dict(BASE_MEMBERS)
         originals = [self.base]
         for name in names:
             apk = (f"community/aarch64/{name}-1-r0.apk", name.encode())
@@ -98,9 +115,10 @@ class Combined(unittest.TestCase):
 
     def test_bounds_apply_to_union(self):
         self.archive("mousepad", [*INDEXES, SHARED, EDITOR])
+        base_size = sum(len(b) for _, b in BASE_MEMBERS)
         for setting in (
-            {"MAX_APKS": 1},
-            {"MAX_BYTES": sum(len(b) for _, b in [*INDEXES, SHARED])},
+            {"MAX_APKS": len(WAYVNC) + 1},
+            {"MAX_BYTES": base_size},
         ):
             with (
                 patch.multiple(combined, **setting),
@@ -108,19 +126,25 @@ class Combined(unittest.TestCase):
             ):
                 self.prepare("mousepad")
             self.assertFalse(self.target.exists())
-        with patch.object(combined, "MAX_APKS", 2):
+        with patch.object(combined, "MAX_APKS", len(WAYVNC) + 2):
             self.prepare("mousepad")
 
     def test_expanded_set_uses_expanded_bounds_without_widening_core(self):
         names = tuple(combined.ALL_MANAGED)
-        expected = dict([*INDEXES, SHARED])
+        expected = dict(BASE_MEMBERS)
         for name in names:
             apk = (f"community/aarch64/{name}-1-r0.apk", name.encode())
             expected.update([apk])
             self.archive(name, [*INDEXES, SHARED, apk])
-        with patch.object(combined, "MAX_APKS", 2):
+        with patch.object(combined, "MAX_APKS", len(WAYVNC) + 2):
             with self.assertRaisesRegex(ValueError, "limit"):
                 self.prepare(*combined.MANIFEST)
             path, _ = self.prepare(*names)
             with tarfile.open(path) as tar:
                 self.assertEqual(len(tar.getmembers()), len(expected))
+
+    def test_reject_grim_only_base_archive(self):
+        grim_base = self.archive(None, [*INDEXES, SHARED])
+        self.archive("mousepad", [*INDEXES, EDITOR])
+        with self.assertRaisesRegex(ValueError, "wayvnc >= 0.9"):
+            combined.prepare(self.root, grim_base, ("mousepad",))

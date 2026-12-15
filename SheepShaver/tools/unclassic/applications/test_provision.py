@@ -1,9 +1,12 @@
 """Synthetic, offline provisioning. No sample or developer media required."""
 
+import gzip
 import hashlib
+import io
 import json
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 import tempfile
 import unittest
@@ -20,6 +23,38 @@ import workspace
 
 def pin(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def valid_wayvnc_base_tar(*, include_wayvnc=True):
+    stream = io.BytesIO()
+    main_idx = gzip.compress(b"\nP:sway\nV:1.10-r0\nA:aarch64\nS:4\n")
+    comm_pkgs = (
+        "\nP:wayvnc\nV:0.10.2-r0\nA:aarch64\nS:3\n"
+        "\nP:neatvnc\nV:1.0.4-r0\nA:aarch64\nS:3\n"
+        "\nP:aml\nV:1.0.0-r0\nA:aarch64\nS:3\n"
+        if include_wayvnc
+        else "\nP:grim\nV:1.4.1-r0\nA:aarch64\nS:4\n"
+    )
+    comm_idx = gzip.compress(comm_pkgs.encode())
+    members = [
+        ("main/aarch64/APKINDEX.tar.gz", main_idx),
+        ("community/aarch64/APKINDEX.tar.gz", comm_idx),
+        ("main/aarch64/sway-1.10-r0.apk", b"sway"),
+    ]
+    if include_wayvnc:
+        members += [
+            ("community/aarch64/wayvnc-0.10.2-r0.apk", b"wvn"),
+            ("community/aarch64/neatvnc-1.0.4-r0.apk", b"nvn"),
+            ("community/aarch64/aml-1.0.0-r0.apk", b"aml"),
+        ]
+    else:
+        members += [("community/aarch64/grim-1.4.1-r0.apk", b"grim")]
+    with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for arcname, payload in members:
+            info = tarfile.TarInfo(arcname)
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+    return stream.getvalue()
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires APFS clonefile")
@@ -63,8 +98,9 @@ class Provision(unittest.TestCase):
             sha256=pin(b"site.tar"),
         )
         (self.kit / "kit.json").write_text(json.dumps(self.config))
-        self.digest = pin(b"base")
-        (self.root / (self.digest + ".tar")).write_bytes(b"base")
+        base_blob = valid_wayvnc_base_tar(include_wayvnc=True)
+        self.digest = pin(base_blob)
+        (self.root / (self.digest + ".tar")).write_bytes(base_blob)
         packages.publish(
             self.root, {"galculator": "2-r1", "firefox": "1-r2"}, self.digest
         )
@@ -482,6 +518,43 @@ class Provision(unittest.TestCase):
         (target / "pins").write_text(f"{pin(b'legacy')}  helper\n")
         with self.assertRaisesRegex(ValueError, "legacy UnClassic helper kit is retired"):
             p.check_installed(target)
+
+    def test_rejects_grim_only_legacy_base_tar_on_export_probe_and_install(self):
+        grim_blob = valid_wayvnc_base_tar(include_wayvnc=False)
+        grim_digest = pin(grim_blob)
+        grim_path = self.root / f"{grim_digest}.tar"
+        grim_path.write_bytes(grim_blob)
+        old_digest = self.digest
+        old_path = self.root / f"{old_digest}.tar"
+        old_path.unlink()
+        for name in p.MANIFEST:
+            old_ptr = self.root / f"approved-{name}-{old_digest}"
+            (self.root / f"approved-{name}-{grim_digest}").write_text(old_ptr.read_text())
+            old_ptr.unlink()
+        packages.publish(self.root, {"galculator": "2-r1", "firefox": "1-r2"}, grim_digest)
+        with self.assertRaisesRegex(ValueError, "wayvnc >= 0.9"):
+            p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        self.assertFalse(self.bundle.exists())
+
+        # Restore wayvnc base to create valid bundle, then tamper bundle base.tar with grim-only tar.
+        packages.publish(self.root, {"galculator": "2-r1", "firefox": "1-r2"}, old_digest)
+        old_path.write_bytes(valid_wayvnc_base_tar(include_wayvnc=True))
+        for name in p.MANIFEST:
+            old_ptr = self.root / f"approved-{name}-{grim_digest}"
+            (self.root / f"approved-{name}-{old_digest}").write_text(old_ptr.read_text())
+        p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        manifest = self.bundle / "manifest.json"
+        data = json.loads(manifest.read_bytes())
+        data["files"]["packages/base.tar"] = dict(size=len(grim_blob), sha256=grim_digest)
+        (self.bundle / "packages/base.tar").write_bytes(grim_blob)
+        raw = p._json(data)
+        manifest.write_bytes(raw)
+        tampered_pin = pin(raw)
+        with self.assertRaisesRegex(ValueError, "wayvnc >= 0.9"):
+            p.probe(self.bundle, tampered_pin)
+        with self.assertRaisesRegex(ValueError, "wayvnc >= 0.9"):
+            p.install(self.bundle, self.fresh, tampered_pin)
+        self.assertFalse(self.fresh.exists())
 
     def install_workspace(self):
         parent = self.base / "installer"

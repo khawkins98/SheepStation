@@ -68,11 +68,17 @@ class Packages(unittest.TestCase):
                 self.fail("writer admitted during use")
 
     def stage(self, args, work, cancel, *, desktop_receipt):
+        from test_store import _wayvnc_repo_bytes
+
         self.assertTrue(desktop_receipt and args.browser and not args.applications)
-        args.out.write_bytes(b"signed")
-        return "a" * 64, PLAN, reply()
+        blob = _wayvnc_repo_bytes()
+        args.out.write_bytes(blob)
+        return p.shared.digest(args.out), PLAN, reply()
 
     def test_transaction(self):
+        from test_store import _wayvnc_repo_bytes
+
+        blob = _wayvnc_repo_bytes()
         cancel = SimpleNamespace(signum=0)
         with (
             patch.object(p.stage, "stage", self.stage),
@@ -88,8 +94,9 @@ class Packages(unittest.TestCase):
             self.assertEqual(p.current(self.root), (old, "b" * 64))
             icons.side_effect = None
             apps = p.install(self.args, self.root, {}, cancel)
-            self.assertEqual(p.current(self.root), (apps, "a" * 64))
-            self.assertEqual((self.root / ("a" * 64 + ".tar")).read_bytes(), b"signed")
+            digest = p.shared.digest(self.root / (p.current(self.root)[1] + ".tar"))
+            self.assertEqual(p.current(self.root), (apps, digest))
+            self.assertEqual((self.root / (digest + ".tar")).read_bytes(), blob)
 
     def test_untrusted_catalogue(self):
         for apps, digest in (
@@ -101,9 +108,16 @@ class Packages(unittest.TestCase):
                 p.current(self.root)
 
     def test_remove_preserves_other_slot(self):
+        from test_store import _wayvnc_repo_bytes
+
+        blob = _wayvnc_repo_bytes()
         apps = {"firefox": "161.0-r0", "galculator": "2.1.4-r5"}
         with p.catalog._locked(self.root, packages=True, write=True) as root:
-            p.publish(root, apps, "a" * 64)
+            repo = root / "tmp.tar"
+            repo.write_bytes(blob)
+            digest = p.shared.digest(repo)
+            repo.rename(root / f"{digest}.tar")
+            p.publish(root, apps, digest)
         cmd = ["packages.py", "--state", str(self.root)]
         with patch("sys.argv", cmd + ["remove", "firefox"]):
             p.main()
@@ -162,8 +176,20 @@ class Packages(unittest.TestCase):
             repair.assert_called_once()
             repair.reset_mock()
             digest = p.shared.digest(archive)
-            archive.rename(root / (digest + ".tar"))
+            renamed = root / (digest + ".tar")
+            archive.rename(renamed)
             p.publish(root, {"firefox": "161.0-r0"}, digest)
+            # Legacy non-wayvnc archive matching hash must still trigger restaging/repair.
+            p.main()
+            repair.assert_called_once()
+            repair.reset_mock()
+            renamed.unlink()
+            from test_store import _wayvnc_repo_bytes
+            good = root / "good.tar"
+            good.write_bytes(_wayvnc_repo_bytes())
+            good_digest = p.shared.digest(good)
+            good.rename(root / (good_digest + ".tar"))
+            p.publish(root, {"firefox": "161.0-r0"}, good_digest)
             p.main()
             repair.assert_not_called()
 
