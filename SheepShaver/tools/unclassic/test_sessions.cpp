@@ -384,11 +384,9 @@ int main() {
     assert(b.dispatch("[UNCLASSIC2]WT00000000", 22, regs) && regs[0] == 0);
     assert(!b.dispatch("[NOT-UNCLASSIC]", 15, regs));
 
-    // List and InstallRequest return UC3_ERR_UNSUPPORTED.
-    assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, {}), regs) ==
-           uc3_make_err(UC3_ERR_UNSUPPORTED));
-    assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, {}), regs) ==
-           uc3_make_err(UC3_ERR_UNSUPPORTED));
+    // Unknown opcode without an active session returns UC3_ERR_NO_SESSION.
+    assert(callBridge(b, buildReq('?', 0, 0, 0, 0, {}), regs) ==
+           uc3_make_err(UC3_ERR_NO_SESSION));
 
     // Above-RAM discontiguous guest address (like #1691: 0x102d5e00).
     constexpr uint32_t kFbAddr = 0x102d5e00u;
@@ -2129,6 +2127,56 @@ int main() {
                 close(ss[i].peer);
             }
         }
+    }
+
+    // 14. Milestone 2: UC3_OP_LIST & UC3_OP_INSTALL_REQ non-blocking control channel & range checks.
+    {
+        std::vector<uint8_t> lp(8);
+        uc3_put_be32(lp.data() + 0, 0x00001000u); // LowMem < 0x2000 must be refused!
+        uc3_put_be32(lp.data() + 4, 256u);
+        assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, lp), regs) ==
+               uc3_make_err(UC3_ERR_FORBIDDEN_RANGE));
+
+        const uint32_t ctrl_va = 0x05800000u;
+        const uint32_t ctrl_cap = 256u;
+        mem.mapRange(ctrl_va, ctrl_cap, 0x00u);
+        uc3_put_be32(lp.data() + 0, ctrl_va);
+        uc3_put_be32(lp.data() + 4, ctrl_cap);
+        assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, lp), regs) ==
+               uc3_make_err(UC3_ERR_NOT_READY));
+        int ctrl_peer = accept(uc3_listener, nullptr, nullptr);
+        assert(ctrl_peer >= 0);
+        auto lreq = recvHostPacket(ctrl_peer);
+        assert(lreq.type == UC3H_LIST && lreq.payload.empty());
+
+        std::vector<uint8_t> lreply_body = {0, 1, 'g', 'e', 'a', 'n', 'y'};
+        auto lreply = buildHostPacket(UC3H_LIST_REPLY, 1u, lreply_body);
+        assert(send(ctrl_peer, lreply.data(), lreply.size(), 0) == ssize_t(lreply.size()));
+        assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, lp), regs) == uc3_make_ok(1u));
+        assert(regs[1] == lreply_body.size() && regs[2] == lreply_body.size());
+        assert(mem.readGuest(ctrl_va, lreply_body.size()) == lreply_body);
+
+        // UC3_OP_INSTALL_REQ with truncated destination buffer checks written < total.
+        const uint8_t fp_id[] = "org.gnome.Calculator";
+        std::vector<uint8_t> ip(10u + sizeof(fp_id) - 1u);
+        uc3_put_be32(ip.data() + 0, ctrl_va);
+        uc3_put_be32(ip.data() + 4, 4u);
+        ip[8] = 1u;
+        ip[9] = uint8_t(sizeof(fp_id) - 1u);
+        memcpy(ip.data() + 10, fp_id, sizeof(fp_id) - 1u);
+        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip), regs) ==
+               uc3_make_err(UC3_ERR_NOT_READY));
+        auto ireq = recvHostPacket(ctrl_peer);
+        assert(ireq.type == UC3H_INSTALL_REQ && ireq.payload.size() == 2u + sizeof(fp_id) - 1u);
+        std::vector<uint8_t> ireply_body = {1u, 'O', 'K', '!', 'X', 'Y', 'Z'};
+        auto ireply = buildHostPacket(UC3H_INSTALL_REPLY, 0u, ireply_body);
+        assert(send(ctrl_peer, ireply.data(), ireply.size(), 0) == ssize_t(ireply.size()));
+        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip), regs) == uc3_make_ok(0u));
+        assert(regs[1] == 4u && regs[2] == ireply_body.size());
+        assert(mem.readGuest(ctrl_va, 4u) == std::vector<uint8_t>(ireply_body.begin(), ireply_body.begin() + 4));
+
+        close(ctrl_peer);
+        b.reset();
     }
 
     close(uc3_listener);

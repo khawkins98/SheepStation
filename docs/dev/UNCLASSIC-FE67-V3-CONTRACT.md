@@ -44,7 +44,8 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 | `ClipboardOp` | `'C'` | `flags=Uc3ClipOp`; `PUT`: `buf_addr(be32), byte_len(be32)`; `GET`: `buf_addr(be32), cap_len(be32)`; `ARM_COPY`: empty | `PUT`: `D0=ok`; `ARM`: `D0=ok`, `D1=req_id`; `GET`: `D0=ok`, `D1=written`, `D2=total` |
 | `Pause` | `'U'` | empty (`flags`: `1`=pause, `0`=resume) | `D0=ok`, `D1=paused` |
 | `Close` | `'X'` | empty | `D0=ok` |
-| `List` / `InstallRequest` | `'L'` / `'N'` | Reserved for Milestone 2 (`UC3_ERR_UNSUPPORTED` in M1) | `D0=err` |
+| `List` | `'L'` | `buf_addr(be32), buf_cap(be32)` | `D0=ok \| count` (`UC3_ERR_NOT_READY` while pending), `D1=written`, `D2=total` |
+| `InstallRequest` | `'N'` | `buf_addr(be32), buf_cap(be32), op_kind(u8: 1=install,0=uninstall), flatpak_id_len(u8), flatpak_id` | `D0=ok \| status` (`UC3_ERR_NOT_READY` while pending), `D1=written`, `D2=total` |
 
 ### 1.4 Guest Memory & Coherent VM-ON Invariants
 
@@ -78,11 +79,15 @@ Each `Open` creates one `AF_UNIX` `SOCK_STREAM` connection framed as `[type: u16
   - `UC3H_CLOSE (13)`: empty
   - `UC3H_MENU (14)`: `active(u8)`
   - `UC3H_REFRESH (15)`: empty (bounded full-frame refresh request on `Acquire` `flags=1`)
+  - `UC3H_LIST (16)`: empty (request installed + manifest catalog entries and Classic icon suites)
+  - `UC3H_INSTALL_REQ (18)`: `op_kind(u8), flatpak_id_len(u8), flatpak_id`
 - **Host -> Emulator**:
   - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by `rect_count` rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` in `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`). Header `flags` echoes the active `resize_seq`; mismatched frames are dropped and acknowledged with `UC3H_PRESENT_DROPPED`.
   - `UC3H_RESIZED (3)`: `width(u16), height(u16), flags(u16)`
   - `UC3H_CLOSED (4)`: `reason(u32)` (`0` = graceful Linux app exit, `1` = protocol/mux error, `2` = Linux app/compositor crash or unconfirmed close, `3` = transport EOF / truncated frame)
   - `UC3H_CLIP_DATA (11)`: UTF-8 bytes (emitted ONLY after `UC3H_CLIP_ARM_COPY` + `ServerCutText`).
+  - `UC3H_LIST_REPLY (17)`: `flags=count(u16)`, payload `[count(u16)][items...]` (including 1600-byte Classic icon suites).
+  - `UC3H_INSTALL_REPLY (19)`: `flags=status(0=ok,1=denied,2=error)`, payload `[ok(u8)][item or err_len(u16)+err]`.
 
 ---
 

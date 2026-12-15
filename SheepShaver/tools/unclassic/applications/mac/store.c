@@ -1,8 +1,17 @@
 #define UNCLASSIC_STORE 1
 #include "../../mac/bridge.h"
+#define UNCLASSIC_HAVE_STUB 1
+#include "bridge.h"
 #include "store_library.h"
+#include "store_clone.h"
 #include "shortcut.h"
 #include <stdio.h>
+
+static Uc3Session v3Ctrl;
+static uint8_t v3Buf[65536];
+static UcCatalogItem v3Items[24];
+static size_t v3Count;
+static int v3Mode, v3ListPending, v3InstallPending;
 
 static WindowPtr window;
 static ControlHandle launch[appCount], change[2], undo;
@@ -218,8 +227,44 @@ static void begin(char value)
 
 // One outstanding request. Keep the last confirmed state visible until
 // the host acknowledges the new mask. Never infer success from a write.
+static void pollV3Store(void)
+{
+    uint32_t written = 0, total = 0;
+    uint16_t flags = 0;
+    if (v3ListPending) {
+        if (uc3_list(&v3Ctrl, (uint32_t)(uintptr_t)v3Buf, (uint32_t)sizeof v3Buf,
+                     &written, &total, &flags)) {
+            v3ListPending = 0;
+            v3Mode = 1;
+            v3Count = 0;
+            (void)uc_parse_list_reply(v3Buf, written, v3Items, 24u, &v3Count);
+            busy = 0;
+            offline = 0;
+            InvalRect(&window->portRect);
+        } else if (!uc3_last_err_is(&v3Ctrl, UC3_ERR_NOT_READY)) {
+            v3ListPending = 0;
+        }
+    }
+    if (v3InstallPending) {
+        if (uc3_install_req(&v3Ctrl, (uint32_t)(uintptr_t)v3Buf, (uint32_t)sizeof v3Buf,
+                            1, "org.gnome.Calculator", &written, &total, &flags)) {
+            v3InstallPending = 0;
+            UcCatalogItem cloned;
+            FSSpec tmpl;
+            if (flags == 0u && uc_parse_install_reply(v3Buf, written, &cloned, NULL, 0u) &&
+                uc_find_template_spec(&tmpl)) {
+                (void)uc_clone_app_stub(&tmpl, &cloned, tmpl.vRefNum, tmpl.parID);
+            }
+            v3ListPending = 1;
+        } else if (!uc3_last_err_is(&v3Ctrl, UC3_ERR_NOT_READY)) {
+            v3InstallPending = 0;
+        }
+    }
+}
+
 static void pollStore(void)
 {
+    pollV3Store();
     UInt32 regs[4];
     if (!busy) return;
     if (!sent) {
@@ -606,6 +651,32 @@ static void draw(void)
         EndUpdate(window);
         return;
     }
+    if (!library && v3Mode) {
+        char hdr[48];
+        snprintf(hdr, sizeof hdr, "Debian 13 / ARM64 (%u)", (unsigned)v3Count);
+        TextFont(0);
+        TextSize(12);
+        text(18, 24, "Linux Applications");
+        TextFont(3);
+        TextSize(10);
+        text(340, 24, hdr);
+        for (size_t i = 0; i < v3Count && i < 6; ++i) {
+            short y = (short)(42 + (int)i * 44);
+            RGBColor gray = {0xb800, 0xb800, 0xb800};
+            RGBForeColor(&gray);
+            MoveTo(16, y);
+            LineTo(510, y);
+            ForeColor(blackColor);
+            TextFont(0);
+            TextSize(12);
+            text(24, y + 20, v3Items[i].title);
+            TextFont(3);
+            TextSize(10);
+            text(24, y + 36, v3Items[i].installed ? "Installed" : v3Items[i].flatpak_id);
+        }
+        EndUpdate(window);
+        return;
+    }
     int offset = library ? 56 : 0;
     TextFont(0);
     TextSize(12);
@@ -839,6 +910,7 @@ int main(void)
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();
     readLibrary();
+    if (!library) v3ListPending = 1;
     Rect r = {82, 56, 394, 584};
     if (library) r = (Rect){48, 56, 456, 584};
     else {

@@ -173,6 +173,15 @@ class UnclassicSessions {
     uint64_t total_rx_bytes_ = 0;
     uint64_t total_frame_bytes_ = 0;
 
+    static constexpr uint32_t kMaxControlReplyBytes = 4u * 1024u * 1024u;
+    int ctrl_fd_ = -1;
+    bool ctrl_pending_ = false;
+    uint16_t ctrl_expected_reply_ = 0;
+    std::vector<uint8_t> ctrl_tx_;
+    size_t ctrl_tx_off_ = 0;
+    std::vector<uint8_t> ctrl_rx_;
+    size_t ctrl_rx_off_ = 0;
+
     static uint64_t monoMs() {
         return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now().time_since_epoch())
@@ -1423,6 +1432,10 @@ class UnclassicSessions {
 #endif
 
 public:
+    ~UnclassicSessions() {
+        reset();
+    }
+
     void set_mem_ops(const Uc3GuestMemOps &ops) {
         mem_ops = ops;
     }
@@ -1469,9 +1482,168 @@ public:
 #endif
     }
 
+    void resetControl() {
+        if (ctrl_fd_ >= 0) {
+            close(ctrl_fd_);
+            ctrl_fd_ = -1;
+        }
+        ctrl_pending_ = false;
+        ctrl_expected_reply_ = 0;
+        ctrl_tx_.clear();
+        ctrl_tx_off_ = 0;
+        ctrl_rx_.clear();
+        ctrl_rx_off_ = 0;
+    }
+
+    void handleControlOp(uint8_t op, const uint8_t *payload, size_t plen,
+                         uint32_t session_id, uint32_t generation, uint32_t *d) {
+        if (session_id != 0 || generation != 0) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+            return;
+        }
+        uint32_t buf_addr = 0;
+        uint32_t buf_cap = 0;
+        uint16_t htype = 0;
+        uint16_t want_reply = 0;
+        std::vector<uint8_t> hpayload;
+        if (op == UC3_OP_LIST) {
+            if (plen != 8u) {
+                d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+                return;
+            }
+            buf_addr = uc3_get_be32(payload + 0u);
+            buf_cap = uc3_get_be32(payload + 4u);
+            htype = UC3H_LIST;
+            want_reply = UC3H_LIST_REPLY;
+        } else {
+            if (plen < 11u) {
+                d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+                return;
+            }
+            buf_addr = uc3_get_be32(payload + 0u);
+            buf_cap = uc3_get_be32(payload + 4u);
+            const uint8_t op_kind = payload[8u];
+            const uint8_t flen = payload[9u];
+            if ((op_kind != 0u && op_kind != 1u) || flen == 0u || plen != 10u + size_t(flen)) {
+                d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+                return;
+            }
+            htype = UC3H_INSTALL_REQ;
+            want_reply = UC3H_INSTALL_REPLY;
+            hpayload.assign(payload + 8u, payload + plen);
+        }
+        if (buf_cap == 0u || buf_cap > kMaxControlReplyBytes) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
+            return;
+        }
+        const uint16_t range_err = validateGuestRange(buf_addr, buf_cap, true);
+        if (range_err != UC3_ERR_NONE) {
+            d[0] = uc3_make_err(range_err);
+            return;
+        }
+        if (ctrl_fd_ < 0) {
+            ctrl_fd_ = openUc3Socket();
+            if (ctrl_fd_ < 0) {
+                d[0] = 0;
+                return;
+            }
+        }
+        if (ctrl_pending_ && ctrl_expected_reply_ != want_reply) {
+            d[0] = uc3_make_err(UC3_ERR_BUSY);
+            return;
+        }
+        if (!ctrl_pending_) {
+            uint8_t hdr[UC3_HOST_HDR_LEN];
+            uc3_put_be16(hdr + 0u, htype);
+            uc3_put_be16(hdr + 2u, 0u);
+            uc3_put_be32(hdr + 4u, uint32_t(hpayload.size()));
+            ctrl_tx_.clear();
+            ctrl_tx_off_ = 0;
+            ctrl_tx_.insert(ctrl_tx_.end(), hdr, hdr + sizeof hdr);
+            if (!hpayload.empty()) {
+                ctrl_tx_.insert(ctrl_tx_.end(), hpayload.begin(), hpayload.end());
+            }
+            ctrl_rx_.clear();
+            ctrl_rx_off_ = 0;
+            ctrl_pending_ = true;
+            ctrl_expected_reply_ = want_reply;
+        }
+        while (ctrl_tx_off_ < ctrl_tx_.size()) {
+            const ssize_t n = write(ctrl_fd_, ctrl_tx_.data() + ctrl_tx_off_,
+                                    ctrl_tx_.size() - ctrl_tx_off_);
+            if (n > 0) {
+                ctrl_tx_off_ += size_t(n);
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                break;
+            } else {
+                resetControl();
+                d[0] = uc3_make_err(UC3_ERR_DISCONNECTED);
+                return;
+            }
+        }
+        uint8_t tmp[32768];
+        for (;;) {
+            const size_t avail = ctrl_rx_.size() - ctrl_rx_off_;
+            if (avail >= UC3_HOST_HDR_LEN + kMaxControlReplyBytes) break;
+            const ssize_t n = read(ctrl_fd_, tmp, sizeof tmp);
+            if (n > 0) {
+                ctrl_rx_.insert(ctrl_rx_.end(), tmp, tmp + n);
+            } else if (n == 0) {
+                resetControl();
+                d[0] = uc3_make_err(UC3_ERR_DISCONNECTED);
+                return;
+            } else if (errno == EINTR) {
+                continue;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            } else {
+                resetControl();
+                d[0] = uc3_make_err(UC3_ERR_DISCONNECTED);
+                return;
+            }
+        }
+        const size_t avail = ctrl_rx_.size() - ctrl_rx_off_;
+        if (avail < UC3_HOST_HDR_LEN) {
+            d[0] = uc3_make_err(UC3_ERR_NOT_READY);
+            return;
+        }
+        const uint8_t *hdr = ctrl_rx_.data() + ctrl_rx_off_;
+        const uint16_t ptype = uc3_get_be16(hdr + 0u);
+        const uint16_t pflags = uc3_get_be16(hdr + 2u);
+        const uint32_t rlen = uc3_get_be32(hdr + 4u);
+        if (ptype != ctrl_expected_reply_ || rlen > kMaxControlReplyBytes) {
+            resetControl();
+            d[0] = uc3_make_err(UC3_ERR_DISCONNECTED);
+            return;
+        }
+        if (avail < UC3_HOST_HDR_LEN + size_t(rlen)) {
+            d[0] = uc3_make_err(UC3_ERR_NOT_READY);
+            return;
+        }
+        const uint32_t written = buf_cap < rlen ? buf_cap : rlen;
+        const bool wok = writeGuestBytes(buf_addr, hdr + UC3_HOST_HDR_LEN, written);
+        ctrl_rx_off_ += UC3_HOST_HDR_LEN + size_t(rlen);
+        if (ctrl_rx_off_ == ctrl_rx_.size()) {
+            ctrl_rx_.clear();
+            ctrl_rx_off_ = 0;
+        }
+        ctrl_pending_ = false;
+        ctrl_expected_reply_ = 0;
+        if (!wok) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
+            return;
+        }
+        d[0] = uc3_make_ok(pflags);
+        d[1] = written;
+        d[2] = rlen;
+    }
+
     void reset() {
 #ifdef __APPLE__
         for (auto &s : slots) retire(s);
+        resetControl();
         owner_session = 0;
         owner_gen = 0;
         owner_grant = 0;
@@ -1503,7 +1675,7 @@ public:
         const size_t plen = len - UC3_HDR_LEN;
 
         if (op == UC3_OP_LIST || op == UC3_OP_INSTALL_REQ) {
-            d[0] = uc3_make_err(UC3_ERR_UNSUPPORTED);
+            handleControlOp(op, payload, plen, session_id, generation, d);
             return;
         }
         if (op == UC3_OP_OPEN) {

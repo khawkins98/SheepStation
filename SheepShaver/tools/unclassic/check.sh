@@ -20,6 +20,8 @@ clang -std=c11 "${flags[@]}" mac/test_screen.c mac/screen.c -o "$work/screen"
 clang -std=c11 "${flags[@]}" applications/mac/test_store_library.c -o "$work/library"
 # Shared with the Finder resource and Linux manager tests.
 "$work/library" applications/testdata/slots.txt
+clang -std=c11 "${flags[@]}" applications/mac/test_store_clone.c -o "$work/store_clone"
+"$work/store_clone"
 python3 test_supervisor.py
 (cd alpine && python3 -m unittest test_stage)
 (cd debian && python3 -m unittest test_debian)

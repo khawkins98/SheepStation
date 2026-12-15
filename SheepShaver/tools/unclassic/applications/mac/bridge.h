@@ -10,6 +10,7 @@
 #include "../../../guest-tools-launcher/guest_tools_common.h"
 #include <Processes.h>
 
+#ifndef UNCLASSIC_HAVE_STUB
 /* Guest Tools Settings ABI. The stub saves D2/D3, pushes the Pascal
  * message and copies D0..D3 into caller memory on the guest side. */
 static UInt16 stub[] = {
@@ -37,6 +38,7 @@ _Static_assert(TARGET_CPU_PPC && sizeof(UInt32) == 4, "PPC32 CFM only");
 
 extern pascal OSErr GetFrontProcess(ProcessSerialNumber *);
 enum { suspendResumeMessage = 1, resumeFlag = 1 };
+#endif /* !UNCLASSIC_HAVE_STUB */
 #endif /* !UNCLASSIC_V3_HOST_TEST */
 
 typedef void (*Uc3TransportFn)(const uint8_t *pstr_msg, uint32_t out_regs[4], void *ctx);
@@ -407,6 +409,46 @@ static inline int uc3_close(Uc3Session *s)
     s->generation = 0u;
     s->grant = 0u;
     return ok;
+}
+
+static inline int uc3_list(Uc3Session *s, uint32_t buf_addr, uint32_t buf_cap,
+                           uint32_t *out_written, uint32_t *out_total, uint16_t *out_count)
+{
+    if (!s || buf_addr < UC3_LOWMEM_GUARD || buf_cap == 0u) return 0;
+    uint8_t payload[8];
+    uc3_put_be32(payload + 0u, buf_addr);
+    uc3_put_be32(payload + 4u, buf_cap);
+    uint32_t regs[4];
+    if (!uc3_call(s, UC3_OP_LIST, 0u, 0u, payload, sizeof payload, regs)) return 0;
+    uint32_t written = regs[1];
+    if (written > buf_cap) written = buf_cap;
+    if (out_written) *out_written = written;
+    if (out_total) *out_total = regs[2];
+    if (out_count) *out_count = (uint16_t)(regs[0] & 0x7FFFu);
+    return 1;
+}
+
+static inline int uc3_install_req(Uc3Session *s, uint32_t buf_addr, uint32_t buf_cap,
+                                  int is_install, const char *flatpak_id,
+                                  uint32_t *out_written, uint32_t *out_total, uint16_t *out_status)
+{
+    if (!s || !flatpak_id || buf_addr < UC3_LOWMEM_GUARD || buf_cap == 0u) return 0;
+    size_t flen = strlen(flatpak_id);
+    if (flen == 0u || UC3_HDR_LEN + 10u + flen > UC3_MAX_PSTR_LEN) return 0;
+    uint8_t payload[UC3_MAX_PSTR_LEN];
+    uc3_put_be32(payload + 0u, buf_addr);
+    uc3_put_be32(payload + 4u, buf_cap);
+    payload[8u] = is_install ? 1u : 0u;
+    payload[9u] = (uint8_t)flen;
+    memcpy(payload + 10u, flatpak_id, flen);
+    uint32_t regs[4];
+    if (!uc3_call(s, UC3_OP_INSTALL_REQ, 0u, 0u, payload, 10u + flen, regs)) return 0;
+    uint32_t written = regs[1];
+    if (written > buf_cap) written = buf_cap;
+    if (out_written) *out_written = written;
+    if (out_total) *out_total = regs[2];
+    if (out_status) *out_status = (uint16_t)(regs[0] & 0x7FFFu);
+    return 1;
 }
 
 /* Apple MacRoman 0x80..0xFF -> Unicode codepoints (Mac OS 8.5+ with Euro at 0xDB). */
