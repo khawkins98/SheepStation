@@ -193,8 +193,7 @@ static NsGuestSettingsFallback ns_build_guest_settings_fallback(void) {
 		else
 			net_mode = NS_GS_NET_OTHER;
 	}
-	const char *extfs = PrefsFindString("extfs");
-	if (extfs && extfs[0] != '\0')
+	if (ss_extfs_has_roots())
 		fb.d0_flags |= NS_GS_FLAG_SHARED_FOLDER_CONFIGURED;
 	if (!PrefsFindBool("noclipboard"))
 		fb.d0_flags |= NS_GS_FLAG_CLIPBOARD_ENABLED;
@@ -2762,8 +2761,7 @@ static void ns_idle_time_service(uint32 caller_a5)
 	// PBVolumeMount remain guest operations. On New Classic, unit 62 (UTableBase[62]) must already
 	// hold a live DCE (the boot .Disk) before mounting ExtFS, or Shut Down crashes walking -63;
 	// fail closed if unit 62 is empty or unreadable. OldWorld keeps its original accRun sequence.
-	const char *extfs_path = PrefsFindString("extfs");
-	const bool extfs_configured = extfs_path && *extfs_path && strcmp(extfs_path, "false") != 0;
+	const bool extfs_configured = ss_extfs_has_roots();
 	const bool is_newworld = MachineProfileIsNewWorld();
 	const bool is_newclassic = MachineProfileIsNewClassic();
 	const int owner_status = ns_shared_disk_owner_status(g_detected_sysv);

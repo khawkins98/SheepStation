@@ -1,11 +1,11 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { VmProfile } from "../shared/ipc-types.ts";
-import { getPref } from "./prefs-cache.ts";
+import { getPref, getPrefs } from "./prefs-cache.ts";
 import { hardwareSummary, renderHardwarePage } from "./hardware-pages.ts";
 import type { SettingsRenderContext } from "./sections.ts";
 import type { GuestToolsStatus } from "../shared/guest-tools.ts";
 
-vi.mock("./prefs-cache.ts", () => ({ getPref: vi.fn(() => ""), getPrefs: () => [] }));
+vi.mock("./prefs-cache.ts", () => ({ getPref: vi.fn(() => ""), getPrefs: vi.fn(() => []) }));
 beforeAll(() => {
   vi.stubGlobal("document", { createElement: () => {
     let value = "";
@@ -82,6 +82,28 @@ describe("focused hardware editors", () => {
     expect(page("shared-folder", true)).toMatch(/data-action="pick-setting-extfs" disabled/);
     expect(page("shared-folder", true)).toMatch(/id="setting-noclipboard" disabled/);
     expect(page("shared-folder", true)).toContain("change or delete");
+    expect(page("shared-folder", true)).toContain('data-action="add-extfs-root"');
+    expect(page("shared-folder", true)).toContain('data-action="add-extfs-root-ro"');
+    expect(page("shared-folder", true)).not.toMatch(/data-action="add-extfs-root" disabled/);
+  });
+
+  it("renders additional shared folders and multi-root summary accurately", () => {
+    vi.mocked(getPref).mockImplementation((key: string) => (key === "extfs" ? "false" : ""));
+    vi.mocked(getPrefs).mockImplementation((key: string) =>
+      key === "extfs_root" ? ["/tmp/DropBox", "ro:Music=/Users/x/Music"] : []
+    );
+    try {
+      const html = page("shared-folder", true);
+      expect(html).toContain("DropBox");
+      expect(html).toContain("Music");
+      expect(html).toContain("Read-only");
+      expect(html).toContain('data-action="remove-extfs-root"');
+      expect(html).not.toMatch(/data-action="remove-extfs-root"[^>]*disabled/);
+      expect(hardwareSummary(mac, "shared-folder")).toBe("2 folders");
+    } finally {
+      vi.mocked(getPref).mockReturnValue("");
+      vi.mocked(getPrefs).mockReturnValue([]);
+    }
   });
   it("keeps installer-only optical profiles on their existing recovery route", () => {
     expect(page("optical")).not.toContain('data-action="insert-runtime-optical"');

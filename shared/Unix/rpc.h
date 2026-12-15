@@ -215,6 +215,9 @@ enum {
   RPC_METHOD_GET_SEAMLESS        = 68, // () -> JSON {"seamless":bool}
   RPC_METHOD_SET_MEDIA_CAPTURE   = 69, // (int32 mic_enabled, string mic_device, int32 cam_enabled, string cam_device) -> JSON
   RPC_METHOD_GET_MEDIA_CAPTURE   = 70, // () -> JSON {"mic_enabled":bool,"mic_active":bool,"mic_device":str,"camera_enabled":bool,"camera_device":str,"restart_required":bool}
+  RPC_METHOD_EXTFS_LIST_ROOTS    = 71, // () -> JSON {"mounted":bool,"virtual_root":bool,"primary":str,"roots":[...]}
+  RPC_METHOD_EXTFS_ADD_ROOT      = 72, // (string path, string label, int32 read_only) -> JSON {"ok":bool,...}
+  RPC_METHOD_EXTFS_REMOVE_ROOT   = 73, // (string path) -> JSON {"ok":bool,...}
 };
 
 // C2.0: server-side connection for receiving launcher commands

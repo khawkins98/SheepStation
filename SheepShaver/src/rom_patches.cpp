@@ -6330,13 +6330,13 @@ bool ns_shared_disk_owner_requested(void)
 		g_shared_owner_requested = 0;
 		return false;
 	}
-	const char *extfs = PrefsFindString("extfs");
+	const bool has_extfs_roots = ss_extfs_has_roots();
 	const char *classic = getenv("NS_M18_DISK_CLASSIC");
 	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
 	const bool classic_armed = (!classic || !*classic || atoi(classic) != 0) &&
 		((classic && *classic) || (image && *image));
-	const bool requested = MachineProfileIsNewWorld() && RomCompatIsV0228() && extfs && *extfs &&
-		strcmp(extfs, "false") != 0 && classic_armed && MachineFrontierGate("NS_EXTFS_DISK_UNIT62");
+	const bool requested = MachineProfileIsNewWorld() && RomCompatIsV0228() && has_extfs_roots &&
+		classic_armed && MachineFrontierGate("NS_EXTFS_DISK_UNIT62");
 	if (!requested || g_shared_owner_sysv != 0)
 		g_shared_owner_requested = requested ? 1 : 0;
 	return requested;

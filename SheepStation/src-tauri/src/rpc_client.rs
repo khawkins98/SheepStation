@@ -77,6 +77,12 @@ pub const METHOD_GET_SEAMLESS: i32 = 68;
 pub const METHOD_SET_MEDIA_CAPTURE: i32 = 69;
 #[allow(dead_code)]
 pub const METHOD_GET_MEDIA_CAPTURE: i32 = 70;
+#[allow(dead_code)]
+pub const METHOD_EXTFS_LIST_ROOTS: i32 = 71;
+#[allow(dead_code)]
+pub const METHOD_EXTFS_ADD_ROOT: i32 = 72;
+#[allow(dead_code)]
+pub const METHOD_EXTFS_REMOVE_ROOT: i32 = 73;
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
@@ -123,6 +129,52 @@ pub struct SaveSnapshotReply {
 pub struct SnapshotStatusReply {
     pub restoring: bool,
     pub restore_completed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtfsLiveRoot {
+    pub cnid: u32,
+    pub name: String,
+    pub path: String,
+    pub read_only: bool,
+    #[serde(default)]
+    pub open_handles: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtfsRootsStatus {
+    pub mounted: bool,
+    pub virtual_root: bool,
+    #[serde(default)]
+    pub primary: String,
+    #[serde(default)]
+    pub roots: Vec<ExtfsLiveRoot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtfsAddRootReply {
+    pub ok: bool,
+    #[serde(default)]
+    pub cnid: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub mounted: bool,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtfsRemoveRootReply {
+    pub ok: bool,
+    #[serde(default)]
+    pub cnid: u32,
+    #[serde(default)]
+    pub error: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -635,6 +687,52 @@ impl RpcClient {
         let raw = self.read_string_reply()?;
         let parsed: MediaCaptureStatus = serde_json::from_str(&raw)
             .map_err(|e| format!("Invalid get_media_capture JSON: {}", e))?;
+        Ok(parsed)
+    }
+
+    pub fn extfs_list_roots(&mut self) -> Result<ExtfsRootsStatus, String> {
+        let raw = self.invoke_get_string(METHOD_EXTFS_LIST_ROOTS)?;
+        serde_json::from_str::<ExtfsRootsStatus>(&raw)
+            .map_err(|e| format!("Invalid extfs_list_roots JSON: {}", e))
+    }
+
+    pub fn extfs_add_root(
+        &mut self,
+        path: &str,
+        label: &str,
+        read_only: bool,
+    ) -> Result<ExtfsAddRootReply, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_EXTFS_ADD_ROOT)?;
+        self.write_string_arg(path)?;
+        self.write_string_arg(label)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(if read_only { 1 } else { 0 })?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let parsed: ExtfsAddRootReply = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid extfs_add_root JSON: {}", e))?;
+        if !parsed.ok {
+            return Err(if parsed.error.is_empty() {
+                "Could not add live shared folder".to_string()
+            } else {
+                parsed.error
+            });
+        }
+        Ok(parsed)
+    }
+
+    pub fn extfs_remove_root(&mut self, path: &str) -> Result<ExtfsRemoveRootReply, String> {
+        let raw = self.invoke_string(METHOD_EXTFS_REMOVE_ROOT, path)?;
+        let parsed: ExtfsRemoveRootReply = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid extfs_remove_root JSON: {}", e))?;
+        if !parsed.ok {
+            return Err(if parsed.error.is_empty() {
+                "Could not remove live shared folder".to_string()
+            } else {
+                parsed.error
+            });
+        }
         Ok(parsed)
     }
 
@@ -1903,6 +2001,77 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, "cannot park guest CPU");
         assert_eq!(client.invoke_get_string(METHOD_GET_STATS).unwrap(), "");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn extfs_live_root_rpc_methods_roundtrip_and_surface_busy_errors() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let read_i32 = |s: &mut UnixStream| {
+                let mut b = [0u8; 4];
+                s.read_exact(&mut b).unwrap();
+                i32::from_be_bytes(b)
+            };
+            let read_str = |s: &mut UnixStream| {
+                assert_eq!(read_i32(s), RPC_TYPE_STRING);
+                let len = read_i32(s) as usize;
+                let mut buf = vec![0u8; len];
+                s.read_exact(&mut buf).unwrap();
+                String::from_utf8(buf).unwrap()
+            };
+            let send_str_reply = |s: &mut UnixStream, reply: &[u8]| {
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+                s.write_all(reply).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+            };
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_EXTFS_ADD_ROOT);
+            assert_eq!(read_str(&mut server_stream), "/tmp/docs");
+            assert_eq!(read_str(&mut server_stream), "Docs");
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_INT32);
+            assert_eq!(read_i32(&mut server_stream), 1);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"ok":true,"cnid":21,"name":"Docs","path":"/tmp/docs","read_only":true,"mounted":true,"error":""}"#,
+            );
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_EXTFS_LIST_ROOTS);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"mounted":true,"virtual_root":true,"primary":"","roots":[{"cnid":21,"name":"Docs","path":"/tmp/docs","read_only":true,"open_handles":0}]}"#,
+            );
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_EXTFS_REMOVE_ROOT);
+            assert_eq!(read_str(&mut server_stream), "/tmp/docs");
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"ok":false,"cnid":0,"error":"Close open files in this shared folder before removing it."}"#,
+            );
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        let added = client.extfs_add_root("/tmp/docs", "Docs", true).unwrap();
+        assert_eq!(added.cnid, 21);
+        assert!(added.read_only);
+        assert!(added.mounted);
+        let listed = client.extfs_list_roots().unwrap();
+        assert!(listed.mounted && listed.virtual_root);
+        assert_eq!(listed.roots.len(), 1);
+        let remove_err = client.extfs_remove_root("/tmp/docs").unwrap_err();
+        assert!(remove_err.contains("open files"));
         server.join().unwrap();
     }
 }

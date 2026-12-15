@@ -271,8 +271,21 @@ fn prefs_entry(line: &str) -> Option<(&str, &str)> {
     Some((&line[..split], line[split..].trim_start()))
 }
 
+fn extfs_root_spec_path(value: &str) -> Option<&str> {
+    let rest = value.strip_prefix("ro:").unwrap_or(value);
+    if rest.starts_with('/') {
+        return Some(rest);
+    }
+    rest.split_once('=')
+        .map(|(_, path)| path)
+        .filter(|path| path.starts_with('/'))
+}
+
 fn prefs_path_value<'a>(key: &str, value: &'a str) -> &'a str {
     // The ether selector passes the literal suffix of vde: to libvdeplug.
+    if key == "extfs_root" {
+        return extfs_root_spec_path(value).unwrap_or(value);
+    }
     if key != "ether" {
         return value;
     }
@@ -816,6 +829,26 @@ mod tests {
                 "volume=/VolumesBackup device=/cpus/PowerPC,750@0\n",
                 "sibling=<redacted-path>\n",
                 "home_child=<redacted-path>"
+            )
+        );
+    }
+
+    #[test]
+    fn redact_prefs_redacts_extfs_root_paths_and_preserves_ro_label_prefix() {
+        let prefs = concat!(
+            "extfs false\n",
+            "extfs_root /Users/secret/Drop Box\n",
+            "extfs_root ro:/Users/secret/Music\n",
+            "extfs_root ro:Archive=/Users/secret/Old Stuff\n",
+        );
+        let redacted = redact_prefs(prefs, &[]);
+        assert_eq!(
+            redacted,
+            concat!(
+                "extfs false\n",
+                "extfs_root <redacted-path>\n",
+                "extfs_root ro:<redacted-path>\n",
+                "extfs_root ro:Archive=<redacted-path>\n",
             )
         );
     }

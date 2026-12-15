@@ -476,10 +476,18 @@ pub fn build_guest_status_inputs(
         _ => (false, GS_SRC_NONE),
     };
 
-    let shared_folder_configured = prefs_map
+    let primary_shared_folder = prefs_map
         .get("extfs")
+        .map(|s| {
+            let trimmed = s.trim();
+            !trimmed.is_empty() && trimmed != "false"
+        })
+        .unwrap_or(false);
+    let extra_shared_folder = prefs_map
+        .get("extfs_root")
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
+    let shared_folder_configured = primary_shared_folder || extra_shared_folder;
 
     // R100 Macs disable Follow Window Size in pref-policy.ts; match host parity.
     let dynamic_resize_enabled = !profile.r100_graphics

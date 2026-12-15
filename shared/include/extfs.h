@@ -32,6 +32,27 @@ extern bool ss_extfs_has_open_handles(void);
 extern bool ss_extfs_save_cnids(uint8 *buf, size_t cap, size_t *out_len);
 extern bool ss_extfs_load_cnids(const uint8 *buf, size_t len);
 
+// Multi-root live-mount API (NewSheep#3735; UX ref: insidegui/VirtualBuddy ff855c2808)
+struct ExtFSMountRootInfo {
+	uint32 cnid;
+	char name[32];
+	char path[1024];
+	bool read_only;
+	int32 open_handles;
+};
+extern bool ss_extfs_has_roots(void);
+extern bool ss_extfs_is_mounted(void);
+extern bool ss_extfs_is_virtual_root(void);
+extern const char *ss_extfs_primary_path(void);
+extern size_t ss_extfs_list_roots(ExtFSMountRootInfo *out, size_t max_entries);
+extern size_t ss_extfs_get_snapshot(bool *out_mounted, bool *out_virtual_root,
+                                    char *primary_buf, size_t primary_cap,
+                                    ExtFSMountRootInfo *out, size_t max_entries);
+extern bool ss_extfs_add_root(const char *host_path, const char *label, bool read_only,
+                              ExtFSMountRootInfo *out_info, char *err_buf, size_t err_cap);
+extern bool ss_extfs_remove_root(const char *host_path, uint32 *out_cnid,
+                                 char *err_buf, size_t err_cap);
+
 extern bool InstallExtFS(void);
 // #38: refnum InstallExtFS() stamps on the Unix drive-queue element. DiskRefNum (-63)
 // unless a verified single-owner .Disk is installed elsewhere (rom_patches.cpp).
