@@ -3,7 +3,7 @@
 This document freezes the Milestone 1 wire contract across the three implementation streams:
 1. Classic Mac client (`SheepShaver/tools/unclassic/applications/mac/`)
 2. SheepShaver C++ engine + Tauri launcher (`SheepShaver/src/include/unclassic_sessions.h`, `SheepStation/src-tauri/src/unclassic_mac.rs`)
-3. Host RFB relay + Alpine headless Sway / `wayvnc` supervisor (`SheepShaver/tools/unclassic/applications/shared.py`, Linux `mux`)
+3. Host RFB terminator + Debian 13 headless Sway / `wayvnc` supervisor (`SheepShaver/tools/unclassic/supervisor/`, Linux `mux`)
 
 Canonical C/C++ constants live in [`SheepShaver/src/include/unclassic_abi_v3.h`](../../SheepShaver/src/include/unclassic_abi_v3.h).
 

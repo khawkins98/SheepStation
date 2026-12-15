@@ -74,20 +74,7 @@ when both optional packages have been prepared and approved together
 (`prepare libreoffice-writer gnome-2048`). Both modes select a persistent
 Mac startup disk and one offline Linux VM while leaving the isolated trial
 queue untouched.
-[documents.py](../../SheepShaver/tools/unclassic/applications/documents.py)
-maps fixed slots to the reviewed manifest. The same channel order drives
-the boot profile and virtio endpoints. [combined.py](../../SheepShaver/tools/unclassic/applications/combined.py)
-checks archive hashes and identical signed indexes, rejects conflicting
-members, and caps the standard union at 384 APKs and 448 MiB of member
-data (`576` APKs and `704 MiB` for `--expanded`, with a `384` APK / `448 MiB`
-staging bound for Writer). Original archives supply icons and application
-identities (`EXPANDED` uses built-in 6-color RGBA and monochrome icon
-suites). Alpine resolves one signed offline desktop transaction (excluding
-`!qt6-qtmultimedia-ffmpeg` strictly on `*LP*` where Writer and Ristretto/Tumbler
-would otherwise cross-trigger that unstaged optional `install_if`, allocating
-`6144M` QEMU RAM when `L` is present, and running `rm -rf /repo` once
-verification finishes). Library managers (`M`, `A`, `G`, `R`, `L`, `P`)
-isolate each worker's framed protocol on a private `$XDG_RUNTIME_DIR/uc.sock`
+*(Historical M1 Alpine archive assembly)* Earlier Milestone 1 builds used `documents.py` and `combined.py` (retired at Milestone 2) to pack fixed Alpine slots into read-only union APKs. In Milestone 2, Debian 13 + Flatpak ([provision.py](../../SheepShaver/tools/unclassic/debian/provision.py), [uc-pkgd](../../SheepShaver/tools/unclassic/applications/pkgd/main.go)) replaces fixed slot packages with an on-demand Flatpak catalog while library managers (`M`, `A`, `G`, `R`, etc.) isolate each worker's framed protocol on a private `$XDG_RUNTIME_DIR/uc.sock`.
 Unix stream socket so D-Bus activated services (such as AT-SPI `SpiRegistry`)
 cannot inject stdout lines ahead of `LIBRARY <pid> <exe>`. A separately
 approved shell can follow before users start. Per-app cached installation
@@ -314,12 +301,7 @@ to clear it. All Classic code can make a choice among the prepared trials.
 The host accepts only fixed selectors and at most 32 trial changes per boot.
 No package name, path or executable comes from a Classic request.
 
-The [generic client](../../SheepShaver/tools/unclassic/applications/mousepad/desktop.py)
-checks the approved package's desktop metadata and converts its icons to
-Finder resources. It runs a reviewed executable with fixed arguments. New
-packages still need a launch profile and product testing. A launcher that
-hands off to another process, such as a suite with a separate writer
-process, needs additional window ownership checks.
+The [generic client](../../SheepShaver/tools/unclassic/applications/mac/calc.c) (`UnclassicApp.bin`) reads its `'UPrf'` v2 profile resource and renders its X11/Wayland session over `FE67` v3. Icon suites (`ICN#`/`ics#`/`icl8`/`ics8`) and Classic self-cloned stubs are produced by [icons.rs](../../SheepShaver/tools/unclassic/supervisor/src/icons.rs) and [store_clone.h](../../SheepShaver/tools/unclassic/applications/mac/store_clone.h).
 
 Before publishing a trial and on each library boot, the host discovers
 the visible desktop entry and icon pair in each approved archive.
@@ -516,7 +498,7 @@ or line endings.
 
 ## Library appearance and shell
 
-The library stages [one GTK 3 stylesheet](../../SheepShaver/tools/unclassic/applications/platinum.css)
+The library previously staged a GTK 3 Platinum stylesheet (retired with the Alpine prototype in Milestone 2; Debian 13 theme overrides live under systemd/Flatpak defaults).
 over Adwaita in the disposable homes of Galculator and both shared and isolated GTK
 document apps. This includes restored AbiWord sessions. The stylesheet controls
 bevels, menu selection, spacing and colours. Compact header fields keep
@@ -575,12 +557,7 @@ Unicode rendering or full-screen terminal compatibility guarantees.
 
 ## Optional host utility and Linux Terminal
 
-[Software Center](../../SheepShaver/tools/unclassic/applications/center/README.md)
-is an optional native macOS window for the private library. It lists installed
-versions and offers Install, Remove, Start Mac OS 9 and Start with Terminal.
-Package changes run on the trusted host between boots. The shell has no
-install authority over this library. Use a fresh shared build including
-`terminal` and `build/Terminal.bin` and a matching emulator build.
+[Software Center](../../SheepShaver/tools/unclassic/applications/mac/store.c) (`SoftwareCenter.bin`) is the native Classic Mac OS 9 application browser and self-cloner (`FE67` v3 `List`/`InstallRequest`). It lists installed and Flathub catalog items and offers Install, Remove, and launch into [UnclassicApp.bin](../../SheepShaver/tools/unclassic/applications/mac/calc.c). Package changes run on the Linux side via [uc-pkgd](../../SheepShaver/tools/unclassic/applications/pkgd/main.go) under host egress enforcement ([uc-egress](../../SheepShaver/tools/unclassic/applications/egress/main.go)). The interactive shell remains single-use with no install authority over the host. Use a fresh shared build including `terminal` and `build/Terminal.bin` and a matching emulator build.
 
 After the setup above, choose **Start with Terminal** or run
 `linux_apps shell` with at least one package installed. In Mac OS 9,
@@ -667,9 +644,7 @@ stale shortcuts within a trusted Mac guest. It does not authenticate callers.
 The shared VM is one failure domain. A Linux failure disconnects its clients
 while Finder can continue. The graphics clients use fixed W and C endpoints,
 bounded menu grace and one outstanding frame each. Their temporary profiles
-are discarded. Do not mix the separate
-[Mousepad experiment](../../SheepShaver/tools/unclassic/applications/mousepad/profiles.py)
-with the Firefox Gallery. Mousepad uses W exclusively and shows multiple GTK
+are discarded (`UnclassicApp.bin` supports arbitrary `'UPrf'` v2 apps from [uc-supervisor](../../SheepShaver/tools/unclassic/supervisor/src/main.rs)). Previously separate Mousepad experiments used W exclusively and showed multiple GTK
 windows within one Mac window. Saved Mousepad files disappear at exit.
 
 ## Single-application Prerequisites and Historical Notes
@@ -824,8 +799,7 @@ and cannot identify which one delayed a particular key.
 Keep one private unprivileged Linux user, Sway compositor (`xwayland disable`),
 and `wayvnc` server per graphical session ([uc-mux](../../SheepShaver/tools/unclassic/applications/mux/main.go)
 for output/compositor supervision and [keys.go](../../SheepShaver/tools/unclassic/applications/mux/keys.go)
-/ [rfb_relay.py](../../SheepShaver/tools/unclassic/applications/rfb_relay.py) for
-RFB termination and ADB virtual keycode -> X11 KeySym translation). Combining
+RFB termination (`rfb.rs`) and ADB virtual keycode -> X11 KeySym translation ([keys.rs](../../SheepShaver/tools/unclassic/supervisor/src/keys.rs)) live in [uc-supervisor](../../SheepShaver/tools/unclassic/supervisor/src/rfb.rs)). Combining
 workers in one compositor could expose pixels from another application or send
 a key to the wrong window. Revisit this if per-worker memory, CPU or launch
 costs dominate. First require a broker that enforces surface and input

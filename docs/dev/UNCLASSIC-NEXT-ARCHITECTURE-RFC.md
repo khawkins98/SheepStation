@@ -111,7 +111,7 @@ My concrete production candidate would be:
 
 Debian is my preference for a long-lived, uninteresting appliance. Fedora is perfectly defensible if newer graphics components prove necessary. Flatpak makes this a much less consequential choice than it was under the Alpine package model.
 
-Retain the existing QEMU machinery in [run.py](../../SheepShaver/tools/unclassic/run.py) and [shared.py](../../SheepShaver/tools/unclassic/applications/shared.py). It already understands HVF, direct kernel boot, private inherited sockets and independent process lifetimes. Switching to `libkrun-efi` buys insufficient immediate value to justify replacing this working foundation, though keeping the guest/Mac protocol transport-agnostic preserves it as a future option.
+Retain the HVF QEMU direct-kernel boot model (now supervised natively by [vm.rs](../../SheepShaver/tools/unclassic/supervisor/src/vm.rs) and provisioned by [provision.py](../../SheepShaver/tools/unclassic/debian/provision.py)). It already understands HVF, direct kernel boot, private inherited sockets and independent process lifetimes. Switching to `libkrun-efi` buys insufficient immediate value to justify replacing this working foundation, though keeping the guest/Mac protocol transport-agnostic preserves it as a future option.
 
 #### Storage, memory, and warm-restart lifecycle
 
@@ -370,7 +370,7 @@ Primary files touched in Milestone 1:
 
 - [unclassic_sessions.h](../../SheepShaver/src/include/unclassic_sessions.h) & [emul_op.cpp](../../SheepShaver/src/emul_op.cpp) (`FE67` v3 + `vm_guest_buffer_host_access_ex` dirty-rect writes + non-sealing reset)
 - [bridge.h](../../SheepShaver/tools/unclassic/applications/mac/bridge.h), [profile.h](../../SheepShaver/tools/unclassic/applications/mac/profile.h), [calc.c](../../SheepShaver/tools/unclassic/applications/mac/calc.c), & [web.r](../../SheepShaver/tools/unclassic/applications/mac/web.r) (generic client, no `Receiver.staging`, `16–24 MiB` `SIZE`, `inGrow`, WindowShade pause)
-- [shared.py](../../SheepShaver/tools/unclassic/applications/shared.py) (prototype host RFB terminator + Linux `wayvnc`/framed `virtio-serial` supervisor; transitions to Rust in Milestone 2)
+- [uc-supervisor](../../SheepShaver/tools/unclassic/supervisor/src/main.rs) (Rust host RFB terminator, NEON LE->BE compositor, `uc-pkgd` client, and QEMU launcher; retired Python prototype `shared.py` at Milestone 2)
 - [unclassic_mac.rs](../../SheepStation/src-tauri/src/unclassic_mac.rs) (deterministic `NS_UNCLASSIC_DIR`, remove `exchange_disk`/CD restrictions)
 
 Leave `video_sdl3.cpp`, the ATI Metal renderer and `sample_console_frame_locked` untouched.
