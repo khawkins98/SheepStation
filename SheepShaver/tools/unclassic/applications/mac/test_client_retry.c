@@ -225,11 +225,15 @@ static void test_resize_two_encoded_busys_then_commit(void)
     assert(uc3_valid_geometry(1536u, 1152u, 32u, &rb, &blen));
 
     int pendingResize = 0, shouldBeep = 0;
+    Uc3AcquireResult acq;
     for (int i = 0; i < 2; i++) {
         assert(uc3_retry_resize(&s, 0x05000000u, blen, 1536u, 1152u, rb, 32u,
                                 &pendingResize, &shouldBeep) == 0);
         assert(pendingResize == 1 && shouldBeep == 0 && st.resize_ok == 0);
         assert(uc3_last_err_is(&s, UC3_ERR_BUSY));
+        /* Interleave pump Acquire while surface stays on old size; must not close. */
+        assert(uc3_acquire(&s, 0, &acq) == 1);
+        assert(acq.flags == 0u);
     }
     assert(uc3_retry_resize(&s, 0x05000000u, blen, 1536u, 1152u, rb, 32u,
                             &pendingResize, &shouldBeep) == 1);
