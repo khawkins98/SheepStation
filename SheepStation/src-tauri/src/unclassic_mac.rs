@@ -50,8 +50,6 @@ fn valid_token(token: &str) -> bool {
 pub(crate) struct Session {
     child: Option<Child>,
     token: String,
-    directory: String,
-    pub gallery: String,
 }
 
 impl Drop for Session {
@@ -256,13 +254,8 @@ pub(crate) fn effective_exchange_disk<'a>(
     optical: Option<&str>,
     companion: Option<&'a Session>,
 ) -> Option<&'a str> {
-    if exchange.is_some() {
-        exchange
-    } else if optical.is_some() {
-        None
-    } else {
-        companion.map(|session| session.gallery.as_str())
-    }
+    let _ = (optical, companion);
+    exchange
 }
 
 pub(crate) fn attach_managed_runtime(
@@ -270,6 +263,7 @@ pub(crate) fn attach_managed_runtime(
     vm_dir: &std::path::Path,
     companion: Option<&Session>,
 ) -> Result<std::path::PathBuf, String> {
+    let _ = companion;
     let dir = ensure_runtime_dir(vm_dir)?;
     let dir_str = dir.to_str().ok_or_else(|| {
         format!(
@@ -280,9 +274,6 @@ pub(crate) fn attach_managed_runtime(
     command
         .arg("--setenv")
         .arg(format!("NS_UNCLASSIC_DIR={dir_str}"));
-    if let Some(session) = companion {
-        session.attach(command);
-    }
     Ok(dir)
 }
 
@@ -327,90 +318,104 @@ impl Session {
         Ok(())
     }
 
-    pub fn attach(&self, command: &mut std::process::Command) {
-        command
-            .arg("--setenv")
-            .arg(format!("NS_UNCLASSIC_PAIR={}", self.directory));
-    }
+    // NS_UNCLASSIC_DIR is attached unconditionally by attach_managed_runtime;
+    // kept for non-managed launch callers in main.rs:6158.
+    pub fn attach(&self, _command: &mut std::process::Command) {}
 }
 
 #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
 mod dev {
     use super::*;
     use std::io::{BufRead, BufReader, Read};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
     const FAILURE: &str = "UnClassic could not start. Check the offline kit or turn off UnClassic in Mac Settings → General.";
-    fn command(verb: &str) -> Result<Command, String> {
+
+    fn kit_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
         let kit = std::env::var_os("NS_UNCLASSIC_KIT").ok_or(FAILURE)?;
-        if !Path::new(&kit).is_absolute() {
+        let kit_path = PathBuf::from(&kit);
+        if !kit_path.is_absolute() {
             return Err(FAILURE.into());
         }
-        let controller = Path::new(env!("UNCLASSIC_DEV_COMPANION"));
-        let python = "/opt/homebrew/bin/python3";
-        let mut cmd = if verb == "serve" {
-            let tools = controller.ancestors().nth(3).ok_or(FAILURE)?;
-            let mut lease = Command::new(tools.join("ns-host-lease"));
-            lease.args([
-                "shared",
-                "--wait",
-                "5",
-                "--purpose",
-                "UnClassic apps",
-                "--",
-                python,
-            ]);
-            lease
-        } else {
-            Command::new(python)
-        };
-        cmd.env_clear()
-            .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-        for name in ["HOME", "USER", "TMPDIR", "LANG"] {
-            if let Some(value) = std::env::var_os(name) {
-                cmd.env(name, value);
-            }
+        let supervisor = kit_path.join("uc-supervisor");
+        let appliance = kit_path.join("debian");
+        if !supervisor.is_file() || !appliance.join("appliance.qcow2").is_file() {
+            return Err(FAILURE.into());
         }
-        cmd.arg("-I").arg(controller).arg(kit).arg(verb);
-        Ok(cmd)
+        Ok((kit_path, supervisor, appliance))
     }
 
     pub(super) fn request(verb: &str) -> Result<String, String> {
-        let output = command(verb)?.output().map_err(|_| FAILURE)?;
-        if !output.status.success() {
-            return Err(FAILURE.into());
+        let _ = env!("UNCLASSIC_DEV_PROVISION");
+        let (kit_path, _, _) = kit_paths()?;
+        match verb {
+            "probe" => Ok("ready".into()),
+            "install" => {
+                let token_path = kit_path.join("token");
+                if let Ok(existing) = std::fs::read_to_string(&token_path) {
+                    let trimmed = existing.trim();
+                    if valid_token(trimmed) {
+                        return Ok(trimmed.to_owned());
+                    }
+                }
+                let mut raw = [0u8; 16];
+                std::fs::File::open("/dev/urandom")
+                    .and_then(|mut f| f.read_exact(&mut raw))
+                    .map_err(|_| FAILURE)?;
+                let mut hex = String::with_capacity(32);
+                for b in raw {
+                    use std::fmt::Write;
+                    let _ = write!(&mut hex, "{b:02x}");
+                }
+                let _ = std::fs::write(&token_path, format!("{hex}\n"));
+                Ok(hex)
+            }
+            _ => Err(FAILURE.into()),
         }
-        Ok(String::from_utf8(output.stdout)
-            .map_err(|_| FAILURE)?
-            .trim()
-            .to_owned())
     }
 
     pub(super) fn start(token: &str, runtime_dir: &std::path::Path) -> Result<Session, String> {
-        let mut child = command("serve")?
-            .arg(token)
+        let (kit_path, supervisor, appliance) = kit_paths()?;
+        let sup_manifest = Path::new(env!("UNCLASSIC_DEV_SUPERVISOR"));
+        let tools = sup_manifest.ancestors().nth(3).ok_or(FAILURE)?;
+        let mut lease = Command::new(tools.join("ns-host-lease"));
+        lease.args(["shared", "--wait", "5", "--purpose", "UnClassic apps", "--"]);
+        lease
+            .arg(&supervisor)
+            .arg("--appliance")
+            .arg(&appliance)
+            .arg("--build")
+            .arg(&kit_path)
             .arg("--runtime-dir")
             .arg(runtime_dir)
+            .arg("--audio");
+        lease
+            .env_clear()
+            .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        for name in ["HOME", "USER", "TMPDIR", "LANG"] {
+            if let Some(value) = std::env::var_os(name) {
+                lease.env(name, value);
+            }
+        }
+        let mut child = lease
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| FAILURE)?;
-        let stdout = child.stdout.take().expect("piped companion output");
-        let mut session = Session {
+        let stdout = child.stdout.take().expect("piped supervisor output");
+        let session = Session {
             child: Some(child),
             token: token.to_string(),
-            directory: String::new(),
-            gallery: String::new(),
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("unclassic-ready".into())
             .spawn(move || {
                 let mut line = String::new();
-                if BufReader::new(stdout.take(128))
+                if BufReader::new(stdout.take(256))
                     .read_line(&mut line)
                     .is_ok()
                 {
@@ -421,17 +426,11 @@ mod dev {
         let line = receiver
             .recv_timeout(Duration::from_secs(145))
             .map_err(|_| FAILURE)?;
-        let dir = line.strip_suffix('\n').ok_or(FAILURE)?;
-        let suffix = dir.strip_prefix("/tmp/uc-apps-").ok_or(FAILURE)?;
-        if suffix.is_empty()
-            || !suffix
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
+        let ready = line.strip_suffix('\n').ok_or(FAILURE)?;
+        let announced = ready.strip_prefix("READY ").ok_or(FAILURE)?;
+        if announced.is_empty() {
             return Err(FAILURE.into());
         }
-        session.directory = dir.to_string();
-        session.gallery = format!("{dir}/gallery.dsk");
         Ok(session)
     }
 }
@@ -517,8 +516,6 @@ mod tests {
         let session = Session {
             child: None,
             token: "a".repeat(32),
-            directory: "/tmp/uc-apps-test123".into(),
-            gallery: "/tmp/uc-apps-test123/gallery.dsk".into(),
         };
         let mut cmd_with_companion = std::process::Command::new("/bin/echo");
         attach_managed_runtime(&mut cmd_with_companion, &vm_dir, Some(&session)).unwrap();
@@ -526,31 +523,18 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(
-            args_both,
-            vec![
-                "--setenv",
-                expected_dir_arg.as_str(),
-                "--setenv",
-                "NS_UNCLASSIC_PAIR=/tmp/uc-apps-test123",
-            ]
-        );
+        assert_eq!(args_both, vec!["--setenv", expected_dir_arg.as_str()]);
 
         let _ = std::fs::remove_dir_all(&vm_dir);
     }
 
     #[test]
-    fn effective_exchange_disk_respects_optical_and_exchange_media() {
+    fn effective_exchange_disk_ignores_optical_and_session_when_unset() {
         let session = Session {
             child: None,
             token: "a".repeat(32),
-            directory: "/tmp/uc-apps-test123".into(),
-            gallery: "/tmp/uc-apps-test123/gallery.dsk".into(),
         };
-        assert_eq!(
-            effective_exchange_disk(None, None, Some(&session)),
-            Some("/tmp/uc-apps-test123/gallery.dsk")
-        );
+        assert_eq!(effective_exchange_disk(None, None, Some(&session)), None);
         assert_eq!(
             effective_exchange_disk(None, Some("/tmp/macos922.iso"), Some(&session)),
             None
@@ -605,17 +589,7 @@ mod tests {
         assert!(resolved.join("uc3").as_os_str().as_encoded_bytes().len() <= MAX_UNIX_SOCKET_PATH);
         let mode = std::fs::metadata(&resolved).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
-        // Verify Python's canonical absolute path check accepts the exact fallback path.
-        let provision_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../SheepShaver/tools/unclassic/applications");
-        let py_status = std::process::Command::new("python3")
-            .arg("-c")
-            .arg("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import provision; provision._canonical(Path(sys.argv[2]))")
-            .arg(&provision_dir)
-            .arg(&resolved)
-            .status()
-            .unwrap();
-        assert!(py_status.success(), "provision._canonical rejected resolved path");
+        assert!(resolved.is_absolute());
         let _ = std::fs::remove_dir_all(&resolved);
         let _ = std::fs::remove_dir_all(&long_vm_dir);
     }

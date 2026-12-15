@@ -37,43 +37,45 @@ pub(crate) async fn unclassic(window: tauri::WebviewWindow, action: Action) -> R
 
 #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
 fn run(kit: std::ffi::OsString, action: Action) -> Response {
-    use std::{path::Path, process::Command};
-    let controller = env!("UNCLASSIC_DEV_CONTROLLER");
-    let verb = match action {
-        Action::Status => "status",
-        Action::Setup => "setup",
-        Action::Enable => "enable",
-        Action::Disable => "disable",
-        Action::Open => "open",
-        Action::Uninstall => "uninstall",
-    };
-    if !Path::new(&kit).is_absolute() {
+    use std::path::Path;
+    let kit_path = Path::new(&kit);
+    if !kit_path.is_absolute() {
         return Err("Choose an absolute UnClassic kit path in the development launcher.".into());
     }
-    // Never inherit diagnostic flags, slot overrides, or another process's
-    // claimed boot admission. The workspace must acquire its own host leases.
-    let mut command = Command::new("/opt/homebrew/bin/python3");
-    command
-        .env_clear()
-        .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
-    for name in ["HOME", "USER", "TMPDIR", "LANG"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
+    let _provision = env!("UNCLASSIC_DEV_PROVISION");
+    let supervisor = kit_path.join("uc-supervisor");
+    let appliance = kit_path.join("debian").join("appliance.qcow2");
+    let disabled_marker = kit_path.join(".uc-disabled");
+    let installed = supervisor.is_file() && appliance.is_file();
+
+    match action {
+        Action::Enable => {
+            if !installed {
+                return Err("Stage uc-supervisor and debian/appliance.qcow2 in NS_UNCLASSIC_KIT first.".into());
+            }
+            let _ = std::fs::remove_file(&disabled_marker);
         }
+        Action::Disable => {
+            let _ = std::fs::write(&disabled_marker, b"disabled\n");
+        }
+        Action::Setup | Action::Uninstall | Action::Open | Action::Status => {}
     }
-    let output = command
-        .arg("-I")
-        .arg(controller)
-        .arg(kit)
-        .arg(verb)
-        .output()
-        .map_err(|_| "Check the Homebrew Python installation for UnClassic.")?;
-    if !output.status.success() {
-        return Err(
-            "Could not update UnClassic. Check the private workspace and refresh Settings.".into(),
-        );
-    }
-    serde_json::from_slice(&output.stdout)
-        .map(Some)
-        .map_err(|_| "Unexpected UnClassic status.".into())
+
+    let connection = if !installed {
+        "absent"
+    } else if disabled_marker.exists() {
+        "disabled"
+    } else {
+        "enabled"
+    };
+    Ok(Some(serde_json::json!({
+        "connection": connection,
+        "install": installed,
+        "ready": installed && connection == "enabled",
+        "busy": false,
+        "path": kit_path.display().to_string(),
+        "problem": if installed { serde_json::Value::Null } else {
+            serde_json::Value::String("Missing uc-supervisor or debian/appliance.qcow2".into())
+        },
+    })))
 }

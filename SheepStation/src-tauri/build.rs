@@ -57,14 +57,14 @@ fn main() {
     // The release verifier rejects a GUI with these dependencies.
     #[cfg(feature = "unclassic-dev")]
     {
-        let apps = std::path::Path::new("../../SheepShaver/tools/unclassic/applications")
+        let unclassic = std::path::Path::new("../../SheepShaver/tools/unclassic")
             .canonicalize()
             .expect("UnClassic needs a complete developer checkout");
         for (key, script) in [
-            ("UNCLASSIC_DEV_CONTROLLER", "connection.py"),
-            ("UNCLASSIC_DEV_COMPANION", "companion.py"),
+            ("UNCLASSIC_DEV_PROVISION", "debian/provision.py"),
+            ("UNCLASSIC_DEV_SUPERVISOR", "supervisor/Cargo.toml"),
         ] {
-            let controller = apps.join(script);
+            let controller = unclassic.join(script);
             let path = controller.to_str().expect("UTF-8 checkout path");
             assert!(
                 !controller.is_symlink(),
