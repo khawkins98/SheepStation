@@ -12340,6 +12340,20 @@ records:
     added: "2026-09-12"
     superseded_by: null
     receipt: "Four candidate windows,1024 pairs each; first AF0 change,64 predecessor samples with overwrite count; checked CPU snapshot or UNAVAILABLE."
+  - name: "NS_UC3_TRACE_STATS"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:traceStatsEnabled"
+    purpose: "Enables per-frame FE67 v3 trap/byte snapshot logging and guest VM span/write receipts on stderr for UnClassic sessions."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[UC3-STATS-SNAP]"
+    output_marker_source_file: null
+    lane_visibility: "Diagnostic and benchmark runs with FE67 v3 UnClassic sessions."
+    blind_to: "Does not measure guest compositor redraw cost or host VNC transport latency."
+    issue: null
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "[UC3-STATS-SNAP], [UC3-VM-SPAN], and [UC3-VM-WRITE] lines on stderr when enabled."
   - name: "NS_UNCLASSIC_DIR"
     source_anchor: "SheepShaver/src/include/unclassic_bridge.h:pairDir"
     purpose: "Deterministic per-VM runtime control directory passed by SheepStation at Mac launch for FE67 v3 (`uc3`) and companion sockets (takes precedence over `NS_UNCLASSIC_PAIR` when both are set)."
