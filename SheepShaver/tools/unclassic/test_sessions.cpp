@@ -1501,13 +1501,26 @@ int main() {
         }
     }
     assert(hit_tx_busy);
-    // Force stale-frame DROP when even control reserve (2 MiB) is full via rapid PAUSE packets.
-    for (int i = 0; i < 512; ++i) {
-        if (callBridge(b, buildReq(UC3_OP_PAUSE, 0, sb_id, sb_gen, 0, {}), regs) ==
+    // Top off remaining < 64 KiB headroom below (kMaxTxQueue - kControlReserve) with small CLIP_PUT,
+    // then fill the 2 MiB control reserve itself with UC3_OP_PAUSE until UC3_ERR_BUSY.
+    std::vector<uint8_t> cput64b(8);
+    uc3_put_be32(cput64b.data() + 0, kBigClipVa);
+    uc3_put_be32(cput64b.data() + 4, 64u);
+    for (int i = 0; i < 1200; ++i) {
+        if (callBridge(b, buildReq(UC3_OP_CLIPBOARD, UC3_CLIP_PUT, sb_id, sb_gen, sb_grant, cput64b), regs) ==
             uc3_make_err(UC3_ERR_BUSY)) {
             break;
         }
     }
+    bool hit_ctrl_busy = false;
+    for (int i = 0; i < 512; ++i) {
+        if (callBridge(b, buildReq(UC3_OP_PAUSE, 0, sb_id, sb_gen, 0, {}), regs) ==
+            uc3_make_err(UC3_ERR_BUSY)) {
+            hit_ctrl_busy = true;
+            break;
+        }
+    }
+    assert(hit_ctrl_busy);
     std::vector<uint8_t> stale_f(12 + 8 + 4, 0);
     uc3_put_be32(stale_f.data() + 0, 99u);
     uc3_put_be16(stale_f.data() + 4, kW);
@@ -1515,7 +1528,17 @@ int main() {
     auto w_stale = buildHostPacket(UC3H_FRAME, 0u /* stale seq != 1 */, stale_f);
     assert(send(sb_peer, w_stale.data(), w_stale.size(), 0) == ssize_t(w_stale.size()));
     assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sb_id, sb_gen, 0, {}), regs) == uc3_make_ok(0));
-    // Now drain sb_peer until we observe the retried UC3H_PRESENT_DROPPED rev=99!
+    // Verify the deferred drop ack is NOT queued yet until control reserve drains;
+    // drain queued packets until a PAUSE drains (control reserve free), then Acquire flushes drop ack.
+    int pre_drain_pkts = 0;
+    for (int i = 0; i < 2000; ++i) {
+        HostPkt hp = recvHostPacket(sb_peer);
+        ++pre_drain_pkts;
+        assert(!(hp.type == UC3H_PRESENT && (hp.flags & UC3H_PRESENT_DROPPED)));
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sb_id, sb_gen, 0, {}), regs) == uc3_make_ok(0));
+        if (hp.type == UC3H_PAUSE) break;
+    }
+    assert(pre_drain_pkts > 0);
     bool saw_stale_drop_99 = false;
     for (int i = 0; i < 2000; ++i) {
         HostPkt hp = recvHostPacket(sb_peer);
@@ -1590,24 +1613,23 @@ int main() {
                 assert(regs[1] == uint32_t(phase + 1));
             }
         } else {
-            // Phase 1: sat[0] stalls (never sends tail28) while sat[1..3] send tail28.
+            // Phase 1 (Wave F P1): sat[0] stops polling Acquire (FD kept open, 28B short).
+            // Never call Acquire on sat[0]; active slots sat[1..3] must finish cleanly via
+            // bounded 4 MiB completion reserve while peak occupancy stays <= 68 MiB.
+            size_t peak_rx = b.total_rx_buffered();
+            assert(peak_rx <= 64u * 1024u * 1024u);
             for (int i = 1; i < 4; ++i) send_exact(sat[i].peer, tail28.data(), tail28.size());
-            bool sat0_evicted = false;
-            for (int p = 0; p < 20; ++p) {
-                uint32_t r0 = callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[0].id, sat[0].gen, 0, {}), regs);
-                if (r0 == uc3_make_err(UC3_ERR_OVERFLOW)) {
-                    sat0_evicted = true;
-                    break;
-                }
-                assert(r0 == uc3_make_ok(0));
-            }
-            assert(sat0_evicted);
-            // Evicting sat[0] frees 16 MiB -> sat[1..3] all complete cleanly!
             for (int i = 1; i < 4; ++i) {
-                assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[i].id, sat[i].gen, 0, {}), regs) ==
-                       uc3_make_ok(UC3_ACQ_FRAME | UC3_ACQ_FULL));
+                const uint32_t r =
+                    callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[i].id, sat[i].gen, 0, {}), regs);
+                if (b.total_rx_buffered() > peak_rx) peak_rx = b.total_rx_buffered();
+                assert(r == uc3_make_ok(UC3_ACQ_FRAME | UC3_ACQ_FULL));
+                assert(regs[1] == uint32_t(phase + 1));
             }
-            // Verify subsequent small packet on sat[1] still works cleanly!
+            assert(peak_rx <= 68u * 1024u * 1024u);
+            // Verify unpolled stalled sat[0] (still holding 16 MiB > private floor while total >= 32 MiB
+            // if re-pressured) is evicted once sibling Acquire polls cross kMaxStalledGlobalPolls (64).
+            // First test small packet on sat[1] succeeds immediately!
             std::vector<uint8_t> small2(12 + 8 + 4, 0x55u);
             uc3_put_be32(small2.data() + 0, 9u);
             uc3_put_be16(small2.data() + 4, 2048u);
@@ -1623,12 +1645,78 @@ int main() {
             assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[1].id, sat[1].gen, 0, {}), regs) ==
                    uc3_make_ok(UC3_ACQ_FRAME));
             assert(regs[1] == 9u);
+
+            // Now push sat[1] to 16 MiB too so total_rx_buffered_ >= 32 MiB, then poll sat[1] 70 times
+            // without ever polling sat[0]; sibling polls must evict stalled unpolled sat[0] cleanly.
+            for (int r = 0; r < 4; ++r) {
+                const auto &chunk = (r == 0) ? first_4m : mid_4m;
+                send_exact(sat[1].peer, chunk.data(), chunk.size());
+                assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[1].id, sat[1].gen, 0, {}), regs) ==
+                       uc3_make_ok(0));
+            }
+            assert(b.total_rx_buffered() >= 32u * 1024u * 1024u);
+            for (int p = 0; p < 70; ++p) {
+                assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[2].id, sat[2].gen, 0, {}), regs) ==
+                       uc3_make_ok(0));
+            }
+            // Deliver sat[1] tail; sat[0] was evicted so total_rx_buffered_ is just ~16 MiB!
+            send_exact(sat[1].peer, tail28.data(), tail28.size());
+            assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[1].id, sat[1].gen, 0, {}), regs) ==
+                   uc3_make_ok(UC3_ACQ_FRAME | UC3_ACQ_FULL));
+            assert(b.total_rx_buffered() == 0u);
+            assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sat[0].id, sat[0].gen, 0, {}), regs) ==
+                   uc3_make_ok(UC3_ACQ_CLOSED));
+            assert(regs[1] == UC3_CLOSE_TRANSPORT_EOF);
         }
         for (int i = 0; i < 4; ++i) {
             assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, sat[i].id, sat[i].gen, 0, {}), regs) ==
                    uc3_make_ok(0));
             close(sat[i].peer);
         }
+    }
+
+    // 12) Wave F P1: Failed Present write with UC3H_CLOSED(0) waiting in kernel recv queue
+    // preserves clean close status 0 for subsequent Acquire.
+    {
+        assert(callBridge(b,
+                          buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                                   buildOpenPayload(kResVa, kFbLen, kW, kH, kRb, 32, "present-close0")),
+                          regs) == uc3_make_ok(0));
+        const uint32_t pc_id = regs[1], pc_gen = regs[2];
+        int pc_peer = accept(uc3_listener, nullptr, nullptr);
+        assert(pc_peer >= 0 && recvHostPacket(pc_peer).type == UC3H_OPEN);
+
+        std::vector<uint8_t> f1(12 + 8 + 4, 0x22u);
+        uc3_put_be32(f1.data() + 0, 1u);
+        uc3_put_be16(f1.data() + 4, kW);
+        uc3_put_be16(f1.data() + 6, kH);
+        uc3_put_be16(f1.data() + 8, 0u);
+        uc3_put_be16(f1.data() + 10, 1u);
+        uc3_put_be16(f1.data() + 12, 0u);
+        uc3_put_be16(f1.data() + 14, 0u);
+        uc3_put_be16(f1.data() + 16, 1u);
+        uc3_put_be16(f1.data() + 18, 1u);
+        auto wf = buildHostPacket(UC3H_FRAME, 0u, f1);
+        assert(send(pc_peer, wf.data(), wf.size(), 0) == ssize_t(wf.size()));
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, pc_id, pc_gen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_FRAME));
+        assert(regs[1] == 1u);
+
+        // Now send UC3H_CLOSED(0) and close pc_peer so UC3H_CLOSED(0) sits unread in kernel RX
+        // while Present hits EPIPE on send().
+        uint8_t reason0[4] = {0, 0, 0, 0};
+        auto wc = buildHostPacket(UC3H_CLOSED, 0u, std::vector<uint8_t>(reason0, reason0 + 4));
+        assert(send(pc_peer, wc.data(), wc.size(), 0) == ssize_t(wc.size()));
+        close(pc_peer);
+        std::vector<uint8_t> preq(4);
+        uc3_put_be32(preq.data(), 1u);
+        assert(callBridge(b, buildReq(UC3_OP_PRESENT, 0, pc_id, pc_gen, 0, preq), regs) ==
+               uc3_make_err(UC3_ERR_DISCONNECTED));
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, pc_id, pc_gen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_CLOSED));
+        assert(regs[1] == UC3_CLOSE_APP_EXIT_OK);
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, pc_id, pc_gen, 0, {}), regs) ==
+               uc3_make_ok(0));
     }
 
     close(uc3_listener);

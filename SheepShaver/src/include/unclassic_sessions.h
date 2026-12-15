@@ -56,11 +56,33 @@ class UnclassicSessions {
     static constexpr size_t kControlReserve = 2048u;
     static constexpr size_t kMaxRxBuffer = UC3_HOST_MAX_FRAME + UC3_HOST_HDR_LEN + 65536u;
     static constexpr size_t kMaxTotalRxBytes = 64u * 1024u * 1024u;
+    static constexpr size_t kRxCompletionReserve = 4u * 1024u * 1024u;
+    static constexpr size_t kMaxTotalRxWithReserve = kMaxTotalRxBytes + kRxCompletionReserve;
     static constexpr size_t kSlotPrivateRx = 512u * 1024u;
     static constexpr size_t kMaxAcquireReadPerCall = 4u * 1024u * 1024u;
     static constexpr unsigned kMaxControlPktsPerAcquire = 64u;
     static constexpr unsigned kMaxStalledPartialPolls = 16u;
+    static constexpr unsigned kMaxStalledGlobalPolls = 64u;
     static constexpr size_t kPageSize = 0x1000u;
+
+    struct VmSpanStats {
+        size_t pages = 0;
+        size_t runs = 0;
+        uint32_t min_pa = 0;
+        uint32_t max_pa = 0;
+        uint32_t expected_next = 0;
+        bool have_prev = false;
+
+        void record(uint32_t pa) {
+            const uint32_t page_base = pa & ~uint32_t(kPageSize - 1);
+            if (pages == 0 || page_base < min_pa) min_pa = page_base;
+            if (pages == 0 || page_base > max_pa) max_pa = page_base;
+            if (!have_prev || page_base != expected_next) ++runs;
+            expected_next = page_base + uint32_t(kPageSize);
+            have_prev = true;
+            ++pages;
+        }
+    };
 
     struct Slot {
         bool active = false;
@@ -84,7 +106,7 @@ class UnclassicSessions {
         uint16_t clip_req_id = 0;
         uint16_t clip_req_seq = 0;
         unsigned stalled_partial_polls = 0;
-        std::vector<uint32_t> backing_pages;
+        uint64_t last_rx_progress_epoch = 0;
         std::vector<uint8_t> tx_buf;
         size_t tx_off = 0;
         std::vector<uint8_t> rx_buf;
@@ -106,10 +128,17 @@ class UnclassicSessions {
     uint32_t owner_gen = 0;
     uint32_t owner_grant = 0;
     size_t total_rx_buffered_ = 0;
+    uint64_t rx_poll_epoch_ = 0;
     uint64_t total_traps_ = 0;
     uint64_t total_frames_ = 0;
     uint64_t total_rx_bytes_ = 0;
     uint64_t total_frame_bytes_ = 0;
+
+    static uint64_t monoMs() {
+        return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count());
+    }
 
     // Never wrap a session generation or focus grant back to a previously issued ID.
     uint32_t issue() { return serial == UINT32_MAX ? 0 : ++serial; }
@@ -117,12 +146,14 @@ class UnclassicSessions {
     void rxAppend(Slot &s, const uint8_t *data, size_t n) {
         s.rx_buf.insert(s.rx_buf.end(), data, data + n);
         total_rx_buffered_ += n;
+        if (n > 0) s.last_rx_progress_epoch = rx_poll_epoch_;
     }
 
     void rxConsume(Slot &s, size_t n) {
         s.rx_off += n;
         if (total_rx_buffered_ >= n) total_rx_buffered_ -= n;
         else total_rx_buffered_ = 0;
+        s.last_rx_progress_epoch = rx_poll_epoch_;
     }
 
     void rxCompact(Slot &s) {
@@ -180,21 +211,7 @@ class UnclassicSessions {
         return target > cur ? (target - cur) : 0u;
     }
 
-    uint32_t selectRxCompleterSlotId() const {
-        uint32_t best_id = 0u;
-        size_t best_rem = SIZE_MAX;
-        for (const auto &s : slots) {
-            const size_t rem = slotPacketRemaining(s);
-            if (rem == 0u) continue;
-            if (rem < best_rem || (rem == best_rem && (best_id == 0u || s.id < best_id))) {
-                best_rem = rem;
-                best_id = s.id;
-            }
-        }
-        return best_id;
-    }
-
-    size_t globalRxAvailForSlot(const Slot &s, uint32_t completer_id = 0u) const {
+    size_t globalRxAvailForSlot(const Slot &s) const {
         const size_t cur = s.rx_buf.size() - s.rx_off;
         size_t reserved_for_others = 0;
         for (const auto &other : slots) {
@@ -216,12 +233,16 @@ class UnclassicSessions {
             const size_t needed = total_rx_buffered_ + reserved_for_others;
             avail = needed < kMaxTotalRxBytes ? (kMaxTotalRxBytes - needed) : 0u;
         }
-        if (avail == 0u && s.id != 0u && s.id == completer_id) {
-            // Allow one deterministic partial-packet slot to finish its legal header/body
-            // so consumption frees global RX headroom instead of wedging at 64 MiB.
+        if (avail == 0u && s.id != 0u) {
+            // Grant any ready caller bounded completion headroom within the 4 MiB reserve
+            // (hard ceiling 68 MiB) so an unpolled stalled sibling never starves active receivers.
             const size_t rem = slotPacketRemaining(s);
             const size_t slot_cap = slotMaxRx(s);
-            if (rem > 0u && cur + rem <= slot_cap) {
+            const size_t reserve_left =
+                total_rx_buffered_ < kMaxTotalRxWithReserve
+                    ? (kMaxTotalRxWithReserve - total_rx_buffered_)
+                    : 0u;
+            if (rem > 0u && rem <= reserve_left && (cur + rem) <= slot_cap) {
                 avail = rem;
             }
         }
@@ -514,9 +535,7 @@ class UnclassicSessions {
 
     void logVmSpan(const Slot &s, const char *op_name) const {
         if (!traceStatsEnabled() || s.buf_len == 0) return;
-        size_t pages = 0, runs = 0;
-        uint32_t min_pa = 0, max_pa = 0, expected_next = 0;
-        bool have_prev = false;
+        VmSpanStats stats;
         uint32_t cur = s.buf_addr;
         uint32_t rem = s.buf_len;
         while (rem > 0) {
@@ -525,35 +544,26 @@ class UnclassicSessions {
             uint16_t err = UC3_ERR_NONE;
             uint32_t pa = 0;
             if (resolveGuestChunk(cur, chunk, false, &err, &pa)) {
-                const uint32_t page_base = pa & ~uint32_t(kPageSize - 1);
-                if (pages == 0 || page_base < min_pa) min_pa = page_base;
-                if (pages == 0 || page_base > max_pa) max_pa = page_base;
-                if (!have_prev || page_base != expected_next) {
-                    ++runs;
-                }
-                expected_next = page_base + uint32_t(kPageSize);
-                have_prev = true;
-                ++pages;
+                stats.record(pa);
             }
             cur += chunk;
             rem -= chunk;
         }
+        const uint32_t rs = mem_ops.ram_size ? mem_ops.ram_size() : 0u;
+        const unsigned above_ram =
+            (rs > 0u && (uint64_t(s.buf_addr) + uint64_t(s.buf_len)) > uint64_t(rs)) ? 1u : 0u;
         fprintf(stderr,
-                "[UC3-VM-SPAN] session=%u op=%s va=0x%08x len=%u pages=%zu runs=%zu min_pa=0x%08x max_pa=0x%08x\n",
-                s.id, op_name, s.buf_addr, s.buf_len, pages, runs, min_pa, max_pa);
+                "[UC3-VM-SPAN] session=%u op=%s va=0x%08x len=%u ram_size=0x%08x above_ram=%u pages=%zu runs=%zu min_pa=0x%08x max_pa=0x%08x\n",
+                s.id, op_name, s.buf_addr, s.buf_len, rs, above_ram,
+                stats.pages, stats.runs, stats.min_pa, stats.max_pa);
     }
 
     uint16_t validateGuestRange(uint32_t addr, uint32_t len, bool write,
-                                std::vector<uint32_t> *out_pages = nullptr,
                                 const std::vector<uint32_t> *peer_pages = nullptr) const {
         const uint16_t range_err = checkForbiddenRange(addr, len);
         if (range_err != UC3_ERR_NONE) return range_err;
         if (!mem_ops.access_ex) return UC3_ERR_INVALID_BUFFER;
 
-        if (out_pages) {
-            out_pages->clear();
-            out_pages->reserve((len / kPageSize) + 2u);
-        }
         uint32_t cur = addr;
         uint32_t rem = len;
         while (rem > 0) {
@@ -568,19 +578,15 @@ class UnclassicSessions {
             if (containsPage(peer_pages, pframe)) {
                 return UC3_ERR_INVALID_BUFFER;
             }
-            if (out_pages) out_pages->push_back(pframe);
             cur += chunk;
             rem -= chunk;
-        }
-        if (out_pages) {
-            std::sort(out_pages->begin(), out_pages->end());
-            out_pages->erase(std::unique(out_pages->begin(), out_pages->end()), out_pages->end());
         }
         return UC3_ERR_NONE;
     }
 
     bool writeGuestBytes(uint32_t addr, const uint8_t *src, uint32_t len,
-                         const std::vector<uint32_t> *peer_pages = nullptr) const {
+                         const std::vector<uint32_t> *peer_pages = nullptr,
+                         VmSpanStats *span_stats = nullptr) const {
         if (!mem_ops.access_ex) return false;
         if (checkForbiddenRange(addr, len) != UC3_ERR_NONE) return false;
         uint32_t cur = addr;
@@ -595,6 +601,7 @@ class UnclassicSessions {
             if (containsPage(peer_pages, backing_pa >> 12)) {
                 return false;
             }
+            if (span_stats) span_stats->record(backing_pa);
             memcpy(dst, src, chunk);
             cur += chunk;
             src += chunk;
@@ -630,7 +637,6 @@ class UnclassicSessions {
     uint16_t validatePixelGeometryAndBuffer(uint32_t buf_addr, uint32_t buf_len,
                                             uint16_t width, uint16_t height,
                                             uint16_t row_bytes, uint8_t pixel_depth,
-                                            std::vector<uint32_t> *out_pages = nullptr,
                                             const std::vector<uint32_t> *peer_pages = nullptr) const {
         if (pixel_depth != 32 && pixel_depth != 16)
             return UC3_ERR_INVALID_ARG;
@@ -644,7 +650,34 @@ class UnclassicSessions {
         const uint64_t needed = uint64_t(row_bytes) * uint64_t(height);
         if (buf_len == 0 || buf_len > UC3_MAX_BUFFER_BYTES || uint64_t(buf_len) < needed)
             return UC3_ERR_INVALID_BUFFER;
-        return validateGuestRange(buf_addr, buf_len, true, out_pages, peer_pages);
+        return validateGuestRange(buf_addr, buf_len, true, peer_pages);
+    }
+
+    void drainRxOnSendError(Slot &s) {
+        if (s.fd < 0) return;
+        uint8_t tmp[16384];
+        size_t drained = 0;
+        const size_t slot_cap = slotMaxRx(s);
+        while (drained < kMaxAcquireReadPerCall &&
+               (s.rx_buf.size() - s.rx_off) < slot_cap &&
+               total_rx_buffered_ < kMaxTotalRxWithReserve) {
+            const size_t slot_avail = slot_cap - (s.rx_buf.size() - s.rx_off);
+            const size_t glob_avail = kMaxTotalRxWithReserve - total_rx_buffered_;
+            const size_t call_avail = kMaxAcquireReadPerCall - drained;
+            const size_t want = std::min({slot_avail, glob_avail, call_avail, sizeof tmp});
+            if (want == 0) break;
+            const ssize_t n = recv(s.fd, tmp, want, 0);
+            if (n > 0) {
+                rxAppend(s, tmp, size_t(n));
+                drained += size_t(n);
+                s.rx_bytes += uint64_t(n);
+                total_rx_bytes_ += uint64_t(n);
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
     }
 
     bool flushTx(Slot &s) {
@@ -659,6 +692,7 @@ class UnclassicSessions {
             } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 break;
             } else {
+                drainRxOnSendError(s);
                 close(s.fd);
                 s.fd = -1;
                 s.eof = true;
@@ -730,9 +764,8 @@ class UnclassicSessions {
         }
         std::vector<uint32_t> peer_pages;
         collectLivePeerPages(0u, peer_pages);
-        std::vector<uint32_t> pages;
         const uint16_t buf_err = validatePixelGeometryAndBuffer(
-            buf_addr, buf_len, width, height, row_bytes, pixel_depth, &pages, &peer_pages);
+            buf_addr, buf_len, width, height, row_bytes, pixel_depth, &peer_pages);
         if (buf_err != UC3_ERR_NONE) {
             d[0] = uc3_make_err(buf_err);
             return true;
@@ -778,7 +811,7 @@ class UnclassicSessions {
         s.height = height;
         s.row_bytes = row_bytes;
         s.pixel_depth = pixel_depth;
-        s.backing_pages = std::move(pages);
+        s.last_rx_progress_epoch = rx_poll_epoch_;
         s.traps = 1;
         ++total_traps_;
 
@@ -862,7 +895,7 @@ class UnclassicSessions {
                     uint64_t(s.buf_addr) + row_off + line_bytes > 0x100000000ULL)
                     return UC3_ERR_INVALID_BUFFER;
                 const uint32_t dst_addr = s.buf_addr + uint32_t(row_off);
-                const uint16_t err = validateGuestRange(dst_addr, line_bytes, true, nullptr, &peer_pages);
+                const uint16_t err = validateGuestRange(dst_addr, line_bytes, true, &peer_pages);
                 if (err != UC3_ERR_NONE) return err;
             }
             off += size_t(rect_bytes64);
@@ -870,6 +903,13 @@ class UnclassicSessions {
         if (off != plen_pkt) return UC3_ERR_INVALID_ARG;
 
         // Pass 2: all pages validated -> write dirty rect scanlines & compute union rect.
+        const uint32_t rs = mem_ops.ram_size ? mem_ops.ram_size() : 0u;
+        const bool track_write =
+            traceStatsEnabled() && rect_count > 0 &&
+            ((rs > 0u && uint64_t(s.buf_addr) + uint64_t(s.buf_len) > uint64_t(rs)) ||
+             s.frames == 0u);
+        VmSpanStats write_stats;
+        uint64_t written_bytes = 0;
         uint16_t min_x = 0, min_y = 0, max_x = 0, max_y = 0;
         if (rect_count > 0) {
             min_x = s.width;
@@ -886,9 +926,11 @@ class UnclassicSessions {
             for (uint16_t row = 0; row < h; ++row) {
                 const uint32_t dst_addr =
                     s.buf_addr + uint32_t(y + row) * s.row_bytes + uint32_t(x) * bpp;
-                if (!writeGuestBytes(dst_addr, pp + off, line_bytes, &peer_pages))
+                if (!writeGuestBytes(dst_addr, pp + off, line_bytes, &peer_pages,
+                                     track_write ? &write_stats : nullptr))
                     return UC3_ERR_INVALID_BUFFER;
                 off += line_bytes;
+                written_bytes += line_bytes;
                 s.frame_bytes += line_bytes;
                 total_frame_bytes_ += line_bytes;
             }
@@ -896,6 +938,16 @@ class UnclassicSessions {
             if (y < min_y) min_y = y;
             if (x + w > max_x) max_x = uint16_t(x + w);
             if (y + h > max_y) max_y = uint16_t(y + h);
+        }
+        if (track_write && written_bytes > 0) {
+            const unsigned above_ram =
+                (rs > 0u && (uint64_t(s.buf_addr) + uint64_t(s.buf_len)) > uint64_t(rs)) ? 1u : 0u;
+            fprintf(stderr,
+                    "[UC3-VM-WRITE] session=%u rev=%u va=0x%08x len=%u ram_size=0x%08x above_ram=%u bytes=%llu pages=%zu runs=%zu min_pa=0x%08x max_pa=0x%08x\n",
+                    s.id, rev, s.buf_addr, s.buf_len, rs, above_ram,
+                    (unsigned long long)written_bytes,
+                    write_stats.pages, write_stats.runs,
+                    write_stats.min_pa, write_stats.max_pa);
         }
 
         uint16_t acq = UC3_ACQ_FRAME;
@@ -935,12 +987,25 @@ class UnclassicSessions {
             if (serr == UC3_ERR_NONE) s.refresh_pending = true;
         }
         uint16_t early_fatal = UC3_ERR_NONE;
+        ++rx_poll_epoch_;
+        if (total_rx_buffered_ >= kMaxTotalRxBytes / 2u) {
+            for (auto &other : slots) {
+                if (!other.active || other.id == s.id || other.fd < 0) continue;
+                const size_t obuf = other.rx_buf.size() - other.rx_off;
+                if (obuf > kSlotPrivateRx && slotPacketRemaining(other) > 0u &&
+                    (rx_poll_epoch_ - other.last_rx_progress_epoch) >= kMaxStalledGlobalPolls) {
+                    close(other.fd);
+                    other.fd = -1;
+                    other.eof = true;
+                    rxClear(other);
+                }
+            }
+        }
         if (s.fd >= 0) {
             (void)flushTx(s);
             uint8_t tmp[65536];
             size_t read_this_call = 0;
             const size_t slot_cap = slotMaxRx(s);
-            const uint32_t completer_id = selectRxCompleterSlotId();
             bool hit_global_cap = false;
             while (s.fd >= 0 && read_this_call < kMaxAcquireReadPerCall &&
                    (s.rx_buf.size() - s.rx_off) < slot_cap) {
@@ -961,7 +1026,7 @@ class UnclassicSessions {
                     }
                 }
                 const size_t slot_avail = slot_cap - (s.rx_buf.size() - s.rx_off);
-                const size_t global_avail = globalRxAvailForSlot(s, completer_id);
+                const size_t global_avail = globalRxAvailForSlot(s);
                 const size_t call_avail = kMaxAcquireReadPerCall - read_this_call;
                 const size_t want = std::min({slot_avail, global_avail, call_avail, sizeof tmp});
                 if (want == 0) {
@@ -1152,7 +1217,7 @@ class UnclassicSessions {
             }
             std::vector<uint32_t> peer_pages;
             collectLivePeerPages(s.id, peer_pages);
-            const uint16_t verr = validateGuestRange(buf_addr, byte_len, false, nullptr, &peer_pages);
+            const uint16_t verr = validateGuestRange(buf_addr, byte_len, false, &peer_pages);
             if (verr != UC3_ERR_NONE) {
                 d[0] = uc3_make_err(verr);
                 return;
@@ -1185,7 +1250,7 @@ class UnclassicSessions {
             }
             std::vector<uint32_t> peer_pages;
             collectLivePeerPages(s.id, peer_pages);
-            const uint16_t verr = validateGuestRange(buf_addr, check_len, true, nullptr, &peer_pages);
+            const uint16_t verr = validateGuestRange(buf_addr, check_len, true, &peer_pages);
             if (verr != UC3_ERR_NONE) {
                 d[0] = uc3_make_err(verr);
                 return;
@@ -1258,6 +1323,14 @@ public:
         uint32_t n = 0;
         for (const auto &s : slots) if (s.active) ++n;
         return n;
+#else
+        return 0;
+#endif
+    }
+
+    size_t total_rx_buffered() const {
+#ifdef __APPLE__
+        return total_rx_buffered_;
 #else
         return 0;
 #endif
@@ -1357,8 +1430,8 @@ public:
             const uint32_t prev = uc3_get_be32(payload);
             if (!ctrl && traceStatsEnabled()) {
                 fprintf(stderr,
-                        "[UC3-STATS-SNAP] session=%u rev=%u traps=%llu acq=%llu pres=%llu inp=%llu other=%llu frames=%llu frame_bytes=%llu\n",
-                        s.id, prev,
+                        "[UC3-STATS-SNAP] session=%u rev=%u mono_ms=%llu traps=%llu acq=%llu pres=%llu inp=%llu other=%llu frames=%llu frame_bytes=%llu\n",
+                        s.id, prev, (unsigned long long)monoMs(),
                         (unsigned long long)s.traps,
                         (unsigned long long)s.op_acquire,
                         (unsigned long long)s.op_present,
@@ -1505,9 +1578,8 @@ public:
             }
             std::vector<uint32_t> peer_pages;
             collectLivePeerPages(s.id, peer_pages);
-            std::vector<uint32_t> pages;
             const uint16_t buf_err = validatePixelGeometryAndBuffer(
-                buf_addr, buf_len, width, height, row_bytes, pixel_depth, &pages, &peer_pages);
+                buf_addr, buf_len, width, height, row_bytes, pixel_depth, &peer_pages);
             if (buf_err != UC3_ERR_NONE) {
                 d[0] = uc3_make_err(buf_err);
                 return;
@@ -1539,7 +1611,6 @@ public:
             s.height = height;
             s.row_bytes = row_bytes;
             s.pixel_depth = pixel_depth;
-            s.backing_pages = std::move(pages);
             s.refresh_pending = false;
             logVmSpan(s, "Resize");
             d[0] = uc3_make_ok(0);

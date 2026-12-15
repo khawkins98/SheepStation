@@ -36,7 +36,7 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 | Op | Code | Request Payload (after 28-byte header) | `D0..D3` Reply |
 |---|---|---|---|
 | `Open` | `'O'` | `buf_addr(be32)`, `buf_len(be32)`, `width(be16)`, `height(be16)`, `row_bytes(be16)`, `pixel_depth(u8: 32 or 16)`, `app_id_len(u8: 1..64)`, `app_id` | `D0=ok`, `D1=session_id`, `D2=generation`, `D3=3` |
-| `Acquire` | `'Q'` | empty (`flags` bit 0 = request refresh) | `D0=ok \| acq_flags`, `D1=rev` (or `(w<<16)\|h` on `RESIZED`), `D2=(top<<16)\|left`, `D3=(bottom<<16)\|right` |
+| `Acquire` | `'Q'` | empty (`flags` bit 0 = request refresh) | `D0=ok \| acq_flags`, `D1=rev` (on `FRAME`) / `(w<<16)\|h` (on `RESIZED`) / `close_reason` (`0..3`, on `CLOSED`), `D2=(top<<16)\|left`, `D3=(bottom<<16)\|right` |
 | `Present` | `'P'` | `revision(be32)` (`flags` bit 0 = `UC3_PRESENT_DROPPED`) | `D0=ok`, `D1=revision` |
 | `Focus` | `'F'` | empty (`flags`: `1`=acquire, `0`=release) | `D0=ok`, `D1=grant` (acquire) or `0` (release) |
 | `Input` | `'I'` | `flags=Uc3InputKind`; `KEY_DOWN/UP`: `mac_vkey(u8), key_flags(u8), modifiers(be16), char(u8), rsv(u8)`; `MODIFIERS`: `modifiers(be16)`; `POINTER_MOVE/BTN`: `x(be16), y(be16), buttons(u8), rsv(u8)`; `WHEEL`: `x,y,dx,dy(be16)`; `RELEASE_ALL`: `reason(be16)`; `MENU`: `active(u8), rsv(u8)` | `D0=ok` |
@@ -97,5 +97,5 @@ All graphical sessions between the host RFB relay and the Linux session supervis
 - `UC3_MUX_OPEN (0x0002)`: Host -> Linux, payload `<app_id>\0<width>x<height>`.
 - `UC3_MUX_READY (0x0004)`: Linux -> Host, payload `<pid>` (after private Sway `xwayland disable` + `wayvnc --unix-socket` + approved executable `/proc/<pid>/exe` check).
 - `UC3_MUX_DATA (0x0001)`: Bidirectional raw RFB byte stream chunks.
-- `UC3_MUX_CLOSE (0x0008)` / `UC3_MUX_ERROR (0x0010)` / `UC3_MUX_RESET_ACK (0x0020)` / `UC3_MUX_QUARANTINED (0x0080)`: Clean process-group reap, epoch retirement barrier, and failed-reap channel quarantine until supervisor replacement.
+- `UC3_MUX_CLOSE (0x0008)` / `UC3_MUX_ERROR (0x0010)` / `UC3_MUX_RESET_ACK (0x0020)` / `UC3_MUX_QUARANTINED (0x0080)`: Clean process-group reap, epoch retirement barrier, and failed-reap channel quarantine until supervisor replacement. On Linux -> Host `UC3_MUX_CLOSE`, payload is a 4-byte big-endian `close_reason` (`0` = clean app exit, `2` = app/compositor crash or non-zero exit; omitted/unrecognized defaults to `2` = `UC3_CLOSE_APP_FAILED`, while `UC3_MUX_ERROR` maps to `1` = `UC3_CLOSE_ERROR`).
 - `UC3_MUX_HELLO (0x0040)`: Channel 0 initial guest greeting (`<euid> <pid> <boot_id>`).
