@@ -74,10 +74,6 @@ fn default_manifest() -> GuestManifest {
             Some(vec!["-no-remote".into(), "-profile".into(), "{HOME}/profile".into()]),
         ),
         ("geany", "/usr/bin/geany", "geany", None),
-        ("terminal", "/usr/bin/unclassic-terminal", "unclassic-terminal", None),
-        ("volume", "/usr/bin/unclassic-volume", "unclassic-volume", None),
-        ("notes-1", "/usr/bin/unclassic-notes-1", "unclassic-notes", None),
-        ("notes-2", "/usr/bin/unclassic-notes-2", "unclassic-notes", None),
     ] {
         apps.insert(
             id.to_string(),
@@ -181,8 +177,8 @@ fn run_live_self_verify(rt_dir: &Path, sup: &mut MuxSupervisor) -> Result<(), St
         irep.payload.len()
     );
 
-    // 2. Graphical open + frame + resize + close for both Geany and Flatpak Calculator.
-    for app in ["geany", "org.gnome.calculator"] {
+    // 2. Graphical open + frame + resize + close for Firefox, Geany, and Flatpak Calculator.
+    for app in ["firefox", "geany", "org.gnome.calculator"] {
         let mut s = UnixStream::connect(&uc3_path).map_err(|e| e.to_string())?;
         let mut sbuf = Vec::new();
         let ab = app.as_bytes();

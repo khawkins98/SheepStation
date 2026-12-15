@@ -943,6 +943,24 @@ func TestManifestReloadOnOpenAndFlatpakCmdVerification(t *testing.T) {
 		t.Fatalf("expected verifySessionProc mismatch to fail")
 	}
 
+	binDir := filepath.Join(tmp, "usr")
+	_ = os.MkdirAll(binDir, 0o755)
+	realBin := filepath.Join(binDir, "firefox-esr-bin")
+	_ = os.WriteFile(realBin, []byte("ELF"), 0o755)
+	symBin := filepath.Join(binDir, "firefox-esr")
+	_ = os.Symlink(realBin, symBin)
+	resolvedReal, _ := filepath.EvalSymlinks(realBin)
+	pidExe := filepath.Join(procRoot, "4343")
+	_ = os.MkdirAll(pidExe, 0o755)
+	_ = os.WriteFile(filepath.Join(pidExe, "status"), []byte("Name:\tfirefox-esr\nUid:\t2001\t2001\t2001\t2001\n"), 0o644)
+	_ = os.Symlink(resolvedReal, filepath.Join(pidExe, "exe"))
+	if err := verifySessionProc(procRoot, 4343, ManifestApp{Executable: symBin}, 2001); err != nil {
+		t.Fatalf("verifyProcExe symlink match failed: %v", err)
+	}
+	if err := verifySessionProc(procRoot, 4343, ManifestApp{Executable: "/usr/bin/geany"}, 2001); err == nil {
+		t.Fatalf("expected verifyProcExe wrong binary to fail")
+	}
+
 	cancel()
 	_ = hc.Close()
 	_ = <-done

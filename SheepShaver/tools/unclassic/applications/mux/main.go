@@ -721,7 +721,8 @@ func verifyProcExe(procRoot string, pid int, wantExe string, uid uint32) error {
 	if err != nil {
 		return err
 	}
-	if exe != wantExe {
+	wantResolved, rerr := filepath.EvalSymlinks(wantExe)
+	if exe != wantExe && (rerr != nil || exe != wantResolved) {
 		return fmt.Errorf("unexpected executable %q (want %q)", exe, wantExe)
 	}
 	return nil

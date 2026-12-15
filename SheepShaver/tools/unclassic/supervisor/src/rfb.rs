@@ -1719,6 +1719,12 @@ impl MuxSupervisor {
         }
         if (frame.flags & (UC3_MUX_CLOSE | UC3_MUX_ERROR | UC3_MUX_RESET_ACK)) != 0 {
             let reason = if (frame.flags & UC3_MUX_ERROR) != 0 {
+                eprintln!(
+                    "uc-mux error ch={} epoch={}: {}",
+                    frame.channel_id,
+                    frame.epoch,
+                    String::from_utf8_lossy(&frame.payload)
+                );
                 UC3_CLOSE_ERROR
             } else if frame.payload.len() == 4 {
                 u32::from_be_bytes([

@@ -55,22 +55,6 @@ INITIAL_MANIFEST = {
             "executable": "/usr/bin/geany",
             "package": "geany",
         },
-        "terminal": {
-            "executable": "/usr/bin/unclassic-terminal",
-            "package": "unclassic-terminal",
-        },
-        "volume": {
-            "executable": "/usr/bin/unclassic-volume",
-            "package": "unclassic-volume",
-        },
-        "notes-1": {
-            "executable": "/usr/bin/unclassic-notes-1",
-            "package": "unclassic-notes",
-        },
-        "notes-2": {
-            "executable": "/usr/bin/unclassic-notes-2",
-            "package": "unclassic-notes",
-        },
     }
 }
 
