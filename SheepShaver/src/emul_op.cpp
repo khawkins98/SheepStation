@@ -382,6 +382,7 @@ static bool uc3_mmio_intersects(uint32_t addr, uint32_t len)
 
 static uint32_t uc3_ram_base(void) { return (uint32_t)RAMBase; }
 static uint32_t uc3_ram_size(void) { return (uint32_t)RAMSize; }
+static uintptr_t uc3_ram_host_base(void) { return (uintptr_t)RAMBaseHost; }
 static uint32_t uc3_rom_base(void) { return ROMBase; }
 static uint32_t uc3_sheepmem_base(void) { return &ns_sheepmem_data_base ? ns_sheepmem_data_base : 0u; }
 static uint32_t uc3_sheepmem_size(void) { return &ns_sheepmem_data_size ? ns_sheepmem_data_size : 0u; }
@@ -395,6 +396,7 @@ static Uc3GuestMemOps uc3_make_mem_ops(void)
 	ops.mmio_intersects = uc3_mmio_intersects;
 	ops.ram_base = uc3_ram_base;
 	ops.ram_size = uc3_ram_size;
+	ops.ram_host_base = uc3_ram_host_base;
 	ops.rom_base = uc3_rom_base;
 	ops.rom_size = ROM_AREA_SIZE;
 	ops.sheepmem_base = uc3_sheepmem_base;

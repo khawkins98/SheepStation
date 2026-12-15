@@ -146,6 +146,10 @@ enum Uc3HostMsgType {
 	UC3H_REFRESH = 15
 };
 
+enum Uc3PresentFlags {
+	UC3_PRESENT_DROPPED = 1u << 0
+};
+
 enum Uc3HostPresentFlags {
 	UC3H_PRESENT_DROPPED = 1u << 0
 };

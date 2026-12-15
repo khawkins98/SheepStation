@@ -37,11 +37,11 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 |---|---|---|---|
 | `Open` | `'O'` | `buf_addr(be32)`, `buf_len(be32)`, `width(be16)`, `height(be16)`, `row_bytes(be16)`, `pixel_depth(u8: 32 or 16)`, `app_id_len(u8: 1..64)`, `app_id` | `D0=ok`, `D1=session_id`, `D2=generation`, `D3=3` |
 | `Acquire` | `'Q'` | empty (`flags` bit 0 = request refresh) | `D0=ok \| acq_flags`, `D1=rev` (or `(w<<16)\|h` on `RESIZED`), `D2=(top<<16)\|left`, `D3=(bottom<<16)\|right` |
-| `Present` | `'P'` | `revision(be32)` | `D0=ok`, `D1=revision` |
+| `Present` | `'P'` | `revision(be32)` (`flags` bit 0 = `UC3_PRESENT_DROPPED`) | `D0=ok`, `D1=revision` |
 | `Focus` | `'F'` | empty (`flags`: `1`=acquire, `0`=release) | `D0=ok`, `D1=grant` (acquire) or `0` (release) |
 | `Input` | `'I'` | `flags=Uc3InputKind`; `KEY_DOWN/UP`: `mac_vkey(u8), key_flags(u8), modifiers(be16), char(u8), rsv(u8)`; `MODIFIERS`: `modifiers(be16)`; `POINTER_MOVE/BTN`: `x(be16), y(be16), buttons(u8), rsv(u8)`; `WHEEL`: `x,y,dx,dy(be16)`; `RELEASE_ALL`: `reason(be16)`; `MENU`: `active(u8), rsv(u8)` | `D0=ok` |
 | `Resize` | `'Z'` | `buf_addr(be32)`, `buf_len(be32)`, `width(be16)`, `height(be16)`, `row_bytes(be16)`, `pixel_depth(u8)`, `rsv(u8)` | `D0=ok`, `D1=generation` |
-| `ClipboardOp` | `'C'` | `flags=Uc3ClipOp`; `PUT`: `buf_addr(be32), byte_len(be32)`; `GET`: `buf_addr(be32), cap_len(be32)`; `ARM_COPY`: empty | `PUT/ARM`: `D0=ok`; `GET`: `D0=ok`, `D1=written`, `D2=total` |
+| `ClipboardOp` | `'C'` | `flags=Uc3ClipOp`; `PUT`: `buf_addr(be32), byte_len(be32)`; `GET`: `buf_addr(be32), cap_len(be32)`; `ARM_COPY`: empty | `PUT`: `D0=ok`; `ARM`: `D0=ok`, `D1=req_id`; `GET`: `D0=ok`, `D1=written`, `D2=total` |
 | `Pause` | `'U'` | empty (`flags`: `1`=pause, `0`=resume) | `D0=ok`, `D1=paused` |
 | `Close` | `'X'` | empty | `D0=ok` |
 | `List` / `InstallRequest` | `'L'` / `'N'` | Reserved for Milestone 2 (`UC3_ERR_UNSUPPORTED` in M1) | `D0=err` |
@@ -50,14 +50,14 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 
 1. `UnclassicSessions` registers no static `"WCMAGRLP"` slots; `Open` allocates a dynamic slot (`1..UC3_MAX_SESSIONS`) and opens an `O_NONBLOCK` `AF_UNIX` stream to `$NS_UNCLASSIC_DIR/uc3` (fallback `$NS_UNCLASSIC_PAIR/uc3`), verifying socket ownership and non-symlink status via `lstat()`. `UnclassicBridge::pairDir()` uses the same `$NS_UNCLASSIC_DIR` -> `$NS_UNCLASSIC_PAIR` precedence.
 2. Canonical `app_id` grammar across all admission boundaries: `^[a-z0-9][a-z0-9._-]{0,63}$` (`uc3_valid_app_id()`).
-3. Wire minimum `row_bytes` alignment is 4 bytes (`(row_bytes & 3) == 0`) with `row_bytes <= 0x3FFF`; the Classic Mac client aligns `PixMap.rowBytes` to 16 bytes (`uc3_calc_rowbytes()`). `width` in `64..4095`, `height` in `64..4095`, `row_bytes >= width * (pixel_depth / 8)`, and `row_bytes * height <= buf_len <= 64 MiB`. Active sessions must register non-overlapping guest buffers.
-4. Every guest buffer write (`Acquire` dirty rects, `ClipboardOp` `GET`) and read (`ClipboardOp` `PUT`) validates every 4 KiB page via `vm_guest_buffer_host_access_ex(..., VMGB_ACCESS_WRITE / VMGB_ACCESS_READ, ...)`, explicitly refusing `VMGB_SERVED_FLAT_NO_MMU` (unbacked flat pointers), unbacked physical spans, physical aliases to forbidden ranges, and:
+3. Wire minimum `row_bytes` alignment is 4 bytes (`(row_bytes & 3) == 0`) with `row_bytes <= 0x3FFF`; the Classic Mac client aligns `PixMap.rowBytes` to 16 bytes (`uc3_calc_rowbytes()`). `width` in `64..4095`, `height` in `64..4095`, `row_bytes >= width * (pixel_depth / 8)`, and `row_bytes * height <= buf_len <= 64 MiB`. Active sessions must register logically AND physically non-overlapping guest buffers.
+4. Every guest buffer write (`Acquire` dirty rects, `ClipboardOp` `GET`) and read (`ClipboardOp` `PUT`) validates every 4 KiB page via `vm_guest_buffer_host_access_ex(..., VMGB_ACCESS_WRITE / VMGB_ACCESS_READ, ...)`, explicitly refusing `VMGB_SERVED_FLAT_NO_MMU` (unbacked flat pointers), unbacked physical spans, physical aliases to forbidden ranges or other sessions (computed from `RAMBaseHost` on both `host_region` and `translated` routes), and:
    - LowMem (`addr < 0x2000`)
    - `ROM` (`[ROMBase, ROMBase + ROM_AREA_SIZE)`)
    - `MMIO` (interval check via `MMIOBusSpanIntersects()` / `MMIOApertureSpanInRange()` and `vm_is_mmio()`)
    - `SheepMem` (`[ns_sheepmem_data_base, ns_sheepmem_data_base + ns_sheepmem_data_size)`)
    - `KernelDataAddr` (`[KernelDataAddr, +KERNEL_AREA_SIZE)`, `[KERNEL_DATA_BASE, +KERNEL_AREA_SIZE)`, `[KERNEL_DATA2_BASE, +KERNEL_AREA_SIZE)`)
-5. Focus handoff (`UC3_OP_FOCUS` `flags=1`) revokes clipboard grants and sends `UC3H_INPUT(RELEASE_ALL)` + `UC3H_FOCUS(0)` to the previous focus owner before granting focus to the new session. All `UC3_OP_CLIPBOARD` operations require the active focus grant, and `UC3H_CLIP_DATA` is accepted only when `UC3_CLIP_ARM_COPY` is armed under the active grant.
+5. Focus handoff (`UC3_OP_FOCUS` `flags=1`) revokes clipboard grants, sends `UC3H_INPUT(RELEASE_ALL)` + `UC3H_FOCUS(0)` (closing the prior stream if control queue delivery fails), and clears the previous owner grant before issuing focus to the new session. All `UC3_OP_CLIPBOARD` operations require the active focus grant, and `UC3H_CLIP_DATA` is accepted only when its `flags` matches the active one-use `UC3H_CLIP_ARM_COPY` request token under the current focus grant.
 6. `EmulOpResetGuestServices()` retires all open sessions and re-arms both `UnclassicSessions` and `UnclassicBridge` cleanly across `Special -> Restart` (no `pair_sealed`).
 
 ---
