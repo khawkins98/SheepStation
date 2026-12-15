@@ -18,6 +18,7 @@ static int clipCopyPending = 0;
 static int suppressControlForRightClick = 0;
 static UInt32 lastPausedDrainTick = 0;
 static UInt32 lastDepthRetryTick = 0;
+static int pendingMenuEnd = 0;
 static uint16_t pendingReleaseReason = 0u;
 static uint32_t pendingPresentRev = 0u;
 static int pendingPresentDropped = 0;
@@ -270,6 +271,7 @@ static void retire(void)
     pendingReleaseReason = 0u;
     clearPendingPresent();
     lastDepthRetryTick = 0u;
+    pendingMenuEnd = 0;
     mouseDownInImage = 0;
     mouseButtons = 0u;
     lastModifiers = 0u;
@@ -549,6 +551,17 @@ static void pump(void)
     flushPendingRelease();
     flushPendingPresent();
     if (!session.attached) return;
+    if (pendingMenuEnd) {
+        if (uc3_input_menu(&session, 0)) {
+            pendingMenuEnd = 0;
+        } else if (session.last_error == UC3_ERR_DISCONNECTED) {
+            pendingMenuEnd = 0;
+        } else if (session.last_error != UC3_ERR_BUSY) {
+            pendingMenuEnd = 0;
+            stop(endMessage);
+            return;
+        }
+    }
     if (session.grant && !inQuitAE && !front()) revoke(UC3_RELEASE_FOCUS_LOSS);
     if (!session.attached) return;
 
@@ -558,16 +571,19 @@ static void pump(void)
             clipCopyPending = 0;
             if (session.grant) revoke(UC3_RELEASE_FOCUS_LOSS);
         }
-        if (!uc3_pause(&session, shouldPause)) {
+        if (uc3_pause(&session, shouldPause)) {
+            paused = shouldPause;
+            lastPausedDrainTick = TickCount();
+            if (!paused) {
+                forceRefresh = 1;
+                refresh();
+                if (front() && !session.grant) ensureFocus();
+            }
+        } else if (session.last_error == UC3_ERR_BUSY) {
+            return;
+        } else if (session.last_error != UC3_ERR_DISCONNECTED) {
             stop(endMessage);
             return;
-        }
-        paused = shouldPause;
-        lastPausedDrainTick = TickCount();
-        if (!paused) {
-            forceRefresh = 1;
-            refresh();
-            if (front() && !session.grant) ensureFocus();
         }
     }
     if (paused) {
@@ -608,12 +624,14 @@ static void pump(void)
             lastDepthRetryTick = nowTick;
             if (applyResize(surface.width, surface.height, 1)) {
                 lastDepthRetryTick = 0u;
+    pendingMenuEnd = 0;
                 forceRefresh = 1;
                 return;
             }
         }
     } else {
         lastDepthRetryTick = 0u;
+    pendingMenuEnd = 0;
     }
 
     Uc3AcquireResult acq;
@@ -751,8 +769,13 @@ static void mouse(EventRecord *e)
         int keptFocus = front();
         if (keptFocus) choose(choice);
         else HiliteMenu(0);
-        if (tracking && session.attached && session.grant && !uc3_input_menu(&session, 0))
-            stop(endMessage);
+        if (tracking && session.attached && session.grant && !uc3_input_menu(&session, 0)) {
+            if (session.last_error == UC3_ERR_BUSY) {
+                pendingMenuEnd = 1;
+            } else if (session.last_error != UC3_ERR_DISCONNECTED) {
+                stop(endMessage);
+            }
+        }
         if (!keptFocus || !front()) revoke(UC3_RELEASE_FOCUS_LOSS);
         break;
     }

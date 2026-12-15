@@ -17,9 +17,9 @@ import (
 const (
 	MaxSessions   = 32
 	MinWidth      = 64
-	MaxWidth      = 4095
+	MaxWidth      = 2048
 	MinHeight     = 64
-	MaxHeight     = 4095
+	MaxHeight     = 2048
 	MaxAppIDLen   = 64
 	MuxHeaderLen  = 12
 	MuxMaxPayload = 1024 * 1024

@@ -751,6 +751,114 @@ class MuxRelayIntegrationTests(unittest.TestCase):
             msg_type, _flags, got_pay = _recv_host_msg(ps)
             self.assertEqual((msg_type, struct.unpack(">I", got_pay)[0]), (rr.UC3H_CLOSED, exp_reason))
 
+    def test_wave_f_budget_resize_refusal_and_short_write_close(self):
+        # 1) P0: Two clients near 128 MiB aggregate budget; growing peer 1 exceeds 128 MiB ->
+        # recoverable UC3H_RESIZED keeping 512x384, no MUX_CLOSE, input/frames keep working,
+        # and after peer 2 releases space peer 1 grows cleanly.
+        total_reserved = [0]
+
+        def reserve(old_b: int, new_b: int) -> bool:
+            delta = new_b - old_b
+            if delta > 0 and total_reserved[0] + delta > rr.MAX_AGGREGATE_FB_BYTES:
+                return False
+            total_reserved[0] = max(0, total_reserved[0] + delta)
+            return True
+
+        mux1, uc3_1, mux2, uc3_2 = [], [], [], []
+        peer2 = rr.RfbSession(
+            channel_id=2, epoch=1, session_id=2, generation=1, app_id="firefox",
+            width=2048, height=2048, pixel_depth=32,
+            send_mux=lambda c, e, f, p=b"": mux2.append((c, e, f, p)),
+            send_uc3=lambda d: uc3_2.append(d),
+            reserve_fb=reserve,
+        )
+        # Fill 126 MiB with ten 2048x1536 reservations (simulate peer 2 holding 125 MiB).
+        self.assertTrue(reserve(0, rr.MAX_AGGREGATE_FB_BYTES - 8 * 1024 * 1024))
+        total_reserved[0] -= 0
+        # Peer 1 opens at 512x384 (786,432 B <= 8 MiB left).
+        peer1 = rr.RfbSession(
+            channel_id=1, epoch=1, session_id=1, generation=1, app_id="geany",
+            width=512, height=384, pixel_depth=32,
+            send_mux=lambda c, e, f, p=b"": mux1.append((c, e, f, p)),
+            send_uc3=lambda d: uc3_1.append(d),
+            reserve_fb=reserve,
+        )
+        peer1.on_mux_ready()
+        peer1.on_mux_data(rr.RFB_VERSION_38 + b"\x01\x01" + b"\x00\x00\x00\x00")
+        peer1.on_mux_data(struct.pack(">HH16sI", 512, 384, b"\x00" * 16, 0))
+        self.assertEqual((peer1.fb_w, peer1.fb_h), (512, 384))
+
+        # Request 1600x1400 (8,960,000 B > 8 MiB remaining) -> recoverable refusal BEFORE SetDesktopSize!
+        mux1.clear()
+        uc3_1.clear()
+        peer1.on_uc3_message(rr.UC3H_RESIZE, 9, struct.pack(">HHBB", 1600, 1400, 32, 0))
+        self.assertFalse(peer1.closed)
+        self.assertEqual((peer1.width, peer1.height, peer1.fb_w, peer1.fb_h), (512, 384, 512, 384))
+        self.assertFalse(any(f & rr.UC3_MUX_CLOSE for _, _, f, _ in mux1))
+        self.assertFalse(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_SET_DESKTOP_SIZE]) for _, _, f, p in mux1))
+        self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_RESIZED and struct.unpack_from(">HHH", d, 8) == (512, 384, 0) for d in uc3_1))
+
+        # Verify frames & input still flow on peer1!
+        uc3_1.clear()
+        mux1.clear()
+        peer1.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
+        peer1.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("a"), 0))
+        self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux1))
+        fbu_1x1 = struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1) + struct.pack(">HHHHi", 0, 0, 1, 1, rr.RFB_ENC_RAW) + b"\x11\x22\x33\xff"
+        peer1.on_mux_data(fbu_1x1)
+        self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_1))
+        peer1.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", peer1.revision))
+
+        # Free peer2's held reservation -> peer1 now grows cleanly to 1600x1400!
+        self.assertTrue(reserve(rr.MAX_AGGREGATE_FB_BYTES - 8 * 1024 * 1024, 0))
+        peer2.release_resources()
+        mux1.clear()
+        peer1.on_uc3_message(rr.UC3H_RESIZE, 10, struct.pack(">HHBB", 1600, 1400, 32, 0))
+        self.assertEqual((peer1.width, peer1.height), (1600, 1400))
+        self.assertEqual(peer1.pending_resize, (1600, 1400, 10))
+        peer1.release_resources()
+
+        # 2) P1: Short write (10/32 bytes of UC3H_FRAME) + clean MUX_CLOSE(0) and crash MUX_CLOSE(2)
+        # preserve remaining 22 bytes + append 12-byte UC3H_CLOSED(reason) cleanly.
+        for close_flags, pay, exp_reason in (
+            (rr.UC3_MUX_CLOSE, struct.pack(">I", 0), 0),
+            (rr.UC3_MUX_CLOSE, struct.pack(">I", 2), 2),
+        ):
+            host_mux, linux_mux = socket.socketpair()
+            self.addCleanup(host_mux.close)
+            self.addCleanup(linux_mux.close)
+            relay = rr.MuxRelay(host_mux, [])
+            cs, ps = socket.socketpair()
+            self.addCleanup(cs.close)
+            self.addCleanup(ps.close)
+            # Shrink cs send buffer + monkeypatch cs.send via wrapper to force exact 10-byte short write!
+            rc = rr._ClientConn(sock=cs)
+            relay.clients[cs.fileno()] = rc
+            rc.channel_id = 1
+            rc.epoch = 1
+            relay.active_channels[1] = rc
+            frame_pkt = rr.pack_host_msg(rr.UC3H_FRAME, b"\xAA" * 24)  # 8 + 24 = 32 bytes
+            self.assertEqual(len(frame_pkt), 32)
+            relay._queue_uc3(rc, frame_pkt)
+            # Simulate exact 10-byte partial send by consuming 10 bytes as if cs.send returned 10.
+            sent = 10
+            ps_first = frame_pkt[:sent]
+            del rc.out_buf[:sent]
+            relay.total_out_bytes -= sent
+            rc.out_pkt_sizes[0][0] -= sent
+            rc.mid_packet_tx = True
+
+            relay._handle_mux_frame(1, 1, close_flags, pay)
+            self.assertTrue(rc.closing_on_flush)
+            relay._flush_writes()
+            ps_rest = ps.recv(64)
+            all_bytes = ps_first + ps_rest
+            self.assertEqual(len(all_bytes), 44)
+            m1, _f1, l1 = struct.unpack_from(">HHI", all_bytes, 0)
+            self.assertEqual((m1, l1, all_bytes[8:32]), (rr.UC3H_FRAME, 24, b"\xAA" * 24))
+            m2, _f2, l2 = struct.unpack_from(">HHI", all_bytes, 32)
+            self.assertEqual((m2, l2, struct.unpack_from(">I", all_bytes, 40)[0]), (rr.UC3H_CLOSED, 4, exp_reason))
+
 
 if __name__ == "__main__":
     unittest.main()

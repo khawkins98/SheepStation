@@ -372,11 +372,15 @@ func (s *Supervisor) runSession(
 		}
 	}()
 
+	readyPayload := strconv.Itoa(pid)
+	if ri, ok := sess.(ReadyInfoSession); ok && ri.WayvncPID() > 0 {
+		readyPayload = fmt.Sprintf("%d wayvnc=%d", pid, ri.WayvncPID())
+	}
 	if err := s.sendFrame(MuxFrame{
 		ChannelID: ch,
 		Epoch:     epoch,
 		Flags:     FlagReady,
-		Payload:   []byte(strconv.Itoa(pid)),
+		Payload:   []byte(readyPayload),
 	}); err != nil {
 		s.retireSession(ch, epoch, sess, &writerWG, false, "", false, false)
 		return
@@ -523,18 +527,27 @@ type linuxStarter struct {
 	procRoot string
 }
 
+type ReadyInfoSession interface {
+	WayvncPID() int
+}
+
 type linuxSession struct {
-	pgid     int
-	uid      uint32
-	sessDir  string
-	procRoot string
-	rfbConn  net.Conn
-	cmdDone  []chan struct{}
+	pgid      int
+	uid       uint32
+	wayvncPID int
+	sessDir   string
+	procRoot  string
+	rfbConn   net.Conn
+	cmdDone   []chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
 	doneCh    chan error
 	readerWG  sync.WaitGroup
+}
+
+func (ls *linuxSession) WayvncPID() int {
+	return ls.wayvncPID
 }
 
 func (ls *linuxSession) SendRFB(data []byte) error {
@@ -858,7 +871,7 @@ func (ls *linuxStarter) Start(
 
 	wayvncSock := filepath.Join(runDir, "wayvnc.sock")
 	wayvncCtl := filepath.Join(runDir, "wayvncctl")
-	_, wayvncDone, wayvncErr, err := startCmd(
+	wayvncCmd, wayvncDone, wayvncErr, err := startCmd(
 		sess.pgid,
 		"wayvnc",
 		"--output=HEADLESS-1",
@@ -869,6 +882,7 @@ func (ls *linuxStarter) Start(
 	if err != nil {
 		return 0, nil, failStart(err)
 	}
+	sess.wayvncPID = wayvncCmd.Process.Pid
 
 	var rfbConn net.Conn
 	for i := 0; i < 100; i++ {

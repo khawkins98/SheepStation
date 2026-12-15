@@ -755,35 +755,68 @@ func TestWaveECloseReasonRaceAndCleanEOF(t *testing.T) {
 	if _, err := ReadMuxFrame(hc2); err != nil {
 		t.Fatal(err)
 	}
-	// Hammer busy/quarantined Open concurrently while failing session closes under -race.
+	// Hammer busy/quarantined Open concurrently while failing session closes under -race,
+	// reading replies concurrently so the unbuffered pipe never blocks writes.
+	type epochReply struct {
+		epoch uint32
+		flags uint16
+	}
+	repliesCh := make(chan epochReply, 32)
+	readDone := make(chan error, 1)
+	go func() {
+		for {
+			_ = hc2.SetReadDeadline(time.Now().Add(3 * time.Second))
+			f, rerr := ReadMuxFrame(hc2)
+			if rerr != nil {
+				readDone <- rerr
+				return
+			}
+			repliesCh <- epochReply{epoch: f.Epoch, flags: f.Flags}
+		}
+	}()
+
 	var sendWG sync.WaitGroup
+	sendErrs := make(chan error, 10)
 	sendWG.Add(1)
 	go func() {
 		defer sendWG.Done()
 		for ep := uint32(2); ep <= 10; ep++ {
-			_ = WriteMuxFrame(hc2, MuxFrame{
+			if err := WriteMuxFrame(hc2, MuxFrame{
 				ChannelID: 1, Epoch: ep, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
-			})
+			}); err != nil {
+				sendErrs <- err
+			}
 		}
 	}()
-	_ = WriteMuxFrame(hc2, MuxFrame{ChannelID: 1, Epoch: 1, Flags: FlagClose})
+	if err := WriteMuxFrame(hc2, MuxFrame{ChannelID: 1, Epoch: 1, Flags: FlagClose}); err != nil {
+		t.Fatalf("close write failed: %v", err)
+	}
 	sendWG.Wait()
+	close(sendErrs)
+	for serr := range sendErrs {
+		t.Fatalf("concurrent open write failed: %v", serr)
+	}
 
-	sawQuarantineAck := false
-	for i := 0; i < 12; i++ {
-		_ = hc2.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-		f, rerr := ReadMuxFrame(hc2)
-		if rerr != nil {
-			break
-		}
-		if f.Flags&(FlagError|FlagResetAck|FlagQuarantined) == (FlagError | FlagResetAck | FlagQuarantined) {
-			sawQuarantineAck = true
+	gotEpochs := map[uint32]uint16{}
+	deadline := time.After(3 * time.Second)
+	for len(gotEpochs) < 10 {
+		select {
+		case rep := <-repliesCh:
+			gotEpochs[rep.epoch] |= rep.flags
+		case <-deadline:
+			t.Fatalf("timed out waiting for correlated replies; got=%v", gotEpochs)
 		}
 	}
-	if !sawQuarantineAck {
-		t.Fatal("expected FlagQuarantined on concurrent failed-reap")
+	if gotEpochs[1]&(FlagError|FlagResetAck|FlagQuarantined) != (FlagError | FlagResetAck | FlagQuarantined) {
+		t.Fatalf("expected FlagQuarantined on epoch 1, got flags=%#x", gotEpochs[1])
+	}
+	for ep := uint32(2); ep <= 10; ep++ {
+		if gotEpochs[ep]&FlagError == 0 {
+			t.Fatalf("expected error reply for rejected epoch %d, got flags=%#x", ep, gotEpochs[ep])
+		}
 	}
 	cancel2()
 	_ = hc2.Close()
+	<-readDone
 	_ = <-done2
 }

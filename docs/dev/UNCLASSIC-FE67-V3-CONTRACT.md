@@ -95,7 +95,7 @@ All graphical sessions between the host RFB relay and the Linux session supervis
 - `channel_id == 0`: VM-level control (`UC3_MUX_HELLO` with `<euid> <pid> <boot_id>`).
 - `channel_id >= 1`: Per-session channel. Every `OPEN` increments `epoch` monotonically; both sides drop any frame whose `epoch != active_epoch[channel_id]`, preventing mid-frame crash bytes from desynchronizing a reused channel's `RFB 003.008` stream.
 - `UC3_MUX_OPEN (0x0002)`: Host -> Linux, payload `<app_id>\0<width>x<height>`.
-- `UC3_MUX_READY (0x0004)`: Linux -> Host, payload `<pid>` (after private Sway `xwayland disable` + `wayvnc --unix-socket` + approved executable `/proc/<pid>/exe` check).
+- `UC3_MUX_READY (0x0004)`: Linux -> Host, payload `<pid>[ wayvnc=<wayvnc_pid>]` (after private Sway `xwayland disable` + `wayvnc --unix-socket` + approved executable `/proc/<pid>/exe` check).
 - `UC3_MUX_DATA (0x0001)`: Bidirectional raw RFB byte stream chunks.
 - `UC3_MUX_CLOSE (0x0008)` / `UC3_MUX_ERROR (0x0010)` / `UC3_MUX_RESET_ACK (0x0020)` / `UC3_MUX_QUARANTINED (0x0080)`: Clean process-group reap, epoch retirement barrier, and failed-reap channel quarantine until supervisor replacement. On Linux -> Host `UC3_MUX_CLOSE`, payload is a 4-byte big-endian `close_reason` (`0` = clean app exit, `2` = app/compositor crash or non-zero exit; omitted/unrecognized defaults to `2` = `UC3_CLOSE_APP_FAILED`, while `UC3_MUX_ERROR` maps to `1` = `UC3_CLOSE_ERROR`).
 - `UC3_MUX_HELLO (0x0040)`: Channel 0 initial guest greeting (`<euid> <pid> <boot_id>`).

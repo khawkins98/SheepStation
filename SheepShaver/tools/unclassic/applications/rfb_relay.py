@@ -392,12 +392,14 @@ class RfbSession:
     fb_w: int = 0
     fb_h: int = 0
     fb_bytes: int = 0
+    reserved_fb_bytes: int = 0
     reserve_fb: callable = None
     screens: list[ScreenInfo] = field(default_factory=list)
     has_server_screens: bool = False
     _fbu_remaining: int | None = None
     _fbu_pixels_seen: int = 0
     _fbu_resized: tuple[int, int] | None = None
+    _fbu_pending_rect: tuple[int, int, int, int, int] | None = None
 
     # Credit, resize & pause / dirty-rect coalescing
     paused: bool = False
@@ -541,24 +543,60 @@ class RfbSession:
                 if not self._parse_server_msg():
                     return
 
+    def _sync_fb_reservation(self, extra_bytes: int = 0) -> bool:
+        candidates = [self.fb_bytes, extra_bytes]
+        if self.pending_resize is not None:
+            candidates.append(self.pending_resize[0] * self.pending_resize[1] * 4)
+        if self.inflight_resize is not None:
+            candidates.append(self.inflight_resize[0] * self.inflight_resize[1] * 4)
+        target = max(candidates)
+        if target == self.reserved_fb_bytes:
+            return True
+        if self.reserve_fb is not None and not self.reserve_fb(self.reserved_fb_bytes, target):
+            return False
+        self.reserved_fb_bytes = target
+        return True
+
+    def _refuse_resize_recoverable(self, tag: str, w: int, h: int, seq: int, depth: int) -> None:
+        print("UC3_RESIZE_REFUSED", self.channel_id, self.epoch, tag, 0, f"{w}x{h}", flush=True)
+        rw = self.fb_w if self.fb_w > 0 else self.width
+        rh = self.fb_h if self.fb_h > 0 else self.height
+        self.resize_seq = seq
+        self.desired_size = (rw, rh)
+        self.desired_seq = seq
+        self.pending_resize = None
+        self.pending_resize_deadline = 0.0
+        self.width, self.height = rw, rh
+        if depth != self.pixel_depth:
+            self.pixel_depth = depth
+        self.dirty_full = True
+        self.need_full_frame = True
+        self._sync_fb_reservation()
+        self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", rw, rh, 0)))
+        self._maybe_emit_frame()
+
     def release_resources(self) -> None:
         self.closed = True
         self._fbu_remaining = None
+        self._fbu_pending_rect = None
+        self.pending_resize = None
+        self.inflight_resize = None
         self.dirty_rects.clear()
         self.pending_credit_rev = None
         self.fb = None
         self.fb_w = 0
         self.fb_h = 0
-        if self.fb_bytes and self.reserve_fb is not None:
-            self.reserve_fb(self.fb_bytes, 0)
         self.fb_bytes = 0
+        if self.reserved_fb_bytes and self.reserve_fb is not None:
+            self.reserve_fb(self.reserved_fb_bytes, 0)
+        self.reserved_fb_bytes = 0
 
     def _init_fb(self, w: int, h: int) -> None:
         if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
             raise ValueError(f"invalid RFB framebuffer geometry {w}x{h}")
         if w != self.fb_w or h != self.fb_h or self.fb is None:
             new_bytes = w * h * 4
-            if self.reserve_fb is not None and not self.reserve_fb(self.fb_bytes, new_bytes):
+            if not self._sync_fb_reservation(extra_bytes=new_bytes):
                 raise ValueError(f"aggregate RFB framebuffer limit exceeded for {w}x{h}")
             self.fb_bytes = new_bytes
             self.fb_w, self.fb_h = w, h
@@ -568,6 +606,7 @@ class RfbSession:
             self.need_full_frame = True
             self.has_pixels = False
             self.pending_credit_rev = None
+            self._sync_fb_reservation()
 
     def _record_dirty(self, x: int, y: int, w: int, h: int) -> None:
         if self.dirty_full or w <= 0 or h <= 0:
@@ -628,6 +667,7 @@ class RfbSession:
             self._fbu_remaining = num_rects
             self._fbu_pixels_seen = 0
             self._fbu_resized = None
+            self._fbu_pending_rect = None
 
         while self._fbu_remaining > 0:
             if len(buf) < 12:
@@ -636,6 +676,7 @@ class RfbSession:
             if enc == RFB_ENC_LAST_RECT:
                 del buf[:12]
                 self._fbu_remaining = 0
+                self._fbu_pending_rect = None
                 break
             if enc == RFB_ENC_RAW:
                 if x + w > self.fb_w or y + h > self.fb_h:
@@ -645,7 +686,9 @@ class RfbSession:
                     raise ValueError("RFB Raw pixel area exceeds update limit")
                 nbytes = pixels_in_rect * 4
                 if len(buf) < 12 + nbytes:
+                    self._fbu_pending_rect = (x, y, w, h, 12 + nbytes)
                     return False
+                self._fbu_pending_rect = None
                 if w > 0 and h > 0:
                     arr = np.frombuffer(buf, dtype=np.uint8, count=nbytes, offset=12).reshape(h, w, 4)
                     self.fb[y : y + h, x : x + w] = arr
@@ -744,6 +787,7 @@ class RfbSession:
                 raise ValueError(f"unsupported RFB encoding {enc}")
 
         self._fbu_remaining = None
+        self._fbu_pending_rect = None
         self.rfb_update_in_flight = False
         resized = self._fbu_resized
         self._fbu_resized = None
@@ -757,6 +801,7 @@ class RfbSession:
                 if self.trace:
                     print("TRACE_RESIZED", self.channel_id, f"{rw}x{rh}", flush=True)
                 self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", rw, rh, 0)))
+        self._sync_fb_reservation()
         self._maybe_send_resize()
         self._maybe_emit_frame()
         self._maybe_request_update()
@@ -805,6 +850,7 @@ class RfbSession:
             self.dirty_full = True
             self.need_full_frame = True
             self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", self.fb_w, self.fb_h, 0)))
+        self._sync_fb_reservation()
         self._maybe_send_resize()
         self._maybe_emit_frame()
 
@@ -987,21 +1033,10 @@ class RfbSession:
             if depth not in (16, 32):
                 raise ValueError("invalid resize pixel_depth")
             if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
-                print("UC3_RESIZE_REFUSED", self.channel_id, self.epoch, "oob", 0, f"{w}x{h}", flush=True)
-                rw = self.fb_w if self.fb_w > 0 else self.width
-                rh = self.fb_h if self.fb_h > 0 else self.height
-                self.resize_seq = flags
-                self.desired_size = (rw, rh)
-                self.desired_seq = flags
-                self.pending_resize = None
-                self.pending_resize_deadline = 0.0
-                self.width, self.height = rw, rh
-                if depth != self.pixel_depth:
-                    self.pixel_depth = depth
-                self.dirty_full = True
-                self.need_full_frame = True
-                self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", rw, rh, 0)))
-                self._maybe_emit_frame()
+                self._refuse_resize_recoverable("oob", w, h, flags, depth)
+                return
+            if not self._sync_fb_reservation(extra_bytes=w * h * 4):
+                self._refuse_resize_recoverable("budget", w, h, flags, depth)
                 return
             self.resize_seq = flags
             self.desired_size = (w, h)
@@ -1244,6 +1279,29 @@ class MuxRelay:
                 self.closing_channels[conn.channel_id] = (conn.epoch, time.monotonic() + RESET_ACK_TIMEOUT_S)
                 self._queue_mux(conn.channel_id, conn.epoch, UC3_MUX_CLOSE)
         if conn.rfb is not None:
+            if (
+                conn.rfb._fbu_remaining is not None
+                or conn.rfb._fbu_pending_rect is not None
+                or len(conn.rfb.rfb_buf) > 0
+            ):
+                if conn.rfb._fbu_pending_rect is not None:
+                    rx, ry, rw, rh, need_total = conn.rfb._fbu_pending_rect
+                    rect_desc = f"{rx},{ry},{rw},{rh}"
+                    bytes_rem = max(0, need_total - len(conn.rfb.rfb_buf))
+                else:
+                    rect_desc = "none"
+                    bytes_rem = len(conn.rfb.rfb_buf)
+                print(
+                    "UC3_MIDFRAME_TEARDOWN",
+                    conn.rfb.channel_id,
+                    conn.rfb.epoch,
+                    f"fbu_remaining={conn.rfb._fbu_remaining}",
+                    f"pending_rect={rect_desc}",
+                    f"bytes_remaining={bytes_rem}",
+                    f"rfb_buf_bytes={len(conn.rfb.rfb_buf)}",
+                    f"reason={closed_reason}",
+                    flush=True,
+                )
             print(
                 "UC3_STATS",
                 conn.rfb.channel_id,
@@ -1260,7 +1318,7 @@ class MuxRelay:
             conn.rfb.release_resources()
         if self.menu is not None and conn.channel_id is not None:
             self.menu.finish(("uc3", conn.channel_id, conn.epoch), time.monotonic())
-        if closed_reason is not None and fd >= 0 and not conn.closing_on_flush and not conn.mid_packet_tx:
+        if closed_reason is not None and fd >= 0 and not conn.closing_on_flush:
             if conn.rfb is not None:
                 print("UC3_CLOSED", conn.rfb.channel_id, conn.rfb.epoch, closed_reason, flush=True)
             pkt = pack_host_msg(UC3H_CLOSED, struct.pack(">I", closed_reason))
