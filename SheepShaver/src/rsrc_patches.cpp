@@ -1294,21 +1294,23 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size, uint32 declared_si
 			D(bug(" patch applied\n"));
 		}
 
-	} else if (type == FOURCC('D','R','V','R') && SoundInFeatureEnabled() &&
-	           (id == -16501 || id == -16500 ||
-	            (header_size >= sizeof(sound_input_driver) &&
-	             memcmp((const uint8 *)p + 0x12, "\020.AppleSoundInput", 17) == 0))) {
-		/* Opt-in .AppleSoundInput replacement (#11, #78; precedent: cat7 2e99ca59a2).
-		 * Universal Mac OS 9.2.2 loads DRVR id=4 name=".AppleSoundInput", not legacy
-		 * -16501/-16500; match both Pascal name at +0x12 and legacy IDs when enabled. */
-		D(bug("DRVR %d .AppleSoundInput found\n", id));
+	} else if (type == FOURCC('D','R','V','R') && (id == -16501 || id == -16500)) { // patch over native sound input driver and trap out to code in audio.cpp
+		D(bug("DRVR -16501/-16500 found\n"));
 		// Install sound input driver
 		if (header_size >= sizeof(sound_input_driver)) {
 			memcpy(p, sound_input_driver, sizeof(sound_input_driver));
-			fprintf(stderr, "[SOUNDIN] Patched DRVR .AppleSoundInput (id=%d size=%u)\n",
-			        id, (unsigned)header_size);
 			D(bug(" patch 1 applied\n"));
 		}
+	} else if (type == FOURCC('D','R','V','R') && SoundInFeatureEnabled() &&
+	           header_size >= sizeof(sound_input_driver) &&
+	           memcmp((const uint8 *)p + 0x12, "\020.AppleSoundInput", 17) == 0) {
+		/* Opt-in .AppleSoundInput replacement (#11, #78; precedent: cat7 2e99ca59a2).
+		 * Universal Mac OS 9.2.2 loads DRVR id=4 name=".AppleSoundInput", not legacy
+		 * -16501/-16500; match Pascal name at +0x12 only when SoundInFeatureEnabled(). */
+		D(bug("DRVR %d .AppleSoundInput found\n", id));
+		memcpy(p, sound_input_driver, sizeof(sound_input_driver));
+		fprintf(stderr, "[SOUNDIN] Patched DRVR .AppleSoundInput (id=%d size=%u)\n",
+		        id, (unsigned)header_size);
 	/* INIT 1 and CODE 27 are identified by the raw block size that upstream
 	 * recorded in 2002 (the old `size` convention), so they compare against
 	 * declared_size; every access below them is bounded by the logical `size`.
