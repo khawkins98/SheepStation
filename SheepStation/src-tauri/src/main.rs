@@ -5079,25 +5079,6 @@ fn update_vm_setting_for_state(
         }
         return Ok(());
     }
-    if key == "camera_enabled" || key == "camera_device" {
-        validate_vm_setting_value(key, value)?;
-        let running = state.running.lock().map_err(|e| e.to_string())?;
-        if running.contains_key(id) {
-            return Err(format!("Shut down this Mac before changing {}.", key));
-        }
-        let _storage = vm::lock_storage(id)?;
-        let bundle = vm::vm_dir_for(id);
-        crate::manifest_store::require_settled(bundle.parent().ok_or("Missing library parent")?)?;
-        vm::require_no_policy_marker(&bundle)?;
-        if key == "camera_enabled" {
-            let enabled = value == "true";
-            vm::update_metadata(id, |vm| vm.camera_enabled = enabled)?;
-        } else {
-            let device = (!value.is_empty()).then(|| value.to_string());
-            vm::update_metadata(id, |vm| vm.camera_device = device.clone())?;
-        }
-        return Ok(());
-    }
     validate_vm_setting_value(key, value)?;
     let is_running = {
         let running = state.running.lock().map_err(|e| e.to_string())?;
@@ -5276,6 +5257,20 @@ fn apply_vm_setting_policy(
         pf.remove_all("soundindevice");
         if !value.is_empty() {
             pf.set("soundindevice", value);
+        }
+        return;
+    }
+    if key == "camera_enabled" {
+        pf.remove_all("camera");
+        if value == "true" {
+            pf.set("camera", "true");
+        }
+        return;
+    }
+    if key == "camera_device" {
+        pf.remove_all("cameradevice");
+        if !value.is_empty() {
+            pf.set("cameradevice", value);
         }
         return;
     }
@@ -6142,6 +6137,7 @@ fn spawn_vm(
         let prefs_path = vm_dir.join("prefs");
         if let Ok(mut pf) = prefs::load_prefs(&prefs_path) {
             vm::apply_console_transport_prefs(&mut pf, console_transport);
+            vm::apply_camera_prefs_from_profile(&mut pf, &profile);
             prefs::save_prefs(&prefs_path, &pf)?;
         }
         let emu_path = find_emulator_binary()?;

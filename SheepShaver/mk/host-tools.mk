@@ -44,7 +44,14 @@ guest-tools-launcher:
 	     && /Retro68-build/toolchain/bin/m68k-apple-macos-objcopy -O binary /out/hibernate_init.elf /out/hibernate_init.code.bin \
 	     && /Retro68-build/toolchain/bin/powerpc-apple-macos-gcc -Os -Wall -Wextra -Werror -nostartfiles -nodefaultlibs -Wl,-e,hibernate_patch_main /src/hibernate-init/hibernate_patch_ppc.c -lInterfaceLib -o /out/hibernate_patch.xcoff \
 	     && /Retro68-build/toolchain/bin/MakePEF /out/hibernate_patch.xcoff -o /out/hibernate_patch.pef \
-	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/hibernate-init/hibernate_init.r -o /out/HibernateExtension.bin -t INIT -c NSGT)'
+	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/hibernate-init/hibernate_init.r -o /out/HibernateExtension.bin -t INIT -c NSGT) \
+	     && /Retro68-build/toolchain/bin/m68k-apple-macos-gcc -Os -m68020 -mpcrel -fno-builtin -ffreestanding -Wall -Wextra -Werror -c /src/webcam-vdig/webcam_init.c -o /out/webcam_init.o \
+	     && /Retro68-build/toolchain/bin/m68k-apple-macos-ld -T /src/webcam-vdig/webcam_init.ld /out/webcam_init.o -o /out/webcam_init.elf \
+	     && test -z "$$(/Retro68-build/toolchain/bin/m68k-apple-macos-readelf -r /out/webcam_init.elf | grep -E "R_68K_")" \
+	     && /Retro68-build/toolchain/bin/m68k-apple-macos-objcopy -O binary /out/webcam_init.elf /out/webcam_init.code.bin \
+	     && /Retro68-build/toolchain/bin/powerpc-apple-macos-gcc -Os -Wall -Wextra -Werror -nostartfiles -nodefaultlibs -Wl,-e,webcam_vdig_init_main /src/webcam-vdig/webcam_vdig_ppc.c -lInterfaceLib -o /out/webcam_vdig.xcoff \
+	     && /Retro68-build/toolchain/bin/MakePEF /out/webcam_vdig.xcoff -o /out/webcam_vdig.pef \
+	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/webcam-vdig/webcam_init.r -o /out/WebcamExtension.bin -t INIT -c NSGT)'
 	shasum -a 256 "$(GUEST_TOOLS_LAUNCHER_DIR)"/*.bin
 GUEST_TESTBENCH_DIR ?= build/guest-testbench
 guest-testbench:

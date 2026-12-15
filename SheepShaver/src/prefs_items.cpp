@@ -58,6 +58,8 @@ prefs_desc common_prefs_items[] = {
 	{"soundin", TYPE_BOOLEAN, false,    "enable .AppleSoundInput microphone capture (default false)"},
 	{"soundindevice", TYPE_STRING, false, "preferred host microphone device name for .AppleSoundInput"},
 	{"soundingain", TYPE_INT32, false,  "sound input boost in percent (100 = none)"},
+	{"camera", TYPE_BOOLEAN, false,     "enable QuickTime camera passthrough (default false)"},
+	{"cameradevice", TYPE_STRING, false, "preferred host camera device name or __test_pattern__"},
 	{"nogui", TYPE_BOOLEAN, false,      "skip the settings (prefs editor) window at launch and show guest DebugStr as a host warning; does NOT hide the emulator video window (#1849)"},
 	{"vncserver", TYPE_BOOLEAN, false, "enable VNC server"},
 	{"vncport", TYPE_INT32, false, "VNC server port"},
@@ -131,6 +133,7 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("fastappletalk", true);
 	PrefsAddBool("nosound", false);
 	PrefsAddBool("soundin", false);
+	PrefsAddBool("camera", false);
 	PrefsAddBool("nogui", false);
 	PrefsAddBool("vncserver", false);
 	PrefsAddInt32("vncport", 5900);

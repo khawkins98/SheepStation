@@ -744,6 +744,7 @@ async function restoreSnapshotAndMarkRunning(
       mic_active: false,
       mic_device: restoredVm?.microphone_device ?? "",
       camera_enabled: Boolean(restoredVm?.camera_enabled),
+      camera_active: false,
       camera_device: restoredVm?.camera_device ?? "",
     });
     void refreshGuestToolsStatus(id, false);
@@ -808,6 +809,7 @@ async function startMac(id: string): Promise<void> {
         mic_active: false,
         mic_device: launchedVm?.microphone_device ?? "",
         camera_enabled: Boolean(launchedVm?.camera_enabled),
+        camera_active: false,
         camera_device: launchedVm?.camera_device ?? "",
       });
       await emit("vm-running-state", { id, running: true });
@@ -3005,6 +3007,13 @@ function renderDetailPane(): string {
   const micBadgeLabel = mediaCapture?.mic_active
     ? `Microphone live${mediaCapture.mic_device ? `: ${mediaCapture.mic_device}` : ""}`
     : `Microphone ready${mediaCapture?.mic_device ? `: ${mediaCapture.mic_device}` : ""}`;
+  const camLive = Boolean(mediaCapture?.camera_enabled || mediaCapture?.camera_active);
+  const camDeviceLabel = mediaCapture?.camera_device === "__test_pattern__"
+    ? "Test Pattern"
+    : (mediaCapture?.camera_device || "");
+  const camBadgeLabel = mediaCapture?.camera_active
+    ? `Camera live${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`
+    : `Camera ready${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`;
   const resLocked = sdl3ResolutionLocked.has(vm.id);
   const cpuLabel = formatSdl3CpuLabel(sdl3CpuPctByVm.get(vm.id));
   const hotkeyPref = prefsLoadedFor() === vm.id ? getPref("hotkey") : "";
@@ -3028,6 +3037,7 @@ function renderDetailPane(): string {
         <span>Active app: <strong data-sdl3-front-app>${escapeHtml(frontApp)}</strong></span>
         <span data-sdl3-cpu>${escapeHtml(cpuLabel)}</span>
         ${micLive ? `<span data-sdl3-mic-status><strong>${escapeHtml(micBadgeLabel)}</strong></span>` : ""}
+        ${camLive ? `<span data-sdl3-camera-status><strong>${escapeHtml(camBadgeLabel)}</strong></span>` : ""}
         <span class="ss-text-muted">${escapeHtml(lockButtonTitle(false, hotkeyPref))}</span>
       </div>
       ${queueView ? `<div class="setup-callout" role="status" data-sdl3-admission-callout>
@@ -3048,6 +3058,7 @@ function renderDetailPane(): string {
         <button class="btn btn-secondary" data-action="toggle-sdl3-seamless" data-id="${id}" aria-pressed="${seamless ? "true" : "false"}">${seamless ? "Exit Seamless" : "Seamless Mode"}</button>
         <button class="btn btn-secondary" data-action="toggle-sdl3-audio" data-id="${id}">${quiet ? "Unmute Sound" : "Mute Sound"}</button>
         ${micLive ? `<button class="btn btn-secondary" data-action="disconnect-sdl3-mic" data-id="${id}">Disconnect Microphone</button>` : ""}
+        ${camLive ? `<button class="btn btn-secondary" data-action="disconnect-sdl3-camera" data-id="${id}">Disconnect Camera</button>` : ""}
         <button class="btn btn-secondary" data-action="open-display-settings" data-id="${id}">Display &amp; Color…</button>
         ${opticalReady
           ? (hasDisc
@@ -6173,6 +6184,27 @@ async function handleAction(e: Event) {
           render();
         } catch (err) {
           showToast(`Could not disconnect microphone: ${err}`, "error", 6000);
+        }
+      }
+      break;
+
+    case "disconnect-sdl3-camera":
+      if (id) {
+        try {
+          const cur = mediaCaptureByVm.get(id);
+          const vm = vms.find((candidate) => candidate.id === id);
+          const status = await invoke<MediaCaptureStatus>("set_vm_media_capture", {
+            id,
+            micEnabled: cur?.mic_enabled ?? Boolean(vm?.microphone_enabled),
+            micDevice: cur?.mic_device ?? vm?.microphone_device ?? null,
+            cameraEnabled: false,
+            cameraDevice: cur?.camera_device ?? vm?.camera_device ?? null,
+          });
+          mediaCaptureByVm.set(id, status);
+          showToast("Camera disconnected for this session.", "info", 3000);
+          render();
+        } catch (err) {
+          showToast(`Could not disconnect camera: ${err}`, "error", 6000);
         }
       }
       break;

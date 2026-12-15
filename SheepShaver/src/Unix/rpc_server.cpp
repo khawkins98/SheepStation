@@ -35,6 +35,7 @@
 #include "guest_settings_bridge.h"
 #include "rpc_mem_guard.h"
 #include "audio.h"
+#include "webcam.h"
 #include "video.h"
 #include "adb.h"
 #include "disk.h"
@@ -798,10 +799,15 @@ static std::string ns_rpc_build_media_capture_json(bool include_ok, bool ok) {
 	bool mic_enabled = false;
 	bool mic_active = false;
 	bool camera_enabled = false;
+	bool camera_active = false;
 	char mic_device[256] = "";
 	char camera_device[256] = "";
+	bool unused_audio_cam = false;
+	char unused_audio_cam_dev[16] = "";
 	audio_in_get_runtime_capture(&mic_enabled, &mic_active, mic_device, sizeof(mic_device),
-	                             &camera_enabled, camera_device, sizeof(camera_device));
+	                             &unused_audio_cam, unused_audio_cam_dev, sizeof(unused_audio_cam_dev));
+	webcam_get_runtime_capture(&camera_enabled, &camera_active,
+	                           camera_device, sizeof(camera_device));
 	const bool restart_required = mic_enabled && !SoundInFeatureEnabled();
 	std::string reply = "{";
 	if (include_ok) {
@@ -816,6 +822,8 @@ static std::string ns_rpc_build_media_capture_json(bool include_ok, bool ok) {
 	append_json_escaped(reply, mic_device);
 	reply += "\",\"camera_enabled\":";
 	reply += camera_enabled ? "true" : "false";
+	reply += ",\"camera_active\":";
+	reply += camera_active ? "true" : "false";
 	reply += ",\"camera_device\":\"";
 	append_json_escaped(reply, camera_device);
 	reply += "\",\"restart_required\":";
@@ -838,9 +846,12 @@ static int ns_rpc_handle_set_media_capture(rpc_connection_t *conn) {
 		free(camera_device);
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
 	}
-	const bool ok = audio_in_set_runtime_capture(
+	const bool mic_ok = audio_in_set_runtime_capture(
 	    mic_enabled != 0, mic_device ? mic_device : "",
 	    camera_enabled != 0, camera_device ? camera_device : "");
+	const bool cam_ok = webcam_set_runtime_capture(
+	    camera_enabled != 0, camera_device ? camera_device : "");
+	const bool ok = mic_ok && cam_ok;
 	free(mic_device);
 	free(camera_device);
 	std::string reply = ns_rpc_build_media_capture_json(true, ok);

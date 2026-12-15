@@ -1174,4 +1174,18 @@ describe("release chord and same-PID restart copy in sections", () => {
       expect(html).not.toContain("Use Raw Keycodes");
     }
   });
+
+  it("renders QuickTime Camera settings and Test Pattern choice without showing Disconnected", () => {
+    vi.mocked(getPref).mockImplementation((key: string) =>
+      key === "camera" ? "true" : key === "cameradevice" ? "__test_pattern__" : "",
+    );
+    try {
+      const html = renderSettingsSectionContent(profile(), false, "sound", context);
+      expect(html).toContain("Enabled (QuickTime Camera)");
+      expect(html).toContain('<option value="__test_pattern__" selected>Test Pattern (Color Bars)</option>');
+      expect(html).not.toContain("__test_pattern__ (Disconnected)");
+    } finally {
+      vi.mocked(getPref).mockImplementation(() => "");
+    }
+  });
 });

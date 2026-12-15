@@ -217,12 +217,14 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             ("sheepstation_settings.c", "gt_host_present()"),
             ("get_classic_software.c", "gt_host_present()"),
             ("setup_hibernate.c", "gt_host_present()"),
+            ("setup_webcam.c", "gt_host_present()"),
             ("testbench_report.h", "gt_host_present()"),
             ("guest_tools_common.h", "gt_host_present()"),
             ("setup_guest_tools.c", "gt_emit_guest_tools_installed"),
             ("install_certificate.c", "gt_emit_guest_tools_installed"),
             ("set_time_zone.c", "gt_emit_guest_tools_installed"),
             ("hibernate-init/hibernate_init.c", "0x53485354"),
+            ("webcam-vdig/webcam_init.c", "0x53485354"),
         ):
             text = (LAUNCHER / rel).read_text(encoding="utf-8")
             self.assertIn(sym, text, f"{rel} missing host-presence guard {sym}")

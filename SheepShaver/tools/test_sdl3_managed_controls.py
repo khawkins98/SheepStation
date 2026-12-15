@@ -49,6 +49,7 @@ enum { KERNEL_DATA_BASE = 0x68ffe000u, KERNEL_DATA2_BASE = 0x5fffe000u, KERNEL_A
 inline void idle_resume(void) {}
 """,
     "audio.h": RPC_TRANSPORT_STUB_HEADERS["audio.h"],
+    "webcam.h": RPC_TRANSPORT_STUB_HEADERS["webcam.h"],
     "video.h": "#pragma once\n",
     "adb.h": "#pragma once\n",
     # Share the transport fixture's abort-on-use host boundary. This test still

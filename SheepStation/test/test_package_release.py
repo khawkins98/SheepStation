@@ -1877,7 +1877,7 @@ class GuestTools(unittest.TestCase):
         art_dir = self.tmp / "launchers"
         art_dir.mkdir(exist_ok=True)
         for artifact_id in sorted(gt.known_artifacts(manifest)):
-            ftype = b"INIT" if artifact_id == "hibernate-extension" else b"APPL"
+            ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
                 guest_tools_macbinary(ftype=ftype)
             )
@@ -1980,7 +1980,7 @@ class GuestTools(unittest.TestCase):
         art_dir = self.tmp / "launchers"
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(manifest)):
-            ftype = b"INIT" if artifact_id == "hibernate-extension" else b"APPL"
+            ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(
                 guest_tools_macbinary(ftype=ftype)
             )

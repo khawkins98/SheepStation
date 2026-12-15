@@ -142,6 +142,8 @@ enum {
 	NS_HLE_SITE_SOUNDIN_BUF,        /* .AppleSoundInput ioBuffer sample write */
 	NS_HLE_SITE_SOUNDIN_INFO_BUF,   /* .AppleSoundInput siDeviceName bufferptr write */
 	NS_HLE_SITE_SOUNDIN_INFO_LIST,  /* .AppleSoundInput NewHandle master-ptr/block write */
+	NS_HLE_SITE_WEBCAM_PARAM,       /* 0xfe7f 'NSCM' grab request parameter block    */
+	NS_HLE_SITE_WEBCAM_BUF,         /* 0xfe7f 'NSCM' grab destination frame write    */
 	NS_HLE_SITE_COUNT
 };
 
