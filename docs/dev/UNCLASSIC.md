@@ -30,13 +30,13 @@ and delivers coalesced dirty rectangles into each guest application's registered
 buffer via `FE67` v3 `Acquire`.
 
 ```text
-Mac OS 9 apps (`UnclassicApp.bin`) <-> SheepStation (`FE67` v3 `uc3` + `S`/`T`/`D`)
+Mac OS 9 apps (`UnclassicApp.bin` / `Software Center`) <-> SheepStation (`FE67` v3 `uc3` + `S`/`T`/`D`)
                                                   |
-                                     host supervisor (`shared.py` + `rfb_relay.py`)
+                                     host supervisor (`uc-supervisor`)
                                        /                             \
-                       S: host preferences               virtio-serial (`uc.mux`, `T`/`D`/`N`)
+                       uc-egress + S prefs               virtio-serial (`uc.mux`, `T`/`D`/`N`)
                                                                        |
-                                                  offline Linux (`uc-mux` -> Sway + `wayvnc` per app)
+                                                  Debian 13 Linux (`uc-pkgd` + `uc-mux` -> Sway + `wayvnc`)
 ```
 
 The letters below name socket endpoints within one session. They are
