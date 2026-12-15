@@ -135,6 +135,26 @@ inline void ns_dr_input_trace_phase_arm(unsigned) {}
 inline void ExtFSSaveTraceControl(int, uint32_t, const char *, char *, size_t) {
     std::abort();
 }
+struct ExtFSMountRootInfo {
+    uint32_t cnid;
+    char name[32];
+    char path[1024];
+    bool read_only;
+    int32_t open_handles;
+};
+inline bool ss_extfs_is_mounted(void) { return false; }
+inline size_t ss_extfs_get_snapshot(bool *m, bool *v, char *p, size_t c, ExtFSMountRootInfo *, size_t) {
+    if (m) *m = false;
+    if (v) *v = false;
+    if (p && c > 0) p[0] = 0;
+    return 0;
+}
+inline bool ss_extfs_add_root(const char *, const char *, bool, ExtFSMountRootInfo *, char *, size_t) {
+    return false;
+}
+inline bool ss_extfs_remove_root(const char *, uint32_t *, char *, size_t) {
+    return false;
+}
 """,
     "disk.h": r"""#pragma once
 struct DiskVolumeState {

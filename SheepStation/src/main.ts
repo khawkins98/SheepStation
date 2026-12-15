@@ -7076,6 +7076,56 @@ async function handleAction(e: Event) {
       break;
     }
 
+    case "add-extfs-root":
+    case "add-extfs-root-ro": {
+      const readOnly = action === "add-extfs-root-ro";
+      const folderResult = await openDialog({
+        title: readOnly ? "Select Read-Only Shared Folder" : "Select Shared Folder",
+        directory: true,
+        multiple: false,
+      });
+      const folderPath = typeof folderResult === "string" ? folderResult : null;
+      if (folderPath && selectedVmId) {
+        try {
+          const added = await invoke<{ liveMounted: boolean }>("add_shared_folder_root", {
+            id: selectedVmId,
+            path: folderPath,
+            label: null,
+            readOnly,
+          });
+          await loadVmPrefs(selectedVmId);
+          vms = await loadVms();
+          await emit("vm-updated", { id: selectedVmId });
+          showToast(
+            added.liveMounted
+              ? "Shared folder mounted inside Unix"
+              : "Shared folder added for the next start",
+            "success",
+          );
+          render();
+        } catch (err) {
+          showToast(`Could not add shared folder: ${err}`, "error", 10000);
+        }
+      }
+      break;
+    }
+
+    case "remove-extfs-root": {
+      const targetPath = target.dataset.path;
+      if (!targetPath || !selectedVmId) break;
+      try {
+        await invoke("remove_shared_folder_root", { id: selectedVmId, path: targetPath });
+        await loadVmPrefs(selectedVmId);
+        vms = await loadVms();
+        await emit("vm-updated", { id: selectedVmId });
+        showToast("Shared folder removed", "success");
+        render();
+      } catch (err) {
+        showToast(`Could not remove shared folder: ${err}`, "error", 10000);
+      }
+      break;
+    }
+
     case "pick-setting-cd": {
       const path = await pickFile("Select CD Image", [
         { name: "CD Images", extensions: ["iso", "toast", "cdr", "dmg"] },

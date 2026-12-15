@@ -838,7 +838,9 @@ fn installed_shared_folder_boot_env(
             })
     });
     let shared = enforced_prefs.get_all("extfs");
-    let connected = matches!(shared.as_slice(), [path] if !path.is_empty() && *path != "false");
+    let extra_roots = enforced_prefs.get_all("extfs_root");
+    let connected = matches!(shared.as_slice(), [path] if !path.is_empty() && *path != "false")
+        || extra_roots.iter().any(|spec| !spec.trim().is_empty());
     if profile.is_native_separate_newworld()
         && profile.is_installed_newworld()
         && profile
@@ -5298,7 +5300,79 @@ struct SharedFolderSetting {
     path: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SharedFolderRoot {
+    path: String,
+    label: Option<String>,
+    read_only: bool,
+    live_mounted: bool,
+    cnid: Option<u32>,
+    open_handles: i32,
+}
+
+fn parse_extfs_root_spec(spec: &str) -> Option<(Option<String>, String, bool)> {
+    let mut rest = spec.trim();
+    let read_only = if let Some(after_ro) = rest.strip_prefix("ro:") {
+        rest = after_ro;
+        true
+    } else {
+        false
+    };
+    if rest.starts_with('/') {
+        return Some((None, rest.to_string(), read_only));
+    }
+    let (label, path) = rest.split_once('=')?;
+    if !path.starts_with('/') {
+        return None;
+    }
+    let clean_label = (!label.is_empty()).then(|| label.to_string());
+    Some((clean_label, path.to_string(), read_only))
+}
+
+fn format_extfs_root_spec(
+    path: &Path,
+    label: Option<&str>,
+    read_only: bool,
+) -> Result<String, String> {
+    let path_str = path.to_string_lossy();
+    if !path_str.starts_with('/') || path_str.contains('\n') || path_str.contains('\r') || path_str.contains('\0') {
+        return Err("Shared folder path must be an absolute path without control characters.".into());
+    }
+    let clean_label = label
+        .map(|s| {
+            s.trim()
+                .chars()
+                .map(|c| {
+                    if matches!(c, ':' | '=' | '/') || c.is_control() {
+                        '-'
+                    } else {
+                        c
+                    }
+                })
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty());
+    let mut out = String::new();
+    if read_only {
+        out.push_str("ro:");
+    }
+    if let Some(lbl) = clean_label {
+        out.push_str(&lbl);
+        out.push('=');
+    }
+    out.push_str(&path_str);
+    Ok(out)
+}
+
 fn preflight_shared_folder(path: &Path) -> Result<std::path::PathBuf, String> {
+    preflight_shared_folder_with_mode(path, false)
+}
+
+fn preflight_shared_folder_with_mode(
+    path: &Path,
+    read_only: bool,
+) -> Result<std::path::PathBuf, String> {
     use std::io::Write;
     use std::os::unix::ffi::OsStrExt;
 
@@ -5330,6 +5404,10 @@ fn preflight_shared_folder(path: &Path) -> Result<std::path::PathBuf, String> {
             e
         )
     })?;
+
+    if read_only {
+        return Ok(canonical);
+    }
 
     let probe_name = format!(
         ".siliconsheep-write-probe-{}-{}",
@@ -5415,6 +5493,213 @@ fn set_shared_folder(
     let running = state.running.lock().map_err(|e| e.to_string())?;
     ensure_shared_folder_change_allowed(running.contains_key(&id))?;
     set_shared_folder_impl(&id, path.as_deref().map(Path::new))
+}
+
+fn add_shared_folder_root_prefs_impl(
+    id: &str,
+    path: &Path,
+    label: Option<&str>,
+    read_only: bool,
+    _storage: &vm::StorageLock,
+) -> Result<(String, String), String> {
+    let canonical = preflight_shared_folder_with_mode(path, read_only)?;
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    let spec = format_extfs_root_spec(&canonical, label, read_only)?;
+    let prefs_path = vm::vm_dir_for(id).join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    if let Some(primary) = pf.get("extfs").filter(|s| !s.trim().is_empty() && *s != "false") {
+        let primary_canon = Path::new(primary)
+            .canonicalize()
+            .unwrap_or_else(|_| Path::new(primary).to_path_buf());
+        if primary_canon == canonical {
+            return Err("That folder is already configured as the primary shared folder.".into());
+        }
+    }
+    for existing in pf.get_all("extfs_root") {
+        if let Some((_, existing_path, _)) = parse_extfs_root_spec(existing) {
+            let existing_canon = Path::new(&existing_path)
+                .canonicalize()
+                .unwrap_or_else(|_| Path::new(&existing_path).to_path_buf());
+            if existing_canon == canonical {
+                return Err("That folder is already in Shared Folders.".into());
+            }
+        }
+    }
+    pf.add("extfs_root", &spec);
+    prefs::save_prefs(&prefs_path, &pf)?;
+    vm::sync_profile_from_prefs(id)?;
+    Ok((canonical_str, spec))
+}
+
+fn remove_shared_folder_root_prefs_impl(
+    id: &str,
+    path: &str,
+    _storage: &vm::StorageLock,
+) -> Result<(), String> {
+    let prefs_path = vm::vm_dir_for(id).join("prefs");
+    let mut pf = prefs::load_prefs(&prefs_path)?;
+    let target_canon = Path::new(path)
+        .canonicalize()
+        .unwrap_or_else(|_| Path::new(path).to_path_buf());
+    pf.entries.retain(|entry| {
+        if entry.key != "extfs_root" {
+            return true;
+        }
+        let Some((_, entry_path, _)) = parse_extfs_root_spec(&entry.value) else {
+            return entry.value.trim() != path.trim();
+        };
+        if entry_path == path {
+            return false;
+        }
+        let entry_canon = Path::new(&entry_path)
+            .canonicalize()
+            .unwrap_or_else(|_| Path::new(&entry_path).to_path_buf());
+        entry_canon != target_canon
+    });
+    prefs::save_prefs(&prefs_path, &pf)?;
+    vm::sync_profile_from_prefs(id)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn list_shared_folder_roots(
+    id: String,
+    state: State<AppState>,
+) -> Result<Vec<SharedFolderRoot>, String> {
+    let prefs_path = vm::vm_dir_for(&id).join("prefs");
+    let pf = prefs::load_prefs(&prefs_path)?;
+    let mut roots: Vec<SharedFolderRoot> = pf
+        .get_all("extfs_root")
+        .into_iter()
+        .filter_map(|spec| {
+            let (label, path, read_only) = parse_extfs_root_spec(spec)?;
+            Some(SharedFolderRoot {
+                path,
+                label,
+                read_only,
+                live_mounted: false,
+                cnid: None,
+                open_handles: 0,
+            })
+        })
+        .collect();
+
+    if let Some(live) = with_borrowed_rpc(&state, &id, |client| client.extfs_list_roots())? {
+        for lr in live.roots {
+            let lr_canon = Path::new(&lr.path)
+                .canonicalize()
+                .unwrap_or_else(|_| Path::new(&lr.path).to_path_buf());
+            if let Some(item) = roots.iter_mut().find(|r| {
+                r.path == lr.path
+                    || Path::new(&r.path)
+                        .canonicalize()
+                        .unwrap_or_else(|_| Path::new(&r.path).to_path_buf())
+                        == lr_canon
+            }) {
+                item.live_mounted = live.mounted;
+                item.cnid = Some(lr.cnid);
+                item.open_handles = lr.open_handles;
+            } else {
+                roots.push(SharedFolderRoot {
+                    path: lr.path,
+                    label: (!lr.name.is_empty()).then_some(lr.name),
+                    read_only: lr.read_only,
+                    live_mounted: live.mounted,
+                    cnid: Some(lr.cnid),
+                    open_handles: lr.open_handles,
+                });
+            }
+        }
+    }
+    Ok(roots)
+}
+
+#[tauri::command]
+fn add_shared_folder_root(
+    id: String,
+    path: String,
+    label: Option<String>,
+    read_only: bool,
+    state: State<AppState>,
+) -> Result<SharedFolderRoot, String> {
+    let (canonical, parsed_label, parsed_ro, reply) =
+        with_vm_storage_lease(&state, &id, |storage_lock| {
+            let (canonical, spec) = add_shared_folder_root_prefs_impl(
+                &id,
+                Path::new(&path),
+                label.as_deref(),
+                read_only,
+                storage_lock,
+            )?;
+            let (parsed_label, _, parsed_ro) = parse_extfs_root_spec(&spec)
+                .unwrap_or((label.clone(), canonical.clone(), read_only));
+            let live_res = with_borrowed_rpc(&state, &id, |client| {
+                client.extfs_add_root(
+                    &canonical,
+                    parsed_label.as_deref().unwrap_or(""),
+                    parsed_ro,
+                )
+            });
+            match live_res {
+                Ok(reply) => Ok((canonical, parsed_label, parsed_ro, reply)),
+                Err(err) => {
+                    // Roll back prefs so a failed live mount never leaves stale state behind.
+                    let _ = remove_shared_folder_root_prefs_impl(&id, &canonical, storage_lock);
+                    Err(err)
+                }
+            }
+        })?;
+    match reply {
+        Some(reply) => {
+            push_guest_status_snapshot_for_vm(&state, &id);
+            Ok(SharedFolderRoot {
+                path: canonical,
+                label: (!reply.name.is_empty()).then_some(reply.name).or(parsed_label),
+                read_only: reply.read_only,
+                live_mounted: reply.mounted,
+                cnid: Some(reply.cnid),
+                open_handles: 0,
+            })
+        }
+        None => Ok(SharedFolderRoot {
+            path: canonical,
+            label: parsed_label,
+            read_only: parsed_ro,
+            live_mounted: false,
+            cnid: None,
+            open_handles: 0,
+        }),
+    }
+}
+
+#[tauri::command]
+fn remove_shared_folder_root(
+    id: String,
+    path: String,
+    state: State<AppState>,
+) -> Result<(), String> {
+    // Borrow the running Mac's storage lease (or lock cleanly when stopped), remove
+    // from the live engine FIRST so open handles refuse before touching persisted prefs,
+    // and still allow removing a skipped/not-mounted stale prefs entry cleanly.
+    let was_running = with_vm_storage_lease(&state, &id, |storage_lock| {
+        let mut saw_running = false;
+        match with_borrowed_rpc(&state, &id, |client| client.extfs_remove_root(&path)) {
+            Ok(Some(_)) => {
+                saw_running = true;
+            }
+            Ok(None) => {}
+            Err(err) if err.contains("not mounted") => {
+                saw_running = true;
+            }
+            Err(err) => return Err(err),
+        }
+        remove_shared_folder_root_prefs_impl(&id, &path, storage_lock)?;
+        Ok(saw_running)
+    })?;
+    if was_running {
+        push_guest_status_snapshot_for_vm(&state, &id);
+    }
+    Ok(())
 }
 
 fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
@@ -7011,10 +7296,17 @@ fn compute_guest_status_inputs_for_vm(
     let profile = vm::get_profile(vm_id).ok()?;
     let prefs_map: HashMap<String, String> = prefs::load_prefs(&vm::vm_dir_for(vm_id).join("prefs"))
         .map(|pf| {
-            pf.entries
-                .into_iter()
-                .map(|entry| (entry.key, entry.value))
-                .collect()
+            let mut map = HashMap::new();
+            for entry in pf.entries {
+                if entry.key == "extfs_root"
+                    && entry.value.trim().is_empty()
+                    && map.contains_key("extfs_root")
+                {
+                    continue;
+                }
+                map.insert(entry.key, entry.value);
+            }
+            map
         })
         .unwrap_or_default();
     let emu_status = current_emulator_status();
@@ -15514,6 +15806,62 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
         );
     }
 
+    #[test]
+    fn extfs_root_spec_parses_formats_and_allows_readonly_preflight() {
+        assert_eq!(
+            super::parse_extfs_root_spec("/Users/example/Docs"),
+            Some((None, "/Users/example/Docs".to_string(), false))
+        );
+        assert_eq!(
+            super::parse_extfs_root_spec("ro:/Users/example/Music"),
+            Some((None, "/Users/example/Music".to_string(), true))
+        );
+        assert_eq!(
+            super::parse_extfs_root_spec("ro:Archive=/Users/example/Old"),
+            Some((Some("Archive".to_string()), "/Users/example/Old".to_string(), true))
+        );
+        assert_eq!(super::parse_extfs_root_spec("relative/path"), None);
+        assert_eq!(
+            super::format_extfs_root_spec(Path::new("/tmp/a"), Some("Work:Dir=1"), true).unwrap(),
+            "ro:Work-Dir-1=/tmp/a"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "siliconsheep-extfs-ro-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let canonical = super::preflight_shared_folder_with_mode(&dir, true).unwrap();
+        assert_eq!(canonical, dir.canonicalize().unwrap());
+
+        // Borrowed StorageLock path (matching with_vm_storage_lease while running):
+        let vm_id = format!("extfs-root-lease-test-{}", std::process::id());
+        let vm_dir = crate::vm::vm_dir_for(&vm_id);
+        let _ = std::fs::remove_dir_all(&vm_dir);
+        std::fs::create_dir_all(&vm_dir).unwrap();
+        std::fs::write(vm_dir.join("prefs"), "").unwrap();
+        let lock = crate::vm::lock_storage(&vm_id).unwrap();
+        let (added_canon, added_spec) = super::add_shared_folder_root_prefs_impl(
+            &vm_id,
+            &dir,
+            Some("Archive"),
+            true,
+            &lock,
+        )
+        .unwrap();
+        assert_eq!(added_canon, canonical.to_string_lossy());
+        assert!(added_spec.starts_with("ro:Archive="));
+        let pf = crate::prefs::load_prefs(&vm_dir.join("prefs")).unwrap();
+        assert_eq!(pf.get_all("extfs_root"), vec![added_spec.as_str()]);
+        super::remove_shared_folder_root_prefs_impl(&vm_id, &added_canon, &lock).unwrap();
+        let pf_after = crate::prefs::load_prefs(&vm_dir.join("prefs")).unwrap();
+        assert!(pf_after.get_all("extfs_root").is_empty());
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&vm_dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn handed_over_test_volume() -> crate::vm::WritableVolume {
         crate::vm::WritableVolume {
             path: "/tmp/work.dsk".to_string(),
@@ -16881,6 +17229,9 @@ macro_rules! silicon_sheep_invoke_handler {
             set_startup_sound,
             use_default_startup_sound,
             set_shared_folder,
+            list_shared_folder_roots,
+            add_shared_folder_root,
+            remove_shared_folder_root,
             add_vm_disk,
             resize_disk,
             remove_vm_disk,

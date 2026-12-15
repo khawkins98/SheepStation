@@ -271,6 +271,10 @@ fn validate_prefs_text(text: &str) -> Result<(), String> {
     let extfs: Vec<_> = prefs.entries.iter().filter(|e| e.key == "extfs").collect();
     if extfs.is_empty()
         || extfs.iter().any(|e| e.value != "false")
+        || prefs
+            .entries
+            .iter()
+            .any(|e| e.key == "extfs_root" && !e.value.trim().is_empty())
         || prefs.entries.iter().any(|e| {
             matches!(e.key.as_str(), "disk" | "floppy" | "scsi" | "ata" | "cdrom")
                 && !e.value.is_empty()

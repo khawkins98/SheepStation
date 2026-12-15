@@ -2098,6 +2098,109 @@ extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms) {
 	ns_rpc_wake_poll_locked();
 }
 
+static int ns_rpc_handle_extfs_list_roots(rpc_connection_t *conn) {
+	if (rpc_method_get_no_args(conn) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	bool mounted = false;
+	bool virtual_root = false;
+	char primary[1024] = {};
+	const size_t count = ss_extfs_get_snapshot(&mounted, &virtual_root,
+	                                           primary, sizeof(primary),
+	                                           nullptr, 0);
+	std::vector<ExtFSMountRootInfo> items(count);
+	const size_t got = ss_extfs_get_snapshot(&mounted, &virtual_root,
+	                                         primary, sizeof(primary),
+	                                         items.data(), count);
+	std::string json = std::string("{\"mounted\":") +
+	                   (mounted ? "true" : "false") +
+	                   ",\"virtual_root\":" +
+	                   (virtual_root ? "true" : "false") +
+	                   ",\"primary\":\"" + ns_json_escape_str(primary) +
+	                   "\",\"roots\":[";
+	for (size_t i = 0; i < got; ++i) {
+		if (i > 0)
+			json.push_back(',');
+		json += "{\"cnid\":" + std::to_string(items[i].cnid) +
+		        ",\"name\":\"" + ns_json_escape_str(items[i].name) +
+		        "\",\"path\":\"" + ns_json_escape_str(items[i].path) +
+		        "\",\"read_only\":" + (items[i].read_only ? "true" : "false") +
+		        ",\"open_handles\":" + std::to_string(items[i].open_handles) + "}";
+	}
+	json += "]}";
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_extfs_add_root(rpc_connection_t *conn) {
+	char *path = nullptr;
+	char *label = nullptr;
+	int32_t read_only = 0;
+	if (rpc_method_get_args(conn,
+	                        RPC_TYPE_STRING, &path,
+	                        RPC_TYPE_STRING, &label,
+	                        RPC_TYPE_INT32, &read_only,
+	                        RPC_TYPE_INVALID) < 0) {
+		free(path);
+		free(label);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_rpc_authorize_console_peer(conn)) {
+		free(path);
+		free(label);
+		return RPC_ERROR_GENERIC;
+	}
+	ExtFSMountRootInfo info = {};
+	char err_buf[256] = {};
+	const bool ok = ss_extfs_add_root(path ? path : "",
+	                                  (label && label[0]) ? label : nullptr,
+	                                  read_only != 0,
+	                                  &info,
+	                                  err_buf,
+	                                  sizeof(err_buf));
+	fprintf(stderr, "[EXTFS-LIVE] add ok=%d cnid=%u ro=%d err=%s\n",
+	        ok ? 1 : 0, (unsigned)info.cnid, read_only ? 1 : 0,
+	        ok ? "none" : err_buf);
+	free(path);
+	free(label);
+	std::string json;
+	if (ok) {
+		json = std::string("{\"ok\":true,\"cnid\":") + std::to_string(info.cnid) +
+		       ",\"name\":\"" + ns_json_escape_str(info.name) +
+		       "\",\"path\":\"" + ns_json_escape_str(info.path) +
+		       "\",\"read_only\":" + (info.read_only ? "true" : "false") +
+		       ",\"mounted\":" + (ss_extfs_is_mounted() ? "true" : "false") +
+		       ",\"error\":\"\"}";
+	} else {
+		json = std::string("{\"ok\":false,\"cnid\":0,\"name\":\"\",\"path\":\"\",\"read_only\":") +
+		       (read_only ? "true" : "false") +
+		       ",\"error\":\"" + ns_json_escape_str(err_buf) + "\"}";
+	}
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_extfs_remove_root(rpc_connection_t *conn) {
+	char *path = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path, RPC_TYPE_INVALID) < 0) {
+		free(path);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_rpc_authorize_console_peer(conn)) {
+		free(path);
+		return RPC_ERROR_GENERIC;
+	}
+	uint32_t cnid = 0;
+	char err_buf[256] = {};
+	const bool ok = ss_extfs_remove_root(path ? path : "", &cnid, err_buf, sizeof(err_buf));
+	fprintf(stderr, "[EXTFS-LIVE] remove ok=%d cnid=%u err=%s\n",
+	        ok ? 1 : 0, (unsigned)cnid, ok ? "none" : err_buf);
+	free(path);
+	std::string json = std::string("{\"ok\":") + (ok ? "true" : "false") +
+	                   ",\"cnid\":" + std::to_string(cnid) +
+	                   ",\"error\":\"" + ns_json_escape_str(ok ? "" : err_buf) + "\"}";
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -2154,6 +2257,9 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
 	{ RPC_METHOD_SET_MEDIA_CAPTURE, ns_rpc_handle_set_media_capture },
 	{ RPC_METHOD_GET_MEDIA_CAPTURE, ns_rpc_handle_get_media_capture },
+	{ RPC_METHOD_EXTFS_LIST_ROOTS,  ns_rpc_handle_extfs_list_roots },
+	{ RPC_METHOD_EXTFS_ADD_ROOT,    ns_rpc_handle_extfs_add_root },
+	{ RPC_METHOD_EXTFS_REMOVE_ROOT, ns_rpc_handle_extfs_remove_root },
 	{ RPC_METHOD_SET_VM_SLEEP,   ns_rpc_handle_set_vm_sleep },
 	{ RPC_METHOD_GET_VM_SLEEP,   ns_rpc_handle_get_vm_sleep },
 	{ RPC_METHOD_SAVE_SNAPSHOT,  ns_rpc_handle_save_snapshot },

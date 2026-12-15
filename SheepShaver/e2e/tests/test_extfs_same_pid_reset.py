@@ -126,7 +126,8 @@ static uint32 sony_offset = 0;
 static bool MachineProfileIsNewWorld() {{ return sony_offset == 0; }}
 static bool RomCompatIsV0228() {{ return true; }}
 static bool MachineFrontierGate(const char *) {{ return true; }}
-static const char *PrefsFindString(const char *) {{ return "owned-shared"; }}
+[[maybe_unused]] static const char *PrefsFindString(const char *) {{ return "owned-shared"; }}
+static bool ss_extfs_has_roots(void) {{ return true; }}
 {owner_globals}
 {owner_requested}
 
@@ -251,6 +252,11 @@ def test_compiled_adb_and_extfs_restart_reset_behavior(tmp_path):
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 typedef uint8_t uint8;
 typedef int16_t int16;
@@ -340,8 +346,16 @@ static uint8 m_keyboard_type = 0x05;
 struct FSItem {{
     FSItem *next;
     uint32 id;
+    uint32 parent_id;
+    FSItem *parent;
     char *name;
+    char guest_name[32];
+    char *mount_root_path;
+    bool mount_read_only;
+    time_t mtime;
+    int cache_dircount;
 }};
+typedef int32_t int32;
 enum {{ ROOT_PARENT_ID = 1, ROOT_ID = 2, fsUsrCNID = 16 }};
 static uint32 fs_data = 0x00b01000u;
 static int drive_number = 7;
@@ -350,6 +364,14 @@ static FSItem *first_fs_item = nullptr;
 static FSItem *last_fs_item = nullptr;
 static char RootPath[64] = "/tmp/shared-folder";
 static bool ready = true;
+static bool g_extfs_volume_mounted = true;
+static bool g_virtual_root_mode = false;
+static std::recursive_mutex g_extfs_mutex;
+static std::vector<FSItem *> g_mount_roots;
+static std::unordered_map<uint32, int32> g_mount_open_handles;
+static std::unordered_map<uint32, uint32> g_open_fcb_mount;
+static unsigned index_insert_calls = 0;
+static void extfs_index_insert(FSItem *) {{ ++index_insert_calls; }}
 {delete_state}
 // Exercise the real reset body's observer guard and exact restart reason.
 static bool trace_enabled = false;
@@ -461,9 +483,18 @@ int main() {{
     assert(index_clear_calls == 1 && last_index_clear_keep_roots);
 
     // Build root parent + root + 2 dynamic Gen-1 FSItems.
-    auto make_item = [](uint32 id, const char *s) {{
-        FSItem *it = new FSItem{{nullptr, id, new char[std::strlen(s) + 1]}};
+    auto make_item = [](uint32 id, const char *s, const char *mroot = nullptr, bool mro = false) {{
+        FSItem *it = new FSItem{{}};
+        it->id = id;
+        it->name = new char[std::strlen(s) + 1];
         std::strcpy(it->name, s);
+        std::strncpy(it->guest_name, s, 31);
+        it->guest_name[31] = 0;
+        if (mroot) {{
+            it->mount_root_path = new char[std::strlen(mroot) + 1];
+            std::strcpy(it->mount_root_path, mroot);
+        }}
+        it->mount_read_only = mro;
         return it;
     }};
     FSItem *root_parent = make_item(ROOT_PARENT_ID, "");
@@ -502,7 +533,44 @@ int main() {{
     assert(last_fs_item == root && root->next == nullptr);
     assert(ready && std::strcmp(RootPath, "/tmp/shared-folder") == 0);
 
+    // Multi-root preservation across ExtFSResetForRestart: configured mount roots survive reset while dynamic children clear.
+    FSItem *mount1 = make_item(42, "ExtraRO", "/tmp/extra-ro", true);
+    mount1->parent_id = ROOT_ID;
+    mount1->parent = root;
+    FSItem *dyn3 = make_item(43, "transient.txt");
+    root->next = mount1;
+    mount1->next = dyn3;
+    last_fs_item = dyn3;
+    g_mount_roots.push_back(mount1);
+    g_mount_open_handles[42] = 2;
+    next_cnid = 44;
+    ExtFSResetForRestart();
+    assert(g_mount_open_handles.empty());
+    assert(g_mount_roots.size() == 1);
+    assert(g_mount_roots[0]->id == fsUsrCNID && next_cnid == fsUsrCNID + 1);
+    assert(std::strcmp(g_mount_roots[0]->mount_root_path, "/tmp/extra-ro") == 0);
+    assert(g_mount_roots[0]->mount_read_only);
+    assert(root->next == g_mount_roots[0] && last_fs_item == g_mount_roots[0] && g_mount_roots[0]->next == nullptr);
+    assert(index_insert_calls >= 1);
+    assert(!g_extfs_volume_mounted);
+    g_open_fcb_mount.clear();
+
     // Cleanup sentinels
+    delete[] g_mount_roots[0]->mount_root_path;
+    delete[] g_mount_roots[0]->name;
+    delete g_mount_roots[0];
+    g_mount_roots.clear();
+
+    // Empty virtual-root restart clears virtual-root latch when no primary or mount roots remain.
+    RootPath[0] = 0;
+    g_virtual_root_mode = true;
+    ready = true;
+    root->next = nullptr;
+    last_fs_item = root;
+    ExtFSResetForRestart();
+    assert(!g_virtual_root_mode && !ready);
+    assert(g_mount_open_handles.empty() && g_open_fcb_mount.empty());
+
     delete[] root->name; delete root;
     delete[] root_parent->name; delete root_parent;
     return 0;

@@ -24,6 +24,8 @@
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+#include <unordered_map>
+#include <vector>
 
 using uint8 = uint8_t; using uint16 = uint16_t; using uint32 = uint32_t; using uint64 = uint64_t;
 using int16 = int16_t; using int32 = int32_t; using int64 = int64_t; using uintptr = uintptr_t;
@@ -117,6 +119,19 @@ static FSItem *find_fsitem(const char *name, FSItem *)
     return &file_item;
 }
 static void retire_fsitem(FSItem *) {}
+static bool g_virtual_root_mode = false;
+static time_t g_extfs_root_virtual_mtime = 0;
+static std::vector<FSItem *> g_mount_roots;
+static std::unordered_map<uint32, int32> g_mount_open_handles;
+static std::unordered_map<uint32, uint32> g_open_fcb_mount;
+static FSItem *first_fs_item = nullptr;
+static bool extfs_zero_fields(int, uint32 a, uint32 n) {
+    for (uint32 i = 0; i < n; ++i) WriteMacInt8(a + i, 0);
+    return true;
+}
+static FSItem *extfs_item_mount_root(FSItem *) { return nullptr; }
+static bool extfs_item_is_read_only(FSItem *) { return false; }
+static const char *extfs_vol_stat_path(void) { return extfs_root ? extfs_root : "/"; }
 static bool extfs_dir_entry_at(FSItem *, const char *dir_path, int dir_index, char *out_name, size_t out_cap)
 {
     DIR *d = opendir(dir_path);
@@ -129,6 +144,15 @@ static bool extfs_dir_entry_at(FSItem *, const char *dir_path, int dir_index, ch
     std::snprintf(out_name, out_cap, "%s", de->d_name);
     closedir(d);
     return true;
+}
+static int16 extfs_resolve_indexed_item(FSItem *p, int dir_index, FSItem *&out_item)
+{
+    char entry[MAX_PATH_LENGTH];
+    if (!extfs_dir_entry_at(p, full_path, dir_index, entry, sizeof(entry)))
+        return fnfErr;
+    add_path_comp(entry);
+    out_item = find_fsitem(entry, p);
+    return out_item ? noErr : fnfErr;
 }
 
 @BODIES@
