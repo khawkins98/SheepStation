@@ -393,6 +393,7 @@ export interface MediaCaptureStatus {
   mic_active: boolean;
   mic_device: string;
   camera_enabled: boolean;
+  camera_active?: boolean;
   camera_device: string;
   restart_required?: boolean;
 }

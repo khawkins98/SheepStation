@@ -1249,13 +1249,18 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 7);
+        assert_eq!(manifest.disc_version, 8);
         let settings_comp = manifest.components.iter().find(|c| c.id == "sheepstation-settings").unwrap();
         assert_eq!(settings_comp.folder, "SheepStation Settings");
         assert_eq!(settings_comp.wizard_order, Some(65));
         assert_eq!(settings_comp.wizard_entry.as_deref(), Some("SheepStation Settings"));
         let hib_comp = manifest.components.iter().find(|c| c.id == "hibernate").unwrap();
         assert_eq!(hib_comp.version, 1);
+        let cam_comp = manifest.components.iter().find(|c| c.id == "webcam").unwrap();
+        assert_eq!(cam_comp.version, 1);
+        assert_eq!(cam_comp.folder, "Webcam");
+        assert_eq!(cam_comp.wizard_order, Some(29));
+        assert_eq!(cam_comp.wizard_entry.as_deref(), Some("Setup Webcam"));
         let printer_comp = manifest.components.iter().find(|c| c.id == "sheepstation-printer").unwrap();
         assert_eq!(printer_comp.folder, "SheepStation Printer");
         assert_eq!(printer_comp.applies_when.as_deref(), Some(CHECK_PRINTER_ON));

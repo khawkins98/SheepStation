@@ -36,6 +36,7 @@
 #include "scsi.h"
 #include "video.h"
 #include "audio.h"
+#include "webcam.h"
 #include "ether.h"
 #include "serial.h"
 #include "clip.h"
@@ -216,6 +217,9 @@ bool InitAll(const char *vmdir)
 
 	// Init audio
 	AudioInit();
+
+	// Init webcam
+	WebcamInit();
 
 	// Init network
 	EtherInit();
@@ -410,6 +414,9 @@ void ExitAll(void)
 
 	// Exit audio
 	AudioExit();
+
+	// Exit webcam
+	WebcamExit();
 
 	// Exit ADB
 	ADBExit();

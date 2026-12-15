@@ -1147,8 +1147,8 @@ export function renderSettingsSectionContent(
     sound: (() => {
       const micEnabled = getPref("soundin") === "true" || Boolean(vm.microphone_enabled);
       const micDevice = getPref("soundindevice") || vm.microphone_device || "";
-      const camEnabled = Boolean(vm.camera_enabled);
-      const camDevice = vm.camera_device || "";
+      const camEnabled = getPref("camera") === "true" || Boolean(vm.camera_enabled);
+      const camDevice = getPref("cameradevice") || vm.camera_device || "";
       const media = context.hostMediaDevices ?? null;
       const micPerm = media?.mic_permission ?? "unknown";
       const camPerm = media?.camera_permission ?? "unknown";
@@ -1168,7 +1168,11 @@ export function renderSettingsSectionContent(
       const camOptions = (media?.cameras ?? []).map((d) =>
         `<option value="${escapeAttr(d.name)}" ${camDevice === d.name ? "selected" : ""}>${escapeHtml(d.name)}${d.is_default ? " (Default)" : ""}</option>`
       );
-      if (camDevice && !(media?.cameras ?? []).some((d) => d.name === camDevice)) {
+      if (
+        camDevice &&
+        camDevice !== "__test_pattern__" &&
+        !(media?.cameras ?? []).some((d) => d.name === camDevice)
+      ) {
         camOptions.push(`<option value="${escapeAttr(camDevice)}" selected>${escapeHtml(camDevice)} (Disconnected)</option>`);
       }
       return `
@@ -1200,18 +1204,19 @@ export function renderSettingsSectionContent(
         </select>
       </div>
       <div class="form-group">
-        <label for="setting-camera_enabled">Camera Input (Preview Config)</label>
+        <label for="setting-camera_enabled">Camera Input</label>
         <select class="input" id="setting-camera_enabled">
           <option value="false" ${!camEnabled ? "selected" : ""}>Disabled</option>
-          <option value="true" ${camEnabled ? "selected" : ""}>Enabled when QuickTime driver arrives</option>
+          <option value="true" ${camEnabled ? "selected" : ""}>Enabled (QuickTime Camera)</option>
         </select>
-        <p class="ss-text-muted">Saves per-Mac camera preference and requests macOS permission (Permission: <strong>${escapeHtml(formatPerm(camPerm))}</strong>). Classic Mac QuickTime video digitizer arrives in a follow-up update.
+        <p class="ss-text-muted">Exposes a host camera or Test Pattern to Classic Mac OS QuickTime camera apps after installing Setup Webcam from the Guest Tools disc. Permission: <strong>${escapeHtml(formatPerm(camPerm))}</strong>.
           ${camPerm !== "authorized" && camPerm !== "unsupported" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="request-camera-permission" data-id="${escapeAttr(vm.id)}">Allow Camera Access…</button>` : ""}</p>
       </div>
       <div class="form-group">
         <label for="setting-camera_device">Camera Device</label>
         <select class="input" id="setting-camera_device">
           <option value="" ${!camDevice ? "selected" : ""}>System Default Camera</option>
+          <option value="__test_pattern__" ${camDevice === "__test_pattern__" ? "selected" : ""}>Test Pattern (Color Bars)</option>
           ${camOptions.join("")}
         </select>
       </div>

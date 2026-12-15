@@ -84,6 +84,22 @@ inline void audio_in_get_runtime_capture(bool *mic_on, bool *mic_active, char *m
     if (cam_dev && cam_cap) std::snprintf(cam_dev, cam_cap, "%s", g_test_cam_device.c_str());
 }
 """,
+    "webcam.h": r"""#pragma once
+#include <cstddef>
+#include <cstdio>
+inline bool g_test_webcam_enabled = false;
+inline std::string g_test_webcam_device;
+inline bool webcam_set_runtime_capture(bool cam_on, const char *cam_dev) {
+    g_test_webcam_enabled = cam_on;
+    g_test_webcam_device = cam_dev ? cam_dev : "";
+    return true;
+}
+inline void webcam_get_runtime_capture(bool *cam_on, bool *cam_active, char *cam_dev, size_t cam_cap) {
+    if (cam_on) *cam_on = g_test_webcam_enabled;
+    if (cam_active) *cam_active = g_test_webcam_enabled;
+    if (cam_dev && cam_cap) std::snprintf(cam_dev, cam_cap, "%s", g_test_webcam_device.c_str());
+}
+""",
     "video.h": r"""#pragma once
 #include <cstddef>
 #include <cstdint>

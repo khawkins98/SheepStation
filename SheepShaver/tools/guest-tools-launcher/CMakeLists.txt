@@ -69,6 +69,11 @@ add_guest_tool(SetupHibernate
     setup_hibernate.r)
 target_link_libraries(SetupHibernate InterfaceLib)
 
+add_guest_tool(SetupWebcam
+    setup_webcam.c
+    setup_webcam.r)
+target_link_libraries(SetupWebcam InterfaceLib)
+
 add_guest_tool(TestbenchReport
     testbench_report.c
     testbench_report.r)

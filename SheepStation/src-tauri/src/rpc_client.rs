@@ -131,6 +131,8 @@ pub struct MediaCaptureStatus {
     pub mic_active: bool,
     pub mic_device: String,
     pub camera_enabled: bool,
+    #[serde(default)]
+    pub camera_active: bool,
     pub camera_device: String,
     #[serde(default)]
     pub restart_required: bool,
@@ -143,6 +145,8 @@ struct MediaCaptureRpcReply {
     pub mic_active: bool,
     pub mic_device: String,
     pub camera_enabled: bool,
+    #[serde(default)]
+    pub camera_active: bool,
     pub camera_device: String,
     #[serde(default)]
     pub restart_required: bool,
@@ -155,6 +159,7 @@ impl MediaCaptureRpcReply {
             mic_active: self.mic_active,
             mic_device: self.mic_device,
             camera_enabled: self.camera_enabled,
+            camera_active: self.camera_active,
             camera_device: self.camera_device,
             restart_required: self.restart_required,
         }
@@ -1776,7 +1781,7 @@ mod tests {
             assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
             send_str_reply(
                 &mut server_stream,
-                br#"{"ok":true,"mic_enabled":true,"mic_active":false,"mic_device":"USB Mic","camera_enabled":false,"camera_device":"","restart_required":false}"#,
+                br#"{"ok":true,"mic_enabled":true,"mic_active":false,"mic_device":"USB Mic","camera_enabled":true,"camera_active":false,"camera_device":"__test_pattern__","restart_required":false}"#,
             );
 
             assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
@@ -1784,7 +1789,7 @@ mod tests {
             assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
             send_str_reply(
                 &mut server_stream,
-                br#"{"mic_enabled":true,"mic_active":true,"mic_device":"USB Mic","camera_enabled":false,"camera_device":"","restart_required":false}"#,
+                br#"{"mic_enabled":true,"mic_active":true,"mic_device":"USB Mic","camera_enabled":true,"camera_active":true,"camera_device":"__test_pattern__","restart_required":false}"#,
             );
         });
 
@@ -1798,15 +1803,25 @@ mod tests {
                 mic_enabled: true,
                 mic_active: false,
                 mic_device: "USB Mic".to_string(),
-                camera_enabled: false,
-                camera_device: String::new(),
+                camera_enabled: true,
+                camera_active: false,
+                camera_device: "__test_pattern__".to_string(),
                 restart_required: false,
             }
         );
         let get_status = client.get_media_capture().unwrap();
         assert!(get_status.mic_active);
+        assert!(get_status.camera_active);
         assert_eq!(get_status.mic_device, "USB Mic");
+        assert_eq!(get_status.camera_device, "__test_pattern__");
         server.join().unwrap();
+
+        let omitted: MediaCaptureStatus = serde_json::from_str(
+            r#"{"mic_enabled":false,"mic_active":false,"mic_device":"","camera_enabled":true,"camera_device":"FaceTime"}"#,
+        )
+        .unwrap();
+        assert!(!omitted.camera_active);
+        assert!(!omitted.restart_required);
     }
 
     #[test]

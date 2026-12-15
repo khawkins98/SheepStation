@@ -110,6 +110,8 @@ ARTIFACT_FILENAMES = {
     "sheepstation-settings": "SheepStationSettings.bin",
     "setup-hibernate": "SetupHibernate.bin",
     "hibernate-extension": "HibernateExtension.bin",
+    "setup-webcam": "SetupWebcam.bin",
+    "webcam-extension": "WebcamExtension.bin",
 }
 
 
