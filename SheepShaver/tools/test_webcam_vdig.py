@@ -400,8 +400,8 @@ class WebcamVdigTests(unittest.TestCase):
                 "-o",
                 str(binary),
             ]
-            subprocess.run(cmd, check=True)
-            res = subprocess.run([str(binary)], check=True, capture_output=True, text=True)
+            subprocess.run(cmd, check=True, timeout=60)
+            res = subprocess.run([str(binary)], check=True, capture_output=True, text=True, timeout=30)
             self.assertIn("ALL_WEBCAM_VDIG_CPP_TESTS_PASSED", res.stdout)
 
     def test_guest_tools_and_rpc_and_diagnostics_contracts(self):
