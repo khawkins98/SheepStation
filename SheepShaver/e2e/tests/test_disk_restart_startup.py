@@ -119,7 +119,8 @@ static time_t g_disk_classic_nw_installed_at=0,g_disk_classic_nw_ready_at=0;
 static bool MachineProfileIsNewWorld(){return true;}
 static bool RomCompatIsV0228(){return true;}
 static bool MachineFrontierGate(const char*){return true;}
-static const char *PrefsFindString(const char*){return "owned-shared";}
+[[maybe_unused]] static const char *PrefsFindString(const char*){return "owned-shared";}
+static bool ss_extfs_has_roots(){return true;}
 static int DiskGuestHfsVolumeCount(){return 1;}
 static bool DiskFindVolumeForRefNum(int16,int16 *,char *,unsigned){return false;}
 static void DiskDumpVolumeQueues(const char *){}
