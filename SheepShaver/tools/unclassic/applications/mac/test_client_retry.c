@@ -1,0 +1,205 @@
+#define UNCLASSIC_V3_HOST_TEST 1
+
+#include "control_retry.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+    int busy_pause_left;
+    int busy_resume_left;
+    int busy_menu_end_left;
+    int disconnect_pause;
+    int disconnect_menu_end;
+    int queue_closed_exit_ok;
+    int close_calls;
+    int pause_calls;
+    int pause_ok;
+    int menu_end_ok;
+    int last_paused_arg;
+} MockState;
+
+static void mock_transport(const uint8_t *pstr_msg, uint32_t out_regs[4], void *ctx)
+{
+    MockState *st = (MockState *)ctx;
+    memset(out_regs, 0, sizeof(uint32_t) * 4u);
+    const uint8_t op = pstr_msg[1u + 13u];
+    const uint16_t flags = uc3_get_be16(pstr_msg + 1u + 14u);
+
+    if (op == UC3_OP_CLOSE) {
+        st->close_calls++;
+        out_regs[0] = UC3_OK_TAG;
+        return;
+    }
+
+    if (op == UC3_OP_PAUSE) {
+        st->pause_calls++;
+        if (st->disconnect_pause) {
+            out_regs[0] = uc3_make_err(UC3_ERR_DISCONNECTED);
+            return;
+        }
+        int *busy = flags ? &st->busy_pause_left : &st->busy_resume_left;
+        if (*busy > 0) {
+            (*busy)--;
+            out_regs[0] = uc3_make_err(UC3_ERR_BUSY);
+            return;
+        }
+        st->pause_ok++;
+        st->last_paused_arg = flags ? 1 : 0;
+        out_regs[0] = UC3_OK_TAG;
+        out_regs[1] = (uint32_t)st->last_paused_arg;
+        return;
+    }
+
+    if (op == UC3_OP_INPUT && flags == UC3_INPUT_MENU) {
+        const uint8_t active = pstr_msg[1u + UC3_HDR_LEN];
+        if (active == 0u) {
+            if (st->disconnect_menu_end) {
+                out_regs[0] = uc3_make_err(UC3_ERR_DISCONNECTED);
+                return;
+            }
+            if (st->busy_menu_end_left > 0) {
+                st->busy_menu_end_left--;
+                out_regs[0] = uc3_make_err(UC3_ERR_BUSY);
+                return;
+            }
+            st->menu_end_ok++;
+        }
+        out_regs[0] = UC3_OK_TAG;
+        return;
+    }
+
+    if (op == UC3_OP_ACQUIRE) {
+        if (st->queue_closed_exit_ok) {
+            st->queue_closed_exit_ok = 0;
+            out_regs[0] = UC3_OK_TAG | UC3_ACQ_CLOSED;
+            out_regs[1] = UC3_CLOSE_APP_EXIT_OK;
+            return;
+        }
+        out_regs[0] = UC3_OK_TAG;
+        return;
+    }
+
+    out_regs[0] = uc3_make_err(UC3_ERR_UNSUPPORTED);
+}
+
+static Uc3Session make_session(MockState *st)
+{
+    Uc3Session s;
+    memset(&s, 0, sizeof s);
+    s.session_id = 1u;
+    s.generation = 1u;
+    s.grant = 42u;
+    s.attached = 1u;
+    s.transport = mock_transport;
+    s.transport_ctx = st;
+    return s;
+}
+
+static void test_pause_resume_two_encoded_busys_each(void)
+{
+    MockState st;
+    memset(&st, 0, sizeof st);
+    st.busy_pause_left = 2;
+    st.busy_resume_left = 2;
+    Uc3Session s = make_session(&st);
+
+    int paused = 0, didChange = 0, deferPump = 0, shouldStop = 0;
+    for (int i = 0; i < 2; i++) {
+        uc3_retry_pause(&s, 1, &paused, &didChange, &deferPump, &shouldStop);
+        assert(deferPump == 1 && didChange == 0 && shouldStop == 0 && paused == 0);
+        assert(uc3_last_err_is(&s, UC3_ERR_BUSY));
+    }
+    uc3_retry_pause(&s, 1, &paused, &didChange, &deferPump, &shouldStop);
+    assert(deferPump == 0 && didChange == 1 && shouldStop == 0 && paused == 1);
+    assert(st.pause_ok == 1 && st.last_paused_arg == 1);
+
+    for (int i = 0; i < 2; i++) {
+        uc3_retry_pause(&s, 0, &paused, &didChange, &deferPump, &shouldStop);
+        assert(deferPump == 1 && didChange == 0 && shouldStop == 0 && paused == 1);
+    }
+    uc3_retry_pause(&s, 0, &paused, &didChange, &deferPump, &shouldStop);
+    assert(deferPump == 0 && didChange == 1 && shouldStop == 0 && paused == 0);
+    assert(st.pause_ok == 2 && st.last_paused_arg == 0);
+    assert(st.close_calls == 0);
+}
+
+static void test_menu_end_two_encoded_busys_and_depth_events(void)
+{
+    MockState st;
+    memset(&st, 0, sizeof st);
+    st.busy_menu_end_left = 2;
+    Uc3Session s = make_session(&st);
+
+    int pendingMenuEnd = 0, shouldStop = 0;
+    uc3_after_menu_select(&s, 1, &pendingMenuEnd, &shouldStop);
+    assert(pendingMenuEnd == 1 && shouldStop == 0 && st.menu_end_ok == 0);
+    assert(uc3_last_err_is(&s, UC3_ERR_BUSY));
+
+    /* Simulate same-depth pump and depth-change pump preserving pendingMenuEnd. */
+    uc3_retry_menu_end(&s, &pendingMenuEnd, &shouldStop);
+    assert(pendingMenuEnd == 1 && shouldStop == 0 && st.menu_end_ok == 0);
+
+    /* Next pump succeeds: exactly one menu_end delivered, zero Close. */
+    uc3_retry_menu_end(&s, &pendingMenuEnd, &shouldStop);
+    assert(pendingMenuEnd == 0 && shouldStop == 0 && st.menu_end_ok == 1);
+
+    /* Subsequent pump with pendingMenuEnd==0 sends no extra menu_end. */
+    uc3_retry_menu_end(&s, &pendingMenuEnd, &shouldStop);
+    assert(pendingMenuEnd == 0 && shouldStop == 0 && st.menu_end_ok == 1);
+    assert(st.close_calls == 0);
+}
+
+static void test_menu_end_focus_loss_sets_bad_grant_no_stop(void)
+{
+    MockState st;
+    memset(&st, 0, sizeof st);
+    st.busy_menu_end_left = 2;
+    Uc3Session s = make_session(&st);
+
+    int pendingMenuEnd = 0, shouldStop = 0;
+    uc3_after_menu_select(&s, 1, &pendingMenuEnd, &shouldStop);
+    assert(pendingMenuEnd == 1 && shouldStop == 0);
+
+    /* Focus revoked clears grant; prereq error updates last_error accurately. */
+    s.grant = 0u;
+    assert(!uc3_input_menu(&s, 0));
+    assert(uc3_last_err_is(&s, UC3_ERR_BAD_GRANT));
+    uc3_retry_menu_end(&s, &pendingMenuEnd, &shouldStop);
+    assert(pendingMenuEnd == 0 && shouldStop == 0 && st.menu_end_ok == 0);
+    assert(st.close_calls == 0);
+}
+
+static void test_disconnect_delivers_queued_closed_exit_ok(void)
+{
+    MockState st;
+    memset(&st, 0, sizeof st);
+    st.disconnect_menu_end = 1;
+    st.disconnect_pause = 1;
+    st.queue_closed_exit_ok = 1;
+    Uc3Session s = make_session(&st);
+
+    int pendingMenuEnd = 1, paused = 0, didChange = 0, deferPump = 0, shouldStop = 0;
+    uc3_retry_menu_end(&s, &pendingMenuEnd, &shouldStop);
+    assert(pendingMenuEnd == 0 && shouldStop == 0);
+
+    uc3_retry_pause(&s, 1, &paused, &didChange, &deferPump, &shouldStop);
+    assert(deferPump == 0 && didChange == 0 && shouldStop == 0 && paused == 0);
+
+    Uc3AcquireResult acq;
+    assert(uc3_acquire(&s, 0, &acq) == 1);
+    assert((acq.flags & UC3_ACQ_CLOSED) != 0);
+    assert(acq.close_reason == UC3_CLOSE_APP_EXIT_OK);
+    assert(st.close_calls == 0);
+}
+
+int main(void)
+{
+    test_pause_resume_two_encoded_busys_each();
+    test_menu_end_two_encoded_busys_and_depth_events();
+    test_menu_end_focus_loss_sets_bad_grant_no_stop();
+    test_disconnect_delivers_queued_closed_exit_ok();
+    printf("test_client_retry OK\n");
+    return 0;
+}

@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "control_retry.h"
 #include <stdio.h>
 
 #include <AppleEvents.h>
@@ -366,14 +367,19 @@ static void revoke(uint16_t reason)
     lastMousePt.v = -1;
     if (!session.attached || !session.grant) {
         pendingReleaseReason = 0u;
+        pendingMenuEnd = 0;
         return;
     }
     if (!releaseInputsWithRetry(reason) && session.last_error == uc3_make_err(UC3_ERR_BUSY)) {
         /* Keep s->grant intact until release_all succeeds on the next pump(). */
         return;
     }
+    pendingMenuEnd = 0;
     if (!uc3_focus(&session, 0)) {
-        if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) stop(endMessage);
+        if (!uc3_last_err_is(&session, UC3_ERR_BUSY) &&
+            !uc3_last_err_is(&session, UC3_ERR_DISCONNECTED)) {
+            stop(endMessage);
+        }
     }
 }
 
@@ -552,12 +558,9 @@ static void pump(void)
     flushPendingPresent();
     if (!session.attached) return;
     if (pendingMenuEnd) {
-        if (uc3_input_menu(&session, 0)) {
-            pendingMenuEnd = 0;
-        } else if (session.last_error == UC3_ERR_DISCONNECTED) {
-            pendingMenuEnd = 0;
-        } else if (session.last_error != UC3_ERR_BUSY) {
-            pendingMenuEnd = 0;
+        int stopMenu = 0;
+        uc3_retry_menu_end(&session, &pendingMenuEnd, &stopMenu);
+        if (stopMenu) {
             stop(endMessage);
             return;
         }
@@ -571,19 +574,20 @@ static void pump(void)
             clipCopyPending = 0;
             if (session.grant) revoke(UC3_RELEASE_FOCUS_LOSS);
         }
-        if (uc3_pause(&session, shouldPause)) {
-            paused = shouldPause;
+        int didPauseChange = 0, deferPump = 0, stopPause = 0;
+        uc3_retry_pause(&session, shouldPause, &paused, &didPauseChange, &deferPump, &stopPause);
+        if (stopPause) {
+            stop(endMessage);
+            return;
+        }
+        if (deferPump) return;
+        if (didPauseChange) {
             lastPausedDrainTick = TickCount();
             if (!paused) {
                 forceRefresh = 1;
                 refresh();
                 if (front() && !session.grant) ensureFocus();
             }
-        } else if (session.last_error == UC3_ERR_BUSY) {
-            return;
-        } else if (session.last_error != UC3_ERR_DISCONNECTED) {
-            stop(endMessage);
-            return;
         }
     }
     if (paused) {
@@ -624,14 +628,12 @@ static void pump(void)
             lastDepthRetryTick = nowTick;
             if (applyResize(surface.width, surface.height, 1)) {
                 lastDepthRetryTick = 0u;
-    pendingMenuEnd = 0;
                 forceRefresh = 1;
                 return;
             }
         }
     } else {
         lastDepthRetryTick = 0u;
-    pendingMenuEnd = 0;
     }
 
     Uc3AcquireResult acq;
@@ -769,12 +771,10 @@ static void mouse(EventRecord *e)
         int keptFocus = front();
         if (keptFocus) choose(choice);
         else HiliteMenu(0);
-        if (tracking && session.attached && session.grant && !uc3_input_menu(&session, 0)) {
-            if (session.last_error == UC3_ERR_BUSY) {
-                pendingMenuEnd = 1;
-            } else if (session.last_error != UC3_ERR_DISCONNECTED) {
-                stop(endMessage);
-            }
+        int stopMenu = 0;
+        uc3_after_menu_select(&session, tracking, &pendingMenuEnd, &stopMenu);
+        if (stopMenu) {
+            stop(endMessage);
         }
         if (!keptFocus || !front()) revoke(UC3_RELEASE_FOCUS_LOSS);
         break;

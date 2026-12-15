@@ -1,0 +1,63 @@
+#ifndef UNCLASSIC_CONTROL_RETRY_H
+#define UNCLASSIC_CONTROL_RETRY_H
+
+#include "bridge.h"
+
+/*
+ * Handle pending MenuSelect end cleanup on the next pump or after MenuSelect.
+ * On UC3_ERR_BUSY, retain *pendingMenuEnd = 1 so the caller retries cleanly.
+ * On UC3_ERR_DISCONNECTED or UC3_ERR_BAD_GRANT, clear pendingMenuEnd without
+ * prematurely stopping so Acquire can deliver queued UC3H_CLOSED(0).
+ */
+static inline void uc3_retry_menu_end(Uc3Session *s, int *pendingMenuEnd, int *shouldStop)
+{
+    *shouldStop = 0;
+    if (!pendingMenuEnd || !*pendingMenuEnd) return;
+    if (!s || !s->attached || !s->grant) {
+        *pendingMenuEnd = 0;
+        return;
+    }
+    if (uc3_input_menu(s, 0)) {
+        *pendingMenuEnd = 0;
+    } else if (uc3_last_err_is(s, UC3_ERR_BUSY)) {
+        *pendingMenuEnd = 1;
+    } else if (uc3_last_err_is(s, UC3_ERR_DISCONNECTED) ||
+               uc3_last_err_is(s, UC3_ERR_BAD_GRANT)) {
+        *pendingMenuEnd = 0;
+    } else {
+        *pendingMenuEnd = 0;
+        *shouldStop = 1;
+    }
+}
+
+static inline void uc3_after_menu_select(Uc3Session *s, int tracking,
+                                         int *pendingMenuEnd, int *shouldStop)
+{
+    *shouldStop = 0;
+    if (!tracking || !s || !s->attached || !s->grant || !pendingMenuEnd) return;
+    *pendingMenuEnd = 1;
+    uc3_retry_menu_end(s, pendingMenuEnd, shouldStop);
+}
+
+/*
+ * Attempt a pause/resume transition. On UC3_ERR_BUSY set *deferPump = 1 to retry
+ * next pump without dropping the session. On UC3_ERR_DISCONNECTED fall through
+ * so uc3_acquire() drains queued UC3H_CLOSED(reason) rather than calling stop().
+ */
+static inline void uc3_retry_pause(Uc3Session *s, int shouldPause, int *paused,
+                                   int *didChange, int *deferPump, int *shouldStop)
+{
+    *didChange = 0;
+    *deferPump = 0;
+    *shouldStop = 0;
+    if (uc3_pause(s, shouldPause)) {
+        *paused = shouldPause;
+        *didChange = 1;
+    } else if (uc3_last_err_is(s, UC3_ERR_BUSY)) {
+        *deferPump = 1;
+    } else if (!uc3_last_err_is(s, UC3_ERR_DISCONNECTED)) {
+        *shouldStop = 1;
+    }
+}
+
+#endif

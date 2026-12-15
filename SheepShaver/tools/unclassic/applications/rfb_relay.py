@@ -394,6 +394,9 @@ class RfbSession:
     fb_bytes: int = 0
     reserved_fb_bytes: int = 0
     reserve_fb: callable = None
+    over_budget_server_size: tuple[int, int] | None = None
+    ambiguous_resize_bytes: int = 0
+    ambiguous_resize_until: float = 0.0
     screens: list[ScreenInfo] = field(default_factory=list)
     has_server_screens: bool = False
     _fbu_remaining: int | None = None
@@ -544,11 +547,17 @@ class RfbSession:
                     return
 
     def _sync_fb_reservation(self, extra_bytes: int = 0) -> bool:
+        now = time.monotonic()
+        if self.ambiguous_resize_until > 0.0 and now >= self.ambiguous_resize_until:
+            self.ambiguous_resize_bytes = 0
+            self.ambiguous_resize_until = 0.0
         candidates = [self.fb_bytes, extra_bytes]
         if self.pending_resize is not None:
             candidates.append(self.pending_resize[0] * self.pending_resize[1] * 4)
         if self.inflight_resize is not None:
             candidates.append(self.inflight_resize[0] * self.inflight_resize[1] * 4)
+        if self.ambiguous_resize_bytes > 0 and now < self.ambiguous_resize_until:
+            candidates.append(self.ambiguous_resize_bytes)
         target = max(candidates)
         if target == self.reserved_fb_bytes:
             return True
@@ -581,6 +590,9 @@ class RfbSession:
         self._fbu_pending_rect = None
         self.pending_resize = None
         self.inflight_resize = None
+        self.over_budget_server_size = None
+        self.ambiguous_resize_bytes = 0
+        self.ambiguous_resize_until = 0.0
         self.dirty_rects.clear()
         self.pending_credit_rev = None
         self.fb = None
@@ -591,22 +603,50 @@ class RfbSession:
             self.reserve_fb(self.reserved_fb_bytes, 0)
         self.reserved_fb_bytes = 0
 
-    def _init_fb(self, w: int, h: int) -> None:
+    def _init_fb(self, w: int, h: int) -> bool:
         if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
             raise ValueError(f"invalid RFB framebuffer geometry {w}x{h}")
-        if w != self.fb_w or h != self.fb_h or self.fb is None:
-            new_bytes = w * h * 4
-            if not self._sync_fb_reservation(extra_bytes=new_bytes):
+        if w == self.fb_w and h == self.fb_h and self.fb is not None:
+            if self.over_budget_server_size is not None:
+                self.over_budget_server_size = None
+                self.dirty_full = True
+                self.need_full_frame = True
+            self.ambiguous_resize_bytes = 0
+            self.ambiguous_resize_until = 0.0
+            return True
+        new_bytes = w * h * 4
+        if not self._sync_fb_reservation(extra_bytes=new_bytes):
+            if self.fb is None:
                 raise ValueError(f"aggregate RFB framebuffer limit exceeded for {w}x{h}")
-            self.fb_bytes = new_bytes
-            self.fb_w, self.fb_h = w, h
-            self.fb = np.zeros((h, w, 4), dtype=np.uint8)
-            self.dirty_rects.clear()
+            # Delayed over-budget server growth on a live session: preserve the
+            # affordable framebuffer, discard over-budget damage, and restore server size.
+            print("UC3_RESIZE_OVER_BUDGET", self.channel_id, self.epoch, f"{w}x{h}", f"restore={self.fb_w}x{self.fb_h}", flush=True)
+            self.over_budget_server_size = (w, h)
+            self.ambiguous_resize_bytes = 0
+            self.ambiguous_resize_until = 0.0
+            self.desired_size = (self.fb_w, self.fb_h)
+            self.desired_seq = self.resize_seq
+            self.pending_resize = (self.fb_w, self.fb_h, self.resize_seq)
+            self.pending_resize_deadline = time.monotonic() + RESIZE_TIMEOUT_S
             self.dirty_full = True
             self.need_full_frame = True
-            self.has_pixels = False
-            self.pending_credit_rev = None
-            self._sync_fb_reservation()
+            if (self.width, self.height) != (self.fb_w, self.fb_h):
+                self.width, self.height = self.fb_w, self.fb_h
+                self.send_uc3(pack_host_msg(UC3H_RESIZED, struct.pack(">HHH", self.fb_w, self.fb_h, 0)))
+            return False
+        self.over_budget_server_size = None
+        self.ambiguous_resize_bytes = 0
+        self.ambiguous_resize_until = 0.0
+        self.fb_bytes = new_bytes
+        self.fb_w, self.fb_h = w, h
+        self.fb = np.zeros((h, w, 4), dtype=np.uint8)
+        self.dirty_rects.clear()
+        self.dirty_full = True
+        self.need_full_frame = True
+        self.has_pixels = False
+        self.pending_credit_rev = None
+        self._sync_fb_reservation()
+        return True
 
     def _record_dirty(self, x: int, y: int, w: int, h: int) -> None:
         if self.dirty_full or w <= 0 or h <= 0:
@@ -679,10 +719,11 @@ class RfbSession:
                 self._fbu_pending_rect = None
                 break
             if enc == RFB_ENC_RAW:
-                if x + w > self.fb_w or y + h > self.fb_h:
+                srv_w, srv_h = self.over_budget_server_size or (self.fb_w, self.fb_h)
+                if x + w > srv_w or y + h > srv_h:
                     raise ValueError("RFB Raw rect out of bounds")
                 pixels_in_rect = w * h
-                if self._fbu_pixels_seen + pixels_in_rect > 4 * self.fb_w * self.fb_h:
+                if self._fbu_pixels_seen + pixels_in_rect > 4 * srv_w * srv_h:
                     raise ValueError("RFB Raw pixel area exceeds update limit")
                 nbytes = pixels_in_rect * 4
                 if len(buf) < 12 + nbytes:
@@ -690,30 +731,33 @@ class RfbSession:
                     return False
                 self._fbu_pending_rect = None
                 if w > 0 and h > 0:
-                    arr = np.frombuffer(buf, dtype=np.uint8, count=nbytes, offset=12).reshape(h, w, 4)
-                    self.fb[y : y + h, x : x + w] = arr
-                    del arr
-                    self.has_pixels = True
-                    self._record_dirty(x, y, w, h)
+                    if self.over_budget_server_size is None:
+                        arr = np.frombuffer(buf, dtype=np.uint8, count=nbytes, offset=12).reshape(h, w, 4)
+                        self.fb[y : y + h, x : x + w] = arr
+                        del arr
+                        self.has_pixels = True
+                        self._record_dirty(x, y, w, h)
                     self._fbu_pixels_seen += pixels_in_rect
                 del buf[: 12 + nbytes]
                 self._fbu_remaining -= 1
             elif enc == RFB_ENC_COPYRECT:
                 if len(buf) < 16:
                     return False
+                srv_w, srv_h = self.over_budget_server_size or (self.fb_w, self.fb_h)
                 sx, sy = struct.unpack_from(">HH", buf, 12)
-                if sx + w > self.fb_w or sy + h > self.fb_h or x + w > self.fb_w or y + h > self.fb_h:
+                if sx + w > srv_w or sy + h > srv_h or x + w > srv_w or y + h > srv_h:
                     raise ValueError("RFB CopyRect out of bounds")
                 pixels_in_rect = w * h
-                if self._fbu_pixels_seen + pixels_in_rect > 4 * self.fb_w * self.fb_h:
+                if self._fbu_pixels_seen + pixels_in_rect > 4 * srv_w * srv_h:
                     raise ValueError("RFB CopyRect pixel area exceeds update limit")
                 if w > 0 and h > 0:
-                    src = self.fb[sy : sy + h, sx : sx + w]
-                    if not (x + w <= sx or sx + w <= x or y + h <= sy or sy + h <= y):
-                        src = src.copy()
-                    self.fb[y : y + h, x : x + w] = src
-                    self.has_pixels = True
-                    self._record_dirty(x, y, w, h)
+                    if self.over_budget_server_size is None:
+                        src = self.fb[sy : sy + h, sx : sx + w]
+                        if not (x + w <= sx or sx + w <= x or y + h <= sy or sy + h <= y):
+                            src = src.copy()
+                        self.fb[y : y + h, x : x + w] = src
+                        self.has_pixels = True
+                        self._record_dirty(x, y, w, h)
                     self._fbu_pixels_seen += pixels_in_rect
                 del buf[:16]
                 self._fbu_remaining -= 1
@@ -721,9 +765,9 @@ class RfbSession:
                 if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
                     raise ValueError(f"invalid DesktopSize {w}x{h}")
                 del buf[:12]
-                if w != self.fb_w or h != self.fb_h:
-                    self._init_fb(w, h)
-                    self._fbu_resized = (w, h)
+                if w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None:
+                    if self._init_fb(w, h):
+                        self._fbu_resized = (w, h)
                 self._fbu_remaining -= 1
             elif enc == RFB_ENC_EXTENDED_DESKTOP_SIZE:
                 if len(buf) < 16:
@@ -745,19 +789,27 @@ class RfbSession:
                     if self.pending_resize is not None:
                         self.pending_resize_deadline = 0.0
                 if x == 1:
+                    prev_inflight = self.inflight_resize
                     self.inflight_resize = None
                     if y == 0:
                         if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
                             raise ValueError(f"invalid ExtendedDesktopSize {w}x{h}")
-                        if w != self.fb_w or h != self.fb_h:
-                            self._init_fb(w, h)
-                        if self.pending_resize is None and (w, h) != self.desired_size:
-                            self.pending_resize = (self.desired_size[0], self.desired_size[1], self.desired_seq)
-                            self.pending_resize_deadline = time.monotonic() + RESIZE_TIMEOUT_S
-                        elif self.pending_resize is None and (w, h) != (self.width, self.height):
-                            self._fbu_resized = (w, h)
+                        accepted = True
+                        if w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None:
+                            accepted = self._init_fb(w, h)
+                        if accepted:
+                            if self.pending_resize is None and (w, h) != self.desired_size:
+                                self.pending_resize = (self.desired_size[0], self.desired_size[1], self.desired_seq)
+                                self.pending_resize_deadline = time.monotonic() + RESIZE_TIMEOUT_S
+                            elif self.pending_resize is None and (w, h) != (self.width, self.height):
+                                self._fbu_resized = (w, h)
                     else:
                         print("UC3_RESIZE_REFUSED", self.channel_id, self.epoch, x, y, f"{w}x{h}", flush=True)
+                        if prev_inflight is not None:
+                            amb_bytes = prev_inflight[0] * prev_inflight[1] * 4
+                            if amb_bytes > self.fb_bytes:
+                                self.ambiguous_resize_bytes = max(self.ambiguous_resize_bytes, amb_bytes)
+                                self.ambiguous_resize_until = time.monotonic() + RESIZE_TIMEOUT_S
                         self.dirty_full = True
                         self.need_full_frame = True
                         if self.pending_resize is None and (self.fb_w, self.fb_h) != (self.width, self.height):
@@ -767,19 +819,17 @@ class RfbSession:
                     if x == 0:
                         if not (UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT):
                             raise ValueError(f"invalid ExtendedDesktopSize {w}x{h}")
-                        if w != self.fb_w or h != self.fb_h:
-                            self._init_fb(w, h)
-                            if self.pending_resize is None and (w, h) != self.desired_size:
+                        if w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None:
+                            if self._init_fb(w, h) and self.pending_resize is None and (w, h) != self.desired_size:
                                 self.desired_size = (w, h)
                                 self._fbu_resized = (w, h)
                     elif x == 2:
                         if (
                             UC3_MIN_WIDTH <= w <= UC3_MAX_RFB_WIDTH
                             and UC3_MIN_HEIGHT <= h <= UC3_MAX_RFB_HEIGHT
-                            and (w != self.fb_w or h != self.fb_h)
+                            and (w != self.fb_w or h != self.fb_h or self.over_budget_server_size is not None)
                         ):
-                            self._init_fb(w, h)
-                            if self.pending_resize is None and (w, h) != self.desired_size:
+                            if self._init_fb(w, h) and self.pending_resize is None and (w, h) != self.desired_size:
                                 self.desired_size = (w, h)
                                 self._fbu_resized = (w, h)
                 self._fbu_remaining -= 1
@@ -833,8 +883,17 @@ class RfbSession:
             and now >= self.pending_resize_deadline
         )
         if not (inflight_expired or pending_expired):
+            if self.ambiguous_resize_until > 0.0 and now >= self.ambiguous_resize_until:
+                self.ambiguous_resize_bytes = 0
+                self.ambiguous_resize_until = 0.0
+                self._sync_fb_reservation()
             return
         if inflight_expired:
+            iw, ih, _iseq, _idl = self.inflight_resize
+            amb_bytes = iw * ih * 4
+            if amb_bytes > self.fb_bytes:
+                self.ambiguous_resize_bytes = max(self.ambiguous_resize_bytes, amb_bytes)
+                self.ambiguous_resize_until = now + RESIZE_TIMEOUT_S
             self.inflight_resize = None
         if pending_expired:
             self.pending_resize = None
@@ -875,6 +934,7 @@ class RfbSession:
             self.closed
             or self.paused
             or self._fbu_remaining is not None
+            or self.over_budget_server_size is not None
             or self.pending_credit_rev is not None
             or self.fb is None
             or not self.has_pixels
@@ -1038,6 +1098,8 @@ class RfbSession:
             if not self._sync_fb_reservation(extra_bytes=w * h * 4):
                 self._refuse_resize_recoverable("budget", w, h, flags, depth)
                 return
+            self.ambiguous_resize_bytes = 0
+            self.ambiguous_resize_until = 0.0
             self.resize_seq = flags
             self.desired_size = (w, h)
             self.desired_seq = flags

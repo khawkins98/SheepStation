@@ -151,6 +151,7 @@ public:
     uint64_t session_frames() const { return sessions.total_frames(); }
     uint32_t active_sessions() const { return sessions.active_sessions(); }
     size_t total_rx_buffered() const { return sessions.total_rx_buffered(); }
+    size_t peak_rx_buffered() const { return sessions.peak_rx_buffered(); }
 
     void reset() {
 #ifdef __APPLE__

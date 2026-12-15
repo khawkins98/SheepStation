@@ -859,6 +859,108 @@ class MuxRelayIntegrationTests(unittest.TestCase):
             m2, _f2, l2 = struct.unpack_from(">HHI", all_bytes, 32)
             self.assertEqual((m2, l2, struct.unpack_from(">I", all_bytes, 40)[0]), (rr.UC3H_CLOSED, 4, exp_reason))
 
+    def test_wave_g_delayed_over_budget_resize_after_refusal_and_timeout(self):
+        def _ext_eds(x_reason: int, y_status: int, w: int, h: int, raw_extra: bool = False) -> bytes:
+            rects = 2 if raw_extra else 1
+            out = (
+                struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, rects)
+                + struct.pack(">HHHHi", x_reason, y_status, w, h, rr.RFB_ENC_EXTENDED_DESKTOP_SIZE)
+                + struct.pack(">Bxxx", 1)
+                + struct.pack(">IHHHHI", 1, 0, 0, w, h, 0)
+            )
+            if raw_extra:
+                out += struct.pack(">HHHHi", 0, 0, 2, 2, rr.RFB_ENC_RAW) + (b"\x10\x20\x30\xff" * 4)
+            return out
+
+        for scenario in ("refusal_then_delayed_x0", "timeout_then_delayed_x1y0"):
+            cap = 10 * 1024 * 1024
+            reserved = [0]
+
+            def reserve(old_b: int, new_b: int) -> bool:
+                delta = new_b - old_b
+                if delta > 0 and reserved[0] + delta > cap:
+                    return False
+                reserved[0] = max(0, reserved[0] + delta)
+                return True
+
+            def make_client(ch: int, sid: int, mux_q: list, uc3_q: list):
+                s = rr.RfbSession(
+                    channel_id=ch, epoch=1, session_id=sid, generation=1, app_id="geany",
+                    width=512, height=384, pixel_depth=32,
+                    send_mux=lambda c, e, f, p=b"", q=mux_q: q.append((c, e, f, p)),
+                    send_uc3=lambda d, q=uc3_q: q.append(d),
+                    reserve_fb=reserve,
+                )
+                s.on_mux_ready()
+                s.on_mux_data(rr.RFB_VERSION_38 + b"\x01\x01\x00\x00\x00\x00")
+                s.on_mux_data(struct.pack(">HH16sI", 512, 384, b"\x00" * 16, 0))
+                s.on_mux_data(_ext_eds(0, 0, 512, 384, raw_extra=True))
+                s.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", s.revision))
+                s.on_uc3_message(rr.UC3H_FOCUS, 0, b"\x01")
+                return s
+
+            mux_a, uc3_a, mux_b, uc3_b = [], [], [], []
+            a = make_client(1, 1, mux_a, uc3_a)
+            b = make_client(2, 2, mux_b, uc3_b)
+            # 1) A grows 512x384 -> 1536x1152 (7,077,888 B; total ~7.86 MiB <= 10 MiB).
+            a.on_uc3_message(rr.UC3H_RESIZE, 1, struct.pack(">HHBB", 1536, 1152, 32, 0))
+            self.assertIsNotNone(a.inflight_resize)
+            # 2) Trigger refusal (x=1, y=4) or timeout on A; reservation stays ambiguous until expiry!
+            if scenario == "refusal_then_delayed_x0":
+                a.on_mux_data(_ext_eds(1, 4, 512, 384))
+            else:
+                a.check_timeouts(a.inflight_resize[3] + 0.1)
+            if a.pending_credit_rev is not None:
+                a.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", a.pending_credit_rev))
+            self.assertGreater(a.ambiguous_resize_bytes, 0)
+            # Competing B cannot steal during the ambiguous window.
+            b.on_uc3_message(rr.UC3H_RESIZE, 1, struct.pack(">HHBB", 1536, 1152, 32, 0))
+            self.assertEqual((b.width, b.height), (512, 384))
+
+            # 3) Ambiguous window expires -> B takes 1536x1152 cleanly.
+            a.check_timeouts(a.ambiguous_resize_until + 0.1)
+            self.assertLessEqual(reserved[0], cap)
+            b.on_uc3_message(rr.UC3H_RESIZE, 2, struct.pack(">HHBB", 1536, 1152, 32, 0))
+            self.assertEqual((b.width, b.height), (1536, 1152))
+
+            # 4) Delayed over-budget announcement + Raw/CopyRect damage arrives on A!
+            mux_a.clear()
+            uc3_a.clear()
+            if scenario == "refusal_then_delayed_x0":
+                a.on_mux_data(_ext_eds(0, 0, 1536, 1152, raw_extra=True))
+            else:
+                a.on_mux_data(_ext_eds(1, 0, 1536, 1152, raw_extra=True))
+            # Even CopyRect over the delayed 1536x1152 surface must discard without crash/close.
+            over_copy = (
+                struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1)
+                + struct.pack(">HHHHi", 800, 600, 32, 32, rr.RFB_ENC_COPYRECT)
+                + struct.pack(">HH", 0, 0)
+            )
+            a.on_mux_data(over_copy)
+            self.assertFalse(a.closed)
+            self.assertEqual((a.fb_w, a.fb_h), (512, 384))
+            self.assertEqual(a.over_budget_server_size, (1536, 1152))
+            self.assertLessEqual(reserved[0], cap)
+            self.assertFalse(any(f & rr.UC3_MUX_CLOSE for _, _, f, _ in mux_a))
+            self.assertFalse(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_CLOSED for d in uc3_a))
+            self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_SET_DESKTOP_SIZE]) for _, _, f, p in mux_a))
+
+            # 5) Server echoes restored 512x384 + live damage; A resumes normal input & frames!
+            uc3_a.clear()
+            mux_a.clear()
+            a.on_mux_data(_ext_eds(1, 0, 512, 384, raw_extra=True))
+            self.assertIsNone(a.over_budget_server_size)
+            self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
+            a.on_uc3_message(rr.UC3H_PRESENT, 0, struct.pack(">I", a.revision))
+            a.on_uc3_message(rr.UC3H_INPUT, 0, struct.pack(">BBBBHBB", rr.UC3_INPUT_KEY_DOWN, 0, 0, 0, 0x0000, ord("z"), 0))
+            self.assertTrue(any(f == rr.UC3_MUX_DATA and p[:1] == bytes([rr.RFB_C2S_KEY_EVENT]) for _, _, f, p in mux_a))
+            uc3_a.clear()
+            a.on_mux_data(struct.pack(">BBH", rr.RFB_S2C_FB_UPDATE, 0, 1) + struct.pack(">HHHHi", 4, 4, 2, 2, rr.RFB_ENC_RAW) + (b"\x44\x55\x66\xff" * 4))
+            self.assertTrue(any(struct.unpack_from(">HHI", d, 0)[0] == rr.UC3H_FRAME for d in uc3_a))
+            a.release_resources()
+            b.release_resources()
+            self.assertEqual(reserved[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

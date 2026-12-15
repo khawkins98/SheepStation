@@ -58,6 +58,7 @@ class UnclassicSessions {
     static constexpr size_t kMaxTotalRxBytes = 64u * 1024u * 1024u;
     static constexpr size_t kRxCompletionReserve = 4u * 1024u * 1024u;
     static constexpr size_t kMaxTotalRxWithReserve = kMaxTotalRxBytes + kRxCompletionReserve;
+    static constexpr size_t kHardTotalRxCeiling = kMaxTotalRxWithReserve;
     static constexpr size_t kSlotPrivateRx = 512u * 1024u;
     static constexpr size_t kMaxAcquireReadPerCall = 4u * 1024u * 1024u;
     static constexpr unsigned kMaxControlPktsPerAcquire = 64u;
@@ -66,21 +67,57 @@ class UnclassicSessions {
     static constexpr size_t kPageSize = 0x1000u;
 
     struct VmSpanStats {
+        struct PageMapping {
+            uint32_t va_page;
+            uint32_t pa_page;
+        };
+
+        std::vector<PageMapping> mappings;
         size_t pages = 0;
         size_t runs = 0;
         uint32_t min_pa = 0;
         uint32_t max_pa = 0;
-        uint32_t expected_next = 0;
-        bool have_prev = false;
+        uint64_t above_ram_bytes = 0;
 
-        void record(uint32_t pa) {
-            const uint32_t page_base = pa & ~uint32_t(kPageSize - 1);
-            if (pages == 0 || page_base < min_pa) min_pa = page_base;
-            if (pages == 0 || page_base > max_pa) max_pa = page_base;
-            if (!have_prev || page_base != expected_next) ++runs;
-            expected_next = page_base + uint32_t(kPageSize);
-            have_prev = true;
-            ++pages;
+        void record(uint32_t va, uint32_t pa, uint32_t chunk, uint32_t ram_size) {
+            const uint32_t va_page = va & ~uint32_t(kPageSize - 1);
+            const uint32_t pa_page = pa & ~uint32_t(kPageSize - 1);
+            if (mappings.empty() || pa_page < min_pa) min_pa = pa_page;
+            if (mappings.empty() || pa_page > max_pa) max_pa = pa_page;
+            if (ram_size > 0u) {
+                const uint64_t end_va = uint64_t(va) + uint64_t(chunk);
+                const uint64_t start_above = std::max<uint64_t>(va, ram_size);
+                if (end_va > start_above) above_ram_bytes += (end_va - start_above);
+            }
+            if (mappings.empty() || mappings.back().va_page != va_page) {
+                mappings.push_back({va_page, pa_page});
+            }
+        }
+
+        void finalize() {
+            if (mappings.empty()) {
+                pages = 0;
+                runs = 0;
+                return;
+            }
+            std::sort(mappings.begin(), mappings.end(),
+                      [](const PageMapping &a, const PageMapping &b) {
+                          return a.va_page < b.va_page;
+                      });
+            mappings.erase(std::unique(mappings.begin(), mappings.end(),
+                                       [](const PageMapping &a, const PageMapping &b) {
+                                           return a.va_page == b.va_page;
+                                       }),
+                           mappings.end());
+            pages = mappings.size();
+            runs = 0;
+            uint32_t expected_next_pa = 0;
+            bool have_prev = false;
+            for (const auto &m : mappings) {
+                if (!have_prev || m.pa_page != expected_next_pa) ++runs;
+                expected_next_pa = m.pa_page + uint32_t(kPageSize);
+                have_prev = true;
+            }
         }
     };
 
@@ -107,6 +144,7 @@ class UnclassicSessions {
         uint16_t clip_req_seq = 0;
         unsigned stalled_partial_polls = 0;
         uint64_t last_rx_progress_epoch = 0;
+        uint64_t last_acquire_epoch = 0;
         std::vector<uint8_t> tx_buf;
         size_t tx_off = 0;
         std::vector<uint8_t> rx_buf;
@@ -128,6 +166,8 @@ class UnclassicSessions {
     uint32_t owner_gen = 0;
     uint32_t owner_grant = 0;
     size_t total_rx_buffered_ = 0;
+    size_t peak_rx_buffered_ = 0;
+    uint32_t rx_finisher_id_ = 0;
     uint64_t rx_poll_epoch_ = 0;
     uint64_t total_traps_ = 0;
     uint64_t total_frames_ = 0;
@@ -146,6 +186,7 @@ class UnclassicSessions {
     void rxAppend(Slot &s, const uint8_t *data, size_t n) {
         s.rx_buf.insert(s.rx_buf.end(), data, data + n);
         total_rx_buffered_ += n;
+        if (total_rx_buffered_ > peak_rx_buffered_) peak_rx_buffered_ = total_rx_buffered_;
         if (n > 0) s.last_rx_progress_epoch = rx_poll_epoch_;
     }
 
@@ -154,6 +195,9 @@ class UnclassicSessions {
         if (total_rx_buffered_ >= n) total_rx_buffered_ -= n;
         else total_rx_buffered_ = 0;
         s.last_rx_progress_epoch = rx_poll_epoch_;
+        if (rx_finisher_id_ == s.id && slotPacketRemaining(s) == 0u) {
+            rx_finisher_id_ = 0;
+        }
     }
 
     void rxCompact(Slot &s) {
@@ -211,8 +255,74 @@ class UnclassicSessions {
         return target > cur ? (target - cur) : 0u;
     }
 
+    void refreshFinisherState() {
+        if (rx_finisher_id_ == 0u) return;
+        for (const auto &other : slots) {
+            if (other.id == rx_finisher_id_) {
+                if (!other.active || other.fd < 0 || slotPacketRemaining(other) == 0u ||
+                    (rx_poll_epoch_ - other.last_acquire_epoch) >= kMaxStalledPartialPolls) {
+                    rx_finisher_id_ = 0u;
+                }
+                return;
+            }
+        }
+        rx_finisher_id_ = 0u;
+    }
+
+    void maybePromoteFinisher(const Slot &s) {
+        if (rx_finisher_id_ != 0u || !s.active || s.fd < 0 || s.id == 0u) return;
+        const size_t rem = slotPacketRemaining(s);
+        const size_t cur = s.rx_buf.size() - s.rx_off;
+        if (rem > 0u && total_rx_buffered_ + rem <= kHardTotalRxCeiling &&
+            cur + rem <= slotMaxRx(s)) {
+            rx_finisher_id_ = s.id;
+        }
+    }
+
     size_t globalRxAvailForSlot(const Slot &s) const {
         const size_t cur = s.rx_buf.size() - s.rx_off;
+        const size_t hard_left =
+            total_rx_buffered_ < kHardTotalRxCeiling
+                ? (kHardTotalRxCeiling - total_rx_buffered_)
+                : 0u;
+        const size_t rem_self = slotPacketRemaining(s);
+        if (rx_finisher_id_ != 0u && s.id == rx_finisher_id_) {
+            return (rem_self > 0u) ? std::min(rem_self, hard_left) : hard_left;
+        }
+        size_t finisher_need = 0u;
+        if (rx_finisher_id_ != 0u) {
+            for (const auto &other : slots) {
+                if (other.active && other.id == rx_finisher_id_ && other.fd >= 0) {
+                    finisher_need = std::min(slotPacketRemaining(other), hard_left);
+                    break;
+                }
+            }
+        } else {
+            size_t min_other_rem = 0u;
+            for (const auto &other : slots) {
+                if (!other.active || other.id == s.id || other.fd < 0) continue;
+                const size_t r = slotPacketRemaining(other);
+                if (r > 0u && r <= hard_left && (min_other_rem == 0u || r < min_other_rem)) {
+                    min_other_rem = r;
+                }
+            }
+            if (min_other_rem > 0u) {
+                finisher_need = std::min(min_other_rem, kRxCompletionReserve);
+            }
+        }
+        const size_t non_finisher_hard =
+            finisher_need < hard_left ? (hard_left - finisher_need) : 0u;
+        if (rem_self > 0u && rem_self <= std::min(non_finisher_hard, kRxCompletionReserve) &&
+            (cur + rem_self) <= slotMaxRx(s)) {
+            return rem_self;
+        }
+        if (cur < kSlotPrivateRx) {
+            return std::min(kSlotPrivateRx - cur, non_finisher_hard);
+        }
+        if (rx_finisher_id_ == 0u && rem_self > 0u &&
+            total_rx_buffered_ + rem_self > kHardTotalRxCeiling) {
+            return 0u;
+        }
         size_t reserved_for_others = 0;
         for (const auto &other : slots) {
             if (!other.active || other.id == s.id) continue;
@@ -221,32 +331,10 @@ class UnclassicSessions {
                 reserved_for_others += (kSlotPrivateRx - obuf);
             }
         }
-        size_t avail = 0u;
-        if (cur < kSlotPrivateRx) {
-            const size_t priv_rem = kSlotPrivateRx - cur;
-            const size_t total_avail =
-                (total_rx_buffered_ + reserved_for_others < kMaxTotalRxBytes)
-                    ? (kMaxTotalRxBytes - total_rx_buffered_ - reserved_for_others)
-                    : 0u;
-            avail = std::max(priv_rem, total_avail);
-        } else {
-            const size_t needed = total_rx_buffered_ + reserved_for_others;
-            avail = needed < kMaxTotalRxBytes ? (kMaxTotalRxBytes - needed) : 0u;
-        }
-        if (avail == 0u && s.id != 0u) {
-            // Grant any ready caller bounded completion headroom within the 4 MiB reserve
-            // (hard ceiling 68 MiB) so an unpolled stalled sibling never starves active receivers.
-            const size_t rem = slotPacketRemaining(s);
-            const size_t slot_cap = slotMaxRx(s);
-            const size_t reserve_left =
-                total_rx_buffered_ < kMaxTotalRxWithReserve
-                    ? (kMaxTotalRxWithReserve - total_rx_buffered_)
-                    : 0u;
-            if (rem > 0u && rem <= reserve_left && (cur + rem) <= slot_cap) {
-                avail = rem;
-            }
-        }
-        return avail;
+        const size_t soft_needed = total_rx_buffered_ + finisher_need + reserved_for_others;
+        const size_t soft_left =
+            soft_needed < kMaxTotalRxBytes ? (kMaxTotalRxBytes - soft_needed) : 0u;
+        return std::min(soft_left, non_finisher_hard);
     }
 
     static size_t maxHostPayload(const Slot &s, uint16_t ptype, bool *known) {
@@ -287,6 +375,9 @@ class UnclassicSessions {
                     (unsigned long long)s.traps,
                     (unsigned long long)s.rx_bytes,
                     (unsigned long long)s.frame_bytes);
+        }
+        if (s.active && rx_finisher_id_ == s.id) {
+            rx_finisher_id_ = 0u;
         }
         if (s.active && owner_session == s.id && owner_gen == s.generation) {
             owner_session = 0;
@@ -536,6 +627,7 @@ class UnclassicSessions {
     void logVmSpan(const Slot &s, const char *op_name) const {
         if (!traceStatsEnabled() || s.buf_len == 0) return;
         VmSpanStats stats;
+        const uint32_t rs = mem_ops.ram_size ? mem_ops.ram_size() : 0u;
         uint32_t cur = s.buf_addr;
         uint32_t rem = s.buf_len;
         while (rem > 0) {
@@ -544,17 +636,17 @@ class UnclassicSessions {
             uint16_t err = UC3_ERR_NONE;
             uint32_t pa = 0;
             if (resolveGuestChunk(cur, chunk, false, &err, &pa)) {
-                stats.record(pa);
+                stats.record(cur, pa, chunk, rs);
             }
             cur += chunk;
             rem -= chunk;
         }
-        const uint32_t rs = mem_ops.ram_size ? mem_ops.ram_size() : 0u;
-        const unsigned above_ram =
-            (rs > 0u && (uint64_t(s.buf_addr) + uint64_t(s.buf_len)) > uint64_t(rs)) ? 1u : 0u;
+        stats.finalize();
+        const unsigned above_ram = stats.above_ram_bytes > 0u ? 1u : 0u;
         fprintf(stderr,
-                "[UC3-VM-SPAN] session=%u op=%s va=0x%08x len=%u ram_size=0x%08x above_ram=%u pages=%zu runs=%zu min_pa=0x%08x max_pa=0x%08x\n",
+                "[UC3-VM-SPAN] session=%u op=%s va=0x%08x len=%u ram_size=0x%08x above_ram=%u above_ram_bytes=%llu pages=%zu runs=%zu min_pa=0x%08x max_pa=0x%08x\n",
                 s.id, op_name, s.buf_addr, s.buf_len, rs, above_ram,
+                (unsigned long long)stats.above_ram_bytes,
                 stats.pages, stats.runs, stats.min_pa, stats.max_pa);
     }
 
@@ -586,7 +678,7 @@ class UnclassicSessions {
 
     bool writeGuestBytes(uint32_t addr, const uint8_t *src, uint32_t len,
                          const std::vector<uint32_t> *peer_pages = nullptr,
-                         VmSpanStats *span_stats = nullptr) const {
+                         VmSpanStats *span_stats = nullptr, uint32_t ram_size = 0u) const {
         if (!mem_ops.access_ex) return false;
         if (checkForbiddenRange(addr, len) != UC3_ERR_NONE) return false;
         uint32_t cur = addr;
@@ -601,7 +693,7 @@ class UnclassicSessions {
             if (containsPage(peer_pages, backing_pa >> 12)) {
                 return false;
             }
-            if (span_stats) span_stats->record(backing_pa);
+            if (span_stats) span_stats->record(cur, backing_pa, chunk, ram_size);
             memcpy(dst, src, chunk);
             cur += chunk;
             src += chunk;
@@ -927,7 +1019,7 @@ class UnclassicSessions {
                 const uint32_t dst_addr =
                     s.buf_addr + uint32_t(y + row) * s.row_bytes + uint32_t(x) * bpp;
                 if (!writeGuestBytes(dst_addr, pp + off, line_bytes, &peer_pages,
-                                     track_write ? &write_stats : nullptr))
+                                     track_write ? &write_stats : nullptr, rs))
                     return UC3_ERR_INVALID_BUFFER;
                 off += line_bytes;
                 written_bytes += line_bytes;
@@ -940,11 +1032,12 @@ class UnclassicSessions {
             if (y + h > max_y) max_y = uint16_t(y + h);
         }
         if (track_write && written_bytes > 0) {
-            const unsigned above_ram =
-                (rs > 0u && (uint64_t(s.buf_addr) + uint64_t(s.buf_len)) > uint64_t(rs)) ? 1u : 0u;
+            write_stats.finalize();
+            const unsigned above_ram = write_stats.above_ram_bytes > 0u ? 1u : 0u;
             fprintf(stderr,
-                    "[UC3-VM-WRITE] session=%u rev=%u va=0x%08x len=%u ram_size=0x%08x above_ram=%u bytes=%llu pages=%zu runs=%zu min_pa=0x%08x max_pa=0x%08x\n",
+                    "[UC3-VM-WRITE] session=%u rev=%u va=0x%08x len=%u ram_size=0x%08x above_ram=%u above_ram_bytes=%llu bytes=%llu pages=%zu runs=%zu min_pa=0x%08x max_pa=0x%08x\n",
                     s.id, rev, s.buf_addr, s.buf_len, rs, above_ram,
+                    (unsigned long long)write_stats.above_ram_bytes,
                     (unsigned long long)written_bytes,
                     write_stats.pages, write_stats.runs,
                     write_stats.min_pa, write_stats.max_pa);
@@ -988,12 +1081,14 @@ class UnclassicSessions {
         }
         uint16_t early_fatal = UC3_ERR_NONE;
         ++rx_poll_epoch_;
+        s.last_acquire_epoch = rx_poll_epoch_;
         if (total_rx_buffered_ >= kMaxTotalRxBytes / 2u) {
             for (auto &other : slots) {
                 if (!other.active || other.id == s.id || other.fd < 0) continue;
                 const size_t obuf = other.rx_buf.size() - other.rx_off;
                 if (obuf > kSlotPrivateRx && slotPacketRemaining(other) > 0u &&
-                    (rx_poll_epoch_ - other.last_rx_progress_epoch) >= kMaxStalledGlobalPolls) {
+                    (rx_poll_epoch_ - other.last_acquire_epoch) >= kMaxStalledGlobalPolls) {
+                    if (rx_finisher_id_ == other.id) rx_finisher_id_ = 0u;
                     close(other.fd);
                     other.fd = -1;
                     other.eof = true;
@@ -1001,12 +1096,15 @@ class UnclassicSessions {
                 }
             }
         }
+        refreshFinisherState();
+        maybePromoteFinisher(s);
         if (s.fd >= 0) {
             (void)flushTx(s);
             uint8_t tmp[65536];
             size_t read_this_call = 0;
             const size_t slot_cap = slotMaxRx(s);
             bool hit_global_cap = false;
+            bool hit_eagain = false;
             while (s.fd >= 0 && read_this_call < kMaxAcquireReadPerCall &&
                    (s.rx_buf.size() - s.rx_off) < slot_cap) {
                 if (s.rx_buf.size() - s.rx_off >= UC3_HOST_HDR_LEN) {
@@ -1017,6 +1115,7 @@ class UnclassicSessions {
                     const size_t max_p = maxHostPayload(s, ptype, &known);
                     if (!known || plen_pkt > max_p ||
                         UC3_HOST_HDR_LEN + size_t(plen_pkt) > slot_cap) {
+                        if (rx_finisher_id_ == s.id) rx_finisher_id_ = 0u;
                         close(s.fd);
                         s.fd = -1;
                         s.eof = true;
@@ -1040,7 +1139,9 @@ class UnclassicSessions {
                     s.rx_bytes += uint64_t(n);
                     total_rx_bytes_ += uint64_t(n);
                     s.stalled_partial_polls = 0;
+                    maybePromoteFinisher(s);
                 } else if (n == 0) {
+                    if (rx_finisher_id_ == s.id) rx_finisher_id_ = 0u;
                     close(s.fd);
                     s.fd = -1;
                     s.eof = true;
@@ -1048,13 +1149,19 @@ class UnclassicSessions {
                 } else if (errno == EINTR) {
                     continue;
                 } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    hit_eagain = true;
                     break;
                 } else {
+                    if (rx_finisher_id_ == s.id) rx_finisher_id_ = 0u;
                     close(s.fd);
                     s.fd = -1;
                     s.eof = true;
                     break;
                 }
+            }
+            if (rx_finisher_id_ == s.id && hit_eagain && read_this_call == 0 && !hit_global_cap) {
+                // Finisher socket drained into EAGAIN mid-packet; yield finisher role to ready siblings.
+                rx_finisher_id_ = 0u;
             }
             if (early_fatal == UC3_ERR_NONE && s.fd >= 0 && read_this_call == 0 &&
                 (s.rx_buf.size() - s.rx_off) > 0 && !hit_global_cap) {
@@ -1066,6 +1173,7 @@ class UnclassicSessions {
                 if (partial) {
                     if (++s.stalled_partial_polls >= kMaxStalledPartialPolls &&
                         total_rx_buffered_ >= kMaxTotalRxBytes / 2u) {
+                        if (rx_finisher_id_ == s.id) rx_finisher_id_ = 0u;
                         close(s.fd);
                         s.fd = -1;
                         s.eof = true;
@@ -1336,6 +1444,14 @@ public:
 #endif
     }
 
+    size_t peak_rx_buffered() const {
+#ifdef __APPLE__
+        return peak_rx_buffered_;
+#else
+        return 0;
+#endif
+    }
+
     void reset() {
 #ifdef __APPLE__
         for (auto &s : slots) retire(s);
@@ -1343,6 +1459,9 @@ public:
         owner_gen = 0;
         owner_grant = 0;
         total_rx_buffered_ = 0;
+        peak_rx_buffered_ = 0;
+        rx_finisher_id_ = 0;
+        rx_poll_epoch_ = 0;
 #endif
     }
 

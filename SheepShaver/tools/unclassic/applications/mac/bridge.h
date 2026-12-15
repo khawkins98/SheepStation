@@ -97,6 +97,18 @@ static inline int uc3_valid_geometry(uint16_t width, uint16_t height, uint8_t de
     return 1;
 }
 
+static inline int uc3_last_err_is(const Uc3Session *s, uint16_t code)
+{
+    return s && s->last_error == uc3_make_err(code);
+}
+
+static inline int uc3_set_prereq_err(Uc3Session *s)
+{
+    if (s) s->last_error = !s->attached ? uc3_make_err(UC3_ERR_DISCONNECTED)
+                                        : uc3_make_err(UC3_ERR_BAD_GRANT);
+    return 0;
+}
+
 static inline void uc3_build_hdr(uint8_t *msg, size_t payload_len, uint8_t op, uint16_t flags,
                                  uint32_t session_id, uint32_t gen, uint32_t grant_val)
 {
@@ -244,7 +256,7 @@ static inline int uc3_focus(Uc3Session *s, int acquire)
 static inline int uc3_input_key(Uc3Session *s, uint16_t kind, uint8_t mac_vkey,
                                 uint8_t key_flags, uint16_t modifiers, uint8_t ch)
 {
-    if (!s || !s->attached || !s->grant) return 0;
+    if (!s || !s->attached || !s->grant) return uc3_set_prereq_err(s);
     if (kind != UC3_INPUT_KEY_DOWN && kind != UC3_INPUT_KEY_UP) return 0;
     uint8_t payload[6];
     payload[0] = mac_vkey;
@@ -258,7 +270,7 @@ static inline int uc3_input_key(Uc3Session *s, uint16_t kind, uint8_t mac_vkey,
 
 static inline int uc3_input_modifiers(Uc3Session *s, uint16_t modifiers)
 {
-    if (!s || !s->attached || !s->grant) return 0;
+    if (!s || !s->attached || !s->grant) return uc3_set_prereq_err(s);
     uint8_t payload[2];
     uc3_put_be16(payload, modifiers);
     uint32_t regs[4];
@@ -268,7 +280,7 @@ static inline int uc3_input_modifiers(Uc3Session *s, uint16_t modifiers)
 static inline int uc3_input_pointer(Uc3Session *s, uint16_t kind, uint16_t x, uint16_t y,
                                     uint8_t buttons)
 {
-    if (!s || !s->attached || !s->grant) return 0;
+    if (!s || !s->attached || !s->grant) return uc3_set_prereq_err(s);
     if (kind != UC3_INPUT_POINTER_MOVE && kind != UC3_INPUT_POINTER_BUTTON) return 0;
     uint8_t payload[6];
     uc3_put_be16(payload + 0u, x);
@@ -281,7 +293,7 @@ static inline int uc3_input_pointer(Uc3Session *s, uint16_t kind, uint16_t x, ui
 
 static inline int uc3_input_wheel(Uc3Session *s, uint16_t x, uint16_t y, int16_t dx, int16_t dy)
 {
-    if (!s || !s->attached || !s->grant) return 0;
+    if (!s || !s->attached || !s->grant) return uc3_set_prereq_err(s);
     uint8_t payload[8];
     uc3_put_be16(payload + 0u, x);
     uc3_put_be16(payload + 2u, y);
@@ -293,7 +305,7 @@ static inline int uc3_input_wheel(Uc3Session *s, uint16_t x, uint16_t y, int16_t
 
 static inline int uc3_input_release_all(Uc3Session *s, uint16_t reason)
 {
-    if (!s || !s->attached || !s->grant) return 0;
+    if (!s || !s->attached || !s->grant) return uc3_set_prereq_err(s);
     uint8_t payload[2];
     uc3_put_be16(payload, reason);
     uint32_t regs[4];
@@ -302,7 +314,7 @@ static inline int uc3_input_release_all(Uc3Session *s, uint16_t reason)
 
 static inline int uc3_input_menu(Uc3Session *s, int active)
 {
-    if (!s || !s->attached || !s->grant) return 0;
+    if (!s || !s->attached || !s->grant) return uc3_set_prereq_err(s);
     uint8_t payload[2] = { active ? 1u : 0u, 0u };
     uint32_t regs[4];
     return uc3_call(s, UC3_OP_INPUT, UC3_INPUT_MENU, s->grant, payload, sizeof payload, regs);
@@ -374,7 +386,10 @@ static inline int uc3_clipboard_arm_copy(Uc3Session *s)
 
 static inline int uc3_pause(Uc3Session *s, int paused)
 {
-    if (!s || !s->attached) return 0;
+    if (!s || !s->attached) {
+        if (s) s->last_error = uc3_make_err(UC3_ERR_DISCONNECTED);
+        return 0;
+    }
     uint32_t regs[4];
     if (!uc3_call(s, UC3_OP_PAUSE, paused ? 1u : 0u, 0u, NULL, 0u, regs)) return 0;
     s->paused = regs[1] ? 1u : 0u;
