@@ -101,6 +101,12 @@ static const uint8 sound_input_driver[] = {	// .AppleSoundInput driver header
 	M68K_EMUL_OP_SOUNDIN_CLOSE >> 8, M68K_EMUL_OP_SOUNDIN_CLOSE & 0xff,
 	0x4e, 0x75,							//	rts
 };
+const void *ns_sound_input_driver_bytes(uint32_t *out_size)
+{
+	if (out_size)
+		*out_size = static_cast<uint32_t>(sizeof(sound_input_driver));
+	return sound_input_driver;
+}
 
 
 /*
@@ -1304,9 +1310,10 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size, uint32 declared_si
 	} else if (type == FOURCC('D','R','V','R') && SoundInFeatureEnabled() &&
 	           header_size >= sizeof(sound_input_driver) &&
 	           memcmp((const uint8 *)p + 0x12, "\020.AppleSoundInput", 17) == 0) {
-		/* Opt-in .AppleSoundInput replacement (#11, #78; precedent: cat7 2e99ca59a2).
-		 * Universal Mac OS 9.2.2 loads DRVR id=4 name=".AppleSoundInput", not legacy
-		 * -16501/-16500; match Pascal name at +0x12 only when SoundInFeatureEnabled(). */
+		/* Opt-in .AppleSoundInput replacement (#11, #78; precedent: cat7/macemu-cat7
+		 * 2e99ca59a2, GPL-2.0-or-later). Universal Mac OS 9.2.2 loads DRVR id=4
+		 * name=".AppleSoundInput", not legacy -16501/-16500; match Pascal name at
+		 * +0x12 only when SoundInFeatureEnabled(). */
 		D(bug("DRVR %d .AppleSoundInput found\n", id));
 		memcpy(p, sound_input_driver, sizeof(sound_input_driver));
 		fprintf(stderr, "[SOUNDIN] Patched DRVR .AppleSoundInput (id=%d size=%u)\n",

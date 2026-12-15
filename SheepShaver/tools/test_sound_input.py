@@ -49,7 +49,8 @@ using int32 = int32_t;
 
 /* ACTUAL_AUDIO_DEFS */
 
-enum { noErr = 0, paramErr = -50, memFullErr = -108, INTFLAG_SOUNDIN = 256 };
+enum { noErr = 0, paramErr = -50, memFullErr = -108, INTFLAG_SOUNDIN = 256, ROMTYPE_NEWWORLD = 4, M68K_EMUL_OP_SOUNDIN_PRIME = 0xfe18 };
+static int ROMType = 0;
 enum { dtQType = 7, qType = 4, dtAddr = 8, dtParam = 12, ioBuffer = 32, ioReqCount = 36, ioActCount = 40, SIZEOF_IOParam = 50, csCode = 26, csParam = 28 };
 enum { VMGB_ACCESS_UNKNOWN = 0, VMGB_ACCESS_READ, VMGB_ACCESS_WRITE, VMGB_ACCESS_READWRITE };
 
@@ -411,6 +412,104 @@ class TestSoundInputAndMediaCapture(unittest.TestCase):
         self.assertTrue(outer_ents.get("com.apple.security.device.camera"))
         self.assertNotIn("com.apple.security.cs.allow-jit", outer_ents)
         self.assertNotIn("com.apple.security.cs.allow-unsigned-executable-memory", outer_ents)
+
+    def test_newworld_soundin_unit_picker_stub_and_reset_wiring(self):
+        rom_cpp = (ROOT / "SheepShaver/src/rom_patches.cpp").read_text()
+        emul_cpp = (ROOT / "SheepShaver/src/emul_op.cpp").read_text()
+        picker_src = slice_between(
+            rom_cpp,
+            "static int16 ns_soundin_pick_free_unit(",
+            "void ns_soundin_newworld_install_reset(",
+        )
+        harness = f'''
+#include <cassert>
+#include <cstdint>
+using uint16 = uint16_t;
+using uint32 = uint32_t;
+using int16 = int16_t;
+{picker_src}
+int main() {{
+    uint32 ut[64];
+    for (int i = 0; i < 64; i++) ut[i] = 1u;
+    ut[62] = 0u; /* reserved for ExtFS: MUST be skipped */
+    assert(ns_soundin_pick_free_unit(64, ut) == 0);
+    ut[63] = 0u;
+    assert(ns_soundin_pick_free_unit(64, ut) == (int16)(~63u));
+    ut[63] = 0x1234u;
+    ut[61] = 0u;
+    assert(ns_soundin_pick_free_unit(96, ut) == (int16)(~61u));
+    ut[61] = 0x5678u;
+    ut[32] = 0u;
+    assert(ns_soundin_pick_free_unit(96, ut) == (int16)(~32u));
+    assert(ns_soundin_pick_free_unit(47, ut) == 0);
+    assert(ns_soundin_pick_free_unit(513, ut) == 0);
+    assert(ns_soundin_pick_free_unit(64, nullptr) == 0);
+    uint16 stub[23] = {{}};
+    ns_soundin_build_signin_stub(stub, (int16)-48, 0x11223344u, 0x55667788u, 0x99aabbccu);
+    const uint16 expected[] = {{
+        0x42e7, 0x48e7, 0xfffe, 0x554f, 0x3f3c, 0xffd0,
+        0x2f3c, 0x1122, 0x3344, 0x203c, 0x030c, 0x0014,
+        0xa800, 0x301f, 0x33c0, 0x5566, 0x7788, 0x4cdf,
+        0x7fff, 0x44df, 0x4ef9, 0x99aa, 0xbbcc
+    }};
+    for (unsigned i = 0; i < 23; i++)
+        assert(stub[i] == expected[i]);
+    return 0;
+}}
+'''
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        self.assertIsNotNone(cxx)
+        with tempfile.TemporaryDirectory(prefix="ss-nw-soundin-") as td:
+            cpp = Path(td) / "nw_soundin_test.cpp"
+            exe = Path(td) / "nw_soundin_test"
+            cpp.write_text(harness)
+            subprocess.run([cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True, timeout=60)
+            subprocess.run([str(exe)], check=True, timeout=60)
+
+        self.assertIn("if (!SoundInFeatureEnabled() || !MachineProfileIsNewWorld())", rom_cpp)
+        self.assertIn("ns_m18_cpu_execute_depth() != 1", rom_cpp)
+        self.assertIn("ns_soundin_newworld_install_reset();", emul_cpp)
+        self.assertIn("ns_soundin_newworld_install_tick(r);", emul_cpp)
+
+    def test_soundin_tm_poll_stub_and_emul_op_wiring(self):
+        audio_cpp = AUDIO_CPP.read_text()
+        emul_cpp = (ROOT / "SheepShaver/src/emul_op.cpp").read_text()
+        stub_fn = slice_between(
+            audio_cpp,
+            "static void soundin_build_tm_poll_stub(",
+            "static void soundin_complete_read_ex(",
+        )
+        harness = f'''
+#include <cassert>
+#include <cstdint>
+using uint16 = uint16_t;
+{stub_fn}
+int main() {{
+    uint16 stub[20] = {{}};
+    soundin_build_tm_poll_stub(stub, 0xfe18);
+    const uint16 expected[20] = {{
+        0x48e7, 0xc0c0, 0x91c8, 0x203c, 0x5349, 0x544d, 0xfe18,
+        0x5340, 0x6706, 0x5340, 0x670a, 0x600a,
+        0x2049, 0x700a, 0xa05a, 0x6002, 0xa082,
+        0x4cdf, 0x0303, 0x4e75
+    }};
+    for (unsigned i = 0; i < 20; i++)
+        assert(stub[i] == expected[i]);
+    return 0;
+}}
+'''
+        cxx = shutil.which("clang++") or shutil.which("g++")
+        self.assertIsNotNone(cxx)
+        with tempfile.TemporaryDirectory(prefix="ss-tm-soundin-") as td:
+            cpp = Path(td) / "tm_soundin_test.cpp"
+            exe = Path(td) / "tm_soundin_test"
+            cpp.write_text(harness)
+            subprocess.run([cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True, timeout=60)
+            subprocess.run([str(exe)], check=True, timeout=60)
+
+        self.assertIn("SoundInTmPoll(&dt_out)", emul_cpp)
+        self.assertIn("Execute68kTrap(0xa058, &tr);", audio_cpp)
+        self.assertIn("Execute68kTrap(0xa05a, &tr);", audio_cpp)
 
 
 if __name__ == "__main__":

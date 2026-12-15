@@ -76,8 +76,11 @@ typedef ComponentRecord *Component;
 typedef ComponentInstanceRecord *ComponentInstance;
 
 extern pascal Component FindNextComponent(Component aComponent, ComponentDescription *looking);
+extern pascal long CountComponents(ComponentDescription *looking);
 extern pascal ComponentInstance OpenComponent(Component aComponent);
 extern pascal OSErr CloseComponent(ComponentInstance aComponentInstance);
+extern pascal OSErr FindFolder(SInt16 vRefNum, OSType folderType, Boolean createFolder,
+                               SInt16 *foundVRefNum, SInt32 *foundDirID);
 
 /* Component Manager glue calls through the standard 0xA82A dispatcher would need
  * QuickTimeLib symbols; using InterfaceLib + CallComponentUPP or direct QuickTime
@@ -155,7 +158,22 @@ int main(void)
     cd.componentFlagsMask = 0;
     comp = FindNextComponent(NULL, &cd);
     if (comp == NULL) {
-        tb_log_line(&log, "FAIL FindNextComponent returned NULL");
+        ComponentDescription any_vd = {kVdigType, 0, 0, 0, 0};
+        long vdig_cnt = CountComponents(&any_vd);
+        SInt16 ext_vref = 0;
+        SInt32 ext_dir = 0;
+        OSErr ferr = FindFolder(-32768 /*kOnSystemDisk*/, 0x6578746EUL /*'extn'*/,
+                                false, &ext_vref, &ext_dir);
+        FSSpec ext_spec;
+        FInfo finfo;
+        OSErr gerr = (ferr == noErr)
+            ? FSMakeFSSpec(ext_vref, ext_dir, (ConstStr255Param)"\pSheepStation Webcam", &ext_spec)
+            : ferr;
+        OSErr info_err = (gerr == noErr) ? FSpGetFInfo(&ext_spec, &finfo) : gerr;
+        tb_log_line(&log, "FAIL FindNextComponent NULL vdig_cnt=%ld ext_err=%d type=0x%08lx flags=0x%04x",
+                    vdig_cnt, (int)info_err,
+                    (unsigned long)(info_err == noErr ? finfo.fdType : 0),
+                    (unsigned)(info_err == noErr ? finfo.fdFlags : 0));
         goto done;
     }
     ci = OpenComponent(comp);

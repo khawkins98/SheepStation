@@ -41,6 +41,7 @@ extern int16 SoundInClose(uint32 pb, uint32 dce);
 // Sound input interrupt, reset, and host recording backend (#11, #78;
 // ported from cat7/macemu-cat7 GPL-2.0-or-later with VM-on HLE safety).
 extern void SoundInInterrupt(void);
+extern uint32 SoundInTmPoll(uint32 *dt_out);
 extern void SoundInDataArrived(void);
 extern void SoundInReset(void);
 extern bool SoundInFeatureEnabled(void);

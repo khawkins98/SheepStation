@@ -127,8 +127,8 @@ static void ssSetContentLayersOpaque(NSWindow *cocoaWindow, BOOL opaque)
 	ssSetViewTreeLayersOpaque([cocoaWindow contentView], opaque);
 }
 
-// Adapted from https://github.com/zydeco/macemu/tree/rootless/ for opt-in
-// seamless / chromakey borderless transparent window overlays.
+// Adapted from https://github.com/zydeco/macemu/tree/rootless/ (Jesús A. Álvarez,
+// GPL-2.0-or-later) for opt-in seamless / chromakey borderless transparent window overlays.
 void make_window_transparent(SDL_Window *window)
 {
 	if (!window || ![NSThread isMainThread]) {

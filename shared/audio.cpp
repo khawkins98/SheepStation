@@ -721,11 +721,15 @@ static const int16 siUnknownInfoType = -231;
 static const int16 siDeviceBusyErrIn = -227;
 
 // Deferred task that calls IODone (same layout as the serial driver's)
+// plus a NewWorld Time Manager poll task (at +40) because NewWorld's OpenPIC
+// rail bypasses OP_IRQ/OP_IRQ_NW (#11).
 enum {
-	sidtCode = 20,		// 68k code
-	sidtResult = 30,	// result code for IODone
-	sidtDCE = 34,		// DCE for IODone
-	SIZEOF_sidt = 38
+	sidtCode = 20,		// 68k DeferredTask code (10 bytes: 20..29)
+	sidtResult = 30,	// result code for IODone (4 bytes: 30..33)
+	sidtDCE = 34,		// DCE for IODone (4 bytes: 34..37)
+	sidtTMTask = 40,	// Mac OS TMTask (22 bytes: 40..61; tmAddr at +6)
+	sidtTMCode = 64,	// 68k Time Manager poll callback (40 bytes: 64..103)
+	SIZEOF_sidt = 104
 };
 
 // Rates offered to the Mac (16.16 fixed); the backend converts from the host
@@ -766,6 +770,7 @@ static struct {
 
 	// State
 	uint32 dt;					// deferred task (Mac address)
+	bool tm_installed;			// NewWorld Time Manager poll task armed in dt
 	bool device_running;		// host capture is open
 	bool recording;				// a recording session is active
 	std::atomic<bool> read_pending{false};	// a Read is waiting for data
@@ -945,7 +950,30 @@ static int16 soundin_alloc_write_handle(uint32 pb, uint32 bytes, const void *dat
 	return paramErr;
 }
 
-static void soundin_complete_read(int16 result)
+static void soundin_build_tm_poll_stub(uint16 out[20], uint16 prime_emul_op)
+{
+	out[0]  = 0x48e7; out[1]  = 0xc0c0;			/* movem.l d0-d1/a0-a1,-(sp) */
+	out[2]  = 0x91c8;							/* suba.l  a0,a0 */
+	out[3]  = 0x203c; out[4]  = 0x5349; out[5]  = 0x544d;	/* move.l #'SITM',d0 */
+	out[6]  = prime_emul_op;					/* M68K_EMUL_OP_SOUNDIN_PRIME */
+	out[7]  = 0x5340;							/* subq.w  #1,d0 */
+	out[8]  = 0x6706;							/* beq.s   reprime (+0x18) */
+	out[9]  = 0x5340;							/* subq.w  #1,d0 */
+	out[10] = 0x670a;							/* beq.s   do_dt (+0x20) */
+	out[11] = 0x600a;							/* bra.s   done (+0x22) */
+	/* reprime (+0x18): */
+	out[12] = 0x2049;							/* movea.l a1,a0 */
+	out[13] = 0x700a;							/* moveq   #10,d0 (10 ms) */
+	out[14] = 0xa05a;							/* _PrimeTime */
+	out[15] = 0x6002;							/* bra.s   done (+0x22) */
+	/* do_dt (+0x20): */
+	out[16] = 0xa082;							/* _DTInstall (a0 = si.dt) */
+	/* done (+0x22): */
+	out[17] = 0x4cdf; out[18] = 0x0303;			/* movem.l (sp)+,d0-d1/a0-a1 */
+	out[19] = 0x4e75;							/* rts */
+}
+
+static void soundin_complete_read_ex(int16 result, bool install_dt_now, bool *dt_ready_out)
 {
 	si.read_pending.store(false, std::memory_order_release);
 	if (hle_guest_fields_ok_access(NS_HLE_SITE(SOUNDIN_PB), si.read_pb, SIZEOF_IOParam, VMGB_ACCESS_READWRITE))
@@ -953,29 +981,38 @@ static void soundin_complete_read(int16 result)
 	if (si.dt != 0 && hle_guest_fields_ok_access(NS_HLE_SITE(SOUNDIN_PB), si.dt, SIZEOF_sidt, VMGB_ACCESS_WRITE)) {
 		WriteMacInt32(si.dt + sidtResult, result);
 		WriteMacInt32(si.dt + sidtDCE, si.read_dce);
-		M68kRegisters r = {};
-		r.a[0] = si.dt;
-		Execute68kTrap(0xa082, &r);		// DTInstall()
+		if (install_dt_now) {
+			M68kRegisters r = {};
+			r.a[0] = si.dt;
+			Execute68kTrap(0xa082, &r);		// DTInstall()
+		} else if (dt_ready_out) {
+			*dt_ready_out = true;
+		}
 	}
 	D(bug(" sound input read complete (%d), %u bytes\n", result, si.read_done));
+}
+
+static void soundin_complete_read(int16 result)
+{
+	soundin_complete_read_ex(result, true, nullptr);
 }
 
 // Called by the host backend (or runtime RPC disable) from any thread.
 void SoundInDataArrived(void)
 {
-	if (si.read_pending.load(std::memory_order_acquire)) {
+	if (si.read_pending.load(std::memory_order_acquire) && ROMType != ROMTYPE_NEWWORLD) {
 		SetInterruptFlag(INTFLAG_SOUNDIN);
 		TriggerInterrupt();
 	}
 }
 
-// Interrupt: move recorded data into the pending Read on the CPU thread.
-void SoundInInterrupt(void)
+// Interrupt / depth-1 Time Manager service: move recorded data into pending Read on CPU thread.
+static void soundin_service_pending(bool defer_dt, bool *dt_ready_out)
 {
 	if (!si.read_pending.load(std::memory_order_acquire))
 		return;
 	if (!soundin_device_running()) {
-		soundin_complete_read(noHardwareErr);
+		soundin_complete_read_ex(noHardwareErr, !defer_dt, dt_ready_out);
 		si.recording = false;
 		soundin_stop_device();
 		return;
@@ -1018,7 +1055,7 @@ void SoundInInterrupt(void)
 		if (buffer) {
 			if (!soundin_write_guest_bytes(buffer + si.read_done, tmp, n, NS_HLE_SITE(SOUNDIN_BUF))) {
 				WriteMacInt32(si.read_pb + ioActCount, si.read_done);
-				soundin_complete_read(paramErr);
+				soundin_complete_read_ex(paramErr, !defer_dt, dt_ready_out);
 				si.recording = false;
 				if (!si.meter_on)
 					soundin_stop_device();
@@ -1031,7 +1068,7 @@ void SoundInInterrupt(void)
 
 	const bool sub_frame_tail = (frame > 0 && wanted > si.read_done && (wanted - si.read_done) < frame);
 	if (si.read_done >= wanted || sub_frame_tail) {
-		soundin_complete_read(noErr);
+		soundin_complete_read_ex(noErr, !defer_dt, dt_ready_out);
 		if (!si.continuous) {
 			// Next Read starts a new recording; stop capturing until then
 			si.recording = false;
@@ -1039,6 +1076,25 @@ void SoundInInterrupt(void)
 				soundin_stop_device();
 		}
 	}
+}
+
+void SoundInInterrupt(void)
+{
+	soundin_service_pending(false, nullptr);
+}
+
+uint32 SoundInTmPoll(uint32 *dt_out)
+{
+	if (!si.read_pending.load(std::memory_order_acquire))
+		return 0u;
+	bool dt_ready = false;
+	soundin_service_pending(true, &dt_ready);
+	if (dt_ready && si.dt != 0u) {
+		if (dt_out)
+			*dt_out = si.dt;
+		return 2u;
+	}
+	return si.read_pending.load(std::memory_order_acquire) ? 1u : 0u;
 }
 
 static void soundin_stop_recording(void)
@@ -1059,6 +1115,7 @@ void SoundInReset(void)
 {
 	soundin_stop_device();
 	si.dt = 0;
+	si.tm_installed = false;
 	si.read_pending.store(false, std::memory_order_release);
 	si.recording = false;
 	si.meter_on = false;
@@ -1094,6 +1151,19 @@ int16 SoundInOpen(uint32 pb, uint32 dce)
 		WriteMacInt16(dt + sidtCode + 2, 0x2251);		// move.l	(a1),a1		(dce)
 		WriteMacInt32(dt + sidtCode + 4, 0x207808fc);	// move.l	JIODone,a0
 		WriteMacInt16(dt + sidtCode + 8, 0x4ed0);		// jmp		(a0)
+		if (ROMType == ROMTYPE_NEWWORLD) {
+			WriteMacInt32(dt + sidtTMTask + 6, dt + sidtTMCode);	// tmAddr
+			uint16 tm_stub[20];
+			soundin_build_tm_poll_stub(tm_stub, M68K_EMUL_OP_SOUNDIN_PRIME);
+			for (size_t i = 0; i < sizeof(tm_stub) / sizeof(tm_stub[0]); ++i)
+				WriteMacInt16(dt + sidtTMCode + (uint32)(i * 2u), tm_stub[i]);
+			M68kRegisters tr = {};
+			Execute68kTrap(0xa0bd, &tr);	// _FlushCodeCache()
+			memset(&tr, 0, sizeof(tr));
+			tr.a[0] = dt + sidtTMTask;
+			Execute68kTrap(0xa058, &tr);	// _InsTime()
+			si.tm_installed = true;
+		}
 	}
 
 	soundin_set_defaults();
@@ -1151,9 +1221,16 @@ int16 SoundInPrime(uint32 pb, uint32 dce)
 	WriteMacInt32(pb + ioActCount, 0);
 	si.read_pending.store(true, std::memory_order_release);
 
-	// Data may already be waiting (continuous recording or queued test tone)
-	SetInterruptFlag(INTFLAG_SOUNDIN);
-	TriggerInterrupt();
+	// Arm NewWorld Time Manager poll task (1 ms) or notify OldWorld OP_IRQ
+	if (ROMType == ROMTYPE_NEWWORLD && si.tm_installed) {
+		M68kRegisters tr = {};
+		tr.a[0] = si.dt + sidtTMTask;
+		tr.d[0] = 1;
+		Execute68kTrap(0xa05a, &tr);	// _PrimeTime()
+	} else {
+		SetInterruptFlag(INTFLAG_SOUNDIN);
+		TriggerInterrupt();
+	}
 	return 1;	// in progress, completed via IODone
 }
 
