@@ -19,6 +19,8 @@
 #include "dev_gmac.h"
 #include "dev_pci_config.h"
 #include "dev_ati_rage128_probe.h"
+#include "dev_awacs.h"
+#include "audio_awacs_dispatch.h"
 
 namespace {
 
@@ -277,6 +279,11 @@ static void configure_full_machine(NewWorldMachine &m, FakeClock &clk,
 	NewWorldDisplayConfig dc = {};
 	dc.enabled = true;
 	assert(m.ConfigureDisplay(dc));
+
+	NewWorldAwacsConfig ac = {};
+	ac.enabled = true;
+	ac.dbdma_memory = dummy_mem_fn;
+	assert(m.ConfigureAwacs(ac));
 
 	NewWorldProducerConfig pc = {};
 	pc.scheduler = &sched;
@@ -683,6 +690,9 @@ static void test_newworld_machine_roundtrip_and_timers()
 	m1.atapi().sense_key = ATAPI_SK_UNIT_ATTENTION;
 	m1.atapi().sense_asc = 0x28;
 	DbdmaWrite(&m1.ata_dbdma(), DBDMA_ATA_CORE99_BASE + DBDMA_REG_CMDPTR_LO, 4, bswap32(0x00300000u));
+	DevAwacsWrite(&m1.awacs(), AWACS_CORE99_BASE + AWACS_REG_FRAME_COUNT, 4, bswap32(0x2468ACE0u));
+	DevAwacsWrite(&m1.awacs(), AWACS_CORE99_BASE + AWACS_REG_BYTESWAP, 4, bswap32(1u));
+	DbdmaWrite(&m1.awacs_tx_dbdma(), DBDMA_AWACS_TX_CORE99_BASE + DBDMA_REG_CMDPTR_LO, 4, bswap32(0x00440000u));
 
 	/* Advance clock slightly (10 us: before Cuda 20 us, before OHCI 1 ms, before VIA T1/T2, before VBL) */
 	clk1.now_ns += 10000ull;
@@ -715,6 +725,8 @@ static void test_newworld_machine_roundtrip_and_timers()
 	assert(m2.LoadState(r1, clk2.now_ns) && r1.AtEnd());
 
 	/* Immediate re-save at same fresh_now_ns must be BYTE-FOR-BYTE IDENTICAL! */
+	assert(m2.awacs().frame_count == 0x2468ACE0u && m2.awacs().byteswap == 1u);
+	assert(m2.awacs_tx_dbdma().regs[DBDMA_REG_CMDPTR_LO >> 2] == 0x00440000u);
 	DeviceStateWriter w_resave;
 	assert(m2.SaveState(w_resave) && w_resave.Finalized());
 	assert(w_blackout_off.Data() == w_resave.Data());
@@ -755,9 +767,16 @@ static void test_newworld_machine_roundtrip_and_timers()
 		m_v1.usb_hid_gamepad().address = 77;
 		m_v1.usb_hid_gamepad().configured = 1;
 		m_v1.usb_hid_gamepad().protocol = 0;
+		DevAwacsWrite(&m_v1.awacs(), AWACS_CORE99_BASE + AWACS_REG_FRAME_COUNT, 4, bswap32(0x13572468u));
+		DevAwacsWrite(&m_v1.awacs(), AWACS_CORE99_BASE + AWACS_REG_BYTESWAP, 4, bswap32(1u));
+		m_v1.awacs_tx_dbdma().descriptor_fetches = 42;
 
 		DeviceStateReader rv1(v1_stream);
 		assert(m_v1.LoadState(rv1, clk_v1.now_ns) && rv1.AtEnd());
+		assert(m_v1.awacs().frame_count == 0);
+		assert(m_v1.awacs().byteswap == 0);
+		assert(m_v1.awacs().codec_regs[1] == AUDIO_AWACS_REGISTER_1_MUTE_MASK);
+		assert(m_v1.awacs_tx_dbdma().descriptor_fetches == 0);
 		assert(m_v1.usb_hid_gamepad().address == 0);
 		assert(m_v1.usb_hid_gamepad().configured == 0);
 		assert(m_v1.usb_hid_gamepad().protocol == 1);

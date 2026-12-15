@@ -2061,6 +2061,36 @@ int main(int argc, char **argv)
 		of_ci_destroy(pb);
 	}
 
+	/* KeyLargo AWACS davbus@14000/sound node & interrupt-map check under NS_M18_DEV_AWACS. */
+	{
+		const char *prev_awacs = getenv("NS_M18_DEV_AWACS");
+		setenv("NS_M18_DEV_AWACS", "1", 1);
+		of_ci_context *nw_on = of_ci_create_core99();
+		CHECK(nw_on != NULL);
+		of_phandle snd = of_dt_finddevice(nw_on, "/pci@f2000000/mac-io@c/davbus@14000/sound");
+		CHECK(snd != OF_INVALID_PHANDLE);
+		of_phandle davbus = of_dt_finddevice(nw_on, "/pci@f2000000/mac-io@c/davbus@14000");
+		CHECK(davbus != OF_INVALID_PHANDLE);
+		unsigned char ibuf[32]; memset(ibuf, 0, sizeof(ibuf));
+		int rc = -1;
+		of_cell ilen = ci(nw_on, "getprop", 4, 1, davbus, P("interrupts"),
+		                  P(ibuf), sizeof(ibuf), &rc);
+		CHECK(rc == OF_CI_OK && ilen == 24);
+		CHECK(get_be32(ibuf + 0) == 0x18u && get_be32(ibuf + 8) == 0x09u &&
+		      get_be32(ibuf + 16) == 0x0au);
+		of_ci_destroy(nw_on);
+
+		setenv("NS_M18_DEV_AWACS", "0", 1);
+		of_ci_context *nw_off = of_ci_create_core99();
+		CHECK(nw_off != NULL);
+		CHECK(of_dt_finddevice(nw_off, "/pci@f2000000/mac-io@c/davbus@14000") ==
+		      OF_INVALID_PHANDLE);
+		of_ci_destroy(nw_off);
+
+		if (prev_awacs) setenv("NS_M18_DEV_AWACS", prev_awacs, 1);
+		else unsetenv("NS_M18_DEV_AWACS");
+	}
+
 	printf("test_openfirmware_ci: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }

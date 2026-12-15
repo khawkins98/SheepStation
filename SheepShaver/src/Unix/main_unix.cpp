@@ -166,6 +166,7 @@
 #include "dev_cuda.h"
 #include "adb_retire_gate.h"   // #2565 hold the next ADB report until the previous one retires
 #include "dev_openpic.h"   // Wave-2 W2-3: OpenPIC bus wiring (NS_NW_PIC)
+#include "dev_awacs.h"
 #include "newworld_machine.h"
 #include "openfirmware_ci.h"
 #include "dev_ata.h"       // #194 S1: polled-PIO IDE/ATA transport (NS_M18_DEV_ATA)
@@ -4829,6 +4830,10 @@ extern "C" uint32_t ns_m18_pic_arb_state(void)
 static AtaDevice &ata = newworld_machine.ata();
 static DbdmaChannel &ata_dbdma = newworld_machine.ata_dbdma();
 static bool ata_on = false;           // resolved once at bus bring-up
+static AwacsDevice &awacs = newworld_machine.awacs();
+static DbdmaChannel &awacs_tx_dbdma = newworld_machine.awacs_tx_dbdma();
+static DbdmaChannel &awacs_rx_dbdma = newworld_machine.awacs_rx_dbdma();
+static bool awacs_on = false;         // resolved once at bus bring-up
 /* #3218 review (the `sc` gap): NS_EXC_RATE_SAMPLE=1 (default off) prints, at most once per host
  * second, the cumulative delivered exceptions, ATA sectors written and guest-clock nap time with a
  * host time stamp, so a copy window can be cut exactly from the boot log instead of from heartbeats.
@@ -16576,6 +16581,141 @@ static void nw_ata_dbdma_irq(void *)
 	c.asserted = false;
 	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
 }
+
+static void nw_awacs_codec_irq(void *, bool asserted)
+{
+	PICInputCtx c = { OPENPIC_IRQ_AWACS, asserted };
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
+
+static void nw_awacs_tx_dbdma_irq(void *)
+{
+	PICInputCtx c = { OPENPIC_IRQ_AWACS_TX, true };
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+	c.asserted = false;
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
+
+static void nw_awacs_rx_dbdma_irq(void *)
+{
+	PICInputCtx c = { OPENPIC_IRQ_AWACS_RX, true };
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+	c.asserted = false;
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
+
+static void awacs_host_push_pcm(void *, const int16_t *samples, size_t frames, int rate_hz)
+{
+	audio_enqueue_awacs_pcm(samples, frames, rate_hz);
+}
+
+static int awacs_host_queued_ms(void *)
+{
+	return audio_awacs_queued_ms();
+}
+
+static void awacs_host_clear_stream(void *)
+{
+	audio_clear_awacs_stream();
+}
+
+struct AwacsDbdmaLockedOp {
+	void *opaque;
+	uint32_t addr;
+	unsigned size;
+	uint64_t value;
+	bool write;
+	bool is_tx;
+};
+
+static int awacs_dbdma_memory(void *opaque, uint32_t guest_addr, void *buf, size_t len, int write)
+{
+	// KEY_SYSTEM LOAD_WORD/STORE_WORD descriptors may target davbus codec MMIO
+	// (e.g. 0xF3014050 frame counter). Callers already hold AWACS_CORE99_BASE.
+	if (len == 4u && guest_addr >= AWACS_CORE99_BASE &&
+	    guest_addr <= AWACS_CORE99_BASE + AWACS_REGION_SPAN - 4u &&
+	    ((guest_addr - AWACS_CORE99_BASE) & 3u) == 0) {
+		uint8_t *p = (uint8_t *)buf;
+		if (write) {
+			const uint32_t be32 = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+			                      ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+			DevAwacsWrite(&awacs, guest_addr, 4, be32);
+		} else {
+			const uint32_t be32 = (uint32_t)DevAwacsRead(&awacs, guest_addr, 4);
+			p[0] = (uint8_t)(be32 >> 24);
+			p[1] = (uint8_t)(be32 >> 16);
+			p[2] = (uint8_t)(be32 >> 8);
+			p[3] = (uint8_t)be32;
+		}
+		return 0;
+	}
+	return ata_dbdma_memory(opaque, guest_addr, buf, len, write);
+}
+
+static void pic_vwin_sync_locked(void *opaque);
+
+static void awacs_dbdma_under_awacs_lock(void *ctx)
+{
+	AwacsDbdmaLockedOp *op = (AwacsDbdmaLockedOp *)ctx;
+	DbdmaChannel *chan = (DbdmaChannel *)op->opaque;
+	if (!op->write) {
+		op->value = DbdmaRead(op->opaque, op->addr, op->size);
+		return;
+	}
+	if ((op->addr - chan->base) == DBDMA_REG_CONTROL && nw_pic_vwin_on && nw_pic_on)
+		MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_vwin_sync_locked, &openpic);
+	const uint32_t st_before = chan->regs[DBDMA_REG_STATUS >> 2];
+	const bool was_running = (st_before & DBDMA_RUN) != 0 && !(st_before & DBDMA_PAUSE);
+	DbdmaWrite(op->opaque, op->addr, op->size, op->value);
+	if (op->is_tx) {
+		const uint32_t st_after = chan->regs[DBDMA_REG_STATUS >> 2];
+		const bool now_running = (st_after & DBDMA_RUN) != 0 && !(st_after & DBDMA_PAUSE);
+		if (was_running && !now_running)
+			DevAwacsOnTxStopped(&awacs);
+	}
+}
+
+static uint64_t awacs_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	return DevAwacsRead(opaque, addr, size);
+}
+
+static void awacs_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	if ((addr - AWACS_CORE99_BASE) == AWACS_REG_SOUND_CTRL && nw_pic_vwin_on && nw_pic_on)
+		MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_vwin_sync_locked, &openpic);
+	DevAwacsWrite(opaque, addr, size, value);
+}
+
+static uint64_t awacs_tx_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, 0, false, true };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		op.value = DbdmaRead(opaque, addr, size);
+	return op.value;
+}
+
+static void awacs_tx_dbdma_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, value, true, true };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		awacs_dbdma_under_awacs_lock(&op);
+}
+
+static uint64_t awacs_rx_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, 0, false, false };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		op.value = DbdmaRead(opaque, addr, size);
+	return op.value;
+}
+
+static void awacs_rx_dbdma_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, value, true, false };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		awacs_dbdma_under_awacs_lock(&op);
+}
 struct PCISharedIRQUpdate { bool usb; bool asserted; };
 /* Explicit machine state, rather than callback-local statics, because an
  * authentic same-process guest restart resets both PCI functions without
@@ -17121,6 +17261,16 @@ static void nw_pic_vwin_shadow_reset()
 		vm_phys_write_memory_4(vbase + ioff, 0);
 		vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
 	}
+	if (awacs_on) {
+		static const unsigned awacs_srcs[3] = {
+			OPENPIC_IRQ_AWACS, OPENPIC_IRQ_AWACS_TX, OPENPIC_IRQ_AWACS_RX
+		};
+		for (unsigned j = 0; j < 3; ++j) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)awacs_srcs[j] << 5);
+			vm_phys_write_memory_4(vbase + ioff, 0);
+			vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
+		}
+	}
 }
 
 static void ns_newworld_restart_pic_reset(void *)
@@ -17617,6 +17767,8 @@ static void pic_vwin_sync_locked(void *opaque)
 	static uint32_t last_idr_raw[sizeof wired / sizeof wired[0]];
 	static uint32_t last_extint_ivpr_raw;
 	static uint32_t last_extint_idr_raw;
+	static uint32_t last_awacs_ivpr_raw[3];
+	static uint32_t last_awacs_idr_raw[3];
 	const uint32_t epoch = nw_pic_vwin_epoch.load(std::memory_order_acquire);
 	const bool full_replay = seen_epoch != epoch;
 	if (full_replay && nw_pic_vwin_seed_baseline.exchange(false, std::memory_order_acq_rel)) {
@@ -17631,6 +17783,16 @@ static void pic_vwin_sync_locked(void *opaque)
 			last_extint_ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
 			last_extint_idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
 		}
+		if (awacs_on) {
+			static const unsigned awacs_srcs[3] = {
+				OPENPIC_IRQ_AWACS, OPENPIC_IRQ_AWACS_TX, OPENPIC_IRQ_AWACS_RX
+			};
+			for (unsigned j = 0; j < 3; ++j) {
+				const uint32_t ioff = 0x10000u + ((uint32_t)awacs_srcs[j] << 5);
+				last_awacs_ivpr_raw[j] = vm_phys_read_memory_4(VBASE + ioff);
+				last_awacs_idr_raw[j] = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+			}
+		}
 		seen_epoch = epoch;
 		return;
 	}
@@ -17642,6 +17804,10 @@ static void pic_vwin_sync_locked(void *opaque)
 		}
 		last_extint_ivpr_raw = ~0u;
 		last_extint_idr_raw = ~0u;
+		for (unsigned j = 0; j < 3; ++j) {
+			last_awacs_ivpr_raw[j] = ~0u;
+			last_awacs_idr_raw[j] = ~0u;
+		}
 		seen_epoch = epoch;
 	}
 
@@ -17686,6 +17852,28 @@ static void pic_vwin_sync_locked(void *opaque)
 		if (!full_replay && idr_raw != last_extint_idr_raw) {
 			last_extint_idr_raw = idr_raw;
 			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+		}
+	}
+	if (awacs_on) {
+		static const unsigned awacs_srcs[3] = {
+			OPENPIC_IRQ_AWACS, OPENPIC_IRQ_AWACS_TX, OPENPIC_IRQ_AWACS_RX
+		};
+		for (unsigned j = 0; j < 3; ++j) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)awacs_srcs[j] << 5);
+			const uint32_t ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
+			const uint32_t idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+			if (full_replay && idr_raw != last_awacs_idr_raw[j]) {
+				last_awacs_idr_raw[j] = idr_raw;
+				openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+			}
+			if (ivpr_raw != last_awacs_ivpr_raw[j]) {
+				last_awacs_ivpr_raw[j] = ivpr_raw;
+				openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff, 4, ivpr_raw);
+			}
+			if (!full_replay && idr_raw != last_awacs_idr_raw[j]) {
+				last_awacs_idr_raw[j] = idr_raw;
+				openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+			}
 		}
 	}
 	if (full_replay) {
@@ -18874,6 +19062,26 @@ static void mmio_dump_stats_atexit(void)
 		char dbdma_stats[384];   // #2524: room for the descriptor-engine counters
 		if (DbdmaFormatStats(&ata_dbdma, dbdma_stats, sizeof(dbdma_stats)))
 			fprintf(stderr, "[ATA-DBDMA] %s\n", dbdma_stats);
+	}
+	if (awacs_on) {
+		const char *awacs_warn = DevAwacsTakePendingWarning(&awacs);
+		if (awacs_warn)
+			fprintf(stderr, "[AWACS] warning: %s\n", awacs_warn);
+		char awacs_stats[384];
+		if (DevAwacsFormatStats(&awacs, awacs_stats, sizeof(awacs_stats)))
+			fprintf(stderr, "%s\n", awacs_stats);
+		char tx_stats[384];
+		const char *tx_warn = DbdmaTakePendingWarning(&awacs_tx_dbdma);
+		if (tx_warn)
+			fprintf(stderr, "[AWACS-TX-DBDMA] warning: %s\n", tx_warn);
+		if (DbdmaFormatStats(&awacs_tx_dbdma, tx_stats, sizeof(tx_stats)))
+			fprintf(stderr, "[AWACS-TX-DBDMA] %s\n", tx_stats);
+		char rx_stats[384];
+		const char *rx_warn = DbdmaTakePendingWarning(&awacs_rx_dbdma);
+		if (rx_warn)
+			fprintf(stderr, "[AWACS-RX-DBDMA] warning: %s\n", rx_warn);
+		if (DbdmaFormatStats(&awacs_rx_dbdma, rx_stats, sizeof(rx_stats)))
+			fprintf(stderr, "[AWACS-RX-DBDMA] %s\n", rx_stats);
 	}
 	// #367: dev_atapi warning latch + telemetry (silent unless NS_M18_DEV_ATAPI
 	// registered it; gated-off boots byte-identical). Same drain idiom as dev_ata.
@@ -21557,6 +21765,39 @@ int main(int argc, char **argv)
 					        AGP_CONFIG_DATA_BASE, PCI_CONFIG_PORT_SPAN);
 			}
 			atexit(ns_pci_cfg_report);   /* #416 Route 3 second gate */
+		}
+		awacs_on = MachineDevAwacsEnabled();
+		{
+			NewWorldAwacsConfig awacs_cfg = {};
+			awacs_cfg.enabled = awacs_on;
+			awacs_cfg.host_sink = AwacsHostSink{
+				awacs_host_push_pcm, awacs_host_queued_ms, awacs_host_clear_stream, NULL
+			};
+			awacs_cfg.dbdma_memory = awacs_dbdma_memory;
+			awacs_cfg.codec_irq = nw_awacs_codec_irq;
+			awacs_cfg.tx_irq = nw_awacs_tx_dbdma_irq;
+			awacs_cfg.rx_irq = nw_awacs_rx_dbdma_irq;
+			if (!newworld_machine.ConfigureAwacs(awacs_cfg)) {
+				fprintf(stderr, "[MMIO] FATAL: NewWorld AWACS configured more than once\n");
+				QuitEmulator();
+			}
+		}
+		if (ok) {
+			NewWorldAwacsMMIOConfig awacs_mmio = {};
+			awacs_mmio.register_region = MMIOBusRegister;
+			awacs_mmio.codec_read = awacs_bus_read;
+			awacs_mmio.codec_write = awacs_bus_write;
+			awacs_mmio.tx_dbdma_read = awacs_tx_dbdma_bus_read;
+			awacs_mmio.tx_dbdma_write = awacs_tx_dbdma_bus_write;
+			awacs_mmio.rx_dbdma_read = awacs_rx_dbdma_bus_read;
+			awacs_mmio.rx_dbdma_write = awacs_rx_dbdma_bus_write;
+			ok = newworld_machine.RegisterAwacsMMIO(awacs_mmio);
+			if (ok && awacs_on)
+				fprintf(stderr, "[AWACS] registered: codec 0x%08x+0x%x, tx_dbdma 0x%08x+0x%x, "
+				        "rx_dbdma 0x%08x+0x%x [NS_M18_DEV_AWACS]\n",
+				        AWACS_CORE99_BASE, AWACS_REGION_SPAN,
+				        DBDMA_AWACS_TX_CORE99_BASE, DBDMA_REGION_SPAN,
+				        DBDMA_AWACS_RX_CORE99_BASE, DBDMA_REGION_SPAN);
 		}
 		if (!ok) { fprintf(stderr, "[MMIO] FATAL: region registration failed\n"); QuitEmulator(); }
 		MMIOBusActivate();

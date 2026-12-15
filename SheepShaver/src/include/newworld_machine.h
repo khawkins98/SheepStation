@@ -16,6 +16,7 @@
 #include "dev_keylargo_gpio.h"
 #include "dev_ata.h"
 #include "dev_atapi.h"
+#include "dev_awacs.h"
 #include "dev_dbdma.h"
 #include "dev_display.h"
 #include "dev_openpic.h"
@@ -103,6 +104,32 @@ struct NewWorldUSBMMIOConfig {
 
 struct NewWorldDisplayConfig {
 	bool enabled;
+};
+
+struct NewWorldAwacsConfig {
+	bool enabled;
+	AwacsHostSink host_sink;
+	DbdmaMemoryFn dbdma_memory;
+	void *dbdma_memory_opaque;
+	AwacsIRQFn codec_irq;
+	void *codec_irq_opaque;
+	DbdmaIRQFn tx_irq;
+	void *tx_irq_opaque;
+	DbdmaIRQFn rx_irq;
+	void *rx_irq_opaque;
+};
+
+struct NewWorldAwacsMMIOConfig {
+	NewWorldMMIORegisterFn register_region;
+	uint64_t (*codec_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*codec_write)(void *opaque, uint32_t addr, unsigned size,
+	                    uint64_t value);
+	uint64_t (*tx_dbdma_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*tx_dbdma_write)(void *opaque, uint32_t addr, unsigned size,
+	                       uint64_t value);
+	uint64_t (*rx_dbdma_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*rx_dbdma_write)(void *opaque, uint32_t addr, unsigned size,
+	                       uint64_t value);
 };
 
 struct NewWorldProducerConfig {
@@ -277,6 +304,12 @@ public:
 	bool RegisterDisplayMMIO(NewWorldMMIORegisterFn register_region);
 	void DisplayVBLTick();
 	void QuiesceDisplay();
+	// KeyLargo Screamer/AWACS + TX/RX DBDMA (optional, NS_M18_DEV_AWACS).
+	bool ConfigureAwacs(const NewWorldAwacsConfig &config);
+	void ResetAwacs();
+	void BindAwacsIRQs();
+	bool RegisterAwacsMMIO(const NewWorldAwacsMMIOConfig &config);
+	void AwacsServiceTick();
 	/* The scheduler remains a host service, but timer identities are machine
 	 * lifecycle state. Configure once after device topology, then use the same
 	 * idempotent Start/Stop pair for cold boot, Restart, shutdown, and atexit. */
@@ -330,6 +363,9 @@ public:
 	AtaDevice &ata() { return ata_; }
 	AtapiDevice &atapi() { return atapi_; }
 	DbdmaChannel &ata_dbdma() { return ata_dbdma_; }
+	AwacsDevice &awacs() { return awacs_; }
+	DbdmaChannel &awacs_tx_dbdma() { return awacs_tx_dbdma_; }
+	DbdmaChannel &awacs_rx_dbdma() { return awacs_rx_dbdma_; }
 	NewWorldBackendInfo AtaBackendInfo() const;
 	NewWorldBackendInfo AtaSlaveBackendInfo() const;
 	NewWorldBackendInfo SharedAtapiBackendInfo() const;
@@ -368,6 +404,8 @@ private:
 	static void USBWakeOutputLocked(void *opaque);
 	static void USBProducerStopLocked(void *opaque);
 	static void USBPointerResetLocked(void *opaque);
+	static void AwacsProducerLocked(void *opaque);
+	static void AwacsProducerStopLocked(void *opaque);
 	void ResetUSBState(bool trace_unavailable = false);
 	bool AllConfiguredUSBPortsAttached() const;
 	void UpdateUSBFrameCadenceLocked(bool activity);
@@ -457,6 +495,18 @@ private:
 	char shared_atapi_backend_path_[1024];
 	char standalone_atapi_backend_path_[1024];
 	char usb_mass_storage_backend_path_[1024];
+	/* KeyLargo Screamer/AWACS audio engine + TX/RX DBDMA channels (appended last). */
+	AwacsDevice awacs_;
+	DbdmaChannel awacs_tx_dbdma_;
+	DbdmaChannel awacs_rx_dbdma_;
+	bool awacs_configured_;
+	bool awacs_mmio_registration_attempted_;
+	NewWorldAwacsConfig awacs_config_;
+	uint32_t awacs_timer_;
+	uint64_t awacs_deadline_ns_;
+	MMIODevice awacs_mmio_;
+	MMIODevice awacs_tx_dbdma_mmio_;
+	MMIODevice awacs_rx_dbdma_mmio_;
 };
 
 #endif

@@ -1244,28 +1244,32 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size, uint32 declared_si
 
 	} else if ((MachineProfileIsNewWorld() || MachineProfileIsNewClassic()) &&
 	           type == FOURCC('n','i','f','t') && id == -20489) {
-		// #2851 PK-11: newclassic takes the product's bridge too (REF: this branch on
-		// the newworld profile). Without it the resource fell to the classic sift/nift
-		// branch below, which writes a 68k AudioDispatch stub over the native
-		// resource when the 'thng' patch named it as a sifter: the native AWACS code
-		// would then start with 68k bytes. Same System, same nift, so the product's
-		// semantic locator applies unchanged; a refused match still leaves it alone.
-		// Mac OS 9 replaces SheepShaver's HLE component with this native AWACS
-		// component (nift -20489). Measured System resources move the dispatcher
-		// without changing its ComponentParameters or selector ABI, so a release-name
-		// table would confuse code layout with compatibility. Locate the full semantic
-		// shape instead: native prologue, selector load from params+2, and the bounded
-		// PlaySourceBuffer(0x108) case. The locator also requires exactly one match;
-		// zero or multiple candidates leave the unknown resource untouched rather than
-		// guessing which native function to replace.
-		uint32 dispatch_offset = 0;
-		if (newsheep::find_native_audio_dispatcher((const uint8 *)p, size, &dispatch_offset)) {
-			*(uint32 *)((uint8 *)p + dispatch_offset) = htonl(NativeOpcode(NATIVE_AUDIO_DISPATCH));
-			fprintf(stderr, "[AUDIO-AWACS] native dispatcher bridge offset=0x%x resource-size=%u\n",
-			        dispatch_offset, size);
+		if (MachineProfileIsNewWorld() && MachineDevAwacsEnabled()) {
+			fprintf(stderr, "[AUDIO-AWACS] skipping nift -20489 HLE patch (NS_M18_DEV_AWACS=1)\n");
 		} else {
-			fprintf(stderr, "[AUDIO-AWACS] unsupported native resource: dispatcher match is not unique "
-			        "(size=%u); leaving guest code untouched\n", size);
+			// #2851 PK-11: newclassic takes the product's bridge too (REF: this branch on
+			// the newworld profile). Without it the resource fell to the classic sift/nift
+			// branch below, which writes a 68k AudioDispatch stub over the native
+			// resource when the 'thng' patch named it as a sifter: the native AWACS code
+			// would then start with 68k bytes. Same System, same nift, so the product's
+			// semantic locator applies unchanged; a refused match still leaves it alone.
+			// Mac OS 9 replaces SheepShaver's HLE component with this native AWACS
+			// component (nift -20489). Measured System resources move the dispatcher
+			// without changing its ComponentParameters or selector ABI, so a release-name
+			// table would confuse code layout with compatibility. Locate the full semantic
+			// shape instead: native prologue, selector load from params+2, and the bounded
+			// PlaySourceBuffer(0x108) case. The locator also requires exactly one match;
+			// zero or multiple candidates leave the unknown resource untouched rather than
+			// guessing which native function to replace.
+			uint32 dispatch_offset = 0;
+			if (newsheep::find_native_audio_dispatcher((const uint8 *)p, size, &dispatch_offset)) {
+				*(uint32 *)((uint8 *)p + dispatch_offset) = htonl(NativeOpcode(NATIVE_AUDIO_DISPATCH));
+				fprintf(stderr, "[AUDIO-AWACS] native dispatcher bridge offset=0x%x resource-size=%u\n",
+				        dispatch_offset, size);
+			} else {
+				fprintf(stderr, "[AUDIO-AWACS] unsupported native resource: dispatcher match is not unique "
+				        "(size=%u); leaving guest code untouched\n", size);
+			}
 		}
 
 	} else if (type == FOURCC('s','i','f','t') || type == FOURCC('n','i','f','t')) {

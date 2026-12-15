@@ -42,6 +42,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <climits>
+#include <mutex>
 #include <vector>
 
 #define MAC_MAX_VOLUME 0x0100
@@ -72,6 +73,7 @@ static uint32 ring_read_pos = 0;	// Written by callback, read by emulator
 static uint32 ring_size = 0;				// Total size in bytes (power of 2)
 static uint32 ring_mask = 0;				// ring_size - 1
 static int audio_block_size = 0;			// Size of one audio block in bytes
+static std::mutex awacs_ring_mutex;		// Serializes AWACS producer & teardown around ring_buffer
 
 // How many bytes are available to read from the ring
 static inline uint32 ring_readable() {
@@ -242,22 +244,25 @@ static bool open_sdl_audio(void)
 	// failure bounded for larger buffers. Capacity changes headroom, not callback
 	// latency: the consumer still reads only one requested amount per invocation.
 	uint32 desired = std::max((uint32)audio_block_size * 4, 256u * 1024u);
-	ring_size = 1;
-	while (ring_size < desired) ring_size <<= 1;
-	ring_mask = ring_size - 1;
-	ring_buffer = (uint8 *)calloc(ring_size, 1);
-	if (ring_buffer == NULL) {
-		fprintf(stderr, "WARNING: Cannot allocate %u-byte audio ring buffer\n", ring_size);
+	uint32 new_ring_size = 1;
+	while (new_ring_size < desired) new_ring_size <<= 1;
+	uint8 *new_ring = (uint8 *)calloc(new_ring_size, 1);
+	if (new_ring == NULL) {
+		fprintf(stderr, "WARNING: Cannot allocate %u-byte audio ring buffer\n", new_ring_size);
 #if defined(BINCUE)
 		CloseAudio_bincue();
 #endif
 		SDL_CloseAudio();
-		ring_size = 0;
-		ring_mask = 0;
 		return false;
 	}
-	ring_write_pos = 0;
-	ring_read_pos = 0;
+	{
+		std::lock_guard<std::mutex> lock(awacs_ring_mutex);
+		ring_size = new_ring_size;
+		ring_mask = new_ring_size - 1;
+		ring_buffer = new_ring;
+		ring_write_pos = 0;
+		ring_read_pos = 0;
+	}
 
 	printf("Audio: %d Hz, %d-bit, %d ch, %d frames/block, ring %u bytes\n",
 		   audio_spec.freq, audio_sample_sizes[audio_sample_size_index],
@@ -321,13 +326,19 @@ static void close_audio(void)
 	CloseAudio_bincue();
 #endif
 	SDL_CloseAudio();
-	free(ring_buffer);
-	ring_buffer = NULL;
-	ring_size = 0;
-	ring_mask = 0;
-	ring_write_pos = 0;
-	ring_read_pos = 0;
-	audio_open = false;
+	uint8 *old_ring = NULL;
+	{
+		std::lock_guard<std::mutex> lock(awacs_ring_mutex);
+		old_ring = ring_buffer;
+		ring_buffer = NULL;
+		ring_size = 0;
+		ring_mask = 0;
+		ring_write_pos = 0;
+		ring_read_pos = 0;
+		audio_block_size = 0;
+		audio_open = false;
+	}
+	free(old_ring);
 }
 
 void AudioExit(void)
@@ -380,6 +391,80 @@ void audio_start_native_stream(void)
 
 void audio_stop_native_stream(void)
 {
+	if (!ring_buffer)
+		return;
+	SDL_LockAudio();
+	ring_read_pos = 0;
+	ring_write_pos = 0;
+	SDL_UnlockAudio();
+}
+
+void audio_enqueue_awacs_pcm(const int16 *samples, size_t frame_count, int sample_rate_hz)
+{
+	if (!samples || frame_count == 0 || sample_rate_hz <= 0)
+		return;
+	if (frame_count > (size_t)INT_MAX / (2u * sizeof(int16)))
+		return;
+	SDL_AudioFormat output_format;
+	uint8 dst_channels;
+	int dst_rate;
+	{
+		std::lock_guard<std::mutex> lock(awacs_ring_mutex);
+		if (!ring_buffer || audio_block_size <= 0)
+			return;
+		output_format = AudioStatus.sample_size == 8 ? AUDIO_U8 : AUDIO_S16MSB;
+		dst_channels = (uint8)AudioStatus.channels;
+		dst_rate = (int)(AudioStatus.sample_rate >> 16);
+	}
+	if (!dst_channels || dst_rate <= 0)
+		return;
+
+	const int src_bytes = (int)(frame_count * 2u * sizeof(int16));
+	SDL_AudioCVT cvt;
+	if (SDL_BuildAudioCVT(&cvt, AUDIO_S16SYS, 2, sample_rate_hz,
+	                      output_format, dst_channels, dst_rate) < 0) {
+		return;
+	}
+	if (cvt.len_mult <= 0 || src_bytes > INT_MAX / cvt.len_mult)
+		return;
+
+	std::vector<uint8> data((size_t)src_bytes * (size_t)cvt.len_mult);
+	memcpy(data.data(), samples, (size_t)src_bytes);
+	int output_size = src_bytes;
+	if (cvt.needed) {
+		cvt.buf = data.data();
+		cvt.len = src_bytes;
+		if (SDL_ConvertAudio(&cvt) < 0)
+			return;
+		output_size = cvt.len_cvt;
+	}
+	if (output_size <= 0)
+		return;
+
+	std::lock_guard<std::mutex> lock(awacs_ring_mutex);
+	if (!ring_buffer || (uint32)output_size > ring_writable())
+		return;
+	ring_write(data.data(), (uint32)output_size);
+	++audio_native_accepted;
+}
+
+int audio_awacs_queued_ms(void)
+{
+	std::lock_guard<std::mutex> lock(awacs_ring_mutex);
+	if (!ring_buffer || audio_block_size <= 0)
+		return -1;
+	const int bytes_per_sample = AudioStatus.sample_size == 8 ? 1 : 2;
+	const int bytes_per_frame = (int)AudioStatus.channels * bytes_per_sample;
+	const int rate = (int)(AudioStatus.sample_rate >> 16);
+	if (rate <= 0 || bytes_per_frame <= 0)
+		return -1;
+	const uint32 queued = ring_readable();
+	return (int)(((int64_t)queued * 1000) / ((int64_t)rate * bytes_per_frame));
+}
+
+void audio_clear_awacs_stream(void)
+{
+	std::lock_guard<std::mutex> lock(awacs_ring_mutex);
 	if (!ring_buffer)
 		return;
 	SDL_LockAudio();

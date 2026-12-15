@@ -164,6 +164,8 @@ extern bool MachineAtiAgpTopologyEnabled(void);
 // diagnostics cannot observe different identities within one run.
 extern bool MachineAtiR100IdentityEnabled(void);
 extern bool MachineAtiRage128PsIdentityEnabled(void);
+// Graduated NewWorld-default-on Screamer/AWACS + KeyLargo DBDMA audio engine.
+extern bool MachineDevAwacsEnabled(void);
 
 // Authoritative RAM extents for the NewWorld firmware/NanoKernel handoff.
 // Physical memory remains the complete mapped bank; usable memory may reserve

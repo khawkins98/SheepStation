@@ -287,7 +287,8 @@ int main()
 	// 46 -> 47: #1166 scalar continuation join now shares graduated policy.
 	// 47 -> 48: the supported Ps selection writer needs latched policy too.
 	// 48 -> 47: #2871 Phase C retired NS_M18_LOWMEM_COHERENT (shared lowmem is unconditional).
-	CHECK(MachineGraduatedGateCount() == 47);
+	// 47 -> 48: KeyLargo Screamer/AWACS + DBDMA graduated to NewWorld default-on.
+	CHECK(MachineGraduatedGateCount() == 48);
 	CHECK(MachineGraduatedGateKnown("NS_RAGE128_MONO_INVERT32") == true);
 	CHECK(MachineGraduatedGateKnown("NS_EXTFS_DISK_UNIT62") == true);
 	CHECK(MachineGraduatedGateKnown("NS_LOWMEM_ZERO_CANONICAL") == true);
@@ -298,6 +299,7 @@ int main()
 	CHECK(MachineGraduatedGateKnown("NS_MMIO_SPAN_HULL") == true);
 	CHECK(MachineGraduatedGateKnown("NS_M18_IDLE_R31_RESTORE") == false); // opt-in intervention control
 	CHECK(MachineGraduatedGateKnown("NS_M18_TRAMPOLINE") == true);
+	CHECK(MachineGraduatedGateKnown("NS_M18_DEV_AWACS") == true);
 	CHECK(MachineGraduatedGateKnown("NS_M18_DEV_USB") == true);
 	CHECK(MachineGraduatedGateKnown("NS_M18_USB_HID_MOUSE") == true);
 	CHECK(MachineGraduatedGateKnown("NS_M18_NW_DISK_AUTOMOUNT") == true);
@@ -381,6 +383,14 @@ int main()
 	// Explicit values retain their old polarity and dependency closure: ATI
 	// apertures require the ATI endpoint, while AGP additionally requires the
 	// graduated display device.
+	unsetenv("NS_M18_DEV_AWACS");
+	config = MachineConfigResolve(config_inputs, &warn);
+	CHECK(MachineConfigGraduatedGateEnabled(config, "NS_M18_DEV_AWACS") == true);
+	setenv("NS_M18_DEV_AWACS", "0", 1);
+	config = MachineConfigResolve(config_inputs, &warn);
+	CHECK(MachineConfigGraduatedGateEnabled(config, "NS_M18_DEV_AWACS") == false);
+	unsetenv("NS_M18_DEV_AWACS");
+
 	setenv("NS_M18_DISPLAY_DEVICE", "0", 1);
 	setenv("NS_M18_DEV_ATI", "1", 1);
 	setenv("NS_M18_ATI_APERTURES", "1", 1);
@@ -435,6 +445,7 @@ int main()
 	config = MachineConfigResolve(config_inputs, &warn);
 	CHECK(config.profile == MACHINE_PARAVIRTUAL);
 	CHECK(config.uses_mmio_bus == true);
+	CHECK(MachineConfigGraduatedGateEnabled(config, "NS_M18_DEV_AWACS") == false);
 
 	unsetenv("NS_MMIO_BUS");
 	unsetenv("NS_M18_HEAVY_68K");
