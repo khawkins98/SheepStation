@@ -271,11 +271,18 @@ static void openV3Item(const UcCatalogItem *item)
                      ((OSType)item->creator[2] << 8) |
                      ((OSType)item->creator[3]);
     FSSpec tmpl, existing;
+    int added = 0;
     if (uc_find_template_spec(&tmpl)) {
         if (FSMakeFSSpec(tmpl.vRefNum, tmpl.parID, title_pstr, &existing) == fnfErr) {
-            (void)uc_clone_app_stub(&tmpl, item, tmpl.vRefNum, tmpl.parID);
+            added = uc_clone_app_stub(&tmpl, item, tmpl.vRefNum, tmpl.parID);
         }
     }
+    if (added) {
+        snprintf(v3Status, sizeof v3Status, "Added shortcut & opening %.48s...", item->title);
+    } else {
+        snprintf(v3Status, sizeof v3Status, "Opening %.60s...", item->title);
+    }
+    InvalRect(&window->portRect);
     openShortcut(title_pstr, creator);
 }
 
@@ -325,7 +332,8 @@ static void pollV3Store(void)
                     if (uc_find_template_spec(&tmpl)) {
                         (void)uc_clone_app_stub(&tmpl, &cloned, tmpl.vRefNum, tmpl.parID);
                     }
-                    snprintf(v3Status, sizeof v3Status, "Installed %.60s", cloned.title);
+                    snprintf(v3Status, sizeof v3Status, "Installed %.44s (shortcut added)",
+                             cloned.title);
                 } else {
                     size_t rlen = strlen(v3InstallTitle);
                     if (uc_valid_hfs_title(v3InstallTitle, rlen) && uc_find_template_spec(&tmpl)) {
@@ -337,7 +345,8 @@ static void pollV3Store(void)
                             (void)FSpDelete(&rm_spec);
                         }
                     }
-                    snprintf(v3Status, sizeof v3Status, "Removed %.60s", v3InstallTitle);
+                    snprintf(v3Status, sizeof v3Status, "Removed %.48s from Linux",
+                             v3InstallTitle);
                 }
             } else {
                 snprintf(v3Status, sizeof v3Status, "Failed: %.72s",
@@ -766,9 +775,15 @@ static void draw(void)
             text(24, y + 20, v3Items[idx].title);
             TextFont(3);
             TextSize(10);
-            text(24, y + 36, v3Items[idx].installed
-                                 ? (v3Items[idx].flatpak_id[0] ? v3Items[idx].flatpak_id : "Built-in")
-                                 : v3Items[idx].flatpak_id);
+            char sub[64];
+            if (v3Items[idx].installed) {
+                snprintf(sub, sizeof sub, "%s",
+                         v3Items[idx].flatpak_id[0] ? "Installed from Flathub"
+                                                    : "Pre-installed in Linux");
+            } else {
+                snprintf(sub, sizeof sub, "Flathub: %.48s", v3Items[idx].flatpak_id);
+            }
+            text(24, y + 36, sub);
         }
         RGBForeColor(&gray);
         MoveTo(16, 274);
@@ -972,8 +987,13 @@ static void mouse(EventRecord *event)
                                  v3Items[idx].flatpak_id);
                         snprintf(v3InstallTitle, sizeof v3InstallTitle, "%s", v3Items[idx].title);
                         v3InstallPending = 1;
-                        snprintf(v3Status, sizeof v3Status, "%s %.56s...",
-                                 v3InstallOp ? "Installing" : "Removing", v3Items[idx].title);
+                        if (v3InstallOp) {
+                            snprintf(v3Status, sizeof v3Status,
+                                     "Downloading & installing %.40s...", v3Items[idx].title);
+                        } else {
+                            snprintf(v3Status, sizeof v3Status,
+                                     "Removing %.48s from Linux...", v3Items[idx].title);
+                        }
                         syncV3Controls();
                         InvalRect(&window->portRect);
                         break;

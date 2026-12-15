@@ -176,14 +176,13 @@ you own (mode 0700). Keep the checkout in place after preparation.
 
 ```bash
 umask 077
-apps="$PWD/SheepShaver/tools/unclassic/applications"
+unclassic="$PWD/SheepShaver/tools/unclassic"
 target="$LAB/unclassic-gui-build"
-installer="$LAB/Unclassic"
+kit="$LAB/unclassic-kit"
+bash "$unclassic/applications/build.sh" "$kit" "$RETRO68_TOOLCHAIN"
+python3 "$unclassic/debian/provision.py" --out "$kit/debian" --build "$kit"
 (cd SheepStation && pnpm install --frozen-lockfile && pnpm vite:build && cd src-tauri &&
     cargo build --locked --release --features unclassic-dev --target-dir "$target") || exit 1
-/opt/homebrew/bin/python3 -I "$apps/prepare_kit.py" \
-    --source "$work" --destination "$installer" --gui "$target/release/silicon-sheep" \
-    --boot "$LAB/boot" --live "$ISO" --system "$SYSTEM" --system-sha256 "$SYSTEM_SHA256"
 ```
 
 The helper reads `site.tar` and its `site.pin` from the build. The pin must

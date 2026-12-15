@@ -5,24 +5,29 @@ UnClassic is a local Reverse Classic experiment. An application running inside M
 The [New Mac Setup Assistant](UNCLASSIC-SETUP.md) selects UnClassic by
 default for fresh Mac OS 9.2.2 installations in the prepared development
 kit. Existing Macs and ordinary builds without that kit stay unchanged.
-Standalone runs use the unified `FE67` v3 + `uc-mux` + `wayvnc` path
-(`applications/shared.py --mux ...`) and generic `UnclassicApp.bin` shortcuts.
-Isolated Milestone 0 `mousepad/launch.py`, `waylinux/`, and single-purpose Go
-draw/helper demos have been retired.
+Standalone runs use the unified `FE67` v3 + `uc-mux` + `wayvnc` path under
+[uc-supervisor](../../SheepShaver/tools/unclassic/supervisor/src/main.rs) and
+self-cloning [UnclassicApp.bin](../../SheepShaver/tools/unclassic/applications/mac/calc.c) shortcuts.
+Isolated Milestone 0/1 prototypes (`mousepad/`, `waylinux/`, Alpine `shared.py` / `rfb_relay.py`,
+and single-purpose Go draw/helper demos) have been retired.
 
 ## How a session fits together
 
 In shared sessions, the generic Mac application (`UnclassicApp.bin`) owns its
-Toolbox window, QuickDraw `GWorld` backing buffer, and menus. The host chooses
-which approved channels and `MUX_MANIFEST` applications exist before boot and
-multiplexes graphical sessions over a single framed `uc.mux` virtio-serial port.
-Inside Linux, `uc-mux` launches one private unprivileged user, Sway compositor
-(`xwayland disable`), and `wayvnc` server per open application (`session_id`,
-`epoch`). On the host, `rfb_relay.py` terminates RFB, byte-swaps LE pixels to
-Mac big-endian `k32ARGBPixelFormat` (or RGB555 BE), translates ADB virtual
-keycodes and raw modifiers to X11 KeySyms, gates clipboard transfers behind
-explicit user Copy/Paste, and delivers coalesced dirty rectangles straight
-into each guest application's registered buffer via `FE67` v3 `Acquire`.
+Toolbox window, QuickDraw `GWorld` backing buffer, and menus. The Debian 13 +
+Flatpak appliance ([provision.py](../../SheepShaver/tools/unclassic/debian/provision.py),
+[uc-pkgd](../../SheepShaver/tools/unclassic/applications/pkgd/main.go)) installs
+and manages approved applications and multiplexes graphical sessions over a framed
+`uc.mux` virtio-serial port. Inside Linux, [uc-mux](../../SheepShaver/tools/unclassic/applications/mux/main.go)
+launches one private unprivileged user, Sway compositor (`xwayland disable`), and
+`wayvnc` server per open application (`session_id`, `epoch`). On the host,
+[uc-supervisor](../../SheepShaver/tools/unclassic/supervisor/src/rfb.rs) terminates
+RFB, byte-swaps LE pixels to Mac big-endian `k32ARGBPixelFormat` (or RGB555 BE),
+translates ADB virtual keycodes and raw modifiers to X11 KeySyms, gates
+clipboard transfers behind explicit user Copy/Paste, runs the host-enforced
+[uc-egress](../../SheepShaver/tools/unclassic/applications/egress/main.go) firewall,
+and delivers coalesced dirty rectangles into each guest application's registered
+buffer via `FE67` v3 `Acquire`.
 
 ```text
 Mac OS 9 apps (`UnclassicApp.bin`) <-> SheepStation (`FE67` v3 `uc3` + `S`/`T`/`D`)
