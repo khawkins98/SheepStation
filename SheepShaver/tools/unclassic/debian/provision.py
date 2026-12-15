@@ -162,10 +162,12 @@ After=systemd-udevd.service local-fs.target unclassic-audio.service
 
 [Service]
 Type=simple
+RuntimeDirectory=uc-sessions
+RuntimeDirectoryMode=0755
 ExecStart=/usr/local/bin/uc-mux \\
     --port /dev/virtio-ports/uc.mux \\
     --manifest /etc/unclassic/manifest.json \\
-    --sess-root /var/lib/uc-sessions \\
+    --sess-root /run/uc-sessions \\
     --homes-root /var/lib/unclassic/homes \\
     --audio-dir /run/unclassic-audio
 Restart=on-failure

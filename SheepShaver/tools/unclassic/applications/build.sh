@@ -14,6 +14,9 @@ cd "$(dirname "$0")"
 cmake -S mac -B "$out/build" -DCMAKE_TOOLCHAIN_FILE="$toolchain"
 cmake --build "$out/build"
 (cd egress && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/uc-egress" .)
+(cd ../supervisor && PATH="$HOME/.cargo/bin:$PATH" cargo build --offline --release --target-dir "$out/supervisor-target")
+cp "$out/supervisor-target/release/uc-supervisor" "$out/uc-supervisor"
+chmod 755 "$out/uc-supervisor"
 export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 (cd mux && go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/uc-mux" .)
 (cd pkgd && go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$out/uc-pkgd" .)
@@ -22,4 +25,4 @@ export GOOS=linux GOARCH=arm64 CGO_ENABLED=0
 for v in 1 2; do
     (cd notes && go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$v" -o "$out/Notes-$v" .)
 done
-(cd "$out" && shasum -a256 uc-egress uc-mux uc-pkgd terminal volume Notes-{1,2} build/{VolumeShare,SoftwareCenter,Terminal,LinuxNotes,UnclassicApp}.bin > pins)
+(cd "$out" && shasum -a256 uc-egress uc-supervisor uc-mux uc-pkgd terminal volume Notes-{1,2} build/{VolumeShare,SoftwareCenter,Terminal,LinuxNotes,UnclassicApp}.bin > pins)

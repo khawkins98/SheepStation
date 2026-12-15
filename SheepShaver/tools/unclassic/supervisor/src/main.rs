@@ -1,0 +1,371 @@
+//! uc-supervisor: standalone Rust host supervisor for Debian 13 + uc3 + RFB 003.008.
+
+mod icons;
+mod keys;
+mod pixel;
+mod pkgd;
+mod protocol;
+mod rfb;
+mod vm;
+
+use crate::pkgd::{GuestManifest, ManifestEntry};
+use crate::rfb::{bind_uc3_listener, MuxSupervisor, SupervisorConfig};
+use crate::vm::{RunningAppliance, VmConfig};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct Args {
+    appliance: PathBuf,
+    build: PathBuf,
+    runtime_dir: PathBuf,
+    audio: bool,
+    online: bool,
+    auto_approve_install: bool,
+    verify_live: bool,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut appliance: Option<PathBuf> = None;
+    let mut build: Option<PathBuf> = None;
+    let mut runtime_dir: Option<PathBuf> = None;
+    let mut audio = true;
+    let mut online = true;
+    let mut auto_approve_install = false;
+    let mut verify_live = false;
+
+    let mut it = std::env::args().skip(1);
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--appliance" => appliance = Some(PathBuf::from(it.next().ok_or("missing --appliance")?)),
+            "--build" => build = Some(PathBuf::from(it.next().ok_or("missing --build")?)),
+            "--runtime-dir" => {
+                runtime_dir = Some(PathBuf::from(it.next().ok_or("missing --runtime-dir")?))
+            }
+            "--audio" => audio = true,
+            "--no-audio" => audio = false,
+            "--offline" => online = false,
+            "--auto-approve-install" => auto_approve_install = true,
+            "--verify-live" => verify_live = true,
+            other => return Err(format!("unknown flag {other}")),
+        }
+    }
+    Ok(Args {
+        appliance: appliance.ok_or("--appliance is required")?,
+        build: build.ok_or("--build is required")?,
+        runtime_dir: runtime_dir.ok_or("--runtime-dir is required")?,
+        audio,
+        online,
+        auto_approve_install,
+        verify_live,
+    })
+}
+
+fn default_manifest() -> GuestManifest {
+    let mut apps = BTreeMap::new();
+    for (id, exe, pkg, args) in [
+        (
+            "firefox",
+            "/usr/bin/firefox-esr",
+            "firefox-esr",
+            Some(vec!["-no-remote".into(), "-profile".into(), "{HOME}/profile".into()]),
+        ),
+        ("geany", "/usr/bin/geany", "geany", None),
+        ("terminal", "/usr/bin/unclassic-terminal", "unclassic-terminal", None),
+        ("volume", "/usr/bin/unclassic-volume", "unclassic-volume", None),
+        ("notes-1", "/usr/bin/unclassic-notes-1", "unclassic-notes", None),
+        ("notes-2", "/usr/bin/unclassic-notes-2", "unclassic-notes", None),
+    ] {
+        apps.insert(
+            id.to_string(),
+            ManifestEntry {
+                executable: Some(exe.to_string()),
+                args,
+                package: Some(pkg.to_string()),
+                flatpak_id: None,
+            },
+        );
+    }
+    GuestManifest { apps }
+}
+
+static STOP_FLAG: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_sig: libc::c_int) {
+    STOP_FLAG.store(true, Ordering::SeqCst);
+}
+
+fn run_live_self_verify(rt_dir: &Path, sup: &mut MuxSupervisor) -> Result<(), String> {
+    use crate::protocol::{
+        pack_host_msg, pop_reply_msg, UC3H_CLOSE, UC3H_CLOSED, UC3H_FRAME, UC3H_INSTALL_REPLY,
+        UC3H_INSTALL_REQ, UC3H_LIST, UC3H_LIST_REPLY, UC3H_OPEN, UC3H_PAUSE, UC3H_PRESENT,
+        UC3H_RESIZE, UC3H_RESIZED,
+    };
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    let uc3_path = rt_dir.join("uc3");
+    let step_until = |sup: &mut MuxSupervisor,
+                      cli: &mut UnixStream,
+                      buf: &mut Vec<u8>,
+                      pred: &dyn Fn(&crate::protocol::HostMsg) -> bool,
+                      wait: Duration|
+     -> Result<crate::protocol::HostMsg, String> {
+        let deadline = Instant::now() + wait;
+        let _ = cli.set_nonblocking(true);
+        let mut tmp = [0u8; 65536];
+        while Instant::now() < deadline {
+            sup.step(20)?;
+            let mut got_eof = false;
+            loop {
+                match cli.read(&mut tmp) {
+                    Ok(0) => {
+                        got_eof = true;
+                        break;
+                    }
+                    Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(format!("read uc3: {e}")),
+                }
+            }
+            while let Some(msg) = pop_reply_msg(buf).map_err(|e| e.to_string())? {
+                if pred(&msg) {
+                    return Ok(msg);
+                }
+            }
+            if got_eof {
+                return Err("uc3 closed unexpectedly".into());
+            }
+        }
+        Err("timed out waiting for expected uc3 reply".into())
+    };
+
+    // 1. Control channel: UC3H_LIST + UC3H_INSTALL_REQ(org.gnome.Calculator)
+    let mut ctrl = UnixStream::connect(&uc3_path).map_err(|e| e.to_string())?;
+    let mut cbuf = Vec::new();
+    ctrl.write_all(&pack_host_msg(UC3H_LIST, 0, &[]))
+        .map_err(|e| e.to_string())?;
+    let list_rep = step_until(
+        sup,
+        &mut ctrl,
+        &mut cbuf,
+        &|m| m.msg_type == UC3H_LIST_REPLY,
+        Duration::from_secs(15),
+    )?;
+    println!(
+        "VERIFY_LIST count={} bytes={}",
+        list_rep.flags,
+        list_rep.payload.len()
+    );
+
+    let fp = b"org.gnome.Calculator";
+    let mut ireq = vec![1u8, fp.len() as u8];
+    ireq.extend_from_slice(fp);
+    ctrl.write_all(&pack_host_msg(UC3H_INSTALL_REQ, 0, &ireq))
+        .map_err(|e| e.to_string())?;
+    let irep = step_until(
+        sup,
+        &mut ctrl,
+        &mut cbuf,
+        &|m| m.msg_type == UC3H_INSTALL_REPLY,
+        Duration::from_secs(180),
+    )?;
+    if irep.flags != 0 || irep.payload.first() != Some(&1) {
+        return Err(format!("UC3H_INSTALL_REQ failed: flags={}", irep.flags));
+    }
+    println!(
+        "VERIFY_INSTALL_REPLY ok payload_bytes={}",
+        irep.payload.len()
+    );
+
+    // 2. Graphical open + frame + resize + close for both Geany and Flatpak Calculator.
+    for app in ["geany", "org.gnome.calculator"] {
+        let mut s = UnixStream::connect(&uc3_path).map_err(|e| e.to_string())?;
+        let mut sbuf = Vec::new();
+        let ab = app.as_bytes();
+        let mut open_p = Vec::with_capacity(14 + ab.len());
+        open_p.extend_from_slice(&1u32.to_be_bytes());
+        open_p.extend_from_slice(&1u32.to_be_bytes());
+        open_p.extend_from_slice(&640u16.to_be_bytes());
+        open_p.extend_from_slice(&480u16.to_be_bytes());
+        open_p.push(32);
+        open_p.push(ab.len() as u8);
+        open_p.extend_from_slice(ab);
+        s.write_all(&pack_host_msg(UC3H_OPEN, 0, &open_p))
+            .map_err(|e| e.to_string())?;
+
+        let frame = step_until(
+            sup,
+            &mut s,
+            &mut sbuf,
+            &|m| m.msg_type == UC3H_FRAME || m.msg_type == UC3H_CLOSED,
+            Duration::from_secs(30),
+        )?;
+        if frame.msg_type != UC3H_FRAME {
+            return Err(format!("app {app} closed before first frame"));
+        }
+        let rev = u32::from_be_bytes([
+            frame.payload[0],
+            frame.payload[1],
+            frame.payload[2],
+            frame.payload[3],
+        ]);
+        // First pixel bytes live after 20-byte header inside UC3H_FRAME payload (12 + 8).
+        println!(
+            "VERIFY_FRAME app={app} rev={rev} bytes={} px0={:02x?}",
+            frame.payload.len(),
+            &frame.payload[20..24.min(frame.payload.len())]
+        );
+        s.write_all(&pack_host_msg(UC3H_PRESENT, 0, &rev.to_be_bytes()))
+            .map_err(|e| e.to_string())?;
+
+        if app == "geany" {
+            let mut rsz = [0u8; 6];
+            rsz[0..2].copy_from_slice(&720u16.to_be_bytes());
+            rsz[2..4].copy_from_slice(&520u16.to_be_bytes());
+            rsz[4] = 32;
+            s.write_all(&pack_host_msg(UC3H_RESIZE, 1, &rsz))
+                .map_err(|e| e.to_string())?;
+            let rrep = step_until(
+                sup,
+                &mut s,
+                &mut sbuf,
+                &|m| m.msg_type == UC3H_RESIZED,
+                Duration::from_secs(10),
+            )?;
+            let rw = u16::from_be_bytes([rrep.payload[0], rrep.payload[1]]);
+            let rh = u16::from_be_bytes([rrep.payload[2], rrep.payload[3]]);
+            println!("VERIFY_RESIZED app={app} size={rw}x{rh}");
+
+            s.write_all(&pack_host_msg(UC3H_PAUSE, 0, &[1]))
+                .map_err(|e| e.to_string())?;
+            s.write_all(&pack_host_msg(UC3H_PAUSE, 0, &[0]))
+                .map_err(|e| e.to_string())?;
+        }
+        s.write_all(&pack_host_msg(UC3H_CLOSE, 0, &[]))
+            .map_err(|e| e.to_string())?;
+        let drain_until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < drain_until {
+            sup.step(20)?;
+        }
+    }
+
+    // 3. Uninstall org.gnome.Calculator cleanly.
+    let mut ureq = vec![0u8, fp.len() as u8];
+    ureq.extend_from_slice(fp);
+    ctrl.write_all(&pack_host_msg(UC3H_INSTALL_REQ, 0, &ureq))
+        .map_err(|e| e.to_string())?;
+    let urep = step_until(
+        sup,
+        &mut ctrl,
+        &mut cbuf,
+        &|m| m.msg_type == UC3H_INSTALL_REPLY,
+        Duration::from_secs(60),
+    )?;
+    if urep.flags != 0 || urep.payload.first() != Some(&1) {
+        return Err(format!("uninstall failed: flags={}", urep.flags));
+    }
+    println!("UC_SUPERVISOR_LIVE_VERIFY_PASS=1");
+    Ok(())
+}
+
+fn main() {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("uc-supervisor: {e}");
+            std::process::exit(2);
+        }
+    };
+    unsafe {
+        libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
+    }
+
+    let vm = RunningAppliance::boot(&VmConfig {
+        appliance_dir: args.appliance.clone(),
+        build_dir: args.build.clone(),
+        runtime_dir: args.runtime_dir.clone(),
+        audio: args.audio,
+        online: args.online,
+        ram_mb: 1536,
+        cpus: 4,
+    })
+    .unwrap_or_else(|e| {
+        eprintln!("uc-supervisor boot error: {e}");
+        std::process::exit(1);
+    });
+    if !vm.pkg_hello.ok || !vm.pkg_hello.distro.contains("debian 13") {
+        eprintln!("uc-supervisor unexpected guest distro: {}", vm.pkg_hello.distro);
+        std::process::exit(1);
+    }
+    eprintln!(
+        "uc-supervisor guest ready mux_hello={:?} distro={:?} zram={} audio={}",
+        vm.mux_hello, vm.pkg_hello.distro, vm.pkg_hello.zram_active, vm.pkg_hello.audio_ready
+    );
+
+    let (uc3_path, listener) = bind_uc3_listener(&args.runtime_dir).unwrap_or_else(|e| {
+        eprintln!("uc-supervisor listener error: {e}");
+        std::process::exit(1);
+    });
+    let mux_clone = vm.mux_stream.try_clone().unwrap_or_else(|e| {
+        eprintln!("uc-supervisor mux clone: {e}");
+        std::process::exit(1);
+    });
+    let mut sup = MuxSupervisor::new(
+        listener,
+        mux_clone,
+        vm.pkg_socket.clone(),
+        SupervisorConfig {
+            state_dir: args.runtime_dir.clone(),
+            auto_approve_install: args.auto_approve_install,
+            manifest: default_manifest(),
+        },
+    )
+    .unwrap_or_else(|e| {
+        eprintln!("uc-supervisor init error: {e}");
+        std::process::exit(1);
+    });
+
+    if args.verify_live {
+        if let Err(e) = run_live_self_verify(&args.runtime_dir, &mut sup) {
+            eprintln!("uc-supervisor live verify failed: {e}");
+            let _ = std::fs::remove_file(&uc3_path);
+            drop(vm);
+            std::process::exit(1);
+        }
+        let _ = std::fs::remove_file(&uc3_path);
+        drop(vm);
+        return;
+    }
+
+    // Watch stdin EOF (Tauri lifecycle ownership contract) cleanly on a helper thread.
+    let eof_flag = Arc::new(AtomicBool::new(false));
+    let eof_watch = Arc::clone(&eof_flag);
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 64];
+        let mut stdin = std::io::stdin();
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) | Err(_) => {
+                    eof_watch.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Ok(_) => {}
+            }
+        }
+    });
+
+    println!("READY {}", args.runtime_dir.display());
+    while !STOP_FLAG.load(Ordering::SeqCst) && !eof_flag.load(Ordering::SeqCst) {
+        if let Err(e) = sup.step(50) {
+            eprintln!("uc-supervisor loop ended: {e}");
+            break;
+        }
+    }
+    let _ = std::fs::remove_file(&uc3_path);
+    drop(vm);
+}

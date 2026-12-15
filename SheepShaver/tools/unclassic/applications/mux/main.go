@@ -813,6 +813,7 @@ func (ls *linuxStarter) Start(
 	}
 	_ = os.Chmod(ls.sessRoot, 0755)
 	sessDir := filepath.Join(ls.sessRoot, fmt.Sprintf("%d-%d", channelID, epoch))
+	_ = os.RemoveAll(sessDir)
 	runDir := filepath.Join(sessDir, "run")
 	tmpDir := filepath.Join(sessDir, "tmp")
 	ephemeralDirs := []string{sessDir, runDir, tmpDir}
@@ -972,8 +973,9 @@ func (ls *linuxStarter) Start(
 		"wayvnc",
 		"--output=HEADLESS-1",
 		"--render-cursor",
+		"--unix-socket",
 		"-S", wayvncCtl,
-		"unix:"+wayvncSock,
+		wayvncSock,
 	)
 	if err != nil {
 		return 0, nil, failStart(err)

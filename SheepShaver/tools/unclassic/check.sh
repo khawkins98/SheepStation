@@ -30,3 +30,4 @@ python3 test_supervisor.py
 for module in applications/mux applications/pkgd applications/notes applications/terminal applications/volume; do
     (cd "$module" && go test -count=1 -race ./... && GOOS=linux GOARCH=arm64 go vet ./...)
 done
+(cd supervisor && PATH="$HOME/.cargo/bin:$PATH" cargo test --offline && PATH="$HOME/.cargo/bin:$PATH" cargo clippy --offline --all-targets -- -D dead_code -D unused_imports -D warnings)
