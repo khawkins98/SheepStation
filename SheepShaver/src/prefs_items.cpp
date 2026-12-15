@@ -55,6 +55,9 @@ prefs_desc common_prefs_items[] = {
 	{"ethernet_adapter", TYPE_STRING, false, "guest Ethernet adapter selected by SheepStation"},
 	{"fastappletalk", TYPE_BOOLEAN, false, "shorten AppleTalk router discovery during startup (may miss slow AppleTalk networks)"},
 	{"nosound", TYPE_BOOLEAN, false,    "don't enable sound output"},
+	{"soundin", TYPE_BOOLEAN, false,    "enable .AppleSoundInput microphone capture (default false)"},
+	{"soundindevice", TYPE_STRING, false, "preferred host microphone device name for .AppleSoundInput"},
+	{"soundingain", TYPE_INT32, false,  "sound input boost in percent (100 = none)"},
 	{"nogui", TYPE_BOOLEAN, false,      "skip the settings (prefs editor) window at launch and show guest DebugStr as a host warning; does NOT hide the emulator video window (#1849)"},
 	{"vncserver", TYPE_BOOLEAN, false, "enable VNC server"},
 	{"vncport", TYPE_INT32, false, "VNC server port"},
@@ -127,6 +130,7 @@ void AddPrefsDefaults(void)
 	// slow bridged/VDE AppleTalk networks.
 	PrefsAddBool("fastappletalk", true);
 	PrefsAddBool("nosound", false);
+	PrefsAddBool("soundin", false);
 	PrefsAddBool("nogui", false);
 	PrefsAddBool("vncserver", false);
 	PrefsAddInt32("vncport", 5900);

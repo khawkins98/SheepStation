@@ -2065,16 +2065,21 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
         self.assertEqual(plist["CFBundleIconFile"], "icon.icns")
         self.assertIs(plist["LSUIElement"], False)
         self.assertNotIn("CFBundleDocumentTypes", plist)
+        self.assertTrue(plist["NSMicrophoneUsageDescription"])
+        self.assertTrue(plist["NSCameraUsageDescription"])
 
         bad_plist = dict(plist, LSUIElement=True, LSMinimumSystemVersion="10.7.0",
                          CFBundleIdentifier="com.example.wrong",
-                         CFBundleDocumentTypes=[{"CFBundleTypeExtensions": ["sheepvm"]}])
+                         CFBundleDocumentTypes=[{"CFBundleTypeExtensions": ["sheepvm"]}],
+                         NSMicrophoneUsageDescription="", NSCameraUsageDescription="  ")
         (app / "Contents" / pr.HELPER_PLIST_REL).write_bytes(plistlib.dumps(bad_plist))
         problems = "\n".join(pr.helper_bundle_problems(app))
         self.assertIn("LSUIElement", problems)
         self.assertIn("LSMinimumSystemVersion", problems)
         self.assertIn("CFBundleIdentifier", problems)
         self.assertIn("CFBundleDocumentTypes", problems)
+        self.assertIn("NSMicrophoneUsageDescription", problems)
+        self.assertIn("NSCameraUsageDescription", problems)
 
     def test_sign_app_bottom_up_order_entitlement_isolation_and_no_deep(self):
         app = self._build_fake_app()
@@ -2099,8 +2104,11 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
         for argv, target in zip(calls, targets):
             has_ent = "--entitlements" in argv
             if target in (f"Contents/{pr.HELPER_BINARY_REL}", f"Contents/{pr.HELPER_BUNDLE_REL}"):
-                self.assertTrue(has_ent, f"expected entitlements on {target}: {argv}")
+                self.assertTrue(has_ent, f"expected helper entitlements on {target}: {argv}")
                 self.assertIn(str(pr.HELPER_ENTITLEMENTS), argv)
+            elif target == ".":
+                self.assertTrue(has_ent, f"expected outer entitlements on {target}: {argv}")
+                self.assertIn(str(pr.OUTER_ENTITLEMENTS), argv)
             else:
                 self.assertFalse(has_ent, f"unexpected entitlements on {target}: {argv}")
 
@@ -2114,15 +2122,36 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
             self.assertIn("--timestamp", argv)
             self.assertNotIn("--timestamp=none", argv)
 
-    def test_entitlement_problems_enforces_jit_isolation(self):
+    def test_entitlement_problems_enforces_jit_and_media_isolation(self):
         self.assertEqual(pr.JIT_ENTITLEMENT_KEY, "com.apple.security.cs.allow-jit")
         helper_ents = plistlib.loads(pr.HELPER_ENTITLEMENTS.read_bytes())
-        self.assertEqual(helper_ents, {"com.apple.security.cs.allow-jit": True})
+        self.assertEqual(helper_ents, {
+            "com.apple.security.cs.allow-jit": True,
+            "com.apple.security.device.audio-input": True,
+            "com.apple.security.device.camera": True,
+        })
+        outer_ents = plistlib.loads(pr.OUTER_ENTITLEMENTS.read_bytes())
+        self.assertEqual(outer_ents, {
+            "com.apple.security.device.audio-input": True,
+            "com.apple.security.device.camera": True,
+        })
 
         app = self._build_fake_app()
+        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
+            "NSMicrophoneUsageDescription": "mic",
+            "NSCameraUsageDescription": "cam",
+        }, fmt=plistlib.FMT_XML))
+        self.assertEqual(pr.media_usage_problems(app), [])
+        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({}, fmt=plistlib.FMT_XML))
+        usage_probs = "\n".join(pr.media_usage_problems(app))
+        self.assertIn("NSMicrophoneUsageDescription", usage_probs)
+        self.assertIn("NSCameraUsageDescription", usage_probs)
+
+        helper_xml = plistlib.dumps(helper_ents, fmt=plistlib.FMT_XML).decode()
+        outer_xml = plistlib.dumps(outer_ents, fmt=plistlib.FMT_XML).decode()
         jit_xml = plistlib.dumps({pr.JIT_ENTITLEMENT_KEY: True}, fmt=plistlib.FMT_XML).decode()
         broad_xml = plistlib.dumps({
-            pr.JIT_ENTITLEMENT_KEY: True,
+            **helper_ents,
             pr.DISALLOWED_JIT_ENTITLEMENT_KEY: True,
         }, fmt=plistlib.FMT_XML).decode()
         empty_xml = plistlib.dumps({}, fmt=plistlib.FMT_XML).decode()
@@ -2135,35 +2164,41 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
             return runner
 
         ok_map = {
-            f"Contents/{pr.HELPER_BINARY_REL}": jit_xml,
-            f"Contents/{pr.HELPER_BUNDLE_REL}": jit_xml,
+            ".": outer_xml,
+            "Contents/MacOS/SheepStation": outer_xml,
+            f"Contents/{pr.HELPER_BINARY_REL}": helper_xml,
+            f"Contents/{pr.HELPER_BUNDLE_REL}": helper_xml,
         }
         self.assertEqual(pr.entitlement_problems(app, runner=make_runner(ok_map)), [])
 
         # Helper carrying broadened allow-unsigned-executable-memory must be rejected.
-        broad_helper = {
-            f"Contents/{pr.HELPER_BINARY_REL}": broad_xml,
-            f"Contents/{pr.HELPER_BUNDLE_REL}": jit_xml,
-        }
+        broad_helper = dict(ok_map, **{f"Contents/{pr.HELPER_BINARY_REL}": broad_xml})
         problems_broad = pr.entitlement_problems(app, runner=make_runner(broad_helper))
         self.assertTrue(any("allow-unsigned-executable-memory" in p for p in problems_broad), problems_broad)
 
         # Outer app carrying JIT entitlement must be rejected.
-        bad_outer = dict(ok_map, **{"Contents/MacOS/SheepStation": jit_xml})
+        bad_outer = dict(ok_map, **{"Contents/MacOS/SheepStation": helper_xml})
         problems = pr.entitlement_problems(app, runner=make_runner(bad_outer))
-        self.assertTrue(any("must not carry" in p for p in problems), problems)
+        self.assertTrue(any("must not carry" in p and "allow-jit" in p for p in problems), problems)
 
-        # unar or Python Mach-Os carrying JIT entitlement must be rejected too.
+        # Outer app lacking audio-input or camera entitlement must be rejected.
+        missing_outer_media = dict(ok_map, **{".": empty_xml})
+        problems_media = pr.entitlement_problems(app, runner=make_runner(missing_outer_media))
+        self.assertTrue(any("audio-input" in p for p in problems_media), problems_media)
+        self.assertTrue(any("camera" in p for p in problems_media), problems_media)
+
+        # unar or Python Mach-Os carrying any JIT or media entitlement must be rejected.
         bad_unar = dict(ok_map, **{"Contents/MacOS/unar": jit_xml})
         problems_unar = pr.entitlement_problems(app, runner=make_runner(bad_unar))
         self.assertTrue(any("Contents/MacOS/unar must not carry" in p for p in problems_unar), problems_unar)
 
-        bad_python = dict(ok_map, **{"Contents/Resources/python/bin/python3.13": jit_xml})
+        bad_python = dict(ok_map, **{"Contents/Resources/python/bin/python3.13": outer_xml})
         problems_py = pr.entitlement_problems(app, runner=make_runner(bad_python))
         self.assertTrue(any("python3.13 must not carry" in p for p in problems_py), problems_py)
 
-        # Helper missing JIT entitlement must be rejected.
-        missing_helper = {f"Contents/{pr.HELPER_BUNDLE_REL}": jit_xml}
+        # Helper missing JIT or media entitlement must be rejected.
+        missing_helper = dict(ok_map)
+        missing_helper[f"Contents/{pr.HELPER_BINARY_REL}"] = empty_xml
         problems = pr.entitlement_problems(app, runner=make_runner(missing_helper))
         self.assertTrue(any("lacks" in p for p in problems), problems)
 
@@ -2314,6 +2349,8 @@ class Gplv2LicenceGuard(unittest.TestCase):
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": "SheepStation",
             "LSMinimumSystemVersion": pr.RELEASE_MACOS_TARGET,
+            "NSMicrophoneUsageDescription": pr.MICROPHONE_USAGE_DESCRIPTION,
+            "NSCameraUsageDescription": pr.CAMERA_USAGE_DESCRIPTION,
             "CFBundleDocumentTypes": [
                 {
                     "CFBundleTypeExtensions": ["sheepstation"],
@@ -2396,14 +2433,22 @@ class Gplv2LicenceGuard(unittest.TestCase):
     def test_verify_app_passes_clean_without_vnc_and_fails_on_mutations(self):
         app, macho_graph, ssl_sources = self._build_clean_without_vnc_app()
         contents = app / "Contents"
-        jit_xml = plistlib.dumps({pr.JIT_ENTITLEMENT_KEY: True}, fmt=plistlib.FMT_XML).decode()
+        helper_ents = plistlib.loads(pr.HELPER_ENTITLEMENTS.read_bytes())
+        outer_ents = plistlib.loads(pr.OUTER_ENTITLEMENTS.read_bytes())
+        helper_xml = plistlib.dumps(helper_ents, fmt=plistlib.FMT_XML).decode()
+        outer_xml = plistlib.dumps(outer_ents, fmt=plistlib.FMT_XML).decode()
         empty_xml = plistlib.dumps({}, fmt=plistlib.FMT_XML).decode()
 
         def run_subproc(argv, **_kw):
             if argv[0] == "codesign" and "-d" in argv:
                 target = Path(argv[-1])
-                is_helper = target in (contents / pr.HELPER_BINARY_REL, contents / pr.HELPER_BUNDLE_REL)
-                return subprocess.CompletedProcess(argv, 0, stdout=jit_xml if is_helper else empty_xml, stderr="")
+                if target in (contents / pr.HELPER_BINARY_REL, contents / pr.HELPER_BUNDLE_REL):
+                    payload = helper_xml
+                elif target in (app, contents / "MacOS" / "SheepStation"):
+                    payload = outer_xml
+                else:
+                    payload = empty_xml
+                return subprocess.CompletedProcess(argv, 0, stdout=payload, stderr="")
             if argv[0] == "codesign" and "--verify" in argv:
                 return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
             if argv[0] == str(contents / "MacOS" / "unar"):

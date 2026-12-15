@@ -55,11 +55,18 @@ static inline uint8 *hle_guest_span(int site, uint32 addr, uint32 len)
 		return Mac2HostAddr(addr);
 	return ns_hle_guest_span(site, addr, len);
 }
+static inline uint8 *hle_guest_span_access(int site, uint32 addr, uint32 len, int access)
+{
+	if (len == 0 || !ns_m18_hle_guest_buffer_xlate_on())
+		return Mac2HostAddr(addr);
+	return ns_hle_guest_span_access(site, addr, len, access);
+}
 #else
 #define NS_HLE_SITE(s) 0
 static inline bool hle_guest_fields_ok(int, uint32, uint32) { return true; }
 static inline bool hle_guest_fields_ok_access(int, uint32, uint32, int) { return true; }
 static inline uint8 *hle_guest_span(int, uint32 addr, uint32) { return Mac2HostAddr(addr); }
+static inline uint8 *hle_guest_span_access(int, uint32 addr, uint32, int) { return Mac2HostAddr(addr); }
 #endif
 
 #endif

@@ -54,11 +54,35 @@ enum { KERNEL_DATA_BASE = 0x68ffe000u, KERNEL_DATA2_BASE = 0x5fffe000u, KERNEL_A
 inline void idle_resume(void) {}
 """,
     "audio.h": r"""#pragma once
+#include <cstddef>
+#include <cstdio>
+#include <string>
 inline bool g_test_main_mute = false;
 inline bool g_test_host_rpc_quiet = false;
+inline bool g_test_soundin_feature = true;
+inline bool g_test_mic_enabled = false;
+inline bool g_test_cam_enabled = false;
+inline std::string g_test_mic_device;
+inline std::string g_test_cam_device;
 inline void audio_set_main_mute(bool v) { g_test_main_mute = v; }
 inline void audio_set_host_rpc_quiet(bool v) { g_test_host_rpc_quiet = v; }
 inline bool audio_get_host_rpc_quiet(void) { return g_test_host_rpc_quiet; }
+inline bool SoundInFeatureEnabled(void) { return g_test_soundin_feature; }
+inline bool audio_in_set_runtime_capture(bool mic_on, const char *mic_dev, bool cam_on, const char *cam_dev) {
+    g_test_mic_enabled = mic_on;
+    g_test_mic_device = mic_dev ? mic_dev : "";
+    g_test_cam_enabled = cam_on;
+    g_test_cam_device = cam_dev ? cam_dev : "";
+    return true;
+}
+inline void audio_in_get_runtime_capture(bool *mic_on, bool *mic_active, char *mic_dev, size_t mic_cap,
+                                         bool *cam_on, char *cam_dev, size_t cam_cap) {
+    if (mic_on) *mic_on = g_test_mic_enabled;
+    if (mic_active) *mic_active = g_test_mic_enabled;
+    if (mic_dev && mic_cap) std::snprintf(mic_dev, mic_cap, "%s", g_test_mic_device.c_str());
+    if (cam_on) *cam_on = g_test_cam_enabled;
+    if (cam_dev && cam_cap) std::snprintf(cam_dev, cam_cap, "%s", g_test_cam_device.c_str());
+}
 """,
     "video.h": r"""#pragma once
 #include <cstddef>

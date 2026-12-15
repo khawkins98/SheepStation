@@ -14195,3 +14195,31 @@ records:
     added: "2026-12-14"
     superseded_by: null
     receipt: "[L5-FRAME-MODE] mode=... requested=... at init; [L5-FRAME-METRICS] mode=... frames=... dirty_pixels=... lock_us_total=... cow_faults=... page_faults=... at shutdown"
+  - name: "NS_SOUND_INPUT"
+    source_anchor: "shared/audio.cpp:SoundInFeatureEnabled"
+    purpose: "Opt-in .AppleSoundInput driver replacement and SDL3 microphone capture (default off unless pref 'soundin' is true or literal '1'). Patches both legacy DRVR -16501/-16500 and Mac OS 9.2.2 DRVR id=4 name '.AppleSoundInput' (#11, #78)."
+    default: "0 (unset; .AppleSoundInput stays unpatched and host capture disabled)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[SOUNDIN]"
+    output_marker_source_file: "SheepShaver/src/rsrc_patches.cpp"
+    lane_visibility: "shared/audio.cpp (SoundInFeatureEnabled, SoundIn* HLE handlers), SheepShaver/src/rsrc_patches.cpp (CheckLoad), shared/SDL/audio_sdl3.cpp"
+    blind_to: "SDL2 builds and boots where neither pref 'soundin' nor NS_SOUND_INPUT=1 was set at startup"
+    issue: "#11"
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "[SOUNDIN] Patched DRVR .AppleSoundInput (id=... size=...); test_sound_input"
+  - name: "NS_SOUNDIN_TEST_TONE"
+    source_anchor: "shared/SDL/audio_sdl3.cpp:in_test_tone_enabled"
+    purpose: "Deterministic 440 Hz PCM capture generator for offline/CI verification of .AppleSoundInput without host microphone hardware (#11, #78). Literal '1' enables; unset or any other value uses real SDL3 host capture."
+    default: "0 (unset; uses real SDL3 recording device when sound input is enabled)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "shared/SDL/audio_sdl3.cpp (in_start, in_read) when audio_in runtime mic capture is enabled"
+    blind_to: "SDL2 builds and physical microphone hardware paths"
+    issue: "#11"
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "test_sound_input; non-zero big-endian/8-bit PCM delivered to SoundInPrime ioBuffer"

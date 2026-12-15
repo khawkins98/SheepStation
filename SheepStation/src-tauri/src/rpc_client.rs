@@ -73,6 +73,10 @@ pub const METHOD_GET_SNAPSHOT_STATUS: i32 = 66;
 pub const METHOD_SET_SEAMLESS: i32 = 67;
 #[allow(dead_code)]
 pub const METHOD_GET_SEAMLESS: i32 = 68;
+#[allow(dead_code)]
+pub const METHOD_SET_MEDIA_CAPTURE: i32 = 69;
+#[allow(dead_code)]
+pub const METHOD_GET_MEDIA_CAPTURE: i32 = 70;
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
@@ -119,6 +123,42 @@ pub struct SaveSnapshotReply {
 pub struct SnapshotStatusReply {
     pub restoring: bool,
     pub restore_completed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MediaCaptureStatus {
+    pub mic_enabled: bool,
+    pub mic_active: bool,
+    pub mic_device: String,
+    pub camera_enabled: bool,
+    pub camera_device: String,
+    #[serde(default)]
+    pub restart_required: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct MediaCaptureRpcReply {
+    pub ok: bool,
+    pub mic_enabled: bool,
+    pub mic_active: bool,
+    pub mic_device: String,
+    pub camera_enabled: bool,
+    pub camera_device: String,
+    #[serde(default)]
+    pub restart_required: bool,
+}
+
+impl MediaCaptureRpcReply {
+    fn into_status(self) -> MediaCaptureStatus {
+        MediaCaptureStatus {
+            mic_enabled: self.mic_enabled,
+            mic_active: self.mic_active,
+            mic_device: self.mic_device,
+            camera_enabled: self.camera_enabled,
+            camera_device: self.camera_device,
+            restart_required: self.restart_required,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -548,6 +588,49 @@ impl RpcClient {
         v.get("seamless")
             .and_then(|x| x.as_bool())
             .ok_or_else(|| format!("Invalid get_seamless payload (missing 'seamless' bool): {raw}"))
+    }
+
+    fn write_string_arg(&mut self, value: &str) -> Result<(), String> {
+        self.write_i32(RPC_TYPE_STRING)?;
+        self.write_i32(value.len() as i32)?;
+        self.stream
+            .write_all(value.as_bytes())
+            .map_err(|e| format!("RPC write string: {}", e))
+    }
+
+    pub fn set_media_capture(
+        &mut self,
+        mic_enabled: bool,
+        mic_device: &str,
+        camera_enabled: bool,
+        camera_device: &str,
+    ) -> Result<MediaCaptureStatus, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_SET_MEDIA_CAPTURE)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(if mic_enabled { 1 } else { 0 })?;
+        self.write_string_arg(mic_device)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(if camera_enabled { 1 } else { 0 })?;
+        self.write_string_arg(camera_device)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let parsed: MediaCaptureRpcReply = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid set_media_capture JSON: {}", e))?;
+        if !parsed.ok {
+            return Err(format!("Media capture update rejected: {raw}"));
+        }
+        Ok(parsed.into_status())
+    }
+
+    pub fn get_media_capture(&mut self) -> Result<MediaCaptureStatus, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_GET_MEDIA_CAPTURE)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let parsed: MediaCaptureStatus = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid get_media_capture JSON: {}", e))?;
+        Ok(parsed)
     }
 
     #[allow(dead_code)]
@@ -1654,6 +1737,76 @@ mod tests {
         let schema_err = client2.get_seamless().unwrap_err();
         assert!(schema_err.contains("missing 'seamless' bool"), "got: {schema_err}");
         server2.join().unwrap();
+    }
+
+    #[test]
+    fn set_and_get_media_capture_encode_methods_69_and_70() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let read_i32 = |s: &mut UnixStream| -> i32 {
+                let mut buf = [0u8; 4];
+                s.read_exact(&mut buf).unwrap();
+                i32::from_be_bytes(buf)
+            };
+            let read_str = |s: &mut UnixStream| -> String {
+                assert_eq!(read_i32(s), RPC_TYPE_STRING);
+                let len = read_i32(s) as usize;
+                let mut bytes = vec![0u8; len];
+                s.read_exact(&mut bytes).unwrap();
+                String::from_utf8(bytes).unwrap()
+            };
+            let send_str_reply = |s: &mut UnixStream, reply: &[u8]| {
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+                s.write_all(reply).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+            };
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_SET_MEDIA_CAPTURE);
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_INT32);
+            assert_eq!(read_i32(&mut server_stream), 1);
+            assert_eq!(read_str(&mut server_stream), "USB Mic");
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_INT32);
+            assert_eq!(read_i32(&mut server_stream), 0);
+            assert_eq!(read_str(&mut server_stream), "");
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"ok":true,"mic_enabled":true,"mic_active":false,"mic_device":"USB Mic","camera_enabled":false,"camera_device":"","restart_required":false}"#,
+            );
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_GET_MEDIA_CAPTURE);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"mic_enabled":true,"mic_active":true,"mic_device":"USB Mic","camera_enabled":false,"camera_device":"","restart_required":false}"#,
+            );
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        let set_status = client.set_media_capture(true, "USB Mic", false, "").unwrap();
+        assert_eq!(
+            set_status,
+            MediaCaptureStatus {
+                mic_enabled: true,
+                mic_active: false,
+                mic_device: "USB Mic".to_string(),
+                camera_enabled: false,
+                camera_device: String::new(),
+                restart_required: false,
+            }
+        );
+        let get_status = client.get_media_capture().unwrap();
+        assert!(get_status.mic_active);
+        assert_eq!(get_status.mic_device, "USB Mic");
+        server.join().unwrap();
     }
 
     #[test]

@@ -193,7 +193,11 @@ describe("disclosure inventory", () => {
         "network:setting-vncserver",
         "pram:setting-native-nvram",
         "shared-folder:setting-noclipboard",
+        "sound:setting-camera_device",
+        "sound:setting-camera_enabled",
         "sound:setting-nosound",
+        "sound:setting-soundin",
+        "sound:setting-soundindevice",
         "storage:setting-auto_confirm_repair",
         "storage:setting-nocdrom",
       ]
