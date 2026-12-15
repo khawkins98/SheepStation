@@ -2950,6 +2950,9 @@ struct AtiRage128ProbeDevice {
 	bool pm4_trace_enabled;
 	AtiRage128ProbeReadLE32Fn read_guest_le32;
 	void *read_guest_opaque;
+	const uint8_t *guest_ram_host;
+	uint32_t guest_ram_base;
+	uint32_t guest_ram_size;
 	AtiRage128ProbeGartBaseFn get_agp_gart_base;
 	void *agp_gart_opaque;
 	bool pci_gart_page_valid;
@@ -3532,6 +3535,10 @@ extern void AtiRage128ProbeBindPM4Observer(AtiRage128ProbeDevice *d,
                                            void *read_opaque,
                                            AtiRage128ProbeGartBaseFn gart_fn,
                                            void *gart_opaque);
+extern void AtiRage128ProbeSetGuestRAMWindow(AtiRage128ProbeDevice *d,
+                                             const uint8_t *ram_host,
+                                             uint32_t ram_base,
+                                             uint32_t ram_size);
 extern void AtiRage128ProbeBindPM42D(AtiRage128ProbeDevice *d,
                                      bool enabled,
                                      AtiRage128ProbeFill32Fn fill_fn,

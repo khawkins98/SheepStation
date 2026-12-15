@@ -174,7 +174,7 @@ def run_prog(binary, prefs, home, words, *, route="jit", dump_pc=None, extra_env
 def parse_tail_counters(log):
     m = re.search(
         r"\[JIT-SELF-LOOP\] REPORT .*?"
-        r"mftb_sites=(\d+) isync_fast=(\d+) isync_cold=(\d+)",
+        r"mftb_sites=(\d+) isync_fast=(\d+) isync_cold=(\d+)(?: mftb_pair=(\d+))?",
         log,
     )
     if not m:
@@ -183,6 +183,7 @@ def parse_tail_counters(log):
         "mftb_sites": int(m.group(1)),
         "isync_fast": int(m.group(2)),
         "isync_cold": int(m.group(3)),
+        "mftb_pair": int(m.group(4)) if m.group(4) is not None else 0,
     }
 
 
@@ -339,7 +340,57 @@ def main():
             raise AssertionError(f"mftbu verify mismatch on {k}: {ref_td[k]} vs {ver_td[k]}")
 
     print(f"PASS mftb/mftbu: sites={cnt_on_t['mftb_sites']} tb1={tb1:#x} tb3={tb3:#x} (verify=0-div)")
-    print("MFTB-ISYNC-JIT PASS: cases=3 failures=0")
+
+    # 4. Contiguous UpTime()-style triple mftbu; mftb; mftbu coalescing (NS_JIT_MFTB_PAIR)
+    #    plus shift-by-32 check on TBR=268 (r5) to prove bits 63:32 of host register are zero.
+    srw_op = (31 << 26) | (5 << 21) | (18 << 16) | (19 << 11) | (536 << 1)
+    w_pair = (
+        [li(19, 32)]
+        + [mftbu(4), mftb(5), mftbu(6)]
+        + [srw_op]
+        + [mftbu(7), mftb(8), mftbu(9), mftb(10)]  # 4th op breaks reuse cap (<2)
+        + [0x00000000]
+    )
+    ref_p, _ = run_prog(binary, prefs, home, w_pair, route="interp")
+    on_p, log_on_p = run_prog(binary, prefs, home, w_pair, route="jit", dump_pc=START)
+    off_p, log_off_p = run_prog(
+        binary, prefs, home, w_pair, route="jit", extra_env={"NS_JIT_MFTB_PAIR": "0"}
+    )
+    a64_p = dump_arm64_words(log_on_p, START)
+    # Check RA destination slots (X21..X28): prologue uses MOV X20, X0 (0xAA0003F4).
+    mov32_w0 = [w for w in a64_p if (w & 0xFFFFFFE0) == 0x2A0003E0 and (w & 0x1F) >= 21]
+    mov64_x0 = [w for w in a64_p if (w & 0xFFFFFFE0) == 0xAA0003E0 and (w & 0x1F) >= 21]
+    bl_calls = [w for w in a64_p if (w & 0xFC000000) == 0x94000000]
+    if len(mov32_w0) < 3 or mov64_x0:
+        raise AssertionError(
+            f"mftb-pair expected >=3 32-bit MOV Wd,W0 and zero 64-bit ORR Xd,XZR,X0: "
+            f"mov32={[hex(x) for x in mov32_w0]} mov64={[hex(x) for x in mov64_x0]}"
+        )
+    if len(bl_calls) != 3:
+        raise AssertionError(
+            f"mftb-pair expected strictly 3 BL calls (1 for 3-op group + 2 for 4-op group), "
+            f"got {len(bl_calls)}: {[hex(x) for x in bl_calls]}"
+        )
+    for tag, got in (("on", on_p), ("off", off_p)):
+        if got["r4"] != got["r6"]:
+            raise AssertionError(f"mftb-pair ({tag}) r4 != r6 across coalesced snapshot: {got['r4']} vs {got['r6']}")
+        if got["r18"] != "00000000":
+            raise AssertionError(f"mftb-pair ({tag}) srw r5>>32 leaked upper host bits: r18={got['r18']}")
+        if ref_p["r4"] != got["r4"]:
+            raise AssertionError(f"mftb-pair ({tag}) TBU mismatch vs interp: {ref_p['r4']} vs {got['r4']}")
+        tb_first = (int(got["r4"], 16) << 32) | int(got["r5"], 16)
+        tb_second = (int(got["r7"], 16) << 32) | int(got["r8"], 16)
+        tb_fourth = (int(got["r9"], 16) << 32) | int(got["r10"], 16)
+        if not (0 <= tb_first <= tb_second <= tb_fourth):
+            raise AssertionError(f"mftb-pair ({tag}) non-monotonic: {tb_first} -> {tb_second} -> {tb_fourth}")
+    cnt_on_p = parse_tail_counters(log_on_p)
+    cnt_off_p = parse_tail_counters(log_off_p)
+    if cnt_on_p["mftb_pair"] < 4:
+        raise AssertionError(f"mftb-pair expected mftb_pair>=4 (2+2 across 3+4 seqs), got {cnt_on_p}")
+    if cnt_off_p["mftb_pair"] != 0:
+        raise AssertionError(f"mftb-pair rollback expected mftb_pair=0, got {cnt_off_p}")
+    print(f"PASS mftb-pair: sites={cnt_on_p['mftb_sites']} pair={cnt_on_p['mftb_pair']} off_pair={cnt_off_p['mftb_pair']}")
+    print("MFTB-ISYNC-JIT PASS: cases=4 failures=0")
 
 
 if __name__ == "__main__":

@@ -196,6 +196,9 @@ uint64_t VirtClockNowNS(VirtClock *c)
 
 static inline uint64_t ns_to_tb(const VirtClock *c, uint64_t ns)
 {
+	/* Exact 25 MHz fast-path avoids 128-bit __udivmodti4 (25e6 / 1e9 == 1 / 40). */
+	if (__builtin_expect(c->tb_freq_hz == 25000000u, 1))
+		return ns / 40u;
 	return (uint64_t)(((unsigned __int128)ns * c->tb_freq_hz) / 1000000000u);
 }
 

@@ -8829,6 +8829,8 @@ enum JitNzcvKind {
 static JitNzcvKind s_live_nzcv_kind = JIT_NZCV_NONE;
 static uint32_t s_live_nzcv_crd = 0;
 static uint32_t *s_live_nzcv_code_ptr = NULL;
+static uint32_t *s_live_mftb_code_ptr = NULL;
+static uint8_t s_live_mftb_reuses = 0;
 static uint8_t s_dead_cr_mask = 0;
 static bool s_jit_skip_any_armed = false;
 
@@ -18064,7 +18066,9 @@ static void emit_arena_disp_stubs(void)
 }
 #if defined(SHEEPSHAVER)
 static int s_jit_mftb = -1;
+static int s_jit_mftb_pair = -1;
 static uint64_t s_mftb_sites = 0;
+static uint64_t s_mftb_pair_hits = 0;
 static uint32_t *s_mftb_tramp = NULL;
 static inline bool jit_mftb_enabled(void)
 {
@@ -18073,6 +18077,14 @@ static inline bool jit_mftb_enabled(void)
 		s_jit_mftb = (!e || !*e || strcmp(e, "0") != 0) ? 1 : 0;
 	}
 	return s_jit_mftb != 0;
+}
+static inline bool jit_mftb_pair_enabled(void)
+{
+	if (__builtin_expect(s_jit_mftb_pair < 0, 0)) {
+		const char *e = getenv("NS_JIT_MFTB_PAIR");
+		s_jit_mftb_pair = (!e || !*e || strcmp(e, "0") != 0) ? 1 : 0;
+	}
+	return s_jit_mftb_pair != 0;
 }
 /* Shared trampoline for mftb/mftbu (#15): preserves all caller-saved GPRs x1..x17,
  * hoisted MSR/TLB/VSCR/PageCache regs, NZCV, and stack alignment across pk_guest_tb().
@@ -18956,6 +18968,8 @@ static void emit_materialize_cr0(void) {
 	s_live_nzcv_kind = JIT_NZCV_NONE;
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
+	s_live_mftb_code_ptr = NULL;
+	s_live_mftb_reuses = 0;
 	s_dead_cr_mask = 0;
 }
 
@@ -20872,19 +20886,36 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			const uint32_t tbr = ((op >> 16) & 0x1Fu) | (((op >> 11) & 0x1Fu) << 5);
 			if ((tbr == 268u || tbr == 269u) && jit_mftb_enabled() &&
 			    s_mftb_tramp != NULL && !ns_detlog_armed()) {
-				ra_vec_flush_and_invalidate_all();
-				const int64_t off = (int64_t)((uint8_t *)s_mftb_tramp - (uint8_t *)jit_code_ptr);
-				if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
-					emit32(0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_mftb_tramp */
+				/* Mac OS 9 UpTime()/Microseconds() executes `mftbu; mftb; mftbu;
+				 * cmpw; bne` back-to-back to read a tear-free 64-bit TB, calling
+				 * pk_guest_tb() 3x in one block. Because pk_guest_tb() already
+				 * returns the atomic 64-bit TB in X0 and ra_store()/ra_evict()
+				 * only touch X21..X28 (when !lazy_cr0_valid), up to 2 contiguous
+				 * same-block follow-on mftb/mftbu ops (reuses < 2) can extract
+				 * TBL/TBU directly from X0; later straight-line ops refresh. */
+				const bool reuse = jit_mftb_pair_enabled() && !lazy_cr0_valid &&
+				    s_live_mftb_code_ptr == jit_code_ptr && s_live_mftb_reuses < 2u;
+				if (!reuse) {
+					ra_vec_flush_and_invalidate_all();
+					const int64_t off = (int64_t)((uint8_t *)s_mftb_tramp - (uint8_t *)jit_code_ptr);
+					if (off >= -(int64_t)0x08000000 && off < (int64_t)0x08000000) {
+						emit32(0x94000000u | (((uint32_t)(off >> 2)) & 0x03ffffffu)); /* BL s_mftb_tramp */
+					} else {
+						emit_load_imm64(16, (uint64_t)(uintptr_t)s_mftb_tramp);
+						a64_blr(16);
+					}
+					s_live_mftb_reuses = 0;
 				} else {
-					emit_load_imm64(16, (uint64_t)(uintptr_t)s_mftb_tramp);
-					a64_blr(16);
+					++s_live_mftb_reuses;
+					++s_mftb_pair_hits;
 				}
 				int hD = ra_store(rd);
+				/* 32-bit MOV W(hD), W0 zeroes bits 63:32 per #1925 and keeps X0 intact. */
 				if (tbr == 268u)
-					a64_mov_reg(hD, RTMP0);
+					emit32(0x2A0003E0u | ((uint32_t)RTMP0 << 16) | (uint32_t)hD);
 				else
 					emit32(0xD360FC00u | (RTMP0 << 5) | (uint32_t)hD); /* LSR X(hD), X0, #32 */
+				s_live_mftb_code_ptr = jit_code_ptr;
 				++s_mftb_sites;
 				return true;
 			}
@@ -26541,6 +26572,8 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	s_live_nzcv_kind = JIT_NZCV_NONE;
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
+	s_live_mftb_code_ptr = NULL;
+	s_live_mftb_reuses = 0;
 	s_dead_cr_mask = 0;
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
@@ -26685,6 +26718,8 @@ static void mmio_thunk_selftest_access_pc_lane(bool require_direct)
 	s_live_nzcv_kind = JIT_NZCV_NONE;
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
+	s_live_mftb_code_ptr = NULL;
+	s_live_mftb_reuses = 0;
 	s_dead_cr_mask = 0;
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
@@ -28980,7 +29015,7 @@ struct JitContentReuseContext {
     bool xl_emit, xl_fast_hit, xl_fast_tight, xl_hot_cold, xl_ool_legacy, xl_seq_coalesce;
     bool xl_cross_chain, xl_msr_hoist, xl_multi_fast, xl_vec_fast, xl_cold_flush, dr0_compact;
     bool complete_split, icount, self_loop_persist, ool_poll_mm, fp_vr_24reg, vfp_nj1_mode;
-    bool sl_diamond, mftb_fast, isync_fast;
+    bool sl_diamond, mftb_fast, mftb_pair, isync_fast;
 };
 struct JitContentReuseRecord {
     uint32_t pc, xl_key;
@@ -29100,9 +29135,11 @@ static JitContentReuseContext jit_content_reuse_context(const uint8_t *ram, size
     c.sl_diamond = jit_self_loop_diamond_enabled();
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
     c.mftb_fast = jit_mftb_enabled();
+    c.mftb_pair = jit_mftb_pair_enabled();
     c.isync_fast = jit_isync_fast_enabled();
 #else
     c.mftb_fast = false;
+    c.mftb_pair = false;
     c.isync_fast = false;
 #endif
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
@@ -29141,7 +29178,7 @@ static bool jit_content_reuse_same_context(const JitContentReuseContext &a,
         a.ool_poll_mm == b.ool_poll_mm && a.fp_vr_24reg == b.fp_vr_24reg &&
         a.vfp_nj1_mode == b.vfp_nj1_mode &&
         a.sl_diamond == b.sl_diamond &&
-        a.mftb_fast == b.mftb_fast && a.isync_fast == b.isync_fast;
+        a.mftb_fast == b.mftb_fast && a.mftb_pair == b.mftb_pair && a.isync_fast == b.isync_fast;
 }
 /* Returns the interned id of the current context, or -1 when the table is full. */
 static int jit_content_reuse_intern(const JitContentReuseContext &c)
@@ -31618,10 +31655,11 @@ static void jit_self_loop_report_atexit(void)
 	        (unsigned long long)s_sl_ctr_cold_flush_blocks);
 #endif
 #if defined(SHEEPSHAVER) && !defined(PPC_JIT_STANDALONE_HARNESS)
-	fprintf(stderr, " mftb_sites=%llu isync_fast=%llu isync_cold=%llu",
+	fprintf(stderr, " mftb_sites=%llu isync_fast=%llu isync_cold=%llu mftb_pair=%llu",
 	        (unsigned long long)s_mftb_sites,
 	        (unsigned long long)s_isync_fast_sites,
-	        (unsigned long long)s_isync_cold_sites);
+	        (unsigned long long)s_isync_cold_sites,
+	        (unsigned long long)s_mftb_pair_hits);
 #endif
 	fprintf(stderr, "\n");
 }
@@ -33434,6 +33472,8 @@ bool ppc_jit_aarch64_compile_body(
 	s_live_nzcv_kind = JIT_NZCV_NONE;
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
+	s_live_mftb_code_ptr = NULL;
+	s_live_mftb_reuses = 0;
 	s_dead_cr_mask = 0;
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
@@ -34176,6 +34216,8 @@ bool ppc_jit_aarch64_compile_body(
 				lazy_flush_cr0();
 				s_live_nzcv_kind = JIT_NZCV_NONE;
 				s_live_nzcv_code_ptr = NULL;
+				s_live_mftb_code_ptr = NULL;
+				s_live_mftb_reuses = 0;
 				s_lr_shadow_ppc = -1;
 				for (int fk = 0; fk < sl_pending_fwd_n; ) {
 					if (sl_pending_fwd[fk].target_pc == cur_pc) {
@@ -34344,6 +34386,8 @@ bool ppc_jit_aarch64_compile_body(
 					reached_insn_limit = true;
 				s_live_nzcv_kind = JIT_NZCV_NONE;
 				s_live_nzcv_code_ptr = NULL;
+				s_live_mftb_code_ptr = NULL;
+				s_live_mftb_reuses = 0;
 				continue;
 			}
 		}
@@ -34595,6 +34639,8 @@ bool ppc_jit_aarch64_compile_body(
 #endif
 			s_live_nzcv_kind = JIT_NZCV_NONE;
 			s_live_nzcv_code_ptr = NULL;
+			s_live_mftb_code_ptr = NULL;
+			s_live_mftb_reuses = 0;
 			if (dbg) fprintf(stderr, "JIT-DBG %08x: compile_one FALLBACK->inline-interp at +%#x op=%08x (opc=%u xo=%u)\n",
 			                 pc, (unsigned)(cur_pc - pc), op, op >> 26, (op >> 1) & 0x3FF);
 			jit_total_miss++;
@@ -34639,6 +34685,10 @@ bool ppc_jit_aarch64_compile_body(
 		if (jit_code_ptr != s_live_nzcv_code_ptr) {
 			s_live_nzcv_kind = JIT_NZCV_NONE;
 			s_live_nzcv_code_ptr = NULL;
+		}
+		if (jit_code_ptr != s_live_mftb_code_ptr) {
+			s_live_mftb_code_ptr = NULL;
+			s_live_mftb_reuses = 0;
 		}
 		insn_code_end[insn_count - 1] = jit_code_ptr;
 		if (!compile_one_exits)
@@ -36208,6 +36258,8 @@ ppc_jit_aarch64_compile_canonical(
 	s_live_nzcv_kind = JIT_NZCV_NONE;
 	s_live_nzcv_crd = 0;
 	s_live_nzcv_code_ptr = NULL;
+	s_live_mftb_code_ptr = NULL;
+	s_live_mftb_reuses = 0;
 	s_dead_cr_mask = 0;
 	s_live_ca = JIT_CA_MEM;
 	s_dead_xer_ca = false;
@@ -36295,6 +36347,10 @@ ppc_jit_aarch64_compile_canonical(
 		if (!native || scalar_terminated || jit_code_ptr != s_live_nzcv_code_ptr) {
 			s_live_nzcv_kind = JIT_NZCV_NONE;
 			s_live_nzcv_code_ptr = NULL;
+		}
+		if (!native || scalar_terminated || jit_code_ptr != s_live_mftb_code_ptr) {
+			s_live_mftb_code_ptr = NULL;
+			s_live_mftb_reuses = 0;
 		}
 		/* #1249: same audit as the main block loop -- this canonical-block
 		 * compiler is a second acceptance point for a natively compiled word. */
