@@ -55,9 +55,9 @@ WebcamMacosState g_webcam_macos;
 AVCaptureDevice *find_camera_device(const char *device_name) {
 	NSMutableArray<AVCaptureDeviceType> *types = [NSMutableArray array];
 	[types addObject:AVCaptureDeviceTypeBuiltInWideAngleCamera];
-	[types addObject:AVCaptureDeviceTypeExternal];
 #ifdef __MAC_14_0
 	if (@available(macOS 14.0, *)) {
+		[types addObject:AVCaptureDeviceTypeExternal];
 		[types addObject:AVCaptureDeviceTypeContinuityCamera];
 	}
 #endif

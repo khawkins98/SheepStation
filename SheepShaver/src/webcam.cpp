@@ -243,6 +243,21 @@ uint32_t elapsed_ms_unlocked(void) {
 	    std::chrono::duration_cast<std::chrono::milliseconds>(now - g_start_tp).count());
 }
 
+void lazy_init_unlocked(void) {
+	if (g_initialized) {
+		return;
+	}
+	g_start_tp = std::chrono::steady_clock::now();
+	const char *env = std::getenv("NS_WEBCAM");
+	g_runtime_enabled = (env != nullptr) ? (std::strcmp(env, "1") == 0) : PrefsFindBool("camera");
+	const char *pref_dev = PrefsFindString("cameradevice");
+	g_runtime_device = pref_dev ? pref_dev : "";
+	if (test_pattern_env_enabled() && g_runtime_device.empty()) {
+		g_runtime_device = NS_WEBCAM_TEST_PATTERN_DEVICE;
+	}
+	g_initialized = true;
+}
+
 }  // namespace
 
 bool WebcamFeatureEnabled(void) {
@@ -259,22 +274,11 @@ bool WebcamFeatureEnabled(void) {
 
 void WebcamInit(void) {
 	std::lock_guard<std::mutex> lock(g_webcam_mutex);
-	g_start_tp = std::chrono::steady_clock::now();
-	const char *env = std::getenv("NS_WEBCAM");
-	if (env != nullptr) {
-		g_runtime_enabled = (std::strcmp(env, "1") == 0);
-	} else {
-		g_runtime_enabled = PrefsFindBool("camera");
-	}
-	const char *pref_dev = PrefsFindString("cameradevice");
-	g_runtime_device = pref_dev ? pref_dev : "";
-	if (test_pattern_env_enabled() && g_runtime_device.empty()) {
-		g_runtime_device = NS_WEBCAM_TEST_PATTERN_DEVICE;
-	}
+	g_initialized = false;
+	lazy_init_unlocked();
 	g_guest_open_count = 0;
 	g_host_camera_open = false;
 	g_frame_seq = 0;
-	g_initialized = true;
 	if (g_runtime_enabled) {
 		std::fprintf(stderr, "[WEBCAM] Enabled at startup (mode=%s)\n",
 		             use_test_pattern_unlocked() ? "test-pattern" : "avfoundation");
@@ -316,15 +320,7 @@ bool webcam_set_runtime_capture(bool enabled, const char *device_name) {
 void webcam_get_runtime_capture(bool *enabled, bool *active,
                                 char *device_out, size_t device_cap) {
 	std::lock_guard<std::mutex> lock(g_webcam_mutex);
-	if (!g_initialized) {
-		g_runtime_enabled = PrefsFindBool("camera");
-		const char *env = std::getenv("NS_WEBCAM");
-		if (env != nullptr) {
-			g_runtime_enabled = (std::strcmp(env, "1") == 0);
-		}
-		const char *pref_dev = PrefsFindString("cameradevice");
-		g_runtime_device = pref_dev ? pref_dev : "";
-	}
+	lazy_init_unlocked();
 	if (enabled)
 		*enabled = g_runtime_enabled;
 	if (active)
@@ -342,14 +338,7 @@ bool webcam_handle_guest_fline(uint32 op, uint32 a0,
 
 	if (op == NS_WEBCAM_OP_QUERY) {
 		std::lock_guard<std::mutex> lock(g_webcam_mutex);
-		if (!g_initialized) {
-			g_start_tp = std::chrono::steady_clock::now();
-			const char *env = std::getenv("NS_WEBCAM");
-			g_runtime_enabled = env ? (std::strcmp(env, "1") == 0) : PrefsFindBool("camera");
-			const char *pref_dev = PrefsFindString("cameradevice");
-			g_runtime_device = pref_dev ? pref_dev : "";
-			g_initialized = true;
-		}
+		lazy_init_unlocked();
 		out0 = NS_GUEST_WEBCAM_REPLY_OK;
 		out1 = g_runtime_enabled ? 1u : 0u;
 		out2 = (static_cast<uint32>(NS_WEBCAM_DEFAULT_WIDTH) << 16) |
@@ -357,14 +346,7 @@ bool webcam_handle_guest_fline(uint32 op, uint32 a0,
 		out3 = host_capture_available_unlocked() ? 1u : 0u;
 	} else if (op == NS_WEBCAM_OP_OPEN) {
 		std::lock_guard<std::mutex> lock(g_webcam_mutex);
-		if (!g_initialized) {
-			g_start_tp = std::chrono::steady_clock::now();
-			const char *env = std::getenv("NS_WEBCAM");
-			g_runtime_enabled = env ? (std::strcmp(env, "1") == 0) : PrefsFindBool("camera");
-			const char *pref_dev = PrefsFindString("cameradevice");
-			g_runtime_device = pref_dev ? pref_dev : "";
-			g_initialized = true;
-		}
+		lazy_init_unlocked();
 		if (ensure_host_camera_unlocked()) {
 			g_guest_open_count++;
 			out0 = NS_GUEST_WEBCAM_REPLY_OK;
@@ -394,7 +376,7 @@ bool webcam_handle_guest_fline(uint32 op, uint32 a0,
 			}
 			if (enabled_snapshot) {
 				test_pat = use_test_pattern_unlocked();
-				seq = ++g_frame_seq;
+				seq = g_frame_seq + 1u;
 				ts_ms = elapsed_ms_unlocked();
 			}
 		}
@@ -428,19 +410,32 @@ bool webcam_handle_guest_fline(uint32 op, uint32 a0,
 					    static_cast<uint64_t>(height - 1u) * dst_rowbytes +
 					    static_cast<uint64_t>(width) * bpp;
 					if (static_cast<uint64_t>(dst_addr) + total_span <= 0x100000000ULL) {
+						const uint32_t row_payload = static_cast<uint32_t>(width) * bpp;
+						bool preflight_ok = hle_guest_fields_ok_access(
+						    NS_HLE_SITE(WEBCAM_PARAM), a0 + 16u, 8u, VMGB_ACCESS_WRITE);
+						for (uint16_t y = 0; preflight_ok && y < height; ++y) {
+							const uint32_t row_ea =
+							    dst_addr + static_cast<uint32_t>(y) * dst_rowbytes;
+							if (!hle_guest_fields_ok_access(
+							        NS_HLE_SITE(WEBCAM_BUF), row_ea, row_payload,
+							        VMGB_ACCESS_WRITE)) {
+								preflight_ok = false;
+							}
+						}
 						std::vector<uint8_t> bgra;
 						bool got_frame = false;
-						if (test_pat) {
-							generate_test_pattern_bgra(width, height, seq, bgra);
-							got_frame = true;
-						} else {
+						if (preflight_ok) {
+							if (test_pat) {
+								generate_test_pattern_bgra(width, height, seq, bgra);
+								got_frame = true;
+							} else {
 #if defined(__APPLE__) && defined(HAVE_FRAMEWORK_AVFOUNDATION) && defined(HAVE_FRAMEWORK_COREMEDIA)
-							bgra.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
-							got_frame = ns_webcam_macos_copy_latest_frame(width, height, bgra.data());
+								bgra.resize(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
+								got_frame = ns_webcam_macos_copy_latest_frame(width, height, bgra.data());
 #endif
+							}
 						}
 						if (got_frame) {
-							const uint32_t row_payload = static_cast<uint32_t>(width) * bpp;
 							std::vector<uint8_t> row_out(row_payload);
 							bool all_rows_ok = true;
 							for (uint16_t y = 0; y < height; ++y) {
@@ -463,6 +458,10 @@ bool webcam_handle_guest_fline(uint32 op, uint32 a0,
 								if (write_guest_bytes_chunked(
 								        a0 + 16u, tail, sizeof(tail),
 								        NS_HLE_SITE(WEBCAM_PARAM))) {
+									{
+										std::lock_guard<std::mutex> lock(g_webcam_mutex);
+										g_frame_seq = seq;
+									}
 									out0 = NS_GUEST_WEBCAM_REPLY_OK;
 									out1 = seq;
 									out2 = ts_ms;

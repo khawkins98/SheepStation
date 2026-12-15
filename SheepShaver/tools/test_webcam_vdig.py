@@ -319,12 +319,18 @@ int main() {
     assert(d0 == 0u);
     g_refuse_from_page = 0xffffffffu;
 
-    // Refused NS_HLE_SITE_WEBCAM_BUF (destination page refused partway through)
+    // Refused NS_HLE_SITE_WEBCAM_BUF (destination page refused partway through):
+    // preflight ensures zero bytes in guest RAM (destination buffer or tail) are modified.
+    map_guest_pages(0x0010u, 16, 0x44);
     write_grab_req(kReqEa, kDstEa, 64 * 4, 64, 48, NS_WEBCAM_FMT_ARGB32);
+    const uint32_t prev_seq = read_guest_be32(kReqEa + 16u);
+    const uint64_t dst_hash_before = fnv1a_guest(kDstEa, 64 * 4, 64, 48, 4);
     g_refuse_from_page = 0x0012u;
     assert(webcam_handle_guest_fline(NS_WEBCAM_OP_GRAB, kReqEa, &d0, &d1, &d2, &d3));
     assert(d0 == 0u);
     g_refuse_from_page = 0xffffffffu;
+    assert(fnv1a_guest(kDstEa, 64 * 4, 64, 48, 4) == dst_hash_before);
+    assert(read_guest_be32(kReqEa + 16u) == prev_seq);
 
     // 4. Runtime disable & close immediately clear active state.
     assert(webcam_set_runtime_capture(false, NS_WEBCAM_TEST_PATTERN_DEVICE));

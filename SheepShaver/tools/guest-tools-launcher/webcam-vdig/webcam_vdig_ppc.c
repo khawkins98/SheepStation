@@ -467,18 +467,25 @@ static VideoDigitizerError grab_into_pixmap(VdigGlobalsPtr st, PixMapHandle pm, 
     } else {
         return kQtParamErr;
     }
-    src_w = (UInt16)(pix->bounds.right - pix->bounds.left);
-    src_h = (UInt16)(pix->bounds.bottom - pix->bounds.top);
+    SInt32 pw = (SInt32)pix->bounds.right - (SInt32)pix->bounds.left;
+    SInt32 ph = (SInt32)pix->bounds.bottom - (SInt32)pix->bounds.top;
+    if (pw < 16 || ph < 16) {
+        return kQtParamErr;
+    }
+    src_w = (UInt16)pw;
+    src_h = (UInt16)ph;
     if (clip_rect != NULL) {
-        UInt16 rw = (UInt16)(clip_rect->right - clip_rect->left);
-        UInt16 rh = (UInt16)(clip_rect->bottom - clip_rect->top);
-        if (clip_rect->left >= pix->bounds.left && clip_rect->top >= pix->bounds.top &&
-            rw >= 16 && rh >= 16 && rw <= src_w && rh <= src_h) {
-            x_off = (SInt16)(clip_rect->left - pix->bounds.left);
-            y_off = (SInt16)(clip_rect->top - pix->bounds.top);
-            src_w = rw;
-            src_h = rh;
+        SInt32 cw = (SInt32)clip_rect->right - (SInt32)clip_rect->left;
+        SInt32 ch = (SInt32)clip_rect->bottom - (SInt32)clip_rect->top;
+        if (clip_rect->left < pix->bounds.left || clip_rect->top < pix->bounds.top ||
+            clip_rect->right > pix->bounds.right || clip_rect->bottom > pix->bounds.bottom ||
+            cw < 16 || ch < 16) {
+            return kQtParamErr;
         }
+        x_off = (SInt16)(clip_rect->left - pix->bounds.left);
+        y_off = (SInt16)(clip_rect->top - pix->bounds.top);
+        src_w = (UInt16)cw;
+        src_h = (UInt16)ch;
     }
     if (src_w > kMaxWidth) {
         src_w = kMaxWidth;
@@ -506,6 +513,26 @@ static void free_compress_buffers(VdigGlobalsPtr st)
         st->comp_ready[i] = 0;
     }
     st->comp_buf_bytes = 0;
+}
+
+static VideoDigitizerError ensure_compress_buffers(VdigGlobalsPtr st)
+{
+    UInt32 need_bytes = (UInt32)st->width * (UInt32)st->height * 4UL;
+    int i;
+    if (st->comp_buf_bytes == need_bytes && st->comp_buf[0] != NULL && st->comp_buf[1] != NULL) {
+        return noErr;
+    }
+    free_compress_buffers(st);
+    for (i = 0; i < 2; i++) {
+        st->comp_buf[i] = NewPtr((Size)need_bytes);
+        if (st->comp_buf[i] == NULL) {
+            free_compress_buffers(st);
+            st->compression_on = 0;
+            return -108;
+        }
+    }
+    st->comp_buf_bytes = need_bytes;
+    return noErr;
 }
 
 static pascal ComponentResult vdig_open(Handle storage, ComponentInstance self)
@@ -591,6 +618,9 @@ static pascal VideoDigitizerError vd_set_digitizer_rect(Handle storage, Rect *r)
     st->digitizer_rect = *r;
     st->width = w;
     st->height = h;
+    if (st->compression_on) {
+        return ensure_compress_buffers(st);
+    }
     return noErr;
 }
 
@@ -981,14 +1011,16 @@ static pascal VideoDigitizerError vd_set_compression(Handle storage,
     st = *(VdigGlobalsHandle)storage;
     st->width = w;
     st->height = h;
+    if (st->compression_on) {
+        return ensure_compress_buffers(st);
+    }
     return noErr;
 }
 
 static pascal VideoDigitizerError vd_set_compression_onoff(Handle storage, Boolean state)
 {
     VdigGlobalsPtr st;
-    UInt32 need_bytes;
-    int i;
+    VideoDigitizerError err;
     if (storage == NULL || *storage == NULL) return kQtParamErr;
     st = *(VdigGlobalsHandle)storage;
     st->compression_on = state ? 1 : 0;
@@ -999,18 +1031,9 @@ static pascal VideoDigitizerError vd_set_compression_onoff(Handle storage, Boole
         }
         return noErr;
     }
-    need_bytes = (UInt32)st->width * (UInt32)st->height * 4UL;
-    if (st->comp_buf_bytes != need_bytes) {
-        free_compress_buffers(st);
-        for (i = 0; i < 2; i++) {
-            st->comp_buf[i] = NewPtr((Size)need_bytes);
-            if (st->comp_buf[i] == NULL) {
-                free_compress_buffers(st);
-                st->compression_on = 0;
-                return -108;
-            }
-        }
-        st->comp_buf_bytes = need_bytes;
+    err = ensure_compress_buffers(st);
+    if (err != noErr) {
+        return err;
     }
     return ensure_host_open(st);
 }
@@ -1058,11 +1081,18 @@ static pascal VideoDigitizerError vd_compress_done(Handle storage,
     }
     *queued_frame_count = 1;
     if (the_data != NULL) *the_data = st->comp_buf[idx];
-    if (data_size != NULL) *data_size = (SInt32)st->comp_buf_bytes;
+    if (data_size != NULL) {
+        UInt32 frame_bytes = (UInt32)st->width * (UInt32)st->height * 4UL;
+        if (frame_bytes > st->comp_buf_bytes) frame_bytes = st->comp_buf_bytes;
+        *data_size = (SInt32)frame_bytes;
+    }
     if (similarity != NULL) *similarity = 0; /* Keyframe */
     if (t != NULL) {
-        t->value.hi = 0;
-        t->value.lo = (st->last_ts_ms * 600UL) / 1000UL;
+        UInt32 sec = st->last_ts_ms / 1000UL;
+        UInt32 rem_ticks = ((st->last_ts_ms % 1000UL) * 600UL) / 1000UL;
+        uint64_t ticks = (uint64_t)sec * 600ULL + (uint64_t)rem_ticks;
+        t->value.hi = (SInt32)(ticks >> 32);
+        t->value.lo = (UInt32)(ticks & 0xFFFFFFFFULL);
         t->scale = 600;
         t->base = st->time_base;
     }
@@ -1169,6 +1199,9 @@ static pascal VideoDigitizerError vd_set_pref_dims(Handle storage, SInt32 w, SIn
     st = *(VdigGlobalsHandle)storage;
     st->width = (SInt16)w;
     st->height = (SInt16)h;
+    if (st->compression_on) {
+        return ensure_compress_buffers(st);
+    }
     return noErr;
 }
 

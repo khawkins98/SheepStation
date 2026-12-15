@@ -6198,7 +6198,7 @@ async function handleAction(e: Event) {
             micEnabled: cur?.mic_enabled ?? Boolean(vm?.microphone_enabled),
             micDevice: cur?.mic_device ?? vm?.microphone_device ?? null,
             cameraEnabled: false,
-            cameraDevice: null,
+            cameraDevice: cur?.camera_device ?? vm?.camera_device ?? null,
           });
           mediaCaptureByVm.set(id, status);
           showToast("Camera disconnected for this session.", "info", 3000);
