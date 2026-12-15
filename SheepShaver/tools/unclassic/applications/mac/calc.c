@@ -12,7 +12,7 @@ static Str255 appTitle, aboutTitle, aboutText;
 static char statusPrefix[32], readyText[80], endMessage[48];
 static Uc3Session session;
 static WindowPtr window;
-static int quit, paused, mouseDownInImage;
+static int quit, paused, inQuitAE, mouseDownInImage;
 static int claimedCmdVkey = -1;
 static int clipCopyPending = 0;
 static int suppressControlForRightClick = 0;
@@ -285,14 +285,20 @@ static void syncModifiers(uint16_t mods)
     }
 }
 
-static void sendShortcutKey(uint8_t mac_vkey, uint16_t modifiers, uint8_t ch)
+static void sendShortcutKeyRaw(uint8_t mac_vkey, uint16_t modifiers, uint8_t ch)
 {
-    if (!ensureFocus()) return;
+    if (!session.attached || !session.grant) return;
     if (!uc3_input_key(&session, UC3_INPUT_KEY_DOWN, mac_vkey, 0u, modifiers, ch)) return;
     lastModifiers = modifiers;
     if (uc3_input_key(&session, UC3_INPUT_KEY_UP, mac_vkey, 0u, 0u, ch)) {
         lastModifiers = 0u;
     }
+}
+
+static void sendShortcutKey(uint8_t mac_vkey, uint16_t modifiers, uint8_t ch)
+{
+    if (!ensureFocus()) return;
+    sendShortcutKeyRaw(mac_vkey, modifiers, ch);
 }
 
 static void handleCopyOrCut(int is_cut)
@@ -390,10 +396,10 @@ static int applyResize(uint16_t imgW, uint16_t imgH, int notify_host)
 static void pump(void)
 {
     if (!session.attached) return;
-    if (session.grant && !front()) revoke(UC3_RELEASE_FOCUS_LOSS);
+    if (session.grant && !inQuitAE && !front()) revoke(UC3_RELEASE_FOCUS_LOSS);
     if (!session.attached) return;
 
-    int shouldPause = IsWindowCollapsed(window) || EmptyRgn(window->visRgn);
+    int shouldPause = !inQuitAE && (IsWindowCollapsed(window) || EmptyRgn(window->visRgn));
     if (shouldPause != paused) {
         if (shouldPause) {
             clipCopyPending = 0;
@@ -675,22 +681,27 @@ static pascal OSErr onQuitAE(const AppleEvent *ev, AppleEvent *reply, int32_t re
     ProcessSerialNumber me = {0, kCurrentProcess};
     SetFrontProcess(&me);
     SelectWindow(window);
+    if (paused && uc3_pause(&session, 0)) paused = 0;
     if (!uc3_focus(&session, 1)) {
         quit = 1;
         return noErr;
     }
-    sendShortcutKey(0x0Cu, UC3_MOD_CMD, 'q');
+    inQuitAE = 1;
+    sendShortcutKeyRaw(0x0Cu, UC3_MOD_CMD, 'q');
 
     UInt32 startTick = TickCount();
-    while (!quit && session.attached && (TickCount() - startTick) < 120u) {
+    while (!quit && session.attached && (TickCount() - startTick) < 180u) {
         EventRecord ev_upd;
-        if (WaitNextEvent(updateMask | activMask, &ev_upd, 2, NULL)) {
+        if (WaitNextEvent(updateMask | activMask | (1 << osEvt), &ev_upd, 2, NULL)) {
             if (ev_upd.what == updateEvt && (WindowPtr)ev_upd.message == window) {
                 draw();
+            } else if (ev_upd.what == activateEvt && (WindowPtr)ev_upd.message == window) {
+                refresh();
             }
         }
         pump();
     }
+    inQuitAE = 0;
     if (quit || !session.attached) {
         quit = 1;
         return noErr;
