@@ -4765,6 +4765,18 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_M18_DEV_AWACS"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp"
+    purpose: "Enable NewWorld KeyLargo Screamer/AWACS audio codec (`0xF3014000`) + TX/RX DBDMA (`0xF3008000`/`0xF3008100`) + `/pci@f2000000/mac-io@c/davbus@14000/sound` OF node, bypassing `nift -20489` HLE interception so `Apple Audio Extension` runs `Apple Mixer` (`'QDM2'` etc.) natively."
+    default: "on (NewWorld, unset/empty); 0/off/false/no = off (rollback); paravirtual/newclassic off unless set"
+    output_marker: "[AWACS]"
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: null
+    blind_to: null
+    issue: 11
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: null
   - name: "NS_M18_DISK_BOOTDEV"
     source_anchor: "SheepShaver/src/machine/openfirmware_ci.cpp"
     purpose: "*(undescribed — see handler)*"

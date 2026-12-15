@@ -79,6 +79,10 @@ extern void audio_exit_stream(void);
 extern void audio_start_native_stream(void);
 extern void audio_stop_native_stream(void);
 extern bool audio_enqueue_native_buffer(uint32 sound_data);
+// KeyLargo Screamer/AWACS DBDMA TX PCM sink (host-endian stereo int16 frames).
+extern void audio_enqueue_awacs_pcm(const int16 *samples, size_t frame_count, int sample_rate_hz);
+extern int audio_awacs_queued_ms(void);
+extern void audio_clear_awacs_stream(void);
 
 extern bool audio_set_sample_rate(int index);
 extern bool audio_set_sample_size(int index);

@@ -11,6 +11,8 @@ static const uint32_t kViaCore99Base = 0xF3016000u;
 static const uint32_t kMacioCore99Base = 0xF3000000u;
 static const uint32_t kMacioCore99Span = 0x00080000u;
 static const uint64_t kDisplayVblCadenceNs = 16625000ull;
+static const uint64_t kAwacsServiceCadenceNs = 5000000ull; /* 5 ms AWACS DBDMA service */
+static const uint32_t kAwacsServiceMs = 5u;
 static const uint64_t kUsbHidCadenceNs = 100000000ull;
 static const uint64_t kUsbFrameCadenceNs = 1000000ull;
 static const uint64_t kUsbActiveFrameNs = kUsbFrameCadenceNs;  /* 1 ms (1 kHz) */
@@ -102,6 +104,118 @@ NewWorldMachine::NewWorldMachine()
 	shared_atapi_backend_path_[0] = '\0';
 	standalone_atapi_backend_path_[0] = '\0';
 	usb_mass_storage_backend_path_[0] = '\0';
+	DevAwacsReset(&awacs_, AWACS_CORE99_BASE);
+	DbdmaReset(&awacs_tx_dbdma_, DBDMA_AWACS_TX_CORE99_BASE);
+	DbdmaReset(&awacs_rx_dbdma_, DBDMA_AWACS_RX_CORE99_BASE);
+	awacs_configured_ = false;
+	awacs_mmio_registration_attempted_ = false;
+	memset(&awacs_config_, 0, sizeof(awacs_config_));
+	awacs_timer_ = 0;
+	awacs_deadline_ns_ = 0;
+	memset(&awacs_mmio_, 0, sizeof(awacs_mmio_));
+	memset(&awacs_tx_dbdma_mmio_, 0, sizeof(awacs_tx_dbdma_mmio_));
+	memset(&awacs_rx_dbdma_mmio_, 0, sizeof(awacs_rx_dbdma_mmio_));
+}
+
+bool NewWorldMachine::ConfigureAwacs(const NewWorldAwacsConfig &config)
+{
+	if (awacs_configured_)
+		return false;
+	awacs_config_ = config;
+	awacs_configured_ = true;
+	ResetAwacs();
+	return true;
+}
+
+void NewWorldMachine::ResetAwacs()
+{
+	DevAwacsReset(&awacs_, AWACS_CORE99_BASE);
+	DbdmaReset(&awacs_tx_dbdma_, DBDMA_AWACS_TX_CORE99_BASE);
+	DbdmaReset(&awacs_rx_dbdma_, DBDMA_AWACS_RX_CORE99_BASE);
+	if (!awacs_configured_ || !awacs_config_.enabled)
+		return;
+	DevAwacsBindHostSink(&awacs_, &awacs_config_.host_sink);
+	if (awacs_config_.host_sink.clear_stream)
+		awacs_config_.host_sink.clear_stream(awacs_config_.host_sink.opaque);
+	DbdmaBindMemory(&awacs_tx_dbdma_, awacs_config_.dbdma_memory,
+	                awacs_config_.dbdma_memory_opaque);
+	DbdmaBindTransfer(&awacs_tx_dbdma_, DevAwacsTxTransfer, &awacs_);
+	DbdmaBindMemory(&awacs_rx_dbdma_, awacs_config_.dbdma_memory,
+	                awacs_config_.dbdma_memory_opaque);
+	DbdmaBindTransfer(&awacs_rx_dbdma_, DevAwacsRxTransfer, &awacs_);
+}
+
+void NewWorldMachine::BindAwacsIRQs()
+{
+	if (!awacs_configured_ || !awacs_config_.enabled)
+		return;
+	DevAwacsBindIRQ(&awacs_, awacs_config_.codec_irq, awacs_config_.codec_irq_opaque);
+	DbdmaBindIRQ(&awacs_tx_dbdma_, awacs_config_.tx_irq, awacs_config_.tx_irq_opaque);
+	DbdmaBindIRQ(&awacs_rx_dbdma_, awacs_config_.rx_irq, awacs_config_.rx_irq_opaque);
+}
+
+bool NewWorldMachine::RegisterAwacsMMIO(const NewWorldAwacsMMIOConfig &config)
+{
+	if (awacs_mmio_registration_attempted_ || !config.register_region)
+		return false;
+	if (awacs_configured_ && awacs_config_.enabled &&
+	    (!config.codec_read || !config.codec_write ||
+	     !config.tx_dbdma_read || !config.tx_dbdma_write ||
+	     !config.rx_dbdma_read || !config.rx_dbdma_write))
+		return false;
+	awacs_mmio_registration_attempted_ = true;
+	if (!awacs_configured_ || !awacs_config_.enabled)
+		return true;
+
+	awacs_mmio_ = MMIODevice{ "dev-awacs", &awacs_, config.codec_read,
+	                         config.codec_write, NULL };
+	awacs_tx_dbdma_mmio_ = MMIODevice{ "awacs-tx-dbdma", &awacs_tx_dbdma_,
+	                                  config.tx_dbdma_read, config.tx_dbdma_write, NULL };
+	awacs_rx_dbdma_mmio_ = MMIODevice{ "awacs-rx-dbdma", &awacs_rx_dbdma_,
+	                                  config.rx_dbdma_read, config.rx_dbdma_write, NULL };
+
+	return config.register_region(AWACS_CORE99_BASE, AWACS_REGION_SPAN,
+	                              MMIO_TRAPPED, &awacs_mmio_) &&
+	       config.register_region(DBDMA_AWACS_TX_CORE99_BASE, DBDMA_REGION_SPAN,
+	                              MMIO_TRAPPED, &awacs_tx_dbdma_mmio_) &&
+	       config.register_region(DBDMA_AWACS_RX_CORE99_BASE, DBDMA_REGION_SPAN,
+	                              MMIO_TRAPPED, &awacs_rx_dbdma_mmio_);
+}
+
+void NewWorldMachine::AwacsServiceTick()
+{
+	if (awacs_configured_ && awacs_config_.enabled)
+		DevAwacsServiceTx(&awacs_, &awacs_tx_dbdma_, &awacs_rx_dbdma_, kAwacsServiceMs);
+}
+
+void NewWorldMachine::AwacsProducerLocked(void *opaque)
+{
+	ProducerCallbackContext *context =
+		static_cast<ProducerCallbackContext *>(opaque);
+	NewWorldMachine *machine = context->machine;
+	if (machine->producer_generation_.load(std::memory_order_acquire) !=
+	    context->generation)
+		return;
+	if (machine->producer_config_.now_ns) {
+		const uint64_t now = machine->producer_config_.now_ns(
+			machine->producer_config_.clock_opaque);
+		uint64_t next = machine->awacs_deadline_ns_ + kAwacsServiceCadenceNs;
+		if (next <= now)
+			next = now + kAwacsServiceCadenceNs;
+		machine->awacs_deadline_ns_ = next;
+	}
+	machine->AwacsServiceTick();
+}
+
+void NewWorldMachine::AwacsProducerStopLocked(void *opaque)
+{
+	NewWorldMachine *machine = static_cast<NewWorldMachine *>(opaque);
+	EventScheduler *scheduler = machine->producer_config_.scheduler;
+	if (machine->awacs_timer_) {
+		scheduler->cancel_event(machine->awacs_timer_);
+		machine->awacs_timer_ = 0;
+	}
+	machine->awacs_deadline_ns_ = 0;
 }
 
 bool NewWorldMachine::ConfigureDisplay(const NewWorldDisplayConfig &config)
@@ -315,6 +429,15 @@ bool NewWorldMachine::StartProducers()
 					USBFrameProducerLocked, &context);
 			}, true);
 	}
+	if (awacs_configured_ && awacs_config_.enabled) {
+		awacs_deadline_ns_ = now + kAwacsServiceCadenceNs;
+		awacs_timer_ = scheduler->schedule_at(
+			awacs_deadline_ns_, kAwacsServiceCadenceNs, [this, generation]() {
+				ProducerCallbackContext context = { this, generation };
+				producer_config_.locked_call(AWACS_CORE99_BASE,
+					AwacsProducerLocked, &context);
+			}, true);
+	}
 	producers_running_ = true;
 	return true;
 }
@@ -351,6 +474,14 @@ void NewWorldMachine::StopProducers()
 		usb_hid_deadline_ns_ = 0;
 		usb_frame_deadline_ns_ = 0;
 	}
+	if (awacs_configured_ && awacs_config_.enabled) {
+		if (!producer_config_.locked_call(AWACS_CORE99_BASE,
+			AwacsProducerStopLocked, this))
+			AwacsProducerStopLocked(this);
+	} else {
+		awacs_timer_ = 0;
+		awacs_deadline_ns_ = 0;
+	}
 	producers_running_ = false;
 }
 
@@ -379,6 +510,7 @@ void NewWorldMachine::ResetRuntimeForRestart()
 			runtime_config_.after_display_reset_opaque);
 	ResetStorage();
 	ResetUSB();
+	ResetAwacs();
 	if (runtime_config_.after_owned_reset)
 		runtime_config_.after_owned_reset(
 			runtime_config_.after_owned_reset_opaque);
@@ -397,6 +529,7 @@ void NewWorldMachine::BindRuntime()
 				runtime_config_.after_display_bind_opaque);
 		BindUSBIRQ(runtime_config_.usb_irq,
 		           runtime_config_.usb_irq_opaque);
+		BindAwacsIRQs();
 	}
 }
 
@@ -1527,7 +1660,7 @@ bool NewWorldMachine::HasInFlightDMA() const
 }
 
 static const uint32_t kNewWorldMachineStateTag = 0x434D574Eu; /* "NWMC" */
-static const uint16_t kNewWorldMachineStateVersion = 2u;
+static const uint16_t kNewWorldMachineStateVersion = 3u;
 
 bool NewWorldMachine::SaveState(DeviceStateWriter &w) const
 {
@@ -1536,6 +1669,7 @@ bool NewWorldMachine::SaveState(DeviceStateWriter &w) const
 	const bool display_vbl_active = producers_running_ && display_vbl_timer_ != 0;
 	const bool usb_hid_active = producers_running_ && usb_hid_timer_ != 0;
 	const bool usb_frame_active = producers_running_ && usb_frame_timer_ != 0;
+	const bool awacs_active = producers_running_ && awacs_timer_ != 0;
 	const uint64_t display_vbl_rem =
 	    (display_vbl_active && display_vbl_deadline_ns_ > now)
 	        ? (display_vbl_deadline_ns_ - now) : 0;
@@ -1545,6 +1679,9 @@ bool NewWorldMachine::SaveState(DeviceStateWriter &w) const
 	const uint64_t usb_frame_rem =
 	    (usb_frame_active && usb_frame_deadline_ns_ > now)
 	        ? (usb_frame_deadline_ns_ - now) : 0;
+	const uint64_t awacs_rem =
+	    (awacs_active && awacs_deadline_ns_ > now)
+	        ? (awacs_deadline_ns_ - now) : 0;
 
 	if (!w.BeginBlock(kNewWorldMachineStateTag, kNewWorldMachineStateVersion))
 		return false;
@@ -1576,7 +1713,12 @@ bool NewWorldMachine::SaveState(DeviceStateWriter &w) const
 	    !atapi_.SaveState(w) ||
 	    !ata_dbdma_.SaveState(w) ||
 	    !SaveUsbHidGamepad(usb_hid_gamepad_, w) ||
-	    !w.WriteU32(usb_hid_gamepad_ready_ticks_))
+	    !w.WriteU32(usb_hid_gamepad_ready_ticks_) ||
+	    !awacs_.SaveState(w) ||
+	    !awacs_tx_dbdma_.SaveState(w) ||
+	    !awacs_rx_dbdma_.SaveState(w) ||
+	    !w.WriteBool(awacs_active) ||
+	    !w.WriteU64(awacs_rem))
 		return false;
 
 	return w.EndBlock();
@@ -1591,7 +1733,7 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 	if (!r.ReadAnyBlock(&tag, &version, &flags, &sub))
 		return false;
 	if (tag != kNewWorldMachineStateTag ||
-	    (version != 1u && version != kNewWorldMachineStateVersion))
+	    (version != 1u && version != 2u && version != kNewWorldMachineStateVersion))
 		return false;
 
 	uint32_t hid_ready_ticks_v = 0, msd_ready_ticks_v = 0;
@@ -1614,7 +1756,8 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 		return false;
 
 	/* Pre-validate framing of all nested sub-blocks (14 in v1, 15 +
-	 * usb_hid_gamepad_ready_ticks_ in v2) before clearing timers. */
+	 * usb_hid_gamepad_ready_ticks_ in v2, +3 AWACS blocks & timer in v3)
+	 * before clearing timers. */
 	const int expected_blocks = (version == 1u) ? 14 : 15;
 	{
 		DeviceStateReader probe = sub;
@@ -1626,6 +1769,18 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 		if (version >= 2u) {
 			uint32_t gp_ready_tmp = 0;
 			if (!probe.ReadU32(&gp_ready_tmp))
+				return false;
+		}
+		if (version >= 3u) {
+			for (int i = 0; i < 3; ++i) {
+				DeviceStateReader dummy;
+				if (!probe.ReadAnyBlock(NULL, NULL, NULL, &dummy))
+					return false;
+			}
+			bool awacs_active_tmp = false;
+			uint64_t awacs_rem_tmp = 0;
+			if (!probe.ReadBool(&awacs_active_tmp) ||
+			    !probe.ReadU64(&awacs_rem_tmp))
 				return false;
 		}
 		if (!probe.ExpectEOF())
@@ -1640,8 +1795,8 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 	if (core_configured_ && core_config_.scheduler &&
 	    (!producers_configured_ || core_config_.scheduler != producer_config_.scheduler))
 		core_config_.scheduler->cancel_all_events();
-	display_vbl_timer_ = usb_hid_timer_ = usb_frame_timer_ = 0;
-	display_vbl_deadline_ns_ = usb_hid_deadline_ns_ = usb_frame_deadline_ns_ = 0;
+	display_vbl_timer_ = usb_hid_timer_ = usb_frame_timer_ = awacs_timer_ = 0;
+	display_vbl_deadline_ns_ = usb_hid_deadline_ns_ = usb_frame_deadline_ns_ = awacs_deadline_ns_ = 0;
 	producers_running_ = false;
 
 	if (!scc_.LoadState(sub) ||
@@ -1668,8 +1823,23 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 		    !sub.ReadU32(&gp_ready_ticks_v))
 			return false;
 	}
+	bool awacs_active = false;
+	uint64_t awacs_rem = 0;
+	if (version >= 3u) {
+		if (!awacs_.LoadState(sub) ||
+		    !awacs_tx_dbdma_.LoadState(sub) ||
+		    !awacs_rx_dbdma_.LoadState(sub) ||
+		    !sub.ReadBool(&awacs_active) ||
+		    !sub.ReadU64(&awacs_rem))
+			return false;
+	}
 	if (!sub.ExpectEOF())
 		return false;
+
+	if (version < 3u) {
+		ResetAwacs();
+		BindAwacsIRQs();
+	}
 
 	usb_hid_ready_ticks_ = hid_ready_ticks_v;
 	usb_hid_mouse_connected_ = hid_connected_v;
@@ -1719,6 +1889,16 @@ bool NewWorldMachine::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 					ProducerCallbackContext context = { this, generation };
 					producer_config_.locked_call(USB_OHCI_CORE99_BASE,
 						USBFrameProducerLocked, &context);
+				}, true);
+		}
+		if (awacs_active && awacs_configured_ && awacs_config_.enabled) {
+			awacs_deadline_ns_ = fresh_now_ns + awacs_rem;
+			awacs_timer_ = scheduler->schedule_at(
+				awacs_deadline_ns_, kAwacsServiceCadenceNs,
+				[this, generation]() {
+					ProducerCallbackContext context = { this, generation };
+					producer_config_.locked_call(AWACS_CORE99_BASE,
+						AwacsProducerLocked, &context);
 				}, true);
 		}
 		producers_running_ = true;

@@ -184,7 +184,8 @@ class SameReasonPredicate(unittest.TestCase):
         # explicit opt-out; its catalog entry and owning assertion move together.
         # 48 -> 47 (#2871 Phase C): NS_M18_LOWMEM_COHERENT retired (shared
         # lowmem in NATMEM_EMU is now unconditional).
-        self.assertEqual(len(fb.expected_resolved_tags()), 47)
+        # 47 -> 48: NS_M18_DEV_AWACS graduated to NewWorld default-on (AWACS + DBDMA).
+        self.assertEqual(len(fb.expected_resolved_tags()), 48)
         self.assertIn("RAGE128_MONO_INVERT32", fb.expected_resolved_tags())
         self.assertIn("TRAMPOLINE", fb.expected_resolved_tags())
         with tempfile.NamedTemporaryFile("w", delete=False) as log:

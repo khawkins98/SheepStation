@@ -2519,12 +2519,15 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 	{
 		static const uint32_t MAP_SRCS[] =
 		    {0x19,0x25,0x24,0x0d,0x0e,0x1c,0x1d,0x1b,0x2f};
+		static const uint32_t AWACS_SRCS[] = {0x18, 0x09, 0x0a};
 		/* Keep the established first seven rows byte-identical on Desktop.
 		 * Laptop adds extint-gpio1 (0x2f) for via-pmu external interrupts. */
 		const int base_rows = MachineAtiAgpTopologyEnabled()
 		    ? 8
 		    : (ofci_display_device_on() ? 7 : 6);
-		const int nrows = base_rows + (is_laptop ? 1 : 0);
+		const int core_rows = base_rows + (is_laptop ? 1 : 0);
+		const int awacs_rows = MachineDevAwacsEnabled() ? 3 : 0;
+		const int nrows = core_rows + awacs_rows;
 		/* #284: a row is {child-unit..., child-irq..., parent-phandle, parent-irq...}.
 		 * The irq spec is #interrupt-cells wide -- so with the real 2-cell domain a row
 		 * is {src,sense, phandle, src,sense} = 5 cells = 20 bytes, not 3 cells / 12.
@@ -2535,17 +2538,26 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 		const int rowsz = ncell * 4;
 		uint8_t *map = (uint8_t *)malloc((size_t)nrows * rowsz);
 		for (int i = 0; i < nrows; i++) {
-			uint32_t s = (i < base_rows) ? MAP_SRCS[i] : 0x2fu;
+			uint32_t s;
+			uint32_t sense = 1u;
+			if (i < base_rows) {
+				s = MAP_SRCS[i];
+			} else if (i < core_rows) {
+				s = 0x2fu;
+			} else {
+				s = AWACS_SRCS[i - core_rows];
+				sense = (s == 0x18u) ? 1u : 0u;
+			}
 			uint32_t ph = pic->phandle;
 			uint8_t *r = map + i * rowsz;
 			int k = 0;
 			#define PUT(v) do { uint32_t _v=(v); r[k++]=(uint8_t)(_v>>24); r[k++]=(uint8_t)(_v>>16); \
 			                    r[k++]=(uint8_t)(_v>>8); r[k++]=(uint8_t)_v; } while (0)
 			PUT(s);                                   /* child  source #   */
-			if (ncell == 5) PUT(1);                   /* child  sense=LEVEL */
+			if (ncell == 5) PUT(sense);               /* child  sense      */
 			PUT(ph);                                  /* parent phandle    */
 			PUT(s);                                   /* parent source #   */
-			if (ncell == 5) PUT(1);                   /* parent sense=LEVEL */
+			if (ncell == 5) PUT(sense);               /* parent sense      */
 			#undef PUT
 		}
 		node_add_prop(pic, "interrupt-map", map, nrows * rowsz, true);
@@ -2827,6 +2839,76 @@ static of_ci_context *create_core99_impl(bool is_laptop, bool firmware_nvram, bo
 		node_add_str(rtc, "compatible", "rtc");
 	}
 	} /* !is_laptop */
+	if (MachineDevAwacsEnabled()) {
+		// KeyLargo Screamer/AWACS soundbus + soundchip node (gated by NS_M18_DEV_AWACS;
+		// schema follows mcayland/openbios drivers/macio.c KeyLargo contract with V=P
+		// physical addresses on our mac-io map).
+		struct of_node *davbus = node_add_child(macio, node_new(ctx, "davbus@14000"));
+		node_add_str(davbus, "name", "davbus");
+		node_add_str(davbus, "device_type", "soundbus");
+		node_add_str(davbus, "compatible", "davbus");
+		node_add_prop(davbus, "built-in", "", 0, false);
+		static const uint32_t DAVBUS_REG[6] = {
+			0xF3014000u, 0x00001000u,
+			0xF3008000u, 0x00000100u,
+			0xF3008100u, 0x00000100u
+		};
+		static const uint32_t DAVBUS_ADDRS[3] = {
+			0xF3014000u, 0xF3008000u, 0xF3008100u
+		};
+		static const uint32_t DAVBUS_IRQS[6] = {
+			0x18u, 1u, 0x09u, 0u, 0x0au, 0u
+		};
+		static const uint32_t DAVBUS_PRIOS[3] = { 2u, 4u, 4u };
+		node_add_cellsN(davbus, "reg", DAVBUS_REG, 6);
+		node_add_cellsN(davbus, "AAPL,address", DAVBUS_ADDRS, 3);
+		node_add_cellsN(davbus, "interrupts", DAVBUS_IRQS, 6);
+		node_add_cellsN(davbus, "AAPL,requested-priorities", DAVBUS_PRIOS, 3);
+		node_add_str(davbus, "AAPL,clock-id", "dav au45au49");
+		node_add_cell32(davbus, "interrupt-parent", pic->phandle);
+
+		struct of_node *snd = node_add_child(davbus, node_new(ctx, "sound"));
+		node_add_str(snd, "name", "sound");
+		node_add_str(snd, "device_type", "soundchip");
+		static const char SND_COMPAT[] = "screamer\0awacs\0";
+		node_add_prop(snd, "compatible", SND_COMPAT, sizeof(SND_COMPAT) - 1u, false);
+		node_add_str(snd, "model", "343S0184");
+		node_add_cell32(snd, "vendor-id", 0x106bu);
+		node_add_cell32(snd, "device-id", 5u);
+		node_add_cell32(snd, "sub-frame", 0u);
+		node_add_cell32(snd, "object-model-version", 1u);
+		static const uint32_t SND_RATES[3] = { 2u, 0x56220000u, 0xac440000u };
+		node_add_cellsN(snd, "sample-rates", SND_RATES, 3);
+		node_add_cell32(snd, "#-detects", 3u);
+		node_add_cell32(snd, "#-features", 3u);
+		node_add_cell32(snd, "#-outputs", 2u);
+		node_add_cell32(snd, "#-inputs", 1u);
+		node_add_cell32(snd, "icon-id", 0xffffbf4du);
+		node_add_cell32(snd, "info-id", 0xffffbf44u);
+		node_add_cell32(snd, "name-id", 0xffffbf4du);
+		node_add_str(snd, "default-monitor", "none");
+		static const char SND_OBJECTS[] =
+			"init operation 2 param 00000001 param-size 4\0"
+			"feature index 0 model Proj7PowerControl\0"
+			"feature index 1 model USBSubwoofer\0"
+			"feature index 2 model NotifySSprockets\0"
+			"detect bit-mask 2 bit-match 2 device 2 index 0 model InSenseBitsDetect\0"
+			"detect bit-mask 4 bit-match 4 device 16 index 1 model InSenseBitsDetect\0"
+			"detect bit-mask 1 bit-match 0 device 32 index 2 model InSenseBitsDetect\0"
+			"input icon-id -16526 index 0 name-id -20520 port-connection 2 "
+			"port-type 0x656D6963 zero-gain 0 model ExternalMic\0"
+			"input icon-id -16526 index 1 name-id -20528 port-connection 2 "
+			"port-type 0x73696E6A zero-gain 0 model InputPort\0"
+			"input icon-id -20184 index 2 name-id -20540 port-connection 3 "
+			"port-type 0x6d6f646d zero-gain 0 model InputPort\0"
+			"input index 3 model NoInput\0"
+			"output device-mask 2 device-match 0 icon-id -16563 index 0 name-id -20525 "
+			"port-connection 2 port-type 0x6973706B model OutputPort\0"
+			"output device-mask 2 device-match 2 icon-id -16563 index 1 name-id -20524 "
+			"port-connection 1 port-type 0x6864706E model OutputPort\0";
+		node_add_prop(snd, "sound-objects", SND_OBJECTS, sizeof(SND_OBJECTS) - 1u, false);
+		fprintf(stderr, "[OFCI-AWACS] davbus@14000/sound published (NS_M18_DEV_AWACS=1)\n");
+	}
 	/* A display alias belongs to the display endpoint, not to ADB enumeration.
 	 * Preserve the legacy alias condition when the new endpoint is disabled,
 	 * while ensuring the authoritative device remains discoverable if ADB is

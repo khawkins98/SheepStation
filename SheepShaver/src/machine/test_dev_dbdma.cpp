@@ -11,6 +11,7 @@ struct TestDbdmaMemory {
 static void put_le16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint16_t get_le16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static uint32_t get_le32(const uint8_t *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 
 static int test_memory(void *opaque, uint32_t address, void *buf, size_t len, int write)
 {
@@ -238,6 +239,60 @@ static void test_engine_contract(void)
 	puts("test_dev_dbdma: engine contract PASS");
 }
 
+static void test_control_devstat_s0_stop_branch(void)
+{
+	DbdmaChannel d;
+	BigMemory m;
+	FakeStream s;
+
+	// 1. Selective S0..S7 masked updates via ChannelControl preserve RUN/ACTIVE
+	//    and unmasked S bits, and handle high bit S7 (0x0080).
+	fresh(&d, &m, &s);
+	be_write(&d, DBDMA_REG_CONTROL, 0x00ff00a5u); // mask all S7..S0, write 0xa5
+	assert((be_read(&d, DBDMA_REG_STATUS) & DBDMA_DEVSTAT) == 0x00a5u);
+	be_write(&d, DBDMA_REG_CONTROL, 0x00810001u); // clear S7, set S0, keep S5/S2
+	assert((be_read(&d, DBDMA_REG_STATUS) & DBDMA_DEVSTAT) == 0x0025u);
+
+	// High bit S7 condition test via BRANCH_SEL = 0x00800080.
+	put_desc(&m, 0x00, 0, DBDMA_CMD_NOP | 0x04, 0, 0x40); // BR_IFSET
+	put_desc(&m, 0x10, 0, DBDMA_CMD_STOP, 0, 0);
+	put_desc(&m, 0x40, 0, DBDMA_CMD_STOP, 0, 0);
+	be_write(&d, DBDMA_REG_BRANCH_SEL, 0x00800080u);
+	be_write(&d, DBDMA_REG_CONTROL, 0x00800080u); // set S7
+	be_write(&d, DBDMA_REG_CMDPTR_LO, 0);
+	be_write(&d, DBDMA_REG_CONTROL, 0x80008000u); // RUN=1
+	assert(d.branches == 1 && be_read(&d, DBDMA_REG_CMDPTR_LO) == 0x40);
+
+	// 2. Exact DAVAudioPlugin graceful-stop sequence:
+	//    BRANCH_SEL = 0x00010001, start ring with CONTROL = 0xc8018000 (RUN=1, S0=0),
+	//    complete one looping descriptor while S0==0, then CONTROL = 0x00010001 (S0=1)
+	//    and verify next kick takes the BR_IFSET branch to STOP and clears ACTIVE.
+	fresh(&d, &m, &s);
+	s.ready = true;
+	s.avail = 32;
+	put_desc(&m, 0x00, 16, DBDMA_CMD_INPUT_LAST | 0x04, 0x400, 0x20); // BR_IFSET -> STOP
+	put_desc(&m, 0x10, 0, DBDMA_CMD_NOP | 0x0c, 0, 0x00);           // BR_ALWAYS -> 0x00
+	put_desc(&m, 0x20, 0, DBDMA_CMD_STOP, 0, 0);
+
+	be_write(&d, DBDMA_REG_CMDPTR_LO, 0);
+	be_write(&d, DBDMA_REG_BRANCH_SEL, 0x00010001u);
+	// Pre-seed S0=1 to prove CONTROL=0xc8018000 clears S0 via mask bit 0.
+	be_write(&d, DBDMA_REG_CONTROL, 0x00010001u);
+	assert((be_read(&d, DBDMA_REG_STATUS) & DBDMA_DEVSTAT) == 0x0001u);
+
+	be_write(&d, DBDMA_REG_CONTROL, 0xc8018000u); // RUN=1, PAUSE=0, DEAD=0, S0=0
+	assert(d.descriptor_completions == 4 && d.branches == 2);
+	assert(be_read(&d, DBDMA_REG_STATUS) == (DBDMA_RUN | DBDMA_ACTIVE | DBDMA_BT));
+	assert(be_read(&d, DBDMA_REG_CMDPTR_LO) == 0x00);
+
+	// Now request stop via S0=1 while paused/waiting for next transfer.
+	s.avail = 16;
+	be_write(&d, DBDMA_REG_CONTROL, 0x00010001u); // S0=1 -> immediate execute hits 0x00, takes BR_IFSET -> STOP
+	assert(be_read(&d, DBDMA_REG_CMDPTR_LO) == 0x20);
+	assert(be_read(&d, DBDMA_REG_STATUS) == (DBDMA_RUN | DBDMA_BT | 0x0001u));
+	puts("test_dev_dbdma: control S0..S7 stop branch PASS");
+}
+
 struct LargeMemory {
 	uint8_t bytes[131072];
 };
@@ -445,6 +500,73 @@ int main()
 
 	test_engine_contract();
 	test_reqcount_zero_64k();
+	test_control_devstat_s0_stop_branch();
+
+	// LOAD_WORD / STORE_WORD (KEY_SYSTEM, 4/2/1-byte widths, INTR_ALWAYS, ptr + 16 advance).
+	{
+		BigMemory lm = {};
+		DbdmaChannel ld;
+		DbdmaReset(&ld, DBDMA_ATA_CORE99_BASE);
+		DbdmaBindMemory(&ld, large_memory, &lm);
+		DbdmaBindTransfer(&ld, zero_req_xfer, NULL);
+		DbdmaBindIRQ(&ld, count_irq, NULL);
+		g_irqs = 0;
+
+		// Desc 0 (0x00): STORE_WORD 4B to 0x200 with cmd_dep=0x11223344 and INTR_ALWAYS.
+		put_desc(&lm, 0x00, 4, DBDMA_CMD_STORE_WORD | DBDMA_KEY_SYSTEM | (DBDMA_COND_ALWAYS << 4),
+		         0x200u, 0x11223344u);
+		put_le16(lm.bytes + 0x00 + 12, 0x5a5au); // res_count must be preserved by STORE_WORD
+		// Desc 1 (0x10): LOAD_WORD 4B from 0x204 (seeded 0xAABBCCDD) into cmd_dep of desc 1.
+		put_le32(lm.bytes + 0x204u, 0xAABBCCDDu);
+		put_desc(&lm, 0x10, 4, DBDMA_CMD_LOAD_WORD | DBDMA_KEY_SYSTEM | (DBDMA_COND_ALWAYS << 4),
+		         0x204u, 0u);
+		put_le16(lm.bytes + 0x10 + 12, 0x1234u); // res_count must be preserved by LOAD_WORD
+		// Desc 2 (0x20): STOP.
+		put_desc(&lm, 0x20, 0, DBDMA_CMD_STOP, 0, 0);
+
+		put_le32(lm.bytes + 0x204u, 0xAABBCCDDu);
+		DbdmaWrite(&ld, ld.base + DBDMA_REG_CMDPTR_LO, 4, 0u);
+		DbdmaWrite(&ld, ld.base + DBDMA_REG_CONTROL, 4, 0x00800080u);
+
+		assert(ld.transfer_failures == 0);
+		assert(g_irqs == 2u);
+		assert(get_le32(lm.bytes + 0x200u) == 0x11223344u);
+		assert(get_le32(lm.bytes + 0x10 + 8) == 0xAABBCCDDu);
+		assert(get_le16(lm.bytes + 0x00 + 12) == 0x5a5au);
+		assert(get_le16(lm.bytes + 0x10 + 12) == 0x1234u);
+
+		// Non-KEY_SYSTEM on LOAD_WORD/STORE_WORD kills channel cleanly.
+		put_desc(&lm, 0x30, 4, DBDMA_CMD_STORE_WORD | DBDMA_KEY_REGS, 0x200u, 0u);
+		DbdmaWrite(&ld, ld.base + DBDMA_REG_CMDPTR_LO, 4, __builtin_bswap32(0x30u));
+		DbdmaWrite(&ld, ld.base + DBDMA_REG_CONTROL, 4, 0x00800080u);
+		assert(ld.transfer_failures == 1u);
+		assert((DbdmaRead(&ld, ld.base + DBDMA_REG_STATUS, 4) & __builtin_bswap32(DBDMA_DEAD)) != 0);
+
+		// 1-byte and 2-byte LOAD_WORD / STORE_WORD widths, plus LOAD_WORD across WAIT->WAKE.
+		DbdmaReset(&ld, DBDMA_ATA_CORE99_BASE);
+		DbdmaBindMemory(&ld, large_memory, &lm);
+		DbdmaBindTransfer(&ld, zero_req_xfer, NULL);
+		memset(lm.bytes + 0x220u, 0xee, 16);
+		put_desc(&lm, 0x00, 1, DBDMA_CMD_STORE_WORD | DBDMA_KEY_SYSTEM, 0x221u, 0x11223344u);
+		put_desc(&lm, 0x10, 2, DBDMA_CMD_STORE_WORD | DBDMA_KEY_SYSTEM, 0x225u, 0x55667788u); // aligns to 0x224
+		put_le32(lm.bytes + 0x230u, 0xCAFEBABEu);
+		put_desc(&lm, 0x20, 4, DBDMA_CMD_LOAD_WORD | DBDMA_KEY_SYSTEM | DBDMA_COND_IFCLR, 0x230u, 0u); // WAIT_IFCLR
+		put_desc(&lm, 0x30, 2, DBDMA_CMD_LOAD_WORD | DBDMA_KEY_SYSTEM, 0x233u, 0x12340000u); // aligns to 0x232 -> 0xCAFE
+		put_desc(&lm, 0x40, 1, DBDMA_CMD_LOAD_WORD | DBDMA_KEY_SYSTEM, 0x230u, 0xABCDEF00u); // -> 0xBE in low byte
+		put_desc(&lm, 0x50, 0, DBDMA_CMD_STOP, 0, 0);
+		be_write(&ld, DBDMA_REG_WAIT_SEL, 0x00040004u); // wait until DEVSTAT bit 2 set
+		be_write(&ld, DBDMA_REG_CMDPTR_LO, 0u);
+		be_write(&ld, DBDMA_REG_CONTROL, 0x80008000u);
+		assert(lm.bytes[0x221u] == 0x44u && lm.bytes[0x222u] == 0xeeu);
+		assert(lm.bytes[0x224u] == 0x88u && lm.bytes[0x225u] == 0x77u && lm.bytes[0x226u] == 0xeeu);
+		assert(ld.waiting == 1u && be_read(&ld, DBDMA_REG_CMDPTR_LO) == 0x20u);
+		// Set DEVSTAT bit 2 via ChannelControl and WAKE -> must preserve loaded 0xCAFEBABE!
+		be_write(&ld, DBDMA_REG_CONTROL, 0x10041004u);
+		assert(ld.waiting == 0u && be_read(&ld, DBDMA_REG_CMDPTR_LO) == 0x50u);
+		assert(get_le32(lm.bytes + 0x20u + 8) == 0xCAFEBABEu);
+		assert(get_le32(lm.bytes + 0x30u + 8) == 0x1234CAFEu);
+		assert(get_le32(lm.bytes + 0x40u + 8) == 0xABCDEFBEu);
+	}
 	puts("test_dev_dbdma: PASS");
 	return 0;
 }

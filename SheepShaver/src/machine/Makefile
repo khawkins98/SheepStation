@@ -106,6 +106,7 @@ TESTS += test_vm_snapshot test_ram_cow_alias
 TESTS += test_newworld_device_save_restore
 TESTS += test_cpu_mmu_snapshot
 TESTS += test_seamless_regions
+TESTS += test_dev_awacs
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
 test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
@@ -183,6 +184,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_ns_loader_read_observer
 	./test_dev_atapi
 	./test_dev_dbdma
+	./test_dev_awacs
 	./test_dev_ata_dbdma_bridge
 	./test_dev_atapi_dma
 	./test_dev_ata_disk_dma
@@ -505,7 +507,7 @@ test_host_subpage_alias: test_host_subpage_alias.cpp ../include/host_subpage_ali
 
 test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
                        dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp \
-                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
 	                   dev_usb_ohci.cpp \
 	                   usb_mass_storage.cpp \
 	                   dev_display.cpp \
@@ -514,7 +516,7 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_newworld_machine.cpp \
 	    newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp \
 	    dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
 	    dev_usb_ohci.cpp \
 	    usb_mass_storage.cpp \
 	    dev_display.cpp \
@@ -523,7 +525,7 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworld_machine.cpp \
                        virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
                        dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
                        dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
                        dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
                        mmio_bus.cpp machine_profile.cpp \
@@ -531,7 +533,7 @@ test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworl
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_newworld_device_save_restore.cpp \
 	    newworld_machine.cpp virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
 	    dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-	    dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+	    dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
 	    dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
 	    dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
 	    mmio_bus.cpp machine_profile.cpp
@@ -541,13 +543,13 @@ test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworl
 # machine schedules and cancels. Linking event_sched.cpp too would be a duplicate symbol.
 test_newworld_timer_identities: test_newworld_timer_identities.cpp newworld_machine.cpp \
                        dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp \
-                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
                        dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
                        mmio_bus.cpp ../include/newworld_machine.h ../include/event_sched.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_newworld_timer_identities.cpp \
 	    newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp \
 	    dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
 	    dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
 	    mmio_bus.cpp machine_profile.cpp
 
@@ -788,6 +790,9 @@ test_dev_atapi: test_dev_atapi.cpp dev_atapi.cpp ../include/dev_atapi.h
 
 test_dev_dbdma: test_dev_dbdma.cpp dev_dbdma.cpp ../include/dev_dbdma.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_dbdma.cpp dev_dbdma.cpp
+
+test_dev_awacs: test_dev_awacs.cpp dev_awacs.cpp dev_dbdma.cpp ../include/dev_awacs.h ../include/dev_dbdma.h ../include/audio_awacs_dispatch.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_awacs.cpp dev_awacs.cpp dev_dbdma.cpp
 
 # #449 exploration: proves the ata_dbdma_transfer/ata_dbdma_memory bridge shape
 # (main_unix.cpp's real bridge is not unit-testable in isolation — see the file

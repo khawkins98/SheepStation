@@ -89,6 +89,7 @@ SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp 
     ../machine/dev_ata.cpp \
     ../machine/dev_atapi.cpp \
     ../machine/dev_dbdma.cpp \
+    ../machine/dev_awacs.cpp \
     ../machine/dev_usb_ohci.cpp \
     ../machine/dev_gmac.cpp \
     ../machine/usb_mass_storage.cpp \
@@ -543,6 +544,7 @@ $(OBJ_DIR)/dev_atapi.o: ../machine/dev_atapi.cpp ../include/dev_atapi.h
 $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_atapi.o: ../include/dev_atapi.h
 
 $(OBJ_DIR)/dev_dbdma.o: ../machine/dev_dbdma.cpp ../include/dev_dbdma.h
+$(OBJ_DIR)/dev_awacs.o: ../machine/dev_awacs.cpp ../include/dev_awacs.h ../include/dev_dbdma.h ../include/audio_awacs_dispatch.h
 $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_pci_config.o: ../include/dev_pci_config.h
 $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_pci_config.o \
 $(OBJ_DIR)/openfirmware_ci.o $(OBJ_DIR)/dev_ati_rage128_probe.o: \

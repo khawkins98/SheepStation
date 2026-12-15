@@ -48,6 +48,7 @@ static const char *const k_graduated_gates[] = {
 	"NS_LOWMEM_ZERO_CANONICAL",
 	"NS_M18_ADB_HLE_BRIDGE",
 	"NS_M18_CFGINFO_MIRROR",
+	"NS_M18_DEV_AWACS",
 	"NS_M18_DEV_USB",
 	"NS_M18_DISPLAY_DEVICE",
 	"NS_M18_DTBASE_PROPAGATE",
@@ -366,6 +367,11 @@ bool MachineAtiRage128PsIdentityEnabled(void)
 #else
 	return g_config.ati_rage128ps_identity;
 #endif
+}
+
+bool MachineDevAwacsEnabled(void)
+{
+	return MachineFrontierGate("NS_M18_DEV_AWACS");
 }
 
 NewWorldMemoryBounds NewWorldMemoryBoundsForReserve(uint32_t ram_base,

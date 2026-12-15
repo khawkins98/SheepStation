@@ -1246,6 +1246,65 @@ bool audio_enqueue_native_buffer(uint32 sound_data)
 	return true;
 }
 
+void audio_enqueue_awacs_pcm(const int16 *samples, size_t frame_count, int sample_rate_hz)
+{
+	if (!samples || frame_count == 0 || sample_rate_hz <= 0)
+		return;
+	if (frame_count > (size_t)INT_MAX / (2u * sizeof(int16)))
+		return;
+	SDL_AudioSpec dst_spec = {};
+	{
+		std::lock_guard<std::mutex> lock(native_queue_mutex);
+		if (!native_stream || interrupt_thread_quit.load(std::memory_order_acquire))
+			return;
+		dst_spec = audio_spec;
+	}
+	const int src_bytes = (int)(frame_count * 2u * sizeof(int16));
+	SDL_AudioSpec source_spec = { SDL_AUDIO_S16, 2, sample_rate_hz };
+	uint8 *converted = NULL;
+	int converted_size = 0;
+	if (!SDL_ConvertAudioSamples(&source_spec, (const Uint8 *)samples, src_bytes, &dst_spec,
+	                             &converted, &converted_size) ||
+	    !converted || converted_size <= 0) {
+		if (converted)
+			SDL_free(converted);
+		return;
+	}
+	bool put = false;
+	{
+		std::lock_guard<std::mutex> lock(native_queue_mutex);
+		if (native_stream != NULL &&
+		    !interrupt_thread_quit.load(std::memory_order_acquire))
+			put = SDL_PutAudioStreamData(native_stream, converted, converted_size);
+	}
+	SDL_free(converted);
+	if (put)
+		++audio_native_accepted;
+}
+
+int audio_awacs_queued_ms(void)
+{
+	std::lock_guard<std::mutex> lock(native_queue_mutex);
+	const int bytes_per_frame = audio_spec.channels * (int)SDL_AUDIO_BYTESIZE(audio_spec.format);
+	if (!native_stream || audio_spec.freq <= 0 || bytes_per_frame <= 0)
+		return -1;
+	const int queued = SDL_GetAudioStreamQueued(native_stream);
+	if (queued < 0)
+		return -1;
+	return (int)(((int64_t)queued * 1000) / ((int64_t)audio_spec.freq * bytes_per_frame));
+}
+
+void audio_clear_awacs_stream(void)
+{
+	{
+		std::lock_guard<std::mutex> lock(native_queue_mutex);
+		native_stream_epoch.fetch_add(1, std::memory_order_acq_rel);
+		if (native_stream != NULL)
+			SDL_ClearAudioStream(native_stream);
+	}
+	native_queue_cv.notify_all();
+}
+
 
 /*
  *  Streaming function
