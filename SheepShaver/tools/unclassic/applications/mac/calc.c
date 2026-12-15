@@ -700,6 +700,7 @@ static pascal OSErr onQuitAE(const AppleEvent *ev, AppleEvent *reply, int32_t re
 
 int main(void)
 {
+    MaxApplZone();
     InitGraf(&qd.thePort);
     InitFonts();
     InitWindows();
