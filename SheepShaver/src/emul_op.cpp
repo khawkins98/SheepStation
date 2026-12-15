@@ -375,6 +375,7 @@ extern "C" void EmulOpResetGuestServices(void)
 	EtherResetCachedAllocation();
 	ether_reset();
 	AudioReset();
+	ns_soundin_newworld_install_reset();
 }
 
 // CopyBits HLE go/no-go probe (NS_COPYBITS_TRACE): resolve _CopyBits (trap 0xA8EC) once the System is
@@ -3183,7 +3184,14 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			r->d[0] = SoundInOpen(r->a[0], r->a[1]);
 			break;
 		case OP_SOUNDIN_PRIME:
-			r->d[0] = SoundInPrime(r->a[0], r->a[1]);
+			if (r->a[0] == 0u && r->d[0] == FOURCC('S','I','T','M')) {
+				uint32 dt_out = 0;
+				r->d[0] = SoundInTmPoll(&dt_out);
+				if (r->d[0] == 2u)
+					r->a[0] = dt_out;
+			} else {
+				r->d[0] = SoundInPrime(r->a[0], r->a[1]);
+			}
 			break;
 		case OP_SOUNDIN_CONTROL:
 			r->d[0] = SoundInControl(r->a[0], r->a[1]);
@@ -4111,17 +4119,25 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			ns_disk_volume_mount_step(r);
 			break;
 
-		case OP_IDLE_TIME:
+		case OP_IDLE_TIME: {
 			ns_idle_time_service(r->a[5]);
 			r->a[0] = ReadMacInt32(0x2b6);
+			const uint32 idle_pc = r->pc;
 			ns_disk_volume_service_tick(r);
+			if (r->pc == idle_pc)
+				ns_soundin_newworld_install_tick(r);
 			break;
+		}
 
-		case OP_IDLE_TIME_2:
+		case OP_IDLE_TIME_2: {
 			ns_idle_time_service(r->a[5]);		// some ROMs patch the 0x70fe SynchIdleTime variant (A5)
 			r->d[0] = (uint32)-2;
+			const uint32 idle_pc = r->pc;
 			ns_disk_volume_service_tick(r);
+			if (r->pc == idle_pc)
+				ns_soundin_newworld_install_tick(r);
 			break;
+		}
 
 		case OP_POWEROFF:			// Guest Mac OS shut down (Special > Shut Down)
 			/* #2851 PK-8: on newclassic this selector also sits at the Egret ($A092)

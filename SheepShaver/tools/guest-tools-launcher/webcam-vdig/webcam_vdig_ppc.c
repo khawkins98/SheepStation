@@ -1,5 +1,6 @@
 /*
  * PowerPC CFM Video Digitizer ('vdig') component ('NSWC' 128) for Mac OS 9.
+ * Copyright (C) SheepStation contributors — GPL-2.0-or-later.
  *
  * Registers "SheepStation Camera" ('vdig'/'shpc'/'NSGT') with the Component
  * Manager at INIT time and bridges frame grabs over 0xFE7F ('NSCM') to host
@@ -31,6 +32,11 @@ enum {
     kVdigSubType = 0x73687063UL,     /* 'shpc' */
     kVdigMfr = 0x4E534754UL,         /* 'NSGT' */
     kVdigVersion = 0x00020001L,
+
+    kFinderSignature = 0x4D414353UL,  /* 'MACS' */
+    kFinderType = 0x464E4452UL,       /* 'FNDR' */
+    kTrapOSDispatch = 0xA88F,
+    kTrapUnimplemented = 0xA89F,
 
     kRegisterComponentGlobal = 1,
 
@@ -259,6 +265,8 @@ _Static_assert(sizeof(ImageDescription) == 86, "ImageDescription ABI size");
 _Static_assert(sizeof(TimeRecord) == 16, "TimeRecord ABI size");
 _Static_assert(sizeof(WebcamGrabReq) == 24, "WebcamGrabReq ABI size");
 
+extern pascal Component FindNextComponent(Component aComponent,
+                                          ComponentDescription *looking);
 extern pascal Component RegisterComponent(const ComponentDescription *cd,
                                         UniversalProcPtr componentEntryPoint,
                                         SInt16 global,
@@ -358,6 +366,10 @@ static const UInt16 kWebcamDoor68k[] = {
 
 static UniversalProcPtr g_door_68k_upp = NULL;
 static UniversalProcPtr g_component_upp = NULL;
+static UniversalProcPtr g_orig_draw_menu_bar_upp = NULL;
+static UniversalProcPtr g_draw_menu_bar_upp = NULL;
+static UInt8 g_in_draw_patch = 0;
+static UInt8 g_finder_registered = 0;
 
 static void zero_bytes(void *ptr, UInt32 len)
 {
@@ -408,6 +420,31 @@ static void close_host_if_open(VdigGlobalsPtr st)
     st->host_open = 0;
 }
 
+static void touch_dst_pages(UInt32 dst_addr, UInt32 dst_rowbytes,
+                            UInt16 width, UInt16 height, UInt32 fmt)
+{
+    UInt32 bpp = (fmt == kFmtRGB555) ? 2UL : 4UL;
+    UInt32 row_bytes = (UInt32)width * bpp;
+    UInt32 total_span;
+    UInt32 off;
+    volatile UInt8 *base;
+    if (dst_addr == 0UL || height == 0U || row_bytes == 0UL) {
+        return;
+    }
+    total_span = (UInt32)(height - 1U) * dst_rowbytes + row_bytes;
+    base = (volatile UInt8 *)(uintptr_t)dst_addr;
+    /* Touch every 4 KiB destination page so demand-zero VM allocations are
+     * mapped in guest PTEs before the host HLE grab checks/writes them. */
+    for (off = 0UL; off < total_span; off += 4096UL) {
+        UInt8 v = base[off];
+        base[off] = v;
+    }
+    {
+        UInt8 v = base[total_span - 1UL];
+        base[total_span - 1UL] = v;
+    }
+}
+
 static VideoDigitizerError grab_into_buffer(VdigGlobalsPtr st,
                                             UInt32 dst_addr,
                                             UInt32 dst_rowbytes,
@@ -423,6 +460,7 @@ static VideoDigitizerError grab_into_buffer(VdigGlobalsPtr st,
     if (err != noErr) {
         return err;
     }
+    touch_dst_pages(dst_addr, dst_rowbytes, width, height, fmt);
     req.dst_addr = dst_addr;
     req.dst_rowbytes = dst_rowbytes;
     req.width = width;
@@ -524,7 +562,7 @@ static VideoDigitizerError ensure_compress_buffers(VdigGlobalsPtr st)
     }
     free_compress_buffers(st);
     for (i = 0; i < 2; i++) {
-        st->comp_buf[i] = NewPtr((Size)need_bytes);
+        st->comp_buf[i] = NewPtrClear((Size)need_bytes);
         if (st->comp_buf[i] == NULL) {
             free_compress_buffers(st);
             st->compression_on = 0;
@@ -548,6 +586,8 @@ static pascal ComponentResult vdig_open(Handle storage, ComponentInstance self)
     if (h == NULL || *h == NULL) {
         return -108; /* memFullErr */
     }
+    MoveHHi((Handle)h);
+    HLock((Handle)h);
     st = *h;
     st->self = self;
     st->input_standard = kNtscIn;
@@ -578,6 +618,7 @@ static pascal ComponentResult vdig_close(Handle storage, ComponentInstance self)
         VdigGlobalsPtr st = *(VdigGlobalsHandle)storage;
         free_compress_buffers(st);
         close_host_if_open(st);
+        HUnlock(storage);
         DisposeHandle(storage);
         SetComponentInstanceStorage(self, NULL);
     }
@@ -1313,13 +1354,96 @@ static pascal ComponentResult vdig_component_entry(ComponentParameters *params, 
     return CallComponentFunctionWithStorageProcInfo(storage, params, fn, pi);
 }
 
-void webcam_vdig_init_main(void)
+static Boolean current_process_is_finder(void)
 {
+    ProcessSerialNumber psn;
+    ProcessInfoRec info;
+
+    if (GetToolTrapAddress(kTrapOSDispatch & 0x03FF) ==
+        GetToolTrapAddress(kTrapUnimplemented & 0x03FF)) {
+        return false;
+    }
+    psn.highLongOfPSN = 0;
+    psn.lowLongOfPSN = 0;
+    if (GetCurrentProcess(&psn) != noErr) {
+        return false;
+    }
+    zero_bytes(&info, (UInt32)sizeof(info));
+    info.processInfoLength = (UInt32)sizeof(info);
+    if (GetProcessInformation(&psn, &info) != noErr) {
+        return false;
+    }
+    return info.processSignature == kFinderSignature &&
+           info.processType == kFinderType;
+}
+
+static Component register_vdig_component_once(void)
+{
+    ComponentDescription query;
     ComponentDescription cd;
+    Component existing;
+    Component registered;
     Handle name_h;
     Handle info_h;
     Str255 name_p;
     Str255 info_p;
+
+    if (g_component_upp == NULL) {
+        return NULL;
+    }
+    zero_bytes(&query, (UInt32)sizeof(query));
+    query.componentType = kVdigType;
+    query.componentSubType = kVdigSubType;
+    query.componentManufacturer = kVdigMfr;
+    existing = FindNextComponent(NULL, &query);
+    if (existing != NULL) {
+        return existing;
+    }
+
+    zero_bytes(&cd, (UInt32)sizeof(cd));
+    cd.componentType = kVdigType;
+    cd.componentSubType = kVdigSubType;
+    cd.componentManufacturer = kVdigMfr;
+
+    copy_pstr("SheepStation Camera", name_p, 255);
+    name_h = NewHandle((Size)(name_p[0] + 1));
+    if (name_h != NULL && *name_h != NULL) {
+        BlockMoveData(name_p, *name_h, (Size)(name_p[0] + 1));
+    }
+    copy_pstr("SheepStation host camera QuickTime Video Digitizer.", info_p, 255);
+    info_h = NewHandle((Size)(info_p[0] + 1));
+    if (info_h != NULL && *info_h != NULL) {
+        BlockMoveData(info_p, *info_h, (Size)(info_p[0] + 1));
+    }
+
+    registered = RegisterComponent(&cd, g_component_upp, kRegisterComponentGlobal,
+                                   name_h, info_h, NULL);
+    if (name_h != NULL) DisposeHandle(name_h);
+    if (info_h != NULL) DisposeHandle(info_h);
+    return registered;
+}
+
+static pascal void patched_DrawMenuBar(void)
+{
+    if (!g_finder_registered && !g_in_draw_patch) {
+        g_in_draw_patch = 1;
+        if (current_process_is_finder()) {
+            /* QuickTime and System Extensions can initialize/rebuild Component
+             * Manager after INIT 128 runs; verify registration once Finder starts. */
+            if (register_vdig_component_once() != NULL) {
+                g_finder_registered = 1;
+            }
+        }
+        g_in_draw_patch = 0;
+    }
+    if (g_orig_draw_menu_bar_upp != NULL) {
+        (void)CallUniversalProc(g_orig_draw_menu_bar_upp, kPascalStackBased);
+    }
+}
+
+void webcam_vdig_init_main(void)
+{
+    UniversalProcPtr orig_dmb;
 
     g_door_68k_upp = NewRoutineDescriptor((ProcPtr)kWebcamDoor68k,
                                           (ProcInfoType)kDoorProcInfo,
@@ -1342,32 +1466,16 @@ void webcam_vdig_init_main(void)
         return;
     }
 
-    zero_bytes(&cd, (UInt32)sizeof(cd));
-    cd.componentType = kVdigType;
-    cd.componentSubType = kVdigSubType;
-    cd.componentManufacturer = kVdigMfr;
+    (void)register_vdig_component_once();
 
-    copy_pstr("SheepStation Camera", name_p, 255);
-    name_h = NewHandle((Size)(name_p[0] + 1));
-    if (name_h != NULL && *name_h != NULL) {
-        BlockMoveData(name_p, *name_h, (Size)(name_p[0] + 1));
+    orig_dmb = (UniversalProcPtr)GetToolTrapAddress(_DrawMenuBar & 0x03FF);
+    if (orig_dmb != NULL) {
+        g_draw_menu_bar_upp = NewRoutineDescriptor((ProcPtr)patched_DrawMenuBar,
+                                                   (ProcInfoType)kPascalStackBased,
+                                                   kPowerPCISA);
+        if (g_draw_menu_bar_upp != NULL) {
+            g_orig_draw_menu_bar_upp = orig_dmb;
+            SetToolTrapAddress((ProcPtr)g_draw_menu_bar_upp, _DrawMenuBar & 0x03FF);
+        }
     }
-    copy_pstr("SheepStation host camera QuickTime Video Digitizer.", info_p, 255);
-    info_h = NewHandle((Size)(info_p[0] + 1));
-    if (info_h != NULL && *info_h != NULL) {
-        BlockMoveData(info_p, *info_h, (Size)(info_p[0] + 1));
-    }
-
-    if (RegisterComponent(&cd, g_component_upp, kRegisterComponentGlobal,
-                          name_h, info_h, NULL) == NULL) {
-        if (name_h != NULL) DisposeHandle(name_h);
-        if (info_h != NULL) DisposeHandle(info_h);
-        DisposeRoutineDescriptor(g_component_upp);
-        g_component_upp = NULL;
-        DisposeRoutineDescriptor(g_door_68k_upp);
-        g_door_68k_upp = NULL;
-        return;
-    }
-    if (name_h != NULL) DisposeHandle(name_h);
-    if (info_h != NULL) DisposeHandle(info_h);
 }

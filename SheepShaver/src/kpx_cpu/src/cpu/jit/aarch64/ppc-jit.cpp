@@ -21228,8 +21228,8 @@ static bool compile_one(uint32_t op, uint32_t pc, bool *all_paths_exit) {
 			 * reserve_valid==0 on RO-page DSI or TLB-miss slow exits, skipping both
 			 * the store and DSI[store]. All native completions (fast-hit, miss-fill,
 			 * keep, ea_wrap, and single-word BL MMIO thunk returning to site+4)
-			 * preserve W2 and converge here; flagging by Bill Cavalieri (sheepforce,
-			 * idea only; independent find). */
+			 * preserve W2 and converge here; flagging by Bill Cavalieri
+			 * (billcavalieri/macemu sheepforce, idea only; independent find). */
 			a64_str_w_imm(31 /*WZR*/, RSTATE, PPCR_RESERVE_VALID);
 			/* CR0 (bits 31:28) nibble = 2*success + SO; LT=GT=0 */
 			emit_read_xer_so(RTMP1);                                  /* LDRB W1,[RSTATE,#XER_SO] */

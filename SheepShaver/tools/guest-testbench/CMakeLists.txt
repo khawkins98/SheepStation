@@ -25,3 +25,7 @@ add_testbench_app(WebcamProbe
     webcam_probe.c
     testbench_common.r)
 target_link_libraries(WebcamProbe QuickTimeLib)
+
+add_testbench_app(SoundInProbe
+    soundin_probe.c
+    testbench_common.r)
