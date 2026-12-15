@@ -31,7 +31,6 @@ class Connection(unittest.TestCase):
             "live",
             "site",
             "pins",
-            "trials/pins",
             "state/.uc-packages/active.json",
         ):
             path = self.kit / file
@@ -191,7 +190,7 @@ assert not unexpected, unexpected
             self.assertEqual(pin, "a" * 64)
             self.assertEqual(target, dest)
             target.mkdir(mode=0o700)
-            for name in ("kit.json", "pins", "trials", "state"):
+            for name in ("kit.json", "pins", "state"):
                 src = self.kit / name
                 (shutil.copytree if src.is_dir() else shutil.copyfile)(
                     src, target / name

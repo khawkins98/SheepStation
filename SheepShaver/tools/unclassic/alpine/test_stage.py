@@ -32,14 +32,20 @@ class StageTest(unittest.TestCase):
             self.assertNotIn(other, verify)
 
     def test_companion_profiles(self):
-        for options, names in ((dict(applications=True), "firefox galculator"),
-                               (dict(mousepad=True), "mousepad")):
-            resolve, install, verify = stage.commands(False, **options)
-            self.assertEqual(resolve.replace(" --simulate", ""), install)
-            self.assertIn(f"wlrctl {names} font-dejavu", install)
-            self.assertIn(f"grim {names} jq", verify)
-            with self.assertRaises(ValueError):
-                stage.commands(True, **options)
+        resolve, install, verify = stage.commands(False, applications=True)
+        self.assertEqual(resolve.replace(" --simulate", ""), install)
+        for pkg in ("sway", "wayvnc", "neatvnc", "aml", "firefox", "galculator", "dbus"):
+            self.assertIn(pkg, install)
+        self.assertIn("wayvnc --version", verify)
+        with self.assertRaises(ValueError):
+            stage.commands(True, applications=True)
+
+        resolve_mp, install_mp, verify_mp = stage.commands(False, mousepad=True)
+        self.assertEqual(resolve_mp.replace(" --simulate", ""), install_mp)
+        self.assertIn("wlrctl mousepad font-dejavu", install_mp)
+        self.assertIn("grim mousepad jq", verify_mp)
+        with self.assertRaises(ValueError):
+            stage.commands(True, mousepad=True)
 
     def test_fixed_trials(self):
         for name, (packages, path) in stage.TRIALS.items():
@@ -62,6 +68,15 @@ class StageTest(unittest.TestCase):
         self.assertIn("wayvnc --version", verify)
         with self.assertRaises(ValueError):
             stage.commands(True, wayvnc=True)
+
+        resolve_sub, install_sub, verify_sub = stage.commands(
+            False, wayvnc=True, wayvnc_apps=("ristretto", "galculator")
+        )
+        self.assertIn("tumbler", install_sub)
+        self.assertIn("test -x /usr/bin/ristretto", verify_sub)
+        self.assertIn("test -x /usr/bin/galculator", verify_sub)
+        with self.assertRaises(ValueError):
+            stage.commands(False, wayvnc=True, wayvnc_apps=("unknown-app",))
 
         path = self.root / stage.INDEXES[1]
         for wayvnc_ver, neatvnc_ver, ok in (

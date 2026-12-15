@@ -18,10 +18,10 @@ from shared import digest
 # standalone Writer at 384/448). The four base trials plus the featured pair
 # need <= 320 APKs / 384 MiB; expanded workspaces adding Writer + 2048 need
 # <= 512 APKs / 640 MiB on the RAM-backed guest.
-MAX_APKS = 320
-MAX_BYTES = 384 * MIB
-EXPANDED_MAX_APKS = 512
-EXPANDED_MAX_BYTES = 640 * MIB
+MAX_APKS = 384
+MAX_BYTES = 448 * MIB
+EXPANDED_MAX_APKS = 576
+EXPANDED_MAX_BYTES = 704 * MIB
 _APK = re.compile(r"(?:main|community)/aarch64/[A-Za-z0-9][A-Za-z0-9+._~-]{1,140}\.apk")
 
 
@@ -93,11 +93,11 @@ def prepare(work, base, names):
         or path.name != pin + ".tar"
         or path.is_symlink()
         or not path.is_file()
-        or path.stat().st_size > 300 * MIB
+        or path.stat().st_size > 384 * MIB
         or digest(path) != pin
     ):
         raise ValueError("unapproved base archive")
-    sources = [("base", path, 256, 300 * MIB)]
+    sources = [("base", path, 320, 384 * MIB)]
     for name in sorted(names):
         approved = trials.approval(path.parent, pin, name)
         if approved is None:

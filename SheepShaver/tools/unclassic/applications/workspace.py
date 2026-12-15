@@ -62,7 +62,7 @@ def prepared(kit, state, *, raw=None):
         args.append("--documents")
     if expanded:
         args.append("--expanded")
-    files = [kit / "pins", kit / "trials/pins", state / ".uc-packages/active.json"]
+    files = [kit / "pins", state / ".uc-packages/active.json"]
     for key in ("boot", "live", "system", "site"):
         path = Path(config[key])
         if not path.is_absolute():

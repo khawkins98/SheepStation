@@ -13,6 +13,8 @@ clang -std=c11 "${flags[@]}" applications/mac/test_profile.c -o "$work/profile"
 "$work/profile"
 clang -std=c11 "${flags[@]}" applications/mac/test_volume.c -o "$work/volume"
 "$work/volume"
+clang -std=c11 "${flags[@]}" mac/test_screen.c mac/screen.c -o "$work/screen"
+"$work/screen"
 clang -std=c11 "${flags[@]}" applications/mac/test_store_library.c -o "$work/library"
 # Shared with the Finder resource and Linux manager tests.
 "$work/library" applications/testdata/slots.txt
@@ -21,6 +23,6 @@ python3 test_supervisor.py
 (cd applications && python3 -m unittest test_catalog test_combined test_connection test_provision test_notebook test_rfb_relay test_shared test_packages test_console test_volumes test_store test_library_index test_trials test_app_prefs icons.test_icons)
 (cd applications/prepared && python3 -m unittest test_cache)
 (cd applications/mousepad && python3 -m unittest test_mousepad)
-for module in linux applications/mux applications/notes applications/terminal applications/volume; do
-    (cd "$module" && go test ./... && GOOS=linux GOARCH=arm64 go vet ./...)
+for module in applications/mux applications/notes applications/terminal applications/volume; do
+    (cd "$module" && go test -count=1 -race ./... && GOOS=linux GOARCH=arm64 go vet ./...)
 done

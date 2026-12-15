@@ -228,16 +228,6 @@ class Pair(unittest.TestCase):
             self.assertIn("newworld-native-product-v0228", command)
             self.assertEqual(command[-2:], ["--", "--test-boot"])
 
-    def test_firefox_actions(self):
-        for name in b"location find next all undo".split():
-            line = bytearray(b"UW KEY " + name + b" 0")
-            self.assertTrue(duo.shared_allowed(line, True))
-            self.assertFalse(duo.shared_allowed(line, False))
-        for name in b"save open window quit ctrl".split():
-            self.assertFalse(duo.shared_allowed(b"UW KEY " + name + b" 0", True))
-        self.assertFalse(duo.shared_allowed(b"UW KEY find 1", True))
-        self.assertFalse(duo.shared_allowed(b"UW KEY next 0\n", True))
-
     def test_boot_identity(self):
         slots = [(1, 11, "boot"), (2, 12, "boot"), (3, 13, "boot")]
         self.assertTrue(duo.same_boot(slots))
@@ -343,10 +333,11 @@ class Pair(unittest.TestCase):
             duo.bootstrap(linux, self.cancel)
 
         start_sh = (Path(__file__).resolve().parent / "start.sh").read_text()
-        self.assertIn('*LP*) slots="M A G R L P T D"; extra_apk="!qt6-qtmultimedia-ffmpeg";;', start_sh)
-        self.assertIn("add sway grim $apps font-dejavu xkeyboard-config $extra_apk", start_sh)
-        self.assertIn("add sway wayvnc neatvnc aml $apps font-dejavu xkeyboard-config", start_sh)
+        self.assertIn("MUX|MUXT|MUXD|MUXTD|MUXN", start_sh)
+        self.assertIn('extra_apk="!qt6-qtmultimedia-ffmpeg"', start_sh)
+        self.assertIn("add sway wayvnc neatvnc aml $apps font-dejavu xkeyboard-config $extra_apk", start_sh)
         self.assertIn("/tmp/uc-mux --port /run/uc-mux --manifest /tmp/manifest", start_sh)
+        self.assertNotIn("/tmp/helper", start_sh)
 
     def test_mux_prepare_uprf_v2_and_uc3_binding(self):
         import hashlib
@@ -394,7 +385,7 @@ class Pair(unittest.TestCase):
             site_pin = duo.digest(site_tar)
 
             work = root / "work"
-            work.mkdir()
+            work.mkdir(mode=0o700)
             args = SimpleNamespace(
                 build=build,
                 repo=[repo_tar, repo_pin],
@@ -420,7 +411,7 @@ class Pair(unittest.TestCase):
 
             # Verify bind_uc3 binds both work/uc3 and $NS_UNCLASSIC_DIR/uc3
             ns_dir = root / "ns_dir"
-            ns_dir.mkdir()
+            ns_dir.mkdir(mode=0o700)
             with patch.dict(os.environ, {"NS_UNCLASSIC_DIR": str(ns_dir)}), ExitStack() as st:
                 listeners = duo.bind_uc3(st, work)
                 self.assertEqual(len(listeners), 2)
@@ -474,6 +465,171 @@ class Pair(unittest.TestCase):
             self.assertTrue(any("name=uc.mux" in arg for arg in linux_cmd))
             # Keep icons import exercised
             self.assertEqual(icons.encode_uprf_v2("geany", "Geany", 2), b"2\x02\x05geany\x05Geany")
+
+    def test_bind_unix_socket_safety_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            priv = root / "priv"
+            priv.mkdir(mode=0o700)
+
+            # Refuse regular file at socket path
+            reg = priv / "uc3"
+            reg.write_bytes(b"regular")
+            with ExitStack() as st, self.assertRaisesRegex(RuntimeError, "non-socket"):
+                duo._bind_unix_socket(st, priv, "uc3")
+            reg.unlink()
+
+            # Refuse overly long path (>= 104 bytes)
+            long_dir = priv / ("d" * 95)
+            long_dir.mkdir(mode=0o700)
+            with ExitStack() as st, self.assertRaisesRegex(ValueError, "103 bytes"):
+                duo._bind_unix_socket(st, long_dir, "uc3")
+
+            # Refuse group/world-accessible directory
+            bad_mode = root / "public"
+            bad_mode.mkdir()
+            bad_mode.chmod(0o755)
+            with ExitStack() as st, self.assertRaisesRegex(RuntimeError, "private directory"):
+                duo._bind_unix_socket(st, bad_mode, "uc3")
+
+            # Unlink stale dead socket, refuse live listener, preserve replaced inode
+            sock_path = priv / "uc3"
+            stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            stale.bind(str(sock_path))
+            stale.close()
+            self.assertTrue(sock_path.exists())
+            with ExitStack() as st:
+                live = duo._bind_unix_socket(st, priv, "uc3")
+                self.assertEqual(os.lstat(sock_path).st_mode & 0o777, 0o600)
+                with ExitStack() as st2, self.assertRaisesRegex(RuntimeError, "live listener"):
+                    duo._bind_unix_socket(st2, priv, "uc3")
+                live.close()
+            self.assertFalse(sock_path.exists())
+
+            # Replaced inode is not unlinked on teardown
+            with ExitStack() as st:
+                duo._bind_unix_socket(st, priv, "uc3")
+                sock_path.unlink()
+                sock_path.write_bytes(b"foreign")
+            self.assertEqual(sock_path.read_bytes(), b"foreign")
+
+    def test_tenth_app_metadata_only_uses_fallback_artwork(self):
+        import json
+        import tarfile
+        from icons.test_icons import archive, read_resources, template
+        from mousepad import profiles as uc_profiles
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build = root / "build_out"
+            (build / "build").mkdir(parents=True)
+            uc_mux = build / "uc-mux"
+            uc_mux.write_bytes(b"muxbin")
+            app_tmpl = build / "build/UnclassicApp.bin"
+            app_tmpl.write_bytes(template(b"UcAp"))
+            pins = {
+                "uc-mux": duo.digest(uc_mux),
+                "build/UnclassicApp.bin": duo.digest(app_tmpl),
+            }
+            (build / "pins").write_text("".join(f"{h}  {n}\n" for n, h in pins.items()))
+            repo_tar = root / "repo.tar"
+            repo_tar.write_bytes(archive([("community/aarch64/dummy-1.0-r0.apk", b"x")]))
+            repo_pin = duo.digest(repo_tar)
+            site_tar = root / "site.tar"
+            site_tar.write_bytes(b"site")
+            work = root / "work"
+            work.mkdir(mode=0o700)
+            args = SimpleNamespace(
+                build=build,
+                repo=[repo_tar, repo_pin],
+                site=[site_tar, duo.digest(site_tar)],
+            )
+            tenth = uc_profiles._mux_entry("xournalpp", "Xournal", "xournalpp", "/usr/bin/xournalpp", caps=2)
+            expanded_manifest = {**duo.MUX_MANIFEST, "xournalpp": tenth}
+            with (
+                patch.object(uc_profiles, "MUX_MANIFEST", expanded_manifest),
+                patch.object(duo.documents, "MUX_MANIFEST", expanded_manifest),
+                patch.object(duo, "MUX_MANIFEST", expanded_manifest),
+            ):
+                orig_tmpl_pin = duo.digest(app_tmpl)
+                apps = duo.prepare_mux(args, work, ("xournalpp",))
+                self.assertEqual(duo.digest(app_tmpl), orig_tmpl_pin)
+                self.assertEqual([p.name for p in apps], ["Xournal.bin"])
+                res = read_resources(apps[0].read_bytes())
+                self.assertEqual(res[b"UPrf", 128], b"2\x02\x09xournalpp\x07Xournal")
+                self.assertIn((b"icl8", 128), res)
+                with tarfile.open(work / "assets/helper.tar") as tar:
+                    manifest = json.loads(tar.extractfile("manifest").read())
+                    self.assertEqual(set(manifest["apps"]), {"xournalpp"})
+                    self.assertEqual(
+                        tar.extractfile("manifest-packages").read(), b"xournalpp\n"
+                    )
+
+    def test_shared_stops_linux_on_relay_fatal_error_preserving_finder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            ln = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            ln.bind(str(root / "uc3"))
+            ln.listen(2)
+            linux_mock = Mock(pid=1)
+            linux_mock.poll.return_value = None
+            mac_mock = Mock(returncode=0)
+            # Stay alive once while relay failure is observed, then exit cleanly.
+            mac_mock.poll.side_effect = [None, None, 0]
+            relay_instance = Mock(fatal_error=RuntimeError("boom"), hello_info=("0", "77", "id"))
+            relay_instance.serve.side_effect = lambda stop: stop.wait(0.5)
+            with (
+                patch.object(duo.run, "linux_args", return_value=[]),
+                patch.object(duo.run, "stop_linux") as stop_linux,
+                patch.object(duo, "bootstrap"),
+                patch.object(duo, "mac_session", return_value=nullcontext(mac_mock)),
+                patch.object(duo.sp, "Popen", return_value=nullcontext(linux_mock)),
+                patch.object(duo.rfb_relay, "MuxRelay", return_value=relay_instance),
+                patch.object(duo.time, "sleep"),
+            ):
+                code = duo.shared(
+                    root,
+                    [],
+                    {"uc3": ln},
+                    SimpleNamespace(signum=0),
+                    SimpleNamespace(boot="", live=""),
+                    None,
+                )
+            self.assertEqual(code, 1)
+            stop_linux.assert_called_with(linux_mock)
+            self.assertGreaterEqual(stop_linux.call_count, 1)
+
+    def test_companion_serve_routes_through_uc_mux_and_runtime_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            kit = root / "kit"
+            build = kit / "Macs" / ("a" * 32)
+            state = build / "state"
+            pkg_root = state / ".uc-packages"
+            rt_dir = root / "rt"
+            for d in (kit, build, state, pkg_root, rt_dir):
+                d.mkdir(mode=0o700, parents=True)
+            args = SimpleNamespace(
+                action="companion",
+                documents=True,
+                expanded=False,
+                center=SimpleNamespace(slots="WCT"),
+                build=build,
+                state=state,
+                boot=build / "boot",
+                live=build / "live.iso",
+                repo=(root / "repo.tar", "0" * 64),
+                site=(root / "site.tar", "1" * 64),
+            )
+            owner = SimpleNamespace(signum=0)
+            with (
+                patch.dict(os.environ, {"NS_BOOT_ADMITTED": "shared"}),
+                patch.object(companion, "runtime", return_value=args),
+                patch.object(companion.trials, "launch", return_value=0) as launch,
+            ):
+                code = companion.serve(kit, "a" * 32, owner, runtime_dir=rt_dir)
+            self.assertEqual(code, 0)
+            self.assertEqual(launch.call_args.args[0].runtime_dir, rt_dir)
 
 
 if __name__ == "__main__":

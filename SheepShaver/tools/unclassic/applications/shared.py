@@ -1,6 +1,7 @@
 """Run a fixed set of application channels on one disposable offline Alpine guest."""
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import os
@@ -8,6 +9,7 @@ import re
 import select
 import signal
 import socket
+import stat
 import subprocess as sp
 import sys
 import tarfile
@@ -103,43 +105,6 @@ def bootstrap(linux, cancel, *, prepared=None):
 
 menu = MenuClock()
 
-# Shared Firefox has a larger menu than the standalone browser. Keep the
-# extra chords local to this transport and out of the Calculator slot.
-FIREFOX_ACTIONS = frozenset(
-    b"UW KEY " + name + b" 0"
-    for name in b"location find next all undo cut copy paste".split()
-)
-
-_CALC_KEYS = frozenset(
-    b"clear multiply divide subtract add decimal equals return".split()
-)
-_BROWSER_KEYS = frozenset(
-    b"back forward reload stop tab pagedown pageup space backspace enter escape".split()
-)
-
-
-def _legacy_allowed(request, browser):
-    if request == b"UW GET 0 0":
-        return True
-    m = re.fullmatch(rb"UW CLICK ([0-9]{1,3}) ([0-9]{1,3})", request)
-    if m:
-        return int(m[1]) < 512 and int(m[2]) < 384
-    if request.startswith(b"UW KEY ") and request.endswith(b" 0"):
-        key = bytes(request[7:-2])
-        if browser:
-            return (
-                key in _BROWSER_KEYS
-                or re.fullmatch(rb"[a-z0-9]", key) is not None
-            )
-        return key in _CALC_KEYS or re.fullmatch(rb"[0-9]", key) is not None
-    return False
-
-
-def shared_allowed(request, browser):
-    return (browser and bytes(request) in FIREFOX_ACTIONS) or _legacy_allowed(
-        request, browser
-    )
-
 
 def line_from(port, timeout=10, dead=lambda: False):
     deadline = time.monotonic() + timeout
@@ -199,9 +164,9 @@ def mac_session(args, cmd):
             guard.mac_active = False
 
 
-def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
+def shared(work, cmd, listeners, cancel, args, rec, *, owner=None, app_ids=None, socket_dir=None):
     launch = run.linux_args(args.boot, work, False, args.live, work / "assets", True)
-    if "L" in listeners:
+    if "L" in listeners or "libreoffice-writer" in (app_ids or ()):
         launch[launch.index("-m") + 1] = "6144M"
     launch += ["-device", "virtio-serial-device,id=ucport"]
 
@@ -217,6 +182,7 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
     legacy_slots = [k for k in listeners if k != "uc3"]
     for slot in legacy_slots:
         port_specs.append((slot, f"uc.{slot}"))
+    effective_socket_dir = Path(socket_dir) if socket_dir is not None else work
 
     with ExitStack() as stack:
         ports = {}
@@ -250,10 +216,15 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
             return 130
         mux_relay = None
         if use_mux:
+            subset_manifest = (
+                {k: MUX_MANIFEST[k] for k in app_ids}
+                if app_ids is not None
+                else MUX_MANIFEST
+            )
             mux_relay = rfb_relay.MuxRelay(
                 ports["mux"],
                 uc3_listeners,
-                manifest=MUX_MANIFEST,
+                manifest=subset_manifest,
                 menu=menu,
                 cancel=cancel,
             )
@@ -283,9 +254,7 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
         # requests on the host. Keep it outside the Linux port and HELLO loop.
         center = getattr(args, "center", None)
         if center:
-            service = stack.enter_context(socket.socket(socket.AF_UNIX))
-            service.bind(str(work / "S"))
-            service.listen(2)
+            service = _bind_unix_socket(stack, effective_socket_dir, "S", backlog=2)
         stop = threading.Event()
         # In library Macs the GUI owns the actual disk and emulator. Only
         # its pipe lifetime is exposed here. Never spawn or signal that Mac.
@@ -294,6 +263,7 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
             mux_relay.mac = mac
             mux_relay.linux = linux
         threads = []
+        mux_thread = None
 
         def disconnect():
             stop.set()
@@ -308,9 +278,9 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
 
         try:
             if mux_relay is not None:
-                t = threading.Thread(target=mux_relay.serve, args=(stop,))
-                t.start()
-                threads.append(t)
+                mux_thread = threading.Thread(target=mux_relay.serve, args=(stop,))
+                mux_thread.start()
+                threads.append(mux_thread)
             if center:
                 t = threading.Thread(target=center.serve, args=(service, stop, menu))
                 t.start()
@@ -336,15 +306,23 @@ def shared(work, cmd, listeners, cancel, args, rec, *, owner=None):
                 threads.append(t)
             for slot in set(legacy_slots) - {"N", "T", "D"}:
                 listeners[slot].close()
-                raise RuntimeError(f"retired legacy graphics slot {slot!r}; use mux_launch")
+                raise RuntimeError(f"retired legacy graphics slot {slot!r}; use uc-mux")
             if owner is not None:
                 owner.ready(work)
             while mac.poll() is None and not cancel.signum:
+                relay_failed = mux_relay is not None and (
+                    mux_relay.fatal_error is not None
+                    or (mux_thread is not None and not mux_thread.is_alive())
+                )
                 if (
-                    linux.poll() is not None
+                    relay_failed
+                    or linux.poll() is not None
                     or select.select([linux.stdout], [], [], 0.15)[0]
                 ):
-                    print("Shared VM stopped unexpectedly", flush=True)
+                    if relay_failed and mux_relay.fatal_error is not None:
+                        print(f"MUX relay failed: {mux_relay.fatal_error}", flush=True)
+                    else:
+                        print("Shared VM stopped unexpectedly", flush=True)
                     # A lost companion must never kill Finder or native documents.
                     run.stop_linux(linux)
                     disconnect()
@@ -381,25 +359,28 @@ def build_pins(build):
     }
 
 
-def channels(args, selected):
-    # The helper profile, listener order and virtio ports must agree.
-    slots = selected or "WCN"
+def selected_app_ids(args, selected) -> tuple[str, ...]:
+    """Return manifest app IDs enabled for this session selection."""
+    if selected is None:
+        return ("firefox", "galculator")
+    ids: list[str] = []
+    if "W" in selected:
+        ids.append("firefox")
+    if "C" in selected:
+        ids.append("galculator")
     if getattr(args, "editors", None):
-        slots = (
-            slots.removesuffix("T")
-            + "".join(documents.selected_editors(args.editors))
-            + "T"
-        )
+        ids.extend(documents.selected_editors(args.editors).values())
+    return tuple(ids)
+
+
+def channels(args, selected):
+    # Non-graphical channels only; graphical apps multiplex over uc.mux + uc3.
+    slots = "N" if selected is None else ("T" if selected.endswith("T") else "")
     return slots + ("D" if getattr(args, "volumes", False) else "")
 
 
 def prepare(args, rec, work, selected=None, *, companion=False):
     # All local build inputs and the approved package are chosen by the host.
-    files = [
-        "helper",
-        "build/LinuxNotes.bin",
-        "build/UnclassicApp.bin",
-    ]
     pins = build_pins(args.build)
     center = getattr(args, "center", None)
     if center and center.slots != selected:
@@ -416,7 +397,16 @@ def prepare(args, rec, work, selected=None, *, companion=False):
     sharing = getattr(args, "volumes", False)
     if sharing and not (center and shell):
         raise ValueError("sharing requires the dedicated Software Center profile")
-    required = ["helper"] if selected else files
+    app_ids = selected_app_ids(args, selected)
+    if app_ids and "uc-mux" not in pins and "helper" in pins:
+        raise ValueError(
+            "legacy UnClassic helper kit is retired; rebuild with applications/build.sh"
+        )
+    required = []
+    if app_ids:
+        required += ["uc-mux", "build/UnclassicApp.bin"]
+    if rec:
+        required.append("build/LinuxNotes.bin")
     if shell:
         required += ["terminal", "build/Terminal.bin"]
     if center:
@@ -457,10 +447,35 @@ def prepare(args, rec, work, selected=None, *, companion=False):
         repo, additions = documents.media(work, args)
     (assets / "repo.tar").symlink_to(repo.resolve())
     (assets / "site.tar").symlink_to(args.site[0].resolve())
+    profile_code = (
+        ("MUX" if app_ids else "")
+        + ("N" if rec else "")
+        + ("T" if shell else "")
+        + ("D" if sharing else "")
+    )
     profile = work / "profile"
-    profile.write_text(channels(args, selected))
+    profile.write_text(profile_code)
     extra = [("terminal", args.build / "terminal")] if shell else []
     extra.extend(additions)
+    if shell and editors is not None:
+        sentinel = work / "managed-terminal"
+        sentinel.write_bytes(b"")
+        extra.append(("managed-terminal", sentinel))
+    if app_ids:
+        manifest_file = work / "manifest"
+        manifest_file.write_bytes(render_mux_manifest(app_ids))
+        pkgs = []
+        for app_id in app_ids:
+            spec = MUX_MANIFEST[app_id]
+            pkgs.append(spec.package)
+            pkgs.extend(spec.dependencies)
+        pkg_file = work / "manifest-packages"
+        pkg_file.write_text("\n".join(dict.fromkeys(pkgs)) + "\n")
+        extra += [
+            ("uc-mux", args.build / "uc-mux"),
+            ("manifest", manifest_file),
+            ("manifest-packages", pkg_file),
+        ]
     if getattr(args, "shell_archive", None):
         # A stale launch namespace must not change the shell of a
         # legacy volumes session, even with a valid archive.
@@ -483,7 +498,7 @@ def prepare(args, rec, work, selected=None, *, companion=False):
             if state_root is not None and (state_root / ".uc-packages").is_dir()
             else app_prefs.defaults()
         )
-        if "C" in selected or editors:
+        if "galculator" in app_ids or editors:
             rendered = app_prefs.render_platinum_css(PLATINUM[1].read_bytes(), prefs)
             if rendered == PLATINUM[1].read_bytes():
                 extra.append(PLATINUM)
@@ -491,11 +506,11 @@ def prepare(args, rec, work, selected=None, *, companion=False):
                 css_path = work / "platinum.css"
                 css_path.write_bytes(rendered)
                 extra.append(("platinum.css", css_path))
-        if "C" in selected:
+        if "galculator" in app_ids:
             calc_conf = work / "galculator.conf"
             calc_conf.write_bytes(app_prefs.render_galculator_conf(prefs))
             extra.append(("galculator.conf", calc_conf))
-        if "W" in selected:
+        if "firefox" in app_ids:
             fx_js = app_prefs.render_firefox_user_js(prefs)
             if fx_js:
                 fx_path = work / "firefox-prefs.js"
@@ -505,31 +520,42 @@ def prepare(args, rec, work, selected=None, *, companion=False):
         extra.append(("volume", args.build / "volume"))
     if rec:
         extra.append(("notes", Path(rec["binary"])))
+    tar_entries = [
+        ("profile", profile),
+        ("start.sh", HERE / "start.sh"),
+        *extra,
+    ]
     with tarfile.open(assets / "helper.tar", "x", format=tarfile.USTAR_FORMAT) as tar:
-        for name, path in [
-            ("helper", args.build / "helper"),
-            ("profile", profile),
-            ("start.sh", HERE / "start.sh"),
-            ("sway.conf", HERE / "mousepad/sway.conf"),
-        ] + extra:
+        for name, path in tar_entries:
             with path.open("rb") as src:
                 entry = tarfile.TarInfo(name)
                 entry.size = os.fstat(src.fileno()).st_size
                 entry.mode = (
                     0o755
-                    if name
-                    in ("helper", "notes", "terminal", "volume", "library-helper")
+                    if name in ("uc-mux", "notes", "terminal", "volume")
+                    else 0o600
+                    if name == "manifest"
                     else 0o644
                 )
                 tar.addfile(entry, src)
+    apps, editor_images = (
+        documents.mux_shortcuts_with_images(
+            work,
+            args.build,
+            args.repo,
+            pins["build/UnclassicApp.bin"],
+            app_ids,
+            editor_archives=editors,
+        )
+        if app_ids
+        else ([], [])
+    )
     if selected:
-        apps = shortcuts(work, args.build, args.repo, selected.removesuffix("T"), pins)
-        images = None
-        if editors:
-            clients, images = documents.shortcuts(
-                work, args.build, pins["build/UnclassicApp.bin"], editors
-            )
-            apps.extend(clients)
+        images = (
+            editor_images[-len(documents.selected_editors(editors)) :]
+            if editors
+            else None
+        )
         if shell:
             from icons.terminal import shortcut
 
@@ -556,9 +582,7 @@ def prepare(args, rec, work, selected=None, *, companion=False):
             name = "build/VolumeShare.bin"
             apps.append(volume_shortcut(work, args.build / name, pins[name]))
         return apps
-    return [args.build / n for n in files[2:]] + [
-        notebook.shortcut(work, rec, args.build / files[1])
-    ]
+    return apps + [notebook.shortcut(work, rec, args.build / "build/LinuxNotes.bin")]
 
 
 def main():
@@ -582,24 +606,88 @@ def main():
     return launch(args, cancel)
 
 
-def bind_uc3(stack, work: Path) -> list[socket.socket]:
-    """Bind $NS_UNCLASSIC_DIR/uc3 (if set) and work / 'uc3' for FE67 v3 clients."""
-    dirs = [work]
-    env_dir = os.environ.get("NS_UNCLASSIC_DIR")
-    if env_dir:
-        p = Path(env_dir)
-        if p.is_dir() and p.resolve() != work.resolve():
-            dirs.append(p)
-    listeners = []
-    for d in dirs:
-        sock_path = d / "uc3"
-        if sock_path.exists():
+def _unlink_owned_socket(sock_path: Path, st_dev: int, st_ino: int) -> None:
+    try:
+        cur = os.lstat(sock_path)
+    except FileNotFoundError:
+        return
+    if cur.st_dev == st_dev and cur.st_ino == st_ino and stat.S_ISSOCK(cur.st_mode):
+        try:
             sock_path.unlink()
-        s = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
-        s.bind(str(sock_path))
-        s.listen(16)
-        listeners.append(s)
-    return listeners
+        except FileNotFoundError:
+            pass
+
+
+def _bind_unix_socket(
+    stack: ExitStack, directory: Path, name: str, *, backlog: int = 16
+) -> socket.socket:
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | no_follow)
+    try:
+        dir_st = os.fstat(dir_fd)
+        if (
+            not stat.S_ISDIR(dir_st.st_mode)
+            or dir_st.st_uid != os.geteuid()
+            or (dir_st.st_mode & 0o077) != 0
+        ):
+            raise RuntimeError("socket directory must be a private directory owned by user")
+    finally:
+        os.close(dir_fd)
+
+    sock_path = directory / name
+    if len(os.fsencode(str(sock_path))) >= 104:
+        raise ValueError(f"Unix socket path exceeds 103 bytes: {sock_path}")
+
+    try:
+        st = os.lstat(sock_path)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.geteuid():
+            raise RuntimeError("refusing to replace non-socket or unowned path")
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        live = True
+        try:
+            probe.setblocking(False)
+            probe.connect(str(sock_path))
+        except FileNotFoundError:
+            live = False
+        except ConnectionRefusedError:
+            live = False
+        except OSError as exc:
+            if exc.errno in (errno.ECONNREFUSED, errno.ENOENT):
+                live = False
+        finally:
+            probe.close()
+        if live:
+            raise RuntimeError("live listener already active")
+        sock_path.unlink(missing_ok=True)
+
+    s = stack.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+    s.bind(str(sock_path))
+    os.chmod(sock_path, 0o600)
+    s.listen(backlog)
+    bound_st = os.lstat(sock_path)
+    stack.callback(_unlink_owned_socket, sock_path, bound_st.st_dev, bound_st.st_ino)
+    return s
+
+
+def bind_uc3(
+    stack: ExitStack, work: Path, *, runtime_dir: Path | None = None
+) -> list[socket.socket]:
+    """Bind validated runtime / work 'uc3' listeners for FE67 v3 clients."""
+    dirs: list[Path] = []
+    if runtime_dir is not None:
+        dirs.append(runtime_dir)
+    else:
+        env_dir = os.environ.get("NS_UNCLASSIC_DIR")
+        if env_dir:
+            p = Path(env_dir)
+            if p.is_dir():
+                dirs.append(p)
+    if all(d.resolve() != work.resolve() for d in dirs):
+        dirs.append(work)
+    return [_bind_unix_socket(stack, d, "uc3", backlog=16) for d in dirs]
 
 
 def prepare_mux(args, work: Path, app_ids=("firefox", "geany"), *, shells=False, volumes=False):
@@ -687,7 +775,7 @@ def mux_launch(args, cancel, app_ids=("firefox", "geany"), *, owner=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         work = Path(
             stack.enter_context(
-                tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-mux-")
+                tempfile.TemporaryDirectory(dir="/tmp", prefix="uc-apps-")
             )
         )
         apps = prepare_mux(args, work, app_ids)
@@ -700,7 +788,7 @@ def mux_launch(args, cancel, app_ids=("firefox", "geany"), *, owner=None):
         listeners = {"uc3": bind_uc3(stack, work)}
         if cancel.signum:
             return 130
-        return shared(work, cmd, listeners, cancel, args, None, owner=owner)
+        return shared(work, cmd, listeners, cancel, args, None, owner=owner, app_ids=app_ids)
 
 
 def launch(args, cancel, selected=None, *, owner=None):
@@ -724,24 +812,37 @@ def launch(args, cancel, selected=None, *, owner=None):
             )
         )
         apps = prepare(args, rec, work, selected, companion=owner is not None)
+        app_ids = selected_app_ids(args, selected)
         if owner is None:
             clone, exchange = session_media(work, apps, args, folder=bool(selected))
             cmd = run.application_command(args, work, clone, exchange)
         else:
             run.gallery(work, apps, folder=True, show_apps=True)
             cmd = None
+        rt_dir = getattr(args, "runtime_dir", None)
+        runtime_dir = Path(rt_dir) if rt_dir is not None else None
+        socket_dir = runtime_dir if runtime_dir is not None else work
         listeners = {}
+        if app_ids:
+            listeners["uc3"] = bind_uc3(stack, work, runtime_dir=runtime_dir)
         for slot in channels(args, selected):
-            s = stack.enter_context(socket.socket(socket.AF_UNIX))
             # Linux keeps its T port. A distinct private socket opts only
             # this workspace into the explicit-detach bridge.
             endpoint = "U" if slot == "T" and getattr(args, "editors", None) else slot
-            s.bind(str(work / endpoint))
-            s.listen(1)
-            listeners[slot] = s
+            listeners[slot] = _bind_unix_socket(stack, socket_dir, endpoint, backlog=1)
         if cancel.signum:
             return 130
-        return shared(work, cmd, listeners, cancel, args, rec, owner=owner)
+        return shared(
+            work,
+            cmd,
+            listeners,
+            cancel,
+            args,
+            rec,
+            owner=owner,
+            app_ids=app_ids,
+            socket_dir=socket_dir,
+        )
 
 
 if __name__ == "__main__":

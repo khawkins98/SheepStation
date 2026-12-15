@@ -1,7 +1,6 @@
 """One reviewed set of additional desktop applications on the shared VM."""
 
 import hashlib
-from pathlib import Path
 from mousepad.profiles import ALL_MANAGED, EXPANDED, MANIFEST, MUX_MANIFEST, creator_for_app
 
 # Match the slots in the Classic profile and Linux manager. These are
@@ -27,30 +26,12 @@ def selected_editors(archives):
 
 def media(work, args):
     import combined
-    from shared import digest, build_pins
 
     editors = selected_editors(args.editors)
-    build = args.build / "trials"
-    helper = build / "library-helper"
-    if digest(helper) != build_pins(build).get("library-helper"):
-        raise ValueError("unexpected document helper")
     repo, pin = combined.prepare(work, args.repo, editors.values())
-    if digest(repo) != pin:
+    if combined.digest(repo) != pin:
         raise ValueError("combined archive changed")
-    # Keep command arguments separate from any guest-supplied string.
-    # The offline installer checks the package owner for every target.
-    manifest = work / "editors"
-    manifest.write_text(
-        "".join(
-            f"{key} {name} {ALL_MANAGED[name].executable} {' '.join(ALL_MANAGED[name].dependencies)}\n"
-            for key, name in editors.items()
-        )
-    )
-    return repo, [
-        ("library-helper", helper),
-        ("editor-sway.conf", Path(__file__).parent / "mousepad/sway.conf"),
-        ("editors", manifest),
-    ]
+    return repo, []
 
 
 def _verify_expanded_archive(name, archive):
@@ -94,19 +75,36 @@ def shortcuts(work, build, pin, archives):
     return apps, images
 
 
-def mux_shortcuts(work, build, repo, pin, app_ids):
-    """Build generic UnclassicApp.bin shortcuts with 'UPrf' v2 records."""
-    from icons import decorate_v2
+def mux_shortcuts_with_images(
+    work, build, repo, pin, app_ids, *, editor_archives=None
+):
+    """Build generic UnclassicApp.bin shortcuts with 'UPrf' v2 records and return PNGs."""
+    from icons import decorate_v2, package_pngs
+    from icons.experiment import artwork as builtin_artwork, fallback_artwork
+    from mousepad.desktop import artwork as desktop_artwork
 
     template = build / "build/UnclassicApp.bin"
     repo_path, repo_digest = repo
     apps = []
+    images = []
     for app_id in app_ids:
         if app_id not in MUX_MANIFEST:
             raise ValueError(f"unapproved manifest app: {app_id}")
         spec = MUX_MANIFEST[app_id]
-        if not spec.icon_paths:
-            raise ValueError(f"manifest app missing icon_paths: {app_id}")
+        if editor_archives is not None and app_id in editor_archives:
+            if app_id in MANIFEST:
+                pngs = desktop_artwork(*editor_archives[app_id], app_id)
+            elif app_id in EXPANDED:
+                _verify_expanded_archive(app_id, editor_archives[app_id])
+                pngs = builtin_artwork(app_id)
+            else:
+                raise ValueError("unapproved document application")
+        elif spec.icon_paths:
+            pngs = package_pngs(
+                repo_path, repo_digest, spec.package, dict(spec.icon_paths)
+            )
+        else:
+            pngs = fallback_artwork(app_id)
         apps.append(
             decorate_v2(
                 work,
@@ -120,6 +118,16 @@ def mux_shortcuts(work, build, repo, pin, app_ids):
                 caps=spec.caps,
                 creator=creator_for_app(app_id),
                 app_digest=pin,
+                pngs=pngs,
             )
         )
+        images.append(pngs)
+    return apps, images
+
+
+def mux_shortcuts(work, build, repo, pin, app_ids, *, editor_archives=None):
+    """Build generic UnclassicApp.bin shortcuts with 'UPrf' v2 records."""
+    apps, _ = mux_shortcuts_with_images(
+        work, build, repo, pin, app_ids, editor_archives=editor_archives
+    )
     return apps

@@ -12342,7 +12342,7 @@ records:
     receipt: "Four candidate windows,1024 pairs each; first AF0 change,64 predecessor samples with overwrite count; checked CPU snapshot or UNAVAILABLE."
   - name: "NS_UNCLASSIC_DIR"
     source_anchor: "SheepShaver/src/include/unclassic_bridge.h:pairDir"
-    purpose: "Deterministic per-VM runtime control directory passed by SheepStation at Mac launch for FE67 v3 (`uc3`) and companion sockets (`NS_UNCLASSIC_PAIR` takes precedence when set)."
+    purpose: "Deterministic per-VM runtime control directory passed by SheepStation at Mac launch for FE67 v3 (`uc3`) and companion sockets (takes precedence over `NS_UNCLASSIC_PAIR` when both are set)."
     default: "off"
     couples_behaviour: "true"
     output_marker: null
@@ -12355,7 +12355,7 @@ records:
     receipt: null
   - name: "NS_UNCLASSIC_PAIR"
     source_anchor: "SheepShaver/src/include/unclassic_bridge.h:openStream"
-    purpose: "Base path for per-application Unix sockets in a developer workspace. Enables the corresponding Unclassic bridge mode on an explicit guest request."
+    purpose: "Fallback pair runtime directory for FE67 v3 (`uc3`) and companion Unix sockets in developer launcher runs (used when `NS_UNCLASSIC_DIR` is unset)."
     default: "off"
     couples_behaviour: "true"
     output_marker: null

@@ -5,25 +5,33 @@ UnClassic is a local Reverse Classic experiment. An application running inside M
 The [New Mac Setup Assistant](UNCLASSIC-SETUP.md) selects UnClassic by
 default for fresh Mac OS 9.2.2 installations in the prepared development
 kit. Existing Macs and ordinary builds without that kit stay unchanged.
-The [standalone library](#browse-the-alpine-catalogue) and isolated trial
-paths remain available for testing individual profiles.
+Standalone runs use the unified `FE67` v3 + `uc-mux` + `wayvnc` path
+(`applications/shared.py --mux ...`) and generic `UnclassicApp.bin` shortcuts.
+Isolated Milestone 0 `mousepad/launch.py`, `waylinux/`, and single-purpose Go
+draw/helper demos have been retired.
 
 ## How a session fits together
 
-In shared sessions and isolated trials, the Mac application owns its
-Toolbox window and menus. The host chooses which channels exist before
-boot. Each Linux graphics worker captures its own Sway output. The Mac
-draws the received pixels in the window and acknowledges each complete
-revision before the next one.
+In shared sessions, the generic Mac application (`UnclassicApp.bin`) owns its
+Toolbox window, QuickDraw `GWorld` backing buffer, and menus. The host chooses
+which approved channels and `MUX_MANIFEST` applications exist before boot and
+multiplexes graphical sessions over a single framed `uc.mux` virtio-serial port.
+Inside Linux, `uc-mux` launches one private unprivileged user, Sway compositor
+(`xwayland disable`), and `wayvnc` server per open application (`session_id`,
+`epoch`). On the host, `rfb_relay.py` terminates RFB, byte-swaps LE pixels to
+Mac big-endian `k32ARGBPixelFormat` (or RGB555 BE), translates ADB virtual
+keycodes and raw modifiers to X11 KeySyms, gates clipboard transfers behind
+explicit user Copy/Paste, and delivers coalesced dirty rectangles straight
+into each guest application's registered buffer via `FE67` v3 `Acquire`.
 
 ```text
-Mac OS 9 apps <-> SheepStation bridge <-> private Unix sockets
+Mac OS 9 apps (`UnclassicApp.bin`) <-> SheepStation (`FE67` v3 `uc3` + `S`/`T`/`D`)
                                                   |
-                                        host supervisor
-                                        /             \
-                             S: host preferences     virtio serial
-                                                         |
-                                              offline Linux workers
+                                     host supervisor (`shared.py` + `rfb_relay.py`)
+                                       /                             \
+                       S: host preferences               virtio-serial (`uc.mux`, `T`/`D`/`N`)
+                                                                       |
+                                                  offline Linux (`uc-mux` -> Sway + `wayvnc` per app)
 ```
 
 The letters below name socket endpoints within one session. They are
@@ -122,12 +130,12 @@ remains for that user before accepting another launch. A failed
 retirement disables just that slot. A lost session can leave a disconnected
 window open for inspection. Close it with Command-Q.
 
-**Isolated trial.** On a library launch, `trials.py` consumes a pending
-choice before boot. It routes the session to `mousepad/launch.py` instead
-of `shared.py`. One trial reuses the Mac W socket with its own input rules
-and Linux frame port. Firefox and the shared services are absent. The opt-in
-workspace can add D for a trial. The user must choose the volume again
-after each boot. No trial inherits a previous sharing decision.
+**Legacy Milestone 0 retirement note.** The historical isolated trial queue
+in `trials.py` previously consumed a pending request and launched
+`mousepad/launch.py` (`library-helper`). As of Milestone 1, all graphical
+shortcuts run via `uc-mux` and generic `UnclassicApp.bin` (`'UPrf'` v2), and
+`trials.launch` refuses non-empty legacy queues with `NotImplementedError`
+before consuming any saved selection.
 
 ## Install Linux apps into Finder
 
@@ -239,15 +247,22 @@ Command-T in Software Center and choose **Open** to start a document
 app immediately. Leave the installed kit and its state intact.
 
 ```bash
-bash "$apps/mousepad/build.sh" "$work/trials" \
-  "$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake" --library
-linux_apps install firefox galculator
-linux_apps prepare abiword gnumeric mousepad ristretto
-linux_apps prepare bash   # optional Readline shell in library and workspace
-linux_apps discover       # inspect signed desktop identities
-linux_apps cache abiword gnumeric mousepad ristretto  # optional, pinned builds
-linux_apps library
+umask 077
+tools=SheepShaver/tools/unclassic
+apps="$tools/applications"
+out="$LAB/m1-build"
+mkdir -p "$out"
+bash "$apps/build.sh" "$out" "$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake"
+python3 "$tools/alpine/stage.py" --wayvnc --boot "$LAB/boot" --live "$ISO" --out "$out/repo.tar"
+COPYFILE_DISABLE=1 tar -cf "$out/site.tar" -C "$tools/web" index.html page.css type.html
+cd "$out" && shasum -a256 repo.tar site.tar > media.pins && cd -
+python3 "$apps/shared.py" --mux firefox geany --build "$out" --state "$out/state" --system "$SYSTEM" \
+  --boot "$LAB/boot" --live "$ISO" \
+  --repo "$out/repo.tar" "$(awk '$2=="repo.tar"{print $1}' "$out/media.pins")" \
+  --site "$out/site.tar" "$(awk '$2=="site.tar"{print $1}' "$out/media.pins")"
 ```
+
+(To stage legacy `packages.py` + `catalog.py` demos without `--wayvnc` trials, replace the `mousepad/build.sh` flow below — `applications/build.sh` now builds the unified `uc-mux` + `UnclassicApp.bin` binaries directly.)
 
 Open **Gallery → Linux Applications → Software Center**. The four tabs
 distinguish different kinds of availability.
@@ -405,13 +420,14 @@ approved process. Within `applications/`, check these boundaries together.
    launch, focus changes, keyboard and menu actions, dialogs and quit
    on `newworld-native-product-v0228` before claiming support.
 
-### Standalone Writer and 2048
+### Historical M0 Trial Architecture Note
 
-The [isolated trial launcher](../../SheepShaver/tools/unclassic/applications/mousepad/launch.py)
-can stage LibreOffice Writer or GNOME 2048 into a separate offline guest.
-These host-selected trials have no Software Center action or shared volume.
-Files in their temporary home disappear at shutdown. The standalone
-process checks do not authorize a shared desktop slot.
+*(Historical)* Earlier Milestone 0 experiments included a standalone
+`mousepad/launch.py` isolated trial launcher and single-application
+`waylinux` / `linux` Go workers (`UnclassicWeb.bin`, `UnclassicCalc.bin`,
+`Mousepad.bin`, `Library.bin`). Those targets and launchers were retired in
+Milestone 1 in favor of the unified `MUX_MANIFEST` + `uc-mux` + `UnclassicApp.bin`
+pipeline documented above.
 
 ## Share a Mac OS 9 volume with Linux
 
@@ -616,7 +632,10 @@ python3 "$apps/shared.py" --build "$work" --state "$work/state" --system "$SYSTE
   --site "$work/site.tar" "$(awk '$2=="site.tar"{print $1}' "$work/media.pins")"
 ```
 
-Open Gallery and launch UnclassicCalc, UnclassicWeb and LinuxNotes. Try
+Open Gallery and launch Firefox, Calculator, or LinuxNotes. Notice all GUI
+applications run the single `UnclassicApp.bin` template parameterized by
+`'UPrf'` v2 (`MUX_MANIFEST` + `uc-mux`), while non-graphical `LinuxNotes`,
+`Terminal`, `VolumeSharing`, and `SoftwareCenter` keep their dedicated sockets.
 6 × 7, Firefox's offline Type test and a short note. Use Command-S to
 name a note, Command-2 for the second draft and Command-Q then Cancel to
 keep working. The last seven lines are visible. Each note accepts up to
@@ -649,70 +668,31 @@ are discarded. Do not mix the separate
 with the Firefox Gallery. Mousepad uses W exclusively and shows multiple GTK
 windows within one Mac window. Saved Mousepad files disappear at exit.
 
-## Single-application prerequisites and demos
+## Single-application Prerequisites and Historical Notes
 
-Run from the root of a fresh macOS SheepStation build using the product profile. The launcher expects Python 3.11+ with NumPy for the checks, hfsutils, Homebrew QEMU with HVF, Go and the Retro68 PPC tools with Multiversal Interfaces. The system disk must be an offline, installed 9.2.2 ATA/APM image on an APFS volume supporting clone copies to the temporary directory. The launcher never mounts it. It makes a new copy and a private HFS exchange volume on every run. Do not select a disk in use by another session.
+Run from the root of a fresh macOS SheepStation build using the product profile. The launcher expects Python 3.11+ with NumPy and Pillow, hfsutils, Homebrew QEMU with HVF, Go 1.24+, and the Retro68 PPC tools with Multiversal Interfaces. The system disk must be an offline, installed 9.2.2 ATA/APM image on an APFS volume supporting clone copies to the temporary directory. The launcher never mounts it. It makes a new copy and a private HFS exchange volume on every run. Do not select a disk in use by another session.
 
-Obtain the [Alpine 3.25.0 aarch64 virt ISO](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/) and verify its detached signature against [Alpine's signing key](https://alpinelinux.org/downloads/). The launcher also checks the kernel, initramfs and optional ISO against fixed SHA-256 digests. Keep all media and generated artifacts outside git. Set SYSTEM, ISO, RETRO68 (the installed toolchain prefix) and LAB (private build directory) to absolute paths. Use a short path for LAB.
+Obtain the [Alpine 3.25.0 aarch64 virt ISO](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/) and verify its detached signature against [Alpine's signing key](https://alpinelinux.org/downloads/). The launcher also checks the kernel, initramfs and optional ISO against fixed SHA-256 digests. Keep all media and generated artifacts outside git. Set `SYSTEM`, `ISO`, `RETRO68` (the installed toolchain prefix) and `LAB` (private build directory) to absolute paths. Use a short path for `LAB`.
 
 ```bash
 umask 077
 mkdir -p "$LAB"
 bsdtar -xf "$ISO" -C "$LAB" boot/vmlinuz-virt boot/initramfs-virt
 tools=SheepShaver/tools/unclassic
-cmake -S "$tools/mac" -B "$LAB/mac" \
-  -DCMAKE_TOOLCHAIN_FILE="$RETRO68/powerpc-apple-macos/cmake/retroppc.toolchain.cmake"
-cmake --build "$LAB/mac"
 "$tools/check.sh"
-python3 "$tools/run.py" --system "$SYSTEM" --boot "$LAB/boot" --mac-build "$LAB/mac"
+python3 "$tools/run.py" --terminal --system "$SYSTEM" --boot "$LAB/boot" --mac-build "$LAB/mac" --live "$ISO"
 ```
 
-Open **Gallery** on the Finder desktop and double-click its application. The launcher takes a shared boot lease and a GUI lease for interactive use. The default timeout is 15 minutes. Shut down the Mac or press Control-C in the launching terminal. Changes to both guests are discarded. The optional `--vnc` mode uses the slot's local test display instead of the interactive GUI. The Mac retains product NAT, disables clipboard sharing and leaves ExtFS off. Linux has no NIC, shared folder, QEMU monitor or writable drive.
-
-| Mode | Guest app | What to try |
-|---|---|---|
-| Default | Unclassic | Switch between Sunrise and Orbit with Command-1 and Command-2. Open Scene in each, advance the picture, invert it, click to stamp a star and undo with Command-Z. Restore Original appears after an edit. |
-| `--terminal --live "$ISO"` | UnclassicTTY | Log in as root on the isolated Alpine live console. Try `uname -m`, `uptime` and `expr 52 - 17`. |
-| `--terminal` | UnclassicTTY | Minimal initramfs with a PID 1 shell and no job control. Try `busybox uname -m`. |
-
-The terminal is a fixed 80 × 24 ASCII grid with basic CSI support. Command-K resets the screen parser. OSC strings and unsupported escape commands are ignored. Quitting the terminal retires the Linux connection. A new boot is required to start another terminal.
-
-## Wayland calculator
-
-This separate demo runs the stock Alpine galculator executable on a private Sway output. Build the two extra archives into a new directory. Package preparation downloads from Alpine on the host. It boots Linux twice to resolve and verify the signed packages offline. The package indexes can change. Keep the resolved package list and SHA-256 of your working tar.
-
-```bash
-mkdir -p "$LAB/calc"
-python3 "$tools/alpine/stage.py" --boot "$LAB/boot" --live "$ISO" --out "$LAB/calc/repo.tar"
-"$tools/waylinux/build.sh" "$LAB/calc/helper.tar"
-python3 "$tools/run.py" --system "$SYSTEM" --boot "$LAB/boot" --mac-build "$LAB/mac" \
-  --wayland "$LAB/calc" --live "$ISO"
-```
-
-Open Gallery and double-click **UnclassicCalc**. Try `7x6` and Return, Command-K to clear, and `12.5/5` and Return. Click individual calculator buttons. Command-R requests a complete repaint. Quitting UnclassicCalc retires its session. Launch the demo again for a new connection. The Calculator menu belongs to the Mac client. The separate Sunrise and Orbit experiment demonstrates Linux-provided action labels.
-
-The calculator guest runs in 2 GiB with two virtual CPUs. The ISO, package tar and trusted helper tar are attached read-only in that order as vda, vdb and vdc. The host uses a fixed local login to start the helper before starting the Mac. The helper installs packages into RAM, drops privileges and starts a headless compositor with Xwayland disabled. The GTK button style and initial visibility of the application menu are set through configuration. No galculator code changes are required.
-
-This is one dedicated 512 × 384 monochrome output. The helper checks the focused PID, Wayland shell type and geometry before sending input and around capture. It cannot distinguish every popup within the same client. Calculator keys map to button coordinates for this specific layout. A changed package, theme or font could move those targets. In the calculator, free typing, drag gestures, arbitrary desktop applications and automatic menu discovery are outside this prototype. A display change is sampled on a request. Unsolicited repaints require Refresh.
-
-Each full image uses 24,576 bytes of pixels before hex encoding. After the first complete frame, the helper can send only changed rows, with a consecutive revision. Both receivers validate all rows before publishing an update. A missing or corrupt delta ends the connection. Requesting a full image also permits recovery from a local redraw issue.
-
-## Offline Firefox
-
-Use the same boot and Mac build as above. Make a separate directory for the browser. The fourth read-only disk supplies two local pages. The helper extracts those pages as the unprivileged user. Only use trusted archives. The Linux guest needs 4 GiB and two virtual CPUs. It has no network interface. The normal Mac profile retains its own network settings.
-
-```bash
-mkdir -p "$LAB/browser"
-python3 "$tools/alpine/stage.py" --browser --boot "$LAB/boot" --live "$ISO" --out "$LAB/browser/repo.tar"
-"$tools/waylinux/build.sh" "$LAB/browser/helper.tar" --browser
-COPYFILE_DISABLE=1 tar -cf "$LAB/browser/site.tar" -C "$tools/web" index.html page.css type.html
-python3 "$tools/run.py" --system "$SYSTEM" --boot "$LAB/boot" --mac-build "$LAB/mac" \
-  --browser "$LAB/browser" --live "$ISO"
-```
-
-Open **UnclassicWeb** on Gallery. Click **Type test** and type `platinum9sheep42`. Firefox runs the local page's JavaScript to display **PLATINUM9SHEEP42**. Choose **Navigate → Back**, then **Forward**. The Mac client supplies that menu and sends fixed browser commands through a Wayland virtual keyboard. Firefox retains its own tabs and toolbar. Command-L reloads the page. Command-R samples the current image again. Use it when a late repaint or prompt needs to appear. Quitting ends the session.
-
-The browser shares the calculator's dedicated monochrome output and focus checks. It adds a distinct readiness marker to catch accidental archive swaps before Mac boot. Typed letters become lowercase. Digits, space, period, hyphen, Tab, Return, Escape, Backspace, arrows and page navigation are supported. The Mac beeps and drops excess commands when its 32-entry queue fills. Avoid passwords, additional windows and dialogs. A page's user agent can disguise the CPU model. Use the VM and package architecture to identify the platform.
+*(Historical M0 Demos Retired in Milestone 1)* The earlier single-slot Go init
+drawing demo (`SheepShaver/tools/unclassic/linux/` + `run.py` without
+`--terminal`) and bespoke standalone compositor workers
+(`waylinux/build.sh`, `UnclassicCalc.bin`, `UnclassicWeb.bin`) have been
+retired. Graphical Linux applications now run through `applications/build.sh`,
+`alpine/stage.py --wayvnc`, and `applications/shared.py --mux <app_id ...>`.
+In `shared.py --mux` mode, any `MUX_MANIFEST` application (`firefox`, `geany`,
+`galculator`, `mousepad`, etc.) gets 32bpp/16bpp dirty-rect updates, ADB virtual
+keycodes + raw modifiers translated on the host by `rfb_relay.py`, live resize,
+focus-gated clipboard, and WindowShade/occluded `Pause`.
 
 ## Design and trust boundary
 
@@ -837,14 +817,16 @@ and cannot identify which one delayed a particular key.
 
 ## Architecture and next decisions
 
-Keep one offline VM with a private user and Sway session for each
-graphical worker. [Capture](../../SheepShaver/tools/unclassic/applications/mux/main.go)
-reads an output and [input](../../SheepShaver/tools/unclassic/applications/mux/keys.go)
-targets a seat. Combining workers in one compositor could expose pixels
-from another application or send a key to the wrong window. Revisit
-this if per-worker memory, CPU or launch costs dominate. First require a
-broker that enforces surface and input ownership across popups, focus
-changes, crashes and relaunches. Keep Mac clipping and redraw in QuickDraw.
+Keep one private unprivileged Linux user, Sway compositor (`xwayland disable`),
+and `wayvnc` server per graphical session ([uc-mux](../../SheepShaver/tools/unclassic/applications/mux/main.go)
+for output/compositor supervision and [keys.go](../../SheepShaver/tools/unclassic/applications/mux/keys.go)
+/ [rfb_relay.py](../../SheepShaver/tools/unclassic/applications/rfb_relay.py) for
+RFB termination and ADB virtual keycode -> X11 KeySym translation). Combining
+workers in one compositor could expose pixels from another application or send
+a key to the wrong window. Revisit this if per-worker memory, CPU or launch
+costs dominate. First require a broker that enforces surface and input
+ownership across popups, focus changes, crashes and relaunches. Keep Mac
+clipping and redraw in QuickDraw.
 
 Test transport changes independently on the same workload.
 

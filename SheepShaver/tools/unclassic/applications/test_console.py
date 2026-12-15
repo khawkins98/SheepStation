@@ -71,30 +71,35 @@ class ConsoleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "build").mkdir()
-            (root / "helper").write_bytes(b"helper")
+            (root / "uc-mux").write_bytes(b"uc-mux")
             (root / "terminal").write_bytes(b"pty")
             (root / "build/Terminal.bin").write_bytes(template(b"UcSh"))
+            (root / "build/UnclassicApp.bin").write_bytes(template(b"UcAp"))
             pins = {
                 n: shared.digest(root / n)
-                for n in ("helper", "terminal", "build/Terminal.bin")
+                for n in ("uc-mux", "terminal", "build/Terminal.bin", "build/UnclassicApp.bin")
             }
-            media = [root / "helper", pins["helper"]]
+            media = [root / "uc-mux", pins["uc-mux"]]
             args = SimpleNamespace(build=root, repo=media, site=media)
             with (
                 patch.object(shared, "build_pins", return_value=pins),
-                patch.object(shared, "shortcuts", side_effect=lambda *a: []) as apps,
+                patch("documents.mux_shortcuts_with_images", side_effect=lambda *a, **kw: ([], [])) as apps,
             ):
                 for profile in ["WC", "WCT", "CT", "WT"]:
                     work = root / profile
                     work.mkdir()
                     result = shared.prepare(args, None, work, profile)
                     self.assertEqual(len(result), int("T" in profile))
-                    self.assertEqual(apps.call_args.args[3], profile.removesuffix("T"))
+                    expected_ids = tuple(
+                        x for c, x in (("W", "firefox"), ("C", "galculator")) if c in profile
+                    )
+                    self.assertEqual(apps.call_args.args[4], expected_ids)
                     with tarfile.open(work / "assets/helper.tar") as tar:
                         self.assertEqual("terminal" in tar.getnames(), "T" in profile)
                         self.assertNotIn("notes", tar.getnames())
                         self.assertEqual(
-                            tar.extractfile("profile").read(), profile.encode()
+                            tar.extractfile("profile").read(),
+                            ("MUX" + ("T" if "T" in profile else "")).encode(),
                         )
                 (root / "terminal").write_bytes(b"changed")
                 for profile in ("WCT", "WCNT", "T", ""):

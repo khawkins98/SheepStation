@@ -6049,8 +6049,12 @@ fn spawn_vm_with_companion(
                 if let Some(exchange_path) = exchange {
                     require_exchange_disk_attachable_at_launch(&vm_dir, Path::new(exchange_path))?;
                 }
-                // Never replace an existing Exchange disk or persist Gallery in the manifest.
-                let exchange = exchange.or_else(|| companion.as_ref().map(|session| session.gallery.as_str()));
+                // Never replace an existing Exchange disk or attach Gallery over optical media (device 1).
+                let exchange = unclassic_mac::effective_exchange_disk(
+                    exchange,
+                    optical,
+                    companion.as_ref(),
+                );
                 run_native_newworld_preflight(
                     optical,
                     None,
@@ -6616,8 +6620,9 @@ async fn launch_vm(
         }
     }
     let profile = vm::get_profile(&id)?;
+    let vm_dir = vm::vm_dir_for(&id);
     let companion = if profile.unclassic.is_some() {
-        tauri::async_runtime::spawn_blocking(move || unclassic_mac::prepare(&profile))
+        tauri::async_runtime::spawn_blocking(move || unclassic_mac::prepare(&profile, &vm_dir))
             .await.map_err(|_| "Could not prepare UnClassic.")??
     } else { None };
     let mut running = state.running.lock().map_err(|e| e.to_string())?;

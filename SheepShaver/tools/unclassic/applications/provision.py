@@ -34,7 +34,7 @@ from mousepad.profiles import EXPANDED, MANIFEST
 # Regenerate their pins instead of redistributing unrelated build products.
 BUILDS = {
     "": (
-        "helper",
+        "uc-mux",
         "terminal",
         "volume",
         "build/UnclassicApp.bin",
@@ -42,7 +42,6 @@ BUILDS = {
         "build/Terminal.bin",
         "build/VolumeShare.bin",
     ),
-    "trials/": ("library-helper",),
 }
 # Same fixed Alpine release as run.linux_args.
 ALPINE = {
@@ -57,7 +56,7 @@ LIMITS = {
     "system.dsk": 64 << 30,
     "site.tar": 512 * MIB,
     "packages/active.json": 4096,
-    "packages/base.tar": 300 * MIB,
+    "packages/base.tar": 384 * MIB,
     **{f"packages/{name}.tar": 300 * MIB for name in MANIFEST},
 }
 EXPANDED_PACKAGES = {
@@ -266,6 +265,10 @@ def _launch_inputs(kit, root, active, *, expanded_required=False):
             if name in pins:
                 raise ValueError("ambiguous build pin")
             pins[name] = pin
+        if "uc-mux" not in pins and "helper" in pins:
+            raise ValueError(
+                "legacy UnClassic helper kit is retired; rebuild and re-export with uc-mux (see docs/dev/UNCLASSIC-SETUP.md)"
+            )
         for name in names:
             if name not in pins:
                 raise ValueError("missing build pin")
@@ -379,6 +382,10 @@ def _manifest(source, sha256):
         if len(has_expanded) != len(EXPANDED_PACKAGES):
             raise ValueError("incomplete expanded setup inventory")
         limits.update(EXPANDED_PACKAGES)
+    if "helper" in files or "trials/library-helper" in files:
+        raise ValueError(
+            "legacy UnClassic helper kit is retired; rebuild and re-export with uc-mux (see docs/dev/UNCLASSIC-SETUP.md)"
+        )
     if files.keys() != limits.keys():
         raise ValueError("unexpected setup inventory")
     for name, limit in limits.items():
@@ -394,7 +401,7 @@ def _manifest(source, sha256):
         if name in ALPINE and item["sha256"] != ALPINE[name]:
             raise ValueError("unexpected Alpine image")
     expected = {"manifest.json", *limits}
-    for folder in ("build", "trials", "packages", "boot"):
+    for folder in ("build", "packages", "boot"):
         expected.add(folder)
         if set(os.listdir(source / folder)) != {
             Path(name).name for name in limits if Path(name).parent == Path(folder)
@@ -432,7 +439,7 @@ def install(source: Path, destination: Path, sha256: str, *, companion=False) ->
         _fresh(source, destination)
         state = destination / "state"
         root = state / ".uc-packages"
-        for folder in ("build", "trials", "boot", "state", "state/.uc-packages"):
+        for folder in ("build", "boot", "state", "state/.uc-packages"):
             (destination / folder).mkdir(mode=0o700)
         base = files["packages/base.tar"]["sha256"]
         with _locked(destination, state, root):

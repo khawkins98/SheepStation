@@ -45,7 +45,7 @@ class StoreTest(unittest.TestCase):
         app_prefs.update(self.root / "state/.uc-packages", "firefox", "text_scale", "large")
         pins = {}
         for name in (
-            "helper",
+            "uc-mux",
             "volume",
             "terminal",
             "build/Terminal.bin",
@@ -56,7 +56,7 @@ class StoreTest(unittest.TestCase):
             path = self.root / name
             path.write_bytes(b"fixture")
             pins[name] = shared.digest(path)
-        media = [self.root / "helper", pins["helper"]]
+        media = [self.root / "uc-mux", pins["uc-mux"]]
         args = SimpleNamespace(
             build=self.root,
             state=self.root / "state",
@@ -69,12 +69,14 @@ class StoreTest(unittest.TestCase):
         )
         with (
             patch.object(shared, "build_pins", return_value=pins),
-            patch.object(shared, "shortcuts", return_value=[]),
             patch("icons.native.shortcut") as native_sc,
             patch("icons.terminal.shortcut"),
             patch("icons.terminal.volume_shortcut"),
             patch("documents.media", return_value=(media[0], [])),
-            patch("documents.shortcuts", return_value=([], [{} for _ in range(6)])),
+            patch(
+                "documents.mux_shortcuts_with_images",
+                side_effect=lambda *a, **kw: ([], [{} for _ in range(8)]),
+            ),
         ):
             self.selection().request(b"3")
             args.center = self.selection()
@@ -82,9 +84,12 @@ class StoreTest(unittest.TestCase):
             work = self.root / "expanded"
             work.mkdir()
             shared.prepare(args, None, work, args.center.slots)
-            self.assertEqual((work / "profile").read_text(), "WCMAGRLPTD")
+            self.assertEqual((work / "profile").read_text(), "MUXTD")
             self.assertEqual(len(native_sc.call_args.args[6]), 6)
             with tarfile.open(work / "assets/helper.tar") as tar:
+                self.assertIn("uc-mux", tar.getnames())
+                self.assertIn("manifest", tar.getnames())
+                self.assertIn("manifest-packages", tar.getnames())
                 self.assertIn(b"14px", tar.extractfile("platinum.css").read())
                 self.assertEqual(
                     tar.extractfile("galculator.conf").read(),
@@ -94,15 +99,12 @@ class StoreTest(unittest.TestCase):
                     b"font.minimum-size.x-western",
                     tar.extractfile("firefox-prefs.js").read(),
                 )
-        for cmd in (b"UW KEY cut 0", b"UW KEY copy 0", b"UW KEY paste 0"):
-            self.assertTrue(shared.shared_allowed(cmd, True))
-            self.assertFalse(shared.shared_allowed(cmd, False))
 
     def test_workspace_shell_and_desktop_are_independent(self):
         (self.root / "build").mkdir()
         pins = {}
         for name in (
-            "helper",
+            "uc-mux",
             "volume",
             "terminal",
             "build/Terminal.bin",
@@ -113,7 +115,7 @@ class StoreTest(unittest.TestCase):
             path = self.root / name
             path.write_bytes(b"fixture")
             pins[name] = shared.digest(path)
-        media = [self.root / "helper", pins["helper"]]
+        media = [self.root / "uc-mux", pins["uc-mux"]]
         args = SimpleNamespace(
             build=self.root,
             repo=media,
@@ -124,12 +126,11 @@ class StoreTest(unittest.TestCase):
         )
         with (
             patch.object(shared, "build_pins", return_value=pins),
-            patch.object(shared, "shortcuts", return_value=[]),
             patch("icons.native.shortcut"),
             patch("icons.terminal.shortcut"),
             patch("icons.terminal.volume_shortcut"),
             patch("documents.media", return_value=(media[0], [])),
-            patch("documents.shortcuts", return_value=([], [])),
+            patch("documents.mux_shortcuts_with_images", side_effect=lambda *a, **kw: ([], [{} for _ in range(4)])),
         ):
             for mask, apps in ((b"3", "WC"), (b"0", "")):
                 self.selection().request(mask)
@@ -146,12 +147,17 @@ class StoreTest(unittest.TestCase):
                         work = self.root / f"{apps}-{desktop}-{bash}"
                         work.mkdir()
                         shared.prepare(args, None, work, args.center.slots)
-                        channels = apps + ("MAGR" if desktop else "") + "TD"
-                        self.assertEqual((work / "profile").read_text(), channels)
+                        has_mux = desktop or bool(apps)
+                        expected_profile = ("MUX" if has_mux else "") + "TD"
+                        self.assertEqual((work / "profile").read_text(), expected_profile)
                         with tarfile.open(work / "assets/helper.tar") as tar:
+                            self.assertEqual("uc-mux" in tar.getnames(), has_mux)
                             self.assertEqual("shell.tar" in tar.getnames(), bash)
                             self.assertEqual(
-                                "platinum.css" in tar.getnames(), desktop or bool(apps)
+                                "platinum.css" in tar.getnames(), has_mux
+                            )
+                            self.assertEqual(
+                                "managed-terminal" in tar.getnames(), desktop
                             )
             args.action = "volumes"
             args.editors = None
@@ -164,19 +170,20 @@ class StoreTest(unittest.TestCase):
         (self.root / "build").mkdir()
         pins = {}
         for name in (
-            "helper",
+            "uc-mux",
             "terminal",
+            "build/UnclassicApp.bin",
             "build/Terminal.bin",
             "build/SoftwareCenter.bin",
         ):
             path = self.root / name
             path.write_bytes(b"fixture")
             pins[name] = shared.digest(path)
-        media = [self.root / "helper", pins["helper"]]
+        media = [self.root / "uc-mux", pins["uc-mux"]]
         args = SimpleNamespace(build=self.root, repo=media, site=media)
         with (
             patch.object(shared, "build_pins", return_value=pins),
-            patch.object(shared, "shortcuts", side_effect=lambda *a: []),
+            patch("documents.mux_shortcuts_with_images", side_effect=lambda *a, **kw: ([], [])),
             patch("icons.native.shortcut"),
             patch("icons.terminal.shortcut"),
         ):

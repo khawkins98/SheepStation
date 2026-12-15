@@ -143,6 +143,7 @@ class MuxApp:
     icon_paths: MappingProxyType[int, str] = MappingProxyType({})
     dependencies: tuple[str, ...] = ()
     creator: bytes | None = None
+    provider: str | None = None
 
 
 def _mux_entry(
@@ -156,6 +157,7 @@ def _mux_entry(
     icon_paths: dict[int, str] | None = None,
     dependencies: tuple[str, ...] = (),
     creator: bytes | None = None,
+    provider: str | None = None,
 ) -> MuxApp:
     return MuxApp(
         app_id=app_id,
@@ -167,7 +169,11 @@ def _mux_entry(
         icon_paths=MappingProxyType(dict(icon_paths or {})),
         dependencies=dependencies,
         creator=creator,
+        provider=provider,
     )
+
+
+WAYVNC_DEFAULT_APPS = ("firefox", "geany")
 
 
 # Host-approved Milestone 1+ application manifest for framed virtio-serial
@@ -255,6 +261,7 @@ MUX_MANIFEST = MappingProxyType(
             caps=CAP_DOCUMENT,
             dependencies=("libreoffice-gtk",),
             creator=b"UcWr",
+            provider="libreoffice-common",
         ),
         "gnome-2048": _mux_entry(
             "gnome-2048",
@@ -270,6 +277,7 @@ MUX_MANIFEST = MappingProxyType(
 
 def _validate_mux_manifest():
     creators = set()
+    pkg_re = r"[a-z][a-z0-9._-]{0,63}"
     for app_id, spec in MUX_MANIFEST.items():
         if spec.app_id != app_id:
             raise ValueError("mismatched manifest key")
@@ -279,6 +287,9 @@ def _validate_mux_manifest():
             raise ValueError("invalid manifest title")
         if not re.fullmatch(r"/usr/(?:bin|lib/[A-Za-z0-9._-]+(?:/program)?)/[A-Za-z0-9._-]+", spec.executable):
             raise ValueError("invalid manifest executable")
+        for key in (spec.package, *spec.dependencies, *((spec.provider,) if spec.provider else ())):
+            if not re.fullmatch(pkg_re, key):
+                raise ValueError("invalid manifest package key")
         if spec.creator is not None:
             if len(spec.creator) != 4 or spec.creator in creators:
                 raise ValueError("invalid or duplicate manifest creator")
@@ -286,6 +297,25 @@ def _validate_mux_manifest():
 
 
 _validate_mux_manifest()
+
+
+def mux_stage_packages(
+    app_ids=WAYVNC_DEFAULT_APPS,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return deduplicated Alpine package names and executables for app_ids."""
+    selected = tuple(app_ids)
+    if not selected:
+        raise ValueError("at least one manifest app_id is required")
+    packages: list[str] = []
+    executables: list[str] = []
+    for app_id in selected:
+        if app_id not in MUX_MANIFEST:
+            raise ValueError(f"unapproved manifest app: {app_id}")
+        spec = MUX_MANIFEST[app_id]
+        packages.append(spec.package)
+        packages.extend(spec.dependencies)
+        executables.append(spec.executable)
+    return tuple(dict.fromkeys(packages)), tuple(dict.fromkeys(executables))
 
 
 def creator_for_app(app_id: str) -> bytes:
@@ -310,12 +340,3 @@ def render_mux_manifest(app_ids=None) -> bytes:
             "package": spec.package,
         }
     return json.dumps({"apps": apps}, sort_keys=True, separators=(",", ":")).encode("utf-8")
-
-
-if __name__ == "__main__":
-    # Compile a closed table into the Linux worker. It receives only a key
-    # via the private bootstrap archive, never a path or command from Mac OS.
-    print("package main\nvar approved = map[string]string{")
-    for package in ALL_MANAGED:
-        print(f'"{package}": "{managed_executable(package)}",')
-    print("}")

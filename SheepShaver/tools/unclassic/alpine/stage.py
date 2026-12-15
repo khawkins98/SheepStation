@@ -19,8 +19,13 @@ import tarfile
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE.parent))
 import run
+_APPS_DIR = str(_HERE.parent / "applications")
+if _APPS_DIR not in sys.path:
+    sys.path.insert(0, _APPS_DIR)
+from mousepad.profiles import MUX_MANIFEST, WAYVNC_DEFAULT_APPS, mux_stage_packages
 
 MIRROR = "https://dl-cdn.alpinelinux.org/alpine/v3.25/"
 INDEXES = ("main/aarch64/APKINDEX.tar.gz", "community/aarch64/APKINDEX.tar.gz")
@@ -40,23 +45,31 @@ TRIALS = {
 }
 
 
-def commands(browser, *, applications=False, mousepad=False, trial=None, wayvnc=False):
+def commands(browser, *, applications=False, mousepad=False, trial=None, wayvnc=False, wayvnc_apps=None):
     # These are complete host-selected profiles. Do not interpolate a
     # package name or a desktop entry into the root shell.
     if sum(map(bool, (browser, applications, mousepad, trial is not None, wayvnc))) > 1:
         raise ValueError("conflicting package profiles")
-    if wayvnc:
+    if wayvnc or applications:
+        selected = WAYVNC_DEFAULT_APPS if wayvnc and wayvnc_apps is None else (
+            ("firefox", "galculator") if applications else tuple(wayvnc_apps)
+        )
+        for app_id in selected:
+            if app_id not in MUX_MANIFEST:
+                raise ValueError(f"unapproved manifest app: {app_id}")
+        app_pkgs, executables = mux_stage_packages(selected)
         packages = (
-            "sway wayvnc neatvnc aml firefox geany dbus "
-            "font-dejavu xkeyboard-config"
+            "sway wayvnc neatvnc aml dbus font-dejavu xkeyboard-config "
+            + " ".join(app_pkgs)
         )
         resolve = f"{UNPACK} && {APK} add --simulate {packages}"
         install = f"{UNPACK} && {APK} add {packages}"
+        exe_checks = " && ".join(f"test -x {exe}" for exe in executables)
         verify = (
             f"{install} && apk verify /repo/*/aarch64/*.apk && "
             f"which sway wayvnc dbus-run-session && "
-            f"test -x /usr/lib/firefox/firefox && test -x /usr/bin/geany && "
-            f"apk info -e wayvnc neatvnc aml sway firefox geany && "
+            f"{exe_checks} && "
+            f"apk info -e wayvnc neatvnc aml sway {' '.join(app_pkgs)} && "
             f"wayvnc --version"
         )
         return resolve, install, verify
@@ -68,9 +81,7 @@ def commands(browser, *, applications=False, mousepad=False, trial=None, wayvnc=
         install = f"{UNPACK} && {APK} add {packages}"
         return (f"{UNPACK} && {APK} add --simulate {packages}", install,
                 f"{install} && apk verify /repo/*/aarch64/*.apk && test -x {binary}")
-    if applications:
-        app = "firefox galculator"
-    elif mousepad:
+    if mousepad:
         app = "mousepad"
     else:
         app = "firefox" if browser else "galculator"
@@ -224,12 +235,23 @@ def stage(args, root, cancel, *, desktop_receipt=False):
     archive(root, INDEXES, indexes)
     trial = getattr(args, "trial", None)
     wayvnc = getattr(args, "wayvnc", False)
+    wayvnc_mux = bool(wayvnc or args.applications)
     if desktop_receipt and (trial is not None or wayvnc):
         raise ValueError("standalone profile cannot populate a catalogue")
-    resolve, install, verify = commands(args.browser, applications=args.applications,
-                                        mousepad=args.mousepad, trial=trial, wayvnc=wayvnc)
-    plan = select_packages(root, session(args, indexes, resolve, cancel),
-                           writer=trial == "libreoffice-writer", wayvnc=wayvnc)
+    resolve, install, verify = commands(
+        args.browser,
+        applications=args.applications,
+        mousepad=args.mousepad,
+        trial=trial,
+        wayvnc=wayvnc,
+        wayvnc_apps=getattr(args, "wayvnc_apps", None),
+    )
+    plan = select_packages(
+        root,
+        session(args, indexes, resolve, cancel),
+        writer=trial == "libreoffice-writer",
+        wayvnc=wayvnc_mux,
+    )
     print(f"Fetching {len(plan)} signed Alpine packages", flush=True)
 
     def download(name):
@@ -278,9 +300,17 @@ def main():
     profiles.add_argument("--applications", action="store_true", help="Stage Firefox and Galculator together")
     profiles.add_argument("--mousepad", action="store_true", help="Stage Mousepad only")
     profiles.add_argument("--trial", choices=TRIALS, help="Standalone application trial only")
-    profiles.add_argument("--wayvnc", action="store_true", help="Stage Sway + wayvnc (>=0.9) + Firefox + Geany")
+    profiles.add_argument("--wayvnc", action="store_true", help="Stage Sway + wayvnc (>=0.9) + manifest apps")
     profiles.add_argument("--browser", action="store_true", help="Stage Firefox instead of Galculator")
+    parser.add_argument(
+        "--wayvnc-apps",
+        nargs="+",
+        choices=tuple(MUX_MANIFEST),
+        help="Override manifest app IDs staged with --wayvnc",
+    )
     args = parser.parse_args()
+    if args.wayvnc_apps and not args.wayvnc:
+        parser.error("--wayvnc-apps requires --wayvnc")
     if args.out.exists() or args.out.is_symlink():
         parser.error("Choose an unused output path")
     cancel = run.admission()

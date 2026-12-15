@@ -31,11 +31,15 @@ a separate demonstration workspace.
    controls in SheepStation Settings. A Mac created with the option cleared
    has no runtime to switch on.
 
-An attached Exchange disk or optical image takes priority over Gallery.
-Start without those media to use UnClassic. New Classic and restored
-snapshots also run without the companion. Suspend and snapshot capture
-are unavailable while Linux is attached. If the kit is missing or damaged,
-turn UnClassic off in General to start the Mac alone.
+When an Exchange disk or optical image is attached on device 1, Gallery is
+omitted so your chosen medium keeps that slot. The UnClassic companion and
+`NS_UNCLASSIC_DIR` (`uc3` and non-graphical service sockets) remain attached, so
+application shortcuts copied to your Mac startup disk continue to work even when
+booting with a CD or Exchange disk. Start without those media when you need
+Gallery generated on device 1. New Classic and restored snapshots run without the
+companion. Suspend and snapshot capture are unavailable while Linux is
+attached. If the kit is missing or damaged, turn UnClassic off in General to
+start the Mac alone.
 
 ### Process and storage ownership
 
@@ -146,12 +150,14 @@ a fixed action. It cannot choose an executable, pathname or URL.
 Start with the [local package build](UNCLASSIC.md#install-linux-apps-into-finder)
 and [approved document profiles](UNCLASSIC.md#browse-the-alpine-catalogue).
 The export source uses `$work/state` for the package library. Set the
-`--state` argument of the example function accordingly **before** preparing
-packages. Prepare Firefox, Calculator and all four document apps. Bash is
-optional. Run `linux_apps --documents workspace` once and shut down from
-Finder. Rebuild the emulator and helpers together, including Terminal.
-Older helpers cannot start the managed shell. Use the same build and
-private media for export. Set `SYSTEM` to the original clean, stopped
+`--state` argument of the staging/catalogue commands accordingly **before**
+preparing packages. Build all Milestone 1 artifacts together with
+`applications/build.sh` (`uc-mux`, `UnclassicApp.bin`, `SoftwareCenter.bin`,
+`Terminal.bin`, `VolumeShare.bin`, `terminal`, `volume`). Legacy `helper` and
+`trials/library-helper` kits are retired and refused at verification/launch;
+rebuild and re-export with `uc-mux` when upgrading an older kit. Run
+`linux_apps --documents workspace` once and shut down from Finder. Use the same
+build and private media for export. Set `SYSTEM` to the original clean, stopped
 system image and `SYSTEM_SHA256` to its independently verified digest.
 
 From the repository root, build the Settings executable in a dedicated

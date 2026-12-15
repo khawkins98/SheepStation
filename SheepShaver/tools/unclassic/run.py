@@ -86,8 +86,7 @@ def linux_args(boot, work, terminal, live, wayland=None, browser=False):
     if terminal or wayland:
         initrd, init = base, "/bin/sh"
     else:
-        initrd, init = work / "art.gz", "/unclassic"
-        sp.run([TOOLS / "unclassic/linux/build.sh", base, initrd], check=True)
+        raise ValueError("legacy drawing demo retired in Milestone 1")
     options = "console=ttyAMA0 quiet rdinit=" + init
     devices = []
     if live:

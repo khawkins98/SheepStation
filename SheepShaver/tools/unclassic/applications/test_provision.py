@@ -221,7 +221,7 @@ class Provision(unittest.TestCase):
     def test_prepare_link_exception_only_for_gui(self):
         gui = self.fake_gui()
         self.assertEqual(gui.stat().st_nlink, 2)
-        helper = self.kit / "helper"
+        helper = self.kit / "uc-mux"
         helper.chmod(0o700)
         (self.base / "helper-link").hardlink_to(helper)
         with self.assertRaises(ValueError):
@@ -310,7 +310,7 @@ class Provision(unittest.TestCase):
         mark(self.system, "com.apple.ResourceFork")
         with self.assertRaisesRegex(ValueError, "metadata"):
             p.export(self.kit, self.base / "second", pin(b"fresh Mac"))
-        mark(self.bundle / "helper", "org.example.private")
+        mark(self.bundle / "uc-mux", "org.example.private")
         with self.assertRaisesRegex(ValueError, "metadata"):
             p.install(self.bundle, self.fresh, digest)
         self.assertFalse(self.fresh.exists())
@@ -400,7 +400,7 @@ class Provision(unittest.TestCase):
     def test_approval_and_build_pins(self):
         for i, file in enumerate(
             (
-                self.kit / "helper",
+                self.kit / "uc-mux",
                 self.approve("bash"),
                 self.base / "live.iso",
                 self.base / "site.tar",
@@ -427,8 +427,8 @@ class Provision(unittest.TestCase):
             dict(original, version=True),
             dict(original, version=2),
             dict(original, extra=0),
-            dict(original, files={**files, "../escape": files["helper"]}),
-            dict(original, files=dict(files, helper=dict(files["helper"], extra=True))),
+            dict(original, files={**files, "../escape": files["uc-mux"]}),
+            dict(original, files=dict(files, **{"uc-mux": dict(files["uc-mux"], extra=True)})),
             dict(original, files={k: v for k, v in files.items() if k != "volume"}),
         ):
             raw = p._json(data)
@@ -439,16 +439,16 @@ class Provision(unittest.TestCase):
 
     def test_probe_is_only_a_presence_check(self):
         digest = p.export(self.kit, self.bundle, pin(b"fresh Mac"))
-        target = self.bundle / "helper"
+        target = self.bundle / "uc-mux"
         target.write_bytes(b"forged")
         self.assertTrue(p.probe(self.bundle, digest))
         with self.assertRaises(ValueError):
             p.install(self.bundle, self.fresh, digest)
         self.assertFalse(self.fresh.exists())
-        target.write_bytes(b"helper")
+        target.write_bytes(b"uc-mux")
         self.assertEqual(p.install(self.bundle, self.fresh, digest), self.fresh)
         target.unlink()
-        target.symlink_to(self.kit / "helper")
+        target.symlink_to(self.kit / "uc-mux")
         with self.assertRaises(ValueError):
             p.probe(self.bundle, digest)
 
@@ -457,7 +457,7 @@ class Provision(unittest.TestCase):
         clone = p._clone
 
         def changed(path, target, size):
-            if path == self.bundle / "helper":
+            if path == self.bundle / "uc-mux":
                 path.write_bytes(b"forged")
             return clone(path, target, size)
 
@@ -465,6 +465,23 @@ class Provision(unittest.TestCase):
             p.install(self.bundle, self.fresh, digest)
         self.assertTrue(self.fresh.is_dir())
         self.assertFalse((self.fresh / "kit.json").exists())
+
+    def test_legacy_helper_kit_rejected_with_upgrade_message(self):
+        p.export(self.kit, self.bundle, pin(b"fresh Mac"))
+        manifest = self.bundle / "manifest.json"
+        data = json.loads(manifest.read_bytes())
+        files = data["files"]
+        (self.bundle / "helper").write_bytes(b"legacy")
+        files["helper"] = dict(size=6, sha256=pin(b"legacy"))
+        raw = p._json(data)
+        manifest.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "legacy UnClassic helper kit is retired"):
+            p.probe(self.bundle, pin(raw))
+        (self.bundle / "helper").unlink()
+        target = self.install_workspace()
+        (target / "pins").write_text(f"{pin(b'legacy')}  helper\n")
+        with self.assertRaisesRegex(ValueError, "legacy UnClassic helper kit is retired"):
+            p.check_installed(target)
 
     def install_workspace(self):
         parent = self.base / "installer"
@@ -498,11 +515,11 @@ class Provision(unittest.TestCase):
         first_args.center.path.write_bytes(b"0")
         self.assertEqual(args(first).center.slots, "T")
         self.assertEqual(args(second).center.slots, "WCT")
-        # A local pins file must never authorize its own modified helper.
+        # A local pins file must never authorize its own modified uc-mux.
         build = first_args.build
         pins = build / "pins"
-        (build / "helper").write_bytes(b"damage")
-        pins.write_text(pins.read_text().replace(pin(b"helper"), pin(b"damage")))
+        (build / "uc-mux").write_bytes(b"damage")
+        pins.write_text(pins.read_text().replace(pin(b"uc-mux"), pin(b"damage")))
         with self.assertRaises(ValueError):
             args(first)
 
@@ -513,7 +530,7 @@ class Provision(unittest.TestCase):
         with self.assertRaises(ValueError):
             companion.install(parent)
         alias.unlink()
-        (parent / "Media/helper").write_bytes(b"damage")
+        (parent / "Media/uc-mux").write_bytes(b"damage")
         with self.assertRaises(ValueError):
             companion.install(parent)
         self.assertFalse(list(alias.iterdir()))
@@ -630,7 +647,7 @@ assert not forbidden & sys.modules.keys()
     def test_missing_launcher_preserves_busy_and_recovery_warning(self):
         target = self.install_workspace()
         state = target / "state"
-        (target / "helper").unlink()
+        (target / "uc-mux").unlink()
         with workspace.directory(state):
             status = connection.manage(target.parent, "status")
             self.assertTrue(status["busy"])
@@ -658,9 +675,9 @@ assert not forbidden & sys.modules.keys()
         archive.unlink()
         (root / f"approved-bash-{self.digest}").unlink()
         self.assertTrue(connection.manage(target.parent, "status")["ready"])
-        helper = target / "helper"
+        helper = target / "uc-mux"
         helper.unlink()
-        helper.symlink_to(self.kit / "helper")
+        helper.symlink_to(self.kit / "uc-mux")
         self.assertFalse(connection.manage(target.parent, "status")["ready"])
 
     def test_settings_checks_installed_files_before_submission_and_admission(self):
@@ -674,9 +691,9 @@ assert not forbidden & sys.modules.keys()
         disk.write_bytes(b"edited!!!")
         with patch.object(connection, "submit") as submit:
             for path in (
-                target / "helper",
+                target / "uc-mux",
                 target / "build/SoftwareCenter.bin",
-                target / "trials/library-helper",
+                target / "build/UnclassicApp.bin",
                 root / f"{self.digest}.tar",
                 root / f"approved-mousepad-{self.digest}",
                 root / f"trial-mousepad-{pin(b'mousepad')}.tar",

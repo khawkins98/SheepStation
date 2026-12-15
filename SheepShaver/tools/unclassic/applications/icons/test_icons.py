@@ -12,7 +12,7 @@ import unittest
 
 from PIL import Image
 
-from . import APPS, decorate, macbinary, package_pngs
+from . import APPS, decorate, encode_uprf_v2, macbinary, package_pngs
 from .resources import extend, suite
 
 
@@ -220,3 +220,12 @@ class FinderIcons(unittest.TestCase):
                     package_pngs(path, h, "demo", {16: "icon"})
             with self.assertRaisesRegex(ValueError, "unapproved"):
                 package_pngs(path, "0" * 64, "demo", {16: "icon"})
+
+    def test_uprf_v2_canonical_app_id(self):
+        self.assertEqual(
+            encode_uprf_v2("app.9_ok-id", "Title", 2),
+            b"2\x02\x0bapp.9_ok-id\x05Title",
+        )
+        for bad in ("", "Firefox", ".hidden", "-dash", "a" * 65, "bad id"):
+            with self.assertRaises(ValueError):
+                encode_uprf_v2(bad, "Title", 0)

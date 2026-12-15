@@ -24,6 +24,32 @@ class Trials(unittest.TestCase):
     def queue(self):
         return trials.Queue(self.root, self.parent, self.catalog)
 
+    def test_queued_legacy_trial_refused_without_consuming(self):
+        queue = self.queue()
+        queue.request(b"B")
+        saved = queue.path.read_bytes()
+        center = Selection(self.root, {"firefox": "1", "galculator": "2"}, self.parent)
+        args = SimpleNamespace(
+            action="library",
+            system=self.root / "system",
+            documents=False,
+            center=center,
+            repo=(self.archive, self.pin),
+        )
+        with (
+            patch.object(trials, "discoveries", return_value=trials.MANIFEST),
+            patch.object(trials.library_index, "resources", return_value={}),
+            patch.object(trials.shared, "launch") as launch,
+        ):
+            with self.assertRaisesRegex(NotImplementedError, "retired in Milestone 1"):
+                trials.launch(args, self.root, self.parent, None)
+            launch.assert_not_called()
+            self.assertEqual(queue.path.read_bytes(), saved)
+
+            queue.request(b"F")
+            trials.launch(args, self.root, self.parent, None)
+            launch.assert_called_once()
+
     def test_documents_preserve_an_independent_trial_queue(self):
         queue = self.queue()
         queue.request(b"B")
@@ -136,7 +162,7 @@ class Trials(unittest.TestCase):
                 self.assertEqual("tumbler" in cmd.split(), name == "ristretto")
 
     def test_prepared_installation_is_bound_to_trial(self):
-        from mousepad.launch import layer_disk
+        from trials import layer_disk
         from unittest.mock import patch
 
         source = "c" * 64

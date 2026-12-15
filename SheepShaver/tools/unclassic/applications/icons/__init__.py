@@ -67,7 +67,7 @@ def package_pngs(repo, digest, package, paths):
     pngs = {}
     with Path(repo).open("rb") as stream:
         if (
-            os.fstat(stream.fileno()).st_size > 300 * MIB
+            os.fstat(stream.fileno()).st_size > 448 * MIB
             or hashlib.file_digest(stream, "sha256").hexdigest() != digest
         ):
             raise ValueError("unapproved Alpine archive")
@@ -125,7 +125,7 @@ def encode_uprf_v2(app_id, title, caps=0):
     app_bytes = app_id.encode("ascii")
     title_bytes = title.encode("ascii")
     if not 1 <= len(app_bytes) <= 64 or not re.fullmatch(
-        rb"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", app_bytes
+        rb"[a-z0-9][a-z0-9._-]{0,63}", app_bytes
     ):
         raise ValueError("invalid app_id for UPrf v2")
     if not 1 <= len(title_bytes) <= 31:

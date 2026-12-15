@@ -159,7 +159,7 @@ def runtime_locks(owner, *paths):
         yield
 
 
-def serve(kit, token, owner):
+def serve(kit, token, owner, *, runtime_dir=None):
     if os.environ.get("NS_BOOT_ADMITTED") not in ("shared", "exclusive"):
         raise ValueError("a host boot lease is required")
     catalog._hex(token, r"[a-f0-9]{32}")
@@ -168,6 +168,7 @@ def serve(kit, token, owner):
     root = state / ".uc-packages"
     with runtime_locks(owner, build, state, root):
         args = runtime(kit, build, root)
+        args.runtime_dir = runtime_dir
         if owner.signum:
             return 130
         return trials.launch(args, root, args.repo[1], owner, owner=owner)
@@ -188,8 +189,17 @@ def main(argv, reply):
             for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 signal.signal(sig, owner.request)
             return serve(Path(directory), token, owner)
+        case [directory, "serve", token, "--runtime-dir", runtime_dir]:
+            rt = Path(runtime_dir)
+            provision._canonical(rt)
+            owner = MacOwner(sys.stdin.fileno(), reply)
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(sig, owner.request)
+            return serve(Path(directory), token, owner, runtime_dir=rt)
         case _:
-            raise ValueError("expected probe, install or serve TOKEN")
+            raise ValueError(
+                "expected probe, install or serve TOKEN [--runtime-dir DIR]"
+            )
     return 0
 
 

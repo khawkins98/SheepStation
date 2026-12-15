@@ -8,74 +8,52 @@ managed_terminal=no
 mux_mode=no
 extra_apk=""
 case "$profile" in
-    MUX|MUXT|MUXD|MUXTD)
-        mux_mode=yes
+    MUX|MUXT|MUXD|MUXTD|MUXN|MUXNT|MUXND|MUXNTD|T|TD|N)
         case "$profile" in
-            MUX) slots="";;
-            MUXT) slots="T"; managed_terminal=yes;;
-            MUXD) slots="D";;
-            MUXTD) slots="T D"; managed_terminal=yes;;
+            MUX*) mux_mode=yes;;
         esac
-        apps=dbus
-        set -f
-        if [ -f /tmp/manifest-packages ]; then
-            while read -r pkg; do
-                [ -n "$pkg" ] && apps="$apps $pkg"
-            done </tmp/manifest-packages
+        case "$profile" in
+            *N*T*D*) slots="N T D";;
+            *N*T*) slots="N T";;
+            *N*D*) slots="N D";;
+            *T*D*) slots="T D";;
+            *N*) slots="N";;
+            *T*) slots="T";;
+            *) slots="";;
+        esac
+        if [ -f /tmp/managed-terminal ]; then
+            managed_terminal=yes
         fi
-        set +f
+        apps=""
+        if [ "$mux_mode" = yes ]; then
+            apps=dbus
+            set -f
+            if [ -f /tmp/manifest-packages ]; then
+                while read -r pkg; do
+                    [ -n "$pkg" ] && apps="$apps $pkg"
+                done </tmp/manifest-packages
+            fi
+            set +f
+            case " $apps " in
+                *" libreoffice-writer "*)
+                    case " $apps " in
+                        *" ristretto "*)
+                            # libreoffice-common (qt6-qtmultimedia) + ristretto/tumbler
+                            # (ffmpeg-libavcodec) jointly trigger optional qt6-qtmultimedia-ffmpeg
+                            # via install_if even though neither staged archive contains it.
+                            extra_apk="!qt6-qtmultimedia-ffmpeg"
+                            ;;
+                    esac
+                    ;;
+            esac
+        fi
         ;;
-    MAGRTD|WMAGRTD|CMAGRTD|WCMAGRTD|MAGRLPTD|WMAGRLPTD|CMAGRLPTD|WCMAGRLPTD)
-        case "$profile" in
-            # libreoffice-common (qt6-qtmultimedia) + ristretto/tumbler
-            # (ffmpeg-libavcodec) jointly trigger optional qt6-qtmultimedia-ffmpeg
-            # via install_if even though neither staged archive contains it.
-            # Exclude it strictly on *LP* so offline apk add stays deterministic.
-            *LP*) slots="M A G R L P T D"; extra_apk="!qt6-qtmultimedia-ffmpeg";;
-            *) slots="M A G R T D";;
-        esac
-        apps=dbus
-        managed_terminal=yes
-        case "$profile" in *C*) slots="C $slots"; apps="galculator $apps";; esac
-        case "$profile" in W*) slots="W $slots"; apps="firefox $apps";; esac
-        # The host writes these four lines from its reviewed manifest,
-        # never from .desktop Exec or a guest request. No glob expansion.
-        set -f
-        while read -r slot package binary deps; do
-            apps="$apps $package $deps"
-        done </tmp/editors
-        set +f
-        ;;
-    WCN) slots="W C N"; apps="firefox galculator";;
-    TD) slots="T D"; apps="";;
-    WCTD) slots="W C T D"; apps="firefox galculator";;
-    WTD) slots="W T D"; apps=firefox;;
-    CTD) slots="C T D"; apps=galculator;;
-    T) slots=T; apps="";;
-    WCT) slots="W C T"; apps="firefox galculator";;
-    WT) slots="W T"; apps=firefox;;
-    CT) slots="C T"; apps=galculator;;
-    WC) slots="W C"; apps="firefox galculator";;
-    W) slots=W; apps=firefox;;
-    C) slots=C; apps=galculator;;
     *) exit 1;;
 esac
 if [ "$mux_mode" = yes ]; then
-    apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway wayvnc neatvnc aml $apps font-dejavu xkeyboard-config
-else
-    apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway grim $apps font-dejavu xkeyboard-config $extra_apk
-fi
-if test -f /tmp/editors; then
-    while read -r slot package binary deps; do
-        apk --no-network --repositories-file /dev/null verify /repo/community/aarch64/"$package"-[0-9]*.apk
-        owner=$(apk --no-network --repositories-file /dev/null info --who-owns "$binary")
-        provider=$package
-        if [ "$package" = libreoffice-writer ]; then provider=libreoffice-common; fi
-        case "$owner" in
-            "$binary is owned by $provider-"[0-9]*) ;;
-            *) exit 1 ;;
-        esac
-    done </tmp/editors
+    apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add sway wayvnc neatvnc aml $apps font-dejavu xkeyboard-config $extra_apk
+elif [ -n "$apps" ]; then
+    apk --no-progress --no-network --repositories-file /dev/null -X /repo/main -X /repo/community add $apps
 fi
 rm -rf /repo
 # Only library or workspace sessions with an independently approved shell archive get
@@ -90,8 +68,7 @@ fi
 modprobe virtio_console || true
 for slot in $slots; do
     case "$slot" in
-        M|A|G|R|L|P) user="editor$slot";;
-        W) user=webapp;; C) user=calcapp;; N) user=notesapp;; T) user=termapp;; D) user=volumeapp;; esac
+        N) user=notesapp;; T) user=termapp;; D) user=volumeapp;; esac
     adduser -D -s /bin/sh "$user"
     chmod 700 "/home/$user"
     for i in 1 2 3 4 5; do
@@ -147,18 +124,6 @@ if [ "$mux_mode" = yes ]; then
             ;;
     esac
 fi
-if test -c /run/uc-W; then
-echo '{"policies":{"DisableTelemetry":true}}' > /usr/lib/firefox/distribution/policies.json
-mkdir -m 700 /tmp/www
-chown webapp /tmp/www
-su -s /bin/sh webapp -c 'tar -C /tmp/www -xf -' < /dev/vdd
-test -f /tmp/www/index.html
-if test -c /run/uc-D; then
-    # The demo keyboard deliberately omits URL punctuation. Put a fixed
-    # local link in the disposable page without widening the input protocol.
-    su -s /bin/sh webapp -c 'sed -i "s|<nav>|<nav><a href=\"file:///mac/\">Mac files</a>|" /tmp/www/index.html'
-fi
-fi
 cat >/tmp/user.js <<'PREFS'
 user_pref("browser.aboutwelcome.enabled", false);
 user_pref("datareporting.policy.firstRunURL", "");
@@ -198,19 +163,6 @@ if [ "$mux_mode" = yes ]; then
     mux_pid=$!
     trap '[ -n "$mux_pid" ] && kill "$mux_pid" 2>/dev/null || :; [ -n "$mux_pid" ] && wait "$mux_pid" 2>/dev/null || :' TERM INT EXIT
 fi
-if test -c /run/uc-W; then
-    su -s /bin/sh webapp -c 'exec /tmp/helper --manager W' </dev/null >/tmp/web.log 2>&1 &
-fi
-if test -c /run/uc-C; then
-    su -s /bin/sh calcapp -c 'exec /tmp/helper --manager C' </dev/null >/tmp/calc.log 2>&1 &
-fi
-# Separate users keep an editor's D-Bus helpers and process cleanup
-# independent of its siblings. Only the volume service can mount /mac.
-for slot in M A G R L P; do
-    if test -c "/run/uc-$slot"; then
-        su -s /bin/sh "editor$slot" -c "exec /tmp/helper --manager $slot" </dev/null >/dev/null 2>&1 &
-    fi
-done
 if test -c /run/uc-N; then
     su -s /bin/sh notesapp -c 'exec /tmp/notes' </dev/null >/tmp/notes.log 2>&1 &
 fi

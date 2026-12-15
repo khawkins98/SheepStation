@@ -32,7 +32,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
           <option value="on" ${vm.unclassic.enabled ? "selected" : ""}>On</option>
           <option value="off" ${vm.unclassic.enabled ? "" : "selected"}>Off</option>
         </select>
-        <p class="ss-text-muted" id="unclassic-help">${running ? "Shut down this Mac to change UnClassic." : "Turning off Linux apps keeps your files and app choices."} Gallery needs the second disk slot. Eject CDs and disconnect any Exchange disk before starting.</p>
+        <p class="ss-text-muted" id="unclassic-help">${running ? "Shut down this Mac to change UnClassic." : "Turning off Linux apps keeps your files and app choices."} Gallery uses the second disk slot when no CD or Exchange disk is attached. Shortcuts copied to your startup disk still work with a CD or Exchange disk attached.</p>
       </div>` : ""}
       ${renderMachineTypeControl(vm, running, context.machineType)}
       <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World PowerPC · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;

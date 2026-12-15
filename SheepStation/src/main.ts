@@ -781,7 +781,7 @@ async function startMac(id: string): Promise<void> {
       const selected = vms.find((vm) => vm.id === id);
       if (selected?.unclassic?.enabled && selected.newworld_boot_role === "installed") {
         if (selected.exchange_disk || selected.runtime_optical_media) {
-          showToast("Attached media takes priority over Linux apps. To use UnClassic, start without a CD or Exchange disk.", "info", 9000);
+          showToast("Attached media uses the second disk slot, so Gallery is skipped. UnClassic will still start for shortcuts installed on your startup disk.", "info", 9000);
         } else {
           showToast("Starting UnClassic and your Mac. This can take about a minute.", "info", 10000);
         }

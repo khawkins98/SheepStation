@@ -80,29 +80,159 @@ pub(crate) fn selected(profile: &vm::VmProfile) -> Option<&str> {
         .then_some(&installation.token)
 }
 
+pub(crate) const MAX_UNIX_SOCKET_PATH: usize = 103;
+
 pub(crate) fn runtime_dir(vm_dir: &std::path::Path) -> std::path::PathBuf {
-    vm_dir.join("unclassic")
+    let direct = vm_dir.join("unclassic");
+    if direct.join("uc3").as_os_str().as_encoded_bytes().len() <= MAX_UNIX_SOCKET_PATH {
+        return direct;
+    }
+    use sha2::{Digest, Sha256};
+    let canonical = std::fs::canonicalize(vm_dir).unwrap_or_else(|_| vm_dir.to_path_buf());
+    let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    #[cfg(unix)]
+    let uid = unsafe { libc::geteuid() };
+    #[cfg(not(unix))]
+    let uid = 0u32;
+    std::path::PathBuf::from(format!("/tmp/uc-vm-{uid}-{hex}"))
 }
 
 pub(crate) fn ensure_runtime_dir(vm_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     let dir = runtime_dir(vm_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| {
-        format!(
-            "Failed to create UnClassic runtime directory '{}': {e}",
+    let sock_len = dir.join("uc3").as_os_str().as_encoded_bytes().len();
+    if sock_len > MAX_UNIX_SOCKET_PATH {
+        return Err(format!(
+            "UnClassic runtime directory socket path exceeds {MAX_UNIX_SOCKET_PATH} bytes: {}",
             dir.display()
-        )
-    })?;
+        ));
+    }
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(format!(
+                    "UnClassic runtime path '{}' must be a directory, not a symlink or file",
+                    dir.display()
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let euid = unsafe { libc::geteuid() };
+                if meta.uid() != euid {
+                    return Err(format!(
+                        "UnClassic runtime directory '{}' is not owned by current user",
+                        dir.display()
+                    ));
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = dir.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| {
+                    format!(
+                        "Failed to create UnClassic parent directory '{}': {err}",
+                        parent.display()
+                    )
+                })?;
+            }
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            if let Err(err) = builder.create(&dir) {
+                if err.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(format!(
+                        "Failed to create UnClassic runtime directory '{}': {err}",
+                        dir.display()
+                    ));
+                }
+            }
+        }
+        Err(e) => {
+            return Err(format!(
+                "Failed to inspect UnClassic runtime directory '{}': {e}",
+                dir.display()
+            ));
+        }
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| {
+        use std::ffi::CString;
+        let c_path = CString::new(dir.as_os_str().as_encoded_bytes()).map_err(|_| {
             format!(
-                "Failed to set permissions on UnClassic runtime directory '{}': {e}",
+                "UnClassic runtime directory path contains NUL byte: {}",
                 dir.display()
             )
         })?;
+        let fd = unsafe {
+            libc::open(
+                c_path.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "Failed to open UnClassic runtime directory '{}' safely: {err}",
+                dir.display()
+            ));
+        }
+        let result = (|| -> Result<(), String> {
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(fd, &mut st) } != 0 {
+                let err = std::io::Error::last_os_error();
+                return Err(format!(
+                    "Failed to stat UnClassic runtime directory '{}': {err}",
+                    dir.display()
+                ));
+            }
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                return Err(format!(
+                    "UnClassic runtime path '{}' is not a directory",
+                    dir.display()
+                ));
+            }
+            let euid = unsafe { libc::geteuid() };
+            if st.st_uid != euid {
+                return Err(format!(
+                    "UnClassic runtime directory '{}' is not owned by current user",
+                    dir.display()
+                ));
+            }
+            if unsafe { libc::fchmod(fd, 0o700) } != 0 {
+                let err = std::io::Error::last_os_error();
+                return Err(format!(
+                    "Failed to set permissions on UnClassic runtime directory '{}': {err}",
+                    dir.display()
+                ));
+            }
+            Ok(())
+        })();
+        unsafe { libc::close(fd) };
+        result?;
     }
     Ok(dir)
+}
+
+pub(crate) fn effective_exchange_disk<'a>(
+    exchange: Option<&'a str>,
+    optical: Option<&str>,
+    companion: Option<&'a Session>,
+) -> Option<&'a str> {
+    if exchange.is_some() {
+        exchange
+    } else if optical.is_some() {
+        None
+    } else {
+        companion.map(|session| session.gallery.as_str())
+    }
 }
 
 pub(crate) fn attach_managed_runtime(
@@ -135,15 +265,19 @@ pub(crate) fn attach_direct_runtime(
     Ok(dir)
 }
 
-pub(crate) fn prepare(profile: &vm::VmProfile) -> Result<Option<Session>, String> {
+pub(crate) fn prepare(
+    profile: &vm::VmProfile,
+    vm_dir: &std::path::Path,
+) -> Result<Option<Session>, String> {
     let Some(token) = selected(profile) else {
         return Ok(None);
     };
+    let dir = ensure_runtime_dir(vm_dir)?;
     #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
     if valid_token(token) {
-        return dev::start(token).map(Some);
+        return dev::start(token, &dir).map(Some);
     }
-    let _ = token;
+    let _ = (token, dir);
     Err("UnClassic is unavailable. Turn it off in Mac Settings → General to start without Linux apps.".into())
 }
 
@@ -224,9 +358,11 @@ mod dev {
             .to_owned())
     }
 
-    pub(super) fn start(token: &str) -> Result<Session, String> {
+    pub(super) fn start(token: &str, runtime_dir: &std::path::Path) -> Result<Session, String> {
         let mut child = command("serve")?
             .arg(token)
+            .arg("--runtime-dir")
+            .arg(runtime_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -371,5 +507,65 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&vm_dir);
+    }
+
+    #[test]
+    fn effective_exchange_disk_respects_optical_and_exchange_media() {
+        let session = Session {
+            child: None,
+            token: "a".repeat(32),
+            directory: "/tmp/uc-apps-test123".into(),
+            gallery: "/tmp/uc-apps-test123/gallery.dsk".into(),
+        };
+        assert_eq!(
+            effective_exchange_disk(None, None, Some(&session)),
+            Some("/tmp/uc-apps-test123/gallery.dsk")
+        );
+        assert_eq!(
+            effective_exchange_disk(None, Some("/tmp/macos922.iso"), Some(&session)),
+            None
+        );
+        assert_eq!(
+            effective_exchange_disk(Some("/tmp/user-exchange.dsk"), None, Some(&session)),
+            Some("/tmp/user-exchange.dsk")
+        );
+        assert_eq!(
+            effective_exchange_disk(
+                Some("/tmp/user-exchange.dsk"),
+                Some("/tmp/macos922.iso"),
+                Some(&session)
+            ),
+            Some("/tmp/user-exchange.dsk")
+        );
+        assert_eq!(effective_exchange_disk(None, None, None), None);
+    }
+
+    #[test]
+    fn ensure_runtime_dir_rejects_symlink_and_handles_long_vm_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("uc-mac-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("real");
+        std::fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, base.join("unclassic")).unwrap();
+        assert!(ensure_runtime_dir(&base).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+
+        let long_vm_dir = std::env::temp_dir().join(format!(
+            "uc-mac-very-long-vm-directory-name-exceeding-sun-path-limit-{}-{}",
+            std::process::id(),
+            "x".repeat(70)
+        ));
+        let _ = std::fs::remove_dir_all(&long_vm_dir);
+        std::fs::create_dir_all(&long_vm_dir).unwrap();
+        let resolved = ensure_runtime_dir(&long_vm_dir).unwrap();
+        assert!(resolved.to_string_lossy().starts_with("/tmp/uc-vm-"));
+        assert!(resolved.join("uc3").as_os_str().as_encoded_bytes().len() <= MAX_UNIX_SOCKET_PATH);
+        let mode = std::fs::metadata(&resolved).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let _ = std::fs::remove_dir_all(&resolved);
+        let _ = std::fs::remove_dir_all(&long_vm_dir);
     }
 }

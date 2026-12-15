@@ -297,6 +297,24 @@ def discoveries(archives):
     return {name: discover(path, pin, name) for name, (path, pin) in archives.items()}
 
 
+def layer_disk(app, prepared):
+    from prepared.cache import layer_size
+
+    path, pin = prepared
+    # The guest unpacks these bytes as root. No guest IPC can select
+    # this path or vouch for a hash. Only host-built receipts qualify.
+    if (
+        app not in PROFILES
+        or path.name != f"{app}-{pin}.raw"
+        or path.is_symlink()
+        or not path.is_file()
+        or path.stat().st_size != layer_size(app)
+        or shared.digest(path) != pin
+    ):
+        raise ValueError("unapproved prepared installation")
+    return path.resolve(strict=True)
+
+
 @dataclass(frozen=True)
 class SessionPlan:
     """The host picks capabilities before either provider can open a port."""
@@ -334,8 +352,12 @@ def launch(args, root, digest, cancel, *, owner=None):
     # A separately requested desktop must neither depend on nor consume
     # a legacy trial scheduled for a future isolated session.
     queue = None if desktop else Queue(root, digest, archives)
+    if queue is not None and queue.current != b"F":
+        raise NotImplementedError(
+            "isolated M0 trial launcher retired in Milestone 1; run cancel-trial or launch --documents workspace"
+        )
     # The GUI may have waited for a lease. Recheck the registered disk
-    # under the library lock before consuming the next-boot selection.
+    # under the library lock before continuing.
     disk = None
     if args.action == "workspace":
         from workspace import disk_identity, system_copy
@@ -349,7 +371,7 @@ def launch(args, root, digest, cancel, *, owner=None):
                 raise ValueError("registered workspace disk changed")
     trial = queue.take() if queue else None
     plan = SessionPlan(
-        "W" if trial else args.center.slots,
+        args.center.slots,
         trial[0] if trial else None,
         args.action == "workspace",
     )
@@ -358,8 +380,6 @@ def launch(args, root, digest, cancel, *, owner=None):
     options = vars(args).copy()
     if plan.workspace:
         options["workspace_disk"] = disk
-    if trial:
-        raise NotImplementedError("isolated M0 trial launcher retired in Milestone 1")
     options.update(
         volumes=plan.workspace or owner is not None,
         shell_archive=approval(root, digest, "bash"),
