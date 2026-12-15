@@ -116,7 +116,8 @@ def encode_uprf_v2(app_id, title, caps=0):
     """Encode an 'UPrf' v2 resource record for generic UnclassicApp.bin.
 
     Byte 0: b'2' (0x32)
-    Byte 1: caps bitmask (bit0=1 browser, bit1=2 document app, bit2=4 volume sharing)
+    Byte 1: caps bitmask (0x01 browser, 0x02 document, 0x04 volume share,
+            0x08 calc, 0x10 viewer, 0x20 game; 0..0x3F)
     Byte 2: app_id_len (1..64)
     Bytes 3..3+app_id_len-1: ASCII app_id
     Byte 3+app_id_len: title_len (1..31)
@@ -130,7 +131,7 @@ def encode_uprf_v2(app_id, title, caps=0):
         raise ValueError("invalid app_id for UPrf v2")
     if not 1 <= len(title_bytes) <= 31:
         raise ValueError("invalid title for UPrf v2")
-    if not isinstance(caps, int) or isinstance(caps, bool) or not 0 <= caps <= 0x07:
+    if not isinstance(caps, int) or isinstance(caps, bool) or not 0 <= caps <= 0x3F:
         raise ValueError("invalid caps for UPrf v2")
     return (
         b"2"

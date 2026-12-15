@@ -126,10 +126,14 @@ def managed_executable(package):
     return ALL_MANAGED[package].executable
 
 
-# 'UPrf' v2 capability flags (shared with Classic client & host RFB relay).
+# 'UPrf' v2 capability flags (shared with Classic client & profile.h).
 CAP_BROWSER = 1 << 0
 CAP_DOCUMENT = 1 << 1
 CAP_VOLUMES = 1 << 2
+CAP_CALC = 1 << 3
+CAP_VIEWER = 1 << 4
+CAP_GAME = 1 << 5
+CAP_MASK = 0x3F
 
 
 @dataclass(frozen=True)
@@ -212,7 +216,7 @@ MUX_MANIFEST = MappingProxyType(
             "Calculator",
             "galculator",
             "/usr/bin/galculator",
-            caps=0,
+            caps=CAP_CALC,
             icon_paths={48: "usr/share/icons/hicolor/48x48/apps/galculator.png"},
             creator=b"UcCa",
         ),
@@ -249,7 +253,7 @@ MUX_MANIFEST = MappingProxyType(
             "Ristretto",
             "ristretto",
             "/usr/bin/ristretto",
-            caps=CAP_DOCUMENT,
+            caps=CAP_DOCUMENT | CAP_VIEWER,
             dependencies=("tumbler",),
             creator=b"UcRi",
         ),
@@ -268,7 +272,7 @@ MUX_MANIFEST = MappingProxyType(
             "2048",
             "gnome-2048",
             "/usr/bin/gnome-2048",
-            caps=0,
+            caps=CAP_DOCUMENT | CAP_GAME,
             creator=b"Uc20",
         ),
     }
@@ -290,6 +294,10 @@ def _validate_mux_manifest():
         for key in (spec.package, *spec.dependencies, *((spec.provider,) if spec.provider else ())):
             if not re.fullmatch(pkg_re, key):
                 raise ValueError("invalid manifest package key")
+        if not isinstance(spec.caps, int) or isinstance(spec.caps, bool) or not 0 <= spec.caps <= CAP_MASK:
+            raise ValueError("invalid manifest caps")
+        if spec.caps & CAP_VOLUMES:
+            raise ValueError("manifest caps must not hardcode CAP_VOLUMES")
         if spec.creator is not None:
             if len(spec.creator) != 4 or spec.creator in creators:
                 raise ValueError("invalid or duplicate manifest creator")

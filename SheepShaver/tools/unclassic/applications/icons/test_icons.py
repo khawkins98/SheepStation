@@ -226,6 +226,72 @@ class FinderIcons(unittest.TestCase):
             encode_uprf_v2("app.9_ok-id", "Title", 2),
             b"2\x02\x0bapp.9_ok-id\x05Title",
         )
+        for caps in (0x01, 0x06, 0x08, 0x12, 0x16, 0x22, 0x3F):
+            encoded = encode_uprf_v2("app", "Title", caps)
+            self.assertEqual(encoded[1], caps)
+        for bad_caps in (-1, 0x40, True):
+            with self.assertRaises(ValueError):
+                encode_uprf_v2("app", "Title", bad_caps)
         for bad in ("", "Firefox", ".hidden", "-dash", "a" * 65, "bad id"):
             with self.assertRaises(ValueError):
                 encode_uprf_v2(bad, "Title", 0)
+
+    def test_uprf_v2_manifest_caps_and_volume_share(self):
+        import documents
+        from mousepad.profiles import MUX_MANIFEST
+
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            source = work / "build/UnclassicApp.bin"
+            source.parent.mkdir()
+            source.write_bytes(template(b"UcAp"))
+            pin = hashlib.sha256(source.read_bytes()).hexdigest()
+            repo_path = work / "repo.tar"
+            entries = []
+            for app_id in ("firefox", "galculator", "geany"):
+                spec = MUX_MANIFEST[app_id]
+                apk = gzip.compress(archive([(".PKGINFO", b"fixture")])) + gzip.compress(
+                    archive([(p, png(sz)) for sz, p in spec.icon_paths.items()])
+                )
+                entries.append((f"community/aarch64/{spec.package}-1.0-r0.apk", apk))
+            repo_path.write_bytes(archive(entries))
+            h = hashlib.sha256(repo_path.read_bytes()).hexdigest()
+
+            out_no_vol = work / "out_no_vol"
+            out_no_vol.mkdir()
+            apps_no_vol = documents.mux_shortcuts(
+                out_no_vol,
+                work,
+                (repo_path, h),
+                pin,
+                ("firefox", "galculator", "geany", "gnome-2048"),
+                volume_share=False,
+            )
+            caps_no_vol = {
+                a: read_resources(p.read_bytes())[b"UPrf", 128][1]
+                for a, p in zip(("firefox", "galculator", "geany", "gnome-2048"), apps_no_vol)
+            }
+            self.assertEqual(
+                caps_no_vol,
+                {"firefox": 0x01, "galculator": 0x08, "geany": 0x02, "gnome-2048": 0x22},
+            )
+
+            out_vol = work / "out_vol"
+            out_vol.mkdir()
+            apps_vol = documents.mux_shortcuts(
+                out_vol,
+                work,
+                (repo_path, h),
+                pin,
+                ("firefox", "galculator", "geany", "gnome-2048"),
+                volume_share=True,
+            )
+            caps_vol = {
+                a: read_resources(p.read_bytes())[b"UPrf", 128][1]
+                for a, p in zip(("firefox", "galculator", "geany", "gnome-2048"), apps_vol)
+            }
+            self.assertEqual(
+                caps_vol,
+                {"firefox": 0x01, "galculator": 0x08, "geany": 0x06, "gnome-2048": 0x22},
+            )
+            self.assertEqual(MUX_MANIFEST["ristretto"].caps, 0x12)

@@ -1,7 +1,16 @@
 """One reviewed set of additional desktop applications on the shared VM."""
 
 import hashlib
-from mousepad.profiles import ALL_MANAGED, EXPANDED, MANIFEST, MUX_MANIFEST, creator_for_app
+from mousepad.profiles import (
+    ALL_MANAGED,
+    CAP_DOCUMENT,
+    CAP_GAME,
+    CAP_VOLUMES,
+    EXPANDED,
+    MANIFEST,
+    MUX_MANIFEST,
+    creator_for_app,
+)
 
 # Match the slots in the Classic profile and Linux manager. These are
 # session channels, independent of Software Center trial request bytes.
@@ -76,7 +85,7 @@ def shortcuts(work, build, pin, archives):
 
 
 def mux_shortcuts_with_images(
-    work, build, repo, pin, app_ids, *, editor_archives=None
+    work, build, repo, pin, app_ids, *, editor_archives=None, volume_share=False
 ):
     """Build generic UnclassicApp.bin shortcuts with 'UPrf' v2 records and return PNGs."""
     from icons import decorate_v2, package_pngs
@@ -105,6 +114,9 @@ def mux_shortcuts_with_images(
             )
         else:
             pngs = fallback_artwork(app_id)
+        caps = spec.caps
+        if volume_share and (caps & CAP_DOCUMENT) and not (caps & CAP_GAME):
+            caps |= CAP_VOLUMES
         apps.append(
             decorate_v2(
                 work,
@@ -115,7 +127,7 @@ def mux_shortcuts_with_images(
                 title=spec.title,
                 package=spec.package,
                 icon_paths=dict(spec.icon_paths),
-                caps=spec.caps,
+                caps=caps,
                 creator=creator_for_app(app_id),
                 app_digest=pin,
                 pngs=pngs,
@@ -125,9 +137,15 @@ def mux_shortcuts_with_images(
     return apps, images
 
 
-def mux_shortcuts(work, build, repo, pin, app_ids, *, editor_archives=None):
+def mux_shortcuts(work, build, repo, pin, app_ids, *, editor_archives=None, volume_share=False):
     """Build generic UnclassicApp.bin shortcuts with 'UPrf' v2 records."""
     apps, _ = mux_shortcuts_with_images(
-        work, build, repo, pin, app_ids, editor_archives=editor_archives
+        work,
+        build,
+        repo,
+        pin,
+        app_ids,
+        editor_archives=editor_archives,
+        volume_share=volume_share,
     )
     return apps

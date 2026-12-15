@@ -108,6 +108,29 @@ static void testProfileV1AndV2(void)
     assert(parseAppProfile(signatures[1], records[1], 6, &parsed) && (parsed.caps & UC_PROF_CAP_CALC));
     assert(parseAppProfile(signatures[5], records[5], 6, &parsed) && (parsed.caps & UC_PROF_CAP_VIEWER));
     assert(parseAppProfile(signatures[7], records[7], 6, &parsed) && (parsed.caps & UC_PROF_CAP_GAME));
+
+    /* v2 role + volume capability parity with MUX_MANIFEST across bits 0..5. */
+    struct {
+        uint8_t caps;
+        const char *id;
+        const char *title;
+    } v2_roles[] = {
+        {UC_PROF_CAP_BROWSER, "firefox", "Firefox"},
+        {UC_PROF_CAP_CALC, "galculator", "Calculator"},
+        {UC_PROF_CAP_DOCUMENT, "geany", "Geany"},
+        {UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE, "geany", "Geany"},
+        {UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VIEWER, "ristretto", "Ristretto"},
+        {UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE | UC_PROF_CAP_VIEWER, "ristretto", "Ristretto"},
+        {UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_GAME, "gnome-2048", "2048"},
+    };
+    for (unsigned i = 0; i < sizeof v2_roles / sizeof v2_roles[0]; i++) {
+        len = makeUprfV2(v2, v2_roles[i].caps, v2_roles[i].id, v2_roles[i].title);
+        assert(parseAppProfile(0x55303039u, v2, len, &parsed));
+        assert(parsed.version == 2);
+        assert(parsed.caps == v2_roles[i].caps);
+        assert(!strcmp(parsed.app_id, v2_roles[i].id));
+        assert(!strcmp(parsed.title, v2_roles[i].title));
+    }
     len = makeUprfV2(v2, 0, "good_id.1-2", "Bad\nTitle");
     assert(!parseAppProfile(0x55634170u, v2, len, &parsed));
     v2[0] = '2'; v2[1] = 0; v2[2] = 0; v2[3] = 1; v2[4] = 'X';
@@ -247,12 +270,18 @@ static void testV3WireAndGeometry(void)
     assert(uc3_acquire(&s, 0, &acq));
     assert((acq.flags & UC3_ACQ_RESIZED) && acq.resize_w == 1024u && acq.resize_h == 768u);
 
-    /* Present & Resize (16bpp). */
+    /* Present & present-dropped & Resize (16bpp). */
     mock.next_regs[0] = uc3_make_ok(0);
     mock.next_regs[1] = 99u;
     assert(uc3_present(&s, 99u));
     assert(mock.last_msg[1 + 13] == UC3_OP_PRESENT);
+    assert(uc3_get_be16(mock.last_msg + 1 + 14) == 0u);
     assert(uc3_get_be32(mock.last_msg + 1 + UC3_HDR_LEN) == 99u);
+
+    assert(uc3_present_dropped(&s, 100u));
+    assert(mock.last_msg[1 + 13] == UC3_OP_PRESENT);
+    assert(uc3_get_be16(mock.last_msg + 1 + 14) == UC3_PRESENT_DROPPED);
+    assert(uc3_get_be32(mock.last_msg + 1 + UC3_HDR_LEN) == 100u);
 
     mock.next_regs[0] = uc3_make_ok(0);
     mock.next_regs[1] = 43u;

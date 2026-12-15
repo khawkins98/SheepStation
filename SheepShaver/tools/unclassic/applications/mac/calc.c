@@ -12,11 +12,13 @@ static Str255 appTitle, aboutTitle, aboutText;
 static char statusPrefix[32], readyText[80], endMessage[48];
 static Uc3Session session;
 static WindowPtr window;
-static int quit, paused, inQuitAE, mouseDownInImage;
+static int quit, paused, inQuitAE, cleanClosed, mouseDownInImage;
 static int claimedCmdVkey = -1;
 static int clipCopyPending = 0;
 static int suppressControlForRightClick = 0;
 static UInt32 lastPausedDrainTick = 0;
+static UInt32 lastDepthRetryTick = 0;
+static uint16_t pendingReleaseReason = 0u;
 static uint8_t mouseButtons;
 static uint16_t lastModifiers;
 static Point lastMousePt = {-1, -1};
@@ -197,6 +199,8 @@ static void retire(void)
     }
     clipCopyPending = 0;
     suppressControlForRightClick = 0;
+    pendingReleaseReason = 0u;
+    lastDepthRetryTick = 0u;
     mouseDownInImage = 0;
     mouseButtons = 0u;
     lastModifiers = 0u;
@@ -250,6 +254,35 @@ static uint16_t currentModifiers(void)
     return mods;
 }
 
+static int releaseInputsWithRetry(uint16_t reason)
+{
+    if (!session.attached || !session.grant) {
+        pendingReleaseReason = 0u;
+        return 1;
+    }
+    for (int retry = 0; retry < 4; ++retry) {
+        if (uc3_input_release_all(&session, reason)) {
+            pendingReleaseReason = 0u;
+            return 1;
+        }
+        if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) {
+            pendingReleaseReason = 0u;
+            return 0;
+        }
+    }
+    pendingReleaseReason = reason;
+    return 0;
+}
+
+static void flushPendingRelease(void)
+{
+    if (!pendingReleaseReason || !session.attached || !session.grant) {
+        if (!session.attached || !session.grant) pendingReleaseReason = 0u;
+        return;
+    }
+    releaseInputsWithRetry(pendingReleaseReason);
+}
+
 static void revoke(uint16_t reason)
 {
     clipCopyPending = 0;
@@ -260,15 +293,26 @@ static void revoke(uint16_t reason)
     claimedCmdVkey = -1;
     lastMousePt.h = -1;
     lastMousePt.v = -1;
-    if (!session.attached || !session.grant) return;
-    uc3_input_release_all(&session, reason);
-    if (!uc3_focus(&session, 0)) stop(endMessage);
+    if (!session.attached || !session.grant) {
+        pendingReleaseReason = 0u;
+        return;
+    }
+    if (!releaseInputsWithRetry(reason) && session.last_error == uc3_make_err(UC3_ERR_BUSY)) {
+        /* Keep s->grant intact until release_all succeeds on the next pump(). */
+        return;
+    }
+    if (!uc3_focus(&session, 0)) {
+        if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) stop(endMessage);
+    }
 }
 
 static int ensureFocus(void)
 {
     if (!session.attached || !front()) return 0;
-    if (session.grant) return 1;
+    if (session.grant) {
+        flushPendingRelease();
+        return pendingReleaseReason == 0u;
+    }
     return uc3_focus(&session, 1);
 }
 
@@ -285,27 +329,43 @@ static void syncModifiers(uint16_t mods)
     }
 }
 
-static void sendShortcutKeyRaw(uint8_t mac_vkey, uint16_t modifiers, uint8_t ch)
+static int sendShortcutKeyRaw(uint8_t mac_vkey, uint16_t modifiers, uint8_t ch)
 {
-    if (!session.attached || !session.grant) return;
-    if (!uc3_input_key(&session, UC3_INPUT_KEY_DOWN, mac_vkey, 0u, modifiers, ch)) return;
+    if (!session.attached || !session.grant) return 0;
+    if (!uc3_input_key(&session, UC3_INPUT_KEY_DOWN, mac_vkey, 0u, modifiers, ch)) return 0;
     lastModifiers = modifiers;
-    if (uc3_input_key(&session, UC3_INPUT_KEY_UP, mac_vkey, 0u, 0u, ch)) {
-        lastModifiers = 0u;
+    for (int retry = 0; retry < 4; ++retry) {
+        if (uc3_input_key(&session, UC3_INPUT_KEY_UP, mac_vkey, 0u, 0u, ch)) {
+            lastModifiers = 0u;
+            return 1;
+        }
+        if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) break;
     }
+    return 0;
 }
 
 static void sendShortcutKey(uint8_t mac_vkey, uint16_t modifiers, uint8_t ch)
 {
     if (!ensureFocus()) return;
-    sendShortcutKeyRaw(mac_vkey, modifiers, ch);
+    (void)sendShortcutKeyRaw(mac_vkey, modifiers, ch);
 }
 
 static void handleCopyOrCut(int is_cut)
 {
-    if (!ensureFocus()) return;
-    clipCopyPending = uc3_clipboard_arm_copy(&session) ? 1 : 0;
-    sendShortcutKey(is_cut ? 0x07u : 0x08u, UC3_MOD_CMD, is_cut ? 'x' : 'c');
+    if (!ensureFocus()) {
+        SysBeep(1);
+        return;
+    }
+    if (!uc3_clipboard_arm_copy(&session)) {
+        clipCopyPending = 0;
+        SysBeep(1);
+        return;
+    }
+    clipCopyPending = 1;
+    if (!sendShortcutKeyRaw(is_cut ? 0x07u : 0x08u, UC3_MOD_CMD, is_cut ? 'x' : 'c')) {
+        clipCopyPending = 0;
+        SysBeep(1);
+    }
 }
 
 static void handlePaste(void)
@@ -345,8 +405,26 @@ static void handleClipReady(void)
     }
     if (written == 0u) return;
     size_t macLen = uc3_utf8_to_macroman(clipIoBuf, written, clipMacBuf, sizeof clipMacBuf);
-    ZeroScrap();
-    PutScrap((long)macLen, 'TEXT', (Ptr)clipMacBuf);
+    Handle saved = NewHandle(0);
+    long savedLen = -1;
+    if (saved) {
+        long off = 0;
+        savedLen = GetScrap(saved, 'TEXT', &off);
+        if (savedLen < 0) {
+            DisposeHandle(saved);
+            saved = NULL;
+        }
+    }
+    if (ZeroScrap() != noErr || PutScrap((long)macLen, 'TEXT', (Ptr)clipMacBuf) != noErr) {
+        if (saved && savedLen >= 0) {
+            HLock(saved);
+            ZeroScrap();
+            PutScrap(savedLen, 'TEXT', *saved);
+            HUnlock(saved);
+        }
+        SysBeep(1);
+    }
+    if (saved) DisposeHandle(saved);
 }
 
 static int applyResize(uint16_t imgW, uint16_t imgH, int notify_host)
@@ -396,6 +474,7 @@ static int applyResize(uint16_t imgW, uint16_t imgH, int notify_host)
 static void pump(void)
 {
     if (!session.attached) return;
+    flushPendingRelease();
     if (session.grant && !inQuitAE && !front()) revoke(UC3_RELEASE_FOCUS_LOSS);
     if (!session.attached) return;
 
@@ -427,9 +506,20 @@ static void pump(void)
                 return;
             }
             if (pacq.flags & UC3_ACQ_CLOSED) {
-                if (!revision) stop(endMessage);
-                else quit = 1;
+                if (revision) {
+                    cleanClosed = 1;
+                    quit = 1;
+                } else {
+                    stop(endMessage);
+                }
                 return;
+            }
+            if (pacq.flags & UC3_ACQ_CLIP_READY) {
+                handleClipReady();
+            }
+            if (pacq.flags & UC3_ACQ_FRAME) {
+                revision = pacq.revision;
+                uc3_present_dropped(&session, pacq.revision);
             }
             if (pacq.flags & UC3_ACQ_RESIZED) {
                 applyResize(pacq.resize_w, pacq.resize_h, 1);
@@ -439,9 +529,17 @@ static void pump(void)
     }
 
     if (detectScreenDepth() != surface.depth) {
-        applyResize(surface.width, surface.height, 1);
-        forceRefresh = 1;
-        return;
+        UInt32 nowTick = TickCount();
+        if (lastDepthRetryTick == 0u || (nowTick - lastDepthRetryTick) >= 60u) {
+            lastDepthRetryTick = nowTick;
+            if (applyResize(surface.width, surface.height, 1)) {
+                lastDepthRetryTick = 0u;
+                forceRefresh = 1;
+                return;
+            }
+        }
+    } else {
+        lastDepthRetryTick = 0u;
     }
 
     Uc3AcquireResult acq;
@@ -452,8 +550,12 @@ static void pump(void)
     forceRefresh = 0;
 
     if (acq.flags & UC3_ACQ_CLOSED) {
-        if (!revision) stop(endMessage);
-        else quit = 1;
+        if (revision) {
+            cleanClosed = 1;
+            quit = 1;
+        } else {
+            stop(endMessage);
+        }
         return;
     }
     if (acq.flags & UC3_ACQ_CLIP_READY) {
@@ -565,7 +667,7 @@ static void mouse(EventRecord *e)
         suppressControlForRightClick = 0;
         int tracking = session.attached && front() && ensureFocus();
         if (tracking) {
-            uc3_input_release_all(&session, UC3_RELEASE_MENU);
+            releaseInputsWithRetry(UC3_RELEASE_MENU);
             lastModifiers = 0u;
             mouseDownInImage = 0;
             mouseButtons = 0u;
@@ -586,7 +688,7 @@ static void mouse(EventRecord *e)
     case inDrag:
         if (session.grant) {
             lastModifiers = 0u;
-            uc3_input_release_all(&session, UC3_RELEASE_FOCUS_LOSS);
+            releaseInputsWithRetry(UC3_RELEASE_FOCUS_LOSS);
         }
         DragWindow(w, p, &qd.screenBits.bounds);
         break;
@@ -594,7 +696,7 @@ static void mouse(EventRecord *e)
         if (w == window) {
             if (session.grant) {
                 lastModifiers = 0u;
-                uc3_input_release_all(&session, UC3_RELEASE_FOCUS_LOSS);
+                releaseInputsWithRetry(UC3_RELEASE_FOCUS_LOSS);
             }
             uint8_t depth = detectScreenDepth();
             short maxW = (short)uc3_max_width_for_depth(depth);
@@ -678,19 +780,42 @@ static pascal OSErr onQuitAE(const AppleEvent *ev, AppleEvent *reply, int32_t re
         quit = 1;
         return noErr;
     }
+    cleanClosed = 0;
     ProcessSerialNumber me = {0, kCurrentProcess};
     SetFrontProcess(&me);
     SelectWindow(window);
-    if (paused && uc3_pause(&session, 0)) paused = 0;
-    if (!uc3_focus(&session, 1)) {
-        quit = 1;
-        return noErr;
+    if (paused) {
+        for (int retry = 0; retry < 8; ++retry) {
+            if (uc3_pause(&session, 0)) {
+                paused = 0;
+                break;
+            }
+            if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) break;
+        }
+        if (paused) return userCanceledErr;
     }
+    for (int retry = 0; retry < 8 && !session.grant && session.attached; ++retry) {
+        if (uc3_focus(&session, 1)) break;
+        if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) break;
+    }
+    if (!session.attached || !session.grant) return userCanceledErr;
+
     inQuitAE = 1;
-    sendShortcutKeyRaw(0x0Cu, UC3_MOD_CMD, 'q');
+    int sent = 0;
+    for (int retry = 0; retry < 8 && session.attached; ++retry) {
+        if (sendShortcutKeyRaw(0x0Cu, UC3_MOD_CMD, 'q')) {
+            sent = 1;
+            break;
+        }
+        if (session.last_error != uc3_make_err(UC3_ERR_BUSY)) break;
+    }
+    if (!sent) {
+        inQuitAE = 0;
+        return userCanceledErr;
+    }
 
     UInt32 startTick = TickCount();
-    while (!quit && session.attached && (TickCount() - startTick) < 180u) {
+    while (!cleanClosed && session.attached && (TickCount() - startTick) < 180u) {
         EventRecord ev_upd;
         if (WaitNextEvent(updateMask | activMask | (1 << osEvt), &ev_upd, 2, NULL)) {
             if (ev_upd.what == updateEvt && (WindowPtr)ev_upd.message == window) {
@@ -702,7 +827,7 @@ static pascal OSErr onQuitAE(const AppleEvent *ev, AppleEvent *reply, int32_t re
         pump();
     }
     inQuitAE = 0;
-    if (quit || !session.attached) {
+    if (cleanClosed) {
         quit = 1;
         return noErr;
     }

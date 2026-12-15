@@ -546,6 +546,7 @@ def prepare(args, rec, work, selected=None, *, companion=False):
             pins["build/UnclassicApp.bin"],
             app_ids,
             editor_archives=editors,
+            volume_share=bool(sharing),
         )
         if app_ids
         else ([], [])
@@ -755,7 +756,12 @@ def prepare_mux(args, work: Path, app_ids=("firefox", "geany"), *, shells=False,
                 tar.addfile(entry, src)
 
     apps = documents.mux_shortcuts(
-        work, args.build, args.repo, pins["build/UnclassicApp.bin"], app_ids
+        work,
+        args.build,
+        args.repo,
+        pins["build/UnclassicApp.bin"],
+        app_ids,
+        volume_share=bool(volumes),
     )
     if shells:
         from icons.terminal import shortcut

@@ -212,6 +212,15 @@ static inline int uc3_present(Uc3Session *s, uint32_t revision)
     return uc3_call(s, UC3_OP_PRESENT, 0u, 0u, payload, sizeof payload, regs);
 }
 
+static inline int uc3_present_dropped(Uc3Session *s, uint32_t revision)
+{
+    if (!s || !s->attached) return 0;
+    uint8_t payload[4];
+    uc3_put_be32(payload, revision);
+    uint32_t regs[4];
+    return uc3_call(s, UC3_OP_PRESENT, UC3_PRESENT_DROPPED, 0u, payload, sizeof payload, regs);
+}
+
 static inline int uc3_focus(Uc3Session *s, int acquire)
 {
     if (!s || !s->attached) return 0;
