@@ -19,6 +19,73 @@ import apm  # noqa: E402
 import ata_driver  # noqa: E402
 
 
+def _macbinary_crc16(header_124: bytes) -> int:
+    crc = 0
+    for byte in header_124:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def apply_macbinary_icon_flags(data: bytes) -> bytes:
+    """Set MacBinary II Finder icon/bundle flags from a Retro68 binary's resource fork."""
+    if len(data) < 128:
+        return data
+    dlen = int.from_bytes(data[83:87], "big")
+    rlen = int.from_bytes(data[87:91], "big")
+    rsrc_off = 128 + ((dlen + 127) // 128) * 128
+    if rlen < 16 or rsrc_off + rlen > len(data):
+        return data
+
+    map_off = int.from_bytes(data[rsrc_off + 4:rsrc_off + 8], "big")
+    map_len = int.from_bytes(data[rsrc_off + 12:rsrc_off + 16], "big")
+    if map_off < 16 or map_len < 30 or map_off + map_len > rlen:
+        return data
+
+    map_abs = rsrc_off + map_off
+    map_end = map_abs + map_len
+    type_list_rel = int.from_bytes(data[map_abs + 24:map_abs + 26], "big")
+    tlist = map_abs + type_list_rel
+    if type_list_rel < 28 or tlist + 2 > map_end:
+        return data
+
+    num_types = (int.from_bytes(data[tlist:tlist + 2], "big") + 1) & 0xFFFF
+    if tlist + 2 + num_types * 8 > map_end:
+        return data
+
+    has_bundle = False
+    has_custom_icon = False
+    for i in range(num_types):
+        entry = tlist + 2 + i * 8
+        rtype = data[entry:entry + 4]
+        count = int.from_bytes(data[entry + 4:entry + 6], "big") + 1
+        ref_rel = int.from_bytes(data[entry + 6:entry + 8], "big")
+        refs = tlist + ref_rel
+        if refs + count * 12 > map_end:
+            continue
+        if rtype == b"BNDL" and count >= 1:
+            has_bundle = True
+        elif rtype == b"ICN#":
+            for j in range(count):
+                res_id = int.from_bytes(data[refs + j * 12:refs + j * 12 + 2], "big", signed=True)
+                if res_id == -16455:
+                    has_custom_icon = True
+                    break
+
+    if not (has_bundle or has_custom_icon):
+        return data
+
+    hdr = bytearray(data[:128])
+    if has_custom_icon:
+        hdr[73] |= 0x04  # kHasCustomIcon (0x0400)
+    if has_bundle:
+        hdr[73] |= 0x20  # kHasBundle (0x2000)
+    hdr[122], hdr[123] = 129, 129
+    hdr[124:126] = _macbinary_crc16(bytes(hdr[:124])).to_bytes(2, "big")
+    return bytes(hdr) + data[128:]
+
+
 def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> dict[str, object]:
     if size_mb < 4:
         raise ValueError(f"size_mb must be >= 4, got {size_mb}")
@@ -36,6 +103,8 @@ def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> di
     with tempfile.TemporaryDirectory(prefix="uc-apps-dsk-") as td_raw:
         td = Path(td_raw)
         raw_hfs = td / "unclassic-raw.hfs"
+        sc_staged = td / "SoftwareCenter.bin"
+        sc_staged.write_bytes(apply_macbinary_icon_flags(sc_bin.read_bytes()))
         with raw_hfs.open("wb") as f:
             f.truncate(size_mb * 1024 * 1024)
 
@@ -46,7 +115,7 @@ def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> di
         sp.run(["hmount", str(raw_hfs)], check=True, env=env, capture_output=True)
         try:
             sp.run(
-                ["hcopy", "-m", str(sc_bin), ":Software Center"],
+                ["hcopy", "-m", str(sc_staged), ":Software Center"],
                 check=True,
                 env=env,
                 capture_output=True,

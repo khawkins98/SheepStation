@@ -189,6 +189,35 @@ Load command 14
             with self.assertRaises(FileNotFoundError):
                 make_apps_disk.build_apps_disk(root, root / "out.dsk", size_mb=8)
 
+    def test_make_apps_disk_sets_macbinary_icon_and_bundle_flags(self) -> None:
+        # Minimal valid MacBinary + Resource Map carrying BNDL and ICN# (-16455).
+        # Map: header(28) + type_list(2 + 2*8 = 18) + ref_list(2*12 = 24)
+        type_list = bytearray()
+        type_list.extend((1).to_bytes(2, "big"))  # 2 types - 1
+        type_list.extend(b"BNDL" + (0).to_bytes(2, "big") + (18).to_bytes(2, "big"))
+        type_list.extend(b"ICN#" + (0).to_bytes(2, "big") + (30).to_bytes(2, "big"))
+        refs = (128).to_bytes(2, "big", signed=True) + bytes(10)
+        refs += (-16455).to_bytes(2, "big", signed=True) + bytes(10)
+        rmap = bytearray(28)
+        rmap[24:26] = (28).to_bytes(2, "big")
+        rmap.extend(type_list)
+        rmap.extend(refs)
+        rsrc = bytearray(256 + len(rmap))
+        rsrc[4:8] = (256).to_bytes(4, "big")
+        rsrc[12:16] = len(rmap).to_bytes(4, "big")
+        rsrc[256:] = rmap
+
+        hdr = bytearray(128)
+        hdr[1] = 3
+        hdr[2:5] = b"App"
+        hdr[65:73] = b"APPLUcSc"
+        hdr[87:91] = len(rsrc).to_bytes(4, "big")
+        patched = make_apps_disk.apply_macbinary_icon_flags(bytes(hdr) + bytes(rsrc))
+        self.assertEqual(patched[73], 0x24)  # kHasBundle | kHasCustomIcon
+        self.assertEqual((patched[122], patched[123]), (129, 129))
+        want_crc = make_apps_disk._macbinary_crc16(patched[:124])
+        self.assertEqual(int.from_bytes(patched[124:126], "big"), want_crc)
+
 
 if __name__ == "__main__":
     unittest.main()

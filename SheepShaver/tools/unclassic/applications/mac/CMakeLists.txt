@@ -18,6 +18,8 @@ target_link_libraries(Terminal AppearanceLib)
 add_application(SoftwareCenter store.c store.r TYPE APPL CREATOR UcSc)
 target_compile_options(SoftwareCenter PRIVATE -O2 -Wall -Wextra -Werror)
 target_link_libraries(SoftwareCenter AppearanceLib)
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/store.r.rsrc.bin"
+    APPEND DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/store_icon.r")
 add_application(VolumeShare volume.c volume.r TYPE APPL CREATOR UcVs)
 target_compile_options(VolumeShare PRIVATE -O2 -Wall -Wextra -Werror)
 target_link_libraries(VolumeShare AppearanceLib)

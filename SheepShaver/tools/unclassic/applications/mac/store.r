@@ -53,3 +53,4 @@ resource 'SIZE' (-1) {
     8 * 1024 * 1024,
     8 * 1024 * 1024
 };
+#include "store_icon.r"
