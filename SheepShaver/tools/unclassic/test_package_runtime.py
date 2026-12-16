@@ -16,6 +16,18 @@ assert SPEC and SPEC.loader
 package_runtime = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(package_runtime)
 
+STAGE_QEMU_PATH = Path(__file__).resolve().parent / "stage-qemu-bundle.py"
+STAGE_SPEC = importlib.util.spec_from_file_location("stage_qemu_bundle", STAGE_QEMU_PATH)
+assert STAGE_SPEC and STAGE_SPEC.loader
+stage_qemu_bundle = importlib.util.module_from_spec(STAGE_SPEC)
+STAGE_SPEC.loader.exec_module(stage_qemu_bundle)
+
+MAKE_DSK_PATH = Path(__file__).resolve().parent / "make-apps-disk.py"
+DSK_SPEC = importlib.util.spec_from_file_location("make_apps_disk", MAKE_DSK_PATH)
+assert DSK_SPEC and DSK_SPEC.loader
+make_apps_disk = importlib.util.module_from_spec(DSK_SPEC)
+DSK_SPEC.loader.exec_module(make_apps_disk)
+
 
 def _make_sample_kit(root: Path) -> Path:
     kit = root / "kit"
@@ -103,6 +115,79 @@ class PackageRuntimeTests(unittest.TestCase):
             (kit / "debian" / "metadata.json").unlink()
             with self.assertRaises(FileNotFoundError):
                 package_runtime.build_runtime_archive(kit, root / "missing.tar.gz")
+
+    def test_stage_qemu_parse_and_rewrite_plan(self) -> None:
+        sample = """\
+Load command 3
+          cmd LC_ID_DYLIB
+      cmdsize 72
+         name /opt/homebrew/opt/glib/lib/libglib-2.0.0.dylib (offset 24)
+Load command 12
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+Load command 13
+          cmd LC_LOAD_DYLIB
+      cmdsize 64
+         name /opt/homebrew/opt/pcre2/lib/libpcre2-8.0.dylib (offset 24)
+Load command 14
+          cmd LC_RPATH
+      cmdsize 40
+         path /opt/homebrew/lib (offset 12)
+"""
+        id_dylib, deps, rpaths = stage_qemu_bundle.parse_otool_macho(sample)
+        self.assertEqual(id_dylib, "/opt/homebrew/opt/glib/lib/libglib-2.0.0.dylib")
+        self.assertEqual(
+            deps,
+            [
+                "/usr/lib/libSystem.B.dylib",
+                "/opt/homebrew/opt/pcre2/lib/libpcre2-8.0.dylib",
+            ],
+        )
+        self.assertEqual(rpaths, ["/opt/homebrew/lib"])
+
+        new_id, changes, del_rpaths = stage_qemu_bundle.plan_dylib_rewrites(
+            deps,
+            is_dylib=True,
+            self_name="libglib-2.0.0.dylib",
+            rpaths=rpaths,
+        )
+        self.assertEqual(new_id, "@loader_path/libglib-2.0.0.dylib")
+        self.assertEqual(
+            changes,
+            [
+                (
+                    "/opt/homebrew/opt/pcre2/lib/libpcre2-8.0.dylib",
+                    "@loader_path/libpcre2-8.0.dylib",
+                )
+            ],
+        )
+        self.assertEqual(del_rpaths, ["/opt/homebrew/lib"])
+
+        exe_id, exe_changes, _ = stage_qemu_bundle.plan_dylib_rewrites(
+            deps,
+            is_dylib=False,
+            self_name="qemu-system-aarch64",
+            rpaths=[],
+        )
+        self.assertIsNone(exe_id)
+        self.assertEqual(
+            exe_changes,
+            [
+                (
+                    "/opt/homebrew/opt/pcre2/lib/libpcre2-8.0.dylib",
+                    "@loader_path/../lib/libpcre2-8.0.dylib",
+                )
+            ],
+        )
+
+    def test_make_apps_disk_validates_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with self.assertRaises(ValueError):
+                make_apps_disk.build_apps_disk(root, root / "out.dsk", size_mb=1)
+            with self.assertRaises(FileNotFoundError):
+                make_apps_disk.build_apps_disk(root, root / "out.dsk", size_mb=8)
 
 
 if __name__ == "__main__":

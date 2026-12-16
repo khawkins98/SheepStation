@@ -362,14 +362,18 @@ fn verify_extracted_runtime_tree(extracted_dir: &Path) -> Result<PathBuf, String
                     .map_err(|e| format!("Could not mark {rel} executable: {e}"))?;
             }
         }
-        let qemu_bin = extracted_dir.join("qemu").join("bin");
-        if qemu_bin.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&qemu_bin) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file() {
-                        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
-                            .map_err(|e| format!("Could not mark {} executable: {e}", p.display()))?;
+        let mut exec_dirs = vec![extracted_dir.join("qemu").join("bin")];
+        exec_dirs.push(extracted_dir.join("qemu").join("lib"));
+        exec_dirs.push(extracted_dir.join("krun").join("lib"));
+        for dir in exec_dirs {
+            if dir.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file() {
+                            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
+                                .map_err(|e| format!("Could not mark {} executable: {e}", p.display()))?;
+                        }
                     }
                 }
             }
@@ -449,7 +453,7 @@ pub fn install_unclassic_runtime_with(
             "--connect-timeout",
             "20",
             "--max-time",
-            "600",
+            "1800",
         ]);
     if !allow_loopback_http {
         curl.args(["--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"]);
@@ -656,6 +660,14 @@ mod tests {
         assert_eq!(m.schema_version, 1);
         assert_eq!(m.license, "GPL-2.0-or-later");
         assert!(m.source_url.starts_with("https://"));
+        let arm_target = m.targets.get("aarch64-macos").expect("aarch64-macos target");
+        assert!(target_is_pinned(arm_target, false));
+        assert!(arm_target.bytes > 0);
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let st = runtime_status_with(Some(Path::new("/tmp/x")), Some(&m));
+            assert!(st.installer_available);
+        }
     }
 
     #[test]
