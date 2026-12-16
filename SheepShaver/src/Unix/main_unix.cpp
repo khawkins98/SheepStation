@@ -6614,8 +6614,11 @@ static void usb_host_mouse_locked(void *opaque)
 					usb_ptr_conv_step(&usb_hid_mouse.conv, true, r->guest_x, r->guest_y,
 					                  target_x, target_y, now_ns,
 					                  &dx, &dy, &emit_mot, &btn, &emit_btn, &keep_awake);
-					if (emit_btn)
+					if (emit_btn) {
 						usb_hid_mouse_buttons(&usb_hid_mouse, btn);
+						if (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)
+							usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+					}
 				}
 				usb_ptr_conv_active_target(&usb_hid_mouse.conv, target_x, target_y,
 				                           &r->absolute_x, &r->absolute_y);
@@ -17082,13 +17085,16 @@ static void usb_host_mouse_converge_locked(UsbHostMouseRoute *r)
 		if (buttons != prev)
 			UsbOhciHidMouseWakeup(&usb_ohci);
 	}
-	if (emit_motion) {
+	const bool btn_pending =
+		mouse_button_queue_pending(&usb_hid_mouse.button_queue, usb_hid_mouse.last_buttons);
+	if (emit_motion && !emit_buttons && !btn_pending) {
 		if (usb_hid_mouse.dx != dx || usb_hid_mouse.dy != dy)
 			usb_hid_mouse_replace_motion(&usb_hid_mouse, dx, dy);
-	} else if (r->guest_valid && (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)) {
+	} else if ((emit_buttons || btn_pending || r->guest_valid) &&
+	           (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)) {
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
 	}
-	if (keep_awake)
+	if (keep_awake || btn_pending)
 		newworld_machine.WakeUSBFrameTimerLocked();
 }
 

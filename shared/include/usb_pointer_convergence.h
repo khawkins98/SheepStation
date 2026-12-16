@@ -297,7 +297,7 @@ static inline void usb_ptr_conv_step(UsbPtrConvergence *c,
 		}
 	}
 
-	if (c->count > 0)
+	if (c->count > 0 || c->awaiting_guest_echo)
 		keep_awake = true;
 
 	if (guest_valid) {
@@ -308,34 +308,37 @@ static inline void usb_ptr_conv_step(UsbPtrConvergence *c,
 		const int ey = ty - guest_y;
 		if (ex != 0 || ey != 0) {
 			keep_awake = true;
-			bool cadence_ok = true;
-			if (c->awaiting_guest_echo && c->has_last_step_sent) {
-				if (now_ns < c->last_step_sent_ns ||
-				    (now_ns - c->last_step_sent_ns) < USB_PTR_POLL_WAIT_NS) {
-					cadence_ok = false;
+			/* Never mix a newly popped button edge with motion in the same step/report. */
+			if (!emit_buttons) {
+				bool cadence_ok = true;
+				if (c->awaiting_guest_echo && c->has_last_step_sent) {
+					if (now_ns < c->last_step_sent_ns ||
+					    (now_ns - c->last_step_sent_ns) < USB_PTR_POLL_WAIT_NS) {
+						cadence_ok = false;
+					}
+				} else if (!c->awaiting_guest_echo && c->has_last_step_sent) {
+					if (now_ns < c->last_step_sent_ns ||
+					    (now_ns - c->last_step_sent_ns) < USB_PTR_STEP_CADENCE_NS) {
+						cadence_ok = false;
+					}
 				}
-			} else if (!c->awaiting_guest_echo && c->has_last_step_sent) {
-				if (now_ns < c->last_step_sent_ns ||
-				    (now_ns - c->last_step_sent_ns) < USB_PTR_STEP_CADENCE_NS) {
-					cadence_ok = false;
+				if (cadence_ok) {
+					const int abs_ex = (ex < 0) ? -ex : ex;
+					const int abs_ey = (ey < 0) ? -ey : ey;
+					const bool near_both = (abs_ex <= 8 && abs_ey <= 8);
+					bool nudge_active = false;
+					int nudge_extra = 0;
+					if (c->has_last_guest && now_ns >= c->last_guest_moved_ns &&
+					    (now_ns - c->last_guest_moved_ns) >= USB_PTR_IDLE_NUDGE_NS) {
+						nudge_active = true;
+						nudge_extra = (int)((now_ns - c->last_guest_moved_ns) / USB_PTR_IDLE_NUDGE_NS);
+						if (nudge_extra > 7)
+							nudge_extra = 7;
+					}
+					dx = usb_ptr_conv_axis_step(ex, near_both, c->gain16_x, nudge_active, nudge_extra);
+					dy = usb_ptr_conv_axis_step(ey, near_both, c->gain16_y, nudge_active, nudge_extra);
+					emit_motion = (dx != 0 || dy != 0);
 				}
-			}
-			if (cadence_ok) {
-				const int abs_ex = (ex < 0) ? -ex : ex;
-				const int abs_ey = (ey < 0) ? -ey : ey;
-				const bool near_both = (abs_ex <= 8 && abs_ey <= 8);
-				bool nudge_active = false;
-				int nudge_extra = 0;
-				if (c->has_last_guest && now_ns >= c->last_guest_moved_ns &&
-				    (now_ns - c->last_guest_moved_ns) >= USB_PTR_IDLE_NUDGE_NS) {
-					nudge_active = true;
-					nudge_extra = (int)((now_ns - c->last_guest_moved_ns) / USB_PTR_IDLE_NUDGE_NS);
-					if (nudge_extra > 7)
-						nudge_extra = 7;
-				}
-				dx = usb_ptr_conv_axis_step(ex, near_both, c->gain16_x, nudge_active, nudge_extra);
-				dy = usb_ptr_conv_axis_step(ey, near_both, c->gain16_y, nudge_active, nudge_extra);
-				emit_motion = (dx != 0 || dy != 0);
 			}
 		}
 	}

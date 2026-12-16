@@ -176,6 +176,7 @@ static void test_trials_m_p_drag_sequence_commits_down_held_motion_then_up(void)
 			usb_hid_mouse_replace_motion(&m, 0, 0);
 
 			if (rep[0] == 1 && !saw_down_at_start) {
+				CHECK(rdx == 0 && rdy == 0);
 				saw_down_at_start = true;
 				down_gx = gx;
 				down_gy = gy;
@@ -217,8 +218,84 @@ static void test_trials_m_p_drag_sequence_commits_down_held_motion_then_up(void)
 	                  &dx, &dy, &emit_motion, &btn, &emit_buttons, &keep_awake);
 	CHECK(emit_buttons && btn == 1);
 	CHECK(m.conv.count == 1); /* Up stays queued at (200, 150) */
+	CHECK(!emit_motion && dx == 0 && dy == 0);
+	CHECK(keep_awake);
+
+	/* Next step after button-only report is sent emits held-button motion. */
+	usb_ptr_conv_on_report_sent(&m.conv, 0, 0, t + 2 * MS);
+	usb_ptr_conv_step(&m.conv, true, gx, gy, 200, 150, t + 3 * MS,
+	                  &dx, &dy, &emit_motion, &btn, &emit_buttons, &keep_awake);
+	CHECK(!emit_buttons);
 	CHECK(emit_motion && dx > 0 && dy > 0);
 	CHECK(keep_awake);
+
+	/* Scenario 3: 1 ms frame cadence with 10 ms OHCI polls (must not mix pending
+	 * button transition in button_queue with newly staged motion). */
+	usb_hid_mouse_reset(&m);
+	m.configured = 1;
+	gx = 50; gy = 50;
+	live_x = 100; live_y = 100;
+	t = 200 * MS;
+	usb_ptr_conv_enqueue_button(&m.conv, 100, 100, 1, t);
+	live_x = 289; live_y = 199;
+	usb_ptr_conv_enqueue_button(&m.conv, 289, 199, 0, t + 1 * MS);
+
+	saw_down_at_start = false;
+	saw_held_motion_toward_end = false;
+	saw_up_at_end = false;
+	down_gx = down_gy = up_gx = up_gy = -1;
+
+	for (int tick = 0; tick < 500; tick++) {
+		t += 1 * MS;
+		int step_dx = 0, step_dy = 0;
+		uint8_t step_btn = 0;
+		bool step_motion = false, step_buttons = false, step_awake = false;
+		usb_ptr_conv_step(&m.conv, true, gx, gy, live_x, live_y, t,
+		                  &step_dx, &step_dy, &step_motion,
+		                  &step_btn, &step_buttons, &step_awake);
+		if (step_buttons)
+			usb_hid_mouse_buttons(&m, step_btn);
+		const bool btn_pending =
+			mouse_button_queue_pending(&m.button_queue, m.last_buttons);
+		if (step_motion && !step_buttons && !btn_pending) {
+			usb_hid_mouse_replace_motion(&m, step_dx, step_dy);
+		} else if (m.dx != 0 || m.dy != 0) {
+			usb_hid_mouse_replace_motion(&m, 0, 0);
+		}
+
+		if ((tick % 10) == 9) {
+			uint8_t rep[UHM_REPORT_LEN] = {};
+			if (usb_hid_mouse_report(&m, rep, sizeof(rep)) == UHM_REPORT_LEN) {
+				const int8_t rdx = (int8_t)rep[1];
+				const int8_t rdy = (int8_t)rep[2];
+				usb_ptr_conv_on_report_sent(&m.conv, rdx, rdy, t);
+				usb_hid_mouse_replace_motion(&m, 0, 0);
+
+				if (rep[0] == 1 && !saw_down_at_start) {
+					CHECK(rdx == 0 && rdy == 0);
+					saw_down_at_start = true;
+					down_gx = gx;
+					down_gy = gy;
+				}
+				if (rep[0] == 1 && (rdx != 0 || rdy != 0))
+					saw_held_motion_toward_end = true;
+				if (saw_down_at_start && rep[0] == 0 && !saw_up_at_end) {
+					CHECK(rdx == 0 && rdy == 0);
+					saw_up_at_end = true;
+					up_gx = gx;
+					up_gy = gy;
+				}
+				gx += rdx;
+				gy += rdy;
+			}
+		}
+		if (saw_up_at_end && m.conv.count == 0 && !usb_hid_mouse_has_pending(&m))
+			break;
+	}
+	CHECK(saw_down_at_start && down_gx == 100 && down_gy == 100);
+	CHECK(saw_held_motion_toward_end);
+	CHECK(saw_up_at_end && up_gx == 289 && up_gy == 199);
+	CHECK(m.conv.count == 0 && !usb_hid_mouse_has_pending(&m));
 }
 
 static void test_stall_timeout_releases_stuck_click_and_resets_on_progress(void)
