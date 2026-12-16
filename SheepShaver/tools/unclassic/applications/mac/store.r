@@ -6,7 +6,10 @@ resource 'MENU' (128) {
 };
 resource 'MENU' (129) {
     129, textMenuProc, allEnabled, enabled, "File",
-    { "Close", noIcon, "W", noMark, plain;
+    { "Refresh Catalog", noIcon, "R", noMark, plain;
+      "Update Shortcuts", noIcon, "U", noMark, plain;
+      "-", noIcon, noKey, noMark, plain;
+      "Close", noIcon, "W", noMark, plain;
       "-", noIcon, noKey, noMark, plain;
       "Quit", noIcon, "Q", noMark, plain; }
 };

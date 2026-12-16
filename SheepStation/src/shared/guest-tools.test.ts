@@ -175,6 +175,15 @@ describe("Guest Tools at installer ejection", () => {
     expect(finish.slice(0, mark)).not.toContain("guestToolsPromptedThisSession.add");
   });
 
+  it("defers UnClassic disk attachment on setup-disc first boot", () => {
+    const startFn = mainTs.slice(
+      mainTs.indexOf("async function startMac(id: string, insertAfterInstall?: SetupDisc)"),
+      mainTs.indexOf("async function prepareGraphicsForStart"),
+    );
+    expect(startFn).toContain("skipUnclassicDisk: Boolean(insertAfterInstall)");
+    expect(startFn).toContain("!insertAfterInstall && selected?.unclassic?.enabled");
+  });
+
   it("waits for Finder and a busy host, then inserts only once for the confirmed run", () => {
     vi.useFakeTimers();
     try {

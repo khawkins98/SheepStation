@@ -709,6 +709,49 @@ fn check_private_disc(img: &[u8], layout: PrivateDisc) -> Result<(), String> {
     Ok(())
 }
 
+/// Structural check for `<kit>/UnClassic.dsk`: APM partition with a single writable
+/// `Apple_HFS` volume labeled `UnClassic`, carrying `Software Center` (`APPL`/`UcSc`)
+/// and hidden `UnclassicApp.bin` (`APPL`/`UcAp`) with nonempty forks.
+/// Structural checks catch corrupt or wrong images; they cannot authenticate code.
+pub fn check_unclassic_disc(img: &[u8]) -> Result<(), String> {
+    let hfs = HfsImage::open(img)?;
+    let mdb = hfs.base + 1024;
+    let label = b"\x09UnClassic";
+    if img.get(mdb + 36..mdb + 36 + label.len()) != Some(label)
+        || hfs.catalog_size > 512 * 1024
+        || hfs.base + hfs.al_bl_st * 512 + hfs.num_blocks * hfs.al_blk_siz > img.len()
+    {
+        return Err("Unexpected UnClassic volume".into());
+    }
+    let records = hfs.leaf_records(img)?;
+    for (name, identity, require_hidden) in [
+        ("Software Center", b"APPLUcSc", false),
+        ("UnclassicApp.bin", b"APPLUcAp", true),
+    ] {
+        let mut matches = records
+            .iter()
+            .filter(|(p, n, _, _)| *p == 2 && n.eq_ignore_ascii_case(name.as_bytes()));
+        let (_, _, _, file) = matches
+            .next()
+            .ok_or_else(|| format!("Missing UnClassic item {name}"))?;
+        if matches.next().is_some() {
+            return Err(format!("Duplicate UnClassic item {name}"));
+        }
+        let flags = be16(file, 12)?;
+        if file.len() < 102
+            || file[0] != 2
+            || &file[4..12] != identity
+            || (flags & 0x8000) != 0
+            || (require_hidden && (flags & 0x4000) == 0)
+            || be32(file, 26)? == 0
+            || be32(file, 36)? == 0
+        {
+            return Err(format!("Invalid UnClassic item {name}"));
+        }
+    }
+    Ok(())
+}
+
 /// One catalog file record located in the image: where its fields live, so they can be patched.
 #[derive(Debug, Clone, PartialEq)]
 struct CatalogFile {
@@ -1343,7 +1386,7 @@ pub fn sheepssl_effective(pref: Option<&str>, network_ok: bool, engine_built: bo
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // The same synthetic DER as SheepShaver/tools/test_make_guest_tools_disc.py (FAKE_CA): a
@@ -2220,5 +2263,109 @@ mod tests {
         // Never seen on disc but installed v1 via standalone report still flags v2 update.
         let inst_only = status(Ok(&bundle), MacFacts::default(), None, Some(&inst), false);
         assert!(inst_only.update_available);
+    }
+
+    pub(crate) fn synthetic_unclassic_disc() -> Vec<u8> {
+        let hfs_blocks = 2048usize;
+        let base = 64 * 512;
+        let mut img = vec![0u8; base + hfs_blocks * 512];
+        img[0..2].copy_from_slice(b"ER");
+        img[512..514].copy_from_slice(b"PM");
+        img[516..520].copy_from_slice(&1u32.to_be_bytes());
+        img[520..524].copy_from_slice(&64u32.to_be_bytes());
+        img[524..528].copy_from_slice(&(hfs_blocks as u32).to_be_bytes());
+        img[512 + 48..512 + 57].copy_from_slice(b"Apple_HFS");
+        let mdb = base + 1024;
+        let al_bl_st = 4usize;
+        let cat_blocks = 8usize;
+        img[mdb..mdb + 2].copy_from_slice(&0x4244u16.to_be_bytes());
+        img[mdb + 18..mdb + 20].copy_from_slice(&((hfs_blocks - 8) as u16).to_be_bytes());
+        img[mdb + 20..mdb + 24].copy_from_slice(&(AL as u32).to_be_bytes());
+        img[mdb + 28..mdb + 30].copy_from_slice(&(al_bl_st as u16).to_be_bytes());
+        img[mdb + 36..mdb + 46].copy_from_slice(b"\x09UnClassic");
+        img[mdb + 146..mdb + 150].copy_from_slice(&((cat_blocks * AL) as u32).to_be_bytes());
+        img[mdb + 150..mdb + 152].copy_from_slice(&0u16.to_be_bytes());
+        img[mdb + 152..mdb + 154].copy_from_slice(&(cat_blocks as u16).to_be_bytes());
+        let cat = base + al_bl_st * 512;
+        img[cat + 8] = 1;
+        img[cat + 14 + 10..cat + 14 + 14].copy_from_slice(&1u32.to_be_bytes());
+        img[cat + 14 + 18..cat + 14 + 20].copy_from_slice(&512u16.to_be_bytes());
+
+        let app_rec = |kind: &[u8; 8], hidden: bool| {
+            let mut d = vec![0u8; 102];
+            d[0] = 2;
+            d[4..12].copy_from_slice(kind);
+            if hidden {
+                d[12] = 0x40;
+            }
+            d[26..30].copy_from_slice(&64u32.to_be_bytes());
+            d[36..40].copy_from_slice(&128u32.to_be_bytes());
+            d
+        };
+        let records = [
+            (2u32, "Software Center", app_rec(b"APPLUcSc", false)),
+            (2u32, "UnclassicApp.bin", app_rec(b"APPLUcAp", true)),
+        ];
+        let node = cat + 512;
+        img[node + 8] = 0xff;
+        img[node + 10..node + 12].copy_from_slice(&(records.len() as u16).to_be_bytes());
+        let mut off = 14usize;
+        for (i, (parent, name, data)) in records.iter().enumerate() {
+            let mut rec = vec![(6 + name.len()) as u8, 0];
+            rec.extend(parent.to_be_bytes());
+            rec.push(name.len() as u8);
+            rec.extend(name.as_bytes());
+            if rec.len() % 2 == 1 {
+                rec.push(0);
+            }
+            rec.extend(data);
+            img[node + off..node + off + rec.len()].copy_from_slice(&rec);
+            img[node + 512 - 2 * (i + 1)..node + 512 - 2 * i]
+                .copy_from_slice(&(off as u16).to_be_bytes());
+            off += rec.len();
+        }
+        img[node + 512 - 2 * (records.len() + 1)..node + 512 - 2 * records.len()]
+            .copy_from_slice(&(off as u16).to_be_bytes());
+        img
+    }
+
+    #[test]
+    fn unclassic_disc_validator_accepts_valid_layout_and_rejects_tamper() {
+        let valid = synthetic_unclassic_disc();
+        check_unclassic_disc(&valid).unwrap();
+
+        let hfs = HfsImage::open(&valid).unwrap();
+        let mut bad_label = valid.clone();
+        bad_label[hfs.base + 1024 + 37] = b'X';
+        assert!(check_unclassic_disc(&bad_label).is_err());
+
+        let sc_at = hfs.find_file(&valid, "", "Software Center").unwrap().record_at;
+        let mut bad_creator = valid.clone();
+        bad_creator[sc_at + 8] = b'X';
+        assert!(check_unclassic_disc(&bad_creator).is_err());
+
+        let ua_at = hfs.find_file(&valid, "", "UnclassicApp.bin").unwrap().record_at;
+        let mut unhidden = valid.clone();
+        unhidden[ua_at + 12] = 0;
+        assert!(check_unclassic_disc(&unhidden).is_err());
+
+        let mut zero_rsrc = valid.clone();
+        zero_rsrc[ua_at + 36..ua_at + 40].fill(0);
+        assert!(check_unclassic_disc(&zero_rsrc).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a freshly built UnClassic.dsk"]
+    fn check_local_unclassic_image() {
+        let path = PathBuf::from(std::env::var_os("SHEEP_UNCLASSIC_IMAGE").unwrap());
+        let bytes = fs::read(&path).unwrap();
+        check_unclassic_disc(&bytes).unwrap();
+        let hfs = HfsImage::open(&bytes).unwrap();
+        for name in ["Software Center", "UnclassicApp.bin"] {
+            let mut damaged = bytes.clone();
+            let at = hfs.find_file(&bytes, "", name).unwrap().record_at + 4;
+            damaged[at] ^= 1;
+            assert!(check_unclassic_disc(&damaged).is_err(), "{name}");
+        }
     }
 }

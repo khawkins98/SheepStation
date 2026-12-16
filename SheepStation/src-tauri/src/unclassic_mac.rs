@@ -375,6 +375,9 @@ pub(crate) fn stage_apps_disk(
     kit_path: &std::path::Path,
     vm_dir: &std::path::Path,
 ) -> Result<Option<String>, String> {
+    use std::io::{Read, Write};
+
+    const MAX_UNCLASSIC_DISK_BYTES: u64 = 64 * 1024 * 1024;
     let src = kit_path.join("UnClassic.dsk");
     let src_meta = match std::fs::symlink_metadata(&src) {
         Ok(m) => m,
@@ -383,6 +386,9 @@ pub(crate) fn stage_apps_disk(
     };
     if src_meta.file_type().is_symlink() || !src_meta.file_type().is_file() {
         return Err(format!("Refusing non-regular UnClassic.dsk at {}", src.display()));
+    }
+    if src_meta.len() > MAX_UNCLASSIC_DISK_BYTES {
+        return Err(format!("Refusing oversized UnClassic.dsk at {}", src.display()));
     }
     let dest = vm_dir.join("unclassic-apps.dsk");
     match std::fs::symlink_metadata(&dest) {
@@ -395,12 +401,40 @@ pub(crate) fn stage_apps_disk(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("Could not inspect {}: {e}", dest.display())),
     }
-    let tmp = vm_dir.join(format!("unclassic-apps.{}.tmp", std::process::id()));
-    std::fs::copy(&src, &tmp).map_err(|e| format!("Could not copy UnClassic.dsk: {e}"))?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts
+        .open(&src)
+        .map_err(|e| format!("Could not open UnClassic.dsk: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_UNCLASSIC_DISK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Could not read UnClassic.dsk: {e}"))?;
+    if bytes.len() as u64 > MAX_UNCLASSIC_DISK_BYTES {
+        return Err(format!("Refusing oversized UnClassic.dsk at {}", src.display()));
+    }
+    crate::guest_tools::check_unclassic_disc(&bytes)?;
+
+    let tmp = vm_dir.join(format!("unclassic-apps.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut out_opts = std::fs::OpenOptions::new();
+    out_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        out_opts.mode(0o644);
+    }
+    let mut out_file = out_opts
+        .open(&tmp)
+        .map_err(|e| format!("Could not stage {}: {e}", tmp.display()))?;
+    if let Err(e) = out_file.write_all(&bytes).and_then(|_| out_file.sync_all()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Could not write {}: {e}", tmp.display()));
     }
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&tmp);
@@ -413,11 +447,12 @@ pub(crate) fn effective_exchange_disk<'a>(
     exchange: Option<&'a str>,
     optical: Option<&str>,
     companion: Option<&'a Session>,
+    skip_unclassic_disk: bool,
 ) -> Option<&'a str> {
     if exchange.is_some() {
         return exchange;
     }
-    if optical.is_some() {
+    if optical.is_some() || skip_unclassic_disk {
         return None;
     }
     companion.and_then(|s| s.apps_disk.as_deref())
@@ -799,7 +834,7 @@ mod tests {
             token: "a".repeat(32),
             apps_disk: None,
         };
-        assert_eq!(effective_exchange_disk(None, None, Some(&session_without)), None);
+        assert_eq!(effective_exchange_disk(None, None, Some(&session_without), false), None);
 
         let session_with = Session {
             child: None,
@@ -809,26 +844,35 @@ mod tests {
             apps_disk: Some("/tmp/vm/unclassic-apps.dsk".into()),
         };
         assert_eq!(
-            effective_exchange_disk(None, None, Some(&session_with)),
+            effective_exchange_disk(None, None, Some(&session_with), false),
             Some("/tmp/vm/unclassic-apps.dsk")
         );
         assert_eq!(
-            effective_exchange_disk(None, Some("/tmp/macos922.iso"), Some(&session_with)),
+            effective_exchange_disk(None, None, Some(&session_with), true),
             None
         );
         assert_eq!(
-            effective_exchange_disk(Some("/tmp/user-exchange.dsk"), None, Some(&session_with)),
+            effective_exchange_disk(None, Some("/tmp/macos922.iso"), Some(&session_with), false),
+            None
+        );
+        assert_eq!(
+            effective_exchange_disk(Some("/tmp/user-exchange.dsk"), None, Some(&session_with), false),
+            Some("/tmp/user-exchange.dsk")
+        );
+        assert_eq!(
+            effective_exchange_disk(Some("/tmp/user-exchange.dsk"), None, Some(&session_with), true),
             Some("/tmp/user-exchange.dsk")
         );
         assert_eq!(
             effective_exchange_disk(
                 Some("/tmp/user-exchange.dsk"),
                 Some("/tmp/macos922.iso"),
-                Some(&session_with)
+                Some(&session_with),
+                false
             ),
             Some("/tmp/user-exchange.dsk")
         );
-        assert_eq!(effective_exchange_disk(None, None, None), None);
+        assert_eq!(effective_exchange_disk(None, None, None, false), None);
     }
 
     #[test]
@@ -842,11 +886,16 @@ mod tests {
 
         assert_eq!(stage_apps_disk(&kit, &vm).unwrap(), None);
 
-        std::fs::write(kit.join("UnClassic.dsk"), b"INITIAL-DSK").unwrap();
+        std::fs::write(kit.join("UnClassic.dsk"), b"INVALID-DSK").unwrap();
+        assert!(stage_apps_disk(&kit, &vm).is_err());
+        assert!(!vm.join("unclassic-apps.dsk").exists());
+
+        let valid_disk = crate::guest_tools::tests::synthetic_unclassic_disc();
+        std::fs::write(kit.join("UnClassic.dsk"), &valid_disk).unwrap();
         let staged = stage_apps_disk(&kit, &vm).unwrap().unwrap();
         let staged_path = std::path::Path::new(&staged);
         assert_eq!(staged_path, vm.join("unclassic-apps.dsk"));
-        assert_eq!(std::fs::read(staged_path).unwrap(), b"INITIAL-DSK");
+        assert_eq!(std::fs::read(staged_path).unwrap(), valid_disk);
 
         // Mutate the per-VM disk and re-stage; existing shortcuts must be preserved.
         std::fs::write(staged_path, b"USER-MODIFIED").unwrap();

@@ -159,6 +159,44 @@ int main(void)
     free(big_items);
     free(big_wire);
 
+    /* 5. Software Center scrolling, details formatting, word wrapping, and shortcut matching. */
+    size_t sel = 12u, scr = 0u;
+    uc_clamp_selection_and_scroll(10u, 6u, &sel, &scr);
+    assert(sel == 9u && scr == 4u);
+    sel = 2u;
+    uc_clamp_selection_and_scroll(10u, 6u, &sel, &scr);
+    assert(sel == 2u && scr == 2u);
+    scr = 99u;
+    uc_clamp_scroll(10u, 6u, &scr);
+    assert(scr == 4u);
+    uc_clamp_selection_and_scroll(0u, 6u, &sel, &scr);
+    assert(sel == 0u && scr == 0u);
+
+    assert(strcmp(uc_caps_label(UC_PROF_CAP_BROWSER), "Browser") == 0);
+    assert(strcmp(uc_caps_label(UC_PROF_CAP_DOCUMENT), "Document app") == 0);
+    assert(strcmp(uc_caps_label(0u), "Utility") == 0);
+
+    char summary[384];
+    uc_format_item_summary(&parsed[1], summary, sizeof summary);
+    assert(strstr(summary, "org.mozilla.firefox") != NULL);
+    assert(strstr(summary, "Browser") != NULL);
+
+    char line[32];
+    const char *rem = uc_wrap_next_line("Hello world from Debian ARM64", 14u, line, sizeof line);
+    assert(strcmp(line, "Hello world") == 0);
+    rem = uc_wrap_next_line(rem, 14u, line, sizeof line);
+    assert(strcmp(line, "from Debian") == 0);
+    rem = uc_wrap_next_line(rem, 14u, line, sizeof line);
+    assert(strcmp(line, "ARM64") == 0 && *rem == '\0');
+
+    const unsigned char calc_pstr[] = "\x0a" "Calculator";
+    const unsigned char wrong_pstr[] = "\x07" "Firefox";
+    uint32_t u001 = 0x55303031u;
+    assert(uc_shortcut_matches_item(0x4150504Cu, u001, calc_pstr, &parsed[0]) == 1);
+    assert(uc_shortcut_matches_item(0x54455854u, u001, calc_pstr, &parsed[0]) == 0);
+    assert(uc_shortcut_matches_item(0x4150504Cu, 0x55303032u, calc_pstr, &parsed[0]) == 0);
+    assert(uc_shortcut_matches_item(0x4150504Cu, u001, wrong_pstr, &parsed[0]) == 0);
+
     puts("test_store_clone OK");
     return 0;
 }

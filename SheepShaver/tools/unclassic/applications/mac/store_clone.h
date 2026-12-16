@@ -4,6 +4,7 @@
 #include "profile.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 enum {
@@ -185,6 +186,102 @@ static inline int uc_parse_list_reply(const uint8_t *buf, size_t len, UcCatalogI
     return parsed > 0u || total == 0u;
 }
 
+static inline void uc_clamp_scroll(size_t count, size_t visible_rows, size_t *scroll)
+{
+    if (!scroll) return;
+    if (visible_rows == 0u) visible_rows = 1u;
+    size_t max_scroll = count > visible_rows ? count - visible_rows : 0u;
+    if (*scroll > max_scroll) *scroll = max_scroll;
+}
+
+static inline void uc_clamp_selection_and_scroll(size_t count, size_t visible_rows,
+                                                 size_t *sel, size_t *scroll)
+{
+    if (!sel || !scroll) return;
+    if (count == 0u) {
+        *sel = 0u;
+        *scroll = 0u;
+        return;
+    }
+    if (visible_rows == 0u) visible_rows = 1u;
+    if (*sel >= count) *sel = count - 1u;
+    if (*sel < *scroll) *scroll = *sel;
+    if (*sel >= *scroll + visible_rows) *scroll = *sel - visible_rows + 1u;
+    uc_clamp_scroll(count, visible_rows, scroll);
+}
+
+static inline const char *uc_caps_label(uint8_t caps)
+{
+    if (caps == UC_PROF_CAP_BROWSER) return "Browser";
+    if (caps == UC_PROF_CAP_DOCUMENT) return "Document app";
+    return "Utility";
+}
+
+static inline void uc_format_item_summary(const UcCatalogItem *item, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0u) return;
+    if (!item) {
+        out[0] = '\0';
+        return;
+    }
+    const char *role = item->caps == UC_PROF_CAP_BROWSER
+        ? "Web browser: opens web links inside Linux."
+        : item->caps == UC_PROF_CAP_DOCUMENT
+            ? "Document app: supports dragging Mac files onto its icon."
+            : "Desktop utility: runs inside Debian 13 ARM64.";
+    const char *where = item->installed
+        ? (item->flatpak_id[0] ? "Installed from Flathub." : "Pre-installed in Debian 13.")
+        : "Available to download and install from Flathub.";
+    const char *id = item->flatpak_id[0] ? item->flatpak_id : item->app_id;
+    snprintf(out, out_cap,
+             "%s Package: %s (%s). %s Double-click a row or press Return; copy shortcuts to your Startup Disk to keep them when another CD is inserted.",
+             where, id, uc_caps_label(item->caps), role);
+}
+
+static inline const char *uc_wrap_next_line(const char *src, size_t max_chars,
+                                             char *line_out, size_t line_cap)
+{
+    if (!line_out || line_cap == 0u) return "";
+    line_out[0] = '\0';
+    if (!src || max_chars == 0u) return "";
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') src++;
+    if (!*src) return "";
+    size_t cap = max_chars;
+    if (cap >= line_cap) cap = line_cap - 1u;
+    size_t last_space = 0u;
+    size_t i = 0u;
+    while (src[i] != '\0' && src[i] != '\r' && src[i] != '\n' && i < cap) {
+        if (src[i] == ' ' || src[i] == '\t') last_space = i;
+        i++;
+    }
+    size_t take = i;
+    if (src[i] != '\0' && src[i] != '\r' && src[i] != '\n' && last_space > 0u) {
+        take = last_space;
+    }
+    memcpy(line_out, src, take);
+    line_out[take] = '\0';
+    const char *next = src + take;
+    while (*next == ' ' || *next == '\t') next++;
+    if (*next == '\r' || *next == '\n') next++;
+    return next;
+}
+
+static inline int uc_shortcut_matches_item(uint32_t fd_type, uint32_t fd_creator,
+                                           const unsigned char *pstr_name,
+                                           const UcCatalogItem *item)
+{
+    if (!item || !pstr_name || fd_type != 0x4150504Cu /* 'APPL' */) return 0;
+    if (!uc_valid_creator(item->creator)) return 0;
+    uint32_t expected = ((uint32_t)item->creator[0] << 24) |
+                        ((uint32_t)item->creator[1] << 16) |
+                        ((uint32_t)item->creator[2] << 8) |
+                        ((uint32_t)item->creator[3]);
+    if (fd_creator != expected) return 0;
+    size_t tlen = strlen(item->title);
+    if (!uc_valid_hfs_title(item->title, tlen) || (size_t)pstr_name[0] != tlen) return 0;
+    return memcmp(pstr_name + 1, item->title, tlen) == 0;
+}
+
 static inline int uc_parse_install_reply(const uint8_t *buf, size_t len, UcCatalogItem *out_item,
                                          char *err_msg, size_t err_cap)
 {
@@ -208,6 +305,7 @@ static inline int uc_parse_install_reply(const uint8_t *buf, size_t len, UcCatal
 }
 
 #ifndef UNCLASSIC_HOST_TEST
+#include "../../../guest-tools-launcher/guest_tools_common.h"
 #include <Files.h>
 #include <Processes.h>
 #include <Resources.h>
@@ -408,6 +506,78 @@ static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem
     }
     FlushVol(NULL, dest_vref);
     return 1;
+}
+
+static inline int uc_refresh_dir_shortcuts(const FSSpec *tmpl_spec, const UcCatalogItem *items,
+                                           size_t count, short dir_vref, long dir_id,
+                                           int create_missing, int *out_updated,
+                                           int *out_skipped_running)
+{
+    if (!tmpl_spec || !items) return 0;
+    for (size_t i = 0u; i < count; ++i) {
+        if (!items[i].installed) continue;
+        size_t tlen = strlen(items[i].title);
+        if (!uc_valid_hfs_title(items[i].title, tlen) || !uc_valid_creator(items[i].creator)) {
+            continue;
+        }
+        OSType creator = ((OSType)items[i].creator[0] << 24) |
+                         ((OSType)items[i].creator[1] << 16) |
+                         ((OSType)items[i].creator[2] << 8) |
+                         ((OSType)items[i].creator[3]);
+        ProcessSerialNumber psn;
+        if (gt_running_process(creator, &psn)) {
+            if (out_skipped_running) (*out_skipped_running)++;
+            continue;
+        }
+        Str255 name_pstr;
+        name_pstr[0] = (unsigned char)tlen;
+        memcpy(name_pstr + 1, items[i].title, tlen);
+        FSSpec existing;
+        OSErr err = FSMakeFSSpec(dir_vref, dir_id, name_pstr, &existing);
+        if (!create_missing) {
+            FInfo finfo;
+            if (err != noErr || FSpGetFInfo(&existing, &finfo) != noErr ||
+                !uc_shortcut_matches_item((uint32_t)finfo.fdType, (uint32_t)finfo.fdCreator,
+                                           existing.name, &items[i])) {
+                continue;
+            }
+        } else if (err != noErr && err != fnfErr) {
+            continue;
+        }
+        if (uc_clone_app_stub(tmpl_spec, &items[i], dir_vref, dir_id)) {
+            if (out_updated) (*out_updated)++;
+        }
+    }
+    return 1;
+}
+
+static inline void uc_refresh_all_shortcuts(const FSSpec *tmpl_spec, const UcCatalogItem *items,
+                                            size_t count, int *out_updated,
+                                            int *out_skipped_running)
+{
+    enum { ucOnSystemDisk = -32768, ucFsRtDirID = 2 };
+    int updated = 0, skipped = 0;
+    if (tmpl_spec && items && count > 0u) {
+        uc_refresh_dir_shortcuts(tmpl_spec, items, count, tmpl_spec->vRefNum, tmpl_spec->parID,
+                                 1, &updated, &skipped);
+        short desk_vref = 0;
+        long desk_dir = 0;
+        if (FindFolder(ucOnSystemDisk, kDesktopFolderType, false, &desk_vref, &desk_dir) == noErr &&
+            (desk_vref != tmpl_spec->vRefNum || desk_dir != tmpl_spec->parID)) {
+            uc_refresh_dir_shortcuts(tmpl_spec, items, count, desk_vref, desk_dir,
+                                     0, &updated, &skipped);
+        }
+        short sys_vref = 0;
+        long sys_dir = 0;
+        if (FindFolder(ucOnSystemDisk, kSystemFolderType, false, &sys_vref, &sys_dir) == noErr &&
+            (sys_vref != tmpl_spec->vRefNum || ucFsRtDirID != tmpl_spec->parID) &&
+            (sys_vref != desk_vref || ucFsRtDirID != desk_dir)) {
+            uc_refresh_dir_shortcuts(tmpl_spec, items, count, sys_vref, ucFsRtDirID,
+                                     0, &updated, &skipped);
+        }
+    }
+    if (out_updated) *out_updated = updated;
+    if (out_skipped_running) *out_skipped_running = skipped;
 }
 #endif /* !UNCLASSIC_HOST_TEST */
 #endif

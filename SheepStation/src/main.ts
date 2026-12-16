@@ -831,11 +831,15 @@ async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<voi
         throw new Error("Injected asynchronous launch failure (UI acceptance)");
       }
       const selected = vms.find((vm) => vm.id === id);
-      if (selected?.unclassic?.enabled && selected.newworld_boot_role === "installed" &&
+      if (!insertAfterInstall && selected?.unclassic?.enabled && selected.newworld_boot_role === "installed" &&
           (selected.exchange_disk || selected.runtime_optical_media)) {
         showToast("Attached media uses the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.", "info", 9000);
       }
-      const runId = await invoke<number>("launch_vm", { id, envVars });
+      const runId = await invoke<number>("launch_vm", {
+        id,
+        envVars,
+        skipUnclassicDisk: Boolean(insertAfterInstall),
+      });
       if (insertAfterInstall) toolsAfterInstall.arm(id, runId, insertAfterInstall);
       // `spawn_vm` can mutate the persisted profile at launch (for example, forgetting a
       // Guest Tools disc left in the tray from the prior session so the ROM does not boot

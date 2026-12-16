@@ -6454,7 +6454,7 @@ fn spawn_vm(
     app: Option<tauri::AppHandle>,
     next_run_id: &Arc<AtomicU64>,
 ) -> Result<RunningVm, String> {
-    spawn_vm_with_companion(id, env_vars, inspector, other_running, app, next_run_id, None)
+    spawn_vm_with_companion(id, env_vars, inspector, other_running, app, next_run_id, None, false)
 }
 
 fn spawn_vm_with_companion(
@@ -6465,6 +6465,7 @@ fn spawn_vm_with_companion(
     app: Option<tauri::AppHandle>,
     next_run_id: &Arc<AtomicU64>,
     companion: Option<unclassic_mac::Session>,
+    skip_unclassic_disk: bool,
 ) -> Result<RunningVm, String> {
     let storage_lock = vm::lock_storage(id)?;
     storage_lock.owns_bundle(&vm::vm_dir_for(id)).map_err(|e| format!("Storage reservation cannot be reused: {e}"))?;
@@ -6732,14 +6733,16 @@ fn spawn_vm_with_companion(
                 if let Some(exchange_path) = user_exchange {
                     require_exchange_disk_attachable_at_launch(&vm_dir, Path::new(exchange_path))?;
                 }
-                // Never replace an existing Exchange disk or attach the UnClassic volume over optical media (device 1).
+                // Never replace an existing Exchange disk or attach the UnClassic volume over optical media (device 1),
+                // and leave slot 1 open when this first boot is reserved for a Finish Installation disc.
                 let exchange = unclassic_mac::effective_exchange_disk(
                     user_exchange,
                     optical,
                     companion.as_ref(),
+                    skip_unclassic_disk,
                 );
                 unclassic_disk_attached =
-                    user_exchange.is_none() && optical.is_none() && exchange.is_some();
+                    user_exchange.is_none() && optical.is_none() && !skip_unclassic_disk && exchange.is_some();
                 run_native_newworld_preflight(
                     optical,
                     None,
@@ -7355,6 +7358,7 @@ impl Drop for LaunchReservationGuard<'_> {
 async fn launch_vm(
     id: String,
     env_vars: Option<std::collections::HashMap<String, String>>,
+    skip_unclassic_disk: Option<bool>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<u64, String> {
@@ -7398,6 +7402,7 @@ async fn launch_vm(
         Some(app.clone()),
         &state.next_run_id,
         companion,
+        skip_unclassic_disk.unwrap_or(false),
     ) {
         Ok(rv) => rv,
         Err(detail) => {

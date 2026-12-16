@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import os
 from pathlib import Path
 import shutil
@@ -17,6 +18,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 import apm  # noqa: E402
 import ata_driver  # noqa: E402
+from sheeplib import hfs  # noqa: E402
 
 
 def _macbinary_crc16(header_124: bytes) -> int:
@@ -153,6 +155,17 @@ def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> di
     hfs_parts = [p for p in parts if p.type == "Apple_HFS"]
     if not hfs_parts or not hfs_parts[0].writable:
         raise RuntimeError(f"UnClassic.dsk APM verification failed: {parts}")
+
+    vol = hfs.HfsVolume(io.BytesIO(disk), base=hfs_parts[0].start * 512)
+    by_name = {r.name: r for r in vol.catalog_records()[0] if r.parent == 2}
+    sc = by_name.get("Software Center")
+    ua = by_name.get("UnclassicApp.bin")
+    if (not sc or sc.ftype != b"APPL" or sc.creator != b"UcSc"
+            or sc.dlen == 0 or sc.rlen == 0):
+        raise RuntimeError(f"UnClassic.dsk Software Center verification failed: {sc}")
+    if (not ua or ua.ftype != b"APPL" or ua.creator != b"UcAp"
+            or not (ua.fd_flags & 0x4000) or ua.dlen == 0 or ua.rlen == 0):
+        raise RuntimeError(f"UnClassic.dsk UnclassicApp.bin verification failed: {ua}")
 
     return {
         "out": str(out_path),
