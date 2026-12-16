@@ -93,3 +93,8 @@ body .configuration-window .settings-editor-content .disclosure .expert-content 
 }
 
 body .configuration-window .settings-editor-content .planned-capabilities { padding: 0; background: transparent; border: 0; box-shadow: none; }
+
+.guest-services__choices { margin-block: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+.guest-services code { margin-block: 10px; display: block; overflow-wrap: anywhere; user-select: text; font-size: 11px; }
+.guest-services .settings-editor-group__heading { justify-content: space-between; }
+.guest-services [role="status"] { color: var(--ss-text-muted); font-size: 12px; }

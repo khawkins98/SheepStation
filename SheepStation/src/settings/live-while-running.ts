@@ -14,7 +14,7 @@
 export type SectionKey =
   | "general" | "storage" | "display" | "input" | "sound" | "network" | "advanced" | "debug"
   | "compatibility" | "memory" | "pram" | "system-disk" | "work-disk" | "optical" | "shared-folder"
-  | "unclassic";
+  | "guest-services" | "unclassic";
 
 /**
  * How much of a section is usable while its Mac runs.
@@ -34,6 +34,7 @@ const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
   "system-disk": "needs-shutdown",
   "work-disk": "partly-live",
   optical: "partly-live",
+  "guest-services": "live",
   // Additional shared folders can be mounted/removed live; primary Host folder & Clipboard require shutdown.
   "shared-folder": "partly-live",
   storage: "needs-shutdown",

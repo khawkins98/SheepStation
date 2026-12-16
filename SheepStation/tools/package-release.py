@@ -1822,6 +1822,18 @@ def guest_tools_bundle_problems(bundle: Path, require_notice: bool = True) -> li
         elif wrec.rlen == 0:
             problems.append(f"Guest Tools template {wizard['name']} has no resource fork; "
                             "the wizard program was not built into it")
+        if manifest["disc_version"] >= 9 and wizard["artifact"] == "setup-guest-tools":
+            # The ordinary disc must never auto-launch. Only the verified wrapper
+            # variant opts in, and its short target must be the same application.
+            base = gt.apm_hfs_base(disc)
+            hidden = by_path.get(("Start Setup",))
+            if any(disc[base + 106:base + 122]):
+                problems.append("Guest Tools template has a nonempty AutoStart slot")
+            if (not hidden or not wrec or not hidden.fd_flags & 0x4000
+                    or hidden.ftype + hidden.creator != wcode
+                    or any(vol.read_fork(hidden, resource=r) != vol.read_fork(wrec, resource=r)
+                           for r in (False, True))):
+                problems.append("Guest Tools template needs a hidden Start Setup copy of the wizard")
     for component in manifest["components"]:
         for entry in component["files"]:
             path = (component["folder"], entry["name"])

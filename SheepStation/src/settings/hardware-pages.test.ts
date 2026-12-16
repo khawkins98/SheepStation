@@ -448,3 +448,44 @@ describe("focused hardware editors", () => {
   });
 
 });
+
+describe("Guest Services", () => {
+  const diskService = { token: "run", runtime: false, updates: false, depot: false, ready: true, mode: "info" as const, report: "/private/<report>" };
+  it("only offers access after a live handshake", () => {
+    for (const [running, ready] of [[false, true], [true, false]]) {
+      const html = renderHardwarePage(mac, running, "guest-services", { ...context, diskService: { ...diskService, ready } });
+      expect(html).not.toContain("guest-updates-insert");
+      expect(html).not.toContain("guest-runtime-insert");
+      expect(html).not.toContain("guest-disk-access");
+      expect(html).not.toContain("guest-disk-save");
+    }
+  });
+  it("shows whole-guest scope and allows recovery even after revocation", () => {
+    const html = renderHardwarePage(mac, true, "guest-services", { ...context, diskService: { ...diskService, mode: "off" } });
+    expect(html).toContain("every app");
+    expect(html).toContain("guest-depot-insert");
+    expect(html).toContain("guest-updates-insert");
+    expect(html).toContain("guest-runtime-insert");
+    const runtime = renderHardwarePage(mac, true, "guest-services",
+      { ...context, diskService: { ...diskService, runtime: true } });
+    expect(runtime).toContain("guest-runtime-eject");
+    expect(runtime).toContain("Sheep Workshop → System Updates");
+    expect(runtime).toContain("Open Installer");
+    expect(runtime).not.toContain("guest-updates-insert");
+    expect(runtime).not.toContain("guest-depot-insert");
+    const updates = renderHardwarePage(mac, true, "guest-services",
+      { ...context, diskService: { ...diskService, updates: true } });
+    expect(updates).toContain("guest-updates-eject");
+    expect(updates).toContain("Keep SheepPkg and Packages beside Sheep Update");
+    expect(updates).toContain("Click Update Now");
+    expect(updates).not.toContain("guest-depot-insert");
+    const mounted = renderHardwarePage(mac, true, "guest-services",
+      { ...context, diskService: { ...diskService, mode: "off", depot: true } });
+    expect(mounted).toContain("guest-depot-eject");
+    expect(mounted).not.toContain("guest-depot-insert");
+    expect(html).toContain('aria-pressed="true" data-action="guest-disk-access" data-mode="off"');
+    expect(html).toContain("guest-disk-save");
+    expect(html).not.toContain("<report>");
+    expect(html).toContain("&lt;report&gt;");
+  });
+});

@@ -53,6 +53,7 @@ import type { UnclassicView } from "./unclassic.ts";
 
 /** Library state the sections need to read, passed in rather than imported. */
 export interface SettingsRenderContext {
+  diskService?: import("./guest-services.ts").DiskService | null;
   /** Focused hardware pages share existing actions and runtime locks; the legacy
    * combined renderer remains available to older callers and its contract tests. */
   storageScope?: "system" | "work" | "recovery";

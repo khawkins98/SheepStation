@@ -590,6 +590,7 @@ describe("SheepStation surface tour", () => {
         ["sound", "Audio"],
         ["compatibility", "ROM & Compatibility"],
         ["advanced", "Advanced"],
+        ["guest-services", "Guest Services"],
         ["unclassic", "UnClassic"],
       ] as const;
       for (const [index, [key, title]] of sections.entries()) {
@@ -622,6 +623,10 @@ describe("SheepStation surface tour", () => {
         }
         expect(overflow.pixels).toBeLessThanOrEqual(1);
         await shoot(`07-${String(index + 1).padStart(2, "0")}-settings-${key}`, `Settings → ${title}`);
+        if (key === "guest-services") {
+          await expect($('.guest-services [role="status"]')).toHaveText("Off");
+          expect(await $('[data-action="guest-disk-access"]').isExisting()).toBe(false);
+        }
         if (key === "unclassic") {
           await expect($(".unclassic-page")).toExist();
         }

@@ -216,7 +216,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 8)
+        self.assertEqual(MANIFEST["disc_version"], 9)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -287,12 +287,12 @@ class Manifest(unittest.TestCase):
         self.assertEqual(files_by_name["Read Me"]["line_endings"], "cr")
 
         self.assertEqual(SYS_PRESET["name"], "System Preset")
-        self.assertEqual(SYS_PRESET["version"], 1)
+        self.assertEqual(SYS_PRESET["version"], 2)
         self.assertEqual(SYS_PRESET["folder"], "System Preset")
         self.assertEqual(SYS_PRESET["wizard_order"], 55)
         self.assertIs(SYS_PRESET["wizard_default"], False)
         self.assertEqual(SYS_PRESET["wizard_entry"], "System Preset")
-        self.assertEqual(SYS_PRESET["wizard_mode"], "interactive")
+        self.assertEqual(SYS_PRESET["wizard_mode"], "run")
         self.assertLessEqual(len(SYS_PRESET["description"]), gt.WIZARD_SUMMARY_MAX)
         preset_files = {f["name"]: f for f in SYS_PRESET["files"]}
         self.assertEqual(preset_files["System Preset"]["artifact"], "system-preset")
@@ -325,6 +325,11 @@ class Manifest(unittest.TestCase):
             self.assertEqual(desktop_files[jpg]["line_endings"], "binary")
 
         index_text = gt.wizard_index(MANIFEST).decode("ascii")
+        for component in MANIFEST["components"]:
+            if "wizard_order" in component:
+                text = component["wizard_summary"]
+                self.assertIn("|" + text + "\r", index_text)
+                self.assertLessEqual(len(component["name"] + " - " + text), 64)
         self.assertIn("ITEM|10|1|interactive|secure-web-certificate|", index_text)
         self.assertIn("ITEM|20|1|run|set-time-zone|Set Time Zone|Set Time Zone|Set Time Zone|-|",
                       index_text)
@@ -332,8 +337,8 @@ class Manifest(unittest.TestCase):
         self.assertIn("ITEM|40|1|run|shared-folder-helper|", index_text)
         self.assertIn("ITEM|45|0|interactive|desktop-setup|", index_text)
         self.assertIn("ITEM|50|0|run|guest-system-report|", index_text)
-        self.assertIn("ITEM|55|0|interactive|system-preset|", index_text)
-        self.assertIn("ITEM|60|0|interactive|get-classic-software|", index_text)
+        self.assertIn("ITEM|55|0|run|system-preset|", index_text)
+        self.assertIn("ITEM|60|0|run|get-classic-software|", index_text)
         self.assertNotIn("classic-web-starter", index_text)
 
     def test_guest_system_report_read_me_and_plan(self):
@@ -378,6 +383,8 @@ class Manifest(unittest.TestCase):
             self.assertIn(needle, str(cm.exception))
         bad(lambda m: m.update(schema="x/2"), "schema")
         bad(lambda m: m.update(disc_version=0), "disc_version")
+        for text in ("", "one|two", "bad\rrow", "x"*49, 3):
+            bad(lambda m: m["components"][0].update(wizard_summary=text), "wizard_summary")
         bad(lambda m: m["components"].append(dict(m["components"][0])), "duplicate component")
         bad(lambda m: m["components"][0].update(folder="x" * 32), "31")
         bad(lambda m: m["components"][0].update(folder="a:b"), "':'")
@@ -636,15 +643,15 @@ class Build(unittest.TestCase):
             "classic-web-starter": 2,
             "set-time-zone": 1,
             "sheepstation-printer": 1,
-            "hibernate": 1,
+            "hibernate": 2,
             "network-check": 1,
             "shared-folder-helper": 1,
             "desktop-setup": 1,
             "guest-system-report": 2,
-            "system-preset": 1,
-            "get-classic-software": 1,
+            "system-preset": 2,
+            "get-classic-software": 2,
             "sheepstation-settings": 1,
-            "webcam": 1,
+            "webcam": 2,
         })
         self.assertLessEqual(len(CERT["description"]), gt.WIZARD_SUMMARY_MAX)
         self.assertLessEqual(len(SYS_PRESET["description"]), gt.WIZARD_SUMMARY_MAX)
@@ -667,6 +674,12 @@ class Build(unittest.TestCase):
         self.assertTrue(files[("Desktop Setup", "SheepStation Arrival.jpg")].startswith(b"\xff\xd8\xff"))
         self.assertTrue(files[("Desktop Setup", "SheepStation Pale Moon.jpg")].startswith(b"\xff\xd8\xff"))
         self.assertTrue(files[("Desktop Setup", "SheepStation Silicon.jpg")].startswith(b"\xff\xd8\xff"))
+        disc = (bundle / gt.TEMPLATE_NAME).read_bytes()
+        base = gt.apm_hfs_base(disc)
+        self.assertEqual(disc[base+106:base+122], bytes(16))
+        self.assertTrue(self._fd_flags(disc, ("Start Setup",)) & 0x4000)
+        self.assertFalse(self._fd_flags(disc, ("Setup Guest Tools",)) & 0x4000)
+        self.assertEqual(files[("Start Setup",)], files[("Setup Guest Tools",)])
         self.assertIn(("Setup Guest Tools",), files)
         self.assertIn(("Guest Tools Index",), files)
         self.assertIn(("Guest System Report", "Guest System Report"), files)
@@ -684,7 +697,7 @@ class Build(unittest.TestCase):
         self.assertIn(b"*PageSize ArchE/", arch_ppd)
         self.assertIn(("SheepStation Printer", "Read Me"), files)
         self.assertNotIn(b"\n", files[("SheepStation Printer", "Read Me")])
-        self.assertIn(b"ITEM|28|1|interactive|hibernate|", files[("Guest Tools Index",)])
+        self.assertIn(b"ITEM|28|1|run|hibernate|", files[("Guest Tools Index",)])
         self.assertIn(("Hibernate", "Setup Hibernate"), files)
         self.assertIn(("Hibernate", "SheepStation Hibernate"), files)
         self.assertIn(("Hibernate", "Read Me"), files)
@@ -693,8 +706,8 @@ class Build(unittest.TestCase):
         self.assertIn(b"ITEM|40|1|run|shared-folder-helper|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|45|0|interactive|desktop-setup|", files[("Guest Tools Index",)])
         self.assertIn(b"ITEM|50|0|run|guest-system-report|", files[("Guest Tools Index",)])
-        self.assertIn(b"ITEM|55|0|interactive|system-preset|", files[("Guest Tools Index",)])
-        self.assertIn(b"ITEM|60|0|interactive|get-classic-software|", files[("Guest Tools Index",)])
+        self.assertIn(b"ITEM|55|0|run|system-preset|", files[("Guest Tools Index",)])
+        self.assertIn(b"ITEM|60|0|run|get-classic-software|", files[("Guest Tools Index",)])
         self.assertIn(("Get Classic Software", "Get Classic Software"), files)
         self.assertIn(b"Devices -> Optical Drive -> Software Library...",
                       files[("Get Classic Software", "Read Me")])

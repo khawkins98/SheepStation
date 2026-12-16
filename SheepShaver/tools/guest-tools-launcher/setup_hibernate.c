@@ -8,6 +8,7 @@
  * 3. Prompts the user to restart Mac OS 9 so Special -> Hibernate appears in Finder.
  */
 #include "guest_tools_common.h"
+#include "restart_request.h"
 
 #include <stdio.h>
 
@@ -218,6 +219,7 @@ int main(void)
                 gt_alert(kAlertStopAlert, "\pCould not remove \"SheepStation Hibernate\".", expl_p);
                 return 1;
             }
+            if (gt_defer_restart()) return 0;
             gt_alert(kAlertNoteAlert,
                      "\p\"SheepStation Hibernate\" removed.",
                      "\pRestart this Mac so Finder loads without the extension.");
@@ -235,6 +237,7 @@ int main(void)
         return 1;
     }
 
+    if (gt_defer_restart()) return 0;
     gt_alert(kAlertNoteAlert,
              "\p\"SheepStation Hibernate\" installed.",
              "\pRestart this Mac once to add \"Hibernate\" to Finder's Special menu.");

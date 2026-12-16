@@ -6,6 +6,7 @@ export function workspaceIcon(item: string, size = 18): string {
     "system-disk": '<path d="m6 4-3 11v5h18v-5L18 4ZM3 15h18M6 18h7m4 0h1"/>',
     "work-disk": '<path d="m6 4-3 11v5h18v-5L18 4ZM3 15h18M6 18h7m4 0h1"/>',
     optical: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="m6 6 2 2m8 8 2 2"/>',
+    "guest-services": '<path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5ZM8 12l3 3 5-6"/>',
     "shared-folder": '<path d="M3 7V5h7l2 3h9v12H3ZM3 8h9"/>',
     unclassic: '<path d="M8.5 7.5a3.5 3.5 0 0 1 7 0c0 1.2.4 2.2 1 3.3 1.5 2.4 1.6 5.4.2 7.3-.9 1.2-2.6 1.7-4.7 1.7s-3.8-.5-4.7-1.7c-1.4-1.9-1.3-4.9.2-7.3.6-1.1 1-2.1 1-3.3Z"/><path d="M7.7 10.5C5.2 11.4 3.6 13.4 3.5 15.5c1.5.2 2.8-.4 3.7-1.5M16.3 10.5c2.5.9 4.1 2.9 4.2 5-1.5.2-2.8-.4-3.7-1.5M8.5 19.8 6 21.5h3.5M15.5 19.8l2.5 1.7h-3.5"/><path d="M10.4 8.3h3.2L12 10.6Z" fill="currentColor" stroke="none"/><circle cx="10.4" cy="6.4" r="0.6" fill="currentColor" stroke="none"/><circle cx="13.6" cy="6.4" r="0.6" fill="currentColor" stroke="none"/>',
     input: '<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M6 10h1m4 0h1m4 0h1M6 14h1m4 0h1m4 0h1M7 17h10"/>',

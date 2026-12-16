@@ -1,3 +1,4 @@
+import { renderGuestServices } from "./guest-services.ts";
 import { MIN_UNCLASSIC_RAM_MB, renderRamOptions, renderRamHelp } from "./ram-choice.ts";
 /** Focused editors for the item/value settings list, using the existing save actions. */
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
@@ -186,6 +187,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
         <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}
       ${renderGuestToolsGroup(vm, running, context.guestTools)}`;
+    case "guest-services": return renderGuestServices(context.diskService, running);
     case "shared-folder": {
       const primary = getPref("extfs");
       const hasPrimary = Boolean(primary && primary !== "false");

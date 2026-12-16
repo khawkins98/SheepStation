@@ -116,7 +116,7 @@ describe("bounded admission wait (#2979)", () => {
     expect(mainTs).toMatch(/await noteAdmissionTimeout\(id\);\s*guestVmRuntimeStatusByVm\.clear\(id\);/);
     expect(mainTs).toContain('"get_launch_admission_timeout"');
     // A new Start clears the refusal so the next stop is judged on its own.
-    expect(mainTs).toMatch(/async function startMac\(id: string\): Promise<void> \{\s*if \(id\) admissionTimeoutByVm\.delete\(id\);/);
+    expect(mainTs).toMatch(/async function startMac\(id: string, insertAfterInstall\?: SetupDisc\): Promise<void> \{\s*if \(id\) admissionTimeoutByVm\.delete\(id\);/);
     expect(mainTs).toMatch(/started: \(id\) => \{ admissionTimeoutByVm\.delete\(id\); \}/);
     expect(mainTs).toMatch(/if \(!refused\) \{\s*admissionTimeoutByVm\.delete\(id\);/);
   });

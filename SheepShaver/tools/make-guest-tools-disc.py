@@ -182,6 +182,11 @@ def validate_manifest(m):
         for key in ("name", "description"):
             if not isinstance(c.get(key), str) or not c[key].strip():
                 raise ManifestError(f"{cid}: {key} is required")
+        if "wizard_summary" in c:
+            summary = c["wizard_summary"]
+            if (not isinstance(summary, str) or not summary or "wizard_order" not in c
+                    or summary != _sanitize_summary(summary, limit=48)):
+                raise ManifestError(f"{cid}: expected a short printable wizard_summary")
         ver = c.get("version")
         if not isinstance(ver, int) or isinstance(ver, bool) or ver < 1:
             raise ManifestError(f"{cid}: version must be an integer >= 1")
@@ -358,7 +363,7 @@ def wizard_index(m):
         ):
             _check_wizard_field(f"{c['id']}: {label}", val)
         name_ascii = "".join(ch for ch in c["name"] if 0x20 <= ord(ch) <= 0x7E).strip()
-        summary = _sanitize_summary(c["description"])
+        summary = c.get("wizard_summary") or _sanitize_summary(c["description"])
         lines.append(
             f"ITEM|{c['wizard_order']}|{1 if c['wizard_default'] else 0}|{c['wizard_mode']}|"
             f"{c['id']}|{name_ascii}|{c['folder']}|{c['wizard_entry']}|{applies}|{summary}"
@@ -507,6 +512,15 @@ def plan_files(m, manifest_dir, artifacts, host_mode, der, timezone=None):
             check_macbinary(wdata, wizard["type"], wizard["creator"], wpath)
             wdata = apply_macbinary_icon_flags(wdata)
             out.append(("", wizard["name"], "macbinary", wdata, wizard["type"], wizard["creator"]))
+            # Classic CD AutoStart accepts at most eleven bytes. Keep the descriptive
+            # Finder name and hide the short launch target. Only the opted-in wrapper
+            # adds the boot-block request, never this template or a manual insertion.
+            if m["disc_version"] >= 9 and wizard["artifact"] == "setup-guest-tools":
+                hidden = bytearray(wdata)
+                hidden[73] |= 0x40
+                hidden[122:124] = bytes([129, 129])
+                hidden[124:126] = _macbinary_crc16(hidden[:124]).to_bytes(2, "big")
+                out.append(("", "Start Setup", "macbinary", bytes(hidden), wizard["type"], wizard["creator"]))
     for c in m["components"]:
         for f in c["files"]:
             ftype, creator = f["type"], f["creator"]

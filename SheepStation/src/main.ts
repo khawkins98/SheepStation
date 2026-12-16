@@ -73,6 +73,11 @@ import {
 } from "./shared/print-actions.ts";
 import {
   guestToolsInsertedMessage,
+  GuestToolsAfterInstall,
+  offerGuestToolsAtFinish,
+  offerUpdatesAtFinish,
+  setupDiscChoices,
+  type SetupDisc,
   guestToolsReadiness,
   shouldPromptGuestTools,
   type GuestToolsStatus,
@@ -198,7 +203,7 @@ import { renderDropZone } from "./shared/drop-zone.ts";
 import { offersUnclassic, wantsUnclassic, unclassicStep, type Kit } from "./shared/wizard-unclassic.ts";
 import { attachUnclassicSettingsWindow, UNCLASSIC_PENDING_CLOSE_MESSAGE } from "./shared/unclassic-settings.ts";
 import { renderWizardNav, setupStepOrder, setupStepMove, setupCanRevisit } from "./shared/wizard-chrome.ts";
-import { askConfirm, askText } from "./shared/ask.ts";
+import { askConfirm, askText, renderConfirmActions } from "./shared/ask.ts";
 import { offerCopy, renderOfferActions, runSoftwareUpdateOffers, type OfferAnswer, type ScheduleOffer } from "./shared/software-update-offer.ts";
 import { canRestartMac, powerActions } from "./shared/power-actions.ts";
 import { releaseChord } from "./shared/release-chord.ts";
@@ -218,6 +223,7 @@ import { renameOutcome } from "./shared/rename.ts";
 import { bindMatchDeviceDisplay, customScreenPreference } from "./settings/custom-resolution.ts";
 import { normalizeCpuClockMhz } from "./settings/cpu-clock.ts";
 import { normalizeDiskTransferMode } from "./settings/disk-transfer-mode.ts";
+import { diskSummary, RUNTIME_STEPS, UPDATE_STEPS, type DiskService } from "./settings/guest-services.ts";
 import { hardwareSummary, renderHardwarePage, unclassicSummary } from "./settings/hardware-pages.ts";
 import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
@@ -326,6 +332,7 @@ const ALL_SETTINGS_SECTIONS = [
   ["system-disk", "Drive 1 · System Disk", "▤", "Hardware"],
   ["work-disk", "Drive 2 · Work Disk", "▤", "Hardware"],
   ["optical", "CD/DVD", "◎", "Hardware"],
+  ["guest-services", "Guest Services", "◇", "Connectivity"],
   ["shared-folder", "Shared Folders", "▱", "Connectivity"],
   ["input", "Mouse & Keyboard", "↖", "Hardware"],
   ["network", "Networking", "⇄", "Connectivity"],
@@ -340,6 +347,32 @@ const ALL_SETTINGS_SECTIONS = [
 ] as const;
 
 /** The sections this user can reach. Diagnostics is developer-only. */
+// Each configuration window is bound to one Mac. Ignore late replies from older polls.
+let diskService: DiskService | null | undefined;
+let diskRequest = 0;
+async function refreshDiskService(id: string, action?: string, token?: string, folder?: string) {
+  const request = ++diskRequest;
+  let next: DiskService | null = null;
+  try {
+    if (runningVmIds.has(id)) {
+      next = await invoke<DiskService | null>("guest_services_status", { id, action, token, folder });
+      if (action === "save") showToast("Saved SheepDisk.txt", "success");
+    }
+  } catch (error) {
+    if (action) {
+      showToast(String(error), "error");
+      return;
+    }
+  }
+  if (request !== diskRequest || id !== selectedVmId || JSON.stringify(next) === JSON.stringify(diskService)) return;
+  diskService = next;
+  if (settingsSection === "guest-services") render();
+  else {
+    const label = document.querySelector('[data-section="guest-services"] small');
+    if (label) label.textContent = diskSummary(next, runningVmIds.has(id));
+  }
+}
+
 function settingsSections(): ReadonlyArray<readonly [string, string, string, string]> {
   return ALL_SETTINGS_SECTIONS.filter(([key]) => key !== "debug" || developerToolsEnabled);
 }
@@ -765,7 +798,7 @@ async function restoreSnapshotAndMarkRunning(
   }
 }
 
-async function startMac(id: string): Promise<void> {
+async function startMac(id: string, insertAfterInstall?: SetupDisc): Promise<void> {
   if (id) admissionTimeoutByVm.delete(id);
   if (id && !pendingStarts.has(id) && !snapshotBusyByVm.has(id)) {
     pendingStarts.add(id);
@@ -802,7 +835,8 @@ async function startMac(id: string): Promise<void> {
           (selected.exchange_disk || selected.runtime_optical_media)) {
         showToast("Attached media uses the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.", "info", 9000);
       }
-      await invoke("launch_vm", { id, envVars });
+      const runId = await invoke<number>("launch_vm", { id, envVars });
+      if (insertAfterInstall) toolsAfterInstall.arm(id, runId, insertAfterInstall);
       // `spawn_vm` can mutate the persisted profile at launch (for example, forgetting a
       // Guest Tools disc left in the tray from the prior session so the ROM does not boot
       // from it). Reload `vms` before syncing chrome so the UI and SDL3 Drive menu reflect
@@ -1140,6 +1174,7 @@ const machineTypeStatusByVm = new Map<string, MachineTypeStatus>();
 const machineTypeStatusSeq = new Map<string, number>();
 const sdl3GuestToolsStatusPending = new Set<string>();
 const guestToolsPromptedThisSession = new Set<string>();
+const toolsAfterInstall = new GuestToolsAfterInstall();
 let guestToolsPromptOpen = false;
 
 function invalidateMachineTypeStatus(vmId: string): void {
@@ -1221,6 +1256,7 @@ async function refreshGuestToolsStatus(vmId: string, rerender = true): Promise<G
  * already active so it never interrupts another dialog.
  */
 function maybePromptGuestTools(vmId: string): void {
+  if (toolsAfterInstall.pending(vmId)) return;
   if (import.meta.env.VITE_SILICONSHEEP_UI_TEST === "1") return;
   if (isSettingsWindow || isAssistantWindow || currentView !== "library") return;
   if (guestToolsPromptOpen || storageBusy || document.querySelector(".modal-overlay")) return;
@@ -1307,21 +1343,62 @@ function guestToolsReadinessFor(vm: VmProfile) {
  * Insert Guest Tools: the backend builds (or reuses) this host's disc and puts it in the running
  * Mac's drive through the same runtime insert the Software Library uses.
  */
-async function insertGuestTools(id: string): Promise<void> {
+async function insertGuestTools(id: string, expectedRunId?: number): Promise<void> {
+  // A manual insertion supersedes any pending first-start request.
+  toolsAfterInstall.clear(id);
   await withStorageBusy(id, "Inserting Guest Tools…", async () => {
     try {
-      const updated = await invoke<VmProfile>("insert_guest_tools", { id });
+      const updated = await invoke<VmProfile>("insert_guest_tools", { id, expectedRunId });
       const status = await reloadGuestToolsStatus(id, false) ?? guestToolsStatusByVm.get(id);
       if (updated.runtime_optical_media) {
         saveDiscTitle(updated.runtime_optical_media, status?.volumeName || "SheepStation Guest Tools");
       }
       vms = await loadVms();
       await emit("vm-updated", { id });
-      showToast(guestToolsInsertedMessage(status), "success", 10000);
+      showToast(expectedRunId && (status?.discVersion ?? 0) >= 9
+        ? "Guest Tools inserted. If the wizard doesn’t open, double-click Setup Guest Tools on the disc."
+        : guestToolsInsertedMessage(status), "success", 10000);
     } catch (err) {
       showToast(`Could not insert Guest Tools. ${err}`, "error", 10000);
     }
   }, "Preparing the Guest Tools disc for this Mac.");
+}
+
+async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "depot", insert: boolean,
+                                  token?: string, expectedRunId?: number): Promise<void> {
+  const name = { updates: "Sheep Updates", depot: "Sheep Depot", runtime: "runtime installer" }[kind];
+  try {
+    // First start runs in the Library, which has no Settings poll. Capture the
+    // session before the picker so a restart invalidates the user's selection.
+    if (!token) {
+      const session = await invoke<DiskService | null>("guest_services_status", { id });
+      if (!session?.ready) throw new Error("Check Guest Services in Mac Settings. Shared Folders must be disconnected.");
+      token = session.token;
+    }
+    const mac = vms.find(vm => vm.id === id);
+    if (!mac) return;
+    // The target witness confirms the version, but cannot identify the language.
+    if (insert && kind === "runtime" && !await askConfirm({
+      id: "runtime-media-confirm",
+      title: `Is “${mac.name}” running English Mac OS 9.2.2?`,
+      body: `<p>Choose your private <strong>System Profile</strong> or <strong>Sheep Workshop</strong> disc. Every application in this Mac can read it.</p>
+        <p>Keep a backup made while the Mac was shut down. If you need one, cancel and use Guest Services later.</p>
+        <p>Inserting the disc starts no installation. You decide whether to update CarbonLib or run Apple’s AppleScript installer, review its license and restart.</p>`,
+      confirmLabel: "Yes, Choose Disc…",
+      busy: () => storageBusy,
+    })) return;
+    const source = insert ? await openDialog({ title: `Choose a trusted ${name} disc for ${mac.name}`,
+      multiple: false, filters: [{ name, extensions: ["dsk"] }] }) : null;
+    if (insert && typeof source !== "string") return;
+    await invoke("guest_depot", { id, kind, token, source, expectedRunId });
+    await emit("vm-updated", { id });
+    if (selectedVmId === id) await refreshDiskService(id);
+    if (insert && kind === "runtime") showToast(RUNTIME_STEPS, "success", 25000);
+    else if (insert && kind === "updates") showToast(UPDATE_STEPS, "success", 25000);
+    else showToast(`${name} ${insert ? "inserted" : "ejected"}`, "success");
+  } catch (error) {
+    showToast(`Could not ${insert ? "insert" : "eject"} ${name}. ${error}`, "error", 12000);
+  }
 }
 
 function saveDiscTitle(path: string, title: string): void {
@@ -3551,7 +3628,7 @@ async function openMacSettings(
     // Allow for the native title bar (32 points on the measured macOS host)
     // so all ordinary 40-point rows fit without relying on a bare viewport. Smaller
     // windows retain independent scrollers instead of shrinking the controls.
-    width: 780, height: 768, minWidth: 700, minHeight: 460,
+    width: 780, height: 808, minWidth: 700, minHeight: 460,
     resizable: true, center: true,
   });
   void win.once("tauri://created", () => {
@@ -4382,9 +4459,11 @@ function renderSettings(): string {
       sections: settingsSections(), chosen: settingsSection,
       summary: (section) => section === "unclassic"
         ? unclassicSummary(vm, runtimeAvailable)
-        : hardwareSummary(vm, section, discLabelFor),
+        : section === "guest-services"
+          ? diskSummary(diskService, runningVmIds.has(vm.id))
+          : hardwareSummary(vm, section, discLabelFor),
       content: (section) => renderHardwarePage(vm, runningVmIds.has(vm.id), section, {
-        developerTools: developerToolsEnabled, mediaCheck: settingsMediaCheck,
+        diskService, developerTools: developerToolsEnabled, mediaCheck: settingsMediaCheck,
         backups: vmBackups, debugEnvVars: getDebugEnvVars, discLabelFor,
         writableVolumes: writableVolumesFor(vm.id), guestVmRuntimeStatus: guestVmRuntimeStatusByVm.value(vm.id),
         sheepsslEngine: engineStatus ? Boolean(engineStatus.found && engineStatus.sheepssl) : null,
@@ -6727,25 +6806,46 @@ async function handleAction(e: Event) {
       if (id) {
         const vm = vms.find((candidate) => candidate.id === id);
         const native = vm?.storage_topology === "native-separate-v1";
-        if (!await askConfirm({
+        const status = native ? await refreshGuestToolsStatus(id, false) : null;
+        const offer = vm && offerGuestToolsAtFinish(vm, status);
+        const updates = vm && offerUpdatesAtFinish(vm, status);
+        let insertAfterInstall: SetupDisc | undefined;
+        const confirmLabel = native ? "Eject CD & Start Mac" : "Finish Installation";
+        const confirmed = await openModal<boolean>({
           id: "mark-installed-confirm",
           title: native ? "Installation complete?" : "Finish installation?",
-          confirmLabel: native ? "Eject CD & Start Mac" : "Finish Installation",
           opener: target,
+          cancelValue: false,
           busy: () => storageBusy,
-          body: native
+          body: (native
             ? `<p>If Mac OS has finished installing, eject the installer CD?</p>
-               <p>This Mac will start from its own disk. You can insert the installer again for repairs.</p>`
+               <p>This Mac will start from its own disk. You can insert the installer again for repairs.</p>
+               ${setupDiscChoices(!!offer, !!updates, status?.discVersion ?? 0)}`
             : `<p>Continue after installation has finished and you have shut down inside Mac OS.</p>
-               <p>SheepStation backs up this Mac's disk before switching to the installed system.</p>`,
-        })) break;
+               <p>SheepStation backs up this Mac's disk before switching to the installed system.</p>`)
+            + renderConfirmActions({ confirmLabel }),
+          onSubmit: (shell) => shell.resolveWith(true),
+          wire: (shell) => {
+            for (const choice of ["tools", "updates", "runtime", "skip"] as const) {
+              const input = shell.query<HTMLInputElement>(`input[name="setup-disc"][value="${choice}"]`);
+              input?.addEventListener("change", () => {
+                if (input.checked) insertAfterInstall = choice === "skip" ? undefined : choice;
+              });
+            }
+            return wireModalChoice(shell, "confirm", true);
+          },
+        });
+        if (!confirmed) break;
         try {
           await invoke("mark_vm_installed", { id });
+          // The dialog already offered setup, even when skipped. Count it
+          // only after successful ejection and before launch can refresh tool status.
+          if (offer || updates) guestToolsPromptedThisSession.add(id);
           vms = await loadVms();
           // Publish the ejected state even if the user cancels the normal graphics/start prompt.
           render();
           if (native) {
-            await startMac(id);
+            await startMac(id, insertAfterInstall);
           } else {
             showToast("Disk backed up. Start this Mac to use Mac OS.", "success");
           }
@@ -7031,6 +7131,31 @@ async function handleAction(e: Event) {
       }
       break;
 
+    case "guest-runtime-insert":
+    case "guest-runtime-eject":
+    case "guest-updates-insert":
+    case "guest-updates-eject":
+    case "guest-depot-insert":
+    case "guest-depot-eject": {
+      if (selectedVmId && diskService?.ready) {
+        const kind = action.startsWith("guest-runtime") ? "runtime" : action.startsWith("guest-updates") ? "updates" : "depot";
+        await changeSoftwareDisc(selectedVmId, kind, action.endsWith("-insert"), diskService.token);
+      }
+      break;
+    }
+    case "guest-disk-access":
+    case "guest-disk-save": {
+      const id = selectedVmId;
+      const token = diskService?.token;
+      if (!id || !token) break;
+      if (action === "guest-disk-save") {
+        const folder = await openDialog({ title: "Save SheepDisk.txt in Folder", directory: true, multiple: false });
+        if (typeof folder === "string") await refreshDiskService(id, "save", token, folder);
+      } else {
+        await refreshDiskService(id, target.dataset.mode, token);
+      }
+      break;
+    }
     case "pick-setting-extfs": {
       const folderResult = await openDialog({ title: "Select Shared Folder", directory: true, multiple: false });
       const folderPath = typeof folderResult === "string" ? folderResult : null;
@@ -8143,6 +8268,7 @@ const runningPoller = new RunningPoller({
   effects: {
     started: (id) => { admissionTimeoutByVm.delete(id); },
     stopped: async (id) => {
+      toolsAfterInstall.clear(id);
       await noteAdmissionTimeout(id);
       guestVmRuntimeStatusByVm.clear(id);
       launchQueueByVm.delete(id);
@@ -9176,7 +9302,11 @@ async function init() {
       });
     }
     statusPollInterval = setInterval(pollRunningStatus, 2000);
-    writableVolumesPollInterval = setInterval(() => { if (["storage", "work-disk", "system-disk"].includes(settingsSection)) void refreshWritableVolumesAndRender(settingsVmId); }, 3000);
+    void refreshDiskService(settingsVmId);
+    writableVolumesPollInterval = setInterval(() => {
+      void refreshDiskService(settingsVmId);
+      if (["storage", "work-disk", "system-disk"].includes(settingsSection)) void refreshWritableVolumesAndRender(settingsVmId);
+    }, 3000);
     return;
   }
 
@@ -9287,7 +9417,22 @@ async function init() {
 
   listen("vm-updated", async (event) => {
     const updatedId = (event.payload as { id?: string })?.id;
-    const setup = event.payload as { created?: boolean; setupError?: string };
+    const setup = event.payload as { created?: boolean; setupError?: string; reason?: string; runId?: number };
+    if (updatedId && setup.reason === "native-target-confirmed") {
+      toolsAfterInstall.confirmed(updatedId, setup.runId,
+        () => !!storageBusy || !!document.querySelector(".modal-overlay"),
+        (run, disc) => {
+          guestToolsPromptedThisSession.add(updatedId);
+          if (disc === "tools") void insertGuestTools(updatedId, run);
+          else void changeSoftwareDisc(updatedId, disc, true, undefined, run);
+        },
+        (disc) => {
+          guestToolsPromptedThisSession.add(updatedId);
+          showToast(disc !== "tools"
+            ? "Setup timed out. Choose a disc in Mac Settings → Guest Services."
+            : "Guest Tools setup timed out. Choose Insert Guest Tools when you’re ready.", "error", 10000);
+        });
+    }
     if (setup.created && updatedId) selectedVmId = updatedId;
     if (setup.setupError) { errorBanner = setup.setupError; errorBannerVmId = updatedId || null; }
     if (updatedId) vmMediaHealth.delete(updatedId);
@@ -9305,6 +9450,7 @@ async function init() {
   listen("vm-samepid-restarted", async (event) => {
     const payload = event.payload as { id?: string; runId?: number };
     if (payload?.id) {
+      toolsAfterInstall.clear(payload.id);
       invalidateMachineTypeStatus(payload.id);
       try {
         const runs = await invoke<Record<string, { runId: number }>>("get_vm_launch_times");

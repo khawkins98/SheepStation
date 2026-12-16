@@ -10180,7 +10180,7 @@ mod tests {
 
 
     fn fake_running_vm(child: std::process::Child, lease: StorageLock) -> crate::RunningVm {
-        crate::RunningVm { child, _companion: None, unclassic_disk_attached: false, startup_sound:None, console_transport: ConsoleTransport::Sdl3, launched_at_ms:0,
+        crate::RunningVm { child, _companion: None, unclassic_disk_attached: false, guest_services:None, startup_sound:None, console_transport: ConsoleTransport::Sdl3, launched_at_ms:0,
             run_id: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
             rpc:None, rpc_borrowed:false, managed_by_sheep:false, rom_selection:None,
             _storage_lock:lease, env_vars:None, resolved_machine_type:None,
