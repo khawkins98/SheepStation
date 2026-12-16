@@ -33,7 +33,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -48,10 +50,6 @@
 #include "debug.h"
 
 #define NON_BLOCKING_IO 0
-
-#if defined __linux__
-#define USE_ABSTRACT_NAMESPACES 1
-#endif
 
 
 /* ====================================================================== */
@@ -173,40 +171,119 @@ int rpc_connection_busy(rpc_connection_t *connection)
   return connection && connection->status == RPC_STATUS_BUSY;
 }
 
-// Prepare socket path for addr.sun_path[]
-static int _rpc_socket_path(char **pathp, const char *ident)
+// Resolve the per-user socket directory without creating or modifying it.
+// Prefers a validated owner-only $XDG_RUNTIME_DIR/sheepshaver-rpc, otherwise
+// falls back to /tmp/sheepshaver-rpc-<euid>.
+static int _rpc_resolve_socket_dir(char *dir_out, size_t dir_cap)
 {
-  int i, len;
-  len = strlen(ident);
+  if (dir_out == NULL || dir_cap == 0)
+    return -1;
 
-  if (pathp == NULL)
-	return 0;
+  const uid_t euid = geteuid();
+  const char *xdg = getenv("XDG_RUNTIME_DIR");
+  if (xdg != NULL && xdg[0] == '/') {
+    char xdg_clean[PATH_MAX];
+    size_t xdg_len = strlen(xdg);
+    while (xdg_len > 1 && xdg[xdg_len - 1] == '/')
+      --xdg_len;
+    if (xdg_len < sizeof(xdg_clean)) {
+      memcpy(xdg_clean, xdg, xdg_len);
+      xdg_clean[xdg_len] = '\0';
+      struct stat xdg_st;
+      if (lstat(xdg_clean, &xdg_st) == 0 &&
+          S_ISDIR(xdg_st.st_mode) &&
+          xdg_st.st_uid == euid &&
+          (xdg_st.st_mode & 077) == 0) {
+        int n = snprintf(dir_out, dir_cap, "%s/sheepshaver-rpc", xdg_clean);
+        if (n < 0 || (size_t)n >= dir_cap)
+          return -1;
+        return 0;
+      }
+    }
+  }
 
-  char *path;
-#if USE_ABSTRACT_NAMESPACES
-  const int len_bias = 1;
-  if ((path = (char *)malloc(len + len_bias + 1)) == NULL)
-	return 0;
-  path[0] = 0;
-  strcpy(&path[len_bias], ident);
-#else
-  const int len_bias = 5;
-  if ((path = (char *)malloc(len + len_bias + 1)) == NULL)
-	return 0;
-  strcpy(path, "/tmp/");
-  for (i = 0; i < len; i++) {
+  int n = snprintf(dir_out, dir_cap, "/tmp/sheepshaver-rpc-%lu", (unsigned long)euid);
+  if (n < 0 || (size_t)n >= dir_cap)
+    return -1;
+  return 0;
+}
+
+// Verify an existing socket directory is a real directory owned by EUID
+// with no group/world access bits (never a symlink).
+static int _rpc_verify_socket_dir(const char *dir)
+{
+  struct stat st;
+  if (lstat(dir, &st) != 0)
+    return -1;
+  if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) != 0)
+    return -1;
+  return 0;
+}
+
+// Create (0700) and verify the per-user socket directory, failing closed if
+// the path is a symlink, owned by another UID, or group/world accessible.
+static int _rpc_ensure_socket_dir(char *dir_out, size_t dir_cap)
+{
+  if (_rpc_resolve_socket_dir(dir_out, dir_cap) != 0)
+    return -1;
+  if (mkdir(dir_out, 0700) != 0 && errno != EEXIST)
+    return -1;
+  if (_rpc_verify_socket_dir(dir_out) != 0)
+    return -1;
+  return 0;
+}
+
+const char *rpc_connection_socket_path(const rpc_connection_t *connection)
+{
+  return connection ? connection->socket_path : NULL;
+}
+
+// Prepare socket path for addr.sun_path[] inside the per-user 0700 directory.
+static int _rpc_socket_path(char **pathp, const char *ident, char *dir_out, size_t dir_cap, bool create_dir)
+{
+  if (pathp == NULL || ident == NULL || ident[0] == '\0')
+    return 0;
+  if (strcmp(ident, ".") == 0 || strstr(ident, "..") != NULL)
+    return 0;
+
+  if (create_dir) {
+    if (_rpc_ensure_socket_dir(dir_out, dir_cap) != 0)
+      return 0;
+  } else {
+    if (_rpc_resolve_socket_dir(dir_out, dir_cap) != 0)
+      return 0;
+    struct stat st;
+    if (lstat(dir_out, &st) == 0) {
+      if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) != 0)
+        return 0;
+    } else if (errno != ENOENT) {
+      return 0;
+    }
+  }
+
+  const size_t dir_len = strlen(dir_out);
+  const size_t ident_len = strlen(ident);
+  const size_t total_len = dir_len + 1 + ident_len;
+  struct sockaddr_un dummy_addr;
+  if (total_len == 0 || total_len >= sizeof(dummy_addr.sun_path))
+    return 0;
+
+  char *path = (char *)malloc(total_len + 1);
+  if (path == NULL)
+    return 0;
+  memcpy(path, dir_out, dir_len);
+  path[dir_len] = '/';
+  for (size_t i = 0; i < ident_len; i++) {
     char ch = ident[i];
     if (ch == '/')
       ch = '_';
-    path[len_bias + i] = ch;
+    path[dir_len + 1 + i] = ch;
   }
-#endif
-  len += len_bias;
-  path[len] = '\0';
+  path[total_len] = '\0';
   if (*pathp)
-	free(*pathp);
+    free(*pathp);
   *pathp = path;
-  return len;
+  return (int)total_len;
 }
 
 // Initialize server-side RPC system
@@ -217,6 +294,7 @@ rpc_connection_t *rpc_init_server(const char *ident)
   rpc_connection_t *connection;
   struct sockaddr_un addr;
   socklen_t addr_len;
+  char socket_dir[PATH_MAX];
 
   if (ident == NULL)
 	return NULL;
@@ -227,6 +305,7 @@ rpc_connection_t *rpc_init_server(const char *ident)
   connection->type = RPC_CONNECTION_SERVER;
   connection->status = RPC_STATUS_IDLE;
   connection->socket = -1;
+  connection->socket_path = NULL;
   connection->server_thread_active = 0;
   connection->callbacks = NULL;
   connection->n_callbacks = 0;
@@ -241,10 +320,20 @@ rpc_connection_t *rpc_init_server(const char *ident)
 
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
-  connection->socket_path = NULL;
-  addr_len = _rpc_socket_path(&connection->socket_path, ident);
-  memcpy(&addr.sun_path[0], connection->socket_path, addr_len);
-  addr_len += sizeof(struct sockaddr_un) - sizeof(addr.sun_path);
+  int path_len = _rpc_socket_path(&connection->socket_path, ident, socket_dir, sizeof(socket_dir), true);
+  if (path_len <= 0 || (size_t)path_len >= sizeof(addr.sun_path)) {
+	close(connection->server_socket);
+	free(connection->socket_path);
+	free(connection);
+	return NULL;
+  }
+  memcpy(&addr.sun_path[0], connection->socket_path, (size_t)path_len + 1);
+  addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)path_len + 1);
+
+  // Only reclaim a stale socket inode after the 0700 directory passed verification.
+  struct stat sock_st;
+  if (lstat(connection->socket_path, &sock_st) == 0 && S_ISSOCK(sock_st.st_mode))
+	unlink(connection->socket_path);
 
   if (bind(connection->server_socket, (struct sockaddr *)&addr, addr_len) < 0) {
 	perror("server bind");
@@ -259,9 +348,8 @@ rpc_connection_t *rpc_init_server(const char *ident)
   // Design reference: `insidegui/VirtualBuddy`
   // `VirtualCore/Source/Security/ServiceTunnelSecurity.swift`
   // (Guilherme Rambo, `8534c995fe`, Tier 2 BSD-2-Clause), verified against
-  // local `console_frame.rs` parity; locally adapted to chmod the retained
-  // `/tmp/sheepshaver-<pid>` UDS path directly while leaving Linux abstract-
-  // namespace sockets untouched.
+  // local `console_frame.rs` parity; locally adapted to chmod the per-user
+  // UDS path directly after retiring Linux abstract namespaces.
   if (connection->socket_path && connection->socket_path[0] != '\0') {
 	if (chmod(connection->socket_path, 0600) < 0) {
 	  perror("server chmod");
@@ -294,6 +382,7 @@ rpc_connection_t *rpc_init_client(const char *ident)
   rpc_connection_t *connection;
   struct sockaddr_un addr;
   socklen_t addr_len;
+  char socket_dir[PATH_MAX];
 
   if (ident == NULL)
 	return NULL;
@@ -303,6 +392,7 @@ rpc_connection_t *rpc_init_client(const char *ident)
 	return NULL;
   connection->type = RPC_CONNECTION_CLIENT;
   connection->status = RPC_STATUS_IDLE;
+  connection->socket_path = NULL;
   connection->server_socket = -1;
   connection->callbacks = NULL;
   connection->n_callbacks = 0;
@@ -318,10 +408,15 @@ rpc_connection_t *rpc_init_client(const char *ident)
 
   memset(&addr, 0, sizeof(addr));
   addr.sun_family = AF_UNIX;
-  connection->socket_path = NULL;
-  addr_len = _rpc_socket_path(&connection->socket_path, ident);
-  memcpy(&addr.sun_path[0], connection->socket_path, addr_len);
-  addr_len += sizeof(struct sockaddr_un) - sizeof(addr.sun_path);
+  int path_len = _rpc_socket_path(&connection->socket_path, ident, socket_dir, sizeof(socket_dir), false);
+  if (path_len <= 0 || (size_t)path_len >= sizeof(addr.sun_path)) {
+	close(connection->socket);
+	free(connection->socket_path);
+	free(connection);
+	return NULL;
+  }
+  memcpy(&addr.sun_path[0], connection->socket_path, (size_t)path_len + 1);
+  addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)path_len + 1);
 
   // Wait at most 5 seconds for server to initialize
   const int N_CONNECT_WAIT_DELAY = 10;
@@ -329,11 +424,19 @@ rpc_connection_t *rpc_init_client(const char *ident)
   if (n_connect_attempts == 0)
 	n_connect_attempts = 1;
   while (n_connect_attempts > 0) {
-	if (connect(connection->socket, (struct sockaddr *)&addr, addr_len) == 0)
-	  break;
-	if (n_connect_attempts > 1 && errno != ECONNREFUSED && errno != ENOENT) {
-	  perror("client_connect");
+	if (_rpc_verify_socket_dir(socket_dir) == 0) {
+	  if (connect(connection->socket, (struct sockaddr *)&addr, addr_len) == 0)
+		break;
+	  if (n_connect_attempts > 1 && errno != ECONNREFUSED && errno != ENOENT) {
+		perror("client_connect");
+		close(connection->socket);
+		free(connection->socket_path);
+		free(connection);
+		return NULL;
+	  }
+	} else if (errno != ENOENT) {
 	  close(connection->socket);
+	  free(connection->socket_path);
 	  free(connection);
 	  return NULL;
 	}
@@ -342,6 +445,7 @@ rpc_connection_t *rpc_init_client(const char *ident)
   }
   if (n_connect_attempts == 0) {
 	close(connection->socket);
+	free(connection->socket_path);
 	free(connection);
 	return NULL;
   }
@@ -358,7 +462,7 @@ int rpc_exit(rpc_connection_t *connection)
 	return RPC_ERROR_CONNECTION_NULL;
 
   if (connection->socket_path) {
-	if (connection->socket_path[0])
+	if (connection->type == RPC_CONNECTION_SERVER && connection->socket_path[0])
 	  unlink(connection->socket_path);
 	free(connection->socket_path);
   }
@@ -1024,6 +1128,8 @@ int rpc_message_recv_string(rpc_message_t *message, char **ret)
   return RPC_ERROR_NO_ERROR;
 }
 
+static constexpr uint32_t MAX_RPC_ARRAY_BYTES = 16u * 1024u * 1024u;
+
 // Receive message arguments
 static int rpc_message_recv_args(rpc_message_t *message, va_list args)
 {
@@ -1052,31 +1158,47 @@ static int rpc_message_recv_args(rpc_message_t *message, va_list args)
 	  error = rpc_message_recv_string(message, (char **)p_value);
 	  break;
 	case RPC_TYPE_ARRAY: {
-	  int i;
+	  uint32_t i;
 	  int32_t array_type;
 	  uint32_t array_size;
 	  if ((error = rpc_message_recv_int32(message, &array_type)) < 0)
 		return error;
 	  if ((error = rpc_message_recv_uint32(message, &array_size)) < 0)
 		return error;
-	  p_value = va_arg(args, void *);
-	  *((uint32_t *)p_value) = array_size;
-	  p_value = va_arg(args, void *);
+	  uint32_t *size_out = (uint32_t *)va_arg(args, void *);
+	  void **data_out = (void **)va_arg(args, void *);
+	  *size_out = 0;
+	  *data_out = NULL;
 	  switch (array_type) {
 	  case RPC_TYPE_CHAR: {
+		if (array_size > MAX_RPC_ARRAY_BYTES / sizeof(unsigned char))
+		  return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+		if (array_size == 0) {
+		  *size_out = 0;
+		  *data_out = NULL;
+		  break;
+		}
 		unsigned char *array;
 		if ((array = (unsigned char *)malloc(array_size * sizeof(*array))) == NULL)
 		  return RPC_ERROR_NO_MEMORY;
-		error = _rpc_message_recv_bytes(message, array, array_size);
+		error = _rpc_message_recv_bytes(message, array, (int)array_size);
 		if (error != RPC_ERROR_NO_ERROR) {
 		  free(array);
 		  return error;
 		}
-		*((void **)p_value) = (void *)array;
+		*size_out = array_size;
+		*data_out = (void *)array;
 		break;
 	  }
 	  case RPC_TYPE_BOOLEAN:
 	  case RPC_TYPE_INT32: {
+		if (array_size > MAX_RPC_ARRAY_BYTES / sizeof(int))
+		  return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+		if (array_size == 0) {
+		  *size_out = 0;
+		  *data_out = NULL;
+		  break;
+		}
 		int *array;
 		if ((array = (int *)malloc(array_size * sizeof(*array))) == NULL)
 		  return RPC_ERROR_NO_MEMORY;
@@ -1088,10 +1210,18 @@ static int rpc_message_recv_args(rpc_message_t *message, va_list args)
 		  }
 		  array[i] = value;
 		}
-		*((void **)p_value) = (void *)array;
+		*size_out = array_size;
+		*data_out = (void *)array;
 		break;
 	  }
 	  case RPC_TYPE_UINT32: {
+		if (array_size > MAX_RPC_ARRAY_BYTES / sizeof(unsigned int))
+		  return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+		if (array_size == 0) {
+		  *size_out = 0;
+		  *data_out = NULL;
+		  break;
+		}
 		unsigned int *array;
 		if ((array = (unsigned int *)malloc(array_size * sizeof(*array))) == NULL)
 		  return RPC_ERROR_NO_MEMORY;
@@ -1103,36 +1233,55 @@ static int rpc_message_recv_args(rpc_message_t *message, va_list args)
 		  }
 		  array[i] = value;
 		}
-		*((void **)p_value) = (void *)array;
+		*size_out = array_size;
+		*data_out = (void *)array;
 		break;
 	  }
 	  case RPC_TYPE_STRING: {
+		if (array_size > MAX_RPC_ARRAY_BYTES / sizeof(char *))
+		  return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+		if (array_size == 0) {
+		  *size_out = 0;
+		  *data_out = NULL;
+		  break;
+		}
 		char **array;
 		if ((array = (char **)malloc(array_size * sizeof(*array))) == NULL)
 		  return RPC_ERROR_NO_MEMORY;
 		for (i = 0; i < array_size; i++) {
 		  char *str;
 		  if ((error = rpc_message_recv_string(message, &str)) < 0) {
+		    for (uint32_t k = 0; k < i; k++)
+			  free(array[k]);
 		    free(array);
 			return error;
 		  }
 		  array[i] = str;
 		}
-		*((void **)p_value) = (void *)array;
+		*size_out = array_size;
+		*data_out = (void *)array;
 		break;
 	  }
 	  default:
 		if ((desc = rpc_message_find_descriptor(array_type)) != NULL) {
+		  if (desc->size <= 0 || array_size > MAX_RPC_ARRAY_BYTES / (uint32_t)desc->size)
+			return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+		  if (array_size == 0) {
+			*size_out = 0;
+			*data_out = NULL;
+			break;
+		  }
 		  char *array;
-		  if ((array = (char *)malloc(array_size * desc->size)) == NULL)
+		  if ((array = (char *)malloc(array_size * (size_t)desc->size)) == NULL)
 			return RPC_ERROR_NO_MEMORY;
 		  for (i = 0; i < array_size; i++) {
-			if ((error = desc->recv_callback(message, &array[i * desc->size])) < 0) {
+			if ((error = desc->recv_callback(message, &array[i * (uint32_t)desc->size])) < 0) {
 			  free(array);
 			  return error;
 			}
 		  }
-		  *((void **)p_value) = array;
+		  *size_out = array_size;
+		  *data_out = array;
 		}
 		else {
 		  fprintf(stderr, "unknown array arg type %d to receive\n", type);

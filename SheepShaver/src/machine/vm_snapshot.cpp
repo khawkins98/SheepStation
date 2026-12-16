@@ -182,7 +182,7 @@ bool WriteFileAtomicContents(const std::string &path,
 {
 	int fd = ::open(path.c_str(),
 	                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-	                0644);
+	                0600);
 	if (fd < 0) {
 		SetError(error_out, "open(" + path + ") failed: " + ErrnoString(errno));
 		return false;
@@ -350,7 +350,8 @@ bool CopyFileChunked(const std::string &src_path,
 		SetError(error_out, "open src(" + src_path + ") failed: " + ErrnoString(errno));
 		return false;
 	}
-	const mode_t dst_mode = static_cast<mode_t>((src_mode & 0777u) | 0600u);
+	(void)src_mode;
+	const mode_t dst_mode = 0600u;
 	int dst_fd = ::open(dst_path.c_str(),
 	                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
 	                    dst_mode);
@@ -853,7 +854,7 @@ bool EnsureParentDirs(const std::string &root_dir,
 				return false;
 			}
 		} else if (errno == ENOENT) {
-			if (::mkdir(cur.c_str(), 0755) != 0 && errno != EEXIST) {
+			if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) {
 				SetError(error_out, "mkdir(" + cur + ") failed: " + ErrnoString(errno));
 				return false;
 			}
@@ -2360,11 +2361,9 @@ bool VmSnapshotCloneDiskOrCopy(const std::string &src_path,
 #if defined(__APPLE__)
 	if (::clonefile(src_path.c_str(), dst_path.c_str(), CLONE_NOFOLLOW) == 0) {
 		// APFS clonefile creates a distinct inode sharing CoW extents, so
-		// making dst owner-writable never alters src's permissions or bytes.
-		if ((st_src.st_mode & S_IWUSR) == 0) {
-			const mode_t writable = static_cast<mode_t>((st_src.st_mode & 0777u) | S_IRUSR | S_IWUSR);
-			(void)::chmod(dst_path.c_str(), writable);
-		}
+		// normalizing dst to owner-only 0600 never alters src's permissions or bytes.
+		if ((st_src.st_mode & 0777u) != 0600u)
+			(void)::chmod(dst_path.c_str(), 0600u);
 		if (method_out)
 			*method_out = CloneMethod::kApfsClonefile;
 		return true;
@@ -2459,7 +2458,7 @@ bool VmSnapshotWriteBundle(const std::string &final_bundle_dir,
 		staging_dir = JoinPath(parent,
 		                       ".vm-snapshot-staging-" + std::to_string(::getpid()) +
 		                       "-" + std::to_string(seq));
-		if (::mkdir(staging_dir.c_str(), 0755) == 0) {
+		if (::mkdir(staging_dir.c_str(), 0700) == 0) {
 			created = true;
 			break;
 		}
@@ -2524,7 +2523,7 @@ bool VmSnapshotWriteBundle(const std::string &final_bundle_dir,
 			}
 			if (!created_disks_dir) {
 				const std::string disks_dir = JoinPath(staging_dir, "disks");
-				if (::mkdir(disks_dir.c_str(), 0755) != 0 && errno != EEXIST) {
+				if (::mkdir(disks_dir.c_str(), 0700) != 0 && errno != EEXIST) {
 					SetError(error_out, "mkdir(" + disks_dir + ") failed: " + ErrnoString(errno));
 					abort_staging();
 					return false;
@@ -2594,7 +2593,7 @@ bool VmSnapshotWriteBundle(const std::string &final_bundle_dir,
 					return false;
 				// Golden bundled disk artifacts must remain immutable on disk; clone
 				// overlays make their own writable copies before booting.
-				(void)::chmod(dst_path.c_str(), 0444);
+				(void)::chmod(dst_path.c_str(), 0400);
 				return Sha256File(dst_path, &out->sha256, &out->size_bytes, err);
 			}
 			return Sha256File(spec->src_host_path, &out->sha256, &out->size_bytes, err);

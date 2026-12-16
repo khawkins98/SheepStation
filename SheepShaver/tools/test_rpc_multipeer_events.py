@@ -545,12 +545,10 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     fclose(f);
     sock_path[strcspn(sock_path, "\r\n")] = '\0';
 
-#if !defined(__linux__)
     struct stat st = {};
     assert(stat(sock_path, &st) == 0);
     assert(S_ISSOCK(st.st_mode));
     assert((st.st_mode & 077) == 0);
-#endif
 
     int ctrl_fd = connect_uds(sock_path);
     int ev_fd = connect_uds(sock_path);

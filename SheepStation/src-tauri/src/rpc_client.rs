@@ -15,6 +15,8 @@ const RPC_TYPE_INT32: i32 = -2002;
 const RPC_TYPE_UINT32: i32 = -2003;
 const RPC_TYPE_STRING: i32 = -2004;
 const RPC_TYPE_ARRAY: i32 = -2005;
+pub(crate) const MAX_RPC_STRING_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_RPC_ARRAY_BYTES: usize = 16 * 1024 * 1024;
 
 // Method IDs matching rpc.h
 pub const METHOD_INPUT_LOCKOUT: i32 = 11;
@@ -385,7 +387,14 @@ impl RpcClient {
     }
 
     fn read_string(&mut self) -> Result<String, String> {
-        let len = self.read_i32()? as usize;
+        let raw_len = self.read_i32()?;
+        if raw_len < 0 || (raw_len as usize) > MAX_RPC_STRING_BYTES {
+            return Err(format!("RPC string length out of bounds: {}", raw_len));
+        }
+        let len = raw_len as usize;
+        if len == 0 {
+            return Ok(String::new());
+        }
         let mut buf = vec![0u8; len];
         self.stream
             .read_exact(&mut buf)
@@ -1014,7 +1023,11 @@ impl RpcClient {
         let type_tag = self.read_i32()?;
         if type_tag == RPC_TYPE_ARRAY {
             let _elem_type = self.read_i32()?;
-            let count = self.read_i32()? as usize;
+            let raw_count = self.read_i32()?;
+            if raw_count < 0 || (raw_count as usize) > MAX_RPC_ARRAY_BYTES {
+                return Err(format!("RPC array length out of bounds: {}", raw_count));
+            }
+            let count = raw_count as usize;
             let mut bytes = vec![0u8; count];
             self.stream
                 .read_exact(&mut bytes)
@@ -2096,5 +2109,62 @@ mod tests {
         let remove_err = client.extfs_remove_root("/tmp/docs").unwrap_err();
         assert!(remove_err.contains("open files"));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn read_string_rejects_negative_and_oversized_lengths() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+
+        for bad_len in [-1i32, i32::MIN, (super::MAX_RPC_STRING_BYTES + 1) as i32] {
+            server_stream.write_all(&bad_len.to_be_bytes()).unwrap();
+            let err = client.read_string().unwrap_err();
+            assert!(
+                err.contains("out of bounds") || err.contains("too large") || err.contains("negative"),
+                "unexpected error for bad_len={bad_len}: {err}"
+            );
+        }
+
+        // Zero-length and valid UTF-8 strings still decode cleanly.
+        server_stream.write_all(&0i32.to_be_bytes()).unwrap();
+        assert_eq!(client.read_string().unwrap(), "");
+
+        let payload = b"hello-rpc";
+        server_stream
+            .write_all(&(payload.len() as i32).to_be_bytes())
+            .unwrap();
+        server_stream.write_all(payload).unwrap();
+        assert_eq!(client.read_string().unwrap(), "hello-rpc");
+    }
+
+    #[test]
+    fn invoke_read_memory_rejects_negative_and_oversized_counts() {
+        for bad_count in [-1i32, i32::MIN, (super::MAX_RPC_ARRAY_BYTES + 1) as i32] {
+            let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+            let server = thread::spawn(move || {
+                let mut req = [0u8; 28];
+                server_stream.read_exact(&mut req).unwrap();
+                for word in [
+                    RPC_MESSAGE_REPLY,
+                    RPC_TYPE_ARRAY,
+                    -2000, // RPC_TYPE_CHAR
+                    bad_count,
+                ] {
+                    server_stream.write_all(&word.to_be_bytes()).unwrap();
+                }
+            });
+
+            let mut client = RpcClient {
+                stream: client_stream,
+            };
+            let err = client.invoke_read_memory(0x1000, 16).unwrap_err();
+            assert!(
+                err.contains("out of bounds") || err.contains("too large") || err.contains("negative"),
+                "unexpected error for bad_count={bad_count}: {err}"
+            );
+            server.join().unwrap();
+        }
     }
 }
