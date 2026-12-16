@@ -796,12 +796,9 @@ async function startMac(id: string): Promise<void> {
         throw new Error("Injected asynchronous launch failure (UI acceptance)");
       }
       const selected = vms.find((vm) => vm.id === id);
-      if (selected?.unclassic?.enabled && selected.newworld_boot_role === "installed") {
-        if (selected.exchange_disk || selected.runtime_optical_media) {
-          showToast("Attached media uses the second disk slot, so Gallery is skipped. UnClassic will still start for shortcuts installed on your startup disk.", "info", 9000);
-        } else {
-          showToast("Starting UnClassic and your Mac. This can take about a minute.", "info", 10000);
-        }
+      if (selected?.unclassic?.enabled && selected.newworld_boot_role === "installed" &&
+          (selected.exchange_disk || selected.runtime_optical_media)) {
+        showToast("Attached media uses the second disk slot, so UnClassic Apps is skipped. UnClassic will still start for shortcuts installed on your startup disk.", "info", 9000);
       }
       await invoke("launch_vm", { id, envVars });
       // `spawn_vm` can mutate the persisted profile at launch (for example, forgetting a
@@ -4399,6 +4396,7 @@ function renderSettings(): string {
         guestTools: guestToolsStatusByVm.get(vm.id) ?? null,
         machineType: machineTypeStatusByVm.get(vm.id) ?? null,
         hostMediaDevices: hostMediaDevicesSnapshot,
+        unclassicRuntimeAvailable: settingsUnclassicRuntimeAvailable,
       }),
     })}
     <footer class="configuration-window__footer"><span>Changes save automatically.</span><button class="btn btn-primary" data-action="back-to-library">Done</button></footer>
@@ -7971,6 +7969,7 @@ let appSettingsEngine: EmulatorEngineStatus | null = null;
 let appSettingsLibrary: { path: string; exists: boolean } | null = null;
 let appSettingsCache: StagedCacheStatus | null = null;
 let appSettingsClearing = false;
+let settingsUnclassicRuntimeAvailable: boolean | null = null;
 const unclassic = unclassicSettings(async (action) => {
   switch (action) {
     case "status":
@@ -9119,6 +9118,14 @@ async function init() {
         })
         .catch(() => {});
     }));
+    registerSettingsUnlisten(listen("unclassic-runtime-changed", () => {
+      void invoke<UnclassicRuntimeStatus>("unclassic_runtime_status")
+        .then((status) => {
+          settingsUnclassicRuntimeAvailable = status.available;
+          if (!settingsClosed && settingsSection === "general") render();
+        })
+        .catch(() => {});
+    }));
     registerSettingsUnlisten(getCurrentWebview().onDragDropEvent(async (event) => {
       if (event.payload.type === "leave") { highlightVolumeDropRow(null); return; }
       const volume = volumeRowUnderPointer(event.payload.position);
@@ -9139,6 +9146,14 @@ async function init() {
       .then((status) => {
         engineStatus = status;
         if (!settingsClosed && settingsSection === "network") render();
+      });
+    void invoke<UnclassicRuntimeStatus>("unclassic_runtime_status")
+      .then((status) => {
+        settingsUnclassicRuntimeAvailable = status.available;
+        if (!settingsClosed && settingsSection === "general") render();
+      })
+      .catch(() => {
+        settingsUnclassicRuntimeAvailable = false;
       });
     if (runningVmIds.has(settingsVmId)) {
       void refreshGuestVmRuntimeStatus(settingsVmId).then((changed) => {

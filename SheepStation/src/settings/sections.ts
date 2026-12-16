@@ -119,6 +119,8 @@ export interface SettingsRenderContext {
   guestTools?: GuestToolsStatus | null;
   /** Resolved Machine type state (`configured`, `effectiveNextStart`, `runningAs`). */
   machineType?: MachineTypeStatus | null;
+  /** Whether the managed UnClassic Linux Runtime is installed and valid on this host. */
+  unclassicRuntimeAvailable?: boolean | null;
 }
 
 /** The stored SheepSSL choice (#3757). No key is Automatic; the backend writes only `on`/`off`.

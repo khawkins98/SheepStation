@@ -166,15 +166,17 @@ impl Drop for Session {
     }
 }
 
-pub(crate) fn selected(profile: &vm::VmProfile) -> Option<&str> {
-    let installation = profile.unclassic.as_ref()?;
-    (installation.enabled
-        && profile.machine_target == "newworld"
+pub(crate) fn eligible_profile(profile: &vm::VmProfile) -> bool {
+    profile.machine_target == "newworld"
         && profile.is_native_separate_newworld()
         && profile.os_target.as_deref() == Some("macos922")
         && profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_INSTALLED)
-        && crate::system_architecture::effective(profile) != crate::system_architecture::NEWCLASSIC)
-        .then_some(&installation.token)
+        && crate::system_architecture::effective(profile) != crate::system_architecture::NEWCLASSIC
+}
+
+pub(crate) fn selected(profile: &vm::VmProfile) -> Option<&str> {
+    let installation = profile.unclassic.as_ref()?;
+    (installation.enabled && eligible_profile(profile)).then_some(&installation.token)
 }
 
 pub(crate) const MAX_UNIX_SOCKET_PATH: usize = 103;
@@ -664,6 +666,23 @@ mod tests {
         mac.exchange_disk = None;
         mac.unclassic.as_mut().unwrap().enabled = false;
         assert!(selected(&mac).is_none());
+        assert!(eligible_profile(&mac));
+
+        let mut old = profile();
+        old.machine_target = "oldworld".into();
+        assert!(!eligible_profile(&old));
+
+        let mut wrong_os = profile();
+        wrong_os.os_target = Some("macos921".into());
+        assert!(!eligible_profile(&wrong_os));
+
+        let mut installer = profile();
+        installer.newworld_boot_role = Some("installer".into());
+        assert!(!eligible_profile(&installer));
+
+        let mut newclassic = profile();
+        newclassic.system_architecture = Some("newclassic".into());
+        assert!(!eligible_profile(&newclassic));
     }
 
     #[test]

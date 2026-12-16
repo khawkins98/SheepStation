@@ -33,6 +33,40 @@ export function renderHardwarePage(vm: VmProfile, running: boolean, page: string
   return `<div class="settings-editor-content">${renderHardwarePageContent(vm, running, page, context)}</div>`;
 }
 
+function isUnclassicEligible(vm: VmProfile): boolean {
+  return vm.machine_target === "newworld"
+    && vm.storage_topology === "native-separate-v1"
+    && vm.os_target === "macos922"
+    && vm.newworld_boot_role === "installed"
+    && currentSystemArchitecture(vm) !== "newclassic";
+}
+
+function renderUnclassicSetting(vm: VmProfile, running: boolean, runtimeAvailable: boolean | null | undefined): string {
+  const locked = running ? "disabled" : "";
+  const eligible = isUnclassicEligible(vm);
+  if (vm.unclassic || (eligible && runtimeAvailable === true)) {
+    const enabled = Boolean(vm.unclassic?.enabled);
+    return `<div class="form-group">
+        <label for="setting-unclassic">UnClassic</label>
+        <select class="input" id="setting-unclassic" aria-describedby="unclassic-help" ${locked}>
+          <option value="on" ${enabled ? "selected" : ""}>On</option>
+          <option value="off" ${enabled ? "" : "selected"}>Off</option>
+        </select>
+        <p class="ss-text-muted" id="unclassic-help">${running ? "Shut down this Mac to change UnClassic." : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and app choices."} UnClassic Apps uses the second disk slot when no CD or Exchange disk is attached. Shortcuts copied to your startup disk still work with a CD or Exchange disk attached.</p>
+      </div>`;
+  }
+  if (eligible && runtimeAvailable === false) {
+    return `<div class="form-group">
+        <span class="form-label">UnClassic</span>
+        <div class="settings-editor-link-row">
+          <p class="ss-text-muted" style="margin: 0;">Install the optional UnClassic Linux Runtime in SheepStation Settings to run Debian 13 apps on this Mac.</p>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="open-app-settings">SheepStation Settings…</button>
+        </div>
+      </div>`;
+  }
+  return "";
+}
+
 function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string, context: SettingsRenderContext): string {
   const locked = running ? "disabled" : "";
   const shutdown = running ? '<p class="configuration-lock-note">Shut down this Mac to change these settings.</p>' : "";
@@ -43,14 +77,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         <input class="input" id="setting-name" value="${escapeAttr(vm.name)}" /></div>
       <div class="form-group"><label for="setting-description">Notes</label>
         <textarea class="input" id="setting-description" rows="4">${escapeHtml(vm.description || "")}</textarea></div>
-      ${vm.unclassic ? `<div class="form-group">
-        <label for="setting-unclassic">UnClassic</label>
-        <select class="input" id="setting-unclassic" aria-describedby="unclassic-help" ${locked}>
-          <option value="on" ${vm.unclassic.enabled ? "selected" : ""}>On</option>
-          <option value="off" ${vm.unclassic.enabled ? "" : "selected"}>Off</option>
-        </select>
-        <p class="ss-text-muted" id="unclassic-help">${running ? "Shut down this Mac to change UnClassic." : "Turning off Linux apps keeps your files and app choices."} Gallery uses the second disk slot when no CD or Exchange disk is attached. Shortcuts copied to your startup disk still work with a CD or Exchange disk attached.</p>
-      </div>` : ""}
+      ${renderUnclassicSetting(vm, running, context.unclassicRuntimeAvailable)}
       ${renderMachineTypeControl(vm, running, context.machineType)}
       <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World PowerPC · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;
     case "memory": return `${running

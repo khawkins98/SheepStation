@@ -4989,11 +4989,21 @@ fn update_vm_setting_for_state(
             return Err("Shut down this Mac before changing UnClassic.".into());
         }
         let _storage = vm::lock_storage(id)?;
-        if vm::get_profile(id)?.unclassic.is_none() {
-            return Err("UnClassic is not installed on this Mac.".into());
+        let profile = vm::get_profile(id)?;
+        if profile.unclassic.is_some() {
+            return vm::update_metadata(id, |p| {
+                if let Some(installation) = &mut p.unclassic { installation.enabled = enabled; }
+            });
         }
+        if !enabled {
+            return Ok(());
+        }
+        if !unclassic_mac::eligible_profile(&profile) {
+            return Err("UnClassic requires an installed Mac OS 9.2.2 New World Mac using Coherent Memory.".into());
+        }
+        let installation = unclassic_mac::install()?;
         return vm::update_metadata(id, |p| {
-            if let Some(installation) = &mut p.unclassic { installation.enabled = enabled; }
+            p.unclassic = Some(installation.clone());
         });
     }
     if key == "guest_virtual_memory" {

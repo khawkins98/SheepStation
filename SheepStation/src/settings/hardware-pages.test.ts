@@ -220,4 +220,59 @@ describe("focused hardware editors", () => {
     }
   });
 
+  it("offers UnClassic on existing eligible installed 9.2.2 Macs when runtime is available", () => {
+    const installed922: VmProfile = {
+      ...mac,
+      storage_topology: "native-separate-v1",
+      os_target: "macos922",
+      newworld_boot_role: "installed",
+    };
+    const html = renderHardwarePage(installed922, false, "general", {
+      ...context,
+      unclassicRuntimeAvailable: true,
+    });
+    expect(html).toContain('id="setting-unclassic"');
+    expect(html).toMatch(/<option value="off" selected>/);
+    expect(html).toContain("Linux starts on demand");
+    expect(html).toContain("UnClassic Apps uses the second disk slot");
+    expect(html).not.toContain("Gallery");
+
+    const runningHtml = renderHardwarePage(installed922, true, "general", {
+      ...context,
+      unclassicRuntimeAvailable: true,
+    });
+    expect(runningHtml).toMatch(/id="setting-unclassic"[^>]*disabled/);
+    expect(runningHtml).toContain("Shut down this Mac to change UnClassic.");
+  });
+
+  it("prompts eligible Macs to install UnClassic runtime when missing and hides it on ineligible Macs", () => {
+    const installed922: VmProfile = {
+      ...mac,
+      storage_topology: "native-separate-v1",
+      os_target: "macos922",
+      newworld_boot_role: "installed",
+    };
+    const missing = renderHardwarePage(installed922, false, "general", {
+      ...context,
+      unclassicRuntimeAvailable: false,
+    });
+    expect(missing).not.toContain('id="setting-unclassic"');
+    expect(missing).toContain('data-action="open-app-settings"');
+    expect(missing).toContain("SheepStation Settings");
+
+    for (const ineligible of [
+      { ...mac, machine_target: "oldworld", storage_topology: undefined } as VmProfile,
+      { ...installed922, os_target: "macos921" } as VmProfile,
+      { ...installed922, system_architecture: "newclassic" } as VmProfile,
+      mac,
+    ]) {
+      const html = renderHardwarePage(ineligible, false, "general", {
+        ...context,
+        unclassicRuntimeAvailable: true,
+      });
+      expect(html).not.toContain('id="setting-unclassic"');
+      expect(html).not.toContain("open-app-settings");
+    }
+  });
+
 });
