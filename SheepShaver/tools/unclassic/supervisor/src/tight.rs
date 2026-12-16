@@ -646,24 +646,6 @@ impl JpegScratch {
     }
 }
 
-#[allow(dead_code)]
-pub fn decode_jpeg_to_mac_be_argb32(
-    jpeg: &[u8],
-    w: u16,
-    h: u16,
-    out_be32: &mut [u8],
-) -> Result<(), String> {
-    let ww = w as usize;
-    let hh = h as usize;
-    if out_be32.len() != ww * hh * 4 {
-        return Err("invalid Tight JPEG destination buffer length".into());
-    }
-    let mut scratch = JpegScratch::new();
-    let decoded = scratch.decode(jpeg, w, h)?;
-    out_be32.copy_from_slice(decoded);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

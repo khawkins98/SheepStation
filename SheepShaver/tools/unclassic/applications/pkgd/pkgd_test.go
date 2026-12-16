@@ -68,17 +68,6 @@ func TestValidFlatpakID(t *testing.T) {
 	}
 }
 
-func TestSanitizeSearchQuery(t *testing.T) {
-	if got, err := SanitizeSearchQuery("  gnome calculator  "); err != nil || got != "gnome calculator" {
-		t.Fatalf("unexpected sanitize result: got=%q err=%v", got, err)
-	}
-	for _, bad := range []string{"", "   ", "--flag", "calc;id", "calc$(whoami)", "a/b", strings.Repeat("a", 129)} {
-		if _, err := SanitizeSearchQuery(bad); err == nil {
-			t.Fatalf("expected error for search query %q", bad)
-		}
-	}
-}
-
 func TestDeriveAppID(t *testing.T) {
 	if got := DeriveAppID("org.gnome.Calculator"); got != "org.gnome.calculator" {
 		t.Fatalf("DeriveAppID = %q", got)
@@ -272,22 +261,6 @@ func TestServeStreamOverNetPipe(t *testing.T) {
 	}
 	if !resp.OK || resp.Distro != "debian 13" || !resp.ZramActive || !resp.AudioReady || resp.InstalledCnt != 1 {
 		t.Fatalf("unexpected hello response: %+v", resp)
-	}
-
-	reqHarden, _ := json.Marshal(Request{ID: "h2", Op: "harden-all"})
-	if _, err := client.Write(append(reqHarden, '\n')); err != nil {
-		t.Fatal(err)
-	}
-	line2, err := bufio.NewReader(client).ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	var resp2 Response
-	if err := json.Unmarshal(line2, &resp2); err != nil {
-		t.Fatal(err)
-	}
-	if !resp2.OK || !slices.Equal(resp2.Hardened, []string{"org.gnome.Calculator"}) {
-		t.Fatalf("unexpected harden-all response: %+v", resp2)
 	}
 
 	_ = client.Close()

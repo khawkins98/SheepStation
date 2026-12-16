@@ -293,18 +293,6 @@ static inline int uc3_input_pointer(Uc3Session *s, uint16_t kind, uint16_t x, ui
     return uc3_call(s, UC3_OP_INPUT, kind, s->grant, payload, sizeof payload, regs);
 }
 
-static inline int uc3_input_wheel(Uc3Session *s, uint16_t x, uint16_t y, int16_t dx, int16_t dy)
-{
-    if (!s || !s->attached || !s->grant) return uc3_set_prereq_err(s);
-    uint8_t payload[8];
-    uc3_put_be16(payload + 0u, x);
-    uc3_put_be16(payload + 2u, y);
-    uc3_put_be16(payload + 4u, (uint16_t)dx);
-    uc3_put_be16(payload + 6u, (uint16_t)dy);
-    uint32_t regs[4];
-    return uc3_call(s, UC3_OP_INPUT, UC3_INPUT_POINTER_WHEEL, s->grant, payload, sizeof payload, regs);
-}
-
 static inline int uc3_input_release_all(Uc3Session *s, uint16_t reason)
 {
     if (!s || !s->attached || !s->grant) return uc3_set_prereq_err(s);

@@ -152,7 +152,6 @@ def stage_qemu_bundle(
     share_dir.mkdir(parents=True, exist_ok=True)
     share_candidates = [
         qemu_real.parent.parent / "share" / "qemu",
-        qemu_bin.resolve().parent.parent / "share" / "qemu",
         Path("/opt/homebrew/share/qemu"),
     ]
     for rom_name in REQUIRED_ROM_FILES:
@@ -167,11 +166,11 @@ def stage_qemu_bundle(
 
     # Walk the transitive non-system dependency closure via BFS.
     lib_sources: dict[str, Path] = {}
-    queue: list[tuple[Path, Path, bool]] = [(staged_bin, qemu_real, False)]
+    queue: list[tuple[Path, Path]] = [(staged_bin, qemu_real)]
     visited_names: set[str] = {"qemu-system-aarch64"}
 
     while queue:
-        staged_path, src_real, is_dylib = queue.pop(0)
+        staged_path, src_real = queue.pop(0)
         _, deps, rpaths = read_macho_metadata(staged_path)
         for dep in deps:
             if is_system_dep(dep):
@@ -195,7 +194,7 @@ def stage_qemu_bundle(
             os.chmod(dst_lib, 0o755)
             if dep_name not in visited_names:
                 visited_names.add(dep_name)
-                queue.append((dst_lib, dep_real, True))
+                queue.append((dst_lib, dep_real))
 
     # Rewrite install names and clear non-relocatable rpaths, then codesign.
     all_targets: list[tuple[Path, bool, str]] = [(staged_bin, False, "qemu-system-aarch64")]

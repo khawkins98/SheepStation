@@ -9,7 +9,7 @@ int main(void)
 {
     /* 1. v2 'UPrf' builder roundtrips cleanly through profile.h::parseAppProfile. */
     uint8_t rec[128];
-    size_t rlen = uc_build_v2_profile(rec, sizeof rec, UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE,
+    size_t rlen = uc_build_v2_profile(rec, sizeof rec, UC_PROF_CAP_DOCUMENT,
                                       "org.gnome.calculator", "Calculator");
     assert(rlen > 4u);
     ParsedProfile prof;

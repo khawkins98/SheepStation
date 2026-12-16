@@ -39,10 +39,6 @@ REQUIRED_APPLIANCE_BINS = (
     "uc-mux",
     "uc-pkgd",
     "uc-print",
-    "terminal",
-    "volume",
-    "Notes-1",
-    "Notes-2",
 )
 
 SHEEPSTATION_PDF_PPD = """\
@@ -273,10 +269,6 @@ install -d -m 0755 /usr/local/bin /usr/local/libexec /usr/lib/cups/backend /etc/
 install -m 0755 "$STAGE/bins/uc-mux" /usr/local/bin/uc-mux
 install -m 0755 "$STAGE/bins/uc-pkgd" /usr/local/bin/uc-pkgd
 install -m 0700 "$STAGE/bins/uc-print" /usr/lib/cups/backend/unclassic
-install -m 0755 "$STAGE/bins/terminal" /usr/bin/unclassic-terminal
-install -m 0755 "$STAGE/bins/volume" /usr/bin/unclassic-volume
-install -m 0755 "$STAGE/bins/Notes-1" /usr/bin/unclassic-notes-1
-install -m 0755 "$STAGE/bins/Notes-2" /usr/bin/unclassic-notes-2
 install -m 0755 "$STAGE/unclassic-audio-launch.sh" /usr/local/libexec/unclassic-audio-launch.sh
 
 install -m 0644 "$STAGE/manifest.json" /etc/unclassic/manifest.json

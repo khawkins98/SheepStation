@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -33,7 +32,6 @@ const (
 	defaultRemote       = "flathub"
 	maxIconBytes        = 512 * 1024
 	maxRequestBytes     = 64 * 1024
-	maxSearchResults    = 50
 )
 
 // MandatoryOverrideArgs enforces the RFC §3.4 system Flatpak sandbox strip
@@ -62,7 +60,6 @@ var (
 	validFlatpakIDRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*){2,}$`)
 	validAppIDRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	validRemoteRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	validSearchRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._+:-]{0,127}$`)
 )
 
 // ValidFlatpakID validates reverse-DNS Flatpak application IDs and rejects
@@ -75,25 +72,6 @@ func ValidFlatpakID(id string) bool {
 		return false
 	}
 	return validFlatpakIDRe.MatchString(id)
-}
-
-// SanitizeSearchQuery validates user-supplied search strings before passing
-// them to `flatpak search`.
-func SanitizeSearchQuery(q string) (string, error) {
-	trimmed := strings.TrimSpace(q)
-	if trimmed == "" {
-		return "", errors.New("search query must not be empty")
-	}
-	if len(trimmed) > 128 {
-		return "", errors.New("search query too long")
-	}
-	if strings.HasPrefix(trimmed, "-") {
-		return "", errors.New("search query must not begin with '-'")
-	}
-	if !validSearchRe.MatchString(trimmed) {
-		return "", errors.New("search query contains unsupported characters")
-	}
-	return trimmed, nil
 }
 
 // DeriveAppID converts a Flatpak ID to a valid uc-mux manifest key matching
@@ -161,22 +139,12 @@ type InstalledApp struct {
 	IconSVGBase64 string `json:"icon_svg_base64,omitempty"`
 }
 
-// SearchResult describes one match from `flatpak search`.
-type SearchResult struct {
-	FlatpakID   string `json:"flatpak_id"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Version     string `json:"version,omitempty"`
-	Remotes     string `json:"remotes,omitempty"`
-}
-
 // Request is one newline-delimited JSON RPC command from the host.
 type Request struct {
 	ID        string `json:"id,omitempty"`
 	Op        string `json:"op"`
 	FlatpakID string `json:"flatpak_id,omitempty"`
 	AppID     string `json:"app_id,omitempty"`
-	Query     string `json:"query,omitempty"`
 	Remote    string `json:"remote,omitempty"`
 }
 
@@ -193,13 +161,10 @@ type Response struct {
 	Remotes       []string       `json:"flatpak_remotes,omitempty"`
 	InstalledCnt  int            `json:"installed_count,omitempty"`
 	Apps          []InstalledApp `json:"apps,omitempty"`
-	Results       []SearchResult `json:"results,omitempty"`
 	FlatpakID     string         `json:"flatpak_id,omitempty"`
 	AppID         string         `json:"app_id,omitempty"`
 	IconPNGBase64 string         `json:"icon_png_base64,omitempty"`
 	IconSVGBase64 string         `json:"icon_svg_base64,omitempty"`
-	Hardened      []string       `json:"hardened,omitempty"`
-	Output        string         `json:"output,omitempty"`
 }
 
 // Config configures a PkgDaemon instance.
@@ -288,16 +253,10 @@ func (d *PkgDaemon) Handle(ctx context.Context, req Request) Response {
 		return d.opHello(ctx, req)
 	case "list-installed":
 		return d.opListInstalled(ctx, req)
-	case "search":
-		return d.opSearch(ctx, req)
 	case "install":
 		return d.opInstall(ctx, req)
 	case "uninstall":
 		return d.opUninstall(ctx, req)
-	case "harden-all":
-		return d.opHardenAll(ctx, req)
-	case "fstrim":
-		return d.opFstrim(ctx, req)
 	default:
 		return Response{
 			ID:    req.ID,
@@ -353,61 +312,6 @@ func (d *PkgDaemon) opListInstalled(ctx context.Context, req Request) Response {
 		Op:   req.Op,
 		OK:   true,
 		Apps: apps,
-	}
-}
-
-func (d *PkgDaemon) opSearch(ctx context.Context, req Request) Response {
-	q, err := SanitizeSearchQuery(req.Query)
-	if err != nil {
-		return failResp(req, err)
-	}
-	out, stderr, err := d.cfg.Runner.Run(
-		ctx,
-		"flatpak",
-		"search",
-		"--columns=application,name,description,version,remotes",
-		"--",
-		q,
-	)
-	if err != nil {
-		return failResp(req, fmt.Errorf("flatpak search failed: %v: %s", err, strings.TrimSpace(string(stderr))))
-	}
-	var results []SearchResult
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if line == "" {
-			continue
-		}
-		fields := strings.Split(line, "\t")
-		if len(fields) < 2 {
-			continue
-		}
-		id := strings.TrimSpace(fields[0])
-		if !ValidFlatpakID(id) {
-			continue
-		}
-		res := SearchResult{
-			FlatpakID: id,
-			Name:      strings.TrimSpace(fields[1]),
-		}
-		if len(fields) > 2 {
-			res.Description = strings.TrimSpace(fields[2])
-		}
-		if len(fields) > 3 {
-			res.Version = strings.TrimSpace(fields[3])
-		}
-		if len(fields) > 4 {
-			res.Remotes = strings.TrimSpace(fields[4])
-		}
-		results = append(results, res)
-		if len(results) >= maxSearchResults {
-			break
-		}
-	}
-	return Response{
-		ID:      req.ID,
-		Op:      req.Op,
-		OK:      true,
-		Results: results,
 	}
 }
 
@@ -529,19 +433,6 @@ func (d *PkgDaemon) opUninstall(ctx context.Context, req Request) Response {
 	}
 }
 
-func (d *PkgDaemon) opHardenAll(ctx context.Context, req Request) Response {
-	hardened, err := d.HardenAll(ctx)
-	if err != nil {
-		return failResp(req, err)
-	}
-	return Response{
-		ID:       req.ID,
-		Op:       req.Op,
-		OK:       true,
-		Hardened: hardened,
-	}
-}
-
 // HardenAll applies MandatoryOverrideArgs to every installed system Flatpak.
 func (d *PkgDaemon) HardenAll(ctx context.Context) ([]string, error) {
 	apps, err := d.listInstalledFlatpaks(ctx)
@@ -556,19 +447,6 @@ func (d *PkgDaemon) HardenAll(ctx context.Context) ([]string, error) {
 		hardened = append(hardened, app.FlatpakID)
 	}
 	return hardened, nil
-}
-
-func (d *PkgDaemon) opFstrim(ctx context.Context, req Request) Response {
-	out, stderr, err := d.runFstrim(ctx)
-	if err != nil {
-		return failResp(req, fmt.Errorf("fstrim failed: %v: %s", err, strings.TrimSpace(string(stderr))))
-	}
-	return Response{
-		ID:     req.ID,
-		Op:     req.Op,
-		OK:     true,
-		Output: strings.TrimSpace(string(out)),
-	}
 }
 
 func (d *PkgDaemon) applyOverrides(ctx context.Context, flatpakID string) error {
@@ -837,39 +715,9 @@ func serveCharPort(ctx context.Context, d *PkgDaemon, devPath string) error {
 	}
 }
 
-func serveListener(ctx context.Context, d *PkgDaemon, network, addr string) error {
-	if network == "unix" {
-		_ = os.Remove(addr)
-	}
-	ln, err := net.Listen(network, addr)
-	if err != nil {
-		return err
-	}
-	defer ln.Close()
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
-		}
-		go func(c net.Conn) {
-			defer c.Close()
-			if err := d.ServeStream(ctx, c); err != nil && !errors.Is(err, io.EOF) {
-				log.Printf("uc-pkgd client error: %v", err)
-			}
-		}(conn)
-	}
-}
-
 func main() {
 	var (
-		listenSpec   = flag.String("listen", defaultListenPath, "chardev path, unix:/path, tcp:host:port, or - for stdio")
+		listenSpec   = flag.String("listen", defaultListenPath, "chardev path")
 		manifestPath = flag.String("manifest", defaultManifestPath, "path to unclassic manifest.json")
 		audioDir     = flag.String("audio-dir", defaultAudioDir, "shared PipeWire/PulseAudio socket directory")
 	)
@@ -888,21 +736,7 @@ func main() {
 		log.Printf("uc-pkgd hardened %d installed flatpaks on startup", len(hardened))
 	}
 
-	var err error
-	switch {
-	case *listenSpec == "-":
-		err = d.ServeStream(ctx, struct {
-			io.Reader
-			io.Writer
-		}{os.Stdin, os.Stdout})
-	case strings.HasPrefix(*listenSpec, "unix:"):
-		err = serveListener(ctx, d, "unix", strings.TrimPrefix(*listenSpec, "unix:"))
-	case strings.HasPrefix(*listenSpec, "tcp:"):
-		err = serveListener(ctx, d, "tcp", strings.TrimPrefix(*listenSpec, "tcp:"))
-	default:
-		err = serveCharPort(ctx, d, *listenSpec)
-	}
-	if err != nil && !errors.Is(err, context.Canceled) {
+	if err := serveCharPort(ctx, d, *listenSpec); err != nil && !errors.Is(err, context.Canceled) {
 		log.Fatalf("uc-pkgd exited: %v", err)
 	}
 }

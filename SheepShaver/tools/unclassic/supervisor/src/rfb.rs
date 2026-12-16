@@ -17,7 +17,7 @@ use crate::protocol::{
     UC3H_PRESENT_DROPPED, UC3H_REFRESH, UC3H_RESIZE, UC3H_RESIZED, UC3_ACTION_INBOX_PUT,
     UC3_ACTION_OPEN_URL, UC3_CLIP_MAX_BYTES, UC3_CLOSE_APP_FAILED, UC3_CLOSE_ERROR,
     UC3_CLOSE_TRANSPORT_EOF, UC3_HOST_MAX_FRAME, UC3_INPUT_KEY_DOWN, UC3_INPUT_KEY_UP,
-    UC3_INPUT_MENU, UC3_INPUT_MODIFIERS, UC3_INPUT_POINTER_BUTTON, UC3_INPUT_POINTER_MOVE,
+    UC3_INPUT_MODIFIERS, UC3_INPUT_POINTER_BUTTON, UC3_INPUT_POINTER_MOVE,
     UC3_INPUT_POINTER_WHEEL, UC3_INPUT_RELEASE_ALL, UC3_MAX_HEIGHT, UC3_MAX_INBOX_CHUNK,
     UC3_MAX_INBOX_FILE, UC3_MAX_INBOX_NAME, UC3_MAX_SESSIONS, UC3_MAX_URL_LEN, UC3_MAX_WIDTH,
     UC3_MIN_HEIGHT, UC3_MIN_WIDTH, UC3_MUX_ACTION, UC3_MUX_CLOSE, UC3_MUX_DATA, UC3_MUX_ERROR,
@@ -1394,12 +1394,6 @@ impl RfbSession {
             self.release_all();
             return Ok(());
         }
-        if kind == UC3_INPUT_MENU {
-            if payload.len() >= 3 && payload[2] != 0 {
-                self.release_all();
-            }
-            return Ok(());
-        }
         if !self.focused {
             return Ok(());
         }
@@ -1664,10 +1658,6 @@ fn friendly_title_for(app_id: &str, flatpak_id: &str, explicit_name: &str) -> St
     match app_id {
         "firefox" => "Firefox".into(),
         "geany" => "Geany".into(),
-        "terminal" => "Terminal".into(),
-        "volume" => "Volume".into(),
-        "notes-1" => "Notes 1".into(),
-        "notes-2" => "Notes 2".into(),
         _ => {
             if !explicit_name.is_empty() {
                 sanitize_hfs_title(explicit_name, app_id)
@@ -1864,9 +1854,8 @@ impl MuxSupervisor {
         self.pkg_in_flight += 1;
         if self.pkg_tx.send(PkgJob::List { cid }).is_err() {
             self.pkg_in_flight = self.pkg_in_flight.saturating_sub(1);
-            let mut payload = vec![0u8, 0u8];
+            let payload = [0u8, 0u8];
             self.queue_client_msg(cid, pack_host_msg(UC3H_LIST_REPLY, 0, &payload));
-            payload.clear();
         }
     }
 
@@ -2094,9 +2083,6 @@ impl MuxSupervisor {
                         self.cfg.manifest.apps.insert(
                             app_id,
                             crate::pkgd::ManifestEntry {
-                                executable: None,
-                                args: None,
-                                package: None,
                                 flatpak_id: Some(flatpak_id),
                             },
                         );
@@ -2746,12 +2732,7 @@ mod tests {
         };
         manifest.apps.insert(
             "geany".into(),
-            ManifestEntry {
-                executable: Some("/usr/bin/geany".into()),
-                args: None,
-                package: Some("geany".into()),
-                flatpak_id: None,
-            },
+            ManifestEntry { flatpak_id: None },
         );
         let state_dir = std::env::temp_dir().join(format!("uc-rfb-test-{}", std::process::id()));
         let _ = fs::create_dir_all(&state_dir);
@@ -2856,12 +2837,7 @@ mod tests {
         let mut apps = BTreeMap::new();
         apps.insert(
             "firefox".to_string(),
-            crate::pkgd::ManifestEntry {
-                executable: Some("/usr/bin/firefox-esr".into()),
-                args: None,
-                package: Some("firefox-esr".into()),
-                flatpak_id: None,
-            },
+            crate::pkgd::ManifestEntry { flatpak_id: None },
         );
         let mut sup = MuxSupervisor::new(
             ln,
@@ -3032,12 +3008,7 @@ mod tests {
         let mut apps = BTreeMap::new();
         apps.insert(
             "firefox".into(),
-            ManifestEntry {
-                executable: Some("/usr/bin/firefox-esr".into()),
-                args: None,
-                package: Some("firefox-esr".into()),
-                flatpak_id: None,
-            },
+            ManifestEntry { flatpak_id: None },
         );
         let mut sup = MuxSupervisor::new(
             ln,

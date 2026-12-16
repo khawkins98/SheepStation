@@ -166,24 +166,8 @@ fn parse_args_from<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Stri
 
 fn default_manifest() -> GuestManifest {
     let mut apps = BTreeMap::new();
-    for (id, exe, pkg, args) in [
-        (
-            "firefox",
-            "/usr/bin/firefox-esr",
-            "firefox-esr",
-            Some(vec!["-profile".into(), "{HOME}/profile".into()]),
-        ),
-        ("geany", "/usr/bin/geany", "geany", None),
-    ] {
-        apps.insert(
-            id.to_string(),
-            ManifestEntry {
-                executable: Some(exe.to_string()),
-                args,
-                package: Some(pkg.to_string()),
-                flatpak_id: None,
-            },
-        );
+    for id in ["firefox", "geany"] {
+        apps.insert(id.to_string(), ManifestEntry { flatpak_id: None });
     }
     GuestManifest { apps }
 }

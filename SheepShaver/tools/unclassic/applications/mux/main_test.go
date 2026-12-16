@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -14,6 +15,29 @@ import (
 	"testing"
 	"time"
 )
+
+func WriteMuxFrame(w io.Writer, f MuxFrame) error {
+	if len(f.Payload) > MuxMaxPayload {
+		return fmt.Errorf("mux payload too large: %d", len(f.Payload))
+	}
+	pkt := make([]byte, MuxHeaderLen+len(f.Payload))
+	binary.BigEndian.PutUint16(pkt[0:2], f.ChannelID)
+	binary.BigEndian.PutUint32(pkt[2:6], f.Epoch)
+	binary.BigEndian.PutUint16(pkt[6:8], f.Flags)
+	binary.BigEndian.PutUint32(pkt[8:12], uint32(len(f.Payload)))
+	copy(pkt[MuxHeaderLen:], f.Payload)
+	for len(pkt) > 0 {
+		n, err := w.Write(pkt)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		pkt = pkt[n:]
+	}
+	return nil
+}
 
 type fakeSession struct {
 	mu          sync.Mutex

@@ -20,58 +20,20 @@ static size_t makeUprfV2(uint8_t *buf, uint8_t caps, const char *app_id, const c
     return 4 + id_len + t_len;
 }
 
-static void testProfileV1AndV2(void)
+static void testProfileV2Only(void)
 {
-    const uint32_t signatures[] = {
-        0x55635762, 0x55634361, 0x55634d70, 0x55634177,
-        0x5563476e, 0x55635269, 0x55635772, 0x55633230
-    };
-    const char *records[] = {
-        "1WUcWb", "1CUcCa", "1MUcMp", "1AUcAw",
-        "1GUcGn", "1RUcRi", "1LUcWr", "1PUc20"
-    };
-    const char *expected_ids[] = {
-        "firefox", "galculator", "mousepad", "abiword",
-        "gnumeric", "ristretto", "libreoffice-writer", "gnome-2048"
-    };
-    for (unsigned i = 0; i < 8; i++) {
-        const AppProfile *p = matchProfile(signatures[i], records[i], 6);
-        assert(p && p->record[1] == "WCMAGRLP"[i]);
-        assert(strlen(p->name) + strlen(" - UnClassic") <= 31);
-
-        ParsedProfile parsed;
-        assert(parseAppProfile(signatures[i], records[i], 6, &parsed));
-        assert(parsed.version == 1);
-        assert(parsed.legacy_slot == "WCMAGRLP"[i]);
-        assert(!strcmp(parsed.app_id, expected_ids[i]));
-        assert(!strcmp(parsed.title, p->name));
-
-        for (unsigned j = 0; j < 8; j++) {
-            if (i == j) continue;
-            assert(!matchProfile(signatures[j], records[i], 6));
-            assert(!parseAppProfile(signatures[j], records[i], 6, &parsed));
-            char mixed[6];
-            memcpy(mixed, records[i], 6);
-            mixed[1] = records[j][1];
-            assert(!matchProfile(signatures[i], mixed, 6));
-            assert(!parseAppProfile(signatures[i], mixed, 6, &parsed));
-        }
-    }
-    assert(!matchProfile(signatures[0], "2WUcWb", 6));
-    assert(!matchProfile(signatures[0], "1WUcWb", 7));
-    assert(!matchProfile(signatures[0], "1W", 2));
-    assert(!matchProfile(signatures[0], NULL, 6));
-    assert(!matchProfile(0, "1WUcWb", 6));
-
-    /* v2 generic 'UPrf' accepts arbitrary 9th+ apps regardless of creator code. */
-    uint8_t v2[128];
+    /* Legacy v1 'UPrf' records are retired and must be rejected. */
     ParsedProfile parsed;
-    size_t len = makeUprfV2(v2, UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE,
-                            "geany", "Geany");
+    assert(!parseAppProfile(0x55635762u, "1WUcWb", 6, &parsed));
+    assert(!parseAppProfile(0x55634361u, "1CUcCa", 6, &parsed));
+    assert(!parseAppProfile(0x55634d70u, "1MUcMp", 6, &parsed));
+
+    /* v2 generic 'UPrf' accepts arbitrary apps regardless of creator code. */
+    uint8_t v2[128];
+    size_t len = makeUprfV2(v2, UC_PROF_CAP_DOCUMENT, "geany", "Geany");
     assert(parseAppProfile(0x55303039u, v2, len, &parsed));
     assert(parsed.version == 2);
-    assert(parsed.caps == (UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE));
-    assert(parsed.legacy_slot == 0);
+    assert(parsed.caps == UC_PROF_CAP_DOCUMENT);
     assert(!strcmp(parsed.app_id, "geany"));
     assert(!strcmp(parsed.title, "Geany"));
 
@@ -105,23 +67,16 @@ static void testProfileV1AndV2(void)
     assert(!parseAppProfile(0x55634170u, v2, len, &parsed));
     len = makeUprfV2(v2, 0, "0app.1_2-3", "Valid");
     assert(parseAppProfile(0x55634170u, v2, len, &parsed));
-    assert(parseAppProfile(signatures[1], records[1], 6, &parsed) && (parsed.caps & UC_PROF_CAP_CALC));
-    assert(parseAppProfile(signatures[5], records[5], 6, &parsed) && (parsed.caps & UC_PROF_CAP_VIEWER));
-    assert(parseAppProfile(signatures[7], records[7], 6, &parsed) && (parsed.caps & UC_PROF_CAP_GAME));
 
-    /* v2 role + volume capability parity with MUX_MANIFEST across bits 0..5. */
+    /* Supported v2 roles: none, browser, or document. */
     struct {
         uint8_t caps;
         const char *id;
         const char *title;
     } v2_roles[] = {
+        {0u, "calculator", "Calculator"},
         {UC_PROF_CAP_BROWSER, "firefox", "Firefox"},
-        {UC_PROF_CAP_CALC, "galculator", "Calculator"},
         {UC_PROF_CAP_DOCUMENT, "geany", "Geany"},
-        {UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE, "geany", "Geany"},
-        {UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VIEWER, "ristretto", "Ristretto"},
-        {UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_VOLUME_SHARE | UC_PROF_CAP_VIEWER, "ristretto", "Ristretto"},
-        {UC_PROF_CAP_DOCUMENT | UC_PROF_CAP_GAME, "gnome-2048", "2048"},
     };
     for (unsigned i = 0; i < sizeof v2_roles / sizeof v2_roles[0]; i++) {
         len = makeUprfV2(v2, v2_roles[i].caps, v2_roles[i].id, v2_roles[i].title);
@@ -132,12 +87,12 @@ static void testProfileV1AndV2(void)
         assert(!strcmp(parsed.title, v2_roles[i].title));
     }
     const uint8_t bad_caps[] = {
+        0x04u,
+        0x08u,
+        0x10u,
+        0x20u,
         0x40u,
-        UC_PROF_CAP_BROWSER | UC_PROF_CAP_CALC,
         UC_PROF_CAP_BROWSER | UC_PROF_CAP_DOCUMENT,
-        UC_PROF_CAP_CALC | UC_PROF_CAP_VOLUME_SHARE,
-        UC_PROF_CAP_GAME | UC_PROF_CAP_VOLUME_SHARE,
-        UC_PROF_CAP_VOLUME_SHARE,
     };
     for (unsigned i = 0; i < sizeof bad_caps / sizeof bad_caps[0]; i++) {
         len = makeUprfV2(v2, bad_caps[i], "geany", "Geany");
@@ -390,7 +345,7 @@ static void testClipboardTranscoding(void)
 
 int main(void)
 {
-    testProfileV1AndV2();
+    testProfileV2Only();
     testV3WireAndGeometry();
     testClipboardTranscoding();
     return 0;

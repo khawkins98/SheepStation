@@ -53,7 +53,6 @@ func (b *StreamBridge) WriteFrame(frame []byte) error {
 	b.wmu.Lock()
 	defer b.wmu.Unlock()
 	var hdr [4]byte
-	binary.BigEndian.PutUint16(hdr[2:4], 0)
 	binary.BigEndian.PutUint32(hdr[:], uint32(len(frame)))
 	if _, err := b.rw.Write(hdr[:]); err != nil {
 		return err

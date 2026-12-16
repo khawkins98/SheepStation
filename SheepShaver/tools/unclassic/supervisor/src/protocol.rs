@@ -62,7 +62,6 @@ pub const UC3_INPUT_POINTER_MOVE: u8 = 4;
 pub const UC3_INPUT_POINTER_BUTTON: u8 = 5;
 pub const UC3_INPUT_POINTER_WHEEL: u8 = 6;
 pub const UC3_INPUT_RELEASE_ALL: u8 = 7;
-pub const UC3_INPUT_MENU: u8 = 8;
 
 // Classic EventRecord.modifiers
 pub const UC3_MOD_CMD: u16 = 0x0100;

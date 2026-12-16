@@ -14,12 +14,6 @@ use std::time::Duration;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ManifestEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub executable: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub args: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flatpak_id: Option<String>,
 }
 
@@ -32,17 +26,11 @@ pub struct GuestManifest {
 pub struct PkgdHello {
     pub ok: bool,
     #[serde(default)]
-    pub version: u32,
-    #[serde(default)]
     pub distro: String,
     #[serde(default)]
     pub zram_active: bool,
     #[serde(default)]
     pub audio_ready: bool,
-    #[serde(default)]
-    pub flatpak_remotes: Vec<String>,
-    #[serde(default)]
-    pub installed_count: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,23 +39,15 @@ pub struct InstalledFlatpak {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
-    pub version: String,
-    #[serde(default)]
-    pub origin: String,
-    #[serde(default)]
     pub app_id: String,
     #[serde(default)]
     pub in_manifest: bool,
     #[serde(default)]
     pub icon_png_base64: String,
-    #[serde(default)]
-    pub icon_svg_base64: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct PkgdResponse {
-    #[serde(default)]
-    id: String,
     #[serde(default)]
     op: String,
     #[serde(default)]
@@ -75,27 +55,17 @@ struct PkgdResponse {
     #[serde(default)]
     error: String,
     #[serde(default)]
-    version: u32,
-    #[serde(default)]
     distro: String,
     #[serde(default)]
     zram_active: bool,
     #[serde(default)]
     audio_ready: bool,
     #[serde(default)]
-    flatpak_remotes: Vec<String>,
-    #[serde(default)]
-    installed_count: usize,
-    #[serde(default)]
     apps: Vec<InstalledFlatpak>,
-    #[serde(default)]
-    flatpak_id: String,
     #[serde(default)]
     app_id: String,
     #[serde(default)]
     icon_png_base64: String,
-    #[serde(default)]
-    icon_svg_base64: String,
 }
 
 pub struct PkgdClient {
@@ -155,12 +125,9 @@ impl PkgdClient {
         let resp = self.call(serde_json::json!({"id": id, "op": "hello"}), self.timeout)?;
         Ok(PkgdHello {
             ok: resp.ok,
-            version: resp.version,
             distro: resp.distro,
             zram_active: resp.zram_active,
             audio_ready: resp.audio_ready,
-            flatpak_remotes: resp.flatpak_remotes,
-            installed_count: resp.installed_count,
         })
     }
 
@@ -246,14 +213,7 @@ impl CreatorRegistry {
             }
         }
         // Built-in friendly Creators for core appliance apps when present.
-        let reserved: &[(&str, &str)] = &[
-            ("firefox", "UcWb"),
-            ("geany", "UcGe"),
-            ("terminal", "UcSh"),
-            ("volume", "UcVs"),
-            ("notes-1", "UcNo"),
-            ("notes-2", "UcN2"),
-        ];
+        let reserved: &[(&str, &str)] = &[("firefox", "UcWb"), ("geany", "UcGe")];
         let used: HashSet<&str> = self.by_app.values().map(String::as_str).collect();
         for &(known_id, code) in reserved {
             if app_id == known_id && !used.contains(code) {

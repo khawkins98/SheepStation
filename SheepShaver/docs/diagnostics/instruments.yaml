@@ -12407,7 +12407,7 @@ records:
     superseded_by: null
     receipt: "[UC3-STATS-SNAP], [UC3-VM-SPAN], and [UC3-VM-WRITE] lines on stderr when enabled."
   - name: "NS_UNCLASSIC_DIR"
-    source_anchor: "SheepShaver/src/include/unclassic_bridge.h:pairDir"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
     purpose: "Deterministic per-VM runtime control directory passed by SheepStation at Mac launch for FE67 v3 (`uc3`) and companion sockets (takes precedence over `NS_UNCLASSIC_PAIR` when both are set)."
     default: "off"
     couples_behaviour: "true"
@@ -12420,7 +12420,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_UNCLASSIC_PAIR"
-    source_anchor: "SheepShaver/src/include/unclassic_bridge.h:openStream"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
     purpose: "Fallback pair runtime directory for FE67 v3 (`uc3`) and companion Unix sockets in developer launcher runs (used when `NS_UNCLASSIC_DIR` is unset)."
     default: "off"
     couples_behaviour: "true"
@@ -12433,7 +12433,7 @@ records:
     superseded_by: null
     receipt: null
   - name: "NS_UNCLASSIC_SOCKET"
-    source_anchor: "SheepShaver/src/include/unclassic_bridge.h:openStream"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
     purpose: "Absolute Unix socket path for a single developer session. Enables the corresponding Unclassic bridge mode on an explicit guest request."
     default: "off"
     couples_behaviour: "true"

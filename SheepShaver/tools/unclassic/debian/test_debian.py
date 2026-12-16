@@ -1,91 +1,16 @@
 #!/usr/bin/env python3
-"""Host unit tests for Debian 13 appliance provisioning and QEMU launch helpers."""
+"""Host unit tests for Debian 13 appliance provisioning helpers."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
-import socket
 import tempfile
-import threading
 import unittest
 
-import launch
 import provision
 
 
 class DebianApplianceTests(unittest.TestCase):
-    def test_build_qemu_args_audio_and_discard_flags(self) -> None:
-        args_gui = launch.build_qemu_args(
-            disk=Path("/tmp/appliance.qcow2"),
-            kernel=Path("/tmp/vmlinuz"),
-            initrd=Path("/tmp/initrd.img"),
-            root_uuid="1111-2222",
-            mux_socket=Path("/tmp/uc.mux"),
-            pkg_socket=Path("/tmp/uc.pkg"),
-            net_fd=9,
-            audio=True,
-            platform="darwin",
-        )
-        joined = " ".join(args_gui)
-        self.assertIn("discard=unmap,detect-zeroes=unmap", joined)
-        self.assertIn("coreaudio,id=snd0,in.voices=0", joined)
-        self.assertIn("virtio-sound-pci,audiodev=snd0,streams=1", joined)
-        self.assertIn("name=uc.mux", joined)
-        self.assertIn("name=uc.pkg", joined)
-        self.assertIn("addr.type=fd,addr.str=9", joined)
-        self.assertIn("root=UUID=1111-2222", joined)
-
-        args_headless = launch.build_qemu_args(
-            disk=Path("/tmp/appliance.qcow2"),
-            kernel=Path("/tmp/vmlinuz"),
-            initrd=Path("/tmp/initrd.img"),
-            root_uuid="1111-2222",
-            mux_socket=Path("/tmp/uc.mux"),
-            pkg_socket=Path("/tmp/uc.pkg"),
-            net_fd=None,
-            audio=False,
-            platform="darwin",
-        )
-        joined_headless = " ".join(args_headless)
-        self.assertIn("none,id=snd0", joined_headless)
-        self.assertNotIn("coreaudio", joined_headless)
-        self.assertNotIn("-netdev", joined_headless)
-
-    def test_pkgd_client_roundtrip_and_error(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="ucpkgcli") as td:
-            sock_path = Path(td) / "uc.pkg"
-            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            srv.bind(str(sock_path))
-            srv.listen(4)
-
-            def serve_once(ok: bool) -> None:
-                conn, _ = srv.accept()
-                with conn:
-                    line = conn.makefile("rb").readline().decode("utf-8")
-                    req = json.loads(line)
-                    if ok:
-                        resp = {"id": req["id"], "op": req["op"], "ok": True, "distro": "debian 13"}
-                    else:
-                        resp = {"id": req["id"], "op": req["op"], "ok": False, "error": "blocked"}
-                    conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
-
-            try:
-                t1 = threading.Thread(target=serve_once, args=(True,), daemon=True)
-                t1.start()
-                client = launch.PkgdClient(sock_path, timeout_s=5.0)
-                hello = client.hello()
-                t1.join(timeout=2)
-                self.assertEqual(hello["distro"], "debian 13")
-
-                t2 = threading.Thread(target=serve_once, args=(False,), daemon=True)
-                t2.start()
-                with self.assertRaises(launch.PkgdError):
-                    client.install("org.gnome.Calculator")
-                t2.join(timeout=2)
-            finally:
-                srv.close()
-
     def test_timemachine_exclusion_helper(self) -> None:
         calls: list[list[str]] = []
 

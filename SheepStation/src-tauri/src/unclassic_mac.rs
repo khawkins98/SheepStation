@@ -418,9 +418,7 @@ pub(crate) fn effective_exchange_disk<'a>(
 pub(crate) fn attach_managed_runtime(
     command: &mut std::process::Command,
     vm_dir: &std::path::Path,
-    companion: Option<&Session>,
 ) -> Result<std::path::PathBuf, String> {
-    let _ = companion;
     let dir = ensure_runtime_dir(vm_dir)?;
     let dir_str = dir.to_str().ok_or_else(|| {
         format!(
@@ -476,10 +474,6 @@ impl Session {
         }
         Ok(())
     }
-
-    // NS_UNCLASSIC_DIR is attached unconditionally by attach_managed_runtime;
-    // kept for non-managed launch callers in main.rs:6158.
-    pub fn attach(&self, _command: &mut std::process::Command) {}
 }
 
 #[cfg(target_os = "macos")]
@@ -714,39 +708,24 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_runtime_dir_is_attached_with_and_without_companion() {
+    fn deterministic_runtime_dir_is_attached_to_managed_launch() {
         use std::os::unix::fs::PermissionsExt;
 
         let vm_dir = std::env::temp_dir().join(format!("uc-mac-dir-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&vm_dir);
         std::fs::create_dir_all(&vm_dir).unwrap();
 
-        let mut cmd_no_companion = std::process::Command::new("/bin/echo");
-        let dir = attach_managed_runtime(&mut cmd_no_companion, &vm_dir, None).unwrap();
+        let mut cmd = std::process::Command::new("/bin/echo");
+        let dir = attach_managed_runtime(&mut cmd, &vm_dir).unwrap();
         assert_eq!(dir, std::fs::canonicalize(&vm_dir).unwrap().join("unclassic"));
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
-        let args: Vec<String> = cmd_no_companion
+        let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         let expected_dir_arg = format!("NS_UNCLASSIC_DIR={}", dir.display());
         assert_eq!(args, vec!["--setenv", expected_dir_arg.as_str()]);
-
-        let session = Session {
-            child: None,
-            stdin: Arc::new(Mutex::new(None)),
-            alive: Arc::new(AtomicBool::new(false)),
-            token: "a".repeat(32),
-            apps_disk: None,
-        };
-        let mut cmd_with_companion = std::process::Command::new("/bin/echo");
-        attach_managed_runtime(&mut cmd_with_companion, &vm_dir, Some(&session)).unwrap();
-        let args_both: Vec<String> = cmd_with_companion
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args_both, vec!["--setenv", expected_dir_arg.as_str()]);
 
         let _ = std::fs::remove_dir_all(&vm_dir);
     }

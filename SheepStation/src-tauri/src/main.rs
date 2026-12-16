@@ -6542,9 +6542,7 @@ fn spawn_vm_with_companion(
     }
     // Slot options must precede the final -- that starts emulator arguments.
     if managed_by_sheep {
-        unclassic_mac::attach_managed_runtime(&mut cmd, &vm_dir, companion.as_ref())?;
-    } else if let Some(session) = &companion {
-        session.attach(&mut cmd);
+        unclassic_mac::attach_managed_runtime(&mut cmd, &vm_dir)?;
     }
     if let Some(native) = &native_nvram {
         append_native_nvram_handoff(&mut cmd, native, &storage_lock)?;
@@ -17323,7 +17321,6 @@ macro_rules! silicon_sheep_invoke_handler {
             library_location,
             native_system_disk_bytes,
             staged_cache_status,
-            unclassic::unclassic,
             unclassic::unclassic_runtime_status,
             unclassic::install_unclassic_runtime,
             unclassic::remove_unclassic_runtime,

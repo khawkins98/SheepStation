@@ -60,28 +60,5 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
     }
-    // Both controllers belong to the developer checkout. Bind them together
-    // at build time so an incomplete kit fails before either launch path runs.
-    // The release verifier rejects a GUI with these dependencies.
-    #[cfg(feature = "unclassic-dev")]
-    {
-        let unclassic = std::path::Path::new("../../SheepShaver/tools/unclassic")
-            .canonicalize()
-            .expect("UnClassic needs a complete developer checkout");
-        for (key, script) in [
-            ("UNCLASSIC_DEV_PROVISION", "debian/provision.py"),
-            ("UNCLASSIC_DEV_SUPERVISOR", "supervisor/Cargo.toml"),
-        ] {
-            let controller = unclassic.join(script);
-            let path = controller.to_str().expect("UTF-8 checkout path");
-            assert!(
-                !controller.is_symlink(),
-                "UnClassic requires a checkout file for {script}"
-            );
-            assert!(controller.is_file() && !path.contains(['\n', '\r']));
-            println!("cargo:rerun-if-changed={path}");
-            println!("cargo:rustc-env={key}={path}");
-        }
-    }
     tauri_build::build()
 }

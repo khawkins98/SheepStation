@@ -76,29 +76,6 @@ func ReadMuxFrame(r io.Reader) (MuxFrame, error) {
 	}, nil
 }
 
-func WriteMuxFrame(w io.Writer, f MuxFrame) error {
-	if len(f.Payload) > MuxMaxPayload {
-		return fmt.Errorf("mux payload too large: %d", len(f.Payload))
-	}
-	pkt := make([]byte, MuxHeaderLen+len(f.Payload))
-	binary.BigEndian.PutUint16(pkt[0:2], f.ChannelID)
-	binary.BigEndian.PutUint32(pkt[2:6], f.Epoch)
-	binary.BigEndian.PutUint16(pkt[6:8], f.Flags)
-	binary.BigEndian.PutUint32(pkt[8:12], uint32(len(f.Payload)))
-	copy(pkt[MuxHeaderLen:], f.Payload)
-	for len(pkt) > 0 {
-		n, err := w.Write(pkt)
-		if err != nil {
-			return err
-		}
-		if n <= 0 {
-			return io.ErrShortWrite
-		}
-		pkt = pkt[n:]
-	}
-	return nil
-}
-
 type ManifestApp struct {
 	Executable string   `json:"executable,omitempty"`
 	Args       []string `json:"args,omitempty"`
@@ -363,26 +340,6 @@ func prepareSessionProfileWithConfig(appID, home, configDir string, uid, gid int
 		}
 	} else if !os.IsNotExist(cssErr) {
 		return cssErr
-	}
-	if _, err := os.Stat("/run/uc-D"); err == nil {
-		if err := writeOwned(filepath.Join(gtk3, "bookmarks"), []byte("file:///mac Mac OS 9\n"), 0600); err != nil {
-			return err
-		}
-	}
-	if appID == "galculator" {
-		gdir := filepath.Join(".config", "galculator")
-		if err := ensureDir(gdir); err != nil {
-			return err
-		}
-		conf := []byte("[general]\nshow_menu_bar=FALSE\n")
-		if custom, err := readRootConfigFileFrom(configDir, "galculator.conf"); err == nil {
-			conf = custom
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-		if err := writeOwned(filepath.Join(gdir, "galculator.conf"), conf, 0600); err != nil {
-			return err
-		}
 	}
 	return nil
 }

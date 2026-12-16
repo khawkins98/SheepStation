@@ -34,8 +34,6 @@ OPTIONAL_ROOT_FILES = [
     ("README.txt", False),
 ]
 
-ALLOWED_TREE_DIRS = ("qemu", "krun")
-
 
 def _check_regular_no_symlink(path: Path) -> None:
     if not path.exists() and not path.is_symlink():

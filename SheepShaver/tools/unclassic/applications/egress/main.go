@@ -12,34 +12,23 @@ import (
 
 func main() {
 	fd := flag.Int("fd", -1, "inherited socketpair fd wired to QEMU -netdev stream")
-	unixPath := flag.String("unix", "", "optional Unix socket path to connect/dial QEMU stream")
 	verbose := flag.Bool("verbose", false, "log blocked egress attempts on stderr")
 	flag.Parse()
 
-	var rw net.Conn
-	var err error
-	switch {
-	case *fd >= 0:
-		f := os.NewFile(uintptr(*fd), "qemu-net-stream")
-		if f == nil {
-			fmt.Fprintf(os.Stderr, "uc-egress: invalid fd %d\n", *fd)
-			os.Exit(2)
-		}
-		rw, err = net.FileConn(f)
-		_ = f.Close()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "uc-egress: FileConn(%d): %v\n", *fd, err)
-			os.Exit(1)
-		}
-	case *unixPath != "":
-		rw, err = net.Dial("unix", *unixPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "uc-egress: dial %s: %v\n", *unixPath, err)
-			os.Exit(1)
-		}
-	default:
-		fmt.Fprintln(os.Stderr, "uc-egress: specify --fd or --unix")
+	if *fd < 0 {
+		fmt.Fprintln(os.Stderr, "uc-egress: specify --fd")
 		os.Exit(2)
+	}
+	f := os.NewFile(uintptr(*fd), "qemu-net-stream")
+	if f == nil {
+		fmt.Fprintf(os.Stderr, "uc-egress: invalid fd %d\n", *fd)
+		os.Exit(2)
+	}
+	rw, err := net.FileConn(f)
+	_ = f.Close()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "uc-egress: FileConn(%d): %v\n", *fd, err)
+		os.Exit(1)
 	}
 
 	policy := DefaultPolicy()

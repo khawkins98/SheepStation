@@ -379,9 +379,8 @@ int main() {
     b.set_mem_ops(mockMemOps());
     uint32_t regs[8] = {};
 
-    // Malformed / legacy strings handled safely.
+    // Malformed / non-v3 strings handled safely.
     assert(b.dispatch("[UNCLASSIC3]", 12, regs) && regs[0] == 0);
-    assert(b.dispatch("[UNCLASSIC2]WT00000000", 22, regs) && regs[0] == 0);
     assert(!b.dispatch("[NOT-UNCLASSIC]", 15, regs));
 
     // Unknown opcode without an active session returns UC3_ERR_NO_SESSION.
@@ -1014,24 +1013,8 @@ int main() {
     live[0].peer = -1;
     assert(b.active_sessions() == UC3_MAX_SESSIONS - 1);
 
-    // Also attach Terminal, Volume, Store, Notes, then simulate Special -> Restart (reset()).
+    // Warm restart: reset() retires all active sessions and re-arms!
     setenv("NS_UNCLASSIC_PAIR", dir, 1);
-    int term_listener = makeListener(dir, "U");
-    int vol_listener = makeListener(dir, "D");
-    int store_listener = makeListener(dir, "S");
-    assert(b.dispatch("[UNCLASSICT]T", 13, regs) && regs[0] == 0x55430000u);
-    int term_peer = accept(term_listener, nullptr, nullptr);
-    assert(term_peer >= 0);
-    assert(b.dispatch("[UNCLASSICD]T", 13, regs) && regs[0] == 0x55430000u);
-    int vol_peer = accept(vol_listener, nullptr, nullptr);
-    assert(vol_peer >= 0);
-    assert(b.dispatch("[UNCLASSICS]W?", 14, regs) && regs[0] == 0x55430001u);
-    int store_peer = accept(store_listener, nullptr, nullptr);
-    assert(store_peer >= 0);
-    char store_req_byte = 0;
-    assert(recv(store_peer, &store_req_byte, 1, 0) == 1 && store_req_byte == '?');
-
-    // Warm restart: reset() retires all active sessions & streams and re-arms!
     b.reset();
     assert(b.active_sessions() == 0);
     char eof_buf[1];
@@ -1041,15 +1024,12 @@ int main() {
             close(ls.peer);
         }
     }
-    assert(recv(term_peer, eof_buf, 1, 0) == 0); close(term_peer);
-    assert(recv(vol_peer, eof_buf, 1, 0) == 0); close(vol_peer);
-    assert(recv(store_peer, eof_buf, 1, 0) == 0); close(store_peer);
 
     // Stale generation from before warm restart is refused.
     assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, live[11].id, live[11].gen, 0, {}), regs) ==
            uc3_make_err(UC3_ERR_NO_SESSION));
 
-    // After warm restart, fresh v3 Open + Terminal + Volume + Store all re-attach!
+    // After warm restart, fresh v3 Open re-attaches!
     assert(callBridge(b,
                       buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
                                buildOpenPayload(kFbAddr, kFbLen, kW, kH, kRb, 32, "post-restart")),
@@ -1059,16 +1039,6 @@ int main() {
     int post_peer = accept(uc3_listener, nullptr, nullptr);
     assert(post_peer >= 0);
     assert(recvHostPacket(post_peer).type == UC3H_OPEN);
-
-    assert(b.dispatch("[UNCLASSICT]T", 13, regs) && regs[0] == 0x55430000u);
-    int term_peer2 = accept(term_listener, nullptr, nullptr);
-    assert(term_peer2 >= 0);
-    assert(b.dispatch("[UNCLASSICD]T", 13, regs) && regs[0] == 0x55430000u);
-    int vol_peer2 = accept(vol_listener, nullptr, nullptr);
-    assert(vol_peer2 >= 0);
-    assert(b.dispatch("[UNCLASSICS]W?", 14, regs) && regs[0] == 0x55430001u);
-    int store_peer2 = accept(store_listener, nullptr, nullptr);
-    assert(store_peer2 >= 0);
 
     assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, post_id, post_gen, 0, {}), regs) ==
            uc3_make_ok(0));
@@ -2437,18 +2407,6 @@ int main() {
     close(uc3_listener);
     unlink(uc3_path);
 
-    close(term_peer2);
-    close(vol_peer2);
-    close(store_peer2);
-    close(term_listener);
-    close(vol_listener);
-    close(store_listener);
-
-    for (const char *name : {UC3_SOCKET_NAME, "U", "D", "S"}) {
-        char sock[256];
-        snprintf(sock, sizeof sock, "%s/%s", dir, name);
-        unlink(sock);
-    }
     assert(rmdir(dir) == 0);
     return 0;
 }

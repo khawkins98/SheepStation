@@ -4,7 +4,6 @@
 
 #include <AppleEvents.h>
 #include "profile.h"
-#include "shortcut.h"
 
 extern pascal Boolean IsWindowCollapsed(WindowPtr window);
 
@@ -85,28 +84,11 @@ static int readProfile(void)
         setPstr(aboutText, "Web browser on ARM64 Linux. Offline pages only.");
         strcpy(statusPrefix, "Offline  /  QuickTime RGB");
         strcpy(readyText, "Click a link or type in a field");
-    } else if (profile.caps & UC_PROF_CAP_CALC) {
-        sprintf(tmp, "UnClassic %s", profile.title);
-        setPstr(aboutTitle, tmp);
-        setPstr(aboutText, "Use Return for equals or Escape to clear.");
-        strcpy(statusPrefix, "Wayland  /  ARM64");
-        strcpy(readyText, "Click buttons or type an expression");
-    } else if (profile.caps & UC_PROF_CAP_GAME) {
-        sprintf(tmp, "UnClassic %s", profile.title);
-        setPstr(aboutTitle, tmp);
-        setPstr(aboutText, "Game on ARM64 Linux. Use arrow keys to play, Command-N for New Game, Command-Z to Undo.");
-        strcpy(statusPrefix, "Wayland  /  ARM64");
-        strcpy(readyText, "Arrow keys move tiles  /  Command-N for New Game");
     } else {
         sprintf(tmp, "UnClassic %s", profile.title);
         setPstr(aboutTitle, tmp);
-        if (profile.caps & UC_PROF_CAP_VOLUME_SHARE) {
-            setPstr(aboutText, "Shared offline Linux session. File and Edit send standard shortcuts. Linux home is temporary. Shared disk changes may persist.");
-            strcpy(readyText, "Home clears on quit. Use File > Open Volume Sharing...");
-        } else {
-            setPstr(aboutText, "Isolated Linux application session. File and Edit send standard shortcuts.");
-            strcpy(readyText, "Drag bottom-right corner to resize");
-        }
+        setPstr(aboutText, "Isolated Linux application session. File and Edit send standard shortcuts.");
+        strcpy(readyText, "Drag bottom-right corner to resize");
         strcpy(statusPrefix, "Wayland  /  ARM64");
     }
     strcpy(endMessage, (profile.caps & UC_PROF_CAP_DOCUMENT)
@@ -313,14 +295,12 @@ static void stop(const char *reason)
     retire();
     failure = reason;
     footerDirty = 1;
-    if (profile.caps & UC_PROF_CAP_CALC) {
-        DisableItem(GetMenuHandle(132), 0);
-    } else if (profile.caps & UC_PROF_CAP_BROWSER) {
+    if (profile.caps & UC_PROF_CAP_BROWSER) {
         DisableItem(GetMenuHandle(130), 0);
         DisableItem(GetMenuHandle(131), 0);
     } else {
         MenuHandle file = GetMenuHandle(editorFile);
-        for (int i = 1; i <= 13; i++) {
+        for (int i = 1; i <= 11; i++) {
             if (i != 9 && i != 11) DisableItem(file, i);
         }
         DisableItem(GetMenuHandle(editorEdit), 0);
@@ -799,10 +779,6 @@ static void choose(long cmd)
         else if (item == 8) sendShortcutKey(0x03u, UC3_MOD_CMD, 'f');
         else if (item == 9) sendShortcutKey(0x05u, UC3_MOD_CMD, 'g');
         break;
-    case 132:
-        if (item == 1) sendShortcutKey(0x35u, 0u, 27);
-        else if (item == 2) forceRefresh = 1;
-        break;
     case editorFile:
         if (item == 1) sendShortcutKey(0x2Du, UC3_MOD_CMD, 'n');
         else if (item == 2) sendShortcutKey(0x2Du, UC3_MOD_CMD | UC3_MOD_SHIFT, 'n');
@@ -818,8 +794,6 @@ static void choose(long cmd)
             (ConstStringPtr)"\pUnsaved changes may be lost. Use Quit to let the application offer to save.",
             (ConstStringPtr)"\pDisconnect", (ConstStringPtr)"\pCancel")) {
             quit = 1;
-        } else if (item == 13 && (profile.caps & UC_PROF_CAP_VOLUME_SHARE)) {
-            openVolumeSharing();
         }
         break;
     case editorEdit:
@@ -912,9 +886,7 @@ static void mouse(EventRecord *e)
     case inGoAway:
         if (TrackGoAway(w, p)) {
             if (DOCUMENT_CLIENT && session.attached) {
-                int gameQuit = (profile.caps & UC_PROF_CAP_GAME) != 0;
-                sendShortcutKey(gameQuit ? 0x0Cu : 0x0Du, UC3_MOD_CMD,
-                                gameQuit ? 'q' : 'w');
+                sendShortcutKey(0x0Du, UC3_MOD_CMD, 'w');
                 break;
             }
             quit = 1;
@@ -1093,48 +1065,19 @@ int main(void)
 
     if (!readProfile()) return 1;
 
-    short mbarID = (profile.caps & UC_PROF_CAP_CALC) ? 132 :
-                   (profile.caps & UC_PROF_CAP_BROWSER) ? 128 : 133;
+    short mbarID = (profile.caps & UC_PROF_CAP_BROWSER) ? 128 : 133;
     Handle bar = GetNewMBar(mbarID);
     if (!bar) return 1;
     SetMenuBar(bar);
 
-    if (mbarID == 133) {
+    if (mbarID == 133 && !(profile.caps & UC_PROF_CAP_DOCUMENT)) {
         MenuHandle file = GetMenuHandle(editorFile);
-        MenuHandle edit = GetMenuHandle(editorEdit);
-        if (!(profile.caps & UC_PROF_CAP_VOLUME_SHARE)) DisableItem(file, 13);
-        if (profile.caps & UC_PROF_CAP_VIEWER) {
-            DisableItem(file, 1);
-            DisableItem(file, 2);
-            DisableItem(file, 5);
-            DisableItem(file, 6);
-            DisableItem(edit, 1);
-            DisableItem(edit, 3);
-            DisableItem(edit, 4);
-            DisableItem(edit, 5);
-            DisableItem(edit, 6);
-            DisableItem(edit, 8);
-        } else if (profile.caps & UC_PROF_CAP_GAME) {
-            SetMenuItemText(file, 1, (ConstStringPtr)"\pNew Game");
-            DisableItem(file, 2);
-            DisableItem(file, 3);
-            DisableItem(file, 5);
-            DisableItem(file, 6);
-            DisableItem(file, 8);
-            DisableItem(file, 13);
-            DisableItem(edit, 3);
-            DisableItem(edit, 4);
-            DisableItem(edit, 5);
-            DisableItem(edit, 6);
-            DisableItem(edit, 8);
-        } else if (!(profile.caps & UC_PROF_CAP_DOCUMENT)) {
-            DisableItem(file, 1);
-            DisableItem(file, 2);
-            DisableItem(file, 3);
-            DisableItem(file, 5);
-            DisableItem(file, 6);
-            DisableItem(file, 8);
-        }
+        DisableItem(file, 1);
+        DisableItem(file, 2);
+        DisableItem(file, 3);
+        DisableItem(file, 5);
+        DisableItem(file, 6);
+        DisableItem(file, 8);
     }
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();

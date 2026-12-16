@@ -306,8 +306,8 @@ pub fn validate_runtime_tar_listing(listing: &str) -> Result<(), String> {
             "debian/appliance.qcow2" => saw_appliance = true,
             "uc-egress" | "uc-krun" | "UnClassic.dsk" | "debian" | "debian/vmlinuz"
             | "debian/initrd.img" | "debian/vmlinuz-16k" | "debian/initrd-16k.img"
-            | "debian/metadata.json" | "debian/boot.json" | "LICENSE" | "COPYING" | "NOTICE"
-            | "README" | "README.txt" | "MANIFEST.json" => {}
+            | "debian/metadata.json" | "LICENSE" | "COPYING" | "NOTICE" | "README"
+            | "README.txt" => {}
             other
                 if other == "qemu"
                     || other.starts_with("qemu/")
@@ -388,14 +388,6 @@ fn verify_extracted_runtime_tree(extracted_dir: &Path) -> Result<PathBuf, String
         }
     }
     Ok(sup)
-}
-
-pub fn install_unclassic_runtime_with(
-    manifest: &RuntimeManifest,
-    install_root: &Path,
-    allow_loopback_http: bool,
-) -> Result<(), String> {
-    install_unclassic_runtime_with_progress(manifest, install_root, allow_loopback_http, |_| {})
 }
 
 pub fn install_unclassic_runtime_with_progress<F: FnMut(RuntimeInstallProgress)>(
@@ -807,7 +799,9 @@ mod tests {
             },
         );
         // 1. Wrong SHA-256 must fail closed and leave install_root absent.
-        assert!(install_unclassic_runtime_with(&manifest, &install_root, true).is_err());
+        assert!(
+            install_unclassic_runtime_with_progress(&manifest, &install_root, true, |_| {}).is_err()
+        );
         assert!(!managed_runtime_valid_in(&install_root));
 
         // 2. Correct SHA-256 installs cleanly with progress events, stamp.json, and GPL notice.

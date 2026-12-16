@@ -184,10 +184,6 @@ class UnclassicSessions {
     size_t peak_rx_buffered_ = 0;
     uint32_t rx_finisher_id_ = 0;
     uint64_t rx_poll_epoch_ = 0;
-    uint64_t total_traps_ = 0;
-    uint64_t total_frames_ = 0;
-    uint64_t total_rx_bytes_ = 0;
-    uint64_t total_frame_bytes_ = 0;
 
     static constexpr uint32_t kMaxControlReplyBytes = 4u * 1024u * 1024u;
     int ctrl_fd_ = -1;
@@ -864,7 +860,6 @@ class UnclassicSessions {
                 rxAppend(s, tmp, size_t(n));
                 drained += size_t(n);
                 s.rx_bytes += uint64_t(n);
-                total_rx_bytes_ += uint64_t(n);
             } else if (n < 0 && errno == EINTR) {
                 continue;
             } else {
@@ -1007,7 +1002,6 @@ class UnclassicSessions {
         s.row_bytes = row_bytes;
         s.pixel_depth = pixel_depth;
         s.traps = 1;
-        ++total_traps_;
 
         uint8_t msg[14 + UC3_MAX_APP_ID_LEN];
         uc3_put_be32(msg + 0, s.id);
@@ -1232,7 +1226,6 @@ class UnclassicSessions {
                 }
                 written_bytes += total_bytes;
                 s.frame_bytes += total_bytes;
-                total_frame_bytes_ += total_bytes;
             } else {
                 for (uint16_t row = 0; row < h; ++row) {
                     const uint32_t dst_addr =
@@ -1261,7 +1254,6 @@ class UnclassicSessions {
                     }
                     written_bytes += line_bytes;
                     s.frame_bytes += line_bytes;
-                    total_frame_bytes_ += line_bytes;
                 }
             }
             if (x < min_x) min_x = x;
@@ -1294,7 +1286,6 @@ class UnclassicSessions {
         }
         *consumed_frame = true;
         ++s.frames;
-        ++total_frames_;
         return UC3_ERR_NONE;
     }
 
@@ -1379,7 +1370,6 @@ class UnclassicSessions {
                     rxAppend(s, tmp, size_t(n));
                     read_this_call += size_t(n);
                     s.rx_bytes += uint64_t(n);
-                    total_rx_bytes_ += uint64_t(n);
                     s.stalled_partial_polls = 0;
                     maybePromoteFinisher(s);
                 } else if (n == 0) {
@@ -1764,22 +1754,6 @@ public:
         mem_ops = ops;
     }
 
-    uint64_t total_traps() const {
-#ifdef __APPLE__
-        return total_traps_;
-#else
-        return 0;
-#endif
-    }
-
-    uint64_t total_frames() const {
-#ifdef __APPLE__
-        return total_frames_;
-#else
-        return 0;
-#endif
-    }
-
     uint32_t active_sessions() const {
 #ifdef __APPLE__
         uint32_t n = 0;
@@ -2034,7 +2008,6 @@ public:
             return;
         }
         ++s.traps;
-        ++total_traps_;
 
         if (op == UC3_OP_CLOSE) {
             if (plen != 0) {

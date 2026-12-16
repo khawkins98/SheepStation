@@ -398,30 +398,5 @@ static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem
     FlushVol(NULL, dest_vref);
     return 1;
 }
-
-static inline int uc_refresh_app_stub(const FSSpec *tmpl_spec, const FSSpec *target_spec)
-{
-    FSSpec tmpl = *tmpl_spec;
-    FSSpec dst = *target_spec;
-    short src_df = -1, dst_df = -1;
-    int ok = 0;
-    if (FSpOpenDF(&tmpl, fsRdPerm, &src_df) == noErr &&
-        FSpOpenDF(&dst, fsRdWrPerm, &dst_df) == noErr) {
-        ok = uc_copy_fork(src_df, dst_df);
-    }
-    if (src_df >= 0) FSClose(src_df);
-    if (dst_df >= 0) FSClose(dst_df);
-    short saved_res = CurResFile();
-    short src_rf = FSpOpenResFile(&tmpl, fsRdPerm);
-    short dst_rf = FSpOpenResFile(&dst, fsRdWrPerm);
-    if (src_rf != -1 && dst_rf != -1) {
-        uc_copy_res_type(src_rf, dst_rf, 'cfrg');
-        UpdateResFile(dst_rf);
-    }
-    if (src_rf != -1) CloseResFile(src_rf);
-    if (dst_rf != -1) CloseResFile(dst_rf);
-    UseResFile(saved_res);
-    return ok;
-}
 #endif /* !UNCLASSIC_HOST_TEST */
 #endif
