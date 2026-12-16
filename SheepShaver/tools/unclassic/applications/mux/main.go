@@ -1161,8 +1161,9 @@ func (ls *linuxStarter) Start(
 	}
 	const defaultVirtioICD = "/usr/share/vulkan/icd.d/virtio_icd.json"
 	venusReady := DetectVenusRenderNode("/dev/dri/renderD128", defaultVirtioICD)
+	enableZink := os.Getenv("UC_ENABLE_ZINK") == "1"
 	env = append(env, "SWAYSOCK="+swaySock, "WAYLAND_DISPLAY="+waylandDisp)
-	sess.env = BuildAppEnv(env, venusReady, defaultVirtioICD)
+	sess.env = BuildAppEnv(env, venusReady, enableZink, defaultVirtioICD)
 
 	wayvncSock := filepath.Join(runDir, "wayvnc.sock")
 	wayvncCtl := filepath.Join(runDir, "wayvncctl")

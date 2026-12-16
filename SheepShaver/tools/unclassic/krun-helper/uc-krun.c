@@ -1,23 +1,95 @@
 /*
  * uc-krun: isolated Hypervisor.framework helper spawning Debian 13 via libkrun
- * with optional virtio-gpu Venus 3D acceleration, uc-egress netdev, and
- * multiport virtio-console channels (uc.mux, uc.pkg, uc.print).
+ * with optional virtio-gpu Venus 3D acceleration, uc-egress netdev,
+ * multiport virtio-console channels (uc.mux, uc.pkg, uc.print), and an
+ * optional uc.audio PipeWire-to-CoreAudio (AudioToolbox) PCM bridge.
  */
+#include <AudioToolbox/AudioToolbox.h>
 #include <errno.h>
 #include <libkrun.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
+#define UC_AUDIO_RATE 48000
+#define UC_AUDIO_CHANNELS 2
+#define UC_AUDIO_FRAME_BYTES 4
+#define UC_AUDIO_RING_BYTES (UC_AUDIO_RATE * UC_AUDIO_FRAME_BYTES)
+#define UC_AUDIO_AQ_BUF_BYTES 8192
+#define UC_AUDIO_AQ_BUFS 3
+
 static volatile sig_atomic_t g_shutdown_fd = -1;
+
+typedef struct {
+    int fd;
+    pthread_mutex_t mu;
+    uint8_t ring[UC_AUDIO_RING_BYTES];
+    size_t rpos;
+    size_t wpos;
+    size_t avail;
+    uint8_t tail[UC_AUDIO_FRAME_BYTES];
+    size_t tail_len;
+    uint64_t pcm_bytes;
+    uint64_t nonzero_frames;
+    bool stop;
+    bool null_sink;
+    bool active;
+    bool printed;
+} uc_audio_state_t;
+
+static uc_audio_state_t g_audio = {
+    .fd = -1,
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+};
+
+static size_t fmt_u64_dec(char *dst, uint64_t v) {
+    char tmp[24];
+    size_t n = 0;
+    do {
+        tmp[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v != 0 && n < sizeof(tmp));
+    for (size_t i = 0; i < n; i++) {
+        dst[i] = tmp[n - 1 - i];
+    }
+    return n;
+}
+
+static void write_audio_stats_fd(int fd, const char *prefix) {
+    if (!g_audio.active) return;
+    uint64_t bytes = __atomic_load_n(&g_audio.pcm_bytes, __ATOMIC_SEQ_CST);
+    uint64_t nonzero = __atomic_load_n(&g_audio.nonzero_frames, __ATOMIC_SEQ_CST);
+    char buf[160];
+    size_t pos = 0;
+    const char *p = prefix;
+    while (*p && pos + 1 < sizeof(buf)) buf[pos++] = *p++;
+    const char *m1 = " pcm_bytes=";
+    while (*m1 && pos + 1 < sizeof(buf)) buf[pos++] = *m1++;
+    if (pos + 24 < sizeof(buf)) pos += fmt_u64_dec(buf + pos, bytes);
+    const char *m2 = " nonzero_frames=";
+    while (*m2 && pos + 1 < sizeof(buf)) buf[pos++] = *m2++;
+    if (pos + 24 < sizeof(buf)) pos += fmt_u64_dec(buf + pos, nonzero);
+    if (pos < sizeof(buf)) buf[pos++] = '\n';
+    ssize_t w = write(fd, buf, pos);
+    (void)w;
+}
+
+static void print_audio_stats_once(void) {
+    if (!g_audio.active) return;
+    if (__atomic_exchange_n(&g_audio.printed, true, __ATOMIC_SEQ_CST)) return;
+    write_audio_stats_fd(STDERR_FILENO, "[UC-KRUN-AUDIO]");
+}
 
 static void on_shutdown_signal(int sig) {
     (void)sig;
     int saved = errno;
+    print_audio_stats_once();
     int fd = (int)g_shutdown_fd;
     if (fd >= 0) {
         uint64_t one = 1;
@@ -25,6 +97,171 @@ static void on_shutdown_signal(int sig) {
         (void)n;
     }
     errno = saved;
+}
+
+static void aq_output_cb(void *in_user_data, AudioQueueRef aq, AudioQueueBufferRef buf) {
+    uc_audio_state_t *st = (uc_audio_state_t *)in_user_data;
+    uint32_t cap = buf->mAudioDataBytesCapacity;
+    uint8_t *dst = (uint8_t *)buf->mAudioData;
+    size_t copied = 0;
+
+    pthread_mutex_lock(&st->mu);
+    if (st->stop) {
+        pthread_mutex_unlock(&st->mu);
+        return;
+    }
+    size_t n = st->avail < (size_t)cap ? st->avail : (size_t)cap;
+    if (n > 0) {
+        size_t first = UC_AUDIO_RING_BYTES - st->rpos;
+        if (first > n) first = n;
+        memcpy(dst, st->ring + st->rpos, first);
+        if (n > first) {
+            memcpy(dst + first, st->ring, n - first);
+        }
+        st->rpos = (st->rpos + n) % UC_AUDIO_RING_BYTES;
+        st->avail -= n;
+        copied = n;
+    }
+    pthread_mutex_unlock(&st->mu);
+
+    if (copied < (size_t)cap) {
+        memset(dst + copied, 0, (size_t)cap - copied);
+    }
+    buf->mAudioDataByteSize = cap;
+    AudioQueueEnqueueBuffer(aq, buf, 0, NULL);
+}
+
+static void meter_audio_chunk(uc_audio_state_t *st, const uint8_t *buf, size_t len) {
+    __atomic_add_fetch(&st->pcm_bytes, (uint64_t)len, __ATOMIC_RELAXED);
+    size_t off = 0;
+    uint64_t nz = 0;
+    if (st->tail_len > 0) {
+        size_t need = UC_AUDIO_FRAME_BYTES - st->tail_len;
+        size_t take = len < need ? len : need;
+        memcpy(st->tail + st->tail_len, buf, take);
+        st->tail_len += take;
+        off += take;
+        if (st->tail_len == UC_AUDIO_FRAME_BYTES) {
+            int16_t l = (int16_t)((uint16_t)st->tail[0] | ((uint16_t)st->tail[1] << 8));
+            int16_t r = (int16_t)((uint16_t)st->tail[2] | ((uint16_t)st->tail[3] << 8));
+            if (l != 0 || r != 0) nz++;
+            st->tail_len = 0;
+        }
+    }
+    while (off + UC_AUDIO_FRAME_BYTES <= len) {
+        const uint8_t *f = buf + off;
+        int16_t l = (int16_t)((uint16_t)f[0] | ((uint16_t)f[1] << 8));
+        int16_t r = (int16_t)((uint16_t)f[2] | ((uint16_t)f[3] << 8));
+        if (l != 0 || r != 0) nz++;
+        off += UC_AUDIO_FRAME_BYTES;
+    }
+    if (off < len) {
+        st->tail_len = len - off;
+        memcpy(st->tail, buf + off, st->tail_len);
+    }
+    if (nz > 0) {
+        __atomic_add_fetch(&st->nonzero_frames, nz, __ATOMIC_RELAXED);
+    }
+}
+
+static void push_audio_ring(uc_audio_state_t *st, const uint8_t *buf, size_t len) {
+    pthread_mutex_lock(&st->mu);
+    if (len >= UC_AUDIO_RING_BYTES) {
+        const uint8_t *tail = buf + (len - UC_AUDIO_RING_BYTES);
+        memcpy(st->ring, tail, UC_AUDIO_RING_BYTES);
+        st->rpos = 0;
+        st->wpos = 0;
+        st->avail = UC_AUDIO_RING_BYTES;
+        pthread_mutex_unlock(&st->mu);
+        return;
+    }
+    size_t free_bytes = UC_AUDIO_RING_BYTES - st->avail;
+    if (len > free_bytes) {
+        size_t drop = len - free_bytes;
+        st->rpos = (st->rpos + drop) % UC_AUDIO_RING_BYTES;
+        st->avail -= drop;
+    }
+    size_t first = UC_AUDIO_RING_BYTES - st->wpos;
+    if (first > len) first = len;
+    memcpy(st->ring + st->wpos, buf, first);
+    if (len > first) {
+        memcpy(st->ring, buf + first, len - first);
+    }
+    st->wpos = (st->wpos + len) % UC_AUDIO_RING_BYTES;
+    st->avail += len;
+    pthread_mutex_unlock(&st->mu);
+}
+
+static void *audio_bridge_thread(void *arg) {
+    uc_audio_state_t *st = (uc_audio_state_t *)arg;
+    AudioQueueRef aq = NULL;
+    AudioQueueBufferRef bufs[UC_AUDIO_AQ_BUFS] = {NULL};
+
+    if (!st->null_sink) {
+        AudioStreamBasicDescription fmt = {0};
+        fmt.mSampleRate = (Float64)UC_AUDIO_RATE;
+        fmt.mFormatID = kAudioFormatLinearPCM;
+        fmt.mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked;
+        fmt.mBytesPerPacket = UC_AUDIO_FRAME_BYTES;
+        fmt.mFramesPerPacket = 1;
+        fmt.mBytesPerFrame = UC_AUDIO_FRAME_BYTES;
+        fmt.mChannelsPerFrame = UC_AUDIO_CHANNELS;
+        fmt.mBitsPerChannel = 16;
+
+        OSStatus os = AudioQueueNewOutput(&fmt, aq_output_cb, st, NULL, NULL, 0, &aq);
+        if (os != noErr || !aq) {
+            fprintf(stderr, "uc-krun: AudioQueueNewOutput failed (%d), falling back to null sink\n", (int)os);
+            st->null_sink = true;
+            aq = NULL;
+        } else {
+            for (int i = 0; i < UC_AUDIO_AQ_BUFS; i++) {
+                if (AudioQueueAllocateBuffer(aq, UC_AUDIO_AQ_BUF_BYTES, &bufs[i]) != noErr) {
+                    AudioQueueDispose(aq, true);
+                    aq = NULL;
+                    st->null_sink = true;
+                    break;
+                }
+                memset(bufs[i]->mAudioData, 0, UC_AUDIO_AQ_BUF_BYTES);
+                bufs[i]->mAudioDataByteSize = UC_AUDIO_AQ_BUF_BYTES;
+                AudioQueueEnqueueBuffer(aq, bufs[i], 0, NULL);
+            }
+            if (aq && AudioQueueStart(aq, NULL) != noErr) {
+                AudioQueueDispose(aq, true);
+                aq = NULL;
+                st->null_sink = true;
+            }
+        }
+    }
+
+    uint8_t buf[8192];
+    bool live_logged = false;
+    for (;;) {
+        ssize_t n = read(st->fd, buf, sizeof(buf));
+        if (n > 0) {
+            meter_audio_chunk(st, buf, (size_t)n);
+            if (!live_logged && __atomic_load_n(&st->nonzero_frames, __ATOMIC_RELAXED) > 0) {
+                live_logged = true;
+                write_audio_stats_fd(STDERR_FILENO, "[UC-KRUN-AUDIO-LIVE]");
+            }
+            if (!st->null_sink) {
+                push_audio_ring(st, buf, (size_t)n);
+            }
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+
+    pthread_mutex_lock(&st->mu);
+    st->stop = true;
+    pthread_mutex_unlock(&st->mu);
+
+    if (aq) {
+        AudioQueueStop(aq, true);
+        AudioQueueDispose(aq, true);
+    }
+    print_audio_stats_once();
+    return NULL;
 }
 
 static void die_neg(const char *what, int32_t rc) {
@@ -66,9 +303,14 @@ int main(int argc, char **argv) {
     int mux_fd = -1;
     int pkg_fd = -1;
     int print_fd = -1;
+    bool audio = false;
 
     for (int i = 1; i < argc; i++) {
         const char *flag = argv[i];
+        if (strcmp(flag, "--audio") == 0) {
+            audio = true;
+            continue;
+        }
         if (i + 1 >= argc) {
             fprintf(stderr, "uc-krun: missing value for %s\n", flag);
             return 2;
@@ -106,7 +348,29 @@ int main(int argc, char **argv) {
     die_neg("krun_add_serial_console_default",
             krun_add_serial_console_default((uint32_t)ctx, STDIN_FILENO, STDOUT_FILENO));
 
-    if (mux_fd >= 0 || pkg_fd >= 0 || print_fd >= 0) {
+    int audio_sv[2] = {-1, -1};
+    pthread_t audio_tid;
+    bool audio_bridge_started = false;
+    bool use_krun_snd = (audio && krun_has_feature(KRUN_FEATURE_SND) == 1);
+    if (audio && !use_krun_snd) {
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, audio_sv) == 0) {
+            const char *null_env = getenv("UC_KRUN_AUDIO_NULL");
+            g_audio.fd = audio_sv[0];
+            g_audio.null_sink = (null_env && strcmp(null_env, "1") == 0);
+            g_audio.active = true;
+            atexit(print_audio_stats_once);
+            if (pthread_create(&audio_tid, NULL, audio_bridge_thread, &g_audio) == 0) {
+                audio_bridge_started = true;
+            } else {
+                close(audio_sv[0]);
+                close(audio_sv[1]);
+                audio_sv[0] = audio_sv[1] = -1;
+                g_audio.active = false;
+            }
+        }
+    }
+
+    if (mux_fd >= 0 || pkg_fd >= 0 || print_fd >= 0 || audio_sv[1] >= 0) {
         int32_t con_id = krun_add_virtio_console_multiport((uint32_t)ctx);
         die_neg("krun_add_virtio_console_multiport", con_id);
         if (mux_fd >= 0) {
@@ -123,6 +387,12 @@ int main(int argc, char **argv) {
             int out_fd = dup(print_fd);
             if (out_fd < 0) die_neg("dup(print_fd)", -errno);
             die_neg("add uc.print", krun_add_console_port_inout((uint32_t)ctx, (uint32_t)con_id, "uc.print", print_fd, out_fd));
+        }
+        if (audio_sv[1] >= 0) {
+            int out_fd = dup(audio_sv[1]);
+            if (out_fd < 0) die_neg("dup(uc.audio)", -errno);
+            die_neg("add uc.audio",
+                    krun_add_console_port_inout((uint32_t)ctx, (uint32_t)con_id, "uc.audio", audio_sv[1], out_fd));
         }
     }
 
@@ -149,7 +419,7 @@ int main(int argc, char **argv) {
                                      shm_mb * 1024ULL * 1024ULL));
     }
 
-    if (krun_has_feature(KRUN_FEATURE_SND) == 1) {
+    if (use_krun_snd) {
         (void)krun_set_snd_device((uint32_t)ctx, true);
     }
 
@@ -178,5 +448,11 @@ int main(int argc, char **argv) {
     int32_t rc = krun_start_enter((uint32_t)ctx);
     g_shutdown_fd = -1;
     close(shutdown_fd);
+    if (audio_bridge_started) {
+        shutdown(audio_sv[0], SHUT_RDWR);
+        pthread_join(audio_tid, NULL);
+        close(audio_sv[0]);
+    }
+    print_audio_stats_once();
     return rc;
 }

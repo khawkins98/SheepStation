@@ -106,6 +106,7 @@ DHCP=ipv4
 
 UDEV_VIRTIO_PORTS_RULES = """\
 KERNEL=="vport*", ATTR{name}=="?*", SYMLINK+="virtio-ports/$attr{name}"
+KERNEL=="vport*", ATTR{name}=="uc.audio", GROUP="audio", MODE="0660"
 """
 
 PIPEWIRE_PULSE_UNCLASSIC_CONF = """\
@@ -132,8 +133,10 @@ WP_PID=$!
 pipewire-pulse &
 PWP_PID=$!
 
+BRIDGE_PID=""
+
 cleanup() {
-    kill "$PWP_PID" "$WP_PID" "$PW_PID" 2>/dev/null || true
+    kill "${BRIDGE_PID:-}" "${PWP_PID:-}" "${WP_PID:-}" "${PW_PID:-}" 2>/dev/null || true
     wait || true
 }
 trap cleanup INT TERM EXIT
@@ -147,6 +150,18 @@ while [ "$i" -lt 50 ]; do
     sleep 0.1
     i=$((i + 1))
 done
+
+if [ -w /dev/virtio-ports/uc.audio ] && [ ! -e /proc/asound/card0 ]; then
+    (
+        while [ -w /dev/virtio-ports/uc.audio ]; do
+            pw-cat --record --target=auto_null --latency=20ms \
+                --rate=48000 --channels=2 --format=s16 --raw - \
+                >/dev/virtio-ports/uc.audio 2>/dev/null || true
+            sleep 0.5
+        done
+    ) &
+    BRIDGE_PID=$!
+fi
 
 wait "$PW_PID"
 """
@@ -396,7 +411,7 @@ def render_guest_provision_script(*, with_3d: bool = False) -> str:
         extra_install = (
             "apt-get install -y --no-install-recommends "
             "linux-image-arm64-16k mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 vulkan-tools\n"
-            'printf \'SUBSYSTEM=="drm", KERNEL=="renderD*", MODE="0666"\\n\' '
+            'printf \'SUBSYSTEM=="drm", KERNEL=="renderD*|card*", MODE="0666"\\n\' '
             '> /etc/udev/rules.d/99-unclassic-drm.rules\n'
         )
         extra_export = (

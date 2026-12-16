@@ -12,7 +12,7 @@ mod vm;
 use crate::pkgd::{GuestManifest, ManifestEntry};
 use crate::print::PrintWorker;
 use crate::rfb::{bind_uc3_listener, ApprovalDecision, MuxSupervisor, SupervisorConfig};
-use crate::vm::{GpuMode, RunningAppliance, VmBackend, VmConfig};
+use crate::vm::{GpuMode, RunningAppliance, VkIcd, VmBackend, VmConfig};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -32,6 +32,7 @@ struct Args {
     prints_dir: Option<PathBuf>,
     backend: VmBackend,
     gpu: GpuMode,
+    vk_icd: VkIcd,
     gpu_shm_mb: u32,
     verify_live: bool,
 }
@@ -52,6 +53,15 @@ fn parse_gpu(s: &str) -> Result<GpuMode, String> {
     }
 }
 
+fn parse_vk_icd(s: &str) -> Result<VkIcd, String> {
+    match s {
+        "auto" => Ok(VkIcd::Auto),
+        "kosmickrisp" => Ok(VkIcd::KosmicKrisp),
+        "moltenvk" => Ok(VkIcd::MoltenVk),
+        other => Err(format!("unsupported --vk-icd {other}")),
+    }
+}
+
 fn parse_args() -> Result<Args, String> {
     let mut appliance: Option<PathBuf> = None;
     let mut build: Option<PathBuf> = None;
@@ -63,6 +73,7 @@ fn parse_args() -> Result<Args, String> {
     let mut prints_dir: Option<PathBuf> = None;
     let mut backend = VmBackend::Qemu;
     let mut gpu = GpuMode::Off;
+    let mut vk_icd = VkIcd::Auto;
     let mut gpu_shm_mb: u32 = 1024;
     let mut verify_live = false;
 
@@ -93,6 +104,10 @@ fn parse_args() -> Result<Args, String> {
             "--gpu" => gpu = parse_gpu(&it.next().ok_or("missing --gpu")?)?,
             "--gpu=off" => gpu = GpuMode::Off,
             "--gpu=venus" => gpu = GpuMode::Venus,
+            "--vk-icd" => vk_icd = parse_vk_icd(&it.next().ok_or("missing --vk-icd")?)?,
+            "--vk-icd=auto" => vk_icd = VkIcd::Auto,
+            "--vk-icd=kosmickrisp" => vk_icd = VkIcd::KosmicKrisp,
+            "--vk-icd=moltenvk" => vk_icd = VkIcd::MoltenVk,
             "--gpu-shm-mb" => {
                 let raw = it.next().ok_or("missing --gpu-shm-mb")?;
                 gpu_shm_mb = raw.parse::<u32>().map_err(|_| format!("invalid --gpu-shm-mb {raw}"))?;
@@ -115,6 +130,7 @@ fn parse_args() -> Result<Args, String> {
         prints_dir,
         backend,
         gpu,
+        vk_icd,
         gpu_shm_mb,
         verify_live,
     })
@@ -347,6 +363,7 @@ fn main() {
         cpus: 4,
         backend: args.backend,
         gpu: args.gpu,
+        vk_icd: args.vk_icd,
         gpu_shm_mb: args.gpu_shm_mb,
     })
     .unwrap_or_else(|e| {

@@ -399,12 +399,17 @@ func DetectVenusRenderNode(renderNode, virtioICD string) bool {
 	return true
 }
 
-// BuildAppEnv returns a copy of baseEnv with Zink->Venus variables appended
-// only when hardware Venus rendering is active and not explicitly disabled.
-func BuildAppEnv(baseEnv []string, venusReady bool, virtioICD string) []string {
+// BuildAppEnv returns a copy of baseEnv exposing VK_ICD_FILENAMES when Venus
+// is active, and gates GALLIUM_DRIVER=zink behind explicit opt-in (enableZink)
+// because Sway pixman lacks dma-buf readback for Wayland Zink EGL clients.
+func BuildAppEnv(baseEnv []string, venusReady bool, enableZink bool, virtioICD string) []string {
 	out := append([]string(nil), baseEnv...)
 	if !venusReady || os.Getenv("UC_GPU_ACCEL") == "0" {
 		return out
 	}
-	return append(out, "GALLIUM_DRIVER=zink", "VK_ICD_FILENAMES="+virtioICD)
+	out = append(out, "VK_ICD_FILENAMES="+virtioICD)
+	if enableZink {
+		out = append(out, "GALLIUM_DRIVER=zink")
+	}
+	return out
 }

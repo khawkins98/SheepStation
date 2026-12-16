@@ -37,7 +37,30 @@ pub struct VmConfig {
     pub cpus: u32,
     pub backend: VmBackend,
     pub gpu: GpuMode,
+    pub vk_icd: VkIcd,
     pub gpu_shm_mb: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VkIcd {
+    Auto,
+    KosmicKrisp,
+    MoltenVk,
+}
+
+pub fn vk_icd_path(icd: VkIcd) -> Option<PathBuf> {
+    let candidates: &[&str] = match icd {
+        VkIcd::Auto => return None,
+        VkIcd::KosmicKrisp => &[
+            "/opt/homebrew/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json",
+            "/usr/local/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json",
+        ],
+        VkIcd::MoltenVk => &[
+            "/opt/homebrew/opt/molten-vk/etc/vulkan/icd.d/MoltenVK_icd.json",
+            "/opt/homebrew/share/vulkan/icd.d/MoltenVK_icd.json",
+        ],
+    };
+    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
 }
 
 pub struct RunningAppliance {
@@ -304,6 +327,9 @@ pub fn build_krun_cmd_args(cfg: &VmConfig, k: &KrunLaunchArgs<'_>) -> Vec<String
     if let Some(fd) = k.net_fd {
         args.extend(["--net-fd".into(), fd.to_string()]);
     }
+    if cfg.audio && cfg!(target_os = "macos") {
+        args.push("--audio".into());
+    }
     args
 }
 
@@ -559,6 +585,12 @@ impl RunningAppliance {
                     .stdin(Stdio::piped())
                     .stdout(Stdio::from(log_file))
                     .stderr(Stdio::inherit());
+                if cfg.vk_icd != VkIcd::Auto {
+                    let icd_path = vk_icd_path(cfg.vk_icd).ok_or_else(|| {
+                        format!("Vulkan ICD JSON not found for {:?}", cfg.vk_icd)
+                    })?;
+                    kcmd.env("VK_ICD_FILENAMES", icd_path);
+                }
                 unsafe {
                     kcmd.pre_exec(move || {
                         for fd in inherit_fds.into_iter().flatten() {
@@ -703,6 +735,7 @@ mod tests {
             cpus: 4,
             backend: VmBackend::Krun,
             gpu: GpuMode::Venus,
+            vk_icd: VkIcd::KosmicKrisp,
             gpu_shm_mb: 1024,
         };
         let args = build_krun_cmd_args(
@@ -721,6 +754,9 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--shm-mb", "1024"]));
         assert!(args.windows(2).any(|w| w == ["--net-fd", "7"]));
         assert!(args.windows(2).any(|w| w == ["--mux-fd", "10"]));
+        if cfg!(target_os = "macos") {
+            assert!(args.iter().any(|a| a == "--audio"));
+        }
     }
 
     #[test]

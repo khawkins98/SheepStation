@@ -17,11 +17,13 @@ cmake --build "$out/build"
 (cd ../supervisor && PATH="$HOME/.cargo/bin:$PATH" cargo build --offline --release --target-dir "$out/supervisor-target")
 cp "$out/supervisor-target/release/uc-supervisor" "$out/uc-supervisor"
 chmod 755 "$out/uc-supervisor"
+KRUN_PREFIX="${UC_KRUN_PREFIX:-/opt/homebrew/opt/libkrun}"
 if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ] && \
-   [ -f /opt/homebrew/opt/libkrun/include/libkrun.h ] && \
-   [ -f /opt/homebrew/opt/libkrun/lib/libkrun.1.dylib ]; then
-    clang -O2 -Wall -Wextra -I/opt/homebrew/opt/libkrun/include \
-        ../krun-helper/uc-krun.c /opt/homebrew/opt/libkrun/lib/libkrun.1.dylib \
+   [ -f "$KRUN_PREFIX/include/libkrun.h" ] && \
+   [ -f "$KRUN_PREFIX/lib/libkrun.1.dylib" ]; then
+    clang -O2 -Wall -Wextra -I"$KRUN_PREFIX/include" \
+        ../krun-helper/uc-krun.c "$KRUN_PREFIX/lib/libkrun.1.dylib" \
+        -Wl,-rpath,"$KRUN_PREFIX/lib" -framework AudioToolbox -lpthread \
         -o "$out/uc-krun"
     codesign -f -s - --entitlements ../../../src/MacOSX/UnClassicHelper.entitlements "$out/uc-krun"
 fi

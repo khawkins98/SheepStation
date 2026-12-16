@@ -1118,18 +1118,23 @@ func TestBuildAppEnvVenusDetectionAndFallback(t *testing.T) {
 		t.Fatalf("expected true when render node and ICD exist")
 	}
 	base := []string{"WLR_RENDERER=pixman", "WAYLAND_DISPLAY=wayland-1"}
-	gotOff := BuildAppEnv(base, false, icd)
+	gotOff := BuildAppEnv(base, false, false, icd)
 	if len(gotOff) != len(base) {
 		t.Fatalf("expected unchanged env without Venus, got %v", gotOff)
 	}
-	gotOn := BuildAppEnv(base, true, icd)
+	gotVkOnly := BuildAppEnv(base, true, false, icd)
+	joinedVk := strings.Join(gotVkOnly, "\n")
+	if !strings.Contains(joinedVk, "VK_ICD_FILENAMES="+icd) || strings.Contains(joinedVk, "GALLIUM_DRIVER=zink") {
+		t.Fatalf("expected Vulkan ICD only without enableZink, got %v", gotVkOnly)
+	}
+	gotOn := BuildAppEnv(base, true, true, icd)
 	joined := strings.Join(gotOn, "\n")
 	if !strings.Contains(joined, "GALLIUM_DRIVER=zink") || !strings.Contains(joined, "VK_ICD_FILENAMES="+icd) {
-		t.Fatalf("expected Zink+Venus env, got %v", gotOn)
+		t.Fatalf("expected Zink+Venus env when enableZink=true, got %v", gotOn)
 	}
 	t.Setenv("UC_GPU_ACCEL", "0")
-	gotOptOut := BuildAppEnv(base, true, icd)
+	gotOptOut := BuildAppEnv(base, true, true, icd)
 	if len(gotOptOut) != len(base) {
-		t.Fatalf("expected UC_GPU_ACCEL=0 to suppress Zink, got %v", gotOptOut)
+		t.Fatalf("expected UC_GPU_ACCEL=0 to suppress Venus env, got %v", gotOptOut)
 	}
 }
