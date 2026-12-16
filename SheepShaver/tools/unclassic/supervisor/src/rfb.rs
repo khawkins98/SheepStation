@@ -1074,9 +1074,55 @@ impl ClientConn {
     }
 }
 
+pub struct ApprovalDecision {
+    pub id: u64,
+    pub approved: bool,
+}
+
+#[derive(Debug, Clone)]
+struct PendingApproval {
+    id: u64,
+    cid: usize,
+    op_kind: u8,
+    flatpak_id: String,
+    deadline: Instant,
+}
+
+pub fn valid_flatpak_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 255 || id.contains("..") {
+        return false;
+    }
+    let parts: Vec<&str> = id.split('.').collect();
+    if parts.len() < 3 {
+        return false;
+    }
+    for (idx, part) in parts.iter().enumerate() {
+        let b = part.as_bytes();
+        if b.is_empty() {
+            return false;
+        }
+        let first_ok = if idx == 0 {
+            b[0].is_ascii_alphabetic() || b[0] == b'_'
+        } else {
+            b[0].is_ascii_alphanumeric() || b[0] == b'_'
+        };
+        if !first_ok {
+            return false;
+        }
+        if !b[1..]
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub struct SupervisorConfig {
     pub state_dir: PathBuf,
     pub auto_approve_install: bool,
+    pub approval_channel: bool,
     pub manifest: GuestManifest,
 }
 
@@ -1169,6 +1215,10 @@ pub struct MuxSupervisor {
     pkg_tx: Sender<PkgJob>,
     pkg_rx: Receiver<PkgResult>,
     pkg_in_flight: usize,
+    approval_rx: Option<Receiver<ApprovalDecision>>,
+    pending_approval: Option<PendingApproval>,
+    next_approval_id: u64,
+    approval_sink: Box<dyn FnMut(&str)>,
 
     mux_in: Vec<u8>,
     mux_out: VecDeque<Vec<u8>>,
@@ -1245,6 +1295,14 @@ impl MuxSupervisor {
             pkg_tx: job_tx,
             pkg_rx: res_rx,
             pkg_in_flight: 0,
+            approval_rx: None,
+            pending_approval: None,
+            next_approval_id: 1,
+            approval_sink: Box::new(|line: &str| {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "{line}");
+                let _ = out.flush();
+            }),
             mux_in: Vec::new(),
             mux_out: VecDeque::new(),
             mux_out_off: 0,
@@ -1307,6 +1365,35 @@ impl MuxSupervisor {
         }
     }
 
+    pub fn set_approval_rx(&mut self, rx: Receiver<ApprovalDecision>) {
+        self.approval_rx = Some(rx);
+    }
+
+    fn emit_install_notice(&mut self, cid: usize, flags: u16, msg: &[u8]) {
+        let take = msg.len().min(512);
+        let mut out = Vec::with_capacity(3 + take);
+        out.push(0u8);
+        out.extend_from_slice(&(take as u16).to_be_bytes());
+        out.extend_from_slice(&msg[..take]);
+        self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, flags, &out));
+    }
+
+    fn enqueue_install_job(&mut self, cid: usize, op_kind: u8, flatpak_id: String) {
+        self.pkg_in_flight += 1;
+        if self
+            .pkg_tx
+            .send(PkgJob::Install {
+                cid,
+                op_kind,
+                flatpak_id,
+            })
+            .is_err()
+        {
+            self.pkg_in_flight = self.pkg_in_flight.saturating_sub(1);
+            self.emit_install_notice(cid, 2, b"pkgd worker unavailable");
+        }
+    }
+
     fn handle_install_req(&mut self, cid: usize, payload: &[u8]) {
         if payload.len() < 2 {
             let mut err = vec![0u8, 0, 11];
@@ -1322,32 +1409,46 @@ impl MuxSupervisor {
             self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, 2, &err));
             return;
         }
-        let flatpak_id = String::from_utf8_lossy(&payload[2..]).into_owned();
-        if !self.cfg.auto_approve_install {
-            let msg = b"install requires host approval";
-            let mut out = vec![0u8];
-            out.extend_from_slice(&(msg.len() as u16).to_be_bytes());
-            out.extend_from_slice(msg);
-            self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, 1, &out));
+        let Ok(flatpak_str) = std::str::from_utf8(&payload[2..]) else {
+            self.emit_install_notice(cid, 2, b"bad flatpak id");
+            return;
+        };
+        if !valid_flatpak_id(flatpak_str) {
+            self.emit_install_notice(cid, 2, b"bad flatpak id");
             return;
         }
-        self.pkg_in_flight += 1;
-        if self
-            .pkg_tx
-            .send(PkgJob::Install {
-                cid,
-                op_kind,
-                flatpak_id,
-            })
-            .is_err()
-        {
-            self.pkg_in_flight = self.pkg_in_flight.saturating_sub(1);
-            let msg = b"pkgd worker unavailable";
-            let mut err = vec![0u8];
-            err.extend_from_slice(&(msg.len() as u16).to_be_bytes());
-            err.extend_from_slice(msg);
-            self.queue_client_msg(cid, pack_host_msg(UC3H_INSTALL_REPLY, 2, &err));
+        let flatpak_id = flatpak_str.to_owned();
+        if self.cfg.auto_approve_install {
+            self.enqueue_install_job(cid, op_kind, flatpak_id);
+            return;
         }
+        if !self.cfg.approval_channel || self.approval_rx.is_none() {
+            self.emit_install_notice(cid, 1, b"install requires host approval");
+            return;
+        }
+        if self.pending_approval.is_some() {
+            self.emit_install_notice(cid, 1, b"approval already pending");
+            return;
+        }
+        let id = self.next_approval_id;
+        self.next_approval_id = self.next_approval_id.saturating_add(1);
+        let op = if op_kind == 1 { "install" } else { "remove" };
+        let title = friendly_title_for(&flatpak_id.to_ascii_lowercase(), &flatpak_id, "");
+        let req_json = serde_json::json!({
+            "id": id,
+            "op": op,
+            "flatpak_id": flatpak_id,
+            "title": title,
+        });
+        let line = format!("APPROVAL_REQ {req_json}");
+        (self.approval_sink)(&line);
+        self.pending_approval = Some(PendingApproval {
+            id,
+            cid,
+            op_kind,
+            flatpak_id,
+            deadline: Instant::now() + Duration::from_secs(90),
+        });
     }
 
     fn apply_pkg_result(&mut self, res: PkgResult) {
@@ -1521,6 +1622,38 @@ impl MuxSupervisor {
                     }
                 };
                 self.queue_client_msg(cid, reply);
+            }
+        }
+    }
+
+    fn poll_approval(&mut self) {
+        let mut decisions = Vec::new();
+        if let Some(rx) = &self.approval_rx {
+            while let Ok(dec) = rx.try_recv() {
+                decisions.push(dec);
+            }
+        }
+        for dec in decisions {
+            if let Some(pa) = &self.pending_approval {
+                if pa.id == dec.id {
+                    let pa = self.pending_approval.take().expect("pending checked");
+                    if !self.clients.contains_key(&pa.cid) {
+                        continue;
+                    }
+                    if dec.approved {
+                        self.enqueue_install_job(pa.cid, pa.op_kind, pa.flatpak_id);
+                    } else {
+                        self.emit_install_notice(pa.cid, 1, b"denied by host");
+                    }
+                }
+            }
+        }
+        if let Some(pa) = &self.pending_approval {
+            if !self.clients.contains_key(&pa.cid) {
+                self.pending_approval = None;
+            } else if Instant::now() >= pa.deadline {
+                let pa = self.pending_approval.take().expect("pending checked");
+                self.emit_install_notice(pa.cid, 1, b"install cancelled or timed out");
             }
         }
     }
@@ -1755,6 +1888,7 @@ impl MuxSupervisor {
 
     /// Run one bounded poll tick; returns `Err` on fatal `uc.mux` EOF/protocol failure.
     pub fn step(&mut self, timeout_ms: i32) -> Result<(), String> {
+        self.poll_approval();
         self.drain_pkg_results();
         if self.mux_overflow {
             return Err("uc.mux tx queue overflow".into());
@@ -1782,7 +1916,7 @@ impl MuxSupervisor {
             });
         }
 
-        let eff_timeout = if self.pkg_in_flight > 0 {
+        let eff_timeout = if self.pkg_in_flight > 0 || self.pending_approval.is_some() {
             timeout_ms.min(50)
         } else {
             timeout_ms
@@ -1923,6 +2057,7 @@ impl MuxSupervisor {
                 }
             }
         }
+        self.poll_approval();
         self.drain_pkg_results();
         if self.mux_overflow {
             return Err("uc.mux tx queue overflow".into());
@@ -2087,6 +2222,7 @@ mod tests {
             SupervisorConfig {
                 state_dir: state_dir.clone(),
                 auto_approve_install: true,
+                approval_channel: false,
                 manifest: GuestManifest { apps },
             },
         )
@@ -2123,6 +2259,111 @@ mod tests {
             res: Ok(None),
         });
         assert!(!sup.cfg.manifest.apps.contains_key("org.example.hashed_0123"));
+
+        let _ = fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn install_approval_channel_enforces_validation_concurrency_deny_timeout_and_approve() {
+        assert!(valid_flatpak_id("org.gnome.Calculator"));
+        assert!(!valid_flatpak_id("not-reverse-dns"));
+        assert!(!valid_flatpak_id("org..gnome.Calc"));
+        assert!(!valid_flatpak_id("-bad.gnome.Calc"));
+
+        let state_dir = std::env::temp_dir().join(format!("uc-rfb-approve-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&state_dir).unwrap();
+        let sock_path = state_dir.join("uc3");
+        let pkg_sock = state_dir.join("uc.pkg");
+        let ln = UnixListener::bind(&sock_path).unwrap();
+        let (mux_a, _mux_b) = UnixStream::pair().unwrap();
+
+        let mut sup = MuxSupervisor::new(
+            ln,
+            mux_a,
+            pkg_sock,
+            SupervisorConfig {
+                state_dir: state_dir.clone(),
+                auto_approve_install: false,
+                approval_channel: true,
+                manifest: GuestManifest {
+                    apps: BTreeMap::new(),
+                },
+            },
+        )
+        .unwrap();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let cap_ref = std::sync::Arc::clone(&captured);
+        sup.approval_sink = Box::new(move |line| {
+            cap_ref.lock().unwrap().push(line.to_string());
+        });
+        let (app_tx, app_rx) = mpsc::channel();
+        sup.set_approval_rx(app_rx);
+
+        let client = UnixStream::connect(&sock_path).unwrap();
+        client.set_nonblocking(true).unwrap();
+        let _ = sup.step(10);
+        let cid = *sup.clients.keys().next().unwrap();
+
+        // 1. Invalid Flatpak ID rejected before issuing APPROVAL_REQ.
+        let mut bad_p = vec![1u8, 7u8];
+        bad_p.extend_from_slice(b"bad..id");
+        sup.handle_install_req(cid, &bad_p);
+        let bad_rep = sup.clients.get_mut(&cid).unwrap().out_buf.pop_front().unwrap();
+        assert_eq!(u16::from_be_bytes([bad_rep[2], bad_rep[3]]), 2);
+        assert!(captured.lock().unwrap().is_empty());
+
+        // 2. Valid install emits APPROVAL_REQ and rejects concurrent second request.
+        let fp = b"org.gnome.Calculator";
+        let mut req1 = vec![1u8, fp.len() as u8];
+        req1.extend_from_slice(fp);
+        sup.handle_install_req(cid, &req1);
+        sup.handle_install_req(cid, &req1);
+        let conc_rep = sup.clients.get_mut(&cid).unwrap().out_buf.pop_front().unwrap();
+        assert_eq!(u16::from_be_bytes([conc_rep[2], conc_rep[3]]), 1);
+        assert!(conc_rep[11..].starts_with(b"approval already pending"));
+        assert_eq!(captured.lock().unwrap().len(), 1);
+        let line0 = captured.lock().unwrap()[0].clone();
+        assert!(line0.starts_with("APPROVAL_REQ "));
+        let v: serde_json::Value = serde_json::from_str(line0.strip_prefix("APPROVAL_REQ ").unwrap()).unwrap();
+        assert_eq!(v["op"], "install");
+        assert_eq!(v["flatpak_id"], "org.gnome.Calculator");
+        let id1 = v["id"].as_u64().unwrap();
+
+        // 3. Explicit denial notifies guest and clears pending slot.
+        app_tx
+            .send(ApprovalDecision {
+                id: id1,
+                approved: false,
+            })
+            .unwrap();
+        sup.poll_approval();
+        assert!(sup.pending_approval.is_none());
+        let deny_rep = sup.clients.get_mut(&cid).unwrap().out_buf.pop_front().unwrap();
+        assert_eq!(u16::from_be_bytes([deny_rep[2], deny_rep[3]]), 1);
+        assert!(deny_rep[11..].starts_with(b"denied by host"));
+
+        // 4. Timeout clears pending slot cleanly.
+        sup.handle_install_req(cid, &req1);
+        sup.pending_approval.as_mut().unwrap().deadline = Instant::now() - Duration::from_secs(1);
+        sup.poll_approval();
+        assert!(sup.pending_approval.is_none());
+        let to_rep = sup.clients.get_mut(&cid).unwrap().out_buf.pop_front().unwrap();
+        assert_eq!(u16::from_be_bytes([to_rep[2], to_rep[3]]), 1);
+        assert!(to_rep[11..].starts_with(b"install cancelled or timed out"));
+
+        // 5. Approval enqueues PkgJob::Install (verified via pkg_in_flight == 1).
+        sup.handle_install_req(cid, &req1);
+        let id3 = sup.pending_approval.as_ref().unwrap().id;
+        app_tx
+            .send(ApprovalDecision {
+                id: id3,
+                approved: true,
+            })
+            .unwrap();
+        sup.poll_approval();
+        assert!(sup.pending_approval.is_none());
+        assert_eq!(sup.pkg_in_flight, 1);
 
         let _ = fs::remove_dir_all(&state_dir);
     }

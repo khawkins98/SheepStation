@@ -9,12 +9,13 @@ mod rfb;
 mod vm;
 
 use crate::pkgd::{GuestManifest, ManifestEntry};
-use crate::rfb::{bind_uc3_listener, MuxSupervisor, SupervisorConfig};
+use crate::rfb::{bind_uc3_listener, ApprovalDecision, MuxSupervisor, SupervisorConfig};
 use crate::vm::{RunningAppliance, VmConfig};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,7 @@ struct Args {
     audio: bool,
     online: bool,
     auto_approve_install: bool,
+    approval_channel: bool,
     verify_live: bool,
 }
 
@@ -35,6 +37,7 @@ fn parse_args() -> Result<Args, String> {
     let mut audio = true;
     let mut online = true;
     let mut auto_approve_install = false;
+    let mut approval_channel = false;
     let mut verify_live = false;
 
     let mut it = std::env::args().skip(1);
@@ -49,6 +52,14 @@ fn parse_args() -> Result<Args, String> {
             "--no-audio" => audio = false,
             "--offline" => online = false,
             "--auto-approve-install" => auto_approve_install = true,
+            "--approval-channel=stdio" => approval_channel = true,
+            "--approval-channel" => {
+                let mode = it.next().ok_or("missing --approval-channel")?;
+                if mode != "stdio" {
+                    return Err(format!("unsupported --approval-channel {mode}"));
+                }
+                approval_channel = true;
+            }
             "--verify-live" => verify_live = true,
             other => return Err(format!("unknown flag {other}")),
         }
@@ -60,6 +71,7 @@ fn parse_args() -> Result<Args, String> {
         audio,
         online,
         auto_approve_install,
+        approval_channel,
         verify_live,
     })
 }
@@ -318,6 +330,7 @@ fn main() {
         SupervisorConfig {
             state_dir: args.runtime_dir.clone(),
             auto_approve_install: args.auto_approve_install,
+            approval_channel: args.approval_channel,
             manifest: default_manifest(),
         },
     )
@@ -338,19 +351,34 @@ fn main() {
         return;
     }
 
-    // Watch stdin EOF (Tauri lifecycle ownership contract) cleanly on a helper thread.
+    // Watch stdin EOF (Tauri lifecycle ownership contract) and optional APPROVAL_RES lines.
     let eof_flag = Arc::new(AtomicBool::new(false));
     let eof_watch = Arc::clone(&eof_flag);
+    let (approval_tx, approval_rx) = mpsc::channel::<ApprovalDecision>();
+    if args.approval_channel {
+        sup.set_approval_rx(approval_rx);
+    }
     std::thread::spawn(move || {
-        let mut buf = [0u8; 64];
-        let mut stdin = std::io::stdin();
+        let mut reader = std::io::BufReader::new(std::io::stdin());
+        let mut line = String::new();
         loop {
-            match stdin.read(&mut buf) {
+            line.clear();
+            match reader.read_line(&mut line) {
                 Ok(0) | Err(_) => {
                     eof_watch.store(true, Ordering::SeqCst);
                     break;
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    if let Some(rest) = line.trim().strip_prefix("APPROVAL_RES ") {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) {
+                            if let (Some(id), Some(approved)) =
+                                (v.get("id").and_then(|x| x.as_u64()), v.get("approved").and_then(|x| x.as_bool()))
+                            {
+                                let _ = approval_tx.send(ApprovalDecision { id, approved });
+                            }
+                        }
+                    }
+                }
             }
         }
     });

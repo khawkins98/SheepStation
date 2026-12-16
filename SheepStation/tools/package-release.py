@@ -79,7 +79,10 @@ HELPER_BUNDLE_ID = "com.allaboutken.sheepstation.machine"
 HELPER_DISPLAY_NAME = "SheepStation Machine"
 HELPER_ICON_SOURCE = TAURI_DIR / "icons" / "icon.icns"
 HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "MacOSX" / "SheepShaver.entitlements"
+UNCLASSIC_HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "MacOSX" / "UnClassicHelper.entitlements"
+UNCLASSIC_HELPER_REL = "Helpers/UnClassicQEMU"
 JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-jit"
+HYPERVISOR_ENTITLEMENT_KEY = "com.apple.security.hypervisor"
 DISALLOWED_JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-unsigned-executable-memory"
 FRAMEWORK_REF = "@executable_path/../Frameworks/"
 # Alpha.1 compatibility: a newer build host must not raise the release floor.
@@ -1963,6 +1966,21 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
                 problems.append(f"{target.relative_to(app)} lacks {JIT_ENTITLEMENT_KEY}")
             if bool(ents.get(DISALLOWED_JIT_ENTITLEMENT_KEY, False)):
                 problems.append(f"{target.relative_to(app)} must not carry {DISALLOWED_JIT_ENTITLEMENT_KEY}")
+            if bool(ents.get(HYPERVISOR_ENTITLEMENT_KEY, False)):
+                problems.append(f"{target.relative_to(app)} must not carry {HYPERVISOR_ENTITLEMENT_KEY}")
+    unclassic_helper = contents / UNCLASSIC_HELPER_REL
+    if unclassic_helper.exists():
+        ents, err = _read_entitlements(unclassic_helper, runner=runner)
+        if err:
+            problems.append(err)
+        else:
+            rel = unclassic_helper.relative_to(app)
+            if not bool(ents.get(HYPERVISOR_ENTITLEMENT_KEY, False)):
+                problems.append(f"{rel} lacks {HYPERVISOR_ENTITLEMENT_KEY}")
+            if bool(ents.get(JIT_ENTITLEMENT_KEY, False)):
+                problems.append(f"{rel} must not carry {JIT_ENTITLEMENT_KEY}")
+            if bool(ents.get(DISALLOWED_JIT_ENTITLEMENT_KEY, False)):
+                problems.append(f"{rel} must not carry {DISALLOWED_JIT_ENTITLEMENT_KEY}")
     outer_targets: list[Path] = [app]
     outer_bin = contents / "MacOS" / "SheepStation"
     if outer_bin.exists():
@@ -1983,13 +2001,16 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
                 problems.append(f"{label} must not carry {JIT_ENTITLEMENT_KEY}")
             if bool(ents.get(DISALLOWED_JIT_ENTITLEMENT_KEY, False)):
                 problems.append(f"{label} must not carry {DISALLOWED_JIT_ENTITLEMENT_KEY}")
+            if bool(ents.get(HYPERVISOR_ENTITLEMENT_KEY, False)):
+                problems.append(f"{label} must not carry {HYPERVISOR_ENTITLEMENT_KEY}")
     return problems
 
 
 def sign_app_bottom_up(app: Path, identity: str = "-",
                        entitlements: Path = HELPER_ENTITLEMENTS,
+                       unclassic_entitlements: Path = UNCLASSIC_HELPER_ENTITLEMENTS,
                        runner: Callable[[list[str]], str] = run) -> None:
-    """Notarization-safe bottom-up signing: JIT entitlement strictly on helper, zero --deep."""
+    """Notarization-safe bottom-up signing: JIT and hypervisor entitlements strictly isolated."""
     if not entitlements.is_file():
         raise PackagingError(f"helper entitlements file missing: {entitlements}")
     contents = app / "Contents"
@@ -1999,10 +2020,10 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
     else:
         base_flags += ["--timestamp=none"]
 
-    def sign(target: Path, with_entitlements: bool = False) -> None:
+    def sign(target: Path, entitlements_file: Path | None = None) -> None:
         argv = ["codesign", *base_flags]
-        if with_entitlements:
-            argv += ["--entitlements", str(entitlements)]
+        if entitlements_file is not None:
+            argv += ["--entitlements", str(entitlements_file)]
         argv.append(str(target))
         runner(argv)
 
@@ -2031,14 +2052,21 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
     helper_bin = contents / HELPER_BINARY_REL
     if not helper_bin.is_file():
         raise PackagingError(f"helper binary missing for signing: {helper_bin}")
-    sign(helper_bin, with_entitlements=True)
+    sign(helper_bin, entitlements_file=entitlements)
 
     # 5. Helper .app bundle WITH JIT entitlements.
     helper_app = contents / HELPER_BUNDLE_REL
-    sign(helper_app, with_entitlements=True)
+    sign(helper_app, entitlements_file=entitlements)
 
-    # 6. Outer SheepStation.app WITHOUT JIT entitlements.
-    sign(app, with_entitlements=False)
+    # 5b. Optional UnClassic QEMU helper WITH hypervisor entitlement ONLY (no JIT).
+    unclassic_helper = contents / UNCLASSIC_HELPER_REL
+    if unclassic_helper.is_file():
+        if not unclassic_entitlements.is_file():
+            raise PackagingError(f"UnClassic helper entitlements missing: {unclassic_entitlements}")
+        sign(unclassic_helper, entitlements_file=unclassic_entitlements)
+
+    # 6. Outer SheepStation.app WITHOUT JIT or hypervisor entitlements.
+    sign(app, entitlements_file=None)
 
 
 DISK_IMAGE_ASSOCIATION_EXTS = ("dsk", "img", "hfv", "iso", "toast", "cdr", "dmg")

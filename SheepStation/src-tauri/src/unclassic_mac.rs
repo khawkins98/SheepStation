@@ -4,6 +4,8 @@
 use crate::vm;
 use serde::{Deserialize, Serialize};
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installation {
@@ -47,17 +49,113 @@ fn valid_token(token: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct ApprovalRequest {
+    pub id: u64,
+    pub op: String,
+    pub flatpak_id: String,
+    #[serde(default)]
+    pub title: String,
+}
+
+#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
+pub(crate) fn valid_flatpak_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 255 || id.contains("..") {
+        return false;
+    }
+    let parts: Vec<&str> = id.split('.').collect();
+    if parts.len() < 3 {
+        return false;
+    }
+    for (idx, part) in parts.iter().enumerate() {
+        let b = part.as_bytes();
+        if b.is_empty() {
+            return false;
+        }
+        let first_ok = if idx == 0 {
+            b[0].is_ascii_alphabetic() || b[0] == b'_'
+        } else {
+            b[0].is_ascii_alphanumeric() || b[0] == b'_'
+        };
+        if !first_ok
+            || !b[1..]
+                .iter()
+                .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
+pub(crate) fn parse_approval_request(line: &str) -> Option<ApprovalRequest> {
+    let raw = line.trim().strip_prefix("APPROVAL_REQ ")?;
+    let req: ApprovalRequest = serde_json::from_str(raw).ok()?;
+    if req.id == 0 || (req.op != "install" && req.op != "remove") {
+        return None;
+    }
+    if !valid_flatpak_id(&req.flatpak_id) {
+        return None;
+    }
+    Some(req)
+}
+
+#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
+pub(crate) fn format_approval_reply(id: u64, approved: bool) -> String {
+    let reply = serde_json::json!({ "id": id, "approved": approved }).to_string();
+    format!("APPROVAL_RES {reply}\n")
+}
+
+#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
+pub(crate) fn approval_dialog_copy(req: &ApprovalRequest) -> (String, String, &'static str) {
+    let name: String = if req.title.trim().is_empty() {
+        req.flatpak_id.clone()
+    } else {
+        req.title
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(48)
+            .collect()
+    };
+    if req.op == "remove" {
+        (
+            format!("Remove {name}?"),
+            format!(
+                "UnClassic wants to uninstall Flathub package \"{}\" ({}) from your Linux runtime and remove its Classic Mac shortcut.",
+                name, req.flatpak_id
+            ),
+            "Remove",
+        )
+    } else {
+        (
+            format!("Install {name} from Flathub?"),
+            format!(
+                "UnClassic wants to download and install Flathub package \"{}\" ({}) inside your isolated Linux runtime and add a Classic Mac shortcut.",
+                name, req.flatpak_id
+            ),
+            "Install",
+        )
+    }
+}
+
 pub(crate) struct Session {
     child: Option<Child>,
+    stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
+    alive: Arc<AtomicBool>,
     token: String,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        self.alive.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = self.stdin.lock() {
             // EOF retires this exact companion even if SheepStation crashes.
             // Never wait for Linux shutdown under the running-Mac mutex.
-            drop(child.stdin.take());
+            drop(guard.take());
+        }
+        if let Some(mut child) = self.child.take() {
             let _ = std::thread::Builder::new()
                 .name("unclassic-reap".into())
                 .spawn(move || {
@@ -289,6 +387,8 @@ pub(crate) fn attach_direct_runtime(
 pub(crate) fn prepare(
     profile: &vm::VmProfile,
     vm_dir: &std::path::Path,
+    app: Option<tauri::AppHandle>,
+    prints_dir: Option<std::path::PathBuf>,
 ) -> Result<Option<Session>, String> {
     let Some(token) = selected(profile) else {
         return Ok(None);
@@ -296,9 +396,9 @@ pub(crate) fn prepare(
     let dir = ensure_runtime_dir(vm_dir)?;
     #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
     if valid_token(token) {
-        return dev::start(token, &dir).map(Some);
+        return dev::start(token, &dir, app, prints_dir).map(Some);
     }
-    let _ = (token, dir);
+    let _ = (token, dir, app, prints_dir);
     Err("UnClassic is unavailable. Turn it off in Mac Settings → General to start without Linux apps.".into())
 }
 
@@ -334,11 +434,7 @@ mod dev {
     const FAILURE: &str = "UnClassic could not start. Check the offline kit or turn off UnClassic in Mac Settings → General.";
 
     fn kit_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
-        let kit = std::env::var_os("NS_UNCLASSIC_KIT").ok_or(FAILURE)?;
-        let kit_path = PathBuf::from(&kit);
-        if !kit_path.is_absolute() {
-            return Err(FAILURE.into());
-        }
+        let kit_path = crate::unclassic_runtime::resolved_runtime_dir().ok_or(FAILURE)?;
         let supervisor = kit_path.join("uc-supervisor");
         let appliance = kit_path.join("debian");
         if !supervisor.is_file() || !appliance.join("appliance.qcow2").is_file() {
@@ -376,7 +472,12 @@ mod dev {
         }
     }
 
-    pub(super) fn start(token: &str, runtime_dir: &std::path::Path) -> Result<Session, String> {
+    pub(super) fn start(
+        token: &str,
+        runtime_dir: &std::path::Path,
+        app: Option<tauri::AppHandle>,
+        _prints_dir: Option<std::path::PathBuf>,
+    ) -> Result<Session, String> {
         let (kit_path, supervisor, appliance) = kit_paths()?;
         let sup_manifest = Path::new(env!("UNCLASSIC_DEV_SUPERVISOR"));
         let tools = sup_manifest.ancestors().nth(3).ok_or(FAILURE)?;
@@ -390,7 +491,8 @@ mod dev {
             .arg(&kit_path)
             .arg("--runtime-dir")
             .arg(runtime_dir)
-            .arg("--audio");
+            .arg("--audio")
+            .arg("--approval-channel=stdio");
         lease
             .env_clear()
             .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
@@ -406,20 +508,66 @@ mod dev {
             .spawn()
             .map_err(|_| FAILURE)?;
         let stdout = child.stdout.take().expect("piped supervisor output");
+        let stdin = Arc::new(Mutex::new(child.stdin.take()));
+        let alive = Arc::new(AtomicBool::new(true));
         let session = Session {
             child: Some(child),
+            stdin: Arc::clone(&stdin),
+            alive: Arc::clone(&alive),
             token: token.to_string(),
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
-            .name("unclassic-ready".into())
+            .name("unclassic-ready-and-approval".into())
             .spawn(move || {
+                use std::io::Write;
+                let mut reader = BufReader::new(stdout);
                 let mut line = String::new();
-                if BufReader::new(stdout.take(256))
-                    .read_line(&mut line)
-                    .is_ok()
-                {
-                    let _ = sender.send(line);
+                if reader.read_line(&mut line).is_err() {
+                    return;
+                }
+                if sender.send(line.clone()).is_err() {
+                    return;
+                }
+                while alive.load(Ordering::SeqCst) {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let Some(req) = parse_approval_request(&line) else {
+                                continue;
+                            };
+                            let approved = if let Some(ref handle) = app {
+                                if alive.load(Ordering::SeqCst) {
+                                    use tauri_plugin_dialog::{
+                                        DialogExt, MessageDialogButtons, MessageDialogKind,
+                                    };
+                                    let (title, msg, ok_label) = approval_dialog_copy(&req);
+                                    handle
+                                        .dialog()
+                                        .message(msg)
+                                        .title(title)
+                                        .kind(MessageDialogKind::Warning)
+                                        .buttons(MessageDialogButtons::OkCancelCustom(
+                                            ok_label.to_string(),
+                                            "Cancel".to_string(),
+                                        ))
+                                        .blocking_show()
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            let reply = format_approval_reply(req.id, approved);
+                            if let Ok(mut guard) = stdin.lock() {
+                                if let Some(ref mut pipe) = *guard {
+                                    let _ = pipe.write_all(reply.as_bytes());
+                                    let _ = pipe.flush();
+                                }
+                            }
+                        }
+                    }
                 }
             })
             .map_err(|_| FAILURE)?;
@@ -515,6 +663,8 @@ mod tests {
 
         let session = Session {
             child: None,
+            stdin: Arc::new(Mutex::new(None)),
+            alive: Arc::new(AtomicBool::new(false)),
             token: "a".repeat(32),
         };
         let mut cmd_with_companion = std::process::Command::new("/bin/echo");
@@ -532,6 +682,8 @@ mod tests {
     fn effective_exchange_disk_ignores_optical_and_session_when_unset() {
         let session = Session {
             child: None,
+            stdin: Arc::new(Mutex::new(None)),
+            alive: Arc::new(AtomicBool::new(false)),
             token: "a".repeat(32),
         };
         assert_eq!(effective_exchange_disk(None, None, Some(&session)), None);
@@ -592,5 +744,34 @@ mod tests {
         assert!(resolved.is_absolute());
         let _ = std::fs::remove_dir_all(&resolved);
         let _ = std::fs::remove_dir_all(&long_vm_dir);
+    }
+
+    #[test]
+    fn approval_request_parsing_and_formatting_fail_closed() {
+        let req = parse_approval_request(
+            "APPROVAL_REQ {\"id\":7,\"op\":\"install\",\"flatpak_id\":\"org.gnome.Calculator\",\"title\":\"Calculator\"}\n",
+        )
+        .unwrap();
+        assert_eq!(req.id, 7);
+        assert_eq!(req.op, "install");
+        assert_eq!(req.flatpak_id, "org.gnome.Calculator");
+        let (title, msg, ok_label) = approval_dialog_copy(&req);
+        assert_eq!(title, "Install Calculator from Flathub?");
+        assert!(msg.contains("org.gnome.Calculator"));
+        assert_eq!(ok_label, "Install");
+        assert_eq!(
+            format_approval_reply(7, true),
+            "APPROVAL_RES {\"approved\":true,\"id\":7}\n"
+        );
+
+        for bad in [
+            "READY /tmp/rt\n",
+            "APPROVAL_REQ {\"id\":0,\"op\":\"install\",\"flatpak_id\":\"org.gnome.Calculator\"}\n",
+            "APPROVAL_REQ {\"id\":2,\"op\":\"exec\",\"flatpak_id\":\"org.gnome.Calculator\"}\n",
+            "APPROVAL_REQ {\"id\":3,\"op\":\"install\",\"flatpak_id\":\"../evil\"}\n",
+            "APPROVAL_REQ not-json\n",
+        ] {
+            assert!(parse_approval_request(bad).is_none(), "{bad}");
+        }
     }
 }

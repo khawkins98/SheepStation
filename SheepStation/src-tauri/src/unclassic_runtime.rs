@@ -1,0 +1,728 @@
+//! Optional UnClassic Linux runtime manifest verification, download, and path discovery
+//! modeled on `printer.rs` (`pdf-converter.json`): pinned HTTPS SHA-256 verification,
+//! tar entry allowlisting, symlink-safe atomic staging, and GPLv2 attribution metadata.
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+pub const UNCLASSIC_KIT_ENV: &str = "NS_UNCLASSIC_KIT";
+const MAX_RUNTIME_ARCHIVE_BYTES_U64: u64 = 1024 * 1024 * 1024; // 1 GiB
+const MAX_RUNTIME_ARCHIVE_BYTES: &str = "1073741824";
+const BUNDLED_RUNTIME_MANIFEST_JSON: &str = include_str!("../unclassic-runtime.json");
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeTarget {
+    pub url: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeManifest {
+    pub schema_version: u32,
+    pub version: String,
+    pub license: String,
+    #[serde(default)]
+    pub license_url: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default)]
+    pub source_sha512: String,
+    pub targets: HashMap<String, RuntimeTarget>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeStamp {
+    version: String,
+    license: String,
+    license_url: String,
+    source_url: String,
+    source_sha512: String,
+    archive_sha256: String,
+    supervisor_sha256: String,
+    url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStatus {
+    pub available: bool,
+    pub managed_installed: bool,
+    pub installer_available: bool,
+    pub version: String,
+    pub license: String,
+    pub license_url: String,
+    pub source_url: String,
+    pub installer_bytes: u64,
+}
+
+fn current_runtime_target_key() -> Option<&'static str> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some("aarch64-macos")
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        None
+    }
+}
+
+pub fn load_bundled_runtime_manifest() -> Result<RuntimeManifest, String> {
+    let manifest: RuntimeManifest = serde_json::from_str(BUNDLED_RUNTIME_MANIFEST_JSON)
+        .map_err(|e| format!("Invalid bundled UnClassic runtime manifest: {e}"))?;
+    if manifest.schema_version != 1 {
+        return Err(format!(
+            "Unsupported UnClassic runtime manifest schema version: {}",
+            manifest.schema_version
+        ));
+    }
+    Ok(manifest)
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn target_is_pinned(target: &RuntimeTarget, allow_loopback_http: bool) -> bool {
+    let url = target.url.trim();
+    if url.is_empty() || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let scheme_ok = url.starts_with("https://")
+        || (allow_loopback_http && url.starts_with("http://127.0.0.1:"));
+    scheme_ok && is_valid_sha256_hex(target.sha256.trim())
+}
+
+/// Resolve the managed or explicit UnClassic runtime directory from `NS_UNCLASSIC_KIT`
+/// or `~/Library/Application Support/SheepStation/tools/unclassic`.
+pub fn managed_runtime_dir_from(env_val: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(raw) = env_val {
+        let s = raw.to_str()?;
+        if s.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return None;
+        }
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            if trimmed.eq_ignore_ascii_case("off")
+                || trimmed == "0"
+                || trimmed.eq_ignore_ascii_case("false")
+                || trimmed.eq_ignore_ascii_case("none")
+            {
+                return None;
+            }
+            let p = Path::new(trimmed);
+            if !p.is_absolute() {
+                return None;
+            }
+            return Some(p.to_path_buf());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs::data_dir().map(|d| d.join("SheepStation").join("tools").join("unclassic"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+pub fn managed_runtime_dir() -> Option<PathBuf> {
+    managed_runtime_dir_from(std::env::var_os(UNCLASSIC_KIT_ENV).as_deref())
+}
+
+fn check_regular_no_symlink(path: &Path, need_exec: bool) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    if !need_exec {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Verify `<root>/uc-supervisor` and `<root>/debian/appliance.qcow2` exist without symlinks.
+pub fn managed_runtime_valid_in(root: &Path) -> bool {
+    let Ok(root_meta) = std::fs::symlink_metadata(root) else {
+        return false;
+    };
+    if !root_meta.file_type().is_dir() {
+        return false;
+    }
+    let deb = root.join("debian");
+    let Ok(deb_meta) = std::fs::symlink_metadata(&deb) else {
+        return false;
+    };
+    if !deb_meta.file_type().is_dir() {
+        return false;
+    }
+    check_regular_no_symlink(&root.join("uc-supervisor"), true)
+        && check_regular_no_symlink(&deb.join("appliance.qcow2"), false)
+}
+
+/// Resolve an installed UnClassic kit root (either `NS_UNCLASSIC_KIT` or managed Application Support).
+#[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
+pub fn resolved_runtime_dir() -> Option<PathBuf> {
+    let root = managed_runtime_dir()?;
+    managed_runtime_valid_in(&root).then_some(root)
+}
+
+pub fn runtime_status_with(
+    managed_root: Option<&Path>,
+    manifest: Option<&RuntimeManifest>,
+) -> RuntimeStatus {
+    let managed_installed = managed_root.is_some_and(managed_runtime_valid_in);
+    let target = manifest
+        .and_then(|m| current_runtime_target_key().and_then(|k| m.targets.get(k)));
+    let installer_available = managed_root.is_some()
+        && target.is_some_and(|t| target_is_pinned(t, false));
+    RuntimeStatus {
+        available: managed_installed,
+        managed_installed,
+        installer_available,
+        version: manifest.map(|m| m.version.clone()).unwrap_or_default(),
+        license: manifest.map(|m| m.license.clone()).unwrap_or_default(),
+        license_url: manifest.map(|m| m.license_url.clone()).unwrap_or_default(),
+        source_url: manifest.map(|m| m.source_url.clone()).unwrap_or_default(),
+        installer_bytes: target.map(|t| t.bytes).unwrap_or(0),
+    }
+}
+
+pub fn runtime_status() -> RuntimeStatus {
+    let manifest = load_bundled_runtime_manifest().ok();
+    let root = managed_runtime_dir();
+    runtime_status_with(root.as_deref(), manifest.as_ref())
+}
+
+fn runtime_install_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+struct StagingDirGuard(PathBuf);
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| format!("Could not read runtime file for checksum verification: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed reading runtime file during SHA-256 verification: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+pub fn validate_runtime_tar_listing(listing: &str) -> Result<(), String> {
+    let mut saw_supervisor = false;
+    let mut saw_appliance = false;
+    for raw_line in listing.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if line.bytes().any(|b| b < 0x20 || b == 0x7f) || line.contains('\\') {
+            return Err("UnClassic runtime archive contains invalid path characters.".into());
+        }
+        if line.starts_with('/') {
+            return Err("UnClassic runtime archive contains an absolute path entry.".into());
+        }
+        let normalized = line.strip_prefix("./").unwrap_or(line);
+        let trimmed = normalized.trim_end_matches('/');
+        if trimmed.is_empty() || trimmed == "." {
+            continue;
+        }
+        if trimmed.split('/').any(|part| part == ".." || part.is_empty()) {
+            return Err(format!(
+                "UnClassic runtime archive contains unsafe path entry: {line}"
+            ));
+        }
+        match trimmed {
+            "uc-supervisor" => saw_supervisor = true,
+            "debian/appliance.qcow2" => saw_appliance = true,
+            "uc-egress" | "debian" | "debian/vmlinuz" | "debian/initrd.img"
+            | "debian/boot.json" | "LICENSE" | "COPYING" | "MANIFEST.json" => {}
+            other if other == "qemu" || other.starts_with("qemu/") => {}
+            other => {
+                return Err(format!(
+                    "UnClassic runtime archive contains unexpected entry: {other}"
+                ));
+            }
+        }
+    }
+    if !saw_supervisor || !saw_appliance {
+        return Err(
+            "UnClassic runtime archive is missing required uc-supervisor or debian/appliance.qcow2 entries."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn verify_extracted_runtime_tree(extracted_dir: &Path) -> Result<PathBuf, String> {
+    fn visit(dir: &Path) -> Result<(), String> {
+        let entries = std::fs::read_dir(dir)
+            .map_err(|e| format!("Failed reading extracted runtime dir: {e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("Failed reading extracted runtime entry: {e}"))?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|e| format!("Failed inspecting extracted runtime entry: {e}"))?;
+            let ft = meta.file_type();
+            if ft.is_symlink() || (!ft.is_file() && !ft.is_dir()) {
+                return Err(format!(
+                    "UnClassic runtime archive contains unsupported entry type at {}",
+                    path.display()
+                ));
+            }
+            if ft.is_dir() {
+                visit(&path)?;
+            }
+        }
+        Ok(())
+    }
+    visit(extracted_dir)?;
+
+    let sup = extracted_dir.join("uc-supervisor");
+    let appliance = extracted_dir.join("debian").join("appliance.qcow2");
+    if !sup.is_file() || !appliance.is_file() {
+        return Err("Extracted UnClassic runtime is missing required files.".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sup, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("Could not mark uc-supervisor executable: {e}"))?;
+        let egress = extracted_dir.join("uc-egress");
+        if egress.is_file() {
+            std::fs::set_permissions(&egress, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("Could not mark uc-egress executable: {e}"))?;
+        }
+    }
+    Ok(sup)
+}
+
+pub fn install_unclassic_runtime_with(
+    manifest: &RuntimeManifest,
+    install_root: &Path,
+    allow_loopback_http: bool,
+) -> Result<(), String> {
+    let _guard = runtime_install_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    let target_key = current_runtime_target_key()
+        .ok_or_else(|| "UnClassic runtime install is only supported on Apple Silicon macOS.".to_string())?;
+    let target = manifest
+        .targets
+        .get(target_key)
+        .ok_or_else(|| format!("No UnClassic runtime download is configured for {target_key}."))?;
+    if !target_is_pinned(target, allow_loopback_http) {
+        return Err("UnClassic runtime download URL/SHA-256 is not pinned in this build yet.".into());
+    }
+
+    if let Ok(meta) = std::fs::symlink_metadata(install_root) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to install UnClassic runtime into a symbolic link.".into());
+        }
+    }
+    let parent = install_root
+        .parent()
+        .ok_or_else(|| "Invalid UnClassic runtime install directory.".to_string())?;
+    if let Ok(meta) = std::fs::symlink_metadata(parent) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err("Refusing to install UnClassic runtime under a non-directory or symbolic link.".into());
+        }
+    }
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Could not create SheepStation tools folder: {e}"))?;
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging_dir = parent.join(format!(".unclassic-staging-{}-{nonce}", std::process::id()));
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&staging_dir)
+            .map_err(|e| format!("Could not create UnClassic staging folder: {e}"))?;
+    }
+    let _staging_cleanup = StagingDirGuard(staging_dir.clone());
+
+    let archive_path = staging_dir.join("runtime.tar.gz");
+    let mut curl = std::process::Command::new("/usr/bin/curl");
+    curl.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args([
+            "-q",
+            "--no-netrc",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--max-redirs",
+            "5",
+            "--max-filesize",
+            MAX_RUNTIME_ARCHIVE_BYTES,
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "600",
+        ]);
+    if !allow_loopback_http {
+        curl.args(["--proto", "=https", "--proto-redir", "=https", "--tlsv1.2"]);
+    }
+    let mut curl_child = curl
+        .arg("--")
+        .arg(target.url.trim())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not launch curl to download UnClassic runtime: {e}"))?;
+
+    let actual_sha = {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+
+        let mut stdout = curl_child
+            .stdout
+            .take()
+            .ok_or_else(|| "Could not capture curl download stream.".to_string())?;
+        let mut stderr_pipe = curl_child.stderr.take();
+        let stderr_reader = std::thread::spawn(move || {
+            let mut s = String::new();
+            if let Some(mut pipe) = stderr_pipe.take() {
+                let _ = pipe.read_to_string(&mut s);
+            }
+            s
+        });
+        let mut out_file = std::fs::File::create(&archive_path)
+            .map_err(|e| format!("Could not create temporary runtime archive: {e}"))?;
+        let mut hasher = Sha256::new();
+        let mut total_bytes: u64 = 0;
+        let mut buf = [0u8; 65536];
+        let mut overflowed = false;
+        loop {
+            let n = stdout
+                .read(&mut buf)
+                .map_err(|e| format!("Failed reading UnClassic runtime stream: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            total_bytes = total_bytes.saturating_add(n as u64);
+            if total_bytes > MAX_RUNTIME_ARCHIVE_BYTES_U64 {
+                overflowed = true;
+                let _ = curl_child.kill();
+                break;
+            }
+            out_file
+                .write_all(&buf[..n])
+                .map_err(|e| format!("Failed writing UnClassic runtime archive: {e}"))?;
+            hasher.update(&buf[..n]);
+        }
+        drop(out_file);
+        drop(stdout);
+        let status = curl_child
+            .wait()
+            .map_err(|e| format!("Failed waiting for runtime curl download: {e}"))?;
+        let stderr_text = stderr_reader.join().unwrap_or_default();
+        if overflowed {
+            return Err("Downloaded UnClassic runtime archive exceeded size limit.".into());
+        }
+        if !status.success() {
+            let detail = stderr_text.trim();
+            return Err(if detail.is_empty() {
+                "Could not download UnClassic runtime archive.".into()
+            } else {
+                format!("Could not download UnClassic runtime archive: {detail}")
+            });
+        }
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        hex
+    };
+    if !actual_sha.eq_ignore_ascii_case(target.sha256.trim()) {
+        return Err(format!(
+            "Downloaded UnClassic runtime failed SHA-256 verification (expected {}, got {actual_sha}).",
+            target.sha256.trim()
+        ));
+    }
+
+    let list_out = std::process::Command::new("/usr/bin/tar")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .arg("-tzf")
+        .arg(&archive_path)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not inspect UnClassic runtime archive: {e}"))?;
+    if !list_out.status.success() {
+        return Err("Downloaded UnClassic runtime archive is corrupted.".into());
+    }
+    validate_runtime_tar_listing(&String::from_utf8_lossy(&list_out.stdout))?;
+
+    let extracted_dir = staging_dir.join("extracted");
+    std::fs::create_dir_all(&extracted_dir)
+        .map_err(|e| format!("Could not create UnClassic extract folder: {e}"))?;
+    let extract_out = std::process::Command::new("/usr/bin/tar")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["-xzf"])
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&extracted_dir)
+        .args([
+            "--no-same-owner",
+            "--no-same-permissions",
+            "--no-xattrs",
+            "--no-acls",
+            "--no-fflags",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not extract UnClassic runtime archive: {e}"))?;
+    if !extract_out.status.success() {
+        return Err("Failed to extract the downloaded UnClassic runtime archive.".into());
+    }
+
+    let sup_bin = verify_extracted_runtime_tree(&extracted_dir)?;
+    let supervisor_sha256 = sha256_file_hex(&sup_bin)?;
+    let stamp = RuntimeStamp {
+        version: manifest.version.clone(),
+        license: manifest.license.clone(),
+        license_url: manifest.license_url.clone(),
+        source_url: manifest.source_url.clone(),
+        source_sha512: manifest.source_sha512.clone(),
+        archive_sha256: actual_sha,
+        supervisor_sha256,
+        url: target.url.trim().to_string(),
+    };
+    let stamp_json = serde_json::to_string_pretty(&stamp)
+        .map_err(|e| format!("Could not serialize UnClassic runtime metadata: {e}"))?;
+    std::fs::write(extracted_dir.join("stamp.json"), stamp_json)
+        .map_err(|e| format!("Could not write UnClassic runtime metadata: {e}"))?;
+
+    let backup_dir = staging_dir.join("backup");
+    let had_existing = match std::fs::symlink_metadata(install_root) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("Refusing to replace a symbolic link at UnClassic runtime path.".into());
+            }
+            std::fs::rename(install_root, &backup_dir)
+                .map_err(|e| format!("Could not replace existing UnClassic runtime: {e}"))?;
+            true
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(format!("Could not inspect existing UnClassic runtime: {e}")),
+    };
+
+    if let Err(e) = std::fs::rename(&extracted_dir, install_root) {
+        if had_existing {
+            let _ = std::fs::rename(&backup_dir, install_root);
+        }
+        return Err(format!("Could not finalize UnClassic runtime install: {e}"));
+    }
+    Ok(())
+}
+
+pub fn install_unclassic_runtime() -> Result<(), String> {
+    let manifest = load_bundled_runtime_manifest()?;
+    let install_root = managed_runtime_dir()
+        .ok_or_else(|| "Could not determine SheepStation's Application Support folder.".to_string())?;
+    install_unclassic_runtime_with(&manifest, &install_root, false)
+}
+
+pub fn remove_unclassic_runtime_in(install_root: &Path) -> Result<(), String> {
+    let _guard = runtime_install_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match std::fs::symlink_metadata(install_root) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("Refusing to remove a symbolic link at UnClassic runtime path.".into());
+            }
+            std::fs::remove_dir_all(install_root)
+                .map_err(|e| format!("Could not remove installed UnClassic runtime: {e}"))?;
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not inspect installed UnClassic runtime: {e}")),
+    }
+}
+
+pub fn remove_unclassic_runtime() -> Result<(), String> {
+    let install_root = managed_runtime_dir()
+        .ok_or_else(|| "Could not determine SheepStation's Application Support folder.".to_string())?;
+    remove_unclassic_runtime_in(&install_root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn bundled_manifest_parses_and_reports_gpl_metadata() {
+        let m = load_bundled_runtime_manifest().unwrap();
+        assert_eq!(m.schema_version, 1);
+        assert_eq!(m.license, "GPL-2.0-or-later");
+        assert!(m.source_url.starts_with("https://"));
+    }
+
+    #[test]
+    fn tar_listing_validation_enforces_allowlist_and_blocks_traversal() {
+        assert!(validate_runtime_tar_listing(
+            "./uc-supervisor\n./uc-egress\n./debian/appliance.qcow2\n./debian/vmlinuz\n./LICENSE\n"
+        )
+        .is_ok());
+        assert!(validate_runtime_tar_listing("./uc-supervisor\n").is_err());
+        for bad in [
+            "../evil\nuc-supervisor\ndebian/appliance.qcow2\n",
+            "/etc/passwd\nuc-supervisor\ndebian/appliance.qcow2\n",
+            "uc-supervisor\ndebian/appliance.qcow2\nrandom/binary\n",
+        ] {
+            assert!(validate_runtime_tar_listing(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn managed_runtime_dir_honors_explicit_kit_or_rejects_disable_tokens() {
+        for off in ["off", "0", "false", "none", "relative/path"] {
+            assert_ne!(
+                managed_runtime_dir_from(Some(&OsString::from(off))),
+                Some(PathBuf::from(off))
+            );
+        }
+        assert_eq!(
+            managed_runtime_dir_from(Some(&OsString::from("/opt/uc-kit"))),
+            Some(PathBuf::from("/opt/uc-kit"))
+        );
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn loopback_http_download_verifies_sha256_stages_atomically_and_removes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("uc-rt-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        std::fs::create_dir_all(src.join("debian")).unwrap();
+        std::fs::write(src.join("uc-supervisor"), b"#!/bin/sh\necho ok\n").unwrap();
+        std::fs::set_permissions(src.join("uc-supervisor"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::write(src.join("debian/appliance.qcow2"), b"QCOW2TEST").unwrap();
+        std::fs::write(src.join("COPYING"), b"GPLv2\n").unwrap();
+
+        let tgz = base.join("rt.tar.gz");
+        let st = std::process::Command::new("/usr/bin/tar")
+            .args(["-czf"])
+            .arg(&tgz)
+            .args(["-C"])
+            .arg(&src)
+            .args(["uc-supervisor", "debian/appliance.qcow2", "COPYING"])
+            .status()
+            .unwrap();
+        assert!(st.success());
+
+        let tgz_bytes = std::fs::read(&tgz).unwrap();
+        let good_sha = sha256_file_hex(&tgz).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload = tgz_bytes.clone();
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut conn, _)) = listener.accept() {
+                    let mut req = [0u8; 512];
+                    let _ = conn.read(&mut req);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = conn.write_all(hdr.as_bytes());
+                    let _ = conn.write_all(&payload);
+                }
+            }
+        });
+
+        let install_root = base.join("installed/unclassic");
+        let mut manifest = load_bundled_runtime_manifest().unwrap();
+        manifest.targets.insert(
+            "aarch64-macos".into(),
+            RuntimeTarget {
+                url: format!("http://{addr}/rt.tar.gz"),
+                sha256: "0".repeat(64),
+                bytes: tgz_bytes.len() as u64,
+            },
+        );
+        // 1. Wrong SHA-256 must fail closed and leave install_root absent.
+        assert!(install_unclassic_runtime_with(&manifest, &install_root, true).is_err());
+        assert!(!managed_runtime_valid_in(&install_root));
+
+        // 2. Correct SHA-256 installs cleanly with stamp.json and GPL notice.
+        manifest.targets.get_mut("aarch64-macos").unwrap().sha256 = good_sha;
+        install_unclassic_runtime_with(&manifest, &install_root, true).unwrap();
+        assert!(managed_runtime_valid_in(&install_root));
+        assert!(install_root.join("stamp.json").is_file());
+        let st_info = runtime_status_with(Some(&install_root), Some(&manifest));
+        assert!(st_info.managed_installed);
+
+        // 3. Removal cleans directory cleanly.
+        remove_unclassic_runtime_in(&install_root).unwrap();
+        assert!(!install_root.exists());
+
+        let _ = srv.join();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

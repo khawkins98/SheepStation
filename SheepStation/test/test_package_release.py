@@ -2169,6 +2169,25 @@ class HelperBundleAndBottomUpSigning(unittest.TestCase):
         problems_py = pr.entitlement_problems(app, runner=make_runner(bad_python))
         self.assertTrue(any("python3.13 must not carry" in p for p in problems_py), problems_py)
 
+        # Hypervisor entitlement must belong exclusively to UnClassicQEMU helper, never SheepShaver or outer app.
+        hv_ents = plistlib.loads(pr.UNCLASSIC_HELPER_ENTITLEMENTS.read_bytes())
+        self.assertEqual(hv_ents, {"com.apple.security.hypervisor": True})
+        hv_xml = plistlib.dumps({pr.HYPERVISOR_ENTITLEMENT_KEY: True}, fmt=plistlib.FMT_XML).decode()
+        bad_hv_outer = dict(ok_map, **{"Contents/MacOS/SheepStation": hv_xml})
+        self.assertTrue(
+            any("hypervisor" in p for p in pr.entitlement_problems(app, runner=make_runner(bad_hv_outer)))
+        )
+
+        uc_helper = app / "Contents" / pr.UNCLASSIC_HELPER_REL
+        uc_helper.parent.mkdir(parents=True, exist_ok=True)
+        uc_helper.write_bytes(b"#!/bin/sh\n")
+        ok_with_hv = dict(ok_map, **{f"Contents/{pr.UNCLASSIC_HELPER_REL}": hv_xml})
+        self.assertEqual(pr.entitlement_problems(app, runner=make_runner(ok_with_hv)), [])
+        bad_uc_jit = dict(ok_map, **{f"Contents/{pr.UNCLASSIC_HELPER_REL}": jit_xml})
+        problems_uc = pr.entitlement_problems(app, runner=make_runner(bad_uc_jit))
+        self.assertTrue(any("lacks com.apple.security.hypervisor" in p for p in problems_uc), problems_uc)
+        self.assertTrue(any("must not carry com.apple.security.cs.allow-jit" in p for p in problems_uc), problems_uc)
+
         # Helper missing JIT entitlement must be rejected.
         missing_helper = {f"Contents/{pr.HELPER_BUNDLE_REL}": jit_xml}
         problems = pr.entitlement_problems(app, runner=make_runner(missing_helper))

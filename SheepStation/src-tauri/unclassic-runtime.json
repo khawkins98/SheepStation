@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "version": "0.2.0",
+  "license": "GPL-2.0-or-later",
+  "licenseUrl": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+  "sourceUrl": "https://github.com/khawkins98/SheepStation/releases",
+  "sourceSha512": "",
+  "targets": {
+    "aarch64-macos": {
+      "url": "",
+      "sha256": "",
+      "bytes": 0
+    }
+  }
+}

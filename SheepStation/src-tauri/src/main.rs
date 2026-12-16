@@ -3,6 +3,7 @@
 mod emulator_locator;
 mod unclassic;
 mod unclassic_mac;
+mod unclassic_runtime;
 mod engine_identity;
 mod prefs;
 mod rpc_client;
@@ -6622,8 +6623,16 @@ async fn launch_vm(
     let profile = vm::get_profile(&id)?;
     let vm_dir = vm::vm_dir_for(&id);
     let companion = if profile.unclassic.is_some() {
-        tauri::async_runtime::spawn_blocking(move || unclassic_mac::prepare(&profile, &vm_dir))
-            .await.map_err(|_| "Could not prepare UnClassic.")??
+        let app_for_unclassic = app.clone();
+        let pf = prefs::load_prefs(&vm_dir.join("prefs")).ok();
+        let prints_dir = printer::effective_printer_dir(
+            pf.as_ref().and_then(|p| p.get(printer::PRINTER_DIR_PREF)),
+        );
+        tauri::async_runtime::spawn_blocking(move || {
+            unclassic_mac::prepare(&profile, &vm_dir, Some(app_for_unclassic), prints_dir)
+        })
+        .await
+        .map_err(|_| "Could not prepare UnClassic.")??
     } else { None };
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
@@ -16771,6 +16780,9 @@ macro_rules! silicon_sheep_invoke_handler {
             native_system_disk_bytes,
             staged_cache_status,
             unclassic::unclassic,
+            unclassic::unclassic_runtime_status,
+            unclassic::install_unclassic_runtime,
+            unclassic::remove_unclassic_runtime,
             unclassic_mac::unclassic_availability,
             clear_staged_cache,
             reveal_staged_cache,
