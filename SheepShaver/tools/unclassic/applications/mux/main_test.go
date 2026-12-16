@@ -1043,6 +1043,23 @@ func TestHandleActionOpenURLAndInboxQuarantine(t *testing.T) {
 	}
 
 	// Inbox file handoff on running Firefox must omit -no-remote so a new tab opens cleanly.
+	ffBin, ffCmdArgs := buildAppCommand(ManifestApp{
+		Executable: "/usr/bin/firefox-esr",
+		Args:       []string{"-no-remote", "-profile", "{HOME}/profile"},
+	}, "/tmp/ff")
+	if ffBin != "/usr/bin/firefox-esr" ||
+		strings.Contains(strings.Join(ffCmdArgs, " "), "no-remote") ||
+		strings.Join(ffCmdArgs, " ") != "-profile /tmp/ff/profile" {
+		t.Fatalf("unexpected firefox buildAppCommand: %s %#v", ffBin, ffCmdArgs)
+	}
+	ffWrap := buildSessionArgs(ManifestApp{
+		Executable: "/usr/bin/firefox-esr",
+		Args:       []string{"--no-remote", "-profile", "{HOME}/profile"},
+	}, "/tmp/ff")
+	if strings.Join(ffWrap, " ") != "-- /usr/bin/firefox-esr -profile /tmp/ff/profile" {
+		t.Fatalf("unexpected firefox buildSessionArgs: %#v", ffWrap)
+	}
+
 	calls = nil
 	ffHome := filepath.Join(tmp, "ff")
 	ffInboxPayload := func(name string, data []byte) []byte {

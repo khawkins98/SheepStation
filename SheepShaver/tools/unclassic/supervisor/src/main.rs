@@ -171,7 +171,7 @@ fn default_manifest() -> GuestManifest {
             "firefox",
             "/usr/bin/firefox-esr",
             "firefox-esr",
-            Some(vec!["-no-remote".into(), "-profile".into(), "{HOME}/profile".into()]),
+            Some(vec!["-profile".into(), "{HOME}/profile".into()]),
         ),
         ("geany", "/usr/bin/geany", "geany", None),
     ] {

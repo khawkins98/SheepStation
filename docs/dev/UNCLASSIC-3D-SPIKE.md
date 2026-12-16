@@ -108,3 +108,44 @@ All code remains opt-in behind `--vm-backend=krun`, `--gpu=venus`, `--vk-icd=...
 1. Keep `--vm-backend=qemu --gpu=off` as default and keep `GALLIUM_DRIVER=zink` gated behind `UC_ENABLE_ZINK=1`.
 2. Upstream or bottle a `virglrenderer-krun` + `libkrun` formula built with `libvulkan.1.dylib` (`vulkan-loader`) and `VK_KHR_portability_enumeration` so Homebrew installations support runtime KosmicKrisp/MoltenVK switching without local source builds.
 3. Revisit default `GALLIUM_DRIVER=zink` only after fixing Wayland client frame presentation without `dma-buf` (either `virglrenderer`/compositor `dma-buf` support or verified `zink_kopper` `wl_shm` readback + WebGL 2.0 correctness on newer Mesa).
+
+---
+
+## 8. Roadmap Dependencies & Graduation Checklist
+
+An end-to-end dependency audit of `/Users/khawkins/Documents/git/unclassic-library` (`abb8272d`) plus upstream macOS Venus tooling identified the exact host, guest, packaging, signing, and licensing blockers separating this opt-in seam from a user-selectable GPU mode in SheepStation Settings.
+
+### 8A. Host Dependency & Relocation Matrix
+
+| Component | Current State | Graduation Requirement |
+|---|---|---|
+| [`uc-krun.c`](../../SheepShaver/tools/unclassic/krun-helper/uc-krun.c) & [`build.sh`](../../SheepShaver/tools/unclassic/applications/build.sh) | Defaults to `UC_KRUN_PREFIX=/opt/homebrew/opt/libkrun` with `-Wl,-rpath`, ad-hoc codesigned (`-s -`), and omitted from `build.sh` `pins`. | Add a relocatable staging script (`stage-krun-bundle.py`, parallel to `stage-qemu-bundle.py`) that rewrites `uc-krun` to `@loader_path/krun/lib/libkrun.1.dylib`, strips `/opt/homebrew` `LC_RPATH`s, resolves all symlinks (`package-runtime.py` rejects symlinks), and includes `uc-krun` in `pins`. |
+| `libkrun.1.dylib` (~8.1 MiB) + `virglrenderer` + `libepoxy.0.dylib` (~1.1 MiB) | Stock Homebrew `libkrun` hard-links `libMoltenVK.dylib` and `libepoxy.0.dylib` (no `vulkan-loader`). | Provide a reproducible CI/build recipe for `libkrun v1.19.8` statically linked against patched `virglrenderer` (`libvulkan.1.dylib` + `VK_KHR_portability_enumeration` in `vkr_dispatch_vkCreateInstance`), with `libepoxy.0.dylib` BFS-staged under `krun/lib/` at `@loader_path/libepoxy.0.dylib`. |
+| `libkrunfw.5.dylib` (~23 MiB) | Only `dlopen()`ed if `krun_set_kernel` is omitted (`uc-krun.c` always passes `--kernel` via `krun_set_kernel`). | Confirm zero-`libkrunfw` boot on a clean host and omit from the bundle (saves ~23 MiB + avoids shipping a third Linux kernel). |
+| `vulkan-loader` (`libvulkan.1.dylib`, ~667 KiB) | Symlinked under `/opt/homebrew/opt/vulkan-loader/lib/`. | Copy target regular file into `krun/lib/libvulkan.1.dylib` and always resolve `VK_ICD_FILENAMES` (even under `--vk-icd=auto`) to `<kit>/krun/share/vulkan/icd.d/`. |
+| `MoltenVK` (~5.1 MiB) vs `KosmicKrisp` (~13.0 MiB+) | `MoltenVK` (`libMoltenVK.dylib`) links Apple frameworks only and already uses relative `"library_path"` in `MoltenVK_icd.json`. Homebrew `KosmicKrisp` hardcodes a Cellar path in `kosmickrisp_mesa_icd.aarch64.json`, links `libSPIRV-Tools` + `libzstd` + 6 X11/XCB dylibs, and requires **macOS 26+ (Metal 4)**. | Stage `MoltenVK` as universal Apple Silicon fallback; build `KosmicKrisp` headless (without X11/XCB WSI), rewrite its ICD JSON `"library_path"` to relative `../../../lib/libvulkan_kosmickrisp.dylib`, and gate auto-selection by host macOS version. *(Note: Khronos deprecated MoltenVK in 2025/2026 in favor of Vulkan 1.4-conformant KosmicKrisp for modern macOS.)* |
+| [`vm.rs`](../../SheepShaver/tools/unclassic/supervisor/src/vm.rs) | `vk_icd_path()` checks only `/opt/homebrew` and `/usr/local`, and sets nothing under `--vk-icd=auto`. | Probe `<build_dir>/krun/share/vulkan/icd.d/` first so Homebrew-free user Macs work out of the box. |
+
+### 8B. Signing, Notarization & Library Validation
+
+- Under Apple Hardened Runtime (`--options runtime --timestamp`), macOS Library Validation blocks `libvulkan.1.dylib` from `dlopen()`ing a staged Vulkan ICD if their signatures differ. Every staged binary and dylib (`uc-krun`, `krun/lib/libkrun.1.dylib`, `libvulkan.1.dylib`, `libepoxy.0.dylib`, `libMoltenVK.dylib`, `libvulkan_kosmickrisp.dylib`) must be signed with the **same Developer ID Team ID**, rather than ad-hoc `-s -` (avoiding `com.apple.security.cs.disable-library-validation`).
+- [`SheepShaver/src/MacOSX/UnClassicHelper.entitlements`](../../SheepShaver/src/MacOSX/UnClassicHelper.entitlements) (`com.apple.security.hypervisor` only) is notarization-safe, and `package-release.py` needs a runtime-tarball signing/notarization hook alongside in-bundle `UnClassicQEMU`.
+
+### 8C. Guest Kernel, Graphics Pipeline & Flatpak Blockers
+
+1. **16 KiB kernel provisioning bug & export image cap ([`provision.py`](../../SheepShaver/tools/unclassic/debian/provision.py)):**
+   - Under `--with-3d`, `VMLINUZ=$(ls -1 /boot/vmlinuz-* | sort -V | tail -n1)` selects the `-16k` kernel ahead of the 4 KiB kernel, overwriting `vmlinuz`/`initrd.img` with duplicate 16k images. Default 4k export must explicitly exclude `*-16k`.
+   - The `.boot-export.raw` staging disk is capped at `128 MiB`, which must grow (e.g. `256 MiB`) to hold both 4k and 16k kernel+initrd pairs cleanly.
+2. **Wayland / `dma-buf` / `IOSurface` blob scanout & Zink:**
+   - Upstream macOS Venus progress in 2025/2026 (QEMU macOS-Venus RFCs using `IOSurface` native blob scanouts + 16 KiB `BLOB_ALIGNMENT` patches) shows why `libkrun` + `virglrenderer-krun 0.10.4e` hits solid black Wayland EGL frames and broken Sway `vulkan`/`gles2` init: macOS lacks Linux `dma-buf` (`VK_KHR_external_memory_fd` / `EGL_EXT_image_dma_buf_import`). Either native `IOSurface`/blob scanout or working `zink_kopper` `wl_shm` readback + newer Mesa WebGL 2.0 is required before enabling `GALLIUM_DRIVER=zink` or unsetting `gfx.webrender.all=false` / `layers.acceleration.disabled=true` in [`firefox-user.js`](../../SheepShaver/tools/unclassic/debian/firefox-user.js).
+   - Similarly, hardware video decode (`VK_KHR_video_decode`) is not exposed through layered Metal drivers (`MoltenVK`), whereas host decode uses VideoToolbox.
+3. **Flatpak GPU sandbox & ICD mismatches ([`pkgd/main.go`](../../SheepShaver/tools/unclassic/applications/pkgd/main.go), [`mux/main.go`](../../SheepShaver/tools/unclassic/applications/mux/main.go)):**
+   - `pkgd` enforces `--nodevice=all` without `--device=dri`, denying Flatpak apps access to `/dev/dri/renderD128`.
+   - `mux` forwards host Debian's `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/virtio_icd.json` into `flatpak run`, which does not match Flatpak runtime paths (`/usr/lib/aarch64-linux-gnu/GL/default/...`), and `org.freedesktop.Platform.GL.default` ships its own Mesa version independent of Debian `25.0.7` vs `virglrenderer-krun 0.10.4e`.
+
+### 8D. SheepStation Settings UI, Validation, Licensing & Bundle Size
+
+- **Settings & spawn wiring:** `Installation` in `SheepStation/src-tauri/src/unclassic_mac.rs` currently stores only `{ enabled, token }`, and `unclassic_mac.rs` never passes `--vm-backend`, `--gpu`, `--vk-icd`, `--gpu-shm-mb`, or a host-to-guest `UC_ENABLE_ZINK` signal to `uc-supervisor` / `uc-mux`. (`unclassic.ts` / `hardware-pages.ts` only display passive staged text.)
+- **Tar allowlist & status validation ([`unclassic_runtime.rs`](../../SheepStation/src-tauri/src/unclassic_runtime.rs)):** `validate_runtime_tar_listing` already allows `uc-krun`, `krun/*`, `debian/vmlinuz-16k`, and `debian/initrd-16k.img` (plus `verify_extracted_runtime_tree` chmods direct children of `krun/lib`), **but** `krun_backend_valid_in()` only checks `uc-krun` + `vmlinuz-16k` and must be tightened to require `initrd-16k.img`, `libkrun.1.dylib`, `libvulkan.1.dylib`, and at least one staged ICD JSON + dylib.
+- **Multi-license compliance:** Adding `krun` + Venus adds **Apache-2.0** (`libkrun`, `vulkan-loader`, `MoltenVK`, `SPIRV-Tools`), **MIT** (`virglrenderer`, `libepoxy`, `Mesa`/`KosmicKrisp`), and **GPLv2** (`linux-image-arm64-16k` Complete Corresponding Source + publishing the `virglrenderer` patch) alongside `GPL-2.0-or-later`. Keep QEMU and `libkrun` as separate executables so GPLv2 and Apache-2.0 never link into one binary.
+- **Bundle size & RAM impact:** Host `krun` + MoltenVK (~15 MiB) or MoltenVK + headless KosmicKrisp (~31 MiB) plus dual 16k kernel/modules inside Debian adds roughly **~85–145 MiB compressed** to the current `711.5 MB` (`678.5 MiB`) bundle (staying well under `unclassic_runtime.rs`'s 2 GiB cap). Active Venus sessions raise guest RAM from `1536 MiB` to `2048 MiB` + `>= 512 MiB` (default `1024 MiB`) GPU SHM.

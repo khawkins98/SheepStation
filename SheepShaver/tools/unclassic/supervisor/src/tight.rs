@@ -32,6 +32,7 @@ pub struct TightDecoder {
     streams: [Decompress; 4],
     zbuf: Vec<u8>,
     out_be32: Vec<u8>,
+    jpeg_scratch: JpegScratch,
     pub stats: TightStats,
 }
 
@@ -46,6 +47,7 @@ impl TightDecoder {
             ],
             zbuf: Vec::new(),
             out_be32: Vec::new(),
+            jpeg_scratch: JpegScratch::new(),
             stats: TightStats::default(),
         }
     }
@@ -209,8 +211,8 @@ impl TightDecoder {
 
         let px_cnt = w as usize * h as usize;
         let out_bytes = px_cnt * 4;
-        self.out_be32.resize(out_bytes, 0);
         if px_cnt == 0 {
+            self.out_be32.clear();
             return Ok(&self.out_be32);
         }
 
@@ -219,6 +221,7 @@ impl TightDecoder {
             if buf.len() < 1 + TPIXEL_LEN {
                 return Err("truncated Tight Fill rect".into());
             }
+            self.out_be32.resize(out_bytes, 0);
             // TPIXEL for LE XRGB8888 (shift=16/8/0, be=0) is [B, G, R] -> Mac BE [0xFF, R, G, B].
             let px = [0xFFu8, buf[3], buf[2], buf[1]];
             for d in self.out_be32.chunks_exact_mut(4) {
@@ -235,14 +238,16 @@ impl TightDecoder {
             if buf.len() < start + jlen {
                 return Err("truncated Tight JPEG payload".into());
             }
-            decode_jpeg_to_mac_be_argb32(&buf[start..start + jlen], w, h, &mut self.out_be32)?;
+            let decoded = self.jpeg_scratch.decode(&buf[start..start + jlen], w, h)?;
             self.stats.jpeg_rects += 1;
-            return Ok(&self.out_be32);
+            return Ok(decoded);
         }
 
         if (comp_ctl & 0x80) != 0 {
             return Err(format!("unsupported Tight subencoding {comp_ctl:#x}"));
         }
+
+        self.out_be32.resize(out_bytes, 0);
 
         let stream_id = ((comp_ctl >> 4) & 0x03) as usize;
         let mut off = 1usize;
@@ -395,15 +400,34 @@ mod mac_jpeg {
 
     // kCGImageAlphaPremultipliedFirst (2) | kCGBitmapByteOrder32Big (4 << 12) -> [0xFF, R, G, B]
     const BITMAP_INFO_BE_ARGB32: u32 = (4 << 12) | 2;
+    const CG_BLEND_MODE_COPY: i32 = 17; // kCGBlendModeCopy from CoreGraphics/CGContext.h
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
-        fn CFDataCreate(allocator: *const c_void, bytes: *const u8, length: isize) -> CFDataRef;
+        static kCFAllocatorNull: CFTypeRef;
+        static kCFBooleanFalse: CFTypeRef;
+        static kCFTypeDictionaryKeyCallBacks: u8;
+        static kCFTypeDictionaryValueCallBacks: u8;
+        fn CFDataCreateWithBytesNoCopy(
+            allocator: *const c_void,
+            bytes: *const u8,
+            length: isize,
+            bytes_deallocator: CFTypeRef,
+        ) -> CFDataRef;
+        fn CFDictionaryCreate(
+            allocator: *const c_void,
+            keys: *const CFTypeRef,
+            values: *const CFTypeRef,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> CFTypeRef;
         fn CFRelease(cf: CFTypeRef);
     }
 
     #[link(name = "ImageIO", kind = "framework")]
     extern "C" {
+        static kCGImageSourceShouldCache: CFTypeRef;
         fn CGImageSourceCreateWithData(data: CFDataRef, options: *const c_void) -> CGImageSourceRef;
         fn CGImageSourceCreateImageAtIndex(
             isrc: CGImageSourceRef,
@@ -428,6 +452,7 @@ mod mac_jpeg {
             space: CGColorSpaceRef,
             bitmap_info: u32,
         ) -> CGContextRef;
+        fn CGContextSetBlendMode(ctx: CGContextRef, mode: i32);
         fn CGContextDrawImage(ctx: CGContextRef, rect: CGRect, image: CGImageRef);
         fn CGContextRelease(ctx: CGContextRef);
     }
@@ -450,101 +475,193 @@ mod mac_jpeg {
         }
     }
 
-    struct CsGuard(CGColorSpaceRef);
-    impl Drop for CsGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe { CGColorSpaceRelease(self.0) };
-            }
-        }
+    /// Reuses a single `CGBitmapContext`, device color space, and backing buffer across Tight
+    /// JPEG tiles to eliminate per-tile CoreGraphics allocations and ImageIO cache retention.
+    pub struct MacJpegScratch {
+        cs: CGColorSpaceRef,
+        no_cache_opts: CFTypeRef,
+        ctx: CGContextRef,
+        ctx_w: usize,
+        ctx_h: usize,
+        buf: Vec<u8>,
     }
 
-    struct CtxGuard(CGContextRef);
-    impl Drop for CtxGuard {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe { CGContextRelease(self.0) };
+    impl MacJpegScratch {
+        pub fn new() -> Self {
+            Self {
+                cs: std::ptr::null(),
+                no_cache_opts: std::ptr::null(),
+                ctx: std::ptr::null(),
+                ctx_w: 0,
+                ctx_h: 0,
+                buf: Vec::new(),
             }
         }
-    }
 
-    pub fn decode(jpeg: &[u8], w: u16, h: u16, out_be32: &mut [u8]) -> Result<(), String> {
-        let ww = w as usize;
-        let hh = h as usize;
-        if out_be32.len() != ww * hh * 4 {
-            return Err("invalid Tight JPEG destination buffer length".into());
+        fn ensure_globals(&mut self) -> Result<(), String> {
+            unsafe {
+                if self.cs.is_null() {
+                    self.cs = CGColorSpaceCreateDeviceRGB();
+                    if self.cs.is_null() {
+                        return Err("CGColorSpaceCreateDeviceRGB failed".into());
+                    }
+                }
+                if self.no_cache_opts.is_null() {
+                    let keys = [kCGImageSourceShouldCache];
+                    let vals = [kCFBooleanFalse];
+                    self.no_cache_opts = CFDictionaryCreate(
+                        std::ptr::null(),
+                        keys.as_ptr(),
+                        vals.as_ptr(),
+                        1,
+                        &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+                        &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
+                    );
+                }
+            }
+            Ok(())
         }
-        unsafe {
-            let data = CfGuard(CFDataCreate(
-                std::ptr::null(),
-                jpeg.as_ptr(),
-                jpeg.len() as isize,
-            ));
-            if data.0.is_null() {
-                return Err("CFDataCreate failed for Tight JPEG".into());
+
+        fn ensure_ctx(&mut self, ww: usize, hh: usize) -> Result<CGContextRef, String> {
+            self.ensure_globals()?;
+            let need_bytes = ww * hh * 4;
+            if self.ctx.is_null() || self.ctx_w != ww || self.ctx_h != hh {
+                // Always release the CGBitmapContext before resizing `self.buf` so its raw
+                // backing pointer never dangles across reallocation.
+                if !self.ctx.is_null() {
+                    unsafe { CGContextRelease(self.ctx) };
+                    self.ctx = std::ptr::null();
+                    self.ctx_w = 0;
+                    self.ctx_h = 0;
+                }
+                self.buf.resize(need_bytes, 0);
+                let ctx = unsafe {
+                    CGBitmapContextCreate(
+                        self.buf.as_mut_ptr() as *mut c_void,
+                        ww,
+                        hh,
+                        8,
+                        ww * 4,
+                        self.cs,
+                        BITMAP_INFO_BE_ARGB32,
+                    )
+                };
+                if ctx.is_null() {
+                    return Err("CGBitmapContextCreate failed for Tight JPEG".into());
+                }
+                unsafe { CGContextSetBlendMode(ctx, CG_BLEND_MODE_COPY) };
+                self.ctx = ctx;
+                self.ctx_w = ww;
+                self.ctx_h = hh;
             }
-            let src = CfGuard(CGImageSourceCreateWithData(data.0, std::ptr::null()));
-            if src.0.is_null() {
-                return Err("CGImageSourceCreateWithData failed for Tight JPEG".into());
+            Ok(self.ctx)
+        }
+
+        pub fn decode(&mut self, jpeg: &[u8], w: u16, h: u16) -> Result<&[u8], String> {
+            let ww = w as usize;
+            let hh = h as usize;
+            if ww == 0 || hh == 0 {
+                self.buf.clear();
+                return Ok(&self.buf);
             }
-            let img = ImgGuard(CGImageSourceCreateImageAtIndex(src.0, 0, std::ptr::null()));
-            if img.0.is_null() {
-                return Err("CGImageSourceCreateImageAtIndex failed for Tight JPEG".into());
-            }
-            let iw = CGImageGetWidth(img.0);
-            let ih = CGImageGetHeight(img.0);
-            if iw != ww || ih != hh {
-                return Err(format!(
-                    "Tight JPEG geometry {iw}x{ih} does not match rect {ww}x{hh}"
+            let ctx = self.ensure_ctx(ww, hh)?;
+            unsafe {
+                // `data` borrows `jpeg` via kCFAllocatorNull and is released by `CfGuard`
+                // before `decode` returns.
+                let data = CfGuard(CFDataCreateWithBytesNoCopy(
+                    std::ptr::null(),
+                    jpeg.as_ptr(),
+                    jpeg.len() as isize,
+                    kCFAllocatorNull,
                 ));
-            }
-            let cs = CsGuard(CGColorSpaceCreateDeviceRGB());
-            if cs.0.is_null() {
-                return Err("CGColorSpaceCreateDeviceRGB failed".into());
-            }
-            let ctx = CtxGuard(CGBitmapContextCreate(
-                out_be32.as_mut_ptr() as *mut c_void,
-                ww,
-                hh,
-                8,
-                ww * 4,
-                cs.0,
-                BITMAP_INFO_BE_ARGB32,
-            ));
-            if ctx.0.is_null() {
-                return Err("CGBitmapContextCreate failed for Tight JPEG".into());
-            }
-            CGContextDrawImage(
-                ctx.0,
-                CGRect {
-                    origin: CGPoint { x: 0.0, y: 0.0 },
-                    size: CGSize {
-                        width: ww as f64,
-                        height: hh as f64,
+                if data.0.is_null() {
+                    return Err("CFDataCreateWithBytesNoCopy failed for Tight JPEG".into());
+                }
+                let src = CfGuard(CGImageSourceCreateWithData(data.0, self.no_cache_opts));
+                if src.0.is_null() {
+                    return Err("CGImageSourceCreateWithData failed for Tight JPEG".into());
+                }
+                let img = ImgGuard(CGImageSourceCreateImageAtIndex(src.0, 0, self.no_cache_opts));
+                if img.0.is_null() {
+                    return Err("CGImageSourceCreateImageAtIndex failed for Tight JPEG".into());
+                }
+                let iw = CGImageGetWidth(img.0);
+                let ih = CGImageGetHeight(img.0);
+                if iw != ww || ih != hh {
+                    return Err(format!(
+                        "Tight JPEG geometry {iw}x{ih} does not match rect {ww}x{hh}"
+                    ));
+                }
+                CGContextDrawImage(
+                    ctx,
+                    CGRect {
+                        origin: CGPoint { x: 0.0, y: 0.0 },
+                        size: CGSize {
+                            width: ww as f64,
+                            height: hh as f64,
+                        },
                     },
-                },
-                img.0,
-            );
+                    img.0,
+                );
+            }
+            Ok(&self.buf[..ww * hh * 4])
         }
-        Ok(())
+    }
+
+    impl Drop for MacJpegScratch {
+        fn drop(&mut self) {
+            unsafe {
+                // Release `ctx` before `self.buf` is dropped by the compiler.
+                if !self.ctx.is_null() {
+                    CGContextRelease(self.ctx);
+                    self.ctx = std::ptr::null();
+                }
+                if !self.no_cache_opts.is_null() {
+                    CFRelease(self.no_cache_opts);
+                    self.no_cache_opts = std::ptr::null();
+                }
+                if !self.cs.is_null() {
+                    CGColorSpaceRelease(self.cs);
+                    self.cs = std::ptr::null();
+                }
+            }
+        }
     }
 }
 
+#[cfg(target_os = "macos")]
+type JpegScratch = mac_jpeg::MacJpegScratch;
+
+#[cfg(not(target_os = "macos"))]
+struct JpegScratch;
+
+#[cfg(not(target_os = "macos"))]
+impl JpegScratch {
+    fn new() -> Self {
+        Self
+    }
+
+    fn decode(&mut self, _jpeg: &[u8], _w: u16, _h: u16) -> Result<&[u8], String> {
+        Err("Tight JPEG decoding unavailable on this platform".into())
+    }
+}
+
+#[allow(dead_code)]
 pub fn decode_jpeg_to_mac_be_argb32(
     jpeg: &[u8],
     w: u16,
     h: u16,
     out_be32: &mut [u8],
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        mac_jpeg::decode(jpeg, w, h, out_be32)
+    let ww = w as usize;
+    let hh = h as usize;
+    if out_be32.len() != ww * hh * 4 {
+        return Err("invalid Tight JPEG destination buffer length".into());
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (jpeg, w, h, out_be32);
-        Err("Tight JPEG decoding unavailable on this platform".into())
-    }
+    let mut scratch = JpegScratch::new();
+    let decoded = scratch.decode(jpeg, w, h)?;
+    out_be32.copy_from_slice(decoded);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -815,5 +932,61 @@ mod tests {
         let bot = &out[(14 * 16 + 4) * 4..(14 * 16 + 5) * 4];
         assert_eq!(bot[0], 0xFF);
         assert!(bot[1] <= 25 && bot[2] <= 25 && bot[3] >= 230, "expected blue bottom, got {bot:?}");
+
+        // Decode a second same-size green JPEG (tests cached CGBitmapContext reuse)
+        // and then a 24x24 magenta JPEG (tests safe context resize).
+        let encode_solid_jpeg = |w: usize, h: usize, px: [u8; 4]| -> Vec<u8> {
+            let mut buf = vec![0u8; w * h * 4];
+            for d in buf.chunks_exact_mut(4) {
+                d.copy_from_slice(&px);
+            }
+            unsafe {
+                let cs = CGColorSpaceCreateDeviceRGB();
+                let ctx = CGBitmapContextCreate(
+                    buf.as_mut_ptr() as *mut c_void,
+                    w,
+                    h,
+                    8,
+                    w * 4,
+                    cs,
+                    (4 << 12) | 2,
+                );
+                let img = CGBitmapContextCreateImage(ctx);
+                let mdata = CFDataCreateMutable(std::ptr::null(), 0);
+                let uti = CFStringCreateWithCString(
+                    std::ptr::null(),
+                    c"public.jpeg".as_ptr(),
+                    0x0800_0100,
+                );
+                let dst = CGImageDestinationCreateWithData(mdata, uti, 1, std::ptr::null());
+                CGImageDestinationAddImage(dst, img, std::ptr::null());
+                assert!(CGImageDestinationFinalize(dst));
+                let len = CFDataGetLength(mdata) as usize;
+                let bytes = std::slice::from_raw_parts(CFDataGetBytePtr(mdata), len).to_vec();
+                CFRelease(dst);
+                CFRelease(uti);
+                CFRelease(mdata);
+                CGImageRelease(img);
+                CGContextRelease(ctx);
+                CGColorSpaceRelease(cs);
+                bytes
+            }
+        };
+        let green_jpg = encode_solid_jpeg(16, 16, [0xFF, 0x00, 0xFF, 0x00]);
+        let mut gpkt = vec![TIGHT_SUB_JPEG];
+        gpkt.extend_from_slice(&encode_compact_len(green_jpg.len()));
+        gpkt.extend_from_slice(&green_jpg);
+        let gout = dec.decode_rect(&gpkt, 16, 16).unwrap();
+        assert_eq!(gout[0], 0xFF);
+        assert!(gout[1] <= 25 && gout[2] >= 230 && gout[3] <= 25, "expected green reuse, got {:?}", &gout[..4]);
+
+        let mag_jpg = encode_solid_jpeg(24, 24, [0xFF, 0xFF, 0x00, 0xFF]);
+        let mut mpkt = vec![TIGHT_SUB_JPEG];
+        mpkt.extend_from_slice(&encode_compact_len(mag_jpg.len()));
+        mpkt.extend_from_slice(&mag_jpg);
+        let mout = dec.decode_rect(&mpkt, 24, 24).unwrap();
+        assert_eq!(mout.len(), 24 * 24 * 4);
+        assert_eq!(mout[0], 0xFF);
+        assert!(mout[1] >= 230 && mout[2] <= 25 && mout[3] >= 230, "expected magenta resize, got {:?}", &mout[..4]);
     }
 }

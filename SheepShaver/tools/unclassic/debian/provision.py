@@ -79,7 +79,7 @@ INITIAL_MANIFEST = {
     "apps": {
         "firefox": {
             "executable": "/usr/bin/firefox-esr",
-            "args": ["-no-remote", "-profile", "{HOME}/profile"],
+            "args": ["-profile", "{HOME}/profile"],
             "package": "firefox-esr",
         },
         "geany": {

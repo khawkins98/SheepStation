@@ -1102,11 +1102,28 @@ func WayvncArgs(wayvncCtl, wayvncSock string, maxFPS int) []string {
 	}
 }
 
-func buildSessionArgs(spec ManifestApp, homeDir string) []string {
+func buildAppCommand(spec ManifestApp, homeDir string) (string, []string) {
 	if spec.FlatpakID != "" {
-		return []string{"--", "/usr/bin/flatpak", "run", "--branch=stable", "--", spec.FlatpakID}
+		return "/usr/bin/flatpak", []string{"run", "--branch=stable", "--", spec.FlatpakID}
 	}
-	return append([]string{"--", spec.Executable}, ExpandAppArgs(spec.Args, homeDir)...)
+	args := ExpandAppArgs(spec.Args, homeDir)
+	base := filepath.Base(spec.Executable)
+	if base == "firefox-esr" || base == "firefox" {
+		filtered := make([]string, 0, len(args))
+		for _, a := range args {
+			if a == "-no-remote" || a == "--no-remote" {
+				continue
+			}
+			filtered = append(filtered, a)
+		}
+		args = filtered
+	}
+	return spec.Executable, args
+}
+
+func buildSessionArgs(spec ManifestApp, homeDir string) []string {
+	bin, args := buildAppCommand(spec, homeDir)
+	return append([]string{"--", bin}, args...)
 }
 
 func (ls *linuxStarter) Start(
@@ -1361,8 +1378,52 @@ func (ls *linuxStarter) startSession(
 	}
 	sess.rfbConn = rfbConn
 
-	appArgs := buildSessionArgs(spec, homeDir)
-	appCmd := exec.Command("/usr/bin/dbus-run-session", appArgs...)
+	const dbusDaemonBin = "/usr/bin/dbus-daemon"
+	var appCmd *exec.Cmd
+	if st, serr := os.Stat(dbusDaemonBin); serr == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+		busPath := filepath.Join(runDir, "bus")
+		_, busDone, _, berr := startCmd(
+			sess.pgid,
+			dbusDaemonBin,
+			"--session",
+			"--nopidfile",
+			"--nosyslog",
+			"--address=unix:path="+busPath,
+		)
+		if berr != nil {
+			_ = rfbConn.Close()
+			return 0, nil, failStart(berr)
+		}
+		busReady := false
+		for i := 0; i < 80; i++ {
+			if ctx.Err() != nil {
+				_ = rfbConn.Close()
+				return 0, nil, failStart(ctx.Err())
+			}
+			select {
+			case <-busDone:
+				_ = rfbConn.Close()
+				return 0, nil, failStart(errors.New("dbus-daemon exited early"))
+			default:
+			}
+			if info, berr := os.Lstat(busPath); berr == nil && (info.Mode()&os.ModeSymlink == 0) && (info.Mode()&os.ModeSocket != 0) {
+				busReady = true
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if !busReady {
+			_ = rfbConn.Close()
+			return 0, nil, failStart(errors.New("timed out waiting for session dbus socket"))
+		}
+		// Keep both the main app and detached HandleAction launches on this session bus.
+		sess.env = append(sess.env, "DBUS_SESSION_BUS_ADDRESS=unix:path="+busPath)
+		appBin, appExecArgs := buildAppCommand(spec, homeDir)
+		appCmd = exec.Command(appBin, appExecArgs...)
+	} else {
+		appArgs := buildSessionArgs(spec, homeDir)
+		appCmd = exec.Command("/usr/bin/dbus-run-session", appArgs...)
+	}
 	appCmd.Dir = homeDir
 	appCmd.Env = sess.env
 	appCmd.SysProcAttr = &syscall.SysProcAttr{

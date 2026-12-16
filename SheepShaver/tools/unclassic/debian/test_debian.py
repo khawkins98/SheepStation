@@ -135,6 +135,9 @@ class DebianApplianceTests(unittest.TestCase):
             self.assertIn("/dev/virtio-ports/uc.audio", audio_sh)
             self.assertIn("pw-cat --record --target=auto_null", audio_sh)
             self.assertIn("gtk-decoration-layout=:", gtk_ini)
+            ff_args = provision.INITIAL_MANIFEST["apps"]["firefox"]["args"]
+            self.assertNotIn("-no-remote", ff_args)
+            self.assertEqual(ff_args, ["-profile", "{HOME}/profile"])
 
 
 if __name__ == "__main__":
