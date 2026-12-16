@@ -14,7 +14,6 @@
   "permissions": [
     "core:default",
     "shell:allow-open",
-    "shell:allow-execute",
     "dialog:allow-open",
     "dialog:allow-save",
     "dialog:allow-message",
