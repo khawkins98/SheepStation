@@ -282,7 +282,7 @@ typedef struct {
     WindowPtr window;
     ControlHandle primary, secondary, back, defaults, clear;
     WizardManifest *manifest;
-    short page, cursor, stride, bottom;
+    short page, cursor, stride, bottom, firstRow, listBottom, choiceBottom;
     Boolean initial[kMaxWizardItems];
     Boolean active, stopped, restart;
 } SetupView;
@@ -318,39 +318,48 @@ static void draw_setup(const SetupView *v)
     int selected = selected_count(v);
     char text[144];
     Rect icon = {11, 17, 43, 49};
-    Rect list = {56, 16, v->bottom, v->page == kChoose ? 296 : kWidth-16};
+    Boolean choosing = v->page == kChoose;
+    Rect list = {choosing ? v->firstRow-5 : 56, 16,
+                 choosing ? v->listBottom : v->bottom, kWidth-16};
     UInt32 state = v->active ? 1 : 0;
     ForeColor(blackColor);
-    PlotIconID(&icon, 0, 0, 128);
-    caption(60, 10, 360, 18, v->page == kChoose ? "Choose Guest Tools" :
-            v->page == kReview ? "Review your choices" :
-            v->stopped ? "Setup stopped" : "Setup results", true);
-    caption(60, 29, 484, 16, v->page == kChoose ?
-            "Use the arrow keys to read about a tool. Press Space to select it." :
-            v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
-            "Ran means the tool opened and returned, even if you canceled inside it.", false);
-    snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
-    caption(453, 12, 96, 16, text, false);
+    if (!choosing || v->firstRow >= 56) {
+        PlotIconID(&icon, 0, 0, 128);
+        caption(60, 10, 360, 18, v->page == kChoose ? "Choose Guest Tools" :
+                v->page == kReview ? "Review your choices" :
+                v->stopped ? "Setup stopped" : "Setup results", true);
+        caption(60, 29, 484, 16, v->page == kChoose ?
+                "Click a name to read about a tool. Click its checkbox or press Space to select it." :
+                v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
+                "Ran means the tool opened and returned, even if you canceled inside it.", false);
+        snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
+        caption(453, 12, 96, 16, text, false);
+    }
     DrawThemePrimaryGroup(&list, state);
 
     if (v->page == kChoose) {
-        Rect pane = {56, 308, v->bottom, kWidth-16};
-        short y = kListTop + v->cursor * v->stride;
-        Rect ring = {y, 27, y+18, 285};
-        DrawThemeFocusRect(&ring, v->active);
+        short y = v->firstRow + v->cursor * 18;
+        Rect ring = {y+1, 48, y+15, kWidth-24};
+        Rect pane = {v->listBottom+8, 16, v->bottom, kWidth-16};
         DrawThemePrimaryGroup(&pane, state);
-        caption(322, 69, 212, 36, focus->name, true);
-        caption(322, 98, 212, 83, focus->summary, false);
-        caption(322, 188, 212, 19, "During setup", true);
-        caption(322, 210, 212, 60, focus->mode == kModeInteractive ?
-                "Finish in the tool, then return to Setup to continue or skip it." :
-                "Setup waits for the tool to close before opening the next one.", false);
+        for (int i = 0; i < m->count; i++) {
+            const WizardItem *item = &m->items[i];
+            short top = v->firstRow + i * 18;
+            caption(54, top, 321, 17, item->name, true);
+            caption(383, top+2, 154, 15, item->ca_not_ready ? "Certificate not ready" :
+                    item->mode == kModeInteractive ? "Follow the prompts" :
+                    (!strcmp(item->id, "hibernate") || !strcmp(item->id, "webcam")) ?
+                    "May require restart" : "", false);
+        }
+        /* TextEdit erases its text boxes, including adjacent focus edges. */
+        DrawThemeFocusRect(&ring, v->active);
+        caption(28, pane.top+5, 510, 17, focus->name, true);
+        caption(28, pane.top+24, 510, 28, focus->summary, false);
         snprintf(text, sizeof text, "Open later from the %s folder on the disc.", focus->folder);
-        const char *hint = focus->ca_not_ready ? "Certificate not ready. Check SheepSSL on the host." :
-            (!strcmp(focus->id, "hibernate") || !strcmp(focus->id, "webcam")) ?
-            "A system extension may require a restart." :
-            text;
-        caption(322, 277, 212, 51, hint, false);
+        caption(28, pane.bottom-18, 510, 16, focus->ca_not_ready ?
+                "Certificate not ready. Check SheepSSL on the host." :
+                focus->mode == kModeInteractive ?
+                "Return to Setup to continue or skip this tool." : text, false);
     } else {
         int row = 0;
         for (int i = 0; i < m->count; i++) {
@@ -379,7 +388,7 @@ static void refresh_setup(SetupView *v)
     Boolean choose = v->page == kChoose;
     Boolean results = v->page == kResults;
     SetPort(v->window);
-    short bottom = v->manifest->count > 12 ? 364 : 340;
+    short bottom = v->choiceBottom;
     if (!choose) {
         int rows = selected_count(v);
         bottom = kListTop + (rows < 2 ? 2 : rows) * v->stride + 10;
@@ -434,11 +443,15 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
     v->restart = restart;
     v->stopped = stopped;
     v->stride = m->count <= 12 ? 22 : 288 / m->count;
-    v->bottom = 340;
-    if (m->count > 12) v->bottom = 364;
+    /* At 13-16 rows reclaim the decorative header before sacrificing the
+     * description or pushing any buttons below the 480-pixel desktop. */
+    v->firstRow = m->count <= 12 ? 59 : 10;
+    v->listBottom = v->firstRow + m->count * 18 + 5;
+    v->choiceBottom = v->bottom = v->listBottom + 80;
     short height = v->bottom + 49;
     short x = scr.left + (scr.right-scr.left-kWidth)/2;
     short y = scr.top + 42 + (scr.bottom-scr.top-height-64)/2;
+    if (y < scr.top + 44) y = scr.top + 44;
     Rect bounds = {y,x,y+height,x+kWidth};
     WindowPtr win = NewCWindow(NULL, &bounds, "\pSetup Guest Tools", false,
                                 movableDBoxProc, (WindowPtr)-1L, false, 0);
@@ -451,14 +464,10 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
     if (!results) {
         for (int i = 0; i < m->count; i++) {
             WizardItem *item = &m->items[i];
-            short top = kListTop + v->stride * i;
-            Rect r = {top,28,top+18,284};
-            Str255 title;
-            char label[96];
-            snprintf(label, sizeof label, "%s%s", item->name, item->ca_not_ready ? " (CA not ready)" : "");
-            gt_cstr_to_pstr(label, title);
+            short top = v->firstRow + 18 * i;
+            Rect r = {top,26,top+18,46};
             v->initial[i] = item->checked;
-            item->ctrl = NewControl(win, &r, title, false, item->checked, 0, 1, checkBoxProc, i);
+            item->ctrl = NewControl(win, &r, "\p", false, item->checked, 0, 1, checkBoxProc, i);
             if (!item->ctrl) goto failed;
         }
     }
@@ -511,6 +520,13 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
                     cpart = FindControl(local_pt, win, &ctrl);
                     if (ctrl && cpart && TrackControl(ctrl, local_pt, NULL))
                         pressed = ctrl;
+                    else if (!ctrl && v->page == kChoose && local_pt.h >= 48 &&
+                             local_pt.h < kWidth-24 && local_pt.v >= v->firstRow &&
+                             local_pt.v < v->listBottom-5) {
+                        /* Reading a row must never opt into installing it. */
+                        v->cursor = (local_pt.v - v->firstRow) / 18;
+                        InvalRect(&win->portRect);
+                    }
                 }
                 break;
             }
