@@ -249,6 +249,7 @@ apt-get install -y --no-install-recommends \\
     pipewire pipewire-pulse wireplumber pipewire-alsa alsa-utils \\
     systemd-zram-generator dbus-x11 fonts-dejavu-core xkb-data \\
     firefox-esr geany
+{extra_3d_install}
 
 install -d -m 0755 /usr/local/bin /usr/local/libexec /usr/lib/cups/backend /etc/unclassic \\
     /var/lib/unclassic/homes /var/lib/uc-sessions \\
@@ -307,10 +308,11 @@ rm -rf "$EXP"
 mkdir -p "$EXP"
 cp -L "$VMLINUZ" "$EXP/vmlinuz"
 cp -L "$INITRD" "$EXP/initrd.img"
+{extra_3d_export}
 cat > "$EXP/metadata.json" <<EOF
 {"root_uuid": "$ROOT_UUID", "distro": "$DISTRO_VER", "kernel": "$(basename "$VMLINUZ")", "initrd": "$(basename "$INITRD")"}
 EOF
-tar -cf /dev/disk/by-id/virtio-ucexport -C "$EXP" vmlinuz initrd.img metadata.json
+tar -cf /dev/disk/by-id/virtio-ucexport -C "$EXP" .
 
 apt-get clean
 rm -rf /var/lib/apt/lists/* "$STAGE" "$EXP"
@@ -387,7 +389,28 @@ def _add_tar_bytes(tf: tarfile.TarFile, arcname: str, data: bytes, mode: int = 0
     tf.addfile(info, io.BytesIO(data))
 
 
-def build_stage_tar(build_dir: Path, tar_path: Path) -> None:
+def render_guest_provision_script(*, with_3d: bool = False) -> str:
+    extra_install = ""
+    extra_export = ""
+    if with_3d:
+        extra_install = (
+            "apt-get install -y --no-install-recommends "
+            "linux-image-arm64-16k mesa-vulkan-drivers libgl1-mesa-dri libegl-mesa0 vulkan-tools\n"
+            'printf \'SUBSYSTEM=="drm", KERNEL=="renderD*", MODE="0666"\\n\' '
+            '> /etc/udev/rules.d/99-unclassic-drm.rules\n'
+        )
+        extra_export = (
+            'VML16=$(ls -1 /boot/vmlinuz-*-16k | sort -V | tail -n1)\n'
+            'INI16=$(ls -1 /boot/initrd.img-*-16k | sort -V | tail -n1)\n'
+            'cp -L "$VML16" "$EXP/vmlinuz-16k"\n'
+            'cp -L "$INI16" "$EXP/initrd-16k.img"\n'
+        )
+    return GUEST_PROVISION_SCRIPT.replace("{extra_3d_install}", extra_install).replace(
+        "{extra_3d_export}", extra_export
+    ).replace('{{"root_uuid":', '{"root_uuid":').replace(')"}}', ')"}')
+
+
+def build_stage_tar(build_dir: Path, tar_path: Path, *, with_3d: bool = False) -> None:
     for name in REQUIRED_APPLIANCE_BINS:
         p = build_dir / name
         if not p.is_file():
@@ -397,7 +420,12 @@ def build_stage_tar(build_dir: Path, tar_path: Path) -> None:
     with tarfile.open(tar_path, "w") as tf:
         for name in REQUIRED_APPLIANCE_BINS:
             tf.add(build_dir / name, arcname=f"bins/{name}")
-        _add_tar_bytes(tf, "provision-guest.sh", GUEST_PROVISION_SCRIPT.encode(), mode=0o755)
+        _add_tar_bytes(
+            tf,
+            "provision-guest.sh",
+            render_guest_provision_script(with_3d=with_3d).encode(),
+            mode=0o755,
+        )
         _add_tar_bytes(
             tf,
             "manifest.json",
@@ -419,14 +447,18 @@ def build_stage_tar(build_dir: Path, tar_path: Path) -> None:
 
 
 def _extract_boot_export(export_raw: Path, out_dir: Path) -> dict:
+    allowed = {"vmlinuz", "initrd.img", "vmlinuz-16k", "initrd-16k.img", "metadata.json"}
     with tarfile.open(export_raw, "r:") as tf:
         for member in tf.getmembers():
-            if Path(member.name).name not in {"vmlinuz", "initrd.img", "metadata.json"}:
+            if member.isdir() and member.name in {".", "./"}:
+                continue
+            name = Path(member.name).name
+            if name not in allowed:
                 raise RuntimeError(f"Unexpected export member {member.name}")
             src = tf.extractfile(member)
             if src is None:
                 continue
-            target = out_dir / Path(member.name).name
+            target = out_dir / name
             with target.open("wb") as dst:
                 shutil.copyfileobj(src, dst)
     return json.loads((out_dir / "metadata.json").read_text())
@@ -565,6 +597,7 @@ def provision_appliance(
     cpus: int = 4,
     accel: str | None = None,
     timeout_s: float = 900.0,
+    with_3d: bool = False,
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(out_dir, 0o700)
@@ -583,7 +616,7 @@ def provision_appliance(
     payload_tar = out_dir / ".stage-payload.tar"
     export_raw = out_dir / ".boot-export.raw"
     log_path = out_dir / "provision.log"
-    build_stage_tar(build_dir, payload_tar)
+    build_stage_tar(build_dir, payload_tar, with_3d=with_3d)
     with export_raw.open("wb") as f:
         f.truncate(128 * 1024 * 1024)
 
@@ -700,6 +733,7 @@ def main() -> int:
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--accel", default=None)
     parser.add_argument("--timeout", type=float, default=900.0)
+    parser.add_argument("--with-3d", action="store_true", help="Install 16k kernel and Mesa Venus/Zink 3D stack")
     args = parser.parse_args()
     provision_appliance(
         args.out,
@@ -710,6 +744,7 @@ def main() -> int:
         cpus=args.cpus,
         accel=args.accel,
         timeout_s=args.timeout,
+        with_3d=args.with_3d,
     )
     return 0
 

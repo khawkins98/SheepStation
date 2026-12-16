@@ -1159,8 +1159,10 @@ func (ls *linuxStarter) Start(
 	if swaySock == "" {
 		return 0, nil, failStart(errors.New("timed out waiting for sway sockets"))
 	}
+	const defaultVirtioICD = "/usr/share/vulkan/icd.d/virtio_icd.json"
+	venusReady := DetectVenusRenderNode("/dev/dri/renderD128", defaultVirtioICD)
 	env = append(env, "SWAYSOCK="+swaySock, "WAYLAND_DISPLAY="+waylandDisp)
-	sess.env = append([]string(nil), env...)
+	sess.env = BuildAppEnv(env, venusReady, defaultVirtioICD)
 
 	wayvncSock := filepath.Join(runDir, "wayvnc.sock")
 	wayvncCtl := filepath.Join(runDir, "wayvncctl")
@@ -1204,11 +1206,27 @@ func (ls *linuxStarter) Start(
 	sess.rfbConn = rfbConn
 
 	appArgs := buildSessionArgs(spec, homeDir)
-	_, appDone, appErr, err := startCmd(sess.pgid, "/usr/bin/dbus-run-session", appArgs...)
-	if err != nil {
+	appCmd := exec.Command("/usr/bin/dbus-run-session", appArgs...)
+	appCmd.Dir = homeDir
+	appCmd.Env = sess.env
+	appCmd.SysProcAttr = &syscall.SysProcAttr{
+		Setpgid:    true,
+		Pgid:       sess.pgid,
+		Credential: &syscall.Credential{Uid: uid, Gid: gid},
+	}
+	appCmd.Stderr = os.Stderr
+	if err := appCmd.Start(); err != nil {
 		_ = rfbConn.Close()
 		return 0, nil, failStart(err)
 	}
+	appDone := make(chan struct{})
+	var appWaitErr error
+	appErr := &appWaitErr
+	go func() {
+		appWaitErr = appCmd.Wait()
+		close(appDone)
+	}()
+	sess.cmdDone = append(sess.cmdDone, appDone)
 
 	var mappedPID int
 	for i := 0; i < 400; i++ {

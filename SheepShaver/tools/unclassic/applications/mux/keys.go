@@ -386,3 +386,25 @@ func prepareSessionProfileWithConfig(appID, home, configDir string, uid, gid int
 	}
 	return nil
 }
+
+// DetectVenusRenderNode reports whether a virtio-gpu DRM render node and the
+// Mesa Venus Vulkan ICD exist together so client apps can opt into Zink->Venus.
+func DetectVenusRenderNode(renderNode, virtioICD string) bool {
+	if _, err := os.Stat(renderNode); err != nil {
+		return false
+	}
+	if _, err := os.Stat(virtioICD); err != nil {
+		return false
+	}
+	return true
+}
+
+// BuildAppEnv returns a copy of baseEnv with Zink->Venus variables appended
+// only when hardware Venus rendering is active and not explicitly disabled.
+func BuildAppEnv(baseEnv []string, venusReady bool, virtioICD string) []string {
+	out := append([]string(nil), baseEnv...)
+	if !venusReady || os.Getenv("UC_GPU_ACCEL") == "0" {
+		return out
+	}
+	return append(out, "GALLIUM_DRIVER=zink", "VK_ICD_FILENAMES="+virtioICD)
+}

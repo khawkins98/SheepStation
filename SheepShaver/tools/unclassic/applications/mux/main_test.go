@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1097,5 +1098,38 @@ func TestHandleActionOpenURLAndInboxQuarantine(t *testing.T) {
 	}
 	if len(calls) != 1 || calls[0][0] != "/usr/bin/geany" || calls[0][1] != filepath.Join(docHome, "Inbox", "note.txt") {
 		t.Fatalf("unexpected geany odoc launch argv: %#v", calls)
+	}
+}
+
+func TestBuildAppEnvVenusDetectionAndFallback(t *testing.T) {
+	td := t.TempDir()
+	node := filepath.Join(td, "renderD128")
+	icd := filepath.Join(td, "virtio_icd.json")
+	if DetectVenusRenderNode(node, icd) {
+		t.Fatalf("expected false when render node missing")
+	}
+	if err := os.WriteFile(node, []byte{}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(icd, []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !DetectVenusRenderNode(node, icd) {
+		t.Fatalf("expected true when render node and ICD exist")
+	}
+	base := []string{"WLR_RENDERER=pixman", "WAYLAND_DISPLAY=wayland-1"}
+	gotOff := BuildAppEnv(base, false, icd)
+	if len(gotOff) != len(base) {
+		t.Fatalf("expected unchanged env without Venus, got %v", gotOff)
+	}
+	gotOn := BuildAppEnv(base, true, icd)
+	joined := strings.Join(gotOn, "\n")
+	if !strings.Contains(joined, "GALLIUM_DRIVER=zink") || !strings.Contains(joined, "VK_ICD_FILENAMES="+icd) {
+		t.Fatalf("expected Zink+Venus env, got %v", gotOn)
+	}
+	t.Setenv("UC_GPU_ACCEL", "0")
+	gotOptOut := BuildAppEnv(base, true, icd)
+	if len(gotOptOut) != len(base) {
+		t.Fatalf("expected UC_GPU_ACCEL=0 to suppress Zink, got %v", gotOptOut)
 	}
 }

@@ -1,15 +1,30 @@
-//! Direct-kernel Debian 13 QEMU + uc-egress process manager.
+//! Direct-kernel Debian 13 QEMU / opt-in libkrun + uc-egress process manager.
 
 use crate::pkgd::{PkgdClient, PkgdHello};
 use crate::protocol::{MuxFrame, UC3_MUX_HELLO, UC3_MUX_HDR_LEN, UC3_MUX_MAX_PAYLOAD};
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VmBackend {
+    Qemu,
+    Krun,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuMode {
+    Off,
+    Venus,
+}
 
 #[derive(Clone, Debug)]
 pub struct VmConfig {
@@ -20,6 +35,9 @@ pub struct VmConfig {
     pub online: bool,
     pub ram_mb: u32,
     pub cpus: u32,
+    pub backend: VmBackend,
+    pub gpu: GpuMode,
+    pub gpu_shm_mb: u32,
 }
 
 pub struct RunningAppliance {
@@ -30,6 +48,9 @@ pub struct RunningAppliance {
     pub print_socket: PathBuf,
     pub mux_hello: String,
     pub pkg_hello: PkgdHello,
+    backend: VmBackend,
+    relay_stop: Arc<AtomicBool>,
+    relay_handles: Vec<JoinHandle<()>>,
     _sock_guard: TempSockDir,
 }
 
@@ -242,6 +263,156 @@ pub fn build_qemu_cmd_args(
     args
 }
 
+pub struct KrunLaunchArgs<'a> {
+    pub root_uuid: &'a str,
+    pub vmlinuz: &'a Path,
+    pub initrd: &'a Path,
+    pub net_fd: Option<i32>,
+    pub mux_fd: i32,
+    pub pkg_fd: i32,
+    pub print_fd: i32,
+}
+
+pub fn build_krun_cmd_args(cfg: &VmConfig, k: &KrunLaunchArgs<'_>) -> Vec<String> {
+    let disk = cfg.appliance_dir.join("appliance.qcow2");
+    let shm_mb = match cfg.gpu {
+        GpuMode::Off => 0,
+        GpuMode::Venus => cfg.gpu_shm_mb.max(512),
+    };
+    let mut args = vec![
+        "--vmlinuz".into(),
+        k.vmlinuz.display().to_string(),
+        "--initrd".into(),
+        k.initrd.display().to_string(),
+        "--disk".into(),
+        disk.display().to_string(),
+        "--root-uuid".into(),
+        k.root_uuid.to_string(),
+        "--cpus".into(),
+        cfg.cpus.to_string(),
+        "--ram-mb".into(),
+        cfg.ram_mb.max(2048).to_string(),
+        "--shm-mb".into(),
+        shm_mb.to_string(),
+        "--mux-fd".into(),
+        k.mux_fd.to_string(),
+        "--pkg-fd".into(),
+        k.pkg_fd.to_string(),
+        "--print-fd".into(),
+        k.print_fd.to_string(),
+    ];
+    if let Some(fd) = k.net_fd {
+        args.extend(["--net-fd".into(), fd.to_string()]);
+    }
+    args
+}
+
+fn spawn_unix_relay(
+    listen_path: PathBuf,
+    mut guest_stream: UnixStream,
+    stop: Arc<AtomicBool>,
+) -> Result<JoinHandle<()>, String> {
+    let _ = fs::remove_file(&listen_path);
+    let listener = UnixListener::bind(&listen_path)
+        .map_err(|e| format!("bind relay {}: {e}", listen_path.display()))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("nonblocking {}: {e}", listen_path.display()))?;
+    guest_stream
+        .set_nonblocking(true)
+        .map_err(|e| format!("nonblocking guest relay: {e}"))?;
+
+    std::thread::Builder::new()
+        .name("uc-krun-relay".into())
+        .spawn(move || {
+            let g_raw = guest_stream.as_raw_fd();
+            while !stop.load(Ordering::SeqCst) {
+                let mut client = match listener.accept() {
+                    Ok((c, _)) => c,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                if client.set_nonblocking(true).is_err() {
+                    continue;
+                }
+                let c_raw = client.as_raw_fd();
+                let mut buf = [0u8; 65536];
+                while !stop.load(Ordering::SeqCst) {
+                    let mut fds = [
+                        libc::pollfd {
+                            fd: c_raw,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                        libc::pollfd {
+                            fd: g_raw,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        },
+                    ];
+                    let prc = unsafe { libc::poll(fds.as_mut_ptr(), 2, 50) };
+                    if prc < 0 {
+                        let err = std::io::Error::last_os_error();
+                        if err.kind() == ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    }
+                    if prc == 0 {
+                        continue;
+                    }
+                    if (fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+                        match client.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                let mut off = 0;
+                                while off < n && !stop.load(Ordering::SeqCst) {
+                                    match guest_stream.write(&buf[off..n]) {
+                                        Ok(0) => return,
+                                        Ok(w) => off += w,
+                                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                                            std::thread::sleep(Duration::from_millis(1));
+                                        }
+                                        Err(_) => return,
+                                    }
+                                }
+                            }
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                            Err(_) => break,
+                        }
+                    }
+                    if (fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+                        match guest_stream.read(&mut buf) {
+                            Ok(0) => return,
+                            Ok(n) => {
+                                let mut off = 0;
+                                while off < n && !stop.load(Ordering::SeqCst) {
+                                    match client.write(&buf[off..n]) {
+                                        Ok(0) => break,
+                                        Ok(w) => off += w,
+                                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                                            std::thread::sleep(Duration::from_millis(1));
+                                        }
+                                        Err(_) => break,
+                                    }
+                                }
+                                if off < n {
+                                    break;
+                                }
+                            }
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                            Err(_) => return,
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("spawn relay thread: {e}"))
+}
+
 impl RunningAppliance {
     pub fn boot(cfg: &VmConfig) -> Result<Self, String> {
         let meta_bytes = fs::read(cfg.appliance_dir.join("metadata.json"))
@@ -288,51 +459,150 @@ impl RunningAppliance {
         }
 
         let qm_raw_opt = net_fds.as_ref().map(|(_, q)| q.as_raw_fd());
-        let qemu_args =
-            build_qemu_cmd_args(cfg, &meta.root_uuid, &mux_sock, &pkg_sock, Some(&print_sock), qm_raw_opt);
         let console_log = cfg.runtime_dir.join("debian-console.log");
         fs::create_dir_all(&cfg.runtime_dir)
             .map_err(|e| format!("mkdir {}: {e}", cfg.runtime_dir.display()))?;
         let log_file = fs::File::create(&console_log)
             .map_err(|e| format!("create {}: {e}", console_log.display()))?;
-        let mut qcmd = Command::new("qemu-system-aarch64");
-        qcmd.args(&qemu_args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::from(log_file))
-            .stderr(Stdio::null());
-        if let Some(qraw) = qm_raw_opt {
-            unsafe {
-                qcmd.pre_exec(move || {
-                    libc::fcntl(qraw, libc::F_SETFD, 0);
-                    Ok(())
-                });
-            }
-        }
-        guard.qemu = Some(qcmd.spawn().map_err(|e| format!("spawn qemu: {e}"))?);
-        drop(net_fds);
 
+        let relay_stop = Arc::new(AtomicBool::new(false));
+        let mut relay_handles = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(60);
-        let mut mux_stream = loop {
-            if let Some(q) = guard.qemu.as_mut() {
-                if let Ok(Some(st)) = q.try_wait() {
-                    return Err(format!("QEMU exited early with {st}"));
+
+        let mut mux_stream = match cfg.backend {
+            VmBackend::Qemu => {
+                let qemu_args = build_qemu_cmd_args(
+                    cfg,
+                    &meta.root_uuid,
+                    &mux_sock,
+                    &pkg_sock,
+                    Some(&print_sock),
+                    qm_raw_opt,
+                );
+                let mut qcmd = Command::new("qemu-system-aarch64");
+                qcmd.args(&qemu_args)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::from(log_file))
+                    .stderr(Stdio::null());
+                if let Some(qraw) = qm_raw_opt {
+                    unsafe {
+                        qcmd.pre_exec(move || {
+                            libc::fcntl(qraw, libc::F_SETFD, 0);
+                            Ok(())
+                        });
+                    }
+                }
+                guard.qemu = Some(qcmd.spawn().map_err(|e| format!("spawn qemu: {e}"))?);
+                drop(net_fds);
+
+                loop {
+                    if let Some(q) = guard.qemu.as_mut() {
+                        if let Ok(Some(st)) = q.try_wait() {
+                            return Err(format!("QEMU exited early with {st}"));
+                        }
+                    }
+                    if mux_sock.exists() {
+                        if let Ok(s) = UnixStream::connect(&mux_sock) {
+                            break s;
+                        }
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("timed out connecting to uc.mux socket".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
                 }
             }
-            if mux_sock.exists() {
-                if let Ok(s) = UnixStream::connect(&mux_sock) {
-                    break s;
+            VmBackend::Krun => {
+                let krun_bin = cfg.build_dir.join("uc-krun");
+                if !krun_bin.is_file() {
+                    return Err(format!("missing {}", krun_bin.display()));
                 }
+                let vmlinuz_16k = cfg.appliance_dir.join("vmlinuz-16k");
+                let initrd_16k = cfg.appliance_dir.join("initrd-16k.img");
+                let (vmlinuz, initrd) = if vmlinuz_16k.is_file() && initrd_16k.is_file() {
+                    (vmlinuz_16k, initrd_16k)
+                } else {
+                    if cfg.gpu == GpuMode::Venus {
+                        return Err(
+                            "libkrun Venus requires 16 KiB Debian kernel (vmlinuz-16k / initrd-16k.img)"
+                                .into(),
+                        );
+                    }
+                    (
+                        cfg.appliance_dir.join("vmlinuz"),
+                        cfg.appliance_dir.join("initrd.img"),
+                    )
+                };
+                let (mux_host_fd, mux_guest_fd) = make_socketpair()?;
+                let (pkg_host_fd, pkg_guest_fd) = make_socketpair()?;
+                let (prt_host_fd, prt_guest_fd) = make_socketpair()?;
+                let kargs = build_krun_cmd_args(
+                    cfg,
+                    &KrunLaunchArgs {
+                        root_uuid: &meta.root_uuid,
+                        vmlinuz: &vmlinuz,
+                        initrd: &initrd,
+                        net_fd: qm_raw_opt,
+                        mux_fd: mux_guest_fd.as_raw_fd(),
+                        pkg_fd: pkg_guest_fd.as_raw_fd(),
+                        print_fd: prt_guest_fd.as_raw_fd(),
+                    },
+                );
+                let inherit_fds = [
+                    qm_raw_opt,
+                    Some(mux_guest_fd.as_raw_fd()),
+                    Some(pkg_guest_fd.as_raw_fd()),
+                    Some(prt_guest_fd.as_raw_fd()),
+                ];
+                let mut kcmd = Command::new(&krun_bin);
+                kcmd.args(&kargs)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::from(log_file))
+                    .stderr(Stdio::inherit());
+                unsafe {
+                    kcmd.pre_exec(move || {
+                        for fd in inherit_fds.into_iter().flatten() {
+                            libc::fcntl(fd, libc::F_SETFD, 0);
+                        }
+                        Ok(())
+                    });
+                }
+                guard.qemu = Some(kcmd.spawn().map_err(|e| format!("spawn uc-krun: {e}"))?);
+                drop(net_fds);
+                drop(mux_guest_fd);
+                drop(pkg_guest_fd);
+                drop(prt_guest_fd);
+
+                let pkg_stream = unsafe { UnixStream::from_raw_fd(pkg_host_fd.as_raw_fd()) };
+                std::mem::forget(pkg_host_fd);
+                let prt_stream = unsafe { UnixStream::from_raw_fd(prt_host_fd.as_raw_fd()) };
+                std::mem::forget(prt_host_fd);
+                relay_handles.push(spawn_unix_relay(
+                    pkg_sock.clone(),
+                    pkg_stream,
+                    Arc::clone(&relay_stop),
+                )?);
+                relay_handles.push(spawn_unix_relay(
+                    print_sock.clone(),
+                    prt_stream,
+                    Arc::clone(&relay_stop),
+                )?);
+                let mux_s = unsafe { UnixStream::from_raw_fd(mux_host_fd.as_raw_fd()) };
+                std::mem::forget(mux_host_fd);
+                mux_s
             }
-            if Instant::now() >= deadline {
-                return Err("timed out connecting to uc.mux socket".into());
-            }
-            std::thread::sleep(Duration::from_millis(50));
         };
+
         let mux_hello = read_mux_hello(&mut mux_stream, deadline)?;
         let _ = mux_stream.set_nonblocking(true);
 
         let mut pkg_client = PkgdClient::new(&pkg_sock, Duration::from_secs(5));
         let pkg_hello = loop {
+            if let Some(q) = guard.qemu.as_mut() {
+                if let Ok(Some(st)) = q.try_wait() {
+                    return Err(format!("VM exited early waiting for uc-pkgd: {st}"));
+                }
+            }
             if pkg_sock.exists() {
                 if let Ok(h) = pkg_client.hello() {
                     break h;
@@ -345,22 +615,39 @@ impl RunningAppliance {
         };
 
         Ok(Self {
-            qemu: guard.qemu.take().expect("qemu spawned"),
+            qemu: guard.qemu.take().expect("vm spawned"),
             egress: guard.egress.take(),
             mux_stream,
             pkg_socket: pkg_sock,
             print_socket: print_sock,
             mux_hello,
             pkg_hello,
+            backend: cfg.backend,
+            relay_stop,
+            relay_handles,
             _sock_guard: sock_guard,
         })
     }
 
     pub fn shutdown(&mut self) {
-        use std::io::Write;
-        if let Some(mut stdin) = self.qemu.stdin.take() {
-            let _ = stdin.write_all(b"\nroot\nunclassic\npoweroff\n");
-            let _ = stdin.flush();
+        self.relay_stop.store(true, Ordering::SeqCst);
+        // Keep stdin open until the VM exits so libkrun's legacy serial
+        // device does not spin on READ_HANG_UP during orderly shutdown.
+        let mut stdin_hold = self.qemu.stdin.take();
+        match self.backend {
+            VmBackend::Qemu => {
+                if let Some(stdin) = stdin_hold.as_mut() {
+                    let _ = stdin.write_all(b"\nroot\nunclassic\npoweroff\n");
+                    let _ = stdin.flush();
+                }
+            }
+            VmBackend::Krun => {
+                if matches!(self.qemu.try_wait(), Ok(None)) {
+                    unsafe {
+                        libc::kill(self.qemu.id() as libc::pid_t, libc::SIGTERM);
+                    }
+                }
+            }
         }
         let deadline = Instant::now() + Duration::from_secs(12);
         while Instant::now() < deadline {
@@ -372,6 +659,10 @@ impl RunningAppliance {
         if let Ok(None) = self.qemu.try_wait() {
             let _ = self.qemu.kill();
             let _ = self.qemu.wait();
+        }
+        drop(stdin_hold);
+        for h in self.relay_handles.drain(..) {
+            let _ = h.join();
         }
         if let Some(mut eg) = self.egress.take() {
             unsafe {
@@ -393,5 +684,75 @@ impl RunningAppliance {
 impl Drop for RunningAppliance {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn krun_cmd_args_enforce_shm_floor_when_venus_enabled() {
+        let cfg = VmConfig {
+            appliance_dir: PathBuf::from("/tmp/appl"),
+            build_dir: PathBuf::from("/tmp/bld"),
+            runtime_dir: PathBuf::from("/tmp/rt"),
+            audio: true,
+            online: true,
+            ram_mb: 1536,
+            cpus: 4,
+            backend: VmBackend::Krun,
+            gpu: GpuMode::Venus,
+            gpu_shm_mb: 1024,
+        };
+        let args = build_krun_cmd_args(
+            &cfg,
+            &KrunLaunchArgs {
+                root_uuid: "uuid-1",
+                vmlinuz: Path::new("/tmp/appl/vmlinuz-16k"),
+                initrd: Path::new("/tmp/appl/initrd-16k.img"),
+                net_fd: Some(7),
+                mux_fd: 10,
+                pkg_fd: 11,
+                print_fd: 12,
+            },
+        );
+        assert!(args.windows(2).any(|w| w == ["--ram-mb", "2048"]));
+        assert!(args.windows(2).any(|w| w == ["--shm-mb", "1024"]));
+        assert!(args.windows(2).any(|w| w == ["--net-fd", "7"]));
+        assert!(args.windows(2).any(|w| w == ["--mux-fd", "10"]));
+    }
+
+    #[test]
+    fn unix_relay_bridges_multiple_sequential_clients_to_persistent_stream() {
+        let sock_path = std::env::temp_dir().join(format!("uc-relay-test-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock_path);
+        let (host_end, mut guest_end) = UnixStream::pair().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let h = spawn_unix_relay(sock_path.clone(), host_end, Arc::clone(&stop)).unwrap();
+
+        let srv = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            for reply in ["{\"ok\":1}\n", "{\"ok\":2}\n"] {
+                let mut off = 0;
+                while off < 4 {
+                    off += guest_end.read(&mut buf[off..]).unwrap();
+                }
+                guest_end.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+
+        for (req, want) in [("hi1\n", "{\"ok\":1}\n"), ("hi2\n", "{\"ok\":2}\n")] {
+            let mut c = UnixStream::connect(&sock_path).unwrap();
+            c.write_all(req.as_bytes()).unwrap();
+            let mut rbuf = vec![0u8; want.len()];
+            c.read_exact(&mut rbuf).unwrap();
+            assert_eq!(String::from_utf8(rbuf).unwrap(), want);
+        }
+
+        srv.join().unwrap();
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap();
+        let _ = fs::remove_file(&sock_path);
     }
 }

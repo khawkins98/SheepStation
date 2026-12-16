@@ -121,6 +121,11 @@ class DebianApplianceTests(unittest.TestCase):
                 names = set(tf.getnames())
             for req in ("bins/uc-print", "platinum.css", "gtk-settings.ini", "user.js", "sheepstation-pdf.ppd"):
                 self.assertIn(req, names)
+            default_script = provision.render_guest_provision_script(with_3d=False)
+            self.assertNotIn("linux-image-arm64-16k", default_script)
+            script_3d = provision.render_guest_provision_script(with_3d=True)
+            self.assertIn("linux-image-arm64-16k", script_3d)
+            self.assertIn('KERNEL=="renderD*"', script_3d)
 
 
 if __name__ == "__main__":

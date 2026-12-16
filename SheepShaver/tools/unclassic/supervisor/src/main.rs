@@ -12,7 +12,7 @@ mod vm;
 use crate::pkgd::{GuestManifest, ManifestEntry};
 use crate::print::PrintWorker;
 use crate::rfb::{bind_uc3_listener, ApprovalDecision, MuxSupervisor, SupervisorConfig};
-use crate::vm::{RunningAppliance, VmConfig};
+use crate::vm::{GpuMode, RunningAppliance, VmBackend, VmConfig};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
@@ -30,7 +30,26 @@ struct Args {
     auto_approve_install: bool,
     approval_channel: bool,
     prints_dir: Option<PathBuf>,
+    backend: VmBackend,
+    gpu: GpuMode,
+    gpu_shm_mb: u32,
     verify_live: bool,
+}
+
+fn parse_backend(s: &str) -> Result<VmBackend, String> {
+    match s {
+        "qemu" => Ok(VmBackend::Qemu),
+        "krun" => Ok(VmBackend::Krun),
+        other => Err(format!("unsupported --vm-backend {other}")),
+    }
+}
+
+fn parse_gpu(s: &str) -> Result<GpuMode, String> {
+    match s {
+        "off" => Ok(GpuMode::Off),
+        "venus" => Ok(GpuMode::Venus),
+        other => Err(format!("unsupported --gpu {other}")),
+    }
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -42,6 +61,9 @@ fn parse_args() -> Result<Args, String> {
     let mut auto_approve_install = false;
     let mut approval_channel = false;
     let mut prints_dir: Option<PathBuf> = None;
+    let mut backend = VmBackend::Qemu;
+    let mut gpu = GpuMode::Off;
+    let mut gpu_shm_mb: u32 = 1024;
     let mut verify_live = false;
 
     let mut it = std::env::args().skip(1);
@@ -65,9 +87,22 @@ fn parse_args() -> Result<Args, String> {
                 approval_channel = true;
             }
             "--prints-dir" => prints_dir = Some(PathBuf::from(it.next().ok_or("missing --prints-dir")?)),
+            "--vm-backend" => backend = parse_backend(&it.next().ok_or("missing --vm-backend")?)?,
+            "--vm-backend=qemu" => backend = VmBackend::Qemu,
+            "--vm-backend=krun" => backend = VmBackend::Krun,
+            "--gpu" => gpu = parse_gpu(&it.next().ok_or("missing --gpu")?)?,
+            "--gpu=off" => gpu = GpuMode::Off,
+            "--gpu=venus" => gpu = GpuMode::Venus,
+            "--gpu-shm-mb" => {
+                let raw = it.next().ok_or("missing --gpu-shm-mb")?;
+                gpu_shm_mb = raw.parse::<u32>().map_err(|_| format!("invalid --gpu-shm-mb {raw}"))?;
+            }
             "--verify-live" => verify_live = true,
             other => return Err(format!("unknown flag {other}")),
         }
+    }
+    if gpu == GpuMode::Venus && backend != VmBackend::Krun {
+        return Err("--gpu=venus requires --vm-backend=krun".into());
     }
     Ok(Args {
         appliance: appliance.ok_or("--appliance is required")?,
@@ -78,6 +113,9 @@ fn parse_args() -> Result<Args, String> {
         auto_approve_install,
         approval_channel,
         prints_dir,
+        backend,
+        gpu,
+        gpu_shm_mb,
         verify_live,
     })
 }
@@ -305,8 +343,11 @@ fn main() {
         runtime_dir: args.runtime_dir.clone(),
         audio: args.audio,
         online: args.online,
-        ram_mb: 1536,
+        ram_mb: if args.backend == VmBackend::Krun { 2048 } else { 1536 },
         cpus: 4,
+        backend: args.backend,
+        gpu: args.gpu,
+        gpu_shm_mb: args.gpu_shm_mb,
     })
     .unwrap_or_else(|e| {
         eprintln!("uc-supervisor boot error: {e}");
