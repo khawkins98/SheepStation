@@ -385,6 +385,9 @@ def test_compiled_sdl3_platform_restart_restores_followed_surface_geometry(tmp_p
 #include <cstring>
 #include <vector>
 
+#include "sdl3_gamma_lut.h"
+#include "display_modes.h"
+
 struct SDL_Surface {{ int w, h; uint32_t format; }};
 struct SDL_Texture {{ int w, h; }};
 struct SDL_Renderer {{ int dummy; }};
@@ -429,7 +432,18 @@ static SDL_Texture *sdl_texture = nullptr;
 static std::vector<SDL_Surface *> s_ati_retired_surfaces;
 static SDL_Mutex g_mutex;
 static SDL_Mutex *sdl_update_video_mutex = &g_mutex;
+static SDL_Mutex g_palette_mutex;
+static SDL_Mutex *sdl_palette_lock = &g_palette_mutex;
+#define LOCK_PALETTE SDL_LockMutex(sdl_palette_lock)
+#define UNLOCK_PALETTE SDL_UnlockMutex(sdl_palette_lock)
 static SDL_Rect sdl_update_video_rect{{0, 0, 0, 0}};
+static uint16_t last_gamma_red[256];
+static uint16_t last_gamma_green[256];
+static uint16_t last_gamma_blue[256];
+static bool s_last_gamma_valid = false;
+static Sdl3GammaLut s_gamma_lut = sdl3_gamma_lut_identity();
+static uint64_t s_last_presented_gamma_gen = 0;
+static NSDisplayFullscreenSync s_fullscreen_mode_sync = {{}};
 static void SDL_LockMutex(SDL_Mutex *m) {{ m->locked++; }}
 static void SDL_UnlockMutex(SDL_Mutex *m) {{ m->locked--; }}
 static SDL_Surface *SDL_CreateSurface(int w, int h, uint32_t fmt) {{
@@ -483,6 +497,20 @@ int main() {{
     s_ati_host_width.store(640);
     s_ati_host_height.store(480);
     last_cursor_visible = true;
+    s_last_gamma_valid = true;
+    memset(last_gamma_red, 0x22, sizeof(last_gamma_red));
+    memset(last_gamma_green, 0x33, sizeof(last_gamma_green));
+    memset(last_gamma_blue, 0x44, sizeof(last_gamma_blue));
+    s_gamma_lut.non_identity = true;
+    s_gamma_lut.generation = 3;
+    s_gamma_lut.r[10] = 0x99u;
+    s_last_presented_gamma_gen = 3;
+    s_fullscreen_mode_sync.pre_fs_guest_w = 1024;
+    s_fullscreen_mode_sync.pre_fs_guest_h = 768;
+    s_fullscreen_mode_sync.last_fs_guest_w = 1920;
+    s_fullscreen_mode_sync.last_fs_guest_h = 1080;
+    s_fullscreen_mode_sync.switched_mode = true;
+    s_fullscreen_mode_sync.restore_pending = true;
 
     VideoPlatformResetForRestart();
 
@@ -494,6 +522,16 @@ int main() {{
     assert(s_ati_host_width.load() == 0 && s_ati_host_height.load() == 0);
     assert(!last_cursor_visible);
     assert(g_mutex.locked == 0);
+    assert(g_palette_mutex.locked == 0);
+    assert(!s_last_gamma_valid);
+    assert(last_gamma_red[0] == 0 && last_gamma_green[0] == 0 && last_gamma_blue[0] == 0);
+    assert(!s_gamma_lut.non_identity);
+    assert(s_gamma_lut.generation == 0);
+    assert(s_gamma_lut.r[10] == 10u);
+    assert(s_last_presented_gamma_gen == 0);
+    assert(!s_fullscreen_mode_sync.switched_mode);
+    assert(!s_fullscreen_mode_sync.restore_pending);
+    assert(s_fullscreen_mode_sync.pre_fs_guest_w == 0 && s_fullscreen_mode_sync.pre_fs_guest_h == 0);
     // Surface restored to VIDEO_MODE_X x VIDEO_MODE_Y (800x600) so static bbox cannot OOB-write.
     assert(drv->s != followed && drv->s == guest_surface && drv->s == host_surface);
     assert(drv->s->w == 800 && drv->s->h == 600 && drv->s->format == 0x1234u);
@@ -525,7 +563,12 @@ int main() {{
     exe = tmp_path / "test_sdl3_restart"
     src.write_text(harness)
     subprocess.run(
-        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)],
+        [cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+         f"-I{REPO / 'shared/include'}",
+         f"-I{REPO / 'SheepShaver/src/include'}",
+         str(src),
+         str(REPO / "SheepShaver/src/machine/display_modes.cpp"),
+         "-o", str(exe)],
         check=True,
         timeout=120,
     )
