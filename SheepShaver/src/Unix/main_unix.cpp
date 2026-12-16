@@ -178,6 +178,19 @@
 #endif
 #include "dev_usb_ohci.h"  // #281/#480: PCI OHCI host controller (NS_M18_DEV_USB)
 #include "../../../shared/include/usb_hid_mouse.h" // #416/#480: OHCI HID mouse
+/*
+ * Clean-room closed-loop USB pointer convergence and button-edge synchronization.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/devices.c & src/input.c, GPL-2.0-or-later):
+ *   - Bounded button-edge queue holding transitions until guest Mouse matches
+ *     edge target with <= 1 s stall timeout so clicks cannot deadlock;
+ *   - Empirical gain16 scaling, 27 ms poll-visibility wait, 34 ms idle-axis nudge,
+ *     and 1 ms step cadence replacing the +-1 px deadband freeze.
+ * Implemented independently over SheepStation's UsbHidMouse / OHCI region lock,
+ * leaving F5 relative capture, ADB hw_mouse_button_queue, and VNC trace intact.
+ */
 #include "../../../shared/include/usb_hid_gamepad.h" // L11a: OHCI HID gamepad on port 2
 #include "dev_pci_config.h" // #328: UniNorth PCI config-mechanism stub (NS_M18_PCI_SCAN)
 #include "dev_gmac.h"       // #2670: Apple UniNorth GMAC Ethernet (NS_NW_GMAC, default off)
@@ -5394,6 +5407,9 @@ static void usb_host_mouse_select_fallback_locked(UsbHostMouseCall *call)
 	usb_mouse_selected = false;
 	usb_host_mouse_route.absolute_valid = false;
 	usb_host_mouse_route.guest_valid = false;
+	if (usb_hid_mouse.conv.reported_buttons != 0)
+		usb_hid_mouse_buttons(&usb_hid_mouse, 0);
+	usb_ptr_conv_reset(&usb_hid_mouse.conv, 0);
 	usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
 	if (usb_hid_mouse.pointer_trace)
 		ns_pointer_trace_invalidate(usb_hid_mouse.pointer_trace, NS_PTR_FALLBACK,
@@ -6564,6 +6580,10 @@ static void usb_host_mouse_locked(void *opaque)
 		r->relative = c->relative;
 		r->absolute_valid = false;
 		r->guest_valid = false;
+		r->buttons = 0;
+		if (usb_hid_mouse.conv.reported_buttons != 0)
+			usb_hid_mouse_buttons(&usb_hid_mouse, 0);
+		usb_ptr_conv_reset(&usb_hid_mouse.conv, 0);
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
 		newworld_machine.WakeUSBFrameTimerLocked();
 		return;
@@ -6576,7 +6596,34 @@ static void usb_host_mouse_locked(void *opaque)
 		if (c->down) r->buttons |= bit;
 		else         r->buttons &= (uint8_t)~bit;
 		const bool refreshed = usb_host_mouse_refresh_absolute(r);
-		usb_hid_mouse_buttons(&usb_hid_mouse, r->buttons);
+		if (!r->relative && r->absolute_valid && usb_hid_mouse.configured) {
+			if (r->buttons != before_buttons) {
+				const int target_x = usb_hid_mouse.conv.live_target_valid
+					? usb_hid_mouse.conv.live_target_x : r->absolute_x;
+				const int target_y = usb_hid_mouse.conv.live_target_valid
+					? usb_hid_mouse.conv.live_target_y : r->absolute_y;
+				const uint64_t now_ns = usb_ptr_conv_now_ns();
+				const bool was_empty = (usb_hid_mouse.conv.count == 0);
+				usb_ptr_conv_enqueue_button(&usb_hid_mouse.conv, target_x, target_y,
+				                            r->buttons, now_ns);
+				if (was_empty && r->guest_valid &&
+				    r->guest_x == target_x && r->guest_y == target_y) {
+					uint8_t btn = 0;
+					bool emit_btn = false, emit_mot = false, keep_awake = false;
+					int dx = 0, dy = 0;
+					usb_ptr_conv_step(&usb_hid_mouse.conv, true, r->guest_x, r->guest_y,
+					                  target_x, target_y, now_ns,
+					                  &dx, &dy, &emit_mot, &btn, &emit_btn, &keep_awake);
+					if (emit_btn)
+						usb_hid_mouse_buttons(&usb_hid_mouse, btn);
+				}
+				usb_ptr_conv_active_target(&usb_hid_mouse.conv, target_x, target_y,
+				                           &r->absolute_x, &r->absolute_y);
+			}
+		} else {
+			usb_hid_mouse_buttons(&usb_hid_mouse, r->buttons);
+			usb_hid_mouse.conv.reported_buttons = (uint8_t)(r->buttons & 7u);
+		}
 		/* Only a new device input may request USB resume. Replayed held states
 		 * must not wake an idle guest; permission and HCFS live in the device. */
 		if (r->buttons != before_buttons) UsbOhciHidMouseWakeup(&usb_ohci);
@@ -6614,9 +6661,16 @@ static void usb_host_mouse_locked(void *opaque)
 		const bool was_valid = r->absolute_valid;
 		const int prior_x = r->absolute_x;
 		const int prior_y = r->absolute_y;
-		const bool target_changed = !was_valid || c->x != prior_x || c->y != prior_y;
-		r->absolute_x = c->x;
-		r->absolute_y = c->y;
+		usb_hid_mouse.conv.live_target_x = c->x;
+		usb_hid_mouse.conv.live_target_y = c->y;
+		usb_hid_mouse.conv.live_target_valid = true;
+		int active_x = c->x;
+		int active_y = c->y;
+		if (usb_hid_mouse.configured)
+			usb_ptr_conv_active_target(&usb_hid_mouse.conv, c->x, c->y, &active_x, &active_y);
+		const bool target_changed = !was_valid || active_x != prior_x || active_y != prior_y;
+		r->absolute_x = active_x;
+		r->absolute_y = active_y;
 		r->absolute_valid = true;
 		if (target_changed) {
 			r->guest_valid = false;
@@ -17003,6 +17057,41 @@ static void usb_hid_claim_watchdog_locked(uint32_t elapsed_ms)
 	              "pointer will stay dead -- use mousebus=auto or adb on this volume.");
 }
 
+static void usb_host_mouse_converge_locked(UsbHostMouseRoute *r)
+{
+	if (r->relative || !r->absolute_valid || !usb_hid_mouse.configured)
+		return;
+	const int live_x = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_x : r->absolute_x;
+	const int live_y = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_y : r->absolute_y;
+	const uint64_t now_ns = usb_ptr_conv_now_ns();
+	int dx = 0, dy = 0;
+	uint8_t buttons = 0;
+	bool emit_motion = false, emit_buttons = false, keep_awake = false;
+	usb_ptr_conv_step(&usb_hid_mouse.conv,
+	                  r->guest_valid, r->guest_x, r->guest_y,
+	                  live_x, live_y, now_ns,
+	                  &dx, &dy, &emit_motion,
+	                  &buttons, &emit_buttons, &keep_awake);
+	usb_ptr_conv_active_target(&usb_hid_mouse.conv, live_x, live_y,
+	                           &r->absolute_x, &r->absolute_y);
+	if (emit_buttons) {
+		const uint8_t prev = usb_hid_mouse.buttons;
+		usb_hid_mouse_buttons(&usb_hid_mouse, buttons);
+		if (buttons != prev)
+			UsbOhciHidMouseWakeup(&usb_ohci);
+	}
+	if (emit_motion) {
+		if (usb_hid_mouse.dx != dx || usb_hid_mouse.dy != dy)
+			usb_hid_mouse_replace_motion(&usb_hid_mouse, dx, dy);
+	} else if (r->guest_valid && (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)) {
+		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+	}
+	if (keep_awake)
+		newworld_machine.WakeUSBFrameTimerLocked();
+}
+
 static void usb_frame_prepare(void *opaque)
 {
 	const uint32_t elapsed_ms = newworld_machine.usb_frame_elapsed_ms();
@@ -17021,6 +17110,7 @@ static void usb_frame_prepare(void *opaque)
 	 * guest cursor observation, emit one authentic HID report, then retire any
 	 * clamped tail and wait for RawMouse to show what Mac OS actually did. */
 	usb_host_mouse_refresh_absolute(&usb_host_mouse_route);
+	usb_host_mouse_converge_locked(&usb_host_mouse_route);
 
 	/* CAPTURED/relative mode gets its own guest-cursor observation here, because
 	 * refresh_absolute above returns early when relative and would otherwise
@@ -17059,8 +17149,17 @@ static void usb_frame_complete(void *opaque, bool report_sent)
 {
 	(void)opaque;
 	if (!usb_host_mouse_route.relative && usb_host_mouse_route.absolute_valid &&
-	    report_sent)
+	    report_sent) {
+		if (usb_hid_mouse.configured &&
+		    usb_hid_mouse.reports_sent != usb_hid_mouse.conv.last_reports_sent) {
+			usb_hid_mouse.conv.last_reports_sent = usb_hid_mouse.reports_sent;
+			usb_ptr_conv_on_report_sent(&usb_hid_mouse.conv,
+			                            usb_hid_mouse.last_report_dx,
+			                            usb_hid_mouse.last_report_dy,
+			                            usb_ptr_conv_now_ns());
+		}
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+	}
 }
 
 static void ati_vblank_quiesce_locked(void *opaque)
