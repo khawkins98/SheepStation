@@ -1,14 +1,15 @@
 #include "bridge.h"
 #include "store_clone.h"
 #include "shortcut.h"
+#include <AppleEvents.h>
 #include <stdio.h>
 
 static Uc3Session v3Ctrl;
 static uint8_t v3Buf[131072];
-static UcCatalogItem v3Items[32];
+static UcCatalogItem v3Items[UC_CLONE_MAX_ITEMS];
 static size_t v3Count, v3Page;
-static int v3ListPending, v3InstallPending, v3InstallOp, quit;
-static char v3InstallTarget[128], v3InstallTitle[64], v3Status[96];
+static int v3ListPending, v3InstallPending, v3InstallOp, v3PreserveStatus, quit;
+static char v3InstallTarget[256], v3InstallTitle[64], v3Status[96];
 static ControlHandle v3Open[5], v3Action[5], v3Prev, v3Next, v3Refresh;
 static WindowPtr window;
 
@@ -61,6 +62,7 @@ static void openV3Item(const UcCatalogItem *item)
             added = uc_clone_app_stub(&tmpl, item, tmpl.vRefNum, tmpl.parID);
         }
     }
+    v3PreserveStatus = 0;
     if (added) {
         snprintf(v3Status, sizeof v3Status, "Added shortcut & opening %.48s...", item->title);
     } else {
@@ -79,19 +81,24 @@ static void pollV3Store(void)
                      &written, &total, &flags)) {
             v3ListPending = 0;
             v3Count = 0;
-            (void)uc_parse_list_reply(v3Buf, written, v3Items, 32u, &v3Count);
+            (void)uc_parse_list_reply(v3Buf, written, v3Items, UC_CLONE_MAX_ITEMS, &v3Count);
             if (v3Page >= v3Count) v3Page = 0;
             else v3Page = (v3Page / 5u) * 5u;
             size_t inst = 0;
             for (size_t i = 0; i < v3Count; ++i) {
                 if (v3Items[i].installed) inst++;
             }
-            snprintf(v3Status, sizeof v3Status, "%u installed, %u catalog items",
-                     (unsigned)inst, (unsigned)v3Count);
+            if (v3PreserveStatus) {
+                v3PreserveStatus = 0;
+            } else {
+                snprintf(v3Status, sizeof v3Status, "%u installed, %u catalog items",
+                         (unsigned)inst, (unsigned)v3Count);
+            }
             syncV3Controls();
             InvalRect(&window->portRect);
         } else if (!uc3_last_err_is(&v3Ctrl, UC3_ERR_NOT_READY)) {
             v3ListPending = 0;
+            v3PreserveStatus = 0;
             snprintf(v3Status, sizeof v3Status, "Linux supervisor unavailable.");
             syncV3Controls();
             InvalRect(&window->portRect);
@@ -131,11 +138,13 @@ static void pollV3Store(void)
                 snprintf(v3Status, sizeof v3Status, "Failed: %.72s",
                          err_msg[0] ? err_msg : "install denied or error");
             }
+            v3PreserveStatus = 1;
             v3ListPending = 1;
             syncV3Controls();
             InvalRect(&window->portRect);
         } else if (!uc3_last_err_is(&v3Ctrl, UC3_ERR_NOT_READY)) {
             v3InstallPending = 0;
+            v3PreserveStatus = 0;
             snprintf(v3Status, sizeof v3Status, "Install request failed.");
             syncV3Controls();
             InvalRect(&window->portRect);
@@ -244,6 +253,7 @@ static void mouse(EventRecord *event)
             syncV3Controls();
             InvalRect(&window->portRect);
         } else if (control == v3Refresh && !v3ListPending && !v3InstallPending) {
+            v3PreserveStatus = 0;
             v3ListPending = 1;
             snprintf(v3Status, sizeof v3Status, "Refreshing catalog...");
             syncV3Controls();
@@ -259,9 +269,19 @@ static void mouse(EventRecord *event)
                 }
                 if (control == v3Action[i] && !v3ListPending && !v3InstallPending &&
                     v3Items[idx].flatpak_id[0] != '\0') {
+                    size_t flen = strlen(v3Items[idx].flatpak_id);
+                    if (flen >= sizeof v3InstallTarget ||
+                        UC3_HDR_LEN + 10u + flen > UC3_MAX_PSTR_LEN) {
+                        v3PreserveStatus = 0;
+                        snprintf(v3Status, sizeof v3Status,
+                                 "Failed: app ID too long (%u bytes)", (unsigned)flen);
+                        syncV3Controls();
+                        InvalRect(&window->portRect);
+                        break;
+                    }
+                    v3PreserveStatus = 0;
                     v3InstallOp = v3Items[idx].installed ? 0 : 1;
-                    snprintf(v3InstallTarget, sizeof v3InstallTarget, "%s",
-                             v3Items[idx].flatpak_id);
+                    memcpy(v3InstallTarget, v3Items[idx].flatpak_id, flen + 1u);
                     snprintf(v3InstallTitle, sizeof v3InstallTitle, "%s", v3Items[idx].title);
                     v3InstallPending = 1;
                     if (v3InstallOp) {
@@ -287,6 +307,23 @@ static ControlHandle button(short x, short y, short width, ConstStringPtr title)
     return NewControl(window, &bounds, title, true, 0, 0, 1, pushButProc, 0);
 }
 
+static pascal OSErr onOpenAppAE(const AppleEvent *ev, AppleEvent *reply, int32_t refcon)
+{
+    (void)ev;
+    (void)reply;
+    (void)refcon;
+    return noErr;
+}
+
+static pascal OSErr onQuitAE(const AppleEvent *ev, AppleEvent *reply, int32_t refcon)
+{
+    (void)ev;
+    (void)reply;
+    (void)refcon;
+    quit = 1;
+    return noErr;
+}
+
 int main(void)
 {
     InitGraf(&qd.thePort);
@@ -297,6 +334,10 @@ int main(void)
     InitDialogs(NULL);
     InitCursor();
     MakeDataExecutable(stub, sizeof stub);
+    AEInstallEventHandler(kCoreEventClass, kAEOpenApplication,
+                          NewAEEventHandlerUPP(onOpenAppAE), 0, false);
+    AEInstallEventHandler(kCoreEventClass, kAEQuitApplication,
+                          NewAEEventHandlerUPP(onQuitAE), 0, false);
     SetMenuBar(GetNewMBar(128));
     AppendResMenu(GetMenuHandle(128), 'DRVR');
     DrawMenuBar();
@@ -324,6 +365,8 @@ int main(void)
             if (e.what == mouseDown) mouse(&e);
             else if (e.what == keyDown && (e.modifiers & cmdKey))
                 choose(MenuKey(e.message & charCodeMask));
+            else if (e.what == kHighLevelEvent)
+                AEProcessAppleEvent(&e);
             if (e.what == updateEvt && (WindowPtr)e.message == window) draw();
         }
         if (!quit) pollV3Store();

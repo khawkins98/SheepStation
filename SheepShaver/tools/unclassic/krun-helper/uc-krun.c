@@ -283,8 +283,9 @@ static int parse_int(const char *s, const char *flag) {
 
 static uint64_t parse_u64(const char *s, const char *flag) {
     char *end = NULL;
+    errno = 0;
     unsigned long long v = strtoull(s, &end, 10);
-    if (!s[0] || (end && *end)) {
+    if (!s[0] || s[0] == '-' || (end && *end) || errno == ERANGE) {
         fprintf(stderr, "uc-krun: invalid unsigned integer for %s: %s\n", flag, s);
         exit(2);
     }
@@ -320,8 +321,23 @@ int main(int argc, char **argv) {
         else if (strcmp(flag, "--initrd") == 0) initrd = val;
         else if (strcmp(flag, "--disk") == 0) disk = val;
         else if (strcmp(flag, "--root-uuid") == 0) root_uuid = val;
-        else if (strcmp(flag, "--cpus") == 0) cpus = (uint8_t)parse_u64(val, flag);
-        else if (strcmp(flag, "--ram-mb") == 0) ram_mb = (uint32_t)parse_u64(val, flag);
+        else if (strcmp(flag, "--cpus") == 0) {
+            uint64_t v = parse_u64(val, flag);
+            if (v < 1u || v > 64u) {
+                fprintf(stderr, "uc-krun: --cpus must be in 1..64 (got %llu)\n",
+                        (unsigned long long)v);
+                return 2;
+            }
+            cpus = (uint8_t)v;
+        } else if (strcmp(flag, "--ram-mb") == 0) {
+            uint64_t v = parse_u64(val, flag);
+            if (v < 256u || v > 65536u) {
+                fprintf(stderr, "uc-krun: --ram-mb must be in 256..65536 (got %llu)\n",
+                        (unsigned long long)v);
+                return 2;
+            }
+            ram_mb = (uint32_t)v;
+        }
         else if (strcmp(flag, "--shm-mb") == 0) shm_mb = parse_u64(val, flag);
         else if (strcmp(flag, "--net-fd") == 0) net_fd = parse_int(val, flag);
         else if (strcmp(flag, "--mux-fd") == 0) mux_fd = parse_int(val, flag);

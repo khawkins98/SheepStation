@@ -39,8 +39,13 @@ static uint8_t clipMacBuf[UC3_CLIP_MAX_BYTES];
 static uint8_t inboxChunkBuf[UC3_MAX_INBOX_CHUNK];
 static char pendingUrl[UC3_MAX_URL_LEN + 1u];
 static size_t pendingUrlLen = 0u;
-static FSSpec pendingOdoc[4];
+enum { kMaxPendingOdoc = 16u, kMaxInboxBusyRetries = 32u };
+static FSSpec pendingOdoc[kMaxPendingOdoc];
 static size_t pendingOdocCount = 0u;
+static uint32_t pendingOdocOff = 0u;
+static uint32_t pendingOdocRetries = 0u;
+static char inboxNotice[96];
+static UInt32 inboxNoticeUntilTick = 0u;
 
 enum { initialW = 512, initialH = 384, footerHeight = 20 };
 static Rect image = {0, 0, initialH, initialW};
@@ -215,6 +220,29 @@ static void submitPresent(uint32_t rev, int dropped)
     stop(endMessage);
 }
 
+static void setInboxNotice(const char *msg)
+{
+    snprintf(inboxNotice, sizeof inboxNotice, "%s", msg ? msg : "");
+    inboxNoticeUntilTick = inboxNotice[0] ? (TickCount() + 360u) : 0u;
+    footerDirty = 1;
+    if (window) {
+        SetPort(window);
+        Rect footer = {image.bottom, 0, window->portRect.bottom, image.right};
+        InvalRect(&footer);
+    }
+}
+
+static void popPendingOdoc(void)
+{
+    if (pendingOdocCount == 0u) return;
+    for (size_t k = 1u; k < pendingOdocCount; ++k) {
+        pendingOdoc[k - 1u] = pendingOdoc[k];
+    }
+    pendingOdocCount--;
+    pendingOdocOff = 0u;
+    pendingOdocRetries = 0u;
+}
+
 static void draw(void)
 {
     char status[160];
@@ -243,10 +271,17 @@ static void draw(void)
         TextFont(3);
         TextSize(9);
         MoveTo(6, image.bottom + 14);
+        if (inboxNotice[0] && inboxNoticeUntilTick != 0u &&
+            (int32_t)(TickCount() - inboxNoticeUntilTick) >= 0) {
+            inboxNotice[0] = '\0';
+            inboxNoticeUntilTick = 0u;
+        }
         const char *state = failure ? failure :
             (!revision ? "Waiting for Linux..." :
-             paused ? "Paused" : readyText);
-        sprintf(status, "%s    %lu    /    %s", statusPrefix, (unsigned long)revision, state);
+             paused ? "Paused" :
+             inboxNotice[0] ? inboxNotice : readyText);
+        snprintf(status, sizeof status, "%s    %lu    /    %s", statusPrefix,
+                 (unsigned long)revision, state);
         DrawText(status, 0, (short)strlen(status));
         if (saved) {
             SetClip(saved);
@@ -288,6 +323,11 @@ static void retire(void)
     mouseButtons = 0u;
     lastModifiers = 0u;
     claimedCmdVkey = -1;
+    pendingOdocCount = 0u;
+    pendingOdocOff = 0u;
+    pendingOdocRetries = 0u;
+    inboxNotice[0] = '\0';
+    inboxNoticeUntilTick = 0u;
 }
 
 static void stop(const char *reason)
@@ -589,35 +629,74 @@ static void pump(void)
                 fname[i] = (char)c;
             }
             fname[fnlen] = '\0';
+            int deferOdoc = 0;
             if (fnlen > 0u) {
                 short ref = -1;
                 long total = 0;
                 if (FSpOpenDF(&fspec, fsRdPerm, &ref) == noErr) {
                     if (GetEOF(ref, &total) == noErr && total >= 0 &&
                         (uint32_t)total <= UC3_MAX_INBOX_FILE) {
-                        uint32_t off = 0u;
                         uint32_t utot = (uint32_t)total;
-                        do {
-                            uint32_t rem = utot - off;
-                            long want = rem > UC3_MAX_INBOX_CHUNK ? (long)UC3_MAX_INBOX_CHUNK : (long)rem;
-                            long got = want;
-                            OSErr rerr = (want > 0) ? FSRead(ref, &got, inboxChunkBuf) : noErr;
-                            if (rerr != noErr && rerr != eofErr) break;
-                            int is_last = (off + (uint32_t)got >= utot) ? 1 : 0;
-                            if (!uc3_inbox_put(&session, (uint32_t)(uintptr_t)inboxChunkBuf,
-                                               (uint32_t)got, utot, off, fname, is_last)) {
-                                break;
-                            }
-                            off += (uint32_t)got;
-                        } while (off < utot);
+                        if (pendingOdocOff > utot) pendingOdocOff = 0u;
+                        OSErr posErr = (pendingOdocOff > 0u)
+                                           ? SetFPos(ref, fsFromStart, (long)pendingOdocOff)
+                                           : noErr;
+                        if (posErr != noErr) {
+                            char msg[96];
+                            snprintf(msg, sizeof msg, "File drop read failed: %.56s", fname);
+                            setInboxNotice(msg);
+                        } else {
+                            do {
+                                uint32_t rem = utot - pendingOdocOff;
+                                long want = rem > UC3_MAX_INBOX_CHUNK ? (long)UC3_MAX_INBOX_CHUNK
+                                                                      : (long)rem;
+                                long got = want;
+                                OSErr rerr = (want > 0) ? FSRead(ref, &got, inboxChunkBuf) : noErr;
+                                if (rerr != noErr && rerr != eofErr) {
+                                    char msg[96];
+                                    snprintf(msg, sizeof msg, "File drop read failed: %.56s", fname);
+                                    setInboxNotice(msg);
+                                    break;
+                                }
+                                int is_last = (pendingOdocOff + (uint32_t)got >= utot) ? 1 : 0;
+                                int step = uc3_retry_inbox_put(
+                                    &session, (uint32_t)(uintptr_t)inboxChunkBuf, (uint32_t)got,
+                                    utot, pendingOdocOff, fname, is_last,
+                                    &pendingOdocRetries, kMaxInboxBusyRetries);
+                                if (step == UC3_INBOX_STEP_RETRY) {
+                                    deferOdoc = 1;
+                                    break;
+                                }
+                                if (step == UC3_INBOX_STEP_FAIL) {
+                                    char msg[96];
+                                    if (uc3_last_err_is(&session, UC3_ERR_BUSY)) {
+                                        snprintf(msg, sizeof msg,
+                                                 "File drop timed out (busy): %.48s", fname);
+                                    } else {
+                                        snprintf(msg, sizeof msg,
+                                                 "File drop failed: %.58s", fname);
+                                    }
+                                    setInboxNotice(msg);
+                                    break;
+                                }
+                                pendingOdocOff += (uint32_t)got;
+                            } while (pendingOdocOff < utot);
+                        }
+                    } else {
+                        char msg[96];
+                        snprintf(msg, sizeof msg, "File too large (max 16 MB): %.48s", fname);
+                        setInboxNotice(msg);
                     }
                     FSClose(ref);
+                } else {
+                    char msg[96];
+                    snprintf(msg, sizeof msg, "Could not open dropped file: %.48s", fname);
+                    setInboxNotice(msg);
                 }
             }
-            for (size_t k = 1u; k < pendingOdocCount; ++k) {
-                pendingOdoc[k - 1u] = pendingOdoc[k];
+            if (!deferOdoc) {
+                popPendingOdoc();
             }
-            pendingOdocCount--;
             break;
         }
     }
@@ -942,16 +1021,27 @@ static pascal OSErr onOpenDocsAE(const AppleEvent *ev, AppleEvent *reply, int32_
         return errAEEventNotHandled;
     }
     long count = 0;
+    long skipped = 0;
     if (AECountItems(&list, &count) == noErr) {
-        for (long i = 1; i <= count && pendingOdocCount < 4u; ++i) {
+        for (long i = 1; i <= count; ++i) {
             AEKeyword kw = 0;
             DescType actual = 0;
             Size sz = 0;
             FSSpec spec;
             if (AEGetNthPtr(&list, i, typeFSS, &kw, &actual, &spec, sizeof spec, &sz) == noErr) {
-                pendingOdoc[pendingOdocCount++] = spec;
+                if (pendingOdocCount < kMaxPendingOdoc) {
+                    pendingOdoc[pendingOdocCount++] = spec;
+                } else {
+                    skipped++;
+                }
             }
         }
+    }
+    if (skipped > 0) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "Drop queue full (%u max; %ld extra skipped)",
+                 (unsigned)kMaxPendingOdoc, skipped);
+        setInboxNotice(msg);
     }
     AEDisposeDesc(&list);
     return noErr;

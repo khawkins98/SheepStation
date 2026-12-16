@@ -93,4 +93,32 @@ static inline int uc3_retry_resize(Uc3Session *s, uint32_t buf_addr, uint32_t bu
     return 0;
 }
 
+enum {
+    UC3_INBOX_STEP_OK = 0,
+    UC3_INBOX_STEP_RETRY = 1,
+    UC3_INBOX_STEP_FAIL = 2
+};
+
+/*
+ * Send one InboxPut chunk with bounded retry classification on transient
+ * UC3_ERR_BUSY. Returns UC3_INBOX_STEP_OK on delivery (resetting *busy_retries),
+ * UC3_INBOX_STEP_RETRY while *busy_retries < max_retries, or UC3_INBOX_STEP_FAIL
+ * on non-busy error or exhausted retries (resetting *busy_retries).
+ */
+static inline int uc3_retry_inbox_put(Uc3Session *s, uint32_t buf_addr, uint32_t chunk_len,
+                                      uint32_t total_len, uint32_t offset, const char *name,
+                                      int commit, uint32_t *busy_retries, uint32_t max_retries)
+{
+    if (uc3_inbox_put(s, buf_addr, chunk_len, total_len, offset, name, commit)) {
+        if (busy_retries) *busy_retries = 0u;
+        return UC3_INBOX_STEP_OK;
+    }
+    if (uc3_last_err_is(s, UC3_ERR_BUSY) && busy_retries && *busy_retries < max_retries) {
+        (*busy_retries)++;
+        return UC3_INBOX_STEP_RETRY;
+    }
+    if (busy_retries) *busy_retries = 0u;
+    return UC3_INBOX_STEP_FAIL;
+}
+
 #endif

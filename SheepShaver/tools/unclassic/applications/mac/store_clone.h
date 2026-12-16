@@ -6,7 +6,10 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { UC_CLONE_ICON_SUITE_BYTES = 256 + 64 + 1024 + 256 }; /* 1600 bytes */
+enum {
+    UC_CLONE_ICON_SUITE_BYTES = 256 + 64 + 1024 + 256, /* 1600 bytes */
+    UC_CLONE_MAX_ITEMS = 64u
+};
 
 typedef struct {
     char app_id[UC_PROF_MAX_APP_ID + 1];
@@ -41,6 +44,13 @@ static inline size_t uc_build_v2_profile(uint8_t *out, size_t out_cap, uint8_t c
     out[3u + id_len] = (uint8_t)title_len;
     memcpy(out + 4u + id_len, title, title_len);
     return total;
+}
+
+static inline size_t uc_build_catalog_profile(uint8_t *out, size_t out_cap,
+                                              const UcCatalogItem *item)
+{
+    if (!item || !uc_profile_valid_caps(item->caps)) return 0;
+    return uc_build_v2_profile(out, out_cap, item->caps, item->app_id, item->title);
 }
 
 static inline size_t uc_build_bndl_resource(uint8_t *out, size_t out_cap,
@@ -126,7 +136,8 @@ static inline int uc_parse_catalog_item(const uint8_t *buf, size_t len,
     uint8_t fp_len = buf[off + 1u];
     uint8_t title_len = buf[off + 2u];
     uint8_t caps = buf[off + 3u];
-    if (app_len == 0u || app_len > UC_PROF_MAX_APP_ID || title_len > UC_PROF_MAX_TITLE) {
+    if (app_len == 0u || app_len > UC_PROF_MAX_APP_ID || title_len > UC_PROF_MAX_TITLE ||
+        !uc_profile_valid_caps(caps)) {
         return 0;
     }
     size_t need = 9u + (size_t)app_len + (size_t)fp_len + (size_t)title_len +
@@ -162,6 +173,7 @@ static inline int uc_parse_list_reply(const uint8_t *buf, size_t len, UcCatalogI
                                       size_t max_items, size_t *out_count)
 {
     if (!buf || len < 2u || !out_count) return 0;
+    if (max_items > UC_CLONE_MAX_ITEMS) max_items = UC_CLONE_MAX_ITEMS;
     uint16_t total = uc3_get_be16(buf);
     size_t off = 2u;
     size_t parsed = 0u;
@@ -285,7 +297,7 @@ static inline int uc_find_template_spec(FSSpec *out_spec)
 static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem *item,
                                     short dest_vref, long dest_dir)
 {
-    if (!tmpl_spec || !item) return 0;
+    if (!tmpl_spec || !item || !uc_profile_valid_caps(item->caps)) return 0;
     size_t tlen = strlen(item->title);
     if (!uc_valid_hfs_title(item->title, tlen) || !uc_valid_creator(item->creator)) return 0;
     Str255 name_pstr;
@@ -330,8 +342,7 @@ static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem
 
         UseResFile(dst_rf);
         uint8_t uprf[128];
-        size_t ulen = uc_build_v2_profile(uprf, sizeof uprf, item->caps ? item->caps : UC_PROF_CAP_DOCUMENT,
-                                          item->app_id, item->title);
+        size_t ulen = uc_build_catalog_profile(uprf, sizeof uprf, item);
         if (ulen > 0u) uc_set_1res('UPrf', 128, uprf, ulen);
 
         uint8_t fref[7];

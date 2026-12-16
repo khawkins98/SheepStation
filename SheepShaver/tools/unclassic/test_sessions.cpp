@@ -1489,15 +1489,19 @@ int main() {
         }
     }
     assert(hit_ctrl_busy);
+    // Enqueue 3 consecutive stale frames (revs 99, 100, 101) while TX + control reserve are full:
+    // the bounded stale-drop queue must preserve all 3 revisions and flush them in FIFO order.
     std::vector<uint8_t> stale_f(12 + 8 + 4, 0);
-    uc3_put_be32(stale_f.data() + 0, 99u);
     uc3_put_be16(stale_f.data() + 4, kW);
     uc3_put_be16(stale_f.data() + 6, kH);
-    auto w_stale = buildHostPacket(UC3H_FRAME, 0u /* stale seq != 1 */, stale_f);
-    assert(send(sb_peer, w_stale.data(), w_stale.size(), 0) == ssize_t(w_stale.size()));
+    for (uint32_t srev : {99u, 100u, 101u}) {
+        uc3_put_be32(stale_f.data() + 0, srev);
+        auto w_stale = buildHostPacket(UC3H_FRAME, 0u /* stale seq != 1 */, stale_f);
+        assert(send(sb_peer, w_stale.data(), w_stale.size(), 0) == ssize_t(w_stale.size()));
+    }
     assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sb_id, sb_gen, 0, {}), regs) == uc3_make_ok(0));
-    // Verify the deferred drop ack is NOT queued yet until control reserve drains;
-    // drain queued packets until a PAUSE drains (control reserve free), then Acquire flushes drop ack.
+    // Verify deferred drop acks are NOT queued yet until control reserve drains;
+    // drain queued packets until a PAUSE drains (control reserve free), then Acquire flushes drop acks.
     int pre_drain_pkts = 0;
     for (int i = 0; i < 2000; ++i) {
         HostPkt hp = recvHostPacket(sb_peer);
@@ -1507,17 +1511,16 @@ int main() {
         if (hp.type == UC3H_PAUSE) break;
     }
     assert(pre_drain_pkts > 0);
-    bool saw_stale_drop_99 = false;
-    for (int i = 0; i < 2000; ++i) {
+    std::vector<uint32_t> saw_stale_drops;
+    for (int i = 0; i < 2000 && saw_stale_drops.size() < 3u; ++i) {
         HostPkt hp = recvHostPacket(sb_peer);
         if (hp.type == UC3H_PRESENT && (hp.flags & UC3H_PRESENT_DROPPED) &&
-            hp.payload.size() == 4 && uc3_get_be32(hp.payload.data()) == 99u) {
-            saw_stale_drop_99 = true;
-            break;
+            hp.payload.size() == 4) {
+            saw_stale_drops.push_back(uc3_get_be32(hp.payload.data()));
         }
         assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sb_id, sb_gen, 0, {}), regs) == uc3_make_ok(0));
     }
-    assert(saw_stale_drop_99);
+    assert((saw_stale_drops == std::vector<uint32_t>{99u, 100u, 101u}));
     assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, sb_id, sb_gen, 0, {}), regs) == uc3_make_ok(0));
     close(sb_peer);
 
@@ -2099,7 +2102,8 @@ int main() {
         }
     }
 
-    // 14. Milestone 2: UC3_OP_LIST & UC3_OP_INSTALL_REQ non-blocking control channel & range checks.
+    // 14. Milestone 2: UC3_OP_LIST & UC3_OP_INSTALL_REQ non-blocking control channel,
+    // per-transaction socket close, concurrency rejection, and overflow refusal.
     {
         std::vector<uint8_t> lp(8);
         uc3_put_be32(lp.data() + 0, 0x00001000u); // LowMem < 0x2000 must be refused!
@@ -2108,8 +2112,10 @@ int main() {
                uc3_make_err(UC3_ERR_FORBIDDEN_RANGE));
 
         const uint32_t ctrl_va = 0x05800000u;
+        const uint32_t ctrl_va2 = 0x05801000u;
         const uint32_t ctrl_cap = 256u;
         mem.mapRange(ctrl_va, ctrl_cap, 0x00u);
+        mem.mapRange(ctrl_va2, ctrl_cap, 0x00u);
         uc3_put_be32(lp.data() + 0, ctrl_va);
         uc3_put_be32(lp.data() + 4, ctrl_cap);
         assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, lp), regs) ==
@@ -2119,33 +2125,97 @@ int main() {
         auto lreq = recvHostPacket(ctrl_peer);
         assert(lreq.type == UC3H_LIST && lreq.payload.empty());
 
+        // Concurrent List targeting a different buffer or cap must fail with UC3_ERR_BUSY
+        // without disturbing the in-flight List transaction.
+        std::vector<uint8_t> lp_other(8);
+        uc3_put_be32(lp_other.data() + 0, ctrl_va2);
+        uc3_put_be32(lp_other.data() + 4, ctrl_cap);
+        assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, lp_other), regs) ==
+               uc3_make_err(UC3_ERR_BUSY));
+        uc3_put_be32(lp_other.data() + 0, ctrl_va);
+        uc3_put_be32(lp_other.data() + 4, 128u);
+        assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, lp_other), regs) ==
+               uc3_make_err(UC3_ERR_BUSY));
+
+        // Deliver List reply in two partial reads to exercise repeated partial polls.
         std::vector<uint8_t> lreply_body = {0, 1, 'g', 'e', 'a', 'n', 'y'};
         auto lreply = buildHostPacket(UC3H_LIST_REPLY, 1u, lreply_body);
-        assert(send(ctrl_peer, lreply.data(), lreply.size(), 0) == ssize_t(lreply.size()));
+        assert(send(ctrl_peer, lreply.data(), 5u, 0) == 5);
+        assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, lp), regs) ==
+               uc3_make_err(UC3_ERR_NOT_READY));
+        assert(send(ctrl_peer, lreply.data() + 5u, lreply.size() - 5u, 0) ==
+               ssize_t(lreply.size() - 5u));
         assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, lp), regs) == uc3_make_ok(1u));
         assert(regs[1] == lreply_body.size() && regs[2] == lreply_body.size());
         assert(mem.readGuest(ctrl_va, lreply_body.size()) == lreply_body);
 
-        // UC3_OP_INSTALL_REQ with truncated destination buffer checks written < total.
+        // After completed reply delivery, engine MUST close ctrl_fd_ so idle SoftwareCenter
+        // never pins a connection open in uc-supervisor.
+        uint8_t eof_byte = 0;
+        assert(recv(ctrl_peer, &eof_byte, 1, 0) == 0);
+        close(ctrl_peer);
+
+        // Subsequent UC3_OP_INSTALL_REQ cleanly reconnects; concurrent InstallRequest with
+        // different flatpak_id or op_kind (same reply kind!) is rejected with UC3_ERR_BUSY.
         const uint8_t fp_id[] = "org.gnome.Calculator";
-        std::vector<uint8_t> ip(10u + sizeof(fp_id) - 1u);
-        uc3_put_be32(ip.data() + 0, ctrl_va);
-        uc3_put_be32(ip.data() + 4, 4u);
-        ip[8] = 1u;
-        ip[9] = uint8_t(sizeof(fp_id) - 1u);
-        memcpy(ip.data() + 10, fp_id, sizeof(fp_id) - 1u);
-        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip), regs) ==
+        const uint8_t fp_other[] = "org.mozilla.firefox";
+        auto makeInstallReq = [&](uint32_t va, uint32_t cap, uint8_t kind,
+                                  const uint8_t *id, size_t id_len) {
+            std::vector<uint8_t> p(10u + id_len);
+            uc3_put_be32(p.data() + 0, va);
+            uc3_put_be32(p.data() + 4, cap);
+            p[8] = kind;
+            p[9] = uint8_t(id_len);
+            memcpy(p.data() + 10, id, id_len);
+            return p;
+        };
+        auto ip_small = makeInstallReq(ctrl_va, 4u, 1u, fp_id, sizeof(fp_id) - 1u);
+        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip_small), regs) ==
                uc3_make_err(UC3_ERR_NOT_READY));
-        auto ireq = recvHostPacket(ctrl_peer);
+        int ctrl_peer2 = accept(uc3_listener, nullptr, nullptr);
+        assert(ctrl_peer2 >= 0);
+        auto ireq = recvHostPacket(ctrl_peer2);
         assert(ireq.type == UC3H_INSTALL_REQ && ireq.payload.size() == 2u + sizeof(fp_id) - 1u);
+
+        // Concurrent InstallRequest (different flatpak_id / different op_kind) -> UC3_ERR_BUSY.
+        auto ip_diff_id = makeInstallReq(ctrl_va, 4u, 1u, fp_other, sizeof(fp_other) - 1u);
+        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip_diff_id), regs) ==
+               uc3_make_err(UC3_ERR_BUSY));
+        auto ip_diff_kind = makeInstallReq(ctrl_va, 4u, 0u, fp_id, sizeof(fp_id) - 1u);
+        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip_diff_kind), regs) ==
+               uc3_make_err(UC3_ERR_BUSY));
+        assert(callBridge(b, buildReq(UC3_OP_LIST, 0, 0, 0, 0, lp), regs) ==
+               uc3_make_err(UC3_ERR_BUSY));
+
+        // Oversized reply (buf_cap < rlen): must NOT write truncated bytes or return OK;
+        // returns UC3_ERR_OVERFLOW with D2=rlen and closes ctrl_fd_ cleanly.
+        std::vector<uint8_t> sentinel(8u, 0xCCu);
+        mem.writeGuest(ctrl_va, sentinel.data(), uint32_t(sentinel.size()));
         std::vector<uint8_t> ireply_body = {1u, 'O', 'K', '!', 'X', 'Y', 'Z'};
         auto ireply = buildHostPacket(UC3H_INSTALL_REPLY, 0u, ireply_body);
-        assert(send(ctrl_peer, ireply.data(), ireply.size(), 0) == ssize_t(ireply.size()));
-        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip), regs) == uc3_make_ok(0u));
-        assert(regs[1] == 4u && regs[2] == ireply_body.size());
-        assert(mem.readGuest(ctrl_va, 4u) == std::vector<uint8_t>(ireply_body.begin(), ireply_body.begin() + 4));
+        assert(send(ctrl_peer2, ireply.data(), ireply.size(), 0) == ssize_t(ireply.size()));
+        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip_small), regs) ==
+               uc3_make_err(UC3_ERR_OVERFLOW));
+        assert(regs[1] == 0u && regs[2] == ireply_body.size());
+        assert(mem.readGuest(ctrl_va, sentinel.size()) == sentinel);
+        assert(recv(ctrl_peer2, &eof_byte, 1, 0) == 0);
+        close(ctrl_peer2);
 
-        close(ctrl_peer);
+        // Retry with full capacity reconnects cleanly, delivers complete reply, and closes ctrl_fd_.
+        auto ip_full = makeInstallReq(ctrl_va, ctrl_cap, 1u, fp_id, sizeof(fp_id) - 1u);
+        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip_full), regs) ==
+               uc3_make_err(UC3_ERR_NOT_READY));
+        int ctrl_peer3 = accept(uc3_listener, nullptr, nullptr);
+        assert(ctrl_peer3 >= 0);
+        auto ireq3 = recvHostPacket(ctrl_peer3);
+        assert(ireq3.type == UC3H_INSTALL_REQ && ireq3.payload.size() == 2u + sizeof(fp_id) - 1u);
+        assert(send(ctrl_peer3, ireply.data(), ireply.size(), 0) == ssize_t(ireply.size()));
+        assert(callBridge(b, buildReq(UC3_OP_INSTALL_REQ, 0, 0, 0, 0, ip_full), regs) ==
+               uc3_make_ok(0u));
+        assert(regs[1] == ireply_body.size() && regs[2] == ireply_body.size());
+        assert(mem.readGuest(ctrl_va, ireply_body.size()) == ireply_body);
+        assert(recv(ctrl_peer3, &eof_byte, 1, 0) == 0);
+        close(ctrl_peer3);
     }
 
     // 15. Track 3: UC3_OP_OPEN_URL and UC3_OP_INBOX_PUT (GURL & Finder odoc inbox handoff).
@@ -2401,6 +2471,74 @@ int main() {
 
         assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, tsid, tgen, 0, {}), regs) == uc3_make_ok(0));
         close(tpeer);
+        b.reset();
+    }
+
+    // 18. Cached peer page-set fast path & live fallback on backing transition.
+    {
+        constexpr uint32_t kPeerA = 0x07000000u;
+        constexpr uint32_t kPeerB = 0x07400000u;
+        constexpr uint16_t kPw = 512u, kPh = 384u;
+        constexpr uint16_t kPrb = kPw * 4u;
+        constexpr uint32_t kPlen = uint32_t(kPrb) * kPh; // 192 pages each
+        mem.mapRange(kPeerA, kPlen, 0x31u);
+        mem.mapRange(kPeerB, kPlen, 0x32u);
+
+        assert(callBridge(b,
+                          buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                                   buildOpenPayload(kPeerA, kPlen, kPw, kPh, kPrb, 32, "peer-a")),
+                          regs) == uc3_make_ok(0));
+        const uint32_t sid_a = regs[1], gen_a = regs[2];
+        int peer_a = accept(uc3_listener, nullptr, nullptr);
+        assert(peer_a >= 0 && recvHostPacket(peer_a).type == UC3H_OPEN);
+
+        assert(callBridge(b,
+                          buildReq(UC3_OP_OPEN, 0, 0, 0, 0,
+                                   buildOpenPayload(kPeerB, kPlen, kPw, kPh, kPrb, 32, "peer-b")),
+                          regs) == uc3_make_ok(0));
+        const uint32_t sid_b = regs[1], gen_b = regs[2];
+        int peer_b = accept(uc3_listener, nullptr, nullptr);
+        assert(peer_b >= 0 && recvHostPacket(peer_b).type == UC3H_OPEN);
+
+        // Steady-state 1x1 frame on peer A must NOT re-walk peer B's 192 pages!
+        std::vector<uint8_t> tiny_f(12 + 8 + 4, 0x5Au);
+        uc3_put_be32(tiny_f.data() + 0, 1u);
+        uc3_put_be16(tiny_f.data() + 4, kPw);
+        uc3_put_be16(tiny_f.data() + 6, kPh);
+        uc3_put_be16(tiny_f.data() + 8, 0u);
+        uc3_put_be16(tiny_f.data() + 10, 1u);
+        uc3_put_be16(tiny_f.data() + 12, 0u);
+        uc3_put_be16(tiny_f.data() + 14, 0u);
+        uc3_put_be16(tiny_f.data() + 16, 1u);
+        uc3_put_be16(tiny_f.data() + 18, 1u);
+        auto w_tiny = buildHostPacket(UC3H_FRAME, 0u, tiny_f);
+        assert(send(peer_a, w_tiny.data(), w_tiny.size(), 0) == ssize_t(w_tiny.size()));
+        mem.resolution_calls = 0;
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid_a, gen_a, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_FRAME));
+        assert(mem.resolution_calls == 1);
+
+        // Backing transition: alias peer A's page 0 onto peer B's newly remapped page
+        // WITHOUT any intervening Open/Resize/Clipboard; live fallback MUST catch it!
+        constexpr uint32_t kMovedPa = 0x07800000u;
+        mem.mapDirectPhys(kMovedPa, MockGuestMemory::kPageSize, 0x88u);
+        std::vector<uint8_t> moved_fill(MockGuestMemory::kPageSize, 0x88u);
+        mem.writeGuest(kMovedPa, moved_fill.data(), uint32_t(moved_fill.size()));
+        mem.mapAlias(kPeerB, kMovedPa);
+        mem.mapAlias(kPeerA, kMovedPa);
+        uc3_put_be32(tiny_f.data() + 0, 2u);
+        auto w_tiny2 = buildHostPacket(UC3H_FRAME, 0u, tiny_f);
+        assert(send(peer_a, w_tiny2.data(), w_tiny2.size(), 0) == ssize_t(w_tiny2.size()));
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid_a, gen_a, 0, {}), regs) ==
+               uc3_make_err(UC3_ERR_INVALID_BUFFER));
+        mem.assertFill(kMovedPa, 0x88u);
+        mem.va_to_pa.erase(kPeerA);
+        mem.va_to_pa.erase(kPeerB);
+
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, sid_a, gen_a, 0, {}), regs) == uc3_make_ok(0));
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, sid_b, gen_b, 0, {}), regs) == uc3_make_ok(0));
+        close(peer_a);
+        close(peer_b);
         b.reset();
     }
 

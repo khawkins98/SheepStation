@@ -128,11 +128,26 @@ int main() {
         binary = self.compile_body(source[start:end], 'refresh',
                                    FIXTURE.with_name('sdl3_refresh_present_fixture.cpp'))
         # Each process latches its launch configuration once.
-        for pair, socket, expected in ((None, None, 0), ('relative', None, 0),
-                                       ('/paired', '/conflict', 0), ('/paired', None, 1)):
-            with self.subTest(pair=pair, socket=socket):
+        cases = (
+            # (NS_UNCLASSIC_DIR, NS_UNCLASSIC_PAIR, NS_UNCLASSIC_SOCKET, expected)
+            (None, None, None, 0),
+            (None, 'relative', None, 0),
+            (None, '/paired', '/conflict', 0),
+            (None, '/paired', None, 1),
+            ('/dir', None, None, 1),
+            ('relative', None, None, 0),
+            ('/dir', None, '/conflict', 0),
+            ('/dir', 'relative', None, 1),
+            ('relative', '/paired', None, 0),
+            ('', '/paired', None, 1),
+            ('/dir', '/paired', '/conflict', 0),
+        )
+        for uc_dir, pair, socket, expected in cases:
+            with self.subTest(uc_dir=uc_dir, pair=pair, socket=socket):
                 env = os.environ.copy()
-                for key, value in (('NS_UNCLASSIC_PAIR', pair), ('NS_UNCLASSIC_SOCKET', socket)):
+                for key, value in (('NS_UNCLASSIC_DIR', uc_dir),
+                                   ('NS_UNCLASSIC_PAIR', pair),
+                                   ('NS_UNCLASSIC_SOCKET', socket)):
                     env.pop(key, None)
                     if value is not None:
                         env[key] = value

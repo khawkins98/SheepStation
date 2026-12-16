@@ -11,6 +11,8 @@ typedef struct {
     int busy_resume_left;
     int busy_menu_end_left;
     int busy_resize_left;
+    int busy_inbox_left;
+    uint16_t fail_inbox_err;
     int disconnect_pause;
     int disconnect_menu_end;
     int disconnect_resize;
@@ -20,6 +22,8 @@ typedef struct {
     int pause_ok;
     int menu_end_ok;
     int resize_ok;
+    int inbox_calls;
+    int inbox_ok;
     int last_paused_arg;
 } MockState;
 
@@ -96,6 +100,22 @@ static void mock_transport(const uint8_t *pstr_msg, uint32_t out_regs[4], void *
             out_regs[1] = UC3_CLOSE_APP_EXIT_OK;
             return;
         }
+        out_regs[0] = UC3_OK_TAG;
+        return;
+    }
+
+    if (op == UC3_OP_INBOX_PUT) {
+        st->inbox_calls++;
+        if (st->fail_inbox_err != 0u) {
+            out_regs[0] = uc3_make_err(st->fail_inbox_err);
+            return;
+        }
+        if (st->busy_inbox_left > 0) {
+            st->busy_inbox_left--;
+            out_regs[0] = uc3_make_err(UC3_ERR_BUSY);
+            return;
+        }
+        st->inbox_ok++;
         out_regs[0] = UC3_OK_TAG;
         return;
     }
@@ -272,6 +292,43 @@ static void test_resize_disconnect_defers_to_acquire_closed(void)
     assert(st.close_calls == 0);
 }
 
+static void test_inbox_put_busy_retry_and_exhaustion(void)
+{
+    MockState st;
+    memset(&st, 0, sizeof st);
+    st.busy_inbox_left = 3;
+    Uc3Session s = make_session(&st);
+
+    uint32_t retries = 0u;
+    for (int i = 0; i < 3; i++) {
+        assert(uc3_retry_inbox_put(&s, 0x05000000u, 16u, 32u, 0u, "doc.txt", 0,
+                                   &retries, 4u) == UC3_INBOX_STEP_RETRY);
+        assert(retries == (uint32_t)(i + 1) && uc3_last_err_is(&s, UC3_ERR_BUSY));
+    }
+    assert(uc3_retry_inbox_put(&s, 0x05000000u, 16u, 32u, 0u, "doc.txt", 0,
+                               &retries, 4u) == UC3_INBOX_STEP_OK);
+    assert(retries == 0u && st.inbox_ok == 1);
+
+    /* Exhausted retries fail and reset counter so the caller can advance the queue. */
+    st.busy_inbox_left = 10;
+    for (uint32_t i = 0; i < 2u; i++) {
+        assert(uc3_retry_inbox_put(&s, 0x05000000u, 16u, 32u, 16u, "doc.txt", 1,
+                                   &retries, 2u) == UC3_INBOX_STEP_RETRY);
+        assert(retries == i + 1u);
+    }
+    assert(uc3_retry_inbox_put(&s, 0x05000000u, 16u, 32u, 16u, "doc.txt", 1,
+                               &retries, 2u) == UC3_INBOX_STEP_FAIL);
+    assert(retries == 0u && uc3_last_err_is(&s, UC3_ERR_BUSY));
+
+    /* Non-busy error fails immediately without retrying. */
+    st.busy_inbox_left = 0;
+    st.fail_inbox_err = UC3_ERR_OVERFLOW;
+    assert(uc3_retry_inbox_put(&s, 0x05000000u, 16u, 32u, 0u, "doc.txt", 1,
+                               &retries, 4u) == UC3_INBOX_STEP_FAIL);
+    assert(retries == 0u && uc3_last_err_is(&s, UC3_ERR_OVERFLOW));
+    assert(st.close_calls == 0);
+}
+
 int main(void)
 {
     test_pause_resume_two_encoded_busys_each();
@@ -280,6 +337,7 @@ int main(void)
     test_disconnect_delivers_queued_closed_exit_ok();
     test_resize_two_encoded_busys_then_commit();
     test_resize_disconnect_defers_to_acquire_closed();
+    test_inbox_put_busy_retry_and_exhaustion();
     printf("test_client_retry OK\n");
     return 0;
 }

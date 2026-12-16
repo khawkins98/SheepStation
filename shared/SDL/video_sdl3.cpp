@@ -3000,7 +3000,8 @@ static void wake_unclassic_present()
 	// nested AppKit loop. Only the existing SDL callback may touch the driver.
 	// An already-serviced or retired frame leaves a harmless empty callback.
 	static const bool paired = [] {
-		const char *base = getenv("NS_UNCLASSIC_PAIR");
+		const char *dir = getenv("NS_UNCLASSIC_DIR");
+		const char *base = (dir && dir[0]) ? dir : getenv("NS_UNCLASSIC_PAIR");
 		return base && base[0] == '/' && !getenv("NS_UNCLASSIC_SOCKET");
 	}();
 	if (paired && s_native_window_visible.load(std::memory_order_acquire) &&

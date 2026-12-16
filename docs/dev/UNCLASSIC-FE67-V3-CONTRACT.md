@@ -44,8 +44,8 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 | `ClipboardOp` | `'C'` | `flags=Uc3ClipOp`; `PUT`: `buf_addr(be32), byte_len(be32)`; `GET`: `buf_addr(be32), cap_len(be32)`; `ARM_COPY`: empty | `PUT`: `D0=ok`; `ARM`: `D0=ok`, `D1=req_id`; `GET`: `D0=ok`, `D1=written`, `D2=total` |
 | `Pause` | `'U'` | empty (`flags`: `1`=pause, `0`=resume) | `D0=ok`, `D1=paused` |
 | `Close` | `'X'` | empty | `D0=ok` |
-| `List` | `'L'` | `buf_addr(be32), buf_cap(be32)` | `D0=ok \| count` (`UC3_ERR_NOT_READY` while pending), `D1=written`, `D2=total` |
-| `InstallRequest` | `'N'` | `buf_addr(be32), buf_cap(be32), op_kind(u8: 1=install,0=uninstall), flatpak_id_len(u8), flatpak_id` | `D0=ok \| status` (`UC3_ERR_NOT_READY` while pending), `D1=written`, `D2=total` |
+| `List` | `'L'` | `buf_addr(be32), buf_cap(be32)` | `D0=ok \| count` (`UC3_ERR_NOT_READY` while pending; `UC3_ERR_BUSY` on concurrent op; `UC3_ERR_OVERFLOW` with `D2=total` if `buf_cap < total`), `D1=written`, `D2=total` |
+| `InstallRequest` | `'N'` | `buf_addr(be32), buf_cap(be32), op_kind(u8: 1=install,0=uninstall), flatpak_id_len(u8), flatpak_id` | `D0=ok \| status` (`UC3_ERR_NOT_READY` while pending; `UC3_ERR_BUSY` on concurrent op; `UC3_ERR_OVERFLOW` with `D2=total` if `buf_cap < total`), `D1=written`, `D2=total` |
 | `OpenURL` | `'G'` | `url_addr(be32), url_len(be32)` (`8..2048` printable ASCII `http://`/`https://`) | `D0=ok` |
 | `InboxPut` | `'B'` | `flags` bit 0=commit, `buf_addr(be32), chunk_len(be32), total_len(be32), offset(be32), name_len(u8), name` (`<= 16 MiB` total, `<= 32 KiB` chunk) | `D0=ok` |
 
@@ -62,6 +62,7 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
    - `KernelDataAddr` (`[KernelDataAddr, +KERNEL_AREA_SIZE)`, `[KERNEL_DATA_BASE, +KERNEL_AREA_SIZE)`, `[KERNEL_DATA2_BASE, +KERNEL_AREA_SIZE)`)
 5. Focus handoff (`UC3_OP_FOCUS` `flags=1`) revokes clipboard grants, sends `UC3H_INPUT(RELEASE_ALL)` + `UC3H_FOCUS(0)` (closing the prior stream if control queue delivery fails), and clears the previous owner grant before issuing focus to the new session. All `UC3_OP_CLIPBOARD` operations require the active focus grant, and `UC3H_CLIP_DATA` is accepted only when its `flags` matches the active one-use `UC3H_CLIP_ARM_COPY` request token under the current focus grant.
 6. `EmulOpResetGuestServices()` retires all open sessions and re-arms `UnclassicSessions` cleanly across `Special -> Restart`.
+7. Control transactions (`List`, `InstallRequest`) are single-flight and per-transaction: while a control request is pending, any concurrent control op with a different reply kind, payload, or destination buffer fails with `UC3_ERR_BUSY` without disturbing the active request. If `buf_cap < total`, the engine refuses the reply with `UC3_ERR_OVERFLOW` (`D1=0`, `D2=total`) without writing truncated bytes. Upon delivery or failure, the engine closes `ctrl_fd_` and resets control RX/TX state so idle clients never pin an open connection in `uc-supervisor`.
 
 ---
 
@@ -86,7 +87,7 @@ Each `Open` creates one `AF_UNIX` `SOCK_STREAM` connection framed as `[type: u16
   - `UC3H_OPEN_URL (20)`: `url_bytes...` (`http://` or `https://`)
   - `UC3H_INBOX_PUT (21)`: `commit(u8), offset(be32), total(be32), name_len(u8), name, chunk_bytes...`
 - **Host -> Emulator**:
-  - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by `rect_count` rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` in `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`). Header `flags` echoes the active `resize_seq`; mismatched frames are dropped and acknowledged with `UC3H_PRESENT_DROPPED`.
+  - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by `rect_count` rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` in `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`). Header `flags` echoes the active `resize_seq`; mismatched frames are dropped and acknowledged with `UC3H_PRESENT_DROPPED` (queued in a bounded 8-entry FIFO ring buffer per session on transient `UC3_ERR_BUSY` so earlier credit releases are preserved).
   - `UC3H_RESIZED (3)`: `width(u16), height(u16), flags(u16)`
   - `UC3H_CLOSED (4)`: `reason(u32)` (`0` = graceful Linux app exit, `1` = protocol/mux error, `2` = Linux app/compositor crash or unconfirmed close, `3` = transport EOF / truncated frame)
   - `UC3H_CLIP_DATA (11)`: UTF-8 bytes (emitted ONLY after `UC3H_CLIP_ARM_COPY` + `ServerCutText`).
