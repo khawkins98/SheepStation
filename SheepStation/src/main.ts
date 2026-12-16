@@ -196,6 +196,7 @@ import { setPopupExpanded } from "./shared/opener.ts";
 import { startBlockedAttributes } from "./shared/start-blocked.ts";
 import { renderDropZone } from "./shared/drop-zone.ts";
 import { offersUnclassic, wantsUnclassic, unclassicStep, type Kit } from "./shared/wizard-unclassic.ts";
+import { attachUnclassicSettingsWindow, UNCLASSIC_PENDING_CLOSE_MESSAGE } from "./shared/unclassic-settings.ts";
 import { renderWizardNav, setupStepOrder, setupStepMove, setupCanRevisit } from "./shared/wizard-chrome.ts";
 import { askConfirm, askText } from "./shared/ask.ts";
 import { offerCopy, renderOfferActions, runSoftwareUpdateOffers, type OfferAnswer, type ScheduleOffer } from "./shared/software-update-offer.ts";
@@ -220,7 +221,7 @@ import { normalizeDiskTransferMode } from "./settings/disk-transfer-mode.ts";
 import { hardwareSummary, renderHardwarePage, unclassicSummary } from "./settings/hardware-pages.ts";
 import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
-import { unclassicActions, unclassicSettings, type UnclassicInstallProgress, type UnclassicRuntimeStatus } from "./settings/unclassic.ts";
+import { unclassicActions, unclassicSettings, type UnclassicRuntimeStatus } from "./settings/unclassic.ts";
 import { formatCacheSize } from "./settings/app-settings.ts";
 import { actionForMenuCommand, libraryMenuAction } from "./shared/menu-commands.ts";
 import { parseGuestSettingsAction } from "./shared/guest-settings.ts";
@@ -799,7 +800,7 @@ async function startMac(id: string): Promise<void> {
       const selected = vms.find((vm) => vm.id === id);
       if (selected?.unclassic?.enabled && selected.newworld_boot_role === "installed" &&
           (selected.exchange_disk || selected.runtime_optical_media)) {
-        showToast("Attached media uses the second disk slot, so UnClassic Apps is skipped. UnClassic will still start for shortcuts installed on your startup disk.", "info", 9000);
+        showToast("Attached media uses the second disk slot, so the UnClassic volume is not mounted at startup. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.", "info", 9000);
       }
       await invoke("launch_vm", { id, envVars });
       // `spawn_vm` can mutate the persisted profile at launch (for example, forgetting a
@@ -9013,27 +9014,17 @@ async function init() {
   if (params.get("appsettings")) {
     currentView = "app-settings";
     render();
-    window.addEventListener("focus", () => void unclassic.run());
-    window.addEventListener("keydown", (event) => {
-      // Holding Return across a setup redraw must not activate the new Open button.
-      if (event.repeat && event.key === "Enter" && event.target instanceof HTMLElement &&
-          event.target.dataset.action === "unclassic") event.preventDefault();
+    const unclassicBinding = attachUnclassicSettingsWindow({
+      controller: unclassic,
+      listen,
+      onCloseBlocked: () => showToast(UNCLASSIC_PENDING_CLOSE_MESSAGE, "info"),
     });
-    void unclassic.run();
     await refreshAppSettings();
     // Expert mode is app-global, so a change here has to reach every other window.
     listen("developer-tools-changed", () => render());
-    listen("unclassic-runtime-changed", () => {
-      unclassic.setProgress(null);
-      void unclassic.run("status");
-    });
-    listen("unclassic-runtime-progress", (event) => {
-      unclassic.setProgress(event.payload as UnclassicInstallProgress);
-    });
     void getCurrentWindow().onCloseRequested((event) => {
-      if (unclassic.view.pending) {
+      if (unclassicBinding.blockCloseIfPending()) {
         event.preventDefault();
-        showToast("Finish installing or removing the UnClassic Linux Runtime before closing settings.", "info");
       }
     });
     return;
@@ -9058,9 +9049,19 @@ async function init() {
         else settingsUnlistens.push(unlisten);
       }).catch(() => {});
     };
+    const unclassicBinding = attachUnclassicSettingsWindow({
+      controller: unclassic,
+      listen,
+      onStatusChange: (status) => {
+        settingsUnclassicRuntimeAvailable = status?.available ?? false;
+        if (!settingsClosed) render();
+      },
+      onCloseBlocked: () => showToast(UNCLASSIC_PENDING_CLOSE_MESSAGE, "info"),
+    });
     const cleanupSettingsWindow = () => {
       if (settingsClosed) return;
       settingsClosed = true;
+      unclassicBinding.dispose();
       if (statusPollInterval) {
         clearInterval(statusPollInterval);
         statusPollInterval = null;
@@ -9079,6 +9080,7 @@ async function init() {
         return;
       }
       event.preventDefault();
+      if (unclassicBinding.blockCloseIfPending()) return;
       if (storageBusy || pdfConverterBusy || document.querySelector(".modal-overlay")) { showToast("Finish the current operation or dismiss its dialog before closing settings.", "info"); return; }
       // Blur fires pending field changes before waiting. Destroy only this settings view,
       // after its saves settle; closing settings must never close or stop the Mac.
@@ -9147,16 +9149,6 @@ async function init() {
         })
         .catch(() => {});
     }));
-    registerSettingsUnlisten(listen("unclassic-runtime-changed", () => {
-      unclassic.setProgress(null);
-      void unclassic.run("status").then(() => {
-        settingsUnclassicRuntimeAvailable = unclassic.view.status?.available ?? false;
-        if (!settingsClosed && settingsSection === "unclassic") render();
-      });
-    }));
-    registerSettingsUnlisten(listen("unclassic-runtime-progress", (event) => {
-      unclassic.setProgress(event.payload as UnclassicInstallProgress);
-    }));
     registerSettingsUnlisten(getCurrentWebview().onDragDropEvent(async (event) => {
       if (event.payload.type === "leave") { highlightVolumeDropRow(null); return; }
       const volume = volumeRowUnderPointer(event.payload.position);
@@ -9178,10 +9170,6 @@ async function init() {
         engineStatus = status;
         if (!settingsClosed && settingsSection === "network") render();
       });
-    void unclassic.run("status").then(() => {
-      settingsUnclassicRuntimeAvailable = unclassic.view.status?.available ?? false;
-      if (!settingsClosed) render();
-    });
     if (runningVmIds.has(settingsVmId)) {
       void refreshGuestVmRuntimeStatus(settingsVmId).then((changed) => {
         if (changed && !settingsClosed) render();

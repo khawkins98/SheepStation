@@ -27,7 +27,9 @@ describe("New Mac Linux apps", () => {
       expect(html).toContain("Firefox and Geany");
       expect(html).toContain("Debian 13");
       expect(html).toContain("Software Center");
+      expect(html).toContain("UnClassic volume");
       expect(html).toContain("starts lazily when you open a Linux app");
+      expect(html).not.toContain("Gallery");
       expect(html).not.toContain("AbiWord");
       expect(html).not.toContain("Mousepad");
     }

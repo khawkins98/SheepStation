@@ -4386,7 +4386,7 @@ describe("SheepStation packaged WebView", () => {
     }, null, 2)}\n`);
   });
 
-  (phase === "unclassic" ? it : it.skip)("opens flush Linux Calculator and Mousepad windows from the new Mac's own Finder", async () => {
+  (phase === "unclassic" ? it : it.skip)("opens Software Center and Firefox from the new Mac's UnClassic volume", async () => {
     const library = path.resolve(process.env.NS_SILICONSHEEP_UI_TEST_LIBRARY!);
     const artifacts = phaseArtifactRoot(library);
     const dump = path.join(artifacts, "unclassic-ui");
@@ -4419,74 +4419,69 @@ describe("SheepStation packaged WebView", () => {
     expect(defaultProductVmFailures(log())).toEqual([]);
     const launch = fs.readFileSync(path.join(identity.run, "launch"), "utf8");
     expect(launch).toContain(`NS_M18_ATA_IMAGE=${mac.system_disk}`);
-    const pair = launch.match(/NS_UNCLASSIC_PAIR=(\/tmp\/uc-apps-[\w-]+)/)?.[1];
-    if (!pair) throw new Error("Missing companion socket directory");
-    expect(launch).toContain(`NS_M18_ATA_SLAVE_IMAGE=${fs.realpathSync(pair)}/gallery.dsk`);
+    const runtimeDir = launch.match(/NS_UNCLASSIC_DIR=([^\n]+)/)?.[1]?.trim();
+    if (!runtimeDir) throw new Error("Missing NS_UNCLASSIC_DIR in launch environment");
+    const uc3Socket = path.join(runtimeDir, "uc3");
+    expect(fs.existsSync(uc3Socket)).toBe(true);
+    const appsDisk = path.join(vmDir, "unclassic-apps.dsk");
+    expect(fs.existsSync(appsDisk)).toBe(true);
+    expect(launch).toContain(`NS_M18_ATA_SLAVE_IMAGE=${appsDisk}`);
 
     await settleFirstBootSetupAssistant(vmId, dump);
-    const front = async (app?: "Calculator" | "Mousepad") => {
+    const front = async (app?: "Software Center" | "Firefox") => {
       const snapshot = await requestGuestUiSnapshot(dump, 30_000, true);
       const window = snapshot.windows?.find((w) => w.index === snapshot.frontWindowIndex);
       if (!window?.visible || window.suspect) return undefined;
       // Process Manager must agree with the window before driving either app.
-      if (app) {
-        if (window.title !== `${app} - UnClassic` ||
-            !qualifiedOwner(snapshot, app, "4150504c", app === "Calculator" ? "55634361" : "55634d70")) return undefined;
-      } else if (window.title !== "Linux Applications" || !qualifiedFinderOwnsGuest(snapshot)) return undefined;
+      if (app === "Software Center") {
+        if (window.title !== "Software Center" ||
+            !qualifiedOwner(snapshot, "Software Center", "4150504c", "55635363")) return undefined;
+      } else if (app === "Firefox") {
+        const titleOk = window.title === "Firefox" || window.title.startsWith("Firefox ");
+        const procOk = snapshot.frontProcess?.name === "Firefox" && snapshot.frontProcess?.type === "4150504c";
+        if (!titleOk || !procOk) return undefined;
+      } else if (window.title !== "UnClassic" || !qualifiedFinderOwnsGuest(snapshot)) return undefined;
       return window.contentBounds;
     };
-    await browser.waitUntil(async () => !!await front(), { timeout: 45_000, timeoutMsg: "Linux Applications did not open" });
-    await typeSdl3Text(vmId, "c", 200);
+    await browser.waitUntil(async () => !!await front(), { timeout: 45_000, timeoutMsg: "UnClassic volume window did not open" });
+    await typeSdl3Text(vmId, "s", 200);
     await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
-    const bounds = await browser.waitUntil(() => front("Calculator"), { timeout: 45_000, timeoutMsg: "Calculator did not open" });
-    // A native 512 x 384 surface plus the Mac status strip, with no inset.
-    expect(bounds.right - bounds.left).toBe(512);
-    expect(bounds.bottom - bounds.top).toBe(404);
+    const scBounds = await browser.waitUntil(() => front("Software Center"), { timeout: 45_000, timeoutMsg: "Software Center did not open" });
     const frame = await captureSdl3FramePixels(vmId, { targetWidth: 8, targetHeight: 8 });
     const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
       [left * 640 / frame.width, top * 480 / frame.height, right * 640 / frame.width, bottom * 480 / frame.height];
-    // The Mac wrapper draws its footer even without Linux. Wait for the keypad,
-    // then compare only the right edge of the numeric readout, excluding that footer.
-    const keypad = box(bounds.left + 12, bounds.top + 110, bounds.right - 12, bounds.bottom - 30);
-    const readout = box(bounds.right - 125, bounds.top + 14, bounds.right - 15, bounds.top + 60);
-    await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, keypad)).hasPixels,
-      { timeout: 30_000, timeoutMsg: "Calculator wrapper did not receive Linux pixels" });
-    const before = await sampleGuestRegion(vmId, readout);
-    await typeSdl3Text(vmId, "7");
-    await browser.waitUntil(async () => guestRegionRms(before, await sampleGuestRegion(vmId, readout)) > 5,
-      { timeout: 15_000, timeoutMsg: "Calculator readout did not change after typing 7" });
-    expect(await front("Calculator")).toEqual(bounds);
-    const cropBox640 = box(bounds.left, bounds.top - 20, bounds.right, bounds.bottom);
-    const capture = await captureSdl3FramePixels(vmId, { cropBox640, includePng: true });
-    if (!capture.pngBase64) throw new Error("Missing Calculator evidence");
-    fs.writeFileSync(path.join(artifacts, "unclassic-calculator.png"), Buffer.from(capture.pngBase64, "base64"));
-
-    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
-    await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Calculator did not return to Finder" });
-
-    await typeSdl3Text(vmId, "m", 200);
-    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
-    const editor = await browser.waitUntil(() => front("Mousepad"), { timeout: 45_000, timeoutMsg: "Mousepad did not open" });
-    expect(editor.right - editor.left).toBe(512);
-    expect(editor.bottom - editor.top).toBe(404);
-    // Only the Linux menu occupies this strip. Exclude the Mac title and footer.
-    const menu = box(editor.left, editor.top, editor.right, editor.top + 22);
-    await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, menu)).hasPixels,
-      { timeout: 30_000, timeoutMsg: "Mousepad did not draw its menu" });
-    const mousepad = await captureSdl3FramePixels(vmId, {
-      cropBox640: box(editor.left - 4, editor.top - 20, editor.right + 4, editor.bottom + 4), includePng: true,
+    const scContent = box(scBounds.left + 8, scBounds.top + 8, scBounds.right - 8, scBounds.bottom - 8);
+    await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, scContent)).hasPixels,
+      { timeout: 30_000, timeoutMsg: "Software Center did not render its catalog" });
+    const scCapture = await captureSdl3FramePixels(vmId, {
+      cropBox640: box(scBounds.left, scBounds.top - 20, scBounds.right, scBounds.bottom), includePng: true,
     });
-    if (!mousepad.pngBase64) throw new Error("Missing Mousepad evidence");
-    fs.writeFileSync(path.join(artifacts, "unclassic-mousepad.png"), Buffer.from(mousepad.pngBase64, "base64"));
+    if (!scCapture.pngBase64) throw new Error("Missing Software Center evidence");
+    fs.writeFileSync(path.join(artifacts, "unclassic-software-center.png"), Buffer.from(scCapture.pngBase64, "base64"));
+
     await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
-    await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Mousepad did not return to Finder" });
+    await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Software Center did not return to Finder" });
+
+    await typeSdl3Text(vmId, "f", 200);
+    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x1f]);
+    const ffBounds = await browser.waitUntil(() => front("Firefox"), { timeout: 60_000, timeoutMsg: "Firefox shortcut did not open" });
+    const ffContent = box(ffBounds.left + 8, ffBounds.top + 8, ffBounds.right - 8, ffBounds.bottom - 24);
+    await browser.waitUntil(async () => inspectRgbaDiversity(await sampleGuestRegion(vmId, ffContent)).hasPixels,
+      { timeout: 60_000, timeoutMsg: "Firefox wrapper did not receive Linux pixels" });
+    const ffCapture = await captureSdl3FramePixels(vmId, {
+      cropBox640: box(ffBounds.left - 4, ffBounds.top - 20, ffBounds.right + 4, ffBounds.bottom + 4), includePng: true,
+    });
+    if (!ffCapture.pngBase64) throw new Error("Missing Firefox evidence");
+    fs.writeFileSync(path.join(artifacts, "unclassic-firefox.png"), Buffer.from(ffCapture.pngBase64, "base64"));
+    await sendSdl3KeyChord(vmId, [MAC_ADB_KEYCODES.command, 0x0c]);
+    await browser.waitUntil(async () => !!await front(), { timeout: 30_000, timeoutMsg: "Firefox did not return to Finder" });
     await shutDownFromLibrary("Shut down the UnClassic Mac");
     await browser.waitUntil(async () => (await (await libraryVmState()).getText()) === "Stopped", { timeout: 90_000 });
     await browser.waitUntil(() => managedExitEvidence(identity.log, 0) !== null, { timeout: 10_000 });
     expect(log()).toMatch(POWERDOWN_ACK);
     expect(managedEmulatorProcesses(vmDir)).toHaveLength(0);
-    await browser.waitUntil(() => !fs.existsSync(pair), { timeout: 15_000, timeoutMsg: "Gallery still attached after shutdown" });
-    fs.writeFileSync(path.join(artifacts, "unclassic-complete.json"), JSON.stringify({ vmId, started }));
+    await browser.waitUntil(() => !fs.existsSync(uc3Socket), { timeout: 15_000, timeoutMsg: "UnClassic supervisor socket still present after shutdown" });
+    fs.writeFileSync(path.join(artifacts, "unclassic-complete.json"), JSON.stringify({ vmId, started, runtimeDir }));
   });
 
   (phase === "launch-recovery" ? it : it.skip)("keeps an asynchronous launch failure actionable through Retry", async () => {

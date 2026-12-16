@@ -145,6 +145,10 @@ pub fn managed_runtime_dir_from(env_val: Option<&OsStr>) -> Option<PathBuf> {
 }
 
 pub fn managed_runtime_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(override_dir) = tests::current_managed_runtime_override() {
+        return override_dir;
+    }
     #[cfg(feature = "unclassic-dev")]
     {
         return managed_runtime_dir_from(std::env::var_os(UNCLASSIC_KIT_ENV).as_deref());
@@ -153,6 +157,10 @@ pub fn managed_runtime_dir() -> Option<PathBuf> {
     {
         managed_runtime_dir_from(None)
     }
+}
+
+fn check_dir_no_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
 }
 
 fn check_regular_no_symlink(path: &Path, need_exec: bool) -> bool {
@@ -176,23 +184,28 @@ fn check_regular_no_symlink(path: &Path, need_exec: bool) -> bool {
     }
 }
 
-/// Verify `<root>/uc-supervisor` and `<root>/debian/appliance.qcow2` exist without symlinks.
+/// Verify all required UnClassic runtime kit files exist as regular non-symlink files.
 pub fn managed_runtime_valid_in(root: &Path) -> bool {
-    let Ok(root_meta) = std::fs::symlink_metadata(root) else {
-        return false;
-    };
-    if !root_meta.file_type().is_dir() {
+    if !check_dir_no_symlink(root) {
         return false;
     }
     let deb = root.join("debian");
-    let Ok(deb_meta) = std::fs::symlink_metadata(&deb) else {
-        return false;
-    };
-    if !deb_meta.file_type().is_dir() {
+    let qemu = root.join("qemu");
+    let qemu_bin = qemu.join("bin");
+    if !check_dir_no_symlink(&deb)
+        || !check_dir_no_symlink(&qemu)
+        || !check_dir_no_symlink(&qemu_bin)
+    {
         return false;
     }
     check_regular_no_symlink(&root.join("uc-supervisor"), true)
+        && check_regular_no_symlink(&root.join("uc-egress"), true)
+        && check_regular_no_symlink(&root.join("UnClassic.dsk"), false)
         && check_regular_no_symlink(&deb.join("appliance.qcow2"), false)
+        && check_regular_no_symlink(&deb.join("vmlinuz"), false)
+        && check_regular_no_symlink(&deb.join("initrd.img"), false)
+        && check_regular_no_symlink(&deb.join("metadata.json"), false)
+        && check_regular_no_symlink(&qemu_bin.join("qemu-system-aarch64"), true)
 }
 
 /// Check whether optional libkrun 16 KiB runtime files exist without symlinks.
@@ -386,6 +399,9 @@ fn verify_extracted_runtime_tree(extracted_dir: &Path) -> Result<PathBuf, String
                 }
             }
         }
+    }
+    if !managed_runtime_valid_in(extracted_dir) {
+        return Err("Extracted UnClassic runtime is missing required runtime files.".into());
     }
     Ok(sup)
 }
@@ -664,10 +680,19 @@ pub fn install_unclassic_runtime_with_reporter<F: FnMut(RuntimeInstallProgress)>
     install_unclassic_runtime_with_progress(&manifest, &install_root, false, on_progress)
 }
 
-pub fn remove_unclassic_runtime_in(install_root: &Path) -> Result<(), String> {
+pub fn remove_unclassic_runtime_in_checked<F: FnOnce() -> bool>(
+    install_root: &Path,
+    has_active_unclassic_mac: F,
+) -> Result<(), String> {
     let _guard = runtime_install_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    if has_active_unclassic_mac() {
+        return Err(
+            "Shut down all running UnClassic Macs before removing the UnClassic Linux Runtime."
+                .into(),
+        );
+    }
     match std::fs::symlink_metadata(install_root) {
         Ok(meta) => {
             if meta.file_type().is_symlink() {
@@ -682,18 +707,68 @@ pub fn remove_unclassic_runtime_in(install_root: &Path) -> Result<(), String> {
     }
 }
 
-pub fn remove_unclassic_runtime() -> Result<(), String> {
+pub fn remove_unclassic_runtime_checked<F: FnOnce() -> bool>(
+    has_active_unclassic_mac: F,
+) -> Result<(), String> {
     let install_root = managed_runtime_dir()
         .ok_or_else(|| "Could not determine SheepStation's Application Support folder.".to_string())?;
-    remove_unclassic_runtime_in(&install_root)
+    remove_unclassic_runtime_in_checked(&install_root, has_active_unclassic_mac)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::ffi::OsString;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    thread_local! {
+        static TEST_MANAGED_RUNTIME_OVERRIDE: RefCell<Option<Option<PathBuf>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn current_managed_runtime_override() -> Option<Option<PathBuf>> {
+        TEST_MANAGED_RUNTIME_OVERRIDE.with(|cell| cell.borrow().clone())
+    }
+
+    pub(crate) fn test_with_managed_runtime_dir<R>(dir: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
+        struct Restore(Option<Option<PathBuf>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TEST_MANAGED_RUNTIME_OVERRIDE.with(|cell| {
+                    *cell.borrow_mut() = self.0.take();
+                });
+            }
+        }
+        let prev = TEST_MANAGED_RUNTIME_OVERRIDE.with(|cell| cell.replace(Some(dir)));
+        let _restore = Restore(prev);
+        f()
+    }
+
+    pub(crate) fn write_valid_runtime_kit(root: &Path) {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::create_dir_all(root.join("debian")).unwrap();
+        std::fs::create_dir_all(root.join("qemu/bin")).unwrap();
+        for (rel, body, exec) in [
+            ("uc-supervisor", b"#!/bin/sh\necho ok\n".as_slice(), true),
+            ("uc-egress", b"#!/bin/sh\necho ok\n".as_slice(), true),
+            ("UnClassic.dsk", b"HFSDSK".as_slice(), false),
+            ("debian/appliance.qcow2", b"QCOW2TEST".as_slice(), false),
+            ("debian/vmlinuz", b"VMLINUZ".as_slice(), false),
+            ("debian/initrd.img", b"INITRD".as_slice(), false),
+            ("debian/metadata.json", b"{}\n".as_slice(), false),
+            ("qemu/bin/qemu-system-aarch64", b"#!/bin/sh\necho qemu\n".as_slice(), true),
+        ] {
+            let p = root.join(rel);
+            std::fs::write(&p, body).unwrap();
+            #[cfg(unix)]
+            if exec {
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn bundled_manifest_parses_and_reports_gpl_metadata() {
@@ -749,11 +824,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("uc-rt-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let src = base.join("src");
-        std::fs::create_dir_all(src.join("debian")).unwrap();
-        std::fs::write(src.join("uc-supervisor"), b"#!/bin/sh\necho ok\n").unwrap();
-        std::fs::set_permissions(src.join("uc-supervisor"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        std::fs::write(src.join("debian/appliance.qcow2"), b"QCOW2TEST").unwrap();
+        write_valid_runtime_kit(&src);
         std::fs::write(src.join("COPYING"), b"GPLv2\n").unwrap();
 
         let tgz = base.join("rt.tar.gz");
@@ -762,7 +833,17 @@ mod tests {
             .arg(&tgz)
             .args(["-C"])
             .arg(&src)
-            .args(["uc-supervisor", "debian/appliance.qcow2", "COPYING"])
+            .args([
+                "uc-supervisor",
+                "uc-egress",
+                "UnClassic.dsk",
+                "debian/appliance.qcow2",
+                "debian/vmlinuz",
+                "debian/initrd.img",
+                "debian/metadata.json",
+                "qemu/bin/qemu-system-aarch64",
+                "COPYING",
+            ])
             .status()
             .unwrap();
         assert!(st.success());
@@ -829,10 +910,84 @@ mod tests {
         assert!(st_krun.backend_krun_available);
 
         // 3. Removal cleans directory cleanly.
-        remove_unclassic_runtime_in(&install_root).unwrap();
+        remove_unclassic_runtime_in_checked(&install_root, || false).unwrap();
         assert!(!install_root.exists());
 
         let _ = srv.join();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn managed_runtime_valid_in_requires_all_eight_files_and_rejects_symlinks() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("uc-rt-valid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let required = [
+            "uc-supervisor",
+            "uc-egress",
+            "UnClassic.dsk",
+            "debian/appliance.qcow2",
+            "debian/vmlinuz",
+            "debian/initrd.img",
+            "debian/metadata.json",
+            "qemu/bin/qemu-system-aarch64",
+        ];
+
+        for missing in required {
+            let kit = base.join("kit");
+            let _ = std::fs::remove_dir_all(&kit);
+            write_valid_runtime_kit(&kit);
+            assert!(managed_runtime_valid_in(&kit), "complete kit must be valid");
+            std::fs::remove_file(kit.join(missing)).unwrap();
+            assert!(
+                !managed_runtime_valid_in(&kit),
+                "missing {missing} must invalidate runtime kit"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            let kit = base.join("kit-symlink");
+            write_valid_runtime_kit(&kit);
+            let target = base.join("outside.bin");
+            std::fs::write(&target, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::remove_file(kit.join("uc-egress")).unwrap();
+            std::os::unix::fs::symlink(&target, kit.join("uc-egress")).unwrap();
+            assert!(!managed_runtime_valid_in(&kit), "symlinked uc-egress must be rejected");
+
+            let non_exec = base.join("kit-nonexec");
+            write_valid_runtime_kit(&non_exec);
+            std::fs::set_permissions(
+                non_exec.join("qemu/bin/qemu-system-aarch64"),
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
+            assert!(
+                !managed_runtime_valid_in(&non_exec),
+                "non-executable qemu-system-aarch64 must be rejected"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_unclassic_runtime_blocked_while_unclassic_mac_is_active() {
+        let base = std::env::temp_dir().join(format!("uc-rt-remove-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let kit = base.join("unclassic");
+        write_valid_runtime_kit(&kit);
+
+        let err = remove_unclassic_runtime_in_checked(&kit, || true).unwrap_err();
+        assert!(err.contains("Shut down all running UnClassic Macs"), "{err}");
+        assert!(managed_runtime_valid_in(&kit), "blocked removal must leave runtime intact");
+
+        remove_unclassic_runtime_in_checked(&kit, || false).unwrap();
+        assert!(!kit.exists(), "removal must succeed once no UnClassic Macs are active");
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

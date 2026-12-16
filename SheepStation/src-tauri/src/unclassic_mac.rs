@@ -1,6 +1,6 @@
 //! Per-Mac Linux runtime. Only SheepStation owns the Mac process, console,
 //! startup disk and boot transitions. The companion supplies disposable
-//! Gallery media and sockets, never a path to the Mac's writable disk.
+//! UnClassic volume media and sockets, never a path to the Mac's writable disk.
 use crate::vm;
 use serde::{Deserialize, Serialize};
 use std::process::Child;
@@ -42,6 +42,14 @@ pub(crate) async fn unclassic_availability(window: tauri::WebviewWindow) -> &'st
         }
     }
     "absent"
+}
+
+pub(crate) fn require_runtime_available() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if crate::unclassic_runtime::resolved_runtime_dir().is_some() {
+        return Ok(());
+    }
+    Err("UnClassic could not verify the installed Linux runtime. Install the UnClassic Linux Runtime in SheepStation Settings or turn off UnClassic.".into())
 }
 
 pub(crate) fn install() -> Result<Installation, String> {
@@ -441,6 +449,45 @@ pub(crate) fn attach_direct_runtime(
     Ok(dir)
 }
 
+pub(crate) fn open_supervisor_stderr_log(
+    runtime_dir: &std::path::Path,
+) -> Result<std::fs::File, String> {
+    let log_path = runtime_dir.join("uc-supervisor.log");
+    if let Ok(meta) = std::fs::symlink_metadata(&log_path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(format!(
+                "Refusing non-regular UnClassic supervisor log path '{}'",
+                log_path.display()
+            ));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(&log_path).map_err(|e| {
+        format!(
+            "Failed to open UnClassic supervisor log '{}': {e}",
+            log_path.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| {
+                format!(
+                    "Failed to set permissions on UnClassic supervisor log '{}': {e}",
+                    log_path.display()
+                )
+            })?;
+    }
+    Ok(file)
+}
+
 pub(crate) fn prepare(
     profile: &vm::VmProfile,
     vm_dir: &std::path::Path,
@@ -549,10 +596,11 @@ mod runtime {
                 cmd.env(name, value);
             }
         }
+        let stderr_log = open_supervisor_stderr_log(runtime_dir).map_err(|_| FAILURE)?;
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(stderr_log))
             .spawn()
             .map_err(|_| FAILURE)?;
         let stdout = child.stdout.take().expect("piped supervisor output");
@@ -648,8 +696,20 @@ mod tests {
         .unwrap()
     }
 
+    impl Session {
+        pub(crate) fn test_stub() -> Self {
+            Self {
+                child: None,
+                stdin: Arc::new(Mutex::new(None)),
+                alive: Arc::new(AtomicBool::new(false)),
+                token: "a".repeat(32),
+                apps_disk: None,
+            }
+        }
+    }
+
     #[test]
-    fn only_a_selected_installed_mac_with_a_free_drive_gets_gallery() {
+    fn only_a_selected_installed_mac_is_eligible_for_unclassic() {
         let mut mac = profile();
         assert_eq!(selected(&mac), None);
         let token = "b".repeat(32);
@@ -864,5 +924,41 @@ mod tests {
         ] {
             assert!(parse_approval_request(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn supervisor_stderr_log_creates_truncated_0600_file_and_rejects_symlink() {
+        use std::io::Write;
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = std::env::temp_dir().join(format!("uc-stderr-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let log_path = base.join("uc-supervisor.log");
+        std::fs::write(&log_path, b"stale diagnostic content").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let mut f = open_supervisor_stderr_log(&base).unwrap();
+        writeln!(f, "fresh line").unwrap();
+        drop(f);
+
+        assert_eq!(std::fs::read_to_string(&log_path).unwrap(), "fresh line\n");
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+
+            std::fs::remove_file(&log_path).unwrap();
+            let target = base.join("target.log");
+            std::fs::write(&target, b"do not touch").unwrap();
+            std::os::unix::fs::symlink(&target, &log_path).unwrap();
+            assert!(open_supervisor_stderr_log(&base).is_err());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "do not touch");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

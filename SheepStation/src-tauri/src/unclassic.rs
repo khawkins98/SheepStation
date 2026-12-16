@@ -29,10 +29,23 @@ pub(crate) async fn install_unclassic_runtime(
 #[tauri::command]
 pub(crate) async fn remove_unclassic_runtime(
     app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
 ) -> Result<crate::unclassic_runtime::RuntimeStatus, String> {
     use tauri::Emitter;
-    let status = tauri::async_runtime::spawn_blocking(|| {
-        crate::unclassic_runtime::remove_unclassic_runtime()?;
+    if state.has_active_unclassic_mac() {
+        return Err(
+            "Shut down all running UnClassic Macs before removing the UnClassic Linux Runtime."
+                .into(),
+        );
+    }
+    let app_for_check = app.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        crate::unclassic_runtime::remove_unclassic_runtime_checked(|| {
+            app_for_check
+                .try_state::<crate::AppState>()
+                .is_some_and(|st| st.has_active_unclassic_mac())
+        })?;
         Ok::<crate::unclassic_runtime::RuntimeStatus, String>(
             crate::unclassic_runtime::runtime_status(),
         )

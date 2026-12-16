@@ -24,7 +24,7 @@ export function unclassicStep(state: Setup): string {
     <p>Apple’s Classic let you run Mac OS 9 apps in Mac OS X. UnClassic flips that idea around. Run Linux apps like Firefox and Geany in Mac OS 9 windows.</p>
     <details class="assistant-unclassic-guide">
       <summary>Learn more about UnClassic</summary>
-      <p>SheepStation runs your Linux apps inside a managed Debian 13 virtual machine. Launch apps anytime from your UnClassic Apps disk or Gallery → Linux Applications in Finder.</p>
+      <p>SheepStation runs your Linux apps inside a managed Debian 13 virtual machine. Launch apps anytime from the UnClassic volume in Finder or from shortcuts copied onto your Mac startup disk.</p>
       <p><strong>Keeping your files</strong> — Save shared files onto your Mac startup disk, or keep Linux files in Linux Home inside the runtime. UnClassic starts lazily when you open a Linux app and stops automatically when idle.</p>
       <p>Use Software Center to add Flatpak apps from Flathub or remove shortcuts. Turning off UnClassic keeps your installed Linux runtime and Mac documents.</p>
     </details>`;

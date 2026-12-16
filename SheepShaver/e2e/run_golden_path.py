@@ -129,7 +129,7 @@ DEFAULT_STAGES: tuple[Stage, ...] = (
 # Only an explicitly provisioned test Mac has the private Linux runtime.
 # Keep the ordinary --all chain independent of optional installation media.
 STAGES = DEFAULT_STAGES + (
-    Stage("unclassic", "opt-in only, verify Calculator and Mousepad on an installed UnClassic Mac", "webview"),
+    Stage("unclassic", "opt-in only, verify UnClassic volume (Software Center and Firefox) on an installed UnClassic Mac", "webview"),
 )
 STAGE_NAMES = tuple(stage.name for stage in STAGES)
 

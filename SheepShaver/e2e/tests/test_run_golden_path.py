@@ -383,6 +383,8 @@ def test_console_phase_arms_passive_service_in_actual_app_environment(monkeypatc
 def test_unclassic_requires_a_fresh_completed_webview(tmp_path, monkeypatch):
     stage = _stage("unclassic")
     assert stage not in golden.DEFAULT_STAGES
+    assert "Software Center" in stage.summary and "Firefox" in stage.summary
+    assert "Calculator" not in stage.summary and "Mousepad" not in stage.summary
     assert "unclassic-dev" in golden.resume_hint(stage, tmp_path, tmp_path)
     monkeypatch.delenv("NS_UNCLASSIC_KIT", raising=False)
     with pytest.raises(SystemExit):

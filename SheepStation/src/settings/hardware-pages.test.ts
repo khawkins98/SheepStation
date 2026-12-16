@@ -358,6 +358,93 @@ describe("focused hardware editors", () => {
       expect(html).toContain("UnClassic requires an installed Mac OS 9.2.2 New World Mac");
       expect(hardwareSummary(ineligible, "unclassic", (p) => p, true)).toBe("Unavailable");
     }
+
+    // Previously installed-then-disabled UnClassic must NOT bypass eligibility, RAM, or runtime checks.
+    const disabledPreviously = { unclassic: { enabled: false, token: "t" } };
+    const disabledIneligible: VmProfile = {
+      ...installed922,
+      system_architecture: "newclassic",
+      ...disabledPreviously,
+    } as VmProfile;
+    expect(
+      renderHardwarePage(disabledIneligible, false, "unclassic", {
+        ...context,
+        unclassicRuntimeAvailable: true,
+      }),
+    ).not.toContain('id="setting-unclassic"');
+    expect(hardwareSummary(disabledIneligible, "unclassic", (p) => p, true)).toBe("Unavailable");
+
+    const disabledMissingRuntime: VmProfile = {
+      ...installed922,
+      ...disabledPreviously,
+    } as VmProfile;
+    expect(
+      renderHardwarePage(disabledMissingRuntime, false, "unclassic", {
+        ...context,
+        unclassicRuntimeAvailable: false,
+      }),
+    ).not.toContain('id="setting-unclassic"');
+    expect(hardwareSummary(disabledMissingRuntime, "unclassic", (p) => p, false)).toBe("Not installed");
+
+    const disabledLowRam: VmProfile = {
+      ...installed922,
+      ram_mb: 64,
+      ...disabledPreviously,
+    } as VmProfile;
+    expect(
+      renderHardwarePage(disabledLowRam, false, "unclassic", {
+        ...context,
+        unclassicRuntimeAvailable: true,
+      }),
+    ).not.toContain('id="setting-unclassic"');
+    expect(hardwareSummary(disabledLowRam, "unclassic", (p) => p, true)).toBe("Needs 128 MB");
+
+    // Enabled UnClassic with missing runtime or ineligible profile keeps toggle so user can turn it off,
+    // and explains the broken precondition explicitly.
+    const enabledMissingRuntime: VmProfile = {
+      ...installed922,
+      unclassic: { enabled: true, token: "t" },
+    } as VmProfile;
+    const enabledMissingHtml = renderHardwarePage(enabledMissingRuntime, false, "unclassic", {
+      ...context,
+      unclassicRuntimeAvailable: false,
+    });
+    expect(enabledMissingHtml).toMatch(/id="setting-unclassic"[^>]*checked/);
+    expect(enabledMissingHtml).toContain("UnClassic Linux Runtime is not installed");
+
+    // ATAPI slave slot contention: optical ISO or Exchange disk surfaces an explicit non-blocking notice.
+    const withOptical: VmProfile = {
+      ...enabledMissingRuntime,
+      runtime_optical_media: "/tmp/GliderPRO.iso",
+    };
+    const opticalNoticeHtml = renderHardwarePage(withOptical, false, "unclassic", {
+      ...context,
+      discLabelFor: () => "Glider PRO",
+      unclassicRuntimeAvailable: true,
+    });
+    expect(opticalNoticeHtml).toContain("data-unclassic-slot-notice");
+    expect(opticalNoticeHtml).toContain("Glider PRO");
+    expect(opticalNoticeHtml).toContain("Shortcuts copied onto your Mac startup disk still launch UnClassic normally");
+    expect(hardwareSummary(withOptical, "unclassic", (p) => p, true)).toBe("On · Slot in use");
+
+    const opticalPageHtml = renderHardwarePage(withOptical, false, "optical", {
+      ...context,
+      discLabelFor: () => "Glider PRO",
+      unclassicRuntimeAvailable: true,
+    });
+    expect(opticalPageHtml).toContain("data-unclassic-slot-notice");
+
+    const withExchange: VmProfile = {
+      ...enabledMissingRuntime,
+      exchange_disk: "/tmp/exchange.dsk",
+    };
+    const exchangeNoticeHtml = renderHardwarePage(withExchange, false, "unclassic", {
+      ...context,
+      unclassicRuntimeAvailable: true,
+    });
+    expect(exchangeNoticeHtml).toContain("data-unclassic-slot-notice");
+    expect(exchangeNoticeHtml).toContain("Exchange disk currently occupies the second disk slot");
+    expect(hardwareSummary(withExchange, "unclassic", (p) => p, true)).toBe("On · Slot in use");
   });
 
 });
