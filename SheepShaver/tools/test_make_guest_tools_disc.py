@@ -6,6 +6,7 @@ skipped, not passed) where hformat is missing, e.g. on a CI runner without the B
 import hashlib
 import importlib.util
 import json
+import copy
 import os
 import shutil
 import sys
@@ -216,7 +217,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 9)
+        self.assertEqual(MANIFEST["disc_version"], 10)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -329,7 +330,7 @@ class Manifest(unittest.TestCase):
             if "wizard_order" in component:
                 text = component["wizard_summary"]
                 self.assertIn("|" + text + "\r", index_text)
-                self.assertLessEqual(len(component["name"] + " - " + text), 64)
+                self.assertLessEqual(len(text), gt.WIZARD_SUMMARY_MAX)
         self.assertIn("ITEM|10|1|interactive|secure-web-certificate|", index_text)
         self.assertIn("ITEM|20|1|run|set-time-zone|Set Time Zone|Set Time Zone|Set Time Zone|-|",
                       index_text)
@@ -383,7 +384,19 @@ class Manifest(unittest.TestCase):
             self.assertIn(needle, str(cm.exception))
         bad(lambda m: m.update(schema="x/2"), "schema")
         bad(lambda m: m.update(disc_version=0), "disc_version")
-        for text in ("", "one|two", "bad\rrow", "x"*49, 3):
+        # Older launchers still append summaries to compact checkbox labels.
+        old = copy.deepcopy(MANIFEST)
+        old["disc_version"] = 9
+        for item in old["components"]:
+            if "wizard_summary" in item:
+                item["wizard_summary"] = "x" * 48
+        gt.validate_manifest(old)
+        old["components"][0]["wizard_summary"] += "x"
+        with self.assertRaisesRegex(gt.ManifestError, "wizard_summary"):
+            gt.validate_manifest(old)
+        old["disc_version"] = 10
+        gt.validate_manifest(old)
+        for text in ("", "one|two", "bad\rrow", "x"*(gt.WIZARD_SUMMARY_MAX+1), 3):
             bad(lambda m: m["components"][0].update(wizard_summary=text), "wizard_summary")
         bad(lambda m: m["components"].append(dict(m["components"][0])), "duplicate component")
         bad(lambda m: m["components"][0].update(folder="x" * 32), "31")

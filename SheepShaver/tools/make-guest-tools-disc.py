@@ -183,9 +183,12 @@ def validate_manifest(m):
             if not isinstance(c.get(key), str) or not c[key].strip():
                 raise ManifestError(f"{cid}: {key} is required")
         if "wizard_summary" in c:
+            # Disc 10 moves the summary into a wrapping detail pane. Older
+            # wizards append it to the checkbox label on a compact desktop.
+            limit = WIZARD_SUMMARY_MAX if disc_version >= 10 else 48
             summary = c["wizard_summary"]
             if (not isinstance(summary, str) or not summary or "wizard_order" not in c
-                    or summary != _sanitize_summary(summary, limit=48)):
+                    or summary != _sanitize_summary(summary, limit=limit)):
                 raise ManifestError(f"{cid}: expected a short printable wizard_summary")
         ver = c.get("version")
         if not isinstance(ver, int) or isinstance(ver, bool) or ver < 1:

@@ -4,9 +4,9 @@
  * Reads ":Guest Tools Index" (SHEEPSTATION-WIZARD/1) beside this application rather than
  * hardcoding any component list. Checks ":Secure Web Certificate:SheepStation CA.crt" when
  * an item declares applies_when "sheepssl-on" (default-unchecking and noting "(CA not ready)"
- * if empty/missing, never hiding any item). Presents one native Appearance Manager checklist
- * dialog, then runs each selected item in order ("run" waits cooperatively; "interactive"
- * yields and prompts Next / Skip / Stop Wizard) and concludes with a summary alert.
+ * if empty/missing, never hiding any item). Shows native selection and review pages,
+ * then runs each selected item in order ("run" waits cooperatively; "interactive"
+ * yields and prompts Next / Skip / Stop Wizard) and concludes with per-tool results.
  */
 #include "guest_tools_common.h"
 #include <stdio.h>
@@ -70,7 +70,6 @@ typedef struct {
     char applies_when[32];
     char summary[144];
     ControlHandle ctrl;
-    Rect summary_rect;
     ItemOutcome outcome;
 } WizardItem;
 
@@ -273,177 +272,214 @@ static void apply_applicability_hints(WizardManifest *m, short root_vref, long r
     }
 }
 
-static void draw_checklist_text(WindowPtr win, const WizardManifest *m, Boolean show_summaries)
+/* One layout for the entire manifest, including the 16-entry limit on a
+ * 640 x 480 Mac. Review and results use the same order as the launch loop. */
+enum { kChoose, kReview, kResults, kWidth = 564, kListTop = 67 };
+extern pascal SInt32 DrawThemePrimaryGroup(const Rect *, UInt32);
+extern pascal SInt32 DrawThemeFocusRect(const Rect *, Boolean);
+
+typedef struct {
+    WindowPtr window;
+    ControlHandle primary, secondary, back, defaults, clear;
+    WizardManifest *manifest;
+    short page, cursor, stride, bottom;
+    Boolean initial[kMaxWizardItems];
+    Boolean active, stopped, restart;
+} SetupView;
+
+static void caption(short x, short y, short w, short h, const char *text, Boolean large)
 {
-    Rect title_rect;
-    Rect sub_rect;
-    char sub_text[128];
-    const char *title = "Select the Guest Tools you want to set up:";
-    int i;
+    Rect r = {y, x, y+h, x+w};
+    UseThemeFont(large ? kThemeSystemFont : kThemeSmallSystemFont, kSmSystemScript);
+    TETextBox((Ptr)text, (long)strlen(text), &r, kTeJustLeft);
+}
 
-    title_rect.top = 12;
-    title_rect.left = 18;
-    title_rect.bottom = 30;
-    title_rect.right = win->portRect.right - 18;
+static int selected_count(const SetupView *v)
+{
+    int n = 0;
+    for (int i = 0; i < v->manifest->count; i++)
+        if (v->manifest->items[i].checked) n++;
+    return n;
+}
 
-    sub_rect.top = 31;
-    sub_rect.left = 18;
-    sub_rect.bottom = 48;
-    sub_rect.right = win->portRect.right - 18;
+static const char *outcome_name(const WizardItem *item)
+{
+    switch (item->outcome) {
+        case kOutcomeRan: return "Ran";
+        case kOutcomeFailed: return "Could not open";
+        default: return "Skipped";
+    }
+}
 
-    snprintf(sub_text, sizeof sub_text,
-             "Guest Tools disc version %ld. Each tool can also be opened from its folder.",
-             m->disc_version);
-
+static void draw_setup(const SetupView *v)
+{
+    const WizardManifest *m = v->manifest;
+    const WizardItem *focus = &m->items[v->cursor];
+    int selected = selected_count(v);
+    char text[144];
+    Rect icon = {11, 17, 43, 49};
+    Rect list = {56, 16, v->bottom, v->page == kChoose ? 296 : kWidth-16};
+    UInt32 state = v->active ? 1 : 0;
     ForeColor(blackColor);
-    UseThemeFont(kThemeSystemFont, kSmSystemScript);
-    TETextBox((Ptr)title, (long)strlen(title), &title_rect, kTeJustLeft);
+    PlotIconID(&icon, 0, 0, 128);
+    caption(60, 10, 360, 18, v->page == kChoose ? "Choose Guest Tools" :
+            v->page == kReview ? "Review your choices" :
+            v->stopped ? "Setup stopped" : "Setup results", true);
+    caption(60, 29, 484, 16, v->page == kChoose ?
+            "Use the arrow keys to read about a tool. Press Space to select it." :
+            v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
+            "Ran means the tool opened and returned, even if you canceled inside it.", false);
+    snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
+    caption(453, 12, 96, 16, text, false);
+    DrawThemePrimaryGroup(&list, state);
 
-    UseThemeFont(kThemeSmallSystemFont, kSmSystemScript);
-    TETextBox((Ptr)sub_text, (long)strlen(sub_text), &sub_rect, kTeJustLeft);
-
-    if (!show_summaries) return;
-
-    for (i = 0; i < m->count; i++) {
-        const WizardItem *item = &m->items[i];
-        if (item->summary[0] != '\0') {
-            TETextBox((Ptr)item->summary, (long)strlen(item->summary),
-                      &item->summary_rect, kTeJustLeft);
-        }
-    }
-}
-
-static void build_checkbox_title(const WizardItem *item, Boolean inline_summary, Str255 out_pstr)
-{
-    char buf[256];
-    if (inline_summary && item->summary[0] != '\0') {
-        snprintf(buf, sizeof buf, "%s%s - %s",
-                 item->name,
-                 item->ca_not_ready ? " (CA not ready)" : "",
-                 item->summary);
+    if (v->page == kChoose) {
+        Rect pane = {56, 308, v->bottom, kWidth-16};
+        short y = kListTop + v->cursor * v->stride;
+        Rect ring = {y, 27, y+18, 285};
+        DrawThemeFocusRect(&ring, v->active);
+        DrawThemePrimaryGroup(&pane, state);
+        caption(322, 69, 212, 36, focus->name, true);
+        caption(322, 98, 212, 83, focus->summary, false);
+        caption(322, 188, 212, 19, "During setup", true);
+        caption(322, 210, 212, 60, focus->mode == kModeInteractive ?
+                "Finish in the tool, then return to Setup to continue or skip it." :
+                "Setup waits for the tool to close before opening the next one.", false);
+        snprintf(text, sizeof text, "Open later from the %s folder on the disc.", focus->folder);
+        const char *hint = focus->ca_not_ready ? "Certificate not ready. Check SheepSSL on the host." :
+            (!strcmp(focus->id, "hibernate") || !strcmp(focus->id, "webcam")) ?
+            "A system extension may require a restart." :
+            text;
+        caption(322, 277, 212, 51, hint, false);
     } else {
-        snprintf(buf, sizeof buf, "%s%s",
-                 item->name,
-                 item->ca_not_ready ? " (CA not ready)" : "");
-    }
-    gt_cstr_to_pstr(buf, out_pstr);
-}
-
-static void flash_button(ControlHandle btn)
-{
-    long ticks = 0;
-    HiliteControl(btn, inButton);
-    Delay(6, &ticks);
-    HiliteControl(btn, 0);
-}
-
-static Boolean run_checklist_dialog(WizardManifest *m)
-{
-    const short win_w = 520;
-    const short list_top = 56;
-    const short btn_area = 48;
-    const Rect scr = qd.screenBits.bounds;
-    const short scr_w = (short)(scr.right - scr.left);
-    const short scr_h = (short)(scr.bottom - scr.top);
-    const short max_win_h = (short)(scr_h - 64);
-    short row_stride = 48;
-    short summary_h = 26;
-    Boolean show_summaries = true;
-    short win_h;
-    short win_left;
-    short win_top;
-    Rect win_rect;
-    WindowPtr win = NULL;
-    ControlHandle root_ctrl = NULL;
-    ControlHandle ok_btn = NULL;
-    ControlHandle cancel_btn = NULL;
-    Boolean is_default = true;
-    Boolean is_active = true;
-    Boolean accepted = false;
-    Boolean done = false;
-    short btn_top;
-    Rect ok_rect;
-    Rect cancel_rect;
-    int i;
-
-    if (list_top + m->count * row_stride + btn_area > max_win_h) {
-        short avail = (short)(max_win_h - list_top - btn_area);
-        short fit_stride = (short)(avail / m->count);
-        if (fit_stride >= 34) {
-            row_stride = fit_stride;
-            summary_h = (short)(row_stride - 20);
-        } else {
-            row_stride = (fit_stride >= 22) ? fit_stride : 22;
-            summary_h = 0;
-            show_summaries = false;
+        int row = 0;
+        for (int i = 0; i < m->count; i++) {
+            const WizardItem *item = &m->items[i];
+            if (!item->checked) continue;
+            short y = kListTop + row * v->stride;
+            snprintf(text, sizeof text, "%d.", ++row);
+            caption(30, y+2, 26, 16, text, false);
+            caption(59, y, 298, 18, item->name, true);
+            caption(366, y+2, 170, 16, v->page == kResults ? outcome_name(item) :
+                    item->ca_not_ready ? "Certificate not ready" :
+                    item->mode == kModeInteractive ? "Follow the prompts" : "Wait for tool to close", false);
         }
     }
+    if (v->page == kResults)
+        caption(18, v->bottom+16, 317, 32, v->restart ?
+                "Restart once to apply changes." : "You can open tools again from the disc.", false);
+    else {
+        snprintf(text, sizeof text, "%d of %d selected", selected, m->count);
+        caption(18, v->bottom+18, 126, 18, text, false);
+    }
+}
 
-    btn_top = (short)(list_top + m->count * row_stride + 10);
-    win_h = (short)(btn_top + 36);
-    win_left = (short)(scr.left + (scr_w - win_w) / 2);
-    win_top = (short)(scr.top + 20 + (scr_h - 20 - win_h) / 2);
-    if (win_top < scr.top + 42) win_top = (short)(scr.top + 42);
+static void refresh_setup(SetupView *v)
+{
+    Boolean choose = v->page == kChoose;
+    Boolean results = v->page == kResults;
+    SetPort(v->window);
+    short bottom = v->manifest->count > 12 ? 364 : 340;
+    if (!choose) {
+        int rows = selected_count(v);
+        bottom = kListTop + (rows < 2 ? 2 : rows) * v->stride + 10;
+    }
+    if (bottom != v->bottom) {
+        // Keep short runs compact. Move the controls together so Back can
+        // restore the full list without losing any of the user's choices.
+        v->bottom = bottom;
+        SizeWindow(v->window, kWidth, bottom+49, true);
+        MoveControl(v->back, 240, bottom+13);
+        MoveControl(v->secondary, 344, bottom+13);
+        MoveControl(v->primary, 448, bottom+13);
+    }
+    for (int i = 0; i < v->manifest->count; i++) {
+        WizardItem *item = &v->manifest->items[i];
+        if (choose) {
+            SetControlValue(item->ctrl, item->checked);
+            ShowControl(item->ctrl);
+        } else if (item->ctrl) HideControl(item->ctrl);
+    }
+    if (choose) {
+        ShowControl(v->defaults);
+        ShowControl(v->clear);
+    } else {
+        HideControl(v->defaults);
+        HideControl(v->clear);
+    }
+    ShowControl(v->primary);
+    if (v->page == kReview) ShowControl(v->back); else HideControl(v->back);
+    if (!results || v->restart) ShowControl(v->secondary); else HideControl(v->secondary);
+    HiliteControl(v->primary, choose && !selected_count(v) ? 255 : 0);
+    SetControlTitle(v->primary, (ConstStringPtr)(choose ? "\pReview..." :
+        !results ? "\pRun Tools" : v->restart ? "\pLater" : "\pDone"));
+    InvalRect(&v->window->portRect);
+}
 
-    win_rect.top = win_top;
-    win_rect.left = win_left;
-    win_rect.bottom = (short)(win_top + win_h);
-    win_rect.right = (short)(win_left + win_w);
+static ControlHandle setup_button(WindowPtr win, short x, short y, short width, ConstStringPtr title)
+{
+    Rect r = {y, x, y+22, x+width};
+    return NewControl(win, &r, title, false, 0, 0, 1, pushButProc, 0);
+}
 
-    win = NewCWindow(NULL, &win_rect, "\pSetup Guest Tools", false,
-                     movableDBoxProc, (WindowPtr)-1L, false, 0);
-    if (win == NULL) return false;
-
+/* True means run the reviewed selection, or an explicit mouse click on
+ * Restart on the results page. Return always means Later on that page. */
+static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Boolean restart)
+{
+    const Rect scr = qd.screenBits.bounds;
+    SetupView view = {0}, *v = &view;
+    v->manifest = m;
+    v->page = results ? kResults : kChoose;
+    v->active = true;
+    v->restart = restart;
+    v->stopped = stopped;
+    v->stride = m->count <= 12 ? 22 : 288 / m->count;
+    v->bottom = 340;
+    if (m->count > 12) v->bottom = 364;
+    short height = v->bottom + 49;
+    short x = scr.left + (scr.right-scr.left-kWidth)/2;
+    short y = scr.top + 42 + (scr.bottom-scr.top-height-64)/2;
+    Rect bounds = {y,x,y+height,x+kWidth};
+    WindowPtr win = NewCWindow(NULL, &bounds, "\pSetup Guest Tools", false,
+                                movableDBoxProc, (WindowPtr)-1L, false, 0);
+    if (!win) goto failed;
+    v->window = win;
     SetPort(win);
     SetThemeWindowBackground(win, kThemeBrushDialogBackgroundActive, false);
-    if (CreateRootControl(win, &root_ctrl) != noErr) {
-        root_ctrl = NULL;
+    ControlHandle root_ctrl = NULL;
+    if (CreateRootControl(win, &root_ctrl) != noErr) goto failed;
+    if (!results) {
+        for (int i = 0; i < m->count; i++) {
+            WizardItem *item = &m->items[i];
+            short top = kListTop + v->stride * i;
+            Rect r = {top,28,top+18,284};
+            Str255 title;
+            char label[96];
+            snprintf(label, sizeof label, "%s%s", item->name, item->ca_not_ready ? " (CA not ready)" : "");
+            gt_cstr_to_pstr(label, title);
+            v->initial[i] = item->checked;
+            item->ctrl = NewControl(win, &r, title, false, item->checked, 0, 1, checkBoxProc, i);
+            if (!item->ctrl) goto failed;
+        }
     }
-
-    for (i = 0; i < m->count; i++) {
-        WizardItem *item = &m->items[i];
-        Rect cb_rect;
-        Str255 cb_title;
-        short top = (short)(list_top + i * row_stride);
-
-        cb_rect.top = top;
-        cb_rect.left = 18;
-        cb_rect.bottom = (short)(top + 18);
-        cb_rect.right = (short)(win_w - 18);
-
-        item->summary_rect.top = (short)(top + 19);
-        item->summary_rect.left = 38;
-        item->summary_rect.bottom = (short)(top + 19 + summary_h);
-        item->summary_rect.right = (short)(win_w - 18);
-
-        build_checkbox_title(item, !show_summaries, cb_title);
-        item->ctrl = NewControl(win, &cb_rect, cb_title, true,
-                                item->checked ? 1 : 0, 0, 1, checkBoxProc, (long)i);
-    }
-
-    cancel_rect.top = btn_top;
-    cancel_rect.left = (short)(win_w - 198);
-    cancel_rect.bottom = (short)(btn_top + 22);
-    cancel_rect.right = (short)(win_w - 114);
-    cancel_btn = NewControl(win, &cancel_rect, "\pCancel", true, 0, 0, 1, pushButProc, 0);
-
-    ok_rect.top = btn_top;
-    ok_rect.left = (short)(win_w - 102);
-    ok_rect.bottom = (short)(btn_top + 22);
-    ok_rect.right = (short)(win_w - 18);
-    ok_btn = NewControl(win, &ok_rect, "\pContinue", true, 0, 0, 1, pushButProc, 0);
-    if (ok_btn != NULL) {
-        SetControlData(ok_btn, kControlEntireControl, kControlPushButtonDefaultTag,
-                       sizeof is_default, &is_default);
-    }
-
+    short buttons = v->bottom + 13;
+    v->defaults = setup_button(win, 133, buttons, 100, "\pDefaults");
+    v->clear = setup_button(win, 243, buttons, 86, "\pClear All");
+    v->back = setup_button(win, 240, buttons, 88, "\pBack");
+    v->secondary = setup_button(win, 344, buttons, 92, results ? "\pRestart" : "\pCancel");
+    v->primary = setup_button(win, 448, buttons, 100, "\pReview...");
+    if (!v->primary || !v->secondary || !v->back || !v->defaults || !v->clear) goto failed;
+    Boolean is_default = true;
+    SetControlData(v->primary, kControlEntireControl, kControlPushButtonDefaultTag,
+                   sizeof is_default, &is_default);
+    refresh_setup(v);
     ShowWindow(win);
     SelectWindow(win);
-
+    Boolean accepted = false, done = false;
     while (!done) {
         EventRecord ev;
+        ControlHandle pressed = NULL;
         if (!WaitNextEvent(everyEvent, &ev, 30, NULL)) continue;
-
         switch (ev.what) {
             case mouseDown: {
                 WindowPtr hit_win = NULL;
@@ -473,32 +509,25 @@ static Boolean run_checklist_dialog(WizardManifest *m)
                     SetPort(win);
                     GlobalToLocal(&local_pt);
                     cpart = FindControl(local_pt, win, &ctrl);
-                    if (ctrl != NULL && cpart != 0 && TrackControl(ctrl, local_pt, NULL) != 0) {
-                        if (ctrl == ok_btn) {
-                            accepted = true;
-                            done = true;
-                        } else if (ctrl == cancel_btn) {
-                            accepted = false;
-                            done = true;
-                        } else {
-                            SetControlValue(ctrl, 1 - GetControlValue(ctrl));
-                        }
-                    }
+                    if (ctrl && cpart && TrackControl(ctrl, local_pt, NULL))
+                        pressed = ctrl;
                 }
                 break;
             }
             case keyDown:
             case autoKey: {
-                unsigned char ch = (unsigned char)(ev.message & charCodeMask);
-                if (ch == 0x0D || ch == 0x03) {
-                    if (ok_btn != NULL) flash_button(ok_btn);
-                    accepted = true;
-                    done = true;
-                } else if (ch == 0x1B || (ch == '.' && (ev.modifiers & cmdKey) != 0)) {
-                    if (cancel_btn != NULL) flash_button(cancel_btn);
-                    accepted = false;
-                    done = true;
-                }
+                unsigned char ch = ev.message & charCodeMask;
+                if (ch == 0x1B || (ch == '.' && (ev.modifiers & cmdKey))) {
+                    if (ev.what == keyDown) done = true;
+                } else if (ch == 13 || ch == 3) {
+                    if (ev.what == keyDown && selected_count(v)) pressed = v->primary;
+                } else if (v->page == kChoose && !(ev.modifiers & cmdKey)) {
+                    if (ch == ' ' && ev.what == keyDown) pressed = m->items[v->cursor].ctrl;
+                    if (ch == 30 || ch == 31) {
+                        v->cursor = (v->cursor + (ch == 30 ? m->count-1 : 1)) % m->count;
+                        InvalRect(&win->portRect);
+                    }
+                } else if (v->page == kReview && ch == 28) pressed = v->back;
                 break;
             }
             case updateEvt:
@@ -506,42 +535,57 @@ static Boolean run_checklist_dialog(WizardManifest *m)
                     BeginUpdate(win);
                     SetPort(win);
                     EraseRect(&win->portRect);
-                    draw_checklist_text(win, m, show_summaries);
+                    draw_setup(v);
                     UpdateControls(win, win->visRgn);
                     EndUpdate(win);
                 }
                 break;
             case activateEvt:
                 if ((WindowPtr)ev.message == win) {
-                    Boolean active = (ev.modifiers & activeFlag) != 0;
-                    if (active != is_active) {
-                        is_active = active;
-                        SetPort(win);
-                        SetThemeWindowBackground(win,
-                            active ? kThemeBrushDialogBackgroundActive
-                                   : kThemeBrushDialogBackgroundInactive,
-                            true);
-                        if (root_ctrl != NULL) {
-                            if (active) ActivateControl(root_ctrl);
-                            else DeactivateControl(root_ctrl);
-                        }
+                    v->active = (ev.modifiers & activeFlag) != 0;
+                    SetPort(win);
+                    SetThemeWindowBackground(win, v->active ? kThemeBrushDialogBackgroundActive :
+                                             kThemeBrushDialogBackgroundInactive, true);
+                    if (root_ctrl) {
+                        if (v->active) ActivateControl(root_ctrl);
+                        else DeactivateControl(root_ctrl);
                     }
+                    if (v->active) refresh_setup(v);
                 }
                 break;
-            default:
-                break;
         }
-    }
-
-    for (i = 0; i < m->count; i++) {
-        if (m->items[i].ctrl != NULL) {
-            m->items[i].checked = (GetControlValue(m->items[i].ctrl) != 0);
+        if (!pressed) continue;
+        if (pressed == v->primary) {
+            if (v->page == kChoose && selected_count(v)) v->page = kReview;
+            else if (v->page != kChoose) {
+                accepted = v->page == kReview;
+                done = true;
+            }
+        } else if (pressed == v->secondary) {
+            accepted = results && restart;
+            done = true;
+        } else if (pressed == v->back) v->page = kChoose;
+        else if (pressed == v->defaults || pressed == v->clear) {
+            for (int i = 0; i < m->count; i++) m->items[i].checked = pressed == v->defaults && v->initial[i];
+        } else if (v->page == kChoose) {
+            for (int i = 0; i < m->count; i++) {
+                if (pressed == m->items[i].ctrl) {
+                    v->cursor = i;
+                    m->items[i].checked = !m->items[i].checked;
+                    break;
+                }
+            }
         }
-        m->items[i].ctrl = NULL;
+        if (!done) refresh_setup(v);
     }
-
+    for (int i = 0; i < m->count; i++) m->items[i].ctrl = NULL;
     DisposeWindow(win);
     return accepted;
+failed:
+    if (win) DisposeWindow(win);
+    gt_alert(kAlertStopAlert, "\pNot enough memory to display Guest Tools.",
+             "\pClose other applications and try again.");
+    return false;
 }
 
 static void bring_self_to_front(void)
@@ -729,81 +773,6 @@ static SInt16 prompt_interactive_step(const char *item_name)
     return item;
 }
 
-static void append_outcome_group(char *dst, size_t cap, const char *label,
-                                 const WizardManifest *m, ItemOutcome target, Boolean *has_any)
-{
-    int i;
-    Boolean first = true;
-    size_t len = strlen(dst);
-
-    for (i = 0; i < m->count; i++) {
-        if (m->items[i].outcome != target) continue;
-        if (first) {
-            if (*has_any && len + 1 < cap) {
-                dst[len++] = '\r';
-                dst[len] = '\0';
-            }
-            if (len + strlen(label) + 2 < cap) {
-                len += (size_t)snprintf(dst + len, cap - len, "%s: ", label);
-            }
-            *has_any = true;
-            first = false;
-        } else if (len + 2 < cap) {
-            len += (size_t)snprintf(dst + len, cap - len, ", ");
-        }
-
-        if (len + strlen(m->items[i].name) < cap - 4) {
-            len += (size_t)snprintf(dst + len, cap - len, "%s", m->items[i].name);
-        } else if (len + 3 < cap && (len < 3 || strcmp(dst + len - 3, "...") != 0)) {
-            snprintf(dst + len, cap - len, "...");
-            len = strlen(dst);
-            break;
-        }
-    }
-}
-
-static void show_summary_alert(const WizardManifest *m, Boolean stopped_early)
-{
-    char expl_c[256];
-    Str255 expl_p;
-    Boolean has_any = false;
-
-    expl_c[0] = '\0';
-    /* Space in the alert is limited. Prioritize failures over a long list
-     * of child launches. A child exiting does not establish installation. */
-    append_outcome_group(expl_c, sizeof expl_c, "Could not open", m, kOutcomeFailed, &has_any);
-    append_outcome_group(expl_c, sizeof expl_c, "Skipped", m, kOutcomeSkipped, &has_any);
-    append_outcome_group(expl_c, sizeof expl_c, "Ran", m, kOutcomeRan, &has_any);
-    if (!has_any) {
-        snprintf(expl_c, sizeof expl_c, "No tools were selected.");
-    }
-    gt_cstr_to_pstr(expl_c, expl_p);
-
-    bring_self_to_front();
-    if (restart_pending) {
-        /* Return selects Later. Restart is a separate, explicit action. */
-        AlertStdAlertParamRec p;
-        SInt16 hit = 0;
-        memset(&p, 0, sizeof p);
-        p.defaultText = "\pLater";
-        p.otherText = "\pRestart";
-        p.defaultButton = kAlertStdAlertOKButton;
-        if (StandardAlert(kAlertNoteAlert,
-                          stopped_early ? (ConstStringPtr)"\pSetup stopped. Restart once to apply changes."
-                                        : (ConstStringPtr)"\pSetup finished. Restart once to apply changes.",
-                          expl_p, &p, &hit) != noErr) {
-            gt_alert(kAlertNoteAlert, "\pRestart later from the Finder's Special menu.", expl_p);
-        } else if (hit == kAlertStdAlertOtherButton) {
-            request_finder_restart();
-        }
-        return;
-    }
-    gt_alert(kAlertPlainAlert,
-             stopped_early ? (ConstStringPtr) "\pSetup Guest Tools stopped."
-                           : (ConstStringPtr) "\pSetup Guest Tools finished.",
-             expl_p);
-}
-
 int main(void)
 {
     FSSpec idx_spec;
@@ -840,7 +809,7 @@ int main(void)
 
     apply_applicability_hints(&manifest, root_vref, root_dir, first_start);
 
-    if (!run_checklist_dialog(&manifest)) {
+    if (!run_setup(&manifest, false, false, false)) {
         return 0;
     }
 
@@ -919,6 +888,7 @@ int main(void)
         }
     }
 
-    show_summary_alert(&manifest, stopped_early);
+    bring_self_to_front();
+    if (run_setup(&manifest, true, stopped_early, restart_pending)) request_finder_restart();
     return 0;
 }
