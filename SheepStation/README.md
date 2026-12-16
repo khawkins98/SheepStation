@@ -179,10 +179,17 @@ it; restore transactionally through Recovery rather than copying over `system.ds
 
 Use **Insert Disc…** in the Console or **Mac Settings → CD/DVD** to attach a read-only disc image
 through the normal ATAPI path (persisted across starts; separate from the repair-installer ISO and
-writable `system.dsk`). To eject while running, first select the CD in Finder and choose
-**Special → Eject** (Command-E), wait for its desktop icon to vanish, then click **Eject Disc** in
-SheepStation so Mac OS releases the volume before the host closes it. When stopped, **Eject Disc**
-clears the selection immediately. If VM creation succeeds but launch fails, use **Retry Start** or
+writable `system.dsk`). To swap discs, quit any app running from the CD and select
+the CD in Finder. Press **Command-Y** (Put Away) and wait for its icon to disappear and
+the host drive to show empty. Then insert the next disc. When stopped, **Eject Disc**
+clears the selection immediately.
+
+Use **Force Eject** only for a stuck disc. Forcing out a mounted CD can leave a stale
+desktop icon or cause a read error. If Mac OS asks to initialize a replacement CD,
+choose **Eject**. Clear the old icon in Finder before trying again. If it persists,
+shut down the Mac, clear the drive and start again.
+
+If VM creation succeeds but launch fails, use **Retry Start** or
 **Review Media**.
 
 ### Guest Tools

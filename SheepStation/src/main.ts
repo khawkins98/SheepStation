@@ -7708,18 +7708,31 @@ async function handleAction(e: Event) {
 
     case "eject-runtime-optical": {
       if (!id) break;
-      if (runningVmIds.has(id) && !await askConfirm({
-        id: "force-eject-confirm",
-        title: "Force the Disc Out?",
-        confirmLabel: "Force Eject",
-        opener: target,
-        busy: () => storageBusy,
-        body: `
-          <p>SheepStation normally releases the disc by itself when you eject it in Mac OS.</p>
-          <p class="ss-text-muted">Do this only if the disc is stuck.</p>`,
-      })) break;
+      const expectedPath = vms.find((vm) => vm.id === id)?.runtime_optical_media;
+      if (!expectedPath) break;
       try {
-        await invoke("eject_runtime_optical", { id });
+        const live = runningVmIds.has(id);
+        const run = live
+          ? (await invoke<Record<string, { runId: number }>>("get_vm_launch_times"))[id]
+          : undefined;
+        if (live && !run) throw new Error("The Mac stopped. Check the drive and try again.");
+        if (live && !await askConfirm({
+          id: "force-eject-confirm",
+          title: "Force the Disc Out?",
+          confirmLabel: "Force Eject",
+          cancelLabel: "Keep Disc",
+          destructive: true,
+          opener: target,
+          busy: () => storageBusy,
+          body: `
+            <p>Quit any app running from the CD. Select the CD in Finder and press
+            <strong>Command-Y</strong> (Put Away). Wait for its icon to disappear
+            before inserting another disc.</p>
+            <p class="ss-text-muted">Use Force Eject only for a stuck disc.
+            Mac OS may still show the old CD or report a read error.</p>`,
+        })) break;
+        // A different Mac session or disc can take over while the question is open.
+        await invoke("eject_runtime_optical", { id, expectedPath, expectedRunId: run?.runId });
         vms = await loadVms();
         await emit("vm-updated", { id });
         showToast("Disc ejected", "success");

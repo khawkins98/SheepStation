@@ -2046,15 +2046,9 @@ describe("SheepStation packaged WebView", () => {
         && /^[0-9a-f]{64}\.img$/.test(path.basename(stagedReal));
       expect({ stagedMedia: stagedReal, iso, stagedCopyInserted }).toEqual(
         { stagedMedia: stagedReal, iso, stagedCopyInserted: true });
-      const stagedChecksum = spawnSync("shasum", ["-a", "256", stagedReal], { encoding: "utf8" }).stdout.split(/\s+/)[0];
-      expect(stagedChecksum).toBe(sourceChecksum);
-      await waitForGuestPixels(vmId, 45_000);
-      await expect($('[data-device-activity="optical"]')).toHaveText(expect.stringContaining(discTitle));
-      // The picker is one-shot scaffolding. Leaving it registered makes the
-      // Tauri service propagate a stale mock while the Console is destroyed at
-      // graceful shutdown, which can fail the harness after the product action
-      // has already succeeded.
-      await browser.tauri.restoreAllMocks();
+      // Hashing the staged CD can outlast the entire 750 ms read pulse.
+      // Observe the live indicator first, then verify the same staged path
+      // before navigating Finder or issuing any eject.
       let opticalActivityEvidence = { events: 0, label: "", active: false, activeColor: "", accentColor: "" };
       await browser.waitUntil(async () => {
         opticalActivityEvidence = await browser.execute(() => {
@@ -2094,6 +2088,15 @@ describe("SheepStation packaged WebView", () => {
       // trip can correctly observe Idle and must not rewrite that real pulse as
       // a color failure; class, label, count, and colors are captured together.
       expect(opticalActivityEvidence.activeColor).toBe(opticalActivityEvidence.accentColor);
+      const stagedChecksum = spawnSync("shasum", ["-a", "256", stagedReal], { encoding: "utf8" }).stdout.split(/\s+/)[0];
+      expect(stagedChecksum).toBe(sourceChecksum);
+      await waitForGuestPixels(vmId, 45_000);
+      await expect($('[data-device-activity="optical"]')).toHaveText(expect.stringContaining(discTitle));
+      // The picker is one-shot scaffolding. Leaving it registered makes the
+      // Tauri service propagate a stale mock while the Console is destroyed at
+      // graceful shutdown, which can fail the harness after the product action
+      // has already succeeded.
+      await browser.tauri.restoreAllMocks();
       await browser.waitUntil(async () => {
         const guestAfterInsert = fs.readFileSync(activeLog, "utf8").slice(mountGuestLogStart);
         return /\[APP\] frontApp='Finder'.*title='Mac OS 9\.2\.2'/.test(guestAfterInsert);
@@ -2354,6 +2357,8 @@ describe("SheepStation packaged WebView", () => {
       await waitForFreshDisplayed("#force-eject-confirm");
       expect(await freshText("#force-eject-confirm-title")).toContain("Force the Disc Out?");
       expect(await freshText('#force-eject-confirm [data-modal="confirm"]')).toContain("Force Eject");
+      expect(await freshText("#force-eject-confirm")).toContain("Command-Y");
+      await expect($('#force-eject-confirm [data-modal="cancel"]')).toBeFocused();
       await freshClick('#force-eject-confirm [data-modal="cancel"]');
       await $("#force-eject-confirm").waitForDisplayed({ reverse: true });
       await browser.pause(250);
