@@ -2943,9 +2943,33 @@ fn prepare_guest_tools_disc() -> Result<guest_tools::EnsuredDisc, String> {
     guest_tools::ensure_disc(&bundle, &guest_tools_disc_dir(), &inputs, &staged_images_in_use())
 }
 
+fn check_eject_selection(
+    expected_path: &str,
+    expected_run: Option<u64>,
+    mounted_path: Option<&str>,
+    current_run: Option<u64>,
+) -> Result<(), String> {
+    if mounted_path != Some(expected_path) || current_run != expected_run {
+        return Err("The disc or Mac session changed. Check the drive before ejecting.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-fn eject_runtime_optical(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+fn eject_runtime_optical(
+    id: String,
+    expected_path: Option<String>,
+    expected_run_id: Option<u64>,
+    state: State<AppState>,
+) -> Result<VmProfile, String> {
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    // Manual selections carry the disc and launch shown before confirmation.
+    // The guest's own ATAPI eject notification does not ask a question.
+    if let Some(expected) = expected_path {
+        let profile = vm::get_profile(&id)?;
+        let current = running.get(&id).map(|vm| vm.run_id.load(Ordering::Acquire));
+        check_eject_selection(&expected, expected_run_id, profile.runtime_optical_media.as_deref(), current)?;
+    }
     if running.contains_key(&id) {
         ensure_rpc(&mut running, &id)?;
         let client = running.get_mut(&id).unwrap().rpc.as_mut().unwrap();
@@ -11809,6 +11833,18 @@ mod main_tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn manual_ejection_belongs_to_the_selected_disc_and_session() {
+        use super::check_eject_selection as check;
+        assert!(check("a", None, Some("a"), None).is_ok());
+        assert!(check("a", Some(7), Some("a"), Some(7)).is_ok());
+        assert!(check("a", Some(7), Some("b"), Some(7)).is_err());
+        assert!(check("a", Some(7), None, Some(7)).is_err());
+        assert!(check("a", Some(7), Some("a"), Some(8)).is_err());
+        assert!(check("a", Some(7), Some("a"), None).is_err());
+        assert!(check("a", None, Some("a"), Some(8)).is_err());
     }
 
     #[test]
