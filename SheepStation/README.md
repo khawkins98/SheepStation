@@ -148,7 +148,8 @@ Default Display afterward stays sticky.
 3. If prompted, initialize the disk in **Utilities → Drive Setup**, run **Install Mac OS**, and
    finish Setup (click **Continue** if the in-app Help driver-update notice appears).
 4. Choose **Special → Shut Down** inside Mac OS, then in SheepStation choose **Eject Installer
-   CD…** (or **Actions → Finish Installation…**) → **Eject CD & Start Mac**.
+   CD…** (or **Actions → Finish Installation…**). To set up Guest Tools on this startup,
+   select **Start Guest Tools setup when Finder opens** if offered. Choose **Eject CD & Start Mac**.
 5. Mac OS 9.2.2 boots from its new disk and shows **Installation complete** at the Finder desktop.
    Use **Boot Installer Again** to repair or **Locate Installer ISO…** if the ISO moved.
 
@@ -192,22 +193,98 @@ shut down the Mac, clear the drive and start again.
 If VM creation succeeds but launch fails, use **Retry Start** or
 **Review Media**.
 
+### Recommended applications
+
+In **Finish Installation**, **Start without extras** is selected by default. Choose one disc
+for this startup. You can insert another later after ejecting the first.
+
+1. For a new Mac OS 9.2.2 installation with separate disks and Shared Folders disconnected,
+   select **Choose recommended applications…**, then **Eject CD & Start Mac**.
+2. When Finder opens, choose a trusted local `Sheep Updates.dsk` or the matching
+   `Sheep Updates-<catalog hash>.dsk` from your private feed builder. Cancel to skip.
+   You can also use **Mac Settings → Guest Services → Insert Sheep Updates…** while
+   the Mac is running. Leave SheepDisk access off.
+3. In Finder, open the read-only disc. Drag the entire **Sheep Updates** folder to the
+   writable Mac OS desktop. Keep **SheepPkg** and **Packages** beside **Sheep Update**.
+   For an upgrade, quit the apps and back up the entire existing folder. Replace
+   **Sheep Update**, **SheepPkg**, **Packages** and **Previews** together in
+   that folder. Preserve **Installed** and preferences. A separate copy has
+   its own installation history.
+4. Double-click **Sheep Update** in the writable copy. Click **Update Now**, review
+   release notes, select applications and click **Install**. Use **Installed** to review
+   the result. Eject the disc in Guest Services when finished.
+
+This is an offline application catalog. SheepStation does not supply or authenticate
+the updater. Only use media you trust. No Apple software is included. See
+[private disc checks and limits](../docs/dev/STATION-DISK.md#sheep-updates).
+
+### Optional runtime installers for English Mac OS 9.2.2
+
+Use a disposable Mac with separate disks and Shared Folders disconnected. Keep a backup
+made while the Mac was shut down. If you need to make one first, choose **Start without
+extras**, shut down in Finder and back up the Mac before continuing.
+
+1. In **Finish Installation**, choose **Choose runtime installers…** and start the Mac.
+   Alternatively, while running, use **Mac Settings → Guest Services → Insert Runtime
+   Installers…** with an empty drive. SheepDisk access can stay off.
+2. Confirm the guest runs **English Mac OS 9.2.2**. SheepStation cannot detect the
+   language. Choose your trusted private **System Profile** or **Sheep Workshop** image.
+   Cancel to skip. The disc goes into the read-only optical drive.
+3. In Finder, open **SystemProfile** at the root of System Profile or under
+   **System Updates** on Sheep Workshop. Choose **Check**. The Workshop app installer
+   is independent of these updates.
+4. **Update CarbonLib** replaces the supported CarbonLib 1.5 with 1.6.1 and keeps the
+   original. **Restore CarbonLib** reverses only this change. If CarbonLib is missing,
+   restore it before restarting.
+5. Separately, **Open Installer** starts AppleScript 1.8.3 setup. Review Apple's license
+   and destination yourself. Proceed only if you agree. Save your work before accepting
+   a restart. After restarting, check **RuntimeLab** and **Identity** on the disc.
+   Quit disc applications before choosing **Eject Runtime Disc** in Guest Services.
+
+SheepStation does not download or bundle these Apple files. Keep this disc private.
+See [runtime media checks](../docs/dev/STATION-DISK.md#private-runtime-installers).
+
 ### Guest Tools
+
+In **Finish Installation**, select **Start Guest Tools setup when Finder opens** to have
+SheepStation insert the disc and ask Mac OS 9 to open the wizard.
+Choose **Start without extras** to skip setup. Once you finish installation, SheepStation will skip the
+separate Guest Tools prompt for this Mac for the rest of the session. You can still choose
+**Insert Guest Tools** manually.
+If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-click
+**Setup Guest Tools**. SheepStation leaves the AutoPlay preference alone.
+
+The automatic wizard leaves Network Check and Shared Folder Helper unchecked.
+You can select them once you have configured networking or shared folders.
+The manual wizard keeps its usual defaults. Review all choices before choosing **Continue**.
+**Ran** means a tool opened and returned, even if you canceled inside that tool.
+Unchecked tools stay out of the summary.
+Finder Hibernate Menu and
+QuickTime Webcam install system extensions. If tools report changes that need a restart,
+the summary offers **Restart** and **Later**. One restart applies those changes together.
+Save open work first. Pressing Return chooses **Later**. On a restart, SheepStation attempts to
+eject the first-start disc so the wizard stays closed. If it opens again, choose **Cancel**.
+
+The choice applies only to that startup. SheepStation waits briefly for Finder, then
+allows up to 30 seconds from desktop confirmation for a busy host dialog or storage action
+to clear. If that times out, choose **Insert Guest Tools** manually.
+If you cancel startup, the drive is in use, or the
+option is unavailable (for example, on an imported Mac), use the drive menu when ready.
 
 **Insert Guest Tools** (the Console's Optical Drive menu, or **Mac Settings → CD/DVD**) puts the
 *SheepStation Guest Tools* disc in a running Mac. It is enabled only while the Mac is running and its
-drive is empty; otherwise it is disabled with the reason. It never ejects a disc and is never
-attached for the next start: a disc in the drive at startup makes the ROM try to boot it, so the
-disc goes in through the same runtime insert the Software Library uses. The disc carries a generated
+drive is empty. Otherwise the menu explains why the option is disabled. SheepStation removes
+Guest Tools from the boot configuration before the next start so the ROM boots from the hard
+disk. The disc carries a generated
 top-level `Read Me`, `Setup Guest Tools` (the guided wizard app), `Guest Tools Index`, and one
 folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
-**SheepStation Printer**, **Network Check**, **Shared Folder Helper**, **Desktop Setup**,
+**SheepStation Printer**, **Finder Hibernate Menu**, **QuickTime Webcam**, **Network Check**, **Shared Folder Helper**, **Desktop Setup**,
 **Guest System Report**, **System Preset**, **Get Classic Software**, and **SheepStation Settings**).
 
 - **SheepStation Printer** installs the `SheepStation PDF` PPD into
   `System Folder:Extensions:Printer Descriptions:`, creates the `SheepStation PDF` LPR desktop
   printer pointing at `10.0.2.2` (in-process slirp route on port 515, no host port bound), sets it
-  as the default printer, and offers **Print Test Page**. Jobs are converted with Ghostscript
+  as the default printer, and offers **Print Test Page**. Press Return for **Done**. Jobs are converted with Ghostscript
   (`gs -dSAFER`, using system `gs` or SheepStation's optional one-click PDF converter installed into
   `~/Library/Application Support/SheepStation/tools/ghostscript/`, and falling back to `.ps` if
   neither is installed) and saved into your chosen prints folder (default

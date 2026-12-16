@@ -593,10 +593,12 @@ int main(void)
 
     memset(&p, 0, sizeof p);
     p.movable = true;
-    p.defaultText = (ConstStringPtr)"\pPrint Test Page";
-    p.cancelText = (ConstStringPtr)"\pDone";
+    /* The wizard can reach this prompt during first start, before a PDF
+     * destination has been configured. Return must not submit a print job. */
+    p.defaultText = (ConstStringPtr)"\pDone";
+    p.otherText = (ConstStringPtr)"\pPrint Test Page";
     p.defaultButton = kAlertStdAlertOKButton;
-    p.cancelButton = kAlertStdAlertCancelButton;
+    p.cancelButton = 0;
     p.position = kWindowDefaultPosition;
 
     if (StandardAlert(
@@ -604,7 +606,7 @@ int main(void)
             (ConstStr255Param)"\pSheepStation PDF is ready.",
             (ConstStr255Param)"\pThe \"SheepStation PDF\" desktop printer has been set as your default printer. Choose File -> Print in any app to save PDFs to your host Mac.",
             &p, &hit) == noErr &&
-        hit == kAlertStdAlertOKButton) {
+        hit == kAlertStdAlertOtherButton) {
         err = print_test_page();
         if (err == noErr) {
             gt_alert(kAlertNoteAlert,

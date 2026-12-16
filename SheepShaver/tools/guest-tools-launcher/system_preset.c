@@ -14,6 +14,7 @@
  * (http://forums.macos9lives.com/index.php?topic=570.0).
  */
 #include "guest_tools_common.h"
+#include "restart_request.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -826,7 +827,7 @@ static void run_apply_preset(PresetUI *ui)
         sb_append_cstr(&sb, "Saved rollback snapshot in Preferences. ");
     }
     if (moved_count > 0) {
-        sb_append_cstr(&sb, "Restart Mac OS 9 for changes to take effect.");
+        if (!gt_defer_restart()) sb_append_cstr(&sb, "Restart Mac OS 9 for changes to take effect.");
     }
 
     note_alert((collision_count > 0 || error_count > 0 || snap_err != noErr)
@@ -950,7 +951,7 @@ static void run_restore_snapshot(PresetUI *ui)
         sb_append_cstr(&sb, "Could not remove snapshot file from Preferences. ");
     }
     if (restored_count > 0) {
-        sb_append_cstr(&sb, "Restart Mac OS 9 for restored items to take effect.");
+        if (!gt_defer_restart()) sb_append_cstr(&sb, "Restart Mac OS 9 for restored items to take effect.");
     }
 
     note_alert((collision_count > 0 || error_count > 0 || snap_err != noErr)

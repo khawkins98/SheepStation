@@ -4755,6 +4755,17 @@ static void vclk_dump_stats_atexit(void) { VirtClockDumpStats(&g_virt_clock, std
  * device callbacks mechanically unchanged while later S2 slices move those
  * callbacks and MMIO registrations behind the same owner. */
 static NewWorldMachine newworld_machine;
+
+// Query the attached backend on the emulation thread. The configured image
+// pathname can be stale and is never part of a guest response.
+uint64_t ns_station_ata_capacity(bool *writable)
+{
+    const NewWorldBackendInfo disk = newworld_machine.AtaBackendInfo();
+    *writable = disk.open && !disk.read_only;
+    if (!disk.open || !disk.unit_bytes || disk.unit_count > UINT64_MAX / disk.unit_bytes)
+        return 0;
+    return disk.unit_count * disk.unit_bytes;
+}
 static SCC8530 &scc = newworld_machine.scc();
 static VIA6522 &via = newworld_machine.via();
 static CudaDevice &cuda = newworld_machine.cuda();

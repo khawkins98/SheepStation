@@ -6,6 +6,7 @@ export function workspaceIcon(item: string, size = 18): string {
     "system-disk": '<path d="m6 4-3 11v5h18v-5L18 4ZM3 15h18M6 18h7m4 0h1"/>',
     "work-disk": '<path d="m6 4-3 11v5h18v-5L18 4ZM3 15h18M6 18h7m4 0h1"/>',
     optical: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="m6 6 2 2m8 8 2 2"/>',
+    "guest-services": '<path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5ZM8 12l3 3 5-6"/>',
     "shared-folder": '<path d="M3 7V5h7l2 3h9v12H3ZM3 8h9"/>',
     input: '<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M6 10h1m4 0h1m4 0h1M6 14h1m4 0h1m4 0h1M7 17h10"/>',
     network: '<path d="M4 8h16m-4-4 4 4-4 4M20 16H4m4-4-4 4 4 4"/>',

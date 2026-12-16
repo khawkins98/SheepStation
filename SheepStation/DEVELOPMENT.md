@@ -465,6 +465,23 @@ Optical Drive menu and an **Update available:** cue in **Mac Settings → CD/DVD
   hardcoded component list, so adding, removing, or reordering wizard steps requires only manifest
   edits and rebuilding the bundle, not C changes.
 
+**First startup (disc v9).** The unchecked option at installer ejection belongs to a single
+supervisor run. Only its installed-target confirmation may insert the disc. The automatic
+variant has its own `first-start` directory and stamp. The wrapper verifies the template
+and writes a QuickTime CD AutoStart request into the HFS boot block of the derived image.
+The eleven-byte target `Start Setup` is an invisible copy of the wizard. The normal template
+has no AutoStart request. On a same-process restart the supervisor checks the new run ID and
+disc path under the running lock before requesting ejection.
+
+The wizard waits for each restart-capable child to quit. After a successful change the child
+sends an `NSGT/rReq` Apple event to its launcher. The wizard verifies the sender against the
+process it is waiting for and acknowledges the request. The summary combines requests and
+sends Finder a restart event only on an explicit click. Standalone tools retain local instructions.
+For acceptance, check the installed desktop, insertion order, automatic launch, cancellation,
+a non-restart step, **Later**, and a combined Hibernate and Webcam restart. Check Finder’s Special
+menu and QuickTime registration after restart, since an early desktop message alone can precede
+a guest error.
+
 **Multi-artifact Retro68 builds.** `make -C SheepShaver guest-tools-launcher` builds all PowerPC
 CFM targets in [`guest-tools-launcher/CMakeLists.txt`](../SheepShaver/tools/guest-tools-launcher/CMakeLists.txt)
 inside the pinned Retro68 Docker image (`SheepShaver/build/guest-tools/launcher/*.bin`, never

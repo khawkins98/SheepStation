@@ -77,6 +77,10 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "ns_wp3_bridge.h"
 #include "ns_cpu_model.h"
 #include "extfs_unit62_state.h"	// #3737: idle-time ExtFS admission (unit-tested)
+#if defined(__APPLE__)
+#include "station_disk.h"
+extern uint64_t ns_station_ata_capacity(bool *);
+#endif
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 #include "testbench_bridge.h"	// In-guest [SHEEPSTATION-TESTBENCH] verdict channel
 
@@ -3449,6 +3453,27 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 #endif
 				break;
 			}
+#if defined(__APPLE__)
+            // Older settings dispatchers reject this reserved subcommand with
+            // zero registers. Only the host can enable the private inbox.
+            constexpr size_t prefix_size = sizeof(station_disk::prefix)-1;
+            if (pstr_len >= prefix_size && !memcmp(str, station_disk::prefix, prefix_size)) {
+                static station_disk::Service service;
+                const char *share = PrefsFindString("extfs");
+                // A live mount can appear after the startup preference check.
+                const char *root = share && (!strcmp(share, "false") || !strcmp(share, "/dev/null")) &&
+                    !PrefsFindString("extfs_root") && !ss_extfs_has_roots()
+                    ? getenv("NS_STATION_INBOX") : nullptr;
+                station_disk::Device disk{};
+                disk.bytes = ns_station_ata_capacity(&disk.writable);
+                uint32_t reply[4];
+                service.dispatch(root, disk, ns_guest_settings_now_ms(),
+                    reinterpret_cast<const unsigned char *>(str+prefix_size),
+                    pstr_len-prefix_size, reply);
+                for (int i=0; i<4; ++i) r->d[i]=reply[i];
+                break;
+            }
+#endif
 			/* Issue #35: In-guest SheepStation Settings bridge on OP_DEBUG_STR (0xfe67).
 			 * Consumes every "[SHEEPSTATION-SETTINGS]..." request cleanly (zero guest RAM
 			 * writes, strict allowlist + pre-queue rate limiter, never leaks to WarningAlert). */
