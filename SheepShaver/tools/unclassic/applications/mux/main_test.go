@@ -1110,7 +1110,7 @@ func TestHandleActionOpenURLAndInboxQuarantine(t *testing.T) {
 	if len(calls) != 1 || calls[0][0] != "/usr/bin/firefox-esr" ||
 		strings.Contains(strings.Join(calls[0], " "), "-no-remote") ||
 		calls[0][len(calls[0])-2] != "--" ||
-		calls[0][len(calls[0])-1] != filepath.Join(ffHome, "Inbox", "bench.html") {
+		calls[0][len(calls[0])-1] != filepath.Join(ffHome, ".local", "share", "unclassic-inbox", "bench.html") {
 		t.Fatalf("unexpected firefox inbox argv: %#v", calls)
 	}
 
@@ -1164,11 +1164,11 @@ func TestHandleActionOpenURLAndInboxQuarantine(t *testing.T) {
 	if err := doc.HandleAction(makeChunk(1, 4, 8, "note.txt", []byte("EFGH"))); err != nil {
 		t.Fatalf("chunk 2 commit failed: %v", err)
 	}
-	gotData, err := os.ReadFile(filepath.Join(docHome, "Inbox", "note.txt"))
+	gotData, err := os.ReadFile(filepath.Join(docHome, ".local", "share", "unclassic-inbox", "note.txt"))
 	if err != nil || string(gotData) != "ABCDEFGH" {
 		t.Fatalf("staged inbox file mismatch: data=%q err=%v", gotData, err)
 	}
-	if len(calls) != 1 || calls[0][0] != "/usr/bin/geany" || calls[0][1] != filepath.Join(docHome, "Inbox", "note.txt") {
+	if len(calls) != 1 || calls[0][0] != "/usr/bin/geany" || calls[0][1] != filepath.Join(docHome, ".local", "share", "unclassic-inbox", "note.txt") {
 		t.Fatalf("unexpected geany odoc launch argv: %#v", calls)
 	}
 }
@@ -1332,4 +1332,292 @@ func TestSendPreframedAndSupervisorForwarding(t *testing.T) {
 	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("supervisor exited with error: %v", err)
 	}
+}
+
+func TestMultiInstanceHomeDirIsolationDoesNotStealOwnership(t *testing.T) {
+	tmp := t.TempDir()
+	homesRoot := filepath.Join(tmp, "homes")
+	sess1 := filepath.Join(tmp, "sess-1-1")
+	sess2 := filepath.Join(tmp, "sess-2-1")
+	sess3 := filepath.Join(tmp, "sess-3-1")
+
+	type chownCall struct {
+		root string
+		uid  int
+		gid  int
+	}
+	var chowns []chownCall
+	starter := &linuxStarter{
+		homesRoot: homesRoot,
+		chownTreeFn: func(root string, uid, gid int) error {
+			chowns = append(chowns, chownCall{root: root, uid: uid, gid: gid})
+			return nil
+		},
+	}
+
+	// Instance 1 claims persistent homesRoot/geany under UID 2001.
+	h1, eph1, rel1, err := starter.allocateSessionHome("geany", 1, 1, 2001, 2001, sess1)
+	if err != nil {
+		t.Fatalf("instance 1 allocateSessionHome: %v", err)
+	}
+	wantPrimary := filepath.Join(homesRoot, "geany")
+	if h1 != wantPrimary || eph1 || rel1 == nil {
+		t.Fatalf("instance 1 got (%q, eph=%v, rel=%v), want primary %q", h1, eph1, rel1 != nil, wantPrimary)
+	}
+	if len(chowns) != 1 || chowns[0] != (chownCall{root: wantPrimary, uid: 2001, gid: 2001}) {
+		t.Fatalf("unexpected chowns after instance 1: %+v", chowns)
+	}
+
+	// Simultaneous instance 2 of same appID gets isolated per-instance home and NEVER re-chowns homesRoot/geany.
+	h2, eph2, rel2, err := starter.allocateSessionHome("geany", 2, 1, 2002, 2002, sess2)
+	if err != nil {
+		t.Fatalf("instance 2 allocateSessionHome: %v", err)
+	}
+	wantSecondary := filepath.Join(sess2, "home")
+	if h2 != wantSecondary || !eph2 || rel2 != nil {
+		t.Fatalf("instance 2 got (%q, eph=%v, rel=%v), want isolated %q", h2, eph2, rel2 != nil, wantSecondary)
+	}
+	if len(chowns) != 1 {
+		t.Fatalf("secondary instance must not call lchownTree on primary home: %+v", chowns)
+	}
+
+	// Releasing instance 1 allows a subsequent launch (instance 3) to claim homesRoot/geany again.
+	rel1()
+	h3, eph3, rel3, err := starter.allocateSessionHome("geany", 3, 1, 2003, 2003, sess3)
+	if err != nil {
+		t.Fatalf("instance 3 allocateSessionHome: %v", err)
+	}
+	defer rel3()
+	if h3 != wantPrimary || eph3 {
+		t.Fatalf("instance 3 got (%q, eph=%v), want reclaimed primary %q", h3, eph3, wantPrimary)
+	}
+	if len(chowns) != 2 || chowns[1] != (chownCall{root: wantPrimary, uid: 2003, gid: 2003}) {
+		t.Fatalf("unexpected chowns after instance 3: %+v", chowns)
+	}
+}
+
+func TestInboxPutFlatpakStagingAndTempHygiene(t *testing.T) {
+	tmp := t.TempDir()
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	var calls [][]string
+	fpHome := filepath.Join(tmp, "fp")
+	sess := &linuxSession{
+		appID:    "org.gnome.texteditor",
+		homeDir:  fpHome,
+		spec:     ManifestApp{FlatpakID: "org.gnome.TextEditor"},
+		inboxTTL: 30 * time.Second,
+		nowFn:    func() time.Time { return now },
+		actionHook: func(bin string, args ...string) error {
+			calls = append(calls, append([]string{bin}, args...))
+			return nil
+		},
+	}
+
+	makeChunk := func(commit uint8, off, tot uint32, name string, data []byte) []byte {
+		p := make([]byte, 1+10+len(name)+len(data))
+		p[0] = ActionInboxPut
+		p[1] = commit
+		binary.BigEndian.PutUint32(p[2:6], off)
+		binary.BigEndian.PutUint32(p[6:10], tot)
+		p[10] = byte(len(name))
+		copy(p[11:11+len(name)], name)
+		copy(p[11+len(name):], data)
+		return p
+	}
+	listTemps := func() []string {
+		entries, err := os.ReadDir(inboxDirPath(fpHome))
+		if err != nil {
+			return nil
+		}
+		var out []string
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), inboxTempPrefix) && strings.HasSuffix(e.Name(), inboxTempSuffix) {
+				out = append(out, e.Name())
+			}
+		}
+		return out
+	}
+
+	// 1. Flatpak InboxPut stages under <home>/.local/share/unclassic-inbox and runs flatpak with stagedPath.
+	if err := sess.HandleAction(makeChunk(1, 0, 5, "doc.txt", []byte("hello"))); err != nil {
+		t.Fatalf("flatpak inbox put failed: %v", err)
+	}
+	wantPath := filepath.Join(fpHome, ".local", "share", "unclassic-inbox", "doc.txt")
+	got, err := os.ReadFile(wantPath)
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("flatpak staged file = %q err=%v", got, err)
+	}
+	if len(calls) != 1 || calls[0][0] != "/usr/bin/flatpak" || calls[0][len(calls[0])-1] != wantPath {
+		t.Fatalf("unexpected flatpak inbox argv: %#v", calls)
+	}
+	if temps := listTemps(); len(temps) != 0 {
+		t.Fatalf("expected 0 leftover temp files after commit, got %v", temps)
+	}
+
+	// 2. Symlink destination inside inbox is refused and cleans up its .uc-part-*.tmp file.
+	if err := os.Symlink("/etc/passwd", filepath.Join(inboxDirPath(fpHome), "sym.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.HandleAction(makeChunk(1, 0, 3, "sym.txt", []byte("abc"))); err == nil {
+		t.Fatal("expected symlink inbox destination refusal")
+	}
+	if temps := listTemps(); len(temps) != 0 {
+		t.Fatalf("expected temp cleanup on symlink refusal, got %v", temps)
+	}
+	if len(sess.inboxActive) != 0 {
+		t.Fatalf("expected inboxActive cleared on symlink refusal, got %v", sess.inboxActive)
+	}
+
+	// 3. Incomplete commit cleans up temp and tracking entry.
+	if err := sess.HandleAction(makeChunk(1, 0, 10, "short.txt", []byte("abc"))); err == nil {
+		t.Fatal("expected incomplete commit rejection")
+	}
+	if temps := listTemps(); len(temps) != 0 || len(sess.inboxActive) != 0 {
+		t.Fatalf("expected cleanup on incomplete commit: temps=%v active=%v", temps, sess.inboxActive)
+	}
+
+	// 4. Fill all 8 concurrent inbox slots with abandoned partials, verify 9th is rejected,
+	// then advance clock past TTL so abandoned .uc-part-*.tmp files are evicted and 9th succeeds.
+	for i := 0; i < maxConcurrentInboxTransfers; i++ {
+		name := fmt.Sprintf("part-%d.bin", i)
+		if err := sess.HandleAction(makeChunk(0, 0, 100, name, []byte("xx"))); err != nil {
+			t.Fatalf("partial %d failed: %v", i, err)
+		}
+	}
+	if temps := listTemps(); len(temps) != maxConcurrentInboxTransfers {
+		t.Fatalf("expected %d partial temps, got %v", maxConcurrentInboxTransfers, temps)
+	}
+	if err := sess.HandleAction(makeChunk(0, 0, 100, "overflow.bin", []byte("xx"))); err == nil {
+		t.Fatal("expected concurrency cap error before TTL expiry")
+	}
+
+	now = now.Add(31 * time.Second)
+	if err := sess.HandleAction(makeChunk(0, 0, 100, "fresh.bin", []byte("yy"))); err != nil {
+		t.Fatalf("expected TTL eviction to free slots, got %v", err)
+	}
+	if temps := listTemps(); len(temps) != 1 || len(sess.inboxActive) != 1 {
+		t.Fatalf("expected only 1 active temp after TTL eviction, temps=%v active=%v", temps, sess.inboxActive)
+	}
+
+	// 5. Session Close() removes remaining abandoned .uc-part-*.tmp files and clears inboxActive.
+	if err := sess.Close(); err != nil {
+		t.Fatalf("session Close: %v", err)
+	}
+	if temps := listTemps(); len(temps) != 0 || len(sess.inboxActive) != 0 {
+		t.Fatalf("expected Close() to clean abandoned temps, temps=%v active=%v", temps, sess.inboxActive)
+	}
+}
+
+func TestSendBackpressureGraceAndTimeout(t *testing.T) {
+	manifest := Manifest{
+		Apps: map[string]ManifestApp{
+			"firefox": {Executable: "/usr/bin/firefox"},
+		},
+	}
+
+	// 1. Transient backpressure recovers within grace window without tearing down the channel.
+	hc, mc := net.Pipe()
+	defer hc.Close()
+	defer mc.Close()
+	starter := &fakeStarter{}
+	sup := NewSupervisor(mc, manifest, starter)
+	sup.sendQueueLen = 1
+	sup.sendGraceTimeout = 300 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- sup.Run(ctx) }()
+	_ = hc.SetDeadline(time.Now().Add(3 * time.Second))
+
+	if err := WriteMuxFrame(hc, MuxFrame{ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("firefox\x0064x64")}); err != nil {
+		t.Fatal(err)
+	}
+	if rf, err := ReadMuxFrame(hc); err != nil || rf.Flags != FlagReady {
+		t.Fatalf("expected READY, got %+v err=%v", rf, err)
+	}
+	starter.mu.Lock()
+	s1 := starter.sessions[1]
+	block1 := make(chan struct{})
+	s1.mu.Lock()
+	s1.blockSendCh = block1
+	s1.mu.Unlock()
+	starter.mu.Unlock()
+
+	// Unblock after 40ms so the overflowed 3rd frame succeeds inside the 300ms grace period.
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		s1.mu.Lock()
+		b := s1.blockSendCh
+		s1.blockSendCh = nil
+		s1.mu.Unlock()
+		if b != nil {
+			close(b)
+		}
+	}()
+	for i := 0; i < 3; i++ {
+		if err := WriteMuxFrame(hc, MuxFrame{ChannelID: 1, Epoch: 1, Flags: FlagData, Payload: []byte(fmt.Sprintf("msg-%d", i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Verify all 3 frames arrived and channel stayed open.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		s1.mu.Lock()
+		n := len(s1.received)
+		closed := s1.closed
+		s1.mu.Unlock()
+		if closed {
+			t.Fatal("channel closed unexpectedly during transient backpressure")
+		}
+		if n == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for 3 frames, got %d", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	_ = hc.Close()
+	_ = <-done
+
+	// 2. Sustained backpressure past grace timeout tears down the wedged channel cleanly.
+	hc2, mc2 := net.Pipe()
+	defer hc2.Close()
+	defer mc2.Close()
+	starter2 := &fakeStarter{}
+	sup2 := NewSupervisor(mc2, manifest, starter2)
+	sup2.sendQueueLen = 1
+	sup2.sendGraceTimeout = 50 * time.Millisecond
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	done2 := make(chan error, 1)
+	go func() { done2 <- sup2.Run(ctx2) }()
+	_ = hc2.SetDeadline(time.Now().Add(3 * time.Second))
+
+	if err := WriteMuxFrame(hc2, MuxFrame{ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("firefox\x0064x64")}); err != nil {
+		t.Fatal(err)
+	}
+	if rf, err := ReadMuxFrame(hc2); err != nil || rf.Flags != FlagReady {
+		t.Fatalf("expected READY, got %+v err=%v", rf, err)
+	}
+	starter2.mu.Lock()
+	s2 := starter2.sessions[1]
+	s2.mu.Lock()
+	s2.blockSendCh = make(chan struct{})
+	s2.mu.Unlock()
+	starter2.mu.Unlock()
+
+	for i := 0; i < 3; i++ {
+		if err := WriteMuxFrame(hc2, MuxFrame{ChannelID: 1, Epoch: 1, Flags: FlagData, Payload: []byte(fmt.Sprintf("stall-%d", i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ack, err := ReadMuxFrame(hc2)
+	if err != nil || ack.ChannelID != 1 || ack.Epoch != 1 || ack.Flags != FlagResetAck {
+		t.Fatalf("expected FlagResetAck after sustained backpressure timeout, got %+v err=%v", ack, err)
+	}
+	cancel2()
+	_ = hc2.Close()
+	_ = <-done2
 }

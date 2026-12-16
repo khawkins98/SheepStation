@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,27 +21,83 @@ const (
 	dnsMaxPacketBytes = 4096
 	dnsMaxTCPBytes    = 65535
 	dnsTimeout        = 5 * time.Second
+	dnsRefreshTTL     = 30 * time.Second
 )
 
 // DNSProxy forwards guest DNS queries to public host resolvers and strips any
 // DNS-rebinding answers pointing to blocked IP ranges.
 type DNSProxy struct {
-	policy    *Policy
-	upstreams []string
-	mu        sync.Mutex
-	verbose   bool
+	policy            *Policy
+	upstreams         []string
+	explicitUpstreams bool
+	loadUpstreams     func() []string
+	nowFn             func() time.Time
+	refreshTTL        time.Duration
+	upstreamTimeout   time.Duration
+	lastRefresh       time.Time
+	mu                sync.Mutex
+	verbose           bool
 }
 
 // NewDNSProxy constructs a DNS proxy using explicit upstreams or macOS host discovery.
 func NewDNSProxy(policy *Policy, upstreams []string, verbose bool) *DNSProxy {
-	if len(upstreams) == 0 {
-		upstreams = discoverUpstreams()
+	explicit := len(upstreams) > 0
+	var ups []string
+	var lastRefresh time.Time
+	if explicit {
+		ups = slices.Clone(upstreams)
+	} else {
+		ups = discoverUpstreams()
+		lastRefresh = time.Now()
 	}
 	return &DNSProxy{
-		policy:    policy,
-		upstreams: upstreams,
-		verbose:   verbose,
+		policy:            policy,
+		upstreams:         ups,
+		explicitUpstreams: explicit,
+		loadUpstreams:     discoverUpstreams,
+		nowFn:             time.Now,
+		refreshTTL:        dnsRefreshTTL,
+		lastRefresh:       lastRefresh,
+		verbose:           verbose,
 	}
+}
+
+func (d *DNSProxy) getUpstreams(forceRefresh bool) []string {
+	d.mu.Lock()
+	if d.explicitUpstreams {
+		ups := slices.Clone(d.upstreams)
+		d.mu.Unlock()
+		return ups
+	}
+	nowFn := d.nowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	ttl := d.refreshTTL
+	if ttl <= 0 {
+		ttl = dnsRefreshTTL
+	}
+	now := nowFn()
+	needRefresh := forceRefresh || len(d.upstreams) == 0 || d.lastRefresh.IsZero() || now.Sub(d.lastRefresh) >= ttl
+	loader := d.loadUpstreams
+	if !needRefresh || loader == nil {
+		ups := slices.Clone(d.upstreams)
+		d.mu.Unlock()
+		return ups
+	}
+	d.mu.Unlock()
+
+	// Run host resolver discovery outside the mutex so slow scutil calls do not
+	// block concurrent logging or readers.
+	fresh := loader()
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(fresh) > 0 {
+		d.upstreams = slices.Clone(fresh)
+	}
+	d.lastRefresh = nowFn()
+	return slices.Clone(d.upstreams)
 }
 
 func discoverUpstreams() []string {
@@ -163,15 +220,38 @@ func (d *DNSProxy) logf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", args...)
 }
 
+func (d *DNSProxy) dialTimeout() time.Duration {
+	if d.upstreamTimeout > 0 {
+		return d.upstreamTimeout
+	}
+	return dnsTimeout
+}
+
 func (d *DNSProxy) exchangeUDP(query []byte) ([]byte, error) {
+	timeout := d.dialTimeout()
+	ups := d.getUpstreams(false)
+	resp, err := exchangeUDPList(query, ups, timeout)
+	if err == nil || d.explicitUpstreams {
+		return resp, err
+	}
+	// Host network changes (Wi-Fi/VPN handoff) can invalidate cached resolvers
+	// before the periodic TTL expires; refresh immediately on lookup failure.
+	fresh := d.getUpstreams(true)
+	if len(fresh) == 0 || slices.Equal(fresh, ups) {
+		return nil, err
+	}
+	return exchangeUDPList(query, fresh, timeout)
+}
+
+func exchangeUDPList(query []byte, upstreams []string, timeout time.Duration) ([]byte, error) {
 	var lastErr error
-	for _, up := range d.upstreams {
-		c, err := net.DialTimeout("udp", up, dnsTimeout)
+	for _, up := range upstreams {
+		c, err := net.DialTimeout("udp", up, timeout)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		_ = c.SetDeadline(time.Now().Add(dnsTimeout))
+		_ = c.SetDeadline(time.Now().Add(timeout))
 		_, err = c.Write(query)
 		if err != nil {
 			_ = c.Close()
@@ -194,14 +274,28 @@ func (d *DNSProxy) exchangeUDP(query []byte) ([]byte, error) {
 }
 
 func (d *DNSProxy) exchangeTCP(query []byte) ([]byte, error) {
+	timeout := d.dialTimeout()
+	ups := d.getUpstreams(false)
+	resp, err := exchangeTCPList(query, ups, timeout)
+	if err == nil || d.explicitUpstreams {
+		return resp, err
+	}
+	fresh := d.getUpstreams(true)
+	if len(fresh) == 0 || slices.Equal(fresh, ups) {
+		return nil, err
+	}
+	return exchangeTCPList(query, fresh, timeout)
+}
+
+func exchangeTCPList(query []byte, upstreams []string, timeout time.Duration) ([]byte, error) {
 	var lastErr error
-	for _, up := range d.upstreams {
-		c, err := net.DialTimeout("tcp", up, dnsTimeout)
+	for _, up := range upstreams {
+		c, err := net.DialTimeout("tcp", up, timeout)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		_ = c.SetDeadline(time.Now().Add(dnsTimeout))
+		_ = c.SetDeadline(time.Now().Add(timeout))
 		var hdr [2]byte
 		binary.BigEndian.PutUint16(hdr[:], uint16(len(query)))
 		if _, err := c.Write(hdr[:]); err != nil {

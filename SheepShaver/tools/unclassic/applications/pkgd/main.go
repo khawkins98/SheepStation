@@ -54,6 +54,7 @@ var MandatoryOverrideArgs = []string{
 	"--env=FREETYPE_PROPERTIES=truetype:interpreter-version=35",
 	"--filesystem=xdg-config/gtk-3.0:ro",
 	"--filesystem=xdg-config/gtk-4.0:ro",
+	"--filesystem=xdg-data/unclassic-inbox:ro",
 }
 
 var (

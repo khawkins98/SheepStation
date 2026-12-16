@@ -414,7 +414,7 @@ def render_guest_provision_script(*, with_3d: bool = False) -> str:
         )
     return GUEST_PROVISION_SCRIPT.replace("{extra_3d_install}", extra_install).replace(
         "{extra_3d_export}", extra_export
-    ).replace('{{"root_uuid":', '{"root_uuid":').replace(')"}}', ')"}')
+    )
 
 
 def build_stage_tar(build_dir: Path, tar_path: Path, *, with_3d: bool = False) -> None:

@@ -124,10 +124,19 @@ fn read_exact_or_stop(
     Ok(true)
 }
 
+struct PrintActiveGuard<'a>(&'a AtomicBool);
+
+impl Drop for PrintActiveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 pub fn serve_print_stream(
     mut stream: UnixStream,
     prints_dir: &Path,
     stop: &AtomicBool,
+    active: &AtomicBool,
 ) -> Result<usize, String> {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let mut delivered = 0usize;
@@ -136,6 +145,8 @@ pub fn serve_print_stream(
         if !read_exact_or_stop(&mut stream, &mut nlen_buf, stop)? {
             break;
         }
+        active.store(true, Ordering::SeqCst);
+        let _active_guard = PrintActiveGuard(active);
         let nlen = u32::from_be_bytes(nlen_buf) as usize;
         if nlen > MAX_PRINT_NAME_BYTES {
             return Err(format!("uc.print name length {nlen} exceeds cap"));
@@ -167,13 +178,16 @@ pub fn serve_print_stream(
 
 pub struct PrintWorker {
     stop: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl PrintWorker {
     pub fn spawn(print_sock: PathBuf, prints_dir: PathBuf) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let active_bg = Arc::clone(&active);
         let handle = std::thread::Builder::new()
             .name("uc-print-bridge".into())
             .spawn(move || {
@@ -189,12 +203,20 @@ impl PrintWorker {
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 };
-                if let Err(e) = serve_print_stream(stream, &prints_dir, &stop_bg) {
+                if let Err(e) = serve_print_stream(stream, &prints_dir, &stop_bg, &active_bg) {
                     eprintln!("uc-supervisor print bridge ended: {e}");
                 }
             })
             .ok();
-        Self { stop, handle }
+        Self {
+            stop,
+            active,
+            handle,
+        }
+    }
+
+    pub fn active_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.active)
     }
 }
 
@@ -235,8 +257,10 @@ mod tests {
         drop(tx);
 
         let stop = AtomicBool::new(false);
-        let delivered = serve_print_stream(rx, &out_dir, &stop).unwrap();
+        let active = AtomicBool::new(false);
+        let delivered = serve_print_stream(rx, &out_dir, &stop, &active).unwrap();
         assert_eq!(delivered, 1);
+        assert!(!active.load(Ordering::SeqCst));
 
         let files: Vec<_> = fs::read_dir(&out_dir)
             .unwrap()

@@ -514,13 +514,15 @@ fn run_lazy_loop(args: &Args, vm_cfg: &VmConfig) {
         if let Some(rx) = approval_rx.take() {
             sup.set_approval_rx(rx);
         }
+        sup.trigger_manifest_sync();
         for stream in pending {
             sup.adopt_client(stream);
         }
-        let _print_worker = args
-            .prints_dir
-            .clone()
-            .map(|pd| PrintWorker::spawn(vm.print_socket.clone(), pd));
+        let _print_worker = args.prints_dir.clone().map(|pd| {
+            let pw = PrintWorker::spawn(vm.print_socket.clone(), pd);
+            sup.set_print_activity(pw.active_flag());
+            pw
+        });
 
         let mut idle_since: Option<Instant> = None;
         while !STOP_FLAG.load(Ordering::SeqCst) && !eof_flag.load(Ordering::SeqCst) {
@@ -613,10 +615,13 @@ fn main() {
         std::process::exit(1);
     });
 
-    let _print_worker = args
-        .prints_dir
-        .clone()
-        .map(|pd| PrintWorker::spawn(vm.print_socket.clone(), pd));
+    sup.trigger_manifest_sync();
+
+    let _print_worker = args.prints_dir.clone().map(|pd| {
+        let pw = PrintWorker::spawn(vm.print_socket.clone(), pd);
+        sup.set_print_activity(pw.active_flag());
+        pw
+    });
 
     if args.verify_live {
         if let Err(e) = run_live_self_verify(&args.runtime_dir, &mut sup) {

@@ -548,3 +548,159 @@ func TestProxyBlocksPrivateAndAllowsPublicStream(t *testing.T) {
 	fmt.Printf("E2E_STACK_OK blocked_tcp=%d allowed_tcp=%d allowed_udp=%d rebind=%d\n",
 		pol.BlockedTCP.Load(), pol.AllowedTCP.Load(), pol.AllowedUDP.Load(), pol.BlockedDNSRebind.Load())
 }
+
+func TestDNSProxyRefreshesUpstreamsOnTTLAndLookupError(t *testing.T) {
+	startStub := func(ip [4]byte) (net.PacketConn, string) {
+		t.Helper()
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			buf := make([]byte, 2048)
+			for {
+				n, addr, err := pc.ReadFrom(buf)
+				if err != nil {
+					return
+				}
+				var p dnsmessage.Parser
+				h, err := p.Start(buf[:n])
+				if err != nil {
+					continue
+				}
+				qs, _ := p.AllQuestions()
+				if len(qs) == 0 {
+					continue
+				}
+				b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
+					ID:                 h.ID,
+					Response:           true,
+					RecursionDesired:   h.RecursionDesired,
+					RecursionAvailable: true,
+				})
+				_ = b.StartQuestions()
+				_ = b.Question(qs[0])
+				_ = b.StartAnswers()
+				_ = b.AResource(
+					dnsmessage.ResourceHeader{
+						Name:  qs[0].Name,
+						Type:  dnsmessage.TypeA,
+						Class: dnsmessage.ClassINET,
+						TTL:   60,
+					},
+					dnsmessage.AResource{A: ip},
+				)
+				resp, _ := b.Finish()
+				_, _ = pc.WriteTo(resp, addr)
+			}
+		}()
+		return pc, pc.LocalAddr().String()
+	}
+
+	pcA, addrA := startStub([4]byte{1, 1, 1, 1})
+	defer pcA.Close()
+	pcB, addrB := startStub([4]byte{8, 8, 8, 8})
+	defer pcB.Close()
+	pcC, addrC := startStub([4]byte{9, 9, 9, 9})
+	defer pcC.Close()
+
+	var (
+		clockMu sync.Mutex
+		now     = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+		curUps  = []string{addrA}
+		loads   atomic.Int32
+	)
+	proxy := &DNSProxy{
+		policy:          DefaultPolicy(),
+		refreshTTL:      30 * time.Second,
+		upstreamTimeout: 150 * time.Millisecond,
+		nowFn: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		},
+		loadUpstreams: func() []string {
+			loads.Add(1)
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return append([]string(nil), curUps...)
+		},
+	}
+
+	queryA := func() [4]byte {
+		t.Helper()
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 99, RecursionDesired: true})
+		_ = b.StartQuestions()
+		_ = b.Question(dnsmessage.Question{
+			Name:  dnsmessage.MustNewName("example.org."),
+			Type:  dnsmessage.TypeA,
+			Class: dnsmessage.ClassINET,
+		})
+		q, err := b.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := proxy.HandleUDP(q)
+		if err != nil {
+			t.Fatalf("HandleUDP: %v", err)
+		}
+		var p dnsmessage.Parser
+		hdr, err := p.Start(resp)
+		if err != nil || hdr.RCode != dnsmessage.RCodeSuccess {
+			t.Fatalf("unexpected DNS reply rcode=%v err=%v", hdr.RCode, err)
+		}
+		_, _ = p.AllQuestions()
+		if _, err := p.AnswerHeader(); err != nil {
+			t.Fatalf("AnswerHeader: %v", err)
+		}
+		ar, err := p.AResource()
+		if err != nil {
+			t.Fatalf("AResource: %v", err)
+		}
+		return ar.A
+	}
+
+	// 1. Initial lookup loads upstream A.
+	if got := queryA(); got != [4]byte{1, 1, 1, 1} {
+		t.Fatalf("initial upstream = %v, want 1.1.1.1", got)
+	}
+	if loads.Load() != 1 {
+		t.Fatalf("expected 1 load, got %d", loads.Load())
+	}
+
+	// 2. Before TTL expires, cached upstream A is reused without invoking loader.
+	clockMu.Lock()
+	curUps = []string{addrB}
+	now = now.Add(10 * time.Second)
+	clockMu.Unlock()
+	if got := queryA(); got != [4]byte{1, 1, 1, 1} {
+		t.Fatalf("expected cached upstream A before TTL, got %v", got)
+	}
+	if loads.Load() != 1 {
+		t.Fatalf("expected cached lookup not to reload, got %d loads", loads.Load())
+	}
+
+	// 3. Advancing past TTL triggers periodic refresh to upstream B.
+	clockMu.Lock()
+	now = now.Add(25 * time.Second)
+	clockMu.Unlock()
+	if got := queryA(); got != [4]byte{8, 8, 8, 8} {
+		t.Fatalf("expected refreshed upstream B after TTL, got %v", got)
+	}
+	if loads.Load() != 2 {
+		t.Fatalf("expected 2 loads after TTL refresh, got %d", loads.Load())
+	}
+
+	// 4. Upstream failure triggers immediate refresh before TTL expires and retries against C.
+	_ = pcB.Close()
+	clockMu.Lock()
+	curUps = []string{addrC}
+	now = now.Add(5 * time.Second)
+	clockMu.Unlock()
+	if got := queryA(); got != [4]byte{9, 9, 9, 9} {
+		t.Fatalf("expected error-triggered refresh to upstream C, got %v", got)
+	}
+	if loads.Load() != 3 {
+		t.Fatalf("expected 3 loads after error-triggered refresh, got %d", loads.Load())
+	}
+}

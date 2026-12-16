@@ -175,6 +175,9 @@ fn read_mux_hello(stream: &mut UnixStream, deadline: Instant) -> Result<String, 
     let mut payload = vec![0u8; len];
     let mut poff = 0usize;
     while poff < len {
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for MUX_HELLO payload".into());
+        }
         match stream.read(&mut payload[poff..]) {
             Ok(0) => return Err("uc.mux EOF in MUX_HELLO payload".into()),
             Ok(n) => poff += n,
@@ -439,6 +442,23 @@ fn spawn_unix_relay(
         .map_err(|e| format!("spawn relay thread: {e}"))
 }
 
+const MAX_QEMU_LOG_BYTES: u64 = 2 * 1024 * 1024;
+
+fn open_bounded_log(path: &Path, max_bytes: u64) -> Result<fs::File, String> {
+    let truncate = fs::metadata(path)
+        .map(|m| m.len() >= max_bytes)
+        .unwrap_or(false);
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).write(true);
+    if truncate {
+        opts.truncate(true);
+    } else {
+        opts.append(true);
+    }
+    opts.open(path)
+        .map_err(|e| format!("open {}: {e}", path.display()))
+}
+
 impl RunningAppliance {
     pub fn boot(cfg: &VmConfig) -> Result<Self, String> {
         let meta_bytes = fs::read(cfg.appliance_dir.join("metadata.json"))
@@ -497,6 +517,8 @@ impl RunningAppliance {
 
         let mut mux_stream = match cfg.backend {
             VmBackend::Qemu => {
+                let qemu_log_path = cfg.runtime_dir.join("qemu.log");
+                let qemu_log = open_bounded_log(&qemu_log_path, MAX_QEMU_LOG_BYTES)?;
                 let qemu_args = build_qemu_cmd_args(
                     cfg,
                     &meta.root_uuid,
@@ -509,7 +531,7 @@ impl RunningAppliance {
                 qcmd.args(&qemu_args)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::from(log_file))
-                    .stderr(Stdio::null());
+                    .stderr(Stdio::from(qemu_log));
                 if let Some(qraw) = qm_raw_opt {
                     unsafe {
                         qcmd.pre_exec(move || {
@@ -668,9 +690,32 @@ impl RunningAppliance {
         let mut stdin_hold = self.qemu.stdin.take();
         match self.backend {
             VmBackend::Qemu => {
-                if let Some(stdin) = stdin_hold.as_mut() {
-                    let _ = stdin.write_all(b"\nroot\nunclassic\npoweroff\n");
-                    let _ = stdin.flush();
+                // Prefer graceful SIGTERM first so QEMU flushes block devices and
+                // exits cleanly without relying on serial login credentials.
+                if matches!(self.qemu.try_wait(), Ok(None)) {
+                    unsafe {
+                        libc::kill(self.qemu.id() as libc::pid_t, libc::SIGTERM);
+                    }
+                    let term_deadline = Instant::now() + Duration::from_secs(5);
+                    while Instant::now() < term_deadline {
+                        if let Ok(Some(_)) = self.qemu.try_wait() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                if matches!(self.qemu.try_wait(), Ok(None)) {
+                    if let Some(stdin) = stdin_hold.as_mut() {
+                        let _ = stdin.write_all(b"\nroot\nunclassic\npoweroff\n");
+                        let _ = stdin.flush();
+                    }
+                    let serial_deadline = Instant::now() + Duration::from_secs(7);
+                    while Instant::now() < serial_deadline {
+                        if let Ok(Some(_)) = self.qemu.try_wait() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                 }
             }
             VmBackend::Krun => {
@@ -679,14 +724,14 @@ impl RunningAppliance {
                         libc::kill(self.qemu.id() as libc::pid_t, libc::SIGTERM);
                     }
                 }
+                let deadline = Instant::now() + Duration::from_secs(12);
+                while Instant::now() < deadline {
+                    if let Ok(Some(_)) = self.qemu.try_wait() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
-        }
-        let deadline = Instant::now() + Duration::from_secs(12);
-        while Instant::now() < deadline {
-            if let Ok(Some(_)) = self.qemu.try_wait() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
         }
         if let Ok(None) = self.qemu.try_wait() {
             let _ = self.qemu.kill();
@@ -790,5 +835,45 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         h.join().unwrap();
         let _ = fs::remove_file(&sock_path);
+    }
+
+    #[test]
+    fn read_mux_hello_enforces_deadline_during_payload_read() {
+        let (mut host_end, mut guest_end) = UnixStream::pair().unwrap();
+        // Send a valid MUX_HELLO header claiming 64 payload bytes, then send only 4 bytes.
+        let mut hdr = [0u8; UC3_MUX_HDR_LEN];
+        hdr[6..8].copy_from_slice(&UC3_MUX_HELLO.to_be_bytes());
+        hdr[8..12].copy_from_slice(&64u32.to_be_bytes());
+        guest_end.write_all(&hdr).unwrap();
+        guest_end.write_all(b"part").unwrap();
+
+        let err = read_mux_hello(&mut host_end, Instant::now() + Duration::from_millis(150))
+            .expect_err("truncated payload must time out at deadline");
+        assert!(
+            err.contains("timed out waiting for MUX_HELLO payload"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn open_bounded_log_appends_and_truncates_when_exceeding_cap() {
+        let path = std::env::temp_dir().join(format!("uc-qemu-log-test-{}.log", std::process::id()));
+        let _ = fs::remove_file(&path);
+        {
+            let mut f = open_bounded_log(&path, 16).unwrap();
+            f.write_all(b"first-line").unwrap();
+        }
+        {
+            let mut f = open_bounded_log(&path, 16).unwrap();
+            f.write_all(b"-second").unwrap();
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"first-line-second");
+        // Now size (17) >= cap (16), so next open truncates before writing.
+        {
+            let mut f = open_bounded_log(&path, 16).unwrap();
+            f.write_all(b"fresh").unwrap();
+        }
+        assert_eq!(fs::read(&path).unwrap(), b"fresh");
+        let _ = fs::remove_file(&path);
     }
 }

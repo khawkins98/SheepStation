@@ -300,3 +300,48 @@ func TestInstallFallsBackToScalableSVGIcon(t *testing.T) {
 		t.Fatalf("unexpected IconSVGBase64 %q", resp.IconSVGBase64)
 	}
 }
+
+func TestHardenAllAppliesMandatoryInboxAndSandboxOverrides(t *testing.T) {
+	if !slices.Contains(MandatoryOverrideArgs, "--nofilesystem=host") ||
+		!slices.Contains(MandatoryOverrideArgs, "--nofilesystem=home") {
+		t.Fatalf("MandatoryOverrideArgs missing host/home strip: %v", MandatoryOverrideArgs)
+	}
+	inboxArg := "--filesystem=xdg-data/unclassic-inbox:ro"
+	if !slices.Contains(MandatoryOverrideArgs, inboxArg) {
+		t.Fatalf("MandatoryOverrideArgs missing %s: %v", inboxArg, MandatoryOverrideArgs)
+	}
+	if slices.Index(MandatoryOverrideArgs, "--nofilesystem=home") > slices.Index(MandatoryOverrideArgs, inboxArg) {
+		t.Fatalf("expected --nofilesystem=home before %s: %v", inboxArg, MandatoryOverrideArgs)
+	}
+
+	runner := &fakeRunner{
+		fn: func(name string, args []string) ([]byte, []byte, error) {
+			if name == "flatpak" && len(args) > 0 && args[0] == "list" {
+				return []byte("org.gnome.Calculator\tCalculator\t48.1\tflathub\norg.gnome.TextEditor\tText Editor\t47.0\tflathub\n"), nil, nil
+			}
+			return nil, nil, nil
+		},
+	}
+	daemon := NewPkgDaemon(Config{
+		ManifestPath: filepath.Join(t.TempDir(), "manifest.json"),
+		Runner:       runner,
+	})
+	hardened, err := daemon.HardenAll(context.Background())
+	if err != nil {
+		t.Fatalf("HardenAll failed: %v", err)
+	}
+	wantApps := []string{"org.gnome.Calculator", "org.gnome.TextEditor"}
+	if !reflect.DeepEqual(hardened, wantApps) {
+		t.Fatalf("hardened = %v, want %v", hardened, wantApps)
+	}
+	if len(runner.calls) != 3 {
+		t.Fatalf("expected 1 list + 2 override calls, got %d: %+v", len(runner.calls), runner.calls)
+	}
+	for i, appID := range wantApps {
+		wantOverride := append([]string{"override", "--system"}, MandatoryOverrideArgs...)
+		wantOverride = append(wantOverride, "--", appID)
+		if !reflect.DeepEqual(runner.calls[i+1].args, wantOverride) {
+			t.Fatalf("override call %d mismatch:\ngot:  %v\nwant: %v", i, runner.calls[i+1].args, wantOverride)
+		}
+	}
+}
