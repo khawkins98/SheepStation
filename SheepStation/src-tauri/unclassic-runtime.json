@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "version": "0.2.1",
+  "version": "0.2.2",
   "license": "GPL-2.0-or-later",
   "licenseUrl": "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
-  "sourceUrl": "https://github.com/khawkins98/SheepStation/releases/tag/unclassic-runtime-0.2.1",
+  "sourceUrl": "https://github.com/khawkins98/SheepStation/releases/tag/unclassic-runtime-0.2.2",
   "sourceSha512": "a5a1e27abe0f8cfca60124022451653565b9a7aed04ba1fa9518eea9bb8bd2171471d178f7f332bf4cc7c9a2ada3b79170b35a86c130e5c48e5d4398f42fcaf5",
   "targets": {
     "aarch64-macos": {
-      "url": "https://github.com/khawkins98/SheepStation/releases/download/unclassic-runtime-0.2.1/sheepstation-unclassic-0.2.1-macos-arm64.tar.gz",
-      "sha256": "3822830ef2582db969c27e4656de0f12134b6f4af25cb73dca9d6265e50f60ba",
-      "bytes": 727259922
+      "url": "https://github.com/khawkins98/SheepStation/releases/download/unclassic-runtime-0.2.2/sheepstation-unclassic-0.2.2-macos-arm64.tar.gz",
+      "sha256": "dde430e1aaabba762b81623149678e261ef79ee7cce4cc1f04842b9aaa4572b9",
+      "bytes": 711478261
     }
   }
 }
