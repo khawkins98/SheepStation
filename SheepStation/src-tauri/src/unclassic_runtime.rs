@@ -136,6 +136,12 @@ pub fn managed_runtime_dir_from(env_val: Option<&OsStr>) -> Option<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
+        // Foundation's CFFIXED_USER_HOME does not redirect dirs::data_dir(). Keep
+        // acceptance and unit-test runs isolated inside the overridden library so
+        // they neither read nor mutate the user's real Application Support runtime.
+        if let Some(library) = crate::vm::overridden_library_dir() {
+            return Some(library.join("tools").join("unclassic"));
+        }
         dirs::data_dir().map(|d| d.join("SheepStation").join("tools").join("unclassic"))
     }
     #[cfg(not(target_os = "macos"))]
@@ -1013,5 +1019,22 @@ pub(crate) mod tests {
         assert!(!kit.exists(), "removal must succeed once no UnClassic Macs are active");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn isolated_library_owns_managed_runtime_dir() {
+        let sandbox =
+            std::env::temp_dir().join(format!("uc-rt-lib-override-{}", std::process::id()));
+        crate::vm::test_with_library_root(&sandbox, || {
+            assert_eq!(
+                managed_runtime_dir_from(None),
+                Some(sandbox.join("tools").join("unclassic"))
+            );
+            assert_eq!(
+                managed_runtime_dir_from(Some(&OsString::from("/opt/uc-kit"))),
+                Some(PathBuf::from("/opt/uc-kit"))
+            );
+        });
     }
 }

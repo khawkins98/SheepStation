@@ -1140,6 +1140,9 @@ struct RunningVm {
     // Cross-process fail-closed ownership for VM bundle storage. UI state alone cannot stop a
     // second SheepStation/acceptance process from trying host-side exchange or backup work.
     _companion: Option<unclassic_mac::Session>,
+    // `UnClassic.dsk` attaches onto device 1 at launch without persisting into `profile.exchange_disk`,
+    // so live optical, Guest Tools, or future Guest Services insertions must check this flag.
+    unclassic_disk_attached: bool,
     _storage_lock: vm::StorageLock,
     // Resolved launch environment passed to the child process, kept so `get_writable_volumes`
     // can report whether `.Disk` (`NS_M18_DISK_CLASSIC*`) was armed at launch.
@@ -2776,6 +2779,9 @@ fn insert_runtime_optical(
 ) -> Result<VmProfile, String> {
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     if running.contains_key(&id) {
+        if running.get(&id).is_some_and(|rv| rv.unclassic_disk_attached) {
+            return Err(UNCLASSIC_OPTICAL_SLOT_BUSY.to_string());
+        }
         // WHY reuse instead of reconnecting: rpc_unix owns one accepted client
         // at a time, and the Console's live-stats channel already occupies it.
         // A second socket can connect into the listen backlog but will never be
@@ -2867,12 +2873,24 @@ fn insert_runtime_optical_impl(
 const GUEST_TOOLS_NOT_RUNNING: &str =
     "Start this Mac first. Guest Tools goes in while Mac OS is running.";
 const GUEST_TOOLS_TRAY_FULL: &str = "Eject the current disc first.";
+const UNCLASSIC_OPTICAL_SLOT_BUSY: &str =
+    "The UnClassic volume is using the second disk slot for this run. Shut down this Mac and \
+     insert the disc while stopped so it uses that slot on the next start (shortcuts copied onto \
+     your Mac startup disk still launch UnClassic).";
+const UNCLASSIC_GUEST_TOOLS_SLOT_BUSY: &str =
+    "The UnClassic volume is using the second disk slot for this run. Shut down this Mac, \
+     temporarily turn off UnClassic in Mac Settings → UnClassic, start this Mac to insert Guest \
+     Tools, then turn UnClassic back on (your Linux apps and files are kept).";
 
 /// Why Guest Tools cannot go in now, or None. Deliberately bounded: it never ejects anything and
 /// never attaches the disc for the next start. A disc present at startup makes the ROM try to
 /// boot it (docs/dev/SHEEPSSL-BRIDGE-SPIKE.md, "How the app should attach it"), so the only path
 /// is the running Mac's optical-insert RPC.
-fn guest_tools_insert_refusal(running: bool, profile: &vm::VmProfile) -> Option<String> {
+fn guest_tools_insert_refusal_for_run(
+    running: bool,
+    unclassic_disk_attached: bool,
+    profile: &vm::VmProfile,
+) -> Option<String> {
     if !running {
         return Some(GUEST_TOOLS_NOT_RUNNING.into());
     }
@@ -2886,7 +2904,14 @@ fn guest_tools_insert_refusal(running: bool, profile: &vm::VmProfile) -> Option<
                 .into(),
         );
     }
+    if unclassic_disk_attached {
+        return Some(UNCLASSIC_GUEST_TOOLS_SLOT_BUSY.into());
+    }
     None
+}
+
+fn guest_tools_insert_refusal(running: bool, profile: &vm::VmProfile) -> Option<String> {
+    guest_tools_insert_refusal_for_run(running, false, profile)
 }
 
 /// Guest Tools discs live beside the staged-software cache, under the same library root, so a
@@ -2976,7 +3001,10 @@ fn guest_tools_status(id: String) -> guest_tools::GuestToolsStatus {
 fn insert_guest_tools(id: String, state: State<AppState>) -> Result<VmProfile, String> {
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     let profile = vm::get_profile(&id)?;
-    if let Some(reason) = guest_tools_insert_refusal(running.contains_key(&id), &profile) {
+    let unclassic_disk_attached = running.get(&id).is_some_and(|rv| rv.unclassic_disk_attached);
+    if let Some(reason) =
+        guest_tools_insert_refusal_for_run(running.contains_key(&id), unclassic_disk_attached, &profile)
+    {
         return Err(reason);
     }
     let disc = prepare_guest_tools_disc()?;
@@ -6430,6 +6458,7 @@ fn spawn_vm_with_companion(
     };
 
     let managed_by_sheep = profile.machine_target == "newworld";
+    let mut unclassic_disk_attached = false;
     if let Some(session) = &companion {
         session.check(&profile, rom_selection.as_ref())?;
     }
@@ -6502,16 +6531,18 @@ fn spawn_vm_with_companion(
                 )?
             } else {
                 let optical = profile.runtime_optical_media.as_deref();
-                let exchange = profile.exchange_disk.as_deref();
-                if let Some(exchange_path) = exchange {
+                let user_exchange = profile.exchange_disk.as_deref();
+                if let Some(exchange_path) = user_exchange {
                     require_exchange_disk_attachable_at_launch(&vm_dir, Path::new(exchange_path))?;
                 }
                 // Never replace an existing Exchange disk or attach the UnClassic volume over optical media (device 1).
                 let exchange = unclassic_mac::effective_exchange_disk(
-                    exchange,
+                    user_exchange,
                     optical,
                     companion.as_ref(),
                 );
+                unclassic_disk_attached =
+                    user_exchange.is_none() && optical.is_none() && exchange.is_some();
                 run_native_newworld_preflight(
                     optical,
                     None,
@@ -7028,6 +7059,7 @@ fn spawn_vm_with_companion(
         managed_by_sheep,
         rom_selection: rom_selection.map(|(binding, _)| binding),
         _companion: companion,
+        unclassic_disk_attached,
         _storage_lock: storage_lock,
         env_vars,
         resolved_machine_type,
@@ -12271,11 +12303,29 @@ mod main_tests {
         assert_eq!(super::guest_tools_insert_refusal(false, &full).as_deref(), Some(super::GUEST_TOOLS_NOT_RUNNING));
         let removable = profile_from_json(serde_json::json!({"exchange_disk": "/tmp/x.dsk"}));
         assert!(super::guest_tools_insert_refusal(true, &removable).unwrap().contains("removable disk"));
+        assert_eq!(
+            super::guest_tools_insert_refusal_for_run(true, true, &empty).as_deref(),
+            Some(super::UNCLASSIC_GUEST_TOOLS_SLOT_BUSY)
+        );
+        assert_eq!(
+            super::guest_tools_insert_refusal_for_run(false, true, &empty).as_deref(),
+            Some(super::GUEST_TOOLS_NOT_RUNNING)
+        );
+        assert_eq!(
+            super::guest_tools_insert_refusal_for_run(true, true, &full).as_deref(),
+            Some(super::GUEST_TOOLS_TRAY_FULL)
+        );
+        assert!(super::guest_tools_insert_refusal_for_run(true, true, &removable)
+            .unwrap()
+            .contains("removable disk"));
+        assert_eq!(super::guest_tools_insert_refusal_for_run(true, false, &empty), None);
         // A Guest Tools disc is recognised only inside the app's own folder (spawn_vm forgets it).
-        let disc = super::guest_tools_disc_dir().join("sheepstation-guest-tools-0123456789abcdef.img");
-        assert!(super::is_guest_tools_disc(&disc));
-        assert!(!super::is_guest_tools_disc(std::path::Path::new("/tmp/sheepstation-guest-tools-0.img")));
-        assert!(!super::is_guest_tools_disc(&super::guest_tools_disc_dir().join("other.iso")));
+        crate::vm::test_without_library_override(|| {
+            let disc = super::guest_tools_disc_dir().join("sheepstation-guest-tools-0123456789abcdef.img");
+            assert!(super::is_guest_tools_disc(&disc));
+            assert!(!super::is_guest_tools_disc(std::path::Path::new("/tmp/sheepstation-guest-tools-0.img")));
+            assert!(!super::is_guest_tools_disc(&super::guest_tools_disc_dir().join("other.iso")));
+        });
         // The same sentences the UI shows before the click (src/shared/guest-tools.ts).
         let ts = include_str!("../../src/shared/guest-tools.ts");
         assert!(ts.contains(super::GUEST_TOOLS_NOT_RUNNING) && ts.contains(super::GUEST_TOOLS_TRAY_FULL));
@@ -13422,6 +13472,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 managed_by_sheep: false,
                 rom_selection: None,
                 _companion: None,
+                unclassic_disk_attached: false,
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
@@ -15570,6 +15621,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
                 managed_by_sheep,
                 rom_selection: None,
                 _companion: None,
+                unclassic_disk_attached: false,
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
@@ -16192,6 +16244,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
                 managed_by_sheep: false,
                 rom_selection: None,
                 _companion: None,
+                unclassic_disk_attached: false,
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
@@ -18622,7 +18675,7 @@ mod tests {
         assert!(sheep.contains(&python), "sheep's DEFAULT_STAGE_CACHE changed: {python}");
         let mut sheep_default = dirs::home_dir().expect("home dir");
         for part in parts { sheep_default.push(part); }
-        vm::test_without_library_override(|| {
+        crate::vm::test_without_library_override(|| {
             assert_eq!(staged_cache_dir(), sheep_default);
         });
     }
@@ -18698,6 +18751,7 @@ mod tests {
                     managed_by_sheep: false,
                     rom_selection: None,
                     _companion: None,
+                    unclassic_disk_attached: false,
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,
@@ -19112,6 +19166,7 @@ mod tests {
                     managed_by_sheep: true,
                     rom_selection: None,
                     _companion: Some(unclassic_mac::Session::test_stub()),
+                    unclassic_disk_attached: false,
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,

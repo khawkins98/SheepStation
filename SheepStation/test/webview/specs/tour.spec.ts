@@ -590,6 +590,7 @@ describe("SheepStation surface tour", () => {
         ["sound", "Audio"],
         ["compatibility", "ROM & Compatibility"],
         ["advanced", "Advanced"],
+        ["unclassic", "UnClassic"],
       ] as const;
       for (const [index, [key, title]] of sections.entries()) {
         // Each section click re-renders the pane, so query the next tab fresh (#2559).
@@ -621,6 +622,9 @@ describe("SheepStation surface tour", () => {
         }
         expect(overflow.pixels).toBeLessThanOrEqual(1);
         await shoot(`07-${String(index + 1).padStart(2, "0")}-settings-${key}`, `Settings → ${title}`);
+        if (key === "unclassic") {
+          await expect($(".unclassic-page")).toExist();
+        }
         if (key === "display") {
           await freshClick('#settings-help-graphics-adapters');
           await waitShown("#settings-help-modal");

@@ -1792,25 +1792,24 @@ pub fn vm_library_path() -> PathBuf {
 }
 
 pub(crate) fn vm_library_dir() -> PathBuf {
+    overridden_library_dir().unwrap_or_else(default_vm_library_dir)
+}
+
+/// The isolated library owns per-run side effects even in a headless acceptance process.
+pub(crate) fn overridden_library_dir() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(dir) = TEST_DIR_OVERRIDE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
     {
-        return dir;
+        return Some(dir);
     }
 
-    if let Some(dir) = ACCEPTANCE_DIR_OVERRIDE
+    ACCEPTANCE_DIR_OVERRIDE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
-    {
-        return dir;
-    }
-
-    let dir = default_vm_library_dir();
-    dir
 }
 
 pub fn vm_dir_for(id: &str) -> PathBuf {
@@ -10181,7 +10180,7 @@ mod tests {
 
 
     fn fake_running_vm(child: std::process::Child, lease: StorageLock) -> crate::RunningVm {
-        crate::RunningVm { child, _companion: None, startup_sound:None, console_transport: ConsoleTransport::Sdl3, launched_at_ms:0,
+        crate::RunningVm { child, _companion: None, unclassic_disk_attached: false, startup_sound:None, console_transport: ConsoleTransport::Sdl3, launched_at_ms:0,
             run_id: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
             rpc:None, rpc_borrowed:false, managed_by_sheep:false, rom_selection:None,
             _storage_lock:lease, env_vars:None, resolved_machine_type:None,

@@ -2722,9 +2722,10 @@ textarea.input { resize: vertical; min-height: 50px; }
 .storage-busy__panel p { margin-top: var(--ss-space-sm); font-size: 12px; color: var(--ss-text-muted); }
 .storage-busy__panel progress { display: block; width: 100%; margin: var(--ss-space-md) auto var(--ss-space-sm); }
 .unclassic-progress { display: block; width: 100%; margin: 8px 0 4px; }
-.unclassic-page { display: flex; flex-direction: column; gap: 12px; }
+.unclassic-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .unclassic-mac-card,
 .configuration-content--unclassic .overview-section.unclassic {
+  min-width: 0;
   padding: 14px 16px;
   border-radius: var(--ss-radius);
   background: var(--ss-surface);
@@ -2732,6 +2733,7 @@ textarea.input { resize: vertical; min-height: 50px; }
   box-shadow: var(--ss-shadow-control);
   margin: 0;
 }
+.configuration-content--unclassic .file-path { overflow-wrap: anywhere; }
 .unclassic-mac-card > p { margin: 0; }
 .unclassic-toggle-row {
   display: flex;

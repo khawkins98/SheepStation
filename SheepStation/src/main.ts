@@ -3551,7 +3551,7 @@ async function openMacSettings(
     // Allow for the native title bar (32 points on the measured macOS host)
     // so all ordinary 40-point rows fit without relying on a bare viewport. Smaller
     // windows retain independent scrollers instead of shrinking the controls.
-    width: 780, height: 740, minWidth: 700, minHeight: 460,
+    width: 780, height: 768, minWidth: 700, minHeight: 460,
     resizable: true, center: true,
   });
   void win.once("tauri://created", () => {

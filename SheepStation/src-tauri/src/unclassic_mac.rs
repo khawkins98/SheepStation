@@ -503,7 +503,7 @@ pub(crate) fn prepare(
         return runtime::start(token, vm_dir, &dir, app, prints_dir).map(Some);
     }
     let _ = (token, dir, app, prints_dir);
-    Err("UnClassic is unavailable. Turn it off in Mac Settings → General to start without Linux apps.".into())
+    Err("UnClassic is unavailable. Turn it off in Mac Settings → UnClassic to start without Linux apps.".into())
 }
 
 impl Session {
