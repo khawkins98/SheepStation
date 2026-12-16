@@ -27,6 +27,7 @@ mod software_update;
 mod app_updater;
 mod bug_report;
 mod guest_tools;
+mod guest_services;
 mod guest_settings;
 mod mac_pointer;
 mod sheepvm_import;
@@ -1134,6 +1135,7 @@ struct RunningVm {
     // Cross-process fail-closed ownership for VM bundle storage. UI state alone cannot stop a
     // second SheepStation/acceptance process from trying host-side exchange or backup work.
     _storage_lock: vm::StorageLock,
+    guest_services: Option<Arc<Mutex<guest_services::Session>>>,
     // Resolved launch environment passed to the child process, kept so `get_writable_volumes`
     // can report whether `.Disk` (`NS_M18_DISK_CLASSIC*`) was armed at launch.
     env_vars: Option<HashMap<String, String>>,
@@ -1375,6 +1377,16 @@ fn observe_samepid_restart(
         *w = shutdown_watch::ShutdownWatch::default();
     }
     if let Some(app) = app {
+        // The guest retains optical media across a warm reset. Retire only
+        // the one-shot wizard disc before QuickTime can launch it a second time.
+        // Never block the supervisor's log drain on a drive RPC.
+        let owner = app.clone();
+        let id = vm_id.to_owned();
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Err(error) = retire_startup_disc(&owner, &id, new_run_id) {
+                eprintln!("Guest Tools startup disc could not be ejected: {error}");
+            }
+        });
         let _ = app.emit("vm-samepid-restarted", serde_json::json!({ "id": vm_id, "runId": new_run_id }));
     } else {
         // #3360 Stage 2 Item 2: in --acceptance launch CLI mode (where app is None),
@@ -2933,16 +2945,31 @@ fn guest_tools_status(id: String) -> guest_tools::GuestToolsStatus {
     )
 }
 
+fn first_disc_allowed(profile: &VmProfile, expected: u64, current: u64) -> bool {
+    expected == current && expected != 0
+        && profile.is_native_separate_newworld() && profile.is_installed_newworld()
+        && profile.system_disk_import.is_none() && !profile.guest_tools_prompt_dismissed
+        && profile.guest_tools_seen.is_none() && profile.guest_tools_installed.is_none()
+}
+
 /// Build (or reuse) this host's Guest Tools disc and put it in the running Mac's drive through
 /// the same runtime optical-insert path the Software Library uses.
 #[tauri::command]
-fn insert_guest_tools(id: String, state: State<AppState>) -> Result<VmProfile, String> {
+fn insert_guest_tools(id: String, expected_run_id: Option<u64>, state: State<AppState>) -> Result<VmProfile, String> {
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     let profile = vm::get_profile(&id)?;
     if let Some(reason) = guest_tools_insert_refusal(running.contains_key(&id), &profile) {
         return Err(reason);
     }
-    let disc = prepare_guest_tools_disc()?;
+    // A one-time choice made at installer ejection must never follow a
+    // different launch or displace media inserted during first boot.
+    if let Some(expected) = expected_run_id {
+        let current = running.get(&id).ok_or(GUEST_TOOLS_NOT_RUNNING)?;
+        if !first_disc_allowed(&profile, expected, current.run_id.load(Ordering::Acquire)) {
+            return Err("Setup changed. Use Insert Guest Tools in the optical drive menu.".into());
+        }
+    }
+    let disc = prepare_guest_tools_disc(expected_run_id.is_some())?;
     ensure_rpc(&mut running, &id)?;
     let current = running.get_mut(&id).unwrap();
     insert_runtime_optical_impl(
@@ -2961,10 +2988,34 @@ fn set_guest_tools_prompt_dismissed(id: String, dismissed: bool) -> Result<VmPro
 
 /// Build or reuse this host's disc from the shipped bundle (shared by the command and the
 /// `--acceptance insert-guest-tools` seam, so a live lane measures the same code).
-fn prepare_guest_tools_disc() -> Result<guest_tools::EnsuredDisc, String> {
+fn prepare_guest_tools_disc(startup: bool) -> Result<guest_tools::EnsuredDisc, String> {
     let bundle = load_guest_tools_bundle()?;
     let inputs = guest_tools::HostInputs::read(guest_tools::sheepssl_state_dir().as_deref());
-    guest_tools::ensure_disc(&bundle, &guest_tools_disc_dir(), &inputs, &staged_images_in_use())
+    let build = if startup && bundle.manifest.disc_version >= 9 {
+        guest_tools::ensure_startup_disc
+    } else {
+        guest_tools::ensure_disc
+    };
+    build(&bundle, &guest_tools_disc_dir(), &inputs, &staged_images_in_use())
+}
+
+fn retire_startup_disc(app: &tauri::AppHandle, id: &str, run_id: u64) -> Result<(), String> {
+    let Some(state) = app.try_state::<AppState>() else { return Ok(()); };
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    let Some(current) = running.get(id) else { return Ok(()); };
+    if current.run_id.load(Ordering::Acquire) != run_id { return Ok(()); }
+    let profile = vm::get_profile(id)?;
+    if !profile.runtime_optical_media.as_deref().is_some_and(|path|
+        guest_tools::is_startup_disc(Path::new(path), &guest_tools_disc_dir()))
+    {
+        return Ok(());
+    }
+    ensure_rpc(&mut running, id)?;
+    let client = running.get_mut(id).unwrap().rpc.as_mut().unwrap();
+    eject_runtime_optical_impl(id, Some(client))?;
+    drop(running);
+    let _ = app.emit("vm-updated", serde_json::json!({ "id": id }));
+    Ok(())
 }
 
 fn check_eject_selection(
@@ -3081,7 +3132,7 @@ fn with_borrowed_rpc<T>(
     id: &str,
     call: impl FnOnce(&mut rpc_client::RpcClient) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    let mut client = {
+    let (mut client, owner) = {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
         if !running.contains_key(id) {
             return Ok(None);
@@ -3090,7 +3141,7 @@ fn with_borrowed_rpc<T>(
         let vm = running.get_mut(id).unwrap();
         vm.rpc_borrowed = true;
         match vm.rpc.take() {
-            Some(client) => client,
+            Some(client) => (client, vm.run_id.clone()),
             None => {
                 vm.rpc_borrowed = false;
                 return Ok(None);
@@ -3101,7 +3152,8 @@ fn with_borrowed_rpc<T>(
     let result = call(&mut client);
 
     if let Ok(mut running) = state.running.lock() {
-        if let Some(vm) = running.get_mut(id) {
+        // A replacement process must never inherit the old connection.
+        if let Some(vm) = running.get_mut(id).filter(|vm| Arc::ptr_eq(&vm.run_id, &owner)) {
             vm.rpc_borrowed = false;
             if result.is_ok() {
                 vm.rpc = Some(client);
@@ -5359,6 +5411,26 @@ struct SharedFolderRoot {
     open_handles: i32,
 }
 
+// The engine announces its private inbox at startup, before Finder can confirm
+// a fresh installation. Provision an empty session then, but do not expose its
+// token or accept any actions until the installed role has been committed.
+fn prepare_guest_inbox(profile: &VmProfile, prefs: &prefs::PrefsFile) -> bool {
+    profile.is_native_separate_newworld()
+        && (profile.is_installed_newworld()
+            || (profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_PENDING)
+                && profile.system_disk_import.is_none()))
+        && native_target::NativeTarget::declared(profile.os_target.as_deref())
+            == Ok(native_target::NativeTarget::MacOs922)
+        && guest_inbox_shares_disconnected(prefs)
+}
+
+fn guest_inbox_shares_disconnected(prefs: &prefs::PrefsFile) -> bool {
+    // Additional roots work without a primary folder, including read-only roots.
+    // Unknown specifications must not grant access to the private inbox either.
+    matches!(prefs.get_all("extfs").as_slice(), ["false"] | ["/dev/null"])
+        && prefs.get_all("extfs_root").is_empty()
+}
+
 fn parse_extfs_root_spec(spec: &str) -> Option<(Option<String>, String, bool)> {
     let mut rest = spec.trim();
     let read_only = if let Some(after_ro) = rest.strip_prefix("ro:") {
@@ -5532,6 +5604,105 @@ fn ensure_shared_folder_change_allowed(running: bool) -> Result<(), String> {
     }
 }
 
+// The caller selects an immutable host snapshot. The existing optical path owns
+// preflight, RPC and manifest rollback. A stale picker can never target a new run.
+#[tauri::command]
+async fn guest_depot(
+    id: String, token: String, source: Option<String>, kind: guest_services::Disc,
+    expected_run_id: Option<u64>, app: tauri::AppHandle,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let service = state.running.lock().map_err(|e| e.to_string())?
+            .get(&id).and_then(|vm| vm.guest_services.clone()).ok_or("Start this Mac first.")?;
+        let disc = service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
+        let path = disc.to_str().ok_or("Invalid service path")?;
+        // Parse the immutable snapshot before reserving this Mac's drive or RPC client.
+        let bytes = source.as_deref().map(|path| kind.read(Path::new(path)))
+            .transpose().map_err(|e| e.to_string())?;
+        // Live root additions use this same per-Mac lease. Do not hold the global
+        // running map or the status reader's session mutex over fsync or optical RPC.
+        with_vm_storage_lease(&state, &id, |_| {
+            with_borrowed_rpc(&state, &id, |client| {
+                // Re-read drive occupancy after borrowing the sole live connection.
+                // Another optical command could have won while the picker was open.
+                let profile = vm::get_profile(&id)?;
+                if !profile.is_installed_newworld() {
+                    return Err("Wait for Mac OS installation to finish.".into());
+                }
+                if bytes.is_some() {
+                    let pf = prefs::load_prefs(&vm::vm_dir_for(&id).join("prefs"))?;
+                    if !guest_inbox_shares_disconnected(&pf) {
+                        return Err("Disconnect Shared Folders before inserting a private disc.".into());
+                    }
+                    if profile.runtime_optical_media.is_some() || profile.exchange_disk.is_some() {
+                        return Err("Eject the current disc or disconnect the removable disk first.".into());
+                    }
+                } else if profile.runtime_optical_media.as_deref() != Some(path) {
+                    return Err("The selected disc is no longer in the drive.".into());
+                }
+                let check_run = || {
+                    let running = state.running.lock().map_err(|e| e.to_string())?;
+                    let current = running.get(&id).ok_or("Guest session changed.")?;
+                    if !current.guest_services.as_ref().is_some_and(|s| Arc::ptr_eq(s, &service)) {
+                        return Err("Guest session changed.".to_string());
+                    }
+                    if let Some(expected) = expected_run_id {
+                        if !first_disc_allowed(&profile, expected, current.run_id.load(Ordering::Acquire)) {
+                            return Err("Setup changed. Choose a disc in Guest Services.".into());
+                        }
+                    }
+                    Ok(current.rom_selection.clone())
+                };
+                check_run()?;
+                service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
+                if let Some(data) = bytes {
+                    guest_services::stage_and_insert(&disc, &data, || {
+                        let rom = check_run()?;
+                        service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
+                        insert_runtime_optical_impl(&id, path, Some(client), rom.as_ref()).map(|_| ())
+                    })
+                } else {
+                    eject_runtime_optical_impl(&id, Some(client))?;
+                    let _ = std::fs::remove_file(&disc);
+                    Ok(())
+                }
+            })?.ok_or_else(|| "Guest session changed.".to_string())
+        })
+    }).await.map_err(|e| format!("Guest disc task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn guest_services_status(
+    id: String,
+    action: Option<String>,
+    token: Option<String>,
+    folder: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Option<guest_services::Status>, String> {
+    let service = state.running.lock().map_err(|e| e.to_string())?
+        .get(&id).and_then(|vm| vm.guest_services.clone());
+    let Some(service) = service else {
+        return if action.is_none() { Ok(None) } else { Err("Guest service unavailable".into()) };
+    };
+    let profile = vm::get_profile(&id)?;
+    if !profile.is_installed_newworld() {
+        return if action.is_none() { Ok(None) } else { Err("Wait for Mac OS installation to finish.".into()) };
+    }
+    let mut session = service.lock().map_err(|e| e.to_string())?;
+    let mut status = session.request(action.as_deref(), token.as_deref(), folder.as_deref().map(Path::new))
+        .map_err(|e| e.to_string())?;
+    let depot = session.disc(guest_services::Disc::Depot);
+    let updates = session.disc(guest_services::Disc::Updates);
+    let runtime = session.disc(guest_services::Disc::Runtime);
+    drop(session);
+    let mounted = profile.runtime_optical_media.as_deref().map(Path::new);
+    status.depot = mounted == Some(&depot);
+    status.updates = mounted == Some(&updates);
+    status.runtime = mounted == Some(&runtime);
+    Ok(Some(status))
+}
+
 #[tauri::command]
 fn set_shared_folder(
     id: String,
@@ -5672,6 +5843,13 @@ fn add_shared_folder_root(
 ) -> Result<SharedFolderRoot, String> {
     let (canonical, parsed_label, parsed_ro, reply) =
         with_vm_storage_lease(&state, &id, |storage_lock| {
+            let service = state.running.lock().map_err(|e| e.to_string())?
+                .get(&id).and_then(|vm| vm.guest_services.clone());
+            if let Some(service) = service {
+                let profile = vm::get_profile(&id)?;
+                service.lock().map_err(|e| e.to_string())?
+                    .allow_shared_root(profile.runtime_optical_media.as_deref())?;
+            }
             let (canonical, spec) = add_shared_folder_root_prefs_impl(
                 &id,
                 Path::new(&path),
@@ -6136,11 +6314,11 @@ fn spawn_vm(
     // #3757: a Guest Tools disc left in the drive at Shut Down is forgotten, not attached at the
     // next start. With a disc present at startup the ROM tries to boot it (measured on #3755, r3),
     // and Guest Tools is only ever meant to go in while Mac OS runs. Bounded to discs inside the
-    // app's own Guest Tools folder: any other remembered disc keeps today's persist-across-starts.
+    // app's Guest Tools or per-run software directories. Ordinary user discs still persist.
     if profile
         .runtime_optical_media
         .as_deref()
-        .is_some_and(|path| is_guest_tools_disc(Path::new(path)))
+        .is_some_and(|path| is_guest_tools_disc(Path::new(path)) || guest_services::is_session_disc(Path::new(path)))
     {
         profile = vm::set_runtime_optical_media(id, None)?;
     }
@@ -6179,6 +6357,7 @@ fn spawn_vm(
     };
     let mut resolved_env_vars = env_vars.unwrap_or_default();
     // SheepSSL and PDF printer are controlled by per-Mac prefs (and host converter state) only.
+    resolved_env_vars.remove("NS_STATION_INBOX");
     resolved_env_vars.remove(SHEEPSSL_ENV);
     resolved_env_vars.remove(SHEEPSSL_SIMPLIFY_ENV);
     resolved_env_vars.remove(printer::PRINTER_ENV);
@@ -6313,6 +6492,7 @@ fn spawn_vm(
         profile.name.clone()
     };
 
+    let mut guest_services = None;
     let managed_by_sheep = profile.machine_target == "newworld";
     let mut cmd = if managed_by_sheep {
         let sheep = find_sheep_cli()
@@ -6396,6 +6576,13 @@ fn spawn_vm(
                 )
                 .map_err(|detail| native_preflight_error("Native NewWorld preflight failed", detail))?;
                 let enforced_prefs = prefs::load_prefs(&vm_dir.join("prefs"))?;
+                // Never share an inbox with an ExtFS guest or persist consent in a bundle.
+                if prepare_guest_inbox(&profile, &enforced_prefs) {
+                    match guest_services::Session::new() {
+                        Ok(session) => guest_services = Some(Arc::new(Mutex::new(session))),
+                        Err(e) => eprintln!("Guest disk service unavailable: {e}"),
+                    }
+                }
                 let inherited_policy: HashMap<String, String> = [
                     SINGLE_DISK_OWNER_ENV,
                     "NS_M18_DISK_CLASSIC",
@@ -6484,6 +6671,11 @@ fn spawn_vm(
     if managed_by_sheep {
         scrub_console_transport_env(&mut cmd);
     }
+    cmd.env_remove("NS_STATION_INBOX");
+    if let Some(session) = &guest_services {
+        let session = session.lock().map_err(|e| e.to_string())?;
+        cmd.arg("--setenv").arg(format!("NS_STATION_INBOX={}", session.path.display()));
+    }
     if let Some(native) = &native_nvram {
         append_native_nvram_handoff(&mut cmd, native, &storage_lock)?;
     }
@@ -6563,6 +6755,7 @@ fn spawn_vm(
     let app_handle = app;
     let app_for_sdl3_launch = app_handle.clone();
     let app_for_printer_watcher = app_handle.clone();
+    let service_reader = guest_services.as_ref().map(Arc::downgrade);
     let reader_thread = if let Some(stderr) = stderr {
         Some(std::thread::spawn(move || {
             let reader = BufReader::new(stderr);
@@ -6600,6 +6793,13 @@ fn spawn_vm(
             }
             for line in reader.lines() {
                 if let Ok(line) = line {
+                    if line.starts_with("[STATION-DISK]") || line.starts_with(SAMEPID_RESTART_RECEIPT) {
+                        if let Some(session) = service_reader.as_ref().and_then(|weak| weak.upgrade()) {
+                            if let Err(e) = session.lock().unwrap_or_else(|e| e.into_inner()).observe(&line) {
+                                eprintln!("Guest disk service error: {e}");
+                            }
+                        }
+                    }
                     // Write to log file in the .sheepvm bundle
                     if let Some(ref mut f) = log_file {
                         use std::io::Write;
@@ -6648,7 +6848,7 @@ fn spawn_vm(
                                 if let Some(app) = app_handle.as_ref() {
                                     let _ = app.emit(
                                         "vm-updated",
-                                        serde_json::json!({ "id": vm_id.clone(), "reason": "native-target-confirmed" }),
+                                        serde_json::json!({ "id": vm_id.clone(), "reason": "native-target-confirmed", "runId": initial_run_id }),
                                     );
                                 }
                             }
@@ -6892,6 +7092,7 @@ fn spawn_vm(
         managed_by_sheep,
         rom_selection: rom_selection.map(|(binding, _)| binding),
         _storage_lock: storage_lock,
+        guest_services,
         env_vars,
         resolved_machine_type,
         guest_vm_runtime_status,
@@ -6929,7 +7130,7 @@ fn launch_vm(
     env_vars: Option<std::collections::HashMap<String, String>>,
     state: State<AppState>,
     app: tauri::AppHandle,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
         return Err(rejection);
@@ -6962,10 +7163,11 @@ fn launch_vm(
             *focused = Some(id.clone());
         }
     }
+    let run_id = rv.run_id.load(Ordering::Acquire);
     running.insert(id, rv);
     drop(running);
     sync_dock_emblem_from_app(&app);
-    Ok(())
+    Ok(run_id)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -9398,7 +9600,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
                 return Err(reason);
             }
             let mut client = client?;
-            let disc = prepare_guest_tools_disc()?;
+            let disc = prepare_guest_tools_disc(false)?;
             let selection = external_live_rom(&id, &client)?;
             let path = disc.path.to_string_lossy().into_owned();
             insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection))?;
@@ -12038,6 +12240,30 @@ mod main_tests {
     }
 
     #[test]
+    fn guest_updates_prepare_before_finder_but_insert_only_on_confirmed_run() {
+        let mut profile = profile_from_json(serde_json::json!({
+            "storage_topology": "native-separate-v1", "newworld_boot_role": "target-pending"
+        }));
+        let prefs = crate::prefs::PrefsFile::parse("extfs false\n");
+        assert!(super::prepare_guest_inbox(&profile, &prefs));
+        assert!(!super::first_disc_allowed(&profile, 1, 1));
+        assert!(!super::prepare_guest_inbox(&profile, &crate::prefs::PrefsFile::parse("extfs /tmp/shared\n")));
+        profile.os_target = Some("macos921".into());
+        assert!(!super::prepare_guest_inbox(&profile, &prefs));
+        profile.os_target = Some("macos922".into());
+        for role in ["installer", "target-failed"] {
+            profile.newworld_boot_role = Some(role.into());
+            assert!(!super::prepare_guest_inbox(&profile, &prefs));
+        }
+        profile.newworld_boot_role = Some("installed".into());
+        assert!(super::prepare_guest_inbox(&profile, &prefs));
+        assert!(super::first_disc_allowed(&profile, 1, 1));
+        assert!(!super::first_disc_allowed(&profile, 1, 2));
+        profile.guest_tools_prompt_dismissed = true;
+        assert!(!super::first_disc_allowed(&profile, 1, 1));
+    }
+
+    #[test]
     fn manual_ejection_belongs_to_the_selected_disc_and_session() {
         use super::check_eject_selection as check;
         assert!(check("a", None, Some("a"), None).is_ok());
@@ -13210,6 +13436,7 @@ sys.exit(cli.main(sys.argv[1:]))
                 rpc_borrowed: false,
                 managed_by_sheep: false,
                 rom_selection: None,
+                guest_services: None,
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
@@ -15356,6 +15583,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
                 rpc_borrowed: false,
                 managed_by_sheep,
                 rom_selection: None,
+                guest_services: None,
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
@@ -15976,6 +16204,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
                 rpc_borrowed: false,
                 managed_by_sheep: false,
                 rom_selection: None,
+                guest_services: None,
                 _storage_lock: lease,
                 env_vars: None,
                 resolved_machine_type: None,
@@ -16042,6 +16271,21 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             ensure_shared_folder_change_allowed(true).unwrap_err(),
             "Shut down this Mac before changing its shared folder."
         );
+    }
+
+    #[test]
+    fn guest_inbox_requires_all_shared_folders_disconnected() {
+        use super::guest_inbox_shares_disconnected as allowed;
+        use crate::prefs::PrefsFile;
+        for primary in ["false", "/dev/null"] {
+            let base = format!("extfs {primary}\n");
+            assert!(allowed(&PrefsFile::parse(&base)));
+            for root in ["/tmp/shared", "ro:Docs=/tmp/docs", "invalid"] {
+                assert!(!allowed(&PrefsFile::parse(&format!("{base}extfs_root {root}\n"))));
+            }
+        }
+        assert!(!allowed(&PrefsFile::parse("extfs /tmp/shared\n")));
+        assert!(!allowed(&PrefsFile::parse("")));
     }
 
     #[test]
@@ -17466,6 +17710,8 @@ macro_rules! silicon_sheep_invoke_handler {
             reset_native_nvram,
             set_startup_sound,
             use_default_startup_sound,
+            guest_depot,
+            guest_services_status,
             set_shared_folder,
             list_shared_folder_roots,
             add_shared_folder_root,
@@ -18459,6 +18705,7 @@ mod tests {
                     rpc_borrowed: false,
                     managed_by_sheep: false,
                     rom_selection: None,
+                    guest_services: None,
                     _storage_lock: lease,
                     env_vars: None,
                     resolved_machine_type: None,

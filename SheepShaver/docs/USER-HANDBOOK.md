@@ -616,14 +616,18 @@ protocol:
 
 ## Guest Tools & Setup Wizard
 
-**SheepStation Guest Tools** is a virtual CD packaged inside SheepStation that helps Classic Mac OS
-fit with your host Mac and modern websites without installing background patches or system
-extensions. Nothing on the disc modifies your Mac until you open a tool and confirm its prompt.
+**SheepStation Guest Tools** is a virtual CD of optional Mac OS utilities. The wizard lets you
+choose which tools to run. Review the checklist before continuing. Finder Hibernate Menu and
+QuickTime Webcam install system extensions.
+
+### Setting up after Mac OS installation
+
+In **Finish Installation**, select **Start Guest Tools setup when Finder opens** before you
+choose **Eject CD & Start Mac**. SheepStation waits for the installed desktop and an empty drive.
+If the wizard does not open, double-click **Setup Guest Tools** on the disc. You can leave
+CD AutoPlay off. This option applies to one startup. If you skip it, you can insert the disc later.
 
 ### Inserting the Guest Tools disc
-
-Guest Tools is inserted only while Mac OS is running — never attached at startup (a disc in the
-optical drive at startup makes the ROM try to boot it) and never ejecting an existing disc:
 
 1. Start your Mac and wait for the Finder desktop. Ensure the CD/DVD tray is empty (if another
    disc is mounted, eject it in Finder with **Special → Eject** and click **Eject Disc** in
@@ -644,19 +648,13 @@ setup steps read from `Guest Tools Index`:
   changing anything.
 - If SheepSSL has not created `SheepStation CA.crt` yet, **Secure Web Certificate** starts
   unchecked with `(CA not ready)` so you are not stuck on an unavailable certificate.
-- Steps run in one of two modes:
-  - **Automatic-advance steps (`"run"`):** used for **Set Time Zone**, **SheepStation Printer**,
-    **Shared Folder Helper**, and **Guest System Report**. The wizard launches the tool, waits
-    cooperatively while you answer its dialogs, and advances automatically as soon as that tool
-    quits.
-  - **Interactive steps (`"interactive"`):** used for **Secure Web Certificate**, **Network
-    Check**, **Desktop Setup**, **System Preset**, **Finder Hibernate Menu**, **Get Classic
-    Software**, and **SheepStation Settings**. The wizard launches
-    the tool and waits at a prompt so you can complete browser certificate dialogs, adjust
-    **TCP/IP**, personalize your Desktop, preview or apply extension presets, or choose and copy
-    classic software before choosing **Next** (or stopping the wizard).
-- When the selected steps finish, **Setup Guest Tools** shows a summary of which components ran and
-  which were skipped or failed.
+- For **Secure Web Certificate**, **Network Check**, **Desktop Setup**, and **SheepStation
+  Settings**, finish the task and choose **Next** in the wizard. For other tools the wizard
+  advances when you quit the tool. A tool marked **Ran** may have been cancelled inside its own dialog.
+- If a component reports system changes, save open documents and choose **Restart** once at the
+  summary, or **Later** (the default) to restart from Finder’s **Special** menu when ready.
+  SheepStation tries to eject the automatic setup disc on restart. If the checklist reappears,
+  choose **Cancel**. Manually inserted Guest Tools discs do not launch the wizard automatically.
 
 ### Running components standalone
 

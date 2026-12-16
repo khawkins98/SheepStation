@@ -4242,6 +4242,10 @@ describe("SheepStation packaged WebView", () => {
     expect(manifest).toHaveLength(1);
     const vmId = manifest[0].id as string;
     const vmDir = path.join(library, vmId);
+    // This repair path always imports a private copy. It must not be mistaken
+    // for a newly installed system, even when the Guest Tools bundle is present.
+    expect(manifest[0].system_disk_import).toBeTruthy();
+    const seenBeforeRepair = manifest[0].guest_tools_seen;
     const previousLog = fs.realpathSync(path.join(vmDir, "last_run.log"));
 
     // The runner has authenticated a private installed copy. Select its repair installer
@@ -4264,6 +4268,7 @@ describe("SheepStation packaged WebView", () => {
       await freshClick('button[data-action="vm-actions"]');
       await freshClick('#context-menu button[data-action="mark-installed"]');
       await waitForFreshDisplayed("#mark-installed-confirm");
+      await expect($("#tools-after-install")).not.toExist();
       await expect($("#mark-installed-confirm")).toHaveText(expect.stringContaining("Installation complete?"));
       await expect($('#mark-installed-confirm [data-modal="confirm"]')).toHaveText("Eject CD & Start Mac");
     };
@@ -4331,6 +4336,10 @@ describe("SheepStation packaged WebView", () => {
     expect(launch).toContain(`NS_M18_ATA_IMAGE=${readManifest(library)[0].system_disk}`);
     expect(launch).not.toContain(`NS_M18_ATAPI_IMAGE=${iso}`);
 
+    const repaired = readManifest(library)[0];
+    expect(repaired.guest_tools_seen).toEqual(seenBeforeRepair);
+    expect(repaired.runtime_optical_media).toBeFalsy();
+    expect(fs.readFileSync(run.identity.log, "utf8")).not.toContain("frontApp='Start Setup'");
     await shutDownFromLibrary("Shut down after automatic installation startup");
     await browser.waitUntil(async () => (await (await libraryVmState()).getText()) === "Stopped", {
       timeout: 90_000, timeoutMsg: "Automatically started Mac did not shut down authentically",
@@ -4343,7 +4352,7 @@ describe("SheepStation packaged WebView", () => {
     fs.writeFileSync(path.join(artifacts, "install-completion.json"), `${JSON.stringify({
       verdict: "PASS", vmId, dialogCancelPreservedManifest: true, graphicsCancelLeftStartAvailable: true,
       asynchronousFailureLeftRecoveryAvailable: true, automaticStart: run.identity,
-      systemDiskQualified: true, installerDetached: true, shutdown: managedExitEvidence(run.identity.log, 0),
+      systemDiskQualified: true, installerDetached: true, repairSkippedGuestTools: true, shutdown: managedExitEvidence(run.identity.log, 0),
     }, null, 2)}\n`);
   });
 

@@ -44,7 +44,8 @@ enum {
 };
 
 typedef enum {
-    kOutcomePending = 0,
+    kOutcomeNotSelected = 0,
+    kOutcomePending,
     kOutcomeRan,
     kOutcomeSkipped,
     kOutcomeFailed
@@ -206,7 +207,7 @@ static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
     return saw_header && saw_version && out->count > 0;
 }
 
-static OSErr get_self_parent(short *out_vref, long *out_par_id)
+static OSErr get_self_parent(short *out_vref, long *out_par_id, Boolean *first_start)
 {
     ProcessSerialNumber me = {0, kCurrentProcess};
     ProcessInfoRec info;
@@ -220,6 +221,9 @@ static OSErr get_self_parent(short *out_vref, long *out_par_id)
     if (err != noErr) return err;
     *out_vref = self.vRefNum;
     *out_par_id = self.parID;
+    /* The hidden QuickTime entry is a copy of the manual launcher. This
+     * only narrows the initial selection, never grants install permission. */
+    *first_start = self.name[0] == 11 && !memcmp(self.name + 1, "Start Setup", 11);
     return noErr;
 }
 
@@ -240,7 +244,7 @@ static Boolean sheepssl_ca_ready(short root_vref, long root_dir)
     return (err == noErr && eof > 0);
 }
 
-static void apply_applicability_hints(WizardManifest *m, short root_vref, long root_dir)
+static void apply_applicability_hints(WizardManifest *m, short root_vref, long root_dir, Boolean first_start)
 {
     Boolean checked_ca = false;
     Boolean ca_ready = false;
@@ -261,6 +265,11 @@ static void apply_applicability_hints(WizardManifest *m, short root_vref, long r
             }
         }
         item->checked = item->default_checked;
+        /* Diagnostics are useful on demand, but require a configured network
+         * or shared folder which may not exist immediately after setup. */
+        if (first_start && (!strcmp(item->id, "network-check") ||
+                            !strcmp(item->id, "shared-folder-helper")))
+            item->checked = false;
     }
 }
 
@@ -576,8 +585,45 @@ static WaitResult prompt_stop_waiting(const char *item_name, Boolean timed_out)
     return kWaitStopWizard;
 }
 
+/* Completion alone says nothing about cancellation or a failed copy. Only a
+ * confirmed change from the child being awaited earns a single final offer. */
+static Boolean restart_pending;
+static ProcessSerialNumber awaited;
+static pascal OSErr note_restart(const AppleEvent *event, AppleEvent *reply, long refcon)
+{
+    ProcessSerialNumber sender;
+    DescType type;
+    Size size;
+    long ack = 1; (void)refcon;
+    if (AEGetAttributePtr((AppleEvent *)event, keyAddressAttr, typeProcessSerialNumber, &type,
+                          &sender, sizeof sender, &size) != noErr ||
+        size != sizeof sender || sender.highLongOfPSN != awaited.highLongOfPSN ||
+        sender.lowLongOfPSN != awaited.lowLongOfPSN)
+        return errAEEventNotHandled;
+    restart_pending = true;
+    return AEPutParamPtr(reply, keyDirectObject, 'long', &ack, sizeof ack);
+}
+
+static void request_finder_restart(void)
+{
+    OSType finder = 'MACS';
+    AEAddressDesc target = {typeNull, NULL};
+    AppleEvent event = {typeNull, NULL}, reply = {typeNull, NULL};
+    OSErr err;
+    err = AECreateDesc(typeApplSignature, &finder, sizeof finder, &target);
+    if (!err) err = AECreateAppleEvent('FNDR', 'rest', &target, kAutoGenerateReturnID,
+                                      kAnyTransactionID, &event);
+    if (!err) err = AESend(&event, &reply, kAENoReply, kAENormalPriority, kAEDefaultTimeout, NULL, NULL);
+    AEDisposeDesc(&reply);
+    AEDisposeDesc(&event);
+    AEDisposeDesc(&target);
+    if (err) gt_alert(kAlertCautionAlert, "\pCould not ask Finder to restart.",
+                      "\pChoose Restart from the Finder's Special menu when ready.");
+}
+
 static WaitResult wait_for_child(ProcessSerialNumber child_psn, const char *item_name)
 {
+    awaited = child_psn;
     unsigned long next_prompt = TickCount() + 60UL * 60UL; /* 60 seconds */
 
     for (;;) {
@@ -592,6 +638,7 @@ static WaitResult wait_for_child(ProcessSerialNumber child_psn, const char *item
             return kWaitFinished;
         }
         if (WaitNextEvent(everyEvent, &ev, 10, NULL)) {
+            if (ev.what == kHighLevelEvent) AEProcessAppleEvent(&ev);
             if (ev.what == keyDown || ev.what == autoKey) {
                 unsigned char ch = (unsigned char)(ev.message & charCodeMask);
                 if (ch == 0x1B || (ch == '.' && (ev.modifiers & cmdKey) != 0)) {
@@ -722,15 +769,35 @@ static void show_summary_alert(const WizardManifest *m, Boolean stopped_early)
     Boolean has_any = false;
 
     expl_c[0] = '\0';
-    append_outcome_group(expl_c, sizeof expl_c, "Ran", m, kOutcomeRan, &has_any);
+    /* Space in the alert is limited. Prioritize failures over a long list
+     * of child launches. A child exiting does not establish installation. */
+    append_outcome_group(expl_c, sizeof expl_c, "Could not open", m, kOutcomeFailed, &has_any);
     append_outcome_group(expl_c, sizeof expl_c, "Skipped", m, kOutcomeSkipped, &has_any);
-    append_outcome_group(expl_c, sizeof expl_c, "Failed", m, kOutcomeFailed, &has_any);
+    append_outcome_group(expl_c, sizeof expl_c, "Ran", m, kOutcomeRan, &has_any);
     if (!has_any) {
         snprintf(expl_c, sizeof expl_c, "No tools were selected.");
     }
     gt_cstr_to_pstr(expl_c, expl_p);
 
     bring_self_to_front();
+    if (restart_pending) {
+        /* Return selects Later. Restart is a separate, explicit action. */
+        AlertStdAlertParamRec p;
+        SInt16 hit = 0;
+        memset(&p, 0, sizeof p);
+        p.defaultText = "\pLater";
+        p.otherText = "\pRestart";
+        p.defaultButton = kAlertStdAlertOKButton;
+        if (StandardAlert(kAlertNoteAlert,
+                          stopped_early ? (ConstStringPtr)"\pSetup stopped. Restart once to apply changes."
+                                        : (ConstStringPtr)"\pSetup finished. Restart once to apply changes.",
+                          expl_p, &p, &hit) != noErr) {
+            gt_alert(kAlertNoteAlert, "\pRestart later from the Finder's Special menu.", expl_p);
+        } else if (hit == kAlertStdAlertOtherButton) {
+            request_finder_restart();
+        }
+        return;
+    }
     gt_alert(kAlertPlainAlert,
              stopped_early ? (ConstStringPtr) "\pSetup Guest Tools stopped."
                            : (ConstStringPtr) "\pSetup Guest Tools finished.",
@@ -746,12 +813,15 @@ int main(void)
     short root_vref = 0;
     long root_dir = 0;
     Boolean stopped_early = false;
+    Boolean first_start = false;
     int i;
 
     gt_init_toolbox();
     RegisterAppearanceClient();
+    AEEventHandlerUPP handler = NewAEEventHandlerUPP(note_restart);
+    if (handler) AEInstallEventHandler('NSGT', 'rReq', handler, 0, false);
 
-    if (get_self_parent(&root_vref, &root_dir) != noErr ||
+    if (get_self_parent(&root_vref, &root_dir, &first_start) != noErr ||
         gt_document_beside_me("\pGuest Tools Index", &idx_spec) != noErr) {
         gt_alert(kAlertStopAlert,
                  "\p\"Guest Tools Index\" was not found beside this program.",
@@ -768,14 +838,14 @@ int main(void)
         return 0;
     }
 
-    apply_applicability_hints(&manifest, root_vref, root_dir);
+    apply_applicability_hints(&manifest, root_vref, root_dir, first_start);
 
     if (!run_checklist_dialog(&manifest)) {
         return 0;
     }
 
     for (i = 0; i < manifest.count; i++) {
-        manifest.items[i].outcome = manifest.items[i].checked ? kOutcomePending : kOutcomeSkipped;
+        manifest.items[i].outcome = manifest.items[i].checked ? kOutcomePending : kOutcomeNotSelected;
     }
 
     for (i = 0; i < manifest.count; i++) {

@@ -11,6 +11,10 @@ import {
   guestToolsReadiness,
   guestToolsUpdateCue,
   shouldPromptGuestTools,
+  GuestToolsAfterInstall,
+  offerGuestToolsAtFinish,
+  offerUpdatesAtFinish,
+  setupDiscChoices,
   type GuestToolsStatus,
 } from "./guest-tools.ts";
 import { deviceMenuItems, renderDeviceMenuHtml } from "./device-menus.ts";
@@ -96,6 +100,122 @@ describe("Insert Guest Tools readiness", () => {
     expect(guestToolsReadiness(mac(), true, undefined)).toEqual({ enabled: false, reason: GUEST_TOOLS_CHECKING });
     const missing = guestToolsReadiness(mac(), true, status(true, { available: false, unavailableReason: "No disc in this build." }));
     expect(missing).toEqual({ enabled: false, reason: "No disc in this build." });
+  });
+});
+
+describe("Guest Tools at installer ejection", () => {
+  const fresh = mac({ newworld_boot_role: "installer" });
+  it("only offers a first insertion with a usable bundle on a native installer", () => {
+    expect(offerGuestToolsAtFinish(fresh, status())).toBe(true);
+    for (const blocked of [
+      mac(), mac({ newworld_boot_role: "target-pending" }), mac({ newworld_boot_role: "target-failed" }),
+      { ...fresh, machine_target: "oldworld" }, { ...fresh, exchange_disk: "/busy" },
+      { ...fresh, runtime_optical_media: "/busy" }, { ...fresh, guest_tools_prompt_dismissed: true },
+      { ...fresh, system_disk_import: {} }, { ...fresh, guest_tools_seen: { disc_version: 1, components: {} } },
+    ]) expect(offerGuestToolsAtFinish(blocked as VmProfile, status())).toBe(false);
+    for (const unavailable of [null, undefined, status(true, { available: false }),
+      status(true, { installedDiscVersion: 1 }), status(true, { certInstalled: true }),
+      status(true, { seenDiscVersion: 1 })]) {
+      expect(offerGuestToolsAtFinish(fresh, unavailable)).toBe(false);
+    }
+  });
+
+  it("offers local updates independently of the bundled disc and defaults to stock", () => {
+    expect(offerUpdatesAtFinish(fresh, null)).toBe(true);
+    for (const blocked of [mac(), { ...fresh, os_target: "macos921" }, { ...fresh, exchange_disk: "/busy" },
+      { ...fresh, system_disk_import: {} }, { ...fresh, guest_tools_prompt_dismissed: true }]) {
+      expect(offerUpdatesAtFinish(blocked as VmProfile, status())).toBe(false);
+    }
+    expect(setupDiscChoices(false, false, 0)).toBe("");
+    expect(setupDiscChoices(false, true, 0)).not.toContain("tools-after-install");
+    expect(setupDiscChoices(true, false, 9)).not.toContain("updates-after-install");
+    const html = setupDiscChoices(true, true, 9);
+    expect(html.match(/name="setup-disc"/g)).toHaveLength(4);
+    expect(html).toContain('value="runtime"');
+    expect(html).toContain("English Mac OS 9.2.2 only");
+    expect(setupDiscChoices(true, false, 9)).not.toContain("runtime-after-install");
+    expect(html.match(/ checked/g)).toHaveLength(1);
+    expect(html).toContain('value="skip" checked');
+    expect(html).toContain("trusted local");
+  });
+
+  it.each(["updates", "runtime"] as const)("only requests the %s picker once for the selected run", (disc) => {
+    vi.useFakeTimers();
+    try {
+      const queue = new GuestToolsAfterInstall();
+      const ready = vi.fn();
+      queue.arm("mac", 10, disc);
+      for (const run of [9, 10, 10]) queue.confirmed("mac", run, () => false, ready, vi.fn());
+      vi.advanceTimersByTime(3000);
+      expect(ready).toHaveBeenCalledExactlyOnceWith(10, disc);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("asks about English 9.2.2 before picking runtime media and respects cancellation", () => {
+    const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf("function saveDiscTitle"));
+    const question = change.indexOf('insert && kind === "runtime" && !await askConfirm');
+    const picker = change.indexOf("await openDialog");
+    const insert = change.indexOf('await invoke("guest_depot"');
+    expect(question).toBeGreaterThan(0);
+    expect(change.slice(question, picker)).toContain("English Mac OS 9.2.2");
+    expect(change.slice(question, picker)).toContain("})) return;");
+    expect(change.slice(picker, insert)).toContain('if (insert && typeof source !== "string") return;');
+    expect(change.slice(insert)).toContain("kind, token, source, expectedRunId");
+  });
+
+  it("counts a confirmed setup offer once for this Mac even when skipped", () => {
+    const finish = mainTs.slice(mainTs.indexOf("const offer = vm && offerGuestToolsAtFinish"));
+    const mark = finish.indexOf('await invoke("mark_vm_installed", { id })');
+    const remember = finish.indexOf("if (offer || updates) guestToolsPromptedThisSession.add(id)");
+    const start = finish.indexOf("await startMac(id, insertAfterInstall)");
+    expect(finish.indexOf("if (!confirmed) break;")).toBeGreaterThan(0);
+    expect(mark).toBeGreaterThan(finish.indexOf("if (!confirmed) break;"));
+    expect(remember).toBeGreaterThan(mark);
+    expect(remember).toBeLessThan(start);
+    expect(finish.slice(0, mark)).not.toContain("guestToolsPromptedThisSession.add");
+  });
+
+  it("waits for Finder and a busy host, then inserts only once for the confirmed run", () => {
+    vi.useFakeTimers();
+    try {
+      const queue = new GuestToolsAfterInstall();
+      const ready = vi.fn(), expired = vi.fn();
+      let busy = true;
+      queue.arm("mac", 42);
+      queue.confirmed("another", 42, () => false, ready, expired);
+      queue.confirmed("mac", 41, () => false, ready, expired);
+      queue.confirmed("mac", 42, () => busy, ready, expired);
+      queue.confirmed("mac", 42, () => false, ready, expired);
+      vi.advanceTimersByTime(4500);
+      expect(ready).not.toHaveBeenCalled();
+      expect(queue.pending("mac")).toBe(true);
+      busy = false;
+      vi.advanceTimersByTime(500);
+      expect(ready).toHaveBeenCalledExactlyOnceWith(42, "tools");
+      expect(queue.pending("mac")).toBe(false);
+      expect(expired).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels on stop or a new launch and expires a blocked request", () => {
+    vi.useFakeTimers();
+    try {
+      const queue = new GuestToolsAfterInstall();
+      const ready = vi.fn(), expired = vi.fn();
+      queue.arm("mac", 1);
+      queue.confirmed("mac", 1, () => false, ready, expired);
+      vi.advanceTimersByTime(2999);
+      expect(ready).not.toHaveBeenCalled();
+      queue.clear("mac");
+      queue.arm("mac", 2);
+      queue.confirmed("mac", 2, () => false, ready, expired);
+      queue.arm("mac", 3);
+      queue.confirmed("mac", 3, () => true, ready, expired);
+      vi.advanceTimersByTime(30_000);
+      expect(queue.pending("mac")).toBe(false);
+      expect(ready).not.toHaveBeenCalled();
+      expect(expired).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 });
 

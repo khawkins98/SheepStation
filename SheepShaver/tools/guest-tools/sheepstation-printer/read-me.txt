@@ -13,7 +13,7 @@ Automatic setup
    It installs the "SheepStation PDF" printer description (PPD), creates
    the "SheepStation PDF" desktop printer pointing at 10.0.2.2, and sets
    it as your default printer.
-3. Click "Print Test Page" to verify end-to-end printing, or click "Done".
+3. Press Return for "Done". To check printing, click "Print Test Page".
 4. In any Mac OS 9 application, choose File -> Print and click Print.
    The finished PDF appears in your chosen prints folder on the host Mac
    (by default: Documents/SheepStation Prints).

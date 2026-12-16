@@ -590,6 +590,7 @@ describe("SheepStation surface tour", () => {
         ["sound", "Audio"],
         ["compatibility", "ROM & Compatibility"],
         ["advanced", "Advanced"],
+        ["guest-services", "Guest Services"],
       ] as const;
       for (const [index, [key, title]] of sections.entries()) {
         // Each section click re-renders the pane, so query the next tab fresh (#2559).
@@ -621,6 +622,10 @@ describe("SheepStation surface tour", () => {
         }
         expect(overflow.pixels).toBeLessThanOrEqual(1);
         await shoot(`07-${String(index + 1).padStart(2, "0")}-settings-${key}`, `Settings → ${title}`);
+        if (key === "guest-services") {
+          await expect($('.guest-services [role="status"]')).toHaveText("Off");
+          expect(await $('[data-action="guest-disk-access"]').isExisting()).toBe(false);
+        }
         if (key === "display") {
           await freshClick('#settings-help-graphics-adapters');
           await waitShown("#settings-help-modal");

@@ -1907,6 +1907,30 @@ class GuestTools(unittest.TestCase):
         self.assertIn("e8b6cc8ac3c0cf26dcb299d5396cc7055c102b6bc46b67e2df960453af8ae92b",
                       (pr.REPO_ROOT / "SheepShaver/mk/host-tools.mk").read_text())
 
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_manual_template_refuses_autostart_or_a_different_hidden_wizard(self):
+        import hashlib
+        import io
+        bundle = self.build_bundle()
+        gt = pr._guest_tools_builder()
+        from sheeplib import hfs
+        record_path = bundle / "guest-tools-bundle.json"
+        record = json.loads(record_path.read_text())
+        template = bundle / record["template"]
+        disc = template.read_bytes()
+        base = gt.apm_hfs_base(disc)
+        vol = hfs.HfsVolume(io.BytesIO(disc), base=base)
+        hidden = next(r for r in vol.catalog_records()[0] if r.name == "Start Setup")
+        for offset, reason in [(base + 107, "AutoStart slot"),
+                               (vol.fork_extents(hidden, resource=True)[0].image_offset,
+                                "hidden Start Setup")]:
+            changed = bytearray(disc)
+            changed[offset] ^= 1
+            template.write_bytes(changed)
+            record["template_sha256"] = hashlib.sha256(changed).hexdigest()
+            record_path.write_text(json.dumps(record))
+            self.assertIn(reason, " ".join(pr.guest_tools_bundle_problems(bundle)))
+
     @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed: template build NOT MEASURED")
     def test_stage_and_verify_a_built_bundle(self):
         bundle = self.build_bundle()
