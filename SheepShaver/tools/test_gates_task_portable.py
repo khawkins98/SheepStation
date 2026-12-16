@@ -395,7 +395,7 @@ case " $* " in
   *' check-portable '*) exec "$REAL_MAKE" "$@" ;;
   *' test-jit '*) printf 'METRIC pass=1\\nMETRIC fail=0\\nMETRIC total=1\\nMETRIC score=100\\n' ;;
   *' test '*) echo 'ALL PASS legacy fixture' ;;
-  *' e2e '*) [ "$FULL_GUEST_OK" = 1 ] && { echo 'e2e fixture'; exit 0; }; echo 'unexpected guest route' >&2; exit 99 ;;
+  *' e2e '*) env >> "$CALLS.e2e_env"; [ "$FULL_GUEST_OK" = 1 ] && { echo 'e2e fixture'; exit 0; }; echo 'unexpected guest route' >&2; exit 99 ;;
   *' e2e-oldworld '*) echo 'oldworld fixture' ;;
   *' e2e-smoke-offline '*) echo 'product smoke offline fixture'; exit "${E2E_SMOKE_OFFLINE_STATUS:-0}" ;;
   *' e2e-smoke-tour '*|*' e2e-smoke '*) echo 'product smoke fixture' ;;
@@ -510,6 +510,8 @@ esac
             result.boot_lock_exists = boot_lock.exists()
             result.boot_lock_owner = ((boot_lock / "owner").read_text()
                                       if (boot_lock / "owner").is_file() else None)
+            e2e_env_path = Path(str(calls) + ".e2e_env")
+            result.e2e_env = e2e_env_path.read_text() if e2e_env_path.exists() else ""
             return result, calls.read_text() if calls.exists() else ""
 
     def test_product_smoke_runs_only_e2e_smoke(self):
@@ -1012,6 +1014,30 @@ esac
         gate = next(g for g in result.gate_receipt["gates"]
                     if g["name"] == "e2e-oldworld (paravirtual OldWorld smoke)")
         self.assertEqual(gate["status"], "UNMEASURED")
+
+    def test_full_strips_gates_runner_env_before_e2e_and_keeps_admission(self):
+        result, _ = self.run_tier(
+            tier="full",
+            node_modules=True,
+            oldworld_assets="missing",
+            extra_env={
+                "NS_GATES_RUN_CI_STEPS": "1",
+                "NS_GATES_LOCK_MODE": "shared",
+                "NS_GATES_LOCK_WAIT": "120",
+                "NS_GATES_TOOL_JOBS": "2",
+                "NS_BOOT_ADMITTED": "shared",
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        env_lines = set(result.e2e_env.splitlines())
+        for leaked in (
+            "NS_GATES_RUN_CI_STEPS=1",
+            "NS_GATES_LOCK_MODE=shared",
+            "NS_GATES_LOCK_WAIT=120",
+            "NS_GATES_TOOL_JOBS=2",
+        ):
+            self.assertNotIn(leaked, env_lines)
+        self.assertIn("NS_BOOT_ADMITTED=shared", env_lines)
 
     def test_missing_auxiliary_runner_is_not_a_portable_pass(self):
         result, _ = self.run_tier(omit_auxiliary_runner=True)

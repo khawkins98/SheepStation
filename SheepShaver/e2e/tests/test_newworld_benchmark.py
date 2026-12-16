@@ -1202,3 +1202,63 @@ def test_slot_runner_refuses_hide_on_measured_or_conflicting_launch(tmp_path, mo
         _slot_command(tmp_path, monkeypatch, measured=True)
     with pytest.raises(RuntimeError, match="conflicts with caller NS_SDL_HIDE_WINDOW=0"):
         _slot_command(tmp_path, monkeypatch, extra_env={"NS_SDL_HIDE_WINDOW": "0"})
+
+
+def test_lifecycle_lease_exiting_parenthesized_comm_is_exited_not_foreign(tmp_path):
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("#!/bin/sh\n")
+    resolved = binary.resolve()
+    lease_path = tmp_path / "slots" / "slot3" / "lease"
+    run_dir = lease_path.parent / "runs" / "run-1"
+    run_dir.mkdir(parents=True)
+    lease_path.write_text(
+        "\n".join([
+            f"rundir={run_dir}",
+            "wrapper_pid=102",
+            "emu_pid=103",
+            "start=100",
+            "label=test-label",
+            f"binary={resolved}",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    processes = {
+        101: {"ppid": 1, "stat": "S", "command": "python3"},
+        102: {"ppid": 101, "stat": "S", "command": "ss-slot-wrapper"},
+        103: {"ppid": 102, "stat": "S", "command": "(SheepShaver)"},
+    }
+    with pytest.raises(lifecycle.LifecycleLeaseExited):
+        lifecycle.lifecycle_lease_identity(
+            lease_path,
+            invocation_pid=101,
+            invocation_start=100,
+            expected_binary=binary,
+            expected_label="test-label",
+            processes=processes,
+            require_live=False,
+        )
+    # Foreign binary must still raise plain LifecycleLeaseError (never LifecycleLeaseExited).
+    processes[103]["command"] = "/foreign/SheepShaver"
+    with pytest.raises(lifecycle.LifecycleLeaseError, match="differs from the expected binary") as exc_info:
+        lifecycle.lifecycle_lease_identity(
+            lease_path,
+            invocation_pid=101,
+            invocation_start=100,
+            expected_binary=binary,
+            expected_label="test-label",
+            processes=processes,
+            require_live=False,
+        )
+    assert not isinstance(exc_info.value, lifecycle.LifecycleLeaseExited)
+    processes[103]["command"] = "(OtherBinary)"
+    with pytest.raises(lifecycle.LifecycleLeaseError, match="differs from the expected binary") as other_exc:
+        lifecycle.lifecycle_lease_identity(
+            lease_path,
+            invocation_pid=101,
+            invocation_start=100,
+            expected_binary=binary,
+            expected_label="test-label",
+            processes=processes,
+            require_live=False,
+        )
+    assert not isinstance(other_exc.value, lifecycle.LifecycleLeaseExited)

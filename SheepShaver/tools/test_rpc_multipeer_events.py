@@ -298,6 +298,7 @@ uint32_t frame_skip = 1;
 
 static std::string g_last_managed_title;
 static int g_frame_x = 100, g_frame_y = 200, g_frame_w = 800, g_frame_h = 600;
+static int g_frame_dw = 1710, g_frame_dh = 1034;
 static bool g_frame_pos_valid = true, g_frame_fs = false, g_seamless = false;
 static bool g_last_set_pos = false;
 static int g_last_fullscreen_want = -99;
@@ -334,9 +335,12 @@ bool SDLVideoSetManagedTitle(const char *title) {
     g_last_managed_title = title;
     return true;
 }
-bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *pos_valid, bool *fs) {
+bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *pos_valid, bool *fs,
+                              int *dw, int *dh) {
     *x = g_frame_x; *y = g_frame_y; *w = g_frame_w; *h = g_frame_h;
     *pos_valid = g_frame_pos_valid; *fs = g_frame_fs;
+    if (dw) *dw = g_frame_dw;
+    if (dh) *dh = g_frame_dh;
     return true;
 }
 bool SDLVideoSetWindowFrame(int x, int y, int w, int h, bool set_pos) {
@@ -670,7 +674,7 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     send_i32(ctrl_fd, RPC_METHOD_GET_WINDOW_FRAME);
     send_i32(ctrl_fd, WIRE_END);
     assert(recv_string_reply(ctrl_fd) ==
-           "{\"x\":120,\"y\":240,\"width\":1024,\"height\":768,\"position_valid\":true,\"fullscreen\":true}");
+           "{\"x\":120,\"y\":240,\"width\":1024,\"height\":768,\"position_valid\":true,\"fullscreen\":true,\"display_width\":1710,\"display_height\":1034}");
 
     // #3814 Track 2B RPC methods: SYNC_CHROME (54) and RAISE_WINDOW (55).
     send_i32(ctrl_fd, WIRE_START);

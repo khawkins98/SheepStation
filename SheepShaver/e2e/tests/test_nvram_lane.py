@@ -595,3 +595,70 @@ def test_reset_child_workers_keep_packaged_engine(monkeypatch, tmp_path):
     assert reset.worker(args, run_nvram) == 0
     assert len(calls) == 2
     assert all(command[command.index("--engine") + 1] == str(engine) for command in calls)
+
+
+def test_monitor_watch_treats_exiting_parenthesized_comm_as_exited_not_refusal(monkeypatch, tmp_path):
+    from sse2e import nvram_lane, session
+
+    binary = tmp_path / "SheepShaver"
+    binary.write_text("#!/bin/sh\n")
+    resolved = binary.resolve()
+    lease_path = tmp_path / "slots" / "slot3" / "lease"
+    run_dir = lease_path.parent / "runs" / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "boot.log").write_text("[READY] desktop settled\n")
+    lease_path.write_text(
+        "\n".join([
+            f"rundir={run_dir}",
+            "wrapper_pid=102",
+            "emu_pid=103",
+            "start=100",
+            "label=nvram-test",
+            f"binary={resolved}",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    processes = {
+        101: {"ppid": 1, "stat": "S", "command": "python3"},
+        102: {"ppid": 101, "stat": "S", "command": "ss-slot-wrapper"},
+        103: {"ppid": 102, "stat": "S", "command": "(SheepShaver)"},
+    }
+    monkeypatch.setattr(session, "_host_processes", lambda: dict(processes))
+    identity = session.LifecycleLeaseIdentity(
+        lease_path=lease_path,
+        run_dir=run_dir,
+        rundir_text=str(run_dir),
+        wrapper_pid=102,
+        emulator_pid=103,
+        start=100,
+        label="nvram-test",
+        binary=resolved,
+    )
+    guard = session.LifecycleLeaseGuard(identity, 101, 100, binary, "nvram-test")
+    artifacts = tmp_path / "artifacts"
+    monitor = nvram_lane.Monitor(artifacts, binary)
+    folder = artifacts / "0"
+    folder.mkdir()
+    row = {"guard": guard, "folder": folder, "retained": False, "ended": False, "stop_sent": False}
+    monitor.rows.append(row)
+
+    ticks = iter([False, False, True])
+    monkeypatch.setattr(monitor.done, "wait", lambda _sec: next(ticks, True))
+
+    calls = 0
+    def stepped_processes():
+        nonlocal calls
+        calls += 1
+        snap = dict(processes)
+        # Wrapper finishes on later poll after emulator already transitioned to (SheepShaver).
+        if calls >= 3:
+            processes.clear()
+            processes[101] = {"ppid": 1, "stat": "S", "command": "python3"}
+        return snap
+
+    monkeypatch.setattr(session, "_host_processes", stepped_processes)
+    monitor._watch()
+    assert monitor.errors == []
+    assert row["retained"] is True
+    assert row["ended"] is True
+    assert (folder / "run" / "boot.log").read_text() == "[READY] desktop settled\n"

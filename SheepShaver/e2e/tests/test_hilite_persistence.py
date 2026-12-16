@@ -389,11 +389,12 @@ def _special(items):
 
 def test_special_item_y_keys_rows_by_label_not_record_index():
     # validate4: record [7 Sleep, 8 Restart, 9 Shut Down], but Sleep is not drawn and a drag
-    # to y=140 (the "index 8" row) shut the guest down. Restart is the y=120 row.
+    # to y=140 (the "index 8" row) shut the guest down. Restart targets the lower half
+    # (y=124 in 113..128) matching Shut Down = 140 / ROW_HEIGHT = 16.0.
     with_sleep = _special([(1, "Empty Trash…"), (7, "Sleep"), (8, "Restart"), (9, "Shut Down ")])
-    assert hp.special_item_y(with_sleep, ("Restart",)) == 120
+    assert hp.special_item_y(with_sleep, ("Restart",)) == 124
     assert hp.special_item_y(with_sleep, ("Shut Down", "Shut Down ")) == 140
-    assert hp.special_item_y(_special([(7, "Restart"), (8, "Shut Down")]), ("Restart",)) == 120
+    assert hp.special_item_y(_special([(7, "Restart"), (8, "Shut Down")]), ("Restart",)) == 124
     for unmeasured in ([(10, "Restart")], [(7, "Restart"), (8, "Sleep"), (9, "Shut Down")]):
         with pytest.raises(hp.GuestFailure):
             hp.special_item_y(_special(unmeasured), ("Restart",))
@@ -1197,3 +1198,214 @@ def test_main_embedded_caller_wire_off_ignores_legacy_handoff(monkeypatch, tmp_p
         result_judge=lambda res, **_kw: ("PASS" if res.get("stage_complete") else "UNMEASURED", []),
     )
     assert rc == 0
+
+
+def test_finder_shutdown_select_preparks_and_uses_menu_kw_when_supported():
+    calls: list[tuple[object, ...]] = []
+
+    class _KwVnc:
+        def move(self, x: int, y: int, settle: float = 0.2) -> None:
+            calls.append(("move", x, y, settle))
+
+        def menu_select(
+            self, menu_x: int, item_x: int, item_y: int, *, menu_y: int = 10, settle: float = 0.4,
+        ) -> None:
+            calls.append(("menu_select", menu_x, item_x, item_y, menu_y, settle))
+
+    hilite._finder_shutdown_select(_KwVnc(), item_y=124, confirm=lambda: True, timeout=5.0, settle=0.01)
+    assert calls == [
+        ("move", 247, 0, 1.5),
+        ("menu_select", 247, 260, 124, 4, 1.2),
+    ]
+
+
+def test_hilite_restart_proof_helpers_accept_pmu_markers(tmp_path):
+    old_dir = tmp_path / "run1"
+    log_a = tmp_path / "a.log"
+    launcher = f"SLOT=1 RUNDIR={old_dir} EXIT=75 TIMED_OUT=0\n{hilite.SHEEP_RESTART}\n"
+    pmu_ack = "[PMU] authentic guest RESET acknowledged"
+    pmu_unwind = "[PMU] authentic guest RESET acknowledged; unwinding CPU"
+
+    assert all(hp.restart_proof(pmu_ack + "\n", launcher, old_dir).values())
+    full = f"boot\n{pmu_unwind}\n{hilite.READY}\n{hilite.SYSV_922}\n"
+    gen1 = full.index(pmu_unwind) + len(pmu_unwind) + 1
+    assert all(hilite.same_pid_restart_proof(full, 0, gen1, log_a, log_a, True).values())
+    assert not hilite.same_pid_restart_proof(
+        f"{pmu_ack}\n{hilite.READY}\n{hilite.SYSV_922}\n", 0, len(pmu_ack) + 1, log_a, log_a, True,
+    )["in_process_unwind"]
+
+
+def test_finder_shutdown_select_uses_visual_select_and_menu_x():
+    calls: list[tuple[object, ...]] = []
+
+    class _VisualVnc:
+        def move(self, x: int, y: int, settle: float = 0.2) -> None:
+            calls.append(("move", x, y, settle))
+
+        def menu_select(
+            self, menu_x: int, item_x: int, item_y: int, *, menu_y: int = 10, settle: float = 0.4,
+        ) -> None:
+            calls.append(("menu_select", menu_x, item_x, item_y, menu_y, settle))
+
+    def _visual_select() -> bool:
+        calls.append(("visual_select",))
+        return True
+
+    hilite._finder_shutdown_select(
+        _VisualVnc(),
+        item_y=124,
+        confirm=lambda: True,
+        timeout=5.0,
+        settle=0.01,
+        menu_x=251,
+        visual_select=_visual_select,
+    )
+    assert calls == [
+        ("move", 251, 0, 2.0),
+        ("visual_select",),
+    ]
+
+
+def test_finder_shutdown_select_falls_back_to_fixed_row_when_visual_select_returns_fallback():
+    calls: list[tuple[object, ...]] = []
+
+    class _FallbackVnc:
+        def move(self, x: int, y: int, settle: float = 0.2) -> None:
+            calls.append(("move", x, y, settle))
+
+        def menu_select(
+            self, menu_x: int, item_x: int, item_y: int, *, menu_y: int = 10, settle: float = 0.4,
+        ) -> None:
+            calls.append(("menu_select", menu_x, item_x, item_y, menu_y, settle))
+
+    visual_calls = {"n": 0}
+
+    def _failing_visual() -> str:
+        visual_calls["n"] += 1
+        return "fallback"
+
+    hilite._finder_shutdown_select(
+        _FallbackVnc(),
+        item_y=124,
+        confirm=lambda: sum(1 for c in calls if c[0] == "menu_select") >= 2,
+        timeout=5.0,
+        settle=0.01,
+        menu_x=247,
+        visual_select=_failing_visual,
+    )
+    assert visual_calls["n"] == 1
+    assert calls == [
+        ("move", 247, 0, 2.0),
+        ("menu_select", 247, 260, 124, 4, 1.2),
+        ("move", 247, 0, 1.5),
+        ("menu_select", 247, 260, 124, 4, 1.2),
+    ]
+
+
+def test_finder_shutdown_select_retries_visually_without_fixed_row_fallback(monkeypatch):
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(hilite.time, "sleep", lambda _s: None)
+
+    class _RetryVnc:
+        def move(self, x: int, y: int, settle: float = 0.2) -> None:
+            calls.append(("move", x, y, settle))
+
+        def menu_select(
+            self, menu_x: int, item_x: int, item_y: int, *, menu_y: int = 10, settle: float = 0.4,
+        ) -> None:
+            raise AssertionError("retry must not fall back to fixed-row menu_select")
+
+    outcomes = iter(["retry", "done"])
+
+    def _visual_retry() -> str:
+        outcome = next(outcomes)
+        calls.append(("visual_select", outcome))
+        return outcome
+
+    hilite._finder_shutdown_select(
+        _RetryVnc(),
+        item_y=124,
+        confirm=lambda: ("visual_select", "done") in calls,
+        timeout=5.0,
+        settle=0.01,
+        menu_x=247,
+        visual_select=_visual_retry,
+    )
+    assert calls == [
+        ("move", 247, 0, 2.0),
+        ("visual_select", "retry"),
+        ("move", 247, 0, 2.0),
+        ("visual_select", "done"),
+    ]
+
+
+def test_select_color_resets_overshot_offset_when_drag_cancels(monkeypatch, tmp_path):
+    class _OvershootCancelGuest(FakeGuest):
+        def held_menu_review_select(self, x, y, path, review, settle=1.5):
+            self.frames.append(path)
+            left, top, right, bottom = review(path)
+            dy = (top + bottom) // 2 - y
+            self.drags.append(dy)
+            if self.selected == 6 and dy == -80:
+                self.selected = 2  # initial slow drag falls one row short -> offset = +16
+            elif self.selected == 2 and dy == -32:
+                pass  # offset drag overshoots above item 1 and cancels -> stays on 2
+            elif self.selected == 2 and dy == -16:
+                self.selected = 1  # after offset resets to 0.0, unshifted -16 hits item 1
+
+    guest = _OvershootCancelGuest(selected=6)
+    entry = _run(guest, monkeypatch, tmp_path).select_color("Azul")
+    assert entry["converged"] and guest.selected == 1
+    assert guest.drags == [-80, -32, -16]
+
+
+def test_run_shutdown_re_raises_held_menu_cleanup_error_without_sigusr1(monkeypatch, tmp_path):
+    run = hp.Run.__new__(hp.Run)
+    run.boot_log = tmp_path / "boot.log"
+    run.boot_log.write_text("", encoding="utf-8")
+    run.vnc = SimpleNamespace()
+    run.proc = SimpleNamespace(poll=lambda: None)
+    run.log = lambda *a, **k: None
+    run.special_y = lambda *a, **k: 140
+    monkeypatch.setattr(
+        hilite,
+        "_finder_shutdown_select",
+        lambda *a, **k: (_ for _ in ()).throw(hilite.vnc_driver.HeldMenuCleanupError("button down")),
+    )
+    monkeypatch.setattr(
+        hilite.os,
+        "kill",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("must not fall back to SIGUSR1")),
+    )
+    with pytest.raises(hilite.vnc_driver.HeldMenuCleanupError, match="button down"):
+        run.shutdown("boot")
+
+
+def test_select_color_cancels_delayed_color_picker_after_initial_appearance_poll(monkeypatch, tmp_path):
+    guest = FakeGuest(selected=10)
+    picker_polls = {"polls_left": 0, "open": False, "first": True}
+    real_drag = guest.held_menu_review_select
+
+    def drag(*a, **k):
+        if picker_polls["first"]:
+            picker_polls.update(first=False, polls_left=1, open=True)
+            guest.drags.append(None)
+            return
+        real_drag(*a, **k)
+
+    keys = []
+    guest.held_menu_review_select = drag
+    guest.key = lambda name: (keys.append(name), picker_polls.update(open=False, polls_left=0))
+    base = guest.snapshot
+
+    def DelayedPickerSnapshot():
+        if picker_polls["polls_left"] > 0:
+            picker_polls["polls_left"] -= 1
+            return base()
+        if picker_polls["open"]:
+            return snap(title="Color Picker")
+        return base()
+
+    guest.snapshot = DelayedPickerSnapshot
+    entry = _run(guest, monkeypatch, tmp_path).select_color("Green")
+    assert keys == ["esc"] and entry["converged"] and guest.selected == 3

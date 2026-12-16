@@ -483,11 +483,12 @@ fn build_newworld_preflight_command(
 /// The process the engine authorises for console input and frame RPCs (`NS_CONSOLE_OWNER_PID`,
 /// checked by `rpc_server.cpp` against the Unix-socket peer). Normally this app. A `ui-test`
 /// acceptance `launch --console-owner-pid` hands it to the harness that spawned the acceptance
-/// process (#29), so the golden install stage can drive the guest over RPC input and SHM frames
-/// now that the SDL3 Console opens no VNC listener.
+/// process (direct parent or grandparent when supervised via `LaunchCustody`, #29), so
+/// `ui-test` harnesses can drive the guest over RPC input and SHM frames without VNC.
 /// Bound: compiled only with `ui-test`, settable once, and only to this process's own parent
-/// (see `acceptance_console_owner`), so shipping builds always name this app. It does not widen
-/// the engine's same-UID check, and it does not authorise any process other than that parent.
+/// or grandparent (see `acceptance_console_owner`), so shipping builds always name this app.
+/// It does not widen the engine's same-UID check, and it does not authorise PID 0/1 or any
+/// unrelated process.
 #[cfg(feature = "ui-test")]
 static CONSOLE_OWNER_OVERRIDE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
@@ -499,8 +500,23 @@ fn console_owner_pid() -> u32 {
     std::process::id()
 }
 
+fn parent_pid_of(pid: u32) -> Option<u32> {
+    if pid <= 1 {
+        return None;
+    }
+    let output = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let ppid = String::from_utf8_lossy(&output.stdout).trim().parse::<u32>().ok()?;
+    (ppid > 1).then_some(ppid)
+}
+
 /// Parses `--console-owner-pid PID` for acceptance `launch`. Refused outside `ui-test` builds and
-/// for any PID other than this process's parent (the harness that spawned it).
+/// for any PID other than this process's parent or grandparent (`LaunchCustody`).
 fn acceptance_console_owner(args: &[String]) -> Result<Option<u32>, String> {
     let Some(text) = args
         .windows(2)
@@ -515,7 +531,13 @@ fn acceptance_console_owner(args: &[String]) -> Result<Option<u32>, String> {
     let pid: u32 = text
         .parse()
         .map_err(|_| format!("--console-owner-pid: not a PID: {text}"))?;
-    check_console_owner_pid(pid, std::os::unix::process::parent_id())?;
+    let parent = std::os::unix::process::parent_id();
+    let grandparent = if pid == parent || pid <= 1 {
+        None
+    } else {
+        parent_pid_of(parent)
+    };
+    check_console_owner_pid(pid, parent, grandparent)?;
     #[cfg(feature = "ui-test")]
     {
         Ok(Some(pid))
@@ -526,10 +548,12 @@ fn acceptance_console_owner(args: &[String]) -> Result<Option<u32>, String> {
     }
 }
 
-fn check_console_owner_pid(pid: u32, parent: u32) -> Result<(), String> {
-    if pid == 0 || pid != parent {
+fn check_console_owner_pid(pid: u32, parent: u32, grandparent: Option<u32>) -> Result<(), String> {
+    let matches_parent = pid > 1 && pid == parent;
+    let matches_grandparent = pid > 1 && grandparent.is_some_and(|gp| gp > 1 && pid == gp);
+    if !matches_parent && !matches_grandparent {
         return Err(format!(
-            "--console-owner-pid {pid} must be the acceptance process's parent ({parent})"
+            "--console-owner-pid {pid} must be the acceptance process's parent ({parent}) or grandparent"
         ));
     }
     Ok(())
@@ -17919,10 +17943,12 @@ fn main() {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn console_owner_pid_must_be_the_parent_process() {
-        assert!(check_console_owner_pid(4242, 4242).is_ok());
-        assert!(check_console_owner_pid(4241, 4242).is_err());
-        assert!(check_console_owner_pid(0, 0).is_err());
+    fn console_owner_pid_must_be_the_parent_or_grandparent_process() {
+        assert!(check_console_owner_pid(4242, 4242, None).is_ok());
+        assert!(check_console_owner_pid(4200, 4242, Some(4200)).is_ok());
+        assert!(check_console_owner_pid(4241, 4242, Some(4200)).is_err());
+        assert!(check_console_owner_pid(0, 0, Some(0)).is_err());
+        assert!(check_console_owner_pid(1, 1, Some(1)).is_err());
     }
 
     #[test]
@@ -17931,7 +17957,7 @@ mod tests {
         assert_eq!(acceptance_console_owner(&args(&["--id", "x"])).unwrap(), None);
         assert!(acceptance_console_owner(&args(&["--id", "x", "--console-owner-pid"])).is_err());
         assert!(acceptance_console_owner(&args(&["--console-owner-pid", "abc"])).is_err());
-        // Any PID other than this test process's parent is refused in every build.
+        // Any PID other than this test process's parent or grandparent is refused in every build.
         let not_parent = (std::os::unix::process::parent_id() + 1).to_string();
         assert!(acceptance_console_owner(&args(&["--console-owner-pid", &not_parent])).is_err());
     }

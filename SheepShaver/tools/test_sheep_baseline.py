@@ -244,6 +244,10 @@ markers = ["[READY]", "[DUMP-DONE]"]
                 with self.assertRaisesRegex(baseline.BaselineError, name):
                     self.evidence(ambient_env={name: value})
 
+    def test_gates_runner_knob_is_still_rejected_by_baseline(self):
+        with self.assertRaisesRegex(baseline.BaselineError, "NS_GATES_RUN_CI_STEPS"):
+            self.evidence(ambient_env={"NS_GATES_RUN_CI_STEPS": "1"})
+
     def test_boot_admission_marker_is_recorded_not_bound(self):
         # #2299: ns-boot-lock.sh exports NS_BOOT_ADMITTED to what it admits. It is not a
         # behaviour control, so admitted evidence must equal unadmitted evidence in every

@@ -116,6 +116,10 @@ pub struct WindowFrame {
     pub height: i32,
     pub position_valid: bool,
     pub fullscreen: bool,
+    #[serde(default)]
+    pub display_width: Option<i32>,
+    #[serde(default)]
+    pub display_height: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1556,11 +1560,30 @@ mod tests {
                 height: 768,
                 position_valid: true,
                 fullscreen: false,
+                display_width: None,
+                display_height: None,
             }
         );
         client.set_window_frame(120, 80, 1024, 768, true).unwrap();
         client.set_fullscreen(None).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn window_frame_deserializes_optional_display_bounds() {
+        let with_display: WindowFrame = serde_json::from_str(
+            r#"{"x":0,"y":78,"width":1710,"height":1034,"position_valid":true,"fullscreen":true,"display_width":1710,"display_height":1034}"#,
+        )
+        .unwrap();
+        assert_eq!(with_display.display_width, Some(1710));
+        assert_eq!(with_display.display_height, Some(1034));
+
+        let legacy: WindowFrame = serde_json::from_str(
+            r#"{"x":0,"y":0,"width":800,"height":600,"position_valid":false,"fullscreen":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.display_width, None);
+        assert_eq!(legacy.display_height, None);
     }
 
     #[test]

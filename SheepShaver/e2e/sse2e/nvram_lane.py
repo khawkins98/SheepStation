@@ -247,7 +247,9 @@ class Monitor:
                 processes = session._host_processes()
                 live = [processes[pid] for pid in (guard.identity.emulator_pid,
                         guard.identity.wrapper_pid) if pid in processes
-                        and not session._is_lease_exiting(processes[pid])]
+                        and not session._is_lease_exiting(processes[pid])
+                        and not (pid == guard.identity.emulator_pid
+                                 and session._is_exiting_comm(processes[pid], self.binary))]
                 if not live:
                     break
                 time.sleep(.1)
