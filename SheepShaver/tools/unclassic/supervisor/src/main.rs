@@ -7,6 +7,7 @@ mod pkgd;
 mod print;
 mod protocol;
 mod rfb;
+mod tight;
 mod vm;
 
 use crate::pkgd::{GuestManifest, ManifestEntry};

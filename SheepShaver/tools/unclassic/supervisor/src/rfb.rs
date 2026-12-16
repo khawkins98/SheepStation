@@ -5,6 +5,9 @@ use crate::keys::{adb_to_keysym, mac_buttons_to_rfb, InputState};
 use crate::pixel::{
     le_xrgb8888_to_mac_be_argb32, le_xrgb8888_to_mac_be_argb32_diff, mac_be_argb32_to_mac_be_rgb555,
 };
+use crate::tight::{
+    TightDecoder, RFB_ENC_COMPRESS_LEVEL_BASE, RFB_ENC_JPEG_QUALITY_BASE, RFB_ENC_TIGHT,
+};
 use crate::protocol::{
     pack_host_msg, pack_mux_frame, parse_open_payload, peek_mux_frame, pop_host_msg, truncate_utf8,
     valid_app_id, HostMsg, MuxFrame, OpenReq, UC3H_CLIP_ARM_COPY, UC3H_CLIP_DATA, UC3H_CLIP_PUT,
@@ -113,14 +116,38 @@ fn rfb_set_pixel_format_32le() -> [u8; 20] {
     b
 }
 
+fn rfb_use_tight() -> bool {
+    !matches!(
+        std::env::var("UC_RFB_ENCODING").as_deref(),
+        Ok("raw") | Ok("RAW")
+    )
+}
+
+fn rfb_env_level(name: &str, default: i32) -> i32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .map(|v| v.clamp(0, 9))
+        .unwrap_or(default)
+}
+
 fn rfb_set_encodings() -> Vec<u8> {
-    let encs = [
-        RFB_ENC_RAW,
-        RFB_ENC_COPYRECT,
-        RFB_ENC_EXTENDED_DESKTOP_SIZE,
-        RFB_ENC_DESKTOP_SIZE,
-        RFB_ENC_LAST_RECT,
-    ];
+    let mut encs = Vec::with_capacity(8);
+    if rfb_use_tight() {
+        encs.push(RFB_ENC_TIGHT);
+        encs.push(RFB_ENC_COPYRECT);
+        encs.push(RFB_ENC_RAW);
+        encs.push(RFB_ENC_COMPRESS_LEVEL_BASE + rfb_env_level("UC_TIGHT_COMPRESS", 1));
+        if cfg!(target_os = "macos") {
+            encs.push(RFB_ENC_JPEG_QUALITY_BASE + rfb_env_level("UC_TIGHT_QUALITY", 7));
+        }
+    } else {
+        encs.push(RFB_ENC_RAW);
+        encs.push(RFB_ENC_COPYRECT);
+    }
+    encs.push(RFB_ENC_EXTENDED_DESKTOP_SIZE);
+    encs.push(RFB_ENC_DESKTOP_SIZE);
+    encs.push(RFB_ENC_LAST_RECT);
     let mut b = Vec::with_capacity(4 + encs.len() * 4);
     b.push(RFB_C2S_SET_ENCODINGS);
     b.push(0);
@@ -356,8 +383,32 @@ pub struct RfbSession {
 
     out_mux: VecDeque<Vec<u8>>,
     out_uc3: VecDeque<Vec<u8>>,
+    tight: TightDecoder,
+    rx_rfb_bytes: u64,
+    raw_rects: u64,
     pub closed: bool,
     pub total_fb_bytes: usize,
+}
+
+impl Drop for RfbSession {
+    fn drop(&mut self) {
+        if self.stage == RfbStage::Running
+            && std::env::var("UC_RFB_STATS").as_deref() == Ok("1")
+        {
+            eprintln!(
+                "[RFB-STATS] mode={} ch={} wire_bytes={} rects_raw={} tight_fill={} tight_jpeg={} tight_copy={} tight_palette={} tight_gradient={}",
+                if rfb_use_tight() { "tight" } else { "raw" },
+                self.channel_id,
+                self.rx_rfb_bytes,
+                self.raw_rects,
+                self.tight.stats.fill_rects,
+                self.tight.stats.jpeg_rects,
+                self.tight.stats.copy_rects,
+                self.tight.stats.palette_rects,
+                self.tight.stats.gradient_rects,
+            );
+        }
+    }
 }
 
 impl RfbSession {
@@ -403,6 +454,9 @@ impl RfbSession {
             clip_req_id: 0,
             out_mux: VecDeque::new(),
             out_uc3: VecDeque::new(),
+            tight: TightDecoder::new(),
+            rx_rfb_bytes: 0,
+            raw_rects: 0,
             closed: false,
             total_fb_bytes: 0,
         }
@@ -454,6 +508,9 @@ impl RfbSession {
             self.rfb_off = 0;
         }
         self.rfb_buf.extend_from_slice(data);
+        if self.stage == RfbStage::Running {
+            self.rx_rfb_bytes += data.len() as u64;
+        }
         loop {
             match self.stage {
                 RfbStage::Version => {
@@ -769,7 +826,75 @@ impl RfbSession {
                     }
                     self.pending_fbu.as_mut().unwrap().changed_pixels += changed_px;
                 }
+                self.raw_rects += 1;
                 self.rfb_consume(12 + nbytes);
+            } else if enc == RFB_ENC_TIGHT {
+                let sw = self.fb_w as usize;
+                let sh = self.fb_h as usize;
+                if x as usize + w as usize > sw || y as usize + h as usize > sh {
+                    return Err("RFB Tight rect out of bounds".into());
+                }
+                let Some(rect_len) = TightDecoder::probe_rect_len(&self.rfb_slice()[12..], w, h)? else {
+                    return Ok(false);
+                };
+                let px_cnt = w as usize * h as usize;
+                let state = self.pending_fbu.as_mut().unwrap();
+                if state.pixels_seen + px_cnt > 4 * sw * sh {
+                    return Err("RFB Tight pixel area exceeds update limit".into());
+                }
+                state.pixels_seen += px_cnt;
+                state.remaining -= 1;
+
+                let full_overwrite = !self.has_pixels || self.dirty_full;
+                let base = self.rfb_off + 12;
+                let mut changed_px = 0usize;
+                let mut dirty_bands: Vec<(u16, u16)> = Vec::new();
+                if w > 0 && h > 0 {
+                    let src_be32 = self.tight.decode_rect(&self.rfb_buf[base..base + rect_len], w, h)?;
+                    let row_bytes = w as usize * 4;
+                    if full_overwrite {
+                        if x == 0 && w as usize == sw {
+                            let dst_off = y as usize * sw * 4;
+                            self.fb[dst_off..dst_off + px_cnt * 4].copy_from_slice(src_be32);
+                        } else {
+                            for row in 0..h as usize {
+                                let dst_off = ((y as usize + row) * sw + x as usize) * 4;
+                                let src_off = row * row_bytes;
+                                self.fb[dst_off..dst_off + row_bytes]
+                                    .copy_from_slice(&src_be32[src_off..src_off + row_bytes]);
+                            }
+                        }
+                        dirty_bands.push((0, h));
+                        changed_px = px_cnt;
+                    } else {
+                        let mut band_start: Option<usize> = None;
+                        for row in 0..h as usize {
+                            let dst_off = ((y as usize + row) * sw + x as usize) * 4;
+                            let src_off = row * row_bytes;
+                            let srow = &src_be32[src_off..src_off + row_bytes];
+                            let drow = &mut self.fb[dst_off..dst_off + row_bytes];
+                            if drow != srow {
+                                drow.copy_from_slice(srow);
+                                band_start.get_or_insert(row);
+                            } else if let Some(bs) = band_start.take() {
+                                let bh = (row - bs) as u16;
+                                dirty_bands.push((bs as u16, bh));
+                                changed_px += bh as usize * w as usize;
+                            }
+                        }
+                        if let Some(bs) = band_start {
+                            let bh = (h as usize - bs) as u16;
+                            dirty_bands.push((bs as u16, bh));
+                            changed_px += bh as usize * w as usize;
+                        }
+                    }
+                    self.has_pixels = true;
+                    for (bs, bh) in dirty_bands {
+                        self.record_dirty(x, y + bs, w, bh);
+                    }
+                    self.pending_fbu.as_mut().unwrap().changed_pixels += changed_px;
+                }
+                self.rfb_consume(12 + rect_len);
             } else if enc == RFB_ENC_COPYRECT {
                 if self.rfb_len() < 16 {
                     return Ok(false);
@@ -3350,5 +3475,39 @@ mod tests {
         let flags32 = u16::from_be_bytes([msg32[16], msg32[17]]);
         assert_eq!(flags32 & UC3H_FRAME_DEPTH16, 0);
         assert_eq!(&msg32[28..32], &[0xFF, 0xFF, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn tight_fill_rect_emits_mac_be_argb32_and_skips_duplicate_frame() {
+        let mut sess = running_test_session(64, 64);
+        let mut agg = 0usize;
+        let mut fbu = vec![RFB_S2C_FB_UPDATE, 0, 0, 1];
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&64u16.to_be_bytes());
+        fbu.extend_from_slice(&64u16.to_be_bytes());
+        fbu.extend_from_slice(&RFB_ENC_TIGHT.to_be_bytes());
+        // Fill subencoding (0x80) with LE TPIXEL [B=0x11, G=0x22, R=0x33]
+        fbu.extend_from_slice(&[0x80, 0x11, 0x22, 0x33]);
+
+        // Feed fragmented byte-by-byte across Tight rect boundary to verify probe_rect_len.
+        for b in &fbu[..fbu.len() - 1] {
+            sess.feed_rfb_bytes(&[*b], &mut agg).unwrap();
+            assert!(sess.out_uc3.is_empty());
+        }
+        sess.feed_rfb_bytes(&fbu[fbu.len() - 1..], &mut agg).unwrap();
+        let msg = sess.out_uc3.pop_front().unwrap();
+        assert_eq!(&msg[28..32], &[0xFF, 0x33, 0x22, 0x11]);
+        assert_eq!(sess.tight.stats.fill_rects, 1);
+
+        sess.handle_uc3(HostMsg {
+            msg_type: UC3H_PRESENT,
+            flags: 0,
+            payload: 1u32.to_be_bytes().to_vec(),
+        })
+        .unwrap();
+        sess.feed_rfb_bytes(&fbu, &mut agg).unwrap();
+        assert!(sess.out_uc3.is_empty());
+        assert_eq!(sess.idle_streak, 1);
     }
 }
