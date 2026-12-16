@@ -7,15 +7,15 @@ use crate::protocol::{
     pack_host_msg, pack_mux_frame, parse_open_payload, pop_host_msg, pop_mux_frame, truncate_utf8,
     valid_app_id, HostMsg, MuxFrame, OpenReq, UC3H_CLIP_ARM_COPY, UC3H_CLIP_DATA, UC3H_CLIP_PUT,
     UC3H_CLOSE, UC3H_CLOSED, UC3H_FOCUS, UC3H_FRAME, UC3H_FRAME_DEPTH16, UC3H_FRAME_FULL,
-    UC3H_INBOX_PUT, UC3H_INPUT, UC3H_INSTALL_REPLY, UC3H_INSTALL_REQ, UC3H_LIST, UC3H_LIST_REPLY,
-    UC3H_MENU, UC3H_OPEN, UC3H_OPEN_URL, UC3H_PAUSE, UC3H_PRESENT, UC3H_PRESENT_DROPPED,
-    UC3H_REFRESH, UC3H_RESIZE, UC3H_RESIZED, UC3_ACTION_INBOX_PUT, UC3_ACTION_OPEN_URL,
-    UC3_CLIP_MAX_BYTES, UC3_CLOSE_APP_FAILED, UC3_CLOSE_ERROR, UC3_CLOSE_TRANSPORT_EOF,
-    UC3_INPUT_KEY_DOWN, UC3_INPUT_KEY_UP, UC3_INPUT_MENU, UC3_INPUT_MODIFIERS,
-    UC3_INPUT_POINTER_BUTTON, UC3_INPUT_POINTER_MOVE, UC3_INPUT_POINTER_WHEEL,
-    UC3_INPUT_RELEASE_ALL, UC3_MAX_HEIGHT, UC3_MAX_INBOX_CHUNK, UC3_MAX_INBOX_FILE,
-    UC3_MAX_INBOX_NAME, UC3_MAX_SESSIONS, UC3_MAX_URL_LEN, UC3_MAX_WIDTH, UC3_MIN_HEIGHT,
-    UC3_MIN_WIDTH, UC3_MUX_ACTION, UC3_MUX_CLOSE, UC3_MUX_DATA, UC3_MUX_ERROR,
+    UC3H_FRAME_SHM, UC3H_INBOX_PUT, UC3H_INPUT, UC3H_INSTALL_REPLY, UC3H_INSTALL_REQ, UC3H_LIST,
+    UC3H_LIST_REPLY, UC3H_MENU, UC3H_OPEN, UC3H_OPEN_URL, UC3H_PAUSE, UC3H_PRESENT,
+    UC3H_PRESENT_DROPPED, UC3H_REFRESH, UC3H_RESIZE, UC3H_RESIZED, UC3_ACTION_INBOX_PUT,
+    UC3_ACTION_OPEN_URL, UC3_CLIP_MAX_BYTES, UC3_CLOSE_APP_FAILED, UC3_CLOSE_ERROR,
+    UC3_CLOSE_TRANSPORT_EOF, UC3_HOST_MAX_FRAME, UC3_INPUT_KEY_DOWN, UC3_INPUT_KEY_UP,
+    UC3_INPUT_MENU, UC3_INPUT_MODIFIERS, UC3_INPUT_POINTER_BUTTON, UC3_INPUT_POINTER_MOVE,
+    UC3_INPUT_POINTER_WHEEL, UC3_INPUT_RELEASE_ALL, UC3_MAX_HEIGHT, UC3_MAX_INBOX_CHUNK,
+    UC3_MAX_INBOX_FILE, UC3_MAX_INBOX_NAME, UC3_MAX_SESSIONS, UC3_MAX_URL_LEN, UC3_MAX_WIDTH,
+    UC3_MIN_HEIGHT, UC3_MIN_WIDTH, UC3_MUX_ACTION, UC3_MUX_CLOSE, UC3_MUX_DATA, UC3_MUX_ERROR,
     UC3_MUX_MAX_PAYLOAD, UC3_MUX_OPEN, UC3_MUX_QUARANTINED, UC3_MUX_READY, UC3_MUX_RESET_ACK,
 };
 use crate::pkgd::{CatalogItem, CreatorRegistry, GuestManifest, InstalledFlatpak, PkgdClient};
@@ -221,6 +221,83 @@ fn coalesce_rects(
     clipped
 }
 
+struct ShmFramebuffer {
+    path: PathBuf,
+    ptr: *mut libc::c_void,
+    len: usize,
+    w: u16,
+    h: u16,
+    depth: u8,
+    name: String,
+}
+
+impl ShmFramebuffer {
+    fn create(dir: &Path, name: &str, w: u16, h: u16, depth: u8) -> Result<Self, String> {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
+
+        let bpp = if depth == 16 { 2usize } else { 4usize };
+        let len = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|v| v.checked_mul(bpp))
+            .filter(|&v| v > 0 && v <= UC3_HOST_MAX_FRAME)
+            .ok_or_else(|| format!("invalid shm geometry {w}x{h}@{depth}"))?;
+        let path = dir.join(name);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("create shm {}: {e}", path.display()))?;
+        if let Err(e) = file.set_len(len as u64) {
+            let _ = fs::remove_file(&path);
+            return Err(format!("ftruncate shm {}: {e}", path.display()));
+        }
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            let err = std::io::Error::last_os_error();
+            let _ = fs::remove_file(&path);
+            return Err(format!("mmap shm {}: {err}", path.display()));
+        }
+        Ok(Self {
+            path,
+            ptr,
+            len,
+            w,
+            h,
+            depth,
+            name: name.to_string(),
+        })
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: `ptr` is valid RW mmap'd storage of `len` bytes for the lifetime of `self`.
+        unsafe { std::slice::from_raw_parts_mut(self.ptr as *mut u8, self.len) }
+    }
+}
+
+impl Drop for ShmFramebuffer {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() && self.len > 0 {
+            unsafe {
+                let _ = libc::munmap(self.ptr, self.len);
+            }
+            self.ptr = std::ptr::null_mut();
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 pub struct RfbSession {
     pub channel_id: u16,
     pub epoch: u32,
@@ -232,6 +309,7 @@ pub struct RfbSession {
     mux_ready: bool,
     stage: RfbStage,
     rfb_buf: Vec<u8>,
+    rfb_off: usize,
     fb: Vec<u8>,
     fb_w: u16,
     fb_h: u16,
@@ -240,12 +318,18 @@ pub struct RfbSession {
     dirty_rects: Vec<(u16, u16, u16, u16)>,
     need_full_frame: bool,
     rfb_update_in_flight: bool,
+    prefetched_while_pending: bool,
     pending_credit_rev: Option<u32>,
     revision: u32,
     screens: Vec<ScreenInfo>,
     has_server_screens: bool,
     pending_resize: Option<(u16, u16, u16)>,
     pending_fbu: Option<PendingFbu>,
+
+    shm_dir: Option<PathBuf>,
+    shm_gen: u32,
+    shm_fb: Option<ShmFramebuffer>,
+    prev_shm_fb: Option<ShmFramebuffer>,
 
     focused: bool,
     paused: bool,
@@ -272,6 +356,7 @@ impl RfbSession {
             mux_ready: false,
             stage: RfbStage::Version,
             rfb_buf: Vec::new(),
+            rfb_off: 0,
             fb: Vec::new(),
             fb_w: 0,
             fb_h: 0,
@@ -280,12 +365,17 @@ impl RfbSession {
             dirty_rects: Vec::new(),
             need_full_frame: true,
             rfb_update_in_flight: false,
+            prefetched_while_pending: false,
             pending_credit_rev: None,
             revision: 0,
             screens: Vec::new(),
             has_server_screens: false,
             pending_resize: None,
             pending_fbu: None,
+            shm_dir: None,
+            shm_gen: 0,
+            shm_fb: None,
+            prev_shm_fb: None,
             focused: false,
             paused: false,
             input: InputState::default(),
@@ -299,6 +389,34 @@ impl RfbSession {
         }
     }
 
+    pub fn set_shm_dir(&mut self, dir: Option<PathBuf>) {
+        self.shm_dir = dir;
+    }
+
+    #[inline]
+    fn rfb_slice(&self) -> &[u8] {
+        &self.rfb_buf[self.rfb_off..]
+    }
+
+    #[inline]
+    fn rfb_len(&self) -> usize {
+        self.rfb_buf.len() - self.rfb_off
+    }
+
+    #[inline]
+    fn rfb_consume(&mut self, n: usize) {
+        self.rfb_off += n;
+        if self.rfb_off >= self.rfb_buf.len() {
+            self.rfb_buf.clear();
+            self.rfb_off = 0;
+        } else if self.rfb_off >= 65536 && self.rfb_off * 2 >= self.rfb_buf.len() {
+            let rem = self.rfb_buf.len() - self.rfb_off;
+            self.rfb_buf.copy_within(self.rfb_off.., 0);
+            self.rfb_buf.truncate(rem);
+            self.rfb_off = 0;
+        }
+    }
+
     pub fn feed_mux_ready(&mut self) {
         self.mux_ready = true;
     }
@@ -307,17 +425,24 @@ impl RfbSession {
         if self.closed {
             return Ok(());
         }
-        if self.rfb_buf.len() + data.len() > MAX_RFB_BUF_BYTES {
+        if self.rfb_len() + data.len() > MAX_RFB_BUF_BYTES {
             return Err("RFB receive buffer overflow".into());
+        }
+        if self.rfb_off > 0 && self.rfb_buf.len() + data.len() > MAX_RFB_BUF_BYTES {
+            let rem = self.rfb_buf.len() - self.rfb_off;
+            self.rfb_buf.copy_within(self.rfb_off.., 0);
+            self.rfb_buf.truncate(rem);
+            self.rfb_off = 0;
         }
         self.rfb_buf.extend_from_slice(data);
         loop {
             match self.stage {
                 RfbStage::Version => {
-                    if self.rfb_buf.len() < 12 {
+                    if self.rfb_len() < 12 {
                         return Ok(());
                     }
-                    let ver: Vec<u8> = self.rfb_buf.drain(..12).collect();
+                    let ver = self.rfb_slice()[..12].to_vec();
+                    self.rfb_consume(12);
                     if !ver.starts_with(b"RFB ") || ver[11] != b'\n' {
                         return Err("invalid RFB banner".into());
                     }
@@ -325,35 +450,31 @@ impl RfbSession {
                     self.stage = RfbStage::SecTypes;
                 }
                 RfbStage::SecTypes => {
-                    if self.rfb_buf.is_empty() {
+                    if self.rfb_len() == 0 {
                         return Ok(());
                     }
-                    let n = self.rfb_buf[0] as usize;
+                    let s = self.rfb_slice();
+                    let n = s[0] as usize;
                     if n == 0 {
-                        if self.rfb_buf.len() < 5 {
+                        if s.len() < 5 {
                             return Ok(());
                         }
-                        let rlen = u32::from_be_bytes([
-                            self.rfb_buf[1],
-                            self.rfb_buf[2],
-                            self.rfb_buf[3],
-                            self.rfb_buf[4],
-                        ]) as usize;
+                        let rlen = u32::from_be_bytes([s[1], s[2], s[3], s[4]]) as usize;
                         if rlen > 4096 {
                             return Err("oversized RFB security refusal".into());
                         }
-                        if self.rfb_buf.len() < 5 + rlen {
+                        if s.len() < 5 + rlen {
                             return Ok(());
                         }
-                        let reason = String::from_utf8_lossy(&self.rfb_buf[5..5 + rlen]).into_owned();
-                        self.rfb_buf.drain(..5 + rlen);
+                        let reason = String::from_utf8_lossy(&s[5..5 + rlen]).into_owned();
+                        self.rfb_consume(5 + rlen);
                         return Err(format!("RFB security refused: {reason}"));
                     }
-                    if self.rfb_buf.len() < 1 + n {
+                    if s.len() < 1 + n {
                         return Ok(());
                     }
-                    let has_none = self.rfb_buf[1..1 + n].contains(&1);
-                    self.rfb_buf.drain(..1 + n);
+                    let has_none = s[1..1 + n].contains(&1);
+                    self.rfb_consume(1 + n);
                     if !has_none {
                         return Err("RFB None security type unavailable".into());
                     }
@@ -361,16 +482,12 @@ impl RfbSession {
                     self.stage = RfbStage::SecResult;
                 }
                 RfbStage::SecResult => {
-                    if self.rfb_buf.len() < 4 {
+                    if self.rfb_len() < 4 {
                         return Ok(());
                     }
-                    let res = u32::from_be_bytes([
-                        self.rfb_buf[0],
-                        self.rfb_buf[1],
-                        self.rfb_buf[2],
-                        self.rfb_buf[3],
-                    ]);
-                    self.rfb_buf.drain(..4);
+                    let s = self.rfb_slice();
+                    let res = u32::from_be_bytes([s[0], s[1], s[2], s[3]]);
+                    self.rfb_consume(4);
                     if res != 0 {
                         return Err(format!("RFB security failed: {res}"));
                     }
@@ -378,24 +495,20 @@ impl RfbSession {
                     self.stage = RfbStage::ServerInit;
                 }
                 RfbStage::ServerInit => {
-                    if self.rfb_buf.len() < 24 {
+                    if self.rfb_len() < 24 {
                         return Ok(());
                     }
-                    let w = u16::from_be_bytes([self.rfb_buf[0], self.rfb_buf[1]]);
-                    let h = u16::from_be_bytes([self.rfb_buf[2], self.rfb_buf[3]]);
-                    let name_len = u32::from_be_bytes([
-                        self.rfb_buf[20],
-                        self.rfb_buf[21],
-                        self.rfb_buf[22],
-                        self.rfb_buf[23],
-                    ]) as usize;
+                    let s = self.rfb_slice();
+                    let w = u16::from_be_bytes([s[0], s[1]]);
+                    let h = u16::from_be_bytes([s[2], s[3]]);
+                    let name_len = u32::from_be_bytes([s[20], s[21], s[22], s[23]]) as usize;
                     if name_len > 65536 {
                         return Err("oversized RFB desktop name".into());
                     }
-                    if self.rfb_buf.len() < 24 + name_len {
+                    if s.len() < 24 + name_len {
                         return Ok(());
                     }
-                    self.rfb_buf.drain(..24 + name_len);
+                    self.rfb_consume(24 + name_len);
                     self.init_fb(w, h, aggregate_fb)?;
                     self.stage = RfbStage::Running;
                     let mut init_cmds = Vec::with_capacity(44);
@@ -440,6 +553,7 @@ impl RfbSession {
         self.dirty_full = true;
         self.dirty_rects.clear();
         self.need_full_frame = true;
+        self.prefetched_while_pending = false;
         self.pending_credit_rev = None;
         Ok(())
     }
@@ -457,51 +571,53 @@ impl RfbSession {
         if self.pending_fbu.is_some() {
             return self.parse_fb_update(aggregate_fb);
         }
-        let Some(&msg_type) = self.rfb_buf.first() else {
+        let Some(&msg_type) = self.rfb_slice().first() else {
             return Ok(false);
         };
         match msg_type {
             RFB_S2C_FB_UPDATE => self.parse_fb_update(aggregate_fb),
             RFB_S2C_SET_CMAP => {
-                if self.rfb_buf.len() < 6 {
+                let s = self.rfb_slice();
+                if s.len() < 6 {
                     return Ok(false);
                 }
-                let count = u16::from_be_bytes([self.rfb_buf[4], self.rfb_buf[5]]) as usize;
+                let count = u16::from_be_bytes([s[4], s[5]]) as usize;
                 if count > 4096 {
                     return Err("oversized RFB SetColourMapEntries".into());
                 }
                 let total = 6 + count * 6;
-                if self.rfb_buf.len() < total {
+                if s.len() < total {
                     return Ok(false);
                 }
-                self.rfb_buf.drain(..total);
+                self.rfb_consume(total);
                 Ok(true)
             }
             RFB_S2C_BELL => {
-                self.rfb_buf.drain(..1);
+                self.rfb_consume(1);
                 Ok(true)
             }
             RFB_S2C_SERVER_CUT_TEXT => {
-                if self.rfb_buf.len() < 8 {
+                let s = self.rfb_slice();
+                if s.len() < 8 {
                     return Ok(false);
                 }
-                let len = u32::from_be_bytes([
-                    self.rfb_buf[4],
-                    self.rfb_buf[5],
-                    self.rfb_buf[6],
-                    self.rfb_buf[7],
-                ]) as usize;
+                let len = u32::from_be_bytes([s[4], s[5], s[6], s[7]]) as usize;
                 if len > 16 * 1024 * 1024 {
                     return Err("oversized RFB ServerCutText".into());
                 }
-                if self.rfb_buf.len() < 8 + len {
+                if s.len() < 8 + len {
                     return Ok(false);
                 }
-                let text: Vec<u8> = self.rfb_buf.drain(..8 + len).skip(8).collect();
                 let armed = self.focused
                     && self
                         .clip_armed_until
                         .is_some_and(|deadline| Instant::now() <= deadline);
+                let text = if armed {
+                    s[8..8 + len].to_vec()
+                } else {
+                    Vec::new()
+                };
+                self.rfb_consume(8 + len);
                 if armed {
                     let req_id = self.clip_req_id;
                     self.clip_armed_until = None;
@@ -518,14 +634,15 @@ impl RfbSession {
 
     fn parse_fb_update(&mut self, aggregate_fb: &mut usize) -> Result<bool, String> {
         if self.pending_fbu.is_none() {
-            if self.rfb_buf.len() < 4 {
+            if self.rfb_len() < 4 {
                 return Ok(false);
             }
-            let num_rects = u16::from_be_bytes([self.rfb_buf[2], self.rfb_buf[3]]);
+            let s = self.rfb_slice();
+            let num_rects = u16::from_be_bytes([s[2], s[3]]);
             if num_rects as usize > MAX_RFB_RECTS_PER_UPDATE {
                 return Err(format!("excessive RFB rect count {num_rects}"));
             }
-            self.rfb_buf.drain(..4);
+            self.rfb_consume(4);
             self.pending_fbu = Some(PendingFbu {
                 remaining: num_rects,
                 pixels_seen: 0,
@@ -538,22 +655,22 @@ impl RfbSession {
             if remaining == 0 {
                 break;
             }
-            if self.rfb_buf.len() < 12 {
+            if self.rfb_len() < 12 {
                 return Ok(false);
             }
-            let x = u16::from_be_bytes([self.rfb_buf[0], self.rfb_buf[1]]);
-            let y = u16::from_be_bytes([self.rfb_buf[2], self.rfb_buf[3]]);
-            let w = u16::from_be_bytes([self.rfb_buf[4], self.rfb_buf[5]]);
-            let h = u16::from_be_bytes([self.rfb_buf[6], self.rfb_buf[7]]);
-            let enc = i32::from_be_bytes([
-                self.rfb_buf[8],
-                self.rfb_buf[9],
-                self.rfb_buf[10],
-                self.rfb_buf[11],
-            ]);
+            let (x, y, w, h, enc) = {
+                let s = self.rfb_slice();
+                (
+                    u16::from_be_bytes([s[0], s[1]]),
+                    u16::from_be_bytes([s[2], s[3]]),
+                    u16::from_be_bytes([s[4], s[5]]),
+                    u16::from_be_bytes([s[6], s[7]]),
+                    i32::from_be_bytes([s[8], s[9], s[10], s[11]]),
+                )
+            };
 
             if enc == RFB_ENC_LAST_RECT {
-                self.rfb_buf.drain(..12);
+                self.rfb_consume(12);
                 self.pending_fbu.as_mut().unwrap().remaining = 0;
                 break;
             } else if enc == RFB_ENC_RAW {
@@ -563,18 +680,19 @@ impl RfbSession {
                     return Err("RFB Raw rect out of bounds".into());
                 }
                 let px_cnt = w as usize * h as usize;
+                let nbytes = px_cnt * 4;
+                if self.rfb_len() < 12 + nbytes {
+                    return Ok(false);
+                }
                 let state = self.pending_fbu.as_mut().unwrap();
                 if state.pixels_seen + px_cnt > 4 * sw * sh {
                     return Err("RFB Raw pixel area exceeds update limit".into());
                 }
-                let nbytes = px_cnt * 4;
-                if self.rfb_buf.len() < 12 + nbytes {
-                    return Ok(false);
-                }
                 state.pixels_seen += px_cnt;
                 state.remaining -= 1;
                 if w > 0 && h > 0 {
-                    let src = &self.rfb_buf[12..12 + nbytes];
+                    let base = self.rfb_off + 12;
+                    let src = &self.rfb_buf[base..base + nbytes];
                     for row in 0..h as usize {
                         let dst_off = ((y as usize + row) * sw + x as usize) * 4;
                         let src_off = row * w as usize * 4;
@@ -584,13 +702,18 @@ impl RfbSession {
                     self.has_pixels = true;
                     self.record_dirty(x, y, w, h);
                 }
-                self.rfb_buf.drain(..12 + nbytes);
+                self.rfb_consume(12 + nbytes);
             } else if enc == RFB_ENC_COPYRECT {
-                if self.rfb_buf.len() < 16 {
+                if self.rfb_len() < 16 {
                     return Ok(false);
                 }
-                let sx = u16::from_be_bytes([self.rfb_buf[12], self.rfb_buf[13]]);
-                let sy = u16::from_be_bytes([self.rfb_buf[14], self.rfb_buf[15]]);
+                let (sx, sy) = {
+                    let s = self.rfb_slice();
+                    (
+                        u16::from_be_bytes([s[12], s[13]]),
+                        u16::from_be_bytes([s[14], s[15]]),
+                    )
+                };
                 let sw = self.fb_w as usize;
                 let sh = self.fb_h as usize;
                 if sx as usize + w as usize > sw
@@ -607,7 +730,7 @@ impl RfbSession {
                 }
                 state.pixels_seen += px_cnt;
                 state.remaining -= 1;
-                self.rfb_buf.drain(..16);
+                self.rfb_consume(16);
                 if w > 0 && h > 0 {
                     let mut tmp = vec![0u8; px_cnt * 4];
                     for row in 0..h as usize {
@@ -625,35 +748,38 @@ impl RfbSession {
                     self.record_dirty(x, y, w, h);
                 }
             } else if enc == RFB_ENC_DESKTOP_SIZE {
-                self.rfb_buf.drain(..12);
+                self.rfb_consume(12);
                 if w != self.fb_w || h != self.fb_h {
                     self.init_fb(w, h, aggregate_fb)?;
                     self.pending_fbu.as_mut().unwrap().resized = Some((w, h));
                 }
                 self.pending_fbu.as_mut().unwrap().remaining -= 1;
             } else if enc == RFB_ENC_EXTENDED_DESKTOP_SIZE {
-                if self.rfb_buf.len() < 16 {
+                if self.rfb_len() < 16 {
                     return Ok(false);
                 }
-                let n_screens = self.rfb_buf[12] as usize;
+                let n_screens = self.rfb_slice()[12] as usize;
                 let total_len = 16 + n_screens * 16;
-                if self.rfb_buf.len() < total_len {
+                if self.rfb_len() < total_len {
                     return Ok(false);
                 }
                 let mut screens = Vec::with_capacity(n_screens);
-                for i in 0..n_screens {
-                    let off = 16 + i * 16;
-                    let b = &self.rfb_buf[off..off + 16];
-                    screens.push(ScreenInfo {
-                        screen_id: u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
-                        x: u16::from_be_bytes([b[4], b[5]]),
-                        y: u16::from_be_bytes([b[6], b[7]]),
-                        width: u16::from_be_bytes([b[8], b[9]]),
-                        height: u16::from_be_bytes([b[10], b[11]]),
-                        flags: u32::from_be_bytes([b[12], b[13], b[14], b[15]]),
-                    });
+                {
+                    let s = self.rfb_slice();
+                    for i in 0..n_screens {
+                        let off = 16 + i * 16;
+                        let b = &s[off..off + 16];
+                        screens.push(ScreenInfo {
+                            screen_id: u32::from_be_bytes([b[0], b[1], b[2], b[3]]),
+                            x: u16::from_be_bytes([b[4], b[5]]),
+                            y: u16::from_be_bytes([b[6], b[7]]),
+                            width: u16::from_be_bytes([b[8], b[9]]),
+                            height: u16::from_be_bytes([b[10], b[11]]),
+                            flags: u32::from_be_bytes([b[12], b[13], b[14], b[15]]),
+                        });
+                    }
                 }
-                self.rfb_buf.drain(..total_len);
+                self.rfb_consume(total_len);
                 if !screens.is_empty() {
                     self.screens = screens;
                     self.has_server_screens = true;
@@ -680,6 +806,9 @@ impl RfbSession {
 
         let finished = self.pending_fbu.take().unwrap();
         self.rfb_update_in_flight = false;
+        if self.pending_credit_rev.is_some() {
+            self.prefetched_while_pending = true;
+        }
         if let Some((rw, rh)) = finished.resized {
             self.width = rw;
             self.height = rh;
@@ -721,7 +850,7 @@ impl RfbSession {
             || self.stage != RfbStage::Running
             || self.fb_w == 0
             || self.fb_h == 0
-            || (self.pending_credit_rev.is_some() && self.dirty_full)
+            || (self.pending_credit_rev.is_some() && self.prefetched_while_pending)
         {
             return;
         }
@@ -730,6 +859,35 @@ impl RfbSession {
         self.rfb_update_in_flight = true;
         self.out_mux
             .push_back(rfb_fb_update_req(inc, 0, 0, self.fb_w, self.fb_h).to_vec());
+    }
+
+    fn ensure_shm_fb(&mut self) -> Option<&mut ShmFramebuffer> {
+        let dir = self.shm_dir.as_ref()?;
+        let need_new = self.shm_fb.as_ref().is_none_or(|s| {
+            s.w != self.fb_w || s.h != self.fb_h || s.depth != self.pixel_depth
+        });
+        if need_new {
+            self.shm_gen = self.shm_gen.wrapping_add(1).max(1);
+            let name = format!(
+                "ucfb-{}-{}-{}-{}.shm",
+                std::process::id(),
+                self.channel_id,
+                self.epoch,
+                self.shm_gen
+            );
+            match ShmFramebuffer::create(dir, &name, self.fb_w, self.fb_h, self.pixel_depth) {
+                Ok(new_fb) => {
+                    self.prev_shm_fb = self.shm_fb.take();
+                    self.shm_fb = Some(new_fb);
+                    self.dirty_full = true;
+                }
+                Err(e) => {
+                    eprintln!("uc-supervisor shm fb disabled for ch={}: {e}", self.channel_id);
+                    return None;
+                }
+            }
+        }
+        self.shm_fb.as_mut()
     }
 
     fn maybe_emit_frame(&mut self) {
@@ -743,6 +901,7 @@ impl RfbSession {
         {
             return;
         }
+        let has_shm = self.shm_dir.is_some() && self.ensure_shm_fb().is_some();
         let (rects, mut flags) = if self.dirty_full {
             (vec![(0, 0, self.fb_w, self.fb_h)], UC3H_FRAME_FULL)
         } else {
@@ -756,34 +915,88 @@ impl RfbSession {
         }
         self.dirty_rects.clear();
         self.dirty_full = false;
+        self.prefetched_while_pending = false;
         self.revision += 1;
         let rev = self.revision;
         self.pending_credit_rev = Some(rev);
 
-        let mut payload = Vec::with_capacity(12 + rects.len() * 64);
-        payload.extend_from_slice(&rev.to_be_bytes());
-        payload.extend_from_slice(&self.fb_w.to_be_bytes());
-        payload.extend_from_slice(&self.fb_h.to_be_bytes());
-        payload.extend_from_slice(&flags.to_be_bytes());
-        payload.extend_from_slice(&(rects.len() as u16).to_be_bytes());
+        let fb_w = self.fb_w;
+        let fb_h = self.fb_h;
+        let depth = self.pixel_depth;
+        let src_stride = fb_w as usize * 4;
+        let bpp_out = if depth == 16 { 2 } else { 4 };
 
-        let stride = self.fb_w as usize * 4;
-        let bpp_out = if self.pixel_depth == 16 { 2 } else { 4 };
-        for (rx, ry, rw, rh) in rects {
-            payload.extend_from_slice(&rx.to_be_bytes());
-            payload.extend_from_slice(&ry.to_be_bytes());
-            payload.extend_from_slice(&rw.to_be_bytes());
-            payload.extend_from_slice(&rh.to_be_bytes());
-            let mut row_out = vec![0u8; rw as usize * bpp_out];
-            for row in 0..rh as usize {
-                let s0 = (ry as usize + row) * stride + rx as usize * 4;
-                let slice = &self.fb[s0..s0 + rw as usize * 4];
-                if self.pixel_depth == 16 {
-                    le_xrgb8888_to_mac_be_rgb555(slice, &mut row_out);
-                } else {
-                    le_xrgb8888_to_mac_be_argb32(slice, &mut row_out);
+        if has_shm {
+            if let Some(mut shm) = self.shm_fb.take() {
+                let dst_stride = fb_w as usize * bpp_out;
+                let shm_slice = shm.as_mut_slice();
+                for &(rx, ry, rw, rh) in &rects {
+                    for row in 0..rh as usize {
+                        let s0 = (ry as usize + row) * src_stride + rx as usize * 4;
+                        let d0 = (ry as usize + row) * dst_stride + rx as usize * bpp_out;
+                        let src_px = &self.fb[s0..s0 + rw as usize * 4];
+                        let dst_px = &mut shm_slice[d0..d0 + rw as usize * bpp_out];
+                        if depth == 16 {
+                            le_xrgb8888_to_mac_be_rgb555(src_px, dst_px);
+                        } else {
+                            le_xrgb8888_to_mac_be_argb32(src_px, dst_px);
+                        }
+                    }
                 }
-                payload.extend_from_slice(&row_out);
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+                flags |= UC3H_FRAME_SHM;
+                let name_bytes = shm.name.as_bytes();
+                let mut payload = Vec::with_capacity(13 + name_bytes.len() + rects.len() * 8);
+                payload.extend_from_slice(&rev.to_be_bytes());
+                payload.extend_from_slice(&fb_w.to_be_bytes());
+                payload.extend_from_slice(&fb_h.to_be_bytes());
+                payload.extend_from_slice(&flags.to_be_bytes());
+                payload.extend_from_slice(&(rects.len() as u16).to_be_bytes());
+                payload.push(name_bytes.len() as u8);
+                payload.extend_from_slice(name_bytes);
+                for (rx, ry, rw, rh) in rects {
+                    payload.extend_from_slice(&rx.to_be_bytes());
+                    payload.extend_from_slice(&ry.to_be_bytes());
+                    payload.extend_from_slice(&rw.to_be_bytes());
+                    payload.extend_from_slice(&rh.to_be_bytes());
+                }
+                self.shm_fb = Some(shm);
+                self.out_uc3
+                    .push_back(pack_host_msg(UC3H_FRAME, self.resize_seq, &payload));
+                return;
+            }
+        }
+
+        let px_payload_bytes: usize = rects
+            .iter()
+            .map(|&(_rx, _ry, rw, rh)| 8 + rw as usize * rh as usize * bpp_out)
+            .sum();
+        let mut payload = vec![0u8; 12 + px_payload_bytes];
+        payload[0..4].copy_from_slice(&rev.to_be_bytes());
+        payload[4..6].copy_from_slice(&fb_w.to_be_bytes());
+        payload[6..8].copy_from_slice(&fb_h.to_be_bytes());
+        payload[8..10].copy_from_slice(&flags.to_be_bytes());
+        payload[10..12].copy_from_slice(&(rects.len() as u16).to_be_bytes());
+
+        let mut off = 12usize;
+        for (rx, ry, rw, rh) in rects {
+            payload[off..off + 2].copy_from_slice(&rx.to_be_bytes());
+            payload[off + 2..off + 4].copy_from_slice(&ry.to_be_bytes());
+            payload[off + 4..off + 6].copy_from_slice(&rw.to_be_bytes());
+            payload[off + 6..off + 8].copy_from_slice(&rh.to_be_bytes());
+            off += 8;
+            let row_in_bytes = rw as usize * 4;
+            let row_out_bytes = rw as usize * bpp_out;
+            for row in 0..rh as usize {
+                let s0 = (ry as usize + row) * src_stride + rx as usize * 4;
+                let src_px = &self.fb[s0..s0 + row_in_bytes];
+                let dst_px = &mut payload[off..off + row_out_bytes];
+                if depth == 16 {
+                    le_xrgb8888_to_mac_be_rgb555(src_px, dst_px);
+                } else {
+                    le_xrgb8888_to_mac_be_argb32(src_px, dst_px);
+                }
+                off += row_out_bytes;
             }
         }
         self.out_uc3
@@ -824,6 +1037,7 @@ impl RfbSession {
                 ]);
                 if self.pending_credit_rev == Some(rev) {
                     self.pending_credit_rev = None;
+                    self.prefetched_while_pending = false;
                 }
                 if (msg.flags & UC3H_PRESENT_DROPPED) != 0 {
                     self.dirty_full = true;
@@ -1172,7 +1386,7 @@ const CURATED_FLATHUB: &[(&str, &str)] = &[
     ("org.gnome.Calculator", "Calculator"),
     ("org.gnome.TextEditor", "Text Editor"),
     ("org.gimp.GIMP", "GIMP"),
-    ("org.videolan.VLC", "VLC"),
+    ("io.github.celluloid_player.Celluloid", "Celluloid"),
     ("org.libreoffice.LibreOffice", "LibreOffice"),
 ];
 
@@ -1776,7 +1990,8 @@ impl MuxSupervisor {
                     let app_id = open.app_id.clone();
                     let w = open.width;
                     let h = open.height;
-                    let rfb = RfbSession::new(ch, ep, open);
+                    let mut rfb = RfbSession::new(ch, ep, open);
+                    rfb.set_shm_dir(Some(self.cfg.state_dir.clone()));
                     if let Some(c) = self.clients.get_mut(&cid) {
                         c.channel_id = Some(ch);
                         c.epoch = ep;
@@ -2586,5 +2801,82 @@ mod tests {
         sup.set_approval_rx(rx);
         assert!(sup.take_approval_rx().is_some());
         let _ = fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn pipelined_prefetch_and_shm_framebuffer_emit_and_clean_up() {
+        let shm_dir = std::env::temp_dir().join(format!("uc-rfb-shm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&shm_dir);
+        fs::create_dir_all(&shm_dir).unwrap();
+        let open = OpenReq {
+            width: 64,
+            height: 64,
+            depth: 32,
+            app_id: "geany".into(),
+        };
+        let mut agg = 0usize;
+        let shm_file_path: PathBuf;
+        {
+            let mut sess = RfbSession::new(2, 7, open);
+            sess.set_shm_dir(Some(shm_dir.clone()));
+            sess.feed_rfb_bytes(b"RFB 003.008\n", &mut agg).unwrap();
+            sess.out_mux.clear();
+            sess.feed_rfb_bytes(&[1, 1], &mut agg).unwrap();
+            sess.out_mux.clear();
+            sess.feed_rfb_bytes(&[0, 0, 0, 0], &mut agg).unwrap();
+            sess.out_mux.clear();
+            let mut srv_init = vec![0u8; 24];
+            srv_init[0..2].copy_from_slice(&64u16.to_be_bytes());
+            srv_init[2..4].copy_from_slice(&64u16.to_be_bytes());
+            sess.feed_rfb_bytes(&srv_init, &mut agg).unwrap();
+            assert_eq!(sess.out_mux.len(), 2); // init cmds + initial full FBU request
+            sess.out_mux.clear();
+
+            let make_fbu = |b: u8, g: u8, r: u8| {
+                let mut fbu = vec![RFB_S2C_FB_UPDATE, 0, 0, 1];
+                fbu.extend_from_slice(&0u16.to_be_bytes());
+                fbu.extend_from_slice(&0u16.to_be_bytes());
+                fbu.extend_from_slice(&1u16.to_be_bytes());
+                fbu.extend_from_slice(&1u16.to_be_bytes());
+                fbu.extend_from_slice(&RFB_ENC_RAW.to_be_bytes());
+                fbu.extend_from_slice(&[b, g, r, 0]);
+                fbu
+            };
+
+            // Frame 1 arrives -> emitted via SHM AND immediately prefetches frame 2 while credit pending!
+            sess.feed_rfb_bytes(&make_fbu(10, 20, 30), &mut agg).unwrap();
+            assert_eq!(sess.out_mux.len(), 1); // pipelined FBU request sent right away!
+            sess.out_mux.clear();
+            let msg1 = sess.out_uc3.pop_front().unwrap();
+            let flags1 = u16::from_be_bytes([msg1[16], msg1[17]]);
+            assert_ne!(flags1 & UC3H_FRAME_SHM, 0);
+            let nlen = msg1[20] as usize;
+            let name = std::str::from_utf8(&msg1[21..21 + nlen]).unwrap();
+            assert!(name.starts_with("ucfb-"));
+            shm_file_path = shm_dir.join(name);
+            let shm_bytes = fs::read(&shm_file_path).unwrap();
+            assert_eq!(shm_bytes.len(), 64 * 64 * 4);
+            assert_eq!(&shm_bytes[0..4], &[0xFF, 30, 20, 10]);
+
+            // Prefetched frame 2 completes before PRESENT -> held cleanly, zero RFB spam.
+            sess.feed_rfb_bytes(&make_fbu(40, 50, 60), &mut agg).unwrap();
+            assert!(sess.out_uc3.is_empty());
+            assert!(sess.out_mux.is_empty());
+
+            // PRESENT(rev=1) -> emits frame 2 immediately AND requests frame 3.
+            sess.handle_uc3(HostMsg {
+                msg_type: UC3H_PRESENT,
+                flags: 0,
+                payload: 1u32.to_be_bytes().to_vec(),
+            })
+            .unwrap();
+            assert_eq!(sess.out_mux.len(), 1);
+            let msg2 = sess.out_uc3.pop_front().unwrap();
+            assert_eq!(u32::from_be_bytes([msg2[8], msg2[9], msg2[10], msg2[11]]), 2);
+            let shm_bytes2 = fs::read(&shm_file_path).unwrap();
+            assert_eq!(&shm_bytes2[0..4], &[0xFF, 60, 50, 40]);
+        }
+        assert!(!shm_file_path.exists());
+        let _ = fs::remove_dir_all(&shm_dir);
     }
 }

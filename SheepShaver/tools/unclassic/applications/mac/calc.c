@@ -19,6 +19,9 @@ static int clipCopyPending = 0;
 static int suppressControlForRightClick = 0;
 static UInt32 lastPausedDrainTick = 0;
 static UInt32 lastDepthRetryTick = 0;
+static UInt32 lastFooterDrawTick = 0u;
+static UInt32 lastFrameTick = 0u;
+static int footerDirty = 1;
 static int pendingMenuEnd = 0;
 static int pendingResize = 0;
 static uint16_t pendingResizeW = 0u, pendingResizeH = 0u;
@@ -41,7 +44,6 @@ static FSSpec pendingOdoc[4];
 static size_t pendingOdocCount = 0u;
 
 enum { initialW = 512, initialH = 384, footerHeight = 20 };
-static Rect bounds = {0, 0, initialH, initialW};
 static Rect image = {0, 0, initialH, initialW};
 #include "wrapper.h"
 static Uc3Surface surface;
@@ -115,6 +117,7 @@ static int readProfile(void)
 
 static void refresh(void)
 {
+    footerDirty = 1;
     SetPort(window);
     InvalRect(&window->portRect);
 }
@@ -122,6 +125,7 @@ static void refresh(void)
 static void refreshFrame(const Rect *changed)
 {
     SetPort(window);
+    lastFrameTick = TickCount();
     Rect footer = {image.bottom, 0, window->portRect.bottom, image.right};
     if (!RectInRgn(&footer, window->visRgn) &&
         (EmptyRect(changed) || !RectInRgn(changed, window->visRgn))) {
@@ -129,7 +133,9 @@ static void refreshFrame(const Rect *changed)
         return;
     }
     if (!EmptyRect(changed)) InvalRect(changed);
-    InvalRect(&footer);
+    if (footerDirty || (lastFrameTick - lastFooterDrawTick) >= 15u) {
+        InvalRect(&footer);
+    }
 }
 
 static void drawGrowClipped(void)
@@ -233,31 +239,41 @@ static void draw(void)
 
     SetPort(window);
     BeginUpdate(window);
-    Rect footer = {image.bottom, 0, window->portRect.bottom, image.right};
-    EraseRect(&footer);
-    if (revision && surface.pixMap)
-        CopyBits((BitMap *)*surface.pixMap, &window->portBits, &bounds, &image, srcCopy, NULL);
+    if (revision && surface.pixMap) {
+        Rect copyRect = (*window->visRgn)->rgnBBox;
+        if (SectRect(&copyRect, &image, &copyRect) && !EmptyRect(&copyRect)) {
+            CopyBits((BitMap *)*surface.pixMap, &window->portBits,
+                     &copyRect, &copyRect, srcCopy, NULL);
+        }
+    }
 
-    /* Clip status text short of the 15x15 grow box so narrow windows never overlap it. */
-    Rect textClip = {image.bottom, 0, window->portRect.bottom, image.right - 17};
-    RgnHandle saved = NewRgn();
-    if (saved) {
-        GetClip(saved);
-        ClipRect(&textClip);
+    Rect footer = {image.bottom, 0, window->portRect.bottom, image.right};
+    if (RectInRgn(&footer, window->visRgn)) {
+        EraseRect(&footer);
+
+        /* Clip status text short of the 15x15 grow box so narrow windows never overlap it. */
+        Rect textClip = {image.bottom, 0, window->portRect.bottom, image.right - 17};
+        RgnHandle saved = NewRgn();
+        if (saved) {
+            GetClip(saved);
+            ClipRect(&textClip);
+        }
+        TextFont(3);
+        TextSize(9);
+        MoveTo(6, image.bottom + 14);
+        const char *state = failure ? failure :
+            (!revision ? "Waiting for Linux..." :
+             paused ? "Paused" : readyText);
+        sprintf(status, "%s    %lu    /    %s", statusPrefix, (unsigned long)revision, state);
+        DrawText(status, 0, (short)strlen(status));
+        if (saved) {
+            SetClip(saved);
+            DisposeRgn(saved);
+        }
+        drawGrowClipped();
+        lastFooterDrawTick = TickCount();
+        footerDirty = 0;
     }
-    TextFont(3);
-    TextSize(9);
-    MoveTo(6, image.bottom + 14);
-    const char *state = failure ? failure :
-        (!revision ? "Waiting for Linux..." :
-         paused ? "Paused" : readyText);
-    sprintf(status, "%s    %lu    /    %s", statusPrefix, (unsigned long)revision, state);
-    DrawText(status, 0, (short)strlen(status));
-    if (saved) {
-        SetClip(saved);
-        DisposeRgn(saved);
-    }
-    drawGrowClipped();
     EndUpdate(window);
 
     if (session.attached && revision && revision != drawn) {
@@ -279,6 +295,9 @@ static void retire(void)
     pendingReleaseReason = 0u;
     clearPendingPresent();
     lastDepthRetryTick = 0u;
+    lastFooterDrawTick = 0u;
+    lastFrameTick = 0u;
+    footerDirty = 1;
     pendingMenuEnd = 0;
     pendingResize = 0;
     pendingResizeW = 0u;
@@ -293,6 +312,7 @@ static void stop(const char *reason)
 {
     retire();
     failure = reason;
+    footerDirty = 1;
     if (profile.caps & UC_PROF_CAP_CALC) {
         DisableItem(GetMenuHandle(132), 0);
     } else if (profile.caps & UC_PROF_CAP_BROWSER) {
@@ -558,7 +578,6 @@ static int applyResize(uint16_t imgW, uint16_t imgH, int notify_host)
     /* Dispose old GWorld + backing buffer only AFTER Resize switches the host. */
     disposeWrappedSurface(&surface);
     surface = nextSurface;
-    bounds = (Rect){0, 0, (short)imgH, (short)imgW};
     image = (Rect){0, 0, (short)imgH, (short)imgW};
     SizeWindow(window, (short)imgW, (short)(imgH + footerHeight), true);
     refresh();
@@ -653,6 +672,7 @@ static void pump(void)
         if (deferPump) return;
         if (didPauseChange) {
             lastPausedDrainTick = TickCount();
+            footerDirty = 1;
             if (!paused) {
                 forceRefresh = 1;
                 refresh();
@@ -732,6 +752,7 @@ static void pump(void)
         return;
     }
     if (acq.flags & UC3_ACQ_FRAME) {
+        if (!revision) footerDirty = 1;
         revision = acq.revision;
         Rect changed;
         if (acq.flags & UC3_ACQ_FULL) {
@@ -1151,7 +1172,11 @@ int main(void)
 
     while (!quit) {
         EventRecord e;
-        UInt32 sleepTicks = (session.attached && !paused) ? (mouseDownInImage ? 0u : 1u) : 12u;
+        UInt32 nowTick = TickCount();
+        int streaming = (lastFrameTick != 0u && (nowTick - lastFrameTick) < 15u);
+        UInt32 sleepTicks = (session.attached && !paused)
+                                ? ((mouseDownInImage || streaming) ? 0u : 1u)
+                                : 12u;
         if (WaitNextEvent(everyEvent, &e, sleepTicks, NULL)) {
             switch (e.what) {
             case activateEvt:

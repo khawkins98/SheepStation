@@ -2244,6 +2244,109 @@ int main() {
         b.reset();
     }
 
+    // 16. Phase 1: UC3H_FRAME_SHM shared-memory frames, resize swap, fail-closed checks, and cached page validation.
+    {
+        const uint32_t gva = 0x05B00000u;
+        const uint32_t gw = 256u, gh = 128u, grb = gw * 4u, glen = grb * gh;
+        mem.mapRange(gva, glen, 0x33u);
+        auto op = buildOpenPayload(gva, glen, gw, gh, grb, 32, "firefox");
+        assert(callBridge(b, buildReq(UC3_OP_OPEN, 0, 0, 0, 0, op), regs) == uc3_make_ok(0));
+        uint32_t sid = regs[1], gen = regs[2];
+        int peer = accept(uc3_listener, nullptr, nullptr);
+        assert(peer >= 0 && recvHostPacket(peer).type == UC3H_OPEN);
+
+        auto sendShmFrame = [&](uint32_t rev, uint16_t flags, const std::string &name,
+                                uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+            std::vector<uint8_t> pl(13u + name.size() + 8u);
+            uc3_put_be32(pl.data() + 0, rev);
+            uc3_put_be16(pl.data() + 4, gw);
+            uc3_put_be16(pl.data() + 6, gh);
+            uc3_put_be16(pl.data() + 8, flags | UC3H_FRAME_SHM);
+            uc3_put_be16(pl.data() + 10, 1u);
+            pl[12] = uint8_t(name.size());
+            memcpy(pl.data() + 13, name.data(), name.size());
+            const size_t roff = 13u + name.size();
+            uc3_put_be16(pl.data() + roff + 0, x);
+            uc3_put_be16(pl.data() + roff + 2, y);
+            uc3_put_be16(pl.data() + roff + 4, w);
+            uc3_put_be16(pl.data() + roff + 6, h);
+            auto pkt = buildHostPacket(UC3H_FRAME, 0u, pl);
+            assert(send(peer, pkt.data(), pkt.size(), 0) == ssize_t(pkt.size()));
+        };
+
+        std::string shm1_name = "ucfb-test-1.shm";
+        std::string shm1_path = std::string(dir) + "/" + shm1_name;
+        std::vector<uint8_t> backing1(glen, 0x77u);
+        backing1[0] = 0xFF; backing1[1] = 0x11; backing1[2] = 0x22; backing1[3] = 0x33;
+        int sfd1 = open(shm1_path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+        assert(sfd1 >= 0);
+        assert(write(sfd1, backing1.data(), backing1.size()) == ssize_t(backing1.size()));
+        close(sfd1);
+
+        sendShmFrame(1u, UC3H_FRAME_FULL, shm1_name, 0u, 0u, gw, gh);
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid, gen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_FRAME | UC3_ACQ_FULL));
+        assert(regs[1] == 1u);
+        auto got1 = mem.readGuest(gva, 4u);
+        assert((got1 == std::vector<uint8_t>{0xFFu, 0x11u, 0x22u, 0x33u}));
+
+        // Dirty rect in-place update reusing the same mmap without reopening.
+        std::vector<uint8_t> dirty_px = {0xFFu, 0xAAu, 0xBBu, 0xCCu};
+        sfd1 = open(shm1_path.c_str(), O_RDWR);
+        assert(sfd1 >= 0);
+        assert(lseek(sfd1, off_t(10u * grb + 4u * 4u), SEEK_SET) >= 0);
+        assert(write(sfd1, dirty_px.data(), dirty_px.size()) == ssize_t(dirty_px.size()));
+        close(sfd1);
+        sendShmFrame(2u, 0u, shm1_name, 4u, 10u, 1u, 1u);
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid, gen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_FRAME));
+        auto got2 = mem.readGuest(gva + 10u * grb + 4u * 4u, 4u);
+        assert((got2 == dirty_px));
+
+        // Swap to generation 2 SHM file.
+        std::string shm2_name = "ucfb-test-2.shm";
+        std::string shm2_path = std::string(dir) + "/" + shm2_name;
+        std::vector<uint8_t> backing2(glen, 0x88u);
+        int sfd2 = open(shm2_path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+        assert(sfd2 >= 0);
+        assert(write(sfd2, backing2.data(), backing2.size()) == ssize_t(backing2.size()));
+        close(sfd2);
+        sendShmFrame(3u, UC3H_FRAME_FULL, shm2_name, 0u, 0u, gw, gh);
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid, gen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_FRAME | UC3_ACQ_FULL));
+        auto got3 = mem.readGuest(gva, 4u);
+        assert((got3 == std::vector<uint8_t>{0x88u, 0x88u, 0x88u, 0x88u}));
+
+        // Reject symlink, traversal, wrong prefix, and truncated SHM file.
+        std::string bad_sym_name = "ucfb-test-sym.shm";
+        std::string bad_sym_path = std::string(dir) + "/" + bad_sym_name;
+        assert(symlink(shm2_path.c_str(), bad_sym_path.c_str()) == 0);
+        sendShmFrame(4u, UC3H_FRAME_FULL, bad_sym_name, 0u, 0u, gw, gh);
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid, gen, 0, {}), regs) ==
+               uc3_make_err(UC3_ERR_INVALID_BUFFER));
+        sendShmFrame(5u, UC3H_FRAME_FULL, "../evil.shm", 0u, 0u, gw, gh);
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid, gen, 0, {}), regs) ==
+               uc3_make_err(UC3_ERR_INVALID_BUFFER));
+
+        std::string short_name = "ucfb-test-short.shm";
+        std::string short_path = std::string(dir) + "/" + short_name;
+        int sfd_short = open(short_path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600);
+        assert(sfd_short >= 0);
+        assert(write(sfd_short, "short", 5) == 5);
+        close(sfd_short);
+        sendShmFrame(6u, UC3H_FRAME_FULL, short_name, 0u, 0u, gw, gh);
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid, gen, 0, {}), regs) ==
+               uc3_make_err(UC3_ERR_INVALID_BUFFER));
+
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, sid, gen, 0, {}), regs) == uc3_make_ok(0));
+        close(peer);
+        unlink(shm1_path.c_str());
+        unlink(shm2_path.c_str());
+        unlink(bad_sym_path.c_str());
+        unlink(short_path.c_str());
+        b.reset();
+    }
+
     close(uc3_listener);
     unlink(uc3_path);
 

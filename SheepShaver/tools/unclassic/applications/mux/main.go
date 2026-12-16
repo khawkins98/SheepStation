@@ -70,6 +70,7 @@ type Supervisor struct {
 	starter      SessionStarter
 
 	writeMu     sync.Mutex
+	writeBuf    []byte
 	portBroken  atomic.Bool
 	writeFailed atomic.Bool
 
@@ -98,12 +99,37 @@ var ErrChannelQuarantined = errors.New("channel cleanup failed; quarantined")
 var ErrAppExitOK = errors.New("app exited cleanly")
 
 func (s *Supervisor) sendFrame(f MuxFrame) error {
+	if len(f.Payload) > MuxMaxPayload {
+		return fmt.Errorf("mux payload too large: %d", len(f.Payload))
+	}
+	need := MuxHeaderLen + len(f.Payload)
 	s.writeMu.Lock()
 	if s.portBroken.Load() {
 		s.writeMu.Unlock()
 		return io.ErrClosedPipe
 	}
-	err := WriteMuxFrame(s.port, f)
+	if cap(s.writeBuf) < need {
+		s.writeBuf = make([]byte, need)
+	}
+	pkt := s.writeBuf[:need]
+	binary.BigEndian.PutUint16(pkt[0:2], f.ChannelID)
+	binary.BigEndian.PutUint32(pkt[2:6], f.Epoch)
+	binary.BigEndian.PutUint16(pkt[6:8], f.Flags)
+	binary.BigEndian.PutUint32(pkt[8:12], uint32(len(f.Payload)))
+	copy(pkt[MuxHeaderLen:], f.Payload)
+	var err error
+	for len(pkt) > 0 {
+		var n int
+		n, err = s.port.Write(pkt)
+		if err != nil {
+			break
+		}
+		if n <= 0 {
+			err = io.ErrShortWrite
+			break
+		}
+		pkt = pkt[n:]
+	}
 	if err != nil {
 		s.writeFailed.Store(true)
 		s.portBroken.Store(true)
@@ -348,15 +374,15 @@ func (s *Supervisor) runSession(
 		if !valid {
 			return io.ErrClosedPipe
 		}
-		cp := make([]byte, len(chunk))
-		copy(cp, chunk)
 
 		readyMu.Lock()
 		defer readyMu.Unlock()
 		if !ready {
-			if preReadyBytes+len(cp) > maxPreReadyBytes {
+			if preReadyBytes+len(chunk) > maxPreReadyBytes {
 				return errors.New("pre-ready RFB buffer overflow")
 			}
+			cp := make([]byte, len(chunk))
+			copy(cp, chunk)
 			preReady = append(preReady, cp)
 			preReadyBytes += len(cp)
 			return nil
@@ -365,7 +391,7 @@ func (s *Supervisor) runSession(
 			ChannelID: ch,
 			Epoch:     epoch,
 			Flags:     FlagData,
-			Payload:   cp,
+			Payload:   chunk,
 		})
 	}
 

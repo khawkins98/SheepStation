@@ -308,11 +308,28 @@ fn run_live_self_verify(rt_dir: &Path, sup: &mut MuxSupervisor) -> Result<(), St
             frame.payload[2],
             frame.payload[3],
         ]);
-        // First pixel bytes live after 20-byte header inside UC3H_FRAME payload (12 + 8).
+        let frame_flags = u16::from_be_bytes([frame.payload[8], frame.payload[9]]);
+        let mut px0 = Vec::new();
+        if (frame_flags & crate::protocol::UC3H_FRAME_SHM) != 0 {
+            if let Some(&nlen) = frame.payload.get(12) {
+                let end = 13 + nlen as usize;
+                if let Some(name) = frame
+                    .payload
+                    .get(13..end)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                {
+                    if let Ok(bytes) = std::fs::read(rt_dir.join(name)) {
+                        px0 = bytes[..bytes.len().min(4)].to_vec();
+                    }
+                }
+            }
+        } else {
+            px0 = frame.payload[20..24.min(frame.payload.len())].to_vec();
+        }
         println!(
             "VERIFY_FRAME app={app} rev={rev} bytes={} px0={:02x?}",
             frame.payload.len(),
-            &frame.payload[20..24.min(frame.payload.len())]
+            px0
         );
         s.write_all(&pack_host_msg(UC3H_PRESENT, 0, &rev.to_be_bytes()))
             .map_err(|e| e.to_string())?;

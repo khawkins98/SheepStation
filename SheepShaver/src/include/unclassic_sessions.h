@@ -17,10 +17,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <atomic>
+#include <string>
 #endif
 
 #include "unclassic_abi_v3.h"
@@ -157,6 +160,18 @@ class UnclassicSessions {
         uint64_t frames = 0;
         uint64_t rx_bytes = 0;
         uint64_t frame_bytes = 0;
+        std::string runtime_dir;
+        uint8_t *shm_ptr = nullptr;
+        size_t shm_len = 0;
+        std::string shm_name;
+        struct CachedPage {
+            uint32_t valid_seq = 0;
+            uint8_t *host_start = nullptr;
+            uint32_t va_start = 0;
+            uint32_t pa_page = 0;
+        };
+        std::vector<CachedPage> page_cache;
+        uint32_t page_cache_seq = 0;
     };
 
     Slot slots[UC3_MAX_SESSIONS];
@@ -389,6 +404,61 @@ class UnclassicSessions {
         return grant != 0 && owner_session == s.id && owner_gen == s.generation && grant == owner_grant;
     }
 
+    void unmapSlotShm(Slot &s) {
+        if (s.shm_ptr && s.shm_len > 0) {
+            (void)munmap(s.shm_ptr, s.shm_len);
+        }
+        s.shm_ptr = nullptr;
+        s.shm_len = 0;
+        s.shm_name.clear();
+    }
+
+    static bool validShmName(const char *name, size_t len) {
+        if (!name || len < 6 || len > 64) return false;
+        if (memcmp(name, "ucfb-", 5) != 0) return false;
+        for (size_t i = 0; i < len; ++i) {
+            const unsigned char c = static_cast<unsigned char>(name[i]);
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+            if (!ok) return false;
+            if (i > 0 && c == '.' && name[i - 1] == '.') return false;
+        }
+        return true;
+    }
+
+    bool ensureSlotShm(Slot &s, const char *name, size_t name_len, size_t min_bytes) {
+        if (s.runtime_dir.empty() || min_bytes == 0 || min_bytes > UC3_HOST_MAX_FRAME)
+            return false;
+        if (!validShmName(name, name_len))
+            return false;
+        std::string shm_id(name, name_len);
+        if (s.shm_ptr && s.shm_name == shm_id && s.shm_len >= min_bytes) {
+            return true;
+        }
+        unmapSlotShm(s);
+        std::string path = s.runtime_dir;
+        path.push_back('/');
+        path.append(shm_id);
+        const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) return false;
+        struct stat st{};
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+            st.st_size <= 0 || uint64_t(st.st_size) < uint64_t(min_bytes) ||
+            uint64_t(st.st_size) > uint64_t(UC3_HOST_MAX_FRAME)) {
+            close(fd);
+            return false;
+        }
+        void *mapped = mmap(nullptr, size_t(st.st_size), PROT_READ, MAP_SHARED, fd, 0);
+        close(fd);
+        if (mapped == MAP_FAILED) {
+            return false;
+        }
+        s.shm_ptr = static_cast<uint8_t *>(mapped);
+        s.shm_len = size_t(st.st_size);
+        s.shm_name = std::move(shm_id);
+        return true;
+    }
+
     void retire(Slot &s) {
         if (s.active && s.traps > 0) {
             fprintf(stderr,
@@ -409,6 +479,7 @@ class UnclassicSessions {
         }
         rxClear(s);
         clearClip(s);
+        unmapSlotShm(s);
         if (s.fd >= 0) {
             close(s.fd);
             s.fd = -1;
@@ -416,7 +487,7 @@ class UnclassicSessions {
         s = Slot{};
     }
 
-    static int openUc3Socket() {
+    static int openUc3Socket(std::string *out_dir = nullptr) {
         if (getenv("NS_UNCLASSIC_SOCKET")) return -1;
         auto valid_dir = [](const char *d) -> bool {
             sockaddr_un addr{};
@@ -427,11 +498,17 @@ class UnclassicSessions {
         const char *pair = getenv("NS_UNCLASSIC_PAIR");
         if (valid_dir(dir)) {
             const int fd = connectUc3(dir);
-            if (fd >= 0) return fd;
+            if (fd >= 0) {
+                if (out_dir) *out_dir = dir;
+                return fd;
+            }
         }
         if (valid_dir(pair) && (!dir || strcmp(dir, pair) != 0)) {
             const int fd = connectUc3(pair);
-            if (fd >= 0) return fd;
+            if (fd >= 0) {
+                if (out_dir) *out_dir = pair;
+                return fd;
+            }
         }
         return -1;
     }
@@ -902,7 +979,8 @@ class UnclassicSessions {
             d[0] = uc3_make_err(UC3_ERR_BUSY);
             return true;
         }
-        const int fd = openUc3Socket();
+        std::string conn_dir;
+        const int fd = openUc3Socket(&conn_dir);
         if (fd < 0) {
             d[0] = 0;
             return true;
@@ -917,6 +995,7 @@ class UnclassicSessions {
         s = Slot{};
         s.active = true;
         s.fd = fd;
+        s.runtime_dir = std::move(conn_dir);
         s.id = uint32_t(free_idx + 1);
         s.generation = gen;
         s.buf_addr = buf_addr;
@@ -984,11 +1063,67 @@ class UnclassicSessions {
         s.max_buf_len = s.buf_len;
         s.refresh_pending = false;
         const uint32_t bpp = s.pixel_depth / 8u;
+        const bool is_shm = (frame_flags & UC3H_FRAME_SHM) != 0;
+        size_t off = 12;
+        if (is_shm) {
+            if (off + 1 > plen_pkt) return UC3_ERR_INVALID_ARG;
+            const size_t nlen = size_t(pp[off]);
+            off += 1;
+            if (off + nlen > plen_pkt) return UC3_ERR_INVALID_ARG;
+            const size_t min_shm_bytes = size_t(fb_w) * size_t(fb_h) * size_t(bpp);
+            if (!ensureSlotShm(s, reinterpret_cast<const char *>(pp + off), nlen, min_shm_bytes)) {
+                return UC3_ERR_INVALID_BUFFER;
+            }
+            std::atomic_thread_fence(std::memory_order_acquire);
+            off += nlen;
+        }
+        const size_t rect_table_off = off;
+
         std::vector<uint32_t> peer_pages;
         collectLivePeerPages(s.id, peer_pages);
 
-        // Pass 1: parse all dirty rectangles and validate every guest page touched.
-        size_t off = 12;
+        // Prepare per-frame guest page cache over [s.buf_addr, s.buf_addr + s.buf_len).
+        const uint32_t base_va_page = s.buf_addr & ~uint32_t(kPageSize - 1);
+        const uint64_t buf_end_va = uint64_t(s.buf_addr) + uint64_t(s.buf_len);
+        const size_t num_buf_pages =
+            s.buf_len == 0
+                ? 0u
+                : size_t(((buf_end_va - 1ull) >> 12) - (base_va_page >> 12) + 1ull);
+        if (++s.page_cache_seq == 0u) {
+            s.page_cache.clear();
+            s.page_cache_seq = 1u;
+        }
+        if (s.page_cache.size() < num_buf_pages) {
+            s.page_cache.resize(num_buf_pages);
+        }
+        const uint32_t cache_seq = s.page_cache_seq;
+
+        auto validateAndCacheChunk = [&](uint32_t cur, uint32_t chunk) -> uint16_t {
+            if (!mem_ops.access_ex) return UC3_ERR_INVALID_BUFFER;
+            const size_t idx = size_t((cur - base_va_page) >> 12);
+            if (idx >= num_buf_pages) return UC3_ERR_INVALID_BUFFER;
+            Slot::CachedPage &ce = s.page_cache[idx];
+            if (ce.valid_seq == cache_seq) return UC3_ERR_NONE;
+            const uint32_t va_page = base_va_page + uint32_t(idx) * uint32_t(kPageSize);
+            const uint32_t page_start = (va_page < s.buf_addr) ? s.buf_addr : va_page;
+            const uint64_t page_end = std::min<uint64_t>(uint64_t(va_page) + kPageSize, buf_end_va);
+            const uint32_t page_span = uint32_t(page_end - page_start);
+            const uint16_t range_err = checkForbiddenRange(page_start, page_span);
+            if (range_err != UC3_ERR_NONE) return range_err;
+            uint16_t err = UC3_ERR_NONE;
+            uint32_t backing_pa = 0;
+            uint8_t *ptr = resolveGuestChunk(page_start, page_span, true, &err, &backing_pa);
+            if (!ptr) return err;
+            if (containsPage(&peer_pages, backing_pa >> 12)) return UC3_ERR_INVALID_BUFFER;
+            if (cur < page_start || cur + chunk > page_end) return UC3_ERR_INVALID_BUFFER;
+            ce.valid_seq = cache_seq;
+            ce.host_start = ptr;
+            ce.va_start = page_start;
+            ce.pa_page = backing_pa & ~uint32_t(kPageSize - 1);
+            return UC3_ERR_NONE;
+        };
+
+        // Pass 1: parse all dirty rectangles and validate each unique guest page once.
         for (uint16_t i = 0; i < rect_count; ++i) {
             if (off + 8 > plen_pkt) return UC3_ERR_INVALID_ARG;
             const uint16_t x = uc3_get_be16(pp + off + 0);
@@ -1000,7 +1135,7 @@ class UnclassicSessions {
                 return UC3_ERR_INVALID_ARG;
             const uint64_t line_bytes64 = uint64_t(w) * bpp;
             const uint64_t rect_bytes64 = line_bytes64 * h;
-            if (line_bytes64 > s.row_bytes || off + rect_bytes64 > plen_pkt)
+            if (line_bytes64 > s.row_bytes || (!is_shm && off + rect_bytes64 > plen_pkt))
                 return UC3_ERR_INVALID_ARG;
             const uint32_t line_bytes = uint32_t(line_bytes64);
             for (uint16_t row = 0; row < h; ++row) {
@@ -1008,11 +1143,20 @@ class UnclassicSessions {
                 if (row_off + line_bytes > s.buf_len ||
                     uint64_t(s.buf_addr) + row_off + line_bytes > 0x100000000ULL)
                     return UC3_ERR_INVALID_BUFFER;
-                const uint32_t dst_addr = s.buf_addr + uint32_t(row_off);
-                const uint16_t err = validateGuestRange(dst_addr, line_bytes, true, &peer_pages);
-                if (err != UC3_ERR_NONE) return err;
+                uint32_t cur = s.buf_addr + uint32_t(row_off);
+                uint32_t rem = line_bytes;
+                while (rem > 0) {
+                    const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
+                    const uint32_t chunk = rem < page_rem ? rem : page_rem;
+                    const uint16_t err = validateAndCacheChunk(cur, chunk);
+                    if (err != UC3_ERR_NONE) return err;
+                    cur += chunk;
+                    rem -= chunk;
+                }
             }
-            off += size_t(rect_bytes64);
+            if (!is_shm) {
+                off += size_t(rect_bytes64);
+            }
         }
         if (off != plen_pkt) return UC3_ERR_INVALID_ARG;
 
@@ -1029,7 +1173,8 @@ class UnclassicSessions {
             min_x = s.width;
             min_y = s.height;
         }
-        off = 12;
+        const size_t shm_stride = size_t(fb_w) * size_t(bpp);
+        off = rect_table_off;
         for (uint16_t i = 0; i < rect_count; ++i) {
             const uint16_t x = uc3_get_be16(pp + off + 0);
             const uint16_t y = uc3_get_be16(pp + off + 2);
@@ -1040,10 +1185,28 @@ class UnclassicSessions {
             for (uint16_t row = 0; row < h; ++row) {
                 const uint32_t dst_addr =
                     s.buf_addr + uint32_t(y + row) * s.row_bytes + uint32_t(x) * bpp;
-                if (!writeGuestBytes(dst_addr, pp + off, line_bytes, &peer_pages,
-                                     track_write ? &write_stats : nullptr, rs))
-                    return UC3_ERR_INVALID_BUFFER;
-                off += line_bytes;
+                const uint8_t *src_line =
+                    is_shm ? (s.shm_ptr + (size_t(y + row) * shm_stride) + size_t(x) * bpp)
+                           : (pp + off);
+                uint32_t cur = dst_addr;
+                uint32_t rem = line_bytes;
+                const uint8_t *src_cur = src_line;
+                while (rem > 0) {
+                    const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
+                    const uint32_t chunk = rem < page_rem ? rem : page_rem;
+                    const Slot::CachedPage &ce = s.page_cache[size_t((cur - base_va_page) >> 12)];
+                    uint8_t *dst_ptr = ce.host_start + (cur - ce.va_start);
+                    if (track_write) {
+                        write_stats.record(cur, ce.pa_page | (cur & uint32_t(kPageSize - 1)), chunk, rs);
+                    }
+                    memcpy(dst_ptr, src_cur, chunk);
+                    cur += chunk;
+                    src_cur += chunk;
+                    rem -= chunk;
+                }
+                if (!is_shm) {
+                    off += line_bytes;
+                }
                 written_bytes += line_bytes;
                 s.frame_bytes += line_bytes;
                 total_frame_bytes_ += line_bytes;

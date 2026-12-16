@@ -51,6 +51,7 @@ pub const UC3_ACTION_INBOX_PUT: u8 = 2;
 
 pub const UC3H_FRAME_FULL: u16 = 1 << 0;
 pub const UC3H_FRAME_DEPTH16: u16 = 1 << 1;
+pub const UC3H_FRAME_SHM: u16 = 1 << 2;
 pub const UC3H_PRESENT_DROPPED: u16 = 1 << 0;
 
 // Uc3InputKind

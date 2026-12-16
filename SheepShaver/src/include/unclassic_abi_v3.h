@@ -175,7 +175,8 @@ enum Uc3HostPresentFlags {
 
 enum Uc3HostFrameFlags {
 	UC3H_FRAME_FULL = 1u << 0,
-	UC3H_FRAME_DEPTH16 = 1u << 1
+	UC3H_FRAME_DEPTH16 = 1u << 1,
+	UC3H_FRAME_SHM = 1u << 2
 };
 
 /* Framed virtio-serial MUX (channel_id u16, epoch u32, flags u16, len u32) */

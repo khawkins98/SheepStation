@@ -55,6 +55,19 @@ unsafe fn convert_argb32_neon(src: &[u8], dst: &mut [u8]) {
 pub fn le_xrgb8888_to_mac_be_rgb555(src: &[u8], dst: &mut [u8]) {
     assert_eq!(src.len() % 4, 0);
     assert_eq!(dst.len(), (src.len() / 4) * 2);
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: NEON is architectural on aarch64 and loops stay strictly within slice bounds.
+        unsafe { convert_rgb555_neon(src, dst) };
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        convert_rgb555_scalar(src, dst);
+    }
+}
+
+pub fn convert_rgb555_scalar(src: &[u8], dst: &mut [u8]) {
     for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(2)) {
         let b = (s[0] >> 3) as u16;
         let g = (s[1] >> 3) as u16;
@@ -62,6 +75,32 @@ pub fn le_xrgb8888_to_mac_be_rgb555(src: &[u8], dst: &mut [u8]) {
         let px = (r << 10) | (g << 5) | b;
         d[0] = (px >> 8) as u8;
         d[1] = (px & 0xFF) as u8;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn convert_rgb555_neon(src: &[u8], dst: &mut [u8]) {
+    use std::arch::aarch64::{
+        vld4_u8, vmovl_u8, vorrq_u16, vrev16q_u8, vreinterpretq_u8_u16, vshlq_n_u16, vshr_n_u8,
+        vst1q_u8,
+    };
+
+    let mut si = 0usize;
+    let mut di = 0usize;
+    while si + 32 <= src.len() {
+        let bgrx = vld4_u8(src.as_ptr().add(si));
+        let b5 = vmovl_u8(vshr_n_u8::<3>(bgrx.0));
+        let g5 = vshlq_n_u16::<5>(vmovl_u8(vshr_n_u8::<3>(bgrx.1)));
+        let r5 = vshlq_n_u16::<10>(vmovl_u8(vshr_n_u8::<3>(bgrx.2)));
+        let px_le = vorrq_u16(vorrq_u16(r5, g5), b5);
+        let px_be = vrev16q_u8(vreinterpretq_u8_u16(px_le));
+        vst1q_u8(dst.as_mut_ptr().add(di), px_be);
+        si += 32;
+        di += 16;
+    }
+    if si < src.len() {
+        convert_rgb555_scalar(&src[si..], &mut dst[di..]);
     }
 }
 
@@ -90,5 +129,17 @@ mod tests {
         let mut dst = [0u8; 4];
         le_xrgb8888_to_mac_be_rgb555(&src, &mut dst);
         assert_eq!(dst, [0x7F, 0xFF, 0x7C, 0x00]);
+    }
+
+    #[test]
+    fn rgb555_neon_matches_scalar_exact() {
+        for n_pixels in [0usize, 1, 2, 3, 7, 8, 9, 15, 16, 19, 64, 129] {
+            let src: Vec<u8> = (0..n_pixels * 4).map(|i| ((i * 53 + 7) & 0xFF) as u8).collect();
+            let mut fast = vec![0u8; n_pixels * 2];
+            let mut slow = vec![0u8; n_pixels * 2];
+            le_xrgb8888_to_mac_be_rgb555(&src, &mut fast);
+            convert_rgb555_scalar(&src, &mut slow);
+            assert_eq!(fast, slow, "rgb555 mismatch at {n_pixels} pixels");
+        }
     }
 }
