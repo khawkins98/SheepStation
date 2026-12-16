@@ -430,6 +430,156 @@ static std::vector<FSItem *> g_mount_roots;
 static std::unordered_map<uint32, int32> g_mount_open_handles;
 static std::unordered_map<uint32, uint32> g_open_fcb_mount;
 
+// Host-owned generation-tagged 32-bit ExtFS handle table. Guest FCBs store an
+// opaque (generation << 10) | index token in fcbCatPos rather than a raw POSIX FD,
+// so forged/stale/cross-CNID guest values cannot reach POSIX file descriptors.
+static constexpr uint32 EXTFS_MAX_OPEN_HANDLES = 1024u;
+struct ExtFSHandleSlot {
+	int fd;
+	uint32 cnid;
+	uint32 generation;
+	bool in_use;
+	bool is_pseudo_rfork;
+};
+static ExtFSHandleSlot g_extfs_handles[EXTFS_MAX_OPEN_HANDLES] = {};
+
+static inline void extfs_handle_bump_gen(uint32 &gen)
+{
+	uint32 next = (gen + 1u) & 0x3fffffu;
+	if (next == 0u || next == 0x3fffffu)
+		next = 1u;
+	gen = next;
+}
+
+static uint32 extfs_handle_alloc(int fd, uint32 cnid, bool is_pseudo_rfork)
+{
+	if (cnid == 0u)
+		return 0u;
+	if (!is_pseudo_rfork && fd < 0)
+		return 0u;
+	if (is_pseudo_rfork && fd >= 0)
+		return 0u;
+	for (uint32 i = 1u; i < EXTFS_MAX_OPEN_HANDLES; ++i) {
+		ExtFSHandleSlot &slot = g_extfs_handles[i];
+		if (!slot.in_use) {
+			if (slot.generation == 0u || slot.generation >= 0x3fffffu)
+				slot.generation = 1u;
+			slot.fd = is_pseudo_rfork ? -1 : fd;
+			slot.cnid = cnid;
+			slot.in_use = true;
+			slot.is_pseudo_rfork = is_pseudo_rfork;
+			return (slot.generation << 10) | i;
+		}
+	}
+	return 0u;
+}
+
+static int extfs_handle_lookup(uint32 handle, uint32 expected_cnid, bool *is_pseudo_out = nullptr)
+{
+	if (is_pseudo_out)
+		*is_pseudo_out = false;
+	if (handle == 0u || handle == 0xffffffffu || handle == 0xfffffffeu || expected_cnid == 0u)
+		return -1;
+	const uint32 index = handle & 0x3ffu;
+	const uint32 gen = handle >> 10;
+	if (index == 0u || index >= EXTFS_MAX_OPEN_HANDLES || gen == 0u || gen >= 0x3fffffu)
+		return -1;
+	const ExtFSHandleSlot &slot = g_extfs_handles[index];
+	if (!slot.in_use || slot.generation != gen || slot.cnid != expected_cnid)
+		return -1;
+	if (slot.is_pseudo_rfork) {
+		if (slot.fd >= 0)
+			return -1;
+		if (is_pseudo_out)
+			*is_pseudo_out = true;
+		return -1;
+	}
+	return slot.fd >= 0 ? slot.fd : -1;
+}
+
+static bool extfs_handle_close(uint32 handle, uint32 expected_cnid, bool *was_real_fd_out = nullptr)
+{
+	if (was_real_fd_out)
+		*was_real_fd_out = false;
+	if (handle == 0u || handle == 0xffffffffu || handle == 0xfffffffeu || expected_cnid == 0u)
+		return false;
+	const uint32 index = handle & 0x3ffu;
+	const uint32 gen = handle >> 10;
+	if (index == 0u || index >= EXTFS_MAX_OPEN_HANDLES || gen == 0u || gen >= 0x3fffffu)
+		return false;
+	ExtFSHandleSlot &slot = g_extfs_handles[index];
+	if (!slot.in_use || slot.generation != gen || slot.cnid != expected_cnid)
+		return false;
+	const bool real_fd = !slot.is_pseudo_rfork && slot.fd >= 0;
+	if (real_fd)
+		close(slot.fd);
+	slot.fd = -1;
+	slot.cnid = 0u;
+	slot.in_use = false;
+	slot.is_pseudo_rfork = false;
+	extfs_handle_bump_gen(slot.generation);
+	if (was_real_fd_out)
+		*was_real_fd_out = real_fd;
+	return true;
+}
+
+static void extfs_handle_table_reset(void)
+{
+	for (uint32 i = 1u; i < EXTFS_MAX_OPEN_HANDLES; ++i) {
+		ExtFSHandleSlot &slot = g_extfs_handles[i];
+		if (slot.in_use) {
+			if (!slot.is_pseudo_rfork && slot.fd >= 0) {
+				close(slot.fd);
+				ss_extfs_note_handle_close();
+			}
+			slot.fd = -1;
+			slot.cnid = 0u;
+			slot.in_use = false;
+			slot.is_pseudo_rfork = false;
+		}
+		extfs_handle_bump_gen(slot.generation);
+	}
+	ss_extfs_reset_open_handles();
+	g_mount_open_handles.clear();
+	g_open_fcb_mount.clear();
+}
+
+static bool extfs_raw_mac_component_ok(const char *comp, size_t len)
+{
+	if (!comp || len == 0u)
+		return false;
+	if (memchr(comp, '\0', len) != NULL ||
+	    memchr(comp, '/', len) != NULL ||
+	    memchr(comp, ':', len) != NULL)
+		return false;
+	if ((len == 1u && comp[0] == '.') ||
+	    (len == 2u && comp[0] == '.' && comp[1] == '.'))
+		return false;
+	return true;
+}
+
+static bool extfs_guest_component_ok(const char *guest_name)
+{
+	if (!guest_name || guest_name[0] == '\0')
+		return false;
+	if (strchr(guest_name, '/') != NULL || strchr(guest_name, ':') != NULL)
+		return false;
+	if (strcmp(guest_name, ".") == 0 || strcmp(guest_name, "..") == 0)
+		return false;
+	return true;
+}
+
+static bool extfs_host_component_ok(const char *comp)
+{
+	if (!comp || comp[0] == '\0')
+		return false;
+	if (strchr(comp, '/') != NULL)
+		return false;
+	if (strcmp(comp, ".") == 0 || strcmp(comp, "..") == 0)
+		return false;
+	return true;
+}
+
 /*
  *  O(1) catalog indexes and unique 31-byte Mac name deduplication.
  *
@@ -581,6 +731,107 @@ static FSItem *extfs_item_mount_root(FSItem *p)
 	return NULL;
 }
 
+static const char *extfs_item_host_root(FSItem *p)
+{
+	if (!p || p->id < ROOT_ID)
+		return NULL;
+	if (p->id == ROOT_ID)
+		return (!g_virtual_root_mode && RootPath[0] != 0) ? RootPath : NULL;
+	for (FSItem *cur = p; cur && cur->id > ROOT_ID; cur = cur->parent) {
+		if (cur->mount_root_path != NULL)
+			return cur->mount_root_path;
+		if (cur->parent == NULL)
+			return NULL;
+	}
+	return (!g_virtual_root_mode && RootPath[0] != 0) ? RootPath : NULL;
+}
+
+// Anchor directory traversal at the configured root (RootPath or #114 mount_root_path).
+// Omit O_NOFOLLOW on the root itself because macOS aliases like /tmp -> /private/tmp,
+// while enforcing O_DIRECTORY | O_NOFOLLOW on every descendant component below it.
+static int extfs_open_dir_anchored(FSItem *dir)
+{
+	if (!dir || dir->id < ROOT_ID) {
+		errno = ENOENT;
+		return -1;
+	}
+	const char *root_dir = extfs_item_host_root(dir);
+	if (!root_dir || root_dir[0] == '\0') {
+		errno = ENOENT;
+		return -1;
+	}
+	int cur_fd = open(root_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (cur_fd < 0)
+		return -1;
+	if (dir->id == ROOT_ID || dir->mount_root_path != NULL)
+		return cur_fd;
+
+	std::vector<const char *> comps;
+	for (FSItem *cur = dir; cur && cur->id > ROOT_ID && cur->mount_root_path == NULL; cur = cur->parent) {
+		if (!extfs_host_component_ok(cur->name) || cur->parent == NULL) {
+			close(cur_fd);
+			errno = EINVAL;
+			return -1;
+		}
+		comps.push_back(cur->name);
+	}
+	for (size_t i = comps.size(); i-- > 0; ) {
+		int next_fd = openat(cur_fd, comps[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		int saved = errno;
+		if (next_fd < 0) {
+			struct stat cst;
+			if (fstatat(cur_fd, comps[i], &cst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(cst.st_mode))
+				saved = ELOOP;
+		}
+		close(cur_fd);
+		if (next_fd < 0) {
+			errno = saved;
+			return -1;
+		}
+		cur_fd = next_fd;
+	}
+	return cur_fd;
+}
+
+static int extfs_open_parent_anchored(FSItem *item, char *leaf_buf, size_t leaf_cap)
+{
+	if (!item || item->id < ROOT_ID || !leaf_buf || leaf_cap < 2) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (item->id == ROOT_ID || item->mount_root_path != NULL) {
+		int fd = extfs_open_dir_anchored(item);
+		if (fd < 0)
+			return -1;
+		leaf_buf[0] = '.';
+		leaf_buf[1] = '\0';
+		return fd;
+	}
+	if (!extfs_host_component_ok(item->name) || item->parent == NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+	const size_t len = strlen(item->name);
+	if (len >= leaf_cap) {
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+	int pfd = extfs_open_dir_anchored(item->parent);
+	if (pfd < 0)
+		return -1;
+	memcpy(leaf_buf, item->name, len + 1);
+	return pfd;
+}
+
+static int extfs_open_strict_parent_anchored(FSItem *item, char *leaf_buf, size_t leaf_cap)
+{
+	if (!item || item->id <= ROOT_ID || item->mount_root_path != NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+	return extfs_open_parent_anchored(item, leaf_buf, leaf_cap);
+}
+
 static bool extfs_item_is_read_only(FSItem *p)
 {
 	if (g_virtual_root_mode && p && p->id == ROOT_ID)
@@ -699,6 +950,24 @@ static uint32 get_creation_time(const char *path)
 	}
 	return do_get_creation_time(path);
 }
+
+static uint32 get_creation_time_at(int parent_fd, const char *leaf)
+{
+	if (parent_fd < 0 || !leaf || leaf[0] == '\0')
+		return 0;
+	struct attrlist attr;
+	memset(&attr, 0, sizeof(attr));
+	attr.bitmapcount = ATTR_BIT_MAP_COUNT;
+	attr.commonattr = ATTR_CMN_CRTIME;
+
+	crtimebuf buf;
+	const int r = (strcmp(leaf, ".") == 0)
+		? fgetattrlist(parent_fd, &attr, &buf, sizeof(buf), 0)
+		: getattrlistat(parent_fd, leaf, &attr, &buf, sizeof(buf), FSOPT_NOFOLLOW);
+	if (r < 0)
+		return 0;
+	return TimeToMacTime(buf.crtime.tv_sec);
+}
 #endif
 
 
@@ -797,6 +1066,12 @@ static void get_path_for_fsitem(FSItem *p)
 
 static FSItem *find_fsitem_guest(const char *guest_name, FSItem *parent, bool create_if_missing = true)
 {
+	if (!extfs_guest_component_ok(guest_name))
+		return NULL;
+	const char *host_cand = macroman_to_host_encoding(guest_name);
+	if (!extfs_host_component_ok(host_cand))
+		return NULL;
+
 	const std::string folded = extfs_fold_mac_name(guest_name);
 	auto pit = g_guest_child_index.find(parent);
 	if (pit != g_guest_child_index.end()) {
@@ -810,51 +1085,49 @@ static FSItem *find_fsitem_guest(const char *guest_name, FSItem *parent, bool cr
 	// without scanning the directory.
 	const bool virtual_container = (parent && parent->id == ROOT_ID && g_virtual_root_mode);
 	if (parent && parent->id >= ROOT_ID && !virtual_container) {
-		const char *host_cand = macroman_to_host_encoding(guest_name);
-		char saved_full[MAX_PATH_LENGTH];
-		memcpy(saved_full, full_path, sizeof(saved_full));
-		get_path_for_fsitem(parent);
-		char probe[MAX_PATH_LENGTH];
-		strncpy(probe, full_path, sizeof(probe) - 1);
-		probe[sizeof(probe) - 1] = 0;
-		add_path_component(probe, host_cand);
-		struct stat st;
-		if (lstat(probe, &st) == 0) {
-			std::string canon = host_cand;
+		int pfd = extfs_open_dir_anchored(parent);
+		if (pfd >= 0) {
+			struct stat st;
+			if (fstatat(pfd, host_cand, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+				std::string canon = host_cand;
 #if defined(__APPLE__) && defined(__MACH__)
-			struct {
-				uint32_t length;
-				attrreference_t name_ref;
-				char name_buf[NAME_MAX * 3 + 1];
-			} __attribute__((aligned(4), packed)) name_attr = {};
-			struct attrlist al = {};
-			al.bitmapcount = ATTR_BIT_MAP_COUNT;
-			al.commonattr = ATTR_CMN_NAME;
-			if (getattrlist(probe, &al, &name_attr, sizeof(name_attr), FSOPT_NOFOLLOW) == 0 &&
-			    name_attr.name_ref.attr_length > 0 &&
-			    name_attr.name_ref.attr_dataoffset >= (int32_t)sizeof(attrreference_t) &&
-			    name_attr.name_ref.attr_dataoffset + name_attr.name_ref.attr_length <= sizeof(name_attr) - sizeof(uint32_t)) {
-				const char *raw_name = (const char *)&name_attr.name_ref + name_attr.name_ref.attr_dataoffset;
-				if (raw_name[0] != 0)
-					canon = raw_name;
-			}
+				struct {
+					uint32_t length;
+					attrreference_t name_ref;
+					char name_buf[NAME_MAX * 3 + 1];
+				} __attribute__((aligned(4), packed)) name_attr = {};
+				struct attrlist al = {};
+				al.bitmapcount = ATTR_BIT_MAP_COUNT;
+				al.commonattr = ATTR_CMN_NAME;
+				if (getattrlistat(pfd, host_cand, &al, &name_attr, sizeof(name_attr), FSOPT_NOFOLLOW) == 0 &&
+				    name_attr.name_ref.attr_length > 0 &&
+				    name_attr.name_ref.attr_dataoffset >= (int32_t)sizeof(attrreference_t) &&
+				    name_attr.name_ref.attr_dataoffset + name_attr.name_ref.attr_length <= sizeof(name_attr) - sizeof(uint32_t)) {
+					const char *raw_name = (const char *)&name_attr.name_ref + name_attr.name_ref.attr_dataoffset;
+					if (raw_name[0] != 0)
+						canon = raw_name;
+				}
 #endif
-			memcpy(full_path, saved_full, sizeof(saved_full));
-			return find_fsitem(canon.c_str(), parent);
-		}
-		// Direct stat missed (e.g. >31-byte mangled #XXXXX name or case-differing
-		// host name on case-sensitive FS): populate parent's directory entries and retry.
-		DIR *d = opendir(full_path);
-		if (d) {
-			struct dirent *de;
-			while ((de = readdir(d)) != NULL) {
-				if (de->d_name[0] == '.')
-					continue;
-				find_fsitem(de->d_name, parent);
+				close(pfd);
+				if (!extfs_host_component_ok(canon.c_str()))
+					return NULL;
+				return find_fsitem(canon.c_str(), parent);
 			}
-			closedir(d);
+			// Direct stat missed (e.g. >31-byte mangled #XXXXX name or case-differing
+			// host name on case-sensitive FS): populate parent's directory entries and retry.
+			DIR *d = fdopendir(pfd);
+			if (d) {
+				struct dirent *de;
+				while ((de = readdir(d)) != NULL) {
+					if (de->d_name[0] == '.')
+						continue;
+					find_fsitem(de->d_name, parent);
+				}
+				closedir(d);
+			} else {
+				close(pfd);
+			}
 		}
-		memcpy(full_path, saved_full, sizeof(saved_full));
 
 		pit = g_guest_child_index.find(parent);
 		if (pit != g_guest_child_index.end()) {
@@ -868,7 +1141,7 @@ static FSItem *find_fsitem_guest(const char *guest_name, FSItem *parent, bool cr
 		return NULL;
 
 	// Not found, construct new FSItem (e.g. file creation or missing-file FSMakeFSSpec)
-	return create_fsitem(macroman_to_host_encoding(guest_name), guest_name, parent);
+	return create_fsitem(host_cand, guest_name, parent);
 }
 
 /*
@@ -919,13 +1192,18 @@ static void retire_fsitem(FSItem *p)
  *  Refreshes on index 1 or when the directory mtime changes so sequential
  *  enumeration over 10,000 files takes O(N) instead of O(N^2) readdir() calls.
  */
-static bool extfs_dir_entry_at(FSItem *p, const char *dir_path, int dir_index, char *out_name, size_t out_cap)
+static bool extfs_dir_entry_at(FSItem *p, const char * /*dir_path*/, int dir_index, char *out_name, size_t out_cap)
 {
 	if (!p || dir_index <= 0)
 		return false;
-	struct stat dir_st;
-	if (stat(dir_path, &dir_st) < 0 || !S_ISDIR(dir_st.st_mode))
+	int dir_fd = extfs_open_dir_anchored(p);
+	if (dir_fd < 0)
 		return false;
+	struct stat dir_st;
+	if (fstat(dir_fd, &dir_st) < 0 || !S_ISDIR(dir_st.st_mode)) {
+		close(dir_fd);
+		return false;
+	}
 #if defined(__APPLE__) && defined(__MACH__)
 	const time_t mtime_sec = dir_st.st_mtimespec.tv_sec;
 	const long mtime_nsec = dir_st.st_mtimespec.tv_nsec;
@@ -938,9 +1216,11 @@ static bool extfs_dir_entry_at(FSItem *p, const char *dir_path, int dir_index, c
 #endif
 	ExtFSDirCache &cache = g_dir_cache[p];
 	if (!cache.valid || dir_index == 1 || cache.mtime_sec != mtime_sec || cache.mtime_nsec != mtime_nsec) {
-		DIR *d = opendir(dir_path);
-		if (d == NULL)
+		DIR *d = fdopendir(dir_fd);
+		if (d == NULL) {
+			close(dir_fd);
 			return false;
+		}
 		cache.entries.clear();
 		struct dirent *de;
 		while ((de = readdir(d)) != NULL) {
@@ -952,6 +1232,8 @@ static bool extfs_dir_entry_at(FSItem *p, const char *dir_path, int dir_index, c
 		cache.mtime_sec = mtime_sec;
 		cache.mtime_nsec = mtime_nsec;
 		cache.valid = true;
+	} else {
+		close(dir_fd);
 	}
 	const size_t idx = (size_t)(dir_index - 1);
 	if (idx >= cache.entries.size())
@@ -1042,6 +1324,7 @@ static int16 errno2oserr(void)
 			return paramErr;
 		case EACCES:
 		case EPERM:
+		case ELOOP:
 			return permErr;
 		case EEXIST:
 			return dupFNErr;
@@ -1159,6 +1442,7 @@ static bool extfs_copy_pb_to_scratch(uint32 pb)
 void ExtFSInit(void)
 {
 	std::lock_guard<std::recursive_mutex> extfs_lock(g_extfs_mutex);
+	extfs_handle_table_reset();
 #ifdef SHEEPSHAVER
 	/* #1691: force the NS_M18_HLE_GUEST_BUFFER_XLATE latch here, purely so the
 	 * gate prints its ARMED|off banner at startup.  ffsGetIconMessage is the only
@@ -1277,6 +1561,7 @@ static void extfs_vm_hold_emit_summary(void);
 void ExtFSExit(void)
 {
 	std::lock_guard<std::recursive_mutex> extfs_lock(g_extfs_mutex);
+	extfs_handle_table_reset();
 	extfs_delete_mount_clear();
 	if (save_trace_enabled()) save_trace.stop("exit");
 #ifdef SHEEPSHAVER
@@ -1316,11 +1601,11 @@ void ExtFSExit(void)
  *  VOLUME_NAME) so Gen-2 InstallExtFS() and CNID lookups start cleanly without
  *  re-initializing host ExtFS or dereferencing a null list head.
  *
- *  Scope limit (host FDs): ExtFS stores open host file descriptors solely inside
- *  guest-RAM Mac OS FCBs (fcb + fcbCatPos in fs_open()) with no separate host FD
- *  table. An ordinary Mac OS Special > Restart closes open files via File Manager
- *  shutdown before CUDA_CMD_RESET_SYSTEM; an abrupt reset with open ExtFS files
- *  does not close those FDs until process exit.
+ *  Host FDs: ExtFS stores open host file descriptors in the host-owned
+ *  generation-tagged handle table (g_extfs_handles), while guest FCBs hold
+ *  only the opaque (generation << 10) | index token in fcb + fcbCatPos.
+ *  ExtFSResetForRestart() invokes extfs_handle_table_reset() to close all open
+ *  host FDs and bump slot generations so pre-reset tokens cannot be reused.
  */
 
 static std::atomic<int64_t> g_ss_extfs_open_handles{0};
@@ -1490,8 +1775,9 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 			return false;
 		const char *name_ptr = reinterpret_cast<const char *>(buf + pos);
 		pos += nlen;
-		// Reject path traversal components inside ExtFS CNID entries.
-		if (memchr(name_ptr, '/', nlen) != NULL ||
+		// Reject empty or path-traversal components inside ExtFS CNID entries.
+		if (nlen == 0u ||
+		    memchr(name_ptr, '/', nlen) != NULL ||
 		    memchr(name_ptr, '\0', nlen) != NULL ||
 		    (nlen == 2u && name_ptr[0] == '.' && name_ptr[1] == '.') ||
 		    (nlen == 1u && name_ptr[0] == '.'))
@@ -1548,6 +1834,7 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 	}
 
 	// Phase 2: stream is fully valid; replace dynamic nodes atomically.
+	extfs_handle_table_reset();
 	FSItem *root_item = first_fs_item->next;
 	FSItem *old = root_item->next;
 	while (old != NULL) {
@@ -1870,10 +2157,8 @@ bool ss_extfs_remove_root(const char *host_path, uint32 *out_cnid,
 void ExtFSResetForRestart(void)
 {
 	std::lock_guard<std::recursive_mutex> extfs_lock(g_extfs_mutex);
-	ss_extfs_reset_open_handles();
+	extfs_handle_table_reset();
 	extfs_delete_mount_clear();
-	g_mount_open_handles.clear();
-	g_open_fcb_mount.clear();
 	if (save_trace_enabled()) save_trace.stop("restart");
 	fs_data = 0;
 	drive_number = 0;
@@ -2549,7 +2834,7 @@ static int16 get_item_and_path(uint32 pb, uint32 dirID, FSItem *&item, bool no_v
 					if (ReadMacInt16(parseRec + ppComponentLength) == 0) {
 
 						// Delimiter immediately following another delimiter, get parent
-						if (current_dir != ROOT_ID) {
+						if (current_dir != ROOT_ID && p->parent != NULL) {
 							p = p->parent;
 							current_dir = p->id;
 						} else
@@ -2569,11 +2854,17 @@ static int16 get_item_and_path(uint32 pb, uint32 dirID, FSItem *&item, bool no_v
 						if (comp_len >= sizeof(name) ||
 						    !extfs_read_bytes(EXTFS_SITE(NAME_IN),
 						        ReadMacInt32(parseRec + ppNamePtr) + ReadMacInt16(parseRec + ppStartOffset) + 1,
-						        comp, comp_len)) {
+						        comp, comp_len) ||
+						    !extfs_raw_mac_component_ok(comp, comp_len)) {
 							result = bdNamErr;
 							break;
 						}
 						strn2cstr(name, comp, comp_len);
+						if (!extfs_guest_component_ok(name) ||
+						    !extfs_host_component_ok(macroman_to_host_encoding(name))) {
+							result = bdNamErr;
+							break;
+						}
 						D(bug("  entering %s\n", name));
 						p = find_fsitem_guest(name, p, false);
 						if (p == NULL) {
@@ -2605,9 +2896,13 @@ static int16 get_item_and_path(uint32 pb, uint32 dirID, FSItem *&item, bool no_v
 					if (comp_len >= sizeof(name) ||
 					    !extfs_read_bytes(EXTFS_SITE(NAME_IN),
 					        ReadMacInt32(parseRec + ppNamePtr) + ReadMacInt16(parseRec + ppStartOffset) + 1,
-					        comp, comp_len))
+					        comp, comp_len) ||
+					    !extfs_raw_mac_component_ok(comp, comp_len))
 						return bdNamErr;
 					strn2cstr(name, comp, comp_len);
+					if (!extfs_guest_component_ok(name) ||
+					    !extfs_host_component_ok(macroman_to_host_encoding(name)))
+						return bdNamErr;
 					D(bug("  object is %s\n", name));
 					item = find_fsitem_guest(name, p, allow_missing_leaf);
 					if (item == NULL)
@@ -2970,10 +3265,13 @@ static int16 fs_set_vol(uint32 pb, bool hfs, uint32 vcb)
 			return result;
 
 		// Is it a directory?
-		struct stat st;
-		if (stat(full_path, &st))
+		int dir_fd = extfs_open_dir_anchored(fs_item);
+		if (dir_fd < 0)
 			return dirNFErr;
-		if (!S_ISDIR(st.st_mode))
+		struct stat st;
+		const int sres = fstat(dir_fd, &st);
+		close(dir_fd);
+		if (sres < 0 || !S_ISDIR(st.st_mode))
 			return dirNFErr;
 
 		// Get dirID and refNum
@@ -3021,8 +3319,10 @@ static int16 extfs_resolve_indexed_item(FSItem *p, int dir_index, FSItem *&out_i
 			return fnfErr;
 		char entry_name[MAX_PATH_LENGTH];
 		if (!extfs_dir_entry_at(p, full_path, dir_index - n_mounts, entry_name, sizeof(entry_name))) {
-			if (access(full_path, F_OK) != 0)
+			int dir_fd = extfs_open_dir_anchored(p);
+			if (dir_fd < 0)
 				return dirNFErr;
+			close(dir_fd);
 			return fnfErr;
 		}
 		add_path_comp(entry_name);
@@ -3031,8 +3331,10 @@ static int16 extfs_resolve_indexed_item(FSItem *p, int dir_index, FSItem *&out_i
 	}
 	char entry_name[MAX_PATH_LENGTH];
 	if (!extfs_dir_entry_at(p, full_path, dir_index, entry_name, sizeof(entry_name))) {
-		if (access(full_path, F_OK) != 0)
+		int dir_fd = extfs_open_dir_anchored(p);
+		if (dir_fd < 0)
 			return dirNFErr;
+		close(dir_fd);
 		return fnfErr;
 	}
 	add_path_comp(entry_name);
@@ -3073,33 +3375,56 @@ static int16 fs_get_file_info(uint32 pb, uint32 dirID)
 	// Get stats
 	if (fs_item->id == ROOT_ID && g_virtual_root_mode)
 		return fnfErr;
-	struct stat st;
-	if (stat(full_path, &st) < 0) {
-		if (dir_index <= 0 && (errno == ENOENT || errno == ENOTDIR))
+	char leaf[MAX_PATH_LENGTH];
+	int parent_fd = extfs_open_parent_anchored(fs_item, leaf, sizeof(leaf));
+	if (parent_fd < 0) {
+		const int saved = errno;
+		if (dir_index <= 0 && (saved == ENOENT || saved == ENOTDIR))
 			retire_fsitem(fs_item);
-		return (errno == ENOTDIR) ? dirNFErr : fnfErr;
+		return (saved == ENOTDIR) ? dirNFErr : fnfErr;
 	}
-	if (S_ISDIR(st.st_mode))
+	if (strcmp(leaf, ".") == 0) {
+		close(parent_fd);
 		return fnfErr;
+	}
+	struct stat st;
+	if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+		const int saved = errno;
+		close(parent_fd);
+		if (dir_index <= 0 && (saved == ENOENT || saved == ENOTDIR))
+			retire_fsitem(fs_item);
+		return (saved == ENOTDIR) ? dirNFErr : fnfErr;
+	}
+	if (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)) {
+		close(parent_fd);
+		return fnfErr;
+	}
 
-	const int64 rf_raw_size = get_rfork_size(full_path);
 	// Fill in struct from fs_item and stats
 	/* With ioFDirIndex <= 0, ioNamePtr is the caller's input (a name or partial
 	 * path, possibly a constant); only an indexed call returns a name (Inside
 	 * Macintosh: Files, PBHGetFInfo).  Overwriting the input was tied upstream
 	 * to NavigationLib / NavChooseFolder crashes.  Port of asvitkine's
 	 * kanjitalk755/macemu 9107beb254 (cebix 32b0e8757a), GPL-2.0-or-later. */
-	if (dir_index > 0 && ReadMacInt32(pb + ioNamePtr) && !extfs_put_guest_name(ReadMacInt32(pb + ioNamePtr), fs_item->guest_name))
+	if (dir_index > 0 && ReadMacInt32(pb + ioNamePtr) && !extfs_put_guest_name(ReadMacInt32(pb + ioNamePtr), fs_item->guest_name)) {
+		close(parent_fd);
 		return paramErr;	// #1958: output name we cannot resolve
+	}
+	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, 0, VMGB_ACCESS_WRITE)) {	// #1958
+		close(parent_fd);
+		return paramErr;
+	}
+
+	const int64 rf_raw_size = get_rfork_size_at(parent_fd, leaf);
 	WriteMacInt16(pb + ioFRefNum, 0);
 	// An oversized host file (data or resource fork) or read-only mount is locked to the guest.
-	WriteMacInt8(pb + ioFlAttrib, (!extfs_item_is_read_only(fs_item) && access(full_path, W_OK) == 0 && !extfs_size_oversized(st.st_size) && !extfs_size_oversized(rf_raw_size)) ? 0 : faLocked);
+	WriteMacInt8(pb + ioFlAttrib, (!extfs_item_is_read_only(fs_item) && faccessat(parent_fd, leaf, W_OK, AT_SYMLINK_NOFOLLOW) == 0 && !extfs_size_oversized(st.st_size) && !extfs_size_oversized(rf_raw_size)) ? 0 : faLocked);
 	WriteMacInt32(pb + ioDirID, fs_item->id);
 
 #if defined(__BEOS__) || defined(WIN32)
 	WriteMacInt32(pb + ioFlCrDat, TimeToMacTime(st.st_crtime));
 #elif defined __APPLE__ && defined __MACH__
-	WriteMacInt32(pb + ioFlCrDat, get_creation_time(full_path));
+	WriteMacInt32(pb + ioFlCrDat, get_creation_time_at(parent_fd, leaf));
 #else
 	WriteMacInt32(pb + ioFlCrDat, 0);
 #endif
@@ -3111,9 +3436,8 @@ static int16 fs_get_file_info(uint32 pb, uint32 dirID)
 	 * overran a caller's bare 80-byte block.  Inside Macintosh: Files lists no
 	 * such outputs for PBHGetFInfo; upstream deleted the same branch
 	 * (asvitkine, kanjitalk755/macemu 9107beb254 / cebix 32b0e8757a, port). */
-	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, 0, VMGB_ACCESS_WRITE))	// #1958
-		return paramErr;
-	get_finfo(full_path, pb + ioFlFndrInfo, 0, false);
+	get_finfo_at(parent_fd, leaf, pb + ioFlFndrInfo, 0, false);
+	close(parent_fd);
 
 	WriteMacInt16(pb + ioFlStBlk, 0);
 	uint32 file_size = extfs_size_to_mac(st.st_size);
@@ -3140,14 +3464,36 @@ static int16 fs_set_file_info(uint32 pb, uint32 dirID)
 		return wPrErr;
 
 	// Get stats
-	struct stat st;
-	if (stat(full_path, &st) < 0) {
-		if (errno == ENOENT || errno == ENOTDIR)
+	char leaf[MAX_PATH_LENGTH];
+	int parent_fd = extfs_open_parent_anchored(fs_item, leaf, sizeof(leaf));
+	if (parent_fd < 0) {
+		const int saved = errno;
+		if (saved == ENOENT || saved == ENOTDIR)
 			retire_fsitem(fs_item);
+		errno = saved;
 		return errno2oserr();
 	}
-	if (S_ISDIR(st.st_mode))
+	if (strcmp(leaf, ".") == 0) {
+		close(parent_fd);
 		return fnfErr;
+	}
+	struct stat st;
+	if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+		const int saved = errno;
+		close(parent_fd);
+		if (saved == ENOENT || saved == ENOTDIR)
+			retire_fsitem(fs_item);
+		errno = saved;
+		return errno2oserr();
+	}
+	if (S_ISLNK(st.st_mode)) {
+		close(parent_fd);
+		return permErr;
+	}
+	if (S_ISDIR(st.st_mode)) {
+		close(parent_fd);
+		return fnfErr;
+	}
 
 	/* Set Finder info.  An HFileParam has no extended Finder info: bytes
 	 * 84..99 (ioFlXFndrInfo in CInfoPBRec) are past its 80-byte end, so with
@@ -3155,11 +3501,14 @@ static int16 fs_set_file_info(uint32 pb, uint32 dirID)
 	 * there (union tail or stack residue) into the host file's extended Finder
 	 * info.  Only PBSetCatInfo (fs_set_cat_info) may set it.  Port of
 	 * asvitkine's kanjitalk755/macemu 9107beb254 (cebix 32b0e8757a). */
-	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, 0, VMGB_ACCESS_READ))	// #1958
+	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, 0, VMGB_ACCESS_READ)) {	// #1958
+		close(parent_fd);
 		return paramErr;
-	set_finfo(full_path, pb + ioFlFndrInfo, 0, false);
+	}
+	set_finfo_at(parent_fd, leaf, pb + ioFlFndrInfo, 0, false);
 
-	extfs_set_dates(full_path, ReadMacInt32(pb + ioFlCrDat), ReadMacInt32(pb + ioFlMdDat));
+	extfs_set_dates_at(parent_fd, leaf, ReadMacInt32(pb + ioFlCrDat), ReadMacInt32(pb + ioFlMdDat));
+	close(parent_fd);
 	return noErr;
 }
 
@@ -3205,36 +3554,69 @@ static int16 fs_get_cat_info(uint32 pb)
 	const bool is_virtual_root = (fs_item->id == ROOT_ID && g_virtual_root_mode);
 	// Get stats
 	struct stat st;
+	int parent_fd = -1;
+	char leaf[MAX_PATH_LENGTH] = {};
 	if (is_virtual_root) {
 		memset(&st, 0, sizeof(st));
 		st.st_mode = S_IFDIR | 0555;
 		st.st_mtime = g_extfs_root_virtual_mtime;
-	} else if (stat(full_path, &st) < 0) {
-		if (errno == ENOENT || errno == ENOTDIR)
-			retire_fsitem(fs_item);
-		return (dir_index < 0) ? dirNFErr : errno2oserr();
+	} else {
+		parent_fd = extfs_open_parent_anchored(fs_item, leaf, sizeof(leaf));
+		if (parent_fd < 0) {
+			const int saved = errno;
+			if (saved == ENOENT || saved == ENOTDIR)
+				retire_fsitem(fs_item);
+			errno = saved;
+			return (dir_index < 0) ? dirNFErr : errno2oserr();
+		}
+		const int sres = (strcmp(leaf, ".") == 0)
+			? fstat(parent_fd, &st)
+			: fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW);
+		if (sres < 0) {
+			const int saved = errno;
+			close(parent_fd);
+			if (saved == ENOENT || saved == ENOTDIR)
+				retire_fsitem(fs_item);
+			errno = saved;
+			return (dir_index < 0) ? dirNFErr : errno2oserr();
+		}
+		if (strcmp(leaf, ".") != 0 && S_ISLNK(st.st_mode)) {
+			close(parent_fd);
+			return (dir_index < 0) ? dirNFErr : fnfErr;
+		}
 	}
-	if (dir_index < 0 && !S_ISDIR(st.st_mode))
+	if (dir_index < 0 && !S_ISDIR(st.st_mode)) {
+		if (parent_fd >= 0) close(parent_fd);
 		return dirNFErr;
+	}
 
-	const int64 rf_raw_size = S_ISDIR(st.st_mode) ? 0 : get_rfork_size(full_path);
 	// Fill in struct from fs_item and stats
 	/* ioFDirIndex = 0 names the item by ioNamePtr, which is then input only;
 	 * a negative or positive index returns the item's name there (Inside
 	 * Macintosh: Files, PBGetCatInfo).  Port of asvitkine's
 	 * kanjitalk755/macemu 9107beb254 (cebix 32b0e8757a), GPL-2.0-or-later. */
-	if (dir_index != 0 && ReadMacInt32(pb + ioNamePtr) && !extfs_put_guest_name(ReadMacInt32(pb + ioNamePtr), fs_item->guest_name))
+	if (dir_index != 0 && ReadMacInt32(pb + ioNamePtr) && !extfs_put_guest_name(ReadMacInt32(pb + ioNamePtr), fs_item->guest_name)) {
+		if (parent_fd >= 0) close(parent_fd);
 		return paramErr;	// #1958: output name we cannot resolve
+	}
+	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, pb + ioFlXFndrInfo, VMGB_ACCESS_WRITE)) {	// #1958
+		if (parent_fd >= 0) close(parent_fd);
+		return paramErr;
+	}
+
+	const int64 rf_raw_size = (is_virtual_root || S_ISDIR(st.st_mode)) ? 0 : get_rfork_size_at(parent_fd, leaf);
 	WriteMacInt16(pb + ioFRefNum, 0);
 	// An oversized host file (data or resource fork) or read-only mount is locked to the guest.
-	WriteMacInt8(pb + ioFlAttrib, (S_ISDIR(st.st_mode) ? faIsDir : 0) | (!is_virtual_root && !extfs_item_is_read_only(fs_item) && access(full_path, W_OK) == 0 && !extfs_size_oversized(st.st_size) && !extfs_size_oversized(rf_raw_size) ? 0 : faLocked));
+	const bool host_writable = !is_virtual_root && !extfs_item_is_read_only(fs_item) &&
+		faccessat(parent_fd, leaf, W_OK, AT_SYMLINK_NOFOLLOW) == 0;
+	WriteMacInt8(pb + ioFlAttrib, (S_ISDIR(st.st_mode) ? faIsDir : 0) | (host_writable && !extfs_size_oversized(st.st_size) && !extfs_size_oversized(rf_raw_size) ? 0 : faLocked));
 	WriteMacInt8(pb + ioACUser, 0);
 	WriteMacInt32(pb + ioDirID, fs_item->id);
 	WriteMacInt32(pb + ioFlParID, fs_item->parent_id);
 #if defined(__BEOS__) || defined(WIN32)
 	WriteMacInt32(pb + ioFlCrDat, TimeToMacTime(st.st_crtime));
 #elif defined __APPLE__ && defined __MACH__
-	WriteMacInt32(pb + ioFlCrDat, get_creation_time(is_virtual_root ? extfs_vol_stat_path() : full_path));
+	WriteMacInt32(pb + ioFlCrDat, is_virtual_root ? get_creation_time(extfs_vol_stat_path()) : get_creation_time_at(parent_fd, leaf));
 #else
 	WriteMacInt32(pb + ioFlCrDat, 0);
 #endif
@@ -3249,13 +3631,11 @@ static int16 fs_get_cat_info(uint32 pb)
 	WriteMacInt32(pb + ioFlMdDat, TimeToMacTime(mtime));
 	WriteMacInt32(pb + ioFlBkDat, 0);
 
-	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, pb + ioFlXFndrInfo, VMGB_ACCESS_WRITE))	// #1958
-		return paramErr;
 	if (is_virtual_root) {
 		extfs_zero_fields(EXTFS_SITE(HFS_PB), pb + ioFlFndrInfo, 16);
 		extfs_zero_fields(EXTFS_SITE(HFS_PB), pb + ioFlXFndrInfo, 16);
 	} else {
-		get_finfo(full_path, pb + ioFlFndrInfo, pb + ioFlXFndrInfo, S_ISDIR(st.st_mode));
+		get_finfo_at(parent_fd, leaf, pb + ioFlFndrInfo, pb + ioFlXFndrInfo, S_ISDIR(st.st_mode));
 	}
 
 	if (S_ISDIR(st.st_mode)) {
@@ -3269,23 +3649,32 @@ static int16 fs_get_cat_info(uint32 pb)
 			count = fs_item->cache_dircount;
 		} else {
 			count = (fs_item->id == ROOT_ID) ? (int)g_mount_roots.size() : 0;
-			DIR *d = opendir(full_path);
-			if (d) {
-				struct dirent *de;
-				for (;;) {
-					de = readdir(d);
-					if (de == NULL)
-						break;
-					if (de->d_name[0] == '.')
-						continue;	// Suppress names beginning with '.'
-					count++;
+			int dir_fd = (strcmp(leaf, ".") == 0)
+				? dup(parent_fd)
+				: openat(parent_fd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			if (dir_fd >= 0) {
+				DIR *d = fdopendir(dir_fd);
+				if (d) {
+					struct dirent *de;
+					for (;;) {
+						de = readdir(d);
+						if (de == NULL)
+							break;
+						if (de->d_name[0] == '.')
+							continue;	// Suppress names beginning with '.'
+						count++;
+					}
+					closedir(d);
+				} else {
+					close(dir_fd);
 				}
-				closedir(d);
 			}
 			fs_item->cache_dircount = count;
 		}
+		if (parent_fd >= 0) close(parent_fd);
 		WriteMacInt16(pb + ioDrNmFls, count);
 	} else {
+		if (parent_fd >= 0) close(parent_fd);
 		WriteMacInt16(pb + ioFlStBlk, 0);
 		uint32 file_size = extfs_size_to_mac(st.st_size);
 		WriteMacInt32(pb + ioFlLgLen, file_size);
@@ -3313,16 +3702,34 @@ static int16 fs_set_cat_info(uint32 pb)
 		return wPrErr;
 
 	// Get stats
-	struct stat st;
-	if (stat(full_path, &st) < 0)
+	char leaf[MAX_PATH_LENGTH];
+	int parent_fd = extfs_open_parent_anchored(fs_item, leaf, sizeof(leaf));
+	if (parent_fd < 0)
 		return errno2oserr();
+	struct stat st;
+	const int sres = (strcmp(leaf, ".") == 0)
+		? fstat(parent_fd, &st)
+		: fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW);
+	if (sres < 0) {
+		const int saved = errno;
+		close(parent_fd);
+		errno = saved;
+		return errno2oserr();
+	}
+	if (strcmp(leaf, ".") != 0 && S_ISLNK(st.st_mode)) {
+		close(parent_fd);
+		return permErr;
+	}
 
 	// Set Finder info
-	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, pb + ioFlXFndrInfo, VMGB_ACCESS_READ))	// #1958
+	if (!extfs_finfo_blocks_ok(pb + ioFlFndrInfo, pb + ioFlXFndrInfo, VMGB_ACCESS_READ)) {	// #1958
+		close(parent_fd);
 		return paramErr;
-	set_finfo(full_path, pb + ioFlFndrInfo, pb + ioFlXFndrInfo, S_ISDIR(st.st_mode));
+	}
+	set_finfo_at(parent_fd, leaf, pb + ioFlFndrInfo, pb + ioFlXFndrInfo, S_ISDIR(st.st_mode));
 
-	extfs_set_dates(full_path, ReadMacInt32(pb + ioFlCrDat), ReadMacInt32(pb + ioFlMdDat));
+	extfs_set_dates_at(parent_fd, leaf, ReadMacInt32(pb + ioFlCrDat), ReadMacInt32(pb + ioFlMdDat));
+	close(parent_fd);
 	return noErr;
 }
 
@@ -3371,7 +3778,20 @@ static int16 fs_make_fsspec(uint32 pb, uint32 dirID, uint32 vcb)
 	}
 
 	struct stat st;
-	if (stat(full_path, &st) == 0) {
+	char item_leaf[MAX_PATH_LENGTH];
+	int item_pfd = extfs_open_parent_anchored(fs_item, item_leaf, sizeof(item_leaf));
+	int stat_res = -1;
+	if (item_pfd >= 0) {
+		stat_res = (strcmp(item_leaf, ".") == 0)
+			? fstat(item_pfd, &st)
+			: fstatat(item_pfd, item_leaf, &st, AT_SYMLINK_NOFOLLOW);
+		const int saved = errno;
+		close(item_pfd);
+		errno = saved;
+	}
+	if (stat_res == 0) {
+		if (strcmp(item_leaf, ".") != 0 && S_ISLNK(st.st_mode))
+			return permErr;
 		if (dir_target && !S_ISDIR(st.st_mode))
 			return dirNFErr;
 		WriteMacInt16(spec + fsSpecVRefNum, vol_ref_num);
@@ -3388,8 +3808,15 @@ static int16 fs_make_fsspec(uint32 pb, uint32 dirID, uint32 vcb)
 	strcpy(leaf, fs_item->guest_name);
 	retire_fsitem(fs_item);
 	for (bool check_leaf_parent = !dir_target; parent_item != NULL && parent_item->id >= ROOT_ID; check_leaf_parent = false) {
-		get_path_for_fsitem(parent_item);
-		if (stat(full_path, &st) == 0) {
+		int pfd = extfs_open_dir_anchored(parent_item);
+		int p_res = -1;
+		if (pfd >= 0) {
+			p_res = fstat(pfd, &st);
+			const int saved = errno;
+			close(pfd);
+			errno = saved;
+		}
+		if (p_res == 0) {
 			if (check_leaf_parent && S_ISDIR(st.st_mode)) {
 				WriteMacInt16(spec + fsSpecVRefNum, vol_ref_num);
 				WriteMacInt32(spec + fsSpecParID, parent_item->id);
@@ -3420,13 +3847,35 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	if (result != noErr)
 		return result;
 
+	char leaf[MAX_PATH_LENGTH];
+	int parent_fd = extfs_open_strict_parent_anchored(fs_item, leaf, sizeof(leaf));
+	if (parent_fd < 0) {
+		if (errno == 0)
+			errno = ENOENT;
+		return errno2oserr();
+	}
+	struct stat leaf_st;
+	if (fstatat(parent_fd, leaf, &leaf_st, AT_SYMLINK_NOFOLLOW) < 0) {
+		const int err = errno;
+		close(parent_fd);
+		errno = err;
+		return errno2oserr();
+	}
+	if (S_ISLNK(leaf_st.st_mode)) {
+		close(parent_fd);
+		errno = ELOOP;
+		return errno2oserr();
+	}
+
 	// Convert ioPermssn to open() flag
 	int flag = 0;
 	const bool mount_ro = extfs_item_is_read_only(fs_item);
 	const uint8 permssn = ReadMacInt8(pb + ioPermssn);
-	if (mount_ro && permssn != fsCurPerm && permssn != fsRdPerm)
+	if (mount_ro && permssn != fsCurPerm && permssn != fsRdPerm) {
+		close(parent_fd);
 		return permErr;
-	bool write_ok = !mount_ro && (access(full_path, W_OK) == 0);
+	}
+	bool write_ok = !mount_ro && (faccessat(parent_fd, leaf, W_OK, AT_SYMLINK_NOFOLLOW) == 0);
 	switch (permssn) {
 		case fsCurPerm:		// Whatever is currently allowed
 			if (write_ok)
@@ -3451,24 +3900,37 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	int fd = -1;
 	struct stat st;
 	if (resource_fork) {
-		if (access(full_path, F_OK))
-			return fnfErr;
-		fd = open_rfork(full_path, flag);
+		errno = 0;
+		fd = open_rfork_at(parent_fd, leaf, flag);
 		if (fd >= 0) {
 			if (fstat(fd, &st) < 0) {
+				const int err = errno;
 				close(fd);
+				close(parent_fd);
+				errno = err;
 				return errno2oserr();
 			}
+		} else if (errno == ELOOP) {
+			close(parent_fd);
+			errno = ELOOP;
+			return errno2oserr();
 		} else {	// Resource fork not supported, silently ignore it ("pseudo" resource fork)
 			st.st_size = 0;
 			st.st_mode = 0;
 		}
 	} else {
-		fd = open(full_path, flag);
-		if (fd < 0)
+		fd = openat(parent_fd, leaf, flag | O_NOFOLLOW | O_CLOEXEC);
+		if (fd < 0) {
+			const int err = errno;
+			close(parent_fd);
+			errno = err;
 			return errno2oserr();
+		}
 		if (fstat(fd, &st) < 0) {
+			const int err = errno;
 			close(fd);
+			close(parent_fd);
+			errno = err;
 			return errno2oserr();
 		}
 	}
@@ -3483,14 +3945,24 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 		write_ok = false;
 		if (flag != O_RDONLY) {
 			close(fd);
-			if (permssn != fsCurPerm)
+			if (permssn != fsCurPerm) {
+				close(parent_fd);
 				return permErr;
+			}
 			flag = O_RDONLY;
-			fd = resource_fork ? open_rfork(full_path, flag) : open(full_path, flag);
-			if (fd < 0)
+			fd = resource_fork ? open_rfork_at(parent_fd, leaf, flag)
+			                   : openat(parent_fd, leaf, flag | O_NOFOLLOW | O_CLOEXEC);
+			if (fd < 0) {
+				const int err = errno;
+				close(parent_fd);
+				errno = err;
 				return errno2oserr();
+			}
 			if (fstat(fd, &st) < 0) {
+				const int err = errno;
 				close(fd);
+				close(parent_fd);
+				errno = err;
 				return errno2oserr();
 			}
 		}
@@ -3504,7 +3976,9 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	uint32 fcb = ReadMacInt32(fs_data + fsReturn);
 	D(bug("  UTAllocateFCB() returned %d, fRefNum %d, fcb %08lx\n", r.d[0], ReadMacInt16(pb + ioRefNum), fcb));
 	if (r.d[0] & 0xffff) {
-		close(fd);
+		if (fd >= 0)
+			close(fd);
+		close(parent_fd);
 		return (int16)r.d[0];
 	}
 
@@ -3516,11 +3990,24 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	    !extfs_fields_ok(EXTFS_SITE(FCB), fcb, EXTFS_FCB_EXTENT, VMGB_ACCESS_WRITE)) {
 		r.d[0] = ReadMacInt16(pb + ioRefNum);
 		Execute68k(fs_data + fsReleaseFCB, &r);
-		close(fd);
+		if (fd >= 0)
+			close(fd);
+		close(parent_fd);
 		return paramErr;
 	}
 
-	// Initialize FCB, fd is stored in fcbCatPos
+	const bool is_pseudo_rfork = (fd < 0);
+	const uint32 handle = extfs_handle_alloc(fd, fs_item->id, is_pseudo_rfork);
+	if (handle == 0) {
+		r.d[0] = ReadMacInt16(pb + ioRefNum);
+		Execute68k(fs_data + fsReleaseFCB, &r);
+		if (fd >= 0)
+			close(fd);
+		close(parent_fd);
+		return tmfoErr;
+	}
+
+	// Initialize FCB, opaque handle is stored in fcbCatPos
 	WriteMacInt32(fcb + fcbFlNm, fs_item->id);
 	WriteMacInt8(fcb + fcbFlags, ((flag == O_WRONLY || flag == O_RDWR) ? fcbWriteMask : 0) | (resource_fork ? fcbResourceMask : 0) | (write_ok ? 0 : fcbFileLockedMask));
 	uint32 file_size = extfs_size_to_mac(st.st_size);
@@ -3530,16 +4017,17 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	WriteMacInt32(fcb + fcbVPtr, vcb);
 	WriteMacInt32(fcb + fcbClmpSize, CLUMP_SIZE);
 
-	get_finfo(full_path, fs_data + fsPB, 0, false);
+	get_finfo_at(parent_fd, leaf, fs_data + fsPB, 0, false);
+	close(parent_fd);
 	WriteMacInt32(fcb + fcbFType, ReadMacInt32(fs_data + fsPB + fdType));
 
-	WriteMacInt32(fcb + fcbCatPos, fd);
+	WriteMacInt32(fcb + fcbCatPos, handle);
 	WriteMacInt32(fcb + fcbDirID, fs_item->parent_id);
 	char fcb_pbuf[32];
 	cstr2pstr(fcb_pbuf, fs_item->guest_name);
 	for (uint32 i = 0; i < 1 + (uint32)fcb_name_slen; ++i)
 		WriteMacInt8(fcb + fcbCName + i, (uint8)fcb_pbuf[i]);
-	if (fd >= 0) {
+	if (!is_pseudo_rfork && fd >= 0) {
 		ss_extfs_note_handle_open();
 		if (FSItem *m = extfs_item_mount_root(fs_item)) {
 			g_open_fcb_mount[fcb] = m->id;
@@ -3555,26 +4043,22 @@ static int16 fs_close(uint32 pb)
 	D(bug(" fs_close(%08lx), refNum %d\n", pb, ReadMacInt16(pb + ioRefNum)));
 	M68kRegisters r = {};
 
-	// Find FCB and fd for file
+	// Find FCB and opaque handle for file
 	uint32 fcb = find_fcb(ReadMacInt16(pb + ioRefNum));
 	if (fcb == 0)
 		return rfNumErr;
-	if (ReadMacInt32(fcb + fcbFlNm) == 0)
+	const uint32 cnid = ReadMacInt32(fcb + fcbFlNm);
+	if (cnid == 0)
 		return fnOpnErr;
-	int fd = ReadMacInt32(fcb + fcbCatPos);
+	const uint32 handle = ReadMacInt32(fcb + fcbCatPos);
 
-	// Close file
-	FSItem *item = find_fsitem_by_id(ReadMacInt32(fcb + fcbFlNm));
-	if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) {
-		if (item) {
-			get_path_for_fsitem(item);
-			close_rfork(full_path, fd);
-		} else if (fd >= 0) {
-			close(fd);
-		}
-	} else
-		close(fd);
-	if (fd >= 0) {
+	// Validate handle against active table + CNID before closing any host FD
+	bool was_real_fd = false;
+	if (!extfs_handle_close(handle, cnid, &was_real_fd))
+		return rfNumErr;
+
+	FSItem *item = find_fsitem_by_id(cnid);
+	if (was_real_fd) {
 		ss_extfs_note_handle_close();
 		uint32 mount_id = 0;
 		auto fit = g_open_fcb_mount.find(fcb);
@@ -3594,7 +4078,7 @@ static int16 fs_close(uint32 pb)
 			}
 		}
 	}
-	WriteMacInt32(fcb + fcbCatPos, (uint32)-1);
+	WriteMacInt32(fcb + fcbCatPos, 0);
 
 	// Release FCB
 	D(bug("  releasing FCB\n"));
@@ -3670,19 +4154,21 @@ static int16 fs_get_eof(uint32 pb)
 	D(bug(" fs_get_eof(%08lx), refNum %d\n", pb, ReadMacInt16(pb + ioRefNum)));
 	M68kRegisters r = {};
 
-	// Find FCB and fd for file
+	// Find FCB and opaque handle for file
 	uint32 fcb = find_fcb(ReadMacInt16(pb + ioRefNum));
 	if (fcb == 0)
 		return rfNumErr;
-	if (ReadMacInt32(fcb + fcbFlNm) == 0)
+	const uint32 cnid = ReadMacInt32(fcb + fcbFlNm);
+	if (cnid == 0)
 		return fnOpnErr;
-	int fd = ReadMacInt32(fcb + fcbCatPos);
+	bool is_pseudo = false;
+	int fd = extfs_handle_lookup(ReadMacInt32(fcb + fcbCatPos), cnid, &is_pseudo);
 	if (fd < 0) {
-		if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) {	// "pseudo" resource fork
+		if (is_pseudo && (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask)) {	// "pseudo" resource fork
 			WriteMacInt32(pb + ioMisc, 0);
 			return noErr;
 		} else
-			return fnOpnErr;
+			return rfNumErr;
 	}
 
 	// Get file size
@@ -3708,7 +4194,7 @@ static int16 fs_set_eof(uint32 pb)
 	D(bug(" fs_set_eof(%08lx), refNum %d, size %d\n", pb, ReadMacInt16(pb + ioRefNum), ReadMacInt32(pb + ioMisc)));
 	M68kRegisters r = {};
 
-	// Find FCB and fd for file
+	// Find FCB and opaque handle for file
 	uint32 fcb = find_fcb(ReadMacInt16(pb + ioRefNum));
 	if (fcb == 0)
 		return rfNumErr;
@@ -3719,12 +4205,13 @@ static int16 fs_set_eof(uint32 pb)
 		if (extfs_item_is_read_only(item))
 			return wrPermErr;
 	}
-	int fd = ReadMacInt32(fcb + fcbCatPos);
+	bool is_pseudo = false;
+	int fd = extfs_handle_lookup(ReadMacInt32(fcb + fcbCatPos), cnid, &is_pseudo);
 	if (fd < 0) {
-		if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask)	// "pseudo" resource fork
+		if (is_pseudo && (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask))	// "pseudo" resource fork
 			return noErr;
 		else
-			return fnOpnErr;
+			return rfNumErr;
 	}
 	if (!(ReadMacInt8(fcb + fcbFlags) & fcbWriteMask))
 		return wrPermErr;
@@ -3764,19 +4251,21 @@ static int16 fs_get_fpos(uint32 pb)
 	WriteMacInt32(pb + ioActCount, 0);
 	WriteMacInt16(pb + ioPosMode, 0);
 
-	// Find FCB and fd for file
+	// Find FCB and opaque handle for file
 	uint32 fcb = find_fcb(ReadMacInt16(pb + ioRefNum));
 	if (fcb == 0)
 		return rfNumErr;
-	if (ReadMacInt32(fcb + fcbFlNm) == 0)
+	const uint32 cnid = ReadMacInt32(fcb + fcbFlNm);
+	if (cnid == 0)
 		return fnOpnErr;
-	int fd = ReadMacInt32(fcb + fcbCatPos);
+	bool is_pseudo = false;
+	int fd = extfs_handle_lookup(ReadMacInt32(fcb + fcbCatPos), cnid, &is_pseudo);
 	if (fd < 0) {
-		if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) {	// "pseudo" resource fork
+		if (is_pseudo && (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask)) {	// "pseudo" resource fork
 			WriteMacInt32(pb + ioPosOffset, 0);
 			return noErr;
 		} else
-			return fnOpnErr;
+			return rfNumErr;
 	}
 
 	// Get file position
@@ -3791,19 +4280,21 @@ static int16 fs_set_fpos(uint32 pb)
 {
 	D(bug(" fs_set_fpos(%08lx), refNum %d, posMode %d, offset %d\n", pb, ReadMacInt16(pb + ioRefNum), ReadMacInt16(pb + ioPosMode), ReadMacInt32(pb + ioPosOffset)));
 
-	// Find FCB and fd for file
+	// Find FCB and opaque handle for file
 	uint32 fcb = find_fcb(ReadMacInt16(pb + ioRefNum));
 	if (fcb == 0)
 		return rfNumErr;
-	if (ReadMacInt32(fcb + fcbFlNm) == 0)
+	const uint32 cnid = ReadMacInt32(fcb + fcbFlNm);
+	if (cnid == 0)
 		return fnOpnErr;
-	int fd = ReadMacInt32(fcb + fcbCatPos);
+	bool is_pseudo = false;
+	int fd = extfs_handle_lookup(ReadMacInt32(fcb + fcbCatPos), cnid, &is_pseudo);
 	if (fd < 0) {
-		if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) {	// "pseudo" resource fork
+		if (is_pseudo && (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask)) {	// "pseudo" resource fork
 			WriteMacInt32(pb + ioPosOffset, 0);
 			return noErr;
 		} else
-			return fnOpnErr;
+			return rfNumErr;
 	}
 
 	// An oversized fork positions against its clamped EOF (see extfs_size_to_mac)
@@ -4066,19 +4557,21 @@ static int16 fs_read(uint32 pb)
 	if ((int32)ReadMacInt32(pb + ioReqCount) < 0)
 		return paramErr;
 
-	// Find FCB and fd for file
+	// Find FCB and opaque handle for file
 	uint32 fcb = find_fcb(ReadMacInt16(pb + ioRefNum));
 	if (fcb == 0)
 		return rfNumErr;
-	if (ReadMacInt32(fcb + fcbFlNm) == 0)
+	const uint32 cnid = ReadMacInt32(fcb + fcbFlNm);
+	if (cnid == 0)
 		return fnOpnErr;
-	int fd = ReadMacInt32(fcb + fcbCatPos);
+	bool is_pseudo = false;
+	int fd = extfs_handle_lookup(ReadMacInt32(fcb + fcbCatPos), cnid, &is_pseudo);
 	if (fd < 0) {
-		if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) {	// "pseudo" resource fork
+		if (is_pseudo && (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask)) {	// "pseudo" resource fork
 			WriteMacInt32(pb + ioActCount, 0);
 			return eofErr;
 		} else
-			return fnOpnErr;
+			return rfNumErr;
 	}
 
 	/* #1958/#2871: validate every page of ioBuffer BEFORE the seek so a refusal
@@ -4166,15 +4659,16 @@ static int16 fs_write(uint32 pb)
 			return wrPermErr;
 		}
 	}
-	int fd = ReadMacInt32(fcb + fcbCatPos);
+	bool is_pseudo = false;
+	int fd = extfs_handle_lookup(ReadMacInt32(fcb + fcbCatPos), cnid, &is_pseudo);
 	if (fd < 0) {
-		if (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask) {	// "pseudo" resource fork
+		if (is_pseudo && (ReadMacInt8(fcb + fcbFlags) & fcbResourceMask)) {	// "pseudo" resource fork
 			const uint32 requested = ReadMacInt32(pb + ioReqCount);
 			WriteMacInt32(pb + ioActCount, requested);
 			if (save_trace_current) save_trace_field("pseudo-fork-write", requested);
 			return noErr;
 		} else
-			return fnOpnErr;
+			return rfNumErr;
 	}
 	if (!(ReadMacInt8(fcb + fcbFlags) & fcbWriteMask)) {
 		WriteMacInt32(pb + ioActCount, 0);
@@ -4280,18 +4774,32 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 		return result;
 	if (fs_item->mount_root_path != NULL)
 		return dupFNErr;
+	char leaf[MAX_PATH_LENGTH];
+	int parent_fd = extfs_open_strict_parent_anchored(fs_item, leaf, sizeof(leaf));
 	if (extfs_item_is_read_only(fs_item->parent ? fs_item->parent : fs_item)) {
-		if (access(full_path, F_OK) != 0)
+		if (parent_fd < 0) {
 			retire_fsitem(fs_item);
+			return wPrErr;
+		}
+		struct stat exist_st;
+		if (fstatat(parent_fd, leaf, &exist_st, AT_SYMLINK_NOFOLLOW) != 0)
+			retire_fsitem(fs_item);
+		close(parent_fd);
 		return wPrErr;
 	}
+	if (parent_fd < 0) {
+		const int err = errno ? errno : ENOENT;
+		if (err != EEXIST && err != ELOOP)
+			retire_fsitem(fs_item);
+		errno = err;
+		return errno2oserr();
+	}
 
-	// Create file atomically with O_EXCL to avoid the access()+creat() TOCTOU race
-	// and refuse dangling symlinks with EEXIST (dupFNErr).
-	// Tier 3 port of Alexei Svitkine (asvitkine), asvitkine/macemu 01c0f9ba3e,
-	// `asvitkine/macemu#16` (GPL-2.0-or-later); preserves #89 retire_fsitem/trace.
-	int fd = open(full_path, O_CREAT | O_EXCL | O_WRONLY, 0666);
+	// Create file atomically with O_EXCL | O_NOFOLLOW to avoid access()+creat()
+	// TOCTOU races and refuse symlinks (dangling or live) inside the root.
+	int fd = openat(parent_fd, leaf, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0666);
 	const int create_errno = errno;
+	close(parent_fd);
 	save_trace_field("host-creat", fd >= 0, fd < 0 ? create_errno : 0);
 	if (fd < 0) {
 		if (create_errno != EEXIST)
@@ -4316,21 +4824,44 @@ static int16 fs_dir_create(uint32 pb)
 		return result;
 	if (fs_item->mount_root_path != NULL)
 		return dupFNErr;
+	char leaf[MAX_PATH_LENGTH];
+	int parent_fd = extfs_open_strict_parent_anchored(fs_item, leaf, sizeof(leaf));
 	if (extfs_item_is_read_only(fs_item->parent ? fs_item->parent : fs_item)) {
-		if (access(full_path, F_OK) != 0)
+		if (parent_fd < 0) {
 			retire_fsitem(fs_item);
+			return wPrErr;
+		}
+		struct stat exist_st;
+		if (fstatat(parent_fd, leaf, &exist_st, AT_SYMLINK_NOFOLLOW) != 0)
+			retire_fsitem(fs_item);
+		close(parent_fd);
 		return wPrErr;
 	}
+	if (parent_fd < 0) {
+		const int err = errno ? errno : ENOENT;
+		if (err != EEXIST && err != ELOOP)
+			retire_fsitem(fs_item);
+		errno = err;
+		return errno2oserr();
+	}
+	struct stat exist_st;
+	const bool exists = (fstatat(parent_fd, leaf, &exist_st, AT_SYMLINK_NOFOLLOW) == 0);
 
-	// Does the directory already exist?
-	if (access(full_path, F_OK) == 0)
+	// Does the directory (or a symlink with that name) already exist?
+	if (exists) {
+		close(parent_fd);
 		return dupFNErr;
+	}
 
-	// Create directory
-	if (mkdir(full_path, 0777) < 0) {
+	// Create directory anchored under verified parent directory FD
+	if (mkdirat(parent_fd, leaf, 0777) < 0) {
+		const int err = errno;
+		close(parent_fd);
 		retire_fsitem(fs_item);
+		errno = err;
 		return errno2oserr();
 	} else {
+		close(parent_fd);
 		extfs_dir_invalidate(fs_item->parent);
 		WriteMacInt32(pb + ioDirID, fs_item->id);
 		return noErr;
@@ -4400,15 +4931,6 @@ static int16 extfs_delete_check_open(uint32 vcb, uint32 cnid, uint64 epoch)
 	return fBsyErr;
 }
 
-static int extfs_delete_entry_stat(const char *path, struct stat *st)
-{
-#ifdef WIN32
-	return stat(path, st); // retain the existing Windows compatibility stat API
-#else
-	return lstat(path, st); // remove() unlinks this entry, not a symlink's target
-#endif
-}
-
 // PBHDelete requires closed forks and returns fBsyErr for an open file (Apple
 // Inside Macintosh: Files, File Manager p. 2-189). POSIX unlink permits open
 // handles: doing it here could leave guest writes targeting an unnamed file.
@@ -4422,33 +4944,60 @@ static int16 fs_delete(uint32 pb, uint32 dirID, uint32 vcb)
 	if (result != noErr) return result;
 
 	// Guest execution can reenter ExtFS, clobber full_path, or reset/free FSItems.
-	// Keep only copied identity across it, then re-resolve CNID and host identity.
+	// Keep only copied identity across it, then re-resolve CNID and anchored parent.
 	const uint32 cnid = fs_item->id;
 	if (cnid <= 2 || fs_item->mount_root_path != NULL)	// ROOT_ID, ROOT_PARENT_ID, and live mount roots cannot be deleted
 		return fBsyErr;
 	if (extfs_item_is_read_only(fs_item))
 		return wPrErr;
-	const uint64 epoch = extfs_delete_mount.epoch;
-	char delete_path[MAX_PATH_LENGTH];
-	strcpy(delete_path, full_path);
+	char before_leaf[MAX_PATH_LENGTH];
+	int parent_fd = extfs_open_strict_parent_anchored(fs_item, before_leaf, sizeof(before_leaf));
+	if (parent_fd < 0)
+		return errno2oserr();
 	struct stat before;
-	if (extfs_delete_entry_stat(delete_path, &before) < 0) return errno2oserr();
+	if (fstatat(parent_fd, before_leaf, &before, AT_SYMLINK_NOFOLLOW) < 0) {
+		const int err = errno;
+		close(parent_fd);
+		errno = err;
+		return errno2oserr();
+	}
+	close(parent_fd);
+
+	const uint64 epoch = extfs_delete_mount.epoch;
+	const uint32 old_parent_id = fs_item->parent_id;
+	const std::string saved_leaf(before_leaf);
 	result = extfs_delete_check_open(vcb, cnid, epoch);
 	if (result != noErr) return result;
 	FSItem *current = find_fsitem_by_id(cnid);
 	if (!current || !extfs_delete_volume_current(vcb, epoch)) return paramErr;
-	get_path_for_fsitem(current);
-	if (strcmp(delete_path, full_path) != 0) return fBsyErr;
+	if (current->parent_id != old_parent_id || !current->name || saved_leaf != current->name)
+		return fBsyErr;
+	char after_leaf[MAX_PATH_LENGTH];
+	parent_fd = extfs_open_strict_parent_anchored(current, after_leaf, sizeof(after_leaf));
+	if (parent_fd < 0)
+		return errno2oserr();
 	struct stat after;
-	if (extfs_delete_entry_stat(delete_path, &after) < 0) return errno2oserr();
+	if (fstatat(parent_fd, after_leaf, &after, AT_SYMLINK_NOFOLLOW) < 0) {
+		const int err = errno;
+		close(parent_fd);
+		errno = err;
+		return errno2oserr();
+	}
 	if (before.st_dev != after.st_dev || before.st_ino != after.st_ino ||
-	    (before.st_mode & S_IFMT) != (after.st_mode & S_IFMT)) return fBsyErr;
+	    (before.st_mode & S_IFMT) != (after.st_mode & S_IFMT)) {
+		close(parent_fd);
+		return fBsyErr;
+	}
 
 	// This also removes helper forks/metadata, so it must follow the busy check.
-	const bool removed = extfs_remove(delete_path);
-	save_trace_field("host-remove", removed, removed ? 0 : errno);
-	if (!removed)
+	const bool removed = extfs_remove_at(parent_fd, after_leaf);
+	const int rm_errno = errno;
+	close(parent_fd);
+	save_trace_field("host-remove", removed, removed ? 0 : rm_errno);
+	if (!removed) {
+		errno = rm_errno;
 		return errno2oserr();
+	}
 	retire_fsitem(current);
 	return noErr;
 }
@@ -4467,38 +5016,44 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 	if (fs_item->id <= ROOT_ID || fs_item->parent == NULL || fs_item->mount_root_path != NULL || extfs_item_is_read_only(fs_item))
 		return wPrErr;
 
-	// Save path of existing item and verify it still exists on host (using lstat
+	// Anchor existing item under verified parent dir (using fstatat AT_SYMLINK_NOFOLLOW
 	// so symlinks carry their own st_dev/st_ino rather than their target's).
-	char old_path[MAX_PATH_LENGTH];
-	strcpy(old_path, full_path);
+	char old_leaf[MAX_PATH_LENGTH];
+	int old_parent_fd = extfs_open_strict_parent_anchored(fs_item, old_leaf, sizeof(old_leaf));
+	if (old_parent_fd < 0)
+		return errno2oserr();
 	struct stat src_st;
-	if (lstat(old_path, &src_st) < 0) {
-		if (errno == ENOENT || errno == ENOTDIR)
+	if (fstatat(old_parent_fd, old_leaf, &src_st, AT_SYMLINK_NOFOLLOW) < 0) {
+		const int err = errno;
+		close(old_parent_fd);
+		if (err == ENOENT || err == ENOTDIR)
 			retire_fsitem(fs_item);
+		errno = err;
 		return errno2oserr();
 	}
 
 	// Read new leaf name from ioMisc via page-safe access (#1958/#2871)
 	const uint32 new_name_ptr = ReadMacInt32(pb + ioMisc);
-	if (!new_name_ptr || !extfs_fields_ok(EXTFS_SITE(NAME_IN), new_name_ptr, 1, VMGB_ACCESS_READ))
+	if (!new_name_ptr || !extfs_fields_ok(EXTFS_SITE(NAME_IN), new_name_ptr, 1, VMGB_ACCESS_READ)) {
+		close(old_parent_fd);
 		return bdNamErr;
+	}
 	const uint8 raw_len = ReadMacInt8(new_name_ptr);
-	if (raw_len == 0)
+	if (raw_len == 0) {
+		close(old_parent_fd);
 		return bdNamErr;
+	}
 	uint8 raw_bytes[256];
-	if (!extfs_read_bytes(EXTFS_SITE(NAME_IN), new_name_ptr + 1, raw_bytes, raw_len))
+	if (!extfs_read_bytes(EXTFS_SITE(NAME_IN), new_name_ptr + 1, raw_bytes, raw_len)) {
+		close(old_parent_fd);
 		return bdNamErr;
+	}
+	if (memchr(raw_bytes, '\0', raw_len) != NULL || memchr(raw_bytes, '/', raw_len) != NULL) {
+		close(old_parent_fd);
+		return bdNamErr;
+	}
 
-	// Find path for new name
-	if (!extfs_copy_pb_to_scratch(pb))	// #1958: was Mac2Mac_memcpy(fs_data + fsPB, pb, SIZEOF_IOParam)
-		return paramErr;
-	WriteMacInt32(fs_data + fsPB + ioNamePtr, new_name_ptr);
-	FSItem *dst_item = NULL;
-	result = get_item_and_path(fs_data + fsPB, dirID, dst_item, false, true);
-	if (result != noErr)
-		return result;
-
-	// Extract requested guest leaf component (after any ':' path delimiters)
+	// Extract requested guest leaf component (after any ':' path delimiters) BEFORE path resolution
 	size_t end = raw_len;
 	while (end > 0 && raw_bytes[end - 1] == ':')
 		--end;
@@ -4506,65 +5061,96 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 	while (start > 0 && raw_bytes[start - 1] != ':')
 		--start;
 	const size_t leaf_len = end - start;
-	if (leaf_len == 0 || leaf_len > 31) {
-		if (dst_item != fs_item && access(full_path, F_OK) != 0)
-			retire_fsitem(dst_item);
+	if (leaf_len == 0 || leaf_len > 31 ||
+	    !extfs_raw_mac_component_ok((const char *)(raw_bytes + start), leaf_len)) {
+		close(old_parent_fd);
 		return bdNamErr;
 	}
+
+	// Find destination FSItem for new name
+	if (!extfs_copy_pb_to_scratch(pb)) {	// #1958: was Mac2Mac_memcpy(fs_data + fsPB, pb, SIZEOF_IOParam)
+		close(old_parent_fd);
+		return paramErr;
+	}
+	WriteMacInt32(fs_data + fsPB + ioNamePtr, new_name_ptr);
+	FSItem *dst_item = NULL;
+	result = get_item_and_path(fs_data + fsPB, dirID, dst_item, false, true);
+	if (result != noErr) {
+		close(old_parent_fd);
+		return result;
+	}
+
 	char req_leaf[32];
 	strn2cstr(req_leaf, (const char *)(raw_bytes + start), (int)leaf_len);
 	const char *host_cand = macroman_to_host_encoding(req_leaf);
-	if (!host_cand || host_cand[0] == 0 || host_cand[0] == '.' || strchr(host_cand, '/') != NULL) {
-		if (dst_item != fs_item && access(full_path, F_OK) != 0)
-			retire_fsitem(dst_item);
+	if (!host_cand || !extfs_host_component_ok(host_cand) || host_cand[0] == '.') {
+		if (dst_item != fs_item) {
+			char dst_leaf[MAX_PATH_LENGTH];
+			int dst_pfd = extfs_open_strict_parent_anchored(dst_item, dst_leaf, sizeof(dst_leaf));
+			struct stat dst_st;
+			const bool dst_present = (dst_pfd >= 0 && fstatat(dst_pfd, dst_leaf, &dst_st, AT_SYMLINK_NOFOLLOW) == 0);
+			if (dst_pfd >= 0)
+				close(dst_pfd);
+			if (!dst_present)
+				retire_fsitem(dst_item);
+		}
+		close(old_parent_fd);
 		return bdNamErr;
 	}
 	const std::string new_host_str = host_cand;
 
 	// Check collision with a different item, vs same-item case-only rename.
-	// Compare lstat (st_dev, st_ino) so case-only renames on case-insensitive APFS
-	// see self-identity without spurious dupFNErr while distinct files (including
-	// broken symlinks and symlinks to the same target) still return dupFNErr.
-	// Tier 3 port of Alexei Svitkine (asvitkine), asvitkine/macemu 01c0f9ba3e,
-	// `asvitkine/macemu#16` (GPL-2.0-or-later); preserves #89 in-place CNID preservation.
+	// Compare fstatat(..., AT_SYMLINK_NOFOLLOW) (st_dev, st_ino) so case-only renames
+	// on case-insensitive APFS see self-identity without spurious dupFNErr while distinct
+	// entries still return dupFNErr.
 	if (dst_item != fs_item) {
-		if (dst_item->mount_root_path != NULL)
+		if (dst_item->mount_root_path != NULL) {
+			close(old_parent_fd);
 			return dupFNErr;
+		}
+		char dst_leaf[MAX_PATH_LENGTH];
+		int dst_pfd = extfs_open_strict_parent_anchored(dst_item, dst_leaf, sizeof(dst_leaf));
 		struct stat dst_st;
-		const bool dst_present = (lstat(full_path, &dst_st) == 0);
+		const bool dst_present = (dst_pfd >= 0 && fstatat(dst_pfd, dst_leaf, &dst_st, AT_SYMLINK_NOFOLLOW) == 0);
+		if (dst_pfd >= 0)
+			close(dst_pfd);
 		const bool same_entry = dst_present &&
 			dst_st.st_dev == src_st.st_dev && dst_st.st_ino == src_st.st_ino;
 		if (dst_item->parent != fs_item->parent) {
 			if (!dst_present)
 				retire_fsitem(dst_item);
+			close(old_parent_fd);
 			return dst_present ? dupFNErr : badMovErr;
 		}
-		if (dst_present && !same_entry)
+		if (dst_present && !same_entry) {
+			close(old_parent_fd);
 			return dupFNErr;
+		}
 		// Do not leave a transient destination FSItem in the catalog
 		retire_fsitem(dst_item);
 	}
 
-	// Build target host path under fs_item->parent using exact requested casing
-	get_path_for_fsitem(fs_item->parent);
-	add_path_comp(new_host_str.c_str());
-
-	// Also guard the final target path (even when dst_item == fs_item, e.g. a
-	// distinct case-differing entry or broken symlink on disk) using lstat identity.
+	// Guard the final target entry under fs_item->parent using fstatat identity.
 	struct stat target_st;
-	if (lstat(full_path, &target_st) == 0 &&
+	if (fstatat(old_parent_fd, new_host_str.c_str(), &target_st, AT_SYMLINK_NOFOLLOW) == 0 &&
 	    (target_st.st_dev != src_st.st_dev || target_st.st_ino != src_st.st_ino)) {
+		close(old_parent_fd);
 		return dupFNErr;
 	}
 
-	D(bug("  renaming %s -> %s\n", old_path, full_path));
+	D(bug("  renaming %s -> %s\n", old_leaf, new_host_str.c_str()));
 	bool renamed = true;
-	if (strcmp(old_path, full_path) != 0) {
-		renamed = extfs_rename(old_path, full_path);
-		save_trace_field("host-rename", renamed, renamed ? 0 : errno);
+	int rename_errno = 0;
+	if (strcmp(old_leaf, new_host_str.c_str()) != 0) {
+		renamed = extfs_rename_at(old_parent_fd, old_leaf, old_parent_fd, new_host_str.c_str());
+		rename_errno = errno;
+		save_trace_field("host-rename", renamed, renamed ? 0 : rename_errno);
 	}
-	if (!renamed)
+	close(old_parent_fd);
+	if (!renamed) {
+		errno = rename_errno;
 		return errno2oserr();
+	}
 
 	// Update fs_item in place so its CNID and every child's parent pointer stay intact
 	extfs_index_detach_parent(fs_item);
@@ -4594,12 +5180,10 @@ static int16 fs_cat_move(uint32 pb)
 		return result;
 	if (fs_item->id <= ROOT_ID || fs_item->parent == NULL || fs_item->mount_root_path != NULL)
 		return badMovErr;
+	if (!extfs_host_component_ok(fs_item->name) || !extfs_guest_component_ok(fs_item->guest_name))
+		return bdNamErr;
 
-	// Save path of existing item
-	char old_path[MAX_PATH_LENGTH];
-	strcpy(old_path, full_path);
-
-	// Find path for new directory (must exist and be a directory)
+	// Find new directory (must exist and be a directory)
 	if (!extfs_copy_pb_to_scratch(pb))	// #1958: was Mac2Mac_memcpy(fs_data + fsPB, pb, SIZEOF_IOParam)
 		return paramErr;
 	WriteMacInt32(fs_data + fsPB + ioNamePtr, ReadMacInt32(pb + ioNewName));
@@ -4608,9 +5192,7 @@ static int16 fs_cat_move(uint32 pb)
 	if (result != noErr)
 		return result == fnfErr ? dirNFErr : result;
 
-	struct stat dst_st;
-	if (new_dir_item->id < ROOT_ID || (new_dir_item->id == ROOT_ID && g_virtual_root_mode) ||
-	    stat(full_path, &dst_st) < 0 || !S_ISDIR(dst_st.st_mode))
+	if (new_dir_item->id < ROOT_ID || (new_dir_item->id == ROOT_ID && g_virtual_root_mode))
 		return badMovErr;
 	if (extfs_item_mount_root(fs_item) != extfs_item_mount_root(new_dir_item))
 		return badMovErr;
@@ -4625,23 +5207,45 @@ static int16 fs_cat_move(uint32 pb)
 	if (new_dir_item == fs_item->parent)
 		return dupFNErr;
 
-	// Append old file/dir name
-	add_path_comp(fs_item->name);
-
 	// Reject colliding with a mounted secondary root at ROOT_ID
 	if (new_dir_item->id == ROOT_ID && find_fsitem_guest(fs_item->guest_name, new_dir_item, false) != NULL)
 		return dupFNErr;
 
-	// Does the new name already exist?
-	if (access(full_path, F_OK) == 0)
+	char old_leaf[MAX_PATH_LENGTH];
+	int old_parent_fd = extfs_open_strict_parent_anchored(fs_item, old_leaf, sizeof(old_leaf));
+	if (old_parent_fd < 0)
+		return errno2oserr();
+	int new_dir_fd = extfs_open_dir_anchored(new_dir_item);
+	if (new_dir_fd < 0) {
+		const int err = errno;
+		close(old_parent_fd);
+		errno = err;
+		return badMovErr;
+	}
+	struct stat dst_st;
+	if (fstat(new_dir_fd, &dst_st) < 0 || !S_ISDIR(dst_st.st_mode)) {
+		close(new_dir_fd);
+		close(old_parent_fd);
+		return badMovErr;
+	}
+	struct stat existing_st;
+	if (fstatat(new_dir_fd, fs_item->name, &existing_st, AT_SYMLINK_NOFOLLOW) == 0) {
+		close(new_dir_fd);
+		close(old_parent_fd);
 		return dupFNErr;
+	}
 
 	// Move item
-	D(bug("  moving %s -> %s\n", old_path, full_path));
-	const bool renamed = extfs_rename(old_path, full_path);
-	save_trace_field("host-rename", renamed, renamed ? 0 : errno);
-	if (!renamed)
+	D(bug("  moving %s -> new dir %u\n", old_leaf, (unsigned)new_dir_item->id));
+	const bool renamed = extfs_rename_at(old_parent_fd, old_leaf, new_dir_fd, fs_item->name);
+	const int rename_errno = errno;
+	close(new_dir_fd);
+	close(old_parent_fd);
+	save_trace_field("host-rename", renamed, renamed ? 0 : rename_errno);
+	if (!renamed) {
+		errno = rename_errno;
 		return errno2oserr();
+	}
 
 	// Re-parent fs_item in place so its CNID and cached children stay valid
 	FSItem *old_parent = fs_item->parent;

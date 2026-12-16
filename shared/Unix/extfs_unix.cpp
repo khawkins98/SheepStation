@@ -22,6 +22,9 @@
 #include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <limits.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <errno.h>
@@ -61,14 +64,52 @@ void extfs_exit(void)
  *  Add component to path name
  */
 
+static bool extfs_unix_component_ok(const char *comp, bool allow_dot = false)
+{
+	if (!comp || comp[0] == '\0')
+		return false;
+	if (strchr(comp, '/') != NULL)
+		return false;
+	if (strcmp(comp, "..") == 0)
+		return false;
+	if (!allow_dot && strcmp(comp, ".") == 0)
+		return false;
+	return true;
+}
+
+static bool append_path_component_checked(char *path, size_t cap, const char *component)
+{
+	if (!path || !component || cap == 0) {
+		errno = EINVAL;
+		return false;
+	}
+	const size_t cur_len = strnlen(path, cap);
+	if (cur_len >= cap) {
+		errno = ENAMETOOLONG;
+		return false;
+	}
+	const size_t comp_len = strlen(component);
+	const bool need_slash = (cur_len > 0 && path[cur_len - 1] != '/');
+	const size_t add_len = (need_slash ? 1u : 0u) + comp_len;
+	if (add_len >= cap - cur_len) {
+		errno = ENAMETOOLONG;
+		return false;
+	}
+	if (need_slash)
+		path[cur_len] = '/';
+	memcpy(path + cur_len + (need_slash ? 1u : 0u), component, comp_len + 1);
+	return true;
+}
+
 void add_path_component(char *path, const char *component)
 {
-	int l = strlen(path);
-	if (l < MAX_PATH_LENGTH-1 && path[l-1] != '/') {
-		path[l] = '/';
-		path[l+1] = 0;
+	// Clear path on overflow/error so void callers never open a truncated or parent path.
+	if (!append_path_component_checked(path, MAX_PATH_LENGTH, component)) {
+		const int saved = errno;
+		if (path)
+			path[0] = 0;
+		errno = saved;
 	}
-	strncat(path, component, MAX_PATH_LENGTH-1);
 }
 
 
@@ -84,8 +125,12 @@ void add_path_component(char *path, const char *component)
  *  (16+16 bytes)
  */
 
-static void make_helper_path(const char *src, char *dest, const char *add, bool only_dir = false)
+static bool make_helper_path(const char *src, char *dest, size_t dest_cap, const char *add, bool only_dir = false)
 {
+	if (!src || !dest || dest_cap == 0 || !add) {
+		errno = EINVAL;
+		return false;
+	}
 	dest[0] = 0;
 
 	// Get pointer to last component of path
@@ -95,56 +140,110 @@ static void make_helper_path(const char *src, char *dest, const char *add, bool 
 	else
 		last_part = src;
 
-	// Copy everything before
-	strncpy(dest, src, last_part-src);
-	dest[last_part-src] = 0;
-
-	// Add additional component
-	strncat(dest, add, MAX_PATH_LENGTH-1);
-
-	// Add last component
-	if (!only_dir)
-		strncat(dest, last_part, MAX_PATH_LENGTH-1);
+	const size_t dir_len = (size_t)(last_part - src);
+	if (dir_len > (size_t)INT_MAX) {
+		errno = ENAMETOOLONG;
+		return false;
+	}
+	const int n = snprintf(dest, dest_cap, "%.*s%s%s", (int)dir_len, src, add, only_dir ? "" : last_part);
+	if (n < 0 || (size_t)n >= dest_cap) {
+		dest[0] = 0;
+		errno = ENAMETOOLONG;
+		return false;
+	}
+	return true;
 }
 
-static int create_helper_dir(const char *path, const char *add)
+// Root-anchored helper open: both the .finf/.rsrc directory and the helper leaf
+// are opened with O_NOFOLLOW so symlinks inside a shared root cannot escape.
+static int open_helper_at(int parent_fd, const char *leaf, const char *helper_dir, int flag)
 {
-	char helper_dir[MAX_PATH_LENGTH];
-	make_helper_path(path, helper_dir, add, true);
-	if (helper_dir[strlen(helper_dir) - 1] == '/')	// Remove trailing "/"
-		helper_dir[strlen(helper_dir) - 1] = 0;
-	return mkdir(helper_dir, 0777);
-}
+	if (parent_fd < 0 || !extfs_unix_component_ok(leaf, false)) {
+		errno = EINVAL;
+		return -1;
+	}
+	struct stat lst;
+	if (fstatat(parent_fd, leaf, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode)) {
+		errno = ELOOP;
+		return -1;
+	}
 
-static int open_helper(const char *path, const char *add, int flag)
-{
-	char helper_path[MAX_PATH_LENGTH];
-	make_helper_path(path, helper_path, add);
+	const int accmode = flag & O_ACCMODE;
+	const bool want_create = (accmode == O_RDWR || accmode == O_WRONLY);
+	int open_flags = flag | O_NOFOLLOW | O_CLOEXEC;
+	if (want_create)
+		open_flags |= O_CREAT;
 
-	if ((flag & O_ACCMODE) == O_RDWR || (flag & O_ACCMODE) == O_WRONLY)
-		flag |= O_CREAT;
-	int fd = open(helper_path, flag, 0666);
-	if (fd < 0) {
-		if (errno == ENOENT && (flag & O_CREAT)) {
-			// One path component was missing, probably the helper
-			// directory. Try to create it and re-open the file.
-			int ret = create_helper_dir(path, add);
-			if (ret < 0)
-				return ret;
-			fd = open(helper_path, flag, 0666);
+	// Check symlink status before openat so XNU's O_DIRECTORY|O_NOFOLLOW ENOTDIR is normalized to ELOOP.
+	struct stat hst;
+	if (fstatat(parent_fd, helper_dir, &hst, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISDIR(hst.st_mode)) {
+		errno = S_ISLNK(hst.st_mode) ? ELOOP : ENOTDIR;
+		return -1;
+	}
+	int hdir_fd = openat(parent_fd, helper_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (hdir_fd < 0) {
+		if (errno == ENOENT && want_create) {
+			if (mkdirat(parent_fd, helper_dir, 0777) < 0 && errno != EEXIST)
+				return -1;
+			hdir_fd = openat(parent_fd, helper_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+			if (hdir_fd < 0)
+				return -1;
+		} else {
+			return -1;
 		}
 	}
+	int fd = openat(hdir_fd, leaf, open_flags, 0666);
+	const int saved = errno;
+	close(hdir_fd);
+	errno = saved;
 	return fd;
 }
 
-static int open_finf(const char *path, int flag)
+static int open_parent_dir_for_path(const char *path, const char *&out_leaf, bool allow_dot = false)
 {
-	return open_helper(path, ".finf/", flag);
+	if (!path || path[0] == '\0') {
+		errno = EINVAL;
+		return -1;
+	}
+	if (strlen(path) >= (size_t)MAX_PATH_LENGTH) {
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+	char dir_buf[MAX_PATH_LENGTH];
+	const char *last_slash = strrchr(path, '/');
+	const char *dir = ".";
+	if (last_slash) {
+		out_leaf = last_slash + 1;
+		if (last_slash == path) {
+			dir = "/";
+		} else {
+			const size_t dlen = (size_t)(last_slash - path);
+			if (dlen >= sizeof(dir_buf)) {
+				errno = ENAMETOOLONG;
+				return -1;
+			}
+			memcpy(dir_buf, path, dlen);
+			dir_buf[dlen] = 0;
+			dir = dir_buf;
+		}
+	} else {
+		out_leaf = path;
+	}
+	if (!extfs_unix_component_ok(out_leaf, allow_dot)) {
+		errno = EINVAL;
+		return -1;
+	}
+	return open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 }
 
-static int open_rsrc(const char *path, int flag)
+static int open_finf_at(int parent_fd, const char *leaf, int flag)
 {
-	return open_helper(path, ".rsrc/", flag);
+	return open_helper_at(parent_fd, leaf, ".finf", flag);
+}
+
+static int open_rsrc_at(int parent_fd, const char *leaf, int flag)
+{
+	return open_helper_at(parent_fd, leaf, ".rsrc", flag);
 }
 
 
@@ -224,7 +323,7 @@ static const ext2type e2t_translation[] = {
 	{NULL, 0, 0}	// End marker
 };
 
-void get_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
+void get_finfo_at(int parent_fd, const char *leaf, uint32 finfo, uint32 fxinfo, bool is_dir)
 {
 	// Set default finder info
 	Mac_memset(finfo, 0, SIZEOF_FInfo);
@@ -233,43 +332,64 @@ void get_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 	WriteMacInt16(finfo + fdFlags, DEFAULT_FINDER_FLAGS);
 	WriteMacInt32(finfo + fdLocation, (uint32)-1);
 
-	// Read Finder info file
-	int fd = open_finf(path, O_RDONLY);
-	if (fd >= 0) {
-		uint8 finfo_buf[SIZEOF_FInfo];
-		ssize_t actual = read(fd, finfo_buf, SIZEOF_FInfo);
-		if (actual > 0) {
-			for (ssize_t i = 0; i < actual; ++i)
-				WriteMacInt8(finfo + (uint32)i, finfo_buf[i]);
-		}
-		if (fxinfo) {
-			uint8 fxinfo_buf[SIZEOF_FXInfo];
-			ssize_t fx_actual = read(fd, fxinfo_buf, SIZEOF_FXInfo);
-			if (fx_actual > 0) {
-				for (ssize_t i = 0; i < fx_actual; ++i)
-					WriteMacInt8(fxinfo + (uint32)i, fxinfo_buf[i]);
-				actual += fx_actual;
+	if (parent_fd < 0 || !extfs_unix_component_ok(leaf, true))
+		return;
+
+	// Read Finder info file (root itself "." has no sibling .finf entry)
+	if (strcmp(leaf, ".") != 0) {
+		int fd = open_finf_at(parent_fd, leaf, O_RDONLY);
+		if (fd >= 0) {
+			uint8 finfo_buf[SIZEOF_FInfo];
+			ssize_t actual = read(fd, finfo_buf, SIZEOF_FInfo);
+			if (actual > 0) {
+				for (ssize_t i = 0; i < actual; ++i)
+					WriteMacInt8(finfo + (uint32)i, finfo_buf[i]);
 			}
+			if (fxinfo) {
+				uint8 fxinfo_buf[SIZEOF_FXInfo];
+				ssize_t fx_actual = read(fd, fxinfo_buf, SIZEOF_FXInfo);
+				if (fx_actual > 0) {
+					for (ssize_t i = 0; i < fx_actual; ++i)
+						WriteMacInt8(fxinfo + (uint32)i, fxinfo_buf[i]);
+					actual += fx_actual;
+				}
+			}
+			close(fd);
+			if (actual >= SIZEOF_FInfo)
+				return;
 		}
-		close(fd);
-		if (actual >= SIZEOF_FInfo)
-			return;
 	}
 
 	// No Finder info file, translate file name extension to MacOS type/creator
 	if (!is_dir) {
-		int path_len = strlen(path);
+		int path_len = strlen(leaf);
 		for (int i=0; e2t_translation[i].ext; i++) {
 			int ext_len = strlen(e2t_translation[i].ext);
 			if (path_len < ext_len)
 				continue;
-			if (!strcmp(path + path_len - ext_len, e2t_translation[i].ext)) {
+			if (!strcmp(leaf + path_len - ext_len, e2t_translation[i].ext)) {
 				WriteMacInt32(finfo + fdType, e2t_translation[i].type);
 				WriteMacInt32(finfo + fdCreator, e2t_translation[i].creator);
 				break;
 			}
 		}
 	}
+}
+
+void get_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
+{
+	const char *leaf = NULL;
+	int pfd = open_parent_dir_for_path(path, leaf, true);
+	if (pfd < 0) {
+		Mac_memset(finfo, 0, SIZEOF_FInfo);
+		if (fxinfo)
+			Mac_memset(fxinfo, 0, SIZEOF_FXInfo);
+		WriteMacInt16(finfo + fdFlags, DEFAULT_FINDER_FLAGS);
+		WriteMacInt32(finfo + fdLocation, (uint32)-1);
+		return;
+	}
+	get_finfo_at(pfd, leaf, finfo, fxinfo, is_dir);
+	close(pfd);
 }
 
 /*
@@ -284,23 +404,42 @@ void get_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
  *  at the end of daylight saving time does not convert back exactly.
  *  The creation date cannot be set here (and reads as 0).
  */
-void extfs_set_dates(const char *path, uint32_t /*cr_date*/, uint32_t mod_date)
+void extfs_set_dates_at(int parent_fd, const char *leaf, uint32_t /*cr_date*/, uint32_t mod_date)
 {
+	if (parent_fd < 0 || !extfs_unix_component_ok(leaf, true) || mod_date == 0)
+		return;
 	struct stat st;
-	if (mod_date != 0 && stat(path, &st) == 0 && TimeToMacTime(st.st_mtime) != mod_date) {
-		struct utimbuf times;
-		times.actime = st.st_atime;
-		times.modtime = MacTimeToTime(mod_date);
-		if (times.modtime != -1 && utime(path, &times) < 0) {
-			D(bug("utime failed on %s\n", path));
+	if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) == 0 && !S_ISLNK(st.st_mode) &&
+	    TimeToMacTime(st.st_mtime) != mod_date) {
+		struct timespec times[2];
+		times[0].tv_sec = 0;
+		times[0].tv_nsec = UTIME_OMIT;
+		times[1].tv_sec = MacTimeToTime(mod_date);
+		times[1].tv_nsec = 0;
+		if (times[1].tv_sec != -1 && utimensat(parent_fd, leaf, times, AT_SYMLINK_NOFOLLOW) < 0) {
+			D(bug("utimensat failed on %s\n", leaf));
 		}
 	}
 }
 
-void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
+void extfs_set_dates(const char *path, uint32_t cr_date, uint32_t mod_date)
 {
+	const char *leaf = NULL;
+	int pfd = open_parent_dir_for_path(path, leaf, true);
+	if (pfd < 0)
+		return;
+	extfs_set_dates_at(pfd, leaf, cr_date, mod_date);
+	close(pfd);
+}
+
+void set_finfo_at(int parent_fd, const char *leaf, uint32 finfo, uint32 fxinfo, bool is_dir)
+{
+	(void)is_dir;
+	if (parent_fd < 0 || !extfs_unix_component_ok(leaf, false))
+		return;
+
 	// Open Finder info file
-	int fd = open_finf(path, O_RDWR);
+	int fd = open_finf_at(parent_fd, leaf, O_RDWR);
 	if (fd < 0)
 		return;
 
@@ -318,29 +457,72 @@ void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
 	close(fd);
 }
 
+void set_finfo(const char *path, uint32 finfo, uint32 fxinfo, bool is_dir)
+{
+	char helper_path[MAX_PATH_LENGTH];
+	if (!make_helper_path(path, helper_path, sizeof(helper_path), ".finf/", false))
+		return;
+	const char *leaf = NULL;
+	int pfd = open_parent_dir_for_path(path, leaf, false);
+	if (pfd < 0)
+		return;
+	set_finfo_at(pfd, leaf, finfo, fxinfo, is_dir);
+	close(pfd);
+}
+
 
 /*
  *  Resource fork emulation functions
  */
 
-int64_t get_rfork_size(const char *path)
+int64_t get_rfork_size_at(int parent_fd, const char *leaf)
 {
 	// Open resource file
-	int fd = open_rsrc(path, O_RDONLY);
+	int fd = open_rsrc_at(parent_fd, leaf, O_RDONLY);
 	if (fd < 0)
 		return 0;
 
 	// Get size
 	off_t size = lseek(fd, 0, SEEK_END);
-	
+
 	// Close file and return size
 	close(fd);
 	return size < 0 ? 0 : (int64_t)size;
 }
 
+int64_t get_rfork_size(const char *path)
+{
+	char helper_path[MAX_PATH_LENGTH];
+	if (!make_helper_path(path, helper_path, sizeof(helper_path), ".rsrc/", false))
+		return 0;
+	const char *leaf = NULL;
+	int pfd = open_parent_dir_for_path(path, leaf, false);
+	if (pfd < 0)
+		return 0;
+	int64_t size = get_rfork_size_at(pfd, leaf);
+	close(pfd);
+	return size;
+}
+
+int open_rfork_at(int parent_fd, const char *leaf, int flag)
+{
+	return open_rsrc_at(parent_fd, leaf, flag);
+}
+
 int open_rfork(const char *path, int flag)
 {
-	return open_rsrc(path, flag);
+	char helper_path[MAX_PATH_LENGTH];
+	if (!make_helper_path(path, helper_path, sizeof(helper_path), ".rsrc/", false))
+		return -1;
+	const char *leaf = NULL;
+	int pfd = open_parent_dir_for_path(path, leaf, false);
+	if (pfd < 0)
+		return -1;
+	int fd = open_rfork_at(pfd, leaf, flag);
+	const int saved = errno;
+	close(pfd);
+	errno = saved;
+	return fd;
 }
 
 void close_rfork(const char *path, int fd)
@@ -376,48 +558,84 @@ ssize_t extfs_write(int fd, void *buffer, size_t length)
  *  returns false on error (and sets errno)
  */
 
-bool extfs_remove(const char *path)
+bool extfs_remove_at(int parent_fd, const char *leaf)
 {
+	if (parent_fd < 0 || !extfs_unix_component_ok(leaf, false)) {
+		errno = EINVAL;
+		return false;
+	}
 	// Remove target first so failed removals (e.g. non-empty dirs or permission
 	// errors) never destroy FinderInfo/resource-fork helpers.
-	char helper_path[MAX_PATH_LENGTH];
-	if (remove(path) < 0) {
-		if (errno == EISDIR || errno == ENOTEMPTY) {
-			DIR *d = opendir(path);
-			if (d != NULL) {
-				struct dirent *de;
-				while ((de = readdir(d)) != NULL) {
-					if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0 &&
-					    strcmp(de->d_name, ".finf") != 0 && strcmp(de->d_name, ".rsrc") != 0) {
-						closedir(d);
-						errno = ENOTEMPTY;
-						return false;
-					}
-				}
-				closedir(d);
-			}
-			helper_path[0] = 0;
-			strncpy(helper_path, path, MAX_PATH_LENGTH - 1);
-			helper_path[MAX_PATH_LENGTH - 1] = 0;
-			add_path_component(helper_path, ".finf");
-			rmdir(helper_path);
-			helper_path[0] = 0;
-			strncpy(helper_path, path, MAX_PATH_LENGTH - 1);
-			helper_path[MAX_PATH_LENGTH - 1] = 0;
-			add_path_component(helper_path, ".rsrc");
-			rmdir(helper_path);
-			if (rmdir(path) < 0)
-				return false;
-		} else {
+	struct stat st;
+	if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0)
+		return false;
+	if (S_ISDIR(st.st_mode)) {
+		int dir_fd = openat(parent_fd, leaf, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if (dir_fd < 0)
+			return false;
+		int scan_fd = dup(dir_fd);
+		if (scan_fd < 0) {
+			const int saved = errno;
+			close(dir_fd);
+			errno = saved;
 			return false;
 		}
+		DIR *d = fdopendir(scan_fd);
+		if (d == NULL) {
+			const int saved = errno;
+			close(scan_fd);
+			close(dir_fd);
+			errno = saved;
+			return false;
+		}
+		struct dirent *de;
+		while ((de = readdir(d)) != NULL) {
+			if (strcmp(de->d_name, ".") != 0 && strcmp(de->d_name, "..") != 0 &&
+			    strcmp(de->d_name, ".finf") != 0 && strcmp(de->d_name, ".rsrc") != 0) {
+				closedir(d);
+				close(dir_fd);
+				errno = ENOTEMPTY;
+				return false;
+			}
+		}
+		closedir(d);
+		unlinkat(dir_fd, ".finf", AT_REMOVEDIR);
+		unlinkat(dir_fd, ".rsrc", AT_REMOVEDIR);
+		close(dir_fd);
+		if (unlinkat(parent_fd, leaf, AT_REMOVEDIR) < 0)
+			return false;
+	} else {
+		if (unlinkat(parent_fd, leaf, 0) < 0)
+			return false;
 	}
 
-	make_helper_path(path, helper_path, ".finf/", false);
-	remove(helper_path);
-	make_helper_path(path, helper_path, ".rsrc/", false);
-	remove(helper_path);
+	int finf_dir = openat(parent_fd, ".finf", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (finf_dir >= 0) {
+		unlinkat(finf_dir, leaf, 0);
+		close(finf_dir);
+	}
+	int rsrc_dir = openat(parent_fd, ".rsrc", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (rsrc_dir >= 0) {
+		unlinkat(rsrc_dir, leaf, 0);
+		close(rsrc_dir);
+	}
 	return true;
+}
+
+bool extfs_remove(const char *path)
+{
+	char helper_path[MAX_PATH_LENGTH];
+	if (!make_helper_path(path, helper_path, sizeof(helper_path), ".finf/", false))
+		return false;
+	const char *leaf = NULL;
+	int pfd = open_parent_dir_for_path(path, leaf, false);
+	if (pfd < 0)
+		return false;
+	bool ok = extfs_remove_at(pfd, leaf);
+	const int saved = errno;
+	close(pfd);
+	errno = saved;
+	return ok;
 }
 
 
@@ -426,26 +644,68 @@ bool extfs_remove(const char *path)
  *  returns false on error (and sets errno)
  */
 
-bool extfs_rename(const char *old_path, const char *new_path)
+static void rename_helper_at(int old_parent_fd, const char *old_leaf,
+                             int new_parent_fd, const char *new_leaf,
+                             const char *helper_dir)
 {
+	int old_hdir = openat(old_parent_fd, helper_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (old_hdir < 0)
+		return;
+	struct stat st;
+	if (fstatat(old_hdir, old_leaf, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+		int new_hdir = openat(new_parent_fd, helper_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		if (new_hdir < 0 && errno == ENOENT) {
+			if (mkdirat(new_parent_fd, helper_dir, 0777) == 0 || errno == EEXIST)
+				new_hdir = openat(new_parent_fd, helper_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		}
+		if (new_hdir >= 0) {
+			renameat(old_hdir, old_leaf, new_hdir, new_leaf);
+			close(new_hdir);
+		}
+	}
+	close(old_hdir);
+}
+
+bool extfs_rename_at(int old_parent_fd, const char *old_leaf, int new_parent_fd, const char *new_leaf)
+{
+	if (old_parent_fd < 0 || new_parent_fd < 0 ||
+	    !extfs_unix_component_ok(old_leaf, false) ||
+	    !extfs_unix_component_ok(new_leaf, false)) {
+		errno = EINVAL;
+		return false;
+	}
 	// Rename file/directory first so failed renames never orphan/clobber helpers.
-	if (rename(old_path, new_path) < 0)
+	if (renameat(old_parent_fd, old_leaf, new_parent_fd, new_leaf) < 0)
 		return false;
 
-	char old_helper_path[MAX_PATH_LENGTH], new_helper_path[MAX_PATH_LENGTH];
-	make_helper_path(old_path, old_helper_path, ".finf/", false);
-	if (access(old_helper_path, F_OK) == 0) {
-		make_helper_path(new_path, new_helper_path, ".finf/", false);
-		create_helper_dir(new_path, ".finf/");
-		rename(old_helper_path, new_helper_path);
-	}
-	make_helper_path(old_path, old_helper_path, ".rsrc/", false);
-	if (access(old_helper_path, F_OK) == 0) {
-		make_helper_path(new_path, new_helper_path, ".rsrc/", false);
-		create_helper_dir(new_path, ".rsrc/");
-		rename(old_helper_path, new_helper_path);
-	}
+	rename_helper_at(old_parent_fd, old_leaf, new_parent_fd, new_leaf, ".finf");
+	rename_helper_at(old_parent_fd, old_leaf, new_parent_fd, new_leaf, ".rsrc");
 	return true;
+}
+
+bool extfs_rename(const char *old_path, const char *new_path)
+{
+	char helper_path[MAX_PATH_LENGTH];
+	if (!make_helper_path(old_path, helper_path, sizeof(helper_path), ".finf/", false) ||
+	    !make_helper_path(new_path, helper_path, sizeof(helper_path), ".finf/", false))
+		return false;
+	const char *old_leaf = NULL, *new_leaf = NULL;
+	int old_pfd = open_parent_dir_for_path(old_path, old_leaf, false);
+	if (old_pfd < 0)
+		return false;
+	int new_pfd = open_parent_dir_for_path(new_path, new_leaf, false);
+	if (new_pfd < 0) {
+		const int saved = errno;
+		close(old_pfd);
+		errno = saved;
+		return false;
+	}
+	bool ok = extfs_rename_at(old_pfd, old_leaf, new_pfd, new_leaf);
+	const int saved = errno;
+	close(new_pfd);
+	close(old_pfd);
+	errno = saved;
+	return ok;
 }
 
 

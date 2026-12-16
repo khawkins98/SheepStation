@@ -84,7 +84,6 @@ def extract_catalog_sources(source):
         'static bool extfs_delete_record_ok(',
         'static bool extfs_delete_volume_current(',
         'static int16 extfs_delete_check_open(',
-        'static int extfs_delete_entry_stat(',
         'static int16 fs_delete(',
         'static int16 fs_rename(',
         'static int16 fs_cat_move(',
@@ -95,6 +94,19 @@ def extract_catalog_sources(source):
         'int16 ExtFSHFS(',
     ]
     optional_signatures = [
+        'static bool extfs_raw_mac_component_ok(',
+        'static bool extfs_guest_component_ok(',
+        'static bool extfs_host_component_ok(',
+        'static const char *extfs_item_host_root(',
+        'static int extfs_open_dir_anchored(',
+        'static int extfs_open_parent_anchored(',
+        'static int extfs_open_strict_parent_anchored(',
+        'static uint32 get_creation_time_at(',
+        'static inline void extfs_handle_bump_gen(',
+        'static uint32 extfs_handle_alloc(',
+        'static int extfs_handle_lookup(',
+        'static bool extfs_handle_close(',
+        'static void extfs_handle_table_reset(',
         'static std::string extfs_fold_mac_name(',
         'static uint32 extfs_fnv1a_32(',
         'static void extfs_index_attach_parent(',
@@ -142,7 +154,7 @@ def extract_catalog_sources(source):
     for sig in optional_signatures:
         if sig in source:
             chunks.append(extract_fn(source, sig))
-    for struct_sig in ('struct ExtfsVmHoldGuard {', 'struct ExtFSDirCache {'):
+    for struct_sig in ('struct ExtfsVmHoldGuard {', 'struct ExtFSDirCache {', 'struct crtimebuf {'):
         for m in re.finditer(r'^' + re.escape(struct_sig), source, re.M):
             chunks.append((m.start(), source[m.start():block(source, m.start())] + ';'))
     chunks.sort()
@@ -188,6 +200,12 @@ def extract_catalog_sources(source):
             'static std::unordered_map<FSItem *, std::unordered_map<std::string, FSItem *> > g_host_child_index;',
             'static std::unordered_map<FSItem *, std::unordered_map<std::string, FSItem *> > g_guest_child_index;',
             'static std::unordered_map<FSItem *, ExtFSDirCache> g_dir_cache;',
+        ])
+    if 'g_extfs_handles' in source:
+        state_lines.extend([
+            'static constexpr uint32 EXTFS_MAX_OPEN_HANDLES = 1024u;',
+            'struct ExtFSHandleSlot { int fd; uint32 cnid; uint32 generation; bool in_use; bool is_pseudo_rfork; };',
+            'static ExtFSHandleSlot g_extfs_handles[EXTFS_MAX_OPEN_HANDLES] = {};',
         ])
     enum_start = source.index('enum {\n\tfsCommProcStub')
     enum_text = source[enum_start:source.index('};', enum_start) + 2]
@@ -278,6 +296,7 @@ static struct { int host_path_class(const char *, const char *) { return 0; } } 
 static void save_trace_field(const char *, int64_t, int64_t = 0, int64_t = 0, int64_t = 0) {}
 void ss_extfs_note_handle_open(void) {}
 void ss_extfs_note_handle_close(void) {}
+void ss_extfs_reset_open_handles(void) {}
 
 const char *host_encoding_to_macroman(const char *s) { return s; }
 const char *macroman_to_host_encoding(const char *s) { return s; }
@@ -298,6 +317,14 @@ void extfs_set_dates(const char *, uint32, uint32) {}
 int64_t get_rfork_size(const char *) { return 0; }
 int open_rfork(const char *, int) { return -1; }
 void close_rfork(const char *, int) {}
+void get_finfo_at(int, const char *, uint32 finfo, uint32 fxinfo, bool) {
+    for (uint32 i = 0; i < 16; ++i) WriteMacInt8(finfo + i, 0);
+    if (fxinfo) for (uint32 i = 0; i < 16; ++i) WriteMacInt8(fxinfo + i, 0);
+}
+void set_finfo_at(int, const char *, uint32, uint32, bool) {}
+void extfs_set_dates_at(int, const char *, uint32, uint32) {}
+int64_t get_rfork_size_at(int, const char *) { return 0; }
+int open_rfork_at(int, const char *, int) { errno = ENOTSUP; return -1; }
 ssize_t extfs_read(int fd, void *buf, size_t len) { return read(fd, buf, len); }
 ssize_t extfs_write(int fd, void *buf, size_t len) { return write(fd, buf, len); }
 bool extfs_remove(const char *p) {
@@ -305,7 +332,18 @@ bool extfs_remove(const char *p) {
     if (errno == EISDIR || errno == ENOTEMPTY) return rmdir(p) == 0;
     return false;
 }
+bool extfs_remove_at(int parent_fd, const char *leaf) {
+    struct stat st;
+    if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0)
+        return false;
+    if (S_ISDIR(st.st_mode))
+        return unlinkat(parent_fd, leaf, AT_REMOVEDIR) == 0;
+    return unlinkat(parent_fd, leaf, 0) == 0;
+}
 bool extfs_rename(const char *o, const char *n) { return rename(o, n) == 0; }
+bool extfs_rename_at(int old_parent_fd, const char *old_leaf, int new_parent_fd, const char *new_leaf) {
+    return renameat(old_parent_fd, old_leaf, new_parent_fd, new_leaf) == 0;
+}
 
 struct M68kRegisters { uint32 d[8] = {}, a[8] = {}; };
 static void Execute68k(uint32 pc, M68kRegisters *r);
@@ -888,6 +926,7 @@ int main(int argc, char **argv)
                 cur = nxt;
             }
             first_fs_item = last_fs_item = nullptr;
+            extfs_handle_table_reset();
             g_mount_roots.clear();
             g_mount_open_handles.clear();
             g_open_fcb_mount.clear();
