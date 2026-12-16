@@ -24767,6 +24767,8 @@ static bool mmio_region_has_no_contained_child(int region, uint32_t base,
 		MMIORegionStats other_stats;
 		if (!MMIOBusGetStats(i, other_name, &other_base, &other_size, &other_stats))
 			break;
+		if (!MMIOBusRegionIsActive(i))
+			continue;
 		const uint64_t other_end = (uint64_t)other_base + other_size;
 		if (other_base < end && other_end > base && other_size <= size)
 			return false;
@@ -27030,12 +27032,27 @@ static void mmio_thunk_selftest_ati_bar2_direct(void)
 	const uint32_t bar2_base = 0x88000000u;
 	const uint32_t bar2_size = 0x00004000u;
 	struct mmio_ati_selftest_state st = {};
+	struct mmio_ati_selftest_state child_st = {};
+	const MMIODevice ata_dev = {
+		"dev-ata", 0, mmio_selftest_read, mmio_selftest_write, 0
+	};
 	const MMIODevice ati_dev = {
 		"ati-rage128-bar2-census", &st,
 		mmio_ati_selftest_read, mmio_ati_selftest_write, 0
 	};
+	const MMIODevice child_dev = {
+		"ati-bar2-child", nullptr,
+		mmio_ati_selftest_read, mmio_ati_selftest_write, 0
+	};
+	MMIOBusReset();
+	if (!MMIOBusRegister(mmio_selftest_base, 0x1000, MMIO_TRAPPED, &ata_dev))
+		BAR2_FAIL("MMIOBusRegister dev-ata");
 	if (!MMIOBusRegister(bar2_base, bar2_size, MMIO_TRAPPED_SPARSE, &ati_dev))
 		BAR2_FAIL("MMIOBusRegister ati-rage128-bar2-census");
+	const int child_slot = MMIOBusReserveSparse(bar2_base + 0x1000u, 0x100u, &child_dev);
+	if (child_slot < 0)
+		BAR2_FAIL("child MMIOBusReserveSparse");
+	MMIOBusActivate();
 	struct ScopedConsumer {
 		ScopedConsumer() { ns_device_access_pc_16b_consumer_acquire(); }
 		~ScopedConsumer() { ns_device_access_pc_16b_consumer_release(); }
@@ -27222,11 +27239,6 @@ static void mmio_thunk_selftest_ati_bar2_direct(void)
 
 	/* 5. Contained-child region must invalidate armed direct guard and block re-arm. */
 	{
-		struct mmio_ati_selftest_state child_st = {};
-		const MMIODevice child_dev = {
-			"ati-bar2-child", &child_st,
-			mmio_ati_selftest_read, mmio_ati_selftest_write, 0
-		};
 		s_jit_mmio_fast_dispatch = 1;
 		mmio_site_id_mode = 1;
 		mmio_site_direct_mode = 1;
@@ -27260,20 +27272,19 @@ static void mmio_thunk_selftest_ati_bar2_direct(void)
 		const struct mmio_site_direct_entry *dc = ec ? &mmio_site_direct[ec - mmio_sites] : NULL;
 		if (!dc || !dc->armed)
 			BAR2_FAIL("child pre-register did not arm");
-		if (!MMIOBusRegister(bar2_base + 0x1000u, 0x100u, MMIO_TRAPPED_SPARSE, &child_dev))
-			BAR2_FAIL("child MMIOBusRegister");
+		if (!MMIOBusSetReservedActive(child_slot, true, &child_st))
+			BAR2_FAIL("child MMIOBusSetReservedActive(true)");
 		/* Accessing child must route to child_dev, disarm outer BAR2, and stay disarmed. */
 		(void)fn_c(bar2_base + 0x1000u, ram_base);
 		(void)fn_c(bar2_base + 0x07b8u, ram_base);
 		if (child_st.reads != 1u || dc->armed)
 			BAR2_FAIL("child invalidation failed child_reads=%u armed=%d",
 			          child_st.reads, (int)dc->armed);
-		if (!MMIOBusUnregisterLast(&child_dev))
-			BAR2_FAIL("child MMIOBusUnregisterLast");
+		if (!MMIOBusSetReservedActive(child_slot, false, nullptr))
+			BAR2_FAIL("child MMIOBusSetReservedActive(false)");
 	}
 
-	if (!MMIOBusUnregisterLast(&ati_dev))
-		BAR2_FAIL("ati MMIOBusUnregisterLast");
+	MMIOBusReset();
 	mmio_patch_raw_load = saved_raw;
 	mmio_site_census_mode = saved_census;
 	mmio_site_direct_mode = saved_direct;

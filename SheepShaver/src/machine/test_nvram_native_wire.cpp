@@ -145,6 +145,7 @@ static void run(unsigned mode) {
         static const MMIODevice inert={"retained-range-fixture",nullptr,idle_read,idle_write,nullptr};
         for(unsigned i=0;i<16;++i) CHECK(MMIOBusRegister(ranges[i][0],ranges[i][1],
             i==4||i==5||i==9?MMIO_TRAPPED_SPARSE:MMIO_TRAPPED,&inert));
+        CHECK(bank_checkpoint_reserve_mmio());
         MMIOBusActivate();
     } else {
         mem=mmap(nullptr,0x1000000,PROT_READ|PROT_WRITE,MAP_ANON|MAP_PRIVATE,-1,0);CHECK(mem!=MAP_FAILED);
