@@ -20,6 +20,8 @@ export interface Sdl3WindowFrame {
   height: number;
   position_valid: boolean;
   fullscreen: boolean;
+  display_width?: number | null;
+  display_height?: number | null;
 }
 
 export interface DisplayResizeSnapshot {

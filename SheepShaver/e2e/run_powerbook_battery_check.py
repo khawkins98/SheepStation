@@ -187,7 +187,13 @@ def _close_finder_windows(vnc: Vnc, dump_dir: Path, timeout: float = 30.0) -> No
     deadline = time.monotonic() + timeout
     cse_streak = 0
     while time.monotonic() < deadline:
-        snap = uidump.snapshot(dump_dir, timeout=6.0)
+        snap_timeout = min(12.0, max(1.0, deadline - time.monotonic()))
+        try:
+            snap = uidump.snapshot(dump_dir, timeout=snap_timeout)
+        except TimeoutError:
+            # Brief WaitNextEvent pauses during window close zoom or app exit can exceed 6s.
+            time.sleep(0.5)
+            continue
         uidump.sync_guest_geometry(vnc, snap)
         proc = snap.foreground_process
         front_name = (proc.name if proc is not None else snap.raw.get("frontApp")) or ""
@@ -201,8 +207,9 @@ def _close_finder_windows(vnc: Vnc, dump_dir: Path, timeout: float = 30.0) -> No
             continue
         cse_streak = 0
         if front_name != "Finder":
-            # An app window is frontmost (e.g. Energy Saver / ASP); close or focus Desktop.
-            vnc.key("super-w")
+            # Quit Apple System Profiler rather than closing only its window so it never
+            # stalls a subsequent Finder Special -> Restart waiting on an idle app.
+            vnc.key("super-q" if front_name == "Apple System Profiler" else "super-w")
             time.sleep(0.5)
             continue
         visible = [
@@ -293,22 +300,45 @@ def _inspect_panels(vnc: Vnc, proc: runner.Runner, dump_dir: Path, work_dir: Pat
         raise AssertionError("Apple System Profiler window never appeared within 45s")
     print(f"[PANELS] ASP appeared in {time.monotonic() - asp_started:.1f}s", flush=True)
     # Give ASP time to complete its Hardware/Network/ATA/ATAPI overview scan cleanly,
-    # then issue one single long uidump.snapshot so no overlapping ns_ui.req races occur.
+    # ensure ASP itself is frontmost (not a periodic Control Strip Extension poll),
+    # capture its verified screenshot, then quit before closing Finder windows.
     time.sleep(8.0)
-    asp_snap = uidump.snapshot(dump_dir, timeout=30.0)
-    time.sleep(4.0)
-    vnc.capture(str(work_dir / "apple-system-profiler.png"))
-    asp_texts = [
-        item.text for w in asp_snap.windows for item in getattr(w, "items", ()) if getattr(item, "text", None)
-    ]
-    print(
-        f"[PANELS] ASP front={(asp_snap.foreground_process.name if asp_snap.foreground_process else asp_snap.raw.get('frontApp'))!r} "
-        f"windows={[w.title for w in asp_snap.windows]} items={len(asp_texts)}",
-        flush=True,
-    )
-    # Quit Apple System Profiler cleanly
-    vnc.key("super-q")
-    time.sleep(1.5)
+    asp_quit_dl = time.monotonic() + 25.0
+    asp_captured = False
+    while time.monotonic() < asp_quit_dl:
+        try:
+            asp_snap = uidump.snapshot(dump_dir, timeout=15.0)
+        except TimeoutError:
+            time.sleep(0.5)
+            continue
+        uidump.sync_guest_geometry(vnc, asp_snap)
+        proc_info = asp_snap.foreground_process
+        front_name = (proc_info.name if proc_info is not None else asp_snap.raw.get("frontApp")) or ""
+        asp_win = next((w for w in asp_snap.windows if "Apple System Profiler" in w.title and w.visible), None)
+        if front_name == "Apple System Profiler" and asp_win is not None:
+            if not asp_captured:
+                vnc.capture(str(work_dir / "apple-system-profiler.png"))
+                asp_texts = [
+                    item.text for w in asp_snap.windows for item in getattr(w, "items", ()) if getattr(item, "text", None)
+                ]
+                print(
+                    f"[PANELS] ASP front={front_name!r} "
+                    f"windows={[w.title for w in asp_snap.windows]} items={len(asp_texts)}",
+                    flush=True,
+                )
+                asp_captured = True
+            vnc.key("super-q")
+            time.sleep(1.0)
+        elif asp_win is not None:
+            sb = asp_win.struct_bounds
+            vnc.click(sb.left + min(80, max(20, (sb.right - sb.left) // 2)), sb.top + 10, settle=0.4)
+        elif asp_captured and front_name != "Apple System Profiler":
+            break
+        else:
+            # Wait briefly across transient background polls (e.g. Control Strip Extension)
+            # where ASP's window is omitted from that frame's foreground snapshot.
+            time.sleep(0.4)
+    assert asp_captured, "Apple System Profiler did not become frontmost before quit/capture"
     _close_finder_windows(vnc, dump_dir, timeout=30.0)
 
 
@@ -408,11 +438,52 @@ def _run_laptop(source_disk: Path, work_dir: Path, *, skip_apps: bool) -> None:
                 _inspect_panels(vnc, proc, dump_dir, lat_dir, vol_name)
 
             # 5. Authentic same-PID Finder Special -> Restart
-            _close_finder_windows(vnc, dump_dir, timeout=30.0)
-            snap_r = uidump.snapshot(dump_dir, timeout=10.0)
-            uidump.sync_guest_geometry(vnc, snap_r)
-            menus.select_menu(None, "Special", "Restart", vnc=vnc, snapshot=snap_r, allow_shortcut=False)
-            print("[RESTART] Issued Special -> Restart; awaiting [READY] #2...", flush=True)
+            restart_deadline = time.monotonic() + 90.0
+            reset_acked = False
+            while time.monotonic() < restart_deadline:
+                _close_finder_windows(vnc, dump_dir, timeout=30.0)
+                snap_r = uidump.snapshot(dump_dir, timeout=10.0)
+                uidump.sync_guest_geometry(vnc, snap_r)
+                front_r = snap_r.front_window()
+                if snap_r.modal_active or (front_r is not None and front_r.is_dialog):
+                    _dismiss_modal_if_present(vnc, dump_dir, lat_dir, "restart-modal")
+                    continue
+                if not hilite.finder_authenticated(snap_r):
+                    vnc.click(580, 415, settle=0.4)
+                    continue
+                # usb_host_mouse_refresh_absolute damps corrections below ~9 px into a 0 px
+                # deadband under Mac OS 9's ~4.24 units/px scaling: pre-park at y=0 with 2.0s
+                # settle so a long desktop move (y~415 -> 0) lands squarely inside the 20 px
+                # Special title (y=0..9), and aim at the lower half of Restart's 16 px cell
+                # (y~125 in 113..128) after visual review so downward shortfall never drops
+                # into Sleep (<=112).
+                special_menu = snap_r.menu_bar.menu("Special")
+                title_x = (
+                    (special_menu.left + special_menu.title_right) // 2
+                    if special_menu is not None and special_menu.title_right > special_menu.left
+                    else 247
+                )
+                vnc.move(title_x, 0, settle=2.0)
+
+                def _restart_row_lower(path: str, menu: uidump.Menu, item: uidump.MenuItem) -> tuple[int, int, int, int]:
+                    left, _top, right, bottom = menus.locate_menu_item_bounds(path, menu, item)
+                    return (left, bottom, right, bottom + 2)
+
+                menus.select_menu(
+                    None, "Special", "Restart", vnc=vnc, snapshot=snap_r,
+                    allow_shortcut=False, settle=2.5, review=_restart_row_lower,
+                )
+                print("[RESTART] Issued Special -> Restart; awaiting PMU RESET...", flush=True)
+                ack_dl = min(time.monotonic() + 25.0, restart_deadline)
+                while time.monotonic() < ack_dl:
+                    if "[PMU] authentic guest RESET acknowledged" in proc.log_text():
+                        reset_acked = True
+                        break
+                    time.sleep(0.25)
+                if reset_acked:
+                    break
+            assert reset_acked, "Special -> Restart did not trigger [PMU] authentic guest RESET acknowledged"
+            print("[RESTART] Awaiting [READY] #2...", flush=True)
             _wait_for_ready_count(proc, 2, timeout=120.0)
             log2 = proc.log_text()
             assert "[PMU] authentic guest RESET acknowledged" in log2, (

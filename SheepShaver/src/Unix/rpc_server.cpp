@@ -153,7 +153,7 @@ extern void SDLVideoRecordAbsoluteMotionTrace(int target_x, int target_y);
 extern uint64_t ns_sdl3_present_frame_count(void);
 extern bool SDLVideoRequestWindowVisible(bool visible);
 extern bool SDLVideoSetManagedTitle(const char *title);
-extern bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen);
+extern bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen, int *display_w, int *display_h);
 extern bool SDLVideoSetWindowFrame(int x, int y, int w, int h, bool set_pos);
 extern bool SDLVideoSetFullscreen(int want);
 extern bool SDLVideoSetSeamless(int want);
@@ -619,17 +619,19 @@ static int ns_rpc_handle_set_window_title(rpc_connection_t *conn) {
 static int ns_rpc_handle_get_window_frame(rpc_connection_t *conn) {
 	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
-	int x = 0, y = 0, w = 0, h = 0;
+	int x = 0, y = 0, w = 0, h = 0, dw = 0, dh = 0;
 	bool position_valid = false, fullscreen = false;
-	if (!SDLVideoGetWindowFrame(&x, &y, &w, &h, &position_valid, &fullscreen))
+	if (!SDLVideoGetWindowFrame(&x, &y, &w, &h, &position_valid, &fullscreen, &dw, &dh))
 		return RPC_ERROR_GENERIC;
-	char buf[256];
+	char buf[320];
 	snprintf(buf, sizeof(buf),
 	         "{\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,"
-	         "\"position_valid\":%s,\"fullscreen\":%s}",
+	         "\"position_valid\":%s,\"fullscreen\":%s,"
+	         "\"display_width\":%d,\"display_height\":%d}",
 	         x, y, w, h,
 	         position_valid ? "true" : "false",
-	         fullscreen ? "true" : "false");
+	         fullscreen ? "true" : "false",
+	         dw, dh);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 }
 

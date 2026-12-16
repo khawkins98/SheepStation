@@ -1950,10 +1950,13 @@ e2e-smoke-tour:
 # block and no modal alert in UIDUMP. Copied evidence rigs booted it on the 9.2.1-era
 # heavy-ata-aim-addbus recipe instead, which ss-slot-boot.sh now refuses on 9.2.2 media.
 .PHONY: e2e-nvram e2e-powerbook
+NVRAM_APP_BUNDLE_BIN = $(abspath $(SILICONSHEEP_DIR)/src-tauri/target/release/bundle/macos/SheepStation.app/Contents/MacOS/SheepStation)
+NVRAM_APP_ARG = $(if $(filter --app --app=%,$(NVRAM_ARGS)),,--app "$(NVRAM_APP_BUNDLE_BIN)")
 e2e-nvram: build-ss e2e/.venv/.installed
 	@test -n "$(SYSTEM)" || { echo "usage: make e2e-nvram SYSTEM=<installed 9.2.2 disk> [NVRAM_ARGS=...]"; exit 2; }
+	cd $(SILICONSHEEP_DIR) && pnpm build:ui-test:app && pnpm vite:build
 	$(NVRAM_CREATOR_BUILD)
-	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)) && bash ../tools/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)
+	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)) && bash ../tools/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)
 
 # PowerBook3,2 (via-pmu + host battery) + PowerMac3,1 (desktop) Mac OS 9.2.2 verification.
 e2e-powerbook: build-ss e2e/.venv/.installed

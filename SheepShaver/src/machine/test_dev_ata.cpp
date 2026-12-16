@@ -2079,6 +2079,52 @@ int main()
 		unlink(img_path);
 	}
 
+	// =====================================================================
+	// RECALIBRATE (0x10..0x1F): accepted on fixed disk, aborted on ATAPI CD.
+	// =====================================================================
+	{
+		fresh(0);
+		AtaSetPowerCmds(&dev, true);
+		g_irq_edges = 0; g_irq_level = false;
+		AtaBindIRQOutput(&dev, irq_edge, NULL);
+		wb(ATA_REG_DEVCTRL, 0);
+		int irqs_before = g_irq_edges;
+		wb(ATA_REG_DEVICE, ATA_DEV_LBA);
+		wb(ATA_REG_COMMAND, ATA_CMD_RECALIBRATE);
+		CHECK(g_irq_level && g_irq_edges == irqs_before + 1);
+		CHECK(rb(ATA_REG_STATUS) == (ATA_SR_DRDY | ATA_SR_DSC));
+		CHECK(!g_irq_level && g_irq_edges == irqs_before + 2);
+		CHECK(rb(ATA_REG_ERROR) == 0);
+		CHECK(dev.cur_cmd == 0);
+		CHECK(dev.bad_cmds == 0 && dev.aborts == 0);
+
+		irqs_before = g_irq_edges;
+		wb(ATA_REG_COMMAND, (uint8_t)(ATA_CMD_RECALIBRATE | 0x0Fu));
+		CHECK(g_irq_level && g_irq_edges == irqs_before + 1);
+		CHECK(rb(ATA_REG_STATUS) == (ATA_SR_DRDY | ATA_SR_DSC));
+		CHECK(!g_irq_level && g_irq_edges == irqs_before + 2);
+		CHECK(rb(ATA_REG_ERROR) == 0);
+		CHECK(dev.bad_cmds == 0 && dev.aborts == 0);
+
+		// Respect SLEEP state: RECALIBRATE aborts while disk is asleep.
+		wb(ATA_REG_COMMAND, ATA_CMD_SLEEP);
+		(void)rb(ATA_REG_STATUS);
+		wb(ATA_REG_COMMAND, ATA_CMD_RECALIBRATE);
+		CHECK((rb(ATA_REG_STATUS) & ATA_SR_ERR) != 0);
+		CHECK(rb(ATA_REG_ERROR) == ATA_ER_ABRT);
+		CHECK(dev.pm_sleep_aborts == 1 && dev.aborts == 1);
+
+		fresh(0);
+		memset(g_cd_img, 0, sizeof(g_cd_img));
+		AtapiBackend cd = { NULL, cd_read, 2 };
+		AtaBindAtapiBackend(&dev, &cd);
+		wb(ATA_REG_DEVICE, 0);
+		wb(ATA_REG_COMMAND, ATA_CMD_RECALIBRATE);
+		CHECK((rb(ATA_REG_STATUS) & ATA_SR_ERR) != 0);
+		CHECK(rb(ATA_REG_ERROR) == ATA_ER_ABRT);
+		CHECK(dev.bad_cmds == 1 && dev.aborts == 1);
+	}
+
 	printf("test_dev_ata: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }

@@ -129,6 +129,7 @@
 #define ATA_DC_NIEN  0x02u   // interrupt disable
 
 // Commands.
+#define ATA_CMD_RECALIBRATE    0x10u   // 0x10..0x1F (ATA-1..4 WIN_RECAL, HD only)
 #define ATA_CMD_READ_SECTORS   0x20u
 #define ATA_CMD_WRITE_SECTORS  0x30u
 #define ATA_CMD_READ_DMA        0xC8u

@@ -165,6 +165,8 @@ export interface WindowFrame {
   height: number;
   position_valid: boolean;
   fullscreen: boolean;
+  display_width?: number | null;
+  display_height?: number | null;
 }
 
 export type Sdl3ConsoleEvent =
