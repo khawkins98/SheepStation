@@ -445,14 +445,16 @@ int main()
 	struct StressShared {
 		int slot;
 		ReservedCtx *ctx;
+		volatile int readers_ready;
 		volatile int stop;
 		uint64_t dense_failures;
 		uint64_t strict_reads;
 		uint64_t in_range_true;
 	};
-	StressShared stress = { rslot, &rctx, 0, 0, 0, 0 };
+	StressShared stress = { rslot, &rctx, 0, 0, 0, 0, 0 };
 	auto stress_reader = [](void *arg) -> void * {
 		StressShared *s = (StressShared *)arg;
+		__atomic_add_fetch(&s->readers_ready, 1, __ATOMIC_RELEASE);
 		while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) {
 			(void)MMIOBusInRange(0xFF004000u);
 			if (MMIOBusInRange(0xFF004000u))
@@ -476,6 +478,13 @@ int main()
 	pthread_t readers[2];
 	for (int t = 0; t < 2; ++t)
 		CHECK(pthread_create(&readers[t], NULL, stress_reader, &stress) == 0);
+	while (__atomic_load_n(&stress.readers_ready, __ATOMIC_ACQUIRE) < 2)
+		usleep(100);
+	CHECK(MMIOBusSetReservedActive(rslot, true, &rctx));
+	while (__atomic_load_n(&stress.in_range_true, __ATOMIC_ACQUIRE) == 0 ||
+	       __atomic_load_n(&stress.strict_reads, __ATOMIC_ACQUIRE) == 0)
+		usleep(100);
+	CHECK(MMIOBusSetReservedActive(rslot, false, nullptr));
 	for (int iter = 0; iter < 500; ++iter) {
 		CHECK(MMIOBusSetReservedActive(rslot, true, &rctx));
 		CHECK(count_regions() == inv_regions && mmio_sparse_count == inv_sparse &&
@@ -486,7 +495,7 @@ int main()
 	for (int t = 0; t < 2; ++t)
 		CHECK(pthread_join(readers[t], NULL) == 0);
 	CHECK(stress.dense_failures == 0);
-	CHECK(stress.in_range_true > 0 || stress.strict_reads > 0);
+	CHECK(stress.in_range_true > 0 && stress.strict_reads > 0);
 	CHECK(!MMIOBusInRange(0xFF004000u));
 	CHECK(MMIOBusSpanIntersects(0xF3000000u, 0x100u));
 
