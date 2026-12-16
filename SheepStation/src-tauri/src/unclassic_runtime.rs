@@ -52,6 +52,14 @@ struct RuntimeStamp {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RuntimeInstallProgress {
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RuntimeStatus {
     pub available: bool,
     pub managed_installed: bool,
@@ -387,6 +395,15 @@ pub fn install_unclassic_runtime_with(
     install_root: &Path,
     allow_loopback_http: bool,
 ) -> Result<(), String> {
+    install_unclassic_runtime_with_progress(manifest, install_root, allow_loopback_http, |_| {})
+}
+
+pub fn install_unclassic_runtime_with_progress<F: FnMut(RuntimeInstallProgress)>(
+    manifest: &RuntimeManifest,
+    install_root: &Path,
+    allow_loopback_http: bool,
+    mut on_progress: F,
+) -> Result<(), String> {
     let _guard = runtime_install_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -436,6 +453,11 @@ pub fn install_unclassic_runtime_with(
     let _staging_cleanup = StagingDirGuard(staging_dir.clone());
 
     let archive_path = staging_dir.join("runtime.tar.gz");
+    on_progress(RuntimeInstallProgress {
+        phase: "downloading".into(),
+        downloaded_bytes: 0,
+        total_bytes: target.bytes,
+    });
     let mut curl = std::process::Command::new("/usr/bin/curl");
     curl.env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -467,9 +489,10 @@ pub fn install_unclassic_runtime_with(
         .spawn()
         .map_err(|e| format!("Could not launch curl to download UnClassic runtime: {e}"))?;
 
-    let actual_sha = {
+    let (actual_sha, downloaded_bytes) = {
         use sha2::{Digest, Sha256};
         use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
 
         let mut stdout = curl_child
             .stdout
@@ -487,6 +510,8 @@ pub fn install_unclassic_runtime_with(
             .map_err(|e| format!("Could not create temporary runtime archive: {e}"))?;
         let mut hasher = Sha256::new();
         let mut total_bytes: u64 = 0;
+        let mut last_reported_bytes: u64 = 0;
+        let mut last_reported_at = Instant::now();
         let mut buf = [0u8; 65536];
         let mut overflowed = false;
         loop {
@@ -506,6 +531,17 @@ pub fn install_unclassic_runtime_with(
                 .write_all(&buf[..n])
                 .map_err(|e| format!("Failed writing UnClassic runtime archive: {e}"))?;
             hasher.update(&buf[..n]);
+            if total_bytes.saturating_sub(last_reported_bytes) >= 2 * 1024 * 1024
+                || last_reported_at.elapsed() >= Duration::from_millis(100)
+            {
+                on_progress(RuntimeInstallProgress {
+                    phase: "downloading".into(),
+                    downloaded_bytes: total_bytes,
+                    total_bytes: target.bytes,
+                });
+                last_reported_bytes = total_bytes;
+                last_reported_at = Instant::now();
+            }
         }
         drop(out_file);
         drop(stdout);
@@ -530,8 +566,14 @@ pub fn install_unclassic_runtime_with(
             use std::fmt::Write as _;
             let _ = write!(&mut hex, "{byte:02x}");
         }
-        hex
+        (hex, total_bytes)
     };
+    let final_total = target.bytes.max(downloaded_bytes);
+    on_progress(RuntimeInstallProgress {
+        phase: "verifying".into(),
+        downloaded_bytes,
+        total_bytes: final_total,
+    });
     if !actual_sha.eq_ignore_ascii_case(target.sha256.trim()) {
         return Err(format!(
             "Downloaded UnClassic runtime failed SHA-256 verification (expected {}, got {actual_sha}).",
@@ -552,6 +594,11 @@ pub fn install_unclassic_runtime_with(
     }
     validate_runtime_tar_listing(&String::from_utf8_lossy(&list_out.stdout))?;
 
+    on_progress(RuntimeInstallProgress {
+        phase: "extracting".into(),
+        downloaded_bytes,
+        total_bytes: final_total,
+    });
     let extracted_dir = staging_dir.join("extracted");
     std::fs::create_dir_all(&extracted_dir)
         .map_err(|e| format!("Could not create UnClassic extract folder: {e}"))?;
@@ -616,11 +663,13 @@ pub fn install_unclassic_runtime_with(
     Ok(())
 }
 
-pub fn install_unclassic_runtime() -> Result<(), String> {
+pub fn install_unclassic_runtime_with_reporter<F: FnMut(RuntimeInstallProgress)>(
+    on_progress: F,
+) -> Result<(), String> {
     let manifest = load_bundled_runtime_manifest()?;
     let install_root = managed_runtime_dir()
         .ok_or_else(|| "Could not determine SheepStation's Application Support folder.".to_string())?;
-    install_unclassic_runtime_with(&manifest, &install_root, false)
+    install_unclassic_runtime_with_progress(&manifest, &install_root, false, on_progress)
 }
 
 pub fn remove_unclassic_runtime_in(install_root: &Path) -> Result<(), String> {
@@ -761,9 +810,16 @@ mod tests {
         assert!(install_unclassic_runtime_with(&manifest, &install_root, true).is_err());
         assert!(!managed_runtime_valid_in(&install_root));
 
-        // 2. Correct SHA-256 installs cleanly with stamp.json and GPL notice.
+        // 2. Correct SHA-256 installs cleanly with progress events, stamp.json, and GPL notice.
         manifest.targets.get_mut("aarch64-macos").unwrap().sha256 = good_sha;
-        install_unclassic_runtime_with(&manifest, &install_root, true).unwrap();
+        let mut seen = Vec::new();
+        install_unclassic_runtime_with_progress(&manifest, &install_root, true, |p| seen.push(p))
+            .unwrap();
+        let phases: Vec<&str> = seen.iter().map(|p| p.phase.as_str()).collect();
+        assert!(phases.contains(&"downloading"));
+        assert!(phases.contains(&"verifying"));
+        assert!(phases.contains(&"extracting"));
+        assert_eq!(seen.last().unwrap().downloaded_bytes, tgz_bytes.len() as u64);
         assert!(managed_runtime_valid_in(&install_root));
         assert!(install_root.join("stamp.json").is_file());
         let st_info = runtime_status_with(Some(&install_root), Some(&manifest));

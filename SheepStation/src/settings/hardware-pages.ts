@@ -11,6 +11,7 @@ import { currentSystemArchitecture } from "./system-architecture.ts";
 import { renderMachineTypeControl } from "./machine-type.ts";
 import { getPref, getPrefs } from "./prefs-cache.ts";
 import { renderGuestToolsGroup, renderSettingsSectionContent, renderWritableVolumesGroup, type SettingsRenderContext } from "./sections.ts";
+import { renderUnclassic } from "./unclassic.ts";
 
 function parseExtfsRootSpec(spec: string): { label: string; path: string; readOnly: boolean } | null {
   let rest = spec.trim();
@@ -41,30 +42,38 @@ function isUnclassicEligible(vm: VmProfile): boolean {
     && currentSystemArchitecture(vm) !== "newclassic";
 }
 
-function renderUnclassicSetting(vm: VmProfile, running: boolean, runtimeAvailable: boolean | null | undefined): string {
+function renderUnclassicPage(vm: VmProfile, running: boolean, context: SettingsRenderContext): string {
   const locked = running ? "disabled" : "";
   const eligible = isUnclassicEligible(vm);
+  const runtimeAvailable = context.unclassicView?.status
+    ? context.unclassicView.status.available
+    : context.unclassicRuntimeAvailable;
+  const runtimeSection = context.unclassicView ? renderUnclassic(context.unclassicView) : "";
+
+  let perMacControl = "";
   if (vm.unclassic || (eligible && runtimeAvailable === true)) {
     const enabled = Boolean(vm.unclassic?.enabled);
-    return `<div class="form-group">
-        <label for="setting-unclassic">UnClassic</label>
-        <select class="input" id="setting-unclassic" aria-describedby="unclassic-help" ${locked}>
-          <option value="on" ${enabled ? "selected" : ""}>On</option>
-          <option value="off" ${enabled ? "" : "selected"}>Off</option>
-        </select>
-        <p class="ss-text-muted" id="unclassic-help">${running ? "Shut down this Mac to change UnClassic." : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and app choices."} UnClassic Apps uses the second disk slot when no CD or Exchange disk is attached. Shortcuts copied to your startup disk still work with a CD or Exchange disk attached.</p>
+    const helpText = running
+      ? "Shut down this Mac to change UnClassic."
+      : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and shortcuts. UnClassic Apps uses the second disk slot when no CD or Exchange disk is attached.";
+    perMacControl = `<div class="unclassic-mac-card">
+        <label class="unclassic-toggle-row" for="setting-unclassic">
+          <span class="unclassic-toggle-copy">
+            <strong>Enable UnClassic on this Mac</strong>
+            <span class="ss-text-muted" id="unclassic-help">${helpText}</span>
+          </span>
+          <input type="checkbox" class="unclassic-switch" id="setting-unclassic" role="switch" aria-describedby="unclassic-help" ${enabled ? "checked" : ""} ${locked} />
+        </label>
       </div>`;
+  } else if (!eligible) {
+    perMacControl = `<div class="unclassic-mac-card"><p class="ss-text-muted">UnClassic requires an installed Mac OS 9.2.2 New World Mac with Coherent Memory.</p></div>`;
+  } else if (runtimeAvailable === false) {
+    perMacControl = `<div class="unclassic-mac-card"><p class="ss-text-muted">Install the optional UnClassic Linux Runtime below to enable Debian 13 apps on this Mac.</p></div>`;
+  } else {
+    perMacControl = `<div class="unclassic-mac-card"><p class="ss-text-muted">Checking UnClassic Linux Runtime status…</p></div>`;
   }
-  if (eligible && runtimeAvailable === false) {
-    return `<div class="form-group">
-        <span class="form-label">UnClassic</span>
-        <div class="settings-editor-link-row">
-          <p class="ss-text-muted" style="margin: 0;">Install the optional UnClassic Linux Runtime in SheepStation Settings to run Debian 13 apps on this Mac.</p>
-          <button type="button" class="btn btn-secondary btn-sm" data-action="open-app-settings">SheepStation Settings…</button>
-        </div>
-      </div>`;
-  }
-  return "";
+
+  return `<div class="unclassic-page">${perMacControl}${runtimeSection}</div>`;
 }
 
 function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string, context: SettingsRenderContext): string {
@@ -77,9 +86,9 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         <input class="input" id="setting-name" value="${escapeAttr(vm.name)}" /></div>
       <div class="form-group"><label for="setting-description">Notes</label>
         <textarea class="input" id="setting-description" rows="4">${escapeHtml(vm.description || "")}</textarea></div>
-      ${renderUnclassicSetting(vm, running, context.unclassicRuntimeAvailable)}
       ${renderMachineTypeControl(vm, running, context.machineType)}
       <p class="ss-text-muted">${vm.machine_target === "newworld" ? "New World PowerPC · Mac OS 9.2.2 target" : "Old World Power Macintosh · advanced setup"}</p>`;
+    case "unclassic": return renderUnclassicPage(vm, running, context);
     case "memory": return `${running
       ? (vm.machine_target === "newworld"
         ? '<p class="configuration-lock-note">Mac Memory changes take effect on next restart. Shut down this Mac to change Virtual Memory.</p>'
@@ -178,10 +187,17 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
 }
 
 /** Configured values only. These are not activity or connectivity measurements. */
+export function unclassicSummary(vm: VmProfile, unclassicRuntimeAvailable?: boolean | null): string {
+  if (!isUnclassicEligible(vm) && !vm.unclassic) return "Unavailable";
+  if (unclassicRuntimeAvailable === false && !vm.unclassic) return "Not installed";
+  return vm.unclassic?.enabled ? "On" : "Off";
+}
+
 export function hardwareSummary(
   vm: VmProfile,
   page: string,
   discLabelFor: (path: string) => string = fileName,
+  unclassicRuntimeAvailable?: boolean | null,
 ): string {
   switch (page) {
     case "general": return vm.name;
@@ -216,6 +232,7 @@ export function hardwareSummary(
     case "network": return getPref("ether") === "slirp" ? "Internet (NAT)" : getPref("ether") ? "VDE Bridge" : "None";
     case "sound": return getPref("nosound") === "true" ? "Off" : "On";
     case "pram": { const state = nativeNvramSettingState(vm); return state.kind === "unavailable" ? "Unavailable" : state.kind === "on" ? "Remembered" : "Off"; }
+    case "unclassic": return unclassicSummary(vm, unclassicRuntimeAvailable);
     case "advanced": return currentSystemArchitecture(vm) === "newclassic" ? "New Classic" : "";
     default: return "";
   }

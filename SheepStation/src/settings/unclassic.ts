@@ -14,12 +14,19 @@ export interface UnclassicRuntimeStatus {
   backendKrunAvailable?: boolean;
 }
 
+export interface UnclassicInstallProgress {
+  phase: "downloading" | "verifying" | "extracting";
+  downloadedBytes: number;
+  totalBytes: number;
+}
+
 export const unclassicActions = ["status", "install", "remove"] as const;
 type Action = typeof unclassicActions[number];
 export interface UnclassicView {
   status: UnclassicRuntimeStatus | null;
   pending: "install" | "remove" | null;
   error: string | null;
+  progress?: UnclassicInstallProgress | null;
 }
 
 /** One controller per Settings window. */
@@ -38,6 +45,7 @@ export function unclassicSettings(
     if (action !== "status") {
       view.pending = action;
       view.error = null;
+      delete view.progress;
       render();
     }
     try {
@@ -54,10 +62,24 @@ export function unclassicSettings(
           : "Could not reach UnClassic runtime service. Try again.";
     }
     view.pending = null;
+    delete view.progress;
     if (action !== "status" || before !== JSON.stringify(view)) render();
   }
 
-  return { view, run };
+  function setProgress(progress: UnclassicInstallProgress | null): void {
+    if (progress === null) {
+      if (view.progress !== undefined) {
+        delete view.progress;
+        render();
+      }
+      return;
+    }
+    if (view.pending !== "install") return;
+    view.progress = progress;
+    render();
+  }
+
+  return { view, run, setProgress };
 }
 
 function runtimeLocation(path: string): string {
@@ -126,6 +148,29 @@ export function renderUnclassic(view: UnclassicView): string {
     ? `<p class="ss-text-muted">No prebuilt Linux runtime archive is pinned in this build yet.</p>`
     : "";
 
+  const progress = pending === "install" ? view.progress ?? null : null;
+  const pct = progress?.phase === "downloading" && progress.totalBytes > 0
+    ? Math.min(100, Math.max(0, Math.round((progress.downloadedBytes / progress.totalBytes) * 100)))
+    : null;
+  const progressBar = pending === "install"
+    ? pct !== null
+      ? `<progress class="unclassic-progress" max="100" value="${pct}" aria-label="UnClassic Linux Runtime install progress"></progress>`
+      : `<progress class="unclassic-progress" aria-label="UnClassic Linux Runtime install progress"></progress>`
+    : "";
+  const statusNote = pending === "install"
+    ? progress?.phase === "verifying"
+      ? "Verifying SHA-256 checksum…"
+      : progress?.phase === "extracting"
+        ? "Extracting Linux runtime…"
+        : progress?.phase === "downloading" && progress.totalBytes > 0
+          ? `Downloading Linux runtime… ${formatCacheSize(progress.downloadedBytes)} of ${formatCacheSize(progress.totalBytes)} (${pct}%)`
+          : "Downloading and verifying the Linux runtime archive…"
+    : pending === "remove"
+      ? "Removing the Linux runtime…"
+      : installed
+        ? "Downloaded and verified with SHA-256. Individual apps can be added on demand from Software Center inside Mac OS 9."
+        : "Optional third-party GPLv2 runtime downloaded on demand and verified with SHA-256. Removing it frees local runtime storage without altering your Mac startup disks.";
+
   return `
     <section class="overview-section unclassic" aria-labelledby="app-settings-unclassic">
       <div class="overview-section__heading">
@@ -149,13 +194,8 @@ export function renderUnclassic(view: UnclassicView): string {
         ${removeAction}
         ${checkAction}
       </div>` : ""}
-      <p class="ss-text-muted" role="status">${pending === "install"
-        ? "Downloading and verifying the Linux runtime archive…"
-        : pending === "remove"
-          ? "Removing the Linux runtime…"
-          : installed
-            ? "Downloaded and verified with SHA-256. Individual apps can be added on demand from Software Center inside Mac OS 9."
-            : "Optional third-party GPLv2 runtime downloaded on demand and verified with SHA-256. Removing it frees local runtime storage without altering your Mac startup disks."}</p>
+      ${progressBar}
+      <p class="ss-text-muted" role="status">${statusNote}</p>
     </section>
   `;
 }

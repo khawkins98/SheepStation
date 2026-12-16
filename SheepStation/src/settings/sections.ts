@@ -49,6 +49,7 @@ import {
   volumesNeedRestartNote,
   type WritableVolumesStatus,
 } from "../shared/writable-volumes.ts";
+import type { UnclassicView } from "./unclassic.ts";
 
 /** Library state the sections need to read, passed in rather than imported. */
 export interface SettingsRenderContext {
@@ -121,6 +122,8 @@ export interface SettingsRenderContext {
   machineType?: MachineTypeStatus | null;
   /** Whether the managed UnClassic Linux Runtime is installed and valid on this host. */
   unclassicRuntimeAvailable?: boolean | null;
+  /** Full UnClassic runtime status/install/remove view for direct control inside UnClassic settings. */
+  unclassicView?: UnclassicView | null;
 }
 
 /** The stored SheepSSL choice (#3757). No key is Automatic; the backend writes only `on`/`off`.

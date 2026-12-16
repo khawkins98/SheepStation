@@ -4,16 +4,17 @@
  * Derived from what the shipped hardware editors (`hardware-pages.ts` / `sections.ts`) actually
  * accept or lock while running:
  *   - `general`: Name and Notes are SheepStation metadata and apply live.
- *   - `memory`, `work-disk`, `optical`, `shared-folder`, `display`, `network`: allow live media,
- *     additional shared folders, refresh-rate, next-start RAM staging, or PDF printer actions
- *     while locking other edits.
+ *   - `memory`, `work-disk`, `optical`, `shared-folder`, `display`, `network`, `unclassic`: allow
+ *     live media, additional shared folders, refresh-rate, next-start RAM staging, PDF
+ *     converter, or Linux runtime actions while locking other edits.
  *   - `debug`: sets environment variables read at the next start (`next-start`).
  *   - `compatibility`, `pram`, `system-disk`, `storage`, `input`,
  *     `sound`, `advanced`: require the Mac to shut down first (`needs-shutdown`).
  */
 export type SectionKey =
   | "general" | "storage" | "display" | "input" | "sound" | "network" | "advanced" | "debug"
-  | "compatibility" | "memory" | "pram" | "system-disk" | "work-disk" | "optical" | "shared-folder";
+  | "compatibility" | "memory" | "pram" | "system-disk" | "work-disk" | "optical" | "shared-folder"
+  | "unclassic";
 
 /**
  * How much of a section is usable while its Mac runs.
@@ -42,6 +43,8 @@ const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
   sound: "needs-shutdown",
   // Open in Preview and host PDF converter install/remove apply live.
   network: "partly-live",
+  // Installing/removing the Linux runtime works live; per-Mac toggle needs shutdown.
+  unclassic: "partly-live",
   advanced: "needs-shutdown",
   // Environment variables read at the next start: editable now, effective later.
   debug: "next-start",

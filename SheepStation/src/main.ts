@@ -217,10 +217,10 @@ import { renameOutcome } from "./shared/rename.ts";
 import { bindMatchDeviceDisplay, customScreenPreference } from "./settings/custom-resolution.ts";
 import { normalizeCpuClockMhz } from "./settings/cpu-clock.ts";
 import { normalizeDiskTransferMode } from "./settings/disk-transfer-mode.ts";
-import { hardwareSummary, renderHardwarePage } from "./settings/hardware-pages.ts";
+import { hardwareSummary, renderHardwarePage, unclassicSummary } from "./settings/hardware-pages.ts";
 import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
-import { unclassicActions, unclassicSettings, type UnclassicRuntimeStatus } from "./settings/unclassic.ts";
+import { unclassicActions, unclassicSettings, type UnclassicInstallProgress, type UnclassicRuntimeStatus } from "./settings/unclassic.ts";
 import { formatCacheSize } from "./settings/app-settings.ts";
 import { actionForMenuCommand, libraryMenuAction } from "./shared/menu-commands.ts";
 import { parseGuestSettingsAction } from "./shared/guest-settings.ts";
@@ -331,6 +331,7 @@ const ALL_SETTINGS_SECTIONS = [
   ["sound", "Sound", "♪", "Hardware"],
   ["display", "Display", "▣", "Hardware"],
   ["pram", "PRAM", "◇", "Hardware"],
+  ["unclassic", "UnClassic", "▣", "Connectivity"],
   ["storage", "Storage & Recovery", "▤", "Support"],
   ["compatibility", "ROM & Compatibility", "◇", "Support"],
   ["advanced", "Advanced", "⚙", "Support"],
@@ -4372,10 +4373,15 @@ function renderSettings(): string {
     void refreshHostMediaDevices();
   }
   if (!vm) return `<main class="console-unavailable"><h1>Mac unavailable</h1><p>This Mac is no longer in your library.</p><button class="btn btn-secondary" data-action="back-to-library">Close</button></main>`;
+  const runtimeAvailable = unclassic.view.status
+    ? unclassic.view.status.available
+    : settingsUnclassicRuntimeAvailable;
   return `<main class="configuration-window">
     ${renderMacSettingsPanel(runningVmIds.has(vm.id), {
       sections: settingsSections(), chosen: settingsSection,
-      summary: (section) => hardwareSummary(vm, section, discLabelFor),
+      summary: (section) => section === "unclassic"
+        ? unclassicSummary(vm, runtimeAvailable)
+        : hardwareSummary(vm, section, discLabelFor),
       content: (section) => renderHardwarePage(vm, runningVmIds.has(vm.id), section, {
         developerTools: developerToolsEnabled, mediaCheck: settingsMediaCheck,
         backups: vmBackups, debugEnvVars: getDebugEnvVars, discLabelFor,
@@ -4396,7 +4402,8 @@ function renderSettings(): string {
         guestTools: guestToolsStatusByVm.get(vm.id) ?? null,
         machineType: machineTypeStatusByVm.get(vm.id) ?? null,
         hostMediaDevices: hostMediaDevicesSnapshot,
-        unclassicRuntimeAvailable: settingsUnclassicRuntimeAvailable,
+        unclassicRuntimeAvailable: runtimeAvailable,
+        unclassicView: unclassic.view,
       }),
     })}
     <footer class="configuration-window__footer"><span>Changes save automatically.</span><button class="btn btn-primary" data-action="back-to-library">Done</button></footer>
@@ -4983,7 +4990,10 @@ function bindEvents() {
       if (entry) {
         pendingConfigurationSaveCount++;
         const [key, transform] = entry;
-        const value = transform(input.value);
+        const rawValue = input instanceof HTMLInputElement && input.type === "checkbox"
+          ? (input.checked ? "on" : "off")
+          : input.value;
+        const value = transform(rawValue);
         try {
           await invoke("update_vm_setting", { id: selectedVmId, key, value });
           // Reload VM list so sidebar/header reflect the change (e.g. name)
@@ -5668,7 +5678,7 @@ async function handleAction(e: Event) {
       break;
 
     case "unclassic": {
-      if (currentView !== "app-settings" || target.getAttribute("aria-disabled") === "true") break;
+      if ((currentView !== "app-settings" && currentView !== "settings") || target.getAttribute("aria-disabled") === "true") break;
       if (e instanceof MouseEvent && e.detail > 1) break;
       const operation = unclassicActions.find((name) => name === target.dataset.unclassic);
       if (operation) await unclassic.run(operation);
@@ -9000,7 +9010,13 @@ async function init() {
     await refreshAppSettings();
     // Expert mode is app-global, so a change here has to reach every other window.
     listen("developer-tools-changed", () => render());
-    listen("unclassic-runtime-changed", () => void unclassic.run("status"));
+    listen("unclassic-runtime-changed", () => {
+      unclassic.setProgress(null);
+      void unclassic.run("status");
+    });
+    listen("unclassic-runtime-progress", (event) => {
+      unclassic.setProgress(event.payload as UnclassicInstallProgress);
+    });
     void getCurrentWindow().onCloseRequested((event) => {
       if (unclassic.view.pending) {
         event.preventDefault();
@@ -9119,12 +9135,14 @@ async function init() {
         .catch(() => {});
     }));
     registerSettingsUnlisten(listen("unclassic-runtime-changed", () => {
-      void invoke<UnclassicRuntimeStatus>("unclassic_runtime_status")
-        .then((status) => {
-          settingsUnclassicRuntimeAvailable = status.available;
-          if (!settingsClosed && settingsSection === "general") render();
-        })
-        .catch(() => {});
+      unclassic.setProgress(null);
+      void unclassic.run("status").then(() => {
+        settingsUnclassicRuntimeAvailable = unclassic.view.status?.available ?? false;
+        if (!settingsClosed && settingsSection === "unclassic") render();
+      });
+    }));
+    registerSettingsUnlisten(listen("unclassic-runtime-progress", (event) => {
+      unclassic.setProgress(event.payload as UnclassicInstallProgress);
     }));
     registerSettingsUnlisten(getCurrentWebview().onDragDropEvent(async (event) => {
       if (event.payload.type === "leave") { highlightVolumeDropRow(null); return; }
@@ -9147,14 +9165,10 @@ async function init() {
         engineStatus = status;
         if (!settingsClosed && settingsSection === "network") render();
       });
-    void invoke<UnclassicRuntimeStatus>("unclassic_runtime_status")
-      .then((status) => {
-        settingsUnclassicRuntimeAvailable = status.available;
-        if (!settingsClosed && settingsSection === "general") render();
-      })
-      .catch(() => {
-        settingsUnclassicRuntimeAvailable = false;
-      });
+    void unclassic.run("status").then(() => {
+      settingsUnclassicRuntimeAvailable = unclassic.view.status?.available ?? false;
+      if (!settingsClosed) render();
+    });
     if (runningVmIds.has(settingsVmId)) {
       void refreshGuestVmRuntimeStatus(settingsVmId).then((changed) => {
         if (changed && !settingsClosed) render();

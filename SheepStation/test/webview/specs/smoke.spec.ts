@@ -969,16 +969,16 @@ describe("SheepStation packaged WebView", () => {
     const createdId = manifest[0].id as string;
     await freshClick(`button[data-action="settings"][data-id="${createdId}"]`, { what: "Library Mac Settings button" });
     await focusMacSettings(createdId);
-    await freshClick('button[data-action="switch-section"][data-section="general"]', { what: "Mac Settings General" });
+    await freshClick('button[data-action="switch-section"][data-section="unclassic"]', { what: "Mac Settings UnClassic" });
     if (manifest[0].unclassic) {
       const original = manifest[0].unclassic.token;
-      await expect($("#setting-unclassic")).toHaveValue("on");
+      await expect($("#setting-unclassic")).toBeSelected();
       for (const setting of ["off", "on"]) {
         await browser.execute((value: string) => {
-          const select = document.querySelector<HTMLSelectElement>("#setting-unclassic");
-          if (!select || select.disabled) throw new Error("UnClassic setting unavailable");
-          select.value = value;
-          select.dispatchEvent(new Event("change", { bubbles: true }));
+          const toggle = document.querySelector<HTMLInputElement>("#setting-unclassic");
+          if (!toggle || toggle.disabled) throw new Error("UnClassic setting unavailable");
+          toggle.checked = value === "on";
+          toggle.dispatchEvent(new Event("change", { bubbles: true }));
         }, setting);
         await browser.waitUntil(() => {
           const saved = readManifest(library)[0].unclassic;
@@ -986,13 +986,14 @@ describe("SheepStation packaged WebView", () => {
         }, { timeout: 10_000, timeoutMsg: `UnClassic switch to ${setting} did not preserve this Mac’s runtime` });
         // Saving replaces the panel. Wait for the new control, not a stale handle.
         await browser.waitUntil(() => browser.execute((value: string) => {
-          const field = document.querySelector<HTMLSelectElement>("#setting-unclassic");
-          return field?.selectedOptions[0]?.defaultSelected && field.value === value;
+          const field = document.querySelector<HTMLInputElement>("#setting-unclassic");
+          return Boolean(field) && field!.checked === (value === "on");
         }, setting), { timeout: 10_000 });
       }
     } else {
       await expect($("#setting-unclassic")).not.toExist();
     }
+    await freshClick('button[data-action="switch-section"][data-section="general"]', { what: "Mac Settings General" });
     await browser.execute((value: string) => {
       const select = document.querySelector<HTMLSelectElement>("#setting-machine-type");
       if (!select || select.disabled) throw new Error("Machine type is unavailable");

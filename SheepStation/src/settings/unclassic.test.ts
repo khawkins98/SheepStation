@@ -1,5 +1,23 @@
-import { describe, expect, it, vi } from "vitest";
-import { unclassicSettings, type UnclassicRuntimeStatus } from "./unclassic.ts";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { renderUnclassic, unclassicSettings, type UnclassicRuntimeStatus } from "./unclassic.ts";
+
+beforeAll(() => {
+  vi.stubGlobal("document", {
+    createElement: () => {
+      let text = "";
+      return {
+        set textContent(value: string) { text = value; },
+        get innerHTML() {
+          return text
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;")
+            .replaceAll('"', "&quot;");
+        },
+      };
+    },
+  });
+});
 
 const installed: UnclassicRuntimeStatus = {
   available: true,
@@ -76,5 +94,38 @@ describe("unclassicSettings controller", () => {
     await ui.run("status");
     expect(ui.view.error).toBeNull();
     expect(ui.view.status).toEqual(installed);
+  });
+
+  it("tracks download percentage, verifying, and extracting progress bars during install", async () => {
+    let finishInstall!: (value: UnclassicRuntimeStatus) => void;
+    const request = vi.fn().mockImplementation((action: string) => {
+      if (action === "status") return Promise.resolve(notInstalled);
+      return new Promise<UnclassicRuntimeStatus>((resolve) => {
+        finishInstall = resolve;
+      });
+    });
+    const render = vi.fn();
+    const ui = unclassicSettings(request, render);
+    await ui.run("status");
+
+    const pendingInstall = ui.run("install");
+    expect(renderUnclassic(ui.view)).toContain('<progress class="unclassic-progress"');
+
+    ui.setProgress({ phase: "downloading", downloadedBytes: 250_000_000, totalBytes: 500_000_000 });
+    const dlHtml = renderUnclassic(ui.view);
+    expect(dlHtml).toContain('<progress class="unclassic-progress" max="100" value="50"');
+    expect(dlHtml).toContain("(50%)");
+
+    ui.setProgress({ phase: "verifying", downloadedBytes: 500_000_000, totalBytes: 500_000_000 });
+    expect(renderUnclassic(ui.view)).toContain("Verifying SHA-256 checksum");
+
+    ui.setProgress({ phase: "extracting", downloadedBytes: 500_000_000, totalBytes: 500_000_000 });
+    expect(renderUnclassic(ui.view)).toContain("Extracting Linux runtime");
+
+    finishInstall(installed);
+    await pendingInstall;
+    expect(ui.view.pending).toBeNull();
+    expect(ui.view.progress).toBeUndefined();
+    expect(renderUnclassic(ui.view)).not.toContain("<progress");
   });
 });

@@ -220,24 +220,51 @@ describe("focused hardware editors", () => {
     }
   });
 
-  it("offers UnClassic on existing eligible installed 9.2.2 Macs when runtime is available", () => {
+  it("offers UnClassic on existing eligible installed 9.2.2 Macs in its dedicated page when runtime is available", () => {
     const installed922: VmProfile = {
       ...mac,
       storage_topology: "native-separate-v1",
       os_target: "macos922",
       newworld_boot_role: "installed",
     };
-    const html = renderHardwarePage(installed922, false, "general", {
+    const generalHtml = renderHardwarePage(installed922, false, "general", {
+      ...context,
+      unclassicRuntimeAvailable: true,
+    });
+    expect(generalHtml).not.toContain('id="setting-unclassic"');
+    expect(generalHtml).not.toContain("open-app-settings");
+
+    const html = renderHardwarePage(installed922, false, "unclassic", {
       ...context,
       unclassicRuntimeAvailable: true,
     });
     expect(html).toContain('id="setting-unclassic"');
-    expect(html).toMatch(/<option value="off" selected>/);
+    expect(html).toContain('type="checkbox"');
+    expect(html).toContain('role="switch"');
+    expect(html).not.toContain("<select");
+    expect(html).not.toMatch(/id="setting-unclassic"[^>]*checked/);
     expect(html).toContain("Linux starts on demand");
     expect(html).toContain("UnClassic Apps uses the second disk slot");
     expect(html).not.toContain("Gallery");
 
-    const runningHtml = renderHardwarePage(installed922, true, "general", {
+    const checkedHtml = renderHardwarePage(
+      { ...installed922, unclassic: { enabled: true, token: "t", host_home: "/tmp" } } as VmProfile,
+      false,
+      "unclassic",
+      { ...context, unclassicRuntimeAvailable: true },
+    );
+    expect(checkedHtml).toMatch(/id="setting-unclassic"[^>]*checked/);
+    expect(hardwareSummary(installed922, "unclassic", (p) => p, true)).toBe("Off");
+    expect(
+      hardwareSummary(
+        { ...installed922, unclassic: { enabled: true, token: "t", host_home: "/tmp" } } as VmProfile,
+        "unclassic",
+        (p) => p,
+        true,
+      ),
+    ).toBe("On");
+
+    const runningHtml = renderHardwarePage(installed922, true, "unclassic", {
       ...context,
       unclassicRuntimeAvailable: true,
     });
@@ -245,20 +272,36 @@ describe("focused hardware editors", () => {
     expect(runningHtml).toContain("Shut down this Mac to change UnClassic.");
   });
 
-  it("prompts eligible Macs to install UnClassic runtime when missing and hides it on ineligible Macs", () => {
+  it("renders inline runtime install controls when missing and explains eligibility on ineligible Macs", () => {
     const installed922: VmProfile = {
       ...mac,
       storage_topology: "native-separate-v1",
       os_target: "macos922",
       newworld_boot_role: "installed",
     };
-    const missing = renderHardwarePage(installed922, false, "general", {
+    const missing = renderHardwarePage(installed922, false, "unclassic", {
       ...context,
       unclassicRuntimeAvailable: false,
+      unclassicView: {
+        status: {
+          available: false,
+          managedInstalled: false,
+          installerAvailable: true,
+          version: "0.2.0",
+          license: "GPL-2.0-or-later",
+          licenseUrl: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+          sourceUrl: "https://github.com/khawkins98/SheepStation/releases/tag/unclassic-runtime-0.2.0",
+          installerBytes: 751_904_205,
+        },
+        pending: null,
+        error: null,
+      },
     });
     expect(missing).not.toContain('id="setting-unclassic"');
-    expect(missing).toContain('data-action="open-app-settings"');
-    expect(missing).toContain("SheepStation Settings");
+    expect(missing).not.toContain("open-app-settings");
+    expect(missing).toContain('data-action="unclassic" data-unclassic="install"');
+    expect(missing).toContain("Install Linux Runtime");
+    expect(hardwareSummary(installed922, "unclassic", (p) => p, false)).toBe("Not installed");
 
     for (const ineligible of [
       { ...mac, machine_target: "oldworld", storage_topology: undefined } as VmProfile,
@@ -266,12 +309,13 @@ describe("focused hardware editors", () => {
       { ...installed922, system_architecture: "newclassic" } as VmProfile,
       mac,
     ]) {
-      const html = renderHardwarePage(ineligible, false, "general", {
+      const html = renderHardwarePage(ineligible, false, "unclassic", {
         ...context,
         unclassicRuntimeAvailable: true,
       });
       expect(html).not.toContain('id="setting-unclassic"');
-      expect(html).not.toContain("open-app-settings");
+      expect(html).toContain("UnClassic requires an installed Mac OS 9.2.2 New World Mac");
+      expect(hardwareSummary(ineligible, "unclassic", (p) => p, true)).toBe("Unavailable");
     }
   });
 

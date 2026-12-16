@@ -2721,6 +2721,88 @@ textarea.input { resize: vertical; min-height: 50px; }
 }
 .storage-busy__panel p { margin-top: var(--ss-space-sm); font-size: 12px; color: var(--ss-text-muted); }
 .storage-busy__panel progress { display: block; width: 100%; margin: var(--ss-space-md) auto var(--ss-space-sm); }
+.unclassic-progress { display: block; width: 100%; margin: 8px 0 4px; }
+.unclassic-page { display: flex; flex-direction: column; gap: 12px; }
+.unclassic-mac-card,
+.configuration-content--unclassic .overview-section.unclassic {
+  padding: 14px 16px;
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  border: 1px solid var(--ss-border);
+  box-shadow: var(--ss-shadow-control);
+  margin: 0;
+}
+.unclassic-mac-card > p { margin: 0; }
+.unclassic-toggle-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+}
+.unclassic-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.unclassic-toggle-copy strong { font-size: 13px; font-weight: 600; color: var(--ss-text); }
+.unclassic-toggle-copy .ss-text-muted { margin: 0; font-size: 12px; line-height: 1.45; }
+.unclassic-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: 0 0 auto;
+  width: 38px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--ss-surface-alt);
+  border: 1px solid var(--ss-border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.14);
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.unclassic-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: transform 140ms ease;
+}
+.unclassic-switch:checked {
+  background: var(--ss-accent);
+  border-color: var(--ss-accent);
+}
+.unclassic-switch:checked::after {
+  transform: translateX(16px);
+}
+.unclassic-switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.unclassic-switch:focus-visible {
+  outline: 2px solid var(--ss-accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .unclassic-switch,
+  .unclassic-switch::after { transition: none; }
+}
+.configuration-content--unclassic .overview-section.unclassic .overview-section__heading {
+  margin-bottom: 10px;
+}
+.configuration-content--unclassic .overview-section.unclassic .file-input {
+  margin-top: 8px;
+}
+.configuration-content--unclassic .overview-section.unclassic .ss-text-muted {
+  margin-top: 8px;
+}
 .storage-busy__panel .btn { margin-top: var(--ss-space-xs); }
 
 .toast-info { --toast-accent: var(--ss-accent); }
