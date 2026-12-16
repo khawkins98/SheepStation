@@ -49,8 +49,16 @@ fn main() {
         cc::Build::new()
             .file("src/host_power.c")
             .compile("host_power");
+        println!("cargo:rerun-if-changed=src/media_devices_macos.mm");
+        cc::Build::new()
+            .cpp(true)
+            .file("src/media_devices_macos.mm")
+            .flag("-fobjc-arc")
+            .compile("media_devices_macos");
         println!("cargo:rustc-link-lib=framework=IOKit");
         println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=AVFoundation");
     }
     // Both controllers belong to the developer checkout. Bind them together
     // at build time so an incomplete kit fails before either launch path runs.

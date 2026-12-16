@@ -37,6 +37,7 @@ export const MENU_COMMANDS: Readonly<Record<string, string>> = {
 
   // View — host presentation of the guest surface.
   "view.fullscreen": "toggle-sdl3-fullscreen",
+  "view.seamless": "toggle-sdl3-seamless",
   "view.emulatorwindow": "show-guest-window",
   "view.hideemulatorwindow": "hide-guest-window",
   "view.inspector": "open-inspector",
@@ -72,7 +73,10 @@ export const SDL3_RUNNING_PANEL_ACTIONS: readonly string[] = [
   "dismiss-vde-launch-error",
   "toggle-sdl3-resolution-lock",
   "toggle-sdl3-fullscreen",
+  "toggle-sdl3-seamless",
   "toggle-sdl3-audio",
+  "disconnect-sdl3-mic",
+  "disconnect-sdl3-camera",
   "open-display-settings",
   "eject-runtime-optical",
   "insert-runtime-optical",
@@ -84,7 +88,8 @@ export const SDL3_RUNNING_PANEL_ACTIONS: readonly string[] = [
 /**
  * Running-panel verbs without a one-to-one Tauri Library menu equivalent, and why:
  * - `cancel-queued-start` and `dismiss-vde-launch-error` belong to transient inline callouts.
- * - `toggle-sdl3-resolution-lock`, `toggle-sdl3-audio`, `open-display-settings`, and
+ * - `toggle-sdl3-resolution-lock`, `toggle-sdl3-audio`, `disconnect-sdl3-mic`,
+ *   `disconnect-sdl3-camera`, `open-display-settings`, and
  *   `capture-sdl3-screenshot` belong to the running-Mac panel and the SDL3 window's own menu.
  */
 export const PANEL_ONLY_BY_DESIGN: readonly string[] = [
@@ -92,6 +97,8 @@ export const PANEL_ONLY_BY_DESIGN: readonly string[] = [
   "dismiss-vde-launch-error",
   "toggle-sdl3-resolution-lock",
   "toggle-sdl3-audio",
+  "disconnect-sdl3-mic",
+  "disconnect-sdl3-camera",
   "open-display-settings",
   "capture-sdl3-screenshot",
 ];

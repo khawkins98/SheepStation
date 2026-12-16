@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.khawkins98.SheepStation</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+  <name>SheepStation</name>
+  <summary>Classic Mac OS 9.2.2 emulator and Mac manager</summary>
+  <description>
+    <p>
+      SheepStation is a launcher and virtual machine manager built around a
+      modernized SheepShaver PowerPC emulator engine. It guides installation
+      and daily use of Classic Mac OS 9.2.2 with managed disk images,
+      snapshots, PDF printing, and safe networking.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.khawkins98.SheepStation.desktop</launchable>
+  <url type="homepage">https://github.com/khawkins98/sheepstation</url>
+  <provides>
+    <binary>SheepStation</binary>
+    <binary>SheepShaver</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2026-12-14">
+      <description>
+        <p>Initial SheepStation Linux packaging metadata.</p>
+      </description>
+    </release>
+  </releases>
+</component>

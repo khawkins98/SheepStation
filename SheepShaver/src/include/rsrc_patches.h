@@ -30,6 +30,9 @@ extern void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size, uint32 decl
 extern void CheckLoad(uint32 type, const char *name, uint16 *p, uint32 size);
 extern void PatchNativeResourceManager(void);
 
+/* Replacement .AppleSoundInput driver (DRVR code trapping into shared/audio.cpp). */
+extern const void *ns_sound_input_driver_bytes(uint32_t *out_size);
+
 // Only CPU-thread-owned load attempts may grant the display short-defer guard.
 extern uint64_t NsVMHybridLoadBegin(uint32 type, int16 id);
 extern void NsVMHybridLoadUnknown(uint32 type,const char *why="unpaired",int16 id=0);

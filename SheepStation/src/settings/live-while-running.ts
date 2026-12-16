@@ -4,10 +4,11 @@
  * Derived from what the shipped hardware editors (`hardware-pages.ts` / `sections.ts`) actually
  * accept or lock while running:
  *   - `general`: Name and Notes are SheepStation metadata and apply live.
- *   - `memory`, `work-disk`, `optical`, `display`, `network`: allow live media, refresh-rate,
- *     next-start RAM staging, or PDF printer preview/converter actions while locking other edits.
+ *   - `memory`, `work-disk`, `optical`, `shared-folder`, `display`, `network`: allow live media,
+ *     additional shared folders, refresh-rate, next-start RAM staging, or PDF printer actions
+ *     while locking other edits.
  *   - `debug`: sets environment variables read at the next start (`next-start`).
- *   - `compatibility`, `pram`, `system-disk`, `shared-folder`, `storage`, `input`,
+ *   - `compatibility`, `pram`, `system-disk`, `storage`, `input`,
  *     `sound`, `advanced`: require the Mac to shut down first (`needs-shutdown`).
  */
 export type SectionKey =
@@ -32,7 +33,8 @@ const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
   "system-disk": "needs-shutdown",
   "work-disk": "partly-live",
   optical: "partly-live",
-  "shared-folder": "needs-shutdown",
+  // Additional shared folders can be mounted/removed live; primary Host folder & Clipboard require shutdown.
+  "shared-folder": "partly-live",
   storage: "needs-shutdown",
   // Refresh Rate only.
   display: "partly-live",

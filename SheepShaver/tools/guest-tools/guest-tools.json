@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 7,
+  "disc_version": 8,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -208,6 +208,39 @@
         {
           "name": "Read Me",
           "source": "hibernate/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "webcam",
+      "name": "QuickTime Webcam",
+      "version": 1,
+      "description": "Installs the SheepStation Webcam QuickTime Video Digitizer extension for Mac OS 9 capture apps.",
+      "folder": "Webcam",
+      "wizard_order": 29,
+      "wizard_default": true,
+      "wizard_entry": "Setup Webcam",
+      "wizard_mode": "interactive",
+      "instructions": "Open the Webcam folder and double-click \"Setup Webcam\" to install \"SheepStation Webcam\" into System Folder:Extensions, then restart.",
+      "files": [
+        {
+          "name": "Setup Webcam",
+          "artifact": "setup-webcam",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "SheepStation Webcam",
+          "artifact": "webcam-extension",
+          "type": "INIT",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "webcam/read-me.txt",
           "line_endings": "cr",
           "type": "TEXT",
           "creator": "ttxt"

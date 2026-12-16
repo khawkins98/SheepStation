@@ -212,6 +212,19 @@ pub struct VmProfile {
     /// booleans again represent an explicit, stable user choice.
     #[serde(default)]
     pub graphics_policy_version: u8,
+    /// Per-Mac opt-in to start in Seamless windowing mode (macOS); default off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub seamless: bool,
+    /// Per-Mac opt-in for microphone capture (.AppleSoundInput) and preferred host device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub microphone_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone_device: Option<String>,
+    /// Per-Mac opt-in for camera capture (follow-up vdig) and preferred host device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub camera_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_device: Option<String>,
     // None is Automatic: SheepShaver selects Metal only when a usable device exists and retains
     // its CPU oracle for every unsupported draw. "cpu" is the durable compatibility override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1993,6 +2006,18 @@ fn normalize_newworld_prefs_for_profile(pf: &mut crate::prefs::PrefsFile, profil
     }
     // #2871: the manifest owns the system architecture; the prefs file only carries it.
     crate::system_architecture::apply_pref(pf, profile);
+    apply_camera_prefs_from_profile(pf, profile);
+}
+
+pub fn apply_camera_prefs_from_profile(pf: &mut crate::prefs::PrefsFile, profile: &VmProfile) {
+    if profile.camera_enabled && pf.get("camera").is_none() {
+        pf.set("camera", "true");
+    }
+    if let Some(dev) = profile.camera_device.as_deref() {
+        if !dev.is_empty() && pf.get("cameradevice").is_none() {
+            pf.set("cameradevice", dev);
+        }
+    }
 }
 
 pub fn is_newworld_profile_owned_pref(key: &str) -> bool {
@@ -3005,6 +3030,11 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         graphics_choice_remembered: false,
         r100_graphics: false,
         graphics_policy_version: 1,
+        seamless: false,
+        microphone_enabled: false,
+        microphone_device: None,
+        camera_enabled: false,
+        camera_device: None,
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -3242,6 +3272,11 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         graphics_choice_remembered: false,
         r100_graphics: false,
         graphics_policy_version: 1,
+        seamless: pf.get_bool("seamless").unwrap_or(false),
+        microphone_enabled: pf.get_bool("soundin").unwrap_or(false),
+        microphone_device: pf.get("soundindevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
+        camera_enabled: pf.get_bool("camera").unwrap_or(false),
+        camera_device: pf.get("cameradevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -4167,6 +4202,11 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         graphics_choice_remembered: source.graphics_choice_remembered,
         r100_graphics: source.r100_graphics,
         graphics_policy_version: source.graphics_policy_version,
+        seamless: source.seamless,
+        microphone_enabled: source.microphone_enabled,
+        microphone_device: source.microphone_device.clone(),
+        camera_enabled: source.camera_enabled,
+        camera_device: source.camera_device.clone(),
         host_3d_backend: source.host_3d_backend.clone(),
         disk_transfer_mode: source.disk_transfer_mode.clone(),
         auto_confirm_repair: source.auto_confirm_repair,
@@ -4242,6 +4282,11 @@ pub fn sync_profile_from_prefs(id: &str) -> Result<(), String> {
         if let Some(v) = pf.get("screen") {
             vm.screen = v.to_string();
         }
+        vm.seamless = pf.get_bool("seamless").unwrap_or(false);
+        vm.microphone_enabled = pf.get_bool("soundin").unwrap_or(false);
+        vm.microphone_device = pf.get("soundindevice").map(|s| s.to_string()).filter(|s| !s.is_empty());
+        vm.camera_enabled = pf.get_bool("camera").unwrap_or(false);
+        vm.camera_device = pf.get("cameradevice").map(|s| s.to_string()).filter(|s| !s.is_empty());
         if !is_newworld {
             vm.disk_paths = pf.get_all("disk").iter().map(|s| s.to_string()).collect();
             vm.cd_path = pf.get("cdrom").unwrap_or("").to_string();
@@ -6176,6 +6221,11 @@ mod tests {
         graphics_choice_remembered: false,
             r100_graphics: false,
             graphics_policy_version: 1,
+            seamless: false,
+            microphone_enabled: false,
+            microphone_device: None,
+            camera_enabled: false,
+            camera_device: None,
             host_3d_backend: None,
             disk_transfer_mode: None,
             auto_confirm_repair: None,
@@ -10895,6 +10945,44 @@ mod tests {
             id.starts_with("my-cool-mac-"),
             "ID should start with slugified name"
         );
+    }
+
+    #[test]
+    fn camera_prefs_round_trip_and_default_off() {
+        with_temp_dir(|dir| {
+            let off_path = dir.join("off.prefs");
+            std::fs::write(&off_path, "ramsize 268435456\n").unwrap();
+            let built_off =
+                import_from_prefs_file(off_path.to_str().unwrap(), "Cam Off").unwrap();
+            assert!(!built_off.camera_enabled);
+            assert_eq!(built_off.camera_device, None);
+
+            let on_path = dir.join("on.prefs");
+            std::fs::write(
+                &on_path,
+                "ramsize 268435456\ncamera true\ncameradevice __test_pattern__\n",
+            )
+            .unwrap();
+            let built_on =
+                import_from_prefs_file(on_path.to_str().unwrap(), "Cam On").unwrap();
+            assert!(built_on.camera_enabled);
+            assert_eq!(built_on.camera_device.as_deref(), Some("__test_pattern__"));
+
+            let synced_prefs = vm_dir_for(&built_on.id).join("prefs");
+            let mut pf = crate::prefs::load_prefs(&synced_prefs).unwrap();
+            pf.remove_all("camera");
+            pf.remove_all("cameradevice");
+            crate::prefs::save_prefs(&synced_prefs, &pf).unwrap();
+            sync_profile_from_prefs(&built_on.id).unwrap();
+            let after_disable = get_profile(&built_on.id).unwrap();
+            assert!(!after_disable.camera_enabled);
+            assert_eq!(after_disable.camera_device, None);
+
+            let mut backfilled_pf = crate::prefs::PrefsFile::parse("ramsize 268435456\n");
+            apply_camera_prefs_from_profile(&mut backfilled_pf, &built_on);
+            assert_eq!(backfilled_pf.get("camera"), Some("true"));
+            assert_eq!(backfilled_pf.get("cameradevice"), Some("__test_pattern__"));
+        });
     }
 }
 

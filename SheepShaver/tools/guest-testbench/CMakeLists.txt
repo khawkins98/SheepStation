@@ -20,3 +20,12 @@ add_testbench_app(CstMpAtomics
 add_testbench_app(GestaltProbe
     gestaltprobe.c
     testbench_common.r)
+
+add_testbench_app(WebcamProbe
+    webcam_probe.c
+    testbench_common.r)
+target_link_libraries(WebcamProbe QuickTimeLib)
+
+add_testbench_app(SoundInProbe
+    soundin_probe.c
+    testbench_common.r)

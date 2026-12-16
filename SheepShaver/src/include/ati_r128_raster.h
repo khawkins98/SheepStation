@@ -104,8 +104,34 @@ static inline void ati_r128_store_pixel(uint8_t *p, uint32_t bpp, uint32_t v)
 static inline void ati_r128_fill_span(uint8_t *dst, uint32_t count,
                                       uint32_t bpp, uint32_t v)
 {
+	if (count == 0u)
+		return;
 	if (bpp == 1u) {
-		memset(dst, (int)(v & 0xffu), count);
+		const uint8_t b = (uint8_t)(v & 0xffu);
+		if (count == 1u) {
+			dst[0] = b;
+			return;
+		}
+		if (count <= 16u) {
+			const uint64_t pat64 = (uint64_t)b * 0x0101010101010101ull;
+			if (count >= 8u) {
+				memcpy(dst, &pat64, 8);
+				memcpy(dst + count - 8u, &pat64, 8);
+				return;
+			}
+			if (count >= 4u) {
+				const uint32_t pat32 = (uint32_t)pat64;
+				memcpy(dst, &pat32, 4);
+				memcpy(dst + count - 4u, &pat32, 4);
+				return;
+			}
+			/* count is 2 or 3: store endpoints and middle/overlap byte branch-free. */
+			dst[0] = b;
+			dst[count - 1u] = b;
+			dst[1] = b;
+			return;
+		}
+		memset(dst, b, count);
 		return;
 	}
 	if (bpp == 2u) {

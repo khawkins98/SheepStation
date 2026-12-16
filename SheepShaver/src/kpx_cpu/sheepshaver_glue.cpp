@@ -129,6 +129,7 @@ extern "C" void ns_ofci_ata_epoch_reset(void);
 #include "thunks.h"
 #include "audio.h"
 #include "audio_defs.h"
+#include "webcam.h"
 #include "audio_awacs_dispatch.h"
 #include "vm_guest_buffer.h"
 #include "ns_bootstack_handle_slot_read.h"
@@ -3382,6 +3383,19 @@ int sheepshaver_cpu::try_fline_emulop_bridge()
 			gpr(8) = 0u;
 		}
 		return 1;
+	}
+
+	if (opc == NS_GUEST_WEBCAM_OPCODE &&
+	    gpr(8) == NS_GUEST_WEBCAM_MAGIC &&
+	    MachineProfileIsNewWorld()) {
+		uint32 d0 = 0, d1 = 0, d2 = 0, d3 = 0;
+		if (webcam_handle_guest_fline(gpr(9), gpr(16), &d0, &d1, &d2, &d3)) {
+			gpr(8) = d0;
+			gpr(9) = d1;
+			gpr(10) = d2;
+			gpr(11) = d3;
+			return 1;
+		}
 	}
 
 	if (opc < M68K_EMUL_BREAK || opc >= (uint16)(M68K_EMUL_BREAK + OP_MAX))

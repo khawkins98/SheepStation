@@ -166,6 +166,7 @@
 #include "dev_cuda.h"
 #include "adb_retire_gate.h"   // #2565 hold the next ADB report until the previous one retires
 #include "dev_openpic.h"   // Wave-2 W2-3: OpenPIC bus wiring (NS_NW_PIC)
+#include "dev_awacs.h"
 #include "newworld_machine.h"
 #include "openfirmware_ci.h"
 #include "dev_ata.h"       // #194 S1: polled-PIO IDE/ATA transport (NS_M18_DEV_ATA)
@@ -177,6 +178,7 @@
 #endif
 #include "dev_usb_ohci.h"  // #281/#480: PCI OHCI host controller (NS_M18_DEV_USB)
 #include "../../../shared/include/usb_hid_mouse.h" // #416/#480: OHCI HID mouse
+#include "../../../shared/include/usb_hid_gamepad.h" // L11a: OHCI HID gamepad on port 2
 #include "dev_pci_config.h" // #328: UniNorth PCI config-mechanism stub (NS_M18_PCI_SCAN)
 #include "dev_gmac.h"       // #2670: Apple UniNorth GMAC Ethernet (NS_NW_GMAC, default off)
 #include "dev_display.h"   // #336: display-owned VBL control BAR + INTA
@@ -383,6 +385,13 @@ static bool ram_area_mapped = false;		// Flag: Mac RAM mmap()ped
 static bool dr_cache_area_mapped = false;	// Flag: Mac DR Cache mmap()ped
 static bool dr_emulator_area_mapped = false;// Flag: Mac DR Emulator mmap()ped
 bool fb_aperture_mapped = false;			// Flag: M11 framebuffer aperture mmap()ped (quiet mode)
+static uint8_t *ati_display_bar0_host_base = NULL;
+static inline uint8_t *ati_display_bar0_host(void)
+{
+	return __builtin_expect(ati_display_bar0_host_base != NULL, 1)
+		? ati_display_bar0_host_base
+		: (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
+}
 bool ns_m11_fb = false;						// Gate: NS_M11_FB=1 framebuffer aperture active
 uint32_t fb_aperture_base = 0;				// Guest base of framebuffer aperture (0x81000000)
 uint32_t fb_aperture_size = 0;				// Complete PCI BAR span, not merely visible pixels
@@ -4828,6 +4837,10 @@ extern "C" uint32_t ns_m18_pic_arb_state(void)
 static AtaDevice &ata = newworld_machine.ata();
 static DbdmaChannel &ata_dbdma = newworld_machine.ata_dbdma();
 static bool ata_on = false;           // resolved once at bus bring-up
+static AwacsDevice &awacs = newworld_machine.awacs();
+static DbdmaChannel &awacs_tx_dbdma = newworld_machine.awacs_tx_dbdma();
+static DbdmaChannel &awacs_rx_dbdma = newworld_machine.awacs_rx_dbdma();
+static bool awacs_on = false;         // resolved once at bus bring-up
 /* #3218 review (the `sc` gap): NS_EXC_RATE_SAMPLE=1 (default off) prints, at most once per host
  * second, the cumulative delivered exceptions, ATA sectors written and guest-clock nap time with a
  * host time stamp, so a copy window can be cut exactly from the boot log instead of from heartbeats.
@@ -5233,9 +5246,13 @@ int ns_runtime_optical_eject(char *status, size_t status_size)
  * Restart cannot accidentally address different controller state. */
 static UsbOhci &usb_ohci = newworld_machine.usb_ohci();
 static UsbHidMouse &usb_hid_mouse = newworld_machine.usb_hid_mouse();
+static UsbHidGamepad &usb_hid_gamepad = newworld_machine.usb_hid_gamepad();
 static UsbMassStorage &usb_mass_storage = newworld_machine.usb_mass_storage();
 static bool usb_on = false;           // resolved once at bus bring-up
 static bool usb_hid_mouse_on = false; // delayed physical attach + real ED/TD transport
+static bool usb_hid_gamepad_on = false; // port 2 HID gamepad (physical SDL3 or NS_M18_USB_HID_GAMEPAD=1)
+static bool usb_hid_gamepad_virtual_on = false;
+static bool usb_hid_gamepad_configured_logged = false;
 static bool usb_mass_storage_on = false; // #456 default-off Bulk-Only removable disk
 
 /* #2670 B2: the Apple GMAC function at 00:0d.0, default OFF (NS_NW_GMAC=1 opts in).
@@ -6712,6 +6729,53 @@ static void usb_host_mouse_mode(void *opaque, bool relative)
 		c.route->lock_failures++;
 }
 
+struct UsbHostGamepadConnectCall {
+	bool connected;
+};
+
+static void usb_host_gamepad_connect_locked(void *opaque)
+{
+	UsbHostGamepadConnectCall *c = (UsbHostGamepadConnectCall *)opaque;
+	newworld_machine.SetUSBGamepadHostPresentLocked(c->connected);
+}
+
+static void usb_host_gamepad_connect(void *opaque, bool connected, const char *name)
+{
+	(void)opaque;
+	UsbHostGamepadConnectCall c = { connected };
+	MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_gamepad_connect_locked, &c);
+	fprintf(stderr, "[OHCI-GAMEPAD] host %s%s%s\n",
+	        connected ? "connected" : "disconnected",
+	        (connected && name && name[0]) ? ": " : "",
+	        (connected && name && name[0]) ? name : "");
+}
+
+struct UsbHostGamepadStateCall {
+	int8_t axes[4];
+	uint8_t triggers[2];
+	uint8_t hat;
+	uint16_t buttons;
+};
+
+static void usb_host_gamepad_state_locked(void *opaque)
+{
+	UsbHostGamepadStateCall *c = (UsbHostGamepadStateCall *)opaque;
+	newworld_machine.SetUSBGamepadStateLocked(c->axes, c->triggers, c->hat, c->buttons);
+}
+
+static void usb_host_gamepad_state(void *opaque, const int8_t axes[4],
+                                   const uint8_t triggers[2], uint8_t hat,
+                                   uint16_t buttons)
+{
+	(void)opaque;
+	UsbHostGamepadStateCall c = {};
+	if (axes) memcpy(c.axes, axes, sizeof(c.axes));
+	if (triggers) memcpy(c.triggers, triggers, sizeof(c.triggers));
+	c.hat = hat;
+	c.buttons = buttons;
+	MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_gamepad_state_locked, &c);
+}
+
 /* PCI OHCI registers are little-endian. The device model stores natural OHCI
  * values, while MMIOBus callbacks exchange architectural values with the
  * big-endian PPC guest. The first bound-UIM run measured the unswapped failure:
@@ -7019,6 +7083,16 @@ static void ns_usb_ohci_report(void)
 		        (unsigned long long)usb_host_mouse_route.motion_events,
 		        (unsigned long long)usb_host_mouse_route.button_events,
 		        (unsigned long long)usb_host_mouse_route.lock_failures);
+	if (usb_hid_gamepad_on)
+		fprintf(stderr, "[OHCI-GAMEPAD] address=%u configured=%u protocol=%s "
+		        "reports=%llu state-updates=%llu virtual=%u port2=%08x\n",
+		        (unsigned)usb_hid_gamepad.address,
+		        (unsigned)usb_hid_gamepad.configured,
+		        usb_hid_gamepad.protocol ? "report" : "boot",
+		        (unsigned long long)usb_hid_gamepad.reports_sent,
+		        (unsigned long long)usb_hid_gamepad.state_updates,
+		        usb_hid_gamepad_virtual_on ? 1u : 0u,
+		        usb_ohci.portstatus[1]);
 	if (usb_mass_storage_on)
 		fprintf(stderr, "[USB-MSD] address=%u configured=%u phase=%u "
 		        "wrappers={cbw=%llu csw=%llu malformed=%llu failed=%llu} "
@@ -9886,14 +9960,31 @@ public:
 	                         uint32_t dst_pitch, uint8_t bytes_per_pixel,
 	                         uint32_t x, uint32_t y, uint32_t width,
 	                         uint32_t height, uint32_t item_count = 1u)
-	    : active(false), writer(writer), dst_offset(dst_offset),
-	      dst_pitch(dst_pitch), bytes_per_pixel(bytes_per_pixel), x(x), y(y),
-	      width(width), height(height), item_count(item_count), before_a(0),
-	      before_b(0), box_pitch(0), box_a_x(0), box_a_y(0), box_a_width(0),
-	      box_a_height(0), box_b_x(0), box_b_y(0), box_b_width(0),
-	      box_b_height(0)
+	    : active(false)
 	{
 		AtiR100VisibleWriterProbeState &s = ati_r100_visible_writer_state;
+		if (__builtin_expect(s.configured && !s.enabled, 1))
+			return;
+		this->writer = writer;
+		this->dst_offset = dst_offset;
+		this->dst_pitch = dst_pitch;
+		this->bytes_per_pixel = bytes_per_pixel;
+		this->x = x;
+		this->y = y;
+		this->width = width;
+		this->height = height;
+		this->item_count = item_count;
+		this->before_a = 0;
+		this->before_b = 0;
+		this->box_pitch = 0;
+		this->box_a_x = 0;
+		this->box_a_y = 0;
+		this->box_a_width = 0;
+		this->box_a_height = 0;
+		this->box_b_x = 0;
+		this->box_b_y = 0;
+		this->box_b_width = 0;
+		this->box_b_height = 0;
 		if (!s.configured) {
 			s.configured = true;
 			const char *r100_env = getenv("NS_R100_VISIBLE_WRITER_PROBE");
@@ -10822,7 +10913,7 @@ static bool ati_pm4_raster_vram(void *, uint8_t **base, size_t *size)
 {
 	if (!ati_apertures_on || !fb_aperture_mapped || base == NULL || size == NULL)
 		return false;
-	*base = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
+	*base = ati_display_bar0_host();
 	*size = PCI_ATI_DISPLAY_APER_SIZE;
 	return true;
 }
@@ -10850,7 +10941,7 @@ static bool ati_pm4_fill32(void *, uint32_t byte_offset,
 	 * The measured native PixMap contract is big-endian xRGB8888 (00/R/G/B),
 	 * while the PM4 parser supplies the logical 00RRGGBB brush value. In plain
 	 * terms, store the same four color bytes a guest CPU read would see. */
-	uint8_t *dst = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE) + first;
+	uint8_t *dst = ati_display_bar0_host() + first;
 	AtiPixelLedgerWriter pixel_ledger("paint32", ATI_PIXEL_SOURCE_CONSTANT,
 	    byte_offset, (uint32_t)pitch_bytes, x, y, width, height,
 	    0, 0, 0, 0, color);
@@ -10892,7 +10983,7 @@ static bool ati_pm4_fill_any(void *, uint32_t byte_offset, uint32_t pitch_pixels
 	AtiR100VisibleWriterProbe writer_probe(
 	    "pm4-2d-fill-any", byte_offset, (uint32_t)pitch_bytes, bytes_per_pixel,
 	    x, y, width, height);
-	uint8_t *dst = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE) + first;
+	uint8_t *dst = ati_display_bar0_host() + first;
 	const uint32_t fill_color = bytes_per_pixel == 1u ? (color & 0xffu) : (color & 0xffffu);
 	const uint64_t total_pixels = (uint64_t)width * height;
 	if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
@@ -16514,6 +16605,141 @@ static void nw_ata_dbdma_irq(void *)
 	c.asserted = false;
 	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
 }
+
+static void nw_awacs_codec_irq(void *, bool asserted)
+{
+	PICInputCtx c = { OPENPIC_IRQ_AWACS, asserted };
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
+
+static void nw_awacs_tx_dbdma_irq(void *)
+{
+	PICInputCtx c = { OPENPIC_IRQ_AWACS_TX, true };
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+	c.asserted = false;
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
+
+static void nw_awacs_rx_dbdma_irq(void *)
+{
+	PICInputCtx c = { OPENPIC_IRQ_AWACS_RX, true };
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+	c.asserted = false;
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
+
+static void awacs_host_push_pcm(void *, const int16_t *samples, size_t frames, int rate_hz)
+{
+	audio_enqueue_awacs_pcm(samples, frames, rate_hz);
+}
+
+static int awacs_host_queued_ms(void *)
+{
+	return audio_awacs_queued_ms();
+}
+
+static void awacs_host_clear_stream(void *)
+{
+	audio_clear_awacs_stream();
+}
+
+struct AwacsDbdmaLockedOp {
+	void *opaque;
+	uint32_t addr;
+	unsigned size;
+	uint64_t value;
+	bool write;
+	bool is_tx;
+};
+
+static int awacs_dbdma_memory(void *opaque, uint32_t guest_addr, void *buf, size_t len, int write)
+{
+	// KEY_SYSTEM LOAD_WORD/STORE_WORD descriptors may target davbus codec MMIO
+	// (e.g. 0xF3014050 frame counter). Callers already hold AWACS_CORE99_BASE.
+	if (len == 4u && guest_addr >= AWACS_CORE99_BASE &&
+	    guest_addr <= AWACS_CORE99_BASE + AWACS_REGION_SPAN - 4u &&
+	    ((guest_addr - AWACS_CORE99_BASE) & 3u) == 0) {
+		uint8_t *p = (uint8_t *)buf;
+		if (write) {
+			const uint32_t be32 = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+			                      ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+			DevAwacsWrite(&awacs, guest_addr, 4, be32);
+		} else {
+			const uint32_t be32 = (uint32_t)DevAwacsRead(&awacs, guest_addr, 4);
+			p[0] = (uint8_t)(be32 >> 24);
+			p[1] = (uint8_t)(be32 >> 16);
+			p[2] = (uint8_t)(be32 >> 8);
+			p[3] = (uint8_t)be32;
+		}
+		return 0;
+	}
+	return ata_dbdma_memory(opaque, guest_addr, buf, len, write);
+}
+
+static void pic_vwin_sync_locked(void *opaque);
+
+static void awacs_dbdma_under_awacs_lock(void *ctx)
+{
+	AwacsDbdmaLockedOp *op = (AwacsDbdmaLockedOp *)ctx;
+	DbdmaChannel *chan = (DbdmaChannel *)op->opaque;
+	if (!op->write) {
+		op->value = DbdmaRead(op->opaque, op->addr, op->size);
+		return;
+	}
+	if ((op->addr - chan->base) == DBDMA_REG_CONTROL && nw_pic_vwin_on && nw_pic_on)
+		MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_vwin_sync_locked, &openpic);
+	const uint32_t st_before = chan->regs[DBDMA_REG_STATUS >> 2];
+	const bool was_running = (st_before & DBDMA_RUN) != 0 && !(st_before & DBDMA_PAUSE);
+	DbdmaWrite(op->opaque, op->addr, op->size, op->value);
+	if (op->is_tx) {
+		const uint32_t st_after = chan->regs[DBDMA_REG_STATUS >> 2];
+		const bool now_running = (st_after & DBDMA_RUN) != 0 && !(st_after & DBDMA_PAUSE);
+		if (was_running && !now_running)
+			DevAwacsOnTxStopped(&awacs);
+	}
+}
+
+static uint64_t awacs_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	return DevAwacsRead(opaque, addr, size);
+}
+
+static void awacs_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	if ((addr - AWACS_CORE99_BASE) == AWACS_REG_SOUND_CTRL && nw_pic_vwin_on && nw_pic_on)
+		MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_vwin_sync_locked, &openpic);
+	DevAwacsWrite(opaque, addr, size, value);
+}
+
+static uint64_t awacs_tx_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, 0, false, true };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		op.value = DbdmaRead(opaque, addr, size);
+	return op.value;
+}
+
+static void awacs_tx_dbdma_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, value, true, true };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		awacs_dbdma_under_awacs_lock(&op);
+}
+
+static uint64_t awacs_rx_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, 0, false, false };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		op.value = DbdmaRead(opaque, addr, size);
+	return op.value;
+}
+
+static void awacs_rx_dbdma_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, value, true, false };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		awacs_dbdma_under_awacs_lock(&op);
+}
 struct PCISharedIRQUpdate { bool usb; bool asserted; };
 /* Explicit machine state, rather than callback-local statics, because an
  * authentic same-process guest restart resets both PCI functions without
@@ -16781,6 +17007,16 @@ static void usb_frame_prepare(void *opaque)
 {
 	const uint32_t elapsed_ms = newworld_machine.usb_frame_elapsed_ms();
 	usb_hid_claim_watchdog_locked(elapsed_ms);	/* #574 one-shot notice */
+	if (usb_hid_gamepad_on) {
+		if (usb_hid_gamepad.configured && !usb_hid_gamepad_configured_logged) {
+			usb_hid_gamepad_configured_logged = true;
+			fprintf(stderr, "[OHCI-GAMEPAD] configured=1 address=%u reports=%llu\n",
+			        (unsigned)usb_hid_gamepad.address,
+			        (unsigned long long)usb_hid_gamepad.reports_sent);
+		} else if (!usb_hid_gamepad.configured) {
+			usb_hid_gamepad_configured_logged = false;
+		}
+	}
 	/* Absolute input is closed-loop. Queue at most one correction for each new
 	 * guest cursor observation, emit one authentic HID report, then retire any
 	 * clamped tail and wait for RawMouse to show what Mac OS actually did. */
@@ -17048,6 +17284,16 @@ static void nw_pic_vwin_shadow_reset()
 		const uint32_t ioff = 0x10000u + ((uint32_t)OPENPIC_IRQ_EXTINT_GPIO1 << 5);
 		vm_phys_write_memory_4(vbase + ioff, 0);
 		vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
+	}
+	if (awacs_on) {
+		static const unsigned awacs_srcs[3] = {
+			OPENPIC_IRQ_AWACS, OPENPIC_IRQ_AWACS_TX, OPENPIC_IRQ_AWACS_RX
+		};
+		for (unsigned j = 0; j < 3; ++j) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)awacs_srcs[j] << 5);
+			vm_phys_write_memory_4(vbase + ioff, 0);
+			vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
+		}
 	}
 }
 
@@ -17545,6 +17791,8 @@ static void pic_vwin_sync_locked(void *opaque)
 	static uint32_t last_idr_raw[sizeof wired / sizeof wired[0]];
 	static uint32_t last_extint_ivpr_raw;
 	static uint32_t last_extint_idr_raw;
+	static uint32_t last_awacs_ivpr_raw[3];
+	static uint32_t last_awacs_idr_raw[3];
 	const uint32_t epoch = nw_pic_vwin_epoch.load(std::memory_order_acquire);
 	const bool full_replay = seen_epoch != epoch;
 	if (full_replay && nw_pic_vwin_seed_baseline.exchange(false, std::memory_order_acq_rel)) {
@@ -17559,6 +17807,16 @@ static void pic_vwin_sync_locked(void *opaque)
 			last_extint_ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
 			last_extint_idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
 		}
+		if (awacs_on) {
+			static const unsigned awacs_srcs[3] = {
+				OPENPIC_IRQ_AWACS, OPENPIC_IRQ_AWACS_TX, OPENPIC_IRQ_AWACS_RX
+			};
+			for (unsigned j = 0; j < 3; ++j) {
+				const uint32_t ioff = 0x10000u + ((uint32_t)awacs_srcs[j] << 5);
+				last_awacs_ivpr_raw[j] = vm_phys_read_memory_4(VBASE + ioff);
+				last_awacs_idr_raw[j] = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+			}
+		}
 		seen_epoch = epoch;
 		return;
 	}
@@ -17570,6 +17828,10 @@ static void pic_vwin_sync_locked(void *opaque)
 		}
 		last_extint_ivpr_raw = ~0u;
 		last_extint_idr_raw = ~0u;
+		for (unsigned j = 0; j < 3; ++j) {
+			last_awacs_ivpr_raw[j] = ~0u;
+			last_awacs_idr_raw[j] = ~0u;
+		}
 		seen_epoch = epoch;
 	}
 
@@ -17614,6 +17876,28 @@ static void pic_vwin_sync_locked(void *opaque)
 		if (!full_replay && idr_raw != last_extint_idr_raw) {
 			last_extint_idr_raw = idr_raw;
 			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+		}
+	}
+	if (awacs_on) {
+		static const unsigned awacs_srcs[3] = {
+			OPENPIC_IRQ_AWACS, OPENPIC_IRQ_AWACS_TX, OPENPIC_IRQ_AWACS_RX
+		};
+		for (unsigned j = 0; j < 3; ++j) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)awacs_srcs[j] << 5);
+			const uint32_t ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
+			const uint32_t idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+			if (full_replay && idr_raw != last_awacs_idr_raw[j]) {
+				last_awacs_idr_raw[j] = idr_raw;
+				openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+			}
+			if (ivpr_raw != last_awacs_ivpr_raw[j]) {
+				last_awacs_ivpr_raw[j] = ivpr_raw;
+				openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff, 4, ivpr_raw);
+			}
+			if (!full_replay && idr_raw != last_awacs_idr_raw[j]) {
+				last_awacs_idr_raw[j] = idr_raw;
+				openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+			}
 		}
 	}
 	if (full_replay) {
@@ -18802,6 +19086,26 @@ static void mmio_dump_stats_atexit(void)
 		char dbdma_stats[384];   // #2524: room for the descriptor-engine counters
 		if (DbdmaFormatStats(&ata_dbdma, dbdma_stats, sizeof(dbdma_stats)))
 			fprintf(stderr, "[ATA-DBDMA] %s\n", dbdma_stats);
+	}
+	if (awacs_on) {
+		const char *awacs_warn = DevAwacsTakePendingWarning(&awacs);
+		if (awacs_warn)
+			fprintf(stderr, "[AWACS] warning: %s\n", awacs_warn);
+		char awacs_stats[384];
+		if (DevAwacsFormatStats(&awacs, awacs_stats, sizeof(awacs_stats)))
+			fprintf(stderr, "%s\n", awacs_stats);
+		char tx_stats[384];
+		const char *tx_warn = DbdmaTakePendingWarning(&awacs_tx_dbdma);
+		if (tx_warn)
+			fprintf(stderr, "[AWACS-TX-DBDMA] warning: %s\n", tx_warn);
+		if (DbdmaFormatStats(&awacs_tx_dbdma, tx_stats, sizeof(tx_stats)))
+			fprintf(stderr, "[AWACS-TX-DBDMA] %s\n", tx_stats);
+		char rx_stats[384];
+		const char *rx_warn = DbdmaTakePendingWarning(&awacs_rx_dbdma);
+		if (rx_warn)
+			fprintf(stderr, "[AWACS-RX-DBDMA] warning: %s\n", rx_warn);
+		if (DbdmaFormatStats(&awacs_rx_dbdma, rx_stats, sizeof(rx_stats)))
+			fprintf(stderr, "[AWACS-RX-DBDMA] %s\n", rx_stats);
 	}
 	// #367: dev_atapi warning latch + telemetry (silent unless NS_M18_DEV_ATAPI
 	// registered it; gated-off boots byte-identical). Same drain idiom as dev_ata.
@@ -20178,6 +20482,9 @@ int main(int argc, char **argv)
 					goto quit;
 				}
 				fb_aperture_mapped = true;
+				if (ati_apertures_on)
+					ati_display_bar0_host_base =
+					    (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
 #if defined(__APPLE__) && defined(__MACH__) && defined(__aarch64__)
 				// Only the Mach implementation can create and prove the two
 				// shared-backing aperture aliases; other hosts reject this arm above.
@@ -20566,6 +20873,8 @@ int main(int argc, char **argv)
 			                               ati_pm4_trace || ati_pm4_2d,
 			                               ati_pm4_read_guest_le32, NULL,
 			                               ati_pm4_get_agp_gart_base, NULL);
+			AtiRage128ProbeSetGuestRAMWindow(
+			    &ns_ati_rage128_probe, RAMBaseHost, RAMBase, RAMSize);
 			/* #2509: default-off map of malformed PM4 IBs against [01181000,01184000). */
 			if (MachineEnvFlag("NS_ATI_PM4_OVERRUN_MAP")) {
 				const bool observed = ati_pm4_trace || ati_pm4_2d;
@@ -21212,6 +21521,15 @@ int main(int argc, char **argv)
 		const char *usb_storage_image = getenv("NS_M18_USB_MASS_STORAGE_IMAGE");
 		usb_mass_storage_on = usb_on && MachineEnvFlag("NS_M18_USB_MASS_STORAGE") &&
 		                      usb_storage_image && *usb_storage_image;
+		const bool gamepad_opt_out =
+		    getenv("NS_M18_USB_HID_GAMEPAD") != NULL &&
+		    strcmp(getenv("NS_M18_USB_HID_GAMEPAD"), "0") == 0;
+		usb_hid_gamepad_virtual_on =
+		    usb_on && !usb_mass_storage_on &&
+		    MachineEnvFlag("NS_M18_USB_HID_GAMEPAD");
+		usb_hid_gamepad_on =
+		    usb_on && !usb_mass_storage_on && !gamepad_opt_out &&
+		    (PrefsFindBool("gamepad") || usb_hid_gamepad_virtual_on);
 		if (usb_on && usb_hid_mouse_on)
 			usb_hid_apply_diagnostic_identity();
 		{
@@ -21219,6 +21537,8 @@ int main(int argc, char **argv)
 			NewWorldUSBConfig usb = {};
 			usb.enabled = usb_on;
 			usb.hid_mouse_enabled = usb_hid_mouse_on;
+			usb.hid_gamepad_enabled = usb_hid_gamepad_on;
+			usb.hid_gamepad_virtual_attach = usb_hid_gamepad_virtual_on;
 			usb.mass_storage_enabled = usb_mass_storage_on;
 			usb.mass_storage_writable =
 				MachineEnvFlag("NS_M18_USB_MASS_STORAGE_WRITABLE");
@@ -21297,6 +21617,11 @@ int main(int argc, char **argv)
 				        usb_storage_image,
 				        MachineEnvFlag("NS_M18_USB_MASS_STORAGE_WRITABLE")
 				          ? "writable" : "read-only");
+			if (usb_hid_gamepad_on)
+				fprintf(stderr, "[OHCI-GAMEPAD] port 2 HID gamepad enabled (%s)\n",
+				        usb_hid_gamepad_virtual_on
+				          ? "virtual attach forced by NS_M18_USB_HID_GAMEPAD=1"
+				          : "awaiting physical SDL3 gamepad");
 				/* #416 Route 3 gate: does the guest's USB stack actually DRIVE this
 				 * controller? The device has counted reads/writes/resets/doorbells since
 				 * #281 and nobody ever printed them, so the question was never answered.
@@ -21469,6 +21794,39 @@ int main(int argc, char **argv)
 					        AGP_CONFIG_DATA_BASE, PCI_CONFIG_PORT_SPAN);
 			}
 			atexit(ns_pci_cfg_report);   /* #416 Route 3 second gate */
+		}
+		awacs_on = MachineDevAwacsEnabled();
+		{
+			NewWorldAwacsConfig awacs_cfg = {};
+			awacs_cfg.enabled = awacs_on;
+			awacs_cfg.host_sink = AwacsHostSink{
+				awacs_host_push_pcm, awacs_host_queued_ms, awacs_host_clear_stream, NULL
+			};
+			awacs_cfg.dbdma_memory = awacs_dbdma_memory;
+			awacs_cfg.codec_irq = nw_awacs_codec_irq;
+			awacs_cfg.tx_irq = nw_awacs_tx_dbdma_irq;
+			awacs_cfg.rx_irq = nw_awacs_rx_dbdma_irq;
+			if (!newworld_machine.ConfigureAwacs(awacs_cfg)) {
+				fprintf(stderr, "[MMIO] FATAL: NewWorld AWACS configured more than once\n");
+				QuitEmulator();
+			}
+		}
+		if (ok) {
+			NewWorldAwacsMMIOConfig awacs_mmio = {};
+			awacs_mmio.register_region = MMIOBusRegister;
+			awacs_mmio.codec_read = awacs_bus_read;
+			awacs_mmio.codec_write = awacs_bus_write;
+			awacs_mmio.tx_dbdma_read = awacs_tx_dbdma_bus_read;
+			awacs_mmio.tx_dbdma_write = awacs_tx_dbdma_bus_write;
+			awacs_mmio.rx_dbdma_read = awacs_rx_dbdma_bus_read;
+			awacs_mmio.rx_dbdma_write = awacs_rx_dbdma_bus_write;
+			ok = newworld_machine.RegisterAwacsMMIO(awacs_mmio);
+			if (ok && awacs_on)
+				fprintf(stderr, "[AWACS] registered: codec 0x%08x+0x%x, tx_dbdma 0x%08x+0x%x, "
+				        "rx_dbdma 0x%08x+0x%x [NS_M18_DEV_AWACS]\n",
+				        AWACS_CORE99_BASE, AWACS_REGION_SPAN,
+				        DBDMA_AWACS_TX_CORE99_BASE, DBDMA_REGION_SPAN,
+				        DBDMA_AWACS_RX_CORE99_BASE, DBDMA_REGION_SPAN);
 		}
 		if (!ok) { fprintf(stderr, "[MMIO] FATAL: region registration failed\n"); QuitEmulator(); }
 		MMIOBusActivate();
@@ -21814,6 +22172,8 @@ int main(int argc, char **argv)
 		if (usb_mouse_selected)
 			HostMouseBind(usb_host_mouse_motion, usb_host_mouse_button,
 			              usb_host_mouse_mode, &usb_host_mouse_route);
+		if (usb_hid_gamepad_on)
+			HostGamepadBind(usb_host_gamepad_connect, usb_host_gamepad_state, NULL);
 		fprintf(stderr, "[input] mouse transport: %s (mousebus=%s%s)\n",
 		        usb_mouse_selected ? "usb" : "adb", requested,
 		        (strcmp(requested, "auto") == 0)
@@ -22286,6 +22646,7 @@ static void Quit(void)
 		// prevents the atexit lambda from accessing freed memory (use-after-free fix).
 		report_framebuffer_dirty();
 		fb_aperture_mapped = false;   // prevent atexit re-scan of freed memory
+		ati_display_bar0_host_base = NULL;
 		if (fb_aperture_alias_views) {
 			/* BAR0 describes the complete 64 MiB family, but the host owns two
 			 * separate 32 MiB mappings of one object, so each VA must be removed. */

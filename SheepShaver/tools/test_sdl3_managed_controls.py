@@ -48,7 +48,8 @@ inline uint32_t KernelDataAddr = 0;
 enum { KERNEL_DATA_BASE = 0x68ffe000u, KERNEL_DATA2_BASE = 0x5fffe000u, KERNEL_AREA_SIZE = 0x2000u, ROM_AREA_SIZE = 0x400000u };
 inline void idle_resume(void) {}
 """,
-    "audio.h": "inline void audio_set_main_mute(bool) {}\ninline void audio_set_host_rpc_quiet(bool) {}\n",
+    "audio.h": RPC_TRANSPORT_STUB_HEADERS["audio.h"],
+    "webcam.h": RPC_TRANSPORT_STUB_HEADERS["webcam.h"],
     "video.h": "#pragma once\n",
     "adb.h": "#pragma once\n",
     # Share the transport fixture's abort-on-use host boundary. This test still

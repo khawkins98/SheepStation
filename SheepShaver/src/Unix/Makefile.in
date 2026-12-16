@@ -74,7 +74,7 @@ XPLAT_SRCS = ../CrossPlatform/vm_alloc.cpp ../CrossPlatform/sigsegv.cpp ../Cross
 
 ## Files
 SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp sys_unix.cpp \
-    ../rom_patches.cpp ../rsrc_patches.cpp ../ns_bootstack_resource_runtime.cpp ../emul_op.cpp ../guest_settings_bridge.cpp ../ui_introspect.cpp ../disk_repair.cpp ../name_registry.cpp \
+    ../rom_patches.cpp ../rsrc_patches.cpp ../ns_bootstack_resource_runtime.cpp ../emul_op.cpp ../guest_settings_bridge.cpp ../ui_introspect.cpp ../seamless_regions.cpp ../disk_repair.cpp ../name_registry.cpp \
     ../machine/machine_profile.cpp ../machine/pseudo_kernel.cpp ../machine/pk_device_tree.cpp ../machine/pk_diagnostics.cpp \
     ../machine/nk_dr_boundary_state.cpp ../machine/nk_dr_boundary_observer.cpp \
     ../machine/virt_clock.cpp ../machine/event_sched.cpp ../machine/guest_clock.cpp ../machine/vm_snapshot.cpp \
@@ -89,6 +89,7 @@ SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp 
     ../machine/dev_ata.cpp \
     ../machine/dev_atapi.cpp \
     ../machine/dev_dbdma.cpp \
+    ../machine/dev_awacs.cpp \
     ../machine/dev_usb_ohci.cpp \
     ../machine/dev_gmac.cpp \
     ../machine/usb_mass_storage.cpp \
@@ -131,7 +132,7 @@ SRCS = ../main.cpp main_unix.cpp ../prefs.cpp ../prefs_items.cpp prefs_unix.cpp 
     ../machine/guest_instruction_mmu.cpp \
     ../macos_util.cpp ../timer.cpp timer_unix.cpp ../xpram.cpp xpram_unix.cpp \
     ../adb.cpp ../sony.cpp ../disk.cpp ../cdrom.cpp ../scsi.cpp \
-    ../gfxaccel.cpp ../video.cpp ../audio.cpp ../ether.cpp ../thunks.cpp \
+    ../gfxaccel.cpp ../video.cpp ../audio.cpp ../webcam.cpp ../ether.cpp ../thunks.cpp \
     ../serial.cpp ../extfs.cpp disk_sparsebundle.cpp tinyxml2.cpp \
     about_window_unix.cpp ../user_strings.cpp user_strings_unix.cpp rpc_unix.cpp rpc_server.cpp \
     vm_snapshot_runtime.cpp \
@@ -543,6 +544,7 @@ $(OBJ_DIR)/dev_atapi.o: ../machine/dev_atapi.cpp ../include/dev_atapi.h
 $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_atapi.o: ../include/dev_atapi.h
 
 $(OBJ_DIR)/dev_dbdma.o: ../machine/dev_dbdma.cpp ../include/dev_dbdma.h
+$(OBJ_DIR)/dev_awacs.o: ../machine/dev_awacs.cpp ../include/dev_awacs.h ../include/dev_dbdma.h ../include/audio_awacs_dispatch.h
 $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_pci_config.o: ../include/dev_pci_config.h
 $(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_pci_config.o \
 $(OBJ_DIR)/openfirmware_ci.o $(OBJ_DIR)/dev_ati_rage128_probe.o: \
@@ -554,8 +556,9 @@ $(OBJ_DIR)/video.o: ../include/video_ndrv_abi.h
 $(OBJ_DIR)/gfxaccel.o: ../include/nqd_geometry.h
 $(OBJ_DIR)/adb.o: ../../../shared/include/adb_button_queue.h \
 	../../../shared/include/mouse_button_queue.h
-$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_usb_ohci.o: \
-	../../../shared/include/mouse_button_queue.h
+$(OBJ_DIR)/main_unix.o $(OBJ_DIR)/dev_usb_ohci.o $(OBJ_DIR)/newworld_machine.o: \
+	../../../shared/include/mouse_button_queue.h \
+	../../../shared/include/usb_hid_gamepad.h
 
 # Pulled in last so the generated rules extend the ones above rather than
 # replacing them. Missing on a fresh tree, which is why this is -include.
@@ -573,3 +576,6 @@ $(OBJ_DIR)/rpc_server.o: rpc_server.cpp rpc_server.h rpc_mem_guard.h ../include/
 $(OBJ_DIR)/pseudo_kernel.o: ../machine/pseudo_kernel.cpp ../include/pseudo_kernel.h ../machine/pk_device_tree.h ../machine/pk_diagnostics.h ../include/pk_vec_state.h
 $(OBJ_DIR)/pk_device_tree.o: ../machine/pk_device_tree.cpp ../machine/pk_device_tree.h ../VideoDriverNativeStub.i ../EthernetDriverFull.i ../include/ether_ndrv_patch.h ../include/rom_decode.hpp
 $(OBJ_DIR)/pk_diagnostics.o: ../machine/pk_diagnostics.cpp ../machine/pk_diagnostics.h ../include/pseudo_kernel.h ../include/pk_vec_state.h
+$(OBJ_DIR)/seamless_regions.o: ../seamless_regions.cpp ../include/seamless_regions.h
+$(OBJ_DIR)/ui_introspect.o: ../ui_introspect.cpp ../ui_introspect.h ../include/seamless_regions.h
+$(OBJ_DIR)/video_sdl3.o: ../include/seamless_regions.h ../MacOSX/utils_macosx.h

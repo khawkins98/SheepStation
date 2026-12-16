@@ -69,6 +69,20 @@ pub const METHOD_YIELD_ACTIVATION: i32 = 63;
 pub const METHOD_SYNC_GUEST_NAME: i32 = 64;
 pub const METHOD_SAVE_SNAPSHOT: i32 = 65;
 pub const METHOD_GET_SNAPSHOT_STATUS: i32 = 66;
+#[allow(dead_code)]
+pub const METHOD_SET_SEAMLESS: i32 = 67;
+#[allow(dead_code)]
+pub const METHOD_GET_SEAMLESS: i32 = 68;
+#[allow(dead_code)]
+pub const METHOD_SET_MEDIA_CAPTURE: i32 = 69;
+#[allow(dead_code)]
+pub const METHOD_GET_MEDIA_CAPTURE: i32 = 70;
+#[allow(dead_code)]
+pub const METHOD_EXTFS_LIST_ROOTS: i32 = 71;
+#[allow(dead_code)]
+pub const METHOD_EXTFS_ADD_ROOT: i32 = 72;
+#[allow(dead_code)]
+pub const METHOD_EXTFS_REMOVE_ROOT: i32 = 73;
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
@@ -115,6 +129,93 @@ pub struct SaveSnapshotReply {
 pub struct SnapshotStatusReply {
     pub restoring: bool,
     pub restore_completed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtfsLiveRoot {
+    pub cnid: u32,
+    pub name: String,
+    pub path: String,
+    pub read_only: bool,
+    #[serde(default)]
+    pub open_handles: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtfsRootsStatus {
+    pub mounted: bool,
+    pub virtual_root: bool,
+    #[serde(default)]
+    pub primary: String,
+    #[serde(default)]
+    pub roots: Vec<ExtfsLiveRoot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtfsAddRootReply {
+    pub ok: bool,
+    #[serde(default)]
+    pub cnid: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub mounted: bool,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExtfsRemoveRootReply {
+    pub ok: bool,
+    #[serde(default)]
+    pub cnid: u32,
+    #[serde(default)]
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MediaCaptureStatus {
+    pub mic_enabled: bool,
+    pub mic_active: bool,
+    pub mic_device: String,
+    pub camera_enabled: bool,
+    #[serde(default)]
+    pub camera_active: bool,
+    pub camera_device: String,
+    #[serde(default)]
+    pub restart_required: bool,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct MediaCaptureRpcReply {
+    pub ok: bool,
+    pub mic_enabled: bool,
+    pub mic_active: bool,
+    pub mic_device: String,
+    pub camera_enabled: bool,
+    #[serde(default)]
+    pub camera_active: bool,
+    pub camera_device: String,
+    #[serde(default)]
+    pub restart_required: bool,
+}
+
+impl MediaCaptureRpcReply {
+    fn into_status(self) -> MediaCaptureStatus {
+        MediaCaptureStatus {
+            mic_enabled: self.mic_enabled,
+            mic_active: self.mic_active,
+            mic_device: self.mic_device,
+            camera_enabled: self.camera_enabled,
+            camera_active: self.camera_active,
+            camera_device: self.camera_device,
+            restart_required: self.restart_required,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -508,6 +609,131 @@ impl RpcClient {
             None => -1,
         };
         self.invoke_int32(METHOD_SET_FULLSCREEN, arg)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_seamless(&mut self, want: Option<bool>) -> Result<bool, String> {
+        let arg = match want {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        };
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_SET_SEAMLESS)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(arg)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let v: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid set_seamless JSON: {}", e))?;
+        let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+        let actual = v.get("seamless").and_then(|x| x.as_bool()).unwrap_or(false);
+        if !ok {
+            return Err(format!("Seamless mode transition failed (seamless={actual})"));
+        }
+        Ok(actual)
+    }
+
+    #[allow(dead_code)]
+    pub fn get_seamless(&mut self) -> Result<bool, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_GET_SEAMLESS)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let v: serde_json::Value = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid get_seamless JSON: {}", e))?;
+        v.get("seamless")
+            .and_then(|x| x.as_bool())
+            .ok_or_else(|| format!("Invalid get_seamless payload (missing 'seamless' bool): {raw}"))
+    }
+
+    fn write_string_arg(&mut self, value: &str) -> Result<(), String> {
+        self.write_i32(RPC_TYPE_STRING)?;
+        self.write_i32(value.len() as i32)?;
+        self.stream
+            .write_all(value.as_bytes())
+            .map_err(|e| format!("RPC write string: {}", e))
+    }
+
+    pub fn set_media_capture(
+        &mut self,
+        mic_enabled: bool,
+        mic_device: &str,
+        camera_enabled: bool,
+        camera_device: &str,
+    ) -> Result<MediaCaptureStatus, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_SET_MEDIA_CAPTURE)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(if mic_enabled { 1 } else { 0 })?;
+        self.write_string_arg(mic_device)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(if camera_enabled { 1 } else { 0 })?;
+        self.write_string_arg(camera_device)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let parsed: MediaCaptureRpcReply = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid set_media_capture JSON: {}", e))?;
+        if !parsed.ok {
+            return Err(format!("Media capture update rejected: {raw}"));
+        }
+        Ok(parsed.into_status())
+    }
+
+    pub fn get_media_capture(&mut self) -> Result<MediaCaptureStatus, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_GET_MEDIA_CAPTURE)?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let parsed: MediaCaptureStatus = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid get_media_capture JSON: {}", e))?;
+        Ok(parsed)
+    }
+
+    pub fn extfs_list_roots(&mut self) -> Result<ExtfsRootsStatus, String> {
+        let raw = self.invoke_get_string(METHOD_EXTFS_LIST_ROOTS)?;
+        serde_json::from_str::<ExtfsRootsStatus>(&raw)
+            .map_err(|e| format!("Invalid extfs_list_roots JSON: {}", e))
+    }
+
+    pub fn extfs_add_root(
+        &mut self,
+        path: &str,
+        label: &str,
+        read_only: bool,
+    ) -> Result<ExtfsAddRootReply, String> {
+        self.write_i32(RPC_MESSAGE_START)?;
+        self.write_i32(METHOD_EXTFS_ADD_ROOT)?;
+        self.write_string_arg(path)?;
+        self.write_string_arg(label)?;
+        self.write_i32(RPC_TYPE_INT32)?;
+        self.write_i32(if read_only { 1 } else { 0 })?;
+        self.write_i32(RPC_MESSAGE_END)?;
+        let raw = self.read_string_reply()?;
+        let parsed: ExtfsAddRootReply = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid extfs_add_root JSON: {}", e))?;
+        if !parsed.ok {
+            return Err(if parsed.error.is_empty() {
+                "Could not add live shared folder".to_string()
+            } else {
+                parsed.error
+            });
+        }
+        Ok(parsed)
+    }
+
+    pub fn extfs_remove_root(&mut self, path: &str) -> Result<ExtfsRemoveRootReply, String> {
+        let raw = self.invoke_string(METHOD_EXTFS_REMOVE_ROOT, path)?;
+        let parsed: ExtfsRemoveRootReply = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid extfs_remove_root JSON: {}", e))?;
+        if !parsed.ok {
+            return Err(if parsed.error.is_empty() {
+                "Could not remove live shared folder".to_string()
+            } else {
+                parsed.error
+            });
+        }
+        Ok(parsed)
     }
 
     #[allow(dead_code)]
@@ -1540,6 +1766,163 @@ mod tests {
     }
 
     #[test]
+    fn set_and_get_seamless_encode_methods_67_and_68() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let send_str_reply = |s: &mut UnixStream, reply: &[u8]| {
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+                s.write_all(reply).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+            };
+
+            let mut set_req = [0u8; 20];
+            server_stream.read_exact(&mut set_req).unwrap();
+            let set_words: Vec<i32> = set_req
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(
+                set_words,
+                [RPC_MESSAGE_START, METHOD_SET_SEAMLESS, RPC_TYPE_INT32, 1, RPC_MESSAGE_END]
+            );
+            send_str_reply(&mut server_stream, br#"{"ok":true,"seamless":true}"#);
+
+            let mut get_req = [0u8; 12];
+            server_stream.read_exact(&mut get_req).unwrap();
+            let get_words: Vec<i32> = get_req
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(get_words, [RPC_MESSAGE_START, METHOD_GET_SEAMLESS, RPC_MESSAGE_END]);
+            send_str_reply(&mut server_stream, br#"{"seamless":true}"#);
+
+            let mut fail_req = [0u8; 20];
+            server_stream.read_exact(&mut fail_req).unwrap();
+            let fail_words: Vec<i32> = fail_req
+                .chunks_exact(4)
+                .map(|w| i32::from_be_bytes(w.try_into().unwrap()))
+                .collect();
+            assert_eq!(
+                fail_words,
+                [RPC_MESSAGE_START, METHOD_SET_SEAMLESS, RPC_TYPE_INT32, 0, RPC_MESSAGE_END]
+            );
+            send_str_reply(&mut server_stream, br#"{"ok":false,"seamless":true}"#);
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        assert_eq!(client.set_seamless(Some(true)).unwrap(), true);
+        assert_eq!(client.get_seamless().unwrap(), true);
+        let err = client.set_seamless(Some(false)).unwrap_err();
+        assert!(err.contains("Seamless mode transition failed"), "got: {err}");
+        server.join().unwrap();
+
+        let (client_stream2, mut server_stream2) = UnixStream::pair().unwrap();
+        let server2 = thread::spawn(move || {
+            let mut get_req = [0u8; 12];
+            server_stream2.read_exact(&mut get_req).unwrap();
+            for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, 2] {
+                server_stream2.write_all(&w.to_be_bytes()).unwrap();
+            }
+            server_stream2.write_all(b"{}").unwrap();
+            for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                server_stream2.write_all(&w.to_be_bytes()).unwrap();
+            }
+        });
+        let mut client2 = RpcClient {
+            stream: client_stream2,
+        };
+        let schema_err = client2.get_seamless().unwrap_err();
+        assert!(schema_err.contains("missing 'seamless' bool"), "got: {schema_err}");
+        server2.join().unwrap();
+    }
+
+    #[test]
+    fn set_and_get_media_capture_encode_methods_69_and_70() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let read_i32 = |s: &mut UnixStream| -> i32 {
+                let mut buf = [0u8; 4];
+                s.read_exact(&mut buf).unwrap();
+                i32::from_be_bytes(buf)
+            };
+            let read_str = |s: &mut UnixStream| -> String {
+                assert_eq!(read_i32(s), RPC_TYPE_STRING);
+                let len = read_i32(s) as usize;
+                let mut bytes = vec![0u8; len];
+                s.read_exact(&mut bytes).unwrap();
+                String::from_utf8(bytes).unwrap()
+            };
+            let send_str_reply = |s: &mut UnixStream, reply: &[u8]| {
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+                s.write_all(reply).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+            };
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_SET_MEDIA_CAPTURE);
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_INT32);
+            assert_eq!(read_i32(&mut server_stream), 1);
+            assert_eq!(read_str(&mut server_stream), "USB Mic");
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_INT32);
+            assert_eq!(read_i32(&mut server_stream), 0);
+            assert_eq!(read_str(&mut server_stream), "");
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"ok":true,"mic_enabled":true,"mic_active":false,"mic_device":"USB Mic","camera_enabled":true,"camera_active":false,"camera_device":"__test_pattern__","restart_required":false}"#,
+            );
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_GET_MEDIA_CAPTURE);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"mic_enabled":true,"mic_active":true,"mic_device":"USB Mic","camera_enabled":true,"camera_active":true,"camera_device":"__test_pattern__","restart_required":false}"#,
+            );
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        let set_status = client.set_media_capture(true, "USB Mic", false, "").unwrap();
+        assert_eq!(
+            set_status,
+            MediaCaptureStatus {
+                mic_enabled: true,
+                mic_active: false,
+                mic_device: "USB Mic".to_string(),
+                camera_enabled: true,
+                camera_active: false,
+                camera_device: "__test_pattern__".to_string(),
+                restart_required: false,
+            }
+        );
+        let get_status = client.get_media_capture().unwrap();
+        assert!(get_status.mic_active);
+        assert!(get_status.camera_active);
+        assert_eq!(get_status.mic_device, "USB Mic");
+        assert_eq!(get_status.camera_device, "__test_pattern__");
+        server.join().unwrap();
+
+        let omitted: MediaCaptureStatus = serde_json::from_str(
+            r#"{"mic_enabled":false,"mic_active":false,"mic_device":"","camera_enabled":true,"camera_device":"FaceTime"}"#,
+        )
+        .unwrap();
+        assert!(!omitted.camera_active);
+        assert!(!omitted.restart_required);
+    }
+
+    #[test]
     fn save_snapshot_rpc_frames_method_62_and_parses_ok_and_error_replies() {
         let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
         let server = thread::spawn(move || {
@@ -1618,6 +2001,77 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, "cannot park guest CPU");
         assert_eq!(client.invoke_get_string(METHOD_GET_STATS).unwrap(), "");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn extfs_live_root_rpc_methods_roundtrip_and_surface_busy_errors() {
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let read_i32 = |s: &mut UnixStream| {
+                let mut b = [0u8; 4];
+                s.read_exact(&mut b).unwrap();
+                i32::from_be_bytes(b)
+            };
+            let read_str = |s: &mut UnixStream| {
+                assert_eq!(read_i32(s), RPC_TYPE_STRING);
+                let len = read_i32(s) as usize;
+                let mut buf = vec![0u8; len];
+                s.read_exact(&mut buf).unwrap();
+                String::from_utf8(buf).unwrap()
+            };
+            let send_str_reply = |s: &mut UnixStream, reply: &[u8]| {
+                for w in [RPC_MESSAGE_REPLY, RPC_TYPE_STRING, reply.len() as i32] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+                s.write_all(reply).unwrap();
+                for w in [RPC_MESSAGE_END, RPC_MESSAGE_ACK] {
+                    s.write_all(&w.to_be_bytes()).unwrap();
+                }
+            };
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_EXTFS_ADD_ROOT);
+            assert_eq!(read_str(&mut server_stream), "/tmp/docs");
+            assert_eq!(read_str(&mut server_stream), "Docs");
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_INT32);
+            assert_eq!(read_i32(&mut server_stream), 1);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"ok":true,"cnid":21,"name":"Docs","path":"/tmp/docs","read_only":true,"mounted":true,"error":""}"#,
+            );
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_EXTFS_LIST_ROOTS);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"mounted":true,"virtual_root":true,"primary":"","roots":[{"cnid":21,"name":"Docs","path":"/tmp/docs","read_only":true,"open_handles":0}]}"#,
+            );
+
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_EXTFS_REMOVE_ROOT);
+            assert_eq!(read_str(&mut server_stream), "/tmp/docs");
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            send_str_reply(
+                &mut server_stream,
+                br#"{"ok":false,"cnid":0,"error":"Close open files in this shared folder before removing it."}"#,
+            );
+        });
+
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        let added = client.extfs_add_root("/tmp/docs", "Docs", true).unwrap();
+        assert_eq!(added.cnid, 21);
+        assert!(added.read_only);
+        assert!(added.mounted);
+        let listed = client.extfs_list_roots().unwrap();
+        assert!(listed.mounted && listed.virtual_root);
+        assert_eq!(listed.roots.len(), 1);
+        let remove_err = client.extfs_remove_root("/tmp/docs").unwrap_err();
+        assert!(remove_err.contains("open files"));
         server.join().unwrap();
     }
 }

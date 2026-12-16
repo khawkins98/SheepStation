@@ -211,6 +211,13 @@ enum {
   RPC_METHOD_SYNC_GUEST_NAME     = 64, // (string vm_name_utf8) -> ACK
   RPC_METHOD_SAVE_SNAPSHOT       = 65, // (string output_dir, int32 clock_policy_mode) -> JSON {"ok":bool,...}
   RPC_METHOD_GET_SNAPSHOT_STATUS = 66, // () -> JSON {"restoring":bool,"restore_completed":bool}
+  RPC_METHOD_SET_SEAMLESS        = 67, // (int32 want: 1=enter, 0=exit, -1=toggle) -> JSON {"ok":bool,"seamless":bool}
+  RPC_METHOD_GET_SEAMLESS        = 68, // () -> JSON {"seamless":bool}
+  RPC_METHOD_SET_MEDIA_CAPTURE   = 69, // (int32 mic_enabled, string mic_device, int32 cam_enabled, string cam_device) -> JSON
+  RPC_METHOD_GET_MEDIA_CAPTURE   = 70, // () -> JSON {"mic_enabled":bool,"mic_active":bool,"mic_device":str,"camera_enabled":bool,"camera_device":str,"restart_required":bool}
+  RPC_METHOD_EXTFS_LIST_ROOTS    = 71, // () -> JSON {"mounted":bool,"virtual_root":bool,"primary":str,"roots":[...]}
+  RPC_METHOD_EXTFS_ADD_ROOT      = 72, // (string path, string label, int32 read_only) -> JSON {"ok":bool,...}
+  RPC_METHOD_EXTFS_REMOVE_ROOT   = 73, // (string path) -> JSON {"ok":bool,...}
 };
 
 // C2.0: server-side connection for receiving launcher commands

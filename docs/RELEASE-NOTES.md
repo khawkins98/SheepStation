@@ -183,7 +183,7 @@ SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.1-macos-arm64
 | The Mac OS installer stops partway through copying with **"Problems were encountered reading the source file"** (about 3 in 100 test installs). | Quit the installer and run **Install** again. | [#2524](https://github.com/khawkins98/NewSheep/issues/2524) |
 | **Startup takes longer after a Force Stop or crash**, because Mac OS checks the disk. In testing this took 56–133 seconds to reach the Finder. | Let the disk check finish. | [#2649](https://github.com/khawkins98/NewSheep/issues/2649) |
 | **Some QuickTime movies play without sound**: those with compressed audio, such as Apple's "Sample Movie". | Uncompressed QuickTime sound and Panic Audion AIFF/MP3 playback work. A fix is planned after rc.1. | [#3630](https://github.com/khawkins98/NewSheep/issues/3630) |
-| **Pausing a playing QuickTime sound lets up to about half a second more play.** | Nothing to do; same fix as above. | [#3630](https://github.com/khawkins98/NewSheep/issues/3630) |
+| **Pausing a playing QuickTime sound lets up to about half a second more play** (in `rc.1`). | Fixed on `main` after `rc.1` ([#89](https://github.com/khawkins98/SheepStation/pull/89) clears the queued native audio stream on Stop/Pause). | [#3630](https://github.com/khawkins98/NewSheep/issues/3630) |
 | **Panic Audion 3.0.2 Classic** can crash if you encode an MP3 and then open a file in the same session (an Audion bug; it happens on QEMU too). | Quit and reopen Audion between encoding and opening or playing tracks. | [#3536](https://github.com/khawkins98/NewSheep/issues/3536) |
 | **A Mac occasionally quits early in startup** before Mac OS appears (seen twice in launch testing, with no crash report). | Start the Mac again; it started normally on retry. If it keeps happening, make a bug report. | Not yet tracked publicly (see [Details for developers](#details-for-developers)) |
 | macOS says the app "could not be verified" the first time you open it. | Follow [Opening the app the first time](#opening-the-app-the-first-time). Developer ID signing and Apple notarisation aren't done yet. | [#2548](https://github.com/khawkins98/NewSheep/issues/2548) |
@@ -191,7 +191,7 @@ SHA-256 you can compare with `shasum -a 256 SheepStation-v1.0.0-rc.1-macos-arm64
 
 Other limits:
 
-- **Sound recording** is not implemented.
+- **Sound recording and webcam capture** are not implemented in `rc.1` (opt-in `.AppleSoundInput` microphone capture landed on `main` after `rc.1` in [#109](https://github.com/khawkins98/SheepStation/pull/109) and opt-in QuickTime `'vdig'` webcam capture in [#110](https://github.com/khawkins98/SheepStation/pull/110)).
 - **Internet (NAT)**, the default, works without extra software but cannot carry AppleTalk or
   accept incoming connections.
 - **VDE networking** needs a running switch at the configured endpoint; Homebrew's `vde` package

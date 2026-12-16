@@ -1309,6 +1309,31 @@ void HostMouseSetRelMode(bool relative)
 		ADBSetRelMouseMode(relative);
 }
 
+static HostGamepadConnectProc host_gamepad_connect = NULL;
+static HostGamepadStateProc host_gamepad_state = NULL;
+static void *host_gamepad_opaque = NULL;
+
+void HostGamepadBind(HostGamepadConnectProc connect, HostGamepadStateProc state,
+                     void *opaque)
+{
+	host_gamepad_connect = connect;
+	host_gamepad_state = state;
+	host_gamepad_opaque = opaque;
+}
+
+void HostGamepadConnect(bool connected, const char *name)
+{
+	if (host_gamepad_connect)
+		host_gamepad_connect(host_gamepad_opaque, connected, name);
+}
+
+void HostGamepadState(const int8_t axes[4], const uint8_t triggers[2],
+                      uint8_t hat, uint16_t buttons)
+{
+	if (host_gamepad_state)
+		host_gamepad_state(host_gamepad_opaque, axes, triggers, hat, buttons);
+}
+
 
 /* #2502: caller holds mouse_lock. A refused push is counted (and printed once with its
  * code, since a lost key-up leaves the guest's KeyMap showing the key held); the summary

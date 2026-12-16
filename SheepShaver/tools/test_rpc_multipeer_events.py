@@ -54,11 +54,51 @@ enum { KERNEL_DATA_BASE = 0x68ffe000u, KERNEL_DATA2_BASE = 0x5fffe000u, KERNEL_A
 inline void idle_resume(void) {}
 """,
     "audio.h": r"""#pragma once
+#include <cstddef>
+#include <cstdio>
+#include <string>
 inline bool g_test_main_mute = false;
 inline bool g_test_host_rpc_quiet = false;
+inline bool g_test_soundin_feature = true;
+inline bool g_test_mic_enabled = false;
+inline bool g_test_cam_enabled = false;
+inline std::string g_test_mic_device;
+inline std::string g_test_cam_device;
 inline void audio_set_main_mute(bool v) { g_test_main_mute = v; }
 inline void audio_set_host_rpc_quiet(bool v) { g_test_host_rpc_quiet = v; }
 inline bool audio_get_host_rpc_quiet(void) { return g_test_host_rpc_quiet; }
+inline bool SoundInFeatureEnabled(void) { return g_test_soundin_feature; }
+inline bool audio_in_set_runtime_capture(bool mic_on, const char *mic_dev, bool cam_on, const char *cam_dev) {
+    g_test_mic_enabled = mic_on;
+    g_test_mic_device = mic_dev ? mic_dev : "";
+    g_test_cam_enabled = cam_on;
+    g_test_cam_device = cam_dev ? cam_dev : "";
+    return true;
+}
+inline void audio_in_get_runtime_capture(bool *mic_on, bool *mic_active, char *mic_dev, size_t mic_cap,
+                                         bool *cam_on, char *cam_dev, size_t cam_cap) {
+    if (mic_on) *mic_on = g_test_mic_enabled;
+    if (mic_active) *mic_active = g_test_mic_enabled;
+    if (mic_dev && mic_cap) std::snprintf(mic_dev, mic_cap, "%s", g_test_mic_device.c_str());
+    if (cam_on) *cam_on = g_test_cam_enabled;
+    if (cam_dev && cam_cap) std::snprintf(cam_dev, cam_cap, "%s", g_test_cam_device.c_str());
+}
+""",
+    "webcam.h": r"""#pragma once
+#include <cstddef>
+#include <cstdio>
+inline bool g_test_webcam_enabled = false;
+inline std::string g_test_webcam_device;
+inline bool webcam_set_runtime_capture(bool cam_on, const char *cam_dev) {
+    g_test_webcam_enabled = cam_on;
+    g_test_webcam_device = cam_dev ? cam_dev : "";
+    return true;
+}
+inline void webcam_get_runtime_capture(bool *cam_on, bool *cam_active, char *cam_dev, size_t cam_cap) {
+    if (cam_on) *cam_on = g_test_webcam_enabled;
+    if (cam_active) *cam_active = g_test_webcam_enabled;
+    if (cam_dev && cam_cap) std::snprintf(cam_dev, cam_cap, "%s", g_test_webcam_device.c_str());
+}
 """,
     "video.h": r"""#pragma once
 #include <cstddef>
@@ -94,6 +134,26 @@ inline void ns_dr_input_trace_phase_arm(unsigned) {}
 #include <cstdlib>
 inline void ExtFSSaveTraceControl(int, uint32_t, const char *, char *, size_t) {
     std::abort();
+}
+struct ExtFSMountRootInfo {
+    uint32_t cnid;
+    char name[32];
+    char path[1024];
+    bool read_only;
+    int32_t open_handles;
+};
+inline bool ss_extfs_is_mounted(void) { return false; }
+inline size_t ss_extfs_get_snapshot(bool *m, bool *v, char *p, size_t c, ExtFSMountRootInfo *, size_t) {
+    if (m) *m = false;
+    if (v) *v = false;
+    if (p && c > 0) p[0] = 0;
+    return 0;
+}
+inline bool ss_extfs_add_root(const char *, const char *, bool, ExtFSMountRootInfo *, char *, size_t) {
+    return false;
+}
+inline bool ss_extfs_remove_root(const char *, uint32_t *, char *, size_t) {
+    return false;
 }
 """,
     "disk.h": r"""#pragma once
@@ -238,7 +298,7 @@ uint32_t frame_skip = 1;
 
 static std::string g_last_managed_title;
 static int g_frame_x = 100, g_frame_y = 200, g_frame_w = 800, g_frame_h = 600;
-static bool g_frame_pos_valid = true, g_frame_fs = false;
+static bool g_frame_pos_valid = true, g_frame_fs = false, g_seamless = false;
 static bool g_last_set_pos = false;
 static int g_last_fullscreen_want = -99;
 static std::string g_last_chrome_json;
@@ -289,6 +349,14 @@ bool SDLVideoSetFullscreen(int want) {
     g_last_fullscreen_want = want;
     g_frame_fs = (want == -1) ? !g_frame_fs : (want != 0);
     return true;
+}
+bool SDLVideoSetSeamless(int want) {
+    if (want < -1 || want > 1) return false;
+    g_seamless = (want == -1) ? !g_seamless : (want != 0);
+    return true;
+}
+bool SDLVideoGetSeamless(void) {
+    return g_seamless;
 }
 bool SDLVideoSyncChrome(const char *json) {
     g_last_chrome_json = json ? json : "";

@@ -97,6 +97,8 @@ describe("what a running Mac lets you change", () => {
     expect(runningAvailability("work-disk")).toBe("partly-live");
     expect(runningAvailability("optical")).toBe("partly-live");
     expect(runningAvailability("network")).toBe("partly-live");
+    expect(runningAvailability("shared-folder")).toBe("partly-live");
+    expect(renderHardwarePage(mac(), true, "shared-folder", context())).toContain('data-action="add-extfs-root"');
     expect(runningAvailability("memory")).toBe("partly-live");
   });
 

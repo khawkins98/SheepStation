@@ -1,0 +1,22 @@
+SheepStation Webcam
+=================
+
+Installs the "SheepStation Webcam" QuickTime Video Digitizer ('vdig')
+system extension in Mac OS 9.2.2 so QuickTime capture apps (Sequence
+Grabber, EvoCam, etc.) can select "SheepStation Camera".
+
+How to install
+--------------
+1. Double-click "Setup Webcam" in this folder (or include it in Setup
+   Guest Tools). It copies "SheepStation Webcam" into
+   System Folder:Extensions.
+2. Choose Special -> Restart once so Mac OS 9 registers the component.
+3. In SheepStation Mac Settings -> Sound, enable Camera Input (and
+   grant macOS Camera access when prompted, or choose Test Pattern).
+
+How to remove
+-------------
+Delete "SheepStation Webcam" from System Folder:Extensions (or run
+"Setup Webcam" and choose Remove), then restart. Turning off Camera
+Input or clicking Disconnect Camera in SheepStation immediately stops
+host camera access without needing to uninstall the extension.

@@ -16,6 +16,7 @@
 #include "dev_keylargo_gpio.h"
 #include "dev_ata.h"
 #include "dev_atapi.h"
+#include "dev_awacs.h"
 #include "dev_dbdma.h"
 #include "dev_display.h"
 #include "dev_openpic.h"
@@ -25,6 +26,7 @@
 #include "usb_mass_storage.h"
 #include "mmio_bus.h"
 #include "../../../shared/include/usb_hid_mouse.h"
+#include "../../../shared/include/usb_hid_gamepad.h"
 
 typedef bool (*NewWorldMMIORegisterFn)(uint32_t base, uint32_t size,
 	MMIORegionKind kind, const MMIODevice *device);
@@ -68,6 +70,8 @@ struct NewWorldStorageProfileSnapshot {
 struct NewWorldUSBConfig {
 	bool enabled;
 	bool hid_mouse_enabled;
+	bool hid_gamepad_enabled;
+	bool hid_gamepad_virtual_attach;
 	bool mass_storage_enabled;
 	bool mass_storage_writable;
 	bool producer_trace_enabled;
@@ -100,6 +104,32 @@ struct NewWorldUSBMMIOConfig {
 
 struct NewWorldDisplayConfig {
 	bool enabled;
+};
+
+struct NewWorldAwacsConfig {
+	bool enabled;
+	AwacsHostSink host_sink;
+	DbdmaMemoryFn dbdma_memory;
+	void *dbdma_memory_opaque;
+	AwacsIRQFn codec_irq;
+	void *codec_irq_opaque;
+	DbdmaIRQFn tx_irq;
+	void *tx_irq_opaque;
+	DbdmaIRQFn rx_irq;
+	void *rx_irq_opaque;
+};
+
+struct NewWorldAwacsMMIOConfig {
+	NewWorldMMIORegisterFn register_region;
+	uint64_t (*codec_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*codec_write)(void *opaque, uint32_t addr, unsigned size,
+	                    uint64_t value);
+	uint64_t (*tx_dbdma_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*tx_dbdma_write)(void *opaque, uint32_t addr, unsigned size,
+	                       uint64_t value);
+	uint64_t (*rx_dbdma_read)(void *opaque, uint32_t addr, unsigned size);
+	void (*rx_dbdma_write)(void *opaque, uint32_t addr, unsigned size,
+	                       uint64_t value);
 };
 
 struct NewWorldProducerConfig {
@@ -256,6 +286,9 @@ public:
 	/* Called under the OHCI region lock on host mouse motion/button/mode or
 	 * OHCI MMIO activity: exits quiet batching immediately and kicks the pump. */
 	void WakeUSBFrameTimerLocked();
+	void SetUSBGamepadHostPresentLocked(bool present);
+	void SetUSBGamepadStateLocked(const int8_t axes[4], const uint8_t triggers[2],
+	                              uint8_t hat, uint16_t buttons);
 	uint64_t usb_frame_period_ns() const { return usb_frame_period_ns_; }
 	uint32_t usb_frame_elapsed_ms() const {
 		return usb_frame_period_ns_ >= 1000000ull
@@ -271,6 +304,12 @@ public:
 	bool RegisterDisplayMMIO(NewWorldMMIORegisterFn register_region);
 	void DisplayVBLTick();
 	void QuiesceDisplay();
+	// KeyLargo Screamer/AWACS + TX/RX DBDMA (optional, NS_M18_DEV_AWACS).
+	bool ConfigureAwacs(const NewWorldAwacsConfig &config);
+	void ResetAwacs();
+	void BindAwacsIRQs();
+	bool RegisterAwacsMMIO(const NewWorldAwacsMMIOConfig &config);
+	void AwacsServiceTick();
 	/* The scheduler remains a host service, but timer identities are machine
 	 * lifecycle state. Configure once after device topology, then use the same
 	 * idempotent Start/Stop pair for cold boot, Restart, shutdown, and atexit. */
@@ -318,11 +357,15 @@ public:
 	OpenPICDevice &openpic() { return openpic_; }
 	UsbOhci &usb_ohci() { return usb_ohci_; }
 	UsbHidMouse &usb_hid_mouse() { return usb_hid_mouse_; }
+	UsbHidGamepad &usb_hid_gamepad() { return usb_hid_gamepad_; }
 	UsbMassStorage &usb_mass_storage() { return usb_mass_storage_; }
 	NSDisplayDevice &display() { return display_; }
 	AtaDevice &ata() { return ata_; }
 	AtapiDevice &atapi() { return atapi_; }
 	DbdmaChannel &ata_dbdma() { return ata_dbdma_; }
+	AwacsDevice &awacs() { return awacs_; }
+	DbdmaChannel &awacs_tx_dbdma() { return awacs_tx_dbdma_; }
+	DbdmaChannel &awacs_rx_dbdma() { return awacs_rx_dbdma_; }
 	NewWorldBackendInfo AtaBackendInfo() const;
 	NewWorldBackendInfo AtaSlaveBackendInfo() const;
 	NewWorldBackendInfo SharedAtapiBackendInfo() const;
@@ -361,6 +404,8 @@ private:
 	static void USBWakeOutputLocked(void *opaque);
 	static void USBProducerStopLocked(void *opaque);
 	static void USBPointerResetLocked(void *opaque);
+	static void AwacsProducerLocked(void *opaque);
+	static void AwacsProducerStopLocked(void *opaque);
 	void ResetUSBState(bool trace_unavailable = false);
 	bool AllConfiguredUSBPortsAttached() const;
 	void UpdateUSBFrameCadenceLocked(bool activity);
@@ -372,6 +417,7 @@ private:
 	OpenPICDevice openpic_;
 	UsbOhci usb_ohci_;
 	UsbHidMouse usb_hid_mouse_;
+	UsbHidGamepad usb_hid_gamepad_;
 	UsbMassStorage usb_mass_storage_;
 	UsbMassStorageBackend usb_mass_storage_backend_;
 	NSDisplayDevice display_;
@@ -399,6 +445,9 @@ private:
 	bool usb_mmio_registration_attempted_;
 	uint32_t usb_hid_ready_ticks_;
 	bool usb_hid_mouse_connected_;
+	uint32_t usb_hid_gamepad_ready_ticks_;
+	bool usb_hid_gamepad_connected_;
+	bool usb_hid_gamepad_host_present_;
 	uint32_t usb_mass_storage_ready_ticks_;
 	bool usb_mass_storage_connected_;
 	bool display_configured_;
@@ -446,6 +495,18 @@ private:
 	char shared_atapi_backend_path_[1024];
 	char standalone_atapi_backend_path_[1024];
 	char usb_mass_storage_backend_path_[1024];
+	/* KeyLargo Screamer/AWACS audio engine + TX/RX DBDMA channels (appended last). */
+	AwacsDevice awacs_;
+	DbdmaChannel awacs_tx_dbdma_;
+	DbdmaChannel awacs_rx_dbdma_;
+	bool awacs_configured_;
+	bool awacs_mmio_registration_attempted_;
+	NewWorldAwacsConfig awacs_config_;
+	uint32_t awacs_timer_;
+	uint64_t awacs_deadline_ns_;
+	MMIODevice awacs_mmio_;
+	MMIODevice awacs_tx_dbdma_mmio_;
+	MMIODevice awacs_rx_dbdma_mmio_;
 };
 
 #endif

@@ -127,6 +127,7 @@ describe("sdl3 console helpers", () => {
       host_muted: false,
       mouse_grabbed: true,
       fullscreen: false,
+      seamless: true,
       can_restart: true,
       snapshot_busy: false,
       can_use_optical: true,

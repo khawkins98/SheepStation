@@ -9,8 +9,25 @@ import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } 
 import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
 import { currentSystemArchitecture } from "./system-architecture.ts";
 import { renderMachineTypeControl } from "./machine-type.ts";
-import { getPref } from "./prefs-cache.ts";
+import { getPref, getPrefs } from "./prefs-cache.ts";
 import { renderGuestToolsGroup, renderSettingsSectionContent, renderWritableVolumesGroup, type SettingsRenderContext } from "./sections.ts";
+
+function parseExtfsRootSpec(spec: string): { label: string; path: string; readOnly: boolean } | null {
+  let rest = spec.trim();
+  if (!rest) return null;
+  let readOnly = false;
+  if (rest.startsWith("ro:")) {
+    readOnly = true;
+    rest = rest.slice(3);
+  }
+  if (rest.startsWith("/")) {
+    return { label: fileName(rest), path: rest, readOnly };
+  }
+  const eq = rest.indexOf("=");
+  if (eq <= 0 || !rest.slice(eq + 1).startsWith("/")) return null;
+  const path = rest.slice(eq + 1);
+  return { label: rest.slice(0, eq) || fileName(path), path, readOnly };
+}
 
 export function renderHardwarePage(vm: VmProfile, running: boolean, page: string, context: SettingsRenderContext): string {
   return `<div class="settings-editor-content">${renderHardwarePageContent(vm, running, page, context)}</div>`;
@@ -87,16 +104,38 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
         <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}
       ${renderGuestToolsGroup(vm, running, context.guestTools)}`;
-    case "shared-folder": return `${shutdown}
-      <p>Only the selected folder appears in Mac OS as <strong>Unix</strong> after the next start.</p>
-      <div class="form-group"><span class="form-label">Host folder</span><span class="file-path">${escapeHtml(getPref("extfs") && getPref("extfs") !== "false" ? getPref("extfs") : "None selected")}</span></div>
+    case "shared-folder": {
+      const primary = getPref("extfs");
+      const hasPrimary = Boolean(primary && primary !== "false");
+      const extraRoots = getPrefs("extfs_root")
+        .map(parseExtfsRootSpec)
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      return `${shutdown}
+      <p>The primary folder appears in Mac OS as <strong>Unix</strong> after the next start.</p>
+      <div class="form-group"><span class="form-label">Host folder</span><span class="file-path">${escapeHtml(hasPrimary ? primary : "None selected")}</span></div>
       <div class="hardware-page-actions"><button class="btn btn-secondary" data-action="pick-setting-extfs" ${locked}>Choose Shared Folder…</button>
-      ${getPref("extfs") && getPref("extfs") !== "false" ? `<button class="btn btn-secondary" data-action="disconnect-setting-extfs" ${locked}>Disconnect</button>` : ""}</div>
+      ${hasPrimary ? `<button class="btn btn-secondary" data-action="disconnect-setting-extfs" ${locked}>Disconnect</button>` : ""}</div>
       <p class="ss-text-muted">Use a dedicated folder: the guest can directly change or delete its files, including files reached through symlinks. Classic resource forks and Finder metadata may not survive.</p>
+      <div class="form-group">
+        <span class="form-label">Additional Shared Folders (Live Mounts)</span>
+        <p class="ss-text-muted">Mounted inside Mac OS’s <strong>Unix</strong> folder immediately, even while running. Close any open files inside a folder before removing it.</p>
+        ${extraRoots.length === 0
+          ? '<p class="ss-text-muted">No additional shared folders mounted.</p>'
+          : `<ul class="settings-list" id="extfs-roots-list">${extraRoots.map((root) => `
+            <li class="settings-list-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;">
+              <div><strong>${escapeHtml(root.label)}</strong> · <span class="ss-text-muted">${root.readOnly ? "Read-only" : "Read/Write"}</span><div class="file-path">${escapeHtml(root.path)}</div></div>
+              <button class="btn btn-secondary" data-action="remove-extfs-root" data-path="${escapeAttr(root.path)}">Remove</button>
+            </li>`).join("")}</ul>`}
+        <div class="hardware-page-actions">
+          <button class="btn btn-secondary" data-action="add-extfs-root">Add Shared Folder…</button>
+          <button class="btn btn-secondary" data-action="add-extfs-root-ro">Add Read-Only Folder…</button>
+        </div>
+      </div>
       <div class="form-group"><label for="setting-noclipboard">Clipboard Sharing</label>
         <select class="input" id="setting-noclipboard" ${locked}><option value="false" ${getPref("noclipboard") !== "true" ? "selected" : ""}>On (bidirectional)</option><option value="true" ${getPref("noclipboard") === "true" ? "selected" : ""}>Off</option></select>
         <p class="ss-text-muted">Shares text between macOS and Classic Mac OS. Basic Mac Roman text is verified; images and styled text remain unverified. Requires shutdown before changing.</p>
       </div>`;
+    }
     case "compatibility": return `${shutdown}
       <div class="form-group"><span class="form-label">Mac ROM</span>
         <span class="file-path">${escapeHtml(vm.machine_target === "newworld" ? vm.rom_override || "Automatic from the selected boot CD or system disk" : vm.rom_path || "Not set")}</span>
@@ -132,7 +171,14 @@ export function hardwareSummary(
     case "system-disk": return systemDiskPath(vm) ? fileName(systemDiskPath(vm)!) : "None";
     case "work-disk": return vm.writable_volumes?.find(volume => volume.kind === "work-disk")?.label || "None";
     case "optical": return vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : "No disc";
-    case "shared-folder": { const folder = getPref("extfs"); return folder && folder !== "false" ? fileName(folder) : "None"; }
+    case "shared-folder": {
+      const folder = getPref("extfs");
+      const hasPrimary = Boolean(folder && folder !== "false");
+      const extra = getPrefs("extfs_root").map(parseExtfsRootSpec).filter((r): r is NonNullable<typeof r> => r !== null);
+      if (extra.length === 0) return hasPrimary ? fileName(folder) : "None";
+      if (!hasPrimary && extra.length === 1) return extra[0].label;
+      return `${(hasPrimary ? 1 : 0) + extra.length} folders`;
+    }
     case "display": {
       if (vm.machine_target === "newworld") {
         if (vm.r100_graphics) return "ATI Radeon R100 · 640 × 480";

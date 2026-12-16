@@ -19,8 +19,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define DBDMA_REGION_SPAN     0x00000100u
 #define DBDMA_ATA_CORE99_BASE 0xF3008800u
-#define DBDMA_ATA_REGION_SPAN 0x00000100u
+#define DBDMA_ATA_REGION_SPAN DBDMA_REGION_SPAN
 
 // Register byte offsets within one DBDMA channel.
 #define DBDMA_REG_CONTROL      0x00u
@@ -50,8 +51,13 @@
 #define DBDMA_CMD_INPUT_LAST   0x3000u
 #define DBDMA_CMD_NOP          0x6000u
 #define DBDMA_CMD_STOP         0x7000u
+#define DBDMA_CMD_LOAD_WORD    0x4000u
+#define DBDMA_CMD_STORE_WORD   0x5000u
 #define DBDMA_KEY_MASK         0x0700u
 #define DBDMA_KEY_STREAM3      0x0300u
+#define DBDMA_KEY_REGS         0x0500u
+#define DBDMA_KEY_SYSTEM       0x0600u
+#define DBDMA_KEY_DEVICE       0x0700u
 #define DBDMA_CONTROL_MASK     0x003fu
 // Condition fields (QEMU mac_dbdma.h; Apple DBDMA "i", "b" and "w" fields).
 #define DBDMA_INTR_MASK        0x0030u

@@ -235,4 +235,7 @@ extern void ns_disk_volume_probe_tick(void);
 extern void AddSifter(uint32 type, int16 id);
 extern bool FindSifter(uint32 type, int16 id);
 
+extern void ns_soundin_newworld_install_reset(void);
+extern void ns_soundin_newworld_install_tick(M68kRegisters *r);
+
 #endif

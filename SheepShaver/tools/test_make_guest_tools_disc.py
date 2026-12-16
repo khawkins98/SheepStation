@@ -216,7 +216,7 @@ def two_components(tmp):
 class Manifest(unittest.TestCase):
     def test_shipped_manifest_is_valid_and_names_fit_hfs(self):
         self.assertEqual(MANIFEST["schema"], "sheepstation-guest-tools/1")
-        self.assertEqual(MANIFEST["disc_version"], 7)
+        self.assertEqual(MANIFEST["disc_version"], 8)
         self.assertEqual(SETTINGS_APP["folder"], "SheepStation Settings")
         self.assertEqual(SETTINGS_APP["wizard_order"], 65)
         self.assertEqual(SETTINGS_APP["wizard_entry"], "SheepStation Settings")
@@ -588,7 +588,7 @@ class Build(unittest.TestCase):
         art_dir = self.tmp / "launchers"
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(MANIFEST)):
-            ftype = b"INIT" if artifact_id == "hibernate-extension" else b"APPL"
+            ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary(ftype=ftype))
         out = self.tmp / "gt-all.img"
         gt.main(["--out", str(out), "--ca", str(ca), "--artifact-dir", str(art_dir)])
@@ -604,7 +604,7 @@ class Build(unittest.TestCase):
         art_dir = self.tmp / "launchers"
         art_dir.mkdir()
         for artifact_id in sorted(gt.known_artifacts(MANIFEST)):
-            ftype = b"INIT" if artifact_id == "hibernate-extension" else b"APPL"
+            ftype = b"INIT" if artifact_id.endswith("-extension") else b"APPL"
             (art_dir / gt.ARTIFACT_FILENAMES[artifact_id]).write_bytes(macbinary(ftype=ftype))
         bundle = self.tmp / "bundle"
         with mock.patch.object(gt, "DEFAULT_LAUNCHER_DIR", art_dir):
@@ -624,9 +624,11 @@ class Build(unittest.TestCase):
                 "setup-guest-tools",
                 "setup-hibernate",
                 "setup-printer",
+                "setup-webcam",
                 "shared-folder-helper",
                 "sheepstation-settings",
                 "system-preset",
+                "webcam-extension",
             ],
         )
         self.assertEqual(record["components"], {
@@ -642,6 +644,7 @@ class Build(unittest.TestCase):
             "system-preset": 1,
             "get-classic-software": 1,
             "sheepstation-settings": 1,
+            "webcam": 1,
         })
         self.assertLessEqual(len(CERT["description"]), gt.WIZARD_SUMMARY_MAX)
         self.assertLessEqual(len(SYS_PRESET["description"]), gt.WIZARD_SUMMARY_MAX)

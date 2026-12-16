@@ -201,6 +201,8 @@ static bool extfs_finfo_blocks_ok(uint32 finfo, uint32 fxinfo, int access)
     return extfs_fields_ok(0, finfo, SIZEOF_FInfo, access) &&
            (fxinfo == 0 || extfs_fields_ok(0, fxinfo, SIZEOF_FXInfo, access));
 }
+static bool g_virtual_root_mode = false;
+static bool extfs_item_is_read_only(FSItem *) { return false; }
 
 @SET_FUNCS@
 

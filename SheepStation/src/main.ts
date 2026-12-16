@@ -308,6 +308,8 @@ import type {
   SnapshotSummary,
   SystemDiskPreformatCheck,
   TargetSupport,
+  HostMediaDevicesSnapshot,
+  MediaCaptureStatus,
   VmProfile,
   WindowFrame,
 } from "./shared/ipc-types.ts";
@@ -363,6 +365,11 @@ const snapshotRaiseLibraryOnError = new Set<string>();
 const snapshotResyncRtcByVm = new Map<string, boolean>();
 const sdl3HostAudioQuietByVm = new Map<string, boolean>();
 const sdl3FullscreenByVm = new Map<string, boolean>();
+const sdl3SeamlessByVm = new Map<string, boolean>();
+const mediaCaptureByVm = new Map<string, MediaCaptureStatus>();
+let hostMediaDevicesSnapshot: HostMediaDevicesSnapshot | null = null;
+let hostMediaDevicesLoading = false;
+let hostMediaDevicesLastFetchedAt = 0;
 const sdl3ResolutionLocked = new Set<string>();
 const sdl3MouseGrabbedByVm = new Map<string, boolean>();
 const sdl3CpuPctByVm = new Map<string, number>();
@@ -735,10 +742,20 @@ async function restoreSnapshotAndMarkRunning(
     errorBanner = null;
     errorBannerVmId = null;
     await refreshSnapshotsForVm(id, false);
+    const restoredVm = vms.find((vm) => vm.id === id);
+    mediaCaptureByVm.set(id, {
+      mic_enabled: Boolean(restoredVm?.microphone_enabled),
+      mic_active: false,
+      mic_device: restoredVm?.microphone_device ?? "",
+      camera_enabled: Boolean(restoredVm?.camera_enabled),
+      camera_active: false,
+      camera_device: restoredVm?.camera_device ?? "",
+    });
     void refreshGuestToolsStatus(id, false);
     void syncSdl3ChromeForVm(id, true);
     void restoreSdl3WindowFrame(id);
     void refreshWritableVolumes(id);
+    void refreshMediaCaptureStatus(id);
     void pollConsoleDeviceActivity(id);
     showToast(successToast, "success", 4000);
   } finally {
@@ -797,6 +814,16 @@ async function startMac(id: string): Promise<void> {
       // this fresh guest waits for its own supervisor state.
       guestVmRuntimeStatusByVm.clear(id);
       runningVmIds.add(id);
+      sdl3SeamlessByVm.set(id, Boolean(vms.find((vm) => vm.id === id)?.seamless));
+      const launchedVm = vms.find((vm) => vm.id === id);
+      mediaCaptureByVm.set(id, {
+        mic_enabled: Boolean(launchedVm?.microphone_enabled),
+        mic_active: false,
+        mic_device: launchedVm?.microphone_device ?? "",
+        camera_enabled: Boolean(launchedVm?.camera_enabled),
+        camera_active: false,
+        camera_device: launchedVm?.camera_device ?? "",
+      });
       await emit("vm-running-state", { id, running: true });
       emulatorUnavailable = false;
       errorBanner = null;
@@ -805,6 +832,7 @@ async function startMac(id: string): Promise<void> {
       void syncSdl3ChromeForVm(id, true);
       void restoreSdl3WindowFrame(id);
       void refreshWritableVolumes(id);
+      void refreshMediaCaptureStatus(id);
       void pollConsoleDeviceActivity(id);
       const hotkeyPref = prefsLoadedFor() === id
         ? getPref("hotkey")
@@ -1135,6 +1163,37 @@ async function refreshMachineTypeStatus(vmId: string, rerender = true): Promise<
     return status;
   } catch {
     return null;
+  }
+}
+
+async function refreshHostMediaDevices(rerender = true): Promise<HostMediaDevicesSnapshot | null> {
+  if (hostMediaDevicesLoading) return hostMediaDevicesSnapshot;
+  hostMediaDevicesLoading = true;
+  hostMediaDevicesLastFetchedAt = Date.now();
+  try {
+    const next = await invoke<HostMediaDevicesSnapshot>("list_host_media_devices");
+    const changed = JSON.stringify(hostMediaDevicesSnapshot) !== JSON.stringify(next);
+    hostMediaDevicesSnapshot = next;
+    if (rerender && changed) render();
+    return next;
+  } catch {
+    return null;
+  } finally {
+    hostMediaDevicesLoading = false;
+  }
+}
+
+async function refreshMediaCaptureStatus(vmId: string): Promise<void> {
+  if (!runningVmIds.has(vmId)) return;
+  try {
+    const status = await invoke<MediaCaptureStatus>("get_vm_media_capture", { id: vmId });
+    const prev = mediaCaptureByVm.get(vmId);
+    mediaCaptureByVm.set(vmId, status);
+    if (JSON.stringify(prev) !== JSON.stringify(status) && currentView === "library" && selectedVmId === vmId) {
+      render();
+    }
+  } catch {
+    // RPC may still be coming up.
   }
 }
 
@@ -2954,6 +3013,19 @@ function renderDetailPane(): string {
   const frontApp = formatFrontAppDisplay(consoleFrontAppByVm.get(vm.id));
   const quiet = sdl3HostAudioQuietByVm.get(vm.id) ?? false;
   const fullscreen = sdl3FullscreenByVm.get(vm.id) ?? false;
+  const seamless = sdl3SeamlessByVm.get(vm.id) ?? false;
+  const mediaCapture = mediaCaptureByVm.get(vm.id);
+  const micLive = Boolean(mediaCapture?.mic_enabled || mediaCapture?.mic_active);
+  const micBadgeLabel = mediaCapture?.mic_active
+    ? `Microphone live${mediaCapture.mic_device ? `: ${mediaCapture.mic_device}` : ""}`
+    : `Microphone ready${mediaCapture?.mic_device ? `: ${mediaCapture.mic_device}` : ""}`;
+  const camLive = Boolean(mediaCapture?.camera_enabled || mediaCapture?.camera_active);
+  const camDeviceLabel = mediaCapture?.camera_device === "__test_pattern__"
+    ? "Test Pattern"
+    : (mediaCapture?.camera_device || "");
+  const camBadgeLabel = mediaCapture?.camera_active
+    ? `Camera live${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`
+    : `Camera ready${camDeviceLabel ? `: ${camDeviceLabel}` : ""}`;
   const resLocked = sdl3ResolutionLocked.has(vm.id);
   const cpuLabel = formatSdl3CpuLabel(sdl3CpuPctByVm.get(vm.id));
   const hotkeyPref = prefsLoadedFor() === vm.id ? getPref("hotkey") : "";
@@ -2976,6 +3048,8 @@ function renderDetailPane(): string {
       <div class="sdl3-running-panel__meta">
         <span>Active app: <strong data-sdl3-front-app>${escapeHtml(frontApp)}</strong></span>
         <span data-sdl3-cpu>${escapeHtml(cpuLabel)}</span>
+        ${micLive ? `<span data-sdl3-mic-status><strong>${escapeHtml(micBadgeLabel)}</strong></span>` : ""}
+        ${camLive ? `<span data-sdl3-camera-status><strong>${escapeHtml(camBadgeLabel)}</strong></span>` : ""}
         <span class="ss-text-muted">${escapeHtml(lockButtonTitle(false, hotkeyPref))}</span>
       </div>
       ${queueView ? `<div class="setup-callout" role="status" data-sdl3-admission-callout>
@@ -2993,7 +3067,10 @@ function renderDetailPane(): string {
         ${snapshotButtons}
         <button class="btn btn-secondary" data-action="toggle-sdl3-resolution-lock" data-id="${id}" aria-pressed="${resLocked ? "true" : "false"}">${resLocked ? "Unlock Resolution" : "Lock Resolution"}</button>
         <button class="btn btn-secondary" data-action="toggle-sdl3-fullscreen" data-id="${id}">${fullscreen ? "Exit Full Screen" : "Full Screen"}</button>
+        <button class="btn btn-secondary" data-action="toggle-sdl3-seamless" data-id="${id}" aria-pressed="${seamless ? "true" : "false"}">${seamless ? "Exit Seamless" : "Seamless Mode"}</button>
         <button class="btn btn-secondary" data-action="toggle-sdl3-audio" data-id="${id}">${quiet ? "Unmute Sound" : "Mute Sound"}</button>
+        ${micLive ? `<button class="btn btn-secondary" data-action="disconnect-sdl3-mic" data-id="${id}">Disconnect Microphone</button>` : ""}
+        ${camLive ? `<button class="btn btn-secondary" data-action="disconnect-sdl3-camera" data-id="${id}">Disconnect Camera</button>` : ""}
         <button class="btn btn-secondary" data-action="open-display-settings" data-id="${id}">Display &amp; Color…</button>
         ${opticalReady
           ? (hasDisc
@@ -3704,6 +3781,16 @@ async function captureSdl3WindowFrame(vmId: string): Promise<void> {
           fullscreen: false,
         };
     saveConsoleWindowState(vmId, next);
+    try {
+      const seamless = await invoke<boolean>("get_vm_seamless", { id: vmId });
+      if ((sdl3SeamlessByVm.get(vmId) ?? false) !== seamless) {
+        sdl3SeamlessByVm.set(vmId, seamless);
+        void syncSdl3ChromeForVm(vmId);
+        render();
+      }
+    } catch {
+      // Seamless state stays unchanged if RPC is not ready yet.
+    }
   } catch {
     // Window may already be closing or RPC not ready yet.
   }
@@ -3832,6 +3919,7 @@ async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<void> {
     host_muted: sdl3HostAudioQuietByVm.get(vm.id) ?? false,
     mouse_grabbed: sdl3MouseGrabbedByVm.get(vm.id) ?? false,
     fullscreen: sdl3FullscreenByVm.get(vm.id) ?? false,
+    seamless: sdl3SeamlessByVm.get(vm.id) ?? false,
     can_restart: canRestartMac(vm),
     snapshot_busy: snapshotBusyByVm.has(vm.id),
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk,
@@ -4004,6 +4092,19 @@ async function dispatchSdl3MenuCommand(vmId: string, command: string): Promise<v
     case "view.fullscreen":
     case "toggle_fullscreen":
       triggerVmAction("toggle-sdl3-fullscreen", vmId);
+      return;
+    case "view.seamless":
+      triggerVmAction("toggle-sdl3-seamless", vmId);
+      return;
+    case "view.seamless_entered":
+      sdl3SeamlessByVm.set(vmId, true);
+      void syncSdl3ChromeForVm(vmId);
+      render();
+      return;
+    case "view.seamless_exited":
+      sdl3SeamlessByVm.set(vmId, false);
+      void syncSdl3ChromeForVm(vmId);
+      render();
       return;
     case "mac.mute":
       triggerVmAction("toggle-sdl3-audio", vmId);
@@ -4267,6 +4368,12 @@ function renderSettings(): string {
   // Fetched once per Mac; the answer re-renders. Refreshed after a start or stop (vm-updated).
   if (vm && !guestToolsStatusByVm.has(vm.id)) void refreshGuestToolsStatus(vm.id);
   if (vm && !machineTypeStatusByVm.has(vm.id)) void refreshMachineTypeStatus(vm.id);
+  if (
+    !hostMediaDevicesLoading &&
+    (hostMediaDevicesSnapshot === null || (settingsSection === "sound" && Date.now() - hostMediaDevicesLastFetchedAt > 5000))
+  ) {
+    void refreshHostMediaDevices();
+  }
   if (!vm) return `<main class="console-unavailable"><h1>Mac unavailable</h1><p>This Mac is no longer in your library.</p><button class="btn btn-secondary" data-action="back-to-library">Close</button></main>`;
   return `<main class="configuration-window">
     ${renderMacSettingsPanel(runningVmIds.has(vm.id), {
@@ -4291,6 +4398,7 @@ function renderSettings(): string {
         defaultPrinterDir: engineStatus?.defaultPrinterDir,
         guestTools: guestToolsStatusByVm.get(vm.id) ?? null,
         machineType: machineTypeStatusByVm.get(vm.id) ?? null,
+        hostMediaDevices: hostMediaDevicesSnapshot,
       }),
     })}
     <footer class="configuration-window__footer"><span>Changes save automatically.</span><button class="btn btn-primary" data-action="back-to-library">Done</button></footer>
@@ -4839,9 +4947,14 @@ function bindEvents() {
         "setting-keycodes": ["keycodes", (v) => v],
         "setting-scale_nearest": ["scale_nearest", (v) => v],
         "setting-scale_integer": ["scale_integer", (v) => v],
+        "setting-seamless": ["seamless", (v) => (v === "true" ? "true" : "false")],
         "setting-dynamic_resize": ["dynamic_resize", (v) => v],
         "setting-video_mode_list": ["video_mode_list", (v) => v === "full" || v === "authentic" ? v : "legacy"],
         "setting-nosound": ["nosound", (v) => v],
+        "setting-soundin": ["soundin", (v) => (v === "true" ? "true" : "false")],
+        "setting-soundindevice": ["soundindevice", (v) => v],
+        "setting-camera_enabled": ["camera_enabled", (v) => (v === "true" ? "true" : "false")],
+        "setting-camera_device": ["camera_device", (v) => v],
         "setting-ethernet-adapter": ["ethernet_adapter", (v) => v],
         "setting-ether": ["ether", (v) => v],
         "setting-sheepssl": ["sheepssl", (v) => v === "on" || v === "off" ? v : "auto"],
@@ -4899,7 +5012,19 @@ function bindEvents() {
           if (appliedLive) {
             showToast("Applied live", "success", 1600);
           } else if (isRunning && !isMetadata) {
-            const label = key === "ramsize" ? "Mac Memory" : key;
+            const label = key === "ramsize"
+              ? "Mac Memory"
+              : key === "seamless"
+              ? "Start in Seamless Mode"
+              : key === "soundin"
+              ? "Microphone Input"
+              : key === "soundindevice"
+              ? "Microphone Device"
+              : key === "camera_enabled"
+              ? "Camera Input"
+              : key === "camera_device"
+              ? "Camera Device"
+              : key;
             showToast(`${label} updated — takes effect on next restart`, "info", 3000);
           } else {
             showToast("Saved", "success", 1600);
@@ -6060,6 +6185,97 @@ async function handleAction(e: Event) {
       }
       break;
 
+    case "toggle-sdl3-seamless":
+      if (id) {
+        try {
+          let current = sdl3SeamlessByVm.get(id);
+          if (current === undefined) {
+            current = await invoke<boolean>("get_vm_seamless", { id }).catch(() => false);
+          }
+          const nextWant = !current;
+          const active = await invoke<boolean>("set_vm_seamless", { id, want: nextWant });
+          sdl3SeamlessByVm.set(id, active);
+          if (active) sdl3FullscreenByVm.set(id, false);
+          void syncSdl3ChromeForVm(id);
+          render();
+        } catch (err) {
+          showToast(`Could not change seamless mode: ${err}`, "error", 8000);
+        }
+      }
+      break;
+
+    case "disconnect-sdl3-mic":
+      if (id) {
+        try {
+          const cur = mediaCaptureByVm.get(id);
+          const vm = vms.find((candidate) => candidate.id === id);
+          const status = await invoke<MediaCaptureStatus>("set_vm_media_capture", {
+            id,
+            micEnabled: false,
+            micDevice: cur?.mic_device ?? vm?.microphone_device ?? null,
+            cameraEnabled: cur?.camera_enabled ?? Boolean(vm?.camera_enabled),
+            cameraDevice: cur?.camera_device ?? vm?.camera_device ?? null,
+          });
+          mediaCaptureByVm.set(id, status);
+          showToast("Microphone disconnected for this session.", "info", 3000);
+          render();
+        } catch (err) {
+          showToast(`Could not disconnect microphone: ${err}`, "error", 6000);
+        }
+      }
+      break;
+
+    case "disconnect-sdl3-camera":
+      if (id) {
+        try {
+          const cur = mediaCaptureByVm.get(id);
+          const vm = vms.find((candidate) => candidate.id === id);
+          const status = await invoke<MediaCaptureStatus>("set_vm_media_capture", {
+            id,
+            micEnabled: cur?.mic_enabled ?? Boolean(vm?.microphone_enabled),
+            micDevice: cur?.mic_device ?? vm?.microphone_device ?? null,
+            cameraEnabled: false,
+            cameraDevice: cur?.camera_device ?? vm?.camera_device ?? null,
+          });
+          mediaCaptureByVm.set(id, status);
+          showToast("Camera disconnected for this session.", "info", 3000);
+          render();
+        } catch (err) {
+          showToast(`Could not disconnect camera: ${err}`, "error", 6000);
+        }
+      }
+      break;
+
+    case "request-mic-permission":
+      try {
+        const perm = await invoke<string>("request_media_permission", { kind: "microphone" });
+        await refreshHostMediaDevices(false);
+        render();
+        if (perm === "authorized") {
+          showToast("Microphone access allowed.", "success", 2500);
+        } else {
+          showToast(`Microphone permission is ${perm}. Open System Settings -> Privacy & Security -> Microphone if denied.`, "info", 5000);
+        }
+      } catch (err) {
+        showToast(`Could not request microphone permission: ${err}`, "error", 6000);
+      }
+      break;
+
+    case "request-camera-permission":
+      try {
+        const perm = await invoke<string>("request_media_permission", { kind: "camera" });
+        await refreshHostMediaDevices(false);
+        render();
+        if (perm === "authorized") {
+          showToast("Camera access allowed.", "success", 2500);
+        } else {
+          showToast(`Camera permission is ${perm}. Open System Settings -> Privacy & Security -> Camera if denied.`, "info", 5000);
+        }
+      } catch (err) {
+        showToast(`Could not request camera permission: ${err}`, "error", 6000);
+      }
+      break;
+
     case "toggle-sdl3-resolution-lock":
       if (id) {
         const nextLocked = !sdl3ResolutionLocked.has(id);
@@ -6893,6 +7109,56 @@ async function handleAction(e: Event) {
         render();
       } catch (err) {
         showToast(`Could not disconnect shared folder: ${err}`, "error", 10000);
+      }
+      break;
+    }
+
+    case "add-extfs-root":
+    case "add-extfs-root-ro": {
+      const readOnly = action === "add-extfs-root-ro";
+      const folderResult = await openDialog({
+        title: readOnly ? "Select Read-Only Shared Folder" : "Select Shared Folder",
+        directory: true,
+        multiple: false,
+      });
+      const folderPath = typeof folderResult === "string" ? folderResult : null;
+      if (folderPath && selectedVmId) {
+        try {
+          const added = await invoke<{ liveMounted: boolean }>("add_shared_folder_root", {
+            id: selectedVmId,
+            path: folderPath,
+            label: null,
+            readOnly,
+          });
+          await loadVmPrefs(selectedVmId);
+          vms = await loadVms();
+          await emit("vm-updated", { id: selectedVmId });
+          showToast(
+            added.liveMounted
+              ? "Shared folder mounted inside Unix"
+              : "Shared folder added for the next start",
+            "success",
+          );
+          render();
+        } catch (err) {
+          showToast(`Could not add shared folder: ${err}`, "error", 10000);
+        }
+      }
+      break;
+    }
+
+    case "remove-extfs-root": {
+      const targetPath = target.dataset.path;
+      if (!targetPath || !selectedVmId) break;
+      try {
+        await invoke("remove_shared_folder_root", { id: selectedVmId, path: targetPath });
+        await loadVmPrefs(selectedVmId);
+        vms = await loadVms();
+        await emit("vm-updated", { id: selectedVmId });
+        showToast("Shared folder removed", "success");
+        render();
+      } catch (err) {
+        showToast(`Could not remove shared folder: ${err}`, "error", 10000);
       }
       break;
     }
@@ -7845,6 +8111,8 @@ const runningPoller = new RunningPoller({
       consoleFrontAppByVm.delete(id);
       sdl3HostAudioQuietByVm.delete(id);
       sdl3FullscreenByVm.delete(id);
+      sdl3SeamlessByVm.delete(id);
+      mediaCaptureByVm.delete(id);
       sdl3ResolutionLocked.delete(id);
       sdl3MouseGrabbedByVm.delete(id);
       sdl3CpuPctByVm.delete(id);
@@ -7871,7 +8139,10 @@ const runningPoller = new RunningPoller({
     changed: async (next) => {
       const startedIds = [...next].filter((id) => !runningVmIds.has(id));
       runningVmIds = next;
-      for (const id of startedIds) invalidateMachineTypeStatus(id);
+      for (const id of startedIds) {
+        invalidateMachineTypeStatus(id);
+        void refreshMediaCaptureStatus(id);
+      }
       if (runningVmIds.size === 0) {
         vms = await loadVms();
         await loadScreenshots();
@@ -7897,6 +8168,7 @@ async function pollRunningStatus() {
         render();
       }
     }
+    void refreshMediaCaptureStatus(statusVmId);
   }
 
   // Keep the front Mac's writable volumes fresh enough for the Mac menu to be honest

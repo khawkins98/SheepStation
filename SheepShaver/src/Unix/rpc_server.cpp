@@ -35,6 +35,7 @@
 #include "guest_settings_bridge.h"
 #include "rpc_mem_guard.h"
 #include "audio.h"
+#include "webcam.h"
 #include "video.h"
 #include "adb.h"
 #include "disk.h"
@@ -155,6 +156,8 @@ extern bool SDLVideoSetManagedTitle(const char *title);
 extern bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen);
 extern bool SDLVideoSetWindowFrame(int x, int y, int w, int h, bool set_pos);
 extern bool SDLVideoSetFullscreen(int want);
+extern bool SDLVideoSetSeamless(int want);
+extern bool SDLVideoGetSeamless(void);
 extern bool SDLVideoSyncChrome(const char *json);
 extern bool SDLVideoRaiseWindow(const char *activation_token);
 extern bool SDLVideoYieldActivationToPid(int32_t target_pid);
@@ -655,6 +658,28 @@ static int ns_rpc_handle_set_fullscreen(rpc_connection_t *conn) {
 	return RPC_ERROR_NO_ERROR;
 }
 
+static int ns_rpc_handle_set_seamless(rpc_connection_t *conn) {
+	int32_t want = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &want, RPC_TYPE_INVALID) < 0 ||
+	    want < -1 || want > 1)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	const bool ok = SDLVideoSetSeamless(want);
+	char reply[64];
+	snprintf(reply, sizeof(reply), "{\"ok\":%s,\"seamless\":%s}",
+	         ok ? "true" : "false",
+	         SDLVideoGetSeamless() ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_seamless(rpc_connection_t *conn) {
+	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	char reply[48];
+	snprintf(reply, sizeof(reply), "{\"seamless\":%s}",
+	         SDLVideoGetSeamless() ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
 static int ns_rpc_handle_sync_chrome(rpc_connection_t *conn) {
 	char *json = nullptr;
 	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &json, RPC_TYPE_INVALID) < 0) {
@@ -744,6 +769,100 @@ static int ns_rpc_handle_host_audio_quiet(rpc_connection_t *conn) {
 	ns_guest_settings_set_live_flag(NS_GS_FLAG_HOST_AUDIO_MUTED, val != 0 ? 1 : 0);
 	fprintf(stderr, "[RPC] host_audio_quiet → %s\n", val ? "ON" : "OFF");
 	return RPC_ERROR_NO_ERROR;
+}
+
+static void append_json_escaped(std::string &out, const char *s) {
+	if (!s)
+		return;
+	for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+		switch (*p) {
+			case '\\': out += "\\\\"; break;
+			case '"':  out += "\\\""; break;
+			case '\b': out += "\\b"; break;
+			case '\f': out += "\\f"; break;
+			case '\n': out += "\\n"; break;
+			case '\r': out += "\\r"; break;
+			case '\t': out += "\\t"; break;
+			default:
+				if (*p < 0x20) {
+					char hex[8];
+					snprintf(hex, sizeof(hex), "\\u%04x", (unsigned)*p);
+					out += hex;
+				} else {
+					out.push_back((char)*p);
+				}
+		}
+	}
+}
+
+static std::string ns_rpc_build_media_capture_json(bool include_ok, bool ok) {
+	bool mic_enabled = false;
+	bool mic_active = false;
+	bool camera_enabled = false;
+	bool camera_active = false;
+	char mic_device[256] = "";
+	char camera_device[256] = "";
+	bool unused_audio_cam = false;
+	char unused_audio_cam_dev[16] = "";
+	audio_in_get_runtime_capture(&mic_enabled, &mic_active, mic_device, sizeof(mic_device),
+	                             &unused_audio_cam, unused_audio_cam_dev, sizeof(unused_audio_cam_dev));
+	webcam_get_runtime_capture(&camera_enabled, &camera_active,
+	                           camera_device, sizeof(camera_device));
+	const bool restart_required = mic_enabled && !SoundInFeatureEnabled();
+	std::string reply = "{";
+	if (include_ok) {
+		reply += "\"ok\":";
+		reply += ok ? "true," : "false,";
+	}
+	reply += "\"mic_enabled\":";
+	reply += mic_enabled ? "true" : "false";
+	reply += ",\"mic_active\":";
+	reply += mic_active ? "true" : "false";
+	reply += ",\"mic_device\":\"";
+	append_json_escaped(reply, mic_device);
+	reply += "\",\"camera_enabled\":";
+	reply += camera_enabled ? "true" : "false";
+	reply += ",\"camera_active\":";
+	reply += camera_active ? "true" : "false";
+	reply += ",\"camera_device\":\"";
+	append_json_escaped(reply, camera_device);
+	reply += "\",\"restart_required\":";
+	reply += restart_required ? "true}" : "false}";
+	return reply;
+}
+
+static int ns_rpc_handle_set_media_capture(rpc_connection_t *conn) {
+	int32_t mic_enabled = 0;
+	char *mic_device = nullptr;
+	int32_t camera_enabled = 0;
+	char *camera_device = nullptr;
+	if (rpc_method_get_args(conn,
+	                        RPC_TYPE_INT32, &mic_enabled,
+	                        RPC_TYPE_STRING, &mic_device,
+	                        RPC_TYPE_INT32, &camera_enabled,
+	                        RPC_TYPE_STRING, &camera_device,
+	                        RPC_TYPE_INVALID) < 0) {
+		free(mic_device);
+		free(camera_device);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	const bool mic_ok = audio_in_set_runtime_capture(
+	    mic_enabled != 0, mic_device ? mic_device : "",
+	    camera_enabled != 0, camera_device ? camera_device : "");
+	const bool cam_ok = webcam_set_runtime_capture(
+	    camera_enabled != 0, camera_device ? camera_device : "");
+	const bool ok = mic_ok && cam_ok;
+	free(mic_device);
+	free(camera_device);
+	std::string reply = ns_rpc_build_media_capture_json(true, ok);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_media_capture(rpc_connection_t *conn) {
+	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	std::string reply = ns_rpc_build_media_capture_json(false, true);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
 }
 
 static int ns_rpc_handle_set_vm_sleep(rpc_connection_t *conn) {
@@ -1979,6 +2098,109 @@ extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms) {
 	ns_rpc_wake_poll_locked();
 }
 
+static int ns_rpc_handle_extfs_list_roots(rpc_connection_t *conn) {
+	if (rpc_method_get_no_args(conn) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	bool mounted = false;
+	bool virtual_root = false;
+	char primary[1024] = {};
+	const size_t count = ss_extfs_get_snapshot(&mounted, &virtual_root,
+	                                           primary, sizeof(primary),
+	                                           nullptr, 0);
+	std::vector<ExtFSMountRootInfo> items(count);
+	const size_t got = ss_extfs_get_snapshot(&mounted, &virtual_root,
+	                                         primary, sizeof(primary),
+	                                         items.data(), count);
+	std::string json = std::string("{\"mounted\":") +
+	                   (mounted ? "true" : "false") +
+	                   ",\"virtual_root\":" +
+	                   (virtual_root ? "true" : "false") +
+	                   ",\"primary\":\"" + ns_json_escape_str(primary) +
+	                   "\",\"roots\":[";
+	for (size_t i = 0; i < got; ++i) {
+		if (i > 0)
+			json.push_back(',');
+		json += "{\"cnid\":" + std::to_string(items[i].cnid) +
+		        ",\"name\":\"" + ns_json_escape_str(items[i].name) +
+		        "\",\"path\":\"" + ns_json_escape_str(items[i].path) +
+		        "\",\"read_only\":" + (items[i].read_only ? "true" : "false") +
+		        ",\"open_handles\":" + std::to_string(items[i].open_handles) + "}";
+	}
+	json += "]}";
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_extfs_add_root(rpc_connection_t *conn) {
+	char *path = nullptr;
+	char *label = nullptr;
+	int32_t read_only = 0;
+	if (rpc_method_get_args(conn,
+	                        RPC_TYPE_STRING, &path,
+	                        RPC_TYPE_STRING, &label,
+	                        RPC_TYPE_INT32, &read_only,
+	                        RPC_TYPE_INVALID) < 0) {
+		free(path);
+		free(label);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_rpc_authorize_console_peer(conn)) {
+		free(path);
+		free(label);
+		return RPC_ERROR_GENERIC;
+	}
+	ExtFSMountRootInfo info = {};
+	char err_buf[256] = {};
+	const bool ok = ss_extfs_add_root(path ? path : "",
+	                                  (label && label[0]) ? label : nullptr,
+	                                  read_only != 0,
+	                                  &info,
+	                                  err_buf,
+	                                  sizeof(err_buf));
+	fprintf(stderr, "[EXTFS-LIVE] add ok=%d cnid=%u ro=%d err=%s\n",
+	        ok ? 1 : 0, (unsigned)info.cnid, read_only ? 1 : 0,
+	        ok ? "none" : err_buf);
+	free(path);
+	free(label);
+	std::string json;
+	if (ok) {
+		json = std::string("{\"ok\":true,\"cnid\":") + std::to_string(info.cnid) +
+		       ",\"name\":\"" + ns_json_escape_str(info.name) +
+		       "\",\"path\":\"" + ns_json_escape_str(info.path) +
+		       "\",\"read_only\":" + (info.read_only ? "true" : "false") +
+		       ",\"mounted\":" + (ss_extfs_is_mounted() ? "true" : "false") +
+		       ",\"error\":\"\"}";
+	} else {
+		json = std::string("{\"ok\":false,\"cnid\":0,\"name\":\"\",\"path\":\"\",\"read_only\":") +
+		       (read_only ? "true" : "false") +
+		       ",\"error\":\"" + ns_json_escape_str(err_buf) + "\"}";
+	}
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_extfs_remove_root(rpc_connection_t *conn) {
+	char *path = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path, RPC_TYPE_INVALID) < 0) {
+		free(path);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_rpc_authorize_console_peer(conn)) {
+		free(path);
+		return RPC_ERROR_GENERIC;
+	}
+	uint32_t cnid = 0;
+	char err_buf[256] = {};
+	const bool ok = ss_extfs_remove_root(path ? path : "", &cnid, err_buf, sizeof(err_buf));
+	fprintf(stderr, "[EXTFS-LIVE] remove ok=%d cnid=%u err=%s\n",
+	        ok ? 1 : 0, (unsigned)cnid, ok ? "none" : err_buf);
+	free(path);
+	std::string json = std::string("{\"ok\":") + (ok ? "true" : "false") +
+	                   ",\"cnid\":" + std::to_string(cnid) +
+	                   ",\"error\":\"" + ns_json_escape_str(ok ? "" : err_buf) + "\"}";
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -1997,6 +2219,8 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_GET_WINDOW_FRAME, ns_rpc_handle_get_window_frame },
 	{ RPC_METHOD_SET_WINDOW_FRAME, ns_rpc_handle_set_window_frame },
 	{ RPC_METHOD_SET_FULLSCREEN, ns_rpc_handle_set_fullscreen },
+	{ RPC_METHOD_SET_SEAMLESS,   ns_rpc_handle_set_seamless },
+	{ RPC_METHOD_GET_SEAMLESS,   ns_rpc_handle_get_seamless },
 	{ RPC_METHOD_SYNC_CHROME,    ns_rpc_handle_sync_chrome },
 	{ RPC_METHOD_RAISE_WINDOW,   ns_rpc_handle_raise_window },
 	{ RPC_METHOD_INPUT_POINTER,  ns_rpc_handle_input_pointer },
@@ -2031,6 +2255,11 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	// audio journey needs this on the SDL2 build too.
 	{ RPC_METHOD_AUDIO_MUTE, ns_rpc_handle_audio_mute },
 	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
+	{ RPC_METHOD_SET_MEDIA_CAPTURE, ns_rpc_handle_set_media_capture },
+	{ RPC_METHOD_GET_MEDIA_CAPTURE, ns_rpc_handle_get_media_capture },
+	{ RPC_METHOD_EXTFS_LIST_ROOTS,  ns_rpc_handle_extfs_list_roots },
+	{ RPC_METHOD_EXTFS_ADD_ROOT,    ns_rpc_handle_extfs_add_root },
+	{ RPC_METHOD_EXTFS_REMOVE_ROOT, ns_rpc_handle_extfs_remove_root },
 	{ RPC_METHOD_SET_VM_SLEEP,   ns_rpc_handle_set_vm_sleep },
 	{ RPC_METHOD_GET_VM_SLEEP,   ns_rpc_handle_get_vm_sleep },
 	{ RPC_METHOD_SAVE_SNAPSHOT,  ns_rpc_handle_save_snapshot },

@@ -18,6 +18,7 @@
  *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
+#include <atomic>
 #include <fenv.h>
 #include <stdio.h>
 #include <string.h>	// E2E harness frontmost-app change tracking (strcmp/strncpy)
@@ -194,8 +195,7 @@ static NsGuestSettingsFallback ns_build_guest_settings_fallback(void) {
 		else
 			net_mode = NS_GS_NET_OTHER;
 	}
-	const char *extfs = PrefsFindString("extfs");
-	if (extfs && extfs[0] != '\0')
+	if (ss_extfs_has_roots())
 		fb.d0_flags |= NS_GS_FLAG_SHARED_FOLDER_CONFIGURED;
 	if (!PrefsFindBool("noclipboard"))
 		fb.d0_flags |= NS_GS_FLAG_CLIPBOARD_ENABLED;
@@ -438,6 +438,7 @@ extern "C" void EmulOpResetGuestServices(void)
 	EtherResetCachedAllocation();
 	ether_reset();
 	AudioReset();
+	ns_soundin_newworld_install_reset();
 }
 
 // CopyBits HLE go/no-go probe (NS_COPYBITS_TRACE): resolve _CopyBits (trap 0xA8EC) once the System is
@@ -1086,6 +1087,7 @@ static void force_altivec_idle_service(void)
 static volatile bool g_boot_idle_emitted = false;
 static uint16 g_detected_sysv = 0;
 static bool g_boot_emitted = false, g_ready_emitted = false, g_finder_seen = false;
+static std::atomic<bool> g_guest_desktop_ready{false};
 static uint32 g_settled_since = 0, g_last_app_emit = 0;
 static char g_last_app[32] = {0}, g_last_title[64] = {0};
 static int g_last_modal = -1;
@@ -1222,7 +1224,7 @@ static void ns_publish_guest_host_signatures(void)
 
 bool EmulOpGuestDesktopReady(void)
 {
-	return g_ready_emitted;
+	return g_guest_desktop_ready.load(std::memory_order_acquire);
 }
 
 static void e2e_reset_shutdown_state(void);
@@ -1232,6 +1234,7 @@ void ns_reset_boot_observers(void) {
 #endif
 	g_boot_idle_emitted = false; g_detected_sysv = 0;
 	g_boot_emitted = g_ready_emitted = g_finder_seen = false;
+	g_guest_desktop_ready.store(false, std::memory_order_release);
 	g_host_sigs_published = false;
 	g_settled_since = g_last_app_emit = 0; g_last_app[0] = g_last_title[0] = '\0';
 	g_last_modal = -1;
@@ -1327,6 +1330,7 @@ static void e2e_emit_idle_signals(void)
 		g_settled_since = ticks;
 	if (!g_ready_emitted && settled && g_settled_since != 0 && (ticks - g_settled_since) >= 120) {
 		g_ready_emitted = true;
+		g_guest_desktop_ready.store(true, std::memory_order_release);
 		fprintf(stderr, "[READY] desktop settled frontApp='%s' menubar=%u modal=%d ticks=%u (%.1fs)\n",
 		        app, mbar, modal, ticks, ticks / 60.0);
 		/* Wall-clock twin of the line above, on every profile. The text must not
@@ -2821,8 +2825,7 @@ static void ns_idle_time_service(uint32 caller_a5)
 	// PBVolumeMount remain guest operations. On New Classic, unit 62 (UTableBase[62]) must already
 	// hold a live DCE (the boot .Disk) before mounting ExtFS, or Shut Down crashes walking -63;
 	// fail closed if unit 62 is empty or unreadable. OldWorld keeps its original accRun sequence.
-	const char *extfs_path = PrefsFindString("extfs");
-	const bool extfs_configured = extfs_path && *extfs_path && strcmp(extfs_path, "false") != 0;
+	const bool extfs_configured = ss_extfs_has_roots();
 	const bool is_newworld = MachineProfileIsNewWorld();
 	const bool is_newclassic = MachineProfileIsNewClassic();
 	const int owner_status = ns_shared_disk_owner_status(g_detected_sysv);
@@ -2835,7 +2838,8 @@ static void ns_idle_time_service(uint32 caller_a5)
 	const bool owner_allows_extfs = owner_status == NS_SHARED_OWNER_OFF ||
                                 owner_status == NS_SHARED_OWNER_VERIFIED ||
                                 owner_status == NS_SHARED_OWNER_FAILED;
-	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && g_boot_emitted &&
+	const bool boot_emitted = g_boot_emitted;
+	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && boot_emitted &&
 	    (g_newworld_extfs_state == EXTFS_IDLE_DISABLED ||
 	     g_newworld_extfs_state == EXTFS_IDLE_ARMED)) {
 		bool utable_readable = false;
@@ -2852,7 +2856,7 @@ static void ns_idle_time_service(uint32 caller_a5)
 				unit62_handle = ReadMacInt32(utable + 62 * 4);
 		}
 		if (!ns_extfs_idle_install_admit(is_newworld, is_newclassic, extfs_configured,
-		                                 g_boot_emitted, utable_readable,
+		                                 boot_emitted, utable_readable,
 		                                 unit_count, unit62_handle)) {
 			g_newworld_extfs_state = EXTFS_IDLE_FAILED;
 			fprintf(stderr, "[EXTFS-NEWWORLD] [EXTFS-NEWCLASSIC] refused: unit 62 empty/unreadable "
@@ -2901,7 +2905,8 @@ static void ns_idle_time_service(uint32 caller_a5)
 	VideoServiceDynamicMode(caller_a5);	// #632: apply a settled host window resize at task time
 	ns_m18_disk_newworld_mount_tick();	// #332: selector-reviewed event-loop seam
 	ns_disk_classic_nw_install_tick();	// #1010: NewWorld native-display .Disk install (default OFF)
-	NsIiBootDiskReceiptTick(g_ready_emitted);	// #2847 (ii) D0 boot-volume receipt (default OFF)
+	const bool ready_emitted = g_ready_emitted;
+	NsIiBootDiskReceiptTick(ready_emitted);	// #2847 (ii) D0 boot-volume receipt (default OFF)
 	ns_disk_volume_probe_tick();	// #1012: guest-side volume probe (gate instrument, default OFF)
 	e2e_check_host_shutdown();	// inject Power key (with dwell) if host asked (A5)
 	/* #2851 PK-8: newclassic posts no 68k interrupt level, so OP_IRQ's
@@ -2923,12 +2928,12 @@ static void ns_idle_time_service(uint32 caller_a5)
 	}
 	// Process Manager queries are prospective and request-gated. Do not make
 	// them available before the existing guest-authored Finder READY witness.
-	ui_introspect_service(g_ready_emitted ? ns_process_census::guest_census : nullptr,
-	                      g_ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
-                             g_ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
-	ns_ui_snapshot_mailbox_service_idle(g_ready_emitted ? ns_process_census::guest_census : nullptr,
-	                                    g_ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
-	                                    g_ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
+	ui_introspect_service(ready_emitted ? ns_process_census::guest_census : nullptr,
+	                      ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
+                             ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
+	ns_ui_snapshot_mailbox_service_idle(ready_emitted ? ns_process_census::guest_census : nullptr,
+	                                    ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
+	                                    ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
 
 	// Sleep if no events pending
 	const bool pref_on = PrefsFindBool("idlewait");
@@ -3241,7 +3246,14 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			r->d[0] = SoundInOpen(r->a[0], r->a[1]);
 			break;
 		case OP_SOUNDIN_PRIME:
-			r->d[0] = SoundInPrime(r->a[0], r->a[1]);
+			if (r->a[0] == 0u && r->d[0] == FOURCC('S','I','T','M')) {
+				uint32 dt_out = 0;
+				r->d[0] = SoundInTmPoll(&dt_out);
+				if (r->d[0] == 2u)
+					r->a[0] = dt_out;
+			} else {
+				r->d[0] = SoundInPrime(r->a[0], r->a[1]);
+			}
 			break;
 		case OP_SOUNDIN_CONTROL:
 			r->d[0] = SoundInControl(r->a[0], r->a[1]);
@@ -3761,6 +3773,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					PkTicksRefresh();	/* #2851: stamp input with a current Ticks (double-click) */
 					ADBInterrupt();
 				}
+				if (InterruptFlags & INTFLAG_SOUNDIN) {
+					ClearInterruptFlag(INTFLAG_SOUNDIN);
+					SoundInInterrupt();
+				}
 				/* #2851: after the ADB drain, so a move staged this tick is
 				 * drawn this tick. Only on a due tick (60 Hz), the cadence a
 				 * display VBL interrupt would have; see PkVblCursorService. */
@@ -3803,6 +3819,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				if (InterruptFlags & INTFLAG_AUDIO) {
 					ClearInterruptFlag(INTFLAG_AUDIO);
 					AudioInterrupt();
+				}
+				if (InterruptFlags & INTFLAG_SOUNDIN) {
+					ClearInterruptFlag(INTFLAG_SOUNDIN);
+					SoundInInterrupt();
 				}
 				if (InterruptFlags & INTFLAG_ADB) {
 					ClearInterruptFlag(INTFLAG_ADB);
@@ -3903,6 +3923,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					if (InterruptFlags & INTFLAG_AUDIO) {
 						ClearInterruptFlag(INTFLAG_AUDIO);
 						AudioInterrupt();
+					}
+					if (InterruptFlags & INTFLAG_SOUNDIN) {
+						ClearInterruptFlag(INTFLAG_SOUNDIN);
+						SoundInInterrupt();
 					}
 					if (InterruptFlags & INTFLAG_ADB) {
 						ClearInterruptFlag(INTFLAG_ADB);
@@ -4163,17 +4187,25 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			ns_disk_volume_mount_step(r);
 			break;
 
-		case OP_IDLE_TIME:
+		case OP_IDLE_TIME: {
 			ns_idle_time_service(r->a[5]);
 			r->a[0] = ReadMacInt32(0x2b6);
+			const uint32 idle_pc = r->pc;
 			ns_disk_volume_service_tick(r);
+			if (r->pc == idle_pc)
+				ns_soundin_newworld_install_tick(r);
 			break;
+		}
 
-		case OP_IDLE_TIME_2:
+		case OP_IDLE_TIME_2: {
 			ns_idle_time_service(r->a[5]);		// some ROMs patch the 0x70fe SynchIdleTime variant (A5)
 			r->d[0] = (uint32)-2;
+			const uint32 idle_pc = r->pc;
 			ns_disk_volume_service_tick(r);
+			if (r->pc == idle_pc)
+				ns_soundin_newworld_install_tick(r);
 			break;
+		}
 
 		case OP_POWEROFF:			// Guest Mac OS shut down (Special > Shut Down)
 			/* #2851 PK-8: on newclassic this selector also sits at the Egret ($A092)

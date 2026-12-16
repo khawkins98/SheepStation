@@ -81,9 +81,15 @@ HELPER_ICON_SOURCE = TAURI_DIR / "icons" / "icon.icns"
 HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "MacOSX" / "SheepShaver.entitlements"
 UNCLASSIC_HELPER_ENTITLEMENTS = REPO_ROOT / "SheepShaver" / "src" / "MacOSX" / "UnClassicHelper.entitlements"
 UNCLASSIC_HELPER_REL = "Helpers/UnClassicQEMU"
+OUTER_ENTITLEMENTS = TAURI_DIR / "SheepStation.entitlements"
 JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-jit"
 HYPERVISOR_ENTITLEMENT_KEY = "com.apple.security.hypervisor"
 DISALLOWED_JIT_ENTITLEMENT_KEY = "com.apple.security.cs.allow-unsigned-executable-memory"
+AUDIO_INPUT_ENTITLEMENT_KEY = "com.apple.security.device.audio-input"
+CAMERA_ENTITLEMENT_KEY = "com.apple.security.device.camera"
+MEDIA_ENTITLEMENT_KEYS = (AUDIO_INPUT_ENTITLEMENT_KEY, CAMERA_ENTITLEMENT_KEY)
+MICROPHONE_USAGE_DESCRIPTION = "SheepStation uses your microphone when you enable microphone capture for a classic Mac."
+CAMERA_USAGE_DESCRIPTION = "SheepStation uses your camera when you enable camera capture for a classic Mac."
 FRAMEWORK_REF = "@executable_path/../Frameworks/"
 # Alpha.1 compatibility: a newer build host must not raise the release floor.
 RELEASE_MACOS_TARGET = "26.2"
@@ -435,6 +441,8 @@ def helper_info_plist(version: str | None = None, minos: str = RELEASE_MACOS_TAR
         "LSMinimumSystemVersion": minos,
         "LSUIElement": False,
         "NSHighResolutionCapable": True,
+        "NSMicrophoneUsageDescription": MICROPHONE_USAGE_DESCRIPTION,
+        "NSCameraUsageDescription": CAMERA_USAGE_DESCRIPTION,
     }
     return plistlib.dumps(payload, fmt=plistlib.FMT_XML)
 
@@ -1931,6 +1939,10 @@ def helper_bundle_problems(app: Path) -> list[str]:
         problems.append(f"helper LSUIElement must be false or absent for Option B, got {plist.get('LSUIElement')!r}")
     if "CFBundleDocumentTypes" in plist:
         problems.append("helper Info.plist must not declare CFBundleDocumentTypes")
+    for usage_key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription"):
+        val = plist.get(usage_key)
+        if not isinstance(val, str) or not val.strip():
+            problems.append(f"helper Info.plist must declare non-empty {usage_key}")
     return problems
 
 
@@ -1949,8 +1961,26 @@ def _read_entitlements(path: Path, runner: Callable[..., subprocess.CompletedPro
         return {}, f"cannot parse entitlements on {path}: {exc}"
 
 
+def media_usage_problems(app: Path) -> list[str]:
+    """Verify outer Info.plist declares microphone and camera TCC usage descriptions."""
+    plist_path = app / "Contents" / "Info.plist"
+    if not plist_path.is_file():
+        return ["no outer Info.plist at Contents/Info.plist"]
+    try:
+        with plist_path.open("rb") as handle:
+            plist = plistlib.load(handle)
+    except (OSError, ValueError, TypeError, plistlib.InvalidFileException) as exc:
+        return [f"cannot read outer Info.plist: {exc}"]
+    problems: list[str] = []
+    for usage_key in ("NSMicrophoneUsageDescription", "NSCameraUsageDescription"):
+        val = plist.get(usage_key)
+        if not isinstance(val, str) or not val.strip():
+            problems.append(f"outer Info.plist must declare non-empty {usage_key}")
+    return problems
+
+
 def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> list[str]:
-    """Helper carries JIT entitlement; outer app, unar, and Python Mach-Os must never carry it."""
+    """Helper carries JIT + media entitlements; outer carries media without JIT; unar/Python carry none."""
     contents = app / "Contents"
     helper_app = contents / HELPER_BUNDLE_REL
     helper_binary = contents / HELPER_BINARY_REL
@@ -1962,8 +1992,9 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
         if err:
             problems.append(err)
         else:
-            if not bool(ents.get(JIT_ENTITLEMENT_KEY, False)):
-                problems.append(f"{target.relative_to(app)} lacks {JIT_ENTITLEMENT_KEY}")
+            for req_key in (JIT_ENTITLEMENT_KEY, *MEDIA_ENTITLEMENT_KEYS):
+                if not bool(ents.get(req_key, False)):
+                    problems.append(f"{target.relative_to(app)} lacks {req_key}")
             if bool(ents.get(DISALLOWED_JIT_ENTITLEMENT_KEY, False)):
                 problems.append(f"{target.relative_to(app)} must not carry {DISALLOWED_JIT_ENTITLEMENT_KEY}")
             if bool(ents.get(HYPERVISOR_ENTITLEMENT_KEY, False)):
@@ -1985,12 +2016,6 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
     outer_bin = contents / "MacOS" / "SheepStation"
     if outer_bin.exists():
         outer_targets.append(outer_bin)
-    unar_bin = contents / "MacOS" / UNAR_NAME
-    if unar_bin.exists():
-        outer_targets.append(unar_bin)
-    python_home = contents / PYTHON_HOME
-    if python_home.is_dir():
-        outer_targets.extend(sorted(p for p in python_home.rglob("*") if is_macho(p)))
     for target in outer_targets:
         ents, err = _read_entitlements(target, runner=runner)
         if err:
@@ -2003,16 +2028,43 @@ def entitlement_problems(app: Path, runner: Callable[..., subprocess.CompletedPr
                 problems.append(f"{label} must not carry {DISALLOWED_JIT_ENTITLEMENT_KEY}")
             if bool(ents.get(HYPERVISOR_ENTITLEMENT_KEY, False)):
                 problems.append(f"{label} must not carry {HYPERVISOR_ENTITLEMENT_KEY}")
+            for req_key in MEDIA_ENTITLEMENT_KEYS:
+                if not bool(ents.get(req_key, False)):
+                    problems.append(f"{label} lacks {req_key}")
+    aux_targets: list[Path] = []
+    unar_bin = contents / "MacOS" / UNAR_NAME
+    if unar_bin.exists():
+        aux_targets.append(unar_bin)
+    python_home = contents / PYTHON_HOME
+    if python_home.is_dir():
+        aux_targets.extend(sorted(p for p in python_home.rglob("*") if is_macho(p)))
+    for target in aux_targets:
+        ents, err = _read_entitlements(target, runner=runner)
+        if err:
+            problems.append(err)
+        else:
+            label = str(target.relative_to(app))
+            for forbidden in (
+                JIT_ENTITLEMENT_KEY,
+                DISALLOWED_JIT_ENTITLEMENT_KEY,
+                HYPERVISOR_ENTITLEMENT_KEY,
+                *MEDIA_ENTITLEMENT_KEYS,
+            ):
+                if bool(ents.get(forbidden, False)):
+                    problems.append(f"{label} must not carry {forbidden}")
     return problems
 
 
 def sign_app_bottom_up(app: Path, identity: str = "-",
                        entitlements: Path = HELPER_ENTITLEMENTS,
+                       outer_entitlements: Path = OUTER_ENTITLEMENTS,
                        unclassic_entitlements: Path = UNCLASSIC_HELPER_ENTITLEMENTS,
                        runner: Callable[[list[str]], str] = run) -> None:
-    """Notarization-safe bottom-up signing: JIT and hypervisor entitlements strictly isolated."""
+    """Notarization-safe bottom-up signing: JIT+media on helper, media-only on outer, HV-only on UnClassic helper."""
     if not entitlements.is_file():
         raise PackagingError(f"helper entitlements file missing: {entitlements}")
+    if not outer_entitlements.is_file():
+        raise PackagingError(f"outer entitlements file missing: {outer_entitlements}")
     contents = app / "Contents"
     base_flags = ["--force", "--sign", identity]
     if identity != "-":
@@ -2020,10 +2072,10 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
     else:
         base_flags += ["--timestamp=none"]
 
-    def sign(target: Path, entitlements_file: Path | None = None) -> None:
+    def sign(target: Path, entitlements_path: Path | None = None) -> None:
         argv = ["codesign", *base_flags]
-        if entitlements_file is not None:
-            argv += ["--entitlements", str(entitlements_file)]
+        if entitlements_path is not None:
+            argv += ["--entitlements", str(entitlements_path)]
         argv.append(str(target))
         runner(argv)
 
@@ -2048,25 +2100,25 @@ def sign_app_bottom_up(app: Path, identity: str = "-",
         for dylib in sorted(helper_fw.glob("*.dylib")):
             sign(dylib)
 
-    # 4. Helper Mach-O binary WITH JIT entitlements.
+    # 4. Helper Mach-O binary WITH JIT + media entitlements.
     helper_bin = contents / HELPER_BINARY_REL
     if not helper_bin.is_file():
         raise PackagingError(f"helper binary missing for signing: {helper_bin}")
-    sign(helper_bin, entitlements_file=entitlements)
+    sign(helper_bin, entitlements)
 
-    # 5. Helper .app bundle WITH JIT entitlements.
+    # 5. Helper .app bundle WITH JIT + media entitlements.
     helper_app = contents / HELPER_BUNDLE_REL
-    sign(helper_app, entitlements_file=entitlements)
+    sign(helper_app, entitlements)
 
     # 5b. Optional UnClassic QEMU helper WITH hypervisor entitlement ONLY (no JIT).
     unclassic_helper = contents / UNCLASSIC_HELPER_REL
     if unclassic_helper.is_file():
         if not unclassic_entitlements.is_file():
             raise PackagingError(f"UnClassic helper entitlements missing: {unclassic_entitlements}")
-        sign(unclassic_helper, entitlements_file=unclassic_entitlements)
+        sign(unclassic_helper, unclassic_entitlements)
 
-    # 6. Outer SheepStation.app WITHOUT JIT or hypervisor entitlements.
-    sign(app, entitlements_file=None)
+    # 6. Outer SheepStation.app WITH media-only entitlements (no JIT or hypervisor).
+    sign(app, outer_entitlements)
 
 
 DISK_IMAGE_ASSOCIATION_EXTS = ("dsk", "img", "hfv", "iso", "toast", "cdr", "dmg")
@@ -2144,6 +2196,7 @@ def verify_app(app: Path) -> list[str]:
         return [f"no executable engine at {binary}"]
     problems = helper_bundle_problems(app)
     problems += document_type_problems(app)
+    problems += media_usage_problems(app)
     problems += bundle_macho_problems(app)
     if not has_engine_marker(binary):
         problems.append(f"{binary.relative_to(app)} lacks the NewSheep engine marker")

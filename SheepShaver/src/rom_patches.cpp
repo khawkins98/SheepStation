@@ -54,6 +54,8 @@
 #include "rom_decode.hpp"	// decode_lzss/decode_parcels/decode_rom_image/rom_detect_type
 #include "rom_compat_plan.hpp"
 #include "vm_guest_buffer.h"
+#include "rsrc_patches.h"
+#include "hle_guest_span.h"
 #include "ns_dispatch_observe.h"	// #2927 C4 3a: the Ticks producer route bit
 
 // NS_M18 S3-impl T4: the NK-supervisor master gate (defined in
@@ -6328,13 +6330,13 @@ bool ns_shared_disk_owner_requested(void)
 		g_shared_owner_requested = 0;
 		return false;
 	}
-	const char *extfs = PrefsFindString("extfs");
+	const bool has_extfs_roots = ss_extfs_has_roots();
 	const char *classic = getenv("NS_M18_DISK_CLASSIC");
 	const char *image = getenv("NS_M18_DISK_CLASSIC_IMAGE");
 	const bool classic_armed = (!classic || !*classic || atoi(classic) != 0) &&
 		((classic && *classic) || (image && *image));
-	const bool requested = MachineProfileIsNewWorld() && RomCompatIsV0228() && extfs && *extfs &&
-		strcmp(extfs, "false") != 0 && classic_armed && MachineFrontierGate("NS_EXTFS_DISK_UNIT62");
+	const bool requested = MachineProfileIsNewWorld() && RomCompatIsV0228() && has_extfs_roots &&
+		classic_armed && MachineFrontierGate("NS_EXTFS_DISK_UNIT62");
 	if (!requested || g_shared_owner_sysv != 0)
 		g_shared_owner_requested = requested ? 1 : 0;
 	return requested;
@@ -9068,4 +9070,257 @@ void ns_disk_volume_mount_reset(void)
 	ns_vol_mount_slot = -1;
 	ns_vol_pending_mount = 0;
 	ns_vol_servicing = false;
+}
+
+/*
+ * Opt-in NewWorld 9.2.2 .AppleSoundInput install & SPBSignInDevice (#11).
+ * On Universal 9.2.2 (v02.28), CheckLoad patches DRVR id=4 when loaded, but
+ * Apple Audio Extension leaves Sound Input Manager unpopulated without a real
+ * hardware OF 'sound' node (`SPBOpenDevice` returns -228 / `OpenDriver` -21).
+ * When SoundInFeatureEnabled() is true on NewWorld, claim one free positive
+ * Unit Table slot (never unit 62), install sound_input_driver into System Heap,
+ * open it, and register it via SPBSignInDevice(refnum, "\pBuilt-in").
+ */
+enum {
+	NS_SOUNDIN_NW_UNTRIED = 0,
+	NS_SOUNDIN_NW_INSTALLING,
+	NS_SOUNDIN_NW_SIGNIN_PENDING,
+	NS_SOUNDIN_NW_INSTALLED,
+	NS_SOUNDIN_NW_FAILED
+};
+static int g_soundin_nw_state = NS_SOUNDIN_NW_UNTRIED;
+static uint32 g_soundin_nw_generation = 1;
+static uint32 g_soundin_nw_err_addr = 0;
+static int16 g_soundin_nw_refnum = 0;
+static uint32 g_soundin_nw_unit = 0;
+static const int16 kSoundInSignInPending = (int16)0x7fff;
+
+static int16 ns_soundin_pick_free_unit(uint32 unit_cnt, const uint32 *utable_entries)
+{
+	if (!utable_entries || unit_cnt < 48u || unit_cnt > 512u)
+		return 0;
+	const uint32 hi = unit_cnt < 64u ? (unit_cnt - 1u) : 63u;
+	for (uint32 unit = hi; unit >= 32u; --unit) {
+		if (unit == 62u)
+			continue;	/* Reserved for ExtFS (#38 / #1010) */
+		if (utable_entries[unit] == 0u)
+			return (int16)(~unit);
+	}
+	return 0;
+}
+
+/* Depth-1 SPBSignInDevice trampoline (#11, #3752): saves CCR/regs, invokes
+ * _SoundDispatch (0x030c0014), writes OSErr to err_addr, restores regs/CCR,
+ * and jumps to saved_pc so Sound Input Manager runs with NewWorld IRQs enabled. */
+static void ns_soundin_build_signin_stub(uint16 out[23], int16 refnum, uint32 disp_name_addr,
+                                         uint32 err_addr, uint32 saved_pc)
+{
+	out[0]  = 0x42e7;						/* move.w  ccr,-(sp) */
+	out[1]  = 0x48e7; out[2]  = 0xfffe;				/* movem.l d0-d7/a0-a6,-(sp) */
+	out[3]  = 0x554f;						/* subq.w  #2,sp */
+	out[4]  = 0x3f3c; out[5]  = (uint16)refnum;			/* move.w  #refnum,-(sp) */
+	out[6]  = 0x2f3c;						/* move.l  #disp_name_addr,-(sp) */
+	out[7]  = (uint16)(disp_name_addr >> 16);
+	out[8]  = (uint16)disp_name_addr;
+	out[9]  = 0x203c; out[10] = 0x030c; out[11] = 0x0014;		/* move.l  #$030c0014,d0 */
+	out[12] = 0xa800;						/* _SoundDispatch */
+	out[13] = 0x301f;						/* move.w  (sp)+,d0 */
+	out[14] = 0x33c0;						/* move.w  d0,(err_addr).l */
+	out[15] = (uint16)(err_addr >> 16);
+	out[16] = (uint16)err_addr;
+	out[17] = 0x4cdf; out[18] = 0x7fff;				/* movem.l (sp)+,d0-d7/a0-a6 */
+	out[19] = 0x44df;						/* move.w  (sp)+,ccr */
+	out[20] = 0x4ef9;						/* jmp     (saved_pc).l */
+	out[21] = (uint16)(saved_pc >> 16);
+	out[22] = (uint16)saved_pc;
+}
+
+void ns_soundin_newworld_install_reset(void)
+{
+	++g_soundin_nw_generation;
+	if (g_soundin_nw_generation == 0u)
+		++g_soundin_nw_generation;
+	g_soundin_nw_state = NS_SOUNDIN_NW_UNTRIED;
+	g_soundin_nw_err_addr = 0;
+	g_soundin_nw_refnum = 0;
+	g_soundin_nw_unit = 0;
+}
+
+void ns_soundin_newworld_install_tick(M68kRegisters *r)
+{
+	if (!r || r->pc == 0u || r->a[5] == 0u)
+		return;
+#if EMULATED_PPC
+	if (ns_m18_cpu_execute_depth() != 1)
+		return;
+#endif
+	if (g_soundin_nw_state == NS_SOUNDIN_NW_SIGNIN_PENDING) {
+		if (g_soundin_nw_err_addr == 0u ||
+		    !ns_hle_guest_fields_ok_access(NS_HLE_SITE_SOUNDIN_PB, g_soundin_nw_err_addr,
+		                                   2u, VMGB_ACCESS_READ))
+			return;
+		const int16 signin_err = (int16)ReadMacInt16(g_soundin_nw_err_addr);
+		if (signin_err == kSoundInSignInPending)
+			return;
+		if (signin_err == noErr) {
+			g_soundin_nw_state = NS_SOUNDIN_NW_INSTALLED;
+			fprintf(stderr, "[SOUNDIN] NewWorld signed in .AppleSoundInput (refnum=%d unit=%u name='Built-in')\n",
+			        (int)g_soundin_nw_refnum, (unsigned)g_soundin_nw_unit);
+		} else {
+			g_soundin_nw_state = NS_SOUNDIN_NW_FAILED;
+			fprintf(stderr, "[SOUNDIN] NewWorld SPBSignInDevice failed err=%d refnum=%d\n",
+			        (int)signin_err, (int)g_soundin_nw_refnum);
+		}
+		fflush(stderr);
+		return;
+	}
+	if (g_soundin_nw_state != NS_SOUNDIN_NW_UNTRIED)
+		return;
+	if (!SoundInFeatureEnabled() || !MachineProfileIsNewWorld())
+		return;
+
+	const uint32 utable_base = ReadMacInt32(0x11c);
+	const uint32 unit_cnt = ReadMacInt16(0x1d2);
+	const uint16 boot_drive = ReadMacInt16(0x210);
+	if (boot_drive == 0u || utable_base == 0u || unit_cnt < 48u || unit_cnt > 512u)
+		return;
+	if (!ns_hle_guest_fields_ok_access(NS_HLE_SITE_SOUNDIN_PB, utable_base,
+	                                   unit_cnt * 4u, VMGB_ACCESS_READ))
+		return;
+
+	uint32 entries[64] = {};
+	const uint32 scan_cnt = unit_cnt < 64u ? unit_cnt : 64u;
+	for (uint32 i = 0; i < scan_cnt; ++i)
+		entries[i] = ReadMacInt32(utable_base + i * 4u);
+
+	const int16 refnum = ns_soundin_pick_free_unit(unit_cnt, entries);
+	if (refnum == 0) {
+		g_soundin_nw_state = NS_SOUNDIN_NW_FAILED;
+		fprintf(stderr, "[SOUNDIN] NewWorld install skipped: no free unit slot\n");
+		return;
+	}
+	const uint32 unit = (uint32)(~refnum & 0xffff);
+	const uint32 generation = g_soundin_nw_generation;
+	const uint32 caller_a5 = r->a[5];
+	g_soundin_nw_state = NS_SOUNDIN_NW_INSTALLING;
+
+	/* Resident block: [sound_input_driver] + "\020.AppleSoundInput\0" + "\010Built-in\0" + [err(4)] + [stub(46)]. */
+	static const uint8 kDrvName[] = "\020.AppleSoundInput";
+	static const uint8 kDispName[] = "\010Built-in";
+	const uint32 drv_off = 0u;
+	uint32_t sound_input_driver_size = 0;
+	const void *sound_input_driver = ns_sound_input_driver_bytes(&sound_input_driver_size);
+	const uint32 drv_name_off = (sound_input_driver_size + 3u) & ~3u;
+	const uint32 disp_name_off = drv_name_off + (((uint32)sizeof(kDrvName) + 3u) & ~3u);
+	const uint32 err_off = disp_name_off + (((uint32)sizeof(kDispName) + 3u) & ~3u);
+	const uint32 stub_off = err_off + 4u;
+	const uint32 res_sz = stub_off + 46u;
+
+	M68kRegisters tr = {};
+	tr.a[5] = caller_a5;
+	tr.d[0] = res_sz;
+	Execute68kTrap(0xa71e, &tr);	/* NewPtrSysClear() */
+	const uint32 res_ptr = tr.a[0];
+	if (g_soundin_nw_generation != generation || (int16)tr.d[0] != noErr || res_ptr == 0u ||
+	    !ns_hle_guest_fields_ok_access(NS_HLE_SITE_SOUNDIN_PB, res_ptr, res_sz, VMGB_ACCESS_READWRITE)) {
+		g_soundin_nw_state = NS_SOUNDIN_NW_FAILED;
+		return;
+	}
+	Host2Mac_memcpy(res_ptr + drv_off, sound_input_driver, sound_input_driver_size);
+	Host2Mac_memcpy(res_ptr + drv_name_off, kDrvName, sizeof(kDrvName));
+	Host2Mac_memcpy(res_ptr + disp_name_off, kDispName, sizeof(kDispName));
+
+	/* Temporary block: [IOParam]. */
+	const uint32 pb_off = 0u;
+	const uint32 tmp_sz = SIZEOF_IOParam;
+	memset(&tr, 0, sizeof(tr));
+	tr.a[5] = caller_a5;
+	tr.d[0] = tmp_sz;
+	Execute68kTrap(0xa71e, &tr);	/* NewPtrSysClear() */
+	const uint32 tmp_ptr = tr.a[0];
+	if (g_soundin_nw_generation != generation || (int16)tr.d[0] != noErr || tmp_ptr == 0u ||
+	    !ns_hle_guest_fields_ok_access(NS_HLE_SITE_SOUNDIN_PB, tmp_ptr, tmp_sz, VMGB_ACCESS_READWRITE)) {
+		memset(&tr, 0, sizeof(tr));
+		tr.a[5] = caller_a5;
+		tr.a[0] = res_ptr;
+		Execute68kTrap(0xa01f, &tr);	/* DisposePtr() */
+		g_soundin_nw_state = NS_SOUNDIN_NW_FAILED;
+		return;
+	}
+
+	auto dispose_tmp = [&](void) {
+		M68kRegisters dr = {};
+		dr.a[5] = caller_a5;
+		dr.a[0] = tmp_ptr;
+		Execute68kTrap(0xa01f, &dr);
+	};
+
+	if (ReadMacInt32(utable_base + unit * 4u) != 0u) {
+		dispose_tmp();
+		g_soundin_nw_state = NS_SOUNDIN_NW_FAILED;
+		return;
+	}
+
+	memset(&tr, 0, sizeof(tr));
+	tr.a[5] = caller_a5;
+	tr.a[0] = res_ptr + drv_off;
+	tr.d[0] = (uint32)(uint16)refnum;
+	Execute68kTrap(0xa43d, &tr);	/* DrvrInstallRsrvMem() */
+	const uint32 unit_handle = ReadMacInt32(utable_base + unit * 4u);
+	if (g_soundin_nw_generation != generation || (int16)tr.d[0] != noErr || unit_handle == 0u) {
+		dispose_tmp();
+		g_soundin_nw_state = NS_SOUNDIN_NW_FAILED;
+		return;
+	}
+
+	memset(&tr, 0, sizeof(tr));
+	tr.a[5] = caller_a5;
+	tr.a[0] = unit_handle;
+	Execute68kTrap(0xa029, &tr);	/* HLock() */
+	const uint32 dce = ReadMacInt32(unit_handle);
+	if (dce == 0u || !ns_hle_guest_fields_ok_access(NS_HLE_SITE_SOUNDIN_PB, dce, dCtlFlags + 2, VMGB_ACCESS_READWRITE)) {
+		dispose_tmp();
+		g_soundin_nw_state = NS_SOUNDIN_NW_FAILED;
+		return;
+	}
+	WriteMacInt32(dce + dCtlDriver, res_ptr + drv_off);
+	WriteMacInt16(dce + dCtlFlags, 0x4d00);
+
+	WriteMacInt32(tmp_ptr + pb_off + ioNamePtr, res_ptr + drv_name_off);
+	WriteMacInt8(tmp_ptr + pb_off + ioPermssn, 0);
+	memset(&tr, 0, sizeof(tr));
+	tr.a[5] = caller_a5;
+	tr.a[0] = tmp_ptr + pb_off;
+	Execute68kTrap(0xa000, &tr);	/* Open() */
+	const int16 open_d0 = (int16)tr.d[0];
+	const int16 io_res = (int16)ReadMacInt16(tmp_ptr + pb_off + ioResult);
+	const int16 opened_ref = (int16)ReadMacInt16(tmp_ptr + pb_off + ioRefNum);
+	dispose_tmp();
+	if (g_soundin_nw_generation != generation || open_d0 != noErr ||
+	    io_res != noErr || opened_ref != refnum) {
+		fprintf(stderr, "[SOUNDIN] NewWorld Open(.AppleSoundInput) failed d0=%d ioRes=%d opened=%d expected=%d\n",
+		        (int)open_d0, (int)io_res, (int)opened_ref, (int)refnum);
+		g_soundin_nw_state = NS_SOUNDIN_NW_FAILED;
+		return;
+	}
+
+	WriteMacInt16(res_ptr + err_off, (uint16)kSoundInSignInPending);
+	uint16 stub[23];
+	ns_soundin_build_signin_stub(stub, refnum, res_ptr + disp_name_off, res_ptr + err_off, r->pc);
+	for (size_t i = 0; i < sizeof(stub) / sizeof(stub[0]); ++i)
+		WriteMacInt16(res_ptr + stub_off + (uint32)(i * 2u), stub[i]);
+
+	memset(&tr, 0, sizeof(tr));
+	tr.a[5] = caller_a5;
+	Execute68kTrap(0xa0bd, &tr);	/* _FlushCodeCache() */
+	if (g_soundin_nw_generation != generation) {
+		g_soundin_nw_state = NS_SOUNDIN_NW_FAILED;
+		return;
+	}
+
+	g_soundin_nw_err_addr = res_ptr + err_off;
+	g_soundin_nw_refnum = refnum;
+	g_soundin_nw_unit = unit;
+	g_soundin_nw_state = NS_SOUNDIN_NW_SIGNIN_PENDING;
+	r->pc = res_ptr + stub_off;
 }
