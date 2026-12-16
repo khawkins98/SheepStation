@@ -159,15 +159,9 @@ static int connect_uds(const char *path) {
     assert(fd >= 0);
     struct sockaddr_un addr = {};
     addr.sun_family = AF_UNIX;
-#ifdef __linux__
-    addr.sun_path[0] = '\0';
-    memcpy(addr.sun_path + 1, path, strlen(path));
-    socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + strlen(path));
-#else
     assert(strlen(path) < sizeof(addr.sun_path));
     strcpy(addr.sun_path, path);
     socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(path) + 1);
-#endif
     assert(connect(fd, (struct sockaddr *)&addr, addr_len) == 0);
     return fd;
 }

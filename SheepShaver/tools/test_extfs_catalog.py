@@ -101,7 +101,6 @@ def extract_catalog_sources(source):
         'static int extfs_open_dir_anchored(',
         'static int extfs_open_parent_anchored(',
         'static int extfs_open_strict_parent_anchored(',
-        'static uint32 get_creation_time_at(',
         'static inline void extfs_handle_bump_gen(',
         'static uint32 extfs_handle_alloc(',
         'static int extfs_handle_lookup(',
@@ -291,6 +290,7 @@ static bool extfs_fields_ok(int, uint32 a, uint32 n, int) { return uint64(a) + n
 
 static uint32 TimeToMacTime(time_t v) { return uint32(v); }
 static uint32 get_creation_time(const char *) { return 0; }
+static uint32 get_creation_time_at(int, const char *) { return 0; }
 #define save_trace_current 0
 static struct { int host_path_class(const char *, const char *) { return 0; } } save_trace;
 static void save_trace_field(const char *, int64_t, int64_t = 0, int64_t = 0, int64_t = 0) {}

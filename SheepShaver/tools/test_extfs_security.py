@@ -155,6 +155,8 @@ def extract_extfs_sources(source):
         'static int extfs_open_dir_anchored(',
         'static int extfs_open_parent_anchored(',
         'static int extfs_open_strict_parent_anchored(',
+    ]
+    darwin_optional_signatures = [
         'static uint32 do_get_creation_time(',
         'static uint32 get_creation_time(',
         'static uint32 get_creation_time_at(',
@@ -165,13 +167,20 @@ def extract_extfs_sources(source):
     for sig in optional_signatures:
         if sig in source:
             chunks.append(extract_fn(source, sig))
+    for sig in darwin_optional_signatures:
+        if sig in source:
+            pos, text = extract_fn(source, sig)
+            chunks.append((pos, '#if defined(__APPLE__) && defined(__MACH__)\n' + text + '\n#endif'))
     for struct_sig in (
         'struct ExtfsVmHoldGuard {',
         'struct ExtFSDirCache {',
         'struct crtimebuf {',
     ):
         for m in re.finditer(r'^' + re.escape(struct_sig), source, re.M):
-            chunks.append((m.start(), source[m.start():block(source, m.start())] + ';'))
+            text = source[m.start():block(source, m.start())] + ';'
+            if struct_sig == 'struct crtimebuf {':
+                text = '#if defined(__APPLE__) && defined(__MACH__)\n' + text + '\n#endif'
+            chunks.append((m.start(), text))
     chunks.sort()
     bodies = '\n\n'.join(text for _, text in chunks)
 
