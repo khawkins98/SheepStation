@@ -7,9 +7,10 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(feature = "unclassic-dev")]
 pub const UNCLASSIC_KIT_ENV: &str = "NS_UNCLASSIC_KIT";
-const MAX_RUNTIME_ARCHIVE_BYTES_U64: u64 = 1024 * 1024 * 1024; // 1 GiB
-const MAX_RUNTIME_ARCHIVE_BYTES: &str = "1073741824";
+const MAX_RUNTIME_ARCHIVE_BYTES_U64: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
+const MAX_RUNTIME_ARCHIVE_BYTES: &str = "2147483648";
 const BUNDLED_RUNTIME_MANIFEST_JSON: &str = include_str!("../unclassic-runtime.json");
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -60,6 +61,8 @@ pub struct RuntimeStatus {
     pub license_url: String,
     pub source_url: String,
     pub installer_bytes: u64,
+    pub path: Option<String>,
+    pub backend_krun_available: bool,
 }
 
 fn current_runtime_target_key() -> Option<&'static str> {
@@ -99,8 +102,8 @@ fn target_is_pinned(target: &RuntimeTarget, allow_loopback_http: bool) -> bool {
     scheme_ok && is_valid_sha256_hex(target.sha256.trim())
 }
 
-/// Resolve the managed or explicit UnClassic runtime directory from `NS_UNCLASSIC_KIT`
-/// or `~/Library/Application Support/SheepStation/tools/unclassic`.
+/// Resolve the managed UnClassic runtime directory
+/// (`~/Library/Application Support/SheepStation/tools/unclassic`), plus explicit override in dev builds.
 pub fn managed_runtime_dir_from(env_val: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(raw) = env_val {
         let s = raw.to_str()?;
@@ -134,7 +137,14 @@ pub fn managed_runtime_dir_from(env_val: Option<&OsStr>) -> Option<PathBuf> {
 }
 
 pub fn managed_runtime_dir() -> Option<PathBuf> {
-    managed_runtime_dir_from(std::env::var_os(UNCLASSIC_KIT_ENV).as_deref())
+    #[cfg(feature = "unclassic-dev")]
+    {
+        return managed_runtime_dir_from(std::env::var_os(UNCLASSIC_KIT_ENV).as_deref());
+    }
+    #[cfg(not(feature = "unclassic-dev"))]
+    {
+        managed_runtime_dir_from(None)
+    }
 }
 
 fn check_regular_no_symlink(path: &Path, need_exec: bool) -> bool {
@@ -177,8 +187,14 @@ pub fn managed_runtime_valid_in(root: &Path) -> bool {
         && check_regular_no_symlink(&deb.join("appliance.qcow2"), false)
 }
 
-/// Resolve an installed UnClassic kit root (either `NS_UNCLASSIC_KIT` or managed Application Support).
-#[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
+/// Check whether optional libkrun 16 KiB runtime files exist without symlinks.
+pub fn krun_backend_valid_in(root: &Path) -> bool {
+    check_regular_no_symlink(&root.join("uc-krun"), true)
+        && check_regular_no_symlink(&root.join("debian").join("vmlinuz-16k"), false)
+}
+
+/// Resolve an installed UnClassic kit root on macOS.
+#[cfg(target_os = "macos")]
 pub fn resolved_runtime_dir() -> Option<PathBuf> {
     let root = managed_runtime_dir()?;
     managed_runtime_valid_in(&root).then_some(root)
@@ -189,6 +205,7 @@ pub fn runtime_status_with(
     manifest: Option<&RuntimeManifest>,
 ) -> RuntimeStatus {
     let managed_installed = managed_root.is_some_and(managed_runtime_valid_in);
+    let backend_krun_available = managed_root.is_some_and(krun_backend_valid_in);
     let target = manifest
         .and_then(|m| current_runtime_target_key().and_then(|k| m.targets.get(k)));
     let installer_available = managed_root.is_some()
@@ -202,6 +219,8 @@ pub fn runtime_status_with(
         license_url: manifest.map(|m| m.license_url.clone()).unwrap_or_default(),
         source_url: manifest.map(|m| m.source_url.clone()).unwrap_or_default(),
         installer_bytes: target.map(|t| t.bytes).unwrap_or(0),
+        path: managed_root.map(|p| p.display().to_string()),
+        backend_krun_available,
     }
 }
 
@@ -277,9 +296,15 @@ pub fn validate_runtime_tar_listing(listing: &str) -> Result<(), String> {
         match trimmed {
             "uc-supervisor" => saw_supervisor = true,
             "debian/appliance.qcow2" => saw_appliance = true,
-            "uc-egress" | "debian" | "debian/vmlinuz" | "debian/initrd.img"
-            | "debian/boot.json" | "LICENSE" | "COPYING" | "MANIFEST.json" => {}
-            other if other == "qemu" || other.starts_with("qemu/") => {}
+            "uc-egress" | "uc-krun" | "UnClassic.dsk" | "debian" | "debian/vmlinuz"
+            | "debian/initrd.img" | "debian/vmlinuz-16k" | "debian/initrd-16k.img"
+            | "debian/metadata.json" | "debian/boot.json" | "LICENSE" | "COPYING" | "NOTICE"
+            | "README" | "README.txt" | "MANIFEST.json" => {}
+            other
+                if other == "qemu"
+                    || other.starts_with("qemu/")
+                    || other == "krun"
+                    || other.starts_with("krun/") => {}
             other => {
                 return Err(format!(
                     "UnClassic runtime archive contains unexpected entry: {other}"
@@ -330,10 +355,24 @@ fn verify_extracted_runtime_tree(extracted_dir: &Path) -> Result<PathBuf, String
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&sup, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| format!("Could not mark uc-supervisor executable: {e}"))?;
-        let egress = extracted_dir.join("uc-egress");
-        if egress.is_file() {
-            std::fs::set_permissions(&egress, std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| format!("Could not mark uc-egress executable: {e}"))?;
+        for rel in ["uc-egress", "uc-krun"] {
+            let bin = extracted_dir.join(rel);
+            if bin.is_file() {
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("Could not mark {rel} executable: {e}"))?;
+            }
+        }
+        let qemu_bin = extracted_dir.join("qemu").join("bin");
+        if qemu_bin.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&qemu_bin) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
+                            .map_err(|e| format!("Could not mark {} executable: {e}", p.display()))?;
+                    }
+                }
+            }
         }
     }
     Ok(sup)
@@ -622,7 +661,7 @@ mod tests {
     #[test]
     fn tar_listing_validation_enforces_allowlist_and_blocks_traversal() {
         assert!(validate_runtime_tar_listing(
-            "./uc-supervisor\n./uc-egress\n./debian/appliance.qcow2\n./debian/vmlinuz\n./LICENSE\n"
+            "./uc-supervisor\n./uc-egress\n./uc-krun\n./UnClassic.dsk\n./debian/appliance.qcow2\n./debian/vmlinuz\n./debian/vmlinuz-16k\n./debian/initrd-16k.img\n./debian/metadata.json\n./qemu/bin/qemu-system-aarch64\n./krun/lib/libkrun.dylib\n./LICENSE\n"
         )
         .is_ok());
         assert!(validate_runtime_tar_listing("./uc-supervisor\n").is_err());
@@ -717,6 +756,15 @@ mod tests {
         assert!(install_root.join("stamp.json").is_file());
         let st_info = runtime_status_with(Some(&install_root), Some(&manifest));
         assert!(st_info.managed_installed);
+        assert_eq!(st_info.path.as_deref(), Some(install_root.to_string_lossy().as_ref()));
+        assert!(!st_info.backend_krun_available);
+
+        std::fs::write(install_root.join("uc-krun"), b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(install_root.join("uc-krun"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::write(install_root.join("debian/vmlinuz-16k"), b"K16").unwrap();
+        let st_krun = runtime_status_with(Some(&install_root), Some(&manifest));
+        assert!(st_krun.backend_krun_available);
 
         // 3. Removal cleans directory cleanly.
         remove_unclassic_runtime_in(&install_root).unwrap();

@@ -14,7 +14,8 @@ use crate::print::PrintWorker;
 use crate::rfb::{bind_uc3_listener, ApprovalDecision, MuxSupervisor, SupervisorConfig};
 use crate::vm::{GpuMode, RunningAppliance, VkIcd, VmBackend, VmConfig};
 use std::collections::BTreeMap;
-use std::io::{BufRead, Read};
+use std::io::{BufRead, Read, Write};
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -35,6 +36,8 @@ struct Args {
     vk_icd: VkIcd,
     gpu_shm_mb: u32,
     verify_live: bool,
+    lazy: bool,
+    idle_timeout_secs: u64,
 }
 
 fn parse_backend(s: &str) -> Result<VmBackend, String> {
@@ -63,6 +66,10 @@ fn parse_vk_icd(s: &str) -> Result<VkIcd, String> {
 }
 
 fn parse_args() -> Result<Args, String> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut appliance: Option<PathBuf> = None;
     let mut build: Option<PathBuf> = None;
     let mut runtime_dir: Option<PathBuf> = None;
@@ -76,8 +83,10 @@ fn parse_args() -> Result<Args, String> {
     let mut vk_icd = VkIcd::Auto;
     let mut gpu_shm_mb: u32 = 1024;
     let mut verify_live = false;
+    let mut lazy = false;
+    let mut idle_timeout_secs: u64 = 300;
 
-    let mut it = std::env::args().skip(1);
+    let mut it = args.into_iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
             "--appliance" => appliance = Some(PathBuf::from(it.next().ok_or("missing --appliance")?)),
@@ -113,11 +122,27 @@ fn parse_args() -> Result<Args, String> {
                 gpu_shm_mb = raw.parse::<u32>().map_err(|_| format!("invalid --gpu-shm-mb {raw}"))?;
             }
             "--verify-live" => verify_live = true,
+            "--lazy" => lazy = true,
+            "--idle-timeout" => {
+                let raw = it.next().ok_or("missing --idle-timeout")?;
+                idle_timeout_secs = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --idle-timeout {raw}"))?;
+            }
+            other if other.starts_with("--idle-timeout=") => {
+                let raw = &other["--idle-timeout=".len()..];
+                idle_timeout_secs = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --idle-timeout {raw}"))?;
+            }
             other => return Err(format!("unknown flag {other}")),
         }
     }
     if gpu == GpuMode::Venus && backend != VmBackend::Krun {
         return Err("--gpu=venus requires --vm-backend=krun".into());
+    }
+    if lazy && verify_live {
+        return Err("--lazy cannot be combined with --verify-live".into());
     }
     Ok(Args {
         appliance: appliance.ok_or("--appliance is required")?,
@@ -133,6 +158,8 @@ fn parse_args() -> Result<Args, String> {
         vk_icd,
         gpu_shm_mb,
         verify_live,
+        lazy,
+        idle_timeout_secs,
     })
 }
 
@@ -340,6 +367,189 @@ fn run_live_self_verify(rt_dir: &Path, sup: &mut MuxSupervisor) -> Result<(), St
     Ok(())
 }
 
+fn spawn_stdin_watcher(
+    approval_channel: bool,
+) -> (Arc<AtomicBool>, Option<mpsc::Receiver<ApprovalDecision>>) {
+    let eof_flag = Arc::new(AtomicBool::new(false));
+    let eof_watch = Arc::clone(&eof_flag);
+    let (approval_tx, approval_rx) = mpsc::channel::<ApprovalDecision>();
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(std::io::stdin());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => {
+                    eof_watch.store(true, Ordering::SeqCst);
+                    break;
+                }
+                Ok(_) => {
+                    if let Some(rest) = line.trim().strip_prefix("APPROVAL_RES ") {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) {
+                            if let (Some(id), Some(approved)) = (
+                                v.get("id").and_then(|x| x.as_u64()),
+                                v.get("approved").and_then(|x| x.as_bool()),
+                            ) {
+                                let _ = approval_tx.send(ApprovalDecision { id, approved });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    (
+        eof_flag,
+        if approval_channel {
+            Some(approval_rx)
+        } else {
+            None
+        },
+    )
+}
+
+fn boot_checked_vm(vm_cfg: &VmConfig) -> Result<RunningAppliance, String> {
+    let vm = RunningAppliance::boot(vm_cfg)?;
+    if !vm.pkg_hello.ok || !vm.pkg_hello.distro.contains("debian 13") {
+        return Err(format!("unexpected guest distro: {}", vm.pkg_hello.distro));
+    }
+    eprintln!(
+        "uc-supervisor guest ready mux_hello={:?} distro={:?} zram={} audio={}",
+        vm.mux_hello, vm.pkg_hello.distro, vm.pkg_hello.zram_active, vm.pkg_hello.audio_ready
+    );
+    Ok(vm)
+}
+
+fn run_lazy_loop(args: &Args, vm_cfg: &VmConfig) {
+    let (uc3_path, listener) = bind_uc3_listener(&args.runtime_dir).unwrap_or_else(|e| {
+        eprintln!("uc-supervisor listener error: {e}");
+        std::process::exit(1);
+    });
+    if let Err(e) = listener.set_nonblocking(true) {
+        eprintln!("uc-supervisor listener nonblocking error: {e}");
+        let _ = std::fs::remove_file(&uc3_path);
+        std::process::exit(1);
+    }
+    let (eof_flag, mut approval_rx) = spawn_stdin_watcher(args.approval_channel);
+    println!("READY {}", args.runtime_dir.display());
+    let _ = std::io::stdout().flush();
+
+    while !STOP_FLAG.load(Ordering::SeqCst) && !eof_flag.load(Ordering::SeqCst) {
+        let mut pending = Vec::new();
+        while !STOP_FLAG.load(Ordering::SeqCst) && !eof_flag.load(Ordering::SeqCst) {
+            let mut pfd = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let rc = unsafe { libc::poll(&mut pfd, 1, 50) };
+            if rc > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => pending.push(stream),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) => {
+                            eprintln!("uc-supervisor dormant accept error: {e}");
+                            break;
+                        }
+                    }
+                }
+                if !pending.is_empty() {
+                    break;
+                }
+            }
+        }
+        if STOP_FLAG.load(Ordering::SeqCst) || eof_flag.load(Ordering::SeqCst) || pending.is_empty()
+        {
+            break;
+        }
+
+        let vm = match boot_checked_vm(vm_cfg) {
+            Ok(vm) => vm,
+            Err(e) => {
+                eprintln!("uc-supervisor lazy boot error: {e}");
+                drop(pending);
+                continue;
+            }
+        };
+        let listener_dup = match listener.try_clone() {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("uc-supervisor listener clone error: {e}");
+                drop(pending);
+                drop(vm);
+                break;
+            }
+        };
+        let mux_clone = match vm.mux_stream.try_clone() {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("uc-supervisor mux clone error: {e}");
+                drop(pending);
+                drop(vm);
+                continue;
+            }
+        };
+        let mut sup = match MuxSupervisor::new(
+            listener_dup,
+            mux_clone,
+            vm.pkg_socket.clone(),
+            SupervisorConfig {
+                state_dir: args.runtime_dir.clone(),
+                auto_approve_install: args.auto_approve_install,
+                approval_channel: args.approval_channel,
+                manifest: default_manifest(),
+            },
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("uc-supervisor init error: {e}");
+                drop(pending);
+                drop(vm);
+                continue;
+            }
+        };
+        if let Some(rx) = approval_rx.take() {
+            sup.set_approval_rx(rx);
+        }
+        for stream in pending {
+            sup.adopt_client(stream);
+        }
+        let _print_worker = args
+            .prints_dir
+            .clone()
+            .map(|pd| PrintWorker::spawn(vm.print_socket.clone(), pd));
+
+        let mut idle_since: Option<Instant> = None;
+        while !STOP_FLAG.load(Ordering::SeqCst) && !eof_flag.load(Ordering::SeqCst) {
+            if let Err(e) = sup.step(50) {
+                eprintln!("uc-supervisor active loop ended: {e}");
+                break;
+            }
+            if sup.has_activity() {
+                idle_since = None;
+            } else if args.idle_timeout_secs > 0 {
+                let started = idle_since.get_or_insert_with(Instant::now);
+                if started.elapsed() >= Duration::from_secs(args.idle_timeout_secs) {
+                    eprintln!(
+                        "uc-supervisor idle timeout ({}s) reached; stopping Linux VM",
+                        args.idle_timeout_secs
+                    );
+                    break;
+                }
+            }
+        }
+        if args.approval_channel {
+            approval_rx = sup.take_approval_rx();
+        }
+        drop(_print_worker);
+        drop(sup);
+        drop(vm);
+    }
+
+    let _ = std::fs::remove_file(&uc3_path);
+}
+
 fn main() {
     let args = match parse_args() {
         Ok(a) => a,
@@ -353,7 +563,7 @@ fn main() {
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
     }
 
-    let vm = RunningAppliance::boot(&VmConfig {
+    let vm_cfg = VmConfig {
         appliance_dir: args.appliance.clone(),
         build_dir: args.build.clone(),
         runtime_dir: args.runtime_dir.clone(),
@@ -365,19 +575,17 @@ fn main() {
         gpu: args.gpu,
         vk_icd: args.vk_icd,
         gpu_shm_mb: args.gpu_shm_mb,
-    })
-    .unwrap_or_else(|e| {
+    };
+
+    if args.lazy {
+        run_lazy_loop(&args, &vm_cfg);
+        return;
+    }
+
+    let vm = boot_checked_vm(&vm_cfg).unwrap_or_else(|e| {
         eprintln!("uc-supervisor boot error: {e}");
         std::process::exit(1);
     });
-    if !vm.pkg_hello.ok || !vm.pkg_hello.distro.contains("debian 13") {
-        eprintln!("uc-supervisor unexpected guest distro: {}", vm.pkg_hello.distro);
-        std::process::exit(1);
-    }
-    eprintln!(
-        "uc-supervisor guest ready mux_hello={:?} distro={:?} zram={} audio={}",
-        vm.mux_hello, vm.pkg_hello.distro, vm.pkg_hello.zram_active, vm.pkg_hello.audio_ready
-    );
 
     let (uc3_path, listener) = bind_uc3_listener(&args.runtime_dir).unwrap_or_else(|e| {
         eprintln!("uc-supervisor listener error: {e}");
@@ -421,38 +629,13 @@ fn main() {
     }
 
     // Watch stdin EOF (Tauri lifecycle ownership contract) and optional APPROVAL_RES lines.
-    let eof_flag = Arc::new(AtomicBool::new(false));
-    let eof_watch = Arc::clone(&eof_flag);
-    let (approval_tx, approval_rx) = mpsc::channel::<ApprovalDecision>();
-    if args.approval_channel {
-        sup.set_approval_rx(approval_rx);
+    let (eof_flag, approval_rx) = spawn_stdin_watcher(args.approval_channel);
+    if let Some(rx) = approval_rx {
+        sup.set_approval_rx(rx);
     }
-    std::thread::spawn(move || {
-        let mut reader = std::io::BufReader::new(std::io::stdin());
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => {
-                    eof_watch.store(true, Ordering::SeqCst);
-                    break;
-                }
-                Ok(_) => {
-                    if let Some(rest) = line.trim().strip_prefix("APPROVAL_RES ") {
-                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) {
-                            if let (Some(id), Some(approved)) =
-                                (v.get("id").and_then(|x| x.as_u64()), v.get("approved").and_then(|x| x.as_bool()))
-                            {
-                                let _ = approval_tx.send(ApprovalDecision { id, approved });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    });
 
     println!("READY {}", args.runtime_dir.display());
+    let _ = std::io::stdout().flush();
     while !STOP_FLAG.load(Ordering::SeqCst) && !eof_flag.load(Ordering::SeqCst) {
         if let Err(e) = sup.step(50) {
             eprintln!("uc-supervisor loop ended: {e}");
@@ -461,4 +644,46 @@ fn main() {
     }
     let _ = std::fs::remove_file(&uc3_path);
     drop(vm);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_args() -> Vec<String> {
+        [
+            "--appliance",
+            "/tmp/app",
+            "--build",
+            "/tmp/build",
+            "--runtime-dir",
+            "/tmp/rt",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect()
+    }
+
+    #[test]
+    fn parse_args_supports_lazy_and_idle_timeout() {
+        let def = parse_args_from(base_args()).unwrap();
+        assert!(!def.lazy);
+        assert_eq!(def.idle_timeout_secs, 300);
+
+        let mut lazy_args = base_args();
+        lazy_args.extend(["--lazy".into(), "--idle-timeout".into(), "45".into()]);
+        let lazy = parse_args_from(lazy_args).unwrap();
+        assert!(lazy.lazy);
+        assert_eq!(lazy.idle_timeout_secs, 45);
+
+        let mut zero_args = base_args();
+        zero_args.extend(["--lazy".into(), "--idle-timeout=0".into()]);
+        let zero = parse_args_from(zero_args).unwrap();
+        assert!(zero.lazy);
+        assert_eq!(zero.idle_timeout_secs, 0);
+
+        let mut conflict = base_args();
+        conflict.extend(["--lazy".into(), "--verify-live".into()]);
+        assert!(parse_args_from(conflict).is_err());
+    }
 }

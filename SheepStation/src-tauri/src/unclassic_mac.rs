@@ -18,19 +18,25 @@ pub(crate) async fn unclassic_availability(window: tauri::WebviewWindow) -> &'st
     if window.label() != "setup-assistant" {
         return "absent";
     }
-    #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
-    if std::env::var_os("NS_UNCLASSIC_KIT").is_some() {
-        return match tauri::async_runtime::spawn_blocking(|| dev::request("probe")).await {
-            Ok(Ok(reply)) if reply == "ready" => "ready",
-            _ => "unavailable",
-        };
+    #[cfg(target_os = "macos")]
+    {
+        if crate::unclassic_runtime::resolved_runtime_dir().is_some() {
+            return "ready";
+        }
+        if crate::unclassic_runtime::managed_runtime_dir().is_some_and(|dir| dir.exists()) {
+            return "unavailable";
+        }
+        #[cfg(feature = "unclassic-dev")]
+        if std::env::var_os(crate::unclassic_runtime::UNCLASSIC_KIT_ENV).is_some() {
+            return "unavailable";
+        }
     }
     "absent"
 }
 
 pub(crate) fn install() -> Result<Installation, String> {
-    #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
-    if let Ok(token) = dev::request("install") {
+    #[cfg(target_os = "macos")]
+    if let Ok(token) = runtime::install_token() {
         if valid_token(&token) {
             return Ok(Installation {
                 enabled: true,
@@ -38,10 +44,9 @@ pub(crate) fn install() -> Result<Installation, String> {
             });
         }
     }
-    Err("UnClassic could not verify or install its offline files. Check available space or go back and clear Install UnClassic.".into())
+    Err("UnClassic could not verify the installed Linux runtime. Install the UnClassic Linux Runtime in SheepStation Settings or clear Install UnClassic.".into())
 }
 
-#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
 fn valid_token(token: &str) -> bool {
     token.len() == 32
         && token
@@ -49,7 +54,6 @@ fn valid_token(token: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct ApprovalRequest {
     pub id: u64,
@@ -59,7 +63,6 @@ pub(crate) struct ApprovalRequest {
     pub title: String,
 }
 
-#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
 pub(crate) fn valid_flatpak_id(id: &str) -> bool {
     if id.is_empty() || id.len() > 255 || id.contains("..") {
         return false;
@@ -89,7 +92,6 @@ pub(crate) fn valid_flatpak_id(id: &str) -> bool {
     true
 }
 
-#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
 pub(crate) fn parse_approval_request(line: &str) -> Option<ApprovalRequest> {
     let raw = line.trim().strip_prefix("APPROVAL_REQ ")?;
     let req: ApprovalRequest = serde_json::from_str(raw).ok()?;
@@ -102,13 +104,11 @@ pub(crate) fn parse_approval_request(line: &str) -> Option<ApprovalRequest> {
     Some(req)
 }
 
-#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
 pub(crate) fn format_approval_reply(id: u64, approved: bool) -> String {
     let reply = serde_json::json!({ "id": id, "approved": approved }).to_string();
     format!("APPROVAL_RES {reply}\n")
 }
 
-#[cfg(any(test, all(feature = "unclassic-dev", target_os = "macos")))]
 pub(crate) fn approval_dialog_copy(req: &ApprovalRequest) -> (String, String, &'static str) {
     let name: String = if req.title.trim().is_empty() {
         req.flatpak_id.clone()
@@ -145,6 +145,7 @@ pub(crate) struct Session {
     stdin: Arc<Mutex<Option<std::process::ChildStdin>>>,
     alive: Arc<AtomicBool>,
     token: String,
+    apps_disk: Option<String>,
 }
 
 impl Drop for Session {
@@ -347,13 +348,57 @@ pub(crate) fn ensure_runtime_dir(vm_dir: &std::path::Path) -> Result<std::path::
     Ok(canonical)
 }
 
+/// Seed a per-VM writable copy of `<kit>/UnClassic.dsk` if present and not yet copied.
+pub(crate) fn stage_apps_disk(
+    kit_path: &std::path::Path,
+    vm_dir: &std::path::Path,
+) -> Result<Option<String>, String> {
+    let src = kit_path.join("UnClassic.dsk");
+    let src_meta = match std::fs::symlink_metadata(&src) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Could not inspect {}: {e}", src.display())),
+    };
+    if src_meta.file_type().is_symlink() || !src_meta.file_type().is_file() {
+        return Err(format!("Refusing non-regular UnClassic.dsk at {}", src.display()));
+    }
+    let dest = vm_dir.join("unclassic-apps.dsk");
+    match std::fs::symlink_metadata(&dest) {
+        Ok(m) => {
+            if m.file_type().is_symlink() || !m.file_type().is_file() {
+                return Err(format!("Refusing non-regular {}", dest.display()));
+            }
+            return Ok(Some(dest.display().to_string()));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Could not inspect {}: {e}", dest.display())),
+    }
+    let tmp = vm_dir.join(format!("unclassic-apps.{}.tmp", std::process::id()));
+    std::fs::copy(&src, &tmp).map_err(|e| format!("Could not copy UnClassic.dsk: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Could not stage {}: {e}", dest.display()));
+    }
+    Ok(Some(dest.display().to_string()))
+}
+
 pub(crate) fn effective_exchange_disk<'a>(
     exchange: Option<&'a str>,
     optical: Option<&str>,
     companion: Option<&'a Session>,
 ) -> Option<&'a str> {
-    let _ = (optical, companion);
-    exchange
+    if exchange.is_some() {
+        return exchange;
+    }
+    if optical.is_some() {
+        return None;
+    }
+    companion.and_then(|s| s.apps_disk.as_deref())
 }
 
 pub(crate) fn attach_managed_runtime(
@@ -394,9 +439,9 @@ pub(crate) fn prepare(
         return Ok(None);
     };
     let dir = ensure_runtime_dir(vm_dir)?;
-    #[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     if valid_token(token) {
-        return dev::start(token, &dir, app, prints_dir).map(Some);
+        return runtime::start(token, vm_dir, &dir, app, prints_dir).map(Some);
     }
     let _ = (token, dir, app, prints_dir);
     Err("UnClassic is unavailable. Turn it off in Mac Settings → General to start without Linux apps.".into())
@@ -423,15 +468,15 @@ impl Session {
     pub fn attach(&self, _command: &mut std::process::Command) {}
 }
 
-#[cfg(all(feature = "unclassic-dev", target_os = "macos"))]
-mod dev {
+#[cfg(target_os = "macos")]
+mod runtime {
     use super::*;
     use std::io::{BufRead, BufReader, Read};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    const FAILURE: &str = "UnClassic could not start. Check the offline kit or turn off UnClassic in Mac Settings → General.";
+    const FAILURE: &str = "UnClassic could not start. Check the installed UnClassic Linux Runtime in SheepStation Settings or turn off UnClassic in Mac Settings → General.";
 
     fn kit_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
         let kit_path = crate::unclassic_runtime::resolved_runtime_dir().ok_or(FAILURE)?;
@@ -443,68 +488,60 @@ mod dev {
         Ok((kit_path, supervisor, appliance))
     }
 
-    pub(super) fn request(verb: &str) -> Result<String, String> {
-        let _ = env!("UNCLASSIC_DEV_PROVISION");
-        let (kit_path, _, _) = kit_paths()?;
-        match verb {
-            "probe" => Ok("ready".into()),
-            "install" => {
-                let token_path = kit_path.join("token");
-                if let Ok(existing) = std::fs::read_to_string(&token_path) {
-                    let trimmed = existing.trim();
-                    if valid_token(trimmed) {
-                        return Ok(trimmed.to_owned());
-                    }
-                }
-                let mut raw = [0u8; 16];
-                std::fs::File::open("/dev/urandom")
-                    .and_then(|mut f| f.read_exact(&mut raw))
-                    .map_err(|_| FAILURE)?;
-                let mut hex = String::with_capacity(32);
-                for b in raw {
-                    use std::fmt::Write;
-                    let _ = write!(&mut hex, "{b:02x}");
-                }
-                let _ = std::fs::write(&token_path, format!("{hex}\n"));
-                Ok(hex)
-            }
-            _ => Err(FAILURE.into()),
+    pub(super) fn install_token() -> Result<String, String> {
+        let _ = kit_paths()?;
+        let mut raw = [0u8; 16];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut raw))
+            .map_err(|_| FAILURE)?;
+        let mut hex = String::with_capacity(32);
+        for b in raw {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
         }
+        Ok(hex)
     }
 
     pub(super) fn start(
         token: &str,
+        vm_dir: &std::path::Path,
         runtime_dir: &std::path::Path,
         app: Option<tauri::AppHandle>,
         prints_dir: Option<std::path::PathBuf>,
     ) -> Result<Session, String> {
         let (kit_path, supervisor, appliance) = kit_paths()?;
-        let sup_manifest = Path::new(env!("UNCLASSIC_DEV_SUPERVISOR"));
-        let tools = sup_manifest.ancestors().nth(3).ok_or(FAILURE)?;
-        let mut lease = Command::new(tools.join("ns-host-lease"));
-        lease.args(["shared", "--wait", "5", "--purpose", "UnClassic apps", "--"]);
-        lease
-            .arg(&supervisor)
-            .arg("--appliance")
+        let apps_disk = stage_apps_disk(&kit_path, vm_dir)?;
+        let mut cmd = Command::new(&supervisor);
+        cmd.arg("--appliance")
             .arg(&appliance)
             .arg("--build")
             .arg(&kit_path)
             .arg("--runtime-dir")
             .arg(runtime_dir)
             .arg("--audio")
+            .arg("--lazy")
+            .arg("--idle-timeout")
+            .arg("300")
             .arg("--approval-channel=stdio");
         if let Some(ref pd) = prints_dir {
-            lease.arg("--prints-dir").arg(pd);
+            cmd.arg("--prints-dir").arg(pd);
         }
-        lease
-            .env_clear()
-            .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+        let qemu_bin = kit_path.join("qemu").join("bin");
+        let path_env = if qemu_bin.is_dir() {
+            format!(
+                "{}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+                qemu_bin.display()
+            )
+        } else {
+            "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string()
+        };
+        cmd.env_clear().env("PATH", path_env);
         for name in ["HOME", "USER", "TMPDIR", "LANG"] {
             if let Some(value) = std::env::var_os(name) {
-                lease.env(name, value);
+                cmd.env(name, value);
             }
         }
-        let mut child = lease
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -518,6 +555,7 @@ mod dev {
             stdin: Arc::clone(&stdin),
             alive: Arc::clone(&alive),
             token: token.to_string(),
+            apps_disk,
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -575,7 +613,7 @@ mod dev {
             })
             .map_err(|_| FAILURE)?;
         let line = receiver
-            .recv_timeout(Duration::from_secs(145))
+            .recv_timeout(Duration::from_secs(15))
             .map_err(|_| FAILURE)?;
         let ready = line.strip_suffix('\n').ok_or(FAILURE)?;
         let announced = ready.strip_prefix("READY ").ok_or(FAILURE)?;
@@ -669,6 +707,7 @@ mod tests {
             stdin: Arc::new(Mutex::new(None)),
             alive: Arc::new(AtomicBool::new(false)),
             token: "a".repeat(32),
+            apps_disk: None,
         };
         let mut cmd_with_companion = std::process::Command::new("/bin/echo");
         attach_managed_runtime(&mut cmd_with_companion, &vm_dir, Some(&session)).unwrap();
@@ -682,31 +721,70 @@ mod tests {
     }
 
     #[test]
-    fn effective_exchange_disk_ignores_optical_and_session_when_unset() {
-        let session = Session {
+    fn effective_exchange_disk_respects_user_exchange_and_optical_and_uses_session_apps_disk() {
+        let session_without = Session {
             child: None,
             stdin: Arc::new(Mutex::new(None)),
             alive: Arc::new(AtomicBool::new(false)),
             token: "a".repeat(32),
+            apps_disk: None,
         };
-        assert_eq!(effective_exchange_disk(None, None, Some(&session)), None);
+        assert_eq!(effective_exchange_disk(None, None, Some(&session_without)), None);
+
+        let session_with = Session {
+            child: None,
+            stdin: Arc::new(Mutex::new(None)),
+            alive: Arc::new(AtomicBool::new(false)),
+            token: "a".repeat(32),
+            apps_disk: Some("/tmp/vm/unclassic-apps.dsk".into()),
+        };
         assert_eq!(
-            effective_exchange_disk(None, Some("/tmp/macos922.iso"), Some(&session)),
+            effective_exchange_disk(None, None, Some(&session_with)),
+            Some("/tmp/vm/unclassic-apps.dsk")
+        );
+        assert_eq!(
+            effective_exchange_disk(None, Some("/tmp/macos922.iso"), Some(&session_with)),
             None
         );
         assert_eq!(
-            effective_exchange_disk(Some("/tmp/user-exchange.dsk"), None, Some(&session)),
+            effective_exchange_disk(Some("/tmp/user-exchange.dsk"), None, Some(&session_with)),
             Some("/tmp/user-exchange.dsk")
         );
         assert_eq!(
             effective_exchange_disk(
                 Some("/tmp/user-exchange.dsk"),
                 Some("/tmp/macos922.iso"),
-                Some(&session)
+                Some(&session_with)
             ),
             Some("/tmp/user-exchange.dsk")
         );
         assert_eq!(effective_exchange_disk(None, None, None), None);
+    }
+
+    #[test]
+    fn stage_apps_disk_copies_once_and_preserves_existing_per_vm_disk() {
+        let base = std::env::temp_dir().join(format!("uc-apps-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let kit = base.join("kit");
+        let vm = base.join("vm");
+        std::fs::create_dir_all(&kit).unwrap();
+        std::fs::create_dir_all(&vm).unwrap();
+
+        assert_eq!(stage_apps_disk(&kit, &vm).unwrap(), None);
+
+        std::fs::write(kit.join("UnClassic.dsk"), b"INITIAL-DSK").unwrap();
+        let staged = stage_apps_disk(&kit, &vm).unwrap().unwrap();
+        let staged_path = std::path::Path::new(&staged);
+        assert_eq!(staged_path, vm.join("unclassic-apps.dsk"));
+        assert_eq!(std::fs::read(staged_path).unwrap(), b"INITIAL-DSK");
+
+        // Mutate the per-VM disk and re-stage; existing shortcuts must be preserved.
+        std::fs::write(staged_path, b"USER-MODIFIED").unwrap();
+        let restaged = stage_apps_disk(&kit, &vm).unwrap().unwrap();
+        assert_eq!(restaged, staged);
+        assert_eq!(std::fs::read(staged_path).unwrap(), b"USER-MODIFIED");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

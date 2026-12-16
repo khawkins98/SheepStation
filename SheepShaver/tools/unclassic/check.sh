@@ -22,6 +22,7 @@ clang -std=c11 "${flags[@]}" applications/mac/test_store_library.c -o "$work/lib
 "$work/library" applications/testdata/slots.txt
 clang -std=c11 "${flags[@]}" applications/mac/test_store_clone.c -o "$work/store_clone"
 "$work/store_clone"
+python3 -m unittest test_package_runtime
 (cd debian && python3 -m unittest test_debian)
 (cd applications/egress && go test -count=1 -race ./... && go vet ./...)
 for module in applications/mux applications/pkgd applications/print applications/notes applications/terminal applications/volume; do

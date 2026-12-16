@@ -250,154 +250,100 @@ describe("cache sizes", () => {
   });
 });
 
-describe("UnClassic workspace", () => {
-  function workspace(connection: "absent" | "disabled" | "enabled", busy = false, problem: string | null = null, ready = !problem) {
-    return renderAppSettings(context({ unclassic: {
-      status: { connection, ready, busy, problem, path: "/shared/<disk>" },
-      pending: null,
-      error: null,
-    } }));
-  }
+describe("UnClassic Linux Runtime settings section", () => {
+  const baseStatus = {
+    available: false,
+    managedInstalled: false,
+    installerAvailable: true,
+    version: "0.2.0",
+    license: "GPL-2.0-or-later",
+    licenseUrl: "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+    sourceUrl: "https://github.com/khawkins98/SheepStation",
+    installerBytes: 512 * 1024 * 1024,
+    path: "/Users/demo/Library/Application Support/SheepStation/tools/unclassic",
+    backendKrunAvailable: false,
+  };
 
-  it("is invisible without a provisioned companion", () => {
+  it("is invisible when null or unsupported", () => {
     expect(renderAppSettings(context())).not.toMatch(/unclassic/i);
+    expect(renderAppSettings(context({
+      unclassic: {
+        status: {
+          available: false,
+          managedInstalled: false,
+          installerAvailable: false,
+          version: "",
+          license: "",
+          licenseUrl: "",
+          sourceUrl: "",
+          installerBytes: 0,
+          path: null,
+        },
+        pending: null,
+        error: null,
+      },
+    }))).not.toMatch(/unclassic/i);
   });
 
-  it("offers the existing workspace before engine settings without reinstalling or starting it", () => {
-    const html = workspace("absent");
-    expect(html).toContain("Connect Workspace");
-    expect(html).toContain("reuse the existing startup disk");
-    expect(html).not.toContain("Install UnClassic");
-    expect(html.indexOf("Connect Workspace")).toBeLessThan(html.indexOf("Emulator engine"));
-    expect(html).toContain('data-unclassic="setup"');
-    expect(html).not.toContain('data-unclassic="open"');
-    expect(html).toContain("/shared/&lt;disk&gt;");
-    expect(html).toContain("entire disk");
-    expect(html).toContain("Software Center");
+  it("offers Install Linux Runtime before Emulator engine with size and HTTPS GPL links", () => {
+    const html = renderAppSettings(context({
+      unclassic: { status: baseStatus, pending: null, error: null },
+    }));
+    expect(html).toContain("UnClassic Linux Runtime");
+    expect(html).toContain("Not installed");
+    expect(html).toContain("Install Linux Runtime");
+    expect(html).toContain('data-unclassic="install"');
+    expect(html).toContain("512 MB download");
+    expect(html).toContain("GPL-2.0-or-later License");
+    expect(html).toContain("Runtime Source");
+    expect(html.indexOf("UnClassic Linux Runtime")).toBeLessThan(html.indexOf("Emulator engine"));
   });
 
-  it("offers a local install only for a new workspace and describes the disk copy", () => {
-    const html = renderAppSettings(context({ unclassic: {
-      status: { connection: "absent", install: true, ready: true, busy: false, problem: null, path: "/demo" },
-      pending: "setup", error: null,
-    } }));
-    expect(html).toContain("Install UnClassic");
-    expect(html).toContain("private Mac startup disk");
-    expect(html).toContain("preparing your disk");
-    expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
-    expect(html).not.toContain("Connect Workspace");
-    expect(html).not.toContain("existing startup disk");
-    expect(html).not.toContain("your workspace, documents");
-    expect(html).not.toContain('data-unclassic="open"');
+  it("shows pending state while installing", () => {
+    const html = renderAppSettings(context({
+      unclassic: { status: baseStatus, pending: "install", error: null },
+    }));
+    expect(html).toContain("Installing…");
+    expect(html).toContain("Installing Linux Runtime…");
+    expect(html).toMatch(/data-unclassic="install"\s+aria-disabled="true"/);
   });
 
-  it("blocks opening while busy and still lets the owner turn off or disconnect", () => {
-    const html = workspace("enabled", true);
-    expect(html).toMatch(/data-unclassic="open"\s+aria-disabled="true"/);
-    expect(html).toMatch(/data-unclassic="disable"\s*>/);
-    expect(html).toMatch(/data-unclassic="uninstall"\s*>/);
-    expect(html).toContain("Special → Shut Down");
-    expect(html).toContain("Linux Applications window");
-    expect(html).toContain("Gallery → Linux Applications");
-    expect(html).toContain("Linux home and Gallery are temporary");
-    expect(html).toContain("including system files");
-    expect(html).toContain("keep your workspace");
-    expect(html).toContain("Neither frees disk space");
-    expect(html).not.toContain("Workspace location and recovery");
+  it("shows Installed badge, optional libkrun indicator, and Remove button when managed", () => {
+    const html = renderAppSettings(context({
+      unclassic: {
+        status: { ...baseStatus, available: true, managedInstalled: true, backendKrunAvailable: true },
+        pending: null,
+        error: null,
+      },
+    }));
+    expect(html).toContain("Installed");
+    expect(html).toContain("libkrun 3D backend staged");
+    expect(html).toContain("Remove Linux Runtime");
+    expect(html).toContain('data-unclassic="remove"');
+    expect(html).not.toContain('data-unclassic="install"');
   });
 
-  it.each([
-    [0, "5 built-in apps only"],
-    [1, "Firefox and 5 built-in apps"],
-    [2, "Calculator and 5 built-in apps"],
-    [3, "Firefox, Calculator and 5 built-in apps"],
-  ] as const)("shows Software Center selection %i for the next launch only", (featured, summary) => {
-    const status = { connection: "enabled" as const, ready: true, busy: true, problem: null, path: "/demo", featured };
-    const render = (error: string | null) => renderAppSettings(context({ unclassic: {
-      status, pending: null, error,
-    } }));
-    expect(render(null)).toContain(`<strong>Next launch</strong> · ${summary}`);
-    expect(render("Cannot refresh")).not.toContain("Next launch");
-    expect(workspace("enabled")).not.toContain("Next launch");
+  it("truncates long paths cleanly while preserving escaped full tooltip", () => {
+    const path = '/Users/demo/Library/Application Support/SheepStation/"Example"/tools/unclassic';
+    const html = renderAppSettings(context({
+      unclassic: { status: { ...baseStatus, path }, pending: null, error: null },
+    }));
+    expect(html).toContain('title="/Users/demo/Library/Application Support/SheepStation/&quot;Example&quot;/tools/unclassic"');
+    expect(html).toContain('>…/&quot;Example&quot;/tools/unclassic</span>');
   });
 
-  it("explains how to stop a busy workspace before recovering missing components", () => {
-    const html = workspace("enabled", true, "Missing components");
-    expect(html).toContain("may be opening or in use");
-    expect(html).toContain("Special → Shut Down in Finder before recovery");
-    expect(html).toContain("Workspace location and recovery");
-    expect(html).toContain("<code>/shared/&lt;disk&gt;</code>");
-    expect(html).toContain("Keep the installation folder intact");
+  it("drops unsafe non-https URLs and renders error callout with Check Again", () => {
+    const html = renderAppSettings(context({
+      unclassic: {
+        status: { ...baseStatus, licenseUrl: "javascript:alert(1)", sourceUrl: "http://insecure.example" },
+        pending: null,
+        error: "Download <failed>",
+      },
+    }));
+    expect(html).not.toContain("javascript:");
+    expect(html).not.toContain("http://insecure.example");
+    expect(html).toContain("Download &lt;failed&gt;");
+    expect(html).toContain('data-unclassic="status"');
     expect(html).toContain("Check Again");
-  });
-
-  it("keeps the distinguishing path suffix visible with the full escaped location on hover", () => {
-    const path = '/Users/demo/Library/Application Support/SheepStation/"Example"/Workspace/state';
-    const html = renderAppSettings(context({ unclassic: {
-      status: { connection: "enabled", ready: true, busy: false, problem: null, path },
-      pending: null, error: null,
-    } }));
-    expect(html).toContain('title="/Users/demo/Library/Application Support/SheepStation/&quot;Example&quot;/Workspace/state"');
-    expect(html).toContain('>…/&quot;Example&quot;/Workspace/state</span>');
-  });
-
-  it.each(["disabled", "absent"] as const)("retains Finder guidance for a busy %s workspace", (connection) => {
-    const html = workspace(connection, true);
-    expect(html).toContain("Gallery → Linux Applications");
-    expect(html).toContain("Special → Shut Down");
-    expect(html).not.toContain('data-unclassic="open"');
-    expect(html).not.toContain("After connecting");
-  });
-
-  it("does not offer Finder instructions or imply personal files on a failed install", () => {
-    const html = renderAppSettings(context({ unclassic: {
-      status: { connection: "absent", install: true, ready: false, busy: false, problem: "Missing media", path: "/demo" },
-      pending: null, error: null,
-    } }));
-    expect(html).toContain("Missing media");
-    expect(html).toContain("Check Again");
-    expect(html).not.toContain("Gallery → Linux Applications");
-    expect(html).not.toContain("existing startup disk");
-    expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
-  });
-
-  it("offers only a status check for an unidentified workspace", () => {
-    const html = renderAppSettings(context({ unclassic: {
-      status: { connection: "unknown", ready: false, busy: null, problem: "Missing record", path: "/demo" },
-      pending: null, error: null,
-    } }));
-    expect(html).toContain("Missing record");
-    expect(html).toContain("Check Again");
-    expect(html).not.toContain("Not connected");
-    expect(html).not.toMatch(/data-unclassic="(setup|enable|disable|open|uninstall)"/);
-  });
-
-  it("keeps a partial workspace intact without offering to reinstall", () => {
-    const html = workspace("absent", false, "Existing workspace");
-    expect(html).toContain("cannot resume in an existing Workspace folder");
-    expect(html).not.toContain("Install UnClassic");
-    expect(html).toMatch(/data-unclassic="setup"\s+aria-disabled="true"/);
-  });
-
-  it("allows recovery when the backend reports a previous failure but is ready", () => {
-    const warning = "The last session did not finish normally.";
-    const enabled = workspace("enabled", false, warning, true);
-    expect(enabled).toContain(warning);
-    expect(enabled).toContain("Open Workspace to try again");
-    expect(enabled).not.toContain("Check Again");
-    expect(enabled).toMatch(/data-unclassic="open"\s*>/);
-    expect(workspace("disabled", false, warning, true)).toMatch(/data-unclassic="enable"\s*>/);
-    expect(workspace("absent", false, warning, true)).toMatch(/data-unclassic="setup"\s*>/);
-  });
-
-  it("never offers Open while disabled, and reports a stale marker as text", () => {
-    const disabled = workspace("disabled");
-    expect(disabled).toContain('data-unclassic="enable"');
-    expect(disabled).not.toContain('data-unclassic="open"');
-    const stale = workspace("enabled", false, "Check <marker>");
-    expect(stale).toContain("Check &lt;marker&gt;");
-    expect(stale).toMatch(/data-unclassic="open"\s+aria-disabled="true"/);
-    expect(stale).toContain("Check Again");
-    expect(stale).not.toContain("Gallery → Linux Applications");
   });
 });

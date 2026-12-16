@@ -220,7 +220,7 @@ import { normalizeDiskTransferMode } from "./settings/disk-transfer-mode.ts";
 import { hardwareSummary, renderHardwarePage } from "./settings/hardware-pages.ts";
 import { renderMacSettingsPanel } from "./settings/mac-settings-panel.ts";
 import { settingsHelpContent } from "./settings/context-help.ts";
-import { unclassicActions, unclassicSettings } from "./settings/unclassic.ts";
+import { unclassicActions, unclassicSettings, type UnclassicRuntimeStatus } from "./settings/unclassic.ts";
 import { formatCacheSize } from "./settings/app-settings.ts";
 import { actionForMenuCommand, libraryMenuAction } from "./shared/menu-commands.ts";
 import { parseGuestSettingsAction } from "./shared/guest-settings.ts";
@@ -7971,7 +7971,23 @@ let appSettingsEngine: EmulatorEngineStatus | null = null;
 let appSettingsLibrary: { path: string; exists: boolean } | null = null;
 let appSettingsCache: StagedCacheStatus | null = null;
 let appSettingsClearing = false;
-const unclassic = unclassicSettings((action) => invoke("unclassic", { action }), render);
+const unclassic = unclassicSettings(async (action) => {
+  switch (action) {
+    case "status":
+      return await invoke<UnclassicRuntimeStatus>("unclassic_runtime_status");
+    case "install": {
+      showToast("Downloading and verifying UnClassic Linux Runtime…", "info", 8000);
+      const status = await invoke<UnclassicRuntimeStatus>("install_unclassic_runtime");
+      showToast("UnClassic Linux Runtime installed", "success", 6000);
+      return status;
+    }
+    case "remove": {
+      const status = await invoke<UnclassicRuntimeStatus>("remove_unclassic_runtime");
+      showToast("Removed UnClassic Linux Runtime", "success", 6000);
+      return status;
+    }
+  }
+}, render);
 
 function appSettingsContext(): AppSettingsContext {
   return {
@@ -8985,6 +9001,13 @@ async function init() {
     await refreshAppSettings();
     // Expert mode is app-global, so a change here has to reach every other window.
     listen("developer-tools-changed", () => render());
+    listen("unclassic-runtime-changed", () => void unclassic.run("status"));
+    void getCurrentWindow().onCloseRequested((event) => {
+      if (unclassic.view.pending) {
+        event.preventDefault();
+        showToast("Finish installing or removing the UnClassic Linux Runtime before closing settings.", "info");
+      }
+    });
     return;
   }
 
@@ -9195,6 +9218,16 @@ async function init() {
       })
       .catch(() => {});
   });
+  if (isAssistantWindow) {
+    listen("unclassic-runtime-changed", () => {
+      void invoke<Kit>("unclassic_availability")
+        .then((kit) => {
+          wizardState.kit = kit;
+          render();
+        })
+        .catch(() => {});
+    });
+  }
 
   // The chooser and assistant are separate windows with their own geometry and state.
   if (!isAssistantWindow && params.get("selected")) selectedVmId = params.get("selected");

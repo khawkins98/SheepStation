@@ -19,14 +19,17 @@ describe("New Mac Linux apps", () => {
     expect(setupStepOrder(true, true)).toEqual([0, 1, 2, 4, 3]);
   });
 
-  it("explains the name and temporary storage offline even without a usable kit", () => {
+  it("explains the name, lazy startup, and persistent storage even without a usable kit", () => {
     for (const kit of ["ready", "unavailable"] as const) {
       const html = unclassicStep({ ...fresh, kit });
       expect(html).toContain("Apple’s Classic");
       expect(html).toContain("<summary>Learn more about UnClassic</summary>");
-      expect(html).toContain("shared Mac startup disk");
-      expect(html).toContain("Linux Home resets when you quit the app");
-      expect(html).toContain("Gallery resets when you restart");
+      expect(html).toContain("Firefox and Geany");
+      expect(html).toContain("Debian 13");
+      expect(html).toContain("Software Center");
+      expect(html).toContain("starts lazily when you open a Linux app");
+      expect(html).not.toContain("AbiWord");
+      expect(html).not.toContain("Mousepad");
     }
   });
 

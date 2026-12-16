@@ -21,30 +21,30 @@ export function wantsUnclassic(state: Setup): boolean {
 
 export function unclassicStep(state: Setup): string {
   const introduction = `<h2 id="wizard-step-title" tabindex="-1">UnClassic</h2>
-    <p>Apple’s Classic let you run Mac OS 9 apps in Mac OS X. UnClassic flips that idea around. Run Linux apps like Firefox and AbiWord in Mac OS 9 windows.</p>
+    <p>Apple’s Classic let you run Mac OS 9 apps in Mac OS X. UnClassic flips that idea around. Run Linux apps like Firefox and Geany in Mac OS 9 windows.</p>
     <details class="assistant-unclassic-guide">
       <summary>Learn more about UnClassic</summary>
-      <p>SheepStation runs your Linux apps together in one offline virtual machine. Open them from Finder. In Mousepad, use Command-O to open a file and Command-S to save.</p>
-      <p><strong>Keeping your files</strong> — Before quitting an app, save to the shared Mac startup disk. Linux Home resets when you quit the app. Gallery resets when you restart the Mac.</p>
-      <p>Use Software Center to add or remove apps. Turning off UnClassic keeps your installed apps and Mac documents.</p>
+      <p>SheepStation runs your Linux apps inside a managed Debian 13 virtual machine. Launch apps anytime from your UnClassic Apps disk or Gallery → Linux Applications in Finder.</p>
+      <p><strong>Keeping your files</strong> — Save shared files onto your Mac startup disk, or keep Linux files in Linux Home inside the runtime. UnClassic starts lazily when you open a Linux app and stops automatically when idle.</p>
+      <p>Use Software Center to add Flatpak apps from Flathub or remove shortcuts. Turning off UnClassic keeps your installed Linux runtime and Mac documents.</p>
     </details>`;
   if (state.kit !== "ready") {
     return `${introduction}
       <label class="assistant-unclassic"><input type="checkbox" disabled>Install UnClassic on this Mac</label>
-      <p class="setup-callout" role="status">SheepStation couldn’t verify the offline kit or find the required tools. Continue to create this Mac without Linux apps, or cancel and check your installation files.</p>`;
+      <p class="setup-callout" role="status">SheepStation couldn’t verify the UnClassic Linux Runtime. Continue to create this Mac without Linux apps, or install/repair the runtime in SheepStation Settings.</p>`;
   }
   return `${introduction}
     <label class="assistant-unclassic">
       <input type="checkbox" id="wizard-unclassic" aria-describedby="unclassic-install-note"
         ${wantsUnclassic(state) ? "checked" : ""}>
       <span><strong>Install UnClassic on this Mac</strong><br>
-        Linux uses 4 GiB of memory and runs offline. Startup may take an extra minute.</span>
+        Starts Debian 13 on demand when you launch a Linux app — zero extra boot delay for Mac OS 9.</span>
     </label>
     <div id="unclassic-install-note">
       <h3 class="assistant-question">Open apps from Finder</h3>
-      <p>After Mac OS setup, start this Mac again and open <strong>Gallery → Linux Applications → Software Center</strong>.</p>
+      <p>After Mac OS setup, start this Mac and open <strong>Software Center</strong> or Firefox on your UnClassic Apps disk.</p>
       <h3 class="assistant-question">Choose what to share</h3>
-      <p>Sharing starts off. If you share a Mac volume, all Linux apps can read and change the entire volume for that session.</p>
-      <p class="ss-text-muted">Clear the checkbox to skip installation. You can turn UnClassic off later in Mac Settings → General.</p>
+      <p>Sharing starts off. If you share a Mac volume, Linux apps can read and change that volume for that session.</p>
+      <p class="ss-text-muted">Clear the checkbox to skip. You can turn UnClassic on or off later in Mac Settings → General.</p>
     </div>`;
 }

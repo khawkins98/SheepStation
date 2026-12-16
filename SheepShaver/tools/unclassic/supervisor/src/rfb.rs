@@ -1411,6 +1411,24 @@ impl MuxSupervisor {
         self.approval_rx = Some(rx);
     }
 
+    pub fn take_approval_rx(&mut self) -> Option<Receiver<ApprovalDecision>> {
+        self.approval_rx.take()
+    }
+
+    /// Adopt a client stream accepted before this `MuxSupervisor` started (used by `--lazy`).
+    pub fn adopt_client(&mut self, stream: UnixStream) {
+        if self.clients.len() < MAX_CLIENTS {
+            let cid = self.next_cid;
+            self.next_cid += 1;
+            self.clients.insert(cid, ClientConn::new(stream));
+        }
+    }
+
+    /// True while at least one client, package job, or approval prompt is still active.
+    pub fn has_activity(&self) -> bool {
+        !self.clients.is_empty() || self.pkg_in_flight > 0 || self.pending_approval.is_some()
+    }
+
     fn emit_install_notice(&mut self, cid: usize, flags: u16, msg: &[u8]) {
         let take = msg.len().min(512);
         let mut out = Vec::with_capacity(3 + take);
@@ -2535,6 +2553,38 @@ mod tests {
         assert_eq!(mf2.payload[0], UC3_ACTION_INBOX_PUT);
         assert_eq!(&mf2.payload[1..], ib.as_slice());
 
+        let _ = fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn adopt_client_and_has_activity_track_preaccepted_streams() {
+        let state_dir = std::env::temp_dir().join(format!("uc-rfb-adopt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&state_dir).unwrap();
+        let (_uc3_path, ln) = bind_uc3_listener(&state_dir).unwrap();
+        let (mux_a, _mux_b) = UnixStream::pair().unwrap();
+        let (cli_a, _cli_b) = UnixStream::pair().unwrap();
+
+        let mut sup = MuxSupervisor::new(
+            ln,
+            mux_a,
+            state_dir.join("pkg.sock"),
+            SupervisorConfig {
+                state_dir: state_dir.clone(),
+                auto_approve_install: false,
+                approval_channel: false,
+                manifest: GuestManifest {
+                    apps: BTreeMap::new(),
+                },
+            },
+        )
+        .unwrap();
+        assert!(!sup.has_activity());
+        sup.adopt_client(cli_a);
+        assert!(sup.has_activity());
+        let (_tx, rx) = mpsc::channel();
+        sup.set_approval_rx(rx);
+        assert!(sup.take_approval_rx().is_some());
         let _ = fs::remove_dir_all(&state_dir);
     }
 }
