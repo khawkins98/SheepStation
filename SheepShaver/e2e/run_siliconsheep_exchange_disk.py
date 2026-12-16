@@ -20,6 +20,7 @@ from sse2e.library_manifest import read_manifest
 
 from sse2e import fast_path, native_nvram, siliconsheep, uidump, vnc as vnc_driver
 from sse2e.vnc import Vnc
+from sse2e.console_frame import RpcConsole
 from sse2e.session import powerdown_ack_count, reset_ack_count
 
 import run_newworld
@@ -291,15 +292,25 @@ def _admission_timeout_detail(reader: Any, proc: subprocess.Popen[str]) -> str |
     return None
 
 
+def qualification_console(adapter: siliconsheep.PackagedAcceptance, text: str) -> RpcConsole:
+    """No fallback to another launch or to a guessed port on SDL3."""
+    endpoint = installer.packaged_rpc_socket(text)
+    if adapter.console_owner_pid != os.getpid() or endpoint is None:
+        raise siliconsheep.AcceptanceError(
+            "qualification requires an owned SDL3 launch with one RPC endpoint"
+        )
+    return installer.packaged_console(endpoint)
+
+
 def launch_to_finder(
     adapter: siliconsheep.PackagedAcceptance,
     vm_id: str,
     vm_home: Path,
     ui: Path,
     previous_log: Path | None,
-    declared_vnc_port: int,
+    declared_vnc_port: int | None,
     boot_log_timeout: float = installer.PACKAGED_BOOT_LOG_TIMEOUT_SECONDS,
-) -> tuple[subprocess.Popen[str], run_newworld.OutputReader, Path, Vnc]:
+) -> tuple[subprocess.Popen[str], run_newworld.OutputReader, Path, Vnc | RpcConsole]:
     proc = adapter.launch(vm_id, {
         **siliconsheep.STARTUP_MEMORY_ALERT_OVERLAY, "NS_INPUT_LOCKOUT": "1",
         "NS_UI_DUMP_DIR": str(ui), "NS_UI_FOREGROUND_SNAPSHOT": "1",
@@ -330,6 +341,8 @@ def launch_to_finder(
         raise siliconsheep.AcceptanceError(
             "Exchange Disk boot did not reach Mac OS 9.2.2 Finder"
         )
+    if declared_vnc_port is None:
+        return proc, reader, log, qualification_console(adapter, text)
     port = optical.vnc_port(vm_home)
     if port != declared_vnc_port:
         raise siliconsheep.AcceptanceError(
@@ -379,7 +392,7 @@ def qualify_imported_vm(
     vm_id: str,
     vm_home: Path,
     ui: Path,
-    declared_vnc_port: int,
+    declared_vnc_port: int | None,
     boot_log_timeout: float = installer.PACKAGED_BOOT_LOG_TIMEOUT_SECONDS,
     *, focus_desktop: bool = True,
 ) -> Path:
@@ -390,20 +403,24 @@ def qualify_imported_vm(
             adapter, vm_id, vm_home, ui, None, declared_vnc_port,
             boot_log_timeout,
         )
-        # Import medium: it has no Setup Assistant startup item (see quit_first_boot_assistant).
-        installer.quit_first_boot_assistant(vnc, ui, proc, log, required=False)
-        optical.wait_for_installed(adapter, vm_id)
-        wait_for_content_indexing(ui, proc)
-        # File-transfer journeys need a closed Finder navigation surface. The Console resize
-        # journey authenticates its own input baseline and must preserve the imported desktop.
-        if focus_desktop:
-            shared_gate.finder_focus_desktop(vnc, ui, proc)
-        installer.stop_authentically(vm_home, proc)
-        if powerdown_ack_count(log.read_text(errors="replace")) < 1:
-            raise siliconsheep.AcceptanceError(
-                "qualification boot lacks authentic guest POWERDOWN evidence"
-            )
-        return log
+        try:
+            # Import medium: it has no Setup Assistant startup item (see quit_first_boot_assistant).
+            installer.quit_first_boot_assistant(vnc, ui, proc, log, required=False)
+            optical.wait_for_installed(adapter, vm_id)
+            wait_for_content_indexing(ui, proc)
+            # File-transfer journeys need a closed Finder navigation surface. The Console resize
+            # journey authenticates its own input baseline and must preserve the imported desktop.
+            if focus_desktop:
+                shared_gate.finder_focus_desktop(vnc, ui, proc)
+            installer.stop_authentically(vm_home, proc)
+            if powerdown_ack_count(log.read_text(errors="replace")) < 1:
+                raise siliconsheep.AcceptanceError(
+                    "qualification boot lacks authentic guest POWERDOWN evidence"
+                )
+            return log
+        finally:
+            if declared_vnc_port is None:
+                vnc.close()
 
 
 def main(argv: list[str] | None = None) -> int:

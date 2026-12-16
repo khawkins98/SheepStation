@@ -145,7 +145,6 @@ def prepare_guest_fixture(
     import run_siliconsheep_exchange_disk as exchange  # noqa: PLC0415
     import run_siliconsheep_import as imported  # noqa: PLC0415
     import run_siliconsheep_install as installer  # noqa: PLC0415
-    import run_siliconsheep_optical as optical  # noqa: PLC0415
 
     library = work / "VMs"
     adapter = siliconsheep.PackagedAcceptance(package_binary, library, emulator=emulator)
@@ -166,10 +165,12 @@ def prepare_guest_fixture(
     # real Finder READY. Do that qualification through the existing packaged lifecycle instead of
     # forging `newworld_boot_role=installed` in JSON. The selected WebDriver phase then starts from
     # the same verified state a returning user has, and owns only its own observable.
-    declared_vnc_port = optical.isolate_vnc_port(vm_home)
+    # Qualification uses the packaged SDL3 console just like the native installer.
+    # This process owns that launch only, never the later WebDriver launch.
+    adapter.console_owner_pid = os.getpid()
     try:
         exchange.qualify_imported_vm(
-            adapter, vm_id, vm_home, ui, declared_vnc_port,
+            adapter, vm_id, vm_home, ui, declared_vnc_port=None,
             # This two-boot functional phase accepts a busy host, but it must still queue behind
             # a timing batch that owns the coordinator. The slot wrapper waits up to 30 minutes;
             # give its authoritative boot-log link the same bound instead of reporting a false
