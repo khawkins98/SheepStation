@@ -107,6 +107,7 @@ TESTS += test_vm_snapshot test_ram_cow_alias
 TESTS += test_newworld_device_save_restore
 TESTS += test_cpu_mmu_snapshot
 TESTS += test_seamless_regions
+TESTS += test_sdl3_gamma_lut
 TESTS += test_dev_awacs
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
@@ -177,6 +178,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	    grep -E 'timing_phase_calls=[1-9][0-9]* .*timing_batch_calls=[1-9][0-9]* .*batch_compat=3/2/0/0/0/1/0/0/0'
 	./test_ati_pm4_fog
 	./test_display_modes
+	./test_sdl3_gamma_lut
 	./test_dev_ati_rage128_probe
 	./test_ati_scanout
 	./test_dev_ata
@@ -664,6 +666,9 @@ test_motion_accum: test_motion_accum.cpp ../../../shared/include/motion_accumula
 
 test_display_modes: test_display_modes.cpp display_modes.cpp ../include/display_modes.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_display_modes.cpp display_modes.cpp
+
+test_sdl3_gamma_lut: test_sdl3_gamma_lut.cpp ../../../shared/include/sdl3_gamma_lut.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_sdl3_gamma_lut.cpp
 
 test_edge_release: test_edge_release.cpp ../../../shared/include/edge_release.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_edge_release.cpp
