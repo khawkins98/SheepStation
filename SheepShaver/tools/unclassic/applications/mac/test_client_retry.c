@@ -259,6 +259,12 @@ static void test_resize_disconnect_defers_to_acquire_closed(void)
     assert(pendingResize == 0 && shouldBeep == 0 && st.resize_ok == 0);
     assert(uc3_last_err_is(&s, UC3_ERR_DISCONNECTED));
 
+    /* Test uc3_open_url & uc3_inbox_put host validation helpers. */
+    assert(uc3_open_url(&s, 0x00001000u, 20u) == 0);
+    assert(uc3_last_err_is(&s, UC3_ERR_INVALID_ARG));
+    assert(uc3_inbox_put(&s, 0x05000000u, 4u, 4u, 0u, "", 1) == 0);
+    assert(uc3_last_err_is(&s, UC3_ERR_INVALID_ARG));
+
     Uc3AcquireResult acq;
     assert(uc3_acquire(&s, 0, &acq) == 1);
     assert((acq.flags & UC3_ACQ_CLOSED) != 0);

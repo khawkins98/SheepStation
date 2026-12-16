@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -26,6 +28,12 @@ type Session interface {
 	SendRFB(data []byte) error
 	Close() error
 	Done() <-chan error
+}
+
+// ActionSession optionally receives host-authenticated control actions (`UC3_MUX_ACTION`)
+// scoped strictly to the session's active channel and epoch.
+type ActionSession interface {
+	HandleAction(payload []byte) error
 }
 
 // SessionStarter launches a manifest-approved graphical session and wires
@@ -214,6 +222,25 @@ func (s *Supervisor) handleFrame(ctx context.Context, f MuxFrame) error {
 			default:
 				go s.handleClose(f.ChannelID, f.Epoch)
 			}
+		}
+	case f.Flags&FlagAction != 0:
+		s.mu.Lock()
+		st := s.channels[f.ChannelID]
+		var actSess ActionSession
+		if st != nil && !st.closing && !st.starting && st.session != nil && st.activeEpoch == f.Epoch {
+			if as, ok := st.session.(ActionSession); ok {
+				actSess = as
+			}
+		}
+		s.mu.Unlock()
+		if actSess != nil && len(f.Payload) > 0 {
+			cp := make([]byte, len(f.Payload))
+			copy(cp, f.Payload)
+			go func() {
+				if err := actSess.HandleAction(cp); err != nil {
+					fmt.Fprintf(os.Stderr, "uc-mux action error ch=%d: %v\n", f.ChannelID, err)
+				}
+			}()
 		}
 	}
 	return nil
@@ -548,11 +575,20 @@ type ReadyInfoSession interface {
 type linuxSession struct {
 	pgid      int
 	uid       uint32
+	gid       uint32
 	wayvncPID int
+	appID     string
+	homeDir   string
+	spec      ManifestApp
+	env       []string
 	sessDir   string
 	procRoot  string
 	rfbConn   net.Conn
 	cmdDone   []chan struct{}
+
+	actionMu    sync.Mutex
+	inboxActive map[string]uint32
+	actionHook  func(bin string, args ...string) error
 
 	closeOnce sync.Once
 	closeErr  error
@@ -562,6 +598,153 @@ type linuxSession struct {
 
 func (ls *linuxSession) WayvncPID() int {
 	return ls.wayvncPID
+}
+
+func (ls *linuxSession) runDetachedInSession(bin string, args ...string) error {
+	if ls.actionHook != nil {
+		return ls.actionHook(bin, args...)
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = ls.homeDir
+	cmd.Env = ls.env
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setpgid:    true,
+		Pgid:       ls.pgid,
+		Credential: &syscall.Credential{Uid: ls.uid, Gid: ls.gid},
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+func (ls *linuxSession) HandleAction(payload []byte) error {
+	if len(payload) < 2 {
+		return errors.New("truncated action payload")
+	}
+	switch payload[0] {
+	case ActionOpenURL:
+		if ls.appID != "firefox" {
+			return errors.New("URL handoff only permitted on browser sessions")
+		}
+		rawURL := string(payload[1:])
+		if !ValidHTTPURL(rawURL) {
+			return errors.New("invalid http/https URL")
+		}
+		exe := ls.spec.Executable
+		if exe == "" {
+			exe = "/usr/bin/firefox-esr"
+		}
+		return ls.runDetachedInSession(
+			exe, "-profile", filepath.Join(ls.homeDir, "profile"), "-new-tab", "--", rawURL,
+		)
+	case ActionInboxPut:
+		p := payload[1:]
+		if len(p) < 11 {
+			return errors.New("truncated inbox payload")
+		}
+		commit := p[0]
+		offset := binary.BigEndian.Uint32(p[1:5])
+		total := binary.BigEndian.Uint32(p[5:9])
+		nlen := int(p[9])
+		if len(p) < 10+nlen {
+			return errors.New("truncated inbox name")
+		}
+		name := string(p[10 : 10+nlen])
+		chunk := p[10+nlen:]
+		if (commit != 0 && commit != 1) || !ValidInboxFilename(name) {
+			return errors.New("invalid inbox metadata")
+		}
+		if total > MaxInboxFile || len(chunk) > MaxInboxChunk ||
+			uint64(offset)+uint64(len(chunk)) > uint64(total) {
+			return errors.New("inbox upload exceeds bounds")
+		}
+		ls.actionMu.Lock()
+		defer ls.actionMu.Unlock()
+		if ls.inboxActive == nil {
+			ls.inboxActive = make(map[string]uint32)
+		}
+		if _, exists := ls.inboxActive[name]; !exists && len(ls.inboxActive) >= 8 {
+			return errors.New("too many concurrent inbox transfers")
+		}
+		if err := os.MkdirAll(ls.homeDir, 0700); err != nil {
+			return err
+		}
+		homeRoot, err := os.OpenRoot(ls.homeDir)
+		if err != nil {
+			return err
+		}
+		defer homeRoot.Close()
+		if err := homeRoot.Mkdir("Inbox", 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if ls.uid > 0 {
+			if inboxDir, err := homeRoot.Open("Inbox"); err == nil {
+				_ = inboxDir.Chown(int(ls.uid), int(ls.gid))
+				_ = inboxDir.Close()
+			}
+		}
+		inboxRoot, err := homeRoot.OpenRoot("Inbox")
+		if err != nil {
+			return err
+		}
+		defer inboxRoot.Close()
+		sum := sha256.Sum256([]byte(name))
+		tmpName := ".uc-part-" + hex.EncodeToString(sum[:8]) + ".tmp"
+		flags := os.O_CREATE | os.O_WRONLY
+		if offset == 0 {
+			flags |= os.O_TRUNC
+		}
+		f, err := inboxRoot.OpenFile(tmpName, flags, 0600)
+		if err != nil {
+			return err
+		}
+		if offset > 0 {
+			if _, err := f.Seek(int64(offset), io.SeekStart); err != nil {
+				_ = f.Close()
+				return err
+			}
+		}
+		if len(chunk) > 0 {
+			if _, err := f.Write(chunk); err != nil {
+				_ = f.Close()
+				return err
+			}
+		}
+		if ls.uid > 0 {
+			_ = f.Chown(int(ls.uid), int(ls.gid))
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		endOff := offset + uint32(len(chunk))
+		ls.inboxActive[name] = endOff
+		if commit == 1 && endOff == total {
+			if st, err := inboxRoot.Lstat(name); err == nil && st.Mode()&os.ModeSymlink != 0 {
+				return errors.New("refusing symlink inbox destination")
+			}
+			stagedPath := filepath.Join(ls.homeDir, "Inbox", name)
+			tmpPath := filepath.Join(ls.homeDir, "Inbox", tmpName)
+			if err := os.Rename(tmpPath, stagedPath); err != nil {
+				return err
+			}
+			delete(ls.inboxActive, name)
+			if ls.spec.FlatpakID != "" {
+				return ls.runDetachedInSession(
+					"/usr/bin/flatpak", "run", "--branch=stable", "--", ls.spec.FlatpakID, stagedPath,
+				)
+			}
+			if ls.spec.Executable != "" {
+				args := append(ExpandAppArgs(ls.spec.Args, ls.homeDir), stagedPath)
+				return ls.runDetachedInSession(ls.spec.Executable, args...)
+			}
+		}
+		return nil
+	default:
+		return errors.New("unknown action subtype")
+	}
 }
 
 func (ls *linuxSession) SendRFB(data []byte) error {
@@ -888,6 +1071,10 @@ func (ls *linuxStarter) Start(
 
 	sess := &linuxSession{
 		uid:      uid,
+		gid:      gid,
+		appID:    appID,
+		homeDir:  homeDir,
+		spec:     spec,
 		sessDir:  sessDir,
 		procRoot: ls.procRoot,
 		doneCh:   make(chan error, 1),
@@ -973,6 +1160,7 @@ func (ls *linuxStarter) Start(
 		return 0, nil, failStart(errors.New("timed out waiting for sway sockets"))
 	}
 	env = append(env, "SWAYSOCK="+swaySock, "WAYLAND_DISPLAY="+waylandDisp)
+	sess.env = append([]string(nil), env...)
 
 	wayvncSock := filepath.Join(runDir, "wayvnc.sock")
 	wayvncCtl := filepath.Join(runDir, "wayvncctl")

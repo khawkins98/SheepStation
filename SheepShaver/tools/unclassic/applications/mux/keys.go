@@ -32,6 +32,14 @@ const (
 	FlagResetAck    uint16 = 0x0020
 	FlagHello       uint16 = 0x0040
 	FlagQuarantined uint16 = 0x0080
+	FlagAction      uint16 = 0x0100
+
+	ActionOpenURL  uint8  = 1
+	ActionInboxPut uint8  = 2
+	MaxURLLen      int    = 2048
+	MaxInboxName   int    = 128
+	MaxInboxChunk  int    = 32768
+	MaxInboxFile   uint32 = 16 * 1024 * 1024
 )
 
 type MuxFrame struct {
@@ -113,6 +121,36 @@ func ValidFlatpakID(id string) bool {
 		return false
 	}
 	return validFlatpakIDRe.MatchString(id)
+}
+
+func ValidHTTPURL(raw string) bool {
+	if len(raw) < 8 || len(raw) > MaxURLLen {
+		return false
+	}
+	lower := strings.ToLower(raw)
+	if !((len(raw) > 7 && strings.HasPrefix(lower, "http://")) ||
+		(len(raw) > 8 && strings.HasPrefix(lower, "https://"))) {
+		return false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x21 || raw[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func ValidInboxFilename(name string) bool {
+	if len(name) == 0 || len(name) > MaxInboxName || name[0] == '.' {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c < 0x20 || c > 0x7e || c == '/' || c == '\\' || c == ':' {
+			return false
+		}
+	}
+	return true
 }
 
 func LoadManifest(path string) (Manifest, error) {
@@ -200,8 +238,8 @@ func ExpandAppArgs(args []string, home string) []string {
 	return out
 }
 
-func readRootConfigFile(name string) ([]byte, error) {
-	root, err := os.OpenRoot("/etc/unclassic")
+func readRootConfigFileFrom(configDir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(configDir)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +257,10 @@ func readRootConfigFile(name string) ([]byte, error) {
 }
 
 func PrepareSessionProfile(appID, home string, uid, gid int) error {
+	return prepareSessionProfileWithConfig(appID, home, "/etc/unclassic", uid, gid)
+}
+
+func prepareSessionProfileWithConfig(appID, home, configDir string, uid, gid int) error {
 	if err := os.MkdirAll(home, 0700); err != nil {
 		return err
 	}
@@ -260,6 +302,7 @@ func PrepareSessionProfile(appID, home string, uid, gid int) error {
 		return nil
 	}
 	writeOwned := func(rel string, data []byte, mode os.FileMode) error {
+		_ = root.Remove(rel)
 		f, err := root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 		if err != nil {
 			return err
@@ -274,12 +317,30 @@ func PrepareSessionProfile(appID, home string, uid, gid int) error {
 		return err
 	}
 
+	gtk3 := filepath.Join(".config", "gtk-3.0")
+	gtk4 := filepath.Join(".config", "gtk-4.0")
+	for _, d := range []string{".config", gtk3, gtk4} {
+		if err := ensureDir(d); err != nil {
+			return err
+		}
+	}
+	if ini, iniErr := readRootConfigFileFrom(configDir, "gtk-settings.ini"); iniErr == nil {
+		if err := writeOwned(filepath.Join(gtk3, "settings.ini"), ini, 0444); err != nil {
+			return err
+		}
+		if err := writeOwned(filepath.Join(gtk4, "settings.ini"), ini, 0444); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(iniErr) {
+		return iniErr
+	}
+
 	if appID == "firefox" {
 		if err := ensureDir("profile"); err != nil {
 			return err
 		}
-		if js, err := readRootConfigFile("user.js"); err == nil {
-			if err := writeOwned(filepath.Join("profile", "user.js"), js, 0600); err != nil {
+		if js, err := readRootConfigFileFrom(configDir, "user.js"); err == nil {
+			if err := writeOwned(filepath.Join("profile", "user.js"), js, 0444); err != nil {
 				return err
 			}
 		} else if !os.IsNotExist(err) {
@@ -288,23 +349,16 @@ func PrepareSessionProfile(appID, home string, uid, gid int) error {
 		return nil
 	}
 
-	gtk3 := filepath.Join(".config", "gtk-3.0")
-	gtk4 := filepath.Join(".config", "gtk-4.0")
-	for _, d := range []string{".config", gtk3, gtk4} {
-		if err := ensureDir(d); err != nil {
-			return err
-		}
-	}
 	var css []byte
 	var cssErr error
-	if css, cssErr = readRootConfigFile("platinum.css"); cssErr != nil && os.IsNotExist(cssErr) {
-		css, cssErr = readRootConfigFile("gtk.css")
+	if css, cssErr = readRootConfigFileFrom(configDir, "platinum.css"); cssErr != nil && os.IsNotExist(cssErr) {
+		css, cssErr = readRootConfigFileFrom(configDir, "gtk.css")
 	}
 	if cssErr == nil {
-		if err := writeOwned(filepath.Join(gtk3, "gtk.css"), css, 0600); err != nil {
+		if err := writeOwned(filepath.Join(gtk3, "gtk.css"), css, 0444); err != nil {
 			return err
 		}
-		if err := writeOwned(filepath.Join(gtk4, "gtk.css"), css, 0600); err != nil {
+		if err := writeOwned(filepath.Join(gtk4, "gtk.css"), css, 0444); err != nil {
 			return err
 		}
 	} else if !os.IsNotExist(cssErr) {
@@ -321,7 +375,7 @@ func PrepareSessionProfile(appID, home string, uid, gid int) error {
 			return err
 		}
 		conf := []byte("[general]\nshow_menu_bar=FALSE\n")
-		if custom, err := readRootConfigFile("galculator.conf"); err == nil {
+		if custom, err := readRootConfigFileFrom(configDir, "galculator.conf"); err == nil {
 			conf = custom
 		} else if !os.IsNotExist(err) {
 			return err

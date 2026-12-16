@@ -1,0 +1,46 @@
+/* Classic Mac OS 9 Platinum inspired GTK3/GTK4 overrides for crisp 1x windows. */
+window, dialog, headerbar, menubar, toolbar, statusbar, notebook, tab, box {
+  background-color: #dddddd;
+  color: #000000;
+  border-radius: 0px;
+  box-shadow: none;
+  text-shadow: none;
+  transition: none;
+  animation: none;
+}
+
+headerbar, toolbar, menubar {
+  border-bottom: 1px solid #999999;
+  min-height: 24px;
+}
+
+button {
+  background-image: linear-gradient(to bottom, #f4f4f4, #cccccc);
+  color: #000000;
+  border: 1px solid #555555;
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+button:hover, button:active, button:checked {
+  background-image: linear-gradient(to bottom, #bbbbbb, #999999);
+}
+
+entry, textview, treeview, list {
+  background-color: #ffffff;
+  color: #000000;
+  border: 1px solid #666666;
+  border-radius: 0px;
+  box-shadow: none;
+}
+
+scrollbar slider {
+  background-color: #9999cc;
+  border: 1px solid #333366;
+  border-radius: 0px;
+}
+
+*:selected, selection {
+  background-color: #333399;
+  color: #ffffff;
+}

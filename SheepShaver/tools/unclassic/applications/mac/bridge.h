@@ -451,6 +451,52 @@ static inline int uc3_install_req(Uc3Session *s, uint32_t buf_addr, uint32_t buf
     return 1;
 }
 
+static inline int uc3_open_url(Uc3Session *s, uint32_t url_addr, uint32_t url_len)
+{
+    if (!s || !s->attached) {
+        if (s) s->last_error = uc3_make_err(UC3_ERR_DISCONNECTED);
+        return 0;
+    }
+    if (url_addr < UC3_LOWMEM_GUARD || url_len < 8u || url_len > UC3_MAX_URL_LEN) {
+        s->last_error = uc3_make_err(UC3_ERR_INVALID_ARG);
+        return 0;
+    }
+    uint8_t payload[8];
+    uc3_put_be32(payload + 0u, url_addr);
+    uc3_put_be32(payload + 4u, url_len);
+    uint32_t regs[4];
+    return uc3_call(s, UC3_OP_OPEN_URL, 0u, 0u, payload, sizeof payload, regs);
+}
+
+static inline int uc3_inbox_put(Uc3Session *s, uint32_t buf_addr, uint32_t chunk_len,
+                                uint32_t total_len, uint32_t offset, const char *name,
+                                int commit)
+{
+    if (!s || !s->attached) {
+        if (s) s->last_error = uc3_make_err(UC3_ERR_DISCONNECTED);
+        return 0;
+    }
+    if (!name || chunk_len > UC3_MAX_INBOX_CHUNK || total_len > UC3_MAX_INBOX_FILE ||
+        (chunk_len > 0u && buf_addr < UC3_LOWMEM_GUARD)) {
+        s->last_error = uc3_make_err(UC3_ERR_INVALID_ARG);
+        return 0;
+    }
+    size_t nlen = strlen(name);
+    if (nlen == 0u || nlen > UC3_MAX_INBOX_NAME || UC3_HDR_LEN + 17u + nlen > UC3_MAX_PSTR_LEN) {
+        s->last_error = uc3_make_err(UC3_ERR_INVALID_ARG);
+        return 0;
+    }
+    uint8_t payload[UC3_MAX_PSTR_LEN];
+    uc3_put_be32(payload + 0u, buf_addr);
+    uc3_put_be32(payload + 4u, chunk_len);
+    uc3_put_be32(payload + 8u, total_len);
+    uc3_put_be32(payload + 12u, offset);
+    payload[16u] = (uint8_t)nlen;
+    memcpy(payload + 17u, name, nlen);
+    uint32_t regs[4];
+    return uc3_call(s, UC3_OP_INBOX_PUT, commit ? 1u : 0u, 0u, payload, 17u + nlen, regs);
+}
+
 /* Apple MacRoman 0x80..0xFF -> Unicode codepoints (Mac OS 8.5+ with Euro at 0xDB). */
 static inline const uint16_t *uc3_macroman_table(void)
 {

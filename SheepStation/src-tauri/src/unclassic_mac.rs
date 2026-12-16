@@ -476,7 +476,7 @@ mod dev {
         token: &str,
         runtime_dir: &std::path::Path,
         app: Option<tauri::AppHandle>,
-        _prints_dir: Option<std::path::PathBuf>,
+        prints_dir: Option<std::path::PathBuf>,
     ) -> Result<Session, String> {
         let (kit_path, supervisor, appliance) = kit_paths()?;
         let sup_manifest = Path::new(env!("UNCLASSIC_DEV_SUPERVISOR"));
@@ -493,6 +493,9 @@ mod dev {
             .arg(runtime_dir)
             .arg("--audio")
             .arg("--approval-channel=stdio");
+        if let Some(ref pd) = prints_dir {
+            lease.arg("--prints-dir").arg(pd);
+        }
         lease
             .env_clear()
             .env("PATH", "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin");

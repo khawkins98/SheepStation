@@ -19,7 +19,7 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 |---|---:|---|---|
 | `0` | 12 | `magic` | `"[UNCLASSIC3]"` |
 | `12` | 1 | `version` | `3` (`UC3_ABI_VERSION`) |
-| `13` | 1 | `op` | `Uc3Op` ASCII tag (`O, Q, P, F, I, Z, C, U, X, L, N`) |
+| `13` | 1 | `op` | `Uc3Op` ASCII tag (`O, Q, P, F, I, Z, C, U, X, L, N, G, B`) |
 | `14` | 2 | `flags` | Op-specific subop/flags (`be16`) |
 | `16` | 4 | `session_id` | Dynamic session ID (`be32`, `0` on `Open`/`List`/`InstallRequest`) |
 | `20` | 4 | `generation` | Monotonic session generation (`be32`, `0` on `Open`/`List`/`InstallRequest`) |
@@ -46,6 +46,8 @@ All multi-byte fields on the wire are big-endian. Requests are passed as a Pasca
 | `Close` | `'X'` | empty | `D0=ok` |
 | `List` | `'L'` | `buf_addr(be32), buf_cap(be32)` | `D0=ok \| count` (`UC3_ERR_NOT_READY` while pending), `D1=written`, `D2=total` |
 | `InstallRequest` | `'N'` | `buf_addr(be32), buf_cap(be32), op_kind(u8: 1=install,0=uninstall), flatpak_id_len(u8), flatpak_id` | `D0=ok \| status` (`UC3_ERR_NOT_READY` while pending), `D1=written`, `D2=total` |
+| `OpenURL` | `'G'` | `url_addr(be32), url_len(be32)` (`8..2048` printable ASCII `http://`/`https://`) | `D0=ok` |
+| `InboxPut` | `'B'` | `flags` bit 0=commit, `buf_addr(be32), chunk_len(be32), total_len(be32), offset(be32), name_len(u8), name` (`<= 16 MiB` total, `<= 32 KiB` chunk) | `D0=ok` |
 
 ### 1.4 Guest Memory & Coherent VM-ON Invariants
 
@@ -81,6 +83,8 @@ Each `Open` creates one `AF_UNIX` `SOCK_STREAM` connection framed as `[type: u16
   - `UC3H_REFRESH (15)`: empty (bounded full-frame refresh request on `Acquire` `flags=1`)
   - `UC3H_LIST (16)`: empty (request installed + manifest catalog entries and Classic icon suites)
   - `UC3H_INSTALL_REQ (18)`: `op_kind(u8), flatpak_id_len(u8), flatpak_id`
+  - `UC3H_OPEN_URL (20)`: `url_bytes...` (`http://` or `https://`)
+  - `UC3H_INBOX_PUT (21)`: `commit(u8), offset(be32), total(be32), name_len(u8), name, chunk_bytes...`
 - **Host -> Emulator**:
   - `UC3H_FRAME (2)`: `revision(u32), fb_width(u16), fb_height(u16), frame_flags(u16), rect_count(u16)`, followed by `rect_count` rects `[x(u16), y(u16), w(u16), h(u16), pixel_bytes...]` in `k32ARGBPixelFormat` BE (`0xFF, R, G, B`) or `RGB555` BE (`UC3H_FRAME_DEPTH16`). Header `flags` echoes the active `resize_seq`; mismatched frames are dropped and acknowledged with `UC3H_PRESENT_DROPPED`.
   - `UC3H_RESIZED (3)`: `width(u16), height(u16), flags(u16)`
@@ -104,3 +108,5 @@ All graphical sessions between the host RFB relay and the Linux session supervis
 - `UC3_MUX_DATA (0x0001)`: Bidirectional raw RFB byte stream chunks.
 - `UC3_MUX_CLOSE (0x0008)` / `UC3_MUX_ERROR (0x0010)` / `UC3_MUX_RESET_ACK (0x0020)` / `UC3_MUX_QUARANTINED (0x0080)`: Clean process-group reap, epoch retirement barrier, and failed-reap channel quarantine until supervisor replacement. On Linux -> Host `UC3_MUX_CLOSE`, payload is a 4-byte big-endian `close_reason` (`0` = clean app exit, `2` = app/compositor crash or non-zero exit; omitted/unrecognized defaults to `2` = `UC3_CLOSE_APP_FAILED`, while `UC3_MUX_ERROR` maps to `1` = `UC3_CLOSE_ERROR`).
 - `UC3_MUX_HELLO (0x0040)`: Channel 0 initial guest greeting (`<euid> <pid> <boot_id>`).
+- `UC3_MUX_ACTION (0x0100)`: Host -> Linux per-session control action: subtype `1` (`OPEN_URL` for browser sessions) or subtype `2` (`INBOX_PUT` staged inside `<home>/Inbox` via `os.OpenRoot`).
+- `uc.print`: Private virtio-serial PDF bridge framing `[name_len(be32), name, pdf_len(be32), %PDF-...]` (`<= 64 MiB`) into SheepStation's host Prints folder.

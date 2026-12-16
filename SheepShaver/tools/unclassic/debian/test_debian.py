@@ -105,6 +105,8 @@ class DebianApplianceTests(unittest.TestCase):
         )
 
     def test_build_stage_tar_packages_bins_and_units(self) -> None:
+        import tarfile
+
         with tempfile.TemporaryDirectory(prefix="ucstage") as td:
             root = Path(td)
             bdir = root / "build"
@@ -115,6 +117,10 @@ class DebianApplianceTests(unittest.TestCase):
             provision.build_stage_tar(bdir, tar_path)
             self.assertTrue(tar_path.is_file())
             self.assertGreater(tar_path.stat().st_size, 0)
+            with tarfile.open(tar_path, "r:") as tf:
+                names = set(tf.getnames())
+            for req in ("bins/uc-print", "platinum.css", "gtk-settings.ini", "user.js", "sheepstation-pdf.ppd"):
+                self.assertIn(req, names)
 
 
 if __name__ == "__main__":

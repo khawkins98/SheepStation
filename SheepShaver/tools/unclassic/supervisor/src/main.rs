@@ -4,11 +4,13 @@ mod icons;
 mod keys;
 mod pixel;
 mod pkgd;
+mod print;
 mod protocol;
 mod rfb;
 mod vm;
 
 use crate::pkgd::{GuestManifest, ManifestEntry};
+use crate::print::PrintWorker;
 use crate::rfb::{bind_uc3_listener, ApprovalDecision, MuxSupervisor, SupervisorConfig};
 use crate::vm::{RunningAppliance, VmConfig};
 use std::collections::BTreeMap;
@@ -27,6 +29,7 @@ struct Args {
     online: bool,
     auto_approve_install: bool,
     approval_channel: bool,
+    prints_dir: Option<PathBuf>,
     verify_live: bool,
 }
 
@@ -38,6 +41,7 @@ fn parse_args() -> Result<Args, String> {
     let mut online = true;
     let mut auto_approve_install = false;
     let mut approval_channel = false;
+    let mut prints_dir: Option<PathBuf> = None;
     let mut verify_live = false;
 
     let mut it = std::env::args().skip(1);
@@ -60,6 +64,7 @@ fn parse_args() -> Result<Args, String> {
                 }
                 approval_channel = true;
             }
+            "--prints-dir" => prints_dir = Some(PathBuf::from(it.next().ok_or("missing --prints-dir")?)),
             "--verify-live" => verify_live = true,
             other => return Err(format!("unknown flag {other}")),
         }
@@ -72,6 +77,7 @@ fn parse_args() -> Result<Args, String> {
         online,
         auto_approve_install,
         approval_channel,
+        prints_dir,
         verify_live,
     })
 }
@@ -338,6 +344,11 @@ fn main() {
         eprintln!("uc-supervisor init error: {e}");
         std::process::exit(1);
     });
+
+    let _print_worker = args
+        .prints_dir
+        .clone()
+        .map(|pd| PrintWorker::spawn(vm.print_socket.clone(), pd));
 
     if args.verify_live {
         if let Err(e) = run_live_self_verify(&args.runtime_dir, &mut sup) {

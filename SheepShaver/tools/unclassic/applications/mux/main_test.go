@@ -965,3 +965,137 @@ func TestManifestReloadOnOpenAndFlatpakCmdVerification(t *testing.T) {
 	_ = hc.Close()
 	_ = <-done
 }
+
+func TestPrepareSessionProfileInjectsReadOnlyPlatinumAndGrayscaleSettings(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "etc")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "platinum.css"), []byte("window { background: #ddd; }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "gtk-settings.ini"), []byte("[Settings]\ngtk-xft-rgba=none\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "user.js"), []byte("user_pref(\"x\", 1);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	gtkHome := filepath.Join(tmp, "geany")
+	// Call twice to prove idempotent overwrite of existing 0444 read-only files.
+	for i := 0; i < 2; i++ {
+		if err := prepareSessionProfileWithConfig("geany", gtkHome, cfgDir, -1, -1); err != nil {
+			t.Fatalf("geany profile pass %d: %v", i, err)
+		}
+	}
+	for _, rel := range []string{
+		".config/gtk-3.0/gtk.css",
+		".config/gtk-4.0/gtk.css",
+		".config/gtk-3.0/settings.ini",
+		".config/gtk-4.0/settings.ini",
+	} {
+		st, err := os.Stat(filepath.Join(gtkHome, rel))
+		if err != nil {
+			t.Fatalf("stat %s: %v", rel, err)
+		}
+		if st.Mode().Perm() != 0o444 {
+			t.Fatalf("%s mode=%o want 0444", rel, st.Mode().Perm())
+		}
+	}
+
+	ffHome := filepath.Join(tmp, "firefox")
+	if err := prepareSessionProfileWithConfig("firefox", ffHome, cfgDir, -1, -1); err != nil {
+		t.Fatalf("firefox profile: %v", err)
+	}
+	for _, rel := range []string{"profile/user.js", ".config/gtk-3.0/settings.ini"} {
+		st, err := os.Stat(filepath.Join(ffHome, rel))
+		if err != nil {
+			t.Fatalf("firefox stat %s: %v", rel, err)
+		}
+		if st.Mode().Perm() != 0o444 {
+			t.Fatalf("firefox %s mode=%o want 0444", rel, st.Mode().Perm())
+		}
+	}
+}
+
+func TestHandleActionOpenURLAndInboxQuarantine(t *testing.T) {
+	tmp := t.TempDir()
+	var calls [][]string
+	ff := &linuxSession{
+		appID:   "firefox",
+		homeDir: filepath.Join(tmp, "ff"),
+		spec:    ManifestApp{Executable: "/usr/bin/firefox-esr"},
+		actionHook: func(bin string, args ...string) error {
+			calls = append(calls, append([]string{bin}, args...))
+			return nil
+		},
+	}
+	if err := ff.HandleAction(append([]byte{ActionOpenURL}, []byte("https://example.org/hello")...)); err != nil {
+		t.Fatalf("valid GURL failed: %v", err)
+	}
+	if len(calls) != 1 || calls[0][0] != "/usr/bin/firefox-esr" || calls[0][len(calls[0])-1] != "https://example.org/hello" {
+		t.Fatalf("unexpected firefox GURL argv: %#v", calls)
+	}
+	if err := ff.HandleAction(append([]byte{ActionOpenURL}, []byte("javascript:alert(1)")...)); err == nil {
+		t.Fatalf("expected javascript: URL rejection")
+	}
+
+	calls = nil
+	docHome := filepath.Join(tmp, "geany")
+	doc := &linuxSession{
+		appID:   "geany",
+		homeDir: docHome,
+		spec:    ManifestApp{Executable: "/usr/bin/geany"},
+		actionHook: func(bin string, args ...string) error {
+			calls = append(calls, append([]string{bin}, args...))
+			return nil
+		},
+	}
+	// Browser-only OpenURL must be refused on non-browser session.
+	if err := doc.HandleAction(append([]byte{ActionOpenURL}, []byte("https://example.org/")...)); err == nil {
+		t.Fatalf("expected non-browser URL handoff refusal")
+	}
+
+	// Traversal filename must be refused.
+	badInbox := make([]byte, 1+10+7+4)
+	badInbox[0] = ActionInboxPut
+	badInbox[1] = 1
+	binary.BigEndian.PutUint32(badInbox[2:6], 0)
+	binary.BigEndian.PutUint32(badInbox[6:10], 4)
+	badInbox[10] = 7
+	copy(badInbox[11:18], "../evil")
+	copy(badInbox[18:], "ABCD")
+	if err := doc.HandleAction(badInbox); err == nil {
+		t.Fatalf("expected traversal filename refusal")
+	}
+
+	// Chunked upload staged under <home>/Inbox and committed cleanly.
+	makeChunk := func(commit uint8, off, tot uint32, name string, data []byte) []byte {
+		p := make([]byte, 1+10+len(name)+len(data))
+		p[0] = ActionInboxPut
+		p[1] = commit
+		binary.BigEndian.PutUint32(p[2:6], off)
+		binary.BigEndian.PutUint32(p[6:10], tot)
+		p[10] = byte(len(name))
+		copy(p[11:11+len(name)], name)
+		copy(p[11+len(name):], data)
+		return p
+	}
+	if err := doc.HandleAction(makeChunk(0, 0, 8, "note.txt", []byte("ABCD"))); err != nil {
+		t.Fatalf("chunk 1 failed: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("unexpected open before commit: %#v", calls)
+	}
+	if err := doc.HandleAction(makeChunk(1, 4, 8, "note.txt", []byte("EFGH"))); err != nil {
+		t.Fatalf("chunk 2 commit failed: %v", err)
+	}
+	gotData, err := os.ReadFile(filepath.Join(docHome, "Inbox", "note.txt"))
+	if err != nil || string(gotData) != "ABCDEFGH" {
+		t.Fatalf("staged inbox file mismatch: data=%q err=%v", gotData, err)
+	}
+	if len(calls) != 1 || calls[0][0] != "/usr/bin/geany" || calls[0][1] != filepath.Join(docHome, "Inbox", "note.txt") {
+		t.Fatalf("unexpected geany odoc launch argv: %#v", calls)
+	}
+}

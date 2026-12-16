@@ -40,6 +40,10 @@ extern "C" {
 #define UC3_MAX_BUFFER_BYTES (64u * 1024u * 1024u)
 #define UC3_MAX_APP_ID_LEN 64u
 #define UC3_CLIP_MAX_BYTES 65536u
+#define UC3_MAX_URL_LEN 2048u
+#define UC3_MAX_INBOX_NAME 128u
+#define UC3_MAX_INBOX_CHUNK 32768u
+#define UC3_MAX_INBOX_FILE (16u * 1024u * 1024u)
 #define UC3_HOST_MAX_FRAME (64u * 1024u * 1024u)
 #define UC3_HOST_HDR_LEN 8u
 #define UC3_MUX_HDR_LEN 12u
@@ -58,7 +62,9 @@ enum Uc3Op {
 	UC3_OP_PAUSE = 'U',
 	UC3_OP_CLOSE = 'X',
 	UC3_OP_LIST = 'L',
-	UC3_OP_INSTALL_REQ = 'N'
+	UC3_OP_INSTALL_REQ = 'N',
+	UC3_OP_OPEN_URL = 'G',
+	UC3_OP_INBOX_PUT = 'B'
 };
 
 enum Uc3Error {
@@ -154,7 +160,9 @@ enum Uc3HostMsgType {
 	UC3H_LIST = 16,
 	UC3H_LIST_REPLY = 17,
 	UC3H_INSTALL_REQ = 18,
-	UC3H_INSTALL_REPLY = 19
+	UC3H_INSTALL_REPLY = 19,
+	UC3H_OPEN_URL = 20,
+	UC3H_INBOX_PUT = 21
 };
 
 enum Uc3PresentFlags {
@@ -179,7 +187,13 @@ enum Uc3MuxFlags {
 	UC3_MUX_ERROR = 0x0010u,
 	UC3_MUX_RESET_ACK = 0x0020u,
 	UC3_MUX_HELLO = 0x0040u,
-	UC3_MUX_QUARANTINED = 0x0080u
+	UC3_MUX_QUARANTINED = 0x0080u,
+	UC3_MUX_ACTION = 0x0100u
+};
+
+enum Uc3MuxActionKind {
+	UC3_ACTION_OPEN_URL = 1,
+	UC3_ACTION_INBOX_PUT = 2
 };
 
 static inline void uc3_put_be16(uint8_t *p, uint16_t v)

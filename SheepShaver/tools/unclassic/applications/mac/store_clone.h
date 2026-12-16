@@ -61,10 +61,37 @@ static inline size_t uc_build_bndl_resource(uint8_t *out, size_t out_cap,
     return 28u;
 }
 
+static inline size_t uc_build_doc_bndl_resource(uint8_t *out, size_t out_cap,
+                                                const uint8_t creator[4])
+{
+    if (!out || !creator || out_cap < 34u) return 0;
+    memcpy(out + 0u, creator, 4u);
+    uc3_put_be16(out + 4u, 0u);  /* signature rsrc ID */
+    uc3_put_be16(out + 6u, 1u);  /* 2 resource types (0..1 -> FREF, ICN#) */
+    memcpy(out + 8u, "FREF", 4u);
+    uc3_put_be16(out + 12u, 1u); /* 2 FREFs: APPL (#128) + **** (#129) */
+    uc3_put_be16(out + 14u, 0u);
+    uc3_put_be16(out + 16u, 128u);
+    uc3_put_be16(out + 18u, 1u);
+    uc3_put_be16(out + 20u, 129u);
+    memcpy(out + 22u, "ICN#", 4u);
+    uc3_put_be16(out + 26u, 0u);
+    uc3_put_be16(out + 28u, 0u);
+    uc3_put_be16(out + 30u, 128u);
+    return 32u;
+}
+
 static inline size_t uc_build_fref_resource(uint8_t *out, size_t out_cap)
 {
     if (!out || out_cap < 7u) return 0;
     memcpy(out, "APPL\0\0\0", 7u);
+    return 7u;
+}
+
+static inline size_t uc_build_fref_any_doc_resource(uint8_t *out, size_t out_cap)
+{
+    if (!out || out_cap < 7u) return 0;
+    memcpy(out, "****\0\0\0", 7u);
     return 7u;
 }
 
@@ -307,11 +334,20 @@ static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem
                                           item->app_id, item->title);
         if (ulen > 0u) uc_set_1res('UPrf', 128, uprf, ulen);
 
-        uint8_t fref[7], bndl[28];
+        uint8_t fref[7];
         uc_build_fref_resource(fref, sizeof fref);
-        uc_build_bndl_resource(bndl, sizeof bndl, item->creator);
         uc_set_1res('FREF', 128, fref, sizeof fref);
-        uc_set_1res('BNDL', 128, bndl, sizeof bndl);
+        if ((item->caps & UC_PROF_CAP_DOCUMENT) != 0) {
+            uint8_t fref_doc[7], doc_bndl[34];
+            uc_build_fref_any_doc_resource(fref_doc, sizeof fref_doc);
+            uc_set_1res('FREF', 129, fref_doc, sizeof fref_doc);
+            size_t blen = uc_build_doc_bndl_resource(doc_bndl, sizeof doc_bndl, item->creator);
+            uc_set_1res('BNDL', 128, doc_bndl, blen);
+        } else {
+            uint8_t bndl[28];
+            uc_build_bndl_resource(bndl, sizeof bndl, item->creator);
+            uc_set_1res('BNDL', 128, bndl, sizeof bndl);
+        }
         uc_set_1res(creator, 0, "\pUnClassic App", 14u);
 
         const uint8_t *suite = item->icon_suite;

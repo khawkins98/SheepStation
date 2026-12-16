@@ -34,6 +34,11 @@ static int forceRefresh;
 static const char *failure;
 static uint8_t clipIoBuf[UC3_CLIP_MAX_BYTES];
 static uint8_t clipMacBuf[UC3_CLIP_MAX_BYTES];
+static uint8_t inboxChunkBuf[UC3_MAX_INBOX_CHUNK];
+static char pendingUrl[UC3_MAX_URL_LEN + 1u];
+static size_t pendingUrlLen = 0u;
+static FSSpec pendingOdoc[4];
+static size_t pendingOdocCount = 0u;
 
 enum { initialW = 512, initialH = 384, footerHeight = 20 };
 static Rect bounds = {0, 0, initialH, initialW};
@@ -566,6 +571,57 @@ static void pump(void)
     flushPendingRelease();
     flushPendingPresent();
     if (!session.attached) return;
+    if (revision > 0u) {
+        if (pendingUrlLen > 0u) {
+            if (uc3_open_url(&session, (uint32_t)(uintptr_t)pendingUrl, (uint32_t)pendingUrlLen) ||
+                session.last_error != uc3_make_err(UC3_ERR_BUSY)) {
+                pendingUrlLen = 0u;
+            }
+        }
+        while (pendingOdocCount > 0u) {
+            FSSpec fspec = pendingOdoc[0];
+            char fname[UC3_MAX_INBOX_NAME + 1u];
+            size_t fnlen = fspec.name[0];
+            if (fnlen > UC3_MAX_INBOX_NAME) fnlen = UC3_MAX_INBOX_NAME;
+            for (size_t i = 0u; i < fnlen; ++i) {
+                unsigned char c = fspec.name[1u + i];
+                if (c < 0x20u || c > 0x7Eu || c == '/' || c == '\\' || c == ':') c = '_';
+                if (i == 0u && c == '.') c = '_';
+                fname[i] = (char)c;
+            }
+            fname[fnlen] = '\0';
+            if (fnlen > 0u) {
+                short ref = -1;
+                long total = 0;
+                if (FSpOpenDF(&fspec, fsRdPerm, &ref) == noErr) {
+                    if (GetEOF(ref, &total) == noErr && total >= 0 &&
+                        (uint32_t)total <= UC3_MAX_INBOX_FILE) {
+                        uint32_t off = 0u;
+                        uint32_t utot = (uint32_t)total;
+                        do {
+                            uint32_t rem = utot - off;
+                            long want = rem > UC3_MAX_INBOX_CHUNK ? (long)UC3_MAX_INBOX_CHUNK : (long)rem;
+                            long got = want;
+                            OSErr rerr = (want > 0) ? FSRead(ref, &got, inboxChunkBuf) : noErr;
+                            if (rerr != noErr && rerr != eofErr) break;
+                            int is_last = (off + (uint32_t)got >= utot) ? 1 : 0;
+                            if (!uc3_inbox_put(&session, (uint32_t)(uintptr_t)inboxChunkBuf,
+                                               (uint32_t)got, utot, off, fname, is_last)) {
+                                break;
+                            }
+                            off += (uint32_t)got;
+                        } while (off < utot);
+                    }
+                    FSClose(ref);
+                }
+            }
+            for (size_t k = 1u; k < pendingOdocCount; ++k) {
+                pendingOdoc[k - 1u] = pendingOdoc[k];
+            }
+            pendingOdocCount--;
+            break;
+        }
+    }
     if (pendingMenuEnd) {
         int stopMenu = 0;
         uc3_retry_menu_end(&session, &pendingMenuEnd, &stopMenu);
@@ -883,6 +939,53 @@ static pascal OSErr onOpenAppAE(const AppleEvent *ev, AppleEvent *reply, int32_t
     return noErr;
 }
 
+static pascal OSErr onOpenDocsAE(const AppleEvent *ev, AppleEvent *reply, int32_t refcon)
+{
+    (void)reply;
+    (void)refcon;
+    if (!DOCUMENT_CLIENT) return errAEEventNotHandled;
+    AEDescList list = {typeNull, NULL};
+    if (AEGetParamDesc((AppleEvent *)ev, keyDirectObject, typeAEList, &list) != noErr) {
+        return errAEEventNotHandled;
+    }
+    long count = 0;
+    if (AECountItems(&list, &count) == noErr) {
+        for (long i = 1; i <= count && pendingOdocCount < 4u; ++i) {
+            AEKeyword kw = 0;
+            DescType actual = 0;
+            Size sz = 0;
+            FSSpec spec;
+            if (AEGetNthPtr(&list, i, typeFSS, &kw, &actual, &spec, sizeof spec, &sz) == noErr) {
+                pendingOdoc[pendingOdocCount++] = spec;
+            }
+        }
+    }
+    AEDisposeDesc(&list);
+    return noErr;
+}
+
+static pascal OSErr onGetUrlAE(const AppleEvent *ev, AppleEvent *reply, int32_t refcon)
+{
+    (void)reply;
+    (void)refcon;
+    if (!(profile.caps & UC_PROF_CAP_BROWSER)) return errAEEventNotHandled;
+    DescType actual = 0;
+    Size sz = 0;
+    char tmp[UC3_MAX_URL_LEN + 1u];
+    if (AEGetParamPtr((AppleEvent *)ev, keyDirectObject, typeChar, &actual, tmp, UC3_MAX_URL_LEN, &sz) != noErr) {
+        return errAEEventNotHandled;
+    }
+    if (sz < 8 || (size_t)sz > UC3_MAX_URL_LEN) return errAEEventNotHandled;
+    for (Size i = 0; i < sz; ++i) {
+        unsigned char c = (unsigned char)tmp[i];
+        if (c < 0x21u || c > 0x7Eu) return errAEEventNotHandled;
+    }
+    memcpy(pendingUrl, tmp, (size_t)sz);
+    pendingUrl[sz] = '\0';
+    pendingUrlLen = (size_t)sz;
+    return noErr;
+}
+
 static pascal OSErr onQuitAE(const AppleEvent *ev, AppleEvent *reply, int32_t refcon)
 {
     (void)ev;
@@ -960,8 +1063,12 @@ int main(void)
     MakeDataExecutable(stub, sizeof stub);
     AEInstallEventHandler(kCoreEventClass, kAEOpenApplication,
                           NewAEEventHandlerUPP(onOpenAppAE), 0, false);
+    AEInstallEventHandler(kCoreEventClass, kAEOpenDocuments,
+                          NewAEEventHandlerUPP(onOpenDocsAE), 0, false);
     AEInstallEventHandler(kCoreEventClass, kAEQuitApplication,
                           NewAEEventHandlerUPP(onQuitAE), 0, false);
+    AEInstallEventHandler('GURL', 'GURL',
+                          NewAEEventHandlerUPP(onGetUrlAE), 0, false);
 
     if (!readProfile()) return 1;
 

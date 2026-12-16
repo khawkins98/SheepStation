@@ -24,7 +24,7 @@ clang -std=c11 "${flags[@]}" applications/mac/test_store_clone.c -o "$work/store
 "$work/store_clone"
 (cd debian && python3 -m unittest test_debian)
 (cd applications/egress && go test -count=1 -race ./... && go vet ./...)
-for module in applications/mux applications/pkgd applications/notes applications/terminal applications/volume; do
+for module in applications/mux applications/pkgd applications/print applications/notes applications/terminal applications/volume; do
     (cd "$module" && go test -count=1 -race ./... && GOOS=linux GOARCH=arm64 go vet ./...)
 done
 (cd supervisor && PATH="$HOME/.cargo/bin:$PATH" cargo test --offline && PATH="$HOME/.cargo/bin:$PATH" cargo clippy --offline --all-targets -- -D dead_code -D unused_imports -D warnings)

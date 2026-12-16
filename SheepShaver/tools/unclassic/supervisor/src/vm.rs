@@ -27,6 +27,7 @@ pub struct RunningAppliance {
     pub egress: Option<Child>,
     pub mux_stream: UnixStream,
     pub pkg_socket: PathBuf,
+    pub print_socket: PathBuf,
     pub mux_hello: String,
     pub pkg_hello: PkgdHello,
     _sock_guard: TempSockDir,
@@ -164,6 +165,7 @@ pub fn build_qemu_cmd_args(
     root_uuid: &str,
     mux_sock: &Path,
     pkg_sock: &Path,
+    print_sock: Option<&Path>,
     net_fd: Option<i32>,
 ) -> Vec<String> {
     let accel = if cfg!(target_os = "macos") { "hvf" } else { "tcg" };
@@ -208,6 +210,14 @@ pub fn build_qemu_cmd_args(
         "-device".into(),
         "virtserialport,chardev=pkg0,name=uc.pkg".into(),
     ];
+    if let Some(psock) = print_sock {
+        args.extend([
+            "-chardev".into(),
+            format!("socket,id=prt0,path={},server=on,wait=off", psock.display()),
+            "-device".into(),
+            "virtserialport,chardev=prt0,name=uc.print".into(),
+        ]);
+    }
     if let Some(fd) = net_fd {
         args.extend([
             "-netdev".into(),
@@ -247,6 +257,7 @@ impl RunningAppliance {
         let sock_guard = create_socket_dir()?;
         let mux_sock = sock_guard.path.join("uc.mux");
         let pkg_sock = sock_guard.path.join("uc.pkg");
+        let print_sock = sock_guard.path.join("uc.print");
 
         let mut guard = ChildBootGuard {
             egress: None,
@@ -277,7 +288,8 @@ impl RunningAppliance {
         }
 
         let qm_raw_opt = net_fds.as_ref().map(|(_, q)| q.as_raw_fd());
-        let qemu_args = build_qemu_cmd_args(cfg, &meta.root_uuid, &mux_sock, &pkg_sock, qm_raw_opt);
+        let qemu_args =
+            build_qemu_cmd_args(cfg, &meta.root_uuid, &mux_sock, &pkg_sock, Some(&print_sock), qm_raw_opt);
         let console_log = cfg.runtime_dir.join("debian-console.log");
         fs::create_dir_all(&cfg.runtime_dir)
             .map_err(|e| format!("mkdir {}: {e}", cfg.runtime_dir.display()))?;
@@ -337,6 +349,7 @@ impl RunningAppliance {
             egress: guard.egress.take(),
             mux_stream,
             pkg_socket: pkg_sock,
+            print_socket: print_sock,
             mux_hello,
             pkg_hello,
             _sock_guard: sock_guard,

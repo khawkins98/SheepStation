@@ -1429,6 +1429,114 @@ class UnclassicSessions {
             d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
         }
     }
+
+    static bool validHttpUrl(const uint8_t *url, size_t len) {
+        if (!url || len < 8u || len > UC3_MAX_URL_LEN) return false;
+        const bool is_http = len > 7u &&
+            (url[0] == 'h' || url[0] == 'H') && (url[1] == 't' || url[1] == 'T') &&
+            (url[2] == 't' || url[2] == 'T') && (url[3] == 'p' || url[3] == 'P') &&
+            url[4] == ':' && url[5] == '/' && url[6] == '/';
+        const bool is_https = len > 8u &&
+            (url[0] == 'h' || url[0] == 'H') && (url[1] == 't' || url[1] == 'T') &&
+            (url[2] == 't' || url[2] == 'T') && (url[3] == 'p' || url[3] == 'P') &&
+            (url[4] == 's' || url[4] == 'S') && url[5] == ':' && url[6] == '/' && url[7] == '/';
+        if (!is_http && !is_https) return false;
+        for (size_t i = 0; i < len; ++i) {
+            if (url[i] < 0x21u || url[i] > 0x7Eu) return false;
+        }
+        return true;
+    }
+
+    static bool validInboxFilename(const uint8_t *name, size_t len) {
+        if (!name || len == 0u || len > UC3_MAX_INBOX_NAME) return false;
+        if (name[0] == '.') return false;
+        for (size_t i = 0; i < len; ++i) {
+            const uint8_t c = name[i];
+            if (c < 0x20u || c > 0x7Eu || c == '/' || c == '\\' || c == ':') return false;
+        }
+        return true;
+    }
+
+    void handleOpenUrl(Slot &s, uint16_t flags, const uint8_t *payload, size_t plen, uint32_t *d) {
+        if (flags != 0u || plen != 8u) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+            return;
+        }
+        const uint32_t url_addr = uc3_get_be32(payload + 0u);
+        const uint32_t url_len = uc3_get_be32(payload + 4u);
+        if (url_len < 8u || url_len > UC3_MAX_URL_LEN) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+            return;
+        }
+        if (bufferOverlapsOtherSession(s.id, url_addr, url_len)) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
+            return;
+        }
+        std::vector<uint32_t> peer_pages;
+        collectLivePeerPages(s.id, peer_pages);
+        const uint16_t verr = validateGuestRange(url_addr, url_len, false, &peer_pages);
+        if (verr != UC3_ERR_NONE) {
+            d[0] = uc3_make_err(verr);
+            return;
+        }
+        std::vector<uint8_t> url(url_len);
+        if (!readGuestBytes(url_addr, url.data(), url_len, &peer_pages)) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
+            return;
+        }
+        if (!validHttpUrl(url.data(), url.size())) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+            return;
+        }
+        const uint16_t serr = sendPacket(s, UC3H_OPEN_URL, 0, url.data(), url_len, true);
+        d[0] = (serr == UC3_ERR_NONE) ? uc3_make_ok(0) : uc3_make_err(serr);
+    }
+
+    void handleInboxPut(Slot &s, uint16_t flags, const uint8_t *payload, size_t plen, uint32_t *d) {
+        if ((flags & ~1u) != 0u || plen < 18u) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+            return;
+        }
+        const uint32_t buf_addr = uc3_get_be32(payload + 0u);
+        const uint32_t chunk_len = uc3_get_be32(payload + 4u);
+        const uint32_t total_len = uc3_get_be32(payload + 8u);
+        const uint32_t offset = uc3_get_be32(payload + 12u);
+        const uint8_t nlen = payload[16u];
+        if (plen != 17u + size_t(nlen) || !validInboxFilename(payload + 17u, nlen)) {
+            d[0] = uc3_make_err(UC3_ERR_INVALID_ARG);
+            return;
+        }
+        if (total_len > UC3_MAX_INBOX_FILE || chunk_len > UC3_MAX_INBOX_CHUNK ||
+            uint64_t(offset) + uint64_t(chunk_len) > uint64_t(total_len)) {
+            d[0] = uc3_make_err(UC3_ERR_OVERFLOW);
+            return;
+        }
+        std::vector<uint8_t> pkt(10u + size_t(nlen) + size_t(chunk_len));
+        pkt[0] = uint8_t(flags & 1u);
+        uc3_put_be32(pkt.data() + 1u, offset);
+        uc3_put_be32(pkt.data() + 5u, total_len);
+        pkt[9u] = nlen;
+        memcpy(pkt.data() + 10u, payload + 17u, nlen);
+        if (chunk_len > 0u) {
+            if (bufferOverlapsOtherSession(s.id, buf_addr, chunk_len)) {
+                d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
+                return;
+            }
+            std::vector<uint32_t> peer_pages;
+            collectLivePeerPages(s.id, peer_pages);
+            const uint16_t verr = validateGuestRange(buf_addr, chunk_len, false, &peer_pages);
+            if (verr != UC3_ERR_NONE) {
+                d[0] = uc3_make_err(verr);
+                return;
+            }
+            if (!readGuestBytes(buf_addr, pkt.data() + 10u + size_t(nlen), chunk_len, &peer_pages)) {
+                d[0] = uc3_make_err(UC3_ERR_INVALID_BUFFER);
+                return;
+            }
+        }
+        const uint16_t serr = sendPacket(s, UC3H_INBOX_PUT, flags, pkt.data(), uint32_t(pkt.size()), true);
+        d[0] = (serr == UC3_ERR_NONE) ? uc3_make_ok(0) : uc3_make_err(serr);
+    }
 #endif
 
 public:
@@ -1943,6 +2051,12 @@ public:
                 return;
             }
             handleClipboard(s, flags, payload, plen, d);
+        } else if (op == UC3_OP_OPEN_URL) {
+            ++s.op_other;
+            handleOpenUrl(s, flags, payload, plen, d);
+        } else if (op == UC3_OP_INBOX_PUT) {
+            ++s.op_other;
+            handleInboxPut(s, flags, payload, plen, d);
         } else if (op == UC3_OP_PAUSE) {
             ++s.op_other;
             if (plen != 0 || (flags != 0 && flags != 1)) {

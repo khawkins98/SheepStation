@@ -7,13 +7,15 @@ use crate::protocol::{
     pack_host_msg, pack_mux_frame, parse_open_payload, pop_host_msg, pop_mux_frame, truncate_utf8,
     valid_app_id, HostMsg, MuxFrame, OpenReq, UC3H_CLIP_ARM_COPY, UC3H_CLIP_DATA, UC3H_CLIP_PUT,
     UC3H_CLOSE, UC3H_CLOSED, UC3H_FOCUS, UC3H_FRAME, UC3H_FRAME_DEPTH16, UC3H_FRAME_FULL,
-    UC3H_INPUT, UC3H_INSTALL_REPLY, UC3H_INSTALL_REQ, UC3H_LIST, UC3H_LIST_REPLY, UC3H_MENU,
-    UC3H_OPEN, UC3H_PAUSE, UC3H_PRESENT, UC3H_PRESENT_DROPPED, UC3H_REFRESH, UC3H_RESIZE,
-    UC3H_RESIZED, UC3_CLIP_MAX_BYTES, UC3_CLOSE_APP_FAILED, UC3_CLOSE_ERROR,
-    UC3_CLOSE_TRANSPORT_EOF, UC3_INPUT_KEY_DOWN, UC3_INPUT_KEY_UP, UC3_INPUT_MENU,
-    UC3_INPUT_MODIFIERS, UC3_INPUT_POINTER_BUTTON, UC3_INPUT_POINTER_MOVE,
-    UC3_INPUT_POINTER_WHEEL, UC3_INPUT_RELEASE_ALL, UC3_MAX_HEIGHT, UC3_MAX_SESSIONS,
-    UC3_MAX_WIDTH, UC3_MIN_HEIGHT, UC3_MIN_WIDTH, UC3_MUX_CLOSE, UC3_MUX_DATA, UC3_MUX_ERROR,
+    UC3H_INBOX_PUT, UC3H_INPUT, UC3H_INSTALL_REPLY, UC3H_INSTALL_REQ, UC3H_LIST, UC3H_LIST_REPLY,
+    UC3H_MENU, UC3H_OPEN, UC3H_OPEN_URL, UC3H_PAUSE, UC3H_PRESENT, UC3H_PRESENT_DROPPED,
+    UC3H_REFRESH, UC3H_RESIZE, UC3H_RESIZED, UC3_ACTION_INBOX_PUT, UC3_ACTION_OPEN_URL,
+    UC3_CLIP_MAX_BYTES, UC3_CLOSE_APP_FAILED, UC3_CLOSE_ERROR, UC3_CLOSE_TRANSPORT_EOF,
+    UC3_INPUT_KEY_DOWN, UC3_INPUT_KEY_UP, UC3_INPUT_MENU, UC3_INPUT_MODIFIERS,
+    UC3_INPUT_POINTER_BUTTON, UC3_INPUT_POINTER_MOVE, UC3_INPUT_POINTER_WHEEL,
+    UC3_INPUT_RELEASE_ALL, UC3_MAX_HEIGHT, UC3_MAX_INBOX_CHUNK, UC3_MAX_INBOX_FILE,
+    UC3_MAX_INBOX_NAME, UC3_MAX_SESSIONS, UC3_MAX_URL_LEN, UC3_MAX_WIDTH, UC3_MIN_HEIGHT,
+    UC3_MIN_WIDTH, UC3_MUX_ACTION, UC3_MUX_CLOSE, UC3_MUX_DATA, UC3_MUX_ERROR,
     UC3_MUX_MAX_PAYLOAD, UC3_MUX_OPEN, UC3_MUX_QUARANTINED, UC3_MUX_READY, UC3_MUX_RESET_ACK,
 };
 use crate::pkgd::{CatalogItem, CreatorRegistry, GuestManifest, InstalledFlatpak, PkgdClient};
@@ -1119,6 +1121,46 @@ pub fn valid_flatpak_id(id: &str) -> bool {
     true
 }
 
+fn valid_http_url(url: &[u8]) -> bool {
+    if url.len() < 8 || url.len() > UC3_MAX_URL_LEN {
+        return false;
+    }
+    let scheme_ok = (url.len() > 7 && url[..7].eq_ignore_ascii_case(b"http://"))
+        || (url.len() > 8 && url[..8].eq_ignore_ascii_case(b"https://"));
+    scheme_ok && url.iter().all(|&b| (0x21..=0x7E).contains(&b))
+}
+
+fn valid_inbox_name(name: &[u8]) -> bool {
+    if name.is_empty() || name.len() > UC3_MAX_INBOX_NAME || name[0] == b'.' {
+        return false;
+    }
+    name.iter()
+        .all(|&c| (0x20..=0x7E).contains(&c) && c != b'/' && c != b'\\' && c != b':')
+}
+
+fn valid_inbox_put(p: &[u8]) -> bool {
+    if p.len() < 11 {
+        return false;
+    }
+    let commit = p[0];
+    if commit != 0 && commit != 1 {
+        return false;
+    }
+    let offset = u32::from_be_bytes([p[1], p[2], p[3], p[4]]);
+    let total = u32::from_be_bytes([p[5], p[6], p[7], p[8]]);
+    let nlen = p[9] as usize;
+    if p.len() < 10 + nlen {
+        return false;
+    }
+    if !valid_inbox_name(&p[10..10 + nlen]) {
+        return false;
+    }
+    let chunk_len = p.len() - (10 + nlen);
+    total <= UC3_MAX_INBOX_FILE as u32
+        && chunk_len <= UC3_MAX_INBOX_CHUNK
+        && (offset as u64) + (chunk_len as u64) <= (total as u64)
+}
+
 pub struct SupervisorConfig {
     pub state_dir: PathBuf,
     pub auto_approve_install: bool,
@@ -1729,6 +1771,52 @@ impl MuxSupervisor {
                         epoch: ep,
                         flags: UC3_MUX_OPEN,
                         payload: open_payload,
+                    });
+                }
+                UC3H_OPEN_URL => {
+                    let Some((ch, ep)) = self
+                        .clients
+                        .get(&cid)
+                        .and_then(|c| c.rfb.as_ref().and_then(|_| c.channel_id.map(|ch| (ch, c.epoch))))
+                    else {
+                        self.drop_client(cid, UC3_CLOSE_ERROR);
+                        return;
+                    };
+                    if !valid_http_url(&parsed.payload) {
+                        self.drop_client(cid, UC3_CLOSE_ERROR);
+                        return;
+                    }
+                    let mut action = Vec::with_capacity(1 + parsed.payload.len());
+                    action.push(UC3_ACTION_OPEN_URL);
+                    action.extend_from_slice(&parsed.payload);
+                    self.queue_mux(MuxFrame {
+                        channel_id: ch,
+                        epoch: ep,
+                        flags: UC3_MUX_ACTION,
+                        payload: action,
+                    });
+                }
+                UC3H_INBOX_PUT => {
+                    let Some((ch, ep)) = self
+                        .clients
+                        .get(&cid)
+                        .and_then(|c| c.rfb.as_ref().and_then(|_| c.channel_id.map(|ch| (ch, c.epoch))))
+                    else {
+                        self.drop_client(cid, UC3_CLOSE_ERROR);
+                        return;
+                    };
+                    if !valid_inbox_put(&parsed.payload) {
+                        self.drop_client(cid, UC3_CLOSE_ERROR);
+                        return;
+                    }
+                    let mut action = Vec::with_capacity(1 + parsed.payload.len());
+                    action.push(UC3_ACTION_INBOX_PUT);
+                    action.extend_from_slice(&parsed.payload);
+                    self.queue_mux(MuxFrame {
+                        channel_id: ch,
+                        epoch: ep,
+                        flags: UC3_MUX_ACTION,
+                        payload: action,
                     });
                 }
                 _ => {
@@ -2364,6 +2452,88 @@ mod tests {
         sup.poll_approval();
         assert!(sup.pending_approval.is_none());
         assert_eq!(sup.pkg_in_flight, 1);
+
+        let _ = fs::remove_dir_all(&state_dir);
+    }
+
+    #[test]
+    fn gurl_and_inbox_actions_relay_through_mux_with_validation() {
+        assert!(valid_http_url(b"https://example.org/test?x=1"));
+        assert!(!valid_http_url(b"file:///etc/passwd"));
+        assert!(!valid_http_url(b"https://evil\n.com"));
+        assert!(valid_inbox_put(&[0u8, 0, 0, 0, 0, 0, 0, 0, 4, 3, b'a', b'.', b'c', b'x', b'y', b'z', b'w']));
+        assert!(!valid_inbox_put(&[0u8, 0, 0, 0, 0, 0, 0, 0, 1, 2, b'.', b'.', b'x']));
+
+        let state_dir = std::env::temp_dir().join(format!("uc-rfb-act-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state_dir);
+        fs::create_dir_all(&state_dir).unwrap();
+        let ln = UnixListener::bind(state_dir.join("uc3")).unwrap();
+        let (mux_a, _mux_b) = UnixStream::pair().unwrap();
+        let mut apps = BTreeMap::new();
+        apps.insert(
+            "firefox".into(),
+            ManifestEntry {
+                executable: Some("/usr/bin/firefox-esr".into()),
+                args: None,
+                package: Some("firefox-esr".into()),
+                flatpak_id: None,
+            },
+        );
+        let mut sup = MuxSupervisor::new(
+            ln,
+            mux_a,
+            state_dir.join("uc.pkg"),
+            SupervisorConfig {
+                state_dir: state_dir.clone(),
+                auto_approve_install: true,
+                approval_channel: false,
+                manifest: GuestManifest { apps },
+            },
+        )
+        .unwrap();
+        let _cli = UnixStream::connect(state_dir.join("uc3")).unwrap();
+        let _ = sup.step(10);
+        let cid = *sup.clients.keys().next().unwrap();
+
+        let mut op = vec![0u8; 14 + 7];
+        op[0..4].copy_from_slice(&1u32.to_be_bytes());
+        op[4..8].copy_from_slice(&1u32.to_be_bytes());
+        op[8..10].copy_from_slice(&640u16.to_be_bytes());
+        op[10..12].copy_from_slice(&480u16.to_be_bytes());
+        op[12] = 32;
+        op[13] = 7;
+        op[14..].copy_from_slice(b"firefox");
+        sup.clients.get_mut(&cid).unwrap().in_buf.extend_from_slice(&pack_host_msg(UC3H_OPEN, 0, &op));
+        sup.process_client_msgs(cid);
+        sup.mux_out.clear();
+
+        sup.clients
+            .get_mut(&cid)
+            .unwrap()
+            .in_buf
+            .extend_from_slice(&pack_host_msg(UC3H_OPEN_URL, 0, b"https://example.org/"));
+        sup.process_client_msgs(cid);
+        let raw_url_frame = sup.mux_out.pop_front().unwrap();
+        let mut tmp = raw_url_frame;
+        let mf = pop_mux_frame(&mut tmp).unwrap().unwrap();
+        assert_eq!(mf.flags, UC3_MUX_ACTION);
+        assert_eq!(mf.payload[0], UC3_ACTION_OPEN_URL);
+        assert_eq!(&mf.payload[1..], b"https://example.org/");
+
+        let mut ib = vec![1u8, 0, 0, 0, 0, 0, 0, 0, 4, 5];
+        ib.extend_from_slice(b"a.pdf1234");
+        sup.clients
+            .get_mut(&cid)
+            .unwrap()
+            .in_buf
+            .extend_from_slice(&pack_host_msg(UC3H_INBOX_PUT, 1, &ib));
+        sup.process_client_msgs(cid);
+        let raw_ib_frame = sup.mux_out.pop_front().unwrap();
+        let mut tmp2 = raw_ib_frame;
+        let mf2 = pop_mux_frame(&mut tmp2).unwrap().unwrap();
+        assert_eq!(mf2.flags, UC3_MUX_ACTION);
+        assert_eq!(mf2.payload[0], UC3_ACTION_INBOX_PUT);
+        assert_eq!(&mf2.payload[1..], ib.as_slice());
 
         let _ = fs::remove_dir_all(&state_dir);
     }

@@ -38,11 +38,42 @@ UEFI_CODE_CANDIDATES = (
 REQUIRED_APPLIANCE_BINS = (
     "uc-mux",
     "uc-pkgd",
+    "uc-print",
     "terminal",
     "volume",
     "Notes-1",
     "Notes-2",
 )
+
+SHEEPSTATION_PDF_PPD = """\
+*PPD-Adobe: "4.3"
+*FormatVersion: "4.3"
+*FileVersion: "1.0"
+*LanguageVersion: English
+*LanguageEncoding: ISOLatin1
+*PCFileName: "SSPDF.PPD"
+*Manufacturer: "SheepStation"
+*Product: "(SheepStation PDF Printer)"
+*ModelName: "SheepStation PDF Printer"
+*ShortNickName: "SheepStation PDF Printer"
+*NickName: "SheepStation PDF Printer"
+*PSVersion: "(3010.000) 0"
+*ColorDevice: True
+*DefaultColorSpace: RGB
+*FileSystem: False
+*Throughput: "1"
+*cupsManualCopies: False
+*cupsFilter2: "application/pdf application/pdf 0 -"
+*DefaultPageSize: Letter
+*PageSize Letter/US Letter: "<</PageSize[612 792]>>setpagedevice"
+*PageSize A4/A4: "<</PageSize[595 842]>>setpagedevice"
+*DefaultImageableArea: Letter
+*ImageableArea Letter/US Letter: "0 0 612 792"
+*ImageableArea A4/A4: "0 0 595 842"
+*DefaultPaperDimension: Letter
+*PaperDimension Letter/US Letter: "612 792"
+*PaperDimension A4/A4: "595 842"
+"""
 
 INITIAL_MANIFEST = {
     "apps": {
@@ -214,16 +245,18 @@ resize2fs "$ROOT_DEV"
 
 apt-get install -y --no-install-recommends \\
     sway wayvnc flatpak ca-certificates \\
+    cups-daemon cups-client \\
     pipewire pipewire-pulse wireplumber pipewire-alsa alsa-utils \\
     systemd-zram-generator dbus-x11 fonts-dejavu-core xkb-data \\
     firefox-esr geany
 
-install -d -m 0755 /usr/local/bin /usr/local/libexec /etc/unclassic \\
+install -d -m 0755 /usr/local/bin /usr/local/libexec /usr/lib/cups/backend /etc/unclassic \\
     /var/lib/unclassic/homes /var/lib/uc-sessions \\
     /etc/pipewire/pipewire-pulse.conf.d /etc/udev/rules.d
 
 install -m 0755 "$STAGE/bins/uc-mux" /usr/local/bin/uc-mux
 install -m 0755 "$STAGE/bins/uc-pkgd" /usr/local/bin/uc-pkgd
+install -m 0700 "$STAGE/bins/uc-print" /usr/lib/cups/backend/unclassic
 install -m 0755 "$STAGE/bins/terminal" /usr/bin/unclassic-terminal
 install -m 0755 "$STAGE/bins/volume" /usr/bin/unclassic-volume
 install -m 0755 "$STAGE/bins/Notes-1" /usr/bin/unclassic-notes-1
@@ -231,6 +264,10 @@ install -m 0755 "$STAGE/bins/Notes-2" /usr/bin/unclassic-notes-2
 install -m 0755 "$STAGE/unclassic-audio-launch.sh" /usr/local/libexec/unclassic-audio-launch.sh
 
 install -m 0644 "$STAGE/manifest.json" /etc/unclassic/manifest.json
+install -m 0644 "$STAGE/platinum.css" /etc/unclassic/platinum.css
+install -m 0644 "$STAGE/gtk-settings.ini" /etc/unclassic/gtk-settings.ini
+install -m 0644 "$STAGE/user.js" /etc/unclassic/user.js
+install -m 0644 "$STAGE/sheepstation-pdf.ppd" /etc/unclassic/sheepstation-pdf.ppd
 install -m 0644 "$STAGE/zram-generator.conf" /etc/systemd/zram-generator.conf
 install -m 0644 "$STAGE/99-virtio-ports.rules" /etc/udev/rules.d/99-virtio-ports.rules
 install -m 0644 "$STAGE/99-unclassic-pulse.conf" /etc/pipewire/pipewire-pulse.conf.d/99-unclassic-pulse.conf
@@ -254,7 +291,10 @@ flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/
 
 systemctl daemon-reload
 systemctl start systemd-zram-setup@zram0.service || true
-systemctl enable fstrim.timer unclassic-audio.service unclassic-sessiond.service unclassic-pkgd.service
+systemctl enable fstrim.timer unclassic-audio.service unclassic-sessiond.service unclassic-pkgd.service cups.service
+systemctl start cups.service || true
+lpadmin -p SheepStation_PDF -E -v unclassic:/ -P /etc/unclassic/sheepstation-pdf.ppd || true
+lpadmin -d SheepStation_PDF || true
 systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true
 
 VMLINUZ=$(ls -1 /boot/vmlinuz-* | sort -V | tail -n1)
@@ -371,6 +411,11 @@ def build_stage_tar(build_dir: Path, tar_path: Path) -> None:
         _add_tar_bytes(tf, "unclassic-audio.service", SYSTEMD_UNCLASSIC_AUDIO.encode())
         _add_tar_bytes(tf, "unclassic-sessiond.service", SYSTEMD_UNCLASSIC_SESSIOND.encode())
         _add_tar_bytes(tf, "unclassic-pkgd.service", SYSTEMD_UNCLASSIC_PKGD.encode())
+        here = Path(__file__).parent
+        _add_tar_bytes(tf, "platinum.css", (here / "platinum.css").read_bytes())
+        _add_tar_bytes(tf, "gtk-settings.ini", (here / "gtk-settings.ini").read_bytes())
+        _add_tar_bytes(tf, "user.js", (here / "firefox-user.js").read_bytes())
+        _add_tar_bytes(tf, "sheepstation-pdf.ppd", SHEEPSTATION_PDF_PPD.encode())
 
 
 def _extract_boot_export(export_raw: Path, out_dir: Path) -> dict:

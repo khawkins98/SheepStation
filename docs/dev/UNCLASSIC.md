@@ -34,10 +34,14 @@ Mac OS 9 apps (`UnclassicApp.bin` / `Software Center`) <-> SheepStation (`FE67` 
                                                   |
                                      host supervisor (`uc-supervisor`)
                                        /                             \
-                       uc-egress + S prefs               virtio-serial (`uc.mux`, `T`/`D`/`N`)
+                       uc-egress + S prefs               virtio-serial (`uc.mux`, `uc.pkg`, `uc.print`)
                                                                        |
-                                                  Debian 13 Linux (`uc-pkgd` + `uc-mux` -> Sway + `wayvnc`)
+                                                  Debian 13 Linux (`uc-pkgd` + `uc-mux` + `uc-print` -> Sway + `wayvnc`)
 ```
+
+In addition to graphical sessions over `uc.mux`, Milestone 2 adds:
+- Native Tauri host approval (`--approval-channel=stdio`) for Flathub installs/removals via `uc-supervisor`, alongside signed runtime bundle verification (`unclassic-runtime.json`) and an isolated `com.apple.security.hypervisor` entitlement for the optional QEMU helper (`UnClassicHelper.entitlements`).
+- Finder drag-and-drop (`odoc` staged safely into per-session `~/Inbox`) and `GURL` `http://`/`https://` handoff into Firefox, CUPS PDF printing (`uc.print` -> host `printer::DirWatcher`), and read-only Platinum GTK3/GTK4 + grayscale FreeType defaults (`platinum.css`, `gtk-settings.ini`, `firefox-user.js`).
 
 The letters below name socket endpoints within one session. They are
 separate from the [bridge operations](#design-and-trust-boundary) and

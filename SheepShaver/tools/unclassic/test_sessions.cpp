@@ -2176,6 +2176,71 @@ int main() {
         assert(mem.readGuest(ctrl_va, 4u) == std::vector<uint8_t>(ireply_body.begin(), ireply_body.begin() + 4));
 
         close(ctrl_peer);
+    }
+
+    // 15. Track 3: UC3_OP_OPEN_URL and UC3_OP_INBOX_PUT (GURL & Finder odoc inbox handoff).
+    {
+        const uint32_t gva = 0x05900000u;
+        const uint32_t gw = 256u, gh = 128u, grb = gw * 4u, glen = grb * gh;
+        mem.mapRange(gva, glen, 0x10u);
+        auto op = buildOpenPayload(gva, glen, gw, gh, grb, 32, "firefox");
+
+        assert(callBridge(b, buildReq(UC3_OP_OPEN, 0, 0, 0, 0, op), regs) == uc3_make_ok(0));
+        uint32_t sid = regs[1], gen = regs[2];
+        int peer = accept(uc3_listener, nullptr, nullptr);
+        assert(peer >= 0);
+        auto om = recvHostPacket(peer);
+        assert(om.type == UC3H_OPEN);
+
+        const uint32_t io_va = 0x05A00000u;
+        mem.mapRange(io_va, 4096u, 0x00u);
+
+        // Reject file:// and javascript: URLs and LowMem spans.
+        const char *bad_url = "javascript:alert(1)";
+        mem.writeGuest(io_va, bad_url, strlen(bad_url));
+        std::vector<uint8_t> ureq(8);
+        uc3_put_be32(ureq.data() + 0, io_va);
+        uc3_put_be32(ureq.data() + 4, uint32_t(strlen(bad_url)));
+        assert(callBridge(b, buildReq(UC3_OP_OPEN_URL, 0, sid, gen, 0, ureq), regs) ==
+               uc3_make_err(UC3_ERR_INVALID_ARG));
+        uc3_put_be32(ureq.data() + 0, 0x00001000u);
+        uc3_put_be32(ureq.data() + 4, 20u);
+        assert(callBridge(b, buildReq(UC3_OP_OPEN_URL, 0, sid, gen, 0, ureq), regs) ==
+               uc3_make_err(UC3_ERR_FORBIDDEN_RANGE));
+
+        const char *good_url = "https://example.org/docs?a=1";
+        mem.writeGuest(io_va, good_url, strlen(good_url));
+        uc3_put_be32(ureq.data() + 0, io_va);
+        uc3_put_be32(ureq.data() + 4, uint32_t(strlen(good_url)));
+        assert(callBridge(b, buildReq(UC3_OP_OPEN_URL, 0, sid, gen, 0, ureq), regs) ==
+               uc3_make_ok(0));
+        auto gpkt = recvHostPacket(peer);
+        assert(gpkt.type == UC3H_OPEN_URL &&
+               std::string(gpkt.payload.begin(), gpkt.payload.end()) == good_url);
+
+        // Reject traversal filename; accept valid inbox chunk.
+        std::vector<uint8_t> breq(17u + 7u);
+        uc3_put_be32(breq.data() + 0, io_va);
+        uc3_put_be32(breq.data() + 4, 4u);
+        uc3_put_be32(breq.data() + 8, 4u);
+        uc3_put_be32(breq.data() + 12, 0u);
+        breq[16] = 7u;
+        memcpy(breq.data() + 17, "../evil", 7);
+        assert(callBridge(b, buildReq(UC3_OP_INBOX_PUT, 1, sid, gen, 0, breq), regs) ==
+               uc3_make_err(UC3_ERR_INVALID_ARG));
+
+        memcpy(breq.data() + 17, "foo.txt", 7);
+        mem.writeGuest(io_va, "ABCD", 4);
+        assert(callBridge(b, buildReq(UC3_OP_INBOX_PUT, 1, sid, gen, 0, breq), regs) ==
+               uc3_make_ok(0));
+        auto bpkt = recvHostPacket(peer);
+        assert(bpkt.type == UC3H_INBOX_PUT);
+        assert(bpkt.payload[0] == 1u);
+        assert(bpkt.payload[9] == 7u);
+        assert(std::string(bpkt.payload.begin() + 17, bpkt.payload.end()) == "ABCD");
+
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, sid, gen, 0, {}), regs) == uc3_make_ok(0));
+        close(peer);
         b.reset();
     }
 

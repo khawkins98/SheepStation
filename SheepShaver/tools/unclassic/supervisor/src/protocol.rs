@@ -9,6 +9,10 @@ pub const UC3_MIN_HEIGHT: u16 = 64;
 pub const UC3_MAX_HEIGHT: u16 = 2048;
 pub const UC3_MAX_APP_ID_LEN: usize = 64;
 pub const UC3_CLIP_MAX_BYTES: usize = 65536;
+pub const UC3_MAX_URL_LEN: usize = 2048;
+pub const UC3_MAX_INBOX_NAME: usize = 128;
+pub const UC3_MAX_INBOX_CHUNK: usize = 32768;
+pub const UC3_MAX_INBOX_FILE: usize = 16 * 1024 * 1024;
 pub const UC3_HOST_HDR_LEN: usize = 8;
 pub const UC3_HOST_MAX_FRAME: usize = 64 * 1024 * 1024;
 pub const UC3_MUX_HDR_LEN: usize = 12;
@@ -39,6 +43,11 @@ pub const UC3H_LIST: u16 = 16;
 pub const UC3H_LIST_REPLY: u16 = 17;
 pub const UC3H_INSTALL_REQ: u16 = 18;
 pub const UC3H_INSTALL_REPLY: u16 = 19;
+pub const UC3H_OPEN_URL: u16 = 20;
+pub const UC3H_INBOX_PUT: u16 = 21;
+
+pub const UC3_ACTION_OPEN_URL: u8 = 1;
+pub const UC3_ACTION_INBOX_PUT: u8 = 2;
 
 pub const UC3H_FRAME_FULL: u16 = 1 << 0;
 pub const UC3H_FRAME_DEPTH16: u16 = 1 << 1;
@@ -78,6 +87,7 @@ pub const UC3_MUX_ERROR: u16 = 0x0010;
 pub const UC3_MUX_RESET_ACK: u16 = 0x0020;
 pub const UC3_MUX_HELLO: u16 = 0x0040;
 pub const UC3_MUX_QUARANTINED: u16 = 0x0080;
+pub const UC3_MUX_ACTION: u16 = 0x0100;
 
 pub fn valid_app_id(id: &str) -> bool {
     let bytes = id.as_bytes();
@@ -108,6 +118,8 @@ pub fn max_host_msg_len(msg_type: u16) -> Option<usize> {
         UC3H_REFRESH => 0,
         UC3H_LIST => 64,
         UC3H_INSTALL_REQ => 512,
+        UC3H_OPEN_URL => UC3_MAX_URL_LEN,
+        UC3H_INBOX_PUT => 10 + UC3_MAX_INBOX_NAME + UC3_MAX_INBOX_CHUNK,
         _ => return None,
     })
 }
