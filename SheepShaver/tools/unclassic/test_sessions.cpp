@@ -2347,6 +2347,93 @@ int main() {
         b.reset();
     }
 
+    // 17. Sparse gutter & tight-stride Pass 1/Pass 2 multi-page rect tests.
+    {
+        // 1. Sparse gutter: 2048x4 buffer (row_bytes=8192). Dirty rect w=4px (16 bytes), h=2.
+        // Gutter is 8192 - 16 = 8176 >= 4096 bytes. Unmapping a page solely inside the gutter
+        // between row 0's end and row 1's start must NOT fail the dirty rect write; unmapping a
+        // page inside the rect itself MUST fail.
+        constexpr uint32_t kWideBase = 0x11100000u;
+        constexpr uint16_t kWw = 2048u, kWh = 64u;
+        constexpr uint16_t kWrb = kWw * 4u; // 8192 bytes/row (2 pages/row)
+        constexpr uint32_t kWlen = uint32_t(kWrb) * kWh;
+        mem.mapRange(kWideBase, kWlen, 0x22u);
+        auto op2 = buildOpenPayload(kWideBase, kWlen, kWw, kWh, kWrb, 32, "firefox");
+        assert(callBridge(b, buildReq(UC3_OP_OPEN, 0, 0, 0, 0, op2), regs) == uc3_make_ok(0));
+        const uint32_t sid = regs[1], gen = regs[2];
+        int peer = accept(uc3_listener, nullptr, nullptr);
+        assert(peer >= 0 && recvHostPacket(peer).type == UC3H_OPEN);
+
+        // Unmap middle gutter page 0x11101000 between row 0 (0x11100000) and row 1 (0x11102000).
+        mem.unmapPage(kWideBase + 0x1000u);
+        std::vector<uint8_t> sp_pkt(12 + 8 + 4 * 4 * 2, 0x6Du);
+        uc3_put_be32(sp_pkt.data() + 0, 1u);
+        uc3_put_be16(sp_pkt.data() + 4, kWw);
+        uc3_put_be16(sp_pkt.data() + 6, kWh);
+        uc3_put_be16(sp_pkt.data() + 8, 0u);
+        uc3_put_be16(sp_pkt.data() + 10, 1u);
+        uc3_put_be16(sp_pkt.data() + 12, 0u);
+        uc3_put_be16(sp_pkt.data() + 14, 0u);
+        uc3_put_be16(sp_pkt.data() + 16, 4u);
+        uc3_put_be16(sp_pkt.data() + 18, 2u);
+        auto wf_sp = buildHostPacket(UC3H_FRAME, 0u, sp_pkt);
+        assert(send(peer, wf_sp.data(), wf_sp.size(), 0) == ssize_t(wf_sp.size()));
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid, gen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_FRAME));
+        assert(mem.readGuest(kWideBase, 16u) == std::vector<uint8_t>(16u, 0x6Du));
+        assert(mem.readGuest(kWideBase + kWrb, 16u) == std::vector<uint8_t>(16u, 0x6Du));
+
+        // Now unmap page 0x11102000 touched by row 1 -> must reject!
+        mem.unmapPage(kWideBase + kWrb);
+        uc3_put_be32(sp_pkt.data() + 0, 2u);
+        auto wf_sp_bad = buildHostPacket(UC3H_FRAME, 0u, sp_pkt);
+        assert(send(peer, wf_sp_bad.data(), wf_sp_bad.size(), 0) == ssize_t(wf_sp_bad.size()));
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, sid, gen, 0, {}), regs) ==
+               uc3_make_err(UC3_ERR_INVALID_BUFFER));
+
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, sid, gen, 0, {}), regs) == uc3_make_ok(0));
+        close(peer);
+
+        // 2. Tight-stride full-width multi-page rect exercises Pass 1 page range & Pass 2 memcpy.
+        // Keep payload <= 6 KiB so a single blocking send(peer) stays below macOS 8 KiB AF_UNIX SO_SNDBUF.
+        constexpr uint32_t kTightBase = 0x11200000u;
+        constexpr uint16_t kTw = 512u, kTh = 64u;
+        constexpr uint16_t kTrb = kTw * 4u; // 2048 bytes/row
+        constexpr uint32_t kTlen = uint32_t(kTrb) * kTh;
+        mem.mapRange(kTightBase, kTlen, 0x23u);
+        auto op3 = buildOpenPayload(kTightBase, kTlen, kTw, kTh, kTrb, 32, "firefox");
+        assert(callBridge(b, buildReq(UC3_OP_OPEN, 0, 0, 0, 0, op3), regs) == uc3_make_ok(0));
+        const uint32_t tsid = regs[1], tgen = regs[2];
+        int tpeer = accept(uc3_listener, nullptr, nullptr);
+        assert(tpeer >= 0 && recvHostPacket(tpeer).type == UC3H_OPEN);
+
+        constexpr uint32_t kFwRows = 3u;
+        constexpr uint32_t kFwBytes = uint32_t(kTrb) * kFwRows; // 6144 bytes -> spans 2 discontiguous pages
+        std::vector<uint8_t> fw_pkt(12 + 8 + kFwBytes);
+        uc3_put_be32(fw_pkt.data() + 0, 1u);
+        uc3_put_be16(fw_pkt.data() + 4, kTw);
+        uc3_put_be16(fw_pkt.data() + 6, kTh);
+        uc3_put_be16(fw_pkt.data() + 8, UC3H_FRAME_FULL);
+        uc3_put_be16(fw_pkt.data() + 10, 1u);
+        uc3_put_be16(fw_pkt.data() + 12, 0u);
+        uc3_put_be16(fw_pkt.data() + 14, 0u);
+        uc3_put_be16(fw_pkt.data() + 16, kTw);
+        uc3_put_be16(fw_pkt.data() + 18, kFwRows);
+        for (size_t idx = 0; idx < kFwBytes; ++idx) {
+            fw_pkt[20 + idx] = uint8_t((idx * 29u + 7u) & 0xFFu);
+        }
+        auto wf_fw = buildHostPacket(UC3H_FRAME, 0u, fw_pkt);
+        assert(send(tpeer, wf_fw.data(), wf_fw.size(), 0) == ssize_t(wf_fw.size()));
+        assert(callBridge(b, buildReq(UC3_OP_ACQUIRE, 0, tsid, tgen, 0, {}), regs) ==
+               uc3_make_ok(UC3_ACQ_FRAME | UC3_ACQ_FULL));
+        auto got_fw = mem.readGuest(kTightBase, kFwBytes);
+        assert(memcmp(got_fw.data(), fw_pkt.data() + 20, kFwBytes) == 0);
+
+        assert(callBridge(b, buildReq(UC3_OP_CLOSE, 0, tsid, tgen, 0, {}), regs) == uc3_make_ok(0));
+        close(tpeer);
+        b.reset();
+    }
+
     close(uc3_listener);
     unlink(uc3_path);
 

@@ -2,9 +2,11 @@
 
 use crate::icons::{fallback_classic_suite, ClassicIconSuite};
 use crate::keys::{adb_to_keysym, mac_buttons_to_rfb, InputState};
-use crate::pixel::{le_xrgb8888_to_mac_be_argb32, le_xrgb8888_to_mac_be_rgb555};
+use crate::pixel::{
+    le_xrgb8888_to_mac_be_argb32, le_xrgb8888_to_mac_be_argb32_diff, mac_be_argb32_to_mac_be_rgb555,
+};
 use crate::protocol::{
-    pack_host_msg, pack_mux_frame, parse_open_payload, pop_host_msg, pop_mux_frame, truncate_utf8,
+    pack_host_msg, pack_mux_frame, parse_open_payload, peek_mux_frame, pop_host_msg, truncate_utf8,
     valid_app_id, HostMsg, MuxFrame, OpenReq, UC3H_CLIP_ARM_COPY, UC3H_CLIP_DATA, UC3H_CLIP_PUT,
     UC3H_CLOSE, UC3H_CLOSED, UC3H_FOCUS, UC3H_FRAME, UC3H_FRAME_DEPTH16, UC3H_FRAME_FULL,
     UC3H_FRAME_SHM, UC3H_INBOX_PUT, UC3H_INPUT, UC3H_INSTALL_REPLY, UC3H_INSTALL_REQ, UC3H_LIST,
@@ -719,11 +721,21 @@ impl RfbSession {
                     {
                         let src = &self.rfb_buf[base..base + nbytes];
                         if !self.has_pixels || self.dirty_full {
-                            for row in 0..h as usize {
-                                let dst_off = ((y as usize + row) * sw + x as usize) * 4;
-                                let src_off = row * row_bytes;
-                                self.fb[dst_off..dst_off + row_bytes]
-                                    .copy_from_slice(&src[src_off..src_off + row_bytes]);
+                            if x == 0 && w as usize == sw {
+                                let dst_off = y as usize * sw * 4;
+                                le_xrgb8888_to_mac_be_argb32(
+                                    src,
+                                    &mut self.fb[dst_off..dst_off + nbytes],
+                                );
+                            } else {
+                                for row in 0..h as usize {
+                                    let dst_off = ((y as usize + row) * sw + x as usize) * 4;
+                                    let src_off = row * row_bytes;
+                                    le_xrgb8888_to_mac_be_argb32(
+                                        &src[src_off..src_off + row_bytes],
+                                        &mut self.fb[dst_off..dst_off + row_bytes],
+                                    );
+                                }
                             }
                             dirty_bands.push((0, h));
                             changed_px = px_cnt;
@@ -733,8 +745,10 @@ impl RfbSession {
                                 let dst_off = ((y as usize + row) * sw + x as usize) * 4;
                                 let src_off = row * row_bytes;
                                 let src_row = &src[src_off..src_off + row_bytes];
-                                if &self.fb[dst_off..dst_off + row_bytes] != src_row {
-                                    self.fb[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
+                                if le_xrgb8888_to_mac_be_argb32_diff(
+                                    src_row,
+                                    &mut self.fb[dst_off..dst_off + row_bytes],
+                                ) {
                                     band_start.get_or_insert(row);
                                 } else if let Some(bs) = band_start.take() {
                                     let bh = (row - bs) as u16;
@@ -1013,15 +1027,22 @@ impl RfbSession {
                 let dst_stride = fb_w as usize * bpp_out;
                 let shm_slice = shm.as_mut_slice();
                 for &(rx, ry, rw, rh) in &rects {
-                    for row in 0..rh as usize {
-                        let s0 = (ry as usize + row) * src_stride + rx as usize * 4;
-                        let d0 = (ry as usize + row) * dst_stride + rx as usize * bpp_out;
-                        let src_px = &self.fb[s0..s0 + rw as usize * 4];
-                        let dst_px = &mut shm_slice[d0..d0 + rw as usize * bpp_out];
-                        if depth == 16 {
-                            le_xrgb8888_to_mac_be_rgb555(src_px, dst_px);
-                        } else {
-                            le_xrgb8888_to_mac_be_argb32(src_px, dst_px);
+                    if depth == 32 && rx == 0 && rw == fb_w {
+                        let total_bytes = rw as usize * rh as usize * 4;
+                        let s0 = ry as usize * src_stride;
+                        shm_slice[s0..s0 + total_bytes]
+                            .copy_from_slice(&self.fb[s0..s0 + total_bytes]);
+                    } else {
+                        for row in 0..rh as usize {
+                            let s0 = (ry as usize + row) * src_stride + rx as usize * 4;
+                            let d0 = (ry as usize + row) * dst_stride + rx as usize * bpp_out;
+                            let src_px = &self.fb[s0..s0 + rw as usize * 4];
+                            let dst_px = &mut shm_slice[d0..d0 + rw as usize * bpp_out];
+                            if depth == 16 {
+                                mac_be_argb32_to_mac_be_rgb555(src_px, dst_px);
+                            } else {
+                                dst_px.copy_from_slice(src_px);
+                            }
                         }
                     }
                 }
@@ -1069,16 +1090,23 @@ impl RfbSession {
             off += 8;
             let row_in_bytes = rw as usize * 4;
             let row_out_bytes = rw as usize * bpp_out;
-            for row in 0..rh as usize {
-                let s0 = (ry as usize + row) * src_stride + rx as usize * 4;
-                let src_px = &self.fb[s0..s0 + row_in_bytes];
-                let dst_px = &mut payload[off..off + row_out_bytes];
-                if depth == 16 {
-                    le_xrgb8888_to_mac_be_rgb555(src_px, dst_px);
-                } else {
-                    le_xrgb8888_to_mac_be_argb32(src_px, dst_px);
+            if depth == 32 && rx == 0 && rw == fb_w {
+                let total_bytes = rw as usize * rh as usize * 4;
+                let s0 = ry as usize * src_stride;
+                payload[off..off + total_bytes].copy_from_slice(&self.fb[s0..s0 + total_bytes]);
+                off += total_bytes;
+            } else {
+                for row in 0..rh as usize {
+                    let s0 = (ry as usize + row) * src_stride + rx as usize * 4;
+                    let src_px = &self.fb[s0..s0 + row_in_bytes];
+                    let dst_px = &mut payload[off..off + row_out_bytes];
+                    if depth == 16 {
+                        mac_be_argb32_to_mac_be_rgb555(src_px, dst_px);
+                    } else {
+                        dst_px.copy_from_slice(src_px);
+                    }
+                    off += row_out_bytes;
                 }
-                off += row_out_bytes;
             }
         }
         self.out_uc3
@@ -1569,6 +1597,8 @@ pub struct MuxSupervisor {
     approval_sink: Box<dyn FnMut(&str)>,
 
     mux_in: Vec<u8>,
+    mux_in_off: usize,
+    mux_read_buf: Vec<u8>,
     mux_out: VecDeque<Vec<u8>>,
     mux_out_off: usize,
     mux_out_bytes: usize,
@@ -1652,6 +1682,8 @@ impl MuxSupervisor {
                 let _ = out.flush();
             }),
             mux_in: Vec::new(),
+            mux_in_off: 0,
+            mux_read_buf: vec![0u8; 256 * 1024],
             mux_out: VecDeque::new(),
             mux_out_off: 0,
             mux_out_bytes: 0,
@@ -2236,31 +2268,37 @@ impl MuxSupervisor {
         let _ = close_reason;
     }
 
-    fn handle_mux_frame(&mut self, frame: MuxFrame) {
-        if frame.channel_id == 0 {
+    fn handle_mux_frame_parts(
+        &mut self,
+        channel_id: u16,
+        epoch: u32,
+        flags: u16,
+        payload: &[u8],
+    ) {
+        if channel_id == 0 {
             return;
         }
-        if (frame.flags & UC3_MUX_QUARANTINED) != 0 {
-            self.quarantined.insert(frame.channel_id, true);
+        if (flags & UC3_MUX_QUARANTINED) != 0 {
+            self.quarantined.insert(channel_id, true);
         }
-        let Some(&cid) = self.chan_owner.get(&frame.channel_id) else {
+        let Some(&cid) = self.chan_owner.get(&channel_id) else {
             return;
         };
         let Some(c) = self.clients.get(&cid) else {
             return;
         };
-        if c.epoch != frame.epoch {
+        if c.epoch != epoch {
             return;
         }
-        if (frame.flags & UC3_MUX_READY) != 0 {
+        if (flags & UC3_MUX_READY) != 0 {
             if let Some(rfb) = self.clients.get_mut(&cid).and_then(|c| c.rfb.as_mut()) {
                 rfb.feed_mux_ready();
             }
         }
-        if (frame.flags & UC3_MUX_DATA) != 0 && !frame.payload.is_empty() {
+        if (flags & UC3_MUX_DATA) != 0 && !payload.is_empty() {
             let mut agg = self.aggregate_fb_bytes;
             let res = if let Some(rfb) = self.clients.get_mut(&cid).and_then(|c| c.rfb.as_mut()) {
-                rfb.feed_rfb_bytes(&frame.payload, &mut agg)
+                rfb.feed_rfb_bytes(payload, &mut agg)
             } else {
                 Ok(())
             };
@@ -2271,22 +2309,15 @@ impl MuxSupervisor {
             }
             self.drain_rfb_queues(cid);
         }
-        if (frame.flags & (UC3_MUX_CLOSE | UC3_MUX_ERROR | UC3_MUX_RESET_ACK)) != 0 {
-            let reason = if (frame.flags & UC3_MUX_ERROR) != 0 {
+        if (flags & (UC3_MUX_CLOSE | UC3_MUX_ERROR | UC3_MUX_RESET_ACK)) != 0 {
+            let reason = if (flags & UC3_MUX_ERROR) != 0 {
                 eprintln!(
-                    "uc-mux error ch={} epoch={}: {}",
-                    frame.channel_id,
-                    frame.epoch,
-                    String::from_utf8_lossy(&frame.payload)
+                    "uc-mux error ch={channel_id} epoch={epoch}: {}",
+                    String::from_utf8_lossy(payload)
                 );
                 UC3_CLOSE_ERROR
-            } else if frame.payload.len() == 4 {
-                u32::from_be_bytes([
-                    frame.payload[0],
-                    frame.payload[1],
-                    frame.payload[2],
-                    frame.payload[3],
-                ])
+            } else if payload.len() == 4 {
+                u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])
             } else {
                 UC3_CLOSE_APP_FAILED
             };
@@ -2401,26 +2432,64 @@ impl MuxSupervisor {
         }
 
         if (fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
-            let mut buf = [0u8; 65536];
-            loop {
-                match self.mux_stream.read(&mut buf) {
-                    Ok(0) => return Err("uc.mux closed".into()),
+            let mut mux_buf = std::mem::take(&mut self.mux_in);
+            let mut read_buf = std::mem::take(&mut self.mux_read_buf);
+            if read_buf.is_empty() {
+                read_buf.resize(256 * 1024, 0);
+            }
+            let mut off = self.mux_in_off;
+            let res: Result<(), String> = loop {
+                match self.mux_stream.read(&mut read_buf) {
+                    Ok(0) => break Err("uc.mux closed".into()),
                     Ok(n) => {
-                        if self.mux_in.len().saturating_add(n) > MAX_MUX_IN_BYTES {
-                            return Err("uc.mux rx buffer overflow".into());
+                        let unread = mux_buf.len().saturating_sub(off);
+                        if unread.saturating_add(n) > MAX_MUX_IN_BYTES {
+                            break Err("uc.mux rx buffer overflow".into());
                         }
-                        self.mux_in.extend_from_slice(&buf[..n]);
-                        while let Some(frame) =
-                            pop_mux_frame(&mut self.mux_in).map_err(|e| e.to_string())?
-                        {
-                            self.handle_mux_frame(frame);
+                        if off >= mux_buf.len() {
+                            mux_buf.clear();
+                            off = 0;
+                        } else if off >= 262_144 && off * 2 >= mux_buf.len() {
+                            mux_buf.drain(..off);
+                            off = 0;
+                        }
+                        mux_buf.extend_from_slice(&read_buf[..n]);
+                        let mut parse_err: Option<String> = None;
+                        loop {
+                            match peek_mux_frame(&mux_buf[off..]) {
+                                Ok(Some(frame)) => {
+                                    self.handle_mux_frame_parts(
+                                        frame.channel_id,
+                                        frame.epoch,
+                                        frame.flags,
+                                        frame.payload,
+                                    );
+                                    off += frame.total_len;
+                                }
+                                Ok(None) => break,
+                                Err(e) => {
+                                    parse_err = Some(e.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(err) = parse_err {
+                            break Err(err);
+                        }
+                        if off >= mux_buf.len() {
+                            mux_buf.clear();
+                            off = 0;
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break Ok(()),
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(format!("read uc.mux: {e}")),
+                    Err(e) => break Err(format!("read uc.mux: {e}")),
                 }
-            }
+            };
+            self.mux_in = mux_buf;
+            self.mux_in_off = off;
+            self.mux_read_buf = read_buf;
+            res?;
         }
         if (fds[1].revents & libc::POLLOUT) != 0 {
             while let Some(front) = self.mux_out.front() {
@@ -2880,11 +2949,10 @@ mod tests {
             .extend_from_slice(&pack_host_msg(UC3H_OPEN_URL, 0, b"https://example.org/"));
         sup.process_client_msgs(cid);
         let raw_url_frame = sup.mux_out.pop_front().unwrap();
-        let mut tmp = raw_url_frame;
-        let mf = pop_mux_frame(&mut tmp).unwrap().unwrap();
-        assert_eq!(mf.flags, UC3_MUX_ACTION);
-        assert_eq!(mf.payload[0], UC3_ACTION_OPEN_URL);
-        assert_eq!(&mf.payload[1..], b"https://example.org/");
+        let url_frame = peek_mux_frame(&raw_url_frame).unwrap().unwrap();
+        assert_eq!(url_frame.flags, UC3_MUX_ACTION);
+        assert_eq!(url_frame.payload[0], UC3_ACTION_OPEN_URL);
+        assert_eq!(&url_frame.payload[1..], b"https://example.org/");
 
         let mut ib = vec![1u8, 0, 0, 0, 0, 0, 0, 0, 4, 5];
         ib.extend_from_slice(b"a.pdf1234");
@@ -2895,11 +2963,10 @@ mod tests {
             .extend_from_slice(&pack_host_msg(UC3H_INBOX_PUT, 1, &ib));
         sup.process_client_msgs(cid);
         let raw_ib_frame = sup.mux_out.pop_front().unwrap();
-        let mut tmp2 = raw_ib_frame;
-        let mf2 = pop_mux_frame(&mut tmp2).unwrap().unwrap();
-        assert_eq!(mf2.flags, UC3_MUX_ACTION);
-        assert_eq!(mf2.payload[0], UC3_ACTION_INBOX_PUT);
-        assert_eq!(&mf2.payload[1..], ib.as_slice());
+        let ib_frame = peek_mux_frame(&raw_ib_frame).unwrap().unwrap();
+        assert_eq!(ib_frame.flags, UC3_MUX_ACTION);
+        assert_eq!(ib_frame.payload[0], UC3_ACTION_INBOX_PUT);
+        assert_eq!(&ib_frame.payload[1..], ib.as_slice());
 
         let _ = fs::remove_dir_all(&state_dir);
     }
@@ -3217,5 +3284,71 @@ mod tests {
         let req = sess.out_mux.pop_front().expect("next FBU request must be queued");
         assert_eq!(req[0], RFB_C2S_FB_UPDATE_REQ);
         assert_eq!(req[1], 1, "must request incremental updates, not non-incremental loop");
+    }
+
+    #[test]
+    fn raw_padding_byte_noise_does_not_mark_dirty_or_emit_frame() {
+        let mut sess = running_test_session(64, 64);
+        let mut agg = 0usize;
+        let frame_a = make_raw_full_fbu(64, 64, |x, y| [x as u8, y as u8, 42, 0x00]);
+        sess.feed_rfb_bytes(&frame_a, &mut agg).unwrap();
+        sess.out_uc3.clear();
+        sess.handle_uc3(HostMsg {
+            msg_type: UC3H_PRESENT,
+            flags: 0,
+            payload: 1u32.to_be_bytes().to_vec(),
+        })
+        .unwrap();
+
+        // Only X padding byte[3] differs -> must be treated as unchanged.
+        let frame_b = make_raw_full_fbu(64, 64, |x, y| [x as u8, y as u8, 42, 0x7F]);
+        sess.feed_rfb_bytes(&frame_b, &mut agg).unwrap();
+        assert!(sess.out_uc3.is_empty());
+        assert!(sess.dirty_rects.is_empty());
+        assert_eq!(sess.idle_streak, 1);
+    }
+
+    #[test]
+    fn copyrect_and_16bpp_emit_expected_mac_be_pixels() {
+        let mut sess = running_test_session(64, 64);
+        sess.pixel_depth = 16;
+        let mut agg = 0usize;
+
+        // Top rows: bright red [B=0, G=0, R=255, X=13]; rows >= 4: black.
+        let frame_a = make_raw_full_fbu(64, 64, |_x, y| {
+            if y < 4 {
+                [0x00, 0x00, 0xFF, 0x13]
+            } else {
+                [0x00, 0x00, 0x00, 0x00]
+            }
+        });
+        sess.feed_rfb_bytes(&frame_a, &mut agg).unwrap();
+        let msg16 = sess.out_uc3.pop_front().unwrap();
+        let flags16 = u16::from_be_bytes([msg16[16], msg16[17]]);
+        assert_ne!(flags16 & UC3H_FRAME_DEPTH16, 0);
+        // Header (8) + rev/w/h/flags/rects (12) + rect hdr (8) -> red RGB555 BE = 0x7C00
+        assert_eq!(&msg16[28..30], &[0x7C, 0x00]);
+        sess.handle_uc3(HostMsg {
+            msg_type: UC3H_PRESENT,
+            flags: 0,
+            payload: 1u32.to_be_bytes().to_vec(),
+        })
+        .unwrap();
+
+        // CopyRect from (0,0) 8x4 to (8,10), switching depth to 32bpp.
+        sess.pixel_depth = 32;
+        let mut cp = vec![RFB_S2C_FB_UPDATE, 0, 0, 1];
+        cp.extend_from_slice(&8u16.to_be_bytes());
+        cp.extend_from_slice(&10u16.to_be_bytes());
+        cp.extend_from_slice(&8u16.to_be_bytes());
+        cp.extend_from_slice(&4u16.to_be_bytes());
+        cp.extend_from_slice(&RFB_ENC_COPYRECT.to_be_bytes());
+        cp.extend_from_slice(&0u16.to_be_bytes());
+        cp.extend_from_slice(&0u16.to_be_bytes());
+        sess.feed_rfb_bytes(&cp, &mut agg).unwrap();
+        let msg32 = sess.out_uc3.pop_front().unwrap();
+        let flags32 = u16::from_be_bytes([msg32[16], msg32[17]]);
+        assert_eq!(flags32 & UC3H_FRAME_DEPTH16, 0);
+        assert_eq!(&msg32[28..32], &[0xFF, 0xFF, 0x00, 0x00]);
     }
 }

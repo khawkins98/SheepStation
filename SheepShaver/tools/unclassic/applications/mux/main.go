@@ -50,6 +50,18 @@ type SessionStarter interface {
 	) (pid int, sess Session, err error)
 }
 
+type preframedSessionStarter interface {
+	StartPreframed(
+		ctx context.Context,
+		channelID uint16,
+		epoch uint32,
+		appID string,
+		spec ManifestApp,
+		width, height uint16,
+		emitRFBPreframed func([]byte) error,
+	) (pid int, sess Session, err error)
+}
+
 type channelState struct {
 	activeEpoch  uint32
 	retiredEpoch uint32
@@ -98,25 +110,10 @@ func (s *Supervisor) SetManifestPath(path string) {
 var ErrChannelQuarantined = errors.New("channel cleanup failed; quarantined")
 var ErrAppExitOK = errors.New("app exited cleanly")
 
-func (s *Supervisor) sendFrame(f MuxFrame) error {
-	if len(f.Payload) > MuxMaxPayload {
-		return fmt.Errorf("mux payload too large: %d", len(f.Payload))
-	}
-	need := MuxHeaderLen + len(f.Payload)
-	s.writeMu.Lock()
+func (s *Supervisor) writeAllLocked(pkt []byte) error {
 	if s.portBroken.Load() {
-		s.writeMu.Unlock()
 		return io.ErrClosedPipe
 	}
-	if cap(s.writeBuf) < need {
-		s.writeBuf = make([]byte, need)
-	}
-	pkt := s.writeBuf[:need]
-	binary.BigEndian.PutUint16(pkt[0:2], f.ChannelID)
-	binary.BigEndian.PutUint32(pkt[2:6], f.Epoch)
-	binary.BigEndian.PutUint16(pkt[6:8], f.Flags)
-	binary.BigEndian.PutUint32(pkt[8:12], uint32(len(f.Payload)))
-	copy(pkt[MuxHeaderLen:], f.Payload)
 	var err error
 	for len(pkt) > 0 {
 		var n int
@@ -134,16 +131,60 @@ func (s *Supervisor) sendFrame(f MuxFrame) error {
 		s.writeFailed.Store(true)
 		s.portBroken.Store(true)
 	}
-	s.writeMu.Unlock()
-	if err != nil {
-		_ = s.port.Close()
-		s.mu.Lock()
-		cancel := s.cancelRun
-		s.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
+	return err
+}
+
+func (s *Supervisor) finalizeWriteErr(err error) {
+	if err == nil || errors.Is(err, io.ErrClosedPipe) {
+		return
 	}
+	_ = s.port.Close()
+	s.mu.Lock()
+	cancel := s.cancelRun
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func packMuxHeader(hdr []byte, channelID uint16, epoch uint32, flags uint16, payloadLen int) {
+	binary.BigEndian.PutUint16(hdr[0:2], channelID)
+	binary.BigEndian.PutUint32(hdr[2:6], epoch)
+	binary.BigEndian.PutUint16(hdr[6:8], flags)
+	binary.BigEndian.PutUint32(hdr[8:12], uint32(payloadLen))
+}
+
+func (s *Supervisor) sendFrame(f MuxFrame) error {
+	if len(f.Payload) > MuxMaxPayload {
+		return fmt.Errorf("mux payload too large: %d", len(f.Payload))
+	}
+	need := MuxHeaderLen + len(f.Payload)
+	s.writeMu.Lock()
+	if s.portBroken.Load() {
+		s.writeMu.Unlock()
+		return io.ErrClosedPipe
+	}
+	if cap(s.writeBuf) < need {
+		s.writeBuf = make([]byte, need)
+	}
+	pkt := s.writeBuf[:need]
+	packMuxHeader(pkt[0:MuxHeaderLen], f.ChannelID, f.Epoch, f.Flags, len(f.Payload))
+	copy(pkt[MuxHeaderLen:], f.Payload)
+	err := s.writeAllLocked(pkt)
+	s.writeMu.Unlock()
+	s.finalizeWriteErr(err)
+	return err
+}
+
+func (s *Supervisor) sendPreframed(channelID uint16, epoch uint32, flags uint16, pkt []byte) error {
+	if len(pkt) < MuxHeaderLen || len(pkt)-MuxHeaderLen > MuxMaxPayload {
+		return fmt.Errorf("mux packet payload invalid size: %d", len(pkt)-MuxHeaderLen)
+	}
+	packMuxHeader(pkt[0:MuxHeaderLen], channelID, epoch, flags, len(pkt)-MuxHeaderLen)
+	s.writeMu.Lock()
+	err := s.writeAllLocked(pkt)
+	s.writeMu.Unlock()
+	s.finalizeWriteErr(err)
 	return err
 }
 
@@ -366,7 +407,14 @@ func (s *Supervisor) runSession(
 	preReadyBytes := 0
 	const maxPreReadyBytes = 256 * 1024
 
-	emitRFB := func(chunk []byte) error {
+	forwardRFB := func(data []byte, preframed bool) error {
+		payload := data
+		if preframed {
+			if len(data) < MuxHeaderLen {
+				return errors.New("preframed mux packet shorter than header")
+			}
+			payload = data[MuxHeaderLen:]
+		}
 		s.mu.Lock()
 		st := s.channels[ch]
 		valid := st != nil && st.activeEpoch == epoch && st.retiredEpoch < epoch && !st.closing
@@ -378,24 +426,40 @@ func (s *Supervisor) runSession(
 		readyMu.Lock()
 		defer readyMu.Unlock()
 		if !ready {
-			if preReadyBytes+len(chunk) > maxPreReadyBytes {
+			if preReadyBytes+len(payload) > maxPreReadyBytes {
 				return errors.New("pre-ready RFB buffer overflow")
 			}
-			cp := make([]byte, len(chunk))
-			copy(cp, chunk)
+			cp := make([]byte, len(payload))
+			copy(cp, payload)
 			preReady = append(preReady, cp)
 			preReadyBytes += len(cp)
 			return nil
+		}
+		if preframed {
+			return s.sendPreframed(ch, epoch, FlagData, data)
 		}
 		return s.sendFrame(MuxFrame{
 			ChannelID: ch,
 			Epoch:     epoch,
 			Flags:     FlagData,
-			Payload:   chunk,
+			Payload:   payload,
 		})
 	}
 
-	pid, sess, err := s.starter.Start(ctx, ch, epoch, appID, spec, w, h, emitRFB)
+	var (
+		pid  int
+		sess Session
+		err  error
+	)
+	if pf, ok := s.starter.(preframedSessionStarter); ok {
+		pid, sess, err = pf.StartPreframed(ctx, ch, epoch, appID, spec, w, h, func(pkt []byte) error {
+			return forwardRFB(pkt, true)
+		})
+	} else {
+		pid, sess, err = s.starter.Start(ctx, ch, epoch, appID, spec, w, h, func(chunk []byte) error {
+			return forwardRFB(chunk, false)
+		})
+	}
 	if err != nil {
 		s.retireSession(ch, epoch, nil, nil, true, err.Error(), errors.Is(err, ErrChannelQuarantined), false)
 		return
@@ -1054,6 +1118,31 @@ func (ls *linuxStarter) Start(
 	width, height uint16,
 	emitRFB func([]byte) error,
 ) (int, Session, error) {
+	return ls.startSession(ctx, channelID, epoch, appID, spec, width, height, emitRFB, false)
+}
+
+func (ls *linuxStarter) StartPreframed(
+	ctx context.Context,
+	channelID uint16,
+	epoch uint32,
+	appID string,
+	spec ManifestApp,
+	width, height uint16,
+	emitRFBPreframed func([]byte) error,
+) (int, Session, error) {
+	return ls.startSession(ctx, channelID, epoch, appID, spec, width, height, emitRFBPreframed, true)
+}
+
+func (ls *linuxStarter) startSession(
+	ctx context.Context,
+	channelID uint16,
+	epoch uint32,
+	appID string,
+	spec ManifestApp,
+	width, height uint16,
+	emitRFB func([]byte) error,
+	preframed bool,
+) (int, Session, error) {
 	if os.Geteuid() != 0 {
 		return 0, nil, errors.New("uc-mux must run as root to isolate per-session UIDs")
 	}
@@ -1334,11 +1423,15 @@ func (ls *linuxStarter) Start(
 	sess.readerWG.Add(1)
 	go func() {
 		defer sess.readerWG.Done()
-		buf := make([]byte, 64*1024)
+		buf := make([]byte, MuxHeaderLen+256*1024)
 		for {
-			n, err := rfbConn.Read(buf)
+			n, err := rfbConn.Read(buf[MuxHeaderLen:])
 			if n > 0 {
-				if werr := emitRFB(buf[:n]); werr != nil {
+				chunk := buf[MuxHeaderLen : MuxHeaderLen+n]
+				if preframed {
+					chunk = buf[:MuxHeaderLen+n]
+				}
+				if werr := emitRFB(chunk); werr != nil {
 					break
 				}
 			}

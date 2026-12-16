@@ -1187,3 +1187,108 @@ func TestWayvncArgsDefaultsAndClamps(t *testing.T) {
 		t.Fatalf("expected UC_MAX_FPS=45, got %v", envFPS)
 	}
 }
+
+type preframedHookStarter struct {
+	hookStarter
+	onStartPreframed func(ctx context.Context, ch uint16, epoch uint32, emit func([]byte) error) (int, Session, error)
+}
+
+func (p *preframedHookStarter) StartPreframed(
+	ctx context.Context,
+	ch uint16,
+	epoch uint32,
+	_ string,
+	_ ManifestApp,
+	_, _ uint16,
+	emit func([]byte) error,
+) (int, Session, error) {
+	return p.onStartPreframed(ctx, ch, epoch, emit)
+}
+
+func TestSendPreframedAndSupervisorForwarding(t *testing.T) {
+	hostConn, muxConn := net.Pipe()
+	defer hostConn.Close()
+	defer muxConn.Close()
+
+	manifest, err := ParseManifest([]byte(`{
+		"apps": {"firefox": {"executable": "/usr/bin/firefox"}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	preSent := make(chan struct{})
+	sendLive := make(chan struct{})
+	sentDone := make(chan error, 1)
+	starter := &preframedHookStarter{
+		onStartPreframed: func(ctx context.Context, ch uint16, epoch uint32, emit func([]byte) error) (int, Session, error) {
+			sess := &fakeSession{doneCh: make(chan error, 1)}
+			// 1. Pre-ready preframed chunk must buffer cleanly without writing header bytes to wire.
+			pkt1 := make([]byte, MuxHeaderLen+5)
+			copy(pkt1[MuxHeaderLen:], "early")
+			if err := emit(pkt1); err != nil {
+				return 0, nil, err
+			}
+			close(preSent)
+			go func() {
+				<-sendLive
+				pkt2 := make([]byte, MuxHeaderLen+4)
+				copy(pkt2[MuxHeaderLen:], "live")
+				sentDone <- emit(pkt2)
+			}()
+			return 42, sess, nil
+		},
+	}
+
+	sup := NewSupervisor(muxConn, manifest, starter)
+	if err := sup.sendPreframed(1, 1, FlagData, make([]byte, MuxHeaderLen-1)); err == nil {
+		t.Fatalf("expected error on packet shorter than header")
+	}
+	if err := sup.sendPreframed(1, 1, FlagData, make([]byte, MuxHeaderLen+MuxMaxPayload+1)); err == nil {
+		t.Fatalf("expected error on oversized preframed packet")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		if err := sup.SendHello(0, 9, "22222222-3333-4444-5555-666666666666"); err != nil {
+			done <- err
+			return
+		}
+		done <- sup.Run(ctx)
+	}()
+
+	hello, err := ReadMuxFrame(hostConn)
+	if err != nil || hello.Flags != FlagHello {
+		t.Fatalf("expected HELLO, got %+v err=%v", hello, err)
+	}
+	if err := WriteMuxFrame(hostConn, MuxFrame{
+		ChannelID: 1, Epoch: 1, Flags: FlagOpen, Payload: []byte("firefox\x0064x64"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-preSent
+	readyF, err := ReadMuxFrame(hostConn)
+	if err != nil || readyF.Flags != FlagReady {
+		t.Fatalf("expected READY, got %+v err=%v", readyF, err)
+	}
+	earlyF, err := ReadMuxFrame(hostConn)
+	if err != nil || earlyF.Flags != FlagData || string(earlyF.Payload) != "early" {
+		t.Fatalf("expected pre-ready data 'early', got %+v err=%v", earlyF, err)
+	}
+	close(sendLive)
+	liveF, err := ReadMuxFrame(hostConn)
+	if err != nil || liveF.Flags != FlagData || string(liveF.Payload) != "live" || liveF.Epoch != 1 {
+		t.Fatalf("expected live data 'live', got %+v err=%v", liveF, err)
+	}
+	if err := <-sentDone; err != nil {
+		t.Fatalf("emit live preframed failed: %v", err)
+	}
+
+	cancel()
+	hostConn.Close()
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatalf("supervisor exited with error: %v", err)
+	}
+}

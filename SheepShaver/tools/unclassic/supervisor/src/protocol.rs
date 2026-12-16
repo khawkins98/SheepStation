@@ -215,7 +215,15 @@ fn pop_framed_msg(
     }))
 }
 
-pub fn pop_mux_frame(buf: &mut Vec<u8>) -> Result<Option<MuxFrame>, ProtocolError> {
+pub struct MuxFrameRef<'a> {
+    pub channel_id: u16,
+    pub epoch: u32,
+    pub flags: u16,
+    pub payload: &'a [u8],
+    pub total_len: usize,
+}
+
+pub fn peek_mux_frame(buf: &[u8]) -> Result<Option<MuxFrameRef<'_>>, ProtocolError> {
     if buf.len() < UC3_MUX_HDR_LEN {
         return Ok(None);
     }
@@ -226,16 +234,16 @@ pub fn pop_mux_frame(buf: &mut Vec<u8>) -> Result<Option<MuxFrame>, ProtocolErro
     if len > UC3_MUX_MAX_PAYLOAD {
         return Err(ProtocolError("uc.mux payload exceeds 1 MiB limit"));
     }
-    if buf.len() < UC3_MUX_HDR_LEN + len {
+    let total_len = UC3_MUX_HDR_LEN + len;
+    if buf.len() < total_len {
         return Ok(None);
     }
-    let payload = buf[UC3_MUX_HDR_LEN..UC3_MUX_HDR_LEN + len].to_vec();
-    buf.drain(..UC3_MUX_HDR_LEN + len);
-    Ok(Some(MuxFrame {
+    Ok(Some(MuxFrameRef {
         channel_id,
         epoch,
         flags,
-        payload,
+        payload: &buf[UC3_MUX_HDR_LEN..total_len],
+        total_len,
     }))
 }
 

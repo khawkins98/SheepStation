@@ -175,6 +175,7 @@ class UnclassicSessions {
     };
 
     Slot slots[UC3_MAX_SESSIONS];
+    mutable std::vector<uint32_t> scratch_peer_pages_;
     uint32_t serial = 0;
     uint32_t owner_session = 0;
     uint32_t owner_gen = 0;
@@ -1079,8 +1080,7 @@ class UnclassicSessions {
         }
         const size_t rect_table_off = off;
 
-        std::vector<uint32_t> peer_pages;
-        collectLivePeerPages(s.id, peer_pages);
+        collectLivePeerPages(s.id, scratch_peer_pages_);
 
         // Prepare per-frame guest page cache over [s.buf_addr, s.buf_addr + s.buf_len).
         const uint32_t base_va_page = s.buf_addr & ~uint32_t(kPageSize - 1);
@@ -1098,9 +1098,8 @@ class UnclassicSessions {
         }
         const uint32_t cache_seq = s.page_cache_seq;
 
-        auto validateAndCacheChunk = [&](uint32_t cur, uint32_t chunk) -> uint16_t {
+        auto validateAndCachePage = [&](size_t idx) -> uint16_t {
             if (!mem_ops.access_ex) return UC3_ERR_INVALID_BUFFER;
-            const size_t idx = size_t((cur - base_va_page) >> 12);
             if (idx >= num_buf_pages) return UC3_ERR_INVALID_BUFFER;
             Slot::CachedPage &ce = s.page_cache[idx];
             if (ce.valid_seq == cache_seq) return UC3_ERR_NONE;
@@ -1114,12 +1113,23 @@ class UnclassicSessions {
             uint32_t backing_pa = 0;
             uint8_t *ptr = resolveGuestChunk(page_start, page_span, true, &err, &backing_pa);
             if (!ptr) return err;
-            if (containsPage(&peer_pages, backing_pa >> 12)) return UC3_ERR_INVALID_BUFFER;
-            if (cur < page_start || cur + chunk > page_end) return UC3_ERR_INVALID_BUFFER;
+            if (containsPage(&scratch_peer_pages_, backing_pa >> 12)) return UC3_ERR_INVALID_BUFFER;
             ce.valid_seq = cache_seq;
             ce.host_start = ptr;
             ce.va_start = page_start;
             ce.pa_page = backing_pa & ~uint32_t(kPageSize - 1);
+            return UC3_ERR_NONE;
+        };
+
+        auto validateAndCacheChunk = [&](uint32_t cur, uint32_t chunk) -> uint16_t {
+            const size_t idx = size_t((cur - base_va_page) >> 12);
+            const uint16_t err = validateAndCachePage(idx);
+            if (err != UC3_ERR_NONE) return err;
+            const Slot::CachedPage &ce = s.page_cache[idx];
+            if (cur < ce.va_start || uint64_t(cur) + chunk > uint64_t(ce.va_start) + kPageSize ||
+                uint64_t(cur) + chunk > buf_end_va) {
+                return UC3_ERR_INVALID_BUFFER;
+            }
             return UC3_ERR_NONE;
         };
 
@@ -1138,20 +1148,35 @@ class UnclassicSessions {
             if (line_bytes64 > s.row_bytes || (!is_shm && off + rect_bytes64 > plen_pkt))
                 return UC3_ERR_INVALID_ARG;
             const uint32_t line_bytes = uint32_t(line_bytes64);
-            for (uint16_t row = 0; row < h; ++row) {
-                const uint64_t row_off = uint64_t(y + row) * s.row_bytes + uint64_t(x) * bpp;
-                if (row_off + line_bytes > s.buf_len ||
-                    uint64_t(s.buf_addr) + row_off + line_bytes > 0x100000000ULL)
-                    return UC3_ERR_INVALID_BUFFER;
-                uint32_t cur = s.buf_addr + uint32_t(row_off);
-                uint32_t rem = line_bytes;
-                while (rem > 0) {
-                    const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
-                    const uint32_t chunk = rem < page_rem ? rem : page_rem;
-                    const uint16_t err = validateAndCacheChunk(cur, chunk);
+            const uint64_t first_row_off = uint64_t(y) * s.row_bytes + uint64_t(x) * bpp;
+            const uint64_t last_row_off = uint64_t(y + h - 1) * s.row_bytes + uint64_t(x) * bpp;
+            if (last_row_off + line_bytes > s.buf_len ||
+                uint64_t(s.buf_addr) + last_row_off + line_bytes > 0x100000000ULL) {
+                return UC3_ERR_INVALID_BUFFER;
+            }
+            if (h == 1 || (uint64_t(s.row_bytes) - line_bytes) < kPageSize) {
+                // Stride gap < 4 KiB: no page can sit untouched between scanlines.
+                const uint32_t first_va = s.buf_addr + uint32_t(first_row_off);
+                const uint32_t last_va = s.buf_addr + uint32_t(last_row_off) + line_bytes - 1u;
+                const size_t first_idx = size_t((first_va - base_va_page) >> 12);
+                const size_t last_idx = size_t((last_va - base_va_page) >> 12);
+                for (size_t idx = first_idx; idx <= last_idx; ++idx) {
+                    const uint16_t err = validateAndCachePage(idx);
                     if (err != UC3_ERR_NONE) return err;
-                    cur += chunk;
-                    rem -= chunk;
+                }
+            } else {
+                for (uint16_t row = 0; row < h; ++row) {
+                    const uint64_t row_off = uint64_t(y + row) * s.row_bytes + uint64_t(x) * bpp;
+                    uint32_t cur = s.buf_addr + uint32_t(row_off);
+                    uint32_t rem = line_bytes;
+                    while (rem > 0) {
+                        const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
+                        const uint32_t chunk = rem < page_rem ? rem : page_rem;
+                        const uint16_t err = validateAndCacheChunk(cur, chunk);
+                        if (err != UC3_ERR_NONE) return err;
+                        cur += chunk;
+                        rem -= chunk;
+                    }
                 }
             }
             if (!is_shm) {
@@ -1182,15 +1207,13 @@ class UnclassicSessions {
             const uint16_t h = uc3_get_be16(pp + off + 6);
             off += 8;
             const uint32_t line_bytes = uint32_t(w) * bpp;
-            for (uint16_t row = 0; row < h; ++row) {
-                const uint32_t dst_addr =
-                    s.buf_addr + uint32_t(y + row) * s.row_bytes + uint32_t(x) * bpp;
-                const uint8_t *src_line =
-                    is_shm ? (s.shm_ptr + (size_t(y + row) * shm_stride) + size_t(x) * bpp)
+            if (line_bytes == s.row_bytes && (!is_shm || line_bytes == shm_stride)) {
+                const uint32_t total_bytes = uint32_t(uint64_t(line_bytes) * h);
+                uint32_t cur = s.buf_addr + uint32_t(uint64_t(y) * s.row_bytes + uint64_t(x) * bpp);
+                const uint8_t *src_cur =
+                    is_shm ? (s.shm_ptr + (size_t(y) * shm_stride) + size_t(x) * bpp)
                            : (pp + off);
-                uint32_t cur = dst_addr;
-                uint32_t rem = line_bytes;
-                const uint8_t *src_cur = src_line;
+                uint32_t rem = total_bytes;
                 while (rem > 0) {
                     const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
                     const uint32_t chunk = rem < page_rem ? rem : page_rem;
@@ -1205,11 +1228,41 @@ class UnclassicSessions {
                     rem -= chunk;
                 }
                 if (!is_shm) {
-                    off += line_bytes;
+                    off += total_bytes;
                 }
-                written_bytes += line_bytes;
-                s.frame_bytes += line_bytes;
-                total_frame_bytes_ += line_bytes;
+                written_bytes += total_bytes;
+                s.frame_bytes += total_bytes;
+                total_frame_bytes_ += total_bytes;
+            } else {
+                for (uint16_t row = 0; row < h; ++row) {
+                    const uint32_t dst_addr =
+                        s.buf_addr + uint32_t(y + row) * s.row_bytes + uint32_t(x) * bpp;
+                    const uint8_t *src_line =
+                        is_shm ? (s.shm_ptr + (size_t(y + row) * shm_stride) + size_t(x) * bpp)
+                               : (pp + off);
+                    uint32_t cur = dst_addr;
+                    uint32_t rem = line_bytes;
+                    const uint8_t *src_cur = src_line;
+                    while (rem > 0) {
+                        const uint32_t page_rem = uint32_t(kPageSize) - (cur & uint32_t(kPageSize - 1));
+                        const uint32_t chunk = rem < page_rem ? rem : page_rem;
+                        const Slot::CachedPage &ce = s.page_cache[size_t((cur - base_va_page) >> 12)];
+                        uint8_t *dst_ptr = ce.host_start + (cur - ce.va_start);
+                        if (track_write) {
+                            write_stats.record(cur, ce.pa_page | (cur & uint32_t(kPageSize - 1)), chunk, rs);
+                        }
+                        memcpy(dst_ptr, src_cur, chunk);
+                        cur += chunk;
+                        src_cur += chunk;
+                        rem -= chunk;
+                    }
+                    if (!is_shm) {
+                        off += line_bytes;
+                    }
+                    written_bytes += line_bytes;
+                    s.frame_bytes += line_bytes;
+                    total_frame_bytes_ += line_bytes;
+                }
             }
             if (x < min_x) min_x = x;
             if (y < min_y) min_y = y;

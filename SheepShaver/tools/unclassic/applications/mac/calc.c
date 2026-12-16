@@ -1172,10 +1172,11 @@ int main(void)
 
     while (!quit) {
         EventRecord e;
-        UInt32 nowTick = TickCount();
-        int streaming = (lastFrameTick != 0u && (nowTick - lastFrameTick) < 15u);
+        /* WaitNextEvent returns immediately on queued updateEvt/input events;
+         * only nullEvent sleeps. Cap active polling to 1 tick (60 Hz) unless
+         * tracking a live mouse drag so 30 fps streaming never busy-spins JIT CPU. */
         UInt32 sleepTicks = (session.attached && !paused)
-                                ? ((mouseDownInImage || streaming) ? 0u : 1u)
+                                ? (mouseDownInImage ? 0u : 1u)
                                 : 12u;
         if (WaitNextEvent(everyEvent, &e, sleepTicks, NULL)) {
             switch (e.what) {
