@@ -872,6 +872,11 @@ def _is_lease_exiting(process: dict[str, object]) -> bool:
     )
 
 
+def _is_exiting_comm(process: dict[str, object], binary: Path) -> bool:
+    """macOS kernel parenthesizes exiting process comm as ``(<basename>)`` before Z/reap."""
+    return str(process.get("command", "")).strip() == f"({binary.name})"
+
+
 def _lease_binary_matches(process: dict[str, object], binary: Path) -> bool:
     command = str(process.get("command", "")).strip()
     if not command:
@@ -973,16 +978,18 @@ def lifecycle_lease_identity(
     ):
         if not _is_descendant(wrapper_pid, invocation_pid, processes):
             raise LifecycleLeaseError("slot lease exiting wrapper left its pinned process tree")
+    emulator_exiting = emulator is not None and (
+        _is_lease_exiting(emulator) or _is_exiting_comm(emulator, expected_binary)
+    )
     if (
-        emulator is not None
-        and _is_lease_exiting(emulator)
+        emulator_exiting
         and not str(emulator.get("stat", "")).startswith("Z")
     ):
         if wrapper is None or not _is_descendant(emulator_pid, wrapper_pid, processes):
             raise LifecycleLeaseError("slot lease exiting emulator left its pinned process tree")
     if wrapper is not None and _is_lease_exiting(wrapper):
         wrapper = None
-    if emulator is not None and _is_lease_exiting(emulator):
+    if emulator_exiting:
         emulator = None
     if wrapper is None or emulator is None:
         if require_live or wrapper is not None or emulator is not None:

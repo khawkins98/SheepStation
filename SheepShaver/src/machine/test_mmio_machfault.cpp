@@ -173,9 +173,7 @@ static int set_colliders(uint32_t *target, uint32_t **out, int n)
 
 static void test_site_counting_3174(void)
 {
-	static const MMIODevice ata = { "ata-fake", 0, fake_read, fake_write, 0 };
-	CHECK(MMIOBusRegister(ATA_FAKE_BASE, 0x1000, MMIO_TRAPPED, &ata));
-	MMIOBusActivate();
+	CHECK(mmio_bus_active);
 
 	// (1) Threshold kept: 7 cold writes, the 8th fault patches.
 	MMIOMachFaultSetSitePolicy(true);
@@ -509,7 +507,9 @@ int main()
 	CHECK(!MMIOHostFaultGuestAddress(phys + DEV_BASE, phys,
 	        phys, logical, emu, NULL));
 	static const MMIODevice dev = { "scc-fake", 0, fake_read, fake_write, 0 };
+	static const MMIODevice ata = { "ata-fake", 0, fake_read, fake_write, 0 };
 	CHECK(MMIOBusRegister(DEV_BASE, 0x1000, MMIO_TRAPPED, &dev));
+	CHECK(MMIOBusRegister(ATA_FAKE_BASE, 0x1000, MMIO_TRAPPED, &ata));
 	MMIOBusActivate();
 	CHECK(mmio_bus_active);
 

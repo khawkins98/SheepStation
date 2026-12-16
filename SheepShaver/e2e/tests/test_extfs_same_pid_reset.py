@@ -386,6 +386,8 @@ struct ResetSaveTrace {{
 static ResetSaveTrace save_trace;
 static unsigned reset_open_handles_calls = 0;
 static void ss_extfs_reset_open_handles(void) {{ ++reset_open_handles_calls; }}
+static unsigned handle_table_reset_calls = 0;
+static void extfs_handle_table_reset(void) {{ ++handle_table_reset_calls; g_mount_open_handles.clear(); g_open_fcb_mount.clear(); ss_extfs_reset_open_handles(); }}
 static unsigned index_clear_calls = 0;
 static bool last_index_clear_keep_roots = false;
 static void extfs_index_clear(bool keep_roots) {{

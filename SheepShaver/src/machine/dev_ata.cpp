@@ -1916,6 +1916,20 @@ static void exec_command(AtaDevice *d, uint8_t cmd)
 			return;
 		}
 	}
+	// ATA-1..ATA-4 RECALIBRATE (0x10..0x1F; low nibble is legacy step rate):
+	// Mac OS 9 Apple System Profiler issues 0x10 during ATA probing; QEMU
+	// hw/ide/core.c maps 0x10..0x1F to cmd_nop on HD (aborted on ATAPI).
+	// Accepting on register-delivered disk avoids aborts and raises INTRQ.
+	if ((cmd & 0xF0u) == ATA_CMD_RECALIBRATE) {
+		d->cur_cmd = 0;
+		d->is_write_xfer = 0;
+		d->data_len = d->data_idx = 0;
+		d->error = 0;
+		d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ | ATA_SR_ERR)) |
+		                      ATA_SR_DRDY | ATA_SR_DSC);
+		signal_irq(d);
+		return;
+	}
 	switch (cmd) {
 	case ATA_CMD_IDENTIFY:
 		d->identify_cmds++;

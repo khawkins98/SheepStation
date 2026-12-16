@@ -1339,6 +1339,24 @@ gates_build_config_preflight() {
     return 0
 }
 
+# Clear gates.sh's own runner knobs when invoking release-baseline e2e targets
+# so forcing local CI parity (NS_GATES_RUN_CI_STEPS=1) or lock/QoS tuning
+# does not trip sheeplib/baseline.py's ambient NS_* refusal (#1237).
+# Deliberately leaves NS_BOOT_ADMITTED and NS_GATES_SKIP_HOST_LOCK untouched.
+gates_run_clean_e2e_make() {
+    env \
+        -u NS_GATES_RUN_CI_STEPS \
+        -u NS_GATES_LOCK_MODE \
+        -u NS_GATES_LOCK_NOTICE \
+        -u NS_GATES_LOCK_ROOT \
+        -u NS_GATES_LOCK_WAIT \
+        -u NS_GATES_PRELOCK_PREFLIGHT \
+        -u NS_GATES_QOS \
+        -u NS_GATES_SHARED_MAX \
+        -u NS_GATES_TOOL_JOBS \
+        make -C "$NS_DIR" "$@"
+}
+
 # run_gate <name> <detail-extractor: metric|pytest|machine|portable|build|none> <cmd...>
 run_gate() {
     local name="$1" extractor="$2"; shift 2
@@ -2207,10 +2225,10 @@ EOF
         OPTIONAL_UNMEASURED="e2e-oldworld (OldWorld assets absent: ${_oldworld_missing})"
     else
         _oldworld_gate=(run_gate "e2e-oldworld (paravirtual OldWorld smoke)" none
-                        make -C "$NS_DIR" e2e-oldworld)
+                        gates_run_clean_e2e_make e2e-oldworld)
     fi
     run_gate "e2e (Mac OS 9.2.2 NewWorld lifecycle)" none \
-        make -C "$NS_DIR" e2e \
+        gates_run_clean_e2e_make e2e \
      && { [[ -z "${OPTIONAL_UNMEASURED:-}" ]] || gates_record_oldworld_unmeasured "$_oldworld_missing"; } \
      && "${_oldworld_gate[@]}" \
      && run_gate "product smoke prerequisites" availability gates_product_smoke_prereqs \

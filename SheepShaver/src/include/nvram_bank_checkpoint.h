@@ -20,8 +20,7 @@ public:
     // Borrow the actual WAVE1 allocation [ff000000,2^32), CPU stopped.
     // Only the aligned bank page is protected. No historical-board/CPU-map proof.
     bool bind_wave1(void *host,uint32_t size,unsigned host_page_size);
-    // Teardown only, CPU/device users stopped; registration must still be last.
-    // Removes only this sparse registration, restores RW. No later guest resume.
+    // Disarms the reserved sparse MMIO slot and restores RW protection.
     bool unbind_wave1();
     // Stop new callbacks, drain latest completed image, report actual Store result.
     // A future orderly quit/Restart caller MUST require true before exit 0/75
@@ -34,6 +33,9 @@ public:
 private:
     struct Impl; std::unique_ptr<Impl> p_;
 };
+// Pre-reserve the static sparse MMIO slot [0xff004000, 0xff008000) at cold
+// startup before MMIOBusActivate().
+bool bank_checkpoint_reserve_mmio();
 // Lifecycle consumer only (CPU unwound/stopped); inert unless explicitly bound.
 // false forbids successful Restart/exit75. Reset hook restores borrowed protection.
 bool bank_checkpoint_drain_for_exit();

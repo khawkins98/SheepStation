@@ -78,10 +78,17 @@ extern void extfs_set_dates(const char *path, uint32_t cr_date, uint32_t mod_dat
 extern int64_t get_rfork_size(const char *path);
 extern int open_rfork(const char *path, int flag);
 extern void close_rfork(const char *path, int fd);
+extern void get_finfo_at(int parent_fd, const char *leaf, uint32 finfo, uint32 fxinfo, bool is_dir);
+extern void set_finfo_at(int parent_fd, const char *leaf, uint32 finfo, uint32 fxinfo, bool is_dir);
+extern void extfs_set_dates_at(int parent_fd, const char *leaf, uint32_t cr_date, uint32_t mod_date);
+extern int64_t get_rfork_size_at(int parent_fd, const char *leaf);
+extern int open_rfork_at(int parent_fd, const char *leaf, int flag);
 extern ssize_t extfs_read(int fd, void *buffer, size_t length);
 extern ssize_t extfs_write(int fd, void *buffer, size_t length);
 extern bool extfs_remove(const char *path);
+extern bool extfs_remove_at(int parent_fd, const char *leaf);
 extern bool extfs_rename(const char *old_path, const char *new_path);
+extern bool extfs_rename_at(int old_parent_fd, const char *old_leaf, int new_parent_fd, const char *new_leaf);
 extern const char *host_encoding_to_macroman(const char *filename); // What if the guest OS is using MacJapanese or MacArabic? Oh well...
 extern const char *macroman_to_host_encoding(const char *filename); // What if the guest OS is using MacJapanese or MacArabic? Oh well...
 

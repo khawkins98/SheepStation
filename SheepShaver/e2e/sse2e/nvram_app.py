@@ -15,7 +15,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from sse2e import hilite, newworld, ports, session, siliconsheep, system_alert
+from sse2e import hilite, menus, newworld, rpc, session, siliconsheep, system_alert
+from sse2e.console_frame import RpcConsole
 from sse2e.nvram_lane import Monitor
 from sse2e import nvram_storage as storage
 from sse2e.session import _launch_home
@@ -23,7 +24,7 @@ from sse2e.session import _launch_home
 
 def app_restart_proof(old_log: str, verdict: dict, old_dir: Path) -> dict:
     """The slot's own typed exit record, not app stdout or a synthesized token."""
-    return {"guest_reset": hilite.RESET_ACK in old_log,
+    return {"guest_reset": session._has_reset_ack(old_log),
             "slot_exit_75": (verdict.get("schema") == "ss-slot-verdict/1"
                              and verdict.get("boot_log") == str(old_dir / "boot.log")
                              and verdict.get("exit") == "75")}
@@ -34,8 +35,8 @@ def app_same_pid_restart_proof(full_text: str, gen0_offset: int, gen1_offset: in
     gen0_text = full_text[gen0_offset:gen1_offset]
     gen1_text = full_text[gen1_offset:]
     return {
-        "guest_reset": hilite.RESET_ACK in gen0_text,
-        "in_process_unwind": hilite.CUDA_UNWIND in gen0_text,
+        "guest_reset": session._has_reset_ack(gen0_text),
+        "in_process_unwind": session._find_reset_unwind(gen0_text) is not None,
         "same_boot_log": initial_log.resolve() == current_log.resolve(),
         "same_pid_live": is_alive,
         "post_reset_ready": hilite.READY in gen1_text and hilite.SYSV_922 in gen1_text,
@@ -173,6 +174,8 @@ def app_result_judge(base_judge, *, alert_mode: str = system_alert.DEFAULT_MODE)
 
 
 class AppRun(hilite.Run):
+    _wait_wrapper_before_term = True
+
     def __init__(self, *args, adapter, profile,
                  alert_mode: str = system_alert.DEFAULT_MODE, **kwargs):
         _validate_alert_mode(alert_mode)
@@ -197,6 +200,37 @@ class AppRun(hilite.Run):
         self.result["launches"].append({"ordinal": ordinal,
             "command": self.adapter.command("launch", "--id", self.vm_id), "overlays": overlays})
         self.await_ready(ordinal, launch_timeout=self.args.launch_timeout)
+
+    def _open_console(self, boot_log: Path):
+        listen_prefix = "[RPC] C2.0 server listening at "
+        deadline = time.monotonic() + 10.0
+        socket_path: Path | None = None
+        while True:
+            text = (
+                self.guard.read_text(boot_log, require_live=self.alive())
+                if self.guard
+                else boot_log.read_text(errors="replace")
+            )
+            count = text.count(listen_prefix)
+            if count > 1:
+                raise hilite.HarnessRefusal(
+                    f"expected at most 1 RPC listener in {boot_log}, found {count}"
+                )
+            if count == 1:
+                socket_path = rpc.socket_path_from_log(text)
+                if socket_path is not None:
+                    break
+            if not self.alive() or time.monotonic() >= deadline:
+                raise hilite.HarnessRefusal(
+                    f"no unique RPC listener announced in {boot_log}"
+                )
+            time.sleep(0.2)
+        client = rpc.RpcClient.connect(socket_path, timeout=20.0)
+        try:
+            return RpcConsole(client, owns_rpc=True)
+        except BaseException:
+            client.close()
+            raise
 
     def open_appearance(self):
         self._appearance_opened = True
@@ -237,6 +271,65 @@ class AppRun(hilite.Run):
                                                  include_app_log=not self._appearance_opened)
                 self._record_alert_report(ordinal, self.boot_log, report)
 
+    def _special_select_kwargs(self, item_label: str) -> dict:
+        snap = getattr(self, "snapshot_cache", None)
+        if snap is None or not hasattr(self.vnc, "held_menu_review_select"):
+            return {}
+        special_menu = snap.menu_bar.menu("Special") if snap.menu_bar is not None else None
+        menu_x = (
+            (special_menu.left + special_menu.title_right) // 2
+            if (
+                special_menu is not None
+                and special_menu.left is not None
+                and special_menu.title_right is not None
+                and special_menu.title_right > special_menu.left
+            )
+            else 247
+        )
+        bar_height = (
+            snap.menu_bar.height
+            if snap.menu_bar is not None and snap.menu_bar.height and snap.menu_bar.height > 0
+            else 20
+        )
+        screen = snap.raw.get("screen") if isinstance(snap.raw, dict) else None
+        guest_size = (
+            (screen["width"], screen["height"])
+            if isinstance(screen, dict)
+            and isinstance(screen.get("width"), int)
+            and isinstance(screen.get("height"), int)
+            and screen["width"] > 0
+            and screen["height"] > 0
+            else None
+        )
+
+        def _lower_edge_review(path, menu, item):
+            left, top, right, bottom = menus.locate_menu_item_bounds(
+                path, menu, item, bar_height=bar_height, guest_size=guest_size,
+            )
+            return (left, max(top + 1, bottom - 1), right, max(top + 2, bottom + 1))
+
+        def _select() -> str:
+            try:
+                menus.select_menu(
+                    None,
+                    "Special",
+                    item_label,
+                    vnc=self.vnc,
+                    snapshot=snap,
+                    allow_shortcut=False,
+                    settle=2.5,
+                    review=_lower_edge_review,
+                )
+                return "done"
+            except menus.MenuSelectionError as exc:
+                # Desktop CUDA can omit disabled Sleep visually (8 bands vs 9 items); only
+                # fall back to fixed desktop coordinates on that structural band mismatch.
+                if "could not align visual rows" in str(exc):
+                    return "fallback"
+                return "retry"
+
+        return {"menu_x": menu_x, "visual_select": _select}
+
     def restart(self):
         old_log = self.boot_log
         old_ordinal = (self.result["launches"][-1]["ordinal"]
@@ -247,25 +340,37 @@ class AppRun(hilite.Run):
             if not self.alive():
                 return True
             txt = old_log.read_text(errors="replace")
-            return hilite.RESET_ACK in txt[gen0_offset:]
+            return session._has_reset_ack(txt[gen0_offset:])
 
-        hilite._finder_shutdown_select(self.vnc, item_y=self.special_y(("Restart",)),
-                                       confirm=began, timeout=60)
+        item_y = self.special_y(("Restart",))
+        hilite._finder_shutdown_select(
+            self.vnc,
+            item_y=item_y,
+            confirm=began,
+            timeout=60,
+            **self._special_select_kwargs("Restart"),
+        )
 
         deadline = time.monotonic() + 30.0
         full_text = ""
+        unwind: tuple[int, str] | None = None
         while time.monotonic() < deadline and self.alive():
             if self.guard:
                 self.guard.verify()
             full_text = (self.guard.read_text(old_log, require_live=self.alive())
                          if self.guard else old_log.read_text(errors="replace"))
-            if hilite.RESET_ACK in full_text[gen0_offset:] and hilite.CUDA_UNWIND in full_text[gen0_offset:]:
+            unwind = session._find_reset_unwind(full_text, gen0_offset)
+            if session._has_reset_ack(full_text[gen0_offset:]) and unwind is not None:
                 break
             time.sleep(0.2)
-        if hilite.CUDA_UNWIND not in full_text[gen0_offset:]:
-            raise hilite.GuestFailure(f"app same-PID restart did not observe {hilite.CUDA_UNWIND}")
-        unwind_idx = full_text.find(hilite.CUDA_UNWIND, gen0_offset)
-        gen0_end = unwind_idx + len(hilite.CUDA_UNWIND)
+        if unwind is None:
+            unwind = session._find_reset_unwind(full_text, gen0_offset)
+        if unwind is None:
+            raise hilite.GuestFailure(
+                f"app same-PID restart did not observe {hilite.CUDA_UNWIND} or {session.PMU_UNWIND_MARKER}"
+            )
+        unwind_idx, unwind_marker = unwind
+        gen0_end = unwind_idx + len(unwind_marker)
         if gen0_end < len(full_text) and full_text[gen0_end] == "\n":
             gen0_end += 1
         gen0_text = full_text[gen0_offset:gen0_end]
@@ -358,6 +463,9 @@ def worker(args, lane) -> int:
     # engines. Selecting only --app otherwise silently measures the checkout.
     engine = getattr(args, "engine", None) or lane.BINARY
     adapter = siliconsheep.PackagedAcceptance(args.app, root / "VMs", emulator=engine)
+    # Packaged (SDL3 Console) launches open no VNC listener; authorise this process's
+    # RPC input/SHM frame console ownership via --console-owner-pid in ui-test builds.
+    adapter.console_owner_pid = os.getpid()
     request = root / "create.json"
     siliconsheep.create_request(request, args.system)
     value = json.loads(request.read_text())
@@ -372,7 +480,6 @@ def worker(args, lane) -> int:
     lane.write(root / "created.json", created)
     profile = created["profile"]
     bundle = adapter.library / profile["id"]
-    ports.isolate_vnc_port(bundle)
     managed = Path(profile["system_disk"]).resolve()
     if managed == args.system.resolve() or managed.parent != bundle.resolve():
         raise hilite.HarnessRefusal("app did not import the source into its own private bundle")

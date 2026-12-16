@@ -502,8 +502,9 @@ def main(argv=None):
         parser.error("--engine requires --backend app")
     args.engine = (args.engine or BINARY).resolve()
     if args.admission_mode:
-        # App-backend and reset stages isolate their per-bundle VNC port (#39),
-        # so all e2e-nvram stages run safely under shared boot admission.
+        # App-backend and reset stages isolate each VM library bundle and drive
+        # their SDL3 Console over RPC/SHM instead of a shared VNC port, so all
+        # e2e-nvram stages run safely under shared boot admission.
         print("shared")
         return 0
     args.system, args.app = args.system.resolve(), args.app.resolve()

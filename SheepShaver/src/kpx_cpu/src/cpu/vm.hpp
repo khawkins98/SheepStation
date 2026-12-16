@@ -48,9 +48,13 @@ static inline bool vm_is_mmio(uint32 addr)
 		return false;
 	if (addr - mmio_bus_lo < mmio_bus_hi - mmio_bus_lo)
 		return true;
-	for (int i = 0; i < mmio_sparse_count; i++)
-		if (addr - mmio_sparse_lo[i] < mmio_sparse_hi[i] - mmio_sparse_lo[i])
+	const int sc = __atomic_load_n(&mmio_sparse_count, __ATOMIC_ACQUIRE);
+	for (int i = 0; i < sc; i++) {
+		const uint32 lo = mmio_sparse_lo[i];
+		const uint32 hi = __atomic_load_n(&mmio_sparse_hi[i], __ATOMIC_ACQUIRE);
+		if (addr - lo < hi - lo)
 			return true;
+	}
 	return false;
 }
 

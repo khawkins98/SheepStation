@@ -361,7 +361,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_boot_signature_provenance test_build_identity \
 	    test_ns_loadgate test_ss_measurement_lease test_ns_flock test_ns_boot_lock test_host_subprocess_timeouts test_ns_host_lease test_siliconsheep_bundle_resources test_software_stage_unar test_ns_nvram_creator_cache \
 	    test_slot_stale_profile_guard test_isa_fp_oracles \
-	    test_slot_boot_dry_run test_rpc_optional_arg test_ati_metadata_read test_rpc_server_mem test_app_exception_trail test_sysinfo_physical_source test_rpc_multipeer_events test_sdl3_managed_controls test_clip_utxt test_clip_sdl3 test_jit_conformance_pool test_check_jit_codegen test_format_versions test_audio_pause_bleed test_audio_cmfa test_mach_timer test_timer_rmvtime_uaf test_slirp_egress_and_dns test_slirp_reass_asan test_slot_testbench_verdict test_guest_tools_host_guard test_extfs_catalog test_extfs_multiroot test_extfs_dates test_pef_traceback_scan test_ether_teardown test_sdl3_jis_iso_keycodes test_hw_cursor_color test_packaging_recipes test_l5_iosurface_frame test_seamless_live_toggle test_sound_input test_webcam_vdig
+	    test_slot_boot_dry_run test_rpc_optional_arg test_ati_metadata_read test_rpc_server_mem test_app_exception_trail test_sysinfo_physical_source test_rpc_multipeer_events test_rpc_hardening test_sdl3_managed_controls test_clip_utxt test_clip_sdl3 test_jit_conformance_pool test_check_jit_codegen test_format_versions test_audio_pause_bleed test_audio_cmfa test_mach_timer test_timer_rmvtime_uaf test_slirp_egress_and_dns test_slirp_reass_asan test_slot_testbench_verdict test_guest_tools_host_guard test_extfs_catalog test_extfs_multiroot test_extfs_dates test_extfs_security test_pef_traceback_scan test_ether_teardown test_sdl3_jis_iso_keycodes test_hw_cursor_color test_packaging_recipes test_l5_iosurface_frame test_seamless_live_toggle test_sound_input test_webcam_vdig
 
 # The two suites that hold QMP sockets and open frame files, run with
 # ResourceWarning fatal: a leaked descriptor there is a real defect in the
@@ -1950,10 +1950,13 @@ e2e-smoke-tour:
 # block and no modal alert in UIDUMP. Copied evidence rigs booted it on the 9.2.1-era
 # heavy-ata-aim-addbus recipe instead, which ss-slot-boot.sh now refuses on 9.2.2 media.
 .PHONY: e2e-nvram e2e-powerbook
+NVRAM_APP_BUNDLE_BIN = $(abspath $(SILICONSHEEP_DIR)/src-tauri/target/release/bundle/macos/SheepStation.app/Contents/MacOS/SheepStation)
+NVRAM_APP_ARG = $(if $(filter --app --app=%,$(NVRAM_ARGS)),,--app "$(NVRAM_APP_BUNDLE_BIN)")
 e2e-nvram: build-ss e2e/.venv/.installed
 	@test -n "$(SYSTEM)" || { echo "usage: make e2e-nvram SYSTEM=<installed 9.2.2 disk> [NVRAM_ARGS=...]"; exit 2; }
+	cd $(SILICONSHEEP_DIR) && pnpm build:ui-test:app && pnpm vite:build
 	$(NVRAM_CREATOR_BUILD)
-	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)) && bash ../tools/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)
+	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)) && bash ../tools/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)
 
 # PowerBook3,2 (via-pmu + host battery) + PowerMac3,1 (desktop) Mac OS 9.2.2 verification.
 e2e-powerbook: build-ss e2e/.venv/.installed

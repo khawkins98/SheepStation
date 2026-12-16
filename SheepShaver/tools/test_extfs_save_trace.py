@@ -29,7 +29,7 @@ def fixture():
     globals_ = s[s.index('#include "extfs_save_trace.h"'):s.index('#define DEBUG 0')]
     op = (ROOT / 'SheepShaver/src/emul_op.cpp').read_text()
     op = op[op.index('case OP_EXTFS_HFS: {'):op.index('case OP_VOLUME_MOUNT:', op.index('case OP_EXTFS_HFS: {'))]
-    return PRELUDE + enums + STUBS + globals_ + '\n' + body(s, 'static uint32 extfs_hfs_pb_extent(') + '\n' + s[s.index('static int save_trace_name('):s.index('// Main dispatch routine\nint16 ExtFSHFS')] + '\n' + body(s, 'static int16 get_current_dir(') + '\n' + body(s, 'static int16 fs_create(') + '\n' + body(s, 'static int16 fs_write(') + '\n' + 'void invoke(M68kRegisters *r) { switch (1) { ' + op + ' } }\n' + MAIN
+    return PRELUDE + enums + STUBS + globals_ + '\n' + body(s, 'static uint32 extfs_hfs_pb_extent(') + '\n' + s[s.index('static constexpr uint32 EXTFS_MAX_OPEN_HANDLES'):s.index('static void extfs_handle_table_reset(')] + '\n' + s[s.index('static int save_trace_name('):s.index('// Main dispatch routine\nint16 ExtFSHFS')] + '\n' + body(s, 'static int16 get_current_dir(') + '\n' + body(s, 'static int16 fs_create(') + '\n' + body(s, 'static int16 fs_write(') + '\n' + 'void invoke(M68kRegisters *r) { switch (1) { ' + op + ' } }\n' + MAIN
 
 PRELUDE = r"""
 #include <cassert>
@@ -43,6 +43,7 @@ PRELUDE = r"""
 using uint8=uint8_t; using uint16=uint16_t; using uint32=uint32_t;
 using uint64=uint64_t; using int16=int16_t; using int32=int32_t;
 #define FOURCC(a,b,c,d) ((uint32(a)<<24)|(uint32(b)<<16)|(uint32(c)<<8)|uint32(d))
+#define MAX_PATH_LENGTH 1024
 #define D(x)
 #define EXTFS_SITE(x) 0
 #define NS_HLE_SITE(x) 0
@@ -115,19 +116,31 @@ static inline int access(const char *, int) { return 0; }
 static char full_path[8]="PRIVATE";
 static int path_result=0, create_result=3, create_errno=0, created=0, closed=0;
 static int16 get_item_and_path(uint32,uint32,FSItem *&out) { out=&item; return path_result; }
+static int extfs_open_strict_parent_anchored(FSItem *, char *leaf_buf, size_t leaf_cap) {
+    std::snprintf(leaf_buf, leaf_cap, "i");
+    return 999;
+}
 #define O_CREAT 0x0200
 #define O_EXCL 0x0800
 #define O_WRONLY 0x0001
+#define O_NOFOLLOW 0
+#define O_CLOEXEC 0
+#define AT_SYMLINK_NOFOLLOW 0
+struct stat { long long st_size; };
+static int fstatat(int, const char *, struct stat *, int) { return -1; }
 static int open(const char*,int flags,int) {
     assert((flags & (O_CREAT | O_EXCL | O_WRONLY)) == (O_CREAT | O_EXCL | O_WRONLY));
     ++created;errno=create_errno;return create_result;
 }
-static int close(int) { ++closed;return 0; }
+static int openat(int dirfd, const char *p, int flags, int mode = 0) {
+    assert(dirfd == 999);
+    return open(p, flags, mode);
+}
+static int close(int fd) { if (fd != 999) ++closed; return 0; }
 static int16 errno2oserr() { return -errno; }
 static uint32 find_fcb(uint16) {return 0x800;}
 static int lseek(int,int32,int) {assert(false);return -1;}
 // fs_write's oversized-fork check; the pseudo-fork cases return before it.
-struct stat { long long st_size; };
 static int fstat(int,struct stat*) {assert(false);return -1;}
 static bool extfs_size_oversized(long long) {assert(false);return false;}
 #define SEEK_SET 0
@@ -155,11 +168,16 @@ int main(int argc,char **argv) {
         if(mode=="pseudo-armed") {assert(control(1).find("armed")!=std::string::npos);auto c=ExtFSSaveTraceBegin(0x900,kFSMWrite,0x200,0);assert(c.id);}
         else save_trace_current=0;
         admitted.push_back({0x200,128});admitted.push_back({0x800,128});
-        WriteMacInt32(0x800+fcbFlNm,1);WriteMacInt32(0x800+fcbCatPos,0xffffffff);
+        const uint32 h = extfs_handle_alloc(-1, 1, true);
+        assert(h != 0);
+        WriteMacInt32(0x800+fcbFlNm,1);WriteMacInt32(0x800+fcbCatPos,h);
         WriteMacInt8(0x800+fcbFlags,fcbResourceMask);WriteMacInt32(0x200+ioReqCount,15);
         reads=0;assert(fs_write(0x200)==0);
-        // Original pseudo branch reads reqCount twice, refnum, FlNm, fd, flags.
-        assert(reads==19);assert(ReadMacInt32(0x200+ioActCount)==15);return 0;
+        // Original pseudo branch reads reqCount twice, refnum, FlNm, handle, flags.
+        assert(reads==19);assert(ReadMacInt32(0x200+ioActCount)==15);
+        WriteMacInt32(0x800+fcbCatPos,0xffffffff);
+        assert(fs_write(0x200)==rfNumErr);
+        return 0;
     }
     if(mode=="off") {
         assert(control(1).find("disabled")!=std::string::npos);

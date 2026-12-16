@@ -4202,7 +4202,8 @@ bool SDLVideoRequestWindowVisible(bool visible)
 	return true;
 }
 
-bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen)
+bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen,
+                              int *display_w, int *display_h)
 {
 	if (!x || !y || !w || !h || !position_valid || !fullscreen)
 		return false;
@@ -4223,6 +4224,18 @@ bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid
 			*x = 0;
 			*y = 0;
 			*position_valid = false;
+		}
+		if (display_w || display_h) {
+			SDL_Rect rect = { 0, 0, 0, 0 };
+			const SDL_DisplayID display_id = SDL_GetDisplayForWindow(sdl_window);
+			if (display_id && (SDL_GetDisplayUsableBounds(display_id, &rect) ||
+			                   SDL_GetDisplayBounds(display_id, &rect))) {
+				if (display_w) *display_w = rect.w;
+				if (display_h) *display_h = rect.h;
+			} else {
+				if (display_w) *display_w = 0;
+				if (display_h) *display_h = 0;
+			}
 		}
 		ok = true;
 	})) {

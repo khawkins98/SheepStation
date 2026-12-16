@@ -21,6 +21,11 @@ TOOLS = Path(__file__).resolve().parent
 FUNCTIONS = (
     'static void cstr2pstr(',
     'static int16 errno2oserr(',
+    'static inline void extfs_handle_bump_gen(',
+    'static uint32 extfs_handle_alloc(',
+    'static int extfs_handle_lookup(',
+    'static bool extfs_handle_close(',
+    'static void extfs_handle_table_reset(',
     'static bool extfs_write_bytes(',
     'static bool extfs_put_guest_name(',
     'static bool extfs_finfo_blocks_ok(',
@@ -76,6 +81,7 @@ def extract(source):
         region('enum {\n\tfsCommProcStub', '};'),
         'static uint32 fs_data = 0;',
         region('struct FSItem {', '};'),
+        region('static constexpr uint32 EXTFS_MAX_OPEN_HANDLES', 'static ExtFSHandleSlot g_extfs_handles[EXTFS_MAX_OPEN_HANDLES] = {};'),
     ))
     return state, bodies
 

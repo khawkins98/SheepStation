@@ -153,7 +153,7 @@ extern void SDLVideoRecordAbsoluteMotionTrace(int target_x, int target_y);
 extern uint64_t ns_sdl3_present_frame_count(void);
 extern bool SDLVideoRequestWindowVisible(bool visible);
 extern bool SDLVideoSetManagedTitle(const char *title);
-extern bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen);
+extern bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen, int *display_w, int *display_h);
 extern bool SDLVideoSetWindowFrame(int x, int y, int w, int h, bool set_pos);
 extern bool SDLVideoSetFullscreen(int want);
 extern bool SDLVideoSetSeamless(int want);
@@ -619,17 +619,19 @@ static int ns_rpc_handle_set_window_title(rpc_connection_t *conn) {
 static int ns_rpc_handle_get_window_frame(rpc_connection_t *conn) {
 	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
-	int x = 0, y = 0, w = 0, h = 0;
+	int x = 0, y = 0, w = 0, h = 0, dw = 0, dh = 0;
 	bool position_valid = false, fullscreen = false;
-	if (!SDLVideoGetWindowFrame(&x, &y, &w, &h, &position_valid, &fullscreen))
+	if (!SDLVideoGetWindowFrame(&x, &y, &w, &h, &position_valid, &fullscreen, &dw, &dh))
 		return RPC_ERROR_GENERIC;
-	char buf[256];
+	char buf[320];
 	snprintf(buf, sizeof(buf),
 	         "{\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,"
-	         "\"position_valid\":%s,\"fullscreen\":%s}",
+	         "\"position_valid\":%s,\"fullscreen\":%s,"
+	         "\"display_width\":%d,\"display_height\":%d}",
 	         x, y, w, h,
 	         position_valid ? "true" : "false",
-	         fullscreen ? "true" : "false");
+	         fullscreen ? "true" : "false",
+	         dw, dh);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 }
 
@@ -2466,42 +2468,35 @@ static void *ns_rpc_poll_main(void *) {
 }
 
 void ns_rpc_init_server(void) {
-#if !defined(__linux__)
 	char socket_ident[64];
 	snprintf(socket_ident, sizeof socket_ident,
 	         "sheepshaver-%d", (int)getpid());
-#endif
-	snprintf(ns_rpc_socket_path, sizeof ns_rpc_socket_path,
-	         "/tmp/sheepshaver-%d", (int)getpid());
+	ns_rpc_socket_path[0] = '\0';
 	// Resolve and clear discovery before binding. A process killed before
-	// ns_rpc_exit_server() can leave both files behind; publishing that old
-	// endpoint makes a client contact an unrelated dead run after the next
+	// ns_rpc_exit_server() can leave the discovery file behind; publishing that
+	// old endpoint makes a client contact an unrelated dead run after the next
 	// launch instead of failing closed while this server initializes.
 	const char *discovery = getenv("NS_RPC_DISCOVERY_FILE");
 	if (discovery && discovery[0])
 		snprintf(ns_rpc_discovery_path, sizeof ns_rpc_discovery_path, "%s", discovery);
 	unlink(ns_rpc_discovery_path);
-#if !defined(__linux__)
-	// The pathname includes this process's unique live PID, so an existing
-	// inode cannot belong to another live process. Reclaim the stale socket a
-	// prior force-killed owner of the recycled PID could not remove.
-	unlink(ns_rpc_socket_path);
-#endif
-	// rpc_init_server() accepts an identifier, not a filesystem path: on
-	// Darwin rpc_unix.cpp prefixes /tmp and escapes every slash in its input.
-	// Passing ns_rpc_socket_path used to bind /tmp/_tmp_sheepshaver-<pid>
-	// while advertising /tmp/sheepshaver-<pid>, so every external client used
-	// a nonexistent endpoint. A bare identifier makes the bound and published
-	// paths identical.
-#if defined(__linux__)
-	// Linux's legacy backend uses an abstract namespace and its clients still
-	// pass the complete identifier; preserve that existing convention there.
-	ns_rpc_server = rpc_init_server(ns_rpc_socket_path);
-#else
+
+	// rpc_init_server() resolves and verifies the per-user 0700 socket
+	// directory before unlinking any stale socket inode or binding, so a bare
+	// identifier keeps the bound and published paths identical across Darwin
+	// and Linux.
 	ns_rpc_server = rpc_init_server(socket_ident);
-#endif
 	if (!ns_rpc_server) {
-		fprintf(stderr, "[RPC] Failed to init server at %s\n", ns_rpc_socket_path);
+		fprintf(stderr, "[RPC] Failed to init server for %s\n", socket_ident);
+		return;
+	}
+	const char *bound_path = rpc_connection_socket_path(ns_rpc_server);
+	if (!bound_path || !bound_path[0] ||
+	    snprintf(ns_rpc_socket_path, sizeof ns_rpc_socket_path, "%s", bound_path) >= (int)sizeof ns_rpc_socket_path) {
+		fprintf(stderr, "[RPC] Failed to record bound socket path\n");
+		rpc_exit(ns_rpc_server);
+		ns_rpc_server = NULL;
+		ns_rpc_socket_path[0] = '\0';
 		return;
 	}
 	// Gate every method in `ns_rpc_methods` centrally via rpc_dispatch() so
@@ -2561,11 +2556,16 @@ void ns_rpc_init_server(void) {
 	// The product launcher supplies a VM-owned discovery path because macOS SheepShaver resets
 	// cwd to its executable directory during startup. Standalone launches retain the historical
 	// relative rpc_socket fallback.
-	FILE *f = fopen(ns_rpc_discovery_path, "w");
+	const int disc_fd = open(ns_rpc_discovery_path,
+	                         O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
+	                         0600);
+	FILE *f = (disc_fd >= 0) ? fdopen(disc_fd, "w") : nullptr;
 	if (f) {
 		fprintf(f, "%s\n", ns_rpc_socket_path);
 		fclose(f);
 	} else {
+		if (disc_fd >= 0)
+			close(disc_fd);
 		fprintf(stderr, "[RPC] warning: could not publish discovery file %s\n",
 		        ns_rpc_discovery_path);
 	}

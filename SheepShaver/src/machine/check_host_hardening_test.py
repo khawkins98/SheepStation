@@ -231,13 +231,17 @@ int main(){
     # -- open_rsrc (macOS ExtFS) -------------------------------------------
     def test_open_rsrc_creates_with_mode_and_accmode(self):
         code = function(read('shared/MacOSX/extfs_macosx.cpp'), 'static int open_rsrc(const char *path, int flag)')
-        code = code.replace('open(rsrc_path,', 'fake_open(rsrc_path,')
+        code = code.replace('open(rsrc_path,', 'fake_open(rsrc_path,').replace('lstat(path,', 'fake_lstat(path,')
         prefix = r'''
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <fcntl.h>
+#include <sys/stat.h>
 const int MAX_PATH_LENGTH=1024;
-static void make_rsrc_path(const char*p,char*d){snprintf(d,MAX_PATH_LENGTH,"%s/..namedfork/rsrc",p);}
+static bool make_rsrc_path(const char*p,char*d,size_t cap){int n=snprintf(d,cap,"%s/..namedfork/rsrc",p);return n>=0&&(size_t)n<cap;}
+static int fake_lstat(const char*,struct stat *st){memset(st,0,sizeof(*st));st->st_mode=S_IFREG|0644;return 0;}
 static int calls,last_flag,last_mode;
 // A two-argument call records mode -1, so a missing mode is visible.
 static int fake_open(const char*,int flag,int mode=-1){calls++;last_flag=flag;last_mode=mode;
@@ -253,7 +257,8 @@ int main(){
 }
 '''
         self.check('openrsrc', prefix, code, main, {
-            'no mode': code.replace('flag | O_CREAT, 0666)', 'flag | O_CREAT)'),
+            'no mode': code.replace('flag | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0666)',
+                                    'flag | O_CREAT | O_NOFOLLOW | O_CLOEXEC)'),
             'exact flag compare': code.replace('const int accmode = flag & O_ACCMODE;', 'const int accmode = flag;'),
         })
 

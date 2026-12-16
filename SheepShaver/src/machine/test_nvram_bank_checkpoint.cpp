@@ -39,9 +39,23 @@ static void component(){auto p=directory();seed(p);DurableFlash d;CHECK(d.open_o
     CHECK(!c.write(0x6000,4,0));CHECK(read(c,0x6000)==0xff);CHECK(read(c,0x7fff)==0xff);CHECK(read(c,0x7ff8,8)==UINT64_MAX);CHECK(!c.read(0x7fff,2,sentinel)&&sentinel==123);CHECK(!c.read(0x8000,1,sentinel));auto orig=initial();uint32_t word=uint32_t(orig[0])<<24|uint32_t(orig[1])<<16|uint32_t(orig[2])<<8|orig[3];CHECK(read(c,0x4000,4)==word);
     full_bank(c);CHECK(c.flush());CHECK(!c.write(0x6000,1,0));CHECK(c.close());d.close();auto b=reopen(p);CHECK(b[0x2180]==0x42);ns_nvram_firmware_txn::Selection selected;CHECK(ns_nvram_firmware_txn::select(b,selected)==ns_nvram_firmware_txn::Result::ok&&selected.bank==1&&selected.generation==2);CHECK(std::equal(b.begin(),b.begin()+8192,initial().begin()));cleanup(p);
 }
-static void mapped(){auto p=directory();seed(p);DurableFlash d;CHECK(d.open_owned(p,"vm",context)==Error::ok);BankCheckpoint c(d);CHECK(c.start());
-    auto mem=static_cast<uint8_t*>(mmap(nullptr,0x1000000,PROT_READ|PROT_WRITE,MAP_ANON|MAP_PRIVATE,-1,0));CHECK(mem!=MAP_FAILED);CHECK(c.bind_wave1(mem,0x1000000,getpagesize()));MMIOBusActivate();
-    CHECK(MMIOBusInRange(0xff004000)&&MMIOBusInRange(0xff007fff));CHECK(!MMIOBusInRange(0xff003fff)&&!MMIOBusInRange(0xff008000));
+static void fail_closed_bind(){MMIOBusReset();auto p=directory();seed(p);DurableFlash d;CHECK(d.open_owned(p,"vm",context)==Error::ok);
+    static const MMIODevice active_other={"active-other",nullptr,[](void*,uint32_t,unsigned)->uint64_t{return 0;},[](void*,uint32_t,unsigned,uint64_t){},nullptr};
+    CHECK(MMIOBusRegister(0xf3000000,0x1000,MMIO_TRAPPED,&active_other));
+    MMIOBusActivate();
+    auto mem=static_cast<uint8_t*>(mmap(nullptr,0x1000000,PROT_READ|PROT_WRITE,MAP_ANON|MAP_PRIVATE,-1,0));CHECK(mem!=MAP_FAILED);
+    BankCheckpoint c(d);CHECK(c.start());
+    CHECK(!c.bind_wave1(mem,0x1000000,getpagesize()));
+    CHECK(!bank_checkpoint_bound()&&!MMIOBusInRange(0xff004000)&&!MMIOBusSpanIntersects(0xff004000,0x4000));
+    CHECK(c.close());
+    CHECK(!munmap(mem,0x1000000));d.close();cleanup(p);
+}
+static void mapped(){MMIOBusReset();auto p=directory();seed(p);DurableFlash d;CHECK(d.open_owned(p,"vm",context)==Error::ok);BankCheckpoint c(d);CHECK(c.start());
+    auto mem=static_cast<uint8_t*>(mmap(nullptr,0x1000000,PROT_READ|PROT_WRITE,MAP_ANON|MAP_PRIVATE,-1,0));CHECK(mem!=MAP_FAILED);
+    CHECK(!MMIOBusInRange(0xff004000)&&!MMIOBusSpanIntersects(0xff004000,0x4000));
+    CHECK(c.bind_wave1(mem,0x1000000,getpagesize()));
+    CHECK(MMIOBusInRange(0xff004000)&&MMIOBusInRange(0xff007fff)&&MMIOBusSpanIntersects(0xff004000,0x4000));
+    CHECK(!MMIOBusInRange(0xff003fff)&&!MMIOBusInRange(0xff008000));
     CHECK(!MMIOBusInRange(0xf3060000)&&!MMIOBusInRange(0x50000000)&&!MMIOBusInRange(0x1000));
     CHECK(mem[0x3fff]==0&&mem[0x8000]==0&&mem[0xffffff]==0);mem[0x3fff]=0x12;mem[0x8000]=0x34;
     CHECK(vm_read_memory_1(0xff004000)==0x5a);CHECK(vm_read_memory_4(0xff004000)==read(c,0x4000,4));
@@ -53,7 +67,7 @@ static void mapped(){auto p=directory();seed(p);DurableFlash d;CHECK(d.open_owne
     pid_t denied=fork();CHECK(denied>=0);if(!denied){arm_thread_state64_t t={};arm_thread_state64_set_pc_fptr(t,&wordstore);t.__x[1]=0;MMIOMachFaultDispatch(0xff006100,&t);_exit(0);}int denied_status;waitpid(denied,&denied_status,0);CHECK(WIFSIGNALED(denied_status)&&WTERMSIG(denied_status)==SIGABRT);CHECK(read(c,0x6100)==0x21);
     // Raw-pointer bypass must fault; it cannot read the WAVE1 zero page.
     pid_t child=fork();CHECK(child>=0);if(!child){volatile uint8_t v=mem[0x4000];(void)v;_exit(0);}int status;waitpid(child,&status,0);CHECK(WIFSIGNALED(status));
-    CHECK(bank_checkpoint_drain_for_exit());CHECK(bank_checkpoint_teardown());CHECK(!bank_checkpoint_bound());CHECK(mem[0x4000]==0&&mem[0x3fff]==0x12&&mem[0x8000]==0x34);CHECK(!MMIOBusInRange(0xff004000));munmap(mem,0x1000000);d.close();cleanup(p);
+    CHECK(bank_checkpoint_drain_for_exit());CHECK(bank_checkpoint_teardown());CHECK(!bank_checkpoint_bound());CHECK(mem[0x4000]==0&&mem[0x3fff]==0x12&&mem[0x8000]==0x34);CHECK(!MMIOBusInRange(0xff004000)&&!MMIOBusSpanIntersects(0xff004000,0x4000));munmap(mem,0x1000000);d.close();cleanup(p);
 }
 static void failed(){auto p=directory();seed(p);FaultState f;f.caller=std::this_thread::get_id();f.stage="write";DurableFlash d;CHECK(d.open_owned(p,"vm",context,fault,&f)==Error::ok);BankCheckpoint c(d);CHECK(c.start());auto mem=static_cast<uint8_t*>(mmap(nullptr,0x1000000,PROT_READ|PROT_WRITE,MAP_ANON|MAP_PRIVATE,-1,0));CHECK(mem!=MAP_FAILED);CHECK(c.bind_wave1(mem,0x1000000,getpagesize()));program(c,0x6100,0x22);f.armed=true;command(c,0x4000,0xff);auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);while(!c.failed() && std::chrono::steady_clock::now()<until)std::this_thread::yield();CHECK(c.failed());CHECK(MMIOBusRead(0xff006100,1)==0x22);program(c,0x6101,0x24);command(c,0x4000,0xff);CHECK(MMIOBusRead(0xff006101,1)==0x24);CHECK(!bank_checkpoint_drain_for_exit());CHECK(c.failed());uint64_t v=123;CHECK(!c.read(0x4000,1,v)&&v==123);CHECK(!c.close());CHECK(f.hits==1);CHECK(bank_checkpoint_teardown());munmap(mem,0x1000000);d.close();CHECK(reopen(p)==initial());cleanup(p);}
 static void crashes(){for(unsigned skip:{0u,1u})for(const char *stage:{"write","file-sync","rename","directory-sync"}){auto p=directory();seed(p);pid_t child=fork();CHECK(child>=0);if(!child){FaultState f;f.caller=std::this_thread::get_id();f.stage=stage;f.skip=skip;f.crash=true;DurableFlash d;if(d.open_owned(p,"vm",context,fault,&f)!=Error::ok)_exit(80);BankCheckpoint c(d);if(!c.start())_exit(81);program(c,0x6100,0x23);f.armed=true;command(c,0x4000,0xff);c.flush();_exit(82);}int status;waitpid(child,&status,0);CHECK(WIFEXITED(status)&&WEXITSTATUS(status)==77);auto b=reopen(p);CHECK(std::equal(b.begin(),b.begin()+8192,initial().begin()));ns_nvram_firmware_txn::Selection selected;CHECK(ns_nvram_firmware_txn::select(b,selected)==ns_nvram_firmware_txn::Result::ok);cleanup(p);}}
@@ -121,15 +135,25 @@ static void reopen_from_checkpoint() {
     CHECK(d.reopen_firmware_from_checkpoint()==Error::conflict);
     auto mem=static_cast<uint8_t*>(mmap(nullptr,0x1000000,PROT_READ|PROT_WRITE,MAP_ANON|MAP_PRIVATE,-1,0));
     CHECK(mem!=MAP_FAILED);
+    MMIOBusReset();
+    static const MMIODevice active_other={"active-other",nullptr,[](void*,uint32_t,unsigned)->uint64_t{return 0;},[](void*,uint32_t,unsigned,uint64_t){},nullptr};
+    CHECK(MMIOBusRegister(0xf3000000,0x1000,MMIO_TRAPPED,&active_other));
+    CHECK(bank_checkpoint_reserve_mmio());
+    MMIOBusActivate();
+    CHECK(!MMIOBusInRange(0xff004000)&&!MMIOBusSpanIntersects(0xff004000,0x4000));
+    const int sparse_before=mmio_sparse_count;
     // Generation 0: checkpoint write -> drain/close -> unbind -> reopen firmware.
     {
         BankCheckpoint c(d);
         CHECK(c.start());
         CHECK(c.bind_wave1(mem,0x1000000,getpagesize()));
+        CHECK(MMIOBusInRange(0xff004000)&&MMIOBusSpanIntersects(0xff004000,0x4000));
+        CHECK(mmio_sparse_count==sparse_before);
         full_bank(c);
         CHECK(c.close());
         CHECK(c.unbind_wave1());
-        CHECK(!bank_checkpoint_bound()&&!MMIOBusInRange(0xff004000));
+        CHECK(!bank_checkpoint_bound()&&!MMIOBusInRange(0xff004000)&&!MMIOBusSpanIntersects(0xff004000,0x4000));
+        CHECK(mmio_sparse_count==sparse_before);
     }
     CHECK(d.reopen_firmware_from_checkpoint()==Error::ok);
     CHECK(d.phase()==DurableFlash::Phase::firmware);
@@ -141,10 +165,12 @@ static void reopen_from_checkpoint() {
         BankCheckpoint c2(d);
         CHECK(c2.start());
         CHECK(c2.bind_wave1(mem,0x1000000,getpagesize()));
+        CHECK(MMIOBusInRange(0xff004000)&&MMIOBusSpanIntersects(0xff004000,0x4000));
         CHECK(MMIOBusRead(0xff006180,1)==0x42);
         CHECK(c2.close());
         CHECK(c2.unbind_wave1());
-        CHECK(!bank_checkpoint_bound()&&!MMIOBusInRange(0xff004000));
+        CHECK(!bank_checkpoint_bound()&&!MMIOBusInRange(0xff004000)&&!MMIOBusSpanIntersects(0xff004000,0x4000));
+        CHECK(mmio_sparse_count==sparse_before);
     }
     // Fail-closed on on-disk Store corruption during reopen_firmware_from_checkpoint.
     {
@@ -158,4 +184,4 @@ static void reopen_from_checkpoint() {
     d.close();
     cleanup(p);
 }
-int main(){erased_checkpoint();receipts();component();mapped();reopen_from_checkpoint();failed();invalid_checkpoint();crashes();printf("Bank checkpoint: %u checks PASS; actual Store/MMIO, vm.hpp + synthetic Mach state; no guest\n",checks.load());}
+int main(){erased_checkpoint();receipts();component();fail_closed_bind();mapped();reopen_from_checkpoint();failed();invalid_checkpoint();crashes();printf("Bank checkpoint: %u checks PASS; actual Store/MMIO, vm.hpp + synthetic Mach state; no guest\n",checks.load());}

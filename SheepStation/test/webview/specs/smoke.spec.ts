@@ -1535,7 +1535,14 @@ describe("SheepStation packaged WebView", () => {
         const frame = await sdl3WindowFrame(vmId);
         const persisted = await browser.execute((id) => JSON.parse(
           localStorage.getItem(`siliconsheep.console-window.${id}`) || "null")?.fullscreen, vmId);
-        return persisted === true && frame.fullscreen && frame.width >= screenWidth - 2 && frame.height >= screenHeight - 2;
+        // Check against the SDL3 Console window's own display bounds when present,
+        // falling back to the WebView's screen dimensions if zero/absent (multi-display
+        // setups can place the WebView and SDL3 Console on different displays).
+        // Allow up to 64 px height inset for macOS "Always Show Menu Bar in Full Screen"
+        // below a notched camera housing (observed 1034 px vs usable 1073 px, 39 px inset).
+        const targetW = (frame.display_width && frame.display_width > 0) ? frame.display_width : screenWidth;
+        const targetH = (frame.display_height && frame.display_height > 0) ? frame.display_height : screenHeight;
+        return persisted === true && frame.fullscreen && frame.width >= targetW - 2 && frame.height >= targetH - 64;
       }, {
         timeout: 20_000,
         interval: 100,
@@ -1553,6 +1560,9 @@ describe("SheepStation packaged WebView", () => {
       });
       expect(await $(fullscreenBtnSelector).getText()).toBe("Exit Full Screen");
       const sizeAfterEntering = await sdl3WindowFrame(vmId);
+      const exitTargetW = (sizeAfterEntering.display_width && sizeAfterEntering.display_width > 0)
+        ? sizeAfterEntering.display_width
+        : screenWidth;
 
       await freshClick(fullscreenBtnSelector, { what: "SDL3 Exit Full Screen toggle" });
       const exitState = async () => ({
@@ -1566,8 +1576,11 @@ describe("SheepStation packaged WebView", () => {
       try {
         await browser.waitUntil(async () => {
           const now = await exitState();
+          const nowTargetW = (now.frame.display_width && now.frame.display_width > 0)
+            ? now.frame.display_width
+            : exitTargetW;
           return now.persisted === false && !now.frame.fullscreen &&
-            now.frame.width < screenWidth - 2;
+            now.frame.width < nowTargetW - 2;
         }, { timeout: 10_000, interval: 100, timeoutMsg: "SDL3 exit-fullscreen never settled" });
       } catch {
         const now = await exitState();
