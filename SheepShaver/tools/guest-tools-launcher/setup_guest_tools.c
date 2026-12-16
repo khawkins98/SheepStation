@@ -282,7 +282,7 @@ typedef struct {
     WindowPtr window;
     ControlHandle primary, secondary, back, defaults, clear;
     WizardManifest *manifest;
-    short page, cursor, stride, bottom, firstRow, listBottom, choiceBottom;
+    short page, cursor, stride, rowHeight, bottom, firstRow, listBottom, choiceBottom;
     Boolean initial[kMaxWizardItems];
     Boolean active, stopped, restart;
 } SetupView;
@@ -311,6 +311,40 @@ static const char *outcome_name(const WizardItem *item)
     }
 }
 
+extern pascal OSStatus DrawThemeListBoxFrame(const Rect *, UInt32);
+
+/* Resource IDs 200-208 follow the small icon list in CMakeLists.txt.
+ * Decorations only. The disc index still owns membership and ordering. */
+static void tool_icon(const WizardItem *item, short x, short y)
+{
+    static const char *const ids[] = {
+        "secure-web-certificate", "set-time-zone", "network-check",
+        "shared-folder-helper", "desktop-setup", "guest-system-report",
+        "system-preset", "get-classic-software", "sheepstation-settings",
+        "sheepstation-printer", "hibernate", "webcam"
+    };
+    Rect r = {y, x, y+16, x+16};
+    for (unsigned i = 0; i < sizeof ids / sizeof ids[0]; i++) {
+        if (!strcmp(item->id, ids[i]) && PlotIconID(&r, 0, 0, 200+i) == noErr)
+            return;
+    }
+    PlotIconID(&r, 0, 0, 128);
+}
+
+/* Static labels, not sort buttons. The order is the actual launch order. */
+static void heading(short left, short right, short top, const char *title)
+{
+    RGBColor shadow = {0x8888, 0x8888, 0x8888};
+    ForeColor(whiteColor);
+    MoveTo(left, top+16); LineTo(left, top); LineTo(right-1, top);
+    RGBForeColor(&shadow);
+    MoveTo(right-1, top); LineTo(right-1, top+16); LineTo(left, top+16);
+    ForeColor(blackColor);
+    UseThemeFont(kThemeSmallSystemFont, kSmSystemScript);
+    MoveTo(left+7, top+12);
+    DrawText((Ptr)title, 0, (short)strlen(title));
+}
+
 static void draw_setup(const SetupView *v)
 {
     const WizardManifest *m = v->manifest;
@@ -318,8 +352,9 @@ static void draw_setup(const SetupView *v)
     int selected = selected_count(v);
     char text[144];
     Rect icon = {11, 17, 43, 49};
+    if (v->page == kChoose) OffsetRect(&icon, 0, -8);
     Boolean choosing = v->page == kChoose;
-    Rect list = {choosing ? v->firstRow-5 : 56, 16,
+    Rect list = {choosing ? v->firstRow-20 : 56, 16,
                  choosing ? v->listBottom : v->bottom, kWidth-16};
     UInt32 state = v->active ? 1 : 0;
     ForeColor(blackColor);
@@ -328,24 +363,33 @@ static void draw_setup(const SetupView *v)
         caption(60, 10, 360, 18, v->page == kChoose ? "Choose Guest Tools" :
                 v->page == kReview ? "Review your choices" :
                 v->stopped ? "Setup stopped" : "Setup results", true);
-        caption(60, 29, 484, 16, v->page == kChoose ?
-                "Click a name to read about a tool. Click its checkbox or press Space to select it." :
+        if (!choosing) caption(60, 29, 484, 16,
                 v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
                 "Ran means the tool opened and returned, even if you canceled inside it.", false);
         snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
         caption(453, 12, 96, 16, text, false);
     }
-    DrawThemePrimaryGroup(&list, state);
+    if (!choosing) DrawThemePrimaryGroup(&list, state);
 
     if (v->page == kChoose) {
-        short y = v->firstRow + v->cursor * 18;
+        short y = v->firstRow + v->cursor * v->rowHeight;
         Rect ring = {y+1, 48, y+15, kWidth-24};
         Rect pane = {v->listBottom+8, 16, v->bottom, kWidth-16};
         DrawThemePrimaryGroup(&pane, state);
+        DrawThemeListBoxFrame(&list, state);
+        heading(16, 63, list.top, "Run");
+        heading(63, 374, list.top, "Guest Tool");
+        heading(374, kWidth-16, list.top, "During Setup");
+        RGBColor saved;
+        GetBackColor(&saved);
+        BackColor(whiteColor);
+        Rect body = {list.top+17, list.left, list.bottom, list.right};
+        EraseRect(&body);
         for (int i = 0; i < m->count; i++) {
             const WizardItem *item = &m->items[i];
-            short top = v->firstRow + i * 18;
-            caption(54, top, 321, 17, item->name, true);
+            short top = v->firstRow + i * v->rowHeight;
+            tool_icon(item, 65, top+1);
+            caption(87, top, 285, 17, item->name, true);
             caption(383, top+2, 154, 15, item->ca_not_ready ? "Certificate not ready" :
                     item->mode == kModeInteractive ? "Follow the prompts" :
                     (!strcmp(item->id, "hibernate") || !strcmp(item->id, "webcam")) ?
@@ -353,6 +397,7 @@ static void draw_setup(const SetupView *v)
         }
         /* TextEdit erases its text boxes, including adjacent focus edges. */
         DrawThemeFocusRect(&ring, v->active);
+        RGBBackColor(&saved);
         caption(28, pane.top+5, 510, 17, focus->name, true);
         caption(28, pane.top+24, 510, 28, focus->summary, false);
         snprintf(text, sizeof text, "Open later from the %s folder on the disc.", focus->folder);
@@ -368,7 +413,8 @@ static void draw_setup(const SetupView *v)
             short y = kListTop + row * v->stride;
             snprintf(text, sizeof text, "%d.", ++row);
             caption(30, y+2, 26, 16, text, false);
-            caption(59, y, 298, 18, item->name, true);
+            tool_icon(item, 55, y+1);
+            caption(78, y, 279, 18, item->name, true);
             caption(366, y+2, 170, 16, v->page == kResults ? outcome_name(item) :
                     item->ca_not_ready ? "Certificate not ready" :
                     item->mode == kModeInteractive ? "Follow the prompts" : "Wait for tool to close", false);
@@ -445,8 +491,9 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
     v->stride = m->count <= 12 ? 22 : 288 / m->count;
     /* At 13-16 rows reclaim the decorative header before sacrificing the
      * description or pushing any buttons below the 480-pixel desktop. */
-    v->firstRow = m->count <= 12 ? 59 : 10;
-    v->listBottom = v->firstRow + m->count * 18 + 5;
+    v->rowHeight = m->count == 16 ? 17 : 18;
+    v->firstRow = m->count <= 12 ? 59 : 26;
+    v->listBottom = v->firstRow + m->count * v->rowHeight + 5;
     v->choiceBottom = v->bottom = v->listBottom + 80;
     short height = v->bottom + 49;
     short x = scr.left + (scr.right-scr.left-kWidth)/2;
@@ -464,8 +511,8 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
     if (!results) {
         for (int i = 0; i < m->count; i++) {
             WizardItem *item = &m->items[i];
-            short top = v->firstRow + 18 * i;
-            Rect r = {top,26,top+18,46};
+            short top = v->firstRow + v->rowHeight * i;
+            Rect r = {top,26,top+v->rowHeight,46};
             v->initial[i] = item->checked;
             item->ctrl = NewControl(win, &r, "\p", false, item->checked, 0, 1, checkBoxProc, i);
             if (!item->ctrl) goto failed;
@@ -524,7 +571,7 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
                              local_pt.h < kWidth-24 && local_pt.v >= v->firstRow &&
                              local_pt.v < v->listBottom-5) {
                         /* Reading a row must never opt into installing it. */
-                        v->cursor = (local_pt.v - v->firstRow) / 18;
+                        v->cursor = (local_pt.v - v->firstRow) / v->rowHeight;
                         InvalRect(&win->portRect);
                     }
                 }
