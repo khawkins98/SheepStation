@@ -21839,7 +21839,47 @@ int main(int argc, char **argv)
 				        DBDMA_AWACS_TX_CORE99_BASE, DBDMA_REGION_SPAN,
 				        DBDMA_AWACS_RX_CORE99_BASE, DBDMA_REGION_SPAN);
 		}
+		if (ok && ns_nvram::native_wire_enabled()) {
+			ok = ns_nvram::bank_checkpoint_reserve_mmio();
+			if (!ok)
+				fprintf(stderr, "[NVRAM-NATIVE-WIRE] FATAL: failed to reserve NVRAM MMIO slot\n");
+		}
 		if (!ok) { fprintf(stderr, "[MMIO] FATAL: region registration failed\n"); QuitEmulator(); }
+		// M11: register framebuffer aperture in the non-hull aperture registry before
+		// MMIOBusActivate(). The MMIO_TRAPPED loud-stub approach is NOT used for
+		// 0x81000000 — registering a MMIO_TRAPPED region there expands the hull to
+		// [0x81000000, 0xF3080000), covering 1.8 GB of address space with no handlers,
+		// causing fatal dispatches to unregistered addresses. Instead, [FB-DIRTY] is
+		// emitted at atexit by scanning the aperture host memory for non-zero pixels.
+		if (ns_m11_fb) {
+			static const MMIODevice fb_aperture_dev = { "fb-aperture", 0,
+				[](void *, uint32_t, unsigned) -> uint64_t { return 0; },
+				[](void *, uint32_t, unsigned, uint64_t) {},
+				nullptr };
+			if (!MMIOBusRegister(fb_aperture_base, fb_aperture_size,
+			                     MMIO_APERTURE, &fb_aperture_dev))
+				fprintf(stderr, "[M11-FB] warning: aperture registry full\n");
+			else {
+				fprintf(stderr, "[M11-FB] aperture registered: 0x%08x+0x%x (non-hull)\n",
+				        fb_aperture_base, fb_aperture_size);
+				/* #1620 T8: attest which aperture bytes are plain host memory, so
+				 * the canonical DR=1 data transaction (NS_M18_DATA_TXN_HOST_APERTURE)
+				 * can back a load/store there. Only the NewSheep display mapping
+				 * qualifies: it is one anonymous vm_mac_acquire_fixed() of the whole
+				 * BAR. Loud mode leaves the BAR unmapped, and the ATI arm maps a
+				 * shared object over only the populated part of a larger BAR, so
+				 * neither is attested (the gate then keeps rejecting them). The
+				 * attestation is inert metadata: nothing reads it with the gate off. */
+				if (fb_aperture_mapped && !ati_apertures_on) {
+					const bool attested = MMIOApertureSetHostBacking(
+					    fb_aperture_base, fb_aperture_size,
+					    Mac2HostAddr(fb_aperture_base));
+					fprintf(stderr, "[M11-FB] aperture host backing attested=%d "
+					        "0x%08x+0x%x\n", attested ? 1 : 0,
+					        fb_aperture_base, fb_aperture_size);
+				}
+			}
+		}
 		MMIOBusActivate();
 		const char *cuda_transport_mode = sr_timer_on
 		    ? "scheduled SR completion"
@@ -22097,42 +22137,7 @@ int main(int argc, char **argv)
 			}
 		}
 
-		// M11: register framebuffer aperture in the non-hull aperture registry.
-		// The MMIO_TRAPPED loud-stub approach is NOT used for 0x81000000 — registering
-		// a MMIO_TRAPPED region there expands the hull to [0x81000000, 0xF3080000),
-		// covering 1.8 GB of address space with no handlers, causing fatal dispatches
-		// to unregistered addresses.  Instead, [FB-DIRTY] is emitted at atexit by
-		// scanning the aperture host memory for non-zero pixels (see the atexit hook
-		// registered below).
-		if (ns_m11_fb) {
-			static const MMIODevice fb_aperture_dev = { "fb-aperture", 0,
-				[](void *, uint32_t, unsigned) -> uint64_t { return 0; },
-				[](void *, uint32_t, unsigned, uint64_t) {},
-				nullptr };
-			if (!MMIOBusRegister(fb_aperture_base, fb_aperture_size,
-			                     MMIO_APERTURE, &fb_aperture_dev))
-				fprintf(stderr, "[M11-FB] warning: aperture registry full\n");
-			else {
-				fprintf(stderr, "[M11-FB] aperture registered: 0x%08x+0x%x (non-hull)\n",
-				        fb_aperture_base, fb_aperture_size);
-				/* #1620 T8: attest which aperture bytes are plain host memory, so
-				 * the canonical DR=1 data transaction (NS_M18_DATA_TXN_HOST_APERTURE)
-				 * can back a load/store there. Only the NewSheep display mapping
-				 * qualifies: it is one anonymous vm_mac_acquire_fixed() of the whole
-				 * BAR. Loud mode leaves the BAR unmapped, and the ATI arm maps a
-				 * shared object over only the populated part of a larger BAR, so
-				 * neither is attested (the gate then keeps rejecting them). The
-				 * attestation is inert metadata: nothing reads it with the gate off. */
-				if (fb_aperture_mapped && !ati_apertures_on) {
-					const bool attested = MMIOApertureSetHostBacking(
-					    fb_aperture_base, fb_aperture_size,
-					    Mac2HostAddr(fb_aperture_base));
-					fprintf(stderr, "[M11-FB] aperture host backing attested=%d "
-					        "0x%08x+0x%x\n", attested ? 1 : 0,
-					        fb_aperture_base, fb_aperture_size);
-				}
-			}
-		}
+		// M11 framebuffer aperture already registered before MMIOBusActivate().
 
 		// #3161: PIC/ATA/ATAPI/VIA diagnostics read exact access-time guest PC via
 		// ns_device_access_guest_pc() (mmio_access_pc.h) without arming any dispatch

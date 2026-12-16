@@ -199,10 +199,15 @@ struct MMIORegion {
 	mmio_region_lock_t lock;
 	MMIORegionStats stats;       // mutated under lock (jit_faults/backpatches: __atomic)
 	uint32_t idle_streak;
+	uint8_t active;              // atomic 0/1; 1 for normal registrations, toggled for reserved
+	bool reserved;               // true if pre-reserved via MMIOBusReserveSparse
+	int sparse_idx;              // index into mmio_sparse_lo/hi, or -1 if non-sparse
+	void *active_opaque;         // protected by lock; passed to handlers when reserved
 };
 
 static MMIORegion regions[MMIO_MAX_REGIONS];
 static int n_regions = 0;
+static uint64_t s_mmio_bus_reset_epoch = 0;
 // A later contained registration can become the owner of an existing address.
 // Generation-tag cached indexes so optimization never bypasses that rule.
 uint64_t g_mmio_bus_registry_generation = 1;
@@ -448,6 +453,8 @@ bool MMIOSpanFullyClaimed(uint32_t addr, unsigned size)
 		}
 		if (mmio_bus_active) {
 			for (int i = 0; i < n_regions; i++) {
+				if (__atomic_load_n(&regions[i].active, __ATOMIC_ACQUIRE) == 0)
+					continue;
 				const uint64_t lo = regions[i].base, hi = lo + regions[i].size;
 				if (lo <= pos && pos < hi && hi > next) next = hi;
 			}
@@ -459,8 +466,31 @@ bool MMIOSpanFullyClaimed(uint32_t addr, unsigned size)
 	return true;
 }
 
+static bool region_has_partial_overlap(uint32_t base, uint32_t size)
+{
+	const uint32_t nb = base, ne = base + size;
+	// Check ALL slots (including disarmed reserved slots) so later registrations
+	// cannot partially overlap a reserved device window.
+	for (int i = 0; i < n_regions; i++) {
+		const uint32_t b = regions[i].base, e = b + regions[i].size;
+		const bool disjoint = (ne <= b) || (nb >= e);
+		const bool contained = (nb >= b && ne <= e) || (b >= nb && e <= ne);
+		if (!disjoint && !contained)
+			return true;
+	}
+	return false;
+}
+
 bool MMIOBusRegister(uint32_t base, uint32_t size, MMIORegionKind kind, const MMIODevice *dev)
 {
+	if (mmio_bus_active) {
+#ifdef NS_MMIO_ASSERT_STATIC_REGISTRATION
+		assert(!mmio_bus_active);
+#endif
+		fprintf(stderr, "[MMIO] registration refused: bus already active device=%s\n",
+		        dev && dev->name ? dev->name : "(unnamed)");
+		return false;
+	}
 	if (size == 0 || !dev) return false;
 
 	// MMIO_APERTURE: real guest RAM — record in a separate registry only.
@@ -484,26 +514,26 @@ bool MMIOBusRegister(uint32_t base, uint32_t size, MMIORegionKind kind, const MM
 	if (kind == MMIO_TRAPPED_SPARSE &&
 	    mmio_sparse_count >= MMIO_MAX_SPARSE)
 		return false;
-	for (int i = 0; i < n_regions; i++) {
-		uint32_t b = regions[i].base, e = b + regions[i].size;
-		uint32_t nb = base, ne = base + size;
-		bool disjoint = (ne <= b) || (nb >= e);
-		bool contained = (nb >= b && ne <= e) || (b >= nb && e <= ne);
-		if (!disjoint && !contained)
-			return false;   // partial overlap forbidden
-	}
+	if (region_has_partial_overlap(base, size))
+		return false;
 	MMIORegion *r = &regions[n_regions++];
 	r->base = base; r->size = size; r->kind = kind; r->dev = dev;
 	mmio_region_lock_init(&r->lock);
 	memset(&r->stats, 0, sizeof(r->stats));
 	r->idle_streak = 0;
+	r->reserved = false;
+	r->active_opaque = nullptr;
+	__atomic_store_n(&r->active, 1, __ATOMIC_RELAXED);
 	hull_extend(&mmio_hull_lo, &mmio_hull_hi, base, size);
 	__atomic_add_fetch(&g_mmio_bus_registry_generation, 1, __ATOMIC_RELEASE);
 	if (kind == MMIO_TRAPPED_SPARSE) {
-		mmio_sparse_lo[mmio_sparse_count] = base;
-		mmio_sparse_hi[mmio_sparse_count] = base + size;
-		mmio_sparse_count++;
+		const int s = mmio_sparse_count;
+		r->sparse_idx = s;
+		mmio_sparse_lo[s] = base;
+		__atomic_store_n(&mmio_sparse_hi[s], base + size, __ATOMIC_RELEASE);
+		__atomic_store_n(&mmio_sparse_count, s + 1, __ATOMIC_RELEASE);
 	} else {
+		r->sparse_idx = -1;
 		if (mmio_bus_lo == mmio_bus_hi) {
 			mmio_bus_lo = base;
 			mmio_bus_hi = base + size;
@@ -516,9 +546,76 @@ bool MMIOBusRegister(uint32_t base, uint32_t size, MMIORegionKind kind, const MM
 	return true;
 }
 
+int MMIOBusReserveSparse(uint32_t base, uint32_t size, const MMIODevice *dev)
+{
+	if (mmio_bus_active) {
+#ifdef NS_MMIO_ASSERT_STATIC_REGISTRATION
+		assert(!mmio_bus_active);
+#endif
+		fprintf(stderr, "[MMIO] sparse reserve refused: bus already active device=%s\n",
+		        dev && dev->name ? dev->name : "(unnamed)");
+		return -1;
+	}
+	if (size == 0 || !dev || !dev->read || !dev->write ||
+	    (uint64_t)base + size > 0x100000000ull)
+		return -1;
+	if (n_regions >= MMIO_MAX_REGIONS) {
+		fprintf(stderr, "[MMIO] registration refused: region capacity=%d device=%s\n",
+		        MMIO_MAX_REGIONS, dev->name ? dev->name : "(unnamed)");
+		return -1;
+	}
+	if (mmio_sparse_count >= MMIO_MAX_SPARSE)
+		return -1;
+	if (region_has_partial_overlap(base, size))
+		return -1;
+
+	const int slot = n_regions++;
+	const int s = mmio_sparse_count;
+	MMIORegion *r = &regions[slot];
+	r->base = base;
+	r->size = size;
+	r->kind = MMIO_TRAPPED_SPARSE;
+	r->dev = dev;
+	mmio_region_lock_init(&r->lock);
+	memset(&r->stats, 0, sizeof(r->stats));
+	r->idle_streak = 0;
+	r->reserved = true;
+	r->sparse_idx = s;
+	r->active_opaque = nullptr;
+	__atomic_store_n(&r->active, 0, __ATOMIC_RELEASE);
+
+	// Extend hull ONCE at reservation so mmio_fast_clear_lo stays valid
+	// across arm/disarm transitions without mutating hull bounds live.
+	hull_extend(&mmio_hull_lo, &mmio_hull_hi, base, size);
+	mmio_sparse_lo[s] = base;
+	__atomic_store_n(&mmio_sparse_hi[s], base, __ATOMIC_RELEASE);
+	__atomic_store_n(&mmio_sparse_count, s + 1, __ATOMIC_RELEASE);
+	__atomic_add_fetch(&g_mmio_bus_registry_generation, 1, __ATOMIC_RELEASE);
+	mmio_registry_changed();
+	return slot;
+}
+
+bool MMIOBusSetReservedActive(int slot, bool active, void *opaque)
+{
+	if (slot < 0 || slot >= n_regions)
+		return false;
+	MMIORegion *r = &regions[slot];
+	if (!r->reserved || r->sparse_idx < 0 || r->sparse_idx >= mmio_sparse_count)
+		return false;
+	mmio_region_lock(&r->lock);
+	r->active_opaque = active ? opaque : nullptr;
+	__atomic_store_n(&r->active, active ? 1 : 0, __ATOMIC_RELEASE);
+	__atomic_store_n(&mmio_sparse_hi[r->sparse_idx],
+	                 active ? (r->base + r->size) : r->base, __ATOMIC_RELEASE);
+	__atomic_add_fetch(&g_mmio_bus_registry_generation, 1, __ATOMIC_RELEASE);
+	mmio_registry_changed();
+	mmio_region_unlock(&r->lock);
+	return true;
+}
+
 bool MMIOBusUnregisterLast(const MMIODevice *dev)
 {
-    if (!n_regions || regions[n_regions-1].dev != dev) return false;
+    if (!n_regions || regions[n_regions-1].dev != dev || regions[n_regions-1].reserved) return false;
     MMIORegion &r=regions[n_regions-1];
     if (!mmio_region_lock_destroy(&r.lock)) return false;
     if (r.kind==MMIO_TRAPPED_SPARSE) --mmio_sparse_count;
@@ -538,6 +635,33 @@ bool MMIOBusUnregisterLast(const MMIODevice *dev)
 
 void MMIOBusActivate(void) { mmio_bus_active = (n_regions > 0); mmio_registry_changed(); }
 
+void MMIOBusReset(void)
+{
+	for (int i = 0; i < n_regions; ++i) {
+		(void)mmio_region_lock_destroy(&regions[i].lock);
+	}
+	memset(regions, 0, sizeof(regions));
+	n_regions = 0;
+	memset(apertures, 0, sizeof(apertures));
+	n_apertures = 0;
+	mmio_bus_active = false;
+	mmio_bus_lo = mmio_bus_hi = 0;
+	mmio_hull_lo = mmio_hull_hi = 0;
+	mmio_ap_hull_lo = mmio_ap_hull_hi = 0;
+	mmio_fast_clear_lo = 0;
+	memset(mmio_sparse_lo, 0, sizeof(mmio_sparse_lo));
+	memset(mmio_sparse_hi, 0, sizeof(mmio_sparse_hi));
+	__atomic_store_n(&mmio_sparse_count, 0, __ATOMIC_RELEASE);
+	++s_mmio_bus_reset_epoch;
+	__atomic_add_fetch(&g_mmio_bus_registry_generation, 1, __ATOMIC_RELEASE);
+	mmio_registry_changed();
+}
+
+uint64_t MMIOBusResetEpoch(void)
+{
+	return s_mmio_bus_reset_epoch;
+}
+
 bool MMIOApertureSetHostBacking(uint32_t base, uint32_t size, uint8_t *host_base)
 {
 	if (!size || !host_base || (uint64_t)base + size > 0x100000000ull)
@@ -545,6 +669,8 @@ bool MMIOApertureSetHostBacking(uint32_t base, uint32_t size, uint8_t *host_base
 	/* A trapped region owns overlaps; attesting bytes a device handler also
 	 * claims would let a direct accessor bypass that device. */
 	for (int i = 0; i < n_regions; i++) {
+		if (__atomic_load_n(&regions[i].active, __ATOMIC_ACQUIRE) == 0)
+			continue;
 		const uint64_t r_lo = regions[i].base, r_hi = r_lo + regions[i].size;
 		if (r_lo < (uint64_t)base + size && base < r_hi)
 			return false;
@@ -604,6 +730,8 @@ int MMIOBusLookup(uint32_t addr)
 {
 	int best = -1; uint32_t best_size = 0xFFFFFFFFu;
 	for (int i = 0; i < n_regions; i++) {
+		if (__atomic_load_n(&regions[i].active, __ATOMIC_ACQUIRE) == 0)
+			continue;
 		if (addr - regions[i].base < regions[i].size && regions[i].size < best_size) {
 			best = i; best_size = regions[i].size;
 		}
@@ -688,6 +816,8 @@ static int span_uniform_owner_fast(uint32_t addr, unsigned size)
 	int k = -1; uint32_t k_size = 0;
 	int b = -1; uint32_t b_size = 0;
 	for (int i = 0; i < n_regions; i++) {
+		if (__atomic_load_n(&regions[i].active, __ATOMIC_ACQUIRE) == 0)
+			continue;
 		const uint64_t r_lo = regions[i].base;
 		const uint64_t r_hi = r_lo + regions[i].size;
 		if (r_lo >= s_hi || s_lo >= r_hi)
@@ -793,6 +923,8 @@ bool MMIOBusSpanIntersects(uint32_t addr, unsigned size)
 		return false;
 	}
 	for (int i = 0; i < n_regions; i++) {
+		if (__atomic_load_n(&regions[i].active, __ATOMIC_ACQUIRE) == 0)
+			continue;
 		const uint64_t r_lo = regions[i].base;
 		if (r_lo < s_hi && s_lo < r_lo + regions[i].size) {
 			if (census) g_span_census.inter_true++;
@@ -838,14 +970,19 @@ static __attribute__((noinline)) void region_read_post_cold(
 	}
 }
 
-static uint64_t region_read(MMIORegion *r, uint32_t addr, unsigned size)
+static bool region_read_checked(MMIORegion *r, uint32_t addr, unsigned size, uint64_t *out)
 {
 	mmio_region_lock(&r->lock);
-	uint64_t v = r->dev->read(r->dev->opaque, addr, size);
+	if (__atomic_load_n(&r->active, __ATOMIC_ACQUIRE) == 0) {
+		mmio_region_unlock(&r->lock);
+		return false;
+	}
+	void *opaque = r->reserved ? r->active_opaque : r->dev->opaque;
+	uint64_t v = r->dev->read(opaque, addr, size);
 	r->stats.reads++;
 	uint32_t streak = 0;
 	if (__builtin_expect(r->dev->read_is_idle != NULL, 0)) {
-		bool idle = r->dev->read_is_idle(r->dev->opaque, addr, v);
+		bool idle = r->dev->read_is_idle(opaque, addr, v);
 		streak = idle ? ++r->idle_streak : (r->idle_streak = 0);
 		if (idle && streak >= MMIO_IDLE_THRESHOLD) { r->idle_streak = 0; r->stats.idle_sleeps++; }
 		else streak = 0;   // nonzero only when we crossed the threshold this call
@@ -855,28 +992,48 @@ static uint64_t region_read(MMIORegion *r, uint32_t addr, unsigned size)
 	// checking != 0 inline avoids an out-of-line call on every PIO word when off.
 	if (__builtin_expect(s_mmio_pc_trace != 0 || streak != 0, 0))
 		region_read_post_cold(r, addr, size, v, streak);
-	return v;
+	*out = v;
+	return true;
 }
 
-static void region_write(MMIORegion *r, uint32_t addr, unsigned size, uint64_t value)
+static bool region_write_checked(MMIORegion *r, uint32_t addr, unsigned size, uint64_t value)
 {
 	mmio_region_lock(&r->lock);
-	r->dev->write(r->dev->opaque, addr, size, value);
+	if (__atomic_load_n(&r->active, __ATOMIC_ACQUIRE) == 0) {
+		mmio_region_unlock(&r->lock);
+		return false;
+	}
+	void *opaque = r->reserved ? r->active_opaque : r->dev->opaque;
+	r->dev->write(opaque, addr, size, value);
 	r->stats.writes++;
 	r->idle_streak = 0;
 	mmio_region_unlock(&r->lock);
 	if (__builtin_expect(s_mmio_pc_trace != 0, 0))
 		mmio_pc_trace_emit(r->dev->name, addr, r->base, size, 1, value);   // S37 Instrument A
+	return true;
 }
 
 uint64_t MMIOBusRead(uint32_t addr, unsigned size)
 {
-	return region_read(lookup_or_die(addr), addr, size);
+	MMIORegion *r = lookup_or_die(addr);
+	uint64_t v = ~0ULL;
+	if (!region_read_checked(r, addr, size, &v)) {
+		int j = MMIOBusLookup(addr);
+		if (j >= 0 && region_read_checked(&regions[j], addr, size, &v))
+			return v;
+		return ~0ULL;
+	}
+	return v;
 }
 
 void MMIOBusWrite(uint32_t addr, unsigned size, uint64_t value)
 {
-	region_write(lookup_or_die(addr), addr, size, value);
+	MMIORegion *r = lookup_or_die(addr);
+	if (!region_write_checked(r, addr, size, value)) {
+		int j = MMIOBusLookup(addr);
+		if (j >= 0)
+			(void)region_write_checked(&regions[j], addr, size, value);
+	}
 }
 
 uint64_t MMIOBusRegistryGeneration(void)
@@ -888,20 +1045,33 @@ uint64_t MMIOBusReadResolved(int region_index, uint64_t generation,
                              uint32_t addr, unsigned size)
 {
 	if (generation != MMIOBusRegistryGenerationFast() || region_index < 0 || region_index >= n_regions ||
+	    __atomic_load_n(&regions[region_index].active, __ATOMIC_ACQUIRE) == 0 ||
 	    addr - regions[region_index].base >= regions[region_index].size)
 		return MMIOBusRead(addr, size);
-	return region_read(&regions[region_index], addr, size);
+	uint64_t v = ~0ULL;
+	if (!region_read_checked(&regions[region_index], addr, size, &v)) {
+		int j = MMIOBusLookup(addr);
+		if (j >= 0 && region_read_checked(&regions[j], addr, size, &v))
+			return v;
+		return ~0ULL;
+	}
+	return v;
 }
 
 void MMIOBusWriteResolved(int region_index, uint64_t generation,
                           uint32_t addr, unsigned size, uint64_t value)
 {
 	if (generation != MMIOBusRegistryGenerationFast() || region_index < 0 || region_index >= n_regions ||
+	    __atomic_load_n(&regions[region_index].active, __ATOMIC_ACQUIRE) == 0 ||
 	    addr - regions[region_index].base >= regions[region_index].size) {
 		MMIOBusWrite(addr, size, value);
 		return;
 	}
-	region_write(&regions[region_index], addr, size, value);
+	if (!region_write_checked(&regions[region_index], addr, size, value)) {
+		int j = MMIOBusLookup(addr);
+		if (j >= 0)
+			(void)region_write_checked(&regions[j], addr, size, value);
+	}
 }
 
 bool MMIOBusResolvedSpanCurrent(const MMIOResolvedSpan *span)
@@ -909,6 +1079,7 @@ bool MMIOBusResolvedSpanCurrent(const MMIOResolvedSpan *span)
 	if (span_census_enabled()) g_span_census.current_calls++;
 	if (!span || span->generation_ != MMIOBusRegistryGenerationFast() ||
 	    span->region_index_ < 0 || span->region_index_ >= n_regions ||
+	    __atomic_load_n(&regions[span->region_index_].active, __ATOMIC_ACQUIRE) == 0 ||
 	    (span->size_ != 1 && span->size_ != 2 && span->size_ != 4 && span->size_ != 8) ||
 	    (uint64_t)span->addr_ + span->size_ > 0x100000000ull)
 		return false;
@@ -947,16 +1118,14 @@ bool MMIOBusReadResolvedStrict(const MMIOResolvedSpan *span, uint64_t *out_value
 {
 	if (!out_value || !MMIOBusResolvedSpanCurrent(span))
 		return false;
-	*out_value = region_read(&regions[span->region_index_], span->addr_, span->size_);
-	return true;
+	return region_read_checked(&regions[span->region_index_], span->addr_, span->size_, out_value);
 }
 
 bool MMIOBusWriteResolvedStrict(const MMIOResolvedSpan *span, uint64_t value)
 {
 	if (!MMIOBusResolvedSpanCurrent(span))
 		return false;
-	region_write(&regions[span->region_index_], span->addr_, span->size_, value);
-	return true;
+	return region_write_checked(&regions[span->region_index_], span->addr_, span->size_, value);
 }
 
 uint64_t MMIOAliasRead(void *opaque, uint32_t addr, unsigned size)
@@ -985,6 +1154,10 @@ bool MMIOBusWithRegion(uint32_t addr, void (*fn)(void *), void *opaque)
 	int i = MMIOBusLookup(addr);
 	if (i < 0) return false;
 	mmio_region_lock(&regions[i].lock);
+	if (__atomic_load_n(&regions[i].active, __ATOMIC_ACQUIRE) == 0) {
+		mmio_region_unlock(&regions[i].lock);
+		return false;
+	}
 	fn(opaque);
 	mmio_region_unlock(&regions[i].lock);
 	return true;
@@ -997,6 +1170,8 @@ bool MMIOBusPinRegionLock(uint32_t base, uint32_t size, MMIOPinnedRegionLock *ou
 	// Cold-only exact match excludes a containing mac-io region. Registration
 	// must be serialized here; the resulting observer never reads the registry.
 	for (int i = 0; i < n_regions; ++i) {
+		if (__atomic_load_n(&regions[i].active, __ATOMIC_ACQUIRE) == 0)
+			continue;
 		if (regions[i].base == base && regions[i].size == size) {
 			out->lock_ = &regions[i].lock;
 			return true;
@@ -1034,6 +1209,12 @@ bool MMIOBusGetStats(int idx, char name_out[32], uint32_t *base, uint32_t *size,
 	strncpy(name_out, regions[idx].dev->name, 31); name_out[31] = 0;
 	*base = regions[idx].base; *size = regions[idx].size; *out = regions[idx].stats;
 	return true;
+}
+
+bool MMIOBusRegionIsActive(int idx)
+{
+	if (idx < 0 || idx >= n_regions) return false;
+	return __atomic_load_n(&regions[idx].active, __ATOMIC_ACQUIRE) != 0;
 }
 
 void MMIOBusDumpStats(FILE *f)

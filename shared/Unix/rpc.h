@@ -39,6 +39,7 @@ enum {
 typedef struct rpc_connection_t rpc_connection_t;
 extern rpc_connection_t *rpc_init_server(const char *ident);
 extern rpc_connection_t *rpc_init_client(const char *ident);
+extern const char *rpc_connection_socket_path(const rpc_connection_t *connection);
 extern int rpc_exit(rpc_connection_t *connection);
 extern int rpc_listen_socket(rpc_connection_t *connection);
 extern int rpc_listen_socket_nb(rpc_connection_t *connection);

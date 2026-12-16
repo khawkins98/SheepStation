@@ -20,7 +20,7 @@
  * sure?" is what the native ones gave us, and it is not worth reproducing; every caller passes a
  * title and body that name what will happen.
  */
-import { escapeHtml } from "./escape.ts";
+import { escapeAttr, escapeHtml } from "./escape.ts";
 import { openModal, wireModalChoice, type ModalBusyState } from "./modal-shell.ts";
 
 export interface AskConfirmOptions {
@@ -157,11 +157,11 @@ export function askText(options: AskTextOptions): Promise<string | null> {
     body: `
       ${options.body}
       <div class="form-group">
-        <label for="${escapeHtml(fieldId)}">${escapeHtml(options.label)}</label>
-        <input class="input" id="${escapeHtml(fieldId)}" value="${
-          escapeHtml(options.initial ?? "")
+        <label for="${escapeAttr(fieldId)}">${escapeHtml(options.label)}</label>
+        <input class="input" id="${escapeAttr(fieldId)}" value="${
+          escapeAttr(options.initial ?? "")
         }"${options.inputAttrs ? ` ${options.inputAttrs}` : ""} />
-        <p class="ss-text-muted" id="${escapeHtml(errorId)}" role="alert"></p>
+        <p class="ss-text-muted" id="${escapeAttr(errorId)}" role="alert"></p>
       </div>
       ${renderConfirmActions(options)}`,
     onSubmit: (shell) => submitAskText(shell, fieldId, errorId, options.validate),
