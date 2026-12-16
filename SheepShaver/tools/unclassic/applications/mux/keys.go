@@ -357,11 +357,13 @@ func DetectVenusRenderNode(renderNode, virtioICD string) bool {
 }
 
 // BuildAppEnv returns a copy of baseEnv exposing VK_ICD_FILENAMES when Venus
-// is active, and gates GALLIUM_DRIVER=zink behind explicit opt-in (enableZink)
-// because Sway pixman lacks dma-buf readback for Wayland Zink EGL clients.
-func BuildAppEnv(baseEnv []string, venusReady bool, enableZink bool, virtioICD string) []string {
+// is active for native host-OS apps (omitted for Flatpak so host Debian ICD
+// paths do not override Flatpak runtime GL/Vulkan extensions), and gates
+// GALLIUM_DRIVER=zink behind explicit opt-in (enableZink) because Sway pixman
+// lacks dma-buf readback for Wayland Zink EGL clients.
+func BuildAppEnv(baseEnv []string, venusReady bool, enableZink bool, isFlatpak bool, virtioICD string) []string {
 	out := append([]string(nil), baseEnv...)
-	if !venusReady || os.Getenv("UC_GPU_ACCEL") == "0" {
+	if !venusReady || isFlatpak || os.Getenv("UC_GPU_ACCEL") == "0" {
 		return out
 	}
 	out = append(out, "VK_ICD_FILENAMES="+virtioICD)

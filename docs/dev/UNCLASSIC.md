@@ -64,7 +64,7 @@ The default product path uses QEMU (`--vm-backend=qemu --gpu=off`). An opt-in `l
 
 - Boots a Debian 16 KiB page kernel (`linux-image-arm64-16k`) required by Apple Silicon `hv_vm_map` alignment for Venus GPU memory regions.
 - Bridges guest PipeWire audio over a multiport `uc.audio` channel into macOS `AudioToolbox` `AudioQueueNewOutput`.
-- Exposes Venus ICD discovery (`VK_ICD_FILENAMES`) for Vulkan clients while keeping `GALLIUM_DRIVER=zink` gated behind `UC_ENABLE_ZINK=1`: on `virglrenderer-krun 0.10.4e` + `Mesa 25.0.7`, Wayland EGL/SDL2 clients via Zink render black frames under `WLR_RENDERER=pixman` and Firefox WebGL exhibits geometry clipping.
+- **Exposes Venus ICD discovery (`VK_ICD_FILENAMES`) for host apps while excluding Flatpak sandboxes** and keeping `GALLIUM_DRIVER=zink` gated behind `UC_ENABLE_ZINK=1`: on `virglrenderer-krun 0.10.4e` with both `Mesa 25.0.7` and `trixie-backports` `Mesa 26.1.6`, Wayland EGL/SDL2 clients via Zink render black frames under `WLR_RENDERER=pixman` and Firefox WebGL exhibits geometry clipping due to missing host `dma-buf` / `EXT_custom_border_color` support. Relocatable `krun/` staging is handled by [stage-krun-bundle.py](../../SheepShaver/tools/unclassic/stage-krun-bundle.py).
 
 ## Known Limitations
 

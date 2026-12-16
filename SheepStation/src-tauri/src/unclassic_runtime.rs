@@ -208,10 +208,22 @@ pub fn managed_runtime_valid_in(root: &Path) -> bool {
         && check_regular_no_symlink(&qemu_bin.join("qemu-system-aarch64"), true)
 }
 
-/// Check whether optional libkrun 16 KiB runtime files exist without symlinks.
+/// Check whether optional libkrun 16 KiB + relocatable Venus ICD runtime files exist without symlinks.
 pub fn krun_backend_valid_in(root: &Path) -> bool {
+    let deb = root.join("debian");
+    let krun_lib = root.join("krun").join("lib");
+    let icd_dir = root.join("krun").join("share").join("vulkan").join("icd.d");
+    let has_molten = check_regular_no_symlink(&icd_dir.join("MoltenVK_icd.json"), false)
+        && check_regular_no_symlink(&krun_lib.join("libMoltenVK.dylib"), true);
+    let has_kosmic =
+        check_regular_no_symlink(&icd_dir.join("kosmickrisp_mesa_icd.aarch64.json"), false)
+            && check_regular_no_symlink(&krun_lib.join("libvulkan_kosmickrisp.dylib"), true);
     check_regular_no_symlink(&root.join("uc-krun"), true)
-        && check_regular_no_symlink(&root.join("debian").join("vmlinuz-16k"), false)
+        && check_regular_no_symlink(&deb.join("vmlinuz-16k"), false)
+        && check_regular_no_symlink(&deb.join("initrd-16k.img"), false)
+        && check_regular_no_symlink(&krun_lib.join("libkrun.1.dylib"), true)
+        && check_regular_no_symlink(&krun_lib.join("libvulkan.1.dylib"), true)
+        && (has_molten || has_kosmic)
 }
 
 /// Resolve an installed UnClassic kit root on macOS.
@@ -906,6 +918,18 @@ pub(crate) mod tests {
         std::fs::set_permissions(install_root.join("uc-krun"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
         std::fs::write(install_root.join("debian/vmlinuz-16k"), b"K16").unwrap();
+        // Partial krun files (missing initrd-16k, libkrun, vulkan-loader, ICDs) must not advertise krun.
+        assert!(!krun_backend_valid_in(&install_root));
+
+        std::fs::write(install_root.join("debian/initrd-16k.img"), b"I16").unwrap();
+        std::fs::create_dir_all(install_root.join("krun/lib")).unwrap();
+        std::fs::create_dir_all(install_root.join("krun/share/vulkan/icd.d")).unwrap();
+        for lib in ["libkrun.1.dylib", "libvulkan.1.dylib", "libMoltenVK.dylib"] {
+            let p = install_root.join("krun/lib").join(lib);
+            std::fs::write(&p, b"DYLIB").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(install_root.join("krun/share/vulkan/icd.d/MoltenVK_icd.json"), b"{}").unwrap();
         let st_krun = runtime_status_with(Some(&install_root), Some(&manifest));
         assert!(st_krun.backend_krun_available);
 

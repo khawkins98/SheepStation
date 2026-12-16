@@ -547,7 +547,7 @@ func (ls *linuxStarter) startSession(
 	venusReady := DetectVenusRenderNode("/dev/dri/renderD128", defaultVirtioICD)
 	enableZink := os.Getenv("UC_ENABLE_ZINK") == "1"
 	env = append(env, "SWAYSOCK="+swaySock, "WAYLAND_DISPLAY="+waylandDisp)
-	sess.env = BuildAppEnv(env, venusReady, enableZink, defaultVirtioICD)
+	sess.env = BuildAppEnv(env, venusReady, enableZink, spec.FlatpakID != "", defaultVirtioICD)
 
 	wayvncSock := filepath.Join(runDir, "wayvnc.sock")
 	wayvncCtl := filepath.Join(runDir, "wayvncctl")

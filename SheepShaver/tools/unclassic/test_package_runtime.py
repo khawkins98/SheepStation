@@ -28,6 +28,12 @@ assert DSK_SPEC and DSK_SPEC.loader
 make_apps_disk = importlib.util.module_from_spec(DSK_SPEC)
 DSK_SPEC.loader.exec_module(make_apps_disk)
 
+STAGE_KRUN_PATH = Path(__file__).resolve().parent / "stage-krun-bundle.py"
+KRUN_SPEC = importlib.util.spec_from_file_location("stage_krun_bundle", STAGE_KRUN_PATH)
+assert KRUN_SPEC and KRUN_SPEC.loader
+stage_krun_bundle = importlib.util.module_from_spec(KRUN_SPEC)
+KRUN_SPEC.loader.exec_module(stage_krun_bundle)
+
 
 def _make_sample_kit(root: Path) -> Path:
     kit = root / "kit"
@@ -217,6 +223,38 @@ Load command 14
         self.assertEqual((patched[122], patched[123]), (129, 129))
         want_crc = make_apps_disk._macbinary_crc16(patched[:124])
         self.assertEqual(int.from_bytes(patched[124:126], "big"), want_crc)
+
+    def test_stage_krun_icd_rewrite_and_helper_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lib_src = root / "cellar" / "lib" / "libvulkan_kosmickrisp.dylib"
+            lib_src.parent.mkdir(parents=True)
+            lib_src.write_bytes(b"FAKEICD")
+            icd_src = root / "cellar" / "share" / "kosmickrisp_mesa_icd.aarch64.json"
+            icd_src.parent.mkdir(parents=True)
+            icd_src.write_text(
+                json.dumps({"ICD": {"library_path": str(lib_src), "api_version": "1.3.305"}}),
+                encoding="utf-8",
+            )
+            icd_dst = root / "kit" / "krun" / "share" / "vulkan" / "icd.d" / icd_src.name
+            resolved = stage_krun_bundle.rewrite_icd_json(icd_src, icd_dst, "libvulkan_kosmickrisp.dylib")
+            self.assertEqual(resolved, lib_src.resolve())
+            rewritten = json.loads(icd_dst.read_text(encoding="utf-8"))
+            self.assertEqual(rewritten["ICD"]["library_path"], "../../../lib/libvulkan_kosmickrisp.dylib")
+
+        exe_id, exe_changes, del_rp = stage_qemu_bundle.plan_dylib_rewrites(
+            ["/tmp/uc-3d-krun-prefix/lib/libkrun.1.dylib", "/System/Library/Frameworks/AudioToolbox.framework/Versions/A/AudioToolbox"],
+            is_dylib=False,
+            self_name="uc-krun",
+            rpaths=["/tmp/uc-3d-krun-prefix/lib"],
+            bin_lib_prefix="@loader_path/krun/lib",
+        )
+        self.assertIsNone(exe_id)
+        self.assertEqual(
+            exe_changes,
+            [("/tmp/uc-3d-krun-prefix/lib/libkrun.1.dylib", "@loader_path/krun/lib/libkrun.1.dylib")],
+        )
+        self.assertEqual(del_rp, ["/tmp/uc-3d-krun-prefix/lib"])
 
 
 if __name__ == "__main__":

@@ -48,19 +48,34 @@ pub enum VkIcd {
     MoltenVk,
 }
 
-pub fn vk_icd_path(icd: VkIcd) -> Option<PathBuf> {
-    let candidates: &[&str] = match icd {
-        VkIcd::Auto => return None,
-        VkIcd::KosmicKrisp => &[
-            "/opt/homebrew/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json",
-            "/usr/local/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json",
-        ],
-        VkIcd::MoltenVk => &[
-            "/opt/homebrew/opt/molten-vk/etc/vulkan/icd.d/MoltenVK_icd.json",
-            "/opt/homebrew/share/vulkan/icd.d/MoltenVK_icd.json",
-        ],
-    };
-    candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+const KOSMIC_ICD_FILENAME: &str = "kosmickrisp_mesa_icd.aarch64.json";
+const MOLTEN_ICD_FILENAME: &str = "MoltenVK_icd.json";
+
+/// Resolve the host Vulkan ICD JSON, preferring relocatable staged files under
+/// `<build_dir>/krun/share/vulkan/icd.d/` before falling back to Homebrew/system paths.
+pub fn vk_icd_path(build_dir: &Path, icd: VkIcd) -> Option<PathBuf> {
+    let staged_dir = build_dir.join("krun/share/vulkan/icd.d");
+    let staged_kosmic = staged_dir.join(KOSMIC_ICD_FILENAME);
+    let staged_molten = staged_dir.join(MOLTEN_ICD_FILENAME);
+    match icd {
+        VkIcd::Auto => [staged_kosmic, staged_molten]
+            .into_iter()
+            .find(|p| p.is_file()),
+        VkIcd::KosmicKrisp => [
+            staged_kosmic,
+            PathBuf::from("/opt/homebrew/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json"),
+            PathBuf::from("/usr/local/share/vulkan/icd.d/kosmickrisp_mesa_icd.aarch64.json"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file()),
+        VkIcd::MoltenVk => [
+            staged_molten,
+            PathBuf::from("/opt/homebrew/opt/molten-vk/etc/vulkan/icd.d/MoltenVK_icd.json"),
+            PathBuf::from("/opt/homebrew/share/vulkan/icd.d/MoltenVK_icd.json"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file()),
+    }
 }
 
 pub struct RunningAppliance {
@@ -607,11 +622,10 @@ impl RunningAppliance {
                     .stdin(Stdio::piped())
                     .stdout(Stdio::from(log_file))
                     .stderr(Stdio::inherit());
-                if cfg.vk_icd != VkIcd::Auto {
-                    let icd_path = vk_icd_path(cfg.vk_icd).ok_or_else(|| {
-                        format!("Vulkan ICD JSON not found for {:?}", cfg.vk_icd)
-                    })?;
+                if let Some(icd_path) = vk_icd_path(&cfg.build_dir, cfg.vk_icd) {
                     kcmd.env("VK_ICD_FILENAMES", icd_path);
+                } else if cfg.vk_icd != VkIcd::Auto {
+                    return Err(format!("Vulkan ICD JSON not found for {:?}", cfg.vk_icd));
                 }
                 unsafe {
                     kcmd.pre_exec(move || {
@@ -875,5 +889,27 @@ mod tests {
         }
         assert_eq!(fs::read(&path).unwrap(), b"fresh");
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn vk_icd_path_prefers_staged_bundle_and_resolves_auto() {
+        let base = std::env::temp_dir().join(format!("uc-vk-icd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let icd_dir = base.join("krun/share/vulkan/icd.d");
+        fs::create_dir_all(&icd_dir).unwrap();
+
+        assert_eq!(vk_icd_path(&base, VkIcd::Auto), None);
+
+        let molten = icd_dir.join(MOLTEN_ICD_FILENAME);
+        fs::write(&molten, "{}").unwrap();
+        assert_eq!(vk_icd_path(&base, VkIcd::Auto), Some(molten.clone()));
+        assert_eq!(vk_icd_path(&base, VkIcd::MoltenVk), Some(molten));
+
+        let kosmic = icd_dir.join(KOSMIC_ICD_FILENAME);
+        fs::write(&kosmic, "{}").unwrap();
+        assert_eq!(vk_icd_path(&base, VkIcd::Auto), Some(kosmic.clone()));
+        assert_eq!(vk_icd_path(&base, VkIcd::KosmicKrisp), Some(kosmic));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

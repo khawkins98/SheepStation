@@ -305,8 +305,8 @@ lpadmin -p SheepStation_PDF -E -v unclassic:/ -P /etc/unclassic/sheepstation-pdf
 lpadmin -d SheepStation_PDF || true
 systemctl disable systemd-networkd-wait-online.service 2>/dev/null || true
 
-VMLINUZ=$(ls -1 /boot/vmlinuz-* | sort -V | tail -n1)
-INITRD=$(ls -1 /boot/initrd.img-* | sort -V | tail -n1)
+VMLINUZ=$(ls -1 /boot/vmlinuz-* | grep -v -- '-16k$' | sort -V | tail -n1)
+INITRD=$(ls -1 /boot/initrd.img-* | grep -v -- '-16k$' | sort -V | tail -n1)
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT_DEV")
 DISTRO_VER=$(. /etc/os-release && printf '%s %s' "$ID" "$VERSION_ID")
 
@@ -624,8 +624,9 @@ def provision_appliance(
     export_raw = out_dir / ".boot-export.raw"
     log_path = out_dir / "provision.log"
     build_stage_tar(build_dir, payload_tar, with_3d=with_3d)
+    export_bytes = 256 * 1024 * 1024 if with_3d else 128 * 1024 * 1024
     with export_raw.open("wb") as f:
-        f.truncate(128 * 1024 * 1024)
+        f.truncate(export_bytes)
 
     eff_accel = accel or ("hvf" if sys.platform == "darwin" else "tcg")
     cpu_arg = "host" if eff_accel in {"hvf", "kvm"} else "max"

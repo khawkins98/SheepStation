@@ -90,10 +90,11 @@ def plan_dylib_rewrites(
     is_dylib: bool,
     self_name: str,
     rpaths: list[str],
+    bin_lib_prefix: str = "@loader_path/../lib",
 ) -> tuple[str | None, list[tuple[str, str]], list[str]]:
     """Return (new_id, [(old_dep, new_dep), ...], rpaths_to_delete) for install_name_tool."""
     new_id = f"@loader_path/{self_name}" if is_dylib else None
-    prefix = "@loader_path" if is_dylib else "@loader_path/../lib"
+    prefix = "@loader_path" if is_dylib else bin_lib_prefix
     changes: list[tuple[str, str]] = []
     for dep in deps:
         if is_system_dep(dep):
@@ -106,15 +107,16 @@ def plan_dylib_rewrites(
     return new_id, changes, del_rpaths
 
 
-def assert_clean_macho(path: Path) -> None:
+def assert_clean_macho(path: Path, *, extra_dep_prefixes: tuple[str, ...] = ()) -> None:
     id_dylib, deps, rpaths = read_macho_metadata(path)
     bad: list[str] = []
     if id_dylib and not id_dylib.startswith("@loader_path/"):
         bad.append(f"LC_ID_DYLIB={id_dylib}")
+    allowed_prefixes = ("@loader_path/", "@loader_path/../lib/") + extra_dep_prefixes
     for dep in deps:
         if is_system_dep(dep):
             continue
-        if not (dep.startswith("@loader_path/") or dep.startswith("@loader_path/../lib/")):
+        if not any(dep.startswith(p) for p in allowed_prefixes):
             bad.append(f"dep={dep}")
         if "/opt/homebrew" in dep or "/usr/local" in dep or dep.startswith("@rpath"):
             bad.append(f"unpinned_dep={dep}")

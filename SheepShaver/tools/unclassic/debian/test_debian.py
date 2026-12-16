@@ -48,9 +48,12 @@ class DebianApplianceTests(unittest.TestCase):
                 self.assertIn(req, names)
             default_script = provision.render_guest_provision_script(with_3d=False)
             self.assertNotIn("linux-image-arm64-16k", default_script)
+            self.assertIn("grep -v -- '-16k$'", default_script)
             script_3d = provision.render_guest_provision_script(with_3d=True)
             self.assertIn("linux-image-arm64-16k", script_3d)
             self.assertIn('KERNEL=="renderD*|card*"', script_3d)
+            self.assertIn("vmlinuz-16k", script_3d)
+            self.assertIn("grep -v -- '-16k$'", script_3d)
             with tarfile.open(tar_path, "r:") as tf:
                 udev_rules = tf.extractfile("99-virtio-ports.rules").read().decode("utf-8")
                 audio_sh = tf.extractfile("unclassic-audio-launch.sh").read().decode("utf-8")
