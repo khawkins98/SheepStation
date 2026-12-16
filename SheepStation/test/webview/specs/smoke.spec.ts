@@ -2302,6 +2302,8 @@ describe("SheepStation packaged WebView", () => {
       await waitForFreshDisplayed("#force-eject-confirm");
       expect(await freshText("#force-eject-confirm-title")).toContain("Force the Disc Out?");
       expect(await freshText('#force-eject-confirm [data-modal="confirm"]')).toContain("Force Eject");
+      expect(await freshText("#force-eject-confirm")).toContain("Command-Y");
+      await expect($('#force-eject-confirm [data-modal="cancel"]')).toBeFocused();
       await freshClick('#force-eject-confirm [data-modal="cancel"]');
       await $("#force-eject-confirm").waitForDisplayed({ reverse: true });
       await browser.pause(250);
