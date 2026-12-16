@@ -3,7 +3,7 @@
  *
  * Reads ":Guest Tools Index" (SHEEPSTATION-WIZARD/1) beside this application rather than
  * hardcoding any component list. Checks ":Secure Web Certificate:SheepStation CA.crt" when
- * an item declares applies_when "sheepssl-on" (default-unchecking and noting "(CA not ready)"
+ * an item declares applies_when "sheepssl-on" (default-unchecking and noting "Certificate not ready"
  * if empty/missing, never hiding any item). Shows native selection and review pages,
  * then runs each selected item in order ("run" waits cooperatively; "interactive"
  * yields and prompts Next / Skip / Stop Wizard) and concludes with per-tool results.
@@ -194,8 +194,8 @@ static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
             continue;
         }
         if (out->count >= kMaxWizardItems) {
-            /* Bounds guard: ignore extra items beyond the supported 16-item capacity. */
-            continue;
+            /* Never offer to run a silently truncated setup plan. */
+            return false;
         }
         if (!parse_item_line(line, &out->items[out->count])) {
             return false;
@@ -313,19 +313,17 @@ static const char *outcome_name(const WizardItem *item)
 
 extern pascal OSStatus DrawThemeListBoxFrame(const Rect *, UInt32);
 
-/* Resource IDs 200-208 follow the small icon list in CMakeLists.txt.
- * Decorations only. The disc index still owns membership and ordering. */
+/* The resource compiler and the lookup table share one mapping. The
+ * three wizard-only icons below are defined in setup_guest_tools.r. */
 static void tool_icon(const WizardItem *item, short x, short y)
 {
-    static const char *const ids[] = {
-        "secure-web-certificate", "set-time-zone", "network-check",
-        "shared-folder-helper", "desktop-setup", "guest-system-report",
-        "system-preset", "get-classic-software", "sheepstation-settings",
-        "sheepstation-printer", "hibernate", "webcam"
+    static const struct { const char *name; short resource; } ids[] = {
+#include "wizard_icons.inc"
+        {"sheepstation-printer", 209}, {"hibernate", 210}, {"webcam", 211}
     };
     Rect r = {y, x, y+16, x+16};
     for (unsigned i = 0; i < sizeof ids / sizeof ids[0]; i++) {
-        if (!strcmp(item->id, ids[i]) && PlotIconID(&r, 0, 0, 200+i) == noErr)
+        if (!strcmp(item->id, ids[i].name) && PlotIconID(&r, 0, 0, ids[i].resource) == noErr)
             return;
     }
     PlotIconID(&r, 0, 0, 128);
@@ -365,7 +363,7 @@ static void draw_setup(const SetupView *v)
                 v->stopped ? "Setup stopped" : "Setup results", true);
         if (!choosing) caption(60, 29, 484, 16,
                 v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
-                "Ran means the tool opened and returned, even if you canceled inside it.", false);
+                "Ran means the tool opened, even if you canceled inside it.", false);
         snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
         caption(453, 12, 96, 16, text, false);
     }
@@ -444,7 +442,7 @@ static void refresh_setup(SetupView *v)
         // restore the full list without losing any of the user's choices.
         v->bottom = bottom;
         SizeWindow(v->window, kWidth, bottom+49, true);
-        MoveControl(v->back, 240, bottom+13);
+        if (!results) MoveControl(v->back, 240, bottom+13);
         MoveControl(v->secondary, 344, bottom+13);
         MoveControl(v->primary, 448, bottom+13);
     }
@@ -458,12 +456,12 @@ static void refresh_setup(SetupView *v)
     if (choose) {
         ShowControl(v->defaults);
         ShowControl(v->clear);
-    } else {
+    } else if (!results) {
         HideControl(v->defaults);
         HideControl(v->clear);
     }
     ShowControl(v->primary);
-    if (v->page == kReview) ShowControl(v->back); else HideControl(v->back);
+    if (v->page == kReview) ShowControl(v->back); else if (!results) HideControl(v->back);
     if (!results || v->restart) ShowControl(v->secondary); else HideControl(v->secondary);
     HiliteControl(v->primary, choose && !selected_count(v) ? 255 : 0);
     SetControlTitle(v->primary, (ConstStringPtr)(choose ? "\pReview..." :
@@ -519,12 +517,15 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
         }
     }
     short buttons = v->bottom + 13;
-    v->defaults = setup_button(win, 133, buttons, 100, "\pDefaults");
-    v->clear = setup_button(win, 243, buttons, 86, "\pClear All");
-    v->back = setup_button(win, 240, buttons, 88, "\pBack");
+    if (!results) {
+        v->defaults = setup_button(win, 133, buttons, 100, "\pDefaults");
+        v->clear = setup_button(win, 243, buttons, 86, "\pClear All");
+        v->back = setup_button(win, 240, buttons, 88, "\pBack");
+        if (!v->back || !v->defaults || !v->clear) goto failed;
+    }
     v->secondary = setup_button(win, 344, buttons, 92, results ? "\pRestart" : "\pCancel");
     v->primary = setup_button(win, 448, buttons, 100, "\pReview...");
-    if (!v->primary || !v->secondary || !v->back || !v->defaults || !v->clear) goto failed;
+    if (!v->primary || !v->secondary) goto failed;
     Boolean is_default = true;
     SetControlData(v->primary, kControlEntireControl, kControlPushButtonDefaultTag,
                    sizeof is_default, &is_default);
@@ -646,6 +647,12 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
     return accepted;
 failed:
     if (win) DisposeWindow(win);
+    if (results) {
+        gt_alert(kAlertCautionAlert, "\pNot enough memory to show setup results.",
+                 restart ? "\pSave your work, then choose Restart from the Finder's Special menu."
+                         : "\pCheck the tools you ran before repeating setup.");
+        return false;
+    }
     gt_alert(kAlertStopAlert, "\pNot enough memory to display Guest Tools.",
              "\pClose other applications and try again.");
     return false;

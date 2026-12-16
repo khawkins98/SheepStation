@@ -264,7 +264,7 @@ start with one tool. **Defaults** restores the choices for the way you opened th
 Choose **Review** to see the tools in launch order. **Back** preserves your choices.
 Only **Run Tools** opens the selected tools. Escape cancels before launch.
 Older discs may have a single **Continue** button.
-**Ran** means a tool opened and returned, even if you canceled inside that tool.
+**Ran** means a tool opened, even if you canceled inside that tool.
 Unchecked tools stay out of the summary.
 Finder Hibernate Menu and
 QuickTime Webcam install system extensions. If tools report changes that need a restart,

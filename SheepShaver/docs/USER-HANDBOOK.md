@@ -643,11 +643,14 @@ CD AutoPlay off. This option applies to one startup. If you skip it, you can ins
 Double-click **Setup Guest Tools** at the root of the disc to open a native Mac OS checklist of
 setup steps read from `Guest Tools Index`:
 
-- Toggle any component checkbox on or off, then click **Continue** (or press Return/Enter) to run
-  the checked steps in order. Click **Cancel** (or press Escape / Command-`.`) to exit without
-  changing anything.
+- On Guest Tools 10, click a name or press Up and Down to read the description below
+  the list. Click the checkbox or press Space to change the selection. **Defaults**
+  restores the selections for this launch.
+- Choose **Review** to see the launch order. **Back** preserves your choices.
+  **Run Tools** starts the selected steps. **Cancel**, Escape or Command-`.`
+  exits before launch. Older discs may run the selection directly with **Continue**.
 - If SheepSSL has not created `SheepStation CA.crt` yet, **Secure Web Certificate** starts
-  unchecked with `(CA not ready)` so you are not stuck on an unavailable certificate.
+  unchecked with **Certificate not ready**.
 - For **Secure Web Certificate**, **Network Check**, **Desktop Setup**, and **SheepStation
   Settings**, finish the task and choose **Next** in the wizard. For other tools the wizard
   advances when you quit the tool. A tool marked **Ran** may have been cancelled inside its own dialog.

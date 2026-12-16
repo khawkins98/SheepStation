@@ -3,10 +3,10 @@
 The content checks run anywhere. The image build needs hfsutils and is skipped (reported as
 skipped, not passed) where hformat is missing, e.g. on a CI runner without the Brewfile.
 """
+import copy
 import hashlib
 import importlib.util
 import json
-import copy
 import os
 import shutil
 import sys
@@ -422,6 +422,24 @@ class Manifest(unittest.TestCase):
         bad(lambda m: m.update(wizard={"name": "Secure Web Certificate", "artifact": "setup-guest-tools", "type": "APPL", "creator": "NSGT"}), "already used")
         bad(lambda m: m.update(wizard={"name": "Setup Guest Tools", "artifact": "", "type": "APPL", "creator": "NSGT"}), "artifact")
         bad(lambda m: m.update(wizard={"name": "Setup Guest Tools", "artifact": "setup-guest-tools", "type": "APP", "creator": "NSGT"}), "4 characters")
+
+    def test_wizard_capacity_and_legacy_fallback(self):
+        manifest = copy.deepcopy(MANIFEST)
+        first = manifest["components"][0]
+        del first["wizard_summary"]
+        first["description"] = "Long text " * 20
+        for version, limit in ((9, 48), (10, 120)):
+            manifest["disc_version"] = version
+            rows = gt.wizard_index(manifest).decode("ascii").splitlines()
+            row = next(r for r in rows if f"|{first['id']}|" in r)
+            self.assertEqual(row.split("|")[-1], gt._sanitize_summary(first["description"], limit))
+        count = sum("wizard_entry" in c for c in manifest["components"])
+        for i in range(count, 17):
+            manifest["components"].append(dict(first, id=f"test-{i}", folder=f"Test {i}", wizard_order=100+i))
+            if i == 15:
+                gt.validate_manifest(manifest)
+        with self.assertRaisesRegex(gt.ManifestError, "at most 16"):
+            gt.validate_manifest(manifest)
 
     def test_wizard_index_generation_sorting_and_sanitization(self):
         m = {
