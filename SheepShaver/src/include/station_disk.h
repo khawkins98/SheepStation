@@ -1,6 +1,7 @@
 #pragma once
 // Guest input is a bounded row protocol, never a pathname or host command.
 // The emulator thread owns the transaction. Only the final operation writes.
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -21,6 +22,17 @@ inline uint64_t number(const unsigned char *p, unsigned n) {
     uint64_t value=0;
     while(n--) value=(value<<8)|*p++;
     return value;
+}
+template<class Writer>
+bool writeAll(const std::string &text, Writer send) {
+    size_t offset=0;
+    while(offset<text.size()){
+        ssize_t n=send(text.data()+offset,text.size()-offset);
+        if(n<0 && errno==EINTR) continue;
+        if(n<=0) return false;
+        offset+=size_t(n);
+    }
+    return true;
 }
 struct Directory {
     int fd;
@@ -50,7 +62,7 @@ struct Directory {
         const char *stage=".SheepDisk.partial";
         int f=openat(fd,stage,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
         if(f<0) return false;
-        bool ok=write(f,text.data(),text.size())==(ssize_t)text.size();
+        bool ok=writeAll(text,[f](const char *p,size_t n){return write(f,p,n);});
         if(close(f)) ok=false;
         if(ok) ok=linkat(fd,stage,fd,"SheepDisk.txt",0)==0;
         unlinkat(fd,stage,0);
@@ -66,7 +78,6 @@ class Service {
     dev_t dev=0;
     ino_t ino=0;
     std::string report;
-    void reset(){token=0; report.clear();}
     bool row(const unsigned char *p,size_t n) {
         // opcode, transaction, ordinal, kind, data, resource, MacRoman name
         if(n<25 || n>87 || rows>=expected || number(p+5,2)!=rows || p[7]>1) return false;
@@ -88,6 +99,8 @@ class Service {
         return true;
     }
 public:
+    // Preserve the serial and rate limit so an old token cannot be reused.
+    void reset(){token=expected=rows=0; data=resource=capacity=0; report.clear();}
     void dispatch(const char *root, Device disk, int64_t now,
                   const unsigned char *p,size_t n,uint32_t out[4]) {
         out[0]=magic; out[1]=out[2]=out[3]=0;

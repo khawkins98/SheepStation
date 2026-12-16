@@ -3132,7 +3132,7 @@ fn with_borrowed_rpc<T>(
     id: &str,
     call: impl FnOnce(&mut rpc_client::RpcClient) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
-    let mut client = {
+    let (mut client, owner) = {
         let mut running = state.running.lock().map_err(|e| e.to_string())?;
         if !running.contains_key(id) {
             return Ok(None);
@@ -3141,7 +3141,7 @@ fn with_borrowed_rpc<T>(
         let vm = running.get_mut(id).unwrap();
         vm.rpc_borrowed = true;
         match vm.rpc.take() {
-            Some(client) => client,
+            Some(client) => (client, vm.run_id.clone()),
             None => {
                 vm.rpc_borrowed = false;
                 return Ok(None);
@@ -3152,7 +3152,8 @@ fn with_borrowed_rpc<T>(
     let result = call(&mut client);
 
     if let Ok(mut running) = state.running.lock() {
-        if let Some(vm) = running.get_mut(id) {
+        // A replacement process must never inherit the old connection.
+        if let Some(vm) = running.get_mut(id).filter(|vm| Arc::ptr_eq(&vm.run_id, &owner)) {
             vm.rpc_borrowed = false;
             if result.is_ok() {
                 vm.rpc = Some(client);
@@ -5608,47 +5609,67 @@ fn ensure_shared_folder_change_allowed(running: bool) -> Result<(), String> {
 #[tauri::command]
 async fn guest_depot(
     id: String, token: String, source: Option<String>, kind: guest_services::Disc,
-    expected_run_id: Option<u64>, state: State<'_, AppState>,
+    expected_run_id: Option<u64>, app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let service = state.running.lock().map_err(|e| e.to_string())?
-        .get(&id).and_then(|vm| vm.guest_services.clone()).ok_or("Start this Mac first.")?;
-    if !vm::get_profile(&id)?.is_installed_newworld() {
-        return Err("Wait for Mac OS installation to finish.".into());
-    }
-    service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
-    let bytes = source.as_deref().map(|path| kind.read(Path::new(path)))
-        .transpose().map_err(|e| e.to_string())?;
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    if !running.get(&id).and_then(|vm| vm.guest_services.as_ref())
-        .is_some_and(|current| Arc::ptr_eq(current, &service)) {
-        return Err("Guest session changed.".into());
-    }
-    let profile = vm::get_profile(&id)?;
-    ensure_rpc(&mut running, &id)?;
-    let current = running.get_mut(&id).unwrap();
-    if let Some(expected) = expected_run_id {
-        if !first_disc_allowed(&profile, expected, current.run_id.load(Ordering::Acquire)) {
-            return Err("Setup changed. Choose a disc in Guest Services.".into());
-        }
-    }
-    let session = service.lock().map_err(|e| e.to_string())?;
-    let disc = session.authorize(&token, kind)?;
-    let path = disc.to_str().ok_or("Invalid service path")?;
-    let client = current.rpc.as_mut().unwrap();
-    if let Some(data) = bytes {
-        if profile.runtime_optical_media.is_some() || profile.exchange_disk.is_some() {
-            return Err("Eject the current disc or disconnect the removable disk first.".into());
-        }
-        session.stage(kind, &data).map_err(|e| e.to_string())?;
-        insert_runtime_optical_impl(&id, path, Some(client), current.rom_selection.as_ref())?;
-    } else {
-        if profile.runtime_optical_media.as_deref() != Some(path) {
-            return Err("The selected disc is no longer in the drive.".into());
-        }
-        eject_runtime_optical_impl(&id, Some(client))?;
-        let _ = std::fs::remove_file(disc);
-    }
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let service = state.running.lock().map_err(|e| e.to_string())?
+            .get(&id).and_then(|vm| vm.guest_services.clone()).ok_or("Start this Mac first.")?;
+        let disc = service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
+        let path = disc.to_str().ok_or("Invalid service path")?;
+        // Parse the immutable snapshot before reserving this Mac's drive or RPC client.
+        let bytes = source.as_deref().map(|path| kind.read(Path::new(path)))
+            .transpose().map_err(|e| e.to_string())?;
+        // Live root additions use this same per-Mac lease. Do not hold the global
+        // running map or the status reader's session mutex over fsync or optical RPC.
+        with_vm_storage_lease(&state, &id, |_| {
+            with_borrowed_rpc(&state, &id, |client| {
+                // Re-read drive occupancy after borrowing the sole live connection.
+                // Another optical command could have won while the picker was open.
+                let profile = vm::get_profile(&id)?;
+                if !profile.is_installed_newworld() {
+                    return Err("Wait for Mac OS installation to finish.".into());
+                }
+                if bytes.is_some() {
+                    let pf = prefs::load_prefs(&vm::vm_dir_for(&id).join("prefs"))?;
+                    if !guest_inbox_shares_disconnected(&pf) {
+                        return Err("Disconnect Shared Folders before inserting a private disc.".into());
+                    }
+                    if profile.runtime_optical_media.is_some() || profile.exchange_disk.is_some() {
+                        return Err("Eject the current disc or disconnect the removable disk first.".into());
+                    }
+                } else if profile.runtime_optical_media.as_deref() != Some(path) {
+                    return Err("The selected disc is no longer in the drive.".into());
+                }
+                let check_run = || {
+                    let running = state.running.lock().map_err(|e| e.to_string())?;
+                    let current = running.get(&id).ok_or("Guest session changed.")?;
+                    if !current.guest_services.as_ref().is_some_and(|s| Arc::ptr_eq(s, &service)) {
+                        return Err("Guest session changed.".to_string());
+                    }
+                    if let Some(expected) = expected_run_id {
+                        if !first_disc_allowed(&profile, expected, current.run_id.load(Ordering::Acquire)) {
+                            return Err("Setup changed. Choose a disc in Guest Services.".into());
+                        }
+                    }
+                    Ok(current.rom_selection.clone())
+                };
+                check_run()?;
+                service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
+                if let Some(data) = bytes {
+                    guest_services::stage_and_insert(&disc, &data, || {
+                        let rom = check_run()?;
+                        service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
+                        insert_runtime_optical_impl(&id, path, Some(client), rom.as_ref()).map(|_| ())
+                    })
+                } else {
+                    eject_runtime_optical_impl(&id, Some(client))?;
+                    let _ = std::fs::remove_file(&disc);
+                    Ok(())
+                }
+            })?.ok_or_else(|| "Guest session changed.".to_string())
+        })
+    }).await.map_err(|e| format!("Guest disc task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -5822,6 +5843,13 @@ fn add_shared_folder_root(
 ) -> Result<SharedFolderRoot, String> {
     let (canonical, parsed_label, parsed_ro, reply) =
         with_vm_storage_lease(&state, &id, |storage_lock| {
+            let service = state.running.lock().map_err(|e| e.to_string())?
+                .get(&id).and_then(|vm| vm.guest_services.clone());
+            if let Some(service) = service {
+                let profile = vm::get_profile(&id)?;
+                service.lock().map_err(|e| e.to_string())?
+                    .allow_shared_root(profile.runtime_optical_media.as_deref())?;
+            }
             let (canonical, spec) = add_shared_folder_root_prefs_impl(
                 &id,
                 Path::new(&path),

@@ -9,6 +9,14 @@ int main() {
     char root[]="/tmp/station-disk.XXXXXX";
     assert(mkdtemp(root));
     const std::string dir(root), grant=dir+"/allow", file=dir+"/SheepDisk.txt";
+    std::string saved;
+    int attempts=0;
+    assert(writeAll("abc",[&](const char *p,size_t)->ssize_t {
+        if(++attempts==2){errno=EINTR;return -1;}
+        saved+=*p;return 1;
+    }) && saved=="abc");
+    assert(!writeAll("x",[](const char *,size_t){return 0;}));
+    assert(!writeAll("x",[](const char *,size_t){errno=ENOSPC;return -1;}));
     Service service;
     Device disk{UINT64_C(0x100000200),false};
     int64_t now=0;
@@ -35,7 +43,11 @@ int main() {
         assert(send(begin)==Accepted);
         for(unsigned i=0;i<4;i++)row[4-i]=end[4-i]=char(reply[2]>>(8*i));
     };
-    start();assert(send(end)==Failed);
+    start();assert(send(row)==Accepted);
+    const auto old=end;
+    service.reset();
+    assert(send(old)==Failed && access(file.c_str(),F_OK)!=0);
+    start();assert(end!=old && send(end)==Failed);
     start();assert(send(row)==Accepted);
     allow("info\n");assert(!send(end));
     allow("info+export\n");assert(send(end)==Failed);

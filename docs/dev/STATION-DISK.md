@@ -4,6 +4,8 @@ This experimental macOS core interface is available to the entire running guest.
 
 ## Mac Settings
 
+Private media insertion rechecks persisted primary and additional shared roots under the same per-Mac storage lease used by live root additions. Eject a private disc before adding a root, even a read-only one. Ejection does not require disconnected roots. The blocking worker reads and validates the selected image before taking the lease. It borrows the live RPC client and releases the global running map before staging, syncing and inserting. Failed insertions remove the staged copy.
+
 With an installed, separate-disk Mac OS 9.2.2 profile, disconnect Shared Folders before startup. Open **Mac Settings → Guest Services**. The Settings list shows the latest mode while the window is open. An unsupported profile has no controls. An older engine can stay at “Waiting for engine” because it never announces protocol 1.
 
 - **Off** leaves local SheepDisk commands available.
@@ -12,7 +14,7 @@ With an installed, separate-disk Mac OS 9.2.2 profile, disconnect Shared Folders
 
 The picker chooses a destination for one report. It grants the guest no directory access. The inbox holds one pending report even after turning access off. Save before quitting. After shutdown, recover an unsaved file manually under `~/Library/Application Support/SheepStation/Guest Reports/Run-*/SheepDisk.txt`. Treat report contents as untrusted.
 
-The wrapper creates a fresh private directory for each process, discards inherited inbox overrides, and waits for the engine receipt before enabling actions. It removes the grant on normal teardown and on observing a same-process restart receipt. Restart revocation depends on the log reader and is asynchronous. A crash may leave files behind. Later processes use new directories. Only use this with trusted guests.
+The wrapper creates a fresh private directory for each process, discards inherited inbox overrides, and waits for the engine receipt before enabling actions. It removes the grant on normal teardown and on observing a same-process restart receipt. Warm reset immediately cancels the emulator transaction and discards buffered rows. Revoking the grant for new requests still depends on the asynchronous host log reader. A crash may leave files behind. Later processes use new directories. Only use this with trusted guests.
 
 ## Isolated command-line runs
 
@@ -69,7 +71,7 @@ The wrapper reads a bounded snapshot and checks the current 8 MiB HFS volume
 plus 32 KiB partition map, volume and folder names, both Sheep Update and SheepPkg
 application types, creators, alias flags and nonempty forks, and four expected
 package entries under Packages. Older discs without SheepPkg are rejected.
-An empty Installed folder is compatible. A changed catalog
+The four filenames are intentional compatibility witnesses for this media layout. Package versions and contents can change independently under those names. A new layout should have a separate versioned validator and fixtures before removing these checks. An empty Installed folder is compatible. A changed catalog
 layout needs a matching wrapper check. Structural checks cannot authenticate code.
 The guest updater checks package contents. Preserve the original managed folder
 and receipts when trying another release set.

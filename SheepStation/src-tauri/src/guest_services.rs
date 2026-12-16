@@ -405,14 +405,54 @@ impl Session {
             self.epoch
         )
     }
-    pub fn stage(&self, kind: Disc, bytes: &[u8]) -> io::Result<()> {
-        private(&self.path, true)?;
-        let path = self.disc(kind);
-        // Only called after checking the supervisor's optical drive is empty.
-        if private(&path, false).is_ok() {
-            fs::remove_file(&path)?
+    pub fn allow_shared_root(&self, mounted: Option<&str>) -> Result<(), String> {
+        if Disc::ALL.iter().any(|&kind| mounted.map(Path::new) == Some(self.disc(kind).as_path())) {
+            return Err("Eject the private disc before adding a shared folder.".into());
         }
-        write_new(&path, bytes)
+        Ok(())
+    }
+    #[cfg(test)]
+    fn stage(&self, kind: Disc, bytes: &[u8]) -> io::Result<()> {
+        stage(&self.disc(kind), bytes)
+    }
+}
+
+fn stage(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    private(path.parent().ok_or_else(|| io::Error::other("Missing session"))?, true)?;
+    // Only called after checking the supervisor's optical drive is empty.
+    if private(path, false).is_ok() {
+        fs::remove_file(path)?
+    }
+    write_new(path, bytes)
+}
+
+pub fn stage_and_insert(
+    path: &Path, bytes: &[u8], insert: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    stage(path, bytes).map_err(|e| e.to_string())?;
+    if let Err(error) = insert() {
+        if let Err(cleanup) = fs::remove_file(path) {
+            return Err(format!("{error} Could not remove the staged disc: {cleanup}"));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn private_media_cleanup_and_shared_root_exclusion() {
+    let session = Session::new_in(&std::env::temp_dir()).unwrap();
+    for kind in Disc::ALL {
+        let path = session.disc(kind);
+        assert!(stage_and_insert(&path, b"fixture", || Err("rejected".into())).is_err());
+        assert!(!path.exists());
+        stage_and_insert(&path, b"fixture", || Ok(())).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"fixture");
+        assert!(session.allow_shared_root(path.to_str()).is_err());
+        fs::remove_file(&path).unwrap();
+        session.allow_shared_root(None).unwrap();
+        session.allow_shared_root(Some("/other/disc")).unwrap();
     }
 }
 

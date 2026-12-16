@@ -359,8 +359,16 @@ enum ExtfsIdleState {
 static int g_newworld_extfs_state = EXTFS_IDLE_DISABLED;
 static bool g_force_altivec_done = false;
 
+#if defined(__APPLE__)
+static station_disk::Service station_service;
+#endif
+
 extern "C" void EmulOpResetGuestServices(void)
 {
+#if defined(__APPLE__)
+    // Same-process restarts must drop unfinished rows before the host sees stderr.
+    station_service.reset();
+#endif
  NsVMHybridInstallReset();
 	ns_nw_vm_range_adapter_continuation = 0;
 	ns_nw_vm_range_adapter_ready = false;
@@ -3458,7 +3466,6 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
             // zero registers. Only the host can enable the private inbox.
             constexpr size_t prefix_size = sizeof(station_disk::prefix)-1;
             if (pstr_len >= prefix_size && !memcmp(str, station_disk::prefix, prefix_size)) {
-                static station_disk::Service service;
                 const char *share = PrefsFindString("extfs");
                 // A live mount can appear after the startup preference check.
                 const char *root = share && (!strcmp(share, "false") || !strcmp(share, "/dev/null")) &&
@@ -3467,7 +3474,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
                 station_disk::Device disk{};
                 disk.bytes = ns_station_ata_capacity(&disk.writable);
                 uint32_t reply[4];
-                service.dispatch(root, disk, ns_guest_settings_now_ms(),
+                station_service.dispatch(root, disk, ns_guest_settings_now_ms(),
                     reinterpret_cast<const unsigned char *>(str+prefix_size),
                     pstr_len-prefix_size, reply);
                 for (int i=0; i<4; ++i) r->d[i]=reply[i];
