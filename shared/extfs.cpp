@@ -552,8 +552,7 @@ static bool extfs_raw_mac_component_ok(const char *comp, size_t len)
 	    memchr(comp, '/', len) != NULL ||
 	    memchr(comp, ':', len) != NULL)
 		return false;
-	if ((len == 1u && comp[0] == '.') ||
-	    (len == 2u && comp[0] == '.' && comp[1] == '.'))
+	if (comp[0] == '.')
 		return false;
 	return true;
 }
@@ -564,7 +563,7 @@ static bool extfs_guest_component_ok(const char *guest_name)
 		return false;
 	if (strchr(guest_name, '/') != NULL || strchr(guest_name, ':') != NULL)
 		return false;
-	if (strcmp(guest_name, ".") == 0 || strcmp(guest_name, "..") == 0)
+	if (guest_name[0] == '.')
 		return false;
 	return true;
 }
@@ -575,7 +574,7 @@ static bool extfs_host_component_ok(const char *comp)
 		return false;
 	if (strchr(comp, '/') != NULL)
 		return false;
-	if (strcmp(comp, ".") == 0 || strcmp(comp, "..") == 0)
+	if (comp[0] == '.')
 		return false;
 	return true;
 }
@@ -1068,9 +1067,13 @@ static FSItem *find_fsitem_guest(const char *guest_name, FSItem *parent, bool cr
 {
 	if (!extfs_guest_component_ok(guest_name))
 		return NULL;
-	const char *host_cand = macroman_to_host_encoding(guest_name);
-	if (!extfs_host_component_ok(host_cand))
+	const char *host_cand_raw = macroman_to_host_encoding(guest_name);
+	if (!extfs_host_component_ok(host_cand_raw))
 		return NULL;
+	// Copy out of macroman_to_host_encoding's thread_local scratch buffer before
+	// readdir()/find_fsitem() calls below can overwrite it.
+	const std::string host_cand_str(host_cand_raw);
+	const char *host_cand = host_cand_str.c_str();
 
 	const std::string folded = extfs_fold_mac_name(guest_name);
 	auto pit = g_guest_child_index.find(parent);

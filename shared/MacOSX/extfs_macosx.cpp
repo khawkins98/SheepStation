@@ -424,20 +424,25 @@ static int open_rsrc_at(int parent_fd, const char *leaf, int flag)
 		errno = EINVAL;
 		return -1;
 	}
-	struct stat st;
-	if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0)
+	// Pin the leaf non-atomically-free against symlink replacement across
+	// intermediate components before opening `<leaf>/..namedfork/rsrc`.
+	int data_fd = openat(parent_fd, leaf, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (data_fd < 0)
 		return -1;
-	if (S_ISLNK(st.st_mode)) {
-		errno = ELOOP;
+	struct stat st_before;
+	if (fstat(data_fd, &st_before) < 0) {
+		close(data_fd);
 		return -1;
 	}
-	if (S_ISDIR(st.st_mode)) {
+	if (S_ISDIR(st_before.st_mode)) {
+		close(data_fd);
 		errno = EISDIR;
 		return -1;
 	}
 	char rsrc_rel[MAX_PATH_LENGTH];
 	const int n = snprintf(rsrc_rel, sizeof(rsrc_rel), "%s/..namedfork/rsrc", leaf);
 	if (n < 0 || (size_t)n >= sizeof(rsrc_rel)) {
+		close(data_fd);
 		errno = ENAMETOOLONG;
 		return -1;
 	}
@@ -445,6 +450,16 @@ static int open_rsrc_at(int parent_fd, const char *leaf, int flag)
 	const int accmode = flag & O_ACCMODE;
 	if (fd < 0 && errno != ELOOP && (accmode == O_WRONLY || accmode == O_RDWR))
 		fd = openat(parent_fd, rsrc_rel, flag | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0666);
+	struct stat st_after;
+	if (fstatat(parent_fd, leaf, &st_after, AT_SYMLINK_NOFOLLOW) < 0 ||
+	    st_after.st_dev != st_before.st_dev || st_after.st_ino != st_before.st_ino) {
+		if (fd >= 0)
+			close(fd);
+		close(data_fd);
+		errno = ELOOP;
+		return -1;
+	}
+	close(data_fd);
 	return fd;
 }
 

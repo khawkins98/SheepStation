@@ -761,6 +761,11 @@ int main(int argc, char **argv)
     const BadName bad_names[] = {
         {"dot", ".", 1},
         {"dotdot", "..", 2},
+        {"dot-rsrc", ".rsrc", 5},
+        {"dot-finf", ".finf", 5},
+        {"dot-rsrc-upper", ".RSRC", 5},
+        {"dot-ds-store", ".DS_Store", 9},
+        {"sub-dot-rsrc", ":sub:.rsrc", 10},
         {"colon-dot", ":.", 2},
         {"colon-dotdot", ":..", 3},
         {"sub-dotdot", ":sub:..:outside", 15},
@@ -787,8 +792,26 @@ int main(int argc, char **argv)
         find_fsitem_guest("", root_item, true) == nullptr &&
         find_fsitem_guest(".", root_item, true) == nullptr &&
         find_fsitem_guest("..", root_item, true) == nullptr &&
+        find_fsitem_guest(".rsrc", root_item, true) == nullptr &&
+        find_fsitem_guest(".finf", root_item, true) == nullptr &&
+        find_fsitem_guest(".DS_Store", root_item, true) == nullptr &&
         find_fsitem_guest("a/b", root_item, true) == nullptr;
     report("find-fsitem-guest-rejects-unsafe", direct_guest_ok);
+
+    // Regression: missing-item lookup in uncached non-empty directory must not clobber host_cand
+    assert(mkdir((root_real + "/nonempty_dir").c_str(), 0755) == 0);
+    write_host_file(root_real + "/nonempty_dir/alpha.txt", "a");
+    write_host_file(root_real + "/nonempty_dir/zeta.txt", "z");
+    if (backend == "unix") {
+        assert(mkdir((root_real + "/nonempty_dir/.rsrc").c_str(), 0755) == 0);
+        assert(mkdir((root_real + "/nonempty_dir/.finf").c_str(), 0755) == 0);
+    }
+    const int16 e_rsrc_probe = call_with_raw_name(kFSMGetCatInfo | kHFSMask, ROOT_ID, ":nonempty_dir:.rsrc", 19);
+    const int16 e_new_creat = call_with_raw_name(kFSMCreate | kHFSMask, ROOT_ID, ":nonempty_dir:brand_new.txt", 27);
+    const bool alias_free = (e_rsrc_probe == bdNamErr) && (e_new_creat == noErr) &&
+                            (access((root_real + "/nonempty_dir/brand_new.txt").c_str(), F_OK) == 0);
+    report("uncached-dir-create-and-rsrc-hide", alias_free,
+           "e_rsrc=" + std::to_string(e_rsrc_probe) + " e_new=" + std::to_string(e_new_creat));
 
     // fs_rename unsafe new name -> bdNamErr
     for (const BadName &bn : bad_names) {

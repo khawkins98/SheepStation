@@ -215,8 +215,10 @@ static int _rpc_verify_socket_dir(const char *dir)
   struct stat st;
   if (lstat(dir, &st) != 0)
     return -1;
-  if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) != 0)
+  if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077) != 0) {
+    errno = EACCES;
     return -1;
+  }
   return 0;
 }
 
@@ -1347,6 +1349,8 @@ static int rpc_message_skip_arg(rpc_message_t *message, int type)
 	if (array_type == RPC_TYPE_ARRAY)
 	  return RPC_ERROR_MESSAGE_ARGUMENT_UNKNOWN;
 	if (array_type == RPC_TYPE_CHAR) {
+	  if (array_size > MAX_RPC_ARRAY_BYTES)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
 	  while (array_size >= sizeof(dummy)) {
 		if ((error = _rpc_message_recv_bytes(message, dummy, sizeof(dummy))) < 0)
 		  return error;
@@ -1357,6 +1361,11 @@ static int rpc_message_skip_arg(rpc_message_t *message, int type)
 		  return error;
 	  }
 	} else {
+	  const uint32_t max_elems = (array_type == RPC_TYPE_STRING)
+		  ? (MAX_RPC_ARRAY_BYTES / (uint32_t)sizeof(char *))
+		  : (MAX_RPC_ARRAY_BYTES / 4u);
+	  if (array_size > max_elems)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
 	  for (i = 0; i < array_size; i++) {
 		if ((error = rpc_message_skip_arg(message, array_type)) < 0)
 		  return error;

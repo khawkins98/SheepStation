@@ -180,25 +180,35 @@ bool bank_checkpoint_reserve_mmio() {
 }
 bool BankCheckpoint::bind_wave1(void *host,uint32_t size,unsigned page) {
     using namespace newsheep::core99;
-    std::lock_guard<std::mutex> g(p_->lock);
-    const uintptr_t h=reinterpret_cast<uintptr_t>(host);
-    if(!p_->started || p_->frozen || p_->bad || p_->persistence_failed || p_->backing || bound_checkpoint || !h || size!=0x1000000 ||
-       page!=unsigned(sysconf(_SC_PAGESIZE)) || !page || (page&(page-1)) || page>0x4000 ||
-       h%page || h>UINTPTR_MAX-size || native_aperture().active() ||
-       MMIOBusSpanIntersects(0xff004000,0x4000) || MMIOApertureSpanInRange(0xff004000,0x4000)) return false;
-    int slot=current_reserved_slot();
-    if(slot<0) {
-        if(mmio_bus_active) return false;
-        if(!bank_checkpoint_reserve_mmio()) return false;
+    int slot=-1;
+    uint8_t *bytes=nullptr;
+    {
+        std::lock_guard<std::mutex> g(p_->lock);
+        const uintptr_t h=reinterpret_cast<uintptr_t>(host);
+        if(!p_->started || p_->frozen || p_->bad || p_->persistence_failed || p_->backing || bound_checkpoint || !h || size!=0x1000000 ||
+           page!=unsigned(sysconf(_SC_PAGESIZE)) || !page || (page&(page-1)) || page>0x4000 ||
+           h%page || h>UINTPTR_MAX-size || native_aperture().active() ||
+           MMIOBusSpanIntersects(0xff004000,0x4000) || MMIOApertureSpanInRange(0xff004000,0x4000)) return false;
         slot=current_reserved_slot();
+        if(slot<0) {
+            if(mmio_bus_active) return false;
+            if(!bank_checkpoint_reserve_mmio()) return false;
+            slot=current_reserved_slot();
+        }
+        bytes=static_cast<uint8_t *>(host);
+        if(mprotect(bytes+0x4000,0x4000,PROT_NONE)) return false;
+        // Claim ownership before dropping p_->lock so no concurrent bind_wave1 can
+        // race while releasing p_->lock to take r->lock (preserving r->lock -> p_->lock).
+        p_->backing=bytes;bound_checkpoint=this;
     }
-    auto bytes=static_cast<uint8_t *>(host);
-    if(mprotect(bytes+0x4000,0x4000,PROT_NONE)) return false;
     if(!MMIOBusSetReservedActive(slot,true,this)) {
+        {
+            std::lock_guard<std::mutex> g(p_->lock);
+            p_->backing=nullptr;bound_checkpoint=nullptr;
+        }
         if(mprotect(bytes+0x4000,0x4000,PROT_READ|PROT_WRITE)) std::abort();
         return false;
     }
-    p_->backing=bytes;bound_checkpoint=this;
     if(!mmio_bus_active) MMIOBusActivate();
     return true;
 }
