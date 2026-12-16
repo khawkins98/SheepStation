@@ -1318,6 +1318,32 @@ void AtapiBackendCloseFile(AtapiBackend *b)
 	b->opaque = NULL;
 }
 
+/*
+ * Clean-room storage flush durability (StopStorage -> FlushWritableStorage,
+ * F_FULLFSYNC on macOS, ATA 0xE7/0xEA FLUSH CACHE) and preflight media bounds check.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/block.c, src/ata.c, product/InstallCore.swift, GPL-2.0-or-later):
+ *   - F_FULLFSYNC on explicit flush and teardown; ATA 0xE7/0xEA failing with
+ *     device error rather than silent success when durability fails;
+ *   - APM / HFS+ / bare-HFS volume bitmap extent check against logical st_size.
+ * Implemented independently against SheepStation's NewWorldMachine, AtaDevice,
+ * AtapiDevice, UsbMassStorage, and sheeplib/preflight.py contracts.
+ */
+static bool flush_fd_durable(int fd)
+{
+#ifdef F_FULLFSYNC
+	if (fcntl(fd, F_FULLFSYNC) == 0)
+		return true;
+	if (errno == ENOTSUP || errno == ENOTTY)
+		return fsync(fd) == 0;
+	return false;
+#else
+	return fsync(fd) == 0;
+#endif
+}
+
 bool AtapiBackendFlushFile(const AtapiBackend *b)
 {
 	if (!b || !b->opaque || b->read_block != file_read_block)
@@ -1325,7 +1351,7 @@ bool AtapiBackendFlushFile(const AtapiBackend *b)
 	const AtapiFileBackend *f = (const AtapiFileBackend *)b->opaque;
 	if (!f->writable || f->fd < 0)
 		return true;
-	return fsync(f->fd) == 0;
+	return flush_fd_durable(f->fd);
 }
 
 bool AtapiBackendCaptureProfile(const AtapiBackend *b, AtapiBackendProfileSnapshot *out)
