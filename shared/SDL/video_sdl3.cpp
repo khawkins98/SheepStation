@@ -2351,7 +2351,11 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			return;
 		if (scale_nearest && !s_l5_iosurface_active)
 			SDL_SetTextureScaleMode(sdl_texture, SDL_SCALEMODE_NEAREST);
+		if (sdl_update_video_mutex)
+			SDL_LockMutex(sdl_update_video_mutex);
 		s_last_presented_gamma_gen = 0;
+		if (sdl_update_video_mutex)
+			SDL_UnlockMutex(sdl_update_video_mutex);
 #ifdef SHEEPSHAVER
 		{
 			const bool fs_now = is_fullscreen(sdl_window) ||
@@ -4464,7 +4468,7 @@ bool SDLVideoSetFullscreen(int want)
 				set_window_content_size_on_main(sdl_window, s_pre_fs_w, s_pre_fs_h);
 				SDL_SyncWindow(sdl_window);
 			}
-			update_window_aspect_ratio_on_main(0, 0);
+			int aspect_w = 0, aspect_h = 0;
 #ifdef SHEEPSHAVER
 			{
 #if defined(SDL_PLATFORM_MACOS)
@@ -4495,10 +4499,15 @@ bool SDLVideoSetFullscreen(int want)
 							console_managed(),
 							&req_w, &req_h)) {
 						VideoRequestDynamicMode(req_w, req_h);
+						if (req_w > 0 && req_h > 0) {
+							aspect_w = req_w;
+							aspect_h = req_h;
+						}
 					}
 				}
 			}
 #endif
+			update_window_aspect_ratio_on_main(aspect_w, aspect_h);
 			ok = true;
 		}
 	})) {
@@ -5822,6 +5831,7 @@ static void do_toggle_fullscreen(void)
 		if (!sdl_window)
 			return;
 		int pre_guest_w = 0, pre_guest_h = 0;
+		int aspect_w = 0, aspect_h = 0;
 		if (enter_fullscreen)
 			current_guest_dimensions(&pre_guest_w, &pre_guest_h);
 		suppress_programmatic_resize_echoes();
@@ -5862,6 +5872,8 @@ static void do_toggle_fullscreen(void)
 					if (req_w > 0 && req_h > 0) {
 						restore_w = req_w;
 						restore_h = req_h;
+						aspect_w = req_w;
+						aspect_h = req_h;
 					}
 				}
 			}
@@ -5917,7 +5929,7 @@ static void do_toggle_fullscreen(void)
 #endif
 		}
 		SDL_SyncWindow(sdl_window);
-		update_window_aspect_ratio_on_main(0, 0);
+		update_window_aspect_ratio_on_main(aspect_w, aspect_h);
 #ifdef SHEEPSHAVER
 		ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, enter_fullscreen ? 1 : 0);
 #endif
