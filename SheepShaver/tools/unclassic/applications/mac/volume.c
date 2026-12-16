@@ -116,7 +116,7 @@ static int lookup(long parent, short index, Str255 name, Entry *entry)
     if (err) return index && err == fnfErr ? vEnd : fileError(err);
     if (!volumeName(name + 1, name[0])) return vDenied;
     *entry = (Entry){0};
-    if (f->ioFlAttrib & ioDirMask) {
+    if (f->ioFlAttrib & 0x10) { /* directory bit (ioDirMask in Universal Interfaces Files.h) */
         entry->kind = vFolder;
         entry->id = pb.dirInfo.ioDrDirID;
         if (entry->id <= rootID || pb.dirInfo.ioDrParID != parent) return vDenied;

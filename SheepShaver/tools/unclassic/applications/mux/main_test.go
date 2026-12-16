@@ -1042,6 +1042,37 @@ func TestHandleActionOpenURLAndInboxQuarantine(t *testing.T) {
 		t.Fatalf("expected javascript: URL rejection")
 	}
 
+	// Inbox file handoff on running Firefox must omit -no-remote so a new tab opens cleanly.
+	calls = nil
+	ffHome := filepath.Join(tmp, "ff")
+	ffInboxPayload := func(name string, data []byte) []byte {
+		p := make([]byte, 1+10+len(name)+len(data))
+		p[0] = ActionInboxPut
+		p[1] = 1
+		binary.BigEndian.PutUint32(p[2:6], 0)
+		binary.BigEndian.PutUint32(p[6:10], uint32(len(data)))
+		p[10] = byte(len(name))
+		copy(p[11:11+len(name)], name)
+		copy(p[11+len(name):], data)
+		return p
+	}(
+		"bench.html",
+		[]byte("<h1>hi</h1>"),
+	)
+	ff.spec = ManifestApp{
+		Executable: "/usr/bin/firefox-esr",
+		Args:       []string{"-no-remote", "-profile", "{HOME}/profile"},
+	}
+	if err := ff.HandleAction(ffInboxPayload); err != nil {
+		t.Fatalf("firefox inbox handoff failed: %v", err)
+	}
+	if len(calls) != 1 || calls[0][0] != "/usr/bin/firefox-esr" ||
+		strings.Contains(strings.Join(calls[0], " "), "-no-remote") ||
+		calls[0][len(calls[0])-2] != "--" ||
+		calls[0][len(calls[0])-1] != filepath.Join(ffHome, "Inbox", "bench.html") {
+		t.Fatalf("unexpected firefox inbox argv: %#v", calls)
+	}
+
 	calls = nil
 	docHome := filepath.Join(tmp, "geany")
 	doc := &linuxSession{
@@ -1136,5 +1167,23 @@ func TestBuildAppEnvVenusDetectionAndFallback(t *testing.T) {
 	gotOptOut := BuildAppEnv(base, true, true, icd)
 	if len(gotOptOut) != len(base) {
 		t.Fatalf("expected UC_GPU_ACCEL=0 to suppress Venus env, got %v", gotOptOut)
+	}
+}
+
+func TestWayvncArgsDefaultsAndClamps(t *testing.T) {
+	def := WayvncArgs("/tmp/ctl", "/tmp/sock", wayvncMaxFPS())
+	wantDef := []string{"--output=HEADLESS-1", "--max-fps=30", "--render-cursor", "--unix-socket", "-S", "/tmp/ctl", "/tmp/sock"}
+	if strings.Join(def, " ") != strings.Join(wantDef, " ") {
+		t.Fatalf("default WayvncArgs = %v, want %v", def, wantDef)
+	}
+	if low := WayvncArgs("/tmp/ctl", "/tmp/sock", 0); low[1] != "--max-fps=1" {
+		t.Fatalf("expected clamp to 1 fps, got %v", low)
+	}
+	if high := WayvncArgs("/tmp/ctl", "/tmp/sock", 120); high[1] != "--max-fps=60" {
+		t.Fatalf("expected clamp to 60 fps, got %v", high)
+	}
+	t.Setenv("UC_MAX_FPS", "45")
+	if envFPS := WayvncArgs("/tmp/ctl", "/tmp/sock", wayvncMaxFPS()); envFPS[1] != "--max-fps=45" {
+		t.Fatalf("expected UC_MAX_FPS=45, got %v", envFPS)
 	}
 }

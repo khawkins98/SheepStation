@@ -81,7 +81,18 @@ enum RfbStage {
 struct PendingFbu {
     remaining: u16,
     pixels_seen: usize,
+    changed_pixels: usize,
     resized: Option<(u16, u16)>,
+}
+
+fn idle_backoff_delay(streak: u8) -> Duration {
+    match streak {
+        0 => Duration::ZERO,
+        1 => Duration::from_millis(33),
+        2 => Duration::from_millis(66),
+        3 => Duration::from_millis(125),
+        _ => Duration::from_millis(200),
+    }
 }
 
 fn rfb_set_pixel_format_32le() -> [u8; 20] {
@@ -320,6 +331,9 @@ pub struct RfbSession {
     rfb_update_in_flight: bool,
     prefetched_while_pending: bool,
     pending_credit_rev: Option<u32>,
+    idle_streak: u8,
+    next_update_at: Option<Instant>,
+    last_pending_prefetch_at: Option<Instant>,
     revision: u32,
     screens: Vec<ScreenInfo>,
     has_server_screens: bool,
@@ -367,6 +381,9 @@ impl RfbSession {
             rfb_update_in_flight: false,
             prefetched_while_pending: false,
             pending_credit_rev: None,
+            idle_streak: 0,
+            next_update_at: None,
+            last_pending_prefetch_at: None,
             revision: 0,
             screens: Vec::new(),
             has_server_screens: false,
@@ -555,6 +572,9 @@ impl RfbSession {
         self.need_full_frame = true;
         self.prefetched_while_pending = false;
         self.pending_credit_rev = None;
+        self.idle_streak = 0;
+        self.next_update_at = None;
+        self.last_pending_prefetch_at = None;
         Ok(())
     }
 
@@ -646,6 +666,7 @@ impl RfbSession {
             self.pending_fbu = Some(PendingFbu {
                 remaining: num_rects,
                 pixels_seen: 0,
+                changed_pixels: 0,
                 resized: None,
             });
         }
@@ -692,15 +713,47 @@ impl RfbSession {
                 state.remaining -= 1;
                 if w > 0 && h > 0 {
                     let base = self.rfb_off + 12;
-                    let src = &self.rfb_buf[base..base + nbytes];
-                    for row in 0..h as usize {
-                        let dst_off = ((y as usize + row) * sw + x as usize) * 4;
-                        let src_off = row * w as usize * 4;
-                        self.fb[dst_off..dst_off + w as usize * 4]
-                            .copy_from_slice(&src[src_off..src_off + w as usize * 4]);
+                    let row_bytes = w as usize * 4;
+                    let mut changed_px = 0usize;
+                    let mut dirty_bands: Vec<(u16, u16)> = Vec::new();
+                    {
+                        let src = &self.rfb_buf[base..base + nbytes];
+                        if !self.has_pixels || self.dirty_full {
+                            for row in 0..h as usize {
+                                let dst_off = ((y as usize + row) * sw + x as usize) * 4;
+                                let src_off = row * row_bytes;
+                                self.fb[dst_off..dst_off + row_bytes]
+                                    .copy_from_slice(&src[src_off..src_off + row_bytes]);
+                            }
+                            dirty_bands.push((0, h));
+                            changed_px = px_cnt;
+                        } else {
+                            let mut band_start: Option<usize> = None;
+                            for row in 0..h as usize {
+                                let dst_off = ((y as usize + row) * sw + x as usize) * 4;
+                                let src_off = row * row_bytes;
+                                let src_row = &src[src_off..src_off + row_bytes];
+                                if &self.fb[dst_off..dst_off + row_bytes] != src_row {
+                                    self.fb[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
+                                    band_start.get_or_insert(row);
+                                } else if let Some(bs) = band_start.take() {
+                                    let bh = (row - bs) as u16;
+                                    dirty_bands.push((bs as u16, bh));
+                                    changed_px += bh as usize * w as usize;
+                                }
+                            }
+                            if let Some(bs) = band_start {
+                                let bh = (h as usize - bs) as u16;
+                                dirty_bands.push((bs as u16, bh));
+                                changed_px += bh as usize * w as usize;
+                            }
+                        }
                     }
                     self.has_pixels = true;
-                    self.record_dirty(x, y, w, h);
+                    for (bs, bh) in dirty_bands {
+                        self.record_dirty(x, y + bs, w, bh);
+                    }
+                    self.pending_fbu.as_mut().unwrap().changed_pixels += changed_px;
                 }
                 self.rfb_consume(12 + nbytes);
             } else if enc == RFB_ENC_COPYRECT {
@@ -746,6 +799,7 @@ impl RfbSession {
                     }
                     self.has_pixels = true;
                     self.record_dirty(x, y, w, h);
+                    self.pending_fbu.as_mut().unwrap().changed_pixels += px_cnt;
                 }
             } else if enc == RFB_ENC_DESKTOP_SIZE {
                 self.rfb_consume(12);
@@ -794,9 +848,6 @@ impl RfbSession {
                         self.init_fb(w, h, aggregate_fb)?;
                     }
                     self.pending_fbu.as_mut().unwrap().resized = Some((w, h));
-                } else {
-                    self.dirty_full = true;
-                    self.need_full_frame = true;
                 }
                 self.pending_fbu.as_mut().unwrap().remaining -= 1;
             } else {
@@ -806,8 +857,17 @@ impl RfbSession {
 
         let finished = self.pending_fbu.take().unwrap();
         self.rfb_update_in_flight = false;
+        let now = Instant::now();
         if self.pending_credit_rev.is_some() {
             self.prefetched_while_pending = true;
+            self.last_pending_prefetch_at = Some(now);
+        }
+        if finished.resized.is_some() || finished.changed_pixels > 0 || self.dirty_full {
+            self.idle_streak = 0;
+            self.next_update_at = None;
+        } else {
+            self.idle_streak = self.idle_streak.saturating_add(1);
+            self.next_update_at = Some(now + idle_backoff_delay(self.idle_streak));
         }
         if let Some((rw, rh)) = finished.resized {
             self.width = rw;
@@ -820,6 +880,12 @@ impl RfbSession {
         self.maybe_emit_frame();
         self.maybe_request_update();
         Ok(true)
+    }
+
+    fn wake_interactive(&mut self) {
+        self.idle_streak = 0;
+        self.next_update_at = None;
+        self.maybe_request_update();
     }
 
     fn record_dirty(&mut self, x: u16, y: u16, w: u16, h: u16) {
@@ -850,10 +916,26 @@ impl RfbSession {
             || self.stage != RfbStage::Running
             || self.fb_w == 0
             || self.fb_h == 0
-            || (self.pending_credit_rev.is_some() && self.prefetched_while_pending)
         {
             return;
         }
+        let now = Instant::now();
+        if self.next_update_at.is_some_and(|at| now < at) {
+            return;
+        }
+        if self.pending_credit_rev.is_some() {
+            if self.prefetched_while_pending {
+                if let Some(last) = self.last_pending_prefetch_at {
+                    let allow_at = last + Duration::from_millis(33);
+                    if now < allow_at {
+                        self.next_update_at = Some(allow_at);
+                        return;
+                    }
+                }
+            }
+            self.last_pending_prefetch_at = Some(now);
+        }
+        self.next_update_at = None;
         let inc = !self.need_full_frame;
         self.need_full_frame = false;
         self.rfb_update_in_flight = true;
@@ -1038,10 +1120,16 @@ impl RfbSession {
                 if self.pending_credit_rev == Some(rev) {
                     self.pending_credit_rev = None;
                     self.prefetched_while_pending = false;
+                    self.last_pending_prefetch_at = None;
+                    if self.idle_streak == 0 {
+                        self.next_update_at = None;
+                    }
                 }
                 if (msg.flags & UC3H_PRESENT_DROPPED) != 0 {
                     self.dirty_full = true;
                     self.need_full_frame = true;
+                    self.idle_streak = 0;
+                    self.next_update_at = None;
                 }
                 self.maybe_emit_frame();
                 self.maybe_request_update();
@@ -1050,7 +1138,7 @@ impl RfbSession {
                 self.dirty_full = true;
                 self.need_full_frame = true;
                 self.maybe_emit_frame();
-                self.maybe_request_update();
+                self.wake_interactive();
             }
             UC3H_PAUSE => {
                 if msg.payload.len() != 1 {
@@ -1063,7 +1151,7 @@ impl RfbSession {
                         self.dirty_full = true;
                         self.need_full_frame = true;
                         self.maybe_emit_frame();
-                        self.maybe_request_update();
+                        self.wake_interactive();
                     }
                 }
             }
@@ -1078,6 +1166,8 @@ impl RfbSession {
                         self.release_all();
                         self.clip_armed_until = None;
                         self.clip_req_id = 0;
+                    } else {
+                        self.wake_interactive();
                     }
                 }
             }
@@ -1117,7 +1207,7 @@ impl RfbSession {
                 } else {
                     self.pending_resize = Some((w, h, msg.flags));
                     self.maybe_send_resize();
-                    self.maybe_request_update();
+                    self.wake_interactive();
                 }
             }
             UC3H_CLIP_ARM_COPY => {
@@ -1130,6 +1220,7 @@ impl RfbSession {
                 if self.focused && self.stage == RfbStage::Running {
                     let safe = truncate_utf8(&msg.payload, UC3_CLIP_MAX_BYTES);
                     self.out_mux.push_back(rfb_client_cut_text(&safe));
+                    self.wake_interactive();
                 }
             }
             UC3H_INPUT => self.handle_input(&msg.payload)?,
@@ -1242,6 +1333,7 @@ impl RfbSession {
             }
             _ => {}
         }
+        self.wake_interactive();
         Ok(())
     }
 
@@ -2028,6 +2120,10 @@ impl MuxSupervisor {
                         flags: UC3_MUX_ACTION,
                         payload: action,
                     });
+                    if let Some(rfb) = self.clients.get_mut(&cid).and_then(|c| c.rfb.as_mut()) {
+                        rfb.wake_interactive();
+                    }
+                    self.drain_rfb_queues(cid);
                 }
                 UC3H_INBOX_PUT => {
                     let Some((ch, ep)) = self
@@ -2051,6 +2147,10 @@ impl MuxSupervisor {
                         flags: UC3_MUX_ACTION,
                         payload: action,
                     });
+                    if let Some(rfb) = self.clients.get_mut(&cid).and_then(|c| c.rfb.as_mut()) {
+                        rfb.wake_interactive();
+                    }
+                    self.drain_rfb_queues(cid);
                 }
                 _ => {
                     let close_req = parsed.msg_type == UC3H_CLOSE;
@@ -2208,9 +2308,30 @@ impl MuxSupervisor {
     }
 
     /// Run one bounded poll tick; returns `Err` on fatal `uc.mux` EOF/protocol failure.
+    fn pump_rfb_timers(&mut self) {
+        let now = Instant::now();
+        let due_cids: Vec<usize> = self
+            .clients
+            .iter()
+            .filter_map(|(&cid, c)| {
+                c.rfb
+                    .as_ref()
+                    .filter(|r| r.next_update_at.is_some_and(|at| at <= now))
+                    .map(|_| cid)
+            })
+            .collect();
+        for cid in due_cids {
+            if let Some(rfb) = self.clients.get_mut(&cid).and_then(|c| c.rfb.as_mut()) {
+                rfb.maybe_request_update();
+            }
+            self.drain_rfb_queues(cid);
+        }
+    }
+
     pub fn step(&mut self, timeout_ms: i32) -> Result<(), String> {
         self.poll_approval();
         self.drain_pkg_results();
+        self.pump_rfb_timers();
         if self.mux_overflow {
             return Err("uc.mux tx queue overflow".into());
         }
@@ -2237,11 +2358,23 @@ impl MuxSupervisor {
             });
         }
 
-        let eff_timeout = if self.pkg_in_flight > 0 || self.pending_approval.is_some() {
+        let mut eff_timeout = if self.pkg_in_flight > 0 || self.pending_approval.is_some() {
             timeout_ms.min(50)
         } else {
             timeout_ms
         };
+        let now = Instant::now();
+        for c in self.clients.values() {
+            if let Some(at) = c.rfb.as_ref().and_then(|r| r.next_update_at) {
+                let wait_ms = at.saturating_duration_since(now).as_millis();
+                let clamped = if wait_ms == 0 {
+                    1
+                } else {
+                    wait_ms.min(i32::MAX as u128) as i32
+                };
+                eff_timeout = eff_timeout.min(clamped);
+            }
+        }
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, eff_timeout) };
         if rc < 0 {
             let err = std::io::Error::last_os_error();
@@ -2878,5 +3011,211 @@ mod tests {
         }
         assert!(!shm_file_path.exists());
         let _ = fs::remove_dir_all(&shm_dir);
+    }
+
+    fn running_test_session(w: u16, h: u16) -> RfbSession {
+        let mut agg = 0usize;
+        let open = OpenReq {
+            width: w,
+            height: h,
+            depth: 32,
+            app_id: "firefox".into(),
+        };
+        let mut sess = RfbSession::new(3, 1, open);
+        sess.feed_rfb_bytes(b"RFB 003.008\n", &mut agg).unwrap();
+        sess.feed_rfb_bytes(&[1, 1], &mut agg).unwrap();
+        sess.feed_rfb_bytes(&[0, 0, 0, 0], &mut agg).unwrap();
+        let mut srv_init = vec![0u8; 24];
+        srv_init[0..2].copy_from_slice(&w.to_be_bytes());
+        srv_init[2..4].copy_from_slice(&h.to_be_bytes());
+        sess.feed_rfb_bytes(&srv_init, &mut agg).unwrap();
+        sess.out_mux.clear();
+        sess
+    }
+
+    fn make_raw_full_fbu(w: u16, h: u16, fill_fn: impl Fn(u16, u16) -> [u8; 4]) -> Vec<u8> {
+        let mut fbu = vec![RFB_S2C_FB_UPDATE, 0, 0, 1];
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&w.to_be_bytes());
+        fbu.extend_from_slice(&h.to_be_bytes());
+        fbu.extend_from_slice(&RFB_ENC_RAW.to_be_bytes());
+        for row in 0..h {
+            for col in 0..w {
+                fbu.extend_from_slice(&fill_fn(col, row));
+            }
+        }
+        fbu
+    }
+
+    #[test]
+    fn identical_raw_frame_triggers_idle_backoff_and_emits_nothing() {
+        let mut sess = running_test_session(64, 64);
+        let mut agg = 0usize;
+        let frame_a = make_raw_full_fbu(64, 64, |_, _| [1, 2, 3, 0]);
+        sess.feed_rfb_bytes(&frame_a, &mut agg).unwrap();
+        assert_eq!(sess.out_uc3.len(), 1);
+        sess.out_uc3.clear();
+        sess.out_mux.clear();
+
+        // Acknowledge frame 1 so credit is free (prefetch FBU #2 is already in flight).
+        sess.handle_uc3(HostMsg {
+            msg_type: UC3H_PRESENT,
+            flags: 0,
+            payload: 1u32.to_be_bytes().to_vec(),
+        })
+        .unwrap();
+        assert!(sess.rfb_update_in_flight);
+        sess.out_mux.clear();
+
+        sess.feed_rfb_bytes(&frame_a, &mut agg).unwrap();
+        assert!(sess.out_uc3.is_empty(), "identical frame must not emit UC3H_FRAME");
+        assert!(sess.next_update_at.is_some(), "identical frame must schedule idle backoff");
+        assert_eq!(sess.idle_streak, 1);
+        assert!(sess.out_mux.is_empty(), "must wait for backoff before next FBU request");
+    }
+
+    #[test]
+    fn partial_row_change_inside_full_raw_fbu_emits_tight_dirty_rect() {
+        let mut sess = running_test_session(64, 64);
+        let mut agg = 0usize;
+        let frame_a = make_raw_full_fbu(64, 64, |_, _| [10, 20, 30, 0]);
+        sess.feed_rfb_bytes(&frame_a, &mut agg).unwrap();
+        sess.out_uc3.clear();
+        sess.handle_uc3(HostMsg {
+            msg_type: UC3H_PRESENT,
+            flags: 0,
+            payload: 1u32.to_be_bytes().to_vec(),
+        })
+        .unwrap();
+        sess.out_mux.clear();
+
+        let frame_b = make_raw_full_fbu(64, 64, |_, y| {
+            if (2..=4).contains(&y) {
+                [99, 88, 77, 0]
+            } else {
+                [10, 20, 30, 0]
+            }
+        });
+        sess.feed_rfb_bytes(&frame_b, &mut agg).unwrap();
+        let msg = sess.out_uc3.pop_front().expect("changed rows must emit frame");
+        let nrects = u16::from_be_bytes([msg[18], msg[19]]);
+        assert_eq!(nrects, 1);
+        let rx = u16::from_be_bytes([msg[20], msg[21]]);
+        let ry = u16::from_be_bytes([msg[22], msg[23]]);
+        let rw = u16::from_be_bytes([msg[24], msg[25]]);
+        let rh = u16::from_be_bytes([msg[26], msg[27]]);
+        assert_eq!((rx, ry, rw, rh), (0, 2, 64, 3));
+        assert_eq!(sess.idle_streak, 0);
+        assert!(sess.next_update_at.is_none());
+    }
+
+    #[test]
+    fn input_clears_idle_backoff_and_requests_update_immediately() {
+        let mut sess = running_test_session(64, 64);
+        let mut agg = 0usize;
+        let frame_a = make_raw_full_fbu(64, 64, |_, _| [1, 2, 3, 0]);
+        sess.feed_rfb_bytes(&frame_a, &mut agg).unwrap();
+        sess.out_uc3.clear();
+        sess.handle_uc3(HostMsg {
+            msg_type: UC3H_PRESENT,
+            flags: 0,
+            payload: 1u32.to_be_bytes().to_vec(),
+        })
+        .unwrap();
+        sess.out_mux.clear();
+
+        sess.feed_rfb_bytes(&frame_a, &mut agg).unwrap();
+        assert!(sess.next_update_at.is_some());
+        assert!(sess.out_mux.is_empty());
+
+        sess.handle_uc3(HostMsg {
+            msg_type: UC3H_FOCUS,
+            flags: 0,
+            payload: vec![1],
+        })
+        .unwrap();
+        assert_eq!(sess.idle_streak, 0);
+        assert!(sess.next_update_at.is_none());
+        assert_eq!(sess.out_mux.len(), 1);
+        sess.out_mux.clear();
+
+        // Trigger idle backoff again, then wake via UC3H_INPUT pointer move.
+        sess.feed_rfb_bytes(&frame_a, &mut agg).unwrap();
+        assert!(sess.next_update_at.is_some());
+        let mut ptr = [0u8; 8];
+        ptr[0] = UC3_INPUT_POINTER_MOVE;
+        ptr[2..4].copy_from_slice(&3u16.to_be_bytes());
+        ptr[4..6].copy_from_slice(&4u16.to_be_bytes());
+        sess.handle_uc3(HostMsg {
+            msg_type: UC3H_INPUT,
+            flags: 0,
+            payload: ptr.to_vec(),
+        })
+        .unwrap();
+        assert_eq!(sess.idle_streak, 0);
+        assert!(sess.next_update_at.is_none());
+        assert_eq!(sess.out_mux.len(), 2); // pointer event + immediate FBU request
+    }
+
+    #[test]
+    fn latest_frame_wins_allows_overwrite_after_33ms_while_credit_pending() {
+        let mut sess = running_test_session(64, 64);
+        let mut agg = 0usize;
+        let frame_1 = make_raw_full_fbu(64, 64, |_, _| [1, 1, 1, 0]);
+        sess.feed_rfb_bytes(&frame_1, &mut agg).unwrap();
+        assert_eq!(sess.pending_credit_rev, Some(1));
+        sess.out_uc3.clear();
+        sess.out_mux.clear();
+
+        // First prefetch completes before PRESENT: throttled while < 33ms.
+        let frame_2 = make_raw_full_fbu(64, 64, |_, _| [2, 2, 2, 0]);
+        sess.feed_rfb_bytes(&frame_2, &mut agg).unwrap();
+        assert!(sess.prefetched_while_pending);
+        assert!(sess.out_mux.is_empty());
+        assert!(sess.next_update_at.is_some());
+
+        // Simulate 40ms elapsed while credit is still held -> timer wakes to overwrite stale prefetch.
+        sess.last_pending_prefetch_at = Some(Instant::now() - Duration::from_millis(40));
+        sess.next_update_at = Some(Instant::now() - Duration::from_millis(1));
+        sess.maybe_request_update();
+        assert_eq!(sess.out_mux.len(), 1);
+        assert!(sess.rfb_update_in_flight);
+    }
+
+    #[test]
+    fn extended_desktop_size_same_geometry_keeps_incremental_mode() {
+        let mut sess = running_test_session(64, 64);
+        let mut agg = 0usize;
+        // Simulate wayvnc echoing ExtendedDesktopSize(x=0, w=64, h=64) alongside Raw pixels
+        // in response to our initial non-incremental FramebufferUpdateRequest.
+        let mut fbu = vec![RFB_S2C_FB_UPDATE, 0, 0, 2];
+        // Rect 1: ExtendedDesktopSize same geometry (64x64)
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&64u16.to_be_bytes());
+        fbu.extend_from_slice(&64u16.to_be_bytes());
+        fbu.extend_from_slice(&RFB_ENC_EXTENDED_DESKTOP_SIZE.to_be_bytes());
+        fbu.extend_from_slice(&[1, 0, 0, 0]); // 1 screen
+        fbu.extend_from_slice(&7u32.to_be_bytes());
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&64u16.to_be_bytes());
+        fbu.extend_from_slice(&64u16.to_be_bytes());
+        fbu.extend_from_slice(&0u32.to_be_bytes());
+        // Rect 2: 64x64 Raw pixels
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&0u16.to_be_bytes());
+        fbu.extend_from_slice(&64u16.to_be_bytes());
+        fbu.extend_from_slice(&64u16.to_be_bytes());
+        fbu.extend_from_slice(&RFB_ENC_RAW.to_be_bytes());
+        fbu.extend(std::iter::repeat_n([5, 6, 7, 0], 64 * 64).flatten());
+
+        sess.feed_rfb_bytes(&fbu, &mut agg).unwrap();
+        assert!(!sess.dirty_full);
+        assert!(!sess.need_full_frame);
+        let req = sess.out_mux.pop_front().expect("next FBU request must be queued");
+        assert_eq!(req[0], RFB_C2S_FB_UPDATE_REQ);
+        assert_eq!(req[1], 1, "must request incremental updates, not non-incremental loop");
     }
 }

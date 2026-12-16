@@ -1,5 +1,6 @@
 #ifndef UNCLASSIC_BRIDGE_H
 #define UNCLASSIC_BRIDGE_H
+#include <string.h>
 #include "../../guest-tools-launcher/guest_tools_common.h"
 
 /* Guest Tools Settings ABI. The stub saves D2/D3, pushes the Pascal
@@ -33,7 +34,9 @@ static inline int terminalSession(char operation)
      * Presence only permits the probe. The reply identifies this service. */
     if (!gt_host_present()) return 0;
     UInt32 regs[4] = {0};
-    Str255 msg = "\p[UNCLASSIC1]T";
+    Str255 msg;
+    msg[0] = 13;
+    memcpy(msg + 1, "[UNCLASSIC1]T", 13);
 #ifdef UNCLASSIC_VOLUME
     msg[11] = 'D';
 #elif defined(UNCLASSIC_SHELL)

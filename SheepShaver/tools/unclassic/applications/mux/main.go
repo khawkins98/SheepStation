@@ -762,6 +762,15 @@ func (ls *linuxSession) HandleAction(payload []byte) error {
 					"/usr/bin/flatpak", "run", "--branch=stable", "--", ls.spec.FlatpakID, stagedPath,
 				)
 			}
+			if ls.appID == "firefox" {
+				exe := ls.spec.Executable
+				if exe == "" {
+					exe = "/usr/bin/firefox-esr"
+				}
+				return ls.runDetachedInSession(
+					exe, "-profile", filepath.Join(ls.homeDir, "profile"), "-new-tab", "--", stagedPath,
+				)
+			}
 			if ls.spec.Executable != "" {
 				args := append(ExpandAppArgs(ls.spec.Args, ls.homeDir), stagedPath)
 				return ls.runDetachedInSession(ls.spec.Executable, args...)
@@ -994,6 +1003,41 @@ func appendAudioEnv(env []string, audioDir string) []string {
 	return env
 }
 
+func wayvncMaxFPS() int {
+	raw := strings.TrimSpace(os.Getenv("UC_MAX_FPS"))
+	if raw == "" {
+		return 30
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 30
+	}
+	if v < 1 {
+		return 1
+	}
+	if v > 60 {
+		return 60
+	}
+	return v
+}
+
+// WayvncArgs builds the private wayvnc argv with explicit output and frame-rate cap.
+func WayvncArgs(wayvncCtl, wayvncSock string, maxFPS int) []string {
+	if maxFPS < 1 {
+		maxFPS = 1
+	} else if maxFPS > 60 {
+		maxFPS = 60
+	}
+	return []string{
+		"--output=HEADLESS-1",
+		fmt.Sprintf("--max-fps=%d", maxFPS),
+		"--render-cursor",
+		"--unix-socket",
+		"-S", wayvncCtl,
+		wayvncSock,
+	}
+}
+
 func buildSessionArgs(spec ManifestApp, homeDir string) []string {
 	if spec.FlatpakID != "" {
 		return []string{"--", "/usr/bin/flatpak", "run", "--branch=stable", "--", spec.FlatpakID}
@@ -1196,11 +1240,7 @@ func (ls *linuxStarter) Start(
 	wayvncCmd, wayvncDone, wayvncErr, err := startCmd(
 		sess.pgid,
 		"wayvnc",
-		"--output=HEADLESS-1",
-		"--render-cursor",
-		"--unix-socket",
-		"-S", wayvncCtl,
-		wayvncSock,
+		WayvncArgs(wayvncCtl, wayvncSock, wayvncMaxFPS())...,
 	)
 	if err != nil {
 		return 0, nil, failStart(err)

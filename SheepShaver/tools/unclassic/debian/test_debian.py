@@ -129,10 +129,12 @@ class DebianApplianceTests(unittest.TestCase):
             with tarfile.open(tar_path, "r:") as tf:
                 udev_rules = tf.extractfile("99-virtio-ports.rules").read().decode("utf-8")
                 audio_sh = tf.extractfile("unclassic-audio-launch.sh").read().decode("utf-8")
+                gtk_ini = tf.extractfile("gtk-settings.ini").read().decode("utf-8")
             self.assertIn('ATTR{name}=="uc.audio"', udev_rules)
             self.assertIn('GROUP="audio"', udev_rules)
             self.assertIn("/dev/virtio-ports/uc.audio", audio_sh)
             self.assertIn("pw-cat --record --target=auto_null", audio_sh)
+            self.assertIn("gtk-decoration-layout=:", gtk_ini)
 
 
 if __name__ == "__main__":
