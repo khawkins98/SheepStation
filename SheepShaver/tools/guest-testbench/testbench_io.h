@@ -2,6 +2,18 @@
  * Shared HFS volume log writer for Retro68 guest testbench apps.
  * Opens <TestOut>:<filename> if a writable "TestOut" volume is mounted,
  * otherwise writes :<filename> beside the application.
+ *
+ * Clean-room JIT SMC edge matrix, IRQ-sleep jump-cache check, and crash-resilient
+ * guest-testbench pre-commit journal.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * guest/antiochus/cpu/smc.py, tests/jit-irq-flush.c, guest/antiochus/os9/main.c,
+ * GPL-2.0-or-later):
+ *   - Mid-block in-flight isync, page-end cross-page rewrite loop, and same-line
+ *     data writes with mftb degradation telemetry;
+ *   - Immediate post-IRQ-flush jump-cache zeroing check on first re-entry;
+ *   - Pre-written "FAIL interrupted" + FlushVol sentinel before risky guest calls.
  */
 #ifndef TESTBENCH_IO_H
 #define TESTBENCH_IO_H
@@ -121,6 +133,72 @@ static inline void tb_log_close(TbLog *log)
     tb_log_flush(log);
     (void)FSClose(log->refnum);
     log->open = false;
+}
+
+static inline Boolean tb_journal_begin(TbLog *log, const char *tag, long *out_pos)
+{
+    char buf[512];
+    long pos = 0;
+    int n;
+    LONGINT cnt;
+
+    if (log == NULL || !log->open || tag == NULL || tag[0] == '\0' || out_pos == NULL) {
+        return false;
+    }
+    if (GetFPos(log->refnum, &pos) != noErr) {
+        return false;
+    }
+    n = snprintf(buf, sizeof buf - 2, "FAIL %s interrupted", tag);
+    if (n < 0) {
+        return false;
+    }
+    if ((size_t)n > sizeof buf - 2) {
+        n = (int)(sizeof buf - 2);
+    }
+    buf[n++] = '\n';
+    buf[n] = '\0';
+    cnt = (LONGINT)n;
+    if (FSWrite(log->refnum, &cnt, buf) != noErr) {
+        return false;
+    }
+    tb_log_flush(log);
+    *out_pos = pos;
+    return true;
+}
+
+static inline Boolean tb_journal_commit(TbLog *log, long start_pos,
+                                        const char *status, const char *detail)
+{
+    char buf[512];
+    int n;
+    LONGINT cnt;
+
+    if (log == NULL || !log->open || start_pos < 0 || status == NULL || status[0] == '\0') {
+        return false;
+    }
+    if (SetFPos(log->refnum, fsFromStart, start_pos) != noErr) {
+        return false;
+    }
+    if (detail != NULL && detail[0] != '\0') {
+        n = snprintf(buf, sizeof buf - 2, "%s %s", status, detail);
+    } else {
+        n = snprintf(buf, sizeof buf - 2, "%s", status);
+    }
+    if (n < 0) {
+        return false;
+    }
+    if ((size_t)n > sizeof buf - 2) {
+        n = (int)(sizeof buf - 2);
+    }
+    buf[n++] = '\n';
+    buf[n] = '\0';
+    cnt = (LONGINT)n;
+    if (FSWrite(log->refnum, &cnt, buf) != noErr) {
+        return false;
+    }
+    (void)SetEOF(log->refnum, start_pos + (long)cnt);
+    tb_log_flush(log);
+    return true;
 }
 
 #endif /* TESTBENCH_IO_H */

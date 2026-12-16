@@ -68,6 +68,18 @@
  *  other device path.  The unit test backs the device with an in-memory buffer, so
  *  the transport is proven WITHOUT any file I/O or a boot.  Telemetry fields live at
  *  the end of the struct; append any future fields LAST (struct-layout rule).
+ *
+ *  Clean-room storage flush durability (StopStorage -> FlushWritableStorage,
+ *  F_FULLFSYNC on macOS, ATA 0xE7/0xEA FLUSH CACHE) and preflight media bounds check.
+ *
+ *  Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ *  (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ *  src/block.c, src/ata.c, product/InstallCore.swift, GPL-2.0-or-later):
+ *    - F_FULLFSYNC on explicit flush and teardown; ATA 0xE7/0xEA failing with
+ *      device error rather than silent success when durability fails;
+ *    - APM / HFS+ / bare-HFS volume bitmap extent check against logical st_size.
+ *  Implemented independently against SheepStation's NewWorldMachine, AtaDevice,
+ *  AtapiDevice, UsbMassStorage, and sheeplib/preflight.py contracts.
  */
 
 #ifndef DEV_ATA_H
@@ -154,6 +166,8 @@
 #define ATA_CMD_IDLE              0xE3u
 #define ATA_CMD_CHECK_POWER_MODE  0xE5u
 #define ATA_CMD_SLEEP             0xE6u
+#define ATA_CMD_FLUSH_CACHE       0xE7u
+#define ATA_CMD_FLUSH_CACHE_EXT   0xEAu
 #define ATA_CMD_STANDBY_IMMEDIATE_OLD 0x94u
 #define ATA_CMD_IDLE_IMMEDIATE_OLD    0x95u
 #define ATA_CMD_STANDBY_OLD           0x96u
@@ -180,6 +194,7 @@
 // Return 0 on success, -1 on error.  opaque = AtaBackend::opaque.
 typedef int (*AtaReadSectorFn)(void *opaque, uint64_t lba, uint8_t *buf512);
 typedef int (*AtaWriteSectorFn)(void *opaque, uint64_t lba, const uint8_t *buf512);
+typedef int (*AtaFlushFn)(void *opaque);
 typedef void (*AtaIRQOutputFn)(void *opaque, bool asserted);
 
 struct AtaBackend {
@@ -188,6 +203,7 @@ struct AtaBackend {
 	AtaWriteSectorFn write_sector;   // NULL => read-only
 	uint64_t         total_sectors;  // drives IDENTIFY capacity + LBA bounds
 	int              read_only;       // 1 => WRITE SECTORS aborts
+	AtaFlushFn       flush;           // NULL => use file flush or no-op
 };
 
 class DeviceStateWriter;
@@ -352,6 +368,8 @@ struct AtaDevice {
 	uint64_t dma_sectors_written;
 	uint64_t disk_dma_not_ready;
 	uint64_t disk_dma_aborts;
+	// Non-serialized telemetry (zeroed in LoadState() to preserve v1/v2 snapshots).
+	uint64_t flush_cmds;
 	// (append any future fields HERE, last)
 
 	bool SaveState(DeviceStateWriter &w) const;
