@@ -69,6 +69,20 @@ extern void MMIOBusSetIdleSleep(MMIOBusIdleSleepFn fn);
 extern bool MMIOBusRegister(uint32_t base, uint32_t size, MMIORegionKind kind,
                             const MMIODevice *dev);
 
+// Pre-reserve a toggleable sparse region at cold single-threaded startup
+// before MMIOBusActivate(). Starts disarmed (active=0, empty sparse interval
+// [base, base)); returns slot index >= 0 or -1 on error.
+extern int MMIOBusReserveSparse(uint32_t base, uint32_t size, const MMIODevice *dev);
+
+// Arm/disarm a reserved sparse slot under its region lock so any in-flight
+// handler completes before disarm returns.
+extern bool MMIOBusSetReservedActive(int slot, bool active, void *opaque);
+
+// Teardown/test reset (CPU stopped, all callers fenced). Clears all regions,
+// apertures, hulls, and reserved slot state and advances MMIOBusResetEpoch().
+extern void MMIOBusReset(void);
+extern uint64_t MMIOBusResetEpoch(void);
+
 // Teardown only: CPU stopped, all device callers fenced, no subsequent guest
 // resume without code-cache invalidation. LIFO removal avoids moving mutexes or
 // invalidating unrelated region identities. False preserves the registration.
@@ -96,9 +110,13 @@ static inline bool MMIOBusInRange(uint32_t addr)
 {
 	if (addr - mmio_bus_lo < mmio_bus_hi - mmio_bus_lo)
 		return true;
-	for (int i = 0; i < mmio_sparse_count; i++)
-		if (addr - mmio_sparse_lo[i] < mmio_sparse_hi[i] - mmio_sparse_lo[i])
+	const int sc = __atomic_load_n(&mmio_sparse_count, __ATOMIC_ACQUIRE);
+	for (int i = 0; i < sc; i++) {
+		const uint32_t lo = mmio_sparse_lo[i];
+		const uint32_t hi = __atomic_load_n(&mmio_sparse_hi[i], __ATOMIC_ACQUIRE);
+		if (addr - lo < hi - lo)
 			return true;
+	}
 	return false;
 }
 
@@ -249,6 +267,7 @@ struct MMIORegionStats {
 };
 extern bool MMIOBusGetStats(int region_index, char name_out[32], uint32_t *base,
                             uint32_t *size, MMIORegionStats *out);
+extern bool MMIOBusRegionIsActive(int region_index);
 extern void MMIOBusDumpStats(FILE *f);
 // Fault-path bookkeeping (called by mmio_machfault.cpp):
 extern void MMIOBusCountJITFault(uint32_t addr);

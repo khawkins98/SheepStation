@@ -2468,42 +2468,35 @@ static void *ns_rpc_poll_main(void *) {
 }
 
 void ns_rpc_init_server(void) {
-#if !defined(__linux__)
 	char socket_ident[64];
 	snprintf(socket_ident, sizeof socket_ident,
 	         "sheepshaver-%d", (int)getpid());
-#endif
-	snprintf(ns_rpc_socket_path, sizeof ns_rpc_socket_path,
-	         "/tmp/sheepshaver-%d", (int)getpid());
+	ns_rpc_socket_path[0] = '\0';
 	// Resolve and clear discovery before binding. A process killed before
-	// ns_rpc_exit_server() can leave both files behind; publishing that old
-	// endpoint makes a client contact an unrelated dead run after the next
+	// ns_rpc_exit_server() can leave the discovery file behind; publishing that
+	// old endpoint makes a client contact an unrelated dead run after the next
 	// launch instead of failing closed while this server initializes.
 	const char *discovery = getenv("NS_RPC_DISCOVERY_FILE");
 	if (discovery && discovery[0])
 		snprintf(ns_rpc_discovery_path, sizeof ns_rpc_discovery_path, "%s", discovery);
 	unlink(ns_rpc_discovery_path);
-#if !defined(__linux__)
-	// The pathname includes this process's unique live PID, so an existing
-	// inode cannot belong to another live process. Reclaim the stale socket a
-	// prior force-killed owner of the recycled PID could not remove.
-	unlink(ns_rpc_socket_path);
-#endif
-	// rpc_init_server() accepts an identifier, not a filesystem path: on
-	// Darwin rpc_unix.cpp prefixes /tmp and escapes every slash in its input.
-	// Passing ns_rpc_socket_path used to bind /tmp/_tmp_sheepshaver-<pid>
-	// while advertising /tmp/sheepshaver-<pid>, so every external client used
-	// a nonexistent endpoint. A bare identifier makes the bound and published
-	// paths identical.
-#if defined(__linux__)
-	// Linux's legacy backend uses an abstract namespace and its clients still
-	// pass the complete identifier; preserve that existing convention there.
-	ns_rpc_server = rpc_init_server(ns_rpc_socket_path);
-#else
+
+	// rpc_init_server() resolves and verifies the per-user 0700 socket
+	// directory before unlinking any stale socket inode or binding, so a bare
+	// identifier keeps the bound and published paths identical across Darwin
+	// and Linux.
 	ns_rpc_server = rpc_init_server(socket_ident);
-#endif
 	if (!ns_rpc_server) {
-		fprintf(stderr, "[RPC] Failed to init server at %s\n", ns_rpc_socket_path);
+		fprintf(stderr, "[RPC] Failed to init server for %s\n", socket_ident);
+		return;
+	}
+	const char *bound_path = rpc_connection_socket_path(ns_rpc_server);
+	if (!bound_path || !bound_path[0] ||
+	    snprintf(ns_rpc_socket_path, sizeof ns_rpc_socket_path, "%s", bound_path) >= (int)sizeof ns_rpc_socket_path) {
+		fprintf(stderr, "[RPC] Failed to record bound socket path\n");
+		rpc_exit(ns_rpc_server);
+		ns_rpc_server = NULL;
+		ns_rpc_socket_path[0] = '\0';
 		return;
 	}
 	// Gate every method in `ns_rpc_methods` centrally via rpc_dispatch() so
@@ -2563,11 +2556,16 @@ void ns_rpc_init_server(void) {
 	// The product launcher supplies a VM-owned discovery path because macOS SheepShaver resets
 	// cwd to its executable directory during startup. Standalone launches retain the historical
 	// relative rpc_socket fallback.
-	FILE *f = fopen(ns_rpc_discovery_path, "w");
+	const int disc_fd = open(ns_rpc_discovery_path,
+	                         O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
+	                         0600);
+	FILE *f = (disc_fd >= 0) ? fdopen(disc_fd, "w") : nullptr;
 	if (f) {
 		fprintf(f, "%s\n", ns_rpc_socket_path);
 		fclose(f);
 	} else {
+		if (disc_fd >= 0)
+			close(disc_fd);
 		fprintf(stderr, "[RPC] warning: could not publish discovery file %s\n",
 		        ns_rpc_discovery_path);
 	}

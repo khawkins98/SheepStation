@@ -6,18 +6,22 @@
  * larger can be extracted.
  */
 
+/**
+ * Pure character-level HTML escaping safe for both text nodes and quoted attributes.
+ * Does not rely on `document`, so callers and tests work without a DOM.
+ */
 export function escapeHtml(str: string): string {
-  const div = document.createElement("div");
-  div.textContent = str;
-  return div.innerHTML;
-}
-
-export function escapeAttr(str: string): string {
   return str
     .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** Escape HTML attribute values (same quote-safe character set as `escapeHtml`). */
+export function escapeAttr(str: string): string {
+  return escapeHtml(str);
 }
 
 // Minimal, safe Markdown -> HTML for FAQ.md: escapes everything first, then only

@@ -592,10 +592,21 @@ void TestCloneDiskOrCopy()
 	CHECK(Sha256File(dst, &dst_sha, &dst_size, &err));
 	CHECK(dst_size == orig_size && dst_sha == orig_sha);
 
-	// Distinct inode (not a hard link).
+	// Distinct inode (not a hard link) and owner-only writable mode (0600).
 	struct stat st_dst;
 	CHECK(::lstat(dst.c_str(), &st_dst) == 0);
 	CHECK(st_dst.st_ino != st_src_before.st_ino);
+	CHECK((st_dst.st_mode & 0777u) == 0600u);
+
+	// Cloning a group/world-readable source must still yield 0600 on dst.
+	const std::string src_wide = tmp.path + "/wide-src.dsk";
+	const std::string dst_narrow = tmp.path + "/narrow-dst.dsk";
+	WriteBytesFile(src_wide, orig);
+	CHECK(::chmod(src_wide.c_str(), 0644) == 0);
+	CHECK(VmSnapshotCloneDiskOrCopy(src_wide, dst_narrow, nullptr, &err));
+	struct stat st_narrow = {};
+	CHECK(::lstat(dst_narrow.c_str(), &st_narrow) == 0);
+	CHECK((st_narrow.st_mode & 0777u) == 0600u);
 
 	// Mutating the clone MUST NOT alter the read-only template!
 	FlipSingleByteInFile(dst, 65536u);
@@ -713,10 +724,25 @@ void TestBundledDiskClonesAndCompat()
 	CHECK(!VmSnapshotVerifyCompat(written, rt, &err));
 	CHECK(err.find("sha256 mismatch") != std::string::npos);
 
-	// Bundled golden disk image must be read-only (0444) at rest.
+	// Bundled golden disk image must be owner-only read-only (0400) at rest,
+	// bundle/disks directories must be 0700, and bundle files must be 0600.
+	struct stat st_dir = {};
+	CHECK(::lstat(bundle_dir.c_str(), &st_dir) == 0 && S_ISDIR(st_dir.st_mode));
+	CHECK((st_dir.st_mode & 0777u) == 0700u);
+	struct stat st_disks_dir = {};
+	CHECK(::lstat((bundle_dir + "/disks").c_str(), &st_disks_dir) == 0 && S_ISDIR(st_disks_dir.st_mode));
+	CHECK((st_disks_dir.st_mode & 0777u) == 0700u);
+	const char *const kBundleFiles[] = {
+		"ram.bin", "emu_lowmem.bin", "nvram.bin", "state.bin", "manifest.json"
+	};
+	for (size_t i = 0; i < sizeof(kBundleFiles) / sizeof(kBundleFiles[0]); ++i) {
+		struct stat st_file = {};
+		CHECK(::lstat((bundle_dir + "/" + kBundleFiles[i]).c_str(), &st_file) == 0);
+		CHECK((st_file.st_mode & 0777u) == 0600u);
+	}
 	struct stat st_bundled = {};
 	CHECK(::stat(bundled_ata.c_str(), &st_bundled) == 0);
-	CHECK((st_bundled.st_mode & 0222) == 0);
+	CHECK((st_bundled.st_mode & 0777u) == 0400u);
 
 	// Tampering with ram.bin, state.bin, or manifest.json must STILL be caught
 	// even when verify_bundled_disks=false.

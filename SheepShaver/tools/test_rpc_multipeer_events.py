@@ -418,16 +418,9 @@ static int connect_uds(const char *path) {
     assert(fd >= 0);
     struct sockaddr_un addr = {};
     addr.sun_family = AF_UNIX;
-#ifdef __linux__
-    // On Linux rpc_unix.cpp uses abstract namespace for paths.
-    addr.sun_path[0] = '\0';
-    memcpy(addr.sun_path + 1, path, strlen(path));
-    socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + strlen(path));
-#else
     assert(strlen(path) < sizeof(addr.sun_path));
     strcpy(addr.sun_path, path);
     socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(path) + 1);
-#endif
     assert(connect(fd, (struct sockaddr *)&addr, addr_len) == 0);
     return fd;
 }
@@ -545,12 +538,10 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     fclose(f);
     sock_path[strcspn(sock_path, "\r\n")] = '\0';
 
-#if !defined(__linux__)
     struct stat st = {};
     assert(stat(sock_path, &st) == 0);
     assert(S_ISSOCK(st.st_mode));
     assert((st.st_mode & 077) == 0);
-#endif
 
     int ctrl_fd = connect_uds(sock_path);
     int ev_fd = connect_uds(sock_path);

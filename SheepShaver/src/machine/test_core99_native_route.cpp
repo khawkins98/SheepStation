@@ -161,7 +161,10 @@ int main(){
  CHECK(a.fault_disposition(reinterpret_cast<uintptr_t>(back+0x4000),0)==FaultDisposition::RefusedRealm);
  CHECK(a.fault_disposition(reinterpret_cast<uintptr_t>(back+0x8000),base)==FaultDisposition::Outside);
  GuestDataMmuPhysicalGeometry g;g.ram_count=1;g.ram[0]=GuestDataMmuPhysicalExtent(0,sizeof(ram),reinterpret_cast<uintptr_t>(ram));g.rom=GuestDataMmuPhysicalExtent(0x50000000,sizeof(rom),reinterpret_cast<uintptr_t>(rom));CHECK(guest_data_mmu_live_register_geometry(g));
- MMIODevice pic={"pic-control",0,pic_read,pic_write,0};CHECK(MMIOBusRegister(0xf3040000,0x40000,MMIO_TRAPPED,&pic));MMIOBusActivate();
+ MMIODevice pic={"pic-control",0,pic_read,pic_write,0};CHECK(MMIOBusRegister(0xf3040000,0x40000,MMIO_TRAPPED,&pic));
+ MMIODevice extra={"registry-generation-control",0,pic_read,pic_write,0};
+ const int reserved_extra=MMIOBusReserveSparse(0xf4000000,0x1000,&extra);CHECK(reserved_extra>=0);
+ MMIOBusActivate();
  CHECK(!MMIOBusInRange(kNativeBankBase));CHECK(MMIOBusLookup(kNativeBankBase)<0);CHECK(!MMIOBusSpanIntersects(kNativeBankBase,0x4000));
  guard_controls();
  arch();
@@ -205,13 +208,15 @@ int main(){
  // Existing physical RAM, ROM, PIC and fff-address lack of ownership survive.
  effects=chip.reads+chip.writes;ram[0x222]=0x72;rom[0x123]=0xa8;completed(run(0x222),0x222);CHECK(run(0x50000123).load_value==0xa8);completed(run(0xf3060000),0xf3060000);CHECK(pic_reads==1&&pic_writes==0);CHECK(run(0xfff04000).status==DataTransactionStatus::Rejected);CHECK(chip.reads+chip.writes==effects);
  NativeSpan registry_token;CHECK(a.capture(kNativeBankBase,1,false,&registry_token));
- MMIODevice extra={"registry-generation-control",0,pic_read,pic_write,0};CHECK(MMIOBusRegister(0xf4000000,0x1000,MMIO_TRAPPED,&extra));CHECK(!a.current(registry_token));
+ CHECK(MMIOBusSetReservedActive(reserved_extra,true,nullptr));CHECK(!a.current(registry_token));
  NativeSpan token;CHECK(a.capture(kNativeBankBase,1,false,&token));NativeAperture other;CHECK(!other.current(token));CHECK(a.disable());CHECK(!a.current(token));uint64_t v=0;CHECK(!a.read(token,&v));CHECK(!memcmp(back,saved,kCompatibilitySize));CHECK(a.fault_disposition(reinterpret_cast<uintptr_t>(back+0x4000),base)==FaultDisposition::Outside);
  CHECK(a.enable(device));CHECK(!a.current(token));CHECK(a.reset());CHECK(!a.configured());CHECK(!a.active());CHECK(!memcmp(back,saved,kCompatibilitySize));
  CHECK(a.configure_backing(reinterpret_cast<uintptr_t>(back),kCompatibilityBase,kCompatibilitySize,page));CHECK(a.enable(device));CHECK(!a.current(token));
  // Direct-aperture registration leaves the trapped-MMIO epoch unchanged.
  // A pending physical receipt must still refuse before a chip callback.
- NativeSpan overlap_token;CHECK(a.capture(kNativeBankBase,1,false,&overlap_token));const uint64_t trapped_epoch=MMIOBusRegistryGeneration();
+ NativeSpan overlap_token;CHECK(a.capture(kNativeBankBase,1,false,&overlap_token));
+ MMIOBusReset();
+ const uint64_t trapped_epoch=MMIOBusRegistryGeneration();
  MMIODevice overlap={"direct-aperture-epoch-control",0,0,0,0};CHECK(MMIOBusRegister(kNativeBankBase,kNativeBankSize,MMIO_APERTURE,&overlap));CHECK(MMIOBusRegistryGeneration()==trapped_epoch);
  effects=chip.reads+chip.writes;CHECK(!a.read(overlap_token,&v));CHECK(!a.current(overlap_token));CHECK(chip.reads+chip.writes==effects);CHECK(a.reset());
  // A missing platform reservation must fail protection acquisition, not

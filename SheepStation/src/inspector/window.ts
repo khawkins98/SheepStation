@@ -20,7 +20,7 @@ import {
   updateDebugEnvVar,
   type DebugEnvUpdatedPayload,
 } from "../shared/debug-env.ts";
-import { escapeHtml } from "../shared/escape.ts";
+import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { extractSnapshotFrontApp, formatFrontAppDisplay } from "../shared/front-app.ts";
 import { showToast } from "../shared/toast.ts";
 import { pickFile } from "../shared/pick-file.ts";
@@ -584,7 +584,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             const barWidth = Math.max(1, Math.round(b.pct * 2));
             return `<tr style="border-top: 1px solid var(--ss-border);">
               <td style="padding: 2px 4px; color: var(--ss-text-dim);">${i + 1}</td>
-              <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${b.pc}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
+              <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${escapeAttr(String(b.pc ?? ""))}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
               <td style="text-align:right; padding: 2px 4px;">${b.count?.toLocaleString()}</td>
               <td style="text-align:right; padding: 2px 4px;">${b.pct?.toFixed(1)}%</td>
               <td style="padding: 2px 4px 2px 8px;"><div style="background: var(--ss-accent); height: 10px; width: ${barWidth}px; border-radius: 2px;"></div></td>
@@ -761,7 +761,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             const color = r.label === "ROM" ? `rgb(${intensity}, ${Math.round(intensity*0.4)}, 0)`
                         : r.label === "DR" ? `rgb(${intensity}, ${intensity}, 0)`
                         : `rgb(0, ${Math.round(intensity*0.6)}, ${intensity})`;
-            return `<div title="${r.base} (${r.label}) — ${r.pct.toFixed(1)}%" style="width: 24px; height: 24px; background: ${color}; border-radius: 3px; border: 1px solid var(--ss-border);"></div>`;
+            return `<div title="${escapeAttr(String(r.base ?? ""))} (${escapeAttr(String(r.label ?? ""))}) — ${r.pct.toFixed(1)}%" style="width: 24px; height: 24px; background: ${color}; border-radius: 3px; border: 1px solid var(--ss-border);"></div>`;
           }).join("")}
         </div>
         <div style="font-size: 10px; margin-bottom: 8px;">
@@ -773,7 +773,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
           <tr style="color: var(--ss-text-muted);"><th style="text-align:left; padding: 2px 4px;">Region</th><th>Type</th><th style="text-align:right;">Count</th><th style="text-align:right;">%</th></tr>
           ${regions.map((r: any) => `
           <tr style="border-top: 1px solid var(--ss-border);">
-            <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${r.base}" style="color: var(--ss-accent);">${escapeHtml(r.base)}</a></td>
+            <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${escapeAttr(String(r.base ?? ""))}" style="color: var(--ss-accent);">${escapeHtml(r.base)}</a></td>
             <td style="padding: 2px 4px;">${escapeHtml(r.label)}</td>
             <td style="text-align:right; padding: 2px 4px;">${r.count?.toLocaleString()}</td>
             <td style="text-align:right; padding: 2px 4px;">${r.pct?.toFixed(1)}%</td>
@@ -833,7 +833,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             const barWidth = Math.max(1, Math.round(b.pct * 2));
             return `<tr style="border-top: 1px solid var(--ss-border);">
               <td style="padding: 2px 4px; color: var(--ss-text-dim);">${i + 1}</td>
-              <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${b.pc}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
+              <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${escapeAttr(String(b.pc ?? ""))}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
               <td style="text-align:right; padding: 2px 4px;">${timeMs.toFixed(1)}ms</td>
               <td style="text-align:right; padding: 2px 4px;">${b.pct?.toFixed(1)}%</td>
               <td style="text-align:right; padding: 2px 4px;">${b.count?.toLocaleString()}</td>
@@ -931,7 +931,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
           ${blocks.map((b: any, i: number) => `
           <tr style="border-top: 1px solid var(--ss-border);">
             <td style="padding: 2px 4px; color: var(--ss-text-dim);">${i + 1}</td>
-            <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${b.pc}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
+            <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${escapeAttr(String(b.pc ?? ""))}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
             <td style="text-align:right; padding: 2px 4px;">${b.count?.toLocaleString()}</td>
             <td style="padding: 2px 4px;">${escapeHtml(b.opcode)}</td>
             <td style="padding: 2px 4px;">op${b.primary}${b.xo ? "/xo" + b.xo : ""}</td>

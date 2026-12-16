@@ -10,6 +10,38 @@
 #include <cstdio>
 namespace ns_nvram {
 static BankCheckpoint *bound_checkpoint=nullptr;
+static int g_reserved_slot=-1;
+static uint64_t g_reserved_reset_epoch=0;
+
+static int current_reserved_slot() {
+    if(g_reserved_slot>=0 && g_reserved_reset_epoch==MMIOBusResetEpoch())
+        return g_reserved_slot;
+    g_reserved_slot=-1;
+    return -1;
+}
+
+static uint64_t checkpoint_bus_read(void *p,uint32_t ea,unsigned n) {
+    uint64_t value=0;
+    if(!p || !static_cast<BankCheckpoint *>(p)->read(ea-0xff000000u,n,value)) {
+        std::fputs("[NVRAM-CHECKPOINT] fatal refused bus read; no guest success\n",stderr);std::abort();
+    }
+    return value;
+}
+
+static void checkpoint_bus_write(void *p,uint32_t ea,unsigned n,uint64_t value) {
+    if(!p || !static_cast<BankCheckpoint *>(p)->write(ea-0xff000000u,n,value)) {
+        std::fputs("[NVRAM-CHECKPOINT] fatal refused bus write; no guest success\n",stderr);std::abort();
+    }
+}
+
+static const MMIODevice g_checkpoint_mmio_dev={
+    "nvram-bank-checkpoint",
+    nullptr,
+    checkpoint_bus_read,
+    checkpoint_bus_write,
+    nullptr
+};
+
 struct BankCheckpoint::Impl {
     DurableFlash &owner;
     mutable std::mutex lock;
@@ -21,7 +53,6 @@ struct BankCheckpoint::Impl {
     uint64_t reads[2][4]={}, writes[2]={}; // Widths 1/2/4/8, per bank.
     bool started=false, frozen=false, stop=false, bad=false, persistence_failed=false;
     uint8_t *backing=nullptr;
-    MMIODevice device={};
     explicit Impl(DurableFlash &o):owner(o) {}
     bool supports(uint32_t off,unsigned n,bool wr) const {
         return (n==1 || (!wr && (n==2 || n==4 || n==8))) && !(off&(n-1)) &&
@@ -55,18 +86,7 @@ struct BankCheckpoint::Impl {
             }
         } catch(...) {std::lock_guard<std::mutex> g(lock);persistence_failed=true;wake.notify_all();}
     }
-    static uint64_t bus_read(void *p,uint32_t ea,unsigned n) {
-        uint64_t value;
-        if(!static_cast<BankCheckpoint *>(p)->read(ea-0xff000000u,n,value)) {
-            std::fputs("[NVRAM-CHECKPOINT] fatal refused bus read; no guest success\n",stderr);std::abort();
-        }
-        return value;
-    }
-    static void bus_write(void *p,uint32_t ea,unsigned n,uint64_t value) {
-        if(!static_cast<BankCheckpoint *>(p)->write(ea-0xff000000u,n,value)) {
-            std::fputs("[NVRAM-CHECKPOINT] fatal refused bus write; no guest success\n",stderr);std::abort();
-        }
-    }
+    void notify_stop_unlocked() { wake.notify_all(); }
 };
 BankCheckpoint::BankCheckpoint(DurableFlash &o):p_(new Impl(o)) {}
 BankCheckpoint::~BankCheckpoint() {
@@ -150,29 +170,63 @@ void BankCheckpoint::report_reads(FILE *out) const {
         (unsigned long long)p_->settled,(unsigned long long)p_->durable,
         (unsigned long long)(p_->settled-p_->durable));
 }
+bool bank_checkpoint_reserve_mmio() {
+    if(current_reserved_slot()>=0) return true;
+    const int slot=MMIOBusReserveSparse(0xff004000u,0x4000u,&g_checkpoint_mmio_dev);
+    if(slot<0) return false;
+    g_reserved_slot=slot;
+    g_reserved_reset_epoch=MMIOBusResetEpoch();
+    return true;
+}
 bool BankCheckpoint::bind_wave1(void *host,uint32_t size,unsigned page) {
     using namespace newsheep::core99;
-    std::lock_guard<std::mutex> g(p_->lock);
-    const uintptr_t h=reinterpret_cast<uintptr_t>(host);
-    if(!p_->started || p_->frozen || p_->bad || p_->persistence_failed || p_->backing || bound_checkpoint || !h || size!=0x1000000 ||
-       page!=unsigned(sysconf(_SC_PAGESIZE)) || !page || (page&(page-1)) || page>0x4000 ||
-       h%page || h>UINTPTR_MAX-size || native_aperture().active() ||
-       MMIOBusSpanIntersects(0xff004000,0x4000) || MMIOApertureSpanInRange(0xff004000,0x4000)) return false;
-    p_->device.name="nvram-bank-checkpoint";p_->device.opaque=this;
-    p_->device.read=Impl::bus_read;p_->device.write=Impl::bus_write;
-    auto bytes=static_cast<uint8_t *>(host);
-    if(mprotect(bytes+0x4000,0x4000,PROT_NONE)) return false;
-    if(!MMIOBusRegister(0xff004000,0x4000,MMIO_TRAPPED_SPARSE,&p_->device)) {
+    int slot=-1;
+    uint8_t *bytes=nullptr;
+    {
+        std::lock_guard<std::mutex> g(p_->lock);
+        const uintptr_t h=reinterpret_cast<uintptr_t>(host);
+        if(!p_->started || p_->frozen || p_->bad || p_->persistence_failed || p_->backing || bound_checkpoint || !h || size!=0x1000000 ||
+           page!=unsigned(sysconf(_SC_PAGESIZE)) || !page || (page&(page-1)) || page>0x4000 ||
+           h%page || h>UINTPTR_MAX-size || native_aperture().active() ||
+           MMIOBusSpanIntersects(0xff004000,0x4000) || MMIOApertureSpanInRange(0xff004000,0x4000)) return false;
+        slot=current_reserved_slot();
+        if(slot<0) {
+            if(mmio_bus_active) return false;
+            if(!bank_checkpoint_reserve_mmio()) return false;
+            slot=current_reserved_slot();
+        }
+        bytes=static_cast<uint8_t *>(host);
+        if(mprotect(bytes+0x4000,0x4000,PROT_NONE)) return false;
+        // Claim ownership before dropping p_->lock so no concurrent bind_wave1 can
+        // race while releasing p_->lock to take r->lock (preserving r->lock -> p_->lock).
+        p_->backing=bytes;bound_checkpoint=this;
+    }
+    if(!MMIOBusSetReservedActive(slot,true,this)) {
+        {
+            std::lock_guard<std::mutex> g(p_->lock);
+            p_->backing=nullptr;bound_checkpoint=nullptr;
+        }
         if(mprotect(bytes+0x4000,0x4000,PROT_READ|PROT_WRITE)) std::abort();
         return false;
     }
-    p_->backing=bytes;bound_checkpoint=this;MMIOBusActivate();return true;
+    if(!mmio_bus_active) MMIOBusActivate();
+    return true;
 }
 bool BankCheckpoint::unbind_wave1() {
+    int slot=-1;
+    {
+        std::lock_guard<std::mutex> g(p_->lock);
+        if(!p_->backing) return true;
+        slot=current_reserved_slot();
+        if(slot<0) return false;
+    }
+    // Disarm under MMIO region lock before taking p_->lock for mprotect so
+    // lock order stays r->lock -> p_->lock (avoiding AB-BA deadlock with readers)
+    // and all in-flight callbacks finish before backing becomes RW/freed.
+    if(!MMIOBusSetReservedActive(slot,false,nullptr)) return false;
     std::lock_guard<std::mutex> g(p_->lock);
     if(!p_->backing) return true;
-    if(!MMIOBusUnregisterLast(&p_->device) ||
-       mprotect(p_->backing+0x4000,0x4000,PROT_READ|PROT_WRITE)) return false;
+    if(mprotect(p_->backing+0x4000,0x4000,PROT_READ|PROT_WRITE)) return false;
     p_->backing=nullptr;bound_checkpoint=nullptr;return true;
 }
 }

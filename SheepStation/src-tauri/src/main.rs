@@ -8224,20 +8224,198 @@ fn rpc_read_memory(
     Ok(result)
 }
 
-#[tauri::command]
-fn read_file_contents(path: String) -> Result<String, String> {
-    std::fs::read_to_string(&path).map_err(|e| format!("Cannot read file: {}", e))
+const MAX_PROFILE_SESSION_BYTES: usize = 32 * 1024 * 1024;
+const MAX_READ_FILE_BYTES: u64 = 32 * 1024 * 1024;
+static PROFILE_SESSION_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Inspector capability window labels (`inspector` or `inspector-*` in `capabilities/default.json`).
+/// Prevents non-inspector windows from invoking inspector-only file commands.
+fn is_inspector_window_label(label: &str) -> bool {
+    label == "inspector" || label.starts_with("inspector-")
 }
 
-#[tauri::command]
-fn save_profile_session(session: String) -> Result<String, String> {
+/// App-owned directory for saved Inspector profiling sessions, placed beside `developer-tools`
+/// and `staged` so acceptance/test library overrides isolate sessions from user data.
+fn profile_sessions_dir() -> Result<std::path::PathBuf, String> {
+    let root = vm::vm_library_path()
+        .parent()
+        .map(Path::to_path_buf)
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "Cannot determine the SheepStation configuration directory".to_string())?;
+    let dir = root.join("profile-sessions");
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("Profile sessions directory is not a real directory".to_string());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if (meta.permissions().mode() & 0o777) != 0o700 {
+                    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                        .map_err(|e| format!("Cannot secure profile sessions directory: {}", e))?;
+                }
+            }
+            Ok(dir)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(&root)
+                .map_err(|err| format!("Cannot create SheepStation configuration directory: {}", err))?;
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&dir) {
+                Ok(()) => {}
+                Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(create_err) => {
+                    return Err(format!("Cannot create profile sessions directory: {}", create_err));
+                }
+            }
+            let meta = std::fs::symlink_metadata(&dir)
+                .map_err(|err| format!("Cannot inspect profile sessions directory: {}", err))?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("Profile sessions directory is not a real directory".to_string());
+            }
+            Ok(dir)
+        }
+        Err(e) => Err(format!("Cannot inspect profile sessions directory: {}", e)),
+    }
+}
+
+/// Write a profiling session to a unique `0600` file inside `dir`, refusing symlinks and
+/// oversized payloads, and removing partial output if writing or syncing fails.
+fn save_profile_session_to_dir(dir: &Path, session: &str) -> Result<std::path::PathBuf, String> {
+    if session.len() > MAX_PROFILE_SESSION_BYTES {
+        return Err(format!(
+            "Profile session exceeds maximum size of {} bytes",
+            MAX_PROFILE_SESSION_BYTES
+        ));
+    }
+    let dir_meta = std::fs::symlink_metadata(dir).map_err(|e| format!("Save failed: {}", e))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err("Save failed: profile sessions directory is not a real directory".to_string());
+    }
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let filename = format!("session-{}.sheepshaver-profile", ts);
-    let path = std::env::temp_dir().join(&filename);
-    std::fs::write(&path, &session).map_err(|e| format!("Save failed: {}", e))?;
+    let seq = PROFILE_SESSION_SEQ.fetch_add(1, Ordering::Relaxed);
+    let filename = format!("session-{}-{}-{}.sheepshaver-profile", ts, std::process::id(), seq);
+    let path = dir.join(&filename);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = opts.open(&path).map_err(|e| format!("Save failed: {}", e))?;
+    use std::io::Write;
+    if let Err(e) = file
+        .write_all(session.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("Save failed: {}", e));
+    }
+    Ok(path)
+}
+
+/// Read an Inspector text/JSON artifact only if it is a regular non-symlink file inside one of
+/// `allowed_roots` (canonicalized via parent directory) and within `max_bytes`.
+fn read_scoped_inspector_file(
+    path: &Path,
+    allowed_roots: &[std::path::PathBuf],
+    max_bytes: u64,
+) -> Result<String, String> {
+    if path.as_os_str().is_empty() {
+        return Err("File path must not be empty".to_string());
+    }
+    if !path.is_absolute() {
+        return Err("File path must be absolute".to_string());
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("File path must not contain '..' components".to_string());
+    }
+    let leaf_meta = std::fs::symlink_metadata(path).map_err(|e| format!("Cannot read file: {}", e))?;
+    if leaf_meta.file_type().is_symlink() {
+        return Err("Refusing to read symbolic link".to_string());
+    }
+    if !leaf_meta.is_file() {
+        return Err("Target is not a regular file".to_string());
+    }
+    let parent = path.parent().ok_or_else(|| "Invalid file path".to_string())?;
+    let canon_parent =
+        std::fs::canonicalize(parent).map_err(|e| format!("Cannot read file: {}", e))?;
+    let in_allowed_root = allowed_roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|canon_root| canon_parent.starts_with(&canon_root))
+            .unwrap_or(false)
+    });
+    if !in_allowed_root {
+        return Err("Path is outside allowed Inspector directories".to_string());
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = opts.open(path).map_err(|e| format!("Cannot read file: {}", e))?;
+    let meta = file.metadata().map_err(|e| format!("Cannot read file: {}", e))?;
+    if !meta.is_file() {
+        return Err("Target is not a regular file".to_string());
+    }
+    if meta.len() > max_bytes {
+        return Err(format!("File exceeds maximum size of {} bytes", max_bytes));
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Cannot read file: {}", e))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(format!("File exceeds maximum size of {} bytes", max_bytes));
+    }
+    String::from_utf8(buf).map_err(|e| format!("Cannot read file: {}", e))
+}
+
+#[tauri::command]
+fn read_file_contents(window: tauri::WebviewWindow, path: String) -> Result<String, String> {
+    if !is_inspector_window_label(window.label()) {
+        return Err("Reading Inspector files is only permitted from an Inspector window.".to_string());
+    }
+    if !get_developer_tools() {
+        return Err("Inspector file access requires Expert mode (App Settings).".to_string());
+    }
+    let sessions_dir = profile_sessions_dir()?;
+    let allowed_roots = vec![sessions_dir, vm::vm_library_path()];
+    read_scoped_inspector_file(Path::new(&path), &allowed_roots, MAX_READ_FILE_BYTES)
+}
+
+#[tauri::command]
+fn save_profile_session(window: tauri::WebviewWindow, session: String) -> Result<String, String> {
+    if !is_inspector_window_label(window.label()) {
+        return Err("Saving profile sessions is only permitted from an Inspector window.".to_string());
+    }
+    if !get_developer_tools() {
+        return Err("Saving profile sessions requires Expert mode (App Settings).".to_string());
+    }
+    if session.len() > MAX_PROFILE_SESSION_BYTES {
+        return Err(format!(
+            "Profile session exceeds maximum size of {} bytes",
+            MAX_PROFILE_SESSION_BYTES
+        ));
+    }
+    let dir = profile_sessions_dir()?;
+    let path = save_profile_session_to_dir(&dir, &session)?;
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -18441,5 +18619,156 @@ mod tests {
         assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+=\")"));
         assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+-\")"));
         assert!(src.contains(".accelerator(\"CmdOrCtrl+Shift+0\")"));
+    }
+
+    #[test]
+    fn inspector_window_label_allows_only_inspector_windows() {
+        assert!(is_inspector_window_label("inspector"));
+        assert!(is_inspector_window_label("inspector-1"));
+        assert!(!is_inspector_window_label("main"));
+        assert!(!is_inspector_window_label("settings"));
+        assert!(!is_inspector_window_label("inspector_foo"));
+    }
+
+    #[test]
+    fn profile_sessions_dir_creates_private_directory_and_rejects_symlink() {
+        let root_dir = std::env::temp_dir().join(format!("ns-profile-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone());
+        let library = root_dir.join("VMs");
+        std::fs::create_dir_all(&library).expect("library");
+
+        vm::test_with_library_root(&library, || {
+            let dir = profile_sessions_dir().expect("create profile_sessions_dir");
+            assert_eq!(dir, root_dir.join("profile-sessions"));
+            let meta = std::fs::symlink_metadata(&dir).expect("metadata");
+            assert!(meta.is_dir());
+            assert!(!meta.file_type().is_symlink());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+            }
+
+            std::fs::remove_dir_all(&dir).expect("remove dir");
+            let decoy = root_dir.join("decoy-dir");
+            std::fs::create_dir_all(&decoy).expect("decoy");
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&decoy, &dir).expect("symlink");
+                assert!(profile_sessions_dir().is_err());
+            }
+        });
+    }
+
+    #[test]
+    fn save_profile_session_to_dir_hardens_permissions_uniqueness_size_and_symlinks() {
+        let root_dir = std::env::temp_dir().join(format!("ns-save-prof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone());
+        let sessions_dir = root_dir.join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+
+        let p1 = save_profile_session_to_dir(&sessions_dir, r#"{"a":1}"#).expect("save 1");
+        let p2 = save_profile_session_to_dir(&sessions_dir, r#"{"a":2}"#).expect("save 2");
+        assert_ne!(p1, p2);
+        assert_eq!(std::fs::read_to_string(&p1).unwrap(), r#"{"a":1}"#);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::symlink_metadata(&p1).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let oversized = "x".repeat(MAX_PROFILE_SESSION_BYTES + 1);
+        assert!(save_profile_session_to_dir(&sessions_dir, &oversized).is_err());
+
+        let symlink_dir = root_dir.join("symlink-sessions");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&sessions_dir, &symlink_dir).expect("symlink dir");
+            assert!(save_profile_session_to_dir(&symlink_dir, "{}").is_err());
+        }
+    }
+
+    #[test]
+    fn read_scoped_inspector_file_enforces_roots_traversal_symlinks_and_cap() {
+        let root_dir = std::env::temp_dir().join(format!("ns-read-scoped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone());
+
+        let allowed_sessions = root_dir.join("profile-sessions");
+        let allowed_vms = root_dir.join("VMs");
+        let vm_logs = allowed_vms.join("Mac.sheepvm").join("logs");
+        let outside_dir = root_dir.join("outside");
+        std::fs::create_dir_all(&allowed_sessions).expect("sessions");
+        std::fs::create_dir_all(&vm_logs).expect("vm logs");
+        std::fs::create_dir_all(&outside_dir).expect("outside");
+
+        let ok_session = allowed_sessions.join("s1.sheepshaver-profile");
+        let ok_log = vm_logs.join("run.log");
+        let outside_file = outside_dir.join("secret.txt");
+        std::fs::write(&ok_session, "session-ok").expect("write session");
+        std::fs::write(&ok_log, "log-ok").expect("write log");
+        std::fs::write(&outside_file, "secret").expect("write outside");
+
+        let roots = vec![allowed_sessions.clone(), allowed_vms.clone()];
+
+        assert_eq!(
+            read_scoped_inspector_file(&ok_session, &roots, 1024).unwrap(),
+            "session-ok"
+        );
+        assert_eq!(
+            read_scoped_inspector_file(&ok_log, &roots, 1024).unwrap(),
+            "log-ok"
+        );
+        assert!(read_scoped_inspector_file(Path::new(""), &roots, 1024).is_err());
+        assert!(read_scoped_inspector_file(Path::new("relative.log"), &roots, 1024).is_err());
+        assert!(read_scoped_inspector_file(&outside_file, &roots, 1024).is_err());
+
+        let traversal = allowed_sessions.join("..").join("outside").join("secret.txt");
+        assert!(read_scoped_inspector_file(&traversal, &roots, 1024).is_err());
+
+        let sub_dir = allowed_sessions.join("sub");
+        std::fs::create_dir_all(&sub_dir).expect("sub");
+        let in_root_parent_dir = sub_dir.join("..").join("s1.sheepshaver-profile");
+        assert!(read_scoped_inspector_file(&in_root_parent_dir, &roots, 1024).is_err());
+
+        let big_file = allowed_sessions.join("big.json");
+        std::fs::write(&big_file, "0123456789").expect("write big");
+        assert!(read_scoped_inspector_file(&big_file, &roots, 5).is_err());
+        assert_eq!(
+            read_scoped_inspector_file(&big_file, &roots, 10).unwrap(),
+            "0123456789"
+        );
+
+        #[cfg(unix)]
+        {
+            let link_out = allowed_sessions.join("escape.log");
+            std::os::unix::fs::symlink(&outside_file, &link_out).expect("symlink leaf");
+            assert!(read_scoped_inspector_file(&link_out, &roots, 1024).is_err());
+
+            let link_dir = allowed_sessions.join("link-out-dir");
+            std::os::unix::fs::symlink(&outside_dir, &link_dir).expect("symlink ancestor");
+            assert!(read_scoped_inspector_file(&link_dir.join("secret.txt"), &roots, 1024).is_err());
+        }
     }
 }

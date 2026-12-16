@@ -445,8 +445,8 @@ def function_body(text, name):
 
 
 WIDTH = {'ReadMacInt8': 1, 'WriteMacInt8': 1, 'ReadMacInt16': 2, 'WriteMacInt16': 2,
-         'ReadMacInt32': 4, 'WriteMacInt32': 4, 'get_finfo': 16, 'set_finfo': 16,
-         'extfs_finfo_blocks_ok': 16}
+         'ReadMacInt32': 4, 'WriteMacInt32': 4, 'get_finfo': 16, 'get_finfo_at': 16,
+         'set_finfo': 16, 'set_finfo_at': 16, 'extfs_finfo_blocks_ok': 16}
 CALLEES = ('get_current_dir', 'get_item_and_path')
 
 
@@ -662,8 +662,8 @@ SOURCE_MUTATIONS = {
     'shrink-fcbinfo-extent': ('extfs.cpp',
         'case kFSMGetFCBInfo:  return ioFCBParID + 4;', 'case kFSMGetFCBInfo:  return ioFCBParID;'),
     'new-unlisted-field': ('extfs.cpp',
-        '\tif (fcb == 0)\n\t\treturn rfNumErr;\n\tif (ReadMacInt32(fcb + fcbFlNm) == 0)\n\t\treturn fnOpnErr;\n\tint fd = ReadMacInt32(fcb + fcbCatPos);\n\n\t// Close file',
-        '\tif (fcb == 0)\n\t\treturn rfNumErr;\n\tif (ReadMacInt32(fcb + fcbFlNm) == 0)\n\t\treturn fnOpnErr;\n\tint fd = ReadMacInt32(fcb + fcbCatPos);\n\tWriteMacInt32(pb + ioMisc, 0);\n\n\t// Close file'),
+        '\tif (fcb == 0)\n\t\treturn rfNumErr;\n\tconst uint32 cnid = ReadMacInt32(fcb + fcbFlNm);\n\tif (cnid == 0)\n\t\treturn fnOpnErr;\n\tconst uint32 handle = ReadMacInt32(fcb + fcbCatPos);\n\n\t// Validate handle against active table + CNID',
+        '\tif (fcb == 0)\n\t\treturn rfNumErr;\n\tconst uint32 cnid = ReadMacInt32(fcb + fcbFlNm);\n\tif (cnid == 0)\n\t\treturn fnOpnErr;\n\tconst uint32 handle = ReadMacInt32(fcb + fcbCatPos);\n\tWriteMacInt32(pb + ioMisc, 0);\n\n\t// Validate handle against active table + CNID'),
     'flat-read-buffer': ('extfs.cpp',
         'if (read_count && !extfs_fields_ok(EXTFS_SITE(IOBUF), read_buf_addr, read_count, VMGB_ACCESS_WRITE))\n\t\treturn paramErr;',
         '(void)Mac2HostAddr(ReadMacInt32(pb + ioBuffer));'),

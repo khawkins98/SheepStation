@@ -58,6 +58,7 @@ static uint32 next_cnid = 100;
 uint32 TimeToMacTime(time_t value) { return uint32(value); }
 time_t MacTimeToTime(uint32 value) { return time_t(value); }
 static uint32 get_creation_time(const char *) { return 0; }
+static uint32 get_creation_time_at(int, const char *) { return 0; }
 #define save_trace_current 0
 static void save_trace_field(const char *, int64_t, int64_t = 0, int64_t = 0, int64_t = 0) {}
 void ss_extfs_note_handle_open(void) {}
@@ -154,6 +155,25 @@ static int16 extfs_resolve_indexed_item(FSItem *p, int dir_index, FSItem *&out_i
     out_item = find_fsitem(entry, p);
     return out_item ? noErr : fnfErr;
 }
+static int extfs_open_dir_anchored(FSItem *)
+{
+    return open(extfs_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+static int extfs_open_parent_anchored(FSItem *item, char *leaf_buf, size_t leaf_cap)
+{
+    const char *leaf = (item && item->id != ROOT_ID && item->guest_name[0]) ? item->guest_name : ".";
+    std::snprintf(leaf_buf, leaf_cap, "%s", leaf);
+    return open(extfs_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+static int extfs_open_strict_parent_anchored(FSItem *item, char *leaf_buf, size_t leaf_cap)
+{
+    if (!item || !item->guest_name[0]) {
+        errno = ENOENT;
+        return -1;
+    }
+    std::snprintf(leaf_buf, leaf_cap, "%s", item->guest_name);
+    return open(extfs_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
 
 @BODIES@
 
@@ -216,7 +236,9 @@ static void new_pb(uint32 size_with_canary, uint32 canary_from)
 static void close_fcb()
 {
     if (!fcb_allocated) return;
-    close(int(ReadMacInt32(FCB_ADDR + fcbCatPos)));
+    const uint32 handle = ReadMacInt32(FCB_ADDR + fcbCatPos);
+    const uint32 cnid = ReadMacInt32(FCB_ADDR + fcbFlNm);
+    extfs_handle_close(handle, cnid, nullptr);
     fcb_allocated = false;
 }
 static int16 open_file(const char *leaf, uint8 perm)
@@ -383,7 +405,7 @@ static void large_file_cases(const char *leaf, int64 size)
 
     // fsCurPerm opens read-only, flagged locked, with the clamped EOF.
     err = open_file(leaf, fsCurPerm);
-    const int fd = fcb_allocated ? int(ReadMacInt32(FCB_ADDR + fcbCatPos)) : -1;
+    const int fd = fcb_allocated ? extfs_handle_lookup(ReadMacInt32(FCB_ADDR + fcbCatPos), ReadMacInt32(FCB_ADDR + fcbFlNm), nullptr) : -1;
     const bool ro = fd >= 0 && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDONLY;
     const uint8 flags = ReadMacInt8(FCB_ADDR + fcbFlags);
     report(name("open-curperm-readonly"), err == noErr && ro && !(flags & fcbWriteMask) && (flags & fcbFileLockedMask)
@@ -544,7 +566,7 @@ static void small_file_cases()
     // Ordinary files keep their existing behaviour (positive controls).
     write_file("small", "0123456789");
     int16 err = open_file("small", fsCurPerm);
-    const int fd = fcb_allocated ? int(ReadMacInt32(FCB_ADDR + fcbCatPos)) : -1;
+    const int fd = fcb_allocated ? extfs_handle_lookup(ReadMacInt32(FCB_ADDR + fcbCatPos), ReadMacInt32(FCB_ADDR + fcbFlNm), nullptr) : -1;
     report("small-open-curperm-readwrite", err == noErr && fd >= 0 && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDWR
            && !(ReadMacInt8(FCB_ADDR + fcbFlags) & fcbFileLockedMask), num("err", err));
     io_pb(fsFromLEOF, uint32(-3), 8);

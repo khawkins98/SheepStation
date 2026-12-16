@@ -194,6 +194,11 @@ static int16 get_item_and_path(uint32, uint32, FSItem *&out, bool = false, bool 
     out = &file_item;
     return noErr;
 }
+static int extfs_open_parent_anchored(FSItem *, char *leaf_buf, size_t leaf_cap)
+{
+    std::snprintf(leaf_buf, leaf_cap, "dated.txt");
+    return open(extfs_root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
 static void retire_fsitem(FSItem *) {}
 static int16 errno2oserr(void) { return ioErr; }
 static bool extfs_finfo_blocks_ok(uint32 finfo, uint32 fxinfo, int access)
