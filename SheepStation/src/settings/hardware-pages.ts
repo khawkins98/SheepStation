@@ -1,4 +1,4 @@
-import { renderRamOptions, renderRamHelp } from "./ram-choice.ts";
+import { MIN_UNCLASSIC_RAM_MB, renderRamOptions, renderRamHelp } from "./ram-choice.ts";
 /** Focused editors for the item/value settings list, using the existing save actions. */
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { fileName } from "../shared/format.ts";
@@ -45,17 +45,31 @@ function isUnclassicEligible(vm: VmProfile): boolean {
 function renderUnclassicPage(vm: VmProfile, running: boolean, context: SettingsRenderContext): string {
   const locked = running ? "disabled" : "";
   const eligible = isUnclassicEligible(vm);
+  const tooLittleRam = vm.ram_mb < MIN_UNCLASSIC_RAM_MB;
   const runtimeAvailable = context.unclassicView?.status
     ? context.unclassicView.status.available
     : context.unclassicRuntimeAvailable;
   const runtimeSection = context.unclassicView ? renderUnclassic(context.unclassicView) : "";
 
   let perMacControl = "";
-  if (vm.unclassic || (eligible && runtimeAvailable === true)) {
+  if (eligible && tooLittleRam && !vm.unclassic?.enabled) {
+    perMacControl = `<div class="unclassic-mac-card">
+        <div class="settings-editor-link-row">
+          <p class="ss-text-muted" style="margin: 0;">UnClassic requires at least ${MIN_UNCLASSIC_RAM_MB} MB of Mac Memory (this Mac has ${vm.ram_mb} MB). Increase Mac Memory to ${MIN_UNCLASSIC_RAM_MB} MB or more before turning UnClassic on.</p>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="switch-section" data-section="memory">Mac Memory…</button>
+        </div>
+      </div>`;
+  } else if (vm.unclassic || (eligible && runtimeAvailable === true)) {
     const enabled = Boolean(vm.unclassic?.enabled);
     const helpText = running
       ? "Shut down this Mac to change UnClassic."
       : "Linux starts on demand when you open a Linux app. Turning off UnClassic keeps your files and shortcuts. UnClassic Apps uses the second disk slot when no CD or Exchange disk is attached.";
+    const lowRamWarning = tooLittleRam && enabled
+      ? `<div class="settings-editor-link-row" style="margin-top: 10px;">
+          <p class="ss-text-muted" style="margin: 0;">This Mac has ${vm.ram_mb} MB of Mac Memory, below the ${MIN_UNCLASSIC_RAM_MB} MB minimum for UnClassic. Raise Mac Memory so Linux apps have enough room to open.</p>
+          <button type="button" class="btn btn-secondary btn-sm" data-action="switch-section" data-section="memory">Mac Memory…</button>
+        </div>`
+      : "";
     perMacControl = `<div class="unclassic-mac-card">
         <label class="unclassic-toggle-row" for="setting-unclassic">
           <span class="unclassic-toggle-copy">
@@ -64,6 +78,7 @@ function renderUnclassicPage(vm: VmProfile, running: boolean, context: SettingsR
           </span>
           <input type="checkbox" class="unclassic-switch" id="setting-unclassic" role="switch" aria-describedby="unclassic-help" ${enabled ? "checked" : ""} ${locked} />
         </label>
+        ${lowRamWarning}
       </div>`;
   } else if (!eligible) {
     perMacControl = `<div class="unclassic-mac-card"><p class="ss-text-muted">UnClassic requires an installed Mac OS 9.2.2 New World Mac with Coherent Memory.</p></div>`;
@@ -189,6 +204,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
 /** Configured values only. These are not activity or connectivity measurements. */
 export function unclassicSummary(vm: VmProfile, unclassicRuntimeAvailable?: boolean | null): string {
   if (!isUnclassicEligible(vm) && !vm.unclassic) return "Unavailable";
+  if (vm.ram_mb < MIN_UNCLASSIC_RAM_MB && !vm.unclassic?.enabled) return `Needs ${MIN_UNCLASSIC_RAM_MB} MB`;
   if (unclassicRuntimeAvailable === false && !vm.unclassic) return "Not installed";
   return vm.unclassic?.enabled ? "On" : "Off";
 }

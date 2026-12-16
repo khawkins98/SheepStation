@@ -270,6 +270,47 @@ describe("focused hardware editors", () => {
     });
     expect(runningHtml).toMatch(/id="setting-unclassic"[^>]*disabled/);
     expect(runningHtml).toContain("Shut down this Mac to change UnClassic.");
+
+    const ram64: VmProfile = { ...installed922, ram_mb: 64 };
+    const lowRamHtml = renderHardwarePage(ram64, false, "unclassic", {
+      ...context,
+      unclassicRuntimeAvailable: true,
+    });
+    expect(lowRamHtml).not.toContain('id="setting-unclassic"');
+    expect(lowRamHtml).toContain("at least 128 MB of Mac Memory");
+    expect(lowRamHtml).toContain('data-section="memory"');
+    expect(hardwareSummary(ram64, "unclassic", (p) => p, true)).toBe("Needs 128 MB");
+
+    const ram64Enabled: VmProfile = {
+      ...ram64,
+      unclassic: { enabled: true, token: "t", host_home: "/tmp" },
+    } as VmProfile;
+    const lowRamEnabledHtml = renderHardwarePage(ram64Enabled, false, "unclassic", {
+      ...context,
+      unclassicRuntimeAvailable: true,
+    });
+    expect(lowRamEnabledHtml).toContain('id="setting-unclassic"');
+    expect(lowRamEnabledHtml).toContain("below the 128 MB minimum for UnClassic");
+    expect(lowRamEnabledHtml).toContain('data-section="memory"');
+
+    const ramQualified: VmProfile = {
+      ...installed922,
+      system_disk: "/tmp/sys.dsk",
+      media_rom: { family: "v02.28" },
+    } as VmProfile;
+    const ramEnabledMemoryHtml = renderHardwarePage(ramQualified, false, "memory", {
+      ...context,
+      unclassicRuntimeAvailable: true,
+    });
+    expect(ramEnabledMemoryHtml).not.toMatch(/value="64"[^>]*disabled/);
+    const unclassicOnMemoryHtml = renderHardwarePage(
+      { ...ramQualified, unclassic: { enabled: true, token: "t", host_home: "/tmp" } } as VmProfile,
+      false,
+      "memory",
+      { ...context, unclassicRuntimeAvailable: true },
+    );
+    expect(unclassicOnMemoryHtml).toMatch(/value="64"[^>]*disabled/);
+    expect(unclassicOnMemoryHtml).toContain("UnClassic requires 128, 256 or 512 MB");
   });
 
   it("renders inline runtime install controls when missing and explains eligibility on ineligible Macs", () => {

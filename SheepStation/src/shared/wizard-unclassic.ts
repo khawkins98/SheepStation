@@ -45,6 +45,6 @@ export function unclassicStep(state: Setup): string {
       <p>After Mac OS setup, start this Mac and open <strong>Software Center</strong> or Firefox on your UnClassic Apps disk.</p>
       <h3 class="assistant-question">Choose what to share</h3>
       <p>Sharing starts off. If you share a Mac volume, Linux apps can read and change that volume for that session.</p>
-      <p class="ss-text-muted">Clear the checkbox to skip. You can turn UnClassic on or off later in Mac Settings → General.</p>
+      <p class="ss-text-muted">Clear the checkbox to skip. You can turn UnClassic on or off later in Mac Settings → UnClassic (requires at least 128 MB of Mac Memory).</p>
     </div>`;
 }

@@ -5001,7 +5001,18 @@ fn update_vm_setting_for_state(
         if !unclassic_mac::eligible_profile(&profile) {
             return Err("UnClassic requires an installed Mac OS 9.2.2 New World Mac using Coherent Memory.".into());
         }
-        let installation = unclassic_mac::install()?;
+        if profile.ram_mb < unclassic_mac::MIN_UNCLASSIC_RAM_MB {
+            return Err(format!(
+                "UnClassic requires at least {} MB of Mac Memory (this Mac has {} MB). Increase Mac Memory first.",
+                unclassic_mac::MIN_UNCLASSIC_RAM_MB,
+                profile.ram_mb
+            ));
+        }
+        let installation = if profile.unclassic.is_some() {
+            profile.unclassic.clone().unwrap()
+        } else {
+            unclassic_mac::install()?
+        };
         return vm::update_metadata(id, |p| {
             p.unclassic = Some(installation.clone());
         });

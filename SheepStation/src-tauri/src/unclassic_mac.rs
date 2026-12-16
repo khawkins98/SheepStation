@@ -13,6 +13,16 @@ pub struct Installation {
     token: String,
 }
 
+#[cfg(test)]
+impl Installation {
+    pub(crate) fn test_stub(enabled: bool) -> Option<Self> {
+        Some(Self {
+            enabled,
+            token: "a".repeat(32),
+        })
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn unclassic_availability(window: tauri::WebviewWindow) -> &'static str {
     if window.label() != "setup-assistant" {
@@ -165,6 +175,8 @@ impl Drop for Session {
         }
     }
 }
+
+pub(crate) const MIN_UNCLASSIC_RAM_MB: u32 = 128;
 
 pub(crate) fn eligible_profile(profile: &vm::VmProfile) -> bool {
     profile.machine_target == "newworld"
