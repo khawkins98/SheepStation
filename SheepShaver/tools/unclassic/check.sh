@@ -13,6 +13,7 @@ clang -std=c11 "${flags[@]}" applications/mac/test_client_retry.c -o "$work/clie
 "$work/client_retry"
 clang -std=c11 "${flags[@]}" applications/mac/test_store_clone.c -o "$work/store_clone"
 "$work/store_clone"
+python3 -m unittest test_protocol_parity
 python3 -m unittest test_package_runtime
 (cd debian && python3 -m unittest test_debian)
 (cd applications/egress && go test -count=1 -race ./... && go vet ./...)
