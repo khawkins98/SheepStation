@@ -37,6 +37,7 @@ mod sheepvm_import;
 mod dock_emblem;
 mod media_health;
 mod media_devices;
+mod acknowledgements;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
@@ -11650,7 +11651,7 @@ mod main_tests {
 
     #[test]
     fn library_command_handoff_survives_cold_window_startup() {
-        for command in ["app.settings", "file.import", "file.newmac", "help.faq"] {
+        for command in ["app.settings", "file.import", "file.newmac", "help.faq", "help.acknowledgements"] {
             assert_eq!(super::library_window_url(Some(command)), format!("index.html?library-menu={command}"));
         }
         for command in [None, Some("mac.delete"), Some("app.quit"), Some("help.faq&mac.delete=1")] {
@@ -11660,7 +11661,7 @@ mod main_tests {
 
     #[test]
     fn frontend_menu_routes_include_view_and_devices_but_exclude_backend_and_explanations() {
-        for id in ["file.newmac", "mac.start", "mac.savesnapshot", "mac.suspend", "view.emulatorwindow", "view.hideemulatorwindow", "view.fullscreen", "view.seamless", "devices.release", "help.faq"] {
+        for id in ["file.newmac", "mac.start", "mac.savesnapshot", "mac.suspend", "view.emulatorwindow", "view.hideemulatorwindow", "view.fullscreen", "view.seamless", "devices.release", "help.faq", "help.acknowledgements"] {
             assert!(super::frontend_menu_command(id), "dropped frontend command: {id}");
         }
         for id in ["app.quit", "app.settings", "window.library", "window.focus.console-x", "devices.optical.reason", "unknown.action"] {
@@ -17850,7 +17851,7 @@ fn library_window_url(command: Option<&str>) -> String {
     // Carrying the first command in the URL survives a newly created WebView
     // not having registered its event listener yet.
     match command {
-        Some(command @ ("app.settings" | "file.import" | "file.newmac" | "help.faq")) =>
+        Some(command @ ("app.settings" | "file.import" | "file.newmac" | "help.faq" | "help.acknowledgements")) =>
             format!("index.html?library-menu={command}"),
         _ => "index.html".into(),
     }
@@ -18279,6 +18280,7 @@ macro_rules! silicon_sheep_invoke_handler {
             set_newworld_rom_override,
             get_target_support,
             get_faq,
+            acknowledgements::get_third_party_acknowledgements,
             preflight_newworld_media,
             check_system_disk_preformat,
             native_system_disk_choices,
@@ -18617,6 +18619,9 @@ fn main() {
             // Feedback lives in Help on macOS -- Safari's Report an Issue, Xcode's Report an
             // Issue -- not in File.
             let help_faq = MenuItemBuilder::with_id("help.faq", "SheepStation Help").build(app)?;
+            let help_acknowledgements =
+                MenuItemBuilder::with_id("help.acknowledgements", "Third-Party Acknowledgements\u{2026}")
+                    .build(app)?;
 
             // File is library-global; every Machine item acts on one Mac. Splitting on that
             // line is what makes the target rule uniform.
@@ -18708,6 +18713,7 @@ fn main() {
 
             let help_menu = SubmenuBuilder::new(app, "Help")
                 .item(&help_faq)
+                .item(&help_acknowledgements)
                 .separator()
                 .item(&bug_report)
                 .build()?;
@@ -18847,7 +18853,7 @@ fn main() {
                     }
                     return;
                 }
-                if matches!(id.as_str(), "app.settings" | "file.import" | "file.newmac" | "help.faq") {
+                if matches!(id.as_str(), "app.settings" | "file.import" | "file.newmac" | "help.faq" | "help.acknowledgements") {
                     // App-global: it must work with every window minimised and the app
                     // activated from the Dock, which is exactly when no window is focused.
                     //
