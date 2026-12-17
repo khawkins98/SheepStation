@@ -1496,6 +1496,154 @@ int main(void)
 			const size_t diag_off = (k * pw + k) * 4u;
 			CHECK(memcmp(mvram + diag_off, before_vram + diag_off, 4u) != 0);
 		}
+
+		/* 7. Biased window-sized Z buffer under mixed depth_clear + deferred submit_only,
+		 *    plus BLEND_CONST + CLAMP_TO_EDGE + bilinear 1/1 Metal/CPU parity. */
+		static uint8_t z_mvram[256 * 1024];
+		static uint8_t z_cvram[256 * 1024];
+		static uint8_t z_before[256 * 1024];
+		const uint32_t w_sc_l = 8u, w_sc_t = 8u, w_sc_r = 23u, w_sc_b = 23u;
+		const uint32_t z_base = 0x18000u;
+		const uint32_t z_pitch_win = 16u;
+		const uint32_t z_biased_off = z_base - (w_sc_t * z_pitch_win + w_sc_l) * 2u;
+		auto reset_biased_vram = [&]() {
+			memset(z_mvram, 0x22, sizeof(z_mvram));
+			memset(z_mvram + 0x14000u, 0xa5, z_base - 0x14000u);
+			memset(z_mvram + z_base, 0xff, 16u * 16u * 2u);
+			memcpy(z_cvram, z_mvram, sizeof(z_mvram));
+			memcpy(z_before, z_mvram, sizeof(z_mvram));
+		};
+		uint32_t wctx[ATI_PM4_HOST_CONTEXT_DWORDS] = {};
+		wctx[ATI_RAGE128_CTX_DST_PITCH_OFFSET] = ((32u / 8u) << 21u) | (0x0000u / 32u);
+		wctx[ATI_RAGE128_CTX_GUI_MASTER_CNTL] = (6u << 8u);
+		wctx[ATI_RAGE128_CTX_SC_TOP_LEFT] = (w_sc_t << 16u) | w_sc_l;
+		wctx[ATI_RAGE128_CTX_SC_BOTTOM_RIGHT] = (w_sc_b << 16u) | w_sc_r;
+		wctx[ATI_RAGE128_CTX_Z_OFFSET] = z_biased_off;
+		wctx[ATI_RAGE128_CTX_Z_PITCH] = z_pitch_win / 8u;
+		wctx[ATI_RAGE128_CTX_Z_STEN_CNTL] = 1u << 4u; /* 16-bit Z_LT */
+		wctx[ATI_RAGE128_CTX_TEX_CNTL] = 0x3u; /* Z enable + Z write */
+		uint32_t wtri[21] = {};
+		const float wx[3] = {10.25f, 22.25f, 16.25f};
+		const float wy[3] = {10.25f, 10.25f, 22.25f};
+		for (unsigned vi = 0u; vi < 3u; ++vi) {
+			wtri[vi * 7u + 0u] = float_word(wx[vi]);
+			wtri[vi * 7u + 1u] = float_word(wy[vi]);
+			wtri[vi * 7u + 2u] = float_word(0.25f);
+			wtri[vi * 7u + 3u] = float_word(1.0f);
+			wtri[vi * 7u + 4u] = 0xff4080c0u;
+		}
+		AtiPM4HostRenderRequest wdraw = {};
+		wdraw.format = ATI_RAGE128_681_VC_FORMAT_ALPHA_ST;
+		wdraw.control = ATI_RAGE128_681_VC_CNTL_TRI_LIST3_RING;
+		wdraw.vertex_words = wtri;
+		wdraw.vertex_word_count = 21u;
+		wdraw.context = wctx;
+		wdraw.context_valid = ATI_RAGE128_CONTEXT_BASE_REQUIRED_MASK |
+		    ATI_RAGE128_CONTEXT_Z_REQUIRED_MASK;
+		wdraw.scale_3d_cntl = ATI_RAGE128_SCALE_SRC_3D_SEL;
+		wdraw.fpu_setup = ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD;
+		wdraw.fpu_setup_valid = true;
+		wdraw.constant_color = 0x80402010u;
+		wdraw.constant_color_valid = true;
+		wdraw.mc_src1_cntl = 0u;
+		wdraw.mc_src1_cntl_valid = true;
+		wdraw.prim_tex_cntl = 0u;
+		wdraw.prim_tex_combine = 0u;
+		wdraw.tex_size_pitch = 0u;
+		wdraw.framebuffer_width = 32u;
+		wdraw.framebuffer_height = 32u;
+		wdraw.vram_size = sizeof(z_mvram);
+
+		AtiPM4HostCommand wcmds[3] = {};
+		wcmds[0].kind = ATI_PM4_HOST_COMMAND_DRAW;
+		wcmds[0].draw = &wdraw;
+		wcmds[1].kind = ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16;
+		wcmds[1].depth_clear16.vram = z_mvram;
+		wcmds[1].depth_clear16.vram_size = sizeof(z_mvram);
+		wcmds[1].depth_clear16.byte_offset = z_biased_off;
+		wcmds[1].depth_clear16.pitch_pixels = z_pitch_win;
+		wcmds[1].depth_clear16.tiled = false;
+		wcmds[1].depth_clear16.x = (int32_t)w_sc_l;
+		wcmds[1].depth_clear16.y = (int32_t)w_sc_t;
+		wcmds[1].depth_clear16.width = 16u;
+		wcmds[1].depth_clear16.height = 16u;
+		wcmds[1].depth_clear16.depth = 0xffffu;
+		wcmds[2].kind = ATI_PM4_HOST_COMMAND_DRAW;
+		wcmds[2].draw = &wdraw;
+
+		reset_biased_vram();
+		wdraw.vram = z_mvram;
+		CHECK(AtiPM4HostRenderCommands(ATI_PM4_HOST_BACKEND_METAL,
+		          wcmds, 3u, &mr) == ATI_PM4_HOST_RENDER_HANDLED);
+		AtiPM4HostRenderRequest cwdraw = wdraw;
+		cwdraw.vram = z_cvram;
+		AtiPM4HostCommand cwcmds[3] = {wcmds[0], wcmds[1], wcmds[2]};
+		cwcmds[0].draw = &cwdraw;
+		cwcmds[1].depth_clear16.vram = z_cvram;
+		cwcmds[2].draw = &cwdraw;
+		CHECK(AtiPM4HostRenderCommandsCpuOracle(cwcmds, 3u, &cr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(memcmp(z_mvram, z_cvram, sizeof(z_mvram)) == 0);
+		for (size_t b = 0x14000u; b < z_base; ++b)
+			CHECK(z_mvram[b] == 0xa5u);
+
+		/* Out-of-scissor depth clear on a biased Z surface fails closed. */
+		reset_biased_vram();
+		wcmds[1].depth_clear16.x = 0;
+		wcmds[1].depth_clear16.y = 0;
+		wcmds[1].depth_clear16.width = 24u;
+		wcmds[1].depth_clear16.height = 24u;
+		CHECK(AtiPM4HostRenderCommands(ATI_PM4_HOST_BACKEND_METAL,
+		          wcmds, 3u, &mr) == ATI_PM4_HOST_RENDER_FALLBACK);
+		CHECK(mr == ATI_PM4_HOST_FALLBACK_STATE &&
+		      memcmp(z_mvram, z_before, sizeof(z_mvram)) == 0);
+		cwcmds[1].depth_clear16.x = 0;
+		cwcmds[1].depth_clear16.y = 0;
+		cwcmds[1].depth_clear16.width = 24u;
+		cwcmds[1].depth_clear16.height = 24u;
+		CHECK(AtiPM4HostRenderCommandsCpuOracle(cwcmds, 3u, &cr) ==
+		      ATI_PM4_HOST_RENDER_FALLBACK);
+		CHECK(cr == ATI_PM4_HOST_FALLBACK_STATE &&
+		      memcmp(z_cvram, z_before, sizeof(z_cvram)) == 0);
+
+		/* Deferred submit_only + retire on biased window-sized Z leaves pre-z_base sentinel untouched. */
+		reset_biased_vram();
+		wcmds[1].depth_clear16.x = (int32_t)w_sc_l;
+		wcmds[1].depth_clear16.y = (int32_t)w_sc_t;
+		wcmds[1].depth_clear16.width = 16u;
+		wcmds[1].depth_clear16.height = 16u;
+		CHECK(AtiPM4HostSubmitCommands(ATI_PM4_HOST_BACKEND_METAL,
+		          wcmds, 3u, &mr) == ATI_PM4_HOST_SUBMIT_PENDING);
+		CHECK(AtiPM4HostRetireCommands(&mr) == ATI_PM4_HOST_RENDER_HANDLED);
+		cwcmds[1].depth_clear16.x = (int32_t)w_sc_l;
+		cwcmds[1].depth_clear16.y = (int32_t)w_sc_t;
+		cwcmds[1].depth_clear16.width = 16u;
+		cwcmds[1].depth_clear16.height = 16u;
+		CHECK(AtiPM4HostRenderCommandsCpuOracle(cwcmds, 3u, &cr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(memcmp(z_mvram, z_cvram, sizeof(z_mvram)) == 0);
+		for (size_t b = 0x14000u; b < z_base; ++b)
+			CHECK(z_mvram[b] == 0xa5u);
+
+		/* BLEND_CONST + CLAMP_TO_EDGE + bilinear 1/1 parity. */
+		init_vram();
+		pctx[ATI_RAGE128_CTX_TEX_CNTL] = ATI_RAGE128_TEX_CNTL_TEXTURE_EN | 0x13u;
+		mreq.vertex_words = tri_uv;
+		mreq.vertex_word_count = 21u;
+		mreq.fpu_setup = ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD;
+		mreq.prim_tex_cntl = (6u << 16u) | (1u << 1u) | (1u << 4u) |
+		    (2u << 8u) | (2u << 11u); /* ARGB8888 + 1/1 + CLAMP_TO_EDGE */
+		mreq.prim_tex_combine = ATI_RAGE128_COMBINE_BLEND_CONST;
+		mreq.tex_offset_valid = 1u;
+		mreq.tex_size_pitch = (2u << 12u) | (2u << 8u) | (2u << 4u) | 2u;
+		mreq.vram = mvram;
+		AtiPM4HostRenderRequest bcreq = mreq;
+		bcreq.vram = cvram;
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &mreq, &mr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(AtiPM4HostRenderCpuOracle(&bcreq, &cr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(memcmp(mvram, cvram, sizeof(mvram)) == 0);
 	}
 
 	/* Production shutdown invokes these same owners. Repeating it after all host

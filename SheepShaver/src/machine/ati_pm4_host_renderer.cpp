@@ -1654,6 +1654,21 @@ AtiPM4HostRenderOutcome AtiPM4HostRenderCommandsCpuOracle(
 				*reason = ATI_PM4_HOST_FALLBACK_INPUT;
 			return ATI_PM4_HOST_RENDER_FALLBACK;
 		}
+		const uint32_t sc_left = first_draw_preflight.sc_top_left & 0x3fffu;
+		const uint32_t sc_top =
+		    (first_draw_preflight.sc_top_left >> 16u) & 0x3fffu;
+		const uint32_t sc_right = first_draw_preflight.sc_bottom_right & 0x3fffu;
+		const uint32_t sc_bottom =
+		    (first_draw_preflight.sc_bottom_right >> 16u) & 0x3fffu;
+		const bool z_window_biased = first_draw_preflight.resource.z_bytes != 0u &&
+		    first_draw_preflight.resource.z_pitch_pixels <
+		    first_draw_preflight.render_width;
+		const uint32_t min_x = z_window_biased ? sc_left : 0u;
+		const uint32_t min_y = z_window_biased ? sc_top : 0u;
+		const uint32_t max_w = z_window_biased
+		    ? (sc_right + 1u) : first_draw_preflight.render_width;
+		const uint32_t max_h = z_window_biased
+		    ? (sc_bottom + 1u) : first_draw_preflight.render_height;
 		if (!first_draw_preflight.full_texture_state ||
 		    clear.vram != first_draw->vram ||
 		    clear.vram_size != first_draw->vram_size ||
@@ -1662,8 +1677,9 @@ AtiPM4HostRenderOutcome AtiPM4HostRenderCommandsCpuOracle(
 		    clear.byte_offset != first_draw_preflight.resource.z_offset ||
 		    clear.pitch_pixels != first_draw_preflight.resource.z_pitch_pixels ||
 		    clear.width == 0u || clear.height == 0u ||
-		    (uint32_t)clear.x + clear.width > first_draw_preflight.render_width ||
-		    (uint32_t)clear.y + clear.height > first_draw_preflight.render_height ||
+		    (uint32_t)clear.x < min_x || (uint32_t)clear.y < min_y ||
+		    (uint32_t)clear.x + clear.width > max_w ||
+		    (uint32_t)clear.y + clear.height > max_h ||
 		    (clear.bytes_per_pixel == 2u
 		        ? (clear.depth != 0xffffu && clear.depth != 0x0000u)
 		        : (clear.depth != 0xffffffffu && clear.depth != 0x00ffffffu &&
@@ -1672,10 +1688,11 @@ AtiPM4HostRenderOutcome AtiPM4HostRenderCommandsCpuOracle(
 				*reason = ATI_PM4_HOST_FALLBACK_STATE;
 			return ATI_PM4_HOST_RENDER_FALLBACK;
 		}
-		if (!AtiRage128ZSurfaceFits(clear.byte_offset, clear.pitch_pixels,
+		if (!AtiRage128ZSurfaceFitsScissor(clear.byte_offset, clear.pitch_pixels,
 		        clear.bytes_per_pixel, clear.tiled,
-		        first_draw_preflight.render_width,
-		        first_draw_preflight.render_height, clear.vram_size)) {
+		        z_window_biased ? sc_left : 0u,
+		        z_window_biased ? sc_top : 0u,
+		        max_w - 1u, max_h - 1u, clear.vram_size)) {
 			if (reason != NULL)
 				*reason = ATI_PM4_HOST_FALLBACK_STATE;
 			return ATI_PM4_HOST_RENDER_FALLBACK;

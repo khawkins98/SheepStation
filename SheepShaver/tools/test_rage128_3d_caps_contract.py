@@ -99,7 +99,7 @@ assert "encoded_offset & 0x03ffffffu" in HEADER
 assert "sample_bilinear(mip.first_index" in prim
 assert "sample_bilinear(mip.second_index" in prim
 assert "AtiRage128LerpRGBA(first, second, mip.blend)" in prim
-assert "AtiRage128CombineTexture(prim_tex_combine" in prim
+assert "AtiRage128CombineTextureWithConstant(prim_tex_combine" in prim
 assert "AtiRage128CombineSupported(prim_tex_combine)" in prim and "0x0418d043u" in HEADER
 assert "tex_min_filter == 0u && tex_mag_filter == 0u" in prim
 assert "AtiRage128TexFilterDecode(prim_tex_cntl)" in prim and "min_filter == 5u && mag_filter == 5u" in HEADER
@@ -281,7 +281,7 @@ assert "AtiRage128PrimSinkBegin" not in prim_sink
 assert HEADER.count("ledger->calls++") == 2
 assert prim_sink.index("texture_address_bad ? ATI_PRIM_TEXTURE_REJECT_ADDRESS_MODE") < \
 	prim_sink.index("texture_filter_bad && texture_combine_bad")
-assert "AtiRage128TexFilterDecode(prim_tex_cntl) < 0" in prim_sink
+assert "AtiRage128TexFilterDecode(prim_tex_cntl)" in prim_sink and "tex_filter_kind < 0" in prim_sink
 assert "tex_min_filter == 0u && tex_mag_filter == 0u" in prim_sink
 
 # Synthetic truth table for the source-gated classifier: every texture family

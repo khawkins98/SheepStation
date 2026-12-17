@@ -2305,6 +2305,18 @@ static AtiPM4HostRenderOutcome render_requests(
 			}
 		}
 	}
+	const bool z_window_biased = preflight.resource.z_bytes != 0u &&
+	    preflight.resource.z_pitch_pixels < preflight.render_width;
+	const int32_t max_left = z_window_biased
+	    ? (int32_t)(preflight.sc_top_left & 0x3fffu) : 0;
+	const int32_t max_top = z_window_biased
+	    ? (int32_t)((preflight.sc_top_left >> 16u) & 0x3fffu) : 0;
+	const int32_t max_right = z_window_biased
+	    ? (int32_t)(preflight.sc_bottom_right & 0x3fffu)
+	    : (int32_t)preflight.render_width - 1;
+	const int32_t max_bottom = z_window_biased
+	    ? (int32_t)((preflight.sc_bottom_right >> 16u) & 0x3fffu)
+	    : (int32_t)preflight.render_height - 1;
 	bool mixed_depth_clear = false;
 	if (commands != NULL) {
 		if (!preflight.full_texture_state || command_count < 2u)
@@ -2328,8 +2340,9 @@ static AtiPM4HostRenderOutcome render_requests(
 			const bool bad_pitch =
 			    clear.pitch_pixels != preflight.resource.z_pitch_pixels;
 			const bool bad_rect = clear.width == 0u || clear.height == 0u ||
-			    (uint32_t)clear.x + clear.width > preflight.render_width ||
-			    (uint32_t)clear.y + clear.height > preflight.render_height;
+			    (int64_t)clear.x < max_left || (int64_t)clear.y < max_top ||
+			    (uint64_t)clear.x + clear.width > (uint64_t)max_right + 1u ||
+			    (uint64_t)clear.y + clear.height > (uint64_t)max_bottom + 1u;
 			const bool bad_depth = clear.bytes_per_pixel == 2u
 			    ? (clear.depth != 0xffffu && clear.depth != 0x0000u)
 			    : (clear.depth != 0xffffffffu && clear.depth != 0x00ffffffu &&
@@ -2348,13 +2361,12 @@ static AtiPM4HostRenderOutcome render_requests(
 			mixed_depth_clear = true;
 		}
 		if (mixed_depth_clear) {
-			union_bounds = staging_left != 0 || staging_top != 0 ||
-			    staging_right != (int32_t)preflight.render_width - 1 ||
-			    staging_bottom != (int32_t)preflight.render_height - 1;
-			staging_left = 0;
-			staging_top = 0;
-			staging_right = (int32_t)preflight.render_width - 1;
-			staging_bottom = (int32_t)preflight.render_height - 1;
+			union_bounds = staging_left != max_left || staging_top != max_top ||
+			    staging_right != max_right || staging_bottom != max_bottom;
+			staging_left = max_left;
+			staging_top = max_top;
+			staging_right = max_right;
+			staging_bottom = max_bottom;
 		}
 	}
 	if (!has_non_culled_draw && !mixed_depth_clear &&
@@ -2378,16 +2390,16 @@ static AtiPM4HostRenderOutcome render_requests(
 		union_bounds = true;
 	} else if (submit_only) {
 		/* A bounded continuation may touch a disjoint rectangle. The first
-		 * submission therefore owns the complete admitted target/Z image;
+		 * submission therefore owns the complete admitted target/Z image
+		 * (clamped to scissor bounds for window-relative biased Z buffers);
 		 * retaining only its first crop would force an append to reload stale
 		 * guest pixels or silently exclude later work. */
-		union_bounds = staging_left != 0 || staging_top != 0 ||
-		    staging_right != (int32_t)preflight.render_width - 1 ||
-		    staging_bottom != (int32_t)preflight.render_height - 1;
-		staging_left = 0;
-		staging_top = 0;
-		staging_right = (int32_t)preflight.render_width - 1;
-		staging_bottom = (int32_t)preflight.render_height - 1;
+		union_bounds = staging_left != max_left || staging_top != max_top ||
+		    staging_right != max_right || staging_bottom != max_bottom;
+		staging_left = max_left;
+		staging_top = max_top;
+		staging_right = max_right;
+		staging_bottom = max_bottom;
 	}
 	MetalResourcePreflight batch_resource_preflight = preflight.resource;
 	if (union_bounds && !preflight_resource_ranges(request,

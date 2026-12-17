@@ -13433,12 +13433,15 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	    !texture_descriptor_valid;
 	const bool texture_address_bad = tex_enabled &&
 	    !AtiRage128TexAddressModeSupported(prim_tex_cntl);
+	const int tex_filter_kind = AtiRage128TexFilterDecode(prim_tex_cntl);
 	const bool texture_nearest_largest = tex_enabled &&
 		tex_min_filter == 0u && tex_mag_filter == 0u;
-	const bool texture_filter_bad = tex_enabled &&
-		AtiRage128TexFilterDecode(prim_tex_cntl) < 0;
+	const bool texture_bilinear_largest = tex_enabled && tex_filter_kind == 1;
+	const bool texture_filter_bad = tex_enabled && tex_filter_kind < 0;
 	const bool texture_combine_bad = tex_enabled &&
-	    !AtiRage128CombineSupported(prim_tex_combine);
+	    (!AtiRage128CombineSupported(prim_tex_combine) ||
+	     (AtiRage128CombineUsesConstantColor(prim_tex_combine) &&
+	      !constant_color_valid));
 	const unsigned texture_bad_count =
 	    (texture_descriptor_bad ? 1u : 0u) +
 	    (texture_address_bad ? 1u : 0u) +
@@ -13549,16 +13552,39 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 		const int64_t y0 = (int64_t)floorf(sy);
 		const float fx = sx - (float)x0;
 		const float fy = sy - (float)y0;
+		auto resolve_texel_coord64 = [](int64_t coord, uint32_t dim,
+		                                uint32_t clamp_mode) -> uint32_t {
+			if (dim == 0u)
+				return 0u;
+			if (clamp_mode == 2u) {
+				if (coord <= 0)
+					return 0u;
+				if (coord >= (int64_t)dim)
+					return dim - 1u;
+				return (uint32_t)coord;
+			}
+			if (clamp_mode == 1u) {
+				const int64_t period = (int64_t)dim * 2;
+				int64_t m = coord % period;
+				if (m < 0)
+					m += period;
+				return (uint32_t)(m < (int64_t)dim ? m : period - 1 - m);
+			}
+			int64_t w = coord % (int64_t)dim;
+			if (w < 0)
+				w += (int64_t)dim;
+			return (uint32_t)w;
+		};
 		uint32_t samples[2][2] = {};
 		for (unsigned dy = 0u; dy < 2u; ++dy) {
 			for (unsigned dx = 0u; dx < 2u; ++dx) {
-				int64_t wx = (x0 + dx) % (int64_t)width;
-				int64_t wy = (y0 + dy) % (int64_t)height;
-				if (wx < 0) wx += width;
-				if (wy < 0) wy += height;
+				const uint32_t wx = resolve_texel_coord64(
+				    x0 + (int64_t)dx, width, tex_clamp_s);
+				const uint32_t wy = resolve_texel_coord64(
+				    y0 + (int64_t)dy, height, tex_clamp_t);
 				uint64_t address = 0u;
 				if (!AtiRage128TextureByteAddress(encoded, pitch, texel_bytes,
-				        (uint32_t)wx, (uint32_t)wy, &address))
+				        wx, wy, &address))
 					return false;
 				if (address + texel_bytes > PCI_ATI_DISPLAY_APER_SIZE)
 					return false;
@@ -13623,9 +13649,27 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	                          bool *aperture_oob) -> bool {
 		if (aperture_oob != NULL)
 			*aperture_oob = false;
+		auto resolve_nearest_coord = [&](float coordinate, uint32_t dim,
+		                                 uint32_t clamp_mode,
+		                                 uint32_t *out) -> bool {
+			if (clamp_mode == 0u)
+				return AtiRage128NormalizedWrapTexel(
+				    coordinate, dim, 0u, false, out);
+			if (out == NULL || dim == 0u || (dim & (dim - 1u)) != 0u ||
+			    clamp_mode > 2u || !AtiRage128FloatFinite(coordinate) ||
+			    !(coordinate > -1048576.0f) || !(coordinate < 1048576.0f))
+				return false;
+			const double scaled = (double)coordinate * (double)dim;
+			int64_t cell = (int64_t)scaled;
+			if ((double)cell > scaled)
+				--cell;
+			*out = (uint32_t)AtiRage128TexelIndex(
+			    (int32_t)cell, dim, clamp_mode);
+			return true;
+		};
 		uint32_t x = 0u, y = 0u;
-		if (!AtiRage128NormalizedWrapTexel(u, width, 0u, false, &x) ||
-		    !AtiRage128NormalizedWrapTexel(v, height, 0u, false, &y))
+		if (!resolve_nearest_coord(u, width, tex_clamp_s, &x) ||
+		    !resolve_nearest_coord(v, height, tex_clamp_t, &y))
 			return false;
 		const uint32_t encoded = tex_offsets[offset_index];
 		uint64_t address = 0u;
@@ -13925,6 +13969,25 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 							if (raw_texel != 0u)
 								ati_nearest00_nonzero.fetch_add(1u, std::memory_order_relaxed);
 							texture_color = first;
+						} else if (texture_bilinear_largest) {
+							mip.first_index = mip.second_index = (uint8_t)nearest_mip.index;
+							mip.first_width = mip.second_width = (uint16_t)nearest_mip.width;
+							mip.first_height = mip.second_height = (uint16_t)nearest_mip.height;
+							mip.first_pitch = mip.second_pitch = (uint16_t)nearest_mip.pitch;
+							if ((tex_offsets[mip.first_index] >> 30u) == 1u)
+								return ati_pm4_prim_reject(
+								    ATI_PRIM_REJECT_TEXTURE_MODE, reject_tuple,
+								    mip.first_index, tex_offsets[mip.first_index],
+								    mip.first_width, mip.first_height,
+								    (sink_color_written ? 1u : 0u) |
+								        (sink_z_written ? 2u : 0u));
+							if (!sample_bilinear(mip.first_index, mip.first_width,
+							        mip.first_height, mip.first_pitch, u, v, &first,
+							        &raw_texel, capture_provenance)) {
+								ati_texture_sample_oob.fetch_add(1u, std::memory_order_relaxed);
+								continue;
+							}
+							texture_color = first;
 						} else {
 							float dudx = dsdx, dudy = dsdy, dvdx = dtdx, dvdy = dtdy;
 							if (!tex_perspective_disabled) {
@@ -13997,8 +14060,9 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 							continue;
 						texture_color = AtiRage128ApplyTextureAlphaState(
 						    scale_3d_cntl, texture_color);
-						if (!AtiRage128CombineTexture(prim_tex_combine,
-						        texture_color, fragment_color, &pixel_color))
+						if (!AtiRage128CombineTextureWithConstant(prim_tex_combine,
+						        texture_color, fragment_color,
+						        constant_color, &pixel_color))
 							continue;
 						sampled_texture_color = texture_color & 0x00ffffffu;
 						sampled_texture_rgba = texture_color;
