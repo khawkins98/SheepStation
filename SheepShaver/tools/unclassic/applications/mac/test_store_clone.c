@@ -196,6 +196,8 @@ int main(void)
         wp = uc_wrap_next_line(wp, 76u, wrap_buf, sizeof wrap_buf);
     }
     assert(wp && *wp == '\0');
+    assert(strstr(summary, "(Document app). Document app:") == NULL);
+    assert(strstr(summary, "Supports dragging Mac files onto its icon.") != NULL);
 
     char line[32];
     const char *rem = uc_wrap_next_line("Hello world from Debian ARM64", 14u, line, sizeof line);

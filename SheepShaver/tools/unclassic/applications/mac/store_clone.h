@@ -225,10 +225,10 @@ static inline void uc_format_item_summary(const UcCatalogItem *item, char *out, 
         return;
     }
     const char *role = item->caps == UC_PROF_CAP_BROWSER
-        ? "Web browser: opens web links inside Linux."
+        ? "Opens web links inside Linux."
         : item->caps == UC_PROF_CAP_DOCUMENT
-            ? "Document app: supports dragging Mac files onto its icon."
-            : "Desktop utility: runs inside Debian 13 ARM64.";
+            ? "Supports dragging Mac files onto its icon."
+            : "Runs inside Debian 13 ARM64.";
     const char *where = item->installed
         ? (item->flatpak_id[0] ? "Installed from Flathub." : "Pre-installed in Debian 13.")
         : "Available to download and install from Flathub.";
