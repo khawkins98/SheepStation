@@ -179,7 +179,9 @@ export type Sdl3ConsoleEvent =
   | { event: "guest_settings_action"; seq: number; kind: string; target: string; value?: boolean }
   | { event: "hibernate_requested"; seq: number }
   | { event: "guest_ready"; seq: number; ticks?: number }
-  | { event: "guest_tools_installed"; seq: number; disc: number; cert: boolean; tz: boolean };
+  | { event: "guest_tools_installed"; seq: number; disc: number; cert: boolean; tz: boolean }
+  | { event: "sleep_state"; seq: number; sleeping: boolean }
+  | { event: "hang_state"; seq: number; hanging: boolean; reason: string };
 
 export interface Sdl3ConsoleEventEnvelope {
   id: string;

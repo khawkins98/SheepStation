@@ -336,14 +336,14 @@ static void test_ata_reset_abort_receipt_2524(void)
 	AtaErrReceiptResetForTest();
 	fresh(1);                            // read-only medium
 	capture_begin();
-	wb(ATA_REG_COMMAND, 0xE7);           // FLUSH CACHE: unsupported opcode here
+	wb(ATA_REG_COMMAND, 0xFF);           // genuinely unsupported opcode here
 	ata_read_one(NSECT);                 // past end
 	wb(ATA_REG_SECCOUNT, 1);
 	wb(ATA_REG_LBA_LOW, 2); wb(ATA_REG_LBA_MID, 0); wb(ATA_REG_LBA_HIGH, 0);
 	wb(ATA_REG_DEVICE, ATA_DEV_LBA);
 	wb(ATA_REG_COMMAND, ATA_CMD_WRITE_SECTORS);   // read-only
 	capture_end(out, sizeof(out));
-	CHECK(count_substr(out, "0xe7") == 0);
+	CHECK(count_substr(out, "0xff") == 0);
 	char want[96];
 	snprintf(want, sizeof(want), "[ATA-ERR] abort cmd=0x20 reason=past-end lba=%u dev=0 ",
 	         (unsigned)NSECT);
@@ -384,7 +384,7 @@ static void test_ata_witness_holes_2524(void)
 	AtaErrReceiptResetForTest();
 	fresh(0);
 	capture_begin();
-	wb(ATA_REG_COMMAND, 0xE7);
+	wb(ATA_REG_COMMAND, 0xFF);
 	ata_read_one(3);
 	drain_sector(s);
 	ata_read_one(4);
@@ -397,9 +397,9 @@ static void test_ata_witness_holes_2524(void)
 
 	// 2. The same opcode after a sector moved prints, with the opcode.
 	capture_begin();
-	wb(ATA_REG_COMMAND, 0xE7);
+	wb(ATA_REG_COMMAND, 0xFF);
 	capture_end(out, sizeof(out));
-	CHECK(count_substr(out, "[ATA-ERR] unsupported-after-io cmd=0xe7 feature=0x00 dev=0 "
+	CHECK(count_substr(out, "[ATA-ERR] unsupported-after-io cmd=0xff feature=0x00 dev=0 "
 	                        "packet_dev=0 channel_io=2 ") == 1);
 	CHECK((rb(ATA_REG_STATUS) & ATA_SR_ERR) != 0 && rb(ATA_REG_ERROR) == ATA_ER_ABRT);
 
@@ -2123,6 +2123,106 @@ int main()
 		CHECK((rb(ATA_REG_STATUS) & ATA_SR_ERR) != 0);
 		CHECK(rb(ATA_REG_ERROR) == ATA_ER_ABRT);
 		CHECK(dev.bad_cmds == 1 && dev.aborts == 1);
+	}
+
+	// =====================================================================
+	// FLUSH CACHE (0xE7) / FLUSH CACHE EXT (0xEA) + IDENTIFY words 83/86.
+	// =====================================================================
+	{
+		struct FlushHookState { int calls; int rc; } fstate = { 0, 0 };
+		auto flush_cb = [](void *opaque) -> int {
+			FlushHookState *st = (FlushHookState *)opaque;
+			st->calls++;
+			return st->rc;
+		};
+
+		AtaBackend be = { &fstate, mem_read, mem_write, NSECT, 0, flush_cb };
+		memset(g_img, 0, sizeof(g_img));
+		AtaReset(&dev, ATA_CORE99_BASE, &be);
+		g_irq_edges = 0; g_irq_level = false;
+		AtaBindIRQOutput(&dev, irq_edge, NULL);
+		wb(ATA_REG_DEVCTRL, 0);
+
+		// Fixed-disk IDENTIFY advertises FLUSH CACHE in words 83 and 86 bit 12.
+		wb(ATA_REG_DEVICE, 0);
+		wb(ATA_REG_COMMAND, ATA_CMD_IDENTIFY);
+		uint16_t id[256];
+		for (int i = 0; i < 256; i++) id[i] = rdata16();
+		CHECK((id[83] & ((1u << 14) | (1u << 12))) == ((1u << 14) | (1u << 12)));
+		CHECK((id[86] & (1u << 12)) != 0);
+
+		// 0xE7 FLUSH CACHE succeeds, clears ERR, sets DRDY|DSC, raises INTRQ, bumps flush_cmds.
+		(void)rb(ATA_REG_STATUS);
+		int irqs_before = g_irq_edges;
+		wb(ATA_REG_COMMAND, ATA_CMD_FLUSH_CACHE);
+		CHECK(fstate.calls == 1);
+		CHECK(dev.flush_cmds == 1 && dev.aborts == 0 && dev.backend_errors == 0);
+		CHECK(g_irq_level && g_irq_edges == irqs_before + 1);
+		CHECK(rb(ATA_REG_STATUS) == (ATA_SR_DRDY | ATA_SR_DSC));
+		CHECK(!g_irq_level);
+		CHECK(rb(ATA_REG_ERROR) == 0);
+		CHECK(dev.cur_cmd == 0);
+
+		// 0xEA FLUSH CACHE EXT succeeds identically.
+		wb(ATA_REG_COMMAND, ATA_CMD_FLUSH_CACHE_EXT);
+		CHECK(fstate.calls == 2 && dev.flush_cmds == 2);
+		CHECK(rb(ATA_REG_STATUS) == (ATA_SR_DRDY | ATA_SR_DSC));
+		CHECK(rb(ATA_REG_ERROR) == 0);
+
+		// Flush failure aborts loudly with ATA_SR_ERR | ATA_ER_ABRT (never silent success).
+		fstate.rc = -1;
+		irqs_before = g_irq_edges;
+		wb(ATA_REG_COMMAND, ATA_CMD_FLUSH_CACHE);
+		CHECK(fstate.calls == 3);
+		CHECK(dev.flush_cmds == 2 && dev.aborts == 1 && dev.backend_errors == 1);
+		CHECK(g_irq_level && g_irq_edges == irqs_before + 1);
+		CHECK((rb(ATA_REG_STATUS) & (ATA_SR_ERR | ATA_SR_DRDY | ATA_SR_DRQ | ATA_SR_BSY)) ==
+		      (ATA_SR_ERR | ATA_SR_DRDY));
+		CHECK(rb(ATA_REG_ERROR) == ATA_ER_ABRT);
+		CHECK(dev.cur_cmd == 0);
+
+		// Removable slave IDENTIFY preserves bit 4 and advertises bit 12; absent medium aborts 0xE7.
+		fstate.rc = 0;
+		AtaBackend rbe = { &fstate, mem_read, mem_write, NSECT, 0, flush_cb };
+		AtaConfigureRemovableSlave(&dev, &rbe);
+		wb(ATA_REG_DEVICE, ATA_DEV_DRV);
+		wb(ATA_REG_COMMAND, ATA_CMD_IDENTIFY);
+		for (int i = 0; i < 256; i++) id[i] = rdata16();
+		CHECK((id[83] & ((1u << 14) | (1u << 12) | (1u << 4))) ==
+		      ((1u << 14) | (1u << 12) | (1u << 4)));
+		CHECK((id[86] & (1u << 12)) != 0);
+		wb(ATA_REG_COMMAND, ATA_CMD_FLUSH_CACHE);
+		CHECK(fstate.calls == 4 && dev.flush_cmds == 3);
+		CHECK(rb(ATA_REG_STATUS) == (ATA_SR_DRDY | ATA_SR_DSC));
+
+		AtaSetRemovableSlaveMedia(&dev, NULL);
+		wb(ATA_REG_DEVICE, ATA_DEV_DRV);
+		wb(ATA_REG_COMMAND, ATA_CMD_FLUSH_CACHE);
+		CHECK(fstate.calls == 4);
+		CHECK((rb(ATA_REG_STATUS) & ATA_SR_ERR) != 0);
+		CHECK(rb(ATA_REG_ERROR) == ATA_ER_ABRT);
+		CHECK(dev.aborts == 2);
+
+		// Real file backend flush (exercises F_FULLFSYNC / fsync path end-to-end).
+		char fpath[] = "/tmp/test_ata_flush_XXXXXX";
+		int tfd = mkstemp(fpath);
+		CHECK(tfd >= 0);
+		CHECK(ftruncate(tfd, 8 * ATA_SECTOR_SIZE) == 0);
+		close(tfd);
+		AtaBackend fbe = {};
+		CHECK(AtaBackendOpenFile(fpath, &fbe) == 0);
+		AtaReset(&dev, ATA_CORE99_BASE, &fbe);
+		wb(ATA_REG_DEVICE, ATA_DEV_LBA);
+		wb(ATA_REG_SECCOUNT, 1);
+		wb(ATA_REG_LBA_LOW, 0); wb(ATA_REG_LBA_MID, 0); wb(ATA_REG_LBA_HIGH, 0);
+		wb(ATA_REG_COMMAND, ATA_CMD_WRITE_SECTORS);
+		for (unsigned i = 0; i < ATA_SECTOR_SIZE; i += 2) wdata16(0xBEEFu);
+		wb(ATA_REG_COMMAND, ATA_CMD_FLUSH_CACHE);
+		CHECK(dev.flush_cmds == 1 && dev.aborts == 0);
+		CHECK(rb(ATA_REG_STATUS) == (ATA_SR_DRDY | ATA_SR_DSC));
+		CHECK(AtaBackendFlushFile(&fbe));
+		AtaBackendCloseFile(&fbe);
+		unlink(fpath);
 	}
 
 	printf("test_dev_ata: RESULT: ALL PASS (%d checks)\n", n_pass);

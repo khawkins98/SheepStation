@@ -129,6 +129,7 @@ static_assert(NS_DISPLAY_MAX_MODES * NS_DISPLAY_MAX_DEPTHS + 1 <= NS_VMODES_CAPA
 // SDL-independent and target-neutral: the pointer-space and axis mapping
 // helpers below are used outside the SHEEPSHAVER block too.
 #include "../include/ati_scanout.h"
+#include "../include/sdl3_gamma_lut.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -1001,6 +1002,25 @@ static SDL_Mutex *sdl_palette_lock = NULL;
 static uint16 last_gamma_red[256];
 static uint16 last_gamma_green[256];
 static uint16 last_gamma_blue[256];
+/*
+ * Clean-room presentation gamma LUT applied on texture upload.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/stand_window_macos.m, GPL-2.0-or-later):
+ *   - Apply 256-entry RGB gamma LUT at host presentation time without mutating
+ *     guest VRAM, refreshing full screen when the LUT generation changes.
+ * Adapted independently to SheepStation's SDL3 copy_host_surface_rect_to_argb8888()
+ * so both L5 IOSurface and SDL_LockTexture work uniformly with zero identity cost.
+ */
+static bool s_last_gamma_valid = false;
+static Sdl3GammaLut s_gamma_lut = sdl3_gamma_lut_identity();
+static uint64_t s_last_presented_gamma_gen = 0;
+
+static void update_window_aspect_ratio_on_main(int guest_w, int guest_h);
+#ifdef SHEEPSHAVER
+static NSDisplayFullscreenSync s_fullscreen_mode_sync = {};
+#endif
 
 // Video refresh function
 static void VideoRefreshInit(void);
@@ -1052,6 +1072,13 @@ static void sdl3_chrome_set_resolution_locked(bool locked)
 	ns_guest_settings_set_live_flag(NS_GS_FLAG_RESOLUTION_LOCKED, locked ? 1 : 0);
 	if (locked)
 		resize_pending_wh.store(0, std::memory_order_relaxed);
+	if (SDL_IsMainThread()) {
+		update_window_aspect_ratio_on_main(0, 0);
+	} else if (SDL_WasInit(SDL_INIT_VIDEO)) {
+		SDL_RunOnMainThread([](void *) {
+			update_window_aspect_ratio_on_main(0, 0);
+		}, NULL, false);
+	}
 }
 
 static bool sdl3_chrome_set_seamless(bool enabled)
@@ -1268,6 +1295,7 @@ static bool SDLCALL on_sdl_event_generated(void *userdata, SDL_Event *event);
 static void install_sdl_event_filter();
 static void uninstall_sdl_event_filter();
 static bool is_fullscreen(SDL_Window *);
+static bool dynamic_resize_enabled(void);
 
 // From sys_unix.cpp
 extern void SysMountFirstFloppy(void);
@@ -2045,6 +2073,69 @@ static bool apply_logical_presentation(int width, int height)
 	return false;
 }
 
+/*
+ * Clean-room windowed aspect-ratio locking and fullscreen/windowed mode sync.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/stand_window_macos.m & product/InstallCore.swift, GPL-2.0-or-later):
+ *   - Lock Cocoa contentAspectRatio when windowed and not freely resizable;
+ *   - Track separate windowed vs fullscreen guest display modes across toggles.
+ * Adapted independently to SDL3 SDL_SetWindowAspectRatio / SDL_GetDisplayBounds,
+ * SheepStation's Seamless cutout mode, console_managed() RPC resize flow, and
+ * video.cpp's 300-tick Display Manager cooldown.
+ */
+static void current_guest_dimensions(int *out_w, int *out_h)
+{
+	int w = s_ati_guest_width.load(std::memory_order_acquire);
+	int h = s_ati_guest_height.load(std::memory_order_acquire);
+	if (w <= 0 || h <= 0) {
+		w = s_ati_host_width.load(std::memory_order_acquire);
+		h = s_ati_host_height.load(std::memory_order_acquire);
+	}
+	if ((w <= 0 || h <= 0) && drv) {
+		const VIDEO_MODE &mode = drv->mode;
+		w = VIDEO_MODE_X;
+		h = VIDEO_MODE_Y;
+	}
+	if ((w <= 0 || h <= 0) && host_surface) {
+		w = host_surface->w;
+		h = host_surface->h;
+	}
+	*out_w = w;
+	*out_h = h;
+}
+
+static void update_window_aspect_ratio_on_main(int guest_w, int guest_h)
+{
+	if (!SDL_IsMainThread() || !sdl_window)
+		return;
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+	const bool seamless_on = s_seamless_enabled.load(std::memory_order_acquire);
+#else
+	const bool seamless_on = false;
+#endif
+	const bool fs = is_fullscreen(sdl_window) ||
+	                ((SDL_GetWindowFlags(sdl_window) & SDL_WINDOW_FULLSCREEN) != 0);
+	const bool res_locked = s_resolution_locked.load(std::memory_order_relaxed);
+#ifdef SHEEPSHAVER
+	const bool dyn_resize = dynamic_resize_enabled();
+	const bool keeps_host = VideoDisplayResizeKeepsHostWindow();
+	const bool lock_aspect = NSDisplayShouldLockAspect(
+		fs, seamless_on, res_locked, dyn_resize, keeps_host);
+#else
+	const bool lock_aspect = !fs && !seamless_on && (res_locked || !dynamic_resize_enabled());
+#endif
+	if (guest_w <= 0 || guest_h <= 0)
+		current_guest_dimensions(&guest_w, &guest_h);
+	if (lock_aspect && guest_w > 0 && guest_h > 0) {
+		const float aspect = static_cast<float>(guest_w) / static_cast<float>(guest_h);
+		SDL_SetWindowAspectRatio(sdl_window, aspect, aspect);
+	} else {
+		SDL_SetWindowAspectRatio(sdl_window, 0.0f, 0.0f);
+	}
+}
+
 static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flags, int pitch)
 {
     if (guest_surface) {
@@ -2261,6 +2352,19 @@ static SDL_Surface *init_sdl_video(int width, int height, int depth, Uint32 flag
 			return;
 		if (scale_nearest && !s_l5_iosurface_active)
 			SDL_SetTextureScaleMode(sdl_texture, SDL_SCALEMODE_NEAREST);
+		if (sdl_update_video_mutex)
+			SDL_LockMutex(sdl_update_video_mutex);
+		s_last_presented_gamma_gen = 0;
+		if (sdl_update_video_mutex)
+			SDL_UnlockMutex(sdl_update_video_mutex);
+#ifdef SHEEPSHAVER
+		{
+			const bool fs_now = is_fullscreen(sdl_window) ||
+			                    ((effective_flags & SDL_WINDOW_FULLSCREEN) != 0);
+			NSDisplayFullscreenNoteGuestMode(&s_fullscreen_mode_sync, fs_now, width, height);
+		}
+#endif
+		update_window_aspect_ratio_on_main(width, height);
 
 		setup_ok = true;
 	}) || !setup_ok) {
@@ -2364,6 +2468,16 @@ static void ati_fit_window_to_staging_on_main(void *)
 	if (!sdl_window || w <= 0 || h <= 0)
 		return;
 	const SDL_WindowFlags wf = SDL_GetWindowFlags(sdl_window);
+	const bool fs_now = is_fullscreen(sdl_window) || ((wf & SDL_WINDOW_FULLSCREEN) != 0);
+#ifdef SHEEPSHAVER
+	{
+		const int gw = s_ati_guest_width.load(std::memory_order_acquire);
+		const int gh = s_ati_guest_height.load(std::memory_order_acquire);
+		NSDisplayFullscreenNoteGuestMode(&s_fullscreen_mode_sync, fs_now,
+		                                 gw > 0 ? gw : w, gh > 0 ? gh : h);
+	}
+#endif
+	update_window_aspect_ratio_on_main(0, 0);
 	if (wf & (SDL_WINDOW_HIDDEN | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))
 		return;
 #ifdef SHEEPSHAVER
@@ -2568,7 +2682,8 @@ static void copy_host_surface_rect_to_argb8888(
 	const SDL_Surface *guest_surface_ptr,
 	const SDL_Rect &rect,
 	uint32_t *dstPixels,
-	int dstPitch)
+	int dstPitch,
+	const Sdl3GammaLut *gamma)
 {
 	const int bytes_per_pixel = SDL_GetPixelFormatDetails(src_surface->format)->bytes_per_pixel;
 	const uint32_t *srcPixels = (const uint32_t *)(
@@ -2577,12 +2692,16 @@ static void copy_host_surface_rect_to_argb8888(
 		rect.x * bytes_per_pixel);
 	const int src_stride_words = src_surface->pitch >> 2;
 	const int dst_stride_words = dstPitch >> 2;
+	const bool apply_gamma = (gamma != NULL && gamma->non_identity);
 #ifdef VIDEO_CHROMAKEY
 	if (display_type == DISPLAY_CHROMAKEY && src_surface == guest_surface_ptr) {
 		for (int y = 0; y < rect.h; y++) {
 			for (int x = 0; x < rect.w; x++) {
 				uint32 d = srcPixels[x];
-				dstPixels[x] = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
+				uint32_t px = __builtin_bswap32(d | (d == VIDEO_CHROMAKEY ? 0 : 0xff)); // alpha value
+				if (apply_gamma)
+					px = sdl3_gamma_lut_apply_argb8888_pixel(px, *gamma);
+				dstPixels[x] = px;
 			}
 			srcPixels += src_stride_words;
 			dstPixels += dst_stride_words;
@@ -2593,26 +2712,46 @@ static void copy_host_surface_rect_to_argb8888(
 	if (src_surface == guest_surface_ptr && s_ati_native_scanout_active) {
 		const int w = rect.w;
 		for (int y = 0; y < rect.h; y++) {
-			ati_convert_surface_rgba8888_to_argb8888_row(srcPixels, dstPixels, w);
+			if (apply_gamma)
+				sdl3_gamma_lut_apply_rgba8888_to_argb8888_row(dstPixels, srcPixels, w, *gamma);
+			else
+				ati_convert_surface_rgba8888_to_argb8888_row(srcPixels, dstPixels, w);
 			srcPixels += src_stride_words;
 			dstPixels += dst_stride_words;
 		}
 	} else if (src_surface == guest_surface_ptr) {
 		const int w = rect.w;
-		for (int y = 0; y < rect.h; y++) {
-			const uint32_t * __restrict row_src = srcPixels;
-			uint32_t * __restrict row_dst = dstPixels;
-			for (int x = 0; x < w; x++)
-				row_dst[x] = __builtin_bswap32(row_src[x]);
-			srcPixels += src_stride_words;
-			dstPixels += dst_stride_words;
+		if (apply_gamma) {
+			for (int y = 0; y < rect.h; y++) {
+				sdl3_gamma_lut_apply_argb8888_row(dstPixels, srcPixels, w, *gamma, true);
+				srcPixels += src_stride_words;
+				dstPixels += dst_stride_words;
+			}
+		} else {
+			for (int y = 0; y < rect.h; y++) {
+				const uint32_t * __restrict row_src = srcPixels;
+				uint32_t * __restrict row_dst = dstPixels;
+				for (int x = 0; x < w; x++)
+					row_dst[x] = __builtin_bswap32(row_src[x]);
+				srcPixels += src_stride_words;
+				dstPixels += dst_stride_words;
+			}
 		}
 	} else {
-		const size_t row_bytes = (size_t)rect.w << 2;
-		for (int y = 0; y < rect.h; y++) {
-			memcpy(dstPixels, srcPixels, row_bytes);
-			srcPixels += src_stride_words;
-			dstPixels += dst_stride_words;
+		if (apply_gamma && bytes_per_pixel == 4) {
+			const int w = rect.w;
+			for (int y = 0; y < rect.h; y++) {
+				sdl3_gamma_lut_apply_argb8888_row(dstPixels, srcPixels, w, *gamma, false);
+				srcPixels += src_stride_words;
+				dstPixels += dst_stride_words;
+			}
+		} else {
+			const size_t row_bytes = (size_t)rect.w << 2;
+			for (int y = 0; y < rect.h; y++) {
+				memcpy(dstPixels, srcPixels, row_bytes);
+				srcPixels += src_stride_words;
+				dstPixels += dst_stride_words;
+			}
 		}
 	}
 }
@@ -2731,6 +2870,14 @@ static int present_sdl_video()
 		sdl_update_video_rect.h = host_surface->h;
 	}
 #endif
+	const Sdl3GammaLut active_gamma = s_gamma_lut;
+	if (active_gamma.generation != s_last_presented_gamma_gen &&
+	    host_surface != NULL && host_surface->w > 0 && host_surface->h > 0) {
+		sdl_update_video_rect.x = 0;
+		sdl_update_video_rect.y = 0;
+		sdl_update_video_rect.w = host_surface->w;
+		sdl_update_video_rect.h = host_surface->h;
+	}
 	if (SDL_RectEmpty(&sdl_update_video_rect)) {
 		SDL_UnlockMutex(sdl_update_video_mutex);
 		UNLOCK_PALETTE;
@@ -2793,7 +2940,7 @@ static int present_sdl_video()
 		uint32_t *dstPixels = (uint32_t *)((uint8_t *)pb_base +
 		    copy_rect.y * dstPitch + (copy_rect.x << 2));
 		copy_host_surface_rect_to_argb8888(host_surface, guest_surface, copy_rect,
-		                                   dstPixels, dstPitch);
+		                                   dstPixels, dstPitch, &active_gamma);
 		ns_frame_buffer_unlock_osx(slot.pixel_buffer);
 		slot.pending_rect = {0, 0, 0, 0};
 		s_l5_active_slot = (slot_idx + 1) & 1;
@@ -2808,7 +2955,7 @@ static int present_sdl_video()
 			return -1;
 		}
 		copy_host_surface_rect_to_argb8888(host_surface, guest_surface, copy_rect,
-		                                   dstPixels, dstPitch);
+		                                   dstPixels, dstPitch, &active_gamma);
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
 		if (s_seamless_enabled && !seamless_in_fullscreen) {
 			if (seamless_mask_ok &&
@@ -2832,6 +2979,7 @@ static int present_sdl_video()
 #endif
 		SDL_UnlockTexture(sdl_texture);
 	}
+	s_last_presented_gamma_gen = active_gamma.generation;
 
 	if (metrics_on) {
 		const uint64_t lock_t1_ns = SDL_GetTicksNS();
@@ -2874,6 +3022,12 @@ static int present_sdl_video()
 		int cw = 16, ch = 16, draw_x = 0, draw_y = 0;
 		ati_compose_cursor_overlay(host_surface, last_cursor_x, last_cursor_y,
 		                           cursor_pixels, &cw, &ch, &draw_x, &draw_y);
+		if (active_gamma.non_identity) {
+			for (int cy = 0; cy < ch; ++cy) {
+				sdl3_gamma_lut_apply_argb8888_inplace(
+					cursor_pixels + cy * NS_HW_CURSOR_MAX_DIM, cw, active_gamma);
+			}
+		}
 		cursor_src = {0.0f, 0.0f, (float)cw, (float)ch};
 		cursor_dest = {(float)draw_x, (float)draw_y, (float)cw, (float)ch};
 		cursor_overlay_ready = SDL_UpdateTexture(
@@ -4286,8 +4440,10 @@ bool SDLVideoSetFullscreen(int want)
 			ok = true;
 			return;
 		}
+		int pre_guest_w = 0, pre_guest_h = 0;
 		if (enter) {
 			SDL_GetWindowSize(sdl_window, &s_pre_fs_w, &s_pre_fs_h);
+			current_guest_dimensions(&pre_guest_w, &pre_guest_h);
 		}
 		suppress_programmatic_resize_echoes();
 		if (SDL_SetWindowFullscreen(sdl_window, enter)) {
@@ -4336,6 +4492,46 @@ bool SDLVideoSetFullscreen(int want)
 				set_window_content_size_on_main(sdl_window, s_pre_fs_w, s_pre_fs_h);
 				SDL_SyncWindow(sdl_window);
 			}
+			int aspect_w = 0, aspect_h = 0;
+#ifdef SHEEPSHAVER
+			{
+#if defined(SDL_PLATFORM_MACOS)
+				const bool seamless_on = s_seamless_enabled.load(std::memory_order_acquire);
+#else
+				const bool seamless_on = false;
+#endif
+				int req_w = 0, req_h = 0;
+				if (enter) {
+					SDL_Rect bounds = {0, 0, 0, 0};
+					const SDL_DisplayID display_id = SDL_GetDisplayForWindow(sdl_window);
+					if (display_id)
+						SDL_GetDisplayBounds(display_id, &bounds);
+					if (NSDisplayFullscreenOnEnter(
+							&s_fullscreen_mode_sync,
+							console_managed(),
+							seamless_on,
+							dynamic_resize_enabled(),
+							s_resolution_locked.load(std::memory_order_relaxed),
+							pre_guest_w, pre_guest_h,
+							bounds.w, bounds.h,
+							&req_w, &req_h)) {
+						VideoRequestDynamicMode(req_w, req_h);
+					}
+				} else {
+					if (NSDisplayFullscreenOnExit(
+							&s_fullscreen_mode_sync,
+							console_managed(),
+							&req_w, &req_h)) {
+						VideoRequestDynamicMode(req_w, req_h);
+						if (req_w > 0 && req_h > 0) {
+							aspect_w = req_w;
+							aspect_h = req_h;
+						}
+					}
+				}
+			}
+#endif
+			update_window_aspect_ratio_on_main(aspect_w, aspect_h);
 			ok = true;
 		}
 	})) {
@@ -4367,6 +4563,7 @@ bool SDLVideoSetSeamless(int want)
 		if (enter == current) {
 			if (enter && !is_fullscreen(sdl_window))
 				seamless_status_item_sync_on_main(true);
+			update_window_aspect_ratio_on_main(0, 0);
 			ok = true;
 			return;
 		}
@@ -4449,6 +4646,7 @@ bool SDLVideoSetSeamless(int want)
 				}
 			}
 			seamless_status_item_sync_on_main(true);
+			update_window_aspect_ratio_on_main(0, 0);
 			ok = true;
 		} else {
 			ns_macosx_seamless_status_item_set(NULL, false, NULL, NULL);
@@ -4517,6 +4715,7 @@ bool SDLVideoSetSeamless(int want)
 					SDL_SyncWindow(sdl_window);
 				}
 			}
+			update_window_aspect_ratio_on_main(0, 0);
 			ok = true;
 		}
 	})) {
@@ -4538,7 +4737,8 @@ bool SDLVideoSyncChrome(const char *json)
 		s_latest_chrome_json = payload;
 	}
 	bool locked = false;
-	if (ns_parse_chrome_resolution_locked(payload.c_str(), &locked)) {
+	const bool parsed_locked = ns_parse_chrome_resolution_locked(payload.c_str(), &locked);
+	if (parsed_locked) {
 		s_resolution_locked.store(locked, std::memory_order_relaxed);
 		ns_guest_settings_set_live_flag(NS_GS_FLAG_RESOLUTION_LOCKED, locked ? 1 : 0);
 		if (locked)
@@ -4553,13 +4753,19 @@ bool SDLVideoSyncChrome(const char *json)
 				ns_macosx_update_managed_chrome(str->c_str());
 				// Engine s_seamless_enabled owns seamless transitions rather than stale chrome JSON.
 				ns_macosx_chrome_set_seamless(s_seamless_enabled.load(std::memory_order_acquire));
+				update_window_aspect_ratio_on_main(0, 0);
 				delete str;
 			}, copy, false)) {
 				delete copy;
 			}
 		}
-	}
+	} else
 #endif
+	if (parsed_locked && SDL_WasInit(SDL_INIT_VIDEO)) {
+		SDL_RunOnMainThread([](void *) {
+			update_window_aspect_ratio_on_main(0, 0);
+		}, NULL, false);
+	}
 	return true;
 }
 
@@ -5609,8 +5815,20 @@ void VideoQuitFullScreen(void)
 	quit_full_screen = true;
 }
 
-static void ApplyGammaRamp() {
-// gamma functionarity has been removed from SDL3
+static void apply_gamma_ramp_locked(void)
+{
+	if (!s_last_gamma_valid)
+		return;
+	sdl3_gamma_lut_update(&s_gamma_lut, last_gamma_red, last_gamma_green, last_gamma_blue);
+}
+
+static void ApplyGammaRamp()
+{
+	if (sdl_palette_lock)
+		LOCK_PALETTE;
+	apply_gamma_ramp_locked();
+	if (sdl_palette_lock)
+		UNLOCK_PALETTE;
 }
 
 static void do_toggle_fullscreen(void)
@@ -5636,6 +5854,10 @@ static void do_toggle_fullscreen(void)
 	run_sdl_main_sync([enter_fullscreen, mode_w, mode_h, mag]() {
 		if (!sdl_window)
 			return;
+		int pre_guest_w = 0, pre_guest_h = 0;
+		int aspect_w = 0, aspect_h = 0;
+		if (enter_fullscreen)
+			current_guest_dimensions(&pre_guest_w, &pre_guest_h);
 		suppress_programmatic_resize_echoes();
 		if (!enter_fullscreen) {
 			SDL_SetWindowFullscreen(sdl_window, false);
@@ -5662,7 +5884,25 @@ static void do_toggle_fullscreen(void)
 			if (native_sdl3_chrome_enabled())
 				ns_macosx_chrome_set_fullscreen(false);
 #endif
-			set_window_content_size_on_main(sdl_window, mag * mode_w, mag * mode_h);
+			int restore_w = mode_w, restore_h = mode_h;
+#ifdef SHEEPSHAVER
+			{
+				int req_w = 0, req_h = 0;
+				if (NSDisplayFullscreenOnExit(
+						&s_fullscreen_mode_sync,
+						console_managed(),
+						&req_w, &req_h)) {
+					VideoRequestDynamicMode(req_w, req_h);
+					if (req_w > 0 && req_h > 0) {
+						restore_w = req_w;
+						restore_h = req_h;
+						aspect_w = req_w;
+						aspect_h = req_h;
+					}
+				}
+			}
+#endif
+			set_window_content_size_on_main(sdl_window, mag * restore_w, mag * restore_h);
 #ifndef SDL_PLATFORM_MACOS
 			if (!sdl_video_driver_is_wayland())
 				SDL_SetWindowPosition(sdl_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -5686,8 +5926,34 @@ static void do_toggle_fullscreen(void)
 			if (native_sdl3_chrome_enabled())
 				ns_macosx_chrome_set_fullscreen(true);
 #endif
+#ifdef SHEEPSHAVER
+			{
+#if defined(SDL_PLATFORM_MACOS)
+				const bool seamless_on = s_seamless_enabled.load(std::memory_order_acquire);
+#else
+				const bool seamless_on = false;
+#endif
+				SDL_Rect bounds = {0, 0, 0, 0};
+				const SDL_DisplayID display_id = SDL_GetDisplayForWindow(sdl_window);
+				if (display_id)
+					SDL_GetDisplayBounds(display_id, &bounds);
+				int req_w = 0, req_h = 0;
+				if (NSDisplayFullscreenOnEnter(
+						&s_fullscreen_mode_sync,
+						console_managed(),
+						seamless_on,
+						dynamic_resize_enabled(),
+						s_resolution_locked.load(std::memory_order_relaxed),
+						pre_guest_w, pre_guest_h,
+						bounds.w, bounds.h,
+						&req_w, &req_h)) {
+					VideoRequestDynamicMode(req_w, req_h);
+				}
+			}
+#endif
 		}
 		SDL_SyncWindow(sdl_window);
+		update_window_aspect_ratio_on_main(aspect_w, aspect_h);
 #ifdef SHEEPSHAVER
 		ns_guest_settings_set_live_flag(NS_GS_FLAG_FULLSCREEN, enter_fullscreen ? 1 : 0);
 #endif
@@ -5877,7 +6143,9 @@ void SDL_monitor_desc::set_palette(uint8 *pal, int num_in)
 void SDL_monitor_desc::set_gamma(uint8 *gamma, int num_in)
 {
 	// handle the gamma ramp
-		
+	if (!gamma || num_in <= 0 || num_in > 256)
+		return;
+
 	if (gamma[0] == 127 && gamma[num_in*3-1] == 127) // solid grey
 		return; // ignore
 
@@ -5902,17 +6170,22 @@ void SDL_monitor_desc::set_gamma(uint8 *gamma, int num_in)
 		blue[i] = gamma[(num_in - 1) * 3 + 2] << 8;
 	}
 	
-	bool changed = (memcmp(red, last_gamma_red, 512) != 0 ||
-					memcmp(green, last_gamma_green, 512) != 0 ||
-					memcmp(blue, last_gamma_blue, 512) != 0);
+	if (sdl_palette_lock)
+		LOCK_PALETTE;
+	bool changed = (!s_last_gamma_valid ||
+	                memcmp(red, last_gamma_red, 512) != 0 ||
+	                memcmp(green, last_gamma_green, 512) != 0 ||
+	                memcmp(blue, last_gamma_blue, 512) != 0);
 	
 	if (changed) {
 		memcpy(last_gamma_red, red, 512);
 		memcpy(last_gamma_green, green, 512);
 		memcpy(last_gamma_blue, blue, 512);
-		ApplyGammaRamp();
+		s_last_gamma_valid = true;
+		apply_gamma_ramp_locked();
 	}
-
+	if (sdl_palette_lock)
+		UNLOCK_PALETTE;
 }
 
 
@@ -9798,8 +10071,22 @@ extern "C" void VideoPlatformResetForRestart(void)
 			restored = SDL_CreateSurface(mode_w, mode_h, drv->s->format);
 	}
 
+	if (sdl_palette_lock)
+		LOCK_PALETTE;
+	s_last_gamma_valid = false;
+	memset(last_gamma_red, 0, sizeof(last_gamma_red));
+	memset(last_gamma_green, 0, sizeof(last_gamma_green));
+	memset(last_gamma_blue, 0, sizeof(last_gamma_blue));
+	sdl3_gamma_lut_init_identity(&s_gamma_lut);
+	if (sdl_palette_lock)
+		UNLOCK_PALETTE;
+
 	if (sdl_update_video_mutex)
 		SDL_LockMutex(sdl_update_video_mutex);
+	s_last_presented_gamma_gen = 0;
+#ifdef SHEEPSHAVER
+	NSDisplayFullscreenSyncReset(&s_fullscreen_mode_sync);
+#endif
 #if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
 	s_seamless_mask.clear();
 	s_seamless_collect_buf.clear();

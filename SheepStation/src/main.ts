@@ -160,6 +160,14 @@ import {
   type ShutdownWatchView,
 } from "./shared/shutdown-stall.ts";
 import {
+  HangWatchTracker,
+  renderHangWatchNotice,
+} from "./shared/hang-watch.ts";
+import {
+  cpuSpeedLabel,
+  normalizeCpuSpeedPct,
+} from "./settings/cpu-speed.ts";
+import {
   DEFAULT_SYSTEM_DISK_GIB,
   FALLBACK_SYSTEM_DISK_GIB_CHOICES,
   acceptSystemDiskChoices,
@@ -440,6 +448,13 @@ async function refreshShutdownWatch(vmId: string): Promise<boolean> {
   if (watch === undefined) return false;
   const name = vms.find((vm) => vm.id === vmId)?.name ?? "This Mac";
   return shutdownStalls.update(vmId, name, watch, Date.now());
+}
+
+const hangWatches = new HangWatchTracker();
+
+function hangWatchNoticeFor(vm: VmProfile, placement: "console" | "library"): string {
+  if (!runningVmIds.has(vm.id) || sleepingVmIds.has(vm.id)) return "";
+  return renderHangWatchNotice(vm.id, hangWatches.view(vm.id, canRestartMac(vm)), placement);
 }
 /**
  * #2979: Macs whose last start was refused because the bounded boot-admission wait ran out, with
@@ -3016,6 +3031,7 @@ function renderLibrary(): string {
     ${previewNotice}
     ${vms.length === 0 && emulatorUnavailable ? "" : renderErrorBanner()}
     ${selected ? shutdownStallNoticeFor(selected.id, selected.name, "library") : ""}
+    ${selected ? hangWatchNoticeFor(selected, "library") : ""}
     <div class="cc-master-detail">
       <div class="cc-sidebar">
         <div class="cc-sidebar__header"><strong>Macs</strong><span class="library-count">${countLabel}<span class="ss-sr-only"> Macs</span></span></div>
@@ -4448,6 +4464,16 @@ async function handleSdl3ConsoleEvent(envelope: Sdl3ConsoleEventEnvelope): Promi
         triggerVmAction("suspend-to-disk", id);
       }
       break;
+    case "sleep_state":
+      if (hangWatches.setSleeping(id, event.sleeping) && currentView === "library" && selectedVmId === id) {
+        render();
+      }
+      break;
+    case "hang_state":
+      if (hangWatches.setHangState(id, event.hanging, event.reason) && currentView === "library" && selectedVmId === id) {
+        render();
+      }
+      break;
   }
 }
 
@@ -5063,6 +5089,7 @@ function bindEvents() {
           (document.getElementById("setting-screen-h") as HTMLInputElement).value,
         )],
         "setting-frameskip": ["frameskip", (v) => v],
+        "setting-cpuspeed": ["cpuspeed", (v) => String(normalizeCpuSpeedPct(v))],
         "setting-gfxaccel": ["gfxaccel", (v) => v],
         "setting-graphics-adapter": ["graphics_adapter", (v) => v],
         "setting-graphics-choice": ["graphics_choice_remembered", (v) => v === "remember" ? "true" : "false"],
@@ -5145,6 +5172,14 @@ function bindEvents() {
               appliedLive = true;
             } catch {
               // The persisted value remains valid for the next start if live RPC is unavailable.
+            }
+          } else if (isRunning && key === "cpuspeed") {
+            const pct = normalizeCpuSpeedPct(input.value);
+            try {
+              await invoke("rpc_set_cpu_speed", { id: selectedVmId, percent: pct });
+              appliedLive = true;
+            } catch (err) {
+              showToast(`Saved for next start, could not update CPU speed live: ${String(err)}`, "error", 5000);
             }
           } else if (isRunning && key === "printer_open_preview") {
             appliedLive = true;
@@ -5258,6 +5293,14 @@ function bindEvents() {
           (document.getElementById("setting-cpuclock-mhz") as HTMLInputElement | null)?.focus();
         }
       }
+    });
+  }
+
+  const cpuSpeedSlider = document.getElementById("setting-cpuspeed") as HTMLInputElement | null;
+  if (cpuSpeedSlider) {
+    cpuSpeedSlider.addEventListener("input", () => {
+      const label = document.getElementById("cpuspeed-value-label");
+      if (label) label.textContent = cpuSpeedLabel(normalizeCpuSpeedPct(cpuSpeedSlider.value));
     });
   }
 
@@ -6559,6 +6602,22 @@ async function handleAction(e: Event) {
     case "open-storage-recovery":
       if (id) await openMacSettings(id, "system-disk");
       break;
+
+    case "hang-wait": {
+      if (id && hangWatches.dismissForWait(id)) render();
+      break;
+    }
+
+    case "cpuspeed-preset": {
+      const raw = target?.dataset.cpuspeed;
+      if (!raw) break;
+      const slider = document.getElementById("setting-cpuspeed") as HTMLInputElement | null;
+      if (!slider) break;
+      slider.value = String(normalizeCpuSpeedPct(raw));
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+      slider.dispatchEvent(new Event("change", { bubbles: true }));
+      break;
+    }
 
     case "restart": {
       const restartVm = vms.find((vm) => vm.id === id);
@@ -8347,6 +8406,7 @@ const runningPoller = new RunningPoller({
       guestVmRuntimeStatusByVm.clear(id);
       launchQueueByVm.delete(id);
       shutdownStalls.clear(id);
+      hangWatches.clear(id);
       consoleFrontAppByVm.delete(id);
       sdl3HostAudioQuietByVm.delete(id);
       sdl3FullscreenByVm.delete(id);
@@ -9530,6 +9590,7 @@ async function init() {
   listen("vm-samepid-restarted", async (event) => {
     const payload = event.payload as { id?: string; runId?: number };
     if (payload?.id) {
+      hangWatches.clear(payload.id);
       toolsAfterInstall.clear(payload.id);
       invalidateMachineTypeStatus(payload.id);
       try {
@@ -9580,6 +9641,7 @@ async function init() {
     if (!targetId) return;
     if (event.payload?.sleeping) {
       sleepingVmIds.add(targetId);
+      hangWatches.setSleeping(targetId, true);
     } else {
       sleepingVmIds.delete(targetId);
     }

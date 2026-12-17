@@ -101,6 +101,10 @@ describe("what a running Mac lets you change", () => {
     expect(runningAvailability("shared-folder")).toBe("partly-live");
     expect(renderHardwarePage(mac(), true, "shared-folder", context())).toContain('data-action="add-extfs-root"');
     expect(runningAvailability("memory")).toBe("partly-live");
+    expect(runningAvailability("advanced")).toBe("partly-live");
+    const advancedRunning = renderHardwarePage(mac(), true, "advanced", context());
+    expect(advancedRunning).toContain('id="setting-cpuspeed"');
+    expect(advancedRunning).not.toMatch(/id="setting-cpuspeed"[^>]*disabled/);
   });
 
   it("distinguishes editable-but-not-yet-effective from cannot-change", () => {

@@ -48,6 +48,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "mouse_button_queue.h"
+#include "usb_pointer_convergence.h"
 
 /* ---- USB constants used below (kept local: this header has no USB stack) ---- */
 #define UHM_DESC_DEVICE          0x01
@@ -105,6 +106,9 @@ typedef struct {
 	uint64_t units_superseded; /* pending target correction replaced/retired */
 	uint64_t clamped_reports;  /* an axis exceeded the 8-bit field this poll */
 	struct NsPointerTrace *pointer_trace; /* optional observer; never touched by report generation */
+	int8_t   last_report_dx;   /* last motion deltas emitted by usb_hid_mouse_report */
+	int8_t   last_report_dy;
+	UsbPtrConvergence conv;
 } UsbHidMouse;
 
 /* ---------------------------------------------------------------------------
@@ -212,6 +216,7 @@ static inline void usb_hid_mouse_reset(UsbHidMouse *m)
 	memset(m, 0, sizeof(*m));
 	m->protocol = 1;            /* report protocol is the spec default */
 	mouse_button_queue_reset(&m->button_queue, 0);
+	usb_ptr_conv_reset(&m->conv, 0);
 }
 
 /* Accumulate host motion. Never drops: the accumulator is 32-bit and the report
@@ -323,6 +328,8 @@ static inline int usb_hid_mouse_report(UsbHidMouse *m, uint8_t *out, int out_max
 	m->dy -= sy;
 	m->wheel = 0;
 	m->last_buttons = report_buttons;
+	m->last_report_dx = (int8_t)sx;
+	m->last_report_dy = (int8_t)sy;
 	m->units_out += (uint64_t)((sx < 0 ? -sx : sx) + (sy < 0 ? -sy : sy));
 	m->reports_sent++;
 	return report_len;

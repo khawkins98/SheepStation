@@ -33,6 +33,7 @@ import {
 import { getPref, getPrefs } from "./prefs-cache.ts";
 import { releaseChord } from "../shared/release-chord.ts";
 import { guestVmChoice } from "./guest-vm-choice.ts";
+import { renderCpuSpeedControls } from "./cpu-speed.ts";
 import { renderCpuClockControls } from "./cpu-clock.ts";
 import { renderDiskTransferModeControls } from "./disk-transfer-mode.ts";
 import { renderSystemArchitectureGroup } from "./system-architecture.ts";
@@ -1280,6 +1281,7 @@ export function renderSettingsSectionContent(
       ${/* #2871: one choice of how Mac OS runs; manifest-owned, see settings/system-architecture.ts. */""}
       ${isNewWorld ? settingsEditorGroup("System architecture", renderSystemArchitectureGroup(vm, isRunning), "system-architecture") : ""}
       ${settingsEditorGroup("Processor", `
+        ${renderCpuSpeedControls(getPref("cpuspeed"))}
         <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="advanced-lock-note"' : ""}>
           ${renderCpuClockControls(getPref("cpuclock"), isRunning)}
         </fieldset>`, "advanced-cpu-clock")}

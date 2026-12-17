@@ -427,6 +427,8 @@ static inline bool ns_guest_clock_armed(){return false;}
 static inline bool ns_guest_clock_idle_relax_armed(){return false;}
 static inline void ns_guest_clock_idle_begin(uint64_t){}
 static inline void ns_guest_clock_idle_end(){}
+static inline void ns_cpu_pace_idle_begin(){}
+static inline void ns_cpu_pace_idle_end(){}
 extern "C" unsigned ns_m18_cpu_execute_depth(){return depth;}
 static void force_altivec_idle_service(){++idle_calls;}
 static void ns_m18_memsize_legacy_idle_rebase(){}

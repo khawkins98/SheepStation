@@ -178,6 +178,19 @@
 #endif
 #include "dev_usb_ohci.h"  // #281/#480: PCI OHCI host controller (NS_M18_DEV_USB)
 #include "../../../shared/include/usb_hid_mouse.h" // #416/#480: OHCI HID mouse
+/*
+ * Clean-room closed-loop USB pointer convergence and button-edge synchronization.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/devices.c & src/input.c, GPL-2.0-or-later):
+ *   - Bounded button-edge queue holding transitions until guest Mouse matches
+ *     edge target with <= 1 s stall timeout so clicks cannot deadlock;
+ *   - Empirical gain16 scaling, 27 ms poll-visibility wait, 34 ms idle-axis nudge,
+ *     and 1 ms step cadence replacing the +-1 px deadband freeze.
+ * Implemented independently over SheepStation's UsbHidMouse / OHCI region lock,
+ * leaving F5 relative capture, ADB hw_mouse_button_queue, and VNC trace intact.
+ */
 #include "../../../shared/include/usb_hid_gamepad.h" // L11a: OHCI HID gamepad on port 2
 #include "dev_pci_config.h" // #328: UniNorth PCI config-mechanism stub (NS_M18_PCI_SCAN)
 #include "dev_gmac.h"       // #2670: Apple UniNorth GMAC Ethernet (NS_NW_GMAC, default off)
@@ -200,6 +213,8 @@
 #include "dev_pmu.h"
 #include "vm_sleep.h"
 #include "vm_snapshot_runtime.h"
+#include "cpu_pace.h"
+#include "classic_watch.h"
 #if defined(__linux__) && defined(__aarch64__)
 #include <sys/personality.h>
 #endif
@@ -514,6 +529,8 @@ static void sighup_handler(int)
 extern "C" void ns_request_cpu_exec_return(void);
 #endif
 static void vm_sleep_abort_for_shutdown(void);
+static void ns_cpu_pace_wake_waiters(void);
+static void ns_cpu_pace_stop_thread(void);
 volatile sig_atomic_t g_ns_term_draining = 0;
 
 static ns_term_drain::Controller &ns_term_dump_drain_controller(void)
@@ -564,6 +581,7 @@ static void *ns_term_dump_drain(void *)
 		    vm_sleep_abort_for_shutdown();
 #if EMULATED_PPC
 		    ns_request_cpu_exec_return();
+		    ns_cpu_pace_wake_waiters();
 #endif
 	    },
 	    [](const ns_term_drain::Result &r) {
@@ -3401,6 +3419,7 @@ static void vm_sleep_cpu_park(void)
 		pthread_mutex_unlock(&vm_sleep_mtx);
 		return;
 	}
+	ns_classic_watch_reset("vm_sleep_enter");
 	const uint64_t suspend_cpu =
 	    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
 	GuestClockSuspendBegin(&g_gclk, gclk_wall_ns(), suspend_cpu, gclk_units());
@@ -3422,6 +3441,8 @@ static void vm_sleep_cpu_park(void)
 	const uint64_t resume_cpu =
 	    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
 	GuestClockSuspendEnd(&g_gclk, gclk_wall_ns(), resume_cpu, gclk_units());
+	ns_cpu_pace_vm_sleep_exit();
+	ns_classic_watch_reset("vm_sleep_exit");
 	PmuBacklightSetSleepBlackout(false);
 	audio_set_vm_sleep_quiet(false);
 	vm_sleep_resync_time_20c.store(true, std::memory_order_release);
@@ -3460,6 +3481,7 @@ static bool vm_sleep_set(bool sleeping, const char *reason, uint32_t timeout_ms)
 		pthread_mutex_unlock(&vm_sleep_mtx);
 
 		// Kick CPU out of tight blocks / OP_IDLE_TIME so it reaches check_spcflags().
+		ns_cpu_pace_wake_waiters();
 		TriggerInterrupt();
 		idle_resume();
 
@@ -3527,6 +3549,259 @@ static void vm_sleep_abort_for_shutdown(void)
 	pthread_cond_broadcast(&vm_sleep_state_cv);
 	pthread_mutex_unlock(&vm_sleep_mtx);
 	gclk_hb_request_stop();
+	ns_cpu_pace_wake_waiters();
+}
+
+/* ---- WB-2: 4 ms Duty-Cycle CPU Speed Governor (main_unix.cpp glue) ---- */
+static pthread_mutex_t g_cpu_pace_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cpu_pace_cv;
+static pthread_once_t g_cpu_pace_cv_once = PTHREAD_ONCE_INIT;
+static CpuPaceState g_cpu_pace_state = {};
+static std::atomic<int> g_cpu_pace_pct{100};
+static std::atomic<uint64_t> g_cpu_pace_wake_epoch{0};
+static bool g_cpu_pace_in_idle_wait = false;
+static bool g_cpu_pace_resting = false;
+static bool g_cpu_pace_thread_started = false;
+static bool g_cpu_pace_thread_quit = false;
+static pthread_t g_cpu_pace_thread;
+
+static void cpu_pace_init_cv_once(void)
+{
+#if defined(__APPLE__)
+	pthread_cond_init(&g_cpu_pace_cv, NULL);
+#else
+	pthread_condattr_t attr;
+	pthread_condattr_init(&attr);
+	pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+	pthread_cond_init(&g_cpu_pace_cv, &attr);
+	pthread_condattr_destroy(&attr);
+#endif
+}
+
+static uint64_t cpu_pace_monotonic_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void cpu_pace_cond_timedwait_ns(pthread_cond_t *cv, pthread_mutex_t *mtx, uint64_t rel_ns)
+{
+#if defined(__APPLE__)
+	struct timespec rel = {
+		(time_t)(rel_ns / 1000000000ull),
+		(long)(rel_ns % 1000000000ull),
+	};
+	pthread_cond_timedwait_relative_np(cv, mtx, &rel);
+#else
+	struct timespec abs_ts;
+	clock_gettime(CLOCK_MONOTONIC, &abs_ts);
+	const uint64_t total_ns = (uint64_t)abs_ts.tv_nsec + rel_ns;
+	abs_ts.tv_sec += (time_t)(total_ns / 1000000000ull);
+	abs_ts.tv_nsec = (long)(total_ns % 1000000000ull);
+	pthread_cond_timedwait(cv, mtx, &abs_ts);
+#endif
+}
+
+static void ns_cpu_pace_wake_waiters(void)
+{
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_wake_epoch.fetch_add(1, std::memory_order_release);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+static void *cpu_pace_thread_main(void *)
+{
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	while (!g_cpu_pace_thread_quit) {
+		const int pct = g_cpu_pace_pct.load(std::memory_order_acquire);
+		if (pct >= 100 || pct < 1 || g_cpu_pace_in_idle_wait || g_cpu_pace_resting ||
+		    ns_vm_sleep_is_active() || ns_vm_sleep_is_requested() || host_shutdown_requested) {
+			pthread_cond_wait(&g_cpu_pace_cv, &g_cpu_pace_mtx);
+			continue;
+		}
+		const uint64_t now_ns = cpu_pace_monotonic_ns();
+		if (g_cpu_pace_state.deadline_ns == 0 && g_cpu_pace_state.resume_ns == 0) {
+			g_cpu_pace_state.deadline_ns = now_ns + CPU_PACE_RUN_NS_PER_PCT * (uint64_t)pct;
+		}
+		if (g_cpu_pace_state.resume_ns != 0) {
+			cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, 4000000ull);
+			continue;
+		}
+		if (now_ns < g_cpu_pace_state.deadline_ns) {
+			const uint64_t wait_ns = g_cpu_pace_state.deadline_ns - now_ns;
+			cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, wait_ns);
+			continue;
+		}
+		pthread_mutex_unlock(&g_cpu_pace_mtx);
+		ns_cpu_pace_request_cpu_poll();
+		pthread_mutex_lock(&g_cpu_pace_mtx);
+		if (!g_cpu_pace_thread_quit && !g_cpu_pace_in_idle_wait && !g_cpu_pace_resting &&
+		    g_cpu_pace_pct.load(std::memory_order_acquire) < 100) {
+			cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, 2000000ull);
+		}
+	}
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+	return NULL;
+}
+
+static void ns_cpu_pace_ensure_thread_started_locked(void)
+{
+	if (g_cpu_pace_thread_started || g_cpu_pace_thread_quit)
+		return;
+	if (pthread_create(&g_cpu_pace_thread, NULL, cpu_pace_thread_main, NULL) == 0) {
+		g_cpu_pace_thread_started = true;
+	}
+}
+
+static void ns_cpu_pace_stop_thread(void)
+{
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	const bool was_started = g_cpu_pace_thread_started;
+	g_cpu_pace_thread_quit = true;
+	g_cpu_pace_wake_epoch.fetch_add(1, std::memory_order_release);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+	if (was_started) {
+		pthread_join(g_cpu_pace_thread, NULL);
+		pthread_mutex_lock(&g_cpu_pace_mtx);
+		g_cpu_pace_thread_started = false;
+		pthread_mutex_unlock(&g_cpu_pace_mtx);
+	}
+}
+
+static int ns_cpu_pace_resolve_startup_percent(bool prefs_ready)
+{
+	const char *env = getenv("NS_CPU_SPEED");
+	if (env && *env) {
+		int pct = 100;
+		if (!cpu_pace_parse_percent(env, &pct)) {
+			fprintf(stderr,
+			        "[CPU-PACE] REFUSED invalid NS_CPU_SPEED='%s' (expected integer 1..100)\n",
+			        env);
+			fflush(stderr);
+			exit(2);
+		}
+		return pct;
+	}
+	if (prefs_ready) {
+		const int32 pref_pct = PrefsFindInt32("cpuspeed");
+		if (pref_pct >= 1 && pref_pct <= 100)
+			return (int)pref_pct;
+		if (pref_pct != 0)
+			fprintf(stderr, "[CPU-PACE] invalid config cpuspeed %d; using 100 (valid 1..100)\n",
+			        (int)pref_pct);
+	}
+	return 100;
+}
+
+extern "C" void ns_cpu_pace_service_boundary(bool allow_sleep, bool terminal_unwind, bool vm_sleep_requested)
+{
+	const int pct = g_cpu_pace_pct.load(std::memory_order_acquire);
+	if (pct >= 100 || pct < 1)
+		return;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	for (;;) {
+		const int cur_pct = g_cpu_pace_pct.load(std::memory_order_acquire);
+		if (cur_pct >= 100 || cur_pct < 1 || !allow_sleep || terminal_unwind || vm_sleep_requested ||
+		    g_cpu_pace_in_idle_wait || g_cpu_pace_thread_quit || host_shutdown_requested ||
+		    ns_vm_sleep_is_requested()) {
+			g_cpu_pace_resting = false;
+			pthread_cond_broadcast(&g_cpu_pace_cv);
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+			return;
+		}
+		uint64_t rest_ns = 0;
+		const uint64_t now_ns = cpu_pace_monotonic_ns();
+		cpu_pace_step(&g_cpu_pace_state, cur_pct, now_ns, &rest_ns);
+		if (rest_ns == 0) {
+			g_cpu_pace_resting = false;
+			pthread_cond_broadcast(&g_cpu_pace_cv);
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+			return;
+		}
+		const uint64_t wake_epoch = g_cpu_pace_wake_epoch.load(std::memory_order_acquire);
+		g_cpu_pace_resting = true;
+		pthread_cond_broadcast(&g_cpu_pace_cv);
+		cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, rest_ns);
+		if (g_cpu_pace_wake_epoch.load(std::memory_order_acquire) != wake_epoch) {
+			cpu_pace_reset(&g_cpu_pace_state);
+			g_cpu_pace_resting = false;
+			pthread_cond_broadcast(&g_cpu_pace_cv);
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+			return;
+		}
+	}
+}
+
+extern "C" void ns_cpu_pace_idle_begin(void)
+{
+	if (g_cpu_pace_pct.load(std::memory_order_relaxed) >= 100 && !ns_cpu_pace_armed())
+		return;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_in_idle_wait = true;
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+extern "C" void ns_cpu_pace_idle_end(void)
+{
+	if (g_cpu_pace_pct.load(std::memory_order_relaxed) >= 100 && !ns_cpu_pace_armed())
+		return;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_in_idle_wait = false;
+	cpu_pace_reset(&g_cpu_pace_state);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+extern "C" void ns_cpu_pace_vm_sleep_exit(void)
+{
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_in_idle_wait = false;
+	g_cpu_pace_resting = false;
+	cpu_pace_reset(&g_cpu_pace_state);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+extern "C" bool ns_cpu_pace_set_percent(int percent)
+{
+	if (percent < 1 || percent > 100)
+		return false;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_pct.store(percent, std::memory_order_release);
+	cpu_pace_reset(&g_cpu_pace_state);
+	bool need_jit_flush = false;
+	if (percent < 100) {
+		if (__atomic_load_n(ns_cpu_pace_armed_word(), __ATOMIC_RELAXED) == 0) {
+			__atomic_store_n(ns_cpu_pace_armed_word(), 1, __ATOMIC_RELEASE);
+			need_jit_flush = true;
+		}
+		if (tick_thread_active)
+			ns_cpu_pace_ensure_thread_started_locked();
+	}
+	g_cpu_pace_wake_epoch.fetch_add(1, std::memory_order_release);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+	if (need_jit_flush)
+		ns_cpu_pace_arm_jit_flush_if_needed();
+	if (percent < 100)
+		ns_cpu_pace_request_cpu_poll();
+	return true;
+}
+
+extern "C" int ns_cpu_pace_get_percent(void)
+{
+	return g_cpu_pace_pct.load(std::memory_order_acquire);
 }
 
 static void vm_sleep_reset_for_restart(void)
@@ -4287,6 +4562,16 @@ static void VirtClockInitHost(bool prefs_ready)
 			ns_rtc_clock_init_from_env(paced);
 			TimerConfigureGuestClock(vclk_guest_now_usec, NULL, g_time_scale);
 			atexit(rtc_report_atexit);
+		}
+		{
+			const int pace_pct = ns_cpu_pace_resolve_startup_percent(prefs_ready);
+			g_cpu_pace_pct.store(pace_pct, std::memory_order_release);
+			if (pace_pct < 100) {
+				__atomic_store_n(ns_cpu_pace_armed_word(), 1, __ATOMIC_RELEASE);
+				fprintf(stderr, "[CPU-PACE] ARMED speed=%d%% (4 ms duty cycle; VirtClock unscaled)\n",
+				        pace_pct);
+				fflush(stderr);
+			}
 		}
 	}
 }
@@ -5405,6 +5690,9 @@ static void usb_host_mouse_select_fallback_locked(UsbHostMouseCall *call)
 	usb_mouse_selected = false;
 	usb_host_mouse_route.absolute_valid = false;
 	usb_host_mouse_route.guest_valid = false;
+	if (usb_hid_mouse.conv.reported_buttons != 0)
+		usb_hid_mouse_buttons(&usb_hid_mouse, 0);
+	usb_ptr_conv_reset(&usb_hid_mouse.conv, 0);
 	usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
 	if (usb_hid_mouse.pointer_trace)
 		ns_pointer_trace_invalidate(usb_hid_mouse.pointer_trace, NS_PTR_FALLBACK,
@@ -6575,6 +6863,10 @@ static void usb_host_mouse_locked(void *opaque)
 		r->relative = c->relative;
 		r->absolute_valid = false;
 		r->guest_valid = false;
+		r->buttons = 0;
+		if (usb_hid_mouse.conv.reported_buttons != 0)
+			usb_hid_mouse_buttons(&usb_hid_mouse, 0);
+		usb_ptr_conv_reset(&usb_hid_mouse.conv, 0);
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
 		newworld_machine.WakeUSBFrameTimerLocked();
 		return;
@@ -6587,7 +6879,37 @@ static void usb_host_mouse_locked(void *opaque)
 		if (c->down) r->buttons |= bit;
 		else         r->buttons &= (uint8_t)~bit;
 		const bool refreshed = usb_host_mouse_refresh_absolute(r);
-		usb_hid_mouse_buttons(&usb_hid_mouse, r->buttons);
+		if (!r->relative && r->absolute_valid && usb_hid_mouse.configured) {
+			if (r->buttons != before_buttons) {
+				const int target_x = usb_hid_mouse.conv.live_target_valid
+					? usb_hid_mouse.conv.live_target_x : r->absolute_x;
+				const int target_y = usb_hid_mouse.conv.live_target_valid
+					? usb_hid_mouse.conv.live_target_y : r->absolute_y;
+				const uint64_t now_ns = usb_ptr_conv_now_ns();
+				const bool was_empty = (usb_hid_mouse.conv.count == 0);
+				usb_ptr_conv_enqueue_button(&usb_hid_mouse.conv, target_x, target_y,
+				                            r->buttons, now_ns);
+				if (was_empty && r->guest_valid &&
+				    r->guest_x == target_x && r->guest_y == target_y) {
+					uint8_t btn = 0;
+					bool emit_btn = false, emit_mot = false, keep_awake = false;
+					int dx = 0, dy = 0;
+					usb_ptr_conv_step(&usb_hid_mouse.conv, true, r->guest_x, r->guest_y,
+					                  target_x, target_y, now_ns,
+					                  &dx, &dy, &emit_mot, &btn, &emit_btn, &keep_awake);
+					if (emit_btn) {
+						usb_hid_mouse_buttons(&usb_hid_mouse, btn);
+						if (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)
+							usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+					}
+				}
+				usb_ptr_conv_active_target(&usb_hid_mouse.conv, target_x, target_y,
+				                           &r->absolute_x, &r->absolute_y);
+			}
+		} else {
+			usb_hid_mouse_buttons(&usb_hid_mouse, r->buttons);
+			usb_hid_mouse.conv.reported_buttons = (uint8_t)(r->buttons & 7u);
+		}
 		/* Only a new device input may request USB resume. Replayed held states
 		 * must not wake an idle guest; permission and HCFS live in the device. */
 		if (r->buttons != before_buttons) UsbOhciHidMouseWakeup(&usb_ohci);
@@ -6625,9 +6947,16 @@ static void usb_host_mouse_locked(void *opaque)
 		const bool was_valid = r->absolute_valid;
 		const int prior_x = r->absolute_x;
 		const int prior_y = r->absolute_y;
-		const bool target_changed = !was_valid || c->x != prior_x || c->y != prior_y;
-		r->absolute_x = c->x;
-		r->absolute_y = c->y;
+		usb_hid_mouse.conv.live_target_x = c->x;
+		usb_hid_mouse.conv.live_target_y = c->y;
+		usb_hid_mouse.conv.live_target_valid = true;
+		int active_x = c->x;
+		int active_y = c->y;
+		if (usb_hid_mouse.configured)
+			usb_ptr_conv_active_target(&usb_hid_mouse.conv, c->x, c->y, &active_x, &active_y);
+		const bool target_changed = !was_valid || active_x != prior_x || active_y != prior_y;
+		r->absolute_x = active_x;
+		r->absolute_y = active_y;
 		r->absolute_valid = true;
 		if (target_changed) {
 			r->guest_valid = false;
@@ -13036,14 +13365,13 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	const bool z_format_valid = !z_active ||
 	    AtiRage128DecodeZState(z_sten_cntl, &z_func, NULL, &z_bytes, &z_mask);
 	const bool z_bounds_valid = !z_active || (z_format_valid &&
-	    AtiRage128ZSurfaceFits(z_offset, z_pitch_pixels, z_bytes, z_tiled,
-	                           render_width, render_height,
-	                           PCI_ATI_DISPLAY_APER_SIZE));
+	    AtiRage128ZSurfaceFitsScissor(z_offset, z_pitch_pixels, z_bytes, z_tiled,
+	                                  sc_left, sc_top, sc_right, sc_bottom,
+	                                  PCI_ATI_DISPLAY_APER_SIZE));
 	/* Admit Rage 128 16/24/32-bit Z (linear and tiled) with stencil disabled.
 	 * Reject reserved Z_PIX_WIDTH==3, stencil/unknown bits, and OOB Z before
 	 * any color or depth write. */
-	if (z_active && (!z_format_valid || z_pitch_pixels < render_width ||
-	                 !z_bounds_valid))
+	if (z_active && (!z_format_valid || !z_bounds_valid))
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_Z_STATE, reject_tuple,
 		                            z_pitch_pixels, z_func, z_active, z_tiled);
 
@@ -13104,20 +13432,16 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	const bool texture_descriptor_bad = texture_requested &&
 	    !texture_descriptor_valid;
 	const bool texture_address_bad = tex_enabled &&
-	    (tex_clamp_s != 0u || tex_clamp_t != 0u ||
-	     tex_cylindrical_s || tex_cylindrical_t);
+	    !AtiRage128TexAddressModeSupported(prim_tex_cntl);
+	const int tex_filter_kind = AtiRage128TexFilterDecode(prim_tex_cntl);
 	const bool texture_nearest_largest = tex_enabled &&
 		tex_min_filter == 0u && tex_mag_filter == 0u;
-	const bool texture_trilinear = tex_enabled &&
-		tex_min_filter == 5u && tex_mag_filter == 5u;
-	// Ps uses exact 0/0 for nearest sampling from the largest physical mip and
-	// exact 5/5 for the established trilinear path. Do not infer semantics for
-	// the remaining encodings: rejecting them keeps unsupported filtering visible.
-	const bool texture_filter_bad = tex_enabled &&
-		!texture_nearest_largest && !texture_trilinear;
+	const bool texture_bilinear_largest = tex_enabled && tex_filter_kind == 1;
+	const bool texture_filter_bad = tex_enabled && tex_filter_kind < 0;
 	const bool texture_combine_bad = tex_enabled &&
-	    prim_tex_combine != 0x0418d040u &&
-	    prim_tex_combine != 0x0418d043u;
+	    (!AtiRage128CombineSupported(prim_tex_combine) ||
+	     (AtiRage128CombineUsesConstantColor(prim_tex_combine) &&
+	      !constant_color_valid));
 	const unsigned texture_bad_count =
 	    (texture_descriptor_bad ? 1u : 0u) +
 	    (texture_address_bad ? 1u : 0u) +
@@ -13228,16 +13552,39 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 		const int64_t y0 = (int64_t)floorf(sy);
 		const float fx = sx - (float)x0;
 		const float fy = sy - (float)y0;
+		auto resolve_texel_coord64 = [](int64_t coord, uint32_t dim,
+		                                uint32_t clamp_mode) -> uint32_t {
+			if (dim == 0u)
+				return 0u;
+			if (clamp_mode == 2u) {
+				if (coord <= 0)
+					return 0u;
+				if (coord >= (int64_t)dim)
+					return dim - 1u;
+				return (uint32_t)coord;
+			}
+			if (clamp_mode == 1u) {
+				const int64_t period = (int64_t)dim * 2;
+				int64_t m = coord % period;
+				if (m < 0)
+					m += period;
+				return (uint32_t)(m < (int64_t)dim ? m : period - 1 - m);
+			}
+			int64_t w = coord % (int64_t)dim;
+			if (w < 0)
+				w += (int64_t)dim;
+			return (uint32_t)w;
+		};
 		uint32_t samples[2][2] = {};
 		for (unsigned dy = 0u; dy < 2u; ++dy) {
 			for (unsigned dx = 0u; dx < 2u; ++dx) {
-				int64_t wx = (x0 + dx) % (int64_t)width;
-				int64_t wy = (y0 + dy) % (int64_t)height;
-				if (wx < 0) wx += width;
-				if (wy < 0) wy += height;
+				const uint32_t wx = resolve_texel_coord64(
+				    x0 + (int64_t)dx, width, tex_clamp_s);
+				const uint32_t wy = resolve_texel_coord64(
+				    y0 + (int64_t)dy, height, tex_clamp_t);
 				uint64_t address = 0u;
 				if (!AtiRage128TextureByteAddress(encoded, pitch, texel_bytes,
-				        (uint32_t)wx, (uint32_t)wy, &address))
+				        wx, wy, &address))
 					return false;
 				if (address + texel_bytes > PCI_ATI_DISPLAY_APER_SIZE)
 					return false;
@@ -13302,9 +13649,27 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	                          bool *aperture_oob) -> bool {
 		if (aperture_oob != NULL)
 			*aperture_oob = false;
+		auto resolve_nearest_coord = [&](float coordinate, uint32_t dim,
+		                                 uint32_t clamp_mode,
+		                                 uint32_t *out) -> bool {
+			if (clamp_mode == 0u)
+				return AtiRage128NormalizedWrapTexel(
+				    coordinate, dim, 0u, false, out);
+			if (out == NULL || dim == 0u || (dim & (dim - 1u)) != 0u ||
+			    clamp_mode > 2u || !AtiRage128FloatFinite(coordinate) ||
+			    !(coordinate > -1048576.0f) || !(coordinate < 1048576.0f))
+				return false;
+			const double scaled = (double)coordinate * (double)dim;
+			int64_t cell = (int64_t)scaled;
+			if ((double)cell > scaled)
+				--cell;
+			*out = (uint32_t)AtiRage128TexelIndex(
+			    (int32_t)cell, dim, clamp_mode);
+			return true;
+		};
 		uint32_t x = 0u, y = 0u;
-		if (!AtiRage128NormalizedWrapTexel(u, width, 0u, false, &x) ||
-		    !AtiRage128NormalizedWrapTexel(v, height, 0u, false, &y))
+		if (!resolve_nearest_coord(u, width, tex_clamp_s, &x) ||
+		    !resolve_nearest_coord(v, height, tex_clamp_t, &y))
 			return false;
 		const uint32_t encoded = tex_offsets[offset_index];
 		uint64_t address = 0u;
@@ -13372,12 +13737,13 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	};
 
 	AtiRage128LargestMipSelection nearest_mip = {};
-	if (texture_nearest_largest &&
+	if ((texture_nearest_largest || texture_bilinear_largest) &&
 	    (!AtiRage128SelectLargestMip(tex_size_pitch, tex_offset_valid,
 	         &nearest_mip) ||
 	     (tex_offsets[nearest_mip.index] >> 30u) == 1u)) {
-		/* Filter 0/0 never consults lambda or a smaller map. Reject only when
-		 * its selected largest slot is absent or uses the unlicensed mode 1. */
+		/* Largest-map point (0/0) and bilinear (1/1, 2/2) never consult lambda
+		 * or a smaller map. Reject only when the selected largest slot is
+		 * absent or uses the unlicensed mode 1. */
 		return ati_pm4_prim_reject(
 		    ATI_PRIM_REJECT_TEXTURE_MODE, reject_tuple, nearest_mip.index,
 		    tex_offsets[nearest_mip.index], tex_size_pitch, tex_offset_valid,
@@ -13604,6 +13970,25 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 							if (raw_texel != 0u)
 								ati_nearest00_nonzero.fetch_add(1u, std::memory_order_relaxed);
 							texture_color = first;
+						} else if (texture_bilinear_largest) {
+							mip.first_index = mip.second_index = (uint8_t)nearest_mip.index;
+							mip.first_width = mip.second_width = (uint16_t)nearest_mip.width;
+							mip.first_height = mip.second_height = (uint16_t)nearest_mip.height;
+							mip.first_pitch = mip.second_pitch = (uint16_t)nearest_mip.pitch;
+							if ((tex_offsets[mip.first_index] >> 30u) == 1u)
+								return ati_pm4_prim_reject(
+								    ATI_PRIM_REJECT_TEXTURE_MODE, reject_tuple,
+								    mip.first_index, tex_offsets[mip.first_index],
+								    mip.first_width, mip.first_height,
+								    (sink_color_written ? 1u : 0u) |
+								        (sink_z_written ? 2u : 0u));
+							if (!sample_bilinear(mip.first_index, mip.first_width,
+							        mip.first_height, mip.first_pitch, u, v, &first,
+							        &raw_texel, capture_provenance)) {
+								ati_texture_sample_oob.fetch_add(1u, std::memory_order_relaxed);
+								continue;
+							}
+							texture_color = first;
 						} else {
 							float dudx = dsdx, dudy = dsdy, dvdx = dtdx, dvdy = dtdy;
 							if (!tex_perspective_disabled) {
@@ -13676,8 +14061,9 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 							continue;
 						texture_color = AtiRage128ApplyTextureAlphaState(
 						    scale_3d_cntl, texture_color);
-						if (!AtiRage128CombineTexture(prim_tex_combine,
-						        texture_color, fragment_color, &pixel_color))
+						if (!AtiRage128CombineTextureWithConstant(prim_tex_combine,
+						        texture_color, fragment_color,
+						        constant_color, &pixel_color))
 							continue;
 						sampled_texture_color = texture_color & 0x00ffffffu;
 						sampled_texture_rgba = texture_color;
@@ -14044,6 +14430,15 @@ static void ati_pm4_host_record_fallback(
 	    fallback_reason != ATI_PM4_HOST_FALLBACK_NONE)
 		ati_pm4_host_fallback_reasons[fallback_reason].fetch_add(
 		    1u, std::memory_order_relaxed);
+	if (fallback_reason == ATI_PM4_HOST_FALLBACK_SETUP) {
+		static std::atomic<uint32_t> setup_logs{0u};
+		const uint32_t n = setup_logs.fetch_add(1u, std::memory_order_relaxed);
+		if (n < 4u)
+			fprintf(stderr,
+			        "[ATI-SETUP-FALLBACK] n=%u valid=%u fpu_setup=%08x\n",
+			        n + 1u, request.fpu_setup_valid ? 1u : 0u,
+			        request.fpu_setup);
+	}
 	if (fallback_reason == ATI_PM4_HOST_FALLBACK_STATE) {
 		const uint32_t state_mask = AtiPM4HostUnsupportedStateMask(&request);
 		if (state_mask < ATI_PM4_HOST_STATE_COMBINATIONS && state_mask != 0u)
@@ -14091,6 +14486,19 @@ static bool ati_pm4_host_execute_deferred(
 	}
 	ati_pm4_host_record_fallback(request, fallback_reason);
 	ati_pm4_host_defer_cpu_fallback.fetch_add(1u, std::memory_order_relaxed);
+	AtiPM4HostFallbackReason cpu_reason = ATI_PM4_HOST_FALLBACK_NONE;
+	if (AtiPM4HostRenderCpuOracle(&request, &cpu_reason) ==
+	    ATI_PM4_HOST_RENDER_HANDLED) {
+		ati_prim_sink_entered.fetch_add(1u, std::memory_order_release);
+		bool expected = false;
+		if (ati_prim_sink_report_registered.compare_exchange_strong(
+		        expected, true, std::memory_order_relaxed))
+			atexit(ati_prim_sink_report);
+		pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+		AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+		pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+		return true;
+	}
 	return ati_pm4_prim32_cpu(NULL, request.format, request.control,
 	    request.vertex_words, request.vertex_word_count, request.context,
 	    request.context_valid, request.scale_3d_cntl, request.fpu_setup,
@@ -14875,13 +15283,7 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 			scale_3d_cntl = admitted;
 		}
 	}
-	if (ati_pm4_host_backend != ATI_PM4_HOST_BACKEND_CPU &&
-	    ati_apertures_on && fb_aperture_mapped) {
-		/* The lifecycle observer arms this before dispatch. A Metal-handled draw
-		 * has no CPU fragment census yet, so publish an honest empty record instead
-		 * of inheriting the preceding CPU draw's hashes and bounds. */
-		if (ati_prim_call_stats_active)
-			ati_prim_call_stats = AtiPrimCallStats();
+	if (ati_apertures_on && fb_aperture_mapped) {
 		AtiPM4HostRenderRequest request = {};
 		request.format = format;
 		request.control = control;
@@ -14909,6 +15311,30 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 		    std::memory_order_acquire);
 		request.framebuffer_height = ati_live_framebuffer_height.load(
 		    std::memory_order_acquire);
+		if (ati_pm4_host_backend == ATI_PM4_HOST_BACKEND_CPU) {
+			if (!ati_prim_call_stats_active) {
+				AtiPM4HostFallbackReason cpu_reason =
+				    ATI_PM4_HOST_FALLBACK_NONE;
+				if (AtiPM4HostRenderCpuOracle(&request, &cpu_reason) ==
+				    ATI_PM4_HOST_RENDER_HANDLED) {
+					ati_prim_sink_entered.fetch_add(
+					    1u, std::memory_order_release);
+					bool expected = false;
+					if (ati_prim_sink_report_registered.compare_exchange_strong(
+					        expected, true, std::memory_order_relaxed))
+						atexit(ati_prim_sink_report);
+					pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+					AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+					pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+					return true;
+				}
+			}
+		} else {
+		/* The lifecycle observer arms this before dispatch. A Metal-handled draw
+		 * has no CPU fragment census yet, so publish an honest empty record instead
+		 * of inheriting the preceding CPU draw's hashes and bounds. */
+		if (ati_prim_call_stats_active)
+			ati_prim_call_stats = AtiPrimCallStats();
 		if (ati_pm4_host_defer && !ati_pm4_host_defer_flushing) {
 			const AtiRage128ProbePrimFlushReason internal_flush =
 			    (AtiRage128ProbePrimFlushReason)(ATI_RAGE128_PRIM_FLUSH_REASONS + 1u);
@@ -14933,10 +15359,9 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 			}
 		}
 		std::vector<uint8_t> compare_before;
-		/* Compare only state the first Metal tranche claims to implement. Taking
-		 * the snapshot before dispatch lets the CPU oracle replay the identical
-		 * draw, and restoring it before that replay keeps diagnostic runs from
-		 * accidentally blessing a visually plausible but byte-divergent frame. */
+		/* Compare against the shared CPU oracle across all supported host
+		 * capabilities. Snapshotting before dispatch lets the CPU oracle replay
+		 * the identical draw and compare byte-for-byte. */
 		const uint32_t compare_state_mask =
 		    AtiPM4HostUnsupportedStateMask(&request);
 		const uint32_t compare_dst_datatype = context != NULL
@@ -14945,7 +15370,10 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 		const uint32_t compare_mag_filter = (prim_tex_cntl >> 4u) & 7u;
 		const bool compare_filter =
 		    (compare_min_filter == 0u && compare_mag_filter == 0u) ||
-		    (compare_min_filter == 5u && compare_mag_filter == 5u);
+		    (compare_min_filter == 1u && compare_mag_filter == 1u) ||
+		    (compare_min_filter == 2u && compare_mag_filter == 2u) ||
+		    (compare_min_filter == 5u &&
+		     (compare_mag_filter == 5u || compare_mag_filter == 1u));
 		const uint64_t compare_filter_completed = compare_min_filter == 5u
 		    ? ati_pm4_host_compare_trilinear.load(std::memory_order_relaxed)
 		    : ati_pm4_host_compare_nearest.load(std::memory_order_relaxed);
@@ -14969,14 +15397,11 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 				std::vector<uint8_t> compare_metal(
 				    request.vram, request.vram + request.vram_size);
 				memcpy(request.vram, compare_before.data(), request.vram_size);
-				const bool cpu_result = ati_pm4_prim32_cpu(
-				    opaque, format, control, vertex_words, copy_words, context,
-				    context_valid, scale_3d_cntl, fpu_setup, fpu_setup_valid,
-				    constant_color, constant_color_valid,
-				    mc_src1_cntl, mc_src1_cntl_valid,
-				    prim_tex_cntl, prim_tex_combine,
-				    tex_size_pitch, tex_offsets, tex_offset_valid,
-				    fog_table, fog_table_valid);
+				AtiPM4HostFallbackReason cpu_compare_reason =
+				    ATI_PM4_HOST_FALLBACK_NONE;
+				const bool cpu_result =
+				    AtiPM4HostRenderCpuOracle(&request, &cpu_compare_reason) ==
+				    ATI_PM4_HOST_RENDER_HANDLED;
 				size_t first_diff = request.vram_size;
 				uint64_t diff_bytes = 0u;
 				for (size_t address = 0u; address < request.vram_size; ++address) {
@@ -15025,9 +15450,24 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 						}
 					}
 				}
-				/* CPU output is deliberately authoritative in compare mode, including
-				 * its rejection result; this probe cannot manufacture guest progress. */
-				return cpu_result;
+				if (cpu_result) {
+					ati_prim_sink_entered.fetch_add(
+					    1u, std::memory_order_release);
+					bool expected = false;
+					if (ati_prim_sink_report_registered.compare_exchange_strong(
+					        expected, true, std::memory_order_relaxed))
+						atexit(ati_prim_sink_report);
+					pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+					AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+					pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+					return true;
+				}
+				return ati_pm4_prim32_cpu(opaque, format, control, vertex_words,
+				    copy_words, context, context_valid, scale_3d_cntl,
+				    fpu_setup, fpu_setup_valid, constant_color,
+				    constant_color_valid, mc_src1_cntl, mc_src1_cntl_valid,
+				    prim_tex_cntl, prim_tex_combine, tex_size_pitch,
+				    tex_offsets, tex_offset_valid, fog_table, fog_table_valid);
 			}
 			ati_prim_sink_entered.fetch_add(1u, std::memory_order_release);
 			bool expected = false;
@@ -15040,9 +15480,25 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 			return true;
 		}
 		/* The backend contract guarantees no guest VRAM write on fallback, so
-		 * Linux, unavailable Metal, and unsupported state all execute exactly once
-		 * through the established CPU oracle. */
+		 * Linux, unavailable Metal, and unsupported state fall back cleanly
+		 * to the shared CPU oracle, then the legacy staged CPU sink. */
 		ati_pm4_host_record_fallback(request, fallback_reason);
+		if (!ati_prim_call_stats_active) {
+			AtiPM4HostFallbackReason cpu_fb_reason = ATI_PM4_HOST_FALLBACK_NONE;
+			if (AtiPM4HostRenderCpuOracle(&request, &cpu_fb_reason) ==
+			    ATI_PM4_HOST_RENDER_HANDLED) {
+				ati_prim_sink_entered.fetch_add(1u, std::memory_order_release);
+				bool expected = false;
+				if (ati_prim_sink_report_registered.compare_exchange_strong(
+				        expected, true, std::memory_order_relaxed))
+					atexit(ati_prim_sink_report);
+				pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+				AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+				pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+				return true;
+			}
+		}
+		}
 	}
 	return ati_pm4_prim32_cpu(opaque, format, control, vertex_words, copy_words,
 	                         context, context_valid, scale_3d_cntl,
@@ -17014,6 +17470,44 @@ static void usb_hid_claim_watchdog_locked(uint32_t elapsed_ms)
 	              "pointer will stay dead -- use mousebus=auto or adb on this volume.");
 }
 
+static void usb_host_mouse_converge_locked(UsbHostMouseRoute *r)
+{
+	if (r->relative || !r->absolute_valid || !usb_hid_mouse.configured)
+		return;
+	const int live_x = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_x : r->absolute_x;
+	const int live_y = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_y : r->absolute_y;
+	const uint64_t now_ns = usb_ptr_conv_now_ns();
+	int dx = 0, dy = 0;
+	uint8_t buttons = 0;
+	bool emit_motion = false, emit_buttons = false, keep_awake = false;
+	usb_ptr_conv_step(&usb_hid_mouse.conv,
+	                  r->guest_valid, r->guest_x, r->guest_y,
+	                  live_x, live_y, now_ns,
+	                  &dx, &dy, &emit_motion,
+	                  &buttons, &emit_buttons, &keep_awake);
+	usb_ptr_conv_active_target(&usb_hid_mouse.conv, live_x, live_y,
+	                           &r->absolute_x, &r->absolute_y);
+	if (emit_buttons) {
+		const uint8_t prev = usb_hid_mouse.buttons;
+		usb_hid_mouse_buttons(&usb_hid_mouse, buttons);
+		if (buttons != prev)
+			UsbOhciHidMouseWakeup(&usb_ohci);
+	}
+	const bool btn_pending =
+		mouse_button_queue_pending(&usb_hid_mouse.button_queue, usb_hid_mouse.last_buttons);
+	if (emit_motion && !emit_buttons && !btn_pending) {
+		if (usb_hid_mouse.dx != dx || usb_hid_mouse.dy != dy)
+			usb_hid_mouse_replace_motion(&usb_hid_mouse, dx, dy);
+	} else if ((emit_buttons || btn_pending || r->guest_valid) &&
+	           (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)) {
+		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+	}
+	if (keep_awake || btn_pending)
+		newworld_machine.WakeUSBFrameTimerLocked();
+}
+
 static void usb_frame_prepare(void *opaque)
 {
 	const uint32_t elapsed_ms = newworld_machine.usb_frame_elapsed_ms();
@@ -17032,6 +17526,7 @@ static void usb_frame_prepare(void *opaque)
 	 * guest cursor observation, emit one authentic HID report, then retire any
 	 * clamped tail and wait for RawMouse to show what Mac OS actually did. */
 	usb_host_mouse_refresh_absolute(&usb_host_mouse_route);
+	usb_host_mouse_converge_locked(&usb_host_mouse_route);
 
 	/* CAPTURED/relative mode gets its own guest-cursor observation here, because
 	 * refresh_absolute above returns early when relative and would otherwise
@@ -17070,8 +17565,17 @@ static void usb_frame_complete(void *opaque, bool report_sent)
 {
 	(void)opaque;
 	if (!usb_host_mouse_route.relative && usb_host_mouse_route.absolute_valid &&
-	    report_sent)
+	    report_sent) {
+		if (usb_hid_mouse.configured &&
+		    usb_hid_mouse.reports_sent != usb_hid_mouse.conv.last_reports_sent) {
+			usb_hid_mouse.conv.last_reports_sent = usb_hid_mouse.reports_sent;
+			usb_ptr_conv_on_report_sent(&usb_hid_mouse.conv,
+			                            usb_hid_mouse.last_report_dx,
+			                            usb_hid_mouse.last_report_dy,
+			                            usb_ptr_conv_now_ns());
+		}
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+	}
 }
 
 static void ati_vblank_quiesce_locked(void *opaque)
@@ -17593,6 +18097,8 @@ static bool ns_newworld_reset_machine()
 	 * host interrupt latch. */
 	__atomic_store_n(&InterruptFlags, 0u, __ATOMIC_RELEASE);
 	vm_sleep_reset_for_restart();
+	ns_cpu_pace_vm_sleep_exit();
+	ns_classic_watch_reset("restart");
 #if defined(__APPLE__) && defined(__MACH__) && defined(__aarch64__)
 	if (!ns_s1_reset_boot()) {
 		fprintf(stderr, "[RESTART] FATAL: could not restore the firmware memory view\n");
@@ -19578,6 +20084,12 @@ static bool snapshot_start_post_restore_runtime(void)
 		if (!tick_thread_active)
 			return false;
 	}
+	if (g_cpu_pace_pct.load(std::memory_order_acquire) < 100) {
+		pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+		pthread_mutex_lock(&g_cpu_pace_mtx);
+		ns_cpu_pace_ensure_thread_started_locked();
+		pthread_mutex_unlock(&g_cpu_pace_mtx);
+	}
 	if (!nvram_thread_active) {
 		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
 		nvram_thread_cancel = false;
@@ -19770,6 +20282,7 @@ int main(int argc, char **argv)
 	/* #3599: fail closed on an invalid NS_CPU_MODEL before initializing SDL/VM/prefs;
 	 * get_system_info() emits the [CPU-MODEL] startup receipt once PVR is final. */
 	(void)ns_resolve_cpu_model_or_exit();
+	(void)ns_cpu_pace_resolve_startup_percent(false);
 	if (MachineEnvFlag("NS_TERM_DUMP") || ns_nvram::native_wire_enabled()) {
 		(void)ns_term_dump_drain_controller();
 		sigset_t set;
@@ -22368,6 +22881,12 @@ int main(int argc, char **argv)
 		atexit(tick_health_atexit);
 		tick_thread_active = (pthread_create(&tick_thread, NULL, tick_func, NULL) == 0);
 		D(bug("Tick thread installed (%ld)\n", tick_thread));
+		if (g_cpu_pace_pct.load(std::memory_order_acquire) < 100) {
+			pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+			pthread_mutex_lock(&g_cpu_pace_mtx);
+			ns_cpu_pace_ensure_thread_started_locked();
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+		}
 
 		// Start NVRAM watchdog thread
 		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
@@ -22485,6 +23004,7 @@ static void Quit(void)
 	// C2.0: clean up RPC server
 	ns_rpc_exit_server();
 	vm_sleep_abort_for_shutdown();
+	ns_cpu_pace_stop_thread();
 
 	/* Device timers can DMA into guest RAM (notably the OHCI frame tick).  The
 	 * historical atexit-only stop ran after Quit() had released RAM, leaving a
@@ -23043,6 +23563,7 @@ void RequestHostForceQuit(void)
 	fprintf(stderr,
 	        "[HOST-QUIT] force request published; waiting for CPU unwind\n");
 	ns_request_cpu_exec_return();
+	ns_cpu_pace_wake_waiters();
 #else
 	/* Native PPC has no cross-thread CPU-return primitive. The assembly quit
 	 * trampoline is NOT one: it loads the emulation thread's return procedure into the

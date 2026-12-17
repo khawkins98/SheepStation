@@ -44,7 +44,7 @@ assert "i + 2u < vertex_count" in prim
 assert "ati_live_framebuffer_width.load" in prim
 assert "ati_live_framebuffer_height.load" in prim
 assert "sc_right >= dst_pitch_pixels" in prim
-assert "z_pitch_pixels < render_width" in prim
+assert "AtiRage128ZSurfaceFitsScissor" in prim and "z_pitch_pixels < render_width" in HEADER
 assert "ATI_RAGE128_TEX_CNTL_TEX_ALPHA_CUTOUT" in prim
 assert "AtiRage128AlphaCompare" in prim
 assert "AtiRage128LookupFogTable" in prim
@@ -99,10 +99,10 @@ assert "encoded_offset & 0x03ffffffu" in HEADER
 assert "sample_bilinear(mip.first_index" in prim
 assert "sample_bilinear(mip.second_index" in prim
 assert "AtiRage128LerpRGBA(first, second, mip.blend)" in prim
-assert "AtiRage128CombineTexture(prim_tex_combine" in prim
-assert "prim_tex_combine != 0x0418d043u" in prim
+assert "AtiRage128CombineTextureWithConstant(prim_tex_combine" in prim
+assert "AtiRage128CombineSupported(prim_tex_combine)" in prim and "0x0418d043u" in HEADER
 assert "tex_min_filter == 0u && tex_mag_filter == 0u" in prim
-assert "tex_min_filter == 5u && tex_mag_filter == 5u" in prim
+assert "AtiRage128TexFilterDecode(prim_tex_cntl)" in prim and "min_filter == 5u && mag_filter == 5u" in HEADER
 assert "sample_nearest" in prim
 assert "AtiRage128SelectLargestMip" in prim
 assert "tap < first_provenance.tap_count" in prim
@@ -130,7 +130,7 @@ assert "AtiRage128ResolveTextureCoordinate(interpolated_s" in prim
 assert "AtiRage128ResolveTextureCoordinate(interpolated_t" in prim
 assert "l0 * (v0.u * v0.rhw)" not in prim
 assert "tex_perspective_disabled" in prim
-assert "tex_clamp_s != 0u || tex_clamp_t != 0u" in prim
+assert "AtiRage128TexAddressModeSupported(prim_tex_cntl)" in prim and "AtiRage128TexAddressModeSupported" in HEADER
 assert "[ATI-TEX-SAMPLE]" in prim
 assert "texture_draw <= 16u" in prim
 assert "ATI_TEXTURE_UPLOAD_HISTORY_CAP = 1024u" in MAIN
@@ -281,7 +281,7 @@ assert "AtiRage128PrimSinkBegin" not in prim_sink
 assert HEADER.count("ledger->calls++") == 2
 assert prim_sink.index("texture_address_bad ? ATI_PRIM_TEXTURE_REJECT_ADDRESS_MODE") < \
 	prim_sink.index("texture_filter_bad && texture_combine_bad")
-assert "!texture_nearest_largest && !texture_trilinear" in prim_sink
+assert "AtiRage128TexFilterDecode(prim_tex_cntl)" in prim_sink and "tex_filter_kind < 0" in prim_sink
 assert "tex_min_filter == 0u && tex_mag_filter == 0u" in prim_sink
 
 # Synthetic truth table for the source-gated classifier: every texture family

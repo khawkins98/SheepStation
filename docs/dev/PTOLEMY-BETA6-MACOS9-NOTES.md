@@ -19,7 +19,7 @@ SheepStation device contracts without local guest traces and A/B evidence.
 | **ATI OpenGL idle-poll timing** | ATI's Mac OS 9 OpenGL renderer polls up to 100× at 1 ms intervals waiting for 2D and 3D engines to report idle/clean before pixel readback (`glReadPixels`). Reporting idle state promptly avoids 100 ms per-frame stalls. | Actionable check for SheepStation's Rage128Ps PM4 Metal submission queue (`SheepShaver/src/machine/`): any ATI OpenGL readback workload should be inspected for engine-idle status polling before blaming Metal latency. |
 | **RAVE `1/W` perspective & Glide bulk LFB** | ATI RAVE sends screen-space vertices with `1/W`; interpolating `S,T` with `1/W` fixes perspective swimming. 3dfx Voodoo 5 Glide 16-bit linear framebuffer writes go into guest-owned RAM flushed in bulk rather than trapping per word. | Standard hardware-accurate rendering and MMIO trap-amortization lessons applicable to any future PM4 / 3D driver study. |
 | **Timing & Tools extension** | Dedicated ticker thread wakes vCPUs for timer deadlines (`architecture.md`). `Ptolemy Tools Classic` (Mac OS 9 Extension) provides bidirectional clipboard, host file transfer, and orderly shutdown. | Parallels SheepStation's guest-tools / clipboard / `NS_UI_AUTH` / orderly-shutdown boundaries while keeping SheepStation's host-gated verification invariants. |
-| **FFT benchmark context** | `v1.0-beta6` README calls out `vecLib` FFT throughput as a known bottleneck relative to Geekbench 2. | Already tracked in SheepStation via the native `bench_fft` gate (`SheepShaver/jit-test/bench_fft.c`, `#87`). |
+| **FFT benchmark context** | `v1.0-beta6` README calls out `vecLib` FFT throughput as a known bottleneck relative to Geekbench 2. | Already tracked in SheepStation via the native `bench-vmx-fft` gate (`SheepShaver/jit-test/bench-vmx-fft.py`, `#87`). |
 
 ## 2. August 2026 Related-Project Roundup Verification
 
@@ -46,3 +46,12 @@ Re-checked against `origin/main` (`docs/UPSTREAM-LINEAGE-SYNC.md`) to verify no 
      `#889`/`#896`/`#897`): verified against QEMU 11.0.2 (`750` oracle) including
      `fpscr_mtfsf_field0`, `fpscr_mtfsb_protected`, `fpscr_exc_enable_fex`, `fpscr_exc_ve_valid`,
      and `fpscr_exc_mcrfs_recompute`.
+
+## 3. Ptolemy 1.0 (v1.0-gold) Addendum (2026-12-17)
+
+Re-checked against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/ptolemy/commit/0f2112f4686204bd01d5a381d0adaee706b013ab) (`0f2112f4`, released `2026-12-14`, `GPL-2.0-or-later`; zero Ptolemy source imported):
+
+1. **Quiet CINEBENCH 2003 A/B resolution (`a8a2f4ea` vs `5722f765`):**
+   An earlier contended check had shown `5722f765` lower (`182..226` / `313 CB-CPU`) under `load1 = 9..82`. A quiet (`load5 < 2.5`) 3-round interleaved measurement (`SheepShaver/e2e/run_cinebench_ab.py`, exclusive lock) measured `a8a2f4ea` (`348, 346, 328 CB-CPU`, `79.642 s` median wall), `5722f765` `NS_UI_AUTH=0` (`344, 331, 345 CB-CPU`, `79.609 s` median wall), and `5722f765` `NS_UI_AUTH=1` (`348, 343, 345 CB-CPU`, `79.557 s` median wall) with `9/9` identical 3D castle crop SHA-256 (`max_abs_diff = 0`) and `[JIT-FASTPATH] state=LIVE`. See [`BENCHMARKS.md`](../BENCHMARKS.md#ptolemy-10-v10-gold-and-quiet-cinebench-2003-re-verification-2026-12-17).
+2. **`#2524` (`Big System Morsels`) installer cross-check:**
+   Ptolemy `v1.0-gold` also reproduces the Mac OS 9.2.2 Universal installer `#2524` abort (`0/2` unpaced, `1/3` at `PT_CPU_SPEED=25`, `1/4` CD-paced) with `0` ATA/SCSI errors, matching SheepStation's PIO and MWDMA failure signatures. Full QEMU `mac99` + SheepStation + Ptolemy witness comparison is recorded in [`ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md).

@@ -20132,6 +20132,8 @@ static bool ns_test_jit_guest_codegen(sheepshaver_cpu *cpu, uint8 *test_ram,
  * page_end-4 so its second instruction lies on the next page, then invalidates
  * only that interior word.  It exercises both compile-time chaining and later
  * runtime back-patching against real generated AArch64 code. */
+extern "C" const volatile uint64_t *ns_dispatch_observe_mask_addr(void);
+
 static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
 	uint8 *test_ram, size_t test_ram_size)
 {
@@ -20795,6 +20797,234 @@ static bool ns_test_jit_chain_invalidation(sheepshaver_cpu *cpu,
         ppc_jit_aarch64_flush();ppc_jit_aarch64_set_rom_range(0,0,NULL);
         fprintf(stderr,"[JIT-RETRY-LINE-SELFTEST] PASS opt=%u native=1 overlap=1 chain=1 replacement=1 overflow=1 flush=1\n",opt);
     }
+
+	/*
+	 * Clean-room JIT SMC edge matrix, IRQ-sleep jump-cache check, and crash-resilient
+	 * guest-testbench pre-commit journal (WA-5).
+	 *
+	 * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+	 * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+	 * guest/antiochus/cpu/smc.py, tests/jit-irq-flush.c, guest/antiochus/os9/main.c,
+	 * GPL-2.0-or-later):
+	 *   - Immediate post-IRQ-flush jump-cache zeroing check on first re-entry.
+	 */
+	{
+		const uint32 rom_base = 0x50000000u;
+		const uint32 rom_sz = 0x00400000u;
+		uint8 *rom = (uint8 *)calloc(1, rom_sz);
+		if (!rom) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=oom\n");
+			return false;
+		}
+		auto put_rom = [rom, rom_base](uint32 pc, uint32 word) {
+			uint8 *p = rom + (pc - rom_base);
+			p[0] = (uint8)(word >> 24);
+			p[1] = (uint8)(word >> 16);
+			p[2] = (uint8)(word >> 8);
+			p[3] = (uint8)word;
+		};
+
+		const uint32 rom_tgt = rom_base + 0x00200000u;
+		const uint32 rom_w = rom_tgt + 0x100u;
+		const uint32 ram_src = RAMBase + 0x7000u;
+		const uint32 ram_tgt = RAMBase + 0x7100u;
+		const uint32 ram_w = RAMBase + 0x7300u;
+		const uint32 ram_call = RAMBase + 0x7200u;
+		const char *fc_env = getenv("NS_JIT_BLOCK_FRONT_CACHE");
+		const bool front_on = !fc_env || strcmp(fc_env, "0") != 0;
+
+		/* Clear forced diagnostic observer mask and arm physical (IR=0) XLATE + ROM aperture
+		 * so both g_direct_rom and s_jit_bc_front_flat_block (IR=0 RAM indirect blr) are live;
+		 * restore all globals on every return path. */
+		volatile uint64_t *obs_mask = const_cast<volatile uint64_t *>(ns_dispatch_observe_mask_addr());
+		const uint64_t saved_obs_mask = *obs_mask;
+		const uint32 saved_armed = ns_xlate_armed;
+		const uint32 saved_req = ns_xlate_requested;
+		const uint32 saved_ap_base = ns_xlate_rom_area_base;
+		const uint32 saved_ap_size = ns_xlate_rom_area_size;
+		auto *irq_regs = static_cast<powerpc_registers *>(cpu->regs_for_jit());
+		const uint32 saved_msr = irq_regs->msr;
+		*obs_mask = 0;
+		ns_xlate_armed = 1;
+		ns_xlate_requested = 1;
+		ns_xlate_rom_area_base = rom_base;
+		ns_xlate_rom_area_size = rom_sz;
+		cpu->set_msr_for_test(saved_msr & ~0x20u); /* MSR[IR] = 0 */
+		auto cleanup = [cpu, rom, obs_mask, saved_obs_mask, saved_armed, saved_req,
+		                saved_ap_base, saved_ap_size, saved_msr]() {
+			ppc_jit_aarch64_set_rom_range(0, 0, NULL);
+			ns_xlate_armed = saved_armed;
+			ns_xlate_requested = saved_req;
+			ns_xlate_rom_area_base = saved_ap_base;
+			ns_xlate_rom_area_size = saved_ap_size;
+			cpu->set_msr_for_test(saved_msr);
+			*obs_mask = saved_obs_mask;
+			ppc_jit_aarch64_flush();
+			free(rom);
+		};
+		auto kcompile = [test_ram, &compile_block](uint32 pc, ppc_jit_block *block) {
+			const uint32 k0 = pc & 0xfffff000u;
+			ppc_jit_aarch64_xlate_prepare(pc, k0, test_ram + (k0 - RAMBase));
+			const bool ok = compile_block(pc, block);
+			ppc_jit_aarch64_xlate_done(pc, k0);
+			return ok;
+		};
+
+		ppc_jit_aarch64_flush();
+		ppc_jit_aarch64_set_rom_range(rom_base, rom_sz, rom);
+		put_word(0x7000u, 0x4e800020u); /* blr (indirect lookup for ROM target) */
+		put_rom(rom_tgt + 0u, 0x38600011u); /* li r3, 0x11 */
+		put_rom(rom_tgt + 4u, 0x48000000u | ((rom_w - (rom_tgt + 4u)) & 0x03fffffcu));
+		put_word(0x7100u, 0x38600033u); /* li r3, 0x33 */
+		put_word(0x7104u, 0x48000000u | ((ram_w - ram_tgt - 4u) & 0x03fffffcu));
+		put_word(0x7200u, 0x4e800020u); /* blr (indirect lookup for RAM target) */
+
+		ppc_jit_block rom_tgt_blk = {}, ram_src_blk = {};
+		ppc_jit_block ram_tgt_blk = {}, ram_call_blk = {};
+		if (!compile_block(rom_tgt, &rom_tgt_blk) ||
+		    !kcompile(ram_tgt, &ram_tgt_blk) ||
+		    !kcompile(ram_src, &ram_src_blk) ||
+		    !kcompile(ram_call, &ram_call_blk)) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=compile\n");
+			cleanup();
+			return false;
+		}
+
+		/* Warm g_direct_rom and s_jit_bc_front_flat_block via real indirect blr probes. */
+		cpu->reset_spcflags_for_test();
+		reset_state(ram_src, rom_tgt);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)ram_src_blk.code, cpu->regs_for_jit());
+		if (reg32(powerpc_registers::PC) != rom_w || reg32(powerpc_registers::GPR(3)) != 0x11u) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=warm-rom pc=%08x r3=%08x\n",
+			        reg32(powerpc_registers::PC), reg32(powerpc_registers::GPR(3)));
+			cleanup();
+			return false;
+		}
+
+		cpu->reset_spcflags_for_test();
+		reset_state(ram_call, ram_tgt);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)ram_call_blk.code, cpu->regs_for_jit());
+		if (front_on) {
+			if (reg32(powerpc_registers::PC) != ram_w ||
+			    reg32(powerpc_registers::GPR(3)) != 0x33u ||
+			    ppc_jit_aarch64_lookup_fast(ram_tgt) == NULL) {
+				fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=warm-ram pc=%08x r3=%08x fast=%p\n",
+				        reg32(powerpc_registers::PC), reg32(powerpc_registers::GPR(3)),
+				        (void *)ppc_jit_aarch64_lookup_fast(ram_tgt));
+				cleanup();
+				return false;
+			}
+		} else if (reg32(powerpc_registers::PC) != ram_tgt ||
+		           ppc_jit_aarch64_lookup_fast(ram_tgt) == NULL) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=warm-ram-frontoff pc=%08x fast=%p\n",
+			        reg32(powerpc_registers::PC), (void *)ppc_jit_aarch64_lookup_fast(ram_tgt));
+			cleanup();
+			return false;
+		}
+
+		/* Mutate both targets in-place (no icbi) and flush inside a nested IRQ scope. */
+		put_rom(rom_tgt + 0u, 0x38600022u); /* li r3, 0x22 */
+		put_word(0x7100u, 0x38600044u);     /* li r3, 0x44 */
+		int nested_depth = 0;
+		cpu->test_run_at_depth(1, [&]() {
+			cpu->test_run_at_depth(2, [&]() {
+				nested_depth = cpu->current_execute_depth();
+				ppc_jit_aarch64_flush();
+				cpu->invalidate_cache();
+			});
+		});
+
+		/* Immediately after IRQ return (before any recompile): block & front lookups must be zeroed. */
+		if (nested_depth != 2 ||
+		    ppc_jit_aarch64_has_block(rom_tgt) ||
+		    ppc_jit_aarch64_has_block(ram_tgt) ||
+		    ppc_jit_aarch64_has_block(ram_src) ||
+		    ppc_jit_aarch64_has_block(ram_call) ||
+		    ppc_jit_aarch64_lookup_fast(rom_tgt) != NULL ||
+		    ppc_jit_aarch64_lookup_fast(ram_tgt) != NULL ||
+		    ppc_jit_aarch64_lookup_fast(ram_call) != NULL) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=not-zeroed depth=%d\n",
+			        nested_depth);
+			cleanup();
+			return false;
+		}
+
+		/* Recompile ONLY callers (ram_src, ram_call); targets remain uncompiled so both indirect
+		 * jump-caches (g_direct_rom and s_jit_bc_front_flat_block) MUST miss (no stale 0x11/0x33). */
+		if (!kcompile(ram_src, &ram_src_blk) ||
+		    !kcompile(ram_call, &ram_call_blk)) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=recompile-callers\n");
+			cleanup();
+			return false;
+		}
+		cpu->reset_spcflags_for_test();
+		reset_state(ram_src, rom_tgt);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)ram_src_blk.code, cpu->regs_for_jit());
+		if (reg32(powerpc_registers::PC) != rom_tgt || reg32(powerpc_registers::GPR(3)) != 0u) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=stale-rom-jc pc=%08x r3=%08x\n",
+			        reg32(powerpc_registers::PC), reg32(powerpc_registers::GPR(3)));
+			cleanup();
+			return false;
+		}
+		cpu->reset_spcflags_for_test();
+		reset_state(ram_call, ram_tgt);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)ram_call_blk.code, cpu->regs_for_jit());
+		if (reg32(powerpc_registers::PC) != ram_tgt || reg32(powerpc_registers::GPR(3)) != 0u) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=stale-ram-jc pc=%08x r3=%08x\n",
+			        reg32(powerpc_registers::PC), reg32(powerpc_registers::GPR(3)));
+			cleanup();
+			return false;
+		}
+
+		/* Recompile fresh targets (0x22 / 0x44) and callers cleanly; verify first post-IRQ indirect
+		 * blr execution hits both fresh targets rather than stale pre-flush code. */
+		if (!compile_block(rom_tgt, &rom_tgt_blk) ||
+		    !kcompile(ram_tgt, &ram_tgt_blk) ||
+		    !kcompile(ram_src, &ram_src_blk) ||
+		    !kcompile(ram_call, &ram_call_blk)) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=recompile-fresh\n");
+			cleanup();
+			return false;
+		}
+		cpu->reset_spcflags_for_test();
+		reset_state(ram_src, rom_tgt);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)ram_src_blk.code, cpu->regs_for_jit());
+		if (reg32(powerpc_registers::PC) != rom_w || reg32(powerpc_registers::GPR(3)) != 0x22u) {
+			fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=fresh-rom pc=%08x r3=%08x\n",
+			        reg32(powerpc_registers::PC), reg32(powerpc_registers::GPR(3)));
+			cleanup();
+			return false;
+		}
+
+		cpu->reset_spcflags_for_test();
+		reset_state(ram_call, ram_tgt);
+		ppc_jit_invoke((ppc_jit_entry_fn)(void *)ram_call_blk.code, cpu->regs_for_jit());
+		if (front_on) {
+			if (reg32(powerpc_registers::PC) != ram_w || reg32(powerpc_registers::GPR(3)) != 0x44u) {
+				fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=fresh-ram pc=%08x r3=%08x\n",
+				        reg32(powerpc_registers::PC), reg32(powerpc_registers::GPR(3)));
+				cleanup();
+				return false;
+			}
+		} else {
+			if (reg32(powerpc_registers::PC) != ram_tgt) {
+				fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=fresh-ram-frontoff-miss pc=%08x\n",
+				        reg32(powerpc_registers::PC));
+				cleanup();
+				return false;
+			}
+			ppc_jit_invoke((ppc_jit_entry_fn)(void *)ram_tgt_blk.code, cpu->regs_for_jit());
+			if (reg32(powerpc_registers::PC) != ram_w || reg32(powerpc_registers::GPR(3)) != 0x44u) {
+				fprintf(stderr, "[JIT-CHAIN-SELFTEST] FAIL phase=irq-sleep-flush reason=fresh-ram-frontoff pc=%08x r3=%08x\n",
+				        reg32(powerpc_registers::PC), reg32(powerpc_registers::GPR(3)));
+				cleanup();
+				return false;
+			}
+		}
+
+		cleanup();
+		fprintf(stderr, "[JIT-CHAIN-SELFTEST] irq-sleep-flush PASS\n");
+	}
 	return true;
 }
 #endif
