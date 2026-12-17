@@ -13737,12 +13737,13 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	};
 
 	AtiRage128LargestMipSelection nearest_mip = {};
-	if (texture_nearest_largest &&
+	if ((texture_nearest_largest || texture_bilinear_largest) &&
 	    (!AtiRage128SelectLargestMip(tex_size_pitch, tex_offset_valid,
 	         &nearest_mip) ||
 	     (tex_offsets[nearest_mip.index] >> 30u) == 1u)) {
-		/* Filter 0/0 never consults lambda or a smaller map. Reject only when
-		 * its selected largest slot is absent or uses the unlicensed mode 1. */
+		/* Largest-map point (0/0) and bilinear (1/1, 2/2) never consult lambda
+		 * or a smaller map. Reject only when the selected largest slot is
+		 * absent or uses the unlicensed mode 1. */
 		return ati_pm4_prim_reject(
 		    ATI_PRIM_REJECT_TEXTURE_MODE, reject_tuple, nearest_mip.index,
 		    tex_offsets[nearest_mip.index], tex_size_pitch, tex_offset_valid,
