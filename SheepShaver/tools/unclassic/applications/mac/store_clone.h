@@ -217,25 +217,20 @@ static inline const char *uc_caps_label(uint8_t caps)
     return "Utility";
 }
 
-static inline void uc_format_item_summary(const UcCatalogItem *item, char *out, size_t out_cap)
+static inline const char *uc_item_description(const UcCatalogItem *item)
 {
-    if (!out || out_cap == 0u) return;
-    if (!item) {
-        out[0] = '\0';
-        return;
-    }
-    const char *role = item->caps == UC_PROF_CAP_BROWSER
-        ? "Opens web links inside Linux."
-        : item->caps == UC_PROF_CAP_DOCUMENT
-            ? "Supports dragging Mac files onto its icon."
-            : "Runs inside Debian 13 ARM64.";
-    const char *where = item->installed
-        ? (item->flatpak_id[0] ? "Installed from Flathub." : "Pre-installed in Debian 13.")
-        : "Available to download and install from Flathub.";
-    const char *id = item->flatpak_id[0] ? item->flatpak_id : item->app_id;
-    snprintf(out, out_cap,
-             "%s Package: %s (%s). %s Double-click or press Return; copy shortcuts to your Startup Disk to keep them when a CD is inserted.",
-             where, id, uc_caps_label(item->caps), role);
+    /* Identify curated apps by package ID, never by a user-visible title. */
+    const char *id = item->app_id;
+    if (!strcmp(id, "firefox")) return "Browse the web and open links from Mac applications.";
+    if (!strcmp(id, "geany")) return "Edit source code with syntax highlighting and a symbol browser.";
+    if (!strcmp(id, "org.gnome.calculator")) return "Perform everyday calculations or use scientific functions.";
+    if (!strcmp(id, "org.gnome.texteditor")) return "Write notes and edit plain text files.";
+    if (!strcmp(id, "org.gimp.gimp")) return "Retouch photographs and paint with layers and brushes.";
+    if (!strcmp(id, "io.github.celluloid_player.celluloid")) return "Play movies and music in a compact media player.";
+    if (!strcmp(id, "org.libreoffice.libreoffice")) return "Create documents, spreadsheets and presentations.";
+    if (item->caps & UC_PROF_CAP_BROWSER) return "Opens web links in Linux.";
+    if (item->caps & UC_PROF_CAP_DOCUMENT) return "Drag a Mac document onto its Finder icon to open it.";
+    return "Runs in the UnClassic Linux environment.";
 }
 
 static inline const char *uc_wrap_next_line(const char *src, size_t max_chars,

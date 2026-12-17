@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "platinum.h"
 #include "control_retry.h"
 #include <stdio.h>
 
@@ -9,7 +10,7 @@ extern pascal Boolean IsWindowCollapsed(WindowPtr window);
 
 static ParsedProfile profile;
 static Str255 appTitle, aboutTitle, aboutText;
-static char statusPrefix[32], readyText[80], endMessage[48];
+static char readyText[80], endMessage[48];
 static Uc3Session session;
 static WindowPtr window;
 static int quit, paused, inQuitAE, cleanClosed, mouseDownInImage;
@@ -87,14 +88,12 @@ static int readProfile(void)
         sprintf(tmp, "UnClassic %s", profile.title);
         setPstr(aboutTitle, tmp);
         setPstr(aboutText, "Web browser on ARM64 Linux. Offline pages only.");
-        strcpy(statusPrefix, "Offline  /  QuickTime RGB");
         strcpy(readyText, "Click a link or type in a field");
     } else {
         sprintf(tmp, "UnClassic %s", profile.title);
         setPstr(aboutTitle, tmp);
         setPstr(aboutText, "Isolated Linux application session. File and Edit send standard shortcuts.");
         strcpy(readyText, "Drag bottom-right corner to resize");
-        strcpy(statusPrefix, "Wayland  /  ARM64");
     }
     strcpy(endMessage, (profile.caps & UC_PROF_CAP_DOCUMENT)
                            ? "Session ended  /  Command-Q to close"
@@ -245,15 +244,35 @@ static void popPendingOdoc(void)
 
 static void draw(void)
 {
-    char status[160];
 
     SetPort(window);
     BeginUpdate(window);
-    if (revision && surface.pixMap) {
+    if (!revision) {
+        EraseRect(&image);
+        Rect mark = {image.bottom / 2 - 32, image.right / 2 - 16,
+                     image.bottom / 2, image.right / 2 + 16};
+        PlotIconID(&mark, 0, 0, 128);
+        themeInk();
+        TextFont(0);
+        TextSize(12);
+        const char *label = failure ? "UnClassic is unavailable" : "Starting UnClassic...";
+        MoveTo((image.right - TextWidth((Ptr)label, 0, strlen(label))) / 2, mark.bottom + 21);
+        DrawText((Ptr)label, 0, strlen(label));
+        ForeColor(blackColor);
+    } else if (surface.pixMap) {
         Rect copyRect = (*window->visRgn)->rgnBBox;
         if (SectRect(&copyRect, &image, &copyRect) && !EmptyRect(&copyRect)) {
+            /* A dark theme's port background otherwise tints even srcCopy.
+               Preserve the native port colors for the status bar and controls. */
+            RGBColor fg, bg, black = {0, 0, 0}, white = {0xffff, 0xffff, 0xffff};
+            GetForeColor(&fg);
+            GetBackColor(&bg);
+            RGBForeColor(&black);
+            RGBBackColor(&white);
             CopyBits((BitMap *)*surface.pixMap, &window->portBits,
                      &copyRect, &copyRect, srcCopy, NULL);
+            RGBBackColor(&bg);
+            RGBForeColor(&fg);
         }
     }
 
@@ -269,8 +288,10 @@ static void draw(void)
             ClipRect(&textClip);
         }
         TextFont(3);
-        TextSize(9);
-        MoveTo(6, image.bottom + 14);
+        TextSize(10);
+        themeInk();
+        MoveTo(0, image.bottom);
+        LineTo(image.right - 1, image.bottom);
         if (inboxNotice[0] && inboxNoticeUntilTick != 0u &&
             (int32_t)(TickCount() - inboxNoticeUntilTick) >= 0) {
             inboxNotice[0] = '\0';
@@ -280,9 +301,16 @@ static void draw(void)
             (!revision ? "Waiting for Linux..." :
              paused ? "Paused" :
              inboxNotice[0] ? inboxNotice : readyText);
-        snprintf(status, sizeof status, "%s    %lu    /    %s", statusPrefix,
-                 (unsigned long)revision, state);
-        DrawText(status, 0, (short)strlen(status));
+        if (image.right >= 340) {
+            TextFace(bold);
+            MoveTo(7, image.bottom + 14);
+            DrawString((ConstStringPtr)"\pUnClassic");
+            TextFace(0);
+            fitted(78, image.bottom + 14, image.right - 99, state);
+        } else {
+            fitted(6, image.bottom + 14, image.right - 27, state);
+        }
+        ForeColor(blackColor);
         if (saved) {
             SetClip(saved);
             DisposeRgn(saved);
@@ -1188,6 +1216,7 @@ int main(void)
                      : (short)(qd.screenBits.bounds.right - r.right - 8);
     if (left < 8) left = 8;
     OffsetRect(&r, left, (short)(7 + (qd.screenBits.bounds.bottom - r.bottom) / 2));
+    RegisterAppearanceClient();
     window = NewCWindow(NULL, &r, (ConstStringPtr)appTitle, true, documentProc,
                         (WindowPtr)-1, true, 0);
     if (!window) {
@@ -1196,6 +1225,7 @@ int main(void)
         return 1;
     }
 
+    SetThemeWindowBackground(window, 1, true);
     if (!uc3_open(&session, (uint32_t)(uintptr_t)surface.pixels, surface.bufLen,
                   surface.width, surface.height, surface.rowBytes, depth, profile.app_id)) {
         stop(endMessage);

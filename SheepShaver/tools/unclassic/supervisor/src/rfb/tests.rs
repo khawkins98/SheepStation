@@ -1280,3 +1280,25 @@ fn close_client_drops_immediately_when_out_buf_cap_prevents_flush_queueing() {
     assert!(!sup.clients.contains_key(&cid));
     let _ = fs::remove_dir_all(&state_dir);
 }
+
+#[test]
+fn catalog_icons_survive_install_and_are_distinct_at_both_sizes() {
+    let ids = ["firefox", "geany"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(CURATED_FLATHUB.iter().map(|(id, _)| id.to_ascii_lowercase()));
+    let mut large = std::collections::HashSet::new();
+    let mut small = std::collections::HashSet::new();
+    for id in ids {
+        let suite = crate::icons::catalog_suite(&id).expect("missing catalog artwork");
+        assert_eq!(suite, fallback_classic_suite(&id));
+        assert_eq!(suite, crate::pkgd::icon_suite_from_b64(&id, ""));
+        for mask in [&suite.icn_sharp[128..], &suite.ics_sharp[32..]] {
+            let opaque = mask.iter().map(|b| b.count_ones() as usize).sum::<usize>();
+            assert!((mask.len() * 2..mask.len() * 8).contains(&opaque), "{id}");
+        }
+        assert!(large.insert(suite.icl8));
+        assert!(small.insert(suite.ics8));
+    }
+    assert!(crate::icons::catalog_suite("org.example.unknown").is_none());
+}
