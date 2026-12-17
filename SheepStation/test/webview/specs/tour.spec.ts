@@ -709,6 +709,7 @@ describe("SheepStation surface tour", () => {
           .map((h) => h.textContent?.trim() || ""),
       );
       expect(appSettingsHeadings).toEqual([
+        "UnClassic Linux Runtime",
         "Emulator engine",
         "Expert mode",
         "Where your Macs are kept",
