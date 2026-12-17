@@ -127,6 +127,7 @@ def extract_extfs_sources(source):
         'static void extfs_bump_root_virtual_mtime(',
         'static int16 extfs_resolve_indexed_item(',
         'static bool extfs_realpath_alloc(',
+        'static bool extfs_canonical_dir(',
         'static void extfs_set_err(',
         'static std::string extfs_sanitize_mount_label(',
         'static void extfs_fill_root_info(',
@@ -1086,6 +1087,145 @@ int main(int argc, char **argv)
 
     positive_roundtrip("positive-primary-symlinked-root", ROOT_ID);
     positive_roundtrip("positive-secondary-multiroot", sec_info.cnid);
+
+    // ------------------------------------------------------------------
+    // 6. Snapshot CNID restore hardening (WP-1)
+    // ------------------------------------------------------------------
+    {
+        struct TestCnidEntry {
+            uint32 id;
+            uint32 pid;
+            std::string name;
+            uint32 mflags;
+            std::string mount_root;
+        };
+        auto build_cnid_v2 = [&](uint32 next_v, uint32 root_flags, const std::vector<TestCnidEntry> &entries) {
+            std::vector<uint8> buf(65536, 0);
+            size_t pos = 0;
+            extfs_put_u32(buf.data(), &pos, 2u);
+            extfs_put_u32(buf.data(), &pos, fs_data);
+            extfs_put_u32(buf.data(), &pos, uint32(drive_number));
+            extfs_put_u32(buf.data(), &pos, next_v);
+            extfs_put_u32(buf.data(), &pos, uint32(entries.size()));
+            extfs_put_u32(buf.data(), &pos, root_flags);
+            for (const TestCnidEntry &e : entries) {
+                extfs_put_u32(buf.data(), &pos, e.id);
+                extfs_put_u32(buf.data(), &pos, e.pid);
+                extfs_put_u64(buf.data(), &pos, 0);
+                extfs_put_u32(buf.data(), &pos, 0);
+                extfs_put_u32(buf.data(), &pos, uint32(e.name.size()));
+                if (!e.name.empty()) {
+                    std::memcpy(buf.data() + pos, e.name.data(), e.name.size());
+                    pos += e.name.size();
+                }
+                uint8 gname[32] = {};
+                std::memcpy(gname, e.name.data(), std::min(e.name.size(), size_t(31)));
+                std::memcpy(buf.data() + pos, gname, 32u);
+                pos += 32u;
+                extfs_put_u32(buf.data(), &pos, e.mflags);
+                extfs_put_u32(buf.data(), &pos, uint32(e.mount_root.size()));
+                if (!e.mount_root.empty()) {
+                    std::memcpy(buf.data() + pos, e.mount_root.data(), e.mount_root.size());
+                    pos += e.mount_root.size();
+                }
+            }
+            buf.resize(pos);
+            return buf;
+        };
+
+        const std::string ro_root = base + "/ro_root";
+        assert(mkdir(ro_root.c_str(), 0755) == 0);
+        ExtFSMountRootInfo ro_info = {};
+        assert(ss_extfs_add_root(ro_root.c_str(), "RoMount", true, &ro_info, errbuf, sizeof(errbuf)));
+
+        // 6a. Unauthorized host path in snapshot CNID fails closed without clearing live roots.
+        const auto bad_unauth = build_cnid_v2(ro_info.cnid + 10u, 0u, {
+            {sec_info.cnid, ROOT_ID, "SecMount", 0u, sec_info.path},
+            {ro_info.cnid + 1u, ROOT_ID, "Hijack", 0u, outside},
+        });
+        const bool unauth_rejected = !ss_extfs_load_cnids(bad_unauth.data(), bad_unauth.size());
+        const bool live_preserved_after_unauth =
+            (find_fsitem_by_id(sec_info.cnid) != nullptr) && (find_fsitem_by_id(ro_info.cnid) != nullptr);
+        const auto bad_missing = build_cnid_v2(ro_info.cnid + 10u, 0u, {
+            {ro_info.cnid + 1u, ROOT_ID, "Missing", 0u, base + "/nonexistent_root"},
+        });
+        const bool missing_rejected = !ss_extfs_load_cnids(bad_missing.data(), bad_missing.size());
+        report("cnid-restore-unauthorized-root", unauth_rejected && missing_rejected && live_preserved_after_unauth,
+               "unauth_rej=" + std::to_string(unauth_rejected) + " missing_rej=" + std::to_string(missing_rejected) +
+               " preserved=" + std::to_string(live_preserved_after_unauth));
+
+        // 6b. Snapshot mflags=0 cannot clear read-only bit on a host read-only share.
+        const auto ro_downgrade_attempt = build_cnid_v2(ro_info.cnid + 10u, 0u, {
+            {sec_info.cnid, ROOT_ID, "SecMount", 0u, sec_info.path},
+            {ro_info.cnid, ROOT_ID, "RoMount", 0u, ro_info.path},
+        });
+        const bool ro_load_ok = ss_extfs_load_cnids(ro_downgrade_attempt.data(), ro_downgrade_attempt.size());
+        FSItem *restored_ro = find_fsitem_by_id(ro_info.cnid);
+        FSItem *restored_sec = find_fsitem_by_id(sec_info.cnid);
+        const int16 ro_creat_err = call_with_raw_name(kFSMCreate | kHFSMask, ro_info.cnid, "blocked.txt", 11);
+        report("cnid-restore-monotonic-readonly",
+               ro_load_ok && restored_ro != nullptr && restored_ro->mount_read_only &&
+               extfs_item_is_read_only(restored_ro) && ro_creat_err == wPrErr &&
+               restored_sec != nullptr && !restored_sec->mount_read_only,
+               "ok=" + std::to_string(ro_load_ok) +
+               " ro=" + std::to_string(restored_ro ? restored_ro->mount_read_only : 0) +
+               " creat_err=" + std::to_string(ro_creat_err));
+
+        // 6c. Parent-tree cycles (self-loop, 2-node cycle, tail-into-cycle) fail closed in bounded time.
+        const auto self_loop = build_cnid_v2(500u, 0u, {
+            {400u, 400u, "self", 0u, ""},
+        });
+        const auto two_cycle = build_cnid_v2(500u, 0u, {
+            {401u, 402u, "cycA", 0u, ""},
+            {402u, 401u, "cycB", 0u, ""},
+        });
+        const auto tail_cycle = build_cnid_v2(500u, 0u, {
+            {403u, 401u, "tail", 0u, ""},
+            {401u, 402u, "cycA", 0u, ""},
+            {402u, 401u, "cycB", 0u, ""},
+        });
+        const bool self_rej = !ss_extfs_load_cnids(self_loop.data(), self_loop.size());
+        const bool two_rej = !ss_extfs_load_cnids(two_cycle.data(), two_cycle.size());
+        const bool tail_rej = !ss_extfs_load_cnids(tail_cycle.data(), tail_cycle.size());
+        const bool live_preserved_after_cycle = (find_fsitem_by_id(ro_info.cnid) != nullptr);
+        report("cnid-restore-rejects-cycles", self_rej && two_rej && tail_rej && live_preserved_after_cycle,
+               "self=" + std::to_string(self_rej) + " two=" + std::to_string(two_rej) +
+               " tail=" + std::to_string(tail_rej) + " preserved=" + std::to_string(live_preserved_after_cycle));
+
+        // 6d. Out-of-order child-before-parent CNID stream indexes children identically to parent-first.
+        assert(mkdir((root_real + "/ood_dir").c_str(), 0755) == 0);
+        write_host_file(root_real + "/ood_dir/ood_file.txt", "ood_payload");
+        const auto parent_first = build_cnid_v2(600u, 0u, {
+            {sec_info.cnid, ROOT_ID, "SecMount", 0u, sec_info.path},
+            {ro_info.cnid, ROOT_ID, "RoMount", 1u, ro_info.path},
+            {500u, ROOT_ID, "ood_dir", 0u, ""},
+            {501u, 500u, "ood_file.txt", 0u, ""},
+        });
+        const auto child_first = build_cnid_v2(600u, 0u, {
+            {501u, 500u, "ood_file.txt", 0u, ""},
+            {500u, ROOT_ID, "ood_dir", 0u, ""},
+            {sec_info.cnid, ROOT_ID, "SecMount", 0u, sec_info.path},
+            {ro_info.cnid, ROOT_ID, "RoMount", 1u, ro_info.path},
+        });
+        const bool pf_ok = ss_extfs_load_cnids(parent_first.data(), parent_first.size());
+        FSItem *pf_dir = find_fsitem_by_id(500u);
+        FSItem *pf_child = find_fsitem_by_id(501u);
+        const bool pf_idx_ok = pf_ok && pf_dir && pf_child &&
+            g_host_child_index[pf_dir]["ood_file.txt"] == pf_child &&
+            g_guest_child_index[pf_dir][extfs_fold_mac_name("ood_file.txt")] == pf_child;
+
+        const bool cf_ok = ss_extfs_load_cnids(child_first.data(), child_first.size());
+        FSItem *cf_dir = find_fsitem_by_id(500u);
+        FSItem *cf_child = find_fsitem_by_id(501u);
+        const bool cf_idx_ok = cf_ok && cf_dir && cf_child &&
+            cf_child->parent == cf_dir &&
+            g_host_child_index[cf_dir]["ood_file.txt"] == cf_child &&
+            g_guest_child_index[cf_dir][extfs_fold_mac_name("ood_file.txt")] == cf_child &&
+            find_fsitem("ood_file.txt", cf_dir) == cf_child &&
+            find_fsitem_guest("ood_file.txt", cf_dir, false) == cf_child;
+        report("cnid-restore-out-of-order-child-index", pf_idx_ok && cf_idx_ok,
+               "pf=" + std::to_string(pf_idx_ok) + " cf=" + std::to_string(cf_idx_ok));
+    }
 
     std::fprintf(log_file, "SUMMARY failures=%d\n", failures);
     std::fflush(log_file);

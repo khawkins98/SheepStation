@@ -172,6 +172,18 @@ class FormatVersionCheckTests(unittest.TestCase):
                 'pub const MAC_POINTER_SCHEMA: &str = "sheepstation-mac-pointer/2";',
                 "mac_pointer_schema_rs",
             ),
+            (
+                "shared/extfs.cpp",
+                "extfs_put_u32(buf, &pos, use_v2 ? 2u : 1u);",
+                "extfs_put_u32(buf, &pos, use_v2 ? 3u : 1u);",
+                "extfs_cnid_save_version",
+            ),
+            (
+                "shared/extfs.cpp",
+                "(ver != 1u && ver != 2u)",
+                "(ver != 1u && ver != 3u)",
+                "extfs_cnid_load_version",
+            ),
         )
         for rel_path, old, new, expected_id in mutations:
             with self.subTest(expected_id=expected_id), tempfile.TemporaryDirectory() as tmp:
