@@ -13,6 +13,7 @@
 <meta property="og:image" content="https://media.allaboutken.com/n/sheepstation/website/unclassic-64-card.webp">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="unclassic.css">
+<script src="site.js" defer></script>
 </head>
 <body data-page="unclassic">
 <a href="#main" class="skip">Skip to content</a>
@@ -101,7 +102,55 @@
 <h2>We built the card in software.</h2>
 <p>It started as a black-and-white offline test: we typed <code>sheep9</code> into a local page, Firefox printed <code>SHEEP9</code>, and we went back a page from the Mac OS 9 menu bar. We spent an unreasonable amount of time looking at those six characters.</p>
 <p>Today <strong>UnClassic</strong> is integrated into SheepStation on <code>main</code> as an opt-in <strong>Debian 13 ARM64 Linux</strong> runtime on Apple silicon. Open modern Linux apps (Firefox, Geany, and Flathub apps via the in-guest Platinum <strong>Software Center</strong>) in native Mac OS 9.2.2 windows with full color, live resizing, WindowShade pause, clipboard sharing, Finder drag-and-drop, browser URL handoff, and CUPS-to-PDF printing. Linux starts lazily on demand and shuts down automatically after five minutes idle.</p>
-<hr class="prototype-divider">
+</div>
+</section>
+<section class="cf-showcase" id="gallery" aria-labelledby="gallery-title" data-coverflow data-coverflow-start="2" data-coverflow-title="UnClassic live screen captures">
+<header class="cf-head">
+<p class="kicker">Live captures · Mac OS 9.2.2 + Debian 13 ARM64</p>
+<h2 id="gallery-title">Spin through the screens.</h2>
+<p class="cf-sub">Swipe, click a side card, or pick a screen below. Click the front card to zoom full size.</p>
+</header>
+<div class="cf-stage" data-cf-stage tabindex="0" aria-label="Interactive 3D screenshot carousel">
+<div class="cf-track" data-cf-track>
+<figure class="cf-card" data-cf-item data-pill="Mac Settings" data-title="Mac Settings → UnClassic">
+<img src="assets/unclassic/unclassic-live-settings.webp" width="1024" height="768" alt="SheepStation Mac Settings showing Enable UnClassic on this Mac turned on and the installed UnClassic Linux Runtime v0.2.6" loading="lazy">
+<figcaption>Toggle UnClassic per Mac and manage the SHA-256-verified Debian 13 ARM64 runtime right inside SheepStation Settings.</figcaption>
+</figure>
+<figure class="cf-card" data-cf-item data-pill="Software Center" data-title="Software Center in Mac OS 9">
+<img src="assets/unclassic/unclassic-live-software-center.webp" width="1024" height="768" alt="Mac OS 9.2.2 desktop showing the native Platinum Software Center listing Firefox, Geany, Flathub-installed GIMP, Calculator, and Text Editor" loading="lazy">
+<figcaption>Browse pre-installed Linux apps and install Flathub packages like GIMP directly from a native Platinum window.</figcaption>
+</figure>
+<figure class="cf-card" data-cf-item data-pill="Firefox" data-title="Modern Firefox in Mac OS 9.2.2">
+<img src="assets/unclassic/unclassic-live-firefox-wiki.webp" width="1024" height="768" alt="Modern Firefox rendering live HTTPS Wikipedia’s Mac OS 9 article inside a resizable Mac OS 9.2.2 Platinum window" loading="lazy">
+<figcaption>Full-color modern Firefox rendering Wikipedia’s Mac OS 9 article inside a resizable Platinum frame.</figcaption>
+</figure>
+<figure class="cf-card" data-cf-item data-pill="Geany" data-title="Geany text &amp; code editor">
+<img src="assets/unclassic/unclassic-live-geany.webp" width="1024" height="768" alt="Geany 2.0 text and code editor running on Debian 13 ARM64 inside a Mac OS 9.2.2 Platinum window" loading="lazy">
+<figcaption>Edit code and prose in Geany 2.0 on Debian 13 ARM64 with live window resizing and Platinum GTK styling.</figcaption>
+</figure>
+<figure class="cf-card" data-cf-item data-pill="GIMP 3.2" data-title="GIMP 3.2 from Flathub">
+<img src="assets/unclassic/unclassic-live-gimp.webp" width="1024" height="768" alt="GIMP 3.2 installed from Flathub running inside Mac OS 9.2.2 with toolbox, brushes, layers, and a star brushstroke on the canvas" loading="lazy">
+<figcaption>Installed live from Software Center: full GIMP 3.2 toolbox, brushes, layers, and live canvas inside Mac OS 9.</figcaption>
+</figure>
+<figure class="cf-card" data-cf-item data-pill="YouTube" data-title="YouTube inside Mac OS 9.2.2">
+<img src="assets/unclassic/unclassic-live-youtube.webp" width="1024" height="768" alt="YouTube video page for Snow Bear loaded inside Firefox - UnClassic in a Mac OS 9.2.2 Platinum window" loading="lazy">
+<figcaption>Modern YouTube loaded inside Firefox in a Mac OS 9.2.2 window (captured from an unauthenticated headless test boot).</figcaption>
+</figure>
+</div>
+</div>
+<div class="cf-readout" aria-live="polite" hidden>
+<p class="cf-readout-title" data-cf-title></p>
+<p class="cf-readout-caption" data-cf-caption></p>
+</div>
+<div class="cf-controls" hidden>
+<button type="button" class="button cf-nav-btn" data-cf-prev aria-label="Previous screen">← Prev</button>
+<div class="cf-pills" data-cf-pills role="group" aria-label="Choose an UnClassic screen"></div>
+<button type="button" class="button cf-nav-btn" data-cf-next aria-label="Next screen">Next →</button>
+<button type="button" class="cf-zoom-link" data-cf-zoom>Zoom full size</button>
+</div>
+</section>
+<section class="prototype-panel prototype-panel--try">
+<div class="prototype-inner">
 <p class="kicker">How to try it today</p>
 <h2>Bring your own Mac OS 9.</h2>
 <p>The Windows Notepad scene stays strictly in our alternate history. To enable UnClassic on a Mac OS 9.2.2 Mac (Coherent Memory, automatic <code>v02.28</code> ROM, at least 128 MB RAM), open <strong>SheepStation → Settings… → UnClassic Linux Runtime</strong> to download the optional SHA-256-verified runtime (~711 MB), then turn it on in the Setup Assistant or <strong>Mac Settings → UnClassic</strong>. One UnClassic Mac runs at a time, snapshots and Hibernate stay off while UnClassic is enabled, and right-click uses <strong>Control-click</strong>.</p>

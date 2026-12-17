@@ -37,11 +37,12 @@ if(tabs.length){
  document.querySelector('[data-gallery-next]')?.addEventListener('click',()=>select(active+1));
 }
 
-/* Art-first screenshot slideshows ([data-deck]) + native <dialog> lightbox.
-   Slide metadata stays declarative in inline JSON so pages work cleanly
-   without JavaScript and check_site.py validates all local refs. */
+/* Art-first screenshot slideshows ([data-deck]), 3D Cover Flow ([data-coverflow]),
+   and shared native <dialog> lightbox. Slide metadata stays declarative in HTML so
+   pages work cleanly without JavaScript and check_site.py validates all local refs. */
 const decks=[...document.querySelectorAll('[data-deck]')];
-if(decks.length){
+const coverflows=[...document.querySelectorAll('[data-coverflow]')];
+if(decks.length||coverflows.length){
  let lbDialog=null;
  let lbSlides=[];
  let lbIndex=0;
@@ -206,6 +207,108 @@ if(decks.length){
     targetDeck._select(targetIdx);
    }
   });
+ });
+
+ coverflows.forEach(cf=>{
+  const items=[...cf.querySelectorAll('[data-cf-item]')];
+  if(!items.length)return;
+  const stage=cf.querySelector('[data-cf-stage]');
+  const pillsWrap=cf.querySelector('[data-cf-pills]');
+  const titleEl=cf.querySelector('[data-cf-title]');
+  const captionEl=cf.querySelector('[data-cf-caption]');
+  const readout=cf.querySelector('.cf-readout');
+  const controls=cf.querySelector('.cf-controls');
+  const prevBtn=cf.querySelector('[data-cf-prev]');
+  const nextBtn=cf.querySelector('[data-cf-next]');
+  const zoomBtn=cf.querySelector('[data-cf-zoom]');
+  const lbGroupTitle=cf.dataset.coverflowTitle||'UnClassic live captures';
+  const slides=items.map((fig,i)=>{
+   const img=fig.querySelector('img');
+   const cap=fig.querySelector('figcaption')?.textContent?.trim()||'';
+   const title=fig.dataset.title||`Screen ${i+1}`;
+   return {
+    pill:fig.dataset.pill||title,
+    feature:title,
+    url:img?.getAttribute('src')||'',
+    alt:img?.getAttribute('alt')||title,
+    caption:cap,
+    kind:'capture'
+   };
+  });
+
+  let active=Math.max(0,Math.min(items.length-1,Number(cf.dataset.coverflowStart||0)));
+  const pillBtns=slides.map((s,i)=>{
+   const b=document.createElement('button');
+   b.type='button';
+   b.className='cf-pill';
+   b.textContent=s.pill;
+   b.addEventListener('click',()=>go(i));
+   pillsWrap?.appendChild(b);
+   return b;
+  });
+
+  const relOffset=(i,cur,n)=>{
+   let d=i-cur;
+   if(d>n/2)d-=n;
+   if(d<-n/2)d+=n;
+   return d;
+  };
+
+  const go=(next)=>{
+   const n=items.length;
+   active=((next%n)+n)%n;
+   items.forEach((fig,i)=>{
+    const d=relOffset(i,active,n);
+    fig.dataset.pos=Math.abs(d)<=2?String(d):'far';
+    fig.setAttribute('aria-current',i===active?'true':'false');
+   });
+   pillBtns.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===active)));
+   if(titleEl)titleEl.textContent=`${active+1} / ${n} · ${slides[active].feature}`;
+   if(captionEl)captionEl.textContent=slides[active].caption;
+  };
+
+  items.forEach((fig,i)=>{
+   fig.addEventListener('click',()=>{
+    if(i===active){openLightbox(slides,active,lbGroupTitle,stage||zoomBtn);}
+    else{go(i);}
+   });
+  });
+
+  prevBtn?.addEventListener('click',()=>go(active-1));
+  nextBtn?.addEventListener('click',()=>go(active+1));
+  zoomBtn?.addEventListener('click',()=>openLightbox(slides,active,lbGroupTitle,zoomBtn));
+
+  if(stage){
+   stage.addEventListener('keydown',event=>{
+    if(event.key==='ArrowLeft'){event.preventDefault();go(active-1);}
+    else if(event.key==='ArrowRight'){event.preventDefault();go(active+1);}
+    else if(event.key==='Enter'||event.key===' '){event.preventDefault();openLightbox(slides,active,lbGroupTitle,stage);}
+   });
+   let startX=null;
+   let startY=null;
+   stage.addEventListener('pointerdown',event=>{
+    if(event.pointerType==='mouse'&&event.button!==0)return;
+    startX=event.clientX;
+    startY=event.clientY;
+   });
+   stage.addEventListener('pointercancel',()=>{startX=null;startY=null;});
+   stage.addEventListener('pointerup',event=>{
+    if(startX===null||startY===null)return;
+    const dx=event.clientX-startX;
+    const dy=event.clientY-startY;
+    startX=null;
+    startY=null;
+    if(Math.abs(dx)>36&&Math.abs(dx)>Math.abs(dy)*1.2){
+     go(active+(dx<0?1:-1));
+    }
+   });
+  }
+
+  go(active);
+  cf.classList.add('is-enhanced');
+  if(readout)readout.hidden=false;
+  if(controls)controls.hidden=false;
+  requestAnimationFrame(()=>requestAnimationFrame(()=>cf.classList.add('is-animated')));
  });
 }
 
