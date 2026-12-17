@@ -39,6 +39,8 @@ describe("SDL3 Console SHM framebuffer observation", () => {
     const result = await observe(true);
     expect(result.deliveredWaypoints).toBe(3);
     expect(result.samples).toBe(12);
+    expect(result.timing).toHaveLength(3);
+    expect(result.timing[0]).toEqual({ sent: 2, acknowledged: 3, captures: [0, 0, 0, 0] });
     expect(result.framePresentSamples).toBe(12);
     expect(result.changedAt).toHaveLength(11);
   });

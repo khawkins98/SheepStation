@@ -506,6 +506,7 @@ async function runSdl3FrameProbe(
   steps = 30,
 ): Promise<{
   samples: number;
+  timing: { sent: number; acknowledged: number; captures: number[] }[];
   framePresentSamples: number;
   changedAt: number[];
   lastHash: string;
@@ -513,6 +514,7 @@ async function runSdl3FrameProbe(
   pacingWorkloadEndedAt: number;
   deliveredWaypoints: number;
 }> {
+  const timing: { sent: number; acknowledged: number; captures: number[] }[] = [];
   let samples = 0;
   let framePresentSamples = 0;
   const changedAt: number[] = [];
@@ -524,15 +526,21 @@ async function runSdl3FrameProbe(
   let deliveredWaypoints = 0;
   try {
     for (let step = 1; step <= steps; step += 1) {
-      const stepDeadline = Date.now() + 100;
+      const sent = Date.now();
+      const stepDeadline = sent + 100;
       await sendSdl3Pointer(
         vmId,
         dragStartX + step * dragStepX,
         dragY + Math.round((controlY - dragY) * step / steps),
       );
+      // Keep driver round trips separate from intervals between changed pixels.
+      const captures: number[] = [];
+      timing.push({ sent: sent - probeStartedAt, acknowledged: Date.now() - probeStartedAt, captures });
       deliveredWaypoints += 1;
       for (let sub = 0; sub < 4; sub += 1) {
+        const beforeCapture = Date.now();
         const sample = await captureSdl3FramePixels(vmId, { cropBox640: probeBand640 });
+        captures.push(Date.now() - beforeCapture);
         samples += 1;
         if (sample.width > 0 && sample.height > 0 && sample.rgba.length > 0) {
           framePresentSamples += 1;
@@ -553,6 +561,7 @@ async function runSdl3FrameProbe(
   }
   const pacingWorkloadEndedAt = Date.now() - probeStartedAt;
   return {
+    timing,
     samples,
     framePresentSamples,
     changedAt,
@@ -3747,8 +3756,19 @@ describe("SheepStation packaged WebView", () => {
           const acceptedAt = Date.now();
           await freshClick('#console-resize-confirm [data-modal="resize"]');
           await waitForFreshDisplayed(".console-resize-status:not(.console-resize-status--planning)", { timeout: 5000 });
-          await browser.waitUntil(async () => (await resizeStatus()).phase === "deferred",
-            { timeout: 15_000, interval: 100, timeoutMsg: "Confirmed resize did not expose its deferred interval" });
+          const polls: { startMs: number; durationMs: number; sequence: number; phase: string }[] = [];
+          try {
+            await browser.waitUntil(async () => {
+              const start = Date.now();
+              const status = await resizeStatus();
+              polls.push({ startMs: start - acceptedAt, durationMs: Date.now() - start,
+                sequence: status.sequence, phase: status.phase });
+              return status.sequence === accepted.sequence && status.phase === "deferred";
+            }, { timeout: 15_000, interval: 100, timeoutMsg: "Confirmed resize did not expose its deferred interval" });
+          } finally {
+            // Save the last observed phase even when the test never reaches genuine End.
+            fs.writeFileSync(path.join(artifacts, `resize-polls-${accepted.sequence}.json`), JSON.stringify(polls));
+          }
           await waitForFreshDisplayed(".console-resize-status:not(.console-resize-status--planning)", { timeout: 3000 });
           await browser.saveScreenshot(path.join(artifacts, `resize-progress-${resizeMeasurements.length}.png`));
           const timingRow = () => activeLogText().slice(resizeTransactionOffset).split("\n").find((line) =>
@@ -4069,7 +4089,7 @@ describe("SheepStation packaged WebView", () => {
       const presentFramesDelta = (pacingStatsAfter.presentFrames ?? 0) - (pacingStatsBefore.presentFrames ?? 0);
       expect(presentFramesDelta).toBeGreaterThan(0);
 
-      const frameProbe = { samples: probeSamples, changedAt, lastHash: lastProbeHash, presentFramesDelta };
+      const frameProbe = { samples: probeSamples, changedAt, lastHash: lastProbeHash, presentFramesDelta, timing: probeRun.timing };
       fs.writeFileSync(path.join(artifacts, "guest-frame-probe.json"), JSON.stringify(frameProbe, null, 2));
       const workloadChanges = frameProbe.changedAt.filter((value) => value <= pacingWorkloadEndedAt);
       const workloadIntervals = [
