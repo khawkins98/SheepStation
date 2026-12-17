@@ -115,9 +115,9 @@ class ExtensionCopyTest(unittest.TestCase):
             binary = Path(tmp) / "copy-test"
             subprocess.run(
                 ["cc", "-std=c11", "-Wno-multichar", "-I", launcher, "-x", "c", "-", "-o", binary],
-                input=HARNESS, text=True, check=True,
+                input=HARNESS, text=True, check=True, timeout=60,
             )
-            subprocess.run([binary], check=True)
+            subprocess.run([binary], check=True, timeout=30)
 
 
 if __name__ == "__main__":
