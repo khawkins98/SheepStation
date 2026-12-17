@@ -147,7 +147,7 @@
   color:var(--site-accent);
   margin:0 0 8px;
 }
-.promo-copy h1{
+.promo-copy h2{
   font:normal clamp(23px,3.2vw,29px)/1.1 Georgia,'Times New Roman',serif;
   letter-spacing:-.02em;
   color:#1c2630;

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
 <title>Features · SheepStation</title>
-<meta name="description" content="Explore SheepStation’s nine features for Mac OS 9.2.2 on Apple silicon, live application screenshots, everyday workflow details, and frequently asked questions.">
+<meta name="description" content="Explore SheepStation’s nine standout features for Mac OS 9.2.2 on Apple silicon, Guest Tools 12, UnClassic Linux apps, live screenshots, and frequently asked questions.">
 <meta property="og:title" content="Features · SheepStation">
 <meta property="og:description" content="See Mac OS 9.2.2 running on Apple silicon, from browsing the web in Internet Explorer 5 to printing a PDF from SimpleText.">
 <meta property="og:type" content="website">
@@ -27,7 +27,7 @@
 <button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-features-menu" popovertarget="nav-features-menu"><span>Features</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 <ul id="nav-features-menu" class="dropdown-list">
 <li><a href="product.html" aria-current="page"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 22 live Mac OS 9 captures</span></a></li>
-<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools v12 and classic Software Library</span></a></li>
+<li><a href="software.html"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools 12 and classic Software Library</span></a></li>
 <li><a href="unclassic.html"><strong>UnClassic (Linux Apps)</strong><span class="nav-sub">Opt-in Debian 13 and Flathub in Mac OS 9 windows</span></a></li>
 <li><a href="architecture.html"><strong>How It Works</strong><span class="nav-sub">ARM64 JIT, Coherent Memory, and SheepSSL</span></a></li>
 </ul>
@@ -259,7 +259,7 @@
   {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"https://media.allaboutken.com/73ebe8b89448.png","alt":"SheepStation Settings General tab showing live Mac rename and host toggles","caption":"Real capture: SheepStation Settings (General tab) to rename your Mac live and toggle host audio mute, resolution lock, or PDF Preview.","label":"Settings: General","kind":"capture","w":640,"h":480},
   {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"https://media.allaboutken.com/b8d8b5ab396b.png","alt":"SheepStation Settings Sharing & Network tab","caption":"Real capture: Sharing & Network tab inspecting live NAT, SheepSSL, PDF Printer, and Shared Folder status.","label":"Settings: Network","kind":"capture","w":640,"h":480},
   {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"assets/setup-guest-tools.webp","alt":"Setup Guest Tools wizard checklist on the Mac OS 9.2.2 desktop","caption":"Real capture: Setup Guest Tools guided checklist inside Mac OS 9.2.2.","label":"Guest Tools wizard","kind":"capture","w":640,"h":480},
-  {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"assets/console-native-finder.webp","alt":"Mac OS 9.2.2 Finder desktop running inside a native SDL3 SheepStation macOS window","caption":"Real capture: Each running Mac opens in its own native SDL3/Metal macOS window in Command-Tab.","label":"Native SDL3 window","kind":"capture","w":640,"h":520},
+  {"chapter":2,"feature":"2. Deep Host Integration & In-Guest Settings","url":"assets/console-native-finder.webp","alt":"Mac OS 9.2.2 Finder desktop running inside a native SheepStation macOS window","caption":"Real capture: Each running Mac opens in its own native macOS window in Command-Tab.","label":"Native macOS window","kind":"capture","w":640,"h":520},
   {"chapter":3,"feature":"3. Virtual PC & Little-Endian Mode","url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-vpc-freedos-ver.webp","alt":"Microsoft Virtual PC 6.1 inside Mac OS 9.2.2 running FreeDOS 1.2 at the A:\\> prompt after executing ver","caption":"Real capture: Microsoft Virtual PC 6.1 running FreeDOS 1.2 (ver command at A:\\>) inside Mac OS 9.2.2 via automatic G4 little-endian mode.","label":"Virtual PC: DOS prompt","kind":"capture","w":640,"h":480},
   {"chapter":3,"feature":"3. Virtual PC & Little-Endian Mode","url":"https://media.allaboutken.com/n/sheepstation/website/rc2-live-vpc-freedos-install.webp","alt":"Microsoft Virtual PC 6.1 inside Mac OS 9.2.2 displaying the FreeDOS 1.2 installation screen","caption":"Real capture: Virtual PC 6.1 booting the FreeDOS 1.2 installer floppy inside Mac OS 9.2.2 with no environment flags.","label":"Virtual PC: FreeDOS setup","kind":"capture","w":640,"h":480},
   {"chapter":4,"feature":"From startup to Finder","url":"assets/console-native-about.webp","alt":"About This Computer showing Mac OS 9.2.2 with 256 MB RAM and Virtual Memory active","caption":"Real capture: Mac OS 9.2.2 desktop and About This Computer (256 MB RAM, Virtual Memory on) booting in ~14 seconds on Apple M5.","label":"About 9.2.2 (~14 s boot)","kind":"capture","w":640,"h":520},
@@ -319,7 +319,7 @@
 <h3>Native Windows, Graphics, Sound &amp; Input</h3>
 <ul>
 <li>Each running Mac opens in its own <a href="architecture.html#native-console">native macOS window</a> in Command-Tab, remembering window size and full-screen state, showing the active Mac OS app in the title bar, and supporting 32×32 color cursors, <strong>Direct Pointer</strong>, USB HID gamepads, and opt-in <strong>Seamless Desktop</strong> mode.</li>
-<li><strong>ATI Rage 128 Pro</strong> is the default graphics card (with experimental 3D, linear Z-buffer support, and <strong>Follow Window Size</strong>); <strong>Standard Display</strong> remains available as a 2D fallback.</li>
+<li><strong>ATI Rage 128 Pro</strong> is the default graphics card (with experimental 3D acceleration and <strong>Follow Window Size</strong>); <strong>Standard Display</strong> remains available as a 2D fallback.</li>
 <li id="personal"><strong>Sound, Mic, Camera &amp; Memory:</strong> Power Mac audio (startup chime included), optional macOS microphone and QuickTime webcam support behind standard macOS privacy prompts, persistent PRAM, in-place <strong>Special → Restart</strong>, and <code>64 MB</code> to <code>1 GB</code> of RAM (Virtual Memory works at <code>128–768 MB</code>; off at <code>1024 MB</code>).</li>
 </ul>
 </div>
@@ -328,7 +328,7 @@
 <h3>Networking, Printing &amp; PowerBook Mode</h3>
 <ul>
 <li>Set TCP/IP to <strong>Using DHCP Server</strong> for automatic outbound internet sharing (no inbound connections or AppleTalk; optional paravirtual Ethernet and VDE bridging live in <strong>Mac Settings → Networking</strong>). <a href="https://github.com/khawkins98/sheepstation/blob/main/docs/FAQ.md#does-networking-work">Networking &amp; VDE FAQ ↗</a></li>
-<li id="pdf-printer"><strong>PDF &amp; Direct CUPS Printing:</strong> print via stock <strong>LaserWriter 8</strong> over Internet (NAT) to a named PDF on macOS (optional auto-open in Preview, on-demand SHA-256-verified Ghostscript 10.08.0 with no Homebrew required) or straight to a real macOS printer via CUPS (<code>lp</code>).</li>
+<li id="pdf-printer"><strong>PDF &amp; Direct CUPS Printing:</strong> print via stock <strong>LaserWriter 8</strong> over Internet (NAT) to a named PDF on macOS (optional auto-open in Preview, on-demand SHA-256-verified Ghostscript 10.08.0 with no Homebrew required) or straight to a real macOS printer via CUPS.</li>
 <li id="powerbook"><strong>PowerBook mode &amp; Sleep:</strong> on MacBooks (<code>Automatic</code> or <code>Laptop</code>), Mac OS 9 boots as a PowerBook G4 with live Control Strip battery charge, backlight dimming, and laptop Energy Saver. Host Sleep &amp; Wake drops CPU use to ~1.5% while asleep.</li>
 </ul>
 </div>
@@ -382,7 +382,7 @@
 </details>
 <details>
 <summary>Can my Mac OS 9 Mac go online or print?</summary>
-<p>Yes. Outbound internet sharing is on by default, and <a href="#secure-web">SheepSSL</a> bridges modern HTTPS and simplifies modern web pages for Netscape 4.77 and Internet Explorer 5 (with a one-click <em>View original</em> bar). You can also print from any classic app via stock <strong>LaserWriter 8</strong> straight to macOS PDFs or real macOS printers through CUPS (<code>lp</code>). Default internet sharing does not accept inbound connections or carry AppleTalk between Macs.</p>
+<p>Yes. Outbound internet sharing is on by default, and <a href="#secure-web">SheepSSL</a> bridges modern HTTPS and simplifies modern web pages for Netscape 4.77 and Internet Explorer 5 (with a one-click <em>View original</em> bar). You can also print from any classic app via stock <strong>LaserWriter 8</strong> straight to macOS PDFs or real macOS printers through CUPS. Default internet sharing does not accept inbound connections or carry AppleTalk between Macs.</p>
 </details>
 <details>
 <summary>Can I back up or snapshot my Mac?</summary>
@@ -390,7 +390,7 @@
 </details>
 <details id="faq-unclassic">
 <summary>What is UnClassic, and how do I run Linux apps inside Mac OS 9?</summary>
-<p><strong>UnClassic</strong> lets a Mac OS 9.2.2 Mac open modern Debian 13 ARM64 Linux apps like Firefox, Geany, GIMP, and Flathub titles from <strong>Software Center</strong> inside native Platinum windows. Linux starts lazily on demand and shuts down when no Linux app is open. <a href="unclassic.html">Setup steps &amp; live gallery →</a> · <a href="download.html#limits">Requirements &amp; limits →</a></p>
+<p><strong>UnClassic</strong> lets a Mac OS 9.2.2 Mac open modern Debian 13 ARM64 Linux apps like Firefox, Geany, GIMP, and Flathub titles from <strong>Software Center</strong> inside native Platinum windows. Linux starts lazily on demand and shuts down automatically a few minutes after you quit. <a href="unclassic.html">Setup steps &amp; live gallery →</a> · <a href="download.html#limits">Requirements &amp; limits →</a></p>
 </details>
 <details id="faq-accessibility">
 <summary>How do VoiceOver and outSPOKEN 9.0 work with SheepStation?</summary>

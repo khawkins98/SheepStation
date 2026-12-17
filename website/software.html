@@ -28,7 +28,7 @@
 <button class="dropdown-trigger" type="button" aria-expanded="false" aria-controls="nav-features-menu" popovertarget="nav-features-menu"><span>Features</span><svg class="nav-chevron" viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><path d="M2.5 4.25 6 7.75l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
 <ul id="nav-features-menu" class="dropdown-list">
 <li><a href="product.html"><strong>Overview &amp; Live Gallery</strong><span class="nav-sub">Feature sheet and 22 live Mac OS 9 captures</span></a></li>
-<li><a href="software.html" aria-current="page"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools v12 and classic Software Library</span></a></li>
+<li><a href="software.html" aria-current="page"><strong>Guest Software &amp; Apps</strong><span class="nav-sub">Guest Tools 12 and classic Software Library</span></a></li>
 <li><a href="unclassic.html"><strong>UnClassic (Linux Apps)</strong><span class="nav-sub">Opt-in Debian 13 and Flathub in Mac OS 9 windows</span></a></li>
 <li><a href="architecture.html"><strong>How It Works</strong><span class="nav-sub">ARM64 JIT, Coherent Memory, and SheepSSL</span></a></li>
 </ul>
@@ -93,11 +93,11 @@
 
 <figure class="ad-gallery-frame">
 <div class="ad-gallery-stage" data-deck-stage tabindex="0" role="button" aria-label="Open full-size Guest Tools screenshot">
-<img data-deck-img src="assets/guest-software/gt12-setup-wizard.webp" alt="Setup Guest Tools v12 window in Mac OS 9.2.2 listing 14 guest tools with custom Platinum icons, Direct Pointer selected, and a Review button" width="640" height="480">
+<img data-deck-img src="assets/guest-software/gt12-setup-wizard.webp" alt="Setup Guest Tools 12 window in Mac OS 9.2.2 listing 14 guest tools with custom Platinum icons, Direct Pointer selected, and a Review button" width="640" height="480">
 </div>
 <figcaption class="ad-gallery-bar">
 <div class="ad-gallery-meta">
-<strong class="ad-gallery-feature" data-deck-feature>1. Setup Guest Tools (v12)</strong>
+<strong class="ad-gallery-feature" data-deck-feature>1. Setup Guest Tools (Guest Tools 12)</strong>
 <p class="ad-gallery-caption" data-deck-caption>Real capture: guided checklist with custom Platinum icons, per-item explanations, restart flags, and a Review step before anything changes.</p>
 </div>
 <div class="ad-gallery-controls">
@@ -111,7 +111,7 @@
 
 <script type="application/json">
 [
-  {"chapter":1,"feature":"1. Setup Guest Tools (v12)","url":"assets/guest-software/gt12-setup-wizard.webp","alt":"Setup Guest Tools v12 window in Mac OS 9.2.2 listing 14 guest tools with custom Platinum icons, Direct Pointer selected, and a Review button","caption":"Real capture: guided checklist with custom Platinum icons, per-item explanations, restart flags, and a Review step before anything changes.","label":"Setup wizard","kind":"capture","w":640,"h":480},
+  {"chapter":1,"feature":"1. Setup Guest Tools (Guest Tools 12)","url":"assets/guest-software/gt12-setup-wizard.webp","alt":"Setup Guest Tools 12 window in Mac OS 9.2.2 listing 14 guest tools with custom Platinum icons, Direct Pointer selected, and a Review button","caption":"Real capture: guided checklist with custom Platinum icons, per-item explanations, restart flags, and a Review step before anything changes.","label":"Setup wizard","kind":"capture","w":640,"h":480},
   {"chapter":2,"feature":"2. Review Your Choices (Guest Tools 12)","url":"assets/guest-software/gt12-setup-review.webp","alt":"Setup Guest Tools Review your choices dialog showing numbered tools and Run Tools button for Guest Tools 12","caption":"Real capture: the Review step confirms exact execution order and combines extensions like Direct Pointer, Hibernate, and QuickTime Webcam into a single restart.","label":"Review step","kind":"capture","w":640,"h":480},
   {"chapter":3,"feature":"3. SheepStation Dock (New in rc.2)","url":"assets/guest-software/gt12-dock.webp","alt":"SheepStation Dock floating Platinum bar active over a tidied Mac OS 9.2.2 desktop with the SheepStation Daylight wallpaper","caption":"Real capture: opt-in clean-room Platinum dock bar for Control Panels, Apple Menu items, SheepStation Settings, and Desktop apps. Never modifies Startup Items unless you ask.","label":"SheepStation Dock","kind":"capture","w":640,"h":480},
   {"chapter":4,"feature":"4. SheepStation Settings Control Panel","url":"https://media.allaboutken.com/219c33852f24.png","alt":"SheepStation Settings running as a native Mac OS 9 Platinum control panel with General, Hardware, and Sharing & Network tabs","caption":"Real capture: zero-extension 3-tab PowerPC app for Control Panels or the Apple Menu to rename your Mac, adjust memory, toggle host audio, or jump to Mac Settings from full screen.","label":"Settings panel","kind":"capture","w":640,"h":480},
@@ -156,7 +156,7 @@ Zero-extension 3-tab control panel for renaming your Mac live, adjusting Mac Mem
 </li>
 <li>
 <div class="sw-tool-top"><strong>Finder Hibernate Menu</strong><span class="sw-tag">Default</span></div>
-Reversible extension that adds <strong>Special → Hibernate</strong> to the Finder to freeze the running Mac to disk and restore in ~2 seconds via APFS snapshots.
+Reversible extension that adds <strong>Special → Hibernate</strong> to the Finder to freeze the running Mac to disk and restore in ~2 seconds via APFS copy-on-write.
 </li>
 </ul>
 </div>
@@ -174,7 +174,7 @@ Classic-HTML start page and ready-to-import bookmarks tuned for Netscape Navigat
 </li>
 <li>
 <div class="sw-tool-top"><strong>SheepStation Printer</strong><span class="sw-tag">Default</span></div>
-Installs the <strong>SheepStation PDF</strong> and <strong>SheepStation Architectural</strong> PPDs and sets up your default LaserWriter 8 desktop printer for macOS PDFs or direct CUPS printing.
+Installs standard and large-format architectural paper definitions and sets up your default LaserWriter 8 desktop printer for macOS PDFs or direct CUPS printing.
 </li>
 <li>
 <div class="sw-tool-top"><strong>QuickTime Webcam</strong><span class="sw-tag sw-tag-new">New in rc.2</span></div>
@@ -212,7 +212,7 @@ Writes a read-only summary of OS, memory, display, network, and volume settings 
 </li>
 <li>
 <div class="sw-tool-top"><strong>Get Classic Software</strong><span class="sw-tag sw-tag-opt">Optional</span></div>
-Copies selected classic apps and add-ons from a prepared host folder with resource forks preserved.
+Copies selected classic apps and add-ons from a software folder you prepare on macOS, keeping resource forks intact.
 </li>
 </ul>
 </div>
@@ -275,7 +275,7 @@ Copies selected classic apps and add-ons from a prepared host folder with resour
 <p>Right after installing Mac OS 9.2.2, <strong>Finish Installation</strong> can now launch <strong>Setup Guest Tools</strong> automatically when the Finder opens, or leave the Mac completely stock if you choose <em>Start without extras</em>.</p>
 <ul>
 <li><strong>Checksum-verified upgrades:</strong> Guest Tools 12 fingerprints its components and writes clean install receipts so in-place updates are detected reliably without guesswork.</li>
-<li><strong>Early Sheep Updates foundation:</strong> Alongside Guest Tools, SheepStation now includes opt-in <strong>Guest Services</strong> support for trusted local <code>Sheep Updates</code> software discs (<code>Sheep Update</code> + <code>SheepPkg</code>) with release notes, selection checklists, and rollback receipts.</li>
+<li><strong>Early Sheep Updates foundation:</strong> Alongside Guest Tools, SheepStation now includes early offline software-update disc support (<strong>Sheep Updates</strong>) for trusted local Mac OS 9 app packages with release notes, selection checklists, and rollback receipts.</li>
 <li><strong>Respecting a stock Mac:</strong> Nothing replaces Apple’s Software Update control panel or downloads software behind your back. Every package and disc stays an explicit user choice.</li>
 </ul>
 <div class="sw-track-links">
@@ -292,7 +292,7 @@ Copies selected classic apps and add-ons from a prepared host folder with resour
 <img src="assets/unclassic/unclassic-live-software-center.webp" alt="UnClassic Software Center open inside Mac OS 9.2.2 listing Firefox, Geany, GIMP, and Flathub apps" width="1024" height="768" loading="lazy">
 <figcaption>Real Mac OS 9.2.2 capture: UnClassic’s <strong>Software Center</strong> launching pre-installed and Flathub Linux apps inside Platinum windows.</figcaption>
 </figure>
-<p>Linux starts lazily on demand when you launch an app and shuts back down when you quit. Flathub installs confirm through native macOS dialogs, and shortcuts copied to your startup disk keep working even when a CD occupies the optical drive.</p>
+<p>Linux starts lazily on demand when you launch an app and shuts down automatically a few minutes after you quit. Flathub installs confirm through native macOS dialogs, and shortcuts copied to your startup disk keep working even when a CD occupies the optical drive.</p>
 <div class="sw-track-links">
 <a href="unclassic.html">Read the UnClassic story →</a>
 <a href="unclassic.html#gallery">Browse the 6-screen Cover Flow gallery →</a>
