@@ -251,6 +251,13 @@ SheepStation insert the disc and ask Mac OS 9 to open the wizard.
 Choose **Start without extras** to skip setup. Once you finish installation, SheepStation will skip the
 separate Guest Tools prompt for this Mac for the rest of the session. You can still choose
 **Insert Guest Tools** manually.
+
+If Mac OS is still reading the system disk, automatic setup can repeat its check twice
+before inserting the disc. If the drive stays empty, wait for disk activity to stop,
+then choose **Insert Guest Tools** in the optical drive menu. Manual insertion requires
+another click after a busy warning. To change discs, select the current disc in Finder
+and press **Command-Y** before inserting the next one.
+
 If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-click
 **Setup Guest Tools**. SheepStation leaves the AutoPlay preference alone.
 

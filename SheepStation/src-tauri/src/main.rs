@@ -2757,9 +2757,9 @@ fn insert_runtime_optical(
         // dispatched while that persistent supervisor connection is healthy.
         ensure_rpc(&mut running, &id)?;
         let current = running.get_mut(&id).unwrap();
-        insert_runtime_optical_impl(&id, &path, Some(current.rpc.as_mut().unwrap()), current.rom_selection.as_ref())
+        insert_runtime_optical_impl(&id, &path, Some(current.rpc.as_mut().unwrap()), current.rom_selection.as_ref(), None)
     } else {
-        insert_runtime_optical_impl(&id, &path, None, None)
+        insert_runtime_optical_impl(&id, &path, None, None, None)
     }
 }
 
@@ -2778,11 +2778,36 @@ fn optical_system_reads(stats: &str) -> Result<u64, String> {
         .ok_or_else(|| "Could not check system disk activity. Try inserting the disc again.".into())
 }
 
-fn check_optical_activity(before: u64, stats: &str) -> Result<(), String> {
-    if optical_system_reads(stats)? != before {
-        return Err("Mac OS is reading the system disk. Wait for disk activity to stop, then insert the disc again.".into());
+// A confirmed first start has no user waiting to click Retry. Recheck only
+// advancing reads, inside the original command's tray reservation. Never retry
+// the insert RPC (even a lost reply may mean the guest has received the disc).
+// Limit work under the running-map lock to two extra preflights and stop
+// scheduling them after two seconds. A same-process Restart can change the
+// atomic run id even while this command owns the map.
+fn live_optical_preflight(
+    startup_run: Option<(&AtomicU64, u64)>,
+    mut reads: impl FnMut() -> Result<u64, String>,
+    mut validate: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    let mut before = reads()?;
+    for attempt in 0..3 {
+        validate()?;
+        let after = reads()?;
+        if let Some((current, expected)) = startup_run {
+            if current.load(Ordering::Acquire) != expected || started.elapsed().as_secs() >= 2 {
+                return Err("Setup changed or timed out. Use Insert Guest Tools in the optical drive menu.".into());
+            }
+        }
+        if after == before {
+            return Ok(());
+        }
+        if startup_run.is_none() || after < before || attempt == 2 {
+            break;
+        }
+        before = after;
     }
-    Ok(())
+    Err("Mac OS is reading the system disk. Wait for disk activity to stop, then insert the disc again.".into())
 }
 
 fn insert_runtime_optical_impl(
@@ -2790,6 +2815,7 @@ fn insert_runtime_optical_impl(
     path: &str,
     mut rpc: Option<&mut rpc_client::RpcClient>,
     live_rom: Option<&vm::MediaRom>,
+    startup_run: Option<(&AtomicU64, u64)>,
 ) -> Result<VmProfile, String> {
     let profile = vm::get_profile(&id)?;
     if let Some(reason) = profile.optical_device_topology_reason() {
@@ -2830,15 +2856,16 @@ fn insert_runtime_optical_impl(
         None => resolve_profile_rom(&profile, None)?,
     };
     let selected_rom = media_rom_env(&binding)?;
-    let reads = rpc.as_deref_mut().map(|client| {
-        optical_system_reads(&client.invoke_get_string(rpc_client::METHOD_GET_STATS)?)
-    }).transpose()?;
-    run_disc_insert_preflight(path, system, &selected_rom)
-        .map_err(|detail| format!("Optical image is unavailable or incompatible:\n{}", detail))?;
-    if let (Some(client), Some(before)) = (rpc.as_deref_mut(), reads) {
-        check_optical_activity(before, &client.invoke_get_string(rpc_client::METHOD_GET_STATS)?)?;
+    let validate = || run_disc_insert_preflight(path, system, &selected_rom)
+        .map_err(|detail| format!("Optical image is unavailable or incompatible:\n{}", detail));
+    if let Some(client) = rpc.as_deref_mut() {
+        live_optical_preflight(startup_run, || {
+            optical_system_reads(&client.invoke_get_string(rpc_client::METHOD_GET_STATS)?)
+        }, validate)?;
         let response = client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, &path)?;
         optical_rpc_status(&response)?;
+    } else {
+        validate()?;
     }
     match vm::set_runtime_optical_media(&id, Some(path.to_string())) {
         Ok(updated) => Ok(updated),
@@ -3003,6 +3030,7 @@ fn insert_guest_tools(id: String, expected_run_id: Option<u64>, state: State<App
         &disc.path.to_string_lossy(),
         Some(current.rpc.as_mut().unwrap()),
         current.rom_selection.as_ref(),
+        expected_run_id.map(|run| (current.run_id.as_ref(), run)),
     )?;
     vm::set_guest_tools_seen(&id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
 }
@@ -5691,7 +5719,7 @@ async fn guest_depot(
                     guest_services::stage_and_insert(&disc, &data, || {
                         let rom = check_run()?;
                         service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
-                        insert_runtime_optical_impl(&id, path, Some(client), rom.as_ref()).map(|_| ())
+                        insert_runtime_optical_impl(&id, path, Some(client), rom.as_ref(), None).map(|_| ())
                     })
                 } else {
                     eject_runtime_optical_impl(&id, Some(client))?;
@@ -9617,7 +9645,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             let path = acceptance_arg(args, "--path")?;
             let mut client = rpc_client::RpcClient::connect_from_vm(&vm::vm_dir_for(&id))?;
             let selection = external_live_rom(&id, &client)?;
-            let profile = insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection))?;
+            let profile = insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None)?;
             acceptance_emit(serde_json::json!({"event": "opticalInserted", "profile": profile}));
             Ok(0)
         }
@@ -9634,7 +9662,7 @@ fn run_acceptance_cli(args: &[String]) -> Result<i32, String> {
             let disc = prepare_guest_tools_disc(false)?;
             let selection = external_live_rom(&id, &client)?;
             let path = disc.path.to_string_lossy().into_owned();
-            insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection))?;
+            insert_runtime_optical_impl(&id, &path, Some(&mut client), Some(&selection), None)?;
             let profile = vm::set_guest_tools_seen(
                 &id,
                 guest_tools::SeenGuestTools::from_stamp(&disc.stamp),
@@ -12296,17 +12324,38 @@ mod main_tests {
 
     #[test]
     fn optical_insert_refuses_startup_reads_and_allows_a_quiet_retry() {
-        use super::{check_optical_activity as check, optical_system_reads as reads};
+        use super::{live_optical_preflight as check, optical_system_reads as reads};
         for stats in ["", "system_reads=1 ready=false", "not_ready=true system_reads=1",
                       "ready=true", "ready=true system_reads=unknown"] {
             assert!(reads(stats).is_err());
         }
         let first = reads("blocks=7 system_reads=88920 ready=true cpu_pct=94").unwrap();
-        let later = "system_reads=99208 optical_reads=0 ready=true";
-        assert!(check(first, later).unwrap_err().contains("insert the disc again"));
-        assert!(check(first, "system_reads=0 ready=true").is_err());
-        assert!(check(first, "system_reads=88920 ready=false").is_err());
-        assert!(check(reads(later).unwrap(), later).is_ok());
+        let later = reads("system_reads=99208 optical_reads=0 ready=true").unwrap();
+        let mut samples = [first, later].into_iter();
+        assert!(check(None, || Ok(samples.next().unwrap()), || Ok(())).unwrap_err().contains("insert the disc again"));
+        assert!(check(None, || Ok(later), || Ok(())).is_ok());
+    }
+
+    #[test]
+    fn optical_first_start_rechecks_only_advancing_reads_on_the_original_run() {
+        use super::live_optical_preflight as check;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let run = AtomicU64::new(7);
+        let startup = Some((&run, 7));
+        for (samples, ok) in [
+            (vec![1, 1], true), (vec![1, 2, 2], true), (vec![1, 2, 3, 3], true),
+            (vec![1, 2, 3, 4], false), (vec![2, 0], false),
+        ] {
+            let mut values = samples.into_iter();
+            assert_eq!(check(startup, || Ok(values.next().unwrap()), || Ok(())).is_ok(), ok);
+            assert!(values.next().is_none());
+        }
+        assert_eq!(check(startup, || Ok(1), || Err("bad image".into())).unwrap_err(), "bad image");
+        assert_eq!(check(startup, || Err("offline".into()), || panic!()).unwrap_err(), "offline");
+        assert!(check(startup, || Ok(1), || {
+            run.store(8, Ordering::Release);
+            Ok(())
+        }).is_err());
     }
 
     #[test]
