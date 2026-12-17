@@ -1507,7 +1507,8 @@ describe("SheepStation packaged WebView", () => {
           `frame=${JSON.stringify(frame)} screen=[${screenWidth},${screenHeight}]`,
         );
       });
-      expect(await $(fullscreenBtnSelector).getText()).toBe("Exit Full Screen");
+      // The persisted frame can update on focus loss before the button renders.
+      await expect($(fullscreenBtnSelector)).toHaveText("Exit Full Screen");
       const sizeAfterEntering = await sdl3WindowFrame(vmId);
       const exitTargetW = (sizeAfterEntering.display_width && sizeAfterEntering.display_width > 0)
         ? sizeAfterEntering.display_width
@@ -1540,7 +1541,7 @@ describe("SheepStation packaged WebView", () => {
           `frameAfterEntering=${JSON.stringify(sizeAfterEntering)} toasts=${JSON.stringify(now.toasts)}`,
         );
       }
-      expect(await $(fullscreenBtnSelector).getText()).toBe("Full Screen");
+      await expect($(fullscreenBtnSelector)).toHaveText("Full Screen");
     }
 
     await expect((await libraryVmState())).toHaveText(expect.stringMatching(RUNNING_VM_STATE));
