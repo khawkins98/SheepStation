@@ -2,6 +2,9 @@
 
 use std::io::Cursor;
 
+#[path = "catalog_art.rs"]
+mod catalog_art;
+
 pub const ICON_SUITE_BYTES: usize = 256 + 64 + 1024 + 256; // 1600 bytes
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -177,7 +180,6 @@ fn quantize_rgba_n(clut: &[[u8; 3]; 256], rgba: &[u8], n: usize) -> (Vec<u8>, Ve
 
 pub fn quantize_png_to_classic_suite(png_bytes: &[u8]) -> Option<ClassicIconSuite> {
     let (w, h, rgba) = decode_png_rgba(png_bytes)?;
-    let clut = build_classic_clut();
     let rgba32 = if (w, h) == (32, 32) {
         rgba.clone()
     } else {
@@ -189,8 +191,13 @@ pub fn quantize_png_to_classic_suite(png_bytes: &[u8]) -> Option<ClassicIconSuit
         resample_bilinear_rgba(&rgba32, 32, 32, 16, 16)
     };
 
-    let (m32, c32) = quantize_rgba_n(&clut, &rgba32, 32);
-    let (m16, c16) = quantize_rgba_n(&clut, &rgba16, 16);
+    from_sizes(&rgba32, &rgba16)
+}
+
+fn from_sizes(rgba32: &[u8], rgba16: &[u8]) -> Option<ClassicIconSuite> {
+    let clut = build_classic_clut();
+    let (m32, c32) = quantize_rgba_n(&clut, rgba32, 32);
+    let (m16, c16) = quantize_rgba_n(&clut, rgba16, 16);
     if m32[128..].iter().all(|&b| b == 0) || m16[32..].iter().all(|&b| b == 0) {
         return None;
     }
@@ -208,9 +215,20 @@ pub fn quantize_png_to_classic_suite(png_bytes: &[u8]) -> Option<ClassicIconSuit
     Some(suite)
 }
 
+pub fn catalog_suite(id: &str) -> Option<ClassicIconSuite> {
+    let glyph = catalog_art::glyph(id)?;
+    from_sizes(
+        &catalog_art::pixels(glyph, true),
+        &catalog_art::pixels(glyph, false),
+    )
+}
+
 /// Deterministic rasterized Classic icon suite for SVG-only / iconless Flatpaks
 /// (draws a clean rounded-tile emblem tinted from a hash of `app_id`).
 pub fn fallback_classic_suite(app_id: &str) -> ClassicIconSuite {
+    if let Some(suite) = catalog_suite(app_id) {
+        return suite;
+    }
     use sha2::{Digest, Sha256};
     let hash = Sha256::digest(app_id.as_bytes());
     let accent_r = 64u8.saturating_add(hash[0] & 0x7F);
@@ -242,20 +260,7 @@ pub fn fallback_classic_suite(app_id: &str) -> ClassicIconSuite {
         }
     }
     let rgba16 = resample_bilinear_rgba(&rgba32, 32, 32, 16, 16);
-    let clut = build_classic_clut();
-    let (m32, c32) = quantize_rgba_n(&clut, &rgba32, 32);
-    let (m16, c16) = quantize_rgba_n(&clut, &rgba16, 16);
-    let mut suite = ClassicIconSuite {
-        icn_sharp: [0u8; 256],
-        ics_sharp: [0u8; 64],
-        icl8: [0u8; 1024],
-        ics8: [0u8; 256],
-    };
-    suite.icn_sharp.copy_from_slice(&m32);
-    suite.ics_sharp.copy_from_slice(&m16);
-    suite.icl8.copy_from_slice(&c32);
-    suite.ics8.copy_from_slice(&c16);
-    suite
+    from_sizes(&rgba32, &rgba16).expect("fallback has an opaque center")
 }
 
 #[cfg(test)]
@@ -283,6 +288,16 @@ mod tests {
             writer.write_image_data(&pixels).unwrap();
         }
         let suite = quantize_png_to_classic_suite(&png_data).expect("valid png quantization");
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png_data);
+        assert_eq!(
+            crate::pkgd::icon_suite_from_b64("org.example.app", &encoded),
+            suite
+        );
+        assert_eq!(
+            crate::pkgd::icon_suite_from_b64("org.gimp.gimp", &encoded),
+            catalog_suite("org.gimp.gimp").unwrap()
+        );
         assert_eq!(suite.to_wire().len(), ICON_SUITE_BYTES);
         assert!(suite.icn_sharp[128..].iter().any(|&b| b != 0));
         assert!(suite.ics_sharp[32..].iter().any(|&b| b != 0));

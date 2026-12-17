@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess as sp
+import struct
 import sys
 import tempfile
 
@@ -16,6 +17,8 @@ TOOLS_DIR = Path(__file__).resolve().parents[1]
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "applications/mac"))
+import unclassic_art  # noqa: E402
 import apm  # noqa: E402
 import ata_driver  # noqa: E402
 from sheeplib import hfs  # noqa: E402
@@ -88,6 +91,32 @@ def apply_macbinary_icon_flags(data: bytes) -> bytes:
     return bytes(hdr) + data[128:]
 
 
+def mark_volume_icon(raw: bytearray) -> None:
+    """Set kHasCustomIcon only on the newly formatted UnClassic root."""
+    # The first key in a fresh hfsutils catalog is the volume directory.
+    # Require the header and first leaf in the first extent before editing.
+    def word(offset):
+        return struct.unpack_from(">H", raw, offset)[0]
+
+    def longword(offset):
+        return struct.unpack_from(">I", raw, offset)[0]
+
+    block = longword(1024 + 20)
+    tree = word(1024 + 28) * 512 + word(1024 + 150) * block
+    leaf = longword(tree + 24)
+    if (raw[1024:1026] != b"BD" or word(tree + 32) != 512 or not leaf
+            or (leaf + 1) * 512 > word(1024 + 152) * block):
+        raise ValueError("Unexpected UnClassic catalog layout")
+    start = tree + leaf * 512
+    key = start + word(start + 510)
+    record = key + ((raw[key] + 2) & ~1)
+    if (raw[start + 8] != 255 or key != start + 14 or record + 32 > start + 510
+            or longword(key + 2) != 1 or raw[key + 6:key + 16] != b"\x09UnClassic"
+            or word(record) != 256 or longword(record + 6) != 2):
+        raise ValueError("Cannot identify the UnClassic root directory")
+    raw[record + 30] |= 0x04
+
+
 def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> dict[str, object]:
     if size_mb < 4:
         raise ValueError(f"size_mb must be >= 4, got {size_mb}")
@@ -107,6 +136,8 @@ def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> di
         raw_hfs = td / "unclassic-raw.hfs"
         sc_staged = td / "SoftwareCenter.bin"
         sc_staged.write_bytes(apply_macbinary_icon_flags(sc_bin.read_bytes()))
+        icon = td / "Volume.bin"
+        icon.write_bytes(unclassic_art.binary("disc"))
         with raw_hfs.open("wb") as f:
             f.truncate(size_mb * 1024 * 1024)
 
@@ -134,10 +165,13 @@ def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> di
                 env=env,
                 capture_output=True,
             )
+            sp.run(["hcopy", "-m", str(icon), ":Icon\r"], check=True, env=env, capture_output=True)
+            sp.run(["hattrib", "+i", ":Icon\r"], check=True, env=env, capture_output=True)
         finally:
             sp.run(["humount"], check=True, env=env, capture_output=True)
 
         raw = bytearray(raw_hfs.read_bytes())
+        mark_volume_icon(raw)
         # `apm.wrap_hfs_with_driver` requires 'LK' boot-block signature on block 0.
         raw[0:2] = b"LK"
         disk = apm.wrap_hfs_with_driver(
@@ -154,6 +188,12 @@ def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> di
 
     vol = hfs.HfsVolume(io.BytesIO(disk), base=hfs_parts[0].start * 512)
     by_name = {r.name: r for r in vol.catalog_records()[0] if r.parent == 2}
+    badge = by_name.get("Icon\r")
+    expected = unclassic_art.binary("disc")
+    if (not badge or not badge.fd_flags & 0x4000 or badge.ftype != b"icon"
+            or badge.creator != b"MACS" or not badge.rlen
+            or vol.read_fork(badge, resource=True) != expected[128:128 + int.from_bytes(expected[87:91], "big")]):
+        raise RuntimeError("UnClassic volume icon verification failed")
     sc = by_name.get("Software Center")
     ua = by_name.get("UnclassicApp.bin")
     if (not sc or sc.ftype != b"APPL" or sc.creator != b"UcSc"

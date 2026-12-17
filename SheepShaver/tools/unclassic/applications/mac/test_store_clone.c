@@ -177,27 +177,17 @@ int main(void)
     assert(strcmp(uc_caps_label(UC_PROF_CAP_DOCUMENT), "Document app") == 0);
     assert(strcmp(uc_caps_label(0u), "Utility") == 0);
 
-    char summary[384];
-    uc_format_item_summary(&parsed[1], summary, sizeof summary);
-    assert(strstr(summary, "org.mozilla.firefox") != NULL);
-    assert(strstr(summary, "Browser") != NULL);
-
-    UcCatalogItem long_doc;
-    memset(&long_doc, 0, sizeof long_doc);
-    snprintf(long_doc.app_id, sizeof long_doc.app_id, "libreoffice");
-    snprintf(long_doc.flatpak_id, sizeof long_doc.flatpak_id, "org.libreoffice.LibreOffice");
-    snprintf(long_doc.title, sizeof long_doc.title, "LibreOffice");
-    long_doc.caps = UC_PROF_CAP_DOCUMENT;
-    long_doc.installed = 0u;
-    uc_format_item_summary(&long_doc, summary, sizeof summary);
-    char wrap_buf[96];
-    const char *wp = summary;
-    for (int li = 0; li < 4 && wp && *wp; ++li) {
-        wp = uc_wrap_next_line(wp, 76u, wrap_buf, sizeof wrap_buf);
-    }
-    assert(wp && *wp == '\0');
-    assert(strstr(summary, "(Document app). Document app:") == NULL);
-    assert(strstr(summary, "Supports dragging Mac files onto its icon.") != NULL);
+    UcCatalogItem detail = {0};
+    strcpy(detail.app_id, "org.libreoffice.libreoffice");
+    assert(strstr(uc_item_description(&detail), "spreadsheets"));
+    strcpy(detail.app_id, "unknown");
+    strcpy(detail.title, "Firefox");
+    detail.caps = UC_PROF_CAP_DOCUMENT;
+    assert(strstr(uc_item_description(&detail), "document"));
+    detail.caps = UC_PROF_CAP_BROWSER;
+    assert(strstr(uc_item_description(&detail), "links"));
+    detail.caps = 0;
+    assert(strstr(uc_item_description(&detail), "Linux"));
 
     char line[32];
     const char *rem = uc_wrap_next_line("Hello world from Debian ARM64", 14u, line, sizeof line);

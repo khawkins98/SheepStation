@@ -22,7 +22,7 @@ Debian 13 ARM64 VM ([provision.py](../../SheepShaver/tools/unclassic/debian/prov
         └─ Per-session unprivileged user + private Sway (`xwayland disable`) + `wayvnc`
 ```
 
-- **Mac OS 9 client ([calc.c](../../SheepShaver/tools/unclassic/applications/mac/calc.c), [store.c](../../SheepShaver/tools/unclassic/applications/mac/store.c)):** `UnclassicApp.bin` reads its `UPrf` v2 resource ([profile.h](../../SheepShaver/tools/unclassic/applications/mac/profile.h)), registers a single QuickDraw `GWorld` backing buffer once at `Open`, polls `Acquire`/`Present` for dirty rects, forwards ADB virtual keycodes and raw modifiers, pauses on WindowShade collapse/occlusion, and handles live resize via `inGrow`. `Software Center` (CMake target `SoftwareCenter`) lists the pre-installed + Flathub catalog over FE67 v3 (`List`/`InstallRequest`), clones app shortcuts onto per-VM `unclassic-apps.dsk` ([store_clone.h](../../SheepShaver/tools/unclassic/applications/mac/store_clone.h)), and offers **Sync Shortcuts** (`Cmd+U`) to refresh existing shortcuts on `UnClassic`, the Desktop, and the Startup Disk root.
+- **Mac OS 9 client ([calc.c](../../SheepShaver/tools/unclassic/applications/mac/calc.c), [store.c](../../SheepShaver/tools/unclassic/applications/mac/store.c)):** `UnclassicApp.bin` reads its `UPrf` v2 resource ([profile.h](../../SheepShaver/tools/unclassic/applications/mac/profile.h)), registers a single QuickDraw `GWorld` backing buffer once at `Open`, polls `Acquire`/`Present` for dirty rects, forwards ADB virtual keycodes and raw modifiers, pauses on WindowShade collapse/occlusion, and handles live resize via `inGrow`. `Software Center` (CMake target `SoftwareCenter`) lists the pre-installed + Flathub catalog over FE67 v3 (`List`/`InstallRequest`), clones app shortcuts onto per-VM `unclassic-apps.dsk` ([store_clone.h](../../SheepShaver/tools/unclassic/applications/mac/store_clone.h)), and offers **Update Shortcuts** (`Cmd+U`) to refresh existing shortcuts on `UnClassic`, the Desktop, and the Startup Disk root.
 - **Emulator engine:** `UnclassicSessions` allocates dynamic graphical session slots (`1..UC3_MAX_SESSIONS`), validates every 4 KiB page of guest read/write spans via `vm_guest_buffer_host_access_ex` under Coherent Guest VM-ON (refusing LowMem, ROM, MMIO, `SheepMem`, `KernelDataAddr`, and overlapping session buffers), enforces focus grants, supports SHM frame ingestion (`UC3H_FRAME_SHM`), and re-arms across warm restarts (`Special -> Restart`).
 - **Host supervisor ([rfb](../../SheepShaver/tools/unclassic/supervisor/src/rfb/mod.rs), [tight.rs](../../SheepShaver/tools/unclassic/supervisor/src/tight.rs), [pixel.rs](../../SheepShaver/tools/unclassic/supervisor/src/pixel.rs), [keys.rs](../../SheepShaver/tools/unclassic/supervisor/src/keys.rs), [vm.rs](../../SheepShaver/tools/unclassic/supervisor/src/vm.rs)):** Starts the Linux VM lazily on the first accepted `uc3` connection (`Open`, `List`, or `InstallRequest`, using an `flock` on `uc3.lock`) and stops it after an idle timeout; terminates RFB (`Raw`, `CopyRect`, `Tight` + JPEG — tunable via `UC_RFB_ENCODING`, `UC_TIGHT_COMPRESS`, `UC_TIGHT_QUALITY`); byte-swaps little-endian pixels to big-endian `k32ARGBPixelFormat` (or RGB555 BE); translates ADB virtual keycodes to X11 KeySyms; forwards `GURL` links and `odoc` Finder drops (`InboxPut`); and routes CUPS PDF jobs (`uc.print`) into SheepStation's Prints folder.
 
@@ -34,12 +34,23 @@ Debian 13 ARM64 VM ([provision.py](../../SheepShaver/tools/unclassic/debian/prov
 2. Choose UnClassic during Setup Assistant for a new **Mac OS 9.2.2** VM, or enable **UnClassic** while stopped in **Mac Settings -> UnClassic** on an installed separate-disk **Mac OS 9.2.2** New World profile (`native-separate-v1`, **Coherent Memory**, automatic `v02.28` ROM, and **`>= 128 MB`** RAM) ([unclassic_mac.rs](../../SheepStation/src-tauri/src/unclassic_mac.rs)). Only one UnClassic Mac may run at a time (they share the runtime's writable Debian image), and `UnClassic` occupies device 1 when no CD/DVD, Exchange disk, or `Finish Installation` disc uses that slot.
 3. Open apps from the **UnClassic** volume (or copied Startup Disk shortcuts, which work even when another CD/Exchange disk occupies slot 1) and install additional Flathub apps through **Software Center** (install/remove prompts require native host confirmation via Tauri).
 
+Software Center shows the selected application's description, source and next step below the list.
+The penguin disc marks a writable application volume unique to this Mac. To keep using an installed
+app while a CD or Exchange disk occupies slot 1, copy its shortcut to the startup disk first.
+**Update Shortcuts** skips running apps. It does not update the Linux packages or replace the volume.
+SheepStation preserves existing application disks when staging a runtime. Use a fresh test Mac to
+check a new Software Center build and volume icon.
+
 ### Developer Build & Host Verification
 
 - Build host binaries, Go appliance daemons, and Retro68 Mac targets:
   ```sh
   SheepShaver/tools/unclassic/applications/build.sh <out-dir> <retro68-ppc-toolchain.cmake>
   ```
+- CMake uses host Python 3 to generate Software Center resources from
+  [unclassic_art.py](../../SheepShaver/tools/unclassic/applications/mac/unclassic_art.py).
+  The disk builder uses the same module for the invisible volume icon and sets the root custom icon flag.
+  Build the matching supervisor for [catalog and shortcut artwork](../../SheepShaver/tools/unclassic/supervisor/src/catalog_art.rs).
 - Provision the Debian 13 ARM64 disk image and Flatpak catalog:
   ```sh
   python3 SheepShaver/tools/unclassic/debian/provision.py --help

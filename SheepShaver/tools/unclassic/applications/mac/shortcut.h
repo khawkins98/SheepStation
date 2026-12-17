@@ -30,6 +30,6 @@ static void openShortcut(ConstStringPtr name, OSType creator)
         }
     }
     if (err) gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pCould not open this application.",
-        (ConstStringPtr)"\pKeep the installed applications together in Linux Applications.");
+        (ConstStringPtr)"\pOpen Software Center on the UnClassic disk and choose Update Shortcuts from the File menu.");
 }
 #endif

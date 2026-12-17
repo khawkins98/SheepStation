@@ -24,4 +24,22 @@ resource 'SIZE' (-1) {
     8 * 1024 * 1024,
     8 * 1024 * 1024
 };
-#include "store_icon.r"
+type 'UcSc' as 'STR ';
+resource 'UcSc' (0, purgeable) {
+    "UnClassic Software Center"
+};
+
+resource 'FREF' (128, purgeable) {
+    'APPL',
+    0,
+    ""
+};
+
+resource 'BNDL' (128, purgeable) {
+    'UcSc',
+    0,
+    {
+        'FREF', { 0, 128 },
+        'ICN#', { 0, 128 }
+    }
+};

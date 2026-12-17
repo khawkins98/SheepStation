@@ -91,7 +91,7 @@ class ProtocolParityTests(unittest.TestCase):
         mux_inbox_go = (UNCLASSIC_DIR / "applications/mux/inbox.go").read_text()
 
         self.assertIn("char flatpak_id[256];", store_clone_h)
-        self.assertIn("v3InstallTarget[256]", store_c)
+        self.assertIn("v3InstallOp, v3RequestItem->flatpak_id,", store_c)
         self.assertIn("len(id) > 255", pkgd_go)
 
         subdir_match = re.search(r'(?m)^\s*inboxSubdir\s*=\s*"([^"]+)"', mux_inbox_go)

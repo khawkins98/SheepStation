@@ -217,25 +217,20 @@ static inline const char *uc_caps_label(uint8_t caps)
     return "Utility";
 }
 
-static inline void uc_format_item_summary(const UcCatalogItem *item, char *out, size_t out_cap)
+static inline const char *uc_item_description(const UcCatalogItem *item)
 {
-    if (!out || out_cap == 0u) return;
-    if (!item) {
-        out[0] = '\0';
-        return;
-    }
-    const char *role = item->caps == UC_PROF_CAP_BROWSER
-        ? "Opens web links inside Linux."
-        : item->caps == UC_PROF_CAP_DOCUMENT
-            ? "Supports dragging Mac files onto its icon."
-            : "Runs inside Debian 13 ARM64.";
-    const char *where = item->installed
-        ? (item->flatpak_id[0] ? "Installed from Flathub." : "Pre-installed in Debian 13.")
-        : "Available to download and install from Flathub.";
-    const char *id = item->flatpak_id[0] ? item->flatpak_id : item->app_id;
-    snprintf(out, out_cap,
-             "%s Package: %s (%s). %s Double-click or press Return; copy shortcuts to your Startup Disk to keep them when a CD is inserted.",
-             where, id, uc_caps_label(item->caps), role);
+    /* Identify curated apps by package ID, never by a user-visible title. */
+    const char *id = item->app_id;
+    if (!strcmp(id, "firefox")) return "Browse the web and open links from Mac applications.";
+    if (!strcmp(id, "geany")) return "Edit source code with syntax highlighting and a symbol browser.";
+    if (!strcmp(id, "org.gnome.calculator")) return "Perform everyday calculations or use scientific functions.";
+    if (!strcmp(id, "org.gnome.texteditor")) return "Write notes and edit plain text files.";
+    if (!strcmp(id, "org.gimp.gimp")) return "Retouch photographs and paint with layers and brushes.";
+    if (!strcmp(id, "io.github.celluloid_player.celluloid")) return "Play movies and music in a compact media player.";
+    if (!strcmp(id, "org.libreoffice.libreoffice")) return "Create documents, spreadsheets and presentations.";
+    if (item->caps & UC_PROF_CAP_BROWSER) return "Opens web links in Linux.";
+    if (item->caps & UC_PROF_CAP_DOCUMENT) return "Drag a Mac document onto its Finder icon to open it.";
+    return "Runs in the UnClassic Linux environment.";
 }
 
 static inline const char *uc_wrap_next_line(const char *src, size_t max_chars,
@@ -392,6 +387,17 @@ static inline int uc_find_template_spec(FSSpec *out_spec)
     return FSMakeFSSpec(app_spec.vRefNum, app_spec.parID, (ConstStringPtr)"\pUnclassicApp.bin", out_spec) == noErr;
 }
 
+/* A writable app folder can contain unrelated files with a catalog title.
+   Require the same Finder identity as on the Desktop before either deletion. */
+static inline int uc_delete_matching_shortcut(FSSpec *spec, const UcCatalogItem *item)
+{
+    FInfo info;
+    return FSpGetFInfo(spec, &info) == noErr &&
+           uc_shortcut_matches_item((uint32_t)info.fdType, (uint32_t)info.fdCreator,
+                                    spec->name, item) &&
+           FSpDelete(spec) == noErr;
+}
+
 static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem *item,
                                     short dest_vref, long dest_dir)
 {
@@ -405,7 +411,7 @@ static inline int uc_clone_app_stub(const FSSpec *tmpl_spec, const UcCatalogItem
     FSSpec dest_spec;
     OSErr err = FSMakeFSSpec(dest_vref, dest_dir, name_pstr, &dest_spec);
     if (err != noErr && err != fnfErr) return 0;
-    if (err == noErr && FSpDelete(&dest_spec) != noErr) return 0;
+    if (err == noErr && !uc_delete_matching_shortcut(&dest_spec, item)) return 0;
 
     OSType creator = ((OSType)item->creator[0] << 24) |
                      ((OSType)item->creator[1] << 16) |
@@ -526,7 +532,8 @@ static inline int uc_refresh_dir_shortcuts(const FSSpec *tmpl_spec, const UcCata
                          ((OSType)items[i].creator[3]);
         ProcessSerialNumber psn;
         if (gt_running_process(creator, &psn)) {
-            if (out_skipped_running) (*out_skipped_running)++;
+            /* Count a running app once across all three directories. */
+            if (create_missing && out_skipped_running) (*out_skipped_running)++;
             continue;
         }
         Str255 name_pstr;

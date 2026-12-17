@@ -187,6 +187,44 @@ Load command 14
             ],
         )
 
+    def test_finder_art_and_volume_flags(self) -> None:
+        art = make_apps_disk.unclassic_art
+        for kind in ("disc", "store"):
+            family = dict(art.family(kind))
+            self.assertEqual([len(x) for x in family.values()], [256, 512, 1024, 64, 128, 256])
+            for n, tag in ((32, b"ICN#"), (16, b"ics#")):
+                mask = family[tag][n*n//8:]
+                self.assertEqual(sum(b.bit_count() for b in mask), n*n - art.face(kind, n).count("."))
+        self.assertNotEqual(dict(art.family("disc"))[b"icl8"], dict(art.family("store"))[b"icl8"])
+        mb = art.binary("disc")
+        self.assertEqual(mb[1:7], b"\x05Icon\r")
+        self.assertEqual(mb[65:74], b"iconMACS\x40")
+        self.assertEqual(make_apps_disk._macbinary_crc16(mb[:124]), int.from_bytes(mb[124:126], "big"))
+
+    def test_volume_icon_only_changes_root_finder_flag(self) -> None:
+        import struct
+        raw = bytearray(4096)
+        raw[1024:1026] = b"BD"
+        struct.pack_into(">I", raw, 1044, 512)
+        struct.pack_into(">H", raw, 1052, 4)
+        struct.pack_into(">HH", raw, 1174, 0, 2)
+        struct.pack_into(">I", raw, 2048 + 24, 1)
+        struct.pack_into(">H", raw, 2048 + 32, 512)
+        leaf = 2560
+        raw[leaf + 8] = 255
+        struct.pack_into(">H", raw, leaf + 510, 14)
+        key = leaf + 14
+        struct.pack_into(">BBI10p", raw, key, 15, 0, 1, b"UnClassic")
+        rec = key + 16
+        struct.pack_into(">H4xI", raw, rec, 256, 2)
+        expected = raw.copy()
+        expected[rec + 30] = 4
+        make_apps_disk.mark_volume_icon(raw)
+        self.assertEqual(raw, expected)
+        raw[rec + 9] = 3
+        with self.assertRaises(ValueError):
+            make_apps_disk.mark_volume_icon(raw)
+
     def test_make_apps_disk_validates_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

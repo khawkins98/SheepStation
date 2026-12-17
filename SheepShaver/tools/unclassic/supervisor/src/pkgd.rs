@@ -166,6 +166,9 @@ impl PkgdClient {
 }
 
 pub fn icon_suite_from_b64(app_id: &str, png_b64: &str) -> ClassicIconSuite {
+    if let Some(suite) = crate::icons::catalog_suite(app_id) {
+        return suite;
+    }
     if !png_b64.is_empty() {
         if let Ok(raw) = B64.decode(png_b64) {
             if let Some(suite) = quantize_png_to_classic_suite(&raw) {

@@ -4,19 +4,19 @@
 #include <AppleEvents.h>
 #include <stdio.h>
 
-extern pascal SInt32 RegisterAppearanceClient(void);
+#include "platinum.h"
 
 enum {
     UC_VISIBLE_ROWS = 6,
     UC_ROW_H = 26,
     UC_LIST_L = 16,
-    UC_LIST_T = 36,
+    UC_LIST_T = 66,
     UC_LIST_R = 495,
     UC_LIST_B = UC_LIST_T + UC_VISIBLE_ROWS * UC_ROW_H,
     UC_DET_L = 16,
-    UC_DET_T = 197,
+    UC_DET_T = 230,
     UC_DET_R = 512,
-    UC_DET_B = 290
+    UC_DET_B = 322
 };
 
 static Uc3Session v3Ctrl;
@@ -24,7 +24,9 @@ static uint8_t v3Buf[131072];
 static UcCatalogItem v3Items[UC_CLONE_MAX_ITEMS];
 static size_t v3Count, v3Sel, v3Scroll;
 static int v3ListPending, v3InstallPending, v3InstallOp, v3PreserveStatus, quit;
-static char v3InstallTarget[256], v3InstallTitle[64], v3Status[96], v3Error[256];
+/* Selection can change during host approval. The list is frozen until reply. */
+static const UcCatalogItem *v3RequestItem;
+static char v3Status[96], v3Error[256];
 static ControlHandle v3ScrollBar, v3RefreshBtn, v3SyncBtn, v3OpenBtn, v3ActionBtn;
 static WindowPtr window;
 static unsigned long v3LastClickTick;
@@ -68,6 +70,17 @@ static void syncV3Controls(void)
     }
 }
 
+static void catalogStatus(void)
+{
+    unsigned installed = 0;
+    for (size_t i = 0; i < v3Count; ++i) installed += !!v3Items[i].installed;
+    if (!v3Count) {
+        snprintf(v3Status, sizeof v3Status, "Click Refresh to check again.");
+        return;
+    }
+    snprintf(v3Status, sizeof v3Status, "%u of %u applications installed", installed, (unsigned)v3Count);
+}
+
 static void openV3Item(const UcCatalogItem *item)
 {
     if (!item || !item->installed) return;
@@ -81,19 +94,13 @@ static void openV3Item(const UcCatalogItem *item)
                      ((OSType)item->creator[2] << 8) |
                      ((OSType)item->creator[3]);
     FSSpec tmpl, existing;
-    int added = 0;
-    if (uc_find_template_spec(&tmpl)) {
-        if (FSMakeFSSpec(tmpl.vRefNum, tmpl.parID, title_pstr, &existing) == fnfErr) {
-            added = uc_clone_app_stub(&tmpl, item, tmpl.vRefNum, tmpl.parID);
-        }
+    if (uc_find_template_spec(&tmpl) &&
+        FSMakeFSSpec(tmpl.vRefNum, tmpl.parID, title_pstr, &existing) == fnfErr) {
+        (void)uc_clone_app_stub(&tmpl, item, tmpl.vRefNum, tmpl.parID);
     }
     v3Error[0] = '\0';
     v3PreserveStatus = 0;
-    if (added) {
-        snprintf(v3Status, sizeof v3Status, "Added shortcut & opening %.48s...", item->title);
-    } else {
-        snprintf(v3Status, sizeof v3Status, "Opening %.60s...", item->title);
-    }
+    catalogStatus();
     InvalRect(&window->portRect);
     openShortcut(title_pstr, creator);
 }
@@ -112,7 +119,7 @@ static int confirmRemoveItem(const UcCatalogItem *item)
     p.otherText = (ConstStringPtr)"\pRemove";
     p.defaultButton = kAlertStdAlertOKButton;
     if (StandardAlert(kAlertCautionAlert, title_p,
-                      (ConstStringPtr)"\pThis uninstalls the Flatpak from Debian 13 and deletes its shortcut from Linux Applications.",
+                      (ConstStringPtr)"\pThis uninstalls the Flatpak from Debian 13 and deletes its shortcut from the UnClassic disk.",
                       &p, &hit) != noErr) {
         return 0;
     }
@@ -123,7 +130,7 @@ static void startInstallOrRemove(const UcCatalogItem *item)
 {
     if (!item || v3ListPending || v3InstallPending || item->flatpak_id[0] == '\0') return;
     size_t flen = strlen(item->flatpak_id);
-    if (flen >= sizeof v3InstallTarget || UC3_HDR_LEN + 10u + flen > UC3_MAX_PSTR_LEN) {
+    if (flen >= sizeof item->flatpak_id || UC3_HDR_LEN + 10u + flen > UC3_MAX_PSTR_LEN) {
         v3PreserveStatus = 0;
         snprintf(v3Error, sizeof v3Error, "App ID too long (%u bytes).", (unsigned)flen);
         snprintf(v3Status, sizeof v3Status, "Cannot send request.");
@@ -136,8 +143,7 @@ static void startInstallOrRemove(const UcCatalogItem *item)
     v3Error[0] = '\0';
     v3PreserveStatus = 0;
     v3InstallOp = item->installed ? 0 : 1;
-    memcpy(v3InstallTarget, item->flatpak_id, flen + 1u);
-    snprintf(v3InstallTitle, sizeof v3InstallTitle, "%s", item->title);
+    v3RequestItem = item;
     v3InstallPending = 1;
     if (v3InstallOp) {
         snprintf(v3Status, sizeof v3Status, "Downloading & installing %.40s...", item->title);
@@ -175,10 +181,10 @@ static void syncShortcutsCmd(void)
     uc_refresh_all_shortcuts(&tmpl, v3Items, v3Count, &updated, &skipped);
     if (skipped > 0) {
         snprintf(v3Status, sizeof v3Status,
-                 "Updated %d shortcut(s); %d running skipped.", updated, skipped);
+                 "Shortcuts updated: %d. Skipped %d in use.", updated, skipped);
     } else {
         snprintf(v3Status, sizeof v3Status,
-                 "Updated %d shortcut(s) and startup-disk copies.", updated);
+                 "Shortcuts updated: %d", updated);
     }
     InvalRect(&window->portRect);
 }
@@ -194,16 +200,8 @@ static void pollV3Store(void)
             v3Count = 0;
             (void)uc_parse_list_reply(v3Buf, written, v3Items, UC_CLONE_MAX_ITEMS, &v3Count);
             uc_clamp_selection_and_scroll(v3Count, UC_VISIBLE_ROWS, &v3Sel, &v3Scroll);
-            size_t inst = 0;
-            for (size_t i = 0; i < v3Count; ++i) {
-                if (v3Items[i].installed) inst++;
-            }
-            if (v3PreserveStatus) {
-                v3PreserveStatus = 0;
-            } else {
-                snprintf(v3Status, sizeof v3Status, "%u installed, %u catalog items",
-                         (unsigned)inst, (unsigned)v3Count);
-            }
+            if (!v3PreserveStatus) catalogStatus();
+            v3PreserveStatus = 0;
             syncV3Controls();
             InvalRect(&window->portRect);
         } else if (uc3_last_err_is(&v3Ctrl, UC3_ERR_OVERFLOW)) {
@@ -218,15 +216,15 @@ static void pollV3Store(void)
             v3ListPending = 0;
             v3PreserveStatus = 0;
             snprintf(v3Error, sizeof v3Error,
-                     "Linux supervisor unavailable. Check Mac Settings -> UnClassic or wait a moment, then press Refresh.");
-            snprintf(v3Status, sizeof v3Status, "Linux supervisor unavailable.");
+                     "In SheepStation, enable UnClassic in Mac Settings. If Linux is starting, wait a moment and click Refresh.");
+            snprintf(v3Status, sizeof v3Status, "Press Escape to dismiss this message.");
             syncV3Controls();
             InvalRect(&window->portRect);
         }
     }
     if (v3InstallPending) {
         if (uc3_install_req(&v3Ctrl, (uint32_t)(uintptr_t)v3Buf, (uint32_t)sizeof v3Buf,
-                            v3InstallOp, v3InstallTarget, &written, &total, &flags)) {
+                            v3InstallOp, v3RequestItem->flatpak_id, &written, &total, &flags)) {
             v3InstallPending = 0;
             UcCatalogItem cloned;
             char err_msg[256];
@@ -235,24 +233,24 @@ static void pollV3Store(void)
             if (flags == 0u && parsed) {
                 FSSpec tmpl;
                 if (v3InstallOp == 1) {
-                    if (uc_find_template_spec(&tmpl)) {
-                        (void)uc_clone_app_stub(&tmpl, &cloned, tmpl.vRefNum, tmpl.parID);
-                    }
-                    snprintf(v3Status, sizeof v3Status, "Installed %.44s (shortcut added)",
-                             cloned.title);
+                    int added = uc_find_template_spec(&tmpl) &&
+                                uc_clone_app_stub(&tmpl, &cloned, tmpl.vRefNum, tmpl.parID);
+                    snprintf(v3Status, sizeof v3Status, added
+                             ? "Installed %.31s (shortcut added)"
+                             : "Installed %.31s. Could not add shortcut.", cloned.title);
                 } else {
-                    size_t rlen = strlen(v3InstallTitle);
-                    if (uc_valid_hfs_title(v3InstallTitle, rlen) && uc_find_template_spec(&tmpl)) {
+                    size_t rlen = strlen(v3RequestItem->title);
+                    if (uc_valid_hfs_title(v3RequestItem->title, rlen) && uc_find_template_spec(&tmpl)) {
                         Str255 rm_pstr;
                         FSSpec rm_spec;
                         rm_pstr[0] = (unsigned char)rlen;
-                        memcpy(rm_pstr + 1, v3InstallTitle, rlen);
+                        memcpy(rm_pstr + 1, v3RequestItem->title, rlen);
                         if (FSMakeFSSpec(tmpl.vRefNum, tmpl.parID, rm_pstr, &rm_spec) == noErr) {
-                            (void)FSpDelete(&rm_spec);
+                            (void)uc_delete_matching_shortcut(&rm_spec, v3RequestItem);
                         }
                     }
                     snprintf(v3Status, sizeof v3Status, "Removed %.48s from Linux",
-                             v3InstallTitle);
+                             v3RequestItem->title);
                 }
             } else {
                 snprintf(v3Error, sizeof v3Error, "%s",
@@ -266,7 +264,7 @@ static void pollV3Store(void)
         } else if (!uc3_last_err_is(&v3Ctrl, UC3_ERR_NOT_READY)) {
             v3InstallPending = 0;
             v3PreserveStatus = 0;
-            snprintf(v3Error, sizeof v3Error, "Install request could not reach Linux supervisor.");
+            snprintf(v3Error, sizeof v3Error, "Could not reach UnClassic. Check Mac Settings and try again.");
             snprintf(v3Status, sizeof v3Status, "Install request failed.");
             syncV3Controls();
             InvalRect(&window->portRect);
@@ -280,67 +278,86 @@ static void text(short x, short y, const char *s)
     DrawText((Ptr)s, 0, strlen(s));
 }
 
+/* Each catalog entry carries the very same suite installed on its shortcut.
+   Build handles only for visible rows and release them on every exit. */
+static void catalogIcon(const UcCatalogItem *item, short x, short y, short size)
+{
+    Rect r = {y, x, y + size, x + size};
+    Handle icons = NULL;
+    OSErr err = NewIconSuite(&icons);
+    for (int i = 0; i < 2 && !err; i++) {
+        const int small = size == 16;
+        const int offset = i ? (small ? 1344 : 320) : (small ? 256 : 0);
+        const int bytes = size * size / (i ? 1 : 4);
+        Handle data = NewHandle(bytes);
+        if (!data) { err = memFullErr; break; }
+        BlockMoveData(item->icon_suite + offset, *data, bytes);
+        err = AddIconToSuite(data, icons, i ? (small ? 'ics8' : 'icl8') : (small ? 'ics#' : 'ICN#'));
+        if (err) DisposeHandle(data);
+    }
+    if (!err) err = PlotIconSuite(&r, 0, 0, icons);
+    if (icons) DisposeIconSuite(icons, true);
+    if (err) PlotIconID(&r, 0, 0, 128);
+}
+
+/* Kaleidoscope can remap the system black pen to white. Use the same
+   explicit navy ink as SheepKit on the fixed paper surfaces. */
+static void paperInk(void)
+{
+    RGBColor ink = {0x1717, 0x2121, 0x3939};
+    RGBForeColor(&ink);
+}
+
+static void well(Rect r)
+{
+    RGBColor edge = {0x8888, 0x8888, 0x8888};
+    ForeColor(whiteColor);
+    PaintRect(&r);
+    RGBForeColor(&edge);
+    MoveTo(r.left, r.bottom - 1);
+    LineTo(r.left, r.top);
+    LineTo(r.right - 1, r.top);
+    paperInk();
+}
+
 static void drawListContents(void)
 {
     Rect lr = {UC_LIST_T, UC_LIST_L, UC_LIST_B, UC_LIST_R};
-    RGBColor gray = {0xb800, 0xb800, 0xb800};
-    RGBColor sel_bg = {0x3300, 0x6600, 0x9900};
-    RGBColor stripe = {0xf400, 0xf400, 0xf400};
-
-    EraseRect(&lr);
-    if (v3Count == 0u) {
+    well(lr);
+    if (!v3Count) {
+        TextFont(3);
+        TextSize(12);
+        text(32, UC_LIST_T + 26, v3ListPending ? "Looking for Linux applications..."
+             : v3Error[0] ? "The catalog is unavailable." : "No applications found.");
+        return;
+    }
+    /* Sample the user's highlight at paint time, as SheepKit does. */
+    const volatile RGBColor * volatile source = &LMGetHiliteRGB();
+    RGBColor selection = *source;
+    int light = 299L * selection.red + 587L * selection.green + 114L * selection.blue > 140L * 256000;
+    for (size_t row = 0; row < UC_VISIBLE_ROWS && v3Scroll + row < v3Count; row++) {
+        size_t idx = v3Scroll + row;
+        const UcCatalogItem *item = &v3Items[idx];
+        short top = UC_LIST_T + row * UC_ROW_H;
+        Rect band = {top + 1, UC_LIST_L + 1, top + UC_ROW_H, UC_LIST_R - 1};
+        if (idx == v3Sel) {
+            RGBForeColor(&selection);
+            PaintRect(&band);
+        }
         ForeColor(blackColor);
+        catalogIcon(item, 24, top + 5, 16);
+        if (idx == v3Sel && !light) ForeColor(whiteColor);
+        else paperInk();
+        TextFont(0);
+        TextSize(12);
+        fitted(48, top + 17, 221, item->title);
         TextFont(3);
         TextSize(10);
-        text(UC_LIST_L + 12, UC_LIST_T + 26,
-             v3ListPending ? "Contacting Debian 13 catalog..." : "No applications in catalog.");
-    } else {
-        for (size_t row = 0u; row < UC_VISIBLE_ROWS && v3Scroll + row < v3Count; ++row) {
-            size_t idx = v3Scroll + row;
-            short top = (short)(UC_LIST_T + (int)row * UC_ROW_H);
-            Rect row_r = {top + 1, UC_LIST_L + 1, top + UC_ROW_H, UC_LIST_R - 1};
-            int is_sel = (idx == v3Sel);
-            if (is_sel) {
-                RGBForeColor(&sel_bg);
-                PaintRect(&row_r);
-                ForeColor(whiteColor);
-            } else {
-                if (row & 1u) {
-                    RGBForeColor(&stripe);
-                    PaintRect(&row_r);
-                }
-                ForeColor(blackColor);
-            }
-            TextFont(0);
-            TextSize(12);
-            text(UC_LIST_L + 10, top + 17, v3Items[idx].title);
-            TextFont(3);
-            TextSize(10);
-            const char *badge = v3Items[idx].installed
-                ? (v3Items[idx].flatpak_id[0] ? "Installed \xa5" " Flathub" : "Installed \xa5" " Built-in")
-                : "Flathub";
-            text(UC_LIST_R - 140, top + 17, badge);
-            if (!is_sel && row + 1u < UC_VISIBLE_ROWS) {
-                RGBForeColor(&gray);
-                MoveTo(UC_LIST_L + 4, top + UC_ROW_H);
-                LineTo(UC_LIST_R - 4, top + UC_ROW_H);
-            }
-        }
+        text(280, top + 17, uc_caps_label(item->caps));
+        text(392, top + 17, !item->installed ? "Available" :
+             item->flatpak_id[0] ? "Installed" : "Built-in");
     }
     ForeColor(blackColor);
-    FrameRect(&lr);
-}
-
-static void drawWrappedLines(short x, short y, short line_h, size_t max_chars,
-                             int max_lines, const char *msg)
-{
-    char line[96];
-    const char *p = msg;
-    for (int i = 0; i < max_lines && p && *p; ++i) {
-        p = uc_wrap_next_line(p, max_chars, line, sizeof line);
-        if (!line[0]) break;
-        text(x, (short)(y + i * line_h), line);
-    }
 }
 
 static void draw(void)
@@ -348,55 +365,57 @@ static void draw(void)
     SetPort(window);
     BeginUpdate(window);
     EraseRect(&window->portRect);
-
-    char hdr[48];
-    snprintf(hdr, sizeof hdr, "Debian 13 / ARM64 (%u)", (unsigned)v3Count);
-    ForeColor(blackColor);
+    Rect logo = {10, 16, 42, 48};
+    PlotIconID(&logo, 0, 0, 128);
+    themeInk();
     TextFont(0);
     TextSize(12);
-    text(16, 24, "Linux Applications");
+    text(58, 23, "UnClassic");
     TextFont(3);
     TextSize(10);
-    text(356, 24, hdr);
-
+    text(58, 38, "Choose Linux applications for this Mac.");
+    fitted(16, 339, 496, v3Status);
+    TextFace(bold);
+    text(24, 61, "Application");
+    text(280, 61, "Kind");
+    text(392, 61, "Status");
+    TextFace(0);
     drawListContents();
 
     Rect dr = {UC_DET_T, UC_DET_L, UC_DET_B, UC_DET_R};
-    RGBColor det_bg = {0xf800, 0xf800, 0xf800};
-    RGBForeColor(&det_bg);
-    PaintRect(&dr);
-    ForeColor(blackColor);
-    FrameRect(&dr);
-
+    well(dr);
     const UcCatalogItem *sel = selectedItem();
-    if (v3Error[0] != '\0') {
+    if (sel && !v3Error[0]) {
+        catalogIcon(sel, 28, UC_DET_T + 12, 32);
+        paperInk();
         TextFont(0);
-        TextSize(11);
-        text(UC_DET_L + 10, UC_DET_T + 16, "Error Details (press Esc to clear)");
+        TextSize(12);
+        fitted(72, UC_DET_T + 22, 425, sel->title);
         TextFont(3);
         TextSize(10);
-        drawWrappedLines(UC_DET_L + 10, UC_DET_T + 33, 13, 76u, 4, v3Error);
-    } else if (sel) {
-        char head[80], summary[384];
-        snprintf(head, sizeof head, "%s \xd1" " %s", sel->title, uc_caps_label(sel->caps));
-        TextFont(0);
-        TextSize(11);
-        text(UC_DET_L + 10, UC_DET_T + 16, head);
-        TextFont(3);
-        TextSize(10);
-        uc_format_item_summary(sel, summary, sizeof summary);
-        drawWrappedLines(UC_DET_L + 10, UC_DET_T + 33, 13, 76u, 4, summary);
+        fitted(72, UC_DET_T + 39, 425, uc_item_description(sel));
+        char package[288];
+        snprintf(package, sizeof package, "%s  %s", sel->flatpak_id[0] ? "Flathub" : "Debian 13",
+                 sel->flatpak_id[0] ? sel->flatpak_id : sel->app_id);
+        fitted(72, UC_DET_T + 56, 425, package);
+        text(72, UC_DET_T + 73, sel->installed ?
+             "Copy its icon to your startup disk to use it while a CD is inserted." :
+             "Click Install, then confirm the download in SheepStation.");
     } else {
+        TextFont(0);
+        TextSize(12);
+        text(28, UC_DET_T + 21, v3Error[0] ? "Software Center" : "Linux applications");
         TextFont(3);
         TextSize(10);
-        text(UC_DET_L + 10, UC_DET_T + 26,
-             "Select a Linux application to view details, open, install, or remove.");
+        const char *p = v3Error[0] ? v3Error :
+            "Use Refresh to check the catalog. Installed applications appear on the UnClassic disk.";
+        for (int i = 0; i < 4 && *p; ++i) {
+            char line[96];
+            p = uc_wrap_next_line(p, 76, line, sizeof line);
+            fitted(28, UC_DET_T + 38 + i * 13, 468, line);
+        }
     }
-
     ForeColor(blackColor);
-    TextFont(3);
-    TextSize(10);
-    text(16, 304, v3Status);
     DrawControls(window);
     EndUpdate(window);
 }
@@ -448,6 +467,7 @@ static void handleKey(EventRecord *event)
     else if (ch == 0x04u) moveSelection((long)v3Count);
     else if (ch == 0x1Bu && v3Error[0] != '\0') {
         v3Error[0] = '\0';
+        if (!v3ListPending && !v3InstallPending) catalogStatus();
         InvalRect(&window->portRect);
     } else if (ch == 0x0Du || ch == 0x03u) {
         const UcCatalogItem *sel = selectedItem();
@@ -464,7 +484,7 @@ static void choose(long cmd)
     switch (cmd >> 16) {
     case 128:
         if (item == 1) gt_alert(kAlertNoteAlert, (ConstStringPtr)"\pSoftware Center",
-            (ConstStringPtr)"\pInstall and open Debian 13 ARM64 apps via UnClassic. Remove uninstalls the Flatpak and deletes its shortcut. Update Shortcuts refreshes Linux Applications and Startup Disk copies.");
+            (ConstStringPtr)"\pInstall and open Debian 13 ARM64 apps via UnClassic. Remove uninstalls the Flatpak and deletes its shortcut. Update Shortcuts refreshes copies on UnClassic and your startup disk.");
         else {
             GetMenuItemText(GetMenuHandle(128), item, name);
             OpenDeskAcc(name);
@@ -585,19 +605,20 @@ int main(void)
     DrawMenuBar();
     v3ListPending = 1;
     snprintf(v3Status, sizeof v3Status, "Loading Linux applications...");
-    Rect r = {68, 56, 420, 584};
+    Rect r = {52, 56, 438, 584};
     window = NewCWindow(NULL, &r, (ConstStringPtr)"\pSoftware Center", true,
                         noGrowDocProc, (WindowPtr)-1, true, 0);
     if (!window) return 1;
     SetPort(window);
 
+    SetThemeWindowBackground(window, 1, true);
     Rect sb_r = {UC_LIST_T, UC_LIST_R, UC_LIST_B, 511};
     v3ScrollBar = NewControl(window, &sb_r, (ConstStringPtr)"\p", true,
                              0, 0, 0, scrollBarProc, 0);
-    v3RefreshBtn = button(16, 314, 74, (ConstStringPtr)"\pRefresh");
-    v3SyncBtn = button(98, 314, 114, (ConstStringPtr)"\pSync Shortcuts");
-    v3OpenBtn = button(340, 314, 74, (ConstStringPtr)"\pOpen");
-    v3ActionBtn = button(422, 314, 90, (ConstStringPtr)"\pInstall");
+    v3RefreshBtn = button(16, 351, 74, (ConstStringPtr)"\pRefresh");
+    v3SyncBtn = button(98, 351, 138, (ConstStringPtr)"\pUpdate Shortcuts");
+    v3OpenBtn = button(340, 351, 74, (ConstStringPtr)"\pOpen");
+    v3ActionBtn = button(422, 351, 90, (ConstStringPtr)"\pInstall");
     if (!v3ScrollBar || !v3RefreshBtn || !v3SyncBtn || !v3OpenBtn || !v3ActionBtn) return 2;
 
     syncV3Controls();
