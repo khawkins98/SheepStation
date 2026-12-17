@@ -5685,7 +5685,8 @@ async function handleAction(e: Event) {
 
     case "open-inspector":
       if (id) {
-        const label = `inspector-${id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+        const slug = id.replace(/[^a-zA-Z0-9_-]/g, "-");
+        const label = `inspector-${slug}-${shortLabelHash(id)}`;
         try {
           const existing = await WebviewWindow.getByLabel(label);
           if (existing) {
@@ -9941,6 +9942,15 @@ async function bindMenuCommands(): Promise<void> {
   });
 }
 
+function shortLabelHash(id: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
 let quitConfirmInFlight = false;
 
 async function confirmAndQuitWithRunningMacs(exitApp = true): Promise<boolean> {
@@ -9951,7 +9961,7 @@ async function confirmAndQuitWithRunningMacs(exitApp = true): Promise<boolean> {
     if (liveRunningIds.length === 0) {
       if (exitApp) {
         try {
-          await invoke("confirm_app_quit");
+          await invoke("confirm_app_quit", { confirmedRunningIds: [] });
         } catch (err) {
           showToast(`Could not quit: ${String(err)}`, "error");
           return false;
@@ -9988,7 +9998,7 @@ async function confirmAndQuitWithRunningMacs(exitApp = true): Promise<boolean> {
     }
     if (exitApp) {
       try {
-        await invoke("confirm_app_quit");
+        await invoke("confirm_app_quit", { confirmedRunningIds: liveRunningIds });
       } catch (err) {
         showToast(`Could not quit: ${String(err)}`, "error");
         return false;

@@ -17,6 +17,10 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: listenMock,
 }));
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(async () => "/tmp/bad.sheepshaver-profile"),
+}));
+
 import { renderInspectorWindow } from "./window.ts";
 
 interface FakeElement {
@@ -436,6 +440,34 @@ describe("Inspector NS_JIT_PROFILE wiring", () => {
     expect(elements.get("insp-guest-state")!.innerHTML).toContain(
       '<span class="inspector-gauge__label">Ticks</span><span class="inspector-gauge__value">0</span>',
     );
+  });
+
+  it("handles malformed loaded session arrays and escapes vmName in renderLoadedSession", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "plugin:dialog|open") return "/tmp/bad.sheepshaver-profile";
+      if (cmd === "read_file_contents") {
+        return JSON.stringify({
+          vmId: "mac-1",
+          vmName: `<img src=x onerror="alert(1)">`,
+          startTime: 1000,
+          endTime: 3500,
+          events: "not-an-array",
+          statsSnapshots: null,
+        });
+      }
+      return "";
+    });
+
+    const loadBtn = makeFakeElement("inspector-load-session");
+    const infoEl = makeFakeElement("insp-session-info");
+    elements.set("inspector-load-session", loadBtn);
+    elements.set("insp-session-info", infoEl);
+
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+    loadBtn.dispatch("click");
+    await vi.waitFor(() => expect(infoEl.innerHTML).toContain("&lt;img"));
+    expect(infoEl.innerHTML).not.toContain("<img");
+    expect(infoEl.innerHTML).toContain("0 events · 0 stats snapshots");
   });
 });
 

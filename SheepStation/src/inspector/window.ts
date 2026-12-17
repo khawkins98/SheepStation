@@ -485,18 +485,22 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
   });
 
   function renderLoadedSession(session: ProfileSession) {
+    const events = Array.isArray(session.events) ? session.events : [];
+    const statsSnapshots = Array.isArray(session.statsSnapshots) ? session.statsSnapshots : [];
+    const startTs = Number(session.startTime) || 0;
+    const endTs = Number(session.endTime) || startTs;
     // Session info
     const infoEl = document.getElementById("insp-session-info");
     if (infoEl) {
-      const duration = ((session.endTime - session.startTime) / 1000).toFixed(1);
-      infoEl.innerHTML = `<strong>${escapeHtml(session.vmName)}</strong> · ${duration}s · ${session.events.length} events · ${session.statsSnapshots.length} stats snapshots`;
+      const duration = ((endTs - startTs) / 1000).toFixed(1);
+      infoEl.innerHTML = `<strong>${escapeHtml(session.vmName)}</strong> · ${escapeHtml(duration)}s · ${fmtCount(events.length)} events · ${fmtCount(statsSnapshots.length)} stats snapshots`;
     }
 
     // Sparkline — simple text-based chart of block execution rate over time
     const sparkEl = document.getElementById("insp-sparkline");
-    if (sparkEl && session.statsSnapshots.length > 1) {
-      const rates = session.statsSnapshots.map(s => {
-        const r = s.stats.rate || "0";
+    if (sparkEl && statsSnapshots.length > 1) {
+      const rates = statsSnapshots.map(s => {
+        const r = s?.stats?.rate || "0";
         return parseFloat(r) || 0;
       });
       const max = Math.max(...rates, 0.1);
@@ -514,14 +518,13 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
 
     // Events timeline
     const signalsEl = document.getElementById("insp-signals");
-    if (signalsEl && session.events.length > 0) {
-      const startTs = session.startTime;
-      signalsEl.innerHTML = session.events.map(e => {
-        const elapsed = ((e.ts - startTs) / 1000).toFixed(1);
+    if (signalsEl && events.length > 0) {
+      signalsEl.innerHTML = events.map(e => {
+        const elapsed = (((Number(e?.ts) || startTs) - startTs) / 1000).toFixed(1);
         return `<div class="inspector-signal">
-          <span class="inspector-signal__time">${elapsed}s</span>
-          <span class="inspector-signal__tag">${escapeHtml(e.kind)}</span>
-          <span class="ss-text-muted">${escapeHtml(e.payload.substring(0, 100))}</span>
+          <span class="inspector-signal__time">${escapeHtml(elapsed)}s</span>
+          <span class="inspector-signal__tag">${escapeHtml(e?.kind)}</span>
+          <span class="ss-text-muted">${escapeHtml(String(e?.payload ?? "").substring(0, 100))}</span>
         </div>`;
       }).join("");
     }
@@ -529,21 +532,21 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
     // Stats table
     const detailEl = document.getElementById("insp-session-detail");
     const statsEl = document.getElementById("insp-session-stats");
-    if (detailEl && statsEl && session.statsSnapshots.length > 0) {
+    if (detailEl && statsEl && statsSnapshots.length > 0) {
       detailEl.style.display = "";
-      const startTs = session.startTime;
       statsEl.innerHTML = `<table style="width:100%; font-size: 10px; font-family: 'SF Mono', Menlo, monospace; border-collapse: collapse;">
         <tr style="color: var(--ss-text-muted);"><th style="text-align:left; padding: 2px 4px;">Time</th><th>Blocks</th><th>Rate</th><th>Compiled</th><th>j2i</th><th>CPU</th><th>RSS</th></tr>
-        ${session.statsSnapshots.map(s => {
-          const elapsed = ((s.ts - startTs) / 1000).toFixed(1);
+        ${statsSnapshots.map(s => {
+          const elapsed = (((Number(s?.ts) || startTs) - startTs) / 1000).toFixed(1);
+          const st = s?.stats ?? {};
           return `<tr style="border-top: 1px solid var(--ss-border);">
-            <td style="padding: 2px 4px;">${elapsed}s</td>
-            <td style="text-align:center;">${escapeHtml(s.stats.blocks || "—")}</td>
-            <td style="text-align:center;">${escapeHtml(s.stats.rate || "—")}</td>
-            <td style="text-align:center;">${escapeHtml(s.stats.compiled || "—")}</td>
-            <td style="text-align:center;">${escapeHtml(s.stats.j2i || "—")}</td>
-            <td style="text-align:center;">${escapeHtml(s.stats.cpu || "—")}</td>
-            <td style="text-align:center;">${escapeHtml(s.stats.rss || "—")}</td>
+            <td style="padding: 2px 4px;">${escapeHtml(elapsed)}s</td>
+            <td style="text-align:center;">${escapeHtml(st.blocks || "—")}</td>
+            <td style="text-align:center;">${escapeHtml(st.rate || "—")}</td>
+            <td style="text-align:center;">${escapeHtml(st.compiled || "—")}</td>
+            <td style="text-align:center;">${escapeHtml(st.j2i || "—")}</td>
+            <td style="text-align:center;">${escapeHtml(st.cpu || "—")}</td>
+            <td style="text-align:center;">${escapeHtml(st.rss || "—")}</td>
           </tr>`;
         }).join("")}
       </table>`;

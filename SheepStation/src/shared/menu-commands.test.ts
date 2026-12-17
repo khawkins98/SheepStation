@@ -99,10 +99,11 @@ describe("menu / toolbar parity", () => {
     expect(mainTs).toContain("take_pending_app_quit");
     expect(mainTs).toContain("get_quit_blocking_vm_ids");
     expect(mainTs).toContain("liveRunningIds.length === 0");
+    expect(mainTs).toContain("confirmedRunningIds");
     expect(mainRs).toContain("confirm_app_quit,");
     expect(mainRs).toContain("take_pending_app_quit,");
     expect(mainRs).toContain("get_quit_blocking_vm_ids,");
-    expect(mainTs).toMatch(/`inspector-\$\{/);
+    expect(mainTs).toMatch(/`inspector-\$\{slug\}-\$\{shortLabelHash\(id\)\}`/);
     expect(mainTs).not.toContain('WebviewWindow("inspector"');
     expect(mainTs).toContain("escapeCssValue(activeAction)");
     expect(mainTs).toContain("escapeCssValue(activeTarget)");
