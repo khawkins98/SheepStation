@@ -364,6 +364,15 @@ desktop and the update cue clears. Record the versions, cue, and insertion resul
 A fresh profile or an older image inserted as ordinary media provides no last-inserted Guest
 Tools version. If you cannot stage a recognised older disc, record G1 as UNMEASURED.
 
+For a Guest Tools 11 wizard change, repeat Library **Shut Down** on two disposable
+9.2.2 copies with no other apps open. Select only Finder Hibernate Menu and QuickTime
+Webcam. Leave **Review** frontmost on one copy. On the other, run both installers
+and leave the results window open with **Restart** and **Later** available.
+Do not press Return in the wizard. Require the system shutdown confirmation,
+the guest POWERDOWN acknowledgement in the boot log and a stopped Mac in both
+runs. Only the second copy should report a new installation. A timeout followed
+by process termination fails this check.
+
 ## 8. Engine override warning (A2) and Clear Quarantine (Q1)
 
 The bundled engine leaves no upstream `SheepShaver` to test with on a clean Mac, so use any

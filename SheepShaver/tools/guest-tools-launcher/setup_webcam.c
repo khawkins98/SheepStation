@@ -9,6 +9,7 @@
  */
 #include "guest_tools_common.h"
 #include "restart_request.h"
+#include "extension_copy.h"
 
 #include <stdio.h>
 
@@ -56,94 +57,7 @@ static Boolean emulator_supports_webcam(void)
     return (UInt32)reply == kWebcamReplyOk;
 }
 
-static OSErr copy_fork_bytes(short src_ref, short dst_ref)
-{
-    OSErr err;
-    long eof = 0;
-    long rem;
-    char buf[4096];
-
-    err = GetEOF(src_ref, &eof);
-    if (err != noErr) return err;
-    err = SetEOF(dst_ref, 0);
-    if (err != noErr) return err;
-
-    rem = eof;
-    while (rem > 0) {
-        long chunk = rem > (long)sizeof(buf) ? (long)sizeof(buf) : rem;
-        OSErr rerr = FSRead(src_ref, &chunk, buf);
-        if (rerr != noErr && rerr != eofErr) {
-            return rerr;
-        }
-        if (chunk > 0) {
-            err = FSWrite(dst_ref, &chunk, buf);
-            if (err != noErr) return err;
-            rem -= chunk;
-        }
-        if (rerr == eofErr || chunk == 0) {
-            if (rem > 0) return eofErr;
-            break;
-        }
-    }
-    return noErr;
-}
-
-static OSErr copy_extension_forks(FSSpec *src, FSSpec *dst)
-{
-    OSErr err;
-    short src_df = 0;
-    short dst_df = 0;
-    short src_rf = 0;
-    short dst_rf = 0;
-    FInfo fndr_info;
-
-    err = FSpDelete(dst);
-    if (err != noErr && err != fnfErr) {
-        return err;
-    }
-    err = FSpCreate(dst, 'NSGT', 'INIT', smSystemScript);
-    if (err != noErr) {
-        return err;
-    }
-
-    err = FSpOpenDF(src, fsRdPerm, &src_df);
-    if (err == noErr) {
-        err = FSpOpenDF(dst, fsWrPerm, &dst_df);
-        if (err == noErr) {
-            err = copy_fork_bytes(src_df, dst_df);
-            FSClose(dst_df);
-        }
-        FSClose(src_df);
-    }
-    if (err != noErr) {
-        (void)FSpDelete(dst);
-        return err;
-    }
-
-    err = FSpOpenRF(src, fsRdPerm, &src_rf);
-    if (err == noErr) {
-        err = FSpOpenRF(dst, fsWrPerm, &dst_rf);
-        if (err == noErr) {
-            err = copy_fork_bytes(src_rf, dst_rf);
-            FSClose(dst_rf);
-        }
-        FSClose(src_rf);
-    }
-    if (err != noErr) {
-        (void)FSpDelete(dst);
-        return err;
-    }
-
-    memset(&fndr_info, 0, sizeof fndr_info);
-    if (FSpGetFInfo(dst, &fndr_info) == noErr) {
-        fndr_info.fdType = 'INIT';
-        fndr_info.fdCreator = 'NSGT';
-        (void)FSpSetFInfo(dst, &fndr_info);
-    }
-    return noErr;
-}
-
-int main(void)
+static int run_extension(void)
 {
     ProcessSerialNumber self_psn = {0, kCurrentProcess};
     ProcessInfoRec info;
@@ -152,8 +66,7 @@ int main(void)
     FSSpec dst_ext;
     short ext_vref = 0;
     long ext_dir = 0;
-    Boolean existed = false;
-    FInfo existing_info;
+    long existing_id = 0;
     OSErr err;
 
     gt_init_toolbox();
@@ -188,9 +101,12 @@ int main(void)
     }
 
     err = FSMakeFSSpec(ext_vref, ext_dir, (ConstStr255Param)"\pSheepStation Webcam", &dst_ext);
-    existed = (err == noErr && FSpGetFInfo(&dst_ext, &existing_info) == noErr);
-
-    if (existed) {
+    if (err != fnfErr) {
+        if (err || extension_id(&dst_ext, &existing_id) != noErr) {
+            gt_alert(kAlertStopAlert, "\pCould not verify the extension.",
+                     "\pCheck the item in System Folder:Extensions. No files were changed.");
+            return 1;
+        }
         AlertStdAlertParamRec p;
         SInt16 hit = 0;
         memset(&p, 0, sizeof p);
@@ -205,12 +121,16 @@ int main(void)
                 kAlertNoteAlert,
                 (ConstStr255Param)"\p\"SheepStation Webcam\" is already installed.",
                 (ConstStr255Param)"\pYou can update the extension in System Folder:Extensions or remove it.",
-                &p, &hit) != noErr ||
-            hit == kAlertStdAlertCancelButton) {
+                &p, &hit) != noErr) {
+            return 1;
+        }
+        if (hit == kAlertStdAlertCancelButton) {
+            gt_notify_launcher('xCan');
             return 0;
         }
         if (hit == kAlertStdAlertOtherButton) {
-            err = FSpDelete(&dst_ext);
+            err = check_extension(&dst_ext, existing_id);
+            if (!err) err = FSpDelete(&dst_ext);
             if (err != noErr) {
                 char expl[180];
                 Str255 expl_p;
@@ -219,7 +139,7 @@ int main(void)
                 gt_alert(kAlertStopAlert, "\pCould not remove \"SheepStation Webcam\".", expl_p);
                 return 1;
             }
-            if (gt_defer_restart()) return 0;
+            if (gt_extension_changed('xRem')) return 0;
             gt_alert(kAlertNoteAlert,
                      "\p\"SheepStation Webcam\" removed.",
                      "\pRestart this Mac so QuickTime loads without the extension.");
@@ -227,7 +147,7 @@ int main(void)
         }
     }
 
-    err = copy_extension_forks(&src_ext, &dst_ext);
+    err = copy_extension_forks(&src_ext, &dst_ext, existing_id);
     if (err != noErr) {
         char expl[180];
         Str255 expl_p;
@@ -237,9 +157,16 @@ int main(void)
         return 1;
     }
 
-    if (gt_defer_restart()) return 0;
+    if (gt_extension_changed('xIns')) return 0;
     gt_alert(kAlertNoteAlert,
              "\p\"SheepStation Webcam\" installed.",
              "\pRestart this Mac once and enable Camera Input in SheepStation Mac Settings to use QuickTime video capture.");
     return 0;
+}
+
+int main(void)
+{
+    int result = run_extension();
+    if (result) gt_notify_launcher('xErr');
+    return result;
 }

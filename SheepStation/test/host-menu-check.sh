@@ -16,16 +16,21 @@
 # Security > Accessibility). Without it System Events returns -1719 and this script says so
 # rather than reporting a pass it did not measure.
 #
-# Usage:  ./test/host-menu-check.sh [--process <name>] [--check-toolbar] [--json <path>]
+# Usage:  ./test/host-menu-check.sh [--process <name>] [--pid <pid>] [--check-toolbar] [--json <path>]
 set -euo pipefail
 
 json_out=""
 process_name="SheepStation"
+app_pid=""
 check_toolbar=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --json)
       json_out="${2:?--json needs a path}"
+      shift 2
+      ;;
+    --pid)
+      app_pid="${2:?--pid needs a process id}"
       shift 2
       ;;
     --process)
@@ -45,28 +50,20 @@ done
 
 fail() { printf '%s\n' "FAIL: $*" >&2; exit 1; }
 
-if ! pgrep -x "$process_name" >/dev/null; then
-  fail "$process_name is not running. Launch it first; this drives the live menu bar."
+# Multiple VMs and headless test processes can share a binary name. Keep
+# every AX query on the leased PID, including activation and toolbar reads.
+app="$process_name"
+if [ -z "$app_pid" ]; then
+  app_pid=$(pgrep -x "$app" || true)
 fi
-
-# The AX process name is the BINARY name for a Tauri app (`SheepStation`) or the helper binary
-# (`SheepShaver` inside SheepStation Machine.app). Still resolve it explicitly.
-app=""
-if osascript -e "tell application \"System Events\" to return name of process \"$process_name\"" >/dev/null 2>&1; then
-  app="$process_name"
-fi
-[ -n "$app" ] || fail "System Events cannot see a process named \"$process_name\"."
-
-# A menu bar exists only while the app is active. Bring it forward, then let AppKit attach it.
-if [ "$process_name" = "SheepStation" ]; then
-  osascript -e "tell application id \"com.allaboutken.sheepstation\" to activate" >/dev/null 2>&1 \
-    || osascript -e "tell application \"System Events\" to set frontmost of process \"$app\" to true" >/dev/null 2>&1
-else
-  osascript -e "tell application \"System Events\" to set frontmost of process \"$app\" to true" >/dev/null 2>&1
-fi
+[[ "$app_pid" =~ ^[1-9][0-9]*$ ]] || fail "Expected one running $app. Specify --pid if several are running."
+target="(first application process whose unix id is $app_pid)"
+actual=$(osascript -e "tell application \"System Events\" to return name of $target" 2>&1) || fail "$actual"
+[ "$actual" = "$app" ] || fail "PID $app_pid is $actual, expected $app."
+osascript -e "tell application \"System Events\" to set frontmost of $target to true" >/dev/null
 sleep 1
 
-probe=$(osascript -e "tell application \"System Events\" to tell process \"$app\" to return name of every menu bar item of menu bar 1" 2>&1) || {
+probe=$(osascript -e "tell application \"System Events\" to tell $target to return name of every menu bar item of menu bar 1" 2>&1) || {
   # -1719 is reused by macOS for BOTH "not allowed assistive access" and "invalid index".
   # Matching the number alone told me to grant a permission that was already granted, while
   # the real cause was a menu bar that was not there yet. Match the words, not the code.
@@ -87,9 +84,9 @@ for expected in File Machine View Devices Help; do
 done
 
 # Each Devices child, its enabled state, and its items.
-dump=$(APP="$app" osascript <<'APPLESCRIPT'
-set app_name to (system attribute "APP")
-tell application "System Events" to tell process app_name
+dump=$(APP_PID="$app_pid" osascript <<'APPLESCRIPT'
+set app_pid to (system attribute "APP_PID") as integer
+tell application "System Events" to tell (first application process whose unix id is app_pid)
   set out to ""
   tell menu bar item "Devices" of menu bar 1
     tell menu 1
@@ -142,9 +139,9 @@ items=$(grep -c '^ITEM' <<< "$dump" || true)
 toolbar_count=0
 toolbar_buttons=0
 if [ "$check_toolbar" -eq 1 ]; then
-  tb_probe=$(APP="$app" osascript <<'APPLESCRIPT'
-set app_name to (system attribute "APP")
-tell application "System Events" to tell process app_name
+  tb_probe=$(APP_PID="$app_pid" osascript <<'APPLESCRIPT'
+set app_pid to (system attribute "APP_PID") as integer
+tell application "System Events" to tell (first application process whose unix id is app_pid)
   if (count of windows) is 0 then return "NO_WINDOW"
   tell window 1
     set tc to count of toolbars
@@ -170,14 +167,15 @@ printf 'PASS: %s device submenus, all openable; %s items; explanation rows non-e
   "$submenus" "$items" "$([ "$check_toolbar" -eq 1 ] && printf '; %s toolbar(s), %s button(s)' "$toolbar_count" "$toolbar_buttons" || true)"
 
 if [ -n "$json_out" ]; then
-  python3 - "$json_out" "$toolbar_count" "$toolbar_buttons" <<PY
+  python3 - "$json_out" "$toolbar_count" "$toolbar_buttons" "$app" "$app_pid" "$probe" "$dump" <<'PY'
 import json, sys
-rows = [r.split("\t") for r in """$dump""".strip().split("\n") if r]
+rows = [r.split("\t") for r in sys.argv[7].strip().split("\n") if r]
 submenus = [{"device": r[1], "openable": r[2] == "true"} for r in rows if r[0] == "SUBMENU"]
 items = [{"device": r[1], "label": r[2], "enabled": r[3] == "true"} for r in rows if r[0] == "ITEM"]
 json.dump({
-    "process": "$app",
-    "menuBar": """$probe""".strip(),
+    "process": sys.argv[4],
+    "pid": int(sys.argv[5]),
+    "menuBar": sys.argv[6].strip(),
     "deviceSubmenus": submenus,
     "items": items,
     "everyParentOpenable": all(s["openable"] for s in submenus),

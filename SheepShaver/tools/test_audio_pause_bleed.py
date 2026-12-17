@@ -101,6 +101,9 @@ struct SDL_AudioStream {
     std::deque<uint8> q;
 };
 
+#include "dev_awacs.h"
+static bool awacs_output = false;
+static bool native_idle = true;
 static SDL_AudioStream g_interrupt_stream_obj;
 static SDL_AudioStream g_native_stream_obj;
 static SDL_AudioStream g_device_stream_obj;
@@ -355,7 +358,55 @@ static void test_no_consumer_bounded_no_deadlock() {
 #endif
 }
 
+static void test_awacs_start() {
+    // Reproduce a partial first refill, four 5ms DMA ticks and a short tail.
+    // The device must see the exact contiguous source with only outer padding.
+    for (bool awacs : {true, false}) {
+        awacs_output = awacs;
+        native_idle = true;
+        const int request = 1024 * 4;
+        std::vector<uint8> source((924 + 880) * 4);
+        for (size_t i = 0; i < source.size(); ++i)
+            source[i] = 1 + i % 127;
+        std::vector<uint8> output(3 * request);
+        int offset = 0, consumed = 0;
+        for (int frames : {924, 880, 0}) {
+            CHECK(SDL_PutAudioStreamData(native_stream, source.data() + offset, frames * 4));
+            offset += frames * 4;
+            int queued = SDL_GetAudioStreamQueued(&g_device_stream_obj);
+            stream_func(nullptr, &g_device_stream_obj, request - queued, request);
+            CHECK(SDL_GetAudioStreamData(&g_device_stream_obj, output.data() + consumed, request) == request);
+            consumed += request;
+        }
+        CHECK(SDL_GetAudioStreamQueued(native_stream) == 0);
+        if (awacs) {
+            auto start = std::find_if(output.begin(), output.end(), [](uint8 b){ return b != 0; });
+            CHECK(start < output.begin() + request);
+            CHECK(std::equal(source.begin(), source.end(), start));
+            CHECK(count_nonzero_frames(output) == (int)source.size() / 4);
+
+            // An idle refill re-arms startup. A one-frame one-shot with
+            // no subsequent DMA must still drain by the second callback.
+            auto refill = [&]() {
+                stream_func(nullptr, &g_device_stream_obj, request, request);
+                std::vector<uint8> block(request);
+                CHECK(SDL_GetAudioStreamData(&g_device_stream_obj, block.data(), request) == request);
+                return count_nonzero_frames(block);
+            };
+            CHECK(refill() == 0);
+            CHECK(SDL_PutAudioStreamData(native_stream, source.data(), 4));
+            CHECK(refill() == 0);
+            CHECK(refill() == 1);
+            CHECK(SDL_GetAudioStreamQueued(native_stream) == 0);
+        } else {
+            CHECK(std::equal(source.begin(), source.begin() + 924 * 4, output.begin()));
+            CHECK(output[924 * 4] == 0);
+        }
+    }
+}
+
 int main() {
+    test_awacs_start();
     test_stop_clears_bleed_and_caps_queue();
     test_no_consumer_bounded_no_deadlock();
     printf("AUDIO-PAUSE-BLEED checks=%u PASS\n", checks.load());

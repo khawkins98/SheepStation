@@ -1395,8 +1395,28 @@ async function insertGuestTools(id: string, expectedRunId?: number): Promise<voi
   }, "Preparing the Guest Tools disc for this Mac.");
 }
 
+// A host eject can leave the old volume mounted in Finder even after
+// another image is inserted. Guest Services uses the same drive as CD/DVD.
+function confirmForceEject(opener?: HTMLElement): Promise<boolean> {
+  return askConfirm({
+    id: "force-eject-confirm",
+    title: "Force the Disc Out?",
+    confirmLabel: "Force Eject",
+    cancelLabel: "Keep Disc",
+    destructive: true,
+    opener,
+    busy: () => storageBusy,
+    body: `
+      <p>Quit any app running from the CD. Select the CD in Finder and press
+      <strong>Command-Y</strong> (Put Away). Wait for its icon to disappear
+      before inserting another disc.</p>
+      <p class="ss-text-muted">Use Force Eject only for a stuck disc.
+      Mac OS may still show the old CD or report a read error.</p>`,
+  });
+}
+
 async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "depot", insert: boolean,
-                                  token?: string, expectedRunId?: number): Promise<void> {
+                                  token?: string, expectedRunId?: number, updateSource?: "download" | "cached"): Promise<void> {
   const name = { updates: "Sheep Updates", depot: "Sheep Depot", runtime: "runtime installer" }[kind];
   try {
     // First start runs in the Library, which has no Settings poll. Capture the
@@ -1418,10 +1438,19 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
       confirmLabel: "Yes, Choose Disc…",
       busy: () => storageBusy,
     })) return;
-    const source = insert ? await openDialog({ title: `Choose a trusted ${name} disc for ${mac.name}`,
+    const source = insert && !updateSource ? await openDialog({ title: `Choose a trusted ${name} disc for ${mac.name}`,
       multiple: false, filters: [{ name, extensions: ["dsk"] }] }) : null;
-    if (insert && typeof source !== "string") return;
-    await invoke("guest_depot", { id, kind, token, source, expectedRunId });
+    if (insert && !updateSource && typeof source !== "string") return;
+    if (!insert && !await confirmForceEject()) return;
+    const changeDisc = () => invoke<void>("guest_depot", { id, kind, token, source, expectedRunId, updateSource });
+    if (updateSource) {
+      if (storageBusy) return;
+      await withStorageBusy(id, updateSource === "download"
+        ? "Downloading and verifying Sheep Updates…" : "Verifying cached Sheep Updates…",
+        changeDisc, "The disc will be inserted after verification. Installation starts only when you choose it in Mac OS.");
+    } else {
+      await changeDisc();
+    }
     await emit("vm-updated", { id });
     if (selectedVmId === id) await refreshDiskService(id);
     if (insert && kind === "runtime") showToast(RUNTIME_STEPS, "success", 25000);
@@ -7266,13 +7295,16 @@ async function handleAction(e: Event) {
 
     case "guest-runtime-insert":
     case "guest-runtime-eject":
+    case "guest-updates-download":
+    case "guest-updates-cached":
     case "guest-updates-insert":
     case "guest-updates-eject":
     case "guest-depot-insert":
     case "guest-depot-eject": {
       if (selectedVmId && diskService?.ready) {
         const kind = action.startsWith("guest-runtime") ? "runtime" : action.startsWith("guest-updates") ? "updates" : "depot";
-        await changeSoftwareDisc(selectedVmId, kind, action.endsWith("-insert"), diskService.token);
+        const source = action === "guest-updates-download" ? "download" : action === "guest-updates-cached" ? "cached" : undefined;
+        await changeSoftwareDisc(selectedVmId, kind, !action.endsWith("-eject"), diskService.token, undefined, source);
       }
       break;
     }
@@ -7975,21 +8007,7 @@ async function handleAction(e: Event) {
           ? (await invoke<Record<string, { runId: number }>>("get_vm_launch_times"))[id]
           : undefined;
         if (live && !run) throw new Error("The Mac stopped. Check the drive and try again.");
-        if (live && !await askConfirm({
-          id: "force-eject-confirm",
-          title: "Force the Disc Out?",
-          confirmLabel: "Force Eject",
-          cancelLabel: "Keep Disc",
-          destructive: true,
-          opener: target,
-          busy: () => storageBusy,
-          body: `
-            <p>Quit any app running from the CD. Select the CD in Finder and press
-            <strong>Command-Y</strong> (Put Away). Wait for its icon to disappear
-            before inserting another disc.</p>
-            <p class="ss-text-muted">Use Force Eject only for a stuck disc.
-            Mac OS may still show the old CD or report a read error.</p>`,
-        })) break;
+        if (live && !await confirmForceEject(target)) break;
         // A different Mac session or disc can take over while the question is open.
         await invoke("eject_runtime_optical", { id, expectedPath, expectedRunId: run?.runId });
         vms = await loadVms();

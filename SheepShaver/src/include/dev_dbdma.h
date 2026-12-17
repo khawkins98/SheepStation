@@ -49,10 +49,11 @@
 #define DBDMA_CMD_OUTPUT_LAST  0x1000u
 #define DBDMA_CMD_INPUT_MORE   0x2000u
 #define DBDMA_CMD_INPUT_LAST   0x3000u
+// Apple DBDMA wire encodings (Linux arch/powerpc/include/asm/dbdma.h).
+#define DBDMA_CMD_STORE_WORD   0x4000u
+#define DBDMA_CMD_LOAD_WORD    0x5000u
 #define DBDMA_CMD_NOP          0x6000u
 #define DBDMA_CMD_STOP         0x7000u
-#define DBDMA_CMD_LOAD_WORD    0x4000u
-#define DBDMA_CMD_STORE_WORD   0x5000u
 #define DBDMA_KEY_MASK         0x0700u
 #define DBDMA_KEY_STREAM3      0x0300u
 #define DBDMA_KEY_REGS         0x0500u

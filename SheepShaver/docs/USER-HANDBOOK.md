@@ -646,7 +646,7 @@ CD AutoPlay off. This option applies to one startup. If you skip it, you can ins
 Double-click **Setup Guest Tools** at the root of the disc to open a native Mac OS checklist of
 setup steps read from `Guest Tools Index`:
 
-- On Guest Tools 10, click a name or press Up and Down to read the description below
+- On Guest Tools 10 and later, click a name or press Up and Down to read the description below
   the list. Click the checkbox or press Space to change the selection. **Defaults**
   restores the selections for this launch.
 - Choose **Review** to see the launch order. **Back** preserves your choices.
@@ -656,9 +656,18 @@ setup steps read from `Guest Tools Index`:
   unchecked with **Certificate not ready**.
 - For **Secure Web Certificate**, **Network Check**, **Desktop Setup**, and **SheepStation
   Settings**, finish the task and choose **Next** in the wizard. For other tools the wizard
-  advances when you quit the tool. A tool marked **Ran** may have been cancelled inside its own dialog.
+  advances when you quit the tool. Guest Tools 11 shows **Installed**, **Removed**, **Canceled** or **Failed**
+  when Finder Hibernate Menu or QuickTime Webcam reports a result.
+  **Unconfirmed** means setup received no result. Check the tool before trying again.
+  The wizard reports the disc version to SheepStation only after a confirmed
+  extension installation or update. Removing an extension does not clear a
+  previous receipt. Certificate and time zone results are reported separately.
+  On older discs, **Ran** means only that the tool opened.
 - If a component reports system changes, save open documents and choose **Restart** once at the
   summary, or **Later** (the default) to restart from Finder’s **Special** menu when ready.
+  With Guest Tools 11, you can shut down from the Mac Library while reviewing
+  choices or viewing results. Finish any running installer first. Shutting down
+  leaves pending choices uninstalled.
   SheepStation tries to eject the automatic setup disc on restart. If the checklist reappears,
   choose **Cancel**. Manually inserted Guest Tools discs do not launch the wizard automatically.
 

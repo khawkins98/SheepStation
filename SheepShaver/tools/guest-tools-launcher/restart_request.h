@@ -4,7 +4,7 @@
 /* Report an actual mutation to this tool's own launcher. Wait for acknowledgement
  * before exiting so the wizard cannot miss a fast child's last event. Standalone
  * launches and older wizards retain their local restart instructions. */
-static Boolean gt_defer_restart(void)
+static Boolean gt_notify_launcher(AEEventID message)
 {
     ProcessSerialNumber me = {0, kCurrentProcess};
     ProcessInfoRec info;
@@ -21,7 +21,7 @@ static Boolean gt_defer_restart(void)
     if (GetProcessInformation(&parent, &info) != noErr || info.processSignature != 'NSGT')
         return false;
     err = AECreateDesc(typeProcessSerialNumber, &parent, sizeof parent, &target);
-    if (!err) err = AECreateAppleEvent('NSGT', 'rReq', &target, kAutoGenerateReturnID,
+    if (!err) err = AECreateAppleEvent('NSGT', message, &target, kAutoGenerateReturnID,
                                       kAnyTransactionID, &event);
     if (!err) err = AESend(&event, &reply, kAEWaitReply, kAENormalPriority, 150, NULL, NULL);
     if (!err) err = AEGetParamPtr(&reply, keyDirectObject, 'long', &type,
@@ -30,5 +30,17 @@ static Boolean gt_defer_restart(void)
     AEDisposeDesc(&event);
     AEDisposeDesc(&target);
     return !err && result == 1;
+}
+
+static inline Boolean gt_defer_restart(void)
+{
+    return gt_notify_launcher('rReq');
+}
+
+/* New wizards acknowledge the outcome and the restart together. Version
+ * 10 can still defer a restart without knowing which change took place. */
+static inline Boolean gt_extension_changed(AEEventID result)
+{
+    return gt_notify_launcher(result) || gt_defer_restart();
 }
 #endif

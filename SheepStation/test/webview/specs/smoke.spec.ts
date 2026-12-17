@@ -1453,8 +1453,10 @@ describe("SheepStation packaged WebView", () => {
 
     if (phase === "console-lifecycle") {
       await browser.saveScreenshot(path.join(artifacts, "webview-running-console-navigation.png"));
+      const { identity } = readExactManagedLog(path.join(library, vmId), process.env.NS_SLOT_BINARY, processTable());
       const hostMenu = runHostMenuCheck({
         processName: "SheepShaver",
+        processId: identity.emulatorPid,
         checkToolbar: true,
         jsonOut: path.join(artifacts, "host-menu-check.json"),
       });
@@ -1467,7 +1469,7 @@ describe("SheepStation packaged WebView", () => {
         expect(evidence?.everyParentOpenable).toBe(true);
         expect(evidence?.toolbarCount ?? 0).toBeGreaterThanOrEqual(1);
         expect(evidence?.toolbarButtons ?? 0).toBeGreaterThanOrEqual(1);
-      } else if (/-1719|Accessibility/i.test(`${hostMenu.stderr}\n${hostMenu.stdout}`) && process.env.NS_REQUIRE_HOST_MENU_CHECK !== "1") {
+      } else if (/assistive access|Accessibility permission/i.test(`${hostMenu.stderr}\n${hostMenu.stdout}`) && process.env.NS_REQUIRE_HOST_MENU_CHECK !== "1") {
         fs.writeFileSync(path.join(artifacts, "host-menu-check-unmeasured.txt"), `${hostMenu.stdout}\n${hostMenu.stderr}\n`);
       } else {
         throw new Error(`host-menu-check.sh failed (status=${String(hostMenu.status)}): ${hostMenu.stderr || hostMenu.stdout}`);
@@ -1558,7 +1560,8 @@ describe("SheepStation packaged WebView", () => {
           `frame=${JSON.stringify(frame)} screen=[${screenWidth},${screenHeight}]`,
         );
       });
-      expect(await $(fullscreenBtnSelector).getText()).toBe("Exit Full Screen");
+      // The persisted frame can update on focus loss before the button renders.
+      await expect($(fullscreenBtnSelector)).toHaveText("Exit Full Screen");
       const sizeAfterEntering = await sdl3WindowFrame(vmId);
       const exitTargetW = (sizeAfterEntering.display_width && sizeAfterEntering.display_width > 0)
         ? sizeAfterEntering.display_width
@@ -1591,7 +1594,7 @@ describe("SheepStation packaged WebView", () => {
           `frameAfterEntering=${JSON.stringify(sizeAfterEntering)} toasts=${JSON.stringify(now.toasts)}`,
         );
       }
-      expect(await $(fullscreenBtnSelector).getText()).toBe("Full Screen");
+      await expect($(fullscreenBtnSelector)).toHaveText("Full Screen");
     }
 
     await expect((await libraryVmState())).toHaveText(expect.stringMatching(RUNNING_VM_STATE));

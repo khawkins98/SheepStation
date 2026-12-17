@@ -152,16 +152,28 @@ describe("Guest Tools at installer ejection", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("offers Finder eject before forcing a Guest Services disc out", () => {
+    const prompt = mainTs.slice(mainTs.indexOf("function confirmForceEject"), mainTs.indexOf("async function changeSoftwareDisc"));
+    expect(prompt).toContain("Command-Y");
+    expect(prompt).toContain('cancelLabel: "Keep Disc"');
+    expect(prompt).toContain("destructive: true");
+    const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf('invoke<void>("guest_depot"'));
+    expect(change).toContain("if (!insert && !await confirmForceEject()) return;");
+  });
+
   it("asks about English 9.2.2 before picking runtime media and respects cancellation", () => {
     const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf("function saveDiscTitle"));
     const question = change.indexOf('insert && kind === "runtime" && !await askConfirm');
     const picker = change.indexOf("await openDialog");
-    const insert = change.indexOf('await invoke("guest_depot"');
+    const insert = change.indexOf('invoke<void>("guest_depot"');
+    expect(insert).toBeGreaterThan(picker);
+    expect(change.slice(insert)).toContain("if (storageBusy) return;");
+    expect(change.slice(insert)).toContain("await withStorageBusy(id, updateSource");
     expect(question).toBeGreaterThan(0);
     expect(change.slice(question, picker)).toContain("English Mac OS 9.2.2");
     expect(change.slice(question, picker)).toContain("})) return;");
-    expect(change.slice(picker, insert)).toContain('if (insert && typeof source !== "string") return;');
-    expect(change.slice(insert)).toContain("kind, token, source, expectedRunId");
+    expect(change.slice(picker, insert)).toContain('if (insert && !updateSource && typeof source !== "string") return;');
+    expect(change.slice(insert)).toContain("kind, token, source, expectedRunId, updateSource");
   });
 
   it("counts a confirmed setup offer once for this Mac even when skipped", () => {

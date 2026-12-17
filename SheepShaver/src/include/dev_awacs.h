@@ -50,6 +50,8 @@
 #define AWACS_CODEC_CTRL_REG_MASK   0x7u
 #define AWACS_CODEC_CTRL_DATA_MASK  0x0fffu
 
+// Shared by the DMA scheduler and SDL3 startup alignment.
+#define AWACS_SERVICE_MS            5u
 // Target host playback buffer depth before TX DBDMA paces via NOT_READY.
 // Sized above a single 16 KiB descriptor (~93 ms at 44.1 kHz stereo) so normal
 // large audio buffers keep streaming without artificial stalls.

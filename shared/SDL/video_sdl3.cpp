@@ -2129,10 +2129,25 @@ static void update_window_aspect_ratio_on_main(int guest_w, int guest_h)
 	if (guest_w <= 0 || guest_h <= 0)
 		current_guest_dimensions(&guest_w, &guest_h);
 	if (lock_aspect && guest_w > 0 && guest_h > 0) {
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+		// Manual tickets preserve the user's frame. SDL enforces a new
+		// ratio immediately (900x800 becomes 900x675 for 4:3). Constrain
+		// the next Cocoa drag without resizing this window on guest End.
+		if (keeps_host && native_sdl3_chrome_enabled()) {
+			SDL_SetWindowAspectRatio(sdl_window, 0.0f, 0.0f);
+			ns_macosx_set_window_aspect(sdl_window, guest_w, guest_h);
+			return;
+		}
+#endif
 		const float aspect = static_cast<float>(guest_w) / static_cast<float>(guest_h);
 		SDL_SetWindowAspectRatio(sdl_window, aspect, aspect);
 	} else {
 		SDL_SetWindowAspectRatio(sdl_window, 0.0f, 0.0f);
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+		// SDL 3.4.14 clears its own limits but sends a 0:0 content ratio
+		// to Cocoa. Clear the native constraint before the next transition.
+		ns_macosx_set_window_aspect(sdl_window, 0, 0);
+#endif
 	}
 }
 
