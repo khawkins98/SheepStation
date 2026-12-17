@@ -1,3 +1,15 @@
+/*
+ * Clean-room Rage 128 Pro 2D/3D completion and in-guest RAVE/OpenGL pixel-witness.
+ * Technique / contract inspiration (zero code imported): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/optics/frontend.c, guest/antiochus/os9/main.c, rave.c, gl.c, PROTOCOL.md,
+ * GPL-2.0-or-later):
+ *   - Pre-commit "FAIL interrupted" + FlushVol journal protocol before synchronous
+ *     3D calls so guest crashes self-attribute to the exact sub-test;
+ *   - Dynamic CFM GetSharedLibrary/FindSymbol binding for QuickDraw 3D RAVE and
+ *     OpenGLLibrary with independent CPU KAT + software-vs-hardware comparison and
+ *     a mandatory 1-pixel negative control.
+ */
 #include "ati_pm4_host_renderer.h"
 #include "ati_pm4_host_platform_macos.h"
 #include "dev_ati_rage128_probe.h"
@@ -46,6 +58,7 @@ struct MetalTriangleParams {
 	uint32_t mip_base, texture_filter;
 	float f0, f1, f2;
 	uint32_t fog_color;
+	uint32_t clamp_s, clamp_t, constant_color, fpu_setup;
 	uint8_t fog_table[ATI_RAGE128_FOG_TABLE_ENTRIES];
 };
 
@@ -577,6 +590,7 @@ struct TriangleParams {
     uint mip_base, texture_filter;
     float f0, f1, f2;
     uint fog_color;
+    uint clamp_s, clamp_t, constant_color, fpu_setup;
     uchar fog_table[256];
 };
 
@@ -597,13 +611,71 @@ static uint modulate(uint texture, uint fragment_color)
     return out;
 }
 
-static uint combine_texture(uint combine, uint texture, uint fragment_color)
+static uint combine_texture(uint combine, uint texture, uint fragment_color,
+                            uint constant_color)
 {
     if (combine == 0x0418d043u)
         return modulate(texture, fragment_color);
-    const uint alpha = (channel(texture, 24u) * channel(fragment_color, 24u) +
-                        127u) / 255u;
-    return (alpha << 24u) | (texture & 0x00ffffffu);
+    if (combine == 0x0418d040u) {
+        const uint alpha = (channel(texture, 24u) * channel(fragment_color, 24u) +
+                            127u) / 255u;
+        return (alpha << 24u) | (texture & 0x00ffffffu);
+    }
+    if (combine == 0x0400d040u)
+        return texture;
+    if (combine == 0x0000d404u) {
+        const uint at = channel(texture, 24u);
+        uint out = fragment_color & 0xff000000u;
+        for (uint shift = 0u; shift < 24u; shift += 8u) {
+            const uint fc = channel(fragment_color, shift);
+            const uint tc = channel(texture, shift);
+            out |= ((fc * (255u - at) + tc * at + 127u) / 255u) << shift;
+        }
+        return out;
+    }
+    if (combine == 0x0418c105u) {
+        const uint alpha = (channel(texture, 24u) * channel(fragment_color, 24u) +
+                            127u) / 255u;
+        uint out = alpha << 24u;
+        for (uint shift = 0u; shift < 24u; shift += 8u) {
+            const uint fc = channel(fragment_color, shift);
+            const uint cc = channel(constant_color, shift);
+            const uint tc = channel(texture, shift);
+            out |= ((fc * (255u - tc) + cc * tc + 127u) / 255u) << shift;
+        }
+        return out;
+    }
+    if (combine == 0x0418d143u) {
+        const uint alpha = (channel(texture, 24u) * channel(fragment_color, 24u) +
+                            127u) / 255u;
+        const uint rgb = modulate(texture, constant_color) & 0x00ffffffu;
+        return (alpha << 24u) | rgb;
+    }
+    if (combine == 0x1418d143u)
+        return modulate(texture, constant_color);
+    return fragment_color;
+}
+
+static uint resolve_texel_coord(int coord, uint dim, uint clamp_mode)
+{
+    if (clamp_mode == 2u) {
+        if (coord <= 0)
+            return 0u;
+        if (uint(coord) >= dim)
+            return dim - 1u;
+        return uint(coord);
+    }
+    if (clamp_mode == 1u) {
+        const int period = int(dim) * 2;
+        int m = coord % period;
+        if (m < 0)
+            m += period;
+        return uint(m < int(dim) ? m : (period - 1 - m));
+    }
+    int w = coord % int(dim);
+    if (w < 0)
+        w += int(dim);
+    return uint(w);
 }
 
 static uint lerp_rgba(uint first, uint second, float blend)
@@ -633,12 +705,9 @@ static uint sample_bilinear(device const uint *texture,
     uint samples[2][2];
     for (uint dy = 0u; dy < 2u; ++dy) {
         for (uint dx = 0u; dx < 2u; ++dx) {
-            int x = (x0 + int(dx)) % int(width);
-            int y = (y0 + int(dy)) % int(height);
-            if (x < 0) x += int(width);
-            if (y < 0) y += int(height);
-            samples[dy][dx] = texture[p.mip_offsets[mip] +
-                uint(y) * width + uint(x)];
+            const uint x = resolve_texel_coord(x0 + int(dx), width, p.clamp_s);
+            const uint y = resolve_texel_coord(y0 + int(dy), height, p.clamp_t);
+            samples[dy][dx] = texture[p.mip_offsets[mip] + y * width + x];
         }
     }
     return lerp_rgba(lerp_rgba(samples[0][0], samples[0][1], fx),
@@ -770,6 +839,12 @@ kernel void rage128_untextured_triangle(
         return;
     const float area = (p.x1 - p.x0) * (p.y2 - p.y0) -
                        (p.y1 - p.y0) * (p.x2 - p.x0);
+    if (area == 0.0f)
+        return;
+    if (area > 0.0f && (p.fpu_setup & 0x60u) == 0u)
+        return;
+    if (area < 0.0f && (p.fpu_setup & 0x6000u) == 0u)
+        return;
     const float inv_area = 1.0f / area;
     const float l0 = w0 * inv_area;
     const float l1 = w1 * inv_area;
@@ -806,18 +881,34 @@ kernel void rage128_untextured_triangle(
         }
         write_depth = (p.flags & 8u) != 0u;
     }
-    const uint r = uint(clamp(l0 * float(channel(p.color0, 16u)) +
-                              l1 * float(channel(p.color1, 16u)) +
-                              l2 * float(channel(p.color2, 16u)), 0.0f, 255.0f) + 0.5f);
-    const uint g = uint(clamp(l0 * float(channel(p.color0, 8u)) +
-                              l1 * float(channel(p.color1, 8u)) +
-                              l2 * float(channel(p.color2, 8u)), 0.0f, 255.0f) + 0.5f);
-    const uint b = uint(clamp(l0 * float(channel(p.color0, 0u)) +
-                              l1 * float(channel(p.color1, 0u)) +
-                              l2 * float(channel(p.color2, 0u)), 0.0f, 255.0f) + 0.5f);
-    const uint a = uint(clamp(l0 * float(channel(p.color0, 24u)) +
-                              l1 * float(channel(p.color1, 24u)) +
-                              l2 * float(channel(p.color2, 24u)), 0.0f, 255.0f) + 0.5f);
+    const uint color_mode = (p.fpu_setup >> 2u) & 3u;
+    uint r, g, b, a;
+    if (color_mode == 3u) {
+        r = uint(clamp(l0 * float(channel(p.color0, 16u)) +
+                       l1 * float(channel(p.color1, 16u)) +
+                       l2 * float(channel(p.color2, 16u)), 0.0f, 255.0f) + 0.5f);
+        g = uint(clamp(l0 * float(channel(p.color0, 8u)) +
+                       l1 * float(channel(p.color1, 8u)) +
+                       l2 * float(channel(p.color2, 8u)), 0.0f, 255.0f) + 0.5f);
+        b = uint(clamp(l0 * float(channel(p.color0, 0u)) +
+                       l1 * float(channel(p.color1, 0u)) +
+                       l2 * float(channel(p.color2, 0u)), 0.0f, 255.0f) + 0.5f);
+    } else {
+        const uint flat_c = color_mode == 1u ? p.color1
+                          : (color_mode == 2u ? p.color2 : p.color0);
+        r = channel(flat_c, 16u);
+        g = channel(flat_c, 8u);
+        b = channel(flat_c, 0u);
+    }
+    if ((p.fpu_setup & 0x100u) != 0u) {
+        a = uint(clamp(l0 * float(channel(p.color0, 24u)) +
+                       l1 * float(channel(p.color1, 24u)) +
+                       l2 * float(channel(p.color2, 24u)), 0.0f, 255.0f) + 0.5f);
+    } else {
+        const uint flat_a = color_mode == 1u ? p.color1
+                          : (color_mode == 2u ? p.color2 : p.color0);
+        a = channel(flat_a, 24u);
+    }
     uint color = (a << 24u) | (r << 16u) | (g << 8u) | b;
     if ((p.flags & 1u) != 0u) {
         const float rhw = l0 * p.rhw0 + l1 * p.rhw1 + l2 * p.rhw2;
@@ -833,11 +924,13 @@ kernel void rage128_untextured_triangle(
             return;
         uint texture_color = 0u;
         if (p.texture_filter == 0u) {
-            int tx = int(floor(u * float(p.texture_width))) % int(p.texture_width);
-            int ty = int(floor(v * float(p.texture_height))) % int(p.texture_height);
-            if (tx < 0) tx += int(p.texture_width);
-            if (ty < 0) ty += int(p.texture_height);
-            texture_color = texture[uint(ty) * p.texture_width + uint(tx)];
+            const uint tx = resolve_texel_coord(
+                int(floor(u * float(p.texture_width))), p.texture_width, p.clamp_s);
+            const uint ty = resolve_texel_coord(
+                int(floor(v * float(p.texture_height))), p.texture_height, p.clamp_t);
+            texture_color = texture[ty * p.texture_width + tx];
+        } else if (p.texture_filter == 1u || p.texture_filter == 2u) {
+            texture_color = sample_bilinear(texture, p, p.mip_base, u, v);
         } else {
             float dudx = p.dsdx;
             float dudy = p.dsdy;
@@ -877,7 +970,8 @@ kernel void rage128_untextured_triangle(
             return;
         if ((p.scale_3d_cntl & 0x40000000u) == 0u)
             texture_color |= 0xff000000u;
-        color = combine_texture(p.texture_combine, texture_color, color);
+        color = combine_texture(p.texture_combine, texture_color, color,
+                                p.constant_color);
     }
     if ((p.flags & 32u) != 0u) {
         const float fog_factor = (p.flags & 256u) != 0u
@@ -1032,13 +1126,14 @@ static float word_float(uint32_t word)
 
 struct MetalVertexPreflight {
 	int32_t staging_left, staging_top, staging_right, staging_bottom;
+	bool all_culled;
 };
 
 struct MetalResourcePreflight {
 	uint32_t texture_width, texture_height;
 	uint32_t texture_cntl, misc_3d_state, z_func;
 	uint32_t z_offset, z_pitch_pixels, z_bytes, z_mask;
-	bool z_test_enabled, z_write_enabled, z_tiled, texture_trilinear;
+	bool z_test_enabled, z_write_enabled, z_tiled, texture_trilinear, texture_bilinear;
 	uint32_t mip_base;
 	uint32_t mip_offsets[ATI_RAGE128_TEXTURE_PAIR_MIPS];
 	uint32_t mip_widths[ATI_RAGE128_TEXTURE_PAIR_MIPS];
@@ -1072,6 +1167,8 @@ static bool preflight_vertices(const AtiPM4HostRenderRequest *request,
 	preflight->staging_top = INT32_MAX;
 	preflight->staging_right = -1;
 	preflight->staging_bottom = -1;
+	preflight->all_culled = false;
+	bool clipped_any = false;
 	/* Preserve the established fallback classification: an entirely clipped draw
 	 * is SCISSOR even if fields that the old encoder never reached are malformed. */
 	for (uint32_t i = 0u; i + 2u < vertex_count; i += 3u) {
@@ -1088,7 +1185,7 @@ static bool preflight_vertices(const AtiPM4HostRenderRequest *request,
 		                   (y[1] - y[0]) * (x[2] - x[0]);
 		if (!isfinite(area))
 			return false;
-		if (area == 0.0f)
+		if (AtiRage128TriangleCulled(request->fpu_setup, area))
 			continue;
 		int32_t left, right, top, bottom;
 		if (!AtiRage128ClipTriangleScissor(
@@ -1097,16 +1194,21 @@ static bool preflight_vertices(const AtiPM4HostRenderRequest *request,
 		        fminf(y[0], fminf(y[1], y[2])),
 		        fmaxf(y[0], fmaxf(y[1], y[2])),
 		        render_width, render_height,
-		        sc_top_left, sc_bottom_right, &left, &right, &top, &bottom))
+		        sc_top_left, sc_bottom_right, &left, &right, &top, &bottom)) {
+			clipped_any = true;
 			continue;
+		}
 		if (left < preflight->staging_left) preflight->staging_left = left;
 		if (right > preflight->staging_right) preflight->staging_right = right;
 		if (top < preflight->staging_top) preflight->staging_top = top;
 		if (bottom > preflight->staging_bottom) preflight->staging_bottom = bottom;
 	}
 	if (preflight->staging_right < preflight->staging_left ||
-	    preflight->staging_bottom < preflight->staging_top)
-		return true;
+	    preflight->staging_bottom < preflight->staging_top) {
+		preflight->all_culled = !clipped_any;
+		if (clipped_any)
+			return true;
+	}
 
 	for (uint32_t i = 0u; i + 2u < vertex_count; i += 3u) {
 		float x[3], y[3], u[3], v[3], rhw[3];
@@ -1175,7 +1277,7 @@ static bool preflight_vertices(const AtiPM4HostRenderRequest *request,
 		                   (y[1] - y[0]) * (x[2] - x[0]);
 		if (!isfinite(area))
 			return false;
-		if (area == 0.0f)
+		if (AtiRage128TriangleCulled(request->fpu_setup, area))
 			continue;
 		const float inv_area = 1.0f / area;
 		const float dl0dx = -(y[2] - y[1]) * inv_area;
@@ -1241,23 +1343,20 @@ static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
 
 	uint64_t texture_min = UINT64_MAX, texture_max = 0u;
 	if (tex_enabled) {
-		const uint32_t min_filter = (request->prim_tex_cntl >> 1u) & 7u;
-		const uint32_t mag_filter = (request->prim_tex_cntl >> 4u) & 7u;
-		const uint32_t address_modes = request->prim_tex_cntl &
-		    ((3u << 8u) | (1u << 10u) | (3u << 11u) | (1u << 13u));
+		const int filter_mode = AtiRage128TexFilterDecode(request->prim_tex_cntl);
 		preflight->tex_format = (request->prim_tex_cntl >> 16u) & 0xfu;
 		preflight->texel_bytes =
 		    preflight->tex_format == 3u || preflight->tex_format == 4u ? 2u :
 		    preflight->tex_format == 6u ? 4u : 0u;
-		preflight->texture_trilinear = min_filter == 5u && mag_filter == 5u;
-		const bool texture_nearest = min_filter == 0u && mag_filter == 0u;
+		preflight->texture_trilinear = filter_mode == 2;
+		preflight->texture_bilinear = filter_mode == 1;
 		AtiRage128LargestMipSelection largest_mip = {};
 		if (request->tex_offsets == NULL ||
-		    (!texture_nearest && !preflight->texture_trilinear) ||
-		    address_modes != 0u || preflight->texel_bytes == 0u ||
+		    filter_mode < 0 ||
+		    !AtiRage128TexAddressModeSupported(request->prim_tex_cntl) ||
+		    preflight->texel_bytes == 0u ||
 		    (request->prim_tex_cntl & (1u << 14u)) != 0u ||
-		    (request->prim_tex_combine != 0x0418d040u &&
-		     request->prim_tex_combine != 0x0418d043u) ||
+		    !AtiRage128CombineSupported(request->prim_tex_combine) ||
 		    !AtiRage128SelectLargestMip(request->tex_size_pitch,
 		        request->tex_offset_valid, &largest_mip) ||
 		    (request->tex_offsets[largest_mip.index] >> 30u) == 1u)
@@ -1388,7 +1487,8 @@ static AtiPM4HostFallbackReason preflight_render(
 	 * not select it. Requiring an author prevents a later constant-factor mode
 	 * from inheriting guessed reset state through an otherwise compatible batch. */
 	if (!request->constant_color_valid ||
-	    !AtiRage128CombineIgnoresConstantColor(request->prim_tex_combine))
+	    (!AtiRage128CombineIgnoresConstantColor(request->prim_tex_combine) &&
+	     !AtiRage128CombineSupported(request->prim_tex_combine)))
 		return ATI_PM4_HOST_FALLBACK_STATE;
 	/* The current shader has one sampler. Preserve the documented second-stage
 	 * enable per draw and decline before mutation unless it is known disabled. */
@@ -1467,6 +1567,18 @@ static AtiPM4HostFallbackReason preflight_render(
 	        preflight->sc_top_left, preflight->sc_bottom_right,
 	        &preflight->vertex))
 		return ATI_PM4_HOST_FALLBACK_VERTEX;
+	if (preflight->vertex.all_culled) {
+		preflight->staging_width = 0u;
+		preflight->staging_height = 0u;
+		preflight->staging_surface_size = 0u;
+		if (!preflight_resource_ranges(request, preflight->full_texture_state,
+		        preflight->render_width, preflight->render_height,
+		        0, 0, 0, 0,
+		        preflight->dst_byte_offset, preflight->destination_surface_size,
+		        &preflight->resource))
+			return ATI_PM4_HOST_FALLBACK_STATE;
+		return ATI_PM4_HOST_FALLBACK_NONE;
+	}
 	if (preflight->vertex.staging_right < preflight->vertex.staging_left ||
 	    preflight->vertex.staging_bottom < preflight->vertex.staging_top)
 		return ATI_PM4_HOST_FALLBACK_SCISSOR;
@@ -1991,6 +2103,12 @@ static AtiPM4HostRenderOutcome render_requests(
 	int32_t staging_right = preflight.vertex.staging_right;
 	int32_t staging_bottom = preflight.vertex.staging_bottom;
 	bool union_bounds = false;
+	bool has_non_culled_draw = !preflight.vertex.all_culled;
+	const bool mixed_depth_clear_precheck = commands != NULL;
+	if (!mixed_depth_clear_precheck && !submit_only && !append_only &&
+	    !has_non_culled_draw && request_count == 1u) {
+		return ATI_PM4_HOST_RENDER_HANDLED;
+	}
 	for (size_t draw = 1u; draw < request_count; ++draw) {
 		const AtiPM4HostRenderRequest *candidate = requests[draw];
 		MetalRenderPreflight candidate_preflight;
@@ -2144,19 +2262,29 @@ static AtiPM4HostRenderOutcome render_requests(
 				return batch_incompatible(true, METAL_BATCH_TEXTURE, reason,
 				    ATI_PM4_HOST_FALLBACK_STATE);
 		}
-		union_bounds = union_bounds ||
-		    candidate_preflight.vertex.staging_left != staging_left ||
-		    candidate_preflight.vertex.staging_top != staging_top ||
-		    candidate_preflight.vertex.staging_right != staging_right ||
-		    candidate_preflight.vertex.staging_bottom != staging_bottom;
-		staging_left = std::min(
-		    staging_left, candidate_preflight.vertex.staging_left);
-		staging_top = std::min(
-		    staging_top, candidate_preflight.vertex.staging_top);
-		staging_right = std::max(
-		    staging_right, candidate_preflight.vertex.staging_right);
-		staging_bottom = std::max(
-		    staging_bottom, candidate_preflight.vertex.staging_bottom);
+		if (!candidate_preflight.vertex.all_culled) {
+			if (!has_non_culled_draw) {
+				staging_left = candidate_preflight.vertex.staging_left;
+				staging_top = candidate_preflight.vertex.staging_top;
+				staging_right = candidate_preflight.vertex.staging_right;
+				staging_bottom = candidate_preflight.vertex.staging_bottom;
+				has_non_culled_draw = true;
+			} else {
+				union_bounds = union_bounds ||
+				    candidate_preflight.vertex.staging_left != staging_left ||
+				    candidate_preflight.vertex.staging_top != staging_top ||
+				    candidate_preflight.vertex.staging_right != staging_right ||
+				    candidate_preflight.vertex.staging_bottom != staging_bottom;
+				staging_left = std::min(
+				    staging_left, candidate_preflight.vertex.staging_left);
+				staging_top = std::min(
+				    staging_top, candidate_preflight.vertex.staging_top);
+				staging_right = std::max(
+				    staging_right, candidate_preflight.vertex.staging_right);
+				staging_bottom = std::max(
+				    staging_bottom, candidate_preflight.vertex.staging_bottom);
+			}
+		}
 	}
 	bool mixed_depth_clear = false;
 	if (commands != NULL) {
@@ -2209,6 +2337,10 @@ static AtiPM4HostRenderOutcome render_requests(
 			staging_right = (int32_t)preflight.render_width - 1;
 			staging_bottom = (int32_t)preflight.render_height - 1;
 		}
+	}
+	if (!has_non_culled_draw && !mixed_depth_clear &&
+	    !submit_only && !append_only) {
+		return ATI_PM4_HOST_RENDER_HANDLED;
 	}
 	if (append_only) {
 		if (staging_left < g_pending.staging_left ||
@@ -2279,6 +2411,7 @@ static AtiPM4HostRenderOutcome render_requests(
 		    ATI_PM4_HOST_FALLBACK_STATE);
 	const bool z_write_enabled = resource_preflight.z_write_enabled;
 	const bool texture_trilinear = resource_preflight.texture_trilinear;
+	const bool texture_bilinear = resource_preflight.texture_bilinear;
 	const uint32_t mip_base = resource_preflight.mip_base;
 	const uint32_t (&mip_offsets)[ATI_RAGE128_TEXTURE_PAIR_MIPS] =
 	    resource_preflight.mip_offsets;
@@ -2352,7 +2485,7 @@ static AtiPM4HostRenderOutcome render_requests(
 	}
 	MetalTextureCacheKey texture_key = {};
 	texture_key.format = tex_format;
-	texture_key.filter = texture_trilinear ? 5u : 0u;
+	texture_key.filter = texture_trilinear ? 5u : (texture_bilinear ? 1u : 0u);
 	texture_key.mip_base = mip_base;
 	texture_key.texture_width = texture_width;
 	texture_key.texture_height = texture_height;
@@ -2583,7 +2716,8 @@ static AtiPM4HostRenderOutcome render_requests(
 				}
 				const float area = (x[1] - x[0]) * (y[2] - y[0]) -
 				                   (y[1] - y[0]) * (x[2] - x[0]);
-				if (!isfinite(area) || area == 0.0f)
+				if (!isfinite(area) ||
+				    AtiRage128TriangleCulled(draw_request->fpu_setup, area))
 					continue;
 				const float inv_area = 1.0f / area;
 				const float dl0dx = -(y[2] - y[1]) * inv_area;
@@ -2674,7 +2808,12 @@ static AtiPM4HostRenderOutcome render_requests(
 				params.drdy = dl0dy * rhw[0] + dl1dy * rhw[1] + dl2dy * rhw[2];
 				params.lod_bias = (float)(int8_t)(params.texture_cntl >> 24u) / 16.0f;
 				params.mip_base = draw_resource.mip_base;
-				params.texture_filter = draw_resource.texture_trilinear ? 5u : 0u;
+				params.texture_filter = draw_resource.texture_trilinear ? 5u
+				    : (draw_resource.texture_bilinear ? 1u : 0u);
+				params.clamp_s = (draw_request->prim_tex_cntl >> 8u) & 3u;
+				params.clamp_t = (draw_request->prim_tex_cntl >> 11u) & 3u;
+				params.constant_color = draw_request->constant_color;
+				params.fpu_setup = draw_request->fpu_setup;
 				params.f0 = f[0]; params.f1 = f[1]; params.f2 = f[2];
 				params.fog_color =
 				    draw_request->context[ATI_RAGE128_CTX_FOG_COLOR];

@@ -193,6 +193,15 @@ uint32_t AtiPM4HostUnsupportedStateMask(const AtiPM4HostRenderRequest *request);
 AtiPM4HostRenderOutcome AtiPM4HostRender(
 	AtiPM4HostBackend backend, const AtiPM4HostRenderRequest *request,
 	AtiPM4HostFallbackReason *reason);
+/* Clean-room CPU reference oracle implementing the complete Rage 128 Pro 3D
+ * contract shared with the Metal backend for byte-exact memcmp verification
+ * and host CPU rendering. Guarantees no guest VRAM mutation on FALLBACK. */
+AtiPM4HostRenderOutcome AtiPM4HostRenderCpuOracle(
+	const AtiPM4HostRenderRequest *request,
+	AtiPM4HostFallbackReason *reason);
+AtiPM4HostRenderOutcome AtiPM4HostRenderCommandsCpuOracle(
+	const AtiPM4HostCommand *commands, size_t command_count,
+	AtiPM4HostFallbackReason *reason);
 /* All-or-nothing combined submission. FALLBACK guarantees that no guest VRAM
  * changed, so callers may replay the requests through the ordinary ordered
  * single-draw path. A handled batch completes every request in array order. */
