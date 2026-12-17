@@ -1612,18 +1612,30 @@ int main(void)
 		wcmds[1].depth_clear16.y = (int32_t)w_sc_t;
 		wcmds[1].depth_clear16.width = 16u;
 		wcmds[1].depth_clear16.height = 16u;
-		CHECK(AtiPM4HostSubmitCommands(ATI_PM4_HOST_BACKEND_METAL,
-		          wcmds, 3u, &mr) == ATI_PM4_HOST_SUBMIT_PENDING);
-		CHECK(AtiPM4HostRetireCommands(&mr) == ATI_PM4_HOST_RENDER_HANDLED);
-		cwcmds[1].depth_clear16.x = (int32_t)w_sc_l;
-		cwcmds[1].depth_clear16.y = (int32_t)w_sc_t;
-		cwcmds[1].depth_clear16.width = 16u;
-		cwcmds[1].depth_clear16.height = 16u;
-		CHECK(AtiPM4HostRenderCommandsCpuOracle(cwcmds, 3u, &cr) ==
-		      ATI_PM4_HOST_RENDER_HANDLED);
-		CHECK(memcmp(z_mvram, z_cvram, sizeof(z_mvram)) == 0);
-		for (size_t b = 0x14000u; b < z_base; ++b)
-			CHECK(z_mvram[b] == 0xa5u);
+		const char *w_timing_value = getenv("NS_M18_RAGE128PS_3D_TIMING");
+		const bool w_timing_requested = w_timing_value != NULL &&
+		    strcmp(w_timing_value, "0") != 0;
+		const AtiPM4HostSubmitOutcome w_submit = AtiPM4HostSubmitCommands(
+		    ATI_PM4_HOST_BACKEND_METAL, wcmds, 3u, &mr);
+		if (w_timing_requested) {
+			/* Timing mode owns a synchronous submission lifecycle and
+			 * deliberately refuses pending async submission. */
+			CHECK(w_submit == ATI_PM4_HOST_SUBMIT_FALLBACK);
+			CHECK(mr == ATI_PM4_HOST_FALLBACK_RESOURCE);
+			CHECK(memcmp(z_mvram, z_before, sizeof(z_mvram)) == 0);
+		} else {
+			CHECK(w_submit == ATI_PM4_HOST_SUBMIT_PENDING);
+			CHECK(AtiPM4HostRetireCommands(&mr) == ATI_PM4_HOST_RENDER_HANDLED);
+			cwcmds[1].depth_clear16.x = (int32_t)w_sc_l;
+			cwcmds[1].depth_clear16.y = (int32_t)w_sc_t;
+			cwcmds[1].depth_clear16.width = 16u;
+			cwcmds[1].depth_clear16.height = 16u;
+			CHECK(AtiPM4HostRenderCommandsCpuOracle(cwcmds, 3u, &cr) ==
+			      ATI_PM4_HOST_RENDER_HANDLED);
+			CHECK(memcmp(z_mvram, z_cvram, sizeof(z_mvram)) == 0);
+			for (size_t b = 0x14000u; b < z_base; ++b)
+				CHECK(z_mvram[b] == 0xa5u);
+		}
 
 		/* BLEND_CONST + CLAMP_TO_EDGE + bilinear 1/1 parity. */
 		init_vram();
