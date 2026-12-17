@@ -1170,6 +1170,65 @@ void TestAwacsDbdmaCircularRingAndBudgetSaveRestore()
 	std::printf("  PASS test_awacs_dbdma_circular_ring_and_budget_save_restore\n");
 }
 
+void TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches()
+{
+	OpenPICDevice pic1 = {};
+	OpenPICReset(&pic1, OPENPIC_CORE99_BASE);
+	OpenPICWrite(&pic1, OPENPIC_CORE99_BASE + 0x20080u, 4u, 0u); // CTPR = 0
+
+	// Configure OPENPIC_IRQ_DISPLAY as edge-triggered (SENSE=0) and retire one IRQ
+	// so raises[0x1d] == 1 while pending[0x1d] == 0 before capture.
+	const uint32_t disp_ivpr = OPENPIC_CORE99_BASE + 0x10000u + OPENPIC_IRQ_DISPLAY * 0x20u;
+	const uint32_t disp_idr  = disp_ivpr + 0x10u;
+	OpenPICWrite(&pic1, disp_idr, 4u, 1u);
+	OpenPICWrite(&pic1, disp_ivpr, 4u, (8u << OPENPIC_IVPR_PRIO_SHIFT) | 0x1du);
+	OpenPICRaiseInput(&pic1, OPENPIC_IRQ_DISPLAY);
+	CHECK(OpenPICOutputAsserted(&pic1));
+	const uint64_t vec = OpenPICRead(&pic1, OPENPIC_CORE99_BASE + 0x200A0u, 4u); // IACK
+	CHECK((vec & OPENPIC_VECTOR_MASK) == 0x1du);
+	OpenPICWrite(&pic1, OPENPIC_CORE99_BASE + 0x200B0u, 4u, 0u); // EOI
+	CHECK(!OpenPICOutputAsserted(&pic1));
+	CHECK(pic1.raises[OPENPIC_IRQ_DISPLAY] == 1u);
+	CHECK(pic1.pending[OPENPIC_IRQ_DISPLAY] == 0u);
+	CHECK(pic1.lowers == 0u);
+
+	// Keep another source asserted (level-triggered) across save/restore.
+	const uint32_t awacs_ivpr = OPENPIC_CORE99_BASE + 0x10000u + OPENPIC_IRQ_AWACS * 0x20u;
+	const uint32_t awacs_idr  = awacs_ivpr + 0x10u;
+	OpenPICWrite(&pic1, awacs_idr, 4u, 1u);
+	OpenPICWrite(&pic1, awacs_ivpr, 4u, OPENPIC_IVPR_SENSE | (6u << OPENPIC_IVPR_PRIO_SHIFT) | 0x18u);
+	OpenPICRaiseInput(&pic1, OPENPIC_IRQ_AWACS);
+	CHECK(OpenPICOutputAsserted(&pic1));
+
+	DeviceStateWriter w;
+	CHECK(pic1.SaveState(w));
+
+	OpenPICDevice pic2 = {};
+	OpenPICReset(&pic2, OPENPIC_CORE99_BASE);
+	DeviceStateReader r(w.Data());
+	CHECK(pic2.LoadState(r));
+	CHECK(r.ExpectEOF());
+
+	// LoadState() already restores pending[], ivpr[], out_asserted, and counters verbatim;
+	// syncing only host wire-OR levels leaves all OpenPIC state untouched.
+	CHECK(pic2.raises[OPENPIC_IRQ_DISPLAY] == 1u);
+	CHECK(pic2.lowers == 0u);
+	CHECK(pic2.pending[OPENPIC_IRQ_DISPLAY] == 0u);
+	CHECK(pic2.ivpr[OPENPIC_IRQ_DISPLAY] == pic1.ivpr[OPENPIC_IRQ_DISPLAY]);
+	CHECK(pic2.out_asserted == 1u);
+	CHECK(pic2.out_raises == pic1.out_raises);
+	CHECK(pic2.out_lowers == pic1.out_lowers);
+
+	// Prove why pci_shared_irq_sync_locked() must NOT invoke OpenPICRaiseInput/LowerInput:
+	// calling them on restore would double-count and spuriously latch edge sources.
+	OpenPICRaiseInput(&pic2, OPENPIC_IRQ_DISPLAY);
+	CHECK(pic2.raises[OPENPIC_IRQ_DISPLAY] == 2u);
+	CHECK(pic2.pending[OPENPIC_IRQ_DISPLAY] == 1u);
+
+	++g_passed;
+	std::printf("  PASS test_openpic_shared_irq_restore_preserves_counters_and_edge_latches\n");
+}
+
 } // namespace
 
 int main()
@@ -1186,6 +1245,7 @@ int main()
 	TestRedTeamCompatAndFilenameRefusals();
 	TestAtaOverlayV1RestoreDisarmsAndV2Mismatch();
 	TestAwacsDbdmaCircularRingAndBudgetSaveRestore();
+	TestOpenPicSharedIrqRestorePreservesCountersAndEdgeLatches();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;
 }

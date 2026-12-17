@@ -17392,13 +17392,14 @@ static void pci_shared_irq_reset_locked(void *)
 struct PCISharedIRQSync { bool display; bool usb; };
 static void pci_shared_irq_sync_locked(void *opaque)
 {
+	// OpenPICDevice::LoadState() already restored pending[], ivpr[],
+	// out_asserted, and raise/lower counters verbatim. Only re-sync the host
+	// wire-OR inputs here so post-restore transitions do not drop the shared
+	// line early, and never call OpenPICRaiseInput/LowerInput (which would
+	// double-count raises/lowers or re-latch edge-triggered sources).
 	const PCISharedIRQSync *s = (const PCISharedIRQSync *)opaque;
 	pci_shared_display_level = s->display;
 	pci_shared_usb_level = s->usb;
-	if (pci_shared_display_level || pci_shared_usb_level)
-		OpenPICRaiseInput(&openpic, OPENPIC_IRQ_DISPLAY);
-	else
-		OpenPICLowerInput(&openpic, OPENPIC_IRQ_DISPLAY);
 }
 
 static void snapshot_sync_pci_shared_irq_levels(bool display_asserted, bool usb_asserted)

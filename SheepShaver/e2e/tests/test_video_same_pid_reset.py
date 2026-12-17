@@ -1,6 +1,7 @@
 """#3360: Compiled C++ behavioral + wiring tests for VideoResetForRestart()."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,6 +14,8 @@ VIDEO_H = REPO / "SheepShaver/src/include/video.h"
 RESIZE_H = REPO / "SheepShaver/src/include/display_resize_control.h"
 VIDEO_SDL3 = REPO / "shared/SDL/video_sdl3.cpp"
 MAIN_UNIX = REPO / "SheepShaver/src/Unix/main_unix.cpp"
+GLUE_CPP = REPO / "SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp"
+VM_SNAPSHOT_RT = REPO / "SheepShaver/src/Unix/vm_snapshot_runtime.cpp"
 EMUL_OP = REPO / "SheepShaver/src/emul_op.cpp"
 
 
@@ -777,14 +780,38 @@ def test_video_reset_wiring_after_ram_wipe_and_never_in_emul_op():
 
 
 def test_newworld_reset_clears_webcam_irp_staged_and_no_pthread_cancel():
-    """Same-PID Restart resets webcam capture and irp_staged; Quit uses cooperative shutdown."""
+    """Same-PID Restart resets webcam capture, irp_staged, and g_nw_live_irp; Quit uses cooperative shutdown."""
     main_src = MAIN_UNIX.read_text()
     reset_machine = _extract_fn(main_src, "static bool ns_newworld_reset_machine()")
+    assert "SheepResetNewWorldBootLatches();" in reset_machine
     assert "webcam_reset();" in reset_machine
     assert "g_nw_irp_staged.store(false" in reset_machine
+
+    glue_src = GLUE_CPP.read_text()
+    reset_latches = _extract_fn(glue_src, 'extern "C" void SheepResetNewWorldBootLatches(void)')
+    assert "g_nw_live_kdp = 0;" in reset_latches
+    assert "__atomic_store_n(&g_nw_live_irp, 0u, __ATOMIC_RELEASE);" in reset_latches
+    restore_exc = _extract_fn(glue_src, "static void ss_restore_exc_from(const SsExcCoreSnapshot *in)")
+    assert "nw_live_irp" in restore_exc
 
     webcam_h = (REPO / "SheepShaver/src/include/webcam.h").read_text()
     assert "extern void webcam_reset(void);" in webcam_h
     assert "extern void webcam_stop_capture(void);" in webcam_h
 
     assert "pthread_cancel(" not in main_src
+
+
+def test_snapshot_pci_shared_irq_sync_preserves_openpic_and_checks_ati_irq_fn():
+    """Snapshot PCI wire-OR sync updates only host levels and gates ATI on irq_fn != nullptr."""
+    main_src = MAIN_UNIX.read_text()
+    sync_fn = _extract_fn(main_src, "static void pci_shared_irq_sync_locked(void *opaque)")
+    sync_code = re.sub(r"//.*?$|/\*.*?\*/", "", sync_fn, flags=re.MULTILINE | re.DOTALL)
+    assert "pci_shared_display_level = s->display;" in sync_code
+    assert "pci_shared_usb_level = s->usb;" in sync_code
+    assert "OpenPICRaiseInput" not in sync_code
+    assert "OpenPICLowerInput" not in sync_code
+
+    snap_src = VM_SNAPSHOT_RT.read_text()
+    restore_devs = _extract_fn(snap_src, "static bool RestoreDevicesSection(")
+    assert "g_host.ati_rage128_probe->irq_fn != nullptr" in restore_devs
+    assert "g_host.sync_pci_shared_irq_levels(display_asserted, usb_asserted);" in restore_devs

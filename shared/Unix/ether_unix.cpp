@@ -494,15 +494,12 @@ static bool vde_connection_ready(void)
 	if (new_conn != NULL)
 		__atomic_add_fetch(&vde_open_count, 1u, __ATOMIC_RELAXED);
 	const int new_fd = new_conn != NULL ? vde_datafd(new_conn) : -1;
-	int old_cancel_state;
-	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_cancel_state);
 
 	pthread_mutex_lock(&vde_mutex);
 	if (vde_stopping) {
 		pthread_mutex_unlock(&vde_mutex);
 		if (new_conn != NULL)
 			vde_close_connection(new_conn);
-		pthread_setcancelstate(old_cancel_state, NULL);
 		return false;
 	}
 	if (new_conn != NULL && new_fd >= 0) {
@@ -513,7 +510,6 @@ static bool vde_connection_ready(void)
 		vde_reconnect.connected();
 		pthread_mutex_unlock(&vde_mutex);
 		fprintf(stderr, "VDE-NET state=connected recovered_after_attempt=%u\n", attempt);
-		pthread_setcancelstate(old_cancel_state, NULL);
 		return true;
 	}
 	if (new_conn != NULL)
@@ -533,7 +529,6 @@ static bool vde_connection_ready(void)
 		fprintf(stderr,
 			"VDE-NET state=retrying attempt=%u delay_ms=%u errno=%d\n",
 			next_attempt, delay_ms, open_errno);
-	pthread_setcancelstate(old_cancel_state, NULL);
 	return false;
 }
 #endif

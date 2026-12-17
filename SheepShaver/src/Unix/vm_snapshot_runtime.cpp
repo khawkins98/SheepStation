@@ -624,6 +624,7 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 		const bool ati_wires_shared =
 		    host_has_ati &&
 		    !(g_host.ati_agp_topology_on && *g_host.ati_agp_topology_on) &&
+		    g_host.ati_rage128_probe->irq_fn != nullptr &&
 		    g_host.ati_rage128_probe->irq_asserted;
 		const bool display_asserted =
 		    g_host.newworld_machine->display().irq_asserted || ati_wires_shared;

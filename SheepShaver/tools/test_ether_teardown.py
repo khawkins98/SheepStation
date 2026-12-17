@@ -812,6 +812,7 @@ class EtherTeardownAndUbTest(unittest.TestCase):
         ether_src = ETHER_UNIX_CPP.read_text(encoding="utf-8")
         self.assertNotIn("pthread_cancel(", ether_src)
         self.assertNotIn("pthread_testcancel(", ether_src)
+        self.assertNotIn("pthread_setcancelstate(", ether_src)
         with tempfile.TemporaryDirectory() as td:
             exe = self._compile_ether_harness(Path(td))
             res = subprocess.run([str(exe), "case_e"], capture_output=True, text=True, timeout=10)
