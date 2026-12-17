@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import argparse
 import os
+from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 
 
 def _sig_label(rc: int) -> str:
@@ -52,6 +55,97 @@ def _run_fixture(binary: str, value: str, timeout: int = 30,
     )
 
 
+def _run_xlate_fault_wrap(binary: str, timeout: int = 30) -> bool:
+    """Compile and run test-ea-wrap-xlate.cpp against production ppc-jit.o."""
+    sheep_dir = Path(__file__).resolve().parent.parent
+    src = sheep_dir / "jit-test/test-ea-wrap-xlate.cpp"
+    if not src.is_file():
+        print(f"test-jit-ea-wrap: FAIL missing {src}", file=sys.stderr)
+        return False
+
+    obj_dir = None
+    for cand in (Path(binary).resolve().parent / "obj", sheep_dir / "src/Unix/obj"):
+        if (cand / "ppc-jit.o").is_file():
+            obj_dir = cand
+            break
+    if obj_dir is None:
+        print("test-jit-ea-wrap: FAIL missing obj/ppc-jit.o for xlate wrap harness", file=sys.stderr)
+        return False
+
+    cxx = shutil.which("clang++") or shutil.which("g++")
+    if not cxx:
+        print("test-jit-ea-wrap: FAIL no C++ compiler (clang++/g++) found", file=sys.stderr)
+        return False
+
+    objs = [
+        str(obj_dir / name)
+        for name in (
+            "ppc-jit.o",
+            "edp_redirect.o",
+            "mmio_bus.o",
+            "a64_mmio_decode.o",
+            "mmio_machfault.o",
+            "vm_data_realm.o",
+        )
+    ]
+    missing = [p for p in objs if not Path(p).is_file()]
+    if missing:
+        print(f"test-jit-ea-wrap: FAIL missing helper objects: {missing}", file=sys.stderr)
+        return False
+
+    with tempfile.TemporaryDirectory(prefix="ss-ea-wrap-xlate-") as tmpdir:
+        exe = str(Path(tmpdir) / "test-ea-wrap-xlate")
+        cmd = [
+            cxx, "-std=c++11", "-g", "-O2",
+            "-I", str(sheep_dir / "src/MacOSX"),
+            "-I", str(sheep_dir / "src/kpx_cpu/include"),
+            "-I", str(sheep_dir / "src/kpx_cpu/src"),
+            "-DUSE_AARCH64_JIT",
+            "-I", str(sheep_dir / "src/kpx_cpu/src/cpu/jit/aarch64"),
+            "-DUSE_JIT",
+            "-I", str(sheep_dir / "src/include"),
+            "-I", str(sheep_dir / "src/Unix"),
+            "-I", str(sheep_dir.parent / "shared/include"),
+            "-I", str(sheep_dir.parent / "shared/CrossPlatform"),
+            "-DHAVE_CONFIG_H",
+            "-DNS_MMIO_BACKPATCH",
+            "-I", str(sheep_dir / "src/kpx_cpu"),
+            str(src),
+            *objs,
+            "-lpthread",
+            "-o", exe,
+        ]
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if comp.returncode != 0:
+            print("test-jit-ea-wrap: FAIL compiling test-ea-wrap-xlate.cpp", file=sys.stderr)
+            print(comp.stdout + comp.stderr, file=sys.stderr)
+            return False
+
+        variants = [
+            ("default", {}),
+            ("NS_JIT_XLATE_FAST_TIGHT=0", {"NS_JIT_XLATE_FAST_TIGHT": "0"}),
+            ("NS_JIT_XLATE_HOT_COLD=0", {"NS_JIT_XLATE_HOT_COLD": "0"}),
+            ("NS_JIT_XLATE_FAST_HIT=0", {"NS_JIT_XLATE_FAST_HIT": "0"}),
+            ("NS_JIT_XLATE_COLD_FLUSH=0", {"NS_JIT_XLATE_COLD_FLUSH": "0"}),
+        ]
+        base_env = {k: v for k, v in os.environ.items() if not k.startswith("NS_TEST_")}
+        for label, extra in variants:
+            env = dict(base_env)
+            env.update(extra)
+            res = subprocess.run([exe], env=env, capture_output=True, text=True, timeout=timeout)
+            out = res.stdout + res.stderr
+            if res.returncode != 0 or "[EA-WRAP-XLATE] ALL PASS" not in out:
+                print(
+                    f"test-jit-ea-wrap: FAIL xlate fault-wrap variant={label} "
+                    f"({_sig_label(res.returncode)})",
+                    file=sys.stderr,
+                )
+                print(out.strip(), file=sys.stderr)
+                return False
+    print(f"test-jit-ea-wrap: xlate fault-wrap PASS ({len(variants)} mode variants)")
+    return True
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--binary", default="src/Unix/SheepShaver")
@@ -76,6 +170,8 @@ def main() -> int:
                   file=sys.stderr)
             return 1
         print("test-jit-ea-wrap: G4 rejected unfetched le1_stswx as expected")
+        if not _run_xlate_fault_wrap(args.binary):
+            return 1
         print(f"test-jit-ea-wrap: PASS ({m_pass.group(1)}/{m_pass.group(2)} cases)")
         if args.census_on_pass:
             lst = _run_fixture(args.binary, "list")
