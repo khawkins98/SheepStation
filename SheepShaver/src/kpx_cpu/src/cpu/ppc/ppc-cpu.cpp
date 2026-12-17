@@ -37282,7 +37282,8 @@ bool powerpc_cpu::check_spcflags()
             ns_vm_sleep_cpu_park_if_requested();
         }
     }
-    if (__builtin_expect(s_cpu_pace_jit_flush_pending.load(std::memory_order_relaxed), 0)) {
+    if (execute_depth <= 1 &&
+        __builtin_expect(s_cpu_pace_jit_flush_pending.load(std::memory_order_relaxed), 0)) {
         if (s_cpu_pace_jit_flush_pending.exchange(false, std::memory_order_acq_rel)) {
             invalidate_cache();
 #if defined(__aarch64__) && defined(USE_AARCH64_JIT)

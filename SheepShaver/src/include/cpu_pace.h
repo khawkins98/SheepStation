@@ -137,7 +137,7 @@ inline int *ns_cpu_pace_armed_word(void)
 
 static inline bool ns_cpu_pace_armed(void)
 {
-	return __builtin_expect(*ns_cpu_pace_armed_word() != 0, 0);
+	return __builtin_expect(__atomic_load_n(ns_cpu_pace_armed_word(), __ATOMIC_RELAXED) != 0, 0);
 }
 
 #ifdef __cplusplus

@@ -14291,3 +14291,17 @@ records:
     added: "2026-12-15"
     superseded_by: null
     receipt: "test_webcam_vdig; consecutive ARGB32/RGB555/2vuy frames produce distinct checksums"
+  - name: "NS_CPU_SPEED"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp:ns_cpu_pace_resolve_startup_percent"
+    purpose: "Override the 4 ms duty-cycle CPU execution speed percentage (integer 1..100) at startup instead of pref 'cpuspeed', while keeping VirtClock TB/DEC/Ticks unscaled at 1.0x wall time. Invalid non-empty values fail closed with exit(2)."
+    default: "100 (unset; uses pref cpuspeed when valid 1..100, else 100 with zero JIT fast-path overhead)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[CPU-PACE]"
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: "main_unix.cpp startup + 60 Hz pacing helper; check_spcflags() and AArch64 JIT SPCFLAG_CPU_PACE (bit 12) armed polls at execute_depth <= 1"
+    blind_to: "Nested Execute68k calls (execute_depth > 1), pownap_wait / OP_IDLE_TIME / vm_sleep idle windows (paused by design), and host thermal throttling."
+    issue: "ptolemy-2a"
+    added: "2026-12-17"
+    superseded_by: null
+    receipt: "[CPU-PACE] ARMED speed=...% (4 ms duty cycle; VirtClock unscaled); test_cpu_pace"

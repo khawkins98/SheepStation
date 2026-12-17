@@ -3782,8 +3782,8 @@ extern "C" bool ns_cpu_pace_set_percent(int percent)
 	cpu_pace_reset(&g_cpu_pace_state);
 	bool need_jit_flush = false;
 	if (percent < 100) {
-		if (*ns_cpu_pace_armed_word() == 0) {
-			*ns_cpu_pace_armed_word() = 1;
+		if (__atomic_load_n(ns_cpu_pace_armed_word(), __ATOMIC_RELAXED) == 0) {
+			__atomic_store_n(ns_cpu_pace_armed_word(), 1, __ATOMIC_RELEASE);
 			need_jit_flush = true;
 		}
 		if (tick_thread_active)
@@ -4567,7 +4567,7 @@ static void VirtClockInitHost(bool prefs_ready)
 			const int pace_pct = ns_cpu_pace_resolve_startup_percent(prefs_ready);
 			g_cpu_pace_pct.store(pace_pct, std::memory_order_release);
 			if (pace_pct < 100) {
-				*ns_cpu_pace_armed_word() = 1;
+				__atomic_store_n(ns_cpu_pace_armed_word(), 1, __ATOMIC_RELEASE);
 				fprintf(stderr, "[CPU-PACE] ARMED speed=%d%% (4 ms duty cycle; VirtClock unscaled)\n",
 				        pace_pct);
 				fflush(stderr);

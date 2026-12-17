@@ -709,6 +709,63 @@
     "blind_when": "No qualifying entry, no later authenticated phase, unobserved branches, guest translations, HTAB/PTE R/C state, and cross-engine equivalence remain outside this observer."
    }
   },
+  "ns_classic_watch_poll_from_cpu": {
+   "lanes": [
+    "decode-cache",
+    "interp",
+    "legacy-jit",
+    "postpublish-ijit"
+   ],
+   "block_observers_gated": false,
+   "hosted_by": [
+    "check_spcflags"
+   ],
+   "note": "[CLASSIC-WATCH] Samples CLOCK_MONOTONIC at >=250 ms intervals in check_spcflags to detect a 10 s masked-DEC guest hang while keeping VirtClock unscaled.",
+   "reviewed": true,
+   "sites": [
+    {
+     "lane": "legacy-jit",
+     "via": [
+      "check_spcflags"
+     ],
+     "gated": false
+    },
+    {
+     "lane": "decode-cache",
+     "via": [
+      "check_spcflags"
+     ],
+     "gated": false
+    },
+    {
+     "lane": "postpublish-ijit",
+     "via": [
+      "check_spcflags"
+     ],
+     "gated": false
+    },
+    {
+     "lane": "interp",
+     "via": [
+      "check_spcflags"
+     ],
+     "gated": false
+    }
+   ],
+   "domain": {
+    "counts": "One [CLASSIC-WATCH] hanging=0|1 transition and RPC hang_state event when masked DEC persists >=10 s without delivery across >=250 ms CLOCK_MONOTONIC samples.",
+    "granularity": [
+     "decode-cache-block",
+     "interpreted-instruction",
+     "jit-block-entry"
+    ],
+    "arming": {
+     "env": [],
+     "precondition": "Always armed when MachineProfileIsNewWorld() and NkSupervisorEnabled() hold, not in VM sleep or host shutdown, and NS_M18_DEC_DELIVER_OFF is unset."
+    },
+    "blind_when": "Blind across >1 s gaps between check_spcflags polls (resets watchdog) and while suppressed (OldWorld, pre-NK, VM sleep, host shutdown, NS_M18_DEC_DELIVER_OFF)."
+   }
+  },
   "ns_bridge_operand_arm": {
    "lanes": [
     "dispatch-prologue"
