@@ -151,6 +151,15 @@ describe("Guest Tools at installer ejection", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("offers Finder eject before forcing a Guest Services disc out", () => {
+    const prompt = mainTs.slice(mainTs.indexOf("function confirmForceEject"), mainTs.indexOf("async function changeSoftwareDisc"));
+    expect(prompt).toContain("Command-Y");
+    expect(prompt).toContain('cancelLabel: "Keep Disc"');
+    expect(prompt).toContain("destructive: true");
+    const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf('invoke<void>("guest_depot"'));
+    expect(change).toContain("if (!insert && !await confirmForceEject()) return;");
+  });
+
   it("asks about English 9.2.2 before picking runtime media and respects cancellation", () => {
     const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf("function saveDiscTitle"));
     const question = change.indexOf('insert && kind === "runtime" && !await askConfirm');

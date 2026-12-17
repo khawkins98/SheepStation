@@ -2763,6 +2763,28 @@ fn insert_runtime_optical(
     }
 }
 
+// Finder can report READY while it is still loading the desktop. An optical
+// change raises an interrupt on the system disk's ATA channel. Use the existing
+// image preflight as an observation window, without sleeping or queuing a swap.
+// Quiet counters reduce exposure to startup I/O, but cannot prove the controller
+// is idle or that Finder mounted or released a disc.
+fn optical_system_reads(stats: &str) -> Result<u64, String> {
+    if !stats.split_ascii_whitespace().any(|field| field == "ready=true") {
+        return Err("Wait for the Finder desktop to finish loading, then insert the disc again.".into());
+    }
+    stats.split_ascii_whitespace()
+        .find_map(|field| field.strip_prefix("system_reads="))
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| "Could not check system disk activity. Try inserting the disc again.".into())
+}
+
+fn check_optical_activity(before: u64, stats: &str) -> Result<(), String> {
+    if optical_system_reads(stats)? != before {
+        return Err("Mac OS is reading the system disk. Wait for disk activity to stop, then insert the disc again.".into());
+    }
+    Ok(())
+}
+
 fn insert_runtime_optical_impl(
     id: &str,
     path: &str,
@@ -2808,9 +2830,13 @@ fn insert_runtime_optical_impl(
         None => resolve_profile_rom(&profile, None)?,
     };
     let selected_rom = media_rom_env(&binding)?;
+    let reads = rpc.as_deref_mut().map(|client| {
+        optical_system_reads(&client.invoke_get_string(rpc_client::METHOD_GET_STATS)?)
+    }).transpose()?;
     run_disc_insert_preflight(path, system, &selected_rom)
         .map_err(|detail| format!("Optical image is unavailable or incompatible:\n{}", detail))?;
-    if let Some(client) = rpc.as_deref_mut() {
+    if let (Some(client), Some(before)) = (rpc.as_deref_mut(), reads) {
+        check_optical_activity(before, &client.invoke_get_string(rpc_client::METHOD_GET_STATS)?)?;
         let response = client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, &path)?;
         optical_rpc_status(&response)?;
     }
@@ -12266,6 +12292,21 @@ mod main_tests {
         assert!(!super::first_disc_allowed(&profile, 1, 2));
         profile.guest_tools_prompt_dismissed = true;
         assert!(!super::first_disc_allowed(&profile, 1, 1));
+    }
+
+    #[test]
+    fn optical_insert_refuses_startup_reads_and_allows_a_quiet_retry() {
+        use super::{check_optical_activity as check, optical_system_reads as reads};
+        for stats in ["", "system_reads=1 ready=false", "not_ready=true system_reads=1",
+                      "ready=true", "ready=true system_reads=unknown"] {
+            assert!(reads(stats).is_err());
+        }
+        let first = reads("blocks=7 system_reads=88920 ready=true cpu_pct=94").unwrap();
+        let later = "system_reads=99208 optical_reads=0 ready=true";
+        assert!(check(first, later).unwrap_err().contains("insert the disc again"));
+        assert!(check(first, "system_reads=0 ready=true").is_err());
+        assert!(check(first, "system_reads=88920 ready=false").is_err());
+        assert!(check(reads(later).unwrap(), later).is_ok());
     }
 
     #[test]
