@@ -14420,6 +14420,12 @@ static bool ati_pm4_host_execute_deferred(
 	}
 	ati_pm4_host_record_fallback(request, fallback_reason);
 	ati_pm4_host_defer_cpu_fallback.fetch_add(1u, std::memory_order_relaxed);
+	AtiPM4HostFallbackReason cpu_reason = ATI_PM4_HOST_FALLBACK_NONE;
+	if (AtiPM4HostRenderCpuOracle(&request, &cpu_reason) ==
+	    ATI_PM4_HOST_RENDER_HANDLED) {
+		ati_pm4_host_record_handled();
+		return true;
+	}
 	return ati_pm4_prim32_cpu(NULL, request.format, request.control,
 	    request.vertex_words, request.vertex_word_count, request.context,
 	    request.context_valid, request.scale_3d_cntl, request.fpu_setup,
@@ -15204,13 +15210,7 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 			scale_3d_cntl = admitted;
 		}
 	}
-	if (ati_pm4_host_backend != ATI_PM4_HOST_BACKEND_CPU &&
-	    ati_apertures_on && fb_aperture_mapped) {
-		/* The lifecycle observer arms this before dispatch. A Metal-handled draw
-		 * has no CPU fragment census yet, so publish an honest empty record instead
-		 * of inheriting the preceding CPU draw's hashes and bounds. */
-		if (ati_prim_call_stats_active)
-			ati_prim_call_stats = AtiPrimCallStats();
+	if (ati_apertures_on && fb_aperture_mapped) {
 		AtiPM4HostRenderRequest request = {};
 		request.format = format;
 		request.control = control;
@@ -15238,6 +15238,30 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 		    std::memory_order_acquire);
 		request.framebuffer_height = ati_live_framebuffer_height.load(
 		    std::memory_order_acquire);
+		if (ati_pm4_host_backend == ATI_PM4_HOST_BACKEND_CPU) {
+			if (!ati_prim_call_stats_active) {
+				AtiPM4HostFallbackReason cpu_reason =
+				    ATI_PM4_HOST_FALLBACK_NONE;
+				if (AtiPM4HostRenderCpuOracle(&request, &cpu_reason) ==
+				    ATI_PM4_HOST_RENDER_HANDLED) {
+					ati_prim_sink_entered.fetch_add(
+					    1u, std::memory_order_release);
+					bool expected = false;
+					if (ati_prim_sink_report_registered.compare_exchange_strong(
+					        expected, true, std::memory_order_relaxed))
+						atexit(ati_prim_sink_report);
+					pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+					AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+					pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+					return true;
+				}
+			}
+		} else {
+		/* The lifecycle observer arms this before dispatch. A Metal-handled draw
+		 * has no CPU fragment census yet, so publish an honest empty record instead
+		 * of inheriting the preceding CPU draw's hashes and bounds. */
+		if (ati_prim_call_stats_active)
+			ati_prim_call_stats = AtiPrimCallStats();
 		if (ati_pm4_host_defer && !ati_pm4_host_defer_flushing) {
 			const AtiRage128ProbePrimFlushReason internal_flush =
 			    (AtiRage128ProbePrimFlushReason)(ATI_RAGE128_PRIM_FLUSH_REASONS + 1u);
@@ -15262,10 +15286,9 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 			}
 		}
 		std::vector<uint8_t> compare_before;
-		/* Compare only state the first Metal tranche claims to implement. Taking
-		 * the snapshot before dispatch lets the CPU oracle replay the identical
-		 * draw, and restoring it before that replay keeps diagnostic runs from
-		 * accidentally blessing a visually plausible but byte-divergent frame. */
+		/* Compare against the shared CPU oracle across all supported host
+		 * capabilities. Snapshotting before dispatch lets the CPU oracle replay
+		 * the identical draw and compare byte-for-byte. */
 		const uint32_t compare_state_mask =
 		    AtiPM4HostUnsupportedStateMask(&request);
 		const uint32_t compare_dst_datatype = context != NULL
@@ -15274,6 +15297,8 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 		const uint32_t compare_mag_filter = (prim_tex_cntl >> 4u) & 7u;
 		const bool compare_filter =
 		    (compare_min_filter == 0u && compare_mag_filter == 0u) ||
+		    (compare_min_filter == 1u && compare_mag_filter == 1u) ||
+		    (compare_min_filter == 2u && compare_mag_filter == 2u) ||
 		    (compare_min_filter == 5u && compare_mag_filter == 5u);
 		const uint64_t compare_filter_completed = compare_min_filter == 5u
 		    ? ati_pm4_host_compare_trilinear.load(std::memory_order_relaxed)
@@ -15298,14 +15323,11 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 				std::vector<uint8_t> compare_metal(
 				    request.vram, request.vram + request.vram_size);
 				memcpy(request.vram, compare_before.data(), request.vram_size);
-				const bool cpu_result = ati_pm4_prim32_cpu(
-				    opaque, format, control, vertex_words, copy_words, context,
-				    context_valid, scale_3d_cntl, fpu_setup, fpu_setup_valid,
-				    constant_color, constant_color_valid,
-				    mc_src1_cntl, mc_src1_cntl_valid,
-				    prim_tex_cntl, prim_tex_combine,
-				    tex_size_pitch, tex_offsets, tex_offset_valid,
-				    fog_table, fog_table_valid);
+				AtiPM4HostFallbackReason cpu_compare_reason =
+				    ATI_PM4_HOST_FALLBACK_NONE;
+				const bool cpu_result =
+				    AtiPM4HostRenderCpuOracle(&request, &cpu_compare_reason) ==
+				    ATI_PM4_HOST_RENDER_HANDLED;
 				size_t first_diff = request.vram_size;
 				uint64_t diff_bytes = 0u;
 				for (size_t address = 0u; address < request.vram_size; ++address) {
@@ -15354,9 +15376,24 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 						}
 					}
 				}
-				/* CPU output is deliberately authoritative in compare mode, including
-				 * its rejection result; this probe cannot manufacture guest progress. */
-				return cpu_result;
+				if (cpu_result) {
+					ati_prim_sink_entered.fetch_add(
+					    1u, std::memory_order_release);
+					bool expected = false;
+					if (ati_prim_sink_report_registered.compare_exchange_strong(
+					        expected, true, std::memory_order_relaxed))
+						atexit(ati_prim_sink_report);
+					pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+					AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+					pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+					return true;
+				}
+				return ati_pm4_prim32_cpu(opaque, format, control, vertex_words,
+				    copy_words, context, context_valid, scale_3d_cntl,
+				    fpu_setup, fpu_setup_valid, constant_color,
+				    constant_color_valid, mc_src1_cntl, mc_src1_cntl_valid,
+				    prim_tex_cntl, prim_tex_combine, tex_size_pitch,
+				    tex_offsets, tex_offset_valid, fog_table, fog_table_valid);
 			}
 			ati_prim_sink_entered.fetch_add(1u, std::memory_order_release);
 			bool expected = false;
@@ -15369,9 +15406,25 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 			return true;
 		}
 		/* The backend contract guarantees no guest VRAM write on fallback, so
-		 * Linux, unavailable Metal, and unsupported state all execute exactly once
-		 * through the established CPU oracle. */
+		 * Linux, unavailable Metal, and unsupported state fall back cleanly
+		 * to the shared CPU oracle, then the legacy staged CPU sink. */
 		ati_pm4_host_record_fallback(request, fallback_reason);
+		if (!ati_prim_call_stats_active) {
+			AtiPM4HostFallbackReason cpu_fb_reason = ATI_PM4_HOST_FALLBACK_NONE;
+			if (AtiPM4HostRenderCpuOracle(&request, &cpu_fb_reason) ==
+			    ATI_PM4_HOST_RENDER_HANDLED) {
+				ati_prim_sink_entered.fetch_add(1u, std::memory_order_release);
+				bool expected = false;
+				if (ati_prim_sink_report_registered.compare_exchange_strong(
+				        expected, true, std::memory_order_relaxed))
+					atexit(ati_prim_sink_report);
+				pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+				AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+				pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+				return true;
+			}
+		}
+		}
 	}
 	return ati_pm4_prim32_cpu(opaque, format, control, vertex_words, copy_words,
 	                         context, context_valid, scale_3d_cntl,
