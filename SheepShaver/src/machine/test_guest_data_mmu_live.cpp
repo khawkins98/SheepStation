@@ -1230,6 +1230,91 @@ int main()
 		}
 		CHECK(guest_data_mmu_live_proposed_access(c2ea, 0, true, 0x10u, owner) == ProposedAccessStatus::Invalid);
 	}
+
+	/* 32-bit EA wrap across 0xffffffff -> 0x00000000: default callers keep
+	 * AddressOverflow; wrap_32bit callers commit atomically across SR[15]->SR[0]
+	 * or fault cleanly with zero partial byte/PTE side effects. */
+	{
+		arch_reset();
+		memset(low_ram, 0, sizeof(low_ram));
+		memset(main_ram, 0, sizeof(main_ram));
+		static const uint32_t sdr1 = 0x00080000u;
+		static const uint32_t ea = 0xfffffffeu;
+		static const uint32_t vsid_hi = 0x00150001u;
+		static const uint32_t vsid_lo = 0x00000002u;
+		static const uint32_t page_hi = 0xffffu;
+		static const uint32_t page_lo = 0x0000u;
+		static const uint32_t rpn_hi = kMainBase >> 12;
+		static const uint32_t rpn_lo = (kMainBase + 0x1000u) >> 12;
+		const uint32_t pte_hi = pteg_base(vsid_hi, page_hi, sdr1);
+		const uint32_t pte_lo = pteg_base(vsid_lo, page_lo, sdr1);
+		assert(pte_hi != pte_lo);
+		store_be32(low_ram + pte_hi,
+		           0x80000000u | (vsid_hi << 7) | ((page_hi >> 10) & 0x3fu));
+		store_be32(low_ram + pte_hi + 4, (rpn_hi << 12) | 2u);
+		store_be32(low_ram + pte_lo,
+		           0x80000000u | (vsid_lo << 7) | ((page_lo >> 10) & 0x3fu));
+		store_be32(low_ram + pte_lo + 4, (rpn_lo << 12) | 2u);
+		arch_notify_sr(15u, vsid_hi);
+		arch_notify_sr(0u, vsid_lo);
+		arch_notify_sdr1(sdr1);
+		arch_notify_msr(0x10u);
+
+		const uint8_t init_bytes[4] = {0x11u, 0x22u, 0x33u, 0x44u};
+		DataCompositeTransactionResult no_wrap =
+			guest_data_mmu_execute_composite_live(
+				composite_request(ea, AccessKind::DataWrite, 4, init_bytes));
+		CHECK(no_wrap.status == DataTransactionStatus::Rejected);
+		CHECK(no_wrap.reject == DataRejectCause::AddressOverflow);
+
+		DataCompositeAccessRequest wrap_write =
+			composite_request(ea, AccessKind::DataWrite, 4, init_bytes);
+		wrap_write.wrap_32bit = true;
+		DataCompositeTransactionResult wrapped =
+			guest_data_mmu_execute_composite_live(wrap_write);
+		CHECK(wrapped.status == DataTransactionStatus::Completed);
+		CHECK(main_ram[0x0ffeu] == 0x11u && main_ram[0x0fffu] == 0x22u);
+		CHECK(main_ram[0x1000u] == 0x33u && main_ram[0x1001u] == 0x44u);
+
+		DataCompositeAccessRequest wrap_read =
+			composite_request(ea, AccessKind::DataRead, 4);
+		wrap_read.wrap_32bit = true;
+		wrapped = guest_data_mmu_execute_composite_live(wrap_read);
+		CHECK(wrapped.status == DataTransactionStatus::Completed);
+		for (unsigned i = 0; i < 4; ++i)
+			CHECK(wrapped.bytes[i] == init_bytes[i]);
+
+		/* Tail page unmapped: reset high-page PTE R/C to 0, ensure fault on
+		 * 0x00000000 leaves high-page memory and R/C bits untouched. */
+		store_be32(low_ram + pte_hi + 4, (rpn_hi << 12) | 2u);
+		store_be32(low_ram + pte_lo, 0u);
+		store_be32(low_ram + pte_lo + 4, 0u);
+		const uint8_t fault_bytes[4] = {0xaau, 0xbbu, 0xccu, 0xddu};
+		wrap_write = composite_request(ea, AccessKind::DataWrite, 4, fault_bytes);
+		wrap_write.wrap_32bit = true;
+		wrapped = guest_data_mmu_execute_composite_live(wrap_write);
+		CHECK(wrapped.status == DataTransactionStatus::ArchitecturalFault);
+		CHECK(wrapped.fault_result.dar == 0x00000000u);
+		CHECK(wrapped.fault_result.store_fault);
+		CHECK(main_ram[0x0ffeu] == 0x11u && main_ram[0x0fffu] == 0x22u);
+		CHECK(load_be32(low_ram + pte_hi + 4) == ((rpn_hi << 12) | 2u));
+
+		/* Head page unmapped, tail page mapped with R/C=0: fault on 0xfffffffe
+		 * leaves tail-page memory and R/C bits untouched. */
+		store_be32(low_ram + pte_hi, 0u);
+		store_be32(low_ram + pte_hi + 4, 0u);
+		store_be32(low_ram + pte_lo,
+		           0x80000000u | (vsid_lo << 7) | ((page_lo >> 10) & 0x3fu));
+		store_be32(low_ram + pte_lo + 4, (rpn_lo << 12) | 2u);
+		wrap_write = composite_request(ea, AccessKind::DataWrite, 4, fault_bytes);
+		wrap_write.wrap_32bit = true;
+		wrapped = guest_data_mmu_execute_composite_live(wrap_write);
+		CHECK(wrapped.status == DataTransactionStatus::ArchitecturalFault);
+		CHECK(wrapped.fault_result.dar == 0xfffffffeu);
+		CHECK(wrapped.fault_result.store_fault);
+		CHECK(main_ram[0x1000u] == 0x33u && main_ram[0x1001u] == 0x44u);
+		CHECK(load_be32(low_ram + pte_lo + 4) == ((rpn_lo << 12) | 2u));
+	}
 	guest_data_mmu_live_reset_geometry();
 
 	printf("test_guest_data_mmu_live: PASS (%u checks)\n", n_pass);

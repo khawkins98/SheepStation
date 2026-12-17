@@ -12394,6 +12394,7 @@ ppc_data_composite_dr1(uint32 ea, uint8 width,
 			? AccessIntent::DataRead : AccessIntent::DataWrite);
 	request.kind = kind;
 	request.width = width;
+	request.wrap_32bit = true;
 	request.fault_pc = fault_pc;
 	if (bytes)
 		memcpy(request.bytes, bytes, width);
