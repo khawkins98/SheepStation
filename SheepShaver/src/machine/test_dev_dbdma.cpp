@@ -512,14 +512,14 @@ int main()
 		DbdmaBindIRQ(&ld, count_irq, NULL);
 		g_irqs = 0;
 
+		// Pin the wire commands independently of the decoder. Swapping the two
+		// definitions silently turns AWACS frame counter reads into writes.
 		// Desc 0 (0x00): STORE_WORD 4B to 0x200 with cmd_dep=0x11223344 and INTR_ALWAYS.
-		put_desc(&lm, 0x00, 4, DBDMA_CMD_STORE_WORD | DBDMA_KEY_SYSTEM | (DBDMA_COND_ALWAYS << 4),
-		         0x200u, 0x11223344u);
+		put_desc(&lm, 0x00, 4, 0x4630u, 0x200u, 0x11223344u);
 		put_le16(lm.bytes + 0x00 + 12, 0x5a5au); // res_count must be preserved by STORE_WORD
 		// Desc 1 (0x10): LOAD_WORD 4B from 0x204 (seeded 0xAABBCCDD) into cmd_dep of desc 1.
 		put_le32(lm.bytes + 0x204u, 0xAABBCCDDu);
-		put_desc(&lm, 0x10, 4, DBDMA_CMD_LOAD_WORD | DBDMA_KEY_SYSTEM | (DBDMA_COND_ALWAYS << 4),
-		         0x204u, 0u);
+		put_desc(&lm, 0x10, 4, 0x5630u, 0x204u, 0u);
 		put_le16(lm.bytes + 0x10 + 12, 0x1234u); // res_count must be preserved by LOAD_WORD
 		// Desc 2 (0x20): STOP.
 		put_desc(&lm, 0x20, 0, DBDMA_CMD_STOP, 0, 0);
