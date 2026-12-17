@@ -1726,6 +1726,18 @@ bool ss_extfs_save_cnids(uint8 *buf, size_t cap, size_t *out_len)
 	return pos == need;
 }
 
+static bool extfs_canonical_dir(const char *path, std::string &canon)
+{
+	if (!extfs_realpath_alloc(path, canon) || canon.size() >= (size_t)MAX_PATH_LENGTH)
+		return false;
+#ifndef WIN32
+	struct stat st;
+	if (lstat(canon.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
+		return false;
+#endif
+	return true;
+}
+
 bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 {
 	std::lock_guard<std::recursive_mutex> extfs_lock(g_extfs_mutex);
@@ -1745,6 +1757,26 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 	if (ver == 2u && !extfs_get_u32(buf, len, &pos, &root_flags))
 		return false;
 
+	// Snapshot the host's currently authorized mount roots (canonicalized non-symlink
+	// directories + read-only flag) before Phase 2 clears g_mount_roots.
+	struct AuthorizedMountRoot {
+		bool read_only;
+	};
+	std::unordered_map<std::string, AuthorizedMountRoot> authorized_mounts;
+	for (FSItem *m : g_mount_roots) {
+		if (!m || !m->mount_root_path || m->mount_root_path[0] != '/')
+			continue;
+		std::string canon;
+		if (extfs_canonical_dir(m->mount_root_path, canon)) {
+			auto it = authorized_mounts.find(canon);
+			if (it == authorized_mounts.end()) {
+				authorized_mounts[canon] = AuthorizedMountRoot{m->mount_read_only};
+			} else {
+				it->second.read_only = it->second.read_only || m->mount_read_only;
+			}
+		}
+	}
+
 	// Phase 1: parse and validate every record before mutating any live catalog state.
 	struct ParsedCnidNode {
 		uint32 id;
@@ -1752,6 +1784,7 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 		uint64 mt;
 		uint32 dc;
 		uint32 mflags;
+		bool host_read_only;
 		std::string name;
 		char guest_name[32];
 		std::string mount_root_path;
@@ -1761,6 +1794,7 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 	std::unordered_set<uint32> seen_ids;
 	std::unordered_set<std::string> seen_mount_paths;
 	seen_ids.insert(ROOT_ID);
+	uint32 max_id = (uint32)fsUsrCNID - 1u;
 
 	for (uint32 i = 0; i < count; ++i) {
 		uint32 id_v = 0, pid_v = 0, dc_v = 0, nlen = 0;
@@ -1774,8 +1808,10 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 		    pos + nlen + 32u > len) {
 			return false;
 		}
-		if (id_v <= ROOT_ID || !seen_ids.insert(id_v).second)
+		if (id_v <= ROOT_ID || id_v == pid_v || !seen_ids.insert(id_v).second)
 			return false;
+		if (id_v > max_id)
+			max_id = id_v;
 		const char *name_ptr = reinterpret_cast<const char *>(buf + pos);
 		pos += nlen;
 		// Reject empty or path-traversal components inside ExtFS CNID entries.
@@ -1791,6 +1827,8 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 
 		uint32 mflags = 0, mlen = 0;
 		const char *mpath_ptr = NULL;
+		std::string canon_mount_path;
+		bool host_mount_read_only = false;
 		if (ver == 2u) {
 			if (!extfs_get_u32(buf, len, &pos, &mflags) ||
 			    !extfs_get_u32(buf, len, &pos, &mlen) ||
@@ -1806,8 +1844,16 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 				    memchr(mpath_ptr, '\n', mlen) != NULL)
 					return false;
 				std::string mp(mpath_ptr, mlen);
-				if (!seen_mount_paths.insert(mp).second)
+				std::string canon_mp;
+				if (!extfs_canonical_dir(mp.c_str(), canon_mp))
 					return false;
+				auto auth_it = authorized_mounts.find(canon_mp);
+				if (auth_it == authorized_mounts.end())
+					return false;
+				if (!seen_mount_paths.insert(canon_mp).second)
+					return false;
+				canon_mount_path = std::move(canon_mp);
+				host_mount_read_only = auth_it->second.read_only;
 			}
 		}
 
@@ -1817,18 +1863,52 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 		item.mt = mt_v;
 		item.dc = dc_v;
 		item.mflags = mflags;
+		item.host_read_only = host_mount_read_only;
 		item.name.assign(name_ptr, nlen);
 		memcpy(item.guest_name, guest_ptr, 32u);
 		item.guest_name[31] = 0;
-		if (mlen > 0u && mpath_ptr != NULL)
-			item.mount_root_path.assign(mpath_ptr, mlen);
+		if (!canon_mount_path.empty())
+			item.mount_root_path = std::move(canon_mount_path);
 		parsed.push_back(std::move(item));
 	}
 	if (pos != len)
 		return false;
-	for (const ParsedCnidNode &item : parsed) {
-		if (item.pid != ROOT_ID && seen_ids.find(item.pid) == seen_ids.end())
+	if (next_v < (uint32)fsUsrCNID || next_v <= max_id)
+		return false;
+
+	// O(N) 3-color acyclicity and rootedness verification: every node must reach ROOT_ID.
+	std::unordered_map<uint32, size_t> id_to_idx;
+	id_to_idx.reserve(parsed.size());
+	for (size_t i = 0; i < parsed.size(); ++i) {
+		if (parsed[i].id == ROOT_ID || parsed[i].id == parsed[i].pid)
 			return false;
+		id_to_idx[parsed[i].id] = i;
+	}
+	// 0 = unvisited, 1 = visiting, 2 = rooted at ROOT_ID
+	std::vector<uint8> visit_state(parsed.size(), 0u);
+	std::vector<size_t> path_stack;
+	for (size_t start = 0; start < parsed.size(); ++start) {
+		if (visit_state[start] == 2u)
+			continue;
+		path_stack.clear();
+		size_t cur = start;
+		while (true) {
+			if (visit_state[cur] == 1u)
+				return false;
+			if (visit_state[cur] == 2u)
+				break;
+			visit_state[cur] = 1u;
+			path_stack.push_back(cur);
+			const uint32 pid = parsed[cur].pid;
+			if (pid == ROOT_ID)
+				break;
+			auto pit = id_to_idx.find(pid);
+			if (pit == id_to_idx.end())
+				return false;
+			cur = pit->second;
+		}
+		for (size_t idx : path_stack)
+			visit_state[idx] = 2u;
 	}
 
 	if (!first_fs_item || !first_fs_item->next) {
@@ -1869,7 +1949,8 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 			node->mount_root_path = new char[entry.mount_root_path.size() + 1u];
 			memcpy(node->mount_root_path, entry.mount_root_path.data(), entry.mount_root_path.size());
 			node->mount_root_path[entry.mount_root_path.size()] = 0;
-			node->mount_read_only = (entry.mflags & 1u) != 0u;
+			// Monotonic read-only: a snapshot cannot clear a host read-only share's lock.
+			node->mount_read_only = ((entry.mflags & 1u) != 0u) || entry.host_read_only;
 			g_mount_roots.push_back(node);
 		} else {
 			node->mount_root_path = NULL;
@@ -1883,8 +1964,10 @@ bool ss_extfs_load_cnids(const uint8 *buf, size_t len)
 	}
 	for (const ParsedCnidNode &entry : parsed) {
 		FSItem *node = find_fsitem_by_id(entry.id);
-		if (node && !node->parent)
+		if (node && !node->parent) {
 			node->parent = find_fsitem_by_id(entry.pid);
+			extfs_index_attach_parent(node);
+		}
 	}
 
 	g_virtual_root_mode = (ver == 2u) && ((root_flags & 1u) != 0u);

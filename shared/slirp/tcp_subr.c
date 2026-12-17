@@ -390,6 +390,12 @@ tcp_sockclosed(tp)
  * nonblocking.  Connect returns after the SYN is sent, and does 
  * not wait for ACK+SYN.
  */
+static int slirp_allow_host_loopback(void)
+{
+  const char *e = getenv("NS_SLIRP_ALLOW_HOST_LOOPBACK");
+  return (e != NULL && e[0] == '1' && e[1] == '\0') ? 1 : 0;
+}
+
 int tcp_fconnect(so)
      struct socket *so;
 {
@@ -439,6 +445,25 @@ int tcp_fconnect(so)
       return 0;
     }
     if (s == HOST_SERVICE_ATTACH_REFUSED) {
+      errno = ECONNREFUSED;
+      return -1;
+    }
+  }
+
+  /*
+   * Default-refuse direct guest TCP connections to 10.0.2.x aliases (other
+   * than CTL_DNS port 53 and services intercepted above), host loopback
+   * (127.0.0.0/8), and unspecified 0.0.0.0/8 so guest code cannot reach host
+   * loopback daemons unless NS_SLIRP_ALLOW_HOST_LOOPBACK=1.
+   */
+  {
+    const uint32_t faddr_h = ntohl(so->so_faddr.s_addr);
+    const int is_alias = (so->so_faddr.s_addr & htonl(0xffffff00u)) == special_addr.s_addr;
+    const int is_dns_53 = is_alias && ((faddr_h & 0xffu) == CTL_DNS) && (so->so_fport == htons(53));
+    const int is_host_loopback = (faddr_h >> 24) == 127u;
+    const int is_unspecified = (faddr_h >> 24) == 0u;
+    if (((is_alias && !is_dns_53) || is_host_loopback || is_unspecified) &&
+        !slirp_allow_host_loopback()) {
       errno = ECONNREFUSED;
       return -1;
     }

@@ -45,6 +45,7 @@ ROW_GUEST_TOOLS = "| **Guest Tools manifest, bundle & stamp** |"
 ROW_SNAPSHOT = "| **Whole-machine snapshot bundle (`#50`, `#74`)** |"
 ROW_PDF_CONVERTER = "| **PDF converter manifest (`pdf-converter.json`)** |"
 ROW_MAC_POINTER = "| **Mac pointer document (`.sheepstation`)** |"
+ROW_EXTFS_CNID = "| **ExtFS CNID snapshot (`kHleDrivers` ExtFS CNID table)** |"
 
 
 @dataclass(frozen=True)
@@ -345,6 +346,24 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         row_column="stamp",
         inventory_tokens=('"sheepstation-mac-pointer/1"', "mac_pointer.rs"),
         compat_tokens=("`sheepstation-mac-pointer/1`",),
+    ),
+    FormatSpec(
+        format_id="extfs_cnid_save_version",
+        source_path="shared/extfs.cpp",
+        pattern=r"extfs_put_u32\(buf,\s*&pos,\s*use_v2\s*\?\s*(\d+)u\s*:\s*1u\);",
+        expected="2",
+        row_prefix=ROW_EXTFS_CNID,
+        row_column="version",
+        inventory_tokens=("shared/extfs.cpp", "`1`", "`2`"),
+    ),
+    FormatSpec(
+        format_id="extfs_cnid_load_version",
+        source_path="shared/extfs.cpp",
+        pattern=r"\(ver != 1u && ver != (\d+)u\)",
+        expected="2",
+        row_prefix=ROW_EXTFS_CNID,
+        row_column="version",
+        inventory_tokens=("shared/extfs.cpp", "`1`", "`2`"),
     ),
 )
 

@@ -37,6 +37,9 @@ public:
     // empties them: a large download to a slow guest must not grow without
     // limit while the guest-side TLS writes wait on slirp.
     static constexpr size_t kHighWater = 256 * 1024;
+    // Bounded in-flight TX window for nw_connection_send() backpressure.
+    static constexpr size_t kTxHighWater = 4u << 20;
+    static constexpr int kTxBackpressureTimeoutMs = 30000;
 
     // TEST ONLY (NS_SHEEPSSL_TEST_ANCHORS, #3757 lane): installs DER
     // certificates as the only trust anchors for upstream names in

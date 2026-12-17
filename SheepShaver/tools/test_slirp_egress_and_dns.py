@@ -52,10 +52,20 @@ CONFIG_H = r"""#ifndef TEST_SLIRP_CONFIG_H
 PRINTER_H = r"""#ifndef TEST_PRINTER_H
 #define TEST_PRINTER_H
 #include <stdint.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #define HOST_SERVICE_ATTACH_REFUSED (-2)
+extern int g_printer_intercepts;
 static inline int host_service_attach(uint32_t faddr, uint16_t fport,
                                       uint32_t special_addr, unsigned alias_lastbyte) {
-    (void)faddr; (void)fport; (void)special_addr; (void)alias_lastbyte;
+    if (faddr == htonl(ntohl(special_addr) | alias_lastbyte) && ntohs(fport) == 515) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0) {
+            close(sv[1]);
+            ++g_printer_intercepts;
+            return sv[0];
+        }
+    }
     return -1;
 }
 #endif
@@ -90,6 +100,7 @@ static struct in_addr g_last_connect_addr;
 static uint16_t g_last_connect_port = 0;
 static int g_connect_calls = 0;
 static int g_blackhole_port = 80;
+int g_printer_intercepts = 0;
 
 int test_connect(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
     (void)sockfd;
@@ -286,23 +297,121 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* 2. Decision #4: 10.0.2.x alias connects to 127.0.0.1 loopback */
+    /* 2. Host-loopback policy: 10.0.2.x (other than CTL_DNS and intercepted
+     *    services like :515) is refused with RST (ECONNREFUSED) by default,
+     *    and connects to 127.0.0.1 only when NS_SLIRP_ALLOW_HOST_LOOPBACK=1. */
+    unsetenv("NS_SLIRP_ALLOW_HOST_LOOPBACK");
     g_connect_calls = 0;
+    g_frame_count = 0;
     n = build_tcp_syn_frame(pkt, "10.0.2.15", 12346, "10.0.2.2", 8080);
     slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL loopback_default_refused: 10.0.2.2:8080 calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    } else {
+        const uint8_t *tcp = g_frames[0] + 14 + 20;
+        if ((tcp[13] & TH_RST) == 0) {
+            fprintf(stderr, "FAIL loopback_default_refused: expected TH_RST, got flags=0x%02x\n", tcp[13]);
+            ++fail;
+        }
+    }
+    g_connect_calls = 0;
+    g_frame_count = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12347, "10.0.2.99", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL loopback_default_refused: 10.0.2.99:8080 calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    }
+
+    /* Non-DNS port on 10.0.2.3 (CTL_DNS) must also be refused by default */
+    g_connect_calls = 0;
+    g_frame_count = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12349, "10.0.2.3", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL dns_non53_refused: 10.0.2.3:8080 calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    }
+
+    /* Direct host loopback (127.0.0.0/8) and unspecified (0.0.0.0/8) must be refused by default */
+    g_connect_calls = 0;
+    g_frame_count = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12352, "127.0.0.1", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL direct_loopback_8080_refused: calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    }
+    g_connect_calls = 0;
+    g_frame_count = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12353, "127.0.0.1", 443);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL direct_loopback_443_refused: calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    }
+    g_connect_calls = 0;
+    g_frame_count = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12354, "0.0.0.0", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_frame_count < 1) {
+        fprintf(stderr, "FAIL unspecified_0_refused: calls=%d frames=%d\n",
+                g_connect_calls, g_frame_count);
+        ++fail;
+    }
+
+    /* Printer port 515 intercepts before loopback refusal */
+    g_connect_calls = 0;
+    g_printer_intercepts = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12350, "10.0.2.2", 515);
+    slirp_input(pkt, n);
+    if (g_connect_calls != 0 || g_printer_intercepts != 1) {
+        fprintf(stderr, "FAIL printer_intercept: calls=%d intercepts=%d\n",
+                g_connect_calls, g_printer_intercepts);
+        ++fail;
+    }
+
+    /* Explicit opt-in NS_SLIRP_ALLOW_HOST_LOOPBACK=1 restores 127.0.0.1 and alias connect */
+    setenv("NS_SLIRP_ALLOW_HOST_LOOPBACK", "1", 1);
+    g_connect_calls = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12351, "10.0.2.2", 8080);
+    slirp_input(pkt, n);
     if (g_connect_calls < 1 || strcmp(inet_ntoa(g_last_connect_addr), "127.0.0.1") != 0) {
-        fprintf(stderr, "FAIL loopback: 10.0.2.2 connected to %s (expected 127.0.0.1)\n",
+        fprintf(stderr, "FAIL loopback_opt_in: 10.0.2.2 connected to %s (expected 127.0.0.1)\n",
                 inet_ntoa(g_last_connect_addr));
         ++fail;
     }
     g_connect_calls = 0;
-    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12347, "10.0.2.99", 8080);
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12355, "127.0.0.1", 8080);
     slirp_input(pkt, n);
     if (g_connect_calls < 1 || strcmp(inet_ntoa(g_last_connect_addr), "127.0.0.1") != 0) {
-        fprintf(stderr, "FAIL loopback: 10.0.2.99 connected to %s (expected 127.0.0.1)\n",
-                inet_ntoa(g_last_connect_addr));
+        fprintf(stderr, "FAIL direct_loopback_opt_in: 127.0.0.1:8080 calls=%d addr=%s\n",
+                g_connect_calls, inet_ntoa(g_last_connect_addr));
         ++fail;
     }
+    g_connect_calls = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12356, "127.0.0.1", 443);
+    slirp_input(pkt, n);
+    if (g_connect_calls < 1 || strcmp(inet_ntoa(g_last_connect_addr), "127.0.0.1") != 0) {
+        fprintf(stderr, "FAIL direct_loopback_443_opt_in: 127.0.0.1:443 calls=%d addr=%s\n",
+                g_connect_calls, inet_ntoa(g_last_connect_addr));
+        ++fail;
+    }
+    g_connect_calls = 0;
+    n = build_tcp_syn_frame(pkt, "10.0.2.15", 12357, "0.0.0.0", 8080);
+    slirp_input(pkt, n);
+    if (g_connect_calls < 1 || strcmp(inet_ntoa(g_last_connect_addr), "0.0.0.0") != 0) {
+        fprintf(stderr, "FAIL unspecified_opt_in: 0.0.0.0:8080 calls=%d addr=%s\n",
+                g_connect_calls, inet_ntoa(g_last_connect_addr));
+        ++fail;
+    }
+    unsetenv("NS_SLIRP_ALLOW_HOST_LOOPBACK");
 
     /* 3. Rate-limited host DNS re-read (UDP + TCP + resilience) */
     g_resolv_fopen_count = 0;

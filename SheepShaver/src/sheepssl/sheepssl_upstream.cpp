@@ -4,6 +4,8 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <Network/Network.h>
 #include <Security/Security.h>
+#include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <fcntl.h>
 #include <mutex>
@@ -16,6 +18,8 @@ struct UpstreamState {
     std::condition_variable cv;
     nw_connection_t conn = nullptr;
     enum { idle, ready, failed } phase = idle;
+    bool closed = false;
+    size_t tx_inflight_bytes = 0;
     std::string error;
     RxBuffer buf; // received bytes, EOF, and the kHighWater pause (unit-tested rule)
     int pipe_fd[2] = {-1, -1};
@@ -44,6 +48,12 @@ CFArrayRef test_anchors_for(const std::string &server_name)
     std::lock_guard<std::mutex> g(g_anchor_mutex);
     if (g_test_anchors) CFRetain(g_test_anchors);
     return g_test_anchors;
+}
+
+bool has_test_anchors()
+{
+    std::lock_guard<std::mutex> g(g_anchor_mutex);
+    return g_test_anchors != nullptr;
 }
 
 dispatch_queue_t queue()
@@ -123,6 +133,12 @@ bool Upstream::connect(const std::string &host, const std::string &port, int tim
         st_->phase = UpstreamState::failed;
         return false;
     }
+    if (!upstream_host_allowed(host, has_test_anchors())) {
+        std::lock_guard<std::mutex> g(st_->mutex);
+        st_->error = "io:bad-host";
+        st_->phase = UpstreamState::failed;
+        return false;
+    }
     std::weak_ptr<UpstreamState> weak = st_;
     const std::string server_name = host;
     nw_parameters_t params = nw_parameters_create_secure_tcp(^(nw_protocol_options_t options) {
@@ -194,6 +210,7 @@ bool Upstream::connect(const std::string &host, const std::string &port, int tim
             s->buf.eof = true;
         } else if (state == nw_connection_state_cancelled) {
             s->buf.eof = true;
+            s->closed = true;
             if (s->phase == UpstreamState::idle) {
                 if (s->error.empty()) s->error = "io:cancelled";
                 s->phase = UpstreamState::failed;
@@ -217,11 +234,47 @@ bool Upstream::connect(const std::string &host, const std::string &port, int tim
 
 bool Upstream::send(const std::string &bytes)
 {
-    if (!st_->conn) return false;
-    dispatch_data_t data = dispatch_data_create(bytes.data(), bytes.size(), queue(),
-                                                DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-    nw_connection_send(st_->conn, data, NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, false, ^(nw_error_t) {});
-    dispatch_release(data);
+    if (bytes.empty()) return true;
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+        const size_t chunk = std::min(bytes.size() - offset, kTxHighWater);
+        nw_connection_t conn = nullptr;
+        {
+            std::unique_lock<std::mutex> lk(st_->mutex);
+            const bool ready = st_->cv.wait_for(
+                lk, std::chrono::milliseconds(kTxBackpressureTimeoutMs), [&] {
+                    return st_->closed || st_->phase == UpstreamState::failed || !st_->conn ||
+                           st_->tx_inflight_bytes + chunk <= kTxHighWater;
+                });
+            if (!ready || st_->closed || st_->phase == UpstreamState::failed || !st_->conn) {
+                if (!ready && st_->error.empty())
+                    st_->error = "io:tx-timeout";
+                return false;
+            }
+            st_->tx_inflight_bytes += chunk;
+            conn = st_->conn;
+        }
+        dispatch_data_t data = dispatch_data_create(bytes.data() + offset, chunk, queue(),
+                                                    DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        std::weak_ptr<UpstreamState> weak = st_;
+        nw_connection_send(conn, data, NW_CONNECTION_DEFAULT_MESSAGE_CONTEXT, false,
+            ^(nw_error_t error) {
+                auto s = weak.lock();
+                if (!s) return;
+                {
+                    std::lock_guard<std::mutex> g(s->mutex);
+                    if (s->tx_inflight_bytes >= chunk)
+                        s->tx_inflight_bytes -= chunk;
+                    else
+                        s->tx_inflight_bytes = 0;
+                    if (error && s->error.empty())
+                        s->error = "io:" + std::to_string(nw_error_get_error_code(error));
+                }
+                s->cv.notify_all();
+            });
+        dispatch_release(data);
+        offset += chunk;
+    }
     return true;
 }
 
@@ -241,16 +294,18 @@ bool Upstream::drain(std::string &out)
 
 void Upstream::abort()
 {
+    nw_connection_t conn = nullptr;
     {
         std::lock_guard<std::mutex> g(st_->mutex);
         if (st_->error.empty()) st_->error = "io:aborted";
+        st_->closed = true;
         if (st_->phase == UpstreamState::idle) st_->phase = UpstreamState::failed;
         st_->buf.eof = true;
+        conn = st_->conn;
         st_->cv.notify_all();
     }
     st_->wake();
-    std::lock_guard<std::mutex> g(st_->mutex);
-    if (st_->conn) nw_connection_cancel(st_->conn);
+    if (conn) nw_connection_cancel(conn);
 }
 
 std::string Upstream::set_test_anchors(const std::vector<std::string> &ders, std::string &first_sha256_hex)
@@ -285,7 +340,14 @@ std::string Upstream::set_test_anchors(const std::vector<std::string> &ders, std
 
 void Upstream::close()
 {
-    if (st_->conn) nw_connection_cancel(st_->conn);
+    nw_connection_t conn = nullptr;
+    {
+        std::lock_guard<std::mutex> g(st_->mutex);
+        st_->closed = true;
+        conn = st_->conn;
+        st_->cv.notify_all();
+    }
+    if (conn) nw_connection_cancel(conn);
 }
 
 } // namespace sheepssl

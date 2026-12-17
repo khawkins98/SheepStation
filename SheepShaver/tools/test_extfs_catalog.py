@@ -138,6 +138,7 @@ def extract_catalog_sources(source):
         'static void extfs_set_err(',
         'static std::string extfs_sanitize_mount_label(',
         'static void extfs_fill_root_info(',
+        'static bool extfs_canonical_dir(',
         'bool ss_extfs_has_roots(',
         'bool ss_extfs_is_mounted(',
         'bool ss_extfs_is_virtual_root(',

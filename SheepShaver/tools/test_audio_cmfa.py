@@ -112,6 +112,13 @@ static bool hle_guest_fields_ok(int, uint32 addr, uint32 len) {
     return true;
 }
 
+#define VMGB_ACCESS_READ 1
+#define VMGB_ACCESS_WRITE 2
+#define VMGB_ACCESS_READWRITE 3
+static bool hle_guest_fields_ok_access(int site, uint32 addr, uint32 len, int) {
+    return hle_guest_fields_ok(site, addr, len);
+}
+
 static uint8 ReadMacInt8(uint32 a) { CHECK(a < sizeof(guest_mem)); return guest_mem[a]; }
 static uint16 ReadMacInt16(uint32 a) { return (uint16(ReadMacInt8(a)) << 8) | ReadMacInt8(a + 1); }
 static uint32 ReadMacInt32(uint32 a) { return (uint32(ReadMacInt16(a)) << 16) | ReadMacInt16(a + 2); }
@@ -203,6 +210,7 @@ def execute(audio_src):
             PRELUDE.replace("/* ACTUAL_AUDIO_DEFS */", extract_audio_defs(AUDIO_DEFS_H.read_text()))
             + function(audio_src, "static uint32 audio_info_extent(") + "\n\n"
             + function(audio_src, "static int32 AudioGetInfo(") + "\n\n"
+            + function(audio_src, "static uint32 audio_dispatch_arg_bytes(") + "\n\n"
             + function(audio_src, "int32 AudioDispatch(") + "\n\n"
             + MAIN
         )

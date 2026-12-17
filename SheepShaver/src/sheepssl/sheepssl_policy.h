@@ -127,6 +127,11 @@ std::string header_value(const std::string &head, const char *name);
 // be checked as one name and connected as another (#3749 re-review).
 bool host_name_ok(const std::string &host);
 
+// Same syntactic check, plus target policy: reject localhost, .localhost
+// (unless NS_SHEEPSSL_TEST_ANCHORS is loaded for test_anchor_scope),
+// 127.0.0.0/8, 0.0.0.0/8, 10.0.2.0/24, and bracketed IP literals.
+bool upstream_host_allowed(const std::string &host, bool test_anchors_loaded);
+
 enum class HostField { absent, valid, invalid };
 
 // The Host header of a request head: absent; valid, with host set to the
@@ -164,8 +169,10 @@ private:
 };
 
 // Content-Length of a head: true with value set when absent (0) or one plain
-// decimal number below 2^53; false for anything else ("-1", "1,1", "0x10",
-// two Content-Length lines, 20 digits).
+// decimal number <= kMaxContentLength; false for anything else ("-1", "1,1",
+// "0x10", two Content-Length lines, 20 digits, > 2 GiB).
+constexpr unsigned long long kMaxContentLength = 2ULL << 30;
+constexpr unsigned long long kMaxRequestBodyBytes = 64ULL << 20;
 bool parse_content_length(const std::string &head, unsigned long long &value);
 
 // Per-request Host rule on a kept-alive connection: a later head is forwarded

@@ -2007,5 +2007,261 @@ class ExtfsVmOnHoldAndVbrTest(unittest.TestCase):
         self.assertIn('keep_live_vbr\n\t             ? (saved_cr & CR_SO_field<2>::mask())\n\t             : CR_SO_field<2>::mask()', self.glue)
 
 
+SCSI_BEHAVIOUR_DRIVER = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "vm_guest_buffer.h"
+#include "hle_guest_span.h"
+
+using uint8 = uint8_t;
+using uint16 = uint16_t;
+using uint32 = uint32_t;
+using uint64 = uint64_t;
+using int16 = int16_t;
+using int32 = int32_t;
+
+static uint8 g_ram[0x400000];
+static constexpr uint32 RAM_BASE = 0;
+static constexpr uint32 RAM_SIZE = sizeof(g_ram);
+
+extern "C" int ns_m18_hle_guest_buffer_xlate_on(void) { return 1; }
+extern "C" uint8_t *vm_guest_buffer_host_access_ex(uint32_t, uint32_t, int, int *, uint32_t *, int *);
+extern "C" uint8_t *vm_guest_buffer_host_ex(uint32_t, uint32_t, int *, uint32_t *, int *);
+
+static uint32 xlate_page(uint32 ea_page) {
+    switch (ea_page) {
+    case 0x10000000u: return 0x00200000u; // contiguous pair
+    case 0x10001000u: return 0x00201000u;
+    case 0x10002000u: return 0x00300000u; // discontiguous from 0x10001000
+    default:          return 0xffffffffu; // 0x10003000+ unmapped
+    }
+}
+
+static uint32 resolve_ea(uint32 addr, uint32 len, int access, int *reason_out) {
+    if (len == 0) { *reason_out = VMGB_REFUSED_ZERO_LEN; return 0xffffffffu; }
+    if ((uint64)addr + len > 0x100000000ull) { *reason_out = VMGB_REFUSED_WRAP; return 0xffffffffu; }
+    if ((uint64)addr + len <= RAM_SIZE) {
+        *reason_out = VMGB_SERVED_HOST_REGION;
+        return addr;
+    }
+    uint32 p0 = xlate_page(addr & ~0xfffu);
+    if (p0 == 0xffffffffu) { *reason_out = VMGB_REFUSED_NO_TRANSLATION; return 0xffffffffu; }
+    uint32 base = p0 + (addr & 0xfffu);
+    for (uint64 off = 0x1000u - (addr & 0xfffu); off < len; off += 0x1000u) {
+        uint32 pn = xlate_page((uint32)((addr + off) & ~0xfffu));
+        if (pn == 0xffffffffu || pn != (uint32)((base + off) & ~0xfffu)) {
+            *reason_out = VMGB_REFUSED_DISCONTIGUOUS;
+            return 0xffffffffu;
+        }
+    }
+    if ((uint64)base + len > RAM_SIZE) { *reason_out = VMGB_REFUSED_PHYS_UNBACKED; return 0xffffffffu; }
+    *reason_out = VMGB_SERVED_TRANSLATED;
+    return base;
+}
+
+extern "C" uint8_t *vm_guest_buffer_host_access_ex(uint32_t addr, uint32_t len, int access,
+                                                   int *reason, uint32_t *pa, int *arch) {
+    int r = 0;
+    uint32 phys = resolve_ea(addr, len, access, &r);
+    if (reason) *reason = r;
+    if (pa) *pa = (phys == 0xffffffffu) ? 0u : phys;
+    if (arch) *arch = -1;
+    return (phys == 0xffffffffu) ? nullptr : (g_ram + phys);
+}
+extern "C" uint8_t *vm_guest_buffer_host_ex(uint32_t addr, uint32_t len, int *r, uint32_t *pa, int *arch) {
+    return vm_guest_buffer_host_access_ex(addr, len, VMGB_ACCESS_READWRITE, r, pa, arch);
+}
+extern "C" int ns_hle_guest_fields_ok_access(int, uint32_t addr, uint32_t len, int access) {
+    if (len == 0) return 1;
+    for (uint64 off = 0; off < len; ) {
+        uint32 cur = (uint32)(addr + off);
+        uint32 page_rem = 0x1000u - (cur & 0xfffu);
+        uint32 chunk = (len - off < page_rem) ? (uint32)(len - off) : page_rem;
+        int r = 0;
+        if (resolve_ea(cur, chunk, access, &r) == 0xffffffffu) return 0;
+        off += chunk;
+    }
+    return 1;
+}
+extern "C" int ns_hle_guest_fields_ok(int site, uint32_t addr, uint32_t len) {
+    return ns_hle_guest_fields_ok_access(site, addr, len, VMGB_ACCESS_READWRITE);
+}
+static uint32 g_scsi_buf_span_calls = 0;
+static uint32 g_scsi_buf_span_refusals = 0;
+extern "C" uint8_t *ns_hle_guest_span_access(int site, uint32_t addr, uint32_t len, int access) {
+    if (site == NS_HLE_SITE_SCSI_BUF)
+        ++g_scsi_buf_span_calls;
+    uint8_t *p = vm_guest_buffer_host_access_ex(addr, len, access, nullptr, nullptr, nullptr);
+    if (site == NS_HLE_SITE_SCSI_BUF && !p)
+        ++g_scsi_buf_span_refusals;
+    return p;
+}
+extern "C" uint8_t *ns_hle_guest_span(int site, uint32_t addr, uint32_t len) {
+    return ns_hle_guest_span_access(site, addr, len, VMGB_ACCESS_READWRITE);
+}
+
+static inline uint32 ea_to_pa(uint32 addr) {
+    int r = 0;
+    uint32 phys = resolve_ea(addr, 1, VMGB_ACCESS_READWRITE, &r);
+    assert(phys != 0xffffffffu);
+    return phys;
+}
+static uint8 ReadMacInt8(uint32 a) { return g_ram[ea_to_pa(a)]; }
+static void WriteMacInt8(uint32 a, uint8 v) { g_ram[ea_to_pa(a)] = v; }
+static uint16 ReadMacInt16(uint32 a) { return (uint16(ReadMacInt8(a)) << 8) | ReadMacInt8(a + 1); }
+static uint32 ReadMacInt32(uint32 a) { return (uint32(ReadMacInt16(a)) << 16) | ReadMacInt16(a + 2); }
+static void WriteMacInt16(uint32 a, uint16 v) { WriteMacInt8(a, uint8(v >> 8)); WriteMacInt8(a + 1, uint8(v)); }
+static void WriteMacInt32(uint32 a, uint32 v) { WriteMacInt16(a, uint16(v >> 16)); WriteMacInt16(a + 2, uint16(v)); }
+static uint8 *Mac2HostAddr(uint32 a) { assert(a < RAM_SIZE); return g_ram + a; }
+
+#define ErrorAlert(x) ((void)(x))
+#define GetString(x) ("")
+#define D(x)
+static inline void bug(const char *, ...) {}
+static bool scsi_is_target_present(int id) { return id == 0; }
+static bool scsi_set_target(int, int) { return true; }
+static void scsi_set_cmd(int, uint8 *) {}
+static uint32 g_last_sg_total = 0;
+static int g_last_sg_count = 0;
+static uint8 *g_last_sg0 = nullptr;
+static bool scsi_send_cmd(uint32 total, bool, int cnt, uint8 **ptrs, uint32 *, uint16 *stat, uint32) {
+    g_last_sg_total = total;
+    g_last_sg_count = cnt;
+    g_last_sg0 = cnt > 0 ? ptrs[0] : nullptr;
+    *stat = 0;
+    return true;
+}
+
+/* SCSI_CPP_HERE */
+
+static void write_tib(uint32 addr, uint16 cmd, uint32 ptr, uint32 len) {
+    WriteMacInt16(addr, cmd);
+    WriteMacInt32(addr + 2, ptr);
+    WriteMacInt32(addr + 6, len);
+}
+
+int main() {
+    std::memset(g_ram, 0, sizeof(g_ram));
+    uint8 cdb[6] = {0x08, 0, 0, 0, 1, 0};
+
+    // 1. Unmapped TIB address -> scBadParmsErr (4), no crash.
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(0x10003000u) == scBadParmsErr);
+
+    // 2. Discontiguous buffer in scNoInc -> scBadParmsErr (4).
+    const uint32 tib = 0x1000u;
+    write_tib(tib, scNoInc, 0x10001f00u, 0x200u);
+    write_tib(tib + 10, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == scBadParmsErr);
+
+    // 3. Unmapped buffer in scInc -> scBadParmsErr (4), TIB ptr not mutated.
+    write_tib(tib, scInc, 0x10003000u, 64u);
+    write_tib(tib + 10, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == scBadParmsErr);
+    assert(ReadMacInt32(tib + 2) == 0x10003000u);
+
+    // 4. scAdd and scMove with invalid guest pointers -> scBadParmsErr (4).
+    write_tib(tib, scAdd, 0x10003000u, 4u);
+    write_tib(tib + 10, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == scBadParmsErr);
+
+    write_tib(tib, scMove, 0x2000u, 0x10003000u);
+    write_tib(tib + 10, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == scBadParmsErr);
+
+    // 5. Infinite scLoop (len=0 underflows to 0xffffffff) -> bounded scBadParmsErr (4).
+    write_tib(tib, scLoop, 0u, 0u);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == scBadParmsErr);
+
+    // 6. uint32 sg_total_length overflow -> scBadParmsErr (4).
+    write_tib(tib, scNoInc, 0x1000u, 0x80000000u);
+    write_tib(tib + 10, scNoInc, 0x1000u, 0x80000000u);
+    write_tib(tib + 20, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == scBadParmsErr);
+
+    // 7. SCSIComplete with unmapped message/stat pointers -> scBadParmsErr (4).
+    write_tib(tib, scNoInc, 0x10000100u, 512u);
+    write_tib(tib + 10, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == 0);
+    assert(SCSIComplete(0, 0x10003000u, 0x2000u) == scBadParmsErr);
+    assert(SCSIComplete(0, 0x2000u, 0x10003000u) == scBadParmsErr);
+
+    // 8. Zero-length scInc/scNoInc must not call span helper or record a refusal.
+    g_scsi_buf_span_calls = 0;
+    g_scsi_buf_span_refusals = 0;
+    write_tib(tib, scInc, 0x10003000u, 0u);
+    write_tib(tib + 10, scNoInc, 0x10003000u, 0u);
+    write_tib(tib + 20, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == 0);
+    assert(g_scsi_buf_span_calls == 0 && g_scsi_buf_span_refusals == 0);
+    assert(SCSIComplete(0, 0x2000u, 0x2004u) == 0);
+    assert(g_last_sg_total == 0u);
+
+    // 9. Positive control: translated contiguous span + backwards scLoop (2 iterations) succeeds.
+    write_tib(tib, scInc, 0x10000100u, 256u);
+    write_tib(tib + 10, scLoop, uint32(-10), 2u);
+    write_tib(tib + 20, scStop, 0, 0);
+    assert(SCSIReset() == 0 && SCSIGet() == 0 && SCSISelect(0) == 0 && SCSICmd(6, cdb) == 0);
+    assert(SCSIRead(tib) == 0);
+    assert(SCSIComplete(0, 0x2000u, 0x2004u) == 0);
+    assert(g_last_sg_total == 512u && g_last_sg_count == 1);
+    assert(g_last_sg0 == g_ram + 0x00200100u);
+    std::printf("SCSI-SPAN-OK\n");
+    return 0;
+}
+'''
+
+
+class Wp2HleSpanHardeningTest(unittest.TestCase):
+    def test_scsi_exec_tib_and_complete_guards(self):
+        scsi_src = (SHARED / 'scsi.cpp').read_text(encoding='latin-1')
+        # Strip standard includes already supplied by the driver header
+        stripped = '\n'.join(
+            ln for ln in scsi_src.splitlines()
+            if not re.match(r'\s*#include\s+"(?:sysdeps|cpu_emulation|main|user_strings|scsi|debug)\.h"', ln)
+        )
+        cxx = compiler()
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            (w / 'drv.cpp').write_text(SCSI_BEHAVIOUR_DRIVER.replace('/* SCSI_CPP_HERE */', stripped))
+            subprocess.run([cxx, '-std=c++14', '-DSHEEPSHAVER', '-Wall', '-Wextra', '-Wno-unused-parameter',
+                            '-I', str(INCLUDE), str(w / 'drv.cpp'), '-o', str(w / 'drv')],
+                           check=True, capture_output=True, text=True, timeout=120)
+            res = subprocess.run([str(w / 'drv')], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn('SCSI-SPAN-OK', res.stdout)
+
+    def test_emul_op_and_audio_dispatch_span_contracts(self):
+        emul = strip_comments((ROOT / 'src/emul_op.cpp').read_text(encoding='latin-1'))
+        xpram = case_body(emul, 'OP_XPRAM1')
+        self.assertIn('hle_guest_fields_ok_access(NS_HLE_SITE(XPRAM_BUF)', xpram)
+        self.assertIn('ReadMacInt8(', xpram)
+        self.assertIn('WriteMacInt8(', xpram)
+        self.assertNotIn('Mac2HostAddr(', xpram)
+
+        scsi_disp = case_body(emul, 'OP_SCSI_DISPATCH')
+        self.assertIn('hle_guest_fields_ok_access(NS_HLE_SITE(SCSI_STACK)', scsi_disp)
+        self.assertIn('hle_guest_span_access(NS_HLE_SITE(SCSI_CDB)', scsi_disp)
+        self.assertNotIn('Mac2HostAddr(', scsi_disp)
+
+        audio = strip_comments((SHARED / 'audio.cpp').read_text(encoding='latin-1'))
+        ad = function_body(audio, 'AudioDispatch')
+        guard_pos = ad.find('hle_guest_fields_ok_access(NS_HLE_SITE(AUDIO_PARAMS)')
+        self.assertGreater(guard_pos, 0, 'AudioDispatch missing AUDIO_PARAMS guard')
+        first_read = re.search(r'ReadMacInt\d+\(params', ad)
+        self.assertIsNotNone(first_read)
+        self.assertLess(guard_pos, first_read.start(), 'AudioDispatch reads params before guard')
+
+
 if __name__ == '__main__':
     unittest.main()
