@@ -150,3 +150,9 @@ fuzz-smoke: build-fuzzers
 		echo "=== fuzz-smoke: $$bin (-runs=$(FUZZ_RUNS)) ==="; \
 		"$(FUZZ_BUILD_DIR)/$$bin" "$$work" -artifact_prefix="$$work/" -runs=$(FUZZ_RUNS); \
 	done
+
+.PHONY: station-disk-unit-test
+station-disk-unit-test:
+	@set -e; temp=$$(mktemp -d); trap 'rm -f "$$temp/test"; rmdir "$$temp"' EXIT; \
+	c++ -std=c++11 -Wall -Wextra -Werror -Isrc/include src/station_disk_test.cpp -o "$$temp/test"; \
+	"$$temp/test"

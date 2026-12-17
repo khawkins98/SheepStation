@@ -20,7 +20,7 @@ export interface MacSettingsPanelContext {
   chosen: string;
   /** The section body, rendered by `hardware-pages.ts`. */
   content: (section: string) => string;
-  /** Profile facts for navigation, never a claim about live device state. */
+  /** Profile facts or the most recent service status for navigation. */
   summary?: (section: string) => string;
 }
 

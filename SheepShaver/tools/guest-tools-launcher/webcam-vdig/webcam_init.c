@@ -41,8 +41,7 @@ static inline void fill_frag_name(Str63 out)
     out[9] = '\0';
 }
 
-__attribute__((section(".text.entry")))
-void webcam_init_entry(void)
+static void load_extension(void)
 {
     Handle h;
     Size sz;
@@ -103,4 +102,18 @@ void webcam_init_entry(void)
     ((WebcamMainFn)(void *)upp)();
     DisposeRoutineDescriptor(upp);
     /* pef stays allocated in the System Heap for the resident Component Manager entry point. */
+}
+
+__attribute__((section(".text.entry")))
+void webcam_init_entry(void)
+{
+    /* The startup loader can supply a temporary heap. The fragment and its
+     * Mixed Mode descriptors must survive after INIT returns, including when
+     * Finder first draws its menu bar. Restore the caller's zone on every exit. */
+    THz saved = GetZone();
+    /* SysZone low-memory global, read explicitly like the host signature. */
+    volatile uintptr_t sys_zone_addr = 0x02a6u;
+    SetZone(*(THz *)sys_zone_addr);
+    load_extension();
+    SetZone(saved);
 }
