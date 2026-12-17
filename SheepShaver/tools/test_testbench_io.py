@@ -65,6 +65,26 @@ def parse_testbench_journal_log(text: str) -> JournalParseResult:
     )
 
 
+def verify_pixel_witness_journal(
+    text: str,
+    required_receipts: tuple[str, ...] = ("NEG_CONTROL",),
+) -> tuple[bool, JournalParseResult, list[str]]:
+    """Validate a pixel-witness journal and require explicit mandatory receipts."""
+    parsed = parse_testbench_journal_log(text)
+    errors: list[str] = []
+    if parsed.interrupted_tags:
+        errors.append(f"interrupted tests: {','.join(parsed.interrupted_tags)}")
+    if parsed.failed_tags:
+        errors.append(f"failed tests: {','.join(parsed.failed_tags)}")
+    passed_set = set(parsed.passed_tags)
+    for req in required_receipts:
+        if req not in passed_set:
+            errors.append(f"missing required PASS receipt: {req}")
+    if not parsed.passed_tags:
+        errors.append("no PASS verdicts recorded")
+    return not errors, parsed, errors
+
+
 HOST_STUB_PREAMBLE = r"""
 #include <stdbool.h>
 #include <stdint.h>
@@ -293,6 +313,28 @@ class TestbenchIoJournalTest(unittest.TestCase):
         failed = parse_testbench_journal_log("FAIL HAZE bad=3\n")
         self.assertFalse(failed.ok)
         self.assertEqual(failed.failed_tags, ["HAZE"])
+
+    def test_pixel_witness_requires_neg_control_receipt(self):
+        good = (
+            "PASS NEG_CONTROL bad=1 max=255\n"
+            "PASS RAVE_GOURAUD bad=0 max=1\n"
+            "PASS GL_GOURAUD hw_kat=0/0 sw_kat=0/0 hw_sw=0/0\n"
+        )
+        ok, parsed, errors = verify_pixel_witness_journal(
+            good, required_receipts=("NEG_CONTROL", "RAVE_GOURAUD", "GL_GOURAUD")
+        )
+        self.assertTrue(ok, errors)
+        self.assertEqual(parsed.interrupted_tags, [])
+
+        no_neg = "PASS RAVE_GOURAUD bad=0 max=1\n"
+        ok2, _, errors2 = verify_pixel_witness_journal(no_neg)
+        self.assertFalse(ok2)
+        self.assertTrue(any("NEG_CONTROL" in e for e in errors2))
+
+        crashed = "PASS NEG_CONTROL bad=1 max=255\nFAIL RAVE_ZTEST interrupted\n"
+        ok3, _, errors3 = verify_pixel_witness_journal(crashed)
+        self.assertFalse(ok3)
+        self.assertTrue(any("interrupted" in e for e in errors3))
 
 
 if __name__ == "__main__":
