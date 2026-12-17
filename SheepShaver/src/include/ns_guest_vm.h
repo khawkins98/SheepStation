@@ -11,9 +11,14 @@
  *  guest-controlled, any other non-empty value is hybrid. Unset (or empty) takes the SCOPED
  *  DEFAULT (maintainer decision 2026-11-28, #3451): guest-controlled exactly where Coherent
  *  VM-on is admitted today -- NewWorld, the Coherent execution lane, Coherent architecture
- *  with XLATE, exact v02.28, base-zero 128/256/512 MiB, and the prerequisites Coherent
+ *  with XLATE, exact v02.28, base-zero 128/256/512/768 MiB, and the prerequisites Coherent
  *  VM-on's WP3-K Stage 6 auto-arm needs (real Trampoline/NK entry, no legacy EDP redirect,
- *  no RAM producer probe). Everywhere else the default stays hybrid.
+ *  no RAM producer probe). Everywhere else (including 64 MiB and 1024 MiB, where retail
+ *  Mac OS 9 disables Virtual Memory at >= 1 GB) the default stays hybrid.
+ *
+ *  Behavioral oracle only (zero code imported): Ptolemy v1.0-gold
+ *  (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ *  product/InstallCore.swift:1190-1195) confirms Mac OS 9 disables Virtual Memory at >= 1 GB.
  *
  *  WHY one published decision (plain terms): the scope depends on the ROM identity and RAM
  *  size, which are only known after PatchROM. Several readers (architecture receipts, the
@@ -76,7 +81,7 @@ static inline const char *ns_guest_vm_scope_refusal(const ns_guest_vm_scope_inpu
 	if (!s.xlate) return "xlate-not-requested";
 	if (!s.exact_v0228) return "rom-not-exact-v02.28";
 	if (!NewWorldRamCoherentVmOnCapacity(s.ram_size)) {
-		/* 64 MiB stays VM off: Coherent VM-on refuses it (#3379 RAM policy). */
+		/* 64 MiB and 1024 MiB stay VM off (#3379 RAM policy; OS 9 disables VM at >= 1 GB). */
 		snprintf(buf, n, "%uMiB", (unsigned)(s.ram_size >> 20));
 		return buf;
 	}

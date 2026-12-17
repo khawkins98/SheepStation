@@ -241,6 +241,9 @@ struct NewWorldStorageConfig {
 	void *ata_dma_kick_opaque;
 	DbdmaIRQFn dbdma_irq;
 	void *dbdma_irq_opaque;
+	// Opt-in NS_ATAPI_PACING virtual-clock source (re-bound on every ResetStorage).
+	AtapiClockNowNsFn atapi_pacing_clock;
+	void *atapi_pacing_clock_opaque;
 };
 
 class DeviceStateWriter;

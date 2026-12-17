@@ -218,6 +218,7 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             ("get_classic_software.c", "gt_host_present()"),
             ("setup_hibernate.c", "gt_host_present()"),
             ("setup_webcam.c", "gt_host_present()"),
+            ("setup_pointer.c", "gt_host_present()"),
             ("testbench_report.h", "gt_host_present()"),
             ("guest_tools_common.h", "gt_host_present()"),
             ("setup_guest_tools.c", "gt_emit_guest_tools_installed"),
@@ -225,6 +226,7 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             ("set_time_zone.c", "gt_emit_guest_tools_installed"),
             ("hibernate-init/hibernate_init.c", "0x53485354"),
             ("webcam-vdig/webcam_init.c", "0x53485354"),
+            ("pointer-init/pointer_init.c", "0x53485354"),
         ):
             text = (LAUNCHER / rel).read_text(encoding="utf-8")
             self.assertIn(sym, text, f"{rel} missing host-presence guard {sym}")
@@ -262,6 +264,115 @@ class GuestToolsHostGuardTest(unittest.TestCase):
             run2 = subprocess.run([str(tb_bin)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run2.returncode, 0, run2.stdout + run2.stderr)
             self.assertIn("PASS testbench_bridge", run2.stdout)
+
+    def test_setup_guest_tools_update_mechanics_and_dock_clean_room(self):
+        dock_src = (LAUNCHER / "sheepstation_dock.c").read_text(encoding="utf-8")
+        self.assertIn("ptolemy-dock", dock_src)
+        self.assertIn("Zero code, resources, or structure from dadanobel/ptolemy-dock", dock_src)
+
+        setup_src = (LAUNCHER / "setup_guest_tools.c").read_text(encoding="utf-8")
+        self.assertIn("FlushVol", setup_src)
+        self.assertIn("0f2112f4686204bd01d5a381d0adaee706b013ab", setup_src)
+
+        host_test = r"""
+#define SETUP_GUEST_TOOLS_HOST_TEST 1
+#define GUEST_TOOLS_COMMON_H 1
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint8_t UInt8;
+typedef uint16_t UInt16;
+typedef uint32_t UInt32;
+typedef int16_t SInt16;
+typedef int32_t SInt32;
+typedef unsigned char Boolean;
+typedef unsigned char Str255[256];
+typedef int16_t OSErr;
+typedef uint32_t OSType;
+typedef uint32_t ResType;
+typedef int32_t Size;
+typedef int16_t ScriptCode;
+#define GT_READ_LOWMEM32(addr) (0u)
+#include "gt_host_guard.h"
+#include "setup_guest_tools.c"
+
+int main(void) {
+    char buf[512];
+    WizardManifest m;
+    ToolsReceipt rcpt;
+
+    /* 1. Wizard index parsing with TOOLS_DIGEST= and legacy index without TOOLS_DIGEST= */
+    snprintf(buf, sizeof buf,
+        "SHEEPSTATION-WIZARD/1\rDISC_VERSION=11\rTOOLS_DIGEST=0123456789abcdef\r"
+        "ITEM|10|1|interactive|cert|Cert|Cert|Install|-|Summary\r");
+    assert(parse_wizard_index(buf, strlen(buf), &m));
+    assert(m.disc_version == 11);
+    assert(strcmp(m.tools_digest, "0123456789abcdef") == 0);
+    assert(m.count == 1);
+
+    snprintf(buf, sizeof buf,
+        "SHEEPSTATION-WIZARD/1\rDISC_VERSION=10\r"
+        "ITEM|10|1|interactive|cert|Cert|Cert|Install|-|Summary\r");
+    assert(parse_wizard_index(buf, strlen(buf), &m));
+    assert(m.disc_version == 10);
+    assert(m.tools_digest[0] == '\0');
+
+    /* 2. Receipt format + parse + upgrade detection */
+    m.disc_version = 11;
+    strcpy(m.tools_digest, "abcdef01");
+    size_t n = format_tools_receipt(buf, sizeof buf, 10, "12345678", "1024x768@32#1");
+    assert(n > 0);
+    assert(parse_tools_receipt(buf, n, &rcpt));
+    assert(rcpt.present);
+    assert(rcpt.disc_version == 10);
+    assert(strcmp(rcpt.tools_digest, "12345678") == 0);
+    assert(strcmp(rcpt.display_sig, "1024x768@32#1") == 0);
+    assert(tools_upgrade_status(&m, &rcpt) == kUpgradeAvailable);
+
+    /* Same disc_version=11, different tools_digest still detects upgrade! */
+    n = format_tools_receipt(buf, sizeof buf, 11, "12345678", "1024x768@32#1");
+    assert(parse_tools_receipt(buf, n, &rcpt));
+    assert(tools_upgrade_status(&m, &rcpt) == kUpgradeAvailable);
+
+    /* Matching disc_version and tools_digest -> up to date */
+    n = format_tools_receipt(buf, sizeof buf, 11, "abcdef01", "1024x768@32#1");
+    assert(parse_tools_receipt(buf, n, &rcpt));
+    assert(tools_upgrade_status(&m, &rcpt) == kUpgradeUpToDate);
+
+    /* 3. Localized Extensions (Disabled) matcher */
+    assert(is_localized_disabled_folder_name("Extensions (Disabled)"));
+    assert(is_localized_disabled_folder_name("Extensions (d\x8esactiv\x8e" "es)"));
+    assert(is_localized_disabled_folder_name("Systemerweiterungen (Deaktiviert)"));
+    assert(is_localized_disabled_folder_name("Estensioni (Disattivate)"));
+    assert(is_localized_disabled_folder_name("Extensies (Uit)"));
+    assert(is_localized_disabled_folder_name("\x8b\x40\x94\x5c\x8a\x67\x92\xa3\x81\x69\x8e\x67\x97\x70\x92\xe2\x8e\x7e\x81\x6a"));
+    assert(!is_localized_disabled_folder_name("Extensions"));
+    assert(!is_localized_disabled_folder_name("Control Panels (Disabled)"));
+
+    printf("PASS setup_guest_tools_update_mechanics\n");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / "Multiverse.h").write_text("", encoding="utf-8")
+            src = tdir / "setup_test.c"
+            src.write_text(host_test, encoding="utf-8")
+            out_bin = tdir / "setup_test"
+            comp = subprocess.run(
+                ["cc", "-Wall", "-Wextra", "-Werror", "-Wno-multichar",
+                 "-Wno-unused-function", "-I", str(tdir), "-I", str(LAUNCHER),
+                 str(src), "-o", str(out_bin)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            run = subprocess.run([str(out_bin)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("PASS setup_guest_tools_update_mechanics", run.stdout)
 
 
 if __name__ == "__main__":

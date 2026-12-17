@@ -1,12 +1,19 @@
 //! Bounded NewWorld RAM choices. Cached ROM metadata can offer Settings choices;
 //! the launch path checks the freshly resolved ROM, and the engine authenticates
-//! its bytes. Coherent Memory on exact v02.28 admits 64/128/256/512 MB with
-//! Virtual Memory off and 128/256/512 MB with Virtual Memory on (#2871 Phase B);
-//! 64 MB stays Virtual-Memory-off only, and New Classic / custom ROMs keep 256 MB.
+//! its bytes. Coherent Memory on exact v02.28 admits 64/128/256/512/768/1024 MB
+//! with Virtual Memory off and 128/256/512/768 MB with Virtual Memory on (#2871 Phase B);
+//! 64 MB and 1024 MB stay Virtual-Memory-off only (Mac OS 9 disables Virtual Memory
+//! at 1 GB or more), >= 1280 MB stays blocked below ROM_BASE (0x50000000), and
+//! New Classic / custom ROMs keep 256 MB.
+//!
+//! Behavioral oracle only (zero code imported): Ptolemy v1.0-gold
+//! (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+//! product/InstallCore.swift:1190-1195) confirms retail Mac OS 9.2.2 runs
+//! >= 1024 MB and disables guest Virtual Memory automatically at >= 1 GB.
 use crate::{native_target::NativeTarget, system_architecture, vm::VmProfile};
 
 pub const MIB: i64 = 1024 * 1024;
-pub const NEW_WORLD_RAM_MB: [u32; 4] = [64, 128, 256, 512];
+pub const NEW_WORLD_RAM_MB: [u32; 6] = [64, 128, 256, 512, 768, 1024];
 
 pub fn is_qualified_size(bytes: i64) -> bool {
     NEW_WORLD_RAM_MB.iter().any(|mb| bytes == i64::from(*mb) * MIB)
@@ -40,8 +47,8 @@ pub fn unavailable_reason(profile: &VmProfile, rom_family: Option<&str>) -> Opti
     None
 }
 
-/// Per-size qualification check (#2871 Phase B): 128, 256 and 512 MB are admitted
-/// under Coherent Memory with Virtual Memory on; 64 MB stays Virtual-Memory-off only.
+/// Per-size qualification check (#2871 Phase B): 128, 256, 512 and 768 MB are admitted
+/// under Coherent Memory with Virtual Memory on; 64 MB and 1024 MB stay Virtual-Memory-off only.
 pub fn size_unavailable_reason(
     profile: &VmProfile,
     bytes: i64,
@@ -57,12 +64,17 @@ pub fn size_unavailable_reason(
         // #3451: keyed on an explicit On only. Follow Mac OS (None) and Off (Some(false)) are
         // both admitted at 64 MB, because the emulator's default resolves Follow to hybrid
         // there (VM declined), so neither can start Virtual Memory at 64 MB.
-        return Some("64 MB does not support Virtual Memory. Set Virtual Memory to Follow Mac OS or Off, or choose 128, 256 or 512 MB.");
+        return Some("64 MB does not support Virtual Memory. Set Virtual Memory to Follow Mac OS or Off, or choose 128, 256, 512 or 768 MB.");
+    }
+    if bytes == 1024 * MIB && profile.guest_virtual_memory == Some(true) {
+        // Mac OS 9 disables Virtual Memory automatically at >= 1 GB, so Follow Mac OS stays
+        // on hybrid VM-off there and explicit On is refused.
+        return Some("1024 MB does not support Virtual Memory (Mac OS 9 disables Virtual Memory at 1 GB). Set Virtual Memory to Follow Mac OS or Off, or choose 128, 256, 512 or 768 MB.");
     }
     if bytes < i64::from(crate::unclassic_mac::MIN_UNCLASSIC_RAM_MB) * MIB
         && profile.unclassic.as_ref().is_some_and(|u| u.enabled)
     {
-        return Some("64 MB is not enough memory for UnClassic. Turn off UnClassic, or choose 128, 256 or 512 MB.");
+        return Some("64 MB is not enough memory for UnClassic. Turn off UnClassic, or choose 128, 256, 512, 768 or 1024 MB.");
     }
     None
 }
@@ -76,7 +88,7 @@ pub fn validate(profile: &VmProfile, bytes: i64, rom_family: Option<&str>) -> Re
         n if requires_qualified_configuration(n) => {
             size_unavailable_reason(profile, n, rom_family).map_or(Ok(()), |s| Err(s.into()))
         }
-        _ => Err("New World Macs support 64, 128, 256 or 512 MB. 256 MB is the default.".into()),
+        _ => Err("New World Macs support 64, 128, 256, 512, 768 or 1024 MB. 256 MB is the default.".into()),
     }
 }
 
@@ -178,7 +190,7 @@ mod tests {
     }
     #[test]
     fn caller_rom_override_cannot_use_saved_automatic_binding() {
-        for ram in [64, 128, 512] {
+        for ram in [64, 128, 512, 768, 1024] {
             let mut p = profile();
             p.ram_mb = ram;
             assert!(p.rom_override.is_none());
@@ -217,10 +229,10 @@ mod tests {
     #[test]
     fn bounds_and_incompatible_transitions() {
         let p = profile();
-        for bytes in [0, 32 * MIB, 64 * MIB + 1, 65 * MIB, 384 * MIB, 1024 * MIB] {
+        for bytes in [0, 32 * MIB, 64 * MIB + 1, 65 * MIB, 384 * MIB, 1280 * MIB, 1536 * MIB] {
             assert!(validate(&p, bytes, Some("v02.28")).is_err());
         }
-        for ram in [64, 128, 512] {
+        for ram in [64, 128, 512, 768, 1024] {
             let bytes = ram * MIB;
             let mut p = profile();
             p.ram_mb = ram as u32;
@@ -229,11 +241,11 @@ mod tests {
                 assert!(validate(&p, bytes, family).is_err());
             }
             p.guest_virtual_memory = Some(true);
-            if ram == 64 {
+            if ram == 64 || ram == 1024 {
                 assert!(validate_saved(&p, bytes).is_err());
                 assert!(validate(&p, bytes, Some("v02.28")).is_err());
             } else {
-                // #2871 Phase B/C: Coherent Memory on exact v02.28 admits 128 and 512 MB with VM on,
+                // #2871 Phase B/C: Coherent Memory on exact v02.28 admits 128, 512 and 768 MB with VM on,
                 // while still refusing cached-ROM-less saved validation, non-v02.28, or New Classic.
                 // Legacy saved "routed" manifests migrate on read to Coherent Memory.
                 assert!(validate_saved(&p, bytes).is_err());
@@ -266,16 +278,16 @@ mod tests {
         }
     }
     #[test]
-    fn coherent_vmon_admits_128_256_512_and_rejects_64_or_newclassic() {
+    fn coherent_vmon_admits_128_to_768_and_rejects_64_1024_or_newclassic() {
         for ram in NEW_WORLD_RAM_MB {
             let mut p = profile();
             p.ram_mb = ram;
             p.guest_virtual_memory = Some(true);
             let pf = crate::prefs::PrefsFile::parse(&format!("ramsize {ram}M\n"));
-            // Coherent on exact v02.28 admits 128, 256, 512; rejects 64.
+            // Coherent on exact v02.28 admits 128, 256, 512, 768; rejects 64 and 1024.
             assert_eq!(
                 validate_launch(&p, &pf, Some("v02.28"), true).is_ok(),
-                ram != 64,
+                ram != 64 && ram != 1024,
                 "coherent VM-on ram={ram}"
             );
             // Non-v02.28 admits only 256.
@@ -295,9 +307,17 @@ mod tests {
             p.system_architecture = Some("routed".into());
             assert_eq!(
                 validate_launch(&p, &pf, Some("v02.28"), true).is_ok(),
-                ram != 64,
+                ram != 64 && ram != 1024,
                 "legacy routed migrated to coherent ram={ram}"
             );
+        }
+        // Follow Mac OS (None) and Off (Some(false)) both admit 1024 MB.
+        for vm_setting in [None, Some(false)] {
+            let mut p = profile();
+            p.ram_mb = 1024;
+            p.guest_virtual_memory = vm_setting;
+            let pf = crate::prefs::PrefsFile::parse("ramsize 1024M\n");
+            assert!(validate_launch(&p, &pf, Some("v02.28"), true).is_ok());
         }
     }
     #[test]

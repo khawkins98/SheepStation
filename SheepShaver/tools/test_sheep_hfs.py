@@ -6,6 +6,7 @@ four non-adjacent extents; the fourth extent is reachable only through the HFS
 extents-overflow B-tree.
 """
 
+import hashlib
 import importlib.util
 import io
 import struct
@@ -13,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from sheeplib import hfs
+from sheeplib import hfs, preformat as pf
 
 
 _ROM_TOOL_PATH = Path(__file__).with_name("rom-from-media.py")
@@ -268,6 +269,328 @@ class HfsCase(unittest.TestCase):
         wrapped_path.write_bytes(wrapped)
         with self.assertRaisesRegex(rom_from_media.RomFromMediaError, r"HFS-WRAPPED HFS\+"):
             rom_from_media.extract(str(wrapped_path))
+
+
+def _build_fld_hash(entries: list[tuple[bytes, bytes]]) -> bytes:
+    buf = bytearray()
+    for ftype, raw_name in entries:
+        buf += struct.pack(">4sHH", ftype, 0, len(raw_name)) + raw_name
+        if len(buf) & 1:
+            buf.append(0)
+    return bytes(buf)
+
+
+def _build_nfd_hash(entries: list[tuple[bytes, bytes, bytes, bytes]]) -> bytes:
+    buf = bytearray(struct.pack(">H", len(entries)))
+    for ftype, loc, parent_type, raw_name in entries:
+        buf += struct.pack(">I4sI4s4s4s4sIB", 0, ftype, 0, loc, parent_type, b"icon", ftype, 0, len(raw_name))
+        buf += raw_name
+        if len(buf) & 1:
+            buf.append(0)
+    return bytes(buf)
+
+
+def _build_vers_bytes(major_bcd: int, minor_bug_bcd: int, short_ver: str, long_ver: str = "") -> bytes:
+    sv = short_ver.encode("ascii")
+    lv = long_ver.encode("ascii")
+    return struct.pack(">BBBBHB", major_bcd, minor_bug_bcd, 0x80, 0, 0, len(sv)) + sv + bytes([len(lv)]) + lv
+
+
+def _raw_key(parent: int, raw_name: bytes) -> bytes:
+    body = struct.pack(">BIB", 0, parent, len(raw_name)) + raw_name
+    return bytes([len(body)]) + body
+
+
+def _raw_folder(parent: int, raw_name: bytes, cnid: int) -> bytes:
+    data = struct.pack(">BBHHI", 1, 0, 0, 0, cnid) + b"\0" * 60
+    return _even(_raw_key(parent, raw_name)) + data
+
+
+def _raw_file(parent: int, raw_name: bytes, cnid: int, ftype: bytes, creator: bytes,
+              rlen: int, rext: list[tuple[int, int]]) -> bytes:
+    data = bytearray(102)
+    data[0] = 2
+    data[4:8] = ftype
+    data[8:12] = creator
+    struct.pack_into(">I", data, 20, cnid)
+    struct.pack_into(">I", data, 36, rlen)
+    for idx, (start, count) in enumerate(rext):
+        struct.pack_into(">HH", data, 86 + idx * 4, start, count)
+    return _even(_raw_key(parent, raw_name)) + bytes(data)
+
+
+def synthetic_japanese_hfs(*, ati_placement: str = "disabled") -> bytes:
+    """Build a synthetic Shift-JIS (script 1) HFS image with 'zsys'/'MACS', 'itlc', 'fld#'/'nfd#'."""
+    jp_sys = "システムフォルダ".encode("shift_jis")
+    jp_ext = "機能拡張".encode("shift_jis")
+    jp_dis = "機能拡張（使用停止）".encode("shift_jis")
+    jp_util = "ユーティリティ".encode("shift_jis")
+    jp_ati = "ATI 拡張".encode("shift_jis")
+
+    itlc0 = struct.pack(">H", 1) + bytes(46)
+    fld0 = _build_fld_hash([(b"extn", jp_ext)])
+    nfd0 = _build_nfd_hash([
+        (b"macs", b"spcf", b"blsf", jp_sys),
+        (b"extn", b"relf", b"macs", jp_ext),
+        (b"extD", b"relf", b"macs", jp_dis),
+        (b"\x9fti\xc4", b"relf", b"root", jp_util),
+    ])
+    sys_rsrc = pf.build_resource_fork([
+        ("itlc", 0, itlc0),
+        ("fld#", 0, fld0),
+        ("nfd#", 0, nfd0),
+    ])
+    ati_rsrc = pf.build_resource_fork([
+        ("vers", 1, _build_vers_bytes(0x05, 0x65, "5.6.5", "5.6.5 synthetic")),
+    ])
+
+    ab = 512
+    al_bl_st = 8
+    cat_blocks = 4
+    cursor = cat_blocks
+    sys_cnt = (len(sys_rsrc) + ab - 1) // ab
+    sys_start = cursor
+    cursor += sys_cnt
+    ati_cnt = (len(ati_rsrc) + ab - 1) // ab
+    ati_start = cursor
+    cursor += ati_cnt
+
+    recs = [
+        _raw_folder(1, b"JapaneseCD", ROOT_CNID),
+        _raw_folder(ROOT_CNID, jp_sys, 10),
+        _raw_folder(ROOT_CNID, jp_util, 11),
+        _raw_folder(10, jp_ext, 12),
+        _raw_folder(10, jp_dis, 13),
+        _raw_file(10, b"System", 20, b"zsys", b"MACS", len(sys_rsrc), [(sys_start, sys_cnt)]),
+    ]
+    if ati_placement == "enabled":
+        recs.append(_raw_file(12, jp_ati, 21, b"INIT", b"ATI ", len(ati_rsrc), [(ati_start, ati_cnt)]))
+    elif ati_placement == "disabled":
+        recs.append(_raw_file(13, jp_ati, 21, b"INIT", b"ATI ", len(ati_rsrc), [(ati_start, ati_cnt)]))
+
+    node = 1024
+    leaf = bytearray(node)
+    struct.pack_into(">b", leaf, 8, -1)
+    leaf[9] = 1
+    struct.pack_into(">H", leaf, 10, len(recs))
+    offs, at = [14], 14
+    for r in recs:
+        leaf[at:at + len(r)] = r
+        at += len(r)
+        offs.append(at)
+    assert at <= node - 2 * len(offs)
+    for i, v in enumerate(offs):
+        struct.pack_into(">H", leaf, node - 2 * (i + 1), v)
+    hdr = bytearray(node)
+    struct.pack_into(">b", hdr, 8, 1)
+    struct.pack_into(">HIIIIH", hdr, 14, 1, 1, len(recs), 1, 1, node)
+    catalog = bytes(hdr) + bytes(leaf)
+
+    total_blks = al_bl_st + cursor + 2
+    img = bytearray(total_blks * ab)
+    mdb = bytearray(ab)
+    struct.pack_into(">H", mdb, 0, hfs.MDB_SIG)
+    struct.pack_into(">H", mdb, 14, 3)
+    struct.pack_into(">HI", mdb, 18, cursor + 2, ab)
+    struct.pack_into(">H", mdb, 28, al_bl_st)
+    struct.pack_into(">I", mdb, 30, 100)
+    mdb[36] = 10
+    mdb[37:47] = b"JapaneseCD"
+    struct.pack_into(">I", mdb, 92, 10)
+    struct.pack_into(">I", mdb, 146, len(catalog))
+    struct.pack_into(">HH", mdb, 150, 0, cat_blocks)
+    img[hfs.MDB_OFFSET:hfs.MDB_OFFSET + ab] = mdb
+    # Set allocation bitmap bits for catalog + forks so validate_image_bounds passes.
+    for blk in range(cursor):
+        img[3 * ab + (blk >> 3)] |= 0x80 >> (blk & 7)
+    base = al_bl_st * ab
+    img[base:base + len(catalog)] = catalog
+    img[base + sys_start * ab:base + sys_start * ab + len(sys_rsrc)] = sys_rsrc
+    if ati_placement in ("enabled", "disabled"):
+        img[base + ati_start * ab:base + ati_start * ab + len(ati_rsrc)] = ati_rsrc
+    return bytes(img)
+
+
+def synthetic_japanese_hfsplus_wrapped(*, ati_placement: str = "disabled") -> bytes:
+    """Build a synthetic HFS-wrapped HFS+ image with UTF-16BE Japanese folders and ATI 'vers' 1."""
+    jp_sys = "システムフォルダ"
+    jp_ext = "機能拡張"
+    jp_dis = "機能拡張（使用停止）"
+    jp_ati = "ATI Graphics Accelerator"
+    itlc0 = struct.pack(">H", 1) + bytes(46)
+    nfd0 = _build_nfd_hash([
+        (b"macs", b"spcf", b"blsf", jp_sys.encode("shift_jis")),
+        (b"extn", b"relf", b"macs", jp_ext.encode("shift_jis")),
+        (b"extD", b"relf", b"macs", jp_dis.encode("shift_jis")),
+    ])
+    sys_rsrc = pf.build_resource_fork([("itlc", 0, itlc0), ("nfd#", 0, nfd0)])
+    ati_rsrc = pf.build_resource_fork([
+        ("vers", 1, _build_vers_bytes(0x05, 0x58, "5.5.8")),
+    ])
+
+    blk_sz = 4096
+    # Blocks inside embedded HFS+: 0=header, 1=alloc bitmap, 2=extents, 3=catalog, 4=sys rsrc, 5=ati rsrc
+    total_hfsplus_blks = 8
+    hfsplus = bytearray(total_hfsplus_blks * blk_sz)
+
+    def _plus_key(parent: int, uname: str) -> bytes:
+        u = uname.encode("utf-16-be")
+        return struct.pack(">HIH", 6 + len(u), parent, len(uname)) + u
+
+    def _plus_folder(parent: int, uname: str, cnid: int) -> bytes:
+        rec = bytearray(88)
+        struct.pack_into(">HHII", rec, 0, 1, 0, 0, cnid)
+        return _plus_key(parent, uname) + bytes(rec)
+
+    def _plus_file(parent: int, uname: str, cnid: int, ftype: bytes, creator: bytes,
+                   rlen: int, rstart: int, rblks: int) -> bytes:
+        rec = bytearray(248)
+        struct.pack_into(">HHII", rec, 0, 2, 0, 0, cnid)
+        rec[48:52] = ftype
+        rec[52:56] = creator
+        if rlen:
+            struct.pack_into(">QII", rec, 168, rlen, rblks, rblks)
+            struct.pack_into(">II", rec, 168 + 16, rstart, rblks)
+        return _plus_key(parent, uname) + bytes(rec)
+
+    sys_blks = (len(sys_rsrc) + blk_sz - 1) // blk_sz
+    ati_blks = (len(ati_rsrc) + blk_sz - 1) // blk_sz
+    cat_recs = [
+        _plus_folder(1, "MacHD", 2),
+        _plus_folder(2, jp_sys, 10),
+        _plus_folder(10, jp_ext, 12),
+        _plus_folder(10, jp_dis, 13),
+        _plus_file(10, "System", 20, b"zsys", b"MACS", len(sys_rsrc), 4, sys_blks),
+    ]
+    if ati_placement == "enabled":
+        cat_recs.append(_plus_file(12, jp_ati, 21, b"INIT", b"ATI ", len(ati_rsrc), 5, ati_blks))
+    elif ati_placement == "disabled":
+        cat_recs.append(_plus_file(13, jp_ati, 21, b"INIT", b"ATI ", len(ati_rsrc), 5, ati_blks))
+
+    node = 4096
+    cat_recs = [
+        _plus_folder(1, "MacHD", 2),
+        _plus_folder(2, jp_sys, 10),
+        _plus_folder(10, jp_ext, 12),
+        _plus_folder(10, jp_dis, 13),
+        _plus_file(10, "System", 20, b"zsys", b"MACS", len(sys_rsrc), 5, sys_blks),
+    ]
+    if ati_placement == "enabled":
+        cat_recs.append(_plus_file(12, jp_ati, 21, b"INIT", b"ATI ", len(ati_rsrc), 6, ati_blks))
+    elif ati_placement == "disabled":
+        cat_recs.append(_plus_file(13, jp_ati, 21, b"INIT", b"ATI ", len(ati_rsrc), 6, ati_blks))
+    cat_hdr = pf._btree_header(node, 2, 516, len(cat_recs), blk_sz)
+    cat_leaf = bytearray(node)
+    struct.pack_into(">b", cat_leaf, 8, -1)
+    cat_leaf[9] = 1
+    struct.pack_into(">H", cat_leaf, 10, len(cat_recs))
+    offs, at = [14], 14
+    for r in cat_recs:
+        cat_leaf[at:at + len(r)] = r
+        at += len(r)
+        offs.append(at)
+    for i, v in enumerate(offs):
+        struct.pack_into(">H", cat_leaf, node - 2 * (i + 1), v)
+    hfsplus[3 * blk_sz:4 * blk_sz] = cat_hdr
+    hfsplus[4 * blk_sz:5 * blk_sz] = cat_leaf
+    hfsplus[5 * blk_sz:5 * blk_sz + len(sys_rsrc)] = sys_rsrc
+    if ati_placement in ("enabled", "disabled"):
+        hfsplus[6 * blk_sz:6 * blk_sz + len(ati_rsrc)] = ati_rsrc
+
+    vh = bytearray(512)
+    struct.pack_into(">HH", vh, 0, 0x482B, 4)
+    struct.pack_into(">II", vh, 40, blk_sz, total_hfsplus_blks)
+    struct.pack_into(">I", vh, 80, 10)  # finderInfo[0] = blessed System Folder
+    struct.pack_into(">QII", vh, 112, blk_sz, 1, 1)
+    struct.pack_into(">II", vh, 112 + 16, 1, 1)
+    struct.pack_into(">QII", vh, 192, blk_sz, 1, 1)
+    struct.pack_into(">II", vh, 192 + 16, 2, 1)
+    struct.pack_into(">QII", vh, 272, 2 * blk_sz, 2, 2)
+    struct.pack_into(">II", vh, 272 + 16, 3, 2)
+    hfsplus[1024:1024 + 512] = vh
+
+    # Minimal HFS wrapper around hfsplus starting at sector 8 (block 0 of 4096-byte wrapper alloc blocks)
+    wrap_blks = total_hfsplus_blks
+    wrap = bytearray((8 + wrap_blks * (blk_sz // 512)) * 512)
+    mdb = bytearray(512)
+    struct.pack_into(">H", mdb, 0, hfs.MDB_SIG)
+    struct.pack_into(">H", mdb, 14, 3)
+    struct.pack_into(">HI", mdb, 18, wrap_blks, blk_sz)
+    struct.pack_into(">H", mdb, 28, 8)
+    struct.pack_into(">HHH", mdb, 124, 0x482B, 0, wrap_blks)
+    wrap[1024:1024 + 512] = mdb
+    wrap[8 * 512:8 * 512 + len(hfsplus)] = hfsplus
+    return bytes(wrap)
+
+
+class LocalizedAndAtiDiagnosticCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_raw_name_and_script_decoding_keep_mac_roman_default(self):
+        jp_bytes = "システムフォルダ".encode("shift_jis")
+        img = synthetic_japanese_hfs()
+        with io.BytesIO(img) as fh:
+            vol = hfs.HfsVolume(fh, size=len(img))
+            _files, folders = vol.catalog_records()
+            sys_folder = next(f for f in folders if f.dirid == 10)
+            self.assertEqual(sys_folder.raw_name, jp_bytes)
+            self.assertEqual(sys_folder.name, jp_bytes.decode("mac-roman", "replace"))
+            self.assertEqual(hfs.decode_hfs_name(sys_folder.raw_name, 1), "システムフォルダ")
+            self.assertEqual(vol.path_of(sys_folder, script_code=1), ("システムフォルダ",))
+
+    def test_japanese_classic_folders_and_ati_disabled_detection(self):
+        p = self.root / "jp-disabled.hfs"
+        payload = synthetic_japanese_hfs(ati_placement="disabled")
+        p.write_bytes(payload)
+        digest_before = hashlib.sha256(p.read_bytes()).hexdigest()
+
+        with p.open("rb") as fh:
+            vol = hfs.HfsVolume(fh, size=len(payload))
+            cmap = hfs.discover_classic_folders(vol)
+            self.assertIsNotNone(cmap)
+            self.assertEqual(cmap.script_code, 1)
+            self.assertEqual(cmap.folder_names[b"extD"], "機能拡張（使用停止）")
+            self.assertEqual(cmap.folder_names[b"\x9fti\xc4"], "ユーティリティ")
+            self.assertEqual(cmap.utilities_folder.dirid, 11)
+            self.assertEqual(cmap.extensions_folder.dirid, 12)
+            self.assertEqual(cmap.extensions_disabled_folder.dirid, 13)
+
+        status = hfs.check_ati_extension_status(p)
+        self.assertEqual(status.status, "disabled")
+        self.assertEqual(status.version, "5.6.5")
+        self.assertEqual(status.script_code, 1)
+        self.assertIn("機能拡張（使用停止）", status.location)
+        self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), digest_before)
+
+    def test_japanese_ati_enabled_missing_and_hfsplus_wrapped(self):
+        p_ok = self.root / "jp-ok.hfs"
+        p_ok.write_bytes(synthetic_japanese_hfs(ati_placement="enabled"))
+        res_ok = hfs.check_ati_extension_status(p_ok)
+        self.assertEqual(res_ok.status, "ok")
+        self.assertEqual(res_ok.version, "5.6.5")
+
+        p_miss = self.root / "jp-missing.hfs"
+        p_miss.write_bytes(synthetic_japanese_hfs(ati_placement="none"))
+        res_miss = hfs.check_ati_extension_status(p_miss)
+        self.assertEqual(res_miss.status, "missing")
+        self.assertIn("機能拡張", res_miss.location)
+
+        p_plus = self.root / "jp-wrapped.dsk"
+        p_plus.write_bytes(synthetic_japanese_hfsplus_wrapped(ati_placement="disabled"))
+        digest_before = hashlib.sha256(p_plus.read_bytes()).hexdigest()
+        res_plus = hfs.check_ati_extension_status(p_plus)
+        self.assertEqual(res_plus.status, "disabled")
+        self.assertEqual(res_plus.version, "5.5.8")
+        self.assertEqual(res_plus.script_code, 1)
+        self.assertIn("機能拡張（使用停止）", res_plus.location)
+        self.assertEqual(hashlib.sha256(p_plus.read_bytes()).hexdigest(), digest_before)
+
+        blank = self.root / "blank.dsk"
+        blank.write_bytes(bytes(4096))
+        self.assertEqual(hfs.check_ati_extension_status(blank).status, "not_system_disk")
 
 
 if __name__ == "__main__":

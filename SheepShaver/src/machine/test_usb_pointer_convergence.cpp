@@ -414,6 +414,117 @@ static void test_reset_and_ohci_quiet_mode_return(void)
 	CHECK(!usb_hid_mouse_has_pending(&m));
 }
 
+static void test_cdm_100ms_suppression_and_expiry_fallback_to_wa1(void)
+{
+	UsbPtrConvergence c;
+	usb_ptr_conv_reset(&c, 0);
+
+	CHECK(!usb_ptr_conv_cdm_active(&c, false, true, 100 * MS));
+
+	usb_ptr_conv_note_cdm_placed(&c, 100 * MS);
+	CHECK(usb_ptr_conv_cdm_active(&c, false, true, 100 * MS));
+	CHECK(usb_ptr_conv_cdm_active(&c, false, true, 199 * MS));
+
+	int dx = 0, dy = 0;
+	uint8_t btn = 0;
+	bool emit_motion = false, emit_buttons = false, keep_awake = false;
+
+	/* Within 100 ms suppression window, relative USB motion MUST be suppressed. */
+	usb_ptr_conv_step_ex(&c, true, 100, 100, 250, 200,
+	                     usb_ptr_conv_cdm_active(&c, false, true, 150 * MS),
+	                     150 * MS,
+	                     &dx, &dy, &emit_motion, &btn, &emit_buttons, &keep_awake);
+	CHECK(!emit_motion && dx == 0 && dy == 0);
+	CHECK(!emit_buttons && !keep_awake);
+
+	/* At exact 100 ms boundary (200 ms - 100 ms == 100 ms), suppression expires
+	 * and falls back seamlessly to WA-1 relative convergence. */
+	const bool active_at_expiry = usb_ptr_conv_cdm_active(&c, false, true, 200 * MS);
+	CHECK(!active_at_expiry);
+	usb_ptr_conv_step_ex(&c, true, 100, 100, 250, 200,
+	                     active_at_expiry,
+	                     200 * MS,
+	                     &dx, &dy, &emit_motion, &btn, &emit_buttons, &keep_awake);
+	CHECK(emit_motion && dx > 0 && dy > 0);
+	CHECK(!emit_buttons && keep_awake);
+}
+
+static void test_cdm_hidden_cursor_and_relative_bypass(void)
+{
+	/* CrsrState (0x8d0 high 16) == 0 && CrsrCouple (0x8cf low 8) == 0xff. */
+	CHECK(usb_ptr_conv_guest_cursor_visible(0x00000000u, 0x000000ffu));
+	CHECK(usb_ptr_conv_guest_cursor_visible(0x0000ff00u, 0x010001ffu));
+	CHECK(!usb_ptr_conv_guest_cursor_visible(0xffff0000u, 0x000000ffu)); /* CrsrState = -1 */
+	CHECK(!usb_ptr_conv_guest_cursor_visible(0x00010000u, 0x000000ffu)); /* CrsrState = 1 */
+	CHECK(!usb_ptr_conv_guest_cursor_visible(0x00000000u, 0x00000000u)); /* CrsrCouple = 0 */
+	CHECK(!usb_ptr_conv_guest_cursor_visible(0xffffffffu, 0x000000ffu)); /* sentinel */
+	CHECK(!usb_ptr_conv_guest_cursor_visible(0x00000000u, 0xffffffffu)); /* sentinel */
+
+	UsbPtrConvergence c;
+	usb_ptr_conv_reset(&c, 0);
+	usb_ptr_conv_note_cdm_placed(&c, 50 * MS);
+
+	/* Hidden cursor or relative capture bypasses CDM suppression immediately. */
+	CHECK(usb_ptr_conv_cdm_active(&c, false, true, 80 * MS));
+	CHECK(!usb_ptr_conv_cdm_active(&c, false, false, 80 * MS));
+	CHECK(!usb_ptr_conv_cdm_active(&c, true, true, 80 * MS));
+
+	usb_ptr_conv_clear_cdm_placed(&c);
+	CHECK(!usb_ptr_conv_cdm_active(&c, false, true, 80 * MS));
+}
+
+static void test_cdm_active_still_gates_wa1_button_edges(void)
+{
+	UsbPtrConvergence c;
+	usb_ptr_conv_reset(&c, 0);
+	usb_ptr_conv_note_cdm_placed(&c, 100 * MS);
+
+	/* Guest starts at (100, 100); host clicks Down at (200, 150) then Up at (300, 250). */
+	usb_ptr_conv_enqueue_button(&c, 200, 150, 1, 101 * MS);
+	usb_ptr_conv_enqueue_button(&c, 300, 250, 0, 102 * MS);
+
+	int tx = 0, ty = 0;
+	usb_ptr_conv_active_target(&c, 300, 250, &tx, &ty);
+	CHECK(tx == 200 && ty == 150);
+
+	int dx = 0, dy = 0;
+	uint8_t btn = 0;
+	bool emit_motion = false, emit_buttons = false, keep_awake = false;
+
+	/* Before CursorDeviceMoveTo places cursor at (200, 150): Down held, motion suppressed,
+	 * keep_awake stays true so OHCI detects RawMouse convergence at 1 ms cadence. */
+	usb_ptr_conv_step_ex(&c, true, 100, 100, 300, 250, true, 105 * MS,
+	                     &dx, &dy, &emit_motion, &btn, &emit_buttons, &keep_awake);
+	CHECK(!emit_buttons && !emit_motion && dx == 0 && dy == 0);
+	CHECK(keep_awake && c.count == 2);
+
+	/* CursorDeviceMoveTo places cursor at (200, 150): Down pops! */
+	usb_ptr_conv_step_ex(&c, true, 200, 150, 300, 250, true, 117 * MS,
+	                     &dx, &dy, &emit_motion, &btn, &emit_buttons, &keep_awake);
+	CHECK(emit_buttons && btn == 1);
+	CHECK(!emit_motion && dx == 0 && dy == 0);
+	CHECK(keep_awake && c.count == 1);
+
+	usb_ptr_conv_active_target(&c, 300, 250, &tx, &ty);
+	CHECK(tx == 300 && ty == 250);
+
+	/* CursorDeviceMoveTo places cursor at (300, 250): Up pops! */
+	usb_ptr_conv_step_ex(&c, true, 300, 250, 300, 250, true, 134 * MS,
+	                     &dx, &dy, &emit_motion, &btn, &emit_buttons, &keep_awake);
+	CHECK(emit_buttons && btn == 0);
+	CHECK(!emit_motion && dx == 0 && dy == 0);
+	CHECK(!keep_awake && c.count == 0);
+
+	/* Stall timeout (1 s) still releases a stuck edge even while CDM is active. */
+	usb_ptr_conv_enqueue_button(&c, 400, 400, 1, 200 * MS);
+	usb_ptr_conv_step_ex(&c, true, 300, 250, 400, 400, true, 200 * MS,
+	                     &dx, &dy, &emit_motion, &btn, &emit_buttons, &keep_awake);
+	CHECK(!emit_buttons && !emit_motion && keep_awake);
+	usb_ptr_conv_step_ex(&c, true, 300, 250, 400, 400, true, 1200 * MS,
+	                     &dx, &dy, &emit_motion, &btn, &emit_buttons, &keep_awake);
+	CHECK(emit_buttons && btn == 1 && !emit_motion && c.count == 0);
+}
+
 int main(void)
 {
 	test_zero_init_is_valid_reset_state();
@@ -424,6 +535,9 @@ int main(void)
 	test_queue_overflow_preserves_prefix_and_final_state();
 	test_empirical_gain16_scaling_and_axis_isolation();
 	test_reset_and_ohci_quiet_mode_return();
+	test_cdm_100ms_suppression_and_expiry_fallback_to_wa1();
+	test_cdm_hidden_cursor_and_relative_bypass();
+	test_cdm_active_still_gates_wa1_button_edges();
 	printf("test_usb_pointer_convergence: %d checks passed\n", n_pass);
 	return 0;
 }

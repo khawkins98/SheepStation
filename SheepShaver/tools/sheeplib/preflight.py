@@ -176,7 +176,42 @@ def check_assets(names: list[str], *, deep: bool = False,
     return checks, resolved
 
 
+# Clean-room read-only host ATI extension diagnostic (WC-3a).
+# Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+# (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+# product/InstallCore.swift, GPL-2.0-or-later):
+#   - classicVersion ('vers' id=1) + disabled-extensions inspection contract.
+# Implemented independently with zero image mutation and zero hdiutil attach.
+
 _MEDIA_SUFFIXES = frozenset({".iso", ".dsk", ".img", ".toast", ".cdr", ".dmg"})
+
+
+def _is_disk_media_asset(name: str, profile: ResolvedProfile) -> bool:
+    return name.startswith("disk-") or bool(profile.ata_image and name == profile.ata_image)
+
+
+def check_ati_extensions(image: Path) -> Check | None:
+    """Read-only advisory check for ATI Graphics Accelerator ('vers' 1) in Extensions vs Disabled."""
+    info = hfs_mod.check_ati_extension_status(image)
+    if info.status in ("not_system_disk", "unreadable"):
+        return None
+    if info.status == "ok":
+        ver = f" {info.version}" if info.version else ""
+        return Check("ati-extension", OK, f"{image}: ATI Graphics Accelerator{ver} active ({info.location})")
+    if info.status == "disabled":
+        ver = f" {info.version}" if info.version else ""
+        return Check(
+            "ati-extension",
+            WARN,
+            f"{image}: ATI Graphics Accelerator{ver} is disabled ({info.location})",
+            "Enable ATI Graphics Accelerator in Extensions Manager inside Mac OS 9 for hardware 3D acceleration.",
+        )
+    return Check(
+        "ati-extension",
+        WARN,
+        f"{image}: ATI Graphics Accelerator is missing from {info.location or 'Extensions'}",
+        "Install or restore ATI Graphics Accelerator in the guest Extensions folder for hardware 3D acceleration.",
+    )
 
 
 def _should_validate_media_bounds(name: str, path: Path, profile: ResolvedProfile,
@@ -226,6 +261,11 @@ def preflight_profile(profile: ResolvedProfile, *, binary: Path | None = None,
                     c.detail = f"{apath}: {detail}"
                     c.remedy = "provide a complete, uncorrupted disk or optical image"
                     resolved.pop(aname, None)
+                    apath = None
+            if apath is not None and _is_disk_media_asset(aname, profile):
+                ati_check = check_ati_extensions(apath)
+                if ati_check is not None:
+                    pf.add(ati_check)
         pf.add(c)
     for name, path in overrides.items():
         path = Path(path).expanduser().resolve()
@@ -241,6 +281,10 @@ def preflight_profile(profile: ResolvedProfile, *, binary: Path | None = None,
             pf.add(Check(f"asset:{name}", OK,
                          f"{path} [caller media; filesystem structure validated]"))
             resolved[name] = path
+            if _is_disk_media_asset(name, profile):
+                ati_check = check_ati_extensions(path)
+                if ati_check is not None:
+                    pf.add(ati_check)
     pf.resolved = resolved
 
     # A profile that declares no assets is legal, but every HEAVY one needs the Trampoline

@@ -331,7 +331,7 @@ describe("focused hardware editors", () => {
       { ...context, unclassicRuntimeAvailable: true },
     );
     expect(unclassicOnMemoryHtml).toMatch(/value="64"[^>]*disabled/);
-    expect(unclassicOnMemoryHtml).toContain("UnClassic requires 128, 256 or 512 MB");
+    expect(unclassicOnMemoryHtml).toContain("UnClassic requires at least 128 MB");
   });
 
   it("renders inline runtime install controls when missing and explains eligibility on ineligible Macs", () => {

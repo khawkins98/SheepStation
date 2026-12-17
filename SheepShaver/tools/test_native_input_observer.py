@@ -31,6 +31,8 @@ class NativeInputObserverTest(unittest.TestCase):
             'struct UsbHostMouseRoute {', 'struct UsbHostMouseButtonTrace {', 'struct UsbHostMouseCall {'))
         bodies = '\n'.join(function(cls.main, name) for name in (
             'static unsigned usb_host_mouse_button_trace_take(void)',
+            'static bool usb_host_mouse_guest_cursor_visible(void)',
+            'static bool usb_host_mouse_cdm_active_locked(',
             'static void usb_host_mouse_locked(void *opaque)',
             'static void usb_host_mouse_button(void *opaque, int button, bool down)'))
         fixture = fixture.replace('@SDL_OBSERVER@', cls.sdl[start:end])

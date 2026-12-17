@@ -2076,6 +2076,11 @@ int AtaAtapiDmaRead(AtaDevice *d, uint8_t *dst, uint32_t len, uint32_t *moved)
 	}
 	if (d->atapi.data_out_active)
 		return ATA_DMA_REFUSED;   // packet data-out stays PIO (not advertised)
+	if (!AtapiDmaTransferReady(&d->atapi)) {
+		d->atapi.pacing_stalls++;
+		d->atapi_dma_not_ready++;
+		return ATA_DMA_NOT_READY;
+	}
 	if (s_pio_obs.enabled) s_pio_obs.invalidate();
 	*moved = AtapiDmaRead(&d->atapi, dst, len);
 	sync_atapi_taskfile(d);

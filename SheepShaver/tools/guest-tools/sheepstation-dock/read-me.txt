@@ -1,0 +1,30 @@
+SheepStation Dock
+=================
+
+Optional Classic Mac OS 9 floating dock bar for SheepStation.
+
+What it provides
+----------------
+- Finder: brings the Finder forward or opens your startup volume.
+- Control Panels: quick menu of items in System Folder:Control Panels.
+- Apple Menu: quick menu of items in System Folder:Apple Menu Items.
+- Settings: launches SheepStation Settings if installed or on Guest Tools.
+- Desktop Apps: quick menu of applications and aliases on your Desktop and
+  Applications folder.
+- Install...: optional, user-initiated installer to add SheepStation Dock to
+  your Apple Menu Items or launch automatically at login via Startup Items.
+
+Opt-in Startup Items (never automatic)
+--------------------------------------
+SheepStation Dock never modifies Startup Items on its own. To start the dock
+automatically when Mac OS 9 boots:
+1. Open SheepStation Dock and click "Install...".
+2. Check "Launch automatically at startup (Startup Items)".
+3. Click Apply.
+
+Removing SheepStation Dock
+--------------------------
+Open SheepStation Dock -> Install..., uncheck the options and click Apply
+(or Remove in Startup Items / Apple Menu Items), or drag the installed copies
+out of System Folder:Startup Items and System Folder:Apple Menu Items to the
+Trash.

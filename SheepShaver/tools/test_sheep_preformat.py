@@ -386,5 +386,143 @@ class CliFallbackTests(Case):
         self.assertEqual(json.loads(r.stdout)["ready"], False)
 
 
+def _raw_key(parent, raw_name):
+    body = struct.pack(">BIB", 0, parent, len(raw_name)) + raw_name
+    key = bytes([len(body)]) + body
+    return key + (b"\0" if len(key) % 2 else b"")
+
+
+def _raw_folder(parent, raw_name, cnid):
+    return _raw_key(parent, raw_name) + struct.pack(">BBHHI", 1, 0, 0, 0, cnid) + bytes(60)
+
+
+def _raw_file(parent, raw_name, cnid, rlen, rstart, rcount, ftype=b"\0\0\0\0", creator=b"\0\0\0\0"):
+    data = bytearray(102)
+    data[0] = 2
+    data[4:8] = ftype
+    data[8:12] = creator
+    struct.pack_into(">I", data, 20, cnid)
+    struct.pack_into(">I", data, 36, rlen)
+    struct.pack_into(">HH", data, 86, rstart, rcount)
+    return _raw_key(parent, raw_name) + bytes(data)
+
+
+def synthetic_japanese_iso(path, resources):
+    """Build a synthetic Shift-JIS localized OS 9 CD using Finder metadata & 'fld#'/'nfd#'."""
+    jp_sys = "システムフォルダ".encode("shift_jis")
+    jp_util = "ユーティリティ".encode("shift_jis")
+    jp_ds = "ドライブ設定".encode("shift_jis")
+    jp_rom = "Mac OS ROM".encode("shift_jis")
+    nfd0 = bytearray(struct.pack(">H", 2))
+    for ft, loc, pft, nm in ((b"macs", b"spcf", b"blsf", jp_sys), (b"\x9fti\xc4", b"relf", b"root", jp_util)):
+        nfd0 += struct.pack(">I4sI4s4s4s4sIB", 0, ft, 0, loc, pft, b"icon", ft, 0, len(nm)) + nm
+        if len(nfd0) & 1:
+            nfd0.append(0)
+    sys_items = [(rt, ri, body) for (src, rt, ri), body in resources.items() if src == "system"]
+    sys_items.append(("nfd#", 0, bytes(nfd0)))
+    forks = {
+        "system": (pf.build_resource_fork(sys_items), 16, 20, b"System", b"zsys", b"MACS"),
+        "rom": (fork_for("rom", resources), 16, 21, jp_rom, b"tbxi", b"chrp"),
+        "drive-setup": (fork_for("drive-setup", resources), 17, 22, jp_ds, b"APPL", b"drst"),
+    }
+    node = 1024
+    alblst, ab = 8, 512
+    placed, cursor = {}, 8
+    for tag, (fork, *_rest) in forks.items():
+        count = -(-len(fork) // ab)
+        placed[tag] = (cursor, count)
+        cursor += count
+    records = [_raw_folder(1, b"JapaneseCD", 2), _raw_folder(2, jp_sys, 16), _raw_folder(2, jp_util, 17)]
+    for tag, (_fork, parent, cnid, rname, ft, cr) in forks.items():
+        records.append(_raw_file(parent, rname, cnid, len(_fork), *placed[tag], ftype=ft, creator=cr))
+    leaf = bytearray(node)
+    struct.pack_into(">b", leaf, 8, -1)
+    leaf[9] = 1
+    struct.pack_into(">H", leaf, 10, len(records))
+    offs, at = [14], 14
+    for r in records:
+        leaf[at:at + len(r)] = r
+        at += len(r)
+        offs.append(at)
+    for i, v in enumerate(offs):
+        struct.pack_into(">H", leaf, node - 2 * (i + 1), v)
+    header = bytearray(node)
+    struct.pack_into(">b", header, 8, 1)
+    struct.pack_into(">HIIIIH", header, 14, 1, 1, len(records), 1, 1, node)
+    catalog = bytes(header) + bytes(leaf)
+    volume = bytearray((alblst + cursor) * BS)
+    mdb = bytearray(BS)
+    struct.pack_into(">H", mdb, 0, hfs.MDB_SIG)
+    struct.pack_into(">HI", mdb, 18, cursor, ab)
+    struct.pack_into(">H", mdb, 28, alblst)
+    struct.pack_into(">I", mdb, 92, 16)
+    struct.pack_into(">I", mdb, 146, len(catalog))
+    struct.pack_into(">HH", mdb, 150, 0, len(catalog) // ab)
+    volume[1024:1024 + BS] = mdb
+    base = alblst * BS
+    volume[base:base + len(catalog)] = catalog
+    for tag, (fork, *_rest) in forks.items():
+        start = base + placed[tag][0] * ab
+        volume[start:start + len(fork)] = fork
+
+    start = 64
+    head = bytearray(start * BS)
+    struct.pack_into(">HHI", head, 0, 0x4552, 2048, (start * BS + len(volume)) // 2048)
+    for i, (pstart, count, ptype) in enumerate(((1, 2, b"Apple_partition_map"),
+                                                (start, len(volume) // BS, b"Apple_HFS")), 1):
+        e = bytearray(BS)
+        struct.pack_into(">2sHIII", e, 0, b"PM", 0, 2, pstart, count)
+        e[48:48 + len(ptype)] = ptype
+        head[i * BS:(i + 1) * BS] = e
+    Path(path).write_bytes(bytes(head) + bytes(volume))
+    return Path(path)
+
+
+class LocalizedIsoTests(Case):
+    def _structural_resources(self):
+        res = dict(self.res)
+        res[("system", "boot", 1)] = b"LK" + bytes(1022)
+        res[("system", "itlc", 0)] = struct.pack(">H", 1) + bytes(46)
+        res[("system", "vers", 1)] = struct.pack(">BBBBHB", 0x09, 0x22, 0x80, 0, 0, 5) + b"9.2.2"
+        res[("rom", "vers", 2)] = struct.pack(">BBBBHB", 0x01, 0x00, 0x80, 0, 0, 3) + b"1.0"
+        res[("drive-setup", "ptDR", 129)] = b"\x60\x00" + bytes(1022)
+        res[("drive-setup", "MDVR", 200)] = b"\x60\x00" + bytes(2046)
+        res[("drive-setup", "pDES", 1000)] = b"ruby" + bytes(78)
+        res[("drive-setup", "pDES", 1001)] = b"mesh" + bytes(78)
+        res[("drive-setup", "ptch", 1024)] = bytes(6) + b"ptch" + bytes(32)
+        res[("drive-setup", "ptch", 1025)] = bytes(6) + b"ptch" + bytes(32)
+        return res
+
+    def test_localized_japanese_iso_resolves_without_english_folder_names(self):
+        jp_res = self._structural_resources()
+        jp_pins = synthetic_pins(jp_res)
+        jp_iso = synthetic_japanese_iso(self.dir / "jp.iso", jp_res)
+
+        pieces = pf.read_iso(jp_iso, jp_pins)
+        self.assertEqual(pieces.boot_blocks, jp_res[("system", "boot", 1)])
+        self.assertEqual(pieces.ata_driver, jp_res[("drive-setup", "MDVR", 200)])
+
+        # Default PINNED SHA-256 verification must still refuse non-universal media.
+        with self.assertRaisesRegex(pf.PreformatError, "does not match the supported 9.2.2"):
+            pf.read_iso(jp_iso)
+
+    def test_unpinned_localized_mode_requires_explicit_structural_signatures(self):
+        jp_res = self._structural_resources()
+        jp_iso = synthetic_japanese_iso(self.dir / "jp-unpinned.iso", jp_res)
+        pieces = pf.read_iso(jp_iso, pins=None, allow_localized_unpinned=True)
+        self.assertEqual(pieces.patch_chain, jp_res[("drive-setup", "ptDR", 129)])
+
+        # Passing pins=None without explicit allow_localized_unpinned is refused.
+        with self.assertRaisesRegex(pf.PreformatError, "PINNED verification table is required"):
+            pf.read_iso(jp_iso, pins=None)
+
+        # Corrupting 'ptDR' 68k branch signature must fail structural validation.
+        bad_res = dict(jp_res)
+        bad_res[("drive-setup", "ptDR", 129)] = b"\x00\x00" + bytes(1022)
+        bad_iso = synthetic_japanese_iso(self.dir / "jp-bad-ptdr.iso", bad_res)
+        with self.assertRaisesRegex(pf.PreformatError, "Drive Setup 'ptDR' 129 failed"):
+            pf.read_iso(bad_iso, pins=None, allow_localized_unpinned=True)
+
+
 if __name__ == "__main__":
     unittest.main()

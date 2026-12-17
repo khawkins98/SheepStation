@@ -295,6 +295,7 @@ def check_product_assets(resolve_all=None) -> list[Check]:
 NATIVE_NVRAM_LANES = (
     "e2e", "e2e-newworld", "e2e-audio-922", "e2e-sound-panel-922", "e2e-simpletext-922",
     "e2e-clipboard-922", "e2e-net-fetch-922", "e2e-ati-video", "e2e-ati-pixel-witness",
+    "e2e-isa-conformance",
     "e2e-newworld-native-install", "e2e-installed-target",
     "e2e-hilite-persistence", "e2e-newworld-coherent-vmon", "e2e-newworld-photoshop",
 )

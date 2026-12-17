@@ -34,3 +34,7 @@ add_testbench_app(RaveGlWitness
     rave_gl_witness.c
     testbench_common.r)
 target_link_libraries(RaveGlWitness m)
+
+add_testbench_app(IsaConformancePef
+    isa_conformance_pef.c
+    testbench_common.r)

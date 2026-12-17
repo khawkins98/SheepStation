@@ -6,7 +6,7 @@
 .PHONY: e2e-newworld e2e-newclassic-smoke e2e-sdl2-finder e2e-sdl2-audio \
 	e2e-audio-922 e2e-sound-panel-922 e2e-simpletext-922 e2e-clipboard-922 \
 	e2e-net-fetch-922 e2e-net-vde-922 e2e-sheepssl-922 e2e-newworld-coherent-vmon e2e-ati-video \
-	e2e-ati-pixel-witness \
+	e2e-ati-pixel-witness e2e-isa-conformance \
 	e2e-rage128ps-metal-aa e2e-rage128ps-metal-ab e2e-rage128ps-defer-aa \
 	e2e-rage128ps-defer-ab e2e-rage128ps-defer-busy-aa e2e-rage128ps-defer-busy-ab \
 	e2e-rage128ps-async-busy-aa e2e-rage128ps-async-busy-ab \
@@ -108,6 +108,10 @@ e2e-ati-video: build-ss e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)
 # In-guest OS 9 RAVE/OpenGL pixel-witness gate (Wave 2B).
 e2e-ati-pixel-witness: build-ss guest-testbench e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)
 	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_ati_pixel_witness.py $(if $(SYSTEM),--system "$(abspath $(SYSTEM))",) --native-nvram $(if $(filter off,$(NATIVE_NVRAM)),off,auto) $(E2E_ATI_PIXEL_WITNESS_ARGS)
+
+# In-guest 9.2.2 PEF ISA conformance capsule (JIT vs NS_JIT_INTERP_RANGE, Wave 3 WB-7).
+e2e-isa-conformance: build-ss guest-testbench e2e/.venv/.installed $(NS_NVRAM_CREATOR_PREREQ)
+	cd e2e && $(NS_E2E_ADMIT) .venv/bin/python run_isa_conformance.py $(if $(SYSTEM),--system "$(abspath $(SYSTEM))",) --native-nvram $(if $(filter off,$(NATIVE_NVRAM)),off,auto) $(E2E_ISA_CONFORMANCE_ARGS)
 
 e2e-rage128ps-metal-aa: build-ss e2e/.venv/.installed
 	cd e2e && .venv/bin/python run_rage128ps_metal_ab.py \

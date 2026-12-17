@@ -1917,7 +1917,7 @@ static void ns_architecture_finalize(void)
 	     !MachineFrontierGate("NS_M18_TRAMPOLINE") ||
 	     !MachineFrontierGate("NS_M18_NK_SUPERVISOR"))) {
 		fprintf(stderr, "[WP3-EDP] REFUSED: requires exact v02.28 (or explicit coherent VM-on), "
-		        "Coherent Memory, guest VM off (256 MiB) or Coherent VM-on (128/256/512 MiB)\n");
+		        "Coherent Memory, guest VM off (256 MiB) or Coherent VM-on (128/256/512/768 MiB)\n");
 		exit(78);
 	}
 	if (!MachineProfileIsNewWorld()) {
@@ -1998,7 +1998,7 @@ static void ns_architecture_finalize(void)
 		    !MachineFrontierGate("NS_M18_TRAMPOLINE") ||
 		    !MachineFrontierGate("NS_M18_NK_SUPERVISOR") ||
 		    !ns_wp3_auto_arm_edp_one_page(MachineEnvFlag("NS_M18_EDP_REDIRECT"))) {
-			fprintf(stderr, "[WP3-EDP] REFUSED: Coherent VM-on auto-arm requires base-zero 128/256/512 MiB "
+			fprintf(stderr, "[WP3-EDP] REFUSED: Coherent VM-on auto-arm requires base-zero 128/256/512/768 MiB "
 			        "with real Trampoline/NK entry and no legacy EDP redirect\n");
 			exit(78);
 		}
@@ -6799,6 +6799,90 @@ void NsCursorObserversSample(void)
 		                      (int)(int16_t)(raw_mouse >> 16));
 }
 
+/*
+ * Clean-room Phase 2 Guest Tools CursorDeviceMoveTo pointer suppression & poll bridge.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * GPL-2.0-or-later):
+ *   - guest/tools-classic/agent.c (agent_pointer, agent_init, L777-816): 60 Hz
+ *     CursorDeviceMoveTo placement querying host coordinates
+ *   - src/devices.c & src/input.c: 100 ms suppression of USB relative deltas
+ *     while direct placement is active, CrsrState/CrsrCouple visibility bypass,
+ *     and button-edge gating on guest cursor arrival.
+ * Implemented independently over SheepStation's UsbHostMouseRoute / OHCI
+ * region lock and OP_DEBUG_STR (0xfe67).
+ */
+static bool usb_host_mouse_guest_cursor_visible(void)
+{
+	const uint32_t st_word = ns_m18_bootstate_read32(0x08d0u);
+	const uint32_t cn_word = ns_m18_bootstate_read32(0x08ccu);
+	return usb_ptr_conv_guest_cursor_visible(st_word, cn_word);
+}
+
+static bool usb_host_mouse_cdm_active_locked(const UsbHostMouseRoute *r,
+                                             uint64_t now_ns)
+{
+	if (!usb_mouse_selected || !r || r->relative || !r->absolute_valid)
+		return false;
+	if (!usb_ptr_conv_cdm_window_active(&usb_hid_mouse.conv, now_ns))
+		return false;
+	return usb_host_mouse_guest_cursor_visible();
+}
+
+struct UsbGuestPointerPoll {
+	uint32_t active;
+	int32_t x;
+	int32_t y;
+};
+
+static void usb_host_mouse_guest_poll_locked(void *opaque)
+{
+	UsbGuestPointerPoll *out = (UsbGuestPointerPoll *)opaque;
+	out->active = 0;
+	out->x = 0;
+	out->y = 0;
+
+	UsbHostMouseRoute *r = &usb_host_mouse_route;
+	if (!usb_mouse_selected || r->relative || !r->absolute_valid ||
+	    !usb_host_mouse_guest_cursor_visible()) {
+		usb_ptr_conv_clear_cdm_placed(&usb_hid_mouse.conv);
+		return;
+	}
+
+	const int live_x = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_x : r->absolute_x;
+	const int live_y = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_y : r->absolute_y;
+	int target_x = live_x;
+	int target_y = live_y;
+	usb_ptr_conv_active_target(&usb_hid_mouse.conv, live_x, live_y,
+	                           &target_x, &target_y);
+
+	usb_ptr_conv_note_cdm_placed(&usb_hid_mouse.conv, usb_ptr_conv_now_ns());
+	if (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)
+		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+
+	out->active = 1;
+	out->x = (int32_t)target_x;
+	out->y = (int32_t)target_y;
+}
+
+bool ns_usb_pointer_guest_poll(uint32_t *out_active, int32_t *out_x, int32_t *out_y)
+{
+	UsbGuestPointerPoll poll = { 0, 0, 0 };
+	if (!MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_mouse_guest_poll_locked, &poll)) {
+		if (out_active) *out_active = 0;
+		if (out_x) *out_x = 0;
+		if (out_y) *out_y = 0;
+		return false;
+	}
+	if (out_active) *out_active = poll.active;
+	if (out_x) *out_x = poll.x;
+	if (out_y) *out_y = poll.y;
+	return true;
+}
+
 static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 {
 	ns_m18_cursor_lowmem_sample();
@@ -6829,11 +6913,16 @@ static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 	r->guest_x = guest_x;
 	r->guest_y = guest_y;
 	r->guest_valid = true;
-	usb_hid_mouse_replace_motion(&usb_hid_mouse,
-	                             usb_hid_mouse_absolute_correction(
-	                                 r->absolute_x - guest_x),
-	                             usb_hid_mouse_absolute_correction(
-	                                 r->absolute_y - guest_y));
+	if (usb_host_mouse_cdm_active_locked(r, usb_ptr_conv_now_ns())) {
+		if (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)
+			usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+	} else {
+		usb_hid_mouse_replace_motion(&usb_hid_mouse,
+		                             usb_hid_mouse_absolute_correction(
+		                                 r->absolute_x - guest_x),
+		                             usb_hid_mouse_absolute_correction(
+		                                 r->absolute_y - guest_y));
+	}
 	if (usb_hid_mouse.pointer_trace)
 		ns_pointer_trace_sample(usb_hid_mouse.pointer_trace, true, guest_x, guest_y,
 			usb_hid_mouse.dx, usb_hid_mouse.dy, (uint16_t)UsbOhciFrameNumber(&usb_ohci));
@@ -6894,9 +6983,10 @@ static void usb_host_mouse_locked(void *opaque)
 					uint8_t btn = 0;
 					bool emit_btn = false, emit_mot = false, keep_awake = false;
 					int dx = 0, dy = 0;
-					usb_ptr_conv_step(&usb_hid_mouse.conv, true, r->guest_x, r->guest_y,
-					                  target_x, target_y, now_ns,
-					                  &dx, &dy, &emit_mot, &btn, &emit_btn, &keep_awake);
+					const bool cdm_active = usb_host_mouse_cdm_active_locked(r, now_ns);
+					usb_ptr_conv_step_ex(&usb_hid_mouse.conv, true, r->guest_x, r->guest_y,
+					                     target_x, target_y, cdm_active, now_ns,
+					                     &dx, &dy, &emit_mot, &btn, &emit_btn, &keep_awake);
 					if (emit_btn) {
 						usb_hid_mouse_buttons(&usb_hid_mouse, btn);
 						if (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)
@@ -6972,12 +7062,14 @@ static void usb_host_mouse_locked(void *opaque)
 		}
 		/* Low memory is unavailable only before the guest view exists. Retain
 		 * the historical host-delta fallback for that unobservable interval. */
-		const int dx = c->x - prior_x;
-		const int dy = c->y - prior_y;
-		if (dx || dy) {
-			usb_hid_mouse_motion(&usb_hid_mouse, dx, dy);
-			newworld_machine.WakeUSBFrameTimerLocked();
-			r->motion_events++;
+		if (!usb_host_mouse_cdm_active_locked(r, usb_ptr_conv_now_ns())) {
+			const int dx = c->x - prior_x;
+			const int dy = c->y - prior_y;
+			if (dx || dy) {
+				usb_hid_mouse_motion(&usb_hid_mouse, dx, dy);
+				newworld_machine.WakeUSBFrameTimerLocked();
+				r->motion_events++;
+			}
 		}
 		return;
 	}
@@ -16741,6 +16833,14 @@ static int gmac_memory(void *opaque, uint32_t physical_addr,
 	return 0;
 }
 
+static void nw_ata_dma_kick(void *);
+static std::atomic<uint64_t> g_atapi_pacing_pending_deadline{0};
+
+static uint64_t nw_atapi_pacing_clock(void *)
+{
+	return VirtClockNowNS(&g_virt_clock);
+}
+
 static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
                                uint32_t guest_addr, uint32_t request,
                                int is_last, uint32_t *residual)
@@ -16794,6 +16894,30 @@ static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
 			}
 			if (rc != ATA_DMA_NOT_READY)
 				return -1;
+			const uint64_t deadline = AtapiPacingDeadlineNs(&dev->atapi);
+			if (deadline != 0 && g_event_sched) {
+				uint64_t prev = g_atapi_pacing_pending_deadline.load(std::memory_order_acquire);
+				if (prev != deadline &&
+				    g_atapi_pacing_pending_deadline.compare_exchange_strong(
+				        prev, deadline, std::memory_order_acq_rel)) {
+					g_event_sched->schedule_at(deadline, 0, [dev, deadline]() {
+						struct WakeCtx { AtaDevice *d; uint64_t fired_deadline; } ctx = { dev, deadline };
+						MMIOBusWithRegion(DBDMA_ATA_CORE99_BASE, [](void *p) {
+							MMIOBusWithRegion(ATA_CORE99_BASE, [](void *q) {
+								WakeCtx *wc = (WakeCtx *)q;
+								uint64_t expected = wc->fired_deadline;
+								g_atapi_pacing_pending_deadline.compare_exchange_strong(
+								    expected, 0, std::memory_order_acq_rel);
+								if (AtapiServicePacing(&wc->d->atapi))
+									nw_ata_dma_kick(NULL);
+							}, p);
+						}, &ctx);
+					}, true);
+				}
+				return DBDMA_XFER_NOT_READY;
+			}
+			if (AtaAtapiDmaActive(dev))
+				return DBDMA_XFER_NOT_READY;
 		} else if (ata_disk_dma_on) {
 			uint32_t moved = 0;
 			(void)(output ? AtaDiskDmaWrite(dev, NULL, 0, &moved)
@@ -17479,14 +17603,15 @@ static void usb_host_mouse_converge_locked(UsbHostMouseRoute *r)
 	const int live_y = usb_hid_mouse.conv.live_target_valid
 		? usb_hid_mouse.conv.live_target_y : r->absolute_y;
 	const uint64_t now_ns = usb_ptr_conv_now_ns();
+	const bool cdm_active = usb_host_mouse_cdm_active_locked(r, now_ns);
 	int dx = 0, dy = 0;
 	uint8_t buttons = 0;
 	bool emit_motion = false, emit_buttons = false, keep_awake = false;
-	usb_ptr_conv_step(&usb_hid_mouse.conv,
-	                  r->guest_valid, r->guest_x, r->guest_y,
-	                  live_x, live_y, now_ns,
-	                  &dx, &dy, &emit_motion,
-	                  &buttons, &emit_buttons, &keep_awake);
+	usb_ptr_conv_step_ex(&usb_hid_mouse.conv,
+	                     r->guest_valid, r->guest_x, r->guest_y,
+	                     live_x, live_y, cdm_active, now_ns,
+	                     &dx, &dy, &emit_motion,
+	                     &buttons, &emit_buttons, &keep_awake);
 	usb_ptr_conv_active_target(&usb_hid_mouse.conv, live_x, live_y,
 	                           &r->absolute_x, &r->absolute_y);
 	if (emit_buttons) {
@@ -17500,7 +17625,7 @@ static void usb_host_mouse_converge_locked(UsbHostMouseRoute *r)
 	if (emit_motion && !emit_buttons && !btn_pending) {
 		if (usb_hid_mouse.dx != dx || usb_hid_mouse.dy != dy)
 			usb_hid_mouse_replace_motion(&usb_hid_mouse, dx, dy);
-	} else if ((emit_buttons || btn_pending || r->guest_valid) &&
+	} else if ((emit_buttons || btn_pending || r->guest_valid || cdm_active) &&
 	           (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)) {
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
 	}
@@ -17896,6 +18021,8 @@ static void ns_newworld_configure_storage(bool shared_atapi_requested,
 		config.ata_dma_kick = nw_ata_dma_kick;
 		config.dbdma_irq = nw_ata_dbdma_irq;
 	}
+	config.atapi_pacing_clock = nw_atapi_pacing_clock;
+	config.atapi_pacing_clock_opaque = NULL;
 	config.dbdma_memory = ata_dbdma_memory;
 	config.dbdma_transfer = ata_dbdma_transfer;
 	config.dbdma_transfer_opaque = &ata;
@@ -20676,13 +20803,18 @@ int main(int argc, char **argv)
 #endif
 	
 	// Create area for Mac RAM
-	RAMSize = PrefsFindInt32("ramsize");
-	if (RAMSize <= 1000) {
-		RAMSize *= 1024 * 1024;
-	}
-	if (RAMSize < 16 * 1024 * 1024) {
-		WarningAlert(GetString(STR_SMALL_RAM_WARN));
-		RAMSize = 16 * 1024 * 1024;
+	/*
+	 * Behavioral oracle only (zero code imported): Ptolemy v1.0-gold
+	 * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+	 * product/InstallCore.swift:1190-1195) confirms retail Mac OS 9.2.2 runs
+	 * >= 1024 MB and disables guest Virtual Memory at >= 1 GB.
+	 */
+	{
+		bool small_ram_clamped = false;
+		RAMSize = SheepShaverParseRamSizePref(PrefsFindInt32("ramsize"), &small_ram_clamped);
+		if (small_ram_clamped) {
+			WarningAlert(GetString(STR_SMALL_RAM_WARN));
+		}
 	}
 	memory_mapped_from_zero = false;
 	ram_rom_areas_contiguous = false;

@@ -1,4 +1,13 @@
 /* Exact v02.28 cold-boot allocation model. No guest memory or host I/O. */
+/*
+ * Mac OS 9.2.2 >512 MB RAM capacity qualification (768 / 1024 MB).
+ * Behavioral oracle only (zero code imported): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * product/InstallCore.swift:1190-1195) confirms retail Mac OS 9.2.2 runs up to
+ * 1024+ MB and disables guest Virtual Memory automatically at >= 1 GB. Bank
+ * topology and layout admission here remain independently captured from
+ * SheepStation's v02.28 ROM.
+ */
 #ifndef NEWWORLD_NK_LAYOUT_H
 #define NEWWORLD_NK_LAYOUT_H
 
@@ -169,11 +178,13 @@ static inline NewWorldNkLayout NewWorldV0228KernelLayoutFor(uint32_t capacity,
 }
 
 // Captured default v02.28 Trampoline topology: 256/512 MiB (2026-11-16),
-// 64/128 MiB (2026-11-17 producer-only captures). This shared bank construction
-// admits source-grounded layout calculations; it is not a guest-health verdict.
-// This is a bounded constructor, not an assertion that all staging options or
-// future capacities produce these banks. The general model above accepts an
-// explicitly supplied table; new product sizes still require producer capture.
+// 64/128 MiB (2026-11-17 producer-only captures), and 768/1024 MiB
+// (2026-12-17 NS_NW_RAM_PRODUCER_ONLY=1 captures + live v02.28 boot verdicts).
+// This shared bank construction admits source-grounded layout calculations;
+// it is not a guest-health verdict. This is a bounded constructor, not an
+// assertion that all staging options or future capacities produce these banks.
+// The general model above accepts an explicitly supplied table; new product
+// sizes still require producer capture (and >= 1280 MiB collides with ROM_BASE).
 static inline NewWorldNkLayout NewWorldV0228QualifiedKernelLayoutFor(uint32_t capacity)
 {
 	if (!NewWorldRamQualifiedCapacity(capacity))

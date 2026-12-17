@@ -59,6 +59,7 @@ wizard_icon(205 guest-system-report guest_system_report)
 wizard_icon(206 system-preset system_preset)
 wizard_icon(207 get-classic-software get_classic_software)
 wizard_icon(208 sheepstation-settings sheepstation_settings)
+wizard_icon(212 sheepstation-dock sheepstation_dock)
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wizard_icons.inc" CONTENT "${wizard_map}")
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wizard_icons.r" CONTENT "${wizard_icons}")
 
@@ -106,6 +107,15 @@ add_guest_tool(SetupWebcam
     setup_webcam.r)
 target_link_libraries(SetupWebcam InterfaceLib)
 
+add_guest_tool(SetupPointer
+    setup_pointer.c
+    setup_pointer.r)
+target_link_libraries(SetupPointer InterfaceLib)
+
 add_guest_tool(TestbenchReport
     testbench_report.c
     testbench_report.r)
+
+add_guest_tool(SheepStationDock
+    sheepstation_dock.c
+    sheepstation_dock.r)

@@ -51,7 +51,18 @@ guest-tools-launcher:
 	     && /Retro68-build/toolchain/bin/m68k-apple-macos-objcopy -O binary /out/webcam_init.elf /out/webcam_init.code.bin \
 	     && /Retro68-build/toolchain/bin/powerpc-apple-macos-gcc -Os -Wall -Wextra -Werror -nostartfiles -nodefaultlibs -Wl,-e,webcam_vdig_init_main /src/webcam-vdig/webcam_vdig_ppc.c -lInterfaceLib -o /out/webcam_vdig.xcoff \
 	     && /Retro68-build/toolchain/bin/MakePEF /out/webcam_vdig.xcoff -o /out/webcam_vdig.pef \
-	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/webcam-vdig/webcam_init.r -o /out/WebcamExtension.bin -t INIT -c NSGT)'
+	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/webcam-vdig/webcam_init.r -o /out/WebcamExtension.bin -t INIT -c NSGT) \
+	     && /Retro68-build/toolchain/bin/m68k-apple-macos-gcc -Os -m68020 -mpcrel -fno-builtin -ffreestanding -Wall -Wextra -Werror -c /src/pointer-init/pointer_init.c -o /out/pointer_init.o \
+	     && /Retro68-build/toolchain/bin/m68k-apple-macos-ld -T /src/pointer-init/pointer_init.ld /out/pointer_init.o -o /out/pointer_init.elf \
+	     && test -z "$$(/Retro68-build/toolchain/bin/m68k-apple-macos-readelf -r /out/pointer_init.elf | grep -E "R_68K_")" \
+	     && /Retro68-build/toolchain/bin/m68k-apple-macos-objcopy -O binary /out/pointer_init.elf /out/pointer_init.code.bin \
+	     && /Retro68-build/toolchain/bin/powerpc-apple-macos-gcc -Os -Wall -Wextra -Werror -nostartfiles -nodefaultlibs -Wl,-e,pointer_patch_main /src/pointer-init/pointer_ppc.c -lInterfaceLib -o /out/pointer_patch.xcoff \
+	     && /Retro68-build/toolchain/bin/MakePEF /out/pointer_patch.xcoff -o /out/pointer_patch.pef \
+	     && (cd /out && /Retro68-build/toolchain/bin/Rez -I /Retro68-build/toolchain/m68k-apple-macos/RIncludes -I /out /src/pointer-init/pointer_init.r -o /out/PointerExtension.bin -t INIT -c NSGT)'
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupGuestTools.bin"
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SheepStationDock.bin"
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/SetupPointer.bin"
+	test -f "$(GUEST_TOOLS_LAUNCHER_DIR)/PointerExtension.bin"
 	shasum -a 256 "$(GUEST_TOOLS_LAUNCHER_DIR)"/*.bin
 GUEST_TESTBENCH_DIR ?= build/guest-testbench
 guest-testbench:

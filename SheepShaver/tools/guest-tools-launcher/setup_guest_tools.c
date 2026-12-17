@@ -7,10 +7,25 @@
  * if empty/missing, never hiding any item). Shows native selection and review pages,
  * then runs each selected item in order ("run" waits cooperatively; "interactive"
  * yields and prompts Next / Skip / Stop Wizard) and concludes with per-tool results.
+ *
+ * WC-3a atomic update mechanics & diagnostics (Tier 2 clean-room, zero code copied):
+ * Behavioral/contract inspiration: Ptolemy v1.0-gold (dadanobel/ptolemy,
+ * commit 0f2112f4686204bd01d5a381d0adaee706b013ab, GPL-2.0-or-later),
+ * product/InstallCore.swift (classicVersion, installClassicATI, toolsDigest,
+ * L814-836, 1367-1387). Implemented independently against SheepStation's
+ * Mac OS 9 Toolbox Setup Guest Tools wizard:
+ *   - Publishes the versioned installed receipt LAST after FlushVol for atomic
+ *     retry safety on partial failure.
+ *   - Checks localized Extensions (Disabled) via Folder Manager ('extD') plus
+ *     localized suffix matching before overwriting disabled extensions, and
+ *     surfaces read-only ATI disabled-extension advisories.
+ *   - Records deterministic tools_digest from Guest Tools Index for upgrade detection.
+ *   - Advises when System Folder:Preferences:Display Preferences may be stale.
  */
 #include "guest_tools_common.h"
 #include <stdio.h>
 
+#ifndef SETUP_GUEST_TOOLS_HOST_TEST
 typedef SInt32 OSStatus;
 typedef UInt16 ThemeBrush;
 typedef UInt16 ThemeFontID;
@@ -36,6 +51,9 @@ extern pascal OSErr SetControlData(ControlHandle inControl, ControlPartCode inPa
 extern pascal OSErr ActivateControl(ControlHandle inControl);
 extern pascal OSErr DeactivateControl(ControlHandle inControl);
 extern pascal OSStatus UseThemeFont(ThemeFontID inFontID, ScriptCode inScript);
+#else
+typedef void *ControlHandle;
+#endif
 
 enum {
     kMaxWizardItems = 16,
@@ -76,9 +94,23 @@ typedef struct {
 
 typedef struct {
     long disc_version;
+    char tools_digest[80];
     int count;
     WizardItem items[kMaxWizardItems];
 } WizardManifest;
+
+typedef struct {
+    Boolean present;
+    long disc_version;
+    char tools_digest[80];
+    char display_sig[64];
+} ToolsReceipt;
+
+enum {
+    kUpgradeNone = 0,
+    kUpgradeUpToDate = 1,
+    kUpgradeAvailable = 2
+};
 
 static void copy_cstr(char *dst, size_t cap, const char *src)
 {
@@ -158,11 +190,29 @@ static Boolean parse_item_line(char *line, WizardItem *item)
     return true;
 }
 
+static Boolean is_valid_digest_token(const char *s)
+{
+    size_t n;
+    if (s == NULL || *s == '\0') return false;
+    n = strlen(s);
+    if (n >= 80) return false;
+    if (strcmp(s, "-") == 0) return true;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        Boolean ok = (c >= '0' && c <= '9') ||
+                     (c >= 'a' && c <= 'f') ||
+                     (c >= 'A' && c <= 'F');
+        if (!ok) return false;
+    }
+    return true;
+}
+
 static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
 {
     size_t pos = 0;
     Boolean saw_header = false;
     Boolean saw_version = false;
+    Boolean saw_digest = false;
 
     memset(out, 0, sizeof *out);
     if (len == 0 || memchr(buf, '\0', len) != NULL) return false;
@@ -194,6 +244,15 @@ static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
             saw_version = true;
             continue;
         }
+        if (!saw_digest && out->count == 0 && strncmp(line, "TOOLS_DIGEST=", 13) == 0) {
+            const char *dig = line + 13;
+            if (!is_valid_digest_token(dig) || strcmp(dig, "-") == 0) {
+                return false;
+            }
+            copy_cstr(out->tools_digest, sizeof out->tools_digest, dig);
+            saw_digest = true;
+            continue;
+        }
         if (out->count >= kMaxWizardItems) {
             /* Never offer to run a silently truncated setup plan. */
             return false;
@@ -206,6 +265,154 @@ static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
 
     return saw_header && saw_version && out->count > 0;
 }
+
+static size_t format_tools_receipt(char *buf, size_t cap, long disc_version,
+                                   const char *tools_digest, const char *display_sig)
+{
+    const char *dig = (tools_digest && tools_digest[0] != '\0') ? tools_digest : "-";
+    const char *sig = (display_sig && display_sig[0] != '\0') ? display_sig : "-";
+    int n;
+
+    if (buf == NULL || cap == 0 || disc_version < 1) return 0;
+    n = snprintf(buf, cap,
+                 "SHEEPSTATION-TOOLS-RECEIPT/1\rDISC_VERSION=%ld\rTOOLS_DIGEST=%s\rDISPLAY_SIG=%s\r",
+                 disc_version, dig, sig);
+    if (n < 0 || (size_t)n >= cap) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)n;
+}
+
+static Boolean parse_tools_receipt(char *buf, size_t len, ToolsReceipt *out)
+{
+    size_t pos = 0;
+    Boolean saw_header = false;
+    Boolean saw_version = false;
+
+    memset(out, 0, sizeof *out);
+    if (len == 0 || memchr(buf, '\0', len) != NULL) return false;
+
+    while (pos < len) {
+        size_t start;
+        size_t end;
+        char *line;
+
+        while (pos < len && (buf[pos] == '\r' || buf[pos] == '\n')) pos++;
+        if (pos >= len) break;
+        start = pos;
+        while (pos < len && buf[pos] != '\r' && buf[pos] != '\n') pos++;
+        end = pos;
+        buf[end] = '\0';
+        line = buf + start;
+        if (pos < len) pos++;
+
+        if (!saw_header) {
+            if (strcmp(line, "SHEEPSTATION-TOOLS-RECEIPT/1") != 0) return false;
+            saw_header = true;
+            continue;
+        }
+        if (strncmp(line, "DISC_VERSION=", 13) == 0) {
+            if (!parse_positive_int(line + 13, 1, &out->disc_version)) return false;
+            saw_version = true;
+        } else if (strncmp(line, "TOOLS_DIGEST=", 13) == 0) {
+            if (!is_valid_digest_token(line + 13)) return false;
+            if (strcmp(line + 13, "-") != 0) {
+                copy_cstr(out->tools_digest, sizeof out->tools_digest, line + 13);
+            }
+        } else if (strncmp(line, "DISPLAY_SIG=", 12) == 0) {
+            if (strlen(line + 12) >= sizeof out->display_sig) return false;
+            if (strcmp(line + 12, "-") != 0) {
+                copy_cstr(out->display_sig, sizeof out->display_sig, line + 12);
+            }
+        }
+    }
+
+    out->present = saw_header && saw_version;
+    return out->present;
+}
+
+static int tools_upgrade_status(const WizardManifest *m, const ToolsReceipt *rcpt)
+{
+    if (!rcpt || !rcpt->present) return kUpgradeNone;
+    if (rcpt->disc_version != m->disc_version) return kUpgradeAvailable;
+    if (m->tools_digest[0] != '\0') {
+        if (rcpt->tools_digest[0] == '\0' || strcmp(rcpt->tools_digest, m->tools_digest) != 0) {
+            return kUpgradeAvailable;
+        }
+    }
+    return kUpgradeUpToDate;
+}
+
+static Boolean ascii_contains_ci(const char *haystack, const char *needle)
+{
+    size_t hlen, nlen, i, j;
+    if (haystack == NULL || needle == NULL) return false;
+    hlen = strlen(haystack);
+    nlen = strlen(needle);
+    if (nlen == 0 || nlen > hlen) return false;
+    for (i = 0; i <= hlen - nlen; i++) {
+        Boolean match = true;
+        for (j = 0; j < nlen; j++) {
+            unsigned char a = (unsigned char)haystack[i + j];
+            unsigned char b = (unsigned char)needle[j];
+            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+            if (a != b) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+/* Match localized Mac OS 9 disabled-extensions folder names when Folder Manager ('extD')
+ * fallback scanning is needed (never assumes English-only). */
+static Boolean is_localized_disabled_folder_name(const char *name)
+{
+    static const char *const kDisabledTags[] = {
+        "(Disabled)",
+        "(disabled)",
+        "(Deaktiv",
+        "(Disattiv",
+        "(Desactiv",
+        "(Uit",
+        "(\x8e\x67\x97\x70\x92\xe2\x8e\x7e", /* MacJapanese partial disabled suffix */
+        "\x81\x69\x8e\x67\x97\x70\x92\xe2\x8e\x7e\x81\x6a" /* MacJapanese fullwidth disabled suffix */
+    };
+    static const char *const kExtPrefixes[] = {
+        "Extensions",
+        "Extensi",
+        "Systemerweiterungen",
+        "Estensioni",
+        "Extensies",
+        "Till\x8agg", /* Swedish MacRoman "Tillagg" */
+        "\x8b\x40\x94\x5c\x8a\x67\x92\xa3" /* MacJapanese Extensions folder name */
+    };
+    size_t i;
+    Boolean has_ext = false;
+    if (name == NULL || name[0] == '\0') return false;
+    for (i = 0; i < sizeof(kExtPrefixes) / sizeof(kExtPrefixes[0]); i++) {
+        if (ascii_contains_ci(name, kExtPrefixes[i])) {
+            has_ext = true;
+            break;
+        }
+    }
+    if (!has_ext) return false;
+    if (ascii_contains_ci(name, "d\x8esactiv") || ascii_contains_ci(name, "desactiv")) {
+        return true;
+    }
+    for (i = 0; i < sizeof(kDisabledTags) / sizeof(kDisabledTags[0]); i++) {
+        if (strstr(name, kDisabledTags[i]) != NULL || ascii_contains_ci(name, kDisabledTags[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+#ifndef SETUP_GUEST_TOOLS_HOST_TEST
 
 static OSErr get_self_parent(short *out_vref, long *out_par_id, Boolean *first_start)
 {
@@ -324,7 +531,7 @@ static void tool_icon(const WizardItem *item, short x, short y)
 {
     static const struct { const char *name; short resource; } ids[] = {
 #include "wizard_icons.inc"
-        {"sheepstation-printer", 209}, {"hibernate", 210}, {"webcam", 211}
+        {"sheepstation-printer", 209}, {"hibernate", 210}, {"webcam", 211}, {"pointer", 213}
     };
     Rect r = {y, x, y+16, x+16};
     for (unsigned i = 0; i < sizeof ids / sizeof ids[0]; i++) {
@@ -395,7 +602,8 @@ static void draw_setup(const SetupView *v)
             caption(87, top, 285, 17, item->name, true);
             caption(383, top+2, 154, 15, item->ca_not_ready ? "Certificate not ready" :
                     item->mode == kModeInteractive ? "Follow the prompts" :
-                    (!strcmp(item->id, "hibernate") || !strcmp(item->id, "webcam")) ?
+                    (!strcmp(item->id, "hibernate") || !strcmp(item->id, "webcam") ||
+                     !strcmp(item->id, "pointer")) ?
                     "May require restart" : "", false);
         }
         /* TextEdit erases its text boxes, including adjacent focus edges. */
@@ -875,12 +1083,257 @@ static SInt16 prompt_interactive_step(const char *item_name)
     return item;
 }
 
+#define TOOLS_RECEIPT_FILENAME_PSTR "\pSheepStation Tools Receipt"
+#define TOOLS_RECEIPT_TMP_PSTR "\pSheepStation Tools Receipt.tmp"
+
+enum {
+    kGtOnSystemDisk = -32768,
+    kGtDontCreateFolder = false,
+    kGtCreateFolder = true,
+    kGtDirectoryAttr = 0x10
+};
+
+typedef struct {
+    short vref;
+    long dir_id;
+    Boolean valid;
+} GtFolderLoc;
+
+static Boolean find_extensions_disabled_folder(GtFolderLoc *out)
+{
+    short vref = 0;
+    long dir_id = 0;
+    short sys_vref = 0;
+    long sys_dir = 0;
+    short idx;
+
+    memset(out, 0, sizeof *out);
+    if (FindFolder(kGtOnSystemDisk, 'extD', kGtDontCreateFolder, &vref, &dir_id) == noErr) {
+        out->vref = vref;
+        out->dir_id = dir_id;
+        out->valid = true;
+        return true;
+    }
+    if (FindFolder(kGtOnSystemDisk, kSystemFolderType, kGtDontCreateFolder,
+                   &sys_vref, &sys_dir) != noErr) {
+        return false;
+    }
+    for (idx = 1;; idx++) {
+        CInfoPBRec cpb;
+        Str255 name;
+        char cname[64];
+        memset(&cpb, 0, sizeof cpb);
+        name[0] = 0;
+        cpb.dirInfo.ioVRefNum = sys_vref;
+        cpb.dirInfo.ioDrDirID = sys_dir;
+        cpb.dirInfo.ioNamePtr = name;
+        cpb.dirInfo.ioFDirIndex = idx;
+        if (PBGetCatInfoSync(&cpb) != noErr) break;
+        if ((cpb.dirInfo.ioFlAttrib & kGtDirectoryAttr) == 0) continue;
+        gt_pstr_to_cstr(name, cname, sizeof cname);
+        if (is_localized_disabled_folder_name(cname)) {
+            out->vref = sys_vref;
+            out->dir_id = cpb.dirInfo.ioDrDirID;
+            out->valid = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+static Boolean file_in_folder(const GtFolderLoc *loc, ConstStr255Param name)
+{
+    FSSpec spec;
+    FInfo info;
+    if (!loc || !loc->valid) return false;
+    return FSMakeFSSpec(loc->vref, loc->dir_id, name, &spec) == noErr &&
+           FSpGetFInfo(&spec, &info) == noErr;
+}
+
+static Boolean ati_disabled_in_folder(const GtFolderLoc *ext_disabled)
+{
+    short idx;
+    if (!ext_disabled || !ext_disabled->valid) return false;
+    if (file_in_folder(ext_disabled, "\pATI Graphics Accelerator")) return true;
+    for (idx = 1;; idx++) {
+        CInfoPBRec cpb;
+        Str255 name;
+        memset(&cpb, 0, sizeof cpb);
+        name[0] = 0;
+        cpb.hFileInfo.ioVRefNum = ext_disabled->vref;
+        cpb.hFileInfo.ioDirID = ext_disabled->dir_id;
+        cpb.hFileInfo.ioNamePtr = name;
+        cpb.hFileInfo.ioFDirIndex = idx;
+        if (PBGetCatInfoSync(&cpb) != noErr) break;
+        if ((cpb.hFileInfo.ioFlAttrib & kGtDirectoryAttr) != 0) continue;
+        if (cpb.hFileInfo.ioFlFndrInfo.fdType == 'INIT' &&
+            cpb.hFileInfo.ioFlFndrInfo.fdCreator == 'ATI ') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void compute_display_sig(char *out, size_t cap)
+{
+    GDHandle gd = GetDeviceList();
+    GDHandle main_gd = GetMainDevice();
+    int monitors = 0;
+    long w = 0;
+    long h = 0;
+    short depth = 0;
+
+    while (gd != NULL) {
+        monitors++;
+        gd = GetNextDevice(gd);
+    }
+    if (main_gd != NULL && *main_gd != NULL) {
+        Rect r = (*main_gd)->gdRect;
+        w = (long)(r.right - r.left);
+        h = (long)(r.bottom - r.top);
+        if ((*main_gd)->gdPMap != NULL && *((*main_gd)->gdPMap) != NULL) {
+            depth = (*((*main_gd)->gdPMap))->pixelSize;
+        }
+    }
+    snprintf(out, cap, "%ldx%ld@%d#%d", w, h, (int)depth, monitors);
+}
+
+static Boolean display_preferences_exists(void)
+{
+    short pref_vref = 0;
+    long pref_dir = 0;
+    FSSpec spec;
+    FInfo info;
+    if (FindFolder(kGtOnSystemDisk, kPreferencesFolderType, kGtDontCreateFolder,
+                   &pref_vref, &pref_dir) != noErr) {
+        return false;
+    }
+    return FSMakeFSSpec(pref_vref, pref_dir, "\pDisplay Preferences", &spec) == noErr &&
+           FSpGetFInfo(&spec, &info) == noErr;
+}
+
+static void read_tools_receipt(ToolsReceipt *out)
+{
+    short pref_vref = 0;
+    long pref_dir = 0;
+    FSSpec spec;
+    char buf[512];
+    size_t len = 0;
+
+    memset(out, 0, sizeof *out);
+    if (FindFolder(kGtOnSystemDisk, kPreferencesFolderType, kGtDontCreateFolder,
+                   &pref_vref, &pref_dir) != noErr) {
+        return;
+    }
+    if (FSMakeFSSpec(pref_vref, pref_dir, TOOLS_RECEIPT_FILENAME_PSTR, &spec) != noErr) {
+        return;
+    }
+    if (gt_read_file_text(&spec, buf, sizeof buf, &len) == noErr && len < sizeof buf) {
+        if (!parse_tools_receipt(buf, len, out)) {
+            memset(out, 0, sizeof *out);
+        }
+    }
+}
+
+static OSErr publish_tools_receipt_atomic(long disc_version, const char *tools_digest,
+                                          const char *display_sig)
+{
+    short sys_vref = 0;
+    long sys_dir = 0;
+    short pref_vref = 0;
+    long pref_dir = 0;
+    FSSpec tmp_spec, dst_spec;
+    char payload[512];
+    size_t plen;
+    short ref = 0;
+    long count;
+    OSErr err;
+
+    plen = format_tools_receipt(payload, sizeof payload, disc_version, tools_digest, display_sig);
+    if (plen == 0) return paramErr;
+
+    if (FindFolder(kGtOnSystemDisk, kSystemFolderType, kGtDontCreateFolder,
+                   &sys_vref, &sys_dir) == noErr) {
+        (void)FlushVol(NULL, sys_vref);
+    }
+
+    err = FindFolder(kGtOnSystemDisk, kPreferencesFolderType, kGtCreateFolder,
+                     &pref_vref, &pref_dir);
+    if (err != noErr) return err;
+
+    err = FSMakeFSSpec(pref_vref, pref_dir, TOOLS_RECEIPT_TMP_PSTR, &tmp_spec);
+    if (err == noErr) (void)FSpDelete(&tmp_spec);
+    else if (err != fnfErr) return err;
+
+    err = FSpCreate(&tmp_spec, 'ttxt', 'TEXT', smSystemScript);
+    if (err != noErr) return err;
+
+    err = FSpOpenDF(&tmp_spec, fsWrPerm, &ref);
+    if (err == noErr) {
+        count = (long)plen;
+        err = FSWrite(ref, &count, payload);
+        if (err == noErr && count != (long)plen) err = ioErr;
+        {
+            OSErr cerr = FSClose(ref);
+            if (err == noErr) err = cerr;
+        }
+    }
+    if (err != noErr) {
+        (void)FSpDelete(&tmp_spec);
+        return err;
+    }
+
+    err = FlushVol(NULL, pref_vref);
+    if (err != noErr) {
+        (void)FSpDelete(&tmp_spec);
+        return err;
+    }
+
+    err = FSMakeFSSpec(pref_vref, pref_dir, TOOLS_RECEIPT_FILENAME_PSTR, &dst_spec);
+    if (err == noErr) {
+        err = FSpDelete(&dst_spec);
+        if (err != noErr) {
+            (void)FSpDelete(&tmp_spec);
+            return err;
+        }
+    } else if (err != fnfErr) {
+        (void)FSpDelete(&tmp_spec);
+        return err;
+    }
+
+    err = FSpRename(&tmp_spec, TOOLS_RECEIPT_FILENAME_PSTR);
+    if (err != noErr) {
+        (void)FSpDelete(&tmp_spec);
+        return err;
+    }
+    return FlushVol(NULL, pref_vref);
+}
+
+static Boolean confirm_disabled_extension_override(const char *ext_name)
+{
+    char msg[128];
+    char expl[200];
+    Str255 msg_p, expl_p;
+    snprintf(msg, sizeof msg, "\"%s\" is currently disabled.", ext_name);
+    snprintf(expl, sizeof expl,
+             "\"%s\" is in your Extensions (Disabled) folder. Keep it disabled, or run its installer anyway?",
+             ext_name);
+    gt_cstr_to_pstr(msg, msg_p);
+    gt_cstr_to_pstr(expl, expl_p);
+    return !gt_confirm(msg_p, expl_p, "\pKeep Disabled", "\pRun Anyway");
+}
+
 int main(void)
 {
     FSSpec idx_spec;
     char idx_buf[8192];
     size_t idx_len = 0;
     WizardManifest manifest;
+    ToolsReceipt prior_receipt;
+    GtFolderLoc ext_disabled;
+    char cur_display_sig[64];
+    Boolean ati_disabled = false;
+    Boolean stale_display_prefs = false;
     short root_vref = 0;
     long root_dir = 0;
     Boolean stopped_early = false;
@@ -918,7 +1371,44 @@ int main(void)
         return 0;
     }
 
+    read_tools_receipt(&prior_receipt);
+    (void)find_extensions_disabled_folder(&ext_disabled);
+    ati_disabled = ati_disabled_in_folder(&ext_disabled);
+    compute_display_sig(cur_display_sig, sizeof cur_display_sig);
+    if (prior_receipt.present &&
+        prior_receipt.display_sig[0] != '\0' &&
+        strcmp(prior_receipt.display_sig, cur_display_sig) != 0 &&
+        display_preferences_exists()) {
+        stale_display_prefs = true;
+    }
+
     apply_applicability_hints(&manifest, root_vref, root_dir, first_start);
+
+    if (tools_upgrade_status(&manifest, &prior_receipt) == kUpgradeAvailable) {
+        char msg[128];
+        Str255 msg_p;
+        snprintf(msg, sizeof msg,
+                 "Guest Tools update available (v%ld -> v%ld).",
+                 prior_receipt.disc_version, manifest.disc_version);
+        gt_cstr_to_pstr(msg, msg_p);
+        gt_alert(kAlertNoteAlert, msg_p,
+                 "\pSelect the tools you want to update in Setup Guest Tools.");
+    }
+
+    if (stale_display_prefs) {
+        gt_alert(kAlertNoteAlert,
+                 "\pDisplay Preferences may be outdated.",
+                 "\pDisplay resolution or monitor count changed since the previous Guest Tools setup. "
+                 "If colors or monitor positions look misplaced, check Monitors or remove "
+                 "System Folder:Preferences:Display Preferences.");
+    }
+
+    if (ati_disabled) {
+        gt_alert(kAlertNoteAlert,
+                 "\pATI Graphics Accelerator is currently disabled.",
+                 "\pIt was found in your disabled extensions folder. Enable it in Extensions Manager "
+                 "if you want hardware 3D acceleration.");
+    }
 
     if (!run_setup(&manifest, false, false, false)) {
         return 0;
@@ -935,6 +1425,25 @@ int main(void)
         OSErr err;
 
         if (!item->checked) continue;
+
+        if (strcmp(item->id, "hibernate") == 0 &&
+            file_in_folder(&ext_disabled, "\pSheepStation Hibernate") &&
+            !confirm_disabled_extension_override("SheepStation Hibernate")) {
+            item->outcome = kOutcomeSkipped;
+            continue;
+        }
+        if (strcmp(item->id, "webcam") == 0 &&
+            file_in_folder(&ext_disabled, "\pSheepStation Webcam") &&
+            !confirm_disabled_extension_override("SheepStation Webcam")) {
+            item->outcome = kOutcomeSkipped;
+            continue;
+        }
+        if (strcmp(item->id, "pointer") == 0 &&
+            file_in_folder(&ext_disabled, "\pSheepStation Pointer") &&
+            !confirm_disabled_extension_override("SheepStation Pointer")) {
+            item->outcome = kOutcomeSkipped;
+            continue;
+        }
 
         err = launch_component_entry(root_vref, root_dir, item, &child_psn, &is_appl);
         if (err != noErr) {
@@ -984,13 +1493,32 @@ int main(void)
         }
     }
 
-    /* The host displays this as an installation receipt. A child exit alone
-     * proves nothing, and a removal needs a restart but no new receipt.
-     * Certificate and time zone tools report their own success separately. */
-    for (i = 0; i < manifest.count; i++) {
-        if (manifest.items[i].outcome == kInstalled && manifest.disc_version > 0) {
+    {
+        /* Atomic commit order: only publish the versioned receipt LAST after
+         * selected steps complete without failure and FlushVol succeeds.
+         * Also emit the host installation receipt only when at least one
+         * component reported kInstalled (removals still defer restart). */
+        Boolean installed_any = false;
+        Boolean ran_any = false;
+        Boolean had_failure = false;
+        for (i = 0; i < manifest.count; i++) {
+            if (manifest.items[i].outcome == kInstalled) installed_any = true;
+            if (manifest.items[i].outcome == kOutcomeRan ||
+                manifest.items[i].outcome == kInstalled) {
+                ran_any = true;
+            }
+            if (manifest.items[i].outcome == kOutcomeFailed ||
+                manifest.items[i].outcome == kChildError) {
+                had_failure = true;
+            }
+        }
+        if (ran_any && !had_failure && !stopped_early && manifest.disc_version > 0) {
+            (void)publish_tools_receipt_atomic(manifest.disc_version,
+                                               manifest.tools_digest,
+                                               cur_display_sig);
+        }
+        if (installed_any && manifest.disc_version > 0) {
             gt_emit_guest_tools_installed((unsigned long)manifest.disc_version, false, false);
-            break;
         }
     }
 
@@ -998,3 +1526,4 @@ int main(void)
     if (run_setup(&manifest, true, stopped_early, restart_pending)) request_finder_restart();
     return 0;
 }
+#endif /* !SETUP_GUEST_TOOLS_HOST_TEST */

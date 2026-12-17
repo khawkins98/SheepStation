@@ -27,6 +27,9 @@ class UsbAbsoluteObservationTest(unittest.TestCase):
         adb = (ROOT / 'shared/adb.cpp').read_text()
         signature = 'static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)'
         cls.body = function(cls.main, signature)
+        cdm_start = cls.main.index('static bool usb_host_mouse_guest_cursor_visible(void)')
+        cdm_end = cls.main.index('\nstruct UsbGuestPointerPoll {', cdm_start)
+        cdm_helpers = cls.main[cdm_start:cdm_end]
         start = cls.main.index('struct UsbHostMouseRoute {')
         route = cls.main[start:cls.main.index('\n};', start) + 3]
         cls.fixture = (ROOT / 'SheepShaver/tools/usb_absolute_observation_fixture.cpp').read_text()
@@ -35,6 +38,7 @@ class UsbAbsoluteObservationTest(unittest.TestCase):
         assert hashlib.sha256(original.encode()).hexdigest() == ORIGINAL_SHA256
         for marker, value in {
             '@ROUTE@': route,
+            '@CDM_HELPERS@': cdm_helpers,
             '@OBSERVER@': function(adb, 'void ADBObserveGuestCursor(int cursor_x, int cursor_y)'),
             '@GETTER@': function(adb, 'bool ADBGetGuestCursor(int *cursor_x, int *cursor_y, uint32 *seq)'),
         }.items():

@@ -1091,6 +1091,9 @@ void NewWorldMachine::ResetStorage()
 			AtaConfigureAtapi(
 			    &ata_, shared_atapi_backend_open_ ? &shared_atapi_backend_ : NULL,
 			    c.shared_atapi_slave);
+		if (c.atapi_pacing_clock)
+			AtapiBindPacingClock(&ata_.atapi, c.atapi_pacing_clock,
+			                     c.atapi_pacing_clock_opaque);
 		if (c.shared_atapi_requested && c.shared_atapi_zip)
 			AtapiConfigureZip(&ata_.atapi);
 		if (c.irq_enabled)
@@ -1124,6 +1127,9 @@ void NewWorldMachine::ResetStorage()
 		if (c.irq_enabled)
 			AtapiBindIRQOutput(&atapi_, c.atapi_irq_output,
 			                   c.atapi_irq_output_opaque);
+		if (c.atapi_pacing_clock)
+			AtapiBindPacingClock(&atapi_, c.atapi_pacing_clock,
+			                     c.atapi_pacing_clock_opaque);
 	}
 }
 

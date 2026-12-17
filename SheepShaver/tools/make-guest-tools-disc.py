@@ -113,7 +113,39 @@ ARTIFACT_FILENAMES = {
     "hibernate-extension": "HibernateExtension.bin",
     "setup-webcam": "SetupWebcam.bin",
     "webcam-extension": "WebcamExtension.bin",
+    "setup-pointer": "SetupPointer.bin",
+    "pointer-extension": "PointerExtension.bin",
+    "sheepstation-dock": "SheepStationDock.bin",
 }
+
+# Clean-room Guest Tools digest computation (WC-3a).
+# Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+# (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+# GPL-2.0-or-later), product/InstallCore.swift (classicVersion, installClassicATI,
+# toolsDigest, L814-836, 1367-1387).
+# Implemented independently for SheepStation's manifest, bundle record, and Guest Tools Index.
+
+
+def artifact_hashes_from_paths(artifacts):
+    """Map artifact ID -> lowercase SHA-256 hex digest from {id: Path}."""
+    if not artifacts:
+        return {}
+    return {k: sha256_hex(Path(v).read_bytes()) for k, v in sorted(artifacts.items())}
+
+
+def compute_tools_digest(m, artifact_hashes=None):
+    """Deterministic SHA-256 over schema, disc_version, components, and artifact hashes.
+
+    Byte-for-byte identical to guest_tools.rs compute_tools_digest().
+    """
+    payload = {
+        "artifacts": {k: str(v) for k, v in sorted((artifact_hashes or {}).items())},
+        "components": {c["id"]: c["version"] for c in sorted(m["components"], key=lambda c: c["id"])},
+        "disc_version": m["disc_version"],
+        "schema": m["schema"],
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return sha256_hex(raw)
 
 
 class ManifestError(ValueError):
@@ -356,13 +388,15 @@ def _sanitize_summary(text, limit=WIZARD_SUMMARY_MAX):
     return cutoff.rstrip() + "..."
 
 
-def wizard_index(m):
+def wizard_index(m, tools_digest=None):
     """Generated root-level 'Guest Tools Index' for the setup wizard, sorted by (wizard_order, id)."""
     wizard_comps = [c for c in m["components"] if c.get("wizard_entry") is not None]
     wizard_comps.sort(key=lambda c: (c["wizard_order"], c["id"]))
+    digest = tools_digest if tools_digest is not None else compute_tools_digest(m)
     lines = [
         "SHEEPSTATION-WIZARD/1",
         f"DISC_VERSION={m['disc_version']}",
+        f"TOOLS_DIGEST={digest}",
     ]
     for c in wizard_comps:
         applies = c.get("applies_when") or "-"
@@ -513,7 +547,8 @@ def plan_files(m, manifest_dir, artifacts, host_mode, der, timezone=None):
     for MacBinary artifacts the raw MacBinary (decoded by hcopy -m)."""
     out = [("", TOP_READ_ME, "data", top_read_me(m), "TEXT", "ttxt")]
     if any(c.get("wizard_entry") is not None for c in m["components"]):
-        out.append(("", WIZARD_INDEX, "data", wizard_index(m), "TEXT", "ttxt"))
+        digest = compute_tools_digest(m, artifact_hashes_from_paths(artifacts))
+        out.append(("", WIZARD_INDEX, "data", wizard_index(m, tools_digest=digest), "TEXT", "ttxt"))
     wizard = m.get("wizard")
     if wizard is not None:
         wpath = artifacts.get(wizard["artifact"])
@@ -671,6 +706,8 @@ def write_bundle(bundle_dir, manifest_path, m, artifacts):
     manifest_bytes = manifest_path.read_bytes()
     (bundle_dir / "guest-tools.json").write_bytes(manifest_bytes)
     shutil.copyfile(LAUNCHER_NOTICE, bundle_dir / BUNDLE_NOTICE)
+    artifact_hashes = artifact_hashes_from_paths(artifacts)
+    tools_digest = compute_tools_digest(m, artifact_hashes)
     record = {
         "schema": BUNDLE_SCHEMA,
         "disc_version": m["disc_version"],
@@ -678,7 +715,8 @@ def write_bundle(bundle_dir, manifest_path, m, artifacts):
         "manifest_sha256": sha256_hex(manifest_bytes),
         "template": TEMPLATE_NAME,
         "template_sha256": sha256_hex(disc),
-        "artifacts": {k: sha256_hex(Path(v).read_bytes()) for k, v in sorted(artifacts.items())},
+        "artifacts": artifact_hashes,
+        "tools_digest": tools_digest,
     }
     (bundle_dir / BUNDLE_RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
     print(f"bundle {bundle_dir}: template sha256 {record['template_sha256']}")

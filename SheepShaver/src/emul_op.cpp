@@ -86,7 +86,12 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 extern uint64_t ns_station_ata_capacity(bool *);
 #endif
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
+#include "newworld_ram_capacity.h"	// SheepShaverParseRamSizePref()
 #include "testbench_bridge.h"	// In-guest [SHEEPSTATION-TESTBENCH] verdict channel
+#if !defined(_WIN32)
+extern bool ns_usb_pointer_guest_poll(uint32_t *out_active, int32_t *out_x, int32_t *out_y)
+	__attribute__((weak));
+#endif
 
 #define DEBUG 0
 #include "debug.h"
@@ -237,7 +242,7 @@ static NsGuestSettingsFallback ns_build_guest_settings_fallback(void) {
 	if (scale_pct < 25 || scale_pct > 400)
 		scale_pct = 150;
 	const uint32_t scale5 = (uint32_t)((scale_pct + 2) / 5);
-	uint32_t ram_mib = (uint32_t)(PrefsFindInt32("ramsize") / (1024 * 1024));
+	uint32_t ram_mib = (uint32_t)(SheepShaverParseRamSizePref(PrefsFindInt32("ramsize")) >> 20);
 	if (ram_mib > 2048u)
 		ram_mib = 2048u;
 	uint32_t running_mib = (uint32_t)(RAMSize >> 20);
@@ -3600,6 +3605,34 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					fprintf(stderr, "[TESTBENCH] REFUSED malformed payload\n");
 					fflush(stderr);
 				}
+				break;
+			}
+			/*
+			 * Clean-room Phase 2 Guest Tools CursorDeviceMoveTo pointer channel on
+			 * OP_DEBUG_STR (0xfe67).
+			 *
+			 * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+			 * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+			 * GPL-2.0-or-later):
+			 *   - guest/tools-classic/agent.c (agent_pointer, agent_init, L777-816):
+			 *     60 Hz Time Manager task querying host coordinates for CursorDeviceMoveTo
+			 *   - src/devices.c & src/input.c: suppressing relative motion while direct
+			 *     placement is active and gating button transitions on cursor arrival.
+			 * Implemented independently over SheepStation's OP_DEBUG_STR (0xfe67) allowlist
+			 * without modifying rom_compat_plan.hpp's sealed FE40..FE79 bridge.
+			 */
+			if (pstr_len >= 22 && memcmp(str, "[SHEEPSTATION-POINTER]", 22) == 0) {
+				uint32_t active = 0;
+				int32_t px = 0;
+				int32_t py = 0;
+#if !defined(_WIN32)
+				if (ns_usb_pointer_guest_poll)
+					(void)ns_usb_pointer_guest_poll(&active, &px, &py);
+#endif
+				r->d[0] = active;
+				r->d[1] = (uint32_t)px;
+				r->d[2] = (uint32_t)py;
+				r->d[3] = 0x50545231u; /* 'PTR1' */
 				break;
 			}
 			if (PrefsFindBool("nogui"))
