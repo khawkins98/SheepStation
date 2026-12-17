@@ -5,9 +5,11 @@
 //! cleanly when running an unpackaged development build where `Resources/Licenses` does not exist.
 
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
+const MAX_NOTICE_BYTES: usize = 4 * 1024 * 1024;
 const FALLBACK_MESSAGE: &str = "Third-party licence notices are packaged into Contents/Resources/Licenses in release builds of SheepStation. In development builds, see COPYING, COPYRIGHT, and SheepStation/DEVELOPMENT.md in the source repository.";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -92,6 +94,8 @@ pub struct ThirdPartyAcknowledgements {
 
 /// Locate `Contents/Resources/Licenses` from Tauri's `resource_dir` first, falling back to
 /// `<exe_dir>/../Resources/Licenses` for direct bundle invocations.
+/// Prefer a directory that actually holds `README.txt` or `third-party.json` so an empty
+/// placeholder directory does not shadow a populated bundle copy.
 pub fn find_licenses_dir(resource_dir: Option<&Path>, exe_path: Option<&Path>) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(dir) = resource_dir {
@@ -100,11 +104,35 @@ pub fn find_licenses_dir(resource_dir: Option<&Path>, exe_path: Option<&Path>) -
     if let Some(contents_dir) = exe_path.and_then(|p| p.parent()).and_then(|d| d.parent()) {
         candidates.push(contents_dir.join("Resources/Licenses"));
     }
+    if let Some(populated) = candidates.iter().find(|p| {
+        p.is_dir() && (p.join("README.txt").is_file() || p.join("third-party.json").is_file())
+    }) {
+        return Some(populated.clone());
+    }
     candidates.into_iter().find(|p| p.is_dir())
+}
+
+fn read_bounded_file(path: &Path, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    let mut handle = file.take((limit as u64).saturating_add(1));
+    handle.read_to_end(&mut buf)?;
+    let truncated = buf.len() > limit;
+    if truncated {
+        buf.truncate(limit);
+    }
+    Ok((buf, truncated))
 }
 
 pub fn load_third_party_acknowledgements_from_dir(
     licenses_dir: Option<&Path>,
+) -> ThirdPartyAcknowledgements {
+    load_third_party_acknowledgements_from_dir_with_limit(licenses_dir, MAX_NOTICE_BYTES)
+}
+
+pub fn load_third_party_acknowledgements_from_dir_with_limit(
+    licenses_dir: Option<&Path>,
+    max_bytes: usize,
 ) -> ThirdPartyAcknowledgements {
     let Some(dir) = licenses_dir.filter(|p| p.is_dir()) else {
         return ThirdPartyAcknowledgements {
@@ -120,8 +148,17 @@ pub fn load_third_party_acknowledgements_from_dir(
 
     let readme_path = dir.join("README.txt");
     let readme = if readme_path.is_file() {
-        match std::fs::read_to_string(&readme_path) {
-            Ok(text) => Some(text),
+        match read_bounded_file(&readme_path, max_bytes) {
+            Ok((bytes, truncated)) => {
+                if truncated {
+                    warnings.push(format!(
+                        "Truncated {} to {} bytes for display.",
+                        readme_path.display(),
+                        max_bytes
+                    ));
+                }
+                Some(String::from_utf8_lossy(&bytes).into_owned())
+            }
             Err(err) => {
                 warnings.push(format!("Could not read {}: {}", readme_path.display(), err));
                 None
@@ -133,8 +170,17 @@ pub fn load_third_party_acknowledgements_from_dir(
 
     let manifest_path = dir.join("third-party.json");
     let manifest = if manifest_path.is_file() {
-        match std::fs::read_to_string(&manifest_path) {
-            Ok(raw_json) => match serde_json::from_str::<RawThirdPartyManifest>(&raw_json) {
+        match read_bounded_file(&manifest_path, max_bytes) {
+            Ok((bytes, true)) => {
+                let _ = bytes;
+                warnings.push(format!(
+                    "Skipped {}: exceeds {} byte limit.",
+                    manifest_path.display(),
+                    max_bytes
+                ));
+                None
+            }
+            Ok((bytes, false)) => match serde_json::from_slice::<RawThirdPartyManifest>(&bytes) {
                 Ok(parsed) => Some(parsed.into()),
                 Err(err) => {
                     warnings.push(format!(
@@ -324,11 +370,55 @@ mod tests {
             Some(app_licenses.as_path())
         );
 
-        // Once resource_dir/Licenses exists, it wins.
+        // Once resource_dir/Licenses exists, it wins if neither has notices.
         std::fs::create_dir_all(&res_licenses).unwrap();
         assert_eq!(
             find_licenses_dir(Some(&res_dir), Some(&exe_path)).as_deref(),
             Some(res_licenses.as_path())
         );
+    }
+
+    #[test]
+    fn find_licenses_dir_skips_empty_resource_dir_for_populated_bundle_fallback() {
+        let root = TempDir::new("empty-res");
+        let res_dir = root.path.join("res");
+        let empty_res_licenses = res_dir.join("Licenses");
+        let exe_path = root.path.join("Contents/MacOS/SheepStation");
+        let bundle_licenses = root.path.join("Contents/Resources/Licenses");
+        std::fs::create_dir_all(&empty_res_licenses).unwrap();
+        std::fs::create_dir_all(&bundle_licenses).unwrap();
+        std::fs::write(bundle_licenses.join("README.txt"), "Populated\n").unwrap();
+
+        assert_eq!(
+            find_licenses_dir(Some(&res_dir), Some(&exe_path)).as_deref(),
+            Some(bundle_licenses.as_path())
+        );
+    }
+
+    #[test]
+    fn readme_with_non_utf8_latin1_bytes_loads_lossily() {
+        let dir = TempDir::new("latin1");
+        // Latin-1 copyright byte fails strict std::fs::read_to_string; lossy decoding keeps notices readable.
+        std::fs::write(dir.path.join("README.txt"), b"Copyright \xa9 Author").unwrap();
+
+        let ack = load_third_party_acknowledgements_from_dir(Some(&dir.path));
+        assert!(ack.packaged);
+        assert!(ack.warnings.is_empty());
+        assert_eq!(
+            ack.readme.as_deref(),
+            Some("Copyright \u{FFFD} Author")
+        );
+    }
+
+    #[test]
+    fn oversize_readme_is_bounded_and_records_warning() {
+        let dir = TempDir::new("oversize");
+        std::fs::write(dir.path.join("README.txt"), b"0123456789abcdef").unwrap();
+
+        let ack = load_third_party_acknowledgements_from_dir_with_limit(Some(&dir.path), 8);
+        assert!(ack.packaged);
+        assert_eq!(ack.readme.as_deref(), Some("01234567"));
+        assert_eq!(ack.warnings.len(), 1);
+        assert!(ack.warnings[0].contains("Truncated"));
     }
 }

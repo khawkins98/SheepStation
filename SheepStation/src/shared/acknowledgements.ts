@@ -4,7 +4,7 @@
  * Pure HTML/filtering helpers live here so unit tests can pin both the packaged
  * Contents/Resources/Licenses case and the missing-resources development-build
  * fallback without mounting a Tauri webview. Uses `data-modal` attributes only
- * (never `data-action` — see `modal-shell.ts`).
+ * (never `data-action` -- see `modal-shell.ts`).
  */
 import { escapeAttr, escapeHtml } from "./escape.ts";
 
@@ -99,6 +99,18 @@ export function renderAcknowledgementsPackagesHtml(
     ${renderPackageSection("Bundled npm packages", filtered.npm, manifest.npm.length)}`;
 }
 
+export function renderAcknowledgementsSearchStatus(
+  manifest: ThirdPartyManifest | null,
+  query: string,
+): string {
+  const needle = query.trim();
+  if (!manifest || !needle) return "";
+  const { cargo, npm } = filterThirdPartyPackages(manifest, needle);
+  const crateNoun = cargo.length === 1 ? "Rust crate" : "Rust crates";
+  const npmNoun = npm.length === 1 ? "npm package" : "npm packages";
+  return `Showing ${cargo.length} ${crateNoun} and ${npm.length} ${npmNoun} matching "${needle}".`;
+}
+
 export function renderAcknowledgementsBody(
   data: ThirdPartyAcknowledgements,
   query = "",
@@ -114,7 +126,7 @@ export function renderAcknowledgementsBody(
       ${data.readme
         ? `<details class="ack-readme-wrap" open>
             <summary>Bundled licence index (README.txt)</summary>
-            <pre class="ack-readme">${escapeHtml(data.readme)}</pre>
+            <pre class="ack-readme" tabindex="0">${escapeHtml(data.readme)}</pre>
           </details>`
         : ""}
       ${data.manifest
@@ -129,6 +141,7 @@ export function renderAcknowledgementsBody(
               placeholder="Filter Rust crates or npm packages by name or licence"
             />
           </div>
+          <p class="ack-search-status" data-modal="ack-search-status" role="status" aria-live="polite">${escapeHtml(renderAcknowledgementsSearchStatus(data.manifest, query))}</p>
           <div class="ack-packages" data-modal="ack-packages">
             ${renderAcknowledgementsPackagesHtml(data.manifest, query)}
           </div>`

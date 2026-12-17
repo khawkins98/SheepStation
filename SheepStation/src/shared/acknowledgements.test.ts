@@ -3,6 +3,7 @@ import {
   filterThirdPartyPackages,
   renderAcknowledgementsBody,
   renderAcknowledgementsPackagesHtml,
+  renderAcknowledgementsSearchStatus,
   type ThirdPartyAcknowledgements,
 } from "./acknowledgements.ts";
 
@@ -57,8 +58,22 @@ describe("acknowledgements viewer", () => {
     expect(html).toContain("Rust crates");
     expect(html).toContain("Bundled npm packages");
     expect(html).toContain('data-modal="ack-search"');
+    expect(html).toContain('data-modal="ack-search-status"');
+    expect(html).toContain('aria-live="polite"');
+    expect(html).toContain('<pre class="ack-readme" tabindex="0">');
     expect(html).toContain('data-modal="close"');
     expect(html).not.toContain("data-action");
+  });
+
+  it("formats live search status counts cleanly across empty, singular, and plural matches", () => {
+    expect(renderAcknowledgementsSearchStatus(PACKAGED_FIXTURE.manifest, "   ")).toBe("");
+    expect(renderAcknowledgementsSearchStatus(null, "serde")).toBe("");
+    expect(renderAcknowledgementsSearchStatus(PACKAGED_FIXTURE.manifest, "mit")).toBe(
+      'Showing 2 Rust crates and 1 npm package matching "mit".',
+    );
+    expect(renderAcknowledgementsSearchStatus(PACKAGED_FIXTURE.manifest, "serde")).toBe(
+      'Showing 1 Rust crate and 0 npm packages matching "serde".',
+    );
   });
 
   it("filters cargo and npm packages by name, version, or licence", () => {

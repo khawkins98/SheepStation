@@ -206,6 +206,7 @@ import { openModal, rememberOpener, wireModalChoice, type ModalShell } from "./s
 import {
   renderAcknowledgementsBody,
   renderAcknowledgementsPackagesHtml,
+  renderAcknowledgementsSearchStatus,
   type ThirdPartyAcknowledgements,
 } from "./shared/acknowledgements.ts";
 import { resolutionPreview, colourLabel } from "./shared/resolution-preview.ts";
@@ -8627,7 +8628,21 @@ async function showHelpWindow(): Promise<void> {
   return helpOpening;
 }
 
+let acknowledgementsOpening = false;
+
 async function showAcknowledgementsModal(): Promise<void> {
+  const existing = document.getElementById("acknowledgements-modal");
+  if (existing) {
+    existing.querySelector<HTMLElement>('[data-modal="ack-search"], [data-modal="close"]')?.focus();
+    return;
+  }
+  if (acknowledgementsOpening) return;
+  if (document.querySelector(".modal-overlay") !== null) {
+    showToast("Close the open dialog before opening Third-Party Acknowledgements.", "info");
+    return;
+  }
+
+  acknowledgementsOpening = true;
   let data: ThirdPartyAcknowledgements;
   try {
     data = await invoke<ThirdPartyAcknowledgements>("get_third_party_acknowledgements");
@@ -8640,21 +8655,37 @@ async function showAcknowledgementsModal(): Promise<void> {
       fallbackMessage:
         "See COPYING, COPYRIGHT, and SheepStation/DEVELOPMENT.md in the source repository.",
     };
+  } finally {
+    acknowledgementsOpening = false;
   }
+
+  // Re-check after the async IPC call so we never stack two overlays (Escape is shared across .modal-overlay).
+  if (document.querySelector(".modal-overlay") !== null) {
+    if (!document.getElementById("acknowledgements-modal")) {
+      showToast("Close the open dialog before opening Third-Party Acknowledgements.", "info");
+    }
+    return;
+  }
+
   await openModal<"closed">({
     id: "acknowledgements-modal",
     title: "Third-Party Acknowledgements",
     body: renderAcknowledgementsBody(data),
     panelClass: "modal-panel--wide",
     cancelValue: "closed",
-    busy: () => storageBusy,
+    // Read-only viewer protects no storage mutation; storageBusy must never trap Close/Esc.
+    busy: () => null,
     wire(shell) {
       const search = shell.query<HTMLInputElement>('[data-modal="ack-search"]');
       const packages = shell.query<HTMLElement>('[data-modal="ack-packages"]');
+      const status = shell.query<HTMLElement>('[data-modal="ack-search-status"]');
       if (search && packages && data.manifest) {
         const manifest = data.manifest;
         search.addEventListener("input", () => {
           packages.innerHTML = renderAcknowledgementsPackagesHtml(manifest, search.value);
+          if (status) {
+            status.textContent = renderAcknowledgementsSearchStatus(manifest, search.value);
+          }
         });
       }
       const closeBtn = wireModalChoice(shell, "close", "closed");
