@@ -1,5 +1,169 @@
 (() => {
 const page=document.body.dataset.page;
+
+/* Responsive grouped site navigation: collapses into a native popover Menu
+   whenever the inline header row does not fit, and switches nested submenus
+   between floating popovers (wide) and inline disclosures (narrow). */
+const mast=document.querySelector('header.mast');
+const siteMenu=mast?.querySelector('#site-menu');
+if(mast && siteMenu){
+ const supportsPopover=Object.hasOwn(HTMLElement.prototype,'popover');
+ const supportsPositionArea=typeof CSS!=='undefined'&&CSS.supports('position-area','block-end');
+ const hoverQuery=matchMedia('(hover: hover)');
+ const dropdowns=[...siteMenu.querySelectorAll('.nav-dropdown')].map(item=>{
+  const trigger=item.querySelector('.dropdown-trigger');
+  const submenu=item.querySelector('.dropdown-list');
+  return {item,trigger,submenu,preview:false};
+ }).filter(d=>d.trigger&&d.submenu);
+ const menuBtn=mast.querySelector('.menu-button');
+
+ let isWide=false;
+ let lastCollapsedWidth=0;
+
+ const positionFallback=(trigger,submenu)=>{
+  if(supportsPositionArea)return;
+  const tr=trigger.getBoundingClientRect();
+  const sr=submenu.getBoundingClientRect();
+  let top=tr.bottom+7;
+  if(top+sr.height>innerHeight-8&&tr.top-sr.height-7>=8){
+   top=tr.top-sr.height-7;
+  }
+  const left=Math.max(8,Math.min(tr.left,innerWidth-sr.width-8));
+  submenu.style.top=`${Math.round(top)}px`;
+  submenu.style.left=`${Math.round(left)}px`;
+ };
+
+ const closeAllSubmenus=(except=null)=>{
+  dropdowns.forEach(d=>{
+   if(d===except)return;
+   d.preview=false;
+   if(isWide&&supportsPopover&&d.submenu.matches(':popover-open')){
+    d.submenu.hidePopover();
+   }else if(!isWide){
+    d.submenu.hidden=true;
+    d.trigger.setAttribute('aria-expanded','false');
+   }
+  });
+ };
+
+ const syncLayout=(forceMeasure=false)=>{
+  const currentWidth=mast.clientWidth;
+  if(!isWide&&!forceMeasure&&currentWidth<=lastCollapsedWidth)return;
+  const wasMenuOpen=!isWide&&supportsPopover&&siteMenu.matches(':popover-open');
+
+  mast.classList.add('is-measuring');
+  if(supportsPopover)siteMenu.removeAttribute('popover');
+  dropdowns.forEach(d=>{
+   d.preview=false;
+   if(supportsPopover)d.submenu.removeAttribute('popover');
+   d.submenu.hidden=true;
+   d.trigger.setAttribute('aria-expanded','false');
+  });
+  mast.classList.add('is-wide');
+  const wide=mast.scrollWidth<=mast.clientWidth+1;
+
+  isWide=wide;
+  if(wide){
+   siteMenu.hidden=false;
+   dropdowns.forEach(d=>{
+    if(supportsPopover){
+     d.submenu.setAttribute('popover','auto');
+     d.submenu.hidden=false;
+    }else{
+     d.submenu.hidden=true;
+    }
+    d.trigger.setAttribute('aria-expanded','false');
+   });
+  }else{
+   lastCollapsedWidth=currentWidth;
+   mast.classList.remove('is-wide');
+   if(supportsPopover){
+    siteMenu.setAttribute('popover','auto');
+    siteMenu.hidden=false;
+    if(wasMenuOpen)siteMenu.showPopover();
+   }else{
+    siteMenu.hidden=!wasMenuOpen;
+   }
+   dropdowns.forEach(d=>{
+    if(supportsPopover)d.submenu.removeAttribute('popover');
+    d.submenu.hidden=true;
+    d.trigger.setAttribute('aria-expanded','false');
+   });
+  }
+  requestAnimationFrame(()=>mast.classList.remove('is-measuring'));
+ };
+
+ if(!supportsPopover&&menuBtn){
+  menuBtn.addEventListener('click',()=>{
+   siteMenu.hidden=!siteMenu.hidden;
+   menuBtn.setAttribute('aria-expanded',String(!siteMenu.hidden));
+  });
+ }
+
+ dropdowns.forEach(d=>{
+  const {item,trigger,submenu}=d;
+  if(supportsPopover){
+   submenu.addEventListener('toggle',event=>{
+    if(!isWide)return;
+    const open=event.newState==='open';
+    trigger.setAttribute('aria-expanded',String(open));
+    if(open){
+     positionFallback(trigger,submenu);
+    }else{
+     d.preview=false;
+    }
+   });
+  }
+
+  trigger.addEventListener('click',event=>{
+   if(isWide&&supportsPopover){
+    if(d.preview&&submenu.matches(':popover-open')){
+     d.preview=false;
+     event.preventDefault();
+    }
+    return;
+   }
+   event.preventDefault();
+   const nextHidden=!submenu.hidden;
+   if(!nextHidden)closeAllSubmenus(d);
+   submenu.hidden=nextHidden;
+   trigger.setAttribute('aria-expanded',String(!nextHidden));
+  });
+
+  item.addEventListener('pointerenter',event=>{
+   if(!isWide||!supportsPopover||!hoverQuery.matches||event.pointerType==='touch')return;
+   if(!submenu.matches(':popover-open')){
+    d.preview=true;
+    try{submenu.showPopover({source:trigger});}catch{submenu.showPopover();}
+   }
+  });
+
+  item.addEventListener('pointerleave',()=>{
+   if(!isWide||!supportsPopover||!d.preview)return;
+   d.preview=false;
+   if(submenu.matches(':popover-open'))submenu.hidePopover();
+  });
+
+  item.addEventListener('focusout',event=>{
+   if(!isWide)return;
+   if(event.relatedTarget&&!item.contains(event.relatedTarget)){
+    d.preview=false;
+    if(supportsPopover&&submenu.matches(':popover-open'))submenu.hidePopover();
+    else if(!supportsPopover){submenu.hidden=true;trigger.setAttribute('aria-expanded','false');}
+   }
+  });
+ });
+
+ syncLayout(true);
+ if(typeof ResizeObserver==='function'){
+  const ro=new ResizeObserver(()=>syncLayout(false));
+  ro.observe(mast);
+  ro.observe(siteMenu);
+ }else{
+  addEventListener('resize',()=>syncLayout(true));
+ }
+}
+
 const galleryImages=[
  {src:'setup-live-20261203/setup-disk-choices.webp',width:600,height:660,alt:'SheepStation Choose Your Mac OS Installer assistant',caption:'01 / Choose your installer and disk · interface capture.'},
  {src:'library-current.webp',width:560,height:440,alt:'SheepStation Library showing a Mac OS 9.2.2 Mac',caption:'02 / Your Mac in the Library · interface capture.'},
