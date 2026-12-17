@@ -1548,13 +1548,18 @@ fn watch_loop(
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            if n > 0 {
+            // Rescan on both kqueue events (n > 0) and the 300 ms idle timeout (n == 0):
+            // open(O_CREAT) fires NOTE_WRITE on dir_fd while the file is still 0 bytes,
+            // whereas subsequent write() calls update only the child inode (no dir event).
+            // Without a timeout rescan, scan_for_new_files() skips the 0-byte entry and
+            // permanently misses the completed file (and any in-place overwrite).
+            if n >= 0 {
                 scan_for_new_files(dir, &mut seen, subscribers);
-                if (event.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME)) != 0 {
+                if n > 0 && (event.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME)) != 0 {
                     seen.clear();
                     break; // Re-open if directory was recreated
                 }
-            } else if n < 0 {
+            } else {
                 let err = std::io::Error::last_os_error();
                 if err.raw_os_error() != Some(libc::EINTR) {
                     break;
@@ -1707,6 +1712,45 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn output_watcher_detects_file_written_after_zero_byte_create() {
+        let dir = std::env::temp_dir().join(format!("ss-printer-zero-byte-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let events = Arc::new(Mutex::new(Vec::<PrintJobSavedEvent>::new()));
+        let ev = Arc::clone(&events);
+        let _guard = VmWatcherGuard::start("vm-zero-byte".into(), dir.clone(), false, move |e| {
+            ev.lock().unwrap().push(e);
+        });
+
+        thread::sleep(Duration::from_millis(100));
+        // Separate open(O_CREAT) at 0 bytes from write(): dir_fd receives NOTE_WRITE only at create.
+        let mut f = std::fs::File::create(dir.join("Deferred.pdf")).unwrap();
+        thread::sleep(Duration::from_millis(200));
+
+        use std::io::Write;
+        f.write_all(b"%PDF-1.4 delayed\n").unwrap();
+        f.flush().unwrap();
+        drop(f);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline {
+            if !events.lock().unwrap().is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        drop(_guard);
+        let got = events.lock().unwrap().clone();
+        let names: Vec<&str> = got.iter().map(|e| e.filename.as_str()).collect();
+        assert_eq!(names, vec!["Deferred.pdf"]);
+        assert_eq!(got[0].format, "pdf");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
