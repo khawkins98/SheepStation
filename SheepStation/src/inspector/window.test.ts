@@ -293,6 +293,70 @@ describe("Inspector NS_JIT_PROFILE wiring", () => {
       '<span class="inspector-gauge__label">Front</span><span class="inspector-gauge__value">—</span>',
     );
   });
+
+  it("escapes untrusted HTML payloads in opcode mix, fallbacks, and guest UI snapshot fields", async () => {
+    const xss = `<img src=x onerror="alert(1)">`;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "rpc_get_stats") return "blocks=1";
+      if (cmd === "rpc_get_opcode_mix") {
+        return JSON.stringify({
+          enabled: true,
+          opcodes: [{ opc: xss, name: "add", count: 10, pct: 50.0 }],
+        });
+      }
+      if (cmd === "rpc_get_fallbacks") {
+        return JSON.stringify({
+          enabled: true,
+          total: 1,
+          uniqueBlocks: 1,
+          blocks: [{ pc: "0x5000", count: 1, opcode: "mfspr", primary: xss, xo: xss }],
+        });
+      }
+      if (cmd === "rpc_ui_snapshot") {
+        return JSON.stringify({
+          schemaVersion: 1,
+          sysVersion: "9.2.2",
+          ticks: xss,
+          screen: { width: xss, height: "<svg onload=alert(2)>" },
+          modalActive: false,
+          windows: [
+            {
+              title: "Desktop",
+              role: "desktop",
+              bounds: { x: xss, y: "<b>2</b>", w: 800, h: "<script>" },
+              visible: true,
+            },
+          ],
+          frontApp: "Finder",
+        });
+      }
+      if (cmd === "get_vm_inspector") {
+        return { stats: {}, signals: [], log_tail: [] };
+      }
+      return "";
+    });
+
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+
+    elements.get("insp-refresh-opcmix")!.dispatch("click");
+    await vi.waitFor(() => expect(elements.get("insp-opcmix")!.innerHTML).toContain("&lt;img"));
+    expect(elements.get("insp-opcmix")!.innerHTML).not.toContain("<img");
+
+    elements.get("insp-refresh-fallbacks")!.dispatch("click");
+    await vi.waitFor(() => expect(elements.get("insp-fallbacks")!.innerHTML).toContain("op&lt;img"));
+    expect(elements.get("insp-fallbacks")!.innerHTML).not.toContain("<img");
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const guestHtml = elements.get("insp-guest-state")!.innerHTML;
+    expect(guestHtml).toContain("&lt;img");
+    expect(guestHtml).toContain("&lt;svg");
+    expect(guestHtml).toContain("&lt;b&gt;2&lt;/b&gt;");
+    expect(guestHtml).toContain("&lt;script&gt;");
+    expect(guestHtml).not.toContain("<img");
+    expect(guestHtml).not.toContain("<svg");
+    expect(guestHtml).not.toContain("<b>2</b>");
+    expect(guestHtml).not.toContain("<script>");
+  });
 });
 
 interface DomNode {

@@ -733,7 +733,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
           ${opcodes.map((o: any) => {
             const barW = Math.max(1, Math.round(o.pct * 3));
             return `<tr style="border-top: 1px solid var(--ss-border);">
-              <td style="padding: 2px 4px;">${o.opc}</td>
+              <td style="padding: 2px 4px;">${escapeHtml(o.opc)}</td>
               <td style="padding: 2px 4px;">${escapeHtml(o.name)}</td>
               <td style="text-align:right; padding: 2px 4px;">${o.count?.toLocaleString()}</td>
               <td style="text-align:right; padding: 2px 4px;">${o.pct?.toFixed(1)}%</td>
@@ -934,7 +934,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${escapeAttr(String(b.pc ?? ""))}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
             <td style="text-align:right; padding: 2px 4px;">${b.count?.toLocaleString()}</td>
             <td style="padding: 2px 4px;">${escapeHtml(b.opcode)}</td>
-            <td style="padding: 2px 4px;">op${b.primary}${b.xo ? "/xo" + b.xo : ""}</td>
+            <td style="padding: 2px 4px;">op${escapeHtml(b.primary)}${b.xo ? `/xo${escapeHtml(b.xo)}` : ""}</td>
           </tr>`).join("")}
         </table>
       `;
@@ -1017,8 +1017,8 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             guestEl.innerHTML = `
               <div class="inspector-gauge-grid">
                 <div class="inspector-gauge"><span class="inspector-gauge__label">OS</span><span class="inspector-gauge__value">${escapeHtml(ui.sysVersion || "—")}</span></div>
-                <div class="inspector-gauge"><span class="inspector-gauge__label">Ticks</span><span class="inspector-gauge__value">${ui.ticks || "—"}</span></div>
-                <div class="inspector-gauge"><span class="inspector-gauge__label">Screen</span><span class="inspector-gauge__value">${ui.screen ? ui.screen.width + "×" + ui.screen.height : "—"}</span></div>
+                <div class="inspector-gauge"><span class="inspector-gauge__label">Ticks</span><span class="inspector-gauge__value">${escapeHtml(ui.ticks || "—")}</span></div>
+                <div class="inspector-gauge"><span class="inspector-gauge__label">Screen</span><span class="inspector-gauge__value">${ui.screen ? `${escapeHtml(ui.screen.width)}×${escapeHtml(ui.screen.height)}` : "—"}</span></div>
                 <div class="inspector-gauge"><span class="inspector-gauge__label">Windows</span><span class="inspector-gauge__value">${windows.length}</span></div>
                 <div class="inspector-gauge"><span class="inspector-gauge__label">Modal</span><span class="inspector-gauge__value">${ui.modalActive ? "Yes" : "No"}</span></div>
                 <div class="inspector-gauge"><span class="inspector-gauge__label">Front</span><span class="inspector-gauge__value">${escapeHtml(frontApp)}</span></div>
@@ -1031,7 +1031,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
                   <tr style="border-top: 1px solid var(--ss-border);">
                     <td style="padding: 2px 4px;">${escapeHtml(w.title || "(untitled)")}</td>
                     <td style="text-align:center;">${escapeHtml(w.role || w.kind || "?")}</td>
-                    <td style="text-align:center; font-size: 9px;">${w.bounds ? `${w.bounds.x},${w.bounds.y} ${w.bounds.w}×${w.bounds.h}` : "—"}</td>
+                    <td style="text-align:center; font-size: 9px;">${w.bounds ? `${escapeHtml(w.bounds.x)},${escapeHtml(w.bounds.y)} ${escapeHtml(w.bounds.w)}×${escapeHtml(w.bounds.h)}` : "—"}</td>
                     <td style="text-align:center;">${w.visible ? "✓" : "·"}</td>
                   </tr>`).join("")}
                 </table>

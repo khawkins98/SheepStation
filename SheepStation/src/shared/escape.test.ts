@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { escapeAttr, escapeHtml, renderMiniMarkdown } from "./escape";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { escapeAttr, escapeCssValue, escapeHtml, renderMiniMarkdown } from "./escape";
 
 describe("escapeHtml and escapeAttr", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("escapes HTML and quotes without requiring a DOM document", () => {
     expect(typeof document).toBe("undefined");
     const raw = `& < > " '`;
@@ -13,6 +17,30 @@ describe("escapeHtml and escapeAttr", () => {
     const payload = `"' autofocus onfocus='alert(1)'`;
     expect(escapeHtml(payload)).toBe("&quot;&#39; autofocus onfocus=&#39;alert(1)&#39;");
     expect(escapeAttr(payload)).toBe("&quot;&#39; autofocus onfocus=&#39;alert(1)&#39;");
+  });
+
+  it("safely coerces nullish, numeric, and non-string values without throwing", () => {
+    expect(escapeHtml(null)).toBe("");
+    expect(escapeHtml(undefined)).toBe("");
+    expect(escapeHtml(0)).toBe("0");
+    expect(escapeHtml(42)).toBe("42");
+    expect(escapeHtml(false)).toBe("false");
+    expect(escapeAttr(null)).toBe("");
+    expect(escapeAttr(123)).toBe("123");
+    expect(escapeHtml({ toString: () => "<tag>" })).toBe("&lt;tag&gt;");
+  });
+
+  it("escapes CSS attribute selector values with and without global CSS.escape", () => {
+    expect(typeof CSS).toBe("undefined");
+    expect(escapeCssValue(null)).toBe("");
+    expect(escapeCssValue(`foo"bar]baz\\qux`)).toBe(`foo\\"bar\\]baz\\\\qux`);
+    expect(escapeCssValue("1abc")).toBe("\\31 abc");
+    expect(escapeCssValue("a\nb")).toBe("a\\a b");
+
+    const nativeEscape = vi.fn((s: string) => `native:${s}`);
+    vi.stubGlobal("CSS", { escape: nativeEscape });
+    expect(escapeCssValue('x"y')).toBe('native:x"y');
+    expect(nativeEscape).toHaveBeenCalledWith('x"y');
   });
 });
 

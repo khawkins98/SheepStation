@@ -92,4 +92,18 @@ describe("menu / toolbar parity", () => {
     expect(actionForMenuCommand("mac.start")).toBe("launch");
     expect(actionForMenuCommand("mac.nonexistent")).toBeUndefined();
   });
+
+  it("wires app.quit confirmation, per-Mac inspector window labels, and escaped focus restore selectors", () => {
+    expect(mainTs).toContain('command === "app.quit"');
+    expect(mainTs).toContain('confirm_app_quit');
+    expect(mainTs).toContain('take_pending_app_quit');
+    expect(mainRs).toContain("confirm_app_quit,");
+    expect(mainRs).toContain("take_pending_app_quit,");
+    expect(mainTs).toMatch(/`inspector-\$\{/);
+    expect(mainTs).not.toContain('WebviewWindow("inspector"');
+    expect(mainTs).toContain("escapeCssValue(activeAction)");
+    expect(mainTs).toContain("escapeCssValue(activeTarget)");
+    expect(mainTs).toContain("escapeCssValue(activeMode)");
+    expect(mainTs).toContain("escapeCssValue(activeSection)");
+  });
 });

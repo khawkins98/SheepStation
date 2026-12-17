@@ -1446,6 +1446,9 @@ struct AppState {
     /// until `running.insert` completes or launch fails, preventing overlapping `uc-supervisor`
     /// spawns from unlinking an active `uc3` socket.
     launches_in_flight: Mutex<HashSet<String>>,
+    /// Set when `app.quit` (`Cmd+Q`) arrives while the Library window is closed and at least one
+    /// Mac is running, so the reopened Library window shows the quit confirmation on startup.
+    pending_app_quit: AtomicBool,
 }
 
 impl AppState {
@@ -6654,6 +6657,29 @@ fn spawn_vm_with_companion(
     companion: Option<unclassic_mac::Session>,
     skip_unclassic_disk: bool,
 ) -> Result<RunningVm, String> {
+    let other_running_ids: Vec<String> = other_running.keys().cloned().collect();
+    spawn_vm_with_companion_and_ids(
+        id,
+        env_vars,
+        inspector,
+        &other_running_ids,
+        app,
+        next_run_id,
+        companion,
+        skip_unclassic_disk,
+    )
+}
+
+fn spawn_vm_with_companion_and_ids(
+    id: &str,
+    env_vars: Option<std::collections::HashMap<String, String>>,
+    inspector: &Arc<Mutex<HashMap<String, VmInspectorState>>>,
+    other_running_ids: &[String],
+    app: Option<tauri::AppHandle>,
+    next_run_id: &Arc<AtomicU64>,
+    companion: Option<unclassic_mac::Session>,
+    skip_unclassic_disk: bool,
+) -> Result<RunningVm, String> {
     let storage_lock = vm::lock_storage(id)?;
     storage_lock.owns_bundle(&vm::vm_dir_for(id)).map_err(|e| format!("Storage reservation cannot be reused: {e}"))?;
     // Resolve interrupted setting edits and scrub any stale session-only disks left by a
@@ -6809,30 +6835,7 @@ fn spawn_vm_with_companion(
         ..GuestVmRuntimeStatus::default()
     }));
     vm::sync_profile_display_title(&profile)?;
-    for (other_id, _) in other_running.iter() {
-        if other_id == id {
-            continue;
-        }
-        if let Ok(other) = vm::get_profile(other_id) {
-            // A NewWorld VM with no installer/target disk (active_boot_partition unset)
-            // boots from a plain source image: each `sheep boot --media` run gets its own
-            // disposable wrapper/copy, so sharing the same source file is safe. Once a VM has
-            // an installer target (#446/#457), it boots the SAME persistent disk directly
-            // (no copy) -- exactly as writable/shared-risk as an OldWorld disk.
-            let is_disposable_newworld_source = profile.machine_target == "newworld"
-                && !profile.has_persistent_newworld_disk()
-                && profile.active_boot_partition.is_none();
-            for disk in &profile.disk_paths {
-                if !is_disposable_newworld_source && other.disk_paths.contains(disk) {
-                    return Err(format!(
-                        "Cannot start: disk '{}' is in use by '{}'",
-                        disk.split('/').last().unwrap_or(disk),
-                        other.name
-                    ));
-                }
-            }
-        }
-    }
+    check_disk_not_in_use_by_ids(id, &profile, other_running_ids)?;
     let vm_dir = vm::vm_dir_for(id);
     let console_transport = vm::effective_console_transport(&profile);
     let initial_window_title = if let Some(os) = profile.os_version.as_deref() {
@@ -7483,6 +7486,54 @@ fn spawn_vm_with_companion(
     })
 }
 
+fn check_disk_not_in_use_by_ids(
+    id: &str,
+    profile: &VmProfile,
+    other_running_ids: &[String],
+) -> Result<(), String> {
+    for other_id in other_running_ids {
+        if other_id == id {
+            continue;
+        }
+        if let Ok(other) = vm::get_profile(other_id) {
+            // A NewWorld Mac with no installer/target disk (active_boot_partition unset)
+            // boots from a plain source image: each `sheep boot --media` run gets its own
+            // disposable wrapper/copy, so sharing the same source file is safe. Once a Mac has
+            // an installer target (#446/#457), it boots the SAME persistent disk directly
+            // (no copy) -- exactly as writable/shared-risk as an OldWorld disk.
+            let is_disposable_newworld_source = profile.machine_target == "newworld"
+                && !profile.has_persistent_newworld_disk()
+                && profile.active_boot_partition.is_none();
+            for disk in &profile.disk_paths {
+                if !is_disposable_newworld_source && other.disk_paths.contains(disk) {
+                    return Err(format!(
+                        "Cannot start: disk '{}' is in use by '{}'",
+                        disk.split('/').last().unwrap_or(disk),
+                        other.name
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stop_uninserted_running_vm(mut rv: RunningVm) {
+    rv.thumbnail_stop.stop();
+    let _ = rv.child.kill();
+    let _ = rv.child.wait();
+    for th in [
+        rv.reader_thread.take(),
+        rv.event_thread.take(),
+        rv.thumbnail_thread.take(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let _ = th.join();
+    }
+}
+
 /// Refuse a second launch for a VM that already has a supervised process.
 ///
 /// Extracted from `launch_vm` so the decision is reachable from a test: a
@@ -7506,21 +7557,25 @@ struct LaunchReservationGuard<'a> {
 }
 
 impl<'a> LaunchReservationGuard<'a> {
-    fn acquire_from_maps<T>(
+    fn acquire_from_maps_with_messages<T>(
         running: &Mutex<HashMap<String, T>>,
         launches_in_flight: &'a Mutex<HashSet<String>>,
         id: &str,
+        running_msg: Option<&str>,
+        launching_msg: Option<&str>,
     ) -> Result<Self, String> {
         // Lock ordering: always acquire `running` before `launches_in_flight`.
         let running_guard = running.lock().map_err(|e| e.to_string())?;
         if let Some(reason) = duplicate_launch_rejection(&running_guard, id) {
-            return Err(reason);
+            return Err(running_msg.map(str::to_string).unwrap_or(reason));
         }
         let mut in_flight = launches_in_flight
             .lock()
             .map_err(|_| "Launch reservation lock unavailable".to_string())?;
         if !in_flight.insert(id.to_string()) {
-            return Err(format!("'{}' is already starting", id));
+            return Err(launching_msg
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("'{}' is already starting", id)));
         }
         Ok(Self {
             launches_in_flight,
@@ -7528,8 +7583,31 @@ impl<'a> LaunchReservationGuard<'a> {
         })
     }
 
+    fn acquire_from_maps<T>(
+        running: &Mutex<HashMap<String, T>>,
+        launches_in_flight: &'a Mutex<HashSet<String>>,
+        id: &str,
+    ) -> Result<Self, String> {
+        Self::acquire_from_maps_with_messages(running, launches_in_flight, id, None, None)
+    }
+
     fn acquire(state: &'a AppState, id: &str) -> Result<Self, String> {
         Self::acquire_from_maps(&state.running, &state.launches_in_flight, id)
+    }
+
+    fn acquire_with_messages(
+        state: &'a AppState,
+        id: &str,
+        running_msg: &str,
+        launching_msg: &str,
+    ) -> Result<Self, String> {
+        Self::acquire_from_maps_with_messages(
+            &state.running,
+            &state.launches_in_flight,
+            id,
+            Some(running_msg),
+            Some(launching_msg),
+        )
     }
 }
 
@@ -7549,10 +7627,10 @@ async fn launch_vm(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<u64, String> {
-    // A cold Linux boot must not hold up the UI or the other running Macs.
-    // Hold a per-Mac launch reservation across `unclassic_mac::prepare` until `running.insert`
-    // completes (or any error unwinds), so overlapping launches of the same Mac cannot
-    // concurrently spawn `uc-supervisor` and unlink the active `uc3` socket.
+    // A cold Linux boot or preflight subprocess spawn must not hold up the UI or other running Macs.
+    // Hold a per-Mac launch reservation across `unclassic_mac::prepare` and `spawn_vm` until
+    // `running.insert` completes (or any error unwinds), releasing `state.running` before blocking
+    // work and re-acquiring it only briefly to insert `rv`.
     let _launch_guard = LaunchReservationGuard::acquire(&state, &id)?;
     let profile = vm::get_profile(&id)?;
     let vm_dir = vm::vm_dir_for(&id);
@@ -7576,41 +7654,84 @@ async fn launch_vm(
     } else {
         None
     };
+
+    let other_running_ids = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
+            return Err(rejection);
+        }
+        if companion.is_some()
+            && running
+                .iter()
+                .any(|(other_id, rv)| other_id != &id && rv._companion.is_some())
+        {
+            return Err("Another Mac is already using the UnClassic Linux Runtime. Shut down that Mac before starting a second UnClassic Mac.".into());
+        }
+        running.keys().cloned().collect::<Vec<_>>()
+    };
+
+    let inspector = Arc::clone(&state.inspector);
+    let next_run_id = Arc::clone(&state.next_run_id);
+    let id_for_spawn = id.clone();
+    let app_for_spawn = app.clone();
+    let skip_disk = skip_unclassic_disk.unwrap_or(false);
+    let companion_present = companion.is_some();
+    let rv = tauri::async_runtime::spawn_blocking(move || -> Result<RunningVm, String> {
+        let current = vm::get_profile(&id_for_spawn)?;
+        if !companion_present && unclassic_mac::selected(&current).is_some() {
+            return Err("The Mac’s UnClassic setting changed. Start the Mac again.".into());
+        }
+        if current.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
+            vm::retry_native_target_boot(&id_for_spawn)?;
+        }
+        match spawn_vm_with_companion_and_ids(
+            &id_for_spawn,
+            env_vars,
+            &inspector,
+            &other_running_ids,
+            Some(app_for_spawn),
+            &next_run_id,
+            companion,
+            skip_disk,
+        ) {
+            Ok(rv) => Ok(rv),
+            Err(detail) => {
+                if let Err(save_error) = vm::fail_native_target_boot(
+                    &id_for_spawn,
+                    &format!("Target validation could not start: {}", detail),
+                ) {
+                    return Err(format!("{detail}. Target validation metadata could not be recorded: {save_error}"));
+                }
+                Err(detail)
+            }
+        }
+    })
+    .await
+    .map_err(|_| "Could not start this Mac.".to_string())??;
+
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     if let Some(rejection) = duplicate_launch_rejection(&*running, &id) {
+        drop(running);
+        stop_uninserted_running_vm(rv);
         return Err(rejection);
     }
-    if companion.is_some() && running.iter().any(|(other_id, rv)| other_id != &id && rv._companion.is_some()) {
+    if companion_present
+        && running
+            .iter()
+            .any(|(other_id, existing)| other_id != &id && existing._companion.is_some())
+    {
+        drop(running);
+        stop_uninserted_running_vm(rv);
         return Err("Another Mac is already using the UnClassic Linux Runtime. Shut down that Mac before starting a second UnClassic Mac.".into());
     }
-    let current = vm::get_profile(&id)?;
-    if companion.is_none() && unclassic_mac::selected(&current).is_some() {
-        return Err("The Mac’s UnClassic setting changed. Start the Mac again.".into());
-    }
-    if current.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
-        vm::retry_native_target_boot(&id)?;
-    }
-    let rv = match spawn_vm_with_companion(
-        &id,
-        env_vars,
-        &state.inspector,
-        &running,
-        Some(app.clone()),
-        &state.next_run_id,
-        companion,
-        skip_unclassic_disk.unwrap_or(false),
-    ) {
-        Ok(rv) => rv,
-        Err(detail) => {
-            if let Err(save_error) = vm::fail_native_target_boot(
-                &id,
-                &format!("Target validation could not start: {}", detail),
-            ) {
-                return Err(format!("{detail}. Target validation metadata could not be recorded: {save_error}"));
-            }
-            return Err(detail);
+    let current_running_ids: Vec<String> = running.keys().cloned().collect();
+    if let Ok(current_profile) = vm::get_profile(&id) {
+        if let Err(conflict) = check_disk_not_in_use_by_ids(&id, &current_profile, &current_running_ids) {
+            drop(running);
+            stop_uninserted_running_vm(rv);
+            return Err(conflict);
         }
-    };
+    }
     if rv.console_transport == vm::ConsoleTransport::Sdl3 {
         if let Ok(mut focused) = state.last_focused_sdl3_vm_id.lock() {
             *focused = Some(id.clone());
@@ -8781,75 +8902,103 @@ fn ensure_rpc(running: &mut HashMap<String, RunningVm>, id: &str) -> Result<(), 
     }
 }
 
+fn rpc_set_input_lockout_for_state(id: &str, enabled: bool, state: &AppState) -> Result<(), String> {
+    match with_borrowed_rpc(state, id, |client| {
+        client.invoke_int32(rpc_client::METHOD_INPUT_LOCKOUT, if enabled { 1 } else { 0 })
+    })? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
+}
+
 #[tauri::command]
 fn rpc_set_input_lockout(id: String, enabled: bool, state: State<AppState>) -> Result<(), String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc.as_mut().unwrap().invoke_int32(
-        rpc_client::METHOD_INPUT_LOCKOUT,
-        if enabled { 1 } else { 0 },
-    )
+    rpc_set_input_lockout_for_state(&id, enabled, &state)
+}
+
+fn rpc_set_mouse_grab_for_state(id: &str, enabled: bool, state: &AppState) -> Result<(), String> {
+    match with_borrowed_rpc(state, id, |client| {
+        client.invoke_int32(rpc_client::METHOD_MOUSE_GRAB, if enabled { 1 } else { 0 })
+    })? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
 }
 
 #[tauri::command]
 fn rpc_set_mouse_grab(id: String, enabled: bool, state: State<AppState>) -> Result<(), String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_int32(rpc_client::METHOD_MOUSE_GRAB, if enabled { 1 } else { 0 })
+    rpc_set_mouse_grab_for_state(&id, enabled, &state)
+}
+
+fn rpc_set_frameskip_for_state(id: &str, value: i32, state: &AppState) -> Result<(), String> {
+    match with_borrowed_rpc(state, id, |client| {
+        client.invoke_int32(rpc_client::METHOD_FRAMESKIP, value)
+    })? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
 }
 
 #[tauri::command]
 fn rpc_set_frameskip(id: String, value: i32, state: State<AppState>) -> Result<(), String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_int32(rpc_client::METHOD_FRAMESKIP, value)
+    rpc_set_frameskip_for_state(&id, value, &state)
+}
+
+fn rpc_set_cpu_speed_for_state(id: &str, percent: i32, state: &AppState) -> Result<(), String> {
+    if !(1..=100).contains(&percent) {
+        return Err("CPU speed limit must be between 1% and 100%.".to_string());
+    }
+    match with_borrowed_rpc(state, id, |client| client.set_cpu_speed(percent))? {
+        Some(()) => Ok(()),
+        None => Err("That Mac is not running".to_string()),
+    }
 }
 
 #[tauri::command]
 fn rpc_set_cpu_speed(id: String, percent: i32, state: State<AppState>) -> Result<(), String> {
-    if !(1..=100).contains(&percent) {
-        return Err("CPU speed limit must be between 1% and 100%.".to_string());
+    rpc_set_cpu_speed_for_state(&id, percent, &state)
+}
+
+fn rpc_get_stats_for_state(id: &str, state: &AppState) -> Result<String, String> {
+    match with_borrowed_rpc(state, id, |client| {
+        client.invoke_get_string(rpc_client::METHOD_GET_STATS)
+    })? {
+        Some(stats) => Ok(stats),
+        None => Err("That Mac is not running".to_string()),
     }
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc.as_mut().unwrap().set_cpu_speed(percent)
 }
 
 #[tauri::command]
 fn rpc_get_stats(id: String, state: State<AppState>) -> Result<String, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_get_string(rpc_client::METHOD_GET_STATS)
+    rpc_get_stats_for_state(&id, &state)
+}
+
+fn rpc_display_resize_for_state(
+    id: &str,
+    action: i32,
+    ticket: u32,
+    width: i32,
+    height: i32,
+    state: &AppState,
+) -> Result<String, String> {
+    if !(0..=4).contains(&action)
+        || ((action == 1 || action == 4)
+            && (!(320..=8192).contains(&width) || !(240..=8192).contains(&height)))
+    {
+        return Err("Invalid display resize request".into());
+    }
+    match with_borrowed_rpc(state, id, |client| {
+        client.display_resize(action, ticket, width, height)
+    })? {
+        Some(res) => Ok(res),
+        None => Err("That Mac is not running".to_string()),
+    }
 }
 
 #[tauri::command]
 fn rpc_display_resize(id: String, action: i32, ticket: u32, width: i32, height: i32,
                       state: State<AppState>) -> Result<String, String> {
-    if !(0..=4).contains(&action) || ((action == 1 || action == 4) &&
-        (!(320..=8192).contains(&width) || !(240..=8192).contains(&height))) {
-        return Err("Invalid display resize request".into());
-    }
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    let result = vm.rpc.as_mut().unwrap().display_resize(action, ticket, width, height);
-    // A partial reply cannot be reused by the shared stats/Console connection.
-    if result.is_err() { vm.rpc = None; }
-    result
+    rpc_display_resize_for_state(&id, action, ticket, width, height, &state)
 }
 
 #[tauri::command]
@@ -11117,16 +11266,20 @@ fn list_vm_backups(id: String) -> Result<Vec<vm::DiskBackup>, String> {
 }
 
 #[tauri::command]
-fn backup_vm_disk(
+async fn backup_vm_disk(
     id: String,
     confirmed_full_copy: bool,
-    state: State<AppState>,
+    state: State<'_, AppState>,
 ) -> Result<vm::DiskBackup, String> {
-    let running = state.running.lock().map_err(|e| e.to_string())?;
-    if running.contains_key(&id) {
-        return Err("Shut down this Mac before backing up its disk.".into());
-    }
-    vm::create_disk_backup(&id, confirmed_full_copy)
+    let running = state.ensure_vm_idle(
+        &id,
+        "Shut down this Mac before backing up its disk.",
+        "Wait for startup to finish before backing up this Mac's disk.",
+    )?;
+    drop(running);
+    tauri::async_runtime::spawn_blocking(move || vm::create_disk_backup(&id, confirmed_full_copy))
+        .await
+        .map_err(|e| format!("Backup task failed: {e}"))?
 }
 
 /// #2871: Settings → Advanced "Revert to before last New Classic session".
@@ -11307,27 +11460,25 @@ fn save_vm_snapshot(
     save_vm_snapshot_impl_with_flags(&id, name, resync_rtc, false, &state, &app)
 }
 
-#[tauri::command]
-fn suspend_vm_to_disk(
-    id: String,
-    state: State<AppState>,
-    app: tauri::AppHandle,
+fn suspend_vm_to_disk_impl(
+    id: &str,
+    state: &AppState,
+    app: &tauri::AppHandle,
 ) -> Result<snapshots::SnapshotSummary, String> {
-    let _op = SnapshotOpGuard::acquire(&state, &id)?;
     // Keep the guest CPU parked after saving so Mac OS cannot mutate active disks before termination.
     let summary = save_vm_snapshot_impl_with_flags(
-        &id,
+        id,
         Some(snapshots::SUSPENDED_SNAPSHOT_NAME.to_string()),
         Some(false),
         true,
-        &state,
-        &app,
+        state,
+        app,
     )?;
-    if let Err(stop_err) = force_stop_vm_for_state(&id, &state) {
+    if let Err(stop_err) = force_stop_vm_for_state(id, state) {
         let still_running = state
             .running
             .lock()
-            .map(|r| r.contains_key(&id))
+            .map(|r| r.contains_key(id))
             .unwrap_or(false);
         if still_running {
             return Err(sanitize_snapshot_error(format!(
@@ -11341,7 +11492,7 @@ fn suspend_vm_to_disk(
         let (still_present, reaped_threads) = {
             let mut running = state.running.lock().map_err(|e| e.to_string())?;
             let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
-            (running.contains_key(&id), threads)
+            (running.contains_key(id), threads)
         };
         join_reaped_threads(reaped_threads);
         if !still_present {
@@ -11355,9 +11506,25 @@ fn suspend_vm_to_disk(
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    let root = snapshots::snapshots_root(&vm::vm_dir_for(&id));
+    let root = snapshots::snapshots_root(&vm::vm_dir_for(id));
     snapshots::prune_other_suspended_snapshots(&root, Some(&summary.id));
     Ok(summary)
+}
+
+#[tauri::command]
+async fn suspend_vm_to_disk(
+    id: String,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<snapshots::SnapshotSummary, String> {
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
+    let app_for_blocking = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_state = app_for_blocking.state::<AppState>();
+        suspend_vm_to_disk_impl(&id, &app_state, &app_for_blocking)
+    })
+    .await
+    .map_err(|e| format!("Suspend task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -11373,33 +11540,25 @@ fn snapshot_restore_unclassic_refusal(profile: &vm::VmProfile) -> Option<&'stati
     })
 }
 
-#[tauri::command]
-fn restore_vm_snapshot(
-    id: String,
-    snapshot_id: String,
+fn restore_vm_snapshot_impl(
+    id: &str,
+    snapshot_id: &str,
     resync_rtc: Option<bool>,
-    mac_override: Option<String>,
+    mac_override: Option<&str>,
     clone_disks: Option<bool>,
-    state: State<AppState>,
-    app: tauri::AppHandle,
+    state: &AppState,
+    app: &tauri::AppHandle,
 ) -> Result<(), String> {
-    let _op = SnapshotOpGuard::acquire(&state, &id)?;
-    let mut running = state.ensure_vm_idle(
-        &id,
-        "Shut down this Mac before restoring a snapshot.",
-        "This Mac is already starting.",
-    )?;
-    let profile = vm::get_profile(&id)?;
+    let profile = vm::get_profile(id)?;
     if let Some(reason) = snapshot_restore_unclassic_refusal(&profile) {
         return Err(reason.into());
     }
-    let mac_dir = vm::vm_dir_for(&id);
+    let mac_dir = vm::vm_dir_for(id);
     let root = snapshots::snapshots_root(&mac_dir);
-    let bundle_dir = snapshots::snapshot_dir_for(&root, &snapshot_id)?;
-    let summary = snapshots::load_snapshot_summary(&root, &snapshot_id)?;
+    let bundle_dir = snapshots::snapshot_dir_for(&root, snapshot_id)?;
+    let summary = snapshots::load_snapshot_summary(&root, snapshot_id)?;
     let is_suspended = snapshots::is_suspended_snapshot(&summary);
-    let restore_env =
-        build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override.as_deref())?;
+    let restore_env = build_restore_snapshot_env(&bundle_dir, resync_rtc, mac_override)?;
 
     // Clone writable snapshot disk images via CoW into independent active disk files before
     // launch so the golden snapshot bundle is never mutated or shared between sessions.
@@ -11448,16 +11607,26 @@ fn restore_vm_snapshot(
     };
 
     if profile.newworld_boot_role.as_deref() == Some(vm::NEWWORLD_BOOT_TARGET_FAILED) {
-        vm::retry_native_target_boot(&id)?;
+        vm::retry_native_target_boot(id)?;
     }
 
-    let mut rv = match spawn_vm(
-        &id,
+    let other_running_ids = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            return Err("Shut down this Mac before restoring a snapshot.".into());
+        }
+        running.keys().cloned().collect::<Vec<_>>()
+    };
+
+    let mut rv = match spawn_vm_with_companion_and_ids(
+        id,
         Some(restore_env),
         &state.inspector,
-        &running,
+        &other_running_ids,
         Some(app.clone()),
         &state.next_run_id,
+        None,
+        false,
     ) {
         Ok(rv) => rv,
         Err(detail) => {
@@ -11468,83 +11637,81 @@ fn restore_vm_snapshot(
 
     let has_swap_guard = swap_guard.is_some();
     rv.pending_restore_swap_guard = swap_guard;
-    if rv.console_transport == vm::ConsoleTransport::Sdl3 {
-        if let Ok(mut focused) = state.last_focused_sdl3_vm_id.lock() {
-            *focused = Some(id.clone());
+    {
+        let mut running = state.running.lock().map_err(|e| e.to_string())?;
+        if running.contains_key(id) {
+            drop(running);
+            stop_uninserted_running_vm(rv);
+            return Err("Shut down this Mac before restoring a snapshot.".into());
         }
+        let current_running_ids: Vec<String> = running.keys().cloned().collect();
+        if let Err(conflict) = check_disk_not_in_use_by_ids(id, &profile, &current_running_ids) {
+            drop(running);
+            stop_uninserted_running_vm(rv);
+            return Err(sanitize_snapshot_error(conflict));
+        }
+        if rv.console_transport == vm::ConsoleTransport::Sdl3 {
+            if let Ok(mut focused) = state.last_focused_sdl3_vm_id.lock() {
+                *focused = Some(id.to_string());
+            }
+        }
+        running.insert(id.to_string(), rv);
     }
-    running.insert(id.clone(), rv);
-    drop(running);
-    sync_dock_emblem_from_app(&app);
+    sync_dock_emblem_from_app(app);
 
     if has_swap_guard {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
             let mut exited_during_startup = false;
-            let (outcome, reaped_threads) = {
+            let (timed_out_vm, mut outcome, reaped_threads) = {
                 let mut running = state.running.lock().map_err(|e| e.to_string())?;
-                let (_, mut threads) =
+                let (_, threads) =
                     refresh_running_vms_collecting(&mut running, &state.inspector);
-                let mut step_outcome: Option<Result<(), String>> = if !running.contains_key(&id) {
+                if !running.contains_key(id) {
                     exited_during_startup = true;
-                    Some(Err("Snapshot restore failed during Mac startup".to_string()))
-                } else if ensure_rpc(&mut running, &id).is_ok() {
-                    let status_res = running
-                        .get_mut(&id)
-                        .and_then(|vm| vm.rpc.as_mut())
-                        .map(|client| client.get_snapshot_status());
-                    match status_res {
-                        Some(Ok(st)) if !st.restoring || st.restore_completed => {
-                            if let Some(vm) = running.get_mut(&id) {
+                    (
+                        None,
+                        Some(Err("Snapshot restore failed during Mac startup".to_string())),
+                        threads,
+                    )
+                } else if std::time::Instant::now() >= deadline {
+                    let removed = running.remove(id);
+                    (
+                        removed,
+                        Some(Err(
+                            "Snapshot restore timed out before the Mac finished restoring; pre-restore disks and NVRAM were restored."
+                                .to_string(),
+                        )),
+                        threads,
+                    )
+                } else {
+                    (None, None, threads)
+                }
+            };
+            if let Some(vm) = timed_out_vm {
+                stop_uninserted_running_vm(vm);
+            }
+            join_reaped_threads(reaped_threads);
+            if outcome.is_none() {
+                if let Ok(Some(st)) = with_borrowed_rpc(state, id, |client| client.get_snapshot_status()) {
+                    if !st.restoring || st.restore_completed {
+                        if let Ok(mut running) = state.running.lock() {
+                            if let Some(vm) = running.get_mut(id) {
                                 if let Some(guard) = vm.pending_restore_swap_guard.take() {
                                     guard.commit();
                                 }
                             }
-                            Some(Ok(()))
                         }
-                        Some(Err(_)) => {
-                            if let Some(vm) = running.get_mut(&id) {
-                                vm.rpc = None;
-                            }
-                            None
-                        }
-                        _ => None,
+                        outcome = Some(Ok(()));
                     }
-                } else {
-                    None
-                };
-                if step_outcome.is_none() && std::time::Instant::now() >= deadline {
-                    if let Some(mut vm) = running.remove(&id) {
-                        vm.thumbnail_stop.stop();
-                        let _ = vm.child.kill();
-                        let _ = vm.child.wait();
-                        for th in [
-                            vm.reader_thread.take(),
-                            vm.event_thread.take(),
-                            vm.thumbnail_thread.take(),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        {
-                            threads.push(th);
-                        }
-                        // Dropping `vm` after child exit rolls back disk overlays & nvram-state.
-                        drop(vm);
-                    }
-                    step_outcome = Some(Err(
-                        "Snapshot restore timed out before the Mac finished restoring; pre-restore disks and NVRAM were restored."
-                            .to_string(),
-                    ));
                 }
-                (step_outcome, threads)
-            };
-            join_reaped_threads(reaped_threads);
+            }
             if exited_during_startup {
                 if let Some(reason) = state
                     .inspector
                     .lock()
                     .ok()
-                    .and_then(|states| states.get(&id).and_then(|s| s.snapshot_restore_refusal.clone()))
+                    .and_then(|states| states.get(id).and_then(|s| s.snapshot_restore_refusal.clone()))
                 {
                     return Err(sanitize_snapshot_error(format!(
                         "Snapshot restore refused: {reason}"
@@ -11564,6 +11731,40 @@ fn restore_vm_snapshot(
         snapshots::prune_other_suspended_snapshots(&root, None);
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn restore_vm_snapshot(
+    id: String,
+    snapshot_id: String,
+    resync_rtc: Option<bool>,
+    mac_override: Option<String>,
+    clone_disks: Option<bool>,
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let _op = SnapshotOpGuard::acquire(&state, &id)?;
+    let _launch_guard = LaunchReservationGuard::acquire_with_messages(
+        &state,
+        &id,
+        "Shut down this Mac before restoring a snapshot.",
+        "This Mac is already starting.",
+    )?;
+    let app_for_blocking = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_state = app_for_blocking.state::<AppState>();
+        restore_vm_snapshot_impl(
+            &id,
+            &snapshot_id,
+            resync_rtc,
+            mac_override.as_deref(),
+            clone_disks,
+            &app_state,
+            &app_for_blocking,
+        )
+    })
+    .await
+    .map_err(|e| format!("Restore task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -13981,6 +14182,7 @@ sys.exit(cli.main(sys.argv[1:]))
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            pending_app_quit: std::sync::atomic::AtomicBool::new(false),
         };
 
         // External storage lock (e.g. running emulator or concurrent transition) rejects both
@@ -16140,6 +16342,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            pending_app_quit: std::sync::atomic::AtomicBool::new(false),
         };
 
         let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
@@ -16770,6 +16973,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            pending_app_quit: std::sync::atomic::AtomicBool::new(false),
         };
 
         for id in [nw_id, nc_id] {
@@ -17350,6 +17554,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            pending_app_quit: std::sync::atomic::AtomicBool::new(false),
         };
 
         let stop_child = |id: &str| {
@@ -17856,15 +18061,92 @@ fn library_window_url(command: Option<&str>) -> String {
     }
 }
 
+fn active_running_vm_ids_for_quit(state: &AppState) -> Vec<String> {
+    let (ids, reaped_threads) = {
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+        let mut ids: Vec<String> = running.keys().cloned().collect();
+        ids.sort();
+        (ids, threads)
+    };
+    join_reaped_threads(reaped_threads);
+    ids
+}
+
+fn stop_running_vms_for_quit(state: &AppState, timeout: std::time::Duration) -> usize {
+    let mut reaped_all = Vec::new();
+    let any_signaled = {
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+        reaped_all.extend(threads);
+        for vm in running.values_mut() {
+            if let Some(sound) = vm.startup_sound.as_mut() {
+                sound.stop();
+            }
+            #[cfg(unix)]
+            let _ = send_vm_signal(vm.child.id(), libc::SIGTERM, "force stop this Mac");
+            #[cfg(not(unix))]
+            let _ = send_vm_signal(vm.child.id(), 0, "force stop this Mac");
+        }
+        !running.is_empty()
+    };
+    join_reaped_threads(reaped_all);
+    if !any_signaled {
+        return 0;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let (remaining, threads) = {
+            let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+            let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+            (running.len(), threads)
+        };
+        join_reaped_threads(threads);
+        if remaining == 0 || std::time::Instant::now() >= deadline {
+            return remaining;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[tauri::command]
+fn take_pending_app_quit(state: State<AppState>) -> bool {
+    state.pending_app_quit.swap(false, Ordering::AcqRel)
+}
+
+#[tauri::command]
+async fn confirm_app_quit(state: State<'_, AppState>, app: tauri::AppHandle) -> Result<(), String> {
+    let _ = &state;
+    let app_for_blocking = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_state = app_for_blocking.state::<AppState>();
+        let _ = stop_running_vms_for_quit(&app_state, std::time::Duration::from_secs(3));
+    })
+    .await
+    .map_err(|e| format!("Quit cleanup failed: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
 fn show_library_window_for_command(app: &tauri::AppHandle, command: Option<&str>) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
         if let Some(command) = command {
+            if command == "app.quit" {
+                app.state::<AppState>()
+                    .pending_app_quit
+                    .store(false, Ordering::Release);
+            }
             let _ = window.emit("menu-command", command);
         }
         return;
+    }
+    if command == Some("app.quit") {
+        app.state::<AppState>()
+            .pending_app_quit
+            .store(true, Ordering::Release);
     }
     let _ =
         tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App(library_window_url(command).into()))
@@ -18268,6 +18550,8 @@ macro_rules! silicon_sheep_invoke_handler {
             get_developer_tools,
             sync_mac_menu,
             set_developer_tools,
+            take_pending_app_quit,
+            confirm_app_quit,
             disk_size_gb,
             create_vm,
             delete_vm,
@@ -18515,6 +18799,7 @@ fn main() {
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            pending_app_quit: AtomicBool::new(false),
         })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -18860,9 +19145,18 @@ fn main() {
                     return;
                 }
                 if id == "app.quit" {
-                    // Programmatic exit, so ExitRequested carries a code and the keep-alive below
-                    // stands aside. Quit is a decision; closing a window is not.
-                    app.exit(0);
+                    let running_ids = {
+                        let app_state = app.state::<AppState>();
+                        active_running_vm_ids_for_quit(&app_state)
+                    };
+                    if running_ids.is_empty() {
+                        // Programmatic exit, so ExitRequested carries a code and the keep-alive
+                        // below stands aside. Quit is a decision; closing a window is not.
+                        app.exit(0);
+                    } else {
+                        // Do not orphan running Macs: raise/open Library to confirm stopping them.
+                        show_library_window_for_command(app, Some("app.quit"));
+                    }
                     return;
                 }
                 if let Some(action) = webview_zoom_action_for_menu_id(&id) {
@@ -19323,6 +19617,7 @@ mod tests {
             guest_settings_state: Arc::new(Mutex::new(crate::guest_settings::HostGuestSettingsState::default())),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            pending_app_quit: AtomicBool::new(false),
             });
 
             assert_eq!(
@@ -19528,6 +19823,7 @@ mod tests {
             )),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
+            pending_app_quit: AtomicBool::new(false),
         }
     }
 
@@ -19976,5 +20272,258 @@ mod tests {
         assert_eq!(value["launchedAtMs"], 1234);
         assert_eq!(value["runId"], 7);
         assert_eq!(value["unclassicDiskAttached"], true);
+    }
+
+    #[test]
+    fn launch_reservation_releases_on_panic_and_keeps_running_unlocked() {
+        let state = Arc::new(test_app_state());
+        let state_panic = Arc::clone(&state);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = LaunchReservationGuard::acquire_with_messages(
+                &state_panic,
+                "mac-panic",
+                "running",
+                "starting",
+            )
+            .unwrap();
+            assert!(
+                state_panic.running.try_lock().is_ok(),
+                "state.running must be released while launch reservation is held"
+            );
+            panic!("simulated spawn failure");
+        }));
+        assert!(panicked.is_err());
+
+        // Panic unwind must drop the guard so the reservation can be re-acquired.
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let s = Arc::clone(&state);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                let res = LaunchReservationGuard::acquire_with_messages(
+                    &s,
+                    "mac-panic",
+                    "running",
+                    "starting",
+                );
+                let ok = res.is_ok();
+                if let Ok(_g) = res {
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                ok
+            }));
+        }
+        let successes: usize = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|ok| *ok)
+            .count();
+        assert_eq!(successes, 1, "exactly one concurrent launcher must win reservation");
+
+        let reacquired = LaunchReservationGuard::acquire_with_messages(
+            &state,
+            "mac-panic",
+            "running",
+            "starting",
+        );
+        assert!(reacquired.is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_quit_gates_on_live_running_vms_and_reaps_exited_children() {
+        use std::fs;
+        use std::time::Duration;
+
+        let root_dir = std::env::temp_dir().join(format!("ns-app-quit-gate-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone());
+        let library = root_dir.join("VMs");
+        let vm_id = "quit-gate.sheepvm";
+        let vm_dir = library.join(vm_id);
+        fs::create_dir_all(&vm_dir).unwrap();
+        let profile: vm::VmProfile = serde_json::from_value(serde_json::json!({
+            "id": vm_id,
+            "name": "Quit Gate Test",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "os_target": "macos922",
+            "storage_topology": "native-separate-v1",
+            "newworld_boot_role": "installed",
+            "ati_graphics": true,
+            "graphics_policy_version": 1,
+        }))
+        .unwrap();
+        fs::write(library.join("vms.json"), serde_json::to_vec(&vec![profile]).unwrap()).unwrap();
+
+        vm::test_with_library_root(&library, || {
+            let state = test_app_state();
+            assert!(active_running_vm_ids_for_quit(&state).is_empty());
+
+            // pending_app_quit swap returns true once then clears.
+            state.pending_app_quit.store(true, Ordering::Release);
+            assert!(state.pending_app_quit.swap(false, Ordering::AcqRel));
+            assert!(!state.pending_app_quit.swap(false, Ordering::AcqRel));
+
+            let make_rv = |cmd: &str| {
+                let child = std::process::Command::new("/bin/sh")
+                    .args(["-c", cmd])
+                    .spawn()
+                    .unwrap();
+                let lease = vm::lock_storage(vm_id).unwrap();
+                RunningVm {
+                    child,
+                    startup_sound: None,
+                    console_transport: crate::vm::ConsoleTransport::Sdl3,
+                    launched_at_ms: 0,
+                    run_id: Arc::new(AtomicU64::new(1)),
+                    rpc: None,
+                    rpc_borrowed: false,
+                    managed_by_sheep: false,
+                    rom_selection: None,
+                    _companion: None,
+                    unclassic_disk_attached: false,
+                    guest_services: None,
+                    _storage_lock: lease,
+                    env_vars: None,
+                    resolved_machine_type: None,
+                    guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                    launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                    shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                    thumbnail_stop: ThumbnailStopSignal::new(),
+                    reader_thread: None,
+                    event_thread: None,
+                    thumbnail_thread: None,
+                    printer_watcher: None,
+                    pending_restore_swap_guard: None,
+                }
+            };
+
+            // Exited child must be reaped before deciding whether app.quit needs confirmation.
+            state.running.lock().unwrap().insert(vm_id.to_string(), make_rv("exit 0"));
+            std::thread::sleep(Duration::from_millis(80));
+            assert!(
+                active_running_vm_ids_for_quit(&state).is_empty(),
+                "exited child must not block app.quit"
+            );
+
+            // Live child must gate app.quit, and stop_running_vms_for_quit drains it cleanly.
+            state.running.lock().unwrap().insert(vm_id.to_string(), make_rv("sleep 30"));
+            assert_eq!(active_running_vm_ids_for_quit(&state), vec![vm_id.to_string()]);
+            let remaining = stop_running_vms_for_quit(&state, Duration::from_secs(3));
+            assert_eq!(remaining, 0);
+            assert!(state.running.lock().unwrap().is_empty());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rpc_get_stats_and_display_resize_release_running_lock_across_uds_io() {
+        use std::fs;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root_dir = std::env::temp_dir().join(format!("ns-rpc-borrow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone());
+        let library = root_dir.join("VMs");
+        let vm_id = "rpc-borrow.sheepvm";
+        let vm_dir = library.join(vm_id);
+        fs::create_dir_all(&vm_dir).unwrap();
+        fs::write(library.join("vms.json"), b"[]").unwrap();
+
+        let socket_path = root_dir.join("rpc.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        fs::write(vm_dir.join("rpc_socket"), socket_path.to_string_lossy().as_bytes()).unwrap();
+
+        vm::test_with_library_root(&library, || {
+            let state = Arc::new(test_app_state());
+            assert_eq!(rpc_get_stats_for_state(vm_id, &state).unwrap_err(), "That Mac is not running");
+            assert_eq!(
+                rpc_set_cpu_speed_for_state(vm_id, 0, &state).unwrap_err(),
+                "CPU speed limit must be between 1% and 100%."
+            );
+            assert_eq!(
+                rpc_display_resize_for_state(vm_id, 1, 1, 100, 100, &state).unwrap_err(),
+                "Invalid display resize request"
+            );
+
+            let child = std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .unwrap();
+            let lease = vm::lock_storage(vm_id).unwrap();
+            state.running.lock().unwrap().insert(
+                vm_id.to_string(),
+                RunningVm {
+                    child,
+                    startup_sound: None,
+                    console_transport: crate::vm::ConsoleTransport::Sdl3,
+                    launched_at_ms: 0,
+                    run_id: Arc::new(AtomicU64::new(1)),
+                    rpc: None,
+                    rpc_borrowed: false,
+                    managed_by_sheep: false,
+                    rom_selection: None,
+                    _companion: None,
+                    unclassic_disk_attached: false,
+                    guest_services: None,
+                    _storage_lock: lease,
+                    env_vars: None,
+                    resolved_machine_type: None,
+                    guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                    launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                    shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                    thumbnail_stop: ThumbnailStopSignal::new(),
+                    reader_thread: None,
+                    event_thread: None,
+                    thumbnail_thread: None,
+                    printer_watcher: None,
+                    pending_restore_swap_guard: None,
+                },
+            );
+
+            let state_srv = Arc::clone(&state);
+            let payload = b"blocks=42";
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req = [0u8; 12];
+                stream.read_exact(&mut req).unwrap();
+                let lock_free = state_srv.running.try_lock().is_ok();
+                for word in [-3003i32, -2004i32, payload.len() as i32] {
+                    stream.write_all(&word.to_be_bytes()).unwrap();
+                }
+                stream.write_all(payload).unwrap();
+                stream.write_all(&(-3002i32).to_be_bytes()).unwrap();
+                lock_free
+            });
+
+            let result = rpc_get_stats_for_state(vm_id, &state).unwrap();
+            assert!(server.join().unwrap(), "state.running must not be locked during UDS I/O");
+            assert_eq!(result, "blocks=42");
+
+            let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
+            assert!(!rv.rpc_borrowed);
+            assert!(rv.rpc.is_some());
+            let _ = rv.child.wait();
+        });
     }
 }
