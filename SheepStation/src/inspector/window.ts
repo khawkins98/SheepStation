@@ -84,6 +84,9 @@ const INSPECTOR_TABS: readonly { id: string; label: string }[] = [
   { id: "debug", label: "Debug" },
 ];
 
+const fmtCount = (n: unknown): string =>
+  escapeHtml(typeof n === "number" && Number.isFinite(n) ? n.toLocaleString() : n == null ? "0" : String(n));
+
 export function renderInspectorWindow(vmId: string, vmName: string): () => void {
   const app = document.getElementById("app")!;
   const initialJitProfile = readDebugEnvVars(vmId).NS_JIT_PROFILE === "1";
@@ -570,7 +573,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
       const blocks = profile.blocks || [];
       el.innerHTML = `
         <div class="ss-text-muted" style="margin-bottom: 8px;">
-          Total dispatches: <strong>${profile.total?.toLocaleString() || "0"}</strong> · Unique blocks: <strong>${profile.uniqueBlocks?.toLocaleString() || "0"}</strong>
+          Total dispatches: <strong>${fmtCount(profile.total)}</strong> · Unique blocks: <strong>${fmtCount(profile.uniqueBlocks)}</strong>
         </div>
         <table style="width:100%; font-size: 10px; font-family: 'SF Mono', Menlo, monospace; border-collapse: collapse;">
           <tr style="color: var(--ss-text-muted);">
@@ -585,7 +588,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             return `<tr style="border-top: 1px solid var(--ss-border);">
               <td style="padding: 2px 4px; color: var(--ss-text-dim);">${i + 1}</td>
               <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${escapeAttr(String(b.pc ?? ""))}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
-              <td style="text-align:right; padding: 2px 4px;">${b.count?.toLocaleString()}</td>
+              <td style="text-align:right; padding: 2px 4px;">${fmtCount(b.count)}</td>
               <td style="text-align:right; padding: 2px 4px;">${b.pct?.toFixed(1)}%</td>
               <td style="padding: 2px 4px 2px 8px;"><div style="background: var(--ss-accent); height: 10px; width: ${barWidth}px; border-radius: 2px;"></div></td>
             </tr>`;
@@ -735,7 +738,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             return `<tr style="border-top: 1px solid var(--ss-border);">
               <td style="padding: 2px 4px;">${escapeHtml(o.opc)}</td>
               <td style="padding: 2px 4px;">${escapeHtml(o.name)}</td>
-              <td style="text-align:right; padding: 2px 4px;">${o.count?.toLocaleString()}</td>
+              <td style="text-align:right; padding: 2px 4px;">${fmtCount(o.count)}</td>
               <td style="text-align:right; padding: 2px 4px;">${o.pct?.toFixed(1)}%</td>
               <td style="padding: 2px 4px 2px 8px;"><div style="background: var(--ss-accent); height: 10px; width: ${barW}px; border-radius: 2px;"></div></td>
             </tr>`;
@@ -775,7 +778,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
           <tr style="border-top: 1px solid var(--ss-border);">
             <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${escapeAttr(String(r.base ?? ""))}" style="color: var(--ss-accent);">${escapeHtml(r.base)}</a></td>
             <td style="padding: 2px 4px;">${escapeHtml(r.label)}</td>
-            <td style="text-align:right; padding: 2px 4px;">${r.count?.toLocaleString()}</td>
+            <td style="text-align:right; padding: 2px 4px;">${fmtCount(r.count)}</td>
             <td style="text-align:right; padding: 2px 4px;">${r.pct?.toFixed(1)}%</td>
           </tr>`).join("")}
         </table>`;
@@ -836,7 +839,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
               <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${escapeAttr(String(b.pc ?? ""))}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
               <td style="text-align:right; padding: 2px 4px;">${timeMs.toFixed(1)}ms</td>
               <td style="text-align:right; padding: 2px 4px;">${b.pct?.toFixed(1)}%</td>
-              <td style="text-align:right; padding: 2px 4px;">${b.count?.toLocaleString()}</td>
+              <td style="text-align:right; padding: 2px 4px;">${fmtCount(b.count)}</td>
               <td style="text-align:right; padding: 2px 4px;">${b.avgNs?.toFixed(0)}ns</td>
               <td style="padding: 2px 4px 2px 8px;"><div style="background: var(--ss-danger); height: 10px; width: ${barWidth}px; border-radius: 2px;"></div></td>
             </tr>`;
@@ -878,7 +881,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             <text x="0" y="${y + 13}" fill="var(--ss-text-muted)" font-size="9" font-family="'SF Mono',Menlo,monospace">${escapeHtml(b.pc)}</text>
             <rect x="${labelW}" y="${y + 2}" width="${w}" height="${rowH - 4}" rx="2"
                   fill="hsl(${hue}, 85%, 50%)" opacity="0.85">
-              <title>${escapeHtml(b.pc)}: ${timeMs}ms (${b.pct?.toFixed(1)}%), ${b.count?.toLocaleString()} calls, avg ${b.avgNs?.toFixed(0)}ns</title>
+              <title>${escapeHtml(b.pc)}: ${timeMs}ms (${b.pct?.toFixed(1)}%), ${fmtCount(b.count)} calls, avg ${b.avgNs?.toFixed(0)}ns</title>
             </rect>
             ${w > 50 ? `<text x="${labelW + 4}" y="${y + 13}" fill="#fff" font-size="8" font-family="'SF Mono',Menlo,monospace">${timeMs}ms</text>` : ""}
           </g>`;
@@ -918,7 +921,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
       const blocks = data.blocks || [];
       el.innerHTML = `
         <div class="ss-text-muted" style="margin-bottom: 8px;">
-          Total fallbacks: <strong>${data.total?.toLocaleString() || "0"}</strong> · Unique PCs: <strong>${data.uniqueBlocks?.toLocaleString() || "0"}</strong>
+          Total fallbacks: <strong>${fmtCount(data.total)}</strong> · Unique PCs: <strong>${fmtCount(data.uniqueBlocks)}</strong>
         </div>
         <table style="width:100%; font-size: 10px; font-family: 'SF Mono', Menlo, monospace; border-collapse: collapse;">
           <tr style="color: var(--ss-text-muted);">
@@ -932,7 +935,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
           <tr style="border-top: 1px solid var(--ss-border);">
             <td style="padding: 2px 4px; color: var(--ss-text-dim);">${i + 1}</td>
             <td style="padding: 2px 4px;"><a href="#" data-action="mem-jump" data-memaddr="${escapeAttr(String(b.pc ?? ""))}" style="color: var(--ss-accent);">${escapeHtml(b.pc)}</a></td>
-            <td style="text-align:right; padding: 2px 4px;">${b.count?.toLocaleString()}</td>
+            <td style="text-align:right; padding: 2px 4px;">${fmtCount(b.count)}</td>
             <td style="padding: 2px 4px;">${escapeHtml(b.opcode)}</td>
             <td style="padding: 2px 4px;">op${escapeHtml(b.primary)}${b.xo ? `/xo${escapeHtml(b.xo)}` : ""}</td>
           </tr>`).join("")}
@@ -1017,7 +1020,7 @@ export function renderInspectorWindow(vmId: string, vmName: string): () => void 
             guestEl.innerHTML = `
               <div class="inspector-gauge-grid">
                 <div class="inspector-gauge"><span class="inspector-gauge__label">OS</span><span class="inspector-gauge__value">${escapeHtml(ui.sysVersion || "—")}</span></div>
-                <div class="inspector-gauge"><span class="inspector-gauge__label">Ticks</span><span class="inspector-gauge__value">${escapeHtml(ui.ticks || "—")}</span></div>
+                <div class="inspector-gauge"><span class="inspector-gauge__label">Ticks</span><span class="inspector-gauge__value">${escapeHtml(ui.ticks ?? "-")}</span></div>
                 <div class="inspector-gauge"><span class="inspector-gauge__label">Screen</span><span class="inspector-gauge__value">${ui.screen ? `${escapeHtml(ui.screen.width)}×${escapeHtml(ui.screen.height)}` : "—"}</span></div>
                 <div class="inspector-gauge"><span class="inspector-gauge__label">Windows</span><span class="inspector-gauge__value">${windows.length}</span></div>
                 <div class="inspector-gauge"><span class="inspector-gauge__label">Modal</span><span class="inspector-gauge__value">${ui.modalActive ? "Yes" : "No"}</span></div>

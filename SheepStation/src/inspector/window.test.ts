@@ -357,6 +357,86 @@ describe("Inspector NS_JIT_PROFILE wiring", () => {
     expect(guestHtml).not.toContain("<b>2</b>");
     expect(guestHtml).not.toContain("<script>");
   });
+
+  it("escapes XSS strings in profiler .total / .uniqueBlocks / .count fields and preserves ticks=0", async () => {
+    const xss = `<img src=x onerror="alert(1)">`;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "rpc_get_stats") return "blocks=1";
+      if (cmd === "rpc_get_profile") {
+        return JSON.stringify({
+          enabled: true,
+          total: xss,
+          uniqueBlocks: xss,
+          blocks: [{ pc: "0x5000", count: xss, pct: 50.0 }],
+        });
+      }
+      if (cmd === "rpc_get_opcode_mix") {
+        return JSON.stringify({
+          enabled: true,
+          opcodes: [{ opc: "31", name: "add", count: xss, pct: 50.0 }],
+        });
+      }
+      if (cmd === "rpc_get_heatmap") {
+        return JSON.stringify({
+          enabled: true,
+          regions: [{ base: "0x10000000", label: "RAM", count: xss, pct: 50.0 }],
+        });
+      }
+      if (cmd === "rpc_get_timing") {
+        return JSON.stringify({
+          enabled: true,
+          totalTimeNs: 1_000_000,
+          blocks: [{ pc: "0x5000", timeNs: 1_000_000, pct: 50.0, count: xss, avgNs: 100 }],
+        });
+      }
+      if (cmd === "rpc_get_fallbacks") {
+        return JSON.stringify({
+          enabled: true,
+          total: xss,
+          uniqueBlocks: xss,
+          blocks: [{ pc: "0x5000", count: xss, opcode: "mfspr", primary: "31", xo: "339" }],
+        });
+      }
+      if (cmd === "rpc_ui_snapshot") {
+        return JSON.stringify({
+          schemaVersion: 1,
+          sysVersion: "9.2.2",
+          ticks: 0,
+          screen: { width: 800, height: 600 },
+          modalActive: false,
+          windows: [],
+          frontApp: "Finder",
+        });
+      }
+      if (cmd === "get_vm_inspector") {
+        return { stats: {}, signals: [], log_tail: [] };
+      }
+      return "";
+    });
+
+    const flameEl = makeFakeElement("insp-flame");
+    elements.set("insp-flame", flameEl);
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+
+    for (const [btnId, targetId] of [
+      ["insp-refresh-profile", "insp-hotblocks"],
+      ["insp-refresh-opcmix", "insp-opcmix"],
+      ["insp-refresh-heatmap", "insp-heatmap"],
+      ["insp-refresh-timing", "insp-timing"],
+      ["insp-refresh-fallbacks", "insp-fallbacks"],
+    ]) {
+      elements.get(btnId)!.dispatch("click");
+      await vi.waitFor(() => expect(elements.get(targetId)!.innerHTML).toContain("&lt;img"));
+      expect(elements.get(targetId)!.innerHTML).not.toContain("<img");
+    }
+    expect(flameEl.innerHTML).toContain("&lt;img");
+    expect(flameEl.innerHTML).not.toContain("<img");
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(elements.get("insp-guest-state")!.innerHTML).toContain(
+      '<span class="inspector-gauge__label">Ticks</span><span class="inspector-gauge__value">0</span>',
+    );
+  });
 });
 
 interface DomNode {

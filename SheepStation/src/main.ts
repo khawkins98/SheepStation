@@ -9235,7 +9235,7 @@ async function init() {
     nativeSystemDiskChoices = acceptSystemDiskChoices(await invoke<unknown>("native_system_disk_choices"));
     wizardState.systemDiskGiB = normalizeSystemDiskGiB(wizardState.systemDiskGiB, nativeSystemDiskChoices);
   } catch { /* keep the shipped list rather than showing nothing */ }
-  bindMenuCommands();
+  await bindMenuCommands();
   listen("developer-tools-changed", (event) => {
     const enabled = (event.payload as { enabled?: boolean })?.enabled;
     if (typeof enabled !== "boolean" || enabled === developerToolsEnabled) return;
@@ -9914,7 +9914,7 @@ function dispatchLibraryMenuCommand(command: string | null): boolean {
   return true;
 }
 
-function bindMenuCommands(): void {
+async function bindMenuCommands(): Promise<void> {
   // Regaining focus has to resync even when this window's own state is unchanged: another
   // window may have spoken since, and the dedup key only records what THIS window last sent.
   void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
@@ -9922,7 +9922,7 @@ function bindMenuCommands(): void {
     menuFocusChanged = true;
     void syncMacMenu();
   });
-  listen("menu-command", (event) => {
+  await listen("menu-command", (event) => {
     const command = String(event.payload);
     if (command === "app.quit") {
       void confirmAndQuitWithRunningMacs();
@@ -9947,18 +9947,23 @@ async function confirmAndQuitWithRunningMacs(exitApp = true): Promise<boolean> {
   if (quitConfirmInFlight) return false;
   quitConfirmInFlight = true;
   try {
-    const liveRunningIds = await invoke<string[]>("get_running_vms").catch(() => [...runningVmIds]);
-    runningVmIds = new Set(liveRunningIds);
-    const running = [...runningVmIds]
-      .map((id) => vms.find((vm) => vm.id === id))
-      .filter((vm): vm is VmProfile => Boolean(vm));
-    if (running.length === 0) {
+    const liveRunningIds = await invoke<string[]>("get_quit_blocking_vm_ids").catch(() => [...runningVmIds]);
+    if (liveRunningIds.length === 0) {
       if (exitApp) {
-        await invoke("confirm_app_quit");
+        try {
+          await invoke("confirm_app_quit");
+        } catch (err) {
+          showToast(`Could not quit: ${String(err)}`, "error");
+          return false;
+        }
       }
       return true;
     }
 
+    const running = liveRunningIds.map((id) => ({
+      id,
+      name: vms.find((vm) => vm.id === id)?.name ?? id,
+    }));
     const names = running.map((vm) => `“${vm.name}”`).join(", ");
     const plural = running.length === 1 ? "Mac is" : "Macs are";
     const proceed = await askConfirm({
@@ -9982,7 +9987,12 @@ async function confirmAndQuitWithRunningMacs(exitApp = true): Promise<boolean> {
       );
     }
     if (exitApp) {
-      await invoke("confirm_app_quit");
+      try {
+        await invoke("confirm_app_quit");
+      } catch (err) {
+        showToast(`Could not quit: ${String(err)}`, "error");
+        return false;
+      }
     }
     return true;
   } finally {

@@ -1449,6 +1449,10 @@ struct AppState {
     /// Set when `app.quit` (`Cmd+Q`) arrives while the Library window is closed and at least one
     /// Mac is running, so the reopened Library window shows the quit confirmation on startup.
     pending_app_quit: AtomicBool,
+    /// True once the `"main"` Library WebView has registered its `"menu-command"` listener and
+    /// called `take_pending_app_quit`, cleared on window build/destroy so `Cmd+Q` during window
+    /// creation never emits into an unready WebView.
+    library_ready: AtomicBool,
 }
 
 impl AppState {
@@ -8959,13 +8963,15 @@ fn rpc_set_cpu_speed(id: String, percent: i32, state: State<AppState>) -> Result
     rpc_set_cpu_speed_for_state(&id, percent, &state)
 }
 
-fn rpc_get_stats_for_state(id: &str, state: &AppState) -> Result<String, String> {
-    match with_borrowed_rpc(state, id, |client| {
-        client.invoke_get_string(rpc_client::METHOD_GET_STATS)
-    })? {
-        Some(stats) => Ok(stats),
+fn rpc_get_string_for_state(id: &str, state: &AppState, method: i32) -> Result<String, String> {
+    match with_borrowed_rpc(state, id, |client| client.invoke_get_string(method))? {
+        Some(value) => Ok(value),
         None => Err("That Mac is not running".to_string()),
     }
+}
+
+fn rpc_get_stats_for_state(id: &str, state: &AppState) -> Result<String, String> {
+    rpc_get_string_for_state(id, state, rpc_client::METHOD_GET_STATS)
 }
 
 #[tauri::command]
@@ -9001,32 +9007,27 @@ fn rpc_display_resize(id: String, action: i32, ticket: u32, width: i32, height: 
     rpc_display_resize_for_state(&id, action, ticket, width, height, &state)
 }
 
-#[tauri::command]
-fn rpc_dump_registers(id: String, state: State<AppState>) -> Result<String, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_get_string(rpc_client::METHOD_DUMP_REGISTERS)
+fn rpc_dump_registers_for_state(id: &str, state: &AppState) -> Result<String, String> {
+    rpc_get_string_for_state(id, state, rpc_client::METHOD_DUMP_REGISTERS)
 }
 
 #[tauri::command]
-fn rpc_read_memory(
-    id: String,
+fn rpc_dump_registers(id: String, state: State<AppState>) -> Result<String, String> {
+    rpc_dump_registers_for_state(&id, &state)
+}
+
+fn rpc_read_memory_for_state(
+    id: &str,
     addr: u32,
     len: u32,
-    state: State<AppState>,
+    state: &AppState,
 ) -> Result<String, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    let bytes = vm
-        .rpc
-        .as_mut()
-        .unwrap()
-        .invoke_read_memory(addr, len.min(4096))?;
+    let bytes = match with_borrowed_rpc(state, id, |client| {
+        client.invoke_read_memory(addr, len.min(4096))
+    })? {
+        Some(bytes) => bytes,
+        None => return Err("That Mac is not running".to_string()),
+    };
 
     // Format as hex dump with ASCII sidebar (classic debugger layout)
     let mut result = String::new();
@@ -9053,6 +9054,16 @@ fn rpc_read_memory(
         result.push_str("|\n");
     }
     Ok(result)
+}
+
+#[tauri::command]
+fn rpc_read_memory(
+    id: String,
+    addr: u32,
+    len: u32,
+    state: State<AppState>,
+) -> Result<String, String> {
+    rpc_read_memory_for_state(&id, addr, len, &state)
 }
 
 const MAX_PROFILE_SESSION_BYTES: usize = 32 * 1024 * 1024;
@@ -9252,68 +9263,33 @@ fn save_profile_session(window: tauri::WebviewWindow, session: String) -> Result
 
 #[tauri::command]
 fn rpc_get_profile(id: String, state: State<AppState>) -> Result<String, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_get_string(rpc_client::METHOD_GET_PROFILE)
+    rpc_get_string_for_state(&id, &state, rpc_client::METHOD_GET_PROFILE)
 }
 
 #[tauri::command]
 fn rpc_get_fallbacks(id: String, state: State<AppState>) -> Result<String, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_get_string(rpc_client::METHOD_GET_FALLBACKS)
+    rpc_get_string_for_state(&id, &state, rpc_client::METHOD_GET_FALLBACKS)
 }
 
 #[tauri::command]
 fn rpc_get_opcode_mix(id: String, state: State<AppState>) -> Result<String, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_get_string(rpc_client::METHOD_GET_OPCODE_MIX)
+    rpc_get_string_for_state(&id, &state, rpc_client::METHOD_GET_OPCODE_MIX)
 }
 
 #[tauri::command]
 fn rpc_get_heatmap(id: String, state: State<AppState>) -> Result<String, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_get_string(rpc_client::METHOD_GET_HEATMAP)
+    rpc_get_string_for_state(&id, &state, rpc_client::METHOD_GET_HEATMAP)
 }
 
 #[tauri::command]
 fn rpc_get_timing(id: String, state: State<AppState>) -> Result<String, String> {
-    let mut running = state.running.lock().map_err(|e| e.to_string())?;
-    ensure_rpc(&mut running, &id)?;
-    let vm = running.get_mut(&id).unwrap();
-    vm.rpc
-        .as_mut()
-        .unwrap()
-        .invoke_get_string(rpc_client::METHOD_GET_TIMING)
+    rpc_get_string_for_state(&id, &state, rpc_client::METHOD_GET_TIMING)
 }
 
 fn rpc_ui_snapshot_for_state(id: &str, state: &AppState) -> Result<String, String> {
     // Borrow the persistent RPC client so state.running is unlocked during the
     // blocking UDS round-trip (the emulator mailbox wait can take up to 1s).
-    match with_borrowed_rpc(state, id, |client| {
-        client.invoke_get_string(rpc_client::METHOD_UI_SNAPSHOT)
-    })? {
-        Some(snapshot) => Ok(snapshot),
-        None => Err("That Mac is not running".to_string()),
-    }
+    rpc_get_string_for_state(id, state, rpc_client::METHOD_UI_SNAPSHOT)
 }
 
 #[tauri::command]
@@ -14183,6 +14159,7 @@ sys.exit(cli.main(sys.argv[1:]))
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: std::sync::atomic::AtomicBool::new(false),
+            library_ready: std::sync::atomic::AtomicBool::new(false),
         };
 
         // External storage lock (e.g. running emulator or concurrent transition) rejects both
@@ -16343,6 +16320,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: std::sync::atomic::AtomicBool::new(false),
+            library_ready: std::sync::atomic::AtomicBool::new(false),
         };
 
         let make_running = |id: &str, managed_by_sheep: bool, cmd: &str, admitted: bool| {
@@ -16974,6 +16952,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: std::sync::atomic::AtomicBool::new(false),
+            library_ready: std::sync::atomic::AtomicBool::new(false),
         };
 
         for id in [nw_id, nc_id] {
@@ -17555,6 +17534,7 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: std::sync::atomic::AtomicBool::new(false),
+            library_ready: std::sync::atomic::AtomicBool::new(false),
         };
 
         let stop_child = |id: &str| {
@@ -18063,54 +18043,106 @@ fn library_window_url(command: Option<&str>) -> String {
 
 fn active_running_vm_ids_for_quit(state: &AppState) -> Vec<String> {
     let (ids, reaped_threads) = {
+        // Lock ordering: always acquire `running` before `launches_in_flight`.
         let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
         let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
-        let mut ids: Vec<String> = running.keys().cloned().collect();
-        ids.sort();
-        (ids, threads)
+        let in_flight = state
+            .launches_in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut combined: std::collections::BTreeSet<String> = running.keys().cloned().collect();
+        combined.extend(in_flight.iter().cloned());
+        (combined.into_iter().collect::<Vec<String>>(), threads)
     };
     join_reaped_threads(reaped_threads);
     ids
 }
 
-fn stop_running_vms_for_quit(state: &AppState, timeout: std::time::Duration) -> usize {
-    let mut reaped_all = Vec::new();
-    let any_signaled = {
-        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
-        let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
-        reaped_all.extend(threads);
-        for vm in running.values_mut() {
-            if let Some(sound) = vm.startup_sound.as_mut() {
-                sound.stop();
-            }
-            #[cfg(unix)]
-            let _ = send_vm_signal(vm.child.id(), libc::SIGTERM, "force stop this Mac");
-            #[cfg(not(unix))]
-            let _ = send_vm_signal(vm.child.id(), 0, "force stop this Mac");
-        }
-        !running.is_empty()
-    };
-    join_reaped_threads(reaped_all);
-    if !any_signaled {
-        return 0;
+fn send_quit_signal_to_vm(vm: &mut RunningVm, kill: bool) {
+    if let Some(sound) = vm.startup_sound.as_mut() {
+        sound.stop();
     }
+    if kill {
+        let _ = vm.child.kill();
+    } else {
+        #[cfg(unix)]
+        let _ = send_vm_signal(vm.child.id(), libc::SIGTERM, "force stop this Mac");
+        #[cfg(not(unix))]
+        let _ = send_vm_signal(vm.child.id(), 0, "force stop this Mac");
+    }
+}
+
+fn stop_running_vms_for_quit(state: &AppState, timeout: std::time::Duration) -> Result<(), String> {
+    let mut sigterm_sent: HashSet<(String, u64)> = HashSet::new();
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        let (remaining, threads) = {
+        let (done, threads) = {
+            // Lock ordering: always acquire `running` before `launches_in_flight`.
             let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
             let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
-            (running.len(), threads)
+            for (id, vm) in running.iter_mut() {
+                let run_id = vm.run_id.load(Ordering::Acquire);
+                if sigterm_sent.insert((id.clone(), run_id)) {
+                    send_quit_signal_to_vm(vm, false);
+                }
+            }
+            let in_flight = state
+                .launches_in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            (running.is_empty() && in_flight.is_empty(), threads)
         };
         join_reaped_threads(threads);
-        if remaining == 0 || std::time::Instant::now() >= deadline {
-            return remaining;
+        if done {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // Graceful SIGTERM deadline expired; escalate to SIGKILL and reap before refusing quit.
+    let kill_deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        let (remaining_count, threads) = {
+            let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+            let (_, threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+            for vm in running.values_mut() {
+                send_quit_signal_to_vm(vm, true);
+            }
+            let (_, post_kill_threads) = refresh_running_vms_collecting(&mut running, &state.inspector);
+            let mut all_threads = threads;
+            all_threads.extend(post_kill_threads);
+            let in_flight = state
+                .launches_in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut remaining: HashSet<&str> = running.keys().map(String::as_str).collect();
+            remaining.extend(in_flight.iter().map(String::as_str));
+            (remaining.len(), all_threads)
+        };
+        join_reaped_threads(threads);
+        if remaining_count == 0 {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= kill_deadline {
+            return Err(format!(
+                "Could not stop {remaining_count} active Mac(s); aborting quit so no process is left orphaned."
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
 #[tauri::command]
+fn get_quit_blocking_vm_ids(state: State<AppState>) -> Vec<String> {
+    active_running_vm_ids_for_quit(&state)
+}
+
+#[tauri::command]
 fn take_pending_app_quit(state: State<AppState>) -> bool {
+    state.library_ready.store(true, Ordering::Release);
     state.pending_app_quit.swap(false, Ordering::AcqRel)
 }
 
@@ -18120,35 +18152,59 @@ async fn confirm_app_quit(state: State<'_, AppState>, app: tauri::AppHandle) -> 
     let app_for_blocking = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let app_state = app_for_blocking.state::<AppState>();
-        let _ = stop_running_vms_for_quit(&app_state, std::time::Duration::from_secs(3));
+        stop_running_vms_for_quit(&app_state, std::time::Duration::from_secs(3))
     })
     .await
-    .map_err(|e| format!("Quit cleanup failed: {e}"))?;
+    .map_err(|e| format!("Quit cleanup failed: {e}"))??;
     app.exit(0);
     Ok(())
 }
 
+/// Decide whether `show_library_window_for_command` can emit `"menu-command"` immediately or
+/// must latch `pending_app_quit` until the `"main"` WebView finishes listener registration.
+fn plan_library_quit_handoff(main_exists: bool, state: &AppState, command: Option<&str>) -> bool {
+    if main_exists {
+        if command == Some("app.quit") {
+            if state.library_ready.load(Ordering::Acquire) {
+                state.pending_app_quit.store(false, Ordering::Release);
+                return true;
+            }
+            state.pending_app_quit.store(true, Ordering::Release);
+            return false;
+        }
+        return command.is_some();
+    }
+    state.library_ready.store(false, Ordering::Release);
+    if command == Some("app.quit") {
+        state.pending_app_quit.store(true, Ordering::Release);
+    }
+    false
+}
+
+fn handle_library_window_build_result(state: &AppState, command: Option<&str>, built_ok: bool) {
+    if !built_ok {
+        state.library_ready.store(false, Ordering::Release);
+        if command == Some("app.quit") {
+            state.pending_app_quit.store(false, Ordering::Release);
+        }
+    }
+}
+
 fn show_library_window_for_command(app: &tauri::AppHandle, command: Option<&str>) {
+    let state = app.state::<AppState>();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        if let Some(command) = command {
-            if command == "app.quit" {
-                app.state::<AppState>()
-                    .pending_app_quit
-                    .store(false, Ordering::Release);
+        if plan_library_quit_handoff(true, &state, command) {
+            if let Some(command) = command {
+                let _ = window.emit("menu-command", command);
             }
-            let _ = window.emit("menu-command", command);
         }
         return;
     }
-    if command == Some("app.quit") {
-        app.state::<AppState>()
-            .pending_app_quit
-            .store(true, Ordering::Release);
-    }
-    let _ =
+    let _ = plan_library_quit_handoff(false, &state, command);
+    let built_ok =
         tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App(library_window_url(command).into()))
             .title("SheepStation")
             // The Mac List is a compact chooser; setup and per-Mac settings have their
@@ -18156,7 +18212,9 @@ fn show_library_window_for_command(app: &tauri::AppHandle, command: Option<&str>
             .inner_size(560.0, 440.0)
             .min_inner_size(520.0, 320.0)
             .resizable(true)
-            .build();
+            .build()
+            .is_ok();
+    handle_library_window_build_result(&state, command, built_ok);
 }
 
 /// The Mac menu's items, kept so their enabled state can follow the front window.
@@ -18551,6 +18609,7 @@ macro_rules! silicon_sheep_invoke_handler {
             sync_mac_menu,
             set_developer_tools,
             take_pending_app_quit,
+            get_quit_blocking_vm_ids,
             confirm_app_quit,
             disk_size_gb,
             create_vm,
@@ -18800,6 +18859,7 @@ fn main() {
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: AtomicBool::new(false),
+            library_ready: AtomicBool::new(false),
         })
         .setup(|app| {
             use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -19270,6 +19330,11 @@ fn main() {
             } = &event
             {
                 app.state::<WebviewZoomState>().remove(label);
+                if label == "main" {
+                    app.state::<AppState>()
+                        .library_ready
+                        .store(false, Ordering::Release);
+                }
             }
             #[cfg(target_os = "macos")]
             match event {
@@ -19618,6 +19683,7 @@ mod tests {
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: AtomicBool::new(false),
+            library_ready: AtomicBool::new(false),
             });
 
             assert_eq!(
@@ -19824,6 +19890,7 @@ mod tests {
             snapshot_ops_in_flight: Mutex::new(HashSet::new()),
             launches_in_flight: Mutex::new(HashSet::new()),
             pending_app_quit: AtomicBool::new(false),
+            library_ready: AtomicBool::new(false),
         }
     }
 
@@ -20422,10 +20489,111 @@ mod tests {
             // Live child must gate app.quit, and stop_running_vms_for_quit drains it cleanly.
             state.running.lock().unwrap().insert(vm_id.to_string(), make_rv("sleep 30"));
             assert_eq!(active_running_vm_ids_for_quit(&state), vec![vm_id.to_string()]);
-            let remaining = stop_running_vms_for_quit(&state, Duration::from_secs(3));
-            assert_eq!(remaining, 0);
+            assert!(stop_running_vms_for_quit(&state, Duration::from_secs(3)).is_ok());
             assert!(state.running.lock().unwrap().is_empty());
+
+            // In-flight launch reservation must gate app.quit and late-inserted children must be signaled.
+            let state = Arc::new(state);
+            let guard = LaunchReservationGuard::acquire(&state, vm_id).unwrap();
+            assert_eq!(active_running_vm_ids_for_quit(&state), vec![vm_id.to_string()]);
+            std::thread::scope(|scope| {
+                let state_late = Arc::clone(&state);
+                let late_thread = scope.spawn(move || {
+                    let _g = guard;
+                    std::thread::sleep(Duration::from_millis(120));
+                    let child = std::process::Command::new("/bin/sh")
+                        .args(["-c", "sleep 30"])
+                        .spawn()
+                        .unwrap();
+                    let lease = vm::lock_storage(vm_id).unwrap();
+                    state_late.running.lock().unwrap().insert(
+                        vm_id.to_string(),
+                        RunningVm {
+                            child,
+                            startup_sound: None,
+                            console_transport: crate::vm::ConsoleTransport::Sdl3,
+                            launched_at_ms: 0,
+                            run_id: Arc::new(AtomicU64::new(2)),
+                            rpc: None,
+                            rpc_borrowed: false,
+                            managed_by_sheep: false,
+                            rom_selection: None,
+                            _companion: None,
+                            unclassic_disk_attached: false,
+                            guest_services: None,
+                            _storage_lock: lease,
+                            env_vars: None,
+                            resolved_machine_type: None,
+                            guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                            launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                            shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                            thumbnail_stop: ThumbnailStopSignal::new(),
+                            reader_thread: None,
+                            event_thread: None,
+                            thumbnail_thread: None,
+                            printer_watcher: None,
+                            pending_restore_swap_guard: None,
+                        },
+                    );
+                });
+                assert!(stop_running_vms_for_quit(&state, Duration::from_secs(3)).is_ok());
+                late_thread.join().unwrap();
+            });
+            assert!(state.running.lock().unwrap().is_empty());
+            assert!(state.launches_in_flight.lock().unwrap().is_empty());
+
+            // Stubborn SIGTERM-ignoring child must escalate to SIGKILL and be reaped.
+            state
+                .running
+                .lock()
+                .unwrap()
+                .insert(vm_id.to_string(), make_rv("trap '' TERM; sleep 30"));
+            assert!(stop_running_vms_for_quit(&state, Duration::from_millis(120)).is_ok());
+            assert!(state.running.lock().unwrap().is_empty());
+
+            // Unstoppable in-flight reservation must fail closed rather than allowing app.exit(0).
+            let stuck_guard = LaunchReservationGuard::acquire(&state, vm_id).unwrap();
+            let err = stop_running_vms_for_quit(&state, Duration::from_millis(60)).unwrap_err();
+            assert!(err.contains("aborting quit"), "{err}");
+            drop(stuck_guard);
         });
+    }
+
+    #[test]
+    fn library_quit_handoff_survives_mid_creation_race_and_resets_on_build_error() {
+        let state = test_app_state();
+
+        // Scenario 1: Dock Reopen creates main (!library_ready), then Cmd+Q arrives before init().
+        assert!(!plan_library_quit_handoff(false, &state, None));
+        assert!(!state.library_ready.load(Ordering::Acquire));
+        assert!(!state.pending_app_quit.load(Ordering::Acquire));
+
+        assert!(!plan_library_quit_handoff(true, &state, Some("app.quit")));
+        assert!(
+            state.pending_app_quit.load(Ordering::Acquire),
+            "Cmd+Q before library_ready must latch pending_app_quit instead of emitting early"
+        );
+
+        // Scenario 2: Double Cmd+Q while main is still initializing must NOT clear pending_app_quit.
+        assert!(!plan_library_quit_handoff(true, &state, Some("app.quit")));
+        assert!(state.pending_app_quit.load(Ordering::Acquire));
+
+        // Once JS calls take_pending_app_quit, library_ready flips true and pending_app_quit drains once.
+        state.library_ready.store(true, Ordering::Release);
+        assert!(state.pending_app_quit.swap(false, Ordering::AcqRel));
+        assert!(!state.pending_app_quit.swap(false, Ordering::AcqRel));
+
+        // Scenario 3: Once library_ready is true, Cmd+Q emits immediately without latching.
+        assert!(plan_library_quit_handoff(true, &state, Some("app.quit")));
+        assert!(!state.pending_app_quit.load(Ordering::Acquire));
+
+        // Scenario 4: Closing main clears library_ready; failed rebuild resets pending_app_quit.
+        state.library_ready.store(false, Ordering::Release);
+        assert!(!plan_library_quit_handoff(false, &state, Some("app.quit")));
+        assert!(state.pending_app_quit.load(Ordering::Acquire));
+        handle_library_window_build_result(&state, Some("app.quit"), false);
+        assert!(!state.pending_app_quit.load(Ordering::Acquire));
+        assert!(!state.library_ready.load(Ordering::Acquire));
     }
 
     #[cfg(unix)]
@@ -20520,9 +20688,136 @@ mod tests {
             assert!(server.join().unwrap(), "state.running must not be locked during UDS I/O");
             assert_eq!(result, "blocks=42");
 
+            // Also verify Inspector RPC helpers (registers + memory read) release state.running across UDS I/O.
+            let listener_regs = UnixListener::bind(&socket_path).ok();
+            drop(listener_regs);
             let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
             assert!(!rv.rpc_borrowed);
             assert!(rv.rpc.is_some());
+            let _ = rv.child.wait();
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inspector_rpc_commands_release_running_lock_across_uds_io() {
+        use std::fs;
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        let root_dir = std::env::temp_dir().join(format!("ns-insp-rpc-borrow-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root_dir);
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root_dir.clone());
+        let library = root_dir.join("VMs");
+        let vm_id = "insp-rpc-borrow.sheepvm";
+        let vm_dir = library.join(vm_id);
+        fs::create_dir_all(&vm_dir).unwrap();
+        fs::write(library.join("vms.json"), b"[]").unwrap();
+
+        let socket_path = root_dir.join("rpc.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        fs::write(vm_dir.join("rpc_socket"), socket_path.to_string_lossy().as_bytes()).unwrap();
+
+        vm::test_with_library_root(&library, || {
+            let state = Arc::new(test_app_state());
+            assert_eq!(
+                rpc_dump_registers_for_state(vm_id, &state).unwrap_err(),
+                "That Mac is not running"
+            );
+            assert_eq!(
+                rpc_read_memory_for_state(vm_id, 0, 16, &state).unwrap_err(),
+                "That Mac is not running"
+            );
+            assert_eq!(
+                rpc_get_string_for_state(vm_id, &state, rpc_client::METHOD_GET_PROFILE).unwrap_err(),
+                "That Mac is not running"
+            );
+
+            let child = std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+                .unwrap();
+            let lease = vm::lock_storage(vm_id).unwrap();
+            state.running.lock().unwrap().insert(
+                vm_id.to_string(),
+                RunningVm {
+                    child,
+                    startup_sound: None,
+                    console_transport: crate::vm::ConsoleTransport::Sdl3,
+                    launched_at_ms: 0,
+                    run_id: Arc::new(AtomicU64::new(1)),
+                    rpc: None,
+                    rpc_borrowed: false,
+                    managed_by_sheep: false,
+                    rom_selection: None,
+                    _companion: None,
+                    unclassic_disk_attached: false,
+                    guest_services: None,
+                    _storage_lock: lease,
+                    env_vars: None,
+                    resolved_machine_type: None,
+                    guest_vm_runtime_status: Arc::new(Mutex::new(GuestVmRuntimeStatus::default())),
+                    launch_queue: Arc::new(Mutex::new(LaunchQueueState::default())),
+                    shutdown_watch: Arc::new(Mutex::new(crate::shutdown_watch::ShutdownWatch::default())),
+                    thumbnail_stop: ThumbnailStopSignal::new(),
+                    reader_thread: None,
+                    event_thread: None,
+                    thumbnail_thread: None,
+                    printer_watcher: None,
+                    pending_restore_swap_guard: None,
+                },
+            );
+
+            let state_srv = Arc::clone(&state);
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut all_lock_free = true;
+                for expected_method in [
+                    rpc_client::METHOD_DUMP_REGISTERS,
+                    rpc_client::METHOD_GET_PROFILE,
+                    rpc_client::METHOD_READ_MEMORY,
+                ] {
+                    let mut hdr = [0u8; 12];
+                    stream.read_exact(&mut hdr).unwrap();
+                    let method = i32::from_be_bytes(hdr[4..8].try_into().unwrap());
+                    assert_eq!(method, expected_method);
+                    all_lock_free &= state_srv.running.try_lock().is_ok();
+                    if expected_method == rpc_client::METHOD_READ_MEMORY {
+                        let mut args = [0u8; 16];
+                        stream.read_exact(&mut args).unwrap();
+                        let bytes = [0x41u8; 4];
+                        for word in [-3003i32, -2005i32, -2000i32, bytes.len() as i32] {
+                            stream.write_all(&word.to_be_bytes()).unwrap();
+                        }
+                        stream.write_all(&bytes).unwrap();
+                    } else {
+                        let payload = b"ok";
+                        for word in [-3003i32, -2004i32, payload.len() as i32] {
+                            stream.write_all(&word.to_be_bytes()).unwrap();
+                        }
+                        stream.write_all(payload).unwrap();
+                    }
+                    stream.write_all(&(-3002i32).to_be_bytes()).unwrap();
+                }
+                all_lock_free
+            });
+
+            assert_eq!(rpc_dump_registers_for_state(vm_id, &state).unwrap(), "ok");
+            assert_eq!(
+                rpc_get_string_for_state(vm_id, &state, rpc_client::METHOD_GET_PROFILE).unwrap(),
+                "ok"
+            );
+            let hex = rpc_read_memory_for_state(vm_id, 0x100, 4, &state).unwrap();
+            assert!(hex.contains("00000100  41 41 41 41"), "{hex}");
+            assert!(server.join().unwrap(), "state.running must stay unlocked during inspector RPC");
+
+            let mut rv = state.running.lock().unwrap().remove(vm_id).unwrap();
             let _ = rv.child.wait();
         });
     }
