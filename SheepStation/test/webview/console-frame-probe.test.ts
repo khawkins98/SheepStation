@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  captureSdl3FramePixels,
   inspectRgbaDiversity,
   rgbaColorDominance,
   rgbaRegionRms,
@@ -97,5 +98,47 @@ describe("console-frame-probe pixel analysis", () => {
     const b = makeRgba([[13, 24, 30]]); // deltas 3, 4, 0 -> (9 + 16 + 0)/3 = 25/3
     expect(rgbaRegionRms(a, a)).toBe(0);
     expect(rgbaRegionRms(a, b)).toBeCloseTo(Math.sqrt(25 / 3), 6);
+  });
+});
+
+vi.mock("@wdio/globals", () => ({
+  browser: {
+    executeAsync: (run: Function, ...args: unknown[]) =>
+      new Promise(resolve => run(...args, resolve)),
+  },
+}));
+
+describe("WebDriver Console crop transport", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Exercise the actual WebView callback with a deterministic canvas read.
+  function mockCanvas(data: Uint8ClampedArray) {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {
+      invoke: async () => "data:image/png;base64,AAAA",
+    } });
+    vi.stubGlobal("Image", class {
+      naturalWidth = 640;
+      naturalHeight = 480;
+      onload!: () => void;
+      set src(_value: string) { this.onload(); }
+    });
+    vi.stubGlobal("document", { createElement: () => ({
+      getContext: () => ({ drawImage() {}, getImageData: () => ({ data }) }),
+      toDataURL: () => "data:image/png;base64,AQID",
+    }) });
+  }
+
+  it("preserves every channel across chunk boundaries and keeps optional PNG evidence", async () => {
+    const data = Uint8ClampedArray.from({ length: 513 * 5 * 4 }, (_, i) => i % 256);
+    mockCanvas(data);
+    const sample = await captureSdl3FramePixels("test", { cropBox640: [0, 0, 513, 5], includePng: true });
+    expect(sample).toEqual({ width: 640, height: 480, cropWidth: 513, cropHeight: 5,
+      rgba: Array.from(data), pngBase64: "AQID" });
+  });
+
+  it("rejects a truncated crop before computing a signature", async () => {
+    mockCanvas(new Uint8ClampedArray(4));
+    await expect(captureSdl3FramePixels("test", { cropBox640: [0, 0, 2, 1] }))
+      .rejects.toThrow("Incomplete Console crop");
   });
 });
