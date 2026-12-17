@@ -6,6 +6,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 const REPORT: &str = "SheepDisk.txt";
@@ -57,17 +58,21 @@ impl Session {
         Self::new_in(&root)
     }
     fn new_in(root: &Path) -> io::Result<Self> {
+        Self::new_at(root, SystemTime::now())
+    }
+    fn new_at(root: &Path, now: SystemTime) -> io::Result<Self> {
         fs::create_dir_all(root)?;
         if !fs::symlink_metadata(root)?.is_dir() {
             return Err(io::Error::other("Invalid reports folder"));
         }
+        // The wall clock can repeat even for successive launches. The directory
+        // name also scopes access tokens, so keep it distinct after cleanup too.
+        static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
         let path = root.join(format!(
-            "Run-{}-{}",
+            "Run-{}-{}-{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
+            now.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
+            NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
         ));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         private(&path, true)?;
@@ -464,6 +469,18 @@ fn private_media_cleanup_and_shared_root_exclusion() {
 mod depot_tests {
     use super::*;
     use sha2::{Digest, Sha256};
+    #[test]
+    fn simultaneous_sessions_keep_distinct_inboxes_and_tokens() {
+        let root = std::env::temp_dir();
+        let now = SystemTime::now();
+        let first = Session::new_at(&root, now).unwrap();
+        let second = Session::new_at(&root, now).unwrap();
+        assert_ne!(first.path, second.path);
+        assert_ne!(first.token(), second.token());
+        drop(first);
+        private(&second.path, true).unwrap();
+    }
+
     #[test]
     fn runtime_session_keeps_disk_access_off_and_rejects_other_media() {
         let mut s = Session::new_in(&std::env::temp_dir()).unwrap();
