@@ -14423,7 +14423,14 @@ static bool ati_pm4_host_execute_deferred(
 	AtiPM4HostFallbackReason cpu_reason = ATI_PM4_HOST_FALLBACK_NONE;
 	if (AtiPM4HostRenderCpuOracle(&request, &cpu_reason) ==
 	    ATI_PM4_HOST_RENDER_HANDLED) {
-		ati_pm4_host_record_handled();
+		ati_prim_sink_entered.fetch_add(1u, std::memory_order_release);
+		bool expected = false;
+		if (ati_prim_sink_report_registered.compare_exchange_strong(
+		        expected, true, std::memory_order_relaxed))
+			atexit(ati_prim_sink_report);
+		pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+		AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+		pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
 		return true;
 	}
 	return ati_pm4_prim32_cpu(NULL, request.format, request.control,

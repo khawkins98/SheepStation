@@ -1400,6 +1400,57 @@ int main(void)
 		      ATI_PM4_HOST_RENDER_FALLBACK);
 		CHECK(reason == ATI_PM4_HOST_FALLBACK_SETUP &&
 		      memcmp(mvram, before_vram, sizeof(mvram)) == 0);
+
+		/* 5. TRIANGLE_STRIP winding preservation under active VC_FPU_SETUP culling. */
+		uint32_t strip_in[28] = {};
+		const float sx[4] = {4.25f, 4.25f, 24.25f, 24.25f};
+		const float sy[4] = {4.25f, 24.25f, 4.25f, 24.25f};
+		const uint32_t scols[4] = {0xffff2020u, 0xff20ff20u, 0xff2020ffu, 0xffff8040u};
+		for (unsigned vi = 0u; vi < 4u; ++vi) {
+			strip_in[vi * 7u + 0u] = float_word(sx[vi]);
+			strip_in[vi * 7u + 1u] = float_word(sy[vi]);
+			strip_in[vi * 7u + 2u] = float_word(0.25f);
+			strip_in[vi * 7u + 3u] = float_word(1.0f);
+			strip_in[vi * 7u + 4u] = scols[vi];
+			strip_in[vi * 7u + 5u] = float_word(vi >= 2u ? 1.0f : 0.0f);
+			strip_in[vi * 7u + 6u] = float_word((vi & 1u) != 0u ? 1.0f : 0.0f);
+		}
+		uint32_t strip_out[42] = {};
+		const uint32_t strip_words = AtiRage128ExpandRingTopology(
+		    0x00040036u, 7u, strip_in, 28u, strip_out, 42u);
+		CHECK(strip_words == 42u);
+		init_vram();
+		pctx[ATI_RAGE128_CTX_TEX_CNTL] = 0x3u; /* Z only, untextured */
+		mreq.vertex_words = strip_out;
+		mreq.vertex_word_count = strip_words;
+		mreq.fpu_setup = 0x0000411eu; /* draw negative-area winding only */
+		mreq.vram = mvram;
+		AtiPM4HostRenderRequest screq = mreq;
+		screq.vram = cvram;
+		AtiPM4HostFallbackReason mr = ATI_PM4_HOST_FALLBACK_NONE;
+		AtiPM4HostFallbackReason cr = ATI_PM4_HOST_FALLBACK_NONE;
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &mreq, &mr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(AtiPM4HostRenderCpuOracle(&screq, &cr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(memcmp(mvram, cvram, sizeof(mvram)) == 0);
+		/* Verify BOTH even (8,8) and odd (20,20) strip triangles were rasterized! */
+		const size_t p_even = (8u * pw + 8u) * 4u;
+		const size_t p_odd = (20u * pw + 20u) * 4u;
+		CHECK(memcmp(mvram + p_even, before_vram + p_even, 4u) != 0 &&
+		      memcmp(mvram + p_odd, before_vram + p_odd, 4u) != 0);
+		/* Opposite culling culls BOTH triangles of the strip cleanly. */
+		init_vram();
+		mreq.fpu_setup = 0x0000015eu;
+		mreq.vram = mvram;
+		screq.fpu_setup = 0x0000015eu;
+		screq.vram = cvram;
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &mreq, &mr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(AtiPM4HostRenderCpuOracle(&screq, &cr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(memcmp(mvram, before_vram, sizeof(mvram)) == 0 &&
+		      memcmp(cvram, before_vram, sizeof(cvram)) == 0);
 	}
 
 	/* Production shutdown invokes these same owners. Repeating it after all host

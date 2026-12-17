@@ -5300,9 +5300,11 @@ int main(void)
 		      == 9u && out[0] == 10u && out[1] == 11u && out[2] == 12u &&
 		      out[3] == 10u && out[4] == 12u && out[5] == 13u &&
 		      out[6] == 10u && out[7] == 13u && out[8] == 14u);
-		/* strip of 5: (0,1,2)(1,2,3)(2,3,4) */
+		/* strip of 5: odd triangle swaps first two verts (t+1,t,t+2) to preserve
+		 * winding and flat-shading provoking vertex: (0,1,2)(2,1,3)(2,3,4). */
 		CHECK(AtiRage128ExpandRingTopology(0x00050036u, 1u, in, 5u, out, 16u)
-		      == 9u && out[3] == 11u && out[4] == 12u && out[5] == 13u &&
+		      == 9u && out[0] == 10u && out[1] == 11u && out[2] == 12u &&
+		      out[3] == 12u && out[4] == 11u && out[5] == 13u &&
 		      out[6] == 12u && out[7] == 13u && out[8] == 14u);
 		uint32_t list[6] = {1u, 2u, 3u, 4u, 5u, 6u};
 		CHECK(AtiRage128ExpandRingTopology(0x00030034u, 2u, list, 6u, out, 16u)
@@ -12201,10 +12203,38 @@ CHECK(strstr(ring_stats,
 		CHECK(fdev.pm4_fog_table_index == 0u && !fdev.pm4_fog_table_valid &&
 		      fdev.pm4_fog_table[2] == 0u);
 
-		/* Unknown future version (v3) fails closed. */
-		v1_blob[4] = 3u;
+		/* Unknown future version (v4) fails closed. */
+		v1_blob[4] = 4u;
 		DeviceStateReader bad_reader(v1_blob);
 		CHECK(!fdev.LoadState(bad_reader));
+
+		/* v3 state roundtrip preserves nonzero r2d_cmp_valid and r2d_sc_valid. */
+		AtiRage128ProbeInit(&fdev);
+		fdev.r2d_cmp_control = 0x01000004u;
+		fdev.r2d_cmp_src = 0x00aabbccu;
+		fdev.r2d_cmp_dst = 0x00112233u;
+		fdev.r2d_cmp_mask = 0x00ffffffu;
+		fdev.r2d_cmp_valid = 0xfu;
+		fdev.r2d_sc_left = 4u;
+		fdev.r2d_sc_right = 63u;
+		fdev.r2d_sc_top = 8u;
+		fdev.r2d_sc_bottom = 47u;
+		fdev.r2d_sc_valid = 0xfu;
+		DeviceStateWriter v3_writer;
+		CHECK(fdev.SaveState(v3_writer));
+		CHECK(v3_writer.Finalized());
+		AtiRage128ProbeInit(&fdev);
+		CHECK(fdev.r2d_cmp_valid == 0u && fdev.r2d_sc_valid == 0u);
+		DeviceStateReader v3_reader(v3_writer.Data());
+		CHECK(fdev.LoadState(v3_reader));
+		CHECK(fdev.r2d_cmp_valid == 0xfu &&
+		      fdev.r2d_cmp_control == 0x01000004u &&
+		      fdev.r2d_cmp_src == 0x00aabbccu &&
+		      fdev.r2d_cmp_dst == 0x00112233u &&
+		      fdev.r2d_cmp_mask == 0x00ffffffu &&
+		      fdev.r2d_sc_valid == 0xfu &&
+		      fdev.r2d_sc_left == 4u && fdev.r2d_sc_right == 63u &&
+		      fdev.r2d_sc_top == 8u && fdev.r2d_sc_bottom == 47u);
 	}
 
 	/* Direct guest-RAM window + 0x9a / 0x91 steady-state 2D fast-path parity. */

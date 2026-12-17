@@ -9,6 +9,11 @@ NS_TESTBENCH=1, launches RaveGlWitness from Finder, and verifies:
   2. TestOut:rave_gl_witness.txt journal has zero FAIL/interrupted lines
   3. Explicit PASS NEG_CONTROL receipt (1-pixel negative control)
   4. All 7 RAVE subtests and all 9 OpenGL subtests recorded PASS.
+
+Clean-room Tier 2 technique inspiration (zero code imported): Ptolemy v1.0-gold
+(dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+guest/antiochus/os9/main.c, PROTOCOL.md, GPL-2.0-or-later): pre-commit
+interrupted journal and mandatory 1-pixel negative control receipt verification.
 """
 from __future__ import annotations
 

@@ -911,15 +911,22 @@ static void gl_render_scene(AglApi *agl, unsigned scene, Boolean build_kat)
             kat_draw_tri(&v0, &v2, &v3, &st);
         }
     } else {
-        /* 8: GL_STRIP_FAN (exercises topology expansion + flat shading + cull) */
+        /* 8: GL_STRIP_FAN (exercises topology expansion + CCW back-face culling) */
         KatVert s0 = {8.25f, 10.25f, 0.3f, 1.0f, 0.9f, 0.2f, 0.2f, 1.0f, 0.0f, 0.0f};
         KatVert s1 = {8.25f, 34.25f, 0.3f, 1.0f, 0.2f, 0.9f, 0.2f, 1.0f, 0.0f, 0.0f};
         KatVert s2 = {30.25f, 10.25f, 0.3f, 1.0f, 0.2f, 0.2f, 0.9f, 1.0f, 0.0f, 0.0f};
         KatVert s3 = {30.25f, 34.25f, 0.3f, 1.0f, 0.9f, 0.9f, 0.2f, 1.0f, 0.0f, 0.0f};
         KatVert f0 = {44.25f, 44.25f, 0.3f, 1.0f, 0.85f, 0.4f, 0.1f, 1.0f, 0.0f, 0.0f};
-        KatVert f1 = {34.25f, 34.25f, 0.3f, 1.0f, 0.2f, 0.85f, 0.7f, 1.0f, 0.0f, 0.0f};
-        KatVert f2 = {56.25f, 34.25f, 0.3f, 1.0f, 0.4f, 0.3f, 0.95f, 1.0f, 0.0f, 0.0f};
-        KatVert f3 = {56.25f, 56.25f, 0.3f, 1.0f, 0.9f, 0.2f, 0.7f, 1.0f, 0.0f, 0.0f};
+        KatVert f1 = {56.25f, 34.25f, 0.3f, 1.0f, 0.2f, 0.85f, 0.7f, 1.0f, 0.0f, 0.0f};
+        KatVert f2 = {34.25f, 34.25f, 0.3f, 1.0f, 0.4f, 0.3f, 0.95f, 1.0f, 0.0f, 0.0f};
+        KatVert f3 = {34.25f, 56.25f, 0.3f, 1.0f, 0.9f, 0.2f, 0.7f, 1.0f, 0.0f, 0.0f};
+        /* Back-facing CW triangle that must be culled by GL_BACK under GL_CCW. */
+        KatVert c0 = {40.25f, 8.25f, 0.3f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+        KatVert c1 = {58.25f, 8.25f, 0.3f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+        KatVert c2 = {49.25f, 26.25f, 0.3f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f};
+        agl->glEnable(GL_CULL_FACE);
+        agl->glFrontFace(GL_CCW);
+        agl->glCullFace(GL_BACK);
         agl->glBegin(GL_TRIANGLE_STRIP);
         agl->glColor4f(s0.r, s0.g, s0.b, 1.0f); agl->glVertex3f(s0.x, s0.y, -s0.z);
         agl->glColor4f(s1.r, s1.g, s1.b, 1.0f); agl->glVertex3f(s1.x, s1.y, -s1.z);
@@ -932,6 +939,12 @@ static void gl_render_scene(AglApi *agl, unsigned scene, Boolean build_kat)
         agl->glColor4f(f2.r, f2.g, f2.b, 1.0f); agl->glVertex3f(f2.x, f2.y, -f2.z);
         agl->glColor4f(f3.r, f3.g, f3.b, 1.0f); agl->glVertex3f(f3.x, f3.y, -f3.z);
         agl->glEnd();
+        agl->glBegin(GL_TRIANGLES);
+        agl->glColor4f(c0.r, c0.g, c0.b, 1.0f); agl->glVertex3f(c0.x, c0.y, -c0.z);
+        agl->glColor4f(c1.r, c1.g, c1.b, 1.0f); agl->glVertex3f(c1.x, c1.y, -c1.z);
+        agl->glColor4f(c2.r, c2.g, c2.b, 1.0f); agl->glVertex3f(c2.x, c2.y, -c2.z);
+        agl->glEnd();
+        agl->glDisable(GL_CULL_FACE);
         if (build_kat) {
             st.z_test = true; st.z_write = true;
             kat_draw_tri(&s0, &s1, &s2, &st);

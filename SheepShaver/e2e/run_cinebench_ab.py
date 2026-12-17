@@ -29,8 +29,12 @@ from PIL import Image, ImageChops
 
 E2E_DIR = Path(__file__).resolve().parent
 REPO_ROOT = E2E_DIR.parents[1]
+TOOLS_DIR = REPO_ROOT / "SheepShaver" / "tools"
 sys.path.insert(0, str(E2E_DIR))
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
+from sheeplib.dumps import dumps_root  # noqa: E402
 from sse2e import fast_path  # noqa: E402
 from sse2e import vnc as vnc_mod  # noqa: E402
 from sse2e.vnc import Vnc  # noqa: E402
@@ -38,10 +42,10 @@ from sse2e.vnc import Vnc  # noqa: E402
 SLOT_BOOT = REPO_ROOT / "SheepShaver" / "tools" / "ss-slot-boot.sh"
 SLOTS_ROOT = Path(os.environ.get("NS_SLOTS_ROOT", "/tmp/ss-slots"))
 
-DEFAULT_DISK = Path(
-    "/Users/Shared/macemu/dumps/pr8-disk-dma-qual/run-20261209-081803/mwdma/installed.dsk"
+DEFAULT_DISK = (
+    dumps_root() / "pr8-disk-dma-qual/run-20261209-081803/mwdma/installed.dsk"
 )
-DEFAULT_CD = Path("/Users/Shared/macemu/dumps/pr8-campaign/classic-bench-cd.cdr")
+DEFAULT_CD = dumps_root() / "pr8-campaign/classic-bench-cd.cdr"
 DEFAULT_SIT = Path("/Users/Shared/macemu/cinebench_2003.sit")
 
 CASTLE_CROP = (320, 145, 620, 450)

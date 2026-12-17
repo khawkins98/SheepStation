@@ -1,3 +1,13 @@
+/*
+ * Clean-room Rage 128 Pro 2D/3D completion and shared CPU rasterizer oracle.
+ * Technique / contract inspiration (zero code imported): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/optics/frontend.c, guest/antiochus/os9/main.c, rave.c, gl.c, PROTOCOL.md,
+ * GPL-2.0-or-later):
+ *   - Unified Rage 128 Pro CPU oracle matching the Metal compute pipeline
+ *     byte-for-byte across texture addressing, filtering, combine, constant
+ *     color, face culling, and flat-shading setup states.
+ */
 #include "ati_pm4_host_renderer.h"
 #include "dev_ati_rage128_probe.h"
 

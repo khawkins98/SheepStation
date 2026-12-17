@@ -2215,9 +2215,10 @@ static inline bool AtiRage128IsTriangleListControl(uint32_t control)
  * #2852 G3D-E2: the renderer only admits the exact 3-vertex ring list
  * 0x00030034, but Deus Ex also sends longer lists, fans and strips. Expanding
  * one of those into an independent-triangle vertex list under that exact
- * control reuses the admitted renderer unchanged. Winding is not preserved
- * for strips; that is only safe because the admitted FPU setup draws both
- * windings (AtiRage128FpuSetupStateSupported), so culling cannot differ.
+ * control reuses the admitted renderer unchanged. For triangle strips
+ * (prim_type == 6), odd triangles swap the first two vertices (t+1, t, t+2)
+ * to preserve both winding orientation under active face culling and the
+ * provoking vertex (t+2) for flat shading.
  * Returns the expanded word count, or 0 when the packet does not have the
  * exact ring-walk shape (NUM_VERTEX must equal the inline vertex count).
  * Type-2 triangles, indexed/list walks and partial vertices stay rejected. */
@@ -2253,6 +2254,10 @@ static inline uint32_t AtiRage128ExpandRingTopology(
 			v[0] = 3u * t; v[1] = 3u * t + 1u; v[2] = 3u * t + 2u;
 		} else if (prim_type == 5u) {
 			v[0] = 0u; v[1] = t + 1u; v[2] = t + 2u;
+		} else if ((t & 1u) != 0u) {
+			/* Swap first two vertices on odd strip triangles to preserve winding
+			 * while keeping v[2] = t + 2 as the flat-shading provoking vertex. */
+			v[0] = t + 1u; v[1] = t; v[2] = t + 2u;
 		} else {
 			v[0] = t; v[1] = t + 1u; v[2] = t + 2u;
 		}
