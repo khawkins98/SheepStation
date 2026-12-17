@@ -145,6 +145,7 @@ product references. Commit links below are review anchors, not permission to cop
 | [Infinite Mac](https://github.com/mihaip/infinite-mac) | `main` [`196672e571`](https://github.com/mihaip/infinite-mac/commit/196672e5712eea15885a51ab97849af43d51f133) (2026-08-08) | Browser delivery/product reference incorporating multiple emulator cores. | Apache-2.0 | 2026-08-11 |
 | [UTM](https://github.com/utmapp/UTM) | `main` [`8e4de50817`](https://github.com/utmapp/UTM/commit/8e4de50817e76a83d6840212311627a78dd4f8b2) (2026-08-05) | Mature QEMU frontend; VM-manager workflow and diagnostics reference. | Apache-2.0 | 2026-08-11 |
 | [VirtualBuddy](https://github.com/insidegui/VirtualBuddy) | `main` [`01a2f1f422`](https://github.com/insidegui/VirtualBuddy/commit/01a2f1f422f7f0cdf977ff38a5b3ee56d1b187c4) (2026-08-10) | Native SwiftUI VM manager; SheepStation information-architecture and lifecycle reference. | BSD-2-Clause | 2026-08-11 |
+| [Ptolemy](https://github.com/dadanobel/ptolemy) | `v1.0-gold` [`0f2112f468`](https://github.com/dadanobel/ptolemy/commit/0f2112f4686204bd01d5a381d0adaee706b013ab) (2026-12-14) | Behavioral oracle and clean-room Mac OS 9.2.2 device, audio/HID/ATAPI, and RAVE/OpenGL witness reference (`GPL-2.0-or-later`; zero code imported). | **GPL-2.0-or-later** | 2026-12-17 |
 
 QEMU, Dolphin, Elliot Nunn's NanoKernel/OldKern/tbxi work and the other specification sources are
 catalogued at finer granularity in
@@ -155,6 +156,8 @@ License compatibility is not the same as permission to preserve SheepStation's c
 Snow's MIT and VirtualBuddy's BSD-2-Clause code can be incorporated with notices. DingusPPC's
 GPL-3.0 and Apache-2.0 code from Infinite Mac or UTM must remain reference-only unless the project
 deliberately gives up its GPLv2 distribution option. File-level provenance still controls.
+
+- **Ptolemy `v1.0-gold` (`0f2112f4`, `2026-12-14`) provenance boundary:** Registered as a behavioral and contract reference (`GPL-2.0-or-later`; compatible with SheepStation's `GPL-2.0-or-later` engine closure, with zero Ptolemy source imported). Dated `v1.0-beta6` and `v1.0-gold` notes live in [`dev/PTOLEMY-BETA6-MACOS9-NOTES.md`](dev/PTOLEMY-BETA6-MACOS9-NOTES.md) and [`BENCHMARKS.md`](BENCHMARKS.md#ptolemy-10-v10-gold-and-quiet-cinebench-2003-re-verification-2026-12-17).
 
 ## Engine and release-bundle licence policy ([#3740](https://github.com/khawkins98/NewSheep/issues/3740))
 

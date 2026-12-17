@@ -43,13 +43,25 @@ What this does NOT establish: anything under XLATE, including the >1 MiB icbi fu
 fail-safe in ns_xlate_icbi_cross_alias: this harness has no page table, and arming XLATE in it
 FAIL-STOPs the first guest store, so that path is UNMEASURED here.  Nor host FlushCodeCache,
 any real guest JIT, multi-thread effects, or speed.
+
+Clean-room JIT SMC edge matrix, IRQ-sleep jump-cache check, and crash-resilient
+guest-testbench pre-commit journal (WA-5).
+
+Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+(dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+guest/antiochus/cpu/smc.py, tests/jit-irq-flush.c, guest/antiochus/os9/main.c,
+GPL-2.0-or-later):
+  - Mid-block in-flight isync, page-end cross-page rewrite loop, and same-line
+    data writes with mftb degradation telemetry;
+  - Immediate post-IRQ-flush jump-cache zeroing check on first re-entry;
+  - Pre-written "FAIL interrupted" + FlushVol sentinel before risky guest calls.
 """
-import argparse, os, re, shutil, subprocess, sys, tempfile
+import argparse, os, re, shutil, statistics, subprocess, sys, tempfile
 from pathlib import Path
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--binary', type=Path, required=True)
-p.add_argument('--only', help='run only the named variant(s), comma-separated (a..h)')
+p.add_argument('--only', help='run only the named variant(s), comma-separated (a..m)')
 p.add_argument('--output', type=Path, help='keep logs here (default: a temp dir)')
 a = p.parse_args()
 
@@ -58,6 +70,9 @@ def addi(d, s, imm): return (14 << 26) | (d << 21) | (s << 16) | (imm & 0xffff)
 def addis(d, s, imm): return (15 << 26) | (d << 21) | (s << 16) | (imm & 0xffff)
 def ori(d, s, u): return (24 << 26) | (s << 21) | (d << 16) | (u & 0xffff)
 def or_(d, s, b): return (31 << 26) | (s << 21) | (d << 16) | (b << 11) | (444 << 1)
+def lwz(d, off, base): return (32 << 26) | (d << 21) | (base << 16) | (off & 0xffff)
+def subf(d, a, b_reg): return (31 << 26) | (d << 21) | (a << 16) | (b_reg << 11) | (40 << 1)
+def mftb(d): return (31 << 26) | (d << 21) | (12 << 16) | (8 << 11) | (371 << 1)
 def stw(s, off, base): return (36 << 26) | (s << 21) | (base << 16) | (off & 0xffff)
 def stwx(s, ra, rb): return (31 << 26) | (s << 21) | (ra << 16) | (rb << 11) | (151 << 1)
 def slwi(d, s, n): return (21 << 26) | (s << 21) | (d << 16) | (n << 11) | ((31 - n) << 1)
@@ -69,6 +84,7 @@ def beq(rel): return (16 << 26) | (12 << 21) | (2 << 16) | (rel & 0xfffc)
 def bne(rel): return (16 << 26) | (4 << 21) | (2 << 16) | (rel & 0xfffc)
 def ble(rel): return (16 << 26) | (4 << 21) | (1 << 16) | (rel & 0xfffc)   # bc 4,gt
 def bdnz(rel): return (16 << 26) | (16 << 21) | (rel & 0xfffc)
+def b_branch(rel): return (18 << 26) | (rel & 0x3fffffc)
 def bl(rel): return (18 << 26) | (rel & 0x3fffffc) | 1
 def mflr(d): return 0x7C0802A6 | (d << 21)
 def mtlr(s): return 0x7C0803A6 | (s << 21)
@@ -138,10 +154,123 @@ def program_stress(v, n):
     return w
 
 
+def program_inflight(n):
+    """Variant k: mid-block in-flight stw->dcbst->sync->icbi->sync->isync targeting +24B
+    inside the exact same 32B cache line ([B1+0x20, B1+0x40)). B1 at 0x300000 stays
+    outside the invalidated cache line so b1_native==1 remains measurable."""
+    w = [mflr(24)]
+    w += li32(31, B1) + li32(30, OUT) + li32(28, n) + li32(29, 1)
+    w += li32(26, LI_R3) + li32(25, BLR)
+    w += li32(21, B1 + 0x20) + li32(5, B1 + 0x38)
+    # Populate B1 [0x300000..0x300008]: if r6 != 0 jump to 0x300030 (warm tail); else 0x300020.
+    w += li32(4, 0x2c060000)                    # cmplwi r6, 0
+    w += [stw(4, 0, 31)]
+    w += li32(4, bne(0x2c))                     # bne 0x300030 (0x300030 - 0x300004 = 0x2c)
+    w += [stw(4, 4, 31)]
+    w += li32(4, b_branch(0x18))                # b 0x300020 (0x300020 - 0x300008 = 0x18)
+    w += [stw(4, 8, 31)]
+    # Populate cache line [0x300020..0x30003c] (8 words = 32B):
+    # +0: stw r4, 0(r5); +4: dcbst 0, r5; +8: sync; +12: icbi 0, r5;
+    # +16: sync; +20: isync; +24: li r3, 0 (patched in-flight); +28: blr
+    w += li32(4, stw(4, 0, 5)) + [stw(4, 0, 21)]
+    w += li32(4, dcbst(0, 5)) + [stw(4, 4, 21)]
+    w += li32(4, SYNC) + [stw(4, 8, 21)]
+    w += li32(4, icbi(0, 5)) + [stw(4, 12, 21)]
+    w += li32(4, SYNC) + [stw(4, 16, 21)]
+    w += li32(4, ISYNC) + [stw(4, 20, 21)]
+    w += [stw(26, 24, 21), stw(25, 28, 21)]
+    w += [dcbst(0, 31), dcbst(0, 21), SYNC, icbi(0, 31), icbi(0, 21), SYNC, ISYNC]
+    # Prewarm (k=0): r6=1 warms [0x300030..0x30003c] with li r3,0 -> out[0]=0.
+    w += [addi(6, 0, 1), mtctr(31), BCTRL, stw(3, 0, 30)]
+    loop = len(w)
+    # First warm [0x300030..0x30003c] with previous k-1 so the in-flight block is guaranteed
+    # already compiled before stw+icbi+isync runs.
+    w += [addi(6, 0, 1), mtctr(31), BCTRL]
+    # Now run the in-flight block (r6=0, r4=li r3,k, r5=0x300038).
+    w += [or_(4, 26, 29), addi(6, 0, 0), mtctr(31), BCTRL]
+    w += [slwi(7, 29, 2), stwx(3, 30, 7)]
+    w += [addi(29, 29, 1), cmplw(29, 28)]
+    w += [ble(4 * (loop - len(w)))]
+    w += [mtlr(24)]
+    assert len(w) <= 1024
+    return w
+
+
+def program_page_end(n):
+    """Variant l: B1 (0x300000) branches to cross-page target 0x300ffc..0x301008;
+    rewrites 0x301000 on the second page in an N-iteration direct-b re-chain loop."""
+    T = B1 + 0x0ffc
+    w = [mflr(24)]
+    w += li32(31, B1) + li32(30, OUT) + li32(28, n) + li32(29, 1)
+    w += li32(26, LI_R3) + li32(25, BLR) + li32(21, T) + li32(20, T + 4)
+    # B1 (0x300000): b 0x300ffc (stays valid so b1_native == 1).
+    w += li32(4, b_branch(T - B1)) + [stw(4, 0, 31)]
+    # T (0x300ffc): nop ; T+4 (0x301000): li r3, 0 ; T+8 (0x301004): blr
+    w += li32(4, 0x60000000) + [stw(4, 0, 21), stw(26, 0, 20), stw(25, 4, 20)]
+    w += [dcbst(0, 31), dcbst(0, 21), dcbst(0, 20), SYNC]
+    w += [icbi(0, 31), icbi(0, 21), icbi(0, 20), SYNC, ISYNC]
+    here = CODE + 4 * len(w)
+    w += [bl(B1 - here), stw(3, 0, 30)]
+    loop = len(w)
+    w += [or_(4, 26, 29), stw(4, 0, 20)]
+    w += [dcbst(0, 20), SYNC, icbi(0, 20), SYNC, ISYNC]
+    here = CODE + 4 * len(w)
+    w += [bl(B1 - here), slwi(5, 29, 2), stwx(3, 30, 5)]
+    w += [addi(29, 29, 1), cmplw(29, 28)]
+    w += [ble(4 * (loop - len(w)))]
+    w += [mtlr(24)]
+    assert len(w) <= 1024
+    return w
+
+
+def program_data_sameline():
+    """Variant m: 16 batches x 512 calls writing a data word at B1+16 on the same 32B
+    cache line as unmodified hot B1 code (no icbi on data), recording mftb durations."""
+    w = [mflr(24)]
+    w += li32(31, B1) + li32(30, OUT)
+    # B1 (0x300000): lwz r3, 16(r31); blr
+    w += li32(4, lwz(3, 16, 31)) + [stw(4, 0, 31)]
+    w += li32(4, BLR) + [stw(4, 4, 31)]
+    w += [addi(4, 0, 0), stw(4, 16, 31)]
+    w += [dcbst(0, 31), SYNC, icbi(0, 31), SYNC, ISYNC]
+    # Prewarm B1 with [B1+16] == 0 -> out[0] = 0.
+    w += [mtctr(31), BCTRL, stw(3, 0, 30)]
+    w += li32(28, 16) + [addi(27, 0, 0)]        # r28 = 16 batches, r27 = batch idx 0..15
+    w += [addi(21, 0, 0)]                       # r21 = cumulative mismatch count
+    w += li32(23, 512)                          # r23 = 512 inner calls/batch
+    batch_loop = len(w)
+    w += [mftb(14), addi(29, 0, 1)]
+    inner_loop = len(w)
+    w += [stw(29, 16, 31), mtctr(31), BCTRL]
+    w += [cmplw(3, 29)]
+    beq_idx = len(w)
+    w += [0]
+    w += [addi(21, 21, 1)]
+    after_cmp = len(w)
+    w[beq_idx] = beq(4 * (after_cmp - beq_idx))
+    w += [addi(29, 29, 1), cmplw(29, 23)]
+    w += [ble(4 * (inner_loop - len(w)))]
+    w += [mftb(15), subf(15, 14, 15)]
+    w += [addi(5, 27, 1), slwi(5, 5, 2), stwx(21, 30, 5)]
+    w += [addi(5, 27, 17), slwi(5, 5, 2), stwx(15, 30, 5)]
+    w += [addi(27, 27, 1), cmplw(27, 28)]
+    blt_rel = 4 * (batch_loop - len(w))
+    w += [(16 << 26) | (12 << 21) | (0 << 16) | (blt_rel & 0xfffc)]  # blt batch_loop
+    w += [mtlr(24)]
+    assert len(w) <= 1024
+    return w
+
+
 def program(v, n):
     """Return the generator words for variant v with n iterations."""
     if v in ('i', 'j'):
         return program_stress(v, n)
+    if v == 'k':
+        return program_inflight(n)
+    if v == 'l':
+        return program_page_end(n)
+    if v == 'm':
+        return program_data_sameline()
     w = [mflr(24)]
     w += li32(31, B1) + li32(30, OUT) + li32(27, B2) + li32(22, OUT + 4 * (n + 1))
     w += li32(26, LI_R3) + li32(25, BLR) + li32(28, n) + li32(29, 1)
@@ -227,6 +356,11 @@ EXPECT = {
     # SheepBench scenario only, reference only): indirect bctrl/blr (i) and chained direct bl (j).
     'i': (100000, {}, fresh, None, 'stale', False),
     'j': (100000, {}, fresh, None, 'stale', False),
+    # (k)-(m) WA-5 SMC edge matrix: in-flight mid-block isync (k), page-end cross-boundary
+    # rewrite loop (l), and same-32B-cache-line data writes with mftb ratio INFO (m).
+    'k': (64, {}, fresh, None, 'stale', False),
+    'l': (64, {}, fresh, None, 'stale', False),
+    'm': (16, {}, lambda k: 0, None, 'stale', False),
 }
 
 # Checked before any temp dir exists.  A SKIP is UNMEASURED, not a pass (the fixture and the
@@ -258,7 +392,8 @@ def run(name, arm):
     v = name
     words = program(v, n)
     stress = v in ('i', 'j')
-    nout = 5 if stress else (2 * (n + 1) if rule2 else n + 1)
+    data_mode = v == 'm'
+    nout = 5 if stress else (33 if data_mode else (2 * (n + 1) if rule2 else n + 1))
     env = dict(clean, NS_TEST_HEX=' '.join('%08x' % x for x in words), NS_TEST_JIT='1',
                NS_TEST_JIT_GUEST_CODEGEN=str(nout), **extra)
     if arm == 'ledger':
@@ -311,7 +446,23 @@ def run(name, arm):
     if cached != want_cached:
         fatal.append(f'survivor cached_after={cached} inconsistent with survivor={sv}')
     # Output against the pre-registered rules.
-    if stress:
+    if data_mode:
+        prewarm = vals[0]
+        mismatches = vals[1:17]
+        tb_ticks = vals[17:33]
+        if prewarm != 0:
+            problems.append(f'prewarm out[0]={prewarm:#x}')
+        bad_batches = [(idx + 1, val) for idx, val in enumerate(mismatches) if val != 0]
+        if bad_batches:
+            problems.append(f'data-sameline mismatches={bad_batches[:4]}')
+        first4_med = statistics.median(tb_ticks[:4])
+        last4_med = statistics.median(tb_ticks[12:16])
+        ratio_str = f'{(last4_med / first4_med):.3f}' if first4_med > 0 else 'inf'
+        fresh1 = 1
+        summary = (f'B1 data_batches=16x512 mismatches={mismatches[-1]} '
+                   f'INFO mftb_first4_med={first4_med:.1f} mftb_last4_med={last4_med:.1f} '
+                   f'mftb_ratio={ratio_str}')
+    elif stress:
         prewarm, bad_cnt, first_k, first_got, completed = vals[0], vals[1], vals[2], vals[3], vals[4]
         if prewarm != 0:
             problems.append(f'prewarm out[0]={prewarm:#x}')
@@ -342,7 +493,7 @@ def run(name, arm):
                 problems.append('B2 mismatch k=' + ','.join(f'{k}:{b2[k]:#x}' for k in bad2[:8]))
     # Each new value B returned needs its own compile.  e with reuse on revives instead, so it
     # needs only one; its ledger arm refuses reuse and must compile every time.
-    need = 1 if (v == 'e' and arm == 'default') else max(fresh1, 1)
+    need = 1 if ((v == 'e' and arm == 'default') or v == 'm') else max(fresh1, 1)
     if compiles < need:
         fatal.append(f'compiles={compiles} < {need}')
     forced = int(kv(head, 'forced_flushes'))
@@ -365,11 +516,11 @@ def run(name, arm):
     if led:
         bi, cr = int(kv(led, 'blocks_invalidated')), int(kv(led, 'chains_reverted'))
         summary += f' blocks_invalidated={bi} chains_reverted={cr}'
-        if v in ('f', 'j') and cr < (n if v == 'j' else 1):
+        if v in ('f', 'j', 'l') and cr < (n if v in ('j', 'l') else 1):
             problems.append(f'chains_reverted={cr} through a patched bl chain')
-        if v in ('a', 'f', 'i', 'j') and bi < n:
+        if v in ('a', 'f', 'i', 'j', 'k', 'l') and bi < n:
             problems.append(f'blocks_invalidated={bi} < {n}')
-        if v == 'c' and bi != 0:
+        if v in ('c', 'm') and bi != 0:
             problems.append(f'blocks_invalidated={bi} with no icbi')
     elif arm == 'ledger':
         fatal.append('ledger arm printed no ledger line')

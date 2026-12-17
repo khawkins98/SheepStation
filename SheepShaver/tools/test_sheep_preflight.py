@@ -10,6 +10,7 @@ Run: python3 -m unittest test_sheep_preflight  (from SheepShaver/tools/)
 import os
 import shlex
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -17,7 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from sheeplib import preflight
+from sheeplib import hfs, preflight
 from sheeplib.profiles import ResolvedProfile
 
 PAYLOAD = b"asset-bytes"
@@ -447,6 +448,198 @@ class CompileCacheCase(unittest.TestCase):
         result = subprocess.run([str(readiness.NS_CCACHE), "sh", "-c", "echo direct"], env=env,
                                 text=True, capture_output=True, timeout=120)
         self.assertEqual((result.returncode, result.stdout), (0, "direct\n"))
+
+
+def _build_apm_header(entries: list[tuple[int, int, str]]) -> bytearray:
+    """Build block 0 ('ER') + APM entries starting at block 1."""
+    count = len(entries)
+    buf = bytearray((count + 1) * 512)
+    buf[0:2] = b"ER"
+    struct.pack_into(">H", buf, 2, 512)
+    for idx, (start_blk, blk_cnt, ptype) in enumerate(entries, 1):
+        off = idx * 512
+        buf[off:off + 2] = b"PM"
+        struct.pack_into(">III", buf, off + 4, count, start_blk, blk_cnt)
+        ptype_b = ptype.encode("ascii")[:31]
+        buf[off + 48:off + 48 + len(ptype_b)] = ptype_b
+    return buf
+
+
+def _write_hfsplus_hdr(buf: bytearray, offset: int, block_size: int, total_blocks: int,
+                       sig: bytes = b"H+") -> None:
+    buf[offset:offset + 2] = sig
+    struct.pack_into(">II", buf, offset + 40, block_size, total_blocks)
+
+
+def _write_hfs_mdb(buf: bytearray, offset: int, *, vbm_st: int, nm_al_blks: int,
+                   al_blk_siz: int, al_bl_st: int, embed_sig: int = 0,
+                   embed_start: int = 0, embed_cnt: int = 0) -> None:
+    buf[offset:offset + 2] = b"BD"
+    struct.pack_into(">H", buf, offset + 14, vbm_st)
+    struct.pack_into(">H", buf, offset + 18, nm_al_blks)
+    struct.pack_into(">I", buf, offset + 20, al_blk_siz)
+    struct.pack_into(">H", buf, offset + 28, al_bl_st)
+    struct.pack_into(">HHH", buf, offset + 124, embed_sig, embed_start, embed_cnt)
+
+
+class MediaBoundsPreflightCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.addCleanup(self.tmp.cleanup)
+        self.binary = self.root / "SheepShaver"
+        self.binary.write_bytes(b"\x7fELF")
+        self.binary.chmod(0o755)
+        self.repo_assets = self.root / "assets"
+        self.repo_assets.mkdir()
+        self.user_cfg = self.root / "user.toml"
+        self.manifest = self.root / "assets.toml"
+        self.manifest.write_text("version = 1\n[defaults]\nmd5_max_bytes = 1048576\n")
+
+    def test_udif_dmg_koly_is_exempt(self):
+        dmg = self.root / "disc.dmg"
+        data = bytearray(1024)
+        data[512:516] = b"koly"
+        dmg.write_bytes(data)
+        ok, detail = hfs.validate_image_bounds(dmg)
+        self.assertTrue(ok, detail)
+
+    def test_sparse_dsk_uses_logical_st_size_not_st_blocks(self):
+        dsk = self.root / "sparse.dsk"
+        # 16 MiB sparse bare-HFS+ image: only the first 4 KiB page is written,
+        # then truncated to 16 MiB so st_blocks * 512 << st_size on APFS.
+        total_blocks = 4096
+        block_size = 4096
+        total_bytes = total_blocks * block_size
+        with dsk.open("wb") as fp:
+            hdr = bytearray(1536)
+            _write_hfsplus_hdr(hdr, 1024, block_size, total_blocks)
+            fp.write(hdr)
+            fp.truncate(total_bytes)
+        self.assertLess(dsk.stat().st_blocks * 512, total_bytes)
+        ok, detail = hfs.validate_image_bounds(dsk)
+        self.assertTrue(ok, detail)
+
+        # Also verify with st_blocks=0 mocked (e.g. zero-block sparse hole).
+        real_stat = dsk.stat()
+        zero_blk_stat = os.stat_result(
+            (real_stat.st_mode, real_stat.st_ino, real_stat.st_dev,
+             real_stat.st_nlink, real_stat.st_uid, real_stat.st_gid,
+             real_stat.st_size, real_stat.st_atime, real_stat.st_mtime,
+             real_stat.st_ctime)
+        )
+        with mock.patch.object(Path, "stat", return_value=zero_blk_stat):
+            ok2, detail2 = hfs.validate_image_bounds(dsk)
+            self.assertTrue(ok2, detail2)
+
+    def test_truncated_apm_and_hfsplus_images_fail(self):
+        iso = self.root / "truncated.iso"
+        part_start_blk = 64
+        part_blks = 100
+        buf = bytearray((part_start_blk + 20) * 512)
+        apm_hdr = _build_apm_header([
+            (1, 63, "Apple_partition_map"),
+            (part_start_blk, part_blks, "Apple_HFS"),
+        ])
+        buf[0:len(apm_hdr)] = apm_hdr
+        iso.write_bytes(buf)
+        ok, _ = hfs.validate_image_bounds(iso)
+        self.assertFalse(ok)
+
+        # Bare HFS+ whose totalBlocks * blockSize exceeds st_size
+        hfsplus = self.root / "trunc_hfsplus.dsk"
+        buf2 = bytearray(4096)
+        _write_hfsplus_hdr(buf2, 1024, 4096, 10)
+        hfsplus.write_bytes(buf2)
+        ok2, _ = hfs.validate_image_bounds(hfsplus)
+        self.assertFalse(ok2)
+
+    def test_malformed_headers_fail_closed(self):
+        # pmMapBlkCnt == 0 and > 256
+        for bad_cnt in (0, 257):
+            p = self.root / f"bad_apm_{bad_cnt}.dsk"
+            buf = bytearray(2048)
+            buf[0:2] = b"ER"
+            buf[512:514] = b"PM"
+            struct.pack_into(">I", buf, 516, bad_cnt)
+            p.write_bytes(buf)
+            ok, _ = hfs.validate_image_bounds(p)
+            self.assertFalse(ok, f"pmMapBlkCnt={bad_cnt} must fail")
+
+        # HFS+ blockSize == 0
+        p2 = self.root / "zero_blk.dsk"
+        buf2 = bytearray(2048)
+        _write_hfsplus_hdr(buf2, 1024, 0, 10)
+        p2.write_bytes(buf2)
+        self.assertFalse(hfs.validate_image_bounds(p2)[0])
+
+        # HFS drAlBlkSiz == 0 and drAlBlSt past EOF
+        p3 = self.root / "zero_hfs.dsk"
+        buf3 = bytearray(2048)
+        _write_hfs_mdb(buf3, 1024, vbm_st=3, nm_al_blks=8, al_blk_siz=0, al_bl_st=4)
+        p3.write_bytes(buf3)
+        self.assertFalse(hfs.validate_image_bounds(p3)[0])
+
+        p4 = self.root / "oob_alblst.dsk"
+        buf4 = bytearray(2048)
+        _write_hfs_mdb(buf4, 1024, vbm_st=3, nm_al_blks=8, al_blk_siz=512, al_bl_st=100)
+        p4.write_bytes(buf4)
+        self.assertFalse(hfs.validate_image_bounds(p4)[0])
+
+        # Truncated HFS bitmap (bitmap needs 625 bytes starting at sector 3 = 1536, > 2048)
+        p5 = self.root / "trunc_vbm.dsk"
+        buf5 = bytearray(2048)
+        _write_hfs_mdb(buf5, 1024, vbm_st=3, nm_al_blks=5000, al_blk_siz=512, al_bl_st=4)
+        p5.write_bytes(buf5)
+        self.assertFalse(hfs.validate_image_bounds(p5)[0])
+
+    def test_wrapper_in_wrapper_forbidden(self):
+        p = self.root / "nested_bd.dsk"
+        buf = bytearray(32 * 512)
+        _write_hfs_mdb(buf, 1024, vbm_st=3, nm_al_blks=16, al_blk_siz=512,
+                       al_bl_st=4, embed_sig=0x482B, embed_start=2, embed_cnt=8)
+        # Put a second 'BD' wrapper at the embedded offset instead of 'H+'
+        _write_hfs_mdb(buf, (4 + 2) * 512 + 1024, vbm_st=3, nm_al_blks=4,
+                       al_blk_siz=512, al_bl_st=4)
+        p.write_bytes(buf)
+        ok, detail = hfs.validate_image_bounds(p)
+        self.assertFalse(ok)
+        self.assertIn("wrapper-in-wrapper", detail)
+
+    def test_bare_hfs_bitmap_tail_overclaim_passes_when_used_blocks_fit(self):
+        # Pressed CD pattern: drNmAlBlks claims 100 blocks (512-byte blocks from sector 4),
+        # but only blocks 0..7 are set in the bitmap (byte 0 = 0xFF) and file ends after block 8.
+        p = self.root / "pressed_cd.iso"
+        al_bl_st = 4
+        used_blocks = 8
+        buf = bytearray((al_bl_st + used_blocks) * 512)
+        _write_hfs_mdb(buf, 1024, vbm_st=3, nm_al_blks=100, al_blk_siz=512, al_bl_st=al_bl_st)
+        buf[3 * 512] = 0xFF  # blocks 0..7 allocated; blocks 8..99 free
+        p.write_bytes(buf)
+        ok, detail = hfs.validate_image_bounds(p)
+        self.assertTrue(ok, detail)
+
+        # If bit 8 (0x80 at byte 1) is set, used_blocks = 9 > file size -> must fail.
+        buf[3 * 512 + 1] = 0x80
+        p.write_bytes(buf)
+        self.assertFalse(hfs.validate_image_bounds(p)[0])
+
+    def test_preflight_profile_blocks_truncated_override_and_skips_rom_override(self):
+        bad_iso = self.root / "bad_override.iso"
+        buf = bytearray(4096)
+        _write_hfsplus_hdr(buf, 1024, 4096, 20)
+        bad_iso.write_bytes(buf)
+        rom = self.root / "MacOS.rom"
+        rom.write_bytes(b"small-rom")
+        pf = preflight.preflight_profile(
+            ResolvedProfile(name="p", assets=["rom-newworld-922"]),
+            binary=self.binary, require_fresh=False,
+            asset_overrides={"iso-922": bad_iso, "rom-newworld-922": rom},
+            manifest_path=self.manifest, user_config_path=self.user_cfg,
+            repo_assets_dir=self.repo_assets,
+        )
+        self.assertFalse(pf.ok)
+        self.assertEqual([c.name for c in pf.blockers], ["asset:iso-922"])
 
 
 if __name__ == "__main__":

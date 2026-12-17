@@ -47,6 +47,22 @@
 #define ATI_RAGE128_PM4_STAT_IDLE 0x000000c0u
 #define ATI_RAGE128_PM4_VC_FPU_SETUP 0x071cu
 #define ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD 0x0000415eu
+#define ATI_RAGE128_FPU_SETUP_3D_EN 0x00000002u
+#define ATI_RAGE128_FPU_SETUP_COLOR_MASK 0x0000000cu
+#define ATI_RAGE128_FPU_SETUP_SUBPIX_8 0x00000010u
+#define ATI_RAGE128_FPU_SETUP_FRONT_MASK 0x00000060u
+#define ATI_RAGE128_FPU_SETUP_FRONT_SOLID 0x00000040u
+#define ATI_RAGE128_FPU_SETUP_ALPHA_GOURAUD 0x00000100u
+#define ATI_RAGE128_FPU_SETUP_BACK_MASK 0x00006000u
+#define ATI_RAGE128_FPU_SETUP_BACK_SOLID 0x00004000u
+#define ATI_RAGE128_COMBINE_PS_REPLACE_RGB_MOD_A 0x0418d040u
+#define ATI_RAGE128_COMBINE_MODULATE 0x0418d043u
+#define ATI_RAGE128_COMBINE_REPLACE 0x0400d040u
+#define ATI_RAGE128_COMBINE_DECAL 0x0000d404u
+#define ATI_RAGE128_COMBINE_GL_DECAL 0x04189049u
+#define ATI_RAGE128_COMBINE_BLEND_CONST 0x0418c105u
+#define ATI_RAGE128_COMBINE_MODULATE_CONST 0x0418d143u
+#define ATI_RAGE128_COMBINE_MODULATE_CONST_ALL 0x1418d143u
 #define ATI_RAGE128_GUI_STAT 0x1740u
 #define ATI_RAGE128_GUI_STAT_IDLE 0x00000040u
 #define ATI_RAGE128_PC_GUI_CTLSTAT 0x1748u
@@ -81,6 +97,16 @@
 #define ATI_RAGE128_DEFAULT_OFFSET 0x16e0u
 #define ATI_RAGE128_DEFAULT_PITCH 0x16e4u
 #define ATI_RAGE128_DEFAULT_SC_BOTTOM_RIGHT 0x16e8u
+#define ATI_RAGE128_CLR_CMP_CNTL 0x15c0u
+#define ATI_RAGE128_CLR_CMP_CLR 0x15c4u
+#define ATI_RAGE128_CLR_CMP_DST 0x15c8u
+#define ATI_RAGE128_CLR_CMP_MSK 0x15ccu
+#define ATI_RAGE128_SC_LEFT 0x1640u
+#define ATI_RAGE128_SC_RIGHT 0x1644u
+#define ATI_RAGE128_SC_TOP 0x1648u
+#define ATI_RAGE128_SC_BOTTOM 0x164cu
+#define ATI_RAGE128_SC_TOP_LEFT 0x16ecu
+#define ATI_RAGE128_SC_BOTTOM_RIGHT 0x16f0u
 #define ATI_RAGE128_DP_DATATYPE 0x16c4u
 #define ATI_RAGE128_HOST_BIG_ENDIAN_EN (1u << 29)
 #define ATI_RAGE128_DST_PITCH_OFFSET_C 0x1c80u
@@ -703,20 +729,111 @@ static inline bool AtiRage128Scale3DStateSupported(uint32_t scale_3d_cntl)
 
 static inline bool AtiRage128FpuSetupStateSupported(uint32_t fpu_setup)
 {
-	/* The renderer implements the one measured PM4 setup contract: 3D,
-	 * Gouraud shading, and solid rendering for both windings. Treating absent or
-	 * alternate setup as equivalent could silently erase culling or flat shade. */
-	return fpu_setup == ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD;
+	/* Explicitly validated subset of PM4_VC_FPU_SETUP: 3D mode (bit 1 or bit 0
+	 * round/flat enable, refusing 0x0) + 8-bit subpixel must stay active,
+	 * front/back polygon modes allow only solid (2) or cull (0), color allows
+	 * flat (v0/v1/v2) or Gouraud (3), and alpha allows flat or Gouraud.
+	 * Measured from ATY,Rage128Ps OpenGLLibrary: 0x0000415f (Gouraud + bit 0)
+	 * and 0x00004159 (flat v2 + bit 0). Wireframe/point/AA/specular/reserved
+	 * bits continue to fail closed. */
+	return (fpu_setup & ~(ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD |
+	                      0x00000001u)) == 0u &&
+	       (fpu_setup & (ATI_RAGE128_FPU_SETUP_3D_EN | 0x00000001u)) != 0u &&
+	       (fpu_setup & ATI_RAGE128_FPU_SETUP_SUBPIX_8) ==
+	           ATI_RAGE128_FPU_SETUP_SUBPIX_8;
+}
+
+static inline bool AtiRage128TriangleCulled(uint32_t fpu_setup, float area)
+{
+	if (area == 0.0f)
+		return true;
+	if (area > 0.0f)
+		return (fpu_setup & ATI_RAGE128_FPU_SETUP_FRONT_MASK) == 0u;
+	return (fpu_setup & ATI_RAGE128_FPU_SETUP_BACK_MASK) == 0u;
+}
+
+static inline bool AtiRage128CombineSupported(uint32_t combine)
+{
+	return combine == ATI_RAGE128_COMBINE_PS_REPLACE_RGB_MOD_A ||
+	       combine == ATI_RAGE128_COMBINE_MODULATE ||
+	       combine == ATI_RAGE128_COMBINE_REPLACE ||
+	       combine == ATI_RAGE128_COMBINE_DECAL ||
+	       combine == ATI_RAGE128_COMBINE_GL_DECAL ||
+	       combine == ATI_RAGE128_COMBINE_BLEND_CONST ||
+	       combine == ATI_RAGE128_COMBINE_MODULATE_CONST ||
+	       combine == ATI_RAGE128_COMBINE_MODULATE_CONST_ALL;
 }
 
 static inline bool AtiRage128CombineIgnoresConstantColor(uint32_t combine)
 {
-	/* SDK tables 6-7 through 6-12 decode both admitted Ps words as texture
-	 * color/interpolator color and texture alpha/interpolator alpha. Neither
-	 * channel selects CONSTANT_COLOR_C; keeping this exact prevents a new
-	 * combine mode from silently inheriting permission to ignore live state. */
-	/* Zero is the established untextured lane, where the combine unit is off. */
-	return combine == 0u || combine == 0x0418d040u || combine == 0x0418d043u;
+	/* Zero is the established untextured lane, where the combine unit is off.
+	 * Supported combine equations that select only texture/interpolator inputs
+	 * ignore CONSTANT_COLOR_C; constant-factor modes and unknown words do not. */
+	return combine == 0u ||
+	       combine == ATI_RAGE128_COMBINE_PS_REPLACE_RGB_MOD_A ||
+	       combine == ATI_RAGE128_COMBINE_MODULATE ||
+	       combine == ATI_RAGE128_COMBINE_REPLACE ||
+	       combine == ATI_RAGE128_COMBINE_DECAL ||
+	       combine == ATI_RAGE128_COMBINE_GL_DECAL;
+}
+
+static inline bool AtiRage128CombineUsesConstantColor(uint32_t combine)
+{
+	return combine == ATI_RAGE128_COMBINE_BLEND_CONST ||
+	       combine == ATI_RAGE128_COMBINE_MODULATE_CONST ||
+	       combine == ATI_RAGE128_COMBINE_MODULATE_CONST_ALL;
+}
+
+static inline bool AtiRage128TexAddressModeSupported(uint32_t prim_tex_cntl)
+{
+	const uint32_t clamp_s = (prim_tex_cntl >> 8u) & 3u;
+	const uint32_t clamp_t = (prim_tex_cntl >> 11u) & 3u;
+	const bool cyl_s = (prim_tex_cntl & (1u << 10u)) != 0u;
+	const bool cyl_t = (prim_tex_cntl & (1u << 13u)) != 0u;
+	/* 0 = WRAP, 1 = MIRROR, 2 = CLAMP_TO_EDGE; 3 (CLAMP_TO_BORDER) and
+	 * cylindrical wrapping stay fail-closed until border color is wired. */
+	return !cyl_s && !cyl_t && clamp_s <= 2u && clamp_t <= 2u;
+}
+
+static inline uint32_t AtiRage128TexelIndex(int32_t coord, uint32_t dim,
+                                            uint32_t clamp_mode)
+{
+	if (dim == 0u)
+		return 0u;
+	if (clamp_mode == 2u) {
+		if (coord <= 0)
+			return 0u;
+		if ((uint32_t)coord >= dim)
+			return dim - 1u;
+		return (uint32_t)coord;
+	}
+	if (clamp_mode == 1u) {
+		const int32_t period = (int32_t)dim * 2;
+		int32_t m = coord % period;
+		if (m < 0)
+			m += period;
+		return (uint32_t)(m < (int32_t)dim ? m : period - 1 - m);
+	}
+	int32_t w = coord % (int32_t)dim;
+	if (w < 0)
+		w += (int32_t)dim;
+	return (uint32_t)w;
+}
+
+/* Returns 0 (nearest), 1 (bilinear), 2 (trilinear), or -1 (unsupported). */
+static inline int AtiRage128TexFilterDecode(uint32_t prim_tex_cntl)
+{
+	const uint32_t min_filter = (prim_tex_cntl >> 1u) & 7u;
+	const uint32_t mag_filter = (prim_tex_cntl >> 4u) & 7u;
+	if (min_filter == 0u && mag_filter == 0u)
+		return 0;
+	if ((min_filter == 1u && mag_filter == 1u) ||
+	    (min_filter == 2u && mag_filter == 2u))
+		return 1;
+	if ((min_filter == 5u && mag_filter == 5u) ||
+	    (min_filter == 5u && mag_filter == 1u))
+		return 2;
+	return -1;
 }
 
 static inline bool AtiRage128ConstantColorPacketCrossable(
@@ -971,6 +1088,43 @@ static inline bool AtiRage128ZSurfaceFits(uint32_t z_offset,
 	       z_bytes <= vram_size - z_offset - max_z_rel;
 }
 
+static inline bool AtiRage128ZSurfaceFitsScissor(uint32_t z_offset,
+                                                 uint32_t z_pitch_pixels,
+                                                 uint32_t z_bytes, bool z_tiled,
+                                                 uint32_t sc_left,
+                                                 uint32_t sc_top,
+                                                 uint32_t sc_right,
+                                                 uint32_t sc_bottom,
+                                                 uint64_t vram_size)
+{
+	if (sc_left > sc_right || sc_top > sc_bottom)
+		return false;
+	const uint32_t render_width = sc_right + 1u;
+	const uint32_t render_height = sc_bottom + 1u;
+	if (z_pitch_pixels >= render_width)
+		return AtiRage128ZSurfaceFits(z_offset, z_pitch_pixels, z_bytes,
+		    z_tiled, render_width, render_height, vram_size);
+	/* ATI 3DRage QD3D Rave Engine allocates a window-sized linear Z buffer
+	 * (z_pitch_pixels == scissor_width) and biases Z_OFFSET down by
+	 * (sc_top * z_pitch_pixels + sc_left) * z_bytes so screen-space addresses
+	 * inside the scissor land inside the allocation. Keep tiled/origin-0
+	 * bounds strict above; admit linear window-relative Z only when both the
+	 * first and last scissor pixels fit cleanly in VRAM. */
+	const uint32_t scissor_width = sc_right - sc_left + 1u;
+	if (z_tiled || (z_bytes != 2u && z_bytes != 4u) ||
+	    z_pitch_pixels < scissor_width ||
+	    z_pitch_pixels > UINT32_MAX / z_bytes ||
+	    (uint64_t)z_offset > vram_size)
+		return false;
+	const uint64_t min_rel = AtiRage128ZByteOffset(
+	    z_pitch_pixels, z_bytes, false, sc_left, sc_top);
+	const uint64_t max_rel = AtiRage128ZByteOffset(
+	    z_pitch_pixels, z_bytes, false, sc_right, sc_bottom);
+	if (min_rel > vram_size - z_offset || max_rel > vram_size - z_offset)
+		return false;
+	return max_rel + z_bytes <= vram_size - z_offset;
+}
+
 static inline uint32_t AtiRage128QuantizeZ(float z, uint32_t z_mask)
 {
 	if (z <= 0.0f)
@@ -1006,18 +1160,17 @@ static inline void AtiRage128WriteZ(uint8_t *p, uint32_t z_bytes,
 	p[1] = (uint8_t)(value >> 8u);
 }
 
-static inline bool AtiRage128CombineTexture(uint32_t combine,
-                                            uint32_t texture,
-                                            uint32_t fragment,
-                                            uint32_t *result)
+static inline bool AtiRage128CombineTextureWithConstant(
+    uint32_t combine, uint32_t texture, uint32_t fragment,
+    uint32_t constant_color, uint32_t *result)
 {
 	if (result == NULL)
 		return false;
-	if (combine == 0x0418d043u) {
+	if (combine == ATI_RAGE128_COMBINE_MODULATE) {
 		*result = AtiRage128ModulateRGBA(texture, fragment);
 		return true;
 	}
-	if (combine == 0x0418d040u) {
+	if (combine == ATI_RAGE128_COMBINE_PS_REPLACE_RGB_MOD_A) {
 		/* Measured Ps combine 0x40 replaces RGB with Ct while retaining the
 		 * documented At*Af alpha product. It is not an all-channel replace. */
 		const uint32_t alpha = ((((texture >> 24u) & 0xffu) *
@@ -1025,7 +1178,59 @@ static inline bool AtiRage128CombineTexture(uint32_t combine,
 		*result = (alpha << 24u) | (texture & 0x00ffffffu);
 		return true;
 	}
+	if (combine == ATI_RAGE128_COMBINE_REPLACE) {
+		*result = texture;
+		return true;
+	}
+	if (combine == ATI_RAGE128_COMBINE_DECAL ||
+	    combine == ATI_RAGE128_COMBINE_GL_DECAL) {
+		const uint32_t at = (texture >> 24u) & 0xffu;
+		uint32_t out = combine == ATI_RAGE128_COMBINE_GL_DECAL
+		    ? ((((at * ((fragment >> 24u) & 0xffu)) + 127u) / 255u) << 24u)
+		    : (fragment & 0xff000000u);
+		for (uint32_t shift = 0u; shift < 24u; shift += 8u) {
+			const uint32_t fc = (fragment >> shift) & 0xffu;
+			const uint32_t tc = (texture >> shift) & 0xffu;
+			out |= ((fc * (255u - at) + tc * at + 127u) / 255u) << shift;
+		}
+		*result = out;
+		return true;
+	}
+	if (combine == ATI_RAGE128_COMBINE_BLEND_CONST) {
+		const uint32_t alpha = ((((texture >> 24u) & 0xffu) *
+		                         ((fragment >> 24u) & 0xffu)) + 127u) / 255u;
+		uint32_t out = alpha << 24u;
+		for (uint32_t shift = 0u; shift < 24u; shift += 8u) {
+			const uint32_t fc = (fragment >> shift) & 0xffu;
+			const uint32_t cc = (constant_color >> shift) & 0xffu;
+			const uint32_t tc = (texture >> shift) & 0xffu;
+			out |= ((fc * (255u - tc) + cc * tc + 127u) / 255u) << shift;
+		}
+		*result = out;
+		return true;
+	}
+	if (combine == ATI_RAGE128_COMBINE_MODULATE_CONST) {
+		const uint32_t alpha = ((((texture >> 24u) & 0xffu) *
+		                         ((fragment >> 24u) & 0xffu)) + 127u) / 255u;
+		const uint32_t rgb = AtiRage128ModulateRGBA(texture, constant_color) & 0x00ffffffu;
+		*result = (alpha << 24u) | rgb;
+		return true;
+	}
+	if (combine == ATI_RAGE128_COMBINE_MODULATE_CONST_ALL) {
+		*result = AtiRage128ModulateRGBA(texture, constant_color);
+		return true;
+	}
 	return false;
+}
+
+static inline bool AtiRage128CombineTexture(uint32_t combine,
+                                            uint32_t texture,
+                                            uint32_t fragment,
+                                            uint32_t *result)
+{
+	if (!AtiRage128CombineIgnoresConstantColor(combine))
+		return false;
+	return AtiRage128CombineTextureWithConstant(combine, texture, fragment, 0u, result);
 }
 
 static inline bool AtiRage128TextureByteAddress(uint32_t encoded_offset,
@@ -2057,9 +2262,10 @@ static inline bool AtiRage128IsTriangleListControl(uint32_t control)
  * #2852 G3D-E2: the renderer only admits the exact 3-vertex ring list
  * 0x00030034, but Deus Ex also sends longer lists, fans and strips. Expanding
  * one of those into an independent-triangle vertex list under that exact
- * control reuses the admitted renderer unchanged. Winding is not preserved
- * for strips; that is only safe because the admitted FPU setup draws both
- * windings (AtiRage128FpuSetupStateSupported), so culling cannot differ.
+ * control reuses the admitted renderer unchanged. For triangle strips
+ * (prim_type == 6), odd triangles swap the first two vertices (t+1, t, t+2)
+ * to preserve both winding orientation under active face culling and the
+ * provoking vertex (t+2) for flat shading.
  * Returns the expanded word count, or 0 when the packet does not have the
  * exact ring-walk shape (NUM_VERTEX must equal the inline vertex count).
  * Type-2 triangles, indexed/list walks and partial vertices stay rejected. */
@@ -2095,6 +2301,10 @@ static inline uint32_t AtiRage128ExpandRingTopology(
 			v[0] = 3u * t; v[1] = 3u * t + 1u; v[2] = 3u * t + 2u;
 		} else if (prim_type == 5u) {
 			v[0] = 0u; v[1] = t + 1u; v[2] = t + 2u;
+		} else if ((t & 1u) != 0u) {
+			/* Swap first two vertices on odd strip triangles to preserve winding
+			 * while keeping v[2] = t + 2 as the flat-shading provoking vertex. */
+			v[0] = t + 1u; v[1] = t; v[2] = t + 2u;
 		} else {
 			v[0] = t; v[1] = t + 1u; v[2] = t + 2u;
 		}
@@ -3154,6 +3364,9 @@ struct AtiRage128ProbeDevice {
 	 * write-time reset commands, not a draw-time bypass of later authors. */
 	uint32_t r2d_cmp_control, r2d_cmp_src, r2d_cmp_dst, r2d_cmp_mask;
 	uint32_t r2d_write_mask;
+	uint32_t r2d_cmp_valid;
+	uint32_t r2d_sc_left, r2d_sc_right, r2d_sc_top, r2d_sc_bottom;
+	uint32_t r2d_sc_valid;
 	uint64_t r2d_trigger_accepted, r2d_trigger_rejected;
 	uint64_t pm4_2d_blit_accepted, pm4_2d_blit_rejected;
 	uint64_t pm4_2d_general_hostdata_accepted;

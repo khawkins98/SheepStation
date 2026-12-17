@@ -1219,6 +1219,19 @@ bool NewWorldMachine::ExchangeSharedAtapiMedia(
 	return true;
 }
 
+/*
+ * Clean-room storage flush durability (StopStorage -> FlushWritableStorage,
+ * F_FULLFSYNC on macOS, ATA 0xE7/0xEA FLUSH CACHE) and preflight media bounds check.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/block.c, src/ata.c, product/InstallCore.swift, GPL-2.0-or-later):
+ *   - F_FULLFSYNC on explicit flush and teardown; ATA 0xE7/0xEA failing with
+ *     device error rather than silent success when durability fails;
+ *   - APM / HFS+ / bare-HFS volume bitmap extent check against logical st_size.
+ * Implemented independently against SheepStation's NewWorldMachine, AtaDevice,
+ * AtapiDevice, UsbMassStorage, and sheeplib/preflight.py contracts.
+ */
 void NewWorldMachine::StopStorage()
 {
 	/* Detach consumers before freeing the host-file adapter. Shutdown currently
@@ -1227,6 +1240,7 @@ void NewWorldMachine::StopStorage()
 	usb_ohci_.mass_storage = NULL;
 	memset(&usb_mass_storage_.backend, 0, sizeof(usb_mass_storage_.backend));
 	AtaFlushPendingWrites(&ata_);
+	(void)FlushWritableStorage();
 	// Snapshot validation consults these borrowed adapters even when idle.
 	ata_.backend = {};
 	ata_.slave_backend = {};

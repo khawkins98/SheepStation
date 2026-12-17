@@ -1399,6 +1399,52 @@ int main()
 		unlink(pri_path);
 		unlink(slv_path);
 	}
+	// WA-4: StopStorage() flushes writable storage before closing fds and stays idempotent.
+	{
+		char ata_path[] = "/tmp/test_nwm_flush_ata_XXXXXX";
+		char usb_path[] = "/tmp/test_nwm_flush_usb_XXXXXX";
+		make_image(ata_path, 8 * ATA_SECTOR_SIZE);
+		make_image(usb_path, 8 * USB_MSD_BLOCK_SIZE);
+
+		NewWorldMachine fm;
+		assert(fm.OpenAtaBackend(ata_path));
+		NewWorldStorageConfig sc = {};
+		sc.ata_enabled = true;
+		assert(fm.ConfigureStorage(sc));
+		NewWorldUSBConfig uc = {};
+		uc.enabled = true;
+		uc.mass_storage_enabled = true;
+		uc.mass_storage_writable = true;
+		assert(fm.ConfigureUSB(uc));
+		assert(fm.OpenUSBMassStorageBackend(usb_path));
+		assert(fm.FlushWritableStorage());
+
+		const uint32_t base = fm.ata().base;
+		AtaWrite(&fm.ata(), base + ATA_REG_DEVICE, 1, ATA_DEV_LBA);
+		AtaWrite(&fm.ata(), base + ATA_REG_SECCOUNT, 1, 1);
+		AtaWrite(&fm.ata(), base + ATA_REG_LBA_LOW, 1, 2);
+		AtaWrite(&fm.ata(), base + ATA_REG_LBA_MID, 1, 0);
+		AtaWrite(&fm.ata(), base + ATA_REG_LBA_HIGH, 1, 0);
+		AtaWrite(&fm.ata(), base + ATA_REG_COMMAND, 1, ATA_CMD_WRITE_SECTORS);
+		for (unsigned i = 0; i < ATA_SECTOR_SIZE; i += 2)
+			AtaWrite(&fm.ata(), base + ATA_REG_DATA, 2, 0xCAFEu);
+		assert(fm.FlushWritableStorage());
+
+		fm.StopStorage();
+		fm.StopStorage(); // idempotent second call
+		assert(!fm.AtaBackendInfo().open);
+		assert(!fm.UsbMassStorageBackendInfo().open);
+		assert(fm.FlushWritableStorage()); // nothing open -> returns true
+
+		int verify_fd = open(ata_path, O_RDONLY);
+		assert(verify_fd >= 0);
+		uint8_t sec[ATA_SECTOR_SIZE] = {};
+		assert(pread(verify_fd, sec, sizeof(sec), 2 * ATA_SECTOR_SIZE) == ATA_SECTOR_SIZE);
+		assert(sec[0] == 0xFEu && sec[1] == 0xCAu);
+		close(verify_fd);
+		unlink(ata_path);
+		unlink(usb_path);
+	}
 	test_usb_lifecycle();
 	test_display_lifecycle();
 	test_producer_lifecycle();

@@ -126,6 +126,7 @@ uint32_t ns_rpc_guest_lowmem_aperture_size(void) { return 0; }
 bool ns_rpc_wave1_dr_alias_mapped(void) { return false; }
 
 extern "C" {
+bool ns_cpu_pace_set_percent(int) { return true; }
 void ns_dump_registers_json(char *buf, int sz) { snprintf(buf, (size_t)sz, "{}"); }
 int ns_runtime_pc_publish(uint32_t, uint32_t) { return 0; }
 void ns_cpu_state_snapshot_json(char *buf, int sz) { snprintf(buf, (size_t)sz, "{}"); }
@@ -416,6 +417,7 @@ class Sdl3ManagedControlsTest(unittest.TestCase):
             (sub / "rpc_server.cpp").write_text(server)
             shutil.copy2(SHAVER_UNIX / "rpc_mem_guard.h", sub / "rpc_mem_guard.h")
             shutil.copy2(SHAVER_UNIX.parent / "include" / "vm_sleep.h", sub / "vm_sleep.h")
+            shutil.copy2(SHAVER_UNIX.parent / "include" / "cpu_pace.h", sub / "cpu_pace.h")
 
             driver = sub / "driver.cpp"
             driver.write_text(TEST_DRIVER_CPP)
