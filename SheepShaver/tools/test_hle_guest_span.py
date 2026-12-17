@@ -2263,5 +2263,292 @@ class Wp2HleSpanHardeningTest(unittest.TestCase):
         self.assertLess(guard_pos, first_read.start(), 'AudioDispatch reads params before guard')
 
 
+SIFTER_TEST_DRIVER = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include "rsrc_thng_patch.h"
+
+using uint8 = uint8_t;
+using int16 = int16_t;
+using uint32 = uint32_t;
+#define D(x) do {} while (0)
+static inline void bug(const char *, ...) {}
+extern bool FindSifter(uint32 type, int16 id);
+
+/* SIFTER_BLOCK_HERE */
+
+static void write_be16(uint8_t *p, int16_t v) {
+    uint16_t u = (uint16_t)v;
+    p[0] = (uint8_t)(u >> 8);
+    p[1] = (uint8_t)(u & 0xff);
+}
+
+static void write_be32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)((v >> 16) & 0xff);
+    p[2] = (uint8_t)((v >> 8) & 0xff);
+    p[3] = (uint8_t)(v & 0xff);
+}
+
+int main() {
+    /* 135 'sdev'/'sing' resources * 2 sifters each = 270 distinct sifters (> 256 cap). */
+    for (int i = 0; i < 135; ++i) {
+        uint8_t buf[rsrc_thng::kMinSize];
+        std::memset(buf, 0, sizeof(buf));
+        write_be32(buf + 0, 0x73646576u); /* 'sdev' */
+        write_be32(buf + 4, 0x73696e67u); /* 'sing' */
+        write_be32(buf + rsrc_thng::kResType, 0x73696674u); /* 'sift' */
+        write_be16(buf + rsrc_thng::kResID, (int16_t)(1000 + i * 2));
+        write_be32(buf + rsrc_thng::kPFCount, 1u);
+        write_be32(buf + rsrc_thng::kPFResType, 0x6e696674u); /* 'nift' */
+        write_be16(buf + rsrc_thng::kPFResID, (int16_t)(1001 + i * 2));
+        const rsrc_thng::Result r = rsrc_thng::patch(buf, sizeof(buf));
+        assert(r.patched && r.sifters == 2);
+        for (unsigned k = 0; k < r.sifters; ++k) {
+            AddSifter(r.sifter[k].type, r.sifter[k].id);
+        }
+    }
+    /* Duplicate insert of first sifter must be idempotent. */
+    AddSifter(0x73696674u, 1000);
+    /* First 256 entries (i = 0..127) must be present; entries past 256 must be dropped cleanly. */
+    assert(FindSifter(0x73696674u, 1000));
+    assert(FindSifter(0x6e696674u, 1001 + 127 * 2));
+    assert(!FindSifter(0x73696674u, 1000 + 134 * 2));
+    assert(!FindSifter(0x99999999u, -1));
+    std::printf("SIFTER-BOUNDS-OK\n");
+    return 0;
+}
+'''
+
+DISK_PRIME_DRIVER = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <new>
+#include <pthread.h>
+#include <vector>
+#include "vm_guest_buffer.h"
+#include "hle_guest_span.h"
+
+using uint8 = uint8_t;
+using int8 = int8_t;
+using uint16 = uint16_t;
+using int16 = int16_t;
+using uint32 = uint32_t;
+using int32 = int32_t;
+using uint64 = uint64_t;
+using loff_t = int64_t;
+
+static constexpr uint32 RAM_BASE = 0;
+static constexpr uint32 RAM_SIZE = 0x400000u; /* 4 MiB */
+static uint8 g_ram[RAM_SIZE];
+static uint8 g_disk[RAM_SIZE];
+static uint64 g_sys_read_calls = 0;
+static uint64 g_sys_write_calls = 0;
+
+enum {
+    noErr = 0, readErr = -19, writErr = -20, wPrErr = -44,
+    paramErr = -50, nsDrvErr = -56, offLinErr = -65,
+    aRdCmd = 2, aWrCmd = 3,
+    ioTrap = 6, ioVRefNum = 22, ioBuffer = 32, ioReqCount = 36,
+    ioActCount = 40, ioPosMode = 44, ioWPosOffset = 46,
+    dsDiskInPlace = 3, dCtlPosition = 16
+};
+
+#define D(x) do {} while (0)
+static inline void bug(const char *, ...) {}
+
+extern "C" int ns_m18_hle_guest_buffer_xlate_on(void) { return 1; }
+extern "C" int ns_hle_guest_fields_ok_access(int, uint32_t addr, uint32_t len, int) {
+    if (len == 0) return 1;
+    if ((uint64_t)addr + (uint64_t)len > UINT64_C(0x100000000)) return 0;
+    if (addr < RAM_BASE || (uint64_t)addr + len > RAM_SIZE) return 0;
+    return 1;
+}
+extern "C" int ns_hle_guest_fields_ok(int s, uint32_t a, uint32_t l) {
+    return ns_hle_guest_fields_ok_access(s, a, l, VMGB_ACCESS_READWRITE);
+}
+extern "C" uint8_t *ns_hle_guest_span(int, uint32_t addr, uint32_t len) {
+    if (!ns_hle_guest_fields_ok_access(0, addr, len, VMGB_ACCESS_READWRITE)) return nullptr;
+    return g_ram + addr;
+}
+extern "C" uint8_t *ns_hle_guest_span_access(int s, uint32_t a, uint32_t l, int) {
+    return ns_hle_guest_span(s, a, l);
+}
+static inline uint8 *Mac2HostAddr(uint32 addr) {
+    assert(addr < RAM_SIZE);
+    return g_ram + addr;
+}
+#include "hle_guest_guard.h"
+#include "hle_prime_buffer.h"
+
+static uint8 ReadMacInt8(uint32 a) { assert(a < RAM_SIZE); return g_ram[a]; }
+static uint16 ReadMacInt16(uint32 a) { return (uint16(ReadMacInt8(a)) << 8) | ReadMacInt8(a + 1); }
+static uint32 ReadMacInt32(uint32 a) { return (uint32(ReadMacInt16(a)) << 16) | ReadMacInt16(a + 2); }
+static void WriteMacInt8(uint32 a, uint8 v) { assert(a < RAM_SIZE); g_ram[a] = v; }
+static void WriteMacInt16(uint32 a, uint16 v) { WriteMacInt8(a, uint8(v >> 8)); WriteMacInt8(a + 1, uint8(v)); }
+static void WriteMacInt32(uint32 a, uint32 v) { WriteMacInt16(a, uint16(v >> 16)); WriteMacInt16(a + 2, uint16(v)); }
+static void Mac2Host_memcpy(void *dst, uint32 src, size_t len) {
+    assert(ns_hle_guest_fields_ok_access(0, src, (uint32)len, VMGB_ACCESS_READ));
+    std::memcpy(dst, g_ram + src, len);
+}
+static void Host2Mac_memcpy(uint32 dst, const void *src, size_t len) {
+    assert(ns_hle_guest_fields_ok_access(0, dst, (uint32)len, VMGB_ACCESS_WRITE));
+    std::memcpy(g_ram + dst, src, len);
+}
+
+struct disk_drive_info {
+    int num = 1;
+    void *fh = &g_disk;
+    loff_t start_byte = 0;
+    bool read_only = false;
+    uint32 status = 0x200;
+    bool host_window = false;
+};
+typedef std::vector<disk_drive_info> drive_vec;
+static drive_vec drives(1);
+static drive_vec::iterator get_drive_info(int16 vref) {
+    return (vref == 1) ? drives.begin() : drives.end();
+}
+static pthread_mutex_t disk_block_io_mutex = PTHREAD_MUTEX_INITIALIZER;
+static uint64 disk_host_window_refusals = 0;
+static uint64 disk_prime_reads = 0, disk_prime_writes = 0, disk_prime_bytes = 0;
+static bool disk_profile_clock_valid = true;
+static bool disk_io_profile_enabled(void) { return false; }
+static uint64 disk_profile_now_ns(void) { return 0; }
+static void disk_profile_record(bool, loff_t, size_t, uint64) {}
+static int16 disk_census_note(char, uint32, uint16, int16 res) { return res; }
+static void disk_io_trace(char, uint32, uint32, uint16, int16) {}
+
+static size_t Sys_read(void *, void *buf, loff_t off, size_t len) {
+    ++g_sys_read_calls;
+    if (off < 0 || (uint64_t)off + len > sizeof(g_disk)) return 0;
+    std::memcpy(buf, g_disk + off, len);
+    return len;
+}
+static size_t Sys_write(void *, void *buf, loff_t off, size_t len) {
+    ++g_sys_write_calls;
+    if (off < 0 || (uint64_t)off + len > sizeof(g_disk)) return 0;
+    std::memcpy(g_disk + off, buf, len);
+    return len;
+}
+
+/* DISK_STAGING_AND_PRIME_HERE */
+
+static bool always_stage(uint32_t, uint32_t) { return true; }
+
+int main() {
+    std::memset(g_ram, 0, sizeof(g_ram));
+    std::memset(g_disk, 0, sizeof(g_disk));
+    WriteMacInt8(drives[0].status + dsDiskInPlace, 1);
+
+    const uint32 pb = 0x100u;
+    const uint32 dce = 0x300u;
+    DiskSetSpanStagingHook(always_stage);
+
+    /* 1. Malicious wrapping ioBuffer=0xdead0000, ioReqCount=0xfffffe00 must fail paramErr with 0 I/O. */
+    WriteMacInt16(pb + ioVRefNum, 1);
+    WriteMacInt16(pb + ioTrap, aRdCmd);
+    WriteMacInt16(pb + ioPosMode, 0);
+    WriteMacInt32(dce + dCtlPosition, 0);
+    WriteMacInt32(pb + ioBuffer, 0xdead0000u);
+    WriteMacInt32(pb + ioReqCount, 0xfffffe00u);
+    assert(DiskPrime(pb, dce) == paramErr);
+    assert(g_sys_read_calls == 0 && g_sys_write_calls == 0);
+    assert(ReadMacInt32(pb + ioActCount) == 0);
+
+    /* 2. Huge non-wrapping unmapped ioReqCount=0x40000000 (1 GiB) must fail paramErr BEFORE alloc/I/O. */
+    WriteMacInt32(pb + ioBuffer, 0x1000u);
+    WriteMacInt32(pb + ioReqCount, 0x40000000u);
+    assert(DiskPrime(pb, dce) == paramErr);
+    assert(g_sys_read_calls == 0 && g_sys_write_calls == 0);
+
+    /* 3. Multi-MiB (2.5 MiB) write then read succeeds across 1 MiB chunks. */
+    const uint32 xfer_len = (2u << 20) + (512u << 10);
+    const uint32 src_buf = 0x10000u;
+    const uint32 dst_buf = 0x10000u;
+    for (uint32 i = 0; i < xfer_len; ++i)
+        g_ram[src_buf + i] = (uint8)((i * 131u + 17u) & 0xffu);
+
+    WriteMacInt16(pb + ioTrap, aWrCmd);
+    WriteMacInt32(dce + dCtlPosition, 4096u);
+    WriteMacInt32(pb + ioBuffer, src_buf);
+    WriteMacInt32(pb + ioReqCount, xfer_len);
+    assert(DiskPrime(pb, dce) == noErr);
+    assert(ReadMacInt32(pb + ioActCount) == xfer_len);
+    assert(ReadMacInt32(dce + dCtlPosition) == 4096u + xfer_len);
+    assert(DiskPrimeSpanStaged() == 1);
+
+    std::memset(g_ram + dst_buf, 0, xfer_len);
+    WriteMacInt16(pb + ioTrap, aRdCmd);
+    WriteMacInt32(dce + dCtlPosition, 4096u);
+    WriteMacInt32(pb + ioBuffer, dst_buf);
+    WriteMacInt32(pb + ioReqCount, xfer_len);
+    assert(DiskPrime(pb, dce) == noErr);
+    assert(ReadMacInt32(pb + ioActCount) == xfer_len);
+    assert(ReadMacInt32(dce + dCtlPosition) == 4096u + xfer_len);
+    assert(DiskPrimeSpanStaged() == 2);
+    for (uint32 i = 0; i < xfer_len; ++i)
+        assert(g_ram[dst_buf + i] == (uint8)((i * 131u + 17u) & 0xffu));
+
+    std::printf("DISK-PRIME-STAGING-OK\n");
+    return 0;
+}
+'''
+
+
+class Slice1EngineBoundsTest(unittest.TestCase):
+    def test_add_sifter_bounds_asan(self):
+        rom_patches = (ROOT / 'src/rom_patches.cpp').read_text(encoding='latin-1')
+        start = rom_patches.index('struct sift_entry {')
+        end = rom_patches.index('}\n\n\n/*\n *  Driver stubs', start) + 1
+        sifter_block = rom_patches[start:end]
+        cxx = compiler()
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            (w / 'sifter_test.cpp').write_text(
+                SIFTER_TEST_DRIVER.replace('/* SIFTER_BLOCK_HERE */', sifter_block),
+                encoding='utf-8',
+            )
+            subprocess.run(
+                [cxx, '-std=c++14', '-O1', '-g', '-fno-omit-frame-pointer',
+                 '-fsanitize=address,undefined', '-Wall', '-Wextra',
+                 '-I', str(INCLUDE), str(w / 'sifter_test.cpp'), '-o', str(w / 'sifter_test')],
+                check=True, capture_output=True, text=True, timeout=120,
+            )
+            res = subprocess.run([str(w / 'sifter_test')], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn('SIFTER-BOUNDS-OK', res.stdout)
+
+    def test_disk_prime_staging_bounds_and_chunking(self):
+        disk_cpp = (SHARED / 'disk.cpp').read_text(encoding='latin-1')
+        hook_start = disk_cpp.index('static bool (*disk_span_staging_hook)')
+        hook_end = disk_cpp.index('void DiskSetStartLibIdentity(', hook_start)
+        hook_block = disk_cpp[hook_start:hook_end]
+        prime_impl_block = 'static int16 disk_prime_impl(uint32 pb, uint32 dce)\n{' + function_body(disk_cpp, 'disk_prime_impl') + '\n}'
+        prime_block = 'int16 DiskPrime(uint32 pb, uint32 dce)\n{' + function_body(disk_cpp, 'DiskPrime') + '\n}'
+        extracted = '\n'.join([hook_block, prime_impl_block, prime_block])
+        cxx = compiler()
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            (w / 'disk_test.cpp').write_text(
+                DISK_PRIME_DRIVER.replace('/* DISK_STAGING_AND_PRIME_HERE */', extracted),
+                encoding='utf-8',
+            )
+            cc = subprocess.run(
+                [cxx, '-std=c++14', '-DSHEEPSHAVER', '-O1', '-g', '-fno-omit-frame-pointer',
+                 '-fsanitize=address,undefined', '-Wall', '-Wextra', '-Wno-unused-parameter',
+                 '-I', str(INCLUDE), str(w / 'disk_test.cpp'), '-o', str(w / 'disk_test')],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(cc.returncode, 0, cc.stdout + cc.stderr)
+            res = subprocess.run([str(w / 'disk_test')], capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn('DISK-PRIME-STAGING-OK', res.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

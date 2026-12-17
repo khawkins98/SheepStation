@@ -634,13 +634,22 @@ struct sift_entry {
 	uint32 type;
 	int16 id;
 };
-static sift_entry sifter_list[32];
-static int num_sifters;
+constexpr int kMaxSifters = 256;
+static sift_entry sifter_list[kMaxSifters];
+static int num_sifters = 0;
 
 void AddSifter(uint32 type, int16 id)
 {
 	if (FindSifter(type, id))
 		return;
+	if (num_sifters < 0 || num_sifters >= kMaxSifters) {
+		static bool warned = false;
+		if (!warned) {
+			warned = true;
+			fprintf(stderr, "[ROMPATCH] sifter_list full (%d entries); ignoring further sifters\n", kMaxSifters);
+		}
+		return;
+	}
 	D(bug(" adding sifter type %c%c%c%c (%08x), id %d\n", type >> 24, (type >> 16) & 0xff, (type >> 8) & 0xff, type & 0xff, type, id));
 	sifter_list[num_sifters].type = type;
 	sifter_list[num_sifters].id = id;
@@ -649,7 +658,8 @@ void AddSifter(uint32 type, int16 id)
 
 bool FindSifter(uint32 type, int16 id)
 {
-	for (int i=0; i<num_sifters; i++) {
+	const int limit = (num_sifters < 0) ? 0 : (num_sifters > kMaxSifters ? kMaxSifters : num_sifters);
+	for (int i=0; i<limit; i++) {
 		if (sifter_list[i].type == type && sifter_list[i].id == id)
 			return true;
 	}
@@ -6061,7 +6071,8 @@ static bool patch_68k(void)
 
 	// Patch component code
 	D(bug("Patching sifters in ROM\n"));
-	for (int i=0; i<num_sifters; i++) {
+	const int sifter_limit = (num_sifters < 0) ? 0 : (num_sifters > kMaxSifters ? kMaxSifters : num_sifters);
+	for (int i=0; i<sifter_limit; i++) {
 		if ((thing = find_rom_resource(sifter_list[i].type, sifter_list[i].id)) != 0) {
 			D(bug(" patching type %08x, id %d\n", sifter_list[i].type, sifter_list[i].id));
 			// Install 68k glue code
