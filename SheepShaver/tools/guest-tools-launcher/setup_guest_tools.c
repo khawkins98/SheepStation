@@ -480,6 +480,18 @@ static ControlHandle setup_button(WindowPtr win, short x, short y, short width, 
     return NewControl(win, &r, title, false, 0, 0, 1, pushButProc, 0);
 }
 
+static Boolean awaiting, quit_requested;
+
+static pascal OSErr quit_setup(const AppleEvent *event, AppleEvent *reply, long refcon)
+{
+    (void)event; (void)reply; (void)refcon;
+    /* Finder may quit the wizard during shutdown. Never approve a pending
+     * selection or initiate a second restart, or abandon an active child. */
+    if (awaiting) return userCanceledErr;
+    quit_requested = true;
+    return noErr;
+}
+
 /* True means run the reviewed selection, or an explicit mouse click on
  * Restart on the results page. Return always means Later on that page. */
 static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Boolean restart)
@@ -503,8 +515,11 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
     short y = scr.top + 42 + (scr.bottom-scr.top-height-64)/2;
     if (y < scr.top + 44) y = scr.top + 44;
     Rect bounds = {y,x,y+height,x+kWidth};
+    /* On 9.2.2 a frontmost movableDBoxProc suppressed the Power-key
+     * confirmation before Finder could send Quit. Keep the wizard modeless
+     * even on the results screen with Restart available. */
     WindowPtr win = NewCWindow(NULL, &bounds, "\pSetup Guest Tools", false,
-                                movableDBoxProc, (WindowPtr)-1L, false, 0);
+                                noGrowDocProc, (WindowPtr)-1L, false, 0);
     if (!win) goto failed;
     v->window = win;
     SetPort(win);
@@ -543,6 +558,10 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
         ControlHandle pressed = NULL;
         if (!WaitNextEvent(everyEvent, &ev, 30, NULL)) continue;
         switch (ev.what) {
+            case kHighLevelEvent:
+                AEProcessAppleEvent(&ev);
+                if (quit_requested) done = true;
+                break;
             case mouseDown: {
                 WindowPtr hit_win = NULL;
                 short part = FindWindow(ev.where, &hit_win);
@@ -708,7 +727,6 @@ static WaitResult prompt_stop_waiting(const char *item_name, Boolean timed_out)
  * confirmed change from the child being awaited earns a single final offer. */
 static Boolean restart_pending;
 static ProcessSerialNumber awaited;
-static Boolean awaiting;
 static ItemOutcome reported;
 static pascal OSErr note_restart(const AppleEvent *event, AppleEvent *reply, long refcon)
 {
@@ -871,6 +889,9 @@ int main(void)
 
     gt_init_toolbox();
     RegisterAppearanceClient();
+    AEEventHandlerUPP quit_handler = NewAEEventHandlerUPP(quit_setup);
+    if (quit_handler)
+        AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, quit_handler, 0, false);
     AEEventHandlerUPP handler = NewAEEventHandlerUPP(note_restart);
     if (handler) {
         AEInstallEventHandler('NSGT', 'rReq', handler, 0, false);

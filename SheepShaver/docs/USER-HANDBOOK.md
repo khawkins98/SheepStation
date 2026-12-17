@@ -662,8 +662,9 @@ setup steps read from `Guest Tools Index`:
   On older discs, **Ran** means only that the tool opened.
 - If a component reports system changes, save open documents and choose **Restart** once at the
   summary, or **Later** (the default) to restart from Finder’s **Special** menu when ready.
-  Before shutting down from the Mac Library, choose **Later** and wait for Finder.
-  Shutdown can time out while the setup summary is open.
+  With Guest Tools 11, you can shut down from the Mac Library while reviewing
+  choices or viewing results. Finish any running installer first. Shutting down
+  leaves pending choices uninstalled.
   SheepStation tries to eject the automatic setup disc on restart. If the checklist reappears,
   choose **Cancel**. Manually inserted Guest Tools discs do not launch the wizard automatically.
 
