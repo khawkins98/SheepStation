@@ -11,8 +11,7 @@ static const uint32_t kViaCore99Base = 0xF3016000u;
 static const uint32_t kMacioCore99Base = 0xF3000000u;
 static const uint32_t kMacioCore99Span = 0x00080000u;
 static const uint64_t kDisplayVblCadenceNs = 16625000ull;
-static const uint64_t kAwacsServiceCadenceNs = 5000000ull; /* 5 ms AWACS DBDMA service */
-static const uint32_t kAwacsServiceMs = 5u;
+static const uint64_t kAwacsServiceCadenceNs = AWACS_SERVICE_MS * 1000000ull;
 static const uint64_t kUsbHidCadenceNs = 100000000ull;
 static const uint64_t kUsbFrameCadenceNs = 1000000ull;
 static const uint64_t kUsbActiveFrameNs = kUsbFrameCadenceNs;  /* 1 ms (1 kHz) */
@@ -185,7 +184,7 @@ bool NewWorldMachine::RegisterAwacsMMIO(const NewWorldAwacsMMIOConfig &config)
 void NewWorldMachine::AwacsServiceTick()
 {
 	if (awacs_configured_ && awacs_config_.enabled)
-		DevAwacsServiceTx(&awacs_, &awacs_tx_dbdma_, &awacs_rx_dbdma_, kAwacsServiceMs);
+		DevAwacsServiceTx(&awacs_, &awacs_tx_dbdma_, &awacs_rx_dbdma_, AWACS_SERVICE_MS);
 }
 
 void NewWorldMachine::AwacsProducerLocked(void *opaque)
