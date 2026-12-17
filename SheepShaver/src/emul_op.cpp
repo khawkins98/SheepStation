@@ -63,6 +63,8 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "ns_boot_phase.h"	// #536: gated host-monotonic semantic timeline
 #include "disk_repair.h"
 #include "vm_shadow_map.h"
+#include "cpu_pace.h"
+#include "classic_watch.h"
 #include "ns_detlog.h"	// #1953: NS_DETLOG Microseconds record (default off)
 #include "guest_clock.h"	// #1981 round 2: [GCLK] when=SYSV|READY milestone receipt
 #include "ns_shutdown_dialog_ready.h"
@@ -2895,13 +2897,17 @@ static void ns_idle_time_service(uint32 caller_a5)
 		const bool clamp_relax = ns_guest_clock_armed() && ns_guest_clock_idle_relax_armed();
 		if (!idlestat_on) {
 			if (clamp_relax) ns_guest_clock_idle_begin(10000000ull);
+			ns_cpu_pace_idle_begin();
 			idle_wait();
+			ns_cpu_pace_idle_end();
 			if (clamp_relax) ns_guest_clock_idle_end();
 			return;
 		}
 		const uint64_t t0 = idlestat_clock_ns(CLOCK_MONOTONIC);
 		if (clamp_relax) ns_guest_clock_idle_begin(10000000ull);
+		ns_cpu_pace_idle_begin();
 		idle_wait();
+		ns_cpu_pace_idle_end();
 		if (clamp_relax) ns_guest_clock_idle_end();
 		const uint64_t t1 = idlestat_clock_ns(CLOCK_MONOTONIC);
 		const uint64_t dt = t1 - t0;
@@ -4150,6 +4156,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			break;
 
 		case OP_IDLE_TIME: {
+			ns_classic_watch_reset("idle");
 			ns_idle_time_service(r->a[5]);
 			r->a[0] = ReadMacInt32(0x2b6);
 			const uint32 idle_pc = r->pc;
@@ -4160,6 +4167,7 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 		}
 
 		case OP_IDLE_TIME_2: {
+			ns_classic_watch_reset("idle");
 			ns_idle_time_service(r->a[5]);		// some ROMs patch the 0x70fe SynchIdleTime variant (A5)
 			r->d[0] = (uint32)-2;
 			const uint32 idle_pc = r->pc;

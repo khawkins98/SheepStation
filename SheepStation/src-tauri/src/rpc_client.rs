@@ -85,6 +85,7 @@ pub const METHOD_EXTFS_LIST_ROOTS: i32 = 71;
 pub const METHOD_EXTFS_ADD_ROOT: i32 = 72;
 #[allow(dead_code)]
 pub const METHOD_EXTFS_REMOVE_ROOT: i32 = 73;
+pub const METHOD_SET_CPU_SPEED: i32 = 74;
 const CONSOLE_RPC_BUDGET_MS: u64 = 150;
 // Writable volumes (#1012). A volume's identity across all five verbs is its HOST
 // PATH -- never its refnum, which is not stable across configurations (measured -96
@@ -257,6 +258,12 @@ pub enum ConsoleEvent {
         cert: bool,
         #[serde(default)]
         tz: bool,
+    },
+    HangState {
+        seq: u64,
+        hanging: bool,
+        #[serde(default)]
+        reason: String,
     },
 }
 
@@ -701,6 +708,13 @@ impl RpcClient {
         let parsed: MediaCaptureStatus = serde_json::from_str(&raw)
             .map_err(|e| format!("Invalid get_media_capture JSON: {}", e))?;
         Ok(parsed)
+    }
+
+    pub fn set_cpu_speed(&mut self, percent: i32) -> Result<(), String> {
+        if !(1..=100).contains(&percent) {
+            return Err("CPU speed limit must be between 1% and 100%.".to_string());
+        }
+        self.invoke_int32(METHOD_SET_CPU_SPEED, percent)
     }
 
     pub fn extfs_list_roots(&mut self) -> Result<ExtfsRootsStatus, String> {
@@ -2166,5 +2180,56 @@ mod tests {
             );
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn hang_state_console_event_roundtrips_and_set_cpu_speed_validates_bounds() {
+        let json = r#"{"event":"hang_state","seq":42,"hanging":true,"reason":"masked_dec_10s"}"#;
+        let parsed: ConsoleEvent = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            parsed,
+            ConsoleEvent::HangState {
+                seq: 42,
+                hanging: true,
+                reason: "masked_dec_10s".to_string(),
+            }
+        );
+        let back = serde_json::to_string(&parsed).unwrap();
+        let reparsed: ConsoleEvent = serde_json::from_str(&back).unwrap();
+        assert_eq!(reparsed, parsed);
+
+        let cleared: ConsoleEvent =
+            serde_json::from_str(r#"{"event":"hang_state","seq":43,"hanging":false}"#).unwrap();
+        assert_eq!(
+            cleared,
+            ConsoleEvent::HangState {
+                seq: 43,
+                hanging: false,
+                reason: String::new(),
+            }
+        );
+
+        let (client_stream, mut server_stream) = UnixStream::pair().unwrap();
+        let server = thread::spawn(move || {
+            let read_i32 = |s: &mut UnixStream| {
+                let mut b = [0u8; 4];
+                s.read_exact(&mut b).unwrap();
+                i32::from_be_bytes(b)
+            };
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_START);
+            assert_eq!(read_i32(&mut server_stream), METHOD_SET_CPU_SPEED);
+            assert_eq!(read_i32(&mut server_stream), RPC_TYPE_INT32);
+            assert_eq!(read_i32(&mut server_stream), 25);
+            assert_eq!(read_i32(&mut server_stream), RPC_MESSAGE_END);
+            server_stream.write_all(&RPC_MESSAGE_ACK.to_be_bytes()).unwrap();
+        });
+        let mut client = RpcClient {
+            stream: client_stream,
+        };
+        assert!(client.set_cpu_speed(0).is_err());
+        assert!(client.set_cpu_speed(101).is_err());
+        assert!(client.set_cpu_speed(-5).is_err());
+        client.set_cpu_speed(25).unwrap();
+        server.join().unwrap();
     }
 }

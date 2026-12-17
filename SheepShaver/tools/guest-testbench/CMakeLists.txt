@@ -29,3 +29,8 @@ target_link_libraries(WebcamProbe QuickTimeLib)
 add_testbench_app(SoundInProbe
     soundin_probe.c
     testbench_common.r)
+
+add_testbench_app(RaveGlWitness
+    rave_gl_witness.c
+    testbench_common.r)
+target_link_libraries(RaveGlWitness m)

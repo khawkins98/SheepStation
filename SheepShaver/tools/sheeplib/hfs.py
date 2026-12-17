@@ -17,8 +17,10 @@ extents overflow, and B*-trees).  All on-disk integers are big-endian.
 
 from __future__ import annotations
 
+import stat
 import struct
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 MDB_SIG = 0x4244
@@ -451,3 +453,136 @@ class HfsVolume:
             destination.write(chunk)
             written += len(chunk)
         return written
+
+
+# Clean-room storage preflight media bounds check (WA-4).
+# Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+# (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+# product/InstallCore.swift, GPL-2.0-or-later):
+#   - APM / HFS+ / bare-HFS volume bitmap extent check against logical st_size.
+# Implemented independently against SheepStation's sheeplib/hfs.py and preflight.py.
+
+
+def _validate_volume_bounds(fp, start: int, st_size: int, *,
+                            allow_embed: bool, require_sig: bool) -> tuple[bool, str]:
+    if start < 0 or start + 1536 > st_size:
+        return False, f"volume header at 0x{start + 1024:x} extends past EOF ({st_size})"
+    fp.seek(start + MDB_OFFSET)
+    hdr = fp.read(HFS_BLOCK_SIZE)
+    if len(hdr) < HFS_BLOCK_SIZE:
+        return False, "short volume header read"
+    sig = _u16(hdr, 0)
+    if sig in HFSPLUS_SIGS:
+        block_size = _u32(hdr, 40)
+        total_blocks = _u32(hdr, 44)
+        if block_size == 0 or block_size % HFS_BLOCK_SIZE != 0:
+            return False, f"invalid HFS+ blockSize {block_size}"
+        needed = start + total_blocks * block_size
+        if needed > st_size:
+            return False, f"HFS+ extent {needed} exceeds file size {st_size}"
+        return True, "HFS+ volume bounds ok"
+    if sig == MDB_SIG:
+        dr_vbm_st = _u16(hdr, 14)
+        dr_nm_al_blks = _u16(hdr, 18)
+        dr_al_blk_siz = _u32(hdr, 20)
+        dr_al_bl_st = _u16(hdr, 28)
+        dr_embed_sig = _u16(hdr, 124)
+        dr_embed_start = _u16(hdr, 126)
+        if dr_al_blk_siz == 0 or dr_al_blk_siz % HFS_BLOCK_SIZE != 0:
+            return False, f"invalid HFS drAlBlkSiz {dr_al_blk_siz}"
+        al_start = start + dr_al_bl_st * HFS_BLOCK_SIZE
+        if al_start > st_size:
+            return False, f"HFS allocation start 0x{al_start:x} exceeds file size {st_size}"
+        if dr_embed_sig in HFSPLUS_SIGS:
+            if not allow_embed:
+                return False, "nested HFS wrapper-in-wrapper is invalid"
+            embed_off = al_start + dr_embed_start * dr_al_blk_siz
+            if embed_off + 1536 > st_size:
+                return False, f"embedded HFS+ header at 0x{embed_off + 1024:x} exceeds file size {st_size}"
+            fp.seek(embed_off + MDB_OFFSET)
+            ehdr = fp.read(HFS_BLOCK_SIZE)
+            if len(ehdr) < HFS_BLOCK_SIZE:
+                return False, "short embedded HFS+ header read"
+            if _u16(ehdr, 0) == MDB_SIG:
+                return False, "nested HFS wrapper-in-wrapper is invalid"
+            return _validate_volume_bounds(fp, embed_off, st_size, allow_embed=False, require_sig=True)
+        if dr_embed_sig == MDB_SIG:
+            return False, "nested HFS wrapper-in-wrapper is invalid"
+        vbm_off = start + dr_vbm_st * HFS_BLOCK_SIZE
+        vbm_bytes = (dr_nm_al_blks + 7) // 8
+        if vbm_off + vbm_bytes > st_size:
+            return False, f"HFS volume bitmap 0x{vbm_off:x}+{vbm_bytes} exceeds file size {st_size}"
+        fp.seek(vbm_off)
+        vbm = fp.read(vbm_bytes)
+        if len(vbm) != vbm_bytes:
+            return False, "truncated HFS volume bitmap"
+        used_blocks = 0
+        for bit in range(dr_nm_al_blks - 1, -1, -1):
+            if vbm[bit >> 3] & (0x80 >> (bit & 7)):
+                used_blocks = bit + 1
+                break
+        needed = al_start + used_blocks * dr_al_blk_siz
+        if needed > st_size:
+            return False, f"HFS allocated extent {needed} exceeds file size {st_size}"
+        return True, "HFS volume bounds ok"
+    if require_sig:
+        return False, f"unexpected volume signature 0x{sig:04x}"
+    return True, "non-HFS image"
+
+
+def validate_image_bounds(path: Path | str) -> tuple[bool, str]:
+    """Verify APM/HFS+/bare-HFS volume extents fit inside logical st_size."""
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError as exc:
+        return False, f"cannot stat media: {exc}"
+    if not stat.S_ISREG(st.st_mode):
+        return False, f"media is not a regular file: {p}"
+    st_size = st.st_size
+    try:
+        with p.open("rb") as fp:
+            if st_size >= HFS_BLOCK_SIZE:
+                fp.seek(st_size - HFS_BLOCK_SIZE)
+                if fp.read(4) == b"koly":
+                    return True, "UDIF dmg"
+            if st_size < 1536:
+                return False, f"image truncated ({st_size} bytes; need at least 1536)"
+            fp.seek(0)
+            sig0 = fp.read(2)
+            if sig0 == b"ER":
+                fp.seek(HFS_BLOCK_SIZE)
+                entry1 = fp.read(HFS_BLOCK_SIZE)
+                if len(entry1) < HFS_BLOCK_SIZE or entry1[:2] != b"PM":
+                    return False, "invalid APM entry 1"
+                map_count = _u32(entry1, 4)
+                if map_count == 0 or map_count > 256:
+                    return False, f"invalid APM pmMapBlkCnt {map_count}"
+                for idx in range(1, min(map_count, 63) + 1):
+                    entry_off = idx * HFS_BLOCK_SIZE
+                    if entry_off + HFS_BLOCK_SIZE > st_size:
+                        return False, f"truncated APM entry {idx}"
+                    fp.seek(entry_off)
+                    entry = fp.read(HFS_BLOCK_SIZE)
+                    if len(entry) < HFS_BLOCK_SIZE or entry[:2] != b"PM":
+                        return False, f"invalid APM entry {idx}"
+                    ptype = entry[48:80].split(b"\x00", 1)[0].decode("ascii", "replace")
+                    if ptype in ("Apple_HFS", "Apple_HFSX"):
+                        part_start_blk = _u32(entry, 8)
+                        part_blk_cnt = _u32(entry, 12)
+                        start = part_start_blk * HFS_BLOCK_SIZE
+                        part_bytes = part_blk_cnt * HFS_BLOCK_SIZE
+                        if part_blk_cnt == 0 or start + part_bytes > st_size:
+                            return False, (
+                                f"APM {ptype} partition {idx} extent {start + part_bytes} "
+                                f"exceeds file size {st_size}"
+                            )
+                        ok, detail = _validate_volume_bounds(
+                            fp, start, st_size, allow_embed=True, require_sig=True
+                        )
+                        if not ok:
+                            return False, f"APM partition {idx}: {detail}"
+                return True, "APM bounds ok"
+            return _validate_volume_bounds(fp, 0, st_size, allow_embed=True, require_sig=False)
+    except OSError as exc:
+        return False, f"cannot read media: {exc}"

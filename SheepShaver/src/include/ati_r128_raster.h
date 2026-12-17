@@ -549,4 +549,146 @@ static inline bool ati_r128_raster_hostdata(uint8_t *vram, size_t vram_size,
 	return true;
 }
 
+/* RRG-G04500-C 3-178: CLR_CMP_CNTL supports source (FCN_SRC bits 2:0) and
+ * destination (FCN_DST bits 10:8) compare, selected by CLR_CMP_SRC bits 25:24
+ * (0 = dst, 1 = src, 2 = both). Function 0 = always draw (FALSE/off),
+ * 1 = never draw (TRUE/suppress), 4 = draw on equality, 5 = draw on inequality. */
+static inline bool ati_r128_cmp_cntl_supported(uint32_t cmp_cntl)
+{
+	if ((cmp_cntl & ~0x03000707u) != 0u)
+		return false;
+	const uint32_t src_sel = (cmp_cntl >> 24u) & 3u;
+	const uint32_t fcn_src = cmp_cntl & 7u;
+	const uint32_t fcn_dst = (cmp_cntl >> 8u) & 7u;
+	if (src_sel == 3u)
+		return false;
+	auto fcn_ok = [](uint32_t fcn) {
+		return fcn == 0u || fcn == 1u || fcn == 4u || fcn == 5u;
+	};
+	if (!fcn_ok(fcn_src) || !fcn_ok(fcn_dst))
+		return false;
+	if (src_sel == 0u && fcn_src != 0u)
+		return false;
+	if (src_sel == 1u && fcn_dst != 0u)
+		return false;
+	return true;
+}
+
+static inline bool ati_r128_cmp_allows_pixel(uint32_t cmp_cntl,
+                                             uint32_t cmp_src_ref,
+                                             uint32_t cmp_dst_ref,
+                                             uint32_t cmp_mask,
+                                             uint32_t bpp,
+                                             uint32_t src_pixel,
+                                             uint32_t dst_pixel)
+{
+	const uint32_t src_sel = (cmp_cntl >> 24u) & 3u;
+	const uint32_t fcn_src = cmp_cntl & 7u;
+	const uint32_t fcn_dst = (cmp_cntl >> 8u) & 7u;
+	const uint32_t eff_mask = cmp_mask & ati_r128_pixel_mask(bpp);
+	if ((src_sel == 1u || src_sel == 2u) && fcn_src != 0u) {
+		if (fcn_src == 1u)
+			return false;
+		const bool eq = ((src_pixel ^ cmp_src_ref) & eff_mask) == 0u;
+		if ((fcn_src == 4u && !eq) || (fcn_src == 5u && eq))
+			return false;
+	}
+	if ((src_sel == 0u || src_sel == 2u) && fcn_dst != 0u) {
+		if (fcn_dst == 1u)
+			return false;
+		const bool eq = ((dst_pixel ^ cmp_dst_ref) & eff_mask) == 0u;
+		if ((fcn_dst == 4u && !eq) || (fcn_dst == 5u && eq))
+			return false;
+	}
+	return true;
+}
+
+/* Linear SRCCOPY blit across 8/15/16/32 bpp with full bounds validation and
+ * overlap-safe row/direction ordering. */
+static inline bool ati_r128_raster_copy(uint8_t *vram, size_t vram_size,
+                                        uint64_t src_offset, uint32_t src_pitch,
+                                        uint64_t dst_offset, uint32_t dst_pitch,
+                                        uint32_t bpp,
+                                        uint32_t src_x, uint32_t src_y,
+                                        uint32_t dst_x, uint32_t dst_y,
+                                        uint32_t width, uint32_t height)
+{
+	if (vram == NULL ||
+	    !ati_r128_raster_extent_ok(vram_size, src_offset, src_pitch, bpp,
+	                               src_x, src_y, width, height) ||
+	    !ati_r128_raster_extent_ok(vram_size, dst_offset, dst_pitch, bpp,
+	                               dst_x, dst_y, width, height))
+		return false;
+	const uint64_t src_stride = (uint64_t)src_pitch * bpp;
+	const uint64_t dst_stride = (uint64_t)dst_pitch * bpp;
+	const uint64_t src_start = src_offset + (uint64_t)src_y * src_stride +
+	    (uint64_t)src_x * bpp;
+	const uint64_t dst_start = dst_offset + (uint64_t)dst_y * dst_stride +
+	    (uint64_t)dst_x * bpp;
+	const size_t row_bytes = (size_t)width * bpp;
+	if (dst_start > src_start) {
+		for (uint32_t row = height; row > 0u; --row) {
+			const uint32_t r = row - 1u;
+			memmove(vram + dst_start + (uint64_t)r * dst_stride,
+			        vram + src_start + (uint64_t)r * src_stride,
+			        row_bytes);
+		}
+	} else {
+		for (uint32_t r = 0u; r < height; ++r) {
+			memmove(vram + dst_start + (uint64_t)r * dst_stride,
+			        vram + src_start + (uint64_t)r * src_stride,
+			        row_bytes);
+		}
+	}
+	return true;
+}
+
+/* Linear color-key transparent SRCCOPY blit (TRANS_BITBLT 0x9c) with overlap-safe
+ * pixel traversal and write-mask support. */
+static inline bool ati_r128_raster_trans_copy(uint8_t *vram, size_t vram_size,
+                                              uint64_t src_offset, uint32_t src_pitch,
+                                              uint64_t dst_offset, uint32_t dst_pitch,
+                                              uint32_t bpp,
+                                              uint32_t src_x, uint32_t src_y,
+                                              uint32_t dst_x, uint32_t dst_y,
+                                              uint32_t width, uint32_t height,
+                                              uint32_t cmp_cntl,
+                                              uint32_t cmp_src_ref,
+                                              uint32_t cmp_dst_ref,
+                                              uint32_t cmp_mask,
+                                              uint32_t write_mask)
+{
+	if (vram == NULL || !ati_r128_cmp_cntl_supported(cmp_cntl) ||
+	    !ati_r128_raster_extent_ok(vram_size, src_offset, src_pitch, bpp,
+	                               src_x, src_y, width, height) ||
+	    !ati_r128_raster_extent_ok(vram_size, dst_offset, dst_pitch, bpp,
+	                               dst_x, dst_y, width, height))
+		return false;
+	const uint64_t src_stride = (uint64_t)src_pitch * bpp;
+	const uint64_t dst_stride = (uint64_t)dst_pitch * bpp;
+	const uint64_t src_start = src_offset + (uint64_t)src_y * src_stride +
+	    (uint64_t)src_x * bpp;
+	const uint64_t dst_start = dst_offset + (uint64_t)dst_y * dst_stride +
+	    (uint64_t)dst_x * bpp;
+	const uint32_t bpp_mask = ati_r128_pixel_mask(bpp);
+	const uint32_t wmask = write_mask & bpp_mask;
+	const bool reverse = dst_start > src_start;
+	for (uint32_t yi = 0u; yi < height; ++yi) {
+		const uint32_t r = reverse ? (height - 1u - yi) : yi;
+		uint8_t *src_row = vram + src_start + (uint64_t)r * src_stride;
+		uint8_t *dst_row = vram + dst_start + (uint64_t)r * dst_stride;
+		for (uint32_t xi = 0u; xi < width; ++xi) {
+			const uint32_t c = reverse ? (width - 1u - xi) : xi;
+			const uint32_t sv = ati_r128_load_pixel(src_row + (size_t)c * bpp, bpp);
+			uint8_t *dp = dst_row + (size_t)c * bpp;
+			const uint32_t dv = ati_r128_load_pixel(dp, bpp);
+			if (!ati_r128_cmp_allows_pixel(cmp_cntl, cmp_src_ref, cmp_dst_ref,
+			                               cmp_mask, bpp, sv, dv))
+				continue;
+			ati_r128_store_pixel(dp, bpp, (dv & ~wmask) | (sv & wmask));
+		}
+	}
+	return true;
+}
+
 #endif

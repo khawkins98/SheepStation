@@ -4,12 +4,12 @@
  * Derived from what the shipped hardware editors (`hardware-pages.ts` / `sections.ts`) actually
  * accept or lock while running:
  *   - `general`: Name and Notes are SheepStation metadata and apply live.
- *   - `memory`, `work-disk`, `optical`, `shared-folder`, `display`, `network`: allow live media,
- *     additional shared folders, refresh-rate, next-start RAM staging, or PDF printer actions
- *     while locking other edits.
+ *   - `memory`, `work-disk`, `optical`, `shared-folder`, `display`, `network`, `advanced`: allow live
+ *     media, additional shared folders, refresh-rate, CPU speed limit, next-start RAM staging,
+ *     or PDF printer actions while locking other edits.
  *   - `debug`: sets environment variables read at the next start (`next-start`).
  *   - `compatibility`, `pram`, `system-disk`, `storage`, `input`,
- *     `sound`, `advanced`: require the Mac to shut down first (`needs-shutdown`).
+ *     `sound`: require the Mac to shut down first (`needs-shutdown`).
  */
 export type SectionKey =
   | "general" | "storage" | "display" | "input" | "sound" | "network" | "advanced" | "debug"
@@ -43,7 +43,8 @@ const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
   sound: "needs-shutdown",
   // Open in Preview and host PDF converter install/remove apply live.
   network: "partly-live",
-  advanced: "needs-shutdown",
+  // CPU Speed Limit applies live; startup, architecture, reported clock, and expert settings require shutdown.
+  advanced: "partly-live",
   // Environment variables read at the next start: editable now, effective later.
   debug: "next-start",
 };

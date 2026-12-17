@@ -71,4 +71,45 @@ extern int NSDisplayBuildModeList(int configured_w, int configured_h,
 extern int NSDisplayNearestMode(const NSDisplayModeEntry *modes, int count,
                                 int w, int h);
 
+/*
+ *  True when a windowed host frame should lock its aspect ratio to the guest
+ *  resolution (resolution locked, Follow Window Size off, or manual size pick).
+ *  Disabled in fullscreen, Seamless cutout mode, and free Follow Window Size.
+ */
+extern bool NSDisplayShouldLockAspect(bool is_fullscreen,
+                                      bool seamless_enabled,
+                                      bool resolution_locked,
+                                      bool dynamic_resize_enabled,
+                                      bool keeps_host_window);
+
+/*
+ *  Fullscreen <-> windowed guest mode sync state. Tracks pre-fullscreen
+ *  windowed dimensions across rapid toggles without overwriting them while a
+ *  deferred Display Manager restore is still pending.
+ */
+struct NSDisplayFullscreenSync {
+	int pre_fs_guest_w;
+	int pre_fs_guest_h;
+	int last_fs_guest_w;
+	int last_fs_guest_h;
+	bool switched_mode;
+	bool restore_pending;
+};
+
+extern void NSDisplayFullscreenSyncReset(NSDisplayFullscreenSync *state);
+extern bool NSDisplayFullscreenOnEnter(NSDisplayFullscreenSync *state,
+                                       bool console_managed,
+                                       bool seamless_enabled,
+                                       bool dynamic_resize_enabled,
+                                       bool resolution_locked,
+                                       int guest_w, int guest_h,
+                                       int fs_w, int fs_h,
+                                       int *out_w, int *out_h);
+extern bool NSDisplayFullscreenOnExit(NSDisplayFullscreenSync *state,
+                                      bool console_managed,
+                                      int *out_w, int *out_h);
+extern void NSDisplayFullscreenNoteGuestMode(NSDisplayFullscreenSync *state,
+                                             bool is_fullscreen,
+                                             int guest_w, int guest_h);
+
 #endif /* DISPLAY_MODES_H */

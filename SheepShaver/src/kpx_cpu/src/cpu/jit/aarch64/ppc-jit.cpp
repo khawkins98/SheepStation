@@ -22,6 +22,7 @@
 #include "ns_icount.h"           /* #1951 NS_ICOUNT_EXACT per-exit instruction charge (armed-only codegen) */
 #include "guest_clock.h"         /* #1981 NS_GUEST_CLOCK=cpu checkpoint poll (armed-only codegen) */
 #include "ns_virt_events.h"      /* #1999/#2000 NS_VIRT_EVENTS=cpu ring poll (armed-only codegen) */
+#include "cpu_pace.h"            /* WB-2: armed-only 4 ms CPU speed pacer poll (TBNZ #12) */
 #include "mmio_access_pc.h"      /* #3161 compile-time host-site -> guest-PC map */
 #include "cpu_emulation.h"
 #include "jit-target-entry-ring.hpp"
@@ -16950,6 +16951,7 @@ static void emit_entry_spcflags_poll(uint32_t block_start_pc) {
 	uint32_t *virt_tick_tbnz_loc = NULL;
 	uint32_t *clock_ckpt_tbnz_loc = NULL;
 	uint32_t *virt_events_tbnz_loc = NULL;
+	uint32_t *cpu_pace_tbnz_loc = NULL;
 	if (jit_profile_enabled) {
 		phase_tbnz_loc = jit_code_ptr;
 		emit32(0); /* placeholder TBNZ Wtmp0, #5, return */
@@ -16993,6 +16995,10 @@ static void emit_entry_spcflags_poll(uint32_t block_start_pc) {
         emit32(0); // TBNZ Wtmp0, #10, shared return
     }
 #endif
+	if (ns_cpu_pace_armed()) {
+		cpu_pace_tbnz_loc = jit_code_ptr;
+		emit32(0); /* placeholder TBNZ Wtmp0, #12, return */
+	}
 	/* AND  Wtmp0, Wtmp0, #PPCR_SPCFLAGS_POLL_MASK (0x8000000F) — actionable bits only.
 	 * Before #2975 this was #0x0F (0x12000C00); same single instruction.  The word is a
 	 * literal (tools/test_cpu_state_snapshot.py compiles this function alone), so it is tied
@@ -17049,6 +17055,12 @@ static void emit_entry_spcflags_poll(uint32_t block_start_pc) {
 			(int32_t)((uint8_t *)return_loc - (uint8_t *)virt_events_tbnz_loc);
 		*virt_events_tbnz_loc = 0x37000000 | (9u << 19) |
 		                  (((ve_off >> 2) & 0x3FFF) << 5) | RTMP0;
+	}
+	if (cpu_pace_tbnz_loc) {
+		int32_t cp_off =
+			(int32_t)((uint8_t *)return_loc - (uint8_t *)cpu_pace_tbnz_loc);
+		*cpu_pace_tbnz_loc = 0x37000000u | (12u << 19) |
+		                     (((cp_off >> 2) & 0x3FFF) << 5) | RTMP0;
 	}
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	/* Gate-on only: chained blocks may never return to the C dispatcher, so each
@@ -17141,6 +17153,7 @@ static void emit_entry_spcflags_poll_ool(uint32_t block_start_pc) {
 #if !defined(PPC_JIT_STANDALONE_HARNESS)
 	if (ns_cpu_state_snapshot_enabled()) extra_mask |= (1u << 10);
 #endif
+	if (ns_cpu_pace_armed())             extra_mask |= (1u << 12);
 
 	uint32_t *extra_cbnz = NULL;
 	if (extra_mask != 0) {
@@ -32436,7 +32449,7 @@ static void emit_self_loop_closing_branch(
 	 * test armed bits 8/9 (NS_GUEST_CLOCK=cpu, NS_VIRT_EVENTS=cpu) plus
 	 * PPCR_SPCFLAGS_POLL_MASK (0x8000000F, bits 0..3 and 31). */
 	a64_ldr_w_imm(RTMP0, RSTATE, PPCR_SPCFLAGS);
-	uint32_t *gc_tbnz = NULL, *ve_tbnz = NULL;
+	uint32_t *gc_tbnz = NULL, *ve_tbnz = NULL, *cp_tbnz = NULL;
 	if (ns_guest_clock_armed()) {
 		gc_tbnz = jit_code_ptr;
 		emit32(0); /* TBNZ W0, #8, spcflags_bail */
@@ -32444,6 +32457,10 @@ static void emit_self_loop_closing_branch(
 	if (ns_virt_events_armed()) {
 		ve_tbnz = jit_code_ptr;
 		emit32(0); /* TBNZ W0, #9, spcflags_bail */
+	}
+	if (ns_cpu_pace_armed()) {
+		cp_tbnz = jit_code_ptr;
+		emit32(0); /* TBNZ W0, #12, spcflags_bail */
 	}
 	emit32(0x12011000u | ((uint32_t)RTMP0 << 5) | (uint32_t)RTMP0);
 	int32_t poll_back_off = (int32_t)((uint8_t *)loop_top - (uint8_t *)jit_code_ptr);
@@ -32458,6 +32475,10 @@ static void emit_self_loop_closing_branch(
 	if (ve_tbnz) {
 		const int32_t off = (int32_t)((uint8_t *)spcflags_bail - (uint8_t *)ve_tbnz);
 		*ve_tbnz = 0x37000000u | (9u << 19) | (((uint32_t)(off >> 2) & 0x3FFFu) << 5) | (uint32_t)RTMP0;
+	}
+	if (cp_tbnz) {
+		const int32_t off = (int32_t)((uint8_t *)spcflags_bail - (uint8_t *)cp_tbnz);
+		*cp_tbnz = 0x37000000u | (12u << 19) | (((uint32_t)(off >> 2) & 0x3FFFu) << 5) | (uint32_t)RTMP0;
 	}
 	const uint8_t r24_bail_saved = gs_r24_save();
 	if (has_hctr && (!mem_loop || plan.ctr_cold_flush))

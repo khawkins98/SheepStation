@@ -5239,7 +5239,7 @@ fn update_vm_setting_for_state(
     let is_running = {
         let running = state.running.lock().map_err(|e| e.to_string())?;
         let is_running = running.contains_key(id);
-        if key != "frameskip" && key != "ramsize" && is_running {
+        if key != "frameskip" && key != "ramsize" && key != "cpuspeed" && is_running {
             return Err(format!("Shut down this Mac before changing {}.", key));
         }
         // A live frameskip or next-start ramsize edit is already covered by the retained
@@ -5389,6 +5389,13 @@ fn apply_vm_setting_policy(
         // deduplicate any prior manual entries before writing an explicit MHz.
         pf.remove_all(key);
         if !value.is_empty() && value != "0" {
+            pf.set(key, value);
+        }
+        return;
+    }
+    if key == "cpuspeed" {
+        pf.remove_all(key);
+        if !value.is_empty() && value != "100" {
             pf.set(key, value);
         }
         return;
@@ -6037,6 +6044,18 @@ fn validate_vm_setting_value(key: &str, value: &str) -> Result<(), String> {
                 .map_err(|_| "Reported CPU speed must be a whole number in MHz.".to_string())?;
             if !(100..=2000).contains(&mhz) {
                 return Err("Reported CPU speed must be between 100 MHz and 2000 MHz.".to_string());
+            }
+            Ok(())
+        }
+        "cpuspeed" => {
+            if value.is_empty() {
+                return Ok(());
+            }
+            let pct = value
+                .parse::<i32>()
+                .map_err(|_| "CPU speed limit must be a whole-number percentage.".to_string())?;
+            if !(1..=100).contains(&pct) {
+                return Err("CPU speed limit must be between 1% and 100%.".to_string());
             }
             Ok(())
         }
@@ -7904,6 +7923,22 @@ fn spawn_sdl3_event_thread(
                                 continue;
                             }
                         }
+                        rpc_client::ConsoleEvent::HangState { hanging, .. } => {
+                            if *hanging {
+                                let sleeping = app
+                                    .try_state::<AppState>()
+                                    .and_then(|s| {
+                                        s.sleeping_vm_ids
+                                            .lock()
+                                            .ok()
+                                            .map(|g| g.contains(&vm_id))
+                                    })
+                                    .unwrap_or(false);
+                                if sleeping {
+                                    continue;
+                                }
+                            }
+                        }
                         _ => {}
                     }
                     let payload = serde_json::json!({ "id": &vm_id, "event": &event });
@@ -8402,6 +8437,17 @@ fn rpc_set_frameskip(id: String, value: i32, state: State<AppState>) -> Result<(
         .as_mut()
         .unwrap()
         .invoke_int32(rpc_client::METHOD_FRAMESKIP, value)
+}
+
+#[tauri::command]
+fn rpc_set_cpu_speed(id: String, percent: i32, state: State<AppState>) -> Result<(), String> {
+    if !(1..=100).contains(&percent) {
+        return Err("CPU speed limit must be between 1% and 100%.".to_string());
+    }
+    let mut running = state.running.lock().map_err(|e| e.to_string())?;
+    ensure_rpc(&mut running, &id)?;
+    let vm = running.get_mut(&id).unwrap();
+    vm.rpc.as_mut().unwrap().set_cpu_speed(percent)
 }
 
 #[tauri::command]
@@ -16156,6 +16202,33 @@ with mock.patch.object(cli, 'system_path', return_value=(pathlib.Path({system}),
     }
 
     #[test]
+    fn cpuspeed_validation_and_policy_match_pacer_range() {
+        assert!(validate_vm_setting_value("cpuspeed", "").is_ok());
+        assert!(validate_vm_setting_value("cpuspeed", "1").is_ok());
+        assert!(validate_vm_setting_value("cpuspeed", "25").is_ok());
+        assert!(validate_vm_setting_value("cpuspeed", "100").is_ok());
+        for bad in ["0", "101", "-5", "fast", "50%"] {
+            assert!(
+                validate_vm_setting_value("cpuspeed", bad).is_err(),
+                "cpuspeed={bad:?} must be refused"
+            );
+        }
+        assert!(!crate::vm::is_newworld_profile_owned_pref("cpuspeed"));
+
+        let mut pf = crate::prefs::PrefsFile::parse("cpuspeed 50\ncpuspeed 25\n");
+        apply_vm_setting_policy(&mut pf, "newworld", "cpuspeed", "40");
+        let reparsed = crate::prefs::PrefsFile::parse(&pf.serialize());
+        assert_eq!(reparsed.get_all("cpuspeed"), vec!["40"]);
+
+        apply_vm_setting_policy(&mut pf, "newworld", "cpuspeed", "100");
+        assert!(crate::prefs::PrefsFile::parse(&pf.serialize()).get_all("cpuspeed").is_empty());
+
+        apply_vm_setting_policy(&mut pf, "newworld", "cpuspeed", "25");
+        apply_vm_setting_policy(&mut pf, "newworld", "cpuspeed", "");
+        assert!(crate::prefs::PrefsFile::parse(&pf.serialize()).get_all("cpuspeed").is_empty());
+    }
+
+    #[test]
     fn disk_transfer_mode_env_maps_all_modes_and_scrubs_stale_overlays() {
         let mut vars = HashMap::new();
         vars.insert(super::ATA_DISK_DMA_ENV.to_string(), "1".to_string());
@@ -17855,6 +17928,7 @@ macro_rules! silicon_sheep_invoke_handler {
             rpc_set_input_lockout,
             rpc_set_mouse_grab,
             rpc_set_frameskip,
+            rpc_set_cpu_speed,
             rpc_display_resize,
             rpc_get_stats,
             rpc_dump_registers,

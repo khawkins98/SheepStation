@@ -897,6 +897,20 @@ static void put_ata_string(uint8_t *buf, unsigned word_index, unsigned nwords,
 	}
 }
 
+/*
+ * Clean-room storage flush durability (StopStorage -> FlushWritableStorage,
+ * F_FULLFSYNC on macOS, ATA 0xE7/0xEA FLUSH CACHE) and preflight media bounds check.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/block.c, src/ata.c, product/InstallCore.swift, GPL-2.0-or-later):
+ *   - F_FULLFSYNC on explicit flush and teardown; ATA 0xE7/0xEA failing with
+ *     device error rather than silent success when durability fails;
+ *   - APM / HFS+ / bare-HFS volume bitmap extent check against logical st_size.
+ * Implemented independently against SheepStation's NewWorldMachine, AtaDevice,
+ * AtapiDevice, UsbMassStorage, and sheeplib/preflight.py contracts.
+ */
+
 static void build_identify(AtaDevice *d)
 {
 	uint8_t *b = d->buf;
@@ -946,11 +960,14 @@ static void build_identify(AtaDevice *d)
 		// omitting it can make an OS correctly ignore otherwise plausible bits.
 		put_word(b, 80, (1u << 5) | (1u << 4)); // ATA/ATAPI-5, retaining ATA-4 compatibility
 		put_word(b, 82, 1u << 2);
-		put_word(b, 83, (1u << 14) | (1u << 4));
+		put_word(b, 83, (1u << 14) | (1u << 12) | (1u << 4));
 		put_word(b, 85, d->slave_media_status_enabled ? 0 : (1u << 2));
-		put_word(b, 86, d->slave_media_status_enabled ? (1u << 4) : 0);
+		put_word(b, 86, (d->slave_media_status_enabled ? (1u << 4) : 0u) | (1u << 12));
 		put_word(b, 87, 1u << 14);
 		put_word(b, 127, 0x0001);
+	} else {
+		put_word(b, 83, (1u << 14) | (1u << 12)); // word 83 bit 14 required, bit 12 = FLUSH CACHE
+		put_word(b, 86, (1u << 12));              // word 86 bit 12 = FLUSH CACHE enabled
 	}
 
 	d->data_idx = 0;
@@ -1974,6 +1991,49 @@ static void exec_command(AtaDevice *d, uint8_t cmd)
 		if (removable_slave_selected(d)) cmd_media_lock(d, cmd == ATA_CMD_MEDIA_LOCK);
 		else goto unsupported_ata_command;
 		break;
+	case ATA_CMD_FLUSH_CACHE:
+	case ATA_CMD_FLUSH_CACHE_EXT: {
+		const AtaBackend *be = active_backend(d);
+		if (selected_medium_absent(d) || !be ||
+		    (!be->read_sector && !be->opaque && !be->flush)) {
+			d->aborts++;
+			d->cur_cmd = 0;
+			d->is_write_xfer = 0;
+			d->data_len = d->data_idx = 0;
+			d->error = ATA_ER_ABRT;
+			d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+			                      ATA_SR_ERR | ATA_SR_DRDY);
+			signal_irq(d);
+			break;
+		}
+		bool flush_ok = true;
+		if (be->flush)
+			flush_ok = (be->flush(be->opaque) == 0);
+		else if (be->read_sector == file_read_sector)
+			flush_ok = AtaBackendFlushFile(be);
+		if (flush_ok) {
+			d->flush_cmds++;
+			d->cur_cmd = 0;
+			d->is_write_xfer = 0;
+			d->data_len = d->data_idx = 0;
+			d->error = 0;
+			d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ | ATA_SR_ERR)) |
+			                      ATA_SR_DRDY | ATA_SR_DSC);
+			signal_irq(d);
+		} else {
+			d->aborts++;
+			d->backend_errors++;
+			d->cur_cmd = 0;
+			d->is_write_xfer = 0;
+			d->data_len = d->data_idx = 0;
+			d->error = ATA_ER_ABRT;
+			d->status = (uint8_t)((d->status & ~(ATA_SR_BSY | ATA_SR_DRQ)) |
+			                      ATA_SR_ERR | ATA_SR_DRDY);
+			latch_warn(d, "ata: FLUSH CACHE host flush failed - aborted");
+			signal_irq(d);
+		}
+		break;
+	}
 	default:
 	unsupported_ata_command:
 		d->bad_cmds++;
@@ -2975,6 +3035,19 @@ void AtaBackendCloseFile(AtaBackend *b)
 	b->opaque = NULL;
 }
 
+static bool flush_fd_durable(int fd)
+{
+#ifdef F_FULLFSYNC
+	if (fcntl(fd, F_FULLFSYNC) == 0)
+		return true;
+	if (errno == ENOTSUP || errno == ENOTTY)
+		return fsync(fd) == 0;
+	return false;
+#else
+	return fsync(fd) == 0;
+#endif
+}
+
 bool AtaBackendFlushFile(const AtaBackend *b)
 {
 	if (!b || !b->opaque || b->read_sector != file_read_sector)
@@ -2982,7 +3055,7 @@ bool AtaBackendFlushFile(const AtaBackend *b)
 	const AtaFileBackend *f = (const AtaFileBackend *)b->opaque;
 	if (f->read_only || f->fd < 0)
 		return true;
-	return fsync(f->fd) == 0;
+	return flush_fd_durable(f->fd);
 }
 
 bool AtaBackendCaptureProfile(const AtaBackend *b, AtaBackendProfileSnapshot *out)
@@ -3495,5 +3568,6 @@ bool AtaDevice::LoadState(DeviceStateReader &r)
 	this->dma_sectors_written = c_dsw;
 	this->disk_dma_not_ready = c_ddnr;
 	this->disk_dma_aborts = c_dab;
+	this->flush_cmds = 0;
 	return true;
 }

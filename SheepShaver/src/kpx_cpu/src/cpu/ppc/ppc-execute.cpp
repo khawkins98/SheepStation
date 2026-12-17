@@ -109,6 +109,7 @@ extern uint32 PVR;
 #include "ns_lowmem_write_obs.h" /* #1959: NS_LOWMEM_WRITE_OBS aliased low-memory writes */
 #include "ns_fp_tbstore_watch.h" /* #1959 step 2: NS_FP_TBSTORE_WATCH timebase-double stores */
 #include "guest_clock.h"       /* #1981 NS_GUEST_CLOCK=cpu: nap slices credit guest time */
+#include "cpu_pace.h"
 #include "timer.h"             /* #2001 NS_NAP_TICKLESS: idle_wait_kick_ns */
 #include "cpu_emulation.h"
 #include "paged_mmu_live.h"   /* S1 T3: live MMU shadow interception wrappers */
@@ -14453,11 +14454,13 @@ static bool pownap_wait(uint32 nap_pc, const uint32 *nap_gpr)
 				until = vt_pace_ns - el;
 			pownap_tl_waits++;
 			pownap_host_sleeps++;
+			ns_cpu_pace_idle_begin();
 			if (clamp_idle_relax)
 				ns_guest_clock_idle_begin(until);
 			const bool kicked = idle_wait_kick_ns(until);
 			if (clamp_idle_relax)
 				ns_guest_clock_idle_end();
+			ns_cpu_pace_idle_end();
 			if (kicked)
 				pownap_tl_kicked++;
 			continue;
@@ -14477,12 +14480,15 @@ static bool pownap_wait(uint32 nap_pc, const uint32 *nap_gpr)
 		if (vt_pace_ns && vt_pace_ns - el < (uint64)slice_ns)
 			slice_ns = (long)(vt_pace_ns - el);
 		pownap_host_sleeps++;
+		ns_cpu_pace_idle_begin();
 		if (ns_guest_clock_armed()) {
 			ns_guest_clock_nap_sleep(slice_ns);
+			ns_cpu_pace_idle_end();
 			continue;
 		}
 		struct timespec ts = { 0, slice_ns };
 		nanosleep(&ts, NULL);
+		ns_cpu_pace_idle_end();
 	}
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	pownap_ns += (uint64)(t1.tv_sec - t0.tv_sec) * 1000000000ull +

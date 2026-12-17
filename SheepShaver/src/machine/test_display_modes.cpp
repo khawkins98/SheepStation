@@ -174,6 +174,85 @@ static void test_authentic_filter(void)
 	CHECK(index_of(m, n, 2560, 1440) < 0);
 }
 
+static void test_aspect_lock_gating(void)
+{
+	/* Free Follow Window Size (windowed, !seamless, !locked, dynamic, !manual) -> unlocked. */
+	CHECK(!NSDisplayShouldLockAspect(false, false, false, true, false));
+
+	/* Windowed + any lock reason -> locked. */
+	CHECK(NSDisplayShouldLockAspect(false, false, true, true, false));   /* resolution_locked */
+	CHECK(NSDisplayShouldLockAspect(false, false, false, false, false)); /* !dynamic_resize */
+	CHECK(NSDisplayShouldLockAspect(false, false, false, true, true));   /* manual size pick */
+
+	/* Fullscreen and Seamless always unlock aspect ratio regardless of lock flags. */
+	CHECK(!NSDisplayShouldLockAspect(true, false, true, false, true));
+	CHECK(!NSDisplayShouldLockAspect(false, true, true, false, true));
+	CHECK(!NSDisplayShouldLockAspect(true, true, true, false, true));
+}
+
+static void test_fullscreen_mode_selection_and_sync(void)
+{
+	/* 16:9 1920x1080 and 16:10 1440x900 / 1680x1050 fullscreen selection. */
+	NSDisplayModeEntry m[NS_DISPLAY_MAX_MODES];
+	int n = NSDisplayBuildModeList(800, 600, 1920, 1080, m, NS_DISPLAY_MAX_MODES);
+	int pick = NSDisplayNearestMode(m, n, 1920, 1080);
+	CHECK(pick >= 0 && m[pick].width == 1920 && m[pick].height == 1080);
+
+	n = NSDisplayBuildModeList(800, 600, 1680, 1050, m, NS_DISPLAY_MAX_MODES);
+	pick = NSDisplayNearestMode(m, n, 1680, 1050);
+	CHECK(pick >= 0 && m[pick].width == 1680 && m[pick].height == 1050);
+
+	n = NSDisplayBuildModeList(800, 600, 1512, 982, m, NS_DISPLAY_MAX_MODES);
+	pick = NSDisplayNearestMode(m, n, 1512, 982);
+	CHECK(pick >= 0 && m[pick].width == 1440 && m[pick].height == 900);
+
+	/* Fullscreen sync lifecycle: standalone dynamic resize enters & restores. */
+	NSDisplayFullscreenSync fs;
+	NSDisplayFullscreenSyncReset(&fs);
+	int req_w = 0, req_h = 0;
+
+	/* Console-managed / seamless / locked / !dynamic must not request mode sync. */
+	CHECK(!NSDisplayFullscreenOnEnter(&fs, true, false, true, false, 800, 600, 1920, 1080, &req_w, &req_h));
+	CHECK(!fs.switched_mode);
+	CHECK(!NSDisplayFullscreenOnEnter(&fs, false, true, true, false, 800, 600, 1920, 1080, &req_w, &req_h));
+	CHECK(!NSDisplayFullscreenOnEnter(&fs, false, false, false, false, 800, 600, 1920, 1080, &req_w, &req_h));
+	CHECK(!NSDisplayFullscreenOnEnter(&fs, false, false, true, true, 800, 600, 1920, 1080, &req_w, &req_h));
+
+	/* Enter fullscreen from 800x600 -> requests 1920x1080. */
+	CHECK(NSDisplayFullscreenOnEnter(&fs, false, false, true, false, 800, 600, 1920, 1080, &req_w, &req_h));
+	CHECK(fs.switched_mode);
+	CHECK(req_w == 1920 && req_h == 1080);
+	CHECK(fs.pre_fs_guest_w == 800 && fs.pre_fs_guest_h == 600);
+	NSDisplayFullscreenNoteGuestMode(&fs, true, 1920, 1080);
+
+	/* Duplicate enter while already fullscreen must not overwrite pre-FS dims. */
+	CHECK(!NSDisplayFullscreenOnEnter(&fs, false, false, true, false, 1920, 1080, 1920, 1080, &req_w, &req_h));
+	CHECK(fs.pre_fs_guest_w == 800 && fs.pre_fs_guest_h == 600);
+
+	/* Exit fullscreen -> restores 800x600. */
+	CHECK(NSDisplayFullscreenOnExit(&fs, false, &req_w, &req_h));
+	CHECK(!fs.switched_mode);
+	CHECK(fs.restore_pending);
+	CHECK(req_w == 800 && req_h == 600);
+
+	/* Rapid re-toggle before DM finishes restoring 800x600 (guest still 1920x1080):
+	 * must preserve original 800x600 restore target! */
+	CHECK(NSDisplayFullscreenOnEnter(&fs, false, false, true, false, 1920, 1080, 1920, 1080, &req_w, &req_h));
+	CHECK(fs.switched_mode);
+	CHECK(fs.pre_fs_guest_w == 800 && fs.pre_fs_guest_h == 600);
+	CHECK(NSDisplayFullscreenOnExit(&fs, false, &req_w, &req_h));
+	CHECK(req_w == 800 && req_h == 600);
+
+	/* Once DM finishes restoring 800x600, a later resize to 1024x768 becomes the new saved dims. */
+	NSDisplayFullscreenNoteGuestMode(&fs, false, 800, 600);
+	CHECK(!fs.restore_pending);
+	CHECK(NSDisplayFullscreenOnEnter(&fs, false, false, true, false, 1024, 768, 1440, 900, &req_w, &req_h));
+	CHECK(fs.pre_fs_guest_w == 1024 && fs.pre_fs_guest_h == 768);
+	CHECK(req_w == 1440 && req_h == 900);
+	/* Console-managed exit does not emit dynamic restore. */
+	CHECK(!NSDisplayFullscreenOnExit(&fs, true, &req_w, &req_h));
+}
+
 int main(void)
 {
 	test_small_boot_still_offers_larger();
@@ -184,6 +263,8 @@ int main(void)
 	test_degenerate_inputs();
 	test_nearest_mode();
 	test_authentic_filter();
+	test_aspect_lock_gating();
+	test_fullscreen_mode_selection_and_sync();
 
 	if (failures) {
 		printf("test_display_modes: %d FAILURE(S)\n", failures);
