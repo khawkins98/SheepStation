@@ -15,6 +15,7 @@
 #include "dev_ata.h"
 #include "device_state_codec.h"
 #include "ns_2043_pio_observer.h"
+#include "rom_identity_digest.hpp"
 
 #include <stdio.h>    // snprintf — formatters only (safe threads, never bus paths)
 #include <string.h>
@@ -2730,7 +2731,6 @@ size_t AtaFormatStats(const AtaDevice *d, char *buf, size_t buflen)
 
 // ---------------------------------------------------------------------------
 #ifdef SS_ATA_OVERLAY
-#include "rom_identity_digest.hpp"
 namespace ata_overlay {
 #include "ata_overlay_data.h"
 
@@ -3063,6 +3063,48 @@ bool AtaBackendFlushFile(const AtaBackend *b)
 	return flush_fd_durable(f->fd);
 }
 
+static void disarm_file_overlay(AtaBackend *b)
+{
+	if (!b || !b->opaque || b->read_sector != file_read_sector)
+		return;
+	AtaFileBackend *f = (AtaFileBackend *)b->opaque;
+	free(f->overlay);
+	f->overlay = NULL;
+	f->overlay_end = 0;
+}
+
+bool AtaBackendOverlayActive(const AtaBackend *b)
+{
+	if (!b || !b->opaque || b->read_sector != file_read_sector)
+		return false;
+	const AtaFileBackend *f = (const AtaFileBackend *)b->opaque;
+	return f->overlay != NULL && f->overlay_end != 0;
+}
+
+void AtaBackendDisarmOverlay(AtaBackend *b)
+{
+	disarm_file_overlay(b);
+}
+
+bool AtaBackendArmTestOverlay(AtaBackend *b, const uint8_t *sectors, unsigned overlay_end)
+{
+	if (!b || !b->opaque || b->read_sector != file_read_sector || !sectors)
+		return false;
+	// Overlay digest hashes sectors 0, 2, and [64, overlay_end).
+	if (overlay_end < 65u || overlay_end > 256u || overlay_end > b->total_sectors)
+		return false;
+	AtaFileBackend *f = (AtaFileBackend *)b->opaque;
+	const size_t bytes = (size_t)overlay_end * ATA_SECTOR_SIZE;
+	uint8_t *copy = (uint8_t *)malloc(bytes);
+	if (!copy)
+		return false;
+	memcpy(copy, sectors, bytes);
+	free(f->overlay);
+	f->overlay = copy;
+	f->overlay_end = overlay_end;
+	return true;
+}
+
 bool AtaBackendCaptureProfile(const AtaBackend *b, AtaBackendProfileSnapshot *out)
 {
 	if (!out) return false;
@@ -3101,14 +3143,13 @@ static const uint32_t kAtaStateTag = 0x30415441u; /* "ATA0" */
 static bool snapshot_overlay_digest(const AtaDevice &d, char digest[65])
 {
 	digest[0] = 0;
-#ifdef SS_ATA_OVERLAY
 	DeviceStateWriter view;
 	for (const AtaBackend *be : {&d.backend, &d.slave_backend}) {
 		if (be->read_sector != file_read_sector || !be->opaque) continue;
 		const AtaFileBackend *f = (const AtaFileBackend *)be->opaque;
 		if (!f->overlay) continue;
 		// After invalidation RAM may still contain the substituted driver.
-		if (!f->overlay_end) return false;
+		if (!f->overlay_end || f->overlay_end <= 64u) return false;
 		view.WriteU8(be == &d.backend ? 0 : 1);
 		view.WriteU32(f->overlay_end);
 		view.WriteBytes(f->overlay, 512);
@@ -3116,9 +3157,6 @@ static bool snapshot_overlay_digest(const AtaDevice &d, char digest[65])
 		view.WriteBytes(f->overlay + 64 * 512, (f->overlay_end - 64) * 512);
 	}
 	if (view.Size()) rom_identity_sha256_hex(view.Bytes(), view.Size(), digest);
-#else
-	(void)d;
-#endif
 	return true;
 }
 
@@ -3264,13 +3302,42 @@ bool AtaDevice::SaveState(DeviceStateWriter &w) const
 
 bool AtaDevice::LoadState(DeviceStateReader &r)
 {
-	char digest[65];
-	if (!snapshot_overlay_digest(*this, digest)) return false;
 	DeviceStateReader sub;
-	char saved[64];
-	if (!r.ReadBlock(kAtaStateTag, digest[0] ? 2 : 1, &sub) ||
-	    (digest[0] && (!sub.ReadBytes(saved, sizeof(saved)) || memcmp(saved, digest, sizeof(saved)))))
+	uint32_t tag = 0;
+	uint16_t version = 0;
+	if (!r.ReadAnyBlock(&tag, &version, NULL, &sub) || tag != kAtaStateTag)
 		return false;
+
+	const bool disarm_overlay_after_load = (version == 1u);
+	if (version == 2u) {
+		char saved[64];
+		if (!sub.ReadBytes(saved, sizeof(saved)))
+			return false;
+		char digest[65];
+		if (!snapshot_overlay_digest(*this, digest)) {
+			fprintf(stderr,
+			        "[ATA-SNAPSHOT] LoadState mismatch: snapshot requires active ATA driver "
+			        "overlay (digest %.12s...) but current backend overlay was invalidated\n",
+			        saved);
+			return false;
+		}
+		if (!digest[0]) {
+			fprintf(stderr,
+			        "[ATA-SNAPSHOT] LoadState mismatch: snapshot requires active ATA driver "
+			        "overlay (digest %.12s...) but current backend has no active overlay\n",
+			        saved);
+			return false;
+		}
+		if (memcmp(saved, digest, sizeof(saved)) != 0) {
+			fprintf(stderr,
+			        "[ATA-SNAPSHOT] LoadState mismatch: snapshot overlay digest %.12s... "
+			        "differs from current backend overlay digest %.12s...\n",
+			        saved, digest);
+			return false;
+		}
+	} else if (version != 1u) {
+		return false;
+	}
 
 	uint32_t base_v = 0, data_idx_v = 0, data_len_v = 0, sectors_left_v = 0;
 	uint32_t timing_config_v = 0, dma_total_bytes_v = 0, dma_offset_v = 0;
@@ -3445,6 +3512,13 @@ bool AtaDevice::LoadState(DeviceStateReader &r)
 		return false;
 
 	/* Commit restored guest state; preserve host backends, IRQ, dma_kick, dma_stage_buf. */
+	if (disarm_overlay_after_load) {
+		// Snapshot was captured without an overlay, so guest RAM already holds the
+		// on-disk Apple_Driver_ATA driver; disarm any startup-armed overlay so disk
+		// reads keep matching the in-RAM driver.
+		disarm_file_overlay(&this->backend);
+		disarm_file_overlay(&this->slave_backend);
+	}
 	this->base = base_v;
 	this->slave_present = slave_present_v;
 	this->atapi_present = atapi_present_v;

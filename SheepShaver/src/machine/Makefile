@@ -1428,8 +1428,15 @@ test_native_pointer_trace: test_native_pointer_trace.cpp host_ext_input.cpp ../.
 	$(call link_with_deps,-pthread,test_native_pointer_trace.cpp host_ext_input.cpp)
 
 # Whole-machine VM snapshot bundle format, TLV container, disk binding, and CoW dual-alias proof.
-test_vm_snapshot: test_vm_snapshot.cpp vm_snapshot.cpp ../include/vm_snapshot.h
-	$(call link_with_deps,-Wall -Wextra -Werror -pthread,test_vm_snapshot.cpp vm_snapshot.cpp)
+test_vm_snapshot: test_vm_snapshot.cpp vm_snapshot.cpp newworld_machine.cpp \
+                  virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
+                  dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
+                  dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
+                  dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
+                  dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
+                  mmio_bus.cpp machine_profile.cpp \
+                  ../include/vm_snapshot.h ../include/device_state_codec.h ../include/newworld_machine.h ../include/dev_ata.h ../include/dev_awacs.h
+	$(call link_with_deps,-pthread,test_vm_snapshot.cpp vm_snapshot.cpp newworld_machine.cpp virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp mmio_bus.cpp machine_profile.cpp)
 
 test_ram_cow_alias: test_ram_cow_alias.cpp
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_ram_cow_alias.cpp

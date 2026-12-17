@@ -98,7 +98,7 @@ struct AwacsDevice {
 	// Codec IRQ line state (from SOUND_CTRL IEPC/IEE vs PORTCHG/CNTLERR).
 	uint8_t irq_asserted;
 
-	// DBDMA pacing state (ephemeral across Reset/LoadState).
+	// DBDMA pacing state (serialized in v2; v1 snapshots fall back to Reset defaults).
 	// Signed DAC byte credit: goes negative when a descriptor exceeds current
 	// credit and repays deterministically on 5 ms ticks (capped at +AWACS_TX_MAX_CREDIT_BYTES).
 	int64_t tx_byte_budget;

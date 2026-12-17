@@ -28,7 +28,8 @@ static const int32_t kAwacsAttenQ15[16] = {
 
 static constexpr size_t kAwacsScratchFrames = 2048u;
 static constexpr uint32_t kAwacsStateTag = 0x43415741u; // "AWAC"
-static constexpr uint16_t kAwacsStateVersion = 1u;
+static constexpr uint16_t kAwacsStateVersion = 2u;
+static constexpr uint16_t kAwacsStateVersionLegacy = 1u;
 
 static inline uint32_t awacs_bswap32(uint32_t v)
 {
@@ -430,13 +431,20 @@ bool AwacsDevice::SaveState(DeviceStateWriter &w) const
 		if (!w.WriteU16(codec_regs[i]))
 			return false;
 	}
+	if (!w.WriteI64(tx_byte_budget) ||
+	    !w.WriteU32(tx_budget_rem) ||
+	    !w.WriteU8(rx_burst_pending))
+		return false;
 	return w.EndBlock();
 }
 
 bool AwacsDevice::LoadState(DeviceStateReader &r)
 {
 	DeviceStateReader sub;
-	if (!r.ReadBlock(kAwacsStateTag, kAwacsStateVersion, &sub))
+	uint32_t tag = 0;
+	uint16_t version = 0;
+	if (!r.ReadAnyBlock(&tag, &version, NULL, &sub) || tag != kAwacsStateTag ||
+	    (version != kAwacsStateVersionLegacy && version != kAwacsStateVersion))
 		return false;
 	AwacsDevice tmp;
 	DevAwacsReset(&tmp, base);
@@ -452,6 +460,15 @@ bool AwacsDevice::LoadState(DeviceStateReader &r)
 		if (!sub.ReadU16(&tmp.codec_regs[i]))
 			return false;
 	}
+	if (version >= 2u) {
+		if (!sub.ReadI64(&tmp.tx_byte_budget) ||
+		    !sub.ReadU32(&tmp.tx_budget_rem) ||
+		    !sub.ReadU8(&tmp.rx_burst_pending) ||
+		    tmp.rx_burst_pending > 1u)
+			return false;
+	}
+	// v1 snapshots keep DevAwacsReset()'s pacing defaults (~5 ms quantum),
+	// which avoids corrupting DBDMA descriptor state on legacy restores.
 	if (!sub.ExpectEOF())
 		return false;
 	tmp.irq_fn = irq_fn;

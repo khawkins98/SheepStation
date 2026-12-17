@@ -6,6 +6,14 @@
  */
 
 #include "vm_snapshot.h"
+#include "device_state_codec.h"
+#include "dev_ata.h"
+#include "dev_awacs.h"
+#include "dev_dbdma.h"
+#include "event_sched.h"
+#include "mmio_bus.h"
+#include "newworld_machine.h"
+#include "virt_clock.h"
 
 #include <cassert>
 #include <cstdio>
@@ -953,6 +961,215 @@ static void TestRedTeamCompatAndFilenameRefusals()
 	std::printf("  PASS test_red_team_compat_and_filename_refusals\n");
 }
 
+static int StubDbdmaMem(void *, uint32_t, void *buf, size_t len, int write)
+{
+	if (!write && buf && len)
+		memset(buf, 0, len);
+	return 0;
+}
+static uint64_t StubNowNs(void *) { return 1000000000ull; }
+static uint64_t StubViaTicks(void *) { return 783360ull; }
+static uint32_t StubMacSec(void *) { return 3800000000u; }
+static bool StubLockedCall(uint32_t, void (*fn)(void *), void *opaque)
+{
+	fn(opaque);
+	return true;
+}
+
+void TestAtaOverlayV1RestoreDisarmsAndV2Mismatch()
+{
+	TempDirGuard tmp;
+	const std::string disk_path = tmp.path + "/disk.img";
+	const unsigned kSectors = 160u;
+	std::vector<uint8_t> raw_disk(kSectors * ATA_SECTOR_SIZE, 0x11u);
+	raw_disk[0] = 0x45u;
+	raw_disk[1] = 0x52u;
+	raw_disk[2 * ATA_SECTOR_SIZE] = 0x50u;
+	raw_disk[64 * ATA_SECTOR_SIZE] = 0x22u;
+	WriteBytesFile(disk_path, raw_disk);
+
+	// 1. Capture an "ATA0" v1 snapshot from a device with no overlay active.
+	DeviceStateWriter w_v1;
+	{
+		AtaBackend be_raw = {};
+		CHECK(AtaBackendOpenFile(disk_path.c_str(), &be_raw) == 0);
+		CHECK(!AtaBackendOverlayActive(&be_raw));
+		AtaDevice dev_raw = {};
+		AtaReset(&dev_raw, 0xf301f000u, &be_raw);
+		CHECK(dev_raw.SaveState(w_v1));
+		CHECK(w_v1.Size() >= 5u && w_v1.Bytes()[4] == 1u);
+		AtaBackendCloseFile(&be_raw);
+	}
+
+	// 2. Restore that v1 snapshot onto a device whose backend initially armed
+	//    an overlay (simulating a newer build's auto-armed ATA overlay).
+	std::vector<uint8_t> overlay_a(80u * ATA_SECTOR_SIZE, 0xA5u);
+	overlay_a[0] = 0x99u;
+	overlay_a[2 * ATA_SECTOR_SIZE] = 0x88u;
+	overlay_a[64 * ATA_SECTOR_SIZE] = 0x77u;
+
+	AtaBackend be_armed = {};
+	CHECK(AtaBackendOpenFile(disk_path.c_str(), &be_armed) == 0);
+	CHECK(AtaBackendArmTestOverlay(&be_armed, overlay_a.data(), 80u));
+	CHECK(AtaBackendOverlayActive(&be_armed));
+
+	uint8_t sector[ATA_SECTOR_SIZE] = {};
+	CHECK(be_armed.read_sector(be_armed.opaque, 64u, sector) == 0);
+	CHECK(sector[0] == 0x77u);
+
+	AtaDevice dev_armed = {};
+	AtaReset(&dev_armed, 0xf301f000u, &be_armed);
+	{
+		DeviceStateReader r_v1(w_v1.Data());
+		CHECK(dev_armed.LoadState(r_v1));
+		CHECK(r_v1.ExpectEOF());
+	}
+	// Overlay must be disarmed so guest sees raw on-disk sectors matching its
+	// already-loaded in-RAM driver, and re-saving emits v1 again.
+	CHECK(!AtaBackendOverlayActive(&dev_armed.backend));
+	CHECK(dev_armed.backend.read_sector(dev_armed.backend.opaque, 0u, sector) == 0);
+	CHECK(sector[0] == 0x45u && sector[1] == 0x52u);
+	CHECK(dev_armed.backend.read_sector(dev_armed.backend.opaque, 64u, sector) == 0);
+	CHECK(sector[0] == 0x22u);
+
+	DeviceStateWriter w_resaved;
+	CHECK(dev_armed.SaveState(w_resaved));
+	CHECK(w_resaved.Size() >= 5u && w_resaved.Bytes()[4] == 1u);
+
+	// 3. v2 overlay checks: exact digest succeeds; absent or mismatched digest refuses.
+	CHECK(AtaBackendArmTestOverlay(&dev_armed.backend, overlay_a.data(), 80u));
+	CHECK(AtaBackendOverlayActive(&dev_armed.backend));
+	DeviceStateWriter w_v2;
+	CHECK(dev_armed.SaveState(w_v2));
+	CHECK(w_v2.Size() >= 5u && w_v2.Bytes()[4] == 2u);
+
+	{
+		DeviceStateReader r_match(w_v2.Data());
+		CHECK(dev_armed.LoadState(r_match));
+		CHECK(r_match.ExpectEOF());
+		CHECK(AtaBackendOverlayActive(&dev_armed.backend));
+	}
+	{
+		std::vector<uint8_t> overlay_b = overlay_a;
+		overlay_b[65u * ATA_SECTOR_SIZE] ^= 0x01u;
+		CHECK(AtaBackendArmTestOverlay(&dev_armed.backend, overlay_b.data(), 80u));
+		DeviceStateReader r_diff(w_v2.Data());
+		CHECK(!dev_armed.LoadState(r_diff));
+	}
+	{
+		AtaBackendDisarmOverlay(&dev_armed.backend);
+		CHECK(!AtaBackendOverlayActive(&dev_armed.backend));
+		DeviceStateReader r_raw(w_v2.Data());
+		CHECK(!dev_armed.LoadState(r_raw));
+	}
+
+	AtaBackendCloseFile(&dev_armed.backend);
+
+	++g_passed;
+	std::printf("  PASS test_ata_overlay_v1_restore_disarms_and_v2_mismatch\n");
+}
+
+void TestAwacsDbdmaCircularRingAndBudgetSaveRestore()
+{
+	EventScheduler sched;
+	sched.set_clock_source([]() -> uint64_t { return 1000000000ull; });
+
+	auto make_machine = [&](NewWorldMachine &m) {
+		NewWorldCoreConfig core = {};
+		core.openpic_enabled = true;
+		core.via_now_ticks = StubViaTicks;
+		core.cuda_now_mac = StubMacSec;
+		core.scheduler = &sched;
+		core.locked_call = StubLockedCall;
+		CHECK(m.ConfigureCore(core));
+		NewWorldStorageConfig st = {};
+		CHECK(m.ConfigureStorage(st));
+		NewWorldUSBConfig uc = {};
+		uc.enabled = true;
+		uc.now_ns = StubNowNs;
+		uc.memory = StubDbdmaMem;
+		CHECK(m.ConfigureUSB(uc));
+		NewWorldDisplayConfig dc = {};
+		dc.enabled = true;
+		CHECK(m.ConfigureDisplay(dc));
+		NewWorldAwacsConfig ac = {};
+		ac.enabled = true;
+		ac.dbdma_memory = StubDbdmaMem;
+		CHECK(m.ConfigureAwacs(ac));
+		NewWorldProducerConfig pc = {};
+		pc.scheduler = &sched;
+		pc.now_ns = StubNowNs;
+		pc.locked_call = StubLockedCall;
+		CHECK(m.ConfigureProducers(pc));
+		NewWorldRuntimeConfig rc = {};
+		CHECK(m.ConfigureRuntime(rc));
+		m.BindRuntime();
+	};
+
+	NewWorldMachine m1;
+	make_machine(m1);
+
+	// Sound Manager keeps AWACS TX circular ring in RUN | ACTIVE whenever audio
+	// output is open; snapshot admission must NOT reject it as in-flight DMA.
+	m1.awacs_tx_dbdma().regs[DBDMA_REG_STATUS >> 2] = DBDMA_RUN | DBDMA_ACTIVE;
+	m1.awacs_tx_dbdma().executing = false;
+	m1.awacs_rx_dbdma().executing = false;
+	CHECK(!m1.HasInFlightDMA());
+
+	// Transient mid-callback execution must still quiesce before capture.
+	m1.awacs_tx_dbdma().executing = true;
+	CHECK(m1.HasInFlightDMA());
+	m1.awacs_tx_dbdma().executing = false;
+	m1.awacs_rx_dbdma().executing = true;
+	CHECK(m1.HasInFlightDMA());
+	m1.awacs_rx_dbdma().executing = false;
+	CHECK(!m1.HasInFlightDMA());
+
+	m1.awacs().tx_byte_budget = -512;
+	m1.awacs().tx_budget_rem = 333u;
+	m1.awacs().rx_burst_pending = 0u;
+
+	DeviceStateWriter w;
+	CHECK(m1.SaveState(w));
+
+	NewWorldMachine m2;
+	make_machine(m2);
+	DeviceStateReader r(w.Data());
+	CHECK(m2.LoadState(r, StubNowNs(nullptr)));
+	CHECK(r.ExpectEOF());
+	CHECK((m2.awacs_tx_dbdma().regs[DBDMA_REG_STATUS >> 2] & (DBDMA_RUN | DBDMA_ACTIVE)) ==
+	      (DBDMA_RUN | DBDMA_ACTIVE));
+	CHECK(m2.awacs().tx_byte_budget == -512);
+	CHECK(m2.awacs().tx_budget_rem == 333u);
+	CHECK(m2.awacs().rx_burst_pending == 0u);
+
+	// Legacy "AWAC" v1 payload (no pacing fields) still restores cleanly with Reset defaults.
+	DeviceStateWriter w_v1;
+	CHECK(w_v1.BeginBlock(0x43415741u /* "AWAC" */, 1u));
+	CHECK(w_v1.WriteU32(AWACS_CORE99_BASE) &&
+	      w_v1.WriteU32(0x100u) &&
+	      w_v1.WriteU32(0x200u) &&
+	      w_v1.WriteU32(3u) &&
+	      w_v1.WriteU32(1u) &&
+	      w_v1.WriteU32(4096u) &&
+	      w_v1.WriteU8(0u));
+	for (int i = 0; i < 8; ++i)
+		CHECK(w_v1.WriteU16(static_cast<uint16_t>(i)));
+	CHECK(w_v1.EndBlock());
+
+	AwacsDevice legacy_awacs = {};
+	DevAwacsReset(&legacy_awacs, AWACS_CORE99_BASE);
+	legacy_awacs.tx_byte_budget = -999;
+	DeviceStateReader r_v1(w_v1.Data());
+	CHECK(legacy_awacs.LoadState(r_v1));
+	CHECK(r_v1.ExpectEOF());
+	CHECK(legacy_awacs.frame_count == 4096u);
+	CHECK(legacy_awacs.tx_byte_budget == AWACS_TX_MAX_CREDIT_BYTES);
+
+	++g_passed;
+	std::printf("  PASS test_awacs_dbdma_circular_ring_and_budget_save_restore\n");
+}
+
 } // namespace
 
 int main()
@@ -967,6 +1184,8 @@ int main()
 	TestBundledDiskClonesAndCompat();
 	TestParallelMultiDiskCompat();
 	TestRedTeamCompatAndFilenameRefusals();
+	TestAtaOverlayV1RestoreDisarmsAndV2Mismatch();
+	TestAwacsDbdmaCircularRingAndBudgetSaveRestore();
 	std::printf("=== test_vm_snapshot: PASS (%d/%d groups) ===\n", g_passed, g_passed);
 	return 0;
 }

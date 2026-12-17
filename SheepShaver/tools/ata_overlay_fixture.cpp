@@ -32,7 +32,16 @@ int main(int argc, char **argv)
 			return device.LoadState(r) && r.ExpectEOF();
 		};
 		assert(restore(plain, raw) && restore(d, w));
-		assert(!restore(plain, w) && !restore(d, raw));
+		assert(!restore(plain, w));
+		// Restoring a v1 snapshot (captured without an overlay) onto an overlay-armed
+		// backend must succeed and disarm the overlay so reads match on-disk bytes.
+		assert(restore(d, raw) && !file->overlay && !file->overlay_end);
+		AtaBackendCloseFile(&be);
+		assert(!AtaBackendOpenFile(argv[1], &be));
+		file = (AtaFileBackend *)be.opaque;
+		assert(file->overlay_end != 0);
+		d.slave_backend = be;
+		assert(restore(d, w));
 		AtaDevice swapped = {};
 		swapped.backend = be;
 		assert(!restore(swapped, w));
