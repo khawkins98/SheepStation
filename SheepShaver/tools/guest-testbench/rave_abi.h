@@ -120,14 +120,14 @@ enum {
     kQATag_CSGTag = 14,
     kQATag_CSGEquation = 15,
     kQATag_BufferComposite = 16,
-    kQATag_FogMode = 100,
-    kQATag_FogColor_a = 101,
-    kQATag_FogColor_r = 102,
-    kQATag_FogColor_g = 103,
-    kQATag_FogColor_b = 104,
-    kQATag_FogStart = 105,
-    kQATag_FogEnd = 106,
-    kQATag_FogDensity = 107,
+    kQATag_FogMode = 17,
+    kQATag_FogColor_a = 18,
+    kQATag_FogColor_r = 19,
+    kQATag_FogColor_g = 20,
+    kQATag_FogColor_b = 21,
+    kQATag_FogStart = 22,
+    kQATag_FogEnd = 23,
+    kQATag_FogDensity = 24,
     kQATag_TextureWrapU = 110,
     kQATag_TextureWrapV = 111
 };
@@ -250,9 +250,12 @@ typedef struct TQAVTexture {
     float y;
     float z;
     float invW;
+    float r;
+    float g;
+    float b;
+    float a;
     float uOverW;
     float vOverW;
-    float a;
     float kd_r;
     float kd_g;
     float kd_b;
@@ -328,7 +331,7 @@ _Static_assert(sizeof(TQARect) == 16, "TQARect size");
 _Static_assert(sizeof(TQAImage) == 16, "TQAImage size");
 _Static_assert(sizeof(TQADeviceMemory) == 20, "TQADeviceMemory size");
 _Static_assert(sizeof(TQAVGouraud) == 32, "TQAVGouraud size");
-_Static_assert(sizeof(TQAVTexture) == 52, "TQAVTexture size");
+_Static_assert(sizeof(TQAVTexture) == 64, "TQAVTexture size");
 _Static_assert(offsetof(TQADrawContext, drawTriGouraud) == 40, "TQADrawContext::drawTriGouraud offset");
 _Static_assert(offsetof(TQADrawContext, drawTriTexture) == 44, "TQADrawContext::drawTriTexture offset");
 _Static_assert(offsetof(TQADrawContext, renderStart) == 60, "TQADrawContext::renderStart offset");
@@ -372,33 +375,77 @@ static inline Boolean rave_find_tvector(ConnectionID conn, ConstStr255Param name
     return true;
 }
 
-static inline Boolean rave_load_api(RaveApi *api)
+static inline Boolean rave_load_api_diag(
+    RaveApi *api, OSErr *out_err1, OSErr *out_err2,
+    const char **out_sym, Str255 out_err_name)
 {
     Ptr main_addr = NULL;
     Str255 err_name;
+    OSErr e1 = noErr, e2 = noErr;
 
+    memset(err_name, 0, sizeof err_name);
+    if (out_err1 != NULL) *out_err1 = noErr;
+    if (out_err2 != NULL) *out_err2 = noErr;
+    if (out_sym != NULL) *out_sym = NULL;
+    if (out_err_name != NULL) out_err_name[0] = 0;
     if (api == NULL) {
         return false;
     }
     api->conn = NULL;
-    if (GetSharedLibrary("\pQuickDraw 3D RAVE", kPowerPCCFragArchRave, kReferenceCFrag,
-                         &api->conn, &main_addr, err_name) != noErr ||
-        api->conn == NULL) {
-        return false;
-    }
-    if (!rave_find_tvector(api->conn, "\pQADeviceGetFirstEngine", (void **)&api->QADeviceGetFirstEngine) ||
-        !rave_find_tvector(api->conn, "\pQADeviceGetNextEngine", (void **)&api->QADeviceGetNextEngine) ||
-        !rave_find_tvector(api->conn, "\pQAEngineGestalt", (void **)&api->QAEngineGestalt) ||
-        !rave_find_tvector(api->conn, "\pQADrawContextNew", (void **)&api->QADrawContextNew) ||
-        !rave_find_tvector(api->conn, "\pQADrawContextDelete", (void **)&api->QADrawContextDelete) ||
-        !rave_find_tvector(api->conn, "\pQATextureNew", (void **)&api->QATextureNew) ||
-        !rave_find_tvector(api->conn, "\pQATextureDetach", (void **)&api->QATextureDetach) ||
-        !rave_find_tvector(api->conn, "\pQATextureDelete", (void **)&api->QATextureDelete)) {
-        (void)CloseConnection(&api->conn);
+    e1 = GetSharedLibrary("\pQuickDraw\xaa 3D Accelerator", kPowerPCCFragArchRave,
+                          kReferenceCFrag, &api->conn, &main_addr, err_name);
+    if (e1 != noErr) {
         api->conn = NULL;
+        e2 = GetSharedLibrary("\pQuickDraw\xaa 3D RAVE", kPowerPCCFragArchRave,
+                              kReferenceCFrag, &api->conn, &main_addr, err_name);
+    }
+    if (e1 != noErr && e2 != noErr) {
+        api->conn = NULL;
+        e2 = GetSharedLibrary("\pQuickDraw 3D RAVE", kPowerPCCFragArchRave,
+                              kReferenceCFrag, &api->conn, &main_addr, err_name);
+    }
+    if (e1 != noErr && e2 != noErr) {
+        if (out_err1 != NULL) *out_err1 = e1;
+        if (out_err2 != NULL) *out_err2 = e2;
+        if (out_err_name != NULL) {
+            unsigned n = (unsigned)err_name[0];
+            if (n > 255u) n = 255u;
+            memcpy(out_err_name, err_name, n + 1u);
+        }
         return false;
     }
-    return true;
+    if (api->conn == NULL) {
+        if (out_err1 != NULL) *out_err1 = e1;
+        if (out_err2 != NULL) *out_err2 = e2;
+        return false;
+    }
+    if (!rave_find_tvector(api->conn, "\pQADeviceGetFirstEngine", (void **)&api->QADeviceGetFirstEngine)) {
+        if (out_sym) *out_sym = "QADeviceGetFirstEngine";
+    } else if (!rave_find_tvector(api->conn, "\pQADeviceGetNextEngine", (void **)&api->QADeviceGetNextEngine)) {
+        if (out_sym) *out_sym = "QADeviceGetNextEngine";
+    } else if (!rave_find_tvector(api->conn, "\pQAEngineGestalt", (void **)&api->QAEngineGestalt)) {
+        if (out_sym) *out_sym = "QAEngineGestalt";
+    } else if (!rave_find_tvector(api->conn, "\pQADrawContextNew", (void **)&api->QADrawContextNew)) {
+        if (out_sym) *out_sym = "QADrawContextNew";
+    } else if (!rave_find_tvector(api->conn, "\pQADrawContextDelete", (void **)&api->QADrawContextDelete)) {
+        if (out_sym) *out_sym = "QADrawContextDelete";
+    } else if (!rave_find_tvector(api->conn, "\pQATextureNew", (void **)&api->QATextureNew)) {
+        if (out_sym) *out_sym = "QATextureNew";
+    } else if (!rave_find_tvector(api->conn, "\pQATextureDetach", (void **)&api->QATextureDetach)) {
+        if (out_sym) *out_sym = "QATextureDetach";
+    } else if (!rave_find_tvector(api->conn, "\pQATextureDelete", (void **)&api->QATextureDelete)) {
+        if (out_sym) *out_sym = "QATextureDelete";
+    } else {
+        return true;
+    }
+    (void)CloseConnection(&api->conn);
+    api->conn = NULL;
+    return false;
+}
+
+static inline Boolean rave_load_api(RaveApi *api)
+{
+    return rave_load_api_diag(api, NULL, NULL, NULL, NULL);
 }
 
 static inline void rave_unload_api(RaveApi *api)

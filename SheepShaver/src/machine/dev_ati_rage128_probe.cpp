@@ -4422,26 +4422,89 @@ static bool pm4_execute_2d_paint_multi(
 	} else if (have_gui) {
 		gui = prefetched_gui;
 	}
-	const uint32_t pitch = ati_r128_default_pitch_pixels(
-	    d->pm4_default_offset_valid, d->pm4_default_offset,
-	    d->pm4_default_pitch_valid, d->pm4_default_pitch);
+	const uint32_t flags = ati_r128_gui_flags(gui);
+	const bool explicit_dst = d->pm4_2d_general && (flags == 0x2u || flags == 0xau);
+	const bool explicit_clip = d->pm4_2d_general && flags == 0xau;
+	const uint32_t header_words = explicit_clip ? 6u : explicit_dst ? 4u : 3u;
+	uint32_t dst_pitch_offset = 0u, sc_tl = 0u, sc_br = 0u;
+	if (!predecoded_default && explicit_dst) {
+		if (packet_words < header_words) {
+			d->pm4_2d_paint_multi_rejected++;
+			pm4_note_2d_reject(d, 0x9au, ATI_RAGE128_2D_REJECT_LAYOUT, gui, 0u,
+			                   packet_words);
+			return true;
+		}
+		if (!pm4_read_word(d, d->pm4_indoff + (cursor + 2u) * 4u, &dst_pitch_offset) ||
+		    (explicit_clip &&
+		     (!pm4_read_word(d, d->pm4_indoff + (cursor + 3u) * 4u, &sc_tl) ||
+		      !pm4_read_word(d, d->pm4_indoff + (cursor + 4u) * 4u, &sc_br))) ||
+		    !pm4_read_word(d, d->pm4_indoff + (cursor + header_words - 1u) * 4u, &color)) {
+			d->pm4_gart_failures++;
+			return false;
+		}
+	}
+	const uint32_t dst_offset = explicit_dst
+	    ? (dst_pitch_offset & 0x001fffffu) * 32u : d->pm4_default_offset;
+	const uint32_t pitch = explicit_dst
+	    ? ((dst_pitch_offset >> 21u) & 0x03ffu) * 8u
+	    : ati_r128_default_pitch_pixels(
+	          d->pm4_default_offset_valid, d->pm4_default_offset,
+	          d->pm4_default_pitch_valid, d->pm4_default_pitch);
+	const bool dst_tiled = explicit_dst && (dst_pitch_offset & 0x80000000u) != 0u;
 	const uint32_t bpp = ati_r128_gui_bytes_per_pixel(gui);
 	const uint32_t rop = ati_r128_gui_rop(gui);
-	const uint32_t rects = packet_words >= 5u && (packet_words - 3u) % 2u == 0u
-	    ? (packet_words - 3u) / 2u : 0u;
+	const uint32_t rects = packet_words >= header_words + 2u &&
+	    (packet_words - header_words) % 2u == 0u
+	    ? (packet_words - header_words) / 2u : 0u;
 	AtiR128Brush brush = {};
 	brush.kind = ATI_R128_BRUSH_KIND_SOLID;
-	uint32_t clip_right = 0u, clip_bottom = 0u;
+	uint32_t clip_left = 0u, clip_top = 0u, clip_right = 0u, clip_bottom = 0u;
 	int reason = -1;
-	if (ati_r128_gui_flags(gui) != 0u || bpp == 0u ||
+	const bool gui_flags_ok = flags == 0u
+	    ? (gui & 0x70000000u) == 0x70000000u
+	    : (explicit_dst && (gui & 0x10000000u) == 0x10000000u);
+	if (!gui_flags_ok || bpp == 0u ||
 	    ati_r128_gui_brush(gui) != ATI_R128_GUI_BRUSH_SOLID ||
-	    (gui & 0x70000000u) != 0x70000000u || ati_r128_rop_uses_source(rop))
+	    ati_r128_rop_uses_source(rop))
 		reason = ATI_RAGE128_2D_REJECT_GUI;
 	else if (rects == 0u || rects > ATI_RAGE128_PM4_PAINT_MAX_RECTS)
 		reason = ATI_RAGE128_2D_REJECT_LAYOUT;
-	else if (pitch == 0u || !pm4_default_clip(d, pitch, &clip_right, &clip_bottom))
+	else if (explicit_dst) {
+		const uint32_t eff_cmp = (gui & (1u << 28)) != 0u
+		    ? (d->r2d_cmp_control & ~0x707u) : d->r2d_cmp_control;
+		const uint32_t eff_wmask = (gui & (1u << 30)) != 0u
+		    ? 0xffffffffu : d->r2d_write_mask;
+		const bool cmp_disabled = (eff_cmp & ~0x01000000u) == 0u;
+		const bool wmask_ok = eff_wmask == 0xffffffffu ||
+		    rop == ATI_R128_ROP_PATCOPY;
+		if (dst_tiled || pitch == 0u || pitch > ATI_R128_2D_MAX_PITCH_PIXELS ||
+		    !cmp_disabled || !wmask_ok) {
+			reason = ATI_RAGE128_2D_REJECT_STATE;
+		} else if (explicit_clip) {
+			const uint32_t sc_l = sc_tl & 0x3fffu;
+			const uint32_t sc_t = (sc_tl >> 16u) & 0x3fffu;
+			const uint32_t sc_r = sc_br & 0x3fffu;
+			const uint32_t sc_b = (sc_br >> 16u) & 0x3fffu;
+			if (((sc_tl | sc_br) & 0xe000e000u) != 0u ||
+			    sc_l > sc_r || sc_t > sc_b || sc_r >= pitch) {
+				reason = ATI_RAGE128_2D_REJECT_STATE;
+			} else {
+				clip_left = sc_l;
+				clip_top = sc_t;
+				clip_right = sc_r + 1u;
+				clip_bottom = sc_b + 1u;
+			}
+		} else {
+			clip_right = pitch;
+			clip_bottom = ATI_R128_2D_MAX_HEIGHT;
+		}
+		if (reason < 0 && !explicit_clip &&
+		    !pm4_apply_aux_clip(d, gui, &clip_left, &clip_top,
+		                        &clip_right, &clip_bottom))
+			reason = ATI_RAGE128_2D_REJECT_STATE;
+	} else if (pitch == 0u || !pm4_default_clip(d, pitch, &clip_right, &clip_bottom))
 		reason = ATI_RAGE128_2D_REJECT_STATE;
-	else if (!ati_r128_brush_color(bpp, color, &brush.fg))
+	if (reason < 0 && !ati_r128_brush_color(bpp, color, &brush.fg))
 		reason = ATI_RAGE128_2D_REJECT_COLOR;
 	uint32_t xy[ATI_RAGE128_PM4_PAINT_MAX_RECTS];
 	uint32_t wh[ATI_RAGE128_PM4_PAINT_MAX_RECTS];
@@ -4454,8 +4517,8 @@ static bool pm4_execute_2d_paint_multi(
 		if (predecoded_default && i == 0u) {
 			xy[0] = predecoded->xy;
 			wh[0] = predecoded->wh;
-		} else if (!pm4_read_word(d, d->pm4_indoff + (cursor + 3u + 2u * i) * 4u, &xy[i]) ||
-		           !pm4_read_word(d, d->pm4_indoff + (cursor + 4u + 2u * i) * 4u, &wh[i])) {
+		} else if (!pm4_read_word(d, d->pm4_indoff + (cursor + header_words + 2u * i) * 4u, &xy[i]) ||
+		           !pm4_read_word(d, d->pm4_indoff + (cursor + header_words + 1u + 2u * i) * 4u, &wh[i])) {
 			d->pm4_gart_failures++;
 			return false;
 		}
@@ -4465,11 +4528,13 @@ static bool pm4_execute_2d_paint_multi(
 			reason = ATI_RAGE128_2D_REJECT_RECT;
 			break;
 		}
+		const uint32_t l = x > clip_left ? x : clip_left;
+		const uint32_t t = y > clip_top ? y : clip_top;
 		const uint32_t r = x + w < clip_right ? x + w : clip_right;
 		const uint32_t b = y + h < clip_bottom ? y + h : clip_bottom;
-		if (x < r && y < b &&
-		    !ati_r128_raster_extent_ok(vram_size, d->pm4_default_offset, pitch,
-		                               bpp, x, y, r - x, b - y))
+		if (l < r && t < b &&
+		    !ati_r128_raster_extent_ok(vram_size, dst_offset, pitch,
+		                               bpp, l, t, r - l, b - t))
 			reason = ATI_RAGE128_2D_REJECT_SINK;
 	}
 	if (reason >= 0) {
@@ -4477,14 +4542,36 @@ static bool pm4_execute_2d_paint_multi(
 		pm4_note_2d_reject(d, 0x9au, (uint8_t)reason, gui, pitch, packet_words);
 		return true;
 	}
+	const uint32_t applied_wmask = (gui & (1u << 30)) != 0u
+	    ? 0xffffffffu : d->r2d_write_mask;
+	const uint32_t pix_mask = applied_wmask & ati_r128_pixel_mask(bpp);
+	if (explicit_dst)
+		r2d_gui_write(d, gui);
 	for (uint32_t i = 0; i < rects; ++i) {
 		const uint32_t x = xy[i] >> 16, y = xy[i] & 0xffffu;
+		const uint32_t l = x > clip_left ? x : clip_left;
+		const uint32_t t = y > clip_top ? y : clip_top;
 		const uint32_t r = x + (wh[i] >> 16) < clip_right ? x + (wh[i] >> 16) : clip_right;
 		const uint32_t b = y + (wh[i] & 0xffffu) < clip_bottom
 		    ? y + (wh[i] & 0xffffu) : clip_bottom;
-		if (x < r && y < b)	/* zero-size or wholly clipped: nothing to draw */
-			(void)ati_r128_raster_paint(vram, vram_size, d->pm4_default_offset,
-			                            pitch, bpp, x, y, r - x, b - y, &brush, rop);
+		if (l < r && t < b) {
+			if (pix_mask == ati_r128_pixel_mask(bpp)) {
+				(void)ati_r128_raster_paint(vram, vram_size, dst_offset,
+				                            pitch, bpp, l, t, r - l, b - t,
+				                            &brush, rop);
+			} else if (pix_mask != 0u) {
+				const uint32_t fg = brush.fg & pix_mask;
+				for (uint32_t row = t; row < b; ++row) {
+					uint8_t *p = vram + dst_offset +
+					    ((uint64_t)row * pitch + l) * bpp;
+					for (uint32_t col = l; col < r; ++col, p += bpp) {
+						const uint32_t dst_px = ati_r128_load_pixel(p, bpp);
+						ati_r128_store_pixel(p, bpp,
+						    (dst_px & ~pix_mask) | fg);
+					}
+				}
+			}
+		}
 	}
 	d->pm4_2d_paint_multi_accepted++;
 	return true;
@@ -6301,9 +6388,15 @@ static bool pm4_execute_2d_hostdata(AtiRage128ProbeDevice *d, uint32_t cursor,
 	}
 	const uint32_t gui = words[0];
 	/* SDK F.7: HOSTDATA source 3, SRCCOPY ROP 0xcc, color source/destination
-	 * type 3 (ARGB1555), no brush, and exactly the two optional destination
-	 * groups above. Other legal SDK forms remain unimplemented, not guessed. */
-	if (gui != 0x53cc33fau) {
+	 * type 3 (ARGB1555) or 6 (ARGB8888, explicit linear upload when
+	 * general_hostdata is armed), no brush, and exactly the two optional
+	 * destination groups above. Other legal SDK forms stay unimplemented. */
+	const bool general32_upload = gui == 0x53cc36fau && packet_words >= 10u &&
+	    d->pm4_general_hostdata_execute_enabled && d->pm4_2d_general &&
+	    d->raster_vram != NULL;
+	if (general32_upload && !general16)
+		d->pm4_general_hostdata_considered++;
+	if (gui != 0x53cc33fau && !general32_upload) {
 		if (measured32)
 			reject32(ATI_RAGE128_HOSTDATA32_REJECT_GUI,
 			    ATI_RAGE128_HOSTDATA_REJECT_GUI);
@@ -6315,7 +6408,7 @@ static bool pm4_execute_2d_hostdata(AtiRage128ProbeDevice *d, uint32_t cursor,
 		return true;
 	}
 	if (!d->pm4_dp_datatype_valid ||
-	    ((measured64 || measured32 || measured_large || general16) &&
+	    ((measured64 || measured32 || measured_large || general16 || general32_upload) &&
 	       (d->pm4_dp_datatype != ATI_RAGE128_HOST_BIG_ENDIAN_EN ||
 	        d->pm4_dp_datatype_provenance != ATI_RAGE128_DP_DATATYPE_TYPE0))) {
 		if (measured32)
@@ -6336,6 +6429,59 @@ static bool pm4_execute_2d_hostdata(AtiRage128ProbeDevice *d, uint32_t cursor,
 	const uint32_t width = words[7] & 0xffffu;
 	const uint32_t height = words[7] >> 16u;
 	const uint32_t raster_word_count = words[8];
+	if (general32_upload) {
+		const bool linear32_ok = words[2] == 0u &&
+		    words[3] == 0x08000800u && words[4] == 0u && words[5] == 0u &&
+		    (dst_pitch_offset & 0x80000000u) == 0u &&
+		    dst_pitch != 0u && width != 0u && height != 0u &&
+		    (uint64_t)dst_x + width <= dst_pitch &&
+		    (uint64_t)width * height == raster_word_count &&
+		    packet_words == 10u + raster_word_count &&
+		    dst_offset <= 0x02000000u;
+		uint8_t *vram = NULL;
+		size_t vram_size = 0u;
+		if (!linear32_ok) {
+			d->pm4_general_hostdata_refused++;
+			reject(ATI_RAGE128_HOSTDATA_REJECT_LAYOUT);
+			return true;
+		}
+		if (!pm4_get_raster_vram(d, &vram, &vram_size) ||
+		    !ati_r128_raster_extent_ok(vram_size, dst_offset, dst_pitch, 4u,
+		                               dst_x, dst_y, width, height)) {
+			reject(ATI_RAGE128_HOSTDATA_REJECT_SINK);
+			return true;
+		}
+		std::unique_ptr<uint32_t[]> raster32(
+		    new (std::nothrow) uint32_t[raster_word_count]);
+		if (!raster32) {
+			reject(ATI_RAGE128_HOSTDATA_REJECT_SINK);
+			return true;
+		}
+		for (uint32_t i = 0u; i < raster_word_count; ++i) {
+			if (!pm4_read_word(d, d->pm4_indoff + (cursor + 10u + i) * 4u,
+			                   &raster32[i])) {
+				reject(ATI_RAGE128_HOSTDATA_REJECT_READ);
+				d->pm4_gart_failures++;
+				return false;
+			}
+		}
+		AtiR128HostSource src = {};
+		src.type = ATI_R128_SRC_COLOR;
+		src.swap = 0u;
+		if (!ati_r128_raster_hostdata(vram, vram_size, dst_offset, dst_pitch,
+		        4u, dst_x, dst_y, width, height, 0u, 0u, dst_pitch,
+		        dst_y + height, raster32.get(), raster_word_count, &src,
+		        ATI_R128_ROP_SRCCOPY)) {
+			reject(ATI_RAGE128_HOSTDATA_REJECT_SINK);
+			return true;
+		}
+		d->pm4_general_hostdata_admitted++;
+		d->pm4_general_hostdata_executed++;
+		d->pm4_2d_hostdata_accepted++;
+		d->pm4_2d_general_hostdata_accepted++;
+		classify(1u, -1);
+		return true;
+	}
 	if (packet_words == 8202u)
 		d->pm4_tiled256x64_considered++;
 	const bool exact_large_tail256 = packet_words == 522u &&

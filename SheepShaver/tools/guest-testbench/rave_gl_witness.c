@@ -39,6 +39,10 @@ typedef struct WitnessCompareResult {
     uint32_t worst_block_x;
     uint32_t worst_block_y;
     uint32_t worst_block_bad;
+    uint32_t first_bad_x;
+    uint32_t first_bad_y;
+    uint8_t first_got[3];
+    uint8_t first_ref[3];
 } WitnessCompareResult;
 
 static uint8_t g_buf_hw[kWinW * kWinH * 4];
@@ -135,6 +139,12 @@ static WitnessCompareResult compare_rgba_witness(
             if (d > max_tol) {
                 uint32_t bx = x / kBlockSize;
                 uint32_t by = y / kBlockSize;
+                if (res.bad_pixels == 0u) {
+                    res.first_bad_x = x;
+                    res.first_bad_y = y;
+                    res.first_got[0] = pg[0]; res.first_got[1] = pg[1]; res.first_got[2] = pg[2];
+                    res.first_ref[0] = pr[0]; res.first_ref[1] = pr[1]; res.first_ref[2] = pr[2];
+                }
                 ++res.bad_pixels;
                 ++block_bad[by * kBlocksX + bx];
             }
@@ -413,9 +423,12 @@ static TQAVTexture make_qa_tex(float x, float y, float z, float invW,
     v.y = (float)kWinTop + y;
     v.z = z;
     v.invW = invW;
+    v.r = 1.0f;
+    v.g = 1.0f;
+    v.b = 1.0f;
+    v.a = 1.0f;
     v.uOverW = u * invW;
     v.vOverW = v_coord * invW;
-    v.a = 1.0f;
     v.kd_r = 1.0f;
     v.kd_g = 1.0f;
     v.kd_b = 1.0f;
@@ -423,6 +436,64 @@ static TQAVTexture make_qa_tex(float x, float y, float z, float invW,
     v.ks_g = 0.0f;
     v.ks_b = 0.0f;
     return v;
+}
+
+extern pascal OSErr FindFolder(SInt16 vRefNum, OSType folderType, Boolean createFolder,
+                               SInt16 *foundVRefNum, SInt32 *foundDirID);
+
+static void dump_cfrg_entries(TbLog *log, SInt16 vref, SInt32 dir,
+                              ConstStr255Param fname, const char *label)
+{
+    FSSpec spec;
+    short rref;
+    Handle h;
+    if (FSMakeFSSpec(vref, dir, fname, &spec) != noErr) return;
+    rref = FSpOpenResFile(&spec, 1 /*fsRdPerm*/);
+    if (rref == -1) return;
+    h = Get1Resource(0x63667267UL /*'cfrg'*/, 0);
+    if (h != NULL) {
+        const uint8_t *p = (const uint8_t *)*h;
+        uint32_t sz = (uint32_t)GetHandleSize(h);
+        if (sz >= 32u) {
+            uint32_t cnt = ((uint32_t)p[28] << 24) | ((uint32_t)p[29] << 16) |
+                           ((uint32_t)p[30] << 8) | p[31];
+            uint32_t off = 32u;
+            uint32_t k;
+            for (k = 0u; k < cnt && off + 44u <= sz; ++k) {
+                uint32_t arch = ((uint32_t)p[off] << 24) | ((uint32_t)p[off+1] << 16) |
+                                ((uint32_t)p[off+2] << 8) | p[off+3];
+                uint16_t esz = (uint16_t)(((uint16_t)p[off+36] << 8) | p[off+37]);
+                uint8_t nlen = p[off+42];
+                char fn[256];
+                unsigned c = nlen;
+                if (off + 43u + c > sz) break;
+                if (c >= sizeof fn) c = sizeof fn - 1u;
+                memcpy(fn, &p[off+43], c);
+                fn[c] = '\0';
+                tb_log_line(log, "INFO CFRG %s[%u] arch=0x%08lx usage=%u where=%u len=%u name=\"%s\"",
+                            label, k, (unsigned long)arch, (unsigned)p[off+22],
+                            (unsigned)p[off+23], (unsigned)nlen, fn);
+                if (esz < 44u) break;
+                off += esz;
+            }
+        }
+    }
+    CloseResFile(rref);
+}
+
+static void log_rave_extensions_diag(TbLog *log)
+{
+    SInt16 ext_vref = 0;
+    SInt32 ext_dir = 0;
+    OSErr ferr = FindFolder(-32768 /*kOnSystemDisk*/, 0x6578746EUL /*'extn'*/,
+                            false, &ext_vref, &ext_dir);
+    if (ferr != noErr) {
+        tb_log_line(log, "INFO RAVE_DIAG FindFolder('extn') err=%d", (int)ferr);
+        return;
+    }
+    dump_cfrg_entries(log, ext_vref, ext_dir, "\pQuickDraw\xaa 3D RAVE", "qd3d_rave");
+    dump_cfrg_entries(log, ext_vref, ext_dir, "\pQuickDraw\xaa 3D", "qd3d");
+    dump_cfrg_entries(log, ext_vref, ext_dir, "\pClassic RAVE", "classic_rave");
 }
 
 static Boolean run_rave_suite(TbLog *log, WindowPtr win, unsigned *passed, unsigned *failed)
@@ -440,10 +511,22 @@ static Boolean run_rave_suite(TbLog *log, WindowPtr win, unsigned *passed, unsig
     };
     unsigned ti;
 
-    if (!rave_load_api(&rave)) {
-        tb_log_line(log, "FAIL RAVE_LOAD unable to load QuickDraw 3D RAVE CFM library");
-        ++(*failed);
-        return false;
+    {
+        OSErr e1 = noErr, e2 = noErr;
+        const char *fail_sym = NULL;
+        Str255 err_name;
+        if (!rave_load_api_diag(&rave, &e1, &e2, &fail_sym, err_name)) {
+            char ename[256];
+            unsigned n = err_name[0];
+            if (n >= sizeof ename) n = sizeof ename - 1u;
+            memcpy(ename, &err_name[1], n);
+            ename[n] = '\0';
+            tb_log_line(log, "FAIL RAVE_LOAD unable to load QuickDraw 3D RAVE CFM library err1=%d err2=%d sym=%s err_name=\"%s\"",
+                        (int)e1, (int)e2, fail_sym != NULL ? fail_sym : "none", ename);
+            log_rave_extensions_diag(log);
+            ++(*failed);
+            return false;
+        }
     }
 
     dev.deviceType = kQADeviceGDevice;
@@ -637,7 +720,7 @@ static Boolean run_rave_suite(TbLog *log, WindowPtr win, unsigned *passed, unsig
             img.height = 16;
             img.rowBytes = (ti == 6u) ? 16 * 4 : 16 * 2;
             img.pixmap = (ti == 6u) ? (void *)tex32 : (void *)tex16;
-            err = rave.QATextureNew(hw_eng, kQATexture_None, ptype, &img, &tex);
+            err = rave.QATextureNew(hw_eng, kQATexture_NoCompression, ptype, &img, &tex);
             if (err != kQANoErr || tex == NULL) {
                 snprintf(detail, sizeof detail, "QATextureNew err=%ld", err);
                 (void)ctx->renderEnd(ctx, NULL);
@@ -650,10 +733,10 @@ static Boolean run_rave_suite(TbLog *log, WindowPtr win, unsigned *passed, unsig
             ctx->setInt(ctx, kQATag_TextureOp, kQATextureOp_Modulate);
             ctx->setPtr(ctx, kQATag_Texture, tex);
             {
-                TQAVTexture v0 = make_qa_tex(8.25f, 8.25f, 0.4f, 1.0f, 0.0f, 0.0f);
-                TQAVTexture v1 = make_qa_tex(55.75f, 8.25f, 0.4f, 1.0f, 1.0f, 0.0f);
-                TQAVTexture v2 = make_qa_tex(55.75f, 55.75f, 0.4f, 1.0f, 1.0f, 1.0f);
-                TQAVTexture v3 = make_qa_tex(8.25f, 55.75f, 0.4f, 1.0f, 0.0f, 1.0f);
+                TQAVTexture v0 = make_qa_tex(8.25f, 8.25f, 0.4f, 1.0f, 0.0f, 1.0f);
+                TQAVTexture v1 = make_qa_tex(55.75f, 8.25f, 0.4f, 1.0f, 1.0f, 1.0f);
+                TQAVTexture v2 = make_qa_tex(55.75f, 55.75f, 0.4f, 1.0f, 1.0f, 0.0f);
+                TQAVTexture v3 = make_qa_tex(8.25f, 55.75f, 0.4f, 1.0f, 0.0f, 0.0f);
                 KatVert k0 = {8.25f, 8.25f, 0.4f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f, 0.0f};
                 KatVert k1 = {55.75f, 8.25f, 0.4f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.0f};
                 KatVert k2 = {55.75f, 55.75f, 0.4f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
@@ -678,19 +761,23 @@ static Boolean run_rave_suite(TbLog *log, WindowPtr win, unsigned *passed, unsig
         if (tex != NULL) {
             (void)rave.QATextureDetach(hw_eng, tex);
             rave.QATextureDelete(hw_eng, tex);
+            tex = NULL;
         }
         rave.QADrawContextDelete(ctx);
 
         cmp = compare_rgba_witness(g_buf_hw, g_buf_kat, 9u, 4.0, true);
         snprintf(detail, sizeof detail,
-                 "%s bad=%lu max=%lu mean=%.2f blk=(%lu,%lu):%lu",
+                 "%s bad=%lu max=%lu mean=%.2f blk=(%lu,%lu):%lu p0=(%lu,%lu):%u,%u,%u/%u,%u,%u",
                  kRaveTags[ti],
                  (unsigned long)cmp.bad_pixels,
                  (unsigned long)cmp.max_diff,
                  cmp.mean_abs_diff,
                  (unsigned long)cmp.worst_block_x,
                  (unsigned long)cmp.worst_block_y,
-                 (unsigned long)cmp.worst_block_bad);
+                 (unsigned long)cmp.worst_block_bad,
+                 (unsigned long)cmp.first_bad_x, (unsigned long)cmp.first_bad_y,
+                 (unsigned)cmp.first_got[0], (unsigned)cmp.first_got[1], (unsigned)cmp.first_got[2],
+                 (unsigned)cmp.first_ref[0], (unsigned)cmp.first_ref[1], (unsigned)cmp.first_ref[2]);
         (void)tb_journal_commit(log, pos, cmp.passed ? "PASS" : "FAIL", detail);
         if (cmp.passed) ++(*passed);
         else ++(*failed);
@@ -911,7 +998,9 @@ static void gl_render_scene(AglApi *agl, unsigned scene, Boolean build_kat)
             kat_draw_tri(&v0, &v2, &v3, &st);
         }
     } else {
-        /* 8: GL_STRIP_FAN (exercises topology expansion + CCW back-face culling) */
+        /* 8: GL_STRIP_FAN (exercises ring topology expansion for strip + fan;
+         * ATY,Rage128Ps OpenGL leaves VC_FPU_SETUP un-culled and switches to
+         * 0x4159 when GL_CULL_FACE is active, so culling is unit-tested in C++). */
         KatVert s0 = {8.25f, 10.25f, 0.3f, 1.0f, 0.9f, 0.2f, 0.2f, 1.0f, 0.0f, 0.0f};
         KatVert s1 = {8.25f, 34.25f, 0.3f, 1.0f, 0.2f, 0.9f, 0.2f, 1.0f, 0.0f, 0.0f};
         KatVert s2 = {30.25f, 10.25f, 0.3f, 1.0f, 0.2f, 0.2f, 0.9f, 1.0f, 0.0f, 0.0f};
@@ -920,13 +1009,6 @@ static void gl_render_scene(AglApi *agl, unsigned scene, Boolean build_kat)
         KatVert f1 = {56.25f, 34.25f, 0.3f, 1.0f, 0.2f, 0.85f, 0.7f, 1.0f, 0.0f, 0.0f};
         KatVert f2 = {34.25f, 34.25f, 0.3f, 1.0f, 0.4f, 0.3f, 0.95f, 1.0f, 0.0f, 0.0f};
         KatVert f3 = {34.25f, 56.25f, 0.3f, 1.0f, 0.9f, 0.2f, 0.7f, 1.0f, 0.0f, 0.0f};
-        /* Back-facing CW triangle that must be culled by GL_BACK under GL_CCW. */
-        KatVert c0 = {40.25f, 8.25f, 0.3f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f};
-        KatVert c1 = {58.25f, 8.25f, 0.3f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f};
-        KatVert c2 = {49.25f, 26.25f, 0.3f, 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f};
-        agl->glEnable(GL_CULL_FACE);
-        agl->glFrontFace(GL_CCW);
-        agl->glCullFace(GL_BACK);
         agl->glBegin(GL_TRIANGLE_STRIP);
         agl->glColor4f(s0.r, s0.g, s0.b, 1.0f); agl->glVertex3f(s0.x, s0.y, -s0.z);
         agl->glColor4f(s1.r, s1.g, s1.b, 1.0f); agl->glVertex3f(s1.x, s1.y, -s1.z);
@@ -939,12 +1021,6 @@ static void gl_render_scene(AglApi *agl, unsigned scene, Boolean build_kat)
         agl->glColor4f(f2.r, f2.g, f2.b, 1.0f); agl->glVertex3f(f2.x, f2.y, -f2.z);
         agl->glColor4f(f3.r, f3.g, f3.b, 1.0f); agl->glVertex3f(f3.x, f3.y, -f3.z);
         agl->glEnd();
-        agl->glBegin(GL_TRIANGLES);
-        agl->glColor4f(c0.r, c0.g, c0.b, 1.0f); agl->glVertex3f(c0.x, c0.y, -c0.z);
-        agl->glColor4f(c1.r, c1.g, c1.b, 1.0f); agl->glVertex3f(c1.x, c1.y, -c1.z);
-        agl->glColor4f(c2.r, c2.g, c2.b, 1.0f); agl->glVertex3f(c2.x, c2.y, -c2.z);
-        agl->glEnd();
-        agl->glDisable(GL_CULL_FACE);
         if (build_kat) {
             st.z_test = true; st.z_write = true;
             kat_draw_tri(&s0, &s1, &s2, &st);
@@ -1085,14 +1161,18 @@ static Boolean run_gl_suite(TbLog *log, WindowPtr win, unsigned *passed, unsigne
         ok = cmp_hw_kat.passed && cmp_sw_kat.passed && cmp_hw_sw.passed;
 
         snprintf(detail, sizeof detail,
-                 "%s hw_kat=%lu/%lu sw_kat=%lu/%lu hw_sw=%lu/%lu blk=(%lu,%lu):%lu",
+                 "%s hw_kat=%lu/%lu sw_kat=%lu/%lu hw_sw=%lu/%lu blk=(%lu,%lu):%lu p0=(%lu,%lu):%u,%u,%u/%u,%u,%u",
                  kGlTags[si],
                  (unsigned long)cmp_hw_kat.bad_pixels, (unsigned long)cmp_hw_kat.max_diff,
                  (unsigned long)cmp_sw_kat.bad_pixels, (unsigned long)cmp_sw_kat.max_diff,
                  (unsigned long)cmp_hw_sw.bad_pixels, (unsigned long)cmp_hw_sw.max_diff,
                  (unsigned long)cmp_hw_sw.worst_block_x,
                  (unsigned long)cmp_hw_sw.worst_block_y,
-                 (unsigned long)cmp_hw_sw.worst_block_bad);
+                 (unsigned long)cmp_hw_sw.worst_block_bad,
+                 (unsigned long)cmp_hw_kat.first_bad_x,
+                 (unsigned long)cmp_hw_kat.first_bad_y,
+                 (unsigned)cmp_hw_kat.first_got[0], (unsigned)cmp_hw_kat.first_got[1], (unsigned)cmp_hw_kat.first_got[2],
+                 (unsigned)cmp_hw_kat.first_ref[0], (unsigned)cmp_hw_kat.first_ref[1], (unsigned)cmp_hw_kat.first_ref[2]);
         (void)tb_journal_commit(log, pos, ok ? "PASS" : "FAIL", detail);
         if (ok) ++(*passed);
         else ++(*failed);

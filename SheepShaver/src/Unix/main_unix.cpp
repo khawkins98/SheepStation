@@ -13365,14 +13365,13 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	const bool z_format_valid = !z_active ||
 	    AtiRage128DecodeZState(z_sten_cntl, &z_func, NULL, &z_bytes, &z_mask);
 	const bool z_bounds_valid = !z_active || (z_format_valid &&
-	    AtiRage128ZSurfaceFits(z_offset, z_pitch_pixels, z_bytes, z_tiled,
-	                           render_width, render_height,
-	                           PCI_ATI_DISPLAY_APER_SIZE));
+	    AtiRage128ZSurfaceFitsScissor(z_offset, z_pitch_pixels, z_bytes, z_tiled,
+	                                  sc_left, sc_top, sc_right, sc_bottom,
+	                                  PCI_ATI_DISPLAY_APER_SIZE));
 	/* Admit Rage 128 16/24/32-bit Z (linear and tiled) with stencil disabled.
 	 * Reject reserved Z_PIX_WIDTH==3, stencil/unknown bits, and OOB Z before
 	 * any color or depth write. */
-	if (z_active && (!z_format_valid || z_pitch_pixels < render_width ||
-	                 !z_bounds_valid))
+	if (z_active && (!z_format_valid || !z_bounds_valid))
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_Z_STATE, reject_tuple,
 		                            z_pitch_pixels, z_func, z_active, z_tiled);
 
@@ -13433,20 +13432,13 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	const bool texture_descriptor_bad = texture_requested &&
 	    !texture_descriptor_valid;
 	const bool texture_address_bad = tex_enabled &&
-	    (tex_clamp_s != 0u || tex_clamp_t != 0u ||
-	     tex_cylindrical_s || tex_cylindrical_t);
+	    !AtiRage128TexAddressModeSupported(prim_tex_cntl);
 	const bool texture_nearest_largest = tex_enabled &&
 		tex_min_filter == 0u && tex_mag_filter == 0u;
-	const bool texture_trilinear = tex_enabled &&
-		tex_min_filter == 5u && tex_mag_filter == 5u;
-	// Ps uses exact 0/0 for nearest sampling from the largest physical mip and
-	// exact 5/5 for the established trilinear path. Do not infer semantics for
-	// the remaining encodings: rejecting them keeps unsupported filtering visible.
 	const bool texture_filter_bad = tex_enabled &&
-		!texture_nearest_largest && !texture_trilinear;
+		AtiRage128TexFilterDecode(prim_tex_cntl) < 0;
 	const bool texture_combine_bad = tex_enabled &&
-	    prim_tex_combine != 0x0418d040u &&
-	    prim_tex_combine != 0x0418d043u;
+	    !AtiRage128CombineSupported(prim_tex_combine);
 	const unsigned texture_bad_count =
 	    (texture_descriptor_bad ? 1u : 0u) +
 	    (texture_address_bad ? 1u : 0u) +
@@ -14373,6 +14365,15 @@ static void ati_pm4_host_record_fallback(
 	    fallback_reason != ATI_PM4_HOST_FALLBACK_NONE)
 		ati_pm4_host_fallback_reasons[fallback_reason].fetch_add(
 		    1u, std::memory_order_relaxed);
+	if (fallback_reason == ATI_PM4_HOST_FALLBACK_SETUP) {
+		static std::atomic<uint32_t> setup_logs{0u};
+		const uint32_t n = setup_logs.fetch_add(1u, std::memory_order_relaxed);
+		if (n < 4u)
+			fprintf(stderr,
+			        "[ATI-SETUP-FALLBACK] n=%u valid=%u fpu_setup=%08x\n",
+			        n + 1u, request.fpu_setup_valid ? 1u : 0u,
+			        request.fpu_setup);
+	}
 	if (fallback_reason == ATI_PM4_HOST_FALLBACK_STATE) {
 		const uint32_t state_mask = AtiPM4HostUnsupportedStateMask(&request);
 		if (state_mask < ATI_PM4_HOST_STATE_COMBINATIONS && state_mask != 0u)
@@ -15306,7 +15307,8 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 		    (compare_min_filter == 0u && compare_mag_filter == 0u) ||
 		    (compare_min_filter == 1u && compare_mag_filter == 1u) ||
 		    (compare_min_filter == 2u && compare_mag_filter == 2u) ||
-		    (compare_min_filter == 5u && compare_mag_filter == 5u);
+		    (compare_min_filter == 5u &&
+		     (compare_mag_filter == 5u || compare_mag_filter == 1u));
 		const uint64_t compare_filter_completed = compare_min_filter == 5u
 		    ? ati_pm4_host_compare_trilinear.load(std::memory_order_relaxed)
 		    : ati_pm4_host_compare_nearest.load(std::memory_order_relaxed);

@@ -1451,6 +1451,51 @@ int main(void)
 		      ATI_PM4_HOST_RENDER_HANDLED);
 		CHECK(memcmp(mvram, before_vram, sizeof(mvram)) == 0 &&
 		      memcmp(cvram, before_vram, sizeof(cvram)) == 0);
+
+		/* 6. Canonical shared-edge parity (no diagonal pixel gaps under Metal math),
+		 *    GL_DECAL + filter 5/1, and GL FPU_SETUP 0x4159/0x415f. */
+		uint32_t diag_quad[42] = {};
+		auto word_f = [](uint32_t bits) -> float {
+			float v;
+			memcpy(&v, &bits, sizeof(v));
+			return v;
+		};
+		const float da = word_f(0x40c80a8du); /* 6.251288 */
+		const float db = word_f(0x426afea1u); /* 58.748661 */
+		const float qx[6] = {da, db, db, da, db, da};
+		const float qy[6] = {da, da, db, da, db, db};
+		for (unsigned vi = 0u; vi < 6u; ++vi) {
+			diag_quad[vi * 7u + 0u] = float_word(qx[vi]);
+			diag_quad[vi * 7u + 1u] = float_word(qy[vi]);
+			diag_quad[vi * 7u + 2u] = float_word(0.4f);
+			diag_quad[vi * 7u + 3u] = float_word(1.0f);
+			diag_quad[vi * 7u + 4u] = 0xff33d91au;
+			diag_quad[vi * 7u + 5u] = float_word(qx[vi] > 20.0f ? 1.0f : 0.0f);
+			diag_quad[vi * 7u + 6u] = float_word(qy[vi] > 20.0f ? 1.0f : 0.0f);
+		}
+		init_vram();
+		pctx[ATI_RAGE128_CTX_TEX_CNTL] = ATI_RAGE128_TEX_CNTL_TEXTURE_EN | 0x13u;
+		m_tex_offsets[1] = t_off;
+		m_tex_offsets[2] = t_off;
+		mreq.tex_offset_valid = 0x7u;
+		mreq.tex_size_pitch = (0u << 12u) | (2u << 8u) | (2u << 4u) | 2u;
+		mreq.vertex_words = diag_quad;
+		mreq.vertex_word_count = 42u;
+		mreq.fpu_setup = 0x0000415fu;
+		mreq.prim_tex_cntl = (6u << 16u) | (5u << 1u) | (1u << 4u); /* ARGB8888 + min=5, mag=1 */
+		mreq.prim_tex_combine = ATI_RAGE128_COMBINE_GL_DECAL;
+		mreq.vram = mvram;
+		AtiPM4HostRenderRequest dcreq = mreq;
+		dcreq.vram = cvram;
+		CHECK(AtiPM4HostRender(ATI_PM4_HOST_BACKEND_METAL, &mreq, &mr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(AtiPM4HostRenderCpuOracle(&dcreq, &cr) ==
+		      ATI_PM4_HOST_RENDER_HANDLED);
+		CHECK(memcmp(mvram, cvram, sizeof(mvram)) == 0);
+		for (uint32_t k = 7u; k < pw; ++k) {
+			const size_t diag_off = (k * pw + k) * 4u;
+			CHECK(memcmp(mvram + diag_off, before_vram + diag_off, 4u) != 0);
+		}
 	}
 
 	/* Production shutdown invokes these same owners. Repeating it after all host

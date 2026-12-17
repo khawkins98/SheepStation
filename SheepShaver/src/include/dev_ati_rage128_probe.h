@@ -59,6 +59,7 @@
 #define ATI_RAGE128_COMBINE_MODULATE 0x0418d043u
 #define ATI_RAGE128_COMBINE_REPLACE 0x0400d040u
 #define ATI_RAGE128_COMBINE_DECAL 0x0000d404u
+#define ATI_RAGE128_COMBINE_GL_DECAL 0x04189049u
 #define ATI_RAGE128_COMBINE_BLEND_CONST 0x0418c105u
 #define ATI_RAGE128_COMBINE_MODULATE_CONST 0x0418d143u
 #define ATI_RAGE128_COMBINE_MODULATE_CONST_ALL 0x1418d143u
@@ -728,15 +729,18 @@ static inline bool AtiRage128Scale3DStateSupported(uint32_t scale_3d_cntl)
 
 static inline bool AtiRage128FpuSetupStateSupported(uint32_t fpu_setup)
 {
-	/* Explicitly validated subset of PM4_VC_FPU_SETUP: 3D mode + 8-bit subpixel
-	 * must stay active, front/back polygon modes allow only solid (2) or cull (0),
-	 * color allows flat (v0/v1/v2) or Gouraud (3), and alpha allows flat or
-	 * Gouraud. Every wireframe/point/AA/specular/reserved bit fails closed. */
-	return (fpu_setup & ~ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD) == 0u &&
-	       (fpu_setup & (ATI_RAGE128_FPU_SETUP_3D_EN |
-	                     ATI_RAGE128_FPU_SETUP_SUBPIX_8)) ==
-	           (ATI_RAGE128_FPU_SETUP_3D_EN |
-	            ATI_RAGE128_FPU_SETUP_SUBPIX_8);
+	/* Explicitly validated subset of PM4_VC_FPU_SETUP: 3D mode (bit 1 or bit 0
+	 * round/flat enable, refusing 0x0) + 8-bit subpixel must stay active,
+	 * front/back polygon modes allow only solid (2) or cull (0), color allows
+	 * flat (v0/v1/v2) or Gouraud (3), and alpha allows flat or Gouraud.
+	 * Measured from ATY,Rage128Ps OpenGLLibrary: 0x0000415f (Gouraud + bit 0)
+	 * and 0x00004159 (flat v2 + bit 0). Wireframe/point/AA/specular/reserved
+	 * bits continue to fail closed. */
+	return (fpu_setup & ~(ATI_RAGE128_PM4_VC_FPU_SETUP_BOTH_GOURAUD |
+	                      0x00000001u)) == 0u &&
+	       (fpu_setup & (ATI_RAGE128_FPU_SETUP_3D_EN | 0x00000001u)) != 0u &&
+	       (fpu_setup & ATI_RAGE128_FPU_SETUP_SUBPIX_8) ==
+	           ATI_RAGE128_FPU_SETUP_SUBPIX_8;
 }
 
 static inline bool AtiRage128TriangleCulled(uint32_t fpu_setup, float area)
@@ -754,6 +758,7 @@ static inline bool AtiRage128CombineSupported(uint32_t combine)
 	       combine == ATI_RAGE128_COMBINE_MODULATE ||
 	       combine == ATI_RAGE128_COMBINE_REPLACE ||
 	       combine == ATI_RAGE128_COMBINE_DECAL ||
+	       combine == ATI_RAGE128_COMBINE_GL_DECAL ||
 	       combine == ATI_RAGE128_COMBINE_BLEND_CONST ||
 	       combine == ATI_RAGE128_COMBINE_MODULATE_CONST ||
 	       combine == ATI_RAGE128_COMBINE_MODULATE_CONST_ALL;
@@ -768,7 +773,8 @@ static inline bool AtiRage128CombineIgnoresConstantColor(uint32_t combine)
 	       combine == ATI_RAGE128_COMBINE_PS_REPLACE_RGB_MOD_A ||
 	       combine == ATI_RAGE128_COMBINE_MODULATE ||
 	       combine == ATI_RAGE128_COMBINE_REPLACE ||
-	       combine == ATI_RAGE128_COMBINE_DECAL;
+	       combine == ATI_RAGE128_COMBINE_DECAL ||
+	       combine == ATI_RAGE128_COMBINE_GL_DECAL;
 }
 
 static inline bool AtiRage128CombineUsesConstantColor(uint32_t combine)
@@ -824,7 +830,8 @@ static inline int AtiRage128TexFilterDecode(uint32_t prim_tex_cntl)
 	if ((min_filter == 1u && mag_filter == 1u) ||
 	    (min_filter == 2u && mag_filter == 2u))
 		return 1;
-	if (min_filter == 5u && mag_filter == 5u)
+	if ((min_filter == 5u && mag_filter == 5u) ||
+	    (min_filter == 5u && mag_filter == 1u))
 		return 2;
 	return -1;
 }
@@ -1081,6 +1088,43 @@ static inline bool AtiRage128ZSurfaceFits(uint32_t z_offset,
 	       z_bytes <= vram_size - z_offset - max_z_rel;
 }
 
+static inline bool AtiRage128ZSurfaceFitsScissor(uint32_t z_offset,
+                                                 uint32_t z_pitch_pixels,
+                                                 uint32_t z_bytes, bool z_tiled,
+                                                 uint32_t sc_left,
+                                                 uint32_t sc_top,
+                                                 uint32_t sc_right,
+                                                 uint32_t sc_bottom,
+                                                 uint64_t vram_size)
+{
+	if (sc_left > sc_right || sc_top > sc_bottom)
+		return false;
+	const uint32_t render_width = sc_right + 1u;
+	const uint32_t render_height = sc_bottom + 1u;
+	if (z_pitch_pixels >= render_width)
+		return AtiRage128ZSurfaceFits(z_offset, z_pitch_pixels, z_bytes,
+		    z_tiled, render_width, render_height, vram_size);
+	/* ATI 3DRage QD3D Rave Engine allocates a window-sized linear Z buffer
+	 * (z_pitch_pixels == scissor_width) and biases Z_OFFSET down by
+	 * (sc_top * z_pitch_pixels + sc_left) * z_bytes so screen-space addresses
+	 * inside the scissor land inside the allocation. Keep tiled/origin-0
+	 * bounds strict above; admit linear window-relative Z only when both the
+	 * first and last scissor pixels fit cleanly in VRAM. */
+	const uint32_t scissor_width = sc_right - sc_left + 1u;
+	if (z_tiled || (z_bytes != 2u && z_bytes != 4u) ||
+	    z_pitch_pixels < scissor_width ||
+	    z_pitch_pixels > UINT32_MAX / z_bytes ||
+	    (uint64_t)z_offset > vram_size)
+		return false;
+	const uint64_t min_rel = AtiRage128ZByteOffset(
+	    z_pitch_pixels, z_bytes, false, sc_left, sc_top);
+	const uint64_t max_rel = AtiRage128ZByteOffset(
+	    z_pitch_pixels, z_bytes, false, sc_right, sc_bottom);
+	if (min_rel > vram_size - z_offset || max_rel > vram_size - z_offset)
+		return false;
+	return max_rel + z_bytes <= vram_size - z_offset;
+}
+
 static inline uint32_t AtiRage128QuantizeZ(float z, uint32_t z_mask)
 {
 	if (z <= 0.0f)
@@ -1138,9 +1182,12 @@ static inline bool AtiRage128CombineTextureWithConstant(
 		*result = texture;
 		return true;
 	}
-	if (combine == ATI_RAGE128_COMBINE_DECAL) {
+	if (combine == ATI_RAGE128_COMBINE_DECAL ||
+	    combine == ATI_RAGE128_COMBINE_GL_DECAL) {
 		const uint32_t at = (texture >> 24u) & 0xffu;
-		uint32_t out = fragment & 0xff000000u;
+		uint32_t out = combine == ATI_RAGE128_COMBINE_GL_DECAL
+		    ? ((((at * ((fragment >> 24u) & 0xffu)) + 127u) / 255u) << 24u)
+		    : (fragment & 0xff000000u);
 		for (uint32_t shift = 0u; shift < 24u; shift += 8u) {
 			const uint32_t fc = (fragment >> shift) & 0xffu;
 			const uint32_t tc = (texture >> shift) & 0xffu;

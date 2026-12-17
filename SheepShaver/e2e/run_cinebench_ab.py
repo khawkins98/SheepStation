@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import json
 import os
 import re
@@ -35,8 +34,9 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from sheeplib.dumps import dumps_root  # noqa: E402
-from sse2e import fast_path  # noqa: E402
+from sse2e import fast_path, ocr  # noqa: E402
 from sse2e import vnc as vnc_mod  # noqa: E402
+from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402
 from sse2e.vnc import Vnc  # noqa: E402
 
 SLOT_BOOT = REPO_ROOT / "SheepShaver" / "tools" / "ss-slot-boot.sh"
@@ -155,13 +155,13 @@ def ocr_text(img_path: Path, crop: tuple[int, int, int, int] | None = None, psm:
         if crop:
             im = im.crop(crop)
         im = im.resize((im.width * 2, im.height * 2), Image.Resampling.NEAREST)
-        buf = io.BytesIO()
-        im.save(buf, format="PNG")
-    out = subprocess.run(
-        ["tesseract", "stdin", "stdout", "--psm", str(psm), "-l", "eng"],
-        input=buf.getvalue(), capture_output=True,
-    )
-    return out.stdout.decode("utf-8", errors="replace").strip()
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+            tmp_path = Path(tf.name)
+        try:
+            im.save(tmp_path, format="PNG")
+            return ocr.read(tmp_path, psm=psm).strip()
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
 
 def is_menubar_candidate(im: Image.Image) -> bool:
@@ -285,12 +285,11 @@ def run_one(
         shutil.rmtree(run_dir)
     run_dir.mkdir(parents=True)
     label = f"cb-ab-r{run_idx}-{arm_name}-{uuid.uuid4().hex[:6]}"
-    cmd = [
+    cmd = mark_test_boot([
         str(SLOT_BOOT),
         "--profile", "newworld-native-product-v0228",
         "--binary", str(binary),
         "--clone-ata",
-        "--test-boot",
         "--timeout", "600",
         "--label", label,
         "--env", "NS_M18_GUEST_VM_OFF=0",
@@ -299,7 +298,7 @@ def run_one(
         "--env", f"NS_M18_ATAPI_IMAGE={cd_img}",
         "--env", "NS_SDL_HIDE_WINDOW=1",
         "--env", f"NS_UI_AUTH={ui_auth}",
-    ]
+    ])
     wrap_log = (run_dir / "wrap.log").open("w")
     proc = subprocess.Popen(cmd, stdout=wrap_log, stderr=subprocess.STDOUT)
     vnc = None
@@ -573,33 +572,37 @@ def main() -> int:
 
     ref_crop = None
     ref_sha = None
-    for idx, (arm_name, binary, ui_auth) in enumerate(schedule, 1):
-        res = run_one(
-            args.out, idx, arm_name, binary, ui_auth,
-            args.disk, cd_img, args.max_load5, args.wait_load5,
-        )
-        digest, max_diff, crop = castle_digest_and_diff(Path(res["done_png"]), ref_crop)
-        if ref_crop is None:
-            ref_crop = crop
-            ref_sha = digest
-            max_diff = 0
-        else:
-            crop.close()
-        res["castle_crop_sha256"] = digest
-        res["castle_crop_max_abs_diff"] = max_diff
-        res["castle_crop_matches_ref"] = (digest == ref_sha and max_diff == 0)
-        results["runs"].append(res)
-        (args.out / "summary.partial.json").write_text(json.dumps(results, indent=2) + "\n")
+    try:
+        for idx, (arm_name, binary, ui_auth) in enumerate(schedule, 1):
+            res = run_one(
+                args.out, idx, arm_name, binary, ui_auth,
+                args.disk, cd_img, args.max_load5, args.wait_load5,
+            )
+            digest, max_diff, crop = castle_digest_and_diff(Path(res["done_png"]), ref_crop)
+            if ref_crop is None:
+                ref_crop = crop
+                ref_sha = digest
+                max_diff = 0
+            else:
+                crop.close()
+            res["castle_crop_sha256"] = digest
+            res["castle_crop_max_abs_diff"] = max_diff
+            res["castle_crop_matches_ref"] = (digest == ref_sha and max_diff == 0)
+            results["runs"].append(res)
+            (args.out / "summary.partial.json").write_text(json.dumps(results, indent=2) + "\n")
 
-    if ref_crop is not None:
-        ref_crop.close()
-
-    results["arm_summary"] = summarize_arms(results["runs"])
-    (args.out / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
-    print("\n=== CINEBENCH 2003 QUIET A/B SUMMARY ===", flush=True)
-    print(json.dumps(results["arm_summary"], indent=2), flush=True)
-    vnc_mod.shutdown()
-    return 0
+        results["arm_summary"] = summarize_arms(results["runs"])
+        (args.out / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
+        print("\n=== CINEBENCH 2003 QUIET A/B SUMMARY ===", flush=True)
+        print(json.dumps(results["arm_summary"], indent=2), flush=True)
+        return 0
+    except ocr.OcrUnmeasured as exc:
+        print(f"INCONCLUSIVE: {exc}", flush=True)
+        return 4
+    finally:
+        if ref_crop is not None:
+            ref_crop.close()
+        vnc_mod.shutdown()
 
 
 if __name__ == "__main__":

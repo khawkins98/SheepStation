@@ -12838,6 +12838,70 @@ CHECK(strstr(ring_stats,
 		      pf.reason[ATI_RAGE128_PRIM_FLUSH_LAUNCH_EXIT] == 1u);
 	}
 
+	{
+		/* 5. Wave 2B witness-proven Rage 128 Pro capabilities:
+		 *    - Biased window-sized Z surface (AtiRage128ZSurfaceFitsScissor)
+		 *    - GL 0x4159/0x415f FPU setup, GL_DECAL combine, and filter 5/1
+		 *    - 0x9a explicit-clip with partial r2d_sc_valid=0xa
+		 *    - 0x94 general32_upload with words=266 (swap=0 LE texel store) */
+		const uint32_t z_base = 0x003ee000u;
+		const uint32_t z_biased = z_base - (44u * 64u + 32u) * 2u;
+		CHECK(AtiRage128ZSurfaceFitsScissor(
+		    z_biased, 64u, 2u, false, 32u, 44u, 95u, 107u, 32u * 1024u * 1024u));
+		CHECK(!AtiRage128ZSurfaceFitsScissor(
+		    0xffffff00u, 64u, 2u, false, 32u, 44u, 95u, 107u, 32u * 1024u * 1024u));
+		CHECK(!AtiRage128ZSurfaceFitsScissor(
+		    z_biased, 64u, 2u, true, 32u, 44u, 95u, 107u, 32u * 1024u * 1024u));
+		CHECK(!AtiRage128ZSurfaceFitsScissor(
+		    z_base, 32u, 2u, false, 32u, 44u, 95u, 107u, 32u * 1024u * 1024u));
+		CHECK(AtiRage128FpuSetupStateSupported(0x00004159u));
+		CHECK(AtiRage128FpuSetupStateSupported(0x0000415fu));
+		CHECK(!AtiRage128FpuSetupStateSupported(0x0000415cu));
+		CHECK(AtiRage128CombineSupported(ATI_RAGE128_COMBINE_GL_DECAL));
+		CHECK(AtiRage128TexFilterDecode((5u << 1u) | (1u << 4u)) == 2);
+
+		static AtiRage128ProbeDevice dev = {};
+		static MockGuestMemory mem;
+		raster_device(&dev, &mem, true);
+		/* Write only SC_BOTTOM_RIGHT (0x1648/0x164c -> r2d_sc_valid=0xa) and
+		 * launch 0x9a explicit-dst + explicit-clip (flags=0xa) over (2,2)->(6x4). */
+		uint32_t p9a[] = {
+			0x000005b3u, 0xffffffffu, /* DP_WRITE_MSK */
+			0x000005bcu, 0x00100010u, /* SC_BOTTOM_RIGHT -> valid=0xa */
+			0xc0069a00u, 0x12f036dau,
+			((640u / 8u) << 21u) | (0x8000u / 32u),
+			0x00000000u, 0x00100010u, 0x00123456u,
+			(2u << 16u) | 2u, (6u << 16u) | 4u
+		};
+		g2d_launch(&dev, &mem, p9a, (uint32_t)(sizeof(p9a) / sizeof(p9a[0])));
+		CHECK(dev.r2d_sc_valid == 0xau && dev.pm4_2d_paint_multi_accepted == 1u);
+		const uint8_t *px22 = raster_vram + 0x8000u + (2u * 640u + 2u) * 4u;
+		CHECK(px22[0] == 0x00u && px22[1] == 0x12u && px22[2] == 0x34u && px22[3] == 0x56u);
+
+		/* 0x94 general32_upload with words=266 (16x16 @ 32bpp): verifies swap=0 LE store */
+		raster_device(&dev, &mem, true);
+		AtiRage128ProbeSetSplitHostdataExecution(&dev, true);
+		AtiRage128ProbeSetGeneralHostdataExecution(&dev, true);
+		uint32_t p94[2 + 266];
+		memset(p94, 0, sizeof(p94));
+		p94[0] = 0x000005b1u;
+		p94[1] = ATI_RAGE128_HOST_BIG_ENDIAN_EN;
+		p94[2 + 0] = (264u << 16u) | 0xc0009400u;
+		p94[2 + 1] = 0x53cc36fau;
+		p94[2 + 2] = ((16u / 8u) << 21u) | (0x00040000u / 32u);
+		p94[2 + 4] = 0x08000800u;
+		p94[2 + 8] = (16u << 16u) | 16u;
+		p94[2 + 9] = 256u;
+		for (unsigned k = 0u; k < 256u; ++k)
+			p94[2 + 10u + k] = 0x78285ad2u;
+		g2d_launch(&dev, &mem, p94, 2u + 266u);
+		CHECK(dev.pm4_2d_hostdata_accepted == 1u &&
+		      raster_vram[0x00040000u + 0u] == 0x78u &&
+		      raster_vram[0x00040000u + 1u] == 0x28u &&
+		      raster_vram[0x00040000u + 2u] == 0x5au &&
+		      raster_vram[0x00040000u + 3u] == 0xd2u);
+	}
+
 	printf("test_dev_ati_rage128_probe: %d checks passed\n", n_pass);
 	return 0;
 }

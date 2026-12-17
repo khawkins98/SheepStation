@@ -40,10 +40,11 @@ if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
 import test_testbench_io as tb_io  # noqa: E402
-from sse2e import finder as finder_mod  # noqa: E402
+from sse2e import fast_path, finder as finder_mod  # noqa: E402
 from sse2e import guards, native_nvram  # noqa: E402
 from sse2e.disk import copy_pristine  # noqa: E402
 from sse2e.driver import UiDriver  # noqa: E402
+from sse2e.harness_boot import TEST_BOOT_ARG, mark_test_boot  # noqa: E402
 from sse2e.session import FilePollSnapshotTransport, LeaseBoundClient  # noqa: E402
 from sse2e.vnc import Vnc  # noqa: E402
 from run_ati_video import (  # noqa: E402
@@ -108,6 +109,8 @@ def build_testout_disk(work: Path, app_bin: Path) -> Path:
     )
     if fmt.returncode != 0:
         raise RuntimeError(f"hformat failed: {fmt.stdout}{fmt.stderr}")
+    with bare.open("r+b") as fh:
+        fh.write(b"LK")
 
     hfs_home = work / "hfs-home"
     hfs_home.mkdir()
@@ -203,6 +206,8 @@ def main() -> int:
         return 4
 
     artifacts = Path(tempfile.mkdtemp(prefix="ati-pixel-witness-")).resolve()
+    ui_dir = artifacts / "ui-dump"
+    ui_dir.mkdir(parents=True, exist_ok=True)
     media = private_system_copy(args.system, artifacts)
     try:
         exchange_disk = build_testout_disk(artifacts, args.app_bin)
@@ -215,7 +220,11 @@ def main() -> int:
     env_vars = [
         "NS_M18_RAGE128PS_TOPOLOGY_EXPAND=1",
         f"NS_M18_RAGE128PS_3D_DEFER={args.defer}",
+        "NS_M18_DISK_CLASSIC=1",
+        f"NS_M18_DISK_CLASSIC_IMAGE={exchange_disk}",
+        "NS_M18_DISK_CLASSIC_DELAY=2",
         "NS_UI_AUTH=1",
+        f"NS_UI_DUMP_DIR={ui_dir}",
         "NS_UI_FOREGROUND_SNAPSHOT=1",
     ]
     for item in native.env:
@@ -227,7 +236,6 @@ def main() -> int:
         str(SHEEP), "boot",
         "--profile", args.profile,
         "--system", str(media),
-        "--exchange", str(exchange_disk),
         "--label", label,
         "--timeout", str(SLOT_TIMEOUT),
     ]
@@ -236,6 +244,7 @@ def main() -> int:
     cmd += ["--", "--testbench", "--testbench-nonce", nonce]
     if native.trailing:
         cmd += ["--", *native.trailing]
+    cmd = mark_test_boot(cmd)
 
     print(f"launching: {' '.join(cmd)}", flush=True)
     print(f"retained witness artifacts: {artifacts}", flush=True)
@@ -278,13 +287,13 @@ def main() -> int:
         if not wait_for_desktop(guard, BOOT_TIMEOUT):
             failures.append(f"no Finder desktop within {BOOT_TIMEOUT:.0f}s")
         else:
-            time.sleep(5.0)
+            time.sleep(15.0)
             vnc = LeaseBoundClient(guard, Vnc(port=port))
             driver = UiDriver(
                 session=guard,
                 vnc=vnc,
-                snapshot_transport=FilePollSnapshotTransport(run_dir),
-                dump_dir=run_dir,
+                snapshot_transport=FilePollSnapshotTransport(ui_dir),
+                dump_dir=ui_dir,
                 artifacts_dir=artifacts,
                 guard_pipeline=guards.GuardPipeline(
                     [guards.DSErrGuard(), guards.DiskRepairGuard()]
@@ -293,6 +302,24 @@ def main() -> int:
                 sleep=time.sleep,
             )
             try:
+                mount_deadline = time.monotonic() + 30.0
+                while time.monotonic() < mount_deadline:
+                    log_now = guard.read_text(run_dir / "boot.log", require_live=False)
+                    if "[DISK-CLASSIC] MOUNTED " in log_now:
+                        break
+                    time.sleep(0.5)
+                snap0 = driver.snapshot(timeout=10.0)
+                if finder_mod.is_control_strip_owner(snap0) or not finder_mod.is_finder_owner(snap0):
+                    driver.click(80, 80, settle=0.5)
+                driver.wait_for(
+                    lambda s: (
+                        finder_mod.is_finder_owner(s)
+                        and not finder_mod.is_control_strip_owner(s)
+                        and finder_mod.effective_front_window(s) is not None
+                    ),
+                    step="finder_ready_before_launch",
+                    timeout=30.0,
+                )
                 finder_mod.open_app(
                     driver,
                     "RaveGlWitness",
@@ -300,12 +327,25 @@ def main() -> int:
                     window_title="RaveGlWitness",
                     timeout=60.0,
                 )
+            except LifecycleLeaseExited:
+                # App completed and terminated SheepShaver via tb_report_auto before snapshot
+                pass
             except Exception as exc:
                 # App may complete and terminate SheepShaver via tb_report_auto before snapshot
                 if proc.poll() is None:
                     failures.append(f"failed to launch RaveGlWitness: {exc}")
 
-        rc = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+        if failures and proc.poll() is None:
+            try:
+                guard.action(
+                    lambda: os.kill(guard.identity.emulator_pid, signal.SIGTERM),
+                    allow_clean_exit=True,
+                )
+                rc = proc.wait(timeout=15)
+            except Exception:
+                rc = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+        else:
+            rc = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
         text = guard.read_text(run_dir / "boot.log", require_live=False)
         (artifacts / "boot.log").write_text(text)
     except LifecycleLeaseExited as exc:
@@ -340,6 +380,8 @@ def main() -> int:
         relay_log.close()
 
     tb_pat = re.compile(rf"^\[TESTBENCH\] rc=0 nonce={re.escape(nonce)}$", re.MULTILINE)
+    if text:
+        fast_path.receipts(text, runner="ati-pixel-witness")
     if rc != 0:
         failures.append(f"boot wrapper exited {rc} (expected 0 on authenticated testbench pass)")
     if not tb_pat.search(text):

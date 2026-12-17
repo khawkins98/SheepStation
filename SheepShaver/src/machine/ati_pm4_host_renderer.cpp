@@ -459,6 +459,14 @@ static inline uint32_t cpu_channel(uint32_t color, uint32_t shift)
 	return (color >> shift) & 255u;
 }
 
+static inline float cpu_canonical_edge(float ax, float ay, float bx, float by,
+                                       float sx, float sy)
+{
+	if (ay < by || (ay == by && ax <= bx))
+		return (bx - ax) * (sy - ay) - (by - ay) * (sx - ax);
+	return -((ax - bx) * (sy - by) - (ay - by) * (sx - bx));
+}
+
 static inline uint32_t cpu_combine_texture(uint32_t combine, uint32_t texture,
                                            uint32_t fragment_color,
                                            uint32_t constant_color)
@@ -803,11 +811,18 @@ static bool cpu_preflight_resource_ranges(
 	preflight->z_offset = request->context[ATI_RAGE128_CTX_Z_OFFSET];
 	preflight->z_pitch_pixels = (z_pitch_reg & 0xffffu) * 8u;
 	preflight->z_tiled = (z_pitch_reg & 0x00010000u) != 0u;
+	const uint32_t sc_tl = request->context[ATI_RAGE128_CTX_SC_TOP_LEFT];
+	const uint32_t sc_br = request->context[ATI_RAGE128_CTX_SC_BOTTOM_RIGHT];
+	const uint32_t z_sc_left = sc_tl & 0x3fffu;
+	const uint32_t z_sc_top = (sc_tl >> 16u) & 0x3fffu;
+	const uint32_t z_sc_right = sc_br & 0x3fffu;
+	const uint32_t z_sc_bottom = (sc_br >> 16u) & 0x3fffu;
 	if ((!preflight->z_test_enabled && !preflight->z_write_enabled) ||
 	    !AtiRage128DecodeZState(z_sten_cntl, &preflight->z_func, NULL,
 	        &preflight->z_bytes, &preflight->z_mask) ||
-	    !AtiRage128ZSurfaceFits(preflight->z_offset, preflight->z_pitch_pixels,
-	        preflight->z_bytes, preflight->z_tiled, render_width, render_height,
+	    !AtiRage128ZSurfaceFitsScissor(preflight->z_offset,
+	        preflight->z_pitch_pixels, preflight->z_bytes, preflight->z_tiled,
+	        z_sc_left, z_sc_top, z_sc_right, z_sc_bottom,
 	        request->vram_size))
 		return false;
 
@@ -937,8 +952,12 @@ static AtiPM4HostFallbackReason cpu_preflight_render(
 	if (!request->fpu_setup_valid ||
 	    !AtiRage128FpuSetupStateSupported(request->fpu_setup))
 		return ATI_PM4_HOST_FALLBACK_SETUP;
+	const bool tex_requested_pre =
+	    (request->context[ATI_RAGE128_CTX_TEX_CNTL] &
+	     ATI_RAGE128_TEX_CNTL_TEXTURE_EN) != 0u;
 	if (!request->constant_color_valid ||
-	    (!AtiRage128CombineIgnoresConstantColor(request->prim_tex_combine) &&
+	    (tex_requested_pre &&
+	     !AtiRage128CombineIgnoresConstantColor(request->prim_tex_combine) &&
 	     !AtiRage128CombineSupported(request->prim_tex_combine)))
 		return ATI_PM4_HOST_FALLBACK_STATE;
 	if (!request->mc_src1_cntl_valid ||
@@ -1307,12 +1326,12 @@ static bool cpu_execute_draw(const AtiPM4HostRenderRequest *request,
 			const float sample_y = (float)py + 0.5f;
 			for (int32_t px = clipped_min_x; px <= clipped_max_x; ++px) {
 				const float sample_x = (float)px + 0.5f;
-				const float w0 = (x[2] - x[1]) * (sample_y - y[1]) -
-				                 (y[2] - y[1]) * (sample_x - x[1]);
-				const float w1 = (x[0] - x[2]) * (sample_y - y[2]) -
-				                 (y[0] - y[2]) * (sample_x - x[2]);
-				const float w2 = (x[1] - x[0]) * (sample_y - y[0]) -
-				                 (y[1] - y[0]) * (sample_x - x[0]);
+				const float w0 = cpu_canonical_edge(
+				    x[1], y[1], x[2], y[2], sample_x, sample_y);
+				const float w1 = cpu_canonical_edge(
+				    x[2], y[2], x[0], y[0], sample_x, sample_y);
+				const float w2 = cpu_canonical_edge(
+				    x[0], y[0], x[1], y[1], sample_x, sample_y);
 				if (!((w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) ||
 				      (w0 <= 0.0f && w1 <= 0.0f && w2 <= 0.0f)))
 					continue;

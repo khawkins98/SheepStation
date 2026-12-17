@@ -623,9 +623,11 @@ static uint combine_texture(uint combine, uint texture, uint fragment_color,
     }
     if (combine == 0x0400d040u)
         return texture;
-    if (combine == 0x0000d404u) {
+    if (combine == 0x0000d404u || combine == 0x04189049u) {
         const uint at = channel(texture, 24u);
-        uint out = fragment_color & 0xff000000u;
+        uint out = combine == 0x04189049u
+            ? (((at * channel(fragment_color, 24u) + 127u) / 255u) << 24u)
+            : (fragment_color & 0xff000000u);
         for (uint shift = 0u; shift < 24u; shift += 8u) {
             const uint fc = channel(fragment_color, shift);
             const uint tc = channel(texture, shift);
@@ -815,6 +817,14 @@ static uint apply_fog(uint color, uint fog_color, float fog_factor)
     return out;
 }
 
+static float canonical_edge(float ax, float ay, float bx, float by,
+                            float sx, float sy)
+{
+    if (ay < by || (ay == by && ax <= bx))
+        return (bx - ax) * (sy - ay) - (by - ay) * (sx - ax);
+    return -((ax - bx) * (sy - by) - (ay - by) * (sx - bx));
+}
+
 kernel void rage128_untextured_triangle(
     device uchar *surface [[buffer(0)]],
     constant TriangleParams &p [[buffer(1)]],
@@ -828,12 +838,9 @@ kernel void rage128_untextured_triangle(
     const int py = p.min_y + int(gid.y);
     const float sample_x = float(px) + 0.5f;
     const float sample_y = float(py) + 0.5f;
-    const float w0 = (p.x2 - p.x1) * (sample_y - p.y1) -
-                     (p.y2 - p.y1) * (sample_x - p.x1);
-    const float w1 = (p.x0 - p.x2) * (sample_y - p.y2) -
-                     (p.y0 - p.y2) * (sample_x - p.x2);
-    const float w2 = (p.x1 - p.x0) * (sample_y - p.y0) -
-                     (p.y1 - p.y0) * (sample_x - p.x0);
+    const float w0 = canonical_edge(p.x1, p.y1, p.x2, p.y2, sample_x, sample_y);
+    const float w1 = canonical_edge(p.x2, p.y2, p.x0, p.y0, sample_x, sample_y);
+    const float w2 = canonical_edge(p.x0, p.y0, p.x1, p.y1, sample_x, sample_y);
     if (!((w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) ||
           (w0 <= 0.0f && w1 <= 0.0f && w2 <= 0.0f)))
         return;
@@ -1333,11 +1340,18 @@ static bool preflight_resource_ranges(const AtiPM4HostRenderRequest *request,
 	preflight->z_offset = request->context[ATI_RAGE128_CTX_Z_OFFSET];
 	preflight->z_pitch_pixels = (z_pitch_reg & 0xffffu) * 8u;
 	preflight->z_tiled = (z_pitch_reg & 0x00010000u) != 0u;
+	const uint32_t sc_tl = request->context[ATI_RAGE128_CTX_SC_TOP_LEFT];
+	const uint32_t sc_br = request->context[ATI_RAGE128_CTX_SC_BOTTOM_RIGHT];
+	const uint32_t z_sc_left = sc_tl & 0x3fffu;
+	const uint32_t z_sc_top = (sc_tl >> 16u) & 0x3fffu;
+	const uint32_t z_sc_right = sc_br & 0x3fffu;
+	const uint32_t z_sc_bottom = (sc_br >> 16u) & 0x3fffu;
 	if ((!preflight->z_test_enabled && !preflight->z_write_enabled) ||
 	    !AtiRage128DecodeZState(z_sten_cntl, &preflight->z_func, NULL,
 	        &preflight->z_bytes, &preflight->z_mask) ||
-	    !AtiRage128ZSurfaceFits(preflight->z_offset, preflight->z_pitch_pixels,
-	        preflight->z_bytes, preflight->z_tiled, render_width, render_height,
+	    !AtiRage128ZSurfaceFitsScissor(preflight->z_offset,
+	        preflight->z_pitch_pixels, preflight->z_bytes, preflight->z_tiled,
+	        z_sc_left, z_sc_top, z_sc_right, z_sc_bottom,
 	        request->vram_size))
 		return false;
 
@@ -1486,8 +1500,13 @@ static AtiPM4HostFallbackReason preflight_render(
 	/* CONSTANT_COLOR_C is owned even though today's two exact combine words do
 	 * not select it. Requiring an author prevents a later constant-factor mode
 	 * from inheriting guessed reset state through an otherwise compatible batch. */
+	const uint32_t tex_cntl_pre =
+	    request->context[ATI_RAGE128_CTX_TEX_CNTL];
+	const bool tex_requested_pre =
+	    (tex_cntl_pre & ATI_RAGE128_TEX_CNTL_TEXTURE_EN) != 0u;
 	if (!request->constant_color_valid ||
-	    (!AtiRage128CombineIgnoresConstantColor(request->prim_tex_combine) &&
+	    (tex_requested_pre &&
+	     !AtiRage128CombineIgnoresConstantColor(request->prim_tex_combine) &&
 	     !AtiRage128CombineSupported(request->prim_tex_combine)))
 		return ATI_PM4_HOST_FALLBACK_STATE;
 	/* The current shader has one sampler. Preserve the documented second-stage
