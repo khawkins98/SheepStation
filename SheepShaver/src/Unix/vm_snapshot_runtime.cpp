@@ -617,6 +617,19 @@ static bool RestoreDevicesSection(const TlvSection &sec, uint64_t saved_guest_no
 		if (err) *err = "trailing bytes in kDevices";
 		return false;
 	}
+	if (g_host.sync_pci_shared_irq_levels) {
+		// Derive the wire-OR inputs from the restored device models so kDevices
+		// v1 stays wire-compatible while avoiding premature IRQ drops on falling
+		// edges after restore.
+		const bool ati_wires_shared =
+		    host_has_ati &&
+		    !(g_host.ati_agp_topology_on && *g_host.ati_agp_topology_on) &&
+		    g_host.ati_rage128_probe->irq_asserted;
+		const bool display_asserted =
+		    g_host.newworld_machine->display().irq_asserted || ati_wires_shared;
+		const bool usb_asserted = g_host.newworld_machine->usb_ohci().irq_asserted;
+		g_host.sync_pci_shared_irq_levels(display_asserted, usb_asserted);
+	}
 	return true;
 }
 
@@ -1804,6 +1817,8 @@ extern "C" bool ss_snapshot_complete_restore_on_cpu_thread(uint32_t *entry_pc_ou
 
 	if (!g_restore.loaded || !g_host_registered || !g_host.newworld_machine)
 		return fail_restore("restore runtime not initialized");
+
+	ss_snapshot_reset_glue_state();
 
 	if (g_host.clock_freeze_set)
 		g_host.clock_freeze_set(true);

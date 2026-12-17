@@ -63,6 +63,7 @@ struct SsSnapshotRuntimeHost {
 	bool (*vm_sleep_set)(bool sleeping, const char *reason, uint32_t timeout_ms);
 	bool (*start_post_restore_runtime)(void);
 	void (*rpc_exit_server)(void);
+	void (*sync_pci_shared_irq_levels)(bool display_asserted, bool usb_asserted);
 };
 
 extern "C" {
@@ -90,6 +91,7 @@ bool ss_snapshot_glue_apertures_load(const uint8_t *buf, size_t len);
  * live KDP before MMU/translation state is reloaded (nk_kdp_identity.h). */
 void ss_snapshot_glue_seed_nk_identity(const uint8_t *buf, size_t len);
 void ss_snapshot_seed_nk_identity(uint32_t live_kdp);
+void ss_snapshot_reset_glue_state(void);
 
 #ifdef __cplusplus
 }

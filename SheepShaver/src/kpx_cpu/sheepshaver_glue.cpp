@@ -1498,6 +1498,7 @@ static int g_ns_vm_page_coord_state = -1;
  * may lift it is unit 62's decision, not this seam's. */
 static bool g_ns_lowmem_zero_latched = false;
 static uint64_t g_ns_lowmem_zero_rewrites = 0;
+static bool g_ss_nk_identity_seeded = false;
 extern "C" void SheepResetNewWorldBootLatches(void)
 {
 	if (ns_edp_redirect_reset_stage6())
@@ -1530,6 +1531,7 @@ extern "C" void SheepResetNewWorldBootLatches(void)
 	 * the KDP identity) afresh; RAM size or geometry may differ, so the next
 	 * generation must establish its own identity rather than inherit this one. */
 	ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());
+	g_ss_nk_identity_seeded = false;
 	g_nw_ecb_republish_done = false;
 	g_nw_hwinfo_publish_done = false;
 	g_nw_dtbase_done = false;
@@ -26542,7 +26544,11 @@ extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val);
  * the kernel's own pointer -- picks between them.  Runs once per restore: the
  * runtime calls it before ss_mmu_load, and the aperture loader skips its own
  * call when that already happened. */
-static bool g_ss_nk_identity_seeded = false;
+extern "C" void ss_snapshot_reset_glue_state(void)
+{
+	g_ss_nk_identity_seeded = false;
+}
+
 extern "C" void ss_snapshot_seed_nk_identity(uint32_t live_kdp)
 {
 	NsCpuRef cpu;

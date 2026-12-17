@@ -774,3 +774,17 @@ def test_video_reset_wiring_after_ram_wipe_and_never_in_emul_op():
     tick_fn = _extract_fn(sdl3_src, "static bool ns_ati_native_scanout_tick(void)")
     assert "s_ati_native_scanout_reset_requested.exchange(false" in tick_fn
     assert "s_ati_native_scanout_active = false;" in tick_fn
+
+
+def test_newworld_reset_clears_webcam_irp_staged_and_no_pthread_cancel():
+    """Same-PID Restart resets webcam capture and irp_staged; Quit uses cooperative shutdown."""
+    main_src = MAIN_UNIX.read_text()
+    reset_machine = _extract_fn(main_src, "static bool ns_newworld_reset_machine()")
+    assert "webcam_reset();" in reset_machine
+    assert "g_nw_irp_staged.store(false" in reset_machine
+
+    webcam_h = (REPO / "SheepShaver/src/include/webcam.h").read_text()
+    assert "extern void webcam_reset(void);" in webcam_h
+    assert "extern void webcam_stop_capture(void);" in webcam_h
+
+    assert "pthread_cancel(" not in main_src
