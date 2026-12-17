@@ -2085,11 +2085,11 @@ static void *receive_func(void *arg)
 		// VDE uses a finite wait so a send-side failure can hand ownership to
 		// this thread even when the old data fd never reports a hangup.
 		int res = poll(pfs, npfds, net_if_type == NET_IF_VDE ? 20 : -1);
-		if (npfds == 2 && (pfs[1].revents & POLLIN))
+		if (npfds == 2 && res > 0 && (pfs[1].revents & POLLIN))
 			drain_wake_pipe(ether_wake_fds[0]);
 		if (ether_thread_stop.load(std::memory_order_acquire))
 			break;
-		if (res == 0)
+		if (res == 0 || (res == -1 && errno == EINTR))
 			continue;
 		if (res > 0 && !(pfs[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)))
 			continue;

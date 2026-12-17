@@ -37,6 +37,7 @@ int main(int argc, char **argv)
 		// backend must succeed and disarm the overlay so reads match on-disk bytes.
 		assert(restore(d, raw) && !file->overlay && !file->overlay_end);
 		AtaBackendCloseFile(&be);
+		d.slave_backend = {};
 		assert(!AtaBackendOpenFile(argv[1], &be));
 		file = (AtaFileBackend *)be.opaque;
 		assert(file->overlay_end != 0);

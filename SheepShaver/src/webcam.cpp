@@ -306,8 +306,12 @@ void webcam_reset(void) {
 	close_host_camera_unlocked();
 	g_guest_open_count = 0;
 	g_frame_seq = 0;
-	g_initialized = false;
-	lazy_init_unlocked();
+	if (g_initialized) {
+		// Preserve any in-session webcam_set_runtime_capture() RPC override across warm Restart.
+		g_start_tp = std::chrono::steady_clock::now();
+	} else {
+		lazy_init_unlocked();
+	}
 }
 
 bool webcam_set_runtime_capture(bool enabled, const char *device_name) {
