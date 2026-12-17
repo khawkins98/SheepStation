@@ -155,7 +155,10 @@ describe("Guest Tools at installer ejection", () => {
     const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf("function saveDiscTitle"));
     const question = change.indexOf('insert && kind === "runtime" && !await askConfirm');
     const picker = change.indexOf("await openDialog");
-    const insert = change.indexOf('await invoke("guest_depot"');
+    const insert = change.indexOf('invoke<void>("guest_depot"');
+    expect(insert).toBeGreaterThan(picker);
+    expect(change.slice(insert)).toContain("if (storageBusy) return;");
+    expect(change.slice(insert)).toContain("await withStorageBusy(id, updateSource");
     expect(question).toBeGreaterThan(0);
     expect(change.slice(question, picker)).toContain("English Mac OS 9.2.2");
     expect(change.slice(question, picker)).toContain("})) return;");

@@ -1379,7 +1379,15 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
     const source = insert && !updateSource ? await openDialog({ title: `Choose a trusted ${name} disc for ${mac.name}`,
       multiple: false, filters: [{ name, extensions: ["dsk"] }] }) : null;
     if (insert && !updateSource && typeof source !== "string") return;
-    await invoke("guest_depot", { id, kind, token, source, expectedRunId, updateSource });
+    const changeDisc = () => invoke<void>("guest_depot", { id, kind, token, source, expectedRunId, updateSource });
+    if (updateSource) {
+      if (storageBusy) return;
+      await withStorageBusy(id, updateSource === "download"
+        ? "Downloading and verifying Sheep Updates…" : "Verifying cached Sheep Updates…",
+        changeDisc, "The disc will be inserted after verification. Installation starts only when you choose it in Mac OS.");
+    } else {
+      await changeDisc();
+    }
     await emit("vm-updated", { id });
     if (selectedVmId === id) await refreshDiskService(id);
     if (insert && kind === "runtime") showToast(RUNTIME_STEPS, "success", 25000);

@@ -656,9 +656,14 @@ setup steps read from `Guest Tools Index`:
   advances when you quit the tool. Guest Tools 11 shows **Installed**, **Removed**, **Canceled** or **Failed**
   when Finder Hibernate Menu or QuickTime Webcam reports a result.
   **Unconfirmed** means setup received no result. Check the tool before trying again.
+  The wizard reports the disc version to SheepStation only after a confirmed
+  extension installation or update. Removing an extension does not clear a
+  previous receipt. Certificate and time zone results are reported separately.
   On older discs, **Ran** means only that the tool opened.
 - If a component reports system changes, save open documents and choose **Restart** once at the
   summary, or **Later** (the default) to restart from Finder’s **Special** menu when ready.
+  Before shutting down from the Mac Library, choose **Later** and wait for Finder.
+  Shutdown can time out while the setup summary is open.
   SheepStation tries to eject the automatic setup disc on restart. If the checklist reappears,
   choose **Cancel**. Manually inserted Guest Tools discs do not launch the wizard automatically.
 

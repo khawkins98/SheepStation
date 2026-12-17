@@ -929,7 +929,7 @@ int main(void)
                     item->outcome = reported;
                     bring_self_to_front();
                 } else {
-                    item->outcome = reported;
+                    item->outcome = reported == kOutcomeRan ? kOutcomeSkipped : reported;
                     if (wr != kWaitSkipped) {
                         stopped_early = true;
                         break;
@@ -963,20 +963,13 @@ int main(void)
         }
     }
 
-    {
-        /* Only emit disc_version from the wizard; Install Certificate and Set Time Zone
-         * emit cert=1 / tz=1 themselves only after confirmed completion, so cancelling or
-         * skipping inside child dialogs cannot forge cert/tz completion in vms.json. */
-        Boolean ran_any = false;
-        for (i = 0; i < manifest.count; i++) {
-            if (manifest.items[i].outcome == kOutcomeRan || manifest.items[i].outcome == kInstalled ||
-                manifest.items[i].outcome == kRemoved) {
-                ran_any = true;
-                break;
-            }
-        }
-        if (ran_any && manifest.disc_version > 0) {
+    /* The host displays this as an installation receipt. A child exit alone
+     * proves nothing, and a removal needs a restart but no new receipt.
+     * Certificate and time zone tools report their own success separately. */
+    for (i = 0; i < manifest.count; i++) {
+        if (manifest.items[i].outcome == kInstalled && manifest.disc_version > 0) {
             gt_emit_guest_tools_installed((unsigned long)manifest.disc_version, false, false);
+            break;
         }
     }
 
