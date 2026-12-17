@@ -1401,9 +1401,10 @@ describe("SheepStation packaged WebView", () => {
 
     if (phase === "console-lifecycle") {
       await browser.saveScreenshot(path.join(artifacts, "webview-running-console-navigation.png"));
+      const { identity } = readExactManagedLog(path.join(library, vmId), process.env.NS_SLOT_BINARY, processTable());
       const hostMenu = runHostMenuCheck({
         processName: "SheepShaver",
-        processId: managedEmulatorProcess(path.join(library, vmId)),
+        processId: identity.emulatorPid,
         checkToolbar: true,
         jsonOut: path.join(artifacts, "host-menu-check.json"),
       });

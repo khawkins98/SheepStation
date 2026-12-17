@@ -127,7 +127,8 @@ impl UpdateSource {
                 .and_then(|_| private(directory, true))
                 .map_err(|e| e.to_string())?;
             // Only replace the previous verified image after a complete durable write.
-            let tmp = directory.join(format!(".incoming-{}", std::process::id()));
+            // Different Macs can refresh the shared cache concurrently.
+            let tmp = directory.join(format!(".incoming-{}", super::unique_suffix(std::time::SystemTime::now())));
             write_new(&tmp, &bytes).map_err(|e| e.to_string())?;
             if let Err(e) = fs::rename(&tmp, &path) {
                 let _ = fs::remove_file(tmp);
@@ -171,9 +172,17 @@ mod tests {
         let pin = format!("{:x}", Sha256::digest(&bytes));
         let session = super::super::Session::new_in(&std::env::temp_dir()).unwrap();
         let dir = &session.path;
-        UpdateSource::Download
-            .checked(dir, &pin, || Ok(bytes.clone()))
-            .unwrap();
+        let stale = dir.join(format!(".incoming-{}", std::process::id()));
+        write_new(&stale, b"other attempt").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    UpdateSource::Download.checked(dir, &pin, || Ok(bytes.clone())).unwrap();
+                });
+            }
+        });
+        assert_eq!(fs::read(&stale).unwrap(), b"other attempt");
+        fs::remove_file(stale).unwrap();
         assert_eq!(
             UpdateSource::Cached
                 .checked(dir, &pin, || panic!())

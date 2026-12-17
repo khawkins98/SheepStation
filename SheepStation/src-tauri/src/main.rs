@@ -2778,6 +2778,12 @@ fn optical_system_reads(stats: &str) -> Result<u64, String> {
         .ok_or_else(|| "Could not check system disk activity. Try inserting the disc again.".into())
 }
 
+#[derive(Clone, Copy)]
+enum OpticalGuard<'a> {
+    Startup(&'a AtomicU64, u64),
+    Private(&'a dyn Fn() -> Result<(), String>),
+}
+
 // A confirmed first start has no user waiting to click Retry. Recheck only
 // advancing reads, inside the original command's tray reservation. Never retry
 // the insert RPC (even a lost reply may mean the guest has received the disc).
@@ -2785,7 +2791,7 @@ fn optical_system_reads(stats: &str) -> Result<u64, String> {
 // scheduling them after two seconds. A same-process Restart can change the
 // atomic run id even while this command owns the map.
 fn live_optical_preflight(
-    startup_run: Option<(&AtomicU64, u64)>,
+    guard: Option<OpticalGuard<'_>>,
     mut reads: impl FnMut() -> Result<u64, String>,
     mut validate: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
@@ -2794,15 +2800,20 @@ fn live_optical_preflight(
     for attempt in 0..3 {
         validate()?;
         let after = reads()?;
-        if let Some((current, expected)) = startup_run {
+        if let Some(OpticalGuard::Startup(current, expected)) = guard {
             if current.load(Ordering::Acquire) != expected || started.elapsed().as_secs() >= 2 {
                 return Err("Setup changed or timed out. Use Insert Guest Tools in the optical drive menu.".into());
             }
         }
         if after == before {
+            // A restart can leave both samples equal. Recheck the live grant
+            // after the last blocking call, without retrying private requests.
+            if let Some(OpticalGuard::Private(authorize)) = guard {
+                authorize()?;
+            }
             return Ok(());
         }
-        if startup_run.is_none() || after < before || attempt == 2 {
+        if !matches!(guard, Some(OpticalGuard::Startup(..))) || after < before || attempt == 2 {
             break;
         }
         before = after;
@@ -2815,7 +2826,7 @@ fn insert_runtime_optical_impl(
     path: &str,
     mut rpc: Option<&mut rpc_client::RpcClient>,
     live_rom: Option<&vm::MediaRom>,
-    startup_run: Option<(&AtomicU64, u64)>,
+    guard: Option<OpticalGuard<'_>>,
 ) -> Result<VmProfile, String> {
     let profile = vm::get_profile(&id)?;
     if let Some(reason) = profile.optical_device_topology_reason() {
@@ -2859,7 +2870,7 @@ fn insert_runtime_optical_impl(
     let validate = || run_disc_insert_preflight(path, system, &selected_rom)
         .map_err(|detail| format!("Optical image is unavailable or incompatible:\n{}", detail));
     if let Some(client) = rpc.as_deref_mut() {
-        live_optical_preflight(startup_run, || {
+        live_optical_preflight(guard, || {
             optical_system_reads(&client.invoke_get_string(rpc_client::METHOD_GET_STATS)?)
         }, validate)?;
         let response = client.invoke_string(rpc_client::METHOD_OPTICAL_INSERT, &path)?;
@@ -3030,7 +3041,7 @@ fn insert_guest_tools(id: String, expected_run_id: Option<u64>, state: State<App
         &disc.path.to_string_lossy(),
         Some(current.rpc.as_mut().unwrap()),
         current.rom_selection.as_ref(),
-        expected_run_id.map(|run| (current.run_id.as_ref(), run)),
+        expected_run_id.map(|run| OpticalGuard::Startup(current.run_id.as_ref(), run)),
     )?;
     vm::set_guest_tools_seen(&id, guest_tools::SeenGuestTools::from_stamp(&disc.stamp))
 }
@@ -5675,8 +5686,12 @@ async fn guest_depot(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let service = state.running.lock().map_err(|e| e.to_string())?
-            .get(&id).and_then(|vm| vm.guest_services.clone()).ok_or("Start this Mac first.")?;
+        let (service, initial_run) = {
+            let running = state.running.lock().map_err(|e| e.to_string())?;
+            let current = running.get(&id).ok_or("Start this Mac first.")?;
+            (current.guest_services.clone().ok_or("Start this Mac first.")?,
+             current.run_id.load(Ordering::Acquire))
+        };
         let disc = service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
         let path = disc.to_str().ok_or("Invalid service path")?;
         // Parse the immutable snapshot before reserving this Mac's drive or RPC client.
@@ -5710,6 +5725,9 @@ async fn guest_depot(
                 let check_run = || {
                     let running = state.running.lock().map_err(|e| e.to_string())?;
                     let current = running.get(&id).ok_or("Guest session changed.")?;
+                    if current.run_id.load(Ordering::Acquire) != initial_run {
+                        return Err("Guest session changed.".into());
+                    }
                     if !current.guest_services.as_ref().is_some_and(|s| Arc::ptr_eq(s, &service)) {
                         return Err("Guest session changed.".to_string());
                     }
@@ -5726,7 +5744,12 @@ async fn guest_depot(
                     guest_services::stage_and_insert(&disc, &data, || {
                         let rom = check_run()?;
                         service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
-                        insert_runtime_optical_impl(&id, path, Some(client), rom.as_ref(), None).map(|_| ())
+                        let authorize = || {
+                            service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
+                            check_run().map(|_| ())
+                        };
+                        insert_runtime_optical_impl(&id, path, Some(client), rom.as_ref(),
+                            Some(OpticalGuard::Private(&authorize))).map(|_| ())
                     })
                 } else {
                     eject_runtime_optical_impl(&id, Some(client))?;
@@ -12387,7 +12410,7 @@ mod main_tests {
         use super::live_optical_preflight as check;
         use std::sync::atomic::{AtomicU64, Ordering};
         let run = AtomicU64::new(7);
-        let startup = Some((&run, 7));
+        let startup = Some(super::OpticalGuard::Startup(&run, 7));
         for (samples, ok) in [
             (vec![1, 1], true), (vec![1, 2, 2], true), (vec![1, 2, 3, 3], true),
             (vec![1, 2, 3, 4], false), (vec![2, 0], false),
@@ -12402,6 +12425,26 @@ mod main_tests {
             run.store(8, Ordering::Release);
             Ok(())
         }).is_err());
+    }
+
+    #[test]
+    fn optical_private_rechecks_authorization_after_the_final_read_without_retry() {
+        use super::{live_optical_preflight as check, OpticalGuard};
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let authorize = || {
+            assert_eq!(calls.get(), 2);
+            Err("Guest session changed.".to_string())
+        };
+        let guard = Some(OpticalGuard::Private(&authorize));
+        assert_eq!(check(guard, || {
+            calls.set(calls.get() + 1);
+            Ok(0)
+        }, || Ok(())).unwrap_err(), "Guest session changed.");
+        let mut busy = [1, 2].into_iter();
+        assert!(check(guard, || Ok(busy.next().unwrap()), || Ok(())).unwrap_err()
+            .contains("insert the disc again"));
+        assert!(check(Some(OpticalGuard::Private(&|| Ok(()))), || Ok(0), || Ok(())).is_ok());
     }
 
     #[test]

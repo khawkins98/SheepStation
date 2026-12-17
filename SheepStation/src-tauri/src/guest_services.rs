@@ -52,6 +52,15 @@ fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     }
     Ok(())
 }
+// The wall clock can repeat even for successive launches and downloads.
+// Session names also scope access tokens, so keep them distinct after cleanup.
+fn unique_suffix(now: SystemTime) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}-{}", std::process::id(),
+        now.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 impl Session {
     pub fn new() -> io::Result<Self> {
         let root = root()?;
@@ -65,15 +74,7 @@ impl Session {
         if !fs::symlink_metadata(root)?.is_dir() {
             return Err(io::Error::other("Invalid reports folder"));
         }
-        // The wall clock can repeat even for successive launches. The directory
-        // name also scopes access tokens, so keep it distinct after cleanup too.
-        static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
-        let path = root.join(format!(
-            "Run-{}-{}-{}",
-            std::process::id(),
-            now.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
-            NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
-        ));
+        let path = root.join(format!("Run-{}", unique_suffix(now)));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         private(&path, true)?;
         Ok(Self {
@@ -469,6 +470,26 @@ fn private_media_cleanup_and_shared_root_exclusion() {
 mod depot_tests {
     use super::*;
     use sha2::{Digest, Sha256};
+    #[test]
+    fn private_disc_restart_during_validation_cancels_publication() {
+        use super::super::{live_optical_preflight, OpticalGuard, SAMEPID_RESTART_RECEIPT};
+        let session = std::cell::RefCell::new(Session::new_in(&std::env::temp_dir()).unwrap());
+        session.borrow_mut().observe("[STATION-DISK] inbox protocol=1 ready").unwrap();
+        let kind = Disc::Updates;
+        let token = session.borrow().token();
+        let path = session.borrow().authorize(&token, kind).unwrap();
+        let authorize = || session.borrow().authorize(&token, kind).map(|_| ());
+        let result = stage_and_insert(&path, b"fixture", || {
+            live_optical_preflight(Some(OpticalGuard::Private(&authorize)), || Ok(0), || {
+                session.borrow_mut().observe(SAMEPID_RESTART_RECEIPT).unwrap();
+                Ok(())
+            })?;
+            panic!("stale disc reached insertion")
+        });
+        assert!(result.unwrap_err().contains("Guest session changed"));
+        assert!(!path.exists());
+    }
+
     #[test]
     fn simultaneous_sessions_keep_distinct_inboxes_and_tokens() {
         let root = std::env::temp_dir();

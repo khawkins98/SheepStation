@@ -167,15 +167,15 @@ printf 'PASS: %s device submenus, all openable; %s items; explanation rows non-e
   "$submenus" "$items" "$([ "$check_toolbar" -eq 1 ] && printf '; %s toolbar(s), %s button(s)' "$toolbar_count" "$toolbar_buttons" || true)"
 
 if [ -n "$json_out" ]; then
-  python3 - "$json_out" "$toolbar_count" "$toolbar_buttons" <<PY
+  python3 - "$json_out" "$toolbar_count" "$toolbar_buttons" "$app" "$app_pid" "$probe" "$dump" <<'PY'
 import json, sys
-rows = [r.split("\t") for r in """$dump""".strip().split("\n") if r]
+rows = [r.split("\t") for r in sys.argv[7].strip().split("\n") if r]
 submenus = [{"device": r[1], "openable": r[2] == "true"} for r in rows if r[0] == "SUBMENU"]
 items = [{"device": r[1], "label": r[2], "enabled": r[3] == "true"} for r in rows if r[0] == "ITEM"]
 json.dump({
-    "process": "$app",
-    "pid": $app_pid,
-    "menuBar": """$probe""".strip(),
+    "process": sys.argv[4],
+    "pid": int(sys.argv[5]),
+    "menuBar": sys.argv[6].strip(),
     "deviceSubmenus": submenus,
     "items": items,
     "everyParentOpenable": all(s["openable"] for s in submenus),
