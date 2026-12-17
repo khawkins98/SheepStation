@@ -5,6 +5,13 @@
  *  universal, hardware-independent ATAPI contract every real CD-ROM/driver pair
  *  implements) — not a port of any donor emulator's ATAPI model. See dev_atapi.h for
  *  the full spec header, scope, and #367/#446 motivation.
+ *
+ *  Opt-in virtual-clock pacing (NS_ATAPI_PACING, default OFF):
+ *  Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ *  (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ *  src/scsi.c L13-24, 424-425, 478-485, GPL-2.0-or-later) for virtual-time
+ *  optical transfer + seek latency gating via ATA_DMA_NOT_READY -> DBDMA_XFER_NOT_READY.
+ *  Implemented independently against SheepStation's AtapiDevice / AtaDevice / DBDMA contracts.
  */
 
 #include "dev_atapi.h"
@@ -206,6 +213,81 @@ void AtapiReset(AtapiDevice *d, uint32_t base, const AtapiBackend *backend)
 	d->byte_count_limit = 0x14u | ((uint16_t)0xEBu << 8);
 	d->peripheral_type = ATAPI_PERIPHERAL_CDROM;
 	d->logical_block_size = ATAPI_BLOCK_SIZE;
+	AtapiReloadPacingFromEnv(d);
+}
+
+void AtapiBindPacingClock(AtapiDevice *d, AtapiClockNowNsFn clock_fn, void *opaque)
+{
+	if (!d) return;
+	d->pacing_clock_fn = clock_fn;
+	d->pacing_clock_opaque = opaque;
+}
+
+void AtapiSetPacing(AtapiDevice *d, bool enabled, uint32_t ns_per_block, uint32_t seek_ns)
+{
+	if (!d) return;
+	d->pacing_enabled = enabled ? 1 : 0;
+	d->pacing_ns_per_block = enabled ? ns_per_block : 0;
+	d->pacing_seek_ns = enabled ? seek_ns : 0;
+	d->pacing_ready_ns = 0;
+	d->pacing_has_last_lba = 0;
+}
+
+void AtapiReloadPacingFromEnv(AtapiDevice *d)
+{
+	if (!d) return;
+	static int printed = 0;
+	const char *e = getenv(ATAPI_ENV_PACING);
+	bool on = false;
+	const char *how = "default";
+	if (!e || !*e || strcmp(e, "0") == 0) {
+		on = false;
+	} else if (strcmp(e, "1") == 0) {
+		on = true;
+		how = "1";
+	} else {
+		how = NULL;
+	}
+	if (!printed) {
+		printed = 1;
+		if (!how) {
+			fprintf(stderr, "[ATAPI-PACING] REFUSED " ATAPI_ENV_PACING "=%s "
+			        "(want unset, 0 or 1); pacing kept off\n", e);
+		} else if (on) {
+			fprintf(stderr, "[ATAPI-PACING] on " ATAPI_ENV_PACING "=%s: "
+			        "ns_per_block=%u seek_ns=%u (virtual-clock DMA pacing)\n",
+			        how, (unsigned)ATAPI_DEFAULT_PACING_NS_PER_BLOCK,
+			        (unsigned)ATAPI_DEFAULT_PACING_SEEK_NS);
+		}
+	}
+	AtapiSetPacing(d, on,
+	               on ? ATAPI_DEFAULT_PACING_NS_PER_BLOCK : 0u,
+	               on ? ATAPI_DEFAULT_PACING_SEEK_NS : 0u);
+}
+
+bool AtapiDmaTransferReady(const AtapiDevice *d)
+{
+	if (!d || !d->pacing_enabled || d->pacing_ready_ns == 0 || !d->pacing_clock_fn)
+		return true;
+	return d->pacing_clock_fn(d->pacing_clock_opaque) >= d->pacing_ready_ns;
+}
+
+uint64_t AtapiPacingDeadlineNs(const AtapiDevice *d)
+{
+	if (!d || !d->pacing_enabled || !d->dma_mode || !d->xfer_active ||
+	    d->data_out_active || !d->pacing_clock_fn)
+		return 0;
+	return d->pacing_ready_ns;
+}
+
+bool AtapiServicePacing(AtapiDevice *d)
+{
+	if (!d || !d->pacing_enabled || d->pacing_ready_ns == 0)
+		return false;
+	if (!AtapiDmaTransferReady(d))
+		return false;
+	d->pacing_ready_ns = 0;
+	return true;
 }
 
 void AtapiConfigureZip(AtapiDevice *d)
@@ -235,6 +317,8 @@ void AtapiSetMedia(AtapiDevice *d, const AtapiBackend *backend)
 	d->data_idx = d->data_len = 0;
 	d->bytes_remaining = 0;
 	d->data_out_active = 0;
+	d->pacing_ready_ns = 0;
+	d->pacing_has_last_lba = 0;
 	d->unit_attention = 1;
 	d->sense_key = ATAPI_SK_UNIT_ATTENTION;
 	d->sense_asc = 0x28;              // NOT READY TO READY CHANGE / MEDIUM MAY HAVE CHANGED
@@ -285,6 +369,7 @@ static void enter_status_phase(AtapiDevice *d, bool check_condition)
 	d->data_out_active = 0;
 	d->data_idx = d->data_len = 0;
 	d->bytes_remaining = 0;
+	d->pacing_ready_ns = 0;
 	d->intr_reason = ATAPI_IR_IO | ATAPI_IR_CD;
 	if (check_condition) {
 		// QEMU's same-ROM oracle reports 0x41 here: a failed PACKET command
@@ -591,7 +676,18 @@ static void begin_read(AtapiDevice *d, uint32_t lba, uint32_t count)
 	}
 	d->cur_lba = lba;
 	d->blocks_left = count;
+	d->pacing_ready_ns = 0;
 	load_next_read10_block(d);
+	if (__builtin_expect(d->pacing_enabled && d->dma_mode && d->xfer_active &&
+	                     d->pacing_clock_fn != NULL, 0)) {
+		const uint64_t now_ns = d->pacing_clock_fn(d->pacing_clock_opaque);
+		uint64_t delay_ns = (uint64_t)count * d->pacing_ns_per_block;
+		if (!d->pacing_has_last_lba || (uint64_t)lba != d->pacing_last_lba)
+			delay_ns += d->pacing_seek_ns;
+		d->pacing_last_lba = (uint64_t)lba + count;
+		d->pacing_has_last_lba = 1;
+		d->pacing_ready_ns = delay_ns ? (now_ns + delay_ns) : 0;
+	}
 }
 
 static void cmd_read_10(AtapiDevice *d)
@@ -893,6 +989,13 @@ static uint32_t data_read(AtapiDevice *d, unsigned size)
 // never become guest MMIO reads, which is the work DMA removes.
 uint32_t AtapiDmaRead(AtapiDevice *d, uint8_t *dst, uint32_t len)
 {
+	if (!d)
+		return 0;
+	if (!AtapiDmaTransferReady(d)) {
+		d->pacing_stalls++;
+		return 0;
+	}
+	d->pacing_ready_ns = 0;
 	uint32_t moved = 0;
 	while (moved < len && d->dma_mode && d->xfer_active && !d->data_out_active &&
 	       (d->status & ATAPI_SR_DRQ) && d->data_idx < d->data_len) {
@@ -1048,6 +1151,8 @@ void AtapiWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			d->data_out_active = 0;
 			d->data_idx = d->data_len = 0;
 			d->bytes_remaining = 0;
+			d->pacing_ready_ns = 0;
+			d->pacing_has_last_lba = 0;
 			d->error = 0;
 			d->status = ATAPI_SR_DRDY | ATAPI_SR_DSC;
 			d->intr_reason = 1;
@@ -1145,6 +1250,13 @@ size_t AtapiFormatStats(const AtapiDevice *d, char *buf, size_t buflen)
 		    " dma=on mwdma=%d dma_cmds=%llu dma_bytes=%llu",
 		    d->mwdma_selected ? (int)d->mwdma_selected - 1 : -1,
 		    (unsigned long long)d->dma_cmds, (unsigned long long)d->dma_bytes);
+		if (m > 0)
+			n += m;
+	}
+	if (n >= 0 && (size_t)n < buflen && d->pacing_enabled) {
+		const int m = snprintf(buf + n, buflen - (size_t)n,
+		    " pacing=on pacing_stalls=%llu",
+		    (unsigned long long)d->pacing_stalls);
 		if (m > 0)
 			n += m;
 	}
@@ -1623,5 +1735,8 @@ bool AtapiDevice::LoadState(DeviceStateReader &r)
 	this->nonbenign_checks = nonbenign_checks_v;
 	this->dma_cmds = dma_cmds_v;
 	this->dma_bytes = dma_bytes_v;
+	this->pacing_ready_ns = 0;
+	this->pacing_has_last_lba = 0;
+	this->pacing_stalls = 0;
 	return true;
 }

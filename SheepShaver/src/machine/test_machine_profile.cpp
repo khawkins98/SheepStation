@@ -27,14 +27,16 @@ static const char *test_env_lookup(const char *name, void *)
 static void test_kernel_layout()
 {
 	// Independently pinned allocation fields, not expectations computed by this
-	// planner. 256/512 retain their live kernel captures. 64/128 input banks were
-	// captured pre-NK on 2026-11-17; their fields below are source-derived
-	// predictions, NOT observations of a running kernel. See the layout document.
+	// planner. 256/512/768/1024 retain their live kernel captures. 64/128 input
+	// banks were captured pre-NK on 2026-11-17; 768/1024 input banks were
+	// captured on 2026-12-17 via NS_NW_RAM_PRODUCER_ONLY=1 and verified live.
 	const uint32_t records[][9] = {
         {0x04000000u, 0x3ca0u, 0x080000u, 0x09c000u, 0x03f64000u, 0x3c04u, 0x19u, 0x03beb000u, 0x03f7e000u},
         {0x08000000u, 0x7ca0u, 0x100000u, 0x12c000u, 0x07ed4000u, 0x7b74u, 0x21u, 0x07b53000u, 0x07efe000u},
 		{0x10000000u, 0xfca0u, 0x200000u, 0x24c000u, 0x0fdb4000u, 0xfa54u, 0x31u, 0x0fa23000u, 0x0fdfe000u},
-		{0x20000000u, 0x1fca0u, 0x400000u, 0x48c000u, 0x1fb74000u, 0x1f814u, 0x51u, 0x1f7c3000u, 0x1fbfe000u}
+		{0x20000000u, 0x1fca0u, 0x400000u, 0x48c000u, 0x1fb74000u, 0x1f814u, 0x51u, 0x1f7c3000u, 0x1fbfe000u},
+		{0x30000000u, 0x2fca0u, 0x400000u, 0x4cc000u, 0x2fb34000u, 0x2f7d4u, 0x70u, 0x2f764000u, 0x2fbfe000u},
+		{0x40000000u, 0x3fca0u, 0x400000u, 0x50c000u, 0x3faf4000u, 0x3f794u, 0x90u, 0x3f704000u, 0x3fbfe000u}
 	};
 	for (const auto &record : records) {
 		const NewWorldNkLayout p = NewWorldV0228QualifiedKernelLayoutFor(record[0]);
@@ -60,7 +62,8 @@ static void test_kernel_layout()
     // bank in a synthetic fixture would not authenticate the actual producer.
     const uint32_t captured[][2] = {
         {0x04000000u, 0x02e7c000u}, {0x08000000u, 0x06e7c000u},
-        {0x10000000u, 0x0ee7c000u}
+        {0x10000000u, 0x0ee7c000u}, {0x20000000u, 0x1ee7c000u},
+        {0x30000000u, 0x2ee7c000u}, {0x40000000u, 0x3ee7c000u}
     };
     for (const auto &capture : captured) {
         const NewWorldNkBank raw[26] = {
@@ -80,15 +83,16 @@ static void test_kernel_layout()
         CHECK(actual_input.primed_pages == canonical.primed_pages);
         CHECK(actual_input.usable_bytes == canonical.usable_bytes);
     }
+    // 1280/1536 MiB collide with ROM_BASE (0x50000000) / KERNEL_DATA2_BASE and stay blocked.
     for (uint32_t unsupported : {0u, 0x06000000u, 0x0c000000u, 0x18000000u,
-                                 0x30000000u, 0x40000000u}) {
+                                 0x28000000u, 0x50000000u, 0x60000000u}) {
         CHECK(!NewWorldRamQualifiedCapacity(unsupported));
         CHECK(!NewWorldBootMemoryPlanFor(0, unsupported).valid);
     }
 	CHECK(!NewWorldV0228QualifiedKernelLayoutFor(0x18000000u).valid);
-	CHECK(!NewWorldV0228QualifiedKernelLayoutFor(0x30000000u).valid);
+	CHECK(!NewWorldV0228QualifiedKernelLayoutFor(0x50000000u).valid);
 	CHECK(!NewWorldBootMemoryPlanFor(0, 0x18000000u).valid);
-	CHECK(!NewWorldBootMemoryPlanFor(0, 0x30000000u).valid);
+	CHECK(!NewWorldBootMemoryPlanFor(0, 0x50000000u).valid);
 
 	// Synthetic topology controls: these are not observations of a Trampoline
 	// at a new RAM size. An unaligned bank end retains its tail in the flat list.
@@ -109,8 +113,10 @@ static void test_kernel_layout()
 	const NewWorldNkLayout u = NewWorldV0228KernelLayoutFor(0x40000000u, upper, 1, 0x4000u);
 	CHECK(u.valid && u.htab_bytes == 0x400000u && u.reservation_bytes == 0x50c000u);
 	CHECK(u.pages_before_priming == 0x3faf0u && u.primed_pages == 0x91u && u.usable_bytes == 0x3fa5f000u);
-	CHECK(!NewWorldV0228QualifiedKernelLayoutFor(0x40000000u).valid);
-	CHECK(!NewWorldBootMemoryPlanFor(0, 0x40000000u).valid);
+	CHECK(NewWorldV0228QualifiedKernelLayoutFor(0x40000000u).valid);
+	CHECK(NewWorldBootMemoryPlanFor(0, 0x40000000u).valid);
+	CHECK(!NewWorldV0228QualifiedKernelLayoutFor(0x50000000u).valid);
+	CHECK(!NewWorldBootMemoryPlanFor(0, 0x50000000u).valid);
 	const NewWorldNkBank backwards[] = {{0, 0x08000000u}, {0x0ff00000u, 0x00100000u}};
 	const NewWorldNkLayout b = NewWorldV0228KernelLayoutFor(0x10000000u, backwards, 2, 0x4000u);
 	CHECK(b.valid && b.reservation_bank == 0 && b.reservation_end == 0x08000000u);
@@ -504,12 +510,20 @@ int main()
 	CHECK(NewWorldNkReserveBytesFor(0, 0x04000000u, false) == 0x00400000u);
 	CHECK(NewWorldNkReserveBytesFor(0, 0x08000000u, false) == 0x00400000u);
 	CHECK(NewWorldNkReserveBytesFor(0, 0x20000000u, true) == 0x0083d000u);
+	CHECK(NewWorldNkReserveBytesFor(0, 0x30000000u, true) == 0x0089c000u);
+	CHECK(NewWorldNkReserveBytesFor(0, 0x40000000u, true) == 0x008fc000u);
 	const NewWorldBootMemoryPlan boot256 = NewWorldBootMemoryPlanFor(0, 0x10000000u);
 	const NewWorldBootMemoryPlan boot512 = NewWorldBootMemoryPlanFor(0, 0x20000000u);
+	const NewWorldBootMemoryPlan boot768 = NewWorldBootMemoryPlanFor(0, 0x30000000u);
+	const NewWorldBootMemoryPlan boot1024 = NewWorldBootMemoryPlanFor(0, 0x40000000u);
 	CHECK(boot256.valid && boot256.legacy_logical_alias_required);
 	CHECK(boot512.valid && !boot512.legacy_logical_alias_required);
 	CHECK(boot512.capacity == 0x20000000u && boot512.nk_reserve_bytes == 0x0083d000u);
-	CHECK(!NewWorldBootMemoryPlanFor(0, 0x30000000u).valid);
+	CHECK(boot768.valid && !boot768.legacy_logical_alias_required);
+	CHECK(boot768.capacity == 0x30000000u && boot768.nk_reserve_bytes == 0x0089c000u);
+	CHECK(boot1024.valid && !boot1024.legacy_logical_alias_required);
+	CHECK(boot1024.capacity == 0x40000000u && boot1024.nk_reserve_bytes == 0x008fc000u);
+	CHECK(!NewWorldBootMemoryPlanFor(0, 0x50000000u).valid);
 	CHECK(!NewWorldBootMemoryPlanFor(0x10000000u, 0x20000000u).valid);
 	bounds = NewWorldMemoryBoundsForReserve(0, boot512.capacity, boot512.nk_reserve_bytes);
 	CHECK(bounds.usable_top == 0x1f7c3000u && bounds.physical_top == 0x20000000u);
@@ -536,8 +550,9 @@ int main()
     CHECK(!NewWorldRamProducerProbeRequested());
     setenv("NS_NW_RAM_PRODUCER_ONLY", "1", 1);
     CHECK(NewWorldRamProducerProbeRequested());
-    for (uint32_t capacity : {0x04000000u, 0x08000000u, 0x10000000u, 0x20000000u})
+    for (uint32_t capacity : {0x04000000u, 0x08000000u, 0x10000000u, 0x20000000u, 0x30000000u, 0x40000000u})
         CHECK(NewWorldRamProducerProbeAllowedFor(0, capacity));
+    CHECK(!NewWorldRamProducerProbeAllowedFor(0, 0x50000000u));
     CHECK(!NewWorldRamProducerProbeAllowedFor(0x1000, 0x08000000u));
     CHECK(!NewWorldRamProducerProbeAllowedFor(0, 0x06000000u));
     CHECK(NewWorldBootMemoryPlanFor(0, 0x04000000u).valid);
@@ -732,6 +747,18 @@ int main()
 	setenv("NS_MACHINE_FORM_FACTOR", "desktop", 1);
 	CHECK(MachineConfigResolve(ff_in, &fw).form_factor == MACHINE_FORM_DESKTOP);
 	unsetenv("NS_MACHINE_FORM_FACTOR");
+
+	// --- WB-8: bare-MiB ramsize parsing (must not clamp 1024 to 16 MiB) ---
+	bool clamped = true;
+	CHECK(SheepShaverParseRamSizePref(1024, &clamped) == 0x40000000u && !clamped);
+	CHECK(SheepShaverParseRamSizePref(768, &clamped) == 0x30000000u && !clamped);
+	CHECK(SheepShaverParseRamSizePref(512, &clamped) == 0x20000000u && !clamped);
+	CHECK(SheepShaverParseRamSizePref(1024 * 1024 * 1024, &clamped) == 0x40000000u && !clamped);
+	CHECK(SheepShaverParseRamSizePref(16 * 1024 * 1024, &clamped) == 0x01000000u && !clamped);
+	CHECK(SheepShaverParseRamSizePref(8, &clamped) == 0x01000000u && clamped);
+	CHECK(SheepShaverParseRamSizePref(1024 * 1024, &clamped) == 0x01000000u && clamped);
+	CHECK(SheepShaverParseRamSizePref(0, &clamped) == 0x01000000u && clamped);
+	CHECK(SheepShaverParseRamSizePref(-1, &clamped) == 0x01000000u && clamped);
 
 	printf(failures ? "RESULT: %d FAILURES\n" : "RESULT: ALL PASS\n", failures);
 	return failures ? 1 : 0;

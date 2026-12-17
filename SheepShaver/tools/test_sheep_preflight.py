@@ -20,6 +20,7 @@ from unittest import mock
 
 from sheeplib import hfs, preflight
 from sheeplib.profiles import ResolvedProfile
+import test_sheep_hfs as hfs_fixtures
 
 PAYLOAD = b"asset-bytes"
 
@@ -640,6 +641,55 @@ class MediaBoundsPreflightCase(unittest.TestCase):
         )
         self.assertFalse(pf.ok)
         self.assertEqual([c.name for c in pf.blockers], ["asset:iso-922"])
+
+    def test_ati_extension_diagnostic_warns_advisory_without_blocking_or_mutating(self):
+        import hashlib
+        disk_dis = self.root / "jp_disabled.dsk"
+        disk_dis.write_bytes(hfs_fixtures.synthetic_japanese_hfs(ati_placement="disabled"))
+        digest = hashlib.sha256(disk_dis.read_bytes()).hexdigest()
+
+        pf = preflight.preflight_profile(
+            ResolvedProfile(name="p", ata_image="disk-boot"),
+            binary=self.binary, require_fresh=False,
+            asset_overrides={"disk-boot": disk_dis},
+            manifest_path=self.manifest, user_config_path=self.user_cfg,
+            repo_assets_dir=self.repo_assets,
+        )
+        self.assertTrue(pf.ok, "ATI extension warning must stay advisory, never block boot")
+        ati_checks = [c for c in pf.checks if c.name == "ati-extension"]
+        self.assertEqual(len(ati_checks), 1)
+        self.assertEqual(ati_checks[0].status, preflight.WARN)
+        self.assertIn("5.6.5", ati_checks[0].detail)
+        self.assertIn("機能拡張（使用停止）", ati_checks[0].detail)
+        self.assertEqual(hashlib.sha256(disk_dis.read_bytes()).hexdigest(), digest)
+
+        disk_ok = self.root / "jp_enabled.dsk"
+        disk_ok.write_bytes(hfs_fixtures.synthetic_japanese_hfs(ati_placement="enabled"))
+        pf_ok = preflight.preflight_profile(
+            ResolvedProfile(name="p", ata_image="disk-boot"),
+            binary=self.binary, require_fresh=False,
+            asset_overrides={"disk-boot": disk_ok},
+            manifest_path=self.manifest, user_config_path=self.user_cfg,
+            repo_assets_dir=self.repo_assets,
+        )
+        self.assertTrue(pf_ok.ok)
+        ati_ok = [c for c in pf_ok.checks if c.name == "ati-extension"]
+        self.assertEqual(len(ati_ok), 1)
+        self.assertEqual(ati_ok[0].status, preflight.OK)
+        self.assertIn("5.6.5", ati_ok[0].detail)
+
+        # Optical iso-* assets must NOT emit missing-ATI-accelerator warnings.
+        iso_jp = self.root / "jp_cd.iso"
+        iso_jp.write_bytes(hfs_fixtures.synthetic_japanese_hfs(ati_placement="none"))
+        pf_iso = preflight.preflight_profile(
+            ResolvedProfile(name="p"),
+            binary=self.binary, require_fresh=False,
+            asset_overrides={"iso-922": iso_jp},
+            manifest_path=self.manifest, user_config_path=self.user_cfg,
+            repo_assets_dir=self.repo_assets,
+        )
+        self.assertTrue(pf_iso.ok)
+        self.assertEqual([c for c in pf_iso.checks if c.name == "ati-extension"], [])
 
 
 if __name__ == "__main__":

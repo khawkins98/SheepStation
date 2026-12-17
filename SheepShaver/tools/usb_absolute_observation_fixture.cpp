@@ -25,6 +25,8 @@ static uint32_t ns_m18_bootstate_read32(uint32_t address) {
 }
 @ROUTE@
 static UsbHidMouse usb_hid_mouse;
+static bool usb_mouse_selected = true;
+@CDM_HELPERS@
 @OBSERVER@
 @GETTER@
 // Exact pre-change refresh from main d1d8badda; kept locally for shallow CI.

@@ -27,11 +27,19 @@
 //!
 //! **What is read from the SheepSSL state directory:** `sheepssl-ca.der` only. The private key
 //! beside it is never opened.
+//!
+//! **Clean-room attribution (WC-3a, zero code copied):**
+//! Behavioral/contract inspiration (Tier 2): Ptolemy `v1.0-gold` (`dadanobel/ptolemy`, commit
+//! `0f2112f4686204bd01d5a381d0adaee706b013ab`, `GPL-2.0-or-later`), `product/InstallCore.swift`
+//! (`classicVersion`, `installClassicATI`, `toolsDigest`, lines 814-836 and 1367-1387).
+//! Implemented independently over SheepStation's read-only HFS/HFS+ inspection and Guest Tools
+//! bundle lifecycle with zero `hdiutil attach` calls and zero proprietary ATI binaries.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = "sheepstation-guest-tools/1";
@@ -280,17 +288,53 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// Deterministic SHA-256 over schema, disc_version, components, and artifact hashes.
+/// Byte-for-byte identical to `make-guest-tools-disc.py` `compute_tools_digest()`.
+pub fn compute_tools_digest(
+    schema: &str,
+    disc_version: u32,
+    components: &BTreeMap<String, u32>,
+    artifacts: &BTreeMap<String, String>,
+) -> String {
+    #[derive(Serialize)]
+    struct Payload<'a> {
+        artifacts: &'a BTreeMap<String, String>,
+        components: &'a BTreeMap<String, u32>,
+        disc_version: u32,
+        schema: &'a str,
+    }
+    let bytes = serde_json::to_vec(&Payload {
+        artifacts,
+        components,
+        disc_version,
+        schema,
+    })
+    .expect("serializing tools digest payload");
+    sha256_hex(&bytes)
+}
+
 impl Bundle {
+    /// Deterministic tools digest for upgrade detection across disc versions and artifacts.
+    pub fn tools_digest(&self) -> String {
+        compute_tools_digest(
+            &self.manifest.schema,
+            self.manifest.disc_version,
+            &self.record.components,
+            &self.record.artifacts,
+        )
+    }
+
     /// Load and cross-check a bundle directory: the record must describe exactly this manifest.
     pub fn load(dir: &Path) -> Result<Bundle, String> {
         let manifest_bytes = fs::read(dir.join(BUNDLE_MANIFEST))
             .map_err(|e| format!("Guest Tools manifest missing in {}: {e}", dir.display()))?;
         let manifest = Manifest::parse(&manifest_bytes)?;
-        let record: BundleRecord = serde_json::from_slice(
-            &fs::read(dir.join(BUNDLE_RECORD))
-                .map_err(|e| format!("Guest Tools bundle record missing in {}: {e}", dir.display()))?,
-        )
-        .map_err(|e| format!("Guest Tools bundle record is unreadable: {e}"))?;
+        let record_bytes = fs::read(dir.join(BUNDLE_RECORD))
+            .map_err(|e| format!("Guest Tools bundle record missing in {}: {e}", dir.display()))?;
+        let record: BundleRecord = serde_json::from_slice(&record_bytes)
+            .map_err(|e| format!("Guest Tools bundle record is unreadable: {e}"))?;
+        let raw_record: serde_json::Value = serde_json::from_slice(&record_bytes)
+            .map_err(|e| format!("Guest Tools bundle record is unreadable: {e}"))?;
         if record.schema != BUNDLE_SCHEMA {
             return Err(format!("Guest Tools bundle schema {:?} is not {BUNDLE_SCHEMA}", record.schema));
         }
@@ -305,7 +349,13 @@ impl Bundle {
         if record.template.contains('/') || record.template.starts_with('.') {
             return Err("Guest Tools bundle names an unsafe template path".into());
         }
-        Ok(Bundle { dir: dir.to_path_buf(), manifest, record })
+        let bundle = Bundle { dir: dir.to_path_buf(), manifest, record };
+        if let Some(recorded_digest) = raw_record.get("tools_digest").and_then(|v| v.as_str()) {
+            if recorded_digest != bundle.tools_digest() {
+                return Err("Guest Tools bundle tools_digest does not match its manifest/artifacts".into());
+            }
+        }
+        Ok(bundle)
     }
 
     fn template_path(&self) -> PathBuf {
@@ -976,6 +1026,8 @@ pub struct Stamp {
     pub disc_version: u32,
     pub components: BTreeMap<String, u32>,
     pub template_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_digest: Option<String>,
     /// Host generator -> SHA-256 of its input, or None when the input does not exist yet.
     pub host_inputs: BTreeMap<String, Option<String>>,
     pub image: String,
@@ -988,6 +1040,7 @@ fn wanted_stamp(bundle: &Bundle, inputs: &HostInputs) -> Stamp {
         disc_version: bundle.manifest.disc_version,
         components: bundle.record.components.clone(),
         template_sha256: bundle.record.template_sha256.clone(),
+        tools_digest: Some(bundle.tools_digest()),
         host_inputs: bundle
             .manifest
             .host_files()
@@ -1007,6 +1060,7 @@ fn same_inputs(a: &Stamp, b: &Stamp) -> bool {
         && a.disc_version == b.disc_version
         && a.components == b.components
         && a.template_sha256 == b.template_sha256
+        && a.tools_digest == b.tools_digest
         && a.host_inputs == b.host_inputs
 }
 
@@ -1220,6 +1274,7 @@ pub fn holding_older_disc(
         if stamp.disc_version != bundle.manifest.disc_version
             || stamp.components != bundle.record.components
             || stamp.template_sha256 != bundle.record.template_sha256
+            || stamp.tools_digest.as_deref() != Some(bundle.tools_digest().as_str())
         {
             return true;
         }
@@ -1266,6 +1321,8 @@ pub struct GuestToolsStatus {
     pub installed_disc_version: Option<u32>,
     pub cert_installed: bool,
     pub tz_installed: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tools_digest: String,
     #[serde(default)]
     pub unclassic_disk_attached: bool,
 }
@@ -1302,6 +1359,7 @@ pub fn status(
             installed_disc_version,
             cert_installed,
             tz_installed,
+            tools_digest: String::new(),
             unclassic_disk_attached: false,
         },
         Ok(bundle) => {
@@ -1370,6 +1428,7 @@ pub fn status(
                 installed_disc_version,
                 cert_installed,
                 tz_installed,
+                tools_digest: bundle.tools_digest(),
                 unclassic_disk_attached: false,
             }
         }
@@ -1387,6 +1446,1275 @@ pub fn sheepssl_effective(pref: Option<&str>, network_ok: bool, engine_built: bo
         _ => false,
     };
     wanted && network_ok && engine_built
+}
+
+/// Detect whether Guest Tools needs an opt-in upgrade based on a previously recorded
+/// `tools_digest` (when available) or seen/installed versions.
+pub fn has_tools_digest_upgrade(
+    previous_digest: Option<&str>,
+    seen: Option<&SeenGuestTools>,
+    installed: Option<&InstalledGuestTools>,
+    bundle: &Bundle,
+) -> bool {
+    if let Some(prev) = previous_digest {
+        return prev != bundle.tools_digest();
+    }
+    let inst_ver = installed.and_then(|i| i.disc_version);
+    match (seen, inst_ver) {
+        (Some(s), inst_opt) => {
+            let comp_changed = bundle.manifest.components.iter().any(|c| match s.components.get(&c.id) {
+                None => true,
+                Some(&prev) => c.version > prev,
+            });
+            (bundle.manifest.disc_version > s.disc_version || comp_changed)
+                && inst_opt.is_none_or(|v| bundle.manifest.disc_version > v)
+        }
+        (None, Some(v)) => bundle.manifest.disc_version > v,
+        (None, None) => false,
+    }
+}
+
+// ------------------------------------------------------------------ read-only ATI diagnostic (WC-3a)
+
+/// Diagnostic status of `ATI Graphics Accelerator` on a guest disk image, matching Batch 3A
+/// `sheeplib/hfs.py` and `preflight.py` (pure read-only inspection; never calls `hdiutil attach`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtiExtensionState {
+    Ok,
+    Disabled,
+    Missing,
+    NotSystemDisk,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtiVersInfo {
+    pub major: u8,
+    pub minor: u8,
+    pub bug: u8,
+    pub stage: u8,
+    pub non_rel_rev: u8,
+    pub country_code: u16,
+    pub short_version: String,
+    pub long_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtiExtensionReport {
+    pub status: AtiExtensionState,
+    pub version: Option<String>,
+    pub vers: Option<AtiVersInfo>,
+    pub location: Option<String>,
+    pub script_code: u16,
+    pub detail: String,
+}
+
+impl AtiExtensionReport {
+    fn simple(status: AtiExtensionState, detail: impl Into<String>) -> Self {
+        Self {
+            status,
+            version: None,
+            vers: None,
+            location: None,
+            script_code: 0,
+            detail: detail.into(),
+        }
+    }
+}
+
+trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+fn read_exact_at<R: ReadSeek>(r: &mut R, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+    r.seek(SeekFrom::Start(offset))
+        .map_err(|e| format!("seek failed at 0x{offset:x}: {e}"))?;
+    let mut buf = vec![0u8; len];
+    r.read_exact(&mut buf)
+        .map_err(|e| format!("short read at 0x{offset:x} ({len} bytes): {e}"))?;
+    Ok(buf)
+}
+
+fn be64(b: &[u8], o: usize) -> Result<u64, String> {
+    b.get(o..o + 8)
+        .map(|s| u64::from_be_bytes(s.try_into().unwrap()))
+        .ok_or_else(|| "short HFS structure".into())
+}
+
+fn decode_mac_name(raw: &[u8], _script_code: u16) -> String {
+    // Classic MacRoman high-byte table for common Latin characters; preserves ASCII cleanly
+    // and maps arbitrary localized bytes losslessly enough for diagnostics.
+    const MAC_ROMAN_HI: [char; 128] = [
+        '\u{00C4}', '\u{00C5}', '\u{00C7}', '\u{00C9}', '\u{00D1}', '\u{00D6}', '\u{00DC}', '\u{00E1}',
+        '\u{00E0}', '\u{00E2}', '\u{00E4}', '\u{00E3}', '\u{00E5}', '\u{00E7}', '\u{00E9}', '\u{00E8}',
+        '\u{00EA}', '\u{00EB}', '\u{00ED}', '\u{00EC}', '\u{00EE}', '\u{00EF}', '\u{00F1}', '\u{00F3}',
+        '\u{00F2}', '\u{00F4}', '\u{00F6}', '\u{00F5}', '\u{00FA}', '\u{00F9}', '\u{00FB}', '\u{00FC}',
+        '\u{2020}', '\u{00B0}', '\u{00A2}', '\u{00A3}', '\u{00A7}', '\u{2022}', '\u{00B6}', '\u{00DF}',
+        '\u{00AE}', '\u{00A9}', '\u{2122}', '\u{00B4}', '\u{00A8}', '\u{2260}', '\u{00C6}', '\u{00D8}',
+        '\u{221E}', '\u{00B1}', '\u{2264}', '\u{2265}', '\u{00A5}', '\u{00B5}', '\u{2202}', '\u{2211}',
+        '\u{220F}', '\u{03C0}', '\u{222B}', '\u{00AA}', '\u{00BA}', '\u{03A9}', '\u{00E6}', '\u{00F8}',
+        '\u{00BF}', '\u{00A1}', '\u{00AC}', '\u{221A}', '\u{0192}', '\u{2248}', '\u{2206}', '\u{00AB}',
+        '\u{00BB}', '\u{2026}', '\u{00A0}', '\u{00C0}', '\u{00C3}', '\u{00D5}', '\u{0152}', '\u{0153}',
+        '\u{2013}', '\u{2014}', '\u{201C}', '\u{201D}', '\u{2018}', '\u{2019}', '\u{00F7}', '\u{25CA}',
+        '\u{00FF}', '\u{0178}', '\u{2044}', '\u{20AC}', '\u{2039}', '\u{203A}', '\u{FB01}', '\u{FB02}',
+        '\u{2021}', '\u{00B7}', '\u{201A}', '\u{201E}', '\u{2030}', '\u{00C2}', '\u{00CA}', '\u{00C1}',
+        '\u{00CB}', '\u{00C8}', '\u{00CD}', '\u{00CE}', '\u{00CF}', '\u{00CC}', '\u{00D3}', '\u{00D4}',
+        '\u{F8FF}', '\u{00D2}', '\u{00DA}', '\u{00DB}', '\u{00D9}', '\u{0131}', '\u{02C6}', '\u{02DC}',
+        '\u{00AF}', '\u{02D8}', '\u{02D9}', '\u{02DA}', '\u{00B8}', '\u{02DD}', '\u{02DB}', '\u{02C7}',
+    ];
+    raw.iter()
+        .map(|&b| if b < 0x80 { b as char } else { MAC_ROMAN_HI[(b - 0x80) as usize] })
+        .collect()
+}
+
+fn parse_resource_fork(fork: &[u8]) -> Result<HashMap<([u8; 4], i16), Vec<u8>>, String> {
+    if fork.len() < 16 {
+        return Err("resource fork is empty or truncated".into());
+    }
+    let data_off = be32(fork, 0)? as usize;
+    let map_off = be32(fork, 4)? as usize;
+    let data_len = be32(fork, 8)? as usize;
+    let map_len = be32(fork, 12)? as usize;
+    if data_off.checked_add(data_len).is_none_or(|e| e > fork.len())
+        || map_off.checked_add(map_len).is_none_or(|e| e > fork.len())
+        || map_len < 30
+    {
+        return Err("resource fork header points outside fork".into());
+    }
+    let rmap = &fork[map_off..map_off + map_len];
+    let type_list_off = be16(rmap, 24)? as usize;
+    if type_list_off + 2 > rmap.len() {
+        return Err("resource map type list extends past map".into());
+    }
+    let n_types = (be16(rmap, type_list_off)? as usize).wrapping_add(1) & 0xFFFF;
+    let mut out = HashMap::new();
+    for i in 0..n_types {
+        let off = type_list_off + 2 + 8 * i;
+        if off + 8 > rmap.len() {
+            return Err("truncated resource type entry".into());
+        }
+        let rtype: [u8; 4] = rmap[off..off + 4].try_into().unwrap();
+        let count = be16(rmap, off + 4)? as usize + 1;
+        let ref_off = be16(rmap, off + 6)? as usize;
+        for j in 0..count {
+            let roff = type_list_off + ref_off + 12 * j;
+            if roff + 12 > rmap.len() {
+                return Err("truncated resource reference entry".into());
+            }
+            let rid = be16(rmap, roff)? as i16;
+            let attr_off = be32(rmap, roff + 4)? as usize;
+            let body_at = data_off + (attr_off & 0x00FF_FFFF);
+            let length = be32(fork, body_at)? as usize;
+            let body_end = body_at
+                .checked_add(4 + length)
+                .ok_or_else(|| "resource body overflow".to_string())?;
+            if body_end > data_off + data_len {
+                return Err("resource body runs past data area".into());
+            }
+            out.insert((rtype, rid), fork[body_at + 4..body_end].to_vec());
+        }
+    }
+    Ok(out)
+}
+
+fn parse_fld_hash(data: &[u8]) -> Result<HashMap<[u8; 4], Vec<u8>>, String> {
+    let mut out = HashMap::new();
+    let mut off = 0usize;
+    while off + 8 <= data.len() {
+        let ftype: [u8; 4] = data[off..off + 4].try_into().unwrap();
+        let nlen = be16(data, off + 6)? as usize;
+        if off + 8 + nlen > data.len() {
+            return Err("truncated 'fld#' entry".into());
+        }
+        out.entry(ftype).or_insert_with(|| data[off + 8..off + 8 + nlen].to_vec());
+        off += 8 + nlen;
+        if off & 1 != 0 {
+            off += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn parse_nfd_hash(data: &[u8]) -> Result<Vec<([u8; 4], Vec<u8>)>, String> {
+    if data.len() < 2 {
+        return Err("truncated 'nfd#' resource".into());
+    }
+    let count = be16(data, 0)? as usize;
+    let mut off = 2usize;
+    let mut out = Vec::with_capacity(count.min(256));
+    for _ in 0..count {
+        if off + 33 > data.len() {
+            return Err("truncated 'nfd#' entry header".into());
+        }
+        let ftype: [u8; 4] = data[off + 4..off + 8].try_into().unwrap();
+        let nlen = data[off + 32] as usize;
+        if off + 33 + nlen > data.len() {
+            return Err("truncated 'nfd#' entry name".into());
+        }
+        out.push((ftype, data[off + 33..off + 33 + nlen].to_vec()));
+        off += 33 + nlen;
+        if off & 1 != 0 {
+            off += 1;
+        }
+    }
+    Ok(out)
+}
+
+fn bcd_byte(val: u8) -> u8 {
+    let hi = (val >> 4) & 0xF;
+    let lo = val & 0xF;
+    if hi <= 9 && lo <= 9 {
+        hi * 10 + lo
+    } else {
+        val
+    }
+}
+
+fn parse_vers_resource(data: &[u8], script_code: u16) -> Result<AtiVersInfo, String> {
+    if data.len() < 7 {
+        return Err("truncated 'vers' resource".into());
+    }
+    let major = bcd_byte(data[0]);
+    let minor = (data[1] >> 4) & 0xF;
+    let bug = data[1] & 0xF;
+    let stage = data[2];
+    let non_rel_rev = data[3];
+    let country_code = be16(data, 4)?;
+    let short_len = data[6] as usize;
+    if 7 + short_len > data.len() {
+        return Err("truncated 'vers' short version".into());
+    }
+    let short_version = decode_mac_name(&data[7..7 + short_len], script_code);
+    let long_off = 7 + short_len;
+    let long_version = if long_off < data.len() {
+        let long_len = data[long_off] as usize;
+        if long_off + 1 + long_len <= data.len() {
+            decode_mac_name(&data[long_off + 1..long_off + 1 + long_len], script_code)
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    Ok(AtiVersInfo {
+        major,
+        minor,
+        bug,
+        stage,
+        non_rel_rev,
+        country_code,
+        short_version,
+        long_version,
+    })
+}
+
+fn extract_system_folder_map(rsrc: &[u8]) -> (u16, HashMap<[u8; 4], Vec<u8>>) {
+    let mut script_code = 0u16;
+    let mut raw_map: HashMap<[u8; 4], Vec<u8>> = HashMap::new();
+    let Ok(rf) = parse_resource_fork(rsrc) else {
+        return (0, raw_map);
+    };
+    if let Some(itlc) = rf.get(&(*b"itlc", 0)) {
+        if let Ok(sc) = be16(itlc, 0) {
+            script_code = sc;
+        }
+    }
+    if let Some(nfd) = rf.get(&(*b"nfd#", 0)) {
+        if let Ok(entries) = parse_nfd_hash(nfd) {
+            for (ft, raw_name) in entries {
+                if !raw_name.is_empty() {
+                    raw_map.entry(ft).or_insert(raw_name);
+                }
+            }
+        }
+    }
+    if let Some(fld) = rf.get(&(*b"fld#", 0)) {
+        if let Ok(entries) = parse_fld_hash(fld) {
+            for (ft, raw_name) in entries {
+                if !raw_name.is_empty() {
+                    raw_map.entry(ft).or_insert(raw_name);
+                }
+            }
+        }
+    }
+    (script_code, raw_map)
+}
+
+#[derive(Clone)]
+struct ClassicCatFile {
+    parent: u32,
+    raw_name: Vec<u8>,
+    cnid: u32,
+    rlen: u32,
+    rext: Vec<(u16, u16)>,
+    ftype: [u8; 4],
+    creator: [u8; 4],
+}
+
+#[derive(Clone)]
+struct ClassicCatFolder {
+    parent: u32,
+    raw_name: Vec<u8>,
+    dirid: u32,
+}
+
+fn hfs_extent_triples(buf: &[u8], off: usize) -> Result<Vec<(u16, u16)>, String> {
+    let mut out = Vec::new();
+    for i in 0..3 {
+        let start = be16(buf, off + i * 4)?;
+        let count = be16(buf, off + i * 4 + 2)?;
+        if count > 0 {
+            out.push((start, count));
+        }
+    }
+    Ok(out)
+}
+
+fn read_classic_fork_range<R: ReadSeek>(
+    r: &mut R,
+    base: u64,
+    al_bl_st: u64,
+    al_blk_siz: u64,
+    num_blocks: u64,
+    extents: &[(u16, u16)],
+    fork_size: usize,
+    offset: usize,
+    length: usize,
+) -> Result<Vec<u8>, String> {
+    if offset + length > fork_size {
+        return Err("HFS B-tree fork range exceeds size".into());
+    }
+    for &(s, c) in extents {
+        if c == 0 || (num_blocks > 0 && (s as u64 + c as u64) > num_blocks) {
+            return Err("HFS extent outside volume".into());
+        }
+    }
+    let mut logical = 0usize;
+    let mut out = Vec::with_capacity(length);
+    let wanted_end = offset + length;
+    for &(s, c) in extents {
+        let alloc = c as usize * al_blk_siz as usize;
+        let run_start = logical;
+        let run_end = logical + alloc;
+        logical = run_end;
+        let ov_start = offset.max(run_start);
+        let ov_end = wanted_end.min(run_end);
+        if ov_start >= ov_end {
+            continue;
+        }
+        let img_off = base + al_bl_st * 512 + s as u64 * al_blk_siz + (ov_start - run_start) as u64;
+        out.extend(read_exact_at(r, img_off, ov_end - ov_start)?);
+        if out.len() == length {
+            return Ok(out);
+        }
+    }
+    Err("HFS extents do not cover requested range".into())
+}
+
+fn classic_btree_leaves<R: ReadSeek>(
+    r: &mut R,
+    base: u64,
+    al_bl_st: u64,
+    al_blk_siz: u64,
+    num_blocks: u64,
+    extents: &[(u16, u16)],
+    file_size: usize,
+) -> Result<Vec<Vec<u8>>, String> {
+    if file_size == 0 {
+        return Ok(Vec::new());
+    }
+    if file_size < 512 {
+        return Err("HFS B-tree smaller than header node".into());
+    }
+    let hdr = read_classic_fork_range(r, base, al_bl_st, al_blk_siz, num_blocks, extents, file_size, 0, 512)?;
+    let node_size = be16(&hdr, 14 + 18)? as usize;
+    let first_leaf = be32(&hdr, 14 + 10)? as usize;
+    let last_leaf = be32(&hdr, 14 + 14)? as usize;
+    if node_size < 512 || node_size > 32768 || (node_size & (node_size - 1)) != 0 {
+        return Err("unsafe HFS B-tree node size".into());
+    }
+    let node_count = file_size.div_ceil(node_size);
+    let mut out = Vec::new();
+    let mut node = first_leaf;
+    let mut seen = HashSet::new();
+    while node != 0 {
+        if !seen.insert(node) || node >= node_count || node * node_size + node_size > file_size {
+            return Err("invalid HFS B-tree leaf chain".into());
+        }
+        let nd = read_classic_fork_range(
+            r, base, al_bl_st, al_blk_siz, num_blocks, extents, file_size, node * node_size, node_size,
+        )?;
+        let flink = be32(&nd, 0)? as usize;
+        if nd[8] as i8 != -1 {
+            return Err("HFS B-tree leaf chain points to non-leaf".into());
+        }
+        let nrec = be16(&nd, 10)? as usize;
+        if nrec > (node_size - 14) / 2 {
+            return Err("unsafe HFS B-tree record count".into());
+        }
+        let offsets: Vec<usize> = (0..=nrec)
+            .map(|i| be16(&nd, node_size - 2 * (i + 1)).map(|v| v as usize))
+            .collect::<Result<_, _>>()?;
+        for pair in offsets.windows(2) {
+            if pair[0] < 14 || pair[1] <= pair[0] || pair[1] > node_size - 2 * (nrec + 1) {
+                return Err("invalid HFS B-tree offsets".into());
+            }
+            out.push(nd[pair[0]..pair[1]].to_vec());
+        }
+        if node == last_leaf {
+            return Ok(out);
+        }
+        node = flink;
+    }
+    Ok(out)
+}
+
+type ClassicOverflowMap = HashMap<(u8, u32), Vec<(u16, Vec<(u16, u16)>)>>;
+
+#[allow(clippy::too_many_arguments)]
+fn complete_classic_extents<R: ReadSeek>(
+    r: &mut R,
+    base: u64,
+    al_bl_st: u64,
+    al_blk_siz: u64,
+    num_blocks: u64,
+    xt_ext: &[(u16, u16)],
+    xt_fl_size: usize,
+    overflow_cache: &mut Option<ClassicOverflowMap>,
+    cnid: u32,
+    fork_type: u8,
+    init: &[(u16, u16)],
+    size: usize,
+) -> Result<Vec<(u16, u16)>, String> {
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    let required = size.div_ceil(al_blk_siz as usize);
+    let mut exts = init.to_vec();
+    let mut covered: usize = exts.iter().map(|&(_, c)| c as usize).sum();
+    if covered < required {
+        if overflow_cache.is_none() {
+            let mut map: ClassicOverflowMap = HashMap::new();
+            if xt_fl_size > 0 {
+                for rec in classic_btree_leaves(r, base, al_bl_st, al_blk_siz, num_blocks, xt_ext, xt_fl_size)? {
+                    if rec.len() >= 20 && rec[0] == 7 {
+                        let ftype = rec[1];
+                        let fcnid = be32(&rec, 2)?;
+                        let fblk = be16(&rec, 6)?;
+                        let more = hfs_extent_triples(&rec, 8)?;
+                        if !more.is_empty() {
+                            map.entry((ftype, fcnid)).or_default().push((fblk, more));
+                        }
+                    }
+                }
+                for v in map.values_mut() {
+                    v.sort_by_key(|(b, _)| *b);
+                }
+            }
+            *overflow_cache = Some(map);
+        }
+        if let Some(recs) = overflow_cache.as_ref().and_then(|m| m.get(&(fork_type, cnid))) {
+            for (fblk, more) in recs {
+                if covered >= required {
+                    break;
+                }
+                if *fblk as usize != covered {
+                    return Err("HFS overflow extent gap".into());
+                }
+                exts.extend(more);
+                covered += more.iter().map(|&(_, c)| c as usize).sum::<usize>();
+            }
+        }
+    }
+    if covered < required {
+        return Err("HFS fork extents incomplete".into());
+    }
+    Ok(exts)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_classic_ati_vers<R: ReadSeek>(
+    r: &mut R,
+    base: u64,
+    al_bl_st: u64,
+    al_blk_siz: u64,
+    num_blocks: u64,
+    xt_ext: &[(u16, u16)],
+    xt_fl_size: usize,
+    overflow_cache: &mut Option<ClassicOverflowMap>,
+    rec: &ClassicCatFile,
+    script_code: u16,
+) -> Option<AtiVersInfo> {
+    if rec.rlen == 0 || rec.rlen > 8 * 1024 * 1024 {
+        return None;
+    }
+    let rext = complete_classic_extents(
+        r, base, al_bl_st, al_blk_siz, num_blocks, xt_ext, xt_fl_size, overflow_cache,
+        rec.cnid, 0xFF, &rec.rext, rec.rlen as usize,
+    ).ok()?;
+    let rsrc = read_classic_fork_range(
+        r, base, al_bl_st, al_blk_siz, num_blocks, &rext, rec.rlen as usize, 0, rec.rlen as usize,
+    ).ok()?;
+    let rf = parse_resource_fork(&rsrc).ok()?;
+    let body = rf.get(&(*b"vers", 1))?;
+    parse_vers_resource(body, script_code).ok()
+}
+
+fn check_ati_classic_hfs<R: ReadSeek>(
+    r: &mut R,
+    base: u64,
+    part_bytes: u64,
+) -> Result<Option<AtiExtensionReport>, String> {
+    if part_bytes < 1536 {
+        return Ok(None);
+    }
+    let mdb = read_exact_at(r, base + 1024, 512)?;
+    if be16(&mdb, 0)? != 0x4244 {
+        return Ok(None);
+    }
+    let num_blocks = be16(&mdb, 18)? as u64;
+    let al_blk_siz = be32(&mdb, 20)? as u64;
+    let al_bl_st = be16(&mdb, 28)? as u64;
+    if al_blk_siz == 0 || al_blk_siz % 512 != 0 {
+        return Ok(None);
+    }
+    let blessed = be32(&mdb, 92)?;
+    let xt_fl_size = be32(&mdb, 130)? as usize;
+    let xt_ext = hfs_extent_triples(&mdb, 134)?;
+    let ct_fl_size = be32(&mdb, 146)? as usize;
+    let ct_ext = hfs_extent_triples(&mdb, 150)?;
+    if ct_fl_size > 32 * 1024 * 1024 {
+        return Err("HFS catalog too large".into());
+    }
+
+    let mut overflow_cache: Option<ClassicOverflowMap> = None;
+    let cat_ext = complete_classic_extents(
+        r, base, al_bl_st, al_blk_siz, num_blocks, &xt_ext, xt_fl_size, &mut overflow_cache,
+        4, 0x00, &ct_ext, ct_fl_size,
+    )?;
+    let leaves = classic_btree_leaves(r, base, al_bl_st, al_blk_siz, num_blocks, &cat_ext, ct_fl_size)?;
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    for rec in leaves {
+        if rec.len() < 8 || rec[0] == 0 {
+            continue;
+        }
+        let key_len = rec[0] as usize;
+        let key_end = 1 + key_len;
+        if key_end > rec.len() {
+            continue;
+        }
+        let parent = be32(&rec, 2)?;
+        let nlen = rec[6] as usize;
+        if 7 + nlen > key_end {
+            continue;
+        }
+        let raw_name = rec[7..7 + nlen].to_vec();
+        let dstart = key_end + (key_end & 1);
+        if dstart >= rec.len() {
+            continue;
+        }
+        if rec[dstart] == 1 && dstart + 10 <= rec.len() {
+            folders.push(ClassicCatFolder {
+                parent,
+                raw_name,
+                dirid: be32(&rec, dstart + 6)?,
+            });
+        } else if rec[dstart] == 2 && dstart + 98 <= rec.len() {
+            files.push(ClassicCatFile {
+                parent,
+                raw_name,
+                cnid: be32(&rec, dstart + 20)?,
+                rlen: be32(&rec, dstart + 36)?,
+                rext: hfs_extent_triples(&rec, dstart + 86)?,
+                ftype: rec[dstart + 4..dstart + 8].try_into().unwrap(),
+                creator: rec[dstart + 8..dstart + 12].try_into().unwrap(),
+            });
+        }
+    }
+
+    let sys_candidates: Vec<&ClassicCatFile> = files
+        .iter()
+        .filter(|f| &f.ftype == b"zsys" && &f.creator == b"MACS")
+        .collect();
+    if sys_candidates.is_empty() {
+        return Ok(None);
+    }
+    let sys_file = if blessed != 0 {
+        let blessed_hits: Vec<&ClassicCatFile> =
+            sys_candidates.iter().copied().filter(|f| f.parent == blessed).collect();
+        if blessed_hits.len() == 1 {
+            blessed_hits[0]
+        } else if sys_candidates.len() == 1 {
+            sys_candidates[0]
+        } else {
+            return Ok(None);
+        }
+    } else if sys_candidates.len() == 1 {
+        sys_candidates[0]
+    } else {
+        return Ok(None);
+    };
+
+    let sys_rsrc = if sys_file.rlen > 0 && sys_file.rlen <= 16 * 1024 * 1024 {
+        let rext = complete_classic_extents(
+            r, base, al_bl_st, al_blk_siz, num_blocks, &xt_ext, xt_fl_size, &mut overflow_cache,
+            sys_file.cnid, 0xFF, &sys_file.rext, sys_file.rlen as usize,
+        )?;
+        read_classic_fork_range(
+            r, base, al_bl_st, al_blk_siz, num_blocks, &rext, sys_file.rlen as usize, 0, sys_file.rlen as usize,
+        )?
+    } else {
+        Vec::new()
+    };
+    let (script_code, raw_map) = extract_system_folder_map(&sys_rsrc);
+    let sys_folder_cnid = sys_file.parent;
+    let by_id: HashMap<u32, &ClassicCatFolder> = folders.iter().map(|f| (f.dirid, f)).collect();
+    let find_child = |ftype: &[u8; 4]| -> Option<&ClassicCatFolder> {
+        let raw_target = raw_map.get(ftype)?;
+        let children: Vec<&ClassicCatFolder> =
+            folders.iter().filter(|f| f.parent == sys_folder_cnid).collect();
+        if let Some(ch) = children.iter().find(|f| &f.raw_name == raw_target) {
+            return Some(*ch);
+        }
+        let target_str = decode_mac_name(raw_target, script_code);
+        children
+            .into_iter()
+            .find(|f| decode_mac_name(&f.raw_name, script_code).eq_ignore_ascii_case(&target_str))
+    };
+
+    let ext_folder = find_child(b"extn");
+    let ext_dis_folder = find_child(b"extD");
+    if ext_folder.is_none() && ext_dis_folder.is_none() {
+        return Ok(None);
+    }
+
+    let path_of = |mut parent: u32, raw_name: &[u8]| -> String {
+        let mut parts = vec![decode_mac_name(raw_name, script_code)];
+        let mut seen = HashSet::new();
+        while parent != 0 && parent != 1 && parent != 2 && seen.insert(parent) {
+            if let Some(f) = by_id.get(&parent) {
+                parts.push(decode_mac_name(&f.raw_name, script_code));
+                parent = f.parent;
+            } else {
+                break;
+            }
+        }
+        parts.reverse();
+        parts.join("/")
+    };
+
+    let match_ati = |folder_cnid: u32| -> Option<&ClassicCatFile> {
+        let in_dir: Vec<&ClassicCatFile> = files.iter().filter(|f| f.parent == folder_cnid).collect();
+        if let Some(hit) = in_dir.iter().find(|f| &f.ftype == b"INIT" && &f.creator == b"ATI ") {
+            return Some(*hit);
+        }
+        in_dir.into_iter().find(|f| {
+            (&f.ftype == b"\0\0\0\0") && decode_mac_name(&f.raw_name, script_code) == "ATI Graphics Accelerator"
+        })
+    };
+
+    if let Some(ef) = ext_folder {
+        if let Some(rec) = match_ati(ef.dirid) {
+            let vers = read_classic_ati_vers(
+                r, base, al_bl_st, al_blk_siz, num_blocks, &xt_ext, xt_fl_size, &mut overflow_cache,
+                rec, script_code,
+            );
+            let loc = path_of(rec.parent, &rec.raw_name);
+            let ver = vers.as_ref().map(|v| v.short_version.clone());
+            let detail = format!(
+                "ATI Graphics Accelerator {} active at {loc}",
+                ver.as_deref().unwrap_or("(no vers 1)")
+            );
+            return Ok(Some(AtiExtensionReport {
+                status: AtiExtensionState::Ok,
+                version: ver,
+                vers,
+                location: Some(loc),
+                script_code,
+                detail,
+            }));
+        }
+    }
+
+    if let Some(edf) = ext_dis_folder {
+        if let Some(rec) = match_ati(edf.dirid) {
+            let vers = read_classic_ati_vers(
+                r, base, al_bl_st, al_blk_siz, num_blocks, &xt_ext, xt_fl_size, &mut overflow_cache,
+                rec, script_code,
+            );
+            let loc = path_of(rec.parent, &rec.raw_name);
+            let ver = vers.as_ref().map(|v| v.short_version.clone());
+            let detail = format!(
+                "ATI Graphics Accelerator {} disabled at {loc}",
+                ver.as_deref().unwrap_or("(no vers 1)")
+            );
+            return Ok(Some(AtiExtensionReport {
+                status: AtiExtensionState::Disabled,
+                version: ver,
+                vers,
+                location: Some(loc),
+                script_code,
+                detail,
+            }));
+        }
+    }
+
+    let ext_loc = if let Some(ef) = ext_folder {
+        path_of(ef.parent, &ef.raw_name)
+    } else if let Some(sf) = by_id.get(&sys_folder_cnid) {
+        let s_path = path_of(sf.parent, &sf.raw_name);
+        match raw_map.get(b"extn") {
+            Some(name) => format!("{s_path}/{}", decode_mac_name(name, script_code)),
+            None => s_path,
+        }
+    } else {
+        "Extensions".to_string()
+    };
+    Ok(Some(AtiExtensionReport {
+        status: AtiExtensionState::Missing,
+        version: None,
+        vers: None,
+        location: Some(ext_loc.clone()),
+        script_code,
+        detail: format!("ATI Graphics Accelerator not found in {ext_loc}"),
+    }))
+}
+
+#[derive(Clone)]
+struct HfsPlusFork {
+    logical_size: u64,
+    total_blocks: u32,
+    extents: Vec<(u32, u32)>,
+}
+
+fn parse_hfsplus_fork(buf: &[u8], off: usize) -> Result<HfsPlusFork, String> {
+    let logical_size = be64(buf, off)?;
+    let total_blocks = be32(buf, off + 12)?;
+    let mut extents = Vec::new();
+    let mut ended = false;
+    for i in 0..8 {
+        let s = be32(buf, off + 16 + i * 8)?;
+        let c = be32(buf, off + 20 + i * 8)?;
+        if c == 0 {
+            if s != 0 {
+                return Err("empty HFS+ extent with nonzero start".into());
+            }
+            ended = true;
+        } else if ended {
+            return Err("HFS+ extent after empty descriptor".into());
+        } else {
+            extents.push((s, c));
+        }
+    }
+    Ok(HfsPlusFork {
+        logical_size,
+        total_blocks,
+        extents,
+    })
+}
+
+fn read_hfsplus_fork<R: ReadSeek>(
+    r: &mut R,
+    base: u64,
+    block_size: u64,
+    total_blocks: u32,
+    fork: &HfsPlusFork,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if fork.logical_size > max_bytes as u64 {
+        return Err("HFS+ fork exceeds safety cap".into());
+    }
+    let mut remain = fork.logical_size as usize;
+    let mut out = Vec::with_capacity(remain);
+    for &(s, c) in &fork.extents {
+        if s.checked_add(c).is_none_or(|end| end > total_blocks) {
+            return Err("HFS+ extent outside volume".into());
+        }
+        let ext_bytes = (c as u64)
+            .checked_mul(block_size)
+            .ok_or_else(|| "HFS+ extent byte size overflow".to_string())?;
+        let off = (s as u64)
+            .checked_mul(block_size)
+            .and_then(|b| base.checked_add(b))
+            .ok_or_else(|| "HFS+ extent offset overflow".to_string())?;
+        let take = (remain as u64).min(ext_bytes) as usize;
+        out.extend(read_exact_at(r, off, take)?);
+        remain -= take;
+        if remain == 0 {
+            return Ok(out);
+        }
+    }
+    if remain > 0 {
+        return Err("HFS+ fork needs extents-overflow".into());
+    }
+    Ok(out)
+}
+
+fn resolve_hfsplus_fork(
+    fork: &HfsPlusFork,
+    cnid: u32,
+    fork_type: u8,
+    overflow: &HashMap<(u32, u8, u32), Vec<(u32, u32)>>,
+) -> Result<HfsPlusFork, String> {
+    let mut exts = fork.extents.clone();
+    let mut covered = exts
+        .iter()
+        .try_fold(0u32, |acc, &(_, c)| acc.checked_add(c))
+        .ok_or_else(|| "HFS+ extent count overflow".to_string())?;
+    while covered < fork.total_blocks {
+        let extra = overflow
+            .get(&(cnid, fork_type, covered))
+            .ok_or_else(|| "missing HFS+ extents-overflow record".to_string())?;
+        let added = extra
+            .iter()
+            .try_fold(0u32, |acc, &(_, c)| acc.checked_add(c))
+            .ok_or_else(|| "HFS+ extent count overflow".to_string())?;
+        if added == 0 {
+            return Err("empty HFS+ extents-overflow record".into());
+        }
+        exts.extend(extra);
+        covered = covered
+            .checked_add(added)
+            .ok_or_else(|| "HFS+ extent count overflow".to_string())?;
+    }
+    Ok(HfsPlusFork {
+        logical_size: fork.logical_size,
+        total_blocks: fork.total_blocks,
+        extents: exts,
+    })
+}
+
+fn hfsplus_btree_records(data: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    if data.len() < 512 {
+        return Err("short HFS+ B-tree".into());
+    }
+    let node_size = be16(data, 14 + 18)? as usize;
+    if node_size < 256 || node_size > 32768 || (node_size & (node_size - 1)) != 0 || data.len() % node_size != 0 {
+        return Err("invalid HFS+ B-tree node size".into());
+    }
+    let first_leaf = be32(data, 14 + 10)? as usize;
+    let last_leaf = be32(data, 14 + 14)? as usize;
+    let total_nodes = data.len() / node_size;
+    let mut out = Vec::new();
+    let mut node = first_leaf;
+    let mut seen = HashSet::new();
+    while node != 0 {
+        if !seen.insert(node) || node >= total_nodes {
+            return Err("invalid HFS+ B-tree leaf chain".into());
+        }
+        let nd = &data[node * node_size..(node + 1) * node_size];
+        let flink = be32(nd, 0)? as usize;
+        if nd[8] as i8 != -1 {
+            return Err("HFS+ leaf chain hit non-leaf".into());
+        }
+        let nrec = be16(nd, 10)? as usize;
+        if nrec > (node_size - 14) / 2 {
+            return Err("unsafe HFS+ record count".into());
+        }
+        let offsets: Vec<usize> = (0..=nrec)
+            .map(|i| be16(nd, node_size - 2 * (i + 1)).map(|v| v as usize))
+            .collect::<Result<_, _>>()?;
+        for pair in offsets.windows(2) {
+            if pair[0] < 14 || pair[1] <= pair[0] || pair[1] > node_size - 2 * (nrec + 1) {
+                return Err("invalid HFS+ record offsets".into());
+            }
+            out.push(nd[pair[0]..pair[1]].to_vec());
+        }
+        if node == last_leaf {
+            return Ok(out);
+        }
+        node = flink;
+    }
+    Ok(out)
+}
+
+fn check_ati_hfsplus<R: ReadSeek>(
+    r: &mut R,
+    part_base: u64,
+    part_bytes: u64,
+) -> Result<Option<AtiExtensionReport>, String> {
+    if part_bytes < 1536 {
+        return Ok(None);
+    }
+    let mdb = read_exact_at(r, part_base + 1024, 512)?;
+    let sig = be16(&mdb, 0)?;
+    let base = if sig == 0x4244 && matches!(be16(&mdb, 124)?, 0x482b | 0x4858) {
+        let alloc_size = be32(&mdb, 20)? as u64;
+        let alloc_start = be16(&mdb, 28)? as u64;
+        let embed_start = be16(&mdb, 126)? as u64;
+        if alloc_size == 0 || alloc_size % 512 != 0 {
+            return Ok(None);
+        }
+        part_base + alloc_start * 512 + embed_start * alloc_size
+    } else if matches!(sig, 0x482b | 0x4858) {
+        part_base
+    } else {
+        return Ok(None);
+    };
+
+    let vh = read_exact_at(r, base + 1024, 512)?;
+    if !matches!(be16(&vh, 0)?, 0x482b | 0x4858) {
+        return Ok(None);
+    }
+    let block_size = be32(&vh, 40)? as u64;
+    let total_blocks = be32(&vh, 44)?;
+    if block_size < 512 || block_size % 512 != 0 {
+        return Ok(None);
+    }
+    let blessed_cnid = be32(&vh, 80)?;
+    let extents_fork = parse_hfsplus_fork(&vh, 192)?;
+    let catalog_fork = parse_hfsplus_fork(&vh, 272)?;
+
+    let mut overflow: HashMap<(u32, u8, u32), Vec<(u32, u32)>> = HashMap::new();
+    if catalog_fork.extents.iter().map(|&(_, c)| c).sum::<u32>() < catalog_fork.total_blocks
+        || extents_fork.logical_size > 0
+    {
+        if let Ok(ext_bytes) = read_hfsplus_fork(r, base, block_size, total_blocks, &extents_fork, 16 * 1024 * 1024) {
+            if let Ok(recs) = hfsplus_btree_records(&ext_bytes) {
+                for raw in recs {
+                    if raw.len() == 76 && be16(&raw, 0)? == 10 {
+                        let ftype = raw[2];
+                        let cnid = be32(&raw, 4)?;
+                        let start_blk = be32(&raw, 8)?;
+                        let mut exts = Vec::new();
+                        for i in 0..8 {
+                            let s = be32(&raw, 12 + i * 8)?;
+                            let c = be32(&raw, 16 + i * 8)?;
+                            if c > 0 {
+                                exts.push((s, c));
+                            }
+                        }
+                        if !exts.is_empty() {
+                            overflow.insert((cnid, ftype, start_blk), exts);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let resolved_cat = resolve_hfsplus_fork(&catalog_fork, 4, 0x00, &overflow)?;
+    let cat_bytes = read_hfsplus_fork(r, base, block_size, total_blocks, &resolved_cat, 64 * 1024 * 1024)?;
+
+    #[derive(Clone)]
+    struct PlusItem {
+        cnid: u32,
+        parent: u32,
+        name: String,
+        is_folder: bool,
+        ftype: [u8; 4],
+        creator: [u8; 4],
+        rsrc: Option<HfsPlusFork>,
+    }
+
+    let mut items = Vec::new();
+    for rec in hfsplus_btree_records(&cat_bytes)? {
+        if rec.len() < 10 {
+            continue;
+        }
+        let key_len = be16(&rec, 0)? as usize;
+        let parent = be32(&rec, 2)?;
+        let chars = be16(&rec, 6)? as usize;
+        if key_len < 6 || chars > (key_len - 6) / 2 || 8 + chars * 2 > rec.len() {
+            continue;
+        }
+        let units: Vec<u16> = (0..chars)
+            .map(|i| u16::from_be_bytes([rec[8 + i * 2], rec[9 + i * 2]]))
+            .collect();
+        let name = String::from_utf16_lossy(&units);
+        let value_at = 2 + key_len + (key_len & 1);
+        if value_at + 2 > rec.len() {
+            continue;
+        }
+        let rtype = be16(&rec, value_at)?;
+        if rtype == 1 && value_at + 88 <= rec.len() {
+            items.push(PlusItem {
+                cnid: be32(&rec, value_at + 8)?,
+                parent,
+                name,
+                is_folder: true,
+                ftype: [0; 4],
+                creator: [0; 4],
+                rsrc: None,
+            });
+        } else if rtype == 2 && value_at + 248 <= rec.len() {
+            items.push(PlusItem {
+                cnid: be32(&rec, value_at + 8)?,
+                parent,
+                name,
+                is_folder: false,
+                ftype: rec[value_at + 48..value_at + 52].try_into().unwrap(),
+                creator: rec[value_at + 52..value_at + 56].try_into().unwrap(),
+                rsrc: Some(parse_hfsplus_fork(&rec, value_at + 168)?),
+            });
+        }
+    }
+
+    let sys_candidates: Vec<&PlusItem> = items
+        .iter()
+        .filter(|it| !it.is_folder && &it.ftype == b"zsys" && &it.creator == b"MACS")
+        .collect();
+    if sys_candidates.is_empty() {
+        return Ok(None);
+    }
+    let sys_item = if blessed_cnid != 0 {
+        let blessed_hits: Vec<&PlusItem> =
+            sys_candidates.iter().copied().filter(|it| it.parent == blessed_cnid).collect();
+        if blessed_hits.len() == 1 {
+            blessed_hits[0]
+        } else if sys_candidates.len() == 1 {
+            sys_candidates[0]
+        } else {
+            return Ok(None);
+        }
+    } else if sys_candidates.len() == 1 {
+        sys_candidates[0]
+    } else {
+        return Ok(None);
+    };
+
+    let mut read_plus_rsrc = |item: &PlusItem| -> Vec<u8> {
+        let Some(rf) = item.rsrc.as_ref() else {
+            return Vec::new();
+        };
+        if rf.logical_size == 0 || rf.logical_size > 16 * 1024 * 1024 {
+            return Vec::new();
+        }
+        let Ok(res) = resolve_hfsplus_fork(rf, item.cnid, 0xFF, &overflow) else {
+            return Vec::new();
+        };
+        read_hfsplus_fork(r, base, block_size, total_blocks, &res, 16 * 1024 * 1024).unwrap_or_default()
+    };
+
+    let sys_rsrc = read_plus_rsrc(sys_item);
+    let (script_code, raw_map) = extract_system_folder_map(&sys_rsrc);
+    let sys_folder_cnid = sys_item.parent;
+    let by_cnid: HashMap<u32, &PlusItem> = items.iter().filter(|it| it.is_folder).map(|it| (it.cnid, it)).collect();
+
+    let find_folder = |ftype: &[u8; 4]| -> Option<&PlusItem> {
+        let raw_target = raw_map.get(ftype)?;
+        let target = decode_mac_name(raw_target, script_code);
+        let children: Vec<&PlusItem> = items
+            .iter()
+            .filter(|it| it.is_folder && it.parent == sys_folder_cnid)
+            .collect();
+        children
+            .iter()
+            .copied()
+            .find(|c| c.name == target)
+            .or_else(|| children.into_iter().find(|c| c.name.eq_ignore_ascii_case(&target)))
+    };
+
+    let ext_folder = find_folder(b"extn");
+    let ext_dis_folder = find_folder(b"extD");
+    if ext_folder.is_none() && ext_dis_folder.is_none() {
+        return Ok(None);
+    }
+
+    let path_of = |item: &PlusItem| -> String {
+        let mut parts = vec![item.name.clone()];
+        let mut cur = item.parent;
+        let mut seen = HashSet::new();
+        while cur != 0 && cur != 1 && cur != 2 && seen.insert(cur) {
+            if let Some(p) = by_cnid.get(&cur) {
+                parts.push(p.name.clone());
+                cur = p.parent;
+            } else {
+                break;
+            }
+        }
+        parts.reverse();
+        parts.join("/")
+    };
+
+    let find_ati = |folder_cnid: u32| -> Option<&PlusItem> {
+        let in_dir: Vec<&PlusItem> = items
+            .iter()
+            .filter(|it| !it.is_folder && it.parent == folder_cnid)
+            .collect();
+        if let Some(hit) = in_dir.iter().find(|it| &it.ftype == b"INIT" && &it.creator == b"ATI ") {
+            return Some(*hit);
+        }
+        in_dir
+            .into_iter()
+            .find(|it| &it.ftype == b"\0\0\0\0" && it.name == "ATI Graphics Accelerator")
+    };
+
+    if let Some(ef) = ext_folder {
+        if let Some(rec) = find_ati(ef.cnid) {
+            let rsrc = read_plus_rsrc(rec);
+            let vers = parse_resource_fork(&rsrc)
+                .ok()
+                .and_then(|rf| rf.get(&(*b"vers", 1)).cloned())
+                .and_then(|b| parse_vers_resource(&b, script_code).ok());
+            let loc = path_of(rec);
+            let ver = vers.as_ref().map(|v| v.short_version.clone());
+            let detail = format!(
+                "ATI Graphics Accelerator {} active at {loc}",
+                ver.as_deref().unwrap_or("(no vers 1)")
+            );
+            return Ok(Some(AtiExtensionReport {
+                status: AtiExtensionState::Ok,
+                version: ver,
+                vers,
+                location: Some(loc),
+                script_code,
+                detail,
+            }));
+        }
+    }
+
+    if let Some(edf) = ext_dis_folder {
+        if let Some(rec) = find_ati(edf.cnid) {
+            let rsrc = read_plus_rsrc(rec);
+            let vers = parse_resource_fork(&rsrc)
+                .ok()
+                .and_then(|rf| rf.get(&(*b"vers", 1)).cloned())
+                .and_then(|b| parse_vers_resource(&b, script_code).ok());
+            let loc = path_of(rec);
+            let ver = vers.as_ref().map(|v| v.short_version.clone());
+            let detail = format!(
+                "ATI Graphics Accelerator {} disabled at {loc}",
+                ver.as_deref().unwrap_or("(no vers 1)")
+            );
+            return Ok(Some(AtiExtensionReport {
+                status: AtiExtensionState::Disabled,
+                version: ver,
+                vers,
+                location: Some(loc),
+                script_code,
+                detail,
+            }));
+        }
+    }
+
+    let ext_loc = if let Some(ef) = ext_folder {
+        path_of(ef)
+    } else if let Some(sf) = by_cnid.get(&sys_folder_cnid) {
+        let sp = path_of(sf);
+        match raw_map.get(b"extn") {
+            Some(n) => format!("{sp}/{}", decode_mac_name(n, script_code)),
+            None => sp,
+        }
+    } else {
+        "Extensions".to_string()
+    };
+    Ok(Some(AtiExtensionReport {
+        status: AtiExtensionState::Missing,
+        version: None,
+        vers: None,
+        location: Some(ext_loc.clone()),
+        script_code,
+        detail: format!("ATI Graphics Accelerator not found in {ext_loc}"),
+    }))
+}
+
+fn inspect_ati_reader<R: ReadSeek>(r: &mut R) -> AtiExtensionReport {
+    let Ok(st_size) = r.seek(SeekFrom::End(0)) else {
+        return AtiExtensionReport::simple(AtiExtensionState::Unreadable, "cannot seek media");
+    };
+    if st_size >= 512 {
+        if let Ok(tail) = read_exact_at(r, st_size - 512, 4) {
+            if &tail == b"koly" {
+                return AtiExtensionReport::simple(AtiExtensionState::NotSystemDisk, "UDIF dmg");
+            }
+        }
+    }
+    if st_size < 1536 {
+        return AtiExtensionReport::simple(
+            AtiExtensionState::NotSystemDisk,
+            "too small for HFS volume",
+        );
+    }
+    let Ok(blk0) = read_exact_at(r, 0, 512) else {
+        return AtiExtensionReport::simple(AtiExtensionState::Unreadable, "cannot read block 0");
+    };
+    let mut partitions: Vec<(u64, u64)> = Vec::new();
+    if &blk0[..2] == b"ER" {
+        let Ok(entry1) = read_exact_at(r, 512, 512) else {
+            return AtiExtensionReport::simple(AtiExtensionState::Unreadable, "invalid APM entry 1");
+        };
+        if &entry1[..2] != b"PM" {
+            return AtiExtensionReport::simple(AtiExtensionState::Unreadable, "invalid APM entry 1");
+        }
+        let Ok(map_count) = be32(&entry1, 4) else {
+            return AtiExtensionReport::simple(AtiExtensionState::Unreadable, "invalid APM count");
+        };
+        for idx in 1..=(map_count as u64).min(63) {
+            let Ok(entry) = read_exact_at(r, idx * 512, 512) else {
+                return AtiExtensionReport::simple(
+                    AtiExtensionState::Unreadable,
+                    format!("truncated APM entry {idx}"),
+                );
+            };
+            if &entry[..2] != b"PM" {
+                continue;
+            }
+            let ptype = &entry[48..80];
+            let end = ptype.iter().position(|&b| b == 0).unwrap_or(ptype.len());
+            if matches!(&ptype[..end], b"Apple_HFS" | b"Apple_HFSX") {
+                if let (Ok(ps), Ok(pc)) = (be32(&entry, 8), be32(&entry, 12)) {
+                    let s = ps as u64;
+                    let c = pc as u64;
+                    if c > 0 && (s + c) * 512 <= st_size {
+                        partitions.push((s, c));
+                    } else {
+                        return AtiExtensionReport::simple(
+                            AtiExtensionState::Unreadable,
+                            format!("APM partition {idx} exceeds file size"),
+                        );
+                    }
+                }
+            }
+        }
+    } else {
+        partitions.push((0, st_size / 512));
+    }
+
+    for (start_blk, blk_cnt) in partitions {
+        let start = start_blk * 512;
+        let part_bytes = blk_cnt * 512;
+        let Ok(hdr) = read_exact_at(r, start + 1024, 512) else {
+            continue;
+        };
+        let Ok(sig) = be16(&hdr, 0) else {
+            continue;
+        };
+        if matches!(sig, 0x482b | 0x4858) || (sig == 0x4244 && matches!(be16(&hdr, 124), Ok(0x482b | 0x4858))) {
+            if let Ok(Some(report)) = check_ati_hfsplus(r, start, part_bytes) {
+                return report;
+            }
+        } else if sig == 0x4244 {
+            if let Ok(Some(report)) = check_ati_classic_hfs(r, start, part_bytes) {
+                return report;
+            }
+        }
+    }
+    AtiExtensionReport::simple(
+        AtiExtensionState::NotSystemDisk,
+        "no OS 9 system volume found",
+    )
+}
+
+/// Inspect a disk image path read-only for `ATI Graphics Accelerator` (`'vers'` 1) in
+/// localized `Extensions` vs `Extensions (Disabled)`. Never mounts images or calls `hdiutil`.
+pub fn inspect_ati_extension(path: &Path) -> AtiExtensionReport {
+    match fs::File::open(path) {
+        Ok(mut f) => inspect_ati_reader(&mut f),
+        Err(e) => AtiExtensionReport::simple(
+            AtiExtensionState::Unreadable,
+            format!("cannot open {}: {e}", path.display()),
+        ),
+    }
+}
+
+/// In-memory variant of `inspect_ati_extension` for unit testing and buffer checks.
+pub fn inspect_ati_extension_bytes(img: &[u8]) -> AtiExtensionReport {
+    let mut cur = Cursor::new(img);
+    inspect_ati_reader(&mut cur)
 }
 
 #[cfg(test)]
@@ -1465,7 +2793,14 @@ pub(crate) mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
         let manifest = Manifest::parse(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(manifest.disc_version, 11);
+        assert_eq!(manifest.disc_version, 12);
+        let dock_comp = manifest.components.iter().find(|c| c.id == "sheepstation-dock").unwrap();
+        assert_eq!(dock_comp.folder, "SheepStation Dock");
+        assert_eq!(dock_comp.wizard_order, Some(70));
+        assert_eq!(dock_comp.wizard_default, Some(false));
+        assert_eq!(dock_comp.wizard_entry.as_deref(), Some("SheepStation Dock"));
+        assert_eq!(dock_comp.wizard_mode.as_deref(), Some("interactive"));
+        assert!(dock_comp.files.iter().any(|f| f.artifact.as_deref() == Some("sheepstation-dock")));
         let settings_comp = manifest.components.iter().find(|c| c.id == "sheepstation-settings").unwrap();
         assert_eq!(settings_comp.folder, "SheepStation Settings");
         assert_eq!(settings_comp.wizard_order, Some(65));
@@ -2267,6 +3602,324 @@ pub(crate) mod tests {
         // Never seen on disc but installed v1 via standalone report still flags v2 update.
         let inst_only = status(Ok(&bundle), MacFacts::default(), None, Some(&inst), false);
         assert!(inst_only.update_available);
+    }
+
+    #[test]
+    fn tools_digest_is_deterministic_and_detects_upgrades() {
+        let m10 = parse(&serde_json::json!({
+            "schema": SCHEMA,
+            "disc_version": 10,
+            "volume_name": "Test Guest Tools",
+            "components": [
+                {"id": "alpha", "name": "Alpha", "version": 1, "description": "First.",
+                 "folder": "Alpha Tool",
+                 "files": [{"name": "Read Me", "source": "a.txt", "type": "TEXT", "creator": "ttxt"}]}
+            ]
+        })).unwrap();
+        let b10 = fake_bundle_from(&m10);
+        let d10 = b10.tools_digest();
+        assert_eq!(d10.len(), 64);
+        assert_eq!(d10, b10.tools_digest());
+
+        // Golden SHA-256 over canonical JSON {"artifacts":{},"components":{"alpha":1},"disc_version":10,"schema":"sheepstation-guest-tools/1"}.
+        let expected_d10 = sha256_hex(
+            br#"{"artifacts":{},"components":{"alpha":1},"disc_version":10,"schema":"sheepstation-guest-tools/1"}"#,
+        );
+        assert_eq!(d10, expected_d10);
+
+        // Disc bump v10 -> v11 changes digest and triggers upgrade detection.
+        let mut v11_json = serde_json::json!({
+            "schema": SCHEMA,
+            "disc_version": 11,
+            "volume_name": "Test Guest Tools",
+            "components": [
+                {"id": "alpha", "name": "Alpha", "version": 1, "description": "First.",
+                 "folder": "Alpha Tool",
+                 "files": [{"name": "Read Me", "source": "a.txt", "type": "TEXT", "creator": "ttxt"}]}
+            ]
+        });
+        let b11 = fake_bundle_from(&parse(&v11_json).unwrap());
+        let d11 = b11.tools_digest();
+        assert_ne!(d10, d11);
+        assert!(has_tools_digest_upgrade(Some(&d10), None, None, &b11));
+        assert!(!has_tools_digest_upgrade(Some(&d11), None, None, &b11));
+
+        // Artifact hash change within same disc_version also changes digest.
+        let mut b11_art = b11.clone();
+        b11_art.record.artifacts.insert("setup-guest-tools".into(), "deadbeef".into());
+        assert_ne!(b11_art.tools_digest(), d11);
+        assert!(has_tools_digest_upgrade(Some(&d11), None, None, &b11_art));
+
+        // Bundle::load verifies recorded tools_digest when present and rejects tampering.
+        let root = tempdir("digest-bundle");
+        v11_json["disc_version"] = 11.into();
+        let b_real = write_bundle(&root, &v11_json);
+        let mut rec_val: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(BUNDLE_RECORD)).unwrap()).unwrap();
+        rec_val["tools_digest"] = b_real.tools_digest().into();
+        fs::write(root.join(BUNDLE_RECORD), serde_json::to_vec(&rec_val).unwrap()).unwrap();
+        assert!(Bundle::load(&root).is_ok());
+
+        rec_val["tools_digest"] = "0".repeat(64).into();
+        fs::write(root.join(BUNDLE_RECORD), serde_json::to_vec(&rec_val).unwrap()).unwrap();
+        let err = Bundle::load(&root).unwrap_err();
+        assert!(err.contains("tools_digest"), "{err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // ---- synthetic read-only HFS / HFS+ fixtures for ATI diagnostic tests ----
+
+    fn build_rsrc_fork(resources: &[([u8; 4], i16, &[u8])]) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut by_type: BTreeMap<[u8; 4], Vec<(i16, usize)>> = BTreeMap::new();
+        for &(rtype, rid, body) in resources {
+            let off = data.len();
+            data.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            data.extend_from_slice(body);
+            by_type.entry(rtype).or_default().push((rid, off));
+        }
+        let data_off = 256usize;
+        let map_off = data_off + data.len();
+        let n_types = by_type.len();
+        let mut tlist = Vec::new();
+        tlist.extend_from_slice(&((n_types as u16).wrapping_sub(1)).to_be_bytes());
+        let mut ref_cursor = 2 + n_types * 8;
+        let mut refs = Vec::new();
+        for (rtype, entries) in &by_type {
+            tlist.extend_from_slice(rtype);
+            tlist.extend_from_slice(&((entries.len() as u16) - 1).to_be_bytes());
+            tlist.extend_from_slice(&(ref_cursor as u16).to_be_bytes());
+            for &(rid, doff) in entries {
+                refs.extend_from_slice(&rid.to_be_bytes());
+                refs.extend_from_slice(&0xFFFFu16.to_be_bytes());
+                refs.extend_from_slice(&(doff as u32).to_be_bytes());
+                refs.extend_from_slice(&0u32.to_be_bytes());
+                ref_cursor += 12;
+            }
+        }
+        tlist.extend_from_slice(&refs);
+        let type_list_off = 28usize;
+        let map_len = type_list_off + tlist.len();
+        let mut rmap = vec![0u8; type_list_off];
+        rmap[24..26].copy_from_slice(&(type_list_off as u16).to_be_bytes());
+        rmap[26..28].copy_from_slice(&(map_len as u16).to_be_bytes());
+        rmap.extend_from_slice(&tlist);
+
+        let mut fork = vec![0u8; data_off];
+        fork[0..4].copy_from_slice(&(data_off as u32).to_be_bytes());
+        fork[4..8].copy_from_slice(&(map_off as u32).to_be_bytes());
+        fork[8..12].copy_from_slice(&(data.len() as u32).to_be_bytes());
+        fork[12..16].copy_from_slice(&(rmap.len() as u32).to_be_bytes());
+        fork.extend_from_slice(&data);
+        fork.extend_from_slice(&rmap);
+        fork
+    }
+
+    fn build_vers_body(major_bcd: u8, minor_bug: u8, short_ver: &str, long_ver: &str) -> Vec<u8> {
+        let mut b = vec![major_bcd, minor_bug, 0x80, 0x00, 0x00, 0x00];
+        b.push(short_ver.len() as u8);
+        b.extend_from_slice(short_ver.as_bytes());
+        b.push(long_ver.len() as u8);
+        b.extend_from_slice(long_ver.as_bytes());
+        b
+    }
+
+    fn build_fld_hash_body(entries: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &(ftype, name) in entries {
+            out.extend_from_slice(ftype);
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_be_bytes());
+            out.extend_from_slice(name);
+            if out.len() % 2 == 1 {
+                out.push(0);
+            }
+        }
+        out
+    }
+
+    fn build_classic_sys_disk(
+        ext_name: &[u8],
+        ext_dis_name: &[u8],
+        ati_in_disabled: Option<&[u8]>,
+        ati_in_active: Option<&[u8]>,
+        script_code: u16,
+    ) -> Vec<u8> {
+        let hfs_blocks = 2048usize;
+        let base = 64 * 512;
+        let mut img = vec![0u8; base + hfs_blocks * 512];
+        img[0..2].copy_from_slice(b"ER");
+        img[512..514].copy_from_slice(b"PM");
+        img[516..520].copy_from_slice(&1u32.to_be_bytes());
+        img[520..524].copy_from_slice(&64u32.to_be_bytes());
+        img[524..528].copy_from_slice(&(hfs_blocks as u32).to_be_bytes());
+        img[512 + 48..512 + 57].copy_from_slice(b"Apple_HFS");
+
+        let mdb = base + 1024;
+        let al_bl_st = 4usize;
+        img[mdb..mdb + 2].copy_from_slice(&0x4244u16.to_be_bytes());
+        img[mdb + 18..mdb + 20].copy_from_slice(&((hfs_blocks - 8) as u16).to_be_bytes());
+        img[mdb + 20..mdb + 24].copy_from_slice(&(AL as u32).to_be_bytes());
+        img[mdb + 28..mdb + 30].copy_from_slice(&(al_bl_st as u16).to_be_bytes());
+        img[mdb + 92..mdb + 96].copy_from_slice(&16u32.to_be_bytes()); // blessed System Folder
+
+        let cat_blocks = 12usize;
+        img[mdb + 146..mdb + 150].copy_from_slice(&((cat_blocks * AL) as u32).to_be_bytes());
+        img[mdb + 150..mdb + 152].copy_from_slice(&0u16.to_be_bytes());
+        img[mdb + 152..mdb + 154].copy_from_slice(&(cat_blocks as u16).to_be_bytes());
+
+        let alloc = |b: usize| base + al_bl_st * 512 + b * AL;
+        let mut next_block = cat_blocks;
+        let mut write_fork = |img: &mut Vec<u8>, bytes: &[u8]| -> (u16, u16) {
+            if bytes.is_empty() {
+                return (0, 0);
+            }
+            let blocks = bytes.len().div_ceil(AL);
+            let start = next_block;
+            next_block += blocks;
+            img[alloc(start)..alloc(start) + bytes.len()].copy_from_slice(bytes);
+            (start as u16, blocks as u16)
+        };
+
+        let folder_rec = |id: u32| {
+            let mut d = vec![0u8; 70];
+            d[0] = 1;
+            d[6..10].copy_from_slice(&id.to_be_bytes());
+            d
+        };
+        let file_rec = |cnid: u32, ft: &[u8; 4], cr: &[u8; 4], rlen: usize, rext: (u16, u16)| {
+            let mut d = vec![0u8; 102];
+            d[0] = 2;
+            d[4..8].copy_from_slice(ft);
+            d[8..12].copy_from_slice(cr);
+            d[20..24].copy_from_slice(&cnid.to_be_bytes());
+            d[36..40].copy_from_slice(&(rlen as u32).to_be_bytes());
+            d[86..88].copy_from_slice(&rext.0.to_be_bytes());
+            d[88..90].copy_from_slice(&rext.1.to_be_bytes());
+            d
+        };
+
+        let fld_body = build_fld_hash_body(&[(b"extn", ext_name), (b"extD", ext_dis_name)]);
+        let itlc_body = script_code.to_be_bytes();
+        let sys_rsrc = build_rsrc_fork(&[(*b"itlc", 0, &itlc_body), (*b"fld#", 0, &fld_body)]);
+        let sys_rext = write_fork(&mut img, &sys_rsrc);
+
+        let mut records: Vec<(u32, Vec<u8>, Vec<u8>)> = vec![
+            (1, b"Disk".to_vec(), folder_rec(2)),
+            (2, b"System Folder".to_vec(), folder_rec(16)),
+            (16, b"System".to_vec(), file_rec(17, b"zsys", b"MACS", sys_rsrc.len(), sys_rext)),
+            (16, ext_name.to_vec(), folder_rec(18)),
+            (16, ext_dis_name.to_vec(), folder_rec(19)),
+        ];
+        if let Some(vers_body) = ati_in_active {
+            let rf = build_rsrc_fork(&[(*b"vers", 1, vers_body)]);
+            let rext = write_fork(&mut img, &rf);
+            records.push((18, b"ATI Graphics Accelerator".to_vec(), file_rec(20, b"INIT", b"ATI ", rf.len(), rext)));
+        }
+        if let Some(vers_body) = ati_in_disabled {
+            let rf = build_rsrc_fork(&[(*b"vers", 1, vers_body)]);
+            let rext = write_fork(&mut img, &rf);
+            records.push((19, b"ATI Graphics Accelerator".to_vec(), file_rec(21, b"INIT", b"ATI ", rf.len(), rext)));
+        }
+
+        let cat = alloc(0);
+        img[cat + 8] = 1;
+        img[cat + 14 + 10..cat + 14 + 14].copy_from_slice(&1u32.to_be_bytes());
+        img[cat + 14 + 14..cat + 14 + 18].copy_from_slice(&(records.chunks(2).len() as u32).to_be_bytes());
+        img[cat + 14 + 18..cat + 14 + 20].copy_from_slice(&512u16.to_be_bytes());
+        let chunks: Vec<_> = records.chunks(2).collect();
+        for (n, chunk) in chunks.iter().enumerate() {
+            let node = cat + (n + 1) * 512;
+            img[node + 8] = 0xff;
+            img[node + 10..node + 12].copy_from_slice(&(chunk.len() as u16).to_be_bytes());
+            if n + 1 < chunks.len() {
+                img[node..node + 4].copy_from_slice(&((n + 2) as u32).to_be_bytes());
+            }
+            let mut off = 14usize;
+            for (i, (parent, name, data)) in chunk.iter().enumerate() {
+                let key_len = 6 + name.len();
+                let mut rec = vec![key_len as u8, 0];
+                rec.extend(parent.to_be_bytes());
+                rec.push(name.len() as u8);
+                rec.extend(name);
+                if rec.len() % 2 == 1 {
+                    rec.push(0);
+                }
+                rec.extend(data);
+                img[node + off..node + off + rec.len()].copy_from_slice(&rec);
+                img[node + 512 - 2 * (i + 1)..node + 512 - 2 * i].copy_from_slice(&(off as u16).to_be_bytes());
+                off += rec.len();
+            }
+            let i = chunk.len();
+            img[node + 512 - 2 * (i + 1)..node + 512 - 2 * i].copy_from_slice(&(off as u16).to_be_bytes());
+        }
+        img
+    }
+
+    #[test]
+    fn inspect_ati_extension_detects_active_disabled_missing_and_localized_folders() {
+        let vers565 = build_vers_body(0x05, 0x65, "5.6.5", "ATI Graphics Accelerator 5.6.5");
+        let active_img = build_classic_sys_disk(b"Extensions", b"Extensions (Disabled)", None, Some(&vers565), 0);
+        let active = inspect_ati_extension_bytes(&active_img);
+        assert_eq!(active.status, AtiExtensionState::Ok);
+        assert_eq!(active.version.as_deref(), Some("5.6.5"));
+        assert_eq!(active.vers.as_ref().map(|v| (v.major, v.minor, v.bug)), Some((5, 6, 5)));
+        assert_eq!(active.location.as_deref(), Some("System Folder/Extensions/ATI Graphics Accelerator"));
+
+        // Localized French folder names via 'fld#' / 'itlc' (no hardcoded English string!).
+        let fr_ext = b"Extensions";
+        let fr_dis = b"Extensions (d\x8esactiv\x8ees)";
+        let vers558 = build_vers_body(0x05, 0x58, "5.5.8", "5.5.8");
+        let disabled_img = build_classic_sys_disk(fr_ext, fr_dis, Some(&vers558), None, 0);
+        let disabled = inspect_ati_extension_bytes(&disabled_img);
+        assert_eq!(disabled.status, AtiExtensionState::Disabled);
+        assert_eq!(disabled.version.as_deref(), Some("5.5.8"));
+        assert!(disabled.location.as_deref().unwrap().contains("ATI Graphics Accelerator"));
+        assert!(disabled.location.as_deref().unwrap().contains("désactivées"));
+
+        // Missing ATI extension in active and disabled folders.
+        let missing_img = build_classic_sys_disk(b"Extensions", b"Extensions (Disabled)", None, None, 0);
+        let missing = inspect_ati_extension_bytes(&missing_img);
+        assert_eq!(missing.status, AtiExtensionState::Missing);
+
+        // UDIF .dmg and non-system disks fail closed cleanly.
+        let mut dmg = vec![0u8; 2048];
+        dmg[2048 - 512..2048 - 508].copy_from_slice(b"koly");
+        assert_eq!(inspect_ati_extension_bytes(&dmg).status, AtiExtensionState::NotSystemDisk);
+        assert_eq!(inspect_ati_extension_bytes(&[0u8; 512]).status, AtiExtensionState::NotSystemDisk);
+
+        // File-path entry point exercises std::fs::File read-only inspection.
+        let root = tempdir("ati-inspect");
+        let disk_path = root.join("system.dsk");
+        fs::write(&disk_path, &disabled_img).unwrap();
+        let file_report = inspect_ati_extension(&disk_path);
+        assert_eq!(file_report.status, AtiExtensionState::Disabled);
+        assert_eq!(file_report.version.as_deref(), Some("5.5.8"));
+        assert_eq!(
+            inspect_ati_extension(&root.join("missing.dsk")).status,
+            AtiExtensionState::Unreadable
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        // Crafted overflowing HFS+ extent counts/sizes fail closed without panic.
+        let oob_fork = HfsPlusFork {
+            logical_size: 4096,
+            total_blocks: 16,
+            extents: vec![(u32::MAX, 2)],
+        };
+        let mut zeros = std::io::Cursor::new(vec![0u8; 4096]);
+        assert!(read_hfsplus_fork(&mut zeros, 0, 512, 16, &oob_fork, 8192).is_err());
+        let overflow_fork = HfsPlusFork {
+            logical_size: 4096,
+            total_blocks: u32::MAX,
+            extents: vec![(0, u32::MAX - 1)],
+        };
+        let mut overflow_map = HashMap::new();
+        overflow_map.insert((10, 0, u32::MAX - 1), vec![(0, 2)]);
+        assert!(resolve_hfsplus_fork(&overflow_fork, 10, 0, &overflow_map).is_err());
+        let mut empty_map = HashMap::new();
+        empty_map.insert((10, 0, u32::MAX - 1), vec![(0, 0)]);
+        assert!(resolve_hfsplus_fork(&overflow_fork, 10, 0, &empty_map).is_err());
     }
 
     pub(crate) fn synthetic_unclassic_disc() -> Vec<u8> {

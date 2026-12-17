@@ -1,0 +1,24 @@
+SheepStation Pointer
+==================
+
+Installs the "SheepStation Pointer" system extension in Mac OS 9.2.2 so
+windowed cursor movement tracks the host pointer directly at 60 Hz using
+CursorDeviceMoveTo, eliminating Mac OS cursor acceleration lag.
+
+How to install
+--------------
+1. Double-click "Setup Pointer" in this folder (or include it in Setup
+   Guest Tools). It copies "SheepStation Pointer" into
+   System Folder:Extensions.
+2. Choose Special -> Restart once so Mac OS 9 loads the extension.
+
+Compatibility
+-------------
+When a full-screen game hides the cursor or requests relative F5 pointer
+capture, "SheepStation Pointer" yields automatically back to standard USB
+HID relative motion and re-engages when the cursor becomes visible again.
+
+How to remove
+-------------
+Delete "SheepStation Pointer" from System Folder:Extensions (or run
+"Setup Pointer" and choose Remove), then restart.

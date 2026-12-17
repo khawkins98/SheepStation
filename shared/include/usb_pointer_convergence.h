@@ -1,15 +1,20 @@
 /*
- * Clean-room closed-loop USB pointer convergence and button-edge synchronization.
+ * Clean-room closed-loop USB pointer convergence, button-edge synchronization,
+ * and Phase 2 Guest Tools CursorDeviceMoveTo suppression.
  *
  * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
  * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
- * src/devices.c & src/input.c, GPL-2.0-or-later):
- *   - Bounded button-edge queue holding transitions until guest Mouse matches
- *     edge target with <= 1 s stall timeout so clicks cannot deadlock;
- *   - Empirical gain16 scaling, 27 ms poll-visibility wait, 34 ms idle-axis nudge,
- *     and 1 ms step cadence replacing the +-1 px deadband freeze.
- * Implemented independently over SheepStation's UsbHidMouse / OHCI region lock,
- * leaving F5 relative capture, ADB hw_mouse_button_queue, and VNC trace intact.
+ * GPL-2.0-or-later):
+ *   - src/devices.c & src/input.c: bounded button-edge queue holding transitions
+ *     until guest Mouse matches edge target with <= 1 s stall timeout, empirical
+ *     gain16 scaling, 27 ms poll-visibility wait, 34 ms idle-axis nudge, 1 ms
+ *     step cadence, and 100 ms direct-placement motion suppression window.
+ *   - guest/tools-classic/agent.c (agent_pointer, agent_init, L777-816): 60 Hz
+ *     CursorDeviceMoveTo placement pausing relative USB deltas while active and
+ *     bypassing when cursor hidden (CrsrState/CrsrCouple).
+ * Implemented independently over SheepStation's UsbHidMouse / OHCI region lock
+ * and OP_DEBUG_STR (0xfe67), leaving F5 relative capture, ADB fallback, and
+ * NS_NATIVE_POINTER_TRACE semantics intact.
  */
 
 #ifndef USB_POINTER_CONVERGENCE_H
@@ -28,6 +33,7 @@
 #define USB_PTR_GAIN16_MIN       16
 #define USB_PTR_GAIN16_MAX       256
 #define USB_PTR_GAIN16_INIT      16
+#define USB_PTR_CDM_SUPPRESS_NS  UINT64_C(100000000)
 
 struct UsbPtrButtonEdge {
 	int target_x;
@@ -66,6 +72,9 @@ struct UsbPtrConvergence {
 	int live_target_y;
 
 	uint64_t last_reports_sent;
+
+	bool cdm_placed_valid;
+	uint64_t cdm_placed_ns;
 };
 
 static inline uint64_t usb_ptr_conv_now_ns(void)
@@ -188,13 +197,60 @@ static inline void usb_ptr_conv_on_report_sent(UsbPtrConvergence *c,
 	c->last_asked_dy = sent_dy;
 }
 
-static inline void usb_ptr_conv_step(UsbPtrConvergence *c,
-                                     bool guest_valid, int guest_x, int guest_y,
-                                     int live_target_x, int live_target_y,
-                                     uint64_t now_ns,
-                                     int *out_dx, int *out_dy, bool *out_emit_motion,
-                                     uint8_t *out_buttons, bool *out_emit_buttons,
-                                     bool *out_keep_awake)
+static inline void usb_ptr_conv_note_cdm_placed(UsbPtrConvergence *c, uint64_t now_ns)
+{
+	if (!c)
+		return;
+	c->cdm_placed_valid = true;
+	c->cdm_placed_ns = now_ns;
+}
+
+static inline void usb_ptr_conv_clear_cdm_placed(UsbPtrConvergence *c)
+{
+	if (!c)
+		return;
+	c->cdm_placed_valid = false;
+	c->cdm_placed_ns = 0;
+}
+
+static inline bool usb_ptr_conv_cdm_window_active(const UsbPtrConvergence *c,
+                                                  uint64_t now_ns)
+{
+	if (!c || !c->cdm_placed_valid)
+		return false;
+	if (now_ns < c->cdm_placed_ns)
+		return false;
+	return (now_ns - c->cdm_placed_ns) < USB_PTR_CDM_SUPPRESS_NS;
+}
+
+static inline bool usb_ptr_conv_guest_cursor_visible(uint32_t word_08d0,
+                                                     uint32_t word_08cc)
+{
+	if (word_08d0 == 0xffffffffu || word_08cc == 0xffffffffu)
+		return false;
+	const int16_t crsr_state = (int16_t)(word_08d0 >> 16);
+	const uint8_t crsr_couple = (uint8_t)(word_08cc & 0xffu);
+	return crsr_state == 0 && crsr_couple == 0xffu;
+}
+
+static inline bool usb_ptr_conv_cdm_active(const UsbPtrConvergence *c,
+                                           bool relative,
+                                           bool cursor_visible,
+                                           uint64_t now_ns)
+{
+	if (relative || !cursor_visible)
+		return false;
+	return usb_ptr_conv_cdm_window_active(c, now_ns);
+}
+
+static inline void usb_ptr_conv_step_ex(UsbPtrConvergence *c,
+                                        bool guest_valid, int guest_x, int guest_y,
+                                        int live_target_x, int live_target_y,
+                                        bool cdm_active,
+                                        uint64_t now_ns,
+                                        int *out_dx, int *out_dy, bool *out_emit_motion,
+                                        uint8_t *out_buttons, bool *out_emit_buttons,
+                                        bool *out_keep_awake)
 {
 	int dx = 0;
 	int dy = 0;
@@ -297,47 +353,56 @@ static inline void usb_ptr_conv_step(UsbPtrConvergence *c,
 		}
 	}
 
-	if (c->count > 0 || c->awaiting_guest_echo)
-		keep_awake = true;
-
-	if (guest_valid) {
-		int tx = live_target_x;
-		int ty = live_target_y;
-		usb_ptr_conv_active_target(c, live_target_x, live_target_y, &tx, &ty);
-		const int ex = tx - guest_x;
-		const int ey = ty - guest_y;
-		if (ex != 0 || ey != 0) {
+	if (cdm_active) {
+		/* Phase 2 Guest Tools CursorDeviceMoveTo owns pointer positioning while
+		 * active; suppress relative USB HID deltas and only hold keep_awake
+		 * while queued WA-1 button edges await RawMouse target arrival. */
+		c->awaiting_guest_echo = false;
+		if (c->count > 0)
 			keep_awake = true;
-			/* Never mix a newly popped button edge with motion in the same step/report. */
-			if (!emit_buttons) {
-				bool cadence_ok = true;
-				if (c->awaiting_guest_echo && c->has_last_step_sent) {
-					if (now_ns < c->last_step_sent_ns ||
-					    (now_ns - c->last_step_sent_ns) < USB_PTR_POLL_WAIT_NS) {
-						cadence_ok = false;
+	} else {
+		if (c->count > 0 || c->awaiting_guest_echo)
+			keep_awake = true;
+
+		if (guest_valid) {
+			int tx = live_target_x;
+			int ty = live_target_y;
+			usb_ptr_conv_active_target(c, live_target_x, live_target_y, &tx, &ty);
+			const int ex = tx - guest_x;
+			const int ey = ty - guest_y;
+			if (ex != 0 || ey != 0) {
+				keep_awake = true;
+				/* Never mix a newly popped button edge with motion in the same step/report. */
+				if (!emit_buttons) {
+					bool cadence_ok = true;
+					if (c->awaiting_guest_echo && c->has_last_step_sent) {
+						if (now_ns < c->last_step_sent_ns ||
+						    (now_ns - c->last_step_sent_ns) < USB_PTR_POLL_WAIT_NS) {
+							cadence_ok = false;
+						}
+					} else if (!c->awaiting_guest_echo && c->has_last_step_sent) {
+						if (now_ns < c->last_step_sent_ns ||
+						    (now_ns - c->last_step_sent_ns) < USB_PTR_STEP_CADENCE_NS) {
+							cadence_ok = false;
+						}
 					}
-				} else if (!c->awaiting_guest_echo && c->has_last_step_sent) {
-					if (now_ns < c->last_step_sent_ns ||
-					    (now_ns - c->last_step_sent_ns) < USB_PTR_STEP_CADENCE_NS) {
-						cadence_ok = false;
+					if (cadence_ok) {
+						const int abs_ex = (ex < 0) ? -ex : ex;
+						const int abs_ey = (ey < 0) ? -ey : ey;
+						const bool near_both = (abs_ex <= 8 && abs_ey <= 8);
+						bool nudge_active = false;
+						int nudge_extra = 0;
+						if (c->has_last_guest && now_ns >= c->last_guest_moved_ns &&
+						    (now_ns - c->last_guest_moved_ns) >= USB_PTR_IDLE_NUDGE_NS) {
+							nudge_active = true;
+							nudge_extra = (int)((now_ns - c->last_guest_moved_ns) / USB_PTR_IDLE_NUDGE_NS);
+							if (nudge_extra > 7)
+								nudge_extra = 7;
+						}
+						dx = usb_ptr_conv_axis_step(ex, near_both, c->gain16_x, nudge_active, nudge_extra);
+						dy = usb_ptr_conv_axis_step(ey, near_both, c->gain16_y, nudge_active, nudge_extra);
+						emit_motion = (dx != 0 || dy != 0);
 					}
-				}
-				if (cadence_ok) {
-					const int abs_ex = (ex < 0) ? -ex : ex;
-					const int abs_ey = (ey < 0) ? -ey : ey;
-					const bool near_both = (abs_ex <= 8 && abs_ey <= 8);
-					bool nudge_active = false;
-					int nudge_extra = 0;
-					if (c->has_last_guest && now_ns >= c->last_guest_moved_ns &&
-					    (now_ns - c->last_guest_moved_ns) >= USB_PTR_IDLE_NUDGE_NS) {
-						nudge_active = true;
-						nudge_extra = (int)((now_ns - c->last_guest_moved_ns) / USB_PTR_IDLE_NUDGE_NS);
-						if (nudge_extra > 7)
-							nudge_extra = 7;
-					}
-					dx = usb_ptr_conv_axis_step(ex, near_both, c->gain16_x, nudge_active, nudge_extra);
-					dy = usb_ptr_conv_axis_step(ey, near_both, c->gain16_y, nudge_active, nudge_extra);
-					emit_motion = (dx != 0 || dy != 0);
 				}
 			}
 		}
@@ -349,6 +414,20 @@ static inline void usb_ptr_conv_step(UsbPtrConvergence *c,
 	if (out_buttons) *out_buttons = buttons;
 	if (out_emit_buttons) *out_emit_buttons = emit_buttons;
 	if (out_keep_awake) *out_keep_awake = keep_awake;
+}
+
+static inline void usb_ptr_conv_step(UsbPtrConvergence *c,
+                                     bool guest_valid, int guest_x, int guest_y,
+                                     int live_target_x, int live_target_y,
+                                     uint64_t now_ns,
+                                     int *out_dx, int *out_dy, bool *out_emit_motion,
+                                     uint8_t *out_buttons, bool *out_emit_buttons,
+                                     bool *out_keep_awake)
+{
+	usb_ptr_conv_step_ex(c, guest_valid, guest_x, guest_y,
+	                     live_target_x, live_target_y, false, now_ns,
+	                     out_dx, out_dy, out_emit_motion,
+	                     out_buttons, out_emit_buttons, out_keep_awake);
 }
 
 #endif /* USB_POINTER_CONVERGENCE_H */

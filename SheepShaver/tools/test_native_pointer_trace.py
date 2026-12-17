@@ -128,7 +128,10 @@ class NativePointerTrace(unittest.TestCase):
         structs = source[source.index("struct UsbHostMouseRoute {"):
                          source.index("static unsigned usb_host_mouse_button_trace_take")]
         functions = "\n".join(function(source, name) for name in [
-            "usb_host_mouse_select_fallback_locked", "usb_host_mouse_refresh_absolute",
+            "usb_host_mouse_select_fallback_locked",
+            "usb_host_mouse_guest_cursor_visible",
+            "usb_host_mouse_cdm_active_locked",
+            "usb_host_mouse_refresh_absolute",
             "usb_host_mouse_locked", "usb_frame_complete"])
         drain = source[source.index("struct NsNativePointerDrain {"):
                        source.index("static void ns_usb_ohci_report")]

@@ -411,9 +411,9 @@ uint32_t NewWorldNkReserveBytesFor(uint32_t ram_base, uint32_t ram_size,
 {
 	/* The exact boot plan owns the top. The v02.28 algorithm and captured
 	 * Trampoline banks determine each admitted size's reserve, not a per-size
-	 * literal. 256/512 live top parity is retained; smaller-size live parity is
-	 * a separate acceptance gate. Unknown layouts retain the legacy fallback
-	 * instead of extrapolating banks or scaling a reserve. */
+	 * literal. 256/512/768/1024 live top parity is retained; smaller-size live
+	 * parity is a separate acceptance gate. Unknown layouts retain the legacy
+	 * fallback instead of extrapolating banks or scaling a reserve. */
 	const NewWorldBootMemoryPlan plan = NewWorldBootMemoryPlanFor(ram_base, ram_size);
 	if (nk_consistent && plan.valid)
 		return plan.nk_reserve_bytes;

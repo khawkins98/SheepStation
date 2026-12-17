@@ -1,7 +1,7 @@
 /** Product choices stay explicit; a size calculation alone does not qualify a Mac. */
 import type { VmProfile } from "../shared/ipc-types.ts";
 
-export const NEW_WORLD_RAM_MB = [64, 128, 256, 512] as const;
+export const NEW_WORLD_RAM_MB = [64, 128, 256, 512, 768, 1024] as const;
 
 export function isRestrictedRamMb(size: number): boolean {
   return NEW_WORLD_RAM_MB.some(m => m === size) && size !== 256;

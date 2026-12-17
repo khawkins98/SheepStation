@@ -1,6 +1,20 @@
 # W2.2 source-name records. Reviewed semantic fields are evidence-backed; null fields are deferred.
 # Edit this file, then run env_inventory.py emit for the generated view.
 records:
+  - name: "NS_ATAPI_PACING"
+    source_anchor: "SheepShaver/src/machine/dev_atapi.cpp:AtapiReloadPacingFromEnv"
+    purpose: "Opt-in virtual-clock optical transfer and seek pacing fallback for non-universal Mac OS 9 CDs (default off, 0 delay). Literal 1 enables 52x transfer + 20 ms seek latency via ATA_DMA_NOT_READY -> DBDMA_XFER_NOT_READY."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[ATAPI-PACING]"
+    output_marker_source_file: "SheepShaver/src/machine/dev_atapi.cpp"
+    lane_visibility: "AtapiDevice DMA READ(10)/READ(12) virtual-clock readiness gate when a pacing clock is bound; 0 delay when off."
+    blind_to: "PIO transfers and unpaced universal 9.2.2 installs (which use NS_NW_INSTALLER_PSN_FIX)."
+    issue: null
+    added: "2026-12-17"
+    superseded_by: null
+    receipt: "[ATAPI-PACING] on NS_ATAPI_PACING=1: ns_per_block= seek_ns= (virtual-clock DMA pacing)."
   - name: "NS_SEAMLESS"
     source_anchor: "shared/SDL/video_sdl3.cpp:resolve_seamless_enabled"
     purpose: "Opt-in transparent desktop cutout over guest Mac OS 9 windows (overrides seamless pref when set to 1; default off)."
