@@ -63,11 +63,13 @@
 
 #include <sys/wait.h>
 #include <netinet/in.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <errno.h>
 #include <stdio.h>
 #include <signal.h>
+#include <atomic>
 #include <map>
 #include <string>
 
@@ -155,6 +157,8 @@ static int fd = -1;							// fd of sheep_net device
 static pthread_t ether_thread;				// Packet reception thread
 static pthread_attr_t ether_thread_attr;	// Packet reception thread attributes
 static bool thread_active = false;			// Flag: Packet reception thread installed
+static std::atomic<bool> ether_thread_stop(false);
+static int ether_wake_fds[2] = { -1, -1 };
 static sem_t int_ack;						// Interrupt acknowledge semaphore
 static bool udp_tunnel;						// Flag: UDP tunnelling active, fd is the socket descriptor
 static int net_if_type = -1;				// Ethernet device type
@@ -162,6 +166,8 @@ static char *net_if_name = NULL;			// TUN/TAP device name
 static const char *net_if_script = NULL;	// Network config script
 static pthread_t slirp_thread;				// Slirp reception thread
 static bool slirp_thread_active = false;	// Flag: Slirp reception threadinstalled
+static std::atomic<bool> slirp_thread_stop(false);
+static int slirp_wake_fds[2] = { -1, -1 };
 static int slirp_output_fd = -1;			// fd of slirp output pipe
 static int slirp_input_fds[2] = { -1, -1 };	// fds of slirp input pipe
 #ifdef HAVE_LIBVDEPLUG
@@ -227,6 +233,78 @@ static void bridge_vde_receive_step(void);
 #endif
 
 /*
+ *  Cooperative thread wake-pipe helpers (replaces async pthread_cancel teardown)
+ */
+
+static bool create_wake_pipe(int fds[2])
+{
+	if (pipe(fds) != 0) {
+		fds[0] = -1;
+		fds[1] = -1;
+		return false;
+	}
+	for (int i = 0; i < 2; ++i) {
+		const int fl = fcntl(fds[i], F_GETFL, 0);
+		if (fl >= 0)
+			(void)fcntl(fds[i], F_SETFL, fl | O_NONBLOCK);
+		(void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+	}
+	return true;
+}
+
+static void close_wake_pipe(int fds[2])
+{
+	for (int i = 0; i < 2; ++i) {
+		if (fds[i] >= 0) {
+			close(fds[i]);
+			fds[i] = -1;
+		}
+	}
+}
+
+static void signal_wake_pipe(const int fds[2])
+{
+	if (fds[1] < 0)
+		return;
+	const uint8 b = 1;
+	while (write(fds[1], &b, 1) < 0 && errno == EINTR)
+		;
+}
+
+static void drain_wake_pipe(int rfd)
+{
+	if (rfd < 0)
+		return;
+	uint8 buf[64];
+	while (read(rfd, buf, sizeof(buf)) > 0)
+		;
+}
+
+static void wait_ether_wake_ms(int timeout_ms)
+{
+#if USE_POLL
+	struct pollfd pf = { ether_wake_fds[0], POLLIN, 0 };
+	if (pf.fd >= 0) {
+		if (poll(&pf, 1, timeout_ms) > 0 && (pf.revents & POLLIN))
+			drain_wake_pipe(pf.fd);
+		return;
+	}
+#else
+	if (ether_wake_fds[0] >= 0) {
+		fd_set rfds;
+		FD_ZERO(&rfds);
+		FD_SET(ether_wake_fds[0], &rfds);
+		struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+		if (select(ether_wake_fds[0] + 1, &rfds, NULL, NULL, &tv) > 0 &&
+		    FD_ISSET(ether_wake_fds[0], &rfds))
+			drain_wake_pipe(ether_wake_fds[0]);
+		return;
+	}
+#endif
+	Delay_usec((uint32)timeout_ms * 1000u);
+}
+
+/*
  *  Start packet reception thread
  */
 
@@ -237,17 +315,32 @@ static bool start_thread(void)
 		return false;
 	}
 
+	ether_thread_stop.store(false, std::memory_order_release);
+	if (!create_wake_pipe(ether_wake_fds)) {
+		sem_destroy(&int_ack);
+		printf("WARNING: Cannot create Ethernet wake pipe");
+		return false;
+	}
+
 	Set_pthread_attr(&ether_thread_attr, 1);
 	thread_active = (pthread_create(&ether_thread, &ether_thread_attr, receive_func, NULL) == 0);
 	if (!thread_active) {
+		close_wake_pipe(ether_wake_fds);
+		sem_destroy(&int_ack);
 		printf("WARNING: Cannot start Ethernet thread");
 		return false;
 	}
 
 #ifdef HAVE_SLIRP
 	if (net_if_type == NET_IF_SLIRP) {
+		slirp_thread_stop.store(false, std::memory_order_release);
+		if (!create_wake_pipe(slirp_wake_fds)) {
+			printf("WARNING: Cannot create slirp wake pipe\n");
+			return false;
+		}
 		slirp_thread_active = (pthread_create(&slirp_thread, NULL, slirp_receive_func, NULL) == 0);
 		if (!slirp_thread_active) {
+			close_wake_pipe(slirp_wake_fds);
 			printf("WARNING: Cannot start slirp reception thread\n");
 			return false;
 		}
@@ -266,22 +359,23 @@ static void stop_thread(void)
 {
 #ifdef HAVE_SLIRP
 	if (slirp_thread_active) {
-#ifdef HAVE_PTHREAD_CANCEL
-		pthread_cancel(slirp_thread);
-#endif
+		slirp_thread_stop.store(true, std::memory_order_release);
+		signal_wake_pipe(slirp_wake_fds);
 		pthread_join(slirp_thread, NULL);
 		slirp_thread_active = false;
 	}
+	close_wake_pipe(slirp_wake_fds);
 #endif
 
 	if (thread_active) {
-#ifdef HAVE_PTHREAD_CANCEL
-		pthread_cancel(ether_thread);
-#endif
+		ether_thread_stop.store(true, std::memory_order_release);
+		signal_wake_pipe(ether_wake_fds);
+		sem_post(&int_ack);
 		pthread_join(ether_thread, NULL);
 		sem_destroy(&int_ack);
 		thread_active = false;
 	}
+	close_wake_pipe(ether_wake_fds);
 }
 
 
@@ -400,15 +494,12 @@ static bool vde_connection_ready(void)
 	if (new_conn != NULL)
 		__atomic_add_fetch(&vde_open_count, 1u, __ATOMIC_RELAXED);
 	const int new_fd = new_conn != NULL ? vde_datafd(new_conn) : -1;
-	int old_cancel_state;
-	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_cancel_state);
 
 	pthread_mutex_lock(&vde_mutex);
 	if (vde_stopping) {
 		pthread_mutex_unlock(&vde_mutex);
 		if (new_conn != NULL)
 			vde_close_connection(new_conn);
-		pthread_setcancelstate(old_cancel_state, NULL);
 		return false;
 	}
 	if (new_conn != NULL && new_fd >= 0) {
@@ -419,7 +510,6 @@ static bool vde_connection_ready(void)
 		vde_reconnect.connected();
 		pthread_mutex_unlock(&vde_mutex);
 		fprintf(stderr, "VDE-NET state=connected recovered_after_attempt=%u\n", attempt);
-		pthread_setcancelstate(old_cancel_state, NULL);
 		return true;
 	}
 	if (new_conn != NULL)
@@ -439,7 +529,6 @@ static bool vde_connection_ready(void)
 		fprintf(stderr,
 			"VDE-NET state=retrying attempt=%u delay_ms=%u errno=%d\n",
 			next_attempt, delay_ms, open_errno);
-	pthread_setcancelstate(old_cancel_state, NULL);
 	return false;
 }
 #endif
@@ -1873,9 +1962,10 @@ void slirp_output(const uint8 *packet, int len)
 
 void *slirp_receive_func(void *arg)
 {
+	(void)arg;
 	const int slirp_input_fd = slirp_input_fds[0];
 
-	for (;;) {
+	while (!slirp_thread_stop.load(std::memory_order_acquire)) {
 #ifdef SHEEPSHAVER
 		// #2670 B3: guest TX queued by EtherHostSendFrame, then RX frames the NIC
 		// asked to hold. Both run here so slirp stays single-threaded.
@@ -1903,6 +1993,8 @@ void *slirp_receive_func(void *arg)
 			    read(slirp_input_fd, packet, len) == len)
 				slirp_input(packet, len);
 		}
+		if (slirp_thread_stop.load(std::memory_order_acquire))
+			break;
 
 		// ... in the output queue
 		nfds = -1;
@@ -1924,16 +2016,20 @@ void *slirp_receive_func(void *arg)
 				timeout = 10000;
 		}
 #endif
+		if (slirp_wake_fds[0] >= 0) {
+			FD_SET(slirp_wake_fds[0], &rfds);
+			if (slirp_wake_fds[0] > nfds)
+				nfds = slirp_wake_fds[0];
+		}
 		tv.tv_sec = 0;
 		tv.tv_usec = timeout;
-		if (select(nfds + 1, &rfds, &wfds, &xfds, &tv) >= 0)
+		if (select(nfds + 1, &rfds, &wfds, &xfds, &tv) >= 0) {
+			if (slirp_wake_fds[0] >= 0 && FD_ISSET(slirp_wake_fds[0], &rfds))
+				drain_wake_pipe(slirp_wake_fds[0]);
+			if (slirp_thread_stop.load(std::memory_order_acquire))
+				break;
 			slirp_select_poll(&rfds, &wfds, &xfds);
-
-#ifdef HAVE_PTHREAD_TESTCANCEL
-		// Explicit cancellation point if select() was not covered
-		// This seems to be the case on MacOS X 10.2
-		pthread_testcancel();
-#endif
+		}
 	}
 	return NULL;
 }
@@ -1955,16 +2051,14 @@ void slirp_output(const uint8 *packet, int len)
 
 static void *receive_func(void *arg)
 {
-	for (;;) {
+	(void)arg;
+	while (!ether_thread_stop.load(std::memory_order_acquire)) {
 
 #ifdef HAVE_LIBVDEPLUG
 		if (net_if_type == NET_IF_VDE && !vde_connection_ready()) {
-			// Twenty milliseconds matches the existing cancellable macOS receive
-			// cadence while the policy owns the much slower 250 ms..5 s retry rate.
-			Delay_usec(20000);
-#ifdef HAVE_PTHREAD_TESTCANCEL
-			pthread_testcancel();
-#endif
+			// Twenty milliseconds matches the existing receive cadence while the
+			// policy owns the much slower 250 ms..5 s retry rate; wake pipe exits immediately.
+			wait_ether_wake_ms(20);
 			continue;
 		}
 #endif
@@ -1972,24 +2066,31 @@ static void *receive_func(void *arg)
 		// #2670 B3: a bridged NIC owns VDE frames; the HLE EtherIRQ path is not used.
 		if (net_if_type == NET_IF_VDE && bridge_active()) {
 			bridge_vde_receive_step();
-#ifdef HAVE_PTHREAD_TESTCANCEL
-			pthread_testcancel();
-#endif
 			continue;
 		}
 #endif
 
 		// Wait for packets to arrive
 #if USE_POLL
-		struct pollfd pf = {fd, POLLIN, 0};
+		struct pollfd pfs[2] = {
+			{fd, POLLIN, 0},
+			{ether_wake_fds[0], POLLIN, 0},
+		};
+		nfds_t npfds = (ether_wake_fds[0] >= 0) ? 2 : 1;
 		// VDE uses a finite wait so a send-side failure can hand ownership to
 		// this thread even when the old data fd never reports a hangup.
-		int res = poll(&pf, 1, net_if_type == NET_IF_VDE ? 20 : -1);
-		if (res == 0)
+		int res = poll(pfs, npfds, net_if_type == NET_IF_VDE ? 20 : -1);
+		if (npfds == 2 && res > 0 && (pfs[1].revents & POLLIN))
+			drain_wake_pipe(ether_wake_fds[0]);
+		if (ether_thread_stop.load(std::memory_order_acquire))
+			break;
+		if (res == 0 || (res == -1 && errno == EINTR))
+			continue;
+		if (res > 0 && !(pfs[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)))
 			continue;
 #ifdef HAVE_LIBVDEPLUG
 		if (net_if_type == NET_IF_VDE && res > 0 &&
-		    (pf.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+		    (pfs[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
 			vde_request_reconnect("poll", 0);
 			continue;
 		}
@@ -1997,15 +2098,25 @@ static void *receive_func(void *arg)
 #else
 		fd_set rfds;
 		FD_ZERO(&rfds);
-		FD_SET(fd, &rfds);
-		// A NULL timeout could cause select() to block indefinitely,
-		// even if it is supposed to be a cancellation point [MacOS X]
+		int max_fd = -1;
+		if (fd >= 0) {
+			FD_SET(fd, &rfds);
+			max_fd = fd;
+		}
+		if (ether_wake_fds[0] >= 0) {
+			FD_SET(ether_wake_fds[0], &rfds);
+			if (ether_wake_fds[0] > max_fd)
+				max_fd = ether_wake_fds[0];
+		}
 		struct timeval tv = { 0, 20000 };
-		int res = select(fd + 1, &rfds, NULL, NULL, &tv);
-#ifdef HAVE_PTHREAD_TESTCANCEL
-		pthread_testcancel();
-#endif
+		int res = (max_fd >= 0) ? select(max_fd + 1, &rfds, NULL, NULL, &tv) : 0;
+		if (ether_wake_fds[0] >= 0 && res > 0 && FD_ISSET(ether_wake_fds[0], &rfds))
+			drain_wake_pipe(ether_wake_fds[0]);
+		if (ether_thread_stop.load(std::memory_order_acquire))
+			break;
 		if (res == 0 || (res == -1 && errno == EINTR))
+			continue;
+		if (res > 0 && (fd < 0 || !FD_ISSET(fd, &rfds)))
 			continue;
 #endif
 		if (res <= 0) {
@@ -2039,8 +2150,14 @@ static void *receive_func(void *arg)
 			SetInterruptFlag(INTFLAG_ETHER);
 			TriggerInterrupt();
 
-			// Wait for interrupt acknowledge by EtherInterrupt()
-			const int ack = sem_wait(&int_ack);
+			// Wait for interrupt acknowledge by EtherInterrupt() or stop wakeup.
+			int ack = -1;
+			while ((ack = sem_wait(&int_ack)) < 0 && errno == EINTR) {
+				if (ether_thread_stop.load(std::memory_order_acquire))
+					break;
+			}
+			if (ether_thread_stop.load(std::memory_order_acquire))
+				break;
 #ifdef SHEEPSHAVER
 			if (trace_offer && ack == 0)
 				fprintf(stderr, "[ETHER-NDRV] receive-thread acknowledged offer=%u\n", offers);
@@ -2048,7 +2165,7 @@ static void *receive_func(void *arg)
 			(void)ack;
 #endif
 		} else
-			Delay_usec(20000);
+			wait_ether_wake_ms(20);
 	}
 	return NULL;
 }

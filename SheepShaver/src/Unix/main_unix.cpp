@@ -213,6 +213,7 @@
 #include "dev_pmu.h"
 #include "vm_sleep.h"
 #include "vm_snapshot_runtime.h"
+#include "webcam.h"
 #include "cpu_pace.h"
 #include "classic_watch.h"
 #if defined(__linux__) && defined(__aarch64__)
@@ -422,11 +423,16 @@ static EmulatorData *emulator_data;
 static uint8 last_xpram[XPRAM_SIZE];		// Buffer for monitoring XPRAM changes
 
 static bool nvram_thread_active = false;	// Flag: NVRAM watchdog installed
-static volatile bool nvram_thread_cancel;	// Flag: Cancel NVRAM thread
+static std::atomic<bool> nvram_thread_cancel(false);	// Flag: Cancel NVRAM thread
+static pthread_mutex_t nvram_thread_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t nvram_thread_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t nvram_thread;				// NVRAM watchdog
 static bool tick_thread_active = false;		// Flag: MacOS thread installed
-static volatile bool tick_thread_cancel;	// Flag: Cancel 60Hz thread
+static std::atomic<bool> tick_thread_cancel(false);	// Flag: Cancel 60Hz thread
+static pthread_mutex_t tick_thread_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t tick_thread_cv = PTHREAD_COND_INITIALIZER;
 static pthread_t tick_thread;				// 60Hz thread
+static std::atomic<bool> g_nw_irp_staged(false);	// One-shot per boot generation: live IRP cells staged
 extern "C" int SheepDRPastEarlyInit(void);	// S62c: 68k DR advanced past early ROM init (event-gate for the host tick)
 extern "C" int SheepNkExtVectorLive(void);	// #284: NK has published its EXT vector at the LIVE KDP (60Hz drive precondition)
 /* #1653: the NS_EXIT_RAMDUMP writer (sheepshaver_glue.cpp), callable once from Quit() while guest
@@ -3903,7 +3909,8 @@ static void *gclk_heartbeat_main(void *)
 		 * Driving ~1 kHz checkpoint requests on every 2nd active heartbeat (starting
 		 * on beat 0) keeps published_ns advancing for EventScheduler/OHCI/Cuda/DEC
 		 * timers immediately on early nap exit with zero extra host wakeups. */
-		if (g_gclk_idle_relax && tick_thread_active && !tick_thread_cancel &&
+		if (g_gclk_idle_relax && tick_thread_active &&
+		    !tick_thread_cancel.load(std::memory_order_acquire) &&
 		    g_gclk.idle_relax_entries.load(std::memory_order_relaxed) > 0 &&
 		    (active_beats++ & 1ull) == 0)
 			ns_request_cpu_clock_checkpoint();
@@ -4749,6 +4756,37 @@ static bool g_ve_icount = false;
  *     waits for the CPU's post-service kick (or the 10 ms cap) before it re-peeks.
  * The legacy knobs (NS_ESCHED_PROMPT, NS_ESCHED_PUMPSTAT) describe the firing pump and are not
  * read here; NS_ESCHED_YIELD_SLICE has no firing pump left to shape. */
+// Relative condvar wait for PTHREAD_COND_INITIALIZER condition variables.
+// On Darwin uses pthread_cond_timedwait_relative_np so NTP/wall jumps cannot stall wakeups.
+static void cond_timedwait_rel_ns(pthread_cond_t *cv, pthread_mutex_t *mtx, uint64_t rel_ns)
+{
+#if defined(__APPLE__)
+	struct timespec rel = {
+		(time_t)(rel_ns / 1000000000ull),
+		(long)(rel_ns % 1000000000ull),
+	};
+	pthread_cond_timedwait_relative_np(cv, mtx, &rel);
+#else
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	const uint64_t total_ns = (uint64_t)ts.tv_nsec + rel_ns;
+	ts.tv_sec += (time_t)(total_ns / 1000000000ull);
+	ts.tv_nsec = (long)(total_ns % 1000000000ull);
+	pthread_cond_timedwait(cv, mtx, &ts);
+#endif
+}
+
+static bool sched_pump_wait_slice(uint64_t slice_ns)
+{
+	pthread_mutex_lock(&sched_pump_mtx);
+	if (!sched_pump_quit && !sched_pump_kicked)
+		cond_timedwait_rel_ns(&sched_pump_cv, &sched_pump_mtx, slice_ns);
+	sched_pump_kicked = false;
+	const bool quit = sched_pump_quit;
+	pthread_mutex_unlock(&sched_pump_mtx);
+	return quit;
+}
+
 static void sched_pump_armed_loop(void)
 {
 	const uint64_t CAP_NS = 10000000ull;   // the legacy pump's re-check cap
@@ -4792,18 +4830,7 @@ static void sched_pump_armed_loop(void)
 				slice = ns_virt_events_host_slice(next - now, g_time_scale, CAP_NS);
 			}
 		}
-		struct timespec ts;
-		clock_gettime(CLOCK_REALTIME, &ts);
-		ts.tv_nsec += (long)(slice % 1000000000ull);
-		ts.tv_sec  += (time_t)(slice / 1000000000ull) + ts.tv_nsec / 1000000000L;
-		ts.tv_nsec %= 1000000000L;
-		pthread_mutex_lock(&sched_pump_mtx);
-		if (!sched_pump_quit && !sched_pump_kicked)
-			pthread_cond_timedwait(&sched_pump_cv, &sched_pump_mtx, &ts);
-		sched_pump_kicked = false;
-		const bool quit = sched_pump_quit;
-		pthread_mutex_unlock(&sched_pump_mtx);
-		if (quit)
+		if (sched_pump_wait_slice(slice))
 			break;
 	}
 }
@@ -4897,18 +4924,8 @@ static void *sched_pump_main(void *)
 			continue;
 		}
 		if (slice == 0 || slice > CAP_NS) slice = CAP_NS;
-		struct timespec ts;
-		clock_gettime(CLOCK_REALTIME, &ts);
-		ts.tv_nsec += (long)(slice % 1000000000ull);
-		ts.tv_sec  += (time_t)(slice / 1000000000ull) + ts.tv_nsec / 1000000000L;
-		ts.tv_nsec %= 1000000000L;
-		pthread_mutex_lock(&sched_pump_mtx);
-		if (!sched_pump_quit && !sched_pump_kicked)
-			pthread_cond_timedwait(&sched_pump_cv, &sched_pump_mtx, &ts);
-		sched_pump_kicked = false;
-		bool quit = sched_pump_quit;
-		pthread_mutex_unlock(&sched_pump_mtx);
-		if (quit) break;
+		if (sched_pump_wait_slice(slice))
+			break;
 	}
 	return NULL;
 }
@@ -17372,6 +17389,26 @@ static void pci_shared_irq_reset_locked(void *)
 	OpenPICLowerInput(&openpic, OPENPIC_IRQ_GMAC);   /* #2670; inert gate-off */
 }
 
+struct PCISharedIRQSync { bool display; bool usb; };
+static void pci_shared_irq_sync_locked(void *opaque)
+{
+	// OpenPICDevice::LoadState() already restored pending[], ivpr[],
+	// out_asserted, and raise/lower counters verbatim. Only re-sync the host
+	// wire-OR inputs here so post-restore transitions do not drop the shared
+	// line early, and never call OpenPICRaiseInput/LowerInput (which would
+	// double-count raises/lowers or re-latch edge-triggered sources).
+	const PCISharedIRQSync *s = (const PCISharedIRQSync *)opaque;
+	pci_shared_display_level = s->display;
+	pci_shared_usb_level = s->usb;
+}
+
+static void snapshot_sync_pci_shared_irq_levels(bool display_asserted, bool usb_asserted)
+{
+	PCISharedIRQSync s = { display_asserted, usb_asserted };
+	if (!MMIOBusWithRegion(OPENPIC_CORE99_BASE, pci_shared_irq_sync_locked, &s))
+		pci_shared_irq_sync_locked(&s);
+}
+
 static void nw_display_irq_edge(void *, bool asserted)
 {
 	PCISharedIRQUpdate u = { false, asserted };
@@ -18270,6 +18307,8 @@ static bool ns_newworld_reset_machine()
 	// redraw thread cannot observe Gen-1 MainDevice (0x08A4) and re-latch
 	// diagnostic_ati_live = true (never in OP_RESET / EmulOpResetGuestServices).
 	VideoResetForRestart();
+	webcam_reset();
+	g_nw_irp_staged.store(false, std::memory_order_release);
 	fprintf(stderr, "[RESTART] guest RAM cleared size=%08x xlm_sig=%08x xlm_irq=%08x\n",
 	        (unsigned)RAMSize, ReadMacInt32(XLM_SIGNATURE), ReadMacInt32(XLM_IRQ_NEST));
 	fprintf(stderr, "[RESTART] BootGlobs restored addr=%08x top=%08x bank=%08x size=%08x end=%08x "
@@ -20205,7 +20244,7 @@ static bool snapshot_start_post_restore_runtime(void)
 		/* Seed pic_vwin_sync_locked()'s delta-tracking baseline from restored RAM
 		 * without replaying stale early-boot MASKED shadow bytes over restored OpenPIC. */
 		nw_pic_vwin_seed_baseline.store(true, std::memory_order_release);
-		tick_thread_cancel = false;
+		tick_thread_cancel.store(false, std::memory_order_release);
 		atexit(tick_health_atexit);
 		tick_thread_active = (pthread_create(&tick_thread, NULL, tick_func, NULL) == 0);
 		if (!tick_thread_active)
@@ -20219,7 +20258,7 @@ static bool snapshot_start_post_restore_runtime(void)
 	}
 	if (!nvram_thread_active) {
 		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
-		nvram_thread_cancel = false;
+		nvram_thread_cancel.store(false, std::memory_order_release);
 		nvram_thread_active = (pthread_create(&nvram_thread, NULL, nvram_func, NULL) == 0);
 		if (!nvram_thread_active)
 			return false;
@@ -20266,6 +20305,7 @@ static void snapshot_register_runtime_host(void)
 	host.vm_sleep_set = vm_sleep_set;
 	host.start_post_restore_runtime = snapshot_start_post_restore_runtime;
 	host.rpc_exit_server = ns_rpc_exit_server;
+	host.sync_pci_shared_irq_levels = snapshot_sync_pci_shared_irq_levels;
 	ss_snapshot_register_host(&host);
 }
 
@@ -23005,7 +23045,7 @@ int main(int argc, char **argv)
 
 	if (!ss_snapshot_is_restoring()) {
 		// Start 60Hz thread
-		tick_thread_cancel = false;
+		tick_thread_cancel.store(false, std::memory_order_release);
 		/* #1151: register the tick-health receipt BEFORE the thread exists, so a run
 		 * whose tick thread never woke still PRINTS -- as NON-MEASUREMENT, which is a
 		 * different rendering from a healthy zero AND from a binary that predates the
@@ -23022,7 +23062,7 @@ int main(int argc, char **argv)
 
 		// Start NVRAM watchdog thread
 		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
-		nvram_thread_cancel = false;
+		nvram_thread_cancel.store(false, std::memory_order_release);
 		nvram_thread_active = (pthread_create(&nvram_thread, NULL, nvram_func, NULL) == 0);
 		D(bug("NVRAM thread installed (%ld)\n", nvram_thread));
 	}
@@ -23177,11 +23217,14 @@ static void Quit(void)
 	ns_nk_integrity_quiesced_exit();
 #endif
 
-	// Stop 60Hz thread
+	// Stop 60Hz thread cooperatively (avoid pthread_cancel mid-fprintf/MMIO-lock)
 	if (tick_thread_active) {
-		tick_thread_cancel = true;
-		pthread_cancel(tick_thread);
+		pthread_mutex_lock(&tick_thread_mtx);
+		tick_thread_cancel.store(true, std::memory_order_release);
+		pthread_cond_broadcast(&tick_thread_cv);
+		pthread_mutex_unlock(&tick_thread_mtx);
 		pthread_join(tick_thread, NULL);
+		tick_thread_active = false;
 	}
 
 	/* Stop every machine-owned display/USB producer before guest memory/devices. */
@@ -23198,11 +23241,14 @@ static void Quit(void)
 		AtiPM4HostShutdown();
 	}
 
-	// Stop NVRAM watchdog thread
+	// Stop NVRAM watchdog thread cooperatively (avoid pthread_cancel mid-SaveXPRAM)
 	if (nvram_thread_active) {
-		nvram_thread_cancel = true;
-		pthread_cancel(nvram_thread);
+		pthread_mutex_lock(&nvram_thread_mtx);
+		nvram_thread_cancel.store(true, std::memory_order_release);
+		pthread_cond_broadcast(&nvram_thread_cv);
+		pthread_mutex_unlock(&nvram_thread_mtx);
 		pthread_join(nvram_thread, NULL);
+		nvram_thread_active = false;
 	}
 
 	/* #2582: the RAM image (and the power receipt that describes the same state) go
@@ -23767,11 +23813,17 @@ static void nvram_watchdog(void)
 
 static void *nvram_func(void *arg)
 {
-	while (!nvram_thread_cancel) {
-		for (int i=0; i<60 && !nvram_thread_cancel; i++)
-			Delay_usec(999999);		// Only wait 1 second so we quit promptly when nvram_thread_cancel becomes true
+	(void)arg;
+	pthread_mutex_lock(&nvram_thread_mtx);
+	while (!nvram_thread_cancel.load(std::memory_order_acquire)) {
+		cond_timedwait_rel_ns(&nvram_thread_cv, &nvram_thread_mtx, UINT64_C(60000000000));
+		if (nvram_thread_cancel.load(std::memory_order_acquire))
+			break;
+		pthread_mutex_unlock(&nvram_thread_mtx);
 		nvram_watchdog();
+		pthread_mutex_lock(&nvram_thread_mtx);
 	}
+	pthread_mutex_unlock(&nvram_thread_mtx);
 	return NULL;
 }
 
@@ -25250,21 +25302,32 @@ static inline uint64 tick_clock_us(bool paced)
  * asks for (the pump sleeps up to 10 ms, the tick itself is 60 Hz).  NOT a guarantee: if this
  * thread is starved, checkpoints are too (the CPU thread's inline checkpoint at the
  * interpolation cap is the backstop; [GCLK] max_checkpoint_gap_ms and gap_hist measure it). */
+static void tick_sleep_interruptible_us(int64_t usec)
+{
+	if (usec <= 0)
+		return;
+	pthread_mutex_lock(&tick_thread_mtx);
+	if (!tick_thread_cancel.load(std::memory_order_acquire))
+		cond_timedwait_rel_ns(&tick_thread_cv, &tick_thread_mtx, (uint64_t)usec * 1000ull);
+	pthread_mutex_unlock(&tick_thread_mtx);
+}
+
 static void tick_sleep_paced_until(uint64 target_us)
 {
 	const bool clamp_relax = g_gclk_idle_relax && g_gclk.mode == GUEST_CLOCK_MODE_CLAMP;
 	for (;;) {
-		if (ns_vm_sleep_is_active() || tick_thread_cancel)
+		if (ns_vm_sleep_is_active() || tick_thread_cancel.load(std::memory_order_acquire))
 			return;
 		const bool cpu_idle = clamp_relax && GuestClockIsIdle(&g_gclk);
 		if (!cpu_idle)
 			ns_request_cpu_clock_checkpoint();
 		const uint64 now = tick_clock_us(true);
-		if (now >= target_us || tick_thread_cancel || ns_vm_sleep_is_active())
+		if (now >= target_us || tick_thread_cancel.load(std::memory_order_acquire) ||
+		    ns_vm_sleep_is_active())
 			return;
 		const uint64 d = target_us - now;
 		const uint64 cap = cpu_idle ? 16625ull : 1000ull;
-		Delay_usec(d < cap ? d : cap);
+		tick_sleep_interruptible_us((int64_t)(d < cap ? d : cap));
 	}
 }
 
@@ -25321,9 +25384,10 @@ static void *tick_func(void *arg)
 	uint64 th_next_print = start + th_period_s * 1000000ull;
 	uint64 rate_next_sample_us = start;    /* first sample only anchors the window */
 
-	while (!tick_thread_cancel) {
+	while (!tick_thread_cancel.load(std::memory_order_acquire)) {
 		if (ns_vm_sleep_is_active()) {
-			while (!tick_thread_cancel && ns_vm_sleep_is_active()) {
+			while (!tick_thread_cancel.load(std::memory_order_acquire) &&
+			       ns_vm_sleep_is_active()) {
 				if (host_shutdown_requested) {
 					ns_vm_sleep_request_wake("sigusr1-shutdown");
 				} else if (host_restart_requested) {
@@ -25331,6 +25395,8 @@ static void *tick_func(void *arg)
 				}
 				ns_vm_sleep_wait_if_active_ms(50u);
 			}
+			if (tick_thread_cancel.load(std::memory_order_acquire))
+				break;
 			next = tick_clock_us(gclk_paced);
 			next_adb = (gclk_paced && adb_host_clock) ? GetTicks_usec() : next;
 			rate_next_sample_us = next;
@@ -25359,20 +25425,24 @@ static void *tick_func(void *arg)
 			/* Compare like with like: a host-clock ADB deadline against the tick's deadline
 			 * projected onto the host clock (host_deadline_us is `next` itself unarmed). */
 			const uint64 adb_horizon = adb_host_clock ? host_deadline_us : next;
-			while (adb_us && !tick_inhibit.load(std::memory_order_acquire) &&
+			while (adb_us && !tick_thread_cancel.load(std::memory_order_acquire) &&
+			       !tick_inhibit.load(std::memory_order_acquire) &&
 			       !ns_vm_sleep_is_active() && (int64)(next_adb - adb_horizon) < 0) {
 				if (!adb_host_clock) {
 					tick_sleep_paced_until(next_adb);   // #1981: guest-time deadline (cpu/work)
 				} else {
 				const int64 d = (int64)(next_adb - GetTicks_usec());
 				if (d > 0)
-					Delay_usec(d);
+					tick_sleep_interruptible_us(d);
 				}
-				if (ns_vm_sleep_is_active())
+				if (tick_thread_cancel.load(std::memory_order_acquire) ||
+				    ns_vm_sleep_is_active())
 					break;
 				next_adb += adb_us;
 				nw_adb_bridge_service(false, true);
 			}
+			if (tick_thread_cancel.load(std::memory_order_acquire))
+				break;
 			if (ns_vm_sleep_is_active())
 				continue;
 			const uint64 adb_now = adb_host_clock ? GetTicks_usec() : tick_clock_us(gclk_paced);
@@ -25385,7 +25455,7 @@ static void *tick_func(void *arg)
 			if (gclk_paced)
 				tick_sleep_paced_until(next);   // #1981: sleep wall, re-check guest time
 			else
-				Delay_usec(delay);
+				tick_sleep_interruptible_us(delay);
 		} else if (delay < -16625) {
 			// The loop ABANDONS its deadline schedule here after a stall longer
 			// than one whole period.  Left uncounted, the resync makes the NEXT
@@ -25395,6 +25465,8 @@ static void *tick_func(void *arg)
 			g_tick_health.resync();
 			next = tick_clock_us(gclk_paced);
 		}
+		if (tick_thread_cancel.load(std::memory_order_acquire))
+			break;
 		if (ns_vm_sleep_is_active())
 			continue;
 		/* #2604: one completed wake (see g_tick_thread_wakes). */
@@ -25426,11 +25498,13 @@ static void *tick_func(void *arg)
 				 * cannot be handed a stimulus that did not happen. */
 				const uint64 t_before = GetTicks_usec();
 				uint64 remain = extra;
-				while (remain) {
+				while (remain && !tick_thread_cancel.load(std::memory_order_acquire)) {
 					const uint64 chunk = remain > 500000ull ? 500000ull : remain;
-					Delay_usec((int64)chunk);
+					tick_sleep_interruptible_us((int64)chunk);
 					remain -= chunk;
 				}
+				if (tick_thread_cancel.load(std::memory_order_acquire))
+					break;
 				const uint64 slept = GetTicks_usec() - t_before;
 				g_tick_health.note_injected(slept);
 				g_tick_inject.note_delivered(slept);
@@ -25915,14 +25989,13 @@ static uint32_t set_interrupt_flag_apply(uint32 flag, bool cpu_log)
 			// and stores it in [KDP-0x20]. Read it dynamically here, well after
 			// cold-init completes. [+0xf18] = PIC base (NK fallback IACK path);
 			// [+0xf88] = expected IACK vector (EOI gate). (S3 irp_base fix)
-			static bool irp_staged = false;
-			if (!irp_staged) {
+			if (!g_nw_irp_staged.load(std::memory_order_acquire)) {
 				uint32_t live_irp = SheepGetLiveIRPBase();
 				if (live_irp && live_irp != 0x68FF4000u) {
 					WriteMacInt32(live_irp + 0xf18, 0xF3040000u);
 					WriteMacInt16(live_irp + 0xf88, OPENPIC_HOST_VECTOR);
 					ve_witness(VE_WIT_IRP);   /* #1999 write witness */
-					irp_staged = true;
+					g_nw_irp_staged.store(true, std::memory_order_release);
 					fprintf(stderr, "[PIC-HOST] live IRP=0x%08x: staged "
 					        "[+0xf18]=0xF3040000 [+0xf88]=0x%02x (irp_base fix S62)\n",
 					        live_irp, (unsigned)OPENPIC_HOST_VECTOR);

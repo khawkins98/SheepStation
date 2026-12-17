@@ -41,6 +41,8 @@ static constexpr const char *NS_WEBCAM_TEST_PATTERN_DEVICE = "__test_pattern__";
 extern bool WebcamFeatureEnabled(void);
 extern void WebcamInit(void);
 extern void WebcamExit(void);
+extern void webcam_stop_capture(void);
+extern void webcam_reset(void);
 
 extern bool webcam_set_runtime_capture(bool enabled, const char *device_name);
 extern void webcam_get_runtime_capture(bool *enabled, bool *active,

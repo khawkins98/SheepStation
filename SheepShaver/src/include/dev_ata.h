@@ -543,6 +543,9 @@ extern void AtaErrReceiptResetForTest(void);
 extern int AtaBackendOpenFile(const char *path, AtaBackend *out);
 extern void AtaBackendCloseFile(AtaBackend *b);
 extern bool AtaBackendFlushFile(const AtaBackend *b);
+extern bool AtaBackendOverlayActive(const AtaBackend *b);
+extern void AtaBackendDisarmOverlay(AtaBackend *b);
+extern bool AtaBackendArmTestOverlay(AtaBackend *b, const uint8_t *sectors, unsigned overlay_end);
 
 struct AtaBackendProfileSnapshot {
 	bool clock_valid;

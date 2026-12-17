@@ -325,8 +325,18 @@ def resolve(name: str, *, specs: dict[str, AssetSpec] | None = None, md5_max: in
         user_paths = load_user_paths()
     repo_assets_dir = repo_assets_dir or REPO_ASSETS_DIR
 
+    last_os_error: str | None = None
     for cand, source in _candidates(spec, user_paths, repo_assets_dir):
-        if cand.is_file():
+        try:
+            is_file = cand.is_file()
+        except OSError as exc:
+            if source == SOURCE_ENV:
+                var = next((v for v in spec.env if os.environ.get(v)
+                            and Path(os.environ[v]).expanduser() == cand), "an env override")
+                return Resolution(spec=spec, problems=[f"${var} cannot access {cand}: {exc}"])
+            last_os_error = f"cannot access {cand}: {exc}"
+            continue
+        if is_file:
             problems, md5_checked = _check_identity(spec, cand, md5_max, deep)
             if problems and source == SOURCE_ENV and spec.override_assets:
                 for alt_name in spec.override_assets:
@@ -350,6 +360,8 @@ def resolve(name: str, *, specs: dict[str, AssetSpec] | None = None, md5_max: in
     if spec.derive_from:
         return _resolve_derived(spec, specs=specs, md5_max=md5_max, user_paths=user_paths,
                                 repo_assets_dir=repo_assets_dir, deep=deep)
+    if last_os_error:
+        return Resolution(spec=spec, problems=[last_os_error])
     return Resolution(spec=spec)
 
 

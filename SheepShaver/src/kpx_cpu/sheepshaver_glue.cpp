@@ -1472,6 +1472,11 @@ static void ns_gap2ww_arm(uint32 live_kdp, uint32 live_ext);
  * benign. Read-only observability — set here, never consumed by any boot path. */
 static volatile uint32 g_nw_live_kdp = 0;
 extern "C" uint32_t SheepGetLiveKDPBase(void) { return g_nw_live_kdp; }
+// Live IRP base -- captured from deliver_ext_injection_nk() on first EXT delivery,
+// where ns_nk_live_kdp_base(sdr1) gives the real KDP page the NK wrote to.
+// The forge KDP page (0x68ffe000) is a DIFFERENT host page from the live KDP, so
+// ReadMacInt32(g_nw_kdp - 0x20) reads the stale forge value, not the NK's update.
+static uint32_t g_nw_live_irp = 0;
 static bool g_nw_ecb_republish_done = false;
 static bool g_nw_hwinfo_publish_done = false;
 static bool g_nw_dtbase_done = false;
@@ -1498,6 +1503,7 @@ static int g_ns_vm_page_coord_state = -1;
  * may lift it is unit 62's decision, not this seam's. */
 static bool g_ns_lowmem_zero_latched = false;
 static uint64_t g_ns_lowmem_zero_rewrites = 0;
+static bool g_ss_nk_identity_seeded = false;
 extern "C" void SheepResetNewWorldBootLatches(void)
 {
 	if (ns_edp_redirect_reset_stage6())
@@ -1526,10 +1532,15 @@ extern "C" void SheepResetNewWorldBootLatches(void)
 		ns_rtbg_disarm("newworld-boot-latch-reset");
 	g_nk_ext_vector_live = 0;
 	g_nw_live_kdp = 0;
+	// Warm Restart resets g_nw_irp_staged and re-runs NK cold init, which
+	// allocates a fresh IRP; clear g_nw_live_irp so SheepGetLiveIRPBase()
+	// never hands Gen-2's stager Gen-1's stale IRP address.
+	__atomic_store_n(&g_nw_live_irp, 0u, __ATOMIC_RELEASE);
 	/* Restart re-runs the NanoKernel's cold init, which installs SDR1 (and so
 	 * the KDP identity) afresh; RAM size or geometry may differ, so the next
 	 * generation must establish its own identity rather than inherit this one. */
 	ns_nk_identity_reset_boot(ns_nk_kdp_identity_state());
+	g_ss_nk_identity_seeded = false;
 	g_nw_ecb_republish_done = false;
 	g_nw_hwinfo_publish_done = false;
 	g_nw_dtbase_done = false;
@@ -2003,11 +2014,6 @@ extern "C" uint64_t ns_ext_slot4_audit_count()
 // register writeback: the retired S61 intervention corrupted guest register state.
 // NW trampoline KDP address — set once when the trampoline block runs.
 static uint32_t g_nw_kdp = 0;
-// Live IRP base — captured from deliver_ext_injection_nk() on first EXT delivery,
-// where ns_nk_live_kdp_base(sdr1) gives the real KDP page the NK wrote to.
-// The forge KDP page (0x68ffe000) is a DIFFERENT host page from the live KDP, so
-// ReadMacInt32(g_nw_kdp - 0x20) reads the stale forge value, not the NK's update.
-static uint32_t g_nw_live_irp = 0;
 
 extern "C" int SheepExcHostIrqPending(void)
 {
@@ -26164,7 +26170,7 @@ static void ss_restore_exc_from(const SsExcCoreSnapshot *in)
 		(void)exc_host_irq_input.assert_edge();
 	__atomic_store_n(&InterruptFlags, in->interrupt_flags, __ATOMIC_RELEASE);
 	g_nw_kdp = in->nw_kdp;
-	g_nw_live_irp = in->nw_live_irp;
+	__atomic_store_n(&g_nw_live_irp, in->nw_live_irp, __ATOMIC_RELEASE);
 }
 
 extern "C" int ss_ppc_cpu_execute_depth(void)
@@ -26542,7 +26548,11 @@ extern "C" void ns_m18_bat_arena_notify_bat(uint32 spr, uint32 val);
  * the kernel's own pointer -- picks between them.  Runs once per restore: the
  * runtime calls it before ss_mmu_load, and the aperture loader skips its own
  * call when that already happened. */
-static bool g_ss_nk_identity_seeded = false;
+extern "C" void ss_snapshot_reset_glue_state(void)
+{
+	g_ss_nk_identity_seeded = false;
+}
+
 extern "C" void ss_snapshot_seed_nk_identity(uint32_t live_kdp)
 {
 	NsCpuRef cpu;
