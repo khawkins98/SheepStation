@@ -1747,6 +1747,14 @@ bool ns_macosx_has_managed_chrome(SDL_Window *window) {
 	return [g_managedChrome matchesWindow:get_nswindow(window)] ? true : false;
 }
 
+void ns_macosx_clear_window_aspect(SDL_Window *window) {
+	if (window && [NSThread isMainThread]) {
+		// AppKit's NSWindow.aspectRatio contract cancels the constraint with
+		// unit increments. A 0:0 ratio can yield a NaN height on Spaces exit.
+		[get_nswindow(window) setResizeIncrements:NSMakeSize(1.0, 1.0)];
+	}
+}
+
 bool ns_macosx_set_window_content_size(SDL_Window *window, int width, int height) {
 	if (!window || width <= 0 || height <= 0 || ![NSThread isMainThread]) {
 		return false;

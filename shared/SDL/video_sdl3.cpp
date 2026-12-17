@@ -2132,6 +2132,11 @@ static void update_window_aspect_ratio_on_main(int guest_w, int guest_h)
 		SDL_SetWindowAspectRatio(sdl_window, aspect, aspect);
 	} else {
 		SDL_SetWindowAspectRatio(sdl_window, 0.0f, 0.0f);
+#if defined(SDL_PLATFORM_MACOS) && defined(SHEEPSHAVER)
+		// SDL 3.4.14 clears its own limits but sends a 0:0 content ratio
+		// to Cocoa. Clear the native constraint before the next transition.
+		ns_macosx_clear_window_aspect(sdl_window);
+#endif
 	}
 }
 
