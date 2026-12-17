@@ -46,6 +46,7 @@ import { workspaceIcon } from "./shared/workspace-icons.ts";
 
 import {
   escapeAttr,
+  escapeCssValue,
   escapeHtml,
 } from "./shared/escape.ts";
 import { engineWarning, renderEngineWarningBanner, renderQuarantineBanner } from "./shared/engine-warning.ts";
@@ -4940,10 +4941,10 @@ function render() {
     restore = document.getElementById(activeId);
     if (!restore && activeAction === "unclassic") restore = document.getElementById("unclassic-primary");
   } else if (activeAction) {
-    const targetPart = activeTarget ? `[data-target="${activeTarget}"]` : "";
-    const modePart = activeMode ? `[data-mode="${activeMode}"]` : "";
-    const sectionPart = activeSection ? `[data-section="${activeSection}"]` : "";
-    restore = document.querySelector(`[data-action="${activeAction}"]${targetPart}${modePart}${sectionPart}`);
+    const targetPart = activeTarget ? `[data-target="${escapeCssValue(activeTarget)}"]` : "";
+    const modePart = activeMode ? `[data-mode="${escapeCssValue(activeMode)}"]` : "";
+    const sectionPart = activeSection ? `[data-section="${escapeCssValue(activeSection)}"]` : "";
+    restore = document.querySelector(`[data-action="${escapeCssValue(activeAction)}"]${targetPart}${modePart}${sectionPart}`);
   }
   restore?.focus({ preventScroll: true });
   if (activeSelection && restore instanceof HTMLInputElement) {
@@ -5694,9 +5695,13 @@ async function handleAction(e: Event) {
 
     case "open-inspector":
       if (id) {
+        const slug = id.replace(/[^a-zA-Z0-9_-]/g, "-");
+        const label = `inspector-${slug}-${shortLabelHash(id)}`;
         try {
-          const existing = await WebviewWindow.getByLabel("inspector");
+          const existing = await WebviewWindow.getByLabel(label);
           if (existing) {
+            await existing.unminimize().catch(() => {});
+            await existing.show().catch(() => {});
             await existing.setFocus();
             break;
           }
@@ -5704,7 +5709,7 @@ async function handleAction(e: Event) {
 
         const vmName = vms.find(v => v.id === id)?.name || "this Mac";
         try {
-          new WebviewWindow("inspector", {
+          const inspectorWin = new WebviewWindow(label, {
             url: `index.html?inspector=${encodeURIComponent(id)}`,
             title: `${vmName} — Inspector`,
             width: 900,
@@ -5712,6 +5717,9 @@ async function handleAction(e: Event) {
             resizable: true,
             minWidth: 700,
             minHeight: 500,
+          });
+          void inspectorWin.once("tauri://error", (event) => {
+            showToast(`Failed to open Inspector: ${String(event.payload)}`, "error");
           });
         } catch (err) {
           showToast(`Failed to open Inspector: ${err}`, "error");
@@ -9308,7 +9316,7 @@ async function init() {
     nativeSystemDiskChoices = acceptSystemDiskChoices(await invoke<unknown>("native_system_disk_choices"));
     wizardState.systemDiskGiB = normalizeSystemDiskGiB(wizardState.systemDiskGiB, nativeSystemDiskChoices);
   } catch { /* keep the shipped list rather than showing nothing */ }
-  bindMenuCommands();
+  await bindMenuCommands();
   listen("developer-tools-changed", (event) => {
     const enabled = (event.payload as { enabled?: boolean })?.enabled;
     if (typeof enabled !== "boolean" || enabled === developerToolsEnabled) return;
@@ -9834,6 +9842,9 @@ async function init() {
       void drainPendingOpenPaths();
     });
     void drainPendingOpenPaths();
+    if (await invoke<boolean>("take_pending_app_quit").catch(() => false)) {
+      void confirmAndQuitWithRunningMacs();
+    }
     const startupCommand = params.get("library-menu");
     if (libraryMenuAction(startupCommand)) {
       // Consume the cold-window handoff once, after state and handlers are ready.
@@ -9984,7 +9995,7 @@ function dispatchLibraryMenuCommand(command: string | null): boolean {
   return true;
 }
 
-function bindMenuCommands(): void {
+async function bindMenuCommands(): Promise<void> {
   // Regaining focus has to resync even when this window's own state is unchanged: another
   // window may have spoken since, and the dedup key only records what THIS window last sent.
   void getCurrentWindow().onFocusChanged(({ payload: focused }) => {
@@ -9992,8 +10003,12 @@ function bindMenuCommands(): void {
     menuFocusChanged = true;
     void syncMacMenu();
   });
-  listen("menu-command", (event) => {
+  await listen("menu-command", (event) => {
     const command = String(event.payload);
+    if (command === "app.quit") {
+      void confirmAndQuitWithRunningMacs();
+      return;
+    }
     // App-global commands act without a Mac. Handled before the per-Mac guard below, which
     // would otherwise drop them whenever the library happens to be empty.
     if (dispatchLibraryMenuCommand(command)) return;
@@ -10007,7 +10022,82 @@ function bindMenuCommands(): void {
   });
 }
 
+function shortLabelHash(id: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < id.length; i++) {
+    hash ^= id.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+let quitConfirmInFlight = false;
+
+async function confirmAndQuitWithRunningMacs(exitApp = true): Promise<boolean> {
+  if (quitConfirmInFlight) return false;
+  quitConfirmInFlight = true;
+  try {
+    const liveRunningIds = await invoke<string[]>("get_quit_blocking_vm_ids").catch(() => [...runningVmIds]);
+    if (liveRunningIds.length === 0) {
+      if (exitApp) {
+        try {
+          await invoke("confirm_app_quit", { confirmedRunningIds: [] });
+        } catch (err) {
+          showToast(`Could not quit: ${String(err)}`, "error");
+          return false;
+        }
+      }
+      return true;
+    }
+
+    const running = liveRunningIds.map((id) => ({
+      id,
+      name: vms.find((vm) => vm.id === id)?.name ?? id,
+    }));
+    const names = running.map((vm) => `“${vm.name}”`).join(", ");
+    const plural = running.length === 1 ? "Mac is" : "Macs are";
+    const proceed = await askConfirm({
+      id: "quit-with-running-macs-confirm",
+      title: `${running.length} ${plural} still running`,
+      confirmLabel: "Force Them to Stop and Quit",
+      cancelLabel: "Go Back",
+      destructive: true,
+      busy: () => storageBusy,
+      body: `
+        <p>${escapeHtml(names)}</p>
+        <p>Quitting SheepStation forces running Macs to stop, losing anything they have not saved.</p>
+        <p class="ss-text-muted">Going back lets you shut them down from inside Mac OS
+          (Special → Shut Down), which is the only way to be sure their disks are written out.</p>`,
+    });
+    if (!proceed) return false;
+
+    for (const vm of running) {
+      await invoke("force_stop_vm", { id: vm.id }).catch((err) =>
+        console.error(`force stop of ${vm.id} during quit failed: ${String(err)}`),
+      );
+    }
+    if (exitApp) {
+      try {
+        await invoke("confirm_app_quit", { confirmedRunningIds: liveRunningIds });
+      } catch (err) {
+        showToast(`Could not quit: ${String(err)}`, "error");
+        return false;
+      }
+    }
+    return true;
+  } finally {
+    quitConfirmInFlight = false;
+  }
+}
+
+function isMacOsHost(): boolean {
+  return typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent || "");
+}
+
 async function guardLibraryCloseWhileMacsRun(): Promise<void> {
+  // On macOS, closing the Library window keeps the app and any running Macs alive in the Dock
+  // (reopenable via Dock click or Window -> Mac List); only Cmd+Q (app.quit) quits.
+  if (isMacOsHost()) return;
   const thisWindow = getCurrentWindow();
   let closeAuthorized = false;
   await thisWindow.onCloseRequested(async (event) => {
@@ -10018,33 +10108,9 @@ async function guardLibraryCloseWhileMacsRun(): Promise<void> {
     if (running.length === 0) return;
 
     event.preventDefault();
-    const names = running.map((vm) => `“${vm.name}”`).join(", ");
-    const plural = running.length === 1 ? "Mac is" : "Macs are";
-    // This guard sat after preventDefault(), and a bare confirm() always answered "no" -- so
-    // while any Mac was running this window could not be closed AT ALL (#1015). Quitting was
-    // not merely awkward, it was impossible, with nothing on screen saying why.
-    const proceed = await askConfirm({
-      id: "quit-with-running-macs-confirm",
-      title: `${running.length} ${plural} still running`,
-      confirmLabel: "Force Them to Stop and Quit",
-      cancelLabel: "Go Back",
-      destructive: true,
-      busy: () => storageBusy,
-      body: `
-        <p>${escapeHtml(names)}</p>
-        <p>Quitting SheepStation does not stop them, and once this window is gone there is no way
-          to reach them again — you would have to end them from Activity Monitor.</p>
-        <p class="ss-text-muted">Going back lets you shut them down from inside Mac OS
-          (Special → Shut Down), which is the only way to be sure their disks are written out.
-          Forcing them to stop loses anything the guests have not already saved.</p>`,
-    });
-    if (!proceed) return;
+    const confirmed = await confirmAndQuitWithRunningMacs(false);
+    if (!confirmed) return;
 
-    for (const vm of running) {
-      await invoke("force_stop_vm", { id: vm.id }).catch((err) =>
-        console.error(`force stop of ${vm.id} during quit failed: ${String(err)}`),
-      );
-    }
     closeAuthorized = true;
     await thisWindow.close();
   });
