@@ -1403,6 +1403,7 @@ describe("SheepStation packaged WebView", () => {
       await browser.saveScreenshot(path.join(artifacts, "webview-running-console-navigation.png"));
       const hostMenu = runHostMenuCheck({
         processName: "SheepShaver",
+        processId: managedEmulatorProcess(path.join(library, vmId)),
         checkToolbar: true,
         jsonOut: path.join(artifacts, "host-menu-check.json"),
       });
@@ -1415,7 +1416,7 @@ describe("SheepStation packaged WebView", () => {
         expect(evidence?.everyParentOpenable).toBe(true);
         expect(evidence?.toolbarCount ?? 0).toBeGreaterThanOrEqual(1);
         expect(evidence?.toolbarButtons ?? 0).toBeGreaterThanOrEqual(1);
-      } else if (/-1719|Accessibility/i.test(`${hostMenu.stderr}\n${hostMenu.stdout}`) && process.env.NS_REQUIRE_HOST_MENU_CHECK !== "1") {
+      } else if (/assistive access|Accessibility permission/i.test(`${hostMenu.stderr}\n${hostMenu.stdout}`) && process.env.NS_REQUIRE_HOST_MENU_CHECK !== "1") {
         fs.writeFileSync(path.join(artifacts, "host-menu-check-unmeasured.txt"), `${hostMenu.stdout}\n${hostMenu.stderr}\n`);
       } else {
         throw new Error(`host-menu-check.sh failed (status=${String(hostMenu.status)}): ${hostMenu.stderr || hostMenu.stdout}`);
