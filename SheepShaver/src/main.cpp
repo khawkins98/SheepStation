@@ -36,6 +36,7 @@
 #include "scsi.h"
 #include "video.h"
 #include "audio.h"
+#include "webcam.h"
 #include "ether.h"
 #include "serial.h"
 #include "clip.h"
@@ -209,13 +210,25 @@ bool InitAll(const char *vmdir)
 	SCSIInit();
 
 	// Init external file system
-	ExtFSInit(); 
+	ExtFSInit();
+#if defined(__APPLE__)
+	// A disabled primary folder alone no longer rules out extra roots.
+	if (const char *inbox = getenv("NS_STATION_INBOX")) {
+		const char *share = PrefsFindString("extfs");
+		if (*inbox == '/' && share && (!strcmp(share, "false") || !strcmp(share, "/dev/null")) &&
+		    !PrefsFindString("extfs_root") && !ss_extfs_has_roots())
+			fprintf(stderr, "[STATION-DISK] inbox protocol=1 ready\n");
+	}
+#endif
 
 	// Init ADB
 	ADBInit();
 
 	// Init audio
 	AudioInit();
+
+	// Init webcam
+	WebcamInit();
 
 	// Init network
 	EtherInit();
@@ -410,6 +423,9 @@ void ExitAll(void)
 
 	// Exit audio
 	AudioExit();
+
+	// Exit webcam
+	WebcamExit();
 
 	// Exit ADB
 	ADBExit();

@@ -334,6 +334,30 @@ public:
 		}
 	};
 
+	// ALTIVECPEM Rev. 3 s3.2.3 requires AltiVec FP instructions to always use
+	// round-to-nearest-even regardless of FPSCR[RN] (informed by ibraud/SheepRazor
+	// by Isaac Braud, c6634928 / 0d9adb67, Tier 3 GPL-2.0-or-later, and
+	// alollini/ShapeShiftShaver vec_round Tier 1/2 oracle confirmation).
+	// Local adaptation: skip fegetround/fesetround when FPSCR[RN] == 0 so the
+	// common round-to-nearest path has zero fenv overhead, and restore the
+	// saved rounding mode on exit so subsequent scalar FP ops see FPSCR[RN].
+	struct ScopedAltiVecRoundingGuard {
+		const int saved_round;
+		const bool changed;
+
+		explicit ScopedAltiVecRoundingGuard(const powerpc_cpu &c)
+			: saved_round(FPSCR_RN_field::extract(c.fpscr()) != 0 ? fegetround() : FE_TONEAREST),
+			  changed(saved_round != FE_TONEAREST) {
+			if (changed)
+				fesetround(FE_TONEAREST);
+		}
+
+		~ScopedAltiVecRoundingGuard() {
+			if (changed)
+				fesetround(saved_round);
+		}
+	};
+
 	// Initialization & finalization
 	void initialize();
 #ifdef SHEEPSHAVER
@@ -701,6 +725,8 @@ private:
 	void execute_vrefp(uint32 opcode);
 	void execute_vrsqrtefp(uint32 opcode);
 	void execute_vlogefp(uint32 opcode);
+	void execute_vcfsx(uint32 opcode);
+	void execute_vcfux(uint32 opcode);
 	template< class OP, int C1 >
 	void execute_vector_fp_compare(uint32 opcode);
 	template< class OP >

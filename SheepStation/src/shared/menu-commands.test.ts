@@ -19,6 +19,7 @@ describe("menu / toolbar parity", () => {
   it("runs only Library-level actions without a selected Mac or during startup", () => {
     expect(libraryMenuAction("file.import")).toBe("import-prefs");
     expect(libraryMenuAction("file.newmac")).toBe("wizard");
+    expect(libraryMenuAction("help.acknowledgements")).toBe("show-acknowledgements");
     expect(libraryMenuAction("help.faq")).toBe("show-help");
     expect(libraryMenuAction("app.settings")).toBe("open-app-settings");
     for (const command of [null, "mac.delete", "mac.start", "app.quit", "unknown.action"]) {

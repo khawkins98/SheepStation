@@ -659,6 +659,9 @@ AC_CHECK_FRAMEWORK(AudioToolbox, [#include <AudioToolbox/AudioToolbox.h>])
 AC_CHECK_FRAMEWORK(AppKit, [])
 AC_CHECK_FRAMEWORK(Metal, [])
 AC_CHECK_FRAMEWORK(OpenGL, [#include <OpenGL/OpenGL.h>])
+AC_CHECK_FRAMEWORK(CoreVideo, [#include <CoreVideo/CoreVideo.h>])
+AC_CHECK_FRAMEWORK(AVFoundation, [])
+AC_CHECK_FRAMEWORK(CoreMedia, [])
 
 dnl Select system-dependant sources.
 SERIALSRC=serial_unix.cpp
@@ -724,6 +727,9 @@ darwin*)
   if [[ "x$WANT_ESD" = "xno" -a "x$ac_cv_framework_CoreAudio" = "xyes" -a "x$WANT_SDL_AUDIO" = "xno" ]]; then
     AUDIOSRC="../MacOSX/audio_macosx.cpp ../MacOSX/AudioBackEnd.cpp ../MacOSX/AudioDevice.cpp ../MacOSX/MacOSX_sound_if.cpp"
     OSX_CORE_AUDIO="-DOSX_CORE_AUDIO"
+  fi
+  if [[ "x$ac_cv_framework_AVFoundation" = "xyes" -a "x$ac_cv_framework_CoreMedia" = "xyes" ]]; then
+    EXTRASYSSRCS="$EXTRASYSSRCS ../MacOSX/webcam_macos.mm"
   fi
   ;;
 irix*)

@@ -1,20 +1,20 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
-import { askTextOutcome, enterConfirms, renderConfirmActions } from "./ask.ts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-beforeAll(() => {
-  // The shared escaper delegates to a text node; same stub the other suites use.
-  vi.stubGlobal("document", {
-    createElement: () => {
-      let text = "";
-      return {
-        set textContent(value: string) { text = value; },
-        get innerHTML() {
-          return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
-            .replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-        },
-      };
-    },
-  });
+const { openModalMock, wireModalChoiceMock } = vi.hoisted(() => ({
+  openModalMock: vi.fn(async (_opts: { body: string }) => null),
+  wireModalChoiceMock: vi.fn(),
+}));
+
+vi.mock("./modal-shell.ts", () => ({
+  openModal: openModalMock,
+  wireModalChoice: wireModalChoiceMock,
+}));
+
+import { askText, askTextOutcome, enterConfirms, renderConfirmActions } from "./ask.ts";
+
+beforeEach(() => {
+  openModalMock.mockClear();
+  wireModalChoiceMock.mockClear();
 });
 
 describe("the actions row", () => {
@@ -87,5 +87,28 @@ describe("a submitted text value", () => {
 
   it("accepts when the validator is satisfied", () => {
     expect(askTextOutcome("Work", () => null)).toEqual({ ok: true, value: "Work" });
+  });
+});
+
+describe("askText attribute escaping", () => {
+  it("escapes quotes in initial, id, and label without breaking out of attributes", async () => {
+    await askText({
+      id: 'id" onclick="x',
+      title: "Rename",
+      body: "<p>Enter a name</p>",
+      label: 'Name "here"',
+      initial: `"' autofocus onfocus="alert(1)'`,
+      confirmLabel: "Save",
+      busy: () => null,
+    });
+    expect(openModalMock).toHaveBeenCalledTimes(1);
+    const modalOpts = openModalMock.mock.calls[0][0] as { body: string };
+    expect(modalOpts.body).toContain(
+      'value="&quot;&#39; autofocus onfocus=&quot;alert(1)&#39;"'
+    );
+    expect(modalOpts.body).toContain('for="id&quot; onclick=&quot;x-field"');
+    expect(modalOpts.body).toContain('id="id&quot; onclick=&quot;x-field"');
+    expect(modalOpts.body).toContain('id="id&quot; onclick=&quot;x-error"');
+    expect(modalOpts.body).not.toContain('autofocus onfocus="alert(1)');
   });
 });

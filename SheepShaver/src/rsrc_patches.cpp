@@ -101,6 +101,12 @@ static const uint8 sound_input_driver[] = {	// .AppleSoundInput driver header
 	M68K_EMUL_OP_SOUNDIN_CLOSE >> 8, M68K_EMUL_OP_SOUNDIN_CLOSE & 0xff,
 	0x4e, 0x75,							//	rts
 };
+const void *ns_sound_input_driver_bytes(uint32_t *out_size)
+{
+	if (out_size)
+		*out_size = static_cast<uint32_t>(sizeof(sound_input_driver));
+	return sound_input_driver;
+}
 
 
 /*
@@ -1238,28 +1244,32 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size, uint32 declared_si
 
 	} else if ((MachineProfileIsNewWorld() || MachineProfileIsNewClassic()) &&
 	           type == FOURCC('n','i','f','t') && id == -20489) {
-		// #2851 PK-11: newclassic takes the product's bridge too (REF: this branch on
-		// the newworld profile). Without it the resource fell to the classic sift/nift
-		// branch below, which writes a 68k AudioDispatch stub over the native
-		// resource when the 'thng' patch named it as a sifter: the native AWACS code
-		// would then start with 68k bytes. Same System, same nift, so the product's
-		// semantic locator applies unchanged; a refused match still leaves it alone.
-		// Mac OS 9 replaces SheepShaver's HLE component with this native AWACS
-		// component (nift -20489). Measured System resources move the dispatcher
-		// without changing its ComponentParameters or selector ABI, so a release-name
-		// table would confuse code layout with compatibility. Locate the full semantic
-		// shape instead: native prologue, selector load from params+2, and the bounded
-		// PlaySourceBuffer(0x108) case. The locator also requires exactly one match;
-		// zero or multiple candidates leave the unknown resource untouched rather than
-		// guessing which native function to replace.
-		uint32 dispatch_offset = 0;
-		if (newsheep::find_native_audio_dispatcher((const uint8 *)p, size, &dispatch_offset)) {
-			*(uint32 *)((uint8 *)p + dispatch_offset) = htonl(NativeOpcode(NATIVE_AUDIO_DISPATCH));
-			fprintf(stderr, "[AUDIO-AWACS] native dispatcher bridge offset=0x%x resource-size=%u\n",
-			        dispatch_offset, size);
+		if (MachineProfileIsNewWorld() && MachineDevAwacsEnabled()) {
+			fprintf(stderr, "[AUDIO-AWACS] skipping nift -20489 HLE patch (NS_M18_DEV_AWACS=1)\n");
 		} else {
-			fprintf(stderr, "[AUDIO-AWACS] unsupported native resource: dispatcher match is not unique "
-			        "(size=%u); leaving guest code untouched\n", size);
+			// #2851 PK-11: newclassic takes the product's bridge too (REF: this branch on
+			// the newworld profile). Without it the resource fell to the classic sift/nift
+			// branch below, which writes a 68k AudioDispatch stub over the native
+			// resource when the 'thng' patch named it as a sifter: the native AWACS code
+			// would then start with 68k bytes. Same System, same nift, so the product's
+			// semantic locator applies unchanged; a refused match still leaves it alone.
+			// Mac OS 9 replaces SheepShaver's HLE component with this native AWACS
+			// component (nift -20489). Measured System resources move the dispatcher
+			// without changing its ComponentParameters or selector ABI, so a release-name
+			// table would confuse code layout with compatibility. Locate the full semantic
+			// shape instead: native prologue, selector load from params+2, and the bounded
+			// PlaySourceBuffer(0x108) case. The locator also requires exactly one match;
+			// zero or multiple candidates leave the unknown resource untouched rather than
+			// guessing which native function to replace.
+			uint32 dispatch_offset = 0;
+			if (newsheep::find_native_audio_dispatcher((const uint8 *)p, size, &dispatch_offset)) {
+				*(uint32 *)((uint8 *)p + dispatch_offset) = htonl(NativeOpcode(NATIVE_AUDIO_DISPATCH));
+				fprintf(stderr, "[AUDIO-AWACS] native dispatcher bridge offset=0x%x resource-size=%u\n",
+				        dispatch_offset, size);
+			} else {
+				fprintf(stderr, "[AUDIO-AWACS] unsupported native resource: dispatcher match is not unique "
+				        "(size=%u); leaving guest code untouched\n", size);
+			}
 		}
 
 	} else if (type == FOURCC('s','i','f','t') || type == FOURCC('n','i','f','t')) {
@@ -1301,6 +1311,17 @@ void CheckLoad(uint32 type, int16 id, uint16 *p, uint32 size, uint32 declared_si
 			memcpy(p, sound_input_driver, sizeof(sound_input_driver));
 			D(bug(" patch 1 applied\n"));
 		}
+	} else if (type == FOURCC('D','R','V','R') && SoundInFeatureEnabled() &&
+	           header_size >= sizeof(sound_input_driver) &&
+	           memcmp((const uint8 *)p + 0x12, "\020.AppleSoundInput", 17) == 0) {
+		/* Opt-in .AppleSoundInput replacement (#11, #78; precedent: cat7/macemu-cat7
+		 * 2e99ca59a2, GPL-2.0-or-later). Universal Mac OS 9.2.2 loads DRVR id=4
+		 * name=".AppleSoundInput", not legacy -16501/-16500; match Pascal name at
+		 * +0x12 only when SoundInFeatureEnabled(). */
+		D(bug("DRVR %d .AppleSoundInput found\n", id));
+		memcpy(p, sound_input_driver, sizeof(sound_input_driver));
+		fprintf(stderr, "[SOUNDIN] Patched DRVR .AppleSoundInput (id=%d size=%u)\n",
+		        id, (unsigned)header_size);
 	/* INIT 1 and CODE 27 are identified by the raw block size that upstream
 	 * recorded in 2002 (the old `size` convention), so they compare against
 	 * declared_size; every access below them is bounded by the logical `size`.
@@ -1429,6 +1450,11 @@ void CheckLoad(uint32 type, const char *name, uint8 *p, uint32 size)
 			*p16++ = htons(M68K_NOP);
 			D(bug("  patch 1 applied\n"));
 		}
+	} else if (SoundInFeatureEnabled() && type == FOURCC('D','R','V','R') &&
+	           (uint8)name[0] == 16 && memcmp(&name[1], ".AppleSoundInput", 16) == 0 &&
+	           size >= sizeof(sound_input_driver)) {
+		memcpy(p, sound_input_driver, sizeof(sound_input_driver));
+		fprintf(stderr, "[SOUNDIN] Patched named DRVR .AppleSoundInput (size=%u)\n", (unsigned)size);
 	}
 }
 

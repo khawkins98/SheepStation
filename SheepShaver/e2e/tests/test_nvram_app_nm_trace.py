@@ -813,3 +813,261 @@ def test_app_restart_same_pid_missing_unwind_fails(tmp_path, monkeypatch, virtua
     with pytest.raises(hilite.GuestFailure, match="did not observe"):
         run.restart()
     assert 30 <= clock.now < 30.2
+
+
+def test_app_run_open_console_uses_unique_rpc_socket_without_vncport(tmp_path, monkeypatch):
+    run = _make_app_run(tmp_path)
+    run.proc = SimpleNamespace(poll=lambda: None)
+    log_path = tmp_path / "boot.log"
+    sock = tmp_path / "rpc.sock"
+    log_path.write_text(f"[RPC] C2.0 server listening at {sock}\n")
+
+    seen: list[tuple[Path, float, bool]] = []
+
+    def fake_connect(path, timeout=20.0):
+        return SimpleNamespace(path=path, timeout=timeout)
+
+    def fake_rpc_console(client, *, owns_rpc=True):
+        seen.append((client.path, client.timeout, owns_rpc))
+        return SimpleNamespace(client=client, owns_rpc=owns_rpc)
+
+    monkeypatch.setattr(nvram_app.rpc.RpcClient, "connect", staticmethod(fake_connect))
+    monkeypatch.setattr(nvram_app, "RpcConsole", fake_rpc_console)
+    console = run._open_console(log_path)
+    assert console.owns_rpc is True
+    assert seen == [(sock, 20.0, True)]
+
+
+def test_app_run_open_console_refuses_missing_or_duplicate_rpc_listener(tmp_path):
+    run = _make_app_run(tmp_path)
+    run.proc = SimpleNamespace(poll=lambda: 0)
+
+    missing_log = tmp_path / "missing.log"
+    missing_log.write_text("[READY] desktop settled\n")
+    with pytest.raises(hilite.HarnessRefusal, match="no unique RPC listener"):
+        run._open_console(missing_log)
+
+    run.proc = SimpleNamespace(poll=lambda: None)
+    dup_log = tmp_path / "dup.log"
+    dup_log.write_text(
+        "[RPC] C2.0 server listening at /tmp/a.sock\n"
+        "[RPC] C2.0 server listening at /tmp/b.sock\n"
+    )
+    with pytest.raises(hilite.HarnessRefusal, match="at most 1 RPC listener"):
+        run._open_console(dup_log)
+
+
+def test_app_and_reset_workers_authorize_console_owner_pid_without_vnc_isolation(tmp_path, monkeypatch):
+    for worker_mod in (nvram_app, nvram_reset_lane):
+        root = tmp_path / worker_mod.__name__
+        root.mkdir()
+        system_disk = tmp_path / f"{worker_mod.__name__}.dsk"
+        system_disk.write_bytes(b"disk")
+        created_adapters = []
+        created_monitors = []
+
+        class FakeAdapter:
+            def __init__(self, app, library, emulator=None):
+                self.app = app
+                self.library = library
+                self.emulator = emulator
+                self.console_owner_pid = None
+                self._bundle = library / "vm-1.sheepvm"
+                self._bundle.mkdir(parents=True, exist_ok=True)
+                (self._bundle / "system.dsk").write_bytes(b"cloned")
+                created_adapters.append(self)
+
+            def create(self, request, timeout=900):
+                return {
+                    "profile": {
+                        "id": "vm-1.sheepvm",
+                        "system_disk": str(self._bundle / "system.dsk"),
+                        "native_nvram_device": IDENTITY,
+                    }
+                }
+
+        class FakeMonitor:
+            def __init__(self, artifacts, binary):
+                self.errors = []
+                created_monitors.append(self)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+        import sse2e.siliconsheep as ss_mod
+        monkeypatch.setattr(ss_mod, "PackagedAcceptance", FakeAdapter)
+        if hasattr(worker_mod, "PackagedAcceptance"):
+            monkeypatch.setattr(worker_mod, "PackagedAcceptance", FakeAdapter)
+        monkeypatch.setattr(worker_mod, "Monitor", FakeMonitor)
+        monkeypatch.setattr(hilite.vmr, "main", lambda *a, **kw: 42)
+        monkeypatch.setattr(nvram_app.hilite, "main", lambda *a, **kw: 42)
+        monkeypatch.setattr(nvram_reset_lane.hilite, "main", lambda *a, **kw: 42)
+        import sse2e.ports as ports_mod
+        monkeypatch.setattr(
+            ports_mod, "isolate_vnc_port",
+            lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not isolate VNC port")),
+        )
+
+        args = SimpleNamespace(
+            stage="health" if worker_mod is nvram_app else "reset",
+            reset_arm="clean-preferences",
+            system=system_disk,
+            app=tmp_path / "SheepStation",
+            engine=tmp_path / "SheepShaver",
+            artifacts=root,
+        )
+        rc = worker_mod.worker(args, lane)
+        assert rc == 42
+        assert len(created_adapters) == 1
+        assert created_adapters[0].console_owner_pid == nvram_app.os.getpid()
+
+
+def test_app_run_stop_own_launch_waits_for_wrapper_before_terminating_app(tmp_path, monkeypatch):
+    run = _make_app_run(tmp_path)
+    rundir = tmp_path / "slot1" / "runs" / "r1"
+    rundir.mkdir(parents=True)
+    (rundir / "boot.log").write_text("")
+    lease = tmp_path / "slot1" / "lease"
+    lease.write_text(f"rundir={rundir}\nwrapper_pid=4242\n")
+    events: list[tuple[object, object]] = []
+    probes = 0
+
+    def fake_kill(pid, sig):
+        nonlocal probes
+        events.append(("kill", (pid, sig)))
+        if sig == 0:
+            probes += 1
+            if probes >= 2:
+                raise ProcessLookupError
+
+    class Proc:
+        def poll(self):
+            return None
+
+        def terminate(self):
+            events.append(("proc", "terminate"))
+
+        def wait(self, timeout=None):
+            return 0
+
+    run.boot_log = rundir / "boot.log"
+    run.proc = Proc()
+    monkeypatch.setattr(nvram_app.os, "kill", fake_kill)
+    monkeypatch.setattr(nvram_app.time, "sleep", lambda _s: None)
+    run.stop_own_launch()
+    assert events == [
+        ("kill", (4242, nvram_app.signal.SIGTERM)),
+        ("kill", (4242, 0)),
+        ("kill", (4242, 0)),
+        ("proc", "terminate"),
+    ]
+
+
+def test_app_run_restart_accepts_pmu_markers_and_rejects_missing_unwind(
+    tmp_path, monkeypatch, virtual_time,
+):
+    pmu_ack = nvram_app.session.PMU_RESET_ACK_MARKER
+    pmu_unwind = nvram_app.session.PMU_UNWIND_MARKER
+
+    run = _make_app_run(tmp_path / "pmu-ok")
+    run.proc = SimpleNamespace(poll=lambda: None)
+    run.result["launches"].append({"ordinal": "boot"})
+    boot_dir = tmp_path / "pmu-boot"
+    boot_dir.mkdir()
+    old_log = boot_dir / "boot.log"
+    gen1_text = f"{hilite.READY}\n{hilite.SYSV_922}\n{CLEAN_NM_LOG}"
+    old_log.write_text(f"{CLEAN_NM_LOG}{pmu_unwind}\n{gen1_text}")
+    run.boot_log = old_log
+    monkeypatch.setattr(run, "special_y", lambda labels: 124)
+    monkeypatch.setattr(nvram_app.hilite, "_finder_shutdown_select", lambda *a, **kw: None)
+    monkeypatch.setattr(run, "await_ready", lambda ordinal, **kw: None)
+
+    run.restart()
+    assert all(run.result["restart_proof"].values())
+
+    gen0_only_ack = f"{pmu_ack}\n"
+    assert not nvram_app.app_same_pid_restart_proof(
+        gen0_only_ack + gen1_text, 0, len(gen0_only_ack), old_log, old_log, True,
+    )["in_process_unwind"]
+
+    clock = virtual_time(nvram_app)
+    bad_run = _make_app_run(tmp_path / "pmu-missing-unwind")
+    bad_run.proc = SimpleNamespace(poll=lambda: None)
+    bad_log = boot_dir / "bad.log"
+    bad_log.write_text(f"{pmu_ack}\n")
+    bad_run.boot_log = bad_log
+    monkeypatch.setattr(bad_run, "special_y", lambda labels: 124)
+    monkeypatch.setattr(nvram_app.hilite, "_finder_shutdown_select", lambda *a, **kw: None)
+    with pytest.raises(nvram_app.hilite.GuestFailure, match="did not observe"):
+        bad_run.restart()
+    assert 30 <= clock.now < 30.2
+
+
+def test_app_run_special_select_kwargs_uses_lower_edge_review_and_falls_back(tmp_path, monkeypatch):
+    from sse2e import uidump
+
+    run = _make_app_run(tmp_path / "special-kw")
+    run.vnc = SimpleNamespace(held_menu_review_select=lambda *_a, **_kw: None)
+    run.snapshot_cache = uidump.Snapshot({
+        "sysVersion": "9.2.2",
+        "frontWindowIndex": -1,
+        "screen": {"width": 640, "height": 480, "depth": 32},
+        "windows": [],
+        "menuBar": {
+            "height": 20,
+            "menus": [{
+                "title": "Special",
+                "menuLeft": 218,
+                "menuTitleRight": 277,
+                "enabled": True,
+                "items": [
+                    {"index": 7, "text": "Sleep", "enabled": True},
+                    {"index": 8, "text": "Restart", "enabled": True},
+                    {"index": 9, "text": "Shut Down ", "enabled": True},
+                ],
+            }],
+        },
+    })
+
+    seen: list[tuple[object, ...]] = []
+
+    def fake_select_menu(
+        driver, menu_name, item_name, *, vnc, snapshot, allow_shortcut, settle, review,
+    ):
+        menu = snapshot.menu_bar.menu(menu_name)
+        item = menu.items[1]
+        bounds = review("dummy.png", menu, item)
+        seen.append((menu_name, item_name, allow_shortcut, settle, bounds))
+
+    monkeypatch.setattr(nvram_app.menus, "select_menu", fake_select_menu)
+    monkeypatch.setattr(
+        nvram_app.menus, "locate_menu_item_bounds",
+        lambda path, menu, item, bar_height=20, guest_size=None: (220, 133, 300, 148),
+    )
+
+    kw = run._special_select_kwargs("Restart")
+    assert kw["menu_x"] == 247
+    assert kw["visual_select"]() == "done"
+    assert seen == [("Special", "Restart", False, 2.5, (220, 147, 300, 149))]
+
+    def failing_band_mismatch(*_a, **_kw):
+        raise nvram_app.menus.MenuReviewError("could not align visual rows (8 band(s)) with 9 item(s)")
+
+    monkeypatch.setattr(nvram_app.menus, "select_menu", failing_band_mismatch)
+    assert run._special_select_kwargs("Restart")["visual_select"]() == "fallback"
+
+    def failing_transient(*_a, **_kw):
+        raise nvram_app.menus.MenuReviewError("open menu frame for 'Special' not found")
+
+    monkeypatch.setattr(nvram_app.menus, "select_menu", failing_transient)
+    assert run._special_select_kwargs("Restart")["visual_select"]() == "retry"
+
+    def cleanup_error(*_a, **_kw):
+        raise nvram_app.hilite.vnc_driver.HeldMenuCleanupError("button stranded")
+
+    monkeypatch.setattr(nvram_app.menus, "select_menu", cleanup_error)
+    with pytest.raises(nvram_app.hilite.vnc_driver.HeldMenuCleanupError, match="button stranded"):
+        run._special_select_kwargs("Restart")["visual_select"]()

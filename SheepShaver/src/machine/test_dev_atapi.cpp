@@ -907,6 +907,108 @@ int main()
 		unlink(path);
 	}
 
+	// =====================================================================
+	// Q. Opt-in NS_ATAPI_PACING virtual-clock gating (default OFF, 0 delay)
+	// =====================================================================
+	{
+		static uint64_t g_vclk_ns = 1000000ull;
+		struct VClk {
+			static uint64_t now(void *) { return g_vclk_ns; }
+		};
+
+		// 1. Default OFF (unset, "0", and invalid value) -> 0 delay.
+		unsetenv(ATAPI_ENV_PACING);
+		fresh(true);
+		AtapiBindPacingClock(&dev, VClk::now, NULL);
+		CHECK(dev.pacing_enabled == 0);
+		CHECK(dev.pacing_ns_per_block == 0);
+		CHECK(dev.pacing_seek_ns == 0);
+		CHECK(AtapiDmaTransferReady(&dev));
+		CHECK(AtapiPacingDeadlineNs(&dev) == 0);
+		char stats_off[1024];
+		CHECK(AtapiFormatStats(&dev, stats_off, sizeof(stats_off)) > 0);
+		CHECK(strstr(stats_off, "pacing=on") == NULL);
+
+		dev.dma_mode = 1;
+		uint8_t cdb_read2[12] = {ATAPI_SCSI_READ_10, 0, 0,0,0,10, 0,0,2};
+		CHECK(AtapiExecutePacket(&dev, cdb_read2) == 0);
+		CHECK(AtapiDmaTransferReady(&dev));
+		CHECK(AtapiPacingDeadlineNs(&dev) == 0);
+		uint8_t out_off[4096];
+		CHECK(AtapiDmaRead(&dev, out_off, sizeof(out_off)) == sizeof(out_off));
+		CHECK(memcmp(out_off, g_img + 10 * ATAPI_BLOCK_SIZE, sizeof(out_off)) == 0);
+
+		setenv(ATAPI_ENV_PACING, "0", 1);
+		AtapiReloadPacingFromEnv(&dev);
+		CHECK(dev.pacing_enabled == 0);
+
+		setenv(ATAPI_ENV_PACING, "bogus", 1);
+		AtapiReloadPacingFromEnv(&dev);
+		CHECK(dev.pacing_enabled == 0);
+
+		// 2. Opt-in NS_ATAPI_PACING=1 -> virtual-clock deadline + not-ready -> ready.
+		setenv(ATAPI_ENV_PACING, "1", 1);
+		fresh(true);
+		g_vclk_ns = 1000000ull;
+		AtapiBindPacingClock(&dev, VClk::now, NULL);
+		CHECK(dev.pacing_enabled == 1);
+		CHECK(dev.pacing_ns_per_block == ATAPI_DEFAULT_PACING_NS_PER_BLOCK);
+		CHECK(dev.pacing_seek_ns == ATAPI_DEFAULT_PACING_SEEK_NS);
+
+		dev.dma_mode = 1;
+		CHECK(AtapiExecutePacket(&dev, cdb_read2) == 0);
+		const uint64_t expected_deadline =
+			1000000ull + ATAPI_DEFAULT_PACING_SEEK_NS +
+			2ull * ATAPI_DEFAULT_PACING_NS_PER_BLOCK;
+		CHECK(AtapiPacingDeadlineNs(&dev) == expected_deadline);
+		CHECK(!AtapiDmaTransferReady(&dev));
+		CHECK(!AtapiServicePacing(&dev));
+		uint8_t out_paced[4096];
+		memset(out_paced, 0, sizeof(out_paced));
+		CHECK(AtapiDmaRead(&dev, out_paced, sizeof(out_paced)) == 0);
+		CHECK(dev.pacing_stalls == 1);
+
+		g_vclk_ns = expected_deadline - 1;
+		CHECK(!AtapiDmaTransferReady(&dev));
+		CHECK(AtapiDmaRead(&dev, out_paced, sizeof(out_paced)) == 0);
+		CHECK(dev.pacing_stalls == 2);
+
+		g_vclk_ns = expected_deadline;
+		CHECK(AtapiDmaTransferReady(&dev));
+		CHECK(AtapiServicePacing(&dev));
+		CHECK(!AtapiServicePacing(&dev));   // one-shot per deadline
+		CHECK(AtapiDmaRead(&dev, out_paced, sizeof(out_paced)) == sizeof(out_paced));
+		CHECK(memcmp(out_paced, g_img + 10 * ATAPI_BLOCK_SIZE, sizeof(out_paced)) == 0);
+
+		// 3. Sequential read at LBA 12 skips seek penalty; non-sequential at LBA 20 adds seek.
+		dev.dma_mode = 1;
+		uint8_t cdb_seq[12] = {ATAPI_SCSI_READ_10, 0, 0,0,0,12, 0,0,1};
+		CHECK(AtapiExecutePacket(&dev, cdb_seq) == 0);
+		CHECK(AtapiPacingDeadlineNs(&dev) == expected_deadline + ATAPI_DEFAULT_PACING_NS_PER_BLOCK);
+		g_vclk_ns = AtapiPacingDeadlineNs(&dev);
+		uint8_t out_one[2048];
+		CHECK(AtapiDmaRead(&dev, out_one, sizeof(out_one)) == sizeof(out_one));
+		CHECK(memcmp(out_one, g_img + 12 * ATAPI_BLOCK_SIZE, sizeof(out_one)) == 0);
+
+		dev.dma_mode = 1;
+		uint8_t cdb_seek[12] = {ATAPI_SCSI_READ_10, 0, 0,0,0,20, 0,0,1};
+		CHECK(AtapiExecutePacket(&dev, cdb_seek) == 0);
+		CHECK(AtapiPacingDeadlineNs(&dev) ==
+		      g_vclk_ns + ATAPI_DEFAULT_PACING_SEEK_NS + ATAPI_DEFAULT_PACING_NS_PER_BLOCK);
+
+		// SRST clears pending pacing deadline and NULL AtapiDmaRead stays safe.
+		wb(ATAPI_REG_DEVCTRL, ATAPI_DC_SRST);
+		wb(ATAPI_REG_DEVCTRL, 0);
+		CHECK(dev.pacing_ready_ns == 0);
+		CHECK(AtapiDmaRead(NULL, out_one, sizeof(out_one)) == 0);
+
+		char stats_on[1024];
+		CHECK(AtapiFormatStats(&dev, stats_on, sizeof(stats_on)) > 0);
+		CHECK(strstr(stats_on, "pacing=on pacing_stalls=2") != NULL);
+
+		unsetenv(ATAPI_ENV_PACING);
+	}
+
 	printf("test_dev_atapi: RESULT: ALL PASS (%d checks)\n", n_pass);
 	return 0;
 }

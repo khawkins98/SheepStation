@@ -84,7 +84,6 @@ def extract_catalog_sources(source):
         'static bool extfs_delete_record_ok(',
         'static bool extfs_delete_volume_current(',
         'static int16 extfs_delete_check_open(',
-        'static int extfs_delete_entry_stat(',
         'static int16 fs_delete(',
         'static int16 fs_rename(',
         'static int16 fs_cat_move(',
@@ -95,6 +94,18 @@ def extract_catalog_sources(source):
         'int16 ExtFSHFS(',
     ]
     optional_signatures = [
+        'static bool extfs_raw_mac_component_ok(',
+        'static bool extfs_guest_component_ok(',
+        'static bool extfs_host_component_ok(',
+        'static const char *extfs_item_host_root(',
+        'static int extfs_open_dir_anchored(',
+        'static int extfs_open_parent_anchored(',
+        'static int extfs_open_strict_parent_anchored(',
+        'static inline void extfs_handle_bump_gen(',
+        'static uint32 extfs_handle_alloc(',
+        'static int extfs_handle_lookup(',
+        'static bool extfs_handle_close(',
+        'static void extfs_handle_table_reset(',
         'static std::string extfs_fold_mac_name(',
         'static uint32 extfs_fnv1a_32(',
         'static void extfs_index_attach_parent(',
@@ -118,6 +129,23 @@ def extract_catalog_sources(source):
         'static inline bool extfs_get_u64(',
         'bool ss_extfs_save_cnids(',
         'bool ss_extfs_load_cnids(',
+        'static FSItem *extfs_item_mount_root(',
+        'static bool extfs_item_is_read_only(',
+        'static const char *extfs_vol_stat_path(',
+        'static void extfs_bump_root_virtual_mtime(',
+        'static int16 extfs_resolve_indexed_item(',
+        'static bool extfs_realpath_alloc(',
+        'static void extfs_set_err(',
+        'static std::string extfs_sanitize_mount_label(',
+        'static void extfs_fill_root_info(',
+        'bool ss_extfs_has_roots(',
+        'bool ss_extfs_is_mounted(',
+        'bool ss_extfs_is_virtual_root(',
+        'const char *ss_extfs_primary_path(',
+        'size_t ss_extfs_list_roots(',
+        'size_t ss_extfs_get_snapshot(',
+        'bool ss_extfs_add_root(',
+        'bool ss_extfs_remove_root(',
     ]
     chunks = []
     for sig in signatures:
@@ -125,7 +153,7 @@ def extract_catalog_sources(source):
     for sig in optional_signatures:
         if sig in source:
             chunks.append(extract_fn(source, sig))
-    for struct_sig in ('struct ExtfsVmHoldGuard {', 'struct ExtFSDirCache {'):
+    for struct_sig in ('struct ExtfsVmHoldGuard {', 'struct ExtFSDirCache {', 'struct crtimebuf {'):
         for m in re.finditer(r'^' + re.escape(struct_sig), source, re.M):
             chunks.append((m.start(), source[m.start():block(source, m.start())] + ';'))
     chunks.sort()
@@ -142,17 +170,28 @@ def extract_catalog_sources(source):
         'const int CLUMP_SIZE = 0x4000;',
         'const int16 MY_FSID = 0x6261;',
         'static int drive_number = 7;',
-        'static struct stat root_stat;',
+        'static struct stat root_stat = {};',
         'static char RootPath[MAX_PATH_LENGTH];',
         'static char VOLUME_NAME[32] = {4, \'U\', \'n\', \'i\', \'x\'};',
-        'struct FSItem { FSItem *next; uint32 id; uint32 parent_id; FSItem *parent; char *name; char guest_name[32]; time_t mtime; int cache_dircount; };',
+        'struct FSItem { FSItem *next; uint32 id; uint32 parent_id; FSItem *parent; char *name; char guest_name[32]; char *mount_root_path; bool mount_read_only; time_t mtime; int cache_dircount; };',
         'static FSItem *first_fs_item, *last_fs_item;',
         'static uint32 next_cnid = 16;',
         'static char full_path[MAX_PATH_LENGTH];',
+        'static bool ready = true;',
+        'static bool g_extfs_volume_mounted = true;',
         'struct ExtFSDeleteMount { uint64 epoch; uint32 vcb; int16 vref; int drive; };',
         'static ExtFSDeleteMount extfs_delete_mount = {};',
         'static uint32 fs_data = 0;',
     ]
+    if 'g_mount_roots' in source:
+        state_lines.extend([
+            'static bool g_virtual_root_mode = false;',
+            'static time_t g_extfs_root_virtual_mtime = 0;',
+            'static std::recursive_mutex g_extfs_mutex;',
+            'static std::vector<FSItem *> g_mount_roots;',
+            'static std::unordered_map<uint32, int32> g_mount_open_handles;',
+            'static std::unordered_map<uint32, uint32> g_open_fcb_mount;',
+        ])
     if 'g_cnid_index' in source:
         state_lines.extend([
             'struct ExtFSDirCache;',
@@ -160,6 +199,12 @@ def extract_catalog_sources(source):
             'static std::unordered_map<FSItem *, std::unordered_map<std::string, FSItem *> > g_host_child_index;',
             'static std::unordered_map<FSItem *, std::unordered_map<std::string, FSItem *> > g_guest_child_index;',
             'static std::unordered_map<FSItem *, ExtFSDirCache> g_dir_cache;',
+        ])
+    if 'g_extfs_handles' in source:
+        state_lines.extend([
+            'static constexpr uint32 EXTFS_MAX_OPEN_HANDLES = 1024u;',
+            'struct ExtFSHandleSlot { int fd; uint32 cnid; uint32 generation; bool in_use; bool is_pseudo_rfork; };',
+            'static ExtFSHandleSlot g_extfs_handles[EXTFS_MAX_OPEN_HANDLES] = {};',
         ])
     enum_start = source.index('enum {\n\tfsCommProcStub')
     enum_text = source[enum_start:source.index('};', enum_start) + 2]
@@ -180,6 +225,7 @@ HARNESS_HEAD = r'''
 #include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
+#include <mutex>
 #include <string>
 #include <sys/stat.h>
 #if defined __APPLE__ && defined __MACH__
@@ -187,6 +233,7 @@ HARNESS_HEAD = r'''
 #endif
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using uint8 = uint8_t;
@@ -209,7 +256,7 @@ using uintptr = uintptr_t;
 enum {
     noErr = 0, dirFulErr = -33, dskFulErr = -34, nsvErr = -35, ioErr = -36, bdNamErr = -37,
     fnOpnErr = -38, eofErr = -39, posErr = -40, tmfoErr = -42, fnfErr = -43, wPrErr = -44,
-    fLckdErr = -45, fBsyErr = -47, dupFNErr = -48, paramErr = -50, rfNumErr = -51,
+    fLckdErr = -45, vLckdErr = -46, fBsyErr = -47, dupFNErr = -48, paramErr = -50, rfNumErr = -51,
     permErr = -54, extFSErr = -58, wrPermErr = -61, memFullErr = -108, dirNFErr = -120
 };
 enum {
@@ -243,11 +290,13 @@ static bool extfs_fields_ok(int, uint32 a, uint32 n, int) { return uint64(a) + n
 
 static uint32 TimeToMacTime(time_t v) { return uint32(v); }
 static uint32 get_creation_time(const char *) { return 0; }
+static uint32 get_creation_time_at(int, const char *) { return 0; }
 #define save_trace_current 0
 static struct { int host_path_class(const char *, const char *) { return 0; } } save_trace;
 static void save_trace_field(const char *, int64_t, int64_t = 0, int64_t = 0, int64_t = 0) {}
 void ss_extfs_note_handle_open(void) {}
 void ss_extfs_note_handle_close(void) {}
+void ss_extfs_reset_open_handles(void) {}
 
 const char *host_encoding_to_macroman(const char *s) { return s; }
 const char *macroman_to_host_encoding(const char *s) { return s; }
@@ -268,6 +317,14 @@ void extfs_set_dates(const char *, uint32, uint32) {}
 int64_t get_rfork_size(const char *) { return 0; }
 int open_rfork(const char *, int) { return -1; }
 void close_rfork(const char *, int) {}
+void get_finfo_at(int, const char *, uint32 finfo, uint32 fxinfo, bool) {
+    for (uint32 i = 0; i < 16; ++i) WriteMacInt8(finfo + i, 0);
+    if (fxinfo) for (uint32 i = 0; i < 16; ++i) WriteMacInt8(fxinfo + i, 0);
+}
+void set_finfo_at(int, const char *, uint32, uint32, bool) {}
+void extfs_set_dates_at(int, const char *, uint32, uint32) {}
+int64_t get_rfork_size_at(int, const char *) { return 0; }
+int open_rfork_at(int, const char *, int) { errno = ENOTSUP; return -1; }
 ssize_t extfs_read(int fd, void *buf, size_t len) { return read(fd, buf, len); }
 ssize_t extfs_write(int fd, void *buf, size_t len) { return write(fd, buf, len); }
 bool extfs_remove(const char *p) {
@@ -275,7 +332,18 @@ bool extfs_remove(const char *p) {
     if (errno == EISDIR || errno == ENOTEMPTY) return rmdir(p) == 0;
     return false;
 }
+bool extfs_remove_at(int parent_fd, const char *leaf) {
+    struct stat st;
+    if (fstatat(parent_fd, leaf, &st, AT_SYMLINK_NOFOLLOW) < 0)
+        return false;
+    if (S_ISDIR(st.st_mode))
+        return unlinkat(parent_fd, leaf, AT_REMOVEDIR) == 0;
+    return unlinkat(parent_fd, leaf, 0) == 0;
+}
 bool extfs_rename(const char *o, const char *n) { return rename(o, n) == 0; }
+bool extfs_rename_at(int old_parent_fd, const char *old_leaf, int new_parent_fd, const char *new_leaf) {
+    return renameat(old_parent_fd, old_leaf, new_parent_fd, new_leaf) == 0;
+}
 
 struct M68kRegisters { uint32 d[8] = {}, a[8] = {}; };
 static void Execute68k(uint32 pc, M68kRegisters *r);
@@ -825,6 +893,448 @@ int main(int argc, char **argv)
         return failures ? 1 : 0;
     }
 
+    if (argc >= 3 && std::string(argv[2]) == "--multiroot") {
+        const std::string base(RootPath);
+        const std::string primary = base + "/primary";
+        const std::string extra_rw = base + "/extra_rw";
+        const std::string extra_ro = base + "/extra_ro";
+        const std::string same_name_dir = base + "/colliding_src";
+        const std::string primary_sub = primary + "/Shared";
+        assert(mkdir(primary.c_str(), 0755) == 0);
+        assert(mkdir(primary_sub.c_str(), 0755) == 0);
+        assert(mkdir(extra_rw.c_str(), 0755) == 0);
+        assert(mkdir(extra_ro.c_str(), 0755) == 0);
+        assert(mkdir(same_name_dir.c_str(), 0755) == 0);
+
+        auto touch_path = [](const std::string &p, const char *body) {
+            FILE *f = std::fopen(p.c_str(), "wb");
+            assert(f != nullptr);
+            std::fwrite(body, 1, std::strlen(body), f);
+            std::fclose(f);
+        };
+        touch_path(primary_sub + "/PrimaryOnly.txt", "primary-child");
+        touch_path(extra_rw + "/RWFile.txt", "rw-data");
+        touch_path(extra_ro + "/ROFile.txt", "ro-data");
+        touch_path(same_name_dir + "/MountedSameName.txt", "same-name");
+
+        auto reset_env = [&](const char *root_dir) {
+            for (FSItem *cur = first_fs_item; cur;) {
+                FSItem *nxt = cur->next;
+                delete[] cur->name;
+                delete[] cur->mount_root_path;
+                delete cur;
+                cur = nxt;
+            }
+            first_fs_item = last_fs_item = nullptr;
+            extfs_handle_table_reset();
+            g_mount_roots.clear();
+            g_mount_open_handles.clear();
+            g_open_fcb_mount.clear();
+            g_virtual_root_mode = (root_dir[0] == 0);
+            g_extfs_root_virtual_mtime = 0;
+            root_stat = {};
+            next_cnid = 16;
+            ready = true;
+            g_extfs_volume_mounted = (root_dir[0] != 0);
+            std::memset(fcb_used, 0, sizeof(fcb_used));
+            RootPath[0] = 0;
+            if (root_dir[0] != 0) {
+                init_catalog(root_dir);
+            } else {
+                fs_data = 0x10000;
+                extfs_delete_mount.epoch = 1;
+                extfs_delete_mount.vcb = VCB_ADDR;
+                extfs_delete_mount.vref = VOL_VREF;
+                extfs_delete_mount.drive = drive_number;
+                std::memset(memory + VCB_ADDR, 0, SIZEOF_VCB);
+                WriteMacInt16(VCB_ADDR + vcbSigWord, 0x4244);
+                WriteMacInt16(VCB_ADDR + vcbDrvNum, uint16(drive_number));
+                WriteMacInt16(VCB_ADDR + vcbFSID, uint16(MY_FSID));
+                WriteMacInt16(VCB_ADDR + vcbVRefNum, uint16(VOL_VREF));
+                FSItem *p0 = new FSItem{};
+                p0->id = ROOT_PARENT_ID;
+                p0->name = new char[1]{0};
+                FSItem *p1 = new FSItem{};
+                p1->id = ROOT_ID;
+                p1->parent_id = ROOT_PARENT_ID;
+                p1->parent = p0;
+                p1->name = new char[5]{'U','n','i','x',0};
+                std::strcpy(p1->guest_name, "Unix");
+                p0->next = p1;
+                first_fs_item = p0;
+                last_fs_item = p1;
+                extfs_index_clear(true);
+            }
+        };
+
+        auto get_cat = [&](uint32 dir_id, const char *name, uint32 &out_cnid, uint32 &out_par) -> int16 {
+            std::memset(memory + PB, 0, 128);
+            put_pname(NAME, name);
+            WriteMacInt32(PB + ioNamePtr, NAME);
+            WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+            WriteMacInt32(PB + ioDirID, dir_id);
+            int16 e = ExtFSHFS(VCB_ADDR, kFSMGetCatInfo | kHFSMask, PB, 0, MY_FSID);
+            out_cnid = ReadMacInt32(PB + ioDirID);
+            out_par = ReadMacInt32(PB + ioFlParID);
+            return e;
+        };
+
+        // 1. Mixed primary + RW + RO + colliding-name live mount.
+        reset_env(primary.c_str());
+        char errbuf[256] = {};
+        ExtFSMountRootInfo info_rw = {}, info_ro = {}, info_col = {};
+        assert(ss_extfs_add_root(extra_rw.c_str(), "WorkRW", false, &info_rw, errbuf, sizeof(errbuf)));
+        assert(ss_extfs_add_root(extra_ro.c_str(), "ReadOnlyVault", true, &info_ro, errbuf, sizeof(errbuf)));
+        // Duplicate / primary collision refusal
+        assert(!ss_extfs_add_root(primary.c_str(), "DupPrimary", false, nullptr, errbuf, sizeof(errbuf)));
+        assert(!ss_extfs_add_root(extra_rw.c_str(), "DupExtra", false, nullptr, errbuf, sizeof(errbuf)));
+        // Adding a mount named "Shared" while primary already has subfolder "Shared" must preserve primary's plain name and deduplicate the mount root.
+        assert(ss_extfs_add_root(same_name_dir.c_str(), "Shared", false, &info_col, errbuf, sizeof(errbuf)));
+        const bool disambig_ok = (std::string(info_col.name) != "Shared") && (std::strncmp(info_col.name, "Shared#", 7) == 0);
+        uint32 prim_sub_cnid = 0, tmp_par = 0;
+        assert(get_cat(ROOT_ID, "Shared", prim_sub_cnid, tmp_par) == noErr);
+        uint32 col_child_cnid = 0;
+        assert(get_cat(info_col.cnid, "MountedSameName.txt", col_child_cnid, tmp_par) == noErr && tmp_par == info_col.cnid);
+
+        // Enumerate ROOT_ID: must contain primary "Shared" + WorkRW + ReadOnlyVault + Shared#...
+        std::vector<std::string> root_names;
+        for (int16 idx = 1; ; ++idx) {
+            std::memset(memory + PB, 0, 128);
+            std::memset(memory + NAME, 0, 128);
+            WriteMacInt32(PB + ioNamePtr, NAME);
+            WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+            WriteMacInt32(PB + ioDirID, ROOT_ID);
+            WriteMacInt16(PB + ioFDirIndex, idx);
+            int16 ee = ExtFSHFS(VCB_ADDR, kFSMGetCatInfo | kHFSMask, PB, 0, MY_FSID);
+            if (ee == fnfErr) break;
+            assert(ee == noErr);
+            root_names.push_back(get_pname(NAME));
+        }
+        const bool enum_ok =
+            std::find(root_names.begin(), root_names.end(), "Shared") != root_names.end() &&
+            std::find(root_names.begin(), root_names.end(), "WorkRW") != root_names.end() &&
+            std::find(root_names.begin(), root_names.end(), "ReadOnlyVault") != root_names.end() &&
+            std::find(root_names.begin(), root_names.end(), std::string(info_col.name)) != root_names.end();
+        report("multiroot-enum-and-name-collision", disambig_ok && enum_ok && prim_sub_cnid != info_col.cnid,
+               std::string(info_col.name));
+
+        // 2. Read-only enforcement & open-handle refusal on remove_root
+        uint32 rw_file_cnid = 0, ro_file_cnid = 0;
+        assert(get_cat(info_rw.cnid, "RWFile.txt", rw_file_cnid, tmp_par) == noErr);
+        assert(get_cat(info_ro.cnid, "ROFile.txt", ro_file_cnid, tmp_par) == noErr);
+
+        // Create inside RO mount -> wPrErr / vLckdErr
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "Denied.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, info_ro.cnid);
+        int16 e_ro_create = ExtFSHFS(VCB_ADDR, kFSMCreate | kHFSMask, PB, 0, MY_FSID);
+        // Open RO file for write -> permErr/wPrErr; read-only -> succeeds and increments open_handles
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "ROFile.txt");
+        WriteMacInt16(PB + ioTrap, uint16(kHFSMask | 0x001a));
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, info_ro.cnid);
+        WriteMacInt8(PB + ioPermssn, fsWrPerm);
+        int16 e_ro_openw = ExtFSHFS(VCB_ADDR, kFSMOpenDF | kHFSMask, PB, 0, MY_FSID);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "ROFile.txt");
+        WriteMacInt16(PB + ioTrap, uint16(kHFSMask | 0x001a));
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, info_ro.cnid);
+        WriteMacInt8(PB + ioPermssn, fsRdPerm);
+        int16 e_ro_openr = ExtFSHFS(VCB_ADDR, kFSMOpenDF | kHFSMask, PB, 0, MY_FSID);
+        assert(e_ro_openr == noErr);
+        int16 ro_ref = int16(ReadMacInt16(PB + ioRefNum));
+
+        // Attempting remove_root while open handle exists must fail.
+        const bool busy_refused = !ss_extfs_remove_root(extra_ro.c_str(), nullptr, errbuf, sizeof(errbuf));
+        std::memset(memory + PB, 0, 128);
+        WriteMacInt16(PB + ioRefNum, uint16(ro_ref));
+        assert(ExtFSHFS(VCB_ADDR, kFSMClose, PB, 0, MY_FSID) == noErr);
+
+        // Delete / Rename / Cross-mount CatMove protections on mount roots.
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "WorkRW");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        int16 e_del_root = ExtFSHFS(VCB_ADDR, kFSMDelete | kHFSMask, PB, 0, MY_FSID);
+
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "WorkRW");
+        put_pname(NAME + 64, "RenamedRoot");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt32(PB + ioMisc, NAME + 64);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        int16 e_ren_root = ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID);
+
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "RWFile.txt");
+        put_pname(NAME + 64, "Shared");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt32(PB + ioNewName, NAME + 64);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, info_rw.cnid);
+        int16 e_cross_move = ExtFSHFS(VCB_ADDR, kFSMCatMove | kHFSMask, PB, 0, MY_FSID);
+
+        report("multiroot-ro-and-mount-root-protections",
+               e_ro_create == wPrErr && e_ro_openw == permErr && e_ro_openr == noErr &&
+               busy_refused && e_del_root == fBsyErr && e_ren_root == wPrErr && e_cross_move == badMovErr,
+               "create=" + std::to_string(e_ro_create) + " openw=" + std::to_string(e_ro_openw) +
+               " del=" + std::to_string(e_del_root) + " ren=" + std::to_string(e_ren_root) +
+               " mov=" + std::to_string(e_cross_move));
+
+        // 3. Remove WorkRW -> ReadOnlyVault & RW CNIDs do not collide; surviving root CNID intact; v2 snapshot round-trip
+        uint32 removed_cnid = 0;
+        assert(ss_extfs_remove_root(extra_rw.c_str(), &removed_cnid, errbuf, sizeof(errbuf)));
+        assert(removed_cnid == info_rw.cnid);
+        assert(find_fsitem_by_id(info_rw.cnid) == NULL);
+        assert(find_fsitem_by_id(rw_file_cnid) == NULL);
+        uint32 chk_ro_cnid = 0;
+        assert(get_cat(ROOT_ID, "ReadOnlyVault", chk_ro_cnid, tmp_par) == noErr && chk_ro_cnid == info_ro.cnid);
+
+        size_t snap_sz = 0;
+        assert(!ss_extfs_save_cnids(nullptr, 0, &snap_sz) && snap_sz > 24);
+        std::vector<uint8> v2_snap(snap_sz);
+        assert(ss_extfs_save_cnids(v2_snap.data(), v2_snap.size(), &snap_sz));
+        size_t chk_pos = 0;
+        uint32 chk_ver = 0;
+        assert(extfs_get_u32(v2_snap.data(), v2_snap.size(), &chk_pos, &chk_ver) && chk_ver == 2u);
+        assert(ss_extfs_load_cnids(v2_snap.data(), snap_sz));
+        FSItem *restored_ro = find_fsitem_by_id(info_ro.cnid);
+        const bool v2_ok = restored_ro && restored_ro->mount_read_only &&
+            restored_ro->mount_root_path && std::string(restored_ro->mount_root_path) == std::string(info_ro.path) &&
+            g_mount_roots.size() == 2;
+        report("multiroot-remove-and-v2-snapshot", v2_ok, "roots=" + std::to_string(g_mount_roots.size()));
+
+        // Regression tests for Blocking #2 (open file deleted externally then closed),
+        // Blocking #4 (reserved/duplicate CNID snapshot refused atomically without wiping catalog),
+        // and Nit #6 (create/dir_create colliding with mount root returns dupFNErr without retiring).
+        std::vector<uint8> reserved_snap = v2_snap;
+        assert(reserved_snap.size() >= 28);
+        // Set first record id_v (offset 24..27 in v2 header) to 0 (<= ROOT_ID) regardless of endianness.
+        reserved_snap[24] = 0; reserved_snap[25] = 0; reserved_snap[26] = 0; reserved_snap[27] = 0;
+        const bool reserved_refused = !ss_extfs_load_cnids(reserved_snap.data(), reserved_snap.size());
+        const bool live_intact_after_bad_load = (find_fsitem_by_id(info_ro.cnid) != NULL) && (g_mount_roots.size() == 2);
+
+        std::vector<uint8> trunc_snap = v2_snap;
+        trunc_snap.pop_back();
+        const bool trunc_refused = !ss_extfs_load_cnids(trunc_snap.data(), trunc_snap.size());
+        const bool live_intact_after_trunc = (find_fsitem_by_id(info_ro.cnid) != NULL) && (g_mount_roots.size() == 2);
+
+        // Nit #6: fs_create / fs_dir_create on existing mount root name must return dupFNErr and leave mount alive.
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "ReadOnlyVault");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        int16 e_dup_create = ExtFSHFS(VCB_ADDR, kFSMCreate | kHFSMask, PB, 0, MY_FSID);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "ReadOnlyVault");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        int16 e_dup_mkdir = ExtFSHFS(VCB_ADDR, kFSMDirCreate | kHFSMask, PB, 0, MY_FSID);
+
+        // Blocking #2: open file under a secondary mount, unlink behind ExtFS + GetCatInfo (retires FSItem),
+        // then fs_close must still decrement g_mount_open_handles so ss_extfs_remove_root succeeds.
+        const std::string ephem_dir = base + "/ephem_rw";
+        assert(mkdir(ephem_dir.c_str(), 0755) == 0);
+        const std::string ephem_file = ephem_dir + "/Ephemeral.txt";
+        touch_path(ephem_file, "ephem");
+        ExtFSMountRootInfo info_ephem = {};
+        assert(ss_extfs_add_root(ephem_dir.c_str(), "EphemRW", false, &info_ephem, errbuf, sizeof(errbuf)));
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "Ephemeral.txt");
+        WriteMacInt16(PB + ioTrap, uint16(kHFSMask | 0x001a));
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, info_ephem.cnid);
+        WriteMacInt8(PB + ioPermssn, fsRdPerm);
+        assert(ExtFSHFS(VCB_ADDR, kFSMOpenDF | kHFSMask, PB, 0, MY_FSID) == noErr);
+        int16 ephem_ref = int16(ReadMacInt16(PB + ioRefNum));
+        assert(unlink(ephem_file.c_str()) == 0);
+        uint32 tmp_e_cnid = 0;
+        assert(get_cat(info_ephem.cnid, "Ephemeral.txt", tmp_e_cnid, tmp_par) == fnfErr); // retires FSItem while FCB open
+        assert(!ss_extfs_remove_root(ephem_dir.c_str(), nullptr, errbuf, sizeof(errbuf))); // still open!
+        std::memset(memory + PB, 0, 128);
+        WriteMacInt16(PB + ioRefNum, uint16(ephem_ref));
+        assert(ExtFSHFS(VCB_ADDR, kFSMClose, PB, 0, MY_FSID) == noErr);
+        const bool remove_after_retired_close = ss_extfs_remove_root(ephem_dir.c_str(), nullptr, errbuf, sizeof(errbuf));
+        report("multiroot-redteam-regressions",
+               reserved_refused && live_intact_after_bad_load &&
+               trunc_refused && live_intact_after_trunc &&
+               e_dup_create == dupFNErr && e_dup_mkdir == dupFNErr &&
+               remove_after_retired_close && find_fsitem_by_id(info_ro.cnid) != NULL,
+               "res=" + std::to_string(reserved_refused) + " intact=" + std::to_string(live_intact_after_bad_load) +
+               " dupc=" + std::to_string(e_dup_create) + " rem=" + std::to_string(remove_after_retired_close));
+
+        // 4. Virtual Container Mode (RootPath == ""): empty -> 1st mount -> indexable, write on virtual root denied
+        reset_env("");
+        assert(!ss_extfs_has_roots());
+        std::memset(memory + PB, 0, 128);
+        std::memset(memory + NAME, 0, 128);
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt16(PB + ioFDirIndex, 1);
+        const int16 e_vempty = ExtFSHFS(VCB_ADDR, kFSMGetCatInfo | kHFSMask, PB, 0, MY_FSID);
+
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "DeniedOnVirtualRoot.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        const int16 e_vcreate = ExtFSHFS(VCB_ADDR, kFSMCreate | kHFSMask, PB, 0, MY_FSID);
+
+        assert(ss_extfs_add_root(extra_rw.c_str(), "VirtualChild", false, &info_rw, errbuf, sizeof(errbuf)));
+        assert(ss_extfs_has_roots() && ss_extfs_is_virtual_root());
+        std::memset(memory + PB, 0, 128);
+        std::memset(memory + NAME, 0, 128);
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt16(PB + ioFDirIndex, 1);
+        const int16 e_vpop = ExtFSHFS(VCB_ADDR, kFSMGetCatInfo | kHFSMask, PB, 0, MY_FSID);
+        const std::string vname = get_pname(NAME);
+        report("virtual-container-root-mode",
+               e_vempty == fnfErr && e_vcreate == wPrErr && e_vpop == noErr && vname == "VirtualChild",
+               "vempty=" + std::to_string(e_vempty) + " vcreate=" + std::to_string(e_vcreate) + " name=" + vname);
+
+        std::printf("SUMMARY failures=%d\n", failures);
+        return failures ? 1 : 0;
+    }
+
+    if (argc >= 3 && std::string(argv[2]) == "--apfs-create-rename") {
+        auto get_cat_info = [&](uint32 dir_id, const char *name, uint32 &out_cnid, uint32 &out_parid) -> int16 {
+            std::memset(memory + PB, 0, 128);
+            put_pname(NAME, name);
+            WriteMacInt32(PB + ioNamePtr, NAME);
+            WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+            WriteMacInt32(PB + ioDirID, dir_id);
+            int16 e = ExtFSHFS(VCB_ADDR, kFSMGetCatInfo | kHFSMask, PB, 0, MY_FSID);
+            out_cnid = ReadMacInt32(PB + ioDirID);
+            out_parid = ReadMacInt32(PB + ioFlParID);
+            return e;
+        };
+
+        // (g1) fs_create on existing file returns dupFNErr without clobbering or retiring CNID.
+        make_file("excl_existing.txt", "keep");
+        uint32 ex_cnid = 0, ex_par = 0;
+        assert(get_cat_info(ROOT_ID, "excl_existing.txt", ex_cnid, ex_par) == noErr);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "excl_existing.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        int16 e_dup = ExtFSHFS(VCB_ADDR, kFSMCreate | kHFSMask, PB, 0, MY_FSID);
+        FILE *fchk = std::fopen((std::string(RootPath) + "/excl_existing.txt").c_str(), "rb");
+        char buf[16] = {};
+        size_t nread = fchk ? std::fread(buf, 1, sizeof(buf) - 1, fchk) : 0;
+        if (fchk) std::fclose(fchk);
+        report("create-excl-existing-file-dupfnerr",
+               e_dup == dupFNErr && nread == 4 && std::strcmp(buf, "keep") == 0 &&
+               find_fsitem_by_id(ex_cnid) != NULL,
+               "err=" + std::to_string(e_dup));
+
+        // (g2) fs_create with O_CREAT|O_EXCL refuses dangling symlinks instead of creating target.
+        const std::string broken_create_target = std::string(RootPath) + "/broken_create_target";
+        const std::string broken_create_link = std::string(RootPath) + "/broken_create_link.txt";
+        assert(symlink("broken_create_target", broken_create_link.c_str()) == 0);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "broken_create_link.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        int16 e_link = ExtFSHFS(VCB_ADDR, kFSMCreate | kHFSMask, PB, 0, MY_FSID);
+        const bool target_absent = (access(broken_create_target.c_str(), F_OK) != 0);
+        report("create-excl-broken-symlink-dupfnerr",
+               e_link == dupFNErr && target_absent,
+               "err=" + std::to_string(e_link) + " target_absent=" + std::to_string(target_absent));
+
+        // (h1) Case-only rename (foo.txt -> FOO.TXT) succeeds on case-insensitive APFS
+        //      and preserves CNID and contents without spurious dupFNErr.
+        make_file("foo.txt", "case-data");
+        uint32 foo_cnid = 0, foo_par = 0;
+        assert(get_cat_info(ROOT_ID, "foo.txt", foo_cnid, foo_par) == noErr);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "foo.txt");
+        put_pname(NAME + 128, "FOO.TXT");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt32(PB + ioMisc, NAME + 128);
+        int16 e_case = ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID);
+        uint32 after_cnid = 0, after_par = 0;
+        int16 e_get_upper = get_cat_info(ROOT_ID, "FOO.TXT", after_cnid, after_par);
+        bool saw_upper_entry = false;
+        if (DIR *d = opendir(RootPath)) {
+            while (struct dirent *de = readdir(d)) {
+                if (std::strcmp(de->d_name, "FOO.TXT") == 0)
+                    saw_upper_entry = true;
+            }
+            closedir(d);
+        }
+        report("rename-case-only-apfs-no-dupfnerr",
+               e_case == noErr && e_get_upper == noErr && after_cnid == foo_cnid && saw_upper_entry,
+               "err=" + std::to_string(e_case) + " saw_upper=" + std::to_string(saw_upper_entry));
+
+        // (h2) Rename onto a distinct existing file returns dupFNErr.
+        make_file("bar.txt", "bar");
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "FOO.TXT");
+        put_pname(NAME + 128, "bar.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt32(PB + ioMisc, NAME + 128);
+        int16 e_distinct = ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID);
+        report("rename-distinct-file-dupfnerr",
+               e_distinct == dupFNErr,
+               "err=" + std::to_string(e_distinct));
+
+        // (h3) Rename onto a broken symlink must return dupFNErr (lstat detects link entry).
+        const std::string broken_ren_link = std::string(RootPath) + "/broken_ren_link.txt";
+        assert(symlink("broken_ren_target", broken_ren_link.c_str()) == 0);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "FOO.TXT");
+        put_pname(NAME + 128, "broken_ren_link.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt32(PB + ioMisc, NAME + 128);
+        int16 e_ren_link = ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID);
+        struct stat lst{};
+        const bool link_still_symlink = (lstat(broken_ren_link.c_str(), &lst) == 0 && S_ISLNK(lst.st_mode));
+        report("rename-onto-broken-symlink-dupfnerr",
+               e_ren_link == dupFNErr && link_still_symlink,
+               "err=" + std::to_string(e_ren_link) + " still_link=" + std::to_string(link_still_symlink));
+
+        // (h4) Rename between two distinct symlinks sharing a target must return dupFNErr (lstat vs stat).
+        make_file("shared_target.txt", "shared");
+        assert(symlink("shared_target.txt", (std::string(RootPath) + "/sym_a.txt").c_str()) == 0);
+        assert(symlink("shared_target.txt", (std::string(RootPath) + "/sym_b.txt").c_str()) == 0);
+        std::memset(memory + PB, 0, 128);
+        put_pname(NAME, "sym_a.txt");
+        put_pname(NAME + 128, "sym_b.txt");
+        WriteMacInt32(PB + ioNamePtr, NAME);
+        WriteMacInt16(PB + ioVRefNum, uint16(VOL_VREF));
+        WriteMacInt32(PB + ioDirID, ROOT_ID);
+        WriteMacInt32(PB + ioMisc, NAME + 128);
+        int16 e_sym_dup = ExtFSHFS(VCB_ADDR, kFSMRename | kHFSMask, PB, 0, MY_FSID);
+        report("rename-distinct-symlinks-same-target-dupfnerr",
+               e_sym_dup == dupFNErr,
+               "err=" + std::to_string(e_sym_dup));
+
+        std::printf("SUMMARY failures=%d\n", failures);
+        return failures ? 1 : 0;
+    }
+
     // Create directory and file on host.
     std::string sub_path = std::string(RootPath) + "/sub";
     assert(mkdir(sub_path.c_str(), 0755) == 0);
@@ -1153,6 +1663,39 @@ class ExtFSCatalogTest(unittest.TestCase):
         failed = [l for l in res.stdout.splitlines() if ' FAIL' in l]
         self.assertEqual(res.returncode, 0, '\n'.join(failed) + res.stderr)
         self.assertEqual(cases.get('live-root-add-remove-preserves-cnids'), 'PASS')
+
+    def test_multiroot_and_virtual_root(self):
+        root = Path(self.scratch.name) / 'root_multiroot'
+        root.mkdir(exist_ok=True)
+        res = subprocess.run([str(self.binary), str(root), '--multiroot'], capture_output=True, text=True, timeout=60)
+        cases = dict(re.findall(r'^CASE (\S+) (PASS|FAIL)', res.stdout, re.M))
+        failed = [l for l in res.stdout.splitlines() if ' FAIL' in l]
+        self.assertEqual(res.returncode, 0, '\n'.join(failed) + res.stderr)
+        for name in (
+            'multiroot-enum-and-name-collision',
+            'multiroot-ro-and-mount-root-protections',
+            'multiroot-remove-and-v2-snapshot',
+            'multiroot-redteam-regressions',
+            'virtual-container-root-mode',
+        ):
+            self.assertEqual(cases.get(name), 'PASS', name)
+
+    def test_create_excl_and_case_rename(self):
+        root = Path(self.scratch.name) / 'root_create_rename'
+        root.mkdir(exist_ok=True)
+        res = subprocess.run([str(self.binary), str(root), '--apfs-create-rename'], capture_output=True, text=True, timeout=60)
+        cases = dict(re.findall(r'^CASE (\S+) (PASS|FAIL)', res.stdout, re.M))
+        failed = [l for l in res.stdout.splitlines() if ' FAIL' in l]
+        self.assertEqual(res.returncode, 0, '\n'.join(failed) + res.stderr)
+        for name in (
+            'create-excl-existing-file-dupfnerr',
+            'create-excl-broken-symlink-dupfnerr',
+            'rename-case-only-apfs-no-dupfnerr',
+            'rename-distinct-file-dupfnerr',
+            'rename-onto-broken-symlink-dupfnerr',
+            'rename-distinct-symlinks-same-target-dupfnerr',
+        ):
+            self.assertEqual(cases.get(name), 'PASS', name)
 
     def test_extfs_unix_target_first_helpers(self):
         cxx = shutil.which('c++') or shutil.which('g++') or shutil.which('clang++')

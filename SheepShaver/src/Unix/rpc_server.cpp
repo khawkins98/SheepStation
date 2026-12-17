@@ -32,9 +32,11 @@
 #include "cpu_emulation.h"
 #include "rpc.h"
 #include "rpc_server.h"
+#include "cpu_pace.h"
 #include "guest_settings_bridge.h"
 #include "rpc_mem_guard.h"
 #include "audio.h"
+#include "webcam.h"
 #include "video.h"
 #include "adb.h"
 #include "disk.h"
@@ -124,6 +126,11 @@ static bool ns_rpc_authorize_console_peer(rpc_connection_t *conn)
 	return rpc_peer_is_local_process(conn, static_cast<int>(owner)) > 0;
 }
 
+static int ns_rpc_authorize_peer_callback(rpc_connection_t *conn)
+{
+	return ns_rpc_authorize_console_peer(conn) ? 1 : 0;
+}
+
 extern "C" uint32 ns_sheepmem_data_base;
 extern "C" uint32 ns_sheepmem_data_size;
 extern uint32 ROMEnd;
@@ -147,9 +154,11 @@ extern void SDLVideoRecordAbsoluteMotionTrace(int target_x, int target_y);
 extern uint64_t ns_sdl3_present_frame_count(void);
 extern bool SDLVideoRequestWindowVisible(bool visible);
 extern bool SDLVideoSetManagedTitle(const char *title);
-extern bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen);
+extern bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *position_valid, bool *fullscreen, int *display_w, int *display_h);
 extern bool SDLVideoSetWindowFrame(int x, int y, int w, int h, bool set_pos);
 extern bool SDLVideoSetFullscreen(int want);
+extern bool SDLVideoSetSeamless(int want);
+extern bool SDLVideoGetSeamless(void);
 extern bool SDLVideoSyncChrome(const char *json);
 extern bool SDLVideoRaiseWindow(const char *activation_token);
 extern bool SDLVideoYieldActivationToPid(int32_t target_pid);
@@ -611,17 +620,19 @@ static int ns_rpc_handle_set_window_title(rpc_connection_t *conn) {
 static int ns_rpc_handle_get_window_frame(rpc_connection_t *conn) {
 	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
 		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
-	int x = 0, y = 0, w = 0, h = 0;
+	int x = 0, y = 0, w = 0, h = 0, dw = 0, dh = 0;
 	bool position_valid = false, fullscreen = false;
-	if (!SDLVideoGetWindowFrame(&x, &y, &w, &h, &position_valid, &fullscreen))
+	if (!SDLVideoGetWindowFrame(&x, &y, &w, &h, &position_valid, &fullscreen, &dw, &dh))
 		return RPC_ERROR_GENERIC;
-	char buf[256];
+	char buf[320];
 	snprintf(buf, sizeof(buf),
 	         "{\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,"
-	         "\"position_valid\":%s,\"fullscreen\":%s}",
+	         "\"position_valid\":%s,\"fullscreen\":%s,"
+	         "\"display_width\":%d,\"display_height\":%d}",
 	         x, y, w, h,
 	         position_valid ? "true" : "false",
-	         fullscreen ? "true" : "false");
+	         fullscreen ? "true" : "false",
+	         dw, dh);
 	return rpc_method_send_reply(conn, RPC_TYPE_STRING, buf, RPC_TYPE_INVALID);
 }
 
@@ -648,6 +659,28 @@ static int ns_rpc_handle_set_fullscreen(rpc_connection_t *conn) {
 	if (!SDLVideoSetFullscreen(want))
 		return RPC_ERROR_GENERIC;
 	return RPC_ERROR_NO_ERROR;
+}
+
+static int ns_rpc_handle_set_seamless(rpc_connection_t *conn) {
+	int32_t want = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &want, RPC_TYPE_INVALID) < 0 ||
+	    want < -1 || want > 1)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	const bool ok = SDLVideoSetSeamless(want);
+	char reply[64];
+	snprintf(reply, sizeof(reply), "{\"ok\":%s,\"seamless\":%s}",
+	         ok ? "true" : "false",
+	         SDLVideoGetSeamless() ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_seamless(rpc_connection_t *conn) {
+	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	char reply[48];
+	snprintf(reply, sizeof(reply), "{\"seamless\":%s}",
+	         SDLVideoGetSeamless() ? "true" : "false");
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply, RPC_TYPE_INVALID);
 }
 
 static int ns_rpc_handle_sync_chrome(rpc_connection_t *conn) {
@@ -739,6 +772,100 @@ static int ns_rpc_handle_host_audio_quiet(rpc_connection_t *conn) {
 	ns_guest_settings_set_live_flag(NS_GS_FLAG_HOST_AUDIO_MUTED, val != 0 ? 1 : 0);
 	fprintf(stderr, "[RPC] host_audio_quiet → %s\n", val ? "ON" : "OFF");
 	return RPC_ERROR_NO_ERROR;
+}
+
+static void append_json_escaped(std::string &out, const char *s) {
+	if (!s)
+		return;
+	for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+		switch (*p) {
+			case '\\': out += "\\\\"; break;
+			case '"':  out += "\\\""; break;
+			case '\b': out += "\\b"; break;
+			case '\f': out += "\\f"; break;
+			case '\n': out += "\\n"; break;
+			case '\r': out += "\\r"; break;
+			case '\t': out += "\\t"; break;
+			default:
+				if (*p < 0x20) {
+					char hex[8];
+					snprintf(hex, sizeof(hex), "\\u%04x", (unsigned)*p);
+					out += hex;
+				} else {
+					out.push_back((char)*p);
+				}
+		}
+	}
+}
+
+static std::string ns_rpc_build_media_capture_json(bool include_ok, bool ok) {
+	bool mic_enabled = false;
+	bool mic_active = false;
+	bool camera_enabled = false;
+	bool camera_active = false;
+	char mic_device[256] = "";
+	char camera_device[256] = "";
+	bool unused_audio_cam = false;
+	char unused_audio_cam_dev[16] = "";
+	audio_in_get_runtime_capture(&mic_enabled, &mic_active, mic_device, sizeof(mic_device),
+	                             &unused_audio_cam, unused_audio_cam_dev, sizeof(unused_audio_cam_dev));
+	webcam_get_runtime_capture(&camera_enabled, &camera_active,
+	                           camera_device, sizeof(camera_device));
+	const bool restart_required = mic_enabled && !SoundInFeatureEnabled();
+	std::string reply = "{";
+	if (include_ok) {
+		reply += "\"ok\":";
+		reply += ok ? "true," : "false,";
+	}
+	reply += "\"mic_enabled\":";
+	reply += mic_enabled ? "true" : "false";
+	reply += ",\"mic_active\":";
+	reply += mic_active ? "true" : "false";
+	reply += ",\"mic_device\":\"";
+	append_json_escaped(reply, mic_device);
+	reply += "\",\"camera_enabled\":";
+	reply += camera_enabled ? "true" : "false";
+	reply += ",\"camera_active\":";
+	reply += camera_active ? "true" : "false";
+	reply += ",\"camera_device\":\"";
+	append_json_escaped(reply, camera_device);
+	reply += "\",\"restart_required\":";
+	reply += restart_required ? "true}" : "false}";
+	return reply;
+}
+
+static int ns_rpc_handle_set_media_capture(rpc_connection_t *conn) {
+	int32_t mic_enabled = 0;
+	char *mic_device = nullptr;
+	int32_t camera_enabled = 0;
+	char *camera_device = nullptr;
+	if (rpc_method_get_args(conn,
+	                        RPC_TYPE_INT32, &mic_enabled,
+	                        RPC_TYPE_STRING, &mic_device,
+	                        RPC_TYPE_INT32, &camera_enabled,
+	                        RPC_TYPE_STRING, &camera_device,
+	                        RPC_TYPE_INVALID) < 0) {
+		free(mic_device);
+		free(camera_device);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	const bool mic_ok = audio_in_set_runtime_capture(
+	    mic_enabled != 0, mic_device ? mic_device : "",
+	    camera_enabled != 0, camera_device ? camera_device : "");
+	const bool cam_ok = webcam_set_runtime_capture(
+	    camera_enabled != 0, camera_device ? camera_device : "");
+	const bool ok = mic_ok && cam_ok;
+	free(mic_device);
+	free(camera_device);
+	std::string reply = ns_rpc_build_media_capture_json(true, ok);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_get_media_capture(rpc_connection_t *conn) {
+	if (rpc_method_get_args(conn, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	std::string reply = ns_rpc_build_media_capture_json(false, true);
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, reply.c_str(), RPC_TYPE_INVALID);
 }
 
 static int ns_rpc_handle_set_vm_sleep(rpc_connection_t *conn) {
@@ -1861,6 +1988,25 @@ void ns_rpc_emit_sleep_state(bool sleeping) {
 	});
 }
 
+/*
+ * Clean-room CPU duty-cycle pacer and masked-DEC hang watchdog.
+ * Technique / contract inspiration (zero code imported): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * include/cpu_pace.h, include/classic_watch.h, src/firmware.c, GPL-2.0-or-later):
+ *   - 4 ms duty-cycle slice with clamped late-wakeup / catch-up credit,
+ *     zero-cost 100% bypass, reset on guest idle, and unscaled TB/DEC;
+ *   - >=250 ms masked-DEC sampler (dec_pending && !MSR[EE]) with >1 s sleep-gap
+ *     reset and 10 s sustained trigger + auto-clear on recovery.
+ */
+void ns_rpc_emit_hang_state(bool hanging, const char *reason) {
+	const std::string escaped = ns_json_escape_str(reason ? reason : "masked_dec_10s");
+	ns_rpc_enqueue_event([hanging, &escaped](uint64_t seq) {
+		return std::string("{\"event\":\"hang_state\",\"seq\":") + std::to_string(seq) +
+		       ",\"hanging\":" + (hanging ? "true" : "false") +
+		       ",\"reason\":\"" + escaped + "\"}";
+	});
+}
+
 void ns_rpc_set_guest_ready(bool ready) {
 	ns_rpc_guest_ready.store(ready, std::memory_order_release);
 }
@@ -1878,12 +2024,48 @@ bool ns_rpc_has_event_subscriber(void) {
 	       ns_rpc_subscriber_count.load(std::memory_order_acquire) > 0;
 }
 
+static bool ns_parse_guest_tools_installed_summary(const char *s,
+                                                   unsigned *out_disc,
+                                                   int *out_cert,
+                                                   int *out_tz) {
+	if (!s || !out_disc || !out_cert || !out_tz)
+		return false;
+	unsigned long disc = 0;
+	int cert = -1;
+	int tz = -1;
+	int consumed = 0;
+	if (sscanf(s, "disc=%lu cert=%d tz=%d%n", &disc, &cert, &tz, &consumed) != 3)
+		return false;
+	if (consumed <= 0 || s[consumed] != '\0')
+		return false;
+	if (disc > 65535ul || (cert != 0 && cert != 1) || (tz != 0 && tz != 1))
+		return false;
+	*out_disc = static_cast<unsigned>(disc);
+	*out_cert = cert;
+	*out_tz = tz;
+	return true;
+}
+
 bool ns_rpc_emit_guest_settings_action(const char *kind,
                                        const char *target,
                                        int value_tristate,
                                        const char *value_str) {
 	if (!ns_rpc_has_event_subscriber())
 		return false;
+	if (kind && strcmp(kind, "guest_tools_installed") == 0) {
+		unsigned disc = 0;
+		int cert = 0;
+		int tz = 0;
+		if (!ns_parse_guest_tools_installed_summary(value_str, &disc, &cert, &tz))
+			return false;
+		return ns_rpc_enqueue_event([disc, cert, tz](uint64_t seq) {
+			return std::string("{\"event\":\"guest_tools_installed\",\"seq\":") +
+			       std::to_string(seq) +
+			       ",\"disc\":" + std::to_string(disc) +
+			       ",\"cert\":" + (cert ? "true" : "false") +
+			       ",\"tz\":" + (tz ? "true" : "false") + "}";
+		});
+	}
 	const std::string kind_esc = ns_json_escape_str(kind ? kind : "");
 	const std::string target_esc = ns_json_escape_str(target ? target : "");
 	const bool has_str = value_str != nullptr;
@@ -1938,6 +2120,126 @@ extern "C" void ns_rpc_schedule_guest_hibernate(uint32_t delay_ms) {
 	ns_rpc_wake_poll_locked();
 }
 
+static int ns_rpc_handle_extfs_list_roots(rpc_connection_t *conn) {
+	if (rpc_method_get_no_args(conn) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	bool mounted = false;
+	bool virtual_root = false;
+	char primary[1024] = {};
+	const size_t count = ss_extfs_get_snapshot(&mounted, &virtual_root,
+	                                           primary, sizeof(primary),
+	                                           nullptr, 0);
+	std::vector<ExtFSMountRootInfo> items(count);
+	const size_t got = ss_extfs_get_snapshot(&mounted, &virtual_root,
+	                                         primary, sizeof(primary),
+	                                         items.data(), count);
+	std::string json = std::string("{\"mounted\":") +
+	                   (mounted ? "true" : "false") +
+	                   ",\"virtual_root\":" +
+	                   (virtual_root ? "true" : "false") +
+	                   ",\"primary\":\"" + ns_json_escape_str(primary) +
+	                   "\",\"roots\":[";
+	for (size_t i = 0; i < got; ++i) {
+		if (i > 0)
+			json.push_back(',');
+		json += "{\"cnid\":" + std::to_string(items[i].cnid) +
+		        ",\"name\":\"" + ns_json_escape_str(items[i].name) +
+		        "\",\"path\":\"" + ns_json_escape_str(items[i].path) +
+		        "\",\"read_only\":" + (items[i].read_only ? "true" : "false") +
+		        ",\"open_handles\":" + std::to_string(items[i].open_handles) + "}";
+	}
+	json += "]}";
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_extfs_add_root(rpc_connection_t *conn) {
+	char *path = nullptr;
+	char *label = nullptr;
+	int32_t read_only = 0;
+	if (rpc_method_get_args(conn,
+	                        RPC_TYPE_STRING, &path,
+	                        RPC_TYPE_STRING, &label,
+	                        RPC_TYPE_INT32, &read_only,
+	                        RPC_TYPE_INVALID) < 0) {
+		free(path);
+		free(label);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_rpc_authorize_console_peer(conn)) {
+		free(path);
+		free(label);
+		return RPC_ERROR_GENERIC;
+	}
+	ExtFSMountRootInfo info = {};
+	char err_buf[256] = {};
+	const bool ok = ss_extfs_add_root(path ? path : "",
+	                                  (label && label[0]) ? label : nullptr,
+	                                  read_only != 0,
+	                                  &info,
+	                                  err_buf,
+	                                  sizeof(err_buf));
+	fprintf(stderr, "[EXTFS-LIVE] add ok=%d cnid=%u ro=%d err=%s\n",
+	        ok ? 1 : 0, (unsigned)info.cnid, read_only ? 1 : 0,
+	        ok ? "none" : err_buf);
+	free(path);
+	free(label);
+	std::string json;
+	if (ok) {
+		json = std::string("{\"ok\":true,\"cnid\":") + std::to_string(info.cnid) +
+		       ",\"name\":\"" + ns_json_escape_str(info.name) +
+		       "\",\"path\":\"" + ns_json_escape_str(info.path) +
+		       "\",\"read_only\":" + (info.read_only ? "true" : "false") +
+		       ",\"mounted\":" + (ss_extfs_is_mounted() ? "true" : "false") +
+		       ",\"error\":\"\"}";
+	} else {
+		json = std::string("{\"ok\":false,\"cnid\":0,\"name\":\"\",\"path\":\"\",\"read_only\":") +
+		       (read_only ? "true" : "false") +
+		       ",\"error\":\"" + ns_json_escape_str(err_buf) + "\"}";
+	}
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_extfs_remove_root(rpc_connection_t *conn) {
+	char *path = nullptr;
+	if (rpc_method_get_args(conn, RPC_TYPE_STRING, &path, RPC_TYPE_INVALID) < 0) {
+		free(path);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_rpc_authorize_console_peer(conn)) {
+		free(path);
+		return RPC_ERROR_GENERIC;
+	}
+	uint32_t cnid = 0;
+	char err_buf[256] = {};
+	const bool ok = ss_extfs_remove_root(path ? path : "", &cnid, err_buf, sizeof(err_buf));
+	fprintf(stderr, "[EXTFS-LIVE] remove ok=%d cnid=%u err=%s\n",
+	        ok ? 1 : 0, (unsigned)cnid, ok ? "none" : err_buf);
+	free(path);
+	std::string json = std::string("{\"ok\":") + (ok ? "true" : "false") +
+	                   ",\"cnid\":" + std::to_string(cnid) +
+	                   ",\"error\":\"" + ns_json_escape_str(ok ? "" : err_buf) + "\"}";
+	return rpc_method_send_reply(conn, RPC_TYPE_STRING, json.c_str(), RPC_TYPE_INVALID);
+}
+
+static int ns_rpc_handle_set_cpu_speed(rpc_connection_t *conn) {
+	int32_t val = 0;
+	if (rpc_method_get_args(conn, RPC_TYPE_INT32, &val, RPC_TYPE_INVALID) < 0)
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	if (!ns_rpc_authorize_console_peer(conn))
+		return RPC_ERROR_GENERIC;
+	if (val < 1 || val > 100) {
+		fprintf(stderr, "[RPC] set_cpu_speed REFUSED out-of-range value=%d (valid 1..100)\n",
+		        (int)val);
+		return RPC_ERROR_MESSAGE_ARGUMENT_MISMATCH;
+	}
+	if (!ns_cpu_pace_set_percent((int)val))
+		return RPC_ERROR_GENERIC;
+	fprintf(stderr, "[RPC] cpu_speed → %d%%\n", (int)val);
+	return RPC_ERROR_NO_ERROR;
+}
+
 static rpc_method_descriptor_t ns_rpc_methods[] = {
 #if defined(USE_SDL_VIDEO) && SDL_VERSION_ATLEAST(3, 0, 0)
 	{ RPC_METHOD_INPUT_LOCKOUT,  ns_rpc_handle_input_lockout },
@@ -1956,6 +2258,8 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_GET_WINDOW_FRAME, ns_rpc_handle_get_window_frame },
 	{ RPC_METHOD_SET_WINDOW_FRAME, ns_rpc_handle_set_window_frame },
 	{ RPC_METHOD_SET_FULLSCREEN, ns_rpc_handle_set_fullscreen },
+	{ RPC_METHOD_SET_SEAMLESS,   ns_rpc_handle_set_seamless },
+	{ RPC_METHOD_GET_SEAMLESS,   ns_rpc_handle_get_seamless },
 	{ RPC_METHOD_SYNC_CHROME,    ns_rpc_handle_sync_chrome },
 	{ RPC_METHOD_RAISE_WINDOW,   ns_rpc_handle_raise_window },
 	{ RPC_METHOD_INPUT_POINTER,  ns_rpc_handle_input_pointer },
@@ -1990,6 +2294,11 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	// audio journey needs this on the SDL2 build too.
 	{ RPC_METHOD_AUDIO_MUTE, ns_rpc_handle_audio_mute },
 	{ RPC_METHOD_HOST_AUDIO_QUIET, ns_rpc_handle_host_audio_quiet },
+	{ RPC_METHOD_SET_MEDIA_CAPTURE, ns_rpc_handle_set_media_capture },
+	{ RPC_METHOD_GET_MEDIA_CAPTURE, ns_rpc_handle_get_media_capture },
+	{ RPC_METHOD_EXTFS_LIST_ROOTS,  ns_rpc_handle_extfs_list_roots },
+	{ RPC_METHOD_EXTFS_ADD_ROOT,    ns_rpc_handle_extfs_add_root },
+	{ RPC_METHOD_EXTFS_REMOVE_ROOT, ns_rpc_handle_extfs_remove_root },
 	{ RPC_METHOD_SET_VM_SLEEP,   ns_rpc_handle_set_vm_sleep },
 	{ RPC_METHOD_GET_VM_SLEEP,   ns_rpc_handle_get_vm_sleep },
 	{ RPC_METHOD_SAVE_SNAPSHOT,  ns_rpc_handle_save_snapshot },
@@ -1998,6 +2307,7 @@ static rpc_method_descriptor_t ns_rpc_methods[] = {
 	{ RPC_METHOD_SYNC_GUEST_STATUS, ns_rpc_handle_sync_guest_status },
 	{ RPC_METHOD_YIELD_ACTIVATION, ns_rpc_handle_yield_activation },
 	{ RPC_METHOD_SYNC_GUEST_NAME, ns_rpc_handle_sync_guest_name },
+	{ RPC_METHOD_SET_CPU_SPEED,  ns_rpc_handle_set_cpu_speed },
 };
 
 static void ns_rpc_close_peer_entry(NsRpcPeer &peer) {
@@ -2174,6 +2484,15 @@ static void *ns_rpc_poll_main(void *) {
 				rpc_connection_t *peer_conn = rpc_accept_peer_nb(ns_rpc_server);
 				if (!peer_conn)
 					break;
+				// Fail closed at accept() before consuming a peer slot if the
+				// kernel peer credentials do not match our EUID (adapted from
+				// `insidegui/VirtualBuddy` `VirtualCore/Source/Security/ServiceTunnelSecurity.swift`,
+				// Guilherme Rambo, `8534c995fe`, Tier 2 BSD-2-Clause; verified
+				// against `console_frame.rs` parity).
+				if (rpc_peer_is_same_uid(peer_conn) <= 0) {
+					rpc_close_peer(peer_conn);
+					continue;
+				}
 				ns_rpc_set_peer_timeouts(rpc_connection_fd(peer_conn));
 				peers.push_back(NsRpcPeer{peer_conn, NsRpcPeerRole::Control});
 			}
@@ -2187,42 +2506,45 @@ static void *ns_rpc_poll_main(void *) {
 }
 
 void ns_rpc_init_server(void) {
-#if !defined(__linux__)
 	char socket_ident[64];
 	snprintf(socket_ident, sizeof socket_ident,
 	         "sheepshaver-%d", (int)getpid());
-#endif
-	snprintf(ns_rpc_socket_path, sizeof ns_rpc_socket_path,
-	         "/tmp/sheepshaver-%d", (int)getpid());
+	ns_rpc_socket_path[0] = '\0';
 	// Resolve and clear discovery before binding. A process killed before
-	// ns_rpc_exit_server() can leave both files behind; publishing that old
-	// endpoint makes a client contact an unrelated dead run after the next
+	// ns_rpc_exit_server() can leave the discovery file behind; publishing that
+	// old endpoint makes a client contact an unrelated dead run after the next
 	// launch instead of failing closed while this server initializes.
 	const char *discovery = getenv("NS_RPC_DISCOVERY_FILE");
 	if (discovery && discovery[0])
 		snprintf(ns_rpc_discovery_path, sizeof ns_rpc_discovery_path, "%s", discovery);
 	unlink(ns_rpc_discovery_path);
-#if !defined(__linux__)
-	// The pathname includes this process's unique live PID, so an existing
-	// inode cannot belong to another live process. Reclaim the stale socket a
-	// prior force-killed owner of the recycled PID could not remove.
-	unlink(ns_rpc_socket_path);
-#endif
-	// rpc_init_server() accepts an identifier, not a filesystem path: on
-	// Darwin rpc_unix.cpp prefixes /tmp and escapes every slash in its input.
-	// Passing ns_rpc_socket_path used to bind /tmp/_tmp_sheepshaver-<pid>
-	// while advertising /tmp/sheepshaver-<pid>, so every external client used
-	// a nonexistent endpoint. A bare identifier makes the bound and published
-	// paths identical.
-#if defined(__linux__)
-	// Linux's legacy backend uses an abstract namespace and its clients still
-	// pass the complete identifier; preserve that existing convention there.
-	ns_rpc_server = rpc_init_server(ns_rpc_socket_path);
-#else
+
+	// rpc_init_server() resolves and verifies the per-user 0700 socket
+	// directory before unlinking any stale socket inode or binding, so a bare
+	// identifier keeps the bound and published paths identical across Darwin
+	// and Linux.
 	ns_rpc_server = rpc_init_server(socket_ident);
-#endif
 	if (!ns_rpc_server) {
-		fprintf(stderr, "[RPC] Failed to init server at %s\n", ns_rpc_socket_path);
+		fprintf(stderr, "[RPC] Failed to init server for %s\n", socket_ident);
+		return;
+	}
+	const char *bound_path = rpc_connection_socket_path(ns_rpc_server);
+	if (!bound_path || !bound_path[0] ||
+	    snprintf(ns_rpc_socket_path, sizeof ns_rpc_socket_path, "%s", bound_path) >= (int)sizeof ns_rpc_socket_path) {
+		fprintf(stderr, "[RPC] Failed to record bound socket path\n");
+		rpc_exit(ns_rpc_server);
+		ns_rpc_server = NULL;
+		ns_rpc_socket_path[0] = '\0';
+		return;
+	}
+	// Gate every method in `ns_rpc_methods` centrally via rpc_dispatch() so
+	// mismatched `NS_CONSOLE_OWNER_PID` peers fail closed before any handler
+	// executes (preserving handler-specific stricter checks like CONSOLE_FRAME).
+	if (rpc_set_peer_authorize_callback(ns_rpc_server,
+	                                    ns_rpc_authorize_peer_callback) != RPC_ERROR_NO_ERROR) {
+		fprintf(stderr, "[RPC] Failed to register peer authorization callback\n");
+		rpc_exit(ns_rpc_server);
+		ns_rpc_server = NULL;
 		return;
 	}
 	rpc_method_add_callbacks(ns_rpc_server, ns_rpc_methods,
@@ -2272,11 +2594,16 @@ void ns_rpc_init_server(void) {
 	// The product launcher supplies a VM-owned discovery path because macOS SheepShaver resets
 	// cwd to its executable directory during startup. Standalone launches retain the historical
 	// relative rpc_socket fallback.
-	FILE *f = fopen(ns_rpc_discovery_path, "w");
+	const int disc_fd = open(ns_rpc_discovery_path,
+	                         O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
+	                         0600);
+	FILE *f = (disc_fd >= 0) ? fdopen(disc_fd, "w") : nullptr;
 	if (f) {
 		fprintf(f, "%s\n", ns_rpc_socket_path);
 		fclose(f);
 	} else {
+		if (disc_fd >= 0)
+			close(disc_fd);
 		fprintf(stderr, "[RPC] warning: could not publish discovery file %s\n",
 		        ns_rpc_discovery_path);
 	}

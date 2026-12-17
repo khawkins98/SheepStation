@@ -8,7 +8,7 @@ import time
 
 from twisted.internet.defer import fail
 from vncdotool import api
-from vncdotool.client import VNCDoToolClient, VNCDoToolFactory
+from vncdotool.client import KEYMAP, VNCDoToolClient, VNCDoToolFactory
 
 from .console_frame import (
     ConsoleFrameClient,
@@ -17,6 +17,7 @@ from .console_frame import (
     ConsoleFrameSnapshot,
     HeldMenuCleanupError,
     RpcConsole,
+    SHIFTED_PUNCTUATION,
     frame_rgb_fnv1a64,
     map_display_axis,
 )
@@ -360,15 +361,44 @@ def frame_receipt_unique_exact(fields: dict[str, str]) -> bool:
         return False
 
 
+_SHIFTED_BASE = {token: base for glyph, (base, name) in SHIFTED_PUNCTUATION.items()
+                 for token in (glyph, name)}
+
+
 class _Keyboard:
     def __init__(self, client):
         self._client = client
 
+    def _chord(self, name: str, *, release: bool = False) -> str:
+        """Resolve and validate before a decoding error can poison the proxy's Deferred."""
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"expected a non-empty VNC key name, got {name!r}")
+        if name == "-":
+            return name
+        tokens = name.split("-")
+        if tokens[-1] in _SHIFTED_BASE:
+            base = _SHIFTED_BASE[tokens.pop()]
+            if not any(t in ("shift", "lshift", "rshift") for t in tokens):
+                tokens.append("shift")
+            # A literal minus inside a chord is parsed as an empty key.
+            tokens.append("minus" if base == "-" else base)
+        tokens = ["bslash" if t == "backslash" else t for t in tokens]
+        for token in tokens:
+            if len(token) != 1 and token not in KEYMAP:
+                raise ValueError(f"unknown VNC key {token!r} in {name!r}")
+        # keyPress reverses releases itself, but keyUp emits in supplied order.
+        chord = "-".join(reversed(tokens) if release else tokens)
+        # vncdotool 1.3.0 applies a single-character format to the whole
+        # uppercase chord (even "N-1"). Keep raw multi-key input otherwise.
+        if len(tokens) > 1 and chord.isupper() and self._client.factory.force_caps:
+            raise ValueError(f"unsafe uppercase chord with force_caps: {name!r}")
+        return chord
+
     def key(self, name: str) -> None:
-        self._client.keyPress(name)
+        self._client.keyPress(self._chord(name))
 
     def type_text(self, text: str, delay: float = 0.0) -> None:
-        """Type ASCII letters with explicit case; other characters use client policy.
+        """Type printable ASCII with explicit Shift edges.
 
         Assumes a US guest layout with Caps Lock off and no held modifiers.
         This wire contract does not establish guest/application consumption.
@@ -376,10 +406,8 @@ class _Keyboard:
         for ch in text:
             # The SDL VNC server folds A-Z keysyms to lowercase key positions;
             # only explicit Shift edges preserve case. A lowercase chord also
-            # avoids vncdotool force_caps adding Shift again. Keep key() and
-            # held-modifier input raw, and leave punctuation/layout policy alone.
-            key = f"shift-{ch.lower()}" if "A" <= ch <= "Z" else ch
-            self._client.keyPress(key)
+            # avoids vncdotool force_caps adding Shift again.
+            self.key(f"shift-{ch.lower()}" if "A" <= ch <= "Z" else ch)
             if delay:
                 time.sleep(delay)
 
@@ -698,15 +726,13 @@ class Vnc(_Keyboard):
     def key_down(self, name: str) -> None:
         """Press and HOLD a key. Callers must pair this with key_up().
 
-        keyPress() sends down+up together, which cannot express "hold this modifier
-        across several other keys" -- and cannot distinguish the left and right
-        modifier keys, since vncdotool's combo syntax always picks the left one.
-        Use these two when the SIDE of the modifier is what is under test.
+        Use this to hold a modifier across several key presses. Both
+        individual keys and chords accept explicit sides such as rshift.
         """
-        self._client.keyDown(name)
+        self._client.keyDown(self._chord(name))
 
     def key_up(self, name: str) -> None:
-        self._client.keyUp(name)
+        self._client.keyUp(self._chord(name, release=True))
 
     def type_text_with_modifier(self, text: str, modifier: str,
                                 delay: float = 0.12) -> None:

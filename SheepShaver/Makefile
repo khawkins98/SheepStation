@@ -336,7 +336,7 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_rage128ps_census_guest_exit test_rage128_3d_caps_contract test_rage128_prim_reject_contract test_rage128_pixel_ledger test_runtime_pc_probe \
 	    test_test_rom test_file_mapping_first_failure test_disk_repair_memory test_fast_appletalk test_installer_psn_fix \
 	    test_boot_progress test_r24_capture test_vm_trail_report test_ss_phase_score test_vmon_census test_apm_driver test_synthetic_ata_driver test_ns_hfs_disk_receipt test_ns_hfs_vm_off_delta \
-	    test_craft_bootable_ata_disk test_apm_tool test_ddmin test_nk_dr_seam_manifest test_make_guest_tools_disc test_guest_report_capacity \
+	    test_craft_bootable_ata_disk test_apm_tool test_ddmin test_nk_dr_seam_manifest test_make_guest_tools_disc test_extension_copy test_guest_report_capacity \
 	    test_nk_dr_stack_transition_inventory \
 	    test_nk_dr_stack_transition_runtime_table \
 	    test_nk_dr_stack_transition_observer \
@@ -360,8 +360,8 @@ test-tools-ci: test-addresses-tsv test-claim-references test-handoff-freshness t
 	    test_s1_lowmem_core test_pic_vwin_physical_shadow test_xlate_s3_pr1_wiring test_contract_tripwire test_wp3_arena_census test_wp3_stage1 test_wp3_rfi_notify_parity test_nk_kdp_identity_wiring \
 	    test_boot_signature_provenance test_build_identity \
 	    test_ns_loadgate test_ss_measurement_lease test_ns_flock test_ns_boot_lock test_host_subprocess_timeouts test_ns_host_lease test_siliconsheep_bundle_resources test_software_stage_unar test_ns_nvram_creator_cache \
-	    test_slot_stale_profile_guard \
-	    test_slot_boot_dry_run test_rpc_optional_arg test_ati_metadata_read test_rpc_server_mem test_app_exception_trail test_sysinfo_physical_source test_rpc_multipeer_events test_sdl3_managed_controls test_clip_utxt test_clip_sdl3 test_jit_conformance_pool test_check_jit_codegen test_format_versions test_audio_pause_bleed test_audio_cmfa test_mach_timer test_slirp_egress_and_dns test_slot_testbench_verdict test_guest_tools_host_guard test_extfs_catalog test_extfs_dates test_pef_traceback_scan
+	    test_slot_stale_profile_guard test_isa_fp_oracles \
+	    test_slot_boot_dry_run test_rpc_optional_arg test_ati_metadata_read test_rpc_server_mem test_app_exception_trail test_sysinfo_physical_source test_rpc_multipeer_events test_rpc_hardening test_sdl3_managed_controls test_clip_utxt test_clip_sdl3 test_jit_conformance_pool test_check_jit_codegen test_format_versions test_audio_pause_bleed test_audio_cmfa test_mach_timer test_timer_rmvtime_uaf test_slirp_egress_and_dns test_slirp_reass_asan test_slot_testbench_verdict test_guest_tools_host_guard test_testbench_io test_multi_family_fuzz test_extfs_catalog test_extfs_multiroot test_extfs_dates test_extfs_security test_pef_traceback_scan test_ether_teardown test_sdl3_jis_iso_keycodes test_hw_cursor_color test_packaging_recipes test_l5_iosurface_frame test_seamless_live_toggle test_sound_input test_webcam_vdig
 
 # The two suites that hold QMP sockets and open frame files, run with
 # ResourceWarning fatal: a leaked descriptor there is a real defect in the
@@ -1268,8 +1268,8 @@ test-vnmsubfp-fused: build-ss
 		"$$tmpdir/test-vnmsubfp-fused"
 	@python3 jit-test/run-vector-fp-native.py vnmsubfp
 
-.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-self-loop-persist test-altivec-sat-qc test-vmx-fft-parity bench-vmx-fft
-test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-self-loop-persist test-altivec-sat-qc test-vmx-fft-parity
+.PHONY: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-altivec-fp-rounding test-self-loop-persist test-altivec-sat-qc test-vmx-fft-parity bench-vmx-fft
+test-jit: test-vcmpgtfp-native test-vrsqrtefp-native test-vr-ra test-altivec-fp-fast test-altivec-fp-rounding test-self-loop-persist test-altivec-sat-qc test-vmx-fft-parity
 test-vcmpgtfp-native: build-ss
 	@python3 jit-test/run-vector-fp-native.py vcmpgtfp
 test-vrsqrtefp-native: build-ss
@@ -1278,6 +1278,8 @@ test-vr-ra: build-ss
 	@python3 jit-test/run-vr-ra.py
 test-altivec-fp-fast: build-ss
 	@python3 jit-test/run-altivec-fp-fast.py
+test-altivec-fp-rounding: build-ss
+	@python3 jit-test/run-altivec-fp-rounding.py
 test-self-loop-persist: build-ss
 	@python3 jit-test/run-self-loop-persist.py
 test-altivec-sat-qc: build-ss
@@ -1948,10 +1950,13 @@ e2e-smoke-tour:
 # block and no modal alert in UIDUMP. Copied evidence rigs booted it on the 9.2.1-era
 # heavy-ata-aim-addbus recipe instead, which ss-slot-boot.sh now refuses on 9.2.2 media.
 .PHONY: e2e-nvram e2e-powerbook
+NVRAM_APP_BUNDLE_BIN = $(abspath $(SILICONSHEEP_DIR)/src-tauri/target/release/bundle/macos/SheepStation.app/Contents/MacOS/SheepStation)
+NVRAM_APP_ARG = $(if $(filter --app --app=%,$(NVRAM_ARGS)),,--app "$(NVRAM_APP_BUNDLE_BIN)")
 e2e-nvram: build-ss e2e/.venv/.installed
 	@test -n "$(SYSTEM)" || { echo "usage: make e2e-nvram SYSTEM=<installed 9.2.2 disk> [NVRAM_ARGS=...]"; exit 2; }
+	cd $(SILICONSHEEP_DIR) && pnpm build:ui-test:app && pnpm vite:build
 	$(NVRAM_CREATOR_BUILD)
-	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)) && bash ../tools/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_ARGS)
+	cd e2e && admission=$$(.venv/bin/python run_nvram.py --admission-mode --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)) && bash ../tools/ns-boot-lock.sh "$$admission" --purpose "make $@ ($(CURDIR))" -- .venv/bin/python -u run_nvram.py --system "$(abspath $(SYSTEM))" $(NVRAM_APP_ARG) $(NVRAM_ARGS)
 
 # PowerBook3,2 (via-pmu + host battery) + PowerMac3,1 (desktop) Mac OS 9.2.2 verification.
 e2e-powerbook: build-ss e2e/.venv/.installed

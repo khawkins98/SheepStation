@@ -47,12 +47,18 @@ export interface GuestToolsStatus {
   seenDiscVersion: number | null;
   updatedComponents: string[];
   holdingOlderDisc: boolean;
+  installedDiscVersion?: number | null;
+  certInstalled?: boolean;
+  tzInstalled?: boolean;
+  unclassicDiskAttached?: boolean;
 }
 
 export const GUEST_TOOLS_LABEL = "Insert Guest Tools";
 export const GUEST_TOOLS_UPDATE_LABEL = "Insert Guest Tools (Update Available)";
 export const GUEST_TOOLS_NOT_RUNNING = "Start this Mac first. Guest Tools goes in while Mac OS is running.";
 export const GUEST_TOOLS_TRAY_FULL = "Eject the current disc first.";
+export const GUEST_TOOLS_UNCLASSIC_SLOT_BUSY =
+  "UnClassic is using the second disk slot for this run. Shut down and turn off UnClassic in Mac Settings → UnClassic to insert Guest Tools.";
 export const GUEST_TOOLS_CHECKING = "Checking for the Guest Tools disc…";
 
 export interface GuestToolsReadiness {
@@ -78,6 +84,7 @@ export function guestToolsReadiness(
     return { enabled: false, reason: status.unavailableReason ?? "This build has no Guest Tools disc." };
   }
   if (!running) return { enabled: false, reason: GUEST_TOOLS_NOT_RUNNING };
+  if (status.unclassicDiskAttached) return { enabled: false, reason: GUEST_TOOLS_UNCLASSIC_SLOT_BUSY };
   if (vm.runtime_optical_media) return { enabled: false, reason: GUEST_TOOLS_TRAY_FULL };
   return { enabled: true, reason: null };
 }
@@ -95,7 +102,82 @@ export function shouldPromptGuestTools(
 ): boolean {
   if (!running || promptedThisSession || vm.guest_tools_prompt_dismissed) return false;
   if (!status || status.seenDiscVersion != null) return false;
+  if (status.installedDiscVersion != null || status.certInstalled || status.tzInstalled) {
+    return false;
+  }
   return guestToolsReadiness(vm, running, status).enabled;
+}
+
+/** Offer insertion at native installer ejection only for Macs without prior Guest Tools use. */
+function freshInstaller(vm: VmProfile, status?: GuestToolsStatus | null): boolean {
+  return vm.machine_target === "newworld" && vm.storage_topology === "native-separate-v1"
+    && vm.newworld_boot_role === "installer" && !vm.system_disk_import
+    && !vm.runtime_optical_media && !vm.exchange_disk && !vm.guest_tools_prompt_dismissed
+    && !vm.guest_tools_seen && !vm.guest_tools_installed && status?.seenDiscVersion == null
+    && status?.installedDiscVersion == null && !status?.certInstalled && !status?.tzInstalled;
+}
+
+export function offerGuestToolsAtFinish(vm: VmProfile, status?: GuestToolsStatus | null): boolean {
+  return !!status?.available && freshInstaller(vm, status);
+}
+
+export function offerUpdatesAtFinish(vm: VmProfile, status?: GuestToolsStatus | null): boolean {
+  return (!vm.os_target || vm.os_target === "macos922") && freshInstaller(vm, status);
+}
+
+export type SetupDisc = "tools" | "updates" | "runtime";
+
+export function setupDiscChoices(tools: boolean, updates: boolean, version: number): string {
+  if (!tools && !updates) return "";
+  return `<div role="radiogroup" aria-label="When Finder opens">
+    <label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="skip" checked> Start without extras</label>
+    ${tools ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="tools" id="tools-after-install"> ${version >= 9 ? "Start Guest Tools setup" : "Insert Guest Tools"} when Finder opens</label>
+    <p>Choose what to install in the wizard. If needed, double-click <strong>Setup Guest Tools</strong> on the disc.</p>` : ""}
+    ${updates ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="updates" id="updates-after-install"> Choose recommended applications…</label>
+    <p>Copy the Sheep Updates folder to the Mac OS desktop and run Sheep Update there.</p>
+    <label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="runtime" id="runtime-after-install"> Choose runtime installers…</label>
+    <p>CarbonLib and AppleScript for English Mac OS 9.2.2 only. Back up before installing.</p>
+    <p>Applications and runtime installers require trusted local discs (.dsk) and Shared Folders disconnected. Choose the file when Finder opens.</p>` : ""}
+  </div>`;
+}
+
+/** Never persist an insertion request. A stale event cannot consume a newer launch. */
+export class GuestToolsAfterInstall {
+  private runs = new Map<string, { runId: number; disc: SetupDisc }>();
+  private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  arm(id: string, runId: number, disc: SetupDisc = "tools") {
+    this.clear(id);
+    if (Number.isSafeInteger(runId) && runId > 0) this.runs.set(id, { runId, disc });
+  }
+  clear(id: string) {
+    clearTimeout(this.timers.get(id));
+    this.timers.delete(id);
+    this.runs.delete(id);
+  }
+
+  /** Finder may restore windows after reporting the menu bar. Wait for that,
+   * then let a short host dialog or storage action finish. Never retry an
+   * actual insert or issue a delayed request after a long host sleep. */
+  confirmed(id: string, runId: number | undefined, busy: () => boolean,
+            ready: (run: number, disc: SetupDisc) => void, expired: (disc: SetupDisc) => void) {
+    const request = this.runs.get(id);
+    if (!runId || request?.runId !== runId || this.timers.has(id)) return;
+    const deadline = Date.now() + 30_000;
+    const attempt = () => {
+      if (this.runs.get(id) !== request) return;
+      if (Date.now() >= deadline) {
+        this.clear(id);
+        expired(request.disc);
+      } else if (busy()) {
+        this.timers.set(id, setTimeout(attempt, 1000));
+      } else {
+        this.clear(id);
+        ready(runId, request.disc);
+      }
+    };
+    this.timers.set(id, setTimeout(attempt, 3000));
+  }
+  pending(id: string) { return this.runs.has(id); }
 }
 
 export interface GuestToolsNote {
@@ -149,4 +231,46 @@ export function guestToolsUpdateCue(status: GuestToolsStatus | null | undefined)
   return showHoldingOlderDisc
     ? `${base} An older Guest Tools disc is in the drive — eject it, then insert Guest Tools to update.`
     : base;
+}
+
+export interface GuestToolsInstallSummary {
+  kind: "installed" | "disc-seen" | "unseen";
+  text: string;
+}
+
+/**
+ * Distinguish guest-reported Guest Tools installation (from the in-guest handshake) from
+ * disc-seen-only (disc inserted into the drive without a setup completion report).
+ * Design precedent: `utmapp/UTM` (`SPICE vdagent`), `insidegui/VirtualBuddy`
+ * (`GuestAdditionsDiskImage.swift`), `mihaip/infinite-mac`.
+ */
+export function guestToolsInstallSummary(
+  status: GuestToolsStatus | null | undefined,
+): GuestToolsInstallSummary | null {
+  if (!status || !status.available) return null;
+  const installedDisc = status.installedDiscVersion ?? null;
+  const certInstalled = Boolean(status.certInstalled);
+  const tzInstalled = Boolean(status.tzInstalled);
+
+  if (installedDisc != null || certInstalled || tzInstalled) {
+    const versionPart = installedDisc != null ? ` (v${installedDisc})` : "";
+    const certPart = certInstalled ? "CA cert: installed" : "CA cert: not reported";
+    const tzPart = tzInstalled ? "Time zone: synced" : "Time zone: not reported";
+    return {
+      kind: "installed",
+      text: `Reported installed in Mac OS${versionPart} — ${certPart}; ${tzPart}.`,
+    };
+  }
+
+  if (status.seenDiscVersion != null) {
+    return {
+      kind: "disc-seen",
+      text: `Disc v${status.seenDiscVersion} inserted only (in-guest setup not reported yet).`,
+    };
+  }
+
+  return {
+    kind: "unseen",
+    text: "Not installed yet (disc not inserted).",
+  };
 }

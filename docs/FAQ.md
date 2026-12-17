@@ -361,6 +361,71 @@ sound and time zone. **Mac Settings → PRAM** controls it:
 More, including duplicating Macs and damaged PRAM:
 [PRAM and NVRAM settings](https://github.com/khawkins98/sheepstation/blob/main/SheepShaver/docs/USER-HANDBOOK.md#pram-and-nvram-settings).
 
+### How do VoiceOver and outSPOKEN 9.0 work with SheepStation?
+
+SheepStation splits the launcher from the running guest display, so host macOS VoiceOver and
+in-guest `outSPOKEN 9.0` cover different parts of the session (workflow notes adapted from
+Edward Mendelson's [Mac OS 9 for macOS guide](https://mendelson.org/macos9osx.html) on
+`macos9osx.html`):
+
+- **VoiceOver across `SheepStation` vs `SheepStation Machine.app`:** `SheepStation` is the
+  Library and Mac Settings app, built with native macOS WebKit controls that VoiceOver navigates
+  directly. Starting a Mac opens its Classic Mac OS display in a separate `SheepStation Machine.app`
+  helper window, where VoiceOver reads only the window frame, title, and host menu bar rather than
+  Classic Mac OS controls inside the screen. Use `Cmd+Tab` (or **Open Mac** / **Bring Display to
+  Front** in `SheepStation`) to switch between the two apps.
+- **SDL3 input capture and hotkeys (`Ctrl`/`Opt`/`Cmd` + `F5`/`Return`/`Esc`):** When **Capture
+  Mouse on Startup** is off (default in **Mac Settings → Mouse & Keyboard**), clicking inside the
+  guest window captures relative mouse input without forwarding that activation click. Switching
+  apps (`Cmd+Tab`) or pressing `Ctrl+F5` (or your configured **Hotkey Modifier** + `F5`) releases
+  capture. Your **Hotkey Modifier** (`Ctrl`, `Opt`, `Cmd`, `Ctrl+Opt`, `Ctrl+Cmd`, or `Opt+Cmd`)
+  pairs with `F5` (release mouse), `Return` (toggle fullscreen), and `Esc` (exit fullscreen;
+  emergency quit only in standalone direct launches). Because VoiceOver uses `Ctrl+Opt`, setting
+  **Hotkey Modifier** to `Opt+Cmd` or `Cmd` avoids chord collisions (and **Swap Option/Command
+  Keys** is available in the same pane).
+- **`outSPOKEN 9.0` without a numeric keypad:** Inside Classic Mac OS, `outSPOKEN 9.0` reads
+  Classic menus, dialogs, and text using Mac OS Speech Manager. Its default desktop keymap expects
+  a physical numeric keypad; on a MacBook or compact keyboard without one, switch `outSPOKEN` to
+  its **Laptop** / **PowerBook** keypad-free keyboard layout in `outSPOKEN` preferences so review
+  commands work from the main keyboard.
+- **Audio latency and overlapping speech:** Keep **Mac Settings → Sound** enabled so `outSPOKEN`
+  speech can play; SheepStation caps its native audio stream queue at 45 ms to keep spoken
+  feedback responsive. Because host VoiceOver and guest speech share macOS audio output, use **Mute
+  Sound** (in the running Mac's controls or **Mac → Mute Sound**) to quiet guest audio temporarily
+  without changing Mac OS 9's own sound settings.
+
+### What is UnClassic, and how do I run Linux apps inside Mac OS 9?
+
+**UnClassic** lets an installed **Mac OS 9.2.2** Mac (using **Coherent Memory**) open modern
+Debian 13 ARM64 Linux applications—such as Firefox, Geany, and apps from **Software Center**—in
+ordinary Classic Mac OS windows. Linux runs lazily on demand in the background and stops when
+no Linux app is open.
+
+1. Open **Mac Settings → UnClassic** (or **SheepStation → Settings…** via **Cmd+,**) and install
+   the optional **UnClassic Linux Runtime**.
+2. Make sure the Mac has at least **128 MB** of **Mac Memory** (256 MB recommended), then switch
+   **Enable UnClassic on this Mac** on.
+3. Start the Mac and open the **UnClassic** volume on the desktop, then open **Software Center**
+   to launch pre-installed apps, install additional Linux apps, or add shortcuts.
+
+### Why does UnClassic need 128 MB of Mac Memory and share the CD slot?
+
+- **128 MB minimum Mac Memory:** UnClassic renders and exchanges data with Linux apps alongside
+  Mac OS 9.2.2 and Virtual Memory, so SheepStation requires **128 MB**, **256 MB**, or **512 MB**
+  before UnClassic can be enabled.
+- **Shared second disk slot:** When neither a CD/DVD image nor a **Removable Disk** is attached
+  at startup, the **UnClassic** volume uses the second disk slot for that run. While it holds that
+  slot, discs, **Guest Tools**, and **Guest Services** discs cannot be inserted live—shut down
+  the Mac first to attach a disc, or turn UnClassic temporarily off for Guest Tools/Guest
+  Services. Any UnClassic app shortcuts copied onto your startup disk still launch Linux apps even
+  when a CD or removable disk occupies that slot.
+
+### How do I right-click inside an UnClassic Linux app?
+
+Classic Mac OS uses single-button mice, so hold **Control** and click (**Control+Click**) inside
+a Linux app window when you need a context menu, and drag the window's bottom-right grow box to
+resize it.
+
 ## Networking and secure websites
 
 ### Does networking work?

@@ -78,7 +78,6 @@ int fork_exec _P((struct socket *, char *, int));
 void snooze_hup _P((int));
 void snooze _P((void));
 void relay _P((int));
-void add_emu _P((char *));
 void u_sleep _P((int));
 void fd_nonblock _P((int));
 void fd_block _P((int));

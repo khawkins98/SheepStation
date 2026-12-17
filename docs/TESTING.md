@@ -984,6 +984,24 @@ capability caveats live in [`MACOS9-STRESS-WORKLOADS.md`](dev/MACOS9-STRESS-WORK
 performance belongs in its owning issue or PR, reported as [BENCHMARKS.md](BENCHMARKS.md#work-reuse-and-capacity)
 describes.
 
+### L8 modern and preservation guest workload corpus
+
+[`SheepShaver/e2e/l8_workloads.py`](../SheepShaver/e2e/l8_workloads.py) registers the six L8
+external guest test targets (offline unit gate:
+[`SheepShaver/e2e/tests/test_l8_workloads.py`](../SheepShaver/e2e/tests/test_l8_workloads.py)).
+Every entry is an **external guest binary or preservation image only**: strictly zero source code
+from any target is imported into the host emulator, and any target without a local media path on
+disk fails closed as `UNMEASURED` (CLI exit `3`).
+
+| ID | Target | Kind | Profile constraints & verification scope |
+|---|---|---|---|
+| `os9-enforcer` | `matjam/os9-enforcer` | External guest binary | Requires exact `v02.28` ROM (`newworld-native-product-v0228`), Coherent Memory, `256 MiB` RAM, and guest-controlled VM (`NS_M18_GUEST_VM_OFF=0` or unset inside `#3451` scope; `NS_M18_GUEST_VM_OFF=1` is refused). Local media absent → `UNMEASURED`. |
+| `classic-media-center` | `smithwicks-red/classic-media-center` | External guest binary | Mac OS 9.2.2 (`v02.28`), `256 MiB` RAM, audio enabled. Local media absent → `UNMEASURED`. |
+| `h264-classic` | `smithwicks-red/h264-classic` | External guest binary | Mac OS 9.2.2 (`v02.28`), `256 MiB` RAM, audio enabled. Local media absent → `UNMEASURED`. |
+| `idea-on` | Troy Innocent `IDEA_ON>!` | External preservation media | Missing `BINCUE` CD-DA caveat: SheepStation has no BIN/CUE parser (`--with-bincue` was retired with BasiliskII); native ATAPI mounts 2,048-byte ISOs only, refuses `.bin`/`.cue`, and leaves CD-DA tracks `UNMEASURED`. Local media absent → `UNMEASURED`. |
+| `macsurf` | `ptrickyy/macsurf` (`v1.3.1`) | External guest binary | Requires `256/512 MiB` guest RAM against its `164/194 MB` `SIZE` memory partition (`64/128 MiB` is refused). **Verification separation:** `MacSurf` v1.3.1 performs TLS 1.3 in-guest and is verified to traverse SheepSSL's `outcome=plain-relay why=modern-tls` path (`sheepssl_bridge.cpp`), distinct from `UNMEASURED` corpus targets lacking local media on disk; without `--media`, local preflight still fails closed as `UNMEASURED`. |
+| `aura` | `matjam/aura` | External guest binary | Mac OS 9.2.2 (`v02.28`), `256 MiB` RAM, audio enabled. Local media absent → `UNMEASURED`. |
+
 To measure observer overhead itself, use the distinct [#911](https://github.com/khawkins98/NewSheep/issues/911) protocol rather than
 weakening the observer-free timing gate. Build the emulator first, then run
 `make -C SheepShaver e2e-newworld-jit-profile`; the target intentionally does not

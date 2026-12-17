@@ -1,4 +1,5 @@
 #include "guest_tools_common.h"
+#include "restart_request.h"
 #include "classic_software_copy.h"
 
 #include <Processes.h>
@@ -585,7 +586,7 @@ static void install_selection(Installer *ui)
         if (classic_install(&source, row->destination, row->outcome, sizeof row->outcome,
                             copy_yield, ui) &&
             (row->destination == kExtension || row->destination == kControlPanel)) {
-            ui->needs_restart = true;
+            if (!ui->needs_restart) ui->needs_restart = !gt_defer_restart();
         }
     }
     ui->installing_title = NULL;

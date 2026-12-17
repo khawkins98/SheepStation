@@ -26,8 +26,18 @@ test("lease parser binds exact role/run and refuses foreign or incomplete fixtur
       { env: `HOME=${vm}-foreign` }, { rundir: vm }]) {
       write({ ...value, ...extra });assert.throws(() => readExactManagedLog(vm), /FATAL-HARNESS/);
     }
-    write(value, path.join(run, "lease.snapshot"));
+    const live = [{ pid: 123, ppid: 1 }, { pid: 456, ppid: 123 }];
+    const active = { ...value, dry_run: "0" };
+    write(active);
+    assert.equal(readExactManagedLog(vm, process.execPath, live).identity.emulatorPid, 456);
+    assert.throws(() => readExactManagedLog(vm, process.execPath, [live[0], { pid: 456, ppid: 99 }]), /FATAL-HARNESS/);
+    for (const extra of [{ dry_run: "1" }, { end: "123" }, { exit_status: "0" }]) {
+      write({ ...active, ...extra });
+      assert.throws(() => readExactManagedLog(vm, process.execPath, live), /FATAL-HARNESS/);
+    }
+    write(active, path.join(run, "lease.snapshot"));
     write({ ...value, rundir: vm });
+    assert.throws(() => readExactManagedLog(vm, process.execPath, live), /FATAL-HARNESS/);
     assert.equal(readExactManagedLog(vm).identity.run, fs.realpathSync(run));
     assert.throws(() => readExactManagedLog(vm, "/bin/echo"), /FATAL-HARNESS/);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }

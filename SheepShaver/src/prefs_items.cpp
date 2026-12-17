@@ -30,6 +30,7 @@ prefs_desc common_prefs_items[] = {
 	{"floppy", TYPE_STRING, true,       "device/file name of Mac floppy drive"},
 	{"cdrom", TYPE_STRING, true,        "device/file names of Mac CD-ROM drive"},
 	{"extfs", TYPE_STRING, false,       "root path of ExtFS"},
+	{"extfs_root", TYPE_STRING, true,   "additional shared folder root ([ro:][label=]/path)"},
 	{"scsi0", TYPE_STRING, false,       "SCSI target for Mac SCSI ID 0"},
 	{"scsi1", TYPE_STRING, false,       "SCSI target for Mac SCSI ID 1"},
 	{"scsi2", TYPE_STRING, false,       "SCSI target for Mac SCSI ID 2"},
@@ -55,6 +56,11 @@ prefs_desc common_prefs_items[] = {
 	{"ethernet_adapter", TYPE_STRING, false, "guest Ethernet adapter selected by SheepStation"},
 	{"fastappletalk", TYPE_BOOLEAN, false, "shorten AppleTalk router discovery during startup (may miss slow AppleTalk networks)"},
 	{"nosound", TYPE_BOOLEAN, false,    "don't enable sound output"},
+	{"soundin", TYPE_BOOLEAN, false,    "enable .AppleSoundInput microphone capture (default false)"},
+	{"soundindevice", TYPE_STRING, false, "preferred host microphone device name for .AppleSoundInput"},
+	{"soundingain", TYPE_INT32, false,  "sound input boost in percent (100 = none)"},
+	{"camera", TYPE_BOOLEAN, false,     "enable QuickTime camera passthrough (default false)"},
+	{"cameradevice", TYPE_STRING, false, "preferred host camera device name or __test_pattern__"},
 	{"nogui", TYPE_BOOLEAN, false,      "skip the settings (prefs editor) window at launch and show guest DebugStr as a host warning; does NOT hide the emulator video window (#1849)"},
 	{"vncserver", TYPE_BOOLEAN, false, "enable VNC server"},
 	{"vncport", TYPE_INT32, false, "VNC server port"},
@@ -73,6 +79,7 @@ prefs_desc common_prefs_items[] = {
 	{"mousegrabscale", TYPE_INT32, false, "captured relative mouse speed percentage (25-400, default 150) -- a FLAT multiplier: same gain at every speed"},
 	{"mousegrabramp", TYPE_BOOLEAN, false, "apply the host's mouse acceleration RAMP to captured motion (default false; gain rises with speed, on top of mousegrabscale)"},
 	{"mousebus", TYPE_STRING, false, "mouse transport: auto (default), usb, or adb"},
+	{"gamepad", TYPE_BOOLEAN, false, "enable SDL3 game controller -> USB HID gamepad on OHCI port 2 (default true)"},
 	{"mouseedgerelease", TYPE_BOOLEAN, false, "release captured input by pushing the pointer off a screen edge (default true; Ctrl-F5 always works too)"},
 	{"mouseedgedwell", TYPE_INT32, false, "how long the edge feels sticky before a push counts, in ms (default 250) -- this is what makes ARRIVING at an edge never release"},
 	{"mouseedgepush", TYPE_INT32, false, "how hard you must then shove, in guest pixels (default 80; deliberately scales with the window). Pressure drains as you push, so this sets a SPEED to sustain, not a distance to accumulate -- which is why resting at an edge never adds up"},
@@ -81,8 +88,10 @@ prefs_desc common_prefs_items[] = {
 	{"scale_nearest",TYPE_BOOLEAN,false,"nearest neighbor scaling"},
 	{"scale_integer",TYPE_BOOLEAN,false,"integer scaling"},
 	{"dynamic_resize",TYPE_BOOLEAN,false,"ask the guest to follow settled host window resizes"},
+	{"seamless",TYPE_BOOLEAN,false,"opt-in transparent desktop cutout over guest Mac OS 9 windows (default false)"},
 	{"video_mode_list",TYPE_STRING,false,"available resolution policy: legacy (default) or full"},
 	{"cpuclock", TYPE_INT32, 0,			"CPU clock [MHz] of system info"},
+	{"cpuspeed", TYPE_INT32, false,		"CPU speed limit percentage (1-100, default 100 unlimited)"},
 	{"timescale", TYPE_INT32, 0,			"diagnostic guest time scale [1-16]"},
 	{"yearofs", TYPE_INT32, 0,			"year offset"},
 	{"dayofs", TYPE_INT32, 0,			"day offset"},
@@ -125,11 +134,14 @@ void AddPrefsDefaults(void)
 	// slow bridged/VDE AppleTalk networks.
 	PrefsAddBool("fastappletalk", true);
 	PrefsAddBool("nosound", false);
+	PrefsAddBool("soundin", false);
+	PrefsAddBool("camera", false);
 	PrefsAddBool("nogui", false);
 	PrefsAddBool("vncserver", false);
 	PrefsAddInt32("vncport", 5900);
 	PrefsAddInt32("displaycolordepth", 0);
 	PrefsAddInt32("timescale", 1);
+	PrefsAddInt32("cpuspeed", 100);
 	PrefsAddBool("ignoreillegal", true);
 	PrefsAddBool("noclipboard", false);
 	// SheepSSL (#3725): deliberately NO default for the string pref "sheepssl".
@@ -165,6 +177,7 @@ void AddPrefsDefaults(void)
 	// users tune it.
 	PrefsAddInt32("mousegrabscale", 150);
 	PrefsAddString("mousebus", "auto");
+	PrefsAddBool("gamepad", true);
 	// The host acceleration RAMP, distinct from the flat multiplier above. Default OFF:
 	// hand-judged A/B at 150% found no perceptible difference with the hint confirmed
 	// armed, so it does not earn being on by default. Exposed because it is the other
@@ -197,6 +210,7 @@ void AddPrefsDefaults(void)
 	// boot-size-capped contract. A frontend may opt a newly created VM into the
 	// independent resize and full-mode-list policies (#632/#634).
 	PrefsAddBool("dynamic_resize", false);
+	PrefsAddBool("seamless", false);
 	PrefsAddString("video_mode_list", "legacy");
 
 #ifdef __APPLE__

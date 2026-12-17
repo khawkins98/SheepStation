@@ -6,6 +6,7 @@ the endian bus adapter are extracted from production, rather than duplicated.
 """
 
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -17,8 +18,11 @@ VM = ROOT / "src/kpx_cpu/src/cpu/vm.hpp"
 
 
 def function(source, signature):
-    start = source.index(signature)
-    brace = source.index("{", start)
+    match = re.search(re.escape(signature) + r"[^;{]*\{", source)
+    if match is None:
+        raise ValueError(f"definition not found: {signature}")
+    start = match.start()
+    brace = match.end() - 1
     depth = 1
     end = brace + 1
     while depth:
@@ -63,6 +67,7 @@ static bool nw_pic_vwin_on = true;
 // #2670: the GMAC gate appends source 0x1c to the wired set; off keeps the 7 above.
 static bool gmac_on = false;
 static bool laptop_on = false;
+static bool awacs_on = false;
 static bool MachineIsLaptop() { return laptop_on; }
 static std::atomic<uint32_t> nw_pic_vwin_epoch{0};
 static std::atomic<bool> nw_pic_vwin_seed_baseline{false};
@@ -214,6 +219,40 @@ int main(int argc, char **argv) {
         nw_pic_vwin_shadow_reset();
         assert(vm_phys_read_memory_4(0x205e0) == 0 && vm_phys_read_memory_4(0x205f0) == 0);
         assert(logical_reads == 0);
+    } else if (!strcmp(argv[1], "awacs")) {
+        // KeyLargo Screamer/AWACS: shadow IVPR/IDR for 0x18 (0x20300/0x20310),
+        // 0x09 (0x20120/0x20130), and 0x0a (0x20140/0x20150) replay only when
+        // NS_M18_DEV_AWACS is on; gate-off leaves all 3 sources at reset state.
+        static const unsigned awacs_srcs[3] = {0x18u, 0x09u, 0x0au};
+        static const uint32_t awacs_ivpr_addrs[3] = {0x20300u, 0x20120u, 0x20140u};
+        static const uint32_t awacs_idr_addrs[3] = {0x20310u, 0x20130u, 0x20150u};
+        uint32_t reset_ivprs[3];
+        for (unsigned j = 0; j < 3; ++j) {
+            const uint32_t v = (1u << 22) | (4u << 16) | (0x30u + j);
+            vm_phys_write_memory_4(awacs_ivpr_addrs[j], __builtin_bswap32(v));
+            vm_phys_write_memory_4(awacs_idr_addrs[j], __builtin_bswap32(1u));
+            reset_ivprs[j] = openpic.ivpr[awacs_srcs[j]];
+        }
+        pic_vwin_sync_locked(&openpic);
+        for (unsigned j = 0; j < 3; ++j) {
+            assert(openpic.ivpr[awacs_srcs[j]] == reset_ivprs[j]);
+        }
+        check_model(0);
+        awacs_on = true;
+        ++nw_pic_vwin_epoch;
+        pic_vwin_sync_locked(&openpic);
+        for (unsigned j = 0; j < 3; ++j) {
+            const uint32_t v = (1u << 22) | (4u << 16) | (0x30u + j);
+            assert(openpic.ivpr[awacs_srcs[j]] == v);
+            assert(openpic.idr[awacs_srcs[j]] == 1u);
+        }
+        check_model(0);
+        nw_pic_vwin_shadow_reset();
+        for (unsigned j = 0; j < 3; ++j) {
+            assert(vm_phys_read_memory_4(awacs_ivpr_addrs[j]) == 0);
+            assert(vm_phys_read_memory_4(awacs_idr_addrs[j]) == 0);
+        }
+        assert(logical_reads == 0);
     } else { return 2; }
     puts("PASS physical PIC surrogate");
 }
@@ -255,7 +294,7 @@ class PicVwinPhysicalShadowCase(unittest.TestCase):
         return subprocess.run([str(binary), mode], capture_output=True, text=True, timeout=30)
 
     def test_production_replay_ordering_and_restart(self):
-        for mode in ("replay", "ordering", "reset", "gmac", "laptop"):
+        for mode in ("replay", "ordering", "reset", "gmac", "laptop", "awacs"):
             with self.subTest(mode=mode):
                 result = self.run_fixture(self.binary, mode)
                 self.assertEqual(result.returncode, 0, result.stderr)

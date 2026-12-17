@@ -109,6 +109,7 @@ extern uint32 PVR;
 #include "ns_lowmem_write_obs.h" /* #1959: NS_LOWMEM_WRITE_OBS aliased low-memory writes */
 #include "ns_fp_tbstore_watch.h" /* #1959 step 2: NS_FP_TBSTORE_WATCH timebase-double stores */
 #include "guest_clock.h"       /* #1981 NS_GUEST_CLOCK=cpu: nap slices credit guest time */
+#include "cpu_pace.h"
 #include "timer.h"             /* #2001 NS_NAP_TICKLESS: idle_wait_kick_ns */
 #include "cpu_emulation.h"
 #include "paged_mmu_live.h"   /* S1 T3: live MMU shadow interception wrappers */
@@ -14453,11 +14454,13 @@ static bool pownap_wait(uint32 nap_pc, const uint32 *nap_gpr)
 				until = vt_pace_ns - el;
 			pownap_tl_waits++;
 			pownap_host_sleeps++;
+			ns_cpu_pace_idle_begin();
 			if (clamp_idle_relax)
 				ns_guest_clock_idle_begin(until);
 			const bool kicked = idle_wait_kick_ns(until);
 			if (clamp_idle_relax)
 				ns_guest_clock_idle_end();
+			ns_cpu_pace_idle_end();
 			if (kicked)
 				pownap_tl_kicked++;
 			continue;
@@ -14477,12 +14480,15 @@ static bool pownap_wait(uint32 nap_pc, const uint32 *nap_gpr)
 		if (vt_pace_ns && vt_pace_ns - el < (uint64)slice_ns)
 			slice_ns = (long)(vt_pace_ns - el);
 		pownap_host_sleeps++;
+		ns_cpu_pace_idle_begin();
 		if (ns_guest_clock_armed()) {
 			ns_guest_clock_nap_sleep(slice_ns);
+			ns_cpu_pace_idle_end();
 			continue;
 		}
 		struct timespec ts = { 0, slice_ns };
 		nanosleep(&ts, NULL);
+		ns_cpu_pace_idle_end();
 	}
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	pownap_ns += (uint64)(t1.tv_sec - t0.tv_sec) * 1000000000ull +
@@ -17075,10 +17081,17 @@ static inline float vscr_nj_flush_denormal(float value)
 
 /* ALTIVECPEM Rev. 3 §3.2.1.2 and vexptefp/vlogefp require NJ to flush
  * denormal inputs and results. This is deliberately only those two operations:
- * it preserves the existing host exp2f/log2f estimate behavior otherwise. */
+ * it preserves the existing host exp2f/log2f estimate behavior otherwise.
+ *
+ * G4 7447A hardware delta (clean-room Tier 1/2 reference: alollini/ShapeShiftShaver
+ * ShapeShift Probe 1.3, G4-7447A-1.5GHz-Classic-9.2.2-probe1.3.txt; no code copied):
+ * host libm exp2f()/log2f() meets ALTIVECPEM error bounds (2^-4 / 2^-5), whereas
+ * real MPC7447A hardware uses 32-segment linear interpolation tables with slopes
+ * 1 or 1/2 and a 12-bit fraction; bit-level differences stay within PEM spec bounds. */
 template< class OP >
 void powerpc_cpu::execute_vector_explog(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
 	const bool nj = vscr().get_nj() != 0;
@@ -17092,8 +17105,12 @@ void powerpc_cpu::execute_vector_explog(uint32 opcode)
 	increment_pc(4);
 }
 
+/* See execute_vector_explog for the G4 7447A 32-segment linear table hardware
+ * delta (slopes 1 or 1/2, 12-bit fraction; alollini/ShapeShiftShaver ShapeShift
+ * Probe 1.3, Tier 1/2 reference only): host libm log2f() stays within PEM bounds. */
 void powerpc_cpu::execute_vlogefp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
 	const bool nj = vscr().get_nj() != 0;
@@ -17165,6 +17182,7 @@ void powerpc_cpu::execute_vector_directional_round(uint32 opcode)
 
 void powerpc_cpu::execute_vaddfp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vA = operand_vA_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
@@ -17194,6 +17212,7 @@ void powerpc_cpu::execute_vaddfp(uint32 opcode)
 
 void powerpc_cpu::execute_vsubfp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vA = operand_vA_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
@@ -17223,6 +17242,7 @@ void powerpc_cpu::execute_vsubfp(uint32 opcode)
 
 void powerpc_cpu::execute_vmaddfp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vA = operand_vA_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vC = operand_vC_V4SF::const_ref(this, opcode);
@@ -17256,6 +17276,7 @@ void powerpc_cpu::execute_vmaddfp(uint32 opcode)
 
 void powerpc_cpu::execute_vnmsubfp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vA = operand_vA_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr const & vC = operand_vC_V4SF::const_ref(this, opcode);
@@ -17293,6 +17314,7 @@ void powerpc_cpu::execute_vnmsubfp(uint32 opcode)
  * apply NJ at the operand and result boundaries. */
 void powerpc_cpu::execute_vrefp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
 	const bool nj = vscr().get_nj() != 0;
@@ -17309,6 +17331,7 @@ void powerpc_cpu::execute_vrefp(uint32 opcode)
 
 void powerpc_cpu::execute_vrsqrtefp(uint32 opcode)
 {
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
 	powerpc_vr const & vB = operand_vB_V4SF::const_ref(this, opcode);
 	powerpc_vr & vD = operand_vD_V4SF::ref(this, opcode);
 	const bool nj = vscr().get_nj() != 0;
@@ -17321,6 +17344,18 @@ void powerpc_cpu::execute_vrsqrtefp(uint32 opcode)
 			nj ? vscr_nj_flush_denormal(d) : d);
 	}
 	increment_pc(4);
+}
+
+void powerpc_cpu::execute_vcfsx(uint32 opcode)
+{
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
+	execute_vector_arith<op_cvt_si2fp<int32>, operand_vD_V4SF, operand_vA_UIMM, operand_vB_V4SIs, operand_vC_NONE, fake_bit_field< bool, false >, 0>(opcode);
+}
+
+void powerpc_cpu::execute_vcfux(uint32 opcode)
+{
+	ScopedAltiVecRoundingGuard altivec_round_guard(*this);
+	execute_vector_arith<op_cvt_si2fp<uint32>, operand_vD_V4SF, operand_vA_UIMM, operand_vB_V4SI, operand_vC_NONE, fake_bit_field< bool, false >, 0>(opcode);
 }
 
 // ALTIVECPEM Rev. 3 vmaxfp §6-72 and vminfp §6-81 require VSCR[NJ] to

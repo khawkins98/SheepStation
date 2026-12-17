@@ -226,6 +226,28 @@ extern rgb_color mac_gamma[256];
 extern uint8 remap_mac_be[256];
 extern uint8 MacCursor[68];
 
+enum {
+	NS_HW_CURSOR_MAX_DIM = 32
+};
+
+// L4 hardware cursor state (inspired by ibraud/SheepRazor SheepRazor/src/include/video.h,
+// Isaac Braud, 74d93b1250 / HEAD, Tier 3 GPL-2.0-or-later): holds decoded 16x16 or 32x32
+// ARGB32 cursor pixels and an optional invert bitmask for XOR pixels (mask=0, color!=white)
+// while keeping MacCursor[68] intact for 16x16 1-bit compatibility and legacy backends.
+struct VideoCursorImage {
+	uint32 width;
+	uint32 height;
+	uint32 hot_x;
+	uint32 hot_y;
+	bool valid;
+	bool has_invert;
+	uint32 pixels[NS_HW_CURSOR_MAX_DIM * NS_HW_CURSOR_MAX_DIM];	// 0xAARRGGBB; alpha 0 or 255
+	uint8 invert_mask[NS_HW_CURSOR_MAX_DIM * 4];			// 1-bit MSB-first per pixel, 4 bytes/row
+};
+extern VideoCursorImage MacCursorImage;
+extern void VideoSnapshotCursorState(VideoCursorImage *out_image, uint8 *out_mac_cursor68);
+extern void VideoCommitCursorState(const VideoCursorImage &image, const uint8 *mac_cursor68);
+
 struct VidLocals{
 	uint16	saveMode;
 	uint32	saveData;

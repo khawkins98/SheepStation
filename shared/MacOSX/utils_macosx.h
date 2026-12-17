@@ -31,6 +31,7 @@ struct NSManagedChromeCallbacks {
 	void (*emit_menu_action)(const char *action);
 	bool (*emit_close_requested)(void);
 	void (*set_resolution_locked)(bool locked);
+	bool (*set_seamless)(bool enabled);
 };
 
 void ns_macosx_install_managed_chrome(SDL_Window *window, const NSManagedChromeCallbacks *callbacks);
@@ -39,10 +40,19 @@ void ns_macosx_update_managed_chrome(const char *json);
 void ns_macosx_chrome_set_cpu_percent(int cpu_pct);
 void ns_macosx_chrome_set_fullscreen(bool fullscreen);
 void ns_macosx_chrome_set_resolution_locked(bool locked);
+void ns_macosx_chrome_set_seamless(bool seamless);
+void ns_macosx_seamless_status_item_set(SDL_Window *window, bool visible, const char *mac_name, const NSManagedChromeCallbacks *callbacks);
 void ns_macosx_raise_window(SDL_Window *window);
 bool ns_macosx_yield_activation_to_pid(int target_pid);
 bool ns_macosx_has_managed_chrome(SDL_Window *window);
+void ns_macosx_set_window_aspect(SDL_Window *window, int width, int height);
 bool ns_macosx_set_window_content_size(SDL_Window *window, int width, int height);
+void ns_restore_window_opaque(SDL_Window *window);
+bool ns_macosx_seamless_mouse_local_point(SDL_Window *window, float *out_x, float *out_y);
+void *ns_frame_buffer_create_osx(int width, int height);
+void *ns_frame_buffer_lock_osx(void *buffer, int *pitch);
+void ns_frame_buffer_unlock_osx(void *buffer);
+void ns_frame_buffer_release_osx(void *buffer);
 #endif
 #endif
 

@@ -39,6 +39,7 @@ enum {
 typedef struct rpc_connection_t rpc_connection_t;
 extern rpc_connection_t *rpc_init_server(const char *ident);
 extern rpc_connection_t *rpc_init_client(const char *ident);
+extern const char *rpc_connection_socket_path(const rpc_connection_t *connection);
 extern int rpc_exit(rpc_connection_t *connection);
 extern int rpc_listen_socket(rpc_connection_t *connection);
 extern int rpc_listen_socket_nb(rpc_connection_t *connection);
@@ -97,6 +98,10 @@ typedef struct {
 extern int rpc_method_add_callbacks(rpc_connection_t *connection, const rpc_method_descriptor_t *descs, int n_descs);
 extern int rpc_method_remove_callback_id(rpc_connection_t *connection, int id);
 extern int rpc_method_remove_callbacks(rpc_connection_t *connection, const rpc_method_descriptor_t *descs, int n_descs);
+// Per-dispatch peer authorization hook; returning <= 0 sends RPC_MESSAGE_FAILURE
+// and aborts dispatch with RPC_ERROR_GENERIC before any method callback runs.
+typedef int (*rpc_peer_authorize_callback_t)(rpc_connection_t *connection);
+extern int rpc_set_peer_authorize_callback(rpc_connection_t *connection, rpc_peer_authorize_callback_t callback);
 
 // Remote Procedure Call (method invocation)
 extern int rpc_method_invoke(rpc_connection_t *connection, int method, ...);
@@ -207,6 +212,14 @@ enum {
   RPC_METHOD_SYNC_GUEST_NAME     = 64, // (string vm_name_utf8) -> ACK
   RPC_METHOD_SAVE_SNAPSHOT       = 65, // (string output_dir, int32 clock_policy_mode) -> JSON {"ok":bool,...}
   RPC_METHOD_GET_SNAPSHOT_STATUS = 66, // () -> JSON {"restoring":bool,"restore_completed":bool}
+  RPC_METHOD_SET_SEAMLESS        = 67, // (int32 want: 1=enter, 0=exit, -1=toggle) -> JSON {"ok":bool,"seamless":bool}
+  RPC_METHOD_GET_SEAMLESS        = 68, // () -> JSON {"seamless":bool}
+  RPC_METHOD_SET_MEDIA_CAPTURE   = 69, // (int32 mic_enabled, string mic_device, int32 cam_enabled, string cam_device) -> JSON
+  RPC_METHOD_GET_MEDIA_CAPTURE   = 70, // () -> JSON {"mic_enabled":bool,"mic_active":bool,"mic_device":str,"camera_enabled":bool,"camera_device":str,"restart_required":bool}
+  RPC_METHOD_EXTFS_LIST_ROOTS    = 71, // () -> JSON {"mounted":bool,"virtual_root":bool,"primary":str,"roots":[...]}
+  RPC_METHOD_EXTFS_ADD_ROOT      = 72, // (string path, string label, int32 read_only) -> JSON {"ok":bool,...}
+  RPC_METHOD_EXTFS_REMOVE_ROOT   = 73, // (string path) -> JSON {"ok":bool,...}
+  RPC_METHOD_SET_CPU_SPEED       = 74, // (int32 percent [1..100]) -> ACK
 };
 
 // C2.0: server-side connection for receiving launcher commands

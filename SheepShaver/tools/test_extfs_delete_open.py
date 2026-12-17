@@ -32,7 +32,6 @@ class ExtFSDeleteOpenTest(unittest.TestCase):
             'static bool extfs_delete_record_ok',
             'static bool extfs_delete_volume_current',
             'static int16 extfs_delete_check_open',
-            'static int extfs_delete_entry_stat',
             'static int16 fs_delete(',
             'static int16 fs_volume_mount('))
         if bypass:

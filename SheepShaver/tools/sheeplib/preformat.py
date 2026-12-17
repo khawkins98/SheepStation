@@ -139,12 +139,24 @@ PINNED: dict[tuple[str, str, int], tuple[int, str]] = {
     ("system", "boot", 22460): (16568, "1356803dd91e0035e2ef1157ba7134057ffe50174db3151fb0e2d4b8b748bcb2"),
     ("rom", "vers", 2): (34, "1cb0f1198f488dc05daef5de726359710331d7ad23a8664afccb38973ba63d78"),
 }
+# Clean-room localized Mac OS 9 CD metadata discovery (WB-6).
+# Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+# (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+# GPL-2.0-or-later):
+#   - product/InstallCore.swift (ClassicFolders 'zsys'/'MACS', 'itlc', 'fld#',
+#     'nfd#' localized folder resolution instead of English path literals)
+#   - product/SelfTest.swift (Japanese 'itlc' script 1 / 'fld#' / 'nfd#' contract)
+# Implemented independently while preserving #2640 PINNED SHA-256 verification.
+
+# Fallback English catalog paths retained only for legacy synthetic test fixtures
+# whose file type/creator fields are zeroed. Real/localized CDs resolve via Finder metadata.
 SOURCES = {
     ("Utilities", "Drive Setup"): "drive-setup",
     ("System Folder", "System"): "system",
     ("System Folder", "Mac OS ROM"): "rom",
 }
 SOURCE_LABEL = {"drive-setup": "Drive Setup", "system": "System", "rom": "Mac OS ROM"}
+REQUIRED_PIECE_KEYS = tuple(PINNED.keys())
 
 
 class PreformatError(RuntimeError):
@@ -154,30 +166,10 @@ class PreformatError(RuntimeError):
 # ---------------------------------------------------------------- resource forks (our code)
 def parse_resource_fork(fork: bytes) -> dict[tuple[str, int], tuple[int, bytes]]:
     """(type, id) -> (attributes, body) for a Resource Manager fork. Bounds-checked, read-only."""
-    def u(fmt, off, buf=fork):
-        try:
-            return struct.unpack_from(fmt, buf, off)
-        except struct.error as exc:
-            raise PreformatError(f"truncated resource fork at offset {off}") from exc
-    if len(fork) < 16:
-        raise PreformatError("resource fork is empty or truncated")
-    data_off, map_off, data_len, map_len = u(">IIII", 0)
-    if data_off + data_len > len(fork) or map_off + map_len > len(fork) or map_len < 30:
-        raise PreformatError("resource fork header points outside the fork")
-    rmap = fork[map_off:map_off + map_len]
-    type_list_off, _name_list_off = u(">HH", 24, rmap)
-    (n_types,) = u(">H", type_list_off, rmap)
-    out: dict[tuple[str, int], tuple[int, bytes]] = {}
-    for i in range((n_types + 1) & 0xFFFF):
-        rtype, count, ref_off = u(">4sHH", type_list_off + 2 + 8 * i, rmap)
-        for j in range(count + 1):
-            rid, _name, attr_off = u(">hhI", type_list_off + ref_off + 12 * j, rmap)
-            body_at = data_off + (attr_off & 0xFFFFFF)
-            (length,) = u(">I", body_at)
-            if body_at + 4 + length > data_off + data_len:
-                raise PreformatError(f"resource {rtype!r} {rid} runs past the data area")
-            out[(rtype.decode("mac_roman"), rid)] = (attr_off >> 24, fork[body_at + 4:body_at + 4 + length])
-    return out
+    try:
+        return hfs.parse_resource_fork(fork)
+    except hfs.HfsError as exc:
+        raise PreformatError(str(exc)) from exc
 
 
 # Attributes Mac OS gave the wrapper System fork's resources (measured on the #2640 CTRL disk).
@@ -230,8 +222,121 @@ class IsoPieces:
     system_fork: bytes
 
 
-def read_iso(iso: Path, pins: dict = PINNED) -> IsoPieces:
+def _validate_structural_piece(source: str, rtype: str, rid: int, body: bytes) -> None:
+    """Validate explicit structural signatures for localized non-pinned installer resources."""
+    label = f"{SOURCE_LABEL[source]} '{rtype}' {rid}"
+    if (source, rtype, rid) == ("system", "boot", 1):
+        if len(body) != 1024 or body[:2] != b"LK":
+            raise PreformatError(f"{label} failed 'LK' 1024-byte boot-block signature")
+    elif (source, rtype, rid) == ("system", "boot", 22460):
+        if not 0 < len(body) <= 32768:
+            raise PreformatError(f"{label} has invalid boot-code size ({len(body)})")
+    elif (source, rtype, rid) == ("system", "itlc", 0):
+        if len(body) < 48:
+            raise PreformatError(f"{label} is shorter than 48 bytes ({len(body)})")
+    elif (source, rtype, rid) == ("system", "itlb", 0):
+        if len(body) < 50:
+            raise PreformatError(f"{label} is shorter than 50 bytes ({len(body)})")
+    elif (source, rtype, rid) == ("system", "KCHR", 0):
+        if len(body) < 260:
+            raise PreformatError(f"{label} is shorter than 260 bytes ({len(body)})")
+    elif rtype == "vers":
+        try:
+            hfs.parse_vers_resource(body)
+        except hfs.HfsError as exc:
+            raise PreformatError(f"{label} is malformed: {exc}") from exc
+    elif (source, rtype, rid) == ("drive-setup", "ptDR", 129):
+        if not (28 <= len(body) <= 21 * BS and body[:2] == b"\x60\x00"):
+            raise PreformatError(f"{label} failed 68k driver signature/size check")
+    elif (source, rtype, rid) == ("drive-setup", "MDVR", 200):
+        if not (28 <= len(body) <= 34 * BS and body[:2] == b"\x60\x00"):
+            raise PreformatError(f"{label} failed 68k driver signature/size check")
+    elif (source, rtype, rid) == ("drive-setup", "pDES", 1000):
+        if len(body) != 82 or body[:4] != b"ruby":
+            raise PreformatError(f"{label} failed 'ruby' 82-byte descriptor signature")
+    elif (source, rtype, rid) == ("drive-setup", "pDES", 1001):
+        if len(body) != 82 or body[:4] != b"mesh":
+            raise PreformatError(f"{label} failed 'mesh' 82-byte descriptor signature")
+    elif source == "drive-setup" and rtype == "ptch":
+        if len(body) < 12 or body[6:10] != b"ptch":
+            raise PreformatError(f"{label} failed 'ptch' header signature")
+
+
+def _discover_iso_sources(volume: hfs.HfsVolume) -> tuple[dict[str, hfs.FileRec], dict[str, dict]]:
+    """Locate System, Mac OS ROM, and Drive Setup via Finder/'fld#'/'nfd#' metadata."""
+    files, _ = volume.catalog_records()
+    selected: dict[str, hfs.FileRec] = {}
+    forks: dict[str, dict] = {}
+
+    def _read_rsrc(rec: hfs.FileRec, label: str) -> dict:
+        if not 0 < rec.rlen <= MAX_FORK_BYTES:
+            raise PreformatError(f"{label} has no usable resource fork")
+        return parse_resource_fork(volume.read_fork(rec, resource=True))
+
+    cmap = hfs.discover_classic_folders(volume)
+    if cmap is not None:
+        selected["system"] = cmap.system_file
+        forks["system"] = _read_rsrc(cmap.system_file, "System")
+
+    # Mac OS ROM via 'tbxi'/'chrp' inside the resolved/blessed System Folder.
+    rom_cands = volume.find_files(file_type=b"tbxi", creator=b"chrp")
+    if rom_cands:
+        target_parent = (
+            selected["system"].parent if "system" in selected
+            else volume.blessed if volume.blessed
+            else None
+        )
+        if target_parent is not None:
+            in_sys = [r for r in rom_cands if r.parent == target_parent]
+            if in_sys:
+                rom_cands = in_sys
+        if len(rom_cands) > 1:
+            raise PreformatError("the installer has two System Folder:Mac OS ROM files")
+        selected["rom"] = rom_cands[0]
+        forks["rom"] = _read_rsrc(rom_cands[0], "Mac OS ROM")
+
+    # Drive Setup via 'APPL'/'drst', or 'APPL' inside localized Utilities carrying 'ptDR'+'MDVR'.
+    ds_cands = volume.find_files(file_type=b"APPL", creator=b"drst")
+    if len(ds_cands) > 1 and cmap is not None and cmap.utilities_folder is not None:
+        in_util = [r for r in ds_cands if r.parent == cmap.utilities_folder.dirid]
+        if in_util:
+            ds_cands = in_util
+    if len(ds_cands) > 1:
+        raise PreformatError("the installer has two Utilities:Drive Setup files")
+    if len(ds_cands) == 1:
+        selected["drive-setup"] = ds_cands[0]
+        forks["drive-setup"] = _read_rsrc(ds_cands[0], "Drive Setup")
+    elif cmap is not None and cmap.utilities_folder is not None:
+        for rec in files:
+            if rec.parent != cmap.utilities_folder.dirid or rec.ftype != b"APPL" or rec.rlen <= 0:
+                continue
+            rf = parse_resource_fork(volume.read_fork(rec, resource=True))
+            if ("ptDR", 129) in rf and ("MDVR", 200) in rf:
+                if "drive-setup" in forks:
+                    raise PreformatError("the installer has two Utilities:Drive Setup files")
+                selected["drive-setup"] = rec
+                forks["drive-setup"] = rf
+
+    # Compatibility fallback for legacy synthetic fixtures without Finder type/creator metadata.
+    fallback_found: set[str] = set()
+    for rec in files:
+        key = volume.path_of(rec)
+        src = SOURCES.get(key)
+        if src and (src not in forks or src in fallback_found):
+            if src in fallback_found:
+                raise PreformatError(f"the installer has two {':'.join(key)} files")
+            fallback_found.add(src)
+            selected[src] = rec
+            forks[src] = _read_rsrc(rec, ":".join(key))
+
+    return selected, forks
+
+
+def read_iso(iso: Path, pins: dict | None = PINNED, *,
+             allow_localized_unpinned: bool = False) -> IsoPieces:
     """Read and verify the pieces from the installer. Refuses a mismatch with a named reason."""
+    if pins is None and not allow_localized_unpinned:
+        raise PreformatError("PINNED verification table is required unless allow_localized_unpinned=True")
     iso = Path(iso)
     try:
         fh = iso.open("rb")
@@ -248,35 +353,35 @@ def read_iso(iso: Path, pins: dict = PINNED) -> IsoPieces:
             raise PreformatError(f"the installer must have one Apple_HFS partition, found {len(hfs_parts)}")
         try:
             volume = hfs.HfsVolume(fh, base=hfs_parts[0].start * BS, size=hfs_parts[0].count * BS)
-            files, _ = volume.catalog_records()
-            forks = {}
-            for rec in files:
-                key = volume.path_of(rec)
-                if key in SOURCES:
-                    if SOURCES[key] in forks:
-                        raise PreformatError(f"the installer has two {':'.join(key)} files")
-                    if not 0 < rec.rlen <= MAX_FORK_BYTES:
-                        raise PreformatError(f"{':'.join(key)} has no usable resource fork")
-                    forks[SOURCES[key]] = parse_resource_fork(volume.read_fork(rec, resource=True))
+            _selected, forks = _discover_iso_sources(volume)
         except hfs.HfsError as exc:
             raise PreformatError(f"cannot read the installer volume: {exc}") from exc
     missing = [SOURCE_LABEL[s] for s in SOURCE_LABEL if s not in forks]
     if missing:
         raise PreformatError(f"the installer has no {', '.join(missing)} where 9.2.2 keeps it")
 
+    pin_map = pins or {}
+
     def res(source, rtype, rid):
         found = forks[source].get((rtype, rid))
         label = f"{SOURCE_LABEL[source]} '{rtype}' {rid}"
         if found is None:
             raise PreformatError(f"{label} is missing; this is not the supported 9.2.2 universal installer")
-        size, digest = pins[(source, rtype, rid)]
         body = found[1]
-        if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
-            raise PreformatError(f"{label} does not match the supported 9.2.2 universal installer "
-                                 f"({len(body)} bytes, sha256 {hashlib.sha256(body).hexdigest()[:12]}...)")
+        if (source, rtype, rid) in pin_map:
+            size, digest = pin_map[(source, rtype, rid)]
+            if len(body) != size or hashlib.sha256(body).hexdigest() != digest:
+                raise PreformatError(f"{label} does not match the supported 9.2.2 universal installer "
+                                     f"({len(body)} bytes, sha256 {hashlib.sha256(body).hexdigest()[:12]}...)")
+        elif allow_localized_unpinned:
+            _validate_structural_piece(source, rtype, rid, body)
+        else:
+            raise PreformatError(f"{label} is not covered by verified SHA-256 pins")
         return body
-    # Read every pinned resource first so a mismatch anywhere refuses before any write.
-    got = {key: res(*key) for key in pins}
+
+    keys_to_read = REQUIRED_PIECE_KEYS if allow_localized_unpinned else tuple(pin_map.keys())
+    # Read every pinned/validated resource first so a mismatch anywhere refuses before any write.
+    got = {key: res(*key) for key in keys_to_read}
     stub = build_resource_fork([
         ("vers", 1, got[("system", "vers", 1)]), ("vers", 2, got[("rom", "vers", 2)]),
         ("itlc", 0, got[("system", "itlc", 0)]), ("itlb", 0, got[("system", "itlb", 0)]),

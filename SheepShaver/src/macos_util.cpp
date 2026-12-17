@@ -307,7 +307,10 @@ uint32 FindLibSymbol(const char *lib_str, const char *sym_str)
 			fprintf(stderr, "[ETHER-NDRV] refusing unresolved CFM lookup\n");
 			return 0;
 		}
-		if (GetSharedLibrary == NULL || FindSymbol == NULL) {
+		// Check the TVector globals instead of the wrapper functions' addresses
+		// (fixes -Wtautological-pointer-compare and prevents calling TVector 0;
+		// provenance: Alexei Svitkine, asvitkine/macemu 05e530d4db, Tier 3 GPL-2.0-or-later).
+		if (!gsl_tvect || !fs_tvect) {
 			printf("FATAL: FindLibSymbol() called too early\n");
 			return 0;
 		}

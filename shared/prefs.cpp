@@ -525,7 +525,7 @@ void LoadPrefsFromStream(FILE *f)
 {
 	const pref_source previous = assignment_source;
 	assignment_source = file_pref;
-	char line[256];
+	char line[2048];
 	while(fgets(line, sizeof(line), f)) {
 		// Remove newline, if present
 		int len = strlen(line);
@@ -676,7 +676,7 @@ void SavePrefsToStreamMerging(const char *original_path, FILE *out)
 
 	FILE *orig = fopen(original_path, "r");
 	if (orig) {
-		char line[256];
+		char line[2048];
 		while (fgets(line, sizeof(line), orig)) {
 			int len = strlen(line);
 			if (len > 0 && line[len-1] == '\n') {

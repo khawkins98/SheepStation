@@ -93,6 +93,7 @@ LINE_ENDINGS = {"cr": "\r", "crlf": "\r\n"}
 WIZARD_MODES = ("run", "interactive")
 WIZARD_FIELDS = ("wizard_order", "wizard_default", "wizard_entry", "wizard_mode")
 WIZARD_SUMMARY_MAX = 120
+WIZARD_MAX_ITEMS = 16  # kMaxWizardItems in setup_guest_tools.c
 # Kept for the Makefile's --launcher flag: the certificate component's program.
 LAUNCHER_ARTIFACT = "install-certificate"
 ARTIFACT_FILENAMES = {
@@ -110,7 +111,41 @@ ARTIFACT_FILENAMES = {
     "sheepstation-settings": "SheepStationSettings.bin",
     "setup-hibernate": "SetupHibernate.bin",
     "hibernate-extension": "HibernateExtension.bin",
+    "setup-webcam": "SetupWebcam.bin",
+    "webcam-extension": "WebcamExtension.bin",
+    "setup-pointer": "SetupPointer.bin",
+    "pointer-extension": "PointerExtension.bin",
+    "sheepstation-dock": "SheepStationDock.bin",
 }
+
+# Clean-room Guest Tools digest computation (WC-3a).
+# Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+# (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+# GPL-2.0-or-later), product/InstallCore.swift (classicVersion, installClassicATI,
+# toolsDigest, L814-836, 1367-1387).
+# Implemented independently for SheepStation's manifest, bundle record, and Guest Tools Index.
+
+
+def artifact_hashes_from_paths(artifacts):
+    """Map artifact ID -> lowercase SHA-256 hex digest from {id: Path}."""
+    if not artifacts:
+        return {}
+    return {k: sha256_hex(Path(v).read_bytes()) for k, v in sorted(artifacts.items())}
+
+
+def compute_tools_digest(m, artifact_hashes=None):
+    """Deterministic SHA-256 over schema, disc_version, components, and artifact hashes.
+
+    Byte-for-byte identical to guest_tools.rs compute_tools_digest().
+    """
+    payload = {
+        "artifacts": {k: str(v) for k, v in sorted((artifact_hashes or {}).items())},
+        "components": {c["id"]: c["version"] for c in sorted(m["components"], key=lambda c: c["id"])},
+        "disc_version": m["disc_version"],
+        "schema": m["schema"],
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return sha256_hex(raw)
 
 
 class ManifestError(ValueError):
@@ -169,6 +204,7 @@ def validate_manifest(m):
     comps = m.get("components")
     if not isinstance(comps, list) or not comps:
         raise ManifestError("components must be a non-empty list")
+    wizard_count = 0
     for c in comps:
         cid = c.get("id")
         if not isinstance(cid, str) or not cid or not all(ch.islower() or ch.isdigit() or ch == "-"
@@ -180,6 +216,14 @@ def validate_manifest(m):
         for key in ("name", "description"):
             if not isinstance(c.get(key), str) or not c[key].strip():
                 raise ManifestError(f"{cid}: {key} is required")
+        if "wizard_summary" in c:
+            # Disc 10 moves the summary into a wrapping detail pane. Older
+            # wizards append it to the checkbox label on a compact desktop.
+            limit = _summary_limit(disc_version)
+            summary = c["wizard_summary"]
+            if (not isinstance(summary, str) or not summary or "wizard_order" not in c
+                    or summary != _sanitize_summary(summary, limit=limit)):
+                raise ManifestError(f"{cid}: expected a short printable wizard_summary")
         ver = c.get("version")
         if not isinstance(ver, int) or isinstance(ver, bool) or ver < 1:
             raise ManifestError(f"{cid}: version must be an integer >= 1")
@@ -223,6 +267,9 @@ def validate_manifest(m):
                     raise ManifestError(f"{cid}/{f['name']}: reserve_bytes must be 1..{MAX_RESERVE}")
         present_wizard = [k for k in WIZARD_FIELDS if c.get(k) is not None]
         if present_wizard:
+            wizard_count += 1
+            if wizard_count > WIZARD_MAX_ITEMS:
+                raise ManifestError(f"Guest Tools supports at most {WIZARD_MAX_ITEMS} wizard entries")
             if len(present_wizard) != len(WIZARD_FIELDS):
                 missing_w = [k for k in WIZARD_FIELDS if k not in present_wizard]
                 raise ManifestError(
@@ -322,6 +369,10 @@ def top_read_me(m):
     return "".join(parts).encode("ascii")
 
 
+def _summary_limit(disc_version):
+    return WIZARD_SUMMARY_MAX if disc_version >= 10 else 48
+
+
 def _sanitize_summary(text, limit=WIZARD_SUMMARY_MAX):
     cleaned = "".join(
         " " if ch in ("|", "\r", "\n") or ord(ch) < 0x20 or ord(ch) > 0x7E else ch
@@ -337,13 +388,15 @@ def _sanitize_summary(text, limit=WIZARD_SUMMARY_MAX):
     return cutoff.rstrip() + "..."
 
 
-def wizard_index(m):
+def wizard_index(m, tools_digest=None):
     """Generated root-level 'Guest Tools Index' for the setup wizard, sorted by (wizard_order, id)."""
     wizard_comps = [c for c in m["components"] if c.get("wizard_entry") is not None]
     wizard_comps.sort(key=lambda c: (c["wizard_order"], c["id"]))
+    digest = tools_digest if tools_digest is not None else compute_tools_digest(m)
     lines = [
         "SHEEPSTATION-WIZARD/1",
         f"DISC_VERSION={m['disc_version']}",
+        f"TOOLS_DIGEST={digest}",
     ]
     for c in wizard_comps:
         applies = c.get("applies_when") or "-"
@@ -356,7 +409,8 @@ def wizard_index(m):
         ):
             _check_wizard_field(f"{c['id']}: {label}", val)
         name_ascii = "".join(ch for ch in c["name"] if 0x20 <= ord(ch) <= 0x7E).strip()
-        summary = _sanitize_summary(c["description"])
+        summary = c.get("wizard_summary") or _sanitize_summary(
+            c["description"], _summary_limit(m["disc_version"]))
         lines.append(
             f"ITEM|{c['wizard_order']}|{1 if c['wizard_default'] else 0}|{c['wizard_mode']}|"
             f"{c['id']}|{name_ascii}|{c['folder']}|{c['wizard_entry']}|{applies}|{summary}"
@@ -493,7 +547,8 @@ def plan_files(m, manifest_dir, artifacts, host_mode, der, timezone=None):
     for MacBinary artifacts the raw MacBinary (decoded by hcopy -m)."""
     out = [("", TOP_READ_ME, "data", top_read_me(m), "TEXT", "ttxt")]
     if any(c.get("wizard_entry") is not None for c in m["components"]):
-        out.append(("", WIZARD_INDEX, "data", wizard_index(m), "TEXT", "ttxt"))
+        digest = compute_tools_digest(m, artifact_hashes_from_paths(artifacts))
+        out.append(("", WIZARD_INDEX, "data", wizard_index(m, tools_digest=digest), "TEXT", "ttxt"))
     wizard = m.get("wizard")
     if wizard is not None:
         wpath = artifacts.get(wizard["artifact"])
@@ -505,6 +560,15 @@ def plan_files(m, manifest_dir, artifacts, host_mode, der, timezone=None):
             check_macbinary(wdata, wizard["type"], wizard["creator"], wpath)
             wdata = apply_macbinary_icon_flags(wdata)
             out.append(("", wizard["name"], "macbinary", wdata, wizard["type"], wizard["creator"]))
+            # Classic CD AutoStart accepts at most eleven bytes. Keep the descriptive
+            # Finder name and hide the short launch target. Only the opted-in wrapper
+            # adds the boot-block request, never this template or a manual insertion.
+            if m["disc_version"] >= 9 and wizard["artifact"] == "setup-guest-tools":
+                hidden = bytearray(wdata)
+                hidden[73] |= 0x40
+                hidden[122:124] = bytes([129, 129])
+                hidden[124:126] = _macbinary_crc16(hidden[:124]).to_bytes(2, "big")
+                out.append(("", "Start Setup", "macbinary", bytes(hidden), wizard["type"], wizard["creator"]))
     for c in m["components"]:
         for f in c["files"]:
             ftype, creator = f["type"], f["creator"]
@@ -642,6 +706,8 @@ def write_bundle(bundle_dir, manifest_path, m, artifacts):
     manifest_bytes = manifest_path.read_bytes()
     (bundle_dir / "guest-tools.json").write_bytes(manifest_bytes)
     shutil.copyfile(LAUNCHER_NOTICE, bundle_dir / BUNDLE_NOTICE)
+    artifact_hashes = artifact_hashes_from_paths(artifacts)
+    tools_digest = compute_tools_digest(m, artifact_hashes)
     record = {
         "schema": BUNDLE_SCHEMA,
         "disc_version": m["disc_version"],
@@ -649,7 +715,8 @@ def write_bundle(bundle_dir, manifest_path, m, artifacts):
         "manifest_sha256": sha256_hex(manifest_bytes),
         "template": TEMPLATE_NAME,
         "template_sha256": sha256_hex(disc),
-        "artifacts": {k: sha256_hex(Path(v).read_bytes()) for k, v in sorted(artifacts.items())},
+        "artifacts": artifact_hashes,
+        "tools_digest": tools_digest,
     }
     (bundle_dir / BUNDLE_RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
     print(f"bundle {bundle_dir}: template sha256 {record['template_sha256']}")

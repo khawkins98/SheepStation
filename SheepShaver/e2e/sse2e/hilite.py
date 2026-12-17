@@ -7,6 +7,7 @@ Extracted from ``run_hilite_persistence.py`` so ``sse2e/nvram_app.py`` and
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import re
@@ -54,7 +55,10 @@ APPEARANCE_TAB_REL = (121, -15)
 HIGHLIGHT_REL = (116, 59, 296, 79)
 ROW_HEIGHT = 16.0
 MENU_TOP_Y = 22
-SPECIAL_ROW_Y = {"Restart": 120, "Shut Down": 140}
+# Mac OS 9.2.2 Special menu items are 16 px tall (Restart 113..128, Shut Down 129..144).
+# Aim at the lower half of Restart (124 = 140 - 16) so downward shortfall under the
+# USB-HID +/-9 px slow-curve deadzone stays inside Restart rather than landing on Sleep (<=112).
+SPECIAL_ROW_Y = {"Restart": 124, "Shut Down": 140}
 SPECIAL_MEASURED_SHAPES = (
     [(7, "Sleep"), (8, "Restart"), (9, "Shut Down")],
     [(7, "Restart"), (8, "Shut Down")],
@@ -101,13 +105,50 @@ def boot_volume_name(system_disk: Path) -> str:
 
 
 def _finder_shutdown_select(
-    vnc, *, item_y: int, confirm, timeout: float = 90.0, settle: float = 15.0,
+    vnc,
+    *,
+    item_y: int,
+    confirm,
+    timeout: float = 90.0,
+    settle: float = 15.0,
+    menu_x: int = 247,
+    visual_select=None,
 ) -> None:
     """Converge on a measured Finder shutdown/restart selection without another UIDUMP per retry."""
     attempts = 0
     deadline = time.monotonic() + timeout
+    try:
+        params = inspect.signature(vnc.menu_select).parameters
+        supports_menu_kw = "menu_y" in params and "settle" in params
+    except (AttributeError, TypeError, ValueError):
+        supports_menu_kw = False
     while time.monotonic() < deadline:
-        vnc.menu_select(230, 270, item_y)
+        # Pre-park inside the 20 px menu bar (y=0..9) before opening Special so a long
+        # move from Desktop/Control Panels converges inside Special despite USB-HID +/-9 px damping.
+        if hasattr(vnc, "move"):
+            vnc.move(menu_x, 0, settle=2.0 if visual_select is not None else 1.5)
+        did_visual = False
+        if visual_select is not None:
+            outcome = visual_select()
+            if outcome == "done" or outcome is True:
+                did_visual = True
+            elif outcome == "retry":
+                if confirm():
+                    if attempts > 1:
+                        print(f"Finder Shut Down took effect on selection {attempts}", flush=True)
+                    return
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                time.sleep(min(1.5, rem))
+                continue
+            else:
+                visual_select = None
+        if not did_visual:
+            if supports_menu_kw:
+                vnc.menu_select(menu_x, 260, item_y, menu_y=4, settle=1.2)
+            else:
+                vnc.menu_select(menu_x, 260, item_y)
         attempts += 1
         settle_until = min(time.monotonic() + settle, deadline)
         while True:
@@ -592,7 +633,7 @@ def restart_proof(old_log: str, launcher_text: str, old_rundir: Path) -> dict:
         for line in launcher_text.splitlines()
     )
     return {
-        "guest_reset": RESET_ACK in old_log,
+        "guest_reset": session._has_reset_ack(old_log),
         "slot_exit_75": exit_75,
         "sheep_note": SHEEP_RESTART in launcher_text,
     }
@@ -609,8 +650,8 @@ def same_pid_restart_proof(
     gen0_text = full_text[gen0_offset:gen1_offset]
     gen1_text = full_text[gen1_offset:]
     return {
-        "guest_reset": RESET_ACK in gen0_text,
-        "in_process_unwind": CUDA_UNWIND in gen0_text,
+        "guest_reset": session._has_reset_ack(gen0_text),
+        "in_process_unwind": session._find_reset_unwind(gen0_text) is not None,
         "same_boot_log": initial_log.resolve() == current_log.resolve(),
         "same_pid_live": is_alive,
         "post_reset_ready": READY in gen1_text and SYSV_922 in gen1_text,
@@ -799,7 +840,7 @@ class Run:
             self.log("ready", ordinal=ordinal, boot_log=boot_log)
             time.sleep(self.args.settle)
             if self.vnc is None:
-                self.vnc = Vnc(port=_HOOKS["vnc_port"](boot_log))  # type: ignore[operator]
+                self.vnc = self._open_console(boot_log)
                 if self.guard:
                     from sse2e.nvram_lane import GuardedVnc
 
@@ -830,7 +871,7 @@ class Run:
         time.sleep(self.args.settle)
         if self.vnc is not None:
             self.vnc.close(shutdown_reactor=False)
-        self.vnc = Vnc(port=_HOOKS["vnc_port"](boot_log))  # type: ignore[operator]
+        self.vnc = self._open_console(boot_log)
         if self.guard:
             from sse2e.nvram_lane import GuardedVnc
 
@@ -849,6 +890,9 @@ class Run:
         if ordinal == "boot":
             self.finder_desktop()
 
+    def _open_console(self, boot_log: Path):
+        return Vnc(port=_HOOKS["vnc_port"](boot_log))  # type: ignore[operator]
+
     def finder_desktop(self) -> None:
         _HOOKS["recover_finder_desktop"](  # type: ignore[operator]
             self.vnc,
@@ -856,8 +900,11 @@ class Run:
             self.artifacts,
             self.proc,
             attempts=40,
-            sleep=lambda _seconds: time.sleep(1.5),
+            # Avoid 1.50 s (90 ticks = 3x Control Strip Extension's 30-tick poll) phase-lock.
+            sleep=lambda _seconds: time.sleep(1.37),
         )
+
+    _wait_wrapper_before_term: bool = False
 
     def stop_own_launch(self) -> None:
         lease = self.boot_log.parent.parent.parent / "lease" if self.boot_log else None
@@ -868,12 +915,24 @@ class Run:
             and "end" not in fields
         )
         wrapper = fields.get("wrapper_pid", "")
-        if same and wrapper.isdigit():
+        if same and wrapper.isdigit() and int(wrapper) > 1:
+            wrapper_pid = int(wrapper)
             try:
-                os.kill(int(wrapper), signal.SIGTERM)
+                os.kill(wrapper_pid, signal.SIGTERM)
                 self.log("stop-own-slot-wrapper", pid=wrapper)
             except ProcessLookupError:
-                pass
+                wrapper_pid = 0
+            # Optionally let the signaled wrapper exit while its direct parent
+            # (`self.proc`, e.g. SheepStation under LaunchCustody) is still alive so it
+            # does not reparent to PID 1 while Monitors verify ancestry.
+            if wrapper_pid and self._wait_wrapper_before_term:
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline and self.proc.poll() is None:
+                    try:
+                        os.kill(wrapper_pid, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.05)
         self.proc.terminate()
         try:
             self.proc.wait(timeout=90)
@@ -940,16 +999,30 @@ class Run:
         detail = f"; last snapshot refusal: {refusal}" if refusal and refusal is not last else ""
         raise GuestFailure(f"Special {labels} unavailable: {last}{detail}") from last
 
+    def _special_select_kwargs(self, item_label: str) -> dict:
+        del item_label
+        return {}
+
     def shutdown(self, ordinal: str) -> None:
         log_path = self.boot_log
 
         def started() -> bool:
-            return not self.alive() or POWERDOWN_ACK in log_path.read_text(errors="replace")
+            return not self.alive() or session._has_powerdown_ack(
+                log_path.read_text(errors="replace")
+            )
 
         try:
             y = self.special_y(("Shut Down", "Shut Down "))
-            _finder_shutdown_select(self.vnc, item_y=y, confirm=started, timeout=45.0)
+            _finder_shutdown_select(
+                self.vnc,
+                item_y=y,
+                confirm=started,
+                timeout=45.0,
+                **self._special_select_kwargs("Shut Down"),
+            )
             how = "finder-menu"
+        except vnc_driver.HeldMenuCleanupError:
+            raise
         except Exception as exc:
             self.log("shutdown-menu-fallback", error=repr(exc))
             pid = _HOOKS["lease_emulator_pid"](log_path)  # type: ignore[operator]
@@ -964,7 +1037,7 @@ class Run:
         )
         code = self.proc.wait(timeout=60)
         self.reader.thread.join(timeout=5.0)
-        powerdown = POWERDOWN_ACK in log_path.read_text(errors="replace")
+        powerdown = session._has_powerdown_ack(log_path.read_text(errors="replace"))
         self.log("shutdown", ordinal=ordinal, how=how, exit=code, powerdown=powerdown)
         self.result.setdefault("shutdowns", []).append(
             {
@@ -986,14 +1059,19 @@ class Run:
             if not self.alive():
                 return True
             txt = log_path.read_text(errors="replace")
-            return RESET_ACK in txt[gen0_offset:]
+            return session._has_reset_ack(txt[gen0_offset:])
 
         _finder_shutdown_select(
-            self.vnc, item_y=self.special_y(("Restart",)), confirm=began, timeout=60.0,
+            self.vnc,
+            item_y=self.special_y(("Restart",)),
+            confirm=began,
+            timeout=60.0,
+            **self._special_select_kwargs("Restart"),
         )
         self.log("restart-requested", boot_log=log_path)
         deadline = time.monotonic() + 30.0
         full_text = ""
+        unwind: tuple[int, str] | None = None
         while time.monotonic() < deadline and self.alive():
             if self.guard:
                 self.guard.verify()
@@ -1002,13 +1080,18 @@ class Run:
                 if self.guard
                 else log_path.read_text(errors="replace")
             )
-            if RESET_ACK in full_text[gen0_offset:] and CUDA_UNWIND in full_text[gen0_offset:]:
+            unwind = session._find_reset_unwind(full_text, gen0_offset)
+            if session._has_reset_ack(full_text[gen0_offset:]) and unwind is not None:
                 break
             time.sleep(0.2)
-        if CUDA_UNWIND not in full_text[gen0_offset:]:
-            raise GuestFailure(f"same-PID restart did not observe {CUDA_UNWIND}")
-        unwind_idx = full_text.find(CUDA_UNWIND, gen0_offset)
-        gen1_offset = unwind_idx + len(CUDA_UNWIND)
+        if unwind is None:
+            unwind = session._find_reset_unwind(full_text, gen0_offset)
+        if unwind is None:
+            raise GuestFailure(
+                f"same-PID restart did not observe {CUDA_UNWIND} or {session.PMU_UNWIND_MARKER}"
+            )
+        unwind_idx, unwind_marker = unwind
+        gen1_offset = unwind_idx + len(unwind_marker)
         if gen1_offset < len(full_text) and full_text[gen1_offset] == "\n":
             gen1_offset += 1
         self._gen_offset = gen1_offset
@@ -1150,13 +1233,24 @@ class Run:
             dy = plan_popup_drag(start, target, row_height=row_height, offset=offset)
             self.drag_popup(popup, dy, f"{target}-{attempt}")
             landed = None
+            last_seen = None
             deadline = time.monotonic() + 8.0
             while time.monotonic() < deadline and self.alive():
-                time.sleep(0.5)
+                time.sleep(0.43)  # Non-harmonic with 9.2.2 Control Strip Extension's 0.50 s poll.
                 snap = self.snapshot()
-                landed = find_highlight_popup(snap)
-                if landed is not None and landed.selected != start:
-                    break
+                cur = find_highlight_popup(snap)
+                if cur is not None:
+                    last_seen = cur
+                    if cur.selected != start:
+                        landed = cur
+                        break
+                else:
+                    front = snap.front_window()
+                    if front is not None and front.title == PICKER_TITLE:
+                        last_seen = None
+                        break
+            if landed is None:
+                landed = last_seen
             record = {
                 "from": start,
                 "dy": dy,
@@ -1177,6 +1271,10 @@ class Run:
                 raise GuestFailure("Highlight popup disappeared after a drag")
             if landed.selected != start and landed.selected != target:
                 offset = learn_offset(dy, start, landed.selected, row_height)
+            elif landed.selected == start and offset != 0.0:
+                # An offset learned from a slow drag can overshoot past item 1 and cancel the popup;
+                # reset offset so the next attempt tries the unshifted row delta.
+                offset = 0.0
             popup = landed
         rgb = None
         deadline = time.monotonic() + 12.0

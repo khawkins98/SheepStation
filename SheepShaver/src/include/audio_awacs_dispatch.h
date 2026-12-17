@@ -527,4 +527,77 @@ static inline bool audio_awacs_dispatch_callback_op(
 	return true;
 }
 
+// AWACS / Screamer MacRISC codec control and status bitfield constants.
+// Provenance: cross-checked against linux/sound/ppc/awacs.h (speaker mute bit 7 = 0x080,
+// headphone mute bit 9 = 0x200; bit 8 = 0x100 reserved) and mamedev/mame
+// src/mame/apple/awacs_macrisc.cpp (BSD-3-Clause, copyright R. Belmont,
+// commit 55d4cd5fd1, which used 0x100 for REGISTER_1_MUTE; status/reg6/reg7 shifts match).
+// These pure constants and encode/decode helpers provide offline bitfield verification
+// without altering runtime MMIO dispatch.
+static constexpr uint32_t AUDIO_AWACS_REGISTER_1_SPEAKER_MUTE = (1u << 7);
+static constexpr uint32_t AUDIO_AWACS_REGISTER_1_HEADPHONE_MUTE = (1u << 9);
+static constexpr uint32_t AUDIO_AWACS_REGISTER_1_MUTE_MASK =
+    (AUDIO_AWACS_REGISTER_1_SPEAKER_MUTE | AUDIO_AWACS_REGISTER_1_HEADPHONE_MUTE);
+static constexpr uint32_t AUDIO_AWACS_REGISTER_6_DOZE = (1u << 0);
+static constexpr uint32_t AUDIO_AWACS_REGISTER_6_IDLE = (1u << 1);
+static constexpr uint32_t AUDIO_AWACS_REGISTER_7_READBACK = (1u << 0);
+static constexpr uint32_t AUDIO_AWACS_REGISTER_7_ADDRESS_SHIFT = 1u;
+
+static constexpr uint32_t AUDIO_AWACS_STATUS_CODEC_READY = (1u << 22);
+static constexpr uint32_t AUDIO_AWACS_STATUS_REVISION_SHIFT = 12u;
+static constexpr uint32_t AUDIO_AWACS_STATUS_MFG_SHIFT = 8u;
+static constexpr uint32_t AUDIO_AWACS_STATUS_READBACK_SHIFT = 4u;
+
+static constexpr uint8_t AUDIO_AWACS_REVISION_AWACS = 2u;
+static constexpr uint8_t AUDIO_AWACS_REVISION_SCREAMER = 3u;
+
+struct AudioAwacsCodecStatus {
+	bool codec_ready = false;
+	uint8_t revision = 0;
+	uint8_t manufacturer = 0;
+	uint8_t readback_data = 0;
+};
+
+// Mask each 4-bit status nibble before shifting so out-of-range inputs cannot
+// bleed into adjacent AWACS/Screamer status fields.
+static inline uint32_t audio_awacs_encode_codec_status(
+    bool codec_ready, uint8_t revision, uint8_t manufacturer, uint8_t readback_data)
+{
+	return (codec_ready ? AUDIO_AWACS_STATUS_CODEC_READY : 0u) |
+	       (uint32_t(revision & 0x0fu) << AUDIO_AWACS_STATUS_REVISION_SHIFT) |
+	       (uint32_t(manufacturer & 0x0fu) << AUDIO_AWACS_STATUS_MFG_SHIFT) |
+	       (uint32_t(readback_data & 0x0fu) << AUDIO_AWACS_STATUS_READBACK_SHIFT);
+}
+
+static inline AudioAwacsCodecStatus audio_awacs_decode_codec_status(uint32_t status)
+{
+	AudioAwacsCodecStatus out;
+	out.codec_ready = (status & AUDIO_AWACS_STATUS_CODEC_READY) != 0;
+	out.revision = uint8_t((status >> AUDIO_AWACS_STATUS_REVISION_SHIFT) & 0x0fu);
+	out.manufacturer = uint8_t((status >> AUDIO_AWACS_STATUS_MFG_SHIFT) & 0x0fu);
+	out.readback_data = uint8_t((status >> AUDIO_AWACS_STATUS_READBACK_SHIFT) & 0x0fu);
+	return out;
+}
+
+static inline uint32_t audio_awacs_encode_reg7_readback(uint8_t reg_addr, bool enable_readback)
+{
+	return (uint32_t(reg_addr & 0x07u) << AUDIO_AWACS_REGISTER_7_ADDRESS_SHIFT) |
+	       (enable_readback ? AUDIO_AWACS_REGISTER_7_READBACK : 0u);
+}
+
+static inline uint8_t audio_awacs_decode_reg7_address(uint32_t reg7)
+{
+	return uint8_t((reg7 >> AUDIO_AWACS_REGISTER_7_ADDRESS_SHIFT) & 0x07u);
+}
+
+static inline bool audio_awacs_reg1_is_muted(uint32_t reg1)
+{
+	return (reg1 & AUDIO_AWACS_REGISTER_1_MUTE_MASK) != 0;
+}
+
+static inline bool audio_awacs_reg6_is_low_power(uint32_t reg6)
+{
+	return (reg6 & (AUDIO_AWACS_REGISTER_6_DOZE | AUDIO_AWACS_REGISTER_6_IDLE)) != 0;
+}
+
 #endif // AUDIO_AWACS_DISPATCH_H

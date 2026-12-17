@@ -42,6 +42,7 @@ enum UsbHostMouseOp { USB_HOST_MOTION, USB_HOST_BUTTON, USB_HOST_MODE };
 @USB_STRUCTURES@
 static UsbHostMouseRoute route{};
 static UsbHidMouse usb_hid_mouse;
+static bool usb_mouse_selected = true;
 static int usb_ohci;
 struct FakeNewWorldMachine {
     void WakeUSBFrameTimerLocked() {}

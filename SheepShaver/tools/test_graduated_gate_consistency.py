@@ -250,7 +250,10 @@ class GraduatedGateConsistencyCase(SourceAuditCase):
                     where = f"{path.relative_to(ROOT)}:{line_no}"
                     if name not in names:
                         unknown.append(f"{where}:{name}")
-                    elif path != PROFILE_CPP or name == "NS_M18_DISPLAY_DEVICE":
+                    elif path != PROFILE_CPP or name in (
+                        "NS_M18_DISPLAY_DEVICE",
+                        "NS_M18_DEV_AWACS",
+                    ):
                         consumers[name].append(where)
         self.assertEqual(unknown, [], f"uncatalogued frontier calls: {unknown}")
         missing = sorted(name for name, uses in consumers.items() if not uses)

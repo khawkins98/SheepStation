@@ -271,6 +271,10 @@ fn validate_prefs_text(text: &str) -> Result<(), String> {
     let extfs: Vec<_> = prefs.entries.iter().filter(|e| e.key == "extfs").collect();
     if extfs.is_empty()
         || extfs.iter().any(|e| e.value != "false")
+        || prefs
+            .entries
+            .iter()
+            .any(|e| e.key == "extfs_root" && !e.value.trim().is_empty())
         || prefs.entries.iter().any(|e| {
             matches!(e.key.as_str(), "disk" | "floppy" | "scsi" | "ata" | "cdrom")
                 && !e.value.is_empty()
@@ -744,9 +748,14 @@ mod tests {
             Self::with_genesis(false)
         }
         fn with_genesis(genesis: bool) -> Self {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
             let root = std::env::temp_dir().join(format!(
-                "full-state-process-{}-{}",
+                "full-state-process-{}-{}-{}",
                 std::process::id(),
+                stamp,
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             std::fs::create_dir(&root).unwrap();
@@ -1156,8 +1165,14 @@ mod tests {
             drop(owner);
             std::mem::forget(fixture); // Retain the exact measured archive for review.
         }
-        let directory =
-            std::env::temp_dir().join(format!("archive-guard-copy-{}", std::process::id()));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "archive-guard-copy-{}-{stamp}",
+            std::process::id()
+        ));
         std::fs::create_dir(&directory).unwrap();
         let copied = Command::new(producer())
             .arg(&directory)
@@ -1720,9 +1735,14 @@ mod tests {
     #[test]
     #[ignore = "isolated actual independent FullState factory boundary scenario"]
     fn independent_factory_boundary_worker() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "full-state-boundary-{}-{}",
+            "full-state-boundary-{}-{}-{}",
             std::process::id(),
+            stamp,
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).unwrap();
@@ -2449,6 +2469,11 @@ const RESTORE_CONFIG_FIELDS: &[&str] = &[
     "ati_graphics",
     "r100_graphics",
     "graphics_policy_version",
+    "seamless",
+    "microphone_enabled",
+    "microphone_device",
+    "camera_enabled",
+    "camera_device",
     "host_3d_backend",
     "disk_transfer_mode",
     "auto_confirm_repair",

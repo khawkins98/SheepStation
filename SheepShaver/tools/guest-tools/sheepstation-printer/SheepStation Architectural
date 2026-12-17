@@ -1,0 +1,88 @@
+*PPD-Adobe: "4.3"
+*%===========================================================================
+*%  SheepStation Architectural PostScript Printer Description (PPD)
+*%  Large-format architectural sheet sizes for Mac OS 9.2.2 LaserWriter 8
+*%  (LPR over 10.0.2.2:515 -> Ghostscript PDF -> optional macOS CUPS lp)
+*%  UX reference: Edward Mendelson (macos9osx.html "Print to OSX/macOS")
+*%===========================================================================
+*FormatVersion: "4.3"
+*FileVersion: "1.0"
+*LanguageVersion: English
+*LanguageEncoding: ISOLatin1
+*PCFileName: "SHPSTARC.PPD"
+*Manufacturer: "SheepStation"
+*Product: "(SheepStation Architectural)"
+*ModelName: "SheepStation Architectural"
+*ShortNickName: "SheepStation Architectural"
+*NickName: "SheepStation Architectural"
+*PSVersion: "(3010.000) 0"
+*LanguageLevel: "3"
+*ColorDevice: True
+*DefaultColorSpace: RGB
+*FileSystem: False
+*Throughput: "60"
+*TTRasterizer: Type42
+*FreeVM: "16777216"
+*DefaultResolution: 600dpi
+
+*OpenUI *PageSize: PickOne
+*OrderDependency: 10 AnySetup *PageSize
+*DefaultPageSize: ArchD
+*PageSize Letter/US Letter (8.5x11 in): "<</PageSize[612 792]/ImagingBBox null>>setpagedevice"
+*PageSize Tabloid/Tabloid (11x17 in): "<</PageSize[792 1224]/ImagingBBox null>>setpagedevice"
+*PageSize ArchA/Arch A (9x12 in): "<</PageSize[648 864]/ImagingBBox null>>setpagedevice"
+*PageSize ArchB/Arch B (12x18 in): "<</PageSize[864 1296]/ImagingBBox null>>setpagedevice"
+*PageSize ArchC/Arch C (18x24 in): "<</PageSize[1296 1728]/ImagingBBox null>>setpagedevice"
+*PageSize ArchD/Arch D (24x36 in): "<</PageSize[1728 2592]/ImagingBBox null>>setpagedevice"
+*PageSize ArchE/Arch E (36x48 in): "<</PageSize[2592 3456]/ImagingBBox null>>setpagedevice"
+*PageSize ArchE1/Arch E1 (30x42 in): "<</PageSize[2160 3024]/ImagingBBox null>>setpagedevice"
+*CloseUI: *PageSize
+
+*OpenUI *PageRegion: PickOne
+*OrderDependency: 10 AnySetup *PageRegion
+*DefaultPageRegion: ArchD
+*PageRegion Letter/US Letter (8.5x11 in): "<</PageSize[612 792]/ImagingBBox null>>setpagedevice"
+*PageRegion Tabloid/Tabloid (11x17 in): "<</PageSize[792 1224]/ImagingBBox null>>setpagedevice"
+*PageRegion ArchA/Arch A (9x12 in): "<</PageSize[648 864]/ImagingBBox null>>setpagedevice"
+*PageRegion ArchB/Arch B (12x18 in): "<</PageSize[864 1296]/ImagingBBox null>>setpagedevice"
+*PageRegion ArchC/Arch C (18x24 in): "<</PageSize[1296 1728]/ImagingBBox null>>setpagedevice"
+*PageRegion ArchD/Arch D (24x36 in): "<</PageSize[1728 2592]/ImagingBBox null>>setpagedevice"
+*PageRegion ArchE/Arch E (36x48 in): "<</PageSize[2592 3456]/ImagingBBox null>>setpagedevice"
+*PageRegion ArchE1/Arch E1 (30x42 in): "<</PageSize[2160 3024]/ImagingBBox null>>setpagedevice"
+*CloseUI: *PageRegion
+
+*DefaultImageableArea: ArchD
+*ImageableArea Letter/US Letter (8.5x11 in): "18 18 594 774"
+*ImageableArea Tabloid/Tabloid (11x17 in): "18 18 774 1206"
+*ImageableArea ArchA/Arch A (9x12 in): "18 18 630 846"
+*ImageableArea ArchB/Arch B (12x18 in): "18 18 846 1278"
+*ImageableArea ArchC/Arch C (18x24 in): "18 18 1278 1710"
+*ImageableArea ArchD/Arch D (24x36 in): "18 18 1710 2574"
+*ImageableArea ArchE/Arch E (36x48 in): "18 18 2574 3438"
+*ImageableArea ArchE1/Arch E1 (30x42 in): "18 18 2142 3006"
+
+*DefaultPaperDimension: ArchD
+*PaperDimension Letter/US Letter (8.5x11 in): "612 792"
+*PaperDimension Tabloid/Tabloid (11x17 in): "792 1224"
+*PaperDimension ArchA/Arch A (9x12 in): "648 864"
+*PaperDimension ArchB/Arch B (12x18 in): "864 1296"
+*PaperDimension ArchC/Arch C (18x24 in): "1296 1728"
+*PaperDimension ArchD/Arch D (24x36 in): "1728 2592"
+*PaperDimension ArchE/Arch E (36x48 in): "2592 3456"
+*PaperDimension ArchE1/Arch E1 (30x42 in): "2160 3024"
+
+*DefaultFont: Courier
+*Font Courier: Standard "(001.004)" Standard ROM
+*Font Courier-Bold: Standard "(001.004)" Standard ROM
+*Font Courier-Oblique: Standard "(001.004)" Standard ROM
+*Font Courier-BoldOblique: Standard "(001.004)" Standard ROM
+*Font Helvetica: Standard "(001.006)" Standard ROM
+*Font Helvetica-Bold: Standard "(001.007)" Standard ROM
+*Font Helvetica-Oblique: Standard "(001.006)" Standard ROM
+*Font Helvetica-BoldOblique: Standard "(001.007)" Standard ROM
+*Font Times-Roman: Standard "(001.007)" Standard ROM
+*Font Times-Bold: Standard "(001.007)" Standard ROM
+*Font Times-Italic: Standard "(001.007)" Standard ROM
+*Font Times-BoldItalic: Standard "(001.009)" Standard ROM
+*Font Symbol: Special "(001.007)" Special ROM
+*End

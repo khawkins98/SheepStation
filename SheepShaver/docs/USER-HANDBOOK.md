@@ -39,7 +39,8 @@ Mac OS 9.2.2 installation or a supported installed ATA disk. Boot media supplies
 `v02.28` ROM automatically, and managed Rage128Ps is the default display. Virtual Memory follows Mac
 OS's Memory control panel at 128, 256, and 512 MB (fresh/unconfigured 9.2.2 disks default to VM on)
 and stays off at 64 MB; override per Mac in **Mac Settings → Mac Memory** (**Follow Mac OS**,
-**On**, or **Off**; VM costs ~11% more host CPU work). Standalone launches use the same default: set
+**On**, or **Off**; VM costs ~11% more host CPU work). Optional **UnClassic** Linux apps require at least
+128 MB of RAM, Coherent Memory, and the automatic `v02.28` ROM ([SheepStation UnClassic guide](../../SheepStation/README.md#unclassic-debian-13-linux-apps)). Standalone launches use the same default: set
 `NS_M18_GUEST_VM_OFF=1` to keep VM off (logged on `[VM-STATE] policy=`). For standalone setup, see
 [Getting Started](../../docs/GETTING-STARTED.md#configure-and-build) and the [launcher guide](../tools/README.md);
 bare `sheep boot` boots the universal 9.2.2 installer read-only with its own ROM.
@@ -581,23 +582,62 @@ Example — remote TAP over ssh:
   slirp. Under VDE (`ether vde` / `vde:<dest>`) or Networking Off, the PDF printer is inactive;
   print to a network printer on your bridged LAN or switch to Internet (NAT) to save PDFs.
 
+#### AppleTalk and #GlobalTalk over VDE (`tashrouter`)
+
+SheepStation already speaks standard VDE (`--with-vdeplug`, `ether vde` / `ether vde:<dest>`), so
+connecting to an external AppleTalk router or `#GlobalTalk` (LocalTalk-over-UDP) bridge such as
+`lampmerchant/tashrouter` (`GPL-3.0`, run as an external host process) needs no custom emulator
+protocol:
+
+1. **Start a VDE switch on your Mac** (`brew install vde`):
+
+   ```bash
+   vde_switch -s /tmp/vde.ctl --nostdin
+   ```
+
+2. **Connect your external router/bridge to the same VDE switch.** Run `tashrouter` (and any
+   host TAP / `vde_plug` Ethernet interface it uses for EtherTalk) against `/tmp/vde.ctl` per your
+   `tashrouter` zone/UDP configuration.
+3. **Point SheepStation at VDE and disable `fastappletalk`.** Because `fastappletalk true`
+   shortens `GetMyZone` discovery to a ~300 ms window that can miss external AppleTalk routers,
+   keep `fastappletalk false` for bridged AppleTalk:
+   - **SheepStation app:** shut down the Mac, open **Mac Settings → Networking**, select **VDE
+     Bridge** (`/tmp/vde.ctl` or your switch path), and switch **AppleTalk startup** off fast
+     discovery (`fastappletalk false`).
+   - **Standalone prefs / CLI:** add to your prefs (or pass `--ether` / `--fastappletalk`):
+
+     ```text
+     ether vde:/tmp/vde.ctl
+     fastappletalk false
+     ```
+
+4. **Configure Mac OS 9.2.2:** boot the guest, open **Apple menu → Control Panels → AppleTalk**,
+   set **Connect via** to **Ethernet**, save if prompted, then open **Chooser** to browse zones
+   and AppleShare servers.
+
 ## Guest Tools & Setup Wizard
 
-**SheepStation Guest Tools** is a virtual CD packaged inside SheepStation that helps Classic Mac OS
-fit with your host Mac and modern websites without installing background patches or system
-extensions. Nothing on the disc modifies your Mac until you open a tool and confirm its prompt.
+**SheepStation Guest Tools** is a virtual CD of optional Mac OS utilities. The wizard lets you
+choose which tools to run. Review the checklist before continuing. Finder Hibernate Menu and
+QuickTime Webcam install system extensions.
+
+### Setting up after Mac OS installation
+
+In **Finish Installation**, select **Start Guest Tools setup when Finder opens** before you
+choose **Eject CD & Start Mac**. SheepStation waits for the installed desktop and an empty drive.
+If the wizard does not open, double-click **Setup Guest Tools** on the disc. You can leave
+CD AutoPlay off. This option applies to one startup. If you skip it, you can insert the disc later.
 
 ### Inserting the Guest Tools disc
-
-Guest Tools is inserted only while Mac OS is running — never attached at startup (a disc in the
-optical drive at startup makes the ROM try to boot it) and never ejecting an existing disc:
 
 1. Start your Mac and wait for the Finder desktop. Ensure the CD/DVD tray is empty (if another
    disc is mounted, eject it in Finder with **Special → Eject** and click **Eject Disc** in
    SheepStation).
 2. Choose **Insert Guest Tools** in the Console's **Optical Drive** menu or under **Mac Settings →
-   CD/DVD → Guest Tools**. (Unavailable while stopped, while another disc is inserted, or while a
-   removable disk is attached.)
+   CD/DVD → Guest Tools**. (Unavailable while stopped, while another disc or the **UnClassic**
+   volume occupies device 1, or while a removable disk is attached — except when **Finish Installation**
+   defers `UnClassic` for that startup; otherwise turn UnClassic off temporarily in **Mac Settings →
+   UnClassic**.)
 3. The **SheepStation Guest Tools** disc appears on the Mac OS desktop with a top-level `Read Me`,
    **Setup Guest Tools**, a hidden `Guest Tools Index` (`kIsInvisible` in Finder), and one folder per component.
 
@@ -606,22 +646,30 @@ optical drive at startup makes the ROM try to boot it) and never ejecting an exi
 Double-click **Setup Guest Tools** at the root of the disc to open a native Mac OS checklist of
 setup steps read from `Guest Tools Index`:
 
-- Toggle any component checkbox on or off, then click **Continue** (or press Return/Enter) to run
-  the checked steps in order. Click **Cancel** (or press Escape / Command-`.`) to exit without
-  changing anything.
+- On Guest Tools 10 and later, click a name or press Up and Down to read the description below
+  the list. Click the checkbox or press Space to change the selection. **Defaults**
+  restores the selections for this launch.
+- Choose **Review** to see the launch order. **Back** preserves your choices.
+  **Run Tools** starts the selected steps. **Cancel**, Escape or Command-`.`
+  exits before launch. Older discs may run the selection directly with **Continue**.
 - If SheepSSL has not created `SheepStation CA.crt` yet, **Secure Web Certificate** starts
-  unchecked with `(CA not ready)` so you are not stuck on an unavailable certificate.
-- Steps run in one of two modes:
-  - **Automatic-advance steps (`"run"`):** used for **Set Time Zone**, **Shared Folder Helper**,
-    and **Guest System Report**. The wizard launches the tool, waits cooperatively while you answer
-    its dialogs, and advances automatically as soon as that tool quits.
-  - **Interactive steps (`"interactive"`):** used for **Secure Web Certificate**, **Network
-    Check**, **Desktop Setup**, **System Preset**, and **Get Classic Software**. The wizard launches
-    the tool and waits at a prompt so you can complete browser certificate dialogs, adjust
-    **TCP/IP**, personalize your Desktop, preview or apply extension presets, or choose and copy
-    classic software before choosing **Next** (or stopping the wizard).
-- When the selected steps finish, **Setup Guest Tools** shows a summary of which components ran and
-  which were skipped or failed.
+  unchecked with **Certificate not ready**.
+- For **Secure Web Certificate**, **Network Check**, **Desktop Setup**, and **SheepStation
+  Settings**, finish the task and choose **Next** in the wizard. For other tools the wizard
+  advances when you quit the tool. Guest Tools 11 shows **Installed**, **Removed**, **Canceled** or **Failed**
+  when Finder Hibernate Menu or QuickTime Webcam reports a result.
+  **Unconfirmed** means setup received no result. Check the tool before trying again.
+  The wizard reports the disc version to SheepStation only after a confirmed
+  extension installation or update. Removing an extension does not clear a
+  previous receipt. Certificate and time zone results are reported separately.
+  On older discs, **Ran** means only that the tool opened.
+- If a component reports system changes, save open documents and choose **Restart** once at the
+  summary, or **Later** (the default) to restart from Finder’s **Special** menu when ready.
+  With Guest Tools 11, you can shut down from the Mac Library while reviewing
+  choices or viewing results. Finish any running installer first. Shutting down
+  leaves pending choices uninstalled.
+  SheepStation tries to eject the automatic setup disc on restart. If the checklist reappears,
+  choose **Cancel**. Manually inserted Guest Tools discs do not launch the wizard automatically.
 
 ### Running components standalone
 
@@ -636,7 +684,7 @@ directly.
 | **Secure Web Certificate** | Installs this host's SheepStation CA certificate in Netscape Navigator 4.77 and/or Internet Explorer 5 via each browser's own certificate dialog (`Install Certificate` defaults to **Both** or **Choose One...**, alongside `Install in Netscape`, `Install in Internet Explorer`, `SheepStation CA.crt`, `Fingerprints`; fallback `http://10.0.2.2:4430/`). See [Secure websites (SheepSSL)](#secure-websites-sheepssl). | Checked (`interactive`; unchecked if CA not ready) |
 | **Classic Web Starter** | Provides `Open Start Page` (finder-safe launcher), `Start Page.html`, and `Bookmarks.html` (`SheepStation Classic Web` bookmark folder) in classic HTML for Navigator 4.77 and IE5, linking both plain `http://` classic sites and SheepSSL `https://` sites. | Standalone (open from its folder) |
 | **Set Time Zone** | Reads the host-generated `Host Time Zone` file (`SHEEPSTATION-TIMEZONE/1`), compares your Mac's current setting with the host's GMT offset and Daylight Saving Time, and updates `WriteLocation` (preserving latitude/longitude) on confirmation. | Checked (`run`) |
-| **SheepStation Printer** | Installs the `SheepStation PDF` PostScript Printer Description (PPD) into `System Folder:Extensions:Printer Descriptions`, creates and selects the `SheepStation PDF` LPR desktop printer (`10.0.2.2`, queue `sheepstation`), and offers **Print Test Page** to verify end-to-end PDF output. Includes `Read Me` with manual Desktop Printer Utility fallback steps. | Checked (`run`; applies when PDF Printer is on with Internet NAT) |
+| **SheepStation Printer** | Installs the `SheepStation PDF` PostScript Printer Description (PPD) into `System Folder:Extensions:Printer Descriptions` (also includes an optional `SheepStation Architectural` large-format PPD in its folder for manual install), creates and selects the `SheepStation PDF` LPR desktop printer (`10.0.2.2`, queue `sheepstation`), and offers **Print Test Page** to verify end-to-end PDF output. Includes `Read Me` with manual Desktop Printer Utility fallback steps. | Checked (`run`; applies when PDF Printer is on with Internet NAT) |
 | **Network Check** | Queries Open Transport (`OTInetGetInterfaceInfo`) for IP address, subnet mask, router, and DNS server, probes SheepSSL bridge reachability at `http://10.0.2.2:4430/`, and provides an **Open TCP/IP** button to open `System Folder:Control Panels:TCP/IP` directly. | Checked (`interactive`) |
 | **Shared Folder Helper** | Checks whether SheepStation's ExtFS `Unix` shared volume is mounted, offers **Open Unix** in Finder or **Make Alias…** to place a `Unix` alias on the Desktop or in `Apple Menu Items` (asking before replacing an existing item), or explains how to configure **Mac Settings → Shared Folders** while stopped. | Checked (`run`) |
 | **Desktop Setup** | Personalizes your Mac OS 9 Desktop: creates a `Classic Mac Links` Desktop folder of native Internet Location shortcuts (Macintosh Garden, Mac OS 9 Lives, FrogFind, 68k.news, SheepStation, and SheepStation Secure Web), reversibly moves stock Mac OS 9 Desktop aliases (`Register with Apple`, `Browse the Internet`, `Mail`, `QuickTime Player`) into `Unused Desktop Items`, and installs four SheepStation artworks into `System Folder:Appearance:Desktop Pictures:` while setting your chosen wallpaper via Appearance. | Unchecked (`interactive`) |
@@ -658,7 +706,7 @@ When a newer release ships an updated disc or component:
 
 ### Ejecting and reversing changes
 
-Guest Tools installs **zero extensions, zero INITs, and zero background software**. When you are
+Guest Tools installs **zero background daemons** and only adds files you opt into during setup (such as **Finder Hibernate Menu**'s optional `SheepStation Hibernate` INIT or **SheepStation Settings** if copied on disk). When you are
 done, select **SheepStation Guest Tools** in Finder and choose **Special → Eject** (Command-E),
 then click **Eject Disc** in SheepStation. Each component is individually reversible:
 

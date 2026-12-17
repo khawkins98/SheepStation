@@ -3,14 +3,29 @@
  *
  * Reads ":Guest Tools Index" (SHEEPSTATION-WIZARD/1) beside this application rather than
  * hardcoding any component list. Checks ":Secure Web Certificate:SheepStation CA.crt" when
- * an item declares applies_when "sheepssl-on" (default-unchecking and noting "(CA not ready)"
- * if empty/missing, never hiding any item). Presents one native Appearance Manager checklist
- * dialog, then runs each selected item in order ("run" waits cooperatively; "interactive"
- * yields and prompts Next / Skip / Stop Wizard) and concludes with a summary alert.
+ * an item declares applies_when "sheepssl-on" (default-unchecking and noting "Certificate not ready"
+ * if empty/missing, never hiding any item). Shows native selection and review pages,
+ * then runs each selected item in order ("run" waits cooperatively; "interactive"
+ * yields and prompts Next / Skip / Stop Wizard) and concludes with per-tool results.
+ *
+ * WC-3a atomic update mechanics & diagnostics (Tier 2 clean-room, zero code copied):
+ * Behavioral/contract inspiration: Ptolemy v1.0-gold (dadanobel/ptolemy,
+ * commit 0f2112f4686204bd01d5a381d0adaee706b013ab, GPL-2.0-or-later),
+ * product/InstallCore.swift (classicVersion, installClassicATI, toolsDigest,
+ * L814-836, 1367-1387). Implemented independently against SheepStation's
+ * Mac OS 9 Toolbox Setup Guest Tools wizard:
+ *   - Publishes the versioned installed receipt LAST after FlushVol for atomic
+ *     retry safety on partial failure.
+ *   - Checks localized Extensions (Disabled) via Folder Manager ('extD') plus
+ *     localized suffix matching before overwriting disabled extensions, and
+ *     surfaces read-only ATI disabled-extension advisories.
+ *   - Records deterministic tools_digest from Guest Tools Index for upgrade detection.
+ *   - Advises when System Folder:Preferences:Display Preferences may be stale.
  */
 #include "guest_tools_common.h"
 #include <stdio.h>
 
+#ifndef SETUP_GUEST_TOOLS_HOST_TEST
 typedef SInt32 OSStatus;
 typedef UInt16 ThemeBrush;
 typedef UInt16 ThemeFontID;
@@ -36,6 +51,9 @@ extern pascal OSErr SetControlData(ControlHandle inControl, ControlPartCode inPa
 extern pascal OSErr ActivateControl(ControlHandle inControl);
 extern pascal OSErr DeactivateControl(ControlHandle inControl);
 extern pascal OSStatus UseThemeFont(ThemeFontID inFontID, ScriptCode inScript);
+#else
+typedef void *ControlHandle;
+#endif
 
 enum {
     kMaxWizardItems = 16,
@@ -44,8 +62,10 @@ enum {
 };
 
 typedef enum {
-    kOutcomePending = 0,
+    kOutcomeNotSelected = 0,
+    kOutcomePending,
     kOutcomeRan,
+    kInstalled, kRemoved, kCanceled, kChildError,
     kOutcomeSkipped,
     kOutcomeFailed
 } ItemOutcome;
@@ -69,15 +89,28 @@ typedef struct {
     char applies_when[32];
     char summary[144];
     ControlHandle ctrl;
-    Rect summary_rect;
     ItemOutcome outcome;
 } WizardItem;
 
 typedef struct {
     long disc_version;
+    char tools_digest[80];
     int count;
     WizardItem items[kMaxWizardItems];
 } WizardManifest;
+
+typedef struct {
+    Boolean present;
+    long disc_version;
+    char tools_digest[80];
+    char display_sig[64];
+} ToolsReceipt;
+
+enum {
+    kUpgradeNone = 0,
+    kUpgradeUpToDate = 1,
+    kUpgradeAvailable = 2
+};
 
 static void copy_cstr(char *dst, size_t cap, const char *src)
 {
@@ -157,11 +190,29 @@ static Boolean parse_item_line(char *line, WizardItem *item)
     return true;
 }
 
+static Boolean is_valid_digest_token(const char *s)
+{
+    size_t n;
+    if (s == NULL || *s == '\0') return false;
+    n = strlen(s);
+    if (n >= 80) return false;
+    if (strcmp(s, "-") == 0) return true;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        Boolean ok = (c >= '0' && c <= '9') ||
+                     (c >= 'a' && c <= 'f') ||
+                     (c >= 'A' && c <= 'F');
+        if (!ok) return false;
+    }
+    return true;
+}
+
 static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
 {
     size_t pos = 0;
     Boolean saw_header = false;
     Boolean saw_version = false;
+    Boolean saw_digest = false;
 
     memset(out, 0, sizeof *out);
     if (len == 0 || memchr(buf, '\0', len) != NULL) return false;
@@ -193,9 +244,18 @@ static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
             saw_version = true;
             continue;
         }
-        if (out->count >= kMaxWizardItems) {
-            /* Bounds guard: ignore extra items beyond the supported 16-item capacity. */
+        if (!saw_digest && out->count == 0 && strncmp(line, "TOOLS_DIGEST=", 13) == 0) {
+            const char *dig = line + 13;
+            if (!is_valid_digest_token(dig) || strcmp(dig, "-") == 0) {
+                return false;
+            }
+            copy_cstr(out->tools_digest, sizeof out->tools_digest, dig);
+            saw_digest = true;
             continue;
+        }
+        if (out->count >= kMaxWizardItems) {
+            /* Never offer to run a silently truncated setup plan. */
+            return false;
         }
         if (!parse_item_line(line, &out->items[out->count])) {
             return false;
@@ -206,7 +266,155 @@ static Boolean parse_wizard_index(char *buf, size_t len, WizardManifest *out)
     return saw_header && saw_version && out->count > 0;
 }
 
-static OSErr get_self_parent(short *out_vref, long *out_par_id)
+static size_t format_tools_receipt(char *buf, size_t cap, long disc_version,
+                                   const char *tools_digest, const char *display_sig)
+{
+    const char *dig = (tools_digest && tools_digest[0] != '\0') ? tools_digest : "-";
+    const char *sig = (display_sig && display_sig[0] != '\0') ? display_sig : "-";
+    int n;
+
+    if (buf == NULL || cap == 0 || disc_version < 1) return 0;
+    n = snprintf(buf, cap,
+                 "SHEEPSTATION-TOOLS-RECEIPT/1\rDISC_VERSION=%ld\rTOOLS_DIGEST=%s\rDISPLAY_SIG=%s\r",
+                 disc_version, dig, sig);
+    if (n < 0 || (size_t)n >= cap) {
+        buf[0] = '\0';
+        return 0;
+    }
+    return (size_t)n;
+}
+
+static Boolean parse_tools_receipt(char *buf, size_t len, ToolsReceipt *out)
+{
+    size_t pos = 0;
+    Boolean saw_header = false;
+    Boolean saw_version = false;
+
+    memset(out, 0, sizeof *out);
+    if (len == 0 || memchr(buf, '\0', len) != NULL) return false;
+
+    while (pos < len) {
+        size_t start;
+        size_t end;
+        char *line;
+
+        while (pos < len && (buf[pos] == '\r' || buf[pos] == '\n')) pos++;
+        if (pos >= len) break;
+        start = pos;
+        while (pos < len && buf[pos] != '\r' && buf[pos] != '\n') pos++;
+        end = pos;
+        buf[end] = '\0';
+        line = buf + start;
+        if (pos < len) pos++;
+
+        if (!saw_header) {
+            if (strcmp(line, "SHEEPSTATION-TOOLS-RECEIPT/1") != 0) return false;
+            saw_header = true;
+            continue;
+        }
+        if (strncmp(line, "DISC_VERSION=", 13) == 0) {
+            if (!parse_positive_int(line + 13, 1, &out->disc_version)) return false;
+            saw_version = true;
+        } else if (strncmp(line, "TOOLS_DIGEST=", 13) == 0) {
+            if (!is_valid_digest_token(line + 13)) return false;
+            if (strcmp(line + 13, "-") != 0) {
+                copy_cstr(out->tools_digest, sizeof out->tools_digest, line + 13);
+            }
+        } else if (strncmp(line, "DISPLAY_SIG=", 12) == 0) {
+            if (strlen(line + 12) >= sizeof out->display_sig) return false;
+            if (strcmp(line + 12, "-") != 0) {
+                copy_cstr(out->display_sig, sizeof out->display_sig, line + 12);
+            }
+        }
+    }
+
+    out->present = saw_header && saw_version;
+    return out->present;
+}
+
+static int tools_upgrade_status(const WizardManifest *m, const ToolsReceipt *rcpt)
+{
+    if (!rcpt || !rcpt->present) return kUpgradeNone;
+    if (rcpt->disc_version != m->disc_version) return kUpgradeAvailable;
+    if (m->tools_digest[0] != '\0') {
+        if (rcpt->tools_digest[0] == '\0' || strcmp(rcpt->tools_digest, m->tools_digest) != 0) {
+            return kUpgradeAvailable;
+        }
+    }
+    return kUpgradeUpToDate;
+}
+
+static Boolean ascii_contains_ci(const char *haystack, const char *needle)
+{
+    size_t hlen, nlen, i, j;
+    if (haystack == NULL || needle == NULL) return false;
+    hlen = strlen(haystack);
+    nlen = strlen(needle);
+    if (nlen == 0 || nlen > hlen) return false;
+    for (i = 0; i <= hlen - nlen; i++) {
+        Boolean match = true;
+        for (j = 0; j < nlen; j++) {
+            unsigned char a = (unsigned char)haystack[i + j];
+            unsigned char b = (unsigned char)needle[j];
+            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+            if (a != b) {
+                match = false;
+                break;
+            }
+        }
+        if (match) return true;
+    }
+    return false;
+}
+
+/* Match localized Mac OS 9 disabled-extensions folder names when Folder Manager ('extD')
+ * fallback scanning is needed (never assumes English-only). */
+static Boolean is_localized_disabled_folder_name(const char *name)
+{
+    static const char *const kDisabledTags[] = {
+        "(Disabled)",
+        "(disabled)",
+        "(Deaktiv",
+        "(Disattiv",
+        "(Desactiv",
+        "(Uit",
+        "(\x8e\x67\x97\x70\x92\xe2\x8e\x7e", /* MacJapanese partial disabled suffix */
+        "\x81\x69\x8e\x67\x97\x70\x92\xe2\x8e\x7e\x81\x6a" /* MacJapanese fullwidth disabled suffix */
+    };
+    static const char *const kExtPrefixes[] = {
+        "Extensions",
+        "Extensi",
+        "Systemerweiterungen",
+        "Estensioni",
+        "Extensies",
+        "Till\x8agg", /* Swedish MacRoman "Tillagg" */
+        "\x8b\x40\x94\x5c\x8a\x67\x92\xa3" /* MacJapanese Extensions folder name */
+    };
+    size_t i;
+    Boolean has_ext = false;
+    if (name == NULL || name[0] == '\0') return false;
+    for (i = 0; i < sizeof(kExtPrefixes) / sizeof(kExtPrefixes[0]); i++) {
+        if (ascii_contains_ci(name, kExtPrefixes[i])) {
+            has_ext = true;
+            break;
+        }
+    }
+    if (!has_ext) return false;
+    if (ascii_contains_ci(name, "d\x8esactiv") || ascii_contains_ci(name, "desactiv")) {
+        return true;
+    }
+    for (i = 0; i < sizeof(kDisabledTags) / sizeof(kDisabledTags[0]); i++) {
+        if (strstr(name, kDisabledTags[i]) != NULL || ascii_contains_ci(name, kDisabledTags[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+#ifndef SETUP_GUEST_TOOLS_HOST_TEST
+
+static OSErr get_self_parent(short *out_vref, long *out_par_id, Boolean *first_start)
 {
     ProcessSerialNumber me = {0, kCurrentProcess};
     ProcessInfoRec info;
@@ -220,6 +428,9 @@ static OSErr get_self_parent(short *out_vref, long *out_par_id)
     if (err != noErr) return err;
     *out_vref = self.vRefNum;
     *out_par_id = self.parID;
+    /* The hidden QuickTime entry is a copy of the manual launcher. This
+     * only narrows the initial selection, never grants install permission. */
+    *first_start = self.name[0] == 11 && !memcmp(self.name + 1, "Start Setup", 11);
     return noErr;
 }
 
@@ -240,7 +451,7 @@ static Boolean sheepssl_ca_ready(short root_vref, long root_dir)
     return (err == noErr && eof > 0);
 }
 
-static void apply_applicability_hints(WizardManifest *m, short root_vref, long root_dir)
+static void apply_applicability_hints(WizardManifest *m, short root_vref, long root_dir, Boolean first_start)
 {
     Boolean checked_ca = false;
     Boolean ca_ready = false;
@@ -261,181 +472,304 @@ static void apply_applicability_hints(WizardManifest *m, short root_vref, long r
             }
         }
         item->checked = item->default_checked;
+        /* Diagnostics are useful on demand, but require a configured network
+         * or shared folder which may not exist immediately after setup. */
+        if (first_start && (!strcmp(item->id, "network-check") ||
+                            !strcmp(item->id, "shared-folder-helper")))
+            item->checked = false;
     }
 }
 
-static void draw_checklist_text(WindowPtr win, const WizardManifest *m, Boolean show_summaries)
+/* One layout for the entire manifest, including the 16-entry limit on a
+ * 640 x 480 Mac. Review and results use the same order as the launch loop. */
+enum { kChoose, kReview, kResults, kWidth = 564, kListTop = 67 };
+extern pascal SInt32 DrawThemePrimaryGroup(const Rect *, UInt32);
+extern pascal SInt32 DrawThemeFocusRect(const Rect *, Boolean);
+
+typedef struct {
+    WindowPtr window;
+    ControlHandle primary, secondary, back, defaults, clear;
+    WizardManifest *manifest;
+    short page, cursor, stride, rowHeight, bottom, firstRow, listBottom, choiceBottom;
+    Boolean initial[kMaxWizardItems];
+    Boolean active, stopped, restart;
+} SetupView;
+
+static void caption(short x, short y, short w, short h, const char *text, Boolean large)
 {
-    Rect title_rect;
-    Rect sub_rect;
-    char sub_text[128];
-    const char *title = "Select the Guest Tools you want to set up:";
-    int i;
+    Rect r = {y, x, y+h, x+w};
+    UseThemeFont(large ? kThemeSystemFont : kThemeSmallSystemFont, kSmSystemScript);
+    TETextBox((Ptr)text, (long)strlen(text), &r, kTeJustLeft);
+}
 
-    title_rect.top = 12;
-    title_rect.left = 18;
-    title_rect.bottom = 30;
-    title_rect.right = win->portRect.right - 18;
+static int selected_count(const SetupView *v)
+{
+    int n = 0;
+    for (int i = 0; i < v->manifest->count; i++)
+        if (v->manifest->items[i].checked) n++;
+    return n;
+}
 
-    sub_rect.top = 31;
-    sub_rect.left = 18;
-    sub_rect.bottom = 48;
-    sub_rect.right = win->portRect.right - 18;
+static const char *outcome_name(const WizardItem *item)
+{
+    switch (item->outcome) {
+        case kOutcomeRan: return "Unconfirmed";
+        case kInstalled: return "Installed";
+        case kRemoved: return "Removed";
+        case kCanceled: return "Canceled";
+        case kChildError: return "Failed";
+        case kOutcomeFailed: return "Could not open";
+        default: return "Skipped";
+    }
+}
 
-    snprintf(sub_text, sizeof sub_text,
-             "Guest Tools disc version %ld. Each tool can also be opened from its folder.",
-             m->disc_version);
+extern pascal OSStatus DrawThemeListBoxFrame(const Rect *, UInt32);
 
+/* The resource compiler and the lookup table share one mapping. The
+ * three wizard-only icons below are defined in setup_guest_tools.r. */
+static void tool_icon(const WizardItem *item, short x, short y)
+{
+    static const struct { const char *name; short resource; } ids[] = {
+#include "wizard_icons.inc"
+        {"sheepstation-printer", 209}, {"hibernate", 210}, {"webcam", 211}, {"pointer", 213}
+    };
+    Rect r = {y, x, y+16, x+16};
+    for (unsigned i = 0; i < sizeof ids / sizeof ids[0]; i++) {
+        if (!strcmp(item->id, ids[i].name) && PlotIconID(&r, 0, 0, ids[i].resource) == noErr)
+            return;
+    }
+    PlotIconID(&r, 0, 0, 128);
+}
+
+/* Static labels, not sort buttons. The order is the actual launch order. */
+static void heading(short left, short right, short top, const char *title)
+{
+    RGBColor shadow = {0x8888, 0x8888, 0x8888};
+    ForeColor(whiteColor);
+    MoveTo(left, top+16); LineTo(left, top); LineTo(right-1, top);
+    RGBForeColor(&shadow);
+    MoveTo(right-1, top); LineTo(right-1, top+16); LineTo(left, top+16);
     ForeColor(blackColor);
-    UseThemeFont(kThemeSystemFont, kSmSystemScript);
-    TETextBox((Ptr)title, (long)strlen(title), &title_rect, kTeJustLeft);
-
     UseThemeFont(kThemeSmallSystemFont, kSmSystemScript);
-    TETextBox((Ptr)sub_text, (long)strlen(sub_text), &sub_rect, kTeJustLeft);
-
-    if (!show_summaries) return;
-
-    for (i = 0; i < m->count; i++) {
-        const WizardItem *item = &m->items[i];
-        if (item->summary[0] != '\0') {
-            TETextBox((Ptr)item->summary, (long)strlen(item->summary),
-                      &item->summary_rect, kTeJustLeft);
-        }
-    }
+    MoveTo(left+7, top+12);
+    DrawText((Ptr)title, 0, (short)strlen(title));
 }
 
-static void build_checkbox_title(const WizardItem *item, Boolean inline_summary, Str255 out_pstr)
+static void draw_setup(const SetupView *v)
 {
-    char buf[256];
-    if (inline_summary && item->summary[0] != '\0') {
-        snprintf(buf, sizeof buf, "%s%s - %s",
-                 item->name,
-                 item->ca_not_ready ? " (CA not ready)" : "",
-                 item->summary);
+    const WizardManifest *m = v->manifest;
+    const WizardItem *focus = &m->items[v->cursor];
+    int selected = selected_count(v);
+    char text[144];
+    Rect icon = {11, 17, 43, 49};
+    if (v->page == kChoose) OffsetRect(&icon, 0, -8);
+    Boolean choosing = v->page == kChoose;
+    Rect list = {choosing ? v->firstRow-20 : 56, 16,
+                 choosing ? v->listBottom : v->bottom, kWidth-16};
+    UInt32 state = v->active ? 1 : 0;
+    ForeColor(blackColor);
+    if (!choosing || v->firstRow >= 56) {
+        PlotIconID(&icon, 0, 0, 128);
+        caption(60, 10, 360, 18, v->page == kChoose ? "Choose Guest Tools" :
+                v->page == kReview ? "Review your choices" :
+                v->stopped ? "Setup stopped" : "Setup results", true);
+        if (!choosing) caption(60, 29, 484, 16,
+                v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
+                "Unconfirmed means the tool did not report a result.", false);
+        snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
+        caption(453, 12, 96, 16, text, false);
+    }
+    if (!choosing) DrawThemePrimaryGroup(&list, state);
+
+    if (v->page == kChoose) {
+        short y = v->firstRow + v->cursor * v->rowHeight;
+        Rect ring = {y+1, 48, y+15, kWidth-24};
+        Rect pane = {v->listBottom+8, 16, v->bottom, kWidth-16};
+        DrawThemePrimaryGroup(&pane, state);
+        DrawThemeListBoxFrame(&list, state);
+        heading(16, 63, list.top, "Run");
+        heading(63, 374, list.top, "Guest Tool");
+        heading(374, kWidth-16, list.top, "During Setup");
+        RGBColor saved;
+        GetBackColor(&saved);
+        BackColor(whiteColor);
+        Rect body = {list.top+17, list.left, list.bottom, list.right};
+        EraseRect(&body);
+        for (int i = 0; i < m->count; i++) {
+            const WizardItem *item = &m->items[i];
+            short top = v->firstRow + i * v->rowHeight;
+            tool_icon(item, 65, top+1);
+            caption(87, top, 285, 17, item->name, true);
+            caption(383, top+2, 154, 15, item->ca_not_ready ? "Certificate not ready" :
+                    item->mode == kModeInteractive ? "Follow the prompts" :
+                    (!strcmp(item->id, "hibernate") || !strcmp(item->id, "webcam") ||
+                     !strcmp(item->id, "pointer")) ?
+                    "May require restart" : "", false);
+        }
+        /* TextEdit erases its text boxes, including adjacent focus edges. */
+        DrawThemeFocusRect(&ring, v->active);
+        RGBBackColor(&saved);
+        caption(28, pane.top+5, 510, 17, focus->name, true);
+        caption(28, pane.top+24, 510, 28, focus->summary, false);
+        snprintf(text, sizeof text, "Open later from the %s folder on the disc.", focus->folder);
+        caption(28, pane.bottom-18, 510, 16, focus->ca_not_ready ?
+                "Certificate not ready. Check SheepSSL on the host." :
+                focus->mode == kModeInteractive ?
+                "Return to Setup to continue or skip this tool." : text, false);
     } else {
-        snprintf(buf, sizeof buf, "%s%s",
-                 item->name,
-                 item->ca_not_ready ? " (CA not ready)" : "");
-    }
-    gt_cstr_to_pstr(buf, out_pstr);
-}
-
-static void flash_button(ControlHandle btn)
-{
-    long ticks = 0;
-    HiliteControl(btn, inButton);
-    Delay(6, &ticks);
-    HiliteControl(btn, 0);
-}
-
-static Boolean run_checklist_dialog(WizardManifest *m)
-{
-    const short win_w = 520;
-    const short list_top = 56;
-    const short btn_area = 48;
-    const Rect scr = qd.screenBits.bounds;
-    const short scr_w = (short)(scr.right - scr.left);
-    const short scr_h = (short)(scr.bottom - scr.top);
-    const short max_win_h = (short)(scr_h - 64);
-    short row_stride = 48;
-    short summary_h = 26;
-    Boolean show_summaries = true;
-    short win_h;
-    short win_left;
-    short win_top;
-    Rect win_rect;
-    WindowPtr win = NULL;
-    ControlHandle root_ctrl = NULL;
-    ControlHandle ok_btn = NULL;
-    ControlHandle cancel_btn = NULL;
-    Boolean is_default = true;
-    Boolean is_active = true;
-    Boolean accepted = false;
-    Boolean done = false;
-    short btn_top;
-    Rect ok_rect;
-    Rect cancel_rect;
-    int i;
-
-    if (list_top + m->count * row_stride + btn_area > max_win_h) {
-        short avail = (short)(max_win_h - list_top - btn_area);
-        short fit_stride = (short)(avail / m->count);
-        if (fit_stride >= 34) {
-            row_stride = fit_stride;
-            summary_h = (short)(row_stride - 20);
-        } else {
-            row_stride = (fit_stride >= 22) ? fit_stride : 22;
-            summary_h = 0;
-            show_summaries = false;
+        int row = 0;
+        for (int i = 0; i < m->count; i++) {
+            const WizardItem *item = &m->items[i];
+            if (!item->checked) continue;
+            short y = kListTop + row * v->stride;
+            snprintf(text, sizeof text, "%d.", ++row);
+            caption(30, y+2, 26, 16, text, false);
+            tool_icon(item, 55, y+1);
+            caption(78, y, 279, 18, item->name, true);
+            caption(366, y+2, 170, 16, v->page == kResults ? outcome_name(item) :
+                    item->ca_not_ready ? "Certificate not ready" :
+                    item->mode == kModeInteractive ? "Follow the prompts" : "Wait for tool to close", false);
         }
     }
+    if (v->page == kResults)
+        caption(18, v->bottom+16, 317, 32, v->restart ?
+                "Restart once to apply changes." : "You can open tools again from the disc.", false);
+    else {
+        snprintf(text, sizeof text, "%d of %d selected", selected, m->count);
+        caption(18, v->bottom+18, 126, 18, text, false);
+    }
+}
 
-    btn_top = (short)(list_top + m->count * row_stride + 10);
-    win_h = (short)(btn_top + 36);
-    win_left = (short)(scr.left + (scr_w - win_w) / 2);
-    win_top = (short)(scr.top + 20 + (scr_h - 20 - win_h) / 2);
-    if (win_top < scr.top + 42) win_top = (short)(scr.top + 42);
+static void refresh_setup(SetupView *v)
+{
+    Boolean choose = v->page == kChoose;
+    Boolean results = v->page == kResults;
+    SetPort(v->window);
+    short bottom = v->choiceBottom;
+    if (!choose) {
+        int rows = selected_count(v);
+        bottom = kListTop + (rows < 2 ? 2 : rows) * v->stride + 10;
+    }
+    if (bottom != v->bottom) {
+        // Keep short runs compact. Move the controls together so Back can
+        // restore the full list without losing any of the user's choices.
+        v->bottom = bottom;
+        SizeWindow(v->window, kWidth, bottom+49, true);
+        if (!results) MoveControl(v->back, 240, bottom+13);
+        MoveControl(v->secondary, 344, bottom+13);
+        MoveControl(v->primary, 448, bottom+13);
+    }
+    for (int i = 0; i < v->manifest->count; i++) {
+        WizardItem *item = &v->manifest->items[i];
+        if (choose) {
+            SetControlValue(item->ctrl, item->checked);
+            ShowControl(item->ctrl);
+        } else if (item->ctrl) HideControl(item->ctrl);
+    }
+    if (choose) {
+        ShowControl(v->defaults);
+        ShowControl(v->clear);
+    } else if (!results) {
+        HideControl(v->defaults);
+        HideControl(v->clear);
+    }
+    ShowControl(v->primary);
+    if (v->page == kReview) ShowControl(v->back); else if (!results) HideControl(v->back);
+    if (!results || v->restart) ShowControl(v->secondary); else HideControl(v->secondary);
+    HiliteControl(v->primary, choose && !selected_count(v) ? 255 : 0);
+    SetControlTitle(v->primary, (ConstStringPtr)(choose ? "\pReview..." :
+        !results ? "\pRun Tools" : v->restart ? "\pLater" : "\pDone"));
+    InvalRect(&v->window->portRect);
+}
 
-    win_rect.top = win_top;
-    win_rect.left = win_left;
-    win_rect.bottom = (short)(win_top + win_h);
-    win_rect.right = (short)(win_left + win_w);
+static ControlHandle setup_button(WindowPtr win, short x, short y, short width, ConstStringPtr title)
+{
+    Rect r = {y, x, y+22, x+width};
+    return NewControl(win, &r, title, false, 0, 0, 1, pushButProc, 0);
+}
 
-    win = NewCWindow(NULL, &win_rect, "\pSetup Guest Tools", false,
-                     movableDBoxProc, (WindowPtr)-1L, false, 0);
-    if (win == NULL) return false;
+static Boolean awaiting, quit_requested;
 
+static pascal OSErr quit_setup(const AppleEvent *event, AppleEvent *reply, long refcon)
+{
+    (void)event; (void)reply; (void)refcon;
+    /* Finder may quit the wizard during shutdown. Never approve a pending
+     * selection or initiate a second restart, or abandon an active child. */
+    if (awaiting) return userCanceledErr;
+    quit_requested = true;
+    return noErr;
+}
+
+/* True means run the reviewed selection, or an explicit mouse click on
+ * Restart on the results page. Return always means Later on that page. */
+static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Boolean restart)
+{
+    const Rect scr = qd.screenBits.bounds;
+    SetupView view = {0}, *v = &view;
+    v->manifest = m;
+    v->page = results ? kResults : kChoose;
+    v->active = true;
+    v->restart = restart;
+    v->stopped = stopped;
+    v->stride = m->count <= 12 ? 22 : 288 / m->count;
+    /* At 13-16 rows reclaim the decorative header before sacrificing the
+     * description or pushing any buttons below the 480-pixel desktop. */
+    v->rowHeight = m->count == 16 ? 17 : 18;
+    v->firstRow = m->count <= 12 ? 59 : 26;
+    v->listBottom = v->firstRow + m->count * v->rowHeight + 5;
+    v->choiceBottom = v->bottom = v->listBottom + 80;
+    short height = v->bottom + 49;
+    short x = scr.left + (scr.right-scr.left-kWidth)/2;
+    short y = scr.top + 42 + (scr.bottom-scr.top-height-64)/2;
+    if (y < scr.top + 44) y = scr.top + 44;
+    Rect bounds = {y,x,y+height,x+kWidth};
+    /* On 9.2.2 a frontmost movableDBoxProc suppressed the Power-key
+     * confirmation before Finder could send Quit. Keep the wizard modeless
+     * even on the results screen with Restart available. */
+    WindowPtr win = NewCWindow(NULL, &bounds, "\pSetup Guest Tools", false,
+                                noGrowDocProc, (WindowPtr)-1L, false, 0);
+    if (!win) goto failed;
+    v->window = win;
     SetPort(win);
     SetThemeWindowBackground(win, kThemeBrushDialogBackgroundActive, false);
-    if (CreateRootControl(win, &root_ctrl) != noErr) {
-        root_ctrl = NULL;
+    ControlHandle root_ctrl = NULL;
+    if (CreateRootControl(win, &root_ctrl) != noErr) goto failed;
+    if (!results) {
+        for (int i = 0; i < m->count; i++) {
+            WizardItem *item = &m->items[i];
+            short top = v->firstRow + v->rowHeight * i;
+            Rect r = {top,26,top+v->rowHeight,46};
+            v->initial[i] = item->checked;
+            item->ctrl = NewControl(win, &r, "\p", false, item->checked, 0, 1, checkBoxProc, i);
+            if (!item->ctrl) goto failed;
+        }
     }
-
-    for (i = 0; i < m->count; i++) {
-        WizardItem *item = &m->items[i];
-        Rect cb_rect;
-        Str255 cb_title;
-        short top = (short)(list_top + i * row_stride);
-
-        cb_rect.top = top;
-        cb_rect.left = 18;
-        cb_rect.bottom = (short)(top + 18);
-        cb_rect.right = (short)(win_w - 18);
-
-        item->summary_rect.top = (short)(top + 19);
-        item->summary_rect.left = 38;
-        item->summary_rect.bottom = (short)(top + 19 + summary_h);
-        item->summary_rect.right = (short)(win_w - 18);
-
-        build_checkbox_title(item, !show_summaries, cb_title);
-        item->ctrl = NewControl(win, &cb_rect, cb_title, true,
-                                item->checked ? 1 : 0, 0, 1, checkBoxProc, (long)i);
+    short buttons = v->bottom + 13;
+    if (!results) {
+        v->defaults = setup_button(win, 133, buttons, 100, "\pDefaults");
+        v->clear = setup_button(win, 243, buttons, 86, "\pClear All");
+        v->back = setup_button(win, 240, buttons, 88, "\pBack");
+        if (!v->back || !v->defaults || !v->clear) goto failed;
     }
-
-    cancel_rect.top = btn_top;
-    cancel_rect.left = (short)(win_w - 198);
-    cancel_rect.bottom = (short)(btn_top + 22);
-    cancel_rect.right = (short)(win_w - 114);
-    cancel_btn = NewControl(win, &cancel_rect, "\pCancel", true, 0, 0, 1, pushButProc, 0);
-
-    ok_rect.top = btn_top;
-    ok_rect.left = (short)(win_w - 102);
-    ok_rect.bottom = (short)(btn_top + 22);
-    ok_rect.right = (short)(win_w - 18);
-    ok_btn = NewControl(win, &ok_rect, "\pContinue", true, 0, 0, 1, pushButProc, 0);
-    if (ok_btn != NULL) {
-        SetControlData(ok_btn, kControlEntireControl, kControlPushButtonDefaultTag,
-                       sizeof is_default, &is_default);
-    }
-
+    v->secondary = setup_button(win, 344, buttons, 92, results ? "\pRestart" : "\pCancel");
+    v->primary = setup_button(win, 448, buttons, 100, "\pReview...");
+    if (!v->primary || !v->secondary) goto failed;
+    Boolean is_default = true;
+    SetControlData(v->primary, kControlEntireControl, kControlPushButtonDefaultTag,
+                   sizeof is_default, &is_default);
+    refresh_setup(v);
     ShowWindow(win);
     SelectWindow(win);
-
+    Boolean accepted = false, done = false;
     while (!done) {
         EventRecord ev;
+        ControlHandle pressed = NULL;
         if (!WaitNextEvent(everyEvent, &ev, 30, NULL)) continue;
-
         switch (ev.what) {
+            case kHighLevelEvent:
+                AEProcessAppleEvent(&ev);
+                if (quit_requested) done = true;
+                break;
             case mouseDown: {
                 WindowPtr hit_win = NULL;
                 short part = FindWindow(ev.where, &hit_win);
@@ -464,32 +798,32 @@ static Boolean run_checklist_dialog(WizardManifest *m)
                     SetPort(win);
                     GlobalToLocal(&local_pt);
                     cpart = FindControl(local_pt, win, &ctrl);
-                    if (ctrl != NULL && cpart != 0 && TrackControl(ctrl, local_pt, NULL) != 0) {
-                        if (ctrl == ok_btn) {
-                            accepted = true;
-                            done = true;
-                        } else if (ctrl == cancel_btn) {
-                            accepted = false;
-                            done = true;
-                        } else {
-                            SetControlValue(ctrl, 1 - GetControlValue(ctrl));
-                        }
+                    if (ctrl && cpart && TrackControl(ctrl, local_pt, NULL))
+                        pressed = ctrl;
+                    else if (!ctrl && v->page == kChoose && local_pt.h >= 48 &&
+                             local_pt.h < kWidth-24 && local_pt.v >= v->firstRow &&
+                             local_pt.v < v->listBottom-5) {
+                        /* Reading a row must never opt into installing it. */
+                        v->cursor = (local_pt.v - v->firstRow) / v->rowHeight;
+                        InvalRect(&win->portRect);
                     }
                 }
                 break;
             }
             case keyDown:
             case autoKey: {
-                unsigned char ch = (unsigned char)(ev.message & charCodeMask);
-                if (ch == 0x0D || ch == 0x03) {
-                    if (ok_btn != NULL) flash_button(ok_btn);
-                    accepted = true;
-                    done = true;
-                } else if (ch == 0x1B || (ch == '.' && (ev.modifiers & cmdKey) != 0)) {
-                    if (cancel_btn != NULL) flash_button(cancel_btn);
-                    accepted = false;
-                    done = true;
-                }
+                unsigned char ch = ev.message & charCodeMask;
+                if (ch == 0x1B || (ch == '.' && (ev.modifiers & cmdKey))) {
+                    if (ev.what == keyDown) done = true;
+                } else if (ch == 13 || ch == 3) {
+                    if (ev.what == keyDown && selected_count(v)) pressed = v->primary;
+                } else if (v->page == kChoose && !(ev.modifiers & cmdKey)) {
+                    if (ch == ' ' && ev.what == keyDown) pressed = m->items[v->cursor].ctrl;
+                    if (ch == 30 || ch == 31) {
+                        v->cursor = (v->cursor + (ch == 30 ? m->count-1 : 1)) % m->count;
+                        InvalRect(&win->portRect);
+                    }
+                } else if (v->page == kReview && ch == 28) pressed = v->back;
                 break;
             }
             case updateEvt:
@@ -497,42 +831,63 @@ static Boolean run_checklist_dialog(WizardManifest *m)
                     BeginUpdate(win);
                     SetPort(win);
                     EraseRect(&win->portRect);
-                    draw_checklist_text(win, m, show_summaries);
+                    draw_setup(v);
                     UpdateControls(win, win->visRgn);
                     EndUpdate(win);
                 }
                 break;
             case activateEvt:
                 if ((WindowPtr)ev.message == win) {
-                    Boolean active = (ev.modifiers & activeFlag) != 0;
-                    if (active != is_active) {
-                        is_active = active;
-                        SetPort(win);
-                        SetThemeWindowBackground(win,
-                            active ? kThemeBrushDialogBackgroundActive
-                                   : kThemeBrushDialogBackgroundInactive,
-                            true);
-                        if (root_ctrl != NULL) {
-                            if (active) ActivateControl(root_ctrl);
-                            else DeactivateControl(root_ctrl);
-                        }
+                    v->active = (ev.modifiers & activeFlag) != 0;
+                    SetPort(win);
+                    SetThemeWindowBackground(win, v->active ? kThemeBrushDialogBackgroundActive :
+                                             kThemeBrushDialogBackgroundInactive, true);
+                    if (root_ctrl) {
+                        if (v->active) ActivateControl(root_ctrl);
+                        else DeactivateControl(root_ctrl);
                     }
+                    if (v->active) refresh_setup(v);
                 }
                 break;
-            default:
-                break;
         }
-    }
-
-    for (i = 0; i < m->count; i++) {
-        if (m->items[i].ctrl != NULL) {
-            m->items[i].checked = (GetControlValue(m->items[i].ctrl) != 0);
+        if (!pressed) continue;
+        if (pressed == v->primary) {
+            if (v->page == kChoose && selected_count(v)) v->page = kReview;
+            else if (v->page != kChoose) {
+                accepted = v->page == kReview;
+                done = true;
+            }
+        } else if (pressed == v->secondary) {
+            accepted = results && restart;
+            done = true;
+        } else if (pressed == v->back) v->page = kChoose;
+        else if (pressed == v->defaults || pressed == v->clear) {
+            for (int i = 0; i < m->count; i++) m->items[i].checked = pressed == v->defaults && v->initial[i];
+        } else if (v->page == kChoose) {
+            for (int i = 0; i < m->count; i++) {
+                if (pressed == m->items[i].ctrl) {
+                    v->cursor = i;
+                    m->items[i].checked = !m->items[i].checked;
+                    break;
+                }
+            }
         }
-        m->items[i].ctrl = NULL;
+        if (!done) refresh_setup(v);
     }
-
+    for (int i = 0; i < m->count; i++) m->items[i].ctrl = NULL;
     DisposeWindow(win);
     return accepted;
+failed:
+    if (win) DisposeWindow(win);
+    if (results) {
+        gt_alert(kAlertCautionAlert, "\pNot enough memory to show setup results.",
+                 restart ? "\pSave your work, then choose Restart from the Finder's Special menu."
+                         : "\pCheck the tools you ran before repeating setup.");
+        return false;
+    }
+    gt_alert(kAlertStopAlert, "\pNot enough memory to display Guest Tools.",
+             "\pClose other applications and try again.");
+    return false;
 }
 
 static void bring_self_to_front(void)
@@ -576,8 +931,53 @@ static WaitResult prompt_stop_waiting(const char *item_name, Boolean timed_out)
     return kWaitStopWizard;
 }
 
+/* Completion alone says nothing about cancellation or a failed copy. Only a
+ * confirmed change from the child being awaited earns a single final offer. */
+static Boolean restart_pending;
+static ProcessSerialNumber awaited;
+static ItemOutcome reported;
+static pascal OSErr note_restart(const AppleEvent *event, AppleEvent *reply, long refcon)
+{
+    ProcessSerialNumber sender;
+    DescType type;
+    Size size;
+    long ack = 1;
+    if (!awaiting || AEGetAttributePtr((AppleEvent *)event, keyAddressAttr, typeProcessSerialNumber, &type,
+                          &sender, sizeof sender, &size) != noErr ||
+        size != sizeof sender || sender.highLongOfPSN != awaited.highLongOfPSN ||
+        sender.lowLongOfPSN != awaited.lowLongOfPSN)
+        return errAEEventNotHandled;
+    if (refcon) {
+        if (reported != kOutcomeRan) return errAEEventNotHandled;
+        reported = (ItemOutcome)refcon;
+    }
+    if (!refcon || refcon == kInstalled || refcon == kRemoved)
+        restart_pending = true;
+    return AEPutParamPtr(reply, keyDirectObject, 'long', &ack, sizeof ack);
+}
+
+static void request_finder_restart(void)
+{
+    OSType finder = 'MACS';
+    AEAddressDesc target = {typeNull, NULL};
+    AppleEvent event = {typeNull, NULL}, reply = {typeNull, NULL};
+    OSErr err;
+    err = AECreateDesc(typeApplSignature, &finder, sizeof finder, &target);
+    if (!err) err = AECreateAppleEvent('FNDR', 'rest', &target, kAutoGenerateReturnID,
+                                      kAnyTransactionID, &event);
+    if (!err) err = AESend(&event, &reply, kAENoReply, kAENormalPriority, kAEDefaultTimeout, NULL, NULL);
+    AEDisposeDesc(&reply);
+    AEDisposeDesc(&event);
+    AEDisposeDesc(&target);
+    if (err) gt_alert(kAlertCautionAlert, "\pCould not ask Finder to restart.",
+                      "\pChoose Restart from the Finder's Special menu when ready.");
+}
+
 static WaitResult wait_for_child(ProcessSerialNumber child_psn, const char *item_name)
 {
+    reported = kOutcomeRan;
+    awaited = child_psn;
+    awaiting = true;
     unsigned long next_prompt = TickCount() + 60UL * 60UL; /* 60 seconds */
 
     for (;;) {
@@ -592,6 +992,7 @@ static WaitResult wait_for_child(ProcessSerialNumber child_psn, const char *item
             return kWaitFinished;
         }
         if (WaitNextEvent(everyEvent, &ev, 10, NULL)) {
+            if (ev.what == kHighLevelEvent) AEProcessAppleEvent(&ev);
             if (ev.what == keyDown || ev.what == autoKey) {
                 unsigned char ch = (unsigned char)(ev.message & charCodeMask);
                 if (ch == 0x1B || (ch == '.' && (ev.modifiers & cmdKey) != 0)) {
@@ -682,59 +1083,244 @@ static SInt16 prompt_interactive_step(const char *item_name)
     return item;
 }
 
-static void append_outcome_group(char *dst, size_t cap, const char *label,
-                                 const WizardManifest *m, ItemOutcome target, Boolean *has_any)
+#define TOOLS_RECEIPT_FILENAME_PSTR "\pSheepStation Tools Receipt"
+#define TOOLS_RECEIPT_TMP_PSTR "\pSheepStation Tools Receipt.tmp"
+
+enum {
+    kGtOnSystemDisk = -32768,
+    kGtDontCreateFolder = false,
+    kGtCreateFolder = true,
+    kGtDirectoryAttr = 0x10
+};
+
+typedef struct {
+    short vref;
+    long dir_id;
+    Boolean valid;
+} GtFolderLoc;
+
+static Boolean find_extensions_disabled_folder(GtFolderLoc *out)
 {
-    int i;
-    Boolean first = true;
-    size_t len = strlen(dst);
+    short vref = 0;
+    long dir_id = 0;
+    short sys_vref = 0;
+    long sys_dir = 0;
+    short idx;
 
-    for (i = 0; i < m->count; i++) {
-        if (m->items[i].outcome != target) continue;
-        if (first) {
-            if (*has_any && len + 1 < cap) {
-                dst[len++] = '\r';
-                dst[len] = '\0';
-            }
-            if (len + strlen(label) + 2 < cap) {
-                len += (size_t)snprintf(dst + len, cap - len, "%s: ", label);
-            }
-            *has_any = true;
-            first = false;
-        } else if (len + 2 < cap) {
-            len += (size_t)snprintf(dst + len, cap - len, ", ");
+    memset(out, 0, sizeof *out);
+    if (FindFolder(kGtOnSystemDisk, 'extD', kGtDontCreateFolder, &vref, &dir_id) == noErr) {
+        out->vref = vref;
+        out->dir_id = dir_id;
+        out->valid = true;
+        return true;
+    }
+    if (FindFolder(kGtOnSystemDisk, kSystemFolderType, kGtDontCreateFolder,
+                   &sys_vref, &sys_dir) != noErr) {
+        return false;
+    }
+    for (idx = 1;; idx++) {
+        CInfoPBRec cpb;
+        Str255 name;
+        char cname[64];
+        memset(&cpb, 0, sizeof cpb);
+        name[0] = 0;
+        cpb.dirInfo.ioVRefNum = sys_vref;
+        cpb.dirInfo.ioDrDirID = sys_dir;
+        cpb.dirInfo.ioNamePtr = name;
+        cpb.dirInfo.ioFDirIndex = idx;
+        if (PBGetCatInfoSync(&cpb) != noErr) break;
+        if ((cpb.dirInfo.ioFlAttrib & kGtDirectoryAttr) == 0) continue;
+        gt_pstr_to_cstr(name, cname, sizeof cname);
+        if (is_localized_disabled_folder_name(cname)) {
+            out->vref = sys_vref;
+            out->dir_id = cpb.dirInfo.ioDrDirID;
+            out->valid = true;
+            return true;
         }
+    }
+    return false;
+}
 
-        if (len + strlen(m->items[i].name) < cap - 4) {
-            len += (size_t)snprintf(dst + len, cap - len, "%s", m->items[i].name);
-        } else if (len + 3 < cap && (len < 3 || strcmp(dst + len - 3, "...") != 0)) {
-            snprintf(dst + len, cap - len, "...");
-            len = strlen(dst);
-            break;
+static Boolean file_in_folder(const GtFolderLoc *loc, ConstStr255Param name)
+{
+    FSSpec spec;
+    FInfo info;
+    if (!loc || !loc->valid) return false;
+    return FSMakeFSSpec(loc->vref, loc->dir_id, name, &spec) == noErr &&
+           FSpGetFInfo(&spec, &info) == noErr;
+}
+
+static Boolean ati_disabled_in_folder(const GtFolderLoc *ext_disabled)
+{
+    short idx;
+    if (!ext_disabled || !ext_disabled->valid) return false;
+    if (file_in_folder(ext_disabled, "\pATI Graphics Accelerator")) return true;
+    for (idx = 1;; idx++) {
+        CInfoPBRec cpb;
+        Str255 name;
+        memset(&cpb, 0, sizeof cpb);
+        name[0] = 0;
+        cpb.hFileInfo.ioVRefNum = ext_disabled->vref;
+        cpb.hFileInfo.ioDirID = ext_disabled->dir_id;
+        cpb.hFileInfo.ioNamePtr = name;
+        cpb.hFileInfo.ioFDirIndex = idx;
+        if (PBGetCatInfoSync(&cpb) != noErr) break;
+        if ((cpb.hFileInfo.ioFlAttrib & kGtDirectoryAttr) != 0) continue;
+        if (cpb.hFileInfo.ioFlFndrInfo.fdType == 'INIT' &&
+            cpb.hFileInfo.ioFlFndrInfo.fdCreator == 'ATI ') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void compute_display_sig(char *out, size_t cap)
+{
+    GDHandle gd = GetDeviceList();
+    GDHandle main_gd = GetMainDevice();
+    int monitors = 0;
+    long w = 0;
+    long h = 0;
+    short depth = 0;
+
+    while (gd != NULL) {
+        monitors++;
+        gd = GetNextDevice(gd);
+    }
+    if (main_gd != NULL && *main_gd != NULL) {
+        Rect r = (*main_gd)->gdRect;
+        w = (long)(r.right - r.left);
+        h = (long)(r.bottom - r.top);
+        if ((*main_gd)->gdPMap != NULL && *((*main_gd)->gdPMap) != NULL) {
+            depth = (*((*main_gd)->gdPMap))->pixelSize;
+        }
+    }
+    snprintf(out, cap, "%ldx%ld@%d#%d", w, h, (int)depth, monitors);
+}
+
+static Boolean display_preferences_exists(void)
+{
+    short pref_vref = 0;
+    long pref_dir = 0;
+    FSSpec spec;
+    FInfo info;
+    if (FindFolder(kGtOnSystemDisk, kPreferencesFolderType, kGtDontCreateFolder,
+                   &pref_vref, &pref_dir) != noErr) {
+        return false;
+    }
+    return FSMakeFSSpec(pref_vref, pref_dir, "\pDisplay Preferences", &spec) == noErr &&
+           FSpGetFInfo(&spec, &info) == noErr;
+}
+
+static void read_tools_receipt(ToolsReceipt *out)
+{
+    short pref_vref = 0;
+    long pref_dir = 0;
+    FSSpec spec;
+    char buf[512];
+    size_t len = 0;
+
+    memset(out, 0, sizeof *out);
+    if (FindFolder(kGtOnSystemDisk, kPreferencesFolderType, kGtDontCreateFolder,
+                   &pref_vref, &pref_dir) != noErr) {
+        return;
+    }
+    if (FSMakeFSSpec(pref_vref, pref_dir, TOOLS_RECEIPT_FILENAME_PSTR, &spec) != noErr) {
+        return;
+    }
+    if (gt_read_file_text(&spec, buf, sizeof buf, &len) == noErr && len < sizeof buf) {
+        if (!parse_tools_receipt(buf, len, out)) {
+            memset(out, 0, sizeof *out);
         }
     }
 }
 
-static void show_summary_alert(const WizardManifest *m, Boolean stopped_early)
+static OSErr publish_tools_receipt_atomic(long disc_version, const char *tools_digest,
+                                          const char *display_sig)
 {
-    char expl_c[256];
-    Str255 expl_p;
-    Boolean has_any = false;
+    short sys_vref = 0;
+    long sys_dir = 0;
+    short pref_vref = 0;
+    long pref_dir = 0;
+    FSSpec tmp_spec, dst_spec;
+    char payload[512];
+    size_t plen;
+    short ref = 0;
+    long count;
+    OSErr err;
 
-    expl_c[0] = '\0';
-    append_outcome_group(expl_c, sizeof expl_c, "Ran", m, kOutcomeRan, &has_any);
-    append_outcome_group(expl_c, sizeof expl_c, "Skipped", m, kOutcomeSkipped, &has_any);
-    append_outcome_group(expl_c, sizeof expl_c, "Failed", m, kOutcomeFailed, &has_any);
-    if (!has_any) {
-        snprintf(expl_c, sizeof expl_c, "No tools were selected.");
+    plen = format_tools_receipt(payload, sizeof payload, disc_version, tools_digest, display_sig);
+    if (plen == 0) return paramErr;
+
+    if (FindFolder(kGtOnSystemDisk, kSystemFolderType, kGtDontCreateFolder,
+                   &sys_vref, &sys_dir) == noErr) {
+        (void)FlushVol(NULL, sys_vref);
     }
-    gt_cstr_to_pstr(expl_c, expl_p);
 
-    bring_self_to_front();
-    gt_alert(kAlertPlainAlert,
-             stopped_early ? (ConstStringPtr) "\pSetup Guest Tools stopped."
-                           : (ConstStringPtr) "\pSetup Guest Tools finished.",
-             expl_p);
+    err = FindFolder(kGtOnSystemDisk, kPreferencesFolderType, kGtCreateFolder,
+                     &pref_vref, &pref_dir);
+    if (err != noErr) return err;
+
+    err = FSMakeFSSpec(pref_vref, pref_dir, TOOLS_RECEIPT_TMP_PSTR, &tmp_spec);
+    if (err == noErr) (void)FSpDelete(&tmp_spec);
+    else if (err != fnfErr) return err;
+
+    err = FSpCreate(&tmp_spec, 'ttxt', 'TEXT', smSystemScript);
+    if (err != noErr) return err;
+
+    err = FSpOpenDF(&tmp_spec, fsWrPerm, &ref);
+    if (err == noErr) {
+        count = (long)plen;
+        err = FSWrite(ref, &count, payload);
+        if (err == noErr && count != (long)plen) err = ioErr;
+        {
+            OSErr cerr = FSClose(ref);
+            if (err == noErr) err = cerr;
+        }
+    }
+    if (err != noErr) {
+        (void)FSpDelete(&tmp_spec);
+        return err;
+    }
+
+    err = FlushVol(NULL, pref_vref);
+    if (err != noErr) {
+        (void)FSpDelete(&tmp_spec);
+        return err;
+    }
+
+    err = FSMakeFSSpec(pref_vref, pref_dir, TOOLS_RECEIPT_FILENAME_PSTR, &dst_spec);
+    if (err == noErr) {
+        err = FSpDelete(&dst_spec);
+        if (err != noErr) {
+            (void)FSpDelete(&tmp_spec);
+            return err;
+        }
+    } else if (err != fnfErr) {
+        (void)FSpDelete(&tmp_spec);
+        return err;
+    }
+
+    err = FSpRename(&tmp_spec, TOOLS_RECEIPT_FILENAME_PSTR);
+    if (err != noErr) {
+        (void)FSpDelete(&tmp_spec);
+        return err;
+    }
+    return FlushVol(NULL, pref_vref);
+}
+
+static Boolean confirm_disabled_extension_override(const char *ext_name)
+{
+    char msg[128];
+    char expl[200];
+    Str255 msg_p, expl_p;
+    snprintf(msg, sizeof msg, "\"%s\" is currently disabled.", ext_name);
+    snprintf(expl, sizeof expl,
+             "\"%s\" is in your Extensions (Disabled) folder. Keep it disabled, or run its installer anyway?",
+             ext_name);
+    gt_cstr_to_pstr(msg, msg_p);
+    gt_cstr_to_pstr(expl, expl_p);
+    return !gt_confirm(msg_p, expl_p, "\pKeep Disabled", "\pRun Anyway");
 }
 
 int main(void)
@@ -743,15 +1329,32 @@ int main(void)
     char idx_buf[8192];
     size_t idx_len = 0;
     WizardManifest manifest;
+    ToolsReceipt prior_receipt;
+    GtFolderLoc ext_disabled;
+    char cur_display_sig[64];
+    Boolean ati_disabled = false;
+    Boolean stale_display_prefs = false;
     short root_vref = 0;
     long root_dir = 0;
     Boolean stopped_early = false;
+    Boolean first_start = false;
     int i;
 
     gt_init_toolbox();
     RegisterAppearanceClient();
+    AEEventHandlerUPP quit_handler = NewAEEventHandlerUPP(quit_setup);
+    if (quit_handler)
+        AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, quit_handler, 0, false);
+    AEEventHandlerUPP handler = NewAEEventHandlerUPP(note_restart);
+    if (handler) {
+        AEInstallEventHandler('NSGT', 'rReq', handler, 0, false);
+        AEInstallEventHandler('NSGT', 'xIns', handler, kInstalled, false);
+        AEInstallEventHandler('NSGT', 'xRem', handler, kRemoved, false);
+        AEInstallEventHandler('NSGT', 'xCan', handler, kCanceled, false);
+        AEInstallEventHandler('NSGT', 'xErr', handler, kChildError, false);
+    }
 
-    if (get_self_parent(&root_vref, &root_dir) != noErr ||
+    if (get_self_parent(&root_vref, &root_dir, &first_start) != noErr ||
         gt_document_beside_me("\pGuest Tools Index", &idx_spec) != noErr) {
         gt_alert(kAlertStopAlert,
                  "\p\"Guest Tools Index\" was not found beside this program.",
@@ -768,14 +1371,51 @@ int main(void)
         return 0;
     }
 
-    apply_applicability_hints(&manifest, root_vref, root_dir);
+    read_tools_receipt(&prior_receipt);
+    (void)find_extensions_disabled_folder(&ext_disabled);
+    ati_disabled = ati_disabled_in_folder(&ext_disabled);
+    compute_display_sig(cur_display_sig, sizeof cur_display_sig);
+    if (prior_receipt.present &&
+        prior_receipt.display_sig[0] != '\0' &&
+        strcmp(prior_receipt.display_sig, cur_display_sig) != 0 &&
+        display_preferences_exists()) {
+        stale_display_prefs = true;
+    }
 
-    if (!run_checklist_dialog(&manifest)) {
+    apply_applicability_hints(&manifest, root_vref, root_dir, first_start);
+
+    if (tools_upgrade_status(&manifest, &prior_receipt) == kUpgradeAvailable) {
+        char msg[128];
+        Str255 msg_p;
+        snprintf(msg, sizeof msg,
+                 "Guest Tools update available (v%ld -> v%ld).",
+                 prior_receipt.disc_version, manifest.disc_version);
+        gt_cstr_to_pstr(msg, msg_p);
+        gt_alert(kAlertNoteAlert, msg_p,
+                 "\pSelect the tools you want to update in Setup Guest Tools.");
+    }
+
+    if (stale_display_prefs) {
+        gt_alert(kAlertNoteAlert,
+                 "\pDisplay Preferences may be outdated.",
+                 "\pDisplay resolution or monitor count changed since the previous Guest Tools setup. "
+                 "If colors or monitor positions look misplaced, check Monitors or remove "
+                 "System Folder:Preferences:Display Preferences.");
+    }
+
+    if (ati_disabled) {
+        gt_alert(kAlertNoteAlert,
+                 "\pATI Graphics Accelerator is currently disabled.",
+                 "\pIt was found in your disabled extensions folder. Enable it in Extensions Manager "
+                 "if you want hardware 3D acceleration.");
+    }
+
+    if (!run_setup(&manifest, false, false, false)) {
         return 0;
     }
 
     for (i = 0; i < manifest.count; i++) {
-        manifest.items[i].outcome = manifest.items[i].checked ? kOutcomePending : kOutcomeSkipped;
+        manifest.items[i].outcome = manifest.items[i].checked ? kOutcomePending : kOutcomeNotSelected;
     }
 
     for (i = 0; i < manifest.count; i++) {
@@ -786,6 +1426,25 @@ int main(void)
 
         if (!item->checked) continue;
 
+        if (strcmp(item->id, "hibernate") == 0 &&
+            file_in_folder(&ext_disabled, "\pSheepStation Hibernate") &&
+            !confirm_disabled_extension_override("SheepStation Hibernate")) {
+            item->outcome = kOutcomeSkipped;
+            continue;
+        }
+        if (strcmp(item->id, "webcam") == 0 &&
+            file_in_folder(&ext_disabled, "\pSheepStation Webcam") &&
+            !confirm_disabled_extension_override("SheepStation Webcam")) {
+            item->outcome = kOutcomeSkipped;
+            continue;
+        }
+        if (strcmp(item->id, "pointer") == 0 &&
+            file_in_folder(&ext_disabled, "\pSheepStation Pointer") &&
+            !confirm_disabled_extension_override("SheepStation Pointer")) {
+            item->outcome = kOutcomeSkipped;
+            continue;
+        }
+
         err = launch_component_entry(root_vref, root_dir, item, &child_psn, &is_appl);
         if (err != noErr) {
             item->outcome = kOutcomeFailed;
@@ -795,15 +1454,16 @@ int main(void)
         if (item->mode == kModeRun) {
             if (is_appl) {
                 WaitResult wr = wait_for_child(child_psn, item->name);
+                awaiting = false;
                 if (wr == kWaitFinished) {
-                    item->outcome = kOutcomeRan;
+                    item->outcome = reported;
                     bring_self_to_front();
-                } else if (wr == kWaitSkipped) {
-                    item->outcome = kOutcomeRan;
                 } else {
-                    item->outcome = kOutcomeSkipped;
-                    stopped_early = true;
-                    break;
+                    item->outcome = reported == kOutcomeRan ? kOutcomeSkipped : reported;
+                    if (wr != kWaitSkipped) {
+                        stopped_early = true;
+                        break;
+                    }
                 }
             } else {
                 gt_yield_ticks(30);
@@ -833,6 +1493,37 @@ int main(void)
         }
     }
 
-    show_summary_alert(&manifest, stopped_early);
+    {
+        /* Atomic commit order: only publish the versioned receipt LAST after
+         * selected steps complete without failure and FlushVol succeeds.
+         * Also emit the host installation receipt only when at least one
+         * component reported kInstalled (removals still defer restart). */
+        Boolean installed_any = false;
+        Boolean ran_any = false;
+        Boolean had_failure = false;
+        for (i = 0; i < manifest.count; i++) {
+            if (manifest.items[i].outcome == kInstalled) installed_any = true;
+            if (manifest.items[i].outcome == kOutcomeRan ||
+                manifest.items[i].outcome == kInstalled) {
+                ran_any = true;
+            }
+            if (manifest.items[i].outcome == kOutcomeFailed ||
+                manifest.items[i].outcome == kChildError) {
+                had_failure = true;
+            }
+        }
+        if (ran_any && !had_failure && !stopped_early && manifest.disc_version > 0) {
+            (void)publish_tools_receipt_atomic(manifest.disc_version,
+                                               manifest.tools_digest,
+                                               cur_display_sig);
+        }
+        if (installed_any && manifest.disc_version > 0) {
+            gt_emit_guest_tools_installed((unsigned long)manifest.disc_version, false, false);
+        }
+    }
+
+    bring_self_to_front();
+    if (run_setup(&manifest, true, stopped_early, restart_pending)) request_finder_restart();
     return 0;
 }
+#endif /* !SETUP_GUEST_TOOLS_HOST_TEST */

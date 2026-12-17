@@ -90,7 +90,7 @@ each codegen change. (There is no interpreter column.)
 | 2026-12-11 | **1.00** | 1.00 | 1.00 | 1.00 | 1.00 | **2.31** | 1.00 | 1.00* | 1.00* | 5.00 | `a8a2f4ea` (PR #57 / #36 Wave 3): idle-power cleanup (`NS_GCLK_IDLE_RELAX`, `NS_USB_OHCI_QUIET`), leaf contiguous-PA page-straddle fast path (`NS_JIT_XLATE_LEAF_STRADDLE`), 4-way set-associative C-TLB (`NS_GUEST_TLB_4WAY`), and 68k arena dispatch hoisting + `bcctr` fall-through (`NS_JIT_ARENA_DISPATCH_OPT`, `NS_JIT_ARENA_BCCTR_FT`). Codegen golden gate `74/74` unchanged (`a64/op` parity). |
 
 **`carry-chain`, `rc1`, `alu`, `fp-add`, `fp-fma`, and `shift` are now optimal at `1.00 a64/op`.**
-Live Mac OS 9.2.2 G4 results for the PR #40 (`0a5ac363`), PR #49 Wave 2 (`be08f383`), PR #57 Wave 3 (`a8a2f4ea`), and PR #94 Wave 5 (`aebcc451`) campaigns are recorded below.
+Live Mac OS 9.2.2 G4 results for the PR #40 (`0a5ac363`), PR #49 Wave 2 (`be08f383`), PR #57 Wave 3 (`a8a2f4ea`), PR #94 Wave 5 (`aebcc451`), and the #15 Phase 4 follow-up (`phase4-issue15-ab-20261215`) campaigns are recorded below.
 
 #### 2026-06-11 perf sentinel — post-Machine-Layer-M1 drift check
 
@@ -687,19 +687,20 @@ default ON vs. QEMU 11.0.2 `-M mac99 -m 256 -cpu G4 -g 640x480x32`):
 Exact same 2 GiB Mac OS 9.2.2 system disk (`Macintosh HD`, 256 MiB RAM, G4, 640×480×32, Virtual
 Memory on), targeting writable `Macintosh HD` for the Disk subtest. Subtests reflect counterbalanced
 AC-power A/B runs on Apple M5 under `ns-boot-lock.sh exclusive --measurement`: FPU/Math/Mix/Disk/16-bit
-QuickDraw on `be08f383` (PR #49 / #36 Wave 2), and CPU + 8-bit QuickDraw updated on **Wave 5
-(`aebcc451` / `c7047ad5`, PR #94 / #15)** against `origin/main` (`8b56e11b`) and QEMU 11.0.2:
+QuickDraw on `be08f383` (PR #49 / #36 Wave 2), CPU + 8-bit QuickDraw updated on **Wave 5
+(`aebcc451` / `c7047ad5`, PR #94 / #15)**, and the full matched suite refreshed on **#15 Phase 4
+(`phase4-issue15-ab-20261215`, `OPT` vs `origin/main` `0c9ed411` and QEMU 11.0.2)**:
 
-| Speedometer 4.02 metric | SheepStation (`aebcc451` / `be08f383`) | QEMU 11.0.2 (`mac99`, G4) | Relative speed |
+| Speedometer 4.02 metric | SheepStation (`#15 Phase 4` / `aebcc451`) | QEMU 11.0.2 (`mac99`, G4) | Relative speed |
 |---|---:|---:|---:|
-| **FPU Benchmarks Average** | **`385.5–398.5`** (mean `392.0`, **`+16.1%`** vs. `27e047f8`, FPU Whet **`+59.2%`**) | `62.392` (`290k` Flops/s) | **`~6.28× faster`** |
-| **Math (main panel)** | **`22,276–22,318`** (mean `22,297`; `22,500` smoke on `c7047ad5`) | `5,338.933` | **`~4.18× faster`** |
-| **Benchmark Mix Average** | **`813.1–815.7`** (mean `814.4`, **`+24.6%`** vs. `27e047f8`, KWhet **`+47.5%`**) | `300.218` | **`~2.71× faster`** |
-| **CPU (main panel, Wave 5 `aebcc451`)** | **`232.6–235.3`** (mean `234.0`, **`+32.3%`** vs. `8b56e11b` `176.9`) | `198.3–205.7` (mean `202.0`) | **`1.16× faster`** (`+15.8%`) |
-| **Disk (main panel, Macintosh HD)** | **`4.87–4.93`** (MWDMA, mean `4.90`) | `4.853` (CMD646 DMA) | **Parity (`1.01×`)** |
-| **Color 16-bit / 8-bit QuickDraw** | **`177.6–178.8`** (mean `178.2`) / **`92.1–93.0`** (mean `92.6`, `5cae053d` quiet; `+2.0%` on `c7047ad5`) | `176.293` / `93.305` | **`1.01× faster`** / **Near-parity (`0.99×`, `0.5 ms`)** |
-| Full suite wall time / host CPU | **`34.17 s`** / **`30.82 s`** | `39.7 s` / `34.6 s` | **`~1.16× faster`** |
-| Cold boot to Finder (`640×480×32`) | **`13.93–14.16 s`** (mean `14.04 s`) | `30.20–31.04 s` | **`~2.19× faster`** |
+| **FPU Benchmarks Average** | **`424.0–426.4`** (mean `425.2`) | `66.2` (`62.5–69.9`) | **`6.42× faster`** |
+| **Math (main panel)** | **`22,939–23,062`** (mean `23,001`) | `5,958` (`5,403–6,512`) | **`3.86× faster`** |
+| **Benchmark Mix Average** | **`904.7–917.1`** (mean `910.9`) | `309.5` (`285.4–333.7`) | **`2.94× faster`** |
+| **CPU (main panel)** | **`234.5`** (`01-opt`, `Cmd+A` `n=1`; matches Wave 5 `aebcc451` `234.0`) | `195.5` (`194.6–196.4`) | **`1.20× faster`** (`+20.0%`) |
+| **Disk (main panel, Macintosh HD)** | **`4.87–4.90`** (MWDMA, mean `4.89`) | `4.81` (`4.67–4.95`) | **Parity (`1.02×`)** |
+| **Color 16-bit / 8-bit QuickDraw** | **`227.0–229.1`** (mean `228.05`) / **`97.9–103.3`** (mean **`100.58`**, `Cmd+G`; `93.5–93.8` in `Cmd+A`) | `180.0` (`177.7–182.4`) / `86.1` (`Cmd+G`; `94.5` in `Cmd+A`) | **`1.27× faster`** / **`1.17× faster`** (`Cmd+G`, `+8.50%` vs `0c9ed411` `92.7`) |
+| Full suite wall time / host CPU | **`34.37 s`** / **`30.90 s`** | `35.99 s` / `32.50 s` | **`~1.05× faster`** |
+| Cold boot to Finder (`640×480×32`) | **`13.93–14.16 s`** (mean `14.04 s`, `0a5ac363`) | `30.20–31.04 s` | **`~2.19× faster`** |
 
 Note on Benchmark Mix: `KWhetstones/sec` jumped **`+47.5%`** (`3,303 → 4,872`) and FPU Whetstones
 jumped **`+59.2%`** (`230.0 → 366.2`) from `27e047f8` to `be08f383`; Host RAS logged `1.07B` native
@@ -722,11 +723,11 @@ against QEMU 11.0.2 (`-M mac99 -m 256 -cpu G4`):
 | **Photoshop 7.0.1 Unsharp Mask** (`4096×4096` TIFF, `150%`, `r=5.0`, `a8a2f4ea`) | **`2.12 s`** (`2.022–2.210 s`, mean `2.116 s`, **`-4.64%`** vs. `b01f7f4c`; `1.69–1.75 s` CPU, mean `1.720 s`) | `5.03 s` (`5.05 s` CPU) | **`2.38× faster`** (`2.94×` less CPU) | 100% pixel-identical (`sha=934187b2bd2b`, `diff=6.672`) |
 | **Photoshop 7.0.1 35.3 MB LZW TIFF open** (`4096×4096`, `a8a2f4ea`) | **`1.78–1.86 s`** (mean `1.82 s`, **`-10.94%`** vs. `b01f7f4c` `2.04 s`) | `4.73 s` (range `3.34–4.73 s`) | **`2.60× faster`** (vs. `4.73 s`) | Identical `6.25%` canvas |
 | **Photoshop 7.0.1 cold app launch** (`a8a2f4ea`) | **`10.86–10.92 s`** (mean `10.89 s`, **`-11.59%`** vs. `b01f7f4c` `12.32 s`; boot `12.22–12.26 s`, mean `12.24 s`) | `15.28–21.69 s` (boot `30.38 s`) | **`~1.4–2.0× faster`** (`2.48×` boot) | Same Color Settings modal |
-| **MacBench 5.0 CD-ROM** (`800×600×32`, `G3/300 = 1000`, `a8a2f4ea`) | **`68,753`** (`68,074–69,431`, **`+8.96%`** vs. `b01f7f4c` `63,100`) | `20,005` | **`3.44× faster`** | ATAPI DMA vs. QEMU IDE CD-ROM |
-| **MacBench 5.0 Disk** (`800×600×32`, `G3/300 = 1000`, `a8a2f4ea`) | **`24,756`** (`24,642–24,869`, **`+7.29%`** vs. `b01f7f4c` `23,073`) | `8,909` | **`2.78× faster`** | KeyLargo MWDMA vs. QEMU CMD646 DMA |
-| **MacBench 5.0 Graphics** (`800×600×32`, `G3/300 = 1000`, `a8a2f4ea`) | **`28,499`** (`28,339–28,658`, `+1.03%` vs. `b01f7f4c` `28,209`) | `15,582` | **`1.83× faster`** | Same 800×600×32 QuickDraw suite |
-| **MacBench 5.0 Processor** (`800×600×32`, integer/memory mix, `be08f383`) | **`9,162`** (Wave 3 `a8a2f4ea` parity; see Wave 3 summary below) | `5,364` | **`1.71× faster`** | Same `MacBench5.toast` main suite |
-| **MacBench 5.0 full 4-test suite** (wall / host CPU, `a8a2f4ea`) | **`96.78 s`** / **`56.91 s`** (`56.58–57.23 s`) | `203.6 s` / `178.0 s` | **`~2.10× faster` (`3.13×` less CPU)** | All 4 main tests completed (`DSErrCode [$AF0]=0000`) |
+| **MacBench 5.0 CD-ROM** (`800×600×32`, `G3/300 = 1000`, `#15 Phase 4`) | **`63,882`** (`61,902–65,862`; Wave 3 `a8a2f4ea`: `68,753`) | `19,717` (`19,261–20,172`) | **`3.24× faster`** | ATAPI DMA vs. QEMU IDE CD-ROM |
+| **MacBench 5.0 Disk** (`800×600×32`, `G3/300 = 1000`, `#15 Phase 4`) | **`24,378`** (`24,339–24,417`) | `8,493` (`8,155–8,830`) | **`2.87× faster`** | KeyLargo MWDMA vs. QEMU CMD646 DMA |
+| **MacBench 5.0 Graphics** (`800×600×32`, `G3/300 = 1000`, `#15 Phase 4`) | **`32,015`** (`31,902–32,127`, **`+12.3%`** vs. Wave 3 `28,499`) | `15,529` (`15,312–15,746`) | **`2.06× faster`** | Same 800×600×32 QuickDraw suite |
+| **MacBench 5.0 Processor** (`800×600×32`, integer/memory mix, `#15 Phase 4`) | **`9,494`** (`9,480–9,508`, **`+3.6%`** vs. Wave 2 `9,162`) | `5,153` (`5,133–5,172`) | **`1.84× faster`** | Same `MacBench5.toast` main suite |
+| **MacBench 5.0 full 4-test suite** (wall / host CPU, `#15 Phase 4`) | **`96.74 s`** / **`58.63 s`** (`58.20–59.05 s`) | `205.26 s` / `179.31 s` | **`2.12× faster` (`3.06×` less CPU)** | All 4 main tests completed (`DSErrCode [$AF0]=0000`) |
 
 ### Campaign Work-Removed Summary (`01f07502` → `8117b98b`, PRs #16, #17, #18, #19, #20, #21, #22, #25)
 
@@ -859,6 +860,16 @@ and `wave5-phase5c-20261213-1318` (3-way AC-power baseline `5cae053d` vs. `8b56e
 | **Speedometer 4.02 CPU** (`Cmd+R`, AC power, `n=2`) | `SelfLoopPlan` bounded diamond forward-skip persistence (`NS_JIT_SELF_LOOP_DIAMOND=1`, `diamond=80–81`, eliminating multi-block loop churn in hot `0x0f7d14c8 → 0x0f7d14ec` loop) | Final `c7047ad5`: `176.926 → 233.987` (**`+32.25%`**, `232.6–235.3`, **`1.16×` QEMU `202.008`**); 3-way `5cae053d`: `175.016 → 234.932` (**`+34.2%`**, **`1.163×` QEMU**) |
 | **Speedometer 4.02 8-bit QuickDraw** (`Cmd+G`, AC power, `n=2`) | Native `mftb`/`mftbu` leaf trampoline (`NS_JIT_MFTB=1`, `-60.8M` exits / 30 iters) + inline empty-`cache_range` `isync` fast-skip (`NS_JIT_ISYNC_FAST=1`, `-22.3M` exits) + adaptive `pm4_present_tick()` backoff (`-25.6M` `mach_absolute_time` calls) + ATI Rage128 GART MRU/VRAM cache | Quiet 3-way `5cae053d`: `91.058 → 92.579` (**`+1.67%`**, `0.1145 s` vs. QEMU `0.1140 s` / `93.305`, **`0.992×` / within `0.5 ms` of QEMU**); final `c7047ad5`: `78.004 → 79.572` (**`+2.01%`**, `+5.9%` in contended pair) |
 
+### #15 Phase 4 Work-Removed & Performance Summary (`0c9ed411` → `phase4-issue15`, `mftb` Pairing, 25 MHz TB & Direct-RAM PM4 2D Fast-Paths)
+
+Counterbalanced AC-power A/B packets on Apple M5 (`ns-host-lease exclusive --measurement`, 256 MiB RAM, G4, guest VM ON, zero profiler flags, `load5=1.99–3.53 <= 4.0`) against `origin/main` (`0c9ed411`) and QEMU 11.0.2 (`mac99`, G4). Packet: `phase4-issue15-ab-20261215` (pre-red-team-bounds binary `2b1e40aad01a81b8f6394282055c470b`, followed by the 1-line unaligned `page_off <= 0xffcu` bounds guard in `dev_ati_rage128_probe.cpp`).
+
+| Benchmark (`0c9ed411` → `phase4-issue15`) | Primary work / exit delta | Measured delta |
+|---|---|---|
+| **Speedometer 4.02 8-bit QuickDraw** (`Cmd+G`, `640×480×32`, AC power, `n=2`) | Exact 25 MHz `ns_to_tb` fast-path (`ns / 40u`, eliminating `__udivmodti4`) + contiguous `mftb`/`mftbu` snapshot pairing (`NS_JIT_MFTB_PAIR`, `mftb_pair=22/33`, `#1925` 32-bit `MOV Wd, W0`, `-76%` `VirtClockTB` sample share) + direct guest-RAM PM4 window + steady-state `0x9a`/`0x91` 2D fast-paths + hoisted 4 KiB IB page pointer + inline short `ati_r128_fill_span` (`bpp=1`, `<=16`) + cached BAR0 base / fast-exit writer probe (`-24%` `pm4_observe_indirect_scan` samples) | `92.704 → 100.582` (**`+8.50%`**, `97.880–103.283`, `0.1055 s` vs. `0.1145 s`, **`1.168×`** matched `QEMU` `86.112`, also beating `Wave 5` `QEMU` `93.305` and prior `97.242`) |
+| **Speedometer 4.02 Full Suite** (`Cmd+A`, `640×480×32`, AC power, `n=2`) | Same `NS_JIT_MFTB_PAIR` + ATI Rage128 2D PM4 fast-paths | 16-bit QD `228.05` (`227.0–229.1`, **`1.27×` QEMU** `180.0`), Mix **`910.9`** (`2.94×` QEMU), FPU **`425.2`** (`6.42×` QEMU), Math **`23,001`** (`3.86×` QEMU), CPU `234.5` (`n=1`, `1.20×` QEMU `195.5`) |
+| **MacBench 5.0** (`800×600×32`, AC power, `n=2`) | Same ATI Rage128 2D PM4 + `mftb` pairing suite | Graphics **`32,015`** (`31,902–32,127`, **`+12.3%`** vs. Wave 3 `28,499`, **`2.06×` QEMU** `15,529`), Processor **`9,494`** (**`1.84×` QEMU** `5,153`), Disk **`24,378`** (`2.87×`), CD-ROM **`63,882`** (`3.24×`), `96.74 s` / `58.63 s` vs. `205.26 s` / `179.31 s` (`3.06×` less CPU) |
+
 ### Ptolemy 1.0 beta 6 on the Same Mac OS 9.2.2 Disk (2026-12-10/11)
 
 [Ptolemy](https://github.com/dadanobel/ptolemy) is a third-party PowerPC Mac emulator for Apple
@@ -895,6 +906,21 @@ the clean-installed 2 GiB disk used above, with the ClassicBench disc
 - **Not compared.** Ptolemy's Mac OS 9 hardware 3D (Radeon 9000 RAVE/OpenGL, Voodoo 5 Glide) goes
   beyond SheepStation's experimental Rage 128 Pro 3D; no 3D benchmark was run.
 
+### Ptolemy 1.0 (v1.0-gold) and Quiet CINEBENCH 2003 Re-verification (2026-12-17)
+
+Same-host comparison against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/ptolemy/commit/0f2112f4686204bd01d5a381d0adaee706b013ab) (`0f2112f4`, released `2026-12-14`, `GPL-2.0-or-later`; `MacRISC2` / `7455`, 512 MiB, Radeon 9000 + `classic` NDRV, 640x480x32, `openbios-ppc-v5`) and quiet re-verification of `a8a2f4ea` (Wave 3 baseline above) versus `5722f765` on the same Mac OS 9.2.2 disk (`installed.dsk`, VM on, `ClassicBench` `.cdr` from `cinebench_2003.sit`):
+
+| Build / Engine & Condition | `n` | CINEBENCH 2003 1-CPU (`CB-CPU`, visual) | Render Wall (median / mean) | Render CPU (mean) | Notes |
+|---|---:|---|---:|---:|---|
+| SheepStation `a8a2f4ea` (`NS_UI_AUTH=0`, `load5 < 2.5`) | 3 | `348, 346, 328` (median `346`, mean `340.7`) | `79.642 s` / `80.685 s` | `81.217 s` | Quiet baseline (`SheepShaver/e2e/run_cinebench_ab.py`); `fastpath=LIVE`, `0` post-init `DSErrCode [$AF0]` |
+| SheepStation `5722f765` (`NS_UI_AUTH=0`, `load5 < 2.5`) | 3 | `344, 331, 345` (median `344`, mean `340.0`) | `79.609 s` / `80.688 s` | `81.297 s` | `-0.04%` median (`+0.004%` mean) wall delta vs `a8a2f4ea`; `fastpath=LIVE`, `0` post-init `DSErrCode` |
+| SheepStation `5722f765` (`NS_UI_AUTH=1`, `load5 < 2.5`) | 3 | `348, 343, 345` (median `345`, mean `345.3`) | `79.557 s` / `79.202 s` | `80.100 s` | `NS_UI_AUTH=1` active; zero measurable slowdown, `fastpath=LIVE`, `0` post-init `DSErrCode` |
+
+- **3D castle pixel parity and contention attribution.** Across all 9 interleaved runs (`A/B/C` x 3), the 300x305 castle render crop `(320, 145, 620, 450)` was bit-identical (`max_abs_diff = 0`, `sha256` `971cb0539557f803049ddd82c43518a001149f353bfccb29567dbcf7dd022dfd`). Earlier triage runs under heavy host contention (`load1 = 9.00..82.61`) had depressed SheepStation (`5722f765`) to `182..226 CB-CPU` (while Ptolemy `v1.0-gold` scored `266, 275 CB-CPU` at `103.3 s, 101.3 s` in the contended `n=2` pair); the quiet interleaved re-run confirms zero code regression between `a8a2f4ea` and `5722f765` and zero `NS_UI_AUTH=1` overhead.
+- **Cold startup on `installed.dsk` (paired `n=3`, `2026-12-16`):** Under concurrent host load (`load1 = 13..42`), SheepStation (`5722f765`) reached Finder desktop in `37.028 s` median (`37.047 s` mean, `19.30 s` CPU median) and Control Strip in `39.819 s` median (`39.860 s` mean), versus Ptolemy `v1.0-gold` at `38.094 s` Finder median (`39.687 s` mean, `36.03 s` CPU median) and `43.361 s` Control Strip median (`44.108 s` mean).
+- **Installer `#2524` (`Big System Morsels`) note:** Ptolemy `v1.0-gold` also reproduces the Mac OS 9.2.2 Universal installer `#2524` abort (`0/2` unpaced, `1/3` at `PT_CPU_SPEED=25`, `1/4` CD-paced; see [`dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md)).
+- **Not compared (3D performance).** Ptolemy `v1.0-gold` hardware 3D (Radeon 9000 RAVE/OpenGL, Voodoo 5 Glide) was not benchmarked against SheepStation's Rage 128 Pro path here. On this branch, SheepStation's Rage 128 Pro 2D/3D path adds brush 0 (`MONO_FG_BG`), general multi-rect `0x9b`, color-key `0x9c`, `WRAP`/`MIRROR`/`CLAMP_TO_EDGE`, bilinear `1/1` and `2/2`, extended `prim_tex_combine` / `CONSTANT_COLOR_C`, and face-culling/flat-shading `FPU_SETUP` verified byte-identical against the shared CPU oracle in offline tests (`test_ati_pm4_metal`, `test_dev_ati_rage128_probe`), alongside the new in-guest OS 9 RAVE/OpenGL pixel-witness harness (`RaveGlWitness`, `make -C SheepShaver e2e-ati-pixel-witness`; covered by the live Mac OS 9 RAVE/OpenGL and 1-pixel negative-control suite).
+
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 
 For period context against the fastest real Mac OS 9-bootable PowerPC hardware: the fastest stock
@@ -910,8 +936,8 @@ hardware today; original OS versions varied between Mac OS 9 and Mac OS X on CIN
 |---|---|---|---|
 | **CINEBENCH 2003 v1** (`CB-CPU`) | **`350 CB-CPU`** (`78.8 s` mean, `347–353`, 1 CPU, `a8a2f4ea`) | `56 CB-CPU` (`478.8 s`, 1 CPU) | Single **1.0 GHz G4**: `89` (iMac G4/1.0, ComputerBase), `91` (Sonnet 1.0 GHz, Planting Field), `93` (MDD Single 1.0 GHz, Macinplay); **Power Mac G4 Dual 1.25 GHz MDD**: **`120 CB-CPU`** (1 CPU) / **`220–224 CB-CPU`** (both CPUs, `1.83×` MP scaling; XLR8YourMac, ComputerBase); **1.42 GHz G4** (1 CPU, Mac mini): `128 CB-CPU`; **Dual 1.42 GHz G4 FW800**: `107 s` MP render; **Dual 2.0 GHz G5**: **`219 CB-CPU`** (1 CPU) / `401 CB-CPU` (`51 s`, 2 CPUs; MacRumors / Bare Feats). |
 | **AltiVec Fractal Carbon 1.3** (`MegaFlops`) | **`13,498.9 MegaFlops`** (`1.0 s`, 1 CPU, `be08f383`; `40.36B` insns on `a8a2f4ea`) | `388 MegaFlops` (`34.8 s`, 1 CPU) | Single-CPU G4s: **G4/450** `1,500 MFlops` (Dauger Research), **Quicksilver 733** `2,503–2,574 MFlops`, **Quicksilver 800** `2,866 MFlops`, **Quicksilver 867** `3,108–3,339 MFlops` (AppleInsider survey). Dual-CPU G4s: **Dual 1.0 GHz Xserve G4** `~6,580 MFlops` (JPL cluster), **Quicksilver Dual 1.0 GHz** `7,053 MFlops`, **Dual 1.25 GHz MDD** `~10,000 MFlops` (`1.4 s`, Macwelt), **Dual 1.42 GHz FW800** `10,800 MFlops` (Bare Feats). |
-| **MacBench 5.0** (`G3/300 = 1,000`, `800×600×32`, `a8a2f4ea` / `be08f383`) | **`9,162`** CPU (`be08f383`); **`24,756`** Disk; **`28,499`** Graphics; **`68,753`** CD | `5,364` CPU; `8,909` Disk; `15,582` Graphics; `20,005` CD | Built-in **G3/300**: `1,000` all. **Processor:** G4/400–450 Sawtooth `1,218–1,321`, Dual 533 Digital Audio `1,609` (MacsOnly), **1.53 GHz G4 upgrade** `3,714`, **Dual 2.3 GHz G5 Classic** `5,015`, **1.8 GHz 7448 G4 upgrade** `5,347` (Low End Mac / NewerTech). **Graphics:** G3 B&W + G4/400 (Rage 128) `3,365–3,558` (Macinfo.de), Dual 533 Digital Audio `4,308` (GeForce2 MX) / **`4,745`** (ATI Radeon AGP, MacsOnly). **Disk:** G4/400 HDD `1,937`, Dual 1.0 GHz MDD `3,820` (HDD) / `7,994` (OWC SSD), Dual 2.3 GHz G5 Classic `12,118`. |
-| **Speedometer 4.02** (`Quadra 605 = 1.0`, `aebcc451` / `be08f383`) | **`232.6–235.3`** CPU (mean `234.0`, `aebcc451`); **`385.5–398.5`** FPU Avg; **`22,276–22,318`** Math; **`4.87–4.93`** Disk | `202.0` CPU (`198.3–205.7`); `62.4` FPU Avg; `5,339` Math; `4.85` Disk | **PowerBook G4/400** (OS 9.x): `30.5` CPU, `1,120` Math, `3.26` Disk; **G4/450** (OS 9.1): `32.8` CPU, `1,206` Math, `4.57` Disk; **Dual 1.0 GHz MDD** (OS 9.2.2): `4.61–4.79` Disk; **1.53 GHz G4 upgrade**: `93.4–93.7` CPU, `~3,900` Math; **1.8 GHz 7448 G4 upgrade** (OS 9.1): **`109.8`** CPU, `4,678` Math, `4.67` Disk; **Dual 2.3 GHz G5** (Classic): `81.0` CPU, `39,088` Math, `5.04` Disk (Low End Mac / NewerTech). |
+| **MacBench 5.0** (`G3/300 = 1,000`, `800×600×32`, `#15 Phase 4` / `a8a2f4ea`) | **`9,494`** CPU (`9,480–9,508`); **`24,378`** Disk; **`32,015`** Graphics; **`63,882`** CD (`68,753` on `a8a2f4ea`) | `5,153` CPU; `8,493` Disk; `15,529` Graphics; `19,717` CD | Built-in **G3/300**: `1,000` all. **Processor:** G4/400–450 Sawtooth `1,218–1,321`, Dual 533 Digital Audio `1,609` (MacsOnly), **1.53 GHz G4 upgrade** `3,714`, **Dual 2.3 GHz G5 Classic** `5,015`, **1.8 GHz 7448 G4 upgrade** `5,347` (Low End Mac / NewerTech). **Graphics:** G3 B&W + G4/400 (Rage 128) `3,365–3,558` (Macinfo.de), Dual 533 Digital Audio `4,308` (GeForce2 MX) / **`4,745`** (ATI Radeon AGP, MacsOnly). **Disk:** G4/400 HDD `1,937`, Dual 1.0 GHz MDD `3,820` (HDD) / `7,994` (OWC SSD), Dual 2.3 GHz G5 Classic `12,118`. |
+| **Speedometer 4.02** (`Quadra 605 = 1.0`, `#15 Phase 4` / `aebcc451`) | **`234.5`** CPU (`01-opt`, `234.0` on `aebcc451`); **`425.2`** FPU Avg; **`23,001`** Math; **`4.89`** Disk; **`100.6`** 8-bit QD | `195.5` CPU (`194.6–196.4`); `66.2` FPU Avg; `5,958` Math; `4.81` Disk | **PowerBook G4/400** (OS 9.x): `30.5` CPU, `1,120` Math, `3.26` Disk; **G4/450** (OS 9.1): `32.8` CPU, `1,206` Math, `4.57` Disk; **Dual 1.0 GHz MDD** (OS 9.2.2): `4.61–4.79` Disk; **1.53 GHz G4 upgrade**: `93.4–93.7` CPU, `~3,900` Math; **1.8 GHz 7448 G4 upgrade** (OS 9.1): **`109.8`** CPU, `4,678` Math, `4.67` Disk; **Dual 2.3 GHz G5** (Classic): `81.0` CPU, `39,088` Math, `5.04` Disk (Low End Mac / NewerTech). |
 | **Mac OS 9.2.2 cold startup** (Launch / power-on → Finder) | **`13.9–14.2 s`** (`0a5ac363`, mean `14.04 s`; `12.24 s` on Photoshop disk) | `30.2–31.0 s` (median `30.8 s`) | **Power Mac G4 Dual 1.0 GHz MDD** (2 GB RAM, native OS 9.2.2): **`47 s`** on 7200 rpm HDD and **`43 s`** on an OWC Legacy SSD on ATA-5 (`50 s` over FireWire 400, Low End Mac; includes Open Firmware POST and RAM test). |
 | **iTunes / SoundJam MP3 encode** | **`~9.6×` realtime** (`1.33–1.41 s` host CPU, `3.07–3.20 s` UI latency, `32.91B` insns for 30 s AIFF, 160 kbps, `a8a2f4ea`) | `~2.6×` realtime (`11.3–11.7 s`, 160 kbps) | **PowerBook G4 867 MHz** (160 kbps): **`11.5×` realtime** (XLR8YourMac); **PowerBook G4 1.25 GHz** (iTunes 4): **`12.0×` realtime** (Macworld); OS 9 **SoundJam 2.1.1** (128 kbps): G4/450 `4.35×`, G4/500 `5.77×`, Dual G4/500 `8.56×` (Macworld Lab). |
 

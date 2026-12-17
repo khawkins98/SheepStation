@@ -62,6 +62,12 @@ describe("sdl3 console helpers", () => {
     expect(mainTs).toMatch(/case "devices\.classicsoftware":[\s\S]*?triggerVmAction\("show-classic-software", vmId\);/);
   });
 
+  it("guards syncSdl3ChromeForVm from running in auxiliary settings or wizard windows", () => {
+    const start = mainTs.indexOf("async function syncSdl3ChromeForVm(");
+    const body = mainTs.slice(start, mainTs.indexOf("const vm = vms.find(", start));
+    expect(body).toContain('if (isSettingsWindow || isAssistantWindow || currentView !== "library") return;');
+  });
+
   it("exposes Save Snapshot and Suspend & Close in the native Machine menu and routes them", () => {
     expect(nativeChrome).toContain('actionId:@"mac.savesnapshot"');
     expect(nativeChrome).toContain('actionId:@"mac.suspend"');
@@ -127,6 +133,7 @@ describe("sdl3 console helpers", () => {
       host_muted: false,
       mouse_grabbed: true,
       fullscreen: false,
+      seamless: true,
       can_restart: true,
       snapshot_busy: false,
       can_use_optical: true,

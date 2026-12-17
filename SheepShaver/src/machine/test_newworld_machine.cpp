@@ -1087,6 +1087,89 @@ static void test_usb_quiet_batching_and_hid_retire()
 	machine.StopProducers();
 }
 
+static void test_usb_gamepad_frame_tick_reports()
+{
+	static uint8_t dma_ram[4096];
+	memset(dma_ram, 0, sizeof(dma_ram));
+	const uint32_t dma_base = 0x00100000u;
+	auto dma_mem = [](void *op, uint32_t addr, void *buf, size_t len, int write) -> int {
+		uint8_t *ram = static_cast<uint8_t *>(op);
+		if (addr < 0x00100000u || (uint64_t)addr + len > 0x00100000u + sizeof(dma_ram))
+			return -1;
+		if (write)
+			memcpy(ram + (addr - 0x00100000u), buf, len);
+		else
+			memcpy(buf, ram + (addr - 0x00100000u), len);
+		return 0;
+	};
+	auto wr32 = [&](uint32_t addr, uint32_t val) {
+		const uint32_t off = addr - dma_base;
+		dma_ram[off + 0] = (uint8_t)val;
+		dma_ram[off + 1] = (uint8_t)(val >> 8);
+		dma_ram[off + 2] = (uint8_t)(val >> 16);
+		dma_ram[off + 3] = (uint8_t)(val >> 24);
+	};
+
+	NewWorldMachine machine;
+	uint64_t now_ns = 0;
+	NewWorldUSBConfig usb = {};
+	usb.enabled = true;
+	usb.hid_mouse_enabled = true;
+	usb.hid_gamepad_enabled = true;
+	usb.hid_gamepad_virtual_attach = true;
+	usb.hid_attach_ticks = 1;
+	usb.now_ns = fake_usb_now;
+	usb.clock_opaque = &now_ns;
+	usb.memory = dma_mem;
+	usb.memory_opaque = dma_ram;
+	assert(machine.ConfigureUSB(usb));
+	machine.BindUSBIRQ(fake_usb_output, &machine);
+
+	const uint32_t hcca = dma_base + 0x000u;
+	const uint32_t ed   = dma_base + 0x100u;
+	const uint32_t td   = dma_base + 0x200u;
+	const uint32_t tail = dma_base + 0x220u;
+	const uint32_t buf  = dma_base + 0x300u;
+
+	UsbOhciWrite(&machine.usb_ohci(), USB_OHCI_CORE99_BASE + OHCI_HCCA, 4, hcca);
+	UsbOhciWrite(&machine.usb_ohci(), USB_OHCI_CORE99_BASE + OHCI_INTENABLE, 4,
+	             OHCI_INT_MIE | OHCI_INT_RHSC);
+	UsbOhciWrite(&machine.usb_ohci(), USB_OHCI_CORE99_BASE + OHCI_CONTROL, 4,
+	             OHCI_HCFS_OPERATIONAL | 0x04u /* PLE */);
+	machine.usb_hid_mouse().address = 1;
+	for (int i = 0; i < 10; ++i)
+		(void)machine.USBHotplugTick();
+	assert((machine.usb_ohci().portstatus[1] & OHCI_PORT_CCS) != 0);
+	UsbOhciWrite(&machine.usb_ohci(), USB_OHCI_CORE99_BASE + OHCI_RHPORTSTATUS1 + 4u, 4, OHCI_PORT_PRS);
+	for (int i = 0; i < 10; ++i)
+		(void)machine.USBFrameTick();
+
+	machine.usb_hid_gamepad().address = 40;
+	machine.usb_hid_gamepad().configured = 1;
+	const int8_t axes[4] = { 10, -20, 30, -40 };
+	const uint8_t trigs[2] = { 0, 0 };
+	machine.SetUSBGamepadStateLocked(axes, trigs, 8, 0x0001u);
+
+	/* TD: IN PID (0x02 << 19), DI=3, CBP=buf, NextTD=tail, BE=buf+8 */
+	wr32(td + 0u, 0x03100000u);
+	wr32(td + 4u, buf);
+	wr32(td + 8u, tail);
+	wr32(td + 12u, buf + 8u);
+	/* ED: FA=40, EN=1, DIR=IN(2), MPS=9 */
+	wr32(ed + 0u, 40u | (1u << 7) | (2u << 11) | (9u << 16));
+	wr32(ed + 4u, tail);
+	wr32(ed + 8u, td);
+	wr32(ed + 12u, 0u);
+	for (uint32_t i = 0; i < 32u; ++i)
+		wr32(hcca + i * 4u, ed);
+
+	now_ns += 1000000ull;
+	assert(machine.usb_hid_mouse().reports_sent == 0);
+	assert(machine.USBFrameTick());
+	assert(machine.usb_hid_gamepad().reports_sent == 1);
+	assert(machine.usb_hid_mouse().reports_sent == 0);
+}
+
 static void test_mmio_registration(NewWorldMachine &machine)
 {
 	NewWorldCoreMMIOConfig core = core_mmio_config(MMIOBusRegister);
@@ -1316,10 +1399,57 @@ int main()
 		unlink(pri_path);
 		unlink(slv_path);
 	}
+	// WA-4: StopStorage() flushes writable storage before closing fds and stays idempotent.
+	{
+		char ata_path[] = "/tmp/test_nwm_flush_ata_XXXXXX";
+		char usb_path[] = "/tmp/test_nwm_flush_usb_XXXXXX";
+		make_image(ata_path, 8 * ATA_SECTOR_SIZE);
+		make_image(usb_path, 8 * USB_MSD_BLOCK_SIZE);
+
+		NewWorldMachine fm;
+		assert(fm.OpenAtaBackend(ata_path));
+		NewWorldStorageConfig sc = {};
+		sc.ata_enabled = true;
+		assert(fm.ConfigureStorage(sc));
+		NewWorldUSBConfig uc = {};
+		uc.enabled = true;
+		uc.mass_storage_enabled = true;
+		uc.mass_storage_writable = true;
+		assert(fm.ConfigureUSB(uc));
+		assert(fm.OpenUSBMassStorageBackend(usb_path));
+		assert(fm.FlushWritableStorage());
+
+		const uint32_t base = fm.ata().base;
+		AtaWrite(&fm.ata(), base + ATA_REG_DEVICE, 1, ATA_DEV_LBA);
+		AtaWrite(&fm.ata(), base + ATA_REG_SECCOUNT, 1, 1);
+		AtaWrite(&fm.ata(), base + ATA_REG_LBA_LOW, 1, 2);
+		AtaWrite(&fm.ata(), base + ATA_REG_LBA_MID, 1, 0);
+		AtaWrite(&fm.ata(), base + ATA_REG_LBA_HIGH, 1, 0);
+		AtaWrite(&fm.ata(), base + ATA_REG_COMMAND, 1, ATA_CMD_WRITE_SECTORS);
+		for (unsigned i = 0; i < ATA_SECTOR_SIZE; i += 2)
+			AtaWrite(&fm.ata(), base + ATA_REG_DATA, 2, 0xCAFEu);
+		assert(fm.FlushWritableStorage());
+
+		fm.StopStorage();
+		fm.StopStorage(); // idempotent second call
+		assert(!fm.AtaBackendInfo().open);
+		assert(!fm.UsbMassStorageBackendInfo().open);
+		assert(fm.FlushWritableStorage()); // nothing open -> returns true
+
+		int verify_fd = open(ata_path, O_RDONLY);
+		assert(verify_fd >= 0);
+		uint8_t sec[ATA_SECTOR_SIZE] = {};
+		assert(pread(verify_fd, sec, sizeof(sec), 2 * ATA_SECTOR_SIZE) == ATA_SECTOR_SIZE);
+		assert(sec[0] == 0xFEu && sec[1] == 0xCAu);
+		close(verify_fd);
+		unlink(ata_path);
+		unlink(usb_path);
+	}
 	test_usb_lifecycle();
 	test_display_lifecycle();
 	test_producer_lifecycle();
 	test_usb_quiet_batching_and_hid_retire();
+	test_usb_gamepad_frame_tick_reports();
 	test_runtime_lifecycle();
 	test_mmio_registration_contract();
 	test_mmio_registration(machine);

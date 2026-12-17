@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cerrno>
+#include <fcntl.h>
 #include <string>
 #include <vector>
 #include <sys/stat.h>
@@ -18,7 +19,7 @@ using uint32 = uint32_t; using uint64 = uint64_t;
 #include "vm_guest_buffer.h"
 #define SHEEPSHAVER 1
 #define D(x)
-static constexpr int noErr = 0, paramErr = -50, fnfErr = -43, fBsyErr = -47;
+static constexpr int noErr = 0, wPrErr = -44, paramErr = -50, fnfErr = -43, fBsyErr = -47;
 static int guest_reason = VMGB_SERVED_HOST_REGION;
 static constexpr int MY_FSID = 0x4e53, MAX_PATH_LENGTH = 1024, M68K_RTS = 0x4e75;
 static constexpr unsigned fsLocateFCB = 802, SIZEOF_fsLocateFCB = 40, SIZEOF_fsdat = 842;
@@ -33,6 +34,7 @@ static struct stat root_stat;
 // Used only by fs_volume_mount()'s Apple creation-date branch.
 static const char *RootPath = "/unused";
 static uint32 get_creation_time(const char *) { return 0; }
+static const char *extfs_vol_stat_path(void) { return RootPath; }
 #endif
 static const char VOLUME_NAME[28] = {4, 'U', 'n', 'i', 'x'};
 static uint32 next_cnid = 16;
@@ -55,18 +57,29 @@ uint8_t *vm_guest_buffer_host_access_ex(uint32 p, uint32 n, int, int *reason, ui
     return !unreadable && uint64(p) + n <= sizeof memory ? memory + p : nullptr;
 }
 struct M68kRegisters { uint32 d[8] = {}, a[8] = {}; };
-struct FSItem { uint32 id; };
-static FSItem item{42};
+struct FSItem { uint32 id; uint32 parent_id; char *name; char *mount_root_path; bool mount_read_only; };
+static char target_name[] = "target";
+static char other_name[] = "other";
+static FSItem item{42, 2, target_name, nullptr, false};
+static FSItem renamed_item{42, 2, other_name, nullptr, false};
+static time_t g_extfs_root_virtual_mtime = 0;
+static bool extfs_item_is_read_only(FSItem *) { return false; }
 static char full_path[MAX_PATH_LENGTH];
 static std::string path;
 static bool renamed, replaced, item_absent;
 static int16 path_result;
 static int16 get_item_and_path(uint32, uint32, FSItem *&out, bool = false, bool = true) { out = &item; std::strcpy(full_path, path.c_str()); return path_result; }
-static FSItem *find_fsitem_by_id(uint32 id) { return !item_absent && id == item.id ? &item : nullptr; }
+static FSItem *find_fsitem_by_id(uint32 id) { return item_absent || id != item.id ? nullptr : (renamed ? &renamed_item : &item); }
 static void retire_fsitem(FSItem *) {}
-static void get_path_for_fsitem(FSItem *) { std::strcpy(full_path, renamed ? "/other" : path.c_str()); }
 static int16 errno2oserr() { return errno == ENOENT ? fnfErr : paramErr; }
-static bool extfs_remove(const char *p) { ++removes; return unlink(p) == 0; }
+static int extfs_open_strict_parent_anchored(FSItem *it, char *leaf_buf, size_t leaf_cap) {
+    if (!it || !it->name || !it->name[0]) { errno = ENOENT; return -1; }
+    const size_t slash = path.find_last_of('/');
+    const std::string dir = (slash == std::string::npos) ? "." : path.substr(0, slash);
+    std::snprintf(leaf_buf, leaf_cap, "%s", it->name);
+    return open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+static bool extfs_remove_at(int parent_fd, const char *leaf) { ++removes; return unlinkat(parent_fd, leaf, 0) == 0; }
 struct Field { std::string kind; int64_t a, b, c, d; };
 static std::vector<Field> fields;
 static void save_trace_field(const char *k, int64_t a, int64_t b = 0, int64_t c = 0, int64_t d = 0) { if (save_trace_current) fields.push_back({k, a, b, c, d}); }

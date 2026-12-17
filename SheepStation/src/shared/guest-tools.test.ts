@@ -4,12 +4,18 @@ import {
   GUEST_TOOLS_CHECKING,
   GUEST_TOOLS_NOT_RUNNING,
   GUEST_TOOLS_TRAY_FULL,
+  GUEST_TOOLS_UNCLASSIC_SLOT_BUSY,
   GUEST_TOOLS_UPDATE_LABEL,
+  guestToolsInstallSummary,
   guestToolsInsertedMessage,
   guestToolsNotes,
   guestToolsReadiness,
   guestToolsUpdateCue,
   shouldPromptGuestTools,
+  GuestToolsAfterInstall,
+  offerGuestToolsAtFinish,
+  offerUpdatesAtFinish,
+  setupDiscChoices,
   type GuestToolsStatus,
 } from "./guest-tools.ts";
 import { deviceMenuItems, renderDeviceMenuHtml } from "./device-menus.ts";
@@ -98,6 +104,143 @@ describe("Insert Guest Tools readiness", () => {
   });
 });
 
+describe("Guest Tools at installer ejection", () => {
+  const fresh = mac({ newworld_boot_role: "installer" });
+  it("only offers a first insertion with a usable bundle on a native installer", () => {
+    expect(offerGuestToolsAtFinish(fresh, status())).toBe(true);
+    for (const blocked of [
+      mac(), mac({ newworld_boot_role: "target-pending" }), mac({ newworld_boot_role: "target-failed" }),
+      { ...fresh, machine_target: "oldworld" }, { ...fresh, exchange_disk: "/busy" },
+      { ...fresh, runtime_optical_media: "/busy" }, { ...fresh, guest_tools_prompt_dismissed: true },
+      { ...fresh, system_disk_import: {} }, { ...fresh, guest_tools_seen: { disc_version: 1, components: {} } },
+    ]) expect(offerGuestToolsAtFinish(blocked as VmProfile, status())).toBe(false);
+    for (const unavailable of [null, undefined, status(true, { available: false }),
+      status(true, { installedDiscVersion: 1 }), status(true, { certInstalled: true }),
+      status(true, { seenDiscVersion: 1 })]) {
+      expect(offerGuestToolsAtFinish(fresh, unavailable)).toBe(false);
+    }
+  });
+
+  it("offers local updates independently of the bundled disc and defaults to stock", () => {
+    expect(offerUpdatesAtFinish(fresh, null)).toBe(true);
+    for (const blocked of [mac(), { ...fresh, os_target: "macos921" }, { ...fresh, exchange_disk: "/busy" },
+      { ...fresh, system_disk_import: {} }, { ...fresh, guest_tools_prompt_dismissed: true }]) {
+      expect(offerUpdatesAtFinish(blocked as VmProfile, status())).toBe(false);
+    }
+    expect(setupDiscChoices(false, false, 0)).toBe("");
+    expect(setupDiscChoices(false, true, 0)).not.toContain("tools-after-install");
+    expect(setupDiscChoices(true, false, 9)).not.toContain("updates-after-install");
+    const html = setupDiscChoices(true, true, 9);
+    expect(html.match(/name="setup-disc"/g)).toHaveLength(4);
+    expect(html).toContain('value="runtime"');
+    expect(html).toContain("English Mac OS 9.2.2 only");
+    expect(setupDiscChoices(true, false, 9)).not.toContain("runtime-after-install");
+    expect(html.match(/ checked/g)).toHaveLength(1);
+    expect(html).toContain('value="skip" checked');
+    expect(html).toContain("trusted local");
+  });
+
+  it.each(["updates", "runtime"] as const)("only requests the %s picker once for the selected run", (disc) => {
+    vi.useFakeTimers();
+    try {
+      const queue = new GuestToolsAfterInstall();
+      const ready = vi.fn();
+      queue.arm("mac", 10, disc);
+      for (const run of [9, 10, 10]) queue.confirmed("mac", run, () => false, ready, vi.fn());
+      vi.advanceTimersByTime(3000);
+      expect(ready).toHaveBeenCalledExactlyOnceWith(10, disc);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("offers Finder eject before forcing a Guest Services disc out", () => {
+    const prompt = mainTs.slice(mainTs.indexOf("function confirmForceEject"), mainTs.indexOf("async function changeSoftwareDisc"));
+    expect(prompt).toContain("Command-Y");
+    expect(prompt).toContain('cancelLabel: "Keep Disc"');
+    expect(prompt).toContain("destructive: true");
+    const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf('invoke<void>("guest_depot"'));
+    expect(change).toContain("if (!insert && !await confirmForceEject()) return;");
+  });
+
+  it("asks about English 9.2.2 before picking runtime media and respects cancellation", () => {
+    const change = mainTs.slice(mainTs.indexOf("async function changeSoftwareDisc"), mainTs.indexOf("function saveDiscTitle"));
+    const question = change.indexOf('insert && kind === "runtime" && !await askConfirm');
+    const picker = change.indexOf("await openDialog");
+    const insert = change.indexOf('invoke<void>("guest_depot"');
+    expect(insert).toBeGreaterThan(picker);
+    expect(change.slice(insert)).toContain("if (storageBusy) return;");
+    expect(change.slice(insert)).toContain("await withStorageBusy(id, updateSource");
+    expect(question).toBeGreaterThan(0);
+    expect(change.slice(question, picker)).toContain("English Mac OS 9.2.2");
+    expect(change.slice(question, picker)).toContain("})) return;");
+    expect(change.slice(picker, insert)).toContain('if (insert && !updateSource && typeof source !== "string") return;');
+    expect(change.slice(insert)).toContain("kind, token, source, expectedRunId, updateSource");
+  });
+
+  it("counts a confirmed setup offer once for this Mac even when skipped", () => {
+    const finish = mainTs.slice(mainTs.indexOf("const offer = vm && offerGuestToolsAtFinish"));
+    const mark = finish.indexOf('await invoke("mark_vm_installed", { id })');
+    const remember = finish.indexOf("if (offer || updates) guestToolsPromptedThisSession.add(id)");
+    const start = finish.indexOf("await startMac(id, insertAfterInstall)");
+    expect(finish.indexOf("if (!confirmed) break;")).toBeGreaterThan(0);
+    expect(mark).toBeGreaterThan(finish.indexOf("if (!confirmed) break;"));
+    expect(remember).toBeGreaterThan(mark);
+    expect(remember).toBeLessThan(start);
+    expect(finish.slice(0, mark)).not.toContain("guestToolsPromptedThisSession.add");
+  });
+
+  it("defers UnClassic disk attachment on setup-disc first boot", () => {
+    const startFn = mainTs.slice(
+      mainTs.indexOf("async function startMac(id: string, insertAfterInstall?: SetupDisc)"),
+      mainTs.indexOf("async function prepareGraphicsForStart"),
+    );
+    expect(startFn).toContain("skipUnclassicDisk: Boolean(insertAfterInstall)");
+    expect(startFn).toContain("!insertAfterInstall && selected?.unclassic?.enabled");
+  });
+
+  it("waits for Finder and a busy host, then inserts only once for the confirmed run", () => {
+    vi.useFakeTimers();
+    try {
+      const queue = new GuestToolsAfterInstall();
+      const ready = vi.fn(), expired = vi.fn();
+      let busy = true;
+      queue.arm("mac", 42);
+      queue.confirmed("another", 42, () => false, ready, expired);
+      queue.confirmed("mac", 41, () => false, ready, expired);
+      queue.confirmed("mac", 42, () => busy, ready, expired);
+      queue.confirmed("mac", 42, () => false, ready, expired);
+      vi.advanceTimersByTime(4500);
+      expect(ready).not.toHaveBeenCalled();
+      expect(queue.pending("mac")).toBe(true);
+      busy = false;
+      vi.advanceTimersByTime(500);
+      expect(ready).toHaveBeenCalledExactlyOnceWith(42, "tools");
+      expect(queue.pending("mac")).toBe(false);
+      expect(expired).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels on stop or a new launch and expires a blocked request", () => {
+    vi.useFakeTimers();
+    try {
+      const queue = new GuestToolsAfterInstall();
+      const ready = vi.fn(), expired = vi.fn();
+      queue.arm("mac", 1);
+      queue.confirmed("mac", 1, () => false, ready, expired);
+      vi.advanceTimersByTime(2999);
+      expect(ready).not.toHaveBeenCalled();
+      queue.clear("mac");
+      queue.arm("mac", 2);
+      queue.confirmed("mac", 2, () => false, ready, expired);
+      queue.arm("mac", 3);
+      queue.confirmed("mac", 3, () => true, ready, expired);
+      vi.advanceTimersByTime(30_000);
+      expect(queue.pending("mac")).toBe(false);
+      expect(ready).not.toHaveBeenCalled();
+      expect(expired).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe("shouldPromptGuestTools", () => {
   it("returns true for an unseen, running, installed Mac with an empty drive", () => {
     expect(shouldPromptGuestTools(mac(), true, status(), false)).toBe(true);
@@ -123,6 +266,12 @@ describe("shouldPromptGuestTools", () => {
     expect(shouldPromptGuestTools(mac(), true, undefined, false)).toBe(false);
     expect(shouldPromptGuestTools(mac({ newworld_boot_role: "installer" }), true, status(), false)).toBe(false);
     expect(shouldPromptGuestTools(mac({ exchange_disk: "/tmp/x.dsk" }), true, status(), false)).toBe(false);
+    expect(shouldPromptGuestTools(mac(), true, status(true, { unclassicDiskAttached: true }), false)).toBe(false);
+  });
+
+  it("disables Guest Tools readiness when UnClassic holds the second disk slot", () => {
+    const readiness = guestToolsReadiness(mac(), true, status(true, { unclassicDiskAttached: true }));
+    expect(readiness).toEqual({ enabled: false, reason: GUEST_TOOLS_UNCLASSIC_SLOT_BUSY });
   });
 });
 
@@ -267,5 +416,50 @@ describe("Guest Tools surfaces", () => {
       mainTs.indexOf('registerSettingsUnlisten(listen("vm-samepid-restarted"', settingsVmUpdatedStart),
     );
     expect(settingsVmUpdated).toContain("reloadGuestToolsStatus(settingsVmId");
+  });
+
+  it("distinguishes reported Guest Tools installation (disc/cert/tz) from disc-seen-only", () => {
+    expect(guestToolsInstallSummary(null)).toBeNull();
+    expect(guestToolsInstallSummary(status(true, { available: false }))).toBeNull();
+
+    const unseen = guestToolsInstallSummary(status());
+    expect(unseen?.kind).toBe("unseen");
+    expect(unseen?.text).toContain("Not installed yet");
+
+    const seenOnly = guestToolsInstallSummary(status(true, { seenDiscVersion: 7 }));
+    expect(seenOnly?.kind).toBe("disc-seen");
+    expect(seenOnly?.text).toContain("Disc v7 inserted only");
+
+    const installed = guestToolsInstallSummary(status(true, {
+      discVersion: 7,
+      seenDiscVersion: 7,
+      installedDiscVersion: 7,
+      certInstalled: true,
+      tzInstalled: false,
+    }));
+    expect(installed?.kind).toBe("installed");
+    expect(installed?.text).toContain("v7");
+    expect(installed?.text).toContain("CA cert: installed");
+    expect(installed?.text).toContain("Time zone: not reported");
+
+    const html = renderGuestToolsGroup(mac(), true, status(true, {
+      discVersion: 7,
+      seenDiscVersion: 7,
+      installedDiscVersion: 7,
+      certInstalled: true,
+      tzInstalled: true,
+    }));
+    expect(html).toContain('id="guest-tools-install-status"');
+    expect(html).toContain('data-guest-tools-install-status="installed"');
+    expect(html).toContain("Time zone: synced");
+
+    expect(shouldPromptGuestTools(mac(), true, status(true, {
+      seenDiscVersion: null,
+      installedDiscVersion: 7,
+    }), false)).toBe(false);
+    expect(shouldPromptGuestTools(mac(), true, status(true, {
+      seenDiscVersion: null,
+      certInstalled: true,
+    }), false)).toBe(false);
   });
 });

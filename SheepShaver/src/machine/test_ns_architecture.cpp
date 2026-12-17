@@ -39,7 +39,7 @@ static bool is(const ns_architecture_choice &c, ns_architecture_t a, const char 
 
 
 // #3451: the scoped guest VM default. An in-scope launch (NewWorld, Coherent lane and
-// architecture, XLATE, exact v02.28, base-zero 128/256/512 MiB with
+// architecture, XLATE, exact v02.28, base-zero 128/256/512/768 MiB with
 // the Stage 6 prerequisites) and its decision for a given NS_M18_GUEST_VM_OFF value.
 static ns_guest_vm_scope_inputs in_scope(uint32_t ram)
 {
@@ -67,7 +67,7 @@ static ns_guest_vm_decision vm_decide(const char *vm_off, const ns_guest_vm_scop
 static void test_guest_vm_scoped_default(void)
 {
 	// In scope and unset (or empty) -> guest-controlled, with the scope named in the source.
-	for (uint32_t ram : {0x08000000u, 0x10000000u, 0x20000000u}) {
+	for (uint32_t ram : {0x08000000u, 0x10000000u, 0x20000000u, 0x30000000u}) {
 		ns_guest_vm_decision d = vm_decide(NULL, in_scope(ram));
 		expect(d.guest_controlled && !d.explicit_value && d.out_of_scope == NULL,
 		       "in scope + unset -> guest-controlled");
@@ -84,7 +84,7 @@ static void test_guest_vm_scoped_default(void)
 	unsigned n = 0;
 	ns_guest_vm_scope_inputs t;
 	t = b; t.ram_size = 0x04000000u; cases[n++] = {"64MiB", t};
-	t = b; t.ram_size = 0x30000000u; cases[n++] = {"768MiB", t};
+	t = b; t.ram_size = 0x40000000u; cases[n++] = {"1024MiB", t};
 	t = b; t.newworld = false; cases[n++] = {"not-NewWorld", t};
 	t = b; t.coherent_lane = false; cases[n++] = {"no-coherent-lane", t};
 	t = b; t.arch = NS_ARCHITECTURE_NEWCLASSIC; cases[n++] = {"newclassic", t};
@@ -150,7 +150,7 @@ int main(void)
     scope.architecture=NS_ARCHITECTURE_NEWCLASSIC; expect(ns_architecture_ram512_refusal(scope)!=NULL,"512 NewClassic refuses");
 
     scope.architecture = NS_ARCHITECTURE_COHERENT;
-    for (uint32_t capacity : {0x04000000u, 0x08000000u, 0x10000000u, 0x20000000u}) {
+    for (uint32_t capacity : {0x04000000u, 0x08000000u, 0x10000000u, 0x20000000u, 0x30000000u, 0x40000000u}) {
         scope.size = capacity;
         expect(ns_architecture_ram_refusal(scope, true) == NULL, "bounded producer scope admitted");
         const bool nondefault = capacity != 0x10000000u;
@@ -234,12 +234,14 @@ int main(void)
 	expect(!strcmp(ns_architecture_name(NS_ARCHITECTURE_COHERENT), "coherent") &&
 	       !strcmp(ns_architecture_name(NS_ARCHITECTURE_NEWCLASSIC), "newclassic"), "names");
 
-	// Coherent VM-on RAM admission (128/256/512 MiB; 64 MiB excluded).
+	// Coherent VM-on RAM admission (128/256/512/768 MiB; 64/1024 MiB excluded).
 	expect(!NewWorldRamCoherentVmOnCapacity(0x04000000u), "64 MiB excluded from Coherent VM-on");
 	expect(NewWorldRamCoherentVmOnCapacity(0x08000000u), "128 MiB admitted for Coherent VM-on");
 	expect(NewWorldRamCoherentVmOnCapacity(0x10000000u), "256 MiB admitted for Coherent VM-on");
 	expect(NewWorldRamCoherentVmOnCapacity(0x20000000u), "512 MiB admitted for Coherent VM-on");
-	expect(!NewWorldRamCoherentVmOnCapacity(0x30000000u), "unlisted capacity excluded from Coherent VM-on");
+	expect(NewWorldRamCoherentVmOnCapacity(0x30000000u), "768 MiB admitted for Coherent VM-on");
+	expect(!NewWorldRamCoherentVmOnCapacity(0x40000000u), "1024 MiB excluded from Coherent VM-on");
+	expect(!NewWorldRamCoherentVmOnCapacity(0x50000000u), "unlisted capacity excluded from Coherent VM-on");
 	{
 		ns_architecture_ram_scope vmon = {0, 0x08000000u, NS_ARCHITECTURE_COHERENT,
 			true, true, false, true, true, true, true, true, true};
@@ -264,6 +266,12 @@ int main(void)
 		vmon.size = 0x04000000u;
 		expect(ns_architecture_ram_refusal(vmon, false) != NULL,
 		       "64 MiB still refused under Coherent VM-on");
+		vmon.size = 0x30000000u;
+		expect(ns_architecture_ram_refusal(vmon, false) == NULL,
+		       "768 MiB admitted for Coherent VM-on");
+		vmon.size = 0x40000000u;
+		expect(ns_architecture_ram_refusal(vmon, false) != NULL,
+		       "1024 MiB refused under Coherent VM-on");
 	}
 
 	// Stage 4: WP3-K Stage 6 (edp-one-page) auto-arming for Coherent VM-on.

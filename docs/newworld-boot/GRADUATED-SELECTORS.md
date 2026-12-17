@@ -45,6 +45,7 @@ published inventory byte-for-byte with the C++ catalog.
 | `NS_LOWMEM_ZERO_CANONICAL` | `MachineFrontierGate` | NewWorld on; paravirtual off | `0` | none |
 | `NS_M18_ADB_HLE_BRIDGE` | `MachineFrontierGate` | NewWorld on; paravirtual off | `0` | none |
 | `NS_M18_CFGINFO_MIRROR` | `MachineFrontierGate` | NewWorld on; paravirtual off | `0` | none |
+| `NS_M18_DEV_AWACS` | `MachineDevAwacsEnabled` → `MachineFrontierGate` | NewWorld on; paravirtual off | `0` | none |
 | `NS_M18_DEV_USB` | `MachineFrontierGate` | NewWorld on; paravirtual off | `0` | none |
 | `NS_M18_DISPLAY_DEVICE` | `MachineNativeDisplayEnabled` → `MachineFrontierGate` | NewWorld on; paravirtual off | `0` | none |
 | `NS_M18_DTBASE_PROPAGATE` | `MachineFrontierGate` | NewWorld on; paravirtual off | `0` | none |

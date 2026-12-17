@@ -29,6 +29,8 @@
 #include "user_strings.h"
 #include "audio.h"
 #include "audio_defs.h"
+#include "machine_profile.h"
+#include "dev_awacs.h"
 #include "hle_guest_span.h"
 #include "vm_guest_buffer.h"
 #include "vm_guest_buffer_policy.h"
@@ -36,10 +38,13 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <atomic>
 #include <condition_variable>
 #include <queue>
+#include <string>
 #include <vector>
 #include <mutex>
 #include <utility>
@@ -110,6 +115,9 @@ static SDL_AudioStream * interrupt_stream = NULL;
  * the HLE pump's per-block SDL_SetAudioStreamFormat can reinterpret native PCM
  * that is still queued, replaying a 22.05 kHz mono buffer at the wrong rate. */
 static SDL_AudioStream * native_stream = NULL;
+// Set before opening the device. Only the SDL callback updates native_idle.
+static bool awacs_output = false;
+static bool native_idle = true;
 /* #3630: native_stream queue cap and Stop/Pause synchronization.
  * Technique/precedent: Bill Cavalieri (sheepforce SheepBlaster, commits
  * c65c6ecb, cb4fa437, audio.cpp GPL-2.0-or-later): clear host-queued PCM on
@@ -562,6 +570,8 @@ static bool open_sdl_audio(void)
 		SDL_GetAudioFormatName(audio_spec.format)));
 
 	assert(!main_open_sdl_stream);
+	awacs_output = MachineProfileIsNewWorld() && MachineDevAwacsEnabled();
+	native_idle = true;
 
 	// Open the audio device, forcing the desired format
 	SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &audio_spec, stream_func, NULL);
@@ -706,8 +716,293 @@ static bool open_audio(void)
 	return true;
 }
 
+/*
+ *  Sound input: SDL3 recording backend + deterministic test-tone path (#11, #78)
+ *
+ *  Ported from cat7/macemu-cat7 (fba7fde7e2, GPL-2.0-or-later, Claude Opus 5.5)
+ *  with SheepStation runtime enable/disable, named host device selection,
+ *  and NS_SOUNDIN_TEST_TONE=1 synthetic 440 Hz capture.
+ */
+
+static std::mutex in_mutex;
+static SDL_AudioStream *in_stream = NULL;
+static bool in_runtime_mic_enabled = false;
+static bool in_runtime_cam_enabled = false;
+static std::string in_runtime_mic_device;
+static std::string in_runtime_cam_device;
+static bool in_tone_active = false;
+static int in_tone_rate = 22254;
+static int in_tone_bits = 8;
+static int in_tone_channels = 1;
+static bool in_tone_signed = false;
+static double in_tone_phase = 0.0;
+static float in_tone_gain = 1.0f;
+
+static bool in_test_tone_enabled(void)
+{
+	static int cached = -1;
+	if (cached < 0) {
+		const char *env = getenv("NS_SOUNDIN_TEST_TONE");
+		cached = (env != NULL && strcmp(env, "1") == 0) ? 1 : 0;
+	}
+	return cached == 1;
+}
+
+static SDL_AudioDeviceID resolve_recording_device_id(const std::string &requested)
+{
+	if (requested.empty() || requested == "default" || requested == "Default")
+		return SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+	int count = 0;
+	SDL_AudioDeviceID *devs = SDL_GetAudioRecordingDevices(&count);
+	if (!devs || count <= 0) {
+		SDL_free(devs);
+		return 0;
+	}
+	SDL_AudioDeviceID exact = 0;
+	SDL_AudioDeviceID prefix_or_sub = 0;
+	for (int i = 0; i < count; i++) {
+		const char *name = SDL_GetAudioDeviceName(devs[i]);
+		if (!name)
+			continue;
+		if (requested == name) {
+			exact = devs[i];
+			break;
+		}
+		if (!prefix_or_sub && strstr(name, requested.c_str()) != NULL)
+			prefix_or_sub = devs[i];
+	}
+	SDL_free(devs);
+	return exact ? exact : prefix_or_sub;
+}
+
+static void SDLCALL in_stream_func(void *, SDL_AudioStream *, int, int)
+{
+	SoundInDataArrived();
+}
+
+static bool in_start_locked(int rate, int bits, int channels, bool is_signed)
+{
+	if (!in_runtime_mic_enabled)
+		return false;
+
+	if (in_test_tone_enabled()) {
+		in_tone_rate = rate > 0 ? rate : 22254;
+		in_tone_bits = bits == 16 ? 16 : 8;
+		in_tone_channels = channels == 2 ? 2 : 1;
+		in_tone_signed = is_signed;
+		in_tone_phase = 0.0;
+		in_tone_active = true;
+		SoundInDataArrived();
+		return true;
+	}
+
+	if ((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) == 0 && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+		fprintf(stderr, "WARNING: Cannot init SDL audio subsystem for recording: %s\n", SDL_GetError());
+		return false;
+	}
+
+	SDL_AudioSpec spec = {};
+	spec.format = bits == 16 ? SDL_AUDIO_S16BE : (is_signed ? SDL_AUDIO_S8 : SDL_AUDIO_U8);
+	spec.channels = channels;
+	spec.freq = rate;
+
+	if (in_stream) {
+		in_tone_rate = rate;
+		in_tone_bits = bits;
+		in_tone_channels = channels;
+		in_tone_signed = is_signed;
+		if (!SDL_SetAudioStreamFormat(in_stream, NULL, &spec)) {
+			D(bug("SDL_SetAudioStreamFormat (recording) failed: %s\n", SDL_GetError()));
+			return false;
+		}
+		return true;
+	}
+
+	SDL_AudioDeviceID dev_id = resolve_recording_device_id(in_runtime_mic_device);
+	if (dev_id == 0) {
+		fprintf(stderr, "WARNING: Requested audio recording device not found: %s\n",
+		        in_runtime_mic_device.c_str());
+		return false;
+	}
+	in_stream = SDL_OpenAudioDeviceStream(dev_id, &spec, in_stream_func, NULL);
+	if (in_stream == NULL) {
+		fprintf(stderr, "WARNING: Cannot open audio recording device: %s\n", SDL_GetError());
+		return false;
+	}
+	in_tone_rate = rate;
+	in_tone_bits = bits;
+	in_tone_channels = channels;
+	in_tone_signed = is_signed;
+	SDL_ResumeAudioStreamDevice(in_stream);
+	return true;
+}
+
+static bool in_start(int rate, int bits, int channels, bool is_signed)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	return in_start_locked(rate, bits, channels, is_signed);
+}
+
+static void in_stop_locked(void)
+{
+	in_tone_active = false;
+	if (in_stream) {
+		SDL_DestroyAudioStream(in_stream);
+		in_stream = NULL;
+	}
+}
+
+static void in_stop(void)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	in_stop_locked();
+}
+
+static bool in_is_running(void)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	return in_runtime_mic_enabled && (in_stream != NULL || in_tone_active);
+}
+
+static uint32 in_available(void)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	if (!in_runtime_mic_enabled)
+		return 0;
+	if (in_tone_active)
+		return 4096;
+	int n = in_stream ? SDL_GetAudioStreamAvailable(in_stream) : 0;
+	return n > 0 ? (uint32)n : 0;
+}
+
+static uint32 in_read(uint8 *buf, uint32 len)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	if (!in_runtime_mic_enabled || len == 0)
+		return 0;
+	if (in_tone_active) {
+		const uint32 frame_bytes = (uint32)((in_tone_bits / 8) * in_tone_channels);
+		if (frame_bytes == 0)
+			return 0;
+		const uint32 frames = len / frame_bytes;
+		if (frames == 0)
+			return 0;
+		const double step = 440.0 / (double)in_tone_rate;
+		const float amp = std::min(1.0f, std::max(0.05f, 0.45f * in_tone_gain));
+		uint32 out_ofs = 0;
+		for (uint32 f = 0; f < frames; f++) {
+			const double s = std::sin(in_tone_phase * 2.0 * M_PI) * amp;
+			in_tone_phase += step;
+			if (in_tone_phase >= 1.0)
+				in_tone_phase -= 1.0;
+			if (in_tone_bits == 16) {
+				int16 v = (int16)std::lround(s * 32767.0);
+				for (int ch = 0; ch < in_tone_channels; ch++) {
+					buf[out_ofs++] = (uint8)((v >> 8) & 0xff);
+					buf[out_ofs++] = (uint8)(v & 0xff);
+				}
+			} else if (in_tone_signed) {
+				int8 v = (int8)std::lround(s * 127.0);
+				for (int ch = 0; ch < in_tone_channels; ch++)
+					buf[out_ofs++] = (uint8)v;
+			} else {
+				uint8 v = (uint8)std::lround((s * 127.0) + 128.0);
+				for (int ch = 0; ch < in_tone_channels; ch++)
+					buf[out_ofs++] = v;
+			}
+		}
+		return out_ofs;
+	}
+	int n = in_stream ? SDL_GetAudioStreamData(in_stream, buf, len) : 0;
+	return n > 0 ? (uint32)n : 0;
+}
+
+static void in_clear(void)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	if (in_tone_active)
+		in_tone_phase = 0.0;
+	if (in_stream)
+		SDL_ClearAudioStream(in_stream);
+}
+
+static void in_set_gain(float gain)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	in_tone_gain = gain;
+	if (in_stream)
+		SDL_SetAudioStreamGain(in_stream, gain);
+}
+
+static const audio_in_backend sdl3_audio_in = {
+	in_start, in_stop, in_is_running, in_available, in_read, in_clear, in_set_gain
+};
+
+bool audio_in_set_runtime_capture(bool mic_enabled, const char *mic_device,
+                                  bool camera_enabled, const char *camera_device)
+{
+	bool need_notify = false;
+	bool reopened = true;
+	{
+		std::lock_guard<std::mutex> lock(in_mutex);
+		const std::string next_mic_dev = mic_device ? mic_device : "";
+		const std::string next_cam_dev = camera_device ? camera_device : "";
+		const bool device_changed = (next_mic_dev != in_runtime_mic_device);
+		const bool was_active = (in_stream != NULL || in_tone_active);
+		const int prev_rate = in_tone_rate;
+		const int prev_bits = in_tone_bits;
+		const int prev_ch = in_tone_channels;
+		const bool prev_signed = in_tone_signed;
+		in_runtime_mic_enabled = mic_enabled;
+		in_runtime_mic_device = next_mic_dev;
+		in_runtime_cam_enabled = camera_enabled;
+		in_runtime_cam_device = next_cam_dev;
+		if (!mic_enabled || device_changed) {
+			if (was_active) {
+				in_stop_locked();
+				if (mic_enabled && device_changed) {
+					reopened = in_start_locked(prev_rate, prev_bits, prev_ch, prev_signed);
+				}
+				need_notify = true;
+			}
+		}
+	}
+	if (need_notify)
+		SoundInDataArrived();
+	return reopened;
+}
+
+void audio_in_get_runtime_capture(bool *mic_enabled, bool *mic_active,
+                                  char *mic_device, size_t mic_device_cap,
+                                  bool *camera_enabled,
+                                  char *camera_device, size_t camera_device_cap)
+{
+	std::lock_guard<std::mutex> lock(in_mutex);
+	if (mic_enabled)
+		*mic_enabled = in_runtime_mic_enabled;
+	if (mic_active)
+		*mic_active = in_runtime_mic_enabled && (in_stream != NULL || in_tone_active);
+	if (mic_device && mic_device_cap > 0)
+		snprintf(mic_device, mic_device_cap, "%s", in_runtime_mic_device.c_str());
+	if (camera_enabled)
+		*camera_enabled = in_runtime_cam_enabled;
+	if (camera_device && camera_device_cap > 0)
+		snprintf(camera_device, camera_device_cap, "%s", in_runtime_cam_device.c_str());
+}
+
 void AudioInit(void)
 {
+	{
+		std::lock_guard<std::mutex> lock(in_mutex);
+		in_runtime_mic_enabled = SoundInFeatureEnabled();
+		const char *dev = PrefsFindString("soundindevice");
+		in_runtime_mic_device = dev ? dev : "";
+		in_runtime_cam_enabled = false;
+		in_runtime_cam_device.clear();
+	}
+	// Sound input is independent of output (and of "nosound")
+	__atomic_store_n(&AudioInBackend, &sdl3_audio_in, __ATOMIC_RELEASE);
+
 	/* Real games may wait on work performed by the Apple Mixer callback. This
 	 * default-off census distinguishes a lost interrupt from the last source
 	 * being removed; either can otherwise look like an unrelated render hang. */
@@ -769,6 +1064,12 @@ static void close_audio(void)
 
 void AudioExit(void)
 {
+	{
+		std::lock_guard<std::mutex> lock(in_mutex);
+		in_runtime_mic_enabled = false;
+		in_stop_locked();
+	}
+	__atomic_store_n(&AudioInBackend, (const audio_in_backend *)NULL, __ATOMIC_RELEASE);
 	// Close audio device
 	close_audio();
 #ifdef BINCUE
@@ -950,6 +1251,65 @@ bool audio_enqueue_native_buffer(uint32 sound_data)
 	}
 	++audio_native_accepted;
 	return true;
+}
+
+void audio_enqueue_awacs_pcm(const int16 *samples, size_t frame_count, int sample_rate_hz)
+{
+	if (!samples || frame_count == 0 || sample_rate_hz <= 0)
+		return;
+	if (frame_count > (size_t)INT_MAX / (2u * sizeof(int16)))
+		return;
+	SDL_AudioSpec dst_spec = {};
+	{
+		std::lock_guard<std::mutex> lock(native_queue_mutex);
+		if (!native_stream || interrupt_thread_quit.load(std::memory_order_acquire))
+			return;
+		dst_spec = audio_spec;
+	}
+	const int src_bytes = (int)(frame_count * 2u * sizeof(int16));
+	SDL_AudioSpec source_spec = { SDL_AUDIO_S16, 2, sample_rate_hz };
+	uint8 *converted = NULL;
+	int converted_size = 0;
+	if (!SDL_ConvertAudioSamples(&source_spec, (const Uint8 *)samples, src_bytes, &dst_spec,
+	                             &converted, &converted_size) ||
+	    !converted || converted_size <= 0) {
+		if (converted)
+			SDL_free(converted);
+		return;
+	}
+	bool put = false;
+	{
+		std::lock_guard<std::mutex> lock(native_queue_mutex);
+		if (native_stream != NULL &&
+		    !interrupt_thread_quit.load(std::memory_order_acquire))
+			put = SDL_PutAudioStreamData(native_stream, converted, converted_size);
+	}
+	SDL_free(converted);
+	if (put)
+		++audio_native_accepted;
+}
+
+int audio_awacs_queued_ms(void)
+{
+	std::lock_guard<std::mutex> lock(native_queue_mutex);
+	const int bytes_per_frame = audio_spec.channels * (int)SDL_AUDIO_BYTESIZE(audio_spec.format);
+	if (!native_stream || audio_spec.freq <= 0 || bytes_per_frame <= 0)
+		return -1;
+	const int queued = SDL_GetAudioStreamQueued(native_stream);
+	if (queued < 0)
+		return -1;
+	return (int)(((int64_t)queued * 1000) / ((int64_t)audio_spec.freq * bytes_per_frame));
+}
+
+void audio_clear_awacs_stream(void)
+{
+	{
+		std::lock_guard<std::mutex> lock(native_queue_mutex);
+		native_stream_epoch.fetch_add(1, std::memory_order_acq_rel);
+		if (native_stream != NULL)
+			SDL_ClearAudioStream(native_stream);
+	}
+	native_queue_cv.notify_all();
 }
 
 
@@ -1172,17 +1532,27 @@ static void SDLCALL stream_func(void *, SDL_AudioStream *stream, int stream_len,
 	 * common case where no native one-shot is queued. */
 	int native_i = 0;
 	std::vector<uint8> native_src;
-	if (native_bytes_available > 0) {
-		native_src.resize(stream_len);
-		native_i = SDL_GetAudioStreamData(native_stream, native_src.data(), stream_len);
+	// AWACS supplies one service tick at a time. At startup a partial
+	// device request padded at the end splits a continuous guest waveform.
+	// Put the padding before the onset and retain one tick for phase skew
+	// between the DMA and device clocks. Apply only on the first refill
+	// after idle: even a one-shot shorter than a tick drains on the next.
+	int lead = 0;
+	if (awacs_output && native_idle && native_bytes_available > 0) {
+		const int frame_bytes = audio_spec.channels * SDL_AUDIO_BYTESIZE(audio_spec.format);
+		const int tick = ((audio_spec.freq * AWACS_SERVICE_MS + 999) / 1000) * frame_bytes;
+		lead = std::max(0, stream_len - std::max(0, native_bytes_available - tick));
+	}
+	native_idle = native_bytes_available <= 0;
+	if (native_bytes_available > 0 && lead < stream_len) {
+		native_src.resize(stream_len, silence_byte);
+		native_i = SDL_GetAudioStreamData(native_stream, native_src.data() + lead, stream_len - lead);
 		if (native_i > 0) {
 			{
 				std::lock_guard<std::mutex> lock(native_queue_mutex);
 				native_drain_seq.fetch_add(1, std::memory_order_relaxed);
 			}
 			native_queue_cv.notify_all();
-			if (native_i < stream_len)
-				memset(native_src.data() + native_i, silence_byte, stream_len - native_i);
 			SDL_MixAudio(dst.data(), native_src.data(), audio_spec.format,
 			             stream_len, get_audio_volume());
 		}
@@ -1205,7 +1575,7 @@ static void SDLCALL stream_func(void *, SDL_AudioStream *stream, int stream_len,
 #endif
 	if (audio_out_receipt_enabled)	// #2087: after every mix stage, before SDL takes it
 		audio_out_account(src.data(), i, native_i > 0 ? native_src.data() : NULL,
-		                  native_i > 0 ? native_i : 0, dst.data(), stream_len);
+		                  native_i > 0 ? lead + native_i : 0, dst.data(), stream_len);
 	SDL_PutAudioStreamData(stream, dst.data(), stream_len);
 }
 

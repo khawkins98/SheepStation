@@ -95,6 +95,12 @@ static const char *const k_site_names[] = {
 	"audio-interrupt-descriptor",
 	"audio-interrupt-samples",
 	"scrap-import-fill",
+	"soundin-pb",
+	"soundin-buf",
+	"soundin-info-buf",
+	"soundin-info-list",
+	"webcam-param",
+	"webcam-buf",
 };
 /* One name per enum value: an unnamed site would print "(null)" in every
  * witness, and a reader grepping for it would find nothing (#1967). */

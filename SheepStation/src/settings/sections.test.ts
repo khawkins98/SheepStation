@@ -1163,4 +1163,29 @@ describe("release chord and same-PID restart copy in sections", () => {
     expect(html).toContain("New Classic saves and restores AltiVec vector registers across context switches, though complex apps remain experimental.");
     expect(html).not.toContain("does not save vector registers");
   });
+
+  it("hides the broken SDL3 Use Raw Keycodes control in Mouse & Keyboard settings", () => {
+    for (const dev of [false, true]) {
+      const html = renderSettingsSectionContent(profile(), false, "input", {
+        ...context,
+        developerTools: dev,
+      });
+      expect(html).not.toContain('id="setting-keycodes"');
+      expect(html).not.toContain("Use Raw Keycodes");
+    }
+  });
+
+  it("renders QuickTime Camera settings and Test Pattern choice without showing Disconnected", () => {
+    vi.mocked(getPref).mockImplementation((key: string) =>
+      key === "camera" ? "true" : key === "cameradevice" ? "__test_pattern__" : "",
+    );
+    try {
+      const html = renderSettingsSectionContent(profile(), false, "sound", context);
+      expect(html).toContain("Enabled (QuickTime Camera)");
+      expect(html).toContain('<option value="__test_pattern__" selected>Test Pattern (Color Bars)</option>');
+      expect(html).not.toContain("__test_pattern__ (Disconnected)");
+    } finally {
+      vi.mocked(getPref).mockImplementation(() => "");
+    }
+  });
 });

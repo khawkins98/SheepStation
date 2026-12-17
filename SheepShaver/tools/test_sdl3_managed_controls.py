@@ -48,7 +48,8 @@ inline uint32_t KernelDataAddr = 0;
 enum { KERNEL_DATA_BASE = 0x68ffe000u, KERNEL_DATA2_BASE = 0x5fffe000u, KERNEL_AREA_SIZE = 0x2000u, ROM_AREA_SIZE = 0x400000u };
 inline void idle_resume(void) {}
 """,
-    "audio.h": "inline void audio_set_main_mute(bool) {}\ninline void audio_set_host_rpc_quiet(bool) {}\n",
+    "audio.h": RPC_TRANSPORT_STUB_HEADERS["audio.h"],
+    "webcam.h": RPC_TRANSPORT_STUB_HEADERS["webcam.h"],
     "video.h": "#pragma once\n",
     "adb.h": "#pragma once\n",
     # Share the transport fixture's abort-on-use host boundary. This test still
@@ -125,6 +126,7 @@ uint32_t ns_rpc_guest_lowmem_aperture_size(void) { return 0; }
 bool ns_rpc_wave1_dr_alias_mapped(void) { return false; }
 
 extern "C" {
+bool ns_cpu_pace_set_percent(int) { return true; }
 void ns_dump_registers_json(char *buf, int sz) { snprintf(buf, (size_t)sz, "{}"); }
 int ns_runtime_pc_publish(uint32_t, uint32_t) { return 0; }
 void ns_cpu_state_snapshot_json(char *buf, int sz) { snprintf(buf, (size_t)sz, "{}"); }
@@ -158,15 +160,9 @@ static int connect_uds(const char *path) {
     assert(fd >= 0);
     struct sockaddr_un addr = {};
     addr.sun_family = AF_UNIX;
-#ifdef __linux__
-    addr.sun_path[0] = '\0';
-    memcpy(addr.sun_path + 1, path, strlen(path));
-    socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + strlen(path));
-#else
     assert(strlen(path) < sizeof(addr.sun_path));
     strcpy(addr.sun_path, path);
     socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(path) + 1);
-#endif
     assert(connect(fd, (struct sockaddr *)&addr, addr_len) == 0);
     return fd;
 }
@@ -308,13 +304,24 @@ static void test_close_requested_return_value(const char *disc_path) {
     fclose(f);
     sock_path[strcspn(sock_path, "\r\n")] = '\0';
 
-    // Rejected subscriptions must never publish event eligibility.
+    // Rejected subscriptions must never publish event eligibility. Queue the
+    // whole request in one send() so an immediate peer close after reading the
+    // method/argument cannot EPIPE a subsequent per-word send_i32() call.
+#ifdef MSG_NOSIGNAL
+    const int rejected_send_flags = MSG_NOSIGNAL;
+#else
+    const int rejected_send_flags = 0;
+#endif
     int bad_fd = connect_uds(sock_path);
-    send_i32(bad_fd, -3000);
-    send_i32(bad_fd, RPC_METHOD_SUBSCRIBE_EVENTS);
-    send_i32(bad_fd, RPC_TYPE_INT32);
-    send_i32(bad_fd, 1);
-    send_i32(bad_fd, -3001);
+    const uint32_t bad_arg_frame[5] = {
+        htonl((uint32_t)-3000),
+        htonl((uint32_t)RPC_METHOD_SUBSCRIBE_EVENTS),
+        htonl((uint32_t)RPC_TYPE_INT32),
+        htonl(1u),
+        htonl((uint32_t)-3001),
+    };
+    const ssize_t bad_arg_sent = send(bad_fd, bad_arg_frame, sizeof(bad_arg_frame), rejected_send_flags);
+    assert(bad_arg_sent > 0 || errno == EPIPE || errno == ECONNRESET);
     assert(recv_i32(bad_fd) == -3004);
     close(bad_fd);
     assert(!ns_rpc_emit_close_requested());
@@ -323,9 +330,13 @@ static void test_close_requested_return_value(const char *disc_path) {
     snprintf(foreign_owner, sizeof(foreign_owner), "%ld", (long)getpid() + 1);
     setenv("NS_CONSOLE_OWNER_PID", foreign_owner, 1);
     bad_fd = connect_uds(sock_path);
-    send_i32(bad_fd, -3000);
-    send_i32(bad_fd, RPC_METHOD_SUBSCRIBE_EVENTS);
-    send_i32(bad_fd, -3001);
+    const uint32_t foreign_frame[3] = {
+        htonl((uint32_t)-3000),
+        htonl((uint32_t)RPC_METHOD_SUBSCRIBE_EVENTS),
+        htonl((uint32_t)-3001),
+    };
+    const ssize_t foreign_sent = send(bad_fd, foreign_frame, sizeof(foreign_frame), rejected_send_flags);
+    assert(foreign_sent > 0 || errno == EPIPE || errno == ECONNRESET);
     assert(recv_i32(bad_fd) == -3004);
     close(bad_fd);
     assert(!ns_rpc_emit_close_requested());
@@ -406,6 +417,7 @@ class Sdl3ManagedControlsTest(unittest.TestCase):
             (sub / "rpc_server.cpp").write_text(server)
             shutil.copy2(SHAVER_UNIX / "rpc_mem_guard.h", sub / "rpc_mem_guard.h")
             shutil.copy2(SHAVER_UNIX.parent / "include" / "vm_sleep.h", sub / "vm_sleep.h")
+            shutil.copy2(SHAVER_UNIX.parent / "include" / "cpu_pace.h", sub / "cpu_pace.h")
 
             driver = sub / "driver.cpp"
             driver.write_text(TEST_DRIVER_CPP)

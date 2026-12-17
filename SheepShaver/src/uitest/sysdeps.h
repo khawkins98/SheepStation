@@ -5,6 +5,8 @@
 #ifndef SYSDEPS_H
 #define SYSDEPS_H
 
+#define NS_UI_INTROSPECT_OFFLINE_HARNESS 1
+
 #include <cstdint>
 #include <cstddef>
 

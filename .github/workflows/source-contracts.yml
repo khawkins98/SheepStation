@@ -102,3 +102,7 @@ jobs:
         run: python3 tools/check_addresses_tsv.py && python3 tools/check_test_references.py
       - name: VDE reconnect policy unit test
         run: make -C SheepShaver vde-reconnect-policy-test
+      - name: guest settings bridge and AWACS dispatch unit tests
+        run: make -C SheepShaver guest-settings-unit-test audio-awacs-dispatch-test
+      - name: guest tools host guard unit test
+        run: python3 SheepShaver/tools/test_guest_tools_host_guard.py

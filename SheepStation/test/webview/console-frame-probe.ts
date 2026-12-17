@@ -168,7 +168,7 @@ async function captureSdl3FramePixelsOnce(
 ): Promise<GuestFramePixelSample> {
   const { browser } = await import("@wdio/globals");
   return browser.executeAsync<
-    GuestFramePixelSample | { error: string },
+    GuestFramePixelSample | (Omit<GuestFramePixelSample, "rgba"> & { packed: string }) | { error: string },
     [string, { targetWidth?: number; targetHeight?: number; cropBox640?: [number, number, number, number]; includePng?: boolean }]
   >(
     (
@@ -218,12 +218,19 @@ async function captureSdl3FramePixelsOnce(
               canvas.width = sw;
               canvas.height = sh;
               ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+              // A numeric array makes WebDriver serialize every channel separately.
+              // Preserve all RGBA bytes and bound the argument count for wide crops.
+              const bytes = ctx.getImageData(0, 0, sw, sh).data;
+              let binary = "";
+              for (let i = 0; i < bytes.length; i += 8192) {
+                binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+              }
               done({
                 width: intrinsicW,
                 height: intrinsicH,
                 cropWidth: sw,
                 cropHeight: sh,
-                rgba: Array.from(ctx.getImageData(0, 0, sw, sh).data),
+                packed: btoa(binary),
                 ...(opts.includePng ? { pngBase64: canvas.toDataURL("image/png").split(",")[1] } : {}),
               });
               return;
@@ -250,6 +257,14 @@ async function captureSdl3FramePixelsOnce(
   ).then((result) => {
     if ("error" in result) {
       throw new Error(`captureSdl3FramePixels(${vmId}): ${result.error}`);
+    }
+    if ("packed" in result) {
+      const { packed, ...sample } = result;
+      const bytes = Buffer.from(packed, "base64");
+      if (bytes.length !== (sample.cropWidth ?? 0) * (sample.cropHeight ?? 0) * 4) {
+        throw new Error("Incomplete Console crop");
+      }
+      return { ...sample, rgba: Array.from(bytes) };
     }
     return result;
   });

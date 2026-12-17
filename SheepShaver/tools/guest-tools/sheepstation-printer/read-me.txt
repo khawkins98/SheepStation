@@ -13,7 +13,7 @@ Automatic setup
    It installs the "SheepStation PDF" printer description (PPD), creates
    the "SheepStation PDF" desktop printer pointing at 10.0.2.2, and sets
    it as your default printer.
-3. Click "Print Test Page" to verify end-to-end printing, or click "Done".
+3. Press Return for "Done". To check printing, click "Print Test Page".
 4. In any Mac OS 9 application, choose File -> Print and click Print.
    The finished PDF appears in your chosen prints folder on the host Mac
    (by default: Documents/SheepStation Prints).
@@ -27,6 +27,11 @@ are saved as PostScript (.ps) files instead.
 
 Manual setup fallback (Desktop Printer Utility)
 -----------------------------------------------
+For large-format architectural sheets (Arch A through Arch E1 and Tabloid),
+copy "SheepStation Architectural" alongside "SheepStation PDF" into:
+      System Folder : Extensions : Printer Descriptions
+and select it in Desktop Printer Utility or LaserWriter 8 -> Change PPD.
+
 If automatic setup cannot run on your System Folder:
 1. Copy the "SheepStation PDF" file from this folder into:
       System Folder : Extensions : Printer Descriptions

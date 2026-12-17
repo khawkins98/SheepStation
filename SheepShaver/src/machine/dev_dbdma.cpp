@@ -75,7 +75,7 @@ static void dbdma_kill(DbdmaChannel *d, const char *what)
 }
 
 // Apple DBDMA condition: (DEVSTAT & mask) == (value & mask), mask in bits
-// 16-19 of the select register and value in bits 0-3 (QEMU conditional_*).
+// 16-23 of the select register and value in bits 0-7 (S7..S0).
 static bool dbdma_condition(const DbdmaChannel *d, uint32_t sel_off, unsigned field)
 {
 	if (field == DBDMA_COND_NEVER)
@@ -84,8 +84,8 @@ static bool dbdma_condition(const DbdmaChannel *d, uint32_t sel_off, unsigned fi
 		return true;
 	const uint32_t sel = d->regs[sel_off >> 2];
 	const uint32_t status = d->regs[DBDMA_REG_STATUS >> 2] & DBDMA_DEVSTAT;
-	const uint32_t mask = (sel >> 16) & 0x0fu;
-	const bool cond = (status & mask) == (sel & 0x0fu & mask);
+	const uint32_t mask = (sel >> 16) & DBDMA_DEVSTAT;
+	const bool cond = (status & mask) == (sel & DBDMA_DEVSTAT & mask);
 	return field == DBDMA_COND_IFSET ? cond : !cond;
 }
 
@@ -164,9 +164,62 @@ static void dbdma_execute(DbdmaChannel *d)
 			}
 			continue;
 		}
+		if (operation == DBDMA_CMD_LOAD_WORD || operation == DBDMA_CMD_STORE_WORD) {
+			const uint16_t key = command & DBDMA_KEY_MASK;
+			if (key != DBDMA_KEY_SYSTEM) {
+				dbdma_kill(d, "dbdma: load/store unsupported key");
+				d->executing = 0;
+				return;
+			}
+			const unsigned rbits = request & 7u;
+			size_t len = 1u;
+			uint32_t eff_addr = address;
+			if (rbits & 4u) {
+				len = 4u;
+				eff_addr &= ~3u;
+			} else if (rbits & 2u) {
+				len = 2u;
+				eff_addr &= ~1u;
+			}
+			if (!d->waiting) {
+				const int io_rc = (operation == DBDMA_CMD_LOAD_WORD)
+					? DbdmaReadGuest(d, eff_addr, descriptor + 8, len)
+					: DbdmaWriteGuest(d, eff_addr, descriptor + 8, len);
+				if (io_rc != 0) {
+					dbdma_kill(d, "dbdma: load/store memory transfer failed");
+					d->executing = 0;
+					return;
+				}
+			} else if (operation == DBDMA_CMD_LOAD_WORD) {
+				// Restore the bytes loaded before the WAIT stall into descriptor+8.
+				const uint32_t saved = d->wait_residual;
+				for (size_t i = 0; i < len; ++i)
+					descriptor[8 + i] = (uint8_t)(saved >> (i * 8u));
+			}
+			if (dbdma_condition(d, DBDMA_REG_WAIT_SEL, wait_field)) {
+				d->waiting = 1;
+				d->wait_residual = (operation == DBDMA_CMD_LOAD_WORD)
+					? read_le32(descriptor + 8)
+					: 0u;
+				d->executing = 0;
+				return;
+			}
+			d->waiting = 0;
+			d->regs[DBDMA_REG_STATUS >> 2] &= ~(DBDMA_FLUSH | DBDMA_BT);
+			write_le16(descriptor + 14, (uint16_t)d->regs[DBDMA_REG_STATUS >> 2]);
+			if (DbdmaWriteGuest(d, ptr, descriptor, DBDMA_DESCRIPTOR_SIZE)) {
+				dbdma_kill(d, "dbdma: descriptor completion write failed");
+				d->executing = 0;
+				return;
+			}
+			d->descriptor_completions++;
+			if (dbdma_condition(d, DBDMA_REG_INTR_SEL, (command & DBDMA_INTR_MASK) >> 4))
+				dbdma_raise_irq(d);
+			d->regs[DBDMA_REG_CMDPTR_LO >> 2] = ptr + DBDMA_DESCRIPTOR_SIZE;
+			continue;
+		}
 		if (operation != DBDMA_CMD_OUTPUT_MORE && operation != DBDMA_CMD_OUTPUT_LAST &&
 		    operation != DBDMA_CMD_INPUT_MORE && operation != DBDMA_CMD_INPUT_LAST) {
-			// LOAD_WORD/STORE_WORD and reserved opcodes: no ATA program uses them.
 			dbdma_kill(d, "dbdma: unsupported descriptor command");
 			d->executing = 0;
 			return;
@@ -277,6 +330,10 @@ static void dbdma_control_write(DbdmaChannel *d, uint32_t control)
 	if (mask & DBDMA_PAUSE)
 		status = (status & ~DBDMA_PAUSE) | (value & DBDMA_PAUSE);
 
+	const uint16_t devstat_mask = mask & DBDMA_DEVSTAT;
+	if (devstat_mask)
+		status = (status & ~devstat_mask) | (value & devstat_mask);
+
 	// FLUSH is asserted only while the device-specific stream is being drained.
 	// This register-only slice has no in-flight stream, so completion is immediate
 	// and the observable settled status has FLUSH clear.
@@ -297,7 +354,7 @@ uint64_t DbdmaRead(void *opaque, uint32_t addr, unsigned size)
 {
 	DbdmaChannel *d = (DbdmaChannel *)opaque;
 	d->reads++;
-	if (size != 4 || addr < d->base || addr >= d->base + DBDMA_ATA_REGION_SPAN ||
+	if (size != 4 || addr < d->base || addr >= d->base + DBDMA_REGION_SPAN ||
 	    ((addr - d->base) & 3u)) {
 		dbdma_warn(d, "dbdma: non-32-bit or unaligned read");
 		return 0xffffffffu;
@@ -333,7 +390,7 @@ void DbdmaWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value64)
 {
 	DbdmaChannel *d = (DbdmaChannel *)opaque;
 	d->writes++;
-	if (size != 4 || addr < d->base || addr >= d->base + DBDMA_ATA_REGION_SPAN ||
+	if (size != 4 || addr < d->base || addr >= d->base + DBDMA_REGION_SPAN ||
 	    ((addr - d->base) & 3u)) {
 		dbdma_warn(d, "dbdma: non-32-bit or unaligned write");
 		return;

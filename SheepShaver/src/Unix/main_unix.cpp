@@ -166,6 +166,7 @@
 #include "dev_cuda.h"
 #include "adb_retire_gate.h"   // #2565 hold the next ADB report until the previous one retires
 #include "dev_openpic.h"   // Wave-2 W2-3: OpenPIC bus wiring (NS_NW_PIC)
+#include "dev_awacs.h"
 #include "newworld_machine.h"
 #include "openfirmware_ci.h"
 #include "dev_ata.h"       // #194 S1: polled-PIO IDE/ATA transport (NS_M18_DEV_ATA)
@@ -177,6 +178,20 @@
 #endif
 #include "dev_usb_ohci.h"  // #281/#480: PCI OHCI host controller (NS_M18_DEV_USB)
 #include "../../../shared/include/usb_hid_mouse.h" // #416/#480: OHCI HID mouse
+/*
+ * Clean-room closed-loop USB pointer convergence and button-edge synchronization.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * src/devices.c & src/input.c, GPL-2.0-or-later):
+ *   - Bounded button-edge queue holding transitions until guest Mouse matches
+ *     edge target with <= 1 s stall timeout so clicks cannot deadlock;
+ *   - Empirical gain16 scaling, 27 ms poll-visibility wait, 34 ms idle-axis nudge,
+ *     and 1 ms step cadence replacing the +-1 px deadband freeze.
+ * Implemented independently over SheepStation's UsbHidMouse / OHCI region lock,
+ * leaving F5 relative capture, ADB hw_mouse_button_queue, and VNC trace intact.
+ */
+#include "../../../shared/include/usb_hid_gamepad.h" // L11a: OHCI HID gamepad on port 2
 #include "dev_pci_config.h" // #328: UniNorth PCI config-mechanism stub (NS_M18_PCI_SCAN)
 #include "dev_gmac.h"       // #2670: Apple UniNorth GMAC Ethernet (NS_NW_GMAC, default off)
 #include "dev_display.h"   // #336: display-owned VBL control BAR + INTA
@@ -198,6 +213,8 @@
 #include "dev_pmu.h"
 #include "vm_sleep.h"
 #include "vm_snapshot_runtime.h"
+#include "cpu_pace.h"
+#include "classic_watch.h"
 #if defined(__linux__) && defined(__aarch64__)
 #include <sys/personality.h>
 #endif
@@ -383,6 +400,13 @@ static bool ram_area_mapped = false;		// Flag: Mac RAM mmap()ped
 static bool dr_cache_area_mapped = false;	// Flag: Mac DR Cache mmap()ped
 static bool dr_emulator_area_mapped = false;// Flag: Mac DR Emulator mmap()ped
 bool fb_aperture_mapped = false;			// Flag: M11 framebuffer aperture mmap()ped (quiet mode)
+static uint8_t *ati_display_bar0_host_base = NULL;
+static inline uint8_t *ati_display_bar0_host(void)
+{
+	return __builtin_expect(ati_display_bar0_host_base != NULL, 1)
+		? ati_display_bar0_host_base
+		: (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
+}
 bool ns_m11_fb = false;						// Gate: NS_M11_FB=1 framebuffer aperture active
 uint32_t fb_aperture_base = 0;				// Guest base of framebuffer aperture (0x81000000)
 uint32_t fb_aperture_size = 0;				// Complete PCI BAR span, not merely visible pixels
@@ -505,6 +529,8 @@ static void sighup_handler(int)
 extern "C" void ns_request_cpu_exec_return(void);
 #endif
 static void vm_sleep_abort_for_shutdown(void);
+static void ns_cpu_pace_wake_waiters(void);
+static void ns_cpu_pace_stop_thread(void);
 volatile sig_atomic_t g_ns_term_draining = 0;
 
 static ns_term_drain::Controller &ns_term_dump_drain_controller(void)
@@ -555,6 +581,7 @@ static void *ns_term_dump_drain(void *)
 		    vm_sleep_abort_for_shutdown();
 #if EMULATED_PPC
 		    ns_request_cpu_exec_return();
+		    ns_cpu_pace_wake_waiters();
 #endif
 	    },
 	    [](const ns_term_drain::Result &r) {
@@ -1890,7 +1917,7 @@ static void ns_architecture_finalize(void)
 	     !MachineFrontierGate("NS_M18_TRAMPOLINE") ||
 	     !MachineFrontierGate("NS_M18_NK_SUPERVISOR"))) {
 		fprintf(stderr, "[WP3-EDP] REFUSED: requires exact v02.28 (or explicit coherent VM-on), "
-		        "Coherent Memory, guest VM off (256 MiB) or Coherent VM-on (128/256/512 MiB)\n");
+		        "Coherent Memory, guest VM off (256 MiB) or Coherent VM-on (128/256/512/768 MiB)\n");
 		exit(78);
 	}
 	if (!MachineProfileIsNewWorld()) {
@@ -1971,7 +1998,7 @@ static void ns_architecture_finalize(void)
 		    !MachineFrontierGate("NS_M18_TRAMPOLINE") ||
 		    !MachineFrontierGate("NS_M18_NK_SUPERVISOR") ||
 		    !ns_wp3_auto_arm_edp_one_page(MachineEnvFlag("NS_M18_EDP_REDIRECT"))) {
-			fprintf(stderr, "[WP3-EDP] REFUSED: Coherent VM-on auto-arm requires base-zero 128/256/512 MiB "
+			fprintf(stderr, "[WP3-EDP] REFUSED: Coherent VM-on auto-arm requires base-zero 128/256/512/768 MiB "
 			        "with real Trampoline/NK entry and no legacy EDP redirect\n");
 			exit(78);
 		}
@@ -3392,6 +3419,7 @@ static void vm_sleep_cpu_park(void)
 		pthread_mutex_unlock(&vm_sleep_mtx);
 		return;
 	}
+	ns_classic_watch_reset("vm_sleep_enter");
 	const uint64_t suspend_cpu =
 	    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
 	GuestClockSuspendBegin(&g_gclk, gclk_wall_ns(), suspend_cpu, gclk_units());
@@ -3413,6 +3441,8 @@ static void vm_sleep_cpu_park(void)
 	const uint64_t resume_cpu =
 	    g_gclk.mode == GUEST_CLOCK_MODE_CLAMP ? 0 : gclk_thread_cpu_ns();
 	GuestClockSuspendEnd(&g_gclk, gclk_wall_ns(), resume_cpu, gclk_units());
+	ns_cpu_pace_vm_sleep_exit();
+	ns_classic_watch_reset("vm_sleep_exit");
 	PmuBacklightSetSleepBlackout(false);
 	audio_set_vm_sleep_quiet(false);
 	vm_sleep_resync_time_20c.store(true, std::memory_order_release);
@@ -3451,6 +3481,7 @@ static bool vm_sleep_set(bool sleeping, const char *reason, uint32_t timeout_ms)
 		pthread_mutex_unlock(&vm_sleep_mtx);
 
 		// Kick CPU out of tight blocks / OP_IDLE_TIME so it reaches check_spcflags().
+		ns_cpu_pace_wake_waiters();
 		TriggerInterrupt();
 		idle_resume();
 
@@ -3518,6 +3549,259 @@ static void vm_sleep_abort_for_shutdown(void)
 	pthread_cond_broadcast(&vm_sleep_state_cv);
 	pthread_mutex_unlock(&vm_sleep_mtx);
 	gclk_hb_request_stop();
+	ns_cpu_pace_wake_waiters();
+}
+
+/* ---- WB-2: 4 ms Duty-Cycle CPU Speed Governor (main_unix.cpp glue) ---- */
+static pthread_mutex_t g_cpu_pace_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_cpu_pace_cv;
+static pthread_once_t g_cpu_pace_cv_once = PTHREAD_ONCE_INIT;
+static CpuPaceState g_cpu_pace_state = {};
+static std::atomic<int> g_cpu_pace_pct{100};
+static std::atomic<uint64_t> g_cpu_pace_wake_epoch{0};
+static bool g_cpu_pace_in_idle_wait = false;
+static bool g_cpu_pace_resting = false;
+static bool g_cpu_pace_thread_started = false;
+static bool g_cpu_pace_thread_quit = false;
+static pthread_t g_cpu_pace_thread;
+
+static void cpu_pace_init_cv_once(void)
+{
+#if defined(__APPLE__)
+	pthread_cond_init(&g_cpu_pace_cv, NULL);
+#else
+	pthread_condattr_t attr;
+	pthread_condattr_init(&attr);
+	pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+	pthread_cond_init(&g_cpu_pace_cv, &attr);
+	pthread_condattr_destroy(&attr);
+#endif
+}
+
+static uint64_t cpu_pace_monotonic_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void cpu_pace_cond_timedwait_ns(pthread_cond_t *cv, pthread_mutex_t *mtx, uint64_t rel_ns)
+{
+#if defined(__APPLE__)
+	struct timespec rel = {
+		(time_t)(rel_ns / 1000000000ull),
+		(long)(rel_ns % 1000000000ull),
+	};
+	pthread_cond_timedwait_relative_np(cv, mtx, &rel);
+#else
+	struct timespec abs_ts;
+	clock_gettime(CLOCK_MONOTONIC, &abs_ts);
+	const uint64_t total_ns = (uint64_t)abs_ts.tv_nsec + rel_ns;
+	abs_ts.tv_sec += (time_t)(total_ns / 1000000000ull);
+	abs_ts.tv_nsec = (long)(total_ns % 1000000000ull);
+	pthread_cond_timedwait(cv, mtx, &abs_ts);
+#endif
+}
+
+static void ns_cpu_pace_wake_waiters(void)
+{
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_wake_epoch.fetch_add(1, std::memory_order_release);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+static void *cpu_pace_thread_main(void *)
+{
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	while (!g_cpu_pace_thread_quit) {
+		const int pct = g_cpu_pace_pct.load(std::memory_order_acquire);
+		if (pct >= 100 || pct < 1 || g_cpu_pace_in_idle_wait || g_cpu_pace_resting ||
+		    ns_vm_sleep_is_active() || ns_vm_sleep_is_requested() || host_shutdown_requested) {
+			pthread_cond_wait(&g_cpu_pace_cv, &g_cpu_pace_mtx);
+			continue;
+		}
+		const uint64_t now_ns = cpu_pace_monotonic_ns();
+		if (g_cpu_pace_state.deadline_ns == 0 && g_cpu_pace_state.resume_ns == 0) {
+			g_cpu_pace_state.deadline_ns = now_ns + CPU_PACE_RUN_NS_PER_PCT * (uint64_t)pct;
+		}
+		if (g_cpu_pace_state.resume_ns != 0) {
+			cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, 4000000ull);
+			continue;
+		}
+		if (now_ns < g_cpu_pace_state.deadline_ns) {
+			const uint64_t wait_ns = g_cpu_pace_state.deadline_ns - now_ns;
+			cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, wait_ns);
+			continue;
+		}
+		pthread_mutex_unlock(&g_cpu_pace_mtx);
+		ns_cpu_pace_request_cpu_poll();
+		pthread_mutex_lock(&g_cpu_pace_mtx);
+		if (!g_cpu_pace_thread_quit && !g_cpu_pace_in_idle_wait && !g_cpu_pace_resting &&
+		    g_cpu_pace_pct.load(std::memory_order_acquire) < 100) {
+			cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, 2000000ull);
+		}
+	}
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+	return NULL;
+}
+
+static void ns_cpu_pace_ensure_thread_started_locked(void)
+{
+	if (g_cpu_pace_thread_started || g_cpu_pace_thread_quit)
+		return;
+	if (pthread_create(&g_cpu_pace_thread, NULL, cpu_pace_thread_main, NULL) == 0) {
+		g_cpu_pace_thread_started = true;
+	}
+}
+
+static void ns_cpu_pace_stop_thread(void)
+{
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	const bool was_started = g_cpu_pace_thread_started;
+	g_cpu_pace_thread_quit = true;
+	g_cpu_pace_wake_epoch.fetch_add(1, std::memory_order_release);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+	if (was_started) {
+		pthread_join(g_cpu_pace_thread, NULL);
+		pthread_mutex_lock(&g_cpu_pace_mtx);
+		g_cpu_pace_thread_started = false;
+		pthread_mutex_unlock(&g_cpu_pace_mtx);
+	}
+}
+
+static int ns_cpu_pace_resolve_startup_percent(bool prefs_ready)
+{
+	const char *env = getenv("NS_CPU_SPEED");
+	if (env && *env) {
+		int pct = 100;
+		if (!cpu_pace_parse_percent(env, &pct)) {
+			fprintf(stderr,
+			        "[CPU-PACE] REFUSED invalid NS_CPU_SPEED='%s' (expected integer 1..100)\n",
+			        env);
+			fflush(stderr);
+			exit(2);
+		}
+		return pct;
+	}
+	if (prefs_ready) {
+		const int32 pref_pct = PrefsFindInt32("cpuspeed");
+		if (pref_pct >= 1 && pref_pct <= 100)
+			return (int)pref_pct;
+		if (pref_pct != 0)
+			fprintf(stderr, "[CPU-PACE] invalid config cpuspeed %d; using 100 (valid 1..100)\n",
+			        (int)pref_pct);
+	}
+	return 100;
+}
+
+extern "C" void ns_cpu_pace_service_boundary(bool allow_sleep, bool terminal_unwind, bool vm_sleep_requested)
+{
+	const int pct = g_cpu_pace_pct.load(std::memory_order_acquire);
+	if (pct >= 100 || pct < 1)
+		return;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	for (;;) {
+		const int cur_pct = g_cpu_pace_pct.load(std::memory_order_acquire);
+		if (cur_pct >= 100 || cur_pct < 1 || !allow_sleep || terminal_unwind || vm_sleep_requested ||
+		    g_cpu_pace_in_idle_wait || g_cpu_pace_thread_quit || host_shutdown_requested ||
+		    ns_vm_sleep_is_requested()) {
+			g_cpu_pace_resting = false;
+			pthread_cond_broadcast(&g_cpu_pace_cv);
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+			return;
+		}
+		uint64_t rest_ns = 0;
+		const uint64_t now_ns = cpu_pace_monotonic_ns();
+		cpu_pace_step(&g_cpu_pace_state, cur_pct, now_ns, &rest_ns);
+		if (rest_ns == 0) {
+			g_cpu_pace_resting = false;
+			pthread_cond_broadcast(&g_cpu_pace_cv);
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+			return;
+		}
+		const uint64_t wake_epoch = g_cpu_pace_wake_epoch.load(std::memory_order_acquire);
+		g_cpu_pace_resting = true;
+		pthread_cond_broadcast(&g_cpu_pace_cv);
+		cpu_pace_cond_timedwait_ns(&g_cpu_pace_cv, &g_cpu_pace_mtx, rest_ns);
+		if (g_cpu_pace_wake_epoch.load(std::memory_order_acquire) != wake_epoch) {
+			cpu_pace_reset(&g_cpu_pace_state);
+			g_cpu_pace_resting = false;
+			pthread_cond_broadcast(&g_cpu_pace_cv);
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+			return;
+		}
+	}
+}
+
+extern "C" void ns_cpu_pace_idle_begin(void)
+{
+	if (g_cpu_pace_pct.load(std::memory_order_relaxed) >= 100 && !ns_cpu_pace_armed())
+		return;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_in_idle_wait = true;
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+extern "C" void ns_cpu_pace_idle_end(void)
+{
+	if (g_cpu_pace_pct.load(std::memory_order_relaxed) >= 100 && !ns_cpu_pace_armed())
+		return;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_in_idle_wait = false;
+	cpu_pace_reset(&g_cpu_pace_state);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+extern "C" void ns_cpu_pace_vm_sleep_exit(void)
+{
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_in_idle_wait = false;
+	g_cpu_pace_resting = false;
+	cpu_pace_reset(&g_cpu_pace_state);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+}
+
+extern "C" bool ns_cpu_pace_set_percent(int percent)
+{
+	if (percent < 1 || percent > 100)
+		return false;
+	pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+	pthread_mutex_lock(&g_cpu_pace_mtx);
+	g_cpu_pace_pct.store(percent, std::memory_order_release);
+	cpu_pace_reset(&g_cpu_pace_state);
+	bool need_jit_flush = false;
+	if (percent < 100) {
+		if (__atomic_load_n(ns_cpu_pace_armed_word(), __ATOMIC_RELAXED) == 0) {
+			__atomic_store_n(ns_cpu_pace_armed_word(), 1, __ATOMIC_RELEASE);
+			need_jit_flush = true;
+		}
+		if (tick_thread_active)
+			ns_cpu_pace_ensure_thread_started_locked();
+	}
+	g_cpu_pace_wake_epoch.fetch_add(1, std::memory_order_release);
+	pthread_cond_broadcast(&g_cpu_pace_cv);
+	pthread_mutex_unlock(&g_cpu_pace_mtx);
+	if (need_jit_flush)
+		ns_cpu_pace_arm_jit_flush_if_needed();
+	if (percent < 100)
+		ns_cpu_pace_request_cpu_poll();
+	return true;
+}
+
+extern "C" int ns_cpu_pace_get_percent(void)
+{
+	return g_cpu_pace_pct.load(std::memory_order_acquire);
 }
 
 static void vm_sleep_reset_for_restart(void)
@@ -4279,6 +4563,16 @@ static void VirtClockInitHost(bool prefs_ready)
 			TimerConfigureGuestClock(vclk_guest_now_usec, NULL, g_time_scale);
 			atexit(rtc_report_atexit);
 		}
+		{
+			const int pace_pct = ns_cpu_pace_resolve_startup_percent(prefs_ready);
+			g_cpu_pace_pct.store(pace_pct, std::memory_order_release);
+			if (pace_pct < 100) {
+				__atomic_store_n(ns_cpu_pace_armed_word(), 1, __ATOMIC_RELEASE);
+				fprintf(stderr, "[CPU-PACE] ARMED speed=%d%% (4 ms duty cycle; VirtClock unscaled)\n",
+				        pace_pct);
+				fflush(stderr);
+			}
+		}
 	}
 }
 
@@ -4746,6 +5040,17 @@ static void vclk_dump_stats_atexit(void) { VirtClockDumpStats(&g_virt_clock, std
  * device callbacks mechanically unchanged while later S2 slices move those
  * callbacks and MMIO registrations behind the same owner. */
 static NewWorldMachine newworld_machine;
+
+// Query the attached backend on the emulation thread. The configured image
+// pathname can be stale and is never part of a guest response.
+uint64_t ns_station_ata_capacity(bool *writable)
+{
+    const NewWorldBackendInfo disk = newworld_machine.AtaBackendInfo();
+    *writable = disk.open && !disk.read_only;
+    if (!disk.open || !disk.unit_bytes || disk.unit_count > UINT64_MAX / disk.unit_bytes)
+        return 0;
+    return disk.unit_count * disk.unit_bytes;
+}
 static SCC8530 &scc = newworld_machine.scc();
 static VIA6522 &via = newworld_machine.via();
 static CudaDevice &cuda = newworld_machine.cuda();
@@ -4828,6 +5133,10 @@ extern "C" uint32_t ns_m18_pic_arb_state(void)
 static AtaDevice &ata = newworld_machine.ata();
 static DbdmaChannel &ata_dbdma = newworld_machine.ata_dbdma();
 static bool ata_on = false;           // resolved once at bus bring-up
+static AwacsDevice &awacs = newworld_machine.awacs();
+static DbdmaChannel &awacs_tx_dbdma = newworld_machine.awacs_tx_dbdma();
+static DbdmaChannel &awacs_rx_dbdma = newworld_machine.awacs_rx_dbdma();
+static bool awacs_on = false;         // resolved once at bus bring-up
 /* #3218 review (the `sc` gap): NS_EXC_RATE_SAMPLE=1 (default off) prints, at most once per host
  * second, the cumulative delivered exceptions, ATA sectors written and guest-clock nap time with a
  * host time stamp, so a copy window can be cut exactly from the boot log instead of from heartbeats.
@@ -5233,9 +5542,13 @@ int ns_runtime_optical_eject(char *status, size_t status_size)
  * Restart cannot accidentally address different controller state. */
 static UsbOhci &usb_ohci = newworld_machine.usb_ohci();
 static UsbHidMouse &usb_hid_mouse = newworld_machine.usb_hid_mouse();
+static UsbHidGamepad &usb_hid_gamepad = newworld_machine.usb_hid_gamepad();
 static UsbMassStorage &usb_mass_storage = newworld_machine.usb_mass_storage();
 static bool usb_on = false;           // resolved once at bus bring-up
 static bool usb_hid_mouse_on = false; // delayed physical attach + real ED/TD transport
+static bool usb_hid_gamepad_on = false; // port 2 HID gamepad (physical SDL3 or NS_M18_USB_HID_GAMEPAD=1)
+static bool usb_hid_gamepad_virtual_on = false;
+static bool usb_hid_gamepad_configured_logged = false;
 static bool usb_mass_storage_on = false; // #456 default-off Bulk-Only removable disk
 
 /* #2670 B2: the Apple GMAC function at 00:0d.0, default OFF (NS_NW_GMAC=1 opts in).
@@ -5377,6 +5690,9 @@ static void usb_host_mouse_select_fallback_locked(UsbHostMouseCall *call)
 	usb_mouse_selected = false;
 	usb_host_mouse_route.absolute_valid = false;
 	usb_host_mouse_route.guest_valid = false;
+	if (usb_hid_mouse.conv.reported_buttons != 0)
+		usb_hid_mouse_buttons(&usb_hid_mouse, 0);
+	usb_ptr_conv_reset(&usb_hid_mouse.conv, 0);
 	usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
 	if (usb_hid_mouse.pointer_trace)
 		ns_pointer_trace_invalidate(usb_hid_mouse.pointer_trace, NS_PTR_FALLBACK,
@@ -6483,6 +6799,90 @@ void NsCursorObserversSample(void)
 		                      (int)(int16_t)(raw_mouse >> 16));
 }
 
+/*
+ * Clean-room Phase 2 Guest Tools CursorDeviceMoveTo pointer suppression & poll bridge.
+ *
+ * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+ * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+ * GPL-2.0-or-later):
+ *   - guest/tools-classic/agent.c (agent_pointer, agent_init, L777-816): 60 Hz
+ *     CursorDeviceMoveTo placement querying host coordinates
+ *   - src/devices.c & src/input.c: 100 ms suppression of USB relative deltas
+ *     while direct placement is active, CrsrState/CrsrCouple visibility bypass,
+ *     and button-edge gating on guest cursor arrival.
+ * Implemented independently over SheepStation's UsbHostMouseRoute / OHCI
+ * region lock and OP_DEBUG_STR (0xfe67).
+ */
+static bool usb_host_mouse_guest_cursor_visible(void)
+{
+	const uint32_t st_word = ns_m18_bootstate_read32(0x08d0u);
+	const uint32_t cn_word = ns_m18_bootstate_read32(0x08ccu);
+	return usb_ptr_conv_guest_cursor_visible(st_word, cn_word);
+}
+
+static bool usb_host_mouse_cdm_active_locked(const UsbHostMouseRoute *r,
+                                             uint64_t now_ns)
+{
+	if (!usb_mouse_selected || !r || r->relative || !r->absolute_valid)
+		return false;
+	if (!usb_ptr_conv_cdm_window_active(&usb_hid_mouse.conv, now_ns))
+		return false;
+	return usb_host_mouse_guest_cursor_visible();
+}
+
+struct UsbGuestPointerPoll {
+	uint32_t active;
+	int32_t x;
+	int32_t y;
+};
+
+static void usb_host_mouse_guest_poll_locked(void *opaque)
+{
+	UsbGuestPointerPoll *out = (UsbGuestPointerPoll *)opaque;
+	out->active = 0;
+	out->x = 0;
+	out->y = 0;
+
+	UsbHostMouseRoute *r = &usb_host_mouse_route;
+	if (!usb_mouse_selected || r->relative || !r->absolute_valid ||
+	    !usb_host_mouse_guest_cursor_visible()) {
+		usb_ptr_conv_clear_cdm_placed(&usb_hid_mouse.conv);
+		return;
+	}
+
+	const int live_x = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_x : r->absolute_x;
+	const int live_y = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_y : r->absolute_y;
+	int target_x = live_x;
+	int target_y = live_y;
+	usb_ptr_conv_active_target(&usb_hid_mouse.conv, live_x, live_y,
+	                           &target_x, &target_y);
+
+	usb_ptr_conv_note_cdm_placed(&usb_hid_mouse.conv, usb_ptr_conv_now_ns());
+	if (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)
+		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+
+	out->active = 1;
+	out->x = (int32_t)target_x;
+	out->y = (int32_t)target_y;
+}
+
+bool ns_usb_pointer_guest_poll(uint32_t *out_active, int32_t *out_x, int32_t *out_y)
+{
+	UsbGuestPointerPoll poll = { 0, 0, 0 };
+	if (!MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_mouse_guest_poll_locked, &poll)) {
+		if (out_active) *out_active = 0;
+		if (out_x) *out_x = 0;
+		if (out_y) *out_y = 0;
+		return false;
+	}
+	if (out_active) *out_active = poll.active;
+	if (out_x) *out_x = poll.x;
+	if (out_y) *out_y = poll.y;
+	return true;
+}
+
 static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 {
 	ns_m18_cursor_lowmem_sample();
@@ -6513,11 +6913,16 @@ static bool usb_host_mouse_refresh_absolute(UsbHostMouseRoute *r)
 	r->guest_x = guest_x;
 	r->guest_y = guest_y;
 	r->guest_valid = true;
-	usb_hid_mouse_replace_motion(&usb_hid_mouse,
-	                             usb_hid_mouse_absolute_correction(
-	                                 r->absolute_x - guest_x),
-	                             usb_hid_mouse_absolute_correction(
-	                                 r->absolute_y - guest_y));
+	if (usb_host_mouse_cdm_active_locked(r, usb_ptr_conv_now_ns())) {
+		if (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)
+			usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+	} else {
+		usb_hid_mouse_replace_motion(&usb_hid_mouse,
+		                             usb_hid_mouse_absolute_correction(
+		                                 r->absolute_x - guest_x),
+		                             usb_hid_mouse_absolute_correction(
+		                                 r->absolute_y - guest_y));
+	}
 	if (usb_hid_mouse.pointer_trace)
 		ns_pointer_trace_sample(usb_hid_mouse.pointer_trace, true, guest_x, guest_y,
 			usb_hid_mouse.dx, usb_hid_mouse.dy, (uint16_t)UsbOhciFrameNumber(&usb_ohci));
@@ -6547,6 +6952,10 @@ static void usb_host_mouse_locked(void *opaque)
 		r->relative = c->relative;
 		r->absolute_valid = false;
 		r->guest_valid = false;
+		r->buttons = 0;
+		if (usb_hid_mouse.conv.reported_buttons != 0)
+			usb_hid_mouse_buttons(&usb_hid_mouse, 0);
+		usb_ptr_conv_reset(&usb_hid_mouse.conv, 0);
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
 		newworld_machine.WakeUSBFrameTimerLocked();
 		return;
@@ -6559,7 +6968,38 @@ static void usb_host_mouse_locked(void *opaque)
 		if (c->down) r->buttons |= bit;
 		else         r->buttons &= (uint8_t)~bit;
 		const bool refreshed = usb_host_mouse_refresh_absolute(r);
-		usb_hid_mouse_buttons(&usb_hid_mouse, r->buttons);
+		if (!r->relative && r->absolute_valid && usb_hid_mouse.configured) {
+			if (r->buttons != before_buttons) {
+				const int target_x = usb_hid_mouse.conv.live_target_valid
+					? usb_hid_mouse.conv.live_target_x : r->absolute_x;
+				const int target_y = usb_hid_mouse.conv.live_target_valid
+					? usb_hid_mouse.conv.live_target_y : r->absolute_y;
+				const uint64_t now_ns = usb_ptr_conv_now_ns();
+				const bool was_empty = (usb_hid_mouse.conv.count == 0);
+				usb_ptr_conv_enqueue_button(&usb_hid_mouse.conv, target_x, target_y,
+				                            r->buttons, now_ns);
+				if (was_empty && r->guest_valid &&
+				    r->guest_x == target_x && r->guest_y == target_y) {
+					uint8_t btn = 0;
+					bool emit_btn = false, emit_mot = false, keep_awake = false;
+					int dx = 0, dy = 0;
+					const bool cdm_active = usb_host_mouse_cdm_active_locked(r, now_ns);
+					usb_ptr_conv_step_ex(&usb_hid_mouse.conv, true, r->guest_x, r->guest_y,
+					                     target_x, target_y, cdm_active, now_ns,
+					                     &dx, &dy, &emit_mot, &btn, &emit_btn, &keep_awake);
+					if (emit_btn) {
+						usb_hid_mouse_buttons(&usb_hid_mouse, btn);
+						if (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)
+							usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+					}
+				}
+				usb_ptr_conv_active_target(&usb_hid_mouse.conv, target_x, target_y,
+				                           &r->absolute_x, &r->absolute_y);
+			}
+		} else {
+			usb_hid_mouse_buttons(&usb_hid_mouse, r->buttons);
+			usb_hid_mouse.conv.reported_buttons = (uint8_t)(r->buttons & 7u);
+		}
 		/* Only a new device input may request USB resume. Replayed held states
 		 * must not wake an idle guest; permission and HCFS live in the device. */
 		if (r->buttons != before_buttons) UsbOhciHidMouseWakeup(&usb_ohci);
@@ -6597,9 +7037,16 @@ static void usb_host_mouse_locked(void *opaque)
 		const bool was_valid = r->absolute_valid;
 		const int prior_x = r->absolute_x;
 		const int prior_y = r->absolute_y;
-		const bool target_changed = !was_valid || c->x != prior_x || c->y != prior_y;
-		r->absolute_x = c->x;
-		r->absolute_y = c->y;
+		usb_hid_mouse.conv.live_target_x = c->x;
+		usb_hid_mouse.conv.live_target_y = c->y;
+		usb_hid_mouse.conv.live_target_valid = true;
+		int active_x = c->x;
+		int active_y = c->y;
+		if (usb_hid_mouse.configured)
+			usb_ptr_conv_active_target(&usb_hid_mouse.conv, c->x, c->y, &active_x, &active_y);
+		const bool target_changed = !was_valid || active_x != prior_x || active_y != prior_y;
+		r->absolute_x = active_x;
+		r->absolute_y = active_y;
 		r->absolute_valid = true;
 		if (target_changed) {
 			r->guest_valid = false;
@@ -6615,12 +7062,14 @@ static void usb_host_mouse_locked(void *opaque)
 		}
 		/* Low memory is unavailable only before the guest view exists. Retain
 		 * the historical host-delta fallback for that unobservable interval. */
-		const int dx = c->x - prior_x;
-		const int dy = c->y - prior_y;
-		if (dx || dy) {
-			usb_hid_mouse_motion(&usb_hid_mouse, dx, dy);
-			newworld_machine.WakeUSBFrameTimerLocked();
-			r->motion_events++;
+		if (!usb_host_mouse_cdm_active_locked(r, usb_ptr_conv_now_ns())) {
+			const int dx = c->x - prior_x;
+			const int dy = c->y - prior_y;
+			if (dx || dy) {
+				usb_hid_mouse_motion(&usb_hid_mouse, dx, dy);
+				newworld_machine.WakeUSBFrameTimerLocked();
+				r->motion_events++;
+			}
 		}
 		return;
 	}
@@ -6710,6 +7159,53 @@ static void usb_host_mouse_mode(void *opaque, bool relative)
 	                       0, 0, 0, relative, false, false };
 	if (!MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_mouse_locked, &c))
 		c.route->lock_failures++;
+}
+
+struct UsbHostGamepadConnectCall {
+	bool connected;
+};
+
+static void usb_host_gamepad_connect_locked(void *opaque)
+{
+	UsbHostGamepadConnectCall *c = (UsbHostGamepadConnectCall *)opaque;
+	newworld_machine.SetUSBGamepadHostPresentLocked(c->connected);
+}
+
+static void usb_host_gamepad_connect(void *opaque, bool connected, const char *name)
+{
+	(void)opaque;
+	UsbHostGamepadConnectCall c = { connected };
+	MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_gamepad_connect_locked, &c);
+	fprintf(stderr, "[OHCI-GAMEPAD] host %s%s%s\n",
+	        connected ? "connected" : "disconnected",
+	        (connected && name && name[0]) ? ": " : "",
+	        (connected && name && name[0]) ? name : "");
+}
+
+struct UsbHostGamepadStateCall {
+	int8_t axes[4];
+	uint8_t triggers[2];
+	uint8_t hat;
+	uint16_t buttons;
+};
+
+static void usb_host_gamepad_state_locked(void *opaque)
+{
+	UsbHostGamepadStateCall *c = (UsbHostGamepadStateCall *)opaque;
+	newworld_machine.SetUSBGamepadStateLocked(c->axes, c->triggers, c->hat, c->buttons);
+}
+
+static void usb_host_gamepad_state(void *opaque, const int8_t axes[4],
+                                   const uint8_t triggers[2], uint8_t hat,
+                                   uint16_t buttons)
+{
+	(void)opaque;
+	UsbHostGamepadStateCall c = {};
+	if (axes) memcpy(c.axes, axes, sizeof(c.axes));
+	if (triggers) memcpy(c.triggers, triggers, sizeof(c.triggers));
+	c.hat = hat;
+	c.buttons = buttons;
+	MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_host_gamepad_state_locked, &c);
 }
 
 /* PCI OHCI registers are little-endian. The device model stores natural OHCI
@@ -7019,6 +7515,16 @@ static void ns_usb_ohci_report(void)
 		        (unsigned long long)usb_host_mouse_route.motion_events,
 		        (unsigned long long)usb_host_mouse_route.button_events,
 		        (unsigned long long)usb_host_mouse_route.lock_failures);
+	if (usb_hid_gamepad_on)
+		fprintf(stderr, "[OHCI-GAMEPAD] address=%u configured=%u protocol=%s "
+		        "reports=%llu state-updates=%llu virtual=%u port2=%08x\n",
+		        (unsigned)usb_hid_gamepad.address,
+		        (unsigned)usb_hid_gamepad.configured,
+		        usb_hid_gamepad.protocol ? "report" : "boot",
+		        (unsigned long long)usb_hid_gamepad.reports_sent,
+		        (unsigned long long)usb_hid_gamepad.state_updates,
+		        usb_hid_gamepad_virtual_on ? 1u : 0u,
+		        usb_ohci.portstatus[1]);
 	if (usb_mass_storage_on)
 		fprintf(stderr, "[USB-MSD] address=%u configured=%u phase=%u "
 		        "wrappers={cbw=%llu csw=%llu malformed=%llu failed=%llu} "
@@ -9886,14 +10392,31 @@ public:
 	                         uint32_t dst_pitch, uint8_t bytes_per_pixel,
 	                         uint32_t x, uint32_t y, uint32_t width,
 	                         uint32_t height, uint32_t item_count = 1u)
-	    : active(false), writer(writer), dst_offset(dst_offset),
-	      dst_pitch(dst_pitch), bytes_per_pixel(bytes_per_pixel), x(x), y(y),
-	      width(width), height(height), item_count(item_count), before_a(0),
-	      before_b(0), box_pitch(0), box_a_x(0), box_a_y(0), box_a_width(0),
-	      box_a_height(0), box_b_x(0), box_b_y(0), box_b_width(0),
-	      box_b_height(0)
+	    : active(false)
 	{
 		AtiR100VisibleWriterProbeState &s = ati_r100_visible_writer_state;
+		if (__builtin_expect(s.configured && !s.enabled, 1))
+			return;
+		this->writer = writer;
+		this->dst_offset = dst_offset;
+		this->dst_pitch = dst_pitch;
+		this->bytes_per_pixel = bytes_per_pixel;
+		this->x = x;
+		this->y = y;
+		this->width = width;
+		this->height = height;
+		this->item_count = item_count;
+		this->before_a = 0;
+		this->before_b = 0;
+		this->box_pitch = 0;
+		this->box_a_x = 0;
+		this->box_a_y = 0;
+		this->box_a_width = 0;
+		this->box_a_height = 0;
+		this->box_b_x = 0;
+		this->box_b_y = 0;
+		this->box_b_width = 0;
+		this->box_b_height = 0;
 		if (!s.configured) {
 			s.configured = true;
 			const char *r100_env = getenv("NS_R100_VISIBLE_WRITER_PROBE");
@@ -10822,7 +11345,7 @@ static bool ati_pm4_raster_vram(void *, uint8_t **base, size_t *size)
 {
 	if (!ati_apertures_on || !fb_aperture_mapped || base == NULL || size == NULL)
 		return false;
-	*base = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
+	*base = ati_display_bar0_host();
 	*size = PCI_ATI_DISPLAY_APER_SIZE;
 	return true;
 }
@@ -10850,7 +11373,7 @@ static bool ati_pm4_fill32(void *, uint32_t byte_offset,
 	 * The measured native PixMap contract is big-endian xRGB8888 (00/R/G/B),
 	 * while the PM4 parser supplies the logical 00RRGGBB brush value. In plain
 	 * terms, store the same four color bytes a guest CPU read would see. */
-	uint8_t *dst = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE) + first;
+	uint8_t *dst = ati_display_bar0_host() + first;
 	AtiPixelLedgerWriter pixel_ledger("paint32", ATI_PIXEL_SOURCE_CONSTANT,
 	    byte_offset, (uint32_t)pitch_bytes, x, y, width, height,
 	    0, 0, 0, 0, color);
@@ -10892,7 +11415,7 @@ static bool ati_pm4_fill_any(void *, uint32_t byte_offset, uint32_t pitch_pixels
 	AtiR100VisibleWriterProbe writer_probe(
 	    "pm4-2d-fill-any", byte_offset, (uint32_t)pitch_bytes, bytes_per_pixel,
 	    x, y, width, height);
-	uint8_t *dst = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE) + first;
+	uint8_t *dst = ati_display_bar0_host() + first;
 	const uint32_t fill_color = bytes_per_pixel == 1u ? (color & 0xffu) : (color & 0xffffu);
 	const uint64_t total_pixels = (uint64_t)width * height;
 	if (x == 0u && width == pitch_pixels && total_pixels <= UINT32_MAX) {
@@ -11677,22 +12200,21 @@ static bool ati_pm4_hostdata32(void *, uint32_t dst_pitch_offset,
 	return record.equal;
 }
 
-static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear16_cpu(
-    void *, uint32_t byte_offset, uint32_t pitch_pixels, bool tiled,
+static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear_cpu(
+    void *, uint32_t byte_offset, uint32_t pitch_pixels,
+    uint32_t bytes_per_pixel, bool tiled,
     uint16_t x, uint16_t y, uint16_t width, uint16_t height,
-    uint16_t depth)
+    uint32_t depth)
 {
 	if (!ati_apertures_on || !fb_aperture_mapped)
 		return ATI_RAGE128_DEPTH_CLEAR_REJECTED;
-	/* The probe admits only the exact Ps c006/Z-context join. Keep the memory
-	 * sink independently bounded and atomic so a late aperture failure cannot
-	 * turn that valid command into a partially cleared depth surface. Execute
-	 * every admitted clear: intervening primitives modify Z, so a repeated
-	 * packet is not redundant merely because its fields match the prior one. */
-	const bool accepted = AtiRage128ClearDepth16(
+	/* Generalized op=9a depth clear for 16/32-bpp tiled and linear Z. Keep the
+	 * memory sink independently bounded and atomic so a late aperture failure
+	 * cannot leave a partial Z clear. */
+	const bool accepted = AtiRage128ClearDepth(
 	    (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE),
-	    PCI_ATI_DISPLAY_APER_SIZE, byte_offset, pitch_pixels, tiled,
-	    x, y, width, height, depth);
+	    PCI_ATI_DISPLAY_APER_SIZE, byte_offset, pitch_pixels, bytes_per_pixel,
+	    tiled, x, y, width, height, depth);
 	return accepted ? ATI_RAGE128_DEPTH_CLEAR_EXECUTED
 	                : ATI_RAGE128_DEPTH_CLEAR_REJECTED;
 }
@@ -11978,17 +12500,18 @@ static void ati_depth_report(void)
 }
 
 static bool ati_depth_observe_test(uint64_t address, int32_t x, int32_t y,
-                                   uint16_t incoming, uint16_t stored,
+                                   uint32_t incoming, uint32_t stored,
 	                               uint32_t func, bool passed,
 	                               uint32_t z_offset, uint32_t z_pitch,
 	                               uint32_t z_sten_cntl,
-	                               uint32_t texture_cntl)
+	                               uint32_t texture_cntl,
+	                               uint32_t z_mask)
 {
 	const uint64_t tested = ati_depth_tested.fetch_add(
 	    1u, std::memory_order_relaxed) + 1u;
 	if (stored == 0u)
 		ati_depth_stored_zero.fetch_add(1u, std::memory_order_relaxed);
-	else if (stored == 0xffffu)
+	else if (stored == z_mask)
 		ati_depth_stored_ffff.fetch_add(1u, std::memory_order_relaxed);
 	else
 		ati_depth_stored_other.fetch_add(1u, std::memory_order_relaxed);
@@ -12077,6 +12600,7 @@ struct AtiPM4HostOwnedCommand {
 	AtiPM4HostCommandKind kind;
 	AtiPM4HostOwnedRenderRequest draw;
 	AtiPM4HostDepthClear16Request depth_clear16;
+	AtiPM4HostDepthClearRequest depth_clear;
 };
 static std::vector<AtiPM4HostOwnedCommand> ati_pm4_host_defer_queue;
 static std::vector<AtiPM4HostOwnedCommand> ati_pm4_host_async_pending;
@@ -12772,7 +13296,9 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	                           uint32_t prim_tex_combine,
 	                           uint32_t tex_size_pitch,
 	                           const uint32_t *tex_offsets,
-	                           uint16_t tex_offset_valid)
+	                           uint16_t tex_offset_valid,
+	                           const uint8_t *fog_table,
+	                           bool fog_table_valid)
 {
 	/* The CPU renderer remains the complete fallback for setup modes the bounded
 	 * host lane declines. Retain the authored value in this ABI even though the
@@ -12876,6 +13402,12 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	 * offset and bits 30:21 are pitch in groups of eight pixels. Using
 	 * 64-byte/64-pixel units put valid Ps triangles on the wrong offscreen
 	 * surface with a pitch four times wider than the guest requested. */
+	/* Clean-room Rage 128 Pro offscreen render target support (per hardware
+	 * DST_PITCH_OFFSET + SC_* contract; scenario lead codingncaffeine/OpenPowerMac):
+	 * offscreen VRAM targets size their pitch/bounds by the scissor extent,
+	 * which can be narrower than the display framebuffer or lie high in VRAM. */
+	const uint32_t render_width = sc_right + 1u;
+	const uint32_t render_height = sc_bottom + 1u;
 	const uint64_t dst_byte_offset =
 	    (uint64_t)(dst_pitch_offset & 0x001fffffu) * 32u;
 	const uint32_t dst_pitch_pixels =
@@ -12884,20 +13416,22 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	    std::memory_order_acquire);
 	const uint32_t framebuffer_height = ati_live_framebuffer_height.load(
 	    std::memory_order_acquire);
+	(void)framebuffer_width;
+	(void)framebuffer_height;
 	const uint64_t dst_pitch_bytes =
 	    (uint64_t)dst_pitch_pixels * pixel_bytes;
-	if (dst_pitch_pixels == 0u || framebuffer_width == 0u ||
-	    framebuffer_height == 0u || framebuffer_width > dst_pitch_pixels ||
-	    dst_byte_offset + dst_pitch_bytes * framebuffer_height >
-	        PCI_ATI_DISPLAY_APER_SIZE)
+	if (dst_pitch_pixels == 0u || sc_right >= dst_pitch_pixels ||
+	    dst_byte_offset > PCI_ATI_DISPLAY_APER_SIZE ||
+	    dst_pitch_bytes * render_height >
+	        PCI_ATI_DISPLAY_APER_SIZE - dst_byte_offset)
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_DST_SURFACE,
 		                            reject_tuple, dst_pitch_pixels,
-		                            framebuffer_width, framebuffer_height,
+		                            render_width, render_height,
 		                            (uint32_t)dst_byte_offset);
 	AtiR100VisibleWriterProbe writer_probe(
 	    "pm4-3d-prim32", (uint32_t)dst_byte_offset,
-	    (uint32_t)dst_pitch_bytes, pixel_bytes, 0u, 0u, framebuffer_width,
-	    framebuffer_height,
+	    (uint32_t)dst_pitch_bytes, pixel_bytes, 0u, 0u, render_width,
+	    render_height,
 	    vertex_count / 3u);
 
 	uint8_t *vram = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
@@ -12905,7 +13439,7 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	 * still useful, but source remains UNKNOWN so this cannot license causality. */
 	AtiPixelLedgerWriter pixel_ledger("prim32", ATI_PIXEL_SOURCE_UNKNOWN,
 	    (uint32_t)dst_byte_offset, (uint32_t)dst_pitch_bytes,
-	    0u, 0u, framebuffer_width, framebuffer_height,
+	    0u, 0u, render_width, render_height,
 	    0u, 0u, 0u, 0u, 0u, pixel_bytes);
 
 	const bool z_test_enabled = (texture_cntl & 0x00000001u) != 0u;
@@ -12919,21 +13453,32 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	    ? context[ATI_RAGE128_CTX_Z_STEN_CNTL] : 0u;
 	const uint32_t z_pitch_pixels = (z_pitch_reg & 0x0000ffffu) * 8u;
 	const bool z_tiled = (z_pitch_reg & 0x00010000u) != 0u;
-	const uint32_t z_func = (z_sten_cntl >> 4u) & 0x07u;
-	/* The active Ps oracle is 16-bit, tiled, with no stencil state. Reject all
-	 * other depth layouts before a color or Z write rather than reading them as
-	 * a plausible linear uint16 array. */
-	if (z_active && (((z_sten_cntl & 0x00000006u) != 0u) ||
-	                 (z_sten_cntl & ~0x00000070u) != 0u || !z_tiled ||
-	                 z_func == 0u || z_pitch_pixels < framebuffer_width ||
-	                 z_offset >= PCI_ATI_DISPLAY_APER_SIZE))
+	uint32_t z_func = 0u, z_bytes = 2u, z_mask = 0x0000ffffu;
+	const bool z_format_valid = !z_active ||
+	    AtiRage128DecodeZState(z_sten_cntl, &z_func, NULL, &z_bytes, &z_mask);
+	const bool z_bounds_valid = !z_active || (z_format_valid &&
+	    AtiRage128ZSurfaceFitsScissor(z_offset, z_pitch_pixels, z_bytes, z_tiled,
+	                                  sc_left, sc_top, sc_right, sc_bottom,
+	                                  PCI_ATI_DISPLAY_APER_SIZE));
+	/* Admit Rage 128 16/24/32-bit Z (linear and tiled) with stencil disabled.
+	 * Reject reserved Z_PIX_WIDTH==3, stencil/unknown bits, and OOB Z before
+	 * any color or depth write. */
+	if (z_active && (!z_format_valid || !z_bounds_valid))
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_Z_STATE, reject_tuple,
 		                            z_pitch_pixels, z_func, z_active, z_tiled);
 
-	const bool alpha_enabled = (texture_cntl & 0x00000200u) != 0u;
+	const bool alpha_enabled =
+	    (texture_cntl & ATI_RAGE128_TEX_CNTL_ALPHA_EN) != 0u;
 	if (!AtiRage128BlendStateSupported(texture_cntl, misc_3d_state))
 		return ati_pm4_prim_reject(ATI_PRIM_REJECT_BLEND_STATE,
 		                            reject_tuple);
+	const bool fog_enabled =
+	    (texture_cntl & ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u;
+	const bool fog_table_enabled = fog_enabled &&
+	    (misc_3d_state & ATI_RAGE128_MISC_FOG_TABLE) != 0u;
+	if (fog_table_enabled && (!fog_table_valid || fog_table == NULL))
+		return ati_pm4_prim_reject(ATI_PRIM_REJECT_CONTEXT, reject_tuple,
+		                            texture_cntl, misc_3d_state);
 
 	/* SDK 6.6.3 separates global TEX_EN from the primary stage's datatype
 	 * and size fields. The old low-nibble/bit-31 decode read filter bits and
@@ -12979,20 +13524,16 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	const bool texture_descriptor_bad = texture_requested &&
 	    !texture_descriptor_valid;
 	const bool texture_address_bad = tex_enabled &&
-	    (tex_clamp_s != 0u || tex_clamp_t != 0u ||
-	     tex_cylindrical_s || tex_cylindrical_t);
+	    !AtiRage128TexAddressModeSupported(prim_tex_cntl);
+	const int tex_filter_kind = AtiRage128TexFilterDecode(prim_tex_cntl);
 	const bool texture_nearest_largest = tex_enabled &&
 		tex_min_filter == 0u && tex_mag_filter == 0u;
-	const bool texture_trilinear = tex_enabled &&
-		tex_min_filter == 5u && tex_mag_filter == 5u;
-	// Ps uses exact 0/0 for nearest sampling from the largest physical mip and
-	// exact 5/5 for the established trilinear path. Do not infer semantics for
-	// the remaining encodings: rejecting them keeps unsupported filtering visible.
-	const bool texture_filter_bad = tex_enabled &&
-		!texture_nearest_largest && !texture_trilinear;
+	const bool texture_bilinear_largest = tex_enabled && tex_filter_kind == 1;
+	const bool texture_filter_bad = tex_enabled && tex_filter_kind < 0;
 	const bool texture_combine_bad = tex_enabled &&
-	    prim_tex_combine != 0x0418d040u &&
-	    prim_tex_combine != 0x0418d043u;
+	    (!AtiRage128CombineSupported(prim_tex_combine) ||
+	     (AtiRage128CombineUsesConstantColor(prim_tex_combine) &&
+	      !constant_color_valid));
 	const unsigned texture_bad_count =
 	    (texture_descriptor_bad ? 1u : 0u) +
 	    (texture_address_bad ? 1u : 0u) +
@@ -13103,16 +13644,39 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 		const int64_t y0 = (int64_t)floorf(sy);
 		const float fx = sx - (float)x0;
 		const float fy = sy - (float)y0;
+		auto resolve_texel_coord64 = [](int64_t coord, uint32_t dim,
+		                                uint32_t clamp_mode) -> uint32_t {
+			if (dim == 0u)
+				return 0u;
+			if (clamp_mode == 2u) {
+				if (coord <= 0)
+					return 0u;
+				if (coord >= (int64_t)dim)
+					return dim - 1u;
+				return (uint32_t)coord;
+			}
+			if (clamp_mode == 1u) {
+				const int64_t period = (int64_t)dim * 2;
+				int64_t m = coord % period;
+				if (m < 0)
+					m += period;
+				return (uint32_t)(m < (int64_t)dim ? m : period - 1 - m);
+			}
+			int64_t w = coord % (int64_t)dim;
+			if (w < 0)
+				w += (int64_t)dim;
+			return (uint32_t)w;
+		};
 		uint32_t samples[2][2] = {};
 		for (unsigned dy = 0u; dy < 2u; ++dy) {
 			for (unsigned dx = 0u; dx < 2u; ++dx) {
-				int64_t wx = (x0 + dx) % (int64_t)width;
-				int64_t wy = (y0 + dy) % (int64_t)height;
-				if (wx < 0) wx += width;
-				if (wy < 0) wy += height;
+				const uint32_t wx = resolve_texel_coord64(
+				    x0 + (int64_t)dx, width, tex_clamp_s);
+				const uint32_t wy = resolve_texel_coord64(
+				    y0 + (int64_t)dy, height, tex_clamp_t);
 				uint64_t address = 0u;
 				if (!AtiRage128TextureByteAddress(encoded, pitch, texel_bytes,
-				        (uint32_t)wx, (uint32_t)wy, &address))
+				        wx, wy, &address))
 					return false;
 				if (address + texel_bytes > PCI_ATI_DISPLAY_APER_SIZE)
 					return false;
@@ -13177,9 +13741,27 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	                          bool *aperture_oob) -> bool {
 		if (aperture_oob != NULL)
 			*aperture_oob = false;
+		auto resolve_nearest_coord = [&](float coordinate, uint32_t dim,
+		                                 uint32_t clamp_mode,
+		                                 uint32_t *out) -> bool {
+			if (clamp_mode == 0u)
+				return AtiRage128NormalizedWrapTexel(
+				    coordinate, dim, 0u, false, out);
+			if (out == NULL || dim == 0u || (dim & (dim - 1u)) != 0u ||
+			    clamp_mode > 2u || !AtiRage128FloatFinite(coordinate) ||
+			    !(coordinate > -1048576.0f) || !(coordinate < 1048576.0f))
+				return false;
+			const double scaled = (double)coordinate * (double)dim;
+			int64_t cell = (int64_t)scaled;
+			if ((double)cell > scaled)
+				--cell;
+			*out = (uint32_t)AtiRage128TexelIndex(
+			    (int32_t)cell, dim, clamp_mode);
+			return true;
+		};
 		uint32_t x = 0u, y = 0u;
-		if (!AtiRage128NormalizedWrapTexel(u, width, 0u, false, &x) ||
-		    !AtiRage128NormalizedWrapTexel(v, height, 0u, false, &y))
+		if (!resolve_nearest_coord(u, width, tex_clamp_s, &x) ||
+		    !resolve_nearest_coord(v, height, tex_clamp_t, &y))
 			return false;
 		const uint32_t encoded = tex_offsets[offset_index];
 		uint64_t address = 0u;
@@ -13247,12 +13829,13 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 	};
 
 	AtiRage128LargestMipSelection nearest_mip = {};
-	if (texture_nearest_largest &&
+	if ((texture_nearest_largest || texture_bilinear_largest) &&
 	    (!AtiRage128SelectLargestMip(tex_size_pitch, tex_offset_valid,
 	         &nearest_mip) ||
 	     (tex_offsets[nearest_mip.index] >> 30u) == 1u)) {
-		/* Filter 0/0 never consults lambda or a smaller map. Reject only when
-		 * its selected largest slot is absent or uses the unlicensed mode 1. */
+		/* Largest-map point (0/0) and bilinear (1/1, 2/2) never consult lambda
+		 * or a smaller map. Reject only when the selected largest slot is
+		 * absent or uses the unlicensed mode 1. */
 		return ati_pm4_prim_reject(
 		    ATI_PRIM_REJECT_TEXTURE_MODE, reject_tuple, nearest_mip.index,
 		    tex_offsets[nearest_mip.index], tex_size_pitch, tex_offset_valid,
@@ -13332,7 +13915,7 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 		int32_t min_x = 0, max_x = 0, min_y = 0, max_y = 0;
 		if (!AtiRage128ClipTriangleScissor(
 		        min_x_f, max_x_f, min_y_f, max_y_f,
-		        framebuffer_width, framebuffer_height,
+		        render_width, render_height,
 		        sc_top_left, sc_bottom_right,
 		        &min_x, &max_x, &min_y, &max_y)) {
 			if (stats_on) ++call_stats.triangles_clipped;
@@ -13385,26 +13968,26 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 					float z = l0 * v0.z + l1 * v1.z + l2 * v2.z;
 					if (!AtiRage128FloatFinite(z))
 						continue;
-					uint16_t z16 = (uint16_t)(z <= 0.0f ? 0 : (z >= 1.0f ? 65535 : (int)(z * 65535.0f)));
+					const uint32_t fragment_z = AtiRage128QuantizeZ(z, z_mask);
 					ati_depth_covered.fetch_add(1u, std::memory_order_relaxed);
 					if (stats_on) ++call_stats.fragments_covered;
 
 					uint64_t z_address = 0u;
 					if (z_active) {
-						const uint64_t z_relative = AtiRage128TiledByteOffset(
-						    z_pitch_pixels * 2u, (uint32_t)px * 2u,
-						    (uint32_t)py);
+						const uint64_t z_relative = AtiRage128ZByteOffset(
+						    z_pitch_pixels, z_bytes, z_tiled,
+						    (uint32_t)px, (uint32_t)py);
 						z_address = (uint64_t)z_offset + z_relative;
-						if (z_address + 2u > PCI_ATI_DISPLAY_APER_SIZE)
+						if (z_address + z_bytes > PCI_ATI_DISPLAY_APER_SIZE)
 							continue;
-						const uint16_t z_buf = (uint16_t)(vram[z_address] |
-						    ((uint16_t)vram[z_address + 1u] << 8u));
+						const uint32_t z_buf = AtiRage128ReadZ(
+						    vram + z_address, z_bytes, z_mask);
 						if (z_test_enabled) {
 							const bool depth_passed = AtiRage128DepthCompare(
-							    z_func, z16, z_buf);
-							if (!ati_depth_observe_test(z_address, px, py, z16,
+							    z_func, fragment_z, z_buf);
+							if (!ati_depth_observe_test(z_address, px, py, fragment_z,
 							        z_buf, z_func, depth_passed, z_offset,
-							        z_pitch_reg, z_sten_cntl, texture_cntl))
+							        z_pitch_reg, z_sten_cntl, texture_cntl, z_mask))
 								continue;
 						}
 					}
@@ -13479,6 +14062,25 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 							if (raw_texel != 0u)
 								ati_nearest00_nonzero.fetch_add(1u, std::memory_order_relaxed);
 							texture_color = first;
+						} else if (texture_bilinear_largest) {
+							mip.first_index = mip.second_index = (uint8_t)nearest_mip.index;
+							mip.first_width = mip.second_width = (uint16_t)nearest_mip.width;
+							mip.first_height = mip.second_height = (uint16_t)nearest_mip.height;
+							mip.first_pitch = mip.second_pitch = (uint16_t)nearest_mip.pitch;
+							if ((tex_offsets[mip.first_index] >> 30u) == 1u)
+								return ati_pm4_prim_reject(
+								    ATI_PRIM_REJECT_TEXTURE_MODE, reject_tuple,
+								    mip.first_index, tex_offsets[mip.first_index],
+								    mip.first_width, mip.first_height,
+								    (sink_color_written ? 1u : 0u) |
+								        (sink_z_written ? 2u : 0u));
+							if (!sample_bilinear(mip.first_index, mip.first_width,
+							        mip.first_height, mip.first_pitch, u, v, &first,
+							        &raw_texel, capture_provenance)) {
+								ati_texture_sample_oob.fetch_add(1u, std::memory_order_relaxed);
+								continue;
+							}
+							texture_color = first;
 						} else {
 							float dudx = dsdx, dudy = dsdy, dvdx = dtdx, dvdy = dtdy;
 							if (!tex_perspective_disabled) {
@@ -13541,10 +14143,19 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 						if (mip.second_index < 32u)
 							call_stats.mip_mask |= 1u << mip.second_index;
 						}
+						/* Clean-room Rage 128 Pro TEX_CNTL_C bit 13 (0x2000) cutout:
+						 * ARGB1555 alpha=0 discards fragment before AEN override,
+						 * alpha test, blend, or Z write (scenario leads:
+						 * codingncaffeine/OpenPowerMac, amcchord/ClassicMac d5ca30c534). */
+						if ((texture_cntl &
+						     ATI_RAGE128_TEX_CNTL_TEX_ALPHA_CUTOUT) != 0u &&
+						    tex_fmt == 3u && ((texture_color >> 24u) & 0xffu) == 0u)
+							continue;
 						texture_color = AtiRage128ApplyTextureAlphaState(
 						    scale_3d_cntl, texture_color);
-						if (!AtiRage128CombineTexture(prim_tex_combine,
-						        texture_color, fragment_color, &pixel_color))
+						if (!AtiRage128CombineTextureWithConstant(prim_tex_combine,
+						        texture_color, fragment_color,
+						        constant_color, &pixel_color))
 							continue;
 						sampled_texture_color = texture_color & 0x00ffffffu;
 						sampled_texture_rgba = texture_color;
@@ -13734,15 +14345,29 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 						}
 					}
 
-					if ((texture_cntl & ATI_RAGE128_TEX_CNTL_FOG_EN) != 0u) {
-						const float fog_factor =
+					if (fog_enabled) {
+						float fog_factor =
 						    l0 * v0.f + l1 * v1.f + l2 * v2.f;
+						if (fog_table_enabled) {
+							fog_factor = AtiRage128LookupFogTable(fog_table, z);
+						}
 						if (!AtiRage128FloatFinite(fog_factor))
 							continue;
 						pixel_color = AtiRage128ApplyFogRGBA(
 						    pixel_color,
 						    context[ATI_RAGE128_CTX_FOG_COLOR],
 						    fog_factor);
+					}
+					if ((texture_cntl &
+					     ATI_RAGE128_TEX_CNTL_ALPHA_TEST_EN) != 0u) {
+						const uint32_t alpha_func = (misc_3d_state >> 24u) & 7u;
+						const uint8_t alpha_ref =
+						    (uint8_t)(misc_3d_state & 0xffu);
+						const uint8_t frag_alpha =
+						    (uint8_t)(pixel_color >> 24u);
+						if (!AtiRage128AlphaCompare(
+						        alpha_func, frag_alpha, alpha_ref))
+							continue;
 					}
 					const uint32_t combined_color = pixel_color;
 					uint32_t destination_color = 0u;
@@ -13776,8 +14401,7 @@ static bool ati_pm4_prim32_cpu(void *, uint32_t format, uint32_t control,
 						/* Commit depth only after every texture/combine check has
 						 * succeeded, so a rejected fragment cannot occlude later work. */
 						if (z_active && z_write_enabled) {
-							vram[z_address] = (uint8_t)z16;
-							vram[z_address + 1u] = (uint8_t)(z16 >> 8u);
+							AtiRage128WriteZ(vram + z_address, z_bytes, fragment_z);
 							ati_depth_written.fetch_add(
 							    1u, std::memory_order_relaxed);
 							if (stats_on) ++call_stats.fragments_depth_written;
@@ -13898,6 +14522,15 @@ static void ati_pm4_host_record_fallback(
 	    fallback_reason != ATI_PM4_HOST_FALLBACK_NONE)
 		ati_pm4_host_fallback_reasons[fallback_reason].fetch_add(
 		    1u, std::memory_order_relaxed);
+	if (fallback_reason == ATI_PM4_HOST_FALLBACK_SETUP) {
+		static std::atomic<uint32_t> setup_logs{0u};
+		const uint32_t n = setup_logs.fetch_add(1u, std::memory_order_relaxed);
+		if (n < 4u)
+			fprintf(stderr,
+			        "[ATI-SETUP-FALLBACK] n=%u valid=%u fpu_setup=%08x\n",
+			        n + 1u, request.fpu_setup_valid ? 1u : 0u,
+			        request.fpu_setup);
+	}
 	if (fallback_reason == ATI_PM4_HOST_FALLBACK_STATE) {
 		const uint32_t state_mask = AtiPM4HostUnsupportedStateMask(&request);
 		if (state_mask < ATI_PM4_HOST_STATE_COMBINATIONS && state_mask != 0u)
@@ -13922,6 +14555,13 @@ static void ati_pm4_host_record_handled(void)
 static bool ati_pm4_host_execute_deferred(
 	const AtiPM4HostOwnedCommand &owned)
 {
+	if (owned.kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR) {
+		const AtiPM4HostDepthClearRequest &clear = owned.depth_clear;
+		return AtiRage128ClearDepth(clear.vram, clear.vram_size,
+		    clear.byte_offset, clear.pitch_pixels, clear.bytes_per_pixel,
+		    clear.tiled, clear.x, clear.y, clear.width, clear.height,
+		    clear.depth);
+	}
 	if (owned.kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16) {
 		const AtiPM4HostDepthClear16Request &clear = owned.depth_clear16;
 		return AtiRage128ClearDepth16(clear.vram, clear.vram_size,
@@ -13938,6 +14578,19 @@ static bool ati_pm4_host_execute_deferred(
 	}
 	ati_pm4_host_record_fallback(request, fallback_reason);
 	ati_pm4_host_defer_cpu_fallback.fetch_add(1u, std::memory_order_relaxed);
+	AtiPM4HostFallbackReason cpu_reason = ATI_PM4_HOST_FALLBACK_NONE;
+	if (AtiPM4HostRenderCpuOracle(&request, &cpu_reason) ==
+	    ATI_PM4_HOST_RENDER_HANDLED) {
+		ati_prim_sink_entered.fetch_add(1u, std::memory_order_release);
+		bool expected = false;
+		if (ati_prim_sink_report_registered.compare_exchange_strong(
+		        expected, true, std::memory_order_relaxed))
+			atexit(ati_prim_sink_report);
+		pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+		AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+		pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+		return true;
+	}
 	return ati_pm4_prim32_cpu(NULL, request.format, request.control,
 	    request.vertex_words, request.vertex_word_count, request.context,
 	    request.context_valid, request.scale_3d_cntl, request.fpu_setup,
@@ -13945,7 +14598,8 @@ static bool ati_pm4_host_execute_deferred(
 	    request.constant_color_valid, request.mc_src1_cntl,
 	    request.mc_src1_cntl_valid, request.prim_tex_cntl,
 	    request.prim_tex_combine,
-	    request.tex_size_pitch, request.tex_offsets, request.tex_offset_valid);
+	    request.tex_size_pitch, request.tex_offsets, request.tex_offset_valid,
+	    request.fog_table, request.fog_table_valid);
 }
 
 static unsigned ati_pm4_host_async_close_index(
@@ -14035,11 +14689,17 @@ static bool ati_pm4_host_async_compare_prepare(void)
 		uint8_t *candidate = ati_pm4_host_defer_queue[i].kind ==
 		        ATI_PM4_HOST_COMMAND_DRAW
 		    ? ati_pm4_host_defer_queue[i].draw.vram
-		    : ati_pm4_host_defer_queue[i].depth_clear16.vram;
+		    : ati_pm4_host_defer_queue[i].kind ==
+		            ATI_PM4_HOST_COMMAND_DEPTH_CLEAR
+		        ? ati_pm4_host_defer_queue[i].depth_clear.vram
+		        : ati_pm4_host_defer_queue[i].depth_clear16.vram;
 		const size_t candidate_size = ati_pm4_host_defer_queue[i].kind ==
 		        ATI_PM4_HOST_COMMAND_DRAW
 		    ? ati_pm4_host_defer_queue[i].draw.vram_size
-		    : ati_pm4_host_defer_queue[i].depth_clear16.vram_size;
+		    : ati_pm4_host_defer_queue[i].kind ==
+		            ATI_PM4_HOST_COMMAND_DEPTH_CLEAR
+		        ? ati_pm4_host_defer_queue[i].depth_clear.vram_size
+		        : ati_pm4_host_defer_queue[i].depth_clear16.vram_size;
 		if (vram == NULL) {
 			vram = candidate;
 			vram_size = candidate_size;
@@ -14115,6 +14775,13 @@ static void ati_pm4_host_async_compare_retired(bool retired)
 				views[i].vram_size = ati_pm4_host_async_compare_clone.size();
 				commands[i].draw = &views[i];
 				requests[draw_count++] = &views[i];
+			} else if (owned.kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR) {
+				has_clear = true;
+				commands[i].depth_clear = owned.depth_clear;
+				commands[i].depth_clear.vram =
+				    ati_pm4_host_async_compare_clone.data();
+				commands[i].depth_clear.vram_size =
+				    ati_pm4_host_async_compare_clone.size();
 			} else {
 				has_clear = true;
 				commands[i].depth_clear16 = owned.depth_clear16;
@@ -14348,6 +15015,11 @@ static void ati_pm4_host_defer_flush(
 				requests[i] = &views[i];
 				commands[i].draw = &views[i];
 				++draw_count;
+			} else if (commands[i].kind == ATI_PM4_HOST_COMMAND_DEPTH_CLEAR) {
+				has_clear = true;
+				++clear_count;
+				commands[i].depth_clear =
+				    ati_pm4_host_defer_queue[i].depth_clear;
 			} else {
 				has_clear = true;
 				++clear_count;
@@ -14607,10 +15279,11 @@ static bool ati_pm4_host_defer_enqueue(
 	return true;
 }
 
-static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear16(
-    void *opaque, uint32_t byte_offset, uint32_t pitch_pixels, bool tiled,
+static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear(
+    void *opaque, uint32_t byte_offset, uint32_t pitch_pixels,
+    uint32_t bytes_per_pixel, bool tiled,
     uint16_t x, uint16_t y, uint16_t width, uint16_t height,
-    uint16_t depth)
+    uint32_t depth)
 {
 	if (ati_pm4_host_defer && !ati_pm4_host_defer_flushing &&
 	    !ati_pm4_host_defer_queue.empty() &&
@@ -14628,18 +15301,19 @@ static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear16(
 		}
 		if (ati_pm4_host_defer_queue.size() == prior_size + 1u) {
 			AtiPM4HostOwnedCommand &owned = ati_pm4_host_defer_queue.back();
-			owned.kind = ATI_PM4_HOST_COMMAND_DEPTH_CLEAR16;
-			owned.depth_clear16.vram =
+			owned.kind = ATI_PM4_HOST_COMMAND_DEPTH_CLEAR;
+			owned.depth_clear.vram =
 			    (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
-			owned.depth_clear16.vram_size = PCI_ATI_DISPLAY_APER_SIZE;
-			owned.depth_clear16.byte_offset = byte_offset;
-			owned.depth_clear16.pitch_pixels = pitch_pixels;
-			owned.depth_clear16.tiled = tiled;
-			owned.depth_clear16.x = x;
-			owned.depth_clear16.y = y;
-			owned.depth_clear16.width = width;
-			owned.depth_clear16.height = height;
-			owned.depth_clear16.depth = depth;
+			owned.depth_clear.vram_size = PCI_ATI_DISPLAY_APER_SIZE;
+			owned.depth_clear.byte_offset = byte_offset;
+			owned.depth_clear.pitch_pixels = pitch_pixels;
+			owned.depth_clear.bytes_per_pixel = bytes_per_pixel;
+			owned.depth_clear.tiled = tiled;
+			owned.depth_clear.x = x;
+			owned.depth_clear.y = y;
+			owned.depth_clear.width = width;
+			owned.depth_clear.height = height;
+			owned.depth_clear.depth = depth;
 			const uint64_t queue_depth = ati_pm4_host_defer_queue.size();
 			const uint64_t owned_total =
 			    queue_depth + ati_pm4_host_async_pending.size();
@@ -14655,8 +15329,8 @@ static AtiRage128ProbeDepthClearDisposition ati_pm4_depth_clear16(
 		ati_pm4_host_defer_flush(NULL,
 		    (AtiRage128ProbePrimFlushReason)(ATI_RAGE128_PRIM_FLUSH_REASONS + 1u),
 		    NULL);
-	return ati_pm4_depth_clear16_cpu(opaque, byte_offset, pitch_pixels, tiled,
-	    x, y, width, height, depth);
+	return ati_pm4_depth_clear_cpu(opaque, byte_offset, pitch_pixels,
+	    bytes_per_pixel, tiled, x, y, width, height, depth);
 }
 
 /* #2852 G3D-E2 default-off TEX_CACHE_SPLIT admission
@@ -14682,7 +15356,9 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 	                           uint32_t prim_tex_combine,
 	                           uint32_t tex_size_pitch,
 	                           const uint32_t *tex_offsets,
-	                           uint16_t tex_offset_valid)
+	                           uint16_t tex_offset_valid,
+	                           const uint8_t *fog_table,
+	                           bool fog_table_valid)
 {
 	/* Normalize once at the device seam so the CPU oracle, the Metal request
 	 * and any deferred copy all see the same value. Without this, Metal
@@ -14699,13 +15375,7 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 			scale_3d_cntl = admitted;
 		}
 	}
-	if (ati_pm4_host_backend != ATI_PM4_HOST_BACKEND_CPU &&
-	    ati_apertures_on && fb_aperture_mapped) {
-		/* The lifecycle observer arms this before dispatch. A Metal-handled draw
-		 * has no CPU fragment census yet, so publish an honest empty record instead
-		 * of inheriting the preceding CPU draw's hashes and bounds. */
-		if (ati_prim_call_stats_active)
-			ati_prim_call_stats = AtiPrimCallStats();
+	if (ati_apertures_on && fb_aperture_mapped) {
 		AtiPM4HostRenderRequest request = {};
 		request.format = format;
 		request.control = control;
@@ -14725,12 +15395,38 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 		request.tex_size_pitch = tex_size_pitch;
 		request.tex_offsets = tex_offsets;
 		request.tex_offset_valid = tex_offset_valid;
+		request.fog_table = fog_table;
+		request.fog_table_valid = fog_table_valid;
 		request.vram = (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
 		request.vram_size = PCI_ATI_DISPLAY_APER_SIZE;
 		request.framebuffer_width = ati_live_framebuffer_width.load(
 		    std::memory_order_acquire);
 		request.framebuffer_height = ati_live_framebuffer_height.load(
 		    std::memory_order_acquire);
+		if (ati_pm4_host_backend == ATI_PM4_HOST_BACKEND_CPU) {
+			if (!ati_prim_call_stats_active) {
+				AtiPM4HostFallbackReason cpu_reason =
+				    ATI_PM4_HOST_FALLBACK_NONE;
+				if (AtiPM4HostRenderCpuOracle(&request, &cpu_reason) ==
+				    ATI_PM4_HOST_RENDER_HANDLED) {
+					ati_prim_sink_entered.fetch_add(
+					    1u, std::memory_order_release);
+					bool expected = false;
+					if (ati_prim_sink_report_registered.compare_exchange_strong(
+					        expected, true, std::memory_order_relaxed))
+						atexit(ati_prim_sink_report);
+					pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+					AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+					pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+					return true;
+				}
+			}
+		} else {
+		/* The lifecycle observer arms this before dispatch. A Metal-handled draw
+		 * has no CPU fragment census yet, so publish an honest empty record instead
+		 * of inheriting the preceding CPU draw's hashes and bounds. */
+		if (ati_prim_call_stats_active)
+			ati_prim_call_stats = AtiPrimCallStats();
 		if (ati_pm4_host_defer && !ati_pm4_host_defer_flushing) {
 			const AtiRage128ProbePrimFlushReason internal_flush =
 			    (AtiRage128ProbePrimFlushReason)(ATI_RAGE128_PRIM_FLUSH_REASONS + 1u);
@@ -14755,10 +15451,9 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 			}
 		}
 		std::vector<uint8_t> compare_before;
-		/* Compare only state the first Metal tranche claims to implement. Taking
-		 * the snapshot before dispatch lets the CPU oracle replay the identical
-		 * draw, and restoring it before that replay keeps diagnostic runs from
-		 * accidentally blessing a visually plausible but byte-divergent frame. */
+		/* Compare against the shared CPU oracle across all supported host
+		 * capabilities. Snapshotting before dispatch lets the CPU oracle replay
+		 * the identical draw and compare byte-for-byte. */
 		const uint32_t compare_state_mask =
 		    AtiPM4HostUnsupportedStateMask(&request);
 		const uint32_t compare_dst_datatype = context != NULL
@@ -14767,7 +15462,10 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 		const uint32_t compare_mag_filter = (prim_tex_cntl >> 4u) & 7u;
 		const bool compare_filter =
 		    (compare_min_filter == 0u && compare_mag_filter == 0u) ||
-		    (compare_min_filter == 5u && compare_mag_filter == 5u);
+		    (compare_min_filter == 1u && compare_mag_filter == 1u) ||
+		    (compare_min_filter == 2u && compare_mag_filter == 2u) ||
+		    (compare_min_filter == 5u &&
+		     (compare_mag_filter == 5u || compare_mag_filter == 1u));
 		const uint64_t compare_filter_completed = compare_min_filter == 5u
 		    ? ati_pm4_host_compare_trilinear.load(std::memory_order_relaxed)
 		    : ati_pm4_host_compare_nearest.load(std::memory_order_relaxed);
@@ -14791,13 +15489,11 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 				std::vector<uint8_t> compare_metal(
 				    request.vram, request.vram + request.vram_size);
 				memcpy(request.vram, compare_before.data(), request.vram_size);
-				const bool cpu_result = ati_pm4_prim32_cpu(
-				    opaque, format, control, vertex_words, copy_words, context,
-				    context_valid, scale_3d_cntl, fpu_setup, fpu_setup_valid,
-				    constant_color, constant_color_valid,
-				    mc_src1_cntl, mc_src1_cntl_valid,
-				    prim_tex_cntl, prim_tex_combine,
-				    tex_size_pitch, tex_offsets, tex_offset_valid);
+				AtiPM4HostFallbackReason cpu_compare_reason =
+				    ATI_PM4_HOST_FALLBACK_NONE;
+				const bool cpu_result =
+				    AtiPM4HostRenderCpuOracle(&request, &cpu_compare_reason) ==
+				    ATI_PM4_HOST_RENDER_HANDLED;
 				size_t first_diff = request.vram_size;
 				uint64_t diff_bytes = 0u;
 				for (size_t address = 0u; address < request.vram_size; ++address) {
@@ -14846,9 +15542,24 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 						}
 					}
 				}
-				/* CPU output is deliberately authoritative in compare mode, including
-				 * its rejection result; this probe cannot manufacture guest progress. */
-				return cpu_result;
+				if (cpu_result) {
+					ati_prim_sink_entered.fetch_add(
+					    1u, std::memory_order_release);
+					bool expected = false;
+					if (ati_prim_sink_report_registered.compare_exchange_strong(
+					        expected, true, std::memory_order_relaxed))
+						atexit(ati_prim_sink_report);
+					pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+					AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+					pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+					return true;
+				}
+				return ati_pm4_prim32_cpu(opaque, format, control, vertex_words,
+				    copy_words, context, context_valid, scale_3d_cntl,
+				    fpu_setup, fpu_setup_valid, constant_color,
+				    constant_color_valid, mc_src1_cntl, mc_src1_cntl_valid,
+				    prim_tex_cntl, prim_tex_combine, tex_size_pitch,
+				    tex_offsets, tex_offset_valid, fog_table, fog_table_valid);
 			}
 			ati_prim_sink_entered.fetch_add(1u, std::memory_order_release);
 			bool expected = false;
@@ -14861,9 +15572,25 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 			return true;
 		}
 		/* The backend contract guarantees no guest VRAM write on fallback, so
-		 * Linux, unavailable Metal, and unsupported state all execute exactly once
-		 * through the established CPU oracle. */
+		 * Linux, unavailable Metal, and unsupported state fall back cleanly
+		 * to the shared CPU oracle, then the legacy staged CPU sink. */
 		ati_pm4_host_record_fallback(request, fallback_reason);
+		if (!ati_prim_call_stats_active) {
+			AtiPM4HostFallbackReason cpu_fb_reason = ATI_PM4_HOST_FALLBACK_NONE;
+			if (AtiPM4HostRenderCpuOracle(&request, &cpu_fb_reason) ==
+			    ATI_PM4_HOST_RENDER_HANDLED) {
+				ati_prim_sink_entered.fetch_add(1u, std::memory_order_release);
+				bool expected = false;
+				if (ati_prim_sink_report_registered.compare_exchange_strong(
+				        expected, true, std::memory_order_relaxed))
+					atexit(ati_prim_sink_report);
+				pthread_mutex_lock(&ati_prim_sink_ledger_mutex);
+				AtiRage128PrimSinkAccept(&ati_prim_sink_ledger);
+				pthread_mutex_unlock(&ati_prim_sink_ledger_mutex);
+				return true;
+			}
+		}
+		}
 	}
 	return ati_pm4_prim32_cpu(opaque, format, control, vertex_words, copy_words,
 	                         context, context_valid, scale_3d_cntl,
@@ -14871,7 +15598,7 @@ static bool ati_pm4_prim32(void *opaque, uint32_t format, uint32_t control,
 	                         constant_color, constant_color_valid,
 	                         mc_src1_cntl, mc_src1_cntl_valid, prim_tex_cntl,
 	                         prim_tex_combine, tex_size_pitch, tex_offsets,
-	                         tex_offset_valid);
+	                         tex_offset_valid, fog_table, fog_table_valid);
 }
 
 // The EXT pending flag + configure seam live in sheepshaver_glue.cpp (declared
@@ -16106,6 +16833,14 @@ static int gmac_memory(void *opaque, uint32_t physical_addr,
 	return 0;
 }
 
+static void nw_ata_dma_kick(void *);
+static std::atomic<uint64_t> g_atapi_pacing_pending_deadline{0};
+
+static uint64_t nw_atapi_pacing_clock(void *)
+{
+	return VirtClockNowNS(&g_virt_clock);
+}
+
 static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
                                uint32_t guest_addr, uint32_t request,
                                int is_last, uint32_t *residual)
@@ -16159,6 +16894,30 @@ static int ata_dbdma_transfer(DbdmaChannel *chan, void *opaque, int output,
 			}
 			if (rc != ATA_DMA_NOT_READY)
 				return -1;
+			const uint64_t deadline = AtapiPacingDeadlineNs(&dev->atapi);
+			if (deadline != 0 && g_event_sched) {
+				uint64_t prev = g_atapi_pacing_pending_deadline.load(std::memory_order_acquire);
+				if (prev != deadline &&
+				    g_atapi_pacing_pending_deadline.compare_exchange_strong(
+				        prev, deadline, std::memory_order_acq_rel)) {
+					g_event_sched->schedule_at(deadline, 0, [dev, deadline]() {
+						struct WakeCtx { AtaDevice *d; uint64_t fired_deadline; } ctx = { dev, deadline };
+						MMIOBusWithRegion(DBDMA_ATA_CORE99_BASE, [](void *p) {
+							MMIOBusWithRegion(ATA_CORE99_BASE, [](void *q) {
+								WakeCtx *wc = (WakeCtx *)q;
+								uint64_t expected = wc->fired_deadline;
+								g_atapi_pacing_pending_deadline.compare_exchange_strong(
+								    expected, 0, std::memory_order_acq_rel);
+								if (AtapiServicePacing(&wc->d->atapi))
+									nw_ata_dma_kick(NULL);
+							}, p);
+						}, &ctx);
+					}, true);
+				}
+				return DBDMA_XFER_NOT_READY;
+			}
+			if (AtaAtapiDmaActive(dev))
+				return DBDMA_XFER_NOT_READY;
 		} else if (ata_disk_dma_on) {
 			uint32_t moved = 0;
 			(void)(output ? AtaDiskDmaWrite(dev, NULL, 0, &moved)
@@ -16437,6 +17196,141 @@ static void nw_ata_dbdma_irq(void *)
 	c.asserted = false;
 	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
 }
+
+static void nw_awacs_codec_irq(void *, bool asserted)
+{
+	PICInputCtx c = { OPENPIC_IRQ_AWACS, asserted };
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
+
+static void nw_awacs_tx_dbdma_irq(void *)
+{
+	PICInputCtx c = { OPENPIC_IRQ_AWACS_TX, true };
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+	c.asserted = false;
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
+
+static void nw_awacs_rx_dbdma_irq(void *)
+{
+	PICInputCtx c = { OPENPIC_IRQ_AWACS_RX, true };
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+	c.asserted = false;
+	MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_input_locked, &c);
+}
+
+static void awacs_host_push_pcm(void *, const int16_t *samples, size_t frames, int rate_hz)
+{
+	audio_enqueue_awacs_pcm(samples, frames, rate_hz);
+}
+
+static int awacs_host_queued_ms(void *)
+{
+	return audio_awacs_queued_ms();
+}
+
+static void awacs_host_clear_stream(void *)
+{
+	audio_clear_awacs_stream();
+}
+
+struct AwacsDbdmaLockedOp {
+	void *opaque;
+	uint32_t addr;
+	unsigned size;
+	uint64_t value;
+	bool write;
+	bool is_tx;
+};
+
+static int awacs_dbdma_memory(void *opaque, uint32_t guest_addr, void *buf, size_t len, int write)
+{
+	// KEY_SYSTEM LOAD_WORD/STORE_WORD descriptors may target davbus codec MMIO
+	// (e.g. 0xF3014050 frame counter). Callers already hold AWACS_CORE99_BASE.
+	if (len == 4u && guest_addr >= AWACS_CORE99_BASE &&
+	    guest_addr <= AWACS_CORE99_BASE + AWACS_REGION_SPAN - 4u &&
+	    ((guest_addr - AWACS_CORE99_BASE) & 3u) == 0) {
+		uint8_t *p = (uint8_t *)buf;
+		if (write) {
+			const uint32_t be32 = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+			                      ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+			DevAwacsWrite(&awacs, guest_addr, 4, be32);
+		} else {
+			const uint32_t be32 = (uint32_t)DevAwacsRead(&awacs, guest_addr, 4);
+			p[0] = (uint8_t)(be32 >> 24);
+			p[1] = (uint8_t)(be32 >> 16);
+			p[2] = (uint8_t)(be32 >> 8);
+			p[3] = (uint8_t)be32;
+		}
+		return 0;
+	}
+	return ata_dbdma_memory(opaque, guest_addr, buf, len, write);
+}
+
+static void pic_vwin_sync_locked(void *opaque);
+
+static void awacs_dbdma_under_awacs_lock(void *ctx)
+{
+	AwacsDbdmaLockedOp *op = (AwacsDbdmaLockedOp *)ctx;
+	DbdmaChannel *chan = (DbdmaChannel *)op->opaque;
+	if (!op->write) {
+		op->value = DbdmaRead(op->opaque, op->addr, op->size);
+		return;
+	}
+	if ((op->addr - chan->base) == DBDMA_REG_CONTROL && nw_pic_vwin_on && nw_pic_on)
+		MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_vwin_sync_locked, &openpic);
+	const uint32_t st_before = chan->regs[DBDMA_REG_STATUS >> 2];
+	const bool was_running = (st_before & DBDMA_RUN) != 0 && !(st_before & DBDMA_PAUSE);
+	DbdmaWrite(op->opaque, op->addr, op->size, op->value);
+	if (op->is_tx) {
+		const uint32_t st_after = chan->regs[DBDMA_REG_STATUS >> 2];
+		const bool now_running = (st_after & DBDMA_RUN) != 0 && !(st_after & DBDMA_PAUSE);
+		if (was_running && !now_running)
+			DevAwacsOnTxStopped(&awacs);
+	}
+}
+
+static uint64_t awacs_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	return DevAwacsRead(opaque, addr, size);
+}
+
+static void awacs_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	if ((addr - AWACS_CORE99_BASE) == AWACS_REG_SOUND_CTRL && nw_pic_vwin_on && nw_pic_on)
+		MMIOBusWithRegion(OPENPIC_CORE99_BASE, pic_vwin_sync_locked, &openpic);
+	DevAwacsWrite(opaque, addr, size, value);
+}
+
+static uint64_t awacs_tx_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, 0, false, true };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		op.value = DbdmaRead(opaque, addr, size);
+	return op.value;
+}
+
+static void awacs_tx_dbdma_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, value, true, true };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		awacs_dbdma_under_awacs_lock(&op);
+}
+
+static uint64_t awacs_rx_dbdma_bus_read(void *opaque, uint32_t addr, unsigned size)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, 0, false, false };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		op.value = DbdmaRead(opaque, addr, size);
+	return op.value;
+}
+
+static void awacs_rx_dbdma_bus_write(void *opaque, uint32_t addr, unsigned size, uint64_t value)
+{
+	AwacsDbdmaLockedOp op = { opaque, addr, size, value, true, false };
+	if (!MMIOBusWithRegion(AWACS_CORE99_BASE, awacs_dbdma_under_awacs_lock, &op))
+		awacs_dbdma_under_awacs_lock(&op);
+}
 struct PCISharedIRQUpdate { bool usb; bool asserted; };
 /* Explicit machine state, rather than callback-local statics, because an
  * authentic same-process guest restart resets both PCI functions without
@@ -16700,14 +17594,64 @@ static void usb_hid_claim_watchdog_locked(uint32_t elapsed_ms)
 	              "pointer will stay dead -- use mousebus=auto or adb on this volume.");
 }
 
+static void usb_host_mouse_converge_locked(UsbHostMouseRoute *r)
+{
+	if (r->relative || !r->absolute_valid || !usb_hid_mouse.configured)
+		return;
+	const int live_x = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_x : r->absolute_x;
+	const int live_y = usb_hid_mouse.conv.live_target_valid
+		? usb_hid_mouse.conv.live_target_y : r->absolute_y;
+	const uint64_t now_ns = usb_ptr_conv_now_ns();
+	const bool cdm_active = usb_host_mouse_cdm_active_locked(r, now_ns);
+	int dx = 0, dy = 0;
+	uint8_t buttons = 0;
+	bool emit_motion = false, emit_buttons = false, keep_awake = false;
+	usb_ptr_conv_step_ex(&usb_hid_mouse.conv,
+	                     r->guest_valid, r->guest_x, r->guest_y,
+	                     live_x, live_y, cdm_active, now_ns,
+	                     &dx, &dy, &emit_motion,
+	                     &buttons, &emit_buttons, &keep_awake);
+	usb_ptr_conv_active_target(&usb_hid_mouse.conv, live_x, live_y,
+	                           &r->absolute_x, &r->absolute_y);
+	if (emit_buttons) {
+		const uint8_t prev = usb_hid_mouse.buttons;
+		usb_hid_mouse_buttons(&usb_hid_mouse, buttons);
+		if (buttons != prev)
+			UsbOhciHidMouseWakeup(&usb_ohci);
+	}
+	const bool btn_pending =
+		mouse_button_queue_pending(&usb_hid_mouse.button_queue, usb_hid_mouse.last_buttons);
+	if (emit_motion && !emit_buttons && !btn_pending) {
+		if (usb_hid_mouse.dx != dx || usb_hid_mouse.dy != dy)
+			usb_hid_mouse_replace_motion(&usb_hid_mouse, dx, dy);
+	} else if ((emit_buttons || btn_pending || r->guest_valid || cdm_active) &&
+	           (usb_hid_mouse.dx != 0 || usb_hid_mouse.dy != 0)) {
+		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+	}
+	if (keep_awake || btn_pending)
+		newworld_machine.WakeUSBFrameTimerLocked();
+}
+
 static void usb_frame_prepare(void *opaque)
 {
 	const uint32_t elapsed_ms = newworld_machine.usb_frame_elapsed_ms();
 	usb_hid_claim_watchdog_locked(elapsed_ms);	/* #574 one-shot notice */
+	if (usb_hid_gamepad_on) {
+		if (usb_hid_gamepad.configured && !usb_hid_gamepad_configured_logged) {
+			usb_hid_gamepad_configured_logged = true;
+			fprintf(stderr, "[OHCI-GAMEPAD] configured=1 address=%u reports=%llu\n",
+			        (unsigned)usb_hid_gamepad.address,
+			        (unsigned long long)usb_hid_gamepad.reports_sent);
+		} else if (!usb_hid_gamepad.configured) {
+			usb_hid_gamepad_configured_logged = false;
+		}
+	}
 	/* Absolute input is closed-loop. Queue at most one correction for each new
 	 * guest cursor observation, emit one authentic HID report, then retire any
 	 * clamped tail and wait for RawMouse to show what Mac OS actually did. */
 	usb_host_mouse_refresh_absolute(&usb_host_mouse_route);
+	usb_host_mouse_converge_locked(&usb_host_mouse_route);
 
 	/* CAPTURED/relative mode gets its own guest-cursor observation here, because
 	 * refresh_absolute above returns early when relative and would otherwise
@@ -16746,8 +17690,17 @@ static void usb_frame_complete(void *opaque, bool report_sent)
 {
 	(void)opaque;
 	if (!usb_host_mouse_route.relative && usb_host_mouse_route.absolute_valid &&
-	    report_sent)
+	    report_sent) {
+		if (usb_hid_mouse.configured &&
+		    usb_hid_mouse.reports_sent != usb_hid_mouse.conv.last_reports_sent) {
+			usb_hid_mouse.conv.last_reports_sent = usb_hid_mouse.reports_sent;
+			usb_ptr_conv_on_report_sent(&usb_hid_mouse.conv,
+			                            usb_hid_mouse.last_report_dx,
+			                            usb_hid_mouse.last_report_dy,
+			                            usb_ptr_conv_now_ns());
+		}
 		usb_hid_mouse_replace_motion(&usb_hid_mouse, 0, 0);
+	}
 }
 
 static void ati_vblank_quiesce_locked(void *opaque)
@@ -16972,6 +17925,16 @@ static void nw_pic_vwin_shadow_reset()
 		vm_phys_write_memory_4(vbase + ioff, 0);
 		vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
 	}
+	if (awacs_on) {
+		static const unsigned awacs_srcs[3] = {
+			OPENPIC_IRQ_AWACS, OPENPIC_IRQ_AWACS_TX, OPENPIC_IRQ_AWACS_RX
+		};
+		for (unsigned j = 0; j < 3; ++j) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)awacs_srcs[j] << 5);
+			vm_phys_write_memory_4(vbase + ioff, 0);
+			vm_phys_write_memory_4(vbase + ioff + 0x10u, 0);
+		}
+	}
 }
 
 static void ns_newworld_restart_pic_reset(void *)
@@ -17058,6 +18021,8 @@ static void ns_newworld_configure_storage(bool shared_atapi_requested,
 		config.ata_dma_kick = nw_ata_dma_kick;
 		config.dbdma_irq = nw_ata_dbdma_irq;
 	}
+	config.atapi_pacing_clock = nw_atapi_pacing_clock;
+	config.atapi_pacing_clock_opaque = NULL;
 	config.dbdma_memory = ata_dbdma_memory;
 	config.dbdma_transfer = ata_dbdma_transfer;
 	config.dbdma_transfer_opaque = &ata;
@@ -17259,6 +18224,8 @@ static bool ns_newworld_reset_machine()
 	 * host interrupt latch. */
 	__atomic_store_n(&InterruptFlags, 0u, __ATOMIC_RELEASE);
 	vm_sleep_reset_for_restart();
+	ns_cpu_pace_vm_sleep_exit();
+	ns_classic_watch_reset("restart");
 #if defined(__APPLE__) && defined(__MACH__) && defined(__aarch64__)
 	if (!ns_s1_reset_boot()) {
 		fprintf(stderr, "[RESTART] FATAL: could not restore the firmware memory view\n");
@@ -17468,6 +18435,8 @@ static void pic_vwin_sync_locked(void *opaque)
 	static uint32_t last_idr_raw[sizeof wired / sizeof wired[0]];
 	static uint32_t last_extint_ivpr_raw;
 	static uint32_t last_extint_idr_raw;
+	static uint32_t last_awacs_ivpr_raw[3];
+	static uint32_t last_awacs_idr_raw[3];
 	const uint32_t epoch = nw_pic_vwin_epoch.load(std::memory_order_acquire);
 	const bool full_replay = seen_epoch != epoch;
 	if (full_replay && nw_pic_vwin_seed_baseline.exchange(false, std::memory_order_acq_rel)) {
@@ -17482,6 +18451,16 @@ static void pic_vwin_sync_locked(void *opaque)
 			last_extint_ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
 			last_extint_idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
 		}
+		if (awacs_on) {
+			static const unsigned awacs_srcs[3] = {
+				OPENPIC_IRQ_AWACS, OPENPIC_IRQ_AWACS_TX, OPENPIC_IRQ_AWACS_RX
+			};
+			for (unsigned j = 0; j < 3; ++j) {
+				const uint32_t ioff = 0x10000u + ((uint32_t)awacs_srcs[j] << 5);
+				last_awacs_ivpr_raw[j] = vm_phys_read_memory_4(VBASE + ioff);
+				last_awacs_idr_raw[j] = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+			}
+		}
 		seen_epoch = epoch;
 		return;
 	}
@@ -17493,6 +18472,10 @@ static void pic_vwin_sync_locked(void *opaque)
 		}
 		last_extint_ivpr_raw = ~0u;
 		last_extint_idr_raw = ~0u;
+		for (unsigned j = 0; j < 3; ++j) {
+			last_awacs_ivpr_raw[j] = ~0u;
+			last_awacs_idr_raw[j] = ~0u;
+		}
 		seen_epoch = epoch;
 	}
 
@@ -17537,6 +18520,28 @@ static void pic_vwin_sync_locked(void *opaque)
 		if (!full_replay && idr_raw != last_extint_idr_raw) {
 			last_extint_idr_raw = idr_raw;
 			openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+		}
+	}
+	if (awacs_on) {
+		static const unsigned awacs_srcs[3] = {
+			OPENPIC_IRQ_AWACS, OPENPIC_IRQ_AWACS_TX, OPENPIC_IRQ_AWACS_RX
+		};
+		for (unsigned j = 0; j < 3; ++j) {
+			const uint32_t ioff = 0x10000u + ((uint32_t)awacs_srcs[j] << 5);
+			const uint32_t ivpr_raw = vm_phys_read_memory_4(VBASE + ioff);
+			const uint32_t idr_raw = vm_phys_read_memory_4(VBASE + ioff + 0x10u);
+			if (full_replay && idr_raw != last_awacs_idr_raw[j]) {
+				last_awacs_idr_raw[j] = idr_raw;
+				openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+			}
+			if (ivpr_raw != last_awacs_ivpr_raw[j]) {
+				last_awacs_ivpr_raw[j] = ivpr_raw;
+				openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff, 4, ivpr_raw);
+			}
+			if (!full_replay && idr_raw != last_awacs_idr_raw[j]) {
+				last_awacs_idr_raw[j] = idr_raw;
+				openpic_bus_write(p, OPENPIC_CORE99_BASE + ioff + 0x10u, 4, idr_raw);
+			}
 		}
 	}
 	if (full_replay) {
@@ -18726,6 +19731,26 @@ static void mmio_dump_stats_atexit(void)
 		if (DbdmaFormatStats(&ata_dbdma, dbdma_stats, sizeof(dbdma_stats)))
 			fprintf(stderr, "[ATA-DBDMA] %s\n", dbdma_stats);
 	}
+	if (awacs_on) {
+		const char *awacs_warn = DevAwacsTakePendingWarning(&awacs);
+		if (awacs_warn)
+			fprintf(stderr, "[AWACS] warning: %s\n", awacs_warn);
+		char awacs_stats[384];
+		if (DevAwacsFormatStats(&awacs, awacs_stats, sizeof(awacs_stats)))
+			fprintf(stderr, "%s\n", awacs_stats);
+		char tx_stats[384];
+		const char *tx_warn = DbdmaTakePendingWarning(&awacs_tx_dbdma);
+		if (tx_warn)
+			fprintf(stderr, "[AWACS-TX-DBDMA] warning: %s\n", tx_warn);
+		if (DbdmaFormatStats(&awacs_tx_dbdma, tx_stats, sizeof(tx_stats)))
+			fprintf(stderr, "[AWACS-TX-DBDMA] %s\n", tx_stats);
+		char rx_stats[384];
+		const char *rx_warn = DbdmaTakePendingWarning(&awacs_rx_dbdma);
+		if (rx_warn)
+			fprintf(stderr, "[AWACS-RX-DBDMA] warning: %s\n", rx_warn);
+		if (DbdmaFormatStats(&awacs_rx_dbdma, rx_stats, sizeof(rx_stats)))
+			fprintf(stderr, "[AWACS-RX-DBDMA] %s\n", rx_stats);
+	}
 	// #367: dev_atapi warning latch + telemetry (silent unless NS_M18_DEV_ATAPI
 	// registered it; gated-off boots byte-identical). Same drain idiom as dev_ata.
 	if (atapi_on) {
@@ -19186,6 +20211,12 @@ static bool snapshot_start_post_restore_runtime(void)
 		if (!tick_thread_active)
 			return false;
 	}
+	if (g_cpu_pace_pct.load(std::memory_order_acquire) < 100) {
+		pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+		pthread_mutex_lock(&g_cpu_pace_mtx);
+		ns_cpu_pace_ensure_thread_started_locked();
+		pthread_mutex_unlock(&g_cpu_pace_mtx);
+	}
 	if (!nvram_thread_active) {
 		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
 		nvram_thread_cancel = false;
@@ -19378,6 +20409,7 @@ int main(int argc, char **argv)
 	/* #3599: fail closed on an invalid NS_CPU_MODEL before initializing SDL/VM/prefs;
 	 * get_system_info() emits the [CPU-MODEL] startup receipt once PVR is final. */
 	(void)ns_resolve_cpu_model_or_exit();
+	(void)ns_cpu_pace_resolve_startup_percent(false);
 	if (MachineEnvFlag("NS_TERM_DUMP") || ns_nvram::native_wire_enabled()) {
 		(void)ns_term_dump_drain_controller();
 		sigset_t set;
@@ -19771,13 +20803,18 @@ int main(int argc, char **argv)
 #endif
 	
 	// Create area for Mac RAM
-	RAMSize = PrefsFindInt32("ramsize");
-	if (RAMSize <= 1000) {
-		RAMSize *= 1024 * 1024;
-	}
-	if (RAMSize < 16 * 1024 * 1024) {
-		WarningAlert(GetString(STR_SMALL_RAM_WARN));
-		RAMSize = 16 * 1024 * 1024;
+	/*
+	 * Behavioral oracle only (zero code imported): Ptolemy v1.0-gold
+	 * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+	 * product/InstallCore.swift:1190-1195) confirms retail Mac OS 9.2.2 runs
+	 * >= 1024 MB and disables guest Virtual Memory at >= 1 GB.
+	 */
+	{
+		bool small_ram_clamped = false;
+		RAMSize = SheepShaverParseRamSizePref(PrefsFindInt32("ramsize"), &small_ram_clamped);
+		if (small_ram_clamped) {
+			WarningAlert(GetString(STR_SMALL_RAM_WARN));
+		}
 	}
 	memory_mapped_from_zero = false;
 	ram_rom_areas_contiguous = false;
@@ -20101,6 +21138,9 @@ int main(int argc, char **argv)
 					goto quit;
 				}
 				fb_aperture_mapped = true;
+				if (ati_apertures_on)
+					ati_display_bar0_host_base =
+					    (uint8_t *)Mac2HostAddr(PCI_ATI_DISPLAY_BAR0_BASE);
 #if defined(__APPLE__) && defined(__MACH__) && defined(__aarch64__)
 				// Only the Mach implementation can create and prove the two
 				// shared-backing aperture aliases; other hosts reject this arm above.
@@ -20489,6 +21529,8 @@ int main(int argc, char **argv)
 			                               ati_pm4_trace || ati_pm4_2d,
 			                               ati_pm4_read_guest_le32, NULL,
 			                               ati_pm4_get_agp_gart_base, NULL);
+			AtiRage128ProbeSetGuestRAMWindow(
+			    &ns_ati_rage128_probe, RAMBaseHost, RAMBase, RAMSize);
 			/* #2509: default-off map of malformed PM4 IBs against [01181000,01184000). */
 			if (MachineEnvFlag("NS_ATI_PM4_OVERRUN_MAP")) {
 				const bool observed = ati_pm4_trace || ati_pm4_2d;
@@ -20687,10 +21729,10 @@ int main(int argc, char **argv)
 			/* Depth clear is a distinct, Ps-only execution seam. R100 and Pd keep
 			 * opcode 0x9a observation but can never reach the measured c006 sink.
 			 * Reject contradictory raw flags even though Silicon Sheep scrubs them. */
-			AtiRage128ProbeBindPM4DepthClear16(
+			AtiRage128ProbeBindPM4DepthClear(
 			    &ns_ati_rage128_probe,
 			    ati_rage128ps_execution,
-			    ati_pm4_depth_clear16, NULL);
+			    ati_pm4_depth_clear, NULL);
 			AtiRage128ProbeBindPM43D(&ns_ati_rage128_probe,
 			                           ati_rage128ps_execution,
 			                           ati_pm4_prim32, NULL);
@@ -21135,6 +22177,15 @@ int main(int argc, char **argv)
 		const char *usb_storage_image = getenv("NS_M18_USB_MASS_STORAGE_IMAGE");
 		usb_mass_storage_on = usb_on && MachineEnvFlag("NS_M18_USB_MASS_STORAGE") &&
 		                      usb_storage_image && *usb_storage_image;
+		const bool gamepad_opt_out =
+		    getenv("NS_M18_USB_HID_GAMEPAD") != NULL &&
+		    strcmp(getenv("NS_M18_USB_HID_GAMEPAD"), "0") == 0;
+		usb_hid_gamepad_virtual_on =
+		    usb_on && !usb_mass_storage_on &&
+		    MachineEnvFlag("NS_M18_USB_HID_GAMEPAD");
+		usb_hid_gamepad_on =
+		    usb_on && !usb_mass_storage_on && !gamepad_opt_out &&
+		    (PrefsFindBool("gamepad") || usb_hid_gamepad_virtual_on);
 		if (usb_on && usb_hid_mouse_on)
 			usb_hid_apply_diagnostic_identity();
 		{
@@ -21142,6 +22193,8 @@ int main(int argc, char **argv)
 			NewWorldUSBConfig usb = {};
 			usb.enabled = usb_on;
 			usb.hid_mouse_enabled = usb_hid_mouse_on;
+			usb.hid_gamepad_enabled = usb_hid_gamepad_on;
+			usb.hid_gamepad_virtual_attach = usb_hid_gamepad_virtual_on;
 			usb.mass_storage_enabled = usb_mass_storage_on;
 			usb.mass_storage_writable =
 				MachineEnvFlag("NS_M18_USB_MASS_STORAGE_WRITABLE");
@@ -21220,6 +22273,11 @@ int main(int argc, char **argv)
 				        usb_storage_image,
 				        MachineEnvFlag("NS_M18_USB_MASS_STORAGE_WRITABLE")
 				          ? "writable" : "read-only");
+			if (usb_hid_gamepad_on)
+				fprintf(stderr, "[OHCI-GAMEPAD] port 2 HID gamepad enabled (%s)\n",
+				        usb_hid_gamepad_virtual_on
+				          ? "virtual attach forced by NS_M18_USB_HID_GAMEPAD=1"
+				          : "awaiting physical SDL3 gamepad");
 				/* #416 Route 3 gate: does the guest's USB stack actually DRIVE this
 				 * controller? The device has counted reads/writes/resets/doorbells since
 				 * #281 and nobody ever printed them, so the question was never answered.
@@ -21393,7 +22451,80 @@ int main(int argc, char **argv)
 			}
 			atexit(ns_pci_cfg_report);   /* #416 Route 3 second gate */
 		}
+		awacs_on = MachineDevAwacsEnabled();
+		{
+			NewWorldAwacsConfig awacs_cfg = {};
+			awacs_cfg.enabled = awacs_on;
+			awacs_cfg.host_sink = AwacsHostSink{
+				awacs_host_push_pcm, awacs_host_queued_ms, awacs_host_clear_stream, NULL
+			};
+			awacs_cfg.dbdma_memory = awacs_dbdma_memory;
+			awacs_cfg.codec_irq = nw_awacs_codec_irq;
+			awacs_cfg.tx_irq = nw_awacs_tx_dbdma_irq;
+			awacs_cfg.rx_irq = nw_awacs_rx_dbdma_irq;
+			if (!newworld_machine.ConfigureAwacs(awacs_cfg)) {
+				fprintf(stderr, "[MMIO] FATAL: NewWorld AWACS configured more than once\n");
+				QuitEmulator();
+			}
+		}
+		if (ok) {
+			NewWorldAwacsMMIOConfig awacs_mmio = {};
+			awacs_mmio.register_region = MMIOBusRegister;
+			awacs_mmio.codec_read = awacs_bus_read;
+			awacs_mmio.codec_write = awacs_bus_write;
+			awacs_mmio.tx_dbdma_read = awacs_tx_dbdma_bus_read;
+			awacs_mmio.tx_dbdma_write = awacs_tx_dbdma_bus_write;
+			awacs_mmio.rx_dbdma_read = awacs_rx_dbdma_bus_read;
+			awacs_mmio.rx_dbdma_write = awacs_rx_dbdma_bus_write;
+			ok = newworld_machine.RegisterAwacsMMIO(awacs_mmio);
+			if (ok && awacs_on)
+				fprintf(stderr, "[AWACS] registered: codec 0x%08x+0x%x, tx_dbdma 0x%08x+0x%x, "
+				        "rx_dbdma 0x%08x+0x%x [NS_M18_DEV_AWACS]\n",
+				        AWACS_CORE99_BASE, AWACS_REGION_SPAN,
+				        DBDMA_AWACS_TX_CORE99_BASE, DBDMA_REGION_SPAN,
+				        DBDMA_AWACS_RX_CORE99_BASE, DBDMA_REGION_SPAN);
+		}
+		if (ok && ns_nvram::native_wire_enabled()) {
+			ok = ns_nvram::bank_checkpoint_reserve_mmio();
+			if (!ok)
+				fprintf(stderr, "[NVRAM-NATIVE-WIRE] FATAL: failed to reserve NVRAM MMIO slot\n");
+		}
 		if (!ok) { fprintf(stderr, "[MMIO] FATAL: region registration failed\n"); QuitEmulator(); }
+		// M11: register framebuffer aperture in the non-hull aperture registry before
+		// MMIOBusActivate(). The MMIO_TRAPPED loud-stub approach is NOT used for
+		// 0x81000000 — registering a MMIO_TRAPPED region there expands the hull to
+		// [0x81000000, 0xF3080000), covering 1.8 GB of address space with no handlers,
+		// causing fatal dispatches to unregistered addresses. Instead, [FB-DIRTY] is
+		// emitted at atexit by scanning the aperture host memory for non-zero pixels.
+		if (ns_m11_fb) {
+			static const MMIODevice fb_aperture_dev = { "fb-aperture", 0,
+				[](void *, uint32_t, unsigned) -> uint64_t { return 0; },
+				[](void *, uint32_t, unsigned, uint64_t) {},
+				nullptr };
+			if (!MMIOBusRegister(fb_aperture_base, fb_aperture_size,
+			                     MMIO_APERTURE, &fb_aperture_dev))
+				fprintf(stderr, "[M11-FB] warning: aperture registry full\n");
+			else {
+				fprintf(stderr, "[M11-FB] aperture registered: 0x%08x+0x%x (non-hull)\n",
+				        fb_aperture_base, fb_aperture_size);
+				/* #1620 T8: attest which aperture bytes are plain host memory, so
+				 * the canonical DR=1 data transaction (NS_M18_DATA_TXN_HOST_APERTURE)
+				 * can back a load/store there. Only the NewSheep display mapping
+				 * qualifies: it is one anonymous vm_mac_acquire_fixed() of the whole
+				 * BAR. Loud mode leaves the BAR unmapped, and the ATI arm maps a
+				 * shared object over only the populated part of a larger BAR, so
+				 * neither is attested (the gate then keeps rejecting them). The
+				 * attestation is inert metadata: nothing reads it with the gate off. */
+				if (fb_aperture_mapped && !ati_apertures_on) {
+					const bool attested = MMIOApertureSetHostBacking(
+					    fb_aperture_base, fb_aperture_size,
+					    Mac2HostAddr(fb_aperture_base));
+					fprintf(stderr, "[M11-FB] aperture host backing attested=%d "
+					        "0x%08x+0x%x\n", attested ? 1 : 0,
+					        fb_aperture_base, fb_aperture_size);
+				}
+			}
+		}
 		MMIOBusActivate();
 		const char *cuda_transport_mode = sr_timer_on
 		    ? "scheduled SR completion"
@@ -21651,42 +22782,7 @@ int main(int argc, char **argv)
 			}
 		}
 
-		// M11: register framebuffer aperture in the non-hull aperture registry.
-		// The MMIO_TRAPPED loud-stub approach is NOT used for 0x81000000 — registering
-		// a MMIO_TRAPPED region there expands the hull to [0x81000000, 0xF3080000),
-		// covering 1.8 GB of address space with no handlers, causing fatal dispatches
-		// to unregistered addresses.  Instead, [FB-DIRTY] is emitted at atexit by
-		// scanning the aperture host memory for non-zero pixels (see the atexit hook
-		// registered below).
-		if (ns_m11_fb) {
-			static const MMIODevice fb_aperture_dev = { "fb-aperture", 0,
-				[](void *, uint32_t, unsigned) -> uint64_t { return 0; },
-				[](void *, uint32_t, unsigned, uint64_t) {},
-				nullptr };
-			if (!MMIOBusRegister(fb_aperture_base, fb_aperture_size,
-			                     MMIO_APERTURE, &fb_aperture_dev))
-				fprintf(stderr, "[M11-FB] warning: aperture registry full\n");
-			else {
-				fprintf(stderr, "[M11-FB] aperture registered: 0x%08x+0x%x (non-hull)\n",
-				        fb_aperture_base, fb_aperture_size);
-				/* #1620 T8: attest which aperture bytes are plain host memory, so
-				 * the canonical DR=1 data transaction (NS_M18_DATA_TXN_HOST_APERTURE)
-				 * can back a load/store there. Only the NewSheep display mapping
-				 * qualifies: it is one anonymous vm_mac_acquire_fixed() of the whole
-				 * BAR. Loud mode leaves the BAR unmapped, and the ATI arm maps a
-				 * shared object over only the populated part of a larger BAR, so
-				 * neither is attested (the gate then keeps rejecting them). The
-				 * attestation is inert metadata: nothing reads it with the gate off. */
-				if (fb_aperture_mapped && !ati_apertures_on) {
-					const bool attested = MMIOApertureSetHostBacking(
-					    fb_aperture_base, fb_aperture_size,
-					    Mac2HostAddr(fb_aperture_base));
-					fprintf(stderr, "[M11-FB] aperture host backing attested=%d "
-					        "0x%08x+0x%x\n", attested ? 1 : 0,
-					        fb_aperture_base, fb_aperture_size);
-				}
-			}
-		}
+		// M11 framebuffer aperture already registered before MMIOBusActivate().
 
 		// #3161: PIC/ATA/ATAPI/VIA diagnostics read exact access-time guest PC via
 		// ns_device_access_guest_pc() (mmio_access_pc.h) without arming any dispatch
@@ -21737,6 +22833,8 @@ int main(int argc, char **argv)
 		if (usb_mouse_selected)
 			HostMouseBind(usb_host_mouse_motion, usb_host_mouse_button,
 			              usb_host_mouse_mode, &usb_host_mouse_route);
+		if (usb_hid_gamepad_on)
+			HostGamepadBind(usb_host_gamepad_connect, usb_host_gamepad_state, NULL);
 		fprintf(stderr, "[input] mouse transport: %s (mousebus=%s%s)\n",
 		        usb_mouse_selected ? "usb" : "adb", requested,
 		        (strcmp(requested, "auto") == 0)
@@ -21915,6 +23013,12 @@ int main(int argc, char **argv)
 		atexit(tick_health_atexit);
 		tick_thread_active = (pthread_create(&tick_thread, NULL, tick_func, NULL) == 0);
 		D(bug("Tick thread installed (%ld)\n", tick_thread));
+		if (g_cpu_pace_pct.load(std::memory_order_acquire) < 100) {
+			pthread_once(&g_cpu_pace_cv_once, cpu_pace_init_cv_once);
+			pthread_mutex_lock(&g_cpu_pace_mtx);
+			ns_cpu_pace_ensure_thread_started_locked();
+			pthread_mutex_unlock(&g_cpu_pace_mtx);
+		}
 
 		// Start NVRAM watchdog thread
 		memcpy(last_xpram, XPRAM, XPRAM_SIZE);
@@ -22032,6 +23136,7 @@ static void Quit(void)
 	// C2.0: clean up RPC server
 	ns_rpc_exit_server();
 	vm_sleep_abort_for_shutdown();
+	ns_cpu_pace_stop_thread();
 
 	/* Device timers can DMA into guest RAM (notably the OHCI frame tick).  The
 	 * historical atexit-only stop ran after Quit() had released RAM, leaving a
@@ -22209,6 +23314,7 @@ static void Quit(void)
 		// prevents the atexit lambda from accessing freed memory (use-after-free fix).
 		report_framebuffer_dirty();
 		fb_aperture_mapped = false;   // prevent atexit re-scan of freed memory
+		ati_display_bar0_host_base = NULL;
 		if (fb_aperture_alias_views) {
 			/* BAR0 describes the complete 64 MiB family, but the host owns two
 			 * separate 32 MiB mappings of one object, so each VA must be removed. */
@@ -22589,6 +23695,7 @@ void RequestHostForceQuit(void)
 	fprintf(stderr,
 	        "[HOST-QUIT] force request published; waiting for CPU unwind\n");
 	ns_request_cpu_exec_return();
+	ns_cpu_pace_wake_waiters();
 #else
 	/* Native PPC has no cross-thread CPU-return primitive. The assembly quit
 	 * trampoline is NOT one: it loads the emulation thread's return procedure into the

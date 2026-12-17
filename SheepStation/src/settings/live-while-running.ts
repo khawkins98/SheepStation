@@ -4,15 +4,17 @@
  * Derived from what the shipped hardware editors (`hardware-pages.ts` / `sections.ts`) actually
  * accept or lock while running:
  *   - `general`: Name and Notes are SheepStation metadata and apply live.
- *   - `memory`, `work-disk`, `optical`, `display`, `network`: allow live media, refresh-rate,
- *     next-start RAM staging, or PDF printer preview/converter actions while locking other edits.
+ *   - `memory`, `work-disk`, `optical`, `shared-folder`, `display`, `network`, `unclassic`,
+ *     `advanced`: allow live media, additional shared folders, refresh-rate, CPU speed limit,
+ *     next-start RAM staging, PDF converter, or Linux runtime actions while locking other edits.
  *   - `debug`: sets environment variables read at the next start (`next-start`).
- *   - `compatibility`, `pram`, `system-disk`, `shared-folder`, `storage`, `input`,
- *     `sound`, `advanced`: require the Mac to shut down first (`needs-shutdown`).
+ *   - `compatibility`, `pram`, `system-disk`, `storage`, `input`,
+ *     `sound`: require the Mac to shut down first (`needs-shutdown`).
  */
 export type SectionKey =
   | "general" | "storage" | "display" | "input" | "sound" | "network" | "advanced" | "debug"
-  | "compatibility" | "memory" | "pram" | "system-disk" | "work-disk" | "optical" | "shared-folder";
+  | "compatibility" | "memory" | "pram" | "system-disk" | "work-disk" | "optical" | "shared-folder"
+  | "guest-services" | "unclassic";
 
 /**
  * How much of a section is usable while its Mac runs.
@@ -32,7 +34,9 @@ const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
   "system-disk": "needs-shutdown",
   "work-disk": "partly-live",
   optical: "partly-live",
-  "shared-folder": "needs-shutdown",
+  "guest-services": "live",
+  // Additional shared folders can be mounted/removed live; primary Host folder & Clipboard require shutdown.
+  "shared-folder": "partly-live",
   storage: "needs-shutdown",
   // Refresh Rate only.
   display: "partly-live",
@@ -40,7 +44,10 @@ const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
   sound: "needs-shutdown",
   // Open in Preview and host PDF converter install/remove apply live.
   network: "partly-live",
-  advanced: "needs-shutdown",
+  // Installing the Linux runtime works live when no UnClassic Mac is running; removing it and per-Mac toggling need shutdown.
+  unclassic: "partly-live",
+  // CPU Speed Limit applies live; startup, architecture, reported clock, and expert settings require shutdown.
+  advanced: "partly-live",
   // Environment variables read at the next start: editable now, effective later.
   debug: "next-start",
 };

@@ -1165,6 +1165,235 @@ fn open_file_in_preview(_path: &Path) -> bool {
     false
 }
 
+const LPSTAT_TIMEOUT: Duration = Duration::from_secs(3);
+const LP_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Validate a macOS CUPS destination name before passing it to `/usr/bin/lp -d`.
+/// Requiring non-empty ASCII `[A-Za-z0-9_.-]` and forbidding a leading `-` blocks
+/// option injection even when invoked without a shell.
+pub fn validate_cups_printer_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Printer name cannot be empty.".into());
+    }
+    if name.starts_with('-') {
+        return Err("Printer name must not start with '-'.".into());
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err("Printer name contains unsupported characters.".into());
+    }
+    Ok(())
+}
+
+struct BoundedCommandResult {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+fn run_command_bounded(
+    bin: &Path,
+    args: &[&OsStr],
+    timeout: Duration,
+) -> Result<BoundedCommandResult, String> {
+    use std::io::Read;
+
+    let mut child = std::process::Command::new(bin)
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not run {}: {e}", bin.display()))?;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe.take() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe.take() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    // Do not join pipe readers after timeout: a grandchild inheriting stdio
+                    // would otherwise keep the pipe open past the caller's deadline.
+                    return Err(format!("{} timed out.", bin.display()));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed waiting for {}: {e}", bin.display()));
+            }
+        }
+    };
+
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    Ok(BoundedCommandResult {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Query available CUPS printer queues using `lpstat -e` with a bounded timeout.
+/// Returns an empty list gracefully when `lpstat` is missing, exits non-zero, or times out.
+pub fn list_cups_printers_with(lpstat_bin: &Path, timeout: Duration) -> Vec<String> {
+    let args = [OsStr::new("-e")];
+    let Ok(out) = run_command_bounded(lpstat_bin, &args, timeout) else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut printers = Vec::new();
+    for raw in text.lines() {
+        let name = raw.trim();
+        if validate_cups_printer_name(name).is_ok() && !printers.iter().any(|p| p == name) {
+            printers.push(name.to_string());
+        }
+    }
+    printers
+}
+
+/// List configured macOS CUPS printers (`lpstat -e`) for user-initiated print routing.
+/// UX reference: Edward Mendelson (`macos9osx.html` "Print to OSX/macOS").
+pub fn list_cups_printers() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        list_cups_printers_with(Path::new("/usr/bin/lpstat"), LPSTAT_TIMEOUT)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+fn has_pdf_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+/// Print a guest-generated PDF inside `allowed_printer_dir` via `lp_bin` (`/usr/bin/lp`).
+/// Enforces canonical containment inside `allowed_printer_dir`, `.pdf` extension, and strict
+/// printer queue name validation before spawning the print spooler.
+/// UX reference: Edward Mendelson (`macos9osx.html` "Print to OSX/macOS").
+pub fn print_pdf_to_cups_with(
+    lp_bin: &Path,
+    pdf_path: &Path,
+    printer_name: Option<&str>,
+    allowed_printer_dir: &Path,
+) -> Result<(), String> {
+    if let Some(name) = printer_name {
+        validate_cups_printer_name(name)?;
+    }
+
+    let canonical_dir = std::fs::canonicalize(allowed_printer_dir)
+        .map_err(|_| "Prints folder could not be found on disk.".to_string())?;
+    if !canonical_dir.is_dir() {
+        return Err("Prints folder is not a directory.".into());
+    }
+
+    if !has_pdf_extension(pdf_path) {
+        return Err("Only PDF files can be sent to a macOS printer.".into());
+    }
+
+    let canonical_pdf = std::fs::canonicalize(pdf_path)
+        .map_err(|_| "Printed PDF file could not be found on disk.".to_string())?;
+    if canonical_pdf == canonical_dir || !canonical_pdf.starts_with(&canonical_dir) {
+        return Err("Refusing to print a file outside the active prints folder.".into());
+    }
+    if !has_pdf_extension(&canonical_pdf) {
+        return Err("Only PDF files can be sent to a macOS printer.".into());
+    }
+    let meta = std::fs::metadata(&canonical_pdf)
+        .map_err(|_| "Printed PDF file could not be inspected on disk.".to_string())?;
+    if !meta.is_file() {
+        return Err("Refusing to print a non-regular file.".into());
+    }
+
+    let mut args: Vec<&OsStr> = Vec::with_capacity(4);
+    if let Some(name) = printer_name {
+        args.push(OsStr::new("-d"));
+        args.push(OsStr::new(name));
+    }
+    args.push(OsStr::new("--"));
+    args.push(canonical_pdf.as_os_str());
+
+    let out = run_command_bounded(lp_bin, &args, LP_TIMEOUT)?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if stderr.is_empty() {
+            Err("macOS could not send the PDF to the printer.".into())
+        } else {
+            Err(format!("macOS could not send the PDF to the printer: {stderr}"))
+        }
+    }
+}
+
+/// Send a guest-generated PDF inside `allowed_printer_dir` to a macOS CUPS printer (`/usr/bin/lp`).
+pub fn print_pdf_to_cups(
+    pdf_path: &Path,
+    printer_name: Option<&str>,
+    allowed_printer_dir: &Path,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        print_pdf_to_cups_with(
+            Path::new("/usr/bin/lp"),
+            pdf_path,
+            printer_name,
+            allowed_printer_dir,
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pdf_path, printer_name, allowed_printer_dir);
+        Err("Printing to host printers is only supported on macOS.".into())
+    }
+}
+
+/// Print a recently observed PDF print output inside `allowed_printer_dir` via CUPS (`lp`).
+/// Enforces both the watcher's recent-prints allowlist (inode/symlink check) and
+/// `print_pdf_to_cups`'s canonical containment and queue-name checks.
+pub fn print_recent_pdf_to_cups(
+    raw_path: &str,
+    printer_name: Option<&str>,
+    allowed_printer_dir: &Path,
+) -> Result<(), String> {
+    let (verified_path, fmt) = verify_recent_print_path(raw_path)?;
+    if fmt != "pdf" {
+        return Err("Only PDF files can be sent to a macOS printer.".into());
+    }
+    print_pdf_to_cups(&verified_path, printer_name, allowed_printer_dir)
+}
+
 fn scan_for_new_files(
     dir: &Path,
     seen: &mut HashMap<OsString, (u64, u64, u64)>,
@@ -1837,5 +2066,233 @@ mod tests {
         drop(guard1);
         drop(guard2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cups_printer_name_validation_accepts_safe_names_and_rejects_option_injection() {
+        assert!(validate_cups_printer_name("HP_LaserJet-4.local").is_ok());
+        assert!(validate_cups_printer_name("_10_200_24_240").is_ok());
+        assert!(validate_cups_printer_name("Printer1").is_ok());
+
+        for bad in [
+            "",
+            "-",
+            "-o",
+            "-d",
+            "-evil",
+            "bad/name",
+            "bad name",
+            "bad;id",
+            "bad:name",
+            "bad\nname",
+        ] {
+            assert!(
+                validate_cups_printer_name(bad).is_err(),
+                "expected invalid printer name to be rejected: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn list_cups_printers_parses_lpstat_output_and_handles_missing_nonzero_and_timeout() {
+        let base = std::env::temp_dir().join(format!("ss-lpstat-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            // 1) Missing binary -> graceful empty fallback.
+            assert_eq!(
+                list_cups_printers_with(&base.join("missing-lpstat"), Duration::from_secs(1)),
+                Vec::<String>::new()
+            );
+
+            // 2) Valid output with blank lines, duplicates, and an unsafe entry filtered out.
+            let ok_lpstat = base.join("lpstat-ok");
+            std::fs::write(
+                &ok_lpstat,
+                "#!/bin/sh\nprintf 'HP_OfficeJet_200\\n\\n-bad-flag\\n000:unsafe\\n_10_200_24_240\\nHP_OfficeJet_200\\n'\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&ok_lpstat, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(
+                list_cups_printers_with(&ok_lpstat, Duration::from_secs(2)),
+                vec!["HP_OfficeJet_200".to_string(), "_10_200_24_240".to_string()]
+            );
+
+            // 3) Non-zero exit -> empty list.
+            let fail_lpstat = base.join("lpstat-fail");
+            std::fs::write(&fail_lpstat, "#!/bin/sh\nexit 1\n").unwrap();
+            std::fs::set_permissions(&fail_lpstat, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(
+                list_cups_printers_with(&fail_lpstat, Duration::from_secs(2)),
+                Vec::<String>::new()
+            );
+
+            // 4) Hanging binary -> bounded timeout returns empty list quickly.
+            let hang_lpstat = base.join("lpstat-hang");
+            std::fs::write(&hang_lpstat, "#!/bin/sh\nexec sleep 5\n").unwrap();
+            std::fs::set_permissions(&hang_lpstat, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let started = std::time::Instant::now();
+            assert_eq!(
+                list_cups_printers_with(&hang_lpstat, Duration::from_millis(150)),
+                Vec::<String>::new()
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "list_cups_printers_with exceeded bounded timeout"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn print_pdf_to_cups_builds_safe_argv_and_blocks_traversal_symlink_non_pdf_and_flag_injection() {
+        let base = std::env::temp_dir().join(format!("ss-cups-lp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let allowed_dir = base.join("prints");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let valid_pdf = allowed_dir.join("Drawing.pdf");
+        std::fs::write(&valid_pdf, b"%PDF-1.4\n").unwrap();
+        let non_pdf = allowed_dir.join("Raw.ps");
+        std::fs::write(&non_pdf, b"%!PS-Adobe-3.0\n").unwrap();
+        let outside_pdf = outside_dir.join("Secret.pdf");
+        std::fs::write(&outside_pdf, b"%PDF-1.4 outside\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let escaped_symlink = allowed_dir.join("Escape.pdf");
+            std::os::unix::fs::symlink(&outside_pdf, &escaped_symlink).unwrap();
+
+            let argv_log = base.join("lp-argv.log");
+            let fake_lp = base.join("fake-lp");
+            std::fs::write(
+                &fake_lp,
+                format!(
+                    "#!/bin/sh\n: > \"{}\"\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\" >> \"{}\"; done\nexit 0\n",
+                    argv_log.display(),
+                    argv_log.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&fake_lp, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let canonical_pdf = std::fs::canonicalize(&valid_pdf).unwrap();
+            let canonical_str = canonical_pdf.to_string_lossy().into_owned();
+
+            // 1) Explicit printer -> ["-d", name, "--", canonical_pdf]
+            print_pdf_to_cups_with(&fake_lp, &valid_pdf, Some("Studio_Plotter-1"), &allowed_dir)
+                .unwrap();
+            let args1: Vec<String> = std::fs::read_to_string(&argv_log)
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect();
+            assert_eq!(args1, vec!["-d", "Studio_Plotter-1", "--", &canonical_str]);
+
+            // 2) Default printer (None) -> ["--", canonical_pdf]
+            let _ = std::fs::remove_file(&argv_log);
+            print_pdf_to_cups_with(&fake_lp, &valid_pdf, None, &allowed_dir).unwrap();
+            let args2: Vec<String> = std::fs::read_to_string(&argv_log)
+                .unwrap()
+                .lines()
+                .map(String::from)
+                .collect();
+            assert_eq!(args2, vec!["--", &canonical_str]);
+
+            // 3) Reject option-injected printer names, traversal, escaping symlink, and non-.pdf.
+            let _ = std::fs::remove_file(&argv_log);
+            assert!(print_pdf_to_cups_with(&fake_lp, &valid_pdf, Some("-o"), &allowed_dir).is_err());
+            assert!(print_pdf_to_cups_with(&fake_lp, &valid_pdf, Some(""), &allowed_dir).is_err());
+            assert!(
+                print_pdf_to_cups_with(
+                    &fake_lp,
+                    &allowed_dir.join("../outside/Secret.pdf"),
+                    None,
+                    &allowed_dir
+                )
+                .is_err()
+            );
+            assert!(print_pdf_to_cups_with(&fake_lp, &escaped_symlink, None, &allowed_dir).is_err());
+            assert!(print_pdf_to_cups_with(&fake_lp, &non_pdf, None, &allowed_dir).is_err());
+            assert!(print_pdf_to_cups_with(&fake_lp, &allowed_dir, None, &allowed_dir).is_err());
+            assert!(
+                !argv_log.exists(),
+                "rejected print calls must never spawn lp"
+            );
+
+            // 4) Non-zero lp exit surfaces error.
+            let failing_lp = base.join("failing-lp");
+            std::fs::write(&failing_lp, "#!/bin/sh\necho 'lp: printer offline' >&2\nexit 1\n")
+                .unwrap();
+            std::fs::set_permissions(&failing_lp, std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let err =
+                print_pdf_to_cups_with(&failing_lp, &valid_pdf, Some("Studio_Plotter-1"), &allowed_dir)
+                    .unwrap_err();
+            assert!(err.contains("printer offline"), "unexpected err: {err}");
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn architectural_ppd_assets_cover_large_format_sizes_and_register_in_guest_tools_manifest() {
+        let printer_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/guest-tools/sheepstation-printer");
+        let arch_ppd_path = printer_dir.join("SheepStation Architectural");
+        let arch_ppd = std::fs::read_to_string(&arch_ppd_path)
+            .expect("SheepStation Architectural PPD must exist beside SheepStation PDF");
+
+        assert!(arch_ppd.contains("*PPD-Adobe: \"4.3\""));
+        for (size_name, dims) in [
+            ("Tabloid", "792 1224"),
+            ("ArchC", "1296 1728"),
+            ("ArchD", "1728 2592"),
+            ("ArchE", "2592 3456"),
+        ] {
+            assert!(
+                arch_ppd.contains(&format!("*PageSize {size_name}/")),
+                "missing *PageSize for {size_name}"
+            );
+            assert!(
+                arch_ppd.contains(&format!("*PageRegion {size_name}/")),
+                "missing *PageRegion for {size_name}"
+            );
+            assert!(
+                arch_ppd.contains(&format!("*ImageableArea {size_name}/")),
+                "missing *ImageableArea for {size_name}"
+            );
+            assert!(
+                arch_ppd.contains(&format!("*PaperDimension {size_name}/"))
+                    && arch_ppd.contains(dims),
+                "missing *PaperDimension {dims} for {size_name}"
+            );
+        }
+
+        let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../SheepShaver/tools/guest-tools/guest-tools.json");
+        let manifest_bytes = std::fs::read(&manifest_path).unwrap();
+        let manifest = crate::guest_tools::Manifest::parse(&manifest_bytes).unwrap();
+        let printer_comp = manifest
+            .components
+            .iter()
+            .find(|c| c.id == "sheepstation-printer")
+            .unwrap();
+        assert!(
+            printer_comp
+                .files
+                .iter()
+                .any(|f| f.source.as_deref() == Some("sheepstation-printer/SheepStation Architectural")),
+            "guest-tools.json sheepstation-printer component must list SheepStation Architectural PPD"
+        );
     }
 }

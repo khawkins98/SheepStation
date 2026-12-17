@@ -95,6 +95,11 @@ int main(void)
 	          ATI_PM4_HOST_BACKEND_AUTO, commands, 2u, &reason) ==
 	      ATI_PM4_HOST_RENDER_FALLBACK);
 	CHECK(reason == ATI_PM4_HOST_FALLBACK_UNAVAILABLE);
+	commands[1].kind = ATI_PM4_HOST_COMMAND_DEPTH_CLEAR;
+	CHECK(AtiPM4HostRenderCommands(
+	          ATI_PM4_HOST_BACKEND_AUTO, commands, 2u, &reason) ==
+	      ATI_PM4_HOST_RENDER_FALLBACK);
+	CHECK(reason == ATI_PM4_HOST_FALLBACK_UNAVAILABLE);
 	CHECK(AtiPM4HostAppendCommands(
 	          ATI_PM4_HOST_BACKEND_AUTO, commands, 2u, &reason) ==
 	      ATI_PM4_HOST_SUBMIT_FALLBACK);

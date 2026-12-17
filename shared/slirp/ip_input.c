@@ -208,6 +208,7 @@ ip_input(m)
 				return;
 			ipstat.ips_reassembled++;
 			m = dtom(ip);
+			hlen = ip->ip_hl << 2;
 		} else
 			if (fp)
 		   	   ip_freef(fp);
@@ -253,7 +254,7 @@ ip_reass(register struct ip *ip, register struct ipq *fp)
 	register struct mbuf *m = dtom(ip);
 	register struct ipasfrag *q;
 	int hlen = ip->ip_hl << 2;
-	u_int16_t i, next;
+	int i, next;
 	
 	DEBUG_CALL("ip_reass");
 	DEBUG_ARG("ip = %lx", (long)ip);
@@ -267,6 +268,15 @@ ip_reass(register struct ip *ip, register struct ipq *fp)
 	 */
 	m->m_data += hlen;
 	m->m_len -= hlen;
+
+	/*
+	 * Clean-room bounds check (CVE-2019-14378 / libslirp BSD-3-Clause
+	 * semantics; alollini/ShapeShiftShaver fa0870f0 Tier 1/2 clean-room
+	 * lead): drop single fragments whose header+offset+length already
+	 * exceeds IP_MAXPACKET (65535) before inserting into the reassembly queue.
+	 */
+	if (hlen + (int)ip->ip_off + (int)ip->ip_len > IP_MAXPACKET)
+		goto dropfrag;
 
 	/*
 	 * If first fragment to arrive, create a reassembly queue.
@@ -346,37 +356,53 @@ insert:
 		return (0);
 
 	/*
-	 * Reassembly is complete; concatenate fragments.
+	 * Reassembly is complete; verify total packet length fits in IPv4
+	 * IP_MAXPACKET (using signed int `next` so 16-bit wrap cannot bypass
+	 * the check) and concatenate fragments.
 	 */
-    q = fp->frag_link.next;
+	q = fp->frag_link.next;
 	m = dtom(q);
-
-	q = (struct ipasfrag *) q->ipf_next;
-	while (q != (struct ipasfrag*)&fp->frag_link) {
-	  struct mbuf *t = dtom(q);
-	  q = (struct ipasfrag *) q->ipf_next;
-	  m_cat(m, t);
+	if (m == NULL || (fragtoip(q)->ip_hl << 2) + next > IP_MAXPACKET) {
+		ipstat.ips_fragdropped++;
+		ip_freef(fp);
+		return (0);
 	}
 
 	/*
-	 * Create header for new ip packet by
-	 * modifying header of first packet;
-	 * dequeue and discard fragment reassembly header.
-	 * Make header visible.
+	 * Save `q`'s offset relative to the first fragment's actual backing
+	 * buffer (m->m_ext if M_EXT is already set, else m->m_dat) BEFORE m_cat
+	 * calls m_inc. Recomputing from m->m_dat after m_cat fails when m was
+	 * already M_EXT (CVE-2019-14378 / libslirp BSD-3-Clause semantics;
+	 * alollini/ShapeShiftShaver fa0870f0 Tier 1/2 clean-room lead), causing
+	 * stale-pointer subtraction and heap corruption when M_EXT reallocates
+	 * or persists. Local adaptation: also abort cleanly if m_cat fails OOM.
 	 */
-	q = fp->frag_link.next;
+	{
+		int delta = (int)((char *)q - ((m->m_flags & M_EXT) ? m->m_ext : m->m_dat));
 
-	/*
-	 * If the fragments concatenated to an mbuf that's
-	 * bigger than the total size of the fragment, then and
-	 * m_ext buffer was alloced. But fp->ipq_next points to
-	 * the old buffer (in the mbuf), so we must point ip
-	 * into the new buffer.
-	 */
-	if (m->m_flags & M_EXT) {
-	  int delta;
-	  delta = (char *)q - m->m_dat;
-	  q = (struct ipasfrag *)(m->m_ext + delta);
+		q = (struct ipasfrag *) q->ipf_next;
+		while (q != (struct ipasfrag*)&fp->frag_link) {
+		  struct mbuf *t = dtom(q);
+		  q = (struct ipasfrag *) q->ipf_next;
+		  m_cat(m, t);
+		}
+
+		if (m->m_len != next) {
+		  /* m_cat failed to grow m on OOM; trailing fragments were freed by m_cat. */
+		  remque(&fp->ip_link);
+		  (void) m_free(dtom(fp));
+		  ipstat.ips_fragdropped++;
+		  m_freem(m);
+		  return (0);
+		}
+
+		/*
+		 * Create header for new ip packet by
+		 * modifying header of first packet;
+		 * dequeue and discard fragment reassembly header.
+		 * Make header visible.
+		 */
+		q = (struct ipasfrag *)(((m->m_flags & M_EXT) ? m->m_ext : m->m_dat) + delta);
 	}
 
 	/* DEBUG_ARG("ip = %lx", (long)ip); 

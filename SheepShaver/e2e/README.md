@@ -195,22 +195,23 @@ nothing and so cannot honour the request, still refuses it too.
 ## VNC text-entry contract
 
 `Vnc.type_text` sends one client `keyPress` per character and retains the caller's
-per-character delay (including `.01` seconds). ASCII `A` through `Z` use explicit
-left-Shift/lowercase-letter chords: Shift down, letter down, letter up, Shift up.
-The shared SDL server folds uppercase RFB keysyms into lowercase key positions
-without synthesizing Shift, so sending only an uppercase keysym loses its case.
-The lowercase chord also avoids a second Shift when the supplied client factory
-has `force_caps=True`; no factory configuration is changed. Both default and
-frame-receipt factories use this contract.
+per-character delay (including `.01` seconds). For printable ASCII, the console and VNC
+adapters use the same US keyboard positions. Uppercase letters and shifted
+punctuation use explicit Shift chords. For example, `|` sends Shift down,
+Backslash down, Backslash up, Shift up. The SDL server folds uppercase keysyms
+to lowercase positions and can ignore shifted symbols. Using the base key also
+avoids a second Shift with `force_caps=True` in either VNC factory.
 
-Supported case scope is ASCII letters on a US guest keyboard layout, Caps Lock
-off, with no pre-held or foreign modifiers. Lowercase letters, space and period
-keep their ordinary key pairs. Other characters retain vncdotool's configured
-policy: in particular `force_caps` also affects its US shifted punctuation set.
-This fix does not qualify shifted punctuation, Unicode, other layouts, Caps Lock,
-or interaction with concurrent input. `Vnc.key`, `key_down`, `key_up`, and
-`type_text_with_modifier` retain their explicit key/chord/held-modifier semantics.
-Use those APIs when deliberately testing modifiers.
+This assumes a US guest layout, Caps Lock off and no held modifiers. Unicode
+and other layouts are outside this contract. For explicit input, `key`,
+`key_down` and `key_up` accept shifted punctuation by glyph or keysym name
+(such as `bar`), as well as `shift-backslash` and vncdotool's `shift-bslash`.
+Use `minus` inside chords because a hyphen separates keys. Unknown names
+raise `ValueError` locally so the same connection remains usable. With
+`force_caps=True`, this also applies to multi-key inputs such as `A-B` and
+`N-1` that vncdotool tries to format as a single uppercase character.
+Single uppercase keys and `type_text_with_modifier` retain their raw client
+semantics.
 
 Offline controls in `tests/test_vnc_text_wire.py` execute the production wrapper,
 `api.connect`, synchronous proxy, actual factories/client and inherited RFB packet
@@ -376,7 +377,7 @@ The 13 packaged-WebView variations are also runnable by name:
 | `make e2e-webview-standard-resize` | Standard Display (`adapter=default`, Follow On) Console resolution choice/no-op and four-switch journey; refuses ATI-owned arms. |
 | `make e2e-webview-ati-settings` | Assets-free Configuration persistence for Default Display, Rage 128, R100, and Rage128Ps Automatic/CPU-only host-renderer choices; no guest boot. |
 | `make e2e-webview-host-3d-policy` | Disposable managed 9.2.2 import; through packaged Configuration, disable incompatible Follow Window Size and select Rage128Ps, then prove stale diagnostics cannot defeat Automatic Metal/queue selection and CPU-only suppresses the queue. Functional policy evidence only, not timing. |
-| `make e2e-webview-install-completion` | Disposable copy of `NS_E2E_NEWWORLD_IMPORT` (default `macos922-import-source.dsk`) + `iso-922`: prove dialog/graphics cancellation and startup-error recovery, then confirm **Eject CD & Start Mac** and require automatic disk boot to 9.2.2 Finder and authentic shutdown. |
+| `make e2e-webview-install-completion` | Disposable copy of `NS_E2E_NEWWORLD_IMPORT` (default `macos922-import-source.dsk`) + `iso-922`: qualify the managed import over its owned SDL3 console, prove dialog/graphics cancellation and startup-error recovery, check that repair offers no first-start Guest Tools disc, then confirm **Eject CD & Start Mac** and require automatic disk boot to 9.2.2 Finder and authentic shutdown. |
 | `make e2e-webview-launch-recovery` | Inject one asynchronous frontend Start rejection, dismiss its persistent error toast, prove the actionable banner remains, then Retry into exactly one leased emulator and VM-scoped Console. |
 | `make e2e-webview-shutdown-stall` | [#3013](https://github.com/khawkins98/NewSheep/issues/3013): on an as-installed import with the guest clock pinned by `NS_RTC_EPOCH`, `NS_SHUTDOWN_STALL_EXPECT=stall` proves a Library Shut Down during the weekly Software Update check shows the Software Update notice in the Library and Console after the 60 s bound (never before) and that its Force Stop goes through the confirmation; `healthy` proves a Shut Down at a non-firing time stops the Mac with no notice. Missing/invalid `NS_SHUTDOWN_STALL_EXPECT` (`stall\|healthy`) or numeric `NS_RTC_EPOCH` refuses upfront as `UNMEASURED` (exit `4`). On `macos922-import-source.dsk` (`'scpp' 1756` weekly Sat from `18:07`, `mask=0x0020`), `NS_SHUTDOWN_STALL_EXPECT=stall NS_RTC_EPOCH=3877531200` (Sat `2026-11-14 20:00:00`) and `NS_SHUTDOWN_STALL_EXPECT=healthy NS_RTC_EPOCH=3879103029` (Thu `2026-12-03 00:37:09`) are both live-verified ([#3709](https://github.com/khawkins98/NewSheep/issues/3709)). |
 | `make e2e-webview-console-optical` | Console insert/use/guest-first eject, running-Mac `#force-eject-confirm` Cancel and Force Eject, and stopped-Mac Settings no-dialog eject with an isolated managed 9.2.2 import and `iso-922`. |

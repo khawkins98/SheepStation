@@ -38,6 +38,14 @@ export interface VmProfile {
   r100_graphics?: boolean;
   /** One-time exact-Ps product-default migration marker. */
   graphics_policy_version?: number;
+  /** Per-Mac opt-in to start in Seamless windowing mode (macOS); default false. */
+  seamless?: boolean;
+  /** Per-Mac opt-in for microphone capture (.AppleSoundInput) and preferred host device. */
+  microphone_enabled?: boolean;
+  microphone_device?: string | null;
+  /** Per-Mac opt-in for camera capture (follow-up vdig) and preferred host device. */
+  camera_enabled?: boolean;
+  camera_device?: string | null;
   /** Absent means capability-detected Automatic; "cpu" is the compatibility override. */
   host_3d_backend?: "cpu" | null;
   /** Per-Mac NewWorld KeyLargo ATA/ATAPI transfer mode; absent means Automatic (emulator default). */
@@ -47,6 +55,7 @@ export interface VmProfile {
   auto_confirm_repair?: boolean | null;
   /** Issue #13: open finished guest PDFs in Preview automatically after printing. */
   printer_open_preview?: boolean | null;
+  unclassic?: { enabled: boolean } | null;
   /**
    * #2503/#3451: absent is Follow Mac OS (the default), true is On, false is Off. See
    * settings/guest-vm-choice.ts for what each one writes at launch.
@@ -128,6 +137,12 @@ export interface VmProfile {
     disc_version: number;
     components: Record<string, number>;
   } | null;
+  /** Guest-reported Guest Tools installation state from the in-guest handshake. */
+  guest_tools_installed?: {
+    disc_version?: number | null;
+    cert_installed: boolean;
+    tz_installed: boolean;
+  } | null;
   /** User chose "Don't ask again for this Mac" on the first-run Guest Tools setup prompt. */
   guest_tools_prompt_dismissed?: boolean;
   /** #3814/#3815: per-profile console transport field (legacy `"novnc"` migrates to `"sdl3"` on backend load). */
@@ -151,6 +166,8 @@ export interface WindowFrame {
   height: number;
   position_valid: boolean;
   fullscreen: boolean;
+  display_width?: number | null;
+  display_height?: number | null;
 }
 
 export type Sdl3ConsoleEvent =
@@ -161,7 +178,10 @@ export type Sdl3ConsoleEvent =
   | { event: "menu_action"; seq: number; action: string }
   | { event: "guest_settings_action"; seq: number; kind: string; target: string; value?: boolean }
   | { event: "hibernate_requested"; seq: number }
-  | { event: "guest_ready"; seq: number; ticks?: number };
+  | { event: "guest_ready"; seq: number; ticks?: number }
+  | { event: "guest_tools_installed"; seq: number; disc: number; cert: boolean; tz: boolean }
+  | { event: "sleep_state"; seq: number; sleeping: boolean }
+  | { event: "hang_state"; seq: number; hanging: boolean; reason: string };
 
 export interface Sdl3ConsoleEventEnvelope {
   id: string;
@@ -332,4 +352,53 @@ export interface SnapshotSummary {
   macAddress: string;
   diskCount: number;
   writableDiskCount: number;
+}
+
+export interface AffectedVmSnapshots {
+  vmId: string;
+  vmName: string;
+  snapshotCount: number;
+  hasSuspendedState: boolean;
+  mismatchedBuildIds: string[];
+  unreadableCount: number;
+}
+
+export interface UpdateSnapshotImpact {
+  blockingWarningRequired: boolean;
+  affectedVms: AffectedVmSnapshots[];
+  totalSnapshots: number;
+  unreadableManifests: number;
+}
+
+export interface ReleaseManifest {
+  schema: number;
+  version: string;
+  url: string;
+  sha256: string;
+  buildId?: string | null;
+  notes?: string | null;
+  sizeBytes?: number | null;
+}
+
+export interface HostMediaDevice {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
+
+export interface HostMediaDevicesSnapshot {
+  mic_permission: string;
+  camera_permission: string;
+  microphones: HostMediaDevice[];
+  cameras: HostMediaDevice[];
+}
+
+export interface MediaCaptureStatus {
+  mic_enabled: boolean;
+  mic_active: boolean;
+  mic_device: string;
+  camera_enabled: boolean;
+  camera_active?: boolean;
+  camera_device: string;
+  restart_required?: boolean;
 }

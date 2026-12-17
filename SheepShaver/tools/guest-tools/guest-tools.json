@@ -1,6 +1,6 @@
 {
   "schema": "sheepstation-guest-tools/1",
-  "disc_version": 7,
+  "disc_version": 12,
   "volume_name": "SheepStation Guest Tools",
   "wizard": {
     "name": "Setup Guest Tools",
@@ -15,6 +15,7 @@
       "version": 1,
       "description": "Installs the SheepStation certificate in Netscape Navigator and Internet Explorer for https:// sites via SheepSSL.",
       "folder": "Secure Web Certificate",
+      "wizard_summary": "Add the SheepStation certificate to Netscape Navigator, Internet Explorer or both for secure browsing.",
       "wizard_order": 10,
       "wizard_default": true,
       "wizard_entry": "Install Certificate",
@@ -110,6 +111,7 @@
       "version": 1,
       "description": "Sets this Mac's time zone and Daylight Saving Time to match the host computer.",
       "folder": "Set Time Zone",
+      "wizard_summary": "Match the time zone and daylight saving settings on this Mac to the host computer.",
       "wizard_order": 20,
       "wizard_default": true,
       "wizard_entry": "Set Time Zone",
@@ -144,6 +146,7 @@
       "version": 1,
       "description": "Installs the SheepStation PDF printer description (PPD) and creates the SheepStation PDF desktop printer.",
       "folder": "SheepStation Printer",
+      "wizard_summary": "Create a desktop printer that sends print jobs to the host as PDF files.",
       "wizard_order": 25,
       "wizard_default": true,
       "wizard_entry": "Setup Printer",
@@ -166,6 +169,13 @@
           "creator": "????"
         },
         {
+          "name": "SheepStation Architectural",
+          "source": "sheepstation-printer/SheepStation Architectural",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "????"
+        },
+        {
           "name": "Read Me",
           "source": "sheepstation-printer/read-me.txt",
           "line_endings": "cr",
@@ -177,13 +187,14 @@
     {
       "id": "hibernate",
       "name": "Finder Hibernate Menu",
-      "version": 1,
+      "version": 2,
       "description": "Adds Hibernate to Finder's Special menu to suspend Mac OS 9 to disk.",
       "folder": "Hibernate",
+      "wizard_summary": "Add Hibernate to the Finder Special menu to save the state of this Mac to disk.",
       "wizard_order": 28,
       "wizard_default": true,
       "wizard_entry": "Setup Hibernate",
-      "wizard_mode": "interactive",
+      "wizard_mode": "run",
       "instructions": "Open the Hibernate folder and double-click \"Setup Hibernate\" to install \"SheepStation Hibernate\" into System Folder:Extensions, then restart.",
       "files": [
         {
@@ -208,11 +219,80 @@
       ]
     },
     {
+      "id": "webcam",
+      "name": "QuickTime Webcam",
+      "version": 2,
+      "description": "Installs the SheepStation Webcam QuickTime Video Digitizer extension for Mac OS 9 capture apps.",
+      "folder": "Webcam",
+      "wizard_summary": "Let QuickTime capture applications use the SheepStation camera extension.",
+      "wizard_order": 29,
+      "wizard_default": true,
+      "wizard_entry": "Setup Webcam",
+      "wizard_mode": "run",
+      "instructions": "Open the Webcam folder and double-click \"Setup Webcam\" to install \"SheepStation Webcam\" into System Folder:Extensions, then restart.",
+      "files": [
+        {
+          "name": "Setup Webcam",
+          "artifact": "setup-webcam",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "SheepStation Webcam",
+          "artifact": "webcam-extension",
+          "type": "INIT",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "webcam/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "pointer",
+      "name": "Direct Pointer",
+      "version": 1,
+      "description": "Installs the SheepStation Pointer extension for 60 Hz CursorDeviceMoveTo host-cursor sync.",
+      "folder": "Pointer",
+      "wizard_summary": "Sync Mac OS 9 cursor movement directly to your host pointer at 60 Hz.",
+      "wizard_order": 27,
+      "wizard_default": true,
+      "wizard_entry": "Setup Pointer",
+      "wizard_mode": "run",
+      "instructions": "Open the Pointer folder and double-click \"Setup Pointer\" to install \"SheepStation Pointer\" into System Folder:Extensions, then restart.",
+      "files": [
+        {
+          "name": "Setup Pointer",
+          "artifact": "setup-pointer",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "SheepStation Pointer",
+          "artifact": "pointer-extension",
+          "type": "INIT",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "pointer/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
       "id": "network-check",
       "name": "Network Check",
       "version": 1,
       "description": "Checks Open Transport IP, router, DNS, and SheepSSL bridge reachability, with a shortcut to TCP/IP.",
       "folder": "Network Check",
+      "wizard_summary": "Check the network, router, DNS and SheepSSL. Open the TCP/IP control panel to change settings.",
       "wizard_order": 30,
       "wizard_default": true,
       "wizard_entry": "Network Check",
@@ -240,6 +320,7 @@
       "version": 1,
       "description": "Opens the shared folder (Unix) in the Finder or puts an alias on the Desktop or Apple Menu.",
       "folder": "Shared Folder Helper",
+      "wizard_summary": "Open the shared folder in Finder or put an alias on the Desktop or in the Apple menu.",
       "wizard_order": 40,
       "wizard_default": true,
       "wizard_entry": "Shared Folder Helper",
@@ -267,6 +348,7 @@
       "version": 1,
       "description": "Adds Classic Mac web links, tidies default Desktop aliases reversibly, and installs SheepStation wallpapers.",
       "folder": "Desktop Setup",
+      "wizard_summary": "Add web links, organize desktop aliases or choose a SheepStation background.",
       "wizard_order": 45,
       "wizard_default": false,
       "wizard_entry": "Desktop Setup",
@@ -322,6 +404,7 @@
       "version": 2,
       "description": "Writes a read-only summary of Mac OS, memory, display, network, volumes, and time zone settings on the Desktop.",
       "folder": "Guest System Report",
+      "wizard_summary": "Save a report of memory, display, network, volumes and time zone settings on the Desktop.",
       "wizard_order": 50,
       "wizard_default": false,
       "wizard_entry": "Guest System Report",
@@ -346,13 +429,14 @@
     {
       "id": "system-preset",
       "name": "System Preset",
-      "version": 1,
+      "version": 2,
       "description": "Reversibly turns off unused Mac OS 9 services (Multiple Users, USB Printer Sharing, unused iTunes drivers).",
       "folder": "System Preset",
+      "wizard_summary": "Turn off unused services such as USB Printer Sharing. You can restore the original settings later.",
       "wizard_order": 55,
       "wizard_default": false,
       "wizard_entry": "System Preset",
-      "wizard_mode": "interactive",
+      "wizard_mode": "run",
       "instructions": "Open the System Preset folder and double-click \"System Preset\" to preview, apply, or restore reversible Mac OS 9 extension presets.",
       "files": [
         {
@@ -373,13 +457,14 @@
     {
       "id": "get-classic-software",
       "name": "Get Classic Software",
-      "version": 1,
+      "version": 2,
       "description": "Copy selected classic apps and add-ons from a prepared software folder.",
       "folder": "Get Classic Software",
+      "wizard_summary": "Copy selected applications and add-ons from a software folder you have prepared.",
       "wizard_order": 60,
       "wizard_default": false,
       "wizard_entry": "Get Classic Software",
-      "wizard_mode": "interactive",
+      "wizard_mode": "run",
       "instructions": "Open the Get Classic Software folder and read the instructions for preparing the downloads on your host Mac.",
       "files": [
         {
@@ -403,6 +488,7 @@
       "version": 1,
       "description": "View live SheepStation host status, toggle live settings, and jump straight to Mac Settings (optional install in Control Panels).",
       "folder": "SheepStation Settings",
+      "wizard_summary": "View host status, change live settings or add SheepStation Settings to Control Panels.",
       "wizard_order": 65,
       "wizard_default": false,
       "wizard_entry": "SheepStation Settings",
@@ -418,6 +504,34 @@
         {
           "name": "Read Me",
           "source": "sheepstation-settings/read-me.txt",
+          "line_endings": "cr",
+          "type": "TEXT",
+          "creator": "ttxt"
+        }
+      ]
+    },
+    {
+      "id": "sheepstation-dock",
+      "name": "SheepStation Dock",
+      "version": 1,
+      "description": "Optional dock bar for quick access to Control Panels, Apple Menu items, SheepStation Settings, and Desktop apps.",
+      "folder": "SheepStation Dock",
+      "wizard_summary": "Optional dock bar for Control Panels, Apple Menu items, SheepStation Settings and Desktop apps.",
+      "wizard_order": 70,
+      "wizard_default": false,
+      "wizard_entry": "SheepStation Dock",
+      "wizard_mode": "interactive",
+      "instructions": "Open the SheepStation Dock folder and double-click \"SheepStation Dock\" to launch the dock bar, or click Install... inside it to copy it and optionally enable Startup Items.",
+      "files": [
+        {
+          "name": "SheepStation Dock",
+          "artifact": "sheepstation-dock",
+          "type": "APPL",
+          "creator": "NSGT"
+        },
+        {
+          "name": "Read Me",
+          "source": "sheepstation-dock/read-me.txt",
           "line_endings": "cr",
           "type": "TEXT",
           "creator": "ttxt"

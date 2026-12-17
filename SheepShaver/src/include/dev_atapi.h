@@ -77,8 +77,17 @@
 // Env knobs (default-OFF machine model, wired in Unix/main_unix.cpp):
 //   NS_M18_DEV_ATAPI=1              register dev_atapi on the bus
 //   NS_M18_ATAPI_IMAGE=/path/to.iso back it with this CD image (2048-byte blocks)
+//   NS_ATAPI_PACING=1               opt-in virtual-clock optical read pacing (default OFF, 0 delay)
 #define ATAPI_ENV_GATE   "NS_M18_DEV_ATAPI"
 #define ATAPI_ENV_IMAGE  "NS_M18_ATAPI_IMAGE"
+#define ATAPI_ENV_PACING "NS_ATAPI_PACING"
+
+// Default opt-in optical pacing parameters when NS_ATAPI_PACING=1 (~52x CD + 20 ms seek).
+// Clean-room behavioral inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+// (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+// src/scsi.c L13-24, 424-425, 478-485, GPL-2.0-or-later).
+#define ATAPI_DEFAULT_PACING_NS_PER_BLOCK 256410u
+#define ATAPI_DEFAULT_PACING_SEEK_NS      20000000u
 
 // Taskfile register offsets — IDENTICAL layout to dev_ata.h (regnum x 0x10); several
 // are reinterpreted per the ATA-4/6 PACKET-command register model (ATA-4/6 §9 Table
@@ -155,6 +164,7 @@
 typedef int (*AtapiReadBlockFn)(void *opaque, uint64_t lba, uint8_t *buf2048);
 typedef int (*AtapiWriteBlockFn)(void *opaque, uint64_t lba, const uint8_t *buf);
 typedef void (*AtapiIRQOutputFn)(void *opaque, bool asserted);
+typedef uint64_t (*AtapiClockNowNsFn)(void *opaque);
 
 struct AtapiBackend {
 	void             *opaque;
@@ -264,6 +274,16 @@ struct AtapiDevice {
 	uint8_t  mwdma_selected;          // 0 = none; else 1 + mode from SET FEATURES 0x03
 	uint64_t dma_cmds;
 	uint64_t dma_bytes;
+	// Opt-in virtual-clock ATAPI DMA read pacing (NS_ATAPI_PACING, default OFF).
+	uint8_t           pacing_enabled;
+	uint8_t           pacing_has_last_lba;
+	uint32_t          pacing_ns_per_block;
+	uint32_t          pacing_seek_ns;
+	uint64_t          pacing_last_lba;
+	uint64_t          pacing_ready_ns;
+	uint64_t          pacing_stalls;
+	AtapiClockNowNsFn pacing_clock_fn;
+	void             *pacing_clock_opaque;
 	// (append any future fields HERE, last)
 
 	bool SaveState(DeviceStateWriter &w) const;
@@ -357,5 +377,12 @@ extern void AtapiBuildIdentifyPacketForDevice(const AtapiDevice *d, uint8_t out[
 // the bytes moved; 0 when no DMA data-in phase is active.
 extern uint32_t AtapiDmaRead(AtapiDevice *d, uint8_t *dst, uint32_t len);
 extern bool AtapiHasInFlightDMA(const AtapiDevice *d);
+// Opt-in NS_ATAPI_PACING virtual-clock hooks (default OFF, 0 delay).
+extern void AtapiBindPacingClock(AtapiDevice *d, AtapiClockNowNsFn clock_fn, void *opaque);
+extern void AtapiSetPacing(AtapiDevice *d, bool enabled, uint32_t ns_per_block, uint32_t seek_ns);
+extern void AtapiReloadPacingFromEnv(AtapiDevice *d);
+extern bool AtapiDmaTransferReady(const AtapiDevice *d);
+extern uint64_t AtapiPacingDeadlineNs(const AtapiDevice *d);
+extern bool AtapiServicePacing(AtapiDevice *d);
 
 #endif

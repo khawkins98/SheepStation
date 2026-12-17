@@ -4186,6 +4186,26 @@ def test_exchange_disk_main_enables_foreground_snapshots(monkeypatch):
     assert uidump._foreground_requests.get() is False
 
 
+def test_webview_import_qualification_requires_owned_unique_rpc(monkeypatch):
+    import os
+    from types import SimpleNamespace
+    import run_siliconsheep_exchange_disk as exchange
+
+    opened = []
+    monkeypatch.setattr(exchange.installer, "packaged_console", opened.append)
+    owner = os.getpid()
+    adapter = SimpleNamespace(console_owner_pid=owner)
+    line = "[RPC] C2.0 server listening at /tmp/ss-rpc/slot0.sock\n"
+    for pid, log in [(owner, ""), (owner, line + line), (None, line), (owner+1, line)]:
+        adapter.console_owner_pid = pid
+        with pytest.raises(exchange.siliconsheep.AcceptanceError, match="owned SDL3"):
+            exchange.qualification_console(adapter, log)
+    assert not opened
+    adapter.console_owner_pid = owner
+    exchange.qualification_console(adapter, line)
+    assert opened == [Path("/tmp/ss-rpc/slot0.sock")]
+
+
 def test_exchange_disk_qualify_imported_vm_enables_foreground_snapshots_directly(tmp_path, monkeypatch):
     import run_siliconsheep_exchange_disk as exchmod
     from sse2e import uidump

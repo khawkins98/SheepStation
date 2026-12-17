@@ -295,6 +295,16 @@ texts and package metadata, not legal advice.**
   rebuild the standalone minimal `pdfwrite`-only arm64 tarball with
   `SheepShaver/src/printer/build-ghostscript.sh`, publish it with the companion upstream source
   tarball to a pre-release GitHub Release, and update its URL/SHA-256 in `pdf-converter.json`.
+- **Optional on-demand UnClassic Linux Runtime (`GPL-2.0-or-later`, not bundled):** Kept out of
+  `SheepStation.app` and installed on demand into
+  `~/Library/Application Support/SheepStation/tools/unclassic/` from
+  `SheepStation/src-tauri/unclassic-runtime.json`. Development workspace discovery via
+  `NS_UNCLASSIC_KIT` is compiled out unless the Cargo feature `unclassic-dev` is enabled, enforced
+  by `SheepStation/tools/package-release.py` (which also refuses any `com.apple.security.hypervisor`
+  entitlement on the `.app` bundle). Per-VM `UnClassic.dsk` staging verifies HFS integrity via
+  `guest_tools::check_unclassic_disc` (`SheepShaver/tools/unclassic/check.sh` tests host C++/Go/Rust
+  and Retro68 shared helpers, while `SheepShaver/e2e/run_golden_path.py --stage unclassic` exercises
+  the live WebView UnClassic lane).
 - **Not yet tested on a clean second Mac:** see [RELEASE-CLEAN-MAC-TEST.md](../docs/dev/RELEASE-CLEAN-MAC-TEST.md) ([#2597](https://github.com/khawkins98/NewSheep/issues/2597)).
 - **Engine `binary_build_id` differs** from the checkout binary because rewritten dylib references are
   part of what dyld loads ([#1957](https://github.com/khawkins98/NewSheep/issues/1957)).
@@ -461,9 +471,27 @@ Optical Drive menu and an **Update available:** cue in **Mac Settings → CD/DVD
   (`TEXT`/`ttxt`, hidden from Finder with `hattrib +i`, schema `SHEEPSTATION-WIZARD/1`,
   `DISC_VERSION=<n>`, followed by
   `ITEM|<order>|<default>|<mode>|<id>|<name>|<folder>|<entry>|<applies_when_or_->|<summary>` lines).
-  `Setup Guest Tools` reads `Guest Tools Index` from beside itself at runtime and contains no
-  hardcoded component list, so adding, removing, or reordering wizard steps requires only manifest
-  edits and rebuilding the bundle, not C changes.
+  The index controls membership and order for up to 16 steps. Disc 10 allows 120
+  printable characters per summary in its lower pane. Older discs allow 48.
+  Optional icon mappings in the launcher CMake file generate both the lookup table
+  and the small Finder resources. New tools default to the wizard icon.
+
+**First startup (disc v9 and later).** The unchecked option at installer ejection belongs to a single
+supervisor run. Only its installed-target confirmation may insert the disc. The automatic
+variant has its own `first-start` directory and stamp. The wrapper verifies the template
+and writes a QuickTime CD AutoStart request into the HFS boot block of the derived image.
+The eleven-byte target `Start Setup` is an invisible copy of the wizard. The normal template
+has no AutoStart request. On a same-process restart the supervisor checks the new run ID and
+disc path under the running lock before requesting ejection.
+
+The wizard waits for each restart-capable child to quit. After a successful change the child
+sends an `NSGT/rReq` Apple event to its launcher. The wizard verifies the sender against the
+process it is waiting for and acknowledges the request. The summary combines requests and
+sends Finder a restart event only on an explicit click. Standalone tools retain local instructions.
+For acceptance, check the installed desktop, insertion order, automatic launch, cancellation,
+a non-restart step, **Later**, and a combined Hibernate and Webcam restart. Check Finder’s Special
+menu and QuickTime registration after restart, since an early desktop message alone can precede
+a guest error.
 
 **Multi-artifact Retro68 builds.** `make -C SheepShaver guest-tools-launcher` builds all PowerPC
 CFM targets in [`guest-tools-launcher/CMakeLists.txt`](../SheepShaver/tools/guest-tools-launcher/CMakeLists.txt)
@@ -543,7 +571,8 @@ pnpm build:ui-test                                  # once
 ```
 
 The **surface tour** exercises every screen (empty library, wizard, Mac Library, actions menu,
-Help, all 8 Console settings sections) in the packaged WKWebView and writes screenshots +
+Help, all 16 user Mac Settings sections plus App Settings including UnClassic Linux Runtime) in the
+packaged WKWebView and writes screenshots +
 `INDEX.md`. It never creates or deletes VMs (`--seed-from` works on a clone of a real library),
 asserts every screen before capturing (blank captures fail), and records text facts alongside images
 (Help reachability, **Next** unlock state, damaged-library actions). Use it to review visual diffs

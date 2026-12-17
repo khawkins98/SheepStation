@@ -81,7 +81,8 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | [`dev/SHEEPSSL-BRIDGE-SPIKE.md`](https://github.com/khawkins98/NewSheep/blob/c2c6b8bad426123ff94b6f193ad6ae47a6be905f/docs/dev/SHEEPSSL-BRIDGE-SPIKE.md) | SheepSSL ([#3719](https://github.com/khawkins98/NewSheep/issues/3719)) host-only spike: legacy-TLS server library choice, bridge prototype measurements, slirp integration point, go-with-conditions verdict. |
 | [`dev/PUBLIC-EXPORT.md`](dev/PUBLIC-EXPORT.md) | How the curated public tree is built ([#3646](https://github.com/khawkins98/NewSheep/issues/3646)): exclusion manifest, pinned archive links, checks. |
 | [`dev/PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md) | Inventory of all persisted host-side formats, stamps/versions, sidecar rules, and `#50`/`#74` snapshot restore compatibility. |
-| [`dev/PTOLEMY-BETA6-MACOS9-NOTES.md`](dev/PTOLEMY-BETA6-MACOS9-NOTES.md) | Mac OS 9.2.2 device review notes from Ptolemy `v1.0-beta6` and verification receipts for the Snow ADB and DingusPPC `VX`/`FEX` roundup checks. |
+| [`dev/PTOLEMY-BETA6-MACOS9-NOTES.md`](dev/PTOLEMY-BETA6-MACOS9-NOTES.md) | Mac OS 9.2.2 device review notes from Ptolemy `v1.0-beta6` and `v1.0-gold` (`0f2112f4`), plus verification receipts for the Snow ADB and DingusPPC `VX`/`FEX` roundup checks. |
+| [`dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md) | Cross-emulator `#2524` (`Big System Morsels`) root-cause diagnosis across QEMU `mac99`, SheepStation, and Ptolemy `v1.0-gold`. |
 | [`dev/GOLDEN-PATH-LAST-PASS.json`](dev/GOLDEN-PATH-LAST-PASS.json) | Machine-readable receipt from the last passing golden-path product run. |
 
 ## Deep reference
@@ -109,6 +110,7 @@ Several of these are **binding**. Read them before a change of any size, not aft
 | **Diagnostics** | [`../SheepShaver/docs/DIAGNOSTICS.md`](../SheepShaver/docs/DIAGNOSTICS.md): log formats, env vars (including the developer quick reference), anomaly matrix, RPC guest memory inspection, research observers. |
 | **UI introspection** | [`../SheepShaver/docs/UI-INTROSPECTION.md`](../SheepShaver/docs/UI-INTROSPECTION.md): `RPC_METHOD_UI_SNAPSHOT` and Mac OS 9 UI inspection contracts. |
 | **E2E harness** | [`../SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md): what each gate proves and how to run it. |
+| **L8 external guest corpus** | [TESTING, L8 corpus](TESTING.md#l8-modern-and-preservation-guest-workload-corpus) and [`../SheepShaver/e2e/l8_workloads.py`](../SheepShaver/e2e/l8_workloads.py): external-only modern & preservation guest test targets, compatibility preflight, and fail-closed `UNMEASURED` rules. |
 
 ## Where each kind of fact belongs
 
@@ -134,6 +136,7 @@ If a fact appears in multiple files, one copy will drift. This table gives each 
 | Guest Virtual Memory policy (who decides VM on or off) | [`ARCHITECTURE.md`](ARCHITECTURE.md#system-architecture-coherent-memory-default-and-new-classic-experimental) | convention |
 | Why the Epicycle hypervisor CPU was closed, and when it would be reconsidered | [`planning/EPICYCLE-DECISION.md`](planning/EPICYCLE-DECISION.md) | convention |
 | How performance and efficiency claims are measured (work counts, not host time) | [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md#accepting-performance-work) | convention |
+| UnClassic optional Debian 13 ARM64 Linux apps in Mac OS 9.2.2 windows | [`dev/UNCLASSIC.md`](dev/UNCLASSIC.md) ([wire contract](dev/UNCLASSIC-FE67-V3-CONTRACT.md), [user setup](../SheepStation/README.md#unclassic-debian-13-linux-apps)) | `SheepShaver/tools/unclassic/check.sh`, `check_unclassic_disc` |
 | How to run sub-agents (roles, team makeups, rules, and reusable swarm gate/merge prompt block) | [`dev/HOW-WE-WORK.md`](dev/HOW-WE-WORK.md#working-with-agents) ([swarm gate/merge discipline](dev/HOW-WE-WORK.md#gate-rebase-and-merge-discipline-for-swarms-and-orchestrators)) | convention |
 | Native NVRAM layer: components, lifecycle, switches, measured scope, and which NVRAM doc is current | [`newworld-boot/NVRAM.md`](newworld-boot/NVRAM.md) (byte formats and contracts stay in the `NVRAM-*.md` docs it maps) | convention |
 | Persistent format versions, magics, sidecars, and snapshot restore compatibility | [`dev/PERSISTENT-FORMATS.md`](dev/PERSISTENT-FORMATS.md) | `SheepShaver/tools/check_format_versions.py` (`test-tools-ci`) |

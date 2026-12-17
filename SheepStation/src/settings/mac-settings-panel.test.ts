@@ -33,6 +33,7 @@ const SECTIONS = [
   ["sound", "Sound", "♪", "Hardware"],
   ["display", "Display", "▣", "Hardware"],
   ["pram", "PRAM", "◇", "Hardware"],
+  ["unclassic", "UnClassic", "▣", "Connectivity"],
   ["storage", "Storage & Recovery", "▤", "Support"],
   ["compatibility", "ROM & Compatibility", "◇", "Support"],
   ["advanced", "Advanced", "⚙", "Support"],

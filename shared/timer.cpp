@@ -57,9 +57,22 @@ struct TMDesc {
 	uint32 task;		// Mac address of associated TMTask
 	tm_time_t wakeup;	// Time this task is scheduled for execution
 	TMDesc *next;
+	bool removed;		// Deferred deletion while TimerInterrupt() walks tmDescList
 };
 
 static TMDesc *tmDescList;
+/* Deferred-sweep depth for TimerInterrupt() vs RmvTime() UAF (inspired by
+ * ibraud/SheepRazor, Isaac Braud, df1152d2ad PLAN.md, Tier 2/3 GPL-2.0-or-later).
+ * While TimerInterrupt() (including nested re-entries) walks tmDescList,
+ * free_desc() marks desc->removed instead of unlinking or deleting so active
+ * frames' desc->next pointers stay valid; the outermost TimerInterrupt() frame
+ * sweeps dead descriptors when depth returns to 0.
+ *
+ * Thread safety: timer_func() on the background timer thread (Mach, POSIX, and
+ * BeOS variants) only inspects wakeup_time under wakeup_time_lock / sem and
+ * never traverses tmDescList; all tmDescList reads and mutations happen on the
+ * CPU/main thread. */
+static int timer_interrupt_depth = 0;
 
 // #436: distinguish a Time Manager task that was never armed from one whose
 // host expiry cannot reach the guest interrupt consumer.  This observer is
@@ -132,8 +145,37 @@ static void *timer_func(void *arg);
 #endif
 
 
+static void sweep_dead_descs(void)
+{
+	TMDesc **pp = &tmDescList;
+	while (*pp) {
+		TMDesc *d = *pp;
+		if (d->removed) {
+			*pp = d->next;
+			delete d;
+		} else {
+			pp = &d->next;
+		}
+	}
+}
+
+namespace {
+struct TimerInterruptDepthGuard {
+	TimerInterruptDepthGuard() { ++timer_interrupt_depth; }
+	~TimerInterruptDepthGuard()
+	{
+		if (--timer_interrupt_depth == 0)
+			sweep_dead_descs();
+	}
+};
+}
+
 inline static void free_desc(TMDesc *desc)
 {
+	if (timer_interrupt_depth > 0) {
+		desc->removed = true;
+		return;
+	}
 	if (desc == tmDescList) {
 		tmDescList = desc->next;
 	} else {
@@ -155,7 +197,7 @@ inline static TMDesc *find_desc(uint32 tm)
 {
 	TMDesc *desc = tmDescList;
 	while (desc) {
-		if (desc->task == tm) {
+		if (!desc->removed && desc->task == tm) {
 			return desc;
 		}
 		desc = desc->next;
@@ -372,6 +414,7 @@ void TimerExit(void)
 	}
 #endif
 	tm_trace_dump();
+	TimerReset();
 }
 
 
@@ -404,6 +447,8 @@ int16 InsTime(uint32 tm, uint16 trap)
 	else {
 		TMDesc *desc = new TMDesc;
 		desc->task = tm;
+		desc->wakeup = {};
+		desc->removed = false;
 		desc->next = tmDescList;
 		tmDescList = desc;
 	}
@@ -454,7 +499,7 @@ int16 RmvTime(uint32 tm)
 		// Look for next task to be called and set wakeup_time
 		wakeup_time = wakeup_time_max;
 		for (TMDesc *d = tmDescList; d; d = d->next)
-			if ((ReadMacInt16(d->task + qType) & 0x8000))
+			if (!d->removed && (ReadMacInt16(d->task + qType) & 0x8000))
 				if (timer_cmp_time(d->wakeup, wakeup_time) < 0)
 					wakeup_time = d->wakeup;
 #endif
@@ -573,7 +618,7 @@ int16 PrimeTime(uint32 tm, int32 time)
 	// Look for next task to be called and set wakeup_time
 	wakeup_time = wakeup_time_max;
 	for (TMDesc *d = tmDescList; d; d = d->next)
-		if ((ReadMacInt16(d->task + qType) & 0x8000))
+		if (!d->removed && (ReadMacInt16(d->task + qType) & 0x8000))
 			if (timer_cmp_time(d->wakeup, wakeup_time) < 0)
 				wakeup_time = d->wakeup;
 #ifdef PRECISE_TIMING_BEOS
@@ -747,56 +792,65 @@ void TimerInterrupt(void)
 			fprintf(stderr, "[TM-TRACE] INTERRUPT #%u flags=%08x\n",
 			        n, (uint32)InterruptFlags);
 	}
-	// Look for active TMTasks that have expired
-	tm_time_t now;
-	timer_current_time(now);
-	/* #1953 (NS_DETLOG, default off): how many tasks this consumption finds expired is a
-	 * host-clock comparison (desc->wakeup vs now), and it decides which 68k callbacks run.
-	 * Counted with the SAME predicate and the SAME `now` as the loop below -- no extra clock
-	 * read -- before any callback can re-prime a task.  aux = first expired task.  NOT
-	 * established: that every counted task's callback ran (a tmAddr of 0 runs nothing, and a
-	 * callback may RmvTime a later task first). */
-	if (ns_detlog_armed()) {
-		uint32 expired = 0, first = 0;
-		for (TMDesc *d = tmDescList; d; d = d->next)
-			if ((ReadMacInt16(d->task + qType) & 0x8000) && timer_cmp_time(d->wakeup, now) <= 0) {
-				if (!expired)
-					first = d->task;
-				expired++;
-			}
-		ns_detlog_cpu_here(NS_DETLOG_K_TM_INTERRUPT, expired, first, 1);
-	}
-	TMDesc *desc = tmDescList;
-	while (desc) {
-		TMDesc *next = desc->next;
-		uint32 tm = desc->task;
-		if ((ReadMacInt16(tm + qType) & 0x8000) && timer_cmp_time(desc->wakeup, now) <= 0) {
+	{
+		// Keep removed descriptors linked until the outermost TimerInterrupt()
+		// walk finishes so callbacks calling RmvTime() on any task (including the
+		// next one) cannot invalidate desc->next, and skip removed entries so
+		// RmvTime() + InsTime() address reuse never aliases a dead descriptor.
+		TimerInterruptDepthGuard depth_guard;
 
-			// Found one, mark as inactive and remove it from the Time Manager queue
-			WriteMacInt16(tm + qType, ReadMacInt16(tm + qType) & 0x7fff);
-			dequeue_tm(tm);
+		// Look for active TMTasks that have expired
+		tm_time_t now;
+		timer_current_time(now);
+		/* #1953 (NS_DETLOG, default off): how many tasks this consumption finds expired is a
+		 * host-clock comparison (desc->wakeup vs now), and it decides which 68k callbacks run.
+		 * Counted with the SAME predicate and the SAME `now` as the loop below -- no extra clock
+		 * read -- before any callback can re-prime a task.  aux = first expired task.  NOT
+		 * established: that every counted task's callback ran (a tmAddr of 0 runs nothing, and a
+		 * callback may RmvTime a later task first). */
+		if (ns_detlog_armed()) {
+			uint32 expired = 0, first = 0;
+			for (TMDesc *d = tmDescList; d; d = d->next)
+				if (!d->removed && (ReadMacInt16(d->task + qType) & 0x8000) && timer_cmp_time(d->wakeup, now) <= 0) {
+					if (!expired)
+						first = d->task;
+					expired++;
+				}
+			ns_detlog_cpu_here(NS_DETLOG_K_TM_INTERRUPT, expired, first, 1);
+		}
+		TMDesc *desc = tmDescList;
+		while (desc) {
+			if (!desc->removed) {
+				uint32 tm = desc->task;
+				if ((ReadMacInt16(tm + qType) & 0x8000) && timer_cmp_time(desc->wakeup, now) <= 0) {
 
-			// Call timer function
-			uint32 addr = ReadMacInt32(tm + tmAddr);
-			if (addr) {
-				if (tm_trace_enabled) {
-					uint32 n = tm_trace_increment(&tm_trace_callback);
-					if (n <= 32) {
-						fprintf(stderr, "[TM-TRACE] CALLBACK #%u task=%08x "
-						        "callback=%08x qtype=%04x\n", n, tm, addr,
-						        ReadMacInt16(tm + qType));
-						fflush(stderr);
+					// Found one, mark as inactive and remove it from the Time Manager queue
+					WriteMacInt16(tm + qType, ReadMacInt16(tm + qType) & 0x7fff);
+					dequeue_tm(tm);
+
+					// Call timer function
+					uint32 addr = ReadMacInt32(tm + tmAddr);
+					if (addr) {
+						if (tm_trace_enabled) {
+							uint32 n = tm_trace_increment(&tm_trace_callback);
+							if (n <= 32) {
+								fprintf(stderr, "[TM-TRACE] CALLBACK #%u task=%08x "
+								        "callback=%08x qtype=%04x\n", n, tm, addr,
+								        ReadMacInt16(tm + qType));
+								fflush(stderr);
+							}
+						}
+						D(bug("Calling TimeTask %08lx, addr %08lx\n", tm, addr));
+						M68kRegisters r = {};
+						r.a[0] = addr;
+						r.a[1] = tm;
+						Execute68k(r.a[0], &r);
+						D(bug(" returned from TimeTask\n"));
 					}
 				}
-				D(bug("Calling TimeTask %08lx, addr %08lx\n", tm, addr));
-				M68kRegisters r = {};
-				r.a[0] = addr;
-				r.a[1] = tm;
-				Execute68k(r.a[0], &r);
-				D(bug(" returned from TimeTask\n"));
 			}
+			desc = desc->next;
 		}
-		desc = next;
 	}
 
 #if PRECISE_TIMING
@@ -814,7 +868,7 @@ void TimerInterrupt(void)
 #endif
 	wakeup_time = wakeup_time_max;
 	for (TMDesc *d = tmDescList; d; d = d->next)
-		if ((ReadMacInt16(d->task + qType) & 0x8000))
+		if (!d->removed && (ReadMacInt16(d->task + qType) & 0x8000))
 			if (timer_cmp_time(d->wakeup, wakeup_time) < 0)
 				wakeup_time = d->wakeup;
 #if PRECISE_TIMING_BEOS

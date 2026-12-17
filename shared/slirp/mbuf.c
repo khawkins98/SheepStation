@@ -15,6 +15,8 @@
  * the flags
  */
 
+#include <limits.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <slirp.h>
 
@@ -129,10 +131,42 @@ m_cat(m, n)
 	register struct mbuf *m, *n;
 {
 	/*
+	 * Clean-room allocation sizing (CVE-2020-1983 / libslirp BSD-3-Clause
+	 * semantics; alollini/ShapeShiftShaver fa0870f0 Tier 1/2 clean-room
+	 * lead): growing by a fixed MINCSIZE overflows the heap buffer when
+	 * n->m_len > M_FREEROOM(m) + MINCSIZE. Size to max(used + n->m_len,
+	 * m->m_size + MINCSIZE) with overflow guards and re-check M_FREEROOM
+	 * after m_inc so OOM never writes out of bounds.
+	 */
+	if (n->m_len <= 0) {
+		m_free(n);
+		return;
+	}
+
+	/*
 	 * If there's no room, realloc
 	 */
-	if (M_FREEROOM(m) < n->m_len)
-		m_inc(m,m->m_size+MINCSIZE);
+	if (M_FREEROOM(m) < n->m_len) {
+		const char *base = (m->m_flags & M_EXT) ? m->m_ext : m->m_dat;
+		ptrdiff_t headroom = m->m_data - base;
+		int used, needed, grown, target;
+
+		if (headroom < 0 || m->m_len < 0 ||
+		    headroom > INT_MAX - m->m_len ||
+		    (int)headroom + m->m_len > INT_MAX - n->m_len) {
+			m_free(n);
+			return;
+		}
+		used = (int)headroom + m->m_len;
+		needed = used + n->m_len;
+		grown = (m->m_size <= INT_MAX - MINCSIZE) ? (m->m_size + MINCSIZE) : INT_MAX;
+		target = (needed > grown) ? needed : grown;
+		m_inc(m, target);
+		if (M_FREEROOM(m) < n->m_len) {
+			m_free(n);
+			return;
+		}
+	}
 	
 	memcpy(m->m_data+m->m_len, n->m_data, n->m_len);
 	m->m_len += n->m_len;
@@ -149,23 +183,28 @@ m_inc(m, size)
 {
        int datasize;
 
-	/* some compiles throw up on gotos.  This one we can fake. */
-        if(m->m_size>size) return;
+	/*
+	 * Clean-room guard (CVE-2020-1983 / libslirp BSD-3-Clause semantics;
+	 * alollini/ShapeShiftShaver fa0870f0 Tier 1/2 clean-room lead): treat
+	 * equal size as a no-op (>=, not >) and preserve m->m_ext/m->m_data/
+	 * m->m_size unchanged if malloc/realloc returns NULL.
+	 */
+        if(size<=0 || m->m_size>=size) return;
 
         if (m->m_flags & M_EXT) {
-         datasize = m->m_data - m->m_ext;
-	  m->m_ext = (char *)realloc(m->m_ext,size);
-/*		if (m->m_ext == NULL)
- *			return (struct mbuf *)NULL;
- */		
+         char *new_ext;
+         datasize = (int)(m->m_data - m->m_ext);
+	  new_ext = (char *)realloc(m->m_ext,size);
+         if (new_ext == NULL)
+                 return;
+         m->m_ext = new_ext;
          m->m_data = m->m_ext + datasize;
         } else {
 	  char *dat;
-	  datasize = m->m_data - m->m_dat;
+	  datasize = (int)(m->m_data - m->m_dat);
 	  dat = (char *)malloc(size);
-/*		if (dat == NULL)
- *			return (struct mbuf *)NULL;
- */
+         if (dat == NULL)
+                 return;
 	  memcpy(dat, m->m_dat, m->m_size);
 	  
 	  m->m_ext = dat;

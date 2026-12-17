@@ -20,6 +20,8 @@ export interface Sdl3WindowFrame {
   height: number;
   position_valid: boolean;
   fullscreen: boolean;
+  display_width?: number | null;
+  display_height?: number | null;
 }
 
 export interface DisplayResizeSnapshot {
@@ -306,6 +308,7 @@ export interface HostMenuCheckResult {
  */
 export function runHostMenuCheck(options: {
   processName?: string;
+  processId?: number;
   checkToolbar?: boolean;
   jsonOut?: string;
   scriptPath?: string;
@@ -313,6 +316,7 @@ export function runHostMenuCheck(options: {
   const script = options.scriptPath ?? path.resolve(process.cwd(), "test", "host-menu-check.sh");
   const args: string[] = [];
   if (options.processName) args.push("--process", options.processName);
+  if (options.processId !== undefined) args.push("--pid", String(options.processId));
   if (options.checkToolbar) args.push("--check-toolbar");
   if (options.jsonOut) args.push("--json", options.jsonOut);
   const result = spawnSync(script, args, { encoding: "utf8", timeout: 20_000 });

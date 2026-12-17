@@ -16,7 +16,13 @@ import { settingsEditorGroup, settingsHelpButton } from "./context-help.ts";
 import { escapeAttr, escapeHtml } from "../shared/escape.ts";
 import { refusalText } from "../shared/refusals.ts";
 import { formatGiB } from "../shared/format.ts";
-import type { DiskBackup, GuestVmRuntimeStatus, MachineTypeStatus, VmProfile } from "../shared/ipc-types.ts";
+import type {
+  DiskBackup,
+  GuestVmRuntimeStatus,
+  HostMediaDevicesSnapshot,
+  MachineTypeStatus,
+  VmProfile,
+} from "../shared/ipc-types.ts";
 import { hasPersistentNewWorldDisk, newWorldInstallPhase } from "../shared/vm-state.ts";
 import {
   followWindowSizeOn,
@@ -27,10 +33,12 @@ import {
 import { getPref, getPrefs } from "./prefs-cache.ts";
 import { releaseChord } from "../shared/release-chord.ts";
 import { guestVmChoice } from "./guest-vm-choice.ts";
+import { renderCpuSpeedControls } from "./cpu-speed.ts";
 import { renderCpuClockControls } from "./cpu-clock.ts";
 import { renderDiskTransferModeControls } from "./disk-transfer-mode.ts";
 import { renderSystemArchitectureGroup } from "./system-architecture.ts";
 import {
+  guestToolsInstallSummary,
   guestToolsNotes,
   guestToolsReadiness,
   guestToolsUpdateCue,
@@ -42,9 +50,11 @@ import {
   volumesNeedRestartNote,
   type WritableVolumesStatus,
 } from "../shared/writable-volumes.ts";
+import type { UnclassicView } from "./unclassic.ts";
 
 /** Library state the sections need to read, passed in rather than imported. */
 export interface SettingsRenderContext {
+  diskService?: import("./guest-services.ts").DiskService | null;
   /** Focused hardware pages share existing actions and runtime locks; the legacy
    * combined renderer remains available to older callers and its contract tests. */
   storageScope?: "system" | "work" | "recovery";
@@ -92,6 +102,8 @@ export interface SettingsRenderContext {
   printerEngine?: boolean | null;
   /** Whether Ghostscript (`gs`) is available on this host for PDF conversion. */
   ghostscriptAvailable?: boolean | null;
+  /** Host microphone/camera permissions & devices (read-only AVFoundation query). */
+  hostMediaDevices?: HostMediaDevicesSnapshot | null;
   /** Where Ghostscript was found: `"system"`, `"managed"`, or `"none"`. */
   ghostscriptSource?: string | null;
   /** Whether SheepStation's managed Ghostscript converter is installed on disk. */
@@ -110,6 +122,12 @@ export interface SettingsRenderContext {
   guestTools?: GuestToolsStatus | null;
   /** Resolved Machine type state (`configured`, `effectiveNextStart`, `runningAs`). */
   machineType?: MachineTypeStatus | null;
+  /** Whether the managed UnClassic Linux Runtime is installed and valid on this host. */
+  unclassicRuntimeAvailable?: boolean | null;
+  /** Whether the UnClassic volume currently holds ATA device 1 during this run. */
+  unclassicDiskAttached?: boolean;
+  /** Full UnClassic runtime status/install/remove view for direct control inside UnClassic settings. */
+  unclassicView?: UnclassicView | null;
 }
 
 /** The stored SheepSSL choice (#3757). No key is Automatic; the backend writes only `on`/`off`.
@@ -155,6 +173,7 @@ export function printerEnabled(saved: string | null | undefined): boolean {
 export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status: GuestToolsStatus | null | undefined): string {
   const readiness = guestToolsReadiness(vm, isRunning, status);
   const updateCue = guestToolsUpdateCue(status);
+  const installSummary = guestToolsInstallSummary(status);
   const notes = guestToolsNotes(status).map((note) => `<p class="ss-text-muted" data-guest-tools-component>
       <strong>${escapeHtml(note.component)}:</strong> ${escapeHtml(note.text)}${note.guideUrl
         ? ` Or, inside the Mac, open <code>${escapeHtml(note.guideUrl)}</code> in its web browser.`
@@ -164,6 +183,7 @@ export function renderGuestToolsGroup(vm: VmProfile, isRunning: boolean, status:
       <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
         <button class="btn btn-secondary btn-sm" data-action="insert-guest-tools" data-id="${escapeAttr(vm.id)}" ${readiness.enabled ? "" : 'disabled aria-describedby="guest-tools-reason"'}>Insert Guest Tools</button>
       </div>
+      ${installSummary ? `<p class="ss-text-muted" id="guest-tools-install-status" data-guest-tools-install-status="${escapeAttr(installSummary.kind)}"><strong>Guest status:</strong> ${escapeHtml(installSummary.text)}</p>` : ""}
       ${updateCue ? `<p class="ss-text-muted" id="guest-tools-update" data-guest-tools-update><strong>Update available:</strong> ${escapeHtml(updateCue)}</p>` : ""}
       ${readiness.reason ? `<p class="ss-text-muted" id="guest-tools-reason"><strong>${escapeHtml(readiness.reason)}</strong></p>` : ""}
       <p class="ss-text-muted">Guest Tools is a SheepStation disc of extras for Mac OS. It goes in while this Mac is running and appears on its desktop. Double-click "Setup Guest Tools" on the disc for guided setup, or open any tool’s folder and its Read Me directly.</p>
@@ -772,6 +792,14 @@ export function renderSettingsSectionContent(
           <option value="true" ${getPref("scale_integer") === "true" ? "selected" : ""}>On — whole-pixel multiples</option>
         </select>
         <p class="ss-text-muted">Whole-pixel scaling may leave unused space around the Mac display.</p>
+      </div>
+      <div class="form-group">
+        <label for="setting-seamless">Start in Seamless Mode</label>
+        <select class="input" id="setting-seamless" ${isRunning ? "disabled" : ""}>
+          <option value="false" ${getPref("seamless") !== "true" && !vm.seamless ? "selected" : ""}>Off — show full Mac desktop window</option>
+          <option value="true" ${getPref("seamless") === "true" || vm.seamless ? "selected" : ""}>On — show Classic windows without a window frame</option>
+        </select>
+        <p class="ss-text-muted">Displays Classic Mac windows directly on your Mac desktop. You can also toggle Seamless Mode while this Mac is running.</p>
       </div>`;
       return `<p class="settings-editor-purpose">Choose how this Mac displays and scales its desktop.</p>
         ${isRunning ? '<p class="configuration-lock-note" id="display-lock-note">Refresh rate applies live. Shut down this Mac to change the other display settings.</p>' : ""}
@@ -874,27 +902,37 @@ export function renderSettingsSectionContent(
               <div class="settings-editor-help-row"><span>Disk image compatibility</span>${settingsHelpButton("removable-disk")}</div>
             </div>` : ""}
           `;
+          const unclassicHoldsSlot = Boolean(isRunning && context.unclassicDiskAttached);
+          const opticalBlocked = Boolean(vm.exchange_disk) || unclassicHoldsSlot;
+          const opticalLabel = vm.runtime_optical_media
+            ? context.discLabelFor(vm.runtime_optical_media)
+            : unclassicHoldsSlot
+              ? "In use by UnClassic volume"
+              : "No disc";
           const opticalPage = `
             ${nativeStorage && installPhase === "installed" ? `<div class="form-group">
               <span class="form-label">Optical Drive</span>
               <div class="file-input">
-                <span class="file-path">${escapeHtml(vm.runtime_optical_media ? context.discLabelFor(vm.runtime_optical_media) : "No disc")}</span>
+                <span class="file-path">${escapeHtml(opticalLabel)}</span>
                 <span class="managed-badge">Read-only</span>
               </div>
               <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
-                <button class="btn btn-secondary btn-sm" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Insert Disc…</button>
+                <button class="btn btn-secondary btn-sm" data-action="insert-runtime-optical" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Insert Disc…</button>
                 <button class="btn btn-secondary btn-sm" data-action="eject-runtime-optical" data-id="${escapeAttr(vm.id)}" ${vm.runtime_optical_media ? "" : "disabled"}>Eject Disc</button>
               </div>
               ${vm.exchange_disk
                 ? `<p class="ss-text-muted">${escapeHtml(refusalText("opticalExchangeDiskHolds").consequence)}</p>
                    <p class="ss-text-muted configuration-mechanism">${escapeHtml(refusalText("opticalExchangeDiskHolds").mechanism)}</p>`
-                : '<p class="ss-text-muted">Disc images are mounted read-only. While the Mac is running, eject the disc inside Mac OS first, then choose Eject Disc here to forget it for the next start.</p>'}
+                : unclassicHoldsSlot
+                  ? `<p class="ss-text-muted" role="status" data-unclassic-slot-notice>${escapeHtml(refusalText("opticalUnclassicDiskHolds").consequence)}</p>
+                     <p class="ss-text-muted configuration-mechanism">${escapeHtml(refusalText("opticalUnclassicDiskHolds").mechanism)}</p>`
+                  : '<p class="ss-text-muted">Disc images are mounted read-only. While the Mac is running, eject the disc inside Mac OS first, then choose Eject Disc here to forget it for the next start.</p>'}
             </div>
             ${renderGuestToolsGroup(vm, isRunning, context.guestTools)}
             <div class="form-group" id="software-library-group">
               <span class="form-label">Software Library</span>
               <div class="settings-actions" style="display: flex; gap: 8px; margin-top: 8px;">
-                <button class="btn btn-secondary btn-sm" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${vm.exchange_disk ? "disabled" : ""}>Software Library…</button>
+                <button class="btn btn-secondary btn-sm" data-action="show-catalog" data-id="${escapeAttr(vm.id)}" ${opticalBlocked ? "disabled" : ""}>Software Library…</button>
               </div>
               <p class="ss-text-muted">Browse classic Mac apps, Appearance themes, system add-ons, and games on your host Mac and insert them as a ready-to-use disc.</p>
             </div>` : ""}
@@ -1116,16 +1154,47 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">The modifier key(s) used with F5 (release mouse), Return (fullscreen), and Esc (force quit). Opt+Cmd is a good Mac-native choice.</p>
       </div>
-      <div class="form-group">
-        <label for="setting-keycodes">Use Raw Keycodes</label>
-        <select class="input" id="setting-keycodes">
-          <option value="false" ${getPref("keycodes") !== "true" ? "selected" : ""}>No (use keysyms)</option>
-          <option value="true" ${getPref("keycodes") === "true" ? "selected" : ""}>Yes (use keycodes)</option>
-        </select>
-      </div>
+      ${/* "Use Raw Keycodes" (setting-keycodes) is intentionally hidden on SDL3 macOS:
+           SDL3 reports USB HID scancodes while shared/SDL/keycodes holds legacy
+           X11/Quartz/SDL2 Cocoa codes and is unbundled, so enabling it triggers a
+           missing-file warning or scrambles keys. Backend prefs ("keycodes" /
+           "keycodefile") remain preserved for existing config compatibility.
+           Original fix verified against SDL3 SDL_scancode.h / SDL_keycode.h and
+           kanjitalk755/macemu 78c5a920df (absent upstream too). */""}
       </fieldset>
     `,
-    sound: `
+    sound: (() => {
+      const micEnabled = getPref("soundin") === "true" || Boolean(vm.microphone_enabled);
+      const micDevice = getPref("soundindevice") || vm.microphone_device || "";
+      const camEnabled = getPref("camera") === "true" || Boolean(vm.camera_enabled);
+      const camDevice = getPref("cameradevice") || vm.camera_device || "";
+      const media = context.hostMediaDevices ?? null;
+      const micPerm = media?.mic_permission ?? "unknown";
+      const camPerm = media?.camera_permission ?? "unknown";
+      const formatPerm = (p: string): string =>
+        p === "authorized" ? "Allowed in System Settings"
+          : p === "denied" ? "Denied in System Settings"
+          : p === "restricted" ? "Restricted"
+          : p === "not_determined" ? "Permission not requested yet"
+          : p === "unsupported" ? "Unavailable on this host"
+          : "Checking permission…";
+      const micOptions = (media?.microphones ?? []).map((d) =>
+        `<option value="${escapeAttr(d.name)}" ${micDevice === d.name ? "selected" : ""}>${escapeHtml(d.name)}${d.is_default ? " (Default)" : ""}</option>`
+      );
+      if (micDevice && !(media?.microphones ?? []).some((d) => d.name === micDevice)) {
+        micOptions.push(`<option value="${escapeAttr(micDevice)}" selected>${escapeHtml(micDevice)} (Disconnected)</option>`);
+      }
+      const camOptions = (media?.cameras ?? []).map((d) =>
+        `<option value="${escapeAttr(d.name)}" ${camDevice === d.name ? "selected" : ""}>${escapeHtml(d.name)}${d.is_default ? " (Default)" : ""}</option>`
+      );
+      if (
+        camDevice &&
+        camDevice !== "__test_pattern__" &&
+        !(media?.cameras ?? []).some((d) => d.name === camDevice)
+      ) {
+        camOptions.push(`<option value="${escapeAttr(camDevice)}" selected>${escapeHtml(camDevice)} (Disconnected)</option>`);
+      }
+      return `
       <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="sound-lock-note"' : ""}>
       ${isRunning ? '<p class="configuration-lock-note" id="sound-lock-note">Shut down this Mac to change its sound configuration.</p>' : ""}
       <div class="form-group">
@@ -1136,6 +1205,39 @@ export function renderSettingsSectionContent(
         </select>
         <p class="ss-text-muted">Classic Mac OS system sounds, and audio from anything you run.
            Takes effect on the next start.</p>
+      </div>
+      <div class="form-group">
+        <label for="setting-soundin">Microphone Input</label>
+        <select class="input" id="setting-soundin">
+          <option value="false" ${!micEnabled ? "selected" : ""}>Disabled</option>
+          <option value="true" ${micEnabled ? "selected" : ""}>Enabled (.AppleSoundInput)</option>
+        </select>
+        <p class="ss-text-muted">Exposes your host microphone to Classic Mac OS Sound Input Manager and apps like SimpleSound. Permission: <strong>${escapeHtml(formatPerm(micPerm))}</strong>.
+          ${micPerm !== "authorized" && micPerm !== "unsupported" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="request-mic-permission" data-id="${escapeAttr(vm.id)}">Allow Microphone Access…</button>` : ""}</p>
+      </div>
+      <div class="form-group">
+        <label for="setting-soundindevice">Microphone Device</label>
+        <select class="input" id="setting-soundindevice">
+          <option value="" ${!micDevice ? "selected" : ""}>System Default Microphone</option>
+          ${micOptions.join("")}
+        </select>
+      </div>
+      <div class="form-group">
+        <label for="setting-camera_enabled">Camera Input</label>
+        <select class="input" id="setting-camera_enabled">
+          <option value="false" ${!camEnabled ? "selected" : ""}>Disabled</option>
+          <option value="true" ${camEnabled ? "selected" : ""}>Enabled (QuickTime Camera)</option>
+        </select>
+        <p class="ss-text-muted">Exposes a host camera or Test Pattern to Classic Mac OS QuickTime camera apps after installing Setup Webcam from the Guest Tools disc. Permission: <strong>${escapeHtml(formatPerm(camPerm))}</strong>.
+          ${camPerm !== "authorized" && camPerm !== "unsupported" ? `<button type="button" class="btn btn-secondary btn-sm" data-action="request-camera-permission" data-id="${escapeAttr(vm.id)}">Allow Camera Access…</button>` : ""}</p>
+      </div>
+      <div class="form-group">
+        <label for="setting-camera_device">Camera Device</label>
+        <select class="input" id="setting-camera_device">
+          <option value="" ${!camDevice ? "selected" : ""}>System Default Camera</option>
+          <option value="__test_pattern__" ${camDevice === "__test_pattern__" ? "selected" : ""}>Test Pattern (Color Bars)</option>
+          ${camOptions.join("")}
+        </select>
       </div>
       <div class="form-group">
         <span class="form-label">Startup Chime</span>
@@ -1149,7 +1251,8 @@ export function renderSettingsSectionContent(
         <p class="ss-text-muted">Explore an <button class="btn-link" data-action="browse-startup-chimes">independent sound archive</button>, <button class="btn-link" data-action="watch-startup-chime-history">hear how Mac startup sounds changed over time</button>, or <button class="btn-link" data-action="read-startup-chime-history">read the original sound designer's account</button>. Only use recordings you have the right to use; SheepStation neither supplies nor licenses archive files.</p>
       </div>
       </fieldset>
-    `,
+    `;
+    })(),
     advanced: `
       <p class="settings-editor-purpose">Startup and compatibility controls for this Mac.</p>
       ${isRunning ? '<p class="configuration-lock-note" id="advanced-lock-note">Shut down this Mac to change its emulator configuration.</p>' : ""}
@@ -1178,6 +1281,7 @@ export function renderSettingsSectionContent(
       ${/* #2871: one choice of how Mac OS runs; manifest-owned, see settings/system-architecture.ts. */""}
       ${isNewWorld ? settingsEditorGroup("System architecture", renderSystemArchitectureGroup(vm, isRunning), "system-architecture") : ""}
       ${settingsEditorGroup("Processor", `
+        ${renderCpuSpeedControls(getPref("cpuspeed"))}
         <fieldset class="configuration-lock-group" ${isRunning ? 'disabled aria-describedby="advanced-lock-note"' : ""}>
           ${renderCpuClockControls(getPref("cpuclock"), isRunning)}
         </fieldset>`, "advanced-cpu-clock")}

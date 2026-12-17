@@ -7,9 +7,10 @@ CXXFLAGS = -std=c++11 -Wall -g
 CPPFLAGS = -I../include -I../../../shared/include -DMACHINE_PROFILE_STANDALONE_TEST \
            -include cstdint -include cstring -include cstdlib -include cstdio -include cassert
 
-TESTS = test_nvram_native_wire test_nvram_bank_checkpoint test_ofci_nvram_legacy test_ofci_nvram_strict test_machine_profile test_newworld_machine test_s4_cgrp_gate test_disk_mount_state test_mmio_bus test_mmio_aperture test_dev_scc8530 test_dev_via6522 test_a64_mmio_decode test_mmio_machfault test_virt_clock test_event_sched test_nk_supervisor_yield test_exc_core test_exc_chain test_exc_inject test_host_ext_input test_dev_cuda test_adb_stub test_dev_openpic test_dev_display test_ati_pm4_host_renderer test_ati_pm4_metal test_dev_ati_rage128_probe test_ati_scanout test_dev_ata test_dev_atapi test_dev_dbdma test_dev_ata_dbdma_bridge test_dev_atapi_dma test_dev_ata_disk_dma test_dev_usb_ohci test_usb_mass_storage test_dev_gmac test_dev_pci_config test_disk_partmap test_guest_address test_nk_dr_boundary_state test_guest_data_mmu test_guest_instruction_mmu test_guest_data_mmu_live test_guest_instruction_mmu_live test_guest_instruction_jit_live test_guest_dsi_live test_guest_isi_live test_paged_mmu test_guest_tlb test_guest_xlate_adapter test_openfirmware_ci test_trampoline_loader test_trampoline_ofci_shim test_trampoline_launch test_trampoline_ofci_wiring test_shm_arena_spike test_arena_alias test_emu_lowmem_alias test_vm_shadow_map_spike test_vm_data_realm test_vm_instruction_realm test_shm_arena_multientry test_nk_mmu_trace test_dolphin_bat_arena test_nk_checkpoint test_paged_mmu_live test_ns_interp_window test_ns_rage128ps_producer_trace test_ns_trace_buffer test_ns_bootstate test_motion_accum test_edge_release test_edge_release_over_adb test_overcap_policy test_usb_hid_mouse test_mouse_button_queue test_display_modes test_adb_modifier_keycodes test_adb_hle_key_ring test_host_page_prot test_nqd_geometry test_host_force_quit
+TESTS = test_nvram_native_wire test_nvram_bank_checkpoint test_ofci_nvram_legacy test_ofci_nvram_strict test_machine_profile test_newworld_machine test_s4_cgrp_gate test_disk_mount_state test_mmio_bus test_mmio_aperture test_dev_scc8530 test_dev_via6522 test_a64_mmio_decode test_mmio_machfault test_virt_clock test_event_sched test_nk_supervisor_yield test_exc_core test_exc_chain test_exc_inject test_host_ext_input test_dev_cuda test_adb_stub test_dev_openpic test_dev_display test_ati_pm4_host_renderer test_ati_pm4_metal test_dev_ati_rage128_probe test_ati_scanout test_dev_ata test_dev_atapi test_dev_dbdma test_dev_ata_dbdma_bridge test_dev_atapi_dma test_dev_ata_disk_dma test_dev_usb_ohci test_usb_mass_storage test_usb_hid_gamepad test_dev_gmac test_dev_pci_config test_disk_partmap test_guest_address test_nk_dr_boundary_state test_guest_data_mmu test_guest_instruction_mmu test_guest_data_mmu_live test_guest_instruction_mmu_live test_guest_instruction_jit_live test_guest_dsi_live test_guest_isi_live test_paged_mmu test_guest_tlb test_guest_xlate_adapter test_openfirmware_ci test_trampoline_loader test_trampoline_ofci_shim test_trampoline_launch test_trampoline_ofci_wiring test_shm_arena_spike test_arena_alias test_emu_lowmem_alias test_vm_shadow_map_spike test_vm_data_realm test_vm_instruction_realm test_shm_arena_multientry test_nk_mmu_trace test_dolphin_bat_arena test_nk_checkpoint test_paged_mmu_live test_ns_interp_window test_ns_rage128ps_producer_trace test_ns_trace_buffer test_ns_bootstate test_motion_accum test_edge_release test_edge_release_over_adb test_overcap_policy test_usb_hid_mouse test_mouse_button_queue test_display_modes test_adb_modifier_keycodes test_adb_hle_key_ring test_host_page_prot test_nqd_geometry test_host_force_quit
 
 TESTS += test_native_pointer_trace
+TESTS += test_usb_pointer_convergence
 
 TESTS += test_natmem_logical_alias test_ppc_memory_realm test_c5_ptch_handle_extent
 TESTS += test_disk_prime_boundary test_disk_prime_transaction
@@ -105,6 +106,10 @@ TESTS += test_host_battery test_dev_pmu
 TESTS += test_vm_snapshot test_ram_cow_alias
 TESTS += test_newworld_device_save_restore
 TESTS += test_cpu_mmu_snapshot
+TESTS += test_seamless_regions
+TESTS += test_sdl3_gamma_lut
+TESTS += test_dev_awacs
+TESTS += test_cpu_pace test_classic_watch
 TESTS_PORTABLE = $(filter-out $(TESTS_MACOS) $(TESTS_NEEDS_CONFIG) $(TESTS_NEEDS_ASSET),$(TESTS))
 
 test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-match check-display-bridge-geometry check-sdl3-clut-bounds check-sdl3-pixmap-bounds check-serial-open-alloc check-serial-unix-open check-host-hardening check-string-fastpath check-machine-py-timeouts
@@ -174,6 +179,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	    grep -E 'timing_phase_calls=[1-9][0-9]* .*timing_batch_calls=[1-9][0-9]* .*batch_compat=3/2/0/0/0/1/0/0/0'
 	./test_ati_pm4_fog
 	./test_display_modes
+	./test_sdl3_gamma_lut
 	./test_dev_ati_rage128_probe
 	./test_ati_scanout
 	./test_dev_ata
@@ -182,6 +188,7 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_ns_loader_read_observer
 	./test_dev_atapi
 	./test_dev_dbdma
+	./test_dev_awacs
 	./test_dev_ata_dbdma_bridge
 	./test_dev_atapi_dma
 	./test_dev_ata_disk_dma
@@ -244,11 +251,14 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_edge_release_over_adb
 	./test_overcap_policy
 	./test_usb_hid_mouse
+	./test_usb_hid_gamepad
 	./test_mouse_button_queue
+	./test_usb_pointer_convergence
 	./test_adb_modifier_keycodes
 	./test_adb_hle_key_ring
 	./test_host_page_prot
 	./test_nqd_geometry
+	./test_seamless_regions
 	./test_ns_time_mode
 	./test_ns_cpu_model
 	./test_ns_architecture
@@ -282,6 +292,8 @@ test: $(TESTS) check-rsrc-search check-rsrc-patch-bounds check-named-resource-ma
 	./test_ram_cow_alias
 	./test_newworld_device_save_restore
 	./test_cpu_mmu_snapshot
+	./test_cpu_pace
+	./test_classic_watch
 
 # CI gate (ubuntu-latest, no macOS APIs / GUI / assets): build + run the portable
 # subset, failing on any non-zero exit. Keeps the machine unit suite from silently
@@ -439,10 +451,16 @@ test_host_page_prot: test_host_page_prot.cpp ../include/host_page_prot.h
 test_mouse_button_queue: test_mouse_button_queue.cpp ../../../shared/include/adb_button_queue.h ../../../shared/include/mouse_button_queue.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_mouse_button_queue.cpp
 
+test_usb_pointer_convergence: test_usb_pointer_convergence.cpp ../../../shared/include/usb_pointer_convergence.h ../../../shared/include/usb_hid_mouse.h ../../../shared/include/mouse_button_queue.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_usb_pointer_convergence.cpp
+
 # Pure row planner used by gfxaccel.cpp: signed relative coordinates, address
 # bounds, positive/negative traversal, and same-surface overlap. #890.
 test_nqd_geometry: test_nqd_geometry.cpp ../include/nqd_geometry.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_nqd_geometry.cpp
+
+test_seamless_regions: test_seamless_regions.cpp ../seamless_regions.cpp ../include/seamless_regions.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -DSEAMLESS_NO_GUEST -Wall -Wextra -Werror -o $@ test_seamless_regions.cpp ../seamless_regions.cpp
 
 test_ns_time_mode: test_ns_time_mode.cpp ../include/ns_time_mode.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_ns_time_mode.cpp
@@ -499,7 +517,7 @@ test_host_subpage_alias: test_host_subpage_alias.cpp ../include/host_subpage_ali
 
 test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
                        dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp \
-                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
 	                   dev_usb_ohci.cpp \
 	                   usb_mass_storage.cpp \
 	                   dev_display.cpp \
@@ -508,7 +526,7 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_newworld_machine.cpp \
 	    newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp \
 	    dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
 	    dev_usb_ohci.cpp \
 	    usb_mass_storage.cpp \
 	    dev_display.cpp \
@@ -517,7 +535,7 @@ test_newworld_machine: test_newworld_machine.cpp newworld_machine.cpp \
 test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworld_machine.cpp \
                        virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
                        dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
                        dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
                        dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
                        mmio_bus.cpp machine_profile.cpp \
@@ -525,7 +543,7 @@ test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworl
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -pthread -o $@ test_newworld_device_save_restore.cpp \
 	    newworld_machine.cpp virt_clock.cpp guest_clock.cpp event_sched.cpp adb_stub.cpp \
 	    dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-	    dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+	    dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
 	    dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
 	    dev_gmac.cpp dev_pci_config.cpp dev_ati_rage128_probe.cpp \
 	    mmio_bus.cpp machine_profile.cpp
@@ -535,13 +553,13 @@ test_newworld_device_save_restore: test_newworld_device_save_restore.cpp newworl
 # machine schedules and cancels. Linking event_sched.cpp too would be a duplicate symbol.
 test_newworld_timer_identities: test_newworld_timer_identities.cpp newworld_machine.cpp \
                        dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp adb_stub.cpp \
-                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+                       dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
                        dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
                        mmio_bus.cpp ../include/newworld_machine.h ../include/event_sched.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_newworld_timer_identities.cpp \
 	    newworld_machine.cpp dev_scc8530.cpp dev_via6522.cpp dev_cuda.cpp \
 	    dev_pmu.cpp dev_keylargo_gpio.cpp host_battery.cpp \
-	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp \
+	    adb_stub.cpp dev_openpic.cpp dev_ata.cpp dev_atapi.cpp dev_dbdma.cpp dev_awacs.cpp \
 	    dev_usb_ohci.cpp usb_mass_storage.cpp dev_display.cpp \
 	    mmio_bus.cpp machine_profile.cpp
 
@@ -652,6 +670,9 @@ test_motion_accum: test_motion_accum.cpp ../../../shared/include/motion_accumula
 test_display_modes: test_display_modes.cpp display_modes.cpp ../include/display_modes.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_display_modes.cpp display_modes.cpp
 
+test_sdl3_gamma_lut: test_sdl3_gamma_lut.cpp ../../../shared/include/sdl3_gamma_lut.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_sdl3_gamma_lut.cpp
+
 test_edge_release: test_edge_release.cpp ../../../shared/include/edge_release.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_edge_release.cpp
 
@@ -666,6 +687,10 @@ test_overcap_policy: test_overcap_policy.cpp ../../../shared/include/overcap_pol
 # it. #416 Route 3 proof of concept (header-only, no USB stack, no guest).
 test_usb_hid_mouse: test_usb_hid_mouse.cpp ../../../shared/include/usb_hid_mouse.h ../../../shared/include/mouse_button_queue.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_usb_hid_mouse.cpp
+
+# USB HID gamepad device + OHCI port 2 transport/hotplug/precedence/snapshot checks.
+test_usb_hid_gamepad: test_usb_hid_gamepad.cpp dev_usb_ohci.cpp usb_mass_storage.cpp ../include/dev_usb_ohci.h ../include/usb_mass_storage.h ../include/device_state_codec.h ../../../shared/include/usb_hid_gamepad.h ../../../shared/include/usb_hid_mouse.h ../../../shared/include/mouse_button_queue.h ../../../shared/include/native_pointer_trace.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_usb_hid_gamepad.cpp dev_usb_ohci.cpp usb_mass_storage.cpp
 
 # Device-side USB Mass Storage Bulk-Only/SCSI contract. OHCI owns DMA and list
 # traversal separately; this gate proves media semantics without a guest or file.
@@ -778,6 +803,9 @@ test_dev_atapi: test_dev_atapi.cpp dev_atapi.cpp ../include/dev_atapi.h
 
 test_dev_dbdma: test_dev_dbdma.cpp dev_dbdma.cpp ../include/dev_dbdma.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_dbdma.cpp dev_dbdma.cpp
+
+test_dev_awacs: test_dev_awacs.cpp dev_awacs.cpp dev_dbdma.cpp ../include/dev_awacs.h ../include/dev_dbdma.h ../include/audio_awacs_dispatch.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -o $@ test_dev_awacs.cpp dev_awacs.cpp dev_dbdma.cpp
 
 # #449 exploration: proves the ata_dbdma_transfer/ata_dbdma_memory bridge shape
 # (main_unix.cpp's real bridge is not unit-testable in isolation — see the file
@@ -1422,3 +1450,9 @@ test_cpu_mmu_snapshot: test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cp
                        ../include/cpu_mmu_snapshot.h ../include/paged_mmu.h ../include/paged_mmu_live.h \
                        ../include/guest_tlb.h ../include/exc_core.h ../include/vm_shadow_map.h
 	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_cpu_mmu_snapshot.cpp paged_mmu.cpp paged_mmu_live.cpp guest_tlb.cpp exc_core.cpp
+
+test_cpu_pace: test_cpu_pace.cpp ../include/cpu_pace.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_cpu_pace.cpp
+
+test_classic_watch: test_classic_watch.cpp ../include/classic_watch.h
+	$(CXX) $(CXXFLAGS) $(CPPFLAGS) -Wall -Wextra -Werror -o $@ test_classic_watch.cpp

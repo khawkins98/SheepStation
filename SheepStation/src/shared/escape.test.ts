@@ -1,19 +1,18 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
-import { renderMiniMarkdown } from "./escape";
+import { describe, expect, it } from "vitest";
+import { escapeAttr, escapeHtml, renderMiniMarkdown } from "./escape";
 
-beforeAll(() => {
-  // escapeHtml delegates to a browser text node; supply that one contract (a <div>'s innerHTML
-  // escapes &, < and >, not quotes) rather than a whole DOM, as settings/sections.test.ts does.
-  vi.stubGlobal("document", {
-    createElement: () => {
-      let text = "";
-      return {
-        set textContent(value: string) { text = value; },
-        get innerHTML() {
-          return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-        },
-      };
-    },
+describe("escapeHtml and escapeAttr", () => {
+  it("escapes HTML and quotes without requiring a DOM document", () => {
+    expect(typeof document).toBe("undefined");
+    const raw = `& < > " '`;
+    expect(escapeHtml(raw)).toBe("&amp; &lt; &gt; &quot; &#39;");
+    expect(escapeAttr(raw)).toBe("&amp; &lt; &gt; &quot; &#39;");
+  });
+
+  it("blocks single- and double-quoted attribute breakouts", () => {
+    const payload = `"' autofocus onfocus='alert(1)'`;
+    expect(escapeHtml(payload)).toBe("&quot;&#39; autofocus onfocus=&#39;alert(1)&#39;");
+    expect(escapeAttr(payload)).toBe("&quot;&#39; autofocus onfocus=&#39;alert(1)&#39;");
   });
 });
 

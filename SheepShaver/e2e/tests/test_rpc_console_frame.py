@@ -530,6 +530,10 @@ def test_mac_key_chord_resolution():
     assert resolve_mac_key_chord("a") == ([], 0x00)
     assert resolve_mac_key_chord("A") == ([0x38], 0x00)
     assert resolve_mac_key_chord("!") == ([0x38], 0x12)
+    for name in ("|", "bar", "shift-backslash"):
+        assert resolve_mac_key_chord(name) == ([0x38], 0x2A)
+    assert resolve_mac_key_chord("rshift-bar") == ([0x7B], 0x2A)
+    assert resolve_mac_key_chord("underscore") == ([0x38], 0x1B)
     assert resolve_mac_key_chord("-") == ([], 0x1B)
     assert resolve_mac_key_chord("cmd--") == ([0x37], 0x1B)
     assert resolve_mac_key_chord("super-ctrl-alt-shift-return") == ([0x37, 0x36, 0x3A, 0x38], 0x24)

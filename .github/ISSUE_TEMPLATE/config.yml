@@ -1,5 +1,6 @@
 # Every new issue must go through a template (no blank issues).
 # Templates:
 #   - bug_report.md: user-facing bug reports (SheepStation / Mac OS 9.2.2)
+#   - compatibility_report.md: structured guest software/game compatibility reports
 #   - development.md: bounded development work, features, and chores
 blank_issues_enabled: false

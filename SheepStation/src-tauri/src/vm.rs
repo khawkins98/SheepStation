@@ -212,6 +212,19 @@ pub struct VmProfile {
     /// booleans again represent an explicit, stable user choice.
     #[serde(default)]
     pub graphics_policy_version: u8,
+    /// Per-Mac opt-in to start in Seamless windowing mode (macOS); default off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub seamless: bool,
+    /// Per-Mac opt-in for microphone capture (.AppleSoundInput) and preferred host device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub microphone_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone_device: Option<String>,
+    /// Per-Mac opt-in for camera capture (follow-up vdig) and preferred host device.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub camera_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_device: Option<String>,
     // None is Automatic: SheepShaver selects Metal only when a usable device exists and retains
     // its CPU oracle for every unsupported draw. "cpu" is the durable compatibility override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -318,6 +331,9 @@ pub struct VmProfile {
     /// smaller; the Console reads the image itself, so this is a record, not the source of truth).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_disk_bytes: Option<u64>,
+    // Old manifests, imports and duplicates never inherit another Mac's runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unclassic: Option<crate::unclassic_mac::Installation>,
     /// Bundle-local file name for the built-in or user-supplied host-timed startup sound.
     ///
     /// This deliberately is not a SheepShaver preference: NewSheep direct-boots Mac OS ROM and
@@ -358,6 +374,10 @@ pub struct VmProfile {
     /// surface a non-intrusive update cue when a newer Guest Tools bundle ships.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guest_tools_seen: Option<crate::guest_tools::SeenGuestTools>,
+    /// Guest-reported Guest Tools installation state from the in-guest handshake,
+    /// distinct from `guest_tools_seen` (which only records disc insertion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_tools_installed: Option<crate::guest_tools::InstalledGuestTools>,
     /// User chose "Don't ask again for this Mac" on the first-run Guest Tools setup prompt.
     /// Written as absence when false so older manifests remain untouched.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -475,6 +495,9 @@ pub struct CreateVmRequest {
     /// `NATIVE_SYSTEM_DISK_GIB_CHOICES` are accepted. Ignored for imports and legacy topologies.
     #[serde(default)]
     pub system_disk_gib: Option<u32>,
+    // The Setup Assistant selects this only after probing its offline kit.
+    #[serde(default)]
+    pub install_unclassic: bool,
     /// "Remember PRAM settings" for this NEW Mac (#2681). None (absent) means the product
     /// default: on when the Mac is eligible, off otherwise. Some(true) requires eligibility
     /// and refuses with the reason; Some(false) is an explicit opt-out.
@@ -1769,25 +1792,24 @@ pub fn vm_library_path() -> PathBuf {
 }
 
 pub(crate) fn vm_library_dir() -> PathBuf {
+    overridden_library_dir().unwrap_or_else(default_vm_library_dir)
+}
+
+/// The isolated library owns per-run side effects even in a headless acceptance process.
+pub(crate) fn overridden_library_dir() -> Option<PathBuf> {
     #[cfg(test)]
     if let Some(dir) = TEST_DIR_OVERRIDE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
     {
-        return dir;
+        return Some(dir);
     }
 
-    if let Some(dir) = ACCEPTANCE_DIR_OVERRIDE
+    ACCEPTANCE_DIR_OVERRIDE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
-    {
-        return dir;
-    }
-
-    let dir = default_vm_library_dir();
-    dir
 }
 
 pub fn vm_dir_for(id: &str) -> PathBuf {
@@ -1983,6 +2005,18 @@ fn normalize_newworld_prefs_for_profile(pf: &mut crate::prefs::PrefsFile, profil
     }
     // #2871: the manifest owns the system architecture; the prefs file only carries it.
     crate::system_architecture::apply_pref(pf, profile);
+    apply_camera_prefs_from_profile(pf, profile);
+}
+
+pub fn apply_camera_prefs_from_profile(pf: &mut crate::prefs::PrefsFile, profile: &VmProfile) {
+    if profile.camera_enabled && pf.get("camera").is_none() {
+        pf.set("camera", "true");
+    }
+    if let Some(dev) = profile.camera_device.as_deref() {
+        if !dev.is_empty() && pf.get("cameradevice").is_none() {
+            pf.set("cameradevice", dev);
+        }
+    }
 }
 
 pub fn is_newworld_profile_owned_pref(key: &str) -> bool {
@@ -2718,6 +2752,9 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         !req.rom_override.is_empty(),
         req.media_rom.as_ref().map(|rom| rom.family.as_str()),
     );
+    if req.install_unclassic && (unavailable.is_some() || req.target_disk_mode != "create" || req.os_target != "macos922") {
+        return Err("UnClassic requires a fresh Mac OS 9.2.2 installation with its original ROM.".into());
+    }
     let wants_native_nvram = match (req.native_nvram, unavailable) {
         (Some(true), Some(reason)) => {
             return Err(format!("Remember PRAM settings is unavailable for this Mac: {reason}"))
@@ -2729,11 +2766,12 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
     let mut vms = load_manifest();
     let id = make_vm_id(&req.name);
 
-    let vm_dir = vm_library_dir().join(&id);
-    if vm_dir.exists() {
-        return Err("Could not allocate a unique VM bundle; try creating it again".to_string());
-    }
-    fs::create_dir_all(&vm_dir).map_err(|e| format!("Failed to create VM directory: {}", e))?;
+    let library = vm_library_dir();
+    let vm_dir = library.join(&id);
+    // Creation can run on a worker thread. Only an exclusive mkdir
+    // establishes that this attempt owns the new bundle for rollback.
+    fs::create_dir_all(&library).map_err(|e| format!("Failed to create VM library: {e}"))?;
+    fs::create_dir(&vm_dir).map_err(|e| format!("Could not allocate a unique VM bundle: {e}"))?;
 
     let mut disk_paths = Vec::new();
     let mut installer_partition = None;
@@ -2952,7 +2990,23 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         None
     };
 
+    // Finish verification before publishing the Mac. A failed runtime
+    // install rolls back only this newly prepared bundle.
+    let cleanup = crate::nvram_ownership::PreparedPath::capture(&vm_dir);
+    let unclassic = if req.install_unclassic {
+        match crate::unclassic_mac::install() {
+            Ok(installation) if cleanup.as_ref().is_some_and(|w| w.unchanged()) => Some(installation),
+            Ok(_) => return Err("The Mac folder changed during installation. Its files have been preserved.".into()),
+            Err(error) => {
+                if cleanup.as_ref().is_some_and(|w| w.unchanged()) {
+                    let _ = fs::remove_dir_all(&vm_dir);
+                }
+                return Err(error);
+            }
+        }
+    } else { None };
     let profile = VmProfile {
+        unclassic,
         id,
         name: req.name.clone(),
         rom_path: req.rom_path.clone(),
@@ -2975,6 +3029,11 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         graphics_choice_remembered: false,
         r100_graphics: false,
         graphics_policy_version: 1,
+        seamless: false,
+        microphone_enabled: false,
+        microphone_device: None,
+        camera_enabled: false,
+        camera_device: None,
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -3008,12 +3067,12 @@ pub fn create_profile(req: &CreateVmRequest) -> Result<VmProfile, String> {
         native_nvram_device,
         native_nvram_disabled: false,
         guest_tools_seen: None,
+        guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
         console_transport: None,
     };
 
     vms.push(profile.clone());
-    let cleanup = crate::nvram_ownership::PreparedPath::capture(&vm_dir);
     if let Err(error) = save_manifest_checked(&vms) {
         if !error.preserve_preparation() && cleanup.as_ref().is_some_and(|w| w.unchanged()) { let _ = fs::remove_dir_all(&vm_dir); }
         return Err(error.into());
@@ -3212,6 +3271,11 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         graphics_choice_remembered: false,
         r100_graphics: false,
         graphics_policy_version: 1,
+        seamless: pf.get_bool("seamless").unwrap_or(false),
+        microphone_enabled: pf.get_bool("soundin").unwrap_or(false),
+        microphone_device: pf.get("soundindevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
+        camera_enabled: pf.get_bool("camera").unwrap_or(false),
+        camera_device: pf.get("cameradevice").map(|s| s.to_string()).filter(|s| !s.is_empty()),
         host_3d_backend: None,
         disk_transfer_mode: None,
         auto_confirm_repair: None,
@@ -3238,6 +3302,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         newworld_boot_detail: None,
         system_disk_import: None,
         system_disk_format: None,
+        unclassic: None,
         system_disk_bytes: None,
         startup_sound: None,
         startup_sound_name: None,
@@ -3245,6 +3310,7 @@ pub fn import_from_prefs_file(prefs_path: &str, name: &str) -> Result<VmProfile,
         native_nvram_device: None,
         native_nvram_disabled: false,
         guest_tools_seen: None,
+        guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
         console_transport: None,
     };
@@ -3952,6 +4018,25 @@ pub fn set_guest_tools_seen(
     Ok(updated)
 }
 
+pub fn record_guest_tools_installed(
+    id: &str,
+    disc: u32,
+    cert: bool,
+    tz: bool,
+) -> Result<VmProfile, String> {
+    let mut vms = load_manifest();
+    let vm = vms
+        .iter_mut()
+        .find(|v| v.id == id)
+        .ok_or_else(|| format!("Mac '{}' not found", id))?;
+    let entry = vm.guest_tools_installed.get_or_insert_with(Default::default);
+    entry.merge_report(disc, cert, tz);
+    vm.last_modified = Some(now_timestamp());
+    let updated = vm.clone();
+    save_manifest_checked(&vms)?;
+    Ok(updated)
+}
+
 pub fn set_guest_tools_prompt_dismissed(id: &str, dismissed: bool) -> Result<VmProfile, String> {
     let mut vms = load_manifest();
     let vm = vms
@@ -4071,6 +4156,25 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         crate::prefs::save_prefs(&prefs_path, &pf)?;
     }
 
+    // A duplicated Mac with its own fresh PRAM resets Mac OS time zone state, so do
+    // not carry over tz_installed when creating a fresh NVRAM device.
+    let duplicated_installed = if copy_device.is_some() {
+        source.guest_tools_installed.as_ref().and_then(|g| {
+            let trimmed = crate::guest_tools::InstalledGuestTools {
+                disc_version: g.disc_version,
+                cert_installed: g.cert_installed,
+                tz_installed: false,
+            };
+            if trimmed.disc_version.is_none() && !trimmed.cert_installed {
+                None
+            } else {
+                Some(trimmed)
+            }
+        })
+    } else {
+        source.guest_tools_installed.clone()
+    };
+
     let new_profile = VmProfile {
         id: new_id,
         name: new_name.to_string(),
@@ -4097,6 +4201,11 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         graphics_choice_remembered: source.graphics_choice_remembered,
         r100_graphics: source.r100_graphics,
         graphics_policy_version: source.graphics_policy_version,
+        seamless: source.seamless,
+        microphone_enabled: source.microphone_enabled,
+        microphone_device: source.microphone_device.clone(),
+        camera_enabled: source.camera_enabled,
+        camera_device: source.camera_device.clone(),
         host_3d_backend: source.host_3d_backend.clone(),
         disk_transfer_mode: source.disk_transfer_mode.clone(),
         auto_confirm_repair: source.auto_confirm_repair,
@@ -4130,6 +4239,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         newworld_boot_detail: source.newworld_boot_detail,
         system_disk_import: source.system_disk_import,
         system_disk_format: source.system_disk_format,
+        unclassic: None,
         system_disk_bytes: source.system_disk_bytes,
         startup_sound: source.startup_sound,
         startup_sound_name: source.startup_sound_name,
@@ -4142,6 +4252,7 @@ pub fn duplicate_profile(id: &str, new_name: &str) -> Result<VmProfile, String> 
         native_nvram_device: copy_device,
         native_nvram_disabled: false,
         guest_tools_seen: source.guest_tools_seen,
+        guest_tools_installed: duplicated_installed,
         guest_tools_prompt_dismissed: source.guest_tools_prompt_dismissed,
         console_transport: source.console_transport,
     };
@@ -4170,6 +4281,11 @@ pub fn sync_profile_from_prefs(id: &str) -> Result<(), String> {
         if let Some(v) = pf.get("screen") {
             vm.screen = v.to_string();
         }
+        vm.seamless = pf.get_bool("seamless").unwrap_or(false);
+        vm.microphone_enabled = pf.get_bool("soundin").unwrap_or(false);
+        vm.microphone_device = pf.get("soundindevice").map(|s| s.to_string()).filter(|s| !s.is_empty());
+        vm.camera_enabled = pf.get_bool("camera").unwrap_or(false);
+        vm.camera_device = pf.get("cameradevice").map(|s| s.to_string()).filter(|s| !s.is_empty());
         if !is_newworld {
             vm.disk_paths = pf.get_all("disk").iter().map(|s| s.to_string()).collect();
             vm.cd_path = pf.get("cdrom").unwrap_or("").to_string();
@@ -4208,7 +4324,10 @@ fn copy_dir_recursive_inner(
                     | "nvram-state"
                     // #2871: the pre-New-Classic snapshot belongs to the source Mac only.
                     | crate::newclassic_snapshot::SNAPSHOT_FILE
-                    | crate::newclassic_snapshot::STAGING_FILE)
+                    | crate::newclassic_snapshot::STAGING_FILE
+                    // UnClassic runtime sockets/logs and per-VM apps disk belong to the source Mac only.
+                    | "unclassic"
+                    | "unclassic-apps.dsk")
             )
         {
             continue;
@@ -5913,6 +6032,7 @@ mod tests {
             target_disk_path: String::new(),
             storage_topology: String::new(),
             confirmed_full_copy: false,
+            install_unclassic: false,
             system_disk_gib: None,
             native_nvram: None,
             sheepssl: None,
@@ -6103,6 +6223,11 @@ mod tests {
         graphics_choice_remembered: false,
             r100_graphics: false,
             graphics_policy_version: 1,
+            seamless: false,
+            microphone_enabled: false,
+            microphone_device: None,
+            camera_enabled: false,
+            camera_device: None,
             host_3d_backend: None,
             disk_transfer_mode: None,
             auto_confirm_repair: None,
@@ -6129,13 +6254,15 @@ mod tests {
             newworld_boot_detail: None,
             system_disk_import: None,
             system_disk_format: None,
-        system_disk_bytes: None,
+            unclassic: None,
+            system_disk_bytes: None,
             startup_sound: None,
             startup_sound_name: None,
             writable_volumes: Vec::new(),
             native_nvram_device: None,
             native_nvram_disabled: false,
             guest_tools_seen: None,
+            guest_tools_installed: None,
             guest_tools_prompt_dismissed: false,
             console_transport: None,
         };
@@ -6474,9 +6601,19 @@ mod tests {
     fn duplicate_gives_the_copy_a_fresh_device_and_never_copies_the_store_isolated_worker() {
         with_temp_dir(|_| with_sheep_cli(|| {
             let source = create_profile(&native_nvram_request()).unwrap();
+            let _ = record_guest_tools_installed(&source.id, 7, true, true).unwrap();
             let state = vm_dir_for(&source.id).join(crate::nvram_ownership::STATE_DIR);
             fs::write(state.join("state.v1"), b"source PRAM").unwrap();
             let copy = duplicate_profile(&source.id, "Copy").unwrap();
+            assert_eq!(
+                copy.guest_tools_installed,
+                Some(crate::guest_tools::InstalledGuestTools {
+                    disc_version: Some(7),
+                    cert_installed: true,
+                    tz_installed: false,
+                }),
+                "fresh-NVRAM duplicate resets tz_installed while preserving cert_installed"
+            );
             let fresh = copy.native_nvram_device.clone().expect("copy of an On Mac gets a device");
             assert_ne!(Some(fresh.as_str()), source.native_nvram_device.as_deref());
             assert!(!copy.native_nvram_disabled);
@@ -8082,6 +8219,37 @@ mod tests {
             assert_eq!(updated.guest_tools_seen.as_ref(), Some(&seen));
             assert_eq!(get_profile(&profile.id).unwrap().guest_tools_seen, Some(seen.clone()));
             assert!(set_guest_tools_seen("missing.sheepvm", seen).is_err());
+        });
+    }
+
+    #[test]
+    fn guest_tools_installed_persists_backward_compatibly_on_profile() {
+        with_temp_dir(|_| {
+            let profile = small_native_profile();
+            assert_eq!(profile.guest_tools_installed, None);
+            let json = serde_json::to_value(&profile).unwrap();
+            assert!(json.get("guest_tools_installed").is_none());
+
+            let after_cert = record_guest_tools_installed(&profile.id, 0, true, false).unwrap();
+            let expected_cert = crate::guest_tools::InstalledGuestTools {
+                disc_version: None,
+                cert_installed: true,
+                tz_installed: false,
+            };
+            assert_eq!(after_cert.guest_tools_installed.as_ref(), Some(&expected_cert));
+
+            let after_wizard = record_guest_tools_installed(&profile.id, 7, false, true).unwrap();
+            let expected_full = crate::guest_tools::InstalledGuestTools {
+                disc_version: Some(7),
+                cert_installed: true,
+                tz_installed: true,
+            };
+            assert_eq!(after_wizard.guest_tools_installed.as_ref(), Some(&expected_full));
+            assert_eq!(
+                get_profile(&profile.id).unwrap().guest_tools_installed,
+                Some(expected_full)
+            );
+            assert!(record_guest_tools_installed("missing.sheepvm", 7, true, true).is_err());
         });
     }
 
@@ -10015,7 +10183,7 @@ mod tests {
 
 
     fn fake_running_vm(child: std::process::Child, lease: StorageLock) -> crate::RunningVm {
-        crate::RunningVm { child, startup_sound:None, console_transport: ConsoleTransport::Sdl3, launched_at_ms:0,
+        crate::RunningVm { child, _companion: None, unclassic_disk_attached: false, guest_services:None, startup_sound:None, console_transport: ConsoleTransport::Sdl3, launched_at_ms:0,
             run_id: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1)),
             rpc:None, rpc_borrowed:false, managed_by_sheep:false, rom_selection:None,
             _storage_lock:lease, env_vars:None, resolved_machine_type:None,
@@ -10120,6 +10288,16 @@ mod tests {
             fs::write(original_dir.join("last_run.log"), "prior run").unwrap();
             fs::write(original_dir.join("rpc_socket"), "/tmp/stale.sock").unwrap();
             fs::write(original_dir.join(".storage.lock"), "").unwrap();
+            let uc_dir = original_dir.join("unclassic");
+            fs::create_dir_all(&uc_dir).unwrap();
+            fs::write(uc_dir.join("uc-supervisor.log"), "stale").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                let fifo = std::ffi::CString::new(uc_dir.join("uc3").as_os_str().as_bytes()).unwrap();
+                assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            }
+            fs::write(original_dir.join("unclassic-apps.dsk"), "apps-disk").unwrap();
 
             let copy = duplicate_profile(&original.id, "Copy of Test").unwrap();
 
@@ -10153,6 +10331,8 @@ mod tests {
             assert!(fs::symlink_metadata(copy_dir.join("logs")).is_err());
             assert!(fs::symlink_metadata(copy_dir.join("rpc_socket")).is_err());
             assert!(fs::symlink_metadata(copy_dir.join(".storage.lock")).is_err());
+            assert!(fs::symlink_metadata(copy_dir.join("unclassic")).is_err());
+            assert!(fs::symlink_metadata(copy_dir.join("unclassic-apps.dsk")).is_err());
             let copy_prefs = crate::prefs::load_prefs(&copy_prefs_path).unwrap();
             assert_eq!(copy_prefs.get("vncserver"), None);
             assert_eq!(copy_prefs.get("vncport"), None);
@@ -10779,6 +10959,44 @@ mod tests {
             id.starts_with("my-cool-mac-"),
             "ID should start with slugified name"
         );
+    }
+
+    #[test]
+    fn camera_prefs_round_trip_and_default_off() {
+        with_temp_dir(|dir| {
+            let off_path = dir.join("off.prefs");
+            std::fs::write(&off_path, "ramsize 268435456\n").unwrap();
+            let built_off =
+                import_from_prefs_file(off_path.to_str().unwrap(), "Cam Off").unwrap();
+            assert!(!built_off.camera_enabled);
+            assert_eq!(built_off.camera_device, None);
+
+            let on_path = dir.join("on.prefs");
+            std::fs::write(
+                &on_path,
+                "ramsize 268435456\ncamera true\ncameradevice __test_pattern__\n",
+            )
+            .unwrap();
+            let built_on =
+                import_from_prefs_file(on_path.to_str().unwrap(), "Cam On").unwrap();
+            assert!(built_on.camera_enabled);
+            assert_eq!(built_on.camera_device.as_deref(), Some("__test_pattern__"));
+
+            let synced_prefs = vm_dir_for(&built_on.id).join("prefs");
+            let mut pf = crate::prefs::load_prefs(&synced_prefs).unwrap();
+            pf.remove_all("camera");
+            pf.remove_all("cameradevice");
+            crate::prefs::save_prefs(&synced_prefs, &pf).unwrap();
+            sync_profile_from_prefs(&built_on.id).unwrap();
+            let after_disable = get_profile(&built_on.id).unwrap();
+            assert!(!after_disable.camera_enabled);
+            assert_eq!(after_disable.camera_device, None);
+
+            let mut backfilled_pf = crate::prefs::PrefsFile::parse("ramsize 268435456\n");
+            apply_camera_prefs_from_profile(&mut backfilled_pf, &built_on);
+            assert_eq!(backfilled_pf.get("camera"), Some("true"));
+            assert_eq!(backfilled_pf.get("cameradevice"), Some("__test_pattern__"));
+        });
     }
 }
 

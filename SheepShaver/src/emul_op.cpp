@@ -18,6 +18,7 @@
  *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
+#include <atomic>
 #include <fenv.h>
 #include <stdio.h>
 #include <string.h>	// E2E harness frontmost-app change tracking (strcmp/strncpy)
@@ -62,6 +63,8 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "ns_boot_phase.h"	// #536: gated host-monotonic semantic timeline
 #include "disk_repair.h"
 #include "vm_shadow_map.h"
+#include "cpu_pace.h"
+#include "classic_watch.h"
 #include "ns_detlog.h"	// #1953: NS_DETLOG Microseconds record (default off)
 #include "guest_clock.h"	// #1981 round 2: [GCLK] when=SYSV|READY milestone receipt
 #include "ns_shutdown_dialog_ready.h"
@@ -76,8 +79,19 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "ns_wp3_bridge.h"
 #include "ns_cpu_model.h"
 #include "extfs_unit62_state.h"	// #3737: idle-time ExtFS admission (unit-tested)
+#include "unclassic_bridge.h"
+#include "mmio_bus.h"
+#if defined(__APPLE__)
+#include "station_disk.h"
+extern uint64_t ns_station_ata_capacity(bool *);
+#endif
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
+#include "newworld_ram_capacity.h"	// SheepShaverParseRamSizePref()
 #include "testbench_bridge.h"	// In-guest [SHEEPSTATION-TESTBENCH] verdict channel
+#if !defined(_WIN32)
+extern bool ns_usb_pointer_guest_poll(uint32_t *out_active, int32_t *out_x, int32_t *out_y)
+	__attribute__((weak));
+#endif
 
 #define DEBUG 0
 #include "debug.h"
@@ -192,8 +206,7 @@ static NsGuestSettingsFallback ns_build_guest_settings_fallback(void) {
 		else
 			net_mode = NS_GS_NET_OTHER;
 	}
-	const char *extfs = PrefsFindString("extfs");
-	if (extfs && extfs[0] != '\0')
+	if (ss_extfs_has_roots())
 		fb.d0_flags |= NS_GS_FLAG_SHARED_FOLDER_CONFIGURED;
 	if (!PrefsFindBool("noclipboard"))
 		fb.d0_flags |= NS_GS_FLAG_CLIPBOARD_ENABLED;
@@ -229,7 +242,7 @@ static NsGuestSettingsFallback ns_build_guest_settings_fallback(void) {
 	if (scale_pct < 25 || scale_pct > 400)
 		scale_pct = 150;
 	const uint32_t scale5 = (uint32_t)((scale_pct + 2) / 5);
-	uint32_t ram_mib = (uint32_t)(PrefsFindInt32("ramsize") / (1024 * 1024));
+	uint32_t ram_mib = (uint32_t)(SheepShaverParseRamSizePref(PrefsFindInt32("ramsize")) >> 20);
 	if (ram_mib > 2048u)
 		ram_mib = 2048u;
 	uint32_t running_mib = (uint32_t)(RAMSize >> 20);
@@ -355,8 +368,77 @@ enum ExtfsIdleState {
 static int g_newworld_extfs_state = EXTFS_IDLE_DISABLED;
 static bool g_force_altivec_done = false;
 
+extern "C" uint32 ns_sheepmem_data_base __attribute__((weak));
+extern "C" uint32 ns_sheepmem_data_size __attribute__((weak));
+
+static bool uc3_is_mmio(uint32_t addr)
+{
+#if EMULATED_PPC
+	return vm_is_mmio(addr);
+#else
+	(void)addr;
+	return false;
+#endif
+}
+
+static bool uc3_mmio_intersects(uint32_t addr, uint32_t len)
+{
+	if (len == 0)
+		return false;
+	if (mmio_bus_active &&
+	    (MMIOBusSpanIntersects(addr, len) || MMIOApertureSpanInRange(addr, len)))
+		return true;
+	return uc3_is_mmio(addr) || uc3_is_mmio(addr + len - 1u);
+}
+
+static uint32_t uc3_ram_base(void) { return (uint32_t)RAMBase; }
+static uint32_t uc3_ram_size(void) { return (uint32_t)RAMSize; }
+static uintptr_t uc3_ram_host_base(void) { return (uintptr_t)RAMBaseHost; }
+static uint32_t uc3_rom_base(void) { return ROMBase; }
+static uint32_t uc3_sheepmem_base(void) { return &ns_sheepmem_data_base ? ns_sheepmem_data_base : 0u; }
+static uint32_t uc3_sheepmem_size(void) { return &ns_sheepmem_data_size ? ns_sheepmem_data_size : 0u; }
+static uint32_t uc3_kernel_data_addr(void) { return KernelDataAddr; }
+
+static Uc3GuestMemOps uc3_make_mem_ops(void)
+{
+	Uc3GuestMemOps ops{};
+	ops.access_ex = vm_guest_buffer_host_access_ex;
+	ops.is_mmio = uc3_is_mmio;
+	ops.mmio_intersects = uc3_mmio_intersects;
+	ops.ram_base = uc3_ram_base;
+	ops.ram_size = uc3_ram_size;
+	ops.ram_host_base = uc3_ram_host_base;
+	ops.rom_base = uc3_rom_base;
+	ops.rom_size = ROM_AREA_SIZE;
+	ops.sheepmem_base = uc3_sheepmem_base;
+	ops.sheepmem_size = uc3_sheepmem_size;
+	ops.kernel_data_addr = uc3_kernel_data_addr;
+	ops.kernel_data_base = (uint32_t)KERNEL_DATA_BASE;
+	ops.kernel_data2_base = (uint32_t)KERNEL_DATA2_BASE;
+	ops.kernel_area_size = KERNEL_AREA_SIZE;
+	ops.access_read = VMGB_ACCESS_READ;
+	ops.access_write = VMGB_ACCESS_WRITE;
+	ops.reason_served_host_region = VMGB_SERVED_HOST_REGION;
+	ops.reason_served_translated = VMGB_SERVED_TRANSLATED;
+	ops.reason_served_flat_no_mmu = VMGB_SERVED_FLAT_NO_MMU;
+	return ops;
+}
+
+static UnclassicBridge unclassic;
+static bool uc3_mem_ops_wired = false;
+#if defined(__APPLE__)
+static station_disk::Service station_service;
+#endif
+
 extern "C" void EmulOpResetGuestServices(void)
 {
+	unclassic.set_mem_ops(uc3_make_mem_ops());
+	uc3_mem_ops_wired = true;
+	unclassic.reset();
+#if defined(__APPLE__)
+	// Same-process restarts must drop unfinished rows before the host sees stderr.
+	station_service.reset();
+#endif
  NsVMHybridInstallReset();
 	ns_nw_vm_range_adapter_continuation = 0;
 	ns_nw_vm_range_adapter_ready = false;
@@ -374,6 +456,7 @@ extern "C" void EmulOpResetGuestServices(void)
 	EtherResetCachedAllocation();
 	ether_reset();
 	AudioReset();
+	ns_soundin_newworld_install_reset();
 }
 
 // CopyBits HLE go/no-go probe (NS_COPYBITS_TRACE): resolve _CopyBits (trap 0xA8EC) once the System is
@@ -1022,6 +1105,7 @@ static void force_altivec_idle_service(void)
 static volatile bool g_boot_idle_emitted = false;
 static uint16 g_detected_sysv = 0;
 static bool g_boot_emitted = false, g_ready_emitted = false, g_finder_seen = false;
+static std::atomic<bool> g_guest_desktop_ready{false};
 static uint32 g_settled_since = 0, g_last_app_emit = 0;
 static char g_last_app[32] = {0}, g_last_title[64] = {0};
 static int g_last_modal = -1;
@@ -1158,7 +1242,7 @@ static void ns_publish_guest_host_signatures(void)
 
 bool EmulOpGuestDesktopReady(void)
 {
-	return g_ready_emitted;
+	return g_guest_desktop_ready.load(std::memory_order_acquire);
 }
 
 static void e2e_reset_shutdown_state(void);
@@ -1168,6 +1252,7 @@ void ns_reset_boot_observers(void) {
 #endif
 	g_boot_idle_emitted = false; g_detected_sysv = 0;
 	g_boot_emitted = g_ready_emitted = g_finder_seen = false;
+	g_guest_desktop_ready.store(false, std::memory_order_release);
 	g_host_sigs_published = false;
 	g_settled_since = g_last_app_emit = 0; g_last_app[0] = g_last_title[0] = '\0';
 	g_last_modal = -1;
@@ -1263,6 +1348,7 @@ static void e2e_emit_idle_signals(void)
 		g_settled_since = ticks;
 	if (!g_ready_emitted && settled && g_settled_since != 0 && (ticks - g_settled_since) >= 120) {
 		g_ready_emitted = true;
+		g_guest_desktop_ready.store(true, std::memory_order_release);
 		fprintf(stderr, "[READY] desktop settled frontApp='%s' menubar=%u modal=%d ticks=%u (%.1fs)\n",
 		        app, mbar, modal, ticks, ticks / 60.0);
 		/* Wall-clock twin of the line above, on every profile. The text must not
@@ -2757,8 +2843,7 @@ static void ns_idle_time_service(uint32 caller_a5)
 	// PBVolumeMount remain guest operations. On New Classic, unit 62 (UTableBase[62]) must already
 	// hold a live DCE (the boot .Disk) before mounting ExtFS, or Shut Down crashes walking -63;
 	// fail closed if unit 62 is empty or unreadable. OldWorld keeps its original accRun sequence.
-	const char *extfs_path = PrefsFindString("extfs");
-	const bool extfs_configured = extfs_path && *extfs_path && strcmp(extfs_path, "false") != 0;
+	const bool extfs_configured = ss_extfs_has_roots();
 	const bool is_newworld = MachineProfileIsNewWorld();
 	const bool is_newclassic = MachineProfileIsNewClassic();
 	const int owner_status = ns_shared_disk_owner_status(g_detected_sysv);
@@ -2771,7 +2856,8 @@ static void ns_idle_time_service(uint32 caller_a5)
 	const bool owner_allows_extfs = owner_status == NS_SHARED_OWNER_OFF ||
                                 owner_status == NS_SHARED_OWNER_VERIFIED ||
                                 owner_status == NS_SHARED_OWNER_FAILED;
-	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && g_boot_emitted &&
+	const bool boot_emitted = g_boot_emitted;
+	if (owner_allows_extfs && (is_newworld || is_newclassic) && extfs_configured && boot_emitted &&
 	    (g_newworld_extfs_state == EXTFS_IDLE_DISABLED ||
 	     g_newworld_extfs_state == EXTFS_IDLE_ARMED)) {
 		bool utable_readable = false;
@@ -2788,7 +2874,7 @@ static void ns_idle_time_service(uint32 caller_a5)
 				unit62_handle = ReadMacInt32(utable + 62 * 4);
 		}
 		if (!ns_extfs_idle_install_admit(is_newworld, is_newclassic, extfs_configured,
-		                                 g_boot_emitted, utable_readable,
+		                                 boot_emitted, utable_readable,
 		                                 unit_count, unit62_handle)) {
 			g_newworld_extfs_state = EXTFS_IDLE_FAILED;
 			fprintf(stderr, "[EXTFS-NEWWORLD] [EXTFS-NEWCLASSIC] refused: unit 62 empty/unreadable "
@@ -2837,7 +2923,8 @@ static void ns_idle_time_service(uint32 caller_a5)
 	VideoServiceDynamicMode(caller_a5);	// #632: apply a settled host window resize at task time
 	ns_m18_disk_newworld_mount_tick();	// #332: selector-reviewed event-loop seam
 	ns_disk_classic_nw_install_tick();	// #1010: NewWorld native-display .Disk install (default OFF)
-	NsIiBootDiskReceiptTick(g_ready_emitted);	// #2847 (ii) D0 boot-volume receipt (default OFF)
+	const bool ready_emitted = g_ready_emitted;
+	NsIiBootDiskReceiptTick(ready_emitted);	// #2847 (ii) D0 boot-volume receipt (default OFF)
 	ns_disk_volume_probe_tick();	// #1012: guest-side volume probe (gate instrument, default OFF)
 	e2e_check_host_shutdown();	// inject Power key (with dwell) if host asked (A5)
 	/* #2851 PK-8: newclassic posts no 68k interrupt level, so OP_IRQ's
@@ -2859,12 +2946,12 @@ static void ns_idle_time_service(uint32 caller_a5)
 	}
 	// Process Manager queries are prospective and request-gated. Do not make
 	// them available before the existing guest-authored Finder READY witness.
-	ui_introspect_service(g_ready_emitted ? ns_process_census::guest_census : nullptr,
-	                      g_ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
-                             g_ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
-	ns_ui_snapshot_mailbox_service_idle(g_ready_emitted ? ns_process_census::guest_census : nullptr,
-	                                    g_ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
-	                                    g_ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
+	ui_introspect_service(ready_emitted ? ns_process_census::guest_census : nullptr,
+	                      ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
+                             ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
+	ns_ui_snapshot_mailbox_service_idle(ready_emitted ? ns_process_census::guest_census : nullptr,
+	                                    ready_emitted ? ns_process_census::guest_foreground_snapshot : nullptr,
+	                                    ready_emitted ? ns_ui_dialog_text::guest_dialog_text : nullptr);
 
 	// Sleep if no events pending
 	const bool pref_on = PrefsFindBool("idlewait");
@@ -2878,13 +2965,17 @@ static void ns_idle_time_service(uint32 caller_a5)
 		const bool clamp_relax = ns_guest_clock_armed() && ns_guest_clock_idle_relax_armed();
 		if (!idlestat_on) {
 			if (clamp_relax) ns_guest_clock_idle_begin(10000000ull);
+			ns_cpu_pace_idle_begin();
 			idle_wait();
+			ns_cpu_pace_idle_end();
 			if (clamp_relax) ns_guest_clock_idle_end();
 			return;
 		}
 		const uint64_t t0 = idlestat_clock_ns(CLOCK_MONOTONIC);
 		if (clamp_relax) ns_guest_clock_idle_begin(10000000ull);
+		ns_cpu_pace_idle_begin();
 		idle_wait();
+		ns_cpu_pace_idle_end();
 		if (clamp_relax) ns_guest_clock_idle_end();
 		const uint64_t t1 = idlestat_clock_ns(CLOCK_MONOTONIC);
 		const uint64_t dt = t1 - t0;
@@ -3177,7 +3268,14 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			r->d[0] = SoundInOpen(r->a[0], r->a[1]);
 			break;
 		case OP_SOUNDIN_PRIME:
-			r->d[0] = SoundInPrime(r->a[0], r->a[1]);
+			if (r->a[0] == 0u && r->d[0] == FOURCC('S','I','T','M')) {
+				uint32 dt_out = 0;
+				r->d[0] = SoundInTmPoll(&dt_out);
+				if (r->d[0] == 2u)
+					r->a[0] = dt_out;
+			} else {
+				r->d[0] = SoundInPrime(r->a[0], r->a[1]);
+			}
 			break;
 		case OP_SOUNDIN_CONTROL:
 			r->d[0] = SoundInControl(r->a[0], r->a[1]);
@@ -3416,6 +3514,12 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			for (uint32 i = 0; i < pstr_len; ++i)
 				str[i] = (char)ReadMacInt8(pstr_addr + 1 + i);
 			str[pstr_len] = 0;
+			if (!uc3_mem_ops_wired) {
+				unclassic.set_mem_ops(uc3_make_mem_ops());
+				uc3_mem_ops_wired = true;
+			}
+			if (unclassic.dispatch(str, pstr_len, r->d))
+				break;
 			if (pstr_len >= 10 && memcmp(str, "[VM-STATE]", 10) == 0) {
 				fprintf(stderr, "%.*s\n", (int)pstr_len, str);
 				break;
@@ -3437,6 +3541,26 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 #endif
 				break;
 			}
+#if defined(__APPLE__)
+            // Older settings dispatchers reject this reserved subcommand with
+            // zero registers. Only the host can enable the private inbox.
+            constexpr size_t prefix_size = sizeof(station_disk::prefix)-1;
+            if (pstr_len >= prefix_size && !memcmp(str, station_disk::prefix, prefix_size)) {
+                const char *share = PrefsFindString("extfs");
+                // A live mount can appear after the startup preference check.
+                const char *root = share && (!strcmp(share, "false") || !strcmp(share, "/dev/null")) &&
+                    !PrefsFindString("extfs_root") && !ss_extfs_has_roots()
+                    ? getenv("NS_STATION_INBOX") : nullptr;
+                station_disk::Device disk{};
+                disk.bytes = ns_station_ata_capacity(&disk.writable);
+                uint32_t reply[4];
+                station_service.dispatch(root, disk, ns_guest_settings_now_ms(),
+                    reinterpret_cast<const unsigned char *>(str+prefix_size),
+                    pstr_len-prefix_size, reply);
+                for (int i=0; i<4; ++i) r->d[i]=reply[i];
+                break;
+            }
+#endif
 			/* Issue #35: In-guest SheepStation Settings bridge on OP_DEBUG_STR (0xfe67).
 			 * Consumes every "[SHEEPSTATION-SETTINGS]..." request cleanly (zero guest RAM
 			 * writes, strict allowlist + pre-queue rate limiter, never leaks to WarningAlert). */
@@ -3481,6 +3605,34 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					fprintf(stderr, "[TESTBENCH] REFUSED malformed payload\n");
 					fflush(stderr);
 				}
+				break;
+			}
+			/*
+			 * Clean-room Phase 2 Guest Tools CursorDeviceMoveTo pointer channel on
+			 * OP_DEBUG_STR (0xfe67).
+			 *
+			 * Behavioral/contract inspiration (Tier 2, zero code copied): Ptolemy v1.0-gold
+			 * (dadanobel/ptolemy, commit 0f2112f4686204bd01d5a381d0adaee706b013ab,
+			 * GPL-2.0-or-later):
+			 *   - guest/tools-classic/agent.c (agent_pointer, agent_init, L777-816):
+			 *     60 Hz Time Manager task querying host coordinates for CursorDeviceMoveTo
+			 *   - src/devices.c & src/input.c: suppressing relative motion while direct
+			 *     placement is active and gating button transitions on cursor arrival.
+			 * Implemented independently over SheepStation's OP_DEBUG_STR (0xfe67) allowlist
+			 * without modifying rom_compat_plan.hpp's sealed FE40..FE79 bridge.
+			 */
+			if (pstr_len >= 22 && memcmp(str, "[SHEEPSTATION-POINTER]", 22) == 0) {
+				uint32_t active = 0;
+				int32_t px = 0;
+				int32_t py = 0;
+#if !defined(_WIN32)
+				if (ns_usb_pointer_guest_poll)
+					(void)ns_usb_pointer_guest_poll(&active, &px, &py);
+#endif
+				r->d[0] = active;
+				r->d[1] = (uint32_t)px;
+				r->d[2] = (uint32_t)py;
+				r->d[3] = 0x50545231u; /* 'PTR1' */
 				break;
 			}
 			if (PrefsFindBool("nogui"))
@@ -3691,6 +3843,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					PkTicksRefresh();	/* #2851: stamp input with a current Ticks (double-click) */
 					ADBInterrupt();
 				}
+				if (InterruptFlags & INTFLAG_SOUNDIN) {
+					ClearInterruptFlag(INTFLAG_SOUNDIN);
+					SoundInInterrupt();
+				}
 				/* #2851: after the ADB drain, so a move staged this tick is
 				 * drawn this tick. Only on a due tick (60 Hz), the cadence a
 				 * display VBL interrupt would have; see PkVblCursorService. */
@@ -3733,6 +3889,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 				if (InterruptFlags & INTFLAG_AUDIO) {
 					ClearInterruptFlag(INTFLAG_AUDIO);
 					AudioInterrupt();
+				}
+				if (InterruptFlags & INTFLAG_SOUNDIN) {
+					ClearInterruptFlag(INTFLAG_SOUNDIN);
+					SoundInInterrupt();
 				}
 				if (InterruptFlags & INTFLAG_ADB) {
 					ClearInterruptFlag(INTFLAG_ADB);
@@ -3833,6 +3993,10 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 					if (InterruptFlags & INTFLAG_AUDIO) {
 						ClearInterruptFlag(INTFLAG_AUDIO);
 						AudioInterrupt();
+					}
+					if (InterruptFlags & INTFLAG_SOUNDIN) {
+						ClearInterruptFlag(INTFLAG_SOUNDIN);
+						SoundInInterrupt();
 					}
 					if (InterruptFlags & INTFLAG_ADB) {
 						ClearInterruptFlag(INTFLAG_ADB);
@@ -4093,17 +4257,27 @@ void EmulOp(M68kRegisters *r, uint32 pc, int selector)
 			ns_disk_volume_mount_step(r);
 			break;
 
-		case OP_IDLE_TIME:
+		case OP_IDLE_TIME: {
+			ns_classic_watch_reset("idle");
 			ns_idle_time_service(r->a[5]);
 			r->a[0] = ReadMacInt32(0x2b6);
+			const uint32 idle_pc = r->pc;
 			ns_disk_volume_service_tick(r);
+			if (r->pc == idle_pc)
+				ns_soundin_newworld_install_tick(r);
 			break;
+		}
 
-		case OP_IDLE_TIME_2:
+		case OP_IDLE_TIME_2: {
+			ns_classic_watch_reset("idle");
 			ns_idle_time_service(r->a[5]);		// some ROMs patch the 0x70fe SynchIdleTime variant (A5)
 			r->d[0] = (uint32)-2;
+			const uint32 idle_pc = r->pc;
 			ns_disk_volume_service_tick(r);
+			if (r->pc == idle_pc)
+				ns_soundin_newworld_install_tick(r);
 			break;
+		}
 
 		case OP_POWEROFF:			// Guest Mac OS shut down (Special > Shut Down)
 			/* #2851 PK-8: on newclassic this selector also sits at the Egret ($A092)

@@ -32,9 +32,42 @@ add_guest_tool(GuestSystemReport
     guest_system_report.c
     guest_system_report.r)
 
+# The launchers all use the same local resource ID. Give just their
+# small Finder icons private IDs in the wizard, without copying artwork
+# into the source tree or registering more Finder bundles.
+set(wizard_icons "#include \"Processes.r\"\n")
+set(wizard_map "")
+macro(wizard_icon icon_id component tool)
+    string(APPEND wizard_map "    {\"${component}\", ${icon_id}},\n")
+    set(icon_file "${CMAKE_CURRENT_SOURCE_DIR}/icons/${tool}_icon.r")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${icon_file}")
+    file(READ "${icon_file}" artwork)
+    string(FIND "${artwork}" "resource 'ics#'" start)
+    if(start LESS 0)
+        message(FATAL_ERROR "Missing small icon in ${icon_file}")
+    endif()
+    string(SUBSTRING "${artwork}" ${start} -1 small)
+    string(REPLACE "(-16455)" "(${icon_id})" small "${small}")
+    string(APPEND wizard_icons "${small}\n")
+endmacro()
+wizard_icon(200 secure-web-certificate install_certificate)
+wizard_icon(201 set-time-zone set_time_zone)
+wizard_icon(202 network-check network_check)
+wizard_icon(203 shared-folder-helper shared_folder_helper)
+wizard_icon(204 desktop-setup desktop_setup)
+wizard_icon(205 guest-system-report guest_system_report)
+wizard_icon(206 system-preset system_preset)
+wizard_icon(207 get-classic-software get_classic_software)
+wizard_icon(208 sheepstation-settings sheepstation_settings)
+wizard_icon(212 sheepstation-dock sheepstation_dock)
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wizard_icons.inc" CONTENT "${wizard_map}")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/wizard_icons.r" CONTENT "${wizard_icons}")
+
 add_guest_tool(SetupGuestTools
+    "${CMAKE_CURRENT_BINARY_DIR}/wizard_icons.r"
     setup_guest_tools.c
     setup_guest_tools.r)
+target_include_directories(SetupGuestTools PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_guest_tool(OpenStartPage
     open_start_page.c
@@ -69,6 +102,20 @@ add_guest_tool(SetupHibernate
     setup_hibernate.r)
 target_link_libraries(SetupHibernate InterfaceLib)
 
+add_guest_tool(SetupWebcam
+    setup_webcam.c
+    setup_webcam.r)
+target_link_libraries(SetupWebcam InterfaceLib)
+
+add_guest_tool(SetupPointer
+    setup_pointer.c
+    setup_pointer.r)
+target_link_libraries(SetupPointer InterfaceLib)
+
 add_guest_tool(TestbenchReport
     testbench_report.c
     testbench_report.r)
+
+add_guest_tool(SheepStationDock
+    sheepstation_dock.c
+    sheepstation_dock.r)

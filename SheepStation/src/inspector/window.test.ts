@@ -294,3 +294,306 @@ describe("Inspector NS_JIT_PROFILE wiring", () => {
     );
   });
 });
+
+interface DomNode {
+  tag: string;
+  id: string;
+  attrs: Map<string, string>;
+  children: DomNode[];
+  parent: DomNode | null;
+  style: Record<string, string>;
+  value: string;
+  focused: boolean;
+  classList: {
+    add: (...cls: string[]) => void;
+    remove: (...cls: string[]) => void;
+    toggle: (cls: string, force?: boolean) => void;
+    contains: (cls: string) => boolean;
+  };
+  dataset: Record<string, string>;
+  getAttribute: (name: string) => string | null;
+  setAttribute: (name: string, value: string) => void;
+  hasAttribute: (name: string) => boolean;
+  removeAttribute: (name: string) => void;
+  addEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => void;
+  dispatch: (type: string, extra?: Record<string, unknown>) => void;
+  focus: () => void;
+  querySelectorAll: (selector: string) => DomNode[];
+  querySelector: (selector: string) => DomNode | null;
+  closest: (selector: string) => DomNode | null;
+  innerHTML: string;
+  textContent: string;
+}
+
+function parseMiniDom(html: string): DomNode {
+  const VOID_TAGS = new Set(["input", "br", "hr", "img", "meta", "link"]);
+  const makeNode = (tag: string, attrs: Map<string, string>, parent: DomNode | null): DomNode => {
+    const listeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
+    const classSet = new Set((attrs.get("class") ?? "").split(/\s+/).filter(Boolean));
+    const syncClass = () => {
+      if (classSet.size > 0) attrs.set("class", [...classSet].join(" "));
+      else attrs.delete("class");
+    };
+    const styleObj: Record<string, string> = {};
+    for (const part of (attrs.get("style") ?? "").split(";")) {
+      const idx = part.indexOf(":");
+      if (idx > 0) styleObj[part.slice(0, idx).trim()] = part.slice(idx + 1).trim();
+    }
+    const dataset: Record<string, string> = {};
+    for (const [k, v] of attrs) {
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+        dataset[camel] = v;
+      }
+    }
+    const node: DomNode = {
+      tag: tag.toLowerCase(),
+      get id() {
+        return attrs.get("id") ?? "";
+      },
+      set id(val: string) {
+        attrs.set("id", val);
+      },
+      attrs,
+      children: [],
+      parent,
+      style: styleObj,
+      value: attrs.get("value") ?? "",
+      focused: false,
+      classList: {
+        add: (...cls) => {
+          for (const c of cls) classSet.add(c);
+          syncClass();
+        },
+        remove: (...cls) => {
+          for (const c of cls) classSet.delete(c);
+          syncClass();
+        },
+        toggle: (cls, force) => {
+          const on = force !== undefined ? force : !classSet.has(cls);
+          if (on) classSet.add(cls);
+          else classSet.delete(cls);
+          syncClass();
+        },
+        contains: (cls) => classSet.has(cls),
+      },
+      dataset,
+      getAttribute: (name) => (name === "class" ? (classSet.size ? [...classSet].join(" ") : null) : attrs.get(name) ?? null),
+      setAttribute: (name, value) => {
+        attrs.set(name, String(value));
+        if (name === "class") {
+          classSet.clear();
+          for (const c of String(value).split(/\s+/).filter(Boolean)) classSet.add(c);
+        }
+      },
+      hasAttribute: (name) => attrs.has(name),
+      removeAttribute: (name) => {
+        attrs.delete(name);
+      },
+      addEventListener: (type, fn) => {
+        const list = listeners.get(type) ?? [];
+        list.push(fn);
+        listeners.set(type, list);
+      },
+      dispatch: (type, extra = {}) => {
+        const event: Record<string, unknown> = {
+          target: node,
+          preventDefault: () => {
+            event.defaultPrevented = true;
+          },
+          defaultPrevented: false,
+          ...extra,
+        };
+        let cur: DomNode | null = node;
+        while (cur) {
+          for (const fn of listenersFor(cur, type)) fn(event);
+          cur = cur.parent;
+        }
+      },
+      focus: () => {
+        node.focused = true;
+      },
+      querySelectorAll: (selector) => collectMatches(node, selector),
+      querySelector: (selector) => collectMatches(node, selector)[0] ?? null,
+      closest: (selector) => {
+        let cur: DomNode | null = node;
+        while (cur) {
+          if (matchesSimpleSelector(cur, selector)) return cur;
+          cur = cur.parent;
+        }
+        return null;
+      },
+      innerHTML: "",
+      textContent: "",
+    };
+    const listenersMap = listeners;
+    function listenersFor(target: DomNode, type: string): Array<(event: Record<string, unknown>) => void> {
+      return target === node ? (listenersMap.get(type) ?? []) : (target as unknown as { _listeners?: Map<string, Array<(e: Record<string, unknown>) => void>> })._listeners?.get(type) ?? [];
+    }
+    (node as unknown as { _listeners: Map<string, Array<(e: Record<string, unknown>) => void>> })._listeners = listenersMap;
+    return node;
+  };
+
+  function matchesSimpleSelector(node: DomNode, selector: string): boolean {
+    const trimmed = selector.trim();
+    if (trimmed.startsWith("#")) return node.attrs.get("id") === trimmed.slice(1);
+    if (trimmed.startsWith(".")) return node.classList.contains(trimmed.slice(1));
+    const attrEq = trimmed.match(/^\[([a-zA-Z0-9_-]+)="([^"]*)"\]$/);
+    if (attrEq) return node.getAttribute(attrEq[1]) === attrEq[2];
+    const attrPresent = trimmed.match(/^\[([a-zA-Z0-9_-]+)\]$/);
+    if (attrPresent) return node.hasAttribute(attrPresent[1]);
+    return node.tag === trimmed.toLowerCase();
+  }
+
+  function collectMatches(root: DomNode, selector: string): DomNode[] {
+    const out: DomNode[] = [];
+    const visit = (n: DomNode) => {
+      for (const child of n.children) {
+        if (matchesSimpleSelector(child, selector)) out.push(child);
+        visit(child);
+      }
+    };
+    visit(root);
+    return out;
+  }
+
+  const root = makeNode("div", new Map([["id", "app"]]), null);
+  const stack: DomNode[] = [root];
+  const tokenRe = /<(\/?)([a-zA-Z0-9-]+)([^>]*)>/g;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(html)) !== null) {
+    const [, closing, tag, rawAttrs] = match;
+    const lower = tag.toLowerCase();
+    if (closing) {
+      for (let i = stack.length - 1; i >= 1; i--) {
+        if (stack[i].tag === lower) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const attrs = new Map<string, string>();
+    const attrRe = /([a-zA-Z0-9_-]+)(?:="([^"]*)")?/g;
+    let a: RegExpExecArray | null;
+    while ((a = attrRe.exec(rawAttrs)) !== null) {
+      attrs.set(a[1], a[2] ?? "");
+    }
+    const parent = stack[stack.length - 1];
+    const el = makeNode(lower, attrs, parent);
+    parent.children.push(el);
+    if (!VOID_TAGS.has(lower) && !rawAttrs.trim().endsWith("/")) {
+      stack.push(el);
+    }
+  }
+  return root;
+}
+
+describe("Inspector tablist accessibility", () => {
+  let cleanup: (() => void) | null = null;
+
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders WAI-ARIA tablist/tab/tabpanel attributes with roving tabindex and arrow-key navigation", () => {
+    vi.useFakeTimers();
+    invokeMock.mockReset();
+    listenMock.mockResolvedValue(unlistenMock);
+    vi.stubGlobal("localStorage", {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    });
+
+    let root = parseMiniDom("");
+    const appProxy: Record<string, unknown> = {
+      get innerHTML() {
+        return root.innerHTML;
+      },
+      set innerHTML(html: string) {
+        root = parseMiniDom(html);
+        root.innerHTML = html;
+      },
+      querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+      querySelector: (sel: string) => root.querySelector(sel),
+    };
+
+    vi.stubGlobal("document", {
+      getElementById: (id: string) => (id === "app" ? appProxy : root.querySelector(`#${id}`)),
+      querySelectorAll: (sel: string) => root.querySelectorAll(sel),
+      querySelector: (sel: string) => root.querySelector(sel),
+      createElement: () => ({
+        _t: "",
+        set textContent(v: string) { this._t = v; },
+        get innerHTML() { return this._t; },
+      }),
+    });
+
+    cleanup = renderInspectorWindow("mac-1", "Test Mac");
+
+    const tablist = root.querySelector('[role="tablist"]');
+    expect(tablist).not.toBeNull();
+    const tabs = root.querySelectorAll(".inspector-toolbar__tab");
+    expect(tabs.length).toBe(9);
+
+    // Initial active tab is Overview: role="tab", aria-selected="true", tabindex="0", aria-controls="panel-overview"
+    expect(tabs[0].getAttribute("role")).toBe("tab");
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    expect(tabs[0].getAttribute("tabindex")).toBe("0");
+    expect(tabs[0].getAttribute("aria-controls")).toBe("panel-overview");
+    expect(tabs[0].getAttribute("id")).toBeTruthy();
+
+    for (let i = 1; i < tabs.length; i++) {
+      expect(tabs[i].getAttribute("role")).toBe("tab");
+      expect(tabs[i].getAttribute("aria-selected")).toBe("false");
+      expect(tabs[i].getAttribute("tabindex")).toBe("-1");
+      expect(tabs[i].getAttribute("aria-controls")).toBe(`panel-${tabs[i].dataset.panel}`);
+    }
+
+    const panels = root.querySelectorAll(".inspector-panel");
+    expect(panels.length).toBe(9);
+    for (let i = 0; i < panels.length; i++) {
+      expect(panels[i].getAttribute("role")).toBe("tabpanel");
+      expect(panels[i].getAttribute("aria-labelledby")).toBe(tabs[i].getAttribute("id"));
+    }
+
+    // ArrowRight moves to Timeline, updates roving tabindex and aria-selected, shows panel, and focuses tab.
+    tabs[0].dispatch("keydown", { key: "ArrowRight" });
+    expect(tabs[0].getAttribute("aria-selected")).toBe("false");
+    expect(tabs[0].getAttribute("tabindex")).toBe("-1");
+    expect(tabs[1].getAttribute("aria-selected")).toBe("true");
+    expect(tabs[1].getAttribute("tabindex")).toBe("0");
+    expect(tabs[1].focused).toBe(true);
+    expect(panels[0].style.display).toBe("none");
+    expect(panels[1].style.display).toBe("");
+
+    // End jumps to the last tab (Debug).
+    tabs[1].dispatch("keydown", { key: "End" });
+    const last = tabs.length - 1;
+    expect(tabs[last].getAttribute("aria-selected")).toBe("true");
+    expect(tabs[last].getAttribute("tabindex")).toBe("0");
+    expect(tabs[last].focused).toBe(true);
+    expect(panels[last].style.display).toBe("");
+
+    // ArrowRight from last wraps to first (Overview).
+    tabs[last].dispatch("keydown", { key: "ArrowRight" });
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    expect(tabs[0].getAttribute("tabindex")).toBe("0");
+    expect(tabs[0].focused).toBe(true);
+
+    // ArrowLeft from first wraps to last (Debug).
+    tabs[0].dispatch("keydown", { key: "ArrowLeft" });
+    expect(tabs[last].getAttribute("aria-selected")).toBe("true");
+    expect(tabs[last].getAttribute("tabindex")).toBe("0");
+
+    // Home jumps back to first (Overview).
+    tabs[last].dispatch("keydown", { key: "Home" });
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    expect(tabs[0].getAttribute("tabindex")).toBe("0");
+    expect(tabs[0].focused).toBe(true);
+  });
+});

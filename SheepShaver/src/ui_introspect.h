@@ -118,4 +118,10 @@ extern void ns_ui_snapshot_mailbox_service_idle(UIProcessCensus census = nullptr
                                                 UIDialogText dialog_text = nullptr);
 extern ns_ui_snapshot::Mailbox &ns_ui_snapshot_mailbox_for_test(void);
 
+struct SeamlessMaskStats;
+extern bool ns_seamless_collect_mask(int width, int height,
+                                     std::vector<uint8_t> *out_mask,
+                                     uint64_t *out_version,
+                                     SeamlessMaskStats *out_stats);
+
 #endif // UI_INTROSPECT_H

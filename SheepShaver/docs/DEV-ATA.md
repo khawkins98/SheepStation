@@ -182,6 +182,19 @@ keep the original and investigate the layout before doing anything else.
 
 ### Release and retirement
 
+The [#70 release audit](https://github.com/khawkins98/SheepStation/issues/70)
+found six distinct payloads in the private archive's `ata_driver.py` history
+through `021c100c`. For each revision, hash the decoded payload with SHA-256
+after zero-padding to a 512-byte boundary. Five digests are in
+`PADDED_IDENTITIES`. The sixth, `e9f4eb88`, appeared in `155b7344` (archive
+#526) and was superseded by `b1f2e481` in `207aef16` (#560).
+
+All three private tags `v0.1.0-alpha.1` through `v0.1.0-alpha.3` and public
+`v1.0.0-rc.1` contain `51051b20`. None of those releases used `e9f4eb88`.
+Development builds may have created disks with it. Keep those disks on
+the unknown-driver path (warn and read as stored) pending evidence from
+a disk or release and validation of the layout and upgrade.
+
 1. For a new payload, reproduce it from assembly, append its padded digest to
    `PADDED_IDENTITIES` and extend the history pin in `test_driver_history`.
    Verify the previous release against copy upgrades and compare default and

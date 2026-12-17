@@ -54,11 +54,51 @@ enum { KERNEL_DATA_BASE = 0x68ffe000u, KERNEL_DATA2_BASE = 0x5fffe000u, KERNEL_A
 inline void idle_resume(void) {}
 """,
     "audio.h": r"""#pragma once
+#include <cstddef>
+#include <cstdio>
+#include <string>
 inline bool g_test_main_mute = false;
 inline bool g_test_host_rpc_quiet = false;
+inline bool g_test_soundin_feature = true;
+inline bool g_test_mic_enabled = false;
+inline bool g_test_cam_enabled = false;
+inline std::string g_test_mic_device;
+inline std::string g_test_cam_device;
 inline void audio_set_main_mute(bool v) { g_test_main_mute = v; }
 inline void audio_set_host_rpc_quiet(bool v) { g_test_host_rpc_quiet = v; }
 inline bool audio_get_host_rpc_quiet(void) { return g_test_host_rpc_quiet; }
+inline bool SoundInFeatureEnabled(void) { return g_test_soundin_feature; }
+inline bool audio_in_set_runtime_capture(bool mic_on, const char *mic_dev, bool cam_on, const char *cam_dev) {
+    g_test_mic_enabled = mic_on;
+    g_test_mic_device = mic_dev ? mic_dev : "";
+    g_test_cam_enabled = cam_on;
+    g_test_cam_device = cam_dev ? cam_dev : "";
+    return true;
+}
+inline void audio_in_get_runtime_capture(bool *mic_on, bool *mic_active, char *mic_dev, size_t mic_cap,
+                                         bool *cam_on, char *cam_dev, size_t cam_cap) {
+    if (mic_on) *mic_on = g_test_mic_enabled;
+    if (mic_active) *mic_active = g_test_mic_enabled;
+    if (mic_dev && mic_cap) std::snprintf(mic_dev, mic_cap, "%s", g_test_mic_device.c_str());
+    if (cam_on) *cam_on = g_test_cam_enabled;
+    if (cam_dev && cam_cap) std::snprintf(cam_dev, cam_cap, "%s", g_test_cam_device.c_str());
+}
+""",
+    "webcam.h": r"""#pragma once
+#include <cstddef>
+#include <cstdio>
+inline bool g_test_webcam_enabled = false;
+inline std::string g_test_webcam_device;
+inline bool webcam_set_runtime_capture(bool cam_on, const char *cam_dev) {
+    g_test_webcam_enabled = cam_on;
+    g_test_webcam_device = cam_dev ? cam_dev : "";
+    return true;
+}
+inline void webcam_get_runtime_capture(bool *cam_on, bool *cam_active, char *cam_dev, size_t cam_cap) {
+    if (cam_on) *cam_on = g_test_webcam_enabled;
+    if (cam_active) *cam_active = g_test_webcam_enabled;
+    if (cam_dev && cam_cap) std::snprintf(cam_dev, cam_cap, "%s", g_test_webcam_device.c_str());
+}
 """,
     "video.h": r"""#pragma once
 #include <cstddef>
@@ -94,6 +134,26 @@ inline void ns_dr_input_trace_phase_arm(unsigned) {}
 #include <cstdlib>
 inline void ExtFSSaveTraceControl(int, uint32_t, const char *, char *, size_t) {
     std::abort();
+}
+struct ExtFSMountRootInfo {
+    uint32_t cnid;
+    char name[32];
+    char path[1024];
+    bool read_only;
+    int32_t open_handles;
+};
+inline bool ss_extfs_is_mounted(void) { return false; }
+inline size_t ss_extfs_get_snapshot(bool *m, bool *v, char *p, size_t c, ExtFSMountRootInfo *, size_t) {
+    if (m) *m = false;
+    if (v) *v = false;
+    if (p && c > 0) p[0] = 0;
+    return 0;
+}
+inline bool ss_extfs_add_root(const char *, const char *, bool, ExtFSMountRootInfo *, char *, size_t) {
+    return false;
+}
+inline bool ss_extfs_remove_root(const char *, uint32_t *, char *, size_t) {
+    return false;
 }
 """,
     "disk.h": r"""#pragma once
@@ -220,8 +280,10 @@ TEST_DRIVER_CPP = r"""#include <arpa/inet.h>
 #include <cstring>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <vector>
 
 #include "adb.h"
 #include "audio.h"
@@ -236,7 +298,8 @@ uint32_t frame_skip = 1;
 
 static std::string g_last_managed_title;
 static int g_frame_x = 100, g_frame_y = 200, g_frame_w = 800, g_frame_h = 600;
-static bool g_frame_pos_valid = true, g_frame_fs = false;
+static int g_frame_dw = 1710, g_frame_dh = 1034;
+static bool g_frame_pos_valid = true, g_frame_fs = false, g_seamless = false;
 static bool g_last_set_pos = false;
 static int g_last_fullscreen_want = -99;
 static std::string g_last_chrome_json;
@@ -272,9 +335,12 @@ bool SDLVideoSetManagedTitle(const char *title) {
     g_last_managed_title = title;
     return true;
 }
-bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *pos_valid, bool *fs) {
+bool SDLVideoGetWindowFrame(int *x, int *y, int *w, int *h, bool *pos_valid, bool *fs,
+                              int *dw, int *dh) {
     *x = g_frame_x; *y = g_frame_y; *w = g_frame_w; *h = g_frame_h;
     *pos_valid = g_frame_pos_valid; *fs = g_frame_fs;
+    if (dw) *dw = g_frame_dw;
+    if (dh) *dh = g_frame_dh;
     return true;
 }
 bool SDLVideoSetWindowFrame(int x, int y, int w, int h, bool set_pos) {
@@ -287,6 +353,14 @@ bool SDLVideoSetFullscreen(int want) {
     g_last_fullscreen_want = want;
     g_frame_fs = (want == -1) ? !g_frame_fs : (want != 0);
     return true;
+}
+bool SDLVideoSetSeamless(int want) {
+    if (want < -1 || want > 1) return false;
+    g_seamless = (want == -1) ? !g_seamless : (want != 0);
+    return true;
+}
+bool SDLVideoGetSeamless(void) {
+    return g_seamless;
 }
 bool SDLVideoSyncChrome(const char *json) {
     g_last_chrome_json = json ? json : "";
@@ -316,6 +390,7 @@ uint32_t ns_rpc_guest_lowmem_aperture_size(void) { return 0; }
 bool ns_rpc_wave1_dr_alias_mapped(void) { return false; }
 
 extern "C" {
+bool ns_cpu_pace_set_percent(int) { return true; }
 void ns_dump_registers_json(char *buf, int sz) { snprintf(buf, (size_t)sz, "{}"); }
 int ns_runtime_pc_publish(uint32_t, uint32_t) { return 0; }
 void ns_cpu_state_snapshot_json(char *buf, int sz) { snprintf(buf, (size_t)sz, "{}"); }
@@ -344,16 +419,9 @@ static int connect_uds(const char *path) {
     assert(fd >= 0);
     struct sockaddr_un addr = {};
     addr.sun_family = AF_UNIX;
-#ifdef __linux__
-    // On Linux rpc_unix.cpp uses abstract namespace for paths.
-    addr.sun_path[0] = '\0';
-    memcpy(addr.sun_path + 1, path, strlen(path));
-    socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + strlen(path));
-#else
     assert(strlen(path) < sizeof(addr.sun_path));
     strcpy(addr.sun_path, path);
     socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(path) + 1);
-#endif
     assert(connect(fd, (struct sockaddr *)&addr, addr_len) == 0);
     return fd;
 }
@@ -470,6 +538,11 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     assert(fgets(sock_path, sizeof(sock_path), f) != nullptr);
     fclose(f);
     sock_path[strcspn(sock_path, "\r\n")] = '\0';
+
+    struct stat st = {};
+    assert(stat(sock_path, &st) == 0);
+    assert(S_ISSOCK(st.st_mode));
+    assert((st.st_mode & 077) == 0);
 
     int ctrl_fd = connect_uds(sock_path);
     int ev_fd = connect_uds(sock_path);
@@ -593,7 +666,7 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
     send_i32(ctrl_fd, RPC_METHOD_GET_WINDOW_FRAME);
     send_i32(ctrl_fd, WIRE_END);
     assert(recv_string_reply(ctrl_fd) ==
-           "{\"x\":120,\"y\":240,\"width\":1024,\"height\":768,\"position_valid\":true,\"fullscreen\":true}");
+           "{\"x\":120,\"y\":240,\"width\":1024,\"height\":768,\"position_valid\":true,\"fullscreen\":true,\"display_width\":1710,\"display_height\":1034}");
 
     // #3814 Track 2B RPC methods: SYNC_CHROME (54) and RAISE_WINDOW (55).
     send_i32(ctrl_fd, WIRE_START);
@@ -789,6 +862,97 @@ static void test_rpc_server_concurrent_peers_and_events(const char *disc_path) {
         assert(n == 0 || (n < 0 && (errno == ECONNRESET || errno == EPIPE)));
         close(unauth_fd);
     }
+
+    // Central per-dispatch authorization must also fail closed on previously
+    // unguarded RPC handlers when NS_CONSOLE_OWNER_PID mismatches the peer PID.
+    auto append_i32 = [](std::vector<uint8_t> &buf, int32_t v) {
+        const uint32_t net = htonl((uint32_t)v);
+        const uint8_t *p = (const uint8_t *)&net;
+        buf.insert(buf.end(), p, p + sizeof(net));
+    };
+    auto append_str = [&](std::vector<uint8_t> &buf, const char *s) {
+        append_i32(buf, RPC_TYPE_STRING);
+        const int32_t len = (int32_t)strlen(s);
+        append_i32(buf, len);
+        buf.insert(buf.end(), (const uint8_t *)s, (const uint8_t *)s + len);
+    };
+    auto expect_unauth_rejected = [&](const std::vector<uint8_t> &frame) {
+        int unauth_fd = connect_uds(sock_path);
+#ifdef MSG_NOSIGNAL
+        const int send_flags = MSG_NOSIGNAL;
+#else
+        const int send_flags = 0;
+#endif
+        ssize_t sent = send(unauth_fd, frame.data(), frame.size(), send_flags);
+        assert(sent == (ssize_t)frame.size());
+        assert(recv_i32(unauth_fd) == WIRE_FAILURE);
+        int eof_probe = 0;
+        ssize_t n = recv(unauth_fd, &eof_probe, sizeof(eof_probe), 0);
+        assert(n == 0 || (n < 0 && (errno == ECONNRESET || errno == EPIPE)));
+        close(unauth_fd);
+    };
+
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_READ_MEMORY);
+        append_i32(frame, RPC_TYPE_UINT32);
+        append_i32(frame, 0);
+        append_i32(frame, RPC_TYPE_UINT32);
+        append_i32(frame, 4);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_SAVE_SNAPSHOT);
+        append_str(frame, "/tmp/unauth-snap");
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 0);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_VOLUME_ATTACH);
+        append_str(frame, "/tmp/unauth.dsk");
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 1);
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 1);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_MOUSE_MOTION_REL);
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 5);
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, -3);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_AUDIO_MUTE);
+        append_i32(frame, RPC_TYPE_INT32);
+        append_i32(frame, 1);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    {
+        std::vector<uint8_t> frame;
+        append_i32(frame, WIRE_START);
+        append_i32(frame, RPC_METHOD_GET_STATS);
+        append_i32(frame, WIRE_END);
+        expect_unauth_rejected(frame);
+    }
+    assert(g_test_main_mute == false);
     unsetenv("NS_CONSOLE_OWNER_PID");
     assert(g_test_mouse_moved.size() == moved_count);
     assert(g_test_mouse_buttons.size() == btn_count);
@@ -992,6 +1156,7 @@ class RpcMultipeerEventsTest(unittest.TestCase):
             shutil.copy2(SHAVER_UNIX / "rpc_server.cpp", sub / "rpc_server.cpp")
             shutil.copy2(SHAVER_UNIX / "rpc_mem_guard.h", sub / "rpc_mem_guard.h")
             shutil.copy2(SHAVER_UNIX.parent / "include" / "vm_sleep.h", sub / "vm_sleep.h")
+            shutil.copy2(SHAVER_UNIX.parent / "include" / "cpu_pace.h", sub / "cpu_pace.h")
 
             driver = sub / "driver.cpp"
             driver.write_text(TEST_DRIVER_CPP)

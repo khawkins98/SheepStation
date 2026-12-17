@@ -231,13 +231,17 @@ int main(){
     # -- open_rsrc (macOS ExtFS) -------------------------------------------
     def test_open_rsrc_creates_with_mode_and_accmode(self):
         code = function(read('shared/MacOSX/extfs_macosx.cpp'), 'static int open_rsrc(const char *path, int flag)')
-        code = code.replace('open(rsrc_path,', 'fake_open(rsrc_path,')
+        code = code.replace('open(rsrc_path,', 'fake_open(rsrc_path,').replace('lstat(path,', 'fake_lstat(path,')
         prefix = r'''
 #include <cassert>
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <fcntl.h>
+#include <sys/stat.h>
 const int MAX_PATH_LENGTH=1024;
-static void make_rsrc_path(const char*p,char*d){snprintf(d,MAX_PATH_LENGTH,"%s/..namedfork/rsrc",p);}
+static bool make_rsrc_path(const char*p,char*d,size_t cap){int n=snprintf(d,cap,"%s/..namedfork/rsrc",p);return n>=0&&(size_t)n<cap;}
+static int fake_lstat(const char*,struct stat *st){memset(st,0,sizeof(*st));st->st_mode=S_IFREG|0644;return 0;}
 static int calls,last_flag,last_mode;
 // A two-argument call records mode -1, so a missing mode is visible.
 static int fake_open(const char*,int flag,int mode=-1){calls++;last_flag=flag;last_mode=mode;
@@ -253,8 +257,77 @@ int main(){
 }
 '''
         self.check('openrsrc', prefix, code, main, {
-            'no mode': code.replace('flag | O_CREAT, 0666)', 'flag | O_CREAT)'),
+            'no mode': code.replace('flag | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0666)',
+                                    'flag | O_CREAT | O_NOFOLLOW | O_CLOEXEC)'),
             'exact flag compare': code.replace('const int accmode = flag & O_ACCMODE;', 'const int accmode = flag;'),
+        })
+
+    # -- SDL3 gamepad init after PrefsInit ---------------------------------
+    def test_sdl_gamepad_not_gated_pre_prefs_init(self):
+        main_src = read('SheepShaver/src/Unix/main_unix.cpp')
+        init_body = function(main_src, 'static bool init_sdl()')
+        self.assertNotIn('SDL_INIT_GAMEPAD', init_body,
+                         'init_sdl() runs before PrefsInit() so it must not gate SDL_INIT_GAMEPAD on PrefsFindBool')
+        self.assertNotIn('PrefsFindBool("gamepad")', init_body,
+                         'init_sdl() runs before PrefsInit() so PrefsFindBool("gamepad") always returns false')
+
+        sdl3_src = read('shared/SDL/video_sdl3.cpp')
+        opt_out_fn = function(sdl3_src, 'static bool gamepad_opt_out_env(void)')
+        gp_init = function(sdl3_src, 'static void gamepad_init_from_video(void)')
+        self.assertIn('NS_M18_USB_HID_GAMEPAD', opt_out_fn)
+        self.assertIn('PrefsFindBool("gamepad")', gp_init)
+        self.assertIn('gamepad_opt_out_env()', gp_init)
+        self.assertIn('SDL_INIT_GAMEPAD', gp_init)
+        self.assertIn('SDL_InitSubSystem(SDL_INIT_GAMEPAD)', gp_init)
+
+        prefix = r'''
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#define SDL_INIT_GAMEPAD 1u
+static bool fake_pref_gamepad = false;
+static bool fake_was_init = false;
+static bool fake_init_ok = true;
+static int fake_init_calls = 0;
+static int fake_scan_calls = 0;
+static bool PrefsFindBool(const char *k) { return strcmp(k, "gamepad") == 0 ? fake_pref_gamepad : false; }
+static unsigned SDL_WasInit(unsigned flags) { return (flags & SDL_INIT_GAMEPAD) && fake_was_init ? SDL_INIT_GAMEPAD : 0u; }
+static bool SDL_InitSubSystem(unsigned flags) {
+    if (flags & SDL_INIT_GAMEPAD) { ++fake_init_calls; if (fake_init_ok) fake_was_init = true; return fake_init_ok; }
+    return false;
+}
+static const char *SDL_GetError() { return "mock error"; }
+static void scan_and_open_first_gamepad(void) { ++fake_scan_calls; }
+'''
+        code = 'static bool s_gamepad_subsystem_initialized_here = false;\n' + opt_out_fn + gp_init
+        main = r'''
+int main() {
+    unsetenv("NS_M18_USB_HID_GAMEPAD");
+    fake_pref_gamepad = false; fake_was_init = false; fake_init_calls = 0; fake_scan_calls = 0;
+    gamepad_init_from_video();
+    assert(fake_init_calls == 0 && fake_scan_calls == 0 && !s_gamepad_subsystem_initialized_here);
+
+    fake_pref_gamepad = true;
+    setenv("NS_M18_USB_HID_GAMEPAD", "0", 1);
+    gamepad_init_from_video();
+    assert(fake_init_calls == 0 && fake_scan_calls == 0 && !s_gamepad_subsystem_initialized_here);
+
+    unsetenv("NS_M18_USB_HID_GAMEPAD");
+    fake_init_ok = false;
+    gamepad_init_from_video();
+    assert(fake_init_calls == 1 && fake_scan_calls == 0 && !s_gamepad_subsystem_initialized_here);
+
+    fake_init_ok = true;
+    gamepad_init_from_video();
+    assert(fake_init_calls == 2 && fake_scan_calls == 1 && s_gamepad_subsystem_initialized_here);
+    return 0;
+}
+'''
+        self.check('gamepad_init', prefix, code, main, {
+            'ignores pref': code.replace('!PrefsFindBool("gamepad")', 'false'),
+            'ignores opt-out': code.replace('gamepad_opt_out_env()', 'false'),
+            'scans on init failure': code.replace('\t\t\treturn;\n\t\t}', '\t\t}', 1),
         })
 
 

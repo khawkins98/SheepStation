@@ -73,17 +73,17 @@ export function renderWizardNav(options: { back: boolean; primary: string; busy?
 }
 
 /** The conclusion has a stable legacy id (3); navigation follows the visible order, not id arithmetic. */
-export function setupStepOrder(oldWorld: boolean): number[] {
-  return oldWorld ? [0, 1, 2, 4, 3] : [0, 2, 4, 3];
+export function setupStepOrder(oldWorld: boolean, offerApps = false): number[] {
+  return oldWorld ? [0, 1, 2, 4, 3] : offerApps ? [0, 2, 4, 5, 3] : [0, 2, 4, 3];
 }
 
-export function setupStepMove(oldWorld: boolean, current: number, direction: -1 | 1): number | null {
-  const order = setupStepOrder(oldWorld);
+export function setupStepMove(oldWorld: boolean, current: number, direction: -1 | 1, offerApps = false): number | null {
+  const order = setupStepOrder(oldWorld, offerApps);
   const position = order.indexOf(current);
   return position < 0 ? null : order[position + direction] ?? null;
 }
 
-export function setupCanRevisit(oldWorld: boolean, current: number, target: number): boolean {
-  const order = setupStepOrder(oldWorld);
+export function setupCanRevisit(oldWorld: boolean, current: number, target: number, offerApps = false): boolean {
+  const order = setupStepOrder(oldWorld, offerApps);
   return order.indexOf(target) >= 0 && order.indexOf(target) < order.indexOf(current);
 }

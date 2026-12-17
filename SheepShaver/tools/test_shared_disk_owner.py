@@ -207,7 +207,8 @@ static std::string mode;
 static bool MachineProfileIsNewWorld(){return newworld;}
 static bool RomCompatIsV0228(){return exact_rom;}
 static bool MachineFrontierGate(const char *s){assert(!strcmp(s,"NS_EXTFS_DISK_UNIT62"));return policy;}
-static const char *PrefsFindString(const char *s){assert(!strcmp(s,"extfs"));return configured?"owned-shared":"false";}
+[[maybe_unused]] static const char *PrefsFindString(const char *s){assert(!strcmp(s,"extfs"));return configured?"owned-shared":"false";}
+static bool ss_extfs_has_roots(void){return configured;}
 static bool DiskDriverIsOpen(){return driver_open;}
 static bool DiskBackendsAwaitFreshRegistration(){return backend_ready&&!driver_open;}
 static bool DiskRegisteredVolumesMatchRefNum(int16 r){assert(r==installed_ref&&r!=-63);return backend_registered;}
@@ -426,6 +427,8 @@ static inline bool ns_guest_clock_armed(){return false;}
 static inline bool ns_guest_clock_idle_relax_armed(){return false;}
 static inline void ns_guest_clock_idle_begin(uint64_t){}
 static inline void ns_guest_clock_idle_end(){}
+static inline void ns_cpu_pace_idle_begin(){}
+static inline void ns_cpu_pace_idle_end(){}
 extern "C" unsigned ns_m18_cpu_execute_depth(){return depth;}
 static void force_altivec_idle_service(){++idle_calls;}
 static void ns_m18_memsize_legacy_idle_rebase(){}

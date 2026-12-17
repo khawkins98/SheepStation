@@ -1,6 +1,48 @@
 # W2.2 source-name records. Reviewed semantic fields are evidence-backed; null fields are deferred.
 # Edit this file, then run env_inventory.py emit for the generated view.
 records:
+  - name: "NS_ATAPI_PACING"
+    source_anchor: "SheepShaver/src/machine/dev_atapi.cpp:AtapiReloadPacingFromEnv"
+    purpose: "Opt-in virtual-clock optical transfer and seek pacing fallback for non-universal Mac OS 9 CDs (default off, 0 delay). Literal 1 enables 52x transfer + 20 ms seek latency via ATA_DMA_NOT_READY -> DBDMA_XFER_NOT_READY."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[ATAPI-PACING]"
+    output_marker_source_file: "SheepShaver/src/machine/dev_atapi.cpp"
+    lane_visibility: "AtapiDevice DMA READ(10)/READ(12) virtual-clock readiness gate when a pacing clock is bound; 0 delay when off."
+    blind_to: "PIO transfers and unpaced universal 9.2.2 installs (which use NS_NW_INSTALLER_PSN_FIX)."
+    issue: null
+    added: "2026-12-17"
+    superseded_by: null
+    receipt: "[ATAPI-PACING] on NS_ATAPI_PACING=1: ns_per_block= seek_ns= (virtual-clock DMA pacing)."
+  - name: "NS_SEAMLESS"
+    source_anchor: "shared/SDL/video_sdl3.cpp:resolve_seamless_enabled"
+    purpose: "Opt-in transparent desktop cutout over guest Mac OS 9 windows (overrides seamless pref when set to 1; default off)."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "macOS SDL3 window creation and presentation (shared/SDL/video_sdl3.cpp); zero overhead when off."
+    blind_to: "Non-macOS targets, SDL2, and fullscreen mode; falls back to full opaque if guest desktop is not ready."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: "Borderless transparent SDL3 overlay with desktop pixels masked via ns_seamless_collect_mask."
+  - name: "NS_SEAMLESS_PROBE"
+    source_anchor: "SheepShaver/src/ui_introspect.cpp:ns_seamless_collect_mask"
+    purpose: "Literal 1 enables bounded diagnostic logging of Layer-1 (0x0A90) window/menu mask stats once guest desktop is ready."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[SEAMLESS-PROBE]"
+    output_marker_source_file: "SheepShaver/src/ui_introspect.cpp"
+    lane_visibility: "Idle hook (ui_introspect_service) and seamless mask collection after EmulOpGuestDesktopReady(); capped at 32 change lines."
+    blind_to: "Pre-READY boot states and per-pixel alpha presentation unless NS_SEAMLESS=1 is also active."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: "[SEAMLESS-PROBE] layers= windows= drawn= mbar_h= open_menu= mask_pixels= refused=."
   - name: "NS_ATA_DRIVER_OVERLAY"
     source_anchor: "SheepShaver/src/machine/dev_ata.cpp"
     purpose: "Serve the current clean-room ATA driver for exact known stale identities in canonical generated disks. Literal 0 requests raw sectors. Guest writes to substituted sectors invalidate the view."
@@ -4735,6 +4777,18 @@ records:
     blind_to: null
     issue: null
     added: null
+    superseded_by: null
+    receipt: null
+  - name: "NS_M18_DEV_AWACS"
+    source_anchor: "SheepShaver/src/machine/machine_profile.cpp"
+    purpose: "Enable NewWorld KeyLargo Screamer/AWACS audio codec (`0xF3014000`) + TX/RX DBDMA (`0xF3008000`/`0xF3008100`) + `/pci@f2000000/mac-io@c/davbus@14000/sound` OF node, bypassing `nift -20489` HLE interception so `Apple Audio Extension` runs `Apple Mixer` (`'QDM2'` etc.) natively."
+    default: "on (NewWorld, unset/empty); 0/off/false/no = off (rollback); paravirtual/newclassic off unless set"
+    output_marker: "[AWACS]"
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: null
+    blind_to: null
+    issue: 11
+    added: "2026-12-15"
     superseded_by: null
     receipt: null
   - name: "NS_M18_DISK_BOOTDEV"
@@ -11944,6 +11998,18 @@ records:
     added: null
     superseded_by: null
     receipt: null
+  - name: "NS_M18_USB_HID_GAMEPAD"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
+    purpose: "Force virtual USB HID gamepad attach on OHCI port 2 without a physical SDL3 controller, or disable gamepad support with 0"
+    default: "unset (port 2 attaches only when a physical SDL3 gamepad is open; 0 opts out; 1 forces virtual attach)"
+    output_marker: "[OHCI-GAMEPAD]"
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: "NewWorld OHCI port 2 HID gamepad attachment and report delivery"
+    blind_to: "Guest InputSprocket / HID Library binding inside Mac OS when Mac OS fails to load USBHID or when port 2 is owned by mass storage"
+    issue: null
+    added: null
+    superseded_by: null
+    receipt: null
   - name: "NS_M18_USB_HID_MOUSE"
     source_anchor: "SheepShaver/src/Unix/main_unix.cpp"
     purpose: null
@@ -12340,6 +12406,60 @@ records:
     added: "2026-09-12"
     superseded_by: null
     receipt: "Four candidate windows,1024 pairs each; first AF0 change,64 predecessor samples with overwrite count; checked CPU snapshot or UNAVAILABLE."
+  - name: "NS_UC3_TRACE_STATS"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:traceStatsEnabled"
+    purpose: "Enables per-frame FE67 v3 trap/byte snapshot logging and guest VM span/write receipts on stderr for UnClassic sessions."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[UC3-STATS-SNAP]"
+    output_marker_source_file: null
+    lane_visibility: "Diagnostic and benchmark runs with FE67 v3 UnClassic sessions."
+    blind_to: "Does not measure guest compositor redraw cost or host VNC transport latency."
+    issue: null
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "[UC3-STATS-SNAP], [UC3-VM-SPAN], and [UC3-VM-WRITE] lines on stderr when enabled."
+  - name: "NS_UNCLASSIC_DIR"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
+    purpose: "Deterministic per-VM runtime control directory passed by SheepStation at Mac launch for FE67 v3 (`uc3`) and companion sockets (takes precedence over `NS_UNCLASSIC_PAIR` when both are set; also read by `video_sdl3.cpp`)."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Managed SheepStation launches for UnClassic Macs and developer pair runs. Missing socket file fails closed cleanly without disturbing Mac boot."
+    blind_to: "A configured directory alone cannot establish a running Linux VM or connected application."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: null
+  - name: "NS_UNCLASSIC_PAIR"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
+    purpose: "Fallback pair runtime directory for FE67 v3 (`uc3`) and companion Unix sockets in developer launcher runs (used when `NS_UNCLASSIC_DIR` is unset)."
+    default: "off"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Developer launches only. Ignored when `NS_UNCLASSIC_DIR` is set; setting `NS_UNCLASSIC_SOCKET` refuses the connection."
+    blind_to: "A configured path alone cannot establish a connected application or a rendered frame."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: null
+  - name: "NS_UNCLASSIC_SOCKET"
+    source_anchor: "SheepShaver/src/include/unclassic_sessions.h:openUc3Socket"
+    purpose: "Disable/refusal sentinel for legacy single-socket v1 launches; setting any value refuses `NS_UNCLASSIC_DIR`/`NS_UNCLASSIC_PAIR` bridge connections (`openUc3Socket` returns `-1`, `handleOpen` returns `0`)."
+    default: "off"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "Developer negative-control / disable override only."
+    blind_to: "Cannot re-enable retired v1 single-socket mode."
+    issue: null
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: null
   - name: "NS_QEMU_VM_EXECUTION_MAP"
     source_anchor: "SheepShaver/tools/qemu-gestalt-observer-plugin.c:vmmap_configure"
     purpose: "[#1416](https://github.com/khawkins98/NewSheep/issues/1416) oracle binding for bounded time-bin observation."
@@ -13813,6 +13933,20 @@ records:
     added: "2026-12-13"
     superseded_by: null
     receipt: "jit-test/run-mftb-isync-jit.py; [JIT-SELF-LOOP] REPORT mftb_sites=<count>"
+  - name: "NS_JIT_MFTB_PAIR"
+    source_anchor: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp:jit_mftb_pair_enabled"
+    purpose: "Coalesces up to two contiguous same-block mftb/mftbu (TBR 268/269) instructions after an emitted pk_guest_tb() trampoline call (as emitted by Mac OS 9 UpTime()/Microseconds() mftbu; mftb; mftbu loops) by reusing the atomic 64-bit TB returned in X0, while 32-bit MOV Wd, W0 preserves zero-extension. Literal 0 disables reuse and calls pk_guest_tb() per instruction."
+    default: "on (unset); 0 = off (per-insn trampoline call); any other value = on"
+    off_state: "printed-with-status"
+    couples_behaviour: "true"
+    output_marker: "[JIT-SELF-LOOP]"
+    output_marker_source_file: "SheepShaver/src/kpx_cpu/src/cpu/jit/aarch64/ppc-jit.cpp"
+    lane_visibility: "SheepShaver legacy AArch64 JIT when NS_JIT_MFTB=1 and ns_detlog_armed() is false"
+    blind_to: "NS_JIT_MFTB=0, detlog-armed runs, cross-block sequences, non-contiguous instructions, and standalone rom-harness"
+    issue: "#15"
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "jit-test/run-mftb-isync-jit.py; [JIT-SELF-LOOP] REPORT mftb_pair=<count>"
   - name: "NS_MACHINE_FORM_FACTOR"
     source_anchor: "SheepShaver/src/machine/machine_profile.cpp:MachineConfigInit"
     purpose: "Selects NewWorld Coherent Memory machine form factor: desktop (PowerMac3,1 with via-cuda) or laptop (PowerBook3,2 with via-pmu, KeyLargo GPIO extint-gpio1, and host battery telemetry). Non-NewWorld profiles always clamp to desktop."
@@ -14099,6 +14233,20 @@ records:
     added: "2026-12-11"
     superseded_by: null
     receipt: "[SNAPSHOT-RESTORE] status=ok ... followed by [SNAPSHOT-SAVE] status=ok"
+  - name: "NS_STATION_INBOX"
+    source_anchor: "SheepShaver/src/emul_op.cpp"
+    purpose: "Absolute path to the per-run private Guest Services inbox on macOS. Requires disconnected Shared Folders. A separate grant controls disk information and report export."
+    default: "off"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[STATION-DISK]"
+    output_marker_source_file: "SheepShaver/src/main.cpp"
+    lane_visibility: "macOS ExtFS startup and OP_DEBUG_STR disk requests"
+    blind_to: "Startup readiness alone does not establish a grant or a completed export."
+    issue: "#111"
+    added: "2026-12-16"
+    superseded_by: null
+    receipt: "[STATION-DISK] inbox protocol=1 ready"
   - name: "NS_TESTBENCH"
     source_anchor: "SheepShaver/src/emul_op.cpp"
     purpose: "Enables the in-guest [SHEEPSTATION-TESTBENCH] verdict channel on OP_DEBUG_STR (0xfe67) when set to literal '1'. Accepts '[SHEEPSTATION-TESTBENCH]rc=<0-49> nonce=<X>' (printing '[TESTBENCH] rc=N nonce=X', setting exit code 200+N, and calling RequestHostForceQuit()) and '[SHEEPSTATION-TESTBENCH]nonce' (returning up to 12 bytes of NS_TESTBENCH_NONCE in d0..d3 with zero guest RAM writes). When unset or not '1', [SHEEPSTATION-TESTBENCH] payloads are ignored without quitting so an ordinary guest cannot exit the emulator."
@@ -14127,3 +14275,101 @@ records:
     added: "2026-12-12"
     superseded_by: null
     receipt: "Matching nonce in '[TESTBENCH] rc=<N> nonce=<X>' and 'GUEST-VERDICT: PASS|FAIL rc=<N>'"
+  - name: "NS_SDL3_IOSURFACE_FRAME"
+    source_anchor: "shared/SDL/video_sdl3.cpp"
+    purpose: "Stage 1A L5 opt-in A/B toggle for double-buffered CoreVideo CVPixelBufferRef / IOSurface-backed SDL3 Metal textures via SDL_PROP_TEXTURE_CREATE_METAL_PIXELBUFFER_POINTER (helpers derived from ibraud/SheepRazor). Literal '1' enables on macOS Metal renderers and falls back to SDL_CreateTexture/SDL_LockTexture if unsupported; any other value or unset uses standard SDL_LockTexture."
+    default: "0 (unset; standard SDL_LockTexture); 1 = IOSurface/CVPixelBufferRef double-buffered Metal texture"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[L5-FRAME-MODE]"
+    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
+    lane_visibility: "shared/SDL/video_sdl3.cpp (init_sdl_video, ati_follow_staging_on_renderer_locked, present_sdl_video) and shared/MacOSX/utils_macosx.mm"
+    blind_to: "Non-macOS targets, non-Metal renderers (software/opengl/dummy fall back to SDL_LockTexture), and SDL2 builds"
+    issue: "#36"
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: "test_l5_iosurface_frame; [L5-FRAME-MODE] mode=iosurface|sdl_lock requested=0|1"
+  - name: "NS_L5_FRAME_METRICS"
+    source_anchor: "shared/SDL/video_sdl3.cpp"
+    purpose: "Stage 1A L5 deterministic frame-upload instrumentation. When literal '1', records presented frames, dirty pixels copied, cumulative lock+copy+unlock microseconds via SDL_GetTicksNS(), and Mach task_info(TASK_EVENTS_INFO) page/CoW fault deltas between first frame and shutdown on macOS, printing [L5-FRAME-MODE] at init and [L5-FRAME-METRICS] once at video shutdown / atexit."
+    default: "0 (unset; no L5 metrics printed)"
+    off_state: "absent-line"
+    couples_behaviour: "false"
+    output_marker: "[L5-FRAME-METRICS]"
+    output_marker_source_file: "shared/SDL/video_sdl3.cpp"
+    lane_visibility: "shared/SDL/video_sdl3.cpp (init_sdl_video, present_sdl_video, VideoExit / atexit)"
+    blind_to: "Frames before first present, non-macOS Mach fault counters (0 on non-Apple), and _Exit() abnormal termination bypassing atexit/VideoExit"
+    issue: "#36"
+    added: "2026-12-14"
+    superseded_by: null
+    receipt: "[L5-FRAME-MODE] mode=... requested=... at init; [L5-FRAME-METRICS] mode=... frames=... dirty_pixels=... lock_us_total=... cow_faults=... page_faults=... at shutdown"
+  - name: "NS_SOUND_INPUT"
+    source_anchor: "shared/audio.cpp:SoundInFeatureEnabled"
+    purpose: "Opt-in .AppleSoundInput driver replacement and SDL3 microphone capture (default off unless pref 'soundin' is true or literal '1'). Patches both legacy DRVR -16501/-16500 and Mac OS 9.2.2 DRVR id=4 name '.AppleSoundInput' (#11, #78)."
+    default: "0 (unset; .AppleSoundInput stays unpatched and host capture disabled)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[SOUNDIN]"
+    output_marker_source_file: "SheepShaver/src/rsrc_patches.cpp"
+    lane_visibility: "shared/audio.cpp (SoundInFeatureEnabled, SoundIn* HLE handlers), SheepShaver/src/rsrc_patches.cpp (CheckLoad), shared/SDL/audio_sdl3.cpp"
+    blind_to: "SDL2 builds and boots where neither pref 'soundin' nor NS_SOUND_INPUT=1 was set at startup"
+    issue: "#11"
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "[SOUNDIN] Patched DRVR .AppleSoundInput (id=... size=...); test_sound_input"
+  - name: "NS_SOUNDIN_TEST_TONE"
+    source_anchor: "shared/SDL/audio_sdl3.cpp:in_test_tone_enabled"
+    purpose: "Deterministic 440 Hz PCM capture generator for offline/CI verification of .AppleSoundInput without host microphone hardware (#11, #78). Literal '1' enables; unset or any other value uses real SDL3 host capture."
+    default: "0 (unset; uses real SDL3 recording device when sound input is enabled)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "shared/SDL/audio_sdl3.cpp (in_start, in_read) when audio_in runtime mic capture is enabled"
+    blind_to: "SDL2 builds and physical microphone hardware paths"
+    issue: "#11"
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "test_sound_input; non-zero big-endian/8-bit PCM delivered to SoundInPrime ioBuffer"
+  - name: "NS_WEBCAM"
+    source_anchor: "SheepShaver/src/webcam.cpp:WebcamFeatureEnabled"
+    purpose: "Opt-in Classic Mac OS QuickTime camera passthrough over the 0xFE7F 'NSCM' F-line bridge (default off unless pref 'camera' is true or literal '1') (#11, #78)."
+    default: "0 (unset; webcam open and grab calls are refused and host camera stays closed)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[WEBCAM]"
+    output_marker_source_file: "SheepShaver/src/webcam.cpp"
+    lane_visibility: "SheepShaver/src/webcam.cpp (WebcamInit, webcam_handle_guest_fline), SheepShaver/src/kpx_cpu/sheepshaver_glue.cpp, SheepShaver/src/MacOSX/webcam_macos.mm"
+    blind_to: "Guest sessions without WebcamExtension ('vdig') installed or non-NewWorld machine profiles"
+    issue: "#11"
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "[WEBCAM] Enabled at startup (mode=...); test_webcam_vdig"
+  - name: "NS_WEBCAM_TEST_PATTERN"
+    source_anchor: "SheepShaver/src/webcam.cpp:test_pattern_env_enabled"
+    purpose: "Deterministic moving 320x240 test-pattern video frame generator for offline/CI verification of the 'vdig' camera channel without physical camera hardware (#11, #78). Literal '1' enables; device '__test_pattern__' also selects it."
+    default: "0 (unset; uses authorized macOS AVFoundation camera device when camera input is enabled)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: null
+    output_marker_source_file: null
+    lane_visibility: "SheepShaver/src/webcam.cpp (webcam_handle_guest_fline, generate_test_pattern_bgra)"
+    blind_to: "Physical AVFoundation camera hardware paths"
+    issue: "#11"
+    added: "2026-12-15"
+    superseded_by: null
+    receipt: "test_webcam_vdig; consecutive ARGB32/RGB555/2vuy frames produce distinct checksums"
+  - name: "NS_CPU_SPEED"
+    source_anchor: "SheepShaver/src/Unix/main_unix.cpp:ns_cpu_pace_resolve_startup_percent"
+    purpose: "Override the 4 ms duty-cycle CPU execution speed percentage (integer 1..100) at startup instead of pref 'cpuspeed', while keeping VirtClock TB/DEC/Ticks unscaled at 1.0x wall time. Invalid non-empty values fail closed with exit(2)."
+    default: "100 (unset; uses pref cpuspeed when valid 1..100, else 100 with zero JIT fast-path overhead)"
+    off_state: "absent-line"
+    couples_behaviour: "true"
+    output_marker: "[CPU-PACE]"
+    output_marker_source_file: "SheepShaver/src/Unix/main_unix.cpp"
+    lane_visibility: "main_unix.cpp startup + 60 Hz pacing helper; check_spcflags() and AArch64 JIT SPCFLAG_CPU_PACE (bit 12) armed polls at execute_depth <= 1"
+    blind_to: "Nested Execute68k calls (execute_depth > 1), pownap_wait / OP_IDLE_TIME / vm_sleep idle windows (paused by design), and host thermal throttling."
+    issue: "ptolemy-2a"
+    added: "2026-12-17"
+    superseded_by: null
+    receipt: "[CPU-PACE] ARMED speed=...% (4 ms duty cycle; VirtClock unscaled); test_cpu_pace"

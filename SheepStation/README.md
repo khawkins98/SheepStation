@@ -76,6 +76,10 @@ library banner, Settings, and picker. For a quarantined `SheepShaver` binary, Sh
 **Clear Quarantine** before launch. How the engine is chosen and checked:
 [Engine selection and the engine marker](DEVELOPMENT.md#engine-selection-and-the-engine-marker).
 
+In the same **SheepStation → Settings…** (`Cmd+,`) window, **UnClassic Linux Runtime** downloads,
+verifies (SHA-256), or removes the optional Debian 13 ARM64 Linux runtime bundle
+([see UnClassic](#unclassic-debian-13-linux-apps)).
+
 ## Create your first VM
 
 SheepStation targets **Mac OS 9.2.2**. Choose **New Mac…**; **Select a Setup Method** defaults
@@ -148,7 +152,8 @@ Default Display afterward stays sticky.
 3. If prompted, initialize the disk in **Utilities → Drive Setup**, run **Install Mac OS**, and
    finish Setup (click **Continue** if the in-app Help driver-update notice appears).
 4. Choose **Special → Shut Down** inside Mac OS, then in SheepStation choose **Eject Installer
-   CD…** (or **Actions → Finish Installation…**) → **Eject CD & Start Mac**.
+   CD…** (or **Actions → Finish Installation…**). To set up Guest Tools on this startup,
+   select **Start Guest Tools setup when Finder opens** if offered. Choose **Eject CD & Start Mac**.
 5. Mac OS 9.2.2 boots from its new disk and shows **Installation complete** at the Finder desktop.
    Use **Boot Installer Again** to repair or **Locate Installer ISO…** if the ISO moved.
 
@@ -179,28 +184,166 @@ it; restore transactionally through Recovery rather than copying over `system.ds
 
 Use **Insert Disc…** in the Console or **Mac Settings → CD/DVD** to attach a read-only disc image
 through the normal ATAPI path (persisted across starts; separate from the repair-installer ISO and
-writable `system.dsk`). To eject while running, first select the CD in Finder and choose
-**Special → Eject** (Command-E), wait for its desktop icon to vanish, then click **Eject Disc** in
-SheepStation so Mac OS releases the volume before the host closes it. When stopped, **Eject Disc**
-clears the selection immediately. If VM creation succeeds but launch fails, use **Retry Start** or
+writable `system.dsk`). To swap discs, quit any app running from the CD and select
+the CD in Finder. Press **Command-Y** (Put Away) and wait for its icon to disappear and
+the host drive to show empty. Then insert the next disc. When stopped, **Eject Disc**
+clears the selection immediately.
+
+Use **Force Eject** only for a stuck disc. Forcing out a mounted CD can leave a stale
+desktop icon or cause a read error. If Mac OS asks to initialize a replacement CD,
+choose **Eject**. Clear the old icon in Finder before trying again. If it persists,
+shut down the Mac, clear the drive and start again.
+
+If VM creation succeeds but launch fails, use **Retry Start** or
 **Review Media**.
+
+### Recommended applications
+
+In **Finish Installation**, **Start without extras** is selected by default. Choose one disc
+for this startup. You can insert another later after ejecting the first.
+
+1. For a new Mac OS 9.2.2 installation with separate disks and Shared Folders disconnected,
+   select **Choose recommended applications…**, then **Eject CD & Start Mac**.
+2. When Finder opens, choose a trusted local `Sheep Updates.dsk` or the matching
+   `Sheep Updates-<catalog hash>.dsk` from your private feed builder. Cancel to skip.
+   You can also use **Mac Settings → Guest Services → Insert Sheep Updates…** while
+   the Mac is running. Leave SheepDisk access off.
+3. In Finder, open the read-only disc. Drag the entire **Sheep Updates** folder to the
+   writable Mac OS desktop. Keep **SheepPkg** and **Packages** beside **Sheep Update**.
+   For an upgrade, quit the apps and back up the entire existing folder. Replace
+   **Sheep Update**, **SheepPkg**, **Packages** and **Previews** together in
+   that folder. Preserve **Installed** and preferences. A separate copy has
+   its own installation history.
+4. Double-click **Sheep Update** in the writable copy. Click **Update Now**, review
+   release notes, select applications and click **Install**. Use **Installed** to review
+   the result. Quit disc applications and select the CD in Finder. Press **Command-Y**
+   and wait for its icon to disappear. Reserve **Force Eject** for a stuck disc.
+
+The catalog works offline. Only use local media you trust. The optional
+[private channel](../docs/dev/STATION-DISK.md#private-full-disc-channel) checks the
+entire disc against a configured SHA-256 digest on download and on each cached use.
+The catalog hash in a filename covers only the catalog. No Apple software is included. See
+[private disc checks and limits](../docs/dev/STATION-DISK.md#sheep-updates).
+
+### Optional runtime installers for English Mac OS 9.2.2
+
+Use a disposable Mac with separate disks and Shared Folders disconnected. Keep a backup
+made while the Mac was shut down. If you need to make one first, choose **Start without
+extras**, shut down in Finder and back up the Mac before continuing.
+
+1. In **Finish Installation**, choose **Choose runtime installers…** and start the Mac.
+   Alternatively, while running, use **Mac Settings → Guest Services → Insert Runtime
+   Installers…** with an empty drive. SheepDisk access can stay off.
+2. Confirm the guest runs **English Mac OS 9.2.2**. SheepStation cannot detect the
+   language. Choose your trusted private **System Profile** or **Sheep Workshop** image.
+   Cancel to skip. The disc goes into the read-only optical drive.
+3. In Finder, open **SystemProfile** at the root of System Profile or under
+   **System Updates** on Sheep Workshop. Choose **Check**. The Workshop app installer
+   is independent of these updates.
+4. **Update CarbonLib** replaces the supported CarbonLib 1.5 with 1.6.1 and keeps the
+   original. **Restore CarbonLib** reverses only this change. If CarbonLib is missing,
+   restore it before restarting.
+5. Separately, **Open Installer** starts AppleScript 1.8.3 setup. Review Apple's license
+   and destination yourself. Proceed only if you agree. Save your work before accepting
+   a restart. After restarting, check **RuntimeLab** and **Identity** on the disc.
+   Quit disc applications, select the CD in Finder and press **Command-Y**.
+   Use Guest Services to force eject only if the disc is stuck.
+
+SheepStation does not download or bundle these Apple files. Keep this disc private.
+See [runtime media checks](../docs/dev/STATION-DISK.md#private-runtime-installers).
+
+### UnClassic (Debian 13 Linux apps)
+
+UnClassic lets you run modern Debian 13 ARM64 Linux applications (such as Firefox, Geany, and
+Flathub apps) directly inside native Mac OS 9.2.2 windows on Apple silicon Macs. Linux starts
+lazily on demand when you open a Linux app and shuts down automatically after idle inactivity.
+
+- **Requirements:** Installed separate-disk **Mac OS 9.2.2** New World Mac with **Coherent Memory**,
+  automatic `v02.28` ROM, and at least **128 MB** of Mac Memory (64 MB is refused while UnClassic
+  is enabled). Only one UnClassic Mac may run at a time.
+- **Setup:** Open **SheepStation → Settings… → UnClassic Linux Runtime** (`Cmd+,`) and click
+  **Install Linux Runtime** to download and SHA-256-verify the optional `GPL-2.0-or-later` runtime
+  bundle (~711 MB). Enable UnClassic in the Setup Assistant when creating a new Mac, or toggle it
+  on or off while stopped in **Mac Settings → UnClassic** (turning UnClassic off preserves your
+  files and app choices).
+- **Software Center & shortcuts:** Open **Software Center** on the **UnClassic** volume to browse,
+  install, and remove apps (Flathub changes require native macOS confirmation dialogs) or run
+  **Sync Shortcuts** (`Cmd+U`) to refresh app shortcuts copied onto your Desktop or Startup Disk.
+  Shortcuts copied onto your Startup Disk continue to launch UnClassic even when a CD/DVD or
+  Exchange disk uses the second disk slot.
+- **Second disk slot sharing:** When UnClassic is enabled and no CD/DVD, Exchange disk, or
+  **Finish Installation** disc is attached, the `UnClassic` volume occupies device 1. Live
+  **Insert Disc…**, **Insert Guest Tools**, and **Guest Services** disc inserts are unavailable
+  while `UnClassic` is mounted in slot 1 (shut down and turn UnClassic off temporarily in
+  **Mac Settings → UnClassic** to insert Guest Tools or Guest Services discs later).
+- **File handoff, links, printing, and known limits:** Drag files onto a Linux app wrapper (`odoc`),
+  hand off browser links (`GURL`), print via CUPS PDF into SheepStation's Prints folder, and use
+  **Control-click** for context menus (Mac OS 9 has no native two-button right-click). Snapshots and
+  suspend-to-disk are unavailable while UnClassic is enabled (shut down and turn UnClassic off in
+  **Mac Settings → UnClassic** first), host HFS volumes are not shared into Linux, and Linux apps
+  that draw their own titlebars (such as Firefox) retain inner minimize/maximize/close controls
+  inside the Platinum frame.
 
 ### Guest Tools
 
+In **Finish Installation**, select **Start Guest Tools setup when Finder opens** to have
+SheepStation insert the disc and ask Mac OS 9 to open the wizard.
+Choose **Start without extras** to skip setup. Once you finish installation, SheepStation will skip the
+separate Guest Tools prompt for this Mac for the rest of the session. You can still choose
+**Insert Guest Tools** manually.
+
+If Mac OS is still reading the system disk, automatic setup can repeat its check twice
+before inserting the disc. If the drive stays empty, wait for disk activity to stop,
+then choose **Insert Guest Tools** in the optical drive menu. Manual insertion requires
+another click after a busy warning. To change discs, select the current disc in Finder
+and press **Command-Y** before inserting the next one.
+
+If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-click
+**Setup Guest Tools**. SheepStation leaves the AutoPlay preference alone.
+
+The automatic wizard leaves Network Check and Shared Folder Helper unchecked.
+You can select them once you have configured networking or shared folders.
+The manual wizard keeps its usual defaults. On Guest Tools 10 and later, click a tool name or use
+Up and Down to read its description beneath the list. This leaves the checkboxes
+unchanged. Press Space or click a checkbox to toggle a tool. **Clear All** lets you
+start with one tool. **Defaults** restores the choices for the way you opened the wizard.
+
+Choose **Review** to see the tools in launch order. **Back** preserves your choices.
+Only **Run Tools** opens the selected tools. Escape cancels before launch.
+Older discs may have a single **Continue** button.
+Guest Tools 11 shows **Installed**, **Removed**, **Canceled** or **Failed**
+when Finder Hibernate Menu or QuickTime Webcam reports a result.
+**Unconfirmed** means setup received no result. Check the tool before trying again.
+On older discs, **Ran** means only that the tool opened.
+Unchecked tools stay out of the summary.
+Finder Hibernate Menu and
+QuickTime Webcam install system extensions. If tools report changes that need a restart,
+the summary offers **Restart** and **Later**. One restart applies those changes together.
+Save open work first. Pressing Return chooses **Later**. On a restart, SheepStation attempts to
+eject the first-start disc so the wizard stays closed. If it opens again, choose **Cancel**.
+
+The choice applies only to that startup. SheepStation waits briefly for Finder, then
+allows up to 30 seconds from desktop confirmation for a busy host dialog or storage action
+to clear. If that times out, choose **Insert Guest Tools** manually.
+If you cancel startup, the drive is in use, or the
+option is unavailable (for example, on an imported Mac), use the drive menu when ready.
+
 **Insert Guest Tools** (the Console's Optical Drive menu, or **Mac Settings → CD/DVD**) puts the
-*SheepStation Guest Tools* disc in a running Mac. It is enabled only while the Mac is running and its
-drive is empty; otherwise it is disabled with the reason. It never ejects a disc and is never
-attached for the next start: a disc in the drive at startup makes the ROM try to boot it, so the
-disc goes in through the same runtime insert the Software Library uses. The disc carries a generated
+*SheepStation Guest Tools* disc in a running Mac. It is enabled only while the Mac is running, its
+drive is empty, and the **UnClassic** volume does not occupy the second disk slot. Otherwise the
+menu explains why the option is disabled. (When **Finish Installation** queues Guest Tools setup
+with an UnClassic Mac, SheepStation automatically defers the UnClassic volume for that startup.)
+SheepStation removes Guest Tools from the boot configuration before the next start so the ROM boots
+from the hard disk. The disc carries a generated
 top-level `Read Me`, `Setup Guest Tools` (the guided wizard app), `Guest Tools Index`, and one
 folder per component (**Secure Web Certificate**, **Classic Web Starter**, **Set Time Zone**,
-**SheepStation Printer**, **Network Check**, **Shared Folder Helper**, **Desktop Setup**,
+**SheepStation Printer**, **Finder Hibernate Menu**, **QuickTime Webcam**, **Network Check**, **Shared Folder Helper**, **Desktop Setup**,
 **Guest System Report**, **System Preset**, **Get Classic Software**, and **SheepStation Settings**).
 
 - **SheepStation Printer** installs the `SheepStation PDF` PPD into
   `System Folder:Extensions:Printer Descriptions:`, creates the `SheepStation PDF` LPR desktop
   printer pointing at `10.0.2.2` (in-process slirp route on port 515, no host port bound), sets it
-  as the default printer, and offers **Print Test Page**. Jobs are converted with Ghostscript
+  as the default printer, and offers **Print Test Page**. Press Return for **Done**. Jobs are converted with Ghostscript
   (`gs -dSAFER`, using system `gs` or SheepStation's optional one-click PDF converter installed into
   `~/Library/Application Support/SheepStation/tools/ghostscript/`, and falling back to `.ps` if
   neither is installed) and saved into your chosen prints folder (default
@@ -328,7 +471,7 @@ no Apple ROM bytes are included in the app or repository.
   states reset once to the centered default. **Scale to Fit** toggles display scaling (off uses
   Actual Size with scrolling; remembered per Mac without altering Follow Window Size); **Fit
   Window** restores normal zoom and resizes the host window around the guest.
-- **New Mac & Mac Settings windows:** **New Mac** opens the Setup Assistant (Setup Method, installer/existing disk, Mac Name/memory/PRAM, Review Your Mac; Old World adds the
+- **New Mac & Mac Settings windows:** **New Mac** opens the Setup Assistant (Setup Method, installer/existing disk, Mac Name/memory/PRAM, UnClassic when installed on 9.2.2, Review Your Mac; Old World adds the
   ROM page; Cancel/Close confirm before discarding and refuse to interrupt creation). **Mac
   Settings…** opens a separate window for that Mac without moving or covering its display. Left-hand
   Setting/Value rows mirror device menus and keep a stable inventory while running (locked controls
@@ -336,7 +479,8 @@ no Apple ROM bytes are included in the app or repository.
   flat aligned groups, with disclosures only for actual optional controls): **Mac Name**, **Mac
   Memory**, **Drive 1 · System Disk** (startup image + disk details), **Drive 2 · Work Disk** (work
   and removable disks), **CD/DVD** (inserted discs), **Shared Folders**, **Mouse & Keyboard**,
-  **Networking**, **Sound**, **Display**, **PRAM**, **Storage & Recovery** (backup/restore/repair;
+  **Networking**, **Sound**, **Display**, **PRAM**, **Guest Services** (SheepDisk / local software discs),
+  **UnClassic** (per-Mac Linux toggle and runtime installer), **Storage & Recovery** (backup/restore/repair;
   Old World combined disk controls), **ROM & Compatibility**, **Advanced**, and expert-only
   **Diagnostics**. Closing waits for in-flight saves without stopping the guest.
 - **Auto-save & media topology:** Settings save automatically (no Save button; the supported
@@ -507,6 +651,18 @@ best effort and not a safety filter; see
   Finder `Command-A`, localized Select All, and blank-desktop click clearing without disk mutation are
   packaged-test verified (scope/limits in
   [`../SheepShaver/e2e/README.md`](../SheepShaver/e2e/README.md)).
+
+### Accessibility (VoiceOver and outSPOKEN 9.0)
+
+Host macOS VoiceOver navigates the `SheepStation` Library and Settings windows natively, while a
+running Mac's framebuffer lives in `SheepStation Machine.app` (`Cmd+Tab` switches between them).
+Choosing `Opt+Cmd` or `Cmd` as **Hotkey Modifier** (**Mac Settings → Mouse & Keyboard**, paired with
+`F5` to release the mouse, `Return` for fullscreen, and `Esc` to exit fullscreen) avoids
+collisions with VoiceOver's `Ctrl+Opt` chords. Inside Mac OS 9, `outSPOKEN 9.0` speaks Classic
+controls directly: on MacBooks without a numeric keypad, use its keypad-free **Laptop** /
+**PowerBook** layout, and use **Mute Sound** when needed so guest speech and VoiceOver do not talk
+over each other (workflow notes from Edward Mendelson's `macos9osx.html`; full details in
+[VoiceOver and outSPOKEN 9.0 in the FAQ](../docs/FAQ.md#how-do-voiceover-and-outspoken-90-work-with-sheepstation)).
 
 ## Common remedies
 
