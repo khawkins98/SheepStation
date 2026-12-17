@@ -224,6 +224,16 @@ describe("focused hardware editors", () => {
 
 describe("Guest Services", () => {
   const diskService = { token: "run", runtime: false, updates: false, depot: false, ready: true, mode: "info" as const, report: "/private/<report>" };
+  it("limits private downloads to a configured, ready Mac with no service disc", () => {
+    const page = (changes: Partial<typeof diskService> & { private_updates?: boolean }) =>
+      renderHardwarePage(mac, true, "guest-services", { ...context, diskService: { ...diskService, ...changes } });
+    for (const action of ["guest-updates-download", "guest-updates-cached"]) {
+      expect(page({})).not.toContain(action);
+      expect(page({ private_updates: true })).toContain(action);
+      expect(page({ private_updates: true, ready: false })).not.toContain(action);
+      expect(page({ private_updates: true, updates: true })).not.toContain(action);
+    }
+  });
   it("only offers access after a live handshake", () => {
     for (const [running, ready] of [[false, true], [true, false]]) {
       const html = renderHardwarePage(mac, running, "guest-services", { ...context, diskService: { ...diskService, ready } });

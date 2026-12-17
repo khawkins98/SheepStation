@@ -1,4 +1,6 @@
 //! One private inbox per emulator process. No grant ever comes from a VM bundle.
+mod update_cache;
+pub use update_cache::UpdateSource;
 use std::{
     fs,
     io::{self, Read, Write},
@@ -21,6 +23,7 @@ pub struct Status {
     pub depot: bool,
     pub updates: bool,
     pub runtime: bool,
+    pub private_updates: bool,
 }
 fn private(path: &Path, directory: bool) -> io::Result<()> {
     let m = fs::symlink_metadata(path)?;
@@ -157,6 +160,7 @@ impl Session {
             depot: false,
             updates: false,
             runtime: false,
+            private_updates: update_cache::configured(),
             ready: self.ready,
             mode: mode.into(),
             report: private(&report, false).is_ok().then_some(report),

@@ -143,7 +143,7 @@ static OSErr copy_extension_forks(FSSpec *src, FSSpec *dst)
     return noErr;
 }
 
-int main(void)
+static int run_extension(void)
 {
     ProcessSerialNumber self_psn = {0, kCurrentProcess};
     ProcessInfoRec info;
@@ -205,8 +205,11 @@ int main(void)
                 kAlertNoteAlert,
                 (ConstStr255Param)"\p\"SheepStation Webcam\" is already installed.",
                 (ConstStr255Param)"\pYou can update the extension in System Folder:Extensions or remove it.",
-                &p, &hit) != noErr ||
-            hit == kAlertStdAlertCancelButton) {
+                &p, &hit) != noErr) {
+            return 1;
+        }
+        if (hit == kAlertStdAlertCancelButton) {
+            gt_notify_launcher('xCan');
             return 0;
         }
         if (hit == kAlertStdAlertOtherButton) {
@@ -219,7 +222,7 @@ int main(void)
                 gt_alert(kAlertStopAlert, "\pCould not remove \"SheepStation Webcam\".", expl_p);
                 return 1;
             }
-            if (gt_defer_restart()) return 0;
+            if (gt_extension_changed('xRem')) return 0;
             gt_alert(kAlertNoteAlert,
                      "\p\"SheepStation Webcam\" removed.",
                      "\pRestart this Mac so QuickTime loads without the extension.");
@@ -237,9 +240,16 @@ int main(void)
         return 1;
     }
 
-    if (gt_defer_restart()) return 0;
+    if (gt_extension_changed('xIns')) return 0;
     gt_alert(kAlertNoteAlert,
              "\p\"SheepStation Webcam\" installed.",
              "\pRestart this Mac once and enable Camera Input in SheepStation Mac Settings to use QuickTime video capture.");
     return 0;
+}
+
+int main(void)
+{
+    int result = run_extension();
+    if (result) gt_notify_launcher('xErr');
+    return result;
 }

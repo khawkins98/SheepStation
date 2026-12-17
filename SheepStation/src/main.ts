@@ -1354,7 +1354,7 @@ async function insertGuestTools(id: string, expectedRunId?: number): Promise<voi
 }
 
 async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "depot", insert: boolean,
-                                  token?: string, expectedRunId?: number): Promise<void> {
+                                  token?: string, expectedRunId?: number, updateSource?: "download" | "cached"): Promise<void> {
   const name = { updates: "Sheep Updates", depot: "Sheep Depot", runtime: "runtime installer" }[kind];
   try {
     // First start runs in the Library, which has no Settings poll. Capture the
@@ -1376,10 +1376,10 @@ async function changeSoftwareDisc(id: string, kind: "runtime" | "updates" | "dep
       confirmLabel: "Yes, Choose Disc…",
       busy: () => storageBusy,
     })) return;
-    const source = insert ? await openDialog({ title: `Choose a trusted ${name} disc for ${mac.name}`,
+    const source = insert && !updateSource ? await openDialog({ title: `Choose a trusted ${name} disc for ${mac.name}`,
       multiple: false, filters: [{ name, extensions: ["dsk"] }] }) : null;
-    if (insert && typeof source !== "string") return;
-    await invoke("guest_depot", { id, kind, token, source, expectedRunId });
+    if (insert && !updateSource && typeof source !== "string") return;
+    await invoke("guest_depot", { id, kind, token, source, expectedRunId, updateSource });
     await emit("vm-updated", { id });
     if (selectedVmId === id) await refreshDiskService(id);
     if (insert && kind === "runtime") showToast(RUNTIME_STEPS, "success", 25000);
@@ -7085,13 +7085,16 @@ async function handleAction(e: Event) {
 
     case "guest-runtime-insert":
     case "guest-runtime-eject":
+    case "guest-updates-download":
+    case "guest-updates-cached":
     case "guest-updates-insert":
     case "guest-updates-eject":
     case "guest-depot-insert":
     case "guest-depot-eject": {
       if (selectedVmId && diskService?.ready) {
         const kind = action.startsWith("guest-runtime") ? "runtime" : action.startsWith("guest-updates") ? "updates" : "depot";
-        await changeSoftwareDisc(selectedVmId, kind, action.endsWith("-insert"), diskService.token);
+        const source = action === "guest-updates-download" ? "download" : action === "guest-updates-cached" ? "cached" : undefined;
+        await changeSoftwareDisc(selectedVmId, kind, !action.endsWith("-eject"), diskService.token, undefined, source);
       }
       break;
     }

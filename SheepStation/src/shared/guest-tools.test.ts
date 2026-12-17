@@ -159,8 +159,8 @@ describe("Guest Tools at installer ejection", () => {
     expect(question).toBeGreaterThan(0);
     expect(change.slice(question, picker)).toContain("English Mac OS 9.2.2");
     expect(change.slice(question, picker)).toContain("})) return;");
-    expect(change.slice(picker, insert)).toContain('if (insert && typeof source !== "string") return;');
-    expect(change.slice(insert)).toContain("kind, token, source, expectedRunId");
+    expect(change.slice(picker, insert)).toContain('if (insert && !updateSource && typeof source !== "string") return;');
+    expect(change.slice(insert)).toContain("kind, token, source, expectedRunId, updateSource");
   });
 
   it("counts a confirmed setup offer once for this Mac even when skipped", () => {

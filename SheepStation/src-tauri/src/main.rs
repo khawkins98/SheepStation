@@ -5609,6 +5609,7 @@ fn ensure_shared_folder_change_allowed(running: bool) -> Result<(), String> {
 #[tauri::command]
 async fn guest_depot(
     id: String, token: String, source: Option<String>, kind: guest_services::Disc,
+    update_source: Option<guest_services::UpdateSource>,
     expected_run_id: Option<u64>, app: tauri::AppHandle,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -5618,8 +5619,12 @@ async fn guest_depot(
         let disc = service.lock().map_err(|e| e.to_string())?.authorize(&token, kind)?;
         let path = disc.to_str().ok_or("Invalid service path")?;
         // Parse the immutable snapshot before reserving this Mac's drive or RPC client.
-        let bytes = source.as_deref().map(|path| kind.read(Path::new(path)))
-            .transpose().map_err(|e| e.to_string())?;
+        let bytes = match (update_source, source.as_deref(), kind) {
+            (Some(channel), None, guest_services::Disc::Updates) => Some(channel.read()?),
+            (Some(_), _, _) => return Err("Choose one Sheep Updates source.".into()),
+            (None, local, _) => local.map(|path| kind.read(Path::new(path)))
+                .transpose().map_err(|e| e.to_string())?,
+        };
         // Live root additions use this same per-Mac lease. Do not hold the global
         // running map or the status reader's session mutex over fsync or optical RPC.
         with_vm_storage_lease(&state, &id, |_| {

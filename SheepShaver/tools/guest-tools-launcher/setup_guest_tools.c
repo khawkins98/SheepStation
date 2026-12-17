@@ -47,6 +47,7 @@ typedef enum {
     kOutcomeNotSelected = 0,
     kOutcomePending,
     kOutcomeRan,
+    kInstalled, kRemoved, kCanceled, kChildError,
     kOutcomeSkipped,
     kOutcomeFailed
 } ItemOutcome;
@@ -305,7 +306,11 @@ static int selected_count(const SetupView *v)
 static const char *outcome_name(const WizardItem *item)
 {
     switch (item->outcome) {
-        case kOutcomeRan: return "Ran";
+        case kOutcomeRan: return "Unconfirmed";
+        case kInstalled: return "Installed";
+        case kRemoved: return "Removed";
+        case kCanceled: return "Canceled";
+        case kChildError: return "Failed";
         case kOutcomeFailed: return "Could not open";
         default: return "Skipped";
     }
@@ -363,7 +368,7 @@ static void draw_setup(const SetupView *v)
                 v->stopped ? "Setup stopped" : "Setup results", true);
         if (!choosing) caption(60, 29, 484, 16,
                 v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
-                "Ran means the tool opened, even if you canceled inside it.", false);
+                "Unconfirmed means the tool did not report a result.", false);
         snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
         caption(453, 12, 96, 16, text, false);
     }
@@ -703,18 +708,25 @@ static WaitResult prompt_stop_waiting(const char *item_name, Boolean timed_out)
  * confirmed change from the child being awaited earns a single final offer. */
 static Boolean restart_pending;
 static ProcessSerialNumber awaited;
+static Boolean awaiting;
+static ItemOutcome reported;
 static pascal OSErr note_restart(const AppleEvent *event, AppleEvent *reply, long refcon)
 {
     ProcessSerialNumber sender;
     DescType type;
     Size size;
-    long ack = 1; (void)refcon;
-    if (AEGetAttributePtr((AppleEvent *)event, keyAddressAttr, typeProcessSerialNumber, &type,
+    long ack = 1;
+    if (!awaiting || AEGetAttributePtr((AppleEvent *)event, keyAddressAttr, typeProcessSerialNumber, &type,
                           &sender, sizeof sender, &size) != noErr ||
         size != sizeof sender || sender.highLongOfPSN != awaited.highLongOfPSN ||
         sender.lowLongOfPSN != awaited.lowLongOfPSN)
         return errAEEventNotHandled;
-    restart_pending = true;
+    if (refcon) {
+        if (reported != kOutcomeRan) return errAEEventNotHandled;
+        reported = (ItemOutcome)refcon;
+    }
+    if (!refcon || refcon == kInstalled || refcon == kRemoved)
+        restart_pending = true;
     return AEPutParamPtr(reply, keyDirectObject, 'long', &ack, sizeof ack);
 }
 
@@ -737,7 +749,9 @@ static void request_finder_restart(void)
 
 static WaitResult wait_for_child(ProcessSerialNumber child_psn, const char *item_name)
 {
+    reported = kOutcomeRan;
     awaited = child_psn;
+    awaiting = true;
     unsigned long next_prompt = TickCount() + 60UL * 60UL; /* 60 seconds */
 
     for (;;) {
@@ -858,7 +872,13 @@ int main(void)
     gt_init_toolbox();
     RegisterAppearanceClient();
     AEEventHandlerUPP handler = NewAEEventHandlerUPP(note_restart);
-    if (handler) AEInstallEventHandler('NSGT', 'rReq', handler, 0, false);
+    if (handler) {
+        AEInstallEventHandler('NSGT', 'rReq', handler, 0, false);
+        AEInstallEventHandler('NSGT', 'xIns', handler, kInstalled, false);
+        AEInstallEventHandler('NSGT', 'xRem', handler, kRemoved, false);
+        AEInstallEventHandler('NSGT', 'xCan', handler, kCanceled, false);
+        AEInstallEventHandler('NSGT', 'xErr', handler, kChildError, false);
+    }
 
     if (get_self_parent(&root_vref, &root_dir, &first_start) != noErr ||
         gt_document_beside_me("\pGuest Tools Index", &idx_spec) != noErr) {
@@ -904,11 +924,12 @@ int main(void)
         if (item->mode == kModeRun) {
             if (is_appl) {
                 WaitResult wr = wait_for_child(child_psn, item->name);
+                awaiting = false;
                 if (wr == kWaitFinished) {
-                    item->outcome = kOutcomeRan;
+                    item->outcome = reported;
                     bring_self_to_front();
                 } else {
-                    item->outcome = kOutcomeSkipped;
+                    item->outcome = reported;
                     if (wr != kWaitSkipped) {
                         stopped_early = true;
                         break;
@@ -948,7 +969,8 @@ int main(void)
          * skipping inside child dialogs cannot forge cert/tz completion in vms.json. */
         Boolean ran_any = false;
         for (i = 0; i < manifest.count; i++) {
-            if (manifest.items[i].outcome == kOutcomeRan) {
+            if (manifest.items[i].outcome == kOutcomeRan || manifest.items[i].outcome == kInstalled ||
+                manifest.items[i].outcome == kRemoved) {
                 ran_any = true;
                 break;
             }

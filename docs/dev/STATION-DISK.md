@@ -76,6 +76,36 @@ layout needs a matching wrapper check. Structural checks cannot authenticate cod
 The guest updater checks package contents. Preserve the original managed folder
 and receipts when trying another release set.
 
+#### Private full-disc channel
+
+By default Guest Services only offers the file picker. For a private trial,
+launch the wrapper with both of these host environment variables set.
+
+* `SHEEPSTATION_UPDATES_URL` is a direct HTTPS URL for the final partitioned
+  disc. Do not use credentials or secrets in this URL.
+* `SHEEPSTATION_UPDATES_SHA256` is the lowercase 64-digit SHA-256 of those
+  exact bytes from a trusted independent source. Pin after building the final
+  image. Rebuilding the HFS volume can change timestamps.
+
+**Download and Insert** uses the host's curl, rejects redirects, bounds
+the transfer and verifies both the digest and HFS structure before replacing
+the private cache. **Insert Cached Copy** repeats both checks offline. The
+cache is `SheepStation/Sheep Updates/Current.dsk` in Application Support.
+Changing the pin also disallows an older cache. A failed transfer preserves
+the previous file. A successful refresh can survive a subsequent insertion
+failure. The normal session and drive checks still apply. The local picker
+remains a separate manual trust decision. There is no automatic check.
+
+The Apps feed builder still owns catalog and package verification. Only
+the resulting image crosses this boundary. No build environment is needed
+on the end user's machine.
+
+Run `python3 SheepStation/test/private-update-cache.py` from the checkout
+with `SHEEP_UPDATES_IMAGE` pointing to the private image. It uses OpenSSL,
+an ephemeral test certificate and a loopback server. The CA override is
+compiled only for tests. The test checks redirects, truncated and oversized
+bodies, a wrong digest and an HTTP failure, reusing the good cache each time.
+
 To check a locally built image without launching a Mac, run from
 `SheepStation/src-tauri` with its absolute path in `SHEEP_UPDATES_IMAGE`.
 
