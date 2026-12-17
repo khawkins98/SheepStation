@@ -75,7 +75,7 @@ static inline size_t uc_build_bndl_resource(uint8_t *out, size_t out_cap,
 static inline size_t uc_build_doc_bndl_resource(uint8_t *out, size_t out_cap,
                                                 const uint8_t creator[4])
 {
-    if (!out || !creator || out_cap < 34u) return 0;
+    if (!out || !creator || out_cap < 32u) return 0;
     memcpy(out + 0u, creator, 4u);
     uc3_put_be16(out + 4u, 0u);  /* signature rsrc ID */
     uc3_put_be16(out + 6u, 1u);  /* 2 resource types (0..1 -> FREF, ICN#) */
@@ -327,7 +327,7 @@ static inline int uc_copy_fork(short src_ref, short dst_ref)
         if (FSWrite(dst_ref, &w, buf) != noErr || w != r) return 0;
         rem -= r;
     }
-    return 1;
+    return rem == 0;
 }
 
 static inline void uc_set_1res(ResType rtype, short rid, const void *data, size_t len)

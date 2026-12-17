@@ -1249,3 +1249,34 @@ fn tight_fill_rect_emits_mac_be_argb32_and_skips_duplicate_frame() {
     assert!(sess.out_uc3.is_empty());
     assert_eq!(sess.idle_streak, 1);
 }
+
+#[test]
+fn close_client_drops_immediately_when_out_buf_cap_prevents_flush_queueing() {
+    let state_dir = std::env::temp_dir().join(format!("uc-rfb-close-cap-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&state_dir);
+    fs::create_dir_all(&state_dir).unwrap();
+    let (_uc3_path, ln) = bind_uc3_listener(&state_dir).unwrap();
+    let (mux_a, _mux_b) = UnixStream::pair().unwrap();
+    let (cli_a, _cli_b) = UnixStream::pair().unwrap();
+
+    let mut sup = MuxSupervisor::new(
+        ln,
+        mux_a,
+        state_dir.join("pkg.sock"),
+        SupervisorConfig {
+            state_dir: state_dir.clone(),
+            auto_approve_install: false,
+            approval_channel: false,
+            manifest: GuestManifest {
+                apps: BTreeMap::new(),
+            },
+        },
+    )
+    .unwrap();
+    sup.adopt_client(cli_a);
+    let cid = *sup.clients.keys().next().unwrap();
+    sup.total_out_bytes = super::MAX_TOTAL_OUT_BYTES;
+    sup.close_client_with_reason(cid, crate::protocol::UC3_CLOSE_ERROR);
+    assert!(!sup.clients.contains_key(&cid));
+    let _ = fs::remove_dir_all(&state_dir);
+}

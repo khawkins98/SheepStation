@@ -70,9 +70,10 @@ int main(void)
     uint8_t fref[7];
     assert(uc_build_fref_resource(fref, sizeof fref) == 7u);
     assert(memcmp(fref, "APPL\0\0\0", 7u) == 0);
-    uint8_t fref_doc[7], doc_bndl[34];
+    uint8_t fref_doc[7], doc_bndl[32];
     assert(uc_build_fref_any_doc_resource(fref_doc, sizeof fref_doc) == 7u);
     assert(memcmp(fref_doc, "****\0\0\0", 7u) == 0);
+    assert(uc_build_doc_bndl_resource(doc_bndl, 31u, creator) == 0u);
     assert(uc_build_doc_bndl_resource(doc_bndl, sizeof doc_bndl, creator) == 32u);
     assert(memcmp(doc_bndl + 8u, "FREF", 4u) == 0);
     assert(doc_bndl[13] == 1u && doc_bndl[17] == 128u && doc_bndl[21] == 129u);

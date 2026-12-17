@@ -698,7 +698,7 @@ impl MuxSupervisor {
         }
     }
 
-    fn close_client_with_reason(&mut self, cid: usize, reason: u32) {
+    pub(super) fn close_client_with_reason(&mut self, cid: usize, reason: u32) {
         if let Some(c) = self.clients.get_mut(&cid) {
             if let Some(ch) = c.channel_id.take() {
                 self.chan_owner.remove(&ch);
@@ -709,7 +709,13 @@ impl MuxSupervisor {
             }
             c.close_after_flush = true;
         }
-        let _ = self.queue_client_msg(cid, pack_host_msg(UC3H_CLOSED, 0, &reason.to_be_bytes()));
+        let queued =
+            self.queue_client_msg(cid, pack_host_msg(UC3H_CLOSED, 0, &reason.to_be_bytes()));
+        // If queuing failed (e.g., global out_buf cap) and nothing remains to flush,
+        // `close_after_flush` would never arm POLLOUT; drop the client immediately.
+        if !queued && self.clients.get(&cid).is_some_and(|c| c.out_buf.is_empty()) {
+            self.clients.remove(&cid);
+        }
     }
 
     fn pump_rfb_timers(&mut self) {

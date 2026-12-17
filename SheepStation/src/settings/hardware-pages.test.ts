@@ -45,6 +45,27 @@ describe("focused hardware editors", () => {
     expect(optical(installed, true, { ...status, updateAvailable: true })).toContain('id="guest-tools-update"');
   });
 
+  it("disables Guest Services disc inserts when UnClassic occupies device 1", () => {
+    const installed = { ...mac, storage_topology: "native-separate-v1" as const, newworld_boot_role: "installed" as const };
+    const busyHtml = renderHardwarePage(installed, true, "guest-services", {
+      ...context,
+      diskService: {
+        token: "tok",
+        ready: true,
+        mode: "off",
+        report: null,
+        depot: false,
+        updates: false,
+        runtime: false,
+        unclassic_disk_attached: true,
+      },
+    });
+    expect(busyHtml).toMatch(/data-action="guest-updates-insert"[^>]*disabled/);
+    expect(busyHtml).toMatch(/data-action="guest-runtime-insert"[^>]*disabled/);
+    expect(busyHtml).toMatch(/data-action="guest-depot-insert"[^>]*disabled/);
+    expect(busyHtml).toContain("UnClassic is using the second disk slot for this run.");
+  });
+
   it("keeps identity, memory and PRAM edits on distinct pages", () => {
     expect(page("general")).toContain('id="setting-name"');
     expect(page("general")).toContain("&lt;test&gt;");

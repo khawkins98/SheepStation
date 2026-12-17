@@ -422,7 +422,37 @@ fn boot_checked_vm(vm_cfg: &VmConfig) -> Result<RunningAppliance, String> {
     Ok(vm)
 }
 
+fn acquire_runtime_lock(runtime_dir: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(runtime_dir)
+        .map_err(|e| format!("create runtime dir {}: {e}", runtime_dir.display()))?;
+    let lock_path = runtime_dir.join("uc3.lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("open runtime lock {}: {e}", lock_path.display()))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Ok(file);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        return Err(format!("lock runtime dir {}: {err}", lock_path.display()));
+    }
+}
+
 fn run_lazy_loop(args: &Args, vm_cfg: &VmConfig) {
+    let _runtime_lock = acquire_runtime_lock(&args.runtime_dir).unwrap_or_else(|e| {
+        eprintln!("uc-supervisor lock error: {e}");
+        std::process::exit(1);
+    });
     let (uc3_path, listener) = bind_uc3_listener(&args.runtime_dir).unwrap_or_else(|e| {
         eprintln!("uc-supervisor listener error: {e}");
         std::process::exit(1);
@@ -586,6 +616,10 @@ fn main() {
         return;
     }
 
+    let _runtime_lock = acquire_runtime_lock(&args.runtime_dir).unwrap_or_else(|e| {
+        eprintln!("uc-supervisor lock error: {e}");
+        std::process::exit(1);
+    });
     let vm = boot_checked_vm(&vm_cfg).unwrap_or_else(|e| {
         eprintln!("uc-supervisor boot error: {e}");
         std::process::exit(1);
@@ -692,5 +726,25 @@ mod tests {
         let mut conflict = base_args();
         conflict.extend(["--lazy".into(), "--verify-live".into()]);
         assert!(parse_args_from(conflict).is_err());
+    }
+
+    #[test]
+    fn acquire_runtime_lock_serializes_rebind_until_dropped() {
+        let dir = std::env::temp_dir().join(format!("uc-rt-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let guard = acquire_runtime_lock(&dir).unwrap();
+        // Contending non-blocking flock must fail with EWOULDBLOCK while guard is held.
+        let second = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("uc3.lock"))
+            .unwrap();
+        let rc = unsafe { libc::flock(second.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        assert_eq!(rc, -1);
+        drop(second);
+        drop(guard);
+        let guard2 = acquire_runtime_lock(&dir).unwrap();
+        drop(guard2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

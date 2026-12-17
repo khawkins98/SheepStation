@@ -4324,7 +4324,10 @@ fn copy_dir_recursive_inner(
                     | "nvram-state"
                     // #2871: the pre-New-Classic snapshot belongs to the source Mac only.
                     | crate::newclassic_snapshot::SNAPSHOT_FILE
-                    | crate::newclassic_snapshot::STAGING_FILE)
+                    | crate::newclassic_snapshot::STAGING_FILE
+                    // UnClassic runtime sockets/logs and per-VM apps disk belong to the source Mac only.
+                    | "unclassic"
+                    | "unclassic-apps.dsk")
             )
         {
             continue;
@@ -10285,6 +10288,16 @@ mod tests {
             fs::write(original_dir.join("last_run.log"), "prior run").unwrap();
             fs::write(original_dir.join("rpc_socket"), "/tmp/stale.sock").unwrap();
             fs::write(original_dir.join(".storage.lock"), "").unwrap();
+            let uc_dir = original_dir.join("unclassic");
+            fs::create_dir_all(&uc_dir).unwrap();
+            fs::write(uc_dir.join("uc-supervisor.log"), "stale").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                let fifo = std::ffi::CString::new(uc_dir.join("uc3").as_os_str().as_bytes()).unwrap();
+                assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            }
+            fs::write(original_dir.join("unclassic-apps.dsk"), "apps-disk").unwrap();
 
             let copy = duplicate_profile(&original.id, "Copy of Test").unwrap();
 
@@ -10318,6 +10331,8 @@ mod tests {
             assert!(fs::symlink_metadata(copy_dir.join("logs")).is_err());
             assert!(fs::symlink_metadata(copy_dir.join("rpc_socket")).is_err());
             assert!(fs::symlink_metadata(copy_dir.join(".storage.lock")).is_err());
+            assert!(fs::symlink_metadata(copy_dir.join("unclassic")).is_err());
+            assert!(fs::symlink_metadata(copy_dir.join("unclassic-apps.dsk")).is_err());
             let copy_prefs = crate::prefs::load_prefs(&copy_prefs_path).unwrap();
             assert_eq!(copy_prefs.get("vncserver"), None);
             assert_eq!(copy_prefs.get("vncport"), None);

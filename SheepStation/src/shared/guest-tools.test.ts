@@ -4,6 +4,7 @@ import {
   GUEST_TOOLS_CHECKING,
   GUEST_TOOLS_NOT_RUNNING,
   GUEST_TOOLS_TRAY_FULL,
+  GUEST_TOOLS_UNCLASSIC_SLOT_BUSY,
   GUEST_TOOLS_UPDATE_LABEL,
   guestToolsInstallSummary,
   guestToolsInsertedMessage,
@@ -253,6 +254,12 @@ describe("shouldPromptGuestTools", () => {
     expect(shouldPromptGuestTools(mac(), true, undefined, false)).toBe(false);
     expect(shouldPromptGuestTools(mac({ newworld_boot_role: "installer" }), true, status(), false)).toBe(false);
     expect(shouldPromptGuestTools(mac({ exchange_disk: "/tmp/x.dsk" }), true, status(), false)).toBe(false);
+    expect(shouldPromptGuestTools(mac(), true, status(true, { unclassicDiskAttached: true }), false)).toBe(false);
+  });
+
+  it("disables Guest Tools readiness when UnClassic holds the second disk slot", () => {
+    const readiness = guestToolsReadiness(mac(), true, status(true, { unclassicDiskAttached: true }));
+    expect(readiness).toEqual({ enabled: false, reason: GUEST_TOOLS_UNCLASSIC_SLOT_BUSY });
   });
 });
 

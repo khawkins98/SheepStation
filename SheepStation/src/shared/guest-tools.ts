@@ -50,12 +50,15 @@ export interface GuestToolsStatus {
   installedDiscVersion?: number | null;
   certInstalled?: boolean;
   tzInstalled?: boolean;
+  unclassicDiskAttached?: boolean;
 }
 
 export const GUEST_TOOLS_LABEL = "Insert Guest Tools";
 export const GUEST_TOOLS_UPDATE_LABEL = "Insert Guest Tools (Update Available)";
 export const GUEST_TOOLS_NOT_RUNNING = "Start this Mac first. Guest Tools goes in while Mac OS is running.";
 export const GUEST_TOOLS_TRAY_FULL = "Eject the current disc first.";
+export const GUEST_TOOLS_UNCLASSIC_SLOT_BUSY =
+  "UnClassic is using the second disk slot for this run. Shut down and turn off UnClassic in Mac Settings → UnClassic to insert Guest Tools.";
 export const GUEST_TOOLS_CHECKING = "Checking for the Guest Tools disc…";
 
 export interface GuestToolsReadiness {
@@ -81,6 +84,7 @@ export function guestToolsReadiness(
     return { enabled: false, reason: status.unavailableReason ?? "This build has no Guest Tools disc." };
   }
   if (!running) return { enabled: false, reason: GUEST_TOOLS_NOT_RUNNING };
+  if (status.unclassicDiskAttached) return { enabled: false, reason: GUEST_TOOLS_UNCLASSIC_SLOT_BUSY };
   if (vm.runtime_optical_media) return { enabled: false, reason: GUEST_TOOLS_TRAY_FULL };
   return { enabled: true, reason: null };
 }

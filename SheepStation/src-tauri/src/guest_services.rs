@@ -21,6 +21,7 @@ pub struct Status {
     pub depot: bool,
     pub updates: bool,
     pub runtime: bool,
+    pub unclassic_disk_attached: bool,
 }
 fn private(path: &Path, directory: bool) -> io::Result<()> {
     let m = fs::symlink_metadata(path)?;
@@ -157,6 +158,7 @@ impl Session {
             depot: false,
             updates: false,
             runtime: false,
+            unclassic_disk_attached: false,
             ready: self.ready,
             mode: mode.into(),
             report: private(&report, false).is_ok().then_some(report),

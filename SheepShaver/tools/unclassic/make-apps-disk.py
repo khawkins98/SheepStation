@@ -147,10 +147,6 @@ def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> di
             name="UnClassic",
         )
 
-    tmp_out = out_path.with_suffix(out_path.suffix + ".tmp")
-    tmp_out.write_bytes(disk)
-    os.replace(tmp_out, out_path)
-
     _, parts = apm.parse(disk)
     hfs_parts = [p for p in parts if p.type == "Apple_HFS"]
     if not hfs_parts or not hfs_parts[0].writable:
@@ -166,6 +162,10 @@ def build_apps_disk(build_dir: Path, out_path: Path, *, size_mb: int = 32) -> di
     if (not ua or ua.ftype != b"APPL" or ua.creator != b"UcAp"
             or not (ua.fd_flags & 0x4000) or ua.dlen == 0 or ua.rlen == 0):
         raise RuntimeError(f"UnClassic.dsk UnclassicApp.bin verification failed: {ua}")
+
+    tmp_out = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp_out.write_bytes(disk)
+    os.replace(tmp_out, out_path)
 
     return {
         "out": str(out_path),

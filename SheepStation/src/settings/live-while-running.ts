@@ -44,7 +44,7 @@ const AVAILABILITY: Readonly<Record<SectionKey, RunningAvailability>> = {
   sound: "needs-shutdown",
   // Open in Preview and host PDF converter install/remove apply live.
   network: "partly-live",
-  // Installing/removing the Linux runtime works live; per-Mac toggle needs shutdown.
+  // Installing the Linux runtime works live when no UnClassic Mac is running; removing it and per-Mac toggling need shutdown.
   unclassic: "partly-live",
   advanced: "needs-shutdown",
   // Environment variables read at the next start: editable now, effective later.

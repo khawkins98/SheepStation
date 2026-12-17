@@ -206,11 +206,19 @@ static void pollV3Store(void)
             }
             syncV3Controls();
             InvalRect(&window->portRect);
+        } else if (uc3_last_err_is(&v3Ctrl, UC3_ERR_OVERFLOW)) {
+            v3ListPending = 0;
+            v3PreserveStatus = 0;
+            snprintf(v3Error, sizeof v3Error,
+                     "Catalog response exceeded buffer limit. Update Software Center or refresh.");
+            snprintf(v3Status, sizeof v3Status, "Catalog too large for buffer.");
+            syncV3Controls();
+            InvalRect(&window->portRect);
         } else if (!uc3_last_err_is(&v3Ctrl, UC3_ERR_NOT_READY)) {
             v3ListPending = 0;
             v3PreserveStatus = 0;
             snprintf(v3Error, sizeof v3Error,
-                     "Linux supervisor unavailable. Launch a Linux app or wait a moment, then press Refresh.");
+                     "Linux supervisor unavailable. Check Mac Settings -> UnClassic or wait a moment, then press Refresh.");
             snprintf(v3Status, sizeof v3Status, "Linux supervisor unavailable.");
             syncV3Controls();
             InvalRect(&window->portRect);

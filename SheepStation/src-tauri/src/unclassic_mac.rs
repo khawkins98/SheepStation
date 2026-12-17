@@ -5,7 +5,58 @@ use crate::vm;
 use serde::{Deserialize, Serialize};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+static LIVE_COMPANIONS: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
+
+fn live_companions_sync() -> &'static (Mutex<usize>, Condvar) {
+    LIVE_COMPANIONS.get_or_init(|| (Mutex::new(0), Condvar::new()))
+}
+
+struct LiveCompanionToken;
+
+impl LiveCompanionToken {
+    fn acquire() -> Self {
+        let (lock, _) = live_companions_sync();
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        Self
+    }
+}
+
+impl Drop for LiveCompanionToken {
+    fn drop(&mut self) {
+        let (lock, cvar) = live_companions_sync();
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        cvar.notify_all();
+    }
+}
+
+pub(crate) fn has_live_companions() -> bool {
+    let (lock, _) = live_companions_sync();
+    *lock.lock().unwrap_or_else(|e| e.into_inner()) > 0
+}
+
+pub(crate) fn wait_for_reapers(timeout: Duration) -> bool {
+    let (lock, cvar) = live_companions_sync();
+    let deadline = Instant::now() + timeout;
+    let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while *count > 0 {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        let (next, res) = cvar
+            .wait_timeout(count, remaining)
+            .unwrap_or_else(|e| e.into_inner());
+        count = next;
+        if *count > 0 && res.timed_out() && Instant::now() >= deadline {
+            return false;
+        }
+    }
+    true
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installation {
@@ -164,6 +215,7 @@ pub(crate) struct Session {
     alive: Arc<AtomicBool>,
     token: String,
     apps_disk: Option<String>,
+    live_token: Option<LiveCompanionToken>,
 }
 
 impl Drop for Session {
@@ -174,11 +226,13 @@ impl Drop for Session {
             // Never wait for Linux shutdown under the running-Mac mutex.
             drop(guard.take());
         }
+        let live_token = self.live_token.take();
         if let Some(mut child) = self.child.take() {
             let _ = std::thread::Builder::new()
                 .name("unclassic-reap".into())
                 .spawn(move || {
                     let _ = child.wait();
+                    drop(live_token);
                 });
         }
     }
@@ -566,7 +620,7 @@ mod runtime {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    const FAILURE: &str = "UnClassic could not start. Check the installed UnClassic Linux Runtime in SheepStation Settings or turn off UnClassic in Mac Settings → General.";
+    const FAILURE: &str = "UnClassic could not start. Check the installed UnClassic Linux Runtime in SheepStation Settings or turn off UnClassic in Mac Settings → UnClassic.";
 
     fn kit_paths() -> Result<(PathBuf, PathBuf, PathBuf), String> {
         let kit_path = crate::unclassic_runtime::resolved_runtime_dir().ok_or(FAILURE)?;
@@ -641,12 +695,14 @@ mod runtime {
         let stdout = child.stdout.take().expect("piped supervisor output");
         let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let alive = Arc::new(AtomicBool::new(true));
+        let live_token = LiveCompanionToken::acquire();
         let session = Session {
             child: Some(child),
             stdin: Arc::clone(&stdin),
             alive: Arc::clone(&alive),
             token: token.to_string(),
             apps_disk,
+            live_token: Some(live_token),
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -739,6 +795,7 @@ mod tests {
                 alive: Arc::new(AtomicBool::new(false)),
                 token: "a".repeat(32),
                 apps_disk: None,
+                live_token: None,
             }
         }
     }
@@ -833,6 +890,7 @@ mod tests {
             alive: Arc::new(AtomicBool::new(false)),
             token: "a".repeat(32),
             apps_disk: None,
+            live_token: None,
         };
         assert_eq!(effective_exchange_disk(None, None, Some(&session_without), false), None);
 
@@ -842,6 +900,7 @@ mod tests {
             alive: Arc::new(AtomicBool::new(false)),
             token: "a".repeat(32),
             apps_disk: Some("/tmp/vm/unclassic-apps.dsk".into()),
+            live_token: None,
         };
         assert_eq!(
             effective_exchange_disk(None, None, Some(&session_with), false),
@@ -1009,5 +1068,21 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn live_companion_token_tracks_reap_lifecycle_and_unblocks_waiters() {
+        crate::vm::test_without_library_override(|| {
+            let token = LiveCompanionToken::acquire();
+            assert!(has_live_companions());
+            assert!(!wait_for_reapers(Duration::from_millis(20)));
+            let releaser = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                drop(token);
+            });
+            assert!(wait_for_reapers(Duration::from_secs(2)));
+            releaser.join().unwrap();
+            assert!(!has_live_companions());
+        });
     }
 }

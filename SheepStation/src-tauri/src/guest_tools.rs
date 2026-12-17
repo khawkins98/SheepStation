@@ -1266,6 +1266,8 @@ pub struct GuestToolsStatus {
     pub installed_disc_version: Option<u32>,
     pub cert_installed: bool,
     pub tz_installed: bool,
+    #[serde(default)]
+    pub unclassic_disk_attached: bool,
 }
 
 /// What the per-Mac applicability checks need to know.
@@ -1300,6 +1302,7 @@ pub fn status(
             installed_disc_version,
             cert_installed,
             tz_installed,
+            unclassic_disk_attached: false,
         },
         Ok(bundle) => {
             let updated_components: Vec<String> = match seen {
@@ -1367,6 +1370,7 @@ pub fn status(
                 installed_disc_version,
                 cert_installed,
                 tz_installed,
+                unclassic_disk_attached: false,
             }
         }
     }
