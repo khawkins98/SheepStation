@@ -906,6 +906,21 @@ the clean-installed 2 GiB disk used above, with the ClassicBench disc
 - **Not compared.** Ptolemy's Mac OS 9 hardware 3D (Radeon 9000 RAVE/OpenGL, Voodoo 5 Glide) goes
   beyond SheepStation's experimental Rage 128 Pro 3D; no 3D benchmark was run.
 
+### Ptolemy 1.0 (v1.0-gold) and Quiet CINEBENCH 2003 Re-verification (2026-12-17)
+
+Same-host comparison against [Ptolemy `v1.0-gold`](https://github.com/dadanobel/ptolemy/commit/0f2112f4686204bd01d5a381d0adaee706b013ab) (`0f2112f4`, released `2026-12-14`, `GPL-2.0-or-later`; `MacRISC2` / `7455`, 512 MiB, Radeon 9000 + `classic` NDRV, 640x480x32, `openbios-ppc-v5`) and quiet re-verification of `a8a2f4ea` (Wave 3 baseline above) versus `5722f765` on the same Mac OS 9.2.2 disk (`installed.dsk`, VM on, `ClassicBench` `.cdr` from `cinebench_2003.sit`):
+
+| Build / Engine & Condition | `n` | CINEBENCH 2003 1-CPU (`CB-CPU`, visual) | Render Wall (median / mean) | Render CPU (mean) | Notes |
+|---|---:|---|---:|---:|---|
+| SheepStation `a8a2f4ea` (`NS_UI_AUTH=0`, `load5 < 2.5`) | 3 | `348, 346, 328` (median `346`, mean `340.7`) | `79.642 s` / `80.685 s` | `81.217 s` | Quiet baseline (`SheepShaver/e2e/run_cinebench_ab.py`); `fastpath=LIVE`, `0` post-init `DSErrCode [$AF0]` |
+| SheepStation `5722f765` (`NS_UI_AUTH=0`, `load5 < 2.5`) | 3 | `344, 331, 345` (median `344`, mean `340.0`) | `79.609 s` / `80.688 s` | `81.297 s` | `-0.04%` median (`+0.004%` mean) wall delta vs `a8a2f4ea`; `fastpath=LIVE`, `0` post-init `DSErrCode` |
+| SheepStation `5722f765` (`NS_UI_AUTH=1`, `load5 < 2.5`) | 3 | `348, 343, 345` (median `345`, mean `345.3`) | `79.557 s` / `79.202 s` | `80.100 s` | `NS_UI_AUTH=1` active; zero measurable slowdown, `fastpath=LIVE`, `0` post-init `DSErrCode` |
+
+- **3D castle pixel parity and contention attribution.** Across all 9 interleaved runs (`A/B/C` x 3), the 300x305 castle render crop `(320, 145, 620, 450)` was bit-identical (`max_abs_diff = 0`, `sha256` `971cb0539557f803049ddd82c43518a001149f353bfccb29567dbcf7dd022dfd`). Earlier triage runs under heavy host contention (`load1 = 9.00..82.61`) had depressed SheepStation (`5722f765`) to `182..226 CB-CPU` (while Ptolemy `v1.0-gold` scored `266, 275 CB-CPU` at `103.3 s, 101.3 s` in the contended `n=2` pair); the quiet interleaved re-run confirms zero code regression between `a8a2f4ea` and `5722f765` and zero `NS_UI_AUTH=1` overhead.
+- **Cold startup on `installed.dsk` (paired `n=3`, `2026-12-16`):** Under concurrent host load (`load1 = 13..42`), SheepStation (`5722f765`) reached Finder desktop in `37.028 s` median (`37.047 s` mean, `19.30 s` CPU median) and Control Strip in `39.819 s` median (`39.860 s` mean), versus Ptolemy `v1.0-gold` at `38.094 s` Finder median (`39.687 s` mean, `36.03 s` CPU median) and `43.361 s` Control Strip median (`44.108 s` mean).
+- **Installer `#2524` (`Big System Morsels`) note:** Ptolemy `v1.0-gold` also reproduces the Mac OS 9.2.2 Universal installer `#2524` abort (`0/2` unpaced, `1/3` at `PT_CPU_SPEED=25`, `1/4` CD-paced; see [`dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md`](dev/ISSUE-2524-BIG-SYSTEM-MORSELS-DIAGNOSIS.md)).
+- **Not compared.** Ptolemy `v1.0-gold` hardware 3D (Radeon 9000 RAVE/OpenGL, Voodoo 5 Glide) was not benchmarked against SheepStation's Rage 128 Pro path here.
+
 ### Historical Real PowerPC Mac Reference (Published Era Archives)
 
 For period context against the fastest real Mac OS 9-bootable PowerPC hardware: the fastest stock
