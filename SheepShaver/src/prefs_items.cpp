@@ -91,6 +91,7 @@ prefs_desc common_prefs_items[] = {
 	{"seamless",TYPE_BOOLEAN,false,"opt-in transparent desktop cutout over guest Mac OS 9 windows (default false)"},
 	{"video_mode_list",TYPE_STRING,false,"available resolution policy: legacy (default) or full"},
 	{"cpuclock", TYPE_INT32, 0,			"CPU clock [MHz] of system info"},
+	{"cpuspeed", TYPE_INT32, false,		"CPU speed limit percentage (1-100, default 100 unlimited)"},
 	{"timescale", TYPE_INT32, 0,			"diagnostic guest time scale [1-16]"},
 	{"yearofs", TYPE_INT32, 0,			"year offset"},
 	{"dayofs", TYPE_INT32, 0,			"day offset"},
@@ -140,6 +141,7 @@ void AddPrefsDefaults(void)
 	PrefsAddInt32("vncport", 5900);
 	PrefsAddInt32("displaycolordepth", 0);
 	PrefsAddInt32("timescale", 1);
+	PrefsAddInt32("cpuspeed", 100);
 	PrefsAddBool("ignoreillegal", true);
 	PrefsAddBool("noclipboard", false);
 	// SheepSSL (#3725): deliberately NO default for the string pref "sheepssl".

@@ -219,6 +219,7 @@ enum {
   RPC_METHOD_EXTFS_LIST_ROOTS    = 71, // () -> JSON {"mounted":bool,"virtual_root":bool,"primary":str,"roots":[...]}
   RPC_METHOD_EXTFS_ADD_ROOT      = 72, // (string path, string label, int32 read_only) -> JSON {"ok":bool,...}
   RPC_METHOD_EXTFS_REMOVE_ROOT   = 73, // (string path) -> JSON {"ok":bool,...}
+  RPC_METHOD_SET_CPU_SPEED       = 74, // (int32 percent [1..100]) -> ACK
 };
 
 // C2.0: server-side connection for receiving launcher commands

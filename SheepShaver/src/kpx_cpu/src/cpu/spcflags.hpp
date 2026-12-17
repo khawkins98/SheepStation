@@ -67,6 +67,10 @@ enum {
 	 * dispatcher, which consumes the latch; check_spcflags clears it.  Outside
 	 * PPCR_SPCFLAGS_POLL_MASK, so block-entry polls ignore it and their codegen is unchanged. */
 	SPCFLAG_JIT_FLUSH_REQUEST = 1 << 11,
+	/* WB-2: 4 ms duty-cycle CPU speed pacer wake. Outside PPCR_SPCFLAGS_POLL_MASK
+	 * and tested by an armed-only TBNZ #12 so 100% emits zero extra JIT code and
+	 * never reuses SPCFLAG_CPU_TRIGGER_INTERRUPT. */
+	SPCFLAG_CPU_PACE = 1 << 12,
 	/* #2975: a terminal unwind request from outside the guest's own control flow: a host quit
 	 * (RequestHostForceQuit: native-wire SIGTERM, SDL quit dialog, fatal refusals, diagnostic
 	 * stops) or a Cuda POWERDOWN/RESET (ns_request_cpu_exec_return).  Before #2975 these set
