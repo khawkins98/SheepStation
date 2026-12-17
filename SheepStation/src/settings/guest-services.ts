@@ -8,6 +8,7 @@ export interface DiskService {
   depot: boolean;
   updates: boolean;
   runtime: boolean;
+  private_updates?: boolean;
 }
 
 export const UPDATE_STEPS = "Open the Sheep Updates disc in Finder. Copy the entire Sheep Updates folder to the Mac OS desktop without replacing an existing copy. Keep SheepPkg and Packages beside Sheep Update. For upgrades, back up your existing folder and preserve Installed. Double-click the copied Sheep Update. Click Update Now, select applications and click Install.";
@@ -52,6 +53,9 @@ export function renderGuestServices(service: DiskService | null | undefined, run
         <button class="btn btn-secondary" data-action="guest-depot-eject">Eject Depot</button>`
       : `<p>Choose a trusted local disc. Every app in this guest can read it until ejected or shut down.</p>
         <button class="btn btn-secondary" data-action="guest-updates-insert">Insert Sheep Updates…</button>
+        ${service.private_updates ? `<p>Verify the private disc against the configured SHA-256 before inserting it. Download replaces the cached copy only after verification.</p>
+        <button class="btn btn-secondary" data-action="guest-updates-download">Download and Insert</button>
+        <button class="btn btn-secondary" data-action="guest-updates-cached">Insert Cached Copy</button>` : ""}
         <button class="btn btn-secondary" data-action="guest-runtime-insert">Insert Runtime Installers…</button>
         <button class="btn btn-secondary" data-action="guest-depot-insert">Insert Depot…</button>`}
       <p class="ss-text-muted">Separate from SheepDisk access. The guest cannot request host downloads. Review each installation inside Mac OS.</p>

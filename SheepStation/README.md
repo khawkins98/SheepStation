@@ -212,10 +212,13 @@ for this startup. You can insert another later after ejecting the first.
    its own installation history.
 4. Double-click **Sheep Update** in the writable copy. Click **Update Now**, review
    release notes, select applications and click **Install**. Use **Installed** to review
-   the result. Eject the disc in Guest Services when finished.
+   the result. Quit disc applications and select the CD in Finder. Press **Command-Y**
+   and wait for its icon to disappear. Reserve **Force Eject** for a stuck disc.
 
-This is an offline application catalog. SheepStation does not supply or authenticate
-the updater. Only use media you trust. No Apple software is included. See
+The catalog works offline. Only use local media you trust. The optional
+[private channel](../docs/dev/STATION-DISK.md#private-full-disc-channel) checks the
+entire disc against a configured SHA-256 digest on download and on each cached use.
+The catalog hash in a filename covers only the catalog. No Apple software is included. See
 [private disc checks and limits](../docs/dev/STATION-DISK.md#sheep-updates).
 
 ### Optional runtime installers for English Mac OS 9.2.2
@@ -239,7 +242,8 @@ extras**, shut down in Finder and back up the Mac before continuing.
 5. Separately, **Open Installer** starts AppleScript 1.8.3 setup. Review Apple's license
    and destination yourself. Proceed only if you agree. Save your work before accepting
    a restart. After restarting, check **RuntimeLab** and **Identity** on the disc.
-   Quit disc applications before choosing **Eject Runtime Disc** in Guest Services.
+   Quit disc applications, select the CD in Finder and press **Command-Y**.
+   Use Guest Services to force eject only if the disc is stuck.
 
 SheepStation does not download or bundle these Apple files. Keep this disc private.
 See [runtime media checks](../docs/dev/STATION-DISK.md#private-runtime-installers).
@@ -251,12 +255,19 @@ SheepStation insert the disc and ask Mac OS 9 to open the wizard.
 Choose **Start without extras** to skip setup. Once you finish installation, SheepStation will skip the
 separate Guest Tools prompt for this Mac for the rest of the session. You can still choose
 **Insert Guest Tools** manually.
+
+If Mac OS is still reading the system disk, automatic setup can repeat its check twice
+before inserting the disc. If the drive stays empty, wait for disk activity to stop,
+then choose **Insert Guest Tools** in the optical drive menu. Manual insertion requires
+another click after a busy warning. To change discs, select the current disc in Finder
+and press **Command-Y** before inserting the next one.
+
 If CD AutoPlay is off, open **SheepStation Guest Tools** in Finder and double-click
 **Setup Guest Tools**. SheepStation leaves the AutoPlay preference alone.
 
 The automatic wizard leaves Network Check and Shared Folder Helper unchecked.
 You can select them once you have configured networking or shared folders.
-The manual wizard keeps its usual defaults. On Guest Tools 10, click a tool name or use
+The manual wizard keeps its usual defaults. On Guest Tools 10 and later, click a tool name or use
 Up and Down to read its description beneath the list. This leaves the checkboxes
 unchanged. Press Space or click a checkbox to toggle a tool. **Clear All** lets you
 start with one tool. **Defaults** restores the choices for the way you opened the wizard.
@@ -264,7 +275,10 @@ start with one tool. **Defaults** restores the choices for the way you opened th
 Choose **Review** to see the tools in launch order. **Back** preserves your choices.
 Only **Run Tools** opens the selected tools. Escape cancels before launch.
 Older discs may have a single **Continue** button.
-**Ran** means a tool opened, even if you canceled inside that tool.
+Guest Tools 11 shows **Installed**, **Removed**, **Canceled** or **Failed**
+when Finder Hibernate Menu or QuickTime Webcam reports a result.
+**Unconfirmed** means setup received no result. Check the tool before trying again.
+On older discs, **Ran** means only that the tool opened.
 Unchecked tools stay out of the summary.
 Finder Hibernate Menu and
 QuickTime Webcam install system extensions. If tools report changes that need a restart,

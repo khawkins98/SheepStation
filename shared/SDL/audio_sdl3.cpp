@@ -29,6 +29,8 @@
 #include "user_strings.h"
 #include "audio.h"
 #include "audio_defs.h"
+#include "machine_profile.h"
+#include "dev_awacs.h"
 #include "hle_guest_span.h"
 #include "vm_guest_buffer.h"
 #include "vm_guest_buffer_policy.h"
@@ -113,6 +115,9 @@ static SDL_AudioStream * interrupt_stream = NULL;
  * the HLE pump's per-block SDL_SetAudioStreamFormat can reinterpret native PCM
  * that is still queued, replaying a 22.05 kHz mono buffer at the wrong rate. */
 static SDL_AudioStream * native_stream = NULL;
+// Set before opening the device. Only the SDL callback updates native_idle.
+static bool awacs_output = false;
+static bool native_idle = true;
 /* #3630: native_stream queue cap and Stop/Pause synchronization.
  * Technique/precedent: Bill Cavalieri (sheepforce SheepBlaster, commits
  * c65c6ecb, cb4fa437, audio.cpp GPL-2.0-or-later): clear host-queued PCM on
@@ -565,6 +570,8 @@ static bool open_sdl_audio(void)
 		SDL_GetAudioFormatName(audio_spec.format)));
 
 	assert(!main_open_sdl_stream);
+	awacs_output = MachineProfileIsNewWorld() && MachineDevAwacsEnabled();
+	native_idle = true;
 
 	// Open the audio device, forcing the desired format
 	SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &audio_spec, stream_func, NULL);
@@ -1525,17 +1532,27 @@ static void SDLCALL stream_func(void *, SDL_AudioStream *stream, int stream_len,
 	 * common case where no native one-shot is queued. */
 	int native_i = 0;
 	std::vector<uint8> native_src;
-	if (native_bytes_available > 0) {
-		native_src.resize(stream_len);
-		native_i = SDL_GetAudioStreamData(native_stream, native_src.data(), stream_len);
+	// AWACS supplies one service tick at a time. At startup a partial
+	// device request padded at the end splits a continuous guest waveform.
+	// Put the padding before the onset and retain one tick for phase skew
+	// between the DMA and device clocks. Apply only on the first refill
+	// after idle: even a one-shot shorter than a tick drains on the next.
+	int lead = 0;
+	if (awacs_output && native_idle && native_bytes_available > 0) {
+		const int frame_bytes = audio_spec.channels * SDL_AUDIO_BYTESIZE(audio_spec.format);
+		const int tick = ((audio_spec.freq * AWACS_SERVICE_MS + 999) / 1000) * frame_bytes;
+		lead = std::max(0, stream_len - std::max(0, native_bytes_available - tick));
+	}
+	native_idle = native_bytes_available <= 0;
+	if (native_bytes_available > 0 && lead < stream_len) {
+		native_src.resize(stream_len, silence_byte);
+		native_i = SDL_GetAudioStreamData(native_stream, native_src.data() + lead, stream_len - lead);
 		if (native_i > 0) {
 			{
 				std::lock_guard<std::mutex> lock(native_queue_mutex);
 				native_drain_seq.fetch_add(1, std::memory_order_relaxed);
 			}
 			native_queue_cv.notify_all();
-			if (native_i < stream_len)
-				memset(native_src.data() + native_i, silence_byte, stream_len - native_i);
 			SDL_MixAudio(dst.data(), native_src.data(), audio_spec.format,
 			             stream_len, get_audio_volume());
 		}
@@ -1558,7 +1575,7 @@ static void SDLCALL stream_func(void *, SDL_AudioStream *stream, int stream_len,
 #endif
 	if (audio_out_receipt_enabled)	// #2087: after every mix stage, before SDL takes it
 		audio_out_account(src.data(), i, native_i > 0 ? native_src.data() : NULL,
-		                  native_i > 0 ? native_i : 0, dst.data(), stream_len);
+		                  native_i > 0 ? lead + native_i : 0, dst.data(), stream_len);
 	SDL_PutAudioStreamData(stream, dst.data(), stream_len);
 }
 

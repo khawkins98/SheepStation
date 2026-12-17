@@ -1,9 +1,12 @@
 //! One private inbox per emulator process. No grant ever comes from a VM bundle.
+mod update_cache;
+pub use update_cache::UpdateSource;
 use std::{
     fs,
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 const REPORT: &str = "SheepDisk.txt";
@@ -21,6 +24,7 @@ pub struct Status {
     pub depot: bool,
     pub updates: bool,
     pub runtime: bool,
+    pub private_updates: bool,
 }
 fn private(path: &Path, directory: bool) -> io::Result<()> {
     let m = fs::symlink_metadata(path)?;
@@ -48,24 +52,29 @@ fn write_new(path: &Path, data: &[u8]) -> io::Result<()> {
     }
     Ok(())
 }
+// The wall clock can repeat even for successive launches and downloads.
+// Session names also scope access tokens, so keep them distinct after cleanup.
+fn unique_suffix(now: SystemTime) -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}-{}", std::process::id(),
+        now.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 impl Session {
     pub fn new() -> io::Result<Self> {
         let root = root()?;
         Self::new_in(&root)
     }
     fn new_in(root: &Path) -> io::Result<Self> {
+        Self::new_at(root, SystemTime::now())
+    }
+    fn new_at(root: &Path, now: SystemTime) -> io::Result<Self> {
         fs::create_dir_all(root)?;
         if !fs::symlink_metadata(root)?.is_dir() {
             return Err(io::Error::other("Invalid reports folder"));
         }
-        let path = root.join(format!(
-            "Run-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let path = root.join(format!("Run-{}", unique_suffix(now)));
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         private(&path, true)?;
         Ok(Self {
@@ -157,6 +166,7 @@ impl Session {
             depot: false,
             updates: false,
             runtime: false,
+            private_updates: update_cache::configured(),
             ready: self.ready,
             mode: mode.into(),
             report: private(&report, false).is_ok().then_some(report),
@@ -460,6 +470,38 @@ fn private_media_cleanup_and_shared_root_exclusion() {
 mod depot_tests {
     use super::*;
     use sha2::{Digest, Sha256};
+    #[test]
+    fn private_disc_restart_during_validation_cancels_publication() {
+        use super::super::{live_optical_preflight, OpticalGuard, SAMEPID_RESTART_RECEIPT};
+        let session = std::cell::RefCell::new(Session::new_in(&std::env::temp_dir()).unwrap());
+        session.borrow_mut().observe("[STATION-DISK] inbox protocol=1 ready").unwrap();
+        let kind = Disc::Updates;
+        let token = session.borrow().token();
+        let path = session.borrow().authorize(&token, kind).unwrap();
+        let authorize = || session.borrow().authorize(&token, kind).map(|_| ());
+        let result = stage_and_insert(&path, b"fixture", || {
+            live_optical_preflight(Some(OpticalGuard::Private(&authorize)), || Ok(0), || {
+                session.borrow_mut().observe(SAMEPID_RESTART_RECEIPT).unwrap();
+                Ok(())
+            })?;
+            panic!("stale disc reached insertion")
+        });
+        assert!(result.unwrap_err().contains("Guest session changed"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn simultaneous_sessions_keep_distinct_inboxes_and_tokens() {
+        let root = std::env::temp_dir();
+        let now = SystemTime::now();
+        let first = Session::new_at(&root, now).unwrap();
+        let second = Session::new_at(&root, now).unwrap();
+        assert_ne!(first.path, second.path);
+        assert_ne!(first.token(), second.token());
+        drop(first);
+        private(&second.path, true).unwrap();
+    }
+
     #[test]
     fn runtime_session_keeps_disk_access_off_and_rejects_other_media() {
         let mut s = Session::new_in(&std::env::temp_dir()).unwrap();

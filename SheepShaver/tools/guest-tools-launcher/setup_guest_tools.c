@@ -47,6 +47,7 @@ typedef enum {
     kOutcomeNotSelected = 0,
     kOutcomePending,
     kOutcomeRan,
+    kInstalled, kRemoved, kCanceled, kChildError,
     kOutcomeSkipped,
     kOutcomeFailed
 } ItemOutcome;
@@ -305,7 +306,11 @@ static int selected_count(const SetupView *v)
 static const char *outcome_name(const WizardItem *item)
 {
     switch (item->outcome) {
-        case kOutcomeRan: return "Ran";
+        case kOutcomeRan: return "Unconfirmed";
+        case kInstalled: return "Installed";
+        case kRemoved: return "Removed";
+        case kCanceled: return "Canceled";
+        case kChildError: return "Failed";
         case kOutcomeFailed: return "Could not open";
         default: return "Skipped";
     }
@@ -363,7 +368,7 @@ static void draw_setup(const SetupView *v)
                 v->stopped ? "Setup stopped" : "Setup results", true);
         if (!choosing) caption(60, 29, 484, 16,
                 v->page == kReview ? "Tools will open in this order. Each may ask you to confirm changes." :
-                "Ran means the tool opened, even if you canceled inside it.", false);
+                "Unconfirmed means the tool did not report a result.", false);
         snprintf(text, sizeof text, "Guest Tools %ld", m->disc_version);
         caption(453, 12, 96, 16, text, false);
     }
@@ -475,6 +480,18 @@ static ControlHandle setup_button(WindowPtr win, short x, short y, short width, 
     return NewControl(win, &r, title, false, 0, 0, 1, pushButProc, 0);
 }
 
+static Boolean awaiting, quit_requested;
+
+static pascal OSErr quit_setup(const AppleEvent *event, AppleEvent *reply, long refcon)
+{
+    (void)event; (void)reply; (void)refcon;
+    /* Finder may quit the wizard during shutdown. Never approve a pending
+     * selection or initiate a second restart, or abandon an active child. */
+    if (awaiting) return userCanceledErr;
+    quit_requested = true;
+    return noErr;
+}
+
 /* True means run the reviewed selection, or an explicit mouse click on
  * Restart on the results page. Return always means Later on that page. */
 static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Boolean restart)
@@ -498,8 +515,11 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
     short y = scr.top + 42 + (scr.bottom-scr.top-height-64)/2;
     if (y < scr.top + 44) y = scr.top + 44;
     Rect bounds = {y,x,y+height,x+kWidth};
+    /* On 9.2.2 a frontmost movableDBoxProc suppressed the Power-key
+     * confirmation before Finder could send Quit. Keep the wizard modeless
+     * even on the results screen with Restart available. */
     WindowPtr win = NewCWindow(NULL, &bounds, "\pSetup Guest Tools", false,
-                                movableDBoxProc, (WindowPtr)-1L, false, 0);
+                                noGrowDocProc, (WindowPtr)-1L, false, 0);
     if (!win) goto failed;
     v->window = win;
     SetPort(win);
@@ -538,6 +558,10 @@ static Boolean run_setup(WizardManifest *m, Boolean results, Boolean stopped, Bo
         ControlHandle pressed = NULL;
         if (!WaitNextEvent(everyEvent, &ev, 30, NULL)) continue;
         switch (ev.what) {
+            case kHighLevelEvent:
+                AEProcessAppleEvent(&ev);
+                if (quit_requested) done = true;
+                break;
             case mouseDown: {
                 WindowPtr hit_win = NULL;
                 short part = FindWindow(ev.where, &hit_win);
@@ -703,18 +727,24 @@ static WaitResult prompt_stop_waiting(const char *item_name, Boolean timed_out)
  * confirmed change from the child being awaited earns a single final offer. */
 static Boolean restart_pending;
 static ProcessSerialNumber awaited;
+static ItemOutcome reported;
 static pascal OSErr note_restart(const AppleEvent *event, AppleEvent *reply, long refcon)
 {
     ProcessSerialNumber sender;
     DescType type;
     Size size;
-    long ack = 1; (void)refcon;
-    if (AEGetAttributePtr((AppleEvent *)event, keyAddressAttr, typeProcessSerialNumber, &type,
+    long ack = 1;
+    if (!awaiting || AEGetAttributePtr((AppleEvent *)event, keyAddressAttr, typeProcessSerialNumber, &type,
                           &sender, sizeof sender, &size) != noErr ||
         size != sizeof sender || sender.highLongOfPSN != awaited.highLongOfPSN ||
         sender.lowLongOfPSN != awaited.lowLongOfPSN)
         return errAEEventNotHandled;
-    restart_pending = true;
+    if (refcon) {
+        if (reported != kOutcomeRan) return errAEEventNotHandled;
+        reported = (ItemOutcome)refcon;
+    }
+    if (!refcon || refcon == kInstalled || refcon == kRemoved)
+        restart_pending = true;
     return AEPutParamPtr(reply, keyDirectObject, 'long', &ack, sizeof ack);
 }
 
@@ -737,7 +767,9 @@ static void request_finder_restart(void)
 
 static WaitResult wait_for_child(ProcessSerialNumber child_psn, const char *item_name)
 {
+    reported = kOutcomeRan;
     awaited = child_psn;
+    awaiting = true;
     unsigned long next_prompt = TickCount() + 60UL * 60UL; /* 60 seconds */
 
     for (;;) {
@@ -857,8 +889,17 @@ int main(void)
 
     gt_init_toolbox();
     RegisterAppearanceClient();
+    AEEventHandlerUPP quit_handler = NewAEEventHandlerUPP(quit_setup);
+    if (quit_handler)
+        AEInstallEventHandler(kCoreEventClass, kAEQuitApplication, quit_handler, 0, false);
     AEEventHandlerUPP handler = NewAEEventHandlerUPP(note_restart);
-    if (handler) AEInstallEventHandler('NSGT', 'rReq', handler, 0, false);
+    if (handler) {
+        AEInstallEventHandler('NSGT', 'rReq', handler, 0, false);
+        AEInstallEventHandler('NSGT', 'xIns', handler, kInstalled, false);
+        AEInstallEventHandler('NSGT', 'xRem', handler, kRemoved, false);
+        AEInstallEventHandler('NSGT', 'xCan', handler, kCanceled, false);
+        AEInstallEventHandler('NSGT', 'xErr', handler, kChildError, false);
+    }
 
     if (get_self_parent(&root_vref, &root_dir, &first_start) != noErr ||
         gt_document_beside_me("\pGuest Tools Index", &idx_spec) != noErr) {
@@ -904,11 +945,12 @@ int main(void)
         if (item->mode == kModeRun) {
             if (is_appl) {
                 WaitResult wr = wait_for_child(child_psn, item->name);
+                awaiting = false;
                 if (wr == kWaitFinished) {
-                    item->outcome = kOutcomeRan;
+                    item->outcome = reported;
                     bring_self_to_front();
                 } else {
-                    item->outcome = kOutcomeSkipped;
+                    item->outcome = reported == kOutcomeRan ? kOutcomeSkipped : reported;
                     if (wr != kWaitSkipped) {
                         stopped_early = true;
                         break;
@@ -942,19 +984,13 @@ int main(void)
         }
     }
 
-    {
-        /* Only emit disc_version from the wizard; Install Certificate and Set Time Zone
-         * emit cert=1 / tz=1 themselves only after confirmed completion, so cancelling or
-         * skipping inside child dialogs cannot forge cert/tz completion in vms.json. */
-        Boolean ran_any = false;
-        for (i = 0; i < manifest.count; i++) {
-            if (manifest.items[i].outcome == kOutcomeRan) {
-                ran_any = true;
-                break;
-            }
-        }
-        if (ran_any && manifest.disc_version > 0) {
+    /* The host displays this as an installation receipt. A child exit alone
+     * proves nothing, and a removal needs a restart but no new receipt.
+     * Certificate and time zone tools report their own success separately. */
+    for (i = 0; i < manifest.count; i++) {
+        if (manifest.items[i].outcome == kInstalled && manifest.disc_version > 0) {
             gt_emit_guest_tools_installed((unsigned long)manifest.disc_version, false, false);
+            break;
         }
     }
 
